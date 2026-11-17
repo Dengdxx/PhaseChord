@@ -1,0 +1,18 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "STM32G431CB Debug (OpenOCD)",
+            "type": "cortex-debug",
+            "request": "launch",
+            "servertype": "openocd",
+            "cwd": "${workspaceFolder}",
+            "executable": "${command:cmake.launchTargetPath}",
+            "configFiles": [
+                "openocd.cfg",
+                "target/stm32g4x.cfg"
+            ],
+            "runToEntryPoint": "main"
+        }
+    ]
+}

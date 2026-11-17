@@ -1,0 +1,10 @@
+build/
+
+# Generated local metadata and temporary inspection files
+/.mxproject
+/tmp/
+*.c_save
+*.h_save
+
+# Local research and upstream reference repositories
+/reference/
