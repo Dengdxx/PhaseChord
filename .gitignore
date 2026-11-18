@@ -5,6 +5,7 @@ build/
 /tmp/
 *.c_save
 *.h_save
+__pycache__/
 
 # Local research and upstream reference repositories
 /reference/

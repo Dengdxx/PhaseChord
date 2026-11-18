@@ -1,0 +1,680 @@
+#include "app/axis_controller.hpp"
+#include "board/pwm_timing.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+namespace {
+
+using namespace kami;
+
+constexpr float kTwoPi = 6.28318530717958647692f;
+constexpr int kCounts = PositionEstimatorConfig::counts_per_turn;
+
+void Check(bool condition, const char* description) {
+  if (!condition) {
+    std::fprintf(stderr, "%s\n", description);
+    std::exit(EXIT_FAILURE);
+  }
+}
+
+void Near(float actual, float expected, float tolerance, const char* description) {
+  if (!(std::abs(actual - expected) <= tolerance)) {
+    std::fprintf(stderr, "%s: got %.8g, expected %.8g\n", description, actual, expected);
+    std::exit(EXIT_FAILURE);
+  }
+}
+
+AxisConfig MotorConfig(unsigned hz = 20000) {
+  AxisConfig config;
+  config.pwm_hz = hz;
+  config.bus_voltage_v = 24.0f;
+  config.phase_resistance_ohm = 0.8f;
+  config.phase_inductance_h = 0.001f;
+  config.pole_pairs = 2;
+  config.commutation_calibrated = 1;
+  config.current_limit_a = 4.0f;
+  config.trip_current_a = 5.0f;
+  config.current_zero_valid_mask = 7;
+  config.torque_constant_nm_per_a = 0.5f;
+  config.torque_limit_nm = 2.0f;
+  config.position_kp = 0.5f;
+  config.velocity_limit_turns_s = 30.0f;
+  config.stop_ramp_a_s = 100.0f;
+  config.pll_filter_hz = 0.0f;
+  return config;
+}
+
+bool Off(const AxisOutput& output) {
+  return output.disable && !output.enable && !output.commit;
+}
+
+struct AxisFixture {
+  explicit AxisFixture(const AxisConfig& config, uint32_t tick = 0, uint16_t encoder_raw = 0) {
+    const G431_PwmConfig pwm{config.pwm_hz, config.deadtime_ns, config.deadline_margin_ns,
+                             config.sample_fraction, config.min_duty};
+    Check(G431_PwmMakeTiming(&pwm, &timing), "test uses supported PWM timing");
+    sample.current_tick = tick;
+    sample.pwm_period_ticks = timing.period;
+    sample.pwm_dt = static_cast<float>(timing.period) / G431_TIM2_HZ;
+    sample.pwm_hz = 1.0f / sample.pwm_dt;
+    sample.encoder_raw = encoder_raw;
+    sample.encoder_valid = sample.current_tick_valid = sample.running = true;
+    sample.reconstructed_c_valid = true;
+    for (auto& phase : sample.phase) {
+      phase.raw_valid = phase.current_valid = phase.zero_valid = true;
+      phase.raw = 2048;
+      phase.offset_counts = 2048.0f;
+      phase.amps_per_count = AxisConfig::kNominalCurrentGain;
+    }
+    Check(axis.Configure(config), "configure controller while idle");
+    Check(Off(Step()), "idle publishes a safe output decision");
+  }
+
+  AxisOutput Step() {
+    ++sample.cycle;
+    sample.current_tick += timing.period;
+    sample.encoder_tick = sample.current_tick + G431_TIM2_HZ / 1000000;
+    sample.pwm_tick = G431_PwmMidpoint(&timing, sample.current_tick);
+    return axis.Step(sample);
+  }
+
+  bool Request(AxisRequestKind kind, float value = 0.0f, bool remote = false) {
+    AxisRequest request{kind};
+    request.value = value;
+    request.remote = remote;
+    return axis.Request(request, sample);
+  }
+
+  void SetCurrent(float ia, float ib) {
+    const float amps[] = {ia, ib};
+    for (unsigned i = 0; i < 2; ++i) {
+      auto& phase = sample.phase[i];
+      phase.amps = amps[i];
+      phase.raw = static_cast<uint16_t>(std::lround(phase.offset_counts + amps[i] / phase.amps_per_count));
+    }
+    sample.reconstructed_c_amps = -ia - ib;
+  }
+
+  void Enable() {
+    const auto arm = Step();
+    Check(arm.enable && !arm.commit && !arm.disable, "first sample only requests neutral arming");
+    Near(arm.duty_a, 0.5f, 1e-7f, "neutral arming duty A");
+    Near(arm.duty_b, 0.5f, 1e-7f, "neutral arming duty B");
+    Near(arm.duty_c, 0.5f, 1e-7f, "neutral arming duty C");
+    sample.pwm_armed = true;
+    const auto wait = Step();
+    Check(!wait.enable && !wait.commit && !wait.disable, "wait for the board to complete arming");
+    sample.pwm_armed = false;
+    sample.pwm_enabled = true;
+    const auto drive = Step();
+    Check(drive.commit && !drive.enable && !drive.disable, "commit starts after the board reports MOE");
+  }
+
+  void Run(unsigned steps) {
+    for (unsigned i = 0; i < steps; ++i) {
+      Check(Step().commit, "active axis commits a duty each cycle");
+    }
+  }
+
+  AxisController axis;
+  G431_Snapshot sample{};
+  G431_PwmTiming timing{};
+};
+
+void TestStartup() {
+  AxisFixture unknown(AxisConfig{});
+  Check(!unknown.Request(AxisRequestKind::kStartCurrent) &&
+        !unknown.Request(AxisRequestKind::kStartPosition), "default config cannot start closed loop");
+  auto config = MotorConfig();
+  config.commutation_calibrated = 0;
+  AxisFixture uncalibrated(config);
+  Check(!uncalibrated.Request(AxisRequestKind::kStartCurrent), "unknown commutation cannot start current control");
+  config = MotorConfig();
+  config.torque_constant_nm_per_a = 0.0f;
+  AxisFixture missing_kt(config);
+  Check(!missing_kt.Request(AxisRequestKind::kStartPosition), "position mode requires a known motor torque constant");
+
+  config.bus_voltage_v = config.phase_resistance_ohm = config.phase_inductance_h = 0.0f;
+  config.pole_pairs = config.commutation_calibrated = 0;
+  AxisFixture open_loop(config);
+  AxisRequest pwm{AxisRequestKind::kPwmTest};
+  pwm.duration_ms = 1;
+  pwm.duty[0] = 0.55f;
+  open_loop.sample.phase[0].current_valid = false;
+  Check(!open_loop.axis.Request(pwm, open_loop.sample), "direct PWM requires calibrated current feedback");
+  open_loop.sample.phase[0].current_valid = true;
+  Check(open_loop.axis.Request(pwm, open_loop.sample), "direct PWM permits commissioning before motor measurements");
+  open_loop.Enable();
+  open_loop.SetCurrent(6.0f, -3.0f);
+  Check(Off(open_loop.Step()) && open_loop.axis.status().fault == AxisFault::kOvercurrent,
+        "direct PWM enforces the software current trip");
+
+  AxisFixture axis(MotorConfig());
+  axis.sample.running = false;
+  Check(!axis.Request(AxisRequestKind::kStartCurrent), "stale acquisition cannot arm");
+  axis.sample.running = true;
+  axis.sample.current_tick_valid = false;
+  Check(!axis.Request(AxisRequestKind::kStartCurrent), "invalid trigger timestamp cannot arm");
+  axis.sample.current_tick_valid = true;
+  axis.sample.zero_active = true;
+  Check(!axis.Request(AxisRequestKind::kStartCurrent), "zero calibration owns the sensors until complete");
+  axis.sample.zero_active = false;
+  axis.sample.phase[1].current_valid = false;
+  Check(!axis.Request(AxisRequestKind::kStartCurrent), "invalid phase current cannot arm");
+  axis.sample.phase[1].current_valid = true;
+  axis.sample.encoder_valid = false;
+  Check(!axis.Request(AxisRequestKind::kStartCurrent), "invalid encoder cannot arm");
+  axis.sample.encoder_valid = true;
+  Check(axis.Request(AxisRequestKind::kStartCurrent), "known motor and fresh sensors may arm");
+  Check(!axis.Request(AxisRequestKind::kCurrentTarget, 4.01f), "target outside the configured current limit is rejected");
+  Check(axis.Request(AxisRequestKind::kCurrentTarget, 1.0f), "accept target within configured current limit");
+  axis.Enable();
+  Near(axis.axis.status().current.iq_target_a, 1.0f, 1e-7f, "first closed-loop commit uses accepted target");
+}
+
+void TestFaultLatch(AxisFault fault) {
+  AxisFixture f(MotorConfig());
+  Check(f.Request(AxisRequestKind::kStartCurrent), "start before testing fault");
+  f.Enable();
+  switch (fault) {
+    case AxisFault::kSample: f.sample.phase[0].raw_valid = f.sample.phase[0].current_valid = false; break;
+    case AxisFault::kEncoder: f.sample.encoder_valid = false; break;
+    case AxisFault::kOvercurrent: f.SetCurrent(2.6f, 2.5f); break;
+    case AxisFault::kBoard: f.sample.fault = G431_FAULT_BREAK; break;
+    default: Check(false, "fault test needs an injected condition");
+  }
+  Check(Off(f.Step()) && f.axis.status().state == AxisState::kFault && f.axis.status().fault == fault,
+        "fault latches and disables outputs in the detecting cycle");
+  const uint32_t fault_tick = f.sample.current_tick;
+  Check(f.axis.status().fault_tick == fault_tick && f.axis.status().fault_cycle == f.sample.cycle,
+        "fault records detecting sample identity");
+  Check(!f.Request(AxisRequestKind::kClear), "clearing with enabled hardware is refused");
+  f.sample.pwm_enabled = false;
+  Check(!f.Request(AxisRequestKind::kClear), "clear requires the fault condition to recover");
+  f.sample.phase[0].raw_valid = f.sample.phase[0].current_valid = true;
+  f.SetCurrent(0.0f, 0.0f);
+  f.sample.fault = G431_FAULT_NONE;
+  f.sample.encoder_valid = true;
+  Check(Off(f.Step()) && f.axis.status().fault_tick == fault_tick && f.axis.status().fault == fault,
+        "restored measurements leave the first fault latched");
+  Check(!f.Request(AxisRequestKind::kStartCurrent), "fault state refuses restart");
+  Check(f.Request(AxisRequestKind::kClear) && f.axis.idle(), "clear returns to idle after recovery");
+  Check(Off(f.Step()), "clear alone does not rearm");
+  Check(f.Request(AxisRequestKind::kStartCurrent), "an explicit start may rearm after clear");
+  f.Enable();
+}
+
+void TestMissingCallbackAndUncalibratedClear() {
+  AxisFixture f(MotorConfig());
+  Check(f.Request(AxisRequestKind::kStartCurrent), "start before simulating an acquisition outage");
+  f.Enable();
+  // The foreground watchdog has only the last snapshot if callbacks stop.
+  f.axis.InvalidateSample(f.sample);
+  f.axis.InvalidateSample(f.sample);
+  Check(f.axis.status().fault == AxisFault::kSample && !f.axis.status().position.valid &&
+        f.axis.status().continuity_losses == 1, "missing callbacks latch one sampling and continuity fault");
+  Check(Off(f.Step()), "a recovered callback cannot rearm the axis");
+
+  AxisFixture uncalibrated(AxisConfig{});
+  for (auto& phase : uncalibrated.sample.phase) {
+    phase.current_valid = phase.zero_valid = false;
+  }
+  Check(uncalibrated.Request(AxisRequestKind::kEmergencyStop), "emergency stop is accepted before calibration");
+  uncalibrated.sample.zero_active = true;
+  Check(!uncalibrated.Request(AxisRequestKind::kClear), "clear waits while zero acquisition is running");
+  uncalibrated.sample.zero_active = false;
+  Check(uncalibrated.Request(AxisRequestKind::kClear) && Off(uncalibrated.Step()),
+        "fresh raw measurements can clear an idle emergency stop before current zeroing");
+}
+
+void TestRemoteTimeoutAcrossWrap() {
+  auto config = MotorConfig();
+  config.command_timeout_ms = 2;
+  AxisFixture f(config, UINT32_MAX - 22U * 8500U);
+  Check(f.Request(AxisRequestKind::kStartCurrent, 0.0f, true), "start remote current mode before a tick wrap");
+  f.Enable();
+  f.Run(16);
+  Check(f.Request(AxisRequestKind::kHeartbeat, 0.0f, true), "heartbeat renews a live remote command");
+  f.Run(39);
+  Check(Off(f.Step()) && f.axis.status().fault == AxisFault::kCommandTimeout,
+        "timeout is counted from the heartbeat across a timer wrap");
+}
+
+void TestStops() {
+  auto config = MotorConfig();
+  config.cogging_enabled = 1;
+  config.cogging_scale_a = 0.2f;
+  config.cogging[0] = 32767;
+  AxisFixture f(config);
+  Check(f.Request(AxisRequestKind::kStartCurrent) && f.Request(AxisRequestKind::kCurrentTarget, 0.3f),
+        "start current mode for stop tests");
+  f.Enable();
+  Near(f.axis.status().current.iq_target_a, 0.5f, 1e-6f, "pre-stop reference includes cogging");
+  Check(f.Request(AxisRequestKind::kStop), "accept normal stop");
+  f.Run(20);
+  Near(f.axis.status().current.iq_target_a, 0.4f, 1e-5f, "stop ramps from the effective current at the configured slope");
+  Check(f.Request(AxisRequestKind::kStop), "repeat normal stop during ramp");
+  f.Run(20);
+  Near(f.axis.status().current.iq_target_a, 0.3f, 1e-5f, "repeat stop preserves ramp progress");
+  f.Run(59);
+  Check(Off(f.Step()) && f.axis.idle(), "normal stop disables once the reference reaches zero");
+  f.sample.pwm_enabled = false;
+  Check(f.Request(AxisRequestKind::kStartCurrent) && f.Request(AxisRequestKind::kCurrentTarget, -1.0f),
+        "start again for emergency stop");
+  f.Enable();
+  Check(f.Request(AxisRequestKind::kEmergencyStop) && f.axis.status().fault == AxisFault::kEmergencyStop &&
+        Off(f.Step()), "emergency stop latches and disables without ramping");
+}
+
+void TestPositionCommands() {
+  AxisFixture f(MotorConfig(), 0, kCounts - 1024);
+  Check(f.Request(AxisRequestKind::kStartPosition), "enter position hold");
+  f.Enable();
+  f.Run(24);
+  Near(f.axis.status().current.iq_target_a, 0.0f, 1e-6f, "hold initializes to measured position");
+  Check(f.Request(AxisRequestKind::kMove, 0.25f), "request forward move across encoder zero");
+  f.Run(24);
+  Near(f.axis.status().current.iq_target_a, 0.25f, 1e-5f, "forward position error gives positive current");
+  f.sample.encoder_raw = 1024;
+  f.Run(24);
+  Check(f.axis.status().position.whole_turns == 1, "position feedback preserves a whole turn at the encoder wrap");
+  Near(f.axis.status().current.iq_target_a, 0.125f, 1e-5f, "crossing encoder zero reduces forward position error");
+  Check(f.Request(AxisRequestKind::kMove, -0.5f), "move request is relative to present feedback");
+  f.Run(24);
+  Near(f.axis.status().current.iq_target_a, -0.5f, 1e-5f, "reverse position target across zero retains sign and magnitude");
+  Check(f.Request(AxisRequestKind::kMove, 0.0f), "hold at new position");
+  Check(f.Request(AxisRequestKind::kVelocity, 5.0f) && !f.Request(AxisRequestKind::kVelocity, 31.0f),
+        "velocity target respects the configured limit");
+  f.Run(200);
+  Near(f.axis.status().current.iq_target_a, 0.05f, 0.006f, "velocity mode advances the position reference over wall time");
+  Check(f.Request(AxisRequestKind::kVelocity, 0.0f), "zero velocity retains the advanced reference");
+  f.Run(24);
+  Near(f.axis.status().current.iq_target_a, 0.05f, 1e-5f, "advanced target is held after setting zero velocity");
+}
+
+void TestTrajectoryAndFollowingError() {
+  auto config = MotorConfig();
+  config.trajectory_velocity_turns_s = 1.0f;
+  config.trajectory_accel_turns_s2 = 8.0f;
+  AxisFixture f(config, 0, kCounts - 1024);
+  Check(f.Request(AxisRequestKind::kStartPosition), "start trajectory position mode");
+  f.Enable();
+  Check(f.Request(AxisRequestKind::kMove, 0.25f), "start a trajectory across the encoder wrap");
+  f.Run(200);
+  Check(f.axis.status().reference_velocity_turns_s > 0.0f &&
+        f.axis.status().reference_velocity_turns_s < 0.1f, "move starts with bounded acceleration");
+  f.Run(5400);
+  Check(f.axis.status().reference_velocity_turns_s > 0.0f &&
+        f.axis.status().reference_velocity_turns_s < 0.9f, "profile brakes before the destination");
+  f.Run(3800);
+  Near(f.axis.status().reference_velocity_turns_s, 0.0f, 1e-6f, "move ends at zero velocity");
+  Near(f.axis.status().following_position_error_turns, -0.25f, 1e-6f, "trajectory holds the exact multi-turn goal");
+  Check(f.Request(AxisRequestKind::kVelocity, 5.0f), "velocity command accepted under the hard limit");
+  f.Run(4000);
+  Near(f.axis.status().reference_velocity_turns_s, 1.0f, 1e-6f, "velocity command obeys the profile speed cap");
+  Check(f.Request(AxisRequestKind::kMove, -0.25f), "retarget the running trajectory in reverse");
+  f.Run(200);
+  Check(f.axis.status().reference_velocity_turns_s > 0.8f, "retargeting preserves bounded deceleration");
+  f.Run(20000);
+  Near(f.axis.status().following_position_error_turns, 0.25f, 1e-6f, "retarget remains relative to actual measured position");
+  Near(f.axis.status().reference_velocity_turns_s, 0.0f, 1e-6f, "reverse move ends at zero velocity");
+
+  config.following_position_turns = 0.1f;
+  config.following_timeout_ms = 5;
+  config.trajectory_accel_turns_s2 = 0.0f;
+  AxisFixture stalled(config);
+  Check(stalled.Request(AxisRequestKind::kStartPosition), "start position with following protection");
+  stalled.Enable();
+  Check(stalled.Request(AxisRequestKind::kMove, 0.2f), "apply error threshold test move");
+  stalled.Run(40);
+  Check(stalled.Request(AxisRequestKind::kMove, 0.0f), "recover from a brief tracking error");
+  stalled.Run(40);
+  Check(stalled.Request(AxisRequestKind::kMove, 0.2f), "apply sustained tracking error");
+  stalled.Run(70);
+  for (unsigned j = 0; j < 80 && stalled.axis.status().fault == AxisFault::kNone; ++j) { stalled.Step(); }
+  Check(stalled.axis.status().fault == AxisFault::kFollowingError && Off(stalled.Step()),
+        "persistent following error is latched and disables the bridge");
+  Near(stalled.axis.status().following_position_error_turns, -0.2f, 1e-6f, "fault retains signed tracking error");
+
+  config.following_position_turns = 0.0f;
+  config.following_velocity_turns_s = 0.5f;
+  AxisFixture slow(config);
+  Check(slow.Request(AxisRequestKind::kStartPosition), "start before testing speed following error");
+  slow.Enable();
+  Check(slow.Request(AxisRequestKind::kVelocity, 1.0f), "request velocity while the rotor remains stationary");
+  slow.Run(80);
+  for (unsigned j = 0; j < 70 && slow.axis.status().fault == AxisFault::kNone; ++j) { slow.Step(); }
+  Check(slow.axis.status().fault == AxisFault::kFollowingError, "velocity-only following threshold can trip");
+  Near(slow.axis.status().following_velocity_error_turns_s, -1.0f, 1e-6f, "fault retains signed speed error");
+
+  config.trajectory_accel_turns_s2 = 8.0f;
+  config.command_timeout_ms = 4;
+  AxisFixture remote(config);
+  Check(remote.Request(AxisRequestKind::kStartPosition, 0.0f, true), "start trajectory under remote supervision");
+  remote.Enable();
+  Check(remote.Request(AxisRequestKind::kMove, 0.25f), "start a remote trajectory without a heartbeat");
+  remote.Run(79);
+  Check(Off(remote.Step()) && remote.axis.status().fault == AxisFault::kCommandTimeout,
+        "an unfinished trajectory cannot extend the remote deadline");
+}
+
+void TestSlowTrajectoryAtDifferentLoopRates() {
+  for (const unsigned hz : {20000U, 30000U, 40000U}) {
+    auto config = MotorConfig(hz);
+    config.trajectory_velocity_turns_s = 0.00001f;
+    config.trajectory_accel_turns_s2 = 0.001f;
+    AxisFixture f(config, 0, kCounts - 1);
+    Check(f.Request(AxisRequestKind::kStartPosition), "start a very slow profile near encoder zero");
+    f.Enable();
+    Check(f.Request(AxisRequestKind::kMove, 0.000065f), "profile eventually crosses encoder zero");
+    for (unsigned j = 0; j < hz * 7; ++j) {
+      const float previous_position_error = f.axis.status().following_position_error_turns;
+      Check(f.Step().commit, "slow profile stays active at every carrier rate");
+      Check(std::abs(f.axis.status().reference_acceleration_turns_s2) <= config.trajectory_accel_turns_s2 + 1e-8f,
+            "acceleration is bounded with rate-dependent outer periods");
+      Check(std::abs(f.axis.status().following_position_error_turns - previous_position_error) < 1e-7f,
+            "profile is continuous across the whole-turn boundary");
+    }
+    Near(f.axis.status().following_position_error_turns, -0.000065f, 8e-8f,
+         "tiny increments accumulate and reach the goal across encoder zero");
+    Near(f.axis.status().reference_velocity_turns_s, 0.0f, 1e-8f, "tiny move settles without hunting");
+  }
+}
+
+void TestSoftTravelAndFeedforward() {
+  auto config = MotorConfig();
+  config.soft_min_turns = -0.25f;
+  config.soft_max_turns = 0.25f;
+  AxisFixture f(config, 0, kCounts - 1024);
+  Check(!f.Request(AxisRequestKind::kStartPosition), "soft travel requires an explicit reference");
+  AxisRequest pwm{AxisRequestKind::kPwmTest};
+  pwm.duration_ms = 1;
+  Check(!f.axis.Request(pwm, f.sample), "direct PWM is refused with soft travel limits");
+  Check(f.Request(AxisRequestKind::kSetPositionReference, 0.125f), "establish a known referenced position while idle");
+  Check(f.Request(AxisRequestKind::kStartPosition), "start after referencing the axis");
+  f.Enable();
+  Check(!f.Request(AxisRequestKind::kSetPositionReference), "active position reference cannot be changed");
+  Check(!f.Request(AxisRequestKind::kFeedforwardTorque, 3.0f) &&
+        f.Request(AxisRequestKind::kFeedforwardTorque, 0.1f), "position feedforward observes the torque limit");
+  f.Run(24);
+  Near(f.axis.status().current.iq_target_a, 0.2f, 1e-6f, "position torque feedforward reaches Iq command");
+  Check(f.Request(AxisRequestKind::kFeedforwardTorque, 0.0f) &&
+        f.Request(AxisRequestKind::kMove, 0.5f), "command move past the positive soft stop");
+  f.Run(24);
+  Near(f.axis.status().following_position_error_turns, -0.125f, 1e-6f, "soft stop bounds the position goal");
+  f.sample.encoder_raw = 1024;
+  Check(f.Request(AxisRequestKind::kFeedforwardTorque, 0.5f), "command outward torque to exercise the soft clamp");
+  f.Run(24);
+  Near(f.axis.status().referenced_position_turns, 0.25f, 1e-6f, "referenced coordinate remains continuous at the wrap");
+  Near(f.axis.status().current.iq_target_a, 0.0f, 1e-6f, "soft stop clamps outward torque at the boundary");
+  Check(f.Request(AxisRequestKind::kFeedforwardTorque, -0.5f), "command inward feedforward torque");
+  f.Run(24);
+  Near(f.axis.status().current.iq_target_a, -1.0f, 1e-6f, "soft stop permits return torque");
+  f.sample.encoder_valid = false;
+  Check(Off(f.Step()) && !f.axis.status().position_reference_valid, "loss of continuity clears the travel reference");
+  f.sample.encoder_valid = true;
+  f.sample.pwm_enabled = false;
+  Check(Off(f.Step()) && f.Request(AxisRequestKind::kClear) &&
+        !f.Request(AxisRequestKind::kStartCurrent), "fault clear requires a new travel reference before start");
+
+  Check(f.Request(AxisRequestKind::kSetPositionReference, 0.5f) &&
+        f.Request(AxisRequestKind::kStartCurrent), "soft travel permits a restart outside the positive bound after referencing");
+  f.Enable();
+  Check(f.Request(AxisRequestKind::kCurrentTarget, 3.0f), "request directly commanded outward current");
+  f.Run(1);
+  Near(f.axis.status().current.iq_target_a, 0.0f, 1e-6f, "direct Iq control still clamps outward current beyond the limit");
+  Check(f.Request(AxisRequestKind::kCurrentTarget, -3.0f), "request directly commanded return current");
+  f.Run(1);
+  Near(f.axis.status().current.iq_target_a, -3.0f, 1e-6f, "direct current permits return from beyond the limit");
+  Check(f.Request(AxisRequestKind::kStop), "stop directly commanded return current");
+  f.Run(1);
+  Check(f.axis.status().current.iq_target_a < 0.0f && f.axis.status().current.iq_target_a > -3.0f,
+        "normal stop ramps current without enabling outward torque");
+  Check(f.Request(AxisRequestKind::kEmergencyStop) && Off(f.Step()), "emergency stop disables even during return");
+}
+
+void TestIqSlewAndDirectionalSpeedLimit() {
+  auto config = MotorConfig();
+  config.iq_slew_a_s = 100.0f;
+  config.soft_velocity_turns_s = 10.0f;
+  config.soft_min_turns = -1.0f;
+  config.soft_max_turns = 1.8f;
+  config.pll_filter_hz = 200.0f;
+  AxisFixture f(config);
+  Check(f.Request(AxisRequestKind::kSetPositionReference) &&
+        f.Request(AxisRequestKind::kStartCurrent) && f.Request(AxisRequestKind::kCurrentTarget, 2.0f),
+        "start with optional Iq slew");
+  f.Enable();
+  f.Run(19);
+  Near(f.axis.status().current.iq_target_a, 0.1f, 1e-6f, "Iq slew uses the actual carrier interval");
+  for (unsigned j = 1; j < 1000; ++j) {
+    f.sample.encoder_raw = static_cast<uint16_t>(std::lround(j * 20.0f * f.sample.pwm_dt * kCounts)) & (kCounts - 1);
+    Check(f.Step().commit, "approach the positive soft speed threshold without hard trip");
+  }
+  Check(f.Request(AxisRequestKind::kCurrentTarget, 4.0f), "request accelerating torque");
+  for (unsigned j = 1000; j < 1600; ++j) {
+    f.sample.encoder_raw = static_cast<uint16_t>(std::lround(j * 20.0f * f.sample.pwm_dt * kCounts)) & (kCounts - 1);
+    Check(f.Step().commit, "directional speed limiter keeps the bridge enabled");
+  }
+  Near(f.axis.status().current.iq_target_a, 2.0f, 0.05f, "soft speed folds only accelerating torque");
+  for (unsigned j = 1600; j < 1900; ++j) {
+    f.sample.encoder_raw = static_cast<uint16_t>(std::lround(j * 20.0f * f.sample.pwm_dt * kCounts)) & (kCounts - 1);
+    Check(f.Step().commit, "the bridge remains enabled for braking torque");
+  }
+  Near(f.axis.status().current.iq_target_a, 0.0f, 1e-6f, "soft travel removes outward torque during speed foldback");
+  Check(f.Request(AxisRequestKind::kCurrentTarget, -4.0f), "request full braking torque");
+  for (unsigned j = 1900; j < 3600; ++j) {
+    f.sample.encoder_raw = static_cast<uint16_t>(std::lround(j * 20.0f * f.sample.pwm_dt * kCounts)) & (kCounts - 1);
+    Check(f.Step().commit, "opposing torque is permitted during motion");
+  }
+  Near(f.axis.status().current.iq_target_a, -4.0f, 1e-6f, "speed foldback leaves braking current available");
+}
+
+void TestLoopTiming() {
+  const unsigned rates[] = {20000, 30000, 40000};
+  for (const auto hz : rates) {
+    auto config = MotorConfig(hz);
+    AxisFixture current(config);
+    Check(current.Request(AxisRequestKind::kStartCurrent) &&
+          current.Request(AxisRequestKind::kCurrentTarget, 1.0f), "apply current reference at each PWM rate");
+    current.Enable();
+    const float initial_vq = current.axis.status().current.vq_v;
+    const auto initial_tick = current.sample.current_tick;
+    current.Run(hz / 500);
+    const float elapsed = static_cast<float>(current.sample.current_tick - initial_tick) / G431_TIM2_HZ;
+    const float expected_rise = kTwoPi * config.current_bandwidth_hz * config.phase_resistance_ohm * elapsed;
+    Near(current.axis.status().current.vq_v - initial_vq, expected_rise, 1e-5f,
+         "current PI uses the actual carrier period reported by the board");
+
+    config.position_ki = 2.0f;
+    config.position_integral_limit_nm = 1.0f;
+    AxisFixture f(config);
+    Check(f.Request(AxisRequestKind::kStartPosition), "start position mode at each PWM rate");
+    f.Enable();
+    Check(f.Request(AxisRequestKind::kMove, 0.25f), "apply constant position error for scheduler test");
+    const auto start = f.sample.current_tick;
+    auto last_update = start;
+    float previous = f.axis.status().current.iq_target_a;
+    unsigned updates = 0;
+    while (f.sample.current_tick - start < G431_TIM2_HZ / 10) {
+      Check(f.Step().commit, "current loop continues between scheduled outer steps");
+      const float target = f.axis.status().current.iq_target_a;
+      if (target != previous) {
+        const uint32_t elapsed = f.sample.current_tick - last_update;
+        Check(elapsed >= G431_TIM2_HZ / 1000 - f.timing.period &&
+              elapsed <= G431_TIM2_HZ / 1000 + f.timing.period,
+              "each outer update stays within one PWM cycle of the 1 kHz interval");
+        ++updates;
+        last_update = f.sample.current_tick;
+        previous = target;
+      }
+    }
+    Check(updates >= 99 && updates <= 101, "roughly 100 outer updates occur in 100 ms at every PWM rate");
+    Near(previous, 0.35f, 0.002f, "position integration uses actual elapsed time at every PWM rate");
+  }
+}
+
+void TestEncoderCalibration() {
+  auto config = MotorConfig(40000);
+  config.calibration_settle_s = 0.005f;
+  config.calibration_voltage_v = 1.0f;
+  config.calibration_current_a = 1.0f;
+  config.calibration_speed_turns_s = 5.0f;
+  config.cogging_enabled = 1;
+  AxisFixture f(config);
+  AxisRequest calibrate{AxisRequestKind::kCalibrate};
+  calibrate.calibration = CalibrationKind::kEncoderCorrection;
+  Check(f.axis.Request(calibrate, f.sample), "encoder calibration may replace a previous commutation fit");
+  Check(!f.axis.ConsumeCalibration(config), "no result is published during acquisition");
+
+  constexpr float rotor_offset_turns = 0.19f;
+  float electrical_turns = 0.0f;
+  float previous_angle = 0.0f;
+  unsigned off_samples = 0;
+  for (unsigned i = 0; i < 30000 && f.axis.status().state == AxisState::kCalibration; ++i) {
+    // An ideal rotor follows the applied space vector. The encoder adds sensor
+    // zero offset, quantization and a small periodic angular error.
+    const float rotor_turns = electrical_turns / config.pole_pairs + rotor_offset_turns;
+    const float sensor_turns = rotor_turns + 0.001f * std::sin(kTwoPi * rotor_turns);
+    f.sample.encoder_raw = static_cast<uint16_t>(std::lround(sensor_turns * kCounts)) & (kCounts - 1);
+    const auto output = f.Step();
+    if (off_samples > 0) {
+      Check(Off(output) && !f.sample.pwm_enabled, "table processing keeps physical output off on every sample");
+    }
+    if (output.enable) {
+      f.sample.pwm_armed = true;
+    } else if (Off(output)) {
+      f.sample.pwm_enabled = false;
+      ++off_samples;
+    } else if (f.sample.pwm_armed) {
+      f.sample.pwm_armed = false;
+      f.sample.pwm_enabled = true;
+    } else if (output.commit) {
+      const float alpha = 2.0f * output.duty_a - output.duty_b - output.duty_c;
+      const float beta = std::sqrt(3.0f) * (output.duty_b - output.duty_c);
+      const float angle = std::atan2(beta, alpha);
+      electrical_turns += std::remainder(angle - previous_angle, kTwoPi) / kTwoPi;
+      previous_angle = angle;
+    }
+  }
+  Check(f.axis.idle() && f.axis.status().calibration_progress == 1.0f,
+        "synthetic encoder sweep completes and returns to idle");
+  Check(off_samples >= AxisConfig::kTableSize, "PWM stays off across incremental table reduction and quantization");
+  Check(!f.Request(AxisRequestKind::kStartCurrent),
+        "pending calibration blocks a start with the previous commutation parameters");
+  Check(!f.axis.Request(calibrate, f.sample), "a new calibration cannot discard a pending result");
+  Check(f.axis.ConsumeCalibration(config) && !f.axis.ConsumeCalibration(config), "adopt the calibration result once");
+  Check(config.encoder_correction_enabled && config.commutation_calibrated && !config.cogging_enabled,
+        "encoder fit enables the new correction and invalidates the old cogging table");
+  Near(config.encoder_correction_scale_turns, 0.001f, 0.00008f, "correction scale matches synthetic encoder distortion");
+  Near(config.electrical_offset_rad, -kTwoPi * rotor_offset_turns * config.pole_pairs, 0.004f,
+       "calibration publishes the fitted electrical offset");
+  Check(f.axis.Configure(config), "adopted calibration config can replace the idle controller parameters");
+  Check(Off(f.Step()) && f.Request(AxisRequestKind::kStartCurrent), "adopted commutation permits a fresh explicit start");
+  f.Enable();
+}
+
+void CheckBlocked(AxisFixture& f, const AxisRequest& request, const char* expected) {
+  const auto before = f.axis.status();
+  const char* query = f.axis.ReadyBlocker(request, f.sample);
+  Check(query && std::strcmp(query, expected) == 0, expected);
+  const char* rejected = nullptr;
+  Check(!f.axis.Request(request, f.sample, &rejected) && rejected == query,
+        "request rejects with the same blocker as the query");
+  const auto& after = f.axis.status();
+  Check(after.state == before.state && after.fault == before.fault &&
+        after.calibration_progress == before.calibration_progress &&
+        after.calibration_failure == before.calibration_failure, "diagnosis preserves axis state");
+}
+
+void TestReadyDiagnosis() {
+  AxisRequest current{AxisRequestKind::kStartCurrent};
+  AxisRequest position{AxisRequestKind::kStartPosition};
+  AxisRequest calibrate{AxisRequestKind::kCalibrate};
+  calibrate.calibration = CalibrationKind::kResistance;
+  auto config = MotorConfig();
+  config.calibration_current_a = 1.0f;
+  config.calibration_voltage_v = 0.5f;
+  AxisFixture f(config);
+  f.sample.running = false;
+  CheckBlocked(f, current, "sample_stale");
+  f.sample.running = true;
+  f.sample.zero_active = true;
+  CheckBlocked(f, current, "zero_in_progress");
+  f.sample.zero_active = false;
+  f.sample.phase[0].current_valid = f.sample.phase[0].zero_valid = false;
+  CheckBlocked(f, current, "current_zero");
+  f.sample.phase[0].zero_valid = true;
+  CheckBlocked(f, current, "current_sample");
+  f.sample.phase[0].current_valid = true;
+  f.sample.encoder_valid = false;
+  CheckBlocked(f, current, "encoder_sample");
+  f.sample.encoder_valid = true;
+  f.sample.fault = G431_FAULT_BREAK;
+  CheckBlocked(f, current, "board_fault");
+  f.sample.fault = G431_FAULT_NONE;
+  Check(!f.axis.ReadyBlocker(current, f.sample) && !f.axis.ReadyBlocker(position, f.sample) &&
+        f.axis.idle(), "healthy diagnostic leaves the controller idle");
+  Check(f.axis.Request(current, f.sample), "healthy current start is accepted");
+  CheckBlocked(f, position, "axis_busy");
+
+  auto initial = config;
+  initial.phase_resistance_ohm = initial.phase_inductance_h = 0.0f;
+  initial.commutation_calibrated = initial.pole_pairs = 0;
+  AxisFixture new_motor(initial);
+  CheckBlocked(new_motor, current, "pole_pairs");
+  calibrate.calibration = CalibrationKind::kInductance;
+  CheckBlocked(new_motor, calibrate, "phase_resistance");
+  calibrate.calibration = CalibrationKind::kEncoderCorrection;
+  CheckBlocked(new_motor, calibrate, "pole_pairs");
+  calibrate.calibration = CalibrationKind::kResistance;
+  Check(!new_motor.axis.ReadyBlocker(calibrate, new_motor.sample) && new_motor.axis.idle() &&
+        new_motor.axis.Request(calibrate, new_motor.sample), "R can start before motor calibration");
+
+  auto no_position = config;
+  no_position.torque_constant_nm_per_a = 0.0f;
+  AxisFixture tuning(no_position);
+  CheckBlocked(tuning, position, "torque_constant");
+  calibrate.calibration = CalibrationKind::kCogging;
+  CheckBlocked(tuning, calibrate, "torque_constant");
+
+  auto travel_limits = config;
+  travel_limits.soft_min_turns = -1.0f;
+  travel_limits.soft_max_turns = 1.0f;
+  AxisFixture limited(travel_limits);
+  CheckBlocked(limited, current, "position_reference");
+  CheckBlocked(limited, calibrate, "soft_travel");
+
+  auto excitation = config;
+  excitation.calibration_resistance_target_a = 1.0f;
+  AxisFixture bad_target(excitation);
+  calibrate.calibration = CalibrationKind::kResistance;
+  CheckBlocked(bad_target, calibrate, "calibration_resistance_target");
+  excitation.calibration_voltage_v = 24.0f;
+  AxisFixture voltage(excitation);
+  CheckBlocked(voltage, calibrate, "calibration_voltage_headroom");
+}
+
+}  // namespace
+
+int main() {
+  TestStartup();
+  TestFaultLatch(AxisFault::kSample);
+  TestFaultLatch(AxisFault::kEncoder);
+  TestFaultLatch(AxisFault::kOvercurrent);
+  TestFaultLatch(AxisFault::kBoard);
+  TestMissingCallbackAndUncalibratedClear();
+  TestRemoteTimeoutAcrossWrap();
+  TestStops();
+  TestPositionCommands();
+  TestTrajectoryAndFollowingError();
+  TestSlowTrajectoryAtDifferentLoopRates();
+  TestSoftTravelAndFeedforward();
+  TestIqSlewAndDirectionalSpeedLimit();
+  TestLoopTiming();
+  TestEncoderCalibration();
+  TestReadyDiagnosis();
+}

@@ -1,0 +1,281 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-18T03:32:27.699Z",
+  "title": "PhaseChord 单轴伺服工作台",
+  "extensions": {
+    "colorMeta": {
+      "primary": {
+        "role": "primary",
+        "displayName": "陶土",
+        "tonalRamp": [
+          "oklch(15% 0.029 43.2)",
+          "oklch(26% 0.054 43.2)",
+          "oklch(38% 0.084 43.2)",
+          "oklch(50% 0.103 43.2)",
+          "oklch(62% 0.103 43.2)",
+          "oklch(74% 0.083 43.2)",
+          "oklch(86% 0.052 43.2)",
+          "oklch(95% 0.023 43.2)"
+        ]
+      },
+      "accent": {
+        "role": "primary",
+        "displayName": "陶土强调",
+        "tonalRamp": [
+          "oklch(15% 0.035 41.7)",
+          "oklch(26% 0.064 41.7)",
+          "oklch(38% 0.100 41.7)",
+          "oklch(50% 0.124 41.7)",
+          "oklch(62% 0.124 41.7)",
+          "oklch(74% 0.099 41.7)",
+          "oklch(86% 0.062 41.7)",
+          "oklch(95% 0.027 41.7)"
+        ]
+      },
+      "page": {
+        "role": "neutral",
+        "displayName": "米白底纸",
+        "tonalRamp": [
+          "oklch(15% 0.003 84.6)",
+          "oklch(26% 0.006 84.6)",
+          "oklch(38% 0.009 84.6)",
+          "oklch(50% 0.011 84.6)",
+          "oklch(62% 0.011 84.6)",
+          "oklch(74% 0.009 84.6)",
+          "oklch(86% 0.006 84.6)",
+          "oklch(95% 0.003 84.6)"
+        ]
+      },
+      "surface": {
+        "role": "neutral",
+        "displayName": "面板纸白",
+        "tonalRamp": [
+          "oklch(15% 0.002 80.7)",
+          "oklch(26% 0.004 80.7)",
+          "oklch(38% 0.006 80.7)",
+          "oklch(50% 0.007 80.7)",
+          "oklch(62% 0.007 80.7)",
+          "oklch(74% 0.006 80.7)",
+          "oklch(86% 0.004 80.7)",
+          "oklch(95% 0.002 80.7)"
+        ]
+      },
+      "summary": {
+        "role": "neutral",
+        "displayName": "浅砂摘要",
+        "tonalRamp": [
+          "oklch(15% 0.008 80.7)",
+          "oklch(26% 0.015 80.7)",
+          "oklch(38% 0.024 80.7)",
+          "oklch(50% 0.030 80.7)",
+          "oklch(62% 0.030 80.7)",
+          "oklch(74% 0.024 80.7)",
+          "oklch(86% 0.015 80.7)",
+          "oklch(95% 0.007 80.7)"
+        ]
+      },
+      "line": {
+        "role": "neutral",
+        "displayName": "砂色细线",
+        "tonalRamp": [
+          "oklch(15% 0.006 78.2)",
+          "oklch(26% 0.012 78.2)",
+          "oklch(38% 0.019 78.2)",
+          "oklch(50% 0.023 78.2)",
+          "oklch(62% 0.023 78.2)",
+          "oklch(74% 0.018 78.2)",
+          "oklch(86% 0.012 78.2)",
+          "oklch(95% 0.005 78.2)"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "正文深褐",
+        "tonalRamp": [
+          "oklch(15% 0.003 78.1)",
+          "oklch(26% 0.006 78.1)",
+          "oklch(38% 0.010 78.1)",
+          "oklch(50% 0.012 78.1)",
+          "oklch(62% 0.012 78.1)",
+          "oklch(74% 0.010 78.1)",
+          "oklch(86% 0.006 78.1)",
+          "oklch(95% 0.003 78.1)"
+        ]
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "次级褐灰",
+        "tonalRamp": [
+          "oklch(15% 0.008 69.2)",
+          "oklch(26% 0.014 69.2)",
+          "oklch(38% 0.022 69.2)",
+          "oklch(50% 0.027 69.2)",
+          "oklch(62% 0.027 69.2)",
+          "oklch(74% 0.022 69.2)",
+          "oklch(86% 0.014 69.2)",
+          "oklch(95% 0.006 69.2)"
+        ]
+      },
+      "ready": {
+        "role": "secondary",
+        "displayName": "就绪绿",
+        "tonalRamp": [
+          "oklch(15% 0.019 152.1)",
+          "oklch(26% 0.035 152.1)",
+          "oklch(38% 0.055 152.1)",
+          "oklch(50% 0.068 152.1)",
+          "oklch(62% 0.068 152.1)",
+          "oklch(74% 0.054 152.1)",
+          "oklch(86% 0.034 152.1)",
+          "oklch(95% 0.015 152.1)"
+        ]
+      },
+      "pending": {
+        "role": "secondary",
+        "displayName": "待处理赭",
+        "tonalRamp": [
+          "oklch(15% 0.032 50.1)",
+          "oklch(26% 0.059 50.1)",
+          "oklch(38% 0.092 50.1)",
+          "oklch(50% 0.114 50.1)",
+          "oklch(62% 0.114 50.1)",
+          "oklch(74% 0.091 50.1)",
+          "oklch(86% 0.057 50.1)",
+          "oklch(95% 0.025 50.1)"
+        ]
+      },
+      "unknown": {
+        "role": "neutral",
+        "displayName": "待查询灰褐",
+        "tonalRamp": [
+          "oklch(15% 0.010 79.7)",
+          "oklch(26% 0.019 79.7)",
+          "oklch(38% 0.029 79.7)",
+          "oklch(50% 0.036 79.7)",
+          "oklch(62% 0.036 79.7)",
+          "oklch(74% 0.029 79.7)",
+          "oklch(86% 0.018 79.7)",
+          "oklch(95% 0.008 79.7)"
+        ]
+      },
+      "plot": {
+        "role": "neutral",
+        "displayName": "绘图区暖白",
+        "tonalRamp": [
+          "oklch(15% 0.004 82.4)",
+          "oklch(26% 0.007 82.4)",
+          "oklch(38% 0.011 82.4)",
+          "oklch(50% 0.013 82.4)",
+          "oklch(62% 0.013 82.4)",
+          "oklch(74% 0.010 82.4)",
+          "oklch(86% 0.007 82.4)",
+          "oklch(95% 0.003 82.4)"
+        ]
+      },
+      "grid": {
+        "role": "neutral",
+        "displayName": "网格浅砂",
+        "tonalRamp": [
+          "oklch(15% 0.007 83.4)",
+          "oklch(26% 0.013 83.4)",
+          "oklch(38% 0.020 83.4)",
+          "oklch(50% 0.025 83.4)",
+          "oklch(62% 0.025 83.4)",
+          "oklch(74% 0.020 83.4)",
+          "oklch(86% 0.012 83.4)",
+          "oklch(95% 0.005 83.4)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "body": {
+        "displayName": "正文",
+        "purpose": "通用控件与读数"
+      },
+      "title": {
+        "displayName": "页面标题",
+        "purpose": "页首"
+      },
+      "heading": {
+        "displayName": "面板标题",
+        "purpose": "相关数据分组"
+      },
+      "count": {
+        "displayName": "就绪计数",
+        "purpose": "已就绪动作数量"
+      }
+    },
+    "breakpoints": [
+      {
+        "name": "诊断面板转为并排的最小宽度",
+        "value": "760px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "主要操作",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "刷新状态",
+      "html": "<button class=\"ds-primary\">刷新状态</button>",
+      "css": ".ds-primary{font:700 10pt \"Microsoft YaHei UI\",sans-serif;background:#965032;color:white;border:1px solid #965032;border-radius:5px;padding:5px 12px;min-height:20px}.ds-primary:hover{background:#784023}.ds-primary:focus-visible{outline:2px solid #a04b28;outline-offset:1px}.ds-primary:disabled{background:#eee7dc;border-color:#ded3c3;color:#766958}"
+    },
+    {
+      "name": "普通操作",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "模型演示",
+      "html": "<button class=\"ds-button\">模型演示</button>",
+      "css": ".ds-button{font:10pt \"Microsoft YaHei UI\",sans-serif;color:#493a2d;background:#fffcf7;border:1px solid #ccbfad;border-radius:5px;padding:5px 12px}.ds-button:hover{border-color:#aa856a;background:#f7efdf}.ds-button:focus-visible{outline:1px solid #a04b28}.ds-button:active{background:#ead8c2}"
+    },
+    {
+      "name": "来源选择",
+      "kind": "input",
+      "refersTo": "source-select",
+      "description": "数据来源下拉框",
+      "html": "<select class=\"ds-select\" aria-label=\"数据来源\"><option>模拟 · 换机待标定</option><option>串口设备</option></select>",
+      "css": ".ds-select{font:10pt \"Microsoft YaHei UI\",sans-serif;color:#493a2d;background:#fffcf7;border:1px solid #ccbfad;border-radius:5px;padding:5px 12px}.ds-select:hover{border-color:#aa856a;background:#f7efdf}.ds-select:focus-visible{outline:1px solid #a04b28}"
+    },
+    {
+      "name": "页导航",
+      "kind": "nav",
+      "refersTo": "page-tab",
+      "description": "活动页签",
+      "html": "<nav class=\"ds-nav\" aria-label=\"工作台\"><span aria-current=\"page\">设备诊断</span><span>波形分析</span></nav>",
+      "css": ".ds-nav{display:flex;background:#fffaf2;color:#65594a;font:10pt \"Microsoft YaHei UI\",sans-serif}.ds-nav span{padding:11px 18px 9px;border-bottom:2px solid transparent}.ds-nav span:hover{background:#f1e7d9}.ds-nav [aria-current]{color:#914624;border-color:#a44e2b;font-weight:700}"
+    },
+    {
+      "name": "内容面板",
+      "kind": "card",
+      "refersTo": "panel",
+      "description": "读数与工具分组",
+      "html": "<section class=\"ds-panel\"><strong>板卡与采样</strong><p>PWM 输出　 <b>PWM 关闭</b></p></section>",
+      "css": ".ds-panel{background:#fffcf7;border:1px solid #dfd5c6;border-radius:9px;color:#34302a;padding:16px;font:10pt \"Microsoft YaHei UI\",sans-serif}.ds-panel strong{font-size:17px;color:#40352c}.ds-panel p{margin:10px 0 0}"
+    },
+    {
+      "name": "就绪标记",
+      "kind": "custom",
+      "refersTo": "status-ready",
+      "description": "色点与文字成对显示",
+      "html": "<span class=\"ds-ready\">已就绪</span>",
+      "css": ".ds-ready{display:inline-flex;align-items:center;gap:6px;color:#396345;font:10pt \"Microsoft YaHei UI\",sans-serif}.ds-ready::before{content:\"\";width:5px;height:5px;border-radius:50%;background:#396345;border:3px solid #e2ecd9}"
+    }
+  ],
+  "narrative": {
+    "northStar": "浅暖色工程图册",
+    "overview": "设备诊断与波形分析共用米白底纸、纸白面板和深褐文字。陶土色标出当前页、主要操作和就绪计数。台架读数、单位与来源在同一视线内可辨。",
+    "keyCharacteristics": [
+      "平面分区靠明度与细线建立层次。",
+      "状态由文字和色点共同表达。",
+      "波形按通道分色，基线与候选按线型区分。"
+    ],
+    "rules": [],
+    "dos": [
+      "保留表格状态文字以及波形图例中的来源标注。"
+    ],
+    "donts": [
+      "避免用单一色相区分基线与候选。"
+    ]
+  }
+}

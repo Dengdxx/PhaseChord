@@ -1,0 +1,660 @@
+#include "cli/cli.hpp"
+#include "serial_session.hpp"
+#include "wave_export.hpp"
+#include "wave_page.hpp"
+
+#include <QApplication>
+#include <QColor>
+#include <QCommandLineParser>
+#include <QComboBox>
+#include <QDateTime>
+#include <QFile>
+#include <QFileDialog>
+#include <QFont>
+#include <QFrame>
+#include <QGridLayout>
+#include <QHash>
+#include <QHeaderView>
+#include <QHBoxLayout>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QLabel>
+#include <QIcon>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPixmap>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QResizeEvent>
+#include <QScreen>
+#include <QScrollArea>
+#include <QSerialPortInfo>
+#include <QStackedWidget>
+#include <QTabBar>
+#include <QTableWidget>
+#include <QToolButton>
+#include <QVBoxLayout>
+#include <QWidget>
+
+#include <array>
+#include <cstdio>
+#include <string_view>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
+
+using namespace Qt::StringLiterals;
+
+namespace {
+using Source = SerialSession::Source;
+
+const std::array<const char*, 7> kActions{
+    "current", "position", "r", "l", "commutation", "encoder", "cogging"};
+const std::array<const char16_t*, 7> kActionNames{
+    u"电流闭环", u"位置闭环", u"相电阻标定", u"相电感标定", u"换相标定", u"编码器修正", u"齿槽力矩标定"};
+const std::array<const char16_t*, 5> kFieldNames{
+    u"PWM 输出", u"快环样本", u"编码器与位置", u"相电流 A / B / C", u"固件版本"};
+
+bool Truth(const QJsonValue& value) {
+  return value.toBool() || value.toInt() != 0;
+}
+
+QString AxisStateName(const QString& state) {
+  static const QHash<QString, QString> names{
+      {u"idle"_s, u"空闲"_s}, {u"current"_s, u"电流闭环"_s}, {u"position"_s, u"位置闭环"_s},
+      {u"calibration"_s, u"标定中"_s}, {u"fault"_s, u"故障"_s},
+      {u"pwm_test"_s, u"PWM 测试"_s}, {u"stopping"_s, u"正在停止"_s}};
+  return names.value(state, state);
+}
+
+QLabel* Label(const QString& text, const QString& role = {}) {
+  auto* label = new QLabel(text);
+  label->setObjectName(role);
+  label->setTextFormat(Qt::PlainText);
+  return label;
+}
+
+QFrame* Card(const QString& role = u"card"_s) {
+  auto* frame = new QFrame;
+  frame->setObjectName(role);
+  return frame;
+}
+
+QIcon BrandMark() {
+  QPixmap pixmap(128, 128);
+  pixmap.fill(Qt::transparent);
+  QPainter painter(&pixmap);
+  painter.setRenderHint(QPainter::Antialiasing);
+  painter.scale(4, 4);
+  painter.setPen(Qt::NoPen);
+  painter.setBrush(QColor("#e5b07e"));
+  painter.drawRoundedRect(QRectF(0, 0, 32, 32), 7, 7);
+  painter.setBrush(QColor("#513521"));
+  QPainterPath mark;
+  mark.moveTo(8, 25);
+  mark.lineTo(12, 7);
+  mark.lineTo(20, 7);
+  mark.cubicTo(29, 7, 26, 20, 17, 20);
+  mark.lineTo(13, 20);
+  mark.lineTo(12, 25);
+  mark.closeSubpath();
+  mark.moveTo(14, 16);
+  mark.lineTo(18, 16);
+  mark.cubicTo(21, 16, 23, 11, 19, 11);
+  mark.lineTo(15, 11);
+  mark.closeSubpath();
+  painter.drawPath(mark);
+  painter.end();
+  return QIcon(pixmap);
+}
+
+class Workbench : public QWidget {
+ public:
+  explicit Workbench(Source initial) {
+    QFile hints_file(u":/ready-hints.zh.json"_s);
+    if (hints_file.open(QIODevice::ReadOnly)) {
+      hints_ = QJsonDocument::fromJson(hints_file.readAll()).object();
+    }
+    setObjectName(u"root"_s);
+    setWindowTitle(u"PhaseChord · 单轴伺服工作台"_s);
+    setWindowIcon(BrandMark());
+    QFile style(u":/art/workbench.qss"_s);
+    if (style.open(QIODevice::ReadOnly)) { setStyleSheet(QString::fromUtf8(style.readAll())); }
+
+    auto* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    layout->addWidget(BuildBanner());
+    pages_ = new QStackedWidget;
+    layout->addWidget(pages_, 1);
+    auto* device = new QWidget;
+    auto* device_layout = new QVBoxLayout(device);
+    device_layout->setContentsMargins(24, 12, 24, 10);
+    device_layout->setSpacing(12);
+    device_layout->addWidget(BuildConnection());
+    auto* scroll = new QScrollArea;
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    scroll->viewport()->setObjectName(u"scrollViewport"_s);
+    auto* content = new QWidget;
+    content->setObjectName(u"scrollContent"_s);
+    auto* content_layout = new QVBoxLayout(content);
+    content_layout->setContentsMargins(0, 0, 0, 0);
+    content_layout->setSpacing(14);
+    content_layout->addWidget(BuildSummary());
+    panels_ = new QBoxLayout(QBoxLayout::LeftToRight);
+    panels_->setContentsMargins(0, 0, 0, 0);
+    panels_->setSpacing(15);
+    panels_->addWidget(BuildReadiness(), 7);
+    panels_->addWidget(BuildTelemetry(), 5);
+    content_layout->addLayout(panels_, 1);
+    scroll->setWidget(content);
+    device_layout->addWidget(scroll, 1);
+    footer_ = Label({}, u"muted"_s);
+    footer_->setWordWrap(true);
+    device_layout->addWidget(footer_);
+    pages_->addWidget(device);
+    waves_ = new WavePage;
+    pages_->addWidget(waves_);
+    connect(nav_, &QTabBar::currentChanged, this, [this](int index) {
+      pages_->setCurrentIndex(index);
+      if (index == 1 && !waves_loaded_) { waves_loaded_ = waves_->openDemo(); }
+      UpdateButtons();
+    });
+    connect(read_trace_, &QPushButton::clicked, this, [this] {
+      trace_parent_ = QFileDialog::getExistingDirectory(this, u"选择录波保存位置（将新建试验目录）"_s);
+      if (!trace_parent_.isEmpty()) {
+        session_.downloadTrace();
+        if (session_.busy()) { footer_->setText(u"正在读取板上已完成的录波…"_s); }
+      }
+    });
+    connect(&session_, &SerialSession::traceDownloadFailed, this,
+            [this](const QString& reason) { footer_->setText(reason); });
+    connect(&session_, &SerialSession::traceDownloaded, this, [this](double tick_hz, const QJsonArray& rows) {
+      QString error;
+      const auto dir = wave::saveBoardTrace(trace_parent_, tick_hz, rows, error);
+      if (dir.isEmpty()) { footer_->setText(error); return; }
+      showWaves(dir, {});
+    });
+
+    connect(&session_, &SerialSession::reply, this, [this](const QString& action, const QJsonObject& reply) {
+      if (action == u"info"_s) { ShowInfo(reply); }
+      else if (action == u"status"_s) { ShowStatus(reply); }
+      else { ShowReadiness(action, reply); }
+    });
+    connect(&session_, &SerialSession::busyChanged, this, [this](bool busy) {
+      UpdateButtons();
+      if (busy) {
+        footer_->setText(u"正在查询板卡、采样与各动作的就绪条件…"_s);
+      } else if (session_.connected()) {
+        footer_->setText(u"更新于 %1　·　只读诊断"_s.arg(QTime::currentTime().toString(u"HH:mm:ss"_s)));
+      }
+    });
+    connect(&session_, &SerialSession::disconnected, this, [this](const QString& reason) {
+      ResetDisplay();
+      UpdateButtons();
+      footer_->setText(reason);
+    });
+    connect(source_, &QComboBox::currentIndexChanged, this, [this] { SelectSource(); });
+    connect(refresh_, &QPushButton::clicked, this, [this] { Refresh(); });
+    connect(scan_ports_, &QPushButton::clicked, this, [this] { ScanPorts(); });
+    connect(port_, &QComboBox::currentIndexChanged, this, [this] { UpdateButtons(); });
+    connect(connect_, &QPushButton::clicked, this, [this] {
+      if (session_.connected()) {
+        session_.close();
+        ResetDisplay();
+        footer_->setText(u"串口已断开。"_s);
+      } else {
+        ResetDisplay();
+        if (session_.open(port_->currentData().toString())) { Refresh(); }
+      }
+      UpdateButtons();
+    });
+
+    source_->setCurrentIndex(source_->findData(static_cast<int>(initial)));
+  }
+
+  SerialSession& session() { return session_; }
+
+  bool showWaves(const QString& baseline, const QString& candidate) {
+    const bool loaded = baseline.isEmpty() ? waves_->openDemo() : waves_->openBaseline(baseline);
+    waves_loaded_ = true;
+    nav_->setCurrentIndex(1);
+    return loaded && (candidate.isEmpty() || waves_->openCandidate(candidate));
+  }
+
+ protected:
+  void resizeEvent(QResizeEvent* event) override {
+    QWidget::resizeEvent(event);
+    panels_->setDirection(event->size().width() < 760 ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+  }
+
+ private:
+  QFrame* BuildBanner() {
+    auto* frame = Card(u"banner"_s);
+    auto* row = new QHBoxLayout(frame);
+    row->setContentsMargins(24, 5, 24, 5);
+    row->setSpacing(10);
+    auto* logo = Label({});
+    logo->setPixmap(windowIcon().pixmap(QSize(28, 28), devicePixelRatioF()));
+    row->addWidget(logo);
+    row->addWidget(Label(u"PhaseChord"_s, u"brand"_s));
+    row->addSpacing(24);
+    nav_ = new QTabBar;
+    nav_->setObjectName(u"pageNav"_s);
+    nav_->setDrawBase(false);
+    nav_->addTab(u"设备诊断"_s);
+    nav_->addTab(u"波形分析"_s);
+    row->addWidget(nav_);
+    row->addStretch();
+    connection_ = Label({}, u"connection"_s);
+    row->addWidget(connection_);
+    return frame;
+  }
+
+  QFrame* BuildConnection() {
+    auto* frame = new QFrame;
+    auto* layout = new QVBoxLayout(frame);
+    layout->setContentsMargins(0, 0, 0, 0);
+    auto* row = new QHBoxLayout;
+    row->setSpacing(10);
+    row->addWidget(Label(u"设备诊断"_s, u"title"_s));
+    row->addStretch();
+    row->addWidget(Label(u"数据来源"_s, u"muted"_s));
+    source_ = new QComboBox;
+    source_->addItem(u"真实串口"_s, static_cast<int>(Source::Serial));
+    source_->addItem(u"模拟 · 已标定"_s, static_cast<int>(Source::Calibrated));
+    source_->addItem(u"模拟 · 换机待标定"_s, static_cast<int>(Source::Replacement));
+    row->addWidget(source_);
+    refresh_ = new QPushButton(u"刷新状态"_s);
+    refresh_->setObjectName(u"primary"_s);
+    row->addWidget(refresh_);
+    layout->addLayout(row);
+
+    port_controls_ = new QWidget;
+    auto* port_row = new QHBoxLayout(port_controls_);
+    port_row->setContentsMargins(0, 0, 0, 0);
+    port_row->setSpacing(10);
+    port_row->addWidget(Label(u"端口"_s, u"muted"_s));
+    port_ = new QComboBox;
+    port_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    port_->setMinimumContentsLength(10);
+    port_row->addWidget(port_, 1);
+    scan_ports_ = new QPushButton(u"重扫端口"_s);
+    port_row->addWidget(scan_ports_);
+    connect_ = new QPushButton(u"连接"_s);
+    connect_->setObjectName(u"primary"_s);
+    port_row->addWidget(connect_);
+    read_trace_ = new QPushButton(u"读取板上录波"_s);
+    read_trace_->setToolTip(u"读取已完成的 64 点记录，保存并打开波形。"_s);
+    port_row->addWidget(read_trace_);
+    layout->addWidget(port_controls_);
+    return frame;
+  }
+
+  QFrame* BuildSummary() {
+    auto* frame = Card(u"summary"_s);
+    auto* row = new QHBoxLayout(frame);
+    row->setContentsMargins(22, 12, 22, 13);
+    row->setSpacing(18);
+    const std::array<QString, 4> labels{u"动作已就绪"_s, u"轴状态"_s, u"快环采样"_s, u"保护状态"_s};
+    for (size_t i = 0; i < labels.size(); ++i) {
+      if (i) {
+        auto* line = Card(u"divider"_s);
+        line->setFixedSize(1, 36);
+        row->addWidget(line);
+      }
+      auto* metric = new QVBoxLayout;
+      metric->setSpacing(3);
+      metric->setAlignment(Qt::AlignVCenter);
+      metric->addWidget(Label(labels[i], u"summaryLabel"_s));
+      metrics_[i] = Label(u"—"_s, i ? u"summaryValue"_s : u"summaryCount"_s);
+      metric->addWidget(metrics_[i]);
+      row->addLayout(metric, 1);
+    }
+    return frame;
+  }
+
+  QFrame* BuildReadiness() {
+    auto* frame = Card();
+    auto* layout = new QVBoxLayout(frame);
+    layout->setContentsMargins(16, 16, 16, 12);
+    layout->addWidget(Label(u"动作就绪"_s, u"heading"_s));
+    readiness_ = new QTableWidget(static_cast<int>(kActions.size()), 2, frame);
+    readiness_->setHorizontalHeaderLabels({u"动作"_s, u"状态"_s});
+    readiness_->setIconSize(QSize(12, 12));
+    readiness_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    readiness_->setSelectionMode(QAbstractItemView::SingleSelection);
+    readiness_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    readiness_->setAlternatingRowColors(false);
+    readiness_->setShowGrid(false);
+    readiness_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    readiness_->verticalHeader()->hide();
+    readiness_->verticalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    readiness_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    readiness_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    readiness_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Fixed);
+    readiness_->setColumnWidth(1, 120);
+    for (int row = 0; row < readiness_->rowCount(); ++row) {
+      readiness_->setItem(row, 0, new QTableWidgetItem(QString::fromUtf16(kActionNames[row])));
+      readiness_->setItem(row, 1, new QTableWidgetItem);
+    }
+    readiness_->horizontalHeader()->ensurePolished();
+    readiness_->setMinimumHeight(readiness_->rowCount() * 40 +
+                                readiness_->horizontalHeader()->sizeHint().height() + 2);
+    layout->addWidget(readiness_, 1);
+    connect(readiness_, &QTableWidget::currentCellChanged, this, [this] { ShowSelectedAction(); });
+    return frame;
+  }
+
+  QFrame* BuildTelemetry() {
+    auto* frame = Card();
+    auto* layout = new QVBoxLayout(frame);
+    layout->setContentsMargins(18, 16, 18, 14);
+    layout->setSpacing(10);
+    layout->addWidget(Label(u"动作详情"_s, u"heading"_s));
+    auto* next_step = Card(u"nextStep"_s);
+    auto* detail_layout = new QVBoxLayout(next_step);
+    detail_layout->setContentsMargins(13, 9, 13, 10);
+    detail_layout->setSpacing(5);
+    next_title_ = Label({}, u"nextTitle"_s);
+    next_text_ = Label({});
+    next_text_->setWordWrap(true);
+    next_text_->setMinimumHeight(40);
+    next_text_->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+    detail_layout->addWidget(next_title_);
+    detail_layout->addWidget(next_text_);
+    layout->addWidget(next_step);
+    readiness_->setCurrentCell(0, 0);
+    layout->addSpacing(5);
+    layout->addWidget(Label(u"板卡与采样"_s, u"heading"_s));
+    auto* fields = new QGridLayout;
+    fields->setHorizontalSpacing(12);
+    fields->setVerticalSpacing(9);
+    for (int i = 0; i < static_cast<int>(kFieldNames.size()); ++i) {
+      fields->addWidget(Label(QString::fromUtf16(kFieldNames[i]), u"muted"_s), i, 0, Qt::AlignTop);
+      values_[i] = Label({}, u"fieldValue"_s);
+      values_[i]->setWordWrap(true);
+      values_[i]->setTextInteractionFlags(Qt::TextSelectableByMouse);
+      fields->addWidget(values_[i], i, 1);
+    }
+    fields->setColumnStretch(1, 1);
+    layout->addSpacing(4);
+    layout->addLayout(fields);
+    auto* details_button = new QToolButton;
+    details_button->setObjectName(u"disclosure"_s);
+    details_button->setText(u"协议与原始数据"_s);
+    details_button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    details_button->setArrowType(Qt::RightArrow);
+    details_button->setCheckable(true);
+    details_button->setAutoRaise(true);
+    layout->addSpacing(8);
+    layout->addWidget(details_button, 0, Qt::AlignLeft);
+    details_ = new QPlainTextEdit;
+    details_->setReadOnly(true);
+    details_->setMinimumHeight(110);
+    details_->hide();
+    layout->addWidget(details_, 1);
+    auto* spacer = new QWidget;
+    layout->addWidget(spacer, 1);
+    connect(details_button, &QToolButton::toggled, this, [this, details_button, spacer](bool open) {
+      details_button->setArrowType(open ? Qt::DownArrow : Qt::RightArrow);
+      details_->setVisible(open);
+      spacer->setVisible(!open);
+    });
+    return frame;
+  }
+
+  void ScanPorts() {
+    const QString selected = port_->currentData().toString();
+    port_->clear();
+    const auto ports = QSerialPortInfo::availablePorts();
+    for (const auto& port : ports) {
+      const QString description = port.description();
+      port_->addItem(description.isEmpty() ? port.portName() :
+                     u"%1 · %2"_s.arg(port.portName(), description), port.portName());
+    }
+    if (port_->count() == 0) { port_->addItem(u"未检测到串口"_s); }
+    const int index = port_->findData(selected);
+    if (index >= 0) { port_->setCurrentIndex(index); }
+    UpdateButtons();
+  }
+
+  void SelectSource() {
+    const auto source = static_cast<Source>(source_->currentData().toInt());
+    session_.select(source);
+    ResetDisplay();
+    if (source == Source::Serial) {
+      ScanPorts();
+      footer_->setText(u"选择 CH343P 对应的串口并连接。"_s);
+    } else {
+      Refresh();
+    }
+    UpdateButtons();
+  }
+
+  void Refresh() {
+    if (!session_.connected()) { return; }
+    ResetDisplay();
+    session_.refresh();
+  }
+
+  void UpdateButtons() {
+    const auto source = static_cast<Source>(source_->currentData().toInt());
+    const bool real = source == Source::Serial;
+    const bool connected = session_.connected();
+    port_controls_->setVisible(real);
+    port_->setEnabled(!connected);
+    scan_ports_->setEnabled(!connected);
+    connect_->setEnabled(connected || !port_->currentData().toString().isEmpty());
+    connect_->setText(connected ? u"断开"_s : u"连接"_s);
+    refresh_->setEnabled(connected && !session_.busy());
+    read_trace_->setEnabled(real && connected && !session_.busy());
+    if (nav_->currentIndex() == 1) {
+      connection_->setText(u"录波回放"_s);
+      return;
+    }
+    connection_->setText(real ? (connected ? u"串口已连接"_s : u"串口未连接"_s) :
+                         (source == Source::Calibrated ? u"模拟设备 · 已标定"_s : u"模拟设备 · 换机待标定"_s));
+  }
+
+  void ResetDisplay() {
+    info_reply_ = {};
+    status_reply_ = {};
+    readiness_replies_ = {};
+    details_->clear();
+    metrics_[3]->setStyleSheet({});
+    for (auto* metric : metrics_) { metric->setText(u"—"_s); }
+    for (auto* value : values_) { value->setText(u"—"_s); }
+    for (int row = 0; row < readiness_->rowCount(); ++row) {
+      SetReadiness(row, u"待查询"_s, {}, QColor(u"#726550"_s), QColor(u"#eee7db"_s));
+    }
+  }
+
+  void SetReadiness(int row, const QString& text, const QString& reason,
+                    const QColor& ink, const QColor& background) {
+    auto* item = readiness_->item(row, 1);
+    item->setText(text);
+    item->setForeground(ink);
+    QPixmap dot(24, 24);
+    dot.fill(Qt::transparent);
+    QPainter painter(&dot);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(background);
+    painter.drawEllipse(QRectF(1, 1, 22, 22));
+    painter.setBrush(ink);
+    painter.drawEllipse(QRectF(7, 7, 10, 10));
+    painter.end();
+    item->setIcon(QIcon(dot));
+    reasons_[row] = reason;
+    if (row == readiness_->currentRow()) { ShowSelectedAction(); }
+  }
+
+  void ShowSelectedAction() {
+    const int row = readiness_->currentRow();
+    if (row < 0) { return; }
+    next_title_->setText(QString::fromUtf16(kActionNames[row]));
+    const auto* status = readiness_->item(row, 1);
+    next_title_->setStyleSheet(u"color: %1;"_s.arg(status->foreground().color().name()));
+    next_text_->setText(reasons_[row].isEmpty() ? u"等待就绪查询。"_s : reasons_[row]);
+  }
+
+  void ShowInfo(const QJsonObject& object) {
+    info_reply_ = object;
+    values_[4]->setText(object.value(u"fw"_s).toVariant().toString());
+    if (values_[4]->text().isEmpty()) { values_[4]->setText(u"—"_s); }
+    UpdateDetails();
+  }
+
+  void ShowStatus(const QJsonObject& object) {
+    const auto state = object.value(u"state"_s).toString();
+    const auto pwm = Truth(object.value(u"pwm"_s)) ? u"PWM 已启用"_s :
+        (Truth(object.value(u"armed"_s)) ? u"PWM 待启用"_s : u"PWM 关闭"_s);
+    values_[0]->setText(pwm);
+    values_[1]->setText(Truth(object.value(u"fresh"_s)) ? u"采样有效"_s : u"样本过期"_s);
+    values_[2]->setText(u"%1 / %2"_s.arg(Truth(object.value(u"encoder_valid"_s)) ? u"编码器有效"_s : u"编码器异常"_s,
+                                        Truth(object.value(u"position_valid"_s)) ? u"位置有效"_s : u"位置无效"_s));
+    const auto currents = object.value(u"current_valid"_s).toArray();
+    QStringList phases;
+    for (const auto& current : currents) { phases.append(Truth(current) ? u"有效"_s : u"无效"_s); }
+    values_[3]->setText(phases.isEmpty() ? u"旧固件未提供"_s : phases.join(u" / "_s));
+    metrics_[1]->setText(AxisStateName(state));
+    const auto hz = object.value(u"pwm_hz"_s);
+    metrics_[2]->setText(hz.isDouble() ? u"%1 kHz"_s.arg(hz.toDouble() / 1000, 0, 'g', 6) : u"—"_s);
+    metrics_[3]->setText(Truth(object.value(u"board_fault"_s)) ? u"板级故障"_s :
+                         (Truth(object.value(u"fault"_s)) ? u"轴故障"_s : u"无故障"_s));
+    metrics_[3]->setStyleSheet(Truth(object.value(u"board_fault"_s)) || Truth(object.value(u"fault"_s))
+                              ? u"color: #a32c1d;"_s : QString{});
+    status_reply_ = object;
+    UpdateDetails();
+  }
+
+  void UpdateDetails() {
+    const QJsonObject data{{u"info"_s, info_reply_}, {u"status"_s, status_reply_}, {u"ready"_s, readiness_replies_}};
+    details_->setPlainText(QString::fromUtf8(QJsonDocument(data).toJson()));
+  }
+
+  void ShowReadiness(const QString& action, const QJsonObject& object) {
+    for (int row = 0; row < static_cast<int>(kActions.size()); ++row) {
+      if (action != QString::fromLatin1(kActions[row])) { continue; }
+      readiness_replies_.insert(action, object);
+      if (readiness_replies_.size() == static_cast<qsizetype>(kActions.size())) {
+        int ready = 0;
+        for (const auto& reply : readiness_replies_) {
+          if (reply.toObject().value(u"ready"_s).toBool()) { ++ready; }
+        }
+        metrics_[0]->setText(u"%1 / %2"_s.arg(ready).arg(kActions.size()));
+      }
+      UpdateDetails();
+      const QColor neutral(u"#eee7db"_s);
+      if (!object.value(u"ok"_s).toBool()) {
+        SetReadiness(row, u"不支持"_s, u"固件未提供 ready 查询。"_s, QColor(u"#726550"_s), neutral);
+      } else if (object.value(u"ready"_s).toBool()) {
+        SetReadiness(row, u"已就绪"_s, u"固件就绪检查通过"_s, QColor(u"#396345"_s), QColor(u"#e2ecd9"_s));
+      } else {
+        const auto reason = object.value(u"reason"_s).toString();
+        SetReadiness(row, u"待处理"_s, hints_.value(reason).toString(reason),
+                     QColor(u"#914919"_s), QColor(u"#fae5c7"_s));
+      }
+      return;
+    }
+  }
+
+  SerialSession session_;
+  QTabBar* nav_;
+  QStackedWidget* pages_;
+  WavePage* waves_;
+  bool waves_loaded_ = false;
+  QPushButton* read_trace_;
+  QString trace_parent_;
+  std::array<QLabel*, 4> metrics_{};
+  QJsonObject hints_;
+  QJsonObject info_reply_;
+  QJsonObject status_reply_;
+  QJsonObject readiness_replies_;
+  QComboBox* source_;
+  QComboBox* port_;
+  QWidget* port_controls_;
+  QLabel* connection_;
+  QLabel* footer_;
+  QPushButton* connect_;
+  QPushButton* refresh_;
+  QPushButton* scan_ports_;
+  QTableWidget* readiness_;
+  QPlainTextEdit* details_;
+  QLabel* next_title_;
+  QLabel* next_text_;
+  QBoxLayout* panels_;
+  std::array<QLabel*, kFieldNames.size()> values_{};
+  std::array<QString, kActions.size()> reasons_{};
+};
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc > 1 && std::string_view(argv[1]) == "--cli") {
+    QCoreApplication app(argc, argv);
+    return bench::runCli(app.arguments().mid(2));
+  }
+#ifdef Q_OS_WIN
+  // Older Windows allocates a private console for Explorer launches.
+  DWORD processId;
+  if (GetConsoleProcessList(&processId, 1) == 1 && processId == GetCurrentProcessId()) { FreeConsole(); }
+#endif
+  QApplication app(argc, argv);
+  app.setStyle(u"Fusion"_s);
+#ifdef Q_OS_WIN
+  app.setFont(QFont(u"Microsoft YaHei UI"_s, 10));
+#endif
+  QCommandLineParser parser;
+  parser.setApplicationDescription(u"PhaseChord workbench. Use --cli [command ...] for bench commands."_s);
+  parser.addHelpOption();
+  const QCommandLineOption gui(u"gui"_s, u"Open a GUI page: device (default) or wave."_s);
+  parser.addOption(gui);
+  parser.addPositionalArgument(u"page"_s, u"Page to open with --gui."_s, u"[device|wave]"_s);
+  const QCommandLineOption demo(u"demo"_s, u"Demo scene: calibrated or replacement."_s, u"scene"_s,
+                                u"calibrated"_s);
+  const QCommandLineOption screenshot(u"screenshot"_s, u"Save a demo PNG and exit."_s, u"file"_s);
+  const QCommandLineOption wave(u"wave"_s, u"Open the waveform view (motor model demo by default)."_s);
+  const QCommandLineOption baseline({u"trace"_s, u"baseline"_s}, u"Baseline CSV or CLI trial directory."_s, u"path"_s);
+  const QCommandLineOption candidate(u"candidate"_s, u"Overlay a candidate CSV or trial directory."_s, u"path"_s);
+  parser.addOptions({wave, baseline, candidate});
+  parser.addOption(demo);
+  parser.addOption(screenshot);
+  parser.process(app);
+  const auto pages = parser.positionalArguments();
+  const auto page = pages.value(0);
+  if (pages.size() > 1 || (!pages.isEmpty() && (!parser.isSet(gui) ||
+      (page != u"device"_s && page != u"wave"_s)))) {
+    std::fputs("Usage: --gui [device|wave] or --cli [command ...]\n", stderr);
+    return 2;
+  }
+  const auto scene = parser.value(demo);
+  if (scene != u"calibrated"_s && scene != u"replacement"_s) { parser.showHelp(2); }
+  Workbench window(scene == u"calibrated"_s ? Source::Calibrated : Source::Replacement);
+  if (parser.isSet(candidate) && !parser.isSet(baseline)) { parser.showHelp(2); }
+  const bool open_wave = page == u"wave"_s || parser.isSet(wave) || parser.isSet(baseline);
+  if (page == u"device"_s && open_wave) {
+    std::fputs("Waveform options require the wave page.\n", stderr);
+    return 2;
+  }
+  const bool wave_ok = !open_wave || window.showWaves(parser.value(baseline), parser.value(candidate));
+  if (!wave_ok && parser.isSet(screenshot)) { return 2; }
+  QSize size(open_wave ? 1240 : 1120, open_wave ? 830 : 722);
+  if (const auto* screen = window.screen()) {
+    // Keep space for the native window frame inside the usable desktop.
+    size = size.boundedTo(screen->availableGeometry().size() - QSize(24, 56));
+  }
+  window.resize(size);
+  window.show();
+  if (parser.isSet(screenshot)) {
+    auto save = [&] { app.exit(window.grab().save(parser.value(screenshot), "PNG") ? 0 : 1); };
+    if (open_wave || !window.session().busy()) { QTimer::singleShot(0, &window, save); }
+    else {
+      QObject::connect(&window.session(), &SerialSession::busyChanged, &window, [&, save](bool busy) {
+        if (!busy) { QTimer::singleShot(0, &window, save); }
+      });
+    }
+  }
+  return app.exec();
+}

@@ -1,0 +1,365 @@
+#include "app/config.hpp"
+#include "board/measurement.h"
+
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <cstring>
+#include <limits>
+
+namespace {
+
+using kami::AxisConfig;
+constexpr std::size_t kPageSize = kami::kConfigPageSize;
+constexpr std::size_t kMarkerOffset = kPageSize - 8;
+constexpr std::size_t kHeaderBytes = 20;
+constexpr std::size_t kV1Scalars = 44, kV2Scalars = 64;
+constexpr std::size_t kPayloadBytes = kV2Scalars * 4 + 3 * AxisConfig::kTableSize;
+constexpr std::size_t kEncoderOffset = kHeaderBytes + kV2Scalars * 4;
+constexpr std::size_t kCoggingOffset = kEncoderOffset + AxisConfig::kTableSize;
+using Page = std::array<std::uint8_t, kPageSize>;
+
+struct FakeFlash {
+  std::array<Page, kami::kConfigPageCount> pages;
+  std::array<std::array<bool, kPageSize / 8>, kami::kConfigPageCount> programmed{};
+  int operation_count = 0;
+  int fail_at = -1;
+  int unreadable_page = -1;
+  std::size_t unreadable_offset = 0;
+  bool partial_failure = false;
+
+  FakeFlash() {
+    for (auto& page : pages) { page.fill(0xff); }
+  }
+
+  kami::ConfigFlashIo io() { return {this, Read, Erase, Program}; }
+
+  static bool Read(void* context, unsigned page, std::size_t offset, void* dst,
+                   std::size_t length) {
+    const auto& flash = *static_cast<FakeFlash*>(context);
+    assert(page < flash.pages.size());
+    assert(offset + length <= kPageSize);
+    if (static_cast<int>(page) == flash.unreadable_page &&
+        offset <= flash.unreadable_offset && flash.unreadable_offset < offset + length) {
+      return false;
+    }
+    std::memcpy(dst, flash.pages[page].data() + offset, length);
+    return true;
+  }
+
+  static bool Erase(void* context, unsigned page) {
+    auto& flash = *static_cast<FakeFlash*>(context);
+    assert(page < flash.pages.size());
+    if (flash.operation_count++ == flash.fail_at) {
+      if (flash.partial_failure) {
+        std::memset(flash.pages[page].data(), 0xff, kPageSize / 2);
+      }
+      return false;
+    }
+    flash.pages[page].fill(0xff);
+    flash.programmed[page].fill(false);
+    return true;
+  }
+
+  static bool Program(void* context, unsigned page, std::size_t offset, std::uint64_t word) {
+    auto& flash = *static_cast<FakeFlash*>(context);
+    assert(page < flash.pages.size());
+    assert(offset % 8 == 0 && offset + 8 <= kPageSize);
+    assert(!flash.programmed[page][offset / 8]);
+    const bool fail = flash.operation_count++ == flash.fail_at;
+    const std::size_t count = fail ? (flash.partial_failure ? 4 : 0) : 8;
+    for (std::size_t i = 0; i < count; ++i) {
+      assert(flash.pages[page][offset + i] == 0xff);
+      flash.pages[page][offset + i] = static_cast<std::uint8_t>(word >> (8 * i));
+    }
+    flash.programmed[page][offset / 8] = count != 0;
+    return !fail;
+  }
+};
+
+std::uint32_t ReadWord(const Page& page, std::size_t pos) {
+  std::uint32_t result = 0;
+  for (unsigned i = 0; i < 4; ++i) {
+    result |= static_cast<std::uint32_t>(page[pos + i]) << (8 * i);
+  }
+  return result;
+}
+
+void WriteWord(Page& page, std::size_t pos, std::uint32_t word) {
+  for (unsigned i = 0; i < 4; ++i) { page[pos + i] = static_cast<std::uint8_t>(word >> (8 * i)); }
+}
+
+void FixCrc(Page& page) {
+  // The equivalent MSB-first implementation reflects each input/output byte.
+  std::uint32_t crc = 0xffffffffu;
+  for (std::size_t i = 0; i < kHeaderBytes + ReadWord(page, 8); ++i) {
+    if (i >= 16 && i < 20) { continue; }
+    for (unsigned bit = 0; bit < 8; ++bit) {
+      const bool feedback = ((crc >> 31) ^ (page[i] >> bit)) & 1u;
+      crc <<= 1;
+      if (feedback) { crc ^= 0x04c11db7u; }
+    }
+  }
+  std::uint32_t reflected = 0;
+  for (unsigned i = 0; i < 32; ++i) { reflected |= ((crc >> i) & 1u) << (31 - i); }
+  WriteWord(page, 16, ~reflected);
+}
+
+void TestValidation() {
+  AxisConfig config;
+  assert(kami::ConfigValid(config));
+  assert(config.pole_pairs == 0 && config.commutation_calibrated == 0);
+  assert(config.phase_resistance_ohm == 0 && config.phase_inductance_h == 0);
+  assert(config.bus_voltage_v == 0 && config.torque_constant_nm_per_a == 0);
+  assert(config.current_limit_a == 0 && config.trip_current_a == 0);
+  assert(config.current_zero_valid_mask == 0);
+  assert(config.current_gain_a_per_count[0] == G431_DEFAULT_AMPS_PER_COUNT);
+
+  assert(kami::ConfigSet(config, "pwm_hz", 40000));
+  assert(!kami::ConfigSet(config, "pwm_hz", 25000));
+  assert(kami::ConfigSet(config, "direction", -1));
+  assert(!kami::ConfigSet(config, "direction", 0));
+  assert(!kami::ConfigSet(config, "pole_pairs", 7.5f));
+  assert(!kami::ConfigSet(config, "command_timeout_ms", 10001));
+  assert(!kami::ConfigSet(config, "can_node_id", 128));
+  assert(!kami::ConfigSet(config, "gain_a", 0));
+  assert(!kami::ConfigSet(config, "current_limit_a", -1));
+  assert(!kami::ConfigSet(config, "bus_voltage_v", std::numeric_limits<float>::infinity()));
+  assert(!kami::ConfigSet(config, "electrical_offset_rad", std::numeric_limits<float>::quiet_NaN()));
+  assert(!kami::ConfigSet(config, "unknown", 3));
+  assert(kami::ConfigValid(config));
+
+  float value = 0;
+  config.current_zero_valid_mask = 7;
+  assert(!kami::ConfigSet(config, "current_zero_valid_mask", 0));
+  assert(kami::ConfigSet(config, "offset_b", config.current_offset_counts[1]));
+  assert(config.current_zero_valid_mask == 7);
+  assert(kami::ConfigSet(config, "offset_b", 2032.5f));
+  assert(kami::ConfigSet(config, "gain_b", -.008f));
+  assert(kami::ConfigGet(config, "offset_b", value) && value == 2032.5f);
+  assert(kami::ConfigGet(config, "gain_b", value) && value == -.008f);
+  assert(kami::ConfigGet(config, "current_zero_valid_mask", value) && value == 5);
+  assert(!kami::ConfigGet(config, "unknown", value));
+  config.commutation_calibrated = config.encoder_correction_enabled = config.cogging_enabled = 1;
+  assert(kami::ConfigSet(config,"direction",config.direction));
+  assert(config.commutation_calibrated && config.encoder_correction_enabled && config.cogging_enabled);
+  assert(kami::ConfigSet(config,"direction",-config.direction));
+  assert(!config.commutation_calibrated && !config.encoder_correction_enabled && !config.cogging_enabled);
+  config.commutation_calibrated = config.cogging_enabled = 1;
+  assert(kami::ConfigSet(config,"pole_pairs",4));
+  assert(!config.commutation_calibrated && !config.cogging_enabled);
+  config.commutation_calibrated = config.cogging_enabled = 1;
+  assert(kami::ConfigSet(config,"electrical_offset_rad",.2f));
+  assert(!config.commutation_calibrated && !config.cogging_enabled);
+  config.current_zero_valid_mask = 8;
+  assert(!kami::ConfigValid(config));
+  config.current_zero_valid_mask = 5;
+  assert(kami::ConfigSet(config, "min_duty", .1f));
+  assert(!kami::ConfigValid(config));
+
+  auto narrow = AxisConfig{};
+  narrow.adc_min_counts = 2400;
+  assert(kami::ConfigValid(narrow));
+  narrow.current_zero_valid_mask = 1;
+  assert(!kami::ConfigValid(narrow));  // A previously valid zero must remain measurable.
+  narrow.current_offset_counts[0] = 2400;
+  assert(kami::ConfigValid(narrow));
+
+  FakeFlash flash;
+  assert(!kami::ConfigSave(flash.io(), config));
+  assert(flash.operation_count == 0);
+}
+
+void TestLayoutAndRoundTrip() {
+  FakeFlash flash;
+  AxisConfig config;
+  config.phase_resistance_ohm = 3.25f;
+  config.current_zero_valid_mask = 7;
+  assert(!kami::ConfigLoad(flash.io(), config));
+  assert(config.phase_resistance_ohm == 0 && config.current_zero_valid_mask == 0);
+
+  config.phase_resistance_ohm = 3.25f;
+  config.current_offset_counts[2] = 2052.0f;
+  config.current_gain_a_per_count[1] = -.008f;
+  config.current_zero_valid_mask = 7;
+  config.direction = -1;
+  config.can_node_id = 127;
+  config.adc_min_counts = 32;
+  config.resistance_feedforward_enabled = 1;
+  config.phase_inductance_h = .001f;
+  config.friction_negative_nm = .03f;
+  config.following_timeout_ms = 200;
+  config.encoder_correction[0] = -128;
+  config.encoder_correction[255] = 127;
+  config.cogging[0] = -32768;
+  config.cogging[255] = 32767;
+  assert(kami::ConfigSave(flash.io(), config));
+  const Page& raw = flash.pages[0];
+  assert(std::memcmp(raw.data(), "KCFG", 4) == 0);
+  assert(ReadWord(raw, 4) == 2 && ReadWord(raw, 8) == kPayloadBytes && ReadWord(raw, 12) == 1);
+  assert(ReadWord(raw, kHeaderBytes + 8 * 4) == 0xffffffffu);
+  assert(raw[kEncoderOffset] == 0x80 && raw[kEncoderOffset + 255] == 0x7f);
+  assert(raw[kCoggingOffset] == 0 && raw[kCoggingOffset + 1] == 0x80);
+  assert(raw[kCoggingOffset + 510] == 0xff && raw[kCoggingOffset + 511] == 0x7f);
+  assert(std::memcmp(raw.data() + kMarkerOffset, "KCOMMIT!", 8) == 0);
+  for (std::size_t i = kHeaderBytes + kPayloadBytes; i < kMarkerOffset; ++i) {
+    assert(raw[i] == 0xff);
+  }
+  Page recalculated = raw;
+  FixCrc(recalculated);
+  assert(recalculated == raw);
+
+  AxisConfig loaded;
+  assert(kami::ConfigLoad(flash.io(), loaded));
+  assert(loaded.phase_resistance_ohm == config.phase_resistance_ohm);
+  assert(loaded.current_offset_counts[2] == config.current_offset_counts[2]);
+  assert(loaded.current_gain_a_per_count[1] == config.current_gain_a_per_count[1]);
+  assert(loaded.current_zero_valid_mask == config.current_zero_valid_mask);
+  assert(loaded.adc_min_counts == 32 && loaded.resistance_feedforward_enabled == 1);
+  assert(loaded.friction_negative_nm == config.friction_negative_nm && loaded.following_timeout_ms == 200);
+  assert(loaded.direction == config.direction && loaded.can_node_id == config.can_node_id);
+  assert(std::memcmp(loaded.encoder_correction, config.encoder_correction,
+                     sizeof(config.encoder_correction)) == 0);
+  assert(std::memcmp(loaded.cogging, config.cogging, sizeof(config.cogging)) == 0);
+}
+
+void TestFallback() {
+  FakeFlash saved;
+  AxisConfig config;
+  config.bus_voltage_v = 8;
+  assert(kami::ConfigSave(saved.io(), config));
+  config.bus_voltage_v = 9;
+  assert(kami::ConfigSave(saved.io(), config));
+  assert(kami::ConfigLoad(saved.io(), config) && config.bus_voltage_v == 9);
+
+  for (const std::size_t offset : {0u, 4u, 8u, 12u, 16u, 20u, 940u, 2040u}) {
+    FakeFlash damaged = saved;
+    damaged.pages[1][offset] ^= 1;
+    assert(kami::ConfigLoad(damaged.io(), config) && config.bus_voltage_v == 8);
+  }
+  for (const auto offset : {kMarkerOffset, kEncoderOffset}) {
+    FakeFlash damaged = saved;
+    damaged.unreadable_page = 1;
+    damaged.unreadable_offset = offset;
+    assert(kami::ConfigLoad(damaged.io(), config) && config.bus_voltage_v == 8);
+  }
+
+  FakeFlash unknown = saved;
+  WriteWord(unknown.pages[1], 4, 3);
+  FixCrc(unknown.pages[1]);
+  assert(kami::ConfigLoad(unknown.io(), config) && config.bus_voltage_v == 8);
+  WriteWord(unknown.pages[0], 8, kPayloadBytes - 4);
+  FixCrc(unknown.pages[0]);
+  assert(!kami::ConfigLoad(unknown.io(), config) && config.bus_voltage_v == 0);
+
+  FakeFlash invalid = saved;
+  WriteWord(invalid.pages[1], kHeaderBytes + 16 * 4, 0x7fc00000u);  // Vbus NaN
+  FixCrc(invalid.pages[1]);
+  assert(kami::ConfigLoad(invalid.io(), config) && config.bus_voltage_v == 8);
+}
+
+void TestV1Upgrade() {
+  FakeFlash flash;
+  AxisConfig config;
+  config.bus_voltage_v = 12;
+  config.phase_resistance_ohm = 0.8f;
+  config.encoder_correction[192] = -67;
+  config.cogging[255] = 23456;
+  assert(kami::ConfigSave(flash.io(), config));
+  Page& v1 = flash.pages[0];
+  // Recreate the original layout: 44 scalars, then the two packed tables.
+  constexpr auto tables = 3 * AxisConfig::kTableSize;
+  constexpr auto v1_table = kHeaderBytes + 4 * kV1Scalars;
+  std::memmove(v1.data() + v1_table, v1.data() + kEncoderOffset, tables);
+  std::fill(v1.begin() + v1_table + tables, v1.begin() + kMarkerOffset, 0xff);
+  WriteWord(v1, 4, 1); WriteWord(v1, 8, v1_table - kHeaderBytes + tables);
+  FixCrc(v1);
+  flash.unreadable_page = 0;
+  flash.unreadable_offset = v1_table + tables;  // Unused words need not be readable.
+  AxisConfig loaded;
+  loaded.resistance_feedforward_enabled = 1;
+  assert(kami::ConfigLoad(flash.io(), loaded));
+  assert(loaded.phase_resistance_ohm == config.phase_resistance_ohm && loaded.bus_voltage_v == 12);
+  assert(loaded.encoder_correction[192] == -67 && loaded.cogging[255] == 23456);
+  assert(loaded.adc_min_counts == 1 && loaded.adc_max_counts == 4094);
+  assert(loaded.resistance_feedforward_enabled == 0 && loaded.trajectory_accel_turns_s2 == 0);
+  const auto original = v1;
+  loaded.resistance_feedforward_enabled = 1;
+  flash.operation_count = 0;
+  flash.fail_at = 3;
+  assert(!kami::ConfigSave(flash.io(), loaded));
+  assert(kami::ConfigLoad(flash.io(), loaded) && loaded.resistance_feedforward_enabled == 0);
+  flash.fail_at = -1;
+  loaded.resistance_feedforward_enabled = 1;
+  assert(kami::ConfigSave(flash.io(), loaded));
+  assert(flash.pages[0] == original && ReadWord(flash.pages[1], 4) == 2);
+  assert(kami::ConfigLoad(flash.io(), loaded) && loaded.resistance_feedforward_enabled == 1);
+  assert(loaded.encoder_correction[192] == -67 && loaded.cogging[255] == 23456);
+}
+
+void TestSequenceWrap() {
+  FakeFlash flash;
+  AxisConfig config;
+  config.bus_voltage_v = 8;
+  assert(kami::ConfigSave(flash.io(), config));
+  WriteWord(flash.pages[0], 12, UINT32_MAX - 1);
+  FixCrc(flash.pages[0]);
+  config.bus_voltage_v = 9;
+  assert(kami::ConfigSave(flash.io(), config));
+  assert(ReadWord(flash.pages[1], 12) == UINT32_MAX);
+  assert(kami::ConfigLoad(flash.io(), config) && config.bus_voltage_v == 9);
+  config.bus_voltage_v = 10;
+  assert(kami::ConfigSave(flash.io(), config));
+  assert(ReadWord(flash.pages[0], 12) == 0);
+  assert(kami::ConfigLoad(flash.io(), config) && config.bus_voltage_v == 10);
+  flash.pages[0][kMarkerOffset] ^= 1;
+  assert(kami::ConfigLoad(flash.io(), config) && config.bus_voltage_v == 9);
+}
+
+void TestInterruptedSave() {
+  FakeFlash saved;
+  AxisConfig config;
+  config.bus_voltage_v = 8;
+  assert(kami::ConfigSave(saved.io(), config));
+  config.bus_voltage_v = 9;
+  assert(kami::ConfigSave(saved.io(), config));
+  config.bus_voltage_v = 10;
+
+  FakeFlash completed = saved;
+  completed.operation_count = 0;
+  assert(kami::ConfigSave(completed.io(), config));
+  assert(completed.pages[1] == saved.pages[1]);
+  for (int step = 0; step < completed.operation_count; ++step) {
+    for (const bool partial : {false, true}) {
+      FakeFlash interrupted = saved;
+      interrupted.operation_count = 0;
+      interrupted.fail_at = step;
+      interrupted.partial_failure = partial;
+      assert(!kami::ConfigSave(interrupted.io(), config));
+      assert(interrupted.operation_count == step + 1);
+      assert(interrupted.pages[1] == saved.pages[1]);
+      AxisConfig loaded;
+      assert(kami::ConfigLoad(interrupted.io(), loaded) && loaded.bus_voltage_v == 9);
+      interrupted.fail_at = -1;
+      assert(kami::ConfigSave(interrupted.io(), config));
+      assert(interrupted.pages == completed.pages);
+    }
+  }
+
+  FakeFlash empty;
+  empty.fail_at = completed.operation_count - 1;
+  empty.partial_failure = true;
+  assert(!kami::ConfigSave(empty.io(), config));
+  assert(!kami::ConfigLoad(empty.io(), config) && config.bus_voltage_v == 0);
+}
+
+}  // namespace
+
+int main() {
+  TestValidation();
+  TestLayoutAndRoundTrip();
+  TestFallback();
+  TestV1Upgrade();
+  TestSequenceWrap();
+  TestInterruptedSave();
+}

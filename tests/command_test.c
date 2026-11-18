@@ -1,0 +1,26 @@
+#include "communication/command.h"
+#include <assert.h>
+#include <math.h>
+#include <string.h>
+
+int main(void) {
+  assert(Command_Parse(" status \r\n").kind == COMMAND_STATUS);
+  assert(Command_Parse("zero").kind == COMMAND_ZERO);
+  assert(Command_Parse("stop").kind == COMMAND_STOP);
+  assert(Command_Parse("gain a 0.00805664").kind == COMMAND_GAIN);
+  assert(Command_Parse("reference -2.5").kind == COMMAND_REFERENCE);
+  assert(Command_Parse("torque_ff nan").kind == COMMAND_INVALID);
+  assert(Command_Parse("torque_ff -0.1").kind == COMMAND_FEEDFORWARD);
+  assert(Command_Parse("motion").kind == COMMAND_MOTION);
+  const Command ready = Command_Parse("ready commutation");
+  assert(ready.kind == COMMAND_READY && strcmp(ready.name, "commutation") == 0);
+  Command c = Command_Parse("gain c -0.0081");
+  assert(c.phase == 2 && fabsf(c.gain_a_per_count + 0.0081f) < 1e-8f);
+  const char *invalid[] = {"", "start", "ready", "ready current extra", "zero extra", "gain", "gain a",
+    "gain d 1", "gain a 0", "gain a nan", "gain b inf", "gain a 1e40",
+    "gain a 1 x", "gain aa 1", "gain a 0.1x", "gain a 1e-99"};
+  for (unsigned i = 0; i < sizeof(invalid)/sizeof(invalid[0]); ++i) {
+    assert(Command_Parse(invalid[i]).kind == COMMAND_INVALID);
+  }
+  return 0;
+}

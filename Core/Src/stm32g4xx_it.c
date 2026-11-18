@@ -22,6 +22,8 @@
 #include "stm32g4xx_it.h"
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "board/config_flash.h"
+#include "g431_io.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -80,6 +82,11 @@ extern UART_HandleTypeDef huart3;
 void NMI_Handler(void)
 {
   /* USER CODE BEGIN NonMaskableInt_IRQn 0 */
+  if (ConfigFlash_HandleNmi())
+  {
+    return;
+  }
+  G431_IO_DisableOutputs();
 
   /* USER CODE END NonMaskableInt_IRQn 0 */
   /* USER CODE BEGIN NonMaskableInt_IRQn 1 */
@@ -95,6 +102,7 @@ void NMI_Handler(void)
 void HardFault_Handler(void)
 {
   /* USER CODE BEGIN HardFault_IRQn 0 */
+  G431_IO_DisableOutputs();
 
   /* USER CODE END HardFault_IRQn 0 */
   while (1)
@@ -110,6 +118,7 @@ void HardFault_Handler(void)
 void MemManage_Handler(void)
 {
   /* USER CODE BEGIN MemoryManagement_IRQn 0 */
+  G431_IO_DisableOutputs();
 
   /* USER CODE END MemoryManagement_IRQn 0 */
   while (1)
@@ -125,6 +134,7 @@ void MemManage_Handler(void)
 void BusFault_Handler(void)
 {
   /* USER CODE BEGIN BusFault_IRQn 0 */
+  G431_IO_DisableOutputs();
 
   /* USER CODE END BusFault_IRQn 0 */
   while (1)
@@ -140,6 +150,7 @@ void BusFault_Handler(void)
 void UsageFault_Handler(void)
 {
   /* USER CODE BEGIN UsageFault_IRQn 0 */
+  G431_IO_DisableOutputs();
 
   /* USER CODE END UsageFault_IRQn 0 */
   while (1)
@@ -271,7 +282,10 @@ void DMA1_Channel5_IRQHandler(void)
 void ADC1_2_IRQHandler(void)
 {
   /* USER CODE BEGIN ADC1_2_IRQn 0 */
-
+  if (G431_IO_HandleAdcIrq())
+  {
+    return;
+  }
   /* USER CODE END ADC1_2_IRQn 0 */
   HAL_ADC_IRQHandler(&hadc1);
   HAL_ADC_IRQHandler(&hadc2);
@@ -300,6 +314,8 @@ void FDCAN1_IT0_IRQHandler(void)
 void TIM1_BRK_TIM15_IRQHandler(void)
 {
   /* USER CODE BEGIN TIM1_BRK_TIM15_IRQn 0 */
+  G431_IO_HandleBreakIrq();
+  return;
 
   /* USER CODE END TIM1_BRK_TIM15_IRQn 0 */
   if (htim1.Instance != NULL)
@@ -317,6 +333,8 @@ void TIM1_BRK_TIM15_IRQHandler(void)
 void TIM1_UP_TIM16_IRQHandler(void)
 {
   /* USER CODE BEGIN TIM1_UP_TIM16_IRQn 0 */
+  G431_IO_HandleUpdateIrq();
+  return;
 
   /* USER CODE END TIM1_UP_TIM16_IRQn 0 */
   if (htim1.Instance != NULL)
@@ -348,6 +366,8 @@ void TIM1_CC_IRQHandler(void)
 void TIM2_IRQHandler(void)
 {
   /* USER CODE BEGIN TIM2_IRQn 0 */
+  G431_IO_HandleDeadlineIrq();
+  return;
 
   /* USER CODE END TIM2_IRQn 0 */
   HAL_TIM_IRQHandler(&htim2);

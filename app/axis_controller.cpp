@@ -1,0 +1,592 @@
+#include "app/axis_controller.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <iterator>
+
+namespace kami {
+namespace {
+constexpr float kInvSqrt3 = 0.5773502692f;
+constexpr float kSqrt3Over2 = 0.8660254038f;
+constexpr float kTwoPi = 6.2831853072f;
+ServoConfig ServoSettings(const AxisConfig& c) {
+  ServoConfig result;
+  result.d_gains = result.q_gains = ServoCurrentGains::FromBandwidthHz(
+    c.phase_resistance_ohm, c.phase_inductance_h, c.current_bandwidth_hz);
+  result.max_current_a = c.current_limit_a;
+  result.min_duty = c.min_duty;
+  result.torque_constant_nm_per_a = c.torque_constant_nm_per_a;
+  result.max_torque_nm = c.torque_limit_nm;
+  result.position_kp = c.position_kp;
+  result.position_ki = c.position_ki;
+  result.position_kd = c.position_kd;
+  result.position_integral_limit_nm = c.position_integral_limit_nm;
+  result.deadtime_comp_v = c.deadtime_comp_v;
+  result.deadtime_blend_a = c.deadtime_blend_a;
+  result.phase_resistance_ohm = c.phase_resistance_ohm;
+  result.phase_inductance_h = c.phase_inductance_h;
+  result.back_emf_v_per_rad_s = c.pole_pairs > 0 ?
+    (2.0f / 3.0f) * c.torque_constant_nm_per_a / c.pole_pairs : 0.0f;
+  result.enable_resistance_feedforward = c.resistance_feedforward_enabled;
+  result.enable_inductance_feedforward = c.inductance_feedforward_enabled;
+  result.enable_back_emf_feedforward = c.back_emf_feedforward_enabled;
+  result.inertia_kg_m2 = c.inertia_kg_m2;
+  result.friction_positive_nm = c.friction_positive_nm;
+  result.friction_negative_nm = c.friction_negative_nm;
+  result.friction_blend_turns_s = c.friction_blend_turns_s;
+  return result;
+}
+bool Fresh(const G431_Snapshot& s) {
+  return s.running && s.current_tick_valid && s.pwm_period_ticks != 0;
+}
+float PhasePeak(const G431_Snapshot& s) {
+  return std::max({std::abs(s.phase[0].amps), std::abs(s.phase[1].amps),
+                   std::abs(s.phase[0].amps + s.phase[1].amps)});
+}
+}  // namespace
+
+const char* AxisStateName(AxisState state) {
+  switch (state) {
+    case AxisState::kIdle: return "idle";
+    case AxisState::kPwmTest: return "pwm_test";
+    case AxisState::kCurrent: return "current";
+    case AxisState::kPosition: return "position";
+    case AxisState::kCalibration: return "calibration";
+    case AxisState::kStopping: return "stopping";
+    case AxisState::kFault: return "fault";
+  }
+  return "unknown";
+}
+
+ServoSinCos SoftwareSinCos(float radians) { return {std::sin(radians), std::cos(radians)}; }
+
+bool AxisController::Configure(const AxisConfig& config) {
+  if (!idle() || !ConfigValid(config)) { return false; }
+  config_ = config;
+  PositionEstimatorConfig p;
+  p.tick_hz = G431_TIM2_HZ;
+  p.pll_filter_hz = config.pll_filter_hz;
+  p.direction = static_cast<int8_t>(config.direction);
+  p.pole_pairs = static_cast<uint16_t>(config.pole_pairs);
+  p.electrical_offset_rad = config.electrical_offset_rad;
+  if (config.encoder_correction_enabled) {
+    std::copy(std::begin(config.encoder_correction), std::end(config.encoder_correction),
+              p.correction_table.begin());
+    p.correction_scale_turns = config.encoder_correction_scale_turns;
+  }
+  configured_ = estimator_.configure(p);
+  std::copy(std::begin(config.cogging), std::end(config.cogging), cogging_.begin());
+  servo_ = Servo(ServoSettings(config));
+  status_.position = {};
+  status_.position_reference_valid = false;
+  status_.referenced_position_turns = 0.0f;
+  ResetDrive();
+  return configured_;
+}
+
+void AxisController::ResetDrive() {
+  servo_.SetMode(ServoMode::kDisabled);
+  servo_.Reset();
+  iq_target_ = iq_command_ = velocity_target_ = outer_elapsed_ = outer_phase_ = 0.0f;
+  feedforward_torque_nm_ = 0.0f;
+  following_elapsed_ = -1.0f;
+  tracking_move_ = false;
+  status_.reference_velocity_turns_s = status_.reference_acceleration_turns_s2 = 0.0f;
+  last_alpha_v_ = previous_alpha_v_ = 0.0f;
+  remote_ = false;
+  status_.current = {};
+}
+
+const char* AxisController::DriveBlocker(const G431_Snapshot& s, bool commutation, bool position) const {
+  if (s.fault != G431_FAULT_NONE) { return "board_fault"; }
+  if (status_.state == AxisState::kFault) { return "axis_fault"; }
+  if (!idle()) { return "axis_busy"; }
+  if (calibration_pending_) { return "calibration_pending"; }
+  if (!configured_) { return "not_configured"; }
+  if (!Fresh(s)) { return "sample_stale"; }
+  if (s.zero_active) { return "zero_in_progress"; }
+  if (!s.phase[0].current_valid || !s.phase[1].current_valid) {
+    return !s.phase[0].zero_valid || !s.phase[1].zero_valid ? "current_zero" : "current_sample";
+  }
+  if (!s.encoder_valid) { return "encoder_sample"; }
+  if (!status_.position.valid) { return "position_estimate"; }
+  if (!(config_.bus_voltage_v > 0.0f)) { return "bus_voltage"; }
+  if (!(config_.current_limit_a > 0.0f)) { return "current_limit"; }
+  if (!(config_.trip_current_a > config_.current_limit_a)) { return "trip_current"; }
+  if (PhasePeak(s) >= config_.trip_current_a) { return "overcurrent"; }
+  if (commutation) {
+    if (config_.pole_pairs == 0) { return "pole_pairs"; }
+    if (!(config_.phase_resistance_ohm > 0.0f)) { return "phase_resistance"; }
+    if (!(config_.phase_inductance_h > 0.0f)) { return "phase_inductance"; }
+    if (!config_.commutation_calibrated) { return "commutation"; }
+  }
+  if (position) {
+    if (!(config_.torque_constant_nm_per_a > 0.0f)) { return "torque_constant"; }
+    if (!(config_.torque_limit_nm > 0.0f)) { return "torque_limit"; }
+    if (!(config_.velocity_limit_turns_s > 0.0f)) { return "velocity_limit"; }
+    if (!(config_.position_kp > 0.0f)) { return "position_kp"; }
+  }
+  return nullptr;
+}
+
+const char* AxisController::ReadyBlocker(const AxisRequest& request, const G431_Snapshot& s) const {
+  if (request.kind == AxisRequestKind::kCalibrate) {
+    CalibrationSettings settings;
+    return CalibrationBlocker(request.calibration, s, settings);
+  }
+  const bool position = request.kind == AxisRequestKind::kStartPosition;
+  if (!position && request.kind != AxisRequestKind::kStartCurrent) { return "unknown_action"; }
+  if (const char* blocker = DriveBlocker(s, true, position)) { return blocker; }
+  return SoftTravelEnabled() && !status_.position_reference_valid ? "position_reference" : nullptr;
+}
+
+void AxisController::Position::Advance(float turns) {
+  // Carry increments smaller than a fractional turn's float spacing.
+  const float step = turns + roundoff;
+  const float value = fraction + step;
+  const float integer = std::floor(value);
+  roundoff = step - (value - fraction);
+  whole += static_cast<int64_t>(integer);
+  fraction = value - integer;
+  roundoff += value - (fraction + integer);
+}
+float AxisController::Position::Difference(const Position& other) const {
+  return static_cast<float>(whole - other.whole) + (fraction - other.fraction);
+}
+AxisController::Position AxisController::MeasuredPosition() const {
+  return {status_.position.whole_turns, status_.position.fractional_turns};
+}
+bool AxisController::SoftTravelEnabled() const {
+  return config_.soft_min_turns < config_.soft_max_turns;
+}
+bool AxisController::TrajectoryEnabled() const {
+  return config_.trajectory_accel_turns_s2 > 0.0f && config_.trajectory_velocity_turns_s > 0.0f;
+}
+
+void AxisController::UpdateReference(float dt) {
+  float requested_velocity = velocity_target_;
+  const float accel = TrajectoryEnabled() ? config_.trajectory_accel_turns_s2 : 0.0f;
+  const float previous_velocity = status_.reference_velocity_turns_s;
+  const float velocity_limit = config_.trajectory_velocity_turns_s;
+  if (accel > 0.0f) { requested_velocity = std::clamp(requested_velocity, -velocity_limit, velocity_limit); }
+  float remaining = goal_.Difference(target_);
+  bool finite_goal = tracking_move_;
+  if (SoftTravelEnabled() && !finite_goal && requested_velocity != 0.0f) {
+    const float edge = requested_velocity > 0.0f ? config_.soft_max_turns : config_.soft_min_turns;
+    remaining = edge - position_reference_value_ - target_.Difference(position_reference_);
+    if (remaining * requested_velocity <= 0.0f) { remaining = 0.0f; }
+    finite_goal = true;
+  }
+  if (accel > 0.0f && finite_goal) {
+    const float speed = tracking_move_ ? velocity_limit : std::abs(requested_velocity);
+    // Reserve the distance traveled in the next step as well as the braking distance.
+    const float signed_previous = remaining < 0.0f ? -previous_velocity : previous_velocity;
+    const float half_step = 0.5f * accel * dt;
+    const float radicand = half_step * half_step +
+      2.0f * accel * std::abs(remaining) - accel * dt * signed_previous;
+    const float braking_speed = std::max(0.0f, std::sqrt(std::max(0.0f, radicand)) - half_step);
+    requested_velocity = std::copysign(std::min(speed, braking_speed), remaining);
+  }
+  float next_velocity = requested_velocity;
+  float delta = next_velocity * dt;
+  if (accel > 0.0f) {
+    next_velocity = previous_velocity +
+      std::clamp(requested_velocity - previous_velocity, -accel * dt, accel * dt);
+    delta = 0.5f * (previous_velocity + next_velocity) * dt;
+    if (finite_goal && std::abs(previous_velocity) <= accel * dt &&
+        std::abs(remaining) <= 0.5f * accel * dt * dt) {
+      delta = remaining;
+      next_velocity = 0.0f;
+    }
+  } else if (finite_goal && std::abs(delta) >= std::abs(remaining)) {
+    delta = remaining;
+    next_velocity = 0.0f;
+  }
+  target_.Advance(delta);
+  status_.reference_velocity_turns_s = next_velocity;
+  status_.reference_acceleration_turns_s2 = accel > 0.0f ? (next_velocity - previous_velocity) / dt : 0.0f;
+}
+
+bool AxisController::FollowingError(float dt) {
+  status_.following_position_error_turns = MeasuredPosition().Difference(target_);
+  status_.following_velocity_error_turns_s =
+    status_.position.velocity_turns_s - status_.reference_velocity_turns_s;
+  if (config_.following_timeout_ms == 0) { return false; }
+  const bool position_exceeded = config_.following_position_turns > 0.0f &&
+    std::abs(status_.following_position_error_turns) > config_.following_position_turns;
+  const bool velocity_exceeded = config_.following_velocity_turns_s > 0.0f &&
+    std::abs(status_.following_velocity_error_turns_s) > config_.following_velocity_turns_s;
+  if (position_exceeded || velocity_exceeded) {
+    following_elapsed_ = following_elapsed_ < 0.0f ? 0.0f : following_elapsed_ + dt;
+    return following_elapsed_ >= config_.following_timeout_ms * 0.001f;
+  }
+  following_elapsed_ = -1.0f;
+  return false;
+}
+
+void AxisController::UpdateCurrentLimits() {
+  const float max_current = config_.current_limit_a;
+  float min_iq = -max_current;
+  float max_iq = max_current;
+  if (status_.state != AxisState::kCalibration) {
+    if (SoftTravelEnabled() && status_.position_reference_valid) {
+      if (status_.referenced_position_turns <= config_.soft_min_turns) { min_iq = 0.0f; }
+      if (status_.referenced_position_turns >= config_.soft_max_turns) { max_iq = 0.0f; }
+    }
+    const float soft_velocity = config_.soft_velocity_turns_s;
+    const float velocity = status_.position.velocity_turns_s;
+    if (soft_velocity > 0.0f && std::abs(velocity) > soft_velocity) {
+      const float fold = std::clamp((config_.velocity_limit_turns_s - std::abs(velocity)) /
+        (config_.velocity_limit_turns_s - soft_velocity), 0.0f, 1.0f);
+      if (velocity > 0.0f) { max_iq *= fold; }
+      else { min_iq *= fold; }
+    }
+  }
+  servo_.SetCurrentLimits(min_iq, max_iq);
+}
+
+const char* AxisController::CalibrationBlocker(CalibrationKind kind, const G431_Snapshot& sample,
+                                               CalibrationSettings& settings) const {
+  if (kind == CalibrationKind::kNone) { return "unknown_action"; }
+  const bool cogging = kind == CalibrationKind::kCogging;
+  if (const char* blocker = DriveBlocker(sample, cogging, cogging)) { return blocker; }
+  if (SoftTravelEnabled()) { return "soft_travel"; }
+  settings.voltage_v = config_.calibration_voltage_v;
+  settings.max_current_a = std::min(config_.calibration_current_a, config_.current_limit_a);
+  settings.min_current_a = settings.max_current_a * 0.1f;
+  settings.phase_resistance_ohm = config_.phase_resistance_ohm;
+  settings.resistance_max_beta_ratio = config_.calibration_resistance_max_beta_ratio;
+  settings.resistance_target_a = config_.calibration_resistance_target_a;
+  settings.settle_s = config_.calibration_settle_s;
+  settings.average_s = std::max(0.02f, settings.settle_s);
+  settings.pulse_s = std::max(0.0005f, 4.0f * sample.pwm_dt);
+  settings.sweep_electrical_turns_s = config_.calibration_speed_turns_s * config_.pole_pairs;
+  settings.pole_pairs = static_cast<uint16_t>(config_.pole_pairs);
+  settings.position_tolerance_turns = 1.0f / 2048.0f;
+  settings.velocity_tolerance_turns_s = std::max(0.001f, config_.calibration_speed_turns_s * 0.1f);
+  settings.timeout_s = kind == CalibrationKind::kCogging ?
+    512.0f * (2.0f * settings.settle_s + 0.2f) + 30.0f :
+    4.0f / std::max(0.01f, config_.calibration_speed_turns_s) + 8.0f * settings.settle_s + 10.0f;
+  const float available = (1.0f - 2.0f * config_.min_duty) * kInvSqrt3 * config_.bus_voltage_v;
+  if (settings.voltage_v > available) { return "calibration_voltage_headroom"; }
+  return Calibration::SettingsBlocker(kind, settings);
+}
+
+bool AxisController::StartCalibration(CalibrationKind kind, const G431_Snapshot& sample,
+                                      const char** blocker) {
+  CalibrationSettings settings;
+  if (const char* reason = CalibrationBlocker(kind, sample, settings)) {
+    if (blocker) { *blocker = reason; }
+    return false;
+  }
+  if (!calibration_.Start(kind, settings)) { return false; }
+  ResetDrive();
+  status_.calibration_progress = 0.0f;
+  status_.calibration_failure = CalibrationFailure::kNone;
+  calibration_pending_ = false;
+  calibration_output_off_ = false;
+  status_.state = AxisState::kCalibration;
+  if (kind == CalibrationKind::kCogging) {
+    auto servo_config = ServoSettings(config_);
+    servo_config.max_current_a = settings.max_current_a;
+    servo_ = Servo(servo_config);
+    servo_.SetMode(ServoMode::kPosition);
+  }
+  return true;
+}
+
+bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const char** blocker) {
+  if (!std::isfinite(r.value)) { return false; }
+  switch (r.kind) {
+    case AxisRequestKind::kEmergencyStop:
+      Trip(AxisFault::kEmergencyStop, s); return true;
+    case AxisRequestKind::kClear:
+      if (status_.state != AxisState::kFault || s.pwm_enabled || s.pwm_armed ||
+          s.fault != G431_FAULT_NONE || !Fresh(s) || !s.encoder_valid || s.zero_active ||
+          !s.phase[0].raw_valid || !s.phase[1].raw_valid ||
+          ((status_.fault == AxisFault::kSample || status_.fault == AxisFault::kOvercurrent) &&
+           (!s.phase[0].current_valid || !s.phase[1].current_valid)) ||
+          (config_.trip_current_a > 0.0f && PhasePeak(s) >= config_.trip_current_a)) { return false; }
+      status_.fault = AxisFault::kNone;
+      status_.state = AxisState::kIdle;
+      ResetDrive(); return true;
+    case AxisRequestKind::kHeartbeat:
+      if (remote_) { last_command_tick_ = s.current_tick; }
+      return true;
+    case AxisRequestKind::kStop:
+      if (status_.state == AxisState::kFault) { return false; }
+      if (status_.state == AxisState::kStopping) { return true; }
+      if (status_.state == AxisState::kCurrent || status_.state == AxisState::kPosition) {
+        iq_target_ = status_.current.iq_target_a;
+        servo_.SetMode(ServoMode::kCurrent);
+        status_.state = AxisState::kStopping;
+        remote_ = false;
+      } else {
+        if (status_.state == AxisState::kCalibration) {
+          calibration_.Cancel(); status_.calibration_failure = calibration_.failure();
+        }
+        status_.state = AxisState::kIdle;
+        ResetDrive();
+      }
+      return true;
+    case AxisRequestKind::kStartCurrent:
+    case AxisRequestKind::kStartPosition:
+      if (const char* reason = ReadyBlocker(r, s)) {
+        if (blocker) { *blocker = reason; }
+        return false;
+      }
+      ResetDrive();
+      servo_ = Servo(ServoSettings(config_));
+      status_.state = r.kind == AxisRequestKind::kStartCurrent ? AxisState::kCurrent : AxisState::kPosition;
+      servo_.SetMode(status_.state == AxisState::kCurrent ? ServoMode::kCurrent : ServoMode::kPosition);
+      goal_ = target_ = MeasuredPosition();
+      status_.following_position_error_turns = status_.following_velocity_error_turns_s = 0.0f;
+      remote_ = r.remote;
+      last_command_tick_ = s.current_tick;
+      return true;
+    case AxisRequestKind::kCurrentTarget:
+      if (status_.state != AxisState::kCurrent || std::abs(r.value) > config_.current_limit_a) { return false; }
+      iq_command_ = r.value; break;
+    case AxisRequestKind::kMove: {
+      if (status_.state != AxisState::kPosition || std::abs(r.value) > 1000.0f) { return false; }
+      float delta = r.value;
+      if (SoftTravelEnabled()) {
+        const float current = status_.referenced_position_turns;
+        delta = std::clamp(delta, std::min(0.0f, config_.soft_min_turns - current),
+                          std::max(0.0f, config_.soft_max_turns - current));
+      }
+      goal_ = MeasuredPosition();
+      goal_.Advance(delta);
+      tracking_move_ = TrajectoryEnabled();
+      if (!tracking_move_) { target_ = goal_; }
+      velocity_target_ = 0.0f;
+      break;
+    }
+    case AxisRequestKind::kVelocity:
+      if (status_.state != AxisState::kPosition || std::abs(r.value) > config_.velocity_limit_turns_s) { return false; }
+      tracking_move_ = false;
+      velocity_target_ = r.value; break;
+    case AxisRequestKind::kFeedforwardTorque:
+      if (status_.state != AxisState::kPosition || std::abs(r.value) > config_.torque_limit_nm) { return false; }
+      feedforward_torque_nm_ = r.value; break;
+    case AxisRequestKind::kSetPositionReference:
+      if (!idle() || calibration_pending_ || !Fresh(s) || s.fault != G431_FAULT_NONE ||
+          !s.encoder_valid || !status_.position.valid || s.pwm_enabled || s.pwm_armed || s.zero_active ||
+          std::abs(r.value) > 1000.0f) { return false; }
+      position_reference_ = MeasuredPosition();
+      position_reference_value_ = status_.referenced_position_turns = r.value;
+      status_.position_reference_valid = true;
+      return true;
+    case AxisRequestKind::kPwmTest:
+      if (!configured_ || !idle() || calibration_pending_ || SoftTravelEnabled() || !Fresh(s) || s.fault != G431_FAULT_NONE || s.zero_active ||
+          !s.phase[0].current_valid || !s.phase[1].current_valid || !s.encoder_valid ||
+          !(config_.trip_current_a > 0.0f) || PhasePeak(s) >= config_.trip_current_a ||
+          r.duration_ms == 0 || r.duration_ms > 10000) { return false; }
+      for (unsigned i = 0; i < 3; ++i) {
+        if (!std::isfinite(r.duty[i]) || r.duty[i] < config_.min_duty || r.duty[i] > 1.0f - config_.min_duty) { return false; }
+      }
+      std::copy(std::begin(r.duty), std::end(r.duty), test_duty_);
+      test_duration_ticks_ = r.duration_ms * (G431_TIM2_HZ / 1000U);
+      test_start_tick_ = s.current_tick;
+      status_.state = AxisState::kPwmTest;
+      return true;
+    case AxisRequestKind::kCalibrate:
+      return StartCalibration(r.calibration, s, blocker);
+  }
+  last_command_tick_ = s.current_tick;
+  return true;
+}
+
+void AxisController::Trip(AxisFault fault, const G431_Snapshot& s) {
+  if (status_.fault == AxisFault::kNone) {
+    status_.fault = fault;
+    status_.fault_cycle = s.cycle;
+    status_.fault_tick = s.current_tick;
+    status_.fault_ia = s.phase[0].amps;
+    status_.fault_ib = s.phase[1].amps;
+    status_.fault_encoder = s.encoder_raw;
+  }
+  if (calibration_.state() == CalibrationState::kRunning) { calibration_.Cancel(); }
+  status_.state = AxisState::kFault;
+  ResetDrive();
+}
+
+void AxisController::InvalidateSample(const G431_Snapshot& s) {
+  if (status_.position.valid) { ++status_.continuity_losses; }
+  estimator_.invalidate();
+  status_.position = {};
+  status_.position_reference_valid = false;
+  status_.referenced_position_turns = 0.0f;
+  if (!idle() && status_.state != AxisState::kFault) { Trip(AxisFault::kSample, s); }
+}
+
+AxisOutput AxisController::Voltage(float alpha, float beta) const {
+  AxisOutput out;
+  const float inverse_bus = 1.0f / config_.bus_voltage_v;
+  const float a = alpha * inverse_bus;
+  const float b = (-0.5f * alpha + kSqrt3Over2 * beta) * inverse_bus;
+  const float c = (-0.5f * alpha - kSqrt3Over2 * beta) * inverse_bus;
+  const float common = 0.5f - 0.5f * (std::min({a,b,c}) + std::max({a,b,c}));
+  out.duty_a = std::clamp(a + common, config_.min_duty, 1.0f - config_.min_duty);
+  out.duty_b = std::clamp(b + common, config_.min_duty, 1.0f - config_.min_duty);
+  out.duty_c = std::clamp(c + common, config_.min_duty, 1.0f - config_.min_duty);
+  out.commit = true;
+  return out;
+}
+
+AxisOutput AxisController::Step(const G431_Snapshot& s, SinCosFunction sincos) {
+  AxisOutput out;
+  const bool was_valid = status_.position.valid;
+  const uint32_t angle_tick = s.encoder_tick -
+    static_cast<uint32_t>(config_.angle_delay_us * (G431_TIM2_HZ / 1000000.0f));
+  estimator_.update(s.encoder_raw, angle_tick, s.encoder_valid && Fresh(s));
+  status_.position = estimator_.estimate();
+  if (was_valid && !status_.position.valid) { ++status_.continuity_losses; }
+  if (!status_.position.valid) { status_.position_reference_valid = false; }
+  status_.referenced_position_turns = status_.position_reference_valid ?
+    position_reference_value_ + MeasuredPosition().Difference(position_reference_) : 0.0f;
+  if (s.fault != G431_FAULT_NONE) { Trip(AxisFault::kBoard, s); }
+  if (idle() || status_.state == AxisState::kFault) { out.disable = true; return out; }
+  if (!Fresh(s)) { Trip(AxisFault::kSample, s); out.disable = true; return out; }
+  {
+    if (!s.phase[0].current_valid || !s.phase[1].current_valid) { Trip(AxisFault::kSample, s); }
+    else if (!status_.position.valid) { Trip(AxisFault::kEncoder, s); }
+    else if (PhasePeak(s) >= config_.trip_current_a) { Trip(AxisFault::kOvercurrent, s); }
+    else if (config_.velocity_limit_turns_s > 0.0f &&
+      std::abs(status_.position.velocity_turns_s) > config_.velocity_limit_turns_s) { Trip(AxisFault::kOverspeed, s); }
+  }
+  if (remote_ && config_.command_timeout_ms &&
+      s.current_tick - last_command_tick_ >= config_.command_timeout_ms * (G431_TIM2_HZ / 1000U)) {
+    Trip(AxisFault::kCommandTimeout, s);
+  }
+  if (status_.state == AxisState::kFault) { out.disable = true; return out; }
+  if (status_.state == AxisState::kPwmTest &&
+      s.current_tick - test_start_tick_ >= test_duration_ticks_) {
+    status_.state = AxisState::kIdle; out.disable = true; return out;
+  }
+  if (!s.pwm_enabled && !(status_.state == AxisState::kCalibration && calibration_output_off_)) {
+    out.enable = !s.pwm_armed; return out;
+  }
+  if (status_.state == AxisState::kPwmTest) {
+    out.commit = true; out.duty_a = test_duty_[0]; out.duty_b = test_duty_[1]; out.duty_c = test_duty_[2];
+    status_.current.duty_a = out.duty_a; status_.current.duty_b = out.duty_b; status_.current.duty_c = out.duty_c;
+    return out;
+  }
+
+  const float dt = s.pwm_dt;
+  if (!(dt > 0.0f && dt < 0.001f)) { Trip(AxisFault::kControl, s); out.disable = true; return out; }
+  const auto phase = estimator_.predict(s.current_tick, s.pwm_tick);
+  const ServoSinCos sample_angle = sincos(phase.current_rad);
+  const ServoSinCos pwm_angle = sincos(phase.pwm_rad);
+  const float beta_a = (s.phase[0].amps + 2.0f * s.phase[1].amps) * kInvSqrt3;
+  const float measured_iq = sample_angle.cos_theta * beta_a - sample_angle.sin_theta * s.phase[0].amps;
+
+  if (status_.state == AxisState::kCalibration) {
+    CalibrationInput input;
+    input.dt_s = dt; input.phase_a_a = s.phase[0].amps; input.phase_b_a = s.phase[1].amps;
+    const float before_bottom = static_cast<float>(s.pwm_tick - s.current_tick - s.pwm_period_ticks / 2U);
+    const float old_weight = before_bottom / static_cast<float>(s.pwm_period_ticks);
+    input.applied_alpha_v = previous_alpha_v_ * old_weight + last_alpha_v_ * (1.0f - old_weight);
+    input.applied_voltage_valid = true;
+    input.encoder_raw = s.encoder_raw; input.position = status_.position;
+    input.iq_a = measured_iq; input.current_valid = true; input.encoder_valid = s.encoder_valid;
+    const auto action = calibration_.Step(input);
+    status_.calibration_progress = calibration_.progress();
+    status_.calibration_failure = calibration_.failure();
+    if (calibration_.state() == CalibrationState::kFailed) {
+      Trip(AxisFault::kCalibration, s); out.disable = true; return out;
+    }
+    if (calibration_.state() == CalibrationState::kComplete) {
+      status_.state = AxisState::kIdle;
+      calibration_pending_ = true;
+      ResetDrive(); out.disable = true; return out;
+    }
+    if (action.drive == CalibrationDrive::kOff) {
+      calibration_output_off_ = true;
+      out.disable = true;
+      last_alpha_v_ = previous_alpha_v_ = 0.0f;
+      return out;
+    }
+    if (action.drive == CalibrationDrive::kVoltage) {
+      out = Voltage(action.alpha_v, action.beta_v);
+      status_.current.duty_a = out.duty_a; status_.current.duty_b = out.duty_b; status_.current.duty_c = out.duty_c;
+      previous_alpha_v_ = last_alpha_v_;
+      last_alpha_v_ = config_.bus_voltage_v *
+        (2.0f * out.duty_a - out.duty_b - out.duty_c) / 3.0f;
+      return out;
+    }
+    target_ = {action.position_whole_turns, action.position_fractional_turns};
+  }
+  if (!phase.valid) { Trip(AxisFault::kControl, s); out.disable = true; return out; }
+  if (status_.state == AxisState::kStopping) {
+    iq_target_ -= std::clamp(iq_target_, -config_.stop_ramp_a_s * dt, config_.stop_ramp_a_s * dt);
+    if (std::abs(iq_target_) < 0.0001f) {
+      status_.state = AxisState::kIdle; ResetDrive(); out.disable = true; return out;
+    }
+  }
+  if (status_.state == AxisState::kCurrent) {
+    const float max_delta = config_.iq_slew_a_s * dt;
+    iq_target_ = config_.iq_slew_a_s > 0.0f ?
+      iq_target_ + std::clamp(iq_command_ - iq_target_, -max_delta, max_delta) : iq_command_;
+  }
+  UpdateCurrentLimits();
+  if (status_.state == AxisState::kPosition || status_.state == AxisState::kCalibration) {
+    const bool position = status_.state == AxisState::kPosition;
+    if (position && !TrajectoryEnabled()) { UpdateReference(dt); }
+    outer_elapsed_ += dt;
+    outer_phase_ += dt;
+    if (outer_phase_ >= Servo::kPositionPeriodS) {
+      if (position && TrajectoryEnabled()) { UpdateReference(outer_elapsed_); }
+      if (position && FollowingError(outer_elapsed_)) {
+        Trip(AxisFault::kFollowingError, s); out.disable = true; return out;
+      }
+      if (!servo_.StepOuter({MeasuredPosition().Difference(target_), status_.position.velocity_turns_s,
+            status_.reference_velocity_turns_s, feedforward_torque_nm_, status_.reference_acceleration_turns_s2},
+            outer_elapsed_)) {
+        Trip(AxisFault::kControl, s); out.disable = true; return out;
+      }
+      outer_elapsed_ = 0.0f;
+      outer_phase_ -= Servo::kPositionPeriodS;
+    }
+  }
+  const float cogging = config_.cogging_enabled && status_.state != AxisState::kCalibration &&
+    status_.state != AxisState::kStopping ?
+    CoggingCurrent(cogging_, config_.cogging_scale_a, status_.position.fractional_turns) : 0.0f;
+  status_.current = servo_.StepCurrent({s.phase[0].amps, s.phase[1].amps, sample_angle,
+    pwm_angle, config_.bus_voltage_v, iq_target_, cogging,
+    status_.position.velocity_turns_s * config_.pole_pairs * kTwoPi}, dt);
+  if (!status_.current.valid) { Trip(AxisFault::kControl, s); out.disable = true; return out; }
+  out.commit = true;
+  out.duty_a = status_.current.duty_a; out.duty_b = status_.current.duty_b; out.duty_c = status_.current.duty_c;
+  previous_alpha_v_ = last_alpha_v_;
+  last_alpha_v_ = config_.bus_voltage_v * (2.0f * out.duty_a - out.duty_b - out.duty_c) / 3.0f;
+  return out;
+}
+
+bool AxisController::ConsumeCalibration(AxisConfig& config) {
+  if (!calibration_pending_ || !idle()) { return false; }
+  const auto* result = calibration_.result();
+  if (!result) { return false; }
+  switch (calibration_.kind()) {
+    case CalibrationKind::kResistance: config.phase_resistance_ohm = result->phase_resistance_ohm; break;
+    case CalibrationKind::kInductance: config.phase_inductance_h = result->phase_inductance_h; break;
+    case CalibrationKind::kCommutation:
+      config.direction = result->direction; config.electrical_offset_rad = result->electrical_offset_rad;
+      config.commutation_calibrated = 1; config.encoder_correction_enabled = 0; config.cogging_enabled = 0;
+      break;
+    case CalibrationKind::kEncoderCorrection:
+      std::copy(result->encoder_table.begin(), result->encoder_table.end(), config.encoder_correction);
+      config.encoder_correction_scale_turns = result->encoder_scale_turns;
+      config.direction = result->direction; config.electrical_offset_rad = result->electrical_offset_rad;
+      config.commutation_calibrated = 1; config.encoder_correction_enabled = 1; config.cogging_enabled = 0;
+      break;
+    case CalibrationKind::kCogging:
+      std::copy(result->cogging_table.begin(), result->cogging_table.end(), config.cogging);
+      config.cogging_scale_a = result->cogging_scale_a; config.cogging_enabled = 1;
+      break;
+    default: return false;
+  }
+  calibration_pending_ = false;
+  return true;
+}
+}  // namespace kami

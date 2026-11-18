@@ -1,0 +1,99 @@
+cmake_minimum_required(VERSION 3.22)
+project(phasechord LANGUAGES CXX)
+
+find_package(Qt6 6.12 REQUIRED COMPONENTS Widgets SerialPort SerialBus)
+if(NOT Qt6_VERSION VERSION_LESS 6.13)
+    message(FATAL_ERROR "The workbench requires the Qt 6.12 LTS series (6.12.x).")
+endif()
+qt_standard_project_setup()
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+add_compile_options($<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+
+# Qwt's qmake install provides headers and libraries, without a CMake package.
+set(Qwt_ROOT "" CACHE PATH "Qwt 6.3 installation built for this Qt 6 kit")
+find_path(QWT_INCLUDE_DIR qwt_plot.h HINTS "${Qwt_ROOT}" PATH_SUFFIXES include include/qwt include/qwt-qt6 REQUIRED)
+find_library(QWT_LIBRARY NAMES qwt-qt6 qwt HINTS "${Qwt_ROOT}" PATH_SUFFIXES lib REQUIRED)
+add_library(Qwt::Qwt UNKNOWN IMPORTED)
+set_target_properties(Qwt::Qwt PROPERTIES IMPORTED_LOCATION "${QWT_LIBRARY}"
+                      INTERFACE_INCLUDE_DIRECTORIES "${QWT_INCLUDE_DIR}")
+if(WIN32)
+    find_file(QWT_DLL qwt.dll HINTS "${Qwt_ROOT}" PATH_SUFFIXES bin lib REQUIRED)
+    set_property(TARGET Qwt::Qwt PROPERTY INTERFACE_COMPILE_DEFINITIONS QWT_DLL)
+endif()
+
+add_library(wave_data STATIC wave_data.cpp wave_export.cpp)
+target_include_directories(wave_data PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(wave_data PUBLIC Qt6::Core)
+
+add_library(wave_plot STATIC wave_plot.cpp)
+target_include_directories(wave_plot PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(wave_plot PUBLIC Qt6::Widgets Qwt::Qwt)
+
+add_library(bench_cli STATIC cli/cli.cpp cli/data.cpp cli/mechanics.cpp cli/config.cpp cli/experiment.cpp cli/stages.cpp cli/can_link.cpp)
+target_link_libraries(bench_cli PUBLIC wave_data Qt6::SerialPort Qt6::SerialBus)
+qt_add_executable(phasechord
+    main.cpp
+    serial_session.cpp
+    serial_session.hpp
+    wave_page.cpp
+)
+target_link_libraries(phasechord PRIVATE bench_cli wave_plot)
+qt_add_resources(phasechord workbench_art PREFIX "/" FILES art/workbench.qss art/chevron.xpm art/check.xpm)
+qt_add_resources(bench_cli ready_hints
+    PREFIX "/"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/../host"
+    FILES "${CMAKE_CURRENT_SOURCE_DIR}/../host/ready-hints.zh.json" "${CMAKE_CURRENT_SOURCE_DIR}/../host/bench-profile.example.json"
+)
+function(add_wave_demo target)
+    qt_add_resources(${target} ${target}_demo
+        PREFIX "/"
+        BASE "${CMAKE_CURRENT_SOURCE_DIR}/demo"
+        FILES demo/wave-demo.csv demo/wave-demo-candidate.csv)
+endfunction()
+add_wave_demo(phasechord)
+if(WIN32)
+    target_sources(phasechord PRIVATE workbench.manifest)
+    add_custom_command(TARGET phasechord POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${QWT_DLL}" "$<TARGET_FILE_DIR:phasechord>")
+endif()
+
+include(CTest)
+if(BUILD_TESTING)
+    foreach(part data export plot)
+        add_executable(wave_${part}_test tests/wave_${part}_test.cpp)
+        add_test(NAME wave_${part} COMMAND wave_${part}_test)
+    endforeach()
+    target_link_libraries(wave_data_test PRIVATE wave_data)
+    target_link_libraries(wave_export_test PRIVATE wave_data)
+    target_link_libraries(wave_plot_test PRIVATE wave_plot)
+    add_executable(wave_page_test tests/wave_page_test.cpp wave_page.cpp)
+    target_link_libraries(wave_page_test PRIVATE wave_data wave_plot)
+    add_wave_demo(wave_page_test)
+    add_test(NAME wave_page COMMAND wave_page_test)
+    add_test(NAME workbench_cli COMMAND phasechord --cli list)
+    add_executable(native_bench_test tests/native_bench_test.cpp)
+    target_link_libraries(native_bench_test PRIVATE bench_cli)
+    add_test(NAME native_bench COMMAND native_bench_test "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/config-v2.hex")
+    add_test(NAME bench_stages COMMAND native_bench_test --stages)
+    add_executable(mechanics_test tests/mechanics_test.cpp)
+    target_link_libraries(mechanics_test PRIVATE bench_cli)
+    add_test(NAME identify_mechanics COMMAND mechanics_test "$<TARGET_FILE:phasechord>")
+    add_executable(config_workflow_test tests/config_workflow_test.cpp ../app/config.cpp ../app/config_transfer.cpp)
+    target_include_directories(config_workflow_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
+    target_link_libraries(config_workflow_test PRIVATE bench_cli)
+    add_test(NAME config_workflow COMMAND config_workflow_test "$<TARGET_FILE:phasechord>")
+    add_executable(cli_regression_test tests/cli_regression_test.cpp)
+    target_link_libraries(cli_regression_test PRIVATE bench_cli)
+    add_test(NAME cli_regressions COMMAND cli_regression_test)
+    set_tests_properties(workbench_cli PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=no-gui"
+                         PASS_REGULAR_EXPRESSION "P6")
+    add_test(NAME workbench_gui_wave COMMAND phasechord --gui wave --screenshot
+             "${CMAKE_CURRENT_BINARY_DIR}/wave-entry.png")
+    set_tests_properties(wave_plot wave_page workbench_gui_wave PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    if(WIN32)
+        get_filename_component(qwt_bin "${QWT_DLL}" DIRECTORY)
+        set_tests_properties(wave_data wave_export wave_plot wave_page workbench_cli native_bench bench_stages identify_mechanics config_workflow cli_regressions workbench_gui_wave PROPERTIES
+            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${qwt_bin}")
+    endif()
+endif()

@@ -1,0 +1,396 @@
+#include "control/servo.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <limits>
+
+namespace {
+
+constexpr float kSqrt3 = 1.7320508076f;
+
+using kami::Servo;
+using kami::ServoConfig;
+using kami::ServoCurrentInput;
+using kami::ServoMode;
+
+void Check(bool condition, const char* description) {
+  if (!condition) {
+    std::fprintf(stderr, "%s\n", description);
+    std::exit(EXIT_FAILURE);
+  }
+}
+
+void Near(float value, float expected, const char* description) {
+  if (!(std::abs(value - expected) <= 3e-5f)) {
+    std::fprintf(stderr, "%s: got %.8g, expected %.8g\n", description,
+                 static_cast<double>(value), static_cast<double>(expected));
+    std::exit(EXIT_FAILURE);
+  }
+}
+
+ServoCurrentInput CurrentInput(float bus_v) {
+  return {0.0f, 0.0f, {0.0f, 1.0f}, {0.0f, 1.0f}, bus_v, 0.0f, 0.0f};
+}
+
+void TestUpstreamCurrentEquations() {
+  ServoConfig config{};
+  config.d_gains = {2.0f, 600.0f};
+  config.q_gains = {1.5f, 3400.0f};
+  config.max_current_a = 6.0f;
+  config.min_duty = 0.1f;
+  Servo servo(config);
+  servo.SetMode(ServoMode::kCurrent);
+
+  ServoCurrentInput samples[] = {
+      {0.4f, -0.1f, {0.6f, 0.8f}, {0.0f, 1.0f}, 24.0f, 1.5f, 0.0f},
+      {1.2f, 1.1f, {0.0f, 1.0f}, {0.6f, 0.8f}, 7.0f, 5.0f, 0.0f},
+      {3.0f, -1.5f, {0.0f, 1.0f}, {0.6f, 0.8f}, 7.0f, 5.0f, 0.0f},
+      {0.1f, 0.2f, {-0.8f, 0.6f}, {0.0f, 1.0f}, 9.0f, -2.0f, 0.0f},
+  };
+
+  float d_integral = 0.0f;
+  float q_integral = 0.0f;
+  for (const auto& sample : samples) {
+    // moteus DqTransform expands the products over three phase currents.
+    const float a = sample.phase_a_a;
+    const float b = sample.phase_b_a;
+    const float c = -a - b;
+    const float s = sample.sample_angle.sin_theta;
+    const float co = sample.sample_angle.cos_theta;
+    const float d = (2.0f / 3.0f) *
+        (a * co + (kSqrt3 * 0.5f * s - 0.5f * co) * b +
+         (-kSqrt3 * 0.5f * s - 0.5f * co) * c);
+    const float q = (2.0f / 3.0f) *
+        (-a * s - (-kSqrt3 * 0.5f * co - 0.5f * s) * b -
+         (kSqrt3 * 0.5f * co - 0.5f * s) * c);
+
+    // SimplePI and ISR_DoCurrent, with upstream voltage feedforwards zero.
+    const float q_error = q - sample.command_iq_a;
+    d_integral += d * config.d_gains.ki_v_per_a_s / 20000.0f;
+    q_integral += q_error * config.q_gains.ki_v_per_a_s / 20000.0f;
+    const float d_p = d * config.d_gains.kp_v_per_a;
+    const float q_p = q_error * config.q_gains.kp_v_per_a;
+    const float vd_request = -d_p - d_integral;
+    const float vq_request = -q_p - q_integral;
+    const float max_v = (0.5f - config.min_duty) * (2.0f / kSqrt3) *
+        sample.bus_voltage_v;
+    const float vd = std::clamp(vd_request, -max_v, max_v);
+    const float max_q = std::sqrt(max_v * max_v - vd * vd);
+    const float vq = std::clamp(vq_request, -max_q, max_q);
+    if (vd != vd_request) { d_integral = -vd - d_p; }
+    if (vq != vq_request) { q_integral = -vq - q_p; }
+    d_integral = std::clamp(d_integral, -max_v, max_v);
+    q_integral = std::clamp(q_integral, -max_v, max_v);
+
+    const auto output = servo.StepCurrent(sample);
+    Check(output.valid, "current step valid");
+    Near(output.id_a, d, "measured Id");
+    Near(output.iq_a, q, "measured Iq");
+    Near(output.vd_v, vd, "D-axis first voltage limit and PI");
+    Near(output.vq_v, vq, "Q-axis uses remaining voltage headroom");
+    Check(output.voltage_limited == (vd_request != vd || vq_request != vq),
+          "actual voltage clipping reported");
+  }
+}
+
+void TestModulationAndDualAngle() {
+  ServoConfig config{};
+  config.q_gains.kp_v_per_a = 1.0f;
+  config.max_current_a = 100.0f;
+  config.min_duty = 0.1f;
+  Servo servo(config);
+  servo.SetMode(ServoMode::kCurrent);
+  auto input = CurrentInput(15.0f);
+  input.phase_a_a = 2.0f;
+  input.phase_b_a = -1.0f;
+  input.sample_angle = {1.0f, 0.0f};
+  auto output = servo.StepCurrent(input);
+  Near(output.id_a, 0.0f, "sampling angle rotates current out of D");
+  Near(output.iq_a, -2.0f, "sampling angle gives negative Q current");
+  Near(output.vq_v, 2.0f, "negative measured Q produces positive Q voltage");
+  Near(output.duty_a, 0.5f, "zero PWM angle puts Q voltage on phases B/C");
+  Near((output.duty_b - output.duty_c) * input.bus_voltage_v,
+       2.0f * kSqrt3, "line voltage in volts");
+
+  input.pwm_angle = {1.0f, 0.0f};
+  output = servo.StepCurrent(input);
+  Near(output.iq_a, -2.0f, "changing output angle preserves measured current");
+  Near((output.duty_a - output.duty_b) * input.bus_voltage_v,
+       -3.0f, "positive PWM rotation maps Q onto negative phase A");
+  Near(output.duty_b, output.duty_c, "equal line voltages in phases B and C");
+
+  input.pwm_angle = {0.0f, 1.0f};
+  input.command_iq_a = 20.0f;
+  output = servo.StepCurrent(input);
+  Near(output.vq_v, 12.0f / kSqrt3, "duty margin defines voltage headroom");
+  Near(output.duty_b, 0.9f, "upper duty endpoint");
+  Near(output.duty_c, 0.1f, "lower duty endpoint");
+}
+
+void TestCurrentRecovery() {
+  ServoConfig config{};
+  config.q_gains = {1.0f, 5000.0f};
+  config.max_current_a = 10.0f;
+  Servo servo(config);
+  servo.SetMode(ServoMode::kCurrent);
+  auto input = CurrentInput(4.0f * kSqrt3);
+  input.command_iq_a = 1.0f;
+  for (int i = 0; i < 100; ++i) {
+    servo.StepCurrent(input);
+  }
+  Near(servo.StepCurrent(input).vq_v, 4.0f, "steady saturated Q voltage");
+  input.command_iq_a = 0.0f;
+  Near(servo.StepCurrent(input).vq_v, 3.0f, "saturation back-calculates the I term");
+  input.command_iq_a = -1.0f;
+  for (int i = 0; i < 7; ++i) {
+    servo.StepCurrent(input);
+  }
+  const auto reversed = servo.StepCurrent(input);
+  Near(reversed.vq_v, 0.0f, "PI unwinds after an error reversal");
+  Near(servo.StepCurrent(input).vq_v, -0.25f, "Q voltage follows the reversal");
+}
+
+void TestVoltageFeedforward() {
+  ServoConfig config{};
+  config.max_current_a = 5.0f;
+  config.phase_resistance_ohm = 0.5f;
+  config.phase_inductance_h = 0.005f;
+  config.back_emf_v_per_rad_s = 0.01f;
+  auto input = CurrentInput(24.0f);
+  input.phase_a_a = 2.0f;
+  input.phase_b_a = 0.5f * kSqrt3 - 1.0f;  // Id = 2 A, Iq = 1 A.
+  input.command_iq_a = 4.0f;
+  input.cogging_iq_a = 0.5f;
+  input.electrical_velocity_rad_s = 100.0f;
+
+  Servo baseline(config);
+  baseline.SetMode(ServoMode::kCurrent);
+  Near(baseline.StepCurrent(input).vq_v, 0.0f, "voltage feedforward defaults off");
+
+  config.enable_resistance_feedforward = true;
+  config.enable_inductance_feedforward = true;
+  config.enable_back_emf_feedforward = true;
+  Servo servo(config);
+  servo.SetMode(ServoMode::kCurrent);
+  servo.SetCurrentLimits(-5.0f, 3.0f);
+  auto output = servo.StepCurrent(input);
+  Near(output.iq_target_a, 3.0f, "directional limit applies after cogging");
+  Near(output.vd_v, -0.5f, "D cross-coupling uses measured Iq");
+  Near(output.vq_v, 3.5f, "Q feedforward combines limited target, measured Id and back-EMF");
+  input.electrical_velocity_rad_s = -100.0f;
+  output = servo.StepCurrent(input);
+  Near(output.vd_v, 0.5f, "D cross-coupling reverses with speed");
+  Near(output.vq_v, -0.5f, "speed-dependent Q terms reverse independently of resistive drop");
+  input.electrical_velocity_rad_s = std::numeric_limits<float>::quiet_NaN();
+  Check(!servo.StepCurrent(input).valid, "speed-dependent feedforward requires valid electrical velocity");
+
+  config.phase_resistance_ohm = 3.0f;
+  config.q_gains = {1.0f, 5000.0f};
+  Servo saturated(config);
+  saturated.SetMode(ServoMode::kCurrent);
+  input = CurrentInput(4.0f * kSqrt3);
+  input.command_iq_a = 1.0f;
+  output = saturated.StepCurrent(input);
+  Near(output.vq_v, 4.0f, "PI plus feedforward share the voltage limit");
+  Check(output.voltage_limited, "combined clipping is reported");
+  input.command_iq_a = 0.0f;
+  Near(saturated.StepCurrent(input).vq_v, 0.0f, "back calculation accounts for feedforward voltage");
+}
+
+void TestPositionAndModeReset() {
+  ServoConfig config{};
+  config.q_gains.ki_v_per_a_s = 1000.0f;
+  config.max_current_a = 4.0f;
+  config.max_torque_nm = 3.0f;
+  config.torque_constant_nm_per_a = 0.5f;
+  config.position_kp = 4.0f;
+  config.position_ki = 10.0f;
+  config.position_kd = 0.5f;
+  config.position_integral_limit_nm = 0.5f;
+  Servo servo(config);
+  auto input = CurrentInput(24.0f);
+  Check(!servo.StepCurrent(input).valid, "disabled mode returns neutral invalid output");
+
+  servo.SetMode(ServoMode::kPosition);
+  servo.StepOuter({-0.25f, 0.5f, 1.5f, 0.2f});
+  input.command_iq_a = 100.0f;
+  input.cogging_iq_a = 0.25f;
+  auto output = servo.StepCurrent(input);
+  Near(output.iq_target_a, (1.0f + 0.5f + 0.0025f + 0.2f) / 0.5f + 0.25f,
+       "position PD, velocity command, integral, feedforward and Kt");
+  const float first_vq = output.vq_v;
+  servo.SetMode(ServoMode::kPosition);
+  Near(servo.StepCurrent(input).vq_v, 2.0f * first_vq, "same mode preserves current integral");
+
+  servo.SetMode(ServoMode::kCurrent);
+  input.command_iq_a = 5.0f;
+  input.cogging_iq_a = -2.0f;
+  output = servo.StepCurrent(input);
+  Near(output.iq_target_a, 3.0f, "cogging is added once before the current clamp");
+  Near(output.vq_v, 0.15f, "mode change clears previous current integral");
+  input.cogging_iq_a = 2.0f;
+  output = servo.StepCurrent(input);
+  Near(output.iq_target_a, 4.0f, "combined Iq is limited");
+  Check(output.current_limited, "current clipping reported");
+
+  servo.SetMode(ServoMode::kPosition);
+  input.cogging_iq_a = 0.0f;
+  Near(servo.StepCurrent(input).iq_target_a, 0.0f, "mode change clears held position target");
+  servo.StepOuter({0.0f, 0.0f, 0.0f, 0.0f});
+  output = servo.StepCurrent(input);
+  Near(output.iq_target_a, 0.0f, "mode change clears position integral");
+  Near(output.vq_v, 0.0f, "mode change clears Q voltage integral");
+}
+
+void TestPositionLimits() {
+  ServoConfig config{};
+  config.max_current_a = 4.0f;
+  config.max_torque_nm = 1.0f;
+  config.torque_constant_nm_per_a = 0.5f;
+  config.position_ki = 2000.0f;
+  config.position_integral_limit_nm = 10.0f;
+  Servo servo(config);
+  servo.SetMode(ServoMode::kPosition);
+  auto input = CurrentInput(24.0f);
+  for (int i = 0; i < 4; ++i) {
+    servo.StepOuter({-1.0f, 0.0f, 0.0f, 0.0f});
+    Near(servo.StepCurrent(input).iq_target_a, 2.0f, "outer integration reaches the torque limit");
+  }
+  servo.StepOuter({0.25f, 0.0f, 0.0f, 0.0f});
+  Near(servo.StepCurrent(input).iq_target_a, 1.0f, "torque-limited integral unwinds");
+
+  servo.Reset();
+  input.cogging_iq_a = 3.5f;
+  servo.StepCurrent(input);
+  for (int i = 0; i < 4; ++i) {
+    servo.StepOuter({-1.0f, 0.0f, 0.0f, 0.0f});
+    Near(servo.StepCurrent(input).iq_target_a, 4.0f, "cogging uses the same current budget");
+  }
+  servo.StepOuter({0.25f, 0.0f, 0.0f, 0.0f});
+  Near(servo.StepCurrent(input).iq_target_a, 3.0f, "cogging-limited integral unwinds");
+
+  servo.Reset();
+  input.cogging_iq_a = 7.0f;
+  servo.StepCurrent(input);
+  servo.StepOuter({-1.0f, 0.0f, 0.0f, 0.0f});
+  const auto oversized_cogging = servo.StepCurrent(input);
+  Near(oversized_cogging.iq_target_a, 4.0f, "oversized cogging is limited without torque headroom");
+  Check(oversized_cogging.current_limited, "oversized cogging reports clipping");
+  input.cogging_iq_a = 0.0f;
+  Near(servo.StepCurrent(input).iq_target_a, 0.0f, "positive integral stayed frozen");
+
+  input.cogging_iq_a = 7.0f;
+  servo.StepCurrent(input);
+  servo.StepOuter({0.25f, 0.0f, 0.0f, 0.0f});
+  input.cogging_iq_a = 0.0f;
+  Near(servo.StepCurrent(input).iq_target_a, -1.0f, "negative integral reduces saturation");
+}
+
+void TestPositionFeedforwardAndDirectionalLimits() {
+  ServoConfig config{};
+  config.max_current_a = 5.0f;
+  config.max_torque_nm = 3.0f;
+  config.torque_constant_nm_per_a = 0.5f;
+  config.inertia_kg_m2 = 0.1f;
+  config.friction_positive_nm = 0.15f;
+  config.friction_negative_nm = 0.3f;
+  config.friction_blend_turns_s = 0.02f;
+  config.position_ki = 2000.0f;
+  config.position_integral_limit_nm = 3.0f;
+  Servo servo(config);
+  servo.SetMode(ServoMode::kPosition);
+  auto input = CurrentInput(24.0f);
+  servo.StepOuter({0.0f, 0.0f, 1.0f, 0.1f, 2.0f});
+  Near(servo.StepCurrent(input).iq_target_a, (0.1f + 0.15f + 0.4f * 3.141592654f) / 0.5f,
+       "inertia uses mechanical radians and sums with friction and external torque");
+  servo.StepOuter({0.0f, 0.0f, -0.01f, 0.0f});
+  Near(servo.StepCurrent(input).iq_target_a, -0.3f, "negative friction blends through zero");
+  servo.StepOuter({0.0f, 0.0f, 0.01f, 0.0f});
+  Near(servo.StepCurrent(input).iq_target_a, 0.15f, "positive friction blends through zero");
+  servo.StepOuter({0.0f, 0.0f, 0.0f, 0.0f});
+  Near(servo.StepCurrent(input).iq_target_a, 0.0f, "no friction feedforward at rest");
+
+  servo.SetCurrentLimits(-0.5f, 0.0f);
+  input.cogging_iq_a = 0.2f;
+  Check(servo.StepCurrent(input).current_limited, "directional clamp includes cogging at zero allowance");
+  for (int i = 0; i < 4; ++i) {
+    servo.StepOuter({1.0f, 0.0f, 0.0f, 0.0f});
+    Near(servo.StepCurrent(input).iq_target_a, -0.5f, "outer integration uses directional current limit");
+  }
+  servo.SetCurrentLimits(-5.0f, 5.0f);
+  servo.StepOuter({0.0f, 0.0f, 0.0f, 0.0f});
+  Near(servo.StepCurrent(input).iq_target_a, -0.5f, "restored limit reveals no outer windup");
+}
+
+void TestInvalidInputs() {
+  ServoConfig config{};
+  config.max_current_a = 5.0f;
+  config.q_gains.ki_v_per_a_s = 1000.0f;
+  Servo servo(config);
+  servo.SetMode(ServoMode::kCurrent);
+  auto input = CurrentInput(24.0f);
+  input.command_iq_a = 1.0f;
+  Near(servo.StepCurrent(input).vq_v, 0.05f, "first Q integral update");
+  Near(servo.StepCurrent(input).vq_v, 0.1f, "second Q integral update");
+  input.phase_a_a = std::numeric_limits<float>::quiet_NaN();
+  const auto invalid_current = servo.StepCurrent(input);
+  Check(!invalid_current.valid, "reject nonfinite phase current");
+  Near(invalid_current.duty_a, 0.5f, "invalid current returns neutral duty");
+  input.phase_a_a = 0.0f;
+  Near(servo.StepCurrent(input).vq_v, 0.05f, "recover after bad current with reset integral");
+  input.command_iq_a = std::numeric_limits<float>::quiet_NaN();
+  Check(!servo.StepCurrent(input).valid, "reject nonfinite current command");
+  input.command_iq_a = 1.0f;
+  Near(servo.StepCurrent(input).vq_v, 0.05f, "recover after bad command with reset integral");
+
+  servo.SetMode(ServoMode::kPosition);
+  Check(!servo.StepOuter({0.0f, 0.0f, 0.0f, 0.0f}), "position mode requires configured Kt");
+  Check(!servo.StepCurrent(input).valid, "missing Kt suppresses position mode output");
+  config.torque_constant_nm_per_a = 0.5f;
+  config.max_torque_nm = 1.0f;
+  Servo position_servo(config);
+  position_servo.SetMode(ServoMode::kPosition);
+  Check(position_servo.StepOuter({0.0f, 0.0f, 0.0f, 1.0f}), "accept finite position command");
+  Near(position_servo.StepCurrent(input).iq_target_a, 2.0f, "convert position torque to Iq");
+  Check(!position_servo.StepOuter({0.0f, 0.0f, 0.0f, std::numeric_limits<float>::quiet_NaN()}),
+        "reject nonfinite outer-loop torque");
+  Near(position_servo.StepCurrent(input).iq_target_a, 0.0f, "bad outer input clears held target");
+
+  config.min_duty = 0.5f;
+  Servo invalid_margin(config);
+  invalid_margin.SetMode(ServoMode::kCurrent);
+  Check(!invalid_margin.StepCurrent(input).valid, "reject duty margin outside [0, 0.5)");
+  config.min_duty = 0.0f;
+  config.max_current_a = -1.0f;
+  Servo invalid_current_limit(config);
+  invalid_current_limit.SetMode(ServoMode::kCurrent);
+  Check(!invalid_current_limit.StepCurrent(input).valid, "reject negative current limits");
+  config.max_current_a = 5.0f;
+  config.max_torque_nm = -1.0f;
+  Servo invalid_torque_limit(config);
+  invalid_torque_limit.SetMode(ServoMode::kPosition);
+  Check(!invalid_torque_limit.StepOuter({0.0f, 0.0f, 0.0f, 0.0f}), "reject negative torque limits");
+  config.max_torque_nm = 1.0f;
+  config.position_integral_limit_nm = -1.0f;
+  Servo invalid_integral_limit(config);
+  invalid_integral_limit.SetMode(ServoMode::kPosition);
+  Check(!invalid_integral_limit.StepOuter({0.0f, 0.0f, 0.0f, 0.0f}), "reject negative integral limits");
+}
+
+}  // namespace
+
+int main() {
+  const auto gains = kami::ServoCurrentGains::FromBandwidthHz(0.2f, 0.001f, 100.0f);
+  Near(gains.kp_v_per_a, 0.62831853f, "Kp from phase inductance and bandwidth");
+  Near(gains.ki_v_per_a_s, 125.66371f, "Ki from phase resistance and bandwidth");
+  TestUpstreamCurrentEquations();
+  TestModulationAndDualAngle();
+  TestCurrentRecovery();
+  TestVoltageFeedforward();
+  TestPositionAndModeReset();
+  TestPositionLimits();
+  TestPositionFeedforwardAndDirectionalLimits();
+  TestInvalidInputs();
+}

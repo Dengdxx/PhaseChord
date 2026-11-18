@@ -1,0 +1,29 @@
+#ifndef TEST_FDCAN_H
+#define TEST_FDCAN_H
+#include <stdint.h>
+enum {HAL_OK,HAL_ERROR,FDCAN_STANDARD_ID,FDCAN_EXTENDED_ID,FDCAN_FILTER_MASK,
+  FDCAN_FILTER_TO_RXFIFO0,FDCAN_REJECT,FDCAN_REJECT_REMOTE,FDCAN_DATA_FRAME,
+  FDCAN_ESI_ACTIVE,FDCAN_BRS_OFF,FDCAN_CLASSIC_CAN,FDCAN_FD_CAN,
+  FDCAN_NO_TX_EVENTS,FDCAN_RX_FIFO0};
+#define FDCAN_DLC_BYTES_8 8u
+#define HAL_FDCAN_ERROR_NONE 0u
+#define FDCAN_PROTOCOL_ERROR_NONE 0u
+#define FDCAN_PROTOCOL_ERROR_NO_CHANGE 7u
+typedef struct {uint32_t ErrorCode;} FDCAN_HandleTypeDef;
+typedef struct {uint32_t IdType,FilterIndex,FilterType,FilterConfig,FilterID1,FilterID2;} FDCAN_FilterTypeDef;
+typedef struct {uint32_t Identifier,IdType,TxFrameType,DataLength,ErrorStateIndicator,
+  BitRateSwitch,FDFormat,TxEventFifoControl;} FDCAN_TxHeaderTypeDef;
+typedef struct {uint32_t IdType,RxFrameType,FDFormat,DataLength;} FDCAN_RxHeaderTypeDef;
+typedef struct {uint32_t BusOff,LastErrorCode;} FDCAN_ProtocolStatusTypeDef;
+extern FDCAN_HandleTypeDef hfdcan1;
+unsigned HAL_FDCAN_Stop(FDCAN_HandleTypeDef*);
+unsigned HAL_FDCAN_Start(FDCAN_HandleTypeDef*);
+unsigned HAL_FDCAN_ConfigFilter(FDCAN_HandleTypeDef*,FDCAN_FilterTypeDef*);
+unsigned HAL_FDCAN_ConfigGlobalFilter(FDCAN_HandleTypeDef*,unsigned,unsigned,unsigned,unsigned);
+unsigned HAL_FDCAN_GetTxFifoFreeLevel(FDCAN_HandleTypeDef*);
+unsigned HAL_FDCAN_AddMessageToTxFifoQ(FDCAN_HandleTypeDef*,FDCAN_TxHeaderTypeDef*,uint8_t*);
+unsigned HAL_FDCAN_GetRxFifoFillLevel(FDCAN_HandleTypeDef*,unsigned);
+unsigned HAL_FDCAN_GetRxMessage(FDCAN_HandleTypeDef*,unsigned,FDCAN_RxHeaderTypeDef*,uint8_t*);
+unsigned HAL_FDCAN_GetProtocolStatus(FDCAN_HandleTypeDef*,FDCAN_ProtocolStatusTypeDef*);
+uint32_t HAL_GetTick(void);
+#endif

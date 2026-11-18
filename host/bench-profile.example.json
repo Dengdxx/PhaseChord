@@ -1,0 +1,80 @@
+{
+  "bench": {
+    "board_revision": null,
+    "firmware_revision": null,
+    "motor_model": null,
+    "supply_voltage_v": null,
+    "supply_limit_a": null,
+    "motor_pole_pairs": null,
+    "phase_resistance_ohm": null,
+    "phase_inductance_h": null,
+    "direction": null,
+    "electrical_offset_rad": null,
+    "torque_constant_nm_per_a": null,
+    "current_limit_a": null,
+    "trip_current_a": null,
+    "fixture_and_temperature": null
+  },
+  "p0": {
+    "sample_s": 2,
+    "rate_error_fraction": 0.03
+  },
+  "p1": {
+    "noise_s": 3,
+    "handturn_s": 15,
+    "max_zero_noise_a": null,
+    "min_handturn_turns": 1,
+    "max_position_jump_turns": 0.3
+  },
+  "p2": {
+    "duties": [[0.5, 0.5, 0.5], [0.45, 0.5, 0.55], [0.55, 0.5, 0.45]],
+    "pwm_duration_ms": 700,
+    "injection_duration_ms": 1500
+  },
+  "p3": {
+    "step_a": null,
+    "saturation_a": null,
+    "saturation_s": 0.2,
+    "hold_s": 0.5,
+    "stop_timeout_s": null,
+    "max_iq_error_a": null,
+    "max_id_a": null,
+    "max_recovery_error_a": null,
+    "trace_decimation": 16
+  },
+  "p4": {
+    "move_turns": null,
+    "speed_turns_s": null,
+    "hold_s": 2,
+    "move_trace_decimation": 0,
+    "torque_ff_nm": 0,
+    "torque_ff_hold_s": 0.2,
+    "torque_ff_max_travel_turns": null,
+    "stop_timeout_s": null,
+    "max_position_error_turns": null,
+    "max_velocity_error_turns_s": null,
+    "max_switch_iq_a": null
+  },
+  "p5": {
+    "calibrations": ["r", "l", "commutation", "encoder", "cogging"],
+    "r_timeout_s": null,
+    "l_timeout_s": null,
+    "commutation_timeout_s": null,
+    "encoder_timeout_s": null,
+    "cogging_timeout_s": null,
+    "cancel_resistance_calibration": false,
+    "compare_compensation": true,
+    "comparison_speed_turns_s": null,
+    "comparison_s": 8,
+    "stop_timeout_s": null
+  },
+  "p6": {
+    "can_load_hz": 40,
+    "can_load_s": 2,
+    "can_measured_rate_fraction": 0.7,
+    "step_a": null,
+    "hold_s": 0.5,
+    "stop_timeout_s": null,
+    "trace_decimation": 16
+  }
+}

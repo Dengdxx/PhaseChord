@@ -1,0 +1,639 @@
+#include <QCoreApplication>
+#include <QFile>
+#include <QTemporaryDir>
+#include <QtEndian>
+#include <cmath>
+#include <cstdio>
+
+#include "cli/experiment.hpp"
+#include "wave_data.hpp"
+
+using namespace bench;
+namespace {
+void require(bool ok, const QString& what) {
+  if (!ok) {
+    fail(what);
+  }
+}
+
+// This fixture is the v2 wire snapshot emitted by the firmware config-transfer test.
+class ConfigBoard : public Console {
+ public:
+  QByteArray record, staging;
+  bool corruptReadback = false, applied = false;
+  int revision = 12;
+  void open(const QString&) override {}
+  Row exchange(const QString& cmd, int) override {
+    Row r{{"ok", true}};
+    auto words = cmd.split(' ');
+    if (cmd == "info") {
+      r["board_uid"] = "00112233445566778899aabb";
+    } else if (cmd == "cfg snapshot" || cmd == "cfg defaults") {
+      r["version"] = 2;
+      r["size"] = record.size();
+      r["chunk"] = 48;
+      r["revision"] = revision;
+    } else if (cmd.startsWith("cfg read ")) {
+      int offset = words[2].toInt();
+      auto part = record.mid(offset, 48);
+      if (applied && corruptReadback && offset == 0) {
+        part[0] = 'x';
+      }
+      r["offset"] = offset;
+      r["data"] = QString::fromLatin1(part.toHex());
+    } else if (cmd.startsWith("cfg begin ")) {
+      require(words[2].toInt() == revision, "wrong revision");
+      staging.clear();
+    } else if (cmd.startsWith("cfg write ")) {
+      require(words[2].toInt() == staging.size(), "wrong chunk offset");
+      staging.append(QByteArray::fromHex(words[3].toLatin1()));
+    } else if (cmd == "cfg apply") {
+      require(staging.size() == record.size(), "incomplete write");
+      record = staging;
+      ++revision;
+      applied = true;
+    } else {
+      fail("Unexpected configuration/Flash command: " + cmd);
+    }
+    return r;
+  }
+};
+
+void configRoundTrip(QString fixture, QTemporaryDir& tmp) {
+  QFile f(fixture);
+  require(f.open(QIODevice::ReadOnly), "cannot read firmware record");
+  ConfigBoard board;
+  board.record = QByteArray::fromHex(f.readAll());
+  const auto original = board.record;
+  Arguments a{"config", "backup", {tmp.filePath("motor.json")}, {{"port", "mock"}, {"motor", "test"}}};
+  require(runConfig(a, board) == 0, "backup");
+  const auto snap = loadJson(a.positional.first());
+  require(snap["parameters"]["motor"]["pole_pairs"] == 7 &&
+              snap["parameters"]["board"]["can_node_id"] == 23 &&
+              snap["tables"]["encoder_correction"][255] == -17 && snap["tables"]["cogging"][0] == -27000,
+          "wire decoding");
+  a.action = "restore";
+  require(runConfig(a, board) == 0 && !board.applied, "preview wrote to board");
+  a.options.insert("apply", {});
+  require(runConfig(a, board) == 0 && board.applied && board.record == original, "wire re-encoding");
+  board.corruptReadback = true;
+  bool rejected = false;
+  try {
+    runConfig(a, board);
+  } catch (const std::runtime_error&) {
+    rejected = true;
+  }
+  require(rejected, "unverified restore reported success");
+}
+
+class MotorBoard : public Console {
+ public:
+  bool current = false, loseStartReply = false, estopped = false;
+  int starts = 0, stops = 0, pings = 0, frequency = 20000;
+  double target = 0;
+  void open(const QString&) override {}
+  bool emergencyStop() override {
+    estopped = true;
+    current = false;
+    return true;
+  }
+  Row exchange(const QString& cmd, int) override {
+    Row ok{{"ok", true}};
+    if (cmd == "info") {
+      return {{"ok", true}, {"tick_hz", 170000000}, {"fw", 3}};
+    }
+    if (cmd == "ready current") {
+      return {{"ok", true}, {"ready", true}, {"reason", "ready"}};
+    }
+    if (cmd == "status") {
+      return {{"state", current ? "current" : "idle"},
+              {"pwm", current},
+              {"armed", 0},
+              {"fresh", 1},
+              {"position_valid", 1},
+              {"encoder_valid", 1},
+              {"pwm_dt", 1. / frequency},
+              {"pwm_hz", frequency},
+              {"iq", target},
+              {"iq_ref", target},
+              {"id", 0},
+              {"trace_ready", 1},
+              {"trace_count", 64},
+              {"deadline_margin", 10},
+              {"min_deadline_margin", 8},
+              {"max_isr_cycles", 123},
+              {"adc_errors", 0},
+              {"spi_errors", 0},
+              {"timing_errors", 0},
+              {"overruns", 0}};
+    }
+    if (cmd == "get current_limit_a") {
+      return {{"value", 2}};
+    }
+    if (cmd == "get pwm_hz") {
+      return {{"value", frequency}};
+    }
+    if (cmd == "get command_timeout_ms") {
+      return {{"value", 200}};
+    }
+    if (cmd.startsWith("get ")) {
+      return {{"ok", false}};
+    }
+    if (cmd.startsWith("set pwm_hz ")) {
+      frequency = cmd.section(' ', -1).toInt();
+      return ok;
+    }
+    if (cmd == "start current") {
+      current = true;
+      target = 0;
+      ++starts;
+      if (loseStartReply) {
+        fail("lost start reply");
+      }
+      return ok;
+    }
+    if (cmd == "stop") {
+      current = false;
+      ++stops;
+      return ok;
+    }
+    if (cmd == "ping") {
+      ++pings;
+      return ok;
+    }
+    if (cmd.startsWith("iq ")) {
+      target = cmd.section(' ', -1).toDouble();
+      return ok;
+    }
+    if (cmd.startsWith("trace arm ")) {
+      return ok;
+    }
+    if (cmd.startsWith("trace get ")) {
+      int sample = cmd.section(' ', -1).toInt();
+      return {{"tick", sample * 17000},
+              {"cycle", sample},
+              {"iq", sample ? target : 0},
+              {"id", 0},
+              {"iq_ref", target},
+              {"da", .5},
+              {"db", .5},
+              {"dc", .5},
+              {"state", 2}};
+    }
+    fail("Unexpected command: " + cmd);
+  }
+};
+class StageBoard : public MotorBoard {
+ public:
+  QStringList calls;
+  void open(const QString&) override { calls << "open"; }
+  QString failure, mode = "idle";
+  Row readiness{{"ok", true}, {"ready", true}, {"reason", "ready"}};
+  Row parameters{{"min_duty", .15},
+                 {"bus_voltage_v", 12},
+                 {"velocity_limit_turns_s", .5},
+                 {"torque_limit_nm", .1},
+                 {"torque_constant_nm_per_a", .2},
+                 {"phase_resistance_ohm", .8},
+                 {"phase_inductance_h", .001},
+                 {"direction", 1},
+                 {"electrical_offset_rad", .1},
+                 {"commutation_calibrated", 1},
+                 {"encoder_correction_scale_turns", .001},
+                 {"cogging_scale_a", .02}};
+  bool invalidC = false, armedTrace = false;
+  int polls = 0, fw = 3, fault = 0;
+  double position = 0, velocity = 0, escaped = 0, zeroBias = 0;
+  QJsonArray duty{.5, .5, .5};
+  Row recorded;
+  QElapsedTimer clock, canHeartbeat;
+  StageBoard() {
+    clock.start();
+  }
+  void trigger(double move = 0) {
+    if (!armedTrace) {
+      return;
+    }
+    armedTrace = false;
+    recorded = {{"iq", target},
+                {"iq_ref", target},
+                {"id", 0},
+                {"da", duty[0]},
+                {"db", duty[1]},
+                {"dc", duty[2]},
+                {"voltage_limited", target > .3},
+                {"velocity_ref", move},
+                {"acceleration_ref", 2 * move},
+                {"position_error", -move / 2}};
+  }
+  Row exchange(const QString& cmd, int timeout) override {
+    const Row ok{{"ok", true}};
+    calls << cmd;
+    if (cmd == failure) {
+      fail("simulated transport timeout");
+    }
+    auto parts = cmd.split(' ');
+    auto op = parts.first();
+    auto arg = parts.value(1);
+    double n = arg.toDouble();
+    if (cmd == "info") {
+      return {{"ok", true},
+              {"fw", fw},
+              {"device_id", 0x10000468},
+              {"sysclk_hz", 170000000},
+              {"tick_hz", 170000000}};
+    }
+    if (op == "ready") {
+      return readiness;
+    }
+    if (cmd == "status") {
+      if ((mode == "calibration" || mode == "pwm_test") && polls++ > 0) {
+        mode = "idle";
+      }
+      if (canHeartbeat.isValid() && canHeartbeat.elapsed() >= 200) {
+        mode = "fault";
+      }
+      auto r = MotorBoard::exchange(cmd, timeout);
+      const qint64 cycle = clock.elapsed() * frequency / 1000;
+      r["cycle"] = cycle;
+      r["tick"] = qint64(quint32(0xffffff00u + cycle * (170000000 / frequency)));
+      r["state"] = mode;
+      r["pwm"] = mode != "idle" && mode != "fault";
+      r["board_fault"] = fault;
+      r["fault"] = mode == "fault" ? (canHeartbeat.isValid() ? 6 : 1) : 0;
+      r["can_errors"] = 0;
+      r["started"] = 1;
+      r["config_error"] = 0;
+      r["position_whole"] = 0;
+      r["position_turn"] = position;
+      r["velocity"] = velocity;
+      r["cal_progress"] = mode == "idle" ? 1 : 0;
+      r["cal_failure"] = 0;
+      r["voltage_limited"] = target > .3;
+      r["zero"] = QJsonArray{1, 1, 1};
+      r["zero_active"] = 0;
+      r["amps"] = QJsonArray{0, 0, 0};
+      r["raw"] = QJsonArray{2048, 2048, 2048};
+      r["current_valid"] = QJsonArray{1, 1, invalidC ? 0 : 1};
+      if (current && target == 0) {
+        r["iq"] = zeroBias;
+      }
+      return r;
+    }
+    if (op == "get" && parameters.contains(arg)) {
+      return {{"ok", true}, {"value", parameters[arg]}};
+    }
+    if (op == "start") {
+      mode = arg;
+      if (arg == "position") {
+        return ok;
+      }
+    }
+    if (cmd == "stop") {
+      trigger();
+      mode = "idle";
+      velocity = 0;
+    }
+    if (cmd == "ping") {
+      require(timeout <= 67, "heartbeat timeout exceeded watchdog budget");
+    }
+    if (op == "iq") {
+      target = n;
+      trigger();
+    }
+    if (op == "move") {
+      position += n;
+      trigger(n);
+      return ok;
+    }
+    if (op == "velocity") {
+      velocity = n;
+      return ok;
+    }
+    if (op == "torque_ff") {
+      if (n) {
+        position += escaped;
+      }
+      return ok;
+    }
+    if (op == "pwm") {
+      mode = "pwm_test";
+      polls = 0;
+      duty = {n, parts[2].toDouble(), parts[3].toDouble()};
+      trigger();
+      return ok;
+    }
+    if (op == "inject") {
+      mode = "fault";
+      fault = QMap<QString, int>{{"adc", 1}, {"spi", 2}, {"overrun", 4}, {"break", 5}}[arg];
+      return ok;
+    }
+    if (op == "clear") {
+      mode = "idle";
+      fault = 0;
+      return ok;
+    }
+    if (cmd == "cal status") {
+      return {{"ok", true}, {"high", Row{{"beta_a", .021}}}};
+    }
+    if (op == "cal") {
+      mode = "calibration";
+      polls = 0;
+      return ok;
+    }
+    if (op == "table") {
+      return {{"ok", true}, {"value", -3}, {"scale", .01}};
+    }
+    if (op == "zero") {
+      return ok;
+    }
+    if (cmd.startsWith("trace arm")) {
+      armedTrace = true;
+    }
+    if (cmd.startsWith("trace get") && !recorded.isEmpty()) {
+      Row row = recorded;
+      row["tick"] = parts.last().toInt() * 8500;
+      row["cycle"] = parts.last().toInt();
+      return row;
+    }
+    return MotorBoard::exchange(cmd, timeout);
+  }
+};
+
+void stageChecks(QTemporaryDir& tmp) {
+  StageBoard board;
+  int invocation = 0;
+  QString dir;
+  auto run = [&](QString stage, Row settings, int expected = 0) {
+    dir = tmp.filePath("stage" + QString::number(++invocation));
+    auto profile = tmp.filePath("profile.json");
+    writeJson(profile, {{stage.toLower(), settings}});
+    Arguments a{"run", {}, {stage}, {{"port", "mock"}, {"out", dir}, {"profile", profile}, {"power", {}}}};
+    board.calls.clear();
+    require(runExperiment(a, board) == expected, "unexpected " + stage + " exit");
+    return loadJson(dir + "/result.json");
+  };
+  auto result = run("P0", {{"sample_s", 1}});
+  require(result["result"] == "pending" && !result["checks"].toArray().isEmpty(), "P0 scope evidence");
+  board.invalidC = true;
+  result = run("P1", {{"noise_s", 1}, {"max_zero_noise_a", .01}}, 1);
+  require(!result["metrics"].toObject().contains("zero"), "invalid C phase reported zero metrics");
+  board.invalidC = false;
+  Row pwm{{"duties", QJsonArray{QJsonArray{.5, .5, .5}, QJsonArray{.45, .5, .55}, QJsonArray{.55, .5, .45}}}};
+  result = run("P2", pwm);
+  require(board.calls.count("trace get 63") == 3 && board.calls.contains("inject break") && !board.estopped,
+          "P2 traces/fault injection");
+  board.failure = "inject spi";
+  result = run("P2", pwm, 1);
+  require(board.estopped && QFile::exists(dir + "/trace.csv"), "P2 lost partial trace/estop");
+  board.estopped = false;
+  board.failure.clear();
+  board.mode = "idle";
+  result = run("P3", {{"step_a", .1},
+                      {"saturation_a", .4},
+                      {"stop_timeout_s", 1},
+                      {"hold_s", .2},
+                      {"max_iq_error_a", .01},
+                      {"max_id_a", .01},
+                      {"max_recovery_error_a", .01}});
+  require(result.value("runtime_parameters")["bus_voltage_v"] == 12 &&
+              result.value("trace_actions")["iq_negative"]["command"] == "iq -0.1" &&
+              result.value("metrics")["iq_negative"]["iq_peak_a"] == .1 && board.calls.contains("ping") &&
+              board.mode == "idle",
+          "P3 results");
+  Row motion{{"move_turns", .02},
+             {"speed_turns_s", .03},
+             {"hold_s", .5},
+             {"stop_timeout_s", 1},
+             {"max_position_error_turns", .002},
+             {"max_velocity_error_turns_s", .002},
+             {"max_switch_iq_a", .01}};
+  run("P4", motion);
+  require(board.calls.contains("move -0.02") && board.calls.contains("velocity -0.03") &&
+              !board.calls.contains("trace arm 16"),
+          "P4 default motion");
+  motion["torque_ff_nm"] = -.004;
+  motion["torque_ff_max_travel_turns"] = .005;
+  motion["move_trace_decimation"] = 16;
+  result = run("P4", motion);
+  require(result.value("metrics")["position_forward"]["acceleration_ref_max_turns_s2"] == .04 &&
+              result.value("trace_actions")["position_reverse"]["command"] == "move -0.02" &&
+              board.calls.contains("torque_ff 0"),
+          "P4 signed traces and torque clear");
+  board.escaped = .02;
+  run("P4", motion, 1);
+  require(board.estopped, "P4 travel guard");
+  board.escaped = 0;
+  board.estopped = false;
+  board.mode = "idle";
+  motion["torque_ff_nm"] = -.2;
+  run("P4", motion, 1);
+  require(!board.calls.contains("start position") && !board.estopped, "P4 torque bound before arming");
+  Row cal{{"compare_compensation", false}, {"cancel_resistance_calibration", true}};
+  for (QString k : {"r", "l", "commutation", "encoder", "cogging"}) {
+    cal[k + "_timeout_s"] = 2;
+  }
+  result = run("P5", cal);
+  require(result.value("metrics")["r_windows"]["high"]["beta_a"] == .021 &&
+              board.calls.indexOf("stop") < board.calls.indexOf("cal l") &&
+              board.calls.contains("table encoder 255") && board.calls.contains("table cogging 255") &&
+              !board.calls.contains("save"),
+          "P5 tables and cancellation");
+  auto trial = [&](QString action, QStringList args, int expected) {
+    QString out = tmp.filePath("trial" + QString::number(++invocation));
+    board.calls.clear();
+    board.estopped = false;
+    board.mode = "idle";
+    board.current = false;
+    require(runCli(QStringList{"trial", action} + args +
+                       QStringList{"--timeout-s", "1", "--out", out, "--port", "mock", "--power"},
+                   board) == expected,
+            "trial " + action);
+    return loadJson(out + "/result.json");
+  };
+  QStringList iq{"--amps", "-.1", "--hold-s", ".2", "--max-iq-error-a", ".01", "--max-id-a", ".02"};
+  result = trial("cal", {"l"}, 0);
+  require(board.calls.indexOf("ready l") < board.calls.indexOf("cal l") &&
+              result.value("metrics")["cal_l"]["phase_inductance_h"] == .001,
+          "single calibration");
+  board.readiness = {{"ok", true}, {"ready", false}, {"reason", "missing_rl"}};
+  result = trial("iq-step", iq, 1);
+  require(!board.calls.contains("start current") && result["error"].toString().contains("missing_rl"),
+          "readiness failure");
+  board.readiness = {{"ok", false}};
+  trial("cal", {"l"}, 1);
+  require(!board.calls.contains("cal l"), "legacy firmware armed");
+  board.readiness = {{"ok", true}, {"ready", true}, {"reason", "ready"}};
+  board.zeroBias = .05;
+  trial("iq-step", iq, 1);
+  require(!board.calls.contains("iq -0.1") && board.estopped, "zero-current precondition");
+  board.zeroBias = 0;
+  board.failure = "iq -0.1";
+  trial("iq-step", iq, 1);
+  require(board.estopped, "failed target did not stop");
+  board.failure.clear();
+  board.calls.clear();
+  require(runCli({"trial", "cal", "l", "--timeout-s", "0", "--dry-run"}, board) != 0,
+          "invalid calibration timeout");
+  require(
+      runCli(QStringList{"trial", "iq-step"} + iq + QStringList{"--timeout-s", "1", "--dry-run"}, board) == 0,
+      "valid dry run");
+  iq[1] = "nan";
+  require(
+      runCli(QStringList{"trial", "iq-step"} + iq + QStringList{"--timeout-s", "1", "--dry-run"}, board) != 0,
+      "nonfinite dry run");
+  for (int i = 0; i < 7; ++i) {
+    require(runCli({"run", "P" + QString::number(i), "--dry-run"}, board) == 0, "stage dry run");
+  }
+  require(board.calls.isEmpty(), "dry run accessed board");
+}
+class CanBoard : public QCanBusDevice {
+ public:
+  bool reject = false;
+  StageBoard* axis = nullptr;
+  QCanBusFrame request;
+  bool open() override {
+    require(configurationParameter(BitRateKey).toInt() == 500000, "CAN bitrate");
+    setState(ConnectedState);
+    return true;
+  }
+  void close() override {
+    setState(UnconnectedState);
+  }
+  QString interpretErrorFrame(const QCanBusFrame&) override {
+    return {};
+  }
+  bool writeFrame(const QCanBusFrame& frame) override {
+    request = frame;
+    auto reply = frame.payload();
+    if (axis) {
+      if (reply[0] == 7) {
+        axis->mode = "idle";
+        axis->current = false;
+        axis->canHeartbeat.invalidate();
+      } else {
+        axis->mode = "current";
+        axis->current = true;
+        axis->canHeartbeat.start();
+      }
+    }
+    reply[2] = reply[0];
+    reply[0] = 2;
+    reply[3] = reject ? 0 : 1;
+    enqueueReceivedFrames({QCanBusFrame(0x282, QByteArray(8, '\0')), QCanBusFrame(0x281, reply)});
+    return true;
+  }
+};
+void canExchange() {
+  auto device = std::make_unique<CanBoard>();
+  auto* board = device.get();
+  CanLink link(std::move(device), 1);
+  const auto feedback = link.exchange(3, -.25f);
+  require(board->request.frameId() == 0x201 && board->request.payload().toHex() == "03000000000080be" &&
+              !board->request.hasFlexibleDataRateFormat() && !board->request.hasExtendedFrameFormat(),
+          "classic CAN command format");
+  require(feedback["iq"] == -.25 && feedback["state"] == 2 && feedback["accepted"] == true,
+          "CAN reply decoding");
+  board->reject = true;
+  bool rejected = false;
+  try {
+    link.exchange(3, 0);
+  } catch (const std::runtime_error&) {
+    rejected = true;
+  }
+  require(rejected, "negative CAN acknowledgement accepted");
+}
+void benchRuns(QTemporaryDir& tmp) {
+  MotorBoard board;
+  Arguments trial{"trial",
+                  "iq-step",
+                  {},
+                  {{"port", "mock"},
+                   {"amps", "-.25"},
+                   {"hold-s", ".2"},
+                   {"max-iq-error-a", ".02"},
+                   {"max-id-a", ".02"},
+                   {"timeout-s", "1"},
+                   {"out", tmp.filePath("trial")},
+                   {"power", {}}}};
+  require(runExperiment(trial, board) == 0 && board.starts == 1 && board.stops == 1 && board.pings >= 1 &&
+              !board.estopped,
+          "bounded step");
+  const auto result = loadJson(tmp.filePath("trial/result.json"));
+  require(result["result"] == "pass" && result["metrics"]["iq_negative"]["samples"] == 64, "trial metrics");
+  QString error;
+  auto trace = wave::load(tmp.filePath("trial"), error);
+  require(trace && trace->captures.size() == 1 && trace->captures.first().times.size() == 64,
+          "GUI cannot read native recording: " + error);
+  const auto comparison =
+      compareRuns(tmp.filePath("trial"), tmp.filePath("trial/result.json"), "iq_negative");
+  require(comparison["stage"] == "trial" && comparison["metrics"]["iq_peak_a"]["delta"] == 0,
+          "cannot compare native trial artifacts");
+  board.loseStartReply = true;
+  trial.options["out"] = tmp.filePath("lost");
+  require(runExperiment(trial, board) == 1 && board.estopped && !board.current,
+          "lost powered acknowledgement did not estop");
+  require(loadJson(tmp.filePath("lost/result.json"))["result"] == "fail", "aborted result");
+  MotorBoard uart;
+  QString profile = tmp.filePath("bench.json");
+  writeJson(profile,
+            {{"p6", Row{{"step_a", .25}, {"hold_s", .2}, {"stop_timeout_s", 1}, {"trace_decimation", 16}}}});
+  Arguments run{"run",
+                {},
+                {"P6"},
+                {{"profile", profile}, {"out", tmp.filePath("rates")}, {"port", "mock"}, {"power", {}}}};
+  require(runExperiment(run, uart) == 0 && uart.starts == 3 && uart.stops == 3 && uart.frequency == 20000,
+          "serial-only P6");
+  const auto rates = loadJson(tmp.filePath("rates/result.json"));
+  require(rates["result"] == "pending" && rates["metrics"]["rate_40000"]["observed_pwm_hz"] == 40000,
+          "P6 status");
+  run.options.remove("power");
+  bool refused = false;
+  try {
+    runExperiment(run, uart);
+  } catch (const UsageError&) {
+    refused = true;
+  }
+  require(refused && uart.starts == 3, "missing power flag accepted");
+}
+void watchdogCheck(QTemporaryDir& tmp) {
+  StageBoard axis;
+  axis.frequency = 30000;
+  Experiment b("P6", {{"p6", Row{{"step_a", .1}, {"stop_timeout_s", 1}, {"can_load_s", .5}, {"hold_s", .2}}}},
+               axis);
+  b.info = axis.exchange("info", 500);
+  auto device = std::make_unique<CanBoard>();
+  device->axis = &axis;
+  b.can = std::make_unique<CanLink>(std::move(device), 1);
+  runStage(b);
+  require(b.save(tmp.path(), {}) == 0 && axis.frequency == 30000,
+          "CAN watchdog or frequency restoration failed");
+  require(QFile::exists(tmp.filePath("can.csv")) && b.metrics.contains("rate_40000") &&
+              std::any_of(
+                  b.checks.begin(), b.checks.end(),
+                  [](const Row& r) { return r["name"] == "can_watchdog_irq_off" && r["status"] == "pass"; }),
+          "missing CAN watchdog evidence");
+  const int rateChange = axis.calls.indexOf("set pwm_hz 20000");
+  require(rateChange > 0 && !axis.calls.first(rateChange).contains("ping"),
+          "UART heartbeat masked CAN timeout");
+}
+}  // namespace
+int main(int argc, char** argv) {
+  QCoreApplication app(argc, argv);
+  try {
+    QTemporaryDir tmp;
+    require(tmp.isValid() && argc == 2, "expected test fixture");
+    if (app.arguments().at(1) == "--stages") {
+      stageChecks(tmp);
+      watchdogCheck(tmp);
+      return 0;
+    }
+    configRoundTrip(QString::fromLocal8Bit(argv[1]), tmp);
+    canExchange();
+    benchRuns(tmp);
+    return 0;
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "%s\n", e.what());
+    return 1;
+  }
+}
