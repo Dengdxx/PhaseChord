@@ -15,6 +15,8 @@
 - [host/](host/)：台架配置示例与中文诊断提示。
 - [docs/](docs/)：接线、标定、调试与验收手册。
 
+板卡原理图：[PDF 原件](docs/schematics/SCH_Schematic1_1_2026-11-15.pdf) · [第 1 页：三相半桥驱动与电流采样](docs/schematics/phasechord-2026-11-15-1.png) · [第 2 页：电源、主控与接口](docs/schematics/phasechord-2026-11-15-2.png)。两张 PNG 均按 600 dpi 整页导出。
+
 ## 默认运行状态
 
 - 上电加载有效配置并进入 IDLE，TIM1 计数与采样保持运行，MOE=0、AOE=0、六路互补输出保持 low idle；不自动转动或校准。无有效配置时使用未填写电机参数的默认值。
