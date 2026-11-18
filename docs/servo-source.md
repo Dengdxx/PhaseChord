@@ -1,6 +1,6 @@
 # 伺服数值模块来源
 
-伺服模块基于 moteus `firmware/v1.2.0` 的 `c412a14f861bdb496618f00f515f25caa35e19ef`。移植保留 mjbots Robotic Systems, LLC 的版权声明，完整许可见 [Apache-2.0](../licenses/Apache-2.0.txt)。[moteus 发布版本](https://github.com/mjbots/moteus/releases/tag/firmware/v1.2.0)
+伺服模块基于 moteus `firmware/v1.2.0` 的 `c412a14f861bdb496618f00f515f25caa35e19ef`。移植保留 mjbots Robotic Systems, LLC 的版权声明，完整许可见 [Apache-2.0](../phasechord/Drivers/CMSIS/LICENSE.txt)。[moteus 发布版本](https://github.com/mjbots/moteus/releases/tag/firmware/v1.2.0)
 
 | 上游源码 | 本项目移植内容 |
 | --- | --- |

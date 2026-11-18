@@ -607,7 +607,8 @@ int main(int argc, char** argv) {
   app.setFont(QFont(u"Microsoft YaHei UI"_s, 10));
 #endif
   QCommandLineParser parser;
-  parser.setApplicationDescription(u"PhaseChord workbench. Use --cli [command ...] for bench commands."_s);
+  parser.setApplicationDescription(u"PhaseChord workbench. Use --cli [command ...] for bench commands.\n"
+                                    "Waveform plotting uses Qwt (https://qwt.sourceforge.io/)."_s);
   parser.addHelpOption();
   const QCommandLineOption gui(u"gui"_s, u"Open a GUI page: device (default) or wave."_s);
   parser.addOption(gui);

@@ -58,7 +58,7 @@ ctest --test-dir build/desktop --output-on-failure
 ./build/desktop/phasechord.exe --wave
 ```
 
-GUI 和 CLI 均由同一个 C++ 程序执行。随应用分发 Qt DLL、平台插件、Qwt 动态库以及用于 PCAN 的 canbus/qtpeakcanbus.dll。默认台架配置与中文就绪提示编入 EXE。工作台波形绘制基于 [Qwt 项目](https://qwt.sourceforge.io/)，许可见 [Qwt License 1.0](../licenses/Qwt.txt)。
+GUI 和 CLI 均由同一个 C++ 程序执行。随应用分发 Qt DLL、平台插件、Qwt 动态库以及用于 PCAN 的 canbus/qtpeakcanbus.dll。默认台架配置与中文就绪提示编入 EXE。工作台波形绘制基于 [Qwt 项目](https://qwt.sourceforge.io/)。
 
 ## 演示数据与实现
 
