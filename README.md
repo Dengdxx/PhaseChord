@@ -101,6 +101,12 @@ phasechord.exe --cli run P0 --dry-run
 
 调试使用 `.vscode/launch.json`、`phasechord/openocd.cfg` 和 OpenOCD 的 `target/stm32g4x.cfg`。保留现有 CMSIS-DAP/SWD 选择；更换探针时调整接口配置。`phasechord/ocd.ps1` 的 flash/erase 操作已切换到 G4 目标，本次未执行烧录、擦除或连接板卡。
 
+### 在同一窗口使用 clangd
+
+在 VS Code 中启用 clangd 扩展，打开仓库根目录。首次使用时，按上面的命令配置固件 Debug 和固件主机测试，并按[上位机构建说明](desktop/README.md)配置桌面工程。使用 Ninja 生成器，三个构建目录分别为 `phasechord/build/Debug`、`phasechord/build/host-tests` 和 `build/desktop`。
+
+各源码目录的 `.clangd` 会读取对应的 `compile_commands.json`。同时打开固件与上位机源码时，clangd 分别使用 Cortex-M4 和 Qt/Qwt 的编译参数。迁移仓库或更换工具链后，重新生成这些本地编译数据库；若窗口仍沿用旧配置，运行命令面板中的 `clangd: Restart language server`。
+
 ## 内存布局
 
 | 区域 | 地址与容量 |

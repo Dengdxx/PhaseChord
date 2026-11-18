@@ -1,3 +1,5 @@
+If:
+  PathExclude: tests/.*
 CompileFlags:
   CompilationDatabase: build/Debug
   Compiler: starm-clang
