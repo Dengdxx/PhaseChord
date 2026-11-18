@@ -5,7 +5,7 @@
 #include <cstring>
 #include <limits>
 
-namespace kami {
+namespace phasechord {
 namespace {
 
 enum class Kind { kFloat, kUnsigned, kDirection, kRate, kGain, kZeroMask };
@@ -382,4 +382,4 @@ bool ConfigSave(const ConfigFlashIo& io, const AxisConfig& config) {
   return io.program(io.context, page, kMarkerOffset, kCommitMarker);
 }
 
-}  // namespace kami
+}  // namespace phasechord

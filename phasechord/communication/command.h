@@ -1,5 +1,5 @@
-#ifndef KAMI_COMMAND_H
-#define KAMI_COMMAND_H
+#ifndef PHASECHORD_COMMAND_H
+#define PHASECHORD_COMMAND_H
 
 #ifdef __cplusplus
 extern "C" {

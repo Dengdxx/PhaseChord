@@ -1,5 +1,5 @@
-#ifndef KAMI_CAN_PROTOCOL_H
-#define KAMI_CAN_PROTOCOL_H
+#ifndef PHASECHORD_CAN_PROTOCOL_H
+#define PHASECHORD_CAN_PROTOCOL_H
 #include <stdbool.h>
 #include <stdint.h>
 enum {

@@ -5,7 +5,7 @@
 #include <array>
 #include <cstdint>
 
-namespace kami {
+namespace phasechord {
 
 constexpr std::uint16_t kCoggingTableSize = 256;
 using CoggingTable = std::array<std::int16_t, kCoggingTableSize>;
@@ -150,4 +150,4 @@ class Calibration {
   std::array<float, PositionEstimatorConfig::correction_size> table_{};
 };
 
-}  // namespace kami
+}  // namespace phasechord

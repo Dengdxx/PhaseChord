@@ -5,7 +5,7 @@
 #include "control/calibration.hpp"
 #include "control/servo.hpp"
 
-namespace kami {
+namespace phasechord {
 
 enum class AxisState { kIdle, kPwmTest, kCurrent, kPosition, kCalibration, kStopping, kFault };
 enum class AxisFault {
@@ -104,4 +104,4 @@ class AxisController {
   bool remote_ = false, configured_ = false, calibration_pending_ = false, calibration_output_off_ = false;
 };
 const char* AxisStateName(AxisState state);
-}  // namespace kami
+}  // namespace phasechord

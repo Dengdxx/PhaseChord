@@ -1,6 +1,6 @@
 #pragma once
 
-namespace kami {
+namespace phasechord {
 
 enum class ServoMode { kDisabled, kCurrent, kPosition };
 
@@ -108,4 +108,4 @@ class Servo {
   float max_iq_a_;
 };
 
-}  // namespace kami
+}  // namespace phasechord

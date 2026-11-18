@@ -8,7 +8,7 @@
 namespace {
 
 constexpr double two_pi = 6.28318530717958647692;
-constexpr std::uint16_t counts = kami::PositionEstimatorConfig::counts_per_turn;
+constexpr std::uint16_t counts = phasechord::PositionEstimatorConfig::counts_per_turn;
 
 void check(bool result, const char* description) {
     if (!result) {
@@ -24,14 +24,14 @@ void near(double actual, double expected, double tolerance, const char* descript
     }
 }
 
-kami::PositionEstimatorConfig config_without_pll() {
-    kami::PositionEstimatorConfig config;
+phasechord::PositionEstimatorConfig config_without_pll() {
+    phasechord::PositionEstimatorConfig config;
     config.tick_hz = 1000000;
     config.pll_filter_hz = 0.0f;
     return config;
 }
 
-void check_position(const kami::PositionEstimator& estimator, std::int64_t whole_turns,
+void check_position(const phasechord::PositionEstimator& estimator, std::int64_t whole_turns,
                     double fractional_counts) {
     const auto& estimate = estimator.estimate();
     check(estimate.valid && estimate.whole_turns == whole_turns, "mechanical turn count");
@@ -39,7 +39,7 @@ void check_position(const kami::PositionEstimator& estimator, std::int64_t whole
 }
 
 void test_wrap_and_direction() {
-    kami::PositionEstimator estimator;
+    phasechord::PositionEstimator estimator;
     auto config = config_without_pll();
     check(estimator.configure(config), "configure positive encoder direction");
     check(estimator.update(counts - 1, 1, true), "position before forward wrap");
@@ -60,7 +60,7 @@ void test_wrap_and_direction() {
 }
 
 void test_multi_turn_precision() {
-    kami::PositionEstimator estimator;
+    phasechord::PositionEstimator estimator;
     check(estimator.configure(config_without_pll()), "configure multi-turn encoder");
     for (std::uint32_t sample = 0; sample <= 8192 * 4; ++sample) {
         const auto raw = static_cast<std::uint16_t>((sample % 4) * (counts / 4));
@@ -71,7 +71,7 @@ void test_multi_turn_precision() {
 }
 
 void test_correction_wrap() {
-    kami::PositionEstimator estimator;
+    phasechord::PositionEstimator estimator;
     auto config = config_without_pll();
     config.correction_scale_turns = 127.0f / counts;
     config.correction_table.back() = -32;
@@ -89,7 +89,7 @@ void test_correction_wrap() {
 }
 
 void test_invalid_input() {
-    kami::PositionEstimator estimator;
+    phasechord::PositionEstimator estimator;
     check(!estimator.update(50, 1, true), "tick clock must be configured");
     auto config = config_without_pll();
     config.direction = 0;
@@ -125,7 +125,7 @@ void test_invalid_input() {
 }
 
 void test_moteus_pll_and_prediction() {
-    kami::PositionEstimator estimator;
+    phasechord::PositionEstimator estimator;
     auto config = config_without_pll();
     config.pll_filter_hz = 400.0f;
     config.pole_pairs = 5;
@@ -174,7 +174,7 @@ void test_moteus_pll_and_prediction() {
 }
 
 void test_pll_velocity_limit() {
-    kami::PositionEstimator estimator;
+    phasechord::PositionEstimator estimator;
     auto config = config_without_pll();
     config.pll_filter_hz = 1800.0f;
     config.pole_pairs = 1;

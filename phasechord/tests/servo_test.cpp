@@ -10,10 +10,10 @@ namespace {
 
 constexpr float kSqrt3 = 1.7320508076f;
 
-using kami::Servo;
-using kami::ServoConfig;
-using kami::ServoCurrentInput;
-using kami::ServoMode;
+using phasechord::Servo;
+using phasechord::ServoConfig;
+using phasechord::ServoCurrentInput;
+using phasechord::ServoMode;
 
 void Check(bool condition, const char* description) {
   if (!condition) {
@@ -382,7 +382,7 @@ void TestInvalidInputs() {
 }  // namespace
 
 int main() {
-  const auto gains = kami::ServoCurrentGains::FromBandwidthHz(0.2f, 0.001f, 100.0f);
+  const auto gains = phasechord::ServoCurrentGains::FromBandwidthHz(0.2f, 0.001f, 100.0f);
   Near(gains.kp_v_per_a, 0.62831853f, "Kp from phase inductance and bandwidth");
   Near(gains.ki_v_per_a_s, 125.66371f, "Ki from phase resistance and bandwidth");
   TestUpstreamCurrentEquations();

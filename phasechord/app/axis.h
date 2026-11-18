@@ -1,5 +1,5 @@
-#ifndef KAMI_AXIS_H
-#define KAMI_AXIS_H
+#ifndef PHASECHORD_AXIS_H
+#define PHASECHORD_AXIS_H
 
 #ifdef __cplusplus
 extern "C" {

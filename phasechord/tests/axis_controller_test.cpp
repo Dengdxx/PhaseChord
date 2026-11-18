@@ -8,7 +8,7 @@
 
 namespace {
 
-using namespace kami;
+using namespace phasechord;
 
 constexpr float kTwoPi = 6.28318530717958647692f;
 constexpr int kCounts = PositionEstimatorConfig::counts_per_turn;

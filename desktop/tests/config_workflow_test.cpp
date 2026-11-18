@@ -15,8 +15,8 @@ void require(bool ok, const char* message) {
 }
 class Firmware : public Console {
  public:
-  kami::AxisConfig config;
-  kami::ConfigTransfer transfer;
+  phasechord::AxisConfig config;
+  phasechord::ConfigTransfer transfer;
   QStringList calls;
   bool rejectChunk = false, corrupt = false;
   const QString uid = "0123456789abcdef01234567";

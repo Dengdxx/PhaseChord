@@ -3,7 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace kami {
+namespace phasechord {
 
 struct AxisConfig {
   static constexpr std::size_t kTableSize = 256;
@@ -101,4 +101,4 @@ bool ConfigLoad(const ConfigFlashIo& io, AxisConfig& config);
 // Run from foreground after disabling outputs and pausing acquisition.
 bool ConfigSave(const ConfigFlashIo& io, const AxisConfig& config);
 
-}  // namespace kami
+}  // namespace phasechord

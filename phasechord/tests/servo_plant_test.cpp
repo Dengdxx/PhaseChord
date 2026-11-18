@@ -12,7 +12,7 @@
 
 namespace {
 
-using namespace kami;
+using namespace phasechord;
 
 constexpr double kTwoPi = 6.283185307179586;
 constexpr double kSqrt3 = 1.732050807568877;

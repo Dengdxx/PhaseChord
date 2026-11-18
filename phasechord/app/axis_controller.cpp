@@ -4,7 +4,7 @@
 #include <cmath>
 #include <iterator>
 
-namespace kami {
+namespace phasechord {
 namespace {
 constexpr float kInvSqrt3 = 0.5773502692f;
 constexpr float kSqrt3Over2 = 0.8660254038f;
@@ -589,4 +589,4 @@ bool AxisController::ConsumeCalibration(AxisConfig& config) {
   calibration_pending_ = false;
   return true;
 }
-}  // namespace kami
+}  // namespace phasechord

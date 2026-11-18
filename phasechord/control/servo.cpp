@@ -9,7 +9,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace kami {
+namespace phasechord {
 namespace {
 
 constexpr float kInvSqrt3 = 0.5773502692f;
@@ -232,4 +232,4 @@ ServoCurrentOutput Servo::StepCurrent(const ServoCurrentInput& input, float dt_s
   return output;
 }
 
-}  // namespace kami
+}  // namespace phasechord

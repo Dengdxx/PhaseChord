@@ -6,10 +6,10 @@
 
 namespace {
 
-using kami::Servo;
-using kami::ServoConfig;
-using kami::ServoCurrentInput;
-using kami::ServoMode;
+using phasechord::Servo;
+using phasechord::ServoConfig;
+using phasechord::ServoCurrentInput;
+using phasechord::ServoMode;
 
 void Check(bool condition, const char* description) {
   if (!condition) {
@@ -39,7 +39,7 @@ void TestCurrentPiTracksElapsedTime() {
   for (const auto hz : rates) {
     Servo servo(config);
     servo.SetMode(ServoMode::kCurrent);
-    kami::ServoCurrentOutput output;
+    phasechord::ServoCurrentOutput output;
     for (unsigned i = 0; i < hz / 100; ++i) {
       output = servo.StepCurrent(input, 1.0f / hz);
       Check(output.valid && !output.voltage_limited, "current response remains unsaturated");

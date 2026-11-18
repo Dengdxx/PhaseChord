@@ -3,7 +3,7 @@
 #include <array>
 #include <cstdint>
 
-namespace kami {
+namespace phasechord {
 
 struct PositionEstimatorConfig {
     static constexpr std::uint16_t counts_per_turn = 16384;
@@ -62,4 +62,4 @@ private:
     float propagation_velocity_turns_s_ = 0.0f;
 };
 
-}  // namespace kami
+}  // namespace phasechord

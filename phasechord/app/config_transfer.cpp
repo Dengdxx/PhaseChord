@@ -5,7 +5,7 @@
 #include <limits>
 #include <string_view>
 
-namespace kami {
+namespace phasechord {
 namespace {
 
 constexpr std::size_t kChunkSize = 48;
@@ -143,4 +143,4 @@ bool ConfigTransfer::Handle(const char* request, char* reply, std::size_t capaci
   return tell(nullptr);
 }
 
-}  // namespace kami
+}  // namespace phasechord

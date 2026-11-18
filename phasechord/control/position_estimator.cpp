@@ -20,7 +20,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace kami {
+namespace phasechord {
 namespace {
 
 constexpr float two_pi = 6.28318530717958647692f;
@@ -153,4 +153,4 @@ ElectricalAngles PositionEstimator::predict(std::uint32_t current_tick, std::uin
             two_pi * electrical_turns_s};
 }
 
-}  // namespace kami
+}  // namespace phasechord

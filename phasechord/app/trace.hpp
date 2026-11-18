@@ -1,7 +1,7 @@
 #pragma once
 #include "app/axis_controller.hpp"
 
-namespace kami {
+namespace phasechord {
 struct TraceRecord {
   uint32_t tick, cycle;
   float ia, ib, id, iq, iq_ref, da, db, dc, position, velocity;
@@ -39,4 +39,4 @@ class TraceCapture {
   unsigned count_ = 0, decimation_ = 1, skip_ = 0;
   bool active_ = false, waiting_ = false;
 };
-}  // namespace kami
+}  // namespace phasechord

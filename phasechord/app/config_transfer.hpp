@@ -4,7 +4,7 @@
 
 #include <array>
 
-namespace kami {
+namespace phasechord {
 
 class ConfigTransfer {
  public:
@@ -22,4 +22,4 @@ class ConfigTransfer {
   Mode mode_ = Mode::kIdle;
 };
 
-}  // namespace kami
+}  // namespace phasechord

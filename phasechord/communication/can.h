@@ -1,5 +1,5 @@
-#ifndef KAMI_CAN_H
-#define KAMI_CAN_H
+#ifndef PHASECHORD_CAN_H
+#define PHASECHORD_CAN_H
 #include <stdbool.h>
 #include <stdint.h>
 #ifdef __cplusplus

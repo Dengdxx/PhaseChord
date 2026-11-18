@@ -1,5 +1,5 @@
-#ifndef KAMI_CONFIG_FLASH_H
-#define KAMI_CONFIG_FLASH_H
+#ifndef PHASECHORD_CONFIG_FLASH_H
+#define PHASECHORD_CONFIG_FLASH_H
 
 #include <stdbool.h>
 #include <stddef.h>

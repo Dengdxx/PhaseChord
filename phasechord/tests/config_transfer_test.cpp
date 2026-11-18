@@ -9,9 +9,9 @@
 
 namespace {
 
-using Record = std::array<std::uint8_t, kami::kConfigRecordSize>;
+using Record = std::array<std::uint8_t, phasechord::kConfigRecordSize>;
 
-kami::AxisConfig active;
+phasechord::AxisConfig active;
 bool idle = true;
 unsigned applies = 0;
 bool reject_next = false;
@@ -25,13 +25,13 @@ bool Apply() {
   return accept;
 }
 
-std::string Command(kami::ConfigTransfer& transfer, const std::string& request) {
+std::string Command(phasechord::ConfigTransfer& transfer, const std::string& request) {
   char reply[180];
   assert(transfer.Handle(request.c_str(), reply, sizeof(reply), active, Ready, Apply));
   return reply;
 }
 
-void Ok(kami::ConfigTransfer& transfer, const std::string& request) {
+void Ok(phasechord::ConfigTransfer& transfer, const std::string& request) {
   assert(Command(transfer, request).find("\"ok\":true") != std::string::npos);
 }
 
@@ -45,7 +45,7 @@ std::string Hex(const std::uint8_t* data, std::size_t count) {
   return result;
 }
 
-void Snapshot(kami::ConfigTransfer& transfer, unsigned revision, const Record& expected) {
+void Snapshot(phasechord::ConfigTransfer& transfer, unsigned revision, const Record& expected) {
   assert(Command(transfer, "cfg snapshot").find("\"revision\":" + std::to_string(revision)) != std::string::npos);
   for (std::size_t offset = 0; offset < expected.size(); offset += 48) {
     const auto chunk = Hex(expected.data() + offset, std::min<std::size_t>(48, expected.size() - offset));
@@ -53,7 +53,7 @@ void Snapshot(kami::ConfigTransfer& transfer, unsigned revision, const Record& e
   }
 }
 
-void Upload(kami::ConfigTransfer& transfer, const Record& record) {
+void Upload(phasechord::ConfigTransfer& transfer, const Record& record) {
   for (std::size_t offset = 0; offset < record.size(); offset += 48) {
     Ok(transfer, "cfg write " + std::to_string(offset) + " " +
        Hex(record.data() + offset, std::min<std::size_t>(48, record.size() - offset)));
@@ -63,20 +63,20 @@ void Upload(kami::ConfigTransfer& transfer, const Record& record) {
 }  // namespace
 
 int main() {
-  kami::ConfigTransfer transfer;
+  phasechord::ConfigTransfer transfer;
   char reply[100];
   assert(!transfer.Handle("set can_node_id 2", reply, sizeof(reply), active, Ready, Apply));
   active.can_node_id = 23;
   active.encoder_correction[255] = -17;
   active.cogging[0] = -27000;
   Record original{};
-  kami::ConfigEncodeRecord(active, original.data());
+  phasechord::ConfigEncodeRecord(active, original.data());
   auto replacement = active;
   replacement.can_node_id = 24;
   replacement.encoder_correction[255] = 2;
   replacement.cogging[0] = 17000;
   Record target{};
-  kami::ConfigEncodeRecord(replacement, target.data());
+  phasechord::ConfigEncodeRecord(replacement, target.data());
 
   Snapshot(transfer, 0, original);
   idle = false;
@@ -103,7 +103,7 @@ int main() {
   auto invalid = replacement;
   invalid.adc_max_counts = invalid.adc_min_counts;
   Record bad_range{};
-  kami::ConfigEncodeRecord(invalid, bad_range.data());
+  phasechord::ConfigEncodeRecord(invalid, bad_range.data());
   Upload(transfer, bad_range);
   assert(Command(transfer, "cfg apply").find("invalid configuration record") != std::string::npos);
   assert(active.can_node_id == 23 && applies == 0);

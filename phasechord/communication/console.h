@@ -1,5 +1,5 @@
-#ifndef KAMI_CONSOLE_H
-#define KAMI_CONSOLE_H
+#ifndef PHASECHORD_CONSOLE_H
+#define PHASECHORD_CONSOLE_H
 
 #include <stddef.h>
 #include <stdint.h>

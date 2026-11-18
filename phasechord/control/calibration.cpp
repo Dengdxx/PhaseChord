@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace kami {
+namespace phasechord {
 namespace {
 
 constexpr int kEncoderBins = PositionEstimatorConfig::correction_size;
@@ -551,4 +551,4 @@ float Calibration::progress() const {
   }
 }
 
-}  // namespace kami
+}  // namespace phasechord
