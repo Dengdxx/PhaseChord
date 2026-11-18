@@ -28,10 +28,10 @@ phasechord.exe --cli identify-mechanics run-a/trace.csv run-b/trace.csv `
 使用主机测试中的平均化 PMSM 模型跑正反各 `0.12` 圈。显式传入 `--trace` 才会写出 CSV。模型沿用固件的 64 点跟踪记录，20 kHz 下分频 200，每段跨度 `0.63 s`。`iq` 和 `velocity` 来自闭环对模拟 ADC 与 14 位编码器数据的估计。
 
 ```powershell
-cmake --build build/host-tests --target servo_plant_test
-./build/host-tests/servo_plant_test.exe --trace build/host-tests/model-trace.csv
-phasechord.exe --cli analyze build/host-tests/model-trace.csv
-phasechord.exe --cli identify-mechanics build/host-tests/model-trace.csv --kt 0.08
+cmake --build mcu/build/host-tests --target servo_plant_test
+./mcu/build/host-tests/servo_plant_test.exe --trace mcu/build/host-tests/model-trace.csv
+phasechord.exe --cli analyze mcu/build/host-tests/model-trace.csv
+phasechord.exe --cli identify-mechanics mcu/build/host-tests/model-trace.csv --kt 0.08
 ```
 
 模型用 `Kt = 0.08 N·m/A`、电机轴惯量 `J = 0.002 kg·m²`、黏性阻尼 `0.00025 N·m/(rad/s)` 和两向干摩擦（正向 `0.0045 N·m`、负向 `0.0070 N·m`），在 `±0.08 rad/s` 内平滑过零。模型无外部扭矩。默认辨识每向接受 25 个窗口，扭矩残差 RMS 约 `0.000648 N·m`。

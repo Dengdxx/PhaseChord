@@ -8,6 +8,13 @@
 
 开发调试从[换机到第一次阶跃](docs/developer-workflow.md)开始。无需连板即可打开 [Qt 6.12 LTS 工作台](desktop/README.md)查看设备模拟场景和电机模型波形。波形页可叠加两轮同动作录波，以双游标测量时间和幅值差；命令行也可离线预览一次试验。连接真机时，工作台和命令行读取同一固件的就绪判定。
 
+## 仓库结构
+
+- [mcu/](mcu/)：STM32G431 固件、CubeMX 工程、主机测试和烧录脚本。
+- [desktop/](desktop/)：PhaseChord 上位机的 GUI、CLI 与测试。
+- [host/](host/)：台架配置示例与中文诊断提示。
+- [docs/](docs/)：接线、标定、调试与验收手册。
+
 ## 默认运行状态
 
 - 上电加载有效配置并进入 IDLE，TIM1 计数与采样保持运行，MOE=0、AOE=0、六路互补输出保持 low idle；不自动转动或校准。无有效配置时使用未填写电机参数的默认值。
@@ -67,19 +74,21 @@ SPI1 保留 DMA1 Channel1/2 初始化，快环实际使用带 TIM2 超时的两�
 工具需在 `PATH` 中：CMake 3.22+、Ninja、STArmClang。已验证编译器为 21.1.1。
 
 ```powershell
+Push-Location mcu
 cmake --preset Debug
 cmake --build --preset Debug
 
 cmake --preset Release
 cmake --build --preset Release
+Pop-Location
 ```
 
-产物为 `build/Debug/phasechord.elf`、`build/Release/phasechord.elf`，各构建目录同时包含 map 和 `compile_commands.json`。
+产物为 `mcu/build/Debug/phasechord.elf`、`mcu/build/Release/phasechord.elf`，各构建目录同时包含 map 和 `compile_commands.json`。
 
 ```powershell
-cmake -S tests -B build/host-tests -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Debug
-cmake --build build/host-tests
-ctest --test-dir build/host-tests --output-on-failure
+cmake -S mcu/tests -B mcu/build/host-tests -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Debug
+cmake --build mcu/build/host-tests
+ctest --test-dir mcu/build/host-tests --output-on-failure
 
 # 将按 desktop/README.md 构建并部署的工作台目录加入 PATH 后执行。
 phasechord.exe --cli list
@@ -88,7 +97,7 @@ phasechord.exe --cli run P0 --dry-run
 
 固件主机工程的 15 组 CTest 覆盖控制、采样、通信与配置传输。上位机工程另有 11 组 CTest，覆盖诊断、台架流程、录波与离线机械辨识。主机上的永磁同步电机模型可用实际控制器输出的 PWM 模拟电流和编码器反馈，验证电流阶跃与低速换向。源码与运行验证的对应关系见 [软件验证记录](docs/software-validation.md)。
 
-调试使用 `.vscode/launch.json`、`openocd.cfg` 和 OpenOCD 的 `target/stm32g4x.cfg`。保留现有 CMSIS-DAP/SWD 选择；更换探针时调整接口配置。`ocd.ps1` 的 flash/erase 操作已切换到 G4 目标，本次未执行烧录、擦除或连接板卡。
+调试使用 `.vscode/launch.json`、`mcu/openocd.cfg` 和 OpenOCD 的 `target/stm32g4x.cfg`。保留现有 CMSIS-DAP/SWD 选择；更换探针时调整接口配置。`mcu/ocd.ps1` 的 flash/erase 操作已切换到 G4 目标，本次未执行烧录、擦除或连接板卡。
 
 ## 内存布局
 
@@ -104,11 +113,11 @@ phasechord.exe --cli run P0 --dry-run
 
 ## CubeMX 再生成
 
-[phasechord.ioc](phasechord.ioc) 为配置入口，使用 CubeMX 6.18.1、STM32Cube G4 V1.6.3、CMake / Starm-Clang，并按外设分别生成文件。
+[phasechord.ioc](mcu/phasechord.ioc) 为配置入口，使用 CubeMX 6.18.1、STM32Cube G4 V1.6.3、CMake / Starm-Clang，并按外设分别生成文件。
 
-CORDIC 功能配置放在 `Core/Src/cordic.c` 的 `USER CODE CORDIC_Init 2` 中；保留用户代码选项应保持开启。链接脚本 `STM32G431xx_FLASH.ld` 的末 4 KiB 参数预留属于本项目设置，修改芯片或生成选项后应核对布局。
+CORDIC 功能配置放在 `mcu/Core/Src/cordic.c` 的 `USER CODE CORDIC_Init 2` 中；保留用户代码选项应保持开启。链接脚本 `mcu/STM32G431xx_FLASH.ld` 的末 4 KiB 参数预留属于本项目设置，修改芯片或生成选项后应核对布局。
 
-运行时 PWM、采样、TIM2 截止及 COMP/DAC 由 `board/g431_io.c` 管理；入口及中断 hook 位于 `USER CODE` 区。IOC 与生成源同步记录 PLLP/ADC 时钟及优先级，栈均设置为 6 KiB。
+运行时 PWM、采样、TIM2 截止及 COMP/DAC 由 `mcu/board/g431_io.c` 管理；入口及中断 hook 位于 `USER CODE` 区。IOC 与生成源同步记录 PLLP/ADC 时钟及优先级，栈均设置为 6 KiB。
 
 Windows 下使用 CubeMX CLI 时，`project path` 使用反斜杠路径；本机验证发现正斜杠路径会导致 CMake 出现重复绝对源码路径。可通过 CubeMX 随带 JRE 执行 `java.exe -jar STM32CubeMX.exe -q <命令文件>`。生成器检查和构建工作目录均在 `build/`，不作为工程依赖。
 

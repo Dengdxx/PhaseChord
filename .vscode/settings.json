@@ -1,9 +1,8 @@
 {
-    "cmake.sourceDirectory": "${workspaceFolder}",
+    "cmake.sourceDirectory": "${workspaceFolder}/mcu",
     "cmake.useCMakePresets": "always",
     "clangd.path": "clangd",
     "clangd.arguments": [
-        "--compile-commands-dir=${workspaceFolder}/build/Debug",
         "--query-driver=*starm-clang*"
     ]
 }

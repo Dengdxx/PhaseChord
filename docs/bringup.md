@@ -67,6 +67,6 @@ UART 和 CAN 的闭环启动都启用远程超时。查询 status 不刷新时�
 
 ## 模块
 
-`board/g431_io.c` 唯一写 PWM；`app/axis_controller.cpp` 统一运行状态；`control/servo.cpp` 提供 PI/外环与调制；`control/calibration.cpp` 提供分步校准；`app/config.cpp` 处理可在主机故障注入的两页记录；`communication/` 仅提交命令。
+`mcu/board/g431_io.c` 唯一写 PWM；`mcu/app/axis_controller.cpp` 统一运行状态；`mcu/control/servo.cpp` 提供 PI/外环与调制；`mcu/control/calibration.cpp` 提供分步校准；`mcu/app/config.cpp` 处理可在主机故障注入的两页记录；`mcu/communication/` 仅提交命令。
 
 来源与数值语义见 [位置估计](position-estimator-source.md)、[伺服](servo-source.md)、[校准](calibration.md)。固件和测试套件不依赖本地 reference、tmp。

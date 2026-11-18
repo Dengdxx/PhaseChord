@@ -19,13 +19,15 @@
 Debug 使用 Flash 99716 B、RAM 20824 B；Release 使用 Flash 84876 B、RAM 20936 B。RAM 含 6 KiB 栈和 512 B 链接堆预留；快环不使用动态分配。静态 `.su` 显示命令处理和配置页扫描的嵌套栈合计超过 4 KiB，已扩大为 6 KiB，最终栈水位仍需实测。
 
 ```powershell
+Push-Location mcu
 cmake --preset Debug
 cmake --build --preset Debug
 cmake --preset Release
 cmake --build --preset Release
-cmake -S tests -B build/host-tests -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Debug
-cmake --build build/host-tests
-ctest --test-dir build/host-tests --output-on-failure
+Pop-Location
+cmake -S mcu/tests -B mcu/build/host-tests -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Debug
+cmake --build mcu/build/host-tests
+ctest --test-dir mcu/build/host-tests --output-on-failure
 # 上位机构建步骤见 desktop/README.md。
 ctest --test-dir build/desktop --output-on-failure
 phasechord.exe --cli list

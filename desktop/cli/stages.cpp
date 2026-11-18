@@ -3,7 +3,7 @@
 #include <cmath>
 #include <numeric>
 
-#include "../../communication/can_protocol.h"
+#include "communication/can_protocol.h"
 #include "experiment.hpp"
 
 namespace bench {

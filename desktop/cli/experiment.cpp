@@ -6,7 +6,7 @@
 #include <algorithm>
 #include <cmath>
 
-#include "../../communication/can_protocol.h"
+#include "communication/can_protocol.h"
 
 namespace bench {
 Experiment::Experiment(QString name, Row p, Console& uart)

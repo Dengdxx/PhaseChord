@@ -6,10 +6,10 @@
             "type": "cortex-debug",
             "request": "launch",
             "servertype": "openocd",
-            "cwd": "${workspaceFolder}",
+            "cwd": "${workspaceFolder}/mcu",
             "executable": "${command:cmake.launchTargetPath}",
             "configFiles": [
-                "openocd.cfg",
+                "${workspaceFolder}/mcu/openocd.cfg",
                 "target/stm32g4x.cfg"
             ],
             "runToEntryPoint": "main"

@@ -1,7 +1,7 @@
 build/
 
 # Generated local metadata and temporary inspection files
-/.mxproject
+/mcu/.mxproject
 /tmp/
 *.c_save
 *.h_save
