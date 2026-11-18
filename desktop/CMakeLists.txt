@@ -30,7 +30,7 @@ add_library(wave_plot STATIC wave_plot.cpp)
 target_include_directories(wave_plot PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(wave_plot PUBLIC Qt6::Widgets Qwt::Qwt)
 
-set(mcu_source_dir "${CMAKE_CURRENT_SOURCE_DIR}/../mcu")
+set(mcu_source_dir "${CMAKE_CURRENT_SOURCE_DIR}/../phasechord")
 add_library(bench_cli STATIC cli/cli.cpp cli/data.cpp cli/mechanics.cpp cli/config.cpp cli/experiment.cpp cli/stages.cpp cli/can_link.cpp)
 target_include_directories(bench_cli PRIVATE "${mcu_source_dir}")
 target_link_libraries(bench_cli PUBLIC wave_data Qt6::SerialPort Qt6::SerialBus)

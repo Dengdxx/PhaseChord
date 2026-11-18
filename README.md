@@ -10,7 +10,7 @@
 
 ## 仓库结构
 
-- [mcu/](mcu/)：STM32G431 固件、CubeMX 工程、主机测试和烧录脚本。
+- [phasechord/](phasechord/)：STM32G431 固件、CubeMX 工程、主机测试和烧录脚本。
 - [desktop/](desktop/)：PhaseChord 上位机的 GUI、CLI 与测试。
 - [host/](host/)：台架配置示例与中文诊断提示。
 - [docs/](docs/)：接线、标定、调试与验收手册。
@@ -74,7 +74,7 @@ SPI1 保留 DMA1 Channel1/2 初始化，快环实际使用带 TIM2 超时的两�
 工具需在 `PATH` 中：CMake 3.22+、Ninja、STArmClang。已验证编译器为 21.1.1。
 
 ```powershell
-Push-Location mcu
+Push-Location phasechord
 cmake --preset Debug
 cmake --build --preset Debug
 
@@ -83,12 +83,12 @@ cmake --build --preset Release
 Pop-Location
 ```
 
-产物为 `mcu/build/Debug/phasechord.elf`、`mcu/build/Release/phasechord.elf`，各构建目录同时包含 map 和 `compile_commands.json`。
+产物为 `phasechord/build/Debug/phasechord.elf`、`phasechord/build/Release/phasechord.elf`，各构建目录同时包含 map 和 `compile_commands.json`。
 
 ```powershell
-cmake -S mcu/tests -B mcu/build/host-tests -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Debug
-cmake --build mcu/build/host-tests
-ctest --test-dir mcu/build/host-tests --output-on-failure
+cmake -S phasechord/tests -B phasechord/build/host-tests -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Debug
+cmake --build phasechord/build/host-tests
+ctest --test-dir phasechord/build/host-tests --output-on-failure
 
 # 将按 desktop/README.md 构建并部署的工作台目录加入 PATH 后执行。
 phasechord.exe --cli list
@@ -97,7 +97,7 @@ phasechord.exe --cli run P0 --dry-run
 
 固件主机工程的 15 组 CTest 覆盖控制、采样、通信与配置传输。上位机工程另有 11 组 CTest，覆盖诊断、台架流程、录波与离线机械辨识。主机上的永磁同步电机模型可用实际控制器输出的 PWM 模拟电流和编码器反馈，验证电流阶跃与低速换向。源码与运行验证的对应关系见 [软件验证记录](docs/software-validation.md)。
 
-调试使用 `.vscode/launch.json`、`mcu/openocd.cfg` 和 OpenOCD 的 `target/stm32g4x.cfg`。保留现有 CMSIS-DAP/SWD 选择；更换探针时调整接口配置。`mcu/ocd.ps1` 的 flash/erase 操作已切换到 G4 目标，本次未执行烧录、擦除或连接板卡。
+调试使用 `.vscode/launch.json`、`phasechord/openocd.cfg` 和 OpenOCD 的 `target/stm32g4x.cfg`。保留现有 CMSIS-DAP/SWD 选择；更换探针时调整接口配置。`phasechord/ocd.ps1` 的 flash/erase 操作已切换到 G4 目标，本次未执行烧录、擦除或连接板卡。
 
 ## 内存布局
 
@@ -113,11 +113,11 @@ phasechord.exe --cli run P0 --dry-run
 
 ## CubeMX 再生成
 
-[phasechord.ioc](mcu/phasechord.ioc) 为配置入口，使用 CubeMX 6.18.1、STM32Cube G4 V1.6.3、CMake / Starm-Clang，并按外设分别生成文件。
+[phasechord.ioc](phasechord/phasechord.ioc) 为配置入口，使用 CubeMX 6.18.1、STM32Cube G4 V1.6.3、CMake / Starm-Clang，并按外设分别生成文件。
 
-CORDIC 功能配置放在 `mcu/Core/Src/cordic.c` 的 `USER CODE CORDIC_Init 2` 中；保留用户代码选项应保持开启。链接脚本 `mcu/STM32G431xx_FLASH.ld` 的末 4 KiB 参数预留属于本项目设置，修改芯片或生成选项后应核对布局。
+CORDIC 功能配置放在 `phasechord/Core/Src/cordic.c` 的 `USER CODE CORDIC_Init 2` 中；保留用户代码选项应保持开启。链接脚本 `phasechord/STM32G431xx_FLASH.ld` 的末 4 KiB 参数预留属于本项目设置，修改芯片或生成选项后应核对布局。
 
-运行时 PWM、采样、TIM2 截止及 COMP/DAC 由 `mcu/board/g431_io.c` 管理；入口及中断 hook 位于 `USER CODE` 区。IOC 与生成源同步记录 PLLP/ADC 时钟及优先级，栈均设置为 6 KiB。
+运行时 PWM、采样、TIM2 截止及 COMP/DAC 由 `phasechord/board/g431_io.c` 管理；入口及中断 hook 位于 `USER CODE` 区。IOC 与生成源同步记录 PLLP/ADC 时钟及优先级，栈均设置为 6 KiB。
 
 Windows 下使用 CubeMX CLI 时，`project path` 使用反斜杠路径；本机验证发现正斜杠路径会导致 CMake 出现重复绝对源码路径。可通过 CubeMX 随带 JRE 执行 `java.exe -jar STM32CubeMX.exe -q <命令文件>`。生成器检查和构建工作目录均在 `build/`，不作为工程依赖。
 

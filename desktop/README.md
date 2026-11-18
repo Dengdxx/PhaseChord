@@ -65,8 +65,8 @@ GUI 和 CLI 均由同一个 C++ 程序执行。随应用分发 Qt DLL、平台�
 内置的 [基线](demo/wave-demo.csv) 和 [候选](demo/wave-demo-candidate.csv) 可由仓库现有的平均化 PMSM 模型重现：
 
 ```powershell
-cmake --build mcu/build/host-tests --target servo_plant_test
-./mcu/build/host-tests/servo_plant_test.exe --wave-demo desktop/demo/wave-demo.csv desktop/demo/wave-demo-candidate.csv
+cmake --build phasechord/build/host-tests --target servo_plant_test
+./phasechord/build/host-tests/servo_plant_test.exe --wave-demo desktop/demo/wave-demo.csv desktop/demo/wave-demo-candidate.csv
 ```
 
 每份含四次 64 点捕获，使用 20 kHz 控制、170 MHz 时间戳。锁轴电流阶跃的采样间隔为 0.1 ms；自由轴的定位目标为 ±0.12 圈，采样间隔为 12.5 ms。候选在相应动作中仅开启电阻或惯量前馈。现有机械辨识 `--trace PATH` 导出演练保持原调用方式。

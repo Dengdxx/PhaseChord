@@ -1,5 +1,5 @@
 {
-    "cmake.sourceDirectory": "${workspaceFolder}/mcu",
+    "cmake.sourceDirectory": "${workspaceFolder}/phasechord",
     "cmake.useCMakePresets": "always",
     "clangd.path": "clangd",
     "clangd.arguments": [
