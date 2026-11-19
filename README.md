@@ -50,7 +50,7 @@ phasechord.exe --cli run P0 --dry-run
 
 固件主机工程有 15 组 CTest，覆盖控制、采样、通信和配置传输。主机上的永磁同步电机模型用实际控制器输出的 PWM 模拟电流和编码器反馈，用于验证电流阶跃和低速换向。上位机另有 11 组 CTest，覆盖诊断、台架流程、录波和离线机械辨识。各项检查对应的源码和运行结果见[软件验证记录](docs/software-validation.md)。
 
-调试使用 `.vscode/launch.json`、`phasechord/openocd.cfg` 和 OpenOCD 的 `target/stm32g4x.cfg`。默认使用 CMSIS-DAP/SWD，换探针时需调整接口配置。`phasechord/ocd.ps1` 的 flash/erase 操作面向 G4，连接板卡、烧录和擦除仍待实测。
+在 VS Code 的运行和调试面板选择 `STM32G431CB Debug (OpenOCD)`，按 F5。启动任务会先用 Debug preset 配置并构建固件，再加载 `phasechord/build/Debug/phasechord.elf`。调试和 `phasechord/ocd.ps1` 共用 `phasechord/openocd.cfg`，默认使用 CMSIS-DAP/SWD，换探针时需调整接口配置。连接板卡、烧录和擦除仍待实测。
 
 ### 在同一窗口使用 clangd
 

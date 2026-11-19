@@ -1,0 +1,26 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Configure firmware Debug",
+            "type": "process",
+            "command": "cmake",
+            "args": ["--preset", "Debug"],
+            "options": {
+                "cwd": "${workspaceFolder}/phasechord"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "Build firmware Debug",
+            "type": "process",
+            "command": "cmake",
+            "args": ["--build", "--preset", "Debug"],
+            "options": {
+                "cwd": "${workspaceFolder}/phasechord"
+            },
+            "dependsOn": "Configure firmware Debug",
+            "problemMatcher": []
+        }
+    ]
+}

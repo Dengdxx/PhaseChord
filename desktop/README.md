@@ -60,7 +60,7 @@ ctest --test-dir build/desktop --output-on-failure
 
 GUI 和 CLI 均由同一个 C++ 程序执行。随应用分发 Qt DLL、平台插件、Qwt 动态库以及用于 PCAN 的 canbus/qtpeakcanbus.dll。默认台架配置与中文就绪提示编入 EXE。工作台波形绘制基于 [Qwt 项目](https://qwt.sourceforge.io/)。
 
-在 VS Code 打开仓库根目录后，在 CMake 面板的「项目状态 → 文件夹」选 `desktop`，再选择 `Desktop Release` 配置和生成预设。配置成功后，项目大纲中的 `phasechord_desktop` 包含上位机的 `phasechord` 可执行目标。首次构建或更换 Qt/Qwt 路径时，先用上述 `cmake -S desktop` 命令配置 `build/desktop`。调试 STM32 时，在 CMake 面板切回 `phasechord` 工程。
+在 VS Code 打开仓库根目录后，在 CMake 面板的「项目状态 → 文件夹」选 `desktop`，再选择 `Desktop Release` 配置和生成预设。配置成功后，项目大纲中的 `phasechord_desktop` 包含上位机的 `phasechord` 可执行目标。首次构建或更换 Qt/Qwt 路径时，先用上述 `cmake -S desktop` 命令配置 `build/desktop`。固件调试请选择 `STM32G431CB Debug (OpenOCD)` 启动配置。
 
 ## 演示数据与实现
 
