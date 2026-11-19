@@ -9,8 +9,7 @@
             "cwd": "${workspaceFolder}/phasechord",
             "executable": "${command:cmake.launchTargetPath}",
             "configFiles": [
-                "${workspaceFolder}/phasechord/openocd.cfg",
-                "target/stm32g4x.cfg"
+                "${workspaceFolder}/phasechord/openocd.cfg"
             ],
             "runToEntryPoint": "main"
         }

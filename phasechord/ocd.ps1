@@ -10,7 +10,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $openocd = if ($env:OPENOCD) { $env:OPENOCD } else { 'openocd' }
-$cfg = @('-f', (Join-Path $PSScriptRoot 'openocd.cfg'), '-f', 'target/stm32g4x.cfg')
+$cfg = @('-f', (Join-Path $PSScriptRoot 'openocd.cfg'))
 
 switch ($Command) {
     'flash' {
