@@ -44,7 +44,7 @@ phasechord.exe --wave --screenshot waveform.png
 
 ## 构建、测试与部署
 
-使用 C++17、Qt **6.12.x LTS**（Widgets、SerialPort、SerialBus 模块）和同一 Qt/编译器套件构建的 **Qwt 6.3.0**。桌面工程独立于 STM32 工具链。Qwt 官方用 qmake 构建；此工作台在 Windows 使用动态库。安装前缀内需有 `include/qwt_plot.h`、`lib/qwt.lib` 和 `bin/qwt.dll` 或 `lib/qwt.dll`。本机验证组合为官方 Qt 6.12.0 Windows x64 MSVC 套件、VS x64 Build Tools、Ninja、Release。[Qt 发布说明](https://www.qt.io/blog/qt-6.12-released) · [Qwt 下载和构建说明](https://qwt.sourceforge.io/qwtinstall.html)
+使用 CMake 3.25+、C++17、Qt **6.12.0**（Widgets、SerialPort、SerialBus 模块）和 **Qwt 6.3.0**。用该 Qt 套件的 qmake 和同一 C++ 工具链构建 Qwt，桌面工程独立于 STM32 工具链。在 Windows 上，`Qwt_ROOT` 指向同时包含 `include/qwt_plot.h`、`include/qwt_global.h`、`lib/qwt.lib` 和 `bin/qwt.dll`（也可位于 `lib/`）的安装根。本机验证组合为 Qt 6.12.0 Windows x64 MSVC 套件、VS x64 Build Tools、Ninja、Release。[Qt 发布说明](https://www.qt.io/blog/qt-6.12-released) · [Qwt 下载和构建说明](https://qwt.sourceforge.io/qwtinstall.html)
 
 在与 Qt 套件相符的 x64 MSVC 开发者 PowerShell 中，从仓库根目录执行。路径改为实际安装位置：
 
@@ -57,6 +57,8 @@ ctest --test-dir build/desktop --output-on-failure
 & "$qtPrefix/bin/windeployqt.exe" --release build/desktop/phasechord.exe
 ./build/desktop/phasechord.exe --wave
 ```
+
+移动或更换 Qt SDK 后，更新 `$qtPrefix`，在配置命令中加 `--fresh` 清除旧的 Qt 查找结果。仅更换 Qwt 路径时，更新 `$qwtPrefix` 后重新配置即可。
 
 GUI 和 CLI 均由同一个 C++ 程序执行。随应用分发 Qt DLL、平台插件、Qwt 动态库以及用于 PCAN 的 canbus/qtpeakcanbus.dll。默认台架配置与中文就绪提示编入 EXE。工作台波形绘制基于 [Qwt 项目](https://qwt.sourceforge.io/)。
 

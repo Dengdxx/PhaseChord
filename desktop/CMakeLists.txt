@@ -1,25 +1,38 @@
-cmake_minimum_required(VERSION 3.22)
+cmake_minimum_required(VERSION 3.25)
 project(phasechord_desktop LANGUAGES CXX)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-find_package(Qt6 6.12 REQUIRED COMPONENTS Widgets SerialPort SerialBus)
-if(NOT Qt6_VERSION VERSION_LESS 6.13)
-    message(FATAL_ERROR "The workbench requires the Qt 6.12 LTS series (6.12.x).")
-endif()
+find_package(Qt6 6.12.0 EXACT CONFIG REQUIRED COMPONENTS Widgets SerialPort SerialBus)
 qt_standard_project_setup()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_compile_options($<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 
-# Qwt 的 qmake 安装提供头文件和库，但不提供 CMake 包配置。
-set(Qwt_ROOT "" CACHE PATH "Qwt 6.3 installation built for this Qt 6 kit")
-find_path(QWT_INCLUDE_DIR qwt_plot.h HINTS "${Qwt_ROOT}" PATH_SUFFIXES include include/qwt include/qwt-qt6 REQUIRED)
-find_library(QWT_LIBRARY NAMES qwt-qt6 qwt HINTS "${Qwt_ROOT}" PATH_SUFFIXES lib REQUIRED)
+# Qwt 的 qmake 安装没有 CMake 包配置。每次按同一安装根查找，避免换路径后混用旧产物。
+set(Qwt_ROOT "" CACHE PATH "Qwt 6.3.0 installation built with this Qt 6.12.0 kit")
+if(NOT IS_DIRECTORY "${Qwt_ROOT}")
+    message(FATAL_ERROR "Set Qwt_ROOT to the Qwt 6.3.0 installation directory for this Qt 6.12.0 kit.")
+endif()
+unset(QWT_INCLUDE_DIR CACHE)
+unset(QWT_LIBRARY CACHE)
+unset(QWT_DLL CACHE)
+find_path(QWT_INCLUDE_DIR qwt_plot.h PATHS "${Qwt_ROOT}"
+          PATH_SUFFIXES include include/qwt include/qwt-qt6
+          NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH NO_CACHE REQUIRED)
+file(STRINGS "${QWT_INCLUDE_DIR}/qwt_global.h" qwt_version_define
+     REGEX "^[ \t]*#[ \t]*define[ \t]+QWT_VERSION[ \t]+")
+if(NOT qwt_version_define MATCHES "^[ \t]*#[ \t]*define[ \t]+QWT_VERSION[ \t]+0x060300([ \t]|$)")
+    message(FATAL_ERROR "Qwt 6.3.0 is required. Found '${qwt_version_define}' in ${QWT_INCLUDE_DIR}/qwt_global.h.")
+endif()
+find_library(QWT_LIBRARY NAMES qwt-qt6 qwt PATHS "${Qwt_ROOT}"
+             PATH_SUFFIXES lib lib64 "lib/${CMAKE_LIBRARY_ARCHITECTURE}"
+             NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH NO_CACHE REQUIRED)
 add_library(Qwt::Qwt UNKNOWN IMPORTED)
 set_target_properties(Qwt::Qwt PROPERTIES IMPORTED_LOCATION "${QWT_LIBRARY}"
                       INTERFACE_INCLUDE_DIRECTORIES "${QWT_INCLUDE_DIR}")
 if(WIN32)
-    find_file(QWT_DLL qwt.dll HINTS "${Qwt_ROOT}" PATH_SUFFIXES bin lib REQUIRED)
+    find_file(QWT_DLL qwt.dll PATHS "${Qwt_ROOT}" PATH_SUFFIXES bin lib
+              NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH NO_CACHE REQUIRED)
     set_property(TARGET Qwt::Qwt PROPERTY INTERFACE_COMPILE_DEFINITIONS QWT_DLL)
 endif()
 
