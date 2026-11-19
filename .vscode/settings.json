@@ -1,5 +1,8 @@
 {
-    "cmake.sourceDirectory": "${workspaceFolder}/phasechord",
+    "cmake.sourceDirectory": [
+        "${workspaceFolder}/phasechord",
+        "${workspaceFolder}/desktop"
+    ],
     "cmake.useCMakePresets": "always",
     "clangd.path": "clangd",
     "clangd.arguments": [

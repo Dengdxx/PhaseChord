@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(phasechord LANGUAGES CXX)
+project(phasechord_desktop LANGUAGES CXX)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 find_package(Qt6 6.12 REQUIRED COMPONENTS Widgets SerialPort SerialBus)

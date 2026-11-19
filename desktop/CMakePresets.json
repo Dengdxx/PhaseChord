@@ -1,0 +1,19 @@
+{
+    "version": 3,
+    "configurePresets": [
+        {
+            "name": "Desktop Release",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/../build/desktop",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release"
+            }
+        }
+    ],
+    "buildPresets": [
+        {
+            "name": "Desktop Release",
+            "configurePreset": "Desktop Release"
+        }
+    ]
+}
