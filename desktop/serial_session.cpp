@@ -8,9 +8,12 @@
 using namespace Qt::StringLiterals;
 
 namespace {
+// 限制单行应答长度，防止异常固件持续输出而使接收缓冲区无限增长。
 constexpr qsizetype kMaxReplyBytes = 4096;
+// 单条请求的等待上限，超时按断线处理并关闭会话。
 constexpr int kWireTimeoutMs = 750;
 
+// 应答没有请求 ID，用字段形态筛掉与当前请求不符的残留行。
 bool Matches(const QString& action, const QJsonObject& object) {
   if (action == u"info"_s) {
     return object.value(u"device_id"_s).isDouble() && object.value(u"fw"_s).isDouble();
@@ -24,14 +27,16 @@ bool Matches(const QString& action, const QJsonObject& object) {
   }
   const auto ready = object.value(u"ready"_s);
   const auto ok = object.value(u"ok"_s);
-  if (ok.isBool() && !ok.toBool()) { return true; }  // Legacy firmware rejects ready.
+  if (ok.isBool() && !ok.toBool()) { return true; }  // 固件拒绝该查询时以 ok=false 应答。
   if (!ready.isBool()) { return false; }
+  // ready 应答不带动作名；若带则必须与请求一致。
   const auto echoed = object.value(u"action"_s);
   return echoed.isUndefined() || echoed.toString() == action;
 }
 }  // namespace
 
 SerialSession::SerialSession(QObject* parent) : QObject(parent) {
+  // 每条请求单独计时；应答到达即停止，超时后由 fail 关闭会话。
   timeout_.setSingleShot(true);
   connect(&timeout_, &QTimer::timeout, this, [this] {
     fail(u"查询 %1 超时。请检查串口与固件后重新连接。"_s.arg(awaiting_));
@@ -41,6 +46,8 @@ SerialSession::SerialSession(QObject* parent) : QObject(parent) {
     if (error == QSerialPort::NoError || !port_.isOpen()) { return; }
     const auto generation = generation_;
     const auto message = port_.errorString();
+    // 在信号栈内关闭串口可能递归触发 errorOccurred，推迟到事件循环再处理；
+    // generation 保证期间已重开或关闭时不误报。
     QTimer::singleShot(0, this, [this, generation, message] {
       if (generation == generation_ && port_.isOpen()) {
         fail(u"串口已断开：%1"_s.arg(message));
@@ -50,6 +57,7 @@ SerialSession::SerialSession(QObject* parent) : QObject(parent) {
 }
 
 void SerialSession::select(Source source) {
+  // 先结束旧会话，避免模拟应答或残留数据落进新的来源状态。
   close();
   source_ = source;
 }
@@ -58,6 +66,7 @@ bool SerialSession::open(const QString& port) {
   if (source_ != Source::Serial) { return false; }
   close();
   port_.setPortName(port);
+  // 与固件 USART1 的配置一致：115200 8N1，无流控。
   port_.setBaudRate(QSerialPort::Baud115200);
   port_.setDataBits(QSerialPort::Data8);
   port_.setParity(QSerialPort::NoParity);
@@ -72,6 +81,7 @@ bool SerialSession::open(const QString& port) {
 }
 
 void SerialSession::close() {
+  // 递增 generation_ 使已排入事件循环的延迟回调失效，随后清空在途状态。
   ++generation_;
   timeout_.stop();
   pending_.clear();
@@ -115,6 +125,7 @@ void SerialSession::downloadTrace() {
 
 void SerialSession::abortTrace(const QString& message) {
   if (!downloading_trace_) { return; }
+  // 失败原因只上报一次，半轮数据全部丢弃，不把中断的采集当成成功结果。
   downloading_trace_ = false;
   trace_rows_ = {};
   pending_.clear();
@@ -128,16 +139,19 @@ void SerialSession::abortTrace(const QString& message) {
 }
 
 void SerialSession::traceReply(const QString& action, const QJsonObject& object) {
+  // 录波应答不经过 reply 信号，而是累积到 trace_rows_；任何一条无效都整轮作废。
   if (object.value(u"ok"_s).isBool() && !object.value(u"ok"_s).toBool()) {
     abortTrace(u"板卡拒绝 %1 · %2"_s.arg(action, object.value(u"error"_s).toString()));
     return;
   }
   if (action == u"info"_s) {
+    // tick_hz 是板上 TIM2 的计数频率，用于把 tick 还原成时间；缺失时无法建立时间轴。
     trace_tick_hz_ = object.value(u"tick_hz"_s).toDouble();
     if (!std::isfinite(trace_tick_hz_) || trace_tick_hz_ <= 0) {
       abortTrace(u"板卡未返回有效 tick_hz，无法确定录波时间轴。"_s);
     }
   } else if (action == u"status"_s) {
+    // 只读取已完成的 64 点缓存；未完成时不等待，直接放弃本轮。
     const auto ready = object.value(u"trace_ready"_s);
     if (!(ready.toBool() || ready.toInt() == 1) || object.value(u"trace_count"_s).toDouble() != 64) {
       abortTrace(u"板上录波尚未完成，需要 trace_ready=1 且 trace_count=64。"_s);
@@ -145,6 +159,7 @@ void SerialSession::traceReply(const QString& action, const QJsonObject& object)
     }
     for (int i = 0; i < 64; ++i) { pending_.append(u"trace get %1"_s.arg(i)); }
   } else {
+    // 16 个数值字段缺一即视为传输或固件异常，不把半行数据写进记录。
     for (const auto* key : {"tick", "cycle", "ia", "ib", "id", "iq", "iq_ref", "da", "db", "dc",
                             "position", "velocity", "state", "fault", "voltage_limited", "current_limited"}) {
       const auto value = object.value(QString::fromLatin1(key));
@@ -176,12 +191,14 @@ void SerialSession::sendNext() {
     return;
   }
   awaiting_ = pending_.takeFirst();
+  // info/status/trace get 是原样命令；动作查询需加 ready 前缀。
   const QString command = awaiting_ == u"info"_s || awaiting_ == u"status"_s ||
       awaiting_.startsWith(u"trace get "_s) ?
       awaiting_ : u"ready "_s + awaiting_;
   buffer_.clear();
   timeout_.start(kWireTimeoutMs);
   if (source_ == Source::Serial) {
+    // 发送新请求前丢弃等待期间积压的字节，避免用旧应答匹配新请求。
     port_.readAll();
     const QByteArray frame = command.toUtf8() + '\n';
     if (port_.write(frame) != frame.size()) { fail(u"串口写入失败。"_s); }
@@ -190,6 +207,7 @@ void SerialSession::sendNext() {
   const auto generation = generation_;
   const auto frame = QJsonDocument(fixture(awaiting_)).toJson(QJsonDocument::Compact) + "\r\n";
   const auto middle = frame.size() / 2;
+  // 模拟应答拆成两段延迟送达，让同一行跨越多次 receive，覆盖按行重组路径。
   QTimer::singleShot(6, this, [this, generation, piece = frame.left(middle)] {
     if (generation == generation_) { receive(piece); }
   });
@@ -207,16 +225,18 @@ void SerialSession::receive(const QByteArray& bytes) {
     const auto line = buffer_.left(end).trimmed();
     buffer_.remove(0, end + 1);
     const auto document = QJsonDocument::fromJson(line);
+    // 拒绝录波请求的应答可能缺少 Matches 所需字段，单独接收以便报告固件给出的原因。
     const bool rejected = downloading_trace_ && document.isObject()
         && document.object().value(u"ok"_s).isBool() && !document.object().value(u"ok"_s).toBool();
     if (document.isObject() && (Matches(awaiting_, document.object()) || rejected)) {
       timeout_.stop();
       const auto action = awaiting_;
       awaiting_.clear();
-      buffer_.clear();  // Never attribute leftover frames to the next request.
+      buffer_.clear();  // 丢弃同批剩余行，避免被当作下一请求的应答。
       if (downloading_trace_) { traceReply(action, document.object()); }
       else { emit reply(action, document.object()); }
       const auto generation = generation_;
+      // 回到事件循环再发下一条，避免在 readyRead 回调里重入写串口。
       QTimer::singleShot(0, this, [this, generation] {
         if (generation == generation_ && busy_ && awaiting_.isEmpty()) { sendNext(); }
       });
@@ -229,13 +249,16 @@ void SerialSession::receive(const QByteArray& bytes) {
 
 void SerialSession::fail(const QString& message) {
   abortTrace(message);
-  close();  // Replies have no request ID. Reopen before sending after a timeout.
+  close();  // 应答不带请求 ID，真实串口超时后必须重开才能继续。
   emit disconnected(message);
 }
 
 QJsonObject SerialSession::fixture(const QString& action) const {
+  // 模拟板卡按固件 v3 的字段回放；已标定设备全部动作就绪，
+  // 换机场景只放行 r/commutation/encoder，其余以相电阻缺失为例给出阻塞原因。
   const bool calibrated = source_ == Source::Calibrated;
   if (action == u"info"_s) {
+    // 按 G431 默认配置填写：170 MHz 计时频率。
     return {{u"ok"_s, true}, {u"fw"_s, 3}, {u"device_id"_s, 0x10000468},
             {u"board_uid"_s, u"002900343147501832373433"_s}, {u"tick_hz"_s, 170000000}};
   }

@@ -1,3 +1,4 @@
+// 伺服运行时测试：覆盖电流 PI 按实际载波周期积分和死区补偿的相位电压/限幅余量。
 #include "control/servo.hpp"
 
 #include <cmath>
@@ -26,6 +27,7 @@ void Near(float actual, float expected, float tolerance, const char* description
 }
 
 ServoCurrentInput ZeroCurrent() {
+  // 零电流、sin=0、cos=1和 24 V 母线，聚焦 PI 与补偿行为。
   return {0.0f, 0.0f, {0.0f, 1.0f}, {0.0f, 1.0f}, 24.0f, 0.0f, 0.0f};
 }
 
@@ -40,6 +42,7 @@ void TestCurrentPiTracksElapsedTime() {
     Servo servo(config);
     servo.SetMode(ServoMode::kCurrent);
     phasechord::ServoCurrentOutput output;
+    // 积分电压 = Ki * 误差 * 时间，10 ms 后在三个载波率下都应达到 2 V。
     for (unsigned i = 0; i < hz / 100; ++i) {
       output = servo.StepCurrent(input, 1.0f / hz);
       Check(output.valid && !output.voltage_limited, "current response remains unsaturated");
@@ -58,6 +61,7 @@ void TestDeadtimeCompensation() {
   ServoConfig config;
   config.max_current_a = 4.0f;
   config.min_duty = 0.15f;
+  // 0.1 A 混合阈值让补偿在零流附近平滑过零。
   config.deadtime_blend_a = 0.1f;
   Servo baseline(config);
   config.deadtime_comp_v = 0.5f;
@@ -65,6 +69,7 @@ void TestDeadtimeCompensation() {
   baseline.SetMode(ServoMode::kCurrent);
   compensated.SetMode(ServoMode::kCurrent);
   auto input = ZeroCurrent();
+  // B/C 相电流对称时，用 A-B 线电压观察补偿方向与幅度。
   const auto line_voltage = [&](Servo& servo, float phase_a) {
     input.phase_a_a = phase_a;
     input.phase_b_a = -0.5f * phase_a;
@@ -85,6 +90,7 @@ void TestDeadtimeCompensation() {
         "compensation increases with current and caps the phase-to-phase correction");
 
   input.bus_voltage_v = 0.5f;
+  // 母线 0.5 V 不足以同时容纳 2×0.5 V 补偿和占空比余量。
   const auto limited = compensated.StepCurrent(input);
   Check(!limited.valid, "reject a bus voltage with no headroom after deadtime compensation");
   Near(limited.duty_a, 0.5f, 1e-7f, "invalid output cannot command a clipped phase");
@@ -95,6 +101,7 @@ void TestDeadtimeCompensation() {
   input.bus_voltage_v=24.0f;
   input.command_iq_a=4.0f;
   input.phase_a_a=input.phase_b_a=0.0f;
+  // PI 限幅必须先预留相间补偿电压，否则最终占空比钳位会绕过抗饱和。
   const auto high=saturated.StepCurrent(input);
   Check(high.valid && high.voltage_limited, "PI saturation includes compensation headroom");
   Check(std::abs(high.vq_v) <= ((1.0f-2.0f*config.min_duty)*24.0f-1.0f)/std::sqrt(3.0f)+1e-5f,

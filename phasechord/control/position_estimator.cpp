@@ -25,13 +25,16 @@ namespace {
 
 constexpr float two_pi = 6.28318530717958647692f;
 constexpr float turns_per_count = 1.0f / PositionEstimatorConfig::counts_per_turn;
+// TIM2 时间戳可跨 32 位回绕，半量程处正向和反向的模差相同。
 constexpr std::uint32_t half_tick_range = std::uint32_t{1} << 31;
 
+// 归一化有限圈数到 [0, 1)；浮点舍入得到 1.0 时归零。
 float wrap_turns(float turns) {
     const float wrapped = turns - std::floor(turns);
     return wrapped < 1.0f ? wrapped : 0.0f;
 }
 
+// 按模 2³² 差值计算有符号经过时间；仅当差值绝对值小于半量程时方向无歧义。
 float elapsed_seconds(std::uint32_t tick, std::uint32_t origin, float seconds_per_tick) {
     const std::uint32_t forward_ticks = tick - origin;
     if (forward_ticks < half_tick_range) {
@@ -44,8 +47,10 @@ float elapsed_seconds(std::uint32_t tick, std::uint32_t origin, float seconds_pe
 
 bool PositionEstimator::configure(const PositionEstimatorConfig& config) {
     invalidate();
+    // 沿用 moteus 的 PLL 整定：ωn = 2π × f / 2.48，kp = 2ωn，ki = ωn²。
     const float natural_frequency = (config.pll_filter_hz / 2.48f) * two_pi;
     const float ki = natural_frequency * natural_frequency;
+    // 这里只检查校正满幅，不验证相邻节点校正后的顺序。
     configured_ = config.tick_hz != 0 &&
                   (config.direction == 1 || config.direction == -1) &&
                   config.pll_filter_hz >= 0.0f && std::isfinite(ki) &&
@@ -60,6 +65,7 @@ bool PositionEstimator::configure(const PositionEstimatorConfig& config) {
     pll_kp_ = 2.0f * natural_frequency;
     pll_ki_ = ki;
     correction_per_entry_turns_ = config.correction_scale_turns / 127.0f;
+    // 零偏先按 2π 取模再换算为 turn，避免大角度参与后续乘加；负零偏保持负号。
     electrical_offset_turns_ = std::fmod(config.electrical_offset_rad, two_pi) / two_pi;
     return true;
 }
@@ -72,13 +78,16 @@ void PositionEstimator::invalidate() {
 }
 
 bool PositionEstimator::update(std::uint16_t raw_count, std::uint32_t angle_tick, bool sample_valid) {
+    // 单圈传感器无法补回失效期间漏掉的整圈，轴层须另外重建机械参考。
     if (!configured_ || !sample_valid || raw_count >= PositionEstimatorConfig::counts_per_turn) {
         invalidate();
         return false;
     }
 
+    // 先应用方向，再用定向后的单圈位置索引校正表。
     float measured = wrap_turns(static_cast<float>(raw_count * config_.direction) * turns_per_count);
     if (correction_per_entry_turns_ != 0.0f) {
+        // 跨零时把最后一个节点与第一个节点连起来。
         const float index = measured * PositionEstimatorConfig::correction_size;
         const auto left = static_cast<std::uint16_t>(index);
         const auto right = (left + 1) % PositionEstimatorConfig::correction_size;
@@ -97,12 +106,14 @@ bool PositionEstimator::update(std::uint16_t raw_count, std::uint32_t angle_tick
     const std::uint32_t ticks = angle_tick - estimate_.angle_tick;
     const float dt = static_cast<float>(ticks) * seconds_per_tick_;
     const float measured_delta = measured - measured_fractional_turns_;
+    // 恰差半圈时有两条等长路径，无法判定跨零方向。
     if (ticks == 0 || ticks >= half_tick_range || dt * pll_kp_ >= 1.0f ||
         std::abs(measured_delta) == 0.5f) {
         invalidate();
         return false;
     }
 
+    // 按最短路径把单圈测量展开为连续多圈：跨零时调整整圈计数。
     if (measured_delta > 0.5f) {
         --measured_whole_turns_;
     } else if (measured_delta < -0.5f) {
@@ -117,10 +128,11 @@ bool PositionEstimator::update(std::uint16_t raw_count, std::uint32_t angle_tick
         return true;
     }
 
-    // Propagate with the previous rate to this sample before applying its PLL correction.
+    // 用上一拍的传播速度将位置推到本次采样时刻；本拍残差更新下一拍的传播速度。
     estimate_.fractional_turns = wrap_turns(estimate_.fractional_turns +
                                            dt * propagation_velocity_turns_s_);
     float error = measured - estimate_.fractional_turns;
+    // 跨零时调整估计的整圈数，使 PLL 位置落在离展开观测最近的一圈。
     if (error >= 0.5f) {
         error -= 1.0f;
         ++estimate_.whole_turns;
@@ -130,7 +142,9 @@ bool PositionEstimator::update(std::uint16_t raw_count, std::uint32_t angle_tick
     }
 
     const float integral = estimate_.velocity_turns_s + dt * pll_ki_ * error;
+    // 限制 PLL 速度，使按本次间隔计算的传播量不超过 1/8 圈；观测本身不受此限。
     const float speed_limit = 0.125f / dt;
+    // 位置与电角度预测共用含比例修正的传播速度；机械速度报告只取积分项。
     propagation_velocity_turns_s_ = std::clamp(integral + pll_kp_ * error, -speed_limit, speed_limit);
     estimate_.velocity_turns_s = std::clamp(integral, -speed_limit, speed_limit);
     return true;
@@ -143,6 +157,7 @@ ElectricalAngles PositionEstimator::predict(std::uint32_t current_tick, std::uin
         return {};
     }
 
+    // 对两个时刻分别应用同一传播速度；电流采样可能早于编码器采样，时差可以为负。
     const float phase = wrap_turns(estimate_.fractional_turns * config_.pole_pairs + electrical_offset_turns_);
     const float electrical_turns_s = propagation_velocity_turns_s_ * config_.pole_pairs;
     const float current_dt = elapsed_seconds(current_tick, estimate_.angle_tick, seconds_per_tick_);

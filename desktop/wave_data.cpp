@@ -11,6 +11,7 @@
 namespace wave {
 const QVector<SignalInfo>& signalsInfo()
 {
+    // 板上 trace get 与 CLI 导出共用这些列名。参考速度、参考加速度和跟随误差由模型试验提供。
     static const QVector<SignalInfo> list{
         {Signal::Ia, "ia", "A", false}, {Signal::Ib, "ib", "A", false},
         {Signal::Id, "id", "A", false}, {Signal::Iq, "iq", "A", false},
@@ -32,7 +33,6 @@ double Capture::duration() const
     return times.isEmpty() ? 0 : times.last();
 }
 
-// Quoted fields, including action labels, may contain commas, quotes and newlines.
 bool csvRecords(QString text, QVector<QStringList>& records)
 {
     if (text.startsWith(QChar(0xfeff))) text.remove(0, 1);
@@ -51,6 +51,7 @@ bool csvRecords(QString text, QVector<QStringList>& records)
             row.append(cell); cell.clear(); closed = false;
         } else if (c == '\r' || c == '\n') {
             row.append(cell);
+            // 只有单个空单元格的行按空行丢弃。
             if (row.size() != 1 || !cell.isEmpty()) records.append(row);
             row.clear(); cell.clear(); closed = false;
             if (c == '\r' && i + 1 < text.size() && text[i + 1] == '\n') ++i;
@@ -61,6 +62,7 @@ bool csvRecords(QString text, QVector<QStringList>& records)
         }
     }
     if (quoted) return false;
+    // 文件末尾没有换行符时，也接收已经闭合的最终记录。
     if (!row.isEmpty() || !cell.isEmpty() || closed) { row.append(cell); records.append(row); }
     return true;
 }
@@ -74,7 +76,7 @@ std::optional<Run> load(const QString& path, QString& error)
     if (!file.open(QIODevice::ReadOnly)) { error = file.errorString(); return {}; }
     QJsonObject metadata;
     QFile result(QFileInfo(run.csvPath).dir().filePath("result.json"));
-    // result.json describes its sibling trace.csv, not arbitrary CSVs copied alongside it.
+    // 按约定文件名关联元数据，避免独立 CSV 误用旁边另一份记录的时基。
     if (QFileInfo(run.csvPath).fileName() == QStringLiteral("trace.csv") && result.exists()) {
         if (!result.open(QIODevice::ReadOnly)) { error = result.errorString(); return {}; }
         QJsonParseError parseError;
@@ -85,6 +87,7 @@ std::optional<Run> load(const QString& path, QString& error)
         metadata = document.object();
         const auto tick = metadata.value("info").toObject().value("tick_hz");
         if (!tick.isUndefined()) {
+            // 显式时基必须是正有限数；缺失时保留板卡缺省的 170 MHz。
             run.tickHz = tick.toDouble(0);
             if (!std::isfinite(run.tickHz) || run.tickHz <= 0) {
                 error = QStringLiteral("result.json info.tick_hz 必须是正数"); return {};
@@ -97,6 +100,7 @@ std::optional<Run> load(const QString& path, QString& error)
         error = QStringLiteral("CSV 格式无效或文件为空"); return {};
     }
     const auto header = records.takeFirst();
+    // 采集分组与时间轴依赖这三列；其余列按名称识别，未知列忽略，以兼容不同固件版本。
     for (const auto& required : {"label", "sample", "tick"}) {
         if (header.count(required) != 1) {
             error = QStringLiteral("trace.csv 缺少或重复列 %1").arg(required); return {};
@@ -117,6 +121,7 @@ std::optional<Run> load(const QString& path, QString& error)
     const int cycleColumn = header.indexOf("cycle");
     for (qsizetype rowNumber = 0; rowNumber < records.size(); ++rowNumber) {
         const auto& row = records[rowNumber];
+        // 表头占第 1 条记录，rowNumber 从 0 开始，因此报错序号加 2。
         auto invalid = [&]() -> std::optional<Run> {
             error = QStringLiteral("CSV 第 %1 条记录数据无效").arg(rowNumber + 2); return {};
         };
@@ -126,19 +131,24 @@ std::optional<Run> load(const QString& path, QString& error)
         const quint64 tick = row[tickColumn].toULongLong(&tickOk);
         const QString label = row[labelColumn];
         if (!sampleOk || !tickOk || tick > std::numeric_limits<quint32>::max() || label.isEmpty()) return invalid();
+        // label 改变或 sample 回到 0 都表示新一轮采集：多次 trace 会拼进同一份 CSV。
         const bool newCapture = run.captures.isEmpty() || run.captures.last().label != label || sample == 0;
         if (!newCapture && sample <= lastSample) return invalid();
         std::optional<quint32> cycle;
         if (cycleColumn >= 0) {
+            // cycle 是固件按 PWM 周期递增的计数；缺少该列或值非法时按缺失处理。
             bool cycleOk = false;
             const auto parsed = row[cycleColumn].toULongLong(&cycleOk);
             if (cycleOk && parsed <= std::numeric_limits<quint32>::max()) cycle = static_cast<quint32>(parsed);
         }
+        // 分频只信任 result.json 中的记录；没有可信值就不根据 cycle 间隔推断丢样。
         const double decimation = metadata.value("trace_actions").toObject().value(label).toObject().value("decimation").toDouble();
         const bool knownDecimation = decimation > 0 && decimation <= std::numeric_limits<quint32>::max() &&
                                      std::floor(decimation) == decimation;
+        // 有分频和 cycle 列时，用无符号差值检查含回绕的周期步长。缺失值或步长不符都按间隙处理。
         const bool missingCycles = knownDecimation && cycleColumn >= 0 &&
             (!cycle || !lastCycle || static_cast<quint32>(*cycle - *lastCycle) != decimation);
+        // sample 跳号或 cycle 间隔异常都插入断点，不补造样点。
         const bool gap = !newCapture && (sample - lastSample > 1 || missingCycles);
         if (newCapture) {
             Capture capture;
@@ -149,6 +159,7 @@ std::optional<Run> load(const QString& path, QString& error)
             elapsed = 0;
         } else elapsed += static_cast<quint32>(static_cast<quint32>(tick) - lastTick);
         auto& capture = run.captures.last();
+        // elapsed 累加按 32 位回绕求得的 tick 差值，再用该轮记录的时基换算成秒。
         const double time = static_cast<double>(elapsed) / run.tickHz;
         capture.times.append(time);
         for (auto it = columns.cbegin(); it != columns.cend(); ++it) {
@@ -160,7 +171,7 @@ std::optional<Run> load(const QString& path, QString& error)
             else if (!value.isEmpty()) { number = value.toDouble(&ok); }
             if (!ok || std::isinf(number)) return invalid();
             auto& points = capture.values[it.key()];
-            // Keep both real boundary samples while breaking unknown intervals and single-turn wraps.
+            // 保留两侧真实边界样点，只断线：未知区间插入 NaN，单圈位置翻转同理。
             const bool positionWrap = it.key() == Signal::Position && !points.isEmpty() &&
                                       std::abs(points.last().y() - number) > 0.5;
             if (gap || positionWrap)
@@ -174,6 +185,8 @@ std::optional<Run> load(const QString& path, QString& error)
     if (run.captures.isEmpty()) { error = QStringLiteral("CSV 没有采样记录"); return {}; }
     for (auto& capture : run.captures) {
         for (auto it = capture.values.begin(); it != capture.values.end();) {
+            // 整列都是 NaN 说明该通道本次没有采到，删除后界面将该通道标记为不可用；
+            // 中间的间隙断点不受影响。
             bool present = false;
             for (const auto& point : it.value()) present |= std::isfinite(point.y());
             if (!present) it = capture.values.erase(it); else ++it;

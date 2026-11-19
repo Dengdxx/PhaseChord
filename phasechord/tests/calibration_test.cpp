@@ -1,3 +1,4 @@
+// 标定主机测试：用合成模型覆盖 R/L、换相/编码器校正和齿槽标定，以及各失败路径。
 #include "../control/calibration.hpp"
 
 #include <cmath>
@@ -63,8 +64,7 @@ void TestElectrical(CalibrationKind kind) {
     auto input = Input(i % 2 == 0 ? 0.00005f : 0.000072f);
     Check(!calibration.result(), "result must wait for completed acquisition");
     Check(action.beta_v == 0.0f && action.alpha_v <= 1.0f, "bounded alpha excitation");
-    // PWM changes partway between two current samples. The plant sees each level
-    // in order, and the calibration receives the time-weighted applied voltage.
+    // 一次采样间隔内 PWM 在 30%/70% 处切换，分别按旧、新电压积分。
     const double voltage = action.drive == CalibrationDrive::kVoltage ? 0.9 * action.alpha_v : 0.0;
     current = old_voltage / resistance + (current - old_voltage / resistance) *
               std::exp(-resistance * 0.3 * input.dt_s / inductance);
@@ -108,6 +108,7 @@ void RunResistance(Calibration& calibration, const CalibrationSettings& settings
 void TestResistanceOptions() {
   Calibration calibration;
   auto settings = Settings();
+  // β 轴注入正交电流，用于检验稳态响应是否真正沿 α 轴。
   RunResistance(calibration, settings, 0.8, 0.3f, -0.3f);
   Check(calibration.result(), "zero beta threshold retains fixed-voltage behavior");
   const auto& diagnostics = calibration.resistance_diagnostics();
@@ -137,6 +138,7 @@ void TestResistanceOptions() {
   }
 
   settings.resistance_target_a = 1.0f;
+  // 固定目标电流下按绕组电阻自动选择电压；1.5 Ω 绕组无法在电压上限内达到目标。
   for (const double resistance : {0.12, 0.8}) {
     RunResistance(calibration, settings, resistance, 0.02f, -0.04f);
     Check(calibration.result(), "bounded current targets adapt to different windings");
@@ -161,6 +163,7 @@ double EncoderError(double directed_raw_turns) {
 }
 
 void TestEncoder(CalibrationKind kind, int direction) {
+  // 原始角基准取 0.972 圈，使扫描跨越编码器零位。
   constexpr double raw_datum = 0.972;
   Calibration calibration;
   const auto settings = Settings();
@@ -173,6 +176,7 @@ void TestEncoder(CalibrationKind kind, int direction) {
   for (int i = 0; i < 10000 && calibration.state() == CalibrationState::kRunning; ++i) {
     const double target = electrical_angle / (kTwoPi * settings.pole_pairs) + raw_datum + hysteresis;
     double directed_raw_turns = target;
+    // 用四次不动点迭代反解 encoder_raw，使读数带上待拟合的周期误差。
     for (int iteration = 0; iteration < 4; ++iteration) {
       directed_raw_turns = target - EncoderError(directed_raw_turns);
     }
@@ -187,6 +191,7 @@ void TestEncoder(CalibrationKind kind, int direction) {
       const double change = std::remainder(next_angle - last_angle, kTwoPi);
       electrical_angle += change;
       last_angle = next_angle;
+      // 按运动方向施加 ±0.0008 圈迟滞，模拟机械回差。
       hysteresis = std::abs(change) < 1e-7 ? 0.0 : std::copysign(0.0008, change);
     }
   }
@@ -228,6 +233,7 @@ void TestEncoder(CalibrationKind kind, int direction) {
 }
 
 void TestCogging() {
+  // 从整圈坐标原点出发、从 0.998 圈开始，正向扫描会跨过 whole_turns 进位。
   constexpr std::int64_t origin = std::int64_t{1} << 40;
   Calibration calibration;
   auto settings = Settings();
@@ -252,6 +258,7 @@ void TestCogging() {
       const double target = action.position_whole_turns - origin + action.position_fractional_turns;
       if (target != position) {
         Check(std::abs(target - position) <= 1.5 / kCoggingTableSize, "moves to adjacent hold positions in split coordinates");
+        // 0.08 A 干摩擦方向与移动方向相反，用于确认标定剔除方向性摩擦。
         friction_a = std::copysign(0.08, target - position);
       }
       saw_wrap = saw_wrap || action.position_whole_turns != input.position.whole_turns;

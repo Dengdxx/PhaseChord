@@ -7,11 +7,19 @@
 
 namespace phasechord {
 
+// 轴运行状态。kIdle 保持关桥，kPwmTest 直接输出占空比，kCurrent、kPosition 为闭环。
+// 闭环收到 stop 后进入 kStopping，将 Iq 目标按斜率降至零附近再回 kIdle。
+// 校准完成或收到 stop 回 kIdle，校准失败进 kFault；kClear 成功后回 kIdle 并保持关桥。
 enum class AxisState { kIdle, kPwmTest, kCurrent, kPosition, kCalibration, kStopping, kFault };
+// 首个故障码保留到 kClear 成功。kSample 包括采样失效与 A/B 电流换算无效；
+// kControl 包括控制计算失败，以及未被板层归类的开桥或 PWM 提交失败。
 enum class AxisFault {
   kNone, kBoard, kSample, kEncoder, kOvercurrent, kOverspeed, kCommandTimeout,
   kControl, kCalibration, kEmergencyStop, kFollowingError
 };
+// 轴请求类型。kCurrentTarget 仅用于电流模式；kMove、kVelocity、kFeedforwardTorque 仅用于位置模式。
+// kSetPositionReference 仅在空闲且关桥时接受，调用方应提供独立确认的当前机械坐标。
+// 启用软行程后，闭环启动前须建立机械参考，且不接受 PWM 测试或校准。
 enum class AxisRequestKind {
   kStartCurrent, kStartPosition, kCurrentTarget, kMove, kVelocity, kStop,
   kEmergencyStop, kClear, kHeartbeat, kPwmTest, kCalibrate, kSetPositionReference,
@@ -19,54 +27,80 @@ enum class AxisRequestKind {
 };
 struct AxisRequest {
   AxisRequestKind kind;
+  // Iq 用 A；move 是相对实测位置的机械圈数，reference 是当前位置的机械坐标（圈）。
+  // 速度用机械圈/s，力矩用 N·m。
   float value = 0.0f;
-  float duty[3] = {0.5f, 0.5f, 0.5f};
-  uint32_t duration_ms = 0;
-  bool remote = false;
-  CalibrationKind calibration = CalibrationKind::kNone;
+  float duty[3] = {0.5f, 0.5f, 0.5f};  // PWM 测试的 A/B/C 占空比，范围 [min_duty, 1 - min_duty]。
+  uint32_t duration_ms = 0;  // PWM 测试时长，允许 1 至 10000 ms。
+  bool remote = false;  // 仅闭环启动时读取；远程运行须及时发送心跳或有效控制指令。
+  CalibrationKind calibration = CalibrationKind::kNone;  // kCalibrate 的目标校准。
 };
+// Step 返回的板层动作，至多一项置位：enable 请求预装中性占空比、在谷底使能 MOE；
+// disable 请求立即关桥；commit 请求在截止前提交本拍的三相占空比。全为 false 时保持现状。
 struct AxisOutput {
   bool enable = false;
   bool disable = false;
   bool commit = false;
-  float duty_a = 0.5f, duty_b = 0.5f, duty_c = 0.5f;
+  float duty_a = 0.5f, duty_b = 0.5f, duty_c = 0.5f;  // commit 时的 A/B/C 占空比。
 };
 struct AxisStatus {
   AxisState state = AxisState::kIdle;
-  AxisFault fault = AxisFault::kNone;
-  PositionEstimate position{};
-  ServoCurrentOutput current{};
-  uint32_t continuity_losses = 0;
-  uint32_t fault_cycle = 0, fault_tick = 0;
-  float fault_ia = 0.0f, fault_ib = 0.0f;
-  uint16_t fault_encoder = 0;
-  float calibration_progress = 0.0f;
+  AxisFault fault = AxisFault::kNone;  // 锁存的首个故障。
+  PositionEstimate position{};  // 机械多圈位置（圈）和速度（圈/s），读取前检查 valid。
+  ServoCurrentOutput current{};  // 电流环输出与限幅标志；开环驱动只更新占空比。
+  uint32_t continuity_losses = 0;  // 位置估计从有效转为无效的累计次数。
+  uint32_t fault_cycle = 0, fault_tick = 0;  // 首次 Trip 所用快照的 PWM 周期号与 TIM2 采样计数。
+  float fault_ia = 0.0f, fault_ib = 0.0f;  // 同一快照的 A/B 相电流（A）。
+  uint16_t fault_encoder = 0;  // 故障现场的原始编码器读数。
+  float calibration_progress = 0.0f;  // 最近一拍的显示进度，搜寻电阻平台时可回退。
   CalibrationFailure calibration_failure = CalibrationFailure::kNone;
-  bool position_reference_valid = false;
-  float referenced_position_turns = 0.0f;
-  float reference_velocity_turns_s = 0.0f;
-  float reference_acceleration_turns_s2 = 0.0f;
-  float following_position_error_turns = 0.0f;
-  float following_velocity_error_turns_s = 0.0f;
+  bool position_reference_valid = false;  // 机械参考已建立，且位置连续性未丢失、控制器未重配。
+  float referenced_position_turns = 0.0f;  // 参考坐标系中的机械位置（圈）；无效时为 0。
+  float reference_velocity_turns_s = 0.0f;  // 规划机械速度（圈/s）。
+  float reference_acceleration_turns_s2 = 0.0f;  // 规划机械加速度（圈/s²）。
+  // 跟随误差 = 实测 − 规划，只在位置模式进入外环节拍时更新。
+  float following_position_error_turns = 0.0f;  // 机械圈。
+  float following_velocity_error_turns_s = 0.0f;  // 机械圈/s。
 };
+// 计算弧度角的 {sin, cos}，供宿主测试及不使用 CORDIC 的调用方使用。
 ServoSinCos SoftwareSinCos(float radians);
+// 接收 [0, 2π) 的电角度（rad），返回 {sin, cos}；目标板使用 CORDIC 实现。
 using SinCosFunction = ServoSinCos (*)(float radians);
 
+// 单轴控制逻辑，不直接访问硬件。调用方须串行化访问；固件前台用 G431_ControlLock
+// 与 ADC ISR 中的 Step 互斥，重配估计器时由板层暂停采集。
 class AxisController {
  public:
+  // 重建估计器、齿槽表和伺服，作废旧位置及机械参考。仅空闲时可调用；
+  // 状态或配置不合法时拒绝重配；估计器无法装载时控制器不可启动。两种情况均返回 false。
   bool Configure(const AxisConfig& config);
+  // 应用一条命令。sample 应为最新一拍快照；若采样已超期，调用方须标记 running=false。
+  // value 始终须有限。调用方负责执行急停或立即关桥类请求的关桥动作。
+  // 拒绝时返回 false；仅部分拒绝路径会向 blocker 写入静态原因字符串。
   bool Request(const AxisRequest& request, const G431_Snapshot& sample, const char** blocker = nullptr);
-  // A null result means the controller accepts this start or calibration.
+  // 查询控制器当前能否启动电流、位置或校准模式，不检查板层开桥条件。
+  // sample 要求同 Request。无阻塞返回 nullptr；否则返回静态原因字符串，不支持的请求返回 unknown_action。
   const char* ReadyBlocker(const AxisRequest& request, const G431_Snapshot& sample) const;
+  // 推进一拍控制。固件在 ADC ISR 中用本拍快照调用；sincos 须为有效的函数指针。
+  // 调用方须执行返回的板层动作。控制失败时锁存故障并返回关桥动作；板层开桥或提交失败时，
+  // 调用方须调用 Trip 并立即关桥。
   AxisOutput Step(const G431_Snapshot& sample, SinCosFunction sincos = SoftwareSinCos);
+  // 进入 kFault，保留首个故障码及其采样现场，并取消运行中的校准。
+  // fault 须为非 kNone，sample 用于记录现场；调用方负责关桥。
   void Trip(AxisFault fault, const G431_Snapshot& sample);
+  // 作废位置估计及机械参考。用于采集中断或主动暂停时；运行中会锁存采样故障，调用方须关桥。
   void InvalidateSample(const G431_Snapshot& sample);
+  // 在空闲时把待处理的校准结果写入 config，成功后仅可取一次。
+  // 换相或编码器校准可能停用依赖旧坐标的补偿。须重新应用配置才会生效；返回 false 时保留 config。
   bool ConsumeCalibration(AxisConfig& config);
+  // 返回轴状态的内部引用。固件前台须持有控制锁拷贝，不要解锁后继续读取该引用。
   const AxisStatus& status() const { return status_; }
+  // 返回最近一次电阻校准的诊断窗口。前台的读取约束同 status()。
   const ResistanceDiagnostics& resistance_diagnostics() const { return calibration_.resistance_diagnostics(); }
   bool idle() const { return status_.state == AxisState::kIdle; }
-  bool calibration_pending() const { return calibration_pending_; }
+  bool calibration_pending() const { return calibration_pending_; }  // 结果已出但尚未写回配置。
  private:
+  // 多圈位置。整圈与分数圈分开保存，并累计 float 加法的舍入，避免慢速时增量被吞掉。
   struct Position {
     int64_t whole = 0;
     float fraction = 0.0f;
@@ -74,6 +108,7 @@ class AxisController {
     void Advance(float turns);
     float Difference(const Position& other) const;
   };
+  // 非空返回首个前置条件失败原因；commutation、position 各自附加相应的参数检查。
   const char* DriveBlocker(const G431_Snapshot& sample, bool commutation, bool position) const;
   const char* CalibrationBlocker(CalibrationKind kind, const G431_Snapshot& sample,
                                  CalibrationSettings& settings) const;
@@ -85,7 +120,7 @@ class AxisController {
   bool FollowingError(float dt);
   void UpdateCurrentLimits();
   AxisOutput Voltage(float alpha, float beta) const;
-  void ResetDrive();
+  void ResetDrive();  // 清伺服及运行指令，保留估计器、机械参考与校准结果。
   AxisConfig config_{};
   PositionEstimator estimator_{};
   Servo servo_{ServoConfig{}};
@@ -93,15 +128,20 @@ class AxisController {
   CoggingTable cogging_{};
   AxisStatus status_{};
   float iq_target_ = 0.0f, iq_command_ = 0.0f, velocity_target_ = 0.0f, feedforward_torque_nm_ = 0.0f;
+  // target_ 为当前规划位置，goal_ 为定位目的地；position_reference_ 与
+  // position_reference_value_ 一起把估计位置换算到 reference 建立的机械坐标。
   Position target_{}, goal_{}, position_reference_{};
   float position_reference_value_ = 0.0f;
-  bool tracking_move_ = false;
-  float outer_elapsed_ = 0.0f, outer_phase_ = 0.0f;
-  float following_elapsed_ = -1.0f;  // Negative until a violation is observed.
+  bool tracking_move_ = false;  // 持续跟踪 move 的有限目标；velocity 切回速度推进。
+  float outer_elapsed_ = 0.0f, outer_phase_ = 0.0f;  // 外环实际间隔与调度余量，单位均为秒。
+  float following_elapsed_ = -1.0f;  // 连续越限秒数；负值表示未在计时。
   float test_duty_[3] = {0.5f, 0.5f, 0.5f};
+  // PWM 测试的起始与时长、最近一次刷新命令时限的采样时间戳，均用 TIM2 计数。
   uint32_t test_start_tick_ = 0, test_duration_ticks_ = 0, last_command_tick_ = 0;
+  // 由前后两组计算占空比推算的 α 轴电压（V），用于校准的采样间隔加权。
   float last_alpha_v_ = 0.0f, previous_alpha_v_ = 0.0f;
   bool remote_ = false, configured_ = false, calibration_pending_ = false, calibration_output_off_ = false;
 };
+// 返回用于 JSON 状态回报的静态状态名；未知枚举返回 "unknown"。
 const char* AxisStateName(AxisState state);
 }  // namespace phasechord

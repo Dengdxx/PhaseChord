@@ -11,7 +11,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_compile_options($<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 
-# Qwt's qmake install provides headers and libraries, without a CMake package.
+# Qwt 的 qmake 安装提供头文件和库，但不提供 CMake 包配置。
 set(Qwt_ROOT "" CACHE PATH "Qwt 6.3 installation built for this Qt 6 kit")
 find_path(QWT_INCLUDE_DIR qwt_plot.h HINTS "${Qwt_ROOT}" PATH_SUFFIXES include include/qwt include/qwt-qt6 REQUIRED)
 find_library(QWT_LIBRARY NAMES qwt-qt6 qwt HINTS "${Qwt_ROOT}" PATH_SUFFIXES lib REQUIRED)

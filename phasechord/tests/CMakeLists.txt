@@ -35,7 +35,7 @@ add_test(NAME can_protocol COMMAND can_protocol_test)
 add_executable(can_transport_test can_transport_test.c ../communication/can.c ../communication/can_protocol.c)
 target_include_directories(can_transport_test PRIVATE stubs ..)
 add_test(NAME can_transport COMMAND can_transport_test)
-# assert-based tests must run their checks in all build configurations.
+# 基于 assert 的测试在所有构建配置中都必须执行断言。
 foreach(name position_estimator servo calibration servo_runtime config config_transfer axis_controller trace servo_plant command console measurement pwm_timing can_protocol can_transport)
   if(MSVC)
     target_compile_options(${name}_test PRIVATE /UNDEBUG)

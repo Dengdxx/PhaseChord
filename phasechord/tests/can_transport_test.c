@@ -1,9 +1,11 @@
+/* CAN 传输测试：用 HAL 桩覆盖节点过滤、轮询配额、总线关闭恢复、帧校验和错误计数。 */
 #include "communication/can.h"
 #include "communication/can_protocol.h"
 #include "fdcan.h"
 #include <assert.h>
 #include <string.h>
 
+/* HAL 桩用全局计数器记录调用，并以 now/fd_frame/off 模拟总线状态。 */
 FDCAN_HandleTypeDef hfdcan1;
 static uint32_t now;
 static unsigned received,commands,starts,stops,fd_frame,off,last_error,tx_free=1;
@@ -15,13 +17,14 @@ unsigned HAL_FDCAN_ConfigFilter(FDCAN_HandleTypeDef*h,FDCAN_FilterTypeDef*f){(vo
 unsigned HAL_FDCAN_ConfigGlobalFilter(FDCAN_HandleTypeDef*h,unsigned a,unsigned b,unsigned c,unsigned d){(void)h;(void)a;(void)b;(void)c;(void)d;return HAL_OK;}
 unsigned HAL_FDCAN_GetTxFifoFreeLevel(FDCAN_HandleTypeDef*h){(void)h;return tx_free;}
 unsigned HAL_FDCAN_AddMessageToTxFifoQ(FDCAN_HandleTypeDef*h,FDCAN_TxHeaderTypeDef*t,uint8_t*d){
+  /* 反馈 ID 为 0x280 + 节点号，节点 127 即 0x2ff；首字节来自 Axis_CanFeedback。 */
   (void)h;assert(t->Identifier==0x2ff && t->DataLength==8);assert(d[0]==7);return HAL_OK;
 }
 unsigned HAL_FDCAN_GetRxFifoFillLevel(FDCAN_HandleTypeDef*h,unsigned fifo){(void)h;(void)fifo;return received;}
 unsigned HAL_FDCAN_GetRxMessage(FDCAN_HandleTypeDef*h,unsigned fifo,FDCAN_RxHeaderTypeDef*r,uint8_t*d){
   (void)h;(void)fifo;--received;
   *r=(FDCAN_RxHeaderTypeDef){FDCAN_STANDARD_ID,FDCAN_DATA_FRAME,fd_frame?FDCAN_FD_CAN:FDCAN_CLASSIC_CAN,fd_frame?64:8};
-  /* HAL copies the payload before the caller can reject its FD/DLC fields. */
+  /* HAL 先拷贝载荷，调用方随后才检查 FD/DLC 字段。 */
   memset(d,0,fd_frame?64:8);d[0]=CAN_HEARTBEAT;return HAL_OK;
 }
 unsigned HAL_FDCAN_GetProtocolStatus(FDCAN_HandleTypeDef*h,FDCAN_ProtocolStatusTypeDef*s){(void)h;s->BusOff=off;s->LastErrorCode=last_error;last_error=FDCAN_PROTOCOL_ERROR_NO_CHANGE;return HAL_OK;}
@@ -29,17 +32,23 @@ bool Axis_CanCommand(uint8_t op,float value){assert(op==CAN_HEARTBEAT && value==
 void Axis_CanFeedback(uint8_t data[8]){memset(data,0,8);data[0]=7;}
 
 int main(void){
+  /* 节点号只接受 1..127；节点 127 的接收过滤器基址为 0x200 + 127。 */
   assert(!Can_Init(0) && !Can_Init(128));
   assert(Can_Init(127) && filter_id==0x27f);
+  /* 每次轮询最多处理 3 帧，剩余帧留在 FIFO。 */
   received=5; Can_Poll(); assert(commands==3 && received==2);
   Can_Poll();assert(commands==5 && received==0);
+  /* FD 帧被拒绝并计错，但仍从 FIFO 取出，避免堵塞后续帧。 */
   fd_frame=1;received=1;Can_Poll();assert(commands==5 && Can_Errors()==1);
+  /* 首次检测到 BusOff 计一次错，之后每 100 ms 重启一次 FDCAN。 */
   off=1;Can_Poll();assert(Can_Errors()==2 && starts==1);
   now=99;Can_Poll();assert(starts==1);
   now=100;Can_Poll();assert(starts==2 && stops==1 && commands==5);
   now=199;Can_Poll();assert(starts==2);
   off=0;fd_frame=0;received=1;Can_Poll();assert(commands==6);
+  /* 发送 FIFO 满时反馈写入失败计错。 */
   tx_free=0;received=1;Can_Poll();assert(Can_Errors()>=3);
+  /* 非 NO_CHANGE 的协议错误只计一次。 */
   const unsigned previous=Can_Errors();last_error=3;Can_Poll();assert(Can_Errors()==previous+1);
   Can_Poll();assert(Can_Errors()==previous+1);
   return 0;

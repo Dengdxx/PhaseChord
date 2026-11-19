@@ -82,13 +82,14 @@ int main(void)
   HAL_Init();
 
   /* USER CODE BEGIN Init */
-
   /* USER CODE END Init */
 
   /* Configure the system clock */
   SystemClock_Config();
 
   /* USER CODE BEGIN SysInit */
+  /* TIM1/TIM2 用 170 MHz 时钟，ADC 异步时钟是 PLLP 42.5 MHz。
+     修改时钟树时须同步核对 board/pwm_timing.h 的采集和提交预算。 */
 
   /* USER CODE END SysInit */
 
@@ -105,6 +106,8 @@ int main(void)
   MX_USART1_UART_Init();
   MX_USART3_UART_Init();
   /* USER CODE BEGIN 2 */
+  /* Axis_Init 使用已初始化的外设校准 ADC、启动采集和通信。板层启动失败时仍
+     启动通信，便于通过 status 读取 started=0。 */
   Axis_Init();
   /* USER CODE END 2 */
 
@@ -115,6 +118,7 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    /* Flash 擦写在前台暂停采集后执行；正常采样与 PWM 提交由 ADC 中断驱动。 */
     Axis_Poll();
   }
   /* USER CODE END 3 */
@@ -176,6 +180,8 @@ void SystemClock_Config(void)
 void Error_Handler(void)
 {
   /* USER CODE BEGIN Error_Handler_Debug */
+  /* 外设初始化可能早于 Axis_Init 失败，直接清 MOE/AOE 后关中断停机。
+     若尚未打开 TIM1 时钟，MOE 仍是复位值 0。 */
   G431_IO_DisableOutputs();
   /* User can add his own implementation to report the HAL error return state */
   __disable_irq();

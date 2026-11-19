@@ -1,3 +1,4 @@
+// 覆盖物理板配置的备份、离线 diff、预览/写入、分块拒绝回滚、跨板恢复与换电机流程。
 #include <QCoreApplication>
 #include <QProcess>
 #include <QTemporaryDir>
@@ -13,6 +14,7 @@ void require(bool ok, const char* message) {
     fail(message);
   }
 }
+// 模拟固件端：复用真实 config_transfer 解码命令，回答 info 与读写/apply，并可注入块拒绝或回读损坏。
 class Firmware : public Console {
  public:
   phasechord::AxisConfig config;
@@ -51,6 +53,7 @@ bool rejects(const std::function<void()>& f) {
 }
 void test(const QString& exe) {
   Firmware board;
+  // 选取编码器修正末项与齿槽首项，便于检查 256 项表按原索引写入；电流增益取负值以覆盖符号编码。
   board.config.can_node_id = 23;
   board.config.pole_pairs = 7;
   board.config.phase_resistance_ohm = .62f;
@@ -69,6 +72,7 @@ void test(const QString& exe) {
     count += v.toObject().size();
   }
   require(count == 64 && snap["motor"] == "M1" && snap["tables"]["cogging"][0] == -27000, "backup metadata");
+  // 替换值同时改动电机、板级、编码器表和齿槽表，后续断言据此区分哪些字段允许被写入。
   auto replacement = snap;
   auto motor = params["motor"].toObject();
   motor["pole_pairs"] = 11;
@@ -93,6 +97,7 @@ void test(const QString& exe) {
   a.action = "diff";
   a.positional = {path, candidate};
   board.calls.clear();
+  // diff 只读两份快照，不打开串口；再以真实可执行程序的 --cli 路径核对终端 JSON。
   require(runConfig(a, board) == 0 && board.calls.isEmpty(), "offline diff opened board");
   QProcess cli;
   cli.start(exe, {"--cli", "config", "diff", path, candidate});
@@ -104,38 +109,46 @@ void test(const QString& exe) {
   a.action = "restore";
   a.positional = {candidate};
   runConfig(a, board);
+  // 预览只显示差异，未指定 apply 时不得写入。
   require(!board.calls.contains("cfg apply"), "preview performed write");
   a.options["apply"] = "";
   board.rejectChunk = true;
+  // 任一分块被拒后必须中止事务并保留原参数，不能执行 apply。
   require(rejects([&] { runConfig(a, board); }) && board.calls.contains("cfg abort") &&
               !board.calls.contains("cfg apply") && board.config.pole_pairs == 7,
           "rejected chunk modified board");
   board.rejectChunk = false;
   runConfig(a, board);
+  // 电流增益表未在快照中改动，写入后应保持原值；其余字段按快照更新。
   require(board.config.pole_pairs == 11 && board.config.can_node_id == 25 &&
               board.config.encoder_correction[255] == 120 && board.config.cogging[0] == -11000 &&
               std::abs(board.config.current_gain_a_per_count[0] + .008) < 1e-8,
           "firmware codec round trip");
   board.corrupt = true;
+  // 写入后回读首字节被改坏，恢复流程必须拒绝损坏的记录。
   require(rejects([&] { runConfig(a, board); }), "corrupt record accepted");
   board.corrupt = false;
   replacement["board_uid"] = QString(24, 'a');
   writeJson(candidate, replacement);
   board.calls.clear();
+  // 快照的 board_uid 与当前板不符时，在写入前拒绝。
   require(rejects([&] { runConfig(a, board); }) && !board.calls.contains("cfg apply"),
           "cross-board restore accepted");
   a.action = "swap";
   a.positional.clear();
   a.options["pole-pairs"] = "11";
+  // 换电机必须提供 backup 路径，先保存旧配置再写默认参数。
   require(rejects([&] { runConfig(a, board); }), "swap needs prior backup");
   a.options["backup"] = tmp.filePath("old.json");
   runConfig(a, board);
+  // 换电机保留板级身份（CAN 节点）；电机参数与装配表回到默认值，旧配置写入 backup。
   require(board.config.pole_pairs == 11 && board.config.phase_resistance_ohm == 0 &&
               board.config.cogging[0] == 0 && board.config.encoder_correction[255] == 0 &&
               board.config.can_node_id == 25,
           "same-pole swap retained motor state");
   const auto saved = loadJson(a.get("backup"));
   require(saved["tables"]["encoder_correction"][255] == 120, "backup lost prior assembly");
+  // backup 文件已存在时不得覆盖，避免丢失上一次装配前的配置。
   require(rejects([&] { runConfig(a, board); }), "overwrote backup");
   a.options.remove("pole-pairs");
   a.options["backup"] = tmp.filePath("old2.json");
@@ -145,6 +158,7 @@ void test(const QString& exe) {
   replacement["parameters"] = params;
   writeJson(candidate, replacement);
   runConfig(a, board);
+  // --motor-from 只取电机字段；对方板级配置、电流限值和装配表都不得进入本板。
   require(board.config.can_node_id == 25 && board.config.pole_pairs == 11 &&
               std::abs(board.config.phase_resistance_ohm - .62) < 1e-6 && board.config.current_limit_a == 0 &&
               std::abs(board.config.phase_inductance_h - .002) < 1e-8 &&

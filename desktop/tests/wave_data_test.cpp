@@ -1,3 +1,4 @@
+// 覆盖 trace.csv 解析：采集切分、tick 回绕、缺测断点、位置换圈、时基来源与非法输入拒绝。
 #include "wave_data.hpp"
 
 #include <QCoreApplication>
@@ -27,7 +28,7 @@ int main(int argc, char** argv)
     const auto csv = directory.filePath("trace.csv");
     const auto result = directory.filePath("result.json");
     QString error;
-    // Accept existing bench recordings with CRLF and JSON booleans.
+    // 接受既有台架记录的 CRLF 与 JSON 布尔值；首采集首点 tick 接近 uint32 上限，第二点回绕。
     write(csv, "\xef\xbb\xbflabel,sample,tick,iq,iq_ref,voltage_limited,velocity_ref\r\n"
                "step,0,4294967290,0,1,false,\r\n"
                "step,1,4,0.5,1,true,\r\n"
@@ -44,17 +45,22 @@ int main(int argc, char** argv)
     require(first.command == "iq 1", "action command");
     const auto points = first.series(wave::Signal::Iq);
     require(points.size() == 4 && points[0].x() == 0 && points[1].x() == 1, "uint32 tick wrap and first zero");
+    // sample 从 1 跳到 3 先插入断点，空 iq 又留下一个 NaN；两个 NaN 都保留在 x=3，曲线在此断开。
     require(std::isnan(points[2].y()) && std::isnan(points[3].y()) && points[3].x() == 3, "missing samples and values");
+    // 整列空值最终被删除，视为该通道不存在，而非画成零值。
     require(first.series(wave::Signal::VelocityRef).isEmpty(), "all missing optional column");
     require(first.series(wave::Signal::Position).isEmpty(), "historical absent optional column");
     require(first.series(wave::Signal::VoltageLimited)[1].y() == 1, "JSON boolean cell");
+    // sample 回到 0 即开始同一 label 的下一次采集，occurrence 从 1 递增。
     require(run->captures[1].occurrence == 2 && run->captures[3].occurrence == 3, "label occurrences");
+    // 每次采集各自把首点置 0，不与上一次采集累计。
     require(run->captures[1].series(wave::Signal::Iq)[0].x() == 0, "independent capture origin");
     require(first.duration() == 3, "capture duration");
 
     QFile::remove(result);
     write(csv, "label,sample,tick,iq\n\"comma, quote \"\" and\nnewline\",0,3,1\n");
     run = wave::load(csv, error);
+    // 裸 CSV 无元数据时按 G431 的 170 MHz 解释；引号标签内的逗号、双引号和换行必须还原。
     require(run.has_value() && run->defaultTickHz && run->tickHz == 170000000, "bare CSV board timebase");
     require(run->captures[0].label == "comma, quote \" and\nnewline", "quoted CSV records");
 
@@ -65,6 +71,7 @@ int main(int argc, char** argv)
     const auto bare = directory.filePath("copied.csv");
     require(QFile::copy(csv, bare), "copy independent capture");
     const auto independent = wave::load(bare, error);
+    // 只有文件名为 trace.csv 时才读取同目录 result.json；改名复制出的 CSV 保持板卡缺省时基。
     require(independent && independent->defaultTickHz, "unrelated CSV must not inherit a neighboring trial clock");
     write(result, R"({"info":{"tick_hz":0}})");
     require(!wave::load(csv, error) && !error.isEmpty(), "invalid metadata timebase");
@@ -78,6 +85,7 @@ int main(int argc, char** argv)
     run = wave::load(csv, error);
     require(run.has_value(), qPrintable(error));
     const auto position = run->captures[0].series(wave::Signal::Position);
+    // 单圈位置在 0.98→0.02 与 0.02→0.97 处插入 NaN 断点，同时保留两侧真实样点。
     require(position.size() == 6 && position[0].y() == 0.98 && std::isnan(position[1].y()) &&
             position[2].y() == 0.02 && std::isnan(position[3].y()) && position[4].y() == 0.97 &&
             position[5].y() == 0.9, "forward and reverse single-turn wrap breaks retain actual samples");
@@ -92,6 +100,7 @@ int main(int argc, char** argv)
     run = wave::load(csv, error);
     require(run.has_value(), qPrintable(error));
     const auto cyclePoints = run->captures[0].series(wave::Signal::Iq);
+    // 有 decimation 元数据时才检查 cycle 间隔：uint32 回绕可以，间隔不符或缺失则断开。
     require(cyclePoints.size() == 9 && cyclePoints[1].x() == 1 && cyclePoints[1].y() == 1,
             "expected uint32 cycle wrap remains continuous");
     require(std::isnan(cyclePoints[2].y()) && cyclePoints[3].x() == 3 && cyclePoints[3].y() == 2,
@@ -102,11 +111,13 @@ int main(int argc, char** argv)
                                       "{\"info\":null,\"trace_actions\":null}"}) {
         write(result, emptyMetadata);
         run = wave::load(csv, error);
+        // 历史元数据缺少分频时使用板卡时基，但不得猜测 cycle 间距。
         require(run && run->defaultTickHz && run->captures[0].series(wave::Signal::Iq).size() == 6,
                 "empty historical metadata uses board timebase without guessing decimation");
     }
     QFile::remove(result);
     run = wave::load(csv, error);
+    // 没有 result.json 时即使 CSV 带 cycle 列也不推断分频。
     require(run && run->defaultTickHz && run->captures[0].series(wave::Signal::Iq).size() == 6,
             "bare CSV does not infer cycle spacing");
     write(result, R"({"trace_actions":{"move":{"decimation":2}}})");
@@ -115,6 +126,7 @@ int main(int argc, char** argv)
     require(run && run->captures[0].series(wave::Signal::Iq).size() == 2,
             "historical absent cycle column remains readable");
     QFile::remove(result);
+    // 缺列、tick 超出 uint32、非数值、列数不符、引号未闭合、重复列、样点重复或倒退都必须拒绝。
     for (const auto& invalid : {
              "label,t_s,iq\nx,0,1\n", "label,sample,tick,iq\nx,0,4294967296,1\n",
              "label,sample,tick,iq\nx,0,0,bad\n", "label,sample,tick,iq\nx,0,0\n",
@@ -126,6 +138,7 @@ int main(int argc, char** argv)
         require(!wave::load(csv, error) && !error.isEmpty(), "reject invalid trace");
     }
     require(!wave::load(directory.filePath("missing.csv"), error), "missing file");
+    // 可选命令行参数用于人工验证真实录波。
     for (int index = 1; index < argc; ++index) {
         const auto actual = wave::load(QString::fromLocal8Bit(argv[index]), error);
         require(actual.has_value(), qPrintable(error));

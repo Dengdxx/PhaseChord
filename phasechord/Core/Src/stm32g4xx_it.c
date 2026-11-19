@@ -82,6 +82,7 @@ extern UART_HandleTypeDef huart3;
 void NMI_Handler(void)
 {
   /* USER CODE BEGIN NonMaskableInt_IRQn 0 */
+  /* 配置页读取期间的 ECC 双位错误由读取回调报告失败；其余 NMI 关桥停机。 */
   if (ConfigFlash_HandleNmi())
   {
     return;
@@ -102,6 +103,8 @@ void NMI_Handler(void)
 void HardFault_Handler(void)
 {
   /* USER CODE BEGIN HardFault_IRQn 0 */
+  /* 处理器异常不可恢复，停机前先清 MOE/AOE，避免桥臂维持最后的比较值。
+     该函数只使用短 PRIMASK 临界区，可在异常上下文中调用。 */
   G431_IO_DisableOutputs();
 
   /* USER CODE END HardFault_IRQn 0 */
@@ -209,7 +212,6 @@ void SysTick_Handler(void)
   /* USER CODE END SysTick_IRQn 0 */
   HAL_IncTick();
   /* USER CODE BEGIN SysTick_IRQn 1 */
-
   /* USER CODE END SysTick_IRQn 1 */
 }
 
@@ -282,6 +284,8 @@ void DMA1_Channel5_IRQHandler(void)
 void ADC1_2_IRQHandler(void)
 {
   /* USER CODE BEGIN ADC1_2_IRQn 0 */
+  /* 注入转换完成（JEOS）由 board 层整拍处理并触发控制；返回 false 表示
+     本次不是快环采样（未启动、已暂停或标志不属于 JEOS），再交 HAL 分发。 */
   if (G431_IO_HandleAdcIrq())
   {
     return;
@@ -314,6 +318,7 @@ void FDCAN1_IT0_IRQHandler(void)
 void TIM1_BRK_TIM15_IRQHandler(void)
 {
   /* USER CODE BEGIN TIM1_BRK_TIM15_IRQn 0 */
+  /* 保留 break 标志供 G431_IO_ClearFault 校验并清除，避免 HAL 提前清标志。 */
   G431_IO_HandleBreakIrq();
   return;
 
@@ -333,6 +338,7 @@ void TIM1_BRK_TIM15_IRQHandler(void)
 void TIM1_UP_TIM16_IRQHandler(void)
 {
   /* USER CODE BEGIN TIM1_UP_TIM16_IRQn 0 */
+  /* 开桥时由板层按 TIM2 验证谷底，并独占 UIF 的读取和清除。 */
   G431_IO_HandleUpdateIrq();
   return;
 
@@ -366,6 +372,7 @@ void TIM1_CC_IRQHandler(void)
 void TIM2_IRQHandler(void)
 {
   /* USER CODE BEGIN TIM2_IRQn 0 */
+  /* 板层直接维护 CC2 截止点，TIM1 漏触发或 ADC/SPI 停摆时仍会执行关桥检查。 */
   G431_IO_HandleDeadlineIrq();
   return;
 

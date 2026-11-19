@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* 从 *text 跳过分隔空白取一个词到 out，返回长度；容量不足返回 -1，行尾返回 0。
+ * 成功时 *text 停在词后或行尾，容量不足时停在该词首个放不下的字符。 */
 static int word(const char **text, char *out, size_t capacity) {
   while (isspace((unsigned char)**text)) { ++*text; }
   size_t n = 0;
@@ -17,6 +19,7 @@ static int word(const char **text, char *out, size_t capacity) {
 
 Command Command_Parse(const char *line) {
   Command c = {0};
+  /* 固定 6 个词、每词最多 39 字符：限制前台解析的栈占用，超限按无效命令处理。 */
   char tokens[6][40];
   unsigned count = 0;
   for (;;) {
@@ -28,6 +31,8 @@ Command Command_Parse(const char *line) {
   }
   if (!count) { return c; }
   struct Entry { const char *name; CommandKind kind; unsigned names, numbers; };
+  /* 命令表：names 为名称参数个数，numbers 为随后的数值参数个数；
+   * 个数必须完全相等，缺参或多参都算无效。名称按大小写精确匹配。 */
   static const struct Entry entries[] = {
     {"help",COMMAND_HELP,0,0}, {"status",COMMAND_STATUS,0,0}, {"info",COMMAND_INFO,0,0},
     {"zero",COMMAND_ZERO,0,0}, {"stop",COMMAND_STOP,0,0}, {"estop",COMMAND_ESTOP,0,0},
@@ -50,9 +55,11 @@ Command Command_Parse(const char *line) {
       char *end;
       const char *text = tokens[1 + e->names + j];
       c.values[j] = strtof(text, &end);
+      /* 数字必须被完整消费且有限；"1x"、溢出成 inf 或 "nan" 都会被拒绝。 */
       if (end == text || *end || !isfinite(c.values[j])) { return (Command){0}; }
     }
     if (e->kind == COMMAND_GAIN) {
+      /* 非零有符号增益保留电流方向并保证电流与 ADC 码之间的换算可逆。 */
       if (c.name[1] || c.name[0] < 'a' || c.name[0] > 'c' || c.values[0] == 0.0f) {
         return (Command){0};
       }

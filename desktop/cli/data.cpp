@@ -17,9 +17,12 @@ namespace bench {
 void fail(const QString& message) {
   throw std::runtime_error(message.toStdString());
 }
+// 9 位有效数字足以让已是 float32 的值经十进制文本转回原值。
 QString decimal(double n) {
   return QString::number(n, 'g', 9);
 }
+// Windows 控制台改用 WriteConsoleW 输出，避免中文按本地代码页被错误解码；
+// 重定向到文件或管道时退回 UTF-8 字节流。
 void print(const QString& message) {
 #ifdef Q_OS_WIN
   const HANDLE handle = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -50,6 +53,7 @@ double number(const QJsonValue& v, const QString& name, double low, double high)
 double value(const Row& row, const QString& key) {
   return number(row.value(key), key);
 }
+// 固件状态与旧版记录可能分别使用数值和布尔值表达同一标志。
 bool flag(const Row& row, const QString& key) {
   const auto v = row.value(key);
   return v.isBool() ? v.toBool() : number(v, key) != 0;
@@ -69,6 +73,7 @@ Row loadJson(const QString& path) {
   }
   return doc.object();
 }
+// 独占备份用 NewOnly 防止并发覆盖；允许覆盖的产物才走 QSaveFile 原子替换。
 void writeJson(const QString& path, const Row& object, bool exclusive) {
   const auto bytes = QJsonDocument(object).toJson();
   if (exclusive) {
@@ -127,6 +132,7 @@ Rows loadCsv(const QString& path, const QStringList& requiredColumns) {
   }
   return rows;
 }
+// 含逗号、引号或换行的单元格整体加引号，内部引号翻倍；空值输出空单元格。
 static QByteArray csvCell(const QJsonValue& v) {
   if (v.isUndefined() || v.isNull()) {
     return {};
@@ -138,6 +144,8 @@ static QByteArray csvCell(const QJsonValue& v) {
   }
   return bytes;
 }
+// 列顺序取各行键首次出现的顺序，缺失键输出空单元格。
+// 空表不创建文件，避免留下只有表头的无意义记录。
 void writeCsv(const QString& path, const Rows& rows) {
   if (rows.isEmpty()) {
     return;
@@ -166,6 +174,7 @@ void writeCsv(const QString& path, const Rows& rows) {
     fail(path + ": " + file.errorString());
   }
 }
+// 采样周期取相邻间隔的中位数；尾段 Iq 误差先取有符号均值再取绝对值，窗口为末 1/4 样点（至少 1 点）。
 Row traceMetrics(const Rows& rows, double hz) {
   if (rows.isEmpty() || !(hz > 0)) {
     fail("Analysis requires samples and a positive clock");
@@ -238,6 +247,7 @@ Row traceMetrics(const Rows& rows, double hz) {
   }
   return result;
 }
+// 归档的旧 CSV 可能没有逐相有效标志和 ADC 窗口；仍检查 fresh 与 12 位 ADC 的非饱和区间。
 bool adcValid(const Row& r, int phase, bool current) {
   const auto raw = r["raw"].toArray(), range = r["adc_range"].toArray();
   if (phase >= raw.size() || (r.contains("adc_range") && range.size() != 2)) {
@@ -255,6 +265,7 @@ bool adcValid(const Row& r, int phase, bool current) {
          (range.isEmpty() || (n >= number(range[0], "adc_min") && n <= number(range[1], "adc_max"))) &&
          valid("raw_valid") && (!current || valid("current_valid"));
 }
+// 用于 gain 子命令。整段校验可避免把饱和或失步数据混入增益估算。
 double meanRaw(const QString& file, int phase) {
   double sum = 0;
   int count = 0;
@@ -270,6 +281,7 @@ double meanRaw(const QString& file, int phase) {
   }
   return sum / count;
 }
+// 对照只整理证据；条件不同或未记录时，不能直接把差异归因于调参。
 Row compareRuns(const QString& base, const QString& candidate, const QString& label) {
   const auto load = [](const QString& p) {
     return loadJson(QFileInfo(p).isDir() ? QDir(p).filePath("result.json") : p);

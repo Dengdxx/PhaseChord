@@ -25,6 +25,7 @@ ServoConfig ServoSettings(const AxisConfig& c) {
   result.deadtime_blend_a = c.deadtime_blend_a;
   result.phase_resistance_ohm = c.phase_resistance_ohm;
   result.phase_inductance_h = c.phase_inductance_h;
+  // Ke = 2 Kt / (3 × 极对数)，即每电角 rad/s 的相电压峰值系数。
   result.back_emf_v_per_rad_s = c.pole_pairs > 0 ?
     (2.0f / 3.0f) * c.torque_constant_nm_per_a / c.pole_pairs : 0.0f;
   result.enable_resistance_feedforward = c.resistance_feedforward_enabled;
@@ -36,9 +37,11 @@ ServoConfig ServoSettings(const AxisConfig& c) {
   result.friction_blend_turns_s = c.friction_blend_turns_s;
   return result;
 }
+// 这里只检查快照的可用标志；前台调用方在交给控制器前另行判断时间戳是否超期。
 bool Fresh(const G431_Snapshot& s) {
   return s.running && s.current_tick_valid && s.pwm_period_ticks != 0;
 }
+// 由 A/B 两相重构 C 相，取三相绝对电流峰值用于软件过流检查。
 float PhasePeak(const G431_Snapshot& s) {
   return std::max({std::abs(s.phase[0].amps), std::abs(s.phase[1].amps),
                    std::abs(s.phase[0].amps + s.phase[1].amps)});
@@ -137,11 +140,12 @@ const char* AxisController::ReadyBlocker(const AxisRequest& request, const G431_
   const bool position = request.kind == AxisRequestKind::kStartPosition;
   if (!position && request.kind != AxisRequestKind::kStartCurrent) { return "unknown_action"; }
   if (const char* blocker = DriveBlocker(s, true, position)) { return blocker; }
+  // 软行程启用时必须先建立机械参考，否则无法判断越界方向。
   return SoftTravelEnabled() && !status_.position_reference_valid ? "position_reference" : nullptr;
 }
 
 void AxisController::Position::Advance(float turns) {
-  // Carry increments smaller than a fractional turn's float spacing.
+  // 累计小于分数圈 float 间隔的增量，避免慢速时被舍入吞掉。
   const float step = turns + roundoff;
   const float value = fraction + step;
   const float integer = std::floor(value);
@@ -150,15 +154,19 @@ void AxisController::Position::Advance(float turns) {
   fraction = value - integer;
   roundoff += value - (fraction + integer);
 }
+// 返回 this - other，单位为圈；整圈部分先做整数差，避免大位置处的 float 精度损失。
 float AxisController::Position::Difference(const Position& other) const {
   return static_cast<float>(whole - other.whole) + (fraction - other.fraction);
 }
+// 把估计器结果转成用于轨迹运算的 Position；调用前需确认 position.valid。
 AxisController::Position AxisController::MeasuredPosition() const {
   return {status_.position.whole_turns, status_.position.fractional_turns};
 }
+// 软行程区间有效时才启用；0/0 关闭。
 bool AxisController::SoftTravelEnabled() const {
   return config_.soft_min_turns < config_.soft_max_turns;
 }
+// 速度和加速度上限均为正时才启用梯形轨迹。
 bool AxisController::TrajectoryEnabled() const {
   return config_.trajectory_accel_turns_s2 > 0.0f && config_.trajectory_velocity_turns_s > 0.0f;
 }
@@ -172,6 +180,7 @@ void AxisController::UpdateReference(float dt) {
   float remaining = goal_.Difference(target_);
   bool finite_goal = tracking_move_;
   if (SoftTravelEnabled() && !finite_goal && requested_velocity != 0.0f) {
+    // velocity 模式没有终点：把同方向的软限位当作刹车目标。
     const float edge = requested_velocity > 0.0f ? config_.soft_max_turns : config_.soft_min_turns;
     remaining = edge - position_reference_value_ - target_.Difference(position_reference_);
     if (remaining * requested_velocity <= 0.0f) { remaining = 0.0f; }
@@ -179,7 +188,7 @@ void AxisController::UpdateReference(float dt) {
   }
   if (accel > 0.0f && finite_goal) {
     const float speed = tracking_move_ ? velocity_limit : std::abs(requested_velocity);
-    // Reserve the distance traveled in the next step as well as the braking distance.
+    // 预留下一拍位移与刹车距离；radicand 由 v² = 2as 反解可用速度。
     const float signed_previous = remaining < 0.0f ? -previous_velocity : previous_velocity;
     const float half_step = 0.5f * accel * dt;
     const float radicand = half_step * half_step +
@@ -190,15 +199,18 @@ void AxisController::UpdateReference(float dt) {
   float next_velocity = requested_velocity;
   float delta = next_velocity * dt;
   if (accel > 0.0f) {
+    // 限制每拍速度增量，并按前后速度的梯形均值推进位置。
     next_velocity = previous_velocity +
       std::clamp(requested_velocity - previous_velocity, -accel * dt, accel * dt);
     delta = 0.5f * (previous_velocity + next_velocity) * dt;
     if (finite_goal && std::abs(previous_velocity) <= accel * dt &&
         std::abs(remaining) <= 0.5f * accel * dt * dt) {
+      // 低速且足够接近目标时直接对齐，并把规划速度置零，避免来回修正。
       delta = remaining;
       next_velocity = 0.0f;
     }
   } else if (finite_goal && std::abs(delta) >= std::abs(remaining)) {
+    // 无加速度约束时，步长足以覆盖剩余量就直接吸附到目标。
     delta = remaining;
     next_velocity = 0.0f;
   }
@@ -208,6 +220,7 @@ void AxisController::UpdateReference(float dt) {
 }
 
 bool AxisController::FollowingError(float dt) {
+  // 跟随误差取实测减规划；门限为零时跳过该项，following_timeout_ms 为零时整体关闭。
   status_.following_position_error_turns = MeasuredPosition().Difference(target_);
   status_.following_velocity_error_turns_s =
     status_.position.velocity_turns_s - status_.reference_velocity_turns_s;
@@ -217,6 +230,7 @@ bool AxisController::FollowingError(float dt) {
   const bool velocity_exceeded = config_.following_velocity_turns_s > 0.0f &&
     std::abs(status_.following_velocity_error_turns_s) > config_.following_velocity_turns_s;
   if (position_exceeded || velocity_exceeded) {
+    // 任一误差越限后开始累计时间；回到门限内则从头计时。
     following_elapsed_ = following_elapsed_ < 0.0f ? 0.0f : following_elapsed_ + dt;
     return following_elapsed_ >= config_.following_timeout_ms * 0.001f;
   }
@@ -225,6 +239,8 @@ bool AxisController::FollowingError(float dt) {
 }
 
 void AxisController::UpdateCurrentLimits() {
+  // 电流软限位只限制 Iq 指令：行程边界禁止向外 Iq，超出软速度后线性降低同向 Iq 上限。
+  // 惯性或外载仍可能造成越界；软限制不用于校准。
   const float max_current = config_.current_limit_a;
   float min_iq = -max_current;
   float max_iq = max_current;
@@ -245,6 +261,7 @@ void AxisController::UpdateCurrentLimits() {
   servo_.SetCurrentLimits(min_iq, max_iq);
 }
 
+// 校准可能主动移动电机，启用软行程时不允许启动。
 const char* AxisController::CalibrationBlocker(CalibrationKind kind, const G431_Snapshot& sample,
                                                CalibrationSettings& settings) const {
   if (kind == CalibrationKind::kNone) { return "unknown_action"; }
@@ -259,14 +276,17 @@ const char* AxisController::CalibrationBlocker(CalibrationKind kind, const G431_
   settings.resistance_target_a = config_.calibration_resistance_target_a;
   settings.settle_s = config_.calibration_settle_s;
   settings.average_s = std::max(0.02f, settings.settle_s);
+  // 电感标定的电压脉冲至少跨 4 个 PWM 周期，且不短于 0.5 ms。
   settings.pulse_s = std::max(0.0005f, 4.0f * sample.pwm_dt);
   settings.sweep_electrical_turns_s = config_.calibration_speed_turns_s * config_.pole_pairs;
   settings.pole_pairs = static_cast<uint16_t>(config_.pole_pairs);
   settings.position_tolerance_turns = 1.0f / 2048.0f;
   settings.velocity_tolerance_turns_s = std::max(0.001f, config_.calibration_speed_turns_s * 0.1f);
+  // 总时限按扫描格数/圈数和逐点等待估算，另加固定余量覆盖收敛与收尾。
   settings.timeout_s = kind == CalibrationKind::kCogging ?
     512.0f * (2.0f * settings.settle_s + 0.2f) + 30.0f :
     4.0f / std::max(0.01f, config_.calibration_speed_turns_s) + 8.0f * settings.settle_s + 10.0f;
+  // 对称占空比上下限内可合成的 alpha-beta 电压幅值上限。
   const float available = (1.0f - 2.0f * config_.min_duty) * kInvSqrt3 * config_.bus_voltage_v;
   if (settings.voltage_v > available) { return "calibration_voltage_headroom"; }
   return Calibration::SettingsBlocker(kind, settings);
@@ -287,6 +307,7 @@ bool AxisController::StartCalibration(CalibrationKind kind, const G431_Snapshot&
   calibration_output_off_ = false;
   status_.state = AxisState::kCalibration;
   if (kind == CalibrationKind::kCogging) {
+    // 齿槽标定需要在每格位置保持，改用电流受限的位置伺服。
     auto servo_config = ServoSettings(config_);
     servo_config.max_current_a = settings.max_current_a;
     servo_ = Servo(servo_config);
@@ -296,11 +317,15 @@ bool AxisController::StartCalibration(CalibrationKind kind, const G431_Snapshot&
 }
 
 bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const char** blocker) {
+  // 拒绝非有限值，防止 NaN 穿过后续比较。
   if (!std::isfinite(r.value)) { return false; }
   switch (r.kind) {
     case AxisRequestKind::kEmergencyStop:
+      // 急停跳过斜坡与启动条件检查。
       Trip(AxisFault::kEmergencyStop, s); return true;
     case AxisRequestKind::kClear:
+      // 仅当输出关闭、板层无故障且有新鲜有效采样时才能清故障；
+      // 清除采样或过流故障前还须确认电流换算已恢复。
       if (status_.state != AxisState::kFault || s.pwm_enabled || s.pwm_armed ||
           s.fault != G431_FAULT_NONE || !Fresh(s) || !s.encoder_valid || s.zero_active ||
           !s.phase[0].raw_valid || !s.phase[1].raw_valid ||
@@ -311,17 +336,20 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       status_.state = AxisState::kIdle;
       ResetDrive(); return true;
     case AxisRequestKind::kHeartbeat:
+      // 心跳只刷新远程时限；本地模式下忽略。
       if (remote_) { last_command_tick_ = s.current_tick; }
       return true;
     case AxisRequestKind::kStop:
       if (status_.state == AxisState::kFault) { return false; }
       if (status_.state == AxisState::kStopping) { return true; }
       if (status_.state == AxisState::kCurrent || status_.state == AxisState::kPosition) {
+        // 闭环模式先按 stop_ramp_a_s 把电流降零再关桥；重复 stop 不重启动斜坡。
         iq_target_ = status_.current.iq_target_a;
         servo_.SetMode(ServoMode::kCurrent);
         status_.state = AxisState::kStopping;
         remote_ = false;
       } else {
+        // 校准中停机立即取消校准并记录失败原因。
         if (status_.state == AxisState::kCalibration) {
           calibration_.Cancel(); status_.calibration_failure = calibration_.failure();
         }
@@ -335,6 +363,7 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
         if (blocker) { *blocker = reason; }
         return false;
       }
+      // 重建伺服以恢复配置的全局限值，位置目标从实测位置起步，避免使能时突然移动。
       ResetDrive();
       servo_ = Servo(ServoSettings(config_));
       status_.state = r.kind == AxisRequestKind::kStartCurrent ? AxisState::kCurrent : AxisState::kPosition;
@@ -349,6 +378,7 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       iq_command_ = r.value; break;
     case AxisRequestKind::kMove: {
       if (status_.state != AxisState::kPosition || std::abs(r.value) > 1000.0f) { return false; }
+      // move 相对本次实测位置；软行程启用时把目标夹在参考坐标边界内。
       float delta = r.value;
       if (SoftTravelEnabled()) {
         const float current = status_.referenced_position_turns;
@@ -357,12 +387,14 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       }
       goal_ = MeasuredPosition();
       goal_.Advance(delta);
+      // 有轨迹时由 UpdateReference 逐步逼近 goal_，否则直接跳到目标。
       tracking_move_ = TrajectoryEnabled();
       if (!tracking_move_) { target_ = goal_; }
       velocity_target_ = 0.0f;
       break;
     }
     case AxisRequestKind::kVelocity:
+      // 从当前规划位置切换为速度推进，避免命令切换引起位置目标跳变。
       if (status_.state != AxisState::kPosition || std::abs(r.value) > config_.velocity_limit_turns_s) { return false; }
       tracking_move_ = false;
       velocity_target_ = r.value; break;
@@ -370,6 +402,7 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       if (status_.state != AxisState::kPosition || std::abs(r.value) > config_.torque_limit_nm) { return false; }
       feedforward_torque_nm_ = r.value; break;
     case AxisRequestKind::kSetPositionReference:
+      // 把当前位置登记为机械坐标 r.value；仅在空闲、关桥且位置有效时允许。
       if (!idle() || calibration_pending_ || !Fresh(s) || s.fault != G431_FAULT_NONE ||
           !s.encoder_valid || !status_.position.valid || s.pwm_enabled || s.pwm_armed || s.zero_active ||
           std::abs(r.value) > 1000.0f) { return false; }
@@ -378,6 +411,8 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       status_.position_reference_valid = true;
       return true;
     case AxisRequestKind::kPwmTest:
+      // 直接 PWM 测试需要完整配置、无软行程、有效采样和过流阈值；
+      // 时长与各相占空比都在安全范围内才接受。
       if (!configured_ || !idle() || calibration_pending_ || SoftTravelEnabled() || !Fresh(s) || s.fault != G431_FAULT_NONE || s.zero_active ||
           !s.phase[0].current_valid || !s.phase[1].current_valid || !s.encoder_valid ||
           !(config_.trip_current_a > 0.0f) || PhasePeak(s) >= config_.trip_current_a ||
@@ -393,6 +428,7 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
     case AxisRequestKind::kCalibrate:
       return StartCalibration(r.calibration, s, blocker);
   }
+  // 接受新的电流、运动或前馈设定时刷新远程命令时限。
   last_command_tick_ = s.current_tick;
   return true;
 }
@@ -420,6 +456,7 @@ void AxisController::InvalidateSample(const G431_Snapshot& s) {
   if (!idle() && status_.state != AxisState::kFault) { Trip(AxisFault::kSample, s); }
 }
 
+// alpha-beta 电压转三相占空比：先加共模分量把三相压到对称区间，再按最小占空比钳位。
 AxisOutput AxisController::Voltage(float alpha, float beta) const {
   AxisOutput out;
   const float inverse_bus = 1.0f / config_.bus_voltage_v;
@@ -437,24 +474,30 @@ AxisOutput AxisController::Voltage(float alpha, float beta) const {
 AxisOutput AxisController::Step(const G431_Snapshot& s, SinCosFunction sincos) {
   AxisOutput out;
   const bool was_valid = status_.position.valid;
+  // 角度时间戳向前回溯 angle_delay_us，补偿编码器事务与传感器固定延迟。
   const uint32_t angle_tick = s.encoder_tick -
     static_cast<uint32_t>(config_.angle_delay_us * (G431_TIM2_HZ / 1000000.0f));
   estimator_.update(s.encoder_raw, angle_tick, s.encoder_valid && Fresh(s));
   status_.position = estimator_.estimate();
+  // 位置从有效变为无效即计一次连续性丢失；单圈传感器无法恢复丢失的圈数。
   if (was_valid && !status_.position.valid) { ++status_.continuity_losses; }
+  // 位置失效时机械参考随之失效，软行程必须重新 reference。
   if (!status_.position.valid) { status_.position_reference_valid = false; }
+  // 把估计位置换算到机械参考坐标；参考无效时报告为 0。
   status_.referenced_position_turns = status_.position_reference_valid ?
     position_reference_value_ + MeasuredPosition().Difference(position_reference_) : 0.0f;
   if (s.fault != G431_FAULT_NONE) { Trip(AxisFault::kBoard, s); }
   if (idle() || status_.state == AxisState::kFault) { out.disable = true; return out; }
   if (!Fresh(s)) { Trip(AxisFault::kSample, s); out.disable = true; return out; }
   {
+    // 保护检查按固定优先级锁存一个原因：电流换算、位置、过流、超速。
     if (!s.phase[0].current_valid || !s.phase[1].current_valid) { Trip(AxisFault::kSample, s); }
     else if (!status_.position.valid) { Trip(AxisFault::kEncoder, s); }
     else if (PhasePeak(s) >= config_.trip_current_a) { Trip(AxisFault::kOvercurrent, s); }
     else if (config_.velocity_limit_turns_s > 0.0f &&
       std::abs(status_.position.velocity_turns_s) > config_.velocity_limit_turns_s) { Trip(AxisFault::kOverspeed, s); }
   }
+  // 远程超时用 TIM2 无符号差，跨计数回绕仍成立。
   if (remote_ && config_.command_timeout_ms &&
       s.current_tick - last_command_tick_ >= config_.command_timeout_ms * (G431_TIM2_HZ / 1000U)) {
     Trip(AxisFault::kCommandTimeout, s);
@@ -464,10 +507,12 @@ AxisOutput AxisController::Step(const G431_Snapshot& s, SinCosFunction sincos) {
       s.current_tick - test_start_tick_ >= test_duration_ticks_) {
     status_.state = AxisState::kIdle; out.disable = true; return out;
   }
+  // 尚未使能时只请求板层做中性预装载并使能；校准主动关桥期间保持关闭。
   if (!s.pwm_enabled && !(status_.state == AxisState::kCalibration && calibration_output_off_)) {
     out.enable = !s.pwm_armed; return out;
   }
   if (status_.state == AxisState::kPwmTest) {
+    // PWM 测试直接提交配置占空比，不经过电流环。
     out.commit = true; out.duty_a = test_duty_[0]; out.duty_b = test_duty_[1]; out.duty_c = test_duty_[2];
     status_.current.duty_a = out.duty_a; status_.current.duty_b = out.duty_b; status_.current.duty_c = out.duty_c;
     return out;
@@ -478,12 +523,14 @@ AxisOutput AxisController::Step(const G431_Snapshot& s, SinCosFunction sincos) {
   const auto phase = estimator_.predict(s.current_tick, s.pwm_tick);
   const ServoSinCos sample_angle = sincos(phase.current_rad);
   const ServoSinCos pwm_angle = sincos(phase.pwm_rad);
+  // 两电阻采样重构三相电流，再按采样时刻角度做 Park 变换得到实测 Iq。
   const float beta_a = (s.phase[0].amps + 2.0f * s.phase[1].amps) * kInvSqrt3;
   const float measured_iq = sample_angle.cos_theta * beta_a - sample_angle.sin_theta * s.phase[0].amps;
 
   if (status_.state == AxisState::kCalibration) {
     CalibrationInput input;
     input.dt_s = dt; input.phase_a_a = s.phase[0].amps; input.phase_b_a = s.phase[1].amps;
+    // 两次电流采样之间跨过 PWM 谷底，以谷底前后时长加权两组占空比换算的 α 轴电压。
     const float before_bottom = static_cast<float>(s.pwm_tick - s.current_tick - s.pwm_period_ticks / 2U);
     const float old_weight = before_bottom / static_cast<float>(s.pwm_period_ticks);
     input.applied_alpha_v = previous_alpha_v_ * old_weight + last_alpha_v_ * (1.0f - old_weight);
@@ -497,17 +544,20 @@ AxisOutput AxisController::Step(const G431_Snapshot& s, SinCosFunction sincos) {
       Trip(AxisFault::kCalibration, s); out.disable = true; return out;
     }
     if (calibration_.state() == CalibrationState::kComplete) {
+      // 结果留待前台 ConsumeCalibration 写回；先回空闲并关桥。
       status_.state = AxisState::kIdle;
       calibration_pending_ = true;
       ResetDrive(); out.disable = true; return out;
     }
     if (action.drive == CalibrationDrive::kOff) {
+      // 校准要求关桥时清零已施加电压，避免下一步沿用旧值。
       calibration_output_off_ = true;
       out.disable = true;
       last_alpha_v_ = previous_alpha_v_ = 0.0f;
       return out;
     }
     if (action.drive == CalibrationDrive::kVoltage) {
+      // 用限幅后的占空比还原 α 轴电压，以便下一拍按 PWM 生效时间加权。
       out = Voltage(action.alpha_v, action.beta_v);
       status_.current.duty_a = out.duty_a; status_.current.duty_b = out.duty_b; status_.current.duty_c = out.duty_c;
       previous_alpha_v_ = last_alpha_v_;
@@ -515,16 +565,19 @@ AxisOutput AxisController::Step(const G431_Snapshot& s, SinCosFunction sincos) {
         (2.0f * out.duty_a - out.duty_b - out.duty_c) / 3.0f;
       return out;
     }
+    // 位置驱动：校准给出本拍的保持目标。
     target_ = {action.position_whole_turns, action.position_fractional_turns};
   }
   if (!phase.valid) { Trip(AxisFault::kControl, s); out.disable = true; return out; }
   if (status_.state == AxisState::kStopping) {
+    // 停机斜坡按 stop_ramp_a_s 降零，不改变伺服模式。
     iq_target_ -= std::clamp(iq_target_, -config_.stop_ramp_a_s * dt, config_.stop_ramp_a_s * dt);
     if (std::abs(iq_target_) < 0.0001f) {
       status_.state = AxisState::kIdle; ResetDrive(); out.disable = true; return out;
     }
   }
   if (status_.state == AxisState::kCurrent) {
+    // 电流模式可按 iq_slew_a_s 限制指令变化率；为零时直接阶跃。
     const float max_delta = config_.iq_slew_a_s * dt;
     iq_target_ = config_.iq_slew_a_s > 0.0f ?
       iq_target_ + std::clamp(iq_command_ - iq_target_, -max_delta, max_delta) : iq_command_;
@@ -532,11 +585,13 @@ AxisOutput AxisController::Step(const G431_Snapshot& s, SinCosFunction sincos) {
   UpdateCurrentLimits();
   if (status_.state == AxisState::kPosition || status_.state == AxisState::kCalibration) {
     const bool position = status_.state == AxisState::kPosition;
+    // 无轨迹时每拍推进规划；有轨迹时在外环节拍上推进，保持与 1 kHz 外环一致。
     if (position && !TrajectoryEnabled()) { UpdateReference(dt); }
     outer_elapsed_ += dt;
     outer_phase_ += dt;
     if (outer_phase_ >= Servo::kPositionPeriodS) {
       if (position && TrajectoryEnabled()) { UpdateReference(outer_elapsed_); }
+      // 跟随误差保护只用于位置模式，超时即锁存停机。
       if (position && FollowingError(outer_elapsed_)) {
         Trip(AxisFault::kFollowingError, s); out.disable = true; return out;
       }
@@ -545,13 +600,16 @@ AxisOutput AxisController::Step(const G431_Snapshot& s, SinCosFunction sincos) {
             outer_elapsed_)) {
         Trip(AxisFault::kControl, s); out.disable = true; return out;
       }
+      // 外环用实际间隔积分，调度相位保留余数以维持平均 1 kHz。
       outer_elapsed_ = 0.0f;
       outer_phase_ -= Servo::kPositionPeriodS;
     }
   }
+  // 闭环驱动中叠加齿槽补偿，校准与停机斜坡期间除外。
   const float cogging = config_.cogging_enabled && status_.state != AxisState::kCalibration &&
     status_.state != AxisState::kStopping ?
     CoggingCurrent(cogging_, config_.cogging_scale_a, status_.position.fractional_turns) : 0.0f;
+  // 电压前馈用 PLL 积分速度，避开相位校正带来的比例项波动。
   status_.current = servo_.StepCurrent({s.phase[0].amps, s.phase[1].amps, sample_angle,
     pwm_angle, config_.bus_voltage_v, iq_target_, cogging,
     status_.position.velocity_turns_s * config_.pole_pairs * kTwoPi}, dt);
@@ -571,10 +629,12 @@ bool AxisController::ConsumeCalibration(AxisConfig& config) {
     case CalibrationKind::kResistance: config.phase_resistance_ohm = result->phase_resistance_ohm; break;
     case CalibrationKind::kInductance: config.phase_inductance_h = result->phase_inductance_h; break;
     case CalibrationKind::kCommutation:
+      // 方向或换相偏置改变后，旧坐标下的编码器表与齿槽表不再适用。
       config.direction = result->direction; config.electrical_offset_rad = result->electrical_offset_rad;
       config.commutation_calibrated = 1; config.encoder_correction_enabled = 0; config.cogging_enabled = 0;
       break;
     case CalibrationKind::kEncoderCorrection:
+      // 编码器表同时刷新方向与换相偏置，并关闭齿槽表等待重新标定。
       std::copy(result->encoder_table.begin(), result->encoder_table.end(), config.encoder_correction);
       config.encoder_correction_scale_turns = result->encoder_scale_turns;
       config.direction = result->direction; config.electrical_offset_rad = result->electrical_offset_rad;

@@ -26,8 +26,8 @@
 using namespace Qt::StringLiterals;
 
 namespace {
-// Let the native item style draw the checkbox, focus and label. Align units
-// in a separate trailing column without changing selection or hit testing.
+// 让原生 item 样式绘制勾选框、焦点和文字。单位放在单独的右对齐列，
+// 不参与选中和命中测试；文字可用宽度需先扣除单位宽度，否则长名称会盖住单位。
 class ChannelDelegate : public QStyledItemDelegate {
  public:
   using QStyledItemDelegate::QStyledItemDelegate;
@@ -55,6 +55,8 @@ class ChannelDelegate : public QStyledItemDelegate {
   }
 };
 
+// 单行标签：按当前宽度省略文字，完整内容放进 tooltip；窗口缩放时重新计算，
+// 避免长文件路径把布局撑宽。
 class ElidedLabel : public QLabel {
  public:
   explicit ElidedLabel(Qt::TextElideMode mode = Qt::ElideMiddle) : mode_(mode) {
@@ -85,6 +87,7 @@ QLabel* Text(const QString& text, QWidget* parent = nullptr) {
   return label;
 }
 
+// 内置模型数据只能靠资源路径识别；板上录波在触发源未知时使用固定标签。
 QString RunTitle(const wave::Run& run) {
   if (run.csvPath == u":/wave-demo.csv"_s) { return u"电机模型演示 · 前馈关闭"_s; }
   if (run.csvPath == u":/wave-demo-candidate.csv"_s) { return u"同一电机模型 · 前馈开启"_s; }
@@ -92,6 +95,7 @@ QString RunTitle(const wave::Run& run) {
   return (board ? u"板上录波（触发源未知） · "_s : u"外部录波 · "_s) + run.csvPath;
 }
 
+// 动作标签转中文显示名；未知标签原样返回，使固件新增动作仍可辨认。
 QString ActionName(const QString& label) {
   static const QMap<QString, QString> names{
       {u"iq_positive"_s, u"正向 Iq 阶跃"_s}, {u"iq_negative"_s, u"反向 Iq 阶跃"_s},
@@ -101,6 +105,7 @@ QString ActionName(const QString& label) {
   return names.value(label, label);
 }
 
+// CSV 信号列名转中文显示名；未知列名原样返回。
 QString SignalName(const QString& key) {
   static const QMap<QString, QString> names{
       {u"ia"_s, u"A 相电流"_s}, {u"ib"_s, u"B 相电流"_s},
@@ -115,6 +120,7 @@ QString SignalName(const QString& key) {
 }
 }
 
+// 页面状态：两轮录波、动作与通道控件，以及由勾选状态刷新波形图的逻辑。
 struct WavePage::State {
   std::optional<wave::Run> baseline;
   std::optional<wave::Run> candidate;
@@ -128,12 +134,15 @@ struct WavePage::State {
   QAction* clear;
   QToolButton* candidate_button;
 
+  // 当前动作下拉框的索引对应基线 captures 的下标；候选不参与动作选择。
   const wave::Capture* selected() const {
     const int index = actions->currentIndex();
     return baseline && index >= 0 && index < baseline->captures.size()
         ? &baseline->captures[index] : nullptr;
   }
 
+  // 候选按动作标签和同标签内的采集序号匹配；板上录波的触发源未知，
+  // 无法确认与基线是同一动作，因此不参与叠加。
   const wave::Capture* matched() const {
     const auto* capture = selected();
     if (capture && candidate && capture->label != u"board_trace_unknown"_s) {
@@ -146,6 +155,7 @@ struct WavePage::State {
     return nullptr;
   }
 
+  // 按勾选状态更新分图。colorIndex 取信号枚举值，保持通道显隐前后的颜色一致。
   void refreshPlot(bool reset_view) {
     QVector<WavePlotChannel> visible;
     const auto* capture = selected();
@@ -172,6 +182,7 @@ struct WavePage::State {
         }
       }
       if (baseline->csvPath.startsWith(u":/"_s)) { detail += u" · 模型时基 170 MHz"_s; }
+      // result.json 缺少 info.tick_hz 时按 G431 的 170 MHz 解释，需在界面上说明这一缺省。
       if (baseline->defaultTickHz && !baseline->csvPath.startsWith(u":/"_s)) {
         detail += u" · 基线时钟缺省 %1 MHz"_s.arg(baseline->tickHz / 1e6);
       }
@@ -185,6 +196,11 @@ struct WavePage::State {
     plot->setChannels(std::move(visible), reset_view);
   }
 
+  // 依据基线数据重建通道清单。清单始终按 signalsInfo() 顺序生成，旧索引可直接沿用。
+  // preserve 为 true 时保留用户已勾选的通道，用于替换或清除候选；
+  // false 时按动作类型选择默认通道（定位类看位置/速度及其参考、误差，其余看 Iq/Id），
+  // 无可用默认项时勾选首个可用通道。
+  // 仅候选有样点的通道也可勾选，因为叠加后仍会显示。
   void rebuildChannels(bool preserve = false) {
     QSignalBlocker block(channels);
     QSet<int> checked;
@@ -219,6 +235,7 @@ struct WavePage::State {
     refreshPlot(!preserve);
   }
 
+  // 候选必须建立在基线之上；加载失败时只更新错误条，不破坏已加载的录波。
   bool open(const QString& path, bool as_candidate) {
     if (as_candidate && !baseline) {
       error->setText(u"请先打开基线，再叠加候选录波。"_s);
@@ -242,9 +259,10 @@ struct WavePage::State {
       candidate = std::move(run);
       candidate_text->setFullText(RunTitle(*candidate));
       clear->setEnabled(true);
-      // Preserve the user's visible channels when replacing the comparison run.
+      // 替换对照录波时，保留用户当前的可见通道。
       rebuildChannels(true);
     } else {
+      // 外部基线替换内置模型基线时丢弃模型候选，避免两轮数据来源混杂。
       if (!run.csvPath.startsWith(u":/"_s) && candidate && candidate->csvPath.startsWith(u":/"_s)) {
         candidate.reset();
         candidate_text->setFullText(u"尚未叠加"_s);
@@ -254,6 +272,7 @@ struct WavePage::State {
       baseline_text->setFullText(RunTitle(*baseline));
       candidate_button->setEnabled(true);
       QSignalBlocker block(actions);
+      // 按动作标签和采集序号恢复选择。首次打开优先选正向 Iq 阶跃，找不到时选首项。
       const QString old_label = actions->currentData().toString();
       actions->clear();
       int preferred = 0;
@@ -282,6 +301,7 @@ WavePage::WavePage(QWidget* parent) : QWidget(parent), state_(std::make_unique<S
   title->setObjectName(u"title"_s);
   toolbar->addWidget(title);
   toolbar->addStretch();
+  // 基线与候选按钮共用创建流程；候选菜单多一项清除动作，且在基线就绪前保持禁用。
   auto addOpen = [this, toolbar](const QString& label, bool candidate) {
     auto* button = new QToolButton;
     button->setText(label);
@@ -383,10 +403,12 @@ WavePage::WavePage(QWidget* parent) : QWidget(parent), state_(std::make_unique<S
   splitter->setHandleWidth(10);
   splitter->setSizes({202, 900});
   layout->addWidget(splitter, 1);
+  // 勾选变化只增删通道，保留当前缩放窗口和游标；切换动作才会复位视图。
   connect(s.channels, &QListWidget::itemChanged, this, [this] { state_->refreshPlot(false); });
   connect(s.actions, &QComboBox::currentIndexChanged, this, [this] { state_->rebuildChannels(); });
   connect(reset, &QPushButton::clicked, s.plot, &WavePlot::resetView);
   connect(demo, &QPushButton::clicked, this, [this] { openDemo(); });
+  // 清除候选时保留基线仍有样点的已勾选通道。
   connect(s.clear, &QAction::triggered, this, [this] {
     state_->candidate.reset();
     state_->candidate_text->setFullText(u"尚未叠加"_s);
@@ -403,6 +425,7 @@ bool WavePage::openCandidate(const QString& path) { return state_->open(path, tr
 
 bool WavePage::openDemo() {
   QString problem;
+  // 两份资源必须同时可读，任一失败都不进入演示状态，避免留下半套对照。
   auto baseline = wave::load(u":/wave-demo.csv"_s, problem);
   auto candidate = baseline ? wave::load(u":/wave-demo-candidate.csv"_s, problem) : std::nullopt;
   if (!baseline || !candidate) {

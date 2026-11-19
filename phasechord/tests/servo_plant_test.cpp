@@ -1,3 +1,4 @@
+// 闭环电机模型测试：用确定性 PMSM 模型验证电阻/惯量前馈，并提供 CSV 录波与波形演示导出。
 #include "app/axis_controller.hpp"
 #include "app/trace.hpp"
 #include "board/pwm_timing.h"
@@ -17,11 +18,11 @@ using namespace phasechord;
 constexpr double kTwoPi = 6.283185307179586;
 constexpr double kSqrt3 = 1.732050807568877;
 constexpr double kInertia = 0.002;
-constexpr double kViscousDamping = 0.00025;  // N·m per mechanical rad/s.
-constexpr double kPositiveFriction = 0.0045;  // N·m, trace export only.
+constexpr double kViscousDamping = 0.00025;  // 粘性阻尼，单位 N·m/(机械 rad/s)。
+constexpr double kPositiveFriction = 0.0045;  // 库仑摩擦，单位 N·m；仅录波导出使用。
 constexpr double kNegativeFriction = 0.0070;
 constexpr double kFrictionBlendRadS = 0.08;
-constexpr double kInitialTurns = 0.98;  // The forward leg crosses the encoder wrap.
+constexpr double kInitialTurns = 0.98;  // 正向行程会越过编码器零位。
 
 AxisConfig MotorConfig() {
   AxisConfig config;
@@ -45,8 +46,7 @@ AxisConfig MotorConfig() {
   return config;
 }
 
-// Deterministic, averaged surface-PMSM model. It exercises software closed-loop
-// behavior and excludes switching, analog settling, load backlash and heating.
+// 确定性的平均表面 PMSM 模型。用于验证软件闭环行为，不模拟开关、模拟建立时间、负载间隙和发热。
 class MotorFixture {
  public:
   explicit MotorFixture(const AxisConfig& config, bool shaft_locked = false, bool dry_friction = false)
@@ -104,6 +104,7 @@ class MotorFixture {
       for (const float duty : {output.duty_a, output.duty_b, output.duty_c}) {
         assert(duty >= config_.min_duty && duty <= 1.0f - config_.min_duty);
       }
+      // PWM 在采样点前后分段积分，保持平均电压与采样时刻一致。
       const double before_update = static_cast<double>(timing_.sample) / G431_TIM2_HZ;
       Evolve(before_update);
       voltage_alpha_ = config_.bus_voltage_v * (2.0 * output.duty_a - output.duty_b - output.duty_c) / 3.0;
@@ -132,6 +133,7 @@ class MotorFixture {
   double ElectricalAngle() const { return kTwoPi * config_.pole_pairs * turns_; }
 
   void SampleCurrent(unsigned channel, double amps) {
+    // 按零偏和增益把电流量化成 ADC 码，再由码反算实际采样值。
     auto& phase = sample_.phase[channel];
     phase.raw = std::lround(phase.offset_counts + amps / phase.amps_per_count);
     phase.amps = (phase.raw - phase.offset_counts) * phase.amps_per_count;
@@ -141,7 +143,7 @@ class MotorFixture {
     const double angle = ElectricalAngle();
     const double sin_theta = std::sin(angle);
     const double cos_theta = std::cos(angle);
-    // Integrate each RL axis under held average voltage and frozen back-EMF.
+    // 在保持的平均电压和冻结的反电势下积分各 RL 轴。
     const double back_emf = (2.0 / 3.0) * config_.torque_constant_nm_per_a * omega_;
     const double r = config_.phase_resistance_ohm;
     const double response = -std::expm1(-r * dt / config_.phase_inductance_h);
@@ -170,6 +172,7 @@ class MotorFixture {
 };
 
 double SmallCurrentResponse(bool resistance_feedforward) {
+  // 堵转下施加 0.25 A 阶跃，累计前 30 步的启动电流误差。
   auto config = MotorConfig();
   config.resistance_feedforward_enabled = resistance_feedforward;
   MotorFixture drive(config, true);
@@ -192,6 +195,7 @@ double SmallCurrentResponse(bool resistance_feedforward) {
 }
 
 double RoundTrip(bool inertia_feedforward) {
+  // 正反 0.12 圈往返，用 |跟随误差|×dt 的积分衡量轨迹跟踪。
   auto config = MotorConfig();
   config.inertia_kg_m2 = inertia_feedforward ? kInertia : 0.0;
   MotorFixture drive(config);
@@ -222,6 +226,7 @@ double RoundTrip(bool inertia_feedforward) {
 }
 
 bool ExportTrace(const char* path) {
+  // 导出带干摩擦模型的正反位置行程 CSV；200 抽点使 64 点的首末间隔为 0.63 s。
   std::ofstream csv(path);
   if (!csv) { return false; }
   csv << "label,sample,tick,cycle,ia,ib,id,iq,iq_ref,da,db,dc,position,velocity,velocity_ref,"
@@ -252,6 +257,7 @@ bool ExportTrace(const char* path) {
 }
 
 bool ExportWaveDemo(const char* path, bool feedforward) {
+  // 导出电流/位置、正反共四组基准与候选波形，供上位机波形页演示。
   std::ofstream csv(path);
   if (!csv) { return false; }
   csv << "label,sample,tick,cycle,ia,ib,id,iq,iq_ref,da,db,dc,position,velocity,velocity_ref,"
@@ -304,6 +310,7 @@ bool ExportWaveDemo(const char* path, bool feedforward) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  // 无参数运行断言；--trace 和 --wave-demo 供上位机测试生成 CSV。
   if (argc != 1) {
     if (argc == 4 && std::string_view(argv[1]) == "--wave-demo") {
       if (!ExportWaveDemo(argv[2], false) || !ExportWaveDemo(argv[3], true)) {
@@ -324,9 +331,11 @@ int main(int argc, char** argv) {
   }
   const double current_error_without_feedforward = SmallCurrentResponse(false);
   const double current_error_with_feedforward = SmallCurrentResponse(true);
+  // 电阻前馈应把启动电流误差降到无前馈的 85% 以下。
   assert(current_error_with_feedforward < current_error_without_feedforward * 0.85);
 
   const double position_error_without_feedforward = RoundTrip(false);
   const double position_error_with_feedforward = RoundTrip(true);
+  // 惯量前馈应把往返跟踪误差降到无前馈的 75% 以下。
   assert(position_error_with_feedforward < position_error_without_feedforward * 0.75);
 }
