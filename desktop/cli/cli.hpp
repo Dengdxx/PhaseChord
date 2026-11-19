@@ -10,42 +10,76 @@
 #include <stdexcept>
 
 namespace bench {
+// 固件回复、CSV 行与 result.json 共用同一 JSON 行结构。
 using Row = QJsonObject;
 using Rows = QList<Row>;
 using Predicate = std::function<bool(const Row&)>;
+// 传给 number()/Arguments::numeric() 表示该侧不设界限。
 constexpr double infinity = std::numeric_limits<double>::infinity();
 
+// 用法错误：runCli 捕获后打印 Usage: 前缀并返回退出码 2，与运行失败（1）区分。
 struct UsageError : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
+// 抛出带 message 的 std::runtime_error，将错误交给上层处理。
 [[noreturn]] void fail(const QString& message);
+// 将文本及换行输出到 stdout；Windows 控制台走宽字符接口，其他情况下以 UTF-8 输出并刷新。
 void print(const QString& message);
+// 以缩进格式将 JSON 对象输出到 stdout；一个对象可占多行。
 void printJson(const Row& value);
+// 取有限数值并校验闭区间 [low, high]；缺失、类型不符、NaN/Inf 或越界时以 name 为提示 fail()。
 double number(const QJsonValue& v, const QString& name, double low = -infinity, double high = infinity);
+// 读取 row[key] 的数值；缺失或非法时以 key 为提示 fail()。
 double value(const Row& row, const QString& key);
+// 读取布尔或数值标志，非零数值视为真。字段缺失或类型无效时抛异常。
 bool flag(const Row& row, const QString& key);
+// 9 位有效数字、小数点固定为 .（不受区域设置影响），用于把数值拼进固件 ASCII 命令。
 QString decimal(double n);
+// 读取顶层为 JSON 对象的文件。打开失败、解析失败或顶层类型不符时抛异常，消息包含路径。
 Row loadJson(const QString& path);
+// 将对象写入 JSON 文件；默认以 QSaveFile 原子替换，exclusive 为真时仅允许新建。
+// 写入失败时抛异常；独占写入失败会尝试删除不完整文件。
 void writeJson(const QString& path, const Row& object, bool exclusive = false);
+// 读取带表头的 UTF-8 CSV。label 保留原字符串，其他列依次尝试解析为 JSON 值、数值或布尔值。
+// 文件无法读取、格式无效、行宽与表头不符，或 requiredColumns 中任一列未在表头恰好出现一次时抛异常。
 Rows loadCsv(const QString& path, const QStringList& requiredColumns = {});
+// 原子写出 CSV，列取各行键的并集；rows 为空时不写，无法创建或提交文件时抛异常。
 void writeCsv(const QString& path, const Rows& rows);
+// 计算一次录波的时长、电流误差和占空比指标。rows 按采样顺序提供 32 位 tick、
+// 以 A 为单位的 iq、iq_ref、id，以及三相占空比 da、db、dc。hz 为板上 tick 频率，
+// 相邻样点的间隔须小于一次回绕周期。可选字段须每行都有数值或布尔值才参与统计。
+// 无样点、时基非正或所用数值无效时抛异常。
 Row traceMetrics(const Rows& rows, double hz);
+// 对照同阶段的两次运行；base/candidate 可为结果目录或 result.json，阶段只支持 P3/P4/trial。
+// 按 label 输出共有数值指标的差值、试验条件及缺失项。阶段不匹配或没有共有数值指标时抛异常。
 Row compareRuns(const QString& base, const QString& candidate, const QString& label);
+// 对整份 CSV 求指定相（0/1/2）的原始 ADC 均值，单位为 count；无样点或有无效样点时抛异常。
 double meanRaw(const QString& file, int phase);
+// 判断一相 ADC 样本是否新鲜、未饱和且在可选的 adc_range 内；phase 为 0/1/2。
+// raw_valid 和 current_valid 缺省时不检查；current 为真才检查 current_valid。
+// 采样无效返回 false；必需的数值或标志无法解析时可抛异常。
 bool adcValid(const Row& row, int phase, bool current = false);
+// 检查 CLI 信号处理器置位的中断标志；收到 SIGINT/SIGTERM 后抛出消息为 Interrupted 的异常。
 void checkInterrupted();
 
+// 串口控制台抽象。真实实现打开 115200 8N1 的 QSerialPort；测试子类重写 open/exchange 注入模拟板卡。
 class Console {
  public:
   virtual ~Console() = default;
+  // 打开指定串口并尝试清空缓冲；打开失败时抛异常，消息含端口名与系统错误。
   virtual void open(const QString& name);
+  // 在已打开的串口上发送一条无换行的 ASCII 命令并返回一个 JSON 对象。
+  // 发送与接收共用 timeoutMs（毫秒），同一串口上的请求须串行。
+  // 传输或格式错误时抛异常，固件拒绝时返回原始回复。
   virtual Row exchange(const QString& command, int timeoutMs = 500);
+  // 尽力写出 estop。返回 true 仅表示命令已写出，关桥状态须另行确认。
   virtual bool emergencyStop();
 
  private:
   QSerialPort port_;
 };
 
+// 一个已解析的子命令：command/action、位置参数与 --选项（值只保留字符串）。
 struct Arguments {
   QString command, action;
   QStringList positional;
@@ -56,16 +90,37 @@ struct Arguments {
   QString get(const QString& key, const QString& fallback = {}) const {
     return options.value(key, fallback);
   }
+  // 取必填选项；未提供或值为空都按缺参抛出 UsageError（退出码 2）。
   QString require(const QString& key) const;
+  // 读取必填选项并解析为闭区间 [low, high] 内的有限 double。缺失、空值或非法数值抛出 UsageError。
   double numeric(const QString& key, double low, double high) const;
 };
 
+// 使用真实串口控制台的 CLI 入口。
 int runCli(QStringList args);
+// 解析并执行子命令。args 从子命令名开始，console 由调用方持有。
+// 会安装 SIGINT 和 SIGTERM 处理器。返回进程退出码，0 为成功，1 为运行失败，2 为用法错误。
 int runCli(QStringList args, Console& console);
+// 在已打开的 QIODevice 上发送一条 ASCII 命令并读取一行 JSON 对象。
+// command 不含换行，发送和接收共用 timeoutMs（毫秒）。回复按换行分帧并限长。
+// 不要在同一设备上交错请求。传输失败、超时、超长或回复类型不符时抛异常。
 Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs);
+// 离线拟合折算至电机轴的惯量（kg·m²）和两向有效摩擦（N·m）；输出不写入板卡。
+// args 提供录波 CSV 和实测 Kt（N·m/峰值 dq A），所有 CSV 须使用同一 tick 频率；labels 为空时选正反定位录波。
+// 各方向至少需要两个有效窗口，组内加速度变化须达到阈值。参数、记录或拟合无效时抛异常。
 Row identifyMechanics(const Arguments& args, QStringList labels);
+// 执行 config 子命令：backup 新建备份，diff 离线比较；restore/swap 默认只预览。
+// --apply 只写 RAM，要求固件允许在空闲时重配；restore 须匹配板卡 UID，swap 须先写新备份。
+// 失败时抛异常；应用或读回未确认时先重新备份核对，再决定是否 save。
 int runConfig(const Arguments& args, Console& port);
+// 执行 run/trial/capture；实机 P2–P6 和 trial 需要 --power，非 trial 须从关桥的 IDLE 开始。
+// 实机运行须指定新输出目录。参数或创建目录失败时抛异常；运行阶段异常会记录为 fail，
+// 若本轮可能已使能输出则先尝试急停。保存失败可继续向外抛异常。
 int runExperiment(const Arguments& args, Console& port);
+// 查询动作就绪情况，附上中文 hint；未知 reason 原样保留。
+// 在已打开的控制台上调用。要求 ok 为真、ready 为布尔值、reason 非空，
+// 且可选的 action 与请求一致。传输或回复校验失败时抛异常。
 Row ready(Console& console, const QString& action);
+// P0–P6 的标题与需人工记录的证据项：首个字符串是标题，其余作为 pending 检查写入结果。
 const QMap<QString, QStringList>& stageDescriptions();
 }  // namespace bench

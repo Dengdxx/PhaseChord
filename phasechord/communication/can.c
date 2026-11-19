@@ -2,14 +2,15 @@
 #include "communication/can_protocol.h"
 #include "fdcan.h"
 
-static unsigned node_id;
+static unsigned node_id;          /* Can_Init 成功后使用，未初始化时为 0。 */
 static uint32_t errors;
-static bool running;
-static uint32_t last_feedback_ms;
-static uint32_t recovery_ms;
-static bool bus_off;
+static bool running;              /* FDCAN1 已配置并启动，Can_Poll 才收发。 */
+static uint32_t last_feedback_ms; /* 上次周期状态帧的 HAL_GetTick 时刻。 */
+static uint32_t recovery_ms;      /* 上次 Bus-Off 重同步尝试的时刻。 */
+static bool bus_off;              /* 已处于 Bus-Off，用于每次故障只计一次。 */
 
 bool Can_Init(unsigned node) {
+  /* 先退出软件收发状态，再校验新节点号，避免失败后继续使用旧地址。 */
   if (running) { (void)HAL_FDCAN_Stop(&hfdcan1); running = false; }
   if (node < 1 || node > 127) { return false; }
   FDCAN_FilterTypeDef filter = {0};
@@ -17,8 +18,10 @@ bool Can_Init(unsigned node) {
   filter.FilterIndex = 0;
   filter.FilterType = FDCAN_FILTER_MASK;
   filter.FilterConfig = FDCAN_FILTER_TO_RXFIFO0;
+  /* 掩码 0x7ff 要求 11 位全等：只让本节点的命令帧进入 FIFO0。 */
   filter.FilterID1 = 0x200U + node;
   filter.FilterID2 = 0x7ff;
+  /* 其余标准/扩展帧和远程帧一律拒绝；任一步失败都不进入 running。 */
   if (HAL_FDCAN_ConfigFilter(&hfdcan1, &filter) != HAL_OK ||
       HAL_FDCAN_ConfigGlobalFilter(&hfdcan1, FDCAN_REJECT, FDCAN_REJECT,
                                    FDCAN_REJECT_REMOTE, FDCAN_REJECT_REMOTE) != HAL_OK ||
@@ -31,6 +34,7 @@ bool Can_Init(unsigned node) {
 
 uint32_t Can_Errors(void) { return errors; }
 
+/* 尝试把回执送进 Tx FIFO；队列满时放弃这一帧，避免阻塞前台。 */
 static void Feedback(uint8_t opcode, bool accepted) {
   if (HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) == 0) { ++errors; return; }
   FDCAN_TxHeaderTypeDef header = {0};
@@ -54,6 +58,7 @@ void Can_Poll(void) {
   const uint32_t now = HAL_GetTick();
   FDCAN_ProtocolStatusTypeDef protocol;
   if (HAL_FDCAN_GetProtocolStatus(&hfdcan1, &protocol) != HAL_OK) { ++errors; return; }
+  /* 读取 PSR 后 LEC 变为 NO_CHANGE；只有新的协议错误才累计。 */
   if (protocol.LastErrorCode != FDCAN_PROTOCOL_ERROR_NONE &&
       protocol.LastErrorCode != FDCAN_PROTOCOL_ERROR_NO_CHANGE) { ++errors; }
   if (protocol.BusOff) {
@@ -61,18 +66,21 @@ void Can_Poll(void) {
     bus_off = true;
     if (now - recovery_ms >= 100) {
       recovery_ms = now;
-      /* Re-enter bus synchronization. Axis faults and timeout state are untouched. */
+      /* 重新进入总线同步；期间若轴已因远程命令超时锁存，仍须显式 clear/start。 */
       if (HAL_FDCAN_Stop(&hfdcan1) != HAL_OK || HAL_FDCAN_Start(&hfdcan1) != HAL_OK) { ++errors; }
     }
     return;
   }
   bus_off = false;
+  /* 每轮最多取 3 帧，限制前台耗时；剩余帧留到下次，持续超载时由外设丢弃。 */
   for (unsigned i = 0; i < 3 && HAL_FDCAN_GetRxFifoFillLevel(&hfdcan1, FDCAN_RX_FIFO0); ++i) {
     FDCAN_RxHeaderTypeDef header;
+    /* HAL 先按帧头长度拷贝负载，FD 帧最多 64 字节；类型和长度在拷贝后才校验。 */
     uint8_t data[64];
     if (HAL_FDCAN_GetRxMessage(&hfdcan1, FDCAN_RX_FIFO0, &header, data) != HAL_OK) { ++errors; break; }
     uint8_t opcode;
     float value;
+    /* 只接受本节点的标准、经典、8 字节数据帧；FD/远程帧和畸形负载计错后继续。 */
     if (header.IdType != FDCAN_STANDARD_ID || header.RxFrameType != FDCAN_DATA_FRAME ||
         header.FDFormat != FDCAN_CLASSIC_CAN || header.DataLength != FDCAN_DLC_BYTES_8 ||
         !Can_Decode(data, &opcode, &value)) { ++errors; continue; }
@@ -83,6 +91,7 @@ void Can_Poll(void) {
     Feedback(CAN_STATUS, true);
   }
   if (hfdcan1.ErrorCode != HAL_FDCAN_ERROR_NONE) {
+    /* HAL 在中断里记录的错误码累计一次后清零，避免每轮重复计数。 */
     ++errors;
     hfdcan1.ErrorCode = HAL_FDCAN_ERROR_NONE;
   }

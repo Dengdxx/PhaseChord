@@ -1,3 +1,4 @@
+// 伺服单元测试：覆盖 dq 变换、电流 PI 限幅与回算、电压前馈、位置环限幅和非法输入。
 #include "control/servo.hpp"
 
 #include <algorithm>
@@ -53,7 +54,7 @@ void TestUpstreamCurrentEquations() {
   float d_integral = 0.0f;
   float q_integral = 0.0f;
   for (const auto& sample : samples) {
-    // moteus DqTransform expands the products over three phase currents.
+    // moteus DqTransform 按三相电流展开乘积。
     const float a = sample.phase_a_a;
     const float b = sample.phase_b_a;
     const float c = -a - b;
@@ -66,8 +67,9 @@ void TestUpstreamCurrentEquations() {
         (-a * s - (-kSqrt3 * 0.5f * co - 0.5f * s) * b -
          (kSqrt3 * 0.5f * co - 0.5f * s) * c);
 
-    // SimplePI and ISR_DoCurrent, with upstream voltage feedforwards zero.
+    // 简化 SimplePI 与 ISR_DoCurrent，上游电压前馈置零。
     const float q_error = q - sample.command_iq_a;
+    // 与 Servo::StepCurrent 的默认周期一致，按 20 kHz 积分。
     d_integral += d * config.d_gains.ki_v_per_a_s / 20000.0f;
     q_integral += q_error * config.q_gains.ki_v_per_a_s / 20000.0f;
     const float d_p = d * config.d_gains.kp_v_per_a;
@@ -96,6 +98,7 @@ void TestUpstreamCurrentEquations() {
 }
 
 void TestModulationAndDualAngle() {
+  // 采样角与 PWM 角分离：测量用采样时刻角度，调制用 PWM 中点角度。
   ServoConfig config{};
   config.q_gains.kp_v_per_a = 1.0f;
   config.max_current_a = 100.0f;
@@ -130,6 +133,7 @@ void TestModulationAndDualAngle() {
 }
 
 void TestCurrentRecovery() {
+  // 电压饱和后，反算积分项使下一步能立即退出饱和。
   ServoConfig config{};
   config.q_gains = {1.0f, 5000.0f};
   config.max_current_a = 10.0f;
@@ -160,7 +164,7 @@ void TestVoltageFeedforward() {
   config.back_emf_v_per_rad_s = 0.01f;
   auto input = CurrentInput(24.0f);
   input.phase_a_a = 2.0f;
-  input.phase_b_a = 0.5f * kSqrt3 - 1.0f;  // Id = 2 A, Iq = 1 A.
+  input.phase_b_a = 0.5f * kSqrt3 - 1.0f;  // 注入 Id = 2 A、Iq = 1 A。
   input.command_iq_a = 4.0f;
   input.cogging_iq_a = 0.5f;
   input.electrical_velocity_rad_s = 100.0f;
@@ -200,6 +204,7 @@ void TestVoltageFeedforward() {
 }
 
 void TestPositionAndModeReset() {
+  // 模式切换只清控制器状态；同一模式的重复设置保留积分。
   ServoConfig config{};
   config.q_gains.ki_v_per_a_s = 1000.0f;
   config.max_current_a = 4.0f;
@@ -245,6 +250,7 @@ void TestPositionAndModeReset() {
 }
 
 void TestPositionLimits() {
+  // 位置积分在力矩/电流预算内累积，超限时冻结或回退。
   ServoConfig config{};
   config.max_current_a = 4.0f;
   config.max_torque_nm = 1.0f;
@@ -289,6 +295,7 @@ void TestPositionLimits() {
 }
 
 void TestPositionFeedforwardAndDirectionalLimits() {
+  // 惯量前馈使用机械角加速度：N·m = J × 2π × accel(turn/s²)。
   ServoConfig config{};
   config.max_current_a = 5.0f;
   config.max_torque_nm = 3.0f;
@@ -325,6 +332,7 @@ void TestPositionFeedforwardAndDirectionalLimits() {
 }
 
 void TestInvalidInputs() {
+  // 非法输入返回无效输出并清空积分，恢复后从零重新积分。
   ServoConfig config{};
   config.max_current_a = 5.0f;
   config.q_gains.ki_v_per_a_s = 1000.0f;
@@ -382,6 +390,7 @@ void TestInvalidInputs() {
 }  // namespace
 
 int main() {
+  // 带宽法：Kp = L·2πf，Ki = R·2πf。
   const auto gains = phasechord::ServoCurrentGains::FromBandwidthHz(0.2f, 0.001f, 100.0f);
   Near(gains.kp_v_per_a, 0.62831853f, "Kp from phase inductance and bandwidth");
   Near(gains.ki_v_per_a_s, 125.66371f, "Ki from phase resistance and bandwidth");

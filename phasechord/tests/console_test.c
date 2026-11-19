@@ -1,8 +1,10 @@
+/* 控制台测试：覆盖 USART 行组装、接收错误重同步、环形缓冲溢出和超长行丢弃。 */
 #include "communication/console.h"
 #include "usart.h"
 #include <assert.h>
 #include <string.h>
 
+/* HAL 桩把接收字节交给 RxCplt 回调，并记录最近发送内容和执行过的命令。 */
 UART_HandleTypeDef huart1 = {HAL_UART_STATE_READY, HAL_UART_STATE_READY};
 static uint8_t *receive_byte;
 static unsigned commands;
@@ -26,6 +28,7 @@ unsigned HAL_UART_Transmit_DMA(UART_HandleTypeDef *uart, uint8_t *data, uint16_t
 }
 uint32_t __get_PRIMASK(void) { return primask; }
 void __disable_irq(void) { primask = 1; }
+/* 恢复中断时按计数注入一次接收错误，模拟前台处理命令期间的异步 UART 事件。 */
 void __set_PRIMASK(uint32_t value) {
   primask = value;
   if (!value && interrupt_after && --interrupt_after == 0) {
@@ -55,7 +58,7 @@ int main(void) {
   complete_tx();
   Console_Poll();
 
-  /* Error arrives while foreground consumes a command, not before Poll. */
+  /* 错误在前台消费命令期间到达，而不是在 Poll 之前。 */
   feed("gain a 0.0081\n");
   interrupt_after = 4;
   Console_Poll();
@@ -69,7 +72,7 @@ int main(void) {
   assert(commands == 2 && strcmp(executed, "status") == 0);
   complete_tx();
 
-  /* A full receive ring must not turn a truncated number into a command. */
+  /* 接收环溢出后，截断的命令不得被当作有效命令行执行。 */
   for (unsigned i = 0; i < 300; ++i) { feed("x"); }
   feed("zero\n");
   Console_Poll();
@@ -82,6 +85,7 @@ int main(void) {
   assert(commands == 3 && strcmp(executed, "stop") == 0);
   complete_tx();
 
+  /* 超过 LINE_CAPACITY 的行整行丢弃并回一条错误。 */
   for (unsigned i = 0; i < 140; ++i) { feed("a"); }
   feed("\n");
   Console_Poll();

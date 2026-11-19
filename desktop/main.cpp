@@ -48,6 +48,7 @@ using namespace Qt::StringLiterals;
 namespace {
 using Source = SerialSession::Source;
 
+// 协议动作名和界面标签按同一下标配对，顺序决定就绪表的行号。
 const std::array<const char*, 7> kActions{
     "current", "position", "r", "l", "commutation", "encoder", "cogging"};
 const std::array<const char16_t*, 7> kActionNames{
@@ -55,10 +56,12 @@ const std::array<const char16_t*, 7> kActionNames{
 const std::array<const char16_t*, 5> kFieldNames{
     u"PWM 输出", u"快环样本", u"编码器与位置", u"相电流 A / B / C", u"固件版本"};
 
+// 兼容固件应答中的 JSON 布尔值和数字标志位。
 bool Truth(const QJsonValue& value) {
   return value.toBool() || value.toInt() != 0;
 }
 
+// 将固件状态名转为界面文字。保留未知状态名，便于诊断新版固件。
 QString AxisStateName(const QString& state) {
   static const QHash<QString, QString> names{
       {u"idle"_s, u"空闲"_s}, {u"current"_s, u"电流闭环"_s}, {u"position"_s, u"位置闭环"_s},
@@ -111,6 +114,7 @@ QIcon BrandMark() {
 class Workbench : public QWidget {
  public:
   explicit Workbench(Source initial) {
+    // 就绪阻塞原因到中文提示的映射；查不到时退回固件返回的原始 reason。
     QFile hints_file(u":/ready-hints.zh.json"_s);
     if (hints_file.open(QIODevice::ReadOnly)) {
       hints_ = QJsonDocument::fromJson(hints_file.readAll()).object();
@@ -158,10 +162,12 @@ class Workbench : public QWidget {
     pages_->addWidget(waves_);
     connect(nav_, &QTabBar::currentChanged, this, [this](int index) {
       pages_->setCurrentIndex(index);
+      // 首次进入波形页才加载内置演示；showWaves 已打开记录时 waves_loaded_ 为 true，不会覆盖。
       if (index == 1 && !waves_loaded_) { waves_loaded_ = waves_->openDemo(); }
       UpdateButtons();
     });
     connect(read_trace_, &QPushButton::clicked, this, [this] {
+      // 先选父目录再发请求；读取完成后 saveBoardTrace 会在其下新建试验目录。
       trace_parent_ = QFileDialog::getExistingDirectory(this, u"选择录波保存位置（将新建试验目录）"_s);
       if (!trace_parent_.isEmpty()) {
         session_.downloadTrace();
@@ -206,6 +212,7 @@ class Workbench : public QWidget {
         footer_->setText(u"串口已断开。"_s);
       } else {
         ResetDisplay();
+        // 连接成功后立即查询一次；失败时 open 已通过 disconnected 上报原因。
         if (session_.open(port_->currentData().toString())) { Refresh(); }
       }
       UpdateButtons();
@@ -214,10 +221,14 @@ class Workbench : public QWidget {
     source_->setCurrentIndex(source_->findData(static_cast<int>(initial)));
   }
 
+  // 借出会话供截图逻辑等待查询结束。引用随 Workbench 销毁而失效。
   SerialSession& session() { return session_; }
 
+  // 打开基线并切到波形页。空 baseline 加载内置演示，非空 candidate 在基线加载成功后打开。
+  // 任一指定记录读取失败时返回 false，波形页显示错误。
   bool showWaves(const QString& baseline, const QString& candidate) {
     const bool loaded = baseline.isEmpty() ? waves_->openDemo() : waves_->openBaseline(baseline);
+    // 切换页签会同步触发回调，先标记已尝试加载，避免回调覆盖指定录波或其错误提示。
     waves_loaded_ = true;
     nav_->setCurrentIndex(1);
     return loaded && (candidate.isEmpty() || waves_->openCandidate(candidate));
@@ -406,6 +417,7 @@ class Workbench : public QWidget {
   }
 
   void ScanPorts() {
+    // 重扫时按端口名恢复原选择；已消失的端口不保留。
     const QString selected = port_->currentData().toString();
     port_->clear();
     const auto ports = QSerialPortInfo::availablePorts();
@@ -459,6 +471,7 @@ class Workbench : public QWidget {
   }
 
   void ResetDisplay() {
+    // 清空上一块板卡或上一次查询的缓存，避免新旧应答混在同一屏。
     info_reply_ = {};
     status_reply_ = {};
     readiness_replies_ = {};
@@ -518,10 +531,12 @@ class Workbench : public QWidget {
     const auto currents = object.value(u"current_valid"_s).toArray();
     QStringList phases;
     for (const auto& current : currents) { phases.append(Truth(current) ? u"有效"_s : u"无效"_s); }
+    // 旧固件不返回逐相有效位，不能据此判定三相电流异常。
     values_[3]->setText(phases.isEmpty() ? u"旧固件未提供"_s : phases.join(u" / "_s));
     metrics_[1]->setText(AxisStateName(state));
     const auto hz = object.value(u"pwm_hz"_s);
     metrics_[2]->setText(hz.isDouble() ? u"%1 kHz"_s.arg(hz.toDouble() / 1000, 0, 'g', 6) : u"—"_s);
+    // 板级故障优先于轴故障显示。
     metrics_[3]->setText(Truth(object.value(u"board_fault"_s)) ? u"板级故障"_s :
                          (Truth(object.value(u"fault"_s)) ? u"轴故障"_s : u"无故障"_s));
     metrics_[3]->setStyleSheet(Truth(object.value(u"board_fault"_s)) || Truth(object.value(u"fault"_s))
@@ -539,6 +554,7 @@ class Workbench : public QWidget {
     for (int row = 0; row < static_cast<int>(kActions.size()); ++row) {
       if (action != QString::fromLatin1(kActions[row])) { continue; }
       readiness_replies_.insert(action, object);
+      // 七个动作都到齐后再统计，避免刷新过程中显示半截计数。
       if (readiness_replies_.size() == static_cast<qsizetype>(kActions.size())) {
         int ready = 0;
         for (const auto& reply : readiness_replies_) {
@@ -549,6 +565,7 @@ class Workbench : public QWidget {
       UpdateDetails();
       const QColor neutral(u"#eee7db"_s);
       if (!object.value(u"ok"_s).toBool()) {
+        // ok=false 表示固件拒绝 ready 查询，不是动作未就绪。
         SetReadiness(row, u"不支持"_s, u"固件未提供 ready 查询。"_s, QColor(u"#726550"_s), neutral);
       } else if (object.value(u"ready"_s).toBool()) {
         SetReadiness(row, u"已就绪"_s, u"固件就绪检查通过"_s, QColor(u"#396345"_s), QColor(u"#e2ecd9"_s));
@@ -592,12 +609,13 @@ class Workbench : public QWidget {
 }  // namespace
 
 int main(int argc, char** argv) {
+  // 只认第一个参数：CLI 模式不需要 QApplication，也不初始化窗口系统。
   if (argc > 1 && std::string_view(argv[1]) == "--cli") {
     QCoreApplication app(argc, argv);
     return bench::runCli(app.arguments().mid(2));
   }
 #ifdef Q_OS_WIN
-  // Older Windows allocates a private console for Explorer launches.
+  // 旧版 Windows 从资源管理器启动时可能分配私有控制台。仅在当前进程独占时释放。
   DWORD processId;
   if (GetConsoleProcessList(&processId, 1) == 1 && processId == GetCurrentProcessId()) { FreeConsole(); }
 #endif
@@ -625,6 +643,7 @@ int main(int argc, char** argv) {
   parser.process(app);
   const auto pages = parser.positionalArguments();
   const auto page = pages.value(0);
+  // 位置参数只允许与 --gui 搭配，且只能取两个已知页面名。
   if (pages.size() > 1 || (!pages.isEmpty() && (!parser.isSet(gui) ||
       (page != u"device"_s && page != u"wave"_s)))) {
     std::fputs("Usage: --gui [device|wave] or --cli [command ...]\n", stderr);
@@ -634,22 +653,25 @@ int main(int argc, char** argv) {
   if (scene != u"calibrated"_s && scene != u"replacement"_s) { parser.showHelp(2); }
   Workbench window(scene == u"calibrated"_s ? Source::Calibrated : Source::Replacement);
   if (parser.isSet(candidate) && !parser.isSet(baseline)) { parser.showHelp(2); }
+  // 波形选项与 device 页互斥，避免参数被静默忽略。
   const bool open_wave = page == u"wave"_s || parser.isSet(wave) || parser.isSet(baseline);
   if (page == u"device"_s && open_wave) {
     std::fputs("Waveform options require the wave page.\n", stderr);
     return 2;
   }
   const bool wave_ok = !open_wave || window.showWaves(parser.value(baseline), parser.value(candidate));
+  // 波形加载失败时普通启动仍继续显示窗口；截图则视为失败，避免留下误导性的图片。
   if (!wave_ok && parser.isSet(screenshot)) { return 2; }
   QSize size(open_wave ? 1240 : 1120, open_wave ? 830 : 722);
   if (const auto* screen = window.screen()) {
-    // Keep space for the native window frame inside the usable desktop.
+    // 为原生窗口边框预留空间，使窗口完整落在可用桌面内。
     size = size.boundedTo(screen->availableGeometry().size() - QSize(24, 56));
   }
   window.resize(size);
   window.show();
   if (parser.isSet(screenshot)) {
     auto save = [&] { app.exit(window.grab().save(parser.value(screenshot), "PNG") ? 0 : 1); };
+    // 等首轮绘制完成再抓图；设备页若正在查询板卡，等会话空闲后再抓。
     if (open_wave || !window.session().busy()) { QTimer::singleShot(0, &window, save); }
     else {
       QObject::connect(&window.session(), &SerialSession::busyChanged, &window, [&, save](bool busy) {

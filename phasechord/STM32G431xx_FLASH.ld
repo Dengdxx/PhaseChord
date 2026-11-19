@@ -57,7 +57,7 @@ MEMORY
 {
 RAM (xrw)      : ORIGIN = 0x20000000, LENGTH = 32K
 FLASH (rx)      : ORIGIN = 0x8000000, LENGTH = 124K
-/* Reserve the final two 2 KiB pages for future persistent configuration. */
+/* 末尾两个 2 KiB 页用于交替写入持久配置。分区边界须与 board/config_flash.c 一致。 */
 CONFIG (r)     : ORIGIN = 0x801F000, LENGTH = 4K
 }
 
@@ -66,7 +66,7 @@ _estack = ORIGIN(RAM) + LENGTH(RAM);    /* end of RAM */
 _sstack = _estack - _Min_Stack_Size;
 /* Generate a link error if heap and stack don't fit into RAM */
 _Min_Heap_Size = 0x200;      /* required amount of heap  */
-_Min_Stack_Size = 0x1800; /* command frame + flash slot codec + interrupt margin */
+_Min_Stack_Size = 0x1800; /* 为前台命令处理、Flash 配置编解码及中断入栈留出空间。 */
 
 /* Define output sections */
 SECTIONS

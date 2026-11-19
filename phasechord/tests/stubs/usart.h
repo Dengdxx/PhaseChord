@@ -1,3 +1,4 @@
+/* USART HAL 桩声明：仅供 console.c 在主机上编译，行为由 console_test.c 提供。 */
 #ifndef TEST_USART_H
 #define TEST_USART_H
 #include <stdint.h>

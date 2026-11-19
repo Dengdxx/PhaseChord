@@ -7,66 +7,82 @@
 
 namespace phasechord {
 
+// 齿槽表按单圈 256 个等距节点组织，与编码器校正表同尺寸，首末节点跨零相邻。
 constexpr std::uint16_t kCoggingTableSize = 256;
 using CoggingTable = std::array<std::int16_t, kCoggingTableSize>;
 
+// 标定类型。kNone 只是默认值，不能启动。
 enum class CalibrationKind { kNone, kResistance, kInductance, kCommutation, kEncoderCorrection, kCogging };
+// kRunning 期间调用方每拍驱动 Step；kComplete 时结果可读；任何失败都以 kFailed 终止。
 enum class CalibrationState { kIdle, kRunning, kComplete, kFailed };
+// 标定失败原因：
+// kSettings 配置不满足启动条件；kCancelled 外部取消；kTimeout 超过总时限；
+// kInvalidSample 本阶段需要的样本无效；kOvercurrent αβ 电流矢量越限；
+// kMotion 轴速越限、扫转跟随异常或校正表不单调；kInsufficientResponse 电气响应不足或拟合无效。
 enum class CalibrationFailure {
   kNone, kSettings, kCancelled, kTimeout, kInvalidSample, kOvercurrent, kMotion, kInsufficientResponse,
 };
+// 本拍要执行的驱动方式。kOff 关闭桥臂，kVoltage 在 αβ 施加电压，kPosition 由轴状态机保持位置目标。
 enum class CalibrationDrive { kOff, kVoltage, kPosition };
 
+// 标定参数。调用方须按母线电压、功率级和电机限制选择激励与保护阈值。
+// SettingsBlocker 只检查当前标定类型所需参数的数值和组合约束。
 struct CalibrationSettings {
-  float voltage_v = 0.0f;  // Maximum alpha-beta magnitude. R/L use half and full voltage.
-  float max_current_a = 0.0f;  // Absolute limit per phase and for the alpha-beta current vector.
-  float min_current_a = 0.0f;  // Minimum current excursion for R/L.
-  float phase_resistance_ohm = 0.0f;  // Required for L.
-  float resistance_max_beta_ratio = 0.0f;  // Maximum |mean Iβ| / |mean Iα| per R point; zero disables.
-  float resistance_target_a = 0.0f;  // Full current target for R; zero selects fixed voltage.
-  float timeout_s = 0.0f;
-  float settle_s = 0.0f;
-  float average_s = 0.0f;  // At each R or cogging point, or total time measuring L.
-  float pulse_s = 0.0f;  // Half-period of the L excitation.
-  float sweep_electrical_turns_s = 0.0f;
-  std::uint16_t pole_pairs = 0;
-  float position_tolerance_turns = 0.0f;  // Cogging hold; must be below half a bin.
-  float velocity_tolerance_turns_s = 0.0f;  // R/L and cogging acquisition.
+  float voltage_v = 0.0f;  // αβ 电压幅值上限；L 和固定电压 R 用半幅与全幅，扫转用全幅。
+  float max_current_a = 0.0f;  // αβ 电流矢量的幅值上限；超限时标定失败。逐相保护由调用方负责。
+  float min_current_a = 0.0f;  // R 两档均值之差或 L 测量期间的最小电流摆幅。
+  float phase_resistance_ohm = 0.0f;  // L 拟合须使用已知且有效的相电阻。
+  float resistance_max_beta_ratio = 0.0f;  // R 两档最终平台的 |mean Iβ| / |mean Iα| 上限；零关闭检查。
+  float resistance_target_a = 0.0f;  // R 高档目标电流，须在 (2 × min_current_a, max_current_a) 内；零用固定电压。
+  float timeout_s = 0.0f;  // 整个标定的总时限，含稳定等待、搜寻和关输出后的表项处理。
+  float settle_s = 0.0f;  // R/L 电流建立、扫转换向及齿槽逐点保持的等待时长。
+  float average_s = 0.0f;  // R/齿槽单点的均值窗口，或 L 的总测量时长（至少两个半周期）。
+  float pulse_s = 0.0f;  // L 激励的半周期；测量期间采样间隔不得超过它。
+  float sweep_electrical_turns_s = 0.0f;  // 扫转的电气转速，电气圈/s；除以极对数得到机械转速。
+  std::uint16_t pole_pairs = 0;  // 机械角到电角度的换算系数；扫转要求非零。
+  float position_tolerance_turns = 0.0f;  // 齿槽保持的机械位置容差，须小于半个表分度。
+  float velocity_tolerance_turns_s = 0.0f;  // R/L 与齿槽采集期间允许的机械轴速。
 };
 
+// 快环样本。标定运行期间每拍都须提供有效相电流、原始编码器计数和位置估计，关输出期间也一样。
 struct CalibrationInput {
-  float dt_s = 0.0f;  // Time between successive current measurements.
+  float dt_s = 0.0f;  // 与上次电流采样的时间间隔，须有限且为正。
   float phase_a_a = 0.0f;
   float phase_b_a = 0.0f;
-  // Average alpha voltage across that same interval, including any PWM update in it.
+  // 两次电流采样之间的平均 α 轴电压；跨 PWM 生效点时按时长加权。R/L 测量阶段必须有效。
   float applied_alpha_v = 0.0f;
   bool applied_voltage_valid = false;
   std::uint16_t encoder_raw = 0;
   PositionEstimate position{};
-  float iq_a = 0.0f;  // Measured at this sample with the current Park angle, for cogging.
+  // 用本拍电流采样时刻的电角度换算出的实测 Iq，齿槽标定运行期间须有限。
+  float iq_a = 0.0f;
   bool current_valid = false;
   bool encoder_valid = false;
 };
 
+// 本拍动作。kVoltage 使用 alpha_v/beta_v；kPosition 使用拆分后的多圈位置，
+// 避免大圈数下浮点丢失单圈小数。
 struct CalibrationAction {
   CalibrationDrive drive = CalibrationDrive::kOff;
-  float alpha_v = 0.0f;
+  float alpha_v = 0.0f;  // αβ 电压，V。
   float beta_v = 0.0f;
-  std::int64_t position_whole_turns = 0;
-  float position_fractional_turns = 0.0f;
+  std::int64_t position_whole_turns = 0;  // 估算器多圈坐标的整数圈。
+  float position_fractional_turns = 0.0f;  // 单圈内位置，[0, 1)。
 };
 
+// 单项标定的结果；只读取本次标定类型对应的字段。
 struct CalibrationResult {
   float phase_resistance_ohm = 0.0f;
   float phase_inductance_h = 0.0f;
-  std::int8_t direction = 0;
-  float electrical_offset_rad = 0.0f;
+  std::int8_t direction = 0;  // 原始计数增大方向相对机械正方向，±1。
+  float electrical_offset_rad = 0.0f;  // 加到定向后电角度的换相偏置，范围 [-π, π)。
   std::array<std::int8_t, PositionEstimatorConfig::correction_size> encoder_table{};
-  float encoder_scale_turns = 0.0f;  // Full-scale magnitude, corresponding to 127.
+  float encoder_scale_turns = 0.0f;  // 表项 127 对应的机械角修正量，turns。
   CoggingTable cogging_table{};
-  float cogging_scale_a = 0.0f;  // Full-scale magnitude, corresponding to 32767.
+  float cogging_scale_a = 0.0f;  // 表项 32767 对应的 Iq 补偿电流，A。
 };
 
+// 一个完整测量平台的时间加权均值；valid 表示该档完成过采样。
 struct ResistancePoint {
   float mean_alpha_a = 0.0f;
   float mean_beta_a = 0.0f;
@@ -74,36 +90,54 @@ struct ResistancePoint {
   bool valid = false;
 };
 
+// 低/高档最近一次完整平台。仅 R 标定写入；其他标定与取消不清除，新 R 标定开始时清零。
 struct ResistanceDiagnostics {
   ResistancePoint low;
   ResistancePoint high;
 };
 
-// Corrected mechanical fraction in [0, 1), in the same coordinate as calibration.
+// 按校正后的单圈位置插值齿槽表，返回 Iq 补偿电流（A）。
+// 传入与标定相同坐标下的 fractional_turns，范围为 [0, 1)，函数不检查索引越界。
+// 第 i 个节点位于 i / kCoggingTableSize，表项乘以 scale_a / 32767 后跨零插值；scale_a 为零时返回 0。
 float CoggingCurrent(const CoggingTable& table, float scale_a, float fractional_turns);
 
+// 由快环推进的标定状态机。标定用的激励、采样和结果复核方法见 docs/calibration.md。
 class Calibration {
  public:
+  // 检查标定参数。通过时返回 nullptr，失败时返回静态原因字符串。
   static const char* SettingsBlocker(CalibrationKind kind, const CalibrationSettings& settings);
+  // 启动标定，保存参数，首个驱动动作由 Step 返回。调用方先确认功率级可安全使能并检查母线余量；
+  // 编码器扫转须允许轴低负载自由旋转，齿槽标定须已验证换相和闭环且停用齿槽前馈。
+  // 运行中拒绝重启并保留原状态；配置无效时进入 kFailed，原因为 kSettings。两种情况均返回 false。
   bool Start(CalibrationKind kind, const CalibrationSettings& settings);
+  // 推进标定并返回本拍动作。运行中须每拍调用，包括上一拍要求关桥时；调用方须执行返回的动作。
+  // 超时、过流、样本无效或测量失败时进入 kFailed 并返回 kOff，正常完成或空闲时也返回 kOff。
   CalibrationAction Step(const CalibrationInput& input);
+  // 取消正在运行的标定，置 kFailed/kCancelled。调用方负责关桥；其他状态不变。
   void Cancel();
   CalibrationState state() const { return state_; }
   CalibrationFailure failure() const { return failure_; }
   CalibrationKind kind() const { return kind_; }
+  // 返回阶段进度，完成时为 1。搜寻电阻平台时可能回退，失败时不保证落在 [0, 1]，仅供显示。
   float progress() const;
+  // 返回本轮完成的结果，其他状态返回 nullptr。对象持有结果，须在重新启动前复制以便保留。
   const CalibrationResult* result() const { return state_ == CalibrationState::kComplete ? &result_ : nullptr; }
+  // 返回对象内部的诊断窗口，失败后仍可取得最后完成的平台。需要保留快照时须复制。
   const ResistanceDiagnostics& resistance_diagnostics() const { return resistance_diagnostics_; }
 
  private:
+  // 共用阶段。编码器和齿槽扫描结束后，关输出，用 kReduce 与 kQuantize 分拍生成结果表。
   enum class Stage { kBegin, kSettle, kMeasure, kSweep, kReverseSettle, kReverseSweep, kReduce, kQuantize };
 
+  // 记录失败原因并返回关输出；State 转入 kFailed。
   CalibrationAction Fail(CalibrationFailure failure);
   CalibrationAction StepResistance(const CalibrationInput& input, float beta_a);
   CalibrationAction StepInductance(const CalibrationInput& input);
   CalibrationAction StepEncoder(const CalibrationInput& input);
   CalibrationAction StepCogging(const CalibrationInput& input);
+  // 每拍处理一个表项；kReduce 找满幅比例，kQuantize 归一化并量化。
   CalibrationAction StepTable();
+  // 重置当前阶段的计时与累加器；传入当前阶段即重新开始该点的采集。
   void ChangeStage(Stage stage);
   CalibrationAction Voltage(float alpha_v, float beta_v = 0.0f) const;
   CalibrationAction SweepVoltage() const;
@@ -117,9 +151,11 @@ class Calibration {
   CalibrationKind kind_ = CalibrationKind::kNone;
   Stage stage_ = Stage::kBegin;
   float elapsed_s_ = 0.0f;
+  // 上次时间累加的浮点舍入误差，逐拍扣除以让长时齿槽标定仍按快环 dt 推进。
   float elapsed_roundoff_s_ = 0.0f;
   float stage_s_ = 0.0f;
   float measurement_s_ = 0.0f;
+  // 各阶段复用的累加器：R 为 Iα/Iβ/Vα 的时间加权和，L 为拟合项，齿槽为 Iq 的时间加权和。
   float sum_ = 0.0f;
   float sum_square_ = 0.0f;
   float other_sum_ = 0.0f;
@@ -127,11 +163,13 @@ class Calibration {
   float first_current_a_ = 0.0f;
   float first_voltage_v_ = 0.0f;
   float resistance_voltage_v_ = 0.0f;
+  // 自适应搜寻的电压区间；上界为零表示尚未测得高于目标的电流。
   float resistance_lower_voltage_v_ = 0.0f;
   float resistance_upper_voltage_v_ = 0.0f;
   float previous_current_a_ = 0.0f;
   float minimum_current_a_ = 0.0f;
   float maximum_current_a_ = 0.0f;
+  // true 表示 R 已进入高档平台，或 L 当前施加全幅电压。
   bool high_voltage_ = false;
   bool capturing_encoder_ = false;
   std::int64_t position_origin_turns_ = 0;

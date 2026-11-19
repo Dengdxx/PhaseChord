@@ -7,6 +7,7 @@
 #include "experiment.hpp"
 
 namespace bench {
+// 台架证据的填写模板见 docs/hardware-tests/ 下各阶段的记录表。
 const QMap<QString, QStringList>& stageDescriptions() {
   static const QMap<QString, QStringList> stages{
       {"P0",
@@ -41,6 +42,8 @@ const QMap<QString, QStringList>& stageDescriptions() {
   return stages;
 }
 namespace {
+// 快环、限值与保护参数：试验开始前从固件读回并写入 result.json 的 runtime_parameters，
+// 用回读值可复现本轮实际设置。
 const QStringList servoKeys =
     QString(
         "pwm_hz sample_fraction min_duty deadtime_ns deadline_margin_ns bus_voltage_v "
@@ -56,6 +59,7 @@ const QStringList servoKeys =
         "soft_velocity_turns_s "
         "soft_min_turns soft_max_turns")
         .split(' ');
+// 外环、轨迹与机械前馈参数；P4 与单动作标定试验会一并记录。
 const QStringList positionKeys =
     QString(
         "position_kp position_ki position_kd position_integral_limit_nm torque_limit_nm "
@@ -63,14 +67,19 @@ const QStringList positionKeys =
         "friction_negative_nm "
         "friction_blend_turns_s following_position_turns following_velocity_turns_s following_timeout_ms")
         .split(' ');
+// 各类标定完成后从固件读回的结果键；顺序有意义：r/l 用首个键判断结果为正，
+// 全部键组成 result.json 的 metrics。
 const QMap<QString, QStringList> calibrations{
     {"r", {"phase_resistance_ohm"}},
     {"l", {"phase_inductance_h"}},
     {"commutation", {"direction", "electrical_offset_rad", "commutation_calibrated"}},
     {"encoder", {"direction", "electrical_offset_rad", "encoder_correction_scale_turns"}},
     {"cogging", {"cogging_scale_a"}}};
+// setting() 的 NaN 哨兵：回退到 required 后会被 number() 的有限性检查拒绝，
+// 因此传入 required 即表示 profile 必须显式提供该键。
 const double required = std::numeric_limits<double>::quiet_NaN();
 using Measure = std::function<double(const Row&)>;
+// 无样点时无法计算均值，抛异常。
 double mean(const Rows& rows, const Measure& f) {
   if (rows.isEmpty()) {
     fail("Expected at least one sample");
@@ -81,6 +90,7 @@ double mean(const Rows& rows, const Measure& f) {
   }
   return sum / rows.size();
 }
+// 取 f 的最大值，求幅值时由 f 取绝对值。无样点时抛异常。
 double peak(const Rows& rows, const Measure& f) {
   if (rows.isEmpty()) {
     fail("Expected at least one sample");
@@ -91,19 +101,24 @@ double peak(const Rows& rows, const Measure& f) {
   }
   return high;
 }
+// 按列名取 value 绝对值的峰值。
 double magnitude(const Rows& rows, QString key) {
   return peak(rows, [&](const Row& r) { return std::abs(value(r, key)); });
 }
+// 取最后 1/4 样点作为稳态窗口（至少 1 点），用于避开阶跃起始段。
 Rows tail(const Rows& r) {
   return r.last(std::max<qsizetype>(1, r.size() / 4));
 }
 bool all(const Rows& rows, const Predicate& f) {
   return std::all_of(rows.begin(), rows.end(), f);
 }
+// 相对 start 的连续多圈位移，单位机械圈。position_turn 只是单圈小数部分，
+// 必须与 position_whole 相加才能跨圈使用。
 double travel(const Row& r, const Row& start) {
   return value(r, "position_whole") - value(start, "position_whole") + value(r, "position_turn") -
          value(start, "position_turn");
 }
+// 比较首末样点的累计错误计数，以发现本轮期间的变化。重置计数也会判为不一致。
 bool unchanged(const Row& a, const Row& b, QStringList extra = {}) {
   extra.append({"adc_errors", "spi_errors", "timing_errors", "overruns"});
   for (const auto& key : extra) {
@@ -113,9 +128,11 @@ bool unchanged(const Row& a, const Row& b, QStringList extra = {}) {
   }
   return true;
 }
+// 位置闭环可用的前提：样点新鲜且编码器、位置估计都有效。
 bool feedback(const Row& r) {
   return flag(r, "fresh") && flag(r, "encoder_valid") && flag(r, "position_valid");
 }
+// 只读检查器件、时钟和采样率；要求采样窗口内输出关闭、累计错误计数不变。
 void p0(Experiment& b) {
   double hz = value(b.info, "tick_hz"), tolerance = b.setting("rate_error_fraction", .03, 0, .2);
   auto rows = b.capture("idle_clock", b.setting("sample_s", 2, 1, 10));
@@ -123,13 +140,16 @@ void p0(Experiment& b) {
     return quint32(quint32(value(rows.last(), key)) - quint32(value(rows.first(), key)));
   };
   double ticks = delta("tick"), rate = ticks ? delta("cycle") * hz / ticks : 0;
+  // 0x468 是 STM32G431 的器件标识（DBGMCU IDCODE 低 12 位）。
   b.check("g431_device_id", (quint32(value(b.info, "device_id")) & 0xfff) == 0x468, b.info["device_id"]);
   b.check("sysclk_and_tick_hz", hz == 170000000 && value(b.info, "sysclk_hz") == hz);
   b.check("board_initialization", flag(rows.first(), "started") && !flag(rows.first(), "config_error"));
   b.check("idle_pwm_off", all(rows, isIdle));
+  // cycle 为快环周期数，rate 是用 tick 换算出的实际采样频率，容差比例由 profile 配置。
   b.check("20khz_sync_rate", std::abs(rate - 20000) <= 20000 * tolerance, rate);
   b.check("no_sampling_errors", unchanged(rows.first(), rows.last()));
 }
+// 被动检查：校零、零电流噪声、手转编码器跨圈与反转、累计错误；全程 PWM 必须关闭。
 void p1(Experiment& b) {
   double noise = b.setting("max_zero_noise_a", required, .000001),
          seconds = b.setting("handturn_s", 15, 3, 60);
@@ -137,6 +157,7 @@ void p1(Experiment& b) {
          maxJump = b.setting("max_position_jump_turns", .3, .001, .49);
   b.note("Keep the rotor stationary at zero phase current.");
   b.call("zero");
+  // 校零超时也会清除 zero_active，须同时确认三相零偏有效且样点新鲜。
   b.wait(
       "zero_complete",
       [](const Row& r) {
@@ -165,6 +186,7 @@ void p1(Experiment& b) {
   b.check("zero_capture_pwm_off", all(rows, isIdle));
   b.note(QString("Turn the shaft more than %1 turns and reverse within %2 s.").arg(distance).arg(seconds));
   rows = b.capture("handturn", seconds, .05);
+  // 累计位移确认往返行程；单步位移上限用于发现丢圈或编码器跳变。
   double lo = 0, hi = 0, back = 0, forward = 0;
   for (int i = 1; i < rows.size(); ++i) {
     double t = travel(rows[i], rows[0]), jump = travel(rows[i], rows[i - 1]);
@@ -179,6 +201,7 @@ void p1(Experiment& b) {
   b.check("continuous_turn_count", std::max(-back, forward) <= maxJump, std::max(-back, forward));
   b.check("no_measurement_errors", unchanged(rows.first(), rows.last(), {"magnet_errors", "parity_errors"}));
 }
+// 限时 PWM：验证占空比命令、到时自动关断，以及四类注入故障的锁存与关桥。
 void p2(Experiment& b) {
   int duration = int(b.setting("pwm_duration_ms", 700, 250, 10000)),
       inj = int(b.setting("injection_duration_ms", 1500, 500, 10000));
@@ -205,6 +228,7 @@ void p2(Experiment& b) {
     b.call("trace arm 1");
     b.power("pwm " + values.join(' ') + " " + QString::number(duration));
     b.wait(label, [](const Row& s) { return s["state"] == "pwm_test" && flag(s, "pwm"); }, duration / 1000.);
+    // pwm 命令自带持续时间，到时固件自行回到 idle；等待该状态确认输出已关。
     b.idle(label + "_auto_off", duration / 1000. + 1);
     auto last = b.trace(label).last();
     bool ok = true;
@@ -214,16 +238,19 @@ void p2(Experiment& b) {
     b.check(label + "_duty", ok, d);
   }
   for (const auto& item : QList<QPair<QString, int>>{{"adc", 1}, {"spi", 2}, {"overrun", 4}, {"break", 5}}) {
+    // 注入 break 是软件触发；物理比较器的关断仍须在台架测量。
     auto label = "inject_" + item.first;
     b.power("pwm 0.5 0.5 0.5 " + QString::number(inj));
     b.wait(label, [](const Row& s) { return s["state"] == "pwm_test" && flag(s, "pwm"); }, inj / 1000.);
     b.call("inject " + item.first);
     auto s = b.wait(label, [](const Row& r) { return r["state"] == "fault"; }, 1, true);
+    // 故障必须锁存到 fault 且 PWM 与 armed 都关闭；桥臂仍带电时立即终止。
     bool off = !flag(s, "pwm") && !flag(s, "armed");
     b.check(label + "_latched_and_off", value(s, "board_fault") == item.second && off, s);
     if (!off) {
       fail(label + ": bridge still active");
     }
+    // 注入源消失后先确认采样与编码器恢复，再 clear 故障；锁存状态不会自行解除。
     b.wait(
         label + "_cause_cleared", [](const Row& r) { return flag(r, "fresh") && flag(r, "encoder_valid"); },
         1, true);
@@ -231,17 +258,21 @@ void p2(Experiment& b) {
     b.idle(label + "_clear");
   }
 }
+// P3/P6 共用的一组阶跃参数：目标电流、保持时间、受控停机超时与录波分频。
 struct Step {
   double amps, hold, stop;
   int decimation;
 };
+// step_a 受固件 current_limit_a 限制；stop_timeout_s 需覆盖 stop_ramp_a_s 下的斜坡时间。
 Step stepSettings(Experiment& b) {
   return {b.setting("step_a", required, .000001, b.config("current_limit_a")), b.setting("hold_s", .5, .2, 5),
           b.setting("stop_timeout_s", required, .1, 30), int(b.setting("trace_decimation", 16, 1, 500))};
 }
+// 同一次阶跃的主机状态记录（约 20 Hz）与 64 点板载录波：前者判稳态，后者看瞬态。
 struct StepData {
   Rows status, trace;
 };
+// 本试验要求台架已锁轴，由操作者确认夹具。
 StepData currentStep(Experiment& b, QString label, Step s, double tolerance = -1) {
   b.start("current");
   if (tolerance >= 0) {
@@ -253,6 +284,7 @@ StepData currentStep(Experiment& b, QString label, Step s, double tolerance = -1
         },
         1);
   }
+  // trace arm 等固件接受下一条会改变运动或输出的命令；本轮由 iq 命令触发。
   b.call("trace arm " + QString::number(s.decimation));
   auto cmd = "iq " + decimal(s.amps);
   b.call(cmd);
@@ -262,6 +294,8 @@ StepData currentStep(Experiment& b, QString label, Step s, double tolerance = -1
           all(rows, [](const Row& r) { return r["state"] == "current" && flag(r, "pwm"); }));
   return {rows, b.trace(label, {{"command", cmd}, {"decimation", s.decimation}, {"hold_s", s.hold}})};
 }
+// 稳态 Iq 用串口样本尾段均值；Id 峰值合看串口状态和板上录波，避免漏掉轮询间的尖峰。
+// deadline_margin 是最近一次 PWM 提交到同拍谷底的 TIM1 tick，轮询样点不能证明每拍均无超期。
 void stepChecks(Experiment& b, QString label, const StepData& data, double target, double tolerance,
                 double maxId, bool checkSign) {
   double avg = mean(tail(data.status), [](const Row& r) { return value(r, "iq"); }),
@@ -272,7 +306,9 @@ void stepChecks(Experiment& b, QString label, const StepData& data, double targe
   b.check(label + "_deadline",
           all(data.status, [](const Row& r) { return value(r, "deadline_margin") > 0; }));
 }
+// P3：20 kHz 基线上的正负 Iq 阶跃、限压恢复与受控停机斜坡；阈值全部由 profile 提供。
 void p3(Experiment& b) {
+  // 阶段结论只对 20 kHz 基线成立，其他载波下的对比放在 P6。
   if (b.config("pwm_hz") != 20000) {
     fail("P3 requires the 20 kHz baseline");
   }
@@ -290,6 +326,7 @@ void p3(Experiment& b) {
     auto data = currentStep(b, label, op);
     stepChecks(b, label, data, op.amps, tolerance, maxId, false);
   }
+  // 参考值仍在电流限值内；是否确实进入限压，以采样中的 voltage_limited 为准。
   auto arm = "trace arm " + QString::number(s.decimation), cmd = "iq " + decimal(sat),
        recover = "iq " + decimal(s.amps);
   b.start("current");
@@ -308,6 +345,7 @@ void p3(Experiment& b) {
   double error = std::abs(mean(recovery, [](const Row& r) { return value(r, "iq"); }) - s.amps);
   b.check("voltage_limit_observed", !all(saturated + trace, unlimited));
   b.check("recovered_after_saturation", error <= maxRecovery && all(recovery, unlimited), error);
+  // 检查录波覆盖范围内 |iq_ref| 是否单调下降；最终关桥由状态确认。
   b.start("current");
   b.call(recover);
   b.capture("stop_initial_current", s.hold, .05);
@@ -328,10 +366,13 @@ void p3(Experiment& b) {
           Row{{"first_a", std::abs(value(stopped.first(), "iq_ref"))}, {"last_a", prev}});
   b.check("controlled_stop_pwm_off", isIdle(b.status("stop_final")));
 }
+// 在已启动的位置模式下给定机械速度（圈/s）并采集状态，hold 为采样窗口（秒）。
 Rows motion(Experiment& b, QString label, double speed, double hold) {
   b.call("velocity " + decimal(speed));
   return b.capture(label, hold, .05);
 }
+// P4：位置保持、正反定位/低速、模式切换与可选的力矩前馈。
+// 位置和速度误差取尾段；行程用 position_whole + position_turn 的连续位移，阈值由 profile 提供。
 void p4(Experiment& b) {
   double distance = b.setting("move_turns", required, .000001, 1000),
          speed = b.setting("speed_turns_s", required, .000001, b.config("velocity_limit_turns_s"));
@@ -346,6 +387,7 @@ void p4(Experiment& b) {
   double torque = b.setting("torque_ff_nm", 0, -infinity), thold = 0, bound = 0;
   b.recordParameters(servoKeys + positionKeys);
   if (torque) {
+    // 力矩前馈上限取配置力矩限值与 Kt×电流限值中的较小值，超限直接拒绝。
     double limit = std::min(b.config("torque_limit_nm"),
                             b.config("torque_constant_nm_per_a") * b.config("current_limit_a"));
     if (std::abs(torque) > limit) {
@@ -384,6 +426,7 @@ void p4(Experiment& b) {
              std::abs(travel(r, start)) <= bound;
     };
     b.call("torque_ff " + decimal(torque));
+    // 施加力矩和撤回后的恢复段都须监控位移与位置反馈，任一次检查失败将触发上层急停。
     auto rows = b.capture("torque_ff", thold, .05, true, bounded);
     b.call("torque_ff 0");
     b.capture("torque_ff_recovery", hold, .05, true, bounded);
@@ -400,12 +443,14 @@ void p4(Experiment& b) {
     b.check(label + "_error", std::abs(err) <= velError, err);
   }
   b.stop(stop);
+  // 位置环切到电流模式后立即检查 |iq|，确认没有旧积分或前馈残留。
   b.start("current");
   auto rows = b.capture("position_to_current", .4, .05);
   b.stop(stop);
   auto iq = magnitude(rows, "iq");
   b.check("switch_to_zero_current", iq <= maxSwitch, iq);
 }
+// 等待标定停机；fw>=2 的电阻标定另读 cal status，各档是否完整由 valid 表示。
 void calibrate(Experiment& b, QString kind, double timeout) {
   auto label = "cal_" + kind;
   b.note(QString("Running %1 calibration (timeout %2 s)").arg(kind).arg(timeout));
@@ -415,6 +460,7 @@ void calibrate(Experiment& b, QString kind, double timeout) {
   try {
     s = b.idle(label, timeout);
   } catch (...) {
+    // 异常路径只在状态已报告故障锁存并关桥时尝试回读诊断。
     if (windows && !b.statusRows.isEmpty()) {
       auto last = b.statusRows.last();
       if (last["state"] == "fault" && !flag(last, "pwm") && !flag(last, "armed")) {
@@ -426,8 +472,10 @@ void calibrate(Experiment& b, QString kind, double timeout) {
   if (windows) {
     b.metrics["r_windows"] = b.call("cal status");
   }
+  // 返回 IDLE 也可能是取消或标定失败，须另查进度和失败码。失败码见 CalibrationFailure。
   b.check(label + "_complete", value(s, "cal_progress") >= .999 && value(s, "cal_failure") == 0,
           Row{{"cal_progress", s["cal_progress"]}, {"cal_failure", s["cal_failure"]}});
+  // 回读 RAM 中实际生效的参数，供台架记录核对失败或成功后的板卡状态。
   Row result;
   for (const auto& key : calibrations[kind]) {
     result[key] = b.config(key);
@@ -436,6 +484,8 @@ void calibrate(Experiment& b, QString kind, double timeout) {
   if (kind == "r" || kind == "l") {
     b.check(label + "_positive", value(result, calibrations[kind].first()) > 0, result);
   }
+  // 导出 256 个表节点：mechanical_turn 是索引对应的机械圈位置；
+  // decoded 按固件量化口径还原：int8 编码器表为 value·scale/127，int16 齿槽表为 /32767。
   if (kind == "encoder" || kind == "cogging") {
     for (int i = 0; i < 256; ++i) {
       auto r = b.call("table " + kind + " " + QString::number(i));
@@ -446,6 +496,8 @@ void calibrate(Experiment& b, QString kind, double timeout) {
     }
   }
 }
+// P5：按 profile 顺序执行标定，可选取消测试和逐项补偿对照。
+// 标定结果先写入 RAM，Flash 持久化由记录步骤单独执行 save。
 void p5(Experiment& b) {
   auto sequence = b.settings.value("calibrations").toArray({"r", "l", "commutation", "encoder", "cogging"});
   if (b.settings.contains("calibrations") && !b.settings["calibrations"].isArray()) {
@@ -466,6 +518,7 @@ void p5(Experiment& b) {
     }
     timeouts[kind] = b.setting(kind + "_timeout_s", required, .5, 1800);
   }
+  // 先确认进入标定状态，以便 stop 测到的是取消标定而非空闲停机。
   if (b.settings["cancel_resistance_calibration"].toBool()) {
     b.power("cal r");
     b.wait("cal_r_before_cancel", [](const Row& r) { return r["state"] == "calibration"; }, 1);
@@ -478,6 +531,8 @@ void p5(Experiment& b) {
   if (!compare) {
     return;
   }
+  // 对照前关闭齿槽补偿，随后逐项比较同一低速下的正反转；比例非正的项目记为 pending。
+  // 正常完成时恢复编码器和齿槽使能，死区补偿最后一次测量使用原值；异常中止不回滚。
   auto encoder = b.config("encoder_correction_enabled"), cogging = b.config("cogging_enabled"),
        deadtime = b.config("deadtime_comp_v");
   b.set("cogging_enabled", 0);
@@ -509,14 +564,18 @@ void p5(Experiment& b) {
   b.set("cogging_enabled", cogging);
   measure("deadtime_comparison", "deadtime_comp_v", deadtime, deadtime);
 }
+// P6 CAN 负载：经 CAN 启动电流环并用心跳维持；期间对照 UART 状态，停止心跳后
+// 确认命令超时锁存并关桥，同时统计实达心跳速率、截止余量和错误计数。
 void canLoad(Experiment& b, double step) {
   double duration = b.setting("can_load_s", 2, .5, 30), freq = b.setting("can_load_hz", 40, 1, 1000);
   double fraction = b.setting("can_measured_rate_fraction", .7, .1, 1),
          watchdog = b.config("command_timeout_ms") / 1000;
+  // 预留至少半个看门狗时限给往返和 UART 轮询；实际节拍还取决于主机和总线。
   if (1 / freq >= watchdog / 2) {
     fail("CAN load frequency is too low for watchdog");
   }
   auto base = b.status("can_baseline");
+  // 电流环由 CAN 启动，标记 powered 使异常路径仍会发送急停。
   b.powered = true;
   b.canTimeout = watchdog;
   auto exchange = [&](int op, float v, QString label) {
@@ -535,9 +594,11 @@ void canLoad(Experiment& b, double step) {
     auto r = exchange(CAN_HEARTBEAT, 0, "can_load");
     last = b.seconds();
     ++count;
+    // 应答首字节是 AxisState 枚举值（kCurrent=2），第二字节是 AxisFault；fault 必须为 0。
     if (r["state"] != 2 || value(r, "fault") != 0) {
       fail("Unexpected CAN current-loop state");
     }
+    // 每 200 ms 用 UART 状态交叉核对，确认 CAN 遥控没有让两种通道的状态分叉。
     if (last >= poll) {
       during = b.status("can_load");
       if (during["state"] != "current" || !flag(during, "pwm")) {
@@ -550,11 +611,13 @@ void canLoad(Experiment& b, double step) {
   }
   double elapsed = b.seconds() - start;
   b.canTimeout = 0;
+  // 心跳停止后固件应在 command_timeout_ms 附近锁存 kCommandTimeout（枚举值 6）并关桥。
   auto off = b.wait("can_watchdog", [](const Row& r) { return r["state"] == "fault"; }, watchdog + 1, true);
   double delay = b.seconds() - last;
   bool disabled = !flag(off, "pwm") && !flag(off, "armed");
   b.check("can_watchdog_irq_off", value(off, "fault") == 6 && disabled,
           Row{{"observed_after_s", delay}, {"state", off["state"]}, {"fault", off["fault"]}});
+  // 主机轮询有延迟，允许在配置超时前后一定范围内观察到故障。
   b.check("can_watchdog_host_timing", delay >= std::max(0., watchdog - .1) && delay <= watchdog + .3, delay);
   if (!disabled) {
     fail("CAN watchdog left outputs active");
@@ -565,6 +628,7 @@ void canLoad(Experiment& b, double step) {
   exchange(CAN_CLEAR, 0, "can_clear");
   b.idle("can_clear");
 }
+// CAN 可选。切频后先等反馈重新有效，再比较同条件阶跃；只有走完扫频才恢复原频率。
 void p6(Experiment& b) {
   auto s = stepSettings(b);
   double rate = b.config("pwm_hz");
@@ -591,6 +655,7 @@ void p6(Experiment& b) {
   b.set("pwm_hz", rate);
 }
 }  // namespace
+// 用带符号目标归一化，使负向阶跃沿与正向一样按向上越过阈值处理。
 Row stepResponse(const Rows& rows, double target, double tolerance, double hz) {
   QList<double> times{0};
   int lastOutside = -1;
@@ -610,6 +675,7 @@ Row stepResponse(const Rows& rows, double target, double tolerance, double hz) {
     for (int i = 1; i < rows.size(); ++i) {
       double before = value(rows[i - 1], "iq") / target, after = value(rows[i], "iq") / target;
       if (before < level && after >= level) {
+        // 在线性插值下估计相邻样点之间的越过时刻，避免将上升时间量化为整采样周期。
         return times[i - 1] + (times[i] - times[i - 1]) * (level - before) / (after - before);
       }
     }
@@ -630,11 +696,13 @@ void runTrial(Experiment& b) {
   bool cal = b.settings["action"] == "cal";
   QString kind = cal ? b.settings["kind"].toString() : "current";
   auto r = ready(b.port, kind);
+  // 就绪结果原样记入 metrics，失败记录里仍保留固件给出的原因。
   b.metrics["readiness"] = r;
   if (!r["ready"].toBool()) {
     fail("ready " + kind + ": " + r["reason"].toString() + " — " + r["hint"].toString());
   }
   if (cal) {
+    // 标定参数会改变结果，与回读值一起写入 result.json，便于复现本轮条件。
     b.recordParameters(servoKeys + positionKeys +
                        QStringList{"calibration_voltage_v", "calibration_current_a",
                                    "calibration_speed_turns_s", "calibration_settle_s",
@@ -649,6 +717,7 @@ void runTrial(Experiment& b) {
   if (std::abs(s.amps) > b.config("current_limit_a")) {
     fail("Step exceeds current limit");
   }
+  // 64 点录波跨 63 个分频间隔；hold 必须覆盖整段，否则等不到 trace_ready。
   if (63 * s.decimation * value(b.status("iq_step_before_start"), "pwm_dt") > s.hold) {
     fail("Step hold shorter than trace");
   }

@@ -30,14 +30,18 @@
 using namespace Qt::StringLiterals;
 
 namespace {
+// 游标 A/B 共用同一套吸附和读数逻辑；Run 表示同一通道的两轮录波，候选可以缺失。
 enum Cursor { A, B };
 enum Run { Baseline, Candidate };
 
+// 按通道配色索引取模，同一色板位置可供多个通道复用。
 const std::array<QColor, 8> kChannelColors{
     QColor("#7848a9"), QColor("#a23055"), QColor("#755e9e"), QColor("#26725e"),
     QColor("#aa4e22"), QColor("#b43e61"), QColor("#2b6972"), QColor("#3c4a5d")};
+// 游标竖线与其顶端的 A/B 标签使用同一颜色。
 const std::array<QColor, 2> kCursorColors{QColor("#7f2651"), QColor("#155b41")};
 
+// 图例与轴标题统一按纯文本处理，避免信号名中的符号被当成富文本解析。
 QwtText PlotLabel(const QString& text, const QFont& font) {
   QwtText label(text, QwtText::PlainText);
   label.setFont(font);
@@ -45,6 +49,7 @@ QwtText PlotLabel(const QString& text, const QFont& font) {
   return label;
 }
 
+// 时间轴刻度按秒数值换算显示；毫秒模式只改变刻度文字，内部坐标、游标和缩放仍以秒为单位。
 class TimeScaleDraw : public QwtScaleDraw {
  public:
   explicit TimeScaleDraw(bool milliseconds) : milliseconds_(milliseconds) {}
@@ -57,12 +62,16 @@ class TimeScaleDraw : public QwtScaleDraw {
   bool milliseconds_;
 };
 
+// 从按 x 升序排列的样点中查找离 time 最近的点。时间均为秒，返回值借用 samples 内的元素。
+// within_range 为 true 时供游标读数使用，超出首末样点范围即返回 nullptr，缺测点交给读数逻辑处理。
+// 为 false 时供游标吸附使用，跳过缺测点。没有符合条件的样点时返回 nullptr。
 const QPointF* NearestSample(const QVector<QPointF>& samples, double time, bool within_range) {
   if (samples.empty() || (within_range && (time < samples.front().x() || time > samples.back().x()))) {
     return nullptr;
   }
   auto next = std::lower_bound(samples.cbegin(), samples.cend(), time,
                                      [](const QPointF& sample, double value) { return sample.x() < value; });
+  // 加载器会在真实样点前插入同一时刻的断点，读数和吸附都优先用真实样点。
   while (next != samples.cend() && !std::isfinite(next->y()) && next + 1 != samples.cend() &&
          (next + 1)->x() == next->x()) {
     ++next;
@@ -93,6 +102,7 @@ const QPointF* NearestSample(const QVector<QPointF>& samples, double time, bool 
   return &*next;
 }
 
+// 读数统一保留 8 位有效数字；带符号值（Δt、Δy）在正数前加 '+'，便于判断增减方向。
 QString Format(double value, const QString& unit, bool signed_value = false) {
   QString result = QString::number(value, 'g', 8);
   if (signed_value && value > 0) {
@@ -104,6 +114,7 @@ QString Format(double value, const QString& unit, bool signed_value = false) {
   return result;
 }
 
+// 来源显示名，图例和读数表共用；图例中的拼接规则见 rebuild。
 QString RunName(Run run) {
   return run == Baseline ? u"基线"_s : u"候选"_s;
 }
@@ -112,6 +123,8 @@ const QVector<QPointF>& Samples(const WavePlotChannel& channel, Run run) {
   return run == Baseline ? channel.baseline : channel.candidate;
 }
 
+// 读数单元格的 tooltip 默认与文本相同；放置游标时补充真实样点时间，
+// 因为吸附后的样点时间可能与点击位置不同。
 void SetCell(QTableWidget* table, int row, int column, const QString& value,
              const QString& tooltip = {}) {
   auto* item = new QTableWidgetItem(value);
@@ -120,7 +133,10 @@ void SetCell(QTableWidget* table, int row, int column, const QString& value,
 }
 }  // namespace
 
+// 面板状态。时间量均为秒：full_* 是数据的完整范围，有分图时在 rebuild 中按新数据重算；
+// view_* 是当前可见范围，只由 setTimeRange 修改；cursor_time 为空表示对应游标尚未放置。
 struct WavePlot::State {
+  // 一张分图承载同单位、同离散性的全部通道，游标竖线随图创建。
   struct Plot {
     QString unit;
     bool discrete;
@@ -168,6 +184,8 @@ WavePlot::State::State(WavePlot* owner) {
   plot_layout = new QVBoxLayout(plot_host);
   plot_layout->setContentsMargins(0, 0, 0, 0);
   plot_layout->setSizeConstraint(QLayout::SetMinimumSize);
+  // 各分图有最小高度，容器随分图数量增高，竖向由滚动区域承担；
+  // 横向滚动禁用，因为所有分图共享同一时间轴宽度。
   plot_scroll = new QScrollArea(owner);
   plot_scroll->setObjectName(u"wavePlotScroll"_s);
   plot_scroll->setFrameShape(QFrame::NoFrame);
@@ -176,6 +194,7 @@ WavePlot::State::State(WavePlot* owner) {
   plot_scroll->setWidget(plot_host);
   layout->addWidget(plot_scroll, 1);
 
+  // 手势提示须与 eventFilter 中各事件分支保持一致。
   interaction = new QLabel(u"单击设置游标 A、B　·　Shift + 单击调整 B　·　滚轮缩放　·　中键拖动平移"_s, owner);
   interaction->setObjectName(u"waveGestureHint"_s);
   interaction->setWordWrap(true);
@@ -274,8 +293,10 @@ void WavePlot::State::rebuild(WavePlot* owner) {
         axisPalette.setColor(QPalette::Text, QColor("#716456"));
         axisWidget->setPalette(axisPalette);
       }
+      // 离散量没有物理单位，纵轴改称“离散状态”，否则单位为空时轴标题会留白。
       widget->setAxisTitle(QwtPlot::yLeft, PlotLabel(channel.discrete ? u"离散状态"_s : channel.unit, annotationFont));
       widget->axisScaleDraw(QwtPlot::yLeft)->setMinimumExtent(46);
+      // 右侧留出 30 px，避免最后一个时间刻度被画布边缘裁掉。
       widget->axisWidget(QwtPlot::xBottom)->setMinBorderDist(0, 30);
       widget->plotLayout()->setAlignCanvasToScales(true);
       widget->setMinimumHeight(260);
@@ -316,6 +337,7 @@ void WavePlot::State::rebuild(WavePlot* owner) {
       maximum = std::max(maximum, samples.back().x());
       const auto color_index = channel.colorIndex >= 0 ? channel.colorIndex : index;
       const QColor color = kChannelColors[color_index % kChannelColors.size()];
+      // 以 NaN 为界把曲线切成连续段：缺测或单圈位置翻转处断开，不用直线跨越未知区间。
       qsizetype begin = 0;
       while (begin < samples.size()) {
         while (begin < samples.size() && !std::isfinite(samples[begin].y())) {
@@ -326,19 +348,24 @@ void WavePlot::State::rebuild(WavePlot* owner) {
           ++end;
         }
         if (end > begin) {
+          // 每个通道的图例项只挂在第一条曲线上，避免缺测分段后重复：
+          // 两轮都有有效样点时图例用纯通道名（第一条曲线即基线），只有一轮有样点时补“· 基线”或“· 候选”。
           const auto name = run == Baseline && hasCandidate ? channel.name
                                                             : channel.name + u" · "_s + RunName(run);
           auto* curve = new QwtPlotCurve(PlotLabel(name, annotationFont));
           curve->setItemAttribute(QwtPlotItem::Legend, needsLegendEntry);
+          // 基线实线、候选虚线，与页面上来源标识的线型一致。
           curve->setPen(color, 1.6, run == Baseline ? Qt::SolidLine : Qt::DashLine);
           curve->setLegendAttribute(QwtPlotCurve::LegendShowLine);
           curve->setLegendIconSize(QSize(19, 8));
           curve->setRenderHint(QwtPlotItem::RenderAntialiased);
           if (channel.discrete) {
+            // 离散量用阶梯线，避免状态码被连成斜线而看不出跳变时刻。
             curve->setStyle(QwtPlotCurve::Steps);
             curve->setCurveAttribute(QwtPlotCurve::Inverted);
           }
           if (end - begin == 1) {
+            // 单点线段没有可视线长，改画成点才能看见孤立样点。
             curve->setStyle(QwtPlotCurve::Dots);
           }
           curve->setSamples(samples.mid(begin, end - begin));
@@ -352,6 +379,7 @@ void WavePlot::State::rebuild(WavePlot* owner) {
 
   if (!plots.empty()) {
     if (minimum == maximum) {
+      // 全部样点同一时刻时给一个极小跨度，避免坐标轴零宽和随后的除零。
       minimum -= 0.0005;
       maximum += 0.0005;
     }
@@ -364,6 +392,9 @@ void WavePlot::State::rebuild(WavePlot* owner) {
   updateReadouts();
 }
 
+// 统一设置所有分图的时间范围，保持共享时间轴。
+// 跨度夹在 [min(完整跨度, 1e-6 s), 完整跨度] 内，起点夹在完整范围内，
+// 因此缩放到极限或平移到边缘时不会越过数据，也不会出现零宽或反转的坐标轴。
 void WavePlot::State::setTimeRange(double minimum, double maximum) {
   const double full_span = full_max - full_min;
   const double min_span = std::min(full_span, 1e-6);
@@ -371,6 +402,8 @@ void WavePlot::State::setTimeRange(double minimum, double maximum) {
   view_min = std::clamp(minimum, full_min, std::max(full_min, full_max - span));
   view_max = view_min + span;
   for (const Plot& plot : plots) {
+    // 跨度在 1 s 阈值两侧切换时，刻度单位随之在秒和毫秒之间切换；
+    // 刻度绘制器重建后由 Qwt 接管所有权。
     const bool milliseconds = span < 1.0;
     plot.widget->setAxisScaleDraw(QwtPlot::xBottom, new TimeScaleDraw(milliseconds));
     plot.widget->axisWidget(QwtPlot::xBottom)->setMinBorderDist(0, 30);
@@ -381,6 +414,9 @@ void WavePlot::State::setTimeRange(double minimum, double maximum) {
   }
 }
 
+// 把游标吸附到该分图（同单位、同离散性）所有通道、两轮录波中最近的有限样点。
+// 只记录时间、不记录具体曲线：两轮采样网格可能不同，读数表各按自己的样点取最近值。
+// 吸附时间未变化时不重绘，避免拖动经过同一段样点时反复整图渲染。
 void WavePlot::State::placeCursor(Cursor cursor, const Plot& plot, double time) {
   const QPointF* nearest = nullptr;
   for (const WavePlotChannel& channel : channels) {
@@ -404,6 +440,8 @@ void WavePlot::State::placeCursor(Cursor cursor, const Plot& plot, double time) 
   }
 }
 
+// 读数表按“通道 × 轮次”逐行排列。游标落在该轮记录时间范围外、或最近样点缺测时显示“—”，
+// 不外推也不沿用相邻值；Δ 只在两个游标都有有效样点时计算。
 void WavePlot::State::updateReadouts() {
   const bool has_cursor = cursor_time[A].has_value() || cursor_time[B].has_value();
   readouts->setVisible(!plots.empty() && has_cursor);
@@ -452,6 +490,7 @@ void WavePlot::State::updateReadouts() {
                                     ? Format(points[B]->y() - points[A]->y(), channel.unit, true) : missing);
     }
   }
+  // 表格最多展开 4 行后改为内部滚动，避免通道多时挤占波形高度。
   const int shown_rows = std::clamp(readouts->rowCount(), 1, 4);
   readouts->setFixedHeight(readouts->horizontalHeader()->sizeHint().height() +
                            shown_rows * readouts->verticalHeader()->defaultSectionSize() + 4);
@@ -470,6 +509,7 @@ bool WavePlot::eventFilter(QObject* watched, QEvent* event) {
     if (wheel->angleDelta().y() == 0) {
       return QWidget::eventFilter(watched, event);
     }
+    // 以鼠标所在时间为锚点缩放；每格滚轮（120）改变 1.25 倍，水平滚动量不参与。
     const double anchor = plot->widget->invTransform(QwtPlot::xBottom, wheel->position().x());
     const double factor = std::pow(1.25, -wheel->angleDelta().y() / 120.0);
     state.setTimeRange(anchor + (state.view_min - anchor) * factor,
@@ -485,6 +525,7 @@ bool WavePlot::eventFilter(QObject* watched, QEvent* event) {
       state.drag_view_min = state.view_min;
       state.drag_view_max = state.view_max;
       if (mouse->button() == Qt::LeftButton) {
+        // 按 Shift，或 A 已放置而 B 尚未放置时调整 B，否则调整 A。
         state.drag_cursor = mouse->modifiers().testFlag(Qt::ShiftModifier) ||
                                     (state.cursor_time[A] && !state.cursor_time[B]) ? B : A;
         state.placeCursor(state.drag_cursor, *plot,
@@ -498,6 +539,8 @@ bool WavePlot::eventFilter(QObject* watched, QEvent* event) {
     if (mouse->buttons().testFlag(state.drag_button)) {
       const double time = plot->widget->invTransform(QwtPlot::xBottom, mouse->position().x());
       if (state.drag_button == Qt::MiddleButton) {
+        // 平移量按按下时的视图跨度换算：跨度/画布像素距离（pDist），
+        // 使任意缩放级别下拖动的手感与视觉位移一致。
         const double span = state.drag_view_max - state.drag_view_min;
         const double shift = (state.drag_origin - mouse->position().x()) * span /
                              plot->widget->canvasMap(QwtPlot::xBottom).pDist();

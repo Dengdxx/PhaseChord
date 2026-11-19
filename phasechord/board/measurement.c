@@ -4,8 +4,9 @@
 
 MT6816_Reading MT6816_Decode(uint16_t high_reply, uint16_t low_reply)
 {
-  /* MT6816 Rev. 2.1 section 8.6.5: the two low RX bytes contain angle and status. */
+  /* MT6816 Rev. 2.1 §8.6.5：两个回复的低字节拼成角度与状态字。 */
   const uint16_t data = (uint16_t)((high_reply << 8) | (low_reply & 0xffu));
+  /* 16 位折叠异或得到偶校验：最低位为 0 表示通过。 */
   uint16_t parity = data;
   parity ^= parity >> 8;
   parity ^= parity >> 4;
@@ -27,7 +28,7 @@ void G431_AccumulateZero(G431_PhaseSample *phase, uint32_t *sum, G431_CurrentAdc
 
   if (!phase->raw_valid || !G431_CurrentAdcInRange(phase->raw, range))
   {
-    /* A batch interrupted by clipping could bias the mean toward the in-range tail. */
+    /* 被截顶打断的批次若只丢弃越界样本，均值会偏向窗内尾部，因此整批重来。 */
     *sum = 0;
     phase->zero_samples = 0;
     return;
@@ -48,6 +49,7 @@ void G431_UpdatePhaseCurrent(G431_PhaseSample *phase, G431_CurrentAdcRange range
                          G431_CurrentAdcInRange(phase->raw, range) && isfinite(phase->amps);
   if (!phase->current_valid)
   {
+    /* 无效样本不得留下上一次的电流值。 */
     phase->amps = 0.0f;
   }
 }
@@ -67,6 +69,7 @@ bool G431_UpdatePhaseGain(G431_PhaseSample *phase, float amps_per_count, G431_Cu
 bool G431_CalibratePhaseGain(G431_PhaseSample *phase, float known_amps, uint16_t raw, G431_CurrentAdcRange range)
 {
   const float delta = raw - phase->offset_counts;
+  /* 零偏未建立、样本越界或码值没有变化时无法反算增益；带符号比值保留采样方向。 */
   if (!phase->zero_valid || !G431_CurrentAdcInRange(raw, range) || delta == 0.0f)
   {
     return false;

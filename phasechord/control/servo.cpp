@@ -12,6 +12,7 @@
 namespace phasechord {
 namespace {
 
+// 幅值不变的 Clarke/Park 变换系数。
 constexpr float kInvSqrt3 = 0.5773502692f;
 constexpr float kSqrt3Over2 = 0.8660254038f;
 constexpr float kTwoPi = 6.2831853072f;
@@ -41,12 +42,16 @@ bool ValidConfig(const ServoConfig& config) {
          config.friction_blend_turns_s > 0.0f && std::isfinite(config.friction_blend_turns_s);
 }
 
+// moteus simple PI 约定：误差为实测减目标，比例项由调用方给出，
+// 输出取比例项与积分项之和的负值，单位 V。
 float ApplyCurrentPi(float error_a, const ServoCurrentGains& gains,
                      float proportional_v, float& integral_v, float dt_s) {
   integral_v += error_a * gains.ki_v_per_a_s * dt_s;
   return -(proportional_v + integral_v);
 }
 
+// 限压时按 applied = feedforward - 比例 - 积分 反解积分，避免积分饱和。
+// 无论本拍是否削顶，积分都不超过当前电压上限。
 void TrackLimitedVoltage(float requested_v, float applied_v,
                          float proportional_v, float feedforward_v, float max_v,
                          float& integral_v) {
@@ -106,12 +111,15 @@ bool Servo::StepOuter(const ServoPositionInput& input, float dt_s) {
   const float position_error = input.position_error_turns;
   const float velocity_error =
       input.measured_velocity_turns_s - input.desired_velocity_turns_s;
+  // 误差统一为实测减目标；负反馈在合成力矩时取负号（见下方 torque_nm）。
   const float pd_nm =
       config_.position_kp * position_error + config_.position_kd * velocity_error;
+  // 按目标速度方向选择摩擦幅值，并在过零宽度内线性过渡。
   const float friction_blend = std::clamp(
       input.desired_velocity_turns_s / config_.friction_blend_turns_s, -1.0f, 1.0f);
   const float friction_nm = friction_blend *
       (friction_blend >= 0.0f ? config_.friction_positive_nm : config_.friction_negative_nm);
+  // 外部力矩 + 双向摩擦 + 惯量前馈 J × 2π × α，α 由 turn/s² 换算为 rad/s²。
   const float feedforward_nm = input.feedforward_torque_nm + friction_nm +
       config_.inertia_kg_m2 * kTwoPi * input.desired_acceleration_turns_s2;
   const float integral_limit = config_.position_integral_limit_nm;
@@ -120,17 +128,19 @@ bool Servo::StepOuter(const ServoPositionInput& input, float dt_s) {
       -integral_limit, integral_limit);
   const float previous_torque_nm = feedforward_nm - (pd_nm + position_integral_nm_);
   const float max_torque = config_.max_torque_nm;
+  // 用上一电流拍的齿槽补偿预留电流余量，外环积分不应把加入补偿后的 Iq 推得更远。
   const float min_torque_nm = std::max(-max_torque, (min_iq_a_ - cogging_iq_a_) * kt);
   const float max_torque_nm = std::min(max_torque, (max_iq_a_ - cogging_iq_a_) * kt);
 
-  // Integrate up to the torque and compensated current limits. Allow updates
-  // that move the command towards the allowed range while already limited.
+  // 积分不能把已受限的指令推得更远；补偿本身超限时也只允许减轻削顶。
+  // torque_increment_nm 是积分量的反向增量：正值表示积分减小、反馈力矩增大。
   const float torque_increment_nm = std::clamp(
       position_integral_nm_ - next_integral_nm,
       std::min(0.0f, min_torque_nm - previous_torque_nm),
       std::max(0.0f, max_torque_nm - previous_torque_nm));
   position_integral_nm_ -= torque_increment_nm;
 
+  // 力矩先在 ±max_torque 内限幅，再按 dq 电流基准的 Kt 换算为 Iq。
   const float torque_nm = feedforward_nm - (pd_nm + position_integral_nm_);
   position_iq_a_ = std::clamp(torque_nm, -max_torque, max_torque) / kt;
   return true;
@@ -158,10 +168,12 @@ ServoCurrentOutput Servo::StepCurrent(const ServoCurrentInput& input, float dt_s
     Reset();
     return output;
   }
+  // 最坏情况下两相补偿符号相反，先预留 2 × deadtime_comp_v，避免后级占空比削顶绕过积分回算。
   const float usable_span_v = (1.0f - 2.0f * config_.min_duty) * bus_v -
                               2.0f * config_.deadtime_comp_v;
   if (!(usable_span_v > 0.0f)) { Reset(); return output; }
 
+  // 幅值不变 Clarke：Iα = Ia，Iβ = (Ia + 2Ib)/√3；Park 使用采样时刻角度。
   const float alpha_a = input.phase_a_a;
   const float beta_a = (input.phase_a_a + 2.0f * input.phase_b_a) * kInvSqrt3;
   output.id_a = sample.cos_theta * alpha_a + sample.sin_theta * beta_a;
@@ -172,13 +184,14 @@ ServoCurrentOutput Servo::StepCurrent(const ServoCurrentInput& input, float dt_s
   output.iq_target_a = std::clamp(requested_iq_a, min_iq_a_, max_iq_a_);
   output.current_limited = requested_iq_a != output.iq_target_a;
 
-  // The initial servo uses a zero d-axis current target.
+  // 当前伺服固定 d 轴目标为零。
   const float d_error_a = output.id_a;
   const float q_error_a = output.iq_a - output.iq_target_a;
   const float d_p_v = config_.d_gains.kp_v_per_a * d_error_a;
   const float q_p_v = config_.q_gains.kp_v_per_a * q_error_a;
   float d_feedforward_v = 0.0f;
   float q_feedforward_v = 0.0f;
+  // 电阻前馈用限幅后的 Iq 目标；电感交叉项用实测 dq 电流；反电势项用有符号 ωe。
   if (config_.enable_resistance_feedforward) {
     q_feedforward_v = config_.phase_resistance_ohm * output.iq_target_a;
   }
@@ -196,24 +209,26 @@ ServoCurrentOutput Servo::StepCurrent(const ServoCurrentInput& input, float dt_s
       ApplyCurrentPi(q_error_a, config_.q_gains, q_p_v, q_integral_v_, dt_s);
 
   const float min_duty = config_.min_duty;
-  // The phase-to-phase correction can consume twice the compensation voltage.
-  // Reserve it before PI limiting so final duty clipping cannot bypass anti-windup.
+  // 幅值不变变换下，相电压幅值上限为上述余量 / √3。
   const float max_v = usable_span_v * kInvSqrt3;
   const float max_v_sq = max_v * max_v;
   output.vd_v = requested_d_v;
   output.vq_v = requested_q_v;
+  // D 轴优先，Q 轴只能使用电压圆内的剩余额度。
   if (requested_d_v * requested_d_v + requested_q_v * requested_q_v >= max_v_sq) {
     output.vd_v = std::clamp(requested_d_v, -max_v, max_v);
     const float max_q_v = std::sqrt(std::max(0.0f, max_v_sq - output.vd_v * output.vd_v));
     output.vq_v = std::clamp(requested_q_v, -max_q_v, max_q_v);
   }
   output.voltage_limited = output.vd_v != requested_d_v || output.vq_v != requested_q_v;
+  // 这里只回算 dq 限压后的电压；后续每相补偿与最终占空比削顶不参与回算。
   TrackLimitedVoltage(requested_d_v, output.vd_v, d_p_v, d_feedforward_v, max_v, d_integral_v_);
   TrackLimitedVoltage(requested_q_v, output.vq_v, q_p_v, q_feedforward_v, max_v, q_integral_v_);
 
   const float alpha_v = pwm.cos_theta * output.vd_v - pwm.sin_theta * output.vq_v;
   const float beta_v = pwm.sin_theta * output.vd_v + pwm.cos_theta * output.vq_v;
   const float inv_bus_v = 1.0f / bus_v;
+  // 以死区电压幅值为渐近上限，过零连续，不用电流符号直接阶跃。
   const auto compensate = [&](float current) {
     if (config_.deadtime_comp_v == 0.0f) { return 0.0f; }
     return config_.deadtime_comp_v * current / (std::abs(current) + config_.deadtime_blend_a);
@@ -222,6 +237,7 @@ ServoCurrentOutput Servo::StepCurrent(const ServoCurrentInput& input, float dt_s
   const float b = (-0.5f * alpha_v + kSqrt3Over2 * beta_v + compensate(input.phase_b_a)) * inv_bus_v;
   const float c = (-0.5f * alpha_v - kSqrt3Over2 * beta_v +
                    compensate(-input.phase_a_a - input.phase_b_a)) * inv_bus_v;
+  // 注入共模偏置使三相占空比居中，最大化线性调制范围。
   const float offset = 0.5f - 0.5f * (std::min({a, b, c}) + std::max({a, b, c}));
   output.duty_a = std::clamp(a + offset, min_duty, 1.0f - min_duty);
   output.duty_b = std::clamp(b + offset, min_duty, 1.0f - min_duty);

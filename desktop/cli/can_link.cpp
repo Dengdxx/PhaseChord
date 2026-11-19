@@ -11,6 +11,7 @@ namespace bench {
 std::unique_ptr<CanLink> CanLink::open(const QString& backend, const QString& channel, int node) {
   QString plugin = backend, name = channel;
   if (backend == "pcan" || backend == "peakcan") {
+    // PCAN_USBBUS1..16 对应 Qt PeakCAN 的 usb0..15；其他通道名原样交给插件。
     plugin = "peakcan";
     static const QRegularExpression usb("^PCAN_USBBUS([1-9]|1[0-6])$");
     auto match = usb.match(channel.toUpper());
@@ -34,6 +35,7 @@ CanLink::CanLink(std::unique_ptr<QCanBusDevice> device, int node) : device_(std:
     fail("CAN: " + device_->errorString());
   }
 }
+// 命令为标准 ID 0x200+node，8 字节 [opcode,0,0,0,float32 小端]；板端要求保留字节为零。
 void CanLink::send(int opcode, float n) {
   QByteArray data(8, '\0');
   data[0] = char(opcode);
@@ -45,6 +47,8 @@ void CanLink::send(int opcode, float n) {
     fail("CAN write: " + device_->errorString());
   }
 }
+// 反馈使用标准 ID 0x280+node，并在偏移 2 回显 opcode。
+// CAN_STATUS 同时用于周期上报和查询应答，因此收到该帧不能确认查询已执行。
 Row CanLink::exchange(int opcode, float n, double timeout) {
   QElapsedTimer timer;
   timer.start();
@@ -70,6 +74,7 @@ Row CanLink::exchange(int opcode, float n, double timeout) {
     if (data[3] != 1) {
       fail("CAN command rejected");
     }
+    // data[4..7] 为固件反馈的 Iq（A），以 float32 小端编码。
     auto bits = qFromLittleEndian<quint32>(data.constData() + 4);
     float iq;
     std::memcpy(&iq, &bits, 4);

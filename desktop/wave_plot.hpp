@@ -7,25 +7,34 @@
 
 #include <memory>
 
+// 一条待绘制的信号：同一通道的两轮录波共用名称、单位和颜色。
 struct WavePlotChannel {
   QString name;
   QString unit;
-  // Time in seconds, ordered by increasing sample time.
+  // x 为有限的秒数，按时间非递减排列。非有限的 y 表示缺测，绘制时在此断开曲线。
   QVector<QPointF> baseline;
   QVector<QPointF> candidate;
+  // 轴状态、故障、限幅等离散量：用阶梯线绘制，并与连续量分图显示。
   bool discrete = false;
-  int colorIndex = -1;  // Keep a signal's ink when neighboring channels are hidden.
+  // 指定固定的配色索引以跨列表更新保持颜色，负值则按当前列表顺序配色。
+  int colorIndex = -1;
 };
 
+// Qwt 波形面板：按单位与离散性分图，各图共享一条时间轴，支持双游标测量及缩放平移。
 class WavePlot : public QWidget {
  public:
   explicit WavePlot(QWidget* parent = nullptr);
   ~WavePlot() override;
 
+  // 替换要显示的通道并重建各分图。
+  // reset_view 为 true 时清除游标并显示完整时间范围；为 false 时保留游标和当前缩放窗口，
+  // 供仅切换可见通道时使用，保留的窗口会按新数据的完整范围重新夹取。
   void setChannels(QVector<WavePlotChannel> channels, bool reset_view = true);
+  // 时间轴恢复到全部通道的完整范围，游标保持不动。
   void resetView();
 
  protected:
+  // 只安装在每个分图的 QwtPlotCanvas 上，处理滚轮缩放、中键平移和左键放置游标。
   bool eventFilter(QObject* watched, QEvent* event) override;
 
  private:

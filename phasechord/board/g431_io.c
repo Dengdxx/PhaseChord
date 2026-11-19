@@ -9,15 +9,23 @@
 #include <math.h>
 
 enum {
+  /* 关桥时 C 相约每毫秒调度一次；后续采样检查到旧值已满 2 ms 时使其失效。 */
   PHASE_C_MAX_AGE_TICKS = 2 * (G431_TIM2_HZ / 1000),
+  /* 128 个 C 相样本约需 128 ms；0.5 s 给无效样本后的整批重采留余量。 */
   ZERO_TIMEOUT_TICKS = G431_TIM2_HZ / 2,
+  /* 单帧 SPI 的轮询超时为 4 µs；正常帧传输约 1.5 µs。 */
   SPI_TIMEOUT_TICKS = 4 * (G431_TIM2_HZ / 1000000),
+  /* 更换 DAC/COMP 阈值后等 25 µs，再恢复 break 路由。 */
   BREAK_SETTLE_TICKS = 25 * (G431_TIM2_HZ / 1000000),
+  /* 停止或重建载波后，为在途 ADC 转换预留 2 µs。 */
   ADC_DRAIN_TICKS = 2 * (G431_TIM2_HZ / 1000000),
 };
 
+/* 任一置位都表示本次编码器事务不可信。 */
 #define SPI_ERRORS (SPI_SR_OVR | SPI_SR_MODF | SPI_SR_FRE)
+/* FIFO 与移位器均须空闲，避免上一帧残留混入下一帧。 */
 #define SPI_BUSY (SPI_SR_BSY | SPI_SR_FTLVL | SPI_SR_FRLVL)
+/* 两组状态位均写 1 清除。 */
 #define ADC_INJECTED_FLAGS (ADC_ISR_JEOC | ADC_ISR_JEOS | ADC_ISR_JQOVF)
 #define ADC_REGULAR_FLAGS (ADC_ISR_EOC | ADC_ISR_EOS | ADC_ISR_OVR)
 #define BREAK_FLAGS (TIM_SR_BIF | TIM_SR_SBIF | TIM_SR_B2IF)
@@ -25,51 +33,54 @@ enum {
                       TIM_CCER_CC2NE | TIM_CCER_CC3E | TIM_CCER_CC3NE)
 
 typedef enum {
-  PWM_OFF,
-  PWM_ARMED,
-  PWM_WAIT_BOTTOM,
-  PWM_ON,
+  PWM_OFF,          /* MOE/AOE 已清，六路输出为低。 */
+  PWM_ARMED,        /* 已受理开桥请求，等下一拍采样后写入中性值。 */
+  PWM_WAIT_BOTTOM,  /* 中性值已提交，等谷底装载后由更新中断置 MOE。 */
+  PWM_ON,           /* 输出使能，每拍在截止点前提交三相占空比。 */
 } PwmState;
 
 typedef enum {
-  WAIT_ADC,
-  WAIT_SPI,
-  WAIT_COMMIT,
-  COMMITTED,
+  WAIT_ADC,     /* 已排入本拍截止点，等待注入采样。 */
+  WAIT_SPI,     /* A/B 采样就绪，等待编码器事务。 */
+  WAIT_COMMIT,  /* 数据齐备，等待 OnSample 下发占空比。 */
+  COMMITTED,    /* 本拍已写 CCR；下一拍由截止中断推进。 */
 } CycleStage;
 
+/* 采样由优先级 1 的 ADC ISR 发布，前台用控制锁防止拷贝时采样被改写。
+   优先级 0 的截止、break 与更新中断仍可抢占，故障和开桥状态在拷贝末尾补读。 */
 static G431_Snapshot snapshot;
-static G431_PwmTiming timing;
+static G431_PwmTiming timing;  /* 启动时设定；此后只在暂停时替换。 */
 static G431_CurrentAdcRange current_adc_range = {
   G431_CURRENT_ADC_MIN_COUNTS, G431_CURRENT_ADC_MAX_COUNTS,
 };
-static uint32_t zero_sum[G431_PHASE_COUNT];
+static uint32_t zero_sum[G431_PHASE_COUNT];  /* ADC ISR 累加；前台开始新一轮采集时在控制锁内清零。 */
 static uint32_t zero_start_tick;
-static uint32_t last_irq_tick;
-static uint32_t last_capture_tick;
-static uint32_t regular_start_tick;
-static uint32_t spi_cr1;
+static uint32_t last_irq_tick;      /* 最近一次处理注入结果的 ISR 入口附近计数，供 Poll 检测停摆。 */
+static uint32_t last_capture_tick;  /* 上一次 CC1 捕获值，用于折算经过的 PWM 周期数。 */
+static uint32_t regular_start_tick; /* C 相常规转换的启动计数。 */
+static uint32_t spi_cr1;            /* 启动时的 SPI 配置，事务失败后原样恢复。 */
 static uint32_t spi_cr2;
-static uint32_t phase_c_divider;
-static uint32_t arm_bottom_tick;
-static uint32_t fault_sample_cycle;
-static volatile uint32_t deadline_capture;
+static uint32_t phase_c_divider;    /* 关桥时按此拍数间隔调度 C 相诊断，约 1 kHz。 */
+static uint32_t arm_bottom_tick;    /* 预装中性值后预期置 MOE 的谷底计数。 */
+static uint32_t fault_sample_cycle; /* 锁存时的采样拍号，不一定等于故障关联的预期拍号。 */
+static volatile uint32_t deadline_capture; /* 截止状态机预期的捕获时刻，由截止中断逐拍递推。 */
 static volatile uint32_t deadline_cycle;
-static volatile CycleStage stage;
+static volatile CycleStage stage;   /* 本拍采集/提交阶段，跨中断共享。 */
 static volatile PwmState pwm_state;
-static volatile G431_Fault first_fault;
-static volatile G431_FaultInjection injection;
-static bool break_configuring;
+static volatile G431_Fault first_fault; /* 首个故障；只在空值时写入，保留现场。 */
+static volatile G431_FaultInjection injection; /* 前台写入、ADC ISR 消费的一次性请求。 */
+static bool break_configuring;      /* 比较器重配期间阻止开桥和重复配置。 */
 static bool break_configured;
 static uint16_t break_a;
 static uint16_t break_b;
 static bool started;
 static bool paused;
-static bool have_capture;
-static bool regular_pending;
-static bool latest_usable;
-static bool discard_injected = true;
+static bool have_capture;      /* 有 CC1 捕获即可作为间隔基准，即使该次发生 overcapture。 */
+static bool regular_pending;   /* C 相常规转换已启动，结果尚未读取。 */
+static bool latest_usable;     /* 最近一拍 A/B 同步且在线性窗内，编码器有效；开桥前另查零偏和样本年龄。 */
+static bool discard_injected = true; /* 启动、恢复或 Poll 检出停摆后丢弃首轮注入。 */
 
+/* 清 AOE 防止后续更新事件自动开桥；保留 break 标志和已锁存的故障。 */
 static void StopOutputs(void)
 {
   CLEAR_BIT(TIM1->BDTR, TIM_BDTR_MOE | TIM_BDTR_AOE);
@@ -81,6 +92,7 @@ static void StopOutputs(void)
   injection = 0;
 }
 
+/* 用 PRIMASK 把清 MOE 和取消开桥放在一起，防止更新中断在两者之间重新置 MOE。 */
 void G431_IO_DisableOutputs(void)
 {
   const uint32_t primask = __get_PRIMASK();
@@ -89,7 +101,8 @@ void G431_IO_DisableOutputs(void)
   __set_PRIMASK(primask);
 }
 
-/* Caller holds the short critical section or is already at priority zero. */
+/* 调用方须已用 PRIMASK 屏蔽可屏蔽中断，或正在优先级 0 中断内。
+   始终先关桥；首次锁存才保存现场和累计超期。 */
 static void LatchFault(G431_Fault fault, uint32_t cycle)
 {
   StopOutputs();
@@ -107,9 +120,9 @@ static void LatchFault(G431_Fault fault, uint32_t cycle)
   }
 }
 
+/* PC4 是软件片选：CubeMX 只配了低速输出，这里改为高速推挽并保持空闲高。 */
 static void ConfigureEncoderSelect(void)
 {
-  /* MX_TIM1_Init has configured the six PWM pins in their TIM1 AFs. */
   GPIO_InitTypeDef gpio = {
     .Pin = ENCODER_CS_Pin,
     .Mode = GPIO_MODE_OUTPUT_PP,
@@ -120,6 +133,7 @@ static void ConfigureEncoderSelect(void)
   HAL_GPIO_Init(ENCODER_CS_GPIO_Port, &gpio);
 }
 
+/* 连写三个 CCR；调用方须保证三笔写完仍在同一谷底更新之前。 */
 static void WriteCompares(uint32_t a, uint32_t b, uint32_t c)
 {
   TIM1->CCR1 = a;
@@ -129,8 +143,8 @@ static void WriteCompares(uint32_t a, uint32_t b, uint32_t c)
 
 static void PrepareCarrier(void)
 {
-  /* With CEN clear, set DIR up in edge-aligned mode. UG at CNT=0 loads
-     ARR/CCRs and RCR=1 before counting so subsequent UEVs occur at bottom. */
+  /* CEN=0 时先按边沿对齐配置：DIR 向上，CNT=0 的 UG 装载 ARR/CCR 与 RCR=1，
+     随后切到中心对齐模式 1，使之后每个更新事件都落在谷底（下计数结束）。 */
   TIM1->CR1 = TIM_CR1_ARPE | TIM_CR1_URS;
   CLEAR_BIT(TIM1->CR1, TIM_CR1_DIR);
   TIM1->CNT = 0;
@@ -138,6 +152,7 @@ static void PrepareCarrier(void)
   TIM1->RCR = 1;
   TIM1->CCR4 = timing.sample;
   WriteCompares(timing.arr / 2, timing.arr / 2, timing.arr / 2);
+  /* 三对 PWM 引脚已由 MX_TIM1_Init 切到 TIM1 复用；OSSI/OSSR 维持关桥时的低电平。 */
   MODIFY_REG(TIM1->BDTR, TIM_BDTR_DTG | TIM_BDTR_MOE | TIM_BDTR_AOE,
              TIM_BDTR_OSSI | TIM_BDTR_OSSR | timing.deadtime_code);
   SET_BIT(TIM1->CCER, PWM_CHANNELS);
@@ -149,11 +164,13 @@ static void PrepareCarrier(void)
 static void UseTiming(const G431_PwmTiming *settings)
 {
   timing = *settings;
+  /* C 相诊断按约 1 ms 一组调度，除数由当前 PWM 周期四舍五入得到。 */
   const uint32_t ticks_per_ms = G431_TIM2_HZ / 1000;
   phase_c_divider = (ticks_per_ms + timing.period / 2) / timing.period;
   snapshot.pwm_period_ticks = timing.period;
   snapshot.pwm_hz = (float)G431_TIM2_HZ / (float)timing.period;
   snapshot.pwm_dt = (float)timing.period / (float)G431_TIM2_HZ;
+  /* 换时基后旧余量统计失去意义，清零避免误判。 */
   snapshot.deadline_margin_ticks = 0;
   snapshot.min_deadline_margin_ticks = 0;
   snapshot.max_isr_cycles = 0;
@@ -168,6 +185,7 @@ bool G431_IO_Start(void)
   G431_IO_DisableOutputs();
   ConfigureEncoderSelect();
 
+  /* 标称初值；死区和采样窗口的实板验证见 docs/hardware-tests/P2.md。 */
   const G431_PwmConfig defaults = {
     .pwm_hz = G431_SAMPLE_HZ,
     .deadtime_ns = 200,
@@ -187,6 +205,7 @@ bool G431_IO_Start(void)
     snapshot.phase[phase].amps_per_count = G431_DEFAULT_AMPS_PER_COUNT;
   }
 
+  /* 校准要求没有转换在跑；失败时保持未启动状态，避免后续以未校准 ADC 运行。 */
   if (HAL_ADCEx_Calibration_Start(&hadc1, ADC_SINGLE_ENDED) != HAL_OK ||
       HAL_ADCEx_Calibration_Start(&hadc2, ADC_SINGLE_ENDED) != HAL_OK)
   {
@@ -194,16 +213,18 @@ bool G431_IO_Start(void)
     return false;
   }
 
+  /* 记录原始配置；事务失败后靠外设复位清 MODF/OVR，再按这两份值恢复。 */
   spi_cr1 = SPI1->CR1 & ~SPI_CR1_SPE;
   spi_cr2 = SPI1->CR2;
   SET_BIT(SPI1->CR1, SPI_CR1_SPE);
 
+  /* DWT 周期计数用于统计 ISR 耗时，不含异常入栈。 */
   CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
   DWT->CYCCNT = 0;
   DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
 
   PrepareCarrier();
-  /* TRGO2 drives ADC1. The same OC4REF edge reaches TIM2 CC1 via TRGO and ITR0. */
+  /* TRGO2 驱动 ADC1；同一 OC4REF 沿经 TRGO/ITR0 进入 TIM2 CC1，作为采样时间戳。 */
   MODIFY_REG(TIM1->CR2, TIM_CR2_MMS, TIM_TRGO_OC4REF);
   CLEAR_BIT(TIM2->SMCR, TIM_SMCR_TS | TIM_SMCR_SMS);
   MODIFY_REG(TIM2->CCMR1, TIM_CCMR1_CC1S, TIM_CCMR1_CC1S);
@@ -211,7 +232,7 @@ bool G431_IO_Start(void)
   SET_BIT(TIM2->CCER, TIM_CCER_CC1E);
   TIM2->SR = 0;
 
-  /* The slave starts listening first. The master alone interrupts on JEOS. */
+  /* 从机先开始监听；只有主机 ADC1 触发 JEOS 中断，避免双注入模式下重复进入。 */
   if (HAL_ADCEx_InjectedStart(&hadc2) != HAL_OK ||
       HAL_ADCEx_InjectedStart_IT(&hadc1) != HAL_OK)
   {
@@ -222,11 +243,12 @@ bool G431_IO_Start(void)
   last_irq_tick = TIM2->CNT;
   started = true;
   SET_BIT(TIM1->DIER, TIM_DIER_BIE);
-  /* HAL_TIM_PWM_Start on an advanced timer would set MOE. */
+  /* 直接用寄存器启动：HAL_TIM_PWM_Start 会在高级定时器上置 MOE。 */
   SET_BIT(TIM1->CR1, TIM_CR1_CEN);
   return true;
 }
 
+/* 以 TIM2 自由计数忙等。只在 TIM2 已运行时调用，用于片选、阈值稳定和转换排空等短等待。 */
 static void WaitTicks(uint32_t start, uint32_t ticks)
 {
   while (TIM2->CNT - start < ticks)
@@ -234,15 +256,17 @@ static void WaitTicks(uint32_t start, uint32_t ticks)
   }
 }
 
+/* 直接读比较器输出：break 可能已关桥而输入仍保持有效，清故障前需据此判断原因是否消失。 */
 static bool BreakInputActive(void)
 {
   return break_configured && ((COMP1->CSR | COMP3->CSR) & COMP_CSR_VALUE) != 0;
 }
 
+/* 模式与高频接口设置在 DAC 通道关闭时写入；比较器由调用方保持关闭。 */
 static void ConfigureThresholdDac(DAC_TypeDef *dac, uint16_t counts)
 {
   CLEAR_BIT(dac->CR, DAC_CR_EN1 | DAC_CR_TEN1);
-  /* MODE1=011: internal only, unbuffered; HFSEL=10 for 170 MHz. */
+  /* MODE1=011：仅内部、无缓冲；HFSEL=10 适配 170 MHz。 */
   MODIFY_REG(dac->MCR, DAC_MCR_MODE1 | DAC_MCR_HFSEL,
              DAC_MCR_MODE1_1 | DAC_MCR_MODE1_0 | DAC_MCR_HFSEL_1);
   dac->DHR12R1 = counts;
@@ -264,12 +288,14 @@ bool G431_IO_ConfigureBreak(uint16_t phase_a_counts, uint16_t phase_b_counts)
     __set_PRIMASK(primask);
     return false;
   }
+  /* 阈值未变时保持现有配置，重复应用配置不会短暂失去 break 保护。 */
   if (break_configured && break_a == phase_a_counts && break_b == phase_b_counts)
   {
     __set_PRIMASK(primask);
     return true;
   }
 
+  /* 暂停旧的 break 路由；DAC 配置和稳定等待不占用 PRIMASK 临界区。 */
   break_configuring = true;
   CLEAR_BIT(TIM1->DIER, TIM_DIER_BIE);
   CLEAR_BIT(TIM1->BDTR, TIM_BDTR_BKE);
@@ -277,8 +303,8 @@ bool G431_IO_ConfigureBreak(uint16_t phase_a_counts, uint16_t phase_b_counts)
   CLEAR_BIT(COMP3->CSR, COMP_CSR_EN);
   __set_PRIMASK(primask);
 
-  /* RM0440 tables 199/200: PA1/COMP1 uses DAC3_CH1. PA0/COMP3 uses
-     DAC1_CH1 independently. Route both non-inverted outputs to TIM1 BKIN. */
+  /* RM0440 表 199/200：PA1/COMP1 用 DAC3_CH1，PA0/COMP3 独立用 DAC1_CH1；
+     两路非反相输出都路由到 TIM1 BKIN。 */
   __HAL_RCC_DAC3_CLK_ENABLE();
   __HAL_RCC_DAC1_CLK_ENABLE();
   ConfigureThresholdDac(DAC3, phase_a_counts);
@@ -287,6 +313,7 @@ bool G431_IO_ConfigureBreak(uint16_t phase_a_counts, uint16_t phase_b_counts)
   COMP3->CSR = COMP_CSR_INMSEL_2 | COMP_CSR_INMSEL_0 | COMP_CSR_EN;
   WaitTicks(TIM2->CNT, BREAK_SETTLE_TICKS);
 
+  /* 等待期间 break_configuring 为真，OutputBlocker 会拒绝开桥；这里重新进入短临界区完成路由。 */
   __disable_irq();
   break_a = phase_a_counts;
   break_b = phase_b_counts;
@@ -301,6 +328,7 @@ bool G431_IO_ConfigureBreak(uint16_t phase_a_counts, uint16_t phase_b_counts)
   }
   else if (first_fault != G431_FAULT_BREAK)
   {
+    /* break 配置若遇到已锁存的 BREAK，留待显式清故障后再恢复 BIE。 */
     SET_BIT(TIM1->DIER, TIM_DIER_BIE);
   }
   break_configuring = false;
@@ -308,6 +336,7 @@ bool G431_IO_ConfigureBreak(uint16_t phase_a_counts, uint16_t phase_b_counts)
   return true;
 }
 
+/* 调用方须已用 PRIMASK 屏蔽可屏蔽中断；控制锁挡不住优先级 0 的故障和开桥状态更新。 */
 static const char *OutputBlocker(void)
 {
   if (first_fault != G431_FAULT_NONE) { return "board_fault"; }
@@ -333,10 +362,12 @@ bool G431_IO_EnableOutputs(void)
 {
   const uint32_t primask = __get_PRIMASK();
   __disable_irq();
+  /* 本拍样本已过去太久就不再用它开桥；等下一拍新鲜样本再请求。 */
   const bool ready = OutputBlocker() == NULL &&
                      TIM2->CNT - snapshot.current_tick < timing.period;
   if (ready)
   {
+    /* 当前拍已经采样完毕，首个完整控制周期从下一拍开始。 */
     deadline_capture = snapshot.current_tick + timing.period;
     deadline_cycle = snapshot.cycle + 1;
     stage = WAIT_ADC;
@@ -350,6 +381,7 @@ bool G431_IO_EnableOutputs(void)
   return ready;
 }
 
+/* 把 0..1 占空比换成比较值；四舍五入后夹到 [duty_min, ARR-duty_min]，保留采样窗与死区余量。 */
 static uint32_t DutyCompare(float duty)
 {
   uint32_t compare = (uint32_t)(duty * (float)timing.arr + 0.5f);
@@ -364,6 +396,7 @@ static uint32_t DutyCompare(float duty)
   return compare;
 }
 
+/* TIM2 截止点和 TIM1 下计数的剩余时间都须容纳三次 CCR 写入，避免跨谷底而分拍生效。 */
 static bool CommitWindowOpen(void)
 {
   return G431_TickBefore(TIM2->CNT + G431_PWM_WRITE_GUARD_TICKS, TIM2->CCR2) &&
@@ -377,6 +410,7 @@ bool G431_IO_CommitPwm(uint32_t cycle, float a, float b, float c)
   {
     return false;
   }
+  /* 浮点换算放在临界区外，缩短 PRIMASK 区间。 */
   const uint32_t compare_a = DutyCompare(a);
   const uint32_t compare_b = DutyCompare(b);
   const uint32_t compare_c = DutyCompare(c);
@@ -387,6 +421,7 @@ bool G431_IO_CommitPwm(uint32_t cycle, float a, float b, float c)
   if (pwm_state == PWM_ON && stage == WAIT_COMMIT && cycle == deadline_cycle &&
       cycle == snapshot.cycle && G431_CaptureMatches(snapshot.current_tick, deadline_capture))
   {
+    /* 硬件 break 可在 PRIMASK 屏蔽中断时直接清 MOE，写 CCR 前仍须检查。 */
     if ((TIM1->BDTR & TIM_BDTR_MOE) == 0 || (TIM1->SR & BREAK_FLAGS) != 0)
     {
       LatchFault(G431_FAULT_BREAK, cycle);
@@ -397,8 +432,7 @@ bool G431_IO_CommitPwm(uint32_t cycle, float a, float b, float c)
     }
     else
     {
-      /* This is the only running writer. Count remains > edge_guard while
-         the three fixed register writes finish before the same UEV. */
+      /* 写入保护量按三次连续寄存器写入留出，不在三次写入之间插入其他操作。 */
       WriteCompares(compare_a, compare_b, compare_c);
       const uint32_t slack = TIM1->CNT;
       stage = COMMITTED;
@@ -425,18 +459,19 @@ void G431_IO_HandleDeadlineIrq(void)
   if (TIM2->CNT - cutoff >= timing.period - G431_PWM_WRITE_GUARD_TICKS ||
       (pwm_state == PWM_WAIT_BOTTOM && stage != COMMITTED))
   {
+    /* 中断迟到，或已进入开桥等待却仍未完成中性值提交。 */
     LatchFault(G431_FAULT_OVERRUN, deadline_cycle);
   }
   else if (stage != COMMITTED)
   {
+    /* 截止时按卡住的阶段区分采样、SPI 和提交故障。 */
     const G431_Fault fault = stage == WAIT_ADC ? G431_FAULT_ADC :
                              stage == WAIT_SPI ? G431_FAULT_SPI : G431_FAULT_OVERRUN;
     LatchFault(fault, deadline_cycle);
   }
   else
   {
-    /* Absolute free-running compare survives lost ADC/SPI completions and
-       the loss of the entire TIM1 trigger stream. */
+    /* 用自由运行的 TIM2 独立排好下一拍截止点，不依赖下一次 TIM1 触发或 ADC/SPI 完成。 */
     deadline_capture += timing.period;
     ++deadline_cycle;
     stage = WAIT_ADC;
@@ -453,11 +488,12 @@ void G431_IO_HandleUpdateIrq(void)
 
   const uint32_t primask = __get_PRIMASK();
   __disable_irq();
+  /* UIE 只在开桥时临时打开；进入即关闭，运行期不再走这条路径。 */
   CLEAR_BIT(TIM1->DIER, TIM_DIER_UIE);
   TIM1->SR = ~TIM_SR_UIF;
   if (pwm_state == PWM_WAIT_BOTTOM)
   {
-    /* UIF must correspond to the just-completed down-count and transfer. */
+    /* 确认 UIF 对应刚结束的下计数与预装载传输，而不是更早或更晚的一次更新。 */
     const uint32_t now = TIM2->CNT;
     const uint32_t remaining = arm_bottom_tick - now;
     if (stage != WAIT_ADC || (TIM1->CR1 & TIM_CR1_DIR) != 0 ||
@@ -473,6 +509,7 @@ void G431_IO_HandleUpdateIrq(void)
     else
     {
       SET_BIT(TIM1->BDTR, TIM_BDTR_MOE);
+      /* 置位后立即回读：break 输入可能恰好在写 MOE 的同一拍生效。 */
       if ((TIM1->SR & BREAK_FLAGS) != 0 || (TIM1->BDTR & TIM_BDTR_MOE) == 0)
       {
         LatchFault(G431_FAULT_BREAK, deadline_cycle);
@@ -492,7 +529,7 @@ void G431_IO_HandleBreakIrq(void)
 {
   if ((TIM1->SR & BREAK_FLAGS) != 0)
   {
-    /* BIF can stay set while the comparator input remains active. */
+    /* 比较器持续越限时 BIF 可能保持置位；屏蔽 BIE 防止重复进入。 */
     CLEAR_BIT(TIM1->DIER, TIM_DIER_BIE);
     LatchFault(G431_FAULT_BREAK, pwm_state == PWM_OFF ? snapshot.cycle : deadline_cycle);
   }
@@ -507,6 +544,7 @@ bool G431_IO_ClearFault(void)
 {
   const uint32_t primask = __get_PRIMASK();
   __disable_irq();
+  /* 除状态条件外，还要求故障后已有新的采样拍，防止同一现场被反复清除又立即触发。 */
   bool cleared = started && pwm_state == PWM_OFF && !break_configuring &&
                  (TIM1->BDTR & TIM_BDTR_MOE) == 0 && !BreakInputActive() && latest_usable &&
                  TIM2->CNT - snapshot.current_tick < timing.period &&
@@ -514,6 +552,7 @@ bool G431_IO_ClearFault(void)
                   snapshot.cycle != fault_sample_cycle);
   if (cleared)
   {
+    /* 清标志后回读，拒绝清除重新置位的 break 故障。 */
     TIM1->SR = ~BREAK_FLAGS;
     cleared = (TIM1->SR & BREAK_FLAGS) == 0;
   }
@@ -535,12 +574,13 @@ bool G431_IO_InjectFault(G431_FaultInjection requested)
   }
   const uint32_t primask = __get_PRIMASK();
   __disable_irq();
+  /* 非 break 请求只占一个待处理槽，不覆盖尚未消费的请求。 */
   const bool allowed = pwm_state == PWM_ON && injection == 0;
   if (allowed)
   {
     if (requested == G431_INJECT_BREAK)
     {
-      /* BG drives the same hardware output shutdown as a comparator event. */
+      /* BG 与比较器事件走同一条硬件关桥路径。 */
       TIM1->EGR = TIM_EGR_BG;
     }
     else
@@ -552,6 +592,8 @@ bool G431_IO_InjectFault(G431_FaultInjection requested)
   return allowed;
 }
 
+/* 单帧 16 位全双工读取；SPI 非空闲、超时或错误时返回 false。
+   失败时 CS 可能仍为低，由 ReadEncoder 拉高并复位 SPI。 */
 static bool ReadEncoderRegister(uint16_t command, uint16_t *reply, uint32_t *cs_tick)
 {
   if ((SPI1->SR & (SPI_BUSY | SPI_ERRORS)) != 0)
@@ -561,7 +603,7 @@ static bool ReadEncoderRegister(uint16_t command, uint16_t *reply, uint32_t *cs_
 
   ENCODER_CS_GPIO_Port->BSRR = (uint32_t)ENCODER_CS_Pin << 16;
   *cs_tick = TIM2->CNT;
-  /* MT6816 Rev. 2.1 section 8.6.2 requires 100 ns setup and half an SCK of hold. */
+  /* MT6816 Rev. 2.1 §8.6.2：CS 建立至少 100 ns，保持至少半个 SCK 周期。 */
   WaitTicks(*cs_tick, G431_ENCODER_CS_SETUP_TICKS);
   *(__IO uint16_t *)&SPI1->DR = command;
 
@@ -574,6 +616,7 @@ static bool ReadEncoderRegister(uint16_t command, uint16_t *reply, uint32_t *cs_
   }
   *reply = *(__IO uint16_t *)&SPI1->DR;
 
+  /* 等最后一位移出后再按保持时间拉高 CS。 */
   while ((SPI1->SR & SPI_BUSY) != 0)
   {
     if (TIM2->CNT - *cs_tick >= SPI_TIMEOUT_TICKS)
@@ -586,6 +629,7 @@ static bool ReadEncoderRegister(uint16_t command, uint16_t *reply, uint32_t *cs_
   return (SPI1->SR & SPI_ERRORS) == 0;
 }
 
+/* SPI 错误或采集失效时保留历史单圈计数，仅撤销本次读数的有效性与状态位。 */
 static void InvalidateEncoder(void)
 {
   snapshot.encoder_spi_ok = false;
@@ -594,6 +638,8 @@ static void InvalidateEncoder(void)
   snapshot.encoder_valid = false;
 }
 
+/* 0x83/0x84 两帧独立事务；帧间保持 CS 为高，使 MT6816 将第二帧识别为新命令。
+   角度时间戳取第一帧 CS 拉低的时刻，应用层按 angle_delay_us 向前补偿。 */
 static void ReadEncoder(void)
 {
   uint16_t high_reply;
@@ -611,7 +657,7 @@ static void ReadEncoder(void)
   if (!snapshot.encoder_spi_ok)
   {
     ENCODER_CS_GPIO_Port->BSRR = ENCODER_CS_Pin;
-    /* Abort any partial frame and empty both FIFOs before the next sample. */
+    /* 外设复位中止残帧并清空收发 FIFO，避免错误延续到下一拍。 */
     __HAL_RCC_SPI1_FORCE_RESET();
     __HAL_RCC_SPI1_RELEASE_RESET();
     SPI1->CR2 = spi_cr2;
@@ -627,9 +673,11 @@ static void ReadEncoder(void)
   snapshot.encoder_no_magnet = reading.no_magnet;
   snapshot.encoder_valid = reading.parity_ok && !reading.no_magnet;
   snapshot.parity_errors += !reading.parity_ok;
+  /* 校验通过时，缺磁位才可用于计数。 */
   snapshot.magnet_errors += reading.parity_ok && reading.no_magnet;
 }
 
+/* 低频 C 相与 A/B 不同步，不能替代由同拍 A/B 重建的电流。 */
 static void UpdateReconstructedCurrent(void)
 {
   const G431_PhaseSample *a = &snapshot.phase[G431_PHASE_A];
@@ -638,11 +686,13 @@ static void UpdateReconstructedCurrent(void)
   snapshot.reconstructed_c_amps = snapshot.reconstructed_c_valid ? -a->amps - b->amps : 0.0f;
 }
 
+/* 发布一相原始值并重算电流。raw_valid 只表示转换本身可信，线性窗检查在 current_valid 中。 */
 static void PublishPhase(unsigned phase, uint16_t raw, bool valid)
 {
   G431_PhaseSample *reading = &snapshot.phase[phase];
   reading->raw = raw;
   reading->raw_valid = valid;
+  /* 零偏采集按各相的触发时刻判断是否超时，而非按结果的读取时刻。 */
   const uint32_t sample_tick = phase == G431_PHASE_C ? regular_start_tick : snapshot.current_tick;
   if (snapshot.zero_active && sample_tick - zero_start_tick < ZERO_TIMEOUT_TICKS)
   {
@@ -651,6 +701,7 @@ static void PublishPhase(unsigned phase, uint16_t raw, bool valid)
   G431_UpdatePhaseCurrent(reading, current_adc_range);
 }
 
+/* 无待取结果时检查旧值是否过期；已启动转换却未读到 EOC 或遇到 OVR 时发布无效值。 */
 static void ReadPhaseC(uint32_t adc_flags)
 {
   if (!regular_pending)
@@ -676,7 +727,7 @@ static void ReadPhaseC(uint32_t adc_flags)
 
 static void StartPhaseC(void)
 {
-  /* ES0431 2.5.10: keep regular ADC1 outside the next A/B trigger. */
+  /* ES0431 §2.5.10：常规转换须避开下次注入触发；只在关桥且距本拍触发未满半周期时调度。 */
   if (pwm_state == PWM_OFF && snapshot.cycle % phase_c_divider == 0 && snapshot.current_tick_valid &&
       TIM2->CNT - snapshot.current_tick < timing.period / 2 &&
       (ADC1->CR & ADC_CR_ADSTART) == 0)
@@ -691,7 +742,7 @@ static void StartPhaseC(void)
 static uint32_t ReadTriggerTick(void)
 {
   const uint32_t flags = TIM2->SR;
-  const uint32_t tick = TIM2->CCR1;  /* Reading CCR1 clears CC1IF. */
+  const uint32_t tick = TIM2->CCR1;  /* 读 CCR1 会清 CC1IF，必须先读 SR。 */
   TIM2->SR = ~TIM_SR_CC1OF;
 
   const bool captured = (flags & TIM_SR_CC1IF) != 0;
@@ -704,6 +755,7 @@ static uint32_t ReadTriggerTick(void)
   {
     if (have_capture)
     {
+      /* 用相邻捕获差四舍五入到实际经过的 PWM 周期数：错过触发时 cycle 仍与时间一致。 */
       elapsed = tick - last_capture_tick;
       periods = elapsed / timing.period + (elapsed % timing.period >= timing.period / 2);
     }
@@ -715,6 +767,8 @@ static uint32_t ReadTriggerTick(void)
   return elapsed;
 }
 
+/* 由 ADC ISR 在发布 A/B 后调用：推进到等待编码器，或锁存 ADC 故障。
+   输出关闭时只更新数据，不参与截止状态机。 */
 static void AdcReady(bool pair_valid)
 {
   const uint32_t primask = __get_PRIMASK();
@@ -734,6 +788,8 @@ static void AdcReady(bool pair_valid)
   __set_PRIMASK(primask);
 }
 
+/* 编码器完成后推进状态机：开桥等待期间预装中性值并等谷底，运行期进入 WAIT_COMMIT。
+   预装同样受提交窗口约束，写不完就按 OVERRUN 关桥。 */
 static void EncoderReady(void)
 {
   const uint32_t primask = __get_PRIMASK();
@@ -742,6 +798,7 @@ static void EncoderReady(void)
   {
     if (!snapshot.encoder_valid)
     {
+      /* SPI 事务成功但角度无效，和 SPI 事务本身失败分开报告。 */
       const G431_Fault fault = snapshot.encoder_spi_ok ? G431_FAULT_ENCODER : G431_FAULT_SPI;
       LatchFault(fault, deadline_cycle);
     }
@@ -770,16 +827,20 @@ static void EncoderReady(void)
   __set_PRIMASK(primask);
 }
 
+/* 注入结果 → 捕获时间戳 → 发布 A/B 并确认采样阶段 → C 相诊断 → 编码器 → 快环钩子。
+   优先级 0 的中断可随时关桥；ADC 和编码器各自就绪时在短 PRIMASK 区内复查状态。 */
 bool G431_IO_HandleAdcIrq(void)
 {
   const uint32_t start_cycles = DWT->CYCCNT;
   const uint32_t flags_a = ADC1->ISR;
+  /* 非 JEOS 来源交回 HAL；已暂停时也不能推进状态机。 */
   if (!started || paused || (flags_a & ADC_ISR_JEOS) == 0)
   {
     return false;
   }
 
   const uint32_t flags_b = ADC2->ISR;
+  /* 先保存两路注入状态和结果，再清标志；后面用保存的 JEOS/JQOVF 判定有效性。 */
   const uint16_t raw_a = (uint16_t)ADC1->JDR1;
   const uint16_t raw_b = (uint16_t)ADC2->JDR1;
   ADC1->ISR = ADC_INJECTED_FLAGS;
@@ -789,7 +850,7 @@ bool G431_IO_HandleAdcIrq(void)
   injection = 0;
   if (request == G431_INJECT_MISSING_ADC)
   {
-    /* Leave the deadline waiting for ADC. TIM2 is already scheduled. */
+    /* 不发布结果、不推进阶段；截止点已排好，由 TIM2 中断检出 ADC 超时。 */
     return true;
   }
 
@@ -800,9 +861,10 @@ bool G431_IO_HandleAdcIrq(void)
   const bool adc_ok = (flags_b & ADC_ISR_JEOS) != 0 &&
                       ((flags_a | flags_b) & ADC_ISR_JQOVF) == 0;
   snapshot.adc_errors += !adc_ok;
-  /* ES0431 2.5.9: discard the first conversion after calibration or a long gap. */
+  /* ES0431 2.5.9：丢弃校准后的首轮注入；恢复采集时同样丢弃首轮，间隔超过 1 ms 的结果也不用。 */
   const bool pair_valid = adc_ok && snapshot.current_tick_valid &&
                           !discard_injected && elapsed <= G431_TIM2_HZ / 1000;
+  /* 状态机比发布更严格：还要求周期吻合且两相都在线性窗内。 */
   const bool fresh_pair = pair_valid && G431_CaptureMatches(elapsed, timing.period) &&
                           G431_CurrentAdcInRange(raw_a, current_adc_range) &&
                           G431_CurrentAdcInRange(raw_b, current_adc_range);
@@ -813,6 +875,7 @@ bool G431_IO_HandleAdcIrq(void)
   AdcReady(fresh_pair);
   ReadPhaseC(flags_a);
   StartPhaseC();
+  /* 三相零偏进度不同，A/B/C 都完成后才结束采集。 */
   if (snapshot.phase[G431_PHASE_A].zero_valid &&
       snapshot.phase[G431_PHASE_B].zero_valid &&
       snapshot.phase[G431_PHASE_C].zero_valid)
@@ -823,20 +886,21 @@ bool G431_IO_HandleAdcIrq(void)
 
   if (request == G431_INJECT_MISSING_SPI)
   {
-    /* There is an ADC result but no encoder completion for this cycle. */
+    /* 有 ADC 结果但没有本拍编码器完成；停在 WAIT_SPI，等截止中断记 SPI 故障。 */
     InvalidateEncoder();
     latest_usable = false;
     return true;
   }
 
   ReadEncoder();
+  /* 连续性要求：两次触发相隔 3 拍或更久，即使编码器应答正常也不使用角度。 */
   snapshot.encoder_valid = snapshot.encoder_valid && elapsed < 3 * timing.period;
   latest_usable = fresh_pair && snapshot.encoder_valid;
   EncoderReady();
 
   if (request == G431_INJECT_OVERRUN)
   {
-    /* Remain in the priority-one ISR across the priority-zero deadline. */
+    /* 在优先级 1 内拖到本拍谷底；更早的优先级 0 截止中断抢占并锁存 OVERRUN。 */
     WaitTicks(snapshot.current_tick, timing.sample);
   }
 
@@ -846,6 +910,7 @@ bool G431_IO_HandleAdcIrq(void)
   {
     snapshot.max_isr_cycles = snapshot.isr_cycles;
   }
+  /* 另记触发到 ISR 末尾已跨一拍的情况；它与 CCR 是否按时提交是两个判据。 */
   if (snapshot.current_tick_valid && TIM2->CNT - snapshot.current_tick >= timing.period)
   {
     ++snapshot.timing_errors;
@@ -858,6 +923,7 @@ __weak void G431_IO_OnSample(const G431_Snapshot *sample)
   (void)sample;
 }
 
+/* 把快环视为停摆：清除运行与捕获有效位、编码器和三相电流，但保留零偏与标定参数。 */
 static void InvalidateMeasurements(void)
 {
   snapshot.running = false;
@@ -888,6 +954,7 @@ bool G431_IO_Pause(void)
   G431_ControlUnlock(previous);
   if (stopping)
   {
+    /* 解锁后等一个已进入的转换结束，避免其完成标志留在恢复后的首拍。 */
     WaitTicks(TIM2->CNT, ADC_DRAIN_TICKS);
   }
   return allowed;
@@ -900,8 +967,7 @@ bool G431_IO_Resume(void)
     return false;
   }
   PrepareCarrier();
-  /* A software update may change OC4REF with the counter stopped. Let any
-     resulting conversion finish before resetting the capture and ADC flags. */
+  /* 计数停止期间软件更新可能已改变 OC4REF；先让由此产生的转换结束再清标志。 */
   WaitTicks(TIM2->CNT, ADC_DRAIN_TICKS);
   ADC1->ISR = ADC_INJECTED_FLAGS | ADC_REGULAR_FLAGS;
   ADC2->ISR = ADC_INJECTED_FLAGS;
@@ -925,6 +991,7 @@ bool G431_IO_ConfigurePwm(const G431_PwmConfig *config)
     return false;
   }
 
+  /* 调用方可能连续应用多项配置；若本来已暂停就保持暂停，由它最后统一 Resume。 */
   const bool was_paused = paused;
   if (!G431_IO_Pause())
   {
@@ -942,6 +1009,7 @@ void G431_IO_Poll(void)
   }
   const uint32_t previous = G431_ControlLock();
   const uint32_t now = TIM2->CNT;
+  /* 只有持续三个周期未处理注入结果才作废测量，运行中的提交截止由 TIM2 独立检查。 */
   if (snapshot.running && now - last_irq_tick >= 3 * timing.period)
   {
     InvalidateMeasurements();
@@ -963,7 +1031,7 @@ void G431_IO_GetSnapshot(G431_Snapshot *sample)
   const uint32_t previous = G431_ControlLock();
   G431_CopyAligned(sample, &snapshot, sizeof(*sample));
 
-  /* Refresh the fields the priority-zero handlers can change during the copy. */
+  /* 控制锁保住测量；优先级 0 仍可更新故障和开桥状态，拷贝末尾在 PRIMASK 内补读。 */
   const uint32_t primask = __get_PRIMASK();
   __disable_irq();
   sample->overruns = snapshot.overruns;
@@ -974,6 +1042,7 @@ void G431_IO_GetSnapshot(G431_Snapshot *sample)
   sample->fault_raw_b = snapshot.fault_raw_b;
   sample->fault_encoder_raw = snapshot.fault_encoder_raw;
   sample->pwm_armed = snapshot.pwm_armed;
+  /* MOE 是输出的真实状态，直接读寄存器，不依赖软件记账。 */
   sample->pwm_enabled = (TIM1->BDTR & TIM_BDTR_MOE) != 0;
   __set_PRIMASK(primask);
   G431_ControlUnlock(previous);
@@ -986,6 +1055,7 @@ bool G431_IO_RequestZero(void)
   if (allowed)
   {
     zero_start_tick = TIM2->CNT;
+    /* 重新开始采集：三相累加器、旧零偏和进度一起清零，之后由 ADC ISR 逐点累计。 */
     for (unsigned phase = 0; phase < G431_PHASE_COUNT; ++phase)
     {
       zero_sum[phase] = 0;
@@ -1026,6 +1096,7 @@ bool G431_IO_SetCurrentAdcRange(uint16_t min_counts, uint16_t max_counts)
       G431_UpdatePhaseCurrent(&snapshot.phase[phase], current_adc_range);
     }
     UpdateReconstructedCurrent();
+    /* 收紧线性窗后，旧样本也须满足新窗才能用于开桥或清故障。 */
     latest_usable = latest_usable &&
                     G431_CurrentAdcInRange(snapshot.phase[G431_PHASE_A].raw, current_adc_range) &&
                     G431_CurrentAdcInRange(snapshot.phase[G431_PHASE_B].raw, current_adc_range);
@@ -1077,6 +1148,7 @@ bool G431_IO_SetCurrentCalibration(unsigned phase, float offset_counts, float ga
     G431_PhaseSample *sample = &snapshot.phase[phase];
     sample->offset_counts = offset_counts;
     sample->amps_per_count = gain;
+    /* valid 的零偏视为已完成 128 点采集，使样本计数与 zero_valid 一致。 */
     sample->zero_samples = valid ? G431_ZERO_SAMPLES : 0;
     sample->zero_valid = valid;
     G431_UpdatePhaseCurrent(sample, current_adc_range);

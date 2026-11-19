@@ -1,3 +1,4 @@
+// 覆盖原生台架路径：v2 配置记录往返、串口与 CAN 试验、P0–P6 阶段、超时急停及 dry-run 不访问板卡。
 #include <QCoreApplication>
 #include <QFile>
 #include <QTemporaryDir>
@@ -16,7 +17,7 @@ void require(bool ok, const QString& what) {
   }
 }
 
-// This fixture is the v2 wire snapshot emitted by the firmware config-transfer test.
+// 夹具是固件配置传输测试导出的 v2 线格式快照。
 class ConfigBoard : public Console {
  public:
   QByteArray record, staging;
@@ -68,6 +69,7 @@ void configRoundTrip(QString fixture, QTemporaryDir& tmp) {
   Arguments a{"config", "backup", {tmp.filePath("motor.json")}, {{"port", "mock"}, {"motor", "test"}}};
   require(runConfig(a, board) == 0, "backup");
   const auto snap = loadJson(a.positional.first());
+  // 从夹具解出的电机、板级、编码器修正末项与齿槽首项，用于证明线格式解码正确。
   require(snap["parameters"]["motor"]["pole_pairs"] == 7 &&
               snap["parameters"]["board"]["can_node_id"] == 23 &&
               snap["tables"]["encoder_correction"][255] == -17 && snap["tables"]["cogging"][0] == -27000,
@@ -75,8 +77,10 @@ void configRoundTrip(QString fixture, QTemporaryDir& tmp) {
   a.action = "restore";
   require(runConfig(a, board) == 0 && !board.applied, "preview wrote to board");
   a.options.insert("apply", {});
+  // 配置未改动，重编码必须与原始线格式逐字节一致，证明编解码互逆。
   require(runConfig(a, board) == 0 && board.applied && board.record == original, "wire re-encoding");
   board.corruptReadback = true;
+  // 写入后回读首字节损坏必须报错，不能报告成功。
   bool rejected = false;
   try {
     runConfig(a, board);
@@ -86,6 +90,7 @@ void configRoundTrip(QString fixture, QTemporaryDir& tmp) {
   require(rejected, "unverified restore reported success");
 }
 
+// 假串口板：20 kHz、170 MHz 时间戳；状态、限值、录波与故障由测试按键值注入。
 class MotorBoard : public Console {
  public:
   bool current = false, loseStartReply = false, estopped = false;
@@ -183,6 +188,7 @@ class MotorBoard : public Console {
     fail("Unexpected command: " + cmd);
   }
 };
+// 完整轴状态机替身：维护模式、位置、速度、故障与录波触发，只响应台架实际会发送的命令。
 class StageBoard : public MotorBoard {
  public:
   QStringList calls;
@@ -214,6 +220,7 @@ class StageBoard : public MotorBoard {
     if (!armedTrace) {
       return;
     }
+    // 在受控停止或新目标写入时锁存一行录波模板，模拟固件在动作提交点冻结波形。
     armedTrace = false;
     recorded = {{"iq", target},
                 {"iq_ref", target},
@@ -364,6 +371,7 @@ void stageChecks(QTemporaryDir& tmp) {
   StageBoard board;
   int invocation = 0;
   QString dir;
+  // 每个阶段使用独立输出目录，profile 只提供当前阶段的设置。
   auto run = [&](QString stage, Row settings, int expected = 0) {
     dir = tmp.filePath("stage" + QString::number(++invocation));
     auto profile = tmp.filePath("profile.json");
@@ -374,17 +382,21 @@ void stageChecks(QTemporaryDir& tmp) {
     return loadJson(dir + "/result.json");
   };
   auto result = run("P0", {{"sample_s", 1}});
+  // 没有硬件证据的阶段必须标记 pending，但仍要写出检查项。
   require(result["result"] == "pending" && !result["checks"].toArray().isEmpty(), "P0 scope evidence");
   board.invalidC = true;
+  // C 相原始值无效时不得输出零偏指标，并以失败退出。
   result = run("P1", {{"noise_s", 1}, {"max_zero_noise_a", .01}}, 1);
   require(!result["metrics"].toObject().contains("zero"), "invalid C phase reported zero metrics");
   board.invalidC = false;
   Row pwm{{"duties", QJsonArray{QJsonArray{.5, .5, .5}, QJsonArray{.45, .5, .55}, QJsonArray{.55, .5, .45}}}};
   result = run("P2", pwm);
+  // 三组占空比各读取一次 64 点录波，并通过注入 break 验证关桥响应。
   require(board.calls.count("trace get 63") == 3 && board.calls.contains("inject break") && !board.estopped,
           "P2 traces/fault injection");
   board.failure = "inject spi";
   result = run("P2", pwm, 1);
+  // 注入 SPI 故障导致传输中断时仍须急停，并保留已经采集的 trace.csv。
   require(board.estopped && QFile::exists(dir + "/trace.csv"), "P2 lost partial trace/estop");
   board.estopped = false;
   board.failure.clear();
@@ -396,6 +408,7 @@ void stageChecks(QTemporaryDir& tmp) {
                       {"max_iq_error_a", .01},
                       {"max_id_a", .01},
                       {"max_recovery_error_a", .01}});
+  // 正负两个方向的 Iq 阶跃；运行时参数记录母线电压，动作记录写入实际命令。
   require(result.value("runtime_parameters")["bus_voltage_v"] == 12 &&
               result.value("trace_actions")["iq_negative"]["command"] == "iq -0.1" &&
               result.value("metrics")["iq_negative"]["iq_peak_a"] == .1 && board.calls.contains("ping") &&
@@ -409,6 +422,7 @@ void stageChecks(QTemporaryDir& tmp) {
              {"max_velocity_error_turns_s", .002},
              {"max_switch_iq_a", .01}};
   run("P4", motion);
+  // 默认不启用录波分频，反向动作使用负的命令幅值。
   require(board.calls.contains("move -0.02") && board.calls.contains("velocity -0.03") &&
               !board.calls.contains("trace arm 16"),
           "P4 default motion");
@@ -416,6 +430,7 @@ void stageChecks(QTemporaryDir& tmp) {
   motion["torque_ff_max_travel_turns"] = .005;
   motion["move_trace_decimation"] = 16;
   result = run("P4", motion);
+  // 带前馈的往返：录波记录带符号命令，动作结束后发送 torque_ff 0。
   require(result.value("metrics")["position_forward"]["acceleration_ref_max_turns_s2"] == .04 &&
               result.value("trace_actions")["position_reverse"]["command"] == "move -0.02" &&
               board.calls.contains("torque_ff 0"),
@@ -428,12 +443,14 @@ void stageChecks(QTemporaryDir& tmp) {
   board.mode = "idle";
   motion["torque_ff_nm"] = -.2;
   run("P4", motion, 1);
+  // 前馈力矩超过限值时在起动前拒绝，既不 arm 也不触发急停。
   require(!board.calls.contains("start position") && !board.estopped, "P4 torque bound before arming");
   Row cal{{"compare_compensation", false}, {"cancel_resistance_calibration", true}};
   for (QString k : {"r", "l", "commutation", "encoder", "cogging"}) {
     cal[k + "_timeout_s"] = 2;
   }
   result = run("P5", cal);
+  // 标定前先停止轴；表值通过 table 命令逐项写入；除非显式要求否则不 save。
   require(result.value("metrics")["r_windows"]["high"]["beta_a"] == .021 &&
               board.calls.indexOf("stop") < board.calls.indexOf("cal l") &&
               board.calls.contains("table encoder 255") && board.calls.contains("table cogging 255") &&
@@ -441,6 +458,7 @@ void stageChecks(QTemporaryDir& tmp) {
           "P5 tables and cancellation");
   auto trial = [&](QString action, QStringList args, int expected) {
     QString out = tmp.filePath("trial" + QString::number(++invocation));
+    // 单动作 trial 使用独立输出目录，并重置急停、模式与电流状态。
     board.calls.clear();
     board.estopped = false;
     board.mode = "idle";
@@ -453,19 +471,23 @@ void stageChecks(QTemporaryDir& tmp) {
   };
   QStringList iq{"--amps", "-.1", "--hold-s", ".2", "--max-iq-error-a", ".01", "--max-id-a", ".02"};
   result = trial("cal", {"l"}, 0);
+  // 单动作标定先查询 ready l，再执行 cal l。
   require(board.calls.indexOf("ready l") < board.calls.indexOf("cal l") &&
               result.value("metrics")["cal_l"]["phase_inductance_h"] == .001,
           "single calibration");
   board.readiness = {{"ok", true}, {"ready", false}, {"reason", "missing_rl"}};
   result = trial("iq-step", iq, 1);
+  // 就绪检查失败时不得启动电流，错误信息需带固件给出的原因。
   require(!board.calls.contains("start current") && result["error"].toString().contains("missing_rl"),
           "readiness failure");
   board.readiness = {{"ok", false}};
   trial("cal", {"l"}, 1);
+  // 旧固件拒绝 ready 查询时不得标定。
   require(!board.calls.contains("cal l"), "legacy firmware armed");
   board.readiness = {{"ok", true}, {"ready", true}, {"reason", "ready"}};
   board.zeroBias = .05;
   trial("iq-step", iq, 1);
+  // 静止时零电流偏置超限，trial 必须拒绝目标并急停。
   require(!board.calls.contains("iq -0.1") && board.estopped, "zero-current precondition");
   board.zeroBias = 0;
   board.failure = "iq -0.1";
@@ -473,6 +495,7 @@ void stageChecks(QTemporaryDir& tmp) {
   require(board.estopped, "failed target did not stop");
   board.failure.clear();
   board.calls.clear();
+  // 超时 0 与非有限幅值都是用法错误；合法 dry-run 仍须返回 0。
   require(runCli({"trial", "cal", "l", "--timeout-s", "0", "--dry-run"}, board) != 0,
           "invalid calibration timeout");
   require(
@@ -485,8 +508,10 @@ void stageChecks(QTemporaryDir& tmp) {
   for (int i = 0; i < 7; ++i) {
     require(runCli({"run", "P" + QString::number(i), "--dry-run"}, board) == 0, "stage dry run");
   }
+  // 所有阶段 dry-run 都不允许访问板卡。
   require(board.calls.isEmpty(), "dry run accessed board");
 }
+// 经典 CAN 假设备：校验 500 kbit/s，收到命令后回显 opcode 并构造 0x280+节点号的反馈帧。
 class CanBoard : public QCanBusDevice {
  public:
   bool reject = false;
@@ -529,6 +554,7 @@ void canExchange() {
   auto* board = device.get();
   CanLink link(std::move(device), 1);
   const auto feedback = link.exchange(3, -.25f);
+  // 节点 1 的请求帧 ID 为 0x201；opcode 在负载 [0]，float 小端在 [4..7]，不使用 CAN FD 或扩展帧。
   require(board->request.frameId() == 0x201 && board->request.payload().toHex() == "03000000000080be" &&
               !board->request.hasFlexibleDataRateFormat() && !board->request.hasExtendedFrameFormat(),
           "classic CAN command format");
@@ -536,6 +562,7 @@ void canExchange() {
           "CAN reply decoding");
   board->reject = true;
   bool rejected = false;
+  // 拒绝应答（accepted=0）必须抛错，不能返回无效反馈。
   try {
     link.exchange(3, 0);
   } catch (const std::runtime_error&) {
@@ -545,6 +572,7 @@ void canExchange() {
 }
 void benchRuns(QTemporaryDir& tmp) {
   MotorBoard board;
+  // 有界 Iq 阶跃：只启动/停止一次、发送心跳、不触发急停，结果写入 64 点记录。
   Arguments trial{"trial",
                   "iq-step",
                   {},
@@ -563,14 +591,17 @@ void benchRuns(QTemporaryDir& tmp) {
   require(result["result"] == "pass" && result["metrics"]["iq_negative"]["samples"] == 64, "trial metrics");
   QString error;
   auto trace = wave::load(tmp.filePath("trial"), error);
+  // 同一目录的 result.json 与 trace.csv 必须能被 GUI 波形读取。
   require(trace && trace->captures.size() == 1 && trace->captures.first().times.size() == 64,
           "GUI cannot read native recording: " + error);
   const auto comparison =
       compareRuns(tmp.filePath("trial"), tmp.filePath("trial/result.json"), "iq_negative");
+  // compare 接受目录或 result.json 两种写法，同一次试验的差值为 0。
   require(comparison["stage"] == "trial" && comparison["metrics"]["iq_peak_a"]["delta"] == 0,
           "cannot compare native trial artifacts");
   board.loseStartReply = true;
   trial.options["out"] = tmp.filePath("lost");
+  // 上电启动的应答丢失时无法确认输出状态，必须急停并记录失败。
   require(runExperiment(trial, board) == 1 && board.estopped && !board.current,
           "lost powered acknowledgement did not estop");
   require(loadJson(tmp.filePath("lost/result.json"))["result"] == "fail", "aborted result");
@@ -582,6 +613,7 @@ void benchRuns(QTemporaryDir& tmp) {
                 {},
                 {"P6"},
                 {{"profile", profile}, {"out", tmp.filePath("rates")}, {"port", "mock"}, {"power", {}}}};
+  // 无 CAN 时 P6 只做 20/30/40 kHz 频率检查，CAN 项记 pending；结束后恢复原频率。
   require(runExperiment(run, uart) == 0 && uart.starts == 3 && uart.stops == 3 && uart.frequency == 20000,
           "serial-only P6");
   const auto rates = loadJson(tmp.filePath("rates/result.json"));
@@ -589,6 +621,7 @@ void benchRuns(QTemporaryDir& tmp) {
           "P6 status");
   run.options.remove("power");
   bool refused = false;
+  // 未提供 --power 时拒绝运行，且不额外启动轴。
   try {
     runExperiment(run, uart);
   } catch (const UsageError&) {
@@ -599,6 +632,7 @@ void benchRuns(QTemporaryDir& tmp) {
 void watchdogCheck(QTemporaryDir& tmp) {
   StageBoard axis;
   axis.frequency = 30000;
+  // 30 kHz 板、CAN 负载 0.5 s：CAN 心跳停止后应在命令超时内关桥并报告故障 6。
   Experiment b("P6", {{"p6", Row{{"step_a", .1}, {"stop_timeout_s", 1}, {"can_load_s", .5}, {"hold_s", .2}}}},
                axis);
   b.info = axis.exchange("info", 500);
@@ -606,14 +640,17 @@ void watchdogCheck(QTemporaryDir& tmp) {
   device->axis = &axis;
   b.can = std::make_unique<CanLink>(std::move(device), 1);
   runStage(b);
+  // 结束后恢复原 PWM 频率，不能把 40 kHz 留在板上。
   require(b.save(tmp.path(), {}) == 0 && axis.frequency == 30000,
           "CAN watchdog or frequency restoration failed");
+  // 必须保留 CAN 录波与看门狗检查证据，fault 6 表示 CAN 超时关桥。
   require(QFile::exists(tmp.filePath("can.csv")) && b.metrics.contains("rate_40000") &&
               std::any_of(
                   b.checks.begin(), b.checks.end(),
                   [](const Row& r) { return r["name"] == "can_watchdog_irq_off" && r["status"] == "pass"; }),
           "missing CAN watchdog evidence");
   const int rateChange = axis.calls.indexOf("set pwm_hz 20000");
+  // 恢复频率前不得出现 UART 心跳：UART 命令也会刷新同一命令超时，否则会掩盖 CAN 心跳丢失。
   require(rateChange > 0 && !axis.calls.first(rateChange).contains("ping"),
           "UART heartbeat masked CAN timeout");
 }
@@ -624,6 +661,7 @@ int main(int argc, char** argv) {
     QTemporaryDir tmp;
     require(tmp.isValid() && argc == 2, "expected test fixture");
     if (app.arguments().at(1) == "--stages") {
+      // --stages 运行阶段与看门狗检查；否则参数是 v2 配置夹具路径。
       stageChecks(tmp);
       watchdogCheck(tmp);
       return 0;

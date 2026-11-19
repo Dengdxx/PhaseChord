@@ -1,3 +1,4 @@
+// 位置估计测试：覆盖计数回绕/方向、多圈累积、校正表插值、无效样本、moteus PLL 与双时刻预测。
 #include "../control/position_estimator.hpp"
 
 #include <algorithm>
@@ -51,6 +52,7 @@ void test_wrap_and_direction() {
 
     config.direction = -1;
     check(estimator.configure(config), "configure negative encoder direction");
+    // 反向配置把同一原始计数解释为反向机械坐标。
     check(estimator.update(counts - 1, 1, true), "negative direction before wrap");
     check_position(estimator, 0, 1);
     check(estimator.update(2, 2, true), "negative direction after wrap");
@@ -62,6 +64,7 @@ void test_wrap_and_direction() {
 void test_multi_turn_precision() {
     phasechord::PositionEstimator estimator;
     check(estimator.configure(config_without_pll()), "configure multi-turn encoder");
+    // 每圈采四个等分点，连续 8192 圈后应无累积误差。
     for (std::uint32_t sample = 0; sample <= 8192 * 4; ++sample) {
         const auto raw = static_cast<std::uint16_t>((sample % 4) * (counts / 4));
         check(estimator.update(raw, sample, true), "accumulate mechanical turns");
@@ -78,6 +81,7 @@ void test_correction_wrap() {
     config.correction_table[0] = 32;
     config.correction_table[1] = 64;
     check(estimator.configure(config), "configure periodic correction");
+    // 校正表按有向坐标周期插值，表尾与表首之间跨越编码器零位。
     check(estimator.update(counts - 64, 1, true), "last correction point");
     check_position(estimator, 0, counts - 96);
     check(estimator.update(counts - 1, 2, true), "interpolate last and first correction points");
@@ -92,6 +96,7 @@ void test_invalid_input() {
     phasechord::PositionEstimator estimator;
     check(!estimator.update(50, 1, true), "tick clock must be configured");
     auto config = config_without_pll();
+    // 方向只接受 +1 或 -1。
     config.direction = 0;
     check(!estimator.configure(config), "direction must be +1 or -1");
     config.direction = 1;
@@ -108,8 +113,10 @@ void test_invalid_input() {
     check(!estimator.update(counts, 3, true), "reject out-of-range MT6816 sample");
     check(estimator.update(0, 4, true), "reacquire after invalid sample");
     check_position(estimator, 0, 0);
+    // 半圈位移无法判定方向，按无效样本丢弃。
     check(!estimator.update(counts / 2, 5, true), "reject ambiguous half-turn movement");
     check(estimator.update(123, 6, true), "reacquire after ambiguous motion");
+    // 采样时间必须严格递增；重复或倒退的样本被丢弃后重新捕获。
     check(!estimator.update(123, 6, true), "reject duplicate sample time");
     check(estimator.update(123, 7, true), "reacquire after duplicate sample time");
     check(!estimator.update(123, 6, true), "reject backward sample time");
@@ -120,6 +127,7 @@ void test_invalid_input() {
 
     config.pll_filter_hz = 400.0f;
     check(estimator.configure(config), "configure PLL before a long sample gap");
+    // PLL 无法解释过长的采样间隔，必须使估计失效。
     check(estimator.update(123, 10, true), "start PLL before a long gap");
     check(!estimator.update(124, 1010, true), "invalidate a sample interval too large for the PLL");
 }
@@ -135,11 +143,11 @@ void test_moteus_pll_and_prediction() {
     constexpr std::uint32_t step_ticks = 50;
     constexpr double dt = step_ticks / 1e6;
     constexpr std::uint16_t samples[] = {16360, 16365, 16380, 7, 15, 19, 13, 11, 16381, 16362, 16362};
+    // 从 TIM2 回绕前开始，样本时间跨过 0xffffffff。
     std::uint32_t tick = 0xffffffb8u;
     check(estimator.update(samples[0], tick, true), "initialize moteus PLL comparison");
 
-    // Model moteus's constant-period recurrence in encoder counts. Record the
-    // position before advancing to the next sample so both results share a tick.
+    // 在编码器计数域复现 moteus 的恒周期递推；先记录当前滤波位置再推进到下一时刻，使两边共享同一 tick。
     double filtered_counts = samples[0];
     double integral = 0.0;
     const double w_n = (400.0 / 2.48) * two_pi;
@@ -158,6 +166,7 @@ void test_moteus_pll_and_prediction() {
              filtered_counts / counts, 3e-7, "moteus PLL position");
         near(estimate.velocity_turns_s, integral / counts, 3e-5, "moteus PLL integrator velocity");
 
+        // 双预测分别给出当前采样时刻和 PWM 中点的电角度。
         const auto angles = estimator.predict(tick - 40, tick + 80);
         check(angles.valid, "dual prediction across TIM2 rollover");
         const double phase = two_pi * config.pole_pairs * filtered_counts / counts + config.electrical_offset_rad;
@@ -180,6 +189,7 @@ void test_pll_velocity_limit() {
     config.pole_pairs = 1;
     check(estimator.configure(config), "configure high-bandwidth PLL");
     check(estimator.update(0, 0, true), "initialize velocity limit comparison");
+    // 0.1 ms 内变化 8000 计数，用于检验 moteus 的传播速率上限。
     check(estimator.update(8000, 100, true), "large valid phase step");
     near(estimator.predict(0, 200).velocity_rad_s, two_pi * 0.125 / 0.0001,
          0.002, "moteus propagation rate bound");

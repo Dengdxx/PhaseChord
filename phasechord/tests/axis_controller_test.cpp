@@ -1,3 +1,4 @@
+// 轴控制器主机测试：覆盖启动互锁、故障锁存、停止、轨迹、环路时序、编码器标定与就绪诊断。
 #include "app/axis_controller.hpp"
 #include "board/pwm_timing.h"
 
@@ -37,6 +38,7 @@ AxisConfig MotorConfig(unsigned hz = 20000) {
   config.commutation_calibrated = 1;
   config.current_limit_a = 4.0f;
   config.trip_current_a = 5.0f;
+  // 三位掩码表示 A/B/C 三相零偏均已标定。
   config.current_zero_valid_mask = 7;
   config.torque_constant_nm_per_a = 0.5f;
   config.torque_limit_nm = 2.0f;
@@ -76,6 +78,7 @@ struct AxisFixture {
   AxisOutput Step() {
     ++sample.cycle;
     sample.current_tick += timing.period;
+    // 编码器采样晚于电流触发 1 us，覆盖两个时刻各自的预测路径。
     sample.encoder_tick = sample.current_tick + G431_TIM2_HZ / 1000000;
     sample.pwm_tick = G431_PwmMidpoint(&timing, sample.current_tick);
     return axis.Step(sample);
@@ -89,6 +92,7 @@ struct AxisFixture {
   }
 
   void SetCurrent(float ia, float ib) {
+    // raw 由零偏与增益反推，保持 ADC 码与 amps 字段一致。
     const float amps[] = {ia, ib};
     for (unsigned i = 0; i < 2; ++i) {
       auto& phase = sample.phase[i];
@@ -99,6 +103,7 @@ struct AxisFixture {
   }
 
   void Enable() {
+    // 模拟板卡三步使能握手：请求中性占空比、等待 MOE、再提交有效占空比。
     const auto arm = Step();
     Check(arm.enable && !arm.commit && !arm.disable, "first sample only requests neutral arming");
     Near(arm.duty_a, 0.5f, 1e-7f, "neutral arming duty A");
@@ -125,6 +130,7 @@ struct AxisFixture {
 };
 
 void TestStartup() {
+  // 默认配置没有电机参数和校准结果，任何闭环启动都应被拒绝。
   AxisFixture unknown(AxisConfig{});
   Check(!unknown.Request(AxisRequestKind::kStartCurrent) &&
         !unknown.Request(AxisRequestKind::kStartPosition), "default config cannot start closed loop");
@@ -179,6 +185,7 @@ void TestFaultLatch(AxisFault fault) {
   AxisFixture f(MotorConfig());
   Check(f.Request(AxisRequestKind::kStartCurrent), "start before testing fault");
   f.Enable();
+  // 逐类注入故障条件；过流取 A/B 合成后的相峰值。
   switch (fault) {
     case AxisFault::kSample: f.sample.phase[0].raw_valid = f.sample.phase[0].current_valid = false; break;
     case AxisFault::kEncoder: f.sample.encoder_valid = false; break;
@@ -211,7 +218,7 @@ void TestMissingCallbackAndUncalibratedClear() {
   AxisFixture f(MotorConfig());
   Check(f.Request(AxisRequestKind::kStartCurrent), "start before simulating an acquisition outage");
   f.Enable();
-  // The foreground watchdog has only the last snapshot if callbacks stop.
+  // 回调停止后，前台看门狗只能看到最后一个快照。
   f.axis.InvalidateSample(f.sample);
   f.axis.InvalidateSample(f.sample);
   Check(f.axis.status().fault == AxisFault::kSample && !f.axis.status().position.valid &&
@@ -233,6 +240,7 @@ void TestMissingCallbackAndUncalibratedClear() {
 void TestRemoteTimeoutAcrossWrap() {
   auto config = MotorConfig();
   config.command_timeout_ms = 2;
+  // 从 TIM2 回绕前约 1.1 ms 开始，使命令超时窗口跨越计数器回绕。
   AxisFixture f(config, UINT32_MAX - 22U * 8500U);
   Check(f.Request(AxisRequestKind::kStartCurrent, 0.0f, true), "start remote current mode before a tick wrap");
   f.Enable();
@@ -369,6 +377,7 @@ void TestSlowTrajectoryAtDifferentLoopRates() {
     AxisFixture f(config, 0, kCounts - 1);
     Check(f.Request(AxisRequestKind::kStartPosition), "start a very slow profile near encoder zero");
     f.Enable();
+    // 目标略大于一个编码器计数（1/16384 圈），迫使增量跨过零位。
     Check(f.Request(AxisRequestKind::kMove, 0.000065f), "profile eventually crosses encoder zero");
     for (unsigned j = 0; j < hz * 7; ++j) {
       const float previous_position_error = f.axis.status().following_position_error_turns;
@@ -499,6 +508,7 @@ void TestLoopTiming() {
     auto last_update = start;
     float previous = f.axis.status().current.iq_target_a;
     unsigned updates = 0;
+    // 外环 1 kHz 由累计实际载波时间触发，允许一个 PWM 周期的抖动。
     while (f.sample.current_tick - start < G431_TIM2_HZ / 10) {
       Check(f.Step().commit, "current loop continues between scheduled outer steps");
       const float target = f.axis.status().current.iq_target_a;
@@ -535,8 +545,7 @@ void TestEncoderCalibration() {
   float previous_angle = 0.0f;
   unsigned off_samples = 0;
   for (unsigned i = 0; i < 30000 && f.axis.status().state == AxisState::kCalibration; ++i) {
-    // An ideal rotor follows the applied space vector. The encoder adds sensor
-    // zero offset, quantization and a small periodic angular error.
+    // 理想转子跟随施加的空间矢量；编码器额外引入零偏、量化和小幅周期误差。
     const float rotor_turns = electrical_turns / config.pole_pairs + rotor_offset_turns;
     const float sensor_turns = rotor_turns + 0.001f * std::sin(kTwoPi * rotor_turns);
     f.sample.encoder_raw = static_cast<uint16_t>(std::lround(sensor_turns * kCounts)) & (kCounts - 1);
@@ -577,6 +586,7 @@ void TestEncoderCalibration() {
   f.Enable();
 }
 
+// 诊断查询与请求拒绝必须返回同一个阻塞原因，并且不得改变轴状态。
 void CheckBlocked(AxisFixture& f, const AxisRequest& request, const char* expected) {
   const auto before = f.axis.status();
   const char* query = f.axis.ReadyBlocker(request, f.sample);
@@ -599,6 +609,7 @@ void TestReadyDiagnosis() {
   config.calibration_current_a = 1.0f;
   config.calibration_voltage_v = 0.5f;
   AxisFixture f(config);
+  // 按 DriveBlocker 的检查顺序逐项破坏一个条件，确认只命中对应原因。
   f.sample.running = false;
   CheckBlocked(f, current, "sample_stale");
   f.sample.running = true;

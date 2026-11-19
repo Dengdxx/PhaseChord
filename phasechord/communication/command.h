@@ -18,6 +18,10 @@ typedef enum {
   COMMAND_REFERENCE, COMMAND_FEEDFORWARD, COMMAND_MOTION, COMMAND_READY
 } CommandKind;
 
+/* Command_Parse 的输出。COMMAND_INVALID 表示解析失败，其余字段均为零；
+ * phase/gain_a_per_count 仅用于 COMMAND_GAIN（phase 0–2 对应 A/B/C 相）；
+ * name 为命令的名称参数（如 get 的键、cal 的动作），无名称参数时为空串；
+ * values 按命令顺序保存数值参数，单位随命令而定，未使用的项为零。 */
 typedef struct {
   CommandKind kind;
   unsigned phase;
@@ -26,7 +30,11 @@ typedef struct {
   float values[4];
 } Command;
 
-/* Foreground only. Rejects trailing tokens and non-finite numeric values. */
+/* 解析一行 ASCII 命令。由前台传入以 NUL 结尾的 line，返回值自带名称和参数。
+ * 行内以空白分隔、大小写敏感，CR/LF 可作行尾；参数个数和数值格式必须完全匹配。
+ * gain 只接受 a/b/c 相和非零增益。空行、未知命令、参数不匹配、词长超过 39 个字符、
+ * 超过 6 个词或数字含无效后缀或非有限值时，返回零初始化的 COMMAND_INVALID。
+ * 轴状态和参数量程由调用方检查。 */
 Command Command_Parse(const char *line);
 
 #ifdef __cplusplus

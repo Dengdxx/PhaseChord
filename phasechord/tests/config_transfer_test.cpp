@@ -1,3 +1,4 @@
+// 配置传输测试：覆盖快照/分块读写/应用流程、版本守卫、预览失效、记录校验和失败回滚。
 #include "app/config_transfer.hpp"
 
 #include <algorithm>
@@ -11,6 +12,7 @@ namespace {
 
 using Record = std::array<std::uint8_t, phasechord::kConfigRecordSize>;
 
+// 应用回调注入：idle 模拟前台空闲，reject_next 让下一次 apply 失败以测试回滚。
 phasechord::AxisConfig active;
 bool idle = true;
 unsigned applies = 0;
@@ -47,6 +49,7 @@ std::string Hex(const std::uint8_t* data, std::size_t count) {
 
 void Snapshot(phasechord::ConfigTransfer& transfer, unsigned revision, const Record& expected) {
   assert(Command(transfer, "cfg snapshot").find("\"revision\":" + std::to_string(revision)) != std::string::npos);
+  // 快照以 48 字节分块读回，逐块与期望记录比较。
   for (std::size_t offset = 0; offset < expected.size(); offset += 48) {
     const auto chunk = Hex(expected.data() + offset, std::min<std::size_t>(48, expected.size() - offset));
     assert(Command(transfer, "cfg read " + std::to_string(offset)).find(chunk) != std::string::npos);
@@ -65,6 +68,7 @@ void Upload(phasechord::ConfigTransfer& transfer, const Record& record) {
 int main() {
   phasechord::ConfigTransfer transfer;
   char reply[100];
+  // 非 cfg 前缀的命令不由配置传输处理。
   assert(!transfer.Handle("set can_node_id 2", reply, sizeof(reply), active, Ready, Apply));
   active.can_node_id = 23;
   active.encoder_correction[255] = -17;
@@ -79,6 +83,7 @@ int main() {
   phasechord::ConfigEncodeRecord(replacement, target.data());
 
   Snapshot(transfer, 0, original);
+  // 上传只允许在轴空闲时开始。
   idle = false;
   assert(Command(transfer, "cfg begin 0").find("requires idle") != std::string::npos);
   idle = true;
@@ -86,12 +91,14 @@ int main() {
   assert(Command(transfer, "cfg apply").find("incomplete") != std::string::npos);
   assert(Command(transfer, "cfg write 1 ff").find("offset") != std::string::npos);
   assert(active.can_node_id == 23 && applies == 0);
+  // 外部修改使旧快照失效，revision 递增。
   transfer.Changed();
   assert(Command(transfer, "cfg apply").find("missing") != std::string::npos);
 
   Snapshot(transfer, 1, original);
   assert(Command(transfer, "cfg begin 0").find("preview changed") != std::string::npos);
   Ok(transfer, "cfg begin 1");
+  // CRC 或配置校验失败时不得应用候选记录。
   auto corrupt = target;
   corrupt.back() ^= 1;
   Upload(transfer, corrupt);
@@ -120,6 +127,7 @@ int main() {
   Ok(transfer, "cfg begin 1");
   Upload(transfer, target);
   reject_next = true;
+  // 应用回调拒绝时回滚到旧配置，回滚本身也算一次应用。
   assert(Command(transfer, "cfg apply").find("restored previous configuration") != std::string::npos);
   assert(active.can_node_id == 23 && applies == 2);
   Snapshot(transfer, 2, original);

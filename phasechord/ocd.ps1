@@ -1,6 +1,7 @@
-﻿# OpenOCD 烧录 / 擦除
-# 用法：.\ocd.ps1 flash [elf 路径]  |  .\ocd.ps1 erase
-# 环境变量：OPENOCD（默认 openocd）、ELF（默认为固件工程 build/Debug/phasechord.elf）
+﻿# 通过 SWD 烧录或擦除 STM32G431。OPENOCD 可指定可执行文件，默认从 PATH 查找 openocd。
+# .\ocd.ps1 flash [ELF 路径] 烧录、校验并复位。省略路径时先读 ELF 环境变量，
+# 再用脚本目录下的 build/Debug/phasechord.elf。
+# .\ocd.ps1 erase 擦除整片内部 Flash，包括末尾两页的持久配置。
 param(
     [string]$Command,
     [string]$Elf
@@ -20,7 +21,7 @@ switch ($Command) {
         if (-not (Test-Path -LiteralPath $Elf -PathType Leaf)) {
             throw "找不到固件：$Elf"
         }
-        # openocd 的 Tcl 会把反斜杠当转义符，路径统一转成正斜杠
+        # OpenOCD 的 Tcl 会把 Windows 路径中的反斜杠当作转义符。
         $Elf = $Elf -replace '\\', '/'
         & $openocd @cfg -c "program `"$Elf`" verify reset exit"
     }

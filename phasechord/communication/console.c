@@ -3,16 +3,18 @@
 
 #include <string.h>
 
+/* 容量取定值以保证接收路径有界：256 字节接收环、127 字符行长、1536 字节回复缓冲
+ * （最大 status 回复留有余量）；缓冲区都在静态区，不占用中断栈。 */
 enum { RX_CAPACITY = 256, LINE_CAPACITY = 128, TX_CAPACITY = 1536 };
 static uint8_t rx_byte;
 static char rx_buffer[RX_CAPACITY];
-static volatile uint16_t rx_head, rx_tail;
+static volatile uint16_t rx_head, rx_tail; /* 中断只写 head，前台只写 tail。 */
 static volatile uint32_t rx_errors;
-static volatile uint8_t rx_resync;
+static volatile uint8_t rx_resync;        /* 置位表示缓冲内容已不可信，丢到下一行。 */
 static char line[LINE_CAPACITY];
 static size_t line_length;
-static uint8_t discard_line;
-static char tx_buffer[TX_CAPACITY];
+static uint8_t discard_line;              /* 当前行超长或含非法字符，行尾只回错误。 */
+static char tx_buffer[TX_CAPACITY];       /* 单条 DMA 回复；tx_busy 期间不可改写。 */
 static volatile uint8_t tx_busy;
 
 void Console_Init(void) {
@@ -25,12 +27,14 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *uart) {
   if (uart != &huart1) { return; }
   const uint16_t next = (uint16_t)((rx_head + 1U) % RX_CAPACITY);
   if (next == rx_tail) {
+    /* 环满时丢弃本字节并标记重同步：已缓存的内容可能是半条命令，不能继续执行。 */
     ++rx_errors;
     rx_resync = 1;
   } else {
     rx_buffer[rx_head] = (char)rx_byte;
     rx_head = next;
   }
+  /* 每次完成回调都重新申请一个字节，否则这次单字节接收结束后就没有新的回调。 */
   (void)HAL_UART_Receive_IT(&huart1, &rx_byte, 1);
 }
 
@@ -40,18 +44,20 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *uart) {
 
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *uart) {
   if (uart != &huart1) { return; }
+  /* 错误可能已丢字节，标记重同步；HAL 已停止发送时即可释放 DMA 缓冲区。 */
   ++rx_errors;
   rx_resync = 1;
   if (uart->gState == HAL_UART_STATE_READY) { tx_busy = 0; }
-  /* HAL aborts reception on overrun; restart only after it becomes ready. */
+  /* HAL 在过载等错误后会中止接收；只有回到 READY 才能重新挂起接收。 */
   if (uart->RxState == HAL_UART_STATE_READY) {
     (void)HAL_UART_Receive_IT(uart, &rx_byte, 1);
   }
 }
 
-/* Consume the byte and its receive-error state together. An IRQ may otherwise
- * report a dropped character while Poll is assembling a command. */
+/* 在同一临界区里取字节并读取重同步状态。否则中断可能在两者之间报告丢字符，
+ * 让 Poll 继续用已不完整的缓冲拼命令。无字节返回 -1，需重同步返回 -2。 */
 static int ReadByte(void) {
+  /* 保存并恢复原 PRIMASK，不假设调用上下文一定开着中断。 */
   const uint32_t mask = __get_PRIMASK();
   __disable_irq();
   int result = -1;
@@ -68,19 +74,23 @@ static int ReadByte(void) {
 }
 
 void Console_Poll(void) {
+  /* 若初始化或错误回调未能挂起接收，由前台在 HAL 回到 READY 时补挂。 */
   if (huart1.RxState == HAL_UART_STATE_READY) {
     (void)HAL_UART_Receive_IT(&huart1, &rx_byte, 1);
   }
+  /* 上一帧回复尚未发完时不改写 tx_buffer，也不消费新行。 */
   if (tx_busy) { return; }
   for (;;) {
     const int ch = ReadByte();
     if (ch == -1) { return; }
     if (ch == -2) {
+      /* 缓冲内容已不可信：丢弃当前行，到行尾只回一条错误。 */
       line_length = 0;
       discard_line = 1;
       continue;
     }
     if (ch == '\r' || ch == '\n') {
+      /* 空行忽略；超长或被中断打断的行不执行，统一回一条错误 JSON。 */
       if (discard_line) {
         discard_line = 0;
         line_length = 0;
@@ -94,12 +104,14 @@ void Console_Poll(void) {
       tx_busy = 1;
       if (HAL_UART_Transmit_DMA(&huart1, (uint8_t *)tx_buffer,
                                (uint16_t)strlen(tx_buffer)) != HAL_OK) {
+        /* 启动失败就释放缓冲并计入接收错误；不重试，上层会因收不到回复而报错。 */
         tx_busy = 0;
         ++rx_errors;
       }
       return;
     }
     if (discard_line) { continue; }
+    /* 只接受可打印 ASCII：退格删除末尾，其它控制字符使整行作废。 */
     if (ch == '\b' || ch == 127) {
       if (line_length) { --line_length; }
     } else if (ch >= 32 && ch < 127) {

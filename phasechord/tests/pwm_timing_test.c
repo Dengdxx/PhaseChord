@@ -1,3 +1,4 @@
+/* PWM 时序测试：覆盖支持载波率、TIM2 回绕比较、死区编码边界和采样/截止余量校验。 */
 #include "board/pwm_timing.h"
 
 #include <assert.h>
@@ -5,6 +6,7 @@
 
 static G431_PwmConfig DefaultConfig(void)
 {
+  /* 20 kHz、200 ns 死区、2 us 截止余量、0.9 采样位置、15% 最小占空比。 */
   return (G431_PwmConfig){20000, 200, 2000, 0.9f, 0.15f};
 }
 
@@ -17,10 +19,12 @@ static void TestRatesAndTickWrap(void)
     G431_PwmConfig config = DefaultConfig();
     config.pwm_hz = rates[i];
     G431_PwmTiming timing;
+    /* 中心对齐模式下 period = 2 * ARR。 */
     assert(G431_PwmMakeTiming(&config, &timing));
     assert(timing.period == periods[i] && timing.arr * 2 == periods[i]);
     assert(timing.deadtime_code == 34);
 
+    /* 捕获时刻接近 UINT32_MAX，截止点和中点均跨越回绕。 */
     const uint32_t capture = UINT32_MAX - 32;
     const uint32_t cutoff = capture + timing.cutoff_offset;
     const uint32_t midpoint = G431_PwmMidpoint(&timing, capture);
@@ -39,6 +43,7 @@ static void TestDeadtimeAndAperture(void)
   G431_PwmConfig config = DefaultConfig();
   config.min_duty = 0.45f;
   G431_PwmTiming timing;
+  /* 覆盖 DTG 四段编码的换段起点（127/128、255、505 tick）与最大死区。 */
   const uint32_t deadtime_ns[] = {747, 748, 1495, 2965, 5929};
   const uint32_t code[] = {0x7f, 0x80, 0xc0, 0xe0, 0xff};
   for (unsigned i = 0; i < sizeof(deadtime_ns) / sizeof(deadtime_ns[0]); ++i)
@@ -59,7 +64,7 @@ static void TestDeadtimeAndAperture(void)
   config.pwm_hz = 40000;
   config.deadline_margin_ns = 8000;
   assert(!G431_PwmMakeTiming(&config, &timing));
-  config.deadline_margin_ns = 6870;  /* Leaves 681 ticks, shorter than ADC and SPI alone. */
+  config.deadline_margin_ns = 6870;  /* 采样点减去截止和写保护后只剩 681 tick，短于 ADC 与 SPI 采集所需。 */
   assert(!G431_PwmMakeTiming(&config, &timing));
   config = DefaultConfig();
   config.sample_fraction = NAN;

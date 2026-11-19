@@ -2,21 +2,32 @@
 #include "app/axis_controller.hpp"
 
 namespace phasechord {
+// 单个录波样本。tick 为 ADC 触发的 TIM2 捕获值，cycle 为 PWM 周期计数。
 struct TraceRecord {
   uint32_t tick, cycle;
   float ia, ib, id, iq, iq_ref, da, db, dc, position, velocity;
+  // position 是机械位置的单圈小数部分 [0, 1)，速度和加速度分别以圈/s 和圈/s² 计。
+  // position_error 为实测减规划的位置误差，单位为圈。
   float reference_velocity, reference_acceleration, position_error;
+  // state/fault 保存 AxisState/AxisFault 的数值；后两项为上次电流环输出的限幅标志。
   uint8_t state, fault, voltage_limited, current_limited;
 };
+// 64 点一次性录波：Arm 后按固定抽点采样，装满即停止，读取不阻塞快环。
+// Sample 由采样中断调用；前台访问该对象时须持有 G431_ControlLock。
 class TraceCapture {
  public:
   static constexpr unsigned kSize = 64;
+  // decimation 为每多少个控制周期存一点（1 表示每个周期都存），范围 1–10000。
+  // wait_for_command 为 true 时从 Trigger 后的首个控制周期开始，否则从下个控制周期开始。
+  // 已有活动采集时返回 false；等待触发期间仍可重新 Arm，并丢弃上一轮未读数据。
   bool Arm(unsigned decimation, bool wait_for_command) {
     if (decimation == 0 || decimation > 10000 || active_) { return false; }
     decimation_ = decimation; skip_ = 0; count_ = 0;
     waiting_ = wait_for_command; active_ = !wait_for_command; return true;
   }
+  // 只对等待触发的采集有效；已开始或已结束的采集调用无副作用。
   void Trigger() { if (waiting_) { waiting_ = false; active_ = true; } }
+  // 在采样中断按抽点比例写入；缓冲写满后自动停止，避免覆盖未读数据。
   void Sample(const G431_Snapshot& sample, const AxisStatus& axis) {
     if (!active_ || skip_++ % decimation_) { return; }
     const auto& c = axis.current;
@@ -28,11 +39,13 @@ class TraceCapture {
       static_cast<uint8_t>(c.voltage_limited), static_cast<uint8_t>(c.current_limited)};
     if (count_ == kSize) { active_ = false; }
   }
+  // 仅在采集完成（既不活动也不等待）后按下标读取；否则返回 false，不修改 out。
   bool Read(unsigned index, TraceRecord& out) const {
     if (active_ || waiting_ || index >= count_) { return false; }
     out = records_[index]; return true;
   }
   unsigned count() const { return count_; }
+  // true 表示本轮采集已结束且至少有一个样本，可以开始 Read。
   bool ready() const { return !active_ && !waiting_ && count_ != 0; }
  private:
   TraceRecord records_[kSize]{};

@@ -23,11 +23,14 @@ phasechord::TraceCapture trace;
 bool started, config_loaded, config_error, zero_requested;
 const phasechord::ConfigFlashIo flash{nullptr, ConfigFlash_Read, ConfigFlash_Erase, ConfigFlash_Program};
 
+// CORDIC 接收 angle/π 的 Q1.31 编码，先读 cos 再读 sin。
 phasechord::ServoSinCos HardwareSinCos(float radians) {
   constexpr float pi = 3.14159265358979323846f;
+  // 估计器的电角度已归一化到 [0, 2π)，减一次 2π 即可折回 [-π, π)。
   if (radians >= pi) { radians -= 2.0f * pi; }
   CORDIC->WDATA = static_cast<uint32_t>(static_cast<int32_t>(radians * (2147483648.0f / pi)));
   const uint32_t start = TIM2->CNT;
+  // 超过 100 个 TIM2 计数（约 0.6 µs）时返回 NaN；电流环会拒绝非有限的角度结果。
   while ((CORDIC->CSR & CORDIC_CSR_RRDY) == 0) {
     if (TIM2->CNT - start > 100) { return {NAN,NAN}; }
   }
@@ -42,6 +45,7 @@ struct Observation {
   unsigned trace_count;
   bool fresh, trace_ready;
 };
+// 前台一致性快照：在控制锁内拷贝板层采样、轴状态和录波计数，锁外判断新鲜度。
 Observation Observe() {
   Observation o{};
   const uint32_t mask = G431_ControlLock();
@@ -51,12 +55,16 @@ Observation Observe() {
   o.trace_count = trace.count(); o.trace_ready = trace.ready();
   const uint32_t now = TIM2->CNT;
   G431_ControlUnlock(mask);
+  // 距最近一次触发达到 3 个 PWM 周期即视为采集中断。
   o.fresh = o.sample.running && o.sample.current_tick_valid &&
     now - o.sample.current_tick < 3U * o.sample.pwm_period_ticks;
+  // 采集中断后旧位置不能作为前台判断依据。
   if (!o.fresh) { o.axis.position.valid = false; }
   return o;
 }
 
+// 按 ADC 码上升方向设置 A/B 比较器阈值；负增益时对应负电流侧。
+// 未设过流阈值或任一相零偏无效时跳过设置并返回 true，不撤销已有断桥阈值。
 bool ConfigureBreak() {
   if (!(config.trip_current_a > 0.0f) || (config.current_zero_valid_mask & 3U) != 3U) { return true; }
   const float a = config.current_offset_counts[0] + config.trip_current_a / std::abs(config.current_gain_a_per_count[0]);
@@ -65,7 +73,9 @@ bool ConfigureBreak() {
     G431_IO_ConfigureBreak(static_cast<uint16_t>(a), static_cast<uint16_t>(b));
 }
 
+// 暂停采集后重配板层和控制器；一旦暂停成功，即使重配失败也尝试恢复采集。
 bool ApplyConfig(bool invalidate_transfer = true) {
+  // 传输通道在应用配置时仍需保留自己的缓存。
   if (invalidate_transfer) { config_transfer.Changed(); }
   if (!axis.idle() || !phasechord::ConfigValid(config) || !G431_IO_Pause()) { return false; }
   const G431_PwmConfig pwm{config.pwm_hz, config.deadtime_ns, config.deadline_margin_ns,
@@ -82,6 +92,7 @@ bool ApplyConfig(bool invalidate_transfer = true) {
   return !config_error;
 }
 
+// 校零请求待收尾时，板层零偏尚未同步到配置，不能传输配置。
 bool ConfigTransferReady() {
   return started && axis.idle() && !axis.calibration_pending() && !zero_requested;
 }
@@ -90,6 +101,7 @@ bool ApplyTransferredConfig() {
   return ApplyConfig(false) && Can_Init(config.can_node_id);
 }
 
+// 采集完成、超时或取消后，只采纳板层已确认的零偏；增益沿用板层当前设置。
 void CopyOffsets(const G431_Snapshot& s) {
   config_transfer.Changed();
   config.current_zero_valid_mask = 0;
@@ -102,22 +114,26 @@ void CopyOffsets(const G431_Snapshot& s) {
   }
 }
 
+// 这些请求共用启动检查；直接 PWM 测试另有独立的前置条件。
 bool IsDriveStart(const phasechord::AxisRequest& request) {
   return request.kind == phasechord::AxisRequestKind::kStartCurrent ||
     request.kind == phasechord::AxisRequestKind::kStartPosition ||
     request.kind == phasechord::AxisRequestKind::kCalibrate;
 }
 
+// 启动前的全局配置障碍：配置错误或板层尚未运行。
 const char* DriveConfigBlocker() {
   if (config_error) { return "config_error"; }
   return started ? nullptr : "board_not_running";
 }
 
+// 在控制锁内取得请求用快照，触发超期时同步清除快照中的 running 标记。
 void GetRequestSample(G431_Snapshot& s) {
   G431_IO_GetSnapshot(&s);
   if (TIM2->CNT - s.current_tick >= 3U * s.pwm_period_ticks) { s.running = false; }
 }
 
+// 前台命令入口，在控制锁内读取快照并提交请求。启动或校准时优先报告控制器的拒绝原因。
 bool Dispatch(const phasechord::AxisRequest& request, const char** blocker = nullptr) {
   const bool drive_start = IsDriveStart(request);
   if (drive_start || request.kind == phasechord::AxisRequestKind::kPwmTest) {
@@ -126,11 +142,13 @@ bool Dispatch(const phasechord::AxisRequest& request, const char** blocker = nul
       return false;
     }
   }
+  // 急停先直接关输出，再走状态机锁存故障。
   if (request.kind == phasechord::AxisRequestKind::kEmergencyStop) { G431_IO_DisableOutputs(); }
   const uint32_t mask = G431_ControlLock();
   G431_Snapshot s;
   GetRequestSample(s);
   if (request.kind == phasechord::AxisRequestKind::kClear) {
+    // 先锁存板层故障，避免清除板层后轴漏记故障；再用新快照判断轴是否可清故障。
     if (s.fault != G431_FAULT_NONE) { axis.Trip(phasechord::AxisFault::kBoard,s); }
     if (!G431_IO_ClearFault()) { G431_ControlUnlock(mask); return false; }
     GetRequestSample(s);
@@ -146,6 +164,7 @@ bool Dispatch(const phasechord::AxisRequest& request, const char** blocker = nul
       request.kind == phasechord::AxisRequestKind::kMove || request.kind == phasechord::AxisRequestKind::kVelocity ||
       request.kind == phasechord::AxisRequestKind::kStop || request.kind == phasechord::AxisRequestKind::kEmergencyStop ||
       request.kind == phasechord::AxisRequestKind::kPwmTest || request.kind == phasechord::AxisRequestKind::kCalibrate)) {
+    // 启动模式本身不触发录波；等待实际运动指令或直接改变输出的动作。
     trace.Trigger();
   }
   if (axis.idle() || axis.status().state == phasechord::AxisState::kFault) { G431_IO_DisableOutputs(); }
@@ -153,6 +172,7 @@ bool Dispatch(const phasechord::AxisRequest& request, const char** blocker = nul
   return accepted;
 }
 
+// 只查询不执行：返回首个阻塞原因；板层输出阻塞作为后备原因。
 const char* QueryReady(const phasechord::AxisRequest& request) {
   if (const char* reason = DriveConfigBlocker()) { return reason; }
   const uint32_t mask = G431_ControlLock();
@@ -168,6 +188,7 @@ void Ack(char* reply, size_t capacity, bool ok) {
   std::snprintf(reply, capacity, ok ? "{\"ok\":true}\n" :
     "{\"ok\":false,\"error\":\"invalid command, state, sample or parameter; inspect status\"}\n");
 }
+// 命令参数使用的计数/索引：必须是非负整数且不超过上限。
 bool Integer(float value, unsigned maximum) {
   return value >= 0.0f && value <= maximum && value == std::floor(value);
 }
@@ -199,6 +220,7 @@ extern "C" void Axis_Poll(void) {
   G431_IO_Poll();
   const auto observation = Observe();
   if (!observation.fresh || observation.sample.fault != G431_FAULT_NONE) {
+    // 初次观察已解锁，采样可能恢复；重新取快照再决定是否锁存故障或作废位置。
     const uint32_t mask = G431_ControlLock();
     G431_Snapshot current;
     G431_IO_GetSnapshot(&current);
@@ -213,11 +235,13 @@ extern "C" void Axis_Poll(void) {
     config_error = !ConfigureBreak();
     zero_requested = false;
   }
+  // 校准完成且空闲时应用结果并重配板层。
   if (axis.idle() && axis.ConsumeCalibration(config)) { config_error = !ApplyConfig(); }
   Can_Poll();
   Console_Poll();
 }
 
+// 开桥和提交仍可能被优先级更高的板层保护拒绝，须在失败后锁存故障并关桥。
 extern "C" void G431_IO_OnSample(const G431_Snapshot* sample) {
   const auto output = axis.Step(*sample, HardwareSinCos);
   if (output.disable) { G431_IO_DisableOutputs(); }
@@ -230,9 +254,11 @@ extern "C" void G431_IO_OnSample(const G431_Snapshot* sample) {
     axis.Trip(G431_IO_GetFault() == G431_FAULT_NONE ? phasechord::AxisFault::kControl : phasechord::AxisFault::kBoard, *sample);
     G431_IO_DisableOutputs();
   }
+  // 录波保留本拍采样和命令值，不代表 CCR 已生效。
   trace.Sample(*sample, axis.status());
 }
 
+// STATUS 由 CAN 层回报状态，不进入控制器，因此不会刷新远程命令时限。
 extern "C" bool Axis_CanCommand(uint8_t opcode, float value) {
   phasechord::AxisRequest r{phasechord::AxisRequestKind::kHeartbeat};
   r.value = value; r.remote = true;
@@ -253,6 +279,7 @@ extern "C" bool Axis_CanCommand(uint8_t opcode, float value) {
   }
   return Dispatch(r);
 }
+// Iq 取状态缓存中的电流环读数；字节 2、3 留给 CAN 层填命令回执。
 extern "C" void Axis_CanFeedback(uint8_t data[8]) {
   const auto o = Observe();
   data[0] = static_cast<uint8_t>(o.axis.state);
@@ -265,6 +292,7 @@ extern "C" void Axis_CanFeedback(uint8_t data[8]) {
 }
 
 extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
+  // 先交给配置传输通道；它不处理时才按普通命令解析。
   if (config_transfer.Handle(line, reply, capacity, config, ConfigTransferReady, ApplyTransferredConfig)) { return; }
   const Command c = Command_Parse(line);
   phasechord::AxisRequest request{phasechord::AxisRequestKind::kHeartbeat};
@@ -286,6 +314,7 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
       return;
     }
     case COMMAND_READY:
+      // 查询启动/校准就绪；只返回首个阻塞原因，不使能 PWM。
       if (!StartName(c.name, request)) {
         request.kind = phasechord::AxisRequestKind::kCalibrate;
         request.calibration = CalibrationName(c.name);
@@ -350,6 +379,7 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
     }
     case COMMAND_SET:
     case COMMAND_GAIN: {
+      // 配置校验或应用失败时尝试恢复旧配置；后续 CAN 初始化失败不回滚。
       if (!axis.idle() || axis.calibration_pending() || zero_requested) { break; }
       const auto previous = config;
       char gain_key[] = "gain_a";
@@ -360,10 +390,11 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
       break;
     }
     case COMMAND_ZERO:
+      // 关桥不保证实际电流为零，发出 zero 前应先确认；结果由 Axis_Poll 收尾。
       ok = axis.idle() && !axis.calibration_pending() && G431_IO_RequestZero(); zero_requested |= ok; break;
     case COMMAND_SAVE:
       if (axis.idle() && !axis.calibration_pending() && !zero_requested && G431_IO_Pause()) {
-        // Flash operations interrupt encoder tracking; a single-turn sensor cannot recover lost turns.
+        // Flash 操作会中断编码器跟踪；单圈传感器无法恢复丢失的圈数。
         G431_Snapshot paused_sample;
         G431_IO_GetSnapshot(&paused_sample);
         axis.InvalidateSample(paused_sample);
@@ -393,6 +424,7 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
     case COMMAND_CLEAR: request.kind=phasechord::AxisRequestKind::kClear; ok=Dispatch(request); break;
     case COMMAND_PING: ok=Dispatch(request); break;
     case COMMAND_PWM:
+      // 转成整数毫秒前拒绝小数；非零时长与占空比由控制器检查。
       if (!Integer(c.values[3],10000) || !(config.trip_current_a > 0.0f)) break;
       request.kind=phasechord::AxisRequestKind::kPwmTest; request.duration_ms=(uint32_t)c.values[3];
       for(unsigned i=0;i<3;++i) request.duty[i]=c.values[i];
@@ -400,6 +432,7 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
     case COMMAND_CALIBRATE:
       if (!std::strcmp(c.name,"status")) {
         phasechord::ResistanceDiagnostics d;
+        // 在控制锁内拷贝，避免与快环并发读写。
         const uint32_t mask = G431_ControlLock();
         G431_CopyAligned(&d, &axis.resistance_diagnostics(), sizeof(d));
         G431_ControlUnlock(mask);

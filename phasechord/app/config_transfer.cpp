@@ -8,9 +8,11 @@
 namespace phasechord {
 namespace {
 
+// 每块的原始字节数上限；十六进制字段占实际块长的两倍。
 constexpr std::size_t kChunkSize = 48;
 constexpr char kHex[] = "0123456789abcdef";
 
+// 取下一个以空格或制表符分隔的字段；前导空白被跳过，行尾返回空串。
 std::string_view Take(std::string_view& line) {
   const auto first = line.find_first_not_of(" \t");
   if (first == line.npos) { line = {}; return {}; }
@@ -21,6 +23,7 @@ std::string_view Take(std::string_view& line) {
   return token;
 }
 
+// 只接受十进制数字；溢出 uint32 或含其他字符时返回 false。
 bool Unsigned(std::string_view token, std::uint32_t& value) {
   if (token.empty()) { return false; }
   value = 0;
@@ -33,6 +36,7 @@ bool Unsigned(std::string_view token, std::uint32_t& value) {
   return true;
 }
 
+// 只接受小写 a–f；大写字母按非法字符拒绝，传输端须输出小写十六进制。
 int HexDigit(char ch) {
   if (ch >= '0' && ch <= '9') { return ch - '0'; }
   if (ch >= 'a' && ch <= 'f') { return ch - 'a' + 10; }
@@ -46,6 +50,8 @@ void ConfigTransfer::Changed() {
   mode_ = Mode::kIdle;
 }
 
+// 先把旧配置编码进 record_ 作为回滚副本，再应用候选配置。
+// 若回滚应用也失败，内存中的配置与硬件状态可能不一致。
 const char* ConfigTransfer::Apply(AxisConfig& config, bool (*apply)()) {
   AxisConfig candidate;
   if (!ConfigDecodeRecord(record_.data(), candidate)) { return "invalid configuration record"; }
@@ -63,6 +69,7 @@ bool ConfigTransfer::Handle(const char* request, char* reply, std::size_t capaci
                             AxisConfig& config, bool (*ready)(), bool (*apply)()) {
   std::string_view line(request);
   if (Take(line) != "cfg") { return false; }
+  // 依次取操作、参数与数据；多出的字段一律视为非法，避免静默忽略拼写错误。
   const auto operation = Take(line);
   const auto argument = Take(line);
   const auto data = Take(line);
@@ -78,12 +85,14 @@ bool ConfigTransfer::Handle(const char* request, char* reply, std::size_t capaci
   if (extra) { return tell("invalid configuration transfer command"); }
 
   if ((operation == "snapshot" || operation == "defaults") && argument.empty()) {
+    // 上传未完成时保留暂存记录，要求客户端先 abort，避免一次误操作丢失已传数据。
     if (mode_ == Mode::kUpload) { return tell("configuration upload in progress; use cfg abort if abandoned"); }
     static constexpr AxisConfig defaults;
     const bool live = operation == "snapshot";
     ConfigEncodeRecord(live ? config : defaults, record_.data());
     mode_ = live ? Mode::kSnapshot : Mode::kDefaults;
     cursor_ = 0;
+    // revision 供客户端在 begin 时回传，确保上传基于未被其他写入改动的预览。
     std::snprintf(reply, capacity,
                   "{\"ok\":true,\"version\":%lu,\"size\":%zu,\"chunk\":%zu,\"revision\":%lu}\n",
                   static_cast<unsigned long>(kConfigVersion), record_.size(), kChunkSize,
@@ -97,6 +106,7 @@ bool ConfigTransfer::Handle(const char* request, char* reply, std::size_t capaci
 
   std::uint32_t number;
   if (operation == "begin" && data.empty() && Unsigned(argument, number)) {
+    // 必须已完整读完快照且 revision 未变；ready() 保证轴处于可停机重建的空闲状态。
     if (mode_ != Mode::kSnapshot || cursor_ != record_.size() || number != revision_) {
       return tell("configuration preview changed; read a fresh snapshot");
     }
@@ -109,10 +119,12 @@ bool ConfigTransfer::Handle(const char* request, char* reply, std::size_t capaci
     if (mode_ != Mode::kUpload || cursor_ != record_.size()) {
       return tell("configuration upload missing or incomplete");
     }
+    // 先退出上传态：即使应用失败，也必须重新完整上传才能再次尝试。
     mode_ = Mode::kIdle;
     if (!ready()) { return tell("configuration application requires idle"); }
     return tell(Apply(config, apply));
   }
+  // read/write 只允许顺序访问：请求偏移必须等于当前游标。
   if (!Unsigned(argument, number) || number != cursor_ || number >= record_.size()) {
     return tell("unexpected configuration chunk offset");
   }
@@ -130,6 +142,7 @@ bool ConfigTransfer::Handle(const char* request, char* reply, std::size_t capaci
     cursor_ += count;
     return true;
   }
+  // write 的数据长度必须与本次剩余块一致，短块或长块都拒绝，随后才校验十六进制字符。
   if (operation != "write" || mode_ != Mode::kUpload || data.size() != 2 * count) {
     return tell("invalid configuration chunk");
   }

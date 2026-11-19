@@ -1,9 +1,11 @@
+/* 命令解析测试：覆盖分词、参数个数、有限数值、增益相序与非法输入拒绝。 */
 #include "communication/command.h"
 #include <assert.h>
 #include <math.h>
 #include <string.h>
 
 int main(void) {
+  /* 前后空白与行尾 CRLF 不参与分词。 */
   assert(Command_Parse(" status \r\n").kind == COMMAND_STATUS);
   assert(Command_Parse("zero").kind == COMMAND_ZERO);
   assert(Command_Parse("stop").kind == COMMAND_STOP);
@@ -16,6 +18,7 @@ int main(void) {
   assert(ready.kind == COMMAND_READY && strcmp(ready.name, "commutation") == 0);
   Command c = Command_Parse("gain c -0.0081");
   assert(c.phase == 2 && fabsf(c.gain_a_per_count + 0.0081f) < 1e-8f);
+  /* 非法类别：未知/空命令、缺参、多参、非法相序、零/非有限/溢出数值和尾随字符。 */
   const char *invalid[] = {"", "start", "ready", "ready current extra", "zero extra", "gain", "gain a",
     "gain d 1", "gain a 0", "gain a nan", "gain b inf", "gain a 1e40",
     "gain a 1 x", "gain aa 1", "gain a 0.1x", "gain a 1e-99"};

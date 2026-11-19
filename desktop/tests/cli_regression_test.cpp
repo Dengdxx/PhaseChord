@@ -1,3 +1,4 @@
+// 覆盖原生 CLI 的串口分行解析、诊断命令顺序、零偏增益与配置比较；全部使用假串口和临时文件。
 #include <QCoreApplication>
 #include <QTemporaryDir>
 #include <cmath>
@@ -21,7 +22,7 @@ bool rejects(const std::function<void()>& f) {
   }
 }
 
-// Deliver fragments only when the receiver waits, as a serial driver would.
+// 模拟串口驱动：只在接收方等待读取时交付下一片数据，以覆盖一行 JSON 跨多次 read 的情况。
 class Wire : public QIODevice {
  public:
   Wire() {
@@ -62,6 +63,7 @@ void protocol() {
   expect(exchangeLine(wire, "ping", 50)["ok"] == true && wire.request == "ping\n", "fragmented UART reply");
   expect(rejects([&] { exchangeLine(wire, "status", 10); }), "missing UART reply accepted");
   Rows rows;
+  // 170 MHz 计数按 uint32 回绕；85 000 000 计数为 0.5 s，64 点首末相距 31.5 s。
   for (int i = 0; i < 64; ++i) {
     rows.append({{"tick", qint64(quint32(0xffffff00u + quint32(i) * 85000000u))},
                  {"iq", .2},
@@ -76,6 +78,7 @@ void protocol() {
              std::abs(metrics["iq_error_rms_a"].toDouble() - .1) < 1e-10,
          "duration or RMS across timer rollover");
   rows.clear();
+  // 目标为负，iq 取反；1.12 相对 1 给出 12% 超调，尾部连续进入容差后才算稳定。
   for (double iq : {0., .05, .5, .91, 1.12, .99, 1., 1.}) {
     rows.append({{"tick", qint64(quint32(0xfffffffeu + rows.size()))}, {"iq", -iq}});
   }
@@ -84,6 +87,7 @@ void protocol() {
              std::abs(value(step, "iq_overshoot_a") - .12) < 1e-12 &&
              std::abs(value(step, "iq_settled_in_capture_s") - .005) < 1e-12,
          "signed step timing");
+  // 截掉起始段后无法给出上升时间；在进入容差前结束的采集不能报告稳定时间。
   expect(stepResponse(rows.mid(2), -1, .02, 1000)["iq_rise_10_90_s"].isNull() &&
              stepResponse(rows.first(5), -1, .02, 1000)["iq_settled_in_capture_s"].isNull(),
          "partial step reported full response");
@@ -115,10 +119,12 @@ void diagnostics() {
          "diagnostic command order");
   expect(ready(d, "position")["hint"].toString().contains("torque_constant_nm_per_a"),
          "lost board-specific guidance");
+  // 已知原因映射为含参数名的详细建议；未知原因原样返回，避免吞掉新固件的信息。
   d.reason = "future_sensor";
   expect(ready(d, "position")["hint"] == "future_sensor", "unknown reason was suppressed");
   d.fw = 2;
   d.calls.clear();
+  // fw < 3 的固件不支持 ready 查询，只做 info/status 检查。
   expect(runCli({"doctor", "--port", "COM5"}, d) == 0 && d.calls == QStringList{"info", "status"},
          "legacy firmware queried for readiness");
 }
@@ -128,11 +134,13 @@ void offline(QTemporaryDir& tmp) {
   writeCsv(zero, {raw});
   raw["raw"] = QJsonArray{2048, 1900, 2048};
   writeCsv(known, {raw});
+  // 零点相与已知电流相的原始均值差为 −100 计数，0.9 A 对应 −0.009 A/count。
   expect(std::abs(.9 / (meanRaw(known, 1) - meanRaw(zero, 1)) + .009) < 1e-12, "phase sign");
   auto invalid = [&](Row sample) {
     writeCsv(known, {sample});
     expect(rejects([&] { meanRaw(known, 2); }), "used invalid ADC phase");
   };
+  // 任一相 raw_valid 为 0、adc_range 越界或原始值达到 4095 都必须拒绝，不能静默取均值。
   raw["raw_valid"] = QJsonArray{1, 1, 0};
   invalid(raw);
   raw["raw_valid"] = QJsonArray{1, 1, 1};
@@ -149,6 +157,7 @@ void offline(QTemporaryDir& tmp) {
   writeJson(first, a);
   writeJson(second, b);
   const auto old = compareRuns(first, second, "step");
+  // 旧记录没有运行时参数、动作设置和台架信息；应列入 unrecorded，而不是编造为一致。
   expect(std::abs(old["metrics"]["iq_peak_a"]["delta"].toDouble() - .05) < 1e-12 &&
              old["unrecorded"].toArray().contains("runtime_parameters") &&
              old["unrecorded"].toArray().contains("action_settings"),
@@ -162,6 +171,7 @@ void offline(QTemporaryDir& tmp) {
   writeJson(first, a);
   writeJson(second, b);
   const auto report = compareRuns(first, second, "step");
+  // 参数变化、条件差异和只在一侧出现的指标分开报告，避免把条件差异算成调参效果。
   expect(report["changed_parameters"]["ff"] == QJsonArray{0, 1} &&
              report["unrecorded"].toArray().contains("runtime_parameters.bus_voltage_v") &&
              report["unpaired_metrics"] == QJsonArray{"current_limited_samples"} &&

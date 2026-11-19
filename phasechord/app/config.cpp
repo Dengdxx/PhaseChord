@@ -8,8 +8,11 @@
 namespace phasechord {
 namespace {
 
+// 键值的磁盘/传输类型决定读取时的解释方式与额外的取值约束。
 enum class Kind { kFloat, kUnsigned, kDirection, kRate, kGain, kZeroMask };
 
+// 一个可按名访问的标量：offset 从 AxisConfig 起始处按字节计。
+// minimum/maximum 是字段的通用取值范围，Kind 再附加整数、符号或枚举约束。
 struct Field {
   const char* key;
   std::size_t offset;
@@ -18,12 +21,13 @@ struct Field {
   Kind kind;
 };
 
+// 键名即成员名；PHASE_FIELD 用于数组元素，键名与成员名不同。
 #define FIELD(member, low, high, kind) \
   {#member, offsetof(AxisConfig, member), low, high, Kind::kind}
 #define PHASE_FIELD(key, member, index, low, high, kind) \
   {key, offsetof(AxisConfig, member) + index * sizeof(float), low, high, Kind::kind}
 
-// Both versions place their scalar fields before the two correction tables.
+// 字段顺序也是 v2 标量区的序列化顺序。演进格式时保留旧字段位置，并同步更新版本和读写逻辑。
 constexpr Field kFields[] = {
   FIELD(pwm_hz, 20000, 40000, kRate),
   FIELD(deadtime_ns, 1, G431_PWM_MAX_DEADTIME_NS, kUnsigned),
@@ -115,6 +119,7 @@ void SetAt(AxisConfig& config, const Field& field, T value) {
               sizeof(value));
 }
 
+// 按字段类型从结构体中取值；对外统一为 float，整数与方向也在此转换。
 float FieldValue(const AxisConfig& config, const Field& field) {
   switch (field.kind) {
     case Kind::kFloat:
@@ -127,6 +132,7 @@ float FieldValue(const AxisConfig& config, const Field& field) {
   }
 }
 
+// 先做有限性与范围检查，再按 Kind 排除非整数、零增益、非法方向和非标称 PWM 频率。
 bool FieldValid(const Field& field, float value) {
   if (!std::isfinite(value) || value < field.minimum || value > field.maximum) {
     return false;
@@ -148,10 +154,14 @@ bool FieldValid(const Field& field, float value) {
 }
 
 constexpr std::uint32_t kMagic = 0x4746434b;  // KCFG
+// v1 负载固定为 44 个标量后紧跟两张表（共 944 字节）；v2 在标量区尾部新增字段。
 constexpr std::size_t kV1FieldCount = 44;
+// 提交双字最后写入；只有它落盘，记录才算完整（ASCII "KCOMMIT!"）。
 constexpr std::uint64_t kCommitMarker = 0x2154494d4d4f434b;  // KCOMMIT!
 constexpr std::size_t kDoublewordBytes = 8;
+// 记录从页首开始，提交双字固定在页末双字，二者之间的空间不作数据使用。
 constexpr std::size_t kMarkerOffset = kConfigPageSize - kDoublewordBytes;
+// 头部依次为魔数、版本、负载长度、序号与 CRC；CRC 覆盖 [0,16) 和负载区。
 constexpr std::size_t kCrcOffset = 16;
 constexpr std::size_t kHeaderBytes = 20;
 constexpr std::size_t kFieldCount = sizeof(kFields) / sizeof(kFields[0]);
@@ -181,6 +191,8 @@ void WriteLittleEndian(std::uint8_t* dst, UInt value) {
   }
 }
 
+// 标量按 kFields 顺序写为 32 位小端，随后是 int8 编码器表和 int16 齿槽表。
+// 先转无符号再写，保证负数的补码表示与旧固件一致。
 void Encode(const AxisConfig& config, std::uint8_t* dst) {
   for (const auto& field : kFields) {
     WriteLittleEndian(dst, GetAt<std::uint32_t>(config, field));
@@ -195,6 +207,8 @@ void Encode(const AxisConfig& config, std::uint8_t* dst) {
   }
 }
 
+// v1 负载缺少 v2 的尾部字段，先清为默认值再覆盖旧字段，可避免读到垃圾。
+// 两张表在 v1/v2 中布局相同，均按补码还原有符号值。
 void Decode(AxisConfig& config, const std::uint8_t* src, std::size_t fields) {
   if (fields == kV1FieldCount) { config = AxisConfig{}; }
   for (std::size_t i = 0; i < fields; ++i) {
@@ -212,6 +226,7 @@ void Decode(AxisConfig& config, const std::uint8_t* src, std::size_t fields) {
   }
 }
 
+// CRC-32/ISO-HDLC：反射多项式 0xEDB88320，逐位处理，调用方负责初值与最终异或。
 std::uint32_t UpdateCrc(std::uint32_t crc, const std::uint8_t* data, std::size_t size) {
   for (std::size_t i = 0; i < size; ++i) {
     crc ^= data[i];
@@ -222,17 +237,21 @@ std::uint32_t UpdateCrc(std::uint32_t crc, const std::uint8_t* data, std::size_t
   return crc;
 }
 
+// CRC 字段本身、对齐填充与提交双字都不参与计算；size 是本版本负载长度。
 std::uint32_t RecordCrc(const std::uint8_t* record, std::size_t size) {
   const auto header_crc = UpdateCrc(0xffffffffu, record, kCrcOffset);
   return ~UpdateCrc(header_crc, record + kHeaderBytes, size);
 }
 
+// 一页候选记录：valid 表示提交标记、头部、负载与字段范围全部通过。
 struct Slot {
   unsigned page;
   std::uint32_t sequence;
   bool valid;
 };
 
+// 先查提交双字，未提交或擦除中的页可立即跳过；再核对魔数、版本、长度与 CRC。
+// read 失败（如 ECC 错误）按无效处理，由调用方尝试另一页。
 Slot ReadSlot(const ConfigFlashIo& io, unsigned page, AxisConfig& config,
               std::uint8_t* record) {
   std::uint8_t marker[kDoublewordBytes];
@@ -254,6 +273,8 @@ Slot ReadSlot(const ConfigFlashIo& io, unsigned page, AxisConfig& config,
   return {page, ReadLittleEndian<std::uint32_t>(record + 12), ConfigValid(config)};
 }
 
+// 32 位序号按模差比较，差值在 1..0x7FFFFFFF 内才算更新，可跨 0xFFFFFFFF 回绕。
+// 序号相同或恰差 0x80000000 时保留先遍历到的页 0。
 Slot NewestSlot(const ConfigFlashIo& io, AxisConfig* config, std::uint8_t* record) {
   Slot newest{};
   AxisConfig candidate;
@@ -323,11 +344,14 @@ bool ConfigGet(const AxisConfig& config, const char* key, float& value) {
 
 bool ConfigSet(AxisConfig& config, const char* key, float value) {
   const Field* field = FindField(key);
+  // 零偏有效位由校零流程维护，不能经通用写入通道直接伪造。
   if (field == nullptr || field->kind == Kind::kZeroMask || !FieldValid(*field, value)) {
     return false;
   }
   if (value == FieldValue(config, *field)) { return true; }
 
+  // 换相相位改变后旧标定不再可信：清除换相有效位并关闭依赖相位的齿槽补偿；
+  // 方向翻转还会改变编码器误差表坐标，故同时关闭该表。
   if (field->offset == offsetof(AxisConfig, direction) ||
       field->offset == offsetof(AxisConfig, pole_pairs) ||
       field->offset == offsetof(AxisConfig, electrical_offset_rad)) {
@@ -336,6 +360,7 @@ bool ConfigSet(AxisConfig& config, const char* key, float value) {
     if (field->offset == offsetof(AxisConfig, direction)) { config.encoder_correction_enabled = 0; }
   }
 
+  // 手工改动某相零偏后，该相原有的零点不再成立，清掉对应有效位。
   constexpr auto offset_start = offsetof(AxisConfig, current_offset_counts);
   if (field->offset >= offset_start && field->offset < offset_start + 3 * sizeof(float)) {
     const auto phase = (field->offset - offset_start) / sizeof(float);
@@ -366,6 +391,7 @@ bool ConfigLoad(const ConfigFlashIo& io, AxisConfig& config) {
 bool ConfigSave(const ConfigFlashIo& io, const AxisConfig& config) {
   if (!ConfigValid(config)) { return false; }
 
+  // 写入另一页并递增序号；记录尾部用 0xFF 补齐到双字边界，提交双字最后写。
   constexpr auto aligned_size = (kRecordBytes + kDoublewordBytes - 1) & ~(kDoublewordBytes - 1);
   std::uint8_t record[aligned_size];
   const Slot current = NewestSlot(io, nullptr, record);
@@ -374,6 +400,7 @@ bool ConfigSave(const ConfigFlashIo& io, const AxisConfig& config) {
   ConfigEncodeRecord(config, record, sequence);
   std::memset(record + kRecordBytes, 0xff, aligned_size - kRecordBytes);
 
+  // 擦除后各双字只编程一次；中途失败时该页没有提交标记，加载器会回退到上一页。
   if (!io.erase(io.context, page)) { return false; }
   for (std::size_t offset = 0; offset < aligned_size; offset += kDoublewordBytes) {
     const auto word = ReadLittleEndian<std::uint64_t>(record + offset);

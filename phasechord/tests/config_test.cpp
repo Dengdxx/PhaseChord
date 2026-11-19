@@ -1,3 +1,4 @@
+// 配置主机测试：覆盖参数校验、v2 Flash 布局与 CRC、双页回退、v1 迁移、序号回绕和写入中断。
 #include "app/config.hpp"
 #include "board/measurement.h"
 
@@ -12,15 +13,19 @@ namespace {
 using phasechord::AxisConfig;
 constexpr std::size_t kPageSize = phasechord::kConfigPageSize;
 constexpr std::size_t kMarkerOffset = kPageSize - 8;
+// 头部为 magic/版本/长度/序号/CRC 各 4 字节；v1 有 44 个标量，v2 有 64 个。
 constexpr std::size_t kHeaderBytes = 20;
 constexpr std::size_t kV1Scalars = 44, kV2Scalars = 64;
+// 两张校正表按每格 1 字节编码器和 2 字节齿槽共 3 * kTableSize 字节。
 constexpr std::size_t kPayloadBytes = kV2Scalars * 4 + 3 * AxisConfig::kTableSize;
 constexpr std::size_t kEncoderOffset = kHeaderBytes + kV2Scalars * 4;
 constexpr std::size_t kCoggingOffset = kEncoderOffset + AxisConfig::kTableSize;
 using Page = std::array<std::uint8_t, kPageSize>;
 
+// 模拟双页 Flash：擦除置 0xff、按双字编程、禁止重复编程，并可注入指定操作失败。
 struct FakeFlash {
   std::array<Page, phasechord::kConfigPageCount> pages;
+  // 每个双字只允许编程一次，重复写入违反 Flash 语义。
   std::array<std::array<bool, kPageSize / 8>, phasechord::kConfigPageCount> programmed{};
   int operation_count = 0;
   int fail_at = -1;
@@ -90,7 +95,7 @@ void WriteWord(Page& page, std::size_t pos, std::uint32_t word) {
 }
 
 void FixCrc(Page& page) {
-  // The equivalent MSB-first implementation reflects each input/output byte.
+  // 等价的 MSB-first 实现：每个输入/输出字节都按位反射。
   std::uint32_t crc = 0xffffffffu;
   for (std::size_t i = 0; i < kHeaderBytes + ReadWord(page, 8); ++i) {
     if (i >= 16 && i < 20) { continue; }
@@ -106,6 +111,7 @@ void FixCrc(Page& page) {
 }
 
 void TestValidation() {
+  // 默认 AxisConfig 可以包含未配置的零值，但必须通过结构校验。
   AxisConfig config;
   assert(phasechord::ConfigValid(config));
   assert(config.pole_pairs == 0 && config.commutation_calibrated == 0);
@@ -161,7 +167,7 @@ void TestValidation() {
   narrow.adc_min_counts = 2400;
   assert(phasechord::ConfigValid(narrow));
   narrow.current_zero_valid_mask = 1;
-  assert(!phasechord::ConfigValid(narrow));  // A previously valid zero must remain measurable.
+  assert(!phasechord::ConfigValid(narrow));  // 已标定的零偏必须仍落在 ADC 窗口内。
   narrow.current_offset_counts[0] = 2400;
   assert(phasechord::ConfigValid(narrow));
 
@@ -195,9 +201,11 @@ void TestLayoutAndRoundTrip() {
   config.cogging[255] = 32767;
   assert(phasechord::ConfigSave(flash.io(), config));
   const Page& raw = flash.pages[0];
+  // v2 记录：20 B 头部、64 个标量、编码器/齿槽表，然后填充到页末提交标记。
   assert(std::memcmp(raw.data(), "KCFG", 4) == 0);
   assert(ReadWord(raw, 4) == 2 && ReadWord(raw, 8) == kPayloadBytes && ReadWord(raw, 12) == 1);
   assert(ReadWord(raw, kHeaderBytes + 8 * 4) == 0xffffffffu);
+  // int8/int16 表按小端有符号原样编码，-128 为 0x80、-32768 为 0x8000。
   assert(raw[kEncoderOffset] == 0x80 && raw[kEncoderOffset + 255] == 0x7f);
   assert(raw[kCoggingOffset] == 0 && raw[kCoggingOffset + 1] == 0x80);
   assert(raw[kCoggingOffset + 510] == 0xff && raw[kCoggingOffset + 511] == 0x7f);
@@ -232,6 +240,7 @@ void TestFallback() {
   assert(phasechord::ConfigSave(saved.io(), config));
   assert(phasechord::ConfigLoad(saved.io(), config) && config.bus_voltage_v == 9);
 
+  // 依次破坏头字段、负载首尾和提交标记，任何一页失效都必须回退到另一页。
   for (const std::size_t offset : {0u, 4u, 8u, 12u, 16u, 20u, 940u, 2040u}) {
     FakeFlash damaged = saved;
     damaged.pages[1][offset] ^= 1;
@@ -241,10 +250,12 @@ void TestFallback() {
     FakeFlash damaged = saved;
     damaged.unreadable_page = 1;
     damaged.unreadable_offset = offset;
+    // 模拟 ECC 不可读：标记或编码器表区域读失败也按该页无效处理。
     assert(phasechord::ConfigLoad(damaged.io(), config) && config.bus_voltage_v == 8);
   }
 
   FakeFlash unknown = saved;
+  // 不支持的版本号使该页无效；两页都无效时恢复默认值。
   WriteWord(unknown.pages[1], 4, 3);
   FixCrc(unknown.pages[1]);
   assert(phasechord::ConfigLoad(unknown.io(), config) && config.bus_voltage_v == 8);
@@ -267,7 +278,7 @@ void TestV1Upgrade() {
   config.cogging[255] = 23456;
   assert(phasechord::ConfigSave(flash.io(), config));
   Page& v1 = flash.pages[0];
-  // Recreate the original layout: 44 scalars, then the two packed tables.
+  // 重建原始布局：44 个标量，随后是两张打包表。
   constexpr auto tables = 3 * AxisConfig::kTableSize;
   constexpr auto v1_table = kHeaderBytes + 4 * kV1Scalars;
   std::memmove(v1.data() + v1_table, v1.data() + kEncoderOffset, tables);
@@ -275,7 +286,7 @@ void TestV1Upgrade() {
   WriteWord(v1, 4, 1); WriteWord(v1, 8, v1_table - kHeaderBytes + tables);
   FixCrc(v1);
   flash.unreadable_page = 0;
-  flash.unreadable_offset = v1_table + tables;  // Unused words need not be readable.
+  flash.unreadable_offset = v1_table + tables;  // 未使用的字不需要可读。
   AxisConfig loaded;
   loaded.resistance_feedforward_enabled = 1;
   assert(phasechord::ConfigLoad(flash.io(), loaded));
@@ -298,6 +309,7 @@ void TestV1Upgrade() {
 }
 
 void TestSequenceWrap() {
+  // 序号按 uint32 递增，UINT32_MAX 之后回绕到 0；旧页仍可作为回退。
   FakeFlash flash;
   AxisConfig config;
   config.bus_voltage_v = 8;
@@ -329,6 +341,7 @@ void TestInterruptedSave() {
   completed.operation_count = 0;
   assert(phasechord::ConfigSave(completed.io(), config));
   assert(completed.pages[1] == saved.pages[1]);
+  // 遍历擦除和每个双字编程点，分别模拟完全未写入与半写失败；未提交的新页必须回退到旧页。
   for (int step = 0; step < completed.operation_count; ++step) {
     for (const bool partial : {false, true}) {
       FakeFlash interrupted = saved;
@@ -347,6 +360,7 @@ void TestInterruptedSave() {
   }
 
   FakeFlash empty;
+  // 最后一笔提交标记半写失败时，空 Flash 上不存在任何有效记录。
   empty.fail_at = completed.operation_count - 1;
   empty.partial_failure = true;
   assert(!phasechord::ConfigSave(empty.io(), config));

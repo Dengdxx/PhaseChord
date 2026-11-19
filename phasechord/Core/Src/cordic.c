@@ -51,7 +51,7 @@ void MX_CORDIC_Init(void)
   config.NbRead = CORDIC_NBREAD_2;
   config.InSize = CORDIC_INSIZE_32BITS;
   config.OutSize = CORDIC_OUTSIZE_32BITS;
-  /* Angle/pi in Q1.31, range [-pi, pi). Read cosine, then sine. */
+  /* HardwareSinCos 以 Q1.31 写入 θ/π（θ ∈ [−π, π)），依次读取余弦、正弦。 */
   if (HAL_CORDIC_Configure(&hcordic, &config) != HAL_OK)
   {
     Error_Handler();

@@ -8,45 +8,76 @@
 #include <QStringList>
 #include <QTimer>
 
+// 与板卡逐行收发的串口会话，同一时刻只允许一个未完成请求。
+// 在创建对象的线程调用，依赖该线程的 Qt 事件循环推进收发和超时。
+// 通信超时或串口错误会结束本轮并发出 disconnected，真实串口须重新打开。
 class SerialSession : public QObject {
   Q_OBJECT
 
  public:
+  // Serial 走真实串口；另两种用内置应答模拟已标定/换机待标定的板卡。
   enum class Source { Serial, Calibrated, Replacement };
 
   explicit SerialSession(QObject* parent = nullptr);
+  // 关闭现有连接后切换来源；模拟来源不需要 open，connected() 直接为 true。
   void select(Source source);
+  // 用设备名 port 以 115200 8N1、无流控打开真实串口，替换已有连接并清空收发缓冲区。
+  // 模拟来源直接返回 false；尝试打开端口失败时还会发出 disconnected。
   bool open(const QString& port);
+  // 关闭端口并取消未完成的查询或录波下载。可重复调用，取消下载时发出 traceDownloadFailed。
   void close();
+  // 排队 info、status 与七项 ready 查询；未连接或已有查询在途时直接忽略。
   void refresh();
+  // 从已连接且空闲的真实串口读取板上已完成的 64 点录波。
+  // 先查询 info/status，再按采样顺序读取缓存。完整读回时发出 traceDownloaded；
+  // 前提不满足、应答无效或传输中断时发出 traceDownloadFailed。
   void downloadTrace();
+  // 真实来源取决于端口是否打开；模拟来源始终视为已连接。
   bool connected() const;
+  // 一轮查询或录波下载尚未结束，包括两次请求之间等待调度的间隙。
   bool busy() const { return busy_; }
 
  signals:
+  // 一条查询的应答；action 为请求动作名（ready 查询不带 ready 前缀）。
   void reply(const QString& action, const QJsonObject& object);
+  // 一轮查询或录波的开始/结束，界面据此禁用发起新请求的控件。
   void busyChanged(bool busy);
+  // 打开真实串口失败或通信故障导致会话关闭时报告原因。
   void disconnected(const QString& message);
+  // 录波下载完成。tick_hz 为板上 TIM2 计数频率（Hz），rows 按采样顺序排列，sample 从 0 开始。
   void traceDownloaded(double tick_hz, const QJsonArray& rows);
+  // 本次录波未完成；message 为原因，界面直接显示。
   void traceDownloadFailed(const QString& message);
 
  private:
+  // 取 pending_ 队首发送；队列空时结束 busy 状态，录波则发出完成信号。
   void sendNext();
+  // 追加串口字节并按 '\n' 拆行，只接受与 awaiting_ 匹配的应答。
   void receive(const QByteArray& bytes);
+  // 终止当前会话：取消录波、关闭串口并上报 disconnected。
   void fail(const QString& message);
+  // 录波期间的应答处理；任一字段无效都会 abortTrace 并丢弃整轮记录。
   void traceReply(const QString& action, const QJsonObject& object);
+  // 作废进行中的录波并上报原因；未在录波时无动作。
   void abortTrace(const QString& message);
+  // 模拟来源的应答内容，字段名按固件 info/status/ready 应答构造。
   QJsonObject fixture(const QString& action) const;
 
   Source source_ = Source::Serial;
   QSerialPort port_;
   QTimer timeout_;
+  // 尚未发送的请求队列。
   QStringList pending_;
+  // 已发送、等待应答的请求；空表示空闲。
   QString awaiting_;
+  // 尚未成行的接收数据。
   QByteArray buffer_;
+  // close 时递增，用于作废已排入事件循环的延迟回调。
   quint64 generation_ = 0;
+  // 一轮查询或录波进行中。
   bool busy_ = false;
   bool downloading_trace_ = false;
+  // 来自 info 的 TIM2 计时频率。
   double trace_tick_hz_ = 0;
   QJsonArray trace_rows_;
 };

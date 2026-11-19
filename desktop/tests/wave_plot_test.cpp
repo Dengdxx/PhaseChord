@@ -1,3 +1,4 @@
+// 覆盖 WavePlot：按单位/离散性分图、共享时间轴、游标吸附与读数、缩放平移及通道替换。
 #include "wave_plot.hpp"
 
 #include <QApplication>
@@ -71,6 +72,7 @@ int main(int argc, char** argv) {
     const double missing = std::numeric_limits<double>::quiet_NaN();
     WavePlot plot;
     plot.resize(1000, 900);
+    // 电流的候选数据从 1 s 起步、2–3 s 缺测；限幅为离散量，应单独成图。
     WavePlotChannel current{u"电流"_s, u"A"_s,
                             {{0, 0}, {1, 2}, {2, 4}, {3, 6}, {4, 8}},
                             {{1, 10}, {2, missing}, {3, missing}, {3, 14}}, false};
@@ -82,6 +84,7 @@ int main(int argc, char** argv) {
     plot.show();
     app.processEvents();
     auto plots = plot.findChildren<QwtPlot*>();
+    // 三种单位/离散性必须分成三张图；未放游标时测量表折叠。
     Check(plots.size() == 3, "Units/discrete signals must use separate plots");
     auto* table = plot.findChild<QTableWidget*>();
     Check(table && table->rowCount() == 4, "Expected per-run measurements");
@@ -91,6 +94,7 @@ int main(int argc, char** argv) {
     Check(clear && !clear->isEnabled() && scroll, "Compact cursor controls are missing");
     plot.resize(1000, 600);
     app.processEvents();
+    // 窗口变矮时多图可滚动，且每张画布不低到无法读数。
     Check(scroll->verticalScrollBar()->maximum() > 0, "Multiple units must be scrollable at short heights");
     for (QwtPlot* chart : plots) {
       Check(chart->canvas()->height() >= 170, "A unit plot canvas was compressed below readable height");
@@ -98,12 +102,14 @@ int main(int argc, char** argv) {
     const int collapsed_height = scroll->height();
     scroll->ensureWidgetVisible(plots.back()->canvas());
     app.processEvents();
+    // 最后一个单位图必须能滚动到，游标点击目标才可达。
     Check(scroll->viewport()->rect().contains(plots.back()->canvas()->mapTo(
               scroll->viewport(), plots.back()->canvas()->rect().center())),
           "Last unit plot cursor target must be reachable by scrolling");
 
     Cursor(plots.back(), 0.03, false);
     app.processEvents();
+    // 放置 A 游标后显示读数表并腾出图表空间。
     Check(!table->isHidden() && clear->isEnabled(), "First cursor must expose measurements and clear action");
     Check(scroll->height() < collapsed_height, "Collapsed readout failed to return space to charts");
     scroll->ensureWidgetVisible(plots.back()->canvas());
@@ -113,6 +119,7 @@ int main(int argc, char** argv) {
     app.processEvents();
     Check(Cell(table, 0, 2) == u"0 A"_s && Cell(table, 0, 3) == u"6 A"_s &&
               Cell(table, 0, 4) == u"+6 A"_s, "Cursor snap or signed amplitude is incorrect");
+    // A=0.03 s 吸附到 0 A；候选从 1 s 才开始，B=3.02 s 取最后样点 14 A，A 在候选范围外显示“—”。
     Check(Cell(table, 1, 2) == u"—"_s && Cell(table, 1, 3) == u"14 A"_s &&
               Cell(table, 1, 4) == u"—"_s, "Candidate data was fabricated outside its time range");
     Check(Cell(table, 2, 2) == u"0 turns/s"_s && Cell(table, 2, 3) == u"30 turns/s"_s,
@@ -127,12 +134,14 @@ int main(int argc, char** argv) {
     Check(Cell(table, 1, 2) == u"—"_s, "Missing candidate value became a number");
     Cursor(plots[0], 3.01, false);
     Cursor(plots[0], 1.01, true);
+    // 反向放置游标时差值保留符号；候选单元格 tooltip 报告其实际样点时刻。
     Check(Cell(table, 0, 4) == u"-4 A"_s && Cell(table, 1, 4) == u"-4 A"_s,
           "Reverse cursors must retain signed differences");
     Check(table->item(1, 2)->toolTip().contains(u"3 s"_s),
           "Candidate cursor must report its actual sample time");
 
     int candidate_segments = 0;
+    // 缺测把候选曲线切成两段单点，不能用直线跨越未知区间。
     for (QwtPlotItem* item : plots[0]->itemList(QwtPlotItem::Rtti_PlotCurve)) {
       auto* curve = static_cast<QwtPlotCurve*>(item);
       if (curve->title().text().contains(u"候选"_s)) {
@@ -141,11 +150,13 @@ int main(int argc, char** argv) {
       }
     }
     Check(candidate_segments == 2, "Missing-data curve must split into real segments");
+    // 有候选时基线图例只写通道名，不混用“基准”旧称。
     for (QwtPlotItem* item : plots[0]->itemList(QwtPlotItem::Rtti_PlotCurve)) {
       Check(!item->title().text().contains(u"基准"_s), "Plot legend must use consistent baseline terminology");
     }
 
     Zoom(plots[0], 2, 120);
+    // 滚轮缩放与中键拖动必须同步所有分图的时间轴。
     CheckSharedRange(plots);
     const double zoom_min = plots[0]->axisScaleDiv(QwtPlot::xBottom).lowerBound();
     const double zoom_max = plots[0]->axisScaleDiv(QwtPlot::xBottom).upperBound();
@@ -158,6 +169,7 @@ int main(int argc, char** argv) {
           "Middle drag failed to pan time axis");
     plot.resetView();
     CheckSharedRange(plots);
+    // 复位视图回到完整范围，而不是上一次缩放窗口。
     Check(plots[0]->axisScaleDiv(QwtPlot::xBottom).lowerBound() == 0 &&
               plots[0]->axisScaleDiv(QwtPlot::xBottom).upperBound() == 4,
           "Reset failed to restore full range");
@@ -166,6 +178,7 @@ int main(int argc, char** argv) {
     const auto retained_min = plots[0]->axisScaleDiv(QwtPlot::xBottom).lowerBound();
     plot.setChannels({speed}, false);
     plots = plot.findChildren<QwtPlot*>();
+    // 只换通道（reset_view=false）保留缩放窗口和游标时刻，读数按新通道重算。
     Check(plots.size() == 1 && table->rowCount() == 1, "Channel selection left stale plots/readouts");
     Check(std::abs(plots[0]->axisScaleDiv(QwtPlot::xBottom).lowerBound() - retained_min) < 1e-10,
           "Channel selection lost the time window");
@@ -180,6 +193,7 @@ int main(int argc, char** argv) {
     app.processEvents();
     Cursor(plots[0], 2.81, false);
     Cursor(plots[0], 1.21, true);
+    // 游标 A=2.81 s 在基线与候选中分别吸附到 3 s 和 2.8 s。
     Check(Cell(table, 1, 2) == u"14 A"_s && Cell(table, 1, 3) == u"10 A"_s,
           "Cursor failed to snap to a candidate sample with a different time grid");
     Check(table->item(1, 2)->toolTip().contains(u"2.8 s"_s) &&
@@ -189,6 +203,7 @@ int main(int argc, char** argv) {
     plot.setChannels({short_record});
     plots = plot.findChildren<QwtPlot*>();
     app.processEvents();
+    // 跨度小于 1 s 时刻度与轴标题切换到 ms，但内部坐标与游标仍按秒。
     Check(plots[0]->axisTitle(QwtPlot::xBottom).text() == u"时间 (ms)"_s &&
               plots[0]->axisScaleDraw(QwtPlot::xBottom)->label(0.05).text() == u"50"_s,
           "Subsecond time labels and axis title must both use milliseconds");
