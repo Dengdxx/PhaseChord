@@ -31,7 +31,8 @@ typedef struct {
   float amps;             /* 相电流（A）；current_valid 为假时置 0。 */
   uint16_t raw;           /* 最近一次读取的 ADC 码，即使无效也保留。 */
   uint16_t zero_samples;  /* 当前批次已累计的合格点数；载入有效标定时记满。 */
-  bool raw_valid;         /* 本相转换有效，且未因采集停摆或 C 相过期而失效；不检查线性窗。 */
+  /* A/B 原始码共用同步检查，C 相超龄或采集停摆时撤销有效性。线性窗在换算时检查。 */
+  bool raw_valid;
   bool zero_valid;        /* 零偏已采满或由调用方载入有效标定。 */
   bool current_valid;     /* 原始值和零偏有效、原始码在线性窗内，且换算结果有限。 */
 } G431_PhaseSample;
@@ -48,7 +49,7 @@ typedef enum {
   G431_FAULT_NONE,
   G431_FAULT_ADC,      /* 同步 A/B 采样缺失、无效、越界或与预期拍不符。 */
   G431_FAULT_SPI,      /* 编码器 SPI 事务失败或未在截止点前完成。 */
-  G431_FAULT_ENCODER,  /* SPI 事务完成，但角度无效（校验失败、缺磁或采样间隔过长）。 */
+  G431_FAULT_ENCODER,  /* SPI 读完，但偶校验失败或磁通密度不足。 */
   G431_FAULT_OVERRUN,  /* 提交超期、截止中断迟到或开桥时序不符。 */
   G431_FAULT_BREAK,    /* TIM1 break，例如 COMP1/COMP3 越限或软件 BG。 */
 } G431_Fault;
@@ -66,7 +67,7 @@ typedef struct {
   uint32_t current_tick;  /* A/B 共享触发沿的 TIM2 捕获值；须检查 current_tick_valid。 */
   uint32_t phase_c_tick;  /* C 相常规转换的启动时刻（TIM2 ticks）；须检查该相的有效位。 */
   uint32_t encoder_tick;  /* 第一帧 CS 拉低时的 TIM2 计数，未补偿传感器延迟；须检查 encoder_valid。 */
-  uint32_t pwm_tick;      /* 本次提交对应的 PWM 区间中点（TIM2 ticks）；须检查 current_tick_valid。 */
+  uint32_t pwm_tick;      /* 若本拍提交，新占空比生效区间的中点（TIM2 ticks）；须检查 current_tick_valid。 */
   uint32_t pwm_period_ticks;  /* 一个完整 PWM 周期的 TIM2 tick 数。 */
   float pwm_hz;               /* 由整数 ARR 回算的实际 PWM 频率。 */
   float pwm_dt;               /* 一个 PWM 周期的秒数，等于 1/pwm_hz。 */
@@ -77,7 +78,7 @@ typedef struct {
   uint32_t timing_errors; /* 累计：捕获无效或间隔异常、触发到 ISR 末尾跨拍、前台检出停摆。 */
   uint32_t spi_errors;    /* 累计：编码器 SPI 事务失败并复位。 */
   uint32_t parity_errors; /* 累计：编码器帧偶校验失败。 */
-  uint32_t magnet_errors; /* 累计：偶校验通过且编码器报告缺磁。 */
+  uint32_t magnet_errors; /* 累计：偶校验通过且编码器报告磁通密度不足。 */
   uint32_t isr_cycles;    /* 最近一次走到末尾的 ADC ISR 板层处理耗时（DWT 周期），含抢占、不含入栈。 */
   uint32_t max_isr_cycles;  /* 同口径峰值；重配 PWM 时清零。 */
   uint32_t deadline_margin_ticks;      /* 最近一次正常提交写完 CCR 后距同拍谷底的 TIM1 tick 数。 */
@@ -93,9 +94,10 @@ typedef struct {
   bool current_tick_valid; /* 有 CC1 捕获且无 overcapture；不代表相电流有效。 */
   bool reconstructed_c_valid;  /* A/B 电流均有效，reconstructed_c_amps 才可用。 */
   bool vbus_valid;        /* 固件不填充，恒为 false。 */
-  bool encoder_valid;     /* SPI 成功、偶校验通过、无缺磁，且触发间隔小于 3 个 PWM 周期。 */
+  /* SPI 成功、偶校验通过、磁通密度充足。检出触发间隔达到 3 拍时作废；同步捕获另查 current_tick_valid。 */
+  bool encoder_valid;
   bool encoder_parity_ok; /* 两帧事务成功且拼接后的状态字通过偶校验。 */
-  bool encoder_no_magnet; /* 状态字的缺磁位；仅在偶校验通过时可信。 */
+  bool encoder_no_magnet; /* 状态字的磁通密度不足标志；仅在偶校验通过时可信。 */
   bool encoder_spi_ok;    /* 两帧 SPI 事务均完成且无错误。 */
   bool zero_active;       /* 零偏采集中；禁止开桥及重配采样窗或零偏。 */
   bool running;           /* 已收到 ADC 注入中断，且尚未暂停或由 Poll 判定停摆。 */

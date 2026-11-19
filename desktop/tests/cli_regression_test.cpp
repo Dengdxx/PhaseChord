@@ -140,7 +140,7 @@ void offline(QTemporaryDir& tmp) {
     writeCsv(known, {sample});
     expect(rejects([&] { meanRaw(known, 2); }), "used invalid ADC phase");
   };
-  // 任一相 raw_valid 为 0、adc_range 越界或原始值达到 4095 都必须拒绝，不能静默取均值。
+  // 所选 C 相的 raw_valid 为 0、原始码超出 adc_range 或达到 4095 时，均值计算应失败。
   raw["raw_valid"] = QJsonArray{1, 1, 0};
   invalid(raw);
   raw["raw_valid"] = QJsonArray{1, 1, 1};

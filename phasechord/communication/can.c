@@ -5,8 +5,8 @@
 static unsigned node_id;          /* Can_Init 成功后使用，未初始化时为 0。 */
 static uint32_t errors;
 static bool running;              /* FDCAN1 已配置并启动，Can_Poll 才收发。 */
-static uint32_t last_feedback_ms; /* 上次周期状态帧的 HAL_GetTick 时刻。 */
-static uint32_t recovery_ms;      /* 上次 Bus-Off 重同步尝试的时刻。 */
+static uint32_t last_feedback_ms; /* 上次尝试发送周期状态帧的 HAL_GetTick 时刻。 */
+static uint32_t recovery_ms;      /* 本次 Bus-Off 的初检或最近一次重同步尝试时刻。 */
 static bool bus_off;              /* 已处于 Bus-Off，用于每次故障只计一次。 */
 
 bool Can_Init(unsigned node) {
@@ -91,7 +91,7 @@ void Can_Poll(void) {
     Feedback(CAN_STATUS, true);
   }
   if (hfdcan1.ErrorCode != HAL_FDCAN_ERROR_NONE) {
-    /* HAL 在中断里记录的错误码累计一次后清零，避免每轮重复计数。 */
+    /* 把 HAL 留下的错误位合计为一次再清除。其中可能包含前面已计过的收发失败。 */
     ++errors;
     hfdcan1.ErrorCode = HAL_FDCAN_ERROR_NONE;
   }

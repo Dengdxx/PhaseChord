@@ -10,13 +10,14 @@ namespace phasechord {
 // 再按偏移逐块 write，最后 apply。defaults 供读取默认配置。所有方法均在前台命令上下文调用。
 class ConfigTransfer {
  public:
-  // 处理以 NUL 结尾的一行命令。reply 须有 capacity 字节并能容纳完整 JSON 回复。
+  // 处理以 NUL 结尾的一行命令，行内容不含 CR/LF。reply 须有 capacity 字节并能容纳完整 JSON 回复。
   // ready 在 begin 和 apply 时确认当前可重配；apply 须将 config 应用到系统，成功时返回 true。
   // 首字段不是 cfg 时返回 false。已处理的命令返回 true，是否成功由 JSON 的 ok 字段表示。
   // 应用失败时尝试用旧记录回滚，回滚失败在 JSON 中另行报告。
   bool Handle(const char* line, char* reply, std::size_t capacity, AxisConfig& config,
               bool (*ready)(), bool (*apply)());
-  // 配置内容变化后调用（如 set、校零、标定结果或已接受的上传）：递增 revision 并丢弃传输。
+  // 外部重配时调用，例如 set、校零或标定写回，递增 revision 并丢弃传输。
+  // cfg apply 解码成功后、调用应用回调前会自行递增 revision。
   void Changed();
 
  private:

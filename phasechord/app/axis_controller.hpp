@@ -27,8 +27,8 @@ enum class AxisRequestKind {
 };
 struct AxisRequest {
   AxisRequestKind kind;
-  // Iq 用 A；move 是相对实测位置的机械圈数，reference 是当前位置的机械坐标（圈）。
-  // 速度用机械圈/s，力矩用 N·m。
+  // Iq、速度和力矩的单位分别为 A、机械圈/s 和 N·m，幅值超出相应配置上限时拒绝请求。
+  // move 为相对实测位置的位移，reference 为当前位置的机械坐标，两者范围均为 [-1000, 1000] 圈。
   float value = 0.0f;
   float duty[3] = {0.5f, 0.5f, 0.5f};  // PWM 测试的 A/B/C 占空比，范围 [min_duty, 1 - min_duty]。
   uint32_t duration_ms = 0;  // PWM 测试时长，允许 1 至 10000 ms。

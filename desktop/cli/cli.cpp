@@ -276,7 +276,7 @@ int runCli(QStringList args, Console& console) {
         print("系统未列出串口。请检查 USB 数据线、驱动及设备供电。");
       }
     } else if (name == "analyze") {
-      // 按 label 分组分别计算；裸 CSV 无时基元数据时按 G431 的 170 MHz 解释。
+      // 按 label 分组计算，默认使用 G431 的 170 MHz。其他时基须通过 --tick-hz 指定。
       const auto hz = a.has("tick-hz") ? a.numeric("tick-hz", 1, infinity) : 170000000;
       QMap<QString, Rows> groups;
       for (const auto& r : loadCsv(a.positional.first())) {

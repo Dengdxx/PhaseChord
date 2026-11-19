@@ -1,4 +1,4 @@
-/* CAN 传输测试：用 HAL 桩覆盖节点过滤、轮询配额、总线关闭恢复、帧校验和错误计数。 */
+/* 用 FDCAN HAL 桩核对节点地址范围、过滤 ID、轮询配额、FD 帧拒绝、首次 Bus-Off 恢复时序和错误计数。 */
 #include "communication/can.h"
 #include "communication/can_protocol.h"
 #include "fdcan.h"
@@ -38,15 +38,15 @@ int main(void){
   /* 每次轮询最多处理 3 帧，剩余帧留在 FIFO。 */
   received=5; Can_Poll(); assert(commands==3 && received==2);
   Can_Poll();assert(commands==5 && received==0);
-  /* FD 帧被拒绝并计错，但仍从 FIFO 取出，避免堵塞后续帧。 */
+  /* 取到桩返回的 FD 帧后计错，已执行的命令数保持不变。 */
   fd_frame=1;received=1;Can_Poll();assert(commands==5 && Can_Errors()==1);
-  /* 首次检测到 BusOff 计一次错，之后每 100 ms 重启一次 FDCAN。 */
+  /* 首次检测到 Bus-Off 时计错，满 100 ms 才调用 HAL 重启；199 ms 时还未到下次尝试。 */
   off=1;Can_Poll();assert(Can_Errors()==2 && starts==1);
   now=99;Can_Poll();assert(starts==1);
   now=100;Can_Poll();assert(starts==2 && stops==1 && commands==5);
   now=199;Can_Poll();assert(starts==2);
   off=0;fd_frame=0;received=1;Can_Poll();assert(commands==6);
-  /* 发送 FIFO 满时反馈写入失败计错。 */
+  /* 让桩报告发送 FIFO 无空位，检查错误计数增加。 */
   tx_free=0;received=1;Can_Poll();assert(Can_Errors()>=3);
   /* 非 NO_CHANGE 的协议错误只计一次。 */
   const unsigned previous=Can_Errors();last_error=3;Can_Poll();assert(Can_Errors()==previous+1);

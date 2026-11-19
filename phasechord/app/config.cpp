@@ -250,7 +250,7 @@ struct Slot {
   bool valid;
 };
 
-// 先查提交双字，未提交或擦除中的页可立即跳过；再核对魔数、版本、长度与 CRC。
+// 先查提交双字，标记无效时跳过该页，否则再核对记录的魔数、版本、长度和 CRC。
 // read 失败（如 ECC 错误）按无效处理，由调用方尝试另一页。
 Slot ReadSlot(const ConfigFlashIo& io, unsigned page, AxisConfig& config,
               std::uint8_t* record) {
@@ -391,7 +391,7 @@ bool ConfigLoad(const ConfigFlashIo& io, AxisConfig& config) {
 bool ConfigSave(const ConfigFlashIo& io, const AxisConfig& config) {
   if (!ConfigValid(config)) { return false; }
 
-  // 写入另一页并递增序号；记录尾部用 0xFF 补齐到双字边界，提交双字最后写。
+  // 记录尾部用 0xFF 补齐到双字边界，提交双字最后写。
   constexpr auto aligned_size = (kRecordBytes + kDoublewordBytes - 1) & ~(kDoublewordBytes - 1);
   std::uint8_t record[aligned_size];
   const Slot current = NewestSlot(io, nullptr, record);
@@ -400,12 +400,13 @@ bool ConfigSave(const ConfigFlashIo& io, const AxisConfig& config) {
   ConfigEncodeRecord(config, record, sequence);
   std::memset(record + kRecordBytes, 0xff, aligned_size - kRecordBytes);
 
-  // 擦除后各双字只编程一次；中途失败时该页没有提交标记，加载器会回退到上一页。
+  // 擦除失败可能留下目标页的旧提交标记；擦除成功后各双字只编程一次。
   if (!io.erase(io.context, page)) { return false; }
   for (std::size_t offset = 0; offset < aligned_size; offset += kDoublewordBytes) {
     const auto word = ReadLittleEndian<std::uint64_t>(record + offset);
     if (!io.program(io.context, page, offset, word)) { return false; }
   }
+  // 回调报错时提交标记也可能已写入，加载时以整条记录的校验结果和序号为准。
   return io.program(io.context, page, kMarkerOffset, kCommitMarker);
 }
 

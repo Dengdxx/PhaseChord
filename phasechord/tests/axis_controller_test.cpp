@@ -609,7 +609,7 @@ void TestReadyDiagnosis() {
   config.calibration_current_a = 1.0f;
   config.calibration_voltage_v = 0.5f;
   AxisFixture f(config);
-  // 按 DriveBlocker 的检查顺序逐项破坏一个条件，确认只命中对应原因。
+  // 分别注入采样和板层异常，核对查询与启动拒绝是否报告对应原因。
   f.sample.running = false;
   CheckBlocked(f, current, "sample_stale");
   f.sample.running = true;

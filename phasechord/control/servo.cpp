@@ -119,7 +119,7 @@ bool Servo::StepOuter(const ServoPositionInput& input, float dt_s) {
       input.desired_velocity_turns_s / config_.friction_blend_turns_s, -1.0f, 1.0f);
   const float friction_nm = friction_blend *
       (friction_blend >= 0.0f ? config_.friction_positive_nm : config_.friction_negative_nm);
-  // 外部力矩 + 双向摩擦 + 惯量前馈 J × 2π × α，α 由 turn/s² 换算为 rad/s²。
+  // 机械加速度乘 2π 从 turn/s² 换成 rad/s²，再乘惯量得到前馈力矩。
   const float feedforward_nm = input.feedforward_torque_nm + friction_nm +
       config_.inertia_kg_m2 * kTwoPi * input.desired_acceleration_turns_s2;
   const float integral_limit = config_.position_integral_limit_nm;

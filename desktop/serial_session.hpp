@@ -26,7 +26,7 @@ class SerialSession : public QObject {
   bool open(const QString& port);
   // 关闭端口并取消未完成的查询或录波下载。可重复调用，取消下载时发出 traceDownloadFailed。
   void close();
-  // 排队 info、status 与七项 ready 查询；未连接或已有查询在途时直接忽略。
+  // 排队 info、status 和七项 ready 查询。仅在会话已连接且空闲时受理。
   void refresh();
   // 从已连接且空闲的真实串口读取板上已完成的 64 点录波。
   // 先查询 info/status，再按采样顺序读取缓存。完整读回时发出 traceDownloaded；
@@ -52,11 +52,11 @@ class SerialSession : public QObject {
  private:
   // 取 pending_ 队首发送；队列空时结束 busy 状态，录波则发出完成信号。
   void sendNext();
-  // 追加串口字节并按 '\n' 拆行，只接受与 awaiting_ 匹配的应答。
+  // 按 '\n' 拆分并匹配当前请求。录波下载也接收 ok=false 的拒绝应答。
   void receive(const QByteArray& bytes);
   // 终止当前会话：取消录波、关闭串口并上报 disconnected。
   void fail(const QString& message);
-  // 录波期间的应答处理；任一字段无效都会 abortTrace 并丢弃整轮记录。
+  // 处理录波应答。请求被拒或必需字段无效时丢弃整轮记录。
   void traceReply(const QString& action, const QJsonObject& object);
   // 作废进行中的录波并上报原因；未在录波时无动作。
   void abortTrace(const QString& message);
@@ -68,7 +68,7 @@ class SerialSession : public QObject {
   QTimer timeout_;
   // 尚未发送的请求队列。
   QStringList pending_;
-  // 已发送、等待应答的请求；空表示空闲。
+  // 当前等待应答的单条请求。判断整轮查询或录波是否结束用 busy()。
   QString awaiting_;
   // 尚未成行的接收数据。
   QByteArray buffer_;

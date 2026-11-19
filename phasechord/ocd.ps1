@@ -1,7 +1,7 @@
 ﻿# 通过 SWD 烧录或擦除 STM32G431。OPENOCD 可指定可执行文件，默认从 PATH 查找 openocd。
 # .\ocd.ps1 flash [ELF 路径] 烧录、校验并复位。省略路径时先读 ELF 环境变量，
 # 再用脚本目录下的 build/Debug/phasechord.elf。
-# .\ocd.ps1 erase 擦除整片内部 Flash，包括末尾两页的持久配置。
+# .\ocd.ps1 erase 擦除内部主 Flash（bank 0），包括末尾两页的持久配置。
 param(
     [string]$Command,
     [string]$Elf

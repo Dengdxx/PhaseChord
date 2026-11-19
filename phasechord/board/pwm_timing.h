@@ -4,24 +4,25 @@
 #include "g431_io.h"
 
 enum {
-  /* 采样捕获与截止点的同步容差（TIM2 ticks）；G431_CaptureMatches 取它的一半。 */
+  /* 截止点到谷底额外预留的同步余量（TIM2 ticks）。G431_CaptureMatches 取一半，
+     用于比较实测与预期的捕获时刻或周期。 */
   G431_PWM_SYNC_GUARD_TICKS = 16,
-  /* 截止点前为写三相 CCR 预留的最坏延迟（TIM2 ticks）。 */
+  /* 截止点前为写三相 CCR 预留的固定预算（TIM2 ticks）。 */
   G431_PWM_WRITE_GUARD_TICKS = 48,
   /* deadline_margin_ns 请求值下限；实际截止点距谷底另加同步容差。 */
   G431_PWM_MIN_MARGIN_NS = 500,
   /* tDTS=1/170 MHz 时 DTG 编码的上限：1008 tDTS ≈ 5929 ns。 */
   G431_PWM_MAX_DEADTIME_NS = 5929,
-  /* ADC1/2 时钟 42.5 MHz，采样与转换各 12.5 个 ADC 周期。DS12589 Table 60
-     给出异步触发延迟上限 2.5 个 ADC 周期；换算到 170 MHz 的 TIM2 即触发
-     10 ticks、采样 50 ticks。 */
+  /* ADC1/2 时钟 42.5 MHz，采样与转换各 12.5 个 ADC 周期。根据 DS12589 表 60，
+     注入触发未打断常规转换时，异步触发延迟最多 2.5 个 ADC 周期。换算到 170 MHz
+     的 TIM2 即触发 10 ticks、采样 50 ticks。 */
   G431_ADC_TRIGGER_TICKS = 10,
   G431_ADC_SAMPLE_TICKS = 50,
   /* 采样加转换共 2×12.5 个 ADC 周期，用于估算一次注入转换的时间。 */
   G431_ADC_CONVERSION_TICKS = 2 * G431_ADC_SAMPLE_TICKS,
   /* SPI1 用 16 位帧、时钟 10.625 MHz：每位 16 个 TIM2 ticks，一帧 256 ticks。
-     CS 建立（100 ns）与保持（半个 SCK）在 MT6816 最小值上留了余量，帧间另有
-     单独的高电平等待。 */
+     CS 建立和保持分别按 MT6816 的最短要求 100 ns 和半个 SCK 周期留出余量，
+     帧间另留片选高电平时间。 */
   G431_ENCODER_FRAME_TICKS = 16 * 16,
   G431_ENCODER_CS_SETUP_TICKS = 26,
   G431_ENCODER_CS_HOLD_TICKS = 12,
@@ -37,7 +38,7 @@ enum {
 typedef struct {
   uint32_t arr;             /* TIM1 ARR：中心对齐下每半周期的计数值。 */
   uint32_t period;          /* 完整 PWM 周期 = 2×arr（TIM2 ticks）。 */
-  uint32_t sample;          /* 采样比较值 CCR4，自谷底起算。 */
+  uint32_t sample;          /* 采样比较值 CCR4，等于下计数触发时距谷底的 tick 数。 */
   uint32_t cutoff_offset;   /* 采样捕获到提交截止点的 TIM2 ticks。 */
   uint32_t edge_guard;      /* 提交截止点到同拍谷底的保护量（TIM2 ticks）。 */
   uint32_t duty_min;        /* 最小占空比对应的比较值，向上取整。 */
@@ -125,8 +126,8 @@ static inline bool G431_CaptureMatches(uint32_t captured, uint32_t expected)
   return captured - expected + tolerance <= 2 * tolerance;
 }
 
-/* 用有效的 CCR4 触发捕获推算本次提交对应的 PWM 区间中点（TIM2 ticks）。
-   下计数还剩 sample ticks 到谷底，比较值在该谷底装载，再过半周期到达中点。 */
+/* 从有效的 CCR4 触发捕获推算 PWM 生效区间的中点（TIM2 ticks）。若本拍提交，
+   经过 sample ticks 后新比较值在谷底装载，再过半周期到达区间中点。 */
 static inline uint32_t G431_PwmMidpoint(const G431_PwmTiming *t, uint32_t capture)
 {
   return capture + t->sample + t->arr;

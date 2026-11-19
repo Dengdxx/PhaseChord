@@ -82,7 +82,8 @@ extern UART_HandleTypeDef huart3;
 void NMI_Handler(void)
 {
   /* USER CODE BEGIN NonMaskableInt_IRQn 0 */
-  /* 配置页读取期间的 ECC 双位错误由读取回调报告失败；其余 NMI 关桥停机。 */
+  /* 读取配置页时发生 ECC 双位错误且无时钟安全故障，读取回调返回失败。
+     其余 NMI 关桥停机。 */
   if (ConfigFlash_HandleNmi())
   {
     return;

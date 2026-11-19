@@ -443,7 +443,7 @@ void p4(Experiment& b) {
     b.check(label + "_error", std::abs(err) <= velError, err);
   }
   b.stop(stop);
-  // 位置环切到电流模式后立即检查 |iq|，确认没有旧积分或前馈残留。
+  // 位置模式停机后重新启动电流环，在 0.4 s 采样窗口内检查零目标下的 |Iq| 峰值。
   b.start("current");
   auto rows = b.capture("position_to_current", .4, .05);
   b.stop(stop);
@@ -717,7 +717,7 @@ void runTrial(Experiment& b) {
   if (std::abs(s.amps) > b.config("current_limit_a")) {
     fail("Step exceeds current limit");
   }
-  // 64 点录波跨 63 个分频间隔；hold 必须覆盖整段，否则等不到 trace_ready。
+  // 64 点录波跨 63 个分频间隔。hold 须覆盖这段时间，避免把停机斜坡录入阶跃响应。
   if (63 * s.decimation * value(b.status("iq_step_before_start"), "pwm_dt") > s.hold) {
     fail("Step hold shorter than trace");
   }

@@ -1,4 +1,4 @@
-// 覆盖板上录波导出：固件 trace get 行转 CSV/元数据、无效字段留空、目录唯一性与失败清理。
+// 覆盖板上录波导出：CSV 与元数据可回读、无效可选字段留空、目录不重名、输入校验失败不留目录。
 #include "wave_export.hpp"
 #include "wave_data.hpp"
 

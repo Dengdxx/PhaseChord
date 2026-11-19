@@ -19,7 +19,7 @@ Rows capture(int periodMs, bool steady) {
   Rows rows;
   for (int sign : {1, -1}) {
     const QString label = sign > 0 ? "forward" : "reverse";
-    // 在标称周期上按 i%3 叠加 0/20%/40% 的抖动，覆盖固件非等间隔记录；首点 tick 为负并回绕。
+    // 在标称周期上按 i%3 叠加 0/20%/40% 的抖动；tick 从接近 uint32 上限处起算并回绕。
     for (int i = 0; i < 64; ++i) {
       double t = (i * periodMs + (i % 3) * periodMs / 5.) / 1000;
       double velocity = sign * (steady ? .7 : .7 + 2 * t + 10 * t * t);

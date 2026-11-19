@@ -251,7 +251,7 @@ CalibrationAction Calibration::StepResistance(const CalibrationInput& input, flo
       return Voltage(resistance_voltage_v_);
     }
   }
-  // 相序或增益错误会在 β 轴留下稳态电流；平均 Iα 为零时比值无意义，同样判为响应不足。
+  // 用稳态 β/α 比值检查相序和增益；启用检查后，平均 Iα 为零也判为响应不足。
   if (settings_.resistance_max_beta_ratio > 0.0f &&
       (mean_current == 0.0f || std::abs(mean_beta) >
                               settings_.resistance_max_beta_ratio * std::abs(mean_current))) {
@@ -550,7 +550,7 @@ CalibrationAction Calibration::StepTable() {
   // 先减去整圈均值：编码器表去掉换相偏置，齿槽表去掉恒定负载，只保留随位置变化的分量。
   const float centered = table_[point_] - table_mean_;
   if (stage_ == Stage::kReduce) {
-    // 以最大绝对值作为满幅，量化时映射到对应整数类型的正负极限。
+    // 以最大绝对值作为满幅，编码器表映射到 ±127，齿槽表映射到 ±32767。
     table_scale_ = std::max(table_scale_, std::abs(centered));
     if (++point_ == size) {
       point_ = 0;

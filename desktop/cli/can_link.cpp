@@ -48,7 +48,6 @@ void CanLink::send(int opcode, float n) {
   }
 }
 // 反馈使用标准 ID 0x280+node，并在偏移 2 回显 opcode。
-// CAN_STATUS 同时用于周期上报和查询应答，因此收到该帧不能确认查询已执行。
 Row CanLink::exchange(int opcode, float n, double timeout) {
   QElapsedTimer timer;
   timer.start();

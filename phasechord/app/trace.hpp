@@ -5,14 +5,15 @@ namespace phasechord {
 // 单个录波样本。tick 为 ADC 触发的 TIM2 捕获值，cycle 为 PWM 周期计数。
 struct TraceRecord {
   uint32_t tick, cycle;
+  // ia/ib 来自板层样本；dq 电流、Iq 目标和占空比取自轴状态缓存，故障清空缓存时取默认值。
   float ia, ib, id, iq, iq_ref, da, db, dc, position, velocity;
   // position 是机械位置的单圈小数部分 [0, 1)，速度和加速度分别以圈/s 和圈/s² 计。
   // position_error 为实测减规划的位置误差，单位为圈。
   float reference_velocity, reference_acceleration, position_error;
-  // state/fault 保存 AxisState/AxisFault 的数值；后两项为上次电流环输出的限幅标志。
+  // state/fault 保存 AxisState/AxisFault 的数值，限幅标志同样取自轴状态缓存。
   uint8_t state, fault, voltage_limited, current_limited;
 };
-// 64 点一次性录波：Arm 后按固定抽点采样，装满即停止，读取不阻塞快环。
+// 64 点一次性录波：Arm 后按固定间隔保存样本，装满即停止，可逐条读出。
 // Sample 由采样中断调用；前台访问该对象时须持有 G431_ControlLock。
 class TraceCapture {
  public:

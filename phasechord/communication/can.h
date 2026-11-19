@@ -14,14 +14,15 @@ bool Can_Init(unsigned node);
  * 并按 100 ms 周期尝试发送状态。未启动时直接返回；Bus-Off 期间只尝试恢复总线。
  * 发送队列满时丢弃反馈并计错，命令可能已经执行。 */
 void Can_Poll(void);
-/* 返回累计的 CAN 配置、总线、协议和收发错误数；清轴故障时保留此计数。 */
+/* 返回 CAN 配置、总线、协议和收发错误的累计诊断计数。HAL 错误位按轮询汇总，
+ * 其中可能包含已单独计数的收发失败。清轴故障时保留该计数。 */
 uint32_t Can_Errors(void);
 /* 应用层实现：把操作码 opcode 和参数 value 提交给轴状态机，返回是否接受。
  * 从前台传入已解码的值，单位随操作码而定（A、机械圈、圈/s、N·m）。请求按远程命令
  * 处理：闭环启动后受 command_timeout_ms 约束，心跳刷新时限，状态查询只读取状态。
  * 未知操作码、状态不符或参数越界时返回 false，回执的 accepted 字节为 0。 */
 bool Axis_CanCommand(uint8_t opcode, float value);
-/* 应用层实现：填充反馈帧的 [0]=轴状态、[1]=故障、[2..3]=0、[4..7]=Iq（float32 小端）。
+/* 应用层实现：填充反馈帧的 [0]=轴状态、[1]=故障、[2..3]=0、[4..7]=Iq（A，小端 float32）。
  * 调用方随后把 [2]/[3] 覆盖为操作码和接受标志；data 至少可写 8 字节。 */
 void Axis_CanFeedback(uint8_t data[8]);
 #ifdef __cplusplus

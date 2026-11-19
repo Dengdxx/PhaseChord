@@ -85,7 +85,7 @@ bool ConfigTransfer::Handle(const char* request, char* reply, std::size_t capaci
   if (extra) { return tell("invalid configuration transfer command"); }
 
   if ((operation == "snapshot" || operation == "defaults") && argument.empty()) {
-    // 上传未完成时保留暂存记录，要求客户端先 abort，避免一次误操作丢失已传数据。
+    // 上传态下即使数据已收齐也拒绝读取快照或默认值，避免覆盖待应用的记录。
     if (mode_ == Mode::kUpload) { return tell("configuration upload in progress; use cfg abort if abandoned"); }
     static constexpr AxisConfig defaults;
     const bool live = operation == "snapshot";

@@ -64,7 +64,7 @@ void TestElectrical(CalibrationKind kind) {
     auto input = Input(i % 2 == 0 ? 0.00005f : 0.000072f);
     Check(!calibration.result(), "result must wait for completed acquisition");
     Check(action.beta_v == 0.0f && action.alpha_v <= 1.0f, "bounded alpha excitation");
-    // 一次采样间隔内 PWM 在 30%/70% 处切换，分别按旧、新电压积分。
+    // 在采样间隔的 30% 处切换 PWM，前 30% 用旧电压，后 70% 用新电压。
     const double voltage = action.drive == CalibrationDrive::kVoltage ? 0.9 * action.alpha_v : 0.0;
     current = old_voltage / resistance + (current - old_voltage / resistance) *
               std::exp(-resistance * 0.3 * input.dt_s / inductance);
@@ -258,7 +258,7 @@ void TestCogging() {
       const double target = action.position_whole_turns - origin + action.position_fractional_turns;
       if (target != position) {
         Check(std::abs(target - position) <= 1.5 / kCoggingTableSize, "moves to adjacent hold positions in split coordinates");
-        // 0.08 A 干摩擦方向与移动方向相反，用于确认标定剔除方向性摩擦。
+        // 注入与移动同向的 0.08 A 摩擦补偿电流，验证正反向取平均能抵消该分量。
         friction_a = std::copysign(0.08, target - position);
       }
       saw_wrap = saw_wrap || action.position_whole_turns != input.position.whole_turns;

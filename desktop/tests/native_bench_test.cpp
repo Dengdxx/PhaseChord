@@ -79,15 +79,17 @@ void configRoundTrip(QString fixture, QTemporaryDir& tmp) {
   a.options.insert("apply", {});
   // 配置未改动，重编码必须与原始线格式逐字节一致，证明编解码互逆。
   require(runConfig(a, board) == 0 && board.applied && board.record == original, "wire re-encoding");
+  // 本轮写入前的快照仍应有效，只破坏本轮 apply 后回读的首字节。
+  board.applied = false;
   board.corruptReadback = true;
-  // 写入后回读首字节损坏必须报错，不能报告成功。
-  bool rejected = false;
+  QString readbackError;
   try {
     runConfig(a, board);
-  } catch (const std::runtime_error&) {
-    rejected = true;
+  } catch (const std::runtime_error& error) {
+    readbackError = QString::fromUtf8(error.what());
   }
-  require(rejected, "unverified restore reported success");
+  require(board.applied && readbackError.contains("RAM readback mismatch"),
+          "expected verification failure after applying a corrupt readback");
 }
 
 // 假串口板：20 kHz、170 MHz 时间戳；状态、限值、录波与故障由测试按键值注入。
@@ -450,7 +452,7 @@ void stageChecks(QTemporaryDir& tmp) {
     cal[k + "_timeout_s"] = 2;
   }
   result = run("P5", cal);
-  // 标定前先停止轴；表值通过 table 命令逐项写入；除非显式要求否则不 save。
+  // 先启动再取消一次电阻标定，随后执行正常标定。通过 table 读取补偿表，流程不执行 save。
   require(result.value("metrics")["r_windows"]["high"]["beta_a"] == .021 &&
               board.calls.indexOf("stop") < board.calls.indexOf("cal l") &&
               board.calls.contains("table encoder 255") && board.calls.contains("table cogging 255") &&
@@ -643,14 +645,14 @@ void watchdogCheck(QTemporaryDir& tmp) {
   // 结束后恢复原 PWM 频率，不能把 40 kHz 留在板上。
   require(b.save(tmp.path(), {}) == 0 && axis.frequency == 30000,
           "CAN watchdog or frequency restoration failed");
-  // 必须保留 CAN 录波与看门狗检查证据，fault 6 表示 CAN 超时关桥。
+  // 保留 CAN 应答日志。CAN 心跳停止后应报命令超时（fault 6）并关桥。
   require(QFile::exists(tmp.filePath("can.csv")) && b.metrics.contains("rate_40000") &&
               std::any_of(
                   b.checks.begin(), b.checks.end(),
                   [](const Row& r) { return r["name"] == "can_watchdog_irq_off" && r["status"] == "pass"; }),
           "missing CAN watchdog evidence");
   const int rateChange = axis.calls.indexOf("set pwm_hz 20000");
-  // 恢复频率前不得出现 UART 心跳：UART 命令也会刷新同一命令超时，否则会掩盖 CAN 心跳丢失。
+  // 进入扫频前不得发送 UART 心跳，否则会刷新同一个命令看门狗，掩盖 CAN 心跳丢失。
   require(rateChange > 0 && !axis.calls.first(rateChange).contains("ping"),
           "UART heartbeat masked CAN timeout");
 }

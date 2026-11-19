@@ -381,7 +381,7 @@ int runConfig(const Arguments& args, Console& port) {
     // 换机保留整组板级参数（含电流标定），电机与装配从默认基线起步。
     params["board"] = current.value("parameters").toObject().value("board");
     if (!source.isEmpty()) {
-      // 跨型号复用只取口径明确的四项；限流、换相和补偿仍按新装配重新标定。
+      // 操作者须确认备份来自同型号电机且单位口径一致。仅复用极对数、相电阻、相电感和 Kt。
       for (QString k :
            {"pole_pairs", "phase_resistance_ohm", "phase_inductance_h", "torque_constant_nm_per_a"}) {
         motor[k] = source.value("parameters").toObject().value("motor").toObject().value(k);

@@ -13,7 +13,7 @@ using CoggingTable = std::array<std::int16_t, kCoggingTableSize>;
 
 // 标定类型。kNone 只是默认值，不能启动。
 enum class CalibrationKind { kNone, kResistance, kInductance, kCommutation, kEncoderCorrection, kCogging };
-// kRunning 期间调用方每拍驱动 Step；kComplete 时结果可读；任何失败都以 kFailed 终止。
+// kRunning 期间调用方每拍驱动 Step；kComplete 时结果可读；本轮标定失败时进入 kFailed。
 enum class CalibrationState { kIdle, kRunning, kComplete, kFailed };
 // 标定失败原因：
 // kSettings 配置不满足启动条件；kCancelled 外部取消；kTimeout 超过总时限；
@@ -52,9 +52,9 @@ struct CalibrationInput {
   // 两次电流采样之间的平均 α 轴电压；跨 PWM 生效点时按时长加权。R/L 测量阶段必须有效。
   float applied_alpha_v = 0.0f;
   bool applied_voltage_valid = false;
-  std::uint16_t encoder_raw = 0;
+  std::uint16_t encoder_raw = 0;  // 原始计数，范围 [0, PositionEstimatorConfig::counts_per_turn)。
   PositionEstimate position{};
-  // 用本拍电流采样时刻的电角度换算出的实测 Iq，齿槽标定运行期间须有限。
+  // 按本拍电流采样时刻的电角度换算的实测 Iq；齿槽标定从开始到关桥处理表项前须为有限值。
   float iq_a = 0.0f;
   bool current_valid = false;
   bool encoder_valid = false;
@@ -111,6 +111,7 @@ class Calibration {
   // 运行中拒绝重启并保留原状态；配置无效时进入 kFailed，原因为 kSettings。两种情况均返回 false。
   bool Start(CalibrationKind kind, const CalibrationSettings& settings);
   // 推进标定并返回本拍动作。运行中须每拍调用，包括上一拍要求关桥时；调用方须执行返回的动作。
+  // 编码器扫转采集时，相邻原始角度的位移须小于 1/256 机械圈，否则以 kMotion 失败。
   // 超时、过流、样本无效或测量失败时进入 kFailed 并返回 kOff，正常完成或空闲时也返回 kOff。
   CalibrationAction Step(const CalibrationInput& input);
   // 取消正在运行的标定，置 kFailed/kCancelled。调用方负责关桥；其他状态不变。

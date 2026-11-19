@@ -53,6 +53,7 @@ struct Run {
 };
 // 从 CSV 文件或含 trace.csv 的试验目录读取波形记录。
 // 文件须有 label、sample、tick 和至少一个已知信号列。同次采集中的 sample 递增，tick 为 32 位无符号计数。
+// 相邻样点的实际间隔须小于 32 位计数器的回绕周期，超出时只能恢复间隔对该周期的余数。
 // 仅当 CSV 名为 trace.csv 时读取同目录的 result.json。info.tick_hz 缺失时使用默认时基。
 // 有效通道中的空单元格产生 NaN 断点。读取或校验失败时返回空并写入 error，成功则清空 error。
 std::optional<Run> load(const QString& path, QString& error);

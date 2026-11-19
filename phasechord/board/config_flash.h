@@ -20,7 +20,7 @@ bool ConfigFlash_Read(void *context, unsigned page, size_t offset, void *data, s
 /* 擦除整页。返回 false 时页内容和 Flash 锁状态都可能无法确认。 */
 bool ConfigFlash_Erase(void *context, unsigned page);
 /* 编程一个 8 字节双字。offset 须按 8 字节对齐，整个双字须在页内；每次擦除后
-   同一双字只写一次。返回 false 时该双字仍可能已被部分或全部编程。 */
+   同一双字只写一次。返回 false 时该双字仍可能已被部分或全部编程，且 Flash 可能未上锁。 */
 bool ConfigFlash_Program(void *context, unsigned page, size_t offset, uint64_t value);
 
 /* 供 NMI_Handler 首先调用。配置页读取中遇到 ECC 双位错误且无时钟安全故障时，

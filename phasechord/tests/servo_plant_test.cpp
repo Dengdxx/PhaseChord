@@ -104,7 +104,7 @@ class MotorFixture {
       for (const float duty : {output.duty_a, output.duty_b, output.duty_c}) {
         assert(duty >= config_.min_duty && duty <= 1.0f - config_.min_duty);
       }
-      // PWM 在采样点前后分段积分，保持平均电压与采样时刻一致。
+      // 从本次采样积分到下次采样，在 PWM 谷底切换到新占空比对应的平均电压。
       const double before_update = static_cast<double>(timing_.sample) / G431_TIM2_HZ;
       Evolve(before_update);
       voltage_alpha_ = config_.bus_voltage_v * (2.0 * output.duty_a - output.duty_b - output.duty_c) / 3.0;

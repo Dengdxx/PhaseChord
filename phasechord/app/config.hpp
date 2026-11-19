@@ -43,7 +43,8 @@ struct AxisConfig {
   float torque_constant_nm_per_a = 0.0f;
   // 目标电流上限 A；须为正才能启动电流或位置模式。
   float current_limit_a = 0.0f;
-  // 过流阈值 A，闭环与校准要求大于 current_limit_a；同时用于比较器与软件检查。
+  // 过流阈值 A，闭环与校准要求大于 current_limit_a。
+  // 软件用 A/B 重构 C 相后检查三相绝对峰值，硬件比较器仅检查 A/B 相 ADC 码上升侧。
   float trip_current_a = 0.0f;
   // 台架实测的母线电压 V；0 表示未填写，所有闭环启动都会被拒绝。
   float bus_voltage_v = 0.0f;
@@ -70,7 +71,7 @@ struct AxisConfig {
                                       kNominalCurrentGain};
   // bit 0/1/2 分别表示 A/B/C 相零偏有效；现场零偏校验通过后由校零流程置位。
   std::uint32_t current_zero_valid_mask = 0;
-  // 校准激励：电压幅值 V、目标电流 A、机械扫描速度 turn/s、每点稳定时间 s。
+  // 校准激励：电压幅值 V、电流上限 A（还受 current_limit_a 限制）、机械扫转速度 turn/s、稳定时间 s。
   float calibration_voltage_v = 0.0f;
   float calibration_current_a = 0.0f;
   float calibration_speed_turns_s = .1f;
@@ -159,8 +160,10 @@ struct ConfigFlashIo {
 // 读取两页中序号最新且通过校验的 v1 或 v2 记录，须提供有效的 read 回调。
 // 两页都不可用时将 config 设为默认值并返回 false。
 bool ConfigLoad(const ConfigFlashIo& io, AxisConfig& config);
-// 保存到非当前页，最后写提交双字。须在前台关桥并暂停采集后调用，且提供有效的 Flash 回调。
-// 配置无效或当前写入失败时返回 false。已有有效记录时，保存期间保留该页供恢复。
+// 保存配置并最后写提交双字；已有有效记录时写入另一页，保留该记录。
+// 须在前台关桥并暂停采集后调用，且提供有效的 Flash 回调。
+// 配置无效或擦写回调失败时返回 false，最后一次写入报错时新记录仍可能有效。
+// ConfigLoad 按记录校验结果及序号选出最新有效记录，两页均无有效记录时加载默认值。
 bool ConfigSave(const ConfigFlashIo& io, const AxisConfig& config);
 
 }  // namespace phasechord

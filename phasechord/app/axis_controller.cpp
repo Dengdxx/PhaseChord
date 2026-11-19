@@ -343,7 +343,7 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       if (status_.state == AxisState::kFault) { return false; }
       if (status_.state == AxisState::kStopping) { return true; }
       if (status_.state == AxisState::kCurrent || status_.state == AxisState::kPosition) {
-        // 闭环模式先按 stop_ramp_a_s 把电流降零再关桥；重复 stop 不重启动斜坡。
+        // 由电流环执行停机，斜坡从已限幅的 Iq 目标起步。
         iq_target_ = status_.current.iq_target_a;
         servo_.SetMode(ServoMode::kCurrent);
         status_.state = AxisState::kStopping;
@@ -378,7 +378,8 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       iq_command_ = r.value; break;
     case AxisRequestKind::kMove: {
       if (status_.state != AxisState::kPosition || std::abs(r.value) > 1000.0f) { return false; }
-      // move 相对本次实测位置；软行程启用时把目标夹在参考坐标边界内。
+      // move 相对实测位置。轴在软行程内时将目标限制在边界内。
+      // 轴已越界时将向外的位移指令钳为零，目标仍可能在界外。
       float delta = r.value;
       if (SoftTravelEnabled()) {
         const float current = status_.referenced_position_turns;
@@ -411,8 +412,7 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       status_.position_reference_valid = true;
       return true;
     case AxisRequestKind::kPwmTest:
-      // 直接 PWM 测试需要完整配置、无软行程、有效采样和过流阈值；
-      // 时长与各相占空比都在安全范围内才接受。
+      // 直接 PWM 使用已装载配置的过流和占空比限制，须轴空闲、采样有效且软行程关闭。
       if (!configured_ || !idle() || calibration_pending_ || SoftTravelEnabled() || !Fresh(s) || s.fault != G431_FAULT_NONE || s.zero_active ||
           !s.phase[0].current_valid || !s.phase[1].current_valid || !s.encoder_valid ||
           !(config_.trip_current_a > 0.0f) || PhasePeak(s) >= config_.trip_current_a ||
@@ -570,7 +570,7 @@ AxisOutput AxisController::Step(const G431_Snapshot& s, SinCosFunction sincos) {
   }
   if (!phase.valid) { Trip(AxisFault::kControl, s); out.disable = true; return out; }
   if (status_.state == AxisState::kStopping) {
-    // 停机斜坡按 stop_ramp_a_s 降零，不改变伺服模式。
+    // 保持电流模式，按 stop_ramp_a_s 将 Iq 目标降至零附近再关桥。
     iq_target_ -= std::clamp(iq_target_, -config_.stop_ramp_a_s * dt, config_.stop_ramp_a_s * dt);
     if (std::abs(iq_target_) < 0.0001f) {
       status_.state = AxisState::kIdle; ResetDrive(); out.disable = true; return out;
@@ -629,7 +629,7 @@ bool AxisController::ConsumeCalibration(AxisConfig& config) {
     case CalibrationKind::kResistance: config.phase_resistance_ohm = result->phase_resistance_ohm; break;
     case CalibrationKind::kInductance: config.phase_inductance_h = result->phase_inductance_h; break;
     case CalibrationKind::kCommutation:
-      // 方向或换相偏置改变后，旧坐标下的编码器表与齿槽表不再适用。
+      // 换相标定重建相位基准，停用旧编码器表和齿槽表，等待重新标定。
       config.direction = result->direction; config.electrical_offset_rad = result->electrical_offset_rad;
       config.commutation_calibrated = 1; config.encoder_correction_enabled = 0; config.cogging_enabled = 0;
       break;

@@ -130,7 +130,7 @@ bool ConfigFlash_Erase(void *context, unsigned page)
   };
   uint32_t page_error;
   const HAL_StatusTypeDef result = HAL_FLASHEx_Erase(&erase, &page_error);
-  /* 无论擦除成败都重新上锁；返回 false 时页内容可能已不完整。 */
+  /* 无论擦除成败都尝试重新上锁。 */
   const HAL_StatusTypeDef locked = HAL_FLASH_Lock();
   return result == HAL_OK && locked == HAL_OK;
 }

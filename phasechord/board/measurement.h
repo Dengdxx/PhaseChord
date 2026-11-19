@@ -9,7 +9,7 @@
 typedef struct {
   uint16_t counts;     /* 单圈角度码值，0–16383。 */
   bool parity_ok;      /* 16 位角度字的偶校验是否通过。 */
-  bool no_magnet;      /* 传感器报告失磁。 */
+  bool no_magnet;      /* 传感器报告磁通密度不足；偶校验通过时可信。 */
 } MT6816_Reading;
 
 /* 三相共用的电流 ADC 有效闭区间（ADC 码），实测取三路线性窗的交集。
@@ -19,6 +19,7 @@ typedef struct {
   uint16_t max_counts;
 } G431_CurrentAdcRange;
 
+/* 判断原始 ADC 码 raw 是否落在 range 的闭区间内。 */
 static inline bool G431_CurrentAdcInRange(uint16_t raw, G431_CurrentAdcRange range)
 {
   return raw >= range.min_counts && raw <= range.max_counts;

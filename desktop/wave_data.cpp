@@ -11,7 +11,7 @@
 namespace wave {
 const QVector<SignalInfo>& signalsInfo()
 {
-    // 板上 trace get 与 CLI 导出共用这些列名。参考速度、参考加速度和跟随误差由模型试验提供。
+    // 实机 trace get 和模型录波使用相同的信号列名，便于用同一流程导入。
     static const QVector<SignalInfo> list{
         {Signal::Ia, "ia", "A", false}, {Signal::Ib, "ib", "A", false},
         {Signal::Id, "id", "A", false}, {Signal::Iq, "iq", "A", false},

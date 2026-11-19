@@ -75,7 +75,7 @@ bool ConfigureBreak() {
 
 // 暂停采集后重配板层和控制器；一旦暂停成功，即使重配失败也尝试恢复采集。
 bool ApplyConfig(bool invalidate_transfer = true) {
-  // 传输通道在应用配置时仍需保留自己的缓存。
+  // cfg apply 已更新 revision，重配时沿用该次变更。
   if (invalidate_transfer) { config_transfer.Changed(); }
   if (!axis.idle() || !phasechord::ConfigValid(config) || !G431_IO_Pause()) { return false; }
   const G431_PwmConfig pwm{config.pwm_hz, config.deadtime_ns, config.deadline_margin_ns,
@@ -92,7 +92,7 @@ bool ApplyConfig(bool invalidate_transfer = true) {
   return !config_error;
 }
 
-// 校零请求待收尾时，板层零偏尚未同步到配置，不能传输配置。
+// 校零收尾前仍可读取 RAM 快照；cfg begin 和 cfg apply 须等零偏同步后再执行。
 bool ConfigTransferReady() {
   return started && axis.idle() && !axis.calibration_pending() && !zero_requested;
 }
@@ -254,7 +254,7 @@ extern "C" void G431_IO_OnSample(const G431_Snapshot* sample) {
     axis.Trip(G431_IO_GetFault() == G431_FAULT_NONE ? phasechord::AxisFault::kControl : phasechord::AxisFault::kBoard, *sample);
     G431_IO_DisableOutputs();
   }
-  // 录波保留本拍采样和命令值，不代表 CCR 已生效。
+  // 先处理板层结果再录波；提交失败时 Trip 已清空电流环缓存，仍保留采样和故障状态。
   trace.Sample(*sample, axis.status());
 }
 

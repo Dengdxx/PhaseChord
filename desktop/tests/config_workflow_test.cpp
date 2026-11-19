@@ -1,4 +1,4 @@
-// 覆盖物理板配置的备份、离线 diff、预览/写入、分块拒绝回滚、跨板恢复与换电机流程。
+// 用固件配置编解码测试备份、离线 diff、预览、写入和换机，以及上传中止、回读损坏与跨板恢复拒绝。
 #include <QCoreApplication>
 #include <QProcess>
 #include <QTemporaryDir>
@@ -20,7 +20,7 @@ class Firmware : public Console {
   phasechord::AxisConfig config;
   phasechord::ConfigTransfer transfer;
   QStringList calls;
-  bool rejectChunk = false, corrupt = false;
+  bool rejectChunk = false, corruptReadback = false;
   const QString uid = "0123456789abcdef01234567";
   void open(const QString&) override {}
   Row exchange(const QString& cmd, int) override {
@@ -37,7 +37,7 @@ class Firmware : public Console {
                 [] { return true; }),
             "unexpected firmware command");
     auto r = QJsonValue::fromJson(reply).toObject();
-    if (corrupt && cmd == "cfg read 0") {
+    if (corruptReadback && cmd == "cfg read 0" && calls.contains("cfg apply")) {
       r["data"] = "00" + r["data"].toString().mid(2);
     }
     return r;
@@ -124,10 +124,18 @@ void test(const QString& exe) {
               board.config.encoder_correction[255] == 120 && board.config.cogging[0] == -11000 &&
               std::abs(board.config.current_gain_a_per_count[0] + .008) < 1e-8,
           "firmware codec round trip");
-  board.corrupt = true;
-  // 写入后回读首字节被改坏，恢复流程必须拒绝损坏的记录。
-  require(rejects([&] { runConfig(a, board); }), "corrupt record accepted");
-  board.corrupt = false;
+  // 清掉上一轮命令，只在本轮 cfg apply 成功后破坏回读，保留正常的写入前快照。
+  board.calls.clear();
+  board.corruptReadback = true;
+  QString readbackError;
+  try {
+    runConfig(a, board);
+  } catch (const std::runtime_error& error) {
+    readbackError = QString::fromUtf8(error.what());
+  }
+  require(board.calls.count("cfg apply") == 1 && readbackError.contains("RAM readback mismatch"),
+          "expected verification failure after applying a corrupt readback");
+  board.corruptReadback = false;
   replacement["board_uid"] = QString(24, 'a');
   writeJson(candidate, replacement);
   board.calls.clear();

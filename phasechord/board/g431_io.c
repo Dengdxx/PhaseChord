@@ -185,7 +185,7 @@ bool G431_IO_Start(void)
   G431_IO_DisableOutputs();
   ConfigureEncoderSelect();
 
-  /* 标称初值；死区和采样窗口的实板验证见 docs/hardware-tests/P2.md。 */
+  /* 标称初值；死区和采样窗口的实板验证步骤见 docs/hardware-tests/P2.md。 */
   const G431_PwmConfig defaults = {
     .pwm_hz = G431_SAMPLE_HZ,
     .deadtime_ns = 200,
@@ -673,7 +673,7 @@ static void ReadEncoder(void)
   snapshot.encoder_no_magnet = reading.no_magnet;
   snapshot.encoder_valid = reading.parity_ok && !reading.no_magnet;
   snapshot.parity_errors += !reading.parity_ok;
-  /* 校验通过时，缺磁位才可用于计数。 */
+  /* 校验通过时，磁通密度不足标志才可用于计数。 */
   snapshot.magnet_errors += reading.parity_ok && reading.no_magnet;
 }
 
@@ -686,7 +686,7 @@ static void UpdateReconstructedCurrent(void)
   snapshot.reconstructed_c_amps = snapshot.reconstructed_c_valid ? -a->amps - b->amps : 0.0f;
 }
 
-/* 发布一相原始值并重算电流。raw_valid 只表示转换本身可信，线性窗检查在 current_valid 中。 */
+/* 发布一相原始码并重算电流。调用方按采集时序和 ADC 状态判定 raw_valid，换算时再查线性窗。 */
 static void PublishPhase(unsigned phase, uint16_t raw, bool valid)
 {
   G431_PhaseSample *reading = &snapshot.phase[phase];

@@ -17,6 +17,7 @@ class CanLink {
   void send(int opcode, float n = 0);
   // 发送一条命令并等待同一节点、同 opcode 的反馈；timeout 以秒计，从发送前开始计时。
   // 同一链路上的请求须串行。反馈没有请求序号，调用方须自行判定轴状态。
+  // CAN_STATUS 的周期上报也会匹配查询；返回的是状态快照，无法确认本次查询已执行。
   // 返回固件的 state、fault、opcode、accepted 和 iq（A）。
   // 发送失败、反馈超时、本节点反馈长度错误、命令被拒或 Iq 非有限时抛异常。
   Row exchange(int opcode, float n = 0, double timeout = .2);
