@@ -3,3 +3,5 @@ If:
 CompileFlags:
   CompilationDatabase: build/Debug
   Compiler: starm-clang
+  # 避开 clangd 内置驱动不支持的 ST multilib 配置，头文件仍由 --query-driver 查询。
+  Add: [-ccc-install-dir, .]
