@@ -45,6 +45,13 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 add_subdirectory(control)
 add_subdirectory(app)
 
+# 对 Release 快环的高频控制运算优先优化执行路径。
+set(fast_loop_optimization "$<$<AND:$<CONFIG:Release>,$<CXX_COMPILER_ID:Clang>>:-O2>")
+set_source_files_properties(app/axis_controller.cpp
+    TARGET_DIRECTORY phasechord_axis PROPERTIES COMPILE_OPTIONS "${fast_loop_optimization}")
+set_source_files_properties(control/position_estimator.cpp control/servo.cpp
+    TARGET_DIRECTORY phasechord_control PROPERTIES COMPILE_OPTIONS "${fast_loop_optimization}")
+
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/board

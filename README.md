@@ -34,7 +34,7 @@ cmake --build --preset Release
 Pop-Location
 ```
 
-Debug 和 Release 分别生成 `phasechord/build/Debug/phasechord.elf` 和 `phasechord/build/Release/phasechord.elf`。两个构建目录都有 map 文件和 `compile_commands.json`。Release 使用 `-Oz -flto=full` 优化固件体积，逐源文件的 `.su` 栈用量报告可在 Debug 构建中查看。
+Debug 和 Release 分别生成 `phasechord/build/Debug/phasechord.elf` 和 `phasechord/build/Release/phasechord.elf`。两个构建目录都有 map 文件和 `compile_commands.json`。Release 使用 Full LTO，C/C++ 默认用 `-Oz`，轴控制、位置估计和伺服三个快环源文件用 `-O2`。逐源文件的 `.su` 栈用量报告可在 Debug 构建中查看。
 
 在仓库根目录运行以下命令，可构建并运行固件主机测试，也可离线预演 P0。
 
