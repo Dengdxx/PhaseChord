@@ -24,7 +24,8 @@ bool started, config_loaded, config_error, zero_requested;
 const phasechord::ConfigFlashIo flash{nullptr, ConfigFlash_Read, ConfigFlash_Erase, ConfigFlash_Program};
 
 // CORDIC 接收 angle/π 的 Q1.31 编码，先读 cos 再读 sin。
-phasechord::ServoSinCos HardwareSinCos(float radians) {
+// 快环对两个时刻连续换算，内联后可复用寄存器地址和缩放常量。
+[[gnu::always_inline]] inline phasechord::ServoSinCos HardwareSinCos(float radians) {
   constexpr float pi = 3.14159265358979323846f;
   // 估计器的电角度已归一化到 [0, 2π)，减一次 2π 即可折回 [-π, π)。
   if (radians >= pi) { radians -= 2.0f * pi; }
