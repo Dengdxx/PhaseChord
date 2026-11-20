@@ -20,7 +20,7 @@ PhaseChord 使用 STM32G431CBU6 控制单轴电机。固件支持电流、位置
 - [从电流指令追踪固件控制路径](docs/architecture.md)，查找 Iq 指令斜坡的修改点和测试。
 - [查阅板卡配置和原理图](docs/hardware-reference.md)，包括引脚、采样时序、内存布局和 CubeMX 再生成。
 - [按改动选择软件测试](docs/software-validation.md)，查找固件、通信和工作台的验证方法。
-- [了解工作台的使用场景](PRODUCT.md)和[界面规范](DESIGN.md)。
+- [了解工作台的使用场景](desktop/PRODUCT.md)和[界面规范](desktop/DESIGN.md)。
 
 ## 仓库结构
 

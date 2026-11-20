@@ -12,3 +12,11 @@ __pycache__/
 
 # Local project context and working records
 /context/
+
+# Track shared Impeccable files and keep local state ignored
+!/.impeccable/
+/.impeccable/*
+!/.impeccable/config.json
+!/desktop/.impeccable/
+/desktop/.impeccable/*
+!/desktop/.impeccable/design.json
