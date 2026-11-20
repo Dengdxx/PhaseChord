@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "generatedAt": "2026-11-18T03:32:27.699Z",
-  "title": "PhaseChord 单轴伺服工作台",
+  "title": "PhaseChord 电机调试工作台",
   "extensions": {
     "colorMeta": {
       "primary": {

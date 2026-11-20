@@ -1,5 +1,5 @@
 /** @file servo.hpp
- *  @brief 单轴伺服：位置 PID 外环与 dq 电流 PI 快环。
+ *  @brief 实现位置 PID 外环和 dq 电流 PI 内环。
  *
  *  调用方提供采样、换相角和控制周期，并负责提交占空比或关桥。算法来源见 docs/servo-source.md。
  */

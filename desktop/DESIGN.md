@@ -1,5 +1,5 @@
 ---
-name: PhaseChord 单轴伺服工作台
+name: PhaseChord 电机调试工作台
 description: 设备诊断与录波分析的 Qt 桌面视觉规范
 colors:
   primary: "#965032"
@@ -63,7 +63,7 @@ components:
     textColor: "{colors.ready}"
 ---
 
-# PhaseChord 单轴伺服工作台
+# PhaseChord 电机调试工作台
 
 ## Overview
 

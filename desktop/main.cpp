@@ -148,7 +148,7 @@ class Workbench : public WorkbenchFrame {
       hints_ = QJsonDocument::fromJson(hints_file.readAll()).object();
     }
     setObjectName(u"root"_s);
-    setWindowTitle(u"PhaseChord · 单轴伺服工作台"_s);
+    setWindowTitle(u"PhaseChord · 电机调试工作台"_s);
     setWindowIcon(BrandMark());
     setStyleSheet(appearance_.styleSheet());
 

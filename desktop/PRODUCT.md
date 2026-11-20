@@ -1,4 +1,4 @@
-# PhaseChord 单轴伺服工作台
+# PhaseChord 电机调试工作台
 
 <!-- impeccable:product-schema 1 -->
 
