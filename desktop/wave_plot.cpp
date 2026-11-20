@@ -16,8 +16,11 @@
 #include <QLabel>
 #include <QMenu>
 #include <QMouseEvent>
+#include <QPaintEngine>
+#include <QPainter>
 #include <QPalette>
 #include <QPen>
+#include <QPolygonF>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QStringList>
@@ -26,6 +29,7 @@
 #include <QWheelEvent>
 #include <QWidgetAction>
 
+#include <qwt_clipper.h>
 #include <qwt_legend.h>
 #include <qwt_painter.h>
 #include <qwt_plot.h>
@@ -43,6 +47,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <numeric>
 #include <optional>
 
 using namespace Qt::StringLiterals;
@@ -101,6 +106,58 @@ void SetValueScaleDraw(QwtPlot& plot, int decimals) {
   plot.axisScaleDraw(QwtPlot::yLeft)->setMinimumExtent(46);
 }
 
+// 维持原折线路径，仅合并量化后同向的水平或竖直线段。折返、极值和跨像素边界的线段均保留。
+bool ContinuesStraight(const QPointF& first, const QPointF& middle, const QPointF& last) {
+  if (first.x() == middle.x() && middle.x() == last.x()) {
+    return (middle.y() > first.y()) == (last.y() > middle.y());
+  }
+  return first.y() == middle.y() && middle.y() == last.y() &&
+         (middle.x() > first.x()) == (last.x() > middle.x());
+}
+
+double RoundRasterPosition(double value) {
+  return value >= 0 ? std::floor(value + 0.5) : std::ceil(value - 0.5);
+}
+
+void AppendRasterPoint(QPolygonF& pixels, QPointF point) {
+  if (!pixels.isEmpty() && pixels.back().x() == point.x() && pixels.back().y() == point.y()) { return; }
+  if (pixels.size() >= 2 && ContinuesStraight(pixels[pixels.size() - 2], pixels.back(), point)) {
+    pixels.back() = point;
+  } else {
+    pixels.append(point);
+  }
+}
+
+void DrawRasterPolyline(QPainter* painter, const QPolygonF& pixels) {
+  // 同时限制线段数和屏幕走向长度，避免大量长竖边拖慢一次抗锯齿描边。
+  constexpr qsizetype kBatchEdges = 16;
+  constexpr double kBatchPixels = 1024;
+  auto pen = painter->pen();
+  const auto pattern = pen.dashPattern();
+  const double period = std::accumulate(pattern.cbegin(), pattern.cend(), 0.0);
+  double phase = pen.dashOffset();
+  for (qsizetype begin = 0; begin + 1 < pixels.size();) {
+    const auto end_limit = std::min(begin + kBatchEdges, pixels.size() - 1);
+    auto end = begin;
+    double budget_used = 0.0;
+    double distance = 0.0;
+    while (end < end_limit && budget_used < kBatchPixels) {
+      const auto delta = pixels[end + 1] - pixels[end];
+      budget_used += std::abs(delta.x()) + std::abs(delta.y());
+      if (period > 0) { distance += std::hypot(delta.x(), delta.y()); }
+      ++end;
+    }
+    painter->drawPolyline(pixels.constData() + begin, static_cast<int>(end - begin + 1));
+    if (period > 0 && end + 1 < pixels.size()) {
+      // QPen 的虚线偏移以笔宽为单位。分批时沿原路径推进相位，避免密集候选曲线画成实线。
+      phase = std::fmod(phase + distance / pen.widthF(), period);
+      pen.setDashOffset(phase);
+      painter->setPen(pen);
+    }
+    begin = end;
+  }
+}
+
 // 时间有序，可以只映射画布覆盖的样点。曲线数据本身仍用于完整量程和游标读数。
 class TimeCurve : public QwtPlotCurve {
  public:
@@ -127,6 +184,36 @@ class TimeCurve : public QwtPlotCurve {
     const int end = right >= last_time ? to :
         firstAtBoundary(right, begin, to + 1, true);
     QwtPlotCurve::drawSeries(painter, x, y, canvas, begin, end);
+  }
+
+ protected:
+  void drawLines(QPainter* painter, const QwtScaleMap& x, const QwtScaleMap& y,
+                 const QRectF& canvas, int from, int to) const override {
+    const auto pen = painter->pen();
+    const auto* series = dynamic_cast<const QwtPointSeriesData*>(data());
+    const bool raster = painter->isActive() && painter->paintEngine()->type() == QPaintEngine::Raster;
+    if (to - from < std::max(1024.0, 4 * canvas.width()) || !raster ||
+        !QwtPainter::roundingAlignment(painter) || pen.isCosmetic() || !series) {
+      QwtPlotCurve::drawLines(painter, x, y, canvas, from, to);
+      return;
+    }
+
+    // 栅格路径只改变绘制坐标。Qwt 曲线数据仍保留每个样点供测量和分析使用。
+    const auto samples = series->samples();
+    QPolygonF pixels;
+    pixels.reserve(static_cast<qsizetype>(canvas.width()) * 2);
+    for (int i = from; i <= to; ++i) {
+      const auto& value = samples[i];
+      AppendRasterPoint(pixels, {RoundRasterPosition(x.transform(value.x())),
+                                 RoundRasterPosition(y.transform(value.y()))});
+    }
+
+    const double padding = QwtPainter::effectivePenWidth(pen);
+    const auto clip = (painter->hasClipping() ? canvas.intersected(painter->clipBoundingRect()) : canvas)
+                          .adjusted(-padding, -padding, padding, padding);
+    if (testPaintAttribute(ClipPolygons)) { QwtClipper::clipPolygonF(clip, pixels); }
+
+    DrawRasterPolyline(painter, pixels);
   }
 
  private:

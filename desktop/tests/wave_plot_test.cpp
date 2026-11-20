@@ -23,6 +23,7 @@
 #include <QTableWidget>
 #include <QWheelEvent>
 
+#include <qwt_painter.h>
 #include <qwt_plot.h>
 #include <qwt_plot_curve.h>
 #include <qwt_scale_div.h>
@@ -163,6 +164,74 @@ void CheckVisibleCurveRendering() {
         "The million-point view changed the cropped waveform");
   Check(queried->reads < 256 && full->reads >= full->size(),
         "The narrow view mapped samples outside its interval");
+}
+
+void CheckDenseRasterRendering() {
+  constexpr int last_sample = 4096;
+  constexpr int spike_sample = 1024;
+  QVector<QPointF> samples;
+  samples.reserve(last_sample + 1);
+  for (int i = 0; i <= last_sample; ++i) {
+    samples.append({static_cast<double>(i), 0});
+  }
+  WavePlot plot;
+  const auto plotted_curve = [&plot] {
+    const auto items = plot.findChild<QwtPlot*>()->itemList(QwtPlotItem::Rtti_PlotCurve);
+    return static_cast<QwtPlotCurve*>(items.front());
+  };
+  QwtPlotCurve reference;
+  plot.setChannels({{u"密集波形"_s, u"A"_s, {}, samples}});
+  auto* candidate = plotted_curve();
+  // 同一条平线的虚线条纹应与只提交两个端点时相同。
+  Check(candidate->pen().style() == Qt::DashLine, "The candidate must use a dashed pen");
+  reference.setPen(candidate->pen());
+  reference.setSamples(QVector<QPointF>{{0, 0}, {last_sample, 0}});
+  Check(DrawCurves({candidate}, 0, last_sample) == DrawCurves({&reference}, 0, last_sample),
+        "A dense flat candidate lost its visible dash pattern");
+
+  // 前半段跨多个栅格批次，后半段的虚线仍须处于同一条连续路径的相位上。
+  auto pulsed = samples;
+  for (int i = 128; i <= 2048; i += 128) { pulsed[i].setY(4); }
+  plot.setChannels({{u"密集波形"_s, u"A"_s, {}, pulsed}});
+  reference.setSamples(pulsed);
+  const bool split = QwtPainter::polylineSplitting();
+  QwtPainter::setPolylineSplitting(false);
+  const auto unsplit = DrawCurves({&reference}, 0, last_sample);
+  QwtPainter::setPolylineSplitting(split);
+  const auto batched = DrawCurves({plotted_curve()}, 0, last_sample);
+  const QRect tail(190, 0, 120, batched.height());
+  Check(batched.copy(tail) == unsplit.copy(tail), "The dash phase changed across raster batches");
+
+  // 尖峰及其两侧的样点映射到同一像素列，必须保留原路折返。
+  samples[spike_sample].setY(5);
+  plot.setChannels({{u"密集波形"_s, u"A"_s, samples, {}}});
+  auto* baseline = plotted_curve();
+  reference.setPen(baseline->pen());
+  reference.setSamples(QVector<QPointF>{{0, 0}, samples[spike_sample - 1], samples[spike_sample],
+                                       samples[spike_sample + 1], {last_sample, 0}});
+  Check(DrawCurves({baseline}, 0, last_sample) == DrawCurves({&reference}, 0, last_sample),
+        "A one-sample spike disappeared from the dense raster curve");
+  Check(baseline->dataSize() == static_cast<size_t>(samples.size()) &&
+            baseline->sample(spike_sample) == samples[spike_sample],
+        "Raster rendering changed the underlying samples");
+
+  // 实时曲线的两段有效样点都走密集绘制路径，缺测区间仍保留断线。
+  constexpr int after_gap = 2 * last_sample;
+  constexpr int window_end = after_gap + last_sample;
+  samples[spike_sample].setY(0);
+  samples.append({after_gap, std::numeric_limits<double>::quiet_NaN()});
+  for (int i = after_gap; i <= window_end; ++i) {
+    samples.append({static_cast<double>(i), 2});
+  }
+  plot.setLiveWindow({{u"密集波形"_s, u"A"_s, samples, {}}}, 0, window_end, false);
+  auto* live = plotted_curve();
+  reference.setPen(live->pen());
+  reference.setSamples(QVector<QPointF>{{0, 0}, {last_sample, 0}});
+  QwtPlotCurve recovered;
+  recovered.setPen(live->pen());
+  recovered.setSamples(QVector<QPointF>{{after_gap, 2}, {window_end, 2}});
+  Check(DrawCurves({live}, 0, window_end) == DrawCurves({&reference, &recovered}, 0, window_end),
+        "Dense raster rendering connected live segments across a gap");
 }
 
 void DoubleClick(QWidget* target, const QPointF& position) {
@@ -471,6 +540,7 @@ int main(int argc, char** argv) {
     Check(plot.findChildren<QwtPlot*>().empty() && table->isHidden(), "Empty channel selection failed");
     CheckMeasurements();
     CheckVisibleCurveRendering();
+    CheckDenseRasterRendering();
     std::cout << "wave_plot_test passed\n";
     return 0;
   } catch (const std::exception& error) {
