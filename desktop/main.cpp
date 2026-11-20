@@ -8,6 +8,7 @@
 #include "serial_session.hpp"
 #include "wave_export.hpp"
 #include "wave_page.hpp"
+#include "wave_render.hpp"
 #include "window_controls.hpp"
 #include "workbench_frame.hpp"
 
@@ -185,7 +186,7 @@ class Workbench : public WorkbenchFrame {
     footer_->setWordWrap(true);
     device_layout->addWidget(footer_);
     pages_->addWidget(device);
-    waves_ = new WavePage;
+    waves_ = new WavePage(nullptr, &settings_);
     waves_->setAppearance(appearance_);
     waves_->setLiveControls([this] { session_.startLiveTrace(); }, [this] { session_.stopLiveTrace(); });
     pages_->addWidget(waves_);
@@ -746,6 +747,8 @@ int main(int argc, char** argv) {
   }
   const auto scene = parser.value(demo);
   if (scene != u"calibrated"_s && scene != u"replacement"_s) { parser.showHelp(2); }
+  // 抓图走 QWidget 的栅格路径，避免读取原生窗口尚未合成的 OpenGL 画布。
+  if (parser.isSet(screenshot)) { setWaveCanvasHardwareEnabled(false); }
   QSettings settings(u"PhaseChord"_s, u"Workbench"_s);
   settings.setFallbacksEnabled(false);
   Workbench window(scene == u"calibrated"_s ? Source::Calibrated : Source::Replacement, settings);

@@ -4,10 +4,13 @@
 
 // 覆盖波形页：基线与候选的打开/匹配、动作与通道选择、模型演示来源标识及失败时保持现状。
 #include "wave_page.hpp"
+#include "wave_plot.hpp"
 
 #include <QAction>
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
+#include <QDoubleSpinBox>
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
@@ -16,6 +19,8 @@
 #include <QListWidget>
 #include <QPen>
 #include <QPushButton>
+#include <QSettings>
+#include <QSlider>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QToolButton>
@@ -42,7 +47,8 @@ void Write(const QString& path, const QByteArray& data) {
 
 QList<QwtPlotCurve*> Curves(const WavePage& page) {
   QList<QwtPlotCurve*> result;
-  for (auto* plot : page.findChildren<QwtPlot*>()) {
+  const auto* time_view = page.findChild<QWidget*>(u"wavePlotPanel"_s);
+  for (auto* plot : time_view->findChildren<QwtPlot*>()) {
     for (auto* item : plot->itemList(QwtPlotItem::Rtti_PlotCurve)) {
       result.append(static_cast<QwtPlotCurve*>(item));
     }
@@ -120,7 +126,8 @@ int main(int argc, char** argv) {
   Write(unknown, "label,sample,tick,iq,iq_ref\nboard_trace_unknown,0,0,0,2\n"
                  "board_trace_unknown,1,100,1,2\n");
 
-  WavePage page;
+  QSettings settings(directory.filePath(u"wave.ini"_s), QSettings::IniFormat);
+  WavePage page(nullptr, &settings);
   auto* actions = page.findChild<QComboBox*>(u"waveAction"_s);
   auto* channels = page.findChild<QListWidget*>(u"waveChannels"_s);
   auto* candidate_button = page.findChild<QToolButton*>(u"waveOpenCandidate"_s);
@@ -198,8 +205,29 @@ int main(int argc, char** argv) {
     if (channels->item(i)->toolTip() == u"iq_ref"_s) { reference = channels->item(i); }
   }
   Require(reference != nullptr, "playback reference channel");
+  auto* x_axis = page.findChild<QComboBox*>(u"waveXAxis"_s);
+  auto* analysis_mode = page.findChild<QComboBox*>(u"waveAnalysisMode"_s);
+  auto* show_primary = page.findChild<QCheckBox*>(u"waveShowPrimary"_s);
+  auto* interval = page.findChild<QDoubleSpinBox*>(u"waveSampleInterval"_s);
+  Require(x_axis && analysis_mode && show_primary && interval, "analysis controls");
+  interval->setValue(250);
+  Require(Curves(page).front()->sample(1).x() == 0.25, "manual playback interval did not change the time base");
+  interval->setValue(0);
+  x_axis->setCurrentIndex(x_axis->findText(u"Iq 参考"_s));
+  auto* xy_view = page.findChild<QWidget*>(u"waveXyPlot"_s);
+  auto* time_view = page.findChild<QWidget*>(u"wavePlotPanel"_s);
+  Require(xy_view && !xy_view->isHidden() && time_view->isHidden(), "X–Y selection did not replace time view");
+  x_axis->setCurrentIndex(0);
+  analysis_mode->setCurrentIndex(2);
+  Require(!time_view->isHidden() && !show_primary->isHidden(), "analysis did not show with time view");
+  show_primary->setChecked(false);
+  Require(time_view->isHidden(), "analysis could not display on its own");
+  analysis_mode->setCurrentIndex(0);
+  Require(!time_view->isHidden() && show_primary->isHidden(), "closing analysis did not restore time view");
   reference->setCheckState(Qt::Unchecked);
   const auto saved_playback = Snapshot(page);
+  auto* time_plot = static_cast<WavePlot*>(time_view);
+  time_plot->restoreCursors({0, 0.1, 0.05});
   auto* live = page.findChild<QPushButton*>(u"waveLive"_s);
   auto* replay = page.findChild<QPushButton*>(u"waveReplay"_s);
   auto* error = page.findChild<QLabel*>(u"waveError"_s);
@@ -228,17 +256,47 @@ int main(int argc, char** argv) {
   Require(Detail(page, u"waveAlignment"_s).contains(u"缺失 1"_s), "missing live sample not reported");
 
   for (quint32 tick = 34; tick <= 6024; tick += 10) { page.appendLiveSample(LiveRow(tick, tick, 1.0)); }
+  WaitForLivePaint();
+  auto* history = page.findChild<QSlider*>(u"waveHistory"_s);
+  auto* follow = page.findChild<QPushButton*>(u"waveFollowLive"_s);
+  Require(history && history->isEnabled() && follow, "live history controls");
+  history->setValue(history->minimum());
+  Require(iq->sample(0) == QPointF(0, 0.25) && iq->sample(iq->dataSize() - 1).x() <= 5.0,
+          "history scrub did not recover older samples");
+  Require(follow->text() == u"跟随最新"_s, "history scrub did not pause live following");
+  page.appendLiveSample(LiveRow(6034, 6034, 1.25));
+  WaitForLivePaint();
+  Require(iq->sample(0) == QPointF(0, 0.25), "sampling moved a paused historic window");
+  follow->click();
+  Require(iq->sample(iq->dataSize() - 1) == QPointF(6.04, 1.25),
+          "resuming did not show the sample from the paused interval");
+  auto* window_span = page.findChild<QDoubleSpinBox*>(u"waveHistorySpan"_s);
+  Require(window_span != nullptr, "live window width control");
+  window_span->setValue(1);
+  Require(iq->sample(0).x() >= 5.04 && time_plot->visibleTimeRange().second == 6.04,
+          "changing window width did not preserve the right edge");
+  interval->setValue(20);
+  Require(iq->sample(iq->dataSize() - 1) == QPointF(12.08, 1.25), "manual live interval was not applied");
+  interval->setValue(0);
+  window_span->setValue(5);
   live->click();
   Require(stops == 1, "live stop command not requested");
   page.endLive({});
   Require(IqCurve(page) == iq && iq->dataSize() <= 501 && iq->sample(0).x() >= 1.0 &&
-              iq->sample(iq->dataSize() - 1).x() == 6.03,
+              iq->sample(iq->dataSize() - 1).x() == 6.04,
           "live stop did not retain only the rolling host window");
   const auto frozen = Snapshot(page);
-  page.appendLiveSample(LiveRow(6034, 6034, 2.0));
+  page.appendLiveSample(LiveRow(6044, 6044, 2.0));
   Require(Snapshot(page) == frozen, "sample after stopping modified frozen view");
   replay->click();
   Require(stops == 1 && actions->isVisible() && actions->currentData() == u"iq_negative/1"_s &&
               Snapshot(page) == saved_playback, "return from live did not restore loaded playback and its channels");
+  Require(time_plot->cursorPositions() == QVector<double>{0, 0.1, 0.05}, "return from live lost playback cursors");
+  auto* full_screen = page.findChild<QPushButton*>(u"waveFocus"_s);
+  Require(full_screen != nullptr, "full screen control");
+  full_screen->click();
+  Require(page.isFullScreen() && !channels->isVisible(), "full screen did not maximize the chart area");
+  full_screen->click();
+  Require(!page.isFullScreen() && channels->isVisible(), "exiting full screen did not restore channel controls");
   std::puts("wave page checks passed");
 }

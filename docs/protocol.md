@@ -68,6 +68,8 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 
 主机按 32 位无符号差值计算相邻 `tick` 的间隔，再除以 `tick_hz` 得到秒。工作台将相邻 `cycle` 的无符号差与 `decimation` 比较，差值不等时在图中断开。[帧格式与 CRC](../phasechord/communication/trace_stream_wire.h)、[编码实现](../phasechord/app/trace.hpp)
 
+工作台在本机保存收到的样本。暂停跟随、移动时窗和清除缓存都由工作台处理，采样会继续。缓存达到容量上限时丢弃最旧的样点。[工作台实时示波](../desktop/README.md#实时示波)、[缓存与时轴实现](../desktop/wave_page.cpp)
+
 ### 旧版板上录波
 
 协议 v3 的板上缓存保存 64 点，采满即停。它用 `trace arm <分频>` 或 `trace start <分频>` 启动采集，实际分频等于请求值。等待 `status` 返回 `"trace_ready": 1` 和 `"trace_count": 64` 后，用 `trace get <索引>` 查询 0 至 63 号样本，每个样本返回一行 JSON。v4 使用[实时录波](#实时录波)。[在工作台下载旧版录波](../desktop/README.md#读取旧固件的板上录波)

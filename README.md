@@ -9,11 +9,13 @@ PhaseChord FOC 是运行在 STM32G431CBU6 上的单轴电机控制固件，支�
 ### 离线试用
 
 - [用模拟设备检查动作就绪状态并对照波形](desktop/README.md)
+- [用录波查看 X–Y 图、直方图和频谱](desktop/README.md#分析可见样点)
 - [用模型录波演练惯量与摩擦辨识](docs/mechanics.md#用模型录波演练)
 
 ### 连接板卡与开展试验
 
 - [连接板卡并查询固件](docs/bringup.md)
+- [实时示波并回看采样缓存](desktop/README.md#实时示波)
 - [按 P0 至 P6 验收驱动板](docs/hardware-validation.md)
 - [测量电流零偏、相电阻、相电感和换相参数](docs/calibration.md)
 - [备份配置、换机并记录正反向电流阶跃](docs/developer-workflow.md)

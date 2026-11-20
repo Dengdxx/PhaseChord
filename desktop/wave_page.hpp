@@ -12,11 +12,13 @@
 
 class AppearanceTheme;
 class QJsonObject;
+class QSettings;
 
 // 波形分析页：打开基线与候选录波，选择动作和可见通道，交由 WavePlot 叠加绘制。
 class WavePage : public QWidget {
  public:
-  explicit WavePage(QWidget* parent = nullptr);
+  /** settings 可为空。传入时须在波形页销毁前保持有效。 */
+  explicit WavePage(QWidget* parent = nullptr, QSettings* settings = nullptr);
   ~WavePage() override;
 
   // 打开基线录波，替换当前基线并重建动作列表。
@@ -42,7 +44,12 @@ class WavePage : public QWidget {
   // 冻结上位机的最近样本供测量。非空 reason 会显示为停止原因。
   void endLive(const QString& reason);
 
+ protected:
+  bool eventFilter(QObject* watched, QEvent* event) override;
+  void hideEvent(QHideEvent* event) override;
+
  private:
+  void setChartFullScreen(bool enabled);
   struct State;
   std::unique_ptr<State> state_;
 };

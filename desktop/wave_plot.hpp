@@ -4,14 +4,20 @@
 
 #pragma once
 
+#include <QColor>
 #include <QPointF>
 #include <QString>
 #include <QVector>
 #include <QWidget>
 
+#include <functional>
 #include <memory>
+#include <utility>
 
 class AppearanceTheme;
+
+/** 返回共享通道色板中的颜色。color_index 须为非负索引。 */
+QColor wavePlotChannelColor(qsizetype color_index);
 
 // 一条待绘制的信号：同一通道的两轮录波共用名称、单位和颜色。
 struct WavePlotChannel {
@@ -42,8 +48,21 @@ class WavePlot : public QWidget {
   void setLiveWindow(QVector<WavePlotChannel> channels, double start_s, double end_s, bool running);
   // 时间轴恢复到全部通道的完整范围，游标保持不动。
   void resetView();
+  /** 并显时缩小分图的最小高度，以便完整显示坐标轴。 */
+  void setCompact(bool compact);
+  /** 返回当前可见时间范围（秒）。 */
+  std::pair<double, double> visibleTimeRange() const;
+  /** 注册滚轮或平移改变时间视窗后的通知。传入空函数可取消。 */
+  void setTimeRangeChanged(std::function<void()> on_change);
   // 更新现有分图及后续绘图的颜色，保留录波、视图范围和游标。
   void setAppearance(const AppearanceTheme& theme);
+  // 设置曲线宽度（逻辑像素，须大于 0）与两轴的小数位数。-1 沿用自动格式。
+  // 时轴小数位应用于当前显示的秒或毫秒刻度。保留缩放和游标读数。
+  void setPlotFormat(double line_width, int x_decimals, int y_decimals);
+  // 按置放顺序读取或恢复游标时间（秒）。首两项固定为 A/B，NaN 表示未放置。
+  // 恢复时丢弃未设置的附加游标及旧测量选择，保留当前视图范围。
+  QVector<double> cursorPositions() const;
+  void restoreCursors(const QVector<double>& positions);
 
  protected:
   // 只安装在每个分图的 QwtPlotCanvas 上，处理滚轮缩放、中键平移和左键放置游标。

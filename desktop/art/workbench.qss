@@ -1,5 +1,5 @@
 QWidget#root, QWidget#scrollViewport, QWidget#scrollContent { background: @window@; }
-QLabel, QToolButton, QListWidget, QTableWidget, QComboBox, QPushButton { color: @text@; }
+QLabel, QToolButton, QListWidget, QTableWidget, QComboBox, QPushButton, QCheckBox { color: @text@; }
 QFrame#banner { background: @banner@; border-bottom: 1px solid @bannerLine@; }
 QLabel#brand { color: @brandText@; font-family: "Segoe UI"; font-size: 21px; font-weight: 700; }
 QLabel#connection { color: @bannerMuted@; font-size: 12px; }
@@ -45,7 +45,14 @@ QLabel#waveBaselineSource, QLabel#waveCandidateSource { color: @waveSourceText@;
 QLabel#waveRunRole { color: @waveHeadingText@; font-weight: 600; padding-right: 4px; }
 QFrame#baselineStroke { border-top: 2px solid @waveSourceLine@; }
 QFrame#candidateStroke { border-top: 2px dashed @waveSourceLine@; }
-QWidget#wavePlotPanel { background: @surface@; border: 1px solid @panelLine@; border-radius: 9px; }
+QWidget#wavePlotPanel, QWidget#waveXyPlot, QWidget#waveAnalysisPanel {
+    background: @surface@; border: 1px solid @panelLine@; border-radius: 9px; }
+QDoubleSpinBox#waveSampleInterval, QWidget#waveAnalysisPanel QAbstractSpinBox {
+    background: @surface@; color: @controlText@; border: 1px solid @controlLine@;
+    border-radius: 5px; padding: 2px 5px; min-height: 26px; }
+QDoubleSpinBox#waveSampleInterval:focus, QWidget#waveAnalysisPanel QAbstractSpinBox:focus { border-color: @focus@; }
+QLabel#waveHistoryRange { color: @mutedText@; }
+QPushButton#waveFocus:checked { background: @controlPressed@; border-color: @controlHoverLine@; }
 QLabel#waveChannelsHeading { color: @waveHeadingText@; font-size: 15px; font-weight: 600; padding-bottom: 4px; }
 QListWidget#waveChannels::item { padding: 4px 2px; }
 QListWidget#waveChannels::indicator { width: 12px; height: 12px; border: 1px solid @checkLine@; border-radius: 2px; }

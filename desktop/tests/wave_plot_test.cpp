@@ -6,8 +6,12 @@
 
 #include "appearance.hpp"
 
+#include <QAction>
 #include <QApplication>
+#include <QContextMenuEvent>
+#include <QDoubleSpinBox>
 #include <QLabel>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPen>
 #include <QPointer>
@@ -21,6 +25,7 @@
 #include <qwt_plot_curve.h>
 #include <qwt_scale_div.h>
 #include <qwt_scale_draw.h>
+#include <qwt_scale_widget.h>
 #include <qwt_text.h>
 
 #include <cmath>
@@ -70,6 +75,108 @@ void CheckSharedRange(const QList<QwtPlot*>& plots) {
               std::abs(first.upperBound() - range.upperBound()) < 1e-10,
           "Time axes diverged");
   }
+}
+
+void DoubleClick(QWidget* target, const QPointF& position) {
+  const QPointF global = target->mapToGlobal(position);
+  for (const auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease,
+                         QEvent::MouseButtonDblClick, QEvent::MouseButtonRelease}) {
+    const auto buttons = type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton;
+    QMouseEvent event(type, position, global, Qt::LeftButton, buttons, Qt::NoModifier);
+    QApplication::sendEvent(target, &event);
+  }
+}
+
+void CheckMeasurements() {
+  WavePlot plot;
+  plot.resize(900, 680);
+  plot.setChannels({{u"测试角度"_s, u"rad"_s, {{0, 0}, {1, 2}, {2, 4}, {4, 1}}, {}}});
+  plot.show();
+  QApplication::processEvents();
+  auto* chart = plot.findChild<QwtPlot*>();
+  auto* result = plot.findChild<QLabel*>(u"waveMeasurementReadout"_s);
+  auto* table = plot.findChild<QTableWidget*>();
+  auto* canvas = chart->canvas();
+  const auto point_position = [chart](double time, double value) {
+    return QPointF(chart->transform(QwtPlot::xBottom, time), chart->transform(QwtPlot::yLeft, value));
+  };
+
+  DoubleClick(canvas, point_position(1, 2));
+  QApplication::processEvents();
+  Check(!result->isHidden() && result->text().contains(u"已选 1 个"_s) && table->isHidden(),
+        "Double click must pick a sample without moving a cursor");
+  DoubleClick(canvas, point_position(2, 4));
+  QApplication::processEvents();
+  Check(result->text().contains(u"+1 s"_s) && result->text().contains(u"+2 rad"_s),
+        "Sample-to-sample delta was incorrect");
+  DoubleClick(canvas, point_position(4, 1));
+  QApplication::processEvents();
+  Check(result->text().contains(u"33.3333%"_s), "Duty cycle must use the interval between three picked times");
+  const QPointF blank(chart->transform(QwtPlot::xBottom, 1.5), 1);
+  DoubleClick(canvas, blank);
+  Check(result->isHidden(), "Double click away from samples must clear measurement selections");
+
+  auto* axis = chart->axisWidget(QwtPlot::xBottom);
+  const QPointF cursor_position = axis->mapFromGlobal(canvas->mapToGlobal(point_position(2, 4)));
+  DoubleClick(axis, {cursor_position.x(), 3});
+  QApplication::processEvents();
+  Check(!table->isHidden() && Cell(table, 0, 2) == u"4 rad"_s, "Axis double click did not place cursor A");
+
+  DoubleClick(canvas, point_position(1, 2));
+  QApplication::processEvents();
+  DoubleClick(canvas, point_position(2, 4));
+  Check(result->text().contains(u"+1 s"_s) && result->text().contains(u"+2 rad"_s),
+        "Point-to-cursor measurement was incorrect");
+
+  const QPoint right_click = point_position(2, 4).toPoint();
+  QContextMenuEvent menu_event(QContextMenuEvent::Mouse, right_click, canvas->mapToGlobal(right_click));
+  QApplication::sendEvent(canvas, &menu_event);
+  auto* menu = plot.findChild<QMenu*>();
+  Check(menu, "Right-clicking a cursor did not expose cursor controls");
+  auto* time = menu->findChild<QDoubleSpinBox*>();
+  auto* apply = menu->findChild<QPushButton*>();
+  Check(time && apply, "The cursor menu must provide exact time entry");
+  time->setValue(2.5);
+  apply->click();
+  QApplication::processEvents();
+  Check(result->text().contains(u"+1.5 s"_s), "Changing cursor time must refresh the selected measurement");
+
+  const auto add_cursor = [axis, canvas, &point_position](double seconds) {
+    const auto position = axis->mapFromGlobal(canvas->mapToGlobal(point_position(seconds, 1)));
+    DoubleClick(axis, {position.x(), 3});
+    QApplication::processEvents();
+  };
+  const double unset = std::numeric_limits<double>::quiet_NaN();
+  plot.restoreCursors({unset, 1.0});
+  Check(std::isnan(plot.cursorPositions()[0]) && plot.cursorPositions()[1] == 1.0,
+        "Restoring cursor positions must preserve missing A and placed B");
+  add_cursor(0);
+  add_cursor(2);
+  add_cursor(4);
+  Check(plot.cursorPositions() == QVector<double>{0.0, 1.0, 2.0, 4.0},
+        "Double-clicking the axis must add more than two cursors");
+  DoubleClick(canvas, point_position(1, 2));
+  DoubleClick(canvas, point_position(2, 4));
+  DoubleClick(canvas, point_position(4, 1));
+  Check(result->text().contains(u"+2 rad"_s) && result->text().contains(u"33.3333%"_s),
+        "Additional cursors must participate in amplitude and duty-cycle measurements");
+
+  const QPoint remove_click = point_position(2, 4).toPoint();
+  QContextMenuEvent remove_event(QContextMenuEvent::Mouse, remove_click, canvas->mapToGlobal(remove_click));
+  QApplication::sendEvent(canvas, &remove_event);
+  const auto menus = plot.findChildren<QMenu*>();
+  menu = menus.empty() ? nullptr : menus.back();
+  Check(menu && menu->actions().back()->text() == u"移除游标"_s, "Additional cursor could not be edited");
+  menu->actions().back()->trigger();
+  menu->close();
+  QApplication::processEvents();
+  Check(plot.cursorPositions() == QVector<double>{0.0, 1.0, 4.0} && result->text().contains(u"+3 s"_s),
+        "Removing one cursor must retain other cursors and their measurements");
+  const auto saved = plot.cursorPositions();
+  plot.setChannels({{u"测试角度"_s, u"rad"_s, {{0, 0}, {1, 2}, {2, 4}, {4, 1}}, {}}});
+  plot.restoreCursors(saved);
+  Check(plot.cursorPositions() == saved && !table->isHidden() && result->isHidden(),
+        "Restoring saved cursors must restore the A/B table and clear transient measurements");
 }
 }  // namespace
 
@@ -249,8 +356,31 @@ int main(int argc, char** argv) {
     Cursor(plots[0], 0.099, false);
     Check(Cell(table, 0, 2) == u"2 A"_s && Cell(table, 0, 3) == u"4 A"_s,
           "Millisecond display changed cursor time coordinates");
+
+    const auto automatic_y = plots[0]->axisScaleDraw(QwtPlot::yLeft)->label(2).text();
+    plot.setPlotFormat(3.25, 2, 1);
+    const auto plot_curves = plots[0]->itemList(QwtPlotItem::Rtti_PlotCurve);
+    Check(static_cast<QwtPlotCurve*>(plot_curves.front())->pen().widthF() == 3.25 &&
+              plots[0]->axisScaleDraw(QwtPlot::xBottom)->label(0.05).text() == u"50.00"_s &&
+              plots[0]->axisScaleDraw(QwtPlot::yLeft)->label(2).text() == u"2.0"_s &&
+              Cell(table, 0, 2) == u"2 A"_s,
+          "Line width and fixed digits must update the current plot without altering measurements");
+    plot.setChannels({current});
+    plots = plot.findChildren<QwtPlot*>();
+    const auto updated_curves = plots[0]->itemList(QwtPlotItem::Rtti_PlotCurve);
+    Check(static_cast<QwtPlotCurve*>(updated_curves.back())->pen().widthF() == 3.25 &&
+              static_cast<QwtPlotCurve*>(updated_curves.back())->pen().style() == Qt::DashLine &&
+              plots[0]->axisScaleDraw(QwtPlot::xBottom)->label(2).text() == u"2.00"_s &&
+              plots[0]->axisScaleDraw(QwtPlot::yLeft)->label(2).text() == u"2.0"_s,
+          "New time plots must retain the format, units, and candidate line pattern");
+    plot.setPlotFormat(1.6, -1, -1);
+    Check(plots[0]->axisScaleDraw(QwtPlot::xBottom)->label(2).text() == u"2"_s &&
+              plots[0]->axisScaleDraw(QwtPlot::yLeft)->label(2).text() == automatic_y &&
+              static_cast<QwtPlotCurve*>(updated_curves.back())->pen().widthF() == 1.6,
+          "Returning to the default plot format must restore automatic tick text");
     plot.setChannels({});
     Check(plot.findChildren<QwtPlot*>().empty() && table->isHidden(), "Empty channel selection failed");
+    CheckMeasurements();
     std::cout << "wave_plot_test passed\n";
     return 0;
   } catch (const std::exception& error) {

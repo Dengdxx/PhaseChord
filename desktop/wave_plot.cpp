@@ -5,18 +5,26 @@
 #include "wave_plot.hpp"
 
 #include "appearance.hpp"
+#include "wave_render.hpp"
 
+#include <QApplication>
+#include <QContextMenuEvent>
+#include <QDoubleSpinBox>
+#include <QElapsedTimer>
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPalette>
 #include <QPen>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QStringList>
 #include <QTableWidget>
 #include <QVBoxLayout>
 #include <QWheelEvent>
+#include <QWidgetAction>
 
 #include <qwt_legend.h>
 #include <qwt_plot.h>
@@ -28,6 +36,7 @@
 #include <qwt_scale_draw.h>
 #include <qwt_scale_map.h>
 #include <qwt_scale_widget.h>
+#include <qwt_symbol.h>
 
 #include <algorithm>
 #include <array>
@@ -42,6 +51,12 @@ namespace {
 enum Cursor { A, B };
 enum Run { Baseline, Candidate };
 
+QString CursorName(qsizetype index) {
+  if (index == A) { return u"A"_s; }
+  if (index == B) { return u"B"_s; }
+  return u"C%1"_s.arg(index - B);
+}
+
 // 按通道配色索引取模，同一色板位置可供多个通道复用。
 const std::array<QColor, 8> kChannelColors{
     QColor("#7848a9"), QColor("#a23055"), QColor("#755e9e"), QColor("#26725e"),
@@ -49,7 +64,7 @@ const std::array<QColor, 8> kChannelColors{
 // 游标竖线与其顶端的 A/B 标签使用同一颜色。
 const std::array<QColor, 2> kCursorColors{QColor("#7f2651"), QColor("#155b41")};
 const QColor kAnnotationColor("#65584a");
-const QString kPlotGestures = u"单击设置游标 A、B　·　Shift + 单击调整 B　·　滚轮缩放　·　中键拖动平移"_s;
+const QString kPlotGestures = u"单击放置游标 A、B　·　双击样点或游标测量　·　滚轮缩放　·　中键平移"_s;
 
 // 图例与轴标题统一按纯文本处理，避免信号名中的符号被当成富文本解析。
 QwtText PlotLabel(const QString& text, const QFont& font, const QColor& color) {
@@ -59,18 +74,31 @@ QwtText PlotLabel(const QString& text, const QFont& font, const QColor& color) {
   return label;
 }
 
-// 时间轴刻度按秒数值换算显示；毫秒模式只改变刻度文字，内部坐标、游标和缩放仍以秒为单位。
-class TimeScaleDraw : public QwtScaleDraw {
+// 仅格式化轴标签；内部时间坐标始终使用秒。
+class FormattedScaleDraw : public QwtScaleDraw {
  public:
-  explicit TimeScaleDraw(bool milliseconds) : milliseconds_(milliseconds) {}
+  FormattedScaleDraw(double scale, int decimals) : scale_(scale), decimals_(decimals) {}
 
-  QwtText label(double seconds) const override {
-    return QwtText(QString::number(seconds * (milliseconds_ ? 1000.0 : 1.0), 'g', 7));
+  QwtText label(double value) const override {
+    const double displayed = value * scale_;
+    return QwtText(decimals_ < 0 ? QString::number(displayed, 'g', 7) : QString::number(displayed, 'f', decimals_));
   }
 
  private:
-  bool milliseconds_;
+  double scale_;
+  int decimals_;
 };
+
+void SetTimeScaleDraw(QwtPlot& plot, bool milliseconds, int decimals) {
+  plot.setAxisScaleDraw(QwtPlot::xBottom, new FormattedScaleDraw(milliseconds ? 1000.0 : 1.0, decimals));
+  // 时间刻度在图的右侧需要留白，避免窗口收窄时裁切。
+  plot.axisWidget(QwtPlot::xBottom)->setMinBorderDist(0, 30);
+}
+
+void SetValueScaleDraw(QwtPlot& plot, int decimals) {
+  plot.setAxisScaleDraw(QwtPlot::yLeft, decimals < 0 ? new QwtScaleDraw : new FormattedScaleDraw(1.0, decimals));
+  plot.axisScaleDraw(QwtPlot::yLeft)->setMinimumExtent(46);
+}
 
 // 实时曲线常跨过丢帧或单圈位置翻转。保留同一个图元，只在绘制时按空点断开线段。
 class LiveCurve : public QwtPlotCurve {
@@ -109,8 +137,10 @@ class LiveCurve : public QwtPlotCurve {
   QRectF bounds_;
 };
 
-void ConfigureCurve(QwtPlotCurve* curve, const QColor& color, Qt::PenStyle pen_style, bool discrete) {
-  curve->setPen(color, 1.6, pen_style);
+void ConfigureCurve(QwtPlotCurve* curve, const QColor& color, Qt::PenStyle pen_style, bool discrete, double width) {
+  curve->setPaintAttribute(QwtPlotCurve::FilterPoints, false);
+  curve->setPaintAttribute(QwtPlotCurve::FilterPointsAggressive, false);
+  curve->setPen(color, width, pen_style);
   curve->setLegendAttribute(QwtPlotCurve::LegendShowLine);
   curve->setLegendIconSize(QSize(19, 8));
   curve->setRenderHint(QwtPlotItem::RenderAntialiased);
@@ -193,6 +223,10 @@ void SetCell(QTableWidget* table, int row, int column, const QString& value,
 }  // namespace
 
 // 面板状态。时间量均为秒：full_* 是数据的完整范围，有分图时在 rebuild 中按新数据重算；
+QColor wavePlotChannelColor(qsizetype color_index) {
+  return kChannelColors[color_index % static_cast<qsizetype>(kChannelColors.size())];
+}
+
 // view_* 是当前可见范围，只由 setTimeRange 修改；cursor_time 为空表示对应游标尚未放置。
 struct WavePlot::State {
   struct Curve {
@@ -208,37 +242,68 @@ struct WavePlot::State {
     bool discrete;
     QwtPlot* widget;
     QwtPlotGrid* grid;
-    std::array<QwtPlotMarker*, 2> markers{};
+    QVector<QwtPlotMarker*> markers;
+    std::array<QwtPlotMarker*, 3> measurement_markers{};
     QVector<Curve> curves;
     std::optional<bool> milliseconds;
+  };
+
+  struct Measurement {
+    std::optional<qsizetype> cursor;
+    qsizetype channel = -1;
+    Run run = Baseline;
+    QPointF sample;
   };
 
   explicit State(WavePlot* owner);
   void rebuild(WavePlot* owner);
   void applyPlotAppearance(const Plot& plot) const;
   void setTimeRange(double minimum, double maximum);
-  void placeCursor(Cursor cursor, const Plot& plot, double time);
+  void placeCursor(qsizetype cursor, const Plot& plot, double time);
+  void removeCursor(qsizetype cursor);
+  void syncCursorMarkers(Plot& plot) const;
+  void applyCursorAppearance(QwtPlotMarker& marker, qsizetype index) const;
+  void refreshReadouts();
   void updateReadouts();
+  std::optional<qsizetype> cursorAt(const Plot& plot, double x) const;
+  std::optional<Measurement> measurementAt(const Plot& plot, const QPointF& position) const;
+  void selectMeasurement(const std::optional<Measurement>& pick);
+  void updateMeasurements();
+  void showCursorMenu(const Plot& plot, qsizetype cursor, const QPoint& global_position);
 
   QVBoxLayout* plot_layout;
   QScrollArea* plot_scroll;
   QLabel* empty;
   QLabel* interaction;
   QLabel* cursor_times;
+  QLabel* measurement_readout;
   QPushButton* clear_cursors;
   QTableWidget* readouts;
   AppearanceTheme appearance;
   QVector<WavePlotChannel> channels;
   QVector<Plot> plots;
-  std::array<std::optional<double>, 2> cursor_time{};
+  QVector<std::optional<double>> cursor_time{std::nullopt, std::nullopt};
+  QVector<Measurement> measurements;
+  // Qt 先发送第一次按下再发送双击。保留第一次点击之前的游标和命中位置，
+  // 这样双击用于测量时不会挪动游标，也不受第一次点击展开读数表的影响。
+  QElapsedTimer click_timer;
+  const QwtPlot* click_plot = nullptr;
+  QPointF click_position;
+  QVector<std::optional<double>> click_cursors;
+  std::optional<Measurement> click_pick;
   double full_min = 0.0;
   double full_max = 1.0;
   double view_min = 0.0;
   double view_max = 1.0;
+  double line_width = 1.6;
+  int x_decimals = -1;
+  int y_decimals = -1;
+  std::function<void()> time_range_changed;
   bool showing_live = false;
+  bool compact = false;
   bool live_running = false;
   Qt::MouseButton drag_button = Qt::NoButton;
-  Cursor drag_cursor = A;
+  qsizetype drag_cursor = A;
   double drag_origin = 0.0;
   double drag_view_min = 0.0;
   double drag_view_max = 1.0;
@@ -275,6 +340,8 @@ WavePlot::State::State(WavePlot* owner) {
   interaction = new QLabel(kPlotGestures, owner);
   interaction->setObjectName(u"waveGestureHint"_s);
   interaction->setWordWrap(true);
+  interaction->setToolTip(u"按 Shift 调整 B。双击时间轴可继续添加游标，右键游标可编辑或删除。"
+                           u"双击两个样点或游标测量差值，选择三个时刻可测占空比，双击空白清除测量。"_s);
   layout->addWidget(interaction);
   cursor_times = new QLabel(owner);
   cursor_times->setObjectName(u"waveCursorTimes"_s);
@@ -287,12 +354,15 @@ WavePlot::State::State(WavePlot* owner) {
   cursor_header->addWidget(clear_cursors);
   layout->addLayout(cursor_header);
   QObject::connect(clear_cursors, &QPushButton::clicked, owner, [this] {
-    cursor_time = {};
-    updateReadouts();
-    for (const Plot& plot : plots) {
-      plot.widget->replot();
-    }
+    cursor_time = {std::nullopt, std::nullopt};
+    measurements.clear();
+    refreshReadouts();
   });
+  measurement_readout = new QLabel(owner);
+  measurement_readout->setObjectName(u"waveMeasurementReadout"_s);
+  measurement_readout->setTextFormat(Qt::PlainText);
+  measurement_readout->setWordWrap(true);
+  layout->addWidget(measurement_readout);
   readouts = new QTableWidget(0, 5, owner);
   readouts->setShowGrid(false);
   readouts->setHorizontalHeaderLabels({u"通道"_s, u"记录"_s, u"A"_s, u"B"_s, u"Δy (B − A)"_s});
@@ -316,12 +386,13 @@ void WavePlot::setChannels(QVector<WavePlotChannel> channels, bool reset_view) {
   state_->live_running = false;
   state_->interaction->setText(kPlotGestures);
   state_->channels = std::move(channels);
+  state_->measurements.clear();
   if (reset_view) {
-    state_->cursor_time = {};
+    state_->cursor_time = {std::nullopt, std::nullopt};
   }
   state_->rebuild(this);
   if (reset_view) {
-    resetView();
+    state_->setTimeRange(state_->full_min, state_->full_max);
   } else {
     state_->setTimeRange(state_->view_min, state_->view_max);
   }
@@ -337,14 +408,17 @@ void WavePlot::setLiveWindow(QVector<WavePlotChannel> channels, double start_s, 
       });
   const bool follow = running || state.live_running || !state.showing_live;
   if (!state.showing_live || (running && !state.live_running)) {
-    state.cursor_time = {};
+    state.cursor_time = {std::nullopt, std::nullopt};
+    state.click_timer.invalidate();
+    state.measurements.clear();
     state.drag_button = Qt::NoButton;
   }
   state.showing_live = true;
   state.live_running = running;
   state.channels = std::move(channels);
-  state.interaction->setText(running ? u"跟随最新样点 · 停止示波后可测量与缩放"_s : kPlotGestures);
+  state.interaction->setText(running ? u"暂停跟随后可缩放和测量"_s : kPlotGestures);
   if (!same_layout) {
+    state.measurements.clear();
     state.rebuild(this);
   } else {
     for (const auto& plot : state.plots) {
@@ -360,7 +434,28 @@ void WavePlot::setLiveWindow(QVector<WavePlotChannel> channels, double start_s, 
 }
 
 void WavePlot::resetView() {
+  for (const auto& plot : state_->plots) {
+    plot.widget->setAxisAutoScale(QwtPlot::yLeft);
+  }
   state_->setTimeRange(state_->full_min, state_->full_max);
+  if (state_->time_range_changed) { state_->time_range_changed(); }
+}
+
+std::pair<double, double> WavePlot::visibleTimeRange() const {
+  return {state_->view_min, state_->view_max};
+}
+
+void WavePlot::setCompact(bool compact) {
+  if (state_->compact == compact) { return; }
+  state_->compact = compact;
+  for (const auto& plot : state_->plots) {
+    plot.widget->canvas()->setMinimumHeight(compact ? 90 : 170);
+    plot.widget->setMinimumHeight(compact ? 156 : 260);
+  }
+}
+
+void WavePlot::setTimeRangeChanged(std::function<void()> on_change) {
+  state_->time_range_changed = std::move(on_change);
 }
 
 void WavePlot::setAppearance(const AppearanceTheme& theme) {
@@ -368,6 +463,86 @@ void WavePlot::setAppearance(const AppearanceTheme& theme) {
   for (const State::Plot& plot : state_->plots) {
     state_->applyPlotAppearance(plot);
     plot.widget->replot();
+  }
+}
+
+void WavePlot::setPlotFormat(double line_width, int x_decimals, int y_decimals) {
+  auto& state = *state_;
+  if (line_width == state.line_width && x_decimals == state.x_decimals && y_decimals == state.y_decimals) {
+    return;
+  }
+  for (const State::Plot& plot : state.plots) {
+    if (line_width != state.line_width) {
+      for (const auto& curve : plot.curves) {
+        auto pen = curve.item->pen();
+        pen.setWidthF(line_width);
+        curve.item->setPen(pen);
+      }
+    }
+    if (x_decimals != state.x_decimals && plot.milliseconds) {
+      SetTimeScaleDraw(*plot.widget, *plot.milliseconds, x_decimals);
+    }
+    if (y_decimals != state.y_decimals) {
+      SetValueScaleDraw(*plot.widget, y_decimals);
+    }
+    plot.widget->replot();
+  }
+  state.line_width = line_width;
+  state.x_decimals = x_decimals;
+  state.y_decimals = y_decimals;
+}
+
+QVector<double> WavePlot::cursorPositions() const {
+  QVector<double> positions;
+  positions.reserve(state_->cursor_time.size());
+  for (const auto& position : state_->cursor_time) {
+    positions.push_back(position.value_or(std::numeric_limits<double>::quiet_NaN()));
+  }
+  return positions;
+}
+
+void WavePlot::restoreCursors(const QVector<double>& positions) {
+  state_->cursor_time = {std::nullopt, std::nullopt};
+  state_->measurements.clear();
+  state_->click_timer.invalidate();
+  for (qsizetype i = 0; i < positions.size(); ++i) {
+    if (!std::isfinite(positions[i])) { continue; }
+    if (i <= B) {
+      state_->cursor_time[i] = positions[i];
+    } else {
+      state_->cursor_time.push_back(positions[i]);
+    }
+  }
+  state_->refreshReadouts();
+}
+
+void WavePlot::State::applyCursorAppearance(QwtPlotMarker& marker, qsizetype index) const {
+  const QColor color = appearance.semanticInk(kCursorColors[index % kCursorColors.size()], appearance.plotCanvas());
+  marker.setLinePen(color, 1.2, Qt::DashLine);
+  QwtText label = marker.label();
+  label.setColor(color);
+  marker.setLabel(label);
+}
+
+void WavePlot::State::syncCursorMarkers(Plot& plot) const {
+  while (plot.markers.size() > cursor_time.size()) {
+    delete plot.markers.takeLast();
+  }
+  while (plot.markers.size() < cursor_time.size()) {
+    const qsizetype index = plot.markers.size();
+    auto* marker = new QwtPlotMarker;
+    marker->setItemAttribute(QwtPlotItem::AutoScale, false);
+    marker->setLineStyle(QwtPlotMarker::VLine);
+    marker->setLabel(QwtText(CursorName(index)));
+    marker->setLabelAlignment(Qt::AlignTop | (index % 2 == 0 ? Qt::AlignLeft : Qt::AlignRight));
+    marker->setZ(50.0);
+    marker->attach(plot.widget);
+    applyCursorAppearance(*marker, index);
+    plot.markers.push_back(marker);
+  }
+  for (qsizetype i = 0; i < cursor_time.size(); ++i) {
+    plot.markers[i]->setVisible(cursor_time[i].has_value());
+    if (cursor_time[i]) { plot.markers[i]->setXValue(*cursor_time[i]); }
   }
 }
 
@@ -393,17 +568,19 @@ void WavePlot::State::applyPlotAppearance(const Plot& plot) const {
     title.setColor(annotation_color);
     axis_widget->setTitle(title);
   }
-  for (Cursor cursor : {A, B}) {
-    auto* marker = plot.markers[cursor];
-    const QColor color = appearance.semanticInk(kCursorColors[cursor], canvas);
-    marker->setLinePen(color, 1.2, Qt::DashLine);
+  for (qsizetype i = 0; i < plot.markers.size(); ++i) {
+    applyCursorAppearance(*plot.markers[i], i);
+  }
+  const QColor measurement_color = appearance.semanticInk(kAnnotationColor, canvas);
+  for (auto* marker : plot.measurement_markers) {
+    marker->setSymbol(new QwtSymbol(QwtSymbol::Ellipse, canvas, QPen(measurement_color, 2), QSize(9, 9)));
     QwtText label = marker->label();
-    label.setColor(color);
+    label.setColor(measurement_color);
     marker->setLabel(label);
   }
   for (const Curve& curve : plot.curves) {
     auto pen = curve.item->pen();
-    pen.setColor(appearance.semanticInk(kChannelColors[curve.color_index], canvas, 3.0));
+    pen.setColor(appearance.semanticInk(wavePlotChannelColor(curve.color_index), canvas, 3.0));
     curve.item->setPen(pen);
     QwtText label = curve.item->title();
     label.setColor(annotation_color);
@@ -412,8 +589,11 @@ void WavePlot::State::applyPlotAppearance(const Plot& plot) const {
 }
 
 void WavePlot::State::rebuild(WavePlot* owner) {
+  click_timer.invalidate();
   for (const Plot& plot : plots) {
     plot.widget->canvas()->removeEventFilter(owner);
+    plot.widget->axisWidget(QwtPlot::yLeft)->removeEventFilter(owner);
+    plot.widget->axisWidget(QwtPlot::xBottom)->removeEventFilter(owner);
     delete plot.widget;
   }
   plots.clear();
@@ -437,9 +617,8 @@ void WavePlot::State::rebuild(WavePlot* owner) {
     if (group == plots.end()) {
       auto* widget = new QwtPlot(owner);
       widget->setAutoFillBackground(true);
-      auto* canvas = new QwtPlotCanvas(widget);
-      canvas->setFrameStyle(QFrame::NoFrame);
-      canvas->setMinimumHeight(170);
+      auto* canvas = makeWaveCanvas(widget);
+      canvas->setMinimumHeight(compact ? 90 : 170);
       widget->setCanvas(canvas);
       for (auto axis : {QwtPlot::yLeft, QwtPlot::xBottom}) {
         widget->setAxisFont(axis, annotationFont);
@@ -448,26 +627,26 @@ void WavePlot::State::rebuild(WavePlot* owner) {
       // 离散量没有物理单位，纵轴改称“离散状态”，否则单位为空时轴标题会留白。
       widget->setAxisTitle(QwtPlot::yLeft, PlotLabel(channel.discrete ? u"离散状态"_s : channel.unit,
                                                    annotationFont, annotation_color));
-      widget->axisScaleDraw(QwtPlot::yLeft)->setMinimumExtent(46);
-      // 右侧留出 30 px，避免最后一个时间刻度被画布边缘裁掉。
-      widget->axisWidget(QwtPlot::xBottom)->setMinBorderDist(0, 30);
+      SetValueScaleDraw(*widget, y_decimals);
       widget->plotLayout()->setAlignCanvasToScales(true);
-      widget->setMinimumHeight(260);
+      widget->setMinimumHeight(compact ? 156 : 260);
       canvas->installEventFilter(owner);
+      widget->axisWidget(QwtPlot::yLeft)->installEventFilter(owner);
+      widget->axisWidget(QwtPlot::xBottom)->installEventFilter(owner);
       widget->insertLegend(new QwtLegend, QwtPlot::TopLegend);
       auto* grid = new QwtPlotGrid;
       grid->attach(widget);
 
       Plot plot{channel.unit, channel.discrete, widget, grid};
-      for (Cursor cursor : {A, B}) {
+      for (qsizetype i = 0; i < static_cast<qsizetype>(plot.measurement_markers.size()); ++i) {
         auto* marker = new QwtPlotMarker;
-        marker->setLineStyle(QwtPlotMarker::VLine);
-        marker->setLabel(QwtText(cursor == A ? u"A"_s : u"B"_s));
-        marker->setLabelAlignment(Qt::AlignTop | (cursor == A ? Qt::AlignLeft : Qt::AlignRight));
-        marker->setZ(50.0);
+        marker->setItemAttribute(QwtPlotItem::AutoScale, false);
+        marker->setLabel(QwtText(QString::number(i + 1)));
+        marker->setLabelAlignment(Qt::AlignRight | Qt::AlignTop);
+        marker->setZ(51.0);
         marker->setVisible(false);
         marker->attach(widget);
-        plot.markers[cursor] = marker;
+        plot.measurement_markers[i] = marker;
       }
       applyPlotAppearance(plot);
       plot_layout->addWidget(widget);
@@ -475,12 +654,11 @@ void WavePlot::State::rebuild(WavePlot* owner) {
       group = plots.end() - 1;
     }
 
-    const auto color_index = (channel.colorIndex >= 0 ? channel.colorIndex : index) %
-                             static_cast<qsizetype>(kChannelColors.size());
-    const QColor color = appearance.semanticInk(kChannelColors[color_index], canvas_color, 3.0);
+    const auto color_index = channel.colorIndex >= 0 ? channel.colorIndex : index;
+    const QColor color = appearance.semanticInk(wavePlotChannelColor(color_index), canvas_color, 3.0);
     if (showing_live) {
       auto* curve = new LiveCurve(PlotLabel(channel.name, annotationFont, annotation_color));
-      ConfigureCurve(curve, color, Qt::SolidLine, channel.discrete);
+      ConfigureCurve(curve, color, Qt::SolidLine, channel.discrete, line_width);
       curve->setLiveSamples(channel.baseline);
       curve->attach(group->widget);
       group->curves.push_back({curve, color_index, index});
@@ -514,7 +692,7 @@ void WavePlot::State::rebuild(WavePlot* owner) {
           auto* curve = new QwtPlotCurve(PlotLabel(name, annotationFont, annotation_color));
           curve->setItemAttribute(QwtPlotItem::Legend, needsLegendEntry);
           // 基线实线、候选虚线，与页面上来源标识的线型一致。
-          ConfigureCurve(curve, color, run == Baseline ? Qt::SolidLine : Qt::DashLine, channel.discrete);
+          ConfigureCurve(curve, color, run == Baseline ? Qt::SolidLine : Qt::DashLine, channel.discrete, line_width);
           if (end - begin == 1) {
             // 单点线段没有可视线长，改画成点才能看见孤立样点。
             curve->setStyle(QwtPlotCurve::Dots);
@@ -561,8 +739,7 @@ void WavePlot::State::setTimeRange(double minimum, double maximum) {
     const bool milliseconds = span < 1.0;
     if (plot.milliseconds != milliseconds) {
       plot.milliseconds = milliseconds;
-      plot.widget->setAxisScaleDraw(QwtPlot::xBottom, new TimeScaleDraw(milliseconds));
-      plot.widget->axisWidget(QwtPlot::xBottom)->setMinBorderDist(0, 30);
+      SetTimeScaleDraw(*plot.widget, milliseconds, x_decimals);
       plot.widget->setAxisTitle(QwtPlot::xBottom, PlotLabel(milliseconds ? u"时间 (ms)"_s : u"时间 (s)"_s,
                                                             plot.widget->axisFont(QwtPlot::xBottom), annotation_color));
     }
@@ -574,7 +751,7 @@ void WavePlot::State::setTimeRange(double minimum, double maximum) {
 // 把游标吸附到该分图（同单位、同离散性）所有通道、两轮录波中最近的有限样点。
 // 只记录时间、不记录具体曲线：两轮采样网格可能不同，读数表各按自己的样点取最近值。
 // 吸附时间未变化时不重绘，避免拖动经过同一段样点时反复整图渲染。
-void WavePlot::State::placeCursor(Cursor cursor, const Plot& plot, double time) {
+void WavePlot::State::placeCursor(qsizetype cursor, const Plot& plot, double time) {
   const QPointF* nearest = nullptr;
   for (const WavePlotChannel& channel : channels) {
     if (channel.unit != plot.unit || channel.discrete != plot.discrete) {
@@ -588,31 +765,249 @@ void WavePlot::State::placeCursor(Cursor cursor, const Plot& plot, double time) 
       }
     }
   }
-  if (nearest && cursor_time[cursor] != nearest->x()) {
+  if (!nearest) { return; }
+  if (cursor == cursor_time.size()) {
+    cursor_time.push_back(nearest->x());
+  } else if (cursor_time[cursor] != nearest->x()) {
     cursor_time[cursor] = nearest->x();
-    updateReadouts();
-    for (const Plot& group : plots) {
-      group.widget->replot();
+  } else {
+    return;
+  }
+  refreshReadouts();
+}
+
+void WavePlot::State::removeCursor(qsizetype cursor) {
+  if (cursor <= B) {
+    cursor_time[cursor].reset();
+  } else {
+    cursor_time.removeAt(cursor);
+    measurements.erase(std::remove_if(measurements.begin(), measurements.end(), [cursor](const Measurement& item) {
+                         return item.cursor == cursor;
+                       }), measurements.end());
+    for (auto& item : measurements) {
+      if (item.cursor && *item.cursor > cursor) { --*item.cursor; }
     }
   }
+  click_timer.invalidate();
+  refreshReadouts();
+}
+
+void WavePlot::State::refreshReadouts() {
+  updateReadouts();
+  for (const Plot& plot : plots) {
+    plot.widget->replot();
+  }
+}
+
+std::optional<qsizetype> WavePlot::State::cursorAt(const Plot& plot, double x) const {
+  std::optional<qsizetype> result;
+  double nearest = 6.0;
+  for (qsizetype cursor = 0; cursor < cursor_time.size(); ++cursor) {
+    if (!cursor_time[cursor]) {
+      continue;
+    }
+    const double distance = std::abs(plot.widget->transform(QwtPlot::xBottom, *cursor_time[cursor]) - x);
+    if (distance < nearest) {
+      result = cursor;
+      nearest = distance;
+    }
+  }
+  return result;
+}
+
+std::optional<WavePlot::State::Measurement> WavePlot::State::measurementAt(
+    const Plot& plot, const QPointF& position) const {
+  const auto x_map = plot.widget->canvasMap(QwtPlot::xBottom);
+  const auto y_map = plot.widget->canvasMap(QwtPlot::yLeft);
+  const auto cursor = cursorAt(plot, position.x());
+  const double radius = 9.0;
+  const double minimum = x_map.invTransform(position.x() - radius);
+  const double maximum = x_map.invTransform(position.x() + radius);
+  std::optional<Measurement> result;
+  double nearest = radius;
+  if (cursor) {
+    result = Measurement{cursor, -1, Baseline, {*cursor_time[*cursor], std::numeric_limits<double>::quiet_NaN()}};
+    nearest = std::numeric_limits<double>::infinity();
+  }
+  for (qsizetype index = 0; index < channels.size(); ++index) {
+    const auto& channel = channels[index];
+    if (channel.unit != plot.unit || channel.discrete != plot.discrete) {
+      continue;
+    }
+    for (Run run : {Baseline, Candidate}) {
+      const auto& samples = Samples(channel, run);
+      if (cursor) {
+        const auto* point = NearestSample(samples, *cursor_time[*cursor], true);
+        if (point && std::isfinite(point->y())) {
+          const double distance = std::abs(y_map.transform(point->y()) - position.y());
+          if (distance < nearest) {
+            result = Measurement{cursor, index, run, {*cursor_time[*cursor], point->y()}};
+            nearest = distance;
+          }
+        }
+        continue;
+      }
+      auto point = std::lower_bound(samples.cbegin(), samples.cend(), minimum,
+                                    [](const QPointF& sample, double time) { return sample.x() < time; });
+      for (; point != samples.cend() && point->x() <= maximum; ++point) {
+        if (!std::isfinite(point->y())) {
+          continue;
+        }
+        const double distance = std::hypot(x_map.transform(point->x()) - position.x(),
+                                           y_map.transform(point->y()) - position.y());
+        if (distance < nearest) {
+          result = Measurement{std::nullopt, index, run, *point};
+          nearest = distance;
+        }
+      }
+    }
+  }
+  return result;
+}
+
+void WavePlot::State::selectMeasurement(const std::optional<Measurement>& pick) {
+  if (!pick) {
+    measurements.clear();
+  } else {
+    const auto selected = std::find_if(measurements.begin(), measurements.end(), [&pick](const Measurement& item) {
+      return pick->cursor ? item.cursor == pick->cursor
+                          : !item.cursor && item.channel == pick->channel && item.run == pick->run &&
+                                item.sample == pick->sample;
+    });
+    if (selected != measurements.end()) {
+      measurements.erase(selected);
+    } else {
+      if (measurements.size() == 3) {
+        measurements.clear();
+      }
+      measurements.push_back(*pick);
+    }
+  }
+  refreshReadouts();
+}
+
+void WavePlot::State::updateMeasurements() {
+  measurements.erase(std::remove_if(measurements.begin(), measurements.end(), [this](const Measurement& item) {
+                       return item.cursor && !cursor_time[*item.cursor];
+                     }), measurements.end());
+  for (auto& item : measurements) {
+    if (item.cursor) {
+      item.sample.setX(*cursor_time[*item.cursor]);
+      const auto* nearest = item.channel >= 0 ? NearestSample(Samples(channels[item.channel], item.run),
+                                                             item.sample.x(), true) : nullptr;
+      item.sample.setY(nearest ? nearest->y() : std::numeric_limits<double>::quiet_NaN());
+    }
+  }
+
+  for (const Plot& plot : plots) {
+    for (qsizetype cursor = 0; cursor < plot.markers.size(); ++cursor) {
+      QString text = CursorName(cursor);
+      for (qsizetype i = 0; i < measurements.size(); ++i) {
+        if (measurements[i].cursor == cursor) {
+          text += u" · %1"_s.arg(i + 1);
+        }
+      }
+      auto label = plot.markers[cursor]->label();
+      label.setText(text);
+      plot.markers[cursor]->setLabel(label);
+    }
+    for (qsizetype i = 0; i < static_cast<qsizetype>(plot.measurement_markers.size()); ++i) {
+      auto* marker = plot.measurement_markers[i];
+      marker->hide();
+      if (i >= measurements.size() || measurements[i].cursor) {
+        continue;
+      }
+      const auto& item = measurements[i];
+      const auto& channel = channels[item.channel];
+      if (channel.unit == plot.unit && channel.discrete == plot.discrete) {
+        marker->setValue(item.sample);
+        marker->show();
+      }
+    }
+  }
+
+  measurement_readout->setVisible(!measurements.empty());
+  if (measurements.size() < 2) {
+    measurement_readout->setText(u"已选 1 个测量点，再双击样点或游标选择第 2 个。"_s);
+    measurement_readout->setToolTip({});
+    return;
+  }
+  const auto& first = measurements[0];
+  const auto& second = measurements[1];
+  QString text = u"1 → 2    Δt  %1"_s.arg(Format(second.sample.x() - first.sample.x(), u"s"_s, true));
+  const bool comparable = first.channel >= 0 && second.channel >= 0 &&
+                          std::isfinite(first.sample.y()) && std::isfinite(second.sample.y()) &&
+                          channels[first.channel].unit == channels[second.channel].unit &&
+                          channels[first.channel].discrete == channels[second.channel].discrete;
+  if (comparable) {
+    text += u"    Δy  %1"_s.arg(Format(second.sample.y() - first.sample.y(), channels[first.channel].unit, true));
+  }
+  if (measurements.size() == 3) {
+    // 三个时刻按时间排序，首段为脉宽、首末点跨度为周期。
+    std::array<double, 3> times{first.sample.x(), second.sample.x(), measurements[2].sample.x()};
+    std::sort(times.begin(), times.end());
+    const auto period = times[2] - times[0];
+    text += period > 0 ? u"    占空比  %1%"_s.arg(100 * (times[1] - times[0]) / period, 0, 'g', 6)
+                       : u"    占空比  —"_s;
+  }
+  measurement_readout->setText(text);
+  QStringList descriptions;
+  for (qsizetype i = 0; i < measurements.size(); ++i) {
+    const auto& item = measurements[i];
+    QString description = item.cursor ? u"游标 %1"_s.arg(CursorName(*item.cursor)) : u"样点"_s;
+    if (item.channel >= 0) {
+      const auto& channel = channels[item.channel];
+      description += u" · %1 · %2"_s.arg(channel.name, showing_live ? u"示波"_s : RunName(item.run));
+    }
+    descriptions << u"%1  %2 · %3"_s.arg(i + 1).arg(description, Format(item.sample.x(), u"s"_s));
+  }
+  if (measurements.size() == 3) {
+    descriptions << u"占空比按时间排序，以首段为脉宽、首末跨度为周期。"_s;
+  }
+  measurement_readout->setToolTip(descriptions.join(u'\n'));
+}
+
+void WavePlot::State::showCursorMenu(const Plot& plot, qsizetype cursor, const QPoint& global_position) {
+  auto* menu = new QMenu(plot.widget);
+  menu->setAttribute(Qt::WA_DeleteOnClose);
+  menu->addSection(u"游标 %1"_s.arg(CursorName(cursor)));
+  auto* edit = new QWidget(menu);
+  auto* row = new QHBoxLayout(edit);
+  row->setContentsMargins(8, 4, 8, 4);
+  auto* time = new QDoubleSpinBox(edit);
+  time->setAccessibleName(u"游标时间 (s)"_s);
+  time->setDecimals(9);
+  time->setRange(full_min, full_max);
+  time->setSingleStep((view_max - view_min) / 100.0);
+  time->setSuffix(u" s"_s);
+  time->setValue(*cursor_time[cursor]);
+  row->addWidget(time);
+  auto* apply = new QPushButton(u"设置"_s, edit);
+  row->addWidget(apply);
+  auto* action = new QWidgetAction(menu);
+  action->setDefaultWidget(edit);
+  menu->addAction(action);
+  QObject::connect(apply, &QPushButton::clicked, menu, [this, cursor, time, menu] {
+    time->interpretText();
+    cursor_time[cursor] = time->value();
+    refreshReadouts();
+    menu->close();
+  });
+  menu->addAction(u"移除游标"_s, menu, [this, cursor] { removeCursor(cursor); });
+  menu->popup(global_position);
 }
 
 // 读数表按“通道 × 轮次”逐行排列。游标落在该轮记录时间范围外、或最近样点缺测时显示“—”，
 // 不外推也不沿用相邻值；Δ 只在两个游标都有有效样点时计算。
 void WavePlot::State::updateReadouts() {
-  const bool has_cursor = cursor_time[A].has_value() || cursor_time[B].has_value();
-  readouts->setVisible(!plots.empty() && has_cursor);
-  cursor_times->setVisible(!plots.empty() && has_cursor);
+  for (Plot& plot : plots) { syncCursorMarkers(plot); }
+  updateMeasurements();
+  const bool has_pair_cursor = cursor_time[A].has_value() || cursor_time[B].has_value();
+  const bool has_cursor = has_pair_cursor || cursor_time.size() > 2;
+  readouts->setVisible(!plots.empty() && has_pair_cursor);
+  cursor_times->setVisible(!plots.empty() && has_pair_cursor);
   clear_cursors->setVisible(!plots.empty() && has_cursor);
   clear_cursors->setEnabled(has_cursor);
-  for (const Plot& plot : plots) {
-    for (Cursor cursor : {A, B}) {
-      plot.markers[cursor]->setVisible(cursor_time[cursor].has_value());
-      if (cursor_time[cursor]) {
-        plot.markers[cursor]->setXValue(*cursor_time[cursor]);
-      }
-    }
-  }
   const QString missing = u"—"_s;
   const QString time_a = cursor_time[A] ? Format(*cursor_time[A], u"s"_s) : missing;
   const QString time_b = cursor_time[B] ? Format(*cursor_time[B], u"s"_s) : missing;
@@ -657,7 +1052,8 @@ bool WavePlot::eventFilter(QObject* watched, QEvent* event) {
   auto& state = *state_;
   if (state.live_running) { return QWidget::eventFilter(watched, event); }
   const auto plot = std::find_if(state.plots.cbegin(), state.plots.cend(), [watched](const State::Plot& group) {
-    return group.widget->canvas() == watched;
+    return group.widget->canvas() == watched || group.widget->axisWidget(QwtPlot::xBottom) == watched ||
+           group.widget->axisWidget(QwtPlot::yLeft) == watched;
   });
   if (plot == state.plots.cend()) {
     return QWidget::eventFilter(watched, event);
@@ -667,13 +1063,63 @@ bool WavePlot::eventFilter(QObject* watched, QEvent* event) {
     if (wheel->angleDelta().y() == 0) {
       return QWidget::eventFilter(watched, event);
     }
-    // 以鼠标所在时间为锚点缩放；每格滚轮（120）改变 1.25 倍，水平滚动量不参与。
-    const double anchor = plot->widget->invTransform(QwtPlot::xBottom, wheel->position().x());
+    auto* chart = plot->widget;
+    const auto* target = static_cast<QWidget*>(watched);
+    const QPointF position = chart->canvas()->mapFrom(target, wheel->position());
+    const bool scale_x = watched != chart->axisWidget(QwtPlot::yLeft);
+    const bool scale_y = watched != chart->axisWidget(QwtPlot::xBottom);
     const double factor = std::pow(1.25, -wheel->angleDelta().y() / 120.0);
-    state.setTimeRange(anchor + (state.view_min - anchor) * factor,
-                       anchor + (state.view_max - anchor) * factor);
+    if (scale_y) {
+      const auto& range = chart->axisScaleDiv(QwtPlot::yLeft);
+      const double anchor = chart->invTransform(QwtPlot::yLeft, position.y());
+      chart->setAxisScale(QwtPlot::yLeft, anchor + (range.lowerBound() - anchor) * factor,
+                          anchor + (range.upperBound() - anchor) * factor);
+    }
+    if (scale_x) {
+      const double anchor = chart->invTransform(QwtPlot::xBottom, position.x());
+      state.setTimeRange(anchor + (state.view_min - anchor) * factor,
+                         anchor + (state.view_max - anchor) * factor);
+      if (state.time_range_changed) { state.time_range_changed(); }
+    } else {
+      chart->replot();
+    }
     wheel->accept();
     return true;
+  }
+  if (event->type() == QEvent::MouseButtonDblClick) {
+    const auto* mouse = static_cast<QMouseEvent*>(event);
+    auto* x_axis = plot->widget->axisWidget(QwtPlot::xBottom);
+    if (mouse->button() == Qt::LeftButton && watched == x_axis) {
+      const qsizetype cursor = mouse->modifiers().testFlag(Qt::ShiftModifier) ? B
+                              : !state.cursor_time[A] ? A
+                              : !state.cursor_time[B] ? B : state.cursor_time.size();
+      const auto position = plot->widget->canvas()->mapFromGlobal(x_axis->mapToGlobal(mouse->position()));
+      state.placeCursor(cursor, *plot, plot->widget->invTransform(QwtPlot::xBottom, position.x()));
+      return true;
+    }
+    if (mouse->button() == Qt::LeftButton && watched == plot->widget->canvas()) {
+      const bool first_press_recorded = state.click_plot == plot->widget && state.click_timer.isValid() &&
+          !state.click_timer.hasExpired(QApplication::doubleClickInterval()) &&
+          (mouse->globalPosition() - state.click_position).manhattanLength() <= QApplication::startDragDistance();
+      if (first_press_recorded) {
+        state.cursor_time = state.click_cursors;
+      }
+      state.click_timer.invalidate();
+      state.drag_button = Qt::NoButton;
+      state.selectMeasurement(first_press_recorded ? state.click_pick : state.measurementAt(*plot, mouse->position()));
+      return true;
+    }
+  }
+  if (watched != plot->widget->canvas()) {
+    return QWidget::eventFilter(watched, event);
+  }
+  if (event->type() == QEvent::ContextMenu) {
+    const auto* menu = static_cast<QContextMenuEvent*>(event);
+    const auto cursor = state.cursorAt(*plot, menu->pos().x());
+    if (cursor) {
+      state.showCursorMenu(*plot, *cursor, menu->globalPos());
+      return true;
+    }
   }
   if (event->type() == QEvent::MouseButtonPress) {
     auto* mouse = static_cast<QMouseEvent*>(event);
@@ -683,9 +1129,19 @@ bool WavePlot::eventFilter(QObject* watched, QEvent* event) {
       state.drag_view_min = state.view_min;
       state.drag_view_max = state.view_max;
       if (mouse->button() == Qt::LeftButton) {
-        // 按 Shift，或 A 已放置而 B 尚未放置时调整 B，否则调整 A。
-        state.drag_cursor = mouse->modifiers().testFlag(Qt::ShiftModifier) ||
-                                    (state.cursor_time[A] && !state.cursor_time[B]) ? B : A;
+        state.click_cursors = state.cursor_time;
+        state.click_position = mouse->globalPosition();
+        state.click_plot = plot->widget;
+        state.click_pick = state.measurementAt(*plot, mouse->position());
+        state.click_timer.start();
+        // 保留 A/B 的单击规则，已有附加游标则可直接拖动。
+        if (mouse->modifiers().testFlag(Qt::ShiftModifier)) {
+          state.drag_cursor = B;
+        } else if (state.click_pick && state.click_pick->cursor && *state.click_pick->cursor > B) {
+          state.drag_cursor = *state.click_pick->cursor;
+        } else {
+          state.drag_cursor = state.cursor_time[A] && !state.cursor_time[B] ? B : A;
+        }
         state.placeCursor(state.drag_cursor, *plot,
                           plot->widget->invTransform(QwtPlot::xBottom, state.drag_origin));
       }
@@ -703,7 +1159,11 @@ bool WavePlot::eventFilter(QObject* watched, QEvent* event) {
         const double shift = (state.drag_origin - mouse->position().x()) * span /
                              plot->widget->canvasMap(QwtPlot::xBottom).pDist();
         state.setTimeRange(state.drag_view_min + shift, state.drag_view_max + shift);
+        if (state.time_range_changed) { state.time_range_changed(); }
       } else {
+        if ((mouse->globalPosition() - state.click_position).manhattanLength() > QApplication::startDragDistance()) {
+          state.click_timer.invalidate();
+        }
         state.placeCursor(state.drag_cursor, *plot, time);
       }
       return true;
