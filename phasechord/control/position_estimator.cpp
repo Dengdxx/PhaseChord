@@ -30,6 +30,12 @@ constexpr std::uint32_t half_tick_range = std::uint32_t{1} << 31;
 
 // 归一化有限圈数到 [0, 1)；浮点舍入得到 1.0 时归零。
 float wrap_turns(float turns) {
+    if (turns >= 0.0f && turns < 1.0f) { return turns + 0.0f; }  // 将负零归一化为正零。
+    if (turns >= 1.0f && turns < 2.0f) { return turns - 1.0f; }
+    if (turns < 0.0f && turns >= -1.0f) {
+        const float wrapped = turns + 1.0f;
+        return wrapped < 1.0f ? wrapped : 0.0f;
+    }
     const float wrapped = turns - std::floor(turns);
     return wrapped < 1.0f ? wrapped : 0.0f;
 }
