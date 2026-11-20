@@ -9,3 +9,6 @@ __pycache__/
 
 # Local research and upstream reference repositories
 /reference/
+
+# Local project context and working records
+/context/
