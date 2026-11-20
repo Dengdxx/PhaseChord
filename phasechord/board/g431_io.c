@@ -185,7 +185,7 @@ bool G431_IO_Start(void)
   G431_IO_DisableOutputs();
   ConfigureEncoderSelect();
 
-  /* 标称初值；死区和采样窗口的实板验证步骤见 docs/hardware-tests/P2.md。 */
+  /* 标称初值；死区和采样窗口的实板验证步骤见 docs/hardware-validation.md。 */
   const G431_PwmConfig defaults = {
     .pwm_hz = G431_SAMPLE_HZ,
     .deadtime_ns = 200,

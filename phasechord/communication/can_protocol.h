@@ -2,7 +2,7 @@
 #define PHASECHORD_CAN_PROTOCOL_H
 #include <stdbool.h>
 #include <stdint.h>
-/* CAN 命令操作码，数值属于线上协议，必须保持顺序。帧布局见 docs/hardware-tests/P6.md。 */
+/* CAN 命令操作码，数值属于线上协议，必须保持顺序。 */
 enum {
   CAN_STATUS, CAN_STOP, CAN_ESTOP, CAN_IQ, CAN_MOVE, CAN_START_CURRENT,
   CAN_START_POSITION, CAN_CLEAR, CAN_HEARTBEAT, CAN_VELOCITY, CAN_REFERENCE, CAN_TORQUE_FF

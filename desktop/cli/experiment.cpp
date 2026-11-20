@@ -293,7 +293,7 @@ int runExperiment(const Arguments& a, Console& port) {
   Experiment b(stage, profile, port);
   // 阶段描述的首项是标题，其余是本流程无法代测的台架证据。
   for (const auto& item : stageDescriptions().value(stage).mid(1)) {
-    b.pending(item, "record in docs/hardware-tests/" + stage + ".md");
+    b.pending(item, "record bench measurements and supporting evidence");
   }
   QString error;
   try {

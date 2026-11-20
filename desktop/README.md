@@ -1,80 +1,73 @@
-# PhaseChord 单轴伺服工作台
+# 使用 PhaseChord 工作台
 
-顶部的「设备诊断」页用于检查板卡和动作就绪状态。「波形分析」页用于查看一次已经完成的快环试验。可以在没有板卡时直接加载内置电机模型，两个页面之间切换会保留已经打开的记录。实板逐项诊断需要固件支持 `ready` 查询，旧固件拒绝该查询时，对应动作显示「不支持」。
+工作台可以查询单轴驱动板状态、下载板上录波和对照试验波形。图形界面用于诊断和回放。换机时更新配置、执行校准和开展电机试验，都使用同一程序的命令行入口。没有板卡时，可以试用模拟诊断和内置模型录波。安装或从源码构建见[构建和部署上位机](../docs/build.md#构建和部署上位机)。
 
-## 统一入口
+## 检查设备和动作就绪状态
 
-双击 `phasechord.exe` 打开设备诊断。在 PowerShell 中可以指定图形页面，或直接运行台架命令：
+1. 启动工作台，打开 **设备诊断**。默认使用 **模拟 · 已标定**，查询结束后 **动作已就绪** 显示 `7 / 7`。选择 **模拟 · 换机待标定**，可看到 `3 / 7`，并查看动作缺少前置条件时的提示。
+2. 检查实板时，在 **数据来源** 中选择 **真实串口**，从 **端口** 列表选择 CH343P 对应的串口，再点击 **连接**。如果列表中没有对应端口，检查设备供电、USB 数据线和驱动，再点 **重扫端口**。
+3. 连接后，工作台查询一次板卡状态。检查 **轴状态**、**快环采样** 和 **保护状态**。在 **动作就绪** 中选择一项，在 **动作详情** 查看结果。还可以展开 **协议与原始数据**，查看 `info`、`status` 和 `ready` 的回复。
+4. **已就绪** 表示固件当次查询通过。若显示 **待处理**，按首个阻塞原因处理，再点 **刷新状态**。旧固件拒绝 `ready` 查询时显示 **不支持**，需按对应动作的前置条件逐项核对。若超时或连接中断，检查串口和固件后重新连接。
+
+串口由一个程序独占。使用命令行工具或其他串口程序前，在 **设备诊断** 中点击 **断开**。接线和串口设置见[固件操作说明](../docs/bringup.md)。
+
+## 查看并对照波形
+
+1. 切换到 **波形分析**。首次进入时会加载两份模型录波。选择 **正向 Iq 阶跃** 或 **反向 Iq 阶跃** 可观察电阻前馈的效果，选择 **正向定位** 或 **反向定位** 可观察惯量前馈的效果。点击 **模型演示** 可再次加载这组录波。
+2. 点击 **打开基线** 选择 CSV。要打开含 `trace.csv` 的试验目录，从按钮右侧的菜单选择 **打开 CLI 试验目录…**。加载另一轮时使用 **叠加候选**，取消对照时从该按钮的菜单选择 **清除候选**。
+3. 在 **动作** 中选一次采集，再勾选 **可见通道**。同单位、同类型的通道画在同一分图，所有分图共用时间轴。基线是实线，候选是虚线。
+4. 在曲线上依次单击两次放置 A、B。按住 Shift 单击可重设 B。游标吸附到实际样点，读数表显示两轮的通道值和 B − A。若游标落在某轮的时间范围外，或最近样点缺测，该项显示 `—`。
+5. 使用滚轮以鼠标位置为中心缩放时间轴，中键拖动可平移。点击 **复位视图** 查看整段，点击 **清除游标** 隐藏读数。
+
+工作台按动作标签和同标签下的采集序号匹配两轮，分别以各自首个样点为零。比较前应核对命令幅值、载荷和采样分频。板上下载的录波缺少触发动作信息，无法自动参与叠加。
+
+打开试验目录或其中的 `trace.csv` 时，工作台使用同目录 `result.json` 中的 `info.tick_hz`。如果没有时基元数据，按 G431 的 170 MHz 解释，并在界面上显示所用的缺省频率。占空比通道表示软件下发的指令，位置通道表示单圈机械位置，故障和限幅按离散值显示。
+
+## 读取板上录波
+
+1. 先在板卡上完成一次录波。可按[换机与试验流程](../docs/developer-workflow.md)执行限时电流阶跃，或使用[串口录波命令](../docs/bringup.md#读取采样与录波)。若命令行试验已保存 `trace.csv`，可直接在波形页打开试验目录。
+2. 在 **设备诊断** 中连接真实串口，等待状态查询结束。点击 **读取板上录波**，选择一个已有的父目录。
+3. 工作台检查板卡时基以及 `trace_ready=1`、`trace_count=64`，再逐点读出缓存。成功后会新建 `board-trace-*` 子目录，保存 `trace.csv` 和 `result.json`，并切换到 **波形分析**。若提示录波未完成，待固件报告采集完成后再读。读取中断时重新连接并重试。
+
+下载只读取已完成的缓存。波形时间来自板上计数器。对 20 kHz 的 64 点记录，采样分频为 1 时，首末样点相距 3.15 ms，分频为 16 时相距 50.4 ms。测量门极死区、开关尖峰和比较器关断延迟需要示波器与合适的探头。见[硬件测量与验证](../docs/hardware-validation.md)。
+
+## 从终端启动或运行试验
+
+以下 PowerShell 命令在 `phasechord.exe` 所在目录执行。相对路径以运行命令的目录为准。截图命令会覆盖同名 PNG，需保留现有文件时请换一个文件名。
 
 ```powershell
-.\phasechord.exe --gui device
-.\phasechord.exe --gui wave --trace ".\试验记录\trace.csv"
+.\phasechord.exe --gui device --demo replacement
+.\phasechord.exe --gui wave --screenshot waveform.png
 .\phasechord.exe --cli
-.\phasechord.exe --cli list
-.\phasechord.exe --cli run P3 --dry-run
-.\phasechord.exe --cli identify-mechanics --help
+.\phasechord.exe --cli trial cal --help
+.\phasechord.exe --cli trial cal r --timeout-s 20 --dry-run
 ```
 
-`--cli` 单独使用时列出此版本的子命令。子命令的输出、错误和退出码直接返回终端，数据文件的相对路径以调用目录为准。`--gui` 单独使用时打开设备页，已有的 `--wave`、`--trace`、`--demo` 等调用方式继续可用。
+第二条命令将模型波形页保存到 `waveform.png` 后退出。要打开自己的录波，使用 `--trace PATH`（也可写作 `--baseline PATH`），需要对照时再加 `--candidate PATH`。路径可以是 CSV 或试验目录。已有的 `--wave` 仍可直接打开波形页。
 
-P6 默认通过串口执行频率与电流阶跃检查，CAN 验收项记作待测。使用 PCAN-USB 时，在同一条 P6 命令中增加 `--can-interface pcan --can-channel PCAN_USBBUS1`。上位机通过 Qt PeakCAN 的 `usb0` 接口以 500 kbit/s 通信；Windows 实机需安装适配器驱动和 PCAN-Basic。P2–P6 的实机运行仍需提供 `--power`、串口、输出目录及已填写的台架配置。[Qt PeakCAN 接口说明](https://doc.qt.io/qt-6/qtserialbus-peakcan-overview.html)
+`--cli` 必须是首个参数，单独使用会列出子命令。示例中的 `--dry-run` 会打印测阻试验的参数和 `No transport opened.`，不会连接设备。
 
-## 查看或对照波形
+| 任务 | 子命令 | 用法 |
+| --- | --- | --- |
+| 查找串口，读取设备和动作状态 | `ports`、`doctor` | [换机与试验流程](../docs/developer-workflow.md) |
+| 备份、比较、恢复或为换机准备配置 | `config backup`、`config diff`、`config restore`、`config swap` | [换机与试验流程](../docs/developer-workflow.md) |
+| 发送单条查询或配置命令 | `command` | [固件操作说明](../docs/bringup.md) |
+| 执行单项校准或 Iq 阶跃 | `trial cal`、`trial iq-step` | [换机与试验流程](../docs/developer-workflow.md) |
+| 查看或执行台架验收阶段 | `list`、`run` | [准备并运行阶段](../docs/hardware-validation.md#准备并运行阶段) |
+| 在关桥状态下记录轴状态、计算电流采样增益 | `capture`、`gain` | [P1 电流采样与编码器](../docs/hardware-validation.md#p1-电流采样与编码器) |
+| 计算录波指标 | `analyze` | [阅读结果和记录实测证据](../docs/hardware-validation.md#阅读结果和记录实测证据) |
+| 比较两轮同一动作 | `compare` | [换机与试验流程](../docs/developer-workflow.md) |
+| 从录波估算惯量与摩擦 | `identify-mechanics` | [机械辨识](../docs/mechanics.md) |
 
-1. 选择「波形分析」。第一次打开显示同一电机模型的两轮试验。正、负 0.25 A 阶跃对照电阻前馈关/开；正反定位对照惯量前馈关/开。这里的电流和速度来自固件控制器对模拟 ADC 和量化编码器的反馈。
-2. 选择「打开基线」加载自己的 `trace.csv`，或用下拉菜单选择包含 `trace.csv` 的 CLI 试验目录。「叠加候选」可载入另一轮；菜单中也可清除候选。两轮分别读取各自 `result.json` 中的 `info.tick_hz`；裸 CSV 无时基元数据时按 G431 的 170 MHz 解释。
-3. 在动作列表选择一次采集，再勾选可见通道。共享时间轴，同单位的信号叠放；占空比是软件命令，位置是单圈机械位置，限幅及故障用离散值显示。基线为实线，候选为虚线。两轮按动作标签和同标签下的采集序号匹配，把各自**首个样点**设为零。命令幅值、载荷和采样分频等条件仍需检查；触发来源未知的板上记录不自动当成相同动作。
-4. 在曲线上依次单击两次放置 A、B，Shift + 单击可重新定位 B。游标吸附实际样点，读数表显示各通道、各轮的数值与 B−A；候选窗口外或缺测时显示 `—`。滚轮以鼠标位置缩放时间轴，中键拖动平移，「复位视图」显示整段，「清除游标」释放测量表空间。
+## 维护录波演示
 
-已有的 CLI 试验可以直接打开。下列命令假定 Windows 可执行程序所在目录在 PATH 中：
+[基线](demo/wave-demo.csv)和[候选](demo/wave-demo-candidate.csv)各含四次 64 点采集。模型的控制频率为 20 kHz，时基为 170 MHz。锁轴时进行 ±0.25 A 电流阶跃，采样间隔为 0.1 ms。轴可自由转动时使用 ±0.12 圈定位目标，采样间隔为 12.5 ms。候选仅在对应动作中开启电阻或惯量前馈。
 
-```powershell
-phasechord.exe --wave
-phasechord.exe --trace build/bench/baseline --candidate build/bench/candidate
-phasechord.exe --wave --screenshot waveform.png
-```
-
-`--trace`（亦可写作 `--baseline`）和 `--candidate` 均可接 CSV 或目录。既有的 `--demo calibrated|replacement` 选择设备诊断页的模拟场景。
-
-## 板上录波
-
-真实串口被一个会话独占。在「设备诊断」页选择串口、连接，点击「读取板上录波」，选择用于保存的父目录。工作台依次读取 `info`、`status`；当板卡报告 `trace_ready=1` 和 64 点时，再异步逐行读取 `trace get 0..63`。完整读回后创建新的子目录，保存 `trace.csv` 和记录实际时基的 `result.json`，并切到波形页。保留以前的记录；读取中断不会把半次采集作为成功结果显示。
-
-这个入口只读板上的缓存。启动试验、设置记录分频及控制电机仍使用[台架试验工具](../docs/hardware-tests/README.md)。CLI 已经保存了试验时，直接打开其目录即可。默认 20 kHz 下，64 点原速采集首末相距 3.15 ms，分频 16 时为 50.4 ms。界面横轴采用板上触发计时器，不采用 USB 到达时刻。实体 PWM 死区、开关尖峰及比较器关断延迟仍按 [P2](../docs/hardware-tests/P2.md) 用探头测量。
-
-## 构建、测试与部署
-
-在 VS Code 打开仓库根目录，在 CMake 面板的「项目状态 → 文件夹」选 `desktop`，选择 `Desktop Release` 预设，然后配置并构建。Windows 需要 CMake 3.25+、Ninja 和 x64 MSVC Build Tools。Linux x86-64 需要 C++ 编译器、Ninja、make 和 Qt 所需的系统开发库，例如 Ubuntu 上的 `libgl1-mesa-dev` 和 `libxkbcommon-dev`。
-
-首次配置会查找 Qt **6.12.0**，缺少时下载并校验对应平台的官方 SDK。首次构建会下载并校验 Qwt **6.3.0** 源码，用所选 Qt SDK 的 qmake 编译 Release 动态库。依赖保存在 `build/desktop/_deps`，后续配置和构建可以复用。
-
-也可以在 x64 MSVC 开发者 PowerShell 中从仓库根目录执行。
-
-```powershell
-Push-Location desktop
-cmake --preset "Desktop Release"
-cmake --build --preset "Desktop Release"
-Pop-Location
-ctest --test-dir build/desktop --output-on-failure
-& "build/desktop/_deps/qt-6.12.0/win64_msvc2022_64/sdk/bin/windeployqt.exe" --release build/desktop/phasechord.exe
-./build/desktop/phasechord.exe --wave
-```
-
-使用本机 Qt SDK 时，在配置命令中传入 `-DCMAKE_PREFIX_PATH=<Qt 安装根>` 或 `-DQt6_DIR=<Qt6Config.cmake 所在目录>`，部署时使用同一套 SDK 的 `windeployqt`。已有用相同 Qt 和编译器构建的 Qwt 6.3.0 时，可以传入 `-DQwt_ROOT=<Qwt 安装根>`。Windows 安装根应包含头文件、导入库和 DLL。切换 Qt SDK 时，重新配置时加 `--fresh`。
-
-GUI 和 CLI 均由同一个 C++ 程序执行。随应用分发 Qt DLL、平台插件、Qwt 动态库以及用于 PCAN 的 canbus/qtpeakcanbus.dll。默认台架配置与中文就绪提示编入 EXE。工作台波形绘制基于 [Qwt 项目](https://qwt.sourceforge.io/)。
-
-固件调试请选择 `STM32G431CB Debug (OpenOCD)` 启动配置。
-
-## 演示数据与实现
-
-内置的 [基线](demo/wave-demo.csv) 和 [候选](demo/wave-demo-candidate.csv) 可由仓库现有的平均化 PMSM 模型重现：
+要重新生成这两份 CSV，先配置[固件主机测试](../docs/build.md#运行固件主机测试)，再从仓库根目录运行以下命令。命令会覆盖演示 CSV，执行前确认已保存需要保留的修改。更新后重新构建上位机，将 CSV 编入程序。
 
 ```powershell
 cmake --build phasechord/build/host-tests --target servo_plant_test
-./phasechord/build/host-tests/servo_plant_test.exe --wave-demo desktop/demo/wave-demo.csv desktop/demo/wave-demo-candidate.csv
+.\phasechord\build\host-tests\servo_plant_test.exe --wave-demo desktop/demo/wave-demo.csv desktop/demo/wave-demo-candidate.csv
 ```
 
-每份含四次 64 点捕获，使用 20 kHz 控制、170 MHz 时间戳。锁轴电流阶跃的采样间隔为 0.1 ms；自由轴的定位目标为 ±0.12 圈，采样间隔为 12.5 ms。候选在相应动作中仅开启电阻或惯量前馈。现有机械辨识 `--trace PATH` 导出演练保持原调用方式。
-
-`SerialSession` 使用 Qt 事件循环按行重组串口数据，一次只发送一个请求；超时后结束会话，断开串口后保留真实串口来源。诊断的模拟设备与真设备复用 JSON 解析和中文原因说明。`wave_data` 负责读取和还原采样时间，`WavePage` 匹配动作并选择通道，`WavePlot` 使用 Qwt 绘图和测量；录波回放不依赖串口会话。
+[串口会话](serial_session.cpp)一次发送一个请求，按行解析回复。模拟场景复用相同的解析流程。[波形读取](wave_data.cpp)按板上计数还原时间，[波形页面](wave_page.cpp)负责匹配两轮动作和选择通道，[波形绘制](wave_plot.cpp)通过 Qwt 实现。修改页面或数据格式后，运行[工作台测试](../docs/software-validation.md#工作台测试)。

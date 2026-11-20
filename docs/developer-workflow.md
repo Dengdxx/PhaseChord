@@ -1,10 +1,10 @@
 # 从更换电机到第一次电流阶跃
 
-日常换机从这里开始。工具直接读取板上 RAM 中的有效配置。`bench-profile.example.json` 描述台架与验收动作，修改它不会把参数写入板卡。固件协议 v3 支持按动作查询和完整配置往返，Flash 仍使用兼容旧数据的 v2 记录。串口由一个工具独占，使用命令行前先断开工作台的串口会话。
+本流程从一块已验收的驱动板和可读取的旧配置开始。新板或改过的采样电路需先检查上电电平、采样和保护。更改相线或编码器装配后，重新核对相序和换相关系。[实板验证](hardware-validation.md)
 
-## 看清当前状态
+示例用 PowerShell，从仓库根目录运行。将 `phasechord.exe` 所在目录加入 `PATH`，并关闭其他程序中的串口会话。发现端口后，把后续命令中的 `COM5` 换成实际端口。[构建和部署上位机](build.md#构建和部署上位机)
 
-将[工作台](../desktop/README.md)所在目录加入 `PATH` 后，从仓库根目录运行以下命令。示例串口 COM5 请替换为 `ports` 实际列出的端口。
+## 读取设备和就绪状态
 
 ```powershell
 phasechord.exe --cli ports
@@ -12,52 +12,52 @@ phasechord.exe --cli doctor --port COM5
 phasechord.exe --cli doctor --port COM5 --for current --json
 ```
 
-`ports` 列举系统串口，不打开设备。`doctor` 显示板卡 UID、输出状态、故障号与七种动作的就绪结果。每个动作显示固件当时判定的**第一个阻塞原因**。例如电流模式可用、位置模式提示 `torque_constant`，说明可以先调电流环，待测得峰值相电流口径的 Kt 后再调位置。查询本身不启动动作，也不向运行中的轴发送心跳。指定单个动作时，未就绪的退出码为 1。旧固件仍可读取基本状态，工具会告知动作诊断不可用。
+`ports` 只列举系统串口。`doctor` 显示板卡 UID、输出状态、故障号和各动作的就绪结果。固件每次报告第一个阻塞原因，处理后可重查。例如，电流模式就绪、位置模式报告 `torque_constant` 时，可以先调电流环，再测量峰值相电流口径的 Kt。查询期间工具不向轴发心跳。指定 `--for` 时，动作未就绪或固件不支持按动作查询，命令返回 1。完整的就绪查询和配置传输要求固件协议 v3。
 
 ## 备份与换机
 
-1. 停机时读取当前板卡，再预览更换后的配置。备份包含 64 个标量、两张 256 点表、板卡 UID 和可选的电机/装配备注。文件名请选尚不存在的路径。
+1. 在轴空闲、关桥时备份板上 RAM 的有效配置，并预览换机后的差异。备份含板卡 UID、64 个标量和两张 256 点表，也可附电机与装配备注。用新的文件名保存备份。
 
    ```powershell
    phasechord.exe --cli config backup before.json --port COM5 --motor "原电机"
    phasechord.exe --cli config swap --port COM5 --motor "新电机"
    ```
 
-2. 如有同型号、同单位口径的备份，可增加 `--motor-from known-motor.json`，仅复用极对数、相电阻、相电感和 Kt；也可仅指定 `--pole-pairs`。换机保留本板电流标定、ADC 窗口和 PWM 等板级值。原来的 `bus_voltage_v` 只有在供电条件相同且读数仍适用时才有意义。旧的换相有效位、两张补偿表、限流和运动参数回到默认，换成相同极对数也会如此处理。
-
-3. 确认预览后再整体应用。下面的 `swap` 会把**写入前的真实配置**另外保存到 `swap-backup.json`。结果通过读回核对，先在 RAM 生效。要让换机基线在下次上电继续有效，在 IDLE 下执行 `save`；断电前若未保存，旧 Flash 配置会在重启时加载。保存暂停编码器采集，使用软行程限位时需重设本次机械参考。
+2. 核对预览。换机配置保留本板的电流标定、ADC 窗口和 PWM 等板级值，换相有效位、补偿表、限流和运动参数回到默认值。供电条件变更后，应重新测量并填写 `bus_voltage_v`。若已知极对数，用 `--pole-pairs` 指定。若有同型号、同单位口径的备份，用 `--motor-from KNOWN_MOTOR.json` 复用极对数、相电阻、相电感和 Kt，两种方式任选其一。
+3. 加 `--apply` 写入 RAM。`--backup` 指定另一个新文件，保存写入前的配置。等输出中 `applied` 和 `readback_verified` 均为 `true` 后，在空闲、关桥时执行 `save`。收到 `"ok": true` 后切断电源，再更换电机或编码器。未保存时重启会加载 Flash 中的配置。保存会中断编码器跟踪，使用软行程限位时需重新建立机械参考。
 
    ```powershell
    phasechord.exe --cli config swap --port COM5 --motor "新电机" --backup swap-backup.json --apply
    phasechord.exe --cli command --port COM5 save
    ```
 
-回到先前装配时，`phasechord.exe --cli config restore before.json --port COM5` 预览整板差异，加 `--apply` 才写回 RAM；完整恢复要求同一板卡 UID。恢复前确认机械装配确实与备份对应，UID 不能识别电机或编码器安装位置。两份备份也可不连板直接运行 `phasechord.exe --cli config diff before.json after.json`。使用原有 `cfg` 传输命令的串口会话若在上传途中被强制终止，可在重连后用 `phasechord.exe --cli command --port COM5 "cfg abort"` 丢弃未应用的暂存记录并重新读取。
+回到原装配时，用 `phasechord.exe --cli config restore before.json --port COM5` 预览差异，确认电机与编码器安装位置都对应这份备份，再加 `--apply` 写回。恢复要求板卡 UID 一致。只比较两个文件时，执行 `phasechord.exe --cli config diff before.json after.json`。如果上传中断，在恢复连接后发送 `cfg abort` 清除未应用的暂存数据，重新备份以核对当前生效的配置。
 
-## 按需要做一次试验
+## 校准新装配
 
-同一块已验收的驱动板保留原板级测量结果。新板、改过采样电路或改变接线时，先按 [P0–P2](hardware-tests/README.md) 核实采样、保护与相序。在新电机上确认实际零电流后执行 `zero`，填写实测母线值、适合该电机及夹具的电流与过流限值、校准激励和极对数。每项可查 `phasechord.exe --cli doctor --port COM5 --for <动作>`。
+1. 确认功率级关桥且实际零电流，再执行 `zero`。填写实测母线电压、适合本次装配的电流和过流限值、校准激励、极对数。
+2. 相参数未知时，先执行 `trial cal r`，再执行 `trial cal l`。具体装夹与参数要求见[单轴校准](calibration.md)。
+3. 允许轴在安全范围内扫转时，执行 `trial cal commutation` 建立方向与换相偏置。若需要编码器周期修正表，可改用 `trial cal encoder`，它会同时建立换相关系。等待结果在 RAM 生效，再次运行 `doctor --for current`，确认电流模式就绪。
 
-| 本次目标 | 使用的动作 | 得到的结果 |
-| --- | --- | --- |
-| 获得相参数 | `trial cal r`，再 `trial cal l` | R、L；测阻的两档 Iα、Iβ、Vα 可用 `cal status` 回读 |
-| 建立新装配的换相关系 | 允许机械轴自由扫转时运行 `trial cal commutation`；需要周期修正表时选 `trial cal encoder` | 方向、换相偏置及对应校准结果；等待 RAM 应用完成 |
-| 核对电流闭环 | `trial iq-step` 正、负方向各运行一次 | 起始零电流检查、Iq 目标和反馈、Id 峰值、限幅与截止余量 |
-| 调位置和补偿 | 测得 Kt，整定位置增益、力矩和速度限值后进入 [P4](hardware-tests/P4.md)；电流环及位置保持均可信后再执行 `trial cal cogging` | 正反运动误差、惯量/摩擦辨识和齿槽补偿对照 |
-
-下面的**离线演练**不打开设备。数值用于说明参数格式，带电试验的值按实测电机和夹具选取。真实动作将 `--dry-run` 换成 `--port COM5 --power --out <新的运行目录>`。测阻和阶跃的超时含义不同：前者是等待标定结束的上限，后者是受控停机的上限。齿槽标定正反向共 512 次驻留，要据此选择足够的标定时间。
+可先离线检查试验参数格式。以下命令均应打印 `No transport opened.`。
 
 ```powershell
 phasechord.exe --cli trial cal r --timeout-s 20 --dry-run
 phasechord.exe --cli trial iq-step --amps -0.1 --hold-s 0.5 --timeout-s 2 --max-iq-error-a 0.02 --max-id-a 0.03 --dry-run
 ```
 
-真实试验会保存当时的运行参数、检查结果和相应记录。Iq 阶跃在零电流基线检查后触发 64 点采样；保持期间由工具维护心跳，完成后请求停机。上升时间用同一记录中跨过 10% 和 90% 的两对样本插值；观测不到完整上升沿时返回空值。进入容差带的时间以抓取首个采样点为起点，且要求至少三个尾部样本保持在带内。报告中的时间只覆盖这次抓取窗口。比较两次同向单动作试验，例如：
+## 记录正、负方向的电流阶跃
+
+实机试验前，用适合预期力矩的夹具锁住电机轴，并准备可独立切断功率级电源的装置。用本次装配实测值选择阶跃电流及验收阈值。带电命令使用 `--port COM5 --power --out RUN_DIR`，每次指定一个新目录。校准的 `--timeout-s` 限制等待标定完成的时间，电流阶跃的同名参数限制受控停机等待时间。
+
+1. 用 `trial iq-step` 分别执行正、负电流阶跃。将幅值填入 `--amps`，保持时间填入 `--hold-s`，并分别用 `--max-iq-error-a`、`--max-id-a` 指定 Iq 误差和 Id 峰值上限。录波共 64 点，`--trace-decimation` 为采样分频，取 1～500 的整数，默认为 16。保持时间须覆盖这 64 点。
+2. 工具先检查零电流基线，再触发阶跃和录波，保持期间发送心跳，最后请求停机。确认轴回到 `idle`、PWM 关闭，再检查 `result.json` 中的电流误差、Id 峰值、限幅及截止余量。
+3. 查看 `trace.csv` 或在工作台的 **波形分析** 中打开试验目录。报告中的 10%～90% 上升时间按跨过两个阈值的样本线性插值。进入容差带的时间从首点起算，要求末尾至少三个样本保持在容差带内。录波未捕获完整上升沿或稳定区间时，对应值为 `null`。
+
+若要比较两轮试验，保持阶跃方向和测试条件一致。以下示例比较负向动作，正向动作使用 `iq_positive`。
 
 ```powershell
 phasechord.exe --cli compare build/bench/baseline build/bench/candidate --action-label iq_negative
 ```
 
-在工作台的「波形分析」页分别打开两个试验目录，可按同一动作对齐，查看 Iq、Id、限幅与跟随误差，并用 A/B 游标读取各轮的时间和幅值差。
-
-用 `config backup` 留下候选配置，用 `save` 明确选择断电后要恢复的状态。模型离线试跑见[机械辨识演练](hardware-tests/mechanics.md)，桌面界面见[Qt 工作台](../desktop/README.md)。
+需将当前配置保留到下次上电时，在空闲、关桥后执行 `save`。接下来若要调位置环，先测量 Kt 并设置力矩和速度限值，再进行正反向位置验证。电流环和位置保持通过验收后，可以标定齿槽补偿或用定位录波估算惯量与摩擦。[位置与速度验证](hardware-validation.md#p4-位置与速度)、[机械辨识](mechanics.md)

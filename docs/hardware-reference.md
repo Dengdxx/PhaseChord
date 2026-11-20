@@ -1,0 +1,81 @@
+# 板卡与固件参考
+
+原理图可下载 [PDF](schematics/schematics.pdf)，也可查看[三相半桥和电流采样](schematics/schematics_1.png)及[电源、主控和接口](schematics/schematics_2.png)的分图。
+
+## 默认状态与保护
+
+固件加载有效的 Flash 配置后进入 IDLE。两页均无有效记录时使用默认参数，电机及台架参数需实测后填写。TIM1 继续计数并触发 ADC 采样，`MOE=0`、`AOE=0`，六路互补 PWM 输出保持低电平。上电不执行对齐或运动。查询与启动命令见[固件操作](bringup.md)。
+
+COMP1 与 DAC3_CH1 检查 A 相，COMP3 与 DAC1_CH1 检查 B 相。A/B 的零偏和过流阈值可用时，固件按模拟电压向上越限设置两个比较器，并将输出路由到 TIM1 break。增益为负时，这条硬件路径保护负电流一侧。软件检查 A/B 及重建 C 相的绝对电流，补充硬件的覆盖范围。
+
+开桥要求板层运行、硬件 break 已配置且当前未触发、采样有效。TIM2 独立截止检查、硬件 break、软件过流、超速、采样失效、远程命令超时及控制错误均可触发锁存关桥。排除故障并清除锁存后，需要显式启动。
+
+`bus_voltage_v` 是外部实测后写入的配置值。当前固件未采集实时母线电压和温度。台架需另行保障过压、回馈和温升边界，并测量实际关断时间。见[硬件验证](hardware-validation.md)。
+
+## 时钟与外设
+
+| 项目 | 配置 |
+| --- | --- |
+| HSE、SYSCLK | 25 MHz 晶振。PLL M=5、N=68、R=2，SYSCLK 和 HCLK 为 170 MHz。 |
+| 电源、总线 | Range 1 Boost，Flash latency 4。APB1 和 APB2 均为 170 MHz。 |
+| TIM1 | 中心对齐模式 1，默认 20 kHz，可配置 30 或 40 kHz。RCR=1，谷底统一更新三相。 |
+| ADC 触发 | TIM1 CH4 PWM1，默认 CCR4=3825，TRGO2=OC4REF。上升沿触发 ADC1 注入转换，ADC2 在双 ADC 注入同时模式下跟随。 |
+| ADC1、ADC2 | 12 位，PLLP=340 MHz/8=42.5 MHz，异步分频 1，采样时间 12.5 个 ADC 时钟周期。 |
+| TIM2 | 170 MHz、32 位自由计数。CC1 捕获采样时刻，CC2 维护 PWM 提交截止点。 |
+| SPI1 | 主机、Mode 3、16 位、MSB first、软件片选，时钟为 170 MHz/16=10.625 MHz。生成代码保留 DMA1 Channel1/2（RX/TX、半字、普通模式），快环直接使用 SPI 寄存器。 |
+| USART1、USART3 | 115200 baud、8N1。USART1 使用中断接收和 DMA1 Channel5 发送，生成代码保留接收 DMA 初始化。USART3 引到下载口。 |
+| FDCAN1 | 25 MHz HSE、经典 CAN 普通模式、500 kbit/s。Prescaler=1、Seg1=39、Seg2=10、SJW=10，采样点为 80%。帧格式见 [CAN 协议](bringup.md#can-协议)。 |
+| CORDIC | COSINE，6 个计算周期，scale 0，Q1.31，一次写入并按 cos、sin 顺序读取两次。 |
+
+## 采样与 PWM 时序
+
+1. TIM1 的 OC4REF 上升沿经 TRGO2 触发 A/B 两相同步注入转换。同一边沿经 TRGO、ITR0/TRC 由 TIM2 CC1 捕获，捕获值作为样本时间戳。ADC 校准或恢复采集后丢弃首轮注入结果。见 [ES0431 Rev 10 §2.5.9 至 §2.5.11](https://www.st.com/resource/en/errata_sheet/es0431-stm32g431xx441xx-device-errata-stmicroelectronics.pdf)及 [RM0440 Rev 9 表 291](https://www.st.com/resource/en/reference_manual/dm00355726.pdf#page=1292)。
+2. 关桥时，ADC1 在注入结束后另行安排 C 相常规转换，约 1 kHz，用于诊断和逐相校零。控制和软件过流检查用同步的 A/B 重建 C 相。
+3. SPI1 用两次独立的 16 位事务发送 `0x8300`、`0x8400`，每次单独控制 CS。固件检查偶校验、缺磁和超时。设定 `angle_delay_us` 时，以第一帧 CS 起点向前补偿编码器的采样延迟，并用实际编码器与采样时序核对。见 [MT6816 Rev 2.1 §8.6](https://www.magntek.com.cn/upload/pdf/202312/MT6816_Rev.2.1_%E4%B8%AD%E6%96%87%E7%89%88.pdf)。
+4. 采样完整后执行位置估计、采样与 PWM 生效两个时刻的 CORDIC 换算、控制运算和三相 CCR 预装载提交。开桥时先写入中性比较值，等谷底生效再置位 MOE。TIM2 CC2 的截止点按绝对周期递推，缺少完整样本或整个触发流中断时仍能关桥。
+
+实际 PWM 周期由整数 ARR 决定，控制器与 `status.pwm_hz`、`status.pwm_dt` 使用同一周期。位置/速度外环平均每 1 ms 运行一次，使用实际执行间隔。
+
+TIM2 截止、TIM1 启动更新和 break 的 NVIC 优先级为 0，ADC/SPI 为 1，通信为 3，SysTick 为 15。前台通过 BASEPRI 与对齐字访问读取控制状态，优先级 0 的中断仍可抢占。更改 MOE、截止状态或提交三个 CCR 时使用短 PRIMASK 临界区。板层实现见 [g431_io.c](../phasechord/board/g431_io.c)和[固件架构](architecture.md)。
+
+TIM1 的 MCU 死区编码初值为 34，约 200 ns。软件检查采样窗口时计入触发延迟、采样孔径、死区、SPI 事务和寄存器提交余量。`max_isr_cycles` 统计板层采集处理、估计、控制和提交的最坏周期数，计时从进入板层处理后开始。确认闭环条件和 30/40 kHz 的时间余量时，用示波器核对完整延迟、FD6288 内部时延、实际门极死区及 INA240 建立时间。见[硬件验证](hardware-validation.md)。
+
+## 引脚对应
+
+TIM1 CH1、CH2、CH3 分别对应逻辑 A、B、C，相应的原理图电机端子是 C、B、A。
+
+| 功能 | 引脚与复用 |
+| --- | --- |
+| 逻辑 A PWM | PA8（AF6）接 HIN3，PB13（AF6）接 LIN3。 |
+| 逻辑 B PWM | PA9（AF6）接 HIN2，PB14（AF6）接 LIN2。 |
+| 逻辑 C PWM | PA10（AF6）接 HIN1，PB15（AF4）接 LIN1。 |
+| 逻辑 A 电流 | PA1，ADC1 IN2，注入 rank 1。 |
+| 逻辑 B 电流 | PA0，ADC2 IN1，注入 rank 1。 |
+| 逻辑 C 电流诊断 | PA2，ADC1 IN3，常规 rank 1。 |
+| 编码器 | PA5、PA6、PA7 复用 SPI1（AF5），PC4 为软件片选，空闲为高。原理图网名为 `SPI3_*`。 |
+| USB 转串口 | PB6/PB7，USART1 TX/RX（AF7），经 CH343P 接 USB。 |
+| 下载口串口 | PB10/PB11，USART3 TX/RX（AF7）。 |
+| CAN | PA11/PA12，FDCAN1 RX/TX（AF9）。 |
+| 按键、灯 | PB12 接外部上拉的按键输入，PA4 接 WS2812 数据线，初始为低。 |
+| 预留模拟输入 | PA3 为模拟模式，原理图网名 `ADC_IBUS`，前端有待实板确认。 |
+| 调试 | PA13 SWDIO、PA14 SWCLK。 |
+
+## 内存布局
+
+| 区域 | 地址与容量 |
+| --- | --- |
+| RAM | 从 `0x20000000` 起 32 KiB，其中 10 KiB 对应 CCM 别名。 |
+| 应用 Flash | 从 `0x08000000` 起 124 KiB。 |
+| 配置页 | 第 62 页 `0x0801F000`、第 63 页 `0x0801F800`，各 2 KiB。见[配置记录格式](config-format.md#flash-记录布局)。 |
+
+命令处理和 Flash 双页编解码的静态调用栈超过 4 KiB，链接脚本为运行和中断预留 6 KiB 栈。快环和校准使用静态内存，录波使用 64 点静态缓冲区。链接器报告的 RAM 用量包含最小堆和栈预留，运行时栈水位需实板测量。见[链接脚本](../phasechord/STM32G431xx_FLASH.ld)。
+
+## CubeMX 再生成
+
+用 CubeMX 6.18.1 打开工程文件，选用 STM32Cube G4 V1.6.3、CMake 和 Starm-Clang。工程为每个外设单独生成文件。见 [phasechord.ioc](../phasechord/phasechord.ioc)。
+
+1. 保持 **Keep User Code** 开启。外设启动与中断入口位于 `USER CODE` 区。CORDIC 功能配置在 `cordic.c` 的 `CORDIC_Init 2` 用户代码区。
+2. 若通过 Windows 命令行生成，可用 CubeMX 自带的 JRE 执行 `java.exe -jar STM32CubeMX.exe -q <命令文件>`。`project path` 使用反斜杠，以免生成的 CMake 文件重复包含绝对源码路径。
+3. 再生成后核对 PLLP 和 ADC 分频、中断优先级、用户代码及 6 KiB 栈。确认链接脚本仍为配置记录保留 Flash 末尾 4 KiB，再构建固件。见[构建与调试](build.md)。
+
+CubeMX 6.18.1-RC2 导入时曾针对 DMA/RIF 和部分 ADC/RCC 派生字段输出 `OptionalMessage_ERROR`，部分 ADC/RCC 派生字段会由生成器写回。遇到该消息时，用上述检查核对再生成后的配置。

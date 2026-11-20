@@ -13,7 +13,7 @@ typedef struct {
 } MT6816_Reading;
 
 /* 三相共用的电流 ADC 有效闭区间（ADC 码），实测取三路线性窗的交集。
-   测量方法见 docs/hardware-tests/P1.md。 */
+   测量方法见 docs/hardware-validation.md。 */
 typedef struct {
   uint16_t min_counts;
   uint16_t max_counts;

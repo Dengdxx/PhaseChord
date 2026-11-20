@@ -7,7 +7,7 @@
 #include "experiment.hpp"
 
 namespace bench {
-// 台架证据的填写模板见 docs/hardware-tests/ 下各阶段的记录表。
+// 台架测量方法见 docs/hardware-validation.md。
 const QMap<QString, QStringList>& stageDescriptions() {
   static const QMap<QString, QStringList> stages{
       {"P0",
