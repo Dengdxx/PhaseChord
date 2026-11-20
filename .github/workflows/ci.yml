@@ -1,0 +1,160 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  firmware:
+    name: Build STM32G431 firmware
+    runs-on: ubuntu-24.04
+    env:
+      STARM_CLANG_BUNDLE_URL: https://developer.st.com/bundles/s/st-arm-clang-21.1.1%2Bst.7-x86_64-linux.bundle
+      STARM_CLANG_BUNDLE_SHA256: ac6889ed517058199961709b63acad8c2e6b7875e665cca175732c5cb5d78181
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up STArmClang
+        shell: bash
+        run: |
+          bundle="$RUNNER_TEMP/st-arm-clang.bundle"
+          toolchain="$RUNNER_TEMP/st-arm-clang"
+          curl --fail --location --silent --show-error --retry 3 --connect-timeout 15 \
+            --output "$bundle" "$STARM_CLANG_BUNDLE_URL"
+          printf '%s  %s\n' "$STARM_CLANG_BUNDLE_SHA256" "$bundle" | sha256sum --check
+          unzip -q "$bundle" -d "$toolchain"
+          "$toolchain/bin/starm-clang" --version
+          printf '%s\n' "$toolchain/bin" >> "$GITHUB_PATH"
+
+      - name: Build Debug and Release
+        working-directory: phasechord
+        shell: bash
+        run: |
+          for preset in Debug Release; do
+            cmake --preset "$preset" \
+              -DCMAKE_AR="$(command -v starm-ar)" \
+              -DCMAKE_RANLIB="$(command -v starm-ranlib)"
+            cmake --build --preset "$preset" --parallel
+          done
+
+      - name: Run firmware host tests
+        shell: bash
+        run: |
+          cmake -S phasechord/tests -B build/firmware-tests -G Ninja \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Debug
+          cmake --build build/firmware-tests --parallel
+          ctest --test-dir build/firmware-tests --output-on-failure --no-tests=error
+
+      - name: Export firmware binary
+        working-directory: phasechord/build/Release
+        shell: bash
+        run: starm-objcopy -O binary phasechord.elf phasechord.bin
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: phasechord-stm32g431
+          path: |
+            phasechord/build/Release/phasechord.bin
+            phasechord/build/Release/phasechord.elf
+            phasechord/build/Release/phasechord.map
+          if-no-files-found: error
+
+  desktop:
+    name: Build and test Windows workbench
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Qt 6.12.0
+        shell: pwsh
+        run: |
+          $repository = 'https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6120/qt6_6120_msvc2022_64'
+          $qtRoot = Join-Path $env:RUNNER_TEMP 'qt-6.12.0-msvc2022'
+          New-Item -ItemType Directory -Path $qtRoot | Out-Null
+          $packages = @{
+            qtbase = '219D1B86DEF3BE418E31D704572BC4ACC91B2EC373C65595C9FB12B42BF098DC'
+            qtserialport = '849663CEA350DB94FD1801CB0DCB5FF452A0386001B1C204B6FF2F7A1719CDC6'
+            qtserialbus = 'E10805AF956B831B45855C472EF7E950E0BA0ADC0864E29BC4B5A33427D071C9'
+          }
+          foreach ($module in 'qtbase', 'qtserialport', 'qtserialbus') {
+            $component = 'qt.qt6.6120.win64_msvc2022_64'
+            if ($module -ne 'qtbase') {
+              $component = "qt.qt6.6120.addons.$module.win64_msvc2022_64"
+            }
+            $file = "6.12.0-0-202609280346${module}-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z"
+            $archive = Join-Path $env:RUNNER_TEMP "$module.7z"
+            curl.exe --fail --location --silent --show-error --retry 3 --connect-timeout 15 `
+              --output $archive "$repository/$component/$file"
+            if ($LASTEXITCODE -ne 0) { throw "Could not download $module" }
+            if ((Get-FileHash -Algorithm SHA256 $archive).Hash -ne $packages[$module]) {
+              throw "SHA-256 mismatch for $module"
+            }
+            & "$env:SystemRoot\System32\tar.exe" -xf $archive -C $qtRoot
+            if ($LASTEXITCODE -ne 0) { throw "Could not extract $module" }
+          }
+          "QT_ROOT_DIR=$qtRoot" >> $env:GITHUB_ENV
+
+      - name: Build Windows workbench
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS_ROOT=%%I"
+          if not defined VS_ROOT exit /b 1
+          call "%VS_ROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
+          cmake -S desktop/superbuild -B build/desktop-superbuild -G Ninja "-DCMAKE_PREFIX_PATH=%QT_ROOT_DIR%" || exit /b 1
+          cmake --build build/desktop-superbuild || exit /b 1
+
+      - name: Run workbench tests
+        shell: pwsh
+        run: ctest --test-dir build/desktop --output-on-failure --no-tests=error
+
+      - name: Package Windows workbench
+        shell: pwsh
+        run: |
+          $package = Join-Path $env:RUNNER_TEMP 'phasechord-windows-x64'
+          New-Item -ItemType Directory -Path $package | Out-Null
+          Copy-Item -Path 'build/desktop/phasechord.exe', 'build/desktop/qwt.dll' -Destination $package
+          & "$env:QT_ROOT_DIR/bin/windeployqt.exe" --release --no-compiler-runtime --no-translations "$package/phasechord.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'windeployqt failed' }
+          New-Item -ItemType Directory -Force -Path "$package/canbus" | Out-Null
+          Copy-Item "$env:QT_ROOT_DIR/plugins/canbus/qtpeakcanbus.dll" "$package/canbus"
+          Copy-Item 'build/desktop-superbuild/qwt-*/src/qwt/COPYING' "$package/Qwt-LICENSE.txt"
+          Copy-Item "$env:QT_ROOT_DIR/sbom" $package -Recurse
+          @'
+          Run phasechord.exe. Windows requires the Microsoft Visual C++ x64 Redistributable.
+          https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist
+
+          Qt 6.12.0 source: https://download.qt.io/official_releases/qt/6.12/6.12.0/
+          Qwt 6.3.0 source: https://sourceforge.net/projects/qwt/files/qwt/6.3.0/
+          '@ | Set-Content "$package/README.txt"
+          $nsis = Join-Path $env:RUNNER_TEMP 'nsis-3.12.zip'
+          curl.exe --fail --location --silent --show-error --retry 3 --connect-timeout 15 `
+            --output $nsis 'https://downloads.sourceforge.net/project/nsis/NSIS%203/3.12/nsis-3.12.zip'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download NSIS' }
+          if ((Get-FileHash -Algorithm SHA256 $nsis).Hash -ne '56581F90DB321581C5381193D796FFFCF2D24B2F8FED2160A6C6A3BAA67F2C4F') {
+            throw 'NSIS SHA-256 mismatch'
+          }
+          Expand-Archive -LiteralPath $nsis -DestinationPath $env:RUNNER_TEMP
+          $env:Path = "$env:RUNNER_TEMP/nsis-3.12;$env:Path"
+          $env:PHASECHORD_PACKAGE_DIR = $package
+          $env:PHASECHORD_PACKAGE_VERSION = git rev-parse --short=12 HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Could not identify the build commit' }
+          cpack --config desktop/installer/CPackConfig.cmake -B $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw 'Could not build the Windows installer' }
+
+      - name: Upload Windows workbench
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: phasechord-windows-x64
+          path: ${{ runner.temp }}/phasechord-windows-x64.exe
+          if-no-files-found: error
+          compression-level: 0
