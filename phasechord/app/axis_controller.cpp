@@ -66,6 +66,7 @@ ServoSinCos SoftwareSinCos(float radians) { return {std::sin(radians), std::cos(
 bool AxisController::Configure(const AxisConfig& config) {
   if (!idle() || !ConfigValid(config)) { return false; }
   config_ = config;
+  angle_delay_ticks_ = static_cast<std::uint32_t>(config.angle_delay_us * (G431_TIM2_HZ / 1000000.0f));
   PositionEstimatorConfig p;
   p.tick_hz = G431_TIM2_HZ;
   p.pll_filter_hz = config.pll_filter_hz;
@@ -475,8 +476,7 @@ AxisOutput AxisController::Step(const G431_Snapshot& s, SinCosFunction sincos) {
   AxisOutput out;
   const bool was_valid = status_.position.valid;
   // 角度时间戳向前回溯 angle_delay_us，补偿编码器事务与传感器固定延迟。
-  const uint32_t angle_tick = s.encoder_tick -
-    static_cast<uint32_t>(config_.angle_delay_us * (G431_TIM2_HZ / 1000000.0f));
+  const uint32_t angle_tick = s.encoder_tick - angle_delay_ticks_;
   estimator_.update(s.encoder_raw, angle_tick, s.encoder_valid && Fresh(s));
   status_.position = estimator_.estimate();
   // 位置从有效变为无效即计一次连续性丢失；单圈传感器无法恢复丢失的圈数。

@@ -121,6 +121,7 @@ class AxisController {
   void UpdateCurrentLimits();
   AxisOutput Voltage(float alpha, float beta) const;
   void ResetDrive();  // 清伺服及运行指令，保留估计器、机械参考与校准结果。
+  std::uint32_t angle_delay_ticks_ = 0;  // 采样链路延迟，单位为 TIM2 tick。
   AxisConfig config_{};
   PositionEstimator estimator_{};
   Servo servo_{ServoConfig{}};
