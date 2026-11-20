@@ -1,0 +1,77 @@
+name: Release
+
+on:
+  push:
+    tags: ['firmware/v*', 'desktop/v*']
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Find successful CI for the tagged commit
+        id: ci
+        shell: bash
+        run: |
+          commit="$(git rev-parse 'HEAD^{commit}')"
+          for attempt in {1..40}; do
+            run_id="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+              -f head_sha="$commit" -f status=success \
+              --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")][0].id // empty')"
+            if [[ -n "$run_id" ]]; then
+              echo "Using CI run $run_id for $commit"
+              echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+              echo "commit=$commit" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if (( attempt < 40 )); then sleep 30; fi
+          done
+          echo "::error::No successful CI run found for $commit"
+          exit 1
+
+      - name: Download and publish the matching CI artifact
+        shell: bash
+        env:
+          CI_RUN_ID: ${{ steps.ci.outputs.run_id }}
+          CI_COMMIT: ${{ steps.ci.outputs.commit }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          assets="$RUNNER_TEMP/release-assets"
+          mkdir -p "$assets"
+          case "$TAG_NAME" in
+            firmware/v*)
+              artifact=phasechord-stm32g431
+              files=("$assets"/phasechord.{bin,elf,map})
+              ;;
+            desktop/v*)
+              artifact=phasechord-windows-x64
+              files=("$assets/phasechord-windows-x64.exe")
+              ;;
+          esac
+          gh run download "$CI_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$artifact" --dir "$assets"
+          for file in "${files[@]}"; do
+            test -s "$file"
+          done
+          tag_ref="$(jq -rn --arg ref "$GITHUB_REF" '$ref | @uri')"
+          if [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag_ref" --jq .sha)" != "$CI_COMMIT" ]]; then
+            echo "::error::Tag $TAG_NAME no longer points to $CI_COMMIT"
+            exit 1
+          fi
+          gh release create --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --notes "Built and tested at commit $CI_COMMIT in [CI run $CI_RUN_ID]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID)." \
+            -- "$TAG_NAME" "${files[@]}"
