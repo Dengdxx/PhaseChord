@@ -158,3 +158,45 @@ jobs:
           path: ${{ runner.temp }}/phasechord-windows-x64.exe
           if-no-files-found: error
           compression-level: 0
+
+  desktop-linux:
+    name: Build and test Linux workbench
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libarchive-tools libgl1-mesa-dev libxkbcommon-dev
+
+      - name: Set up Qt 6.12.0
+        shell: bash
+        run: |
+          repository=https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_6120/qt6_6120
+          qt_root="$RUNNER_TEMP/qt-6.12.0-gcc-x64"
+          mkdir -p "$qt_root/lib"
+          while read -r component package sha256 target; do
+            archive="$RUNNER_TEMP/$package"
+            curl --fail --location --silent --show-error --retry 3 --connect-timeout 15 \
+              --output "$archive" "$repository/$component/$package"
+            printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check
+            bsdtar -xf "$archive" -C "$qt_root/$target"
+          done <<'EOF'
+          qt.qt6.6120.linux_gcc_64 6.12.0-0-202609280346qtbase-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z 943023b929d0c08eafe7341700b5ed7601284410b7afd6093f950be291d1d7cd .
+          qt.qt6.6120.addons.qtserialport.linux_gcc_64 6.12.0-0-202609280346qtserialport-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z e2bfe95a989699831d09143e830276707c1fd4e64af78ad05ab8cdf59f32e6b1 .
+          qt.qt6.6120.addons.qtserialbus.linux_gcc_64 6.12.0-0-202609280346qtserialbus-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z f684010cc025cdcb22c8303af1e4bf279c8893b5c849bb5411089580fbfa16dc .
+          qt.qt6.6120.linux_gcc_64 6.12.0-0-202609280346icu-linux-Rhel8.6-x86_64.7z 1fdbcd67b1760f3a3f031c64637a9f19992aed2f35aa615e12a468f8c655d4da lib
+          EOF
+          printf 'QT_ROOT_DIR=%s\n' "$qt_root" >> "$GITHUB_ENV"
+
+      - name: Build Linux workbench
+        shell: bash
+        run: |
+          cmake -S desktop/superbuild -B build/desktop-superbuild -G Ninja "-DCMAKE_PREFIX_PATH=$QT_ROOT_DIR"
+          MAKEFLAGS="-j$(nproc)" cmake --build build/desktop-superbuild
+
+      - name: Run Linux workbench tests
+        run: ctest --test-dir build/desktop --output-on-failure --no-tests=error

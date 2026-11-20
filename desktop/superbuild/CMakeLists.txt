@@ -1,14 +1,24 @@
 cmake_minimum_required(VERSION 3.25)
 project(phasechord_desktop_superbuild LANGUAGES CXX)
 
-if(NOT WIN32 OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "MSVC"
-   OR NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
-    message(FATAL_ERROR "Use an x64 MSVC developer shell with the Qt 6.12.0 MSVC x64 SDK.")
+if(WIN32)
+    if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "MSVC"
+       OR NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+        message(FATAL_ERROR "Use an x64 MSVC developer shell with the Qt 6.12.0 MSVC x64 SDK.")
+    endif()
+    find_program(NMAKE_EXECUTABLE NAMES nmake REQUIRED)
+    set(qwt_make "${NMAKE_EXECUTABLE}" /NOLOGO)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_program(MAKE_EXECUTABLE NAMES make REQUIRED)
+    set(qwt_make "${MAKE_EXECUTABLE}")
+    set(qwt_qmake_args "QMAKE_CXX=${CMAKE_CXX_COMPILER}"
+        "QMAKE_LINK=${CMAKE_CXX_COMPILER}" "QMAKE_LINK_SHLIB=${CMAKE_CXX_COMPILER}")
+else()
+    message(FATAL_ERROR "The workbench superbuild supports Windows and Linux.")
 endif()
 
 include(ExternalProject)
 find_package(Qt6 6.12.0 EXACT CONFIG REQUIRED COMPONENTS Widgets PrintSupport Concurrent SerialPort SerialBus)
-find_program(NMAKE_EXECUTABLE NAMES nmake REQUIRED)
 
 get_filename_component(default_desktop_build "${CMAKE_CURRENT_SOURCE_DIR}/../../build/desktop" ABSOLUTE)
 set(PhaseChordDesktop_BINARY_DIR "${default_desktop_build}" CACHE PATH "PhaseChord desktop build directory")
@@ -33,7 +43,7 @@ set(qwt_install "${qwt_prefix}/install")
 set(qwt_local_pri "${qwt_prefix}/workbench.pri")
 file(GENERATE OUTPUT "${qwt_local_pri}" CONTENT "${qwt_options}")
 
-# nmake 重新生成 Makefile 时也需要同一份 qmake 配置和安装前缀。
+# 重新生成 Makefile 时也需要同一份 qmake 配置和安装前缀。
 set(qwt_environment "${CMAKE_COMMAND}" -E env
     "QWT_LOCAL_PRI=${qwt_local_pri}" "PHASECHORD_QWT_PREFIX=${qwt_install}")
 ExternalProject_Add(qwt
@@ -44,9 +54,9 @@ ExternalProject_Add(qwt
     TLS_VERIFY ON
     DOWNLOAD_EXTRACT_TIMESTAMP FALSE
     INSTALL_DIR "${qwt_install}"
-    CONFIGURE_COMMAND ${qwt_environment} "$<TARGET_FILE:Qt6::qmake>" "<SOURCE_DIR>/src/src.pro"
-    BUILD_COMMAND ${qwt_environment} "${NMAKE_EXECUTABLE}" /NOLOGO
-    INSTALL_COMMAND ${qwt_environment} "${NMAKE_EXECUTABLE}" /NOLOGO install
+    CONFIGURE_COMMAND ${qwt_environment} "$<TARGET_FILE:Qt6::qmake>" "<SOURCE_DIR>/src/src.pro" ${qwt_qmake_args}
+    BUILD_COMMAND ${qwt_environment} ${qwt_make}
+    INSTALL_COMMAND ${qwt_environment} ${qwt_make} install
 )
 
 ExternalProject_Add(workbench
