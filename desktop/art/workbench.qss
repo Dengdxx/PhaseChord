@@ -21,6 +21,8 @@ QLabel#nextTitle { color: @detailText@; font-weight: bold; font-size: 16px; }
 QPushButton, QToolButton, QComboBox { background: @surface@; color: @controlText@; border: 1px solid @controlLine@;
     border-radius: 5px; padding: 5px 12px; min-height: 20px; }
 QToolButton::menu-button { border-left: 1px solid @panelLine@; width: 18px; }
+/* Qt 在工具按钮的整个内容框中绘制文字，左右内边距之差应等于菜单区（含分隔线）的宽度。 */
+QToolButton#waveOpenBaseline, QToolButton#waveOpenCandidate { padding-left: 3px; padding-right: 22px; }
 QPushButton:hover, QToolButton:hover, QComboBox:hover { border-color: @controlHoverLine@; background: @controlHover@; }
 QPushButton:focus, QToolButton:focus, QComboBox:focus { border-color: @focus@; }
 QPushButton:pressed, QToolButton:pressed { background: @controlPressed@; }
