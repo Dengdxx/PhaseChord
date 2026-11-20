@@ -88,3 +88,26 @@ Copy-Item -Path desktop/build/desktop/phasechord.exe, desktop/build/desktop/qwt.
 在 VS Code 安装 clangd 扩展，从仓库根目录打开窗口。先按上文配置固件 Debug、固件主机测试和桌面工程，生成三个构建目录的编译数据库。各源码目录的 `.clangd` 读取相应的 `compile_commands.json`，让固件使用 Cortex-M4 参数，上位机使用 Qt 和 Qwt 的参数。
 
 移动仓库或更换工具链后，重新配置受影响的工程。如果 clangd 仍在使用旧的编译数据库，在命令面板运行 **clangd: Restart language server**。
+
+## 格式化和静态分析 C/C++
+
+将 LLVM 21 或更新版本的 `clang-format` 和 `clang-tidy` 加入 `PATH`。在仓库根目录检查单个文件的格式，需要应用格式时将 `--dry-run --Werror` 换为 `-i`。
+
+```powershell
+clang-format --dry-run --Werror phasechord/app/axis_controller.cpp
+```
+
+运行 `clang-tidy` 时，用 `-p` 指定该文件对应的构建目录。在 Windows 上，固件主机测试和上位机使用 x64 开发者 PowerShell。先按上文配置相应的工程，上位机还需先构建以生成 Qt 头文件。
+
+```powershell
+clang-tidy -p phasechord/build/host-tests phasechord/tests/command_test.c
+clang-tidy -p desktop/build/desktop desktop/wave_data.cpp
+```
+
+分析裸机固件时，需要将编译目标和 STArmClang 的运行库路径传给 `clang-tidy`。
+
+```powershell
+$stArmBin = Split-Path -Parent (Get-Command starm-clang).Source
+$stArmRuntime = Join-Path $stArmBin '../lib/clang-runtimes/arm-none-eabi'
+clang-tidy -p phasechord/build/Debug --extra-arg-before=--target=arm-st-none-eabi "--extra-arg=--sysroot=$stArmRuntime" phasechord/board/g431_io.c
+```

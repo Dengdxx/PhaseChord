@@ -1,0 +1,5 @@
+desktop/build/**
+phasechord/build/**
+phasechord/Core/**
+phasechord/Drivers/**
+reference/**
