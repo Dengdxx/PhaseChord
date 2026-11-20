@@ -13,6 +13,6 @@ void setWaveCanvasHardwareEnabled(bool enabled);
 
 /** 创建无边框画布。在原生平台且硬件 OpenGL 可用时使用 GPU 绘制。
  *  chart 必须非空，调用方须在 GUI 线程创建画布，再通过 QwtPlot::setCanvas
- * 接管。 离屏运行或硬件不可用时返回 Qwt 的栅格画布。
+ *  接管。离屏运行、探测失败或实际 OpenGL 初始化失败时使用 Qwt 栅格绘制。
  */
 QWidget* makeWaveCanvas(QwtPlot* chart);

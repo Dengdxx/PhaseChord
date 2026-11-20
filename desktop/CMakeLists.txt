@@ -148,6 +148,14 @@ if(BUILD_TESTING)
         PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     if(WIN32)
         get_filename_component(qwt_bin "${QWT_DLL}" DIRECTORY)
+        add_executable(wave_render_test tests/wave_render_test.cpp)
+        target_link_libraries(wave_render_test PRIVATE wave_plot Qt6::OpenGLWidgets)
+        add_test(NAME wave_render_fallback COMMAND wave_render_test)
+        set_tests_properties(wave_render_fallback PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=windows;QT_WIDGETS_RHI=1;QT_WIDGETS_RHI_BACKEND=d3d11"
+            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${qwt_bin}"
+            SKIP_RETURN_CODE 77
+            TIMEOUT 12)
         set_tests_properties(wave_data wave_export wave_plot wave_analysis wave_xy_plot wave_page appearance workbench_cli native_bench bench_stages identify_mechanics config_workflow cli_regressions workbench_gui_wave workbench_gui_appearance PROPERTIES
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${qwt_bin}")
     endif()

@@ -46,7 +46,7 @@ ctest --test-dir desktop/build/desktop -R '^(wave_data|wave_export|wave_plot|wav
 2. 在 **分析** 中选 **频谱**，将 **FFT 点数** 设为 32。保持整段时间窗，应看到频率轴及幅值曲线。切换到 **直方图**，调整 **分箱数**，检查计数分布是否随设置变化。
 3. 在 **横轴** 中选 **Id 电流**，保留 **Iq 电流** 作为可见通道。双击同一 X–Y 分图中的两个样点，检查 ΔX 和 ΔY，随后切回 **时间轴**，检查原时轴上的两轮波形。
 
-离屏测试和 `--screenshot` 使用栅格画布。验证 GPU 绘制时，使用带硬件 OpenGL 的原生窗口，并记录点数、通道数和绘制耗时。[绘图后端](../desktop/wave_render.cpp)
+离屏测试和 `--screenshot` 使用栅格画布。Windows 上的 `wave_render_fallback` 先确认原生 OpenGL 能绘制，再强制使用 D3D11 合成，检查画布回退到栅格后能绘制波形和读取游标。环境无法使用原生 OpenGL 时，该测试跳过。测量 GPU 绘制性能时，记录点数、通道数和绘制耗时。[绘图后端](../desktop/wave_render.cpp)
 
 ## 维护录波演示
 
