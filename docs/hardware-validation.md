@@ -22,6 +22,8 @@ phasechord.exe --cli ports
    phasechord.exe --cli run P0 --port COM5 --profile build/bench-profile.json --out build/bench/P0-001
    ```
 
+## 各阶段的实板检查
+
 ### P0 芯片、时钟与复位电平
 
 1. 断开主功率，经 SWD 烧录固件。记录 Debug 或 Release 构建，检查 map 文件中应用区和 RAM 的占用，确认应用没有占用配置页。[烧录和调试](build.md#烧录和调试板卡) [内存布局](hardware-reference.md#内存布局)

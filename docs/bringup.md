@@ -17,9 +17,30 @@
 3. `info` 返回板卡 UID、固件协议版本和时钟。当前固件返回 `fw: 3`。正常空闲时，`status` 显示 `state: "idle"`、`pwm: 0` 和 `armed: 0`。逻辑供电和采样就绪后，`fresh` 为 `1`。
 4. 读取 `ready current` 的 `ready` 和 `reason`。如果 `ready` 为 `false`，`reason` 给出首个阻塞原因。用 `phasechord.exe --cli doctor --port COM5 --for current` 可同时查看板卡状态和处理提示。设置新电机或首次调电流环时，按换机流程完成配置和验证。见[从更换电机到第一次电流阶跃](developer-workflow.md)。
 
-系统未列出串口时，检查 USB 数据线、CH343P 驱动和逻辑供电。有端口却无法打开时，先关闭占用端口的软件。收到 `ok:false` 时，查看回复的 `error`，结合 `status` 排查。轴锁存故障时，先保存故障现场并排除故障源，等采样恢复后执行 `clear`。清除后输出仍关闭。
+## 排查连接和故障
 
-## 串口命令
+- 系统未列出串口时，检查 USB 数据线、CH343P 驱动和逻辑供电。
+- 有端口却无法打开时，先关闭占用端口的软件。
+- 收到 `ok:false` 时，查看回复的 `error`，结合 `status` 排查。
+- 轴锁存故障时，先保存故障现场并排除故障源，等采样恢复后执行 `clear`。清除后输出仍关闭。
+
+## 使用运动限位
+
+开始前，先确认[设备状态](#查询设备状态)，并查阅[串口命令的发送方式](#串口命令)。
+
+1. 根据台架测量设置速度、轨迹和软行程参数。参数应给机构留出实际停机距离，因为惯性、外载及已有的相电流可能让机构越过软端点。见[配置格式](config-format.md#标量顺序与单位)。
+2. 将关桥的轴置于用独立测量确认的位置，发送 `reference <圈数>`。用 `motion` 检查 `reference_valid` 为 `1`，并核对 `referenced_position_turns`。上电、保存 Flash、重新配置或编码器连续性中断后，须在下次启动前重建参考。
+3. 确认 `ready position` 返回 `ready:true` 后，再显式启动位置模式。启用轨迹时，`move` 仍以收到命令时的实测位置计算目的地，并从当前规划状态继续加减速。`velocity` 按配置斜坡改变目标速度。启用持续跟随误差检查时，实测位置或速度持续偏离规划参考会锁存故障码 `10`。排查时同时读取 `motion` 和 `status`。
+
+启用软行程后，控制器会限制参考目标，并在到达边界时限制向外的 Iq，保留向内返回力矩。软速度阈值到硬超速值之间，同向可用电流线性减小。有软行程时，直接 PWM 和带电自动校准会被拒绝。电流模式可用独立的 Iq 指令斜坡。
+
+电流 PI 按总电压限幅回算。惯量、摩擦和外部力矩前馈共用位置外环的力矩上限，齿槽补偿在最终电流限幅前加入。见[伺服模型与参数口径](servo-source.md)。
+
+轨迹和故障判据参考了 [ODrive 的限速与限加减速定位](https://github.com/odriverobotics/ODrive/blob/3a2e4dd1bfbda9e4c534d5c7d8428a99c361e783/Firmware/MotorControl/trapTraj.cpp#L18-L88)与 [moteus 的跟随误差处理](https://github.com/mjbots/moteus/blob/c412a14f861bdb496618f00f515f25caa35e19ef/fw/bldc_servo_control.h#L1343-L1357)。
+
+## 协议参考
+
+### 串口命令
 
 固件在 USART1 上使用 115200 baud、8N1。直接连接串口时，每次发送一行 ASCII，以 CR 或 LF 结束，等待单行 JSON 应答后再发送下一条命令。普通命令区分大小写。下表中的尖括号表示需要替换的参数。
 
@@ -51,26 +72,14 @@
 
 UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、运动和力矩设定，以及心跳，会刷新时限。单独查询状态时，时限照常递减。校准和直接 PWM 测试分别使用校准总时限和指定时长。校零或校准结果尚待应用时，等前台处理完再启动下一次动作。
 
-### 读取采样与录波
+#### 读取采样与录波
 
 - `position_whole + position_turn` 是由单圈编码器展开的机械多圈位置，`velocity` 的单位为圈/s。编码器连续性中断或重新配置后，位置起点会重建。用 `position_valid` 和 `continuity_losses` 判断这一段多圈位置能否继续使用。
 - `raw_valid` 表示原始转换有效，`current_valid` 表示标定后的电流可用，`adc_range` 是配置的 ADC 码线性窗。C 相原始数据只在关桥时更新。关桥与采样边界见[板卡与固件参考](hardware-reference.md#采样与-pwm-时序)。
 - `trace` 的 `da`、`db`、`dc` 是该拍计算的待提交占空比。电流已在该拍开始时采到，比较波形时保留从采样到谷底更新的间隔。`position` 保存单圈小数部分，`velocity_ref`、`acceleration_ref` 和 `position_error` 分别为规划机械速度、规划加速度和实测减规划的位置误差。
 - `voltage_limited` 和 `current_limited` 表示控制器正在限幅。轴故障看 `fault`，板层故障看 `board_fault`。
 
-## 使用运动限位
-
-1. 根据台架测量设置速度、轨迹和软行程参数。参数应给机构留出实际停机距离，因为惯性、外载及已有的相电流可能让机构越过软端点。见[配置格式](config-format.md#标量顺序与单位)。
-2. 将关桥的轴置于用独立测量确认的位置，发送 `reference <圈数>`。用 `motion` 检查 `reference_valid` 为 `1`，并核对 `referenced_position_turns`。上电、保存 Flash、重新配置或编码器连续性中断后，须在下次启动前重建参考。
-3. 确认 `ready position` 返回 `ready:true` 后，再显式启动位置模式。启用轨迹时，`move` 仍以收到命令时的实测位置计算目的地，并从当前规划状态继续加减速。`velocity` 按配置斜坡改变目标速度。启用持续跟随误差检查时，实测位置或速度持续偏离规划参考会锁存故障码 `10`。排查时同时读取 `motion` 和 `status`。
-
-启用软行程后，控制器会限制参考目标，并在到达边界时限制向外的 Iq，保留向内返回力矩。软速度阈值到硬超速值之间，同向可用电流线性减小。有软行程时，直接 PWM 和带电自动校准会被拒绝。电流模式可用独立的 Iq 指令斜坡。
-
-电流 PI 按总电压限幅回算。惯量、摩擦和外部力矩前馈共用位置外环的力矩上限，齿槽补偿在最终电流限幅前加入。见[伺服模型与参数口径](servo-source.md)。
-
-轨迹和故障判据参考了 [ODrive 的限速与限加减速定位](https://github.com/odriverobotics/ODrive/blob/3a2e4dd1bfbda9e4c534d5c7d8428a99c361e783/Firmware/MotorControl/trapTraj.cpp#L18-L88)与 [moteus 的跟随误差处理](https://github.com/mjbots/moteus/blob/c412a14f861bdb496618f00f515f25caa35e19ef/fw/bldc_servo_control.h#L1343-L1357)。
-
-## CAN 协议
+### CAN 协议
 
 接入已终端匹配的经典 CAN 总线。板卡使用 500 kbit/s，节点号取 `can_node_id`，默认 `1`，范围为 1 至 127。协议只接收 11 位标准 ID、8 字节的数据帧。
 
