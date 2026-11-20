@@ -23,7 +23,8 @@ class WaveXyPlot : public QWidget {
                    double max_s);
   /** 更新每个 X 通道与每个 Y 通道的轨迹，基线和候选各自配对。
    *  输入点须按秒数非递减排列，时间区间闭合。缺测或无法配对的点会断开曲线。
-   *  通道定义相同时保留手动量程，切换 X 或 Y 通道时恢复自动量程。
+   *  通道定义相同时保留手动量程及仍在源曲线上的测量点。
+   *  切换 X 或 Y 通道时清除测量，恢复自动量程。
    */
   void setChannels(const QVector<WavePlotChannel>& x_channels,
                    const QVector<WavePlotChannel>& y_channels, double min_s,

@@ -1,15 +1,18 @@
 /** @file wave_xy_plot_test.cpp
- *  @brief 验证李萨如图的时间配对、断线和量程保留。
+ *  @brief 验证李萨如图的时间配对、断线、量程保留和坐标测量。
  */
 
 #include "wave_xy_plot.hpp"
 
 #include <qwt_plot.h>
 #include <qwt_plot_curve.h>
+#include <qwt_plot_marker.h>
 #include <qwt_scale_draw.h>
 #include <qwt_scale_widget.h>
 
 #include <QApplication>
+#include <QLabel>
+#include <QMouseEvent>
 #include <QPen>
 #include <QWheelEvent>
 #include <cmath>
@@ -43,6 +46,26 @@ void Zoom(QWidget* target) {
   QWheelEvent event(center, target->mapToGlobal(center), {}, QPoint(0, 120),
                     Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
   QApplication::sendEvent(target, &event);
+}
+
+void DoubleClickPoint(QwtPlot* chart, QPointF value) {
+  auto* canvas = chart->canvas();
+  const QPointF pixel(chart->transform(QwtPlot::xBottom, value.x()),
+                      chart->transform(QwtPlot::yLeft, value.y()));
+  QMouseEvent event(QEvent::MouseButtonDblClick, pixel,
+                    canvas->mapToGlobal(pixel), Qt::LeftButton, Qt::LeftButton,
+                    Qt::NoModifier);
+  QApplication::sendEvent(canvas, &event);
+}
+
+QList<QPointF> VisibleMarkers(QwtPlot* chart) {
+  QList<QPointF> points;
+  for (const auto* item : chart->itemList(QwtPlotItem::Rtti_PlotMarker)) {
+    if (item->isVisible()) {
+      points.append(static_cast<const QwtPlotMarker*>(item)->value());
+    }
+  }
+  return points;
 }
 }  // namespace
 
@@ -90,6 +113,34 @@ int main(int argc, char** argv) {
               candidate->sample(1) == QPointF(9, 100),
           "Candidate values must pair independently from the baseline");
 
+    auto* measurement = xy.findChild<QLabel*>(u"waveGestureHint"_s);
+    Check(measurement != nullptr, "Missing X–Y measurement readout");
+    const QPointF first_point(5, 20);
+    const QPointF second_point(6, 30);
+    DoubleClickPoint(current, first_point);
+    Check(VisibleMarkers(current) == QList<QPointF>{first_point} &&
+              measurement->text().contains(u"5 turn"_s) &&
+              measurement->toolTip().contains(u"基线"_s),
+          "A selected sample must show coordinates and identify its source");
+    DoubleClickPoint(current, second_point);
+    Check(VisibleMarkers(current).size() == 2 &&
+              measurement->text().contains(u"ΔX  +1 turn"_s) &&
+              measurement->text().contains(u"ΔY  +10 A"_s),
+          "Two selected samples must show signed coordinate differences");
+    DoubleClickPoint(current, {5.5, 25});
+    Check(VisibleMarkers(current).empty() &&
+              !measurement->text().contains(u"ΔX"_s),
+          "A click on the line break must clear measurements instead of "
+          "interpolating a sample");
+    DoubleClickPoint(current, first_point);
+    DoubleClickPoint(plots.back(), {5, 10});
+    Check(VisibleMarkers(current).empty() &&
+              VisibleMarkers(plots.back()).size() == 1 &&
+              measurement->text().contains(u"10 turn/s"_s),
+          "Changing plots must start a measurement with the new axis units");
+    DoubleClickPoint(current, first_point);
+    DoubleClickPoint(current, second_point);
+
     const double y_span = current->axisScaleDiv(QwtPlot::yLeft).range();
     const double x_span = current->axisScaleDiv(QwtPlot::xBottom).range();
     Zoom(current->axisWidget(QwtPlot::xBottom));
@@ -101,6 +152,9 @@ int main(int argc, char** argv) {
     Check(current->axisScaleDiv(QwtPlot::xBottom).range() < zoomed_span &&
               current->axisScaleDiv(QwtPlot::yLeft).range() < y_span,
           "Canvas zoom must scale both axes");
+    Check(VisibleMarkers(current).size() == 2 &&
+              measurement->text().contains(u"ΔY  +10 A"_s),
+          "Zoom must not change the measured coordinates");
     const double retained_span =
         current->axisScaleDiv(QwtPlot::xBottom).range();
     const auto auto_x = current->axisScaleDraw(QwtPlot::xBottom)->label(5).text();
@@ -117,6 +171,9 @@ int main(int argc, char** argv) {
               Curve(current, Qt::SolidLine) == baseline &&
               current->axisScaleDiv(QwtPlot::xBottom).range() == retained_span,
           "Sample refresh must reuse curves and keep manual scales");
+    Check(VisibleMarkers(current) == QList<QPointF>{second_point} &&
+              !measurement->text().contains(u"ΔX"_s),
+          "Refresh must remove expired samples and retain matching points");
     xy.resetView();
     Check(current->axisAutoScale(QwtPlot::xBottom) &&
               current->axisAutoScale(QwtPlot::yLeft) &&
@@ -125,6 +182,8 @@ int main(int argc, char** argv) {
     xy.setChannels(x, {y, second_y}, 3.5, 3.9);
     Check(current->isHidden(),
           "A time window without paired samples must hide empty plots");
+    Check(VisibleMarkers(current).empty(),
+          "An empty window must clear its markers");
 
     const WavePlotChannel position_ref{
         u"参考位置"_s, u"turn"_s, {{0, 14}, {1, 15}}, {}, false, 10};

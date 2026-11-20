@@ -8,16 +8,18 @@
 #include <qwt_plot.h>
 #include <qwt_plot_curve.h>
 #include <qwt_plot_grid.h>
+#include <qwt_plot_marker.h>
 #include <qwt_scale_div.h>
 #include <qwt_scale_draw.h>
 #include <qwt_scale_map.h>
 #include <qwt_scale_widget.h>
+#include <qwt_symbol.h>
 
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPen>
 #include <QScrollArea>
-#include <QToolTip>
+#include <QStringList>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 #include <algorithm>
@@ -35,6 +37,10 @@ using namespace Qt::StringLiterals;
 namespace {
 constexpr int kDefaultPlotHeight = 240;
 constexpr int kCompactPlotHeight = 164;
+const QString kXyGestures =
+    u"滚轮缩放 · 轴上滚轮单轴缩放 · 中键拖动平移 · 双击样点测量"_s;
+const QString kXyMeasurementHint =
+    u"在同一分图双击两个样点可测量坐标差值，双击空白清除。"_s;
 
 class XyScaleDraw : public QwtScaleDraw {
  public:
@@ -75,6 +81,21 @@ struct Signal {
 
 QString WithUnit(const QString& label, const QString& unit) {
   return unit.isEmpty() ? label : u"%1 (%2)"_s.arg(label, unit);
+}
+
+QString FormatValue(double value, const QString& unit, bool delta = false) {
+  QString text = QString::number(value, 'g', 8);
+  if (delta && value > 0) {
+    text.prepend(u'+');
+  }
+  if (!unit.isEmpty()) {
+    text += u' ' + unit;
+  }
+  return text;
+}
+
+bool SamePoint(const QPointF& first, const QPointF& second) {
+  return first.x() == second.x() && first.y() == second.y();
 }
 
 bool SameScale(const Signal& first, const Signal& second) {
@@ -219,6 +240,11 @@ struct WaveXyPlot::State {
     QwtPlot* chart;
     QwtPlotGrid* grid;
     QVector<Curves> series;
+    std::array<QwtPlotMarker*, 2> markers;
+  };
+  struct Measurement {
+    const XyCurve* curve;
+    QPointF point;
   };
 
   explicit State(WaveXyPlot* owner);
@@ -226,7 +252,10 @@ struct WaveXyPlot::State {
   Plot makePlot(WaveXyPlot* owner, const Signal& x, const Signal& y,
                 bool shared_x) const;
   void applyAppearance(Plot& plot) const;
-  void showReadout(const Plot& plot, const QMouseEvent& event) const;
+  std::optional<Measurement> nearestPoint(const Plot& plot,
+                                          QPointF position) const;
+  void measureAt(const Plot& plot, QPointF position);
+  void updateMeasurement();
 
   QLabel* empty;
   QLabel* gestures;
@@ -236,6 +265,8 @@ struct WaveXyPlot::State {
   QVector<Signal> x_signals;
   QVector<Signal> y_signals;
   QVector<Plot> plots;
+  QwtPlot* measurement_chart = nullptr;
+  QVector<Measurement> measurements;
   QwtPlot* panning = nullptr;
   QPointF last_pan_position;
   bool compact = false;
@@ -277,9 +308,10 @@ WaveXyPlot::State::State(WaveXyPlot* owner) {
   scroll->hide();
   layout->addWidget(scroll, 1);
 
-  gestures = new QLabel(
-      u"滚轮缩放 · 轴上滚轮单轴缩放 · 中键拖动平移 · 双击读取样点"_s, owner);
+  gestures = new QLabel(kXyGestures, owner);
   gestures->setObjectName(u"waveGestureHint"_s);
+  gestures->setTextFormat(Qt::PlainText);
+  gestures->setToolTip(kXyMeasurementHint);
   gestures->setWordWrap(true);
   gestures->hide();
   layout->addWidget(gestures);
@@ -287,6 +319,8 @@ WaveXyPlot::State::State(WaveXyPlot* owner) {
 
 void WaveXyPlot::State::rebuild(WaveXyPlot* owner) {
   panning = nullptr;
+  measurement_chart = nullptr;
+  measurements.clear();
   for (const auto& plot : plots) {
     plot.chart->canvas()->removeEventFilter(owner);
     plot.chart->axisWidget(QwtPlot::xBottom)->removeEventFilter(owner);
@@ -333,6 +367,7 @@ void WaveXyPlot::State::rebuild(WaveXyPlot* owner) {
   for (auto& plot : plots) {
     applyAppearance(plot);
   }
+  updateMeasurement();
 }
 
 WaveXyPlot::State::Plot WaveXyPlot::State::makePlot(WaveXyPlot* owner,
@@ -362,8 +397,19 @@ WaveXyPlot::State::Plot WaveXyPlot::State::makePlot(WaveXyPlot* owner,
   SetAxisFormat(*chart, QwtPlot::yLeft, y_decimals);
   auto* grid = new QwtPlotGrid;
   grid->attach(chart);
+  Plot plot{chart, grid, {}, {}};
+  for (std::size_t i = 0; i < plot.markers.size(); ++i) {
+    auto* marker = new QwtPlotMarker;
+    marker->setItemAttribute(QwtPlotItem::AutoScale, false);
+    marker->setZ(55.0);
+    marker->setLabel(PlotText(QString::number(i + 1)));
+    marker->setLabelAlignment(Qt::AlignTop | Qt::AlignRight);
+    marker->setVisible(false);
+    marker->attach(chart);
+    plot.markers[i] = marker;
+  }
   plots_layout->addWidget(chart, 1);
-  return {chart, grid, {}};
+  return plot;
 }
 
 void WaveXyPlot::State::applyAppearance(Plot& plot) const {
@@ -386,6 +432,14 @@ void WaveXyPlot::State::applyAppearance(Plot& plot) const {
     QwtText title = widget->title();
     title.setColor(annotation);
     widget->setTitle(title);
+  }
+  const QColor measurement_color = theme.semanticInk(QColor("#65584a"), canvas);
+  for (auto* marker : plot.markers) {
+    marker->setSymbol(new QwtSymbol(QwtSymbol::Ellipse, canvas,
+                                    QPen(measurement_color, 2), QSize(9, 9)));
+    QwtText label = marker->label();
+    label.setColor(measurement_color);
+    marker->setLabel(label);
   }
   for (const auto& curves : plot.series) {
     const int index = y_signals[curves.y_index].color_index;
@@ -439,6 +493,7 @@ void WaveXyPlot::setChannels(const QVector<WavePlotChannel>& x_channels,
   bool has_pairs = false;
   for (const auto& plot : state.plots) {
     bool plot_has_pairs = false;
+    const auto measured_before = state.measurements.size();
     for (const auto& curves : plot.series) {
       const auto& x = x_channels[curves.x_index];
       const auto& y = y_channels[curves.y_index];
@@ -447,12 +502,30 @@ void WaveXyPlot::setChannels(const QVector<WavePlotChannel>& x_channels,
         const auto pairs =
             PairSamples(run == 0 ? x.baseline : x.candidate,
                         run == 0 ? y.baseline : y.candidate, min_s, max_s);
+        if (plot.chart == state.measurement_chart) {
+          // 随时间窗淘汰样点，保留的测量值始终对应同一条源曲线上的原坐标。
+          auto& measurements = state.measurements;
+          measurements.erase(
+              std::remove_if(measurements.begin(), measurements.end(),
+                             [&](const State::Measurement& sample) {
+                               return sample.curve == curve &&
+                                      std::none_of(pairs.cbegin(), pairs.cend(),
+                                                   [&](const QPointF& point) {
+                                                     return SamePoint(
+                                                         sample.point, point);
+                                                   });
+                             }),
+              measurements.end());
+        }
         const bool valid = !pairs.isEmpty();
         curve->replaceSamples(pairs);
         curve->setVisible(valid);
         curve->setItemAttribute(QwtPlotItem::Legend, valid);
         plot_has_pairs |= valid;
       }
+    }
+    if (state.measurements.size() != measured_before) {
+      state.updateMeasurement();
     }
     plot.chart->setVisible(plot_has_pairs);
     if (plot_has_pairs) {
@@ -523,44 +596,116 @@ void WaveXyPlot::resetView() {
   }
 }
 
-void WaveXyPlot::State::showReadout(const Plot& plot,
-                                    const QMouseEvent& event) const {
+std::optional<WaveXyPlot::State::Measurement> WaveXyPlot::State::nearestPoint(
+    const Plot& plot, QPointF position) const {
   const auto x_map = plot.chart->canvasMap(QwtPlot::xBottom);
   const auto y_map = plot.chart->canvasMap(QwtPlot::yLeft);
+  const auto& x_range = plot.chart->axisScaleDiv(QwtPlot::xBottom);
+  const auto& y_range = plot.chart->axisScaleDiv(QwtPlot::yLeft);
   double distance_squared = 12.0 * 12.0;
-  QPointF nearest;
-  QString source;
+  std::optional<Measurement> nearest;
   for (const auto& curves : plot.series) {
     for (const auto* curve : curves.sources) {
-      for (int index = 0; index < curve->dataSize(); ++index) {
+      if (!curve->isVisible()) {
+        continue;
+      }
+      for (std::size_t index = 0; index < curve->dataSize(); ++index) {
         const QPointF sample = curve->sample(index);
-        if (!std::isfinite(sample.y())) {
+        if (!std::isfinite(sample.y()) || !x_range.contains(sample.x()) ||
+            !y_range.contains(sample.y())) {
           continue;
         }
-        const double dx = x_map.transform(sample.x()) - event.position().x();
-        const double dy = y_map.transform(sample.y()) - event.position().y();
+        const double dx = x_map.transform(sample.x()) - position.x();
+        const double dy = y_map.transform(sample.y()) - position.y();
         const double sample_distance = dx * dx + dy * dy;
         if (sample_distance < distance_squared) {
           distance_squared = sample_distance;
-          nearest = sample;
-          source = curve->title().text();
+          nearest = Measurement{curve, sample};
         }
       }
     }
   }
-  if (source.isEmpty()) {
-    QToolTip::hideText();
+  return nearest;
+}
+
+void WaveXyPlot::State::measureAt(const Plot& plot, QPointF position) {
+  auto* previous = measurement_chart;
+  if (previous != plot.chart) {
+    measurements.clear();
+  }
+  const auto pick = nearestPoint(plot, position);
+  if (!pick) {
+    measurements.clear();
+  } else {
+    measurement_chart = plot.chart;
+    const auto selected =
+        std::find_if(measurements.begin(), measurements.end(),
+                     [&](const Measurement& sample) {
+                       return sample.curve == pick->curve &&
+                              SamePoint(sample.point, pick->point);
+                     });
+    if (selected != measurements.end()) {
+      measurements.erase(selected);
+    } else {
+      if (measurements.size() == 2) {
+        measurements.clear();
+      }
+      measurements.append(*pick);
+    }
+  }
+  updateMeasurement();
+  if (previous && previous != plot.chart) {
+    previous->replot();
+  }
+  plot.chart->replot();
+}
+
+void WaveXyPlot::State::updateMeasurement() {
+  if (measurements.isEmpty()) {
+    measurement_chart = nullptr;
+  }
+  const Plot* active = nullptr;
+  for (const auto& plot : plots) {
+    if (plot.chart == measurement_chart) {
+      active = &plot;
+    }
+    for (std::size_t i = 0; i < plot.markers.size(); ++i) {
+      const bool visible = plot.chart == measurement_chart &&
+                           i < static_cast<std::size_t>(measurements.size());
+      auto* marker = plot.markers[i];
+      marker->setVisible(visible);
+      if (visible) {
+        marker->setValue(measurements[i].point);
+      }
+    }
+  }
+  if (!active) {
+    gestures->setText(kXyGestures);
+    gestures->setToolTip(kXyMeasurementHint);
     return;
   }
-  const auto& first = plot.series.front();
-  QToolTip::showText(
-      event.globalPosition().toPoint(),
-      u"%1\nX  %2\nY  %3"_s.arg(source,
-                                WithUnit(QString::number(nearest.x(), 'g', 8),
-                                         x_signals[first.x_index].unit),
-                                WithUnit(QString::number(nearest.y(), 'g', 8),
-                                         y_signals[first.y_index].unit)),
-      plot.chart->canvas());
+  const auto& pair = active->series.front();
+  const auto& x_unit = x_signals[pair.x_index].unit;
+  const auto& y_unit = y_signals[pair.y_index].unit;
+  const auto& first = measurements.front().point;
+  if (measurements.size() == 1) {
+    gestures->setText(u"1    X  %1    Y  %2"_s.arg(
+        FormatValue(first.x(), x_unit), FormatValue(first.y(), y_unit)));
+  } else {
+    const auto delta = measurements.back().point - first;
+    gestures->setText(u"1 → 2    ΔX  %1    ΔY  %2"_s.arg(
+        FormatValue(delta.x(), x_unit, true),
+        FormatValue(delta.y(), y_unit, true)));
+  }
+  QStringList sources;
+  for (qsizetype i = 0; i < measurements.size(); ++i) {
+    const auto& sample = measurements[i];
+    sources.append(u"%1 · %2\nX  %3    Y  %4"_s.arg(i + 1).arg(
+        sample.curve->title().text(), FormatValue(sample.point.x(), x_unit),
+        FormatValue(sample.point.y(), y_unit)));
+  }
+  sources.append(kXyMeasurementHint);
+  gestures->setToolTip(sources.join(u'\n'));
 }
 
 bool WaveXyPlot::eventFilter(QObject* watched, QEvent* event) {
@@ -601,7 +746,7 @@ bool WaveXyPlot::eventFilter(QObject* watched, QEvent* event) {
       const auto& mouse = *static_cast<QMouseEvent*>(event);
       if (event->type() == QEvent::MouseButtonDblClick &&
           mouse.button() == Qt::LeftButton) {
-        state.showReadout(plot, mouse);
+        state.measureAt(plot, mouse.position());
         return true;
       }
       if (event->type() == QEvent::MouseButtonPress &&
