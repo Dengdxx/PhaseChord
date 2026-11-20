@@ -382,16 +382,16 @@ bool G431_IO_EnableOutputs(void)
 }
 
 /* 把 0..1 占空比换成比较值；四舍五入后夹到 [duty_min, ARR-duty_min]，保留采样窗与死区余量。 */
-static uint32_t DutyCompare(float duty)
+static uint32_t DutyCompare(float duty, float arr, uint32_t low, uint32_t high)
 {
-  uint32_t compare = (uint32_t)(duty * (float)timing.arr + 0.5f);
-  if (compare < timing.duty_min)
+  uint32_t compare = (uint32_t)(duty * arr + 0.5f);
+  if (compare < low)
   {
-    compare = timing.duty_min;
+    compare = low;
   }
-  else if (compare > timing.arr - timing.duty_min)
+  else if (compare > high)
   {
-    compare = timing.arr - timing.duty_min;
+    compare = high;
   }
   return compare;
 }
@@ -411,9 +411,13 @@ bool G431_IO_CommitPwm(uint32_t cycle, float a, float b, float c)
     return false;
   }
   /* 浮点换算放在临界区外，缩短 PRIMASK 区间。 */
-  const uint32_t compare_a = DutyCompare(a);
-  const uint32_t compare_b = DutyCompare(b);
-  const uint32_t compare_c = DutyCompare(c);
+  const uint32_t arr = timing.arr;
+  const uint32_t low = timing.duty_min;
+  const uint32_t high = arr - low;
+  const float scale = (float)arr;
+  const uint32_t compare_a = DutyCompare(a, scale, low, high);
+  const uint32_t compare_b = DutyCompare(b, scale, low, high);
+  const uint32_t compare_c = DutyCompare(c, scale, low, high);
 
   const uint32_t primask = __get_PRIMASK();
   __disable_irq();
