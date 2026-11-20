@@ -1,3 +1,7 @@
+/** @file can.c
+ *  @brief 轮询 FDCAN 轴命令，发送回执和状态，并处理总线错误。
+ */
+
 #include "communication/can.h"
 #include "communication/can_protocol.h"
 #include "fdcan.h"

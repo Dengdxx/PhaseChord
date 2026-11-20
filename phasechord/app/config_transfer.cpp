@@ -1,3 +1,7 @@
+/** @file config_transfer.cpp
+ *  @brief 实现配置记录的分块传输、预览和应用。
+ */
+
 #include "app/config_transfer.hpp"
 
 #include <algorithm>

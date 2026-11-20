@@ -1,3 +1,7 @@
+/** @file appearance.hpp
+ *  @brief 工作台配色覆盖项、主题角色和设置接口。
+ */
+
 #pragma once
 
 #include <QColor>

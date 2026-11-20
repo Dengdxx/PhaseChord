@@ -1,4 +1,7 @@
-// 位置估计测试：覆盖计数回绕/方向、多圈累积、校正表插值、无效样本、moteus PLL 与双时刻预测。
+/** @file position_estimator_test.cpp
+ *  @brief 位置估计测试：覆盖计数回绕/方向、多圈累积、校正表插值、无效样本、moteus PLL 与双时刻预测。
+ */
+
 #include "../control/position_estimator.hpp"
 
 #include <algorithm>

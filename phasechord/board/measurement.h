@@ -1,3 +1,7 @@
+/** @file measurement.h
+ *  @brief 编码器读数解码与电流采样换算接口。
+ */
+
 #ifndef G431_MEASUREMENT_H
 #define G431_MEASUREMENT_H
 

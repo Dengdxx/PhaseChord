@@ -1,3 +1,7 @@
+/** @file wave_export.hpp
+ *  @brief 板上录波导出接口。
+ */
+
 #pragma once
 
 #include <QJsonArray>

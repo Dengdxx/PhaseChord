@@ -1,3 +1,7 @@
+/** @file workbench_frame.hpp
+ *  @brief 工作台顶层窗口及自绘标题栏的集成接口。
+ */
+
 #pragma once
 
 #include <QColor>

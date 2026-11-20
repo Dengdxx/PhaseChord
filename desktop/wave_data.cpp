@@ -1,3 +1,7 @@
+/** @file wave_data.cpp
+ *  @brief 解析录波 CSV 和试验元数据，按板上时基恢复波形。
+ */
+
 #include "wave_data.hpp"
 
 #include <QDir>

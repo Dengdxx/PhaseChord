@@ -1,3 +1,7 @@
+/** @file axis_controller.hpp
+ *  @brief 定义轴控制器的请求、状态与板层输出动作。
+ */
+
 #pragma once
 
 #include "app/config.hpp"

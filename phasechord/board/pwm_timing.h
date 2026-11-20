@@ -1,3 +1,7 @@
+/** @file pwm_timing.h
+ *  @brief 推导 PWM、采样及截止时序，并提供可处理 TIM2 回绕的时间比较。
+ */
+
 #ifndef G431_PWM_TIMING_H
 #define G431_PWM_TIMING_H
 

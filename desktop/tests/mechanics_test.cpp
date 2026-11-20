@@ -1,4 +1,7 @@
-// 以已知惯量和正反方向摩擦合成 P4 记录，验证 identify-mechanics 的不规则采样、分段过滤与可辨识性判定。
+/** @file mechanics_test.cpp
+ *  @brief 以已知惯量和正反方向摩擦合成 P4 记录，验证 identify-mechanics 的不规则采样、分段过滤与可辨识性判定。
+ */
+
 #include <QCoreApplication>
 #include <QProcess>
 #include <QTemporaryDir>

@@ -1,4 +1,7 @@
-/* CAN 协议测试：覆盖命令帧解码的操作码、保留字节和有限浮点值检查。 */
+/** @file can_protocol_test.c
+ *  @brief CAN 协议测试：覆盖命令帧解码的操作码、保留字节和有限浮点值检查。
+ */
+
 #include "communication/can_protocol.h"
 #include <assert.h>
 #include <math.h>

@@ -1,3 +1,7 @@
+/** @file appearance_test.cpp
+ *  @brief 验证工作台配色设置、配色方案和外观页交互。
+ */
+
 #include "appearance.hpp"
 #include "appearance_page.hpp"
 

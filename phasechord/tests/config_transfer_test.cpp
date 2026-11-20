@@ -1,4 +1,7 @@
-// 配置传输测试：覆盖快照/分块读写/应用流程、版本守卫、预览失效、记录校验和失败回滚。
+/** @file config_transfer_test.cpp
+ *  @brief 配置传输测试：覆盖快照/分块读写/应用流程、版本守卫、预览失效、记录校验和失败回滚。
+ */
+
 #include "app/config_transfer.hpp"
 
 #include <algorithm>

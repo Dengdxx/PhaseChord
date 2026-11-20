@@ -15,6 +15,10 @@
 // Adapted for PhaseChord from moteus motor_position.h. The single MT6816
 // estimator uses turns, split multi-turn position and TIM2 timestamps.
 
+/** @file position_estimator.cpp
+ *  @brief 实现单圈编码器校正、多圈位置展开和电角度预测。
+ */
+
 #include "position_estimator.hpp"
 
 #include <algorithm>

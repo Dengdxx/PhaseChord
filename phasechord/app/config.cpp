@@ -1,3 +1,7 @@
+/** @file phasechord/app/config.cpp
+ *  @brief 校验轴配置并实现 Flash 配置记录的编解码和双页提交。
+ */
+
 #include "app/config.hpp"
 #include "board/pwm_timing.h"
 

@@ -1,4 +1,7 @@
-// 伺服运行时测试：覆盖电流 PI 按实际载波周期积分和死区补偿的相位电压/限幅余量。
+/** @file servo_runtime_test.cpp
+ *  @brief 伺服运行时测试：覆盖电流 PI 按实际载波周期积分和死区补偿的相位电压/限幅余量。
+ */
+
 #include "control/servo.hpp"
 
 #include <cmath>

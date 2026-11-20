@@ -1,3 +1,7 @@
+/** @file config_flash.c
+ *  @brief 在 STM32G431 的 Flash 配置页上执行读写和擦除，并处理读故障。
+ */
+
 #include "board/config_flash.h"
 
 #include "stm32g4xx_hal.h"

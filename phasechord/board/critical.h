@@ -1,3 +1,7 @@
+/** @file critical.h
+ *  @brief 提供保存和恢复原中断屏蔽状态的板级临界区操作。
+ */
+
 #ifndef G431_CRITICAL_H
 #define G431_CRITICAL_H
 

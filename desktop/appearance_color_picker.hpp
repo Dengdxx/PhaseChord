@@ -1,3 +1,7 @@
+/** @file appearance_color_picker.hpp
+ *  @brief 工作台选色控件的配色编辑接口。
+ */
+
 #pragma once
 
 #include <QColor>

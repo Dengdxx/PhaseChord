@@ -1,3 +1,7 @@
+/** @file axis_controller.cpp
+ *  @brief 实现轴运行状态机、保护检查与伺服动作调度。
+ */
+
 #include "app/axis_controller.hpp"
 
 #include <algorithm>

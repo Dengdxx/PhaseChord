@@ -1,4 +1,7 @@
-// 用固件配置编解码测试备份、离线 diff、预览、写入和换机，以及上传中止、回读损坏与跨板恢复拒绝。
+/** @file config_workflow_test.cpp
+ *  @brief 用固件配置编解码测试备份、离线 diff、预览、写入和换机，以及上传中止、回读损坏与跨板恢复拒绝。
+ */
+
 #include <QCoreApplication>
 #include <QProcess>
 #include <QTemporaryDir>

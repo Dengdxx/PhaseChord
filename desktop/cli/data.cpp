@@ -1,3 +1,7 @@
+/** @file data.cpp
+ *  @brief 为台架命令提供参数校验、控制台输出和试验文件读写。
+ */
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>

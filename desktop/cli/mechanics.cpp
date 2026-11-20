@@ -1,3 +1,7 @@
+/** @file mechanics.cpp
+ *  @brief 从试验波形拟合转动惯量和正反向摩擦。
+ */
+
 #include <array>
 #include <cmath>
 #include <optional>

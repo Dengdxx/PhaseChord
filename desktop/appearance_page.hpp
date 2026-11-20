@@ -1,3 +1,7 @@
+/** @file appearance_page.hpp
+ *  @brief 工作台外观设置页及其配色编辑接口。
+ */
+
 #pragma once
 
 #include "appearance.hpp"

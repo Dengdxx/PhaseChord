@@ -4,6 +4,10 @@
 // Adapted from moteus for a C++17 two-shunt, two-angle single-axis servo.
 // See docs/servo-source.md for the upstream revision and changes.
 
+/** @file servo.cpp
+ *  @brief 实现单轴位置外环、dq 电流快环和双角度变换。
+ */
+
 #include "servo.hpp"
 
 #include <algorithm>

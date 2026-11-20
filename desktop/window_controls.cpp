@@ -1,3 +1,7 @@
+/** @file window_controls.cpp
+ *  @brief 绘制工作台顶栏的窗口按钮并处理窗口操作。
+ */
+
 #include "window_controls.hpp"
 
 #include <QAbstractButton>

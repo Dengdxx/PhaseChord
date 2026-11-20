@@ -1,3 +1,7 @@
+/** @file appearance.cpp
+ *  @brief 解析和保存工作台配色，并生成配色方案。
+ */
+
 #include "appearance.hpp"
 
 #include <QFile>

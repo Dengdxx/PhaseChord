@@ -1,3 +1,7 @@
+/** @file can_link.cpp
+ *  @brief 通过 Qt CAN 总线发送轴命令并读取回执和状态。
+ */
+
 #include <QCanBus>
 #include <QRegularExpression>
 #include <QtEndian>

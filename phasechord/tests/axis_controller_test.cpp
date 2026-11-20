@@ -1,4 +1,7 @@
-// 轴控制器主机测试：覆盖启动互锁、故障锁存、停止、轨迹、环路时序、编码器标定与就绪诊断。
+/** @file axis_controller_test.cpp
+ *  @brief 轴控制器主机测试：覆盖启动互锁、故障锁存、停止、轨迹、环路时序、编码器标定与就绪诊断。
+ */
+
 #include "app/axis_controller.hpp"
 #include "board/pwm_timing.h"
 

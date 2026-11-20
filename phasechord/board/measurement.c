@@ -1,3 +1,7 @@
+/** @file measurement.c
+ *  @brief 解码 MT6816 读数并计算电流零偏、相电流和增益。
+ */
+
 #include "measurement.h"
 
 #include <math.h>

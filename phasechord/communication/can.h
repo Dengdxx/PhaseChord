@@ -1,3 +1,7 @@
+/** @file can.h
+ *  @brief 定义 CAN 传输层的轮询和轴命令回调接口。
+ */
+
 #ifndef PHASECHORD_CAN_H
 #define PHASECHORD_CAN_H
 #include <stdbool.h>

@@ -1,3 +1,7 @@
+/** @file axis.h
+ *  @brief 固件单轴应用的初始化和前台轮询入口。
+ */
+
 #ifndef PHASECHORD_AXIS_H
 #define PHASECHORD_AXIS_H
 

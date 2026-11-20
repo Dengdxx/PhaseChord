@@ -1,3 +1,7 @@
+/** @file config_transfer.hpp
+ *  @brief 定义固件配置传输会话及其分块读写接口。
+ */
+
 #pragma once
 
 #include "app/config.hpp"

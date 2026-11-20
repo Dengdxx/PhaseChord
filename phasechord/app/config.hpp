@@ -1,3 +1,7 @@
+/** @file config.hpp
+ *  @brief 定义轴配置、配置记录格式与持久化接口。
+ */
+
 #pragma once
 
 #include <cstddef>

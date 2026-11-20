@@ -1,4 +1,7 @@
-// 配置主机测试：覆盖参数校验、v2 Flash 布局与 CRC、双页回退、v1 迁移、序号回绕和写入中断。
+/** @file config_test.cpp
+ *  @brief 配置主机测试：覆盖参数校验、v2 Flash 布局与 CRC、双页回退、v1 迁移、序号回绕和写入中断。
+ */
+
 #include "app/config.hpp"
 #include "board/measurement.h"
 

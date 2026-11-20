@@ -1,4 +1,7 @@
-/* FDCAN HAL 桩的最小声明集合：仅供 can.c 在主机上编译，行为由 can_transport_test.c 提供。 */
+/** @file phasechord/tests/stubs/fdcan.h
+ *  @brief FDCAN HAL 桩的最小声明集合：仅供 can.c 在主机上编译，行为由 can_transport_test.c 提供。
+ */
+
 #ifndef TEST_FDCAN_H
 #define TEST_FDCAN_H
 #include <stdint.h>

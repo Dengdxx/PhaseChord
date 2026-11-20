@@ -1,4 +1,7 @@
-/* 测量测试：覆盖 MT6816 解码、电流零偏累积边界和相电流增益标定。 */
+/** @file measurement_test.c
+ *  @brief 测量测试：覆盖 MT6816 解码、电流零偏累积边界和相电流增益标定。
+ */
+
 #include "board/measurement.h"
 
 #include <assert.h>

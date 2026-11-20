@@ -1,3 +1,7 @@
+/** @file calibration.hpp
+ *  @brief 定义电机标定状态机、采样输入与标定结果。
+ */
+
 #pragma once
 
 #include "position_estimator.hpp"

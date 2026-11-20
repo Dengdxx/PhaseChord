@@ -1,4 +1,7 @@
-// 伺服单元测试：覆盖 dq 变换、电流 PI 限幅与回算、电压前馈、位置环限幅和非法输入。
+/** @file servo_test.cpp
+ *  @brief 伺服单元测试：覆盖 dq 变换、电流 PI 限幅与回算、电压前馈、位置环限幅和非法输入。
+ */
+
 #include "control/servo.hpp"
 
 #include <algorithm>

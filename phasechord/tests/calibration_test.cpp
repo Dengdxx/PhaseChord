@@ -1,4 +1,7 @@
-// 标定主机测试：用合成模型覆盖 R/L、换相/编码器校正和齿槽标定，以及各失败路径。
+/** @file calibration_test.cpp
+ *  @brief 标定主机测试：用合成模型覆盖 R/L、换相/编码器校正和齿槽标定，以及各失败路径。
+ */
+
 #include "../control/calibration.hpp"
 
 #include <cmath>

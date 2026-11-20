@@ -1,4 +1,7 @@
-// 覆盖 WavePlot：按单位/离散性分图、共享时间轴、游标吸附与读数、缩放平移及通道替换。
+/** @file wave_plot_test.cpp
+ *  @brief 覆盖 WavePlot：按单位/离散性分图、共享时间轴、游标吸附与读数、缩放平移及通道替换。
+ */
+
 #include "wave_plot.hpp"
 
 #include "appearance.hpp"

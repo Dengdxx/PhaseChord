@@ -1,3 +1,7 @@
+/** @file wave_export.cpp
+ *  @brief 将板上录波及其时基写入工作台可回读的试验目录。
+ */
+
 #include "wave_export.hpp"
 #include "wave_data.hpp"
 

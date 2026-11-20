@@ -1,4 +1,7 @@
-/* PWM 时序测试：覆盖支持载波率、TIM2 回绕比较、死区编码边界和采样/截止余量校验。 */
+/** @file pwm_timing_test.c
+ *  @brief PWM 时序测试：覆盖支持载波率、TIM2 回绕比较、死区编码边界和采样/截止余量校验。
+ */
+
 #include "board/pwm_timing.h"
 
 #include <assert.h>

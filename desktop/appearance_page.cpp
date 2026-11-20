@@ -1,3 +1,7 @@
+/** @file appearance_page.cpp
+ *  @brief 实现工作台外观设置、配色预览和草稿应用。
+ */
+
 #include "appearance_page.hpp"
 
 #include "appearance_color_picker.hpp"

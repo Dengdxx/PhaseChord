@@ -1,3 +1,7 @@
+/** @file wave_data.hpp
+ *  @brief 定义录波通道、采集记录和文件读取接口。
+ */
+
 #pragma once
 
 #include <QMap>

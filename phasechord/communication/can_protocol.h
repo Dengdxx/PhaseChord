@@ -1,3 +1,7 @@
+/** @file can_protocol.h
+ *  @brief 定义经典 CAN 命令操作码与数据帧解码接口。
+ */
+
 #ifndef PHASECHORD_CAN_PROTOCOL_H
 #define PHASECHORD_CAN_PROTOCOL_H
 #include <stdbool.h>

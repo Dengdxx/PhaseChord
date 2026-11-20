@@ -1,3 +1,7 @@
+/** @file desktop/cli/config.cpp
+ *  @brief 实现配置备份、差异比较和恢复，并编解码固件配置记录。
+ */
+
 #include <QDataStream>
 #include <QRegularExpression>
 #include <QtEndian>

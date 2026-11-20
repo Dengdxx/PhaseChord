@@ -1,3 +1,7 @@
+/** @file calibration.cpp
+ *  @brief 执行相电阻、电感、换相、编码器校正和齿槽补偿标定。
+ */
+
 #include "calibration.hpp"
 
 #include <algorithm>

@@ -1,3 +1,7 @@
+/** @file workbench_frame.cpp
+ *  @brief 实现工作台顶层窗口及 Windows 自绘标题栏的系统交互。
+ */
+
 #include "workbench_frame.hpp"
 
 #include <QAbstractButton>

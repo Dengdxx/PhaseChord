@@ -1,3 +1,7 @@
+/** @file g431_io.h
+ *  @brief 定义板层采样快照、PWM 配置和功率级控制接口。
+ */
+
 #ifndef G431_IO_H
 #define G431_IO_H
 

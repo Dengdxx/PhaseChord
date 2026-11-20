@@ -1,4 +1,7 @@
-/* 用 FDCAN HAL 桩核对节点地址范围、过滤 ID、轮询配额、FD 帧拒绝、首次 Bus-Off 恢复时序和错误计数。 */
+/** @file can_transport_test.c
+ *  @brief 用 FDCAN HAL 桩核对节点地址范围、过滤 ID、轮询配额、FD 帧拒绝、首次 Bus-Off 恢复时序和错误计数。
+ */
+
 #include "communication/can.h"
 #include "communication/can_protocol.h"
 #include "fdcan.h"

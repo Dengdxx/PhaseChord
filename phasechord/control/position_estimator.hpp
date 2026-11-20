@@ -1,7 +1,10 @@
-#pragma once
+/** @file position_estimator.hpp
+ *  @brief 用单圈绝对编码器展开多圈位置，以 moteus 式 PLL 估计速度，并预测两个时刻的电角度。
+ *
+ *  接口的时间戳均使用同一 TIM2 计数基准。算法来源和时序推导见 docs/position-estimator-source.md。
+ */
 
-// 用单圈绝对编码器展开多圈位置，以 moteus 式 PLL 估计速度，并预测两个时刻的电角度。
-// 接口的时间戳均使用同一 TIM2 计数基准。算法来源和时序推导见 docs/position-estimator-source.md。
+#pragma once
 
 #include <array>
 #include <cstdint>

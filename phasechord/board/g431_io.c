@@ -1,3 +1,7 @@
+/** @file g431_io.c
+ *  @brief 驱动 STM32G431 的电流和编码器采样、PWM 更新与硬件保护。
+ */
+
 #include "g431_io.h"
 
 #include "adc.h"

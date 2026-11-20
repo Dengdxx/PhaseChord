@@ -1,3 +1,7 @@
+/** @file appearance_color_picker.cpp
+ *  @brief 实现工作台色轮、明度和色阶选择。
+ */
+
 #include "appearance_color_picker.hpp"
 
 #include <QApplication>

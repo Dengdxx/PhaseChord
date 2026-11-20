@@ -1,3 +1,7 @@
+/** @file config_flash.h
+ *  @brief 板载 Flash 配置页的访问和故障处理接口。
+ */
+
 #ifndef PHASECHORD_CONFIG_FLASH_H
 #define PHASECHORD_CONFIG_FLASH_H
 

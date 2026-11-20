@@ -1,3 +1,7 @@
+/** @file window_controls.hpp
+ *  @brief 工作台顶栏的最小化、最大化和关闭控件。
+ */
+
 #pragma once
 
 #include <QWidget>
