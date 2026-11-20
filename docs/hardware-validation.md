@@ -1,12 +1,12 @@
 # 分阶段验证驱动板
 
-P0 至 P6 的实板验收均待执行。每一阶段都可以单独运行。首次上板先检查逻辑供电、复位电平和被动采样，再接通主功率。每轮记录板卡、固件版本、电机、夹具、实测供电、探头和温度。通过工作台的自动检查后，仍需按各阶段用独立仪表核对实物。
+P0 至 P6 的实板验收均待执行。首次上板先完成逻辑供电、复位电平和被动采样检查，再接通主功率。各阶段可以单独运行，每轮记录板卡、固件版本、电机、夹具、实测供电、探头和温度。工作台执行自动检查，实际电平、保护时序和运动误差以独立仪表测量为准。
 
 接通主功率前，固定电机、给运动部件留足行程，并准备限压限流电源和独立断电手段。探头须满足测点的电压与共模范围。带运动的试验须确认电源能承受制动回馈。失去通信或无法确认桥已关断时，直接切断台架电源。引脚和测量口径见[板卡参考](hardware-reference.md)。
 
 ## 准备并运行阶段
 
-先[部署工作台](build.md#构建和部署上位机)，将 `phasechord.exe` 所在目录加入 `PATH`，再从仓库根目录运行以下命令。`list` 列出阶段，`--dry-run` 打印该阶段要补的台架证据，执行时不打开串口或 CAN。
+先部署工作台并将 `phasechord.exe` 所在目录加入 `PATH`，再从仓库根目录运行以下命令。`list` 列出阶段，`--dry-run` 打印该阶段要补的台架证据，执行时不打开串口或 CAN。[部署工作台](build.md#构建和部署工作台)
 
 ```powershell
 phasechord.exe --cli list
@@ -58,7 +58,7 @@ phasechord.exe --cli gain --zero build/bench/P1-zero/status.csv --known build/be
 
 1. 用适合预期力矩的夹具锁住电机轴。确认实测相 R/L、极对数、方向、换相偏置、母线及限流均已配置，校零和电流增益均已核对。以 20 kHz 为基线。根据夹具选择小幅的 `p3.step_a`、短时的 `p3.saturation_a`、稳态 Iq 和峰值 Id 阈值，以及允许的限压恢复误差。根据电流与 `stop_ramp_a_s` 设置 `p3.stop_timeout_s`。
 2. 以 `--power` 运行 P3，对照正负向电流、Id 扰动、占空比和提交余量。检查 `voltage_limited` 曾置位，降回小电流后解除限压且 Iq 恢复。用独立电流探头记录上升时间、过冲、稳态误差和限压恢复时间。
-3. 确认 `stop` 的电流斜坡和停机后的六路低电平。在单独一轮检查台架急停和物理关断延迟。停机过程长于录波窗口时，用 `status.csv` 和示波器记录补足。
+3. 确认 `stop` 的电流斜坡和停机后的六路低电平。在单独一轮检查台架急停和物理关断延迟。若录波窗口只覆盖部分停机过程，用 `status.csv` 和示波器记录补足。
 
 对照电阻、电感或反电势前馈时，保持电机、夹具、供电、绕组温度和试验动作一致，每轮只改一项。电感交叉项和反电势项需要可控的同转速、同负载工况。用 `compare` 对照同名动作。`iq_positive`、`iq_negative`、`saturation` 和 `controlled_stop` 分别对应两向阶跃、限压和停机。[单动作试验和记录对照](developer-workflow.md)
 
@@ -66,7 +66,7 @@ phasechord.exe --cli gain --zero build/bench/P1-zero/status.csv --known build/be
 
 1. 用独立力矩基准测得电机轴 Kt，按相电流峰值填写。核实机械方向、行程、位置增益、速度和力矩限值。按夹具可用行程选择 `p4.move_turns`、`p4.speed_turns_s`、`p4.hold_s` 和判定阈值，确保正反位置区间与后续持续转动均有机械余量。
 2. 以 `--power` 运行 P4。检查位置保持漂移、正反相对移动、正反低速和停止后切换到零电流模式时的 Iq 峰值。用独立的角度与速度基准核对方向、跨圈连续性和跟踪误差。另选一轮在驻留时施加已知小外扰，记录最大偏差、恢复时间和残余误差。
-3. 需要辨识机械参数或对照位置跟踪时，将 `p4.move_trace_decimation` 设为 1 至 500 的整数。实时串口录波的实际分频至少为 400，记录长度取决于动作时长与有效样本数。正、反位置移动的标签为 `position_forward` 和 `position_reverse`。记录包含 `velocity_ref`、`acceleration_ref` 和 `position_error`。设为 0 时跳过移动录波。分析方法见[惯量与摩擦辨识](mechanics.md)。
+3. 需要辨识机械参数或对照位置跟踪时，将 `p4.move_trace_decimation` 设为 1 至 500 的整数，设为 0 则跳过移动录波。实时串口录波按 `p4.hold_s` 截取动作窗口，实际分频至少为 400。旧固件记录每次动作的前 64 个采样点。两种录波的移动标签均为 `position_forward` 和 `position_reverse`，并包含 `velocity_ref`、`acceleration_ref` 和 `position_error`。[惯量与摩擦辨识](mechanics.md)
 
 对照轨迹或惯量前馈时，保持负载和轨迹限值一致，用 `compare --action-label` 选择同一方向的标签。
 
@@ -79,7 +79,7 @@ phasechord.exe --cli gain --zero build/bench/P1-zero/status.csv --known build/be
 1. 按所选校准项准备静止或可自由转动的台架，设定实测极对数和允许的激励电压、电流与速度。[单轴校准](calibration.md)
 2. 在 `p5.calibrations` 选择要执行的项目，为各项设置 `*_timeout_s`，再以 `--power` 运行 P5。用独立量具核对 R/L、换相偏置、编码器误差和齿槽补偿效果。若校准失败，检查故障原因和关桥状态，并读回参数确认原有有效结果。
 3. `p5.compare_compensation` 默认启用，会运行正反向低速动作。只校准时设为 `false`。需要对照时填写速度、持续时间和停机超时，给持续转动留足行程。各轮保持同一负载、温度和运动条件。用 `tables.csv` 核对量化及跨圈连续性，用独立的角度或力矩基准查低速纹波、保持误差和温漂。`p5.cancel_resistance_calibration` 可检查测阻时执行停机后的关桥。
-4. 在独立限流下，以相同绕组、母线和温度复测固定电压、目标电流两种 R 校准。`result.json` 的 `metrics.r_windows` 保存最近一次 R 校准的两档电流和电压。对照 `cal status`，检查响应不足或正交电流异常时的退出和结果保留。[测阻参数与诊断](calibration.md)
+4. 在独立限流下，以相同绕组、母线和温度复测固定电压、目标电流两种电阻校准。`result.json` 的 `metrics.r_windows` 保存最近一次电阻校准的两档电流和电压。对照 `cal status`，检查响应不足或正交电流异常时的退出和结果保留。[测阻参数与诊断](calibration-source.md#相电阻)
 5. 校准结果先在 RAM 生效。复核后，在 IDLE 下执行 `save`，重启并读回关键参数、使能位和表节点，检查 PWM 保持关闭。
 
 ### P6 CAN 超时、扫频与掉电恢复
@@ -90,7 +90,7 @@ phasechord.exe --cli gain --zero build/bench/P1-zero/status.csv --known build/be
    phasechord.exe --cli run P6 --port COM5 --profile build/bench-profile.json --out build/bench/P6-001 --power --can-interface pcan --can-channel PCAN_USBBUS1
    ```
 
-   省略两个 CAN 参数时，工具仅运行扫频，CAN 检查标为 `pending`。启用 CAN 后，核对总线占用、心跳停止后的关桥与锁存、物理断线和 Bus-Off 恢复。用总线分析仪和示波器记录最后一帧到实际关桥的时间。[CAN 帧格式和恢复行为](bringup.md#can-协议)
+   省略两个 CAN 参数时，工具仅运行扫频，CAN 检查标为 `pending`。启用 CAN 后，核对总线占用、心跳停止后的关桥与锁存、物理断线和 Bus-Off 恢复。用总线分析仪和示波器记录最后一帧到实际关桥的时间。[CAN 帧格式和恢复行为](protocol.md#can-协议)
 
 2. 对照 20、30、40 kHz 下的同一电流阶跃。实测载波、最后一次采样到谷底的窗口、最大 ISR 用时、最小提交余量、纹波、输入输出功率和温升。完成扫频后工具恢复原频率。若被中断，先确认停机，再读回 `pwm_hz` 和其他改动项。
 3. 单独验证 Flash 掉电。断开主功率，保留可控的逻辑供电，先备份运行配置，并通过 SWD 备份两个配置页。保存一份基线，重启核对基线参数和关闭状态。修改可区分的候选参数，分别在擦除、数据写入和提交前切断逻辑供电，恢复后应读取完整的旧配置。提交完成后切断供电，恢复时应读取新配置。记录各次断电的实际阶段。验证两页均无有效记录时能回到默认状态并保持关桥，再恢复备份、重启并复核参数和表节点。[配置页与提交规则](config-format.md)
@@ -101,9 +101,11 @@ phasechord.exe --cli gain --zero build/bench/P1-zero/status.csv --known build/be
 | --- | --- |
 | `result.json` | 查看 `checks`、`error`、`metrics`、`events` 以及本轮读回的 `runtime_parameters`。 |
 | `status.csv` | 按主机时间和工况标签查看状态、累计错误和多圈位置。多圈位置为 `position_whole` 加 `position_turn`。 |
-| `trace.csv` | 用板上 `tick` 和 `info.tick_hz` 分析按动作分组的录波。相邻时间差须处理 32 位回绕。实时记录的采样间隔与丢样见 `trace_actions`。`position` 是单圈值。 |
+| `trace.csv` | 用板上 `tick` 和 `result.json` 中的 `info.tick_hz` 分析按动作分组的录波。相邻时间差须处理 32 位回绕。`position` 是单圈值。 |
 | `tables.csv`、`can.csv` | 分别保存补偿表的量化值、尺度和解码值，以及 CAN 请求的应答。 |
 
-CSV 有对应数据时才生成。可用 `phasechord.exe --cli analyze build/bench/P3-001/trace.csv` 查看各动作的录波统计。默认时基为 170 MHz，使用其他时基时，用 `--tick-hz` 指定计数频率（Hz）。将实际测值、仪表波形、测量条件和判定与对应的试验目录一起归档。
+CSV 有对应数据时才生成。用 `phasechord.exe --cli analyze build/bench/P3-001/trace.csv` 查看各动作的录波统计。命令默认使用 170 MHz。若 `result.json` 中的 `info.tick_hz` 为其他值，以 `--tick-hz` 传入计数频率（Hz）。
 
-`result` 为 `pending` 且退出码为 0，表示自动项通过，仍有实测项待记录。`result` 为 `fail` 时，查看失败项和 `error`。带电试验异常时，工具尝试发送急停。确认桥输出已关闭后，再按 `events` 中的写入记录恢复参数。
+串口实时录波时，`result.json` 的 `trace_actions` 按动作记录请求分频 `requested_decimation`、实际分频 `decimation` 和丢样数 `sample_gaps`。分频被提升或出现丢样时，`resolution_limited` 为 `true`。检查瞬态峰值和关断时序时，使用与所需时间分辨率相符的外部测量。[实时录波与旧版板上录波协议](protocol.md#实时录波)
+
+`result` 为 `pending` 且退出码为 0，表示没有失败项，仍有实测或分辨率不足的项目需要确认。将实测值、仪表波形、测量条件和判定与试验目录一起归档。`result` 为 `fail` 时，查看失败项和 `error`。带电试验异常时，工具尝试发送急停。确认桥输出已关闭后，再按 `events` 中的写入记录恢复参数。

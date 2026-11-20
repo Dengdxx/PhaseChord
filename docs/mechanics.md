@@ -1,6 +1,6 @@
 # 从录波估算电机轴惯量与摩擦
 
-`phasechord.exe --cli identify-mechanics` 从 `trace.csv` 估算电机轴惯量、两个方向的有效摩擦和拟合残差。拟合在本机运行，无需连接控制板。结果以 JSON 输出，由操作者评估后另行配置。
+用 `phasechord.exe --cli identify-mechanics` 从 `trace.csv` 离线估算电机轴惯量和两向有效摩擦。命令输出 JSON，供复核后写入配置。
 
 ## 录制正反向运动
 
@@ -8,22 +8,24 @@
 
 1. 按 [P4 实板试验](hardware-validation.md#p4-位置与速度)准备台架，启用 `p4.move_trace_decimation`。使用适合夹具的速度和加速度，预留反转行程。
 2. 分别记录正、反向位置移动，重复几轮并保存到不同目录。两个方向都要包含不同的实测加速度。检查编码器速度估计的延迟，避免掩盖加减速过程。
-3. 按实测加减速时间选择分频，让每个拟合窗口有多个样点。实时串口录波在 20 kHz、分频 400 时相邻样点间隔为 20 ms。如果有效窗口不足，检查实测动作时长与 `trace_actions` 中的分频和丢样数据后再采集。
+3. 从每轮 `result.json` 的 `trace_actions` 核对实际分频和丢样。实时串口录波在 20 kHz 下按分频 400 采样时，每隔 20 ms 一个样点。显式请求分频 500 时，每隔 25 ms 一个样点。动作需持续足够长，让每个方向都有多个覆盖加减速的拟合窗口。
 
 工具从 `trace.csv` 读取 `label`、`sample`、`tick`、`velocity`、`iq`、`state`、`fault`、`voltage_limited` 和 `current_limited`。`tick` 为 32 位板上计时器值，`velocity` 的单位为电机轴圈/s，`iq` 的单位为 A。`status.csv` 的串口轮询时间精度不足以用于拟合。
 
 ## 拟合并复核结果
 
-先[部署工作台](build.md#构建和部署上位机)，并将 `phasechord.exe` 所在目录加入 `PATH`。以下命令从仓库根目录运行。将 CSV 路径和 `--kt` 的值替换为实测值。`--tick-hz` 使用各轮 `result.json` 中的 `info.tick_hz`，同一次拟合的录波须使用相同的计时频率。
+部署工作台并将 `phasechord.exe` 所在目录加入 `PATH`。[构建和部署工作台](build.md#构建和部署工作台)
+
+将 CSV 路径和 `--kt` 替换为实测值，`--tick-hz` 使用各轮 `result.json` 中的 `info.tick_hz`。同一次拟合的录波须使用相同的计时频率。`--window-ms` 至少取连续采样间隔的两倍。下例的 60 ms 适用于 20 kHz 下分频 400 或 500 的录波，仍须核对动作时长和有效样本数。
 
 ```powershell
 phasechord.exe --cli identify-mechanics run-a/trace.csv run-b/trace.csv `
-  --kt 0.08 --tick-hz 170000000 --window-ms 20 --min-speed 0.05
+  --kt 0.08 --tick-hz 170000000 --window-ms 60 --min-speed 0.05
 ```
 
 默认选择 `position_forward` 和 `position_reverse`。使用其他标签时，对每个标签分别指定一次 `--label`。完整选项见 `phasechord.exe --cli identify-mechanics --help`。
 
-拟合以 `tick` 计算实际时间间隔并处理 32 位回绕。每个窗口从 `velocity` 的端点变化求平均角加速度，以 `iq` 的时间加权均值求平均力矩。零速附近、限幅、故障、模式切换、方向反转或采样不连续时，工具重新开始窗口。相邻样点间距须在 `--window-ms` 的一半以内。
+拟合以 `tick` 计算实际时间间隔并处理 32 位回绕。每个窗口从 `velocity` 的端点变化求平均角加速度，以 `iq` 的时间加权均值求平均力矩。零速附近、限幅、故障、模式切换、方向反转、丢样或样点间距超过半个窗口时，工具重新开始窗口。[拟合实现](../desktop/cli/mechanics.cpp)
 
 拟合成功时，用下面的字段检查结果。
 
@@ -40,7 +42,7 @@ phasechord.exe --cli identify-mechanics run-a/trace.csv run-b/trace.csv `
 
 ## 用模型录波演练
 
-按[主机测试构建步骤](build.md#运行固件主机测试)构建 `servo_plant_test`。在 Windows 上从仓库根目录运行以下命令，`--trace` 将模型录波写入 CSV。
+构建 `servo_plant_test` 后，在 Windows 上从仓库根目录运行以下命令。`--trace` 将模型录波写入 CSV，最后一条命令使用默认 20 ms 拟合窗口。[主机测试构建步骤](build.md#运行固件主机测试)
 
 ```powershell
 ./phasechord/build/host-tests/servo_plant_test.exe --trace phasechord/build/host-tests/model-trace.csv

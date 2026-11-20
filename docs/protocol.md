@@ -1,0 +1,95 @@
+# UART 和 CAN 协议
+
+当前固件的 `info` 应答包含 `"fw": 4` 和 `"trace_stream": 1`。串口支持状态查询、配置传输和实时录波，经典 CAN 用于轴控制和状态反馈。[连接板卡并查询固件](bringup.md)
+
+## 串口命令
+
+USART1 使用 115200 baud、8N1。命令为一行可打印 ASCII，最多 127 个字符，以 CR 或 LF 结束。命令区分大小写，参数用空格分隔。每条命令返回一行 JSON，`ok` 表示命令是否被接受。等待应答后再发送下一条命令。实时录波期间，同一串口也会发送以 `@` 开头的样本行。[串口收发](../phasechord/communication/console.c)、[命令解析](../phasechord/communication/command.c)
+
+工作台的 `--cli command` 屏蔽启动、运动、直接 PWM、带电校准和故障注入。台架带电动作通过带超时和停机流程的试验命令执行。[校准](calibration.md)、[电流阶跃](developer-workflow.md)、[实板验证](hardware-validation.md)
+
+下表的尖括号内是命令参数。
+
+| 命令 | 行为 |
+| --- | --- |
+| `help`、`info`、`status` | 查看命令、固件信息或运行状态，含锁存的首个故障现场。 |
+| `ready <动作>` | 查询 `current`、`position`、`r`、`l`、`commutation`、`encoder` 或 `cogging` 的就绪状态，返回 `ready` 和首个阻塞原因 `reason`。自协议 v3 起支持。 |
+| `zero` | 在 IDLE 且实际零电流时启动三相零偏采集。每相取 128 个连续有效点，C 相在无无效样本时约需 128 ms。 |
+| `gain <相> <增益>` | 写入带符号的增益，单位为 A/count。相名为 `a`、`b` 或 `c`。 |
+| `get <键>`、`set <键> <值>` | 读取或更新标量。写入限 IDLE，成功后应用到 RAM。见[参数键和单位](config-format.md#标量顺序与单位)。 |
+| `save`、`load`、`defaults` | 在 IDLE 保存 RAM 到 Flash、从 Flash 加载到 RAM 或把 RAM 恢复为默认参数。无有效页时 `load` 应用默认值并返回失败。 |
+| `cfg <操作>` | 分块传输当前或默认的完整配置。见[串口配置传输](config-format.md#串口配置传输)。 |
+| `start current`、`iq <安培>` | 启动零 Iq 目标的电流模式，再设置目标。 |
+| `start position` | 以当前多圈位置建立保持目标，清零速度前馈。 |
+| `move <圈数>`、`velocity <圈每秒>` | 位置模式下相对实测位置移动，或按给定速度推进位置目标。单位以电机轴为准。 |
+| `reference <圈数>`、`motion` | 在 IDLE、关桥且编码器有效时，把当前实测位置赋为给定机械坐标。用 `motion` 读取机械参考、规划速度和加速度、跟随误差。 |
+| `torque_ff <牛米>` | 写入位置模式的外部力矩前馈，受配置力矩上限和最终 Iq 限值约束。输入零取消。 |
+| `ping` | 刷新远程闭环命令时限，默认 500 ms。 |
+| `stop` | 按 `stop_ramp_a_s` 降低闭环 Iq 目标后关桥。重复发送会继续当前斜坡。直接 PWM 测试和校准会立即取消并关桥。 |
+| `estop`、`clear` | 立即关桥并锁存急停，或在故障源排除且采样有效后清故障回到 IDLE。 |
+| `pwm <A占空比> <B占空比> <C占空比> <毫秒>` | 直接 PWM 测试。占空比取 `min_duty` 至 `1 - min_duty`，时长为 1 至 10000 ms 的整数，到期自动关桥。 |
+| `cal <动作>`、`cal status` | 启动有时限的带电校准，或读取最近一次 R 标定的低、高两档完整窗口。标定动作见[单轴校准](calibration.md#执行单项校准)。 |
+| `inject <故障>` | 输出运行时注入一次缺采样（`adc`）、缺编码器读数（`spi`）、计算超期（`overrun`）或软件 break（`break`）。 |
+| `trace arm <分频>`、`trace start <分频>`、`trace stop` | 等待触发、立即开始或停止实时录波。见[实时录波](#实时录波)。 |
+| `table <表名> <索引>` | 读取 `encoder` 或 `cogging` 表中 0 至 255 号量化节点及尺度。 |
+
+UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、运动和力矩设定，以及心跳，会刷新时限。查询状态期间时限照常递减。校准和直接 PWM 测试分别使用校准总时限和指定时长。校零或校准结果应用完成后，轴才接受下一次启动。[轴请求实现](../phasechord/app/axis.cpp)、[轴状态机](../phasechord/app/axis_controller.cpp)
+
+### 状态字段
+
+| 字段 | 含义 |
+| --- | --- |
+| `fresh` | 板层采样在运行，最近一次有效触发距查询时刻少于三个 PWM 周期。 |
+| `raw_valid`、`current_valid`、`adc_range` | 原始转换有效标志、标定后电流可用标志及 ADC 码线性窗。C 相的原始数据只在关桥时更新。 |
+| `position_whole`、`position_turn`、`velocity` | 单圈编码器展开后的位置整数圈数、单圈小数和机械速度（圈/s）。两项位置相加得到多圈位置。 |
+| `position_valid`、`continuity_losses` | 位置有效标志和位置连续性丢失次数。连续性中断或重新配置后，多圈位置起点重新建立。 |
+| `voltage_limited`、`current_limited` | 电压和电流限幅标志。 |
+| `fault`、`board_fault` | 轴和板层各自的故障码。 |
+
+字段和枚举定义见[串口应答实现](../phasechord/app/axis.cpp)、[轴状态与故障](../phasechord/app/axis_controller.hpp)和[板层采样与故障](../phasechord/board/g431_io.h)。
+
+### 实时录波
+
+当 `info` 返回 `"trace_stream": 1` 时，`trace start <分频>` 从下一拍开始发送。`trace arm <分频>` 等待固件接受 `iq`、`move`、`velocity`、`torque_ff`、`stop`、`estop`、`pwm` 或带电 `cal` 请求，再从下一拍开始。CAN 上对应的轴请求也会触发录波。分频取 1 至 10000 的整数，小于 400 时固件上调至 400。成功应答中的 `trace` 为 `"start"` 或 `"arm"`，`decimation` 为实际分频，`tick_hz` 为时间戳频率（Hz）。默认 20 kHz PWM 下，分频 400 对应 50 个样本/s。[触发与应答](../phasechord/app/axis.cpp)
+
+固件在发送忙时只保留最新的待发样本。命令应答优先，已开始发送的帧会发完。发送 `trace stop` 停止采集、取消等待触发并清空待发样本，应答中的 `trace` 为 `"stop"`。该命令可重复调用。[抽点与发送](../phasechord/app/trace.hpp)、[串口收发](../phasechord/communication/console.c)
+
+每个样本行由 `@`、88 个标准 Base64 字符和 LF 组成，共 90 字节。解码后的 66 字节按下表排列，多字节字段使用小端序，浮点值使用 IEEE 754 binary32。
+
+| 字节偏移 | 类型 | 字段与单位 |
+| --- | --- | --- |
+| 0、4 | `uint32` | `tick` 为 ADC 触发的 TIM2 捕获值，`cycle` 为 PWM 周期计数。 |
+| 8、12、16、20、24 | `float32` | `ia`、`ib`、`id`、`iq`、`iq_ref`，电流和 Iq 目标，单位 A。 |
+| 28、32、36 | `float32` | `da`、`db`、`dc`，轴状态缓存中的三相占空比指令。正常提交后，比较值在谷底生效，晚于本拍电流采样。 |
+| 40 | `float32` | `position`，单圈机械位置的小数部分，单位为圈。 |
+| 44、48、52、56 | `float32` | `velocity` 和 `velocity_ref` 为实测与规划速度（圈/s），`acceleration_ref` 为规划加速度（圈/s²），`position_error` 为实测减规划的位置误差（圈）。 |
+| 60、61、62、63 | `uint8` | `state`、`fault`、`voltage_limited`、`current_limited`，分别为轴状态、轴故障和两个限幅标志。 |
+| 64 | `uint16` | 前 64 字节的 CRC-16/CCITT-FALSE。 |
+
+主机按 32 位无符号差值计算相邻 `tick` 的间隔，再除以 `tick_hz` 得到秒。工作台将相邻 `cycle` 的无符号差与 `decimation` 比较，差值不等时在图中断开。[帧格式与 CRC](../phasechord/communication/trace_stream_wire.h)、[编码实现](../phasechord/app/trace.hpp)
+
+### 旧版板上录波
+
+协议 v3 的板上缓存保存 64 点，采满即停。它用 `trace arm <分频>` 或 `trace start <分频>` 启动采集，实际分频等于请求值。等待 `status` 返回 `"trace_ready": 1` 和 `"trace_count": 64` 后，用 `trace get <索引>` 查询 0 至 63 号样本，每个样本返回一行 JSON。v4 使用[实时录波](#实时录波)。[在工作台下载旧版录波](../desktop/README.md#读取旧固件的板上录波)
+
+## CAN 协议
+
+板卡使用经典 CAN，速率为 500 kbit/s，节点号取 `can_node_id`，默认 `1`，范围为 1 至 127。协议只接收本节点的 11 位标准 ID、8 字节的数据帧。总线需要终端匹配。
+
+| 方向 | 标准 ID | 字节 0–3 | 字节 4–7 |
+| --- | --- | --- | --- |
+| 主机到板卡 | `0x200 + node` | 操作码、`0`、`0`、`0` | 有限的 IEEE 754 小端 `float32` 参数。无参数时填零。 |
+| 板卡到主机 | `0x280 + node` | 轴状态、轴故障、请求操作码、是否接受（`0` 或 `1`） | 当前测得的 Iq，小端 `float32`，单位为 A。 |
+
+| 操作码 | 动作 | 操作码 | 动作 |
+| ---: | --- | ---: | --- |
+| 0 | 查询状态 | 6 | 启动位置模式 |
+| 1 | 斜坡停机 | 7 | 清故障 |
+| 2 | 急停 | 8 | 心跳 |
+| 3 | Iq（A） | 9 | 速度（圈/s） |
+| 4 | 相对位置（圈） | 10 | 将当前位置设为已知参考（圈） |
+| 5 | 启动电流模式 | 11 | 外部前馈力矩（N·m） |
+
+帧通过格式检查后，固件尝试发送命令应答，并约每 100 ms 另发一帧周期状态。周期状态和成功的状态查询应答的操作码均为 `0`，接受位均为 `1`。轴状态和故障字段分别使用 `AxisState` 和 `AxisFault` 的数值。发送 FIFO 满时丢弃待发送帧并累计错误。[帧解析](../phasechord/communication/can_protocol.c)、[总线收发](../phasechord/communication/can.c)、[轴状态枚举](../phasechord/app/axis_controller.hpp)
+
+发生 Bus-Off 后，固件每隔约 100 ms 尝试重新同步。若轴已因远程超时锁存，恢复通信后仍需显式清故障和启动。验证 CAN 负载、错误恢复和超时关桥的方法见[硬件验证](hardware-validation.md)。

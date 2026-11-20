@@ -4,7 +4,7 @@
 
 ## 标量顺序与单位
 
-键名除三相偏置和增益外与 `AxisConfig` 成员名一致。表中未标明类型的键为 `float32`，整数参数要求输入整数值。所有默认值见 [AxisConfig](../phasechord/app/config.hpp)，各键范围及跨字段约束查 [config.cpp](../phasechord/app/config.cpp) 的 `kFields` 和 `ConfigValid`。配置合法只表示参数满足固件约束。启动前还需用 `ready` 查询本次动作的条件。
+键名除三相偏置和增益外与 `AxisConfig` 成员名一致。表中未标明类型的键为 `float32`，整数参数要求输入整数值。配置通过范围和组合约束检查后，仍需用 `ready` 查询本次动作的运行条件。[默认值](../phasechord/app/config.hpp)、[字段范围与约束](../phasechord/app/config.cpp)
 
 修改方向、极对数或换相偏置会清除换相有效位并关闭齿槽补偿，避免继续使用旧相位标定。修改方向时，原坐标下的编码器误差表也会关闭。手工填写实测换相参数时，最后设置 `commutation_calibrated=1`。写入相同值时保留有效状态。
 
@@ -16,7 +16,7 @@
 | 7–9 | `pole_pairs` (`uint32`)、`direction` (`int32`)、`electrical_offset_rad` (`float32`) | 极对数、方向 `±1`、换相偏置 rad |
 | 10–13 | `phase_resistance_ohm`、`phase_inductance_h`、`current_bandwidth_hz`、`torque_constant_nm_per_a` (`float32`) | 相电阻 Ω、相电感 H、电流环带宽 Hz、以 dq 电流为准的 Kt N·m/A |
 | 14–16 | `current_limit_a`、`trip_current_a`、`bus_voltage_v` (`float32`) | 目标电流上限（A）、过流阈值（A）和实测母线值（V）。默认均为零，闭环和带电校准要求实测母线值为正，过流阈值高于电流上限。 |
-| 17–23 | `position_kp`、`position_ki`、`position_kd`、`position_integral_limit_nm`、`torque_limit_nm`、`velocity_limit_turns_s`、`stop_ramp_a_s` (`float32`) | 位置 PID 增益分别为 N·m/turn、N·m/(turn·s)、N·m/(turn/s)，随后为积分力矩上限 N·m、力矩上限 N·m、速度上限 turn/s、停机电流斜率 A/s |
+| 17–23 | `position_kp`、`position_ki`、`position_kd`、`position_integral_limit_nm`、`torque_limit_nm`、`velocity_limit_turns_s`、`stop_ramp_a_s` (`float32`) | 位置 PID 增益分别为 N·m/turn、N·m/(turn·s)、N·m/(turn/s)，随后为积分力矩上限 N·m、力矩上限 N·m、硬超速阈值 turn/s、停机电流斜率 A/s。硬超速阈值为零时关闭超速检查，位置模式要求该值为正。 |
 | 24–25 | `command_timeout_ms`、`commutation_calibrated` (`uint32`) | 远程命令超时范围为 1 至 10000 ms，默认 500 ms。换相有效状态为 0 或 1，默认 0。 |
 | 26–31 | `offset_a`、`offset_b`、`offset_c`、`gain_a`、`gain_b`、`gain_c` (`float32`) | A/B/C 相零偏 counts 和带符号增益 A/count |
 | 32 | `current_zero_valid_mask` (`uint32`) | 位 0、1、2 对应 A、B、C 相零偏有效，默认全清。该字段对 `set` 只读，校零会更新有效位，改动某相零偏会清除该相有效位。 |
@@ -26,7 +26,7 @@
 | 41–42 | `encoder_correction_scale_turns`、`cogging_scale_a` (`float32`) | 编码器校正表与齿槽补偿表的满幅比例，单位分别为 turns 和 A |
 | 43 | `can_node_id` (`uint32`) | CAN 节点地址，范围为 1 至 127，默认 1。 |
 | 44–45 | `adc_min_counts`、`adc_max_counts` (`uint32`) | 三相共用的电流 ADC 有效闭区间，默认 `[1, 4094]`。以三相正反向线性范围的交集配置。见[硬件验证](hardware-validation.md)。 |
-| 46–47 | `calibration_resistance_max_beta_ratio`、`calibration_resistance_target_a` | R 标定正交电流比上限、高档目标电流 A，分别为零时关闭对应功能。 |
+| 46–47 | `calibration_resistance_max_beta_ratio`、`calibration_resistance_target_a` | R 标定的正交电流比上限和第二档目标电流（A）。正交电流比上限为零时跳过该判据，目标电流为零时第二档使用固定电压。 |
 | 48–49 | `trajectory_velocity_turns_s`、`trajectory_accel_turns_s2` | 正常轨迹的最高机械速度和加减速度。两项均为正时生效。 |
 | 50–52 | `following_position_turns`、`following_velocity_turns_s`、`following_timeout_ms`（最后一项 uint32） | 位置模式跟随误差门限和持续时间。各门限为零时跳过该项，时间为零时全部关闭。 |
 | 53–55 | `soft_min_turns`、`soft_max_turns`、`soft_velocity_turns_s` | 已建立参考的电机轴坐标边界，上下界均为零时关闭行程约束。软速度为正时须低于硬超速值。 |
@@ -34,21 +34,24 @@
 | 57–59 | `resistance_feedforward_enabled`、`inductance_feedforward_enabled`、`back_emf_feedforward_enabled`（uint32） | 三项 dq 电压前馈的独立开关，0 或 1。反电势前馈要求有效 Kt 和极对数。 |
 | 60–63 | `inertia_kg_m2`、`friction_positive_nm`、`friction_negative_nm`、`friction_blend_turns_s` | 折算至电机轴的惯量、正反向摩擦力矩幅值、摩擦平滑过零速度。前三项默认零，过零宽度默认 0.01 圈/s。 |
 
-轨迹、跟随误差、软限位和前馈默认关闭。用 IDLE 下的 `set` 逐项设置运动参数时，先设硬速度限值，再设软速度和轨迹参数。从默认值录入完全为正的行程区间时先设上界，录入完全为负的区间时先设下界，避免中间值使区间倒置。参数修改会重建估计器。设定完成后再登记机械参考，见[使用运动限位](bringup.md#使用运动限位)。
+轨迹、跟随误差、软限位和前馈默认关闭。应用配置会重建估计器，原有机械参考随之失效。[设置软限位与机械参考](bringup.md#使用运动限位)
 
 电流偏置的初值为 2048 counts，增益初值为 `3.3 / (4096 × 0.005 × 20)` A/count。编码器校正表按 `entry × encoder_correction_scale_turns / 127` 还原为机械圈数，齿槽表按 `entry × cogging_scale_a / 32767` 还原为 Iq 补偿电流。两表的第 `i` 个节点均位于单圈 `i / 256` 处，末节点与首节点相邻插值。
 
 ## 串口配置传输
 
-`cfg` 传输同一 v2 头部和负载，共 1044 字节。固件生成的快照序号为 0，传输省略页填充和提交双字。
+`cfg` 传输[版本 2 记录](#flash-记录布局)的头部与负载，共 1044 字节。固件生成的快照序号为 0。固件配置修订号由 `revision` 单独返回，用于检查快照取得后配置是否变动。
 
-1. 发 `cfg snapshot` 读取当前 RAM，或发 `cfg defaults` 读取默认参数。两者都返回 `version`、`size`、`chunk` 和 `revision`。
-2. 用 `cfg read <偏移>` 从偏移 0 顺序读完记录。每块原始数据最多 48 字节，`data` 为小写十六进制。下一块的偏移按上一块的实际原始字节数增加。
-3. 写入前先完整读取当前快照。确认轴处于 IDLE，校零和校准结果均已应用，再发 `cfg begin <revision>`。若配置已变化，重新读取快照。
-4. 用 `cfg write <偏移> <数据>` 顺序上传完整的 v2 记录，每块大小和编码与读取时一致。发 `cfg apply` 后，固件检查记录的头部、CRC 和参数约束，并在可重新配置时应用到 RAM。应用失败时，固件尝试恢复原配置。
-5. 若放弃本次传输，发 `cfg abort`。需持久化时，在读回确认后执行 `save`。
+| 命令 | 行为 |
+| --- | --- |
+| `cfg snapshot`、`cfg defaults` | 暂存当前 RAM 配置或默认配置，返回 `version`、`size`、`chunk` 和 `revision`。上传期间拒绝这两项命令。 |
+| `cfg read <偏移>` | 从偏移 0 顺序读取暂存记录，返回 `offset` 和小写十六进制 `data`。每块 48 个原始字节，最后一块 36 字节。 |
+| `cfg begin <revision>` | 开始上传。要求已读完当前 RAM 快照、修订号仍相同、轴处于 IDLE 且没有待应用的校零或校准结果。 |
+| `cfg write <偏移> <数据>` | 从偏移 0 顺序上传完整记录。分块与编码规则和读取相同，偏移以原始字节计。 |
+| `cfg apply` | 校验完整记录的头部、CRC 和参数，检查轴仍可重配后应用到 RAM。重配失败时尝试恢复原配置，并通过应答报告恢复结果。重试需要重新上传完整记录。 |
+| `cfg abort` | 放弃暂存记录或正在上传的数据。 |
 
-串口实现与主机验证见 [config_transfer.cpp](../phasechord/app/config_transfer.cpp)和 [config_transfer_test.cpp](../phasechord/tests/config_transfer_test.cpp)。
+要将已应用的配置保留到下次上电，读回确认后执行 `save`。[配置传输实现](../phasechord/app/config_transfer.cpp)、[主机测试](../phasechord/tests/config_transfer_test.cpp)
 
 ## Flash 持久化
 

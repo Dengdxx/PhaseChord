@@ -1,42 +1,42 @@
 # PhaseChord FOC
 
-PhaseChord 的 FOC 固件运行在 STM32G431CBU6 上，支持单台电机的电流、位置和速度控制，可通过 UART 或 CAN 通信。Qt 工作台用于设备诊断、实时示波和录波回放，命令行工具用于配置、标定和台架试验。
+PhaseChord FOC 是运行在 STM32G431CBU6 上的单轴电机控制固件，支持电流、位置和速度控制，通过 UART 或 CAN 通信。PhaseChord 工作台用于设备诊断、实时示波和录波回放。工作台的命令行入口提供配置、校准和台架试验工具。
 
-当前的验证覆盖固件构建、主机模型和工作台测试。实板验证仍待执行。
+项目已验证固件构建、主机闭环模型和工作台软件。实板验收仍待执行。[软件验证](docs/software-validation.md)、[实板验证](docs/hardware-validation.md)
 
 ## 使用设备
 
 ### 离线试用
 
-- [使用工作台检查设备和对照波形](desktop/README.md)，也可用内置模拟设备离线练习。
-- [用模型录波演练惯量和摩擦辨识](docs/mechanics.md#用模型录波演练)，对照模型给出的波形和拟合值。
+- [用模拟设备检查动作就绪状态并对照波形](desktop/README.md)
+- [用模型录波演练惯量与摩擦辨识](docs/mechanics.md#用模型录波演练)
 
 ### 连接板卡与开展试验
 
-- [连接板卡并查询固件](docs/bringup.md)，确认空闲状态、采样和动作就绪情况。
-- [分阶段验证驱动板](docs/hardware-validation.md)，按 P0 到 P6 检查采样、保护和运动并记录实测结果。
-- [校准单轴电机](docs/calibration.md)，测量电流零偏、R/L 和换相参数，按需生成补偿表。
-- [从更换电机到第一次电流阶跃](docs/developer-workflow.md)，备份配置并记录正、负方向的试验。
-- [设置机械参考和运动限位](docs/bringup.md#使用运动限位)，检查位置模式就绪状态和跟随误差。
-- [从实测录波估算电机轴惯量与摩擦](docs/mechanics.md)，录制正反向运动并复核拟合结果。
+- [连接板卡并查询固件](docs/bringup.md)
+- [按 P0 至 P6 验收驱动板](docs/hardware-validation.md)
+- [测量电流零偏、相电阻、相电感和换相参数](docs/calibration.md)
+- [备份配置、换机并记录正反向电流阶跃](docs/developer-workflow.md)
+- [设置机械参考和运动限位](docs/bringup.md#使用运动限位)
+- [从实测录波估算电机轴惯量与摩擦](docs/mechanics.md)
 
 ### 查阅参数与通信协议
 
-- [查询配置键和单位](docs/config-format.md#标量顺序与单位)和 [Flash 记录布局](docs/config-format.md#flash-记录布局)。
-- [查阅串口命令](docs/bringup.md#串口命令)和 [CAN 帧格式](docs/bringup.md#can-协议)。
+- [配置键和单位](docs/config-format.md#标量顺序与单位)、[Flash 记录布局](docs/config-format.md#flash-记录布局)
+- [串口命令与实时录波](docs/protocol.md#串口命令)、[CAN 帧格式](docs/protocol.md#can-协议)
 
 ## 开发与维护
 
 ### 构建与验证
 
-- [构建、测试和调试 PhaseChord](docs/build.md)，包括固件烧录、上位机部署和 VS Code 配置。
-- [按改动选择软件测试](docs/software-validation.md)，查找固件、通信和工作台的验证方法。
+- [构建和调试固件、部署工作台](docs/build.md)
+- [按改动选择软件测试](docs/software-validation.md)
 
 ### 查找实现与维护约定
 
-- [从电流指令追踪固件控制路径](docs/architecture.md)，查找 Iq 指令斜坡的修改点和测试。
-- [查阅板卡配置和原理图](docs/hardware-reference.md)，包括引脚、采样时序、内存布局和 CubeMX 再生成。
-- [了解工作台的使用场景](desktop/PRODUCT.md)和[界面规范](desktop/DESIGN.md)。
+- [固件控制路径](docs/architecture.md)、[位置估计](docs/position-estimator-source.md)、[伺服数值约定](docs/servo-source.md)、[校准原理](docs/calibration-source.md)
+- [板卡引脚、采样时序、内存布局和原理图](docs/hardware-reference.md)
+- [工作台的使用场景](desktop/PRODUCT.md)、[界面规范](desktop/DESIGN.md)
 
 ## 仓库结构
 

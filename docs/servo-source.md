@@ -1,14 +1,14 @@
 # 伺服控制的数值约定
 
-轴控制器将电流和位置反馈交给伺服模块，得到 Iq 目标和三相占空比。调用方负责检查输出有效性和控制功率级。[`servo.hpp`](../phasechord/control/servo.hpp)、[`servo.cpp`](../phasechord/control/servo.cpp)、[固件控制路径](architecture.md)
+轴控制器将电流和位置反馈交给伺服模块，由伺服模块计算 Iq 目标和三相占空比。轴控制器检查输出有效性，板级代码负责驱动功率级。[`servo.hpp`](../phasechord/control/servo.hpp)、[`servo.cpp`](../phasechord/control/servo.cpp)、[固件控制路径](architecture.md)
 
 ## 调用约定
 
-- 按硬件实际周期调用 `StepCurrent(input, dt_s)`（默认 20 kHz，可测 30/40 kHz），以同一拍的 A/B 相电流计算 `Iα = Ia` 和 `Iβ = (Ia + 2 Ib) / √3`。采样时刻的正余弦用于 Park，PWM 生效区间中点的正余弦用于逆 Park。两个预测时刻的接口借鉴 ODrive。[ODrive 双时刻相位补偿](https://github.com/odriverobotics/ODrive/blob/3a2e4dd1bfbda9e4c534d5c7d8428a99c361e783/Firmware/MotorControl/foc.cpp#L100-L165)
+- 轴控制器按实际控制周期调用 `StepCurrent(input, dt_s)`，默认频率为 20 kHz。伺服模块用同一拍的 A/B 相电流计算 `Iα = Ia` 和 `Iβ = (Ia + 2 Ib) / √3`，再用采样时刻的电角度做 Park 变换，用 PWM 生效区间中点的电角度做逆 Park 变换。[电角度预测](position-estimator-source.md#预测两个时刻的电角度)、[可选 PWM 频率](hardware-reference.md)
 - 位置模式平均 1 kHz 调用 `StepOuter(input, actual_dt_s)`，分频相位保留余数。误差传入电机轴实测减目标的 turns，速度传入电机轴 turns/s。力矩在配置范围内限幅后按实测电机 Kt 换算为 Iq，Kt 的电流约定须与本模块的相电流峰值一致。转换前的机械累计圈数由调用层保存。
 - 电流目标的统一限幅点位于 `StepCurrent`，在 Q 轴齿槽补偿相加之后。调用层可按位置和速度收紧正反方向的电流限值。外环积分使用同一组限值和上一电流拍的齿槽补偿计算力矩余量。补偿值本身使电流与力矩限幅不存在交集时，积分只允许朝减轻削顶且仍有力矩余量的方向更新。D 轴目标固定为零。
-- 电压限幅使用 `Vmax = ((1 − 2 min_duty) × Vbus − 2 × deadtime_comp_v) / √3`，先为死区相间补偿预留余量，再执行 PI 限幅和积分回算。死区补偿关闭时使用上游电压边界。没有剩余电压时返回无效输出。`min_duty` 应按实测采样窗口设置。PI 增益可直接配置，或以相电阻、电感和带宽 Hz 按 `Kp = L × 2πf`、`Ki = R × 2πf` 计算。电机参数由调用层配置。
-- `SetMode` 在切换模式时清空积分和外环目标。`Reset` 同样清空数值状态并保留模式。非有限电流样本或命令会返回无效输出并清空状态，无效外环命令会返回 `false` 并清空状态。输出有效性和上电所需的硬件条件由板级和轴状态机处理。
+- 电流环用 `Vmax = ((1 − 2 min_duty) × Vbus − 2 × deadtime_comp_v) / √3` 限制 dq 电压，再用限幅后的电压回算积分。公式为两相死区补偿预留最坏情况下的电压余量。剩余电压不足时，`StepCurrent` 清空状态并返回无效输出。调用方按实测采样窗口设置 `min_duty`，可直接提供 PI 增益，或用相电阻、电感和带宽 _f_（Hz）按 `Kp = L × 2πf`、`Ki = R × 2πf` 计算。
+- `SetMode` 切换模式时调用 `Reset`，清空积分和保持的电流目标。`Reset` 保留当前模式。非有限电流样本或当前电流目标会使 `StepCurrent` 清空状态并返回无效输出。位置模式中的周期或输入无效时，`StepOuter` 清空状态并返回 `false`。
 
 电压前馈默认关闭。D 轴前馈为 `−ωe L Iq_meas`，Q 轴合并 `R Iq_target + ωe L Id_meas + Ke ωe`。`ωe` 为有符号电角速度（rad/s）。使用正弦永磁电机与幅值不变的 dq 变换时，若 `Kt` 以相电流峰值计，可用 `Ke = 2 Kt / (3 × 极对数)` 换算为每电角 rad/s 的相电压峰值系数。
 
@@ -22,7 +22,7 @@
 
 ## 上游来源
 
-伺服模块基于 moteus `firmware/v1.2.0` 的 `c412a14f861bdb496618f00f515f25caa35e19ef`，保留 mjbots Robotic Systems, LLC 的版权声明。[Apache-2.0 许可](../phasechord/Drivers/CMSIS/LICENSE.txt)、[moteus 发布版本](https://github.com/mjbots/moteus/releases/tag/firmware/v1.2.0)
+伺服模块基于 moteus `firmware/v1.2.0` 的 `c412a14f861bdb496618f00f515f25caa35e19ef`，源码保留 mjbots Robotic Systems, LLC 的版权声明。[moteus 发布版本](https://github.com/mjbots/moteus/releases/tag/firmware/v1.2.0)、[moteus Apache-2.0 许可](https://github.com/mjbots/moteus/blob/c412a14f861bdb496618f00f515f25caa35e19ef/LICENSE)
 
 | 上游源码 | 本项目移植内容 |
 | --- | --- |

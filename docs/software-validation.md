@@ -1,10 +1,10 @@
 # 验证软件改动
 
-先构建改动涉及的工程，再从下表选择测试。CTest 报告所有选中的测试通过，表示本次主机检查通过。工具链、构建命令和全量测试见[构建、测试和调试 PhaseChord](build.md)。
+构建改动涉及的工程，再按改动范围选择 CTest 测试。工具链要求、构建步骤和全量测试命令见[构建、测试和调试 PhaseChord](build.md)。
 
 ## 固件主机测试
 
-测试使用本机编译器，入口为 [`phasechord/tests/CMakeLists.txt`](../phasechord/tests/CMakeLists.txt)。例如，修改参数格式或分块传输后，从仓库根目录运行对应的两组测试。
+修改参数格式或分块传输后，从仓库根目录运行对应的两项测试。[固件主机测试定义](../phasechord/tests/CMakeLists.txt)
 
 ```powershell
 ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --output-on-failure --no-tests=error
@@ -21,21 +21,39 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 | 通信 | `command`、`console`、`can_protocol`、`can_transport` | 命令解析、串口及 CAN 协议和传输 |
 | 闭环模型 | `servo_plant` | 用控制器的 PWM 驱动电机模型，检查电流阶跃和正反定位 |
 
-闭环模型包含绕组 R/L、反电势和转动惯量，向控制器提供模拟 ADC 和量化编码器反馈。电阻前馈和惯量前馈可以在相同模型下对照。导出并分析模型录波的步骤见[惯量与摩擦辨识](mechanics.md#用模型录波演练)。
+闭环模型包含绕组电阻、电感、反电势和转动惯量，向控制器提供模拟 ADC 和量化编码器反馈。可用相同的模型对照启用前馈前后的电流阶跃和定位响应。[闭环模型测试](../phasechord/tests/servo_plant_test.cpp)、[用模型录波演练惯量与摩擦辨识](mechanics.md#用模型录波演练)
 
 ## 工作台测试
 
-测试入口为 [`desktop/CMakeLists.txt`](../desktop/CMakeLists.txt)。`bench_stages` 使用模拟串口和 CAN 执行 P0 至 P6，检查状态变化、超时和输出文件。`workbench_gui_wave` 在离屏 Qt 环境打开波形入口并截图。
+修改串口录波的解析、采集或显示后，从仓库根目录运行相关测试。`workbench_gui_wave` 在 Qt 离屏环境打开 **波形分析** 页并截图。[工作台测试定义](../desktop/CMakeLists.txt)
+
+```powershell
+ctest --test-dir desktop/build/desktop -R '^(wave_data|wave_export|wave_plot|wave_page|native_bench|workbench_gui_wave)$' --output-on-failure --no-tests=error
+```
 
 | 改动范围 | CTest 名称 | 检查内容 |
 | --- | --- | --- |
 | 波形数据和界面 | `wave_data`、`wave_export`、`wave_plot`、`wave_page`、`workbench_gui_wave` | 实时帧解码、滚动示波、录波读写、时基和游标 |
 | 自定义配色 | `appearance`、`workbench_gui_appearance`、`wave_plot` | 外观页入口、色轮、色阶、配色保存和换色后的波形视图 |
-| CLI 和台架流程 | `workbench_cli`、`native_bench`、`bench_stages`、`cli_regressions` | 命令入口、阶段流程、模拟传输、停机和异常处理 |
+| CLI 和台架流程 | `workbench_cli`、`native_bench`、`bench_stages`、`cli_regressions` | 命令入口、模拟串口与 CAN、P0 至 P6 阶段流程、停机和异常处理 |
 | 配置和辨识 | `config_workflow`、`identify_mechanics` | 配置备份、恢复、应用后读回和离线辨识 |
 
-要核对现场执行计划，可用 `phasechord.exe --cli run P0 --dry-run`。将 `P0` 替换为实际阶段。命令列出台架待取的证据，不连接设备。[分阶段验证驱动板](hardware-validation.md)
+需要离线查看某阶段的检查项时，运行该阶段的 `--dry-run` 命令。[准备并运行阶段](hardware-validation.md#准备并运行阶段)
+
+## 维护录波演示
+
+[基线](../desktop/demo/wave-demo.csv)和[候选](../desktop/demo/wave-demo-candidate.csv)各含四次 64 点采集，共用 20 kHz 的模型控制频率和 170 MHz 的计时时基。锁轴的 ±0.25 A 电流阶跃每 0.1 ms 采样一次。轴可自由转动时的 ±0.12 圈定位每 12.5 ms 采样一次。候选在电流阶跃中开启电阻前馈，在定位中开启惯量前馈。
+
+1. 配置[固件主机测试](build.md#运行固件主机测试)。
+2. 从仓库根目录运行以下 PowerShell 命令。生成器会覆盖两份演示 CSV。
+
+   ```powershell
+   cmake --build phasechord/build/host-tests --target servo_plant_test
+   ./phasechord/build/host-tests/servo_plant_test.exe --wave-demo desktop/demo/wave-demo.csv desktop/demo/wave-demo-candidate.csv
+   ```
+
+3. 重新构建工作台以嵌入新的 CSV。打开 **波形分析**，点击 **模型演示**，检查正反向电流阶跃和定位录波。[构建工作台](build.md#从源码构建)
 
 ## 实板检查
 
-改动涉及外设、采样时序、调试路径或保护时，用仪表检查实际电平、门极波形、采样窗口和关断延迟。闭环及补偿改动还需测量实际轴运动与电流。修改参数持久化时，按受控断电步骤验证 Flash 和启动状态。各阶段的实板检查仍待执行。[实板操作与验收](hardware-validation.md)
+改动涉及外设、采样时序、调试路径或保护时，用仪表检查实际电平、门极波形、采样窗口和关断延迟。闭环及补偿改动还需测量实际轴运动与电流。修改参数持久化时，按受控断电步骤验证 Flash 和启动状态。[实板操作与验收](hardware-validation.md)

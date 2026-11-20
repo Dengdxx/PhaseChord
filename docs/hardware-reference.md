@@ -24,7 +24,7 @@ COMP1 与 DAC3_CH1 检查 A 相，COMP3 与 DAC1_CH1 检查 B 相。A/B 的零�
 | TIM2 | 170 MHz、32 位自由计数。CC1 捕获采样时刻，CC2 维护 PWM 提交截止点。 |
 | SPI1 | 主机、Mode 3、16 位、MSB first、软件片选，时钟为 170 MHz/16=10.625 MHz。生成代码保留 DMA1 Channel1/2（RX/TX、半字、普通模式），快环直接使用 SPI 寄存器。 |
 | USART1、USART3 | 115200 baud、8N1。USART1 使用中断接收和 DMA1 Channel5 发送，生成代码保留接收 DMA 初始化。USART3 引到下载口。 |
-| FDCAN1 | 25 MHz HSE、经典 CAN 普通模式、500 kbit/s。Prescaler=1、Seg1=39、Seg2=10、SJW=10，采样点为 80%。帧格式见 [CAN 协议](bringup.md#can-协议)。 |
+| FDCAN1 | 25 MHz HSE、经典 CAN 普通模式、500 kbit/s。Prescaler=1、Seg1=39、Seg2=10、SJW=10，采样点为 80%。[CAN 帧格式](protocol.md#can-协议) |
 | CORDIC | COSINE，6 个计算周期，scale 0，Q1.31，一次写入并按 cos、sin 顺序读取两次。 |
 
 ## 采样与 PWM 时序
@@ -36,9 +36,9 @@ COMP1 与 DAC3_CH1 检查 A 相，COMP3 与 DAC1_CH1 检查 B 相。A/B 的零�
 
 实际 PWM 周期由整数 ARR 决定，控制器与 `status.pwm_hz`、`status.pwm_dt` 使用同一周期。位置/速度外环平均每 1 ms 运行一次，使用实际执行间隔。
 
-TIM2 截止、TIM1 启动更新和 break 的 NVIC 优先级为 0，ADC/SPI 为 1，通信为 3，SysTick 为 15。前台通过 BASEPRI 与对齐字访问读取控制状态，优先级 0 的中断仍可抢占。更改 MOE、截止状态或提交三个 CCR 时使用短 PRIMASK 临界区。板层实现见 [g431_io.c](../phasechord/board/g431_io.c)和[固件架构](architecture.md)。
+TIM2 截止、TIM1 启动更新和 break 的 NVIC 优先级为 0，ADC/SPI 为 1，通信为 3，SysTick 为 15。前台用 BASEPRI 屏蔽控制中断并按对齐字读取状态，优先级 0 的中断仍可抢占。更改 MOE、截止状态或提交三个 CCR 时使用短 PRIMASK 临界区。[板层实现](../phasechord/board/g431_io.c)、[临界区实现](../phasechord/board/critical.h)、[固件控制路径](architecture.md)
 
-TIM1 的 MCU 死区编码初值为 34，约 200 ns。软件检查采样窗口时计入触发延迟、采样孔径、死区、SPI 事务和寄存器提交余量。`max_isr_cycles` 统计板层采集处理、估计、控制和提交的最坏周期数，计时从进入板层处理后开始。确认闭环条件和 30/40 kHz 的时间余量时，用示波器核对完整延迟、FD6288 内部时延、实际门极死区及 INA240 建立时间。见[硬件验证](hardware-validation.md)。
+TIM1 的死区编码初值为 34，约 200 ns。软件检查采样窗口时计入触发延迟、采样孔径和死区，也为 SPI 事务及寄存器提交预留时间。`max_isr_cycles` 记录板层处理一拍的最大 CPU 周期数。计时从进入板层采集处理后开始，到估计、控制、提交及录波发布之后结束。确认闭环条件和 30/40 kHz 的余量时，用示波器核对完整延迟、FD6288 内部时延、实际门极死区及 INA240 建立时间。[时序预算](../phasechord/board/pwm_timing.h)、[实板验证](hardware-validation.md)
 
 ## 引脚对应
 
@@ -68,7 +68,7 @@ TIM1 CH1、CH2、CH3 分别对应逻辑 A、B、C，相应的原理图电机端�
 | 应用 Flash | 从 `0x08000000` 起 124 KiB。 |
 | 配置页 | 第 62 页 `0x0801F000`、第 63 页 `0x0801F800`，各 2 KiB。见[配置记录格式](config-format.md#flash-记录布局)。 |
 
-命令处理和 Flash 双页编解码的静态调用栈超过 4 KiB，链接脚本为运行和中断预留 6 KiB 栈。快环和校准使用静态内存，实时录波只保留一条待发样本，历史由上位机缓存。链接器报告的 RAM 用量包含最小堆和栈预留，运行时栈水位需实板测量。见[链接脚本](../phasechord/STM32G431xx_FLASH.ld)。
+命令处理和 Flash 双页编解码的静态调用栈超过 4 KiB，链接脚本为运行和中断预留 6 KiB 栈。快环和校准使用静态内存，实时录波只保留一条待发样本，历史由工作台缓存。链接器报告的 RAM 用量包含最小堆和栈预留，运行时栈水位需实板测量。见[链接脚本](../phasechord/STM32G431xx_FLASH.ld)。
 
 ## CubeMX 再生成
 

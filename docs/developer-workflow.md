@@ -2,7 +2,7 @@
 
 本流程从一块已验收的驱动板和可读取的旧配置开始。新板或改过的采样电路需先检查上电电平、采样和保护。更改相线或编码器装配后，重新核对相序和换相关系。[实板验证](hardware-validation.md)
 
-示例用 PowerShell，从仓库根目录运行。将 `phasechord.exe` 所在目录加入 `PATH`，并关闭其他程序中的串口会话。发现端口后，把后续命令中的 `COM5` 换成实际端口。[构建和部署上位机](build.md#构建和部署上位机)
+示例用 PowerShell，从仓库根目录运行。将 `phasechord.exe` 所在目录加入 `PATH`，并关闭其他程序中的串口会话。发现端口后，把后续命令中的 `COM5` 换成实际端口。[构建和部署工作台](build.md#构建和部署工作台)
 
 ## 读取设备和就绪状态
 
@@ -12,7 +12,7 @@ phasechord.exe --cli doctor --port COM5
 phasechord.exe --cli doctor --port COM5 --for current --json
 ```
 
-`ports` 只列举系统串口。`doctor` 显示板卡 UID、输出状态、故障号和各动作的就绪结果。固件每次报告第一个阻塞原因，处理后可重查。例如，电流模式就绪、位置模式报告 `torque_constant` 时，可以先调电流环，再测量峰值相电流口径的 Kt。查询期间工具不向轴发心跳。指定 `--for` 时，动作未就绪或固件不支持按动作查询，命令返回 1。完整的就绪查询和配置传输要求固件协议 v3。
+`ports` 列举系统串口。`doctor` 显示板卡 UID、输出状态、故障号和各动作的就绪结果。查询期间，轴的命令看门狗继续计时。固件报告首个阻塞原因，处理后可重查。例如，电流模式就绪而位置模式报告 `torque_constant` 时，可以先调电流环，再测量峰值相电流口径的 Kt。指定 `--for` 后，动作未就绪或固件不支持按动作查询时命令返回 1。逐动作查询和完整配置传输需要固件协议 v3 或更新版本。
 
 ## 备份与换机
 
@@ -35,26 +35,23 @@ phasechord.exe --cli doctor --port COM5 --for current --json
 
 ## 校准新装配
 
-1. 确认功率级关桥且实际零电流，再执行 `zero`。填写实测母线电压、适合本次装配的电流和过流限值、校准激励、极对数。
-2. 相参数未知时，先执行 `trial cal r`，再执行 `trial cal l`。具体装夹与参数要求见[单轴校准](calibration.md)。
-3. 允许轴在安全范围内扫转时，执行 `trial cal commutation` 建立方向与换相偏置。若需要编码器周期修正表，可改用 `trial cal encoder`，它会同时建立换相关系。等待结果在 RAM 生效，再次运行 `doctor --for current`，确认电流模式就绪。
-
-可先离线检查试验参数格式。以下命令均应打印 `No transport opened.`。
-
-```powershell
-phasechord.exe --cli trial cal r --timeout-s 20 --dry-run
-phasechord.exe --cli trial iq-step --amps -0.1 --hold-s 0.5 --timeout-s 2 --max-iq-error-a 0.02 --max-id-a 0.03 --dry-run
-```
+1. 按校准流程填写实测母线电压、限流和极对数，在功率级关桥且三相实际零电流时校零。[准备参数和零偏](calibration.md#准备参数和零偏)
+2. 相参数未知时先测电阻，再测电感。随后校准换相以建立方向和偏置。需要生成编码器周期修正表时，执行编码器校准，它会同时建立换相关系。[执行单项校准](calibration.md#执行单项校准)
+3. 校准结果在 RAM 生效后，运行 `phasechord.exe --cli doctor --port COM5 --for current`，确认电流模式就绪。
 
 ## 记录正、负方向的电流阶跃
 
-实机试验前，用适合预期力矩的夹具锁住电机轴，并准备可独立切断功率级电源的装置。用本次装配实测值选择阶跃电流及验收阈值。带电命令使用 `--port COM5 --power --out RUN_DIR`，每次指定一个新目录。校准的 `--timeout-s` 限制等待标定完成的时间，电流阶跃的同名参数限制受控停机等待时间。
+实机试验前，用适合预期力矩的夹具锁住电机轴，并准备独立切断功率级电源的装置。可以用以下命令检查参数格式，输出应包含 `No transport opened.`。
 
-1. 用 `trial iq-step` 分别执行正、负电流阶跃。将幅值填入 `--amps`，保持时间填入 `--hold-s`，并分别用 `--max-iq-error-a`、`--max-id-a` 指定 Iq 误差和 Id 峰值上限。`--trace-decimation` 请求采样分频，取 1～500 的整数，默认为 16。实时串口录波的实际分频至少为 400。旧固件的保持时间须覆盖板上 64 点采集。
-2. 工具先检查零电流基线，再触发阶跃和录波，保持期间发送心跳，最后请求停机。确认轴回到 `idle`、PWM 关闭，再检查 `result.json` 中的电流误差、Id 峰值、限幅及截止余量。
-3. 查看 `trace.csv` 或在工作台的 **波形分析** 中打开试验目录。报告中的 10%～90% 上升时间按跨过两个阈值的样本线性插值。进入容差带的时间从首点起算，要求末尾至少三个样本保持在容差带内。未捕获完整上升沿、稳定区间或采样分辨率不足时，对应值为 `null`。实时采集的实际分频与丢样数可在 `result.json` 的 `trace_actions` 查看。
+```powershell
+phasechord.exe --cli trial iq-step --amps -0.1 --hold-s 0.5 --timeout-s 2 --max-iq-error-a 0.02 --max-id-a 0.03 --dry-run
+```
 
-若要比较两轮试验，保持阶跃方向和测试条件一致。以下示例比较负向动作，正向动作使用 `iq_positive`。
+1. 按本次装配实测值设置 `--amps`、`--hold-s`、Iq 误差上限 `--max-iq-error-a` 和 Id 峰值上限 `--max-id-a`。`--timeout-s` 是等待受控停机的上限。`--trace-decimation` 可请求 1 至 500 的整数分频，默认为 16。实时串口录波将小于 400 的请求提升到 400。旧固件的 `--hold-s` 须覆盖板上 64 点的采集窗口（63 个采样间隔）。[录波协议](protocol.md#实时录波)
+2. 将 `--dry-run` 换成 `--port COM5 --power --out RUN_DIR`，每轮使用一个新目录，分别执行正、负阶跃。工具先检查零电流基线，再触发阶跃和录波，保持期间发送心跳，最后请求停机。确认轴回到 `idle` 且已关桥，查看 `result.json` 中的电流误差、Id 峰值、限幅及截止余量。
+3. 在工作台的 **波形分析** 中打开试验目录，核对 `trace.csv` 中的电流变化。`iq_rise_10_90_s` 按跨过两个阈值的样本线性插值，`iq_settled_in_capture_s` 从首样点起算且要求末尾至少三个样点保持在容差带内。未捕获对应区间时该值为 `null`。串口分频被提升或检测到丢样时，这两项均为 `null`，通过阈值的 Id 峰值检查也标为 `pending`。实际分频和丢样数见 `result.json` 的 `trace_actions`。
+
+比较时保持方向和测试条件一致。下面以负向动作为例，正向动作用 `iq_positive`。输出的 `condition_differences`、`unrecorded` 和 `changed_parameters` 可用于核对两轮的试验条件和参数差异。
 
 ```powershell
 phasechord.exe --cli compare build/bench/baseline build/bench/candidate --action-label iq_negative
