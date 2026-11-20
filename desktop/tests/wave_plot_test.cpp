@@ -5,6 +5,7 @@
 #include "wave_plot.hpp"
 
 #include "appearance.hpp"
+#include "wave_render.hpp"
 
 #include <QAction>
 #include <QApplication>
@@ -21,10 +22,12 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTableWidget>
+#include <QThread>
 #include <QWheelEvent>
 
 #include <qwt_painter.h>
 #include <qwt_plot.h>
+#include <qwt_plot_canvas.h>
 #include <qwt_plot_curve.h>
 #include <qwt_scale_div.h>
 #include <qwt_scale_draw.h>
@@ -32,6 +35,7 @@
 #include <qwt_scale_widget.h>
 #include <qwt_text.h>
 
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -232,6 +236,95 @@ void CheckDenseRasterRendering() {
   recovered.setSamples(QVector<QPointF>{{after_gap, 2}, {window_end, 2}});
   Check(DrawCurves({live}, 0, window_end) == DrawCurves({&reference, &recovered}, 0, window_end),
         "Dense raster rendering connected live segments across a gap");
+}
+
+class SlowRasterFrame : public QwtPlotItem {
+ public:
+  void draw(QPainter*, const QwtScaleMap&, const QwtScaleMap&, const QRectF&) const override {
+    if (reported_samples != 0) {
+      bucket_width = waveRasterBucketWidth(plot()->canvas(), reported_samples);
+    }
+    if (delay_next) {
+      delay_next = false;
+      // 注入一次可测的慢绘制，避免测试依赖机器实际绘图性能。
+      QThread::msleep(80);
+    }
+  }
+
+  qsizetype reported_samples = 0;
+  mutable int bucket_width = 0;
+  mutable bool delay_next = false;
+};
+
+void CheckAdaptiveRasterDetail() {
+  constexpr int last_sample = 32768;
+  constexpr int peak_time = last_sample / 4;
+  constexpr std::array<double, 7> cluster{0, 5, 1, 4, -1, 3, 0};
+  QVector<QPointF> samples;
+  samples.reserve(last_sample + 1);
+  for (int i = 0; i <= last_sample; ++i) { samples.append({static_cast<double>(i), 0}); }
+  for (qsizetype i = 0; i < static_cast<qsizetype>(cluster.size()); ++i) {
+    samples[peak_time + i] = {peak_time, cluster[i]};
+  }
+
+  WavePlot plot;
+  plot.resize(640, 480);
+  plot.setChannels({{u"密集候选"_s, u"A"_s, {}, samples}});
+  plot.show();
+  QApplication::processEvents();
+  auto* chart = plot.findChild<QwtPlot*>();
+  auto* canvas = qobject_cast<QwtPlotCanvas*>(chart->canvas());
+  Check(canvas, "Adaptive detail test requires the raster canvas");
+  canvas->setPaintAttribute(QwtPlotCanvas::ImmediatePaint, true);
+  chart->setAxisScale(QwtPlot::yLeft, -2, 6);
+  auto* curve = static_cast<QwtPlotCurve*>(chart->itemList(QwtPlotItem::Rtti_PlotCurve).front());
+
+  SlowRasterFrame load;
+  load.attach(chart);
+  const auto redraw = [&] {
+    chart->replot();
+    return canvas->grab().toImage();
+  };
+  const auto full = redraw();
+  load.delay_next = true;
+  chart->replot();
+  Check(!load.delay_next, "No real raster paint happened during slow-frame injection");
+  const auto reduced = redraw();
+  Check(reduced != full, "A slow dense raster frame did not reduce the displayed curve");
+  Check(curve->dataSize() == static_cast<size_t>(samples.size()) &&
+            curve->sample(peak_time + 2) == samples[peak_time + 2],
+        "Reducing raster detail changed a source sample");
+
+  // 同一列仍使用首尾与峰谷。虚线也受折返路径长度影响，可用于比较实际绘制。
+  QwtPlotCurve reference;
+  reference.setItemAttribute(QwtPlotItem::Legend, false);
+  reference.setRenderHint(QwtPlotItem::RenderAntialiased);
+  reference.setPen(curve->pen());
+  reference.setSamples(QVector<QPointF>{{0, 0}, {peak_time, 0}, {peak_time, 5},
+                                       {peak_time, -1}, {peak_time, 0}, {last_sample, 0}});
+  curve->hide();
+  reference.attach(chart);
+  Check(reduced == redraw(), "Reduced raster curve did not retain the first, last, and extreme points");
+  reference.detach();
+  curve->show();
+
+  // 模拟同一画布上的另一条密集曲线，记录实际慢帧选用的分桶宽度。
+  load.reported_samples = samples.size();
+  for (const int expected : {1, 2, 4, 8, 8}) {
+    load.delay_next = true;
+    chart->replot();
+    Check(!load.delay_next && load.bucket_width == expected,
+          "Sustained slow raster frames did not select or cap the detail tier");
+  }
+  load.reported_samples = 0;
+
+  // 缩小到稀疏时窗，即使这一帧很慢，再拉宽时也应先恢复完整绘制。
+  chart->setAxisScale(QwtPlot::xBottom, 0, last_sample / 8);
+  load.delay_next = true;
+  chart->replot();
+  Check(!load.delay_next, "Sparse slow-frame injection did not run");
+  chart->setAxisScale(QwtPlot::xBottom, 0, last_sample);
+  Check(full == redraw(), "A slow sparse view left raster reduction enabled when widening again");
 }
 
 void DoubleClick(QWidget* target, const QPointF& position) {
@@ -541,6 +634,7 @@ int main(int argc, char** argv) {
     CheckMeasurements();
     CheckVisibleCurveRendering();
     CheckDenseRasterRendering();
+    CheckAdaptiveRasterDetail();
     std::cout << "wave_plot_test passed\n";
     return 0;
   } catch (const std::exception& error) {

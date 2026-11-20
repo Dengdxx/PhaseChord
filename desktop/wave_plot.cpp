@@ -128,6 +128,36 @@ void AppendRasterPoint(QPolygonF& pixels, QPointF point) {
   }
 }
 
+// 每列保留首尾和最小、最大样点，按实际采样顺序出点，避免交换峰谷的先后。
+// 调用方只传一个连续段，列归并不会跨过录波断点。
+void AppendRasterColumnExtrema(QPolygonF& pixels, const QVector<QPointF>& samples, int from, int to,
+                               const QwtScaleMap& x, const QwtScaleMap& y, int bucket_width) {
+  for (int first = from; first <= to;) {
+    const double column = RoundRasterPosition(x.transform(samples[first].x()));
+    const double left = std::floor(column / bucket_width) * bucket_width;
+    const double right = left + bucket_width;
+    int minimum = first;
+    int maximum = first;
+    int last = first;
+    while (last < to) {
+      const double next_column = RoundRasterPosition(x.transform(samples[last + 1].x()));
+      if (next_column < left || next_column >= right) { break; }
+      ++last;
+      if (samples[last].y() < samples[minimum].y()) { minimum = last; }
+      if (samples[last].y() > samples[maximum].y()) { maximum = last; }
+    }
+    std::array<int, 4> indices{first, minimum, maximum, last};
+    std::sort(indices.begin(), indices.end());
+    const auto end = std::unique(indices.begin(), indices.end());
+    for (auto it = indices.begin(); it != end; ++it) {
+      const auto& sample = samples[*it];
+      AppendRasterPoint(pixels, {RoundRasterPosition(x.transform(sample.x())),
+                                 RoundRasterPosition(y.transform(sample.y()))});
+    }
+    first = last + 1;
+  }
+}
+
 void DrawRasterPolyline(QPainter* painter, const QPolygonF& pixels) {
   // 同时限制线段数和屏幕走向长度，避免大量长竖边拖慢一次抗锯齿描边。
   constexpr qsizetype kBatchEdges = 16;
@@ -192,6 +222,8 @@ class TimeCurve : public QwtPlotCurve {
     const auto pen = painter->pen();
     const auto* series = dynamic_cast<const QwtPointSeriesData*>(data());
     const bool raster = painter->isActive() && painter->paintEngine()->type() == QPaintEngine::Raster;
+    auto* chart = plot();
+    const int bucket_width = raster && chart ? waveRasterBucketWidth(chart->canvas(), to - from + 1) : 0;
     if (to - from < std::max(1024.0, 4 * canvas.width()) || !raster ||
         !QwtPainter::roundingAlignment(painter) || pen.isCosmetic() || !series) {
       QwtPlotCurve::drawLines(painter, x, y, canvas, from, to);
@@ -201,11 +233,15 @@ class TimeCurve : public QwtPlotCurve {
     // 栅格路径只改变绘制坐标。Qwt 曲线数据仍保留每个样点供测量和分析使用。
     const auto samples = series->samples();
     QPolygonF pixels;
-    pixels.reserve(static_cast<qsizetype>(canvas.width()) * 2);
-    for (int i = from; i <= to; ++i) {
-      const auto& value = samples[i];
-      AppendRasterPoint(pixels, {RoundRasterPosition(x.transform(value.x())),
-                                 RoundRasterPosition(y.transform(value.y()))});
+    pixels.reserve(static_cast<qsizetype>(canvas.width()) * (bucket_width ? 4 : 2));
+    if (bucket_width != 0) {
+      AppendRasterColumnExtrema(pixels, samples, from, to, x, y, bucket_width);
+    } else {
+      for (int i = from; i <= to; ++i) {
+        const auto& value = samples[i];
+        AppendRasterPoint(pixels, {RoundRasterPosition(x.transform(value.x())),
+                                   RoundRasterPosition(y.transform(value.y()))});
+      }
     }
 
     const double padding = QwtPainter::effectivePenWidth(pen);

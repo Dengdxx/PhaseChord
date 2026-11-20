@@ -7,6 +7,7 @@
 #include <qwt_plot.h>
 #include <qwt_plot_canvas.h>
 
+#include <QElapsedTimer>
 #include <QEvent>
 #include <QGuiApplication>
 #include <QOffscreenSurface>
@@ -16,11 +17,16 @@
 #include <QPainter>
 #include <QSurfaceFormat>
 #include <QTimer>
+#include <algorithm>
 
 using namespace Qt::StringLiterals;
 
 namespace {
 bool hardware_enabled = true;
+constexpr qsizetype kMinimumDenseSamples = 16'384;
+constexpr qsizetype kDenseSamplesPerPixel = 8;
+constexpr qint64 kRasterFrameBudgetNs = 33'000'000;
+constexpr int kMaxRasterBucketWidth = 8;
 
 bool HasHardwareOpenGL() {
   const QString platform = QGuiApplication::platformName();
@@ -78,10 +84,27 @@ class WaveCanvas : public QwtPlotCanvas {
   Q_OBJECT
 
  public:
-  explicit WaveCanvas(QwtPlot* chart)
-      : QwtPlotCanvas(chart), gl_(new WaveOpenGLCanvas(chart, this)) {
-    gl_->setGeometry(rect());
-    gl_->installEventFilter(this);
+  WaveCanvas(QwtPlot* chart, bool use_hardware)
+      : QwtPlotCanvas(chart),
+        gl_(use_hardware ? new WaveOpenGLCanvas(chart, this) : nullptr) {
+    if (gl_) {
+      gl_->setGeometry(rect());
+      gl_->installEventFilter(this);
+    }
+  }
+
+  int recordRasterCurve(qsizetype visible_samples) {
+    if (!painting_raster_) {
+      return 0;
+    }
+    drew_raster_curve_ = true;
+    const auto minimum = std::max(
+        kMinimumDenseSamples, kDenseSamplesPerPixel * contentsRect().width());
+    if (visible_samples < minimum) {
+      return 0;
+    }
+    dense_samples_ += visible_samples;
+    return bucket_width_;
   }
 
  public slots:
@@ -109,8 +132,19 @@ class WaveCanvas : public QwtPlotCanvas {
   }
 
   void paintEvent(QPaintEvent* event) override {
-    if (!gl_ || !gl_->isVisible() || !gl_->ready()) {
-      QwtPlotCanvas::paintEvent(event);
+    if (gl_ && gl_->isVisible() && gl_->ready()) {
+      return;
+    }
+    QElapsedTimer timer;
+    dense_samples_ = 0;
+    drew_raster_curve_ = false;
+    painting_raster_ = true;
+    timer.start();
+    QwtPlotCanvas::paintEvent(event);
+    painting_raster_ = false;
+    // 复用 Qwt 缓存时不会重画曲线，不计入帧预算。
+    if (drew_raster_curve_) {
+      finishRasterFrame(timer.nsecsElapsed());
     }
   }
 
@@ -122,6 +156,33 @@ class WaveCanvas : public QwtPlotCanvas {
   }
 
  private:
+  void finishRasterFrame(qint64 elapsed_ns) {
+    // 简化后的快帧不足以判断全量绘制能否跟上。缩小到启动时一半再试全量。
+    if (bucket_width_ != 0 && dense_samples_ <= reduction_start_samples_ / 2) {
+      bucket_width_ = 0;
+      slow_frames_ = 0;
+      if (dense_samples_ != 0) {
+        invalidateBackingStore();
+        update(contentsRect());
+      }
+      return;
+    }
+    if (dense_samples_ == 0 || elapsed_ns <= kRasterFrameBudgetNs ||
+        bucket_width_ == kMaxRasterBucketWidth) {
+      slow_frames_ = 0;
+      return;
+    }
+    if (++slow_frames_ == 2 || elapsed_ns > 2 * kRasterFrameBudgetNs) {
+      slow_frames_ = 0;
+      if (bucket_width_ == 0) {
+        reduction_start_samples_ = dense_samples_;
+        bucket_width_ = 1;
+      } else {
+        bucket_width_ *= 2;
+      }
+    }
+  }
+
   void scheduleOpenGLCheck() {
     if (check_pending_) {
       return;
@@ -144,6 +205,12 @@ class WaveCanvas : public QwtPlotCanvas {
 
   WaveOpenGLCanvas* gl_;
   bool check_pending_ = false;
+  bool painting_raster_ = false;
+  bool drew_raster_curve_ = false;
+  qsizetype dense_samples_ = 0;
+  qsizetype reduction_start_samples_ = 0;
+  int bucket_width_ = 0;
+  int slow_frames_ = 0;
 };
 }  // namespace
 
@@ -154,11 +221,14 @@ QWidget* makeWaveCanvas(QwtPlot* chart) {
     static const bool hardware = HasHardwareOpenGL();
     return hardware;
   };
-  QwtPlotCanvas* canvas = hardware_enabled && hardwareAvailable()
-                              ? new WaveCanvas(chart)
-                              : new QwtPlotCanvas(chart);
+  auto* canvas = new WaveCanvas(chart, hardware_enabled && hardwareAvailable());
   canvas->setFrameStyle(QFrame::NoFrame);
   return canvas;
+}
+
+int waveRasterBucketWidth(QWidget* canvas, qsizetype visible_samples) {
+  auto* wave_canvas = qobject_cast<WaveCanvas*>(canvas);
+  return wave_canvas ? wave_canvas->recordRasterCurve(visible_samples) : 0;
 }
 
 #include "wave_render.moc"

@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <QtTypes>
+
 class QwtPlot;
 class QWidget;
 
@@ -16,3 +18,10 @@ void setWaveCanvasHardwareEnabled(bool enabled);
  *  接管。离屏运行、探测失败或实际 OpenGL 初始化失败时使用 Qwt 栅格绘制。
  */
 QWidget* makeWaveCanvas(QwtPlot* chart);
+
+/** 记录本次栅格绘制的可见点数，返回简化所用的屏幕列宽（逻辑像素）。
+ *  在 GUI 线程的栅格绘制期间调用，visible_samples
+ * 为本次实际绘制范围内的原始点数。
+ *  全量绘制、无进行中的栅格帧或点数不足时返回 0。
+ */
+int waveRasterBucketWidth(QWidget* canvas, qsizetype visible_samples);
