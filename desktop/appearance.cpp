@@ -17,6 +17,7 @@ constexpr auto kDefaultSurface = "#fffcf7";
 constexpr auto kDefaultText = "#34302a";
 constexpr auto kDefaultAccent = "#a44e2b";
 constexpr auto kDefaultBanner = "#fffaf2";
+constexpr auto kDefaultBannerLine = "#d9cebd";
 constexpr auto kDefaultSummary = "#efe3cf";
 constexpr auto kDefaultDetail = "#f5eee3";
 constexpr auto kDefaultSelection = "#f6e7d4";
@@ -163,6 +164,11 @@ QColor AppearanceTheme::accent() const {
   return overrides_.accent.isValid() ? overrides_.accent : QColor(kDefaultAccent);
 }
 
+QColor AppearanceTheme::bannerBackground() const {
+  return overrides_.background.isValid() || overrides_.surface.isValid()
+      ? Mix(background(), surface(), 0.72) : QColor(kDefaultBanner);
+}
+
 QColor AppearanceTheme::summaryBackground() const {
   return overrides_.background.isValid() || overrides_.surface.isValid()
       ? Mix(background(), text(), 0.10) : QColor(kDefaultSummary);
@@ -222,7 +228,7 @@ QColor AppearanceTheme::roleColor(Kind kind, const QColor& original) const {
   const bool panel_changed = overrides_.surface.isValid() || overrides_.text.isValid();
   const bool accent_changed = overrides_.accent.isValid();
   const bool banner_changed = overrides_.background.isValid() || overrides_.surface.isValid();
-  const auto banner = banner_changed ? Mix(background(), surface(), 0.72) : QColor(kDefaultBanner);
+  const auto banner = bannerBackground();
   const auto summary = summaryBackground();
   const auto ink = text();
   const auto panel = surface();
@@ -288,6 +294,10 @@ QColor AppearanceTheme::roleColor(Kind kind, const QColor& original) const {
     case Kind::InsetText: return panel_changed ? against(TintSurface(panel, ink, 0.055)) : original;
   }
   return original;
+}
+
+QColor AppearanceTheme::frameBorderColor() const {
+  return roleColor(Kind::Line, QColor(kDefaultBannerLine));
 }
 
 QString AppearanceTheme::styleSheet() const {

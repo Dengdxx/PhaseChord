@@ -25,6 +25,10 @@ class AppearanceTheme {
   QColor surface() const;
   QColor text() const;
   QColor accent() const;
+  // 供顶栏的自绘控件使用，与工作台样式表的底色一致。
+  QColor bannerBackground() const;
+  // 工作台外框使用与顶栏分隔线相同的颜色。
+  QColor frameBorderColor() const;
   QColor summaryBackground() const;
   QColor detailBackground() const;
   QColor plotCanvas() const;

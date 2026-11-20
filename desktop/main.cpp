@@ -4,6 +4,8 @@
 #include "serial_session.hpp"
 #include "wave_export.hpp"
 #include "wave_page.hpp"
+#include "window_controls.hpp"
+#include "workbench_frame.hpp"
 
 #include <QApplication>
 #include <QColor>
@@ -132,7 +134,7 @@ QIcon BrandMark() {
   return QIcon(pixmap);
 }
 
-class Workbench : public QWidget {
+class Workbench : public WorkbenchFrame {
  public:
   Workbench(Source initial, QSettings& settings)
       : settings_(settings), appearance_(loadAppearance(settings)) {
@@ -263,7 +265,7 @@ class Workbench : public QWidget {
 
  protected:
   void resizeEvent(QResizeEvent* event) override {
-    QWidget::resizeEvent(event);
+    WorkbenchFrame::resizeEvent(event);
     panels_->setDirection(event->size().width() < 760 ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
   }
 
@@ -277,6 +279,7 @@ class Workbench : public QWidget {
       // 确认时重设一次样式，随后仅重绘已显示的数据，保留当前页面和会话。
       appearance_ = theme;
       setStyleSheet(appearance_.styleSheet());
+      UpdateChromeColors();
       waves_->setAppearance(appearance_);
       for (int row = 0; row < readiness_->rowCount(); ++row) { PaintReadiness(row); }
       ShowSelectedAction();
@@ -289,7 +292,7 @@ class Workbench : public QWidget {
   QFrame* BuildBanner() {
     auto* frame = Card(u"banner"_s);
     auto* row = new QHBoxLayout(frame);
-    row->setContentsMargins(24, 5, 24, 5);
+    row->setContentsMargins(24, 5, usesIntegratedChrome() ? 8 : 24, 5);
     row->setSpacing(10);
     auto* logo = Label({});
     logo->setPixmap(windowIcon().pixmap(QSize(28, 28), devicePixelRatioF()));
@@ -306,7 +309,21 @@ class Workbench : public QWidget {
     row->addStretch();
     connection_ = Label({}, u"connection"_s);
     row->addWidget(connection_);
+    if (usesIntegratedChrome()) {
+      window_controls_ = new WindowControls(this, frame);
+      row->addWidget(window_controls_);
+      UpdateChromeColors();
+      installChrome(frame, nav_, window_controls_->maximizeButton());
+    }
     return frame;
+  }
+
+  void UpdateChromeColors() {
+    if (!window_controls_) { return; }
+    const auto background = appearance_.bannerBackground();
+    window_controls_->setColors(background, appearance_.semanticInk(appearance_.text(), background),
+                               appearance_.semanticInk(appearance_.accent(), background, 3.0));
+    setFrameBorderColor(appearance_.frameBorderColor());
   }
 
   QFrame* BuildConnection() {
@@ -635,6 +652,7 @@ class Workbench : public QWidget {
 
   QSettings& settings_;
   AppearanceTheme appearance_;
+  WindowControls* window_controls_ = nullptr;
   SerialSession session_;
   QTabBar* nav_;
   QStackedWidget* pages_;

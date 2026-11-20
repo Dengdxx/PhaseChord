@@ -71,6 +71,8 @@ qt_add_executable(phasechord
     serial_session.cpp
     serial_session.hpp
     wave_page.cpp
+    window_controls.cpp
+    workbench_frame.cpp
 )
 target_link_libraries(phasechord PRIVATE bench_cli wave_plot)
 function(add_workbench_art target)
@@ -94,6 +96,7 @@ endfunction()
 add_wave_demo(phasechord)
 if(WIN32)
     target_sources(phasechord PRIVATE workbench.manifest)
+    target_link_libraries(phasechord PRIVATE dwmapi)
     add_custom_command(TARGET phasechord POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${QWT_DLL}" "$<TARGET_FILE_DIR:phasechord>")
 endif()

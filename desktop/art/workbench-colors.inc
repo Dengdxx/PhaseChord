@@ -1,7 +1,7 @@
     {"window", kDefaultBackground, Kind::Background},
     {"text", kDefaultText, Kind::Text},
     {"banner", kDefaultBanner, Kind::Banner},
-    {"bannerLine", "#d9cebd", Kind::Line},
+    {"bannerLine", kDefaultBannerLine, Kind::Line},
     {"brandText", "#3a3027", Kind::BannerText},
     {"bannerMuted", "#65594a", Kind::BannerMuted},
     {"activeTabText", "#914624", Kind::AccentText},
