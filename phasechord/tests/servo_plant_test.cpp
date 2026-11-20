@@ -1,3 +1,7 @@
+/** @file servo_plant_test.cpp
+ *  @brief 伺服与电机闭环模型测试和演示录波导出。
+ */
+
 // 闭环电机模型测试：用确定性 PMSM 模型验证电阻/惯量前馈，并提供 CSV 录波与波形演示导出。
 #include "app/axis_controller.hpp"
 #include "app/trace.hpp"
@@ -23,6 +27,26 @@ constexpr double kPositiveFriction = 0.0045;  // 库仑摩擦，单位 N·m；�
 constexpr double kNegativeFriction = 0.0070;
 constexpr double kFrictionBlendRadS = 0.08;
 constexpr double kInitialTurns = 0.98;  // 正向行程会越过编码器零位。
+
+// 模型在主机内生成历史波形，不受板端串口带宽或保留样本数限制。
+class ModelTrace {
+ public:
+  static constexpr unsigned kSize = 64;
+  explicit ModelTrace(unsigned decimation) : decimation_(decimation) {}
+
+  void Sample(const G431_Snapshot& sample, const AxisStatus& status) {
+    if (count_ < kSize && step_++ % decimation_ == 0) {
+      records_[count_++] = MakeTraceRecord(sample, status);
+    }
+  }
+  unsigned count() const { return count_; }
+  const TraceRecord& operator[](unsigned index) const { return records_[index]; }
+
+ private:
+  TraceRecord records_[kSize]{};
+  unsigned decimation_;
+  unsigned count_ = 0, step_ = 0;
+};
 
 AxisConfig MotorConfig() {
   AxisConfig config;
@@ -83,7 +107,7 @@ class MotorFixture {
     Tick();
   }
 
-  void Tick(TraceCapture* trace = nullptr) {
+  void Tick(ModelTrace* trace = nullptr) {
     ++sample_.cycle;
     sample_.current_tick += timing_.period;
     sample_.encoder_tick = sample_.current_tick;
@@ -236,14 +260,12 @@ bool ExportTrace(const char* path) {
   drive.Start(AxisRequestKind::kStartPosition);
   for (const float move : {0.12f, -0.12f}) {
     const char* label = move > 0.0f ? "position_forward" : "position_reverse";
-    TraceCapture capture;
     constexpr unsigned decimation = 200;
-    if (!capture.Arm(decimation, false)) { return false; }
+    ModelTrace capture(decimation);
     drive.Request(AxisRequestKind::kMove, move);
-    for (unsigned i = 0; i < TraceCapture::kSize * decimation; ++i) { drive.Tick(&capture); }
+    for (unsigned i = 0; i < ModelTrace::kSize * decimation; ++i) { drive.Tick(&capture); }
     for (unsigned i = 0; i < capture.count(); ++i) {
-      TraceRecord r;
-      if (!capture.Read(i, r)) { return false; }
+      const auto& r = capture[i];
       csv << label << ',' << i << ',' << r.tick << ',' << r.cycle << ',' << r.ia << ',' << r.ib << ','
           << r.id << ',' << r.iq << ',' << r.iq_ref << ',' << r.da << ',' << r.db << ',' << r.dc << ','
           << r.position << ',' << r.velocity << ',' << r.reference_velocity << ',' << r.reference_acceleration << ','
@@ -274,17 +296,15 @@ bool ExportWaveDemo(const char* path, bool feedforward) {
                                    : (direction > 0.0f ? "iq_positive" : "iq_negative");
       const float target = direction * (position ? 0.12f : 0.25f);
       const unsigned decimation = position ? 250 : 2;
-      TraceCapture capture;
-      if (!capture.Arm(decimation, false)) { return false; }
+      ModelTrace capture(decimation);
       drive.Request(position ? AxisRequestKind::kMove : AxisRequestKind::kCurrentTarget, target);
-      for (unsigned step = 0; step < TraceCapture::kSize * decimation; ++step) { drive.Tick(&capture); }
-      assert(capture.count() == TraceCapture::kSize);
+      for (unsigned step = 0; step < ModelTrace::kSize * decimation; ++step) { drive.Tick(&capture); }
+      assert(capture.count() == ModelTrace::kSize);
       double absolute_error = 0.0;
       double peak_iq = 0.0;
       uint32_t previous_tick = 0;
       for (unsigned i = 0; i < capture.count(); ++i) {
-        TraceRecord r;
-        if (!capture.Read(i, r)) { return false; }
+        const auto& r = capture[i];
         if (i != 0) {
           assert(static_cast<uint32_t>(r.tick - previous_tick) ==
                  decimation * std::lround(drive.dt_s() * G431_TIM2_HZ));

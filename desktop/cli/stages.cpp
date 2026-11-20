@@ -1,3 +1,7 @@
+/** @file stages.cpp
+ *  @brief 台架验证阶段和单项试验流程。
+ */
+
 #include <QThread>
 #include <algorithm>
 #include <cmath>
@@ -225,12 +229,14 @@ void p2(Experiment& b) {
       values << decimal(n.toDouble());
     }
     QString label = "pwm_" + QString::number(i);
-    b.call("trace arm 1");
-    b.power("pwm " + values.join(' ') + " " + QString::number(duration));
+    const auto command = "pwm " + values.join(' ') + " " + QString::number(duration);
+    b.armTrace(label, 1);
+    b.power(command);
     b.wait(label, [](const Row& s) { return s["state"] == "pwm_test" && flag(s, "pwm"); }, duration / 1000.);
     // pwm 命令自带持续时间，到时固件自行回到 idle；等待该状态确认输出已关。
     b.idle(label + "_auto_off", duration / 1000. + 1);
-    auto last = b.trace(label).last();
+    const auto action = b.streamsTrace() ? Row{{"command", command}, {"hold_s", duration / 1000.}} : Row{};
+    auto last = b.trace(label, action).last();
     bool ok = true;
     for (int j = 0; j < 3; ++j) {
       ok &= std::abs(value(last, QStringList{"da", "db", "dc"}[j]) - d[j].toDouble()) <= .002;
@@ -268,7 +274,7 @@ Step stepSettings(Experiment& b) {
   return {b.setting("step_a", required, .000001, b.config("current_limit_a")), b.setting("hold_s", .5, .2, 5),
           b.setting("stop_timeout_s", required, .1, 30), int(b.setting("trace_decimation", 16, 1, 500))};
 }
-// 同一次阶跃的主机状态记录（约 20 Hz）与 64 点板载录波：前者判稳态，后者看瞬态。
+// 同一次阶跃的状态轮询用于判稳态，录波用于观察瞬态。
 struct StepData {
   Rows status, trace;
 };
@@ -285,7 +291,7 @@ StepData currentStep(Experiment& b, QString label, Step s, double tolerance = -1
         1);
   }
   // trace arm 等固件接受下一条会改变运动或输出的命令；本轮由 iq 命令触发。
-  b.call("trace arm " + QString::number(s.decimation));
+  b.armTrace(label, s.decimation);
   auto cmd = "iq " + decimal(s.amps);
   b.call(cmd);
   auto rows = b.capture(label, s.hold, .05);
@@ -302,7 +308,11 @@ void stepChecks(Experiment& b, QString label, const StepData& data, double targe
          error = std::abs(avg - target);
   double id = std::max(magnitude(data.status, "id"), magnitude(data.trace, "id"));
   b.check(label + "_tracking", error <= tolerance && (!checkSign || avg * target > 0), error);
-  b.check(label + "_id_peak", id <= maxId, id);
+  if (id <= maxId && b.actions[label].toObject().value("resolution_limited").toBool()) {
+    b.pending(label + "_id_peak", "Observed Id is within bounds; UART samples cannot rule out a missed peak");
+  } else {
+    b.check(label + "_id_peak", id <= maxId, id);
+  }
   b.check(label + "_deadline",
           all(data.status, [](const Row& r) { return value(r, "deadline_margin") > 0; }));
 }
@@ -327,10 +337,9 @@ void p3(Experiment& b) {
     stepChecks(b, label, data, op.amps, tolerance, maxId, false);
   }
   // 参考值仍在电流限值内；是否确实进入限压，以采样中的 voltage_limited 为准。
-  auto arm = "trace arm " + QString::number(s.decimation), cmd = "iq " + decimal(sat),
-       recover = "iq " + decimal(s.amps);
+  auto cmd = "iq " + decimal(sat), recover = "iq " + decimal(s.amps);
   b.start("current");
-  b.call(arm);
+  b.armTrace("saturation", s.decimation);
   b.call(cmd);
   auto saturated = b.capture("saturation", seconds, .05);
   b.call(recover);
@@ -349,7 +358,7 @@ void p3(Experiment& b) {
   b.start("current");
   b.call(recover);
   b.capture("stop_initial_current", s.hold, .05);
-  b.call(arm);
+  b.armTrace("controlled_stop", s.decimation);
   b.stop(s.stop);
   auto stopped = b.trace("controlled_stop", {{"command", "stop"},
                                              {"decimation", s.decimation},
@@ -405,7 +414,7 @@ void p4(Experiment& b) {
     auto start = b.status(label + "_initial");
     auto cmd = "move " + decimal(sign * distance);
     if (d) {
-      b.call("trace arm " + decimal(d));
+      b.armTrace(label, int(d));
     }
     b.call(cmd);
     auto rows = b.capture(label, hold, .05);
@@ -717,8 +726,9 @@ void runTrial(Experiment& b) {
   if (std::abs(s.amps) > b.config("current_limit_a")) {
     fail("Step exceeds current limit");
   }
-  // 64 点录波跨 63 个分频间隔。hold 须覆盖这段时间，避免把停机斜坡录入阶跃响应。
-  if (63 * s.decimation * value(b.status("iq_step_before_start"), "pwm_dt") > s.hold) {
+  // 旧固件的 64 点窗口须全部落在 hold 内；实时录波由主机按 hold 截取。
+  const auto before = b.status("iq_step_before_start");
+  if (!b.streamsTrace() && 63 * s.decimation * value(before, "pwm_dt") > s.hold) {
     fail("Step hold shorter than trace");
   }
   double tolerance = b.setting("max_iq_error_a"), id = b.setting("max_id_a");
@@ -726,6 +736,10 @@ void runTrial(Experiment& b) {
   auto data = currentStep(b, label, s, tolerance);
   auto stats = b.metrics[label].toObject();
   auto response = stepResponse(data.trace, s.amps, tolerance, value(b.info, "tick_hz"));
+  if (b.actions[label].toObject().value("resolution_limited").toBool()) {
+    response["iq_rise_10_90_s"] = QJsonValue::Null;
+    response["iq_settled_in_capture_s"] = QJsonValue::Null;
+  }
   for (auto it = response.begin(); it != response.end(); ++it) {
     stats[it.key()] = it.value();
   }

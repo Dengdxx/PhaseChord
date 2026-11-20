@@ -1,3 +1,7 @@
+/** @file wave_page.cpp
+ *  @brief 波形回放和实时示波页面。
+ */
+
 #include "wave_page.hpp"
 
 #include "appearance.hpp"
@@ -8,6 +12,7 @@
 #include <QComboBox>
 #include <QFileDialog>
 #include <QHBoxLayout>
+#include <QJsonObject>
 #include <QLabel>
 #include <QListWidget>
 #include <QMap>
@@ -19,15 +24,24 @@
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QStyledItemDelegate>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <deque>
+#include <limits>
 #include <optional>
 
 using namespace Qt::StringLiterals;
 
 namespace {
 const QColor kChannelUnitColor("#716456");
+constexpr double kLiveWindowSeconds = 5;
+constexpr std::size_t kMaxLiveSamples = 2048;
+constexpr int kLiveRepaintIntervalMs = 33;
 
 // 让原生 item 样式绘制勾选框、焦点和文字。单位放在单独的右对齐列，
 // 不参与选中和命中测试；文字可用宽度需先扣除单位宽度，否则长名称会盖住单位。
@@ -134,6 +148,13 @@ QString SignalName(const QString& key) {
 
 // 页面状态：两轮录波、动作与通道控件，以及由勾选状态刷新波形图的逻辑。
 struct WavePage::State {
+  enum class View { Playback, Live, Stopped };
+  struct LiveSample {
+    double time;
+    QVector<double> values;
+    bool gap;
+  };
+
   std::optional<wave::Run> baseline;
   std::optional<wave::Run> candidate;
   QComboBox* actions;
@@ -144,8 +165,97 @@ struct WavePage::State {
   ElidedLabel* candidate_text;
   ElidedLabel* status;
   QLabel* error;
+  QLabel* action_label;
+  QFrame* sources;
   QAction* clear;
+  QToolButton* baseline_button;
   QToolButton* candidate_button;
+  QPushButton* demo_button;
+  QPushButton* live_button;
+  QPushButton* replay_button;
+  QPushButton* reset_button;
+  QTimer* live_timer;
+  std::function<void()> start_live;
+  std::function<void()> stop_live;
+  View view = View::Playback;
+  bool live_available = false;
+  bool live_dirty = false;
+  double live_tick_hz = 0;
+  unsigned live_decimation = 0;
+  std::optional<quint32> last_live_tick;
+  quint32 last_live_cycle = 0;
+  quint64 elapsed_live_ticks = 0;
+  quint64 missing_live_samples = 0;
+  std::deque<LiveSample> live_samples;
+  QSet<int> playback_checks;
+
+  QSet<int> checkedChannels() const {
+    QSet<int> checked;
+    for (int i = 0; i < channels->count(); ++i) {
+      if (channels->item(i)->checkState() == Qt::Checked) { checked.insert(i); }
+    }
+    return checked;
+  }
+
+  void updateControls() const {
+    const bool playback = view == View::Playback;
+    const std::array<QWidget*, 6> playback_widgets{baseline_button, candidate_button, demo_button,
+                                                   sources, action_label, actions};
+    for (auto* widget : playback_widgets) { widget->setVisible(playback); }
+    replay_button->setVisible(!playback);
+    replay_button->setEnabled(view != View::Live || live_available);
+    reset_button->setVisible(view != View::Live);
+    live_button->setText(view == View::Live ? u"停止示波"_s : u"实时示波"_s);
+    live_button->setEnabled(live_available);
+    live_button->setToolTip(live_available ? QString{} : u"连接板卡并等待当前查询结束后使用示波"_s);
+  }
+
+  // 采样只追加到上位机缓冲。按显示节奏取最近窗口，当中缺测或位置翻转时断线。
+  void refreshLivePlot() {
+    QVector<WavePlotChannel> visible;
+    const auto& info = wave::signalsInfo();
+    for (int i = 0; i < channels->count(); ++i) {
+      if (channels->item(i)->checkState() != Qt::Checked) { continue; }
+      const auto& signal = info[i];
+      WavePlotChannel channel{SignalName(signal.name), signal.unit, {}, {}, signal.discrete,
+                              static_cast<int>(signal.signal)};
+      channel.baseline.reserve(static_cast<qsizetype>(live_samples.size()));
+      for (const auto& sample : live_samples) {
+        const double value = sample.values[i];
+        const auto& points = channel.baseline;
+        const bool wrapped = signal.signal == wave::Signal::Position && !points.empty() &&
+                             std::abs(points.back().y() - value) > 0.5;
+        if (!points.empty() && (sample.gap || wrapped)) {
+          channel.baseline.append({sample.time, std::numeric_limits<double>::quiet_NaN()});
+        }
+        channel.baseline.append({sample.time, value});
+      }
+      visible.push_back(std::move(channel));
+    }
+    const QString state = view == View::Live ? u"正在示波"_s : u"示波已停止"_s;
+    if (live_samples.empty()) {
+      status->setFullText(view == View::Live ? u"等待首个样点"_s : u"未收到样点"_s);
+    } else {
+      status->setFullText(u"%1 · 最近 %2 秒 · %3 个样点 · 缺失 %4"_s
+                              .arg(state).arg(kLiveWindowSeconds).arg(live_samples.size()).arg(missing_live_samples));
+    }
+    const double latest = live_samples.empty() ? 0 : live_samples.back().time;
+    const double end = std::max(kLiveWindowSeconds, latest);
+    plot->setLiveWindow(std::move(visible), end - kLiveWindowSeconds, end, view == View::Live);
+    live_dirty = false;
+  }
+
+  void returnToPlayback() {
+    if (view == View::Playback) { return; }
+    const bool running = view == View::Live;
+    live_timer->stop();
+    live_samples.clear();
+    view = View::Playback;
+    if (running && stop_live) { stop_live(); }
+    error->hide();
+    updateControls();
+    rebuildChannels(false, &playback_checks);
+  }
 
   // 当前动作下拉框的索引对应基线 captures 的下标；候选不参与动作选择。
   const wave::Capture* selected() const {
@@ -170,6 +280,7 @@ struct WavePage::State {
 
   // 按勾选状态更新分图。colorIndex 取信号枚举值，保持通道显隐前后的颜色一致。
   void refreshPlot(bool reset_view) {
+    if (view != View::Playback) { refreshLivePlot(); return; }
     QVector<WavePlotChannel> visible;
     const auto* capture = selected();
     const auto* other = matched();
@@ -214,37 +325,35 @@ struct WavePage::State {
   // false 时按动作类型选择默认通道（定位类看位置/速度及其参考、误差，其余看 Iq/Id），
   // 无可用默认项时勾选首个可用通道。
   // 仅候选有样点的通道也可勾选，因为叠加后仍会显示。
-  void rebuildChannels(bool preserve = false) {
+  void rebuildChannels(bool preserve = false, const QSet<int>* restore = nullptr) {
     QSignalBlocker block(channels);
-    QSet<int> checked;
-    for (int i = 0; i < channels->count(); ++i) {
-      if (channels->item(i)->checkState() == Qt::Checked) { checked.insert(i); }
-    }
+    const auto checked = restore ? *restore : preserve ? checkedChannels() : QSet<int>{};
     channels->clear();
     QListWidgetItem* first_available = nullptr;
     bool has_visible = false;
     const auto* capture = selected();
     const auto* other = matched();
-    const bool position = capture && capture->label.contains(u"position"_s);
+    const bool live = view != View::Playback;
+    const bool position = !live && capture && capture->label.contains(u"position"_s);
     for (const auto& signal : wave::signalsInfo()) {
       auto* item = new QListWidgetItem(SignalName(signal.name), channels);
       item->setData(Qt::UserRole, signal.unit);
       item->setData(Qt::AccessibleTextRole, (item->text() + u' ' + signal.unit).trimmed());
       item->setToolTip(signal.name);
-      const bool available = capture && (!capture->series(signal.signal).isEmpty()
-                                        || (other && !other->series(signal.signal).isEmpty()));
+      const bool available = live || (capture && (!capture->series(signal.signal).isEmpty()
+                                               || (other && !other->series(signal.signal).isEmpty())));
       item->setFlags(available ? Qt::ItemIsEnabled | Qt::ItemIsUserCheckable : Qt::NoItemFlags);
       const bool preferred = position
           ? signal.signal == wave::Signal::Position || signal.signal == wave::Signal::Velocity
               || signal.signal == wave::Signal::VelocityRef || signal.signal == wave::Signal::PositionError
           : signal.signal == wave::Signal::Iq || signal.signal == wave::Signal::IqRef
               || signal.signal == wave::Signal::Id;
-      const bool visible = preserve ? checked.contains(channels->count() - 1) : preferred;
+      const bool visible = preserve || restore ? checked.contains(channels->count() - 1) : preferred;
       item->setCheckState(available && visible ? Qt::Checked : Qt::Unchecked);
       if (available && !first_available) first_available = item;
       has_visible |= available && visible;
     }
-    if (!preserve && !has_visible && first_available) first_available->setCheckState(Qt::Checked);
+    if (!preserve && !restore && !has_visible && first_available) first_available->setCheckState(Qt::Checked);
     refreshPlot(!preserve);
   }
 
@@ -267,6 +376,7 @@ struct WavePage::State {
   }
 
   void applyRun(wave::Run run, bool as_candidate) {
+    returnToPlayback();
     error->hide();
     if (as_candidate) {
       candidate = std::move(run);
@@ -314,6 +424,12 @@ WavePage::WavePage(QWidget* parent) : QWidget(parent), state_(std::make_unique<S
   title->setObjectName(u"title"_s);
   toolbar->addWidget(title);
   toolbar->addStretch();
+  s.live_button = new QPushButton(u"实时示波"_s);
+  s.live_button->setObjectName(u"waveLive"_s);
+  toolbar->addWidget(s.live_button);
+  s.replay_button = new QPushButton(u"录波回放"_s);
+  s.replay_button->setObjectName(u"waveReplay"_s);
+  toolbar->addWidget(s.replay_button);
   // 基线与候选按钮共用创建流程；候选菜单多一项清除动作，且在基线就绪前保持禁用。
   auto addOpen = [this, toolbar](const QString& label, bool candidate) {
     auto* button = new QToolButton;
@@ -343,12 +459,14 @@ WavePage::WavePage(QWidget* parent) : QWidget(parent), state_(std::make_unique<S
       state_->clear->setEnabled(false);
       state_->candidate_button = button;
       button->setEnabled(false);
+    } else {
+      state_->baseline_button = button;
     }
   };
   addOpen(u"打开基线"_s, false);
   addOpen(u"叠加候选"_s, true);
-  auto* demo = new QPushButton(u"模型演示"_s);
-  toolbar->addWidget(demo);
+  s.demo_button = new QPushButton(u"模型演示"_s);
+  toolbar->addWidget(s.demo_button);
   layout->addLayout(toolbar);
   s.baseline_text = new ElidedLabel;
   s.baseline_text->setObjectName(u"waveBaselineSource"_s);
@@ -357,6 +475,7 @@ WavePage::WavePage(QWidget* parent) : QWidget(parent), state_(std::make_unique<S
   s.candidate_text->setObjectName(u"waveCandidateSource"_s);
   s.candidate_text->setFullText(u"尚未叠加"_s);
   auto* files = new QFrame;
+  s.sources = files;
   files->setObjectName(u"waveTools"_s);
   auto* sources = new QHBoxLayout(files);
   sources->setContentsMargins(16, 10, 16, 10);
@@ -379,7 +498,8 @@ WavePage::WavePage(QWidget* parent) : QWidget(parent), state_(std::make_unique<S
   s.error->hide();
   layout->addWidget(s.error);
   auto* controls = new QHBoxLayout;
-  controls->addWidget(Text(u"动作"_s));
+  s.action_label = Text(u"动作"_s);
+  controls->addWidget(s.action_label);
   s.actions = new QComboBox;
   s.actions->setObjectName(u"waveAction"_s);
   s.actions->setMinimumWidth(160);
@@ -391,8 +511,8 @@ WavePage::WavePage(QWidget* parent) : QWidget(parent), state_(std::make_unique<S
   s.status = new ElidedLabel(Qt::ElideRight);
   s.status->setObjectName(u"waveAlignment"_s);
   controls->addWidget(s.status, 1);
-  auto* reset = new QPushButton(u"复位视图"_s);
-  controls->addWidget(reset);
+  s.reset_button = new QPushButton(u"复位视图"_s);
+  controls->addWidget(s.reset_button);
   layout->addLayout(controls);
   auto* splitter = new QSplitter;
   auto* sidebar = new QWidget;
@@ -419,8 +539,18 @@ WavePage::WavePage(QWidget* parent) : QWidget(parent), state_(std::make_unique<S
   // 勾选变化只增删通道，保留当前缩放窗口和游标；切换动作才会复位视图。
   connect(s.channels, &QListWidget::itemChanged, this, [this] { state_->refreshPlot(false); });
   connect(s.actions, &QComboBox::currentIndexChanged, this, [this] { state_->rebuildChannels(); });
-  connect(reset, &QPushButton::clicked, s.plot, &WavePlot::resetView);
-  connect(demo, &QPushButton::clicked, this, [this] { openDemo(); });
+  connect(s.reset_button, &QPushButton::clicked, s.plot, &WavePlot::resetView);
+  connect(s.demo_button, &QPushButton::clicked, this, [this] { openDemo(); });
+  connect(s.live_button, &QPushButton::clicked, this, [this] {
+    const auto& control = state_->view == State::View::Live ? state_->stop_live : state_->start_live;
+    if (control) { control(); }
+  });
+  connect(s.replay_button, &QPushButton::clicked, this, [this] { state_->returnToPlayback(); });
+  s.live_timer = new QTimer(this);
+  s.live_timer->setInterval(kLiveRepaintIntervalMs);
+  connect(s.live_timer, &QTimer::timeout, this, [this] {
+    if (state_->live_dirty && isVisible()) { state_->refreshLivePlot(); }
+  });
   // 清除候选时保留基线仍有样点的已勾选通道。
   connect(s.clear, &QAction::triggered, this, [this] {
     state_->candidate.reset();
@@ -428,6 +558,7 @@ WavePage::WavePage(QWidget* parent) : QWidget(parent), state_(std::make_unique<S
     state_->clear->setEnabled(false);
     state_->rebuildChannels(true);
   });
+  s.updateControls();
   s.rebuildChannels();
   setAppearance(AppearanceTheme{});
 }
@@ -442,6 +573,77 @@ void WavePage::setAppearance(const AppearanceTheme& theme) {
   s.channel_delegate->setAppearance(theme);
   s.channels->viewport()->update();
   s.plot->setAppearance(theme);
+}
+
+void WavePage::setLiveControls(std::function<void()> start, std::function<void()> stop) {
+  state_->start_live = std::move(start);
+  state_->stop_live = std::move(stop);
+}
+
+void WavePage::setLiveAvailable(bool available) {
+  state_->live_available = available;
+  state_->updateControls();
+}
+
+void WavePage::beginLive(double tick_hz, unsigned decimation) {
+  auto& s = *state_;
+  const bool from_playback = s.view == State::View::Playback;
+  if (from_playback) { s.playback_checks = s.checkedChannels(); }
+  s.view = State::View::Live;
+  s.live_tick_hz = tick_hz;
+  s.live_decimation = decimation;
+  s.last_live_tick.reset();
+  s.elapsed_live_ticks = 0;
+  s.missing_live_samples = 0;
+  s.live_samples.clear();
+  s.error->hide();
+  s.updateControls();
+  s.rebuildChannels(!from_playback);
+  s.live_timer->start();
+}
+
+void WavePage::appendLiveSample(const QJsonObject& row) {
+  auto& s = *state_;
+  if (s.view != State::View::Live) { return; }
+  const auto tick = static_cast<quint32>(row.value(u"tick").toDouble());
+  const auto cycle = static_cast<quint32>(row.value(u"cycle").toDouble());
+  bool gap = false;
+  if (s.last_live_tick) {
+    // 用无符号差值展开板上 32 位计数器的回绕，不用串口到达时刻推测时间轴。
+    s.elapsed_live_ticks += tick - *s.last_live_tick;
+    const quint32 cycles = cycle - s.last_live_cycle;
+    gap = cycles != s.live_decimation;
+    if (cycles > s.live_decimation) { s.missing_live_samples += (cycles - 1) / s.live_decimation; }
+  }
+  s.last_live_tick = tick;
+  s.last_live_cycle = cycle;
+  State::LiveSample sample{static_cast<double>(s.elapsed_live_ticks) / s.live_tick_hz, {}, gap};
+  sample.values.reserve(wave::signalsInfo().size());
+  for (const auto& signal : wave::signalsInfo()) {
+    const auto value = row.value(signal.name);
+    sample.values.append(value.isBool() ? (value.toBool() ? 1.0 : 0.0)
+                                        : value.toDouble(std::numeric_limits<double>::quiet_NaN()));
+  }
+  const double cutoff = sample.time - kLiveWindowSeconds;
+  s.live_samples.push_back(std::move(sample));
+  while (s.live_samples.size() > kMaxLiveSamples || s.live_samples.front().time < cutoff) {
+    s.live_samples.pop_front();
+  }
+  s.live_dirty = true;
+}
+
+void WavePage::endLive(const QString& reason) {
+  auto& s = *state_;
+  if (s.view == State::View::Live) {
+    s.view = State::View::Stopped;
+    s.live_timer->stop();
+    s.updateControls();
+    s.refreshLivePlot();
+  }
+  if (!reason.isEmpty()) {
+    s.error->setText(reason);
+    s.error->show();
+  }
 }
 
 bool WavePage::openBaseline(const QString& path) { return state_->open(path, false); }

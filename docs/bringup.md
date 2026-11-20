@@ -66,13 +66,19 @@
 | `pwm <A占空比> <B占空比> <C占空比> <毫秒>` | 直接 PWM 测试。占空比取 `min_duty` 至 `1 - min_duty`，时长为 1 至 10000 ms 的整数，到期自动关桥。 |
 | `cal <动作>`、`cal status` | 启动有时限的带电校准，或读取最近一次 R 标定的低、高两档完整窗口。标定动作见[单轴校准](calibration.md#执行单项校准)。 |
 | `inject <故障>` | 输出运行时注入一次缺采样（`adc`）、缺编码器读数（`spi`）、计算超期（`overrun`）或软件 break（`break`）。 |
-| `trace arm <分频>`、`trace start <分频>` | 等待下一次接受的 `iq`、`move`、`velocity`、`torque_ff`、`stop`、`estop`、`pwm` 或 `cal` 动作再录波，或从下一拍开始录波。分频为 1 至 10000，每隔指定的控制周期数保存一个样本。 |
-| `trace get <索引>` | 等 `status.trace_ready` 为 `1` 后，读取 0 至 63 号样本。 |
+| `trace arm <分频>`、`trace start <分频>` | 从下一次接受的运动或输出命令开始发送，或从下一拍开始发送。分频可请求 1 至 10000，实际值至少为 400。应答返回 `trace`、`decimation` 和 `tick_hz`。 |
+| `trace stop` | 停止实时发送或取消等待触发的录波。可重复调用。 |
 | `table <表名> <索引>` | 读取 `encoder` 或 `cogging` 表中 0 至 255 号量化节点及尺度。 |
 
 UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、运动和力矩设定，以及心跳，会刷新时限。单独查询状态时，时限照常递减。校准和直接 PWM 测试分别使用校准总时限和指定时长。校零或校准结果尚待应用时，等前台处理完再启动下一次动作。
 
 #### 读取采样与录波
+
+`info.trace_stream=1` 表示支持实时发送。UART 逐行返回数据，JSON 是命令应答，以 `@` 开头的行是录波样本。样本行由 `@`、88 个 Base64 字符及 LF 组成。解码后的前 64 字节含小端 `tick`、`cycle`、13 个 IEEE 754 单精度信号和 4 个单字节状态标志。后 2 字节是前 64 字节的 CRC-16/CCITT-FALSE，小端序。主机可用无符号时钟差恢复 `tick` 回绕，并用 `cycle` 差与实际分频比较来标记丢帧。
+
+浮点信号依次为 `ia`、`ib`、`id`、`iq`、`iq_ref`、`da`、`db`、`dc`、`position`、`velocity`、`velocity_ref`、`acceleration_ref`、`position_error`。标志依次为 `state`、`fault`、`voltage_limited`、`current_limited`。
+
+固件只保留最新待发样本，命令应答优先使用串口。收到 `trace stop` 后停止推送。旧固件的板上录波则在 `status.trace_ready=1` 后，通过 `trace get <索引>` 读取 0 至 63 号样本。
 
 - `position_whole + position_turn` 是由单圈编码器展开的机械多圈位置，`velocity` 的单位为圈/s。编码器连续性中断或重新配置后，位置起点会重建。用 `position_valid` 和 `continuity_losses` 判断这一段多圈位置能否继续使用。
 - `raw_valid` 表示原始转换有效，`current_valid` 表示标定后的电流可用，`adc_range` 是配置的 ADC 码线性窗。C 相原始数据只在关桥时更新。关桥与采样边界见[板卡与固件参考](hardware-reference.md#采样与-pwm-时序)。

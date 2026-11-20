@@ -1,3 +1,7 @@
+/** @file cli.cpp
+ *  @brief 工作台命令行入口与串口收发。
+ */
+
 #include "cli.hpp"
 
 #include <QCommandLineParser>
@@ -7,6 +11,9 @@
 #include <algorithm>
 #include <cmath>
 #include <csignal>
+#include <utility>
+
+#include "wave_stream.hpp"
 
 namespace bench {
 // 信号处理器只能置位；std::signal 上下文里不能做 I/O 或加锁。
@@ -44,11 +51,20 @@ void Console::open(const QString& name) {
   port_.clear();
 }
 Row Console::exchange(const QString& command, int timeoutMs) {
-  return exchangeLine(port_, command, timeoutMs);
+  return exchangeLine(port_, command, timeoutMs, collectingTrace_ ? &traceSamples_ : nullptr);
 }
-Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs) {
-  // 上传被中断后仍需发出 cfg abort 丢弃暂存记录，因此该命令不受中断标志影响。
-  if (command != "cfg abort") {
+void Console::beginTraceStream() {
+  traceSamples_.clear();
+  collectingTrace_ = true;
+}
+Rows Console::takeTraceStream() {
+  collectingTrace_ = false;
+  return std::exchange(traceSamples_, {});
+}
+Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs, Rows* samples) {
+  // 中断后仍须尝试清理板上配置暂存和录波流。
+  const bool cleanup = command == "cfg abort" || command == "trace stop";
+  if (!cleanup) {
     checkInterrupted();
   }
   const auto packet = command.toLatin1() + '\n';
@@ -65,7 +81,7 @@ Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs) {
     }
   }
   while (remaining() > 0) {
-    if (command != "cfg abort") {
+    if (!cleanup) {
       checkInterrupted();
     }
     if (port.canReadLine()) {
@@ -73,6 +89,12 @@ Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs) {
       const auto line = port.readLine(4097);
       if (!line.endsWith('\n')) {
         fail(command + ": response too long");
+      }
+      if (line.startsWith('@')) {
+        if (samples) {
+          if (auto sample = wave::decodeTraceStream(line)) { samples->append(*sample); }
+        }
+        continue;
       }
       const auto reply = QJsonValue::fromJson(line);
       if (!reply.isObject()) {

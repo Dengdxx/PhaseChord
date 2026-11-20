@@ -48,8 +48,9 @@ if(WIN32)
     set_property(TARGET Qwt::Qwt PROPERTY INTERFACE_COMPILE_DEFINITIONS QWT_DLL)
 endif()
 
-add_library(wave_data STATIC wave_data.cpp wave_export.cpp)
+add_library(wave_data STATIC wave_data.cpp wave_export.cpp wave_stream.cpp)
 target_include_directories(wave_data PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_include_directories(wave_data PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../phasechord")
 target_link_libraries(wave_data PUBLIC Qt6::Core)
 
 add_library(workbench_appearance STATIC appearance.cpp)

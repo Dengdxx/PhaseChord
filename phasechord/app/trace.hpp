@@ -1,5 +1,13 @@
+/** @file trace.hpp
+ *  @brief 实时录波的抽点、待发样本和帧编码。
+ */
+
 #pragma once
 #include "app/axis_controller.hpp"
+#include "communication/trace_stream_wire.h"
+
+#include <cstring>
+#include <limits>
 
 namespace phasechord {
 // 单个录波样本。tick 为 ADC 触发的 TIM2 捕获值，cycle 为 PWM 周期计数。
@@ -13,44 +21,113 @@ struct TraceRecord {
   // state/fault 保存 AxisState/AxisFault 的数值，限幅标志同样取自轴状态缓存。
   uint8_t state, fault, voltage_limited, current_limited;
 };
-// 64 点一次性录波：Arm 后按固定间隔保存样本，装满即停止，可逐条读出。
-// Sample 由采样中断调用；前台访问该对象时须持有 G431_ControlLock。
-class TraceCapture {
+
+// 按本拍的板层采样和轴缓存生成同一时刻的样本。
+inline TraceRecord MakeTraceRecord(const G431_Snapshot& sample, const AxisStatus& axis) {
+  const auto& c = axis.current;
+  return {sample.current_tick, sample.cycle, sample.phase[0].amps,
+    sample.phase[1].amps, c.id_a, c.iq_a, c.iq_target_a, c.duty_a, c.duty_b, c.duty_c,
+    axis.position.fractional_turns, axis.position.velocity_turns_s,
+    axis.reference_velocity_turns_s, axis.reference_acceleration_turns_s2, axis.following_position_error_turns,
+    static_cast<uint8_t>(axis.state), static_cast<uint8_t>(axis.fault),
+    static_cast<uint8_t>(c.voltage_limited), static_cast<uint8_t>(c.current_limited)};
+}
+
+// 串口发送忙时只保留最新一条待发送样本。Sample 由采样中断调用，
+// 前台修改配置、触发和取样须持有 G431_ControlLock。
+class TraceStream {
  public:
-  static constexpr unsigned kSize = 64;
-  // decimation 为每多少个控制周期存一点（1 表示每个周期都存），范围 1–10000。
-  // wait_for_command 为 true 时从 Trigger 后的首个控制周期开始，否则从下个控制周期开始。
-  // 已有活动采集时返回 false；等待触发期间仍可重新 Arm，并丢弃上一轮未读数据。
-  bool Arm(unsigned decimation, bool wait_for_command) {
-    if (decimation == 0 || decimation > 10000 || active_) { return false; }
-    decimation_ = decimation; skip_ = 0; count_ = 0;
-    waiting_ = wait_for_command; active_ = !wait_for_command; return true;
+  // 40 kHz 下最多 100 帧/s，按 90 字节 8N1 计算占 90 kbit/s，为命令应答留余量。
+  static constexpr unsigned kMinDecimation = 400;
+  static constexpr unsigned kMaxDecimation = 10000;
+
+  // decimation 为每多少个控制周期发布一点，范围 1–10000；小于链路允许值时上调。
+  // wait_for_command 为 true 时等待 Trigger，否则从下一拍开始。有效请求替换旧发送状态。
+  bool Start(unsigned decimation, bool wait_for_command) {
+    if (decimation == 0 || decimation > kMaxDecimation) { return false; }
+    decimation_ = decimation < kMinDecimation ? kMinDecimation : decimation;
+    skip_ = 0;
+    pending_ = false;
+    waiting_ = wait_for_command;
+    active_ = !wait_for_command;
+    return true;
   }
-  // 只对等待触发的采集有效；已开始或已结束的采集调用无副作用。
+  // 只唤醒等待触发的发送，首样本取随后第一个控制周期。
   void Trigger() { if (waiting_) { waiting_ = false; active_ = true; } }
-  // 在采样中断按抽点比例写入；缓冲写满后自动停止，避免覆盖未读数据。
+  // 取消继续采样和未交给发送层的样本，已开始的 DMA 帧由发送层发完。
+  void Stop() { active_ = waiting_ = false; pending_ = false; }
+
   void Sample(const G431_Snapshot& sample, const AxisStatus& axis) {
-    if (!active_ || skip_++ % decimation_) { return; }
-    const auto& c = axis.current;
-    records_[count_++] = {sample.current_tick, sample.cycle, sample.phase[0].amps,
-      sample.phase[1].amps, c.id_a, c.iq_a, c.iq_target_a, c.duty_a, c.duty_b, c.duty_c,
-      axis.position.fractional_turns, axis.position.velocity_turns_s,
-      axis.reference_velocity_turns_s, axis.reference_acceleration_turns_s2, axis.following_position_error_turns,
-      static_cast<uint8_t>(axis.state), static_cast<uint8_t>(axis.fault),
-      static_cast<uint8_t>(c.voltage_limited), static_cast<uint8_t>(c.current_limited)};
-    if (count_ == kSize) { active_ = false; }
+    if (!active_) { return; }
+    if (skip_ != 0) { --skip_; return; }
+    skip_ = decimation_ - 1;
+    latest_ = MakeTraceRecord(sample, axis);
+    pending_ = true;
   }
-  // 仅在采集完成（既不活动也不等待）后按下标读取；否则返回 false，不修改 out。
-  bool Read(unsigned index, TraceRecord& out) const {
-    if (active_ || waiting_ || index >= count_) { return false; }
-    out = records_[index]; return true;
+
+  // 取出后清除待发送标记；无新样本时返回 false，不修改 out。
+  bool Take(TraceRecord& out) {
+    if (!pending_) { return false; }
+    out = latest_;
+    pending_ = false;
+    return true;
   }
-  unsigned count() const { return count_; }
-  // true 表示本轮采集已结束且至少有一个样本，可以开始 Read。
-  bool ready() const { return !active_ && !waiting_ && count_ != 0; }
+  unsigned decimation() const { return decimation_; }
+  // 前台可在锁外窥视此标记，实际取样仍须加锁。
+  bool pending() const { return pending_; }
+
  private:
-  TraceRecord records_[kSize]{};
-  unsigned count_ = 0, decimation_ = 1, skip_ = 0;
+  TraceRecord latest_{};
+  unsigned decimation_ = kMinDecimation, skip_ = 0;
   bool active_ = false, waiting_ = false;
+  volatile bool pending_ = false;
 };
+
+// 编码一个可直接交给 DMA 的帧，不附加 NUL。缓冲不足时返回 0，不修改缓冲。
+inline size_t EncodeTraceStreamFrame(const TraceRecord& record, char* frame, size_t capacity) {
+  static_assert(sizeof(TraceRecord) == TRACE_STREAM_PAYLOAD_SIZE && offsetof(TraceRecord, ia) == 8 &&
+                offsetof(TraceRecord, state) == 60);
+  static_assert(sizeof(float) == sizeof(uint32_t) && std::numeric_limits<float>::is_iec559);
+  if (capacity < TRACE_STREAM_FRAME_SIZE) { return 0; }
+
+  uint8_t payload[TRACE_STREAM_PAYLOAD_SIZE + 2];
+  const auto put_word = [&payload](size_t offset, uint32_t value) {
+    for (unsigned i = 0; i < 4; ++i) { payload[offset + i] = static_cast<uint8_t>(value >> (8 * i)); }
+  };
+  put_word(0, record.tick);
+  put_word(4, record.cycle);
+  constexpr float TraceRecord::* fields[] = {
+    &TraceRecord::ia, &TraceRecord::ib, &TraceRecord::id, &TraceRecord::iq, &TraceRecord::iq_ref,
+    &TraceRecord::da, &TraceRecord::db, &TraceRecord::dc, &TraceRecord::position, &TraceRecord::velocity,
+    &TraceRecord::reference_velocity, &TraceRecord::reference_acceleration, &TraceRecord::position_error};
+  size_t offset = 8;
+  for (const auto member : fields) {
+    uint32_t bits;
+    std::memcpy(&bits, &(record.*member), sizeof(bits));
+    put_word(offset, bits);
+    offset += 4;
+  }
+  payload[60] = record.state;
+  payload[61] = record.fault;
+  payload[62] = record.voltage_limited;
+  payload[63] = record.current_limited;
+  const uint16_t crc = TraceStream_Crc16(payload, TRACE_STREAM_PAYLOAD_SIZE);
+  payload[64] = static_cast<uint8_t>(crc);
+  payload[65] = static_cast<uint8_t>(crc >> 8);
+
+  static_assert(sizeof(payload) % 3 == 0 && TRACE_STREAM_ENCODED_SIZE == sizeof(payload) / 3 * 4);
+  constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  char* out = frame;
+  *out++ = '@';
+  for (size_t i = 0; i < sizeof(payload); i += 3) {
+    const uint32_t group = (static_cast<uint32_t>(payload[i]) << 16) |
+      (static_cast<uint32_t>(payload[i + 1]) << 8) | payload[i + 2];
+    *out++ = alphabet[group >> 18];
+    *out++ = alphabet[(group >> 12) & 63];
+    *out++ = alphabet[(group >> 6) & 63];
+    *out++ = alphabet[group & 63];
+  }
+  *out = '\n';
+  return TRACE_STREAM_FRAME_SIZE;
+}
 }  // namespace phasechord

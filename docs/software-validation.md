@@ -17,7 +17,7 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 | 校准 | `calibration` | R/L、换相、编码器、齿槽及失败退出 |
 | 轴状态与运动 | `axis_controller` | 启动、超时、故障锁存、停机、轨迹、软限位和 Iq 斜坡 |
 | 测量与时序 | `measurement`、`pwm_timing` | 电流线性窗、编码器解析、PWM 频率、死区及采样窗口计算 |
-| 参数和录波 | `config`、`config_transfer`、`trace` | 配置格式、旧版迁移、模拟擦写中断、传输和录波 |
+| 参数和录波 | `config`、`config_transfer`、`trace` | 配置格式、旧版迁移、模拟擦写中断、录波触发、分频和实时帧 |
 | 通信 | `command`、`console`、`can_protocol`、`can_transport` | 命令解析、串口及 CAN 协议和传输 |
 | 闭环模型 | `servo_plant` | 用控制器的 PWM 驱动电机模型，检查电流阶跃和正反定位 |
 
@@ -29,7 +29,7 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 
 | 改动范围 | CTest 名称 | 检查内容 |
 | --- | --- | --- |
-| 波形数据和界面 | `wave_data`、`wave_export`、`wave_plot`、`wave_page`、`workbench_gui_wave` | 录波读写、时基、游标和波形页面 |
+| 波形数据和界面 | `wave_data`、`wave_export`、`wave_plot`、`wave_page`、`workbench_gui_wave` | 实时帧解码、滚动示波、录波读写、时基和游标 |
 | 自定义配色 | `appearance`、`workbench_gui_appearance`、`wave_plot` | 外观页入口、色轮、色阶、配色保存和换色后的波形视图 |
 | CLI 和台架流程 | `workbench_cli`、`native_bench`、`bench_stages`、`cli_regressions` | 命令入口、阶段流程、模拟传输、停机和异常处理 |
 | 配置和辨识 | `config_workflow`、`identify_mechanics` | 配置备份、恢复、应用后读回和离线辨识 |

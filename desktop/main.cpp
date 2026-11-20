@@ -1,3 +1,7 @@
+/** @file main.cpp
+ *  @brief PhaseChord 工作台入口与页面集成。
+ */
+
 #include "appearance.hpp"
 #include "appearance_page.hpp"
 #include "cli/cli.hpp"
@@ -183,7 +187,18 @@ class Workbench : public WorkbenchFrame {
     pages_->addWidget(device);
     waves_ = new WavePage;
     waves_->setAppearance(appearance_);
+    waves_->setLiveControls([this] { session_.startLiveTrace(); }, [this] { session_.stopLiveTrace(); });
     pages_->addWidget(waves_);
+    connect(&session_, &SerialSession::liveTraceStarted, this, [this](double tick_hz, unsigned decimation) {
+      waves_loaded_ = true;
+      waves_->beginLive(tick_hz, decimation);
+      UpdateButtons();
+    });
+    connect(&session_, &SerialSession::liveTraceSample, waves_, &WavePage::appendLiveSample);
+    connect(&session_, &SerialSession::liveTraceEnded, this, [this](const QString& reason) {
+      waves_->endLive(reason);
+      UpdateButtons();
+    });
     connect(nav_, &QTabBar::currentChanged, this, [this](int index) {
       // 外观页的模型波形只在首次打开该页时加载。
       if (index == kAppearanceTab && !pages_->widget(index)) { AddAppearancePage(); }
@@ -524,9 +539,12 @@ class Workbench : public WorkbenchFrame {
     connect_->setEnabled(connected || !port_->currentData().toString().isEmpty());
     connect_->setText(connected ? u"断开"_s : u"连接"_s);
     refresh_->setEnabled(connected && !session_.busy());
-    read_trace_->setEnabled(real && connected && !session_.busy());
+    const bool live_supported = session_.supportsLiveTrace();
+    read_trace_->setVisible(!live_supported);
+    read_trace_->setEnabled(real && connected && !session_.busy() && !live_supported);
+    waves_->setLiveAvailable(real && connected && live_supported && (!session_.busy() || session_.liveTraceActive()));
     if (nav_->currentIndex() == kWaveTab) {
-      connection_->setText(u"录波回放"_s);
+      connection_->setText(session_.liveTraceActive() ? u"实时示波"_s : u"录波回放"_s);
       return;
     }
     connection_->setText(real ? (connected ? u"串口已连接"_s : u"串口未连接"_s) :

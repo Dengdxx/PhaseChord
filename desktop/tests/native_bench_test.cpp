@@ -1,5 +1,10 @@
+/** @file native_bench_test.cpp
+ *  @brief 台架流程与采集记录的模拟测试。
+ */
+
 // 覆盖原生台架路径：v2 配置记录往返、串口与 CAN 试验、P0–P6 阶段、超时急停及 dry-run 不访问板卡。
 #include <QCoreApplication>
+#include <QDir>
 #include <QFile>
 #include <QTemporaryDir>
 #include <QtEndian>
@@ -188,6 +193,38 @@ class MotorBoard : public Console {
               {"state", 2}};
     }
     fail("Unexpected command: " + cmd);
+  }
+};
+// 模拟新固件，以主机已收流式样本代替固定长度缓存。
+class StreamingMotorBoard : public MotorBoard {
+ public:
+  bool ended = false;
+  Row exchange(const QString& cmd, int timeout) override {
+    if (cmd == "info") {
+      auto reply = MotorBoard::exchange(cmd, timeout);
+      reply["trace_stream"] = 1;
+      return reply;
+    }
+    if (cmd.startsWith("trace arm ")) {
+      return {{"ok", true}, {"trace", "arm"}, {"decimation", 400}, {"tick_hz", 170000000}};
+    }
+    if (cmd == "trace stop") {
+      ended = true;
+      return {{"ok", true}, {"trace", "stop"}};
+    }
+    require(!cmd.startsWith("trace get "), "streaming board was queried for cached samples");
+    return MotorBoard::exchange(cmd, timeout);
+  }
+  Rows takeTraceStream() override {
+    require(ended, "host consumed trace before stopping the stream");
+    Rows rows;
+    // 800 周期样点丢失。停机点用明显不同的电流，防止混入阶跃指标。
+    for (int cycle : {0, 400, 1200, 1600, 2000}) {
+      rows.append({{"cycle", cycle}, {"tick", cycle * 8500}, {"state", cycle == 2000 ? 5 : 2},
+                   {"iq", cycle == 2000 ? 99. : cycle ? target : 0.}, {"iq_ref", target},
+                   {"id", 0}, {"da", .4}, {"db", .5}, {"dc", .6}});
+    }
+    return rows;
   }
 };
 // 完整轴状态机替身：维护模式、位置、速度、故障与录波触发，只响应台架实际会发送的命令。
@@ -607,6 +644,25 @@ void benchRuns(QTemporaryDir& tmp) {
   require(runExperiment(trial, board) == 1 && board.estopped && !board.current,
           "lost powered acknowledgement did not estop");
   require(loadJson(tmp.filePath("lost/result.json"))["result"] == "fail", "aborted result");
+  StreamingMotorBoard stream;
+  const auto streamDir = tmp.filePath("stream-trial");
+  trial.options["out"] = streamDir;
+  require(runExperiment(trial, stream) == 0 && stream.ended && !stream.estopped, "UART stream trial");
+  const auto streamed = loadJson(QDir(streamDir).filePath("result.json"));
+  const auto info = streamed["trace_actions"]["iq_negative"].toObject();
+  const auto streamedStats = streamed["metrics"]["iq_negative"].toObject();
+  require(streamed["result"] == "pending" && info["source"] == "uart_stream" && info["decimation"] == 400 &&
+              info["requested_decimation"] == 16 && info["sample_gaps"] == 1 &&
+              streamedStats["samples"] == 4 && streamedStats["iq_peak_a"] == .25 &&
+              streamedStats["iq_rise_10_90_s"].isNull(),
+          "stream trial lost resolution metadata or included stop data");
+  const auto streamRows = loadCsv(QDir(streamDir).filePath("trace.csv"));
+  require(streamRows.size() == 4 && streamRows.back()["sample"] == 4, "CSV dropped the stream discontinuity");
+  const auto streamedRun = wave::load(streamDir, error);
+  require(streamedRun && streamedRun->captures.size() == 1, "cannot import streamed wave: " + error);
+  const auto iq = streamedRun->captures.front().series(wave::Signal::Iq);
+  require(iq.size() == 5 && std::isnan(iq[2].y()),
+          "wave import lost the stream gap: " + error);
   MotorBoard uart;
   QString profile = tmp.filePath("bench.json");
   writeJson(profile,

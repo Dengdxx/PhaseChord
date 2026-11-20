@@ -1,3 +1,7 @@
+/** @file console_test.c
+ *  @brief USART1 接收、命令回复和录波发送测试。
+ */
+
 /* 控制台测试：覆盖 USART 行组装、接收错误重同步、环形缓冲溢出和超长行丢弃。 */
 #include "communication/console.h"
 #include "usart.h"
@@ -9,6 +13,7 @@ UART_HandleTypeDef huart1 = {HAL_UART_STATE_READY, HAL_UART_STATE_READY};
 static uint8_t *receive_byte;
 static unsigned commands;
 static unsigned interrupt_after;
+static unsigned trace_pending;
 static uint32_t primask;
 static char executed[80];
 static char transmitted[768];
@@ -40,6 +45,14 @@ void Axis_Command(const char *line, char *reply, size_t capacity) {
   memcpy(executed, line, strlen(line) + 1U);
   memcpy(reply, "OK\r\n", sizeof("OK\r\n"));
   ++commands;
+}
+size_t Axis_TraceStreamFrame(char *frame, size_t capacity) {
+  const char sample[] = "@sample\n";
+  if (!trace_pending) { return 0; }
+  assert(capacity >= sizeof(sample) - 1U);
+  --trace_pending;
+  memcpy(frame, sample, sizeof(sample) - 1U);
+  return sizeof(sample) - 1U;
 }
 static void feed(const char *text) {
   while (*text) {
@@ -90,5 +103,23 @@ int main(void) {
   feed("\n");
   Console_Poll();
   assert(commands == 3 && strstr(transmitted, "\"ok\":false") != 0);
+  complete_tx();
+
+  /* 空闲时插发录波；命令积压时先发回复，帧未结束前不得覆盖 DMA 缓冲。 */
+  trace_pending = 1;
+  feed("status\n");
+  Console_Poll();
+  assert(commands == 4 && trace_pending == 1 && strcmp(transmitted, "OK\r\n") == 0);
+  Console_Poll();
+  assert(commands == 4 && trace_pending == 1 && strcmp(transmitted, "OK\r\n") == 0);
+  complete_tx();
+  Console_Poll();
+  assert(trace_pending == 0 && strcmp(transmitted, "@sample\n") == 0);
+  feed("status\n");
+  Console_Poll();
+  assert(commands == 4 && strcmp(transmitted, "@sample\n") == 0);
+  complete_tx();
+  Console_Poll();
+  assert(commands == 5 && strcmp(transmitted, "OK\r\n") == 0);
   return 0;
 }

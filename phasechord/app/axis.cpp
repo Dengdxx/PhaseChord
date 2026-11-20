@@ -1,3 +1,7 @@
+/** @file axis.cpp
+ *  @brief 轴控制、板层交互及对外命令。
+ */
+
 #include "app/axis.h"
 #include "app/axis_controller.hpp"
 #include "app/config_transfer.hpp"
@@ -19,7 +23,7 @@ namespace {
 phasechord::AxisConfig config;
 phasechord::ConfigTransfer config_transfer;
 phasechord::AxisController axis;
-phasechord::TraceCapture trace;
+phasechord::TraceStream trace;
 bool started, config_loaded, config_error, zero_requested;
 const phasechord::ConfigFlashIo flash{nullptr, ConfigFlash_Read, ConfigFlash_Erase, ConfigFlash_Program};
 
@@ -43,17 +47,15 @@ const phasechord::ConfigFlashIo flash{nullptr, ConfigFlash_Read, ConfigFlash_Era
 struct Observation {
   G431_Snapshot sample;
   phasechord::AxisStatus axis;
-  unsigned trace_count;
-  bool fresh, trace_ready;
+  bool fresh;
 };
-// 前台一致性快照：在控制锁内拷贝板层采样、轴状态和录波计数，锁外判断新鲜度。
+// 前台一致性快照：在控制锁内拷贝板层采样和轴状态，锁外判断新鲜度。
 Observation Observe() {
   Observation o{};
   const uint32_t mask = G431_ControlLock();
   G431_IO_GetSnapshot(&o.sample);
   static_assert(sizeof(phasechord::AxisStatus) % 4 == 0 && alignof(phasechord::AxisStatus) >= 4);
   G431_CopyAligned(&o.axis, &axis.status(), sizeof(o.axis));
-  o.trace_count = trace.count(); o.trace_ready = trace.ready();
   const uint32_t now = TIM2->CNT;
   G431_ControlUnlock(mask);
   // 距最近一次触发达到 3 个 PWM 周期即视为采集中断。
@@ -259,6 +261,16 @@ extern "C" void G431_IO_OnSample(const G431_Snapshot* sample) {
   trace.Sample(*sample, axis.status());
 }
 
+extern "C" size_t Axis_TraceStreamFrame(char* frame, size_t capacity) {
+  if (capacity < TRACE_STREAM_FRAME_SIZE || !trace.pending()) { return 0; }
+  phasechord::TraceRecord record;
+  const uint32_t mask = G431_ControlLock();
+  const bool available = trace.Take(record);
+  G431_ControlUnlock(mask);
+  // 校验和编码在锁外执行，控制中断可抢占前台。
+  return available ? phasechord::EncodeTraceStreamFrame(record, frame, capacity) : 0;
+}
+
 // STATUS 由 CAN 层回报状态，不进入控制器，因此不会刷新远程命令时限。
 extern "C" bool Axis_CanCommand(uint8_t opcode, float value) {
   phasechord::AxisRequest r{phasechord::AxisRequestKind::kHeartbeat};
@@ -304,12 +316,12 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
   switch (c.kind) {
     case COMMAND_HELP:
       std::snprintf(reply, capacity,
-        "{\"ok\":true,\"commands\":\"info status zero gain get set save load defaults start current|position ready current|position|r|l|commutation|encoder|cogging reference turns motion torque_ff Nm iq move velocity stop estop clear ping pwm a b c ms cal status|r|l|commutation|encoder|cogging inject adc|spi|overrun|break trace arm|start|get n table encoder|cogging n\"}\n");
+        "{\"ok\":true,\"commands\":\"info status zero gain get set save load defaults start current|position ready current|position|r|l|commutation|encoder|cogging reference turns motion torque_ff Nm iq move velocity stop estop clear ping pwm a b c ms cal status|r|l|commutation|encoder|cogging inject adc|spi|overrun|break trace arm|start n, trace stop, table encoder|cogging n\"}\n");
       return;
     case COMMAND_INFO: {
       const auto* uid = reinterpret_cast<volatile const uint32_t*>(UID_BASE);
       std::snprintf(reply, capacity,
-        "{\"ok\":true,\"fw\":3,\"device_id\":%lu,\"sysclk_hz\":%lu,\"tick_hz\":%u,\"board_uid\":\"%08lx%08lx%08lx\"}\n",
+        "{\"ok\":true,\"fw\":4,\"trace_stream\":1,\"device_id\":%lu,\"sysclk_hz\":%lu,\"tick_hz\":%u,\"board_uid\":\"%08lx%08lx%08lx\"}\n",
         (unsigned long)DBGMCU->IDCODE,(unsigned long)SystemCoreClock,G431_TIM2_HZ,
         (unsigned long)uid[0],(unsigned long)uid[1],(unsigned long)uid[2]);
       return;
@@ -335,7 +347,7 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
         "\"id\":%.5f,\"iq\":%.5f,\"iq_ref\":%.5f,\"vd\":%.5f,\"vq\":%.5f,\"voltage_limited\":%u,\"current_limited\":%u,"
         "\"cal_progress\":%.4f,\"cal_failure\":%u,\"adc_errors\":%lu,\"spi_errors\":%lu,\"timing_errors\":%lu,\"parity_errors\":%lu,\"magnet_errors\":%lu,"
         "\"isr_cycles\":%lu,\"max_isr_cycles\":%lu,\"deadline_margin\":%lu,\"min_deadline_margin\":%lu,\"overruns\":%lu,"
-        "\"uart_errors\":%lu,\"can_errors\":%lu,\"continuity_losses\":%lu,\"trace_count\":%u,\"trace_ready\":%u,"
+        "\"uart_errors\":%lu,\"can_errors\":%lu,\"continuity_losses\":%lu,"
         "\"fault_cycle\":%lu,\"fault_tick\":%lu,\"fault_ia\":%.5f,\"fault_ib\":%.5f,\"fault_encoder\":%u}\n",
         phasechord::AxisStateName(a.state),(unsigned)a.fault,(unsigned)s.fault,started,config_loaded,config_error,
         (unsigned long)s.cycle,(unsigned long)s.current_tick,s.pwm_enabled,s.pwm_armed,o.fresh,
@@ -355,7 +367,7 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
         (unsigned long)s.max_isr_cycles,(unsigned long)s.deadline_margin_ticks,
         (unsigned long)s.min_deadline_margin_ticks,(unsigned long)s.overruns,
         (unsigned long)Console_RxErrors(),(unsigned long)Can_Errors(),(unsigned long)a.continuity_losses,
-        o.trace_count,o.trace_ready,(unsigned long)a.fault_cycle,(unsigned long)a.fault_tick,
+        (unsigned long)a.fault_cycle,(unsigned long)a.fault_tick,
         (double)a.fault_ia,(double)a.fault_ib,a.fault_encoder);
       return;
     }
@@ -454,24 +466,24 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
       else if(!std::strcmp(c.name,"break")) ok=G431_IO_InjectFault(G431_INJECT_BREAK);
       break;
     case COMMAND_TRACE: {
-      if(!Integer(c.values[0],10000)) break;
-      const unsigned n=(unsigned)c.values[0];
-      phasechord::TraceRecord record;
-      if(!std::strcmp(c.name,"arm") || !std::strcmp(c.name,"start")) {
-        const uint32_t mask=G431_ControlLock();
-        ok=trace.Arm(n,!std::strcmp(c.name,"arm"));
-        G431_ControlUnlock(mask);
-      } else if(!std::strcmp(c.name,"get")) { ok=trace.Read(n,record); }
-      if(ok && !std::strcmp(c.name,"get")) {
-        std::snprintf(reply,capacity,
-          "{\"ok\":true,\"tick\":%lu,\"cycle\":%lu,\"ia\":%.6f,\"ib\":%.6f,\"id\":%.6f,\"iq\":%.6f,\"iq_ref\":%.6f,\"da\":%.6f,\"db\":%.6f,\"dc\":%.6f,\"position\":%.7f,\"velocity\":%.6f,\"velocity_ref\":%.6f,\"acceleration_ref\":%.6f,\"position_error\":%.7f,\"state\":%u,\"fault\":%u,\"voltage_limited\":%u,\"current_limited\":%u}\n",
-          (unsigned long)record.tick,(unsigned long)record.cycle,(double)record.ia,(double)record.ib,
-          (double)record.id,(double)record.iq,(double)record.iq_ref,(double)record.da,(double)record.db,
-          (double)record.dc,(double)record.position,(double)record.velocity,
-          (double)record.reference_velocity,(double)record.reference_acceleration,(double)record.position_error,
-          record.state,record.fault,record.voltage_limited,record.current_limited); return;
-      }
-      break;
+      if (!Integer(c.values[0], phasechord::TraceStream::kMaxDecimation)) { break; }
+      const bool arm = std::strcmp(c.name, "arm") == 0;
+      if (!arm && std::strcmp(c.name, "start") != 0) { break; }
+      const uint32_t mask = G431_ControlLock();
+      ok = trace.Start(static_cast<unsigned>(c.values[0]), arm);
+      const unsigned decimation = trace.decimation();
+      G431_ControlUnlock(mask);
+      if (!ok) { break; }
+      std::snprintf(reply, capacity, "{\"ok\":true,\"trace\":\"%s\",\"decimation\":%u,\"tick_hz\":%u}\n",
+        c.name, decimation, (unsigned)G431_TIM2_HZ);
+      return;
+    }
+    case COMMAND_TRACE_STOP: {
+      const uint32_t mask = G431_ControlLock();
+      trace.Stop();
+      G431_ControlUnlock(mask);
+      std::snprintf(reply, capacity, "{\"ok\":true,\"trace\":\"stop\"}\n");
+      return;
     }
     case COMMAND_TABLE: {
       if(!Integer(c.values[0],255)) break;

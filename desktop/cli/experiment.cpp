@@ -1,3 +1,7 @@
+/** @file experiment.cpp
+ *  @brief 台架试验的命令调度、采集和结果输出。
+ */
+
 #include "experiment.hpp"
 
 #include <QDateTime>
@@ -79,21 +83,55 @@ void Experiment::power(QString cmd) {
   powered = true;
   call(cmd);
 }
-void Experiment::abort() {
-  if (!powered) {
-    return;
-  }
-  // 先停本机心跳；急停只尽力写出，不代表固件已执行。
-  nextPing = -1;
-  if (can) {
-    try {
-      can->send(CAN_ESTOP);
-    } catch (const std::exception& e) {
-      note(QString("CAN estop: ") + e.what());
+// 相邻设备周期跨过的分频点记入 CSV 序号，导入时保留断点。
+static qint64 appendStreamTrace(Rows& destination, const Rows& rows, const QString& label, int decimation) {
+  qint64 sequence = 0, gaps = 0;
+  quint32 previous = 0;
+  for (auto row : rows) {
+    const auto cycle = quint32(row["cycle"].toInteger());
+    const quint32 delta = cycle - previous;
+    if (sequence && decimation > 0 && delta != quint32(decimation)) {
+      const auto missing = delta ? std::max(1u, (delta - 1) / quint32(decimation)) : 1u;
+      sequence += missing;
+      gaps += missing;
     }
+    row["label"] = label;
+    row["sample"] = sequence++;
+    destination.append(row);
+    previous = cycle;
   }
-  note(port.emergencyStop() ? "Sent UART estop after abort. Verify bridge outputs are off."
-                            : "UART estop write failed. Use the bench cutoff.");
+  return gaps;
+}
+void Experiment::abort() {
+  if (powered) {
+    // 先停本机心跳；急停只尽力写出，不代表固件已执行。
+    nextPing = -1;
+    if (can) {
+      try {
+        can->send(CAN_ESTOP);
+      } catch (const std::exception& e) {
+        note(QString("CAN estop: ") + e.what());
+      }
+    }
+    note(port.emergencyStop() ? "Sent UART estop after abort. Verify bridge outputs are off."
+                              : "UART estop write failed. Use the bench cutoff.");
+  }
+  if (!streamLabel_.isEmpty()) {
+    try {
+      // 急停先写出。其应答可能仍在接收队列，停止录波只尽力执行。
+      port.exchange("trace stop", 100);
+    } catch (const std::exception& e) {
+      note(QString("Trace stop: ") + e.what());
+    }
+    const auto rows = port.takeTraceStream();
+    if (!rows.isEmpty()) {
+      const auto gaps = appendStreamTrace(traceRows, rows, streamLabel_, streamDecimation_);
+      actions[streamLabel_] = Row{{"source", "uart_stream"}, {"aborted", true},
+                                  {"decimation", streamDecimation_}, {"requested_decimation", requestedDecimation_},
+                                  {"sample_gaps", gaps}};
+    }
+    streamLabel_.clear();
+  }
 }
 Row Experiment::wait(QString label, Predicate done, double timeout, bool allowFault) {
   auto deadline = seconds() + timeout;
@@ -157,7 +195,76 @@ void Experiment::start(QString mode) {
   ping();
   wait("start_" + mode, [&](const Row& r) { return r["state"] == mode && flag(r, "pwm"); }, 1);
 }
+void Experiment::armTrace(const QString& label, int decimation) {
+  const auto command = "trace arm " + QString::number(decimation);
+  if (!streamsTrace()) {
+    call(command);
+    return;
+  }
+  streamLabel_ = label;
+  requestedDecimation_ = decimation;
+  streamDecimation_ = 0;
+  port.beginTraceStream();
+  const auto reply = call(command);
+  if (reply["trace"] != "arm" || value(reply, "tick_hz") != value(info, "tick_hz")) {
+    fail(label + ": unexpected trace acknowledgement or timer frequency");
+  }
+  const double actual = number(reply["decimation"], "trace decimation", decimation, 10000);
+  if (std::floor(actual) != actual) {
+    fail(label + ": invalid trace decimation");
+  }
+  streamDecimation_ = int(actual);
+}
+
+// 流持续到主机停发请求，试验指标只使用触发动作的状态和保持窗口。
+static Rows streamActionRows(const Rows& raw, const Row& action, double hz) {
+  const auto command = action["command"].toString();
+  const bool stop = command == "stop";
+  // 数值为串口样本中的 AxisState。
+  const int state = command.startsWith("pwm ") ? 1 : command.startsWith("iq ") ? 2 :
+                    command.startsWith("move ") ? 3 : stop ? 5 : -1;
+  const double duration = action["hold_s"].toDouble(infinity);
+  Rows rows;
+  quint64 elapsed = 0;
+  quint32 previous = 0;
+  for (qsizetype i = 0; i < raw.size(); ++i) {
+    const auto& row = raw[i];
+    const auto tick = quint32(row["tick"].toInteger());
+    if (i) { elapsed += quint32(tick - previous); }
+    previous = tick;
+    if (elapsed / hz > duration) { break; }
+    const int observed = row["state"].toInt(-1);
+    if (stop && observed == 0) {
+      rows.append(row);
+      break;
+    }
+    if (state < 0 || observed == state) { rows.append(row); }
+  }
+  return rows;
+}
+
 Rows Experiment::trace(QString label, Row action) {
+  if (streamsTrace()) {
+    if (streamLabel_ != label) { fail(label + ": trace was not armed"); }
+    if (call("trace stop")["trace"] != "stop") { fail(label + ": unexpected trace stop acknowledgement"); }
+    const auto rows = streamActionRows(port.takeTraceStream(), action, value(info, "tick_hz"));
+    streamLabel_.clear();
+    const auto gaps = appendStreamTrace(traceRows, rows, label, streamDecimation_);
+    const bool limited = streamDecimation_ > requestedDecimation_ || gaps != 0;
+    action["source"] = "uart_stream";
+    action["decimation"] = streamDecimation_;
+    action["requested_decimation"] = requestedDecimation_;
+    action["sample_gaps"] = gaps;
+    action["resolution_limited"] = limited;
+    actions[label] = action;
+    if (rows.isEmpty()) { fail(label + ": no trace samples in the action window"); }
+    check(label + "_trace_samples", rows.size() >= 2, rows.size());
+    if (limited) {
+      pending(label + "_trace_resolution", "UART sampling interval or gaps limit transient evidence");
+    }
+    metrics[label] = traceMetrics(rows, value(info, "tick_hz"));
+    return rows;
+  }
   const auto s = wait(label, [](const Row& r) { return flag(r, "trace_ready"); }, 2);
   int count = int(number(s.value("trace_count"), "trace_count", 0, 64));
   Rows rows;
@@ -245,9 +352,9 @@ int runExperiment(const Arguments& a, Console& port) {
       }
       auto d = a.has("trace-decimation") ? a.numeric("trace-decimation", 1, 500) : 16;
       auto hold = a.numeric("hold-s", .2, 5);
-      // 离线只排除连 40 kHz 都放不下的录波；实机再用当前 PWM 周期核对。
-      if (std::floor(d) != d || 63 * d > hold * 40000) {
-        throw UsageError("Trace does not fit the hold interval");
+      // 是否要求固定点数取决于实机录波协议，连接后再核对保持窗口。
+      if (std::floor(d) != d) {
+        throw UsageError("Trace decimation must be integral");
       }
       settings["trace_decimation"] = d;
       settings["amps"] = amps;

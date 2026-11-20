@@ -1,3 +1,7 @@
+/** @file serial_session.hpp
+ *  @brief 工作台串口会话接口和信号。
+ */
+
 #pragma once
 
 #include <QByteArray>
@@ -19,6 +23,7 @@ class SerialSession : public QObject {
   enum class Source { Serial, Calibrated, Replacement };
 
   explicit SerialSession(QObject* parent = nullptr);
+  ~SerialSession() override;
   // 关闭现有连接后切换来源；模拟来源不需要 open，connected() 直接为 true。
   void select(Source source);
   // 用设备名 port 以 115200 8N1、无流控打开真实串口，替换已有连接并清空收发缓冲区。
@@ -32,6 +37,13 @@ class SerialSession : public QObject {
   // 先查询 info/status，再按采样顺序读取缓存。完整读回时发出 traceDownloaded；
   // 前提不满足、应答无效或传输中断时发出 traceDownloadFailed。
   void downloadTrace();
+  // 开始实时示波。仅在支持流式录波的真实串口已连接且空闲时受理。
+  // 板卡确认后发出 liveTraceStarted，随后逐条上报有效样本。
+  void startLiveTrace();
+  // 停止示波。若有查询在途，则在该应答后优先发停止命令。
+  void stopLiveTrace();
+  bool supportsLiveTrace() const { return live_trace_supported_; }
+  bool liveTraceActive() const { return live_trace_active_; }
   // 真实来源取决于端口是否打开；模拟来源始终视为已连接。
   bool connected() const;
   // 一轮查询或录波下载尚未结束，包括两次请求之间等待调度的间隙。
@@ -48,6 +60,12 @@ class SerialSession : public QObject {
   void traceDownloaded(double tick_hz, const QJsonArray& rows);
   // 本次录波未完成；message 为原因，界面直接显示。
   void traceDownloadFailed(const QString& message);
+  // tick_hz 为板端计时频率，decimation 为板卡确认的实际采样分频。
+  void liveTraceStarted(double tick_hz, unsigned decimation);
+  // 串口校验成功的一点实时录波。cycle 可用于发现中间缺失的帧。
+  void liveTraceSample(const QJsonObject& row);
+  // 主动停止时 reason 为空；未开始或通信中断时提供界面提示。
+  void liveTraceEnded(const QString& reason);
 
  private:
   // 取 pending_ 队首发送；队列空时结束 busy 状态，录波则发出完成信号。
@@ -56,6 +74,9 @@ class SerialSession : public QObject {
   void receive(const QByteArray& bytes);
   // 终止当前会话：取消录波、关闭串口并上报 disconnected。
   void fail(const QString& message);
+  void closePort(const QString& message);
+  void stopTraceOnClose();
+  void liveTraceReply(const QString& action, const QJsonObject& object);
   // 处理录波应答。请求被拒或必需字段无效时丢弃整轮记录。
   void traceReply(const QString& action, const QJsonObject& object);
   // 作废进行中的录波并上报原因；未在录波时无动作。
@@ -77,6 +98,8 @@ class SerialSession : public QObject {
   // 一轮查询或录波进行中。
   bool busy_ = false;
   bool downloading_trace_ = false;
+  bool live_trace_supported_ = false;
+  bool live_trace_active_ = false;
   // 来自 info 的 TIM2 计时频率。
   double trace_tick_hz_ = 0;
   QJsonArray trace_rows_;

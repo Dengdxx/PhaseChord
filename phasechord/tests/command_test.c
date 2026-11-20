@@ -1,3 +1,7 @@
+/** @file command_test.c
+ *  @brief 文本命令语法与边界校验测试。
+ */
+
 /* 命令解析测试：覆盖分词、参数个数、有限数值、增益相序与非法输入拒绝。 */
 #include "communication/command.h"
 #include <assert.h>
@@ -14,6 +18,9 @@ int main(void) {
   assert(Command_Parse("torque_ff nan").kind == COMMAND_INVALID);
   assert(Command_Parse("torque_ff -0.1").kind == COMMAND_FEEDFORWARD);
   assert(Command_Parse("motion").kind == COMMAND_MOTION);
+  assert(Command_Parse("trace stop").kind == COMMAND_TRACE_STOP);
+  const Command trace = Command_Parse("trace arm 400");
+  assert(trace.kind == COMMAND_TRACE && strcmp(trace.name, "arm") == 0 && trace.values[0] == 400.0f);
   const Command ready = Command_Parse("ready commutation");
   assert(ready.kind == COMMAND_READY && strcmp(ready.name, "commutation") == 0);
   Command c = Command_Parse("gain c -0.0081");

@@ -66,7 +66,7 @@ phasechord.exe --cli gain --zero build/bench/P1-zero/status.csv --known build/be
 
 1. 用独立力矩基准测得电机轴 Kt，按相电流峰值填写。核实机械方向、行程、位置增益、速度和力矩限值。按夹具可用行程选择 `p4.move_turns`、`p4.speed_turns_s`、`p4.hold_s` 和判定阈值，确保正反位置区间与后续持续转动均有机械余量。
 2. 以 `--power` 运行 P4。检查位置保持漂移、正反相对移动、正反低速和停止后切换到零电流模式时的 Iq 峰值。用独立的角度与速度基准核对方向、跨圈连续性和跟踪误差。另选一轮在驻留时施加已知小外扰，记录最大偏差、恢复时间和残余误差。
-3. 需要辨识机械参数或对照位置跟踪时，将 `p4.move_trace_decimation` 设为 1 至 500 的整数。正、反位置移动各记录 64 点，标签为 `position_forward` 和 `position_reverse`。记录包含 `velocity_ref`、`acceleration_ref` 和 `position_error`。设为 0 时跳过移动录波。分析方法见[惯量与摩擦辨识](mechanics.md)。
+3. 需要辨识机械参数或对照位置跟踪时，将 `p4.move_trace_decimation` 设为 1 至 500 的整数。实时串口录波的实际分频至少为 400，记录长度取决于动作时长与有效样本数。正、反位置移动的标签为 `position_forward` 和 `position_reverse`。记录包含 `velocity_ref`、`acceleration_ref` 和 `position_error`。设为 0 时跳过移动录波。分析方法见[惯量与摩擦辨识](mechanics.md)。
 
 对照轨迹或惯量前馈时，保持负载和轨迹限值一致，用 `compare --action-label` 选择同一方向的标签。
 
@@ -101,7 +101,7 @@ phasechord.exe --cli gain --zero build/bench/P1-zero/status.csv --known build/be
 | --- | --- |
 | `result.json` | 查看 `checks`、`error`、`metrics`、`events` 以及本轮读回的 `runtime_parameters`。 |
 | `status.csv` | 按主机时间和工况标签查看状态、累计错误和多圈位置。多圈位置为 `position_whole` 加 `position_turn`。 |
-| `trace.csv` | 用板上 `tick` 和 `info.tick_hz` 分析最多 64 点的单次触发录波。相邻时间差须处理 32 位回绕。`position` 是单圈值。 |
+| `trace.csv` | 用板上 `tick` 和 `info.tick_hz` 分析按动作分组的录波。相邻时间差须处理 32 位回绕。实时记录的采样间隔与丢样见 `trace_actions`。`position` 是单圈值。 |
 | `tables.csv`、`can.csv` | 分别保存补偿表的量化值、尺度和解码值，以及 CAN 请求的应答。 |
 
 CSV 有对应数据时才生成。可用 `phasechord.exe --cli analyze build/bench/P3-001/trace.csv` 查看各动作的录波统计。默认时基为 170 MHz，使用其他时基时，用 `--tick-hz` 指定计数频率（Hz）。将实际测值、仪表波形、测量条件和判定与对应的试验目录一起归档。

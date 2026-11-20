@@ -1,3 +1,7 @@
+/** @file wave_page_test.cpp
+ *  @brief 波形页的录波回放与实时示波测试。
+ */
+
 // 覆盖波形页：基线与候选的打开/匹配、动作与通道选择、模型演示来源标识及失败时保持现状。
 #include "wave_page.hpp"
 
@@ -5,17 +9,22 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QDir>
+#include <QEventLoop>
 #include <QFile>
+#include <QJsonObject>
 #include <QLabel>
 #include <QListWidget>
 #include <QPen>
+#include <QPushButton>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QToolButton>
 
 #include <qwt_plot.h>
 #include <qwt_plot_curve.h>
 #include <qwt_text.h>
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
@@ -61,6 +70,24 @@ QString Detail(const WavePage& page, const QString& name) {
   auto* label = page.findChild<QLabel*>(name);
   Require(label != nullptr, "missing page label");
   return label->toolTip();
+}
+
+void WaitForLivePaint() {
+  QEventLoop loop;
+  QTimer::singleShot(75, &loop, &QEventLoop::quit);
+  loop.exec();
+}
+
+QwtPlotCurve* IqCurve(const WavePage& page) {
+  for (auto* curve : Curves(page)) {
+    if (curve->title().text() == u"Iq 电流"_s) { return curve; }
+  }
+  return nullptr;
+}
+
+QJsonObject LiveRow(quint32 tick, quint32 cycle, double iq) {
+  return {{u"tick"_s, static_cast<qint64>(tick)}, {u"cycle"_s, static_cast<qint64>(cycle)},
+          {u"iq"_s, iq}, {u"iq_ref"_s, 1.0}, {u"id"_s, 0.0}};
 }
 }
 
@@ -163,5 +190,55 @@ int main(int argc, char** argv) {
   Require(actions->currentText().contains(u"触发源未知"_s) && CandidateCount(page) == 0,
           "unknown board triggers treated as identical actions");
   Require(Detail(page, u"waveAlignment"_s).contains(u"触发源未知"_s), "unknown trigger not explained");
+
+  Require(page.openBaseline(base_dir) && page.openCandidate(candidate_dir), "restore playback before live view");
+  actions->setCurrentIndex(actions->findData(u"iq_negative/1"_s));
+  reference = nullptr;
+  for (int i = 0; i < channels->count(); ++i) {
+    if (channels->item(i)->toolTip() == u"iq_ref"_s) { reference = channels->item(i); }
+  }
+  Require(reference != nullptr, "playback reference channel");
+  reference->setCheckState(Qt::Unchecked);
+  const auto saved_playback = Snapshot(page);
+  auto* live = page.findChild<QPushButton*>(u"waveLive"_s);
+  auto* replay = page.findChild<QPushButton*>(u"waveReplay"_s);
+  auto* error = page.findChild<QLabel*>(u"waveError"_s);
+  Require(live && replay && error && !live->isEnabled() && replay->isHidden(), "live controls before connection");
+  int starts = 0;
+  int stops = 0;
+  page.setLiveControls([&starts] { ++starts; }, [&stops] { ++stops; });
+  page.setLiveAvailable(true);
+  live->click();
+  Require(starts == 1 && Snapshot(page) == saved_playback, "live request changed playback before acknowledgement");
+  page.endLive(u"板卡拒绝示波请求"_s);
+  Require(!error->isHidden() && Snapshot(page) == saved_playback, "live start failure was swallowed");
+  page.resize(1100, 720);
+  page.show();
+  page.beginLive(1000, 10);
+  auto* iq = IqCurve(page);
+  Require(iq && iq->dataSize() == 0 && replay->isVisible() && actions->isHidden(), "live waiting view");
+  page.appendLiveSample(LiveRow(0xfffffffaU, 0xfffffffaU, 0.25));
+  page.appendLiveSample(LiveRow(4, 4, 0.5));
+  page.appendLiveSample(LiveRow(24, 24, 0.75));
+  WaitForLivePaint();
+  Require(IqCurve(page) == iq && iq->dataSize() == 4, "live repaint rebuilt the curve or lost a gap");
+  Require(iq->sample(0) == QPointF(0, 0.25) && iq->sample(1) == QPointF(0.01, 0.5) &&
+              std::isnan(iq->sample(2).y()) && iq->sample(3) == QPointF(0.03, 0.75),
+          "live wraps or missing samples changed the time axis");
+  Require(Detail(page, u"waveAlignment"_s).contains(u"缺失 1"_s), "missing live sample not reported");
+
+  for (quint32 tick = 34; tick <= 6024; tick += 10) { page.appendLiveSample(LiveRow(tick, tick, 1.0)); }
+  live->click();
+  Require(stops == 1, "live stop command not requested");
+  page.endLive({});
+  Require(IqCurve(page) == iq && iq->dataSize() <= 501 && iq->sample(0).x() >= 1.0 &&
+              iq->sample(iq->dataSize() - 1).x() == 6.03,
+          "live stop did not retain only the rolling host window");
+  const auto frozen = Snapshot(page);
+  page.appendLiveSample(LiveRow(6034, 6034, 2.0));
+  Require(Snapshot(page) == frozen, "sample after stopping modified frozen view");
+  replay->click();
+  Require(stops == 1 && actions->isVisible() && actions->currentData() == u"iq_negative/1"_s &&
+              Snapshot(page) == saved_playback, "return from live did not restore loaded playback and its channels");
   std::puts("wave page checks passed");
 }

@@ -1,4 +1,10 @@
+/** @file serial_session.cpp
+ *  @brief 工作台串口查询、实时示波和旧录波读取。
+ */
+
 #include "serial_session.hpp"
+
+#include "wave_stream.hpp"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -12,6 +18,8 @@ namespace {
 constexpr qsizetype kMaxReplyBytes = 4096;
 // 单条请求的等待上限，超时按断线处理并关闭会话。
 constexpr int kWireTimeoutMs = 750;
+const auto kLiveStart = u"trace start 400"_s;
+const auto kLiveStop = u"trace stop"_s;
 
 // 应答没有请求 ID，用字段形态筛掉与当前请求不符的残留行。
 bool Matches(const QString& action, const QJsonObject& object) {
@@ -24,6 +32,10 @@ bool Matches(const QString& action, const QJsonObject& object) {
   if (action.startsWith(u"trace get "_s)) {
     return object.value(u"tick"_s).isDouble() && object.value(u"cycle"_s).isDouble()
         && object.value(u"state"_s).isDouble();
+  }
+  if (action == kLiveStart || action == kLiveStop) {
+    return object.value(u"ok"_s).isBool() && (!object.value(u"ok"_s).toBool() ||
+        object.value(u"trace"_s).toString() == (action == kLiveStart ? u"start"_s : u"stop"_s));
   }
   const auto ready = object.value(u"ready"_s);
   const auto ok = object.value(u"ok"_s);
@@ -56,6 +68,8 @@ SerialSession::SerialSession(QObject* parent) : QObject(parent) {
   });
 }
 
+SerialSession::~SerialSession() { stopTraceOnClose(); }
+
 void SerialSession::select(Source source) {
   // 先结束旧会话，避免模拟应答或残留数据落进新的来源状态。
   close();
@@ -80,19 +94,34 @@ bool SerialSession::open(const QString& port) {
   return true;
 }
 
-void SerialSession::close() {
+void SerialSession::close() { closePort(u"串口已关闭。"_s); }
+
+void SerialSession::stopTraceOnClose() {
+  if ((live_trace_active_ || awaiting_ == kLiveStart) && port_.isOpen()) {
+    // 用户关闭工作台或断开端口时尽力停止发送；板卡重连后也会清理旧的流。
+    port_.write("trace stop\n");
+    port_.flush();
+  }
+}
+
+void SerialSession::closePort(const QString& message) {
+  const bool ending_live = live_trace_active_ || awaiting_ == kLiveStart;
   // 递增 generation_ 使已排入事件循环的延迟回调失效，随后清空在途状态。
   ++generation_;
+  stopTraceOnClose();
   timeout_.stop();
   pending_.clear();
   awaiting_.clear();
   buffer_.clear();
+  live_trace_active_ = false;
+  live_trace_supported_ = false;
   port_.close();
   if (busy_) {
     busy_ = false;
     emit busyChanged(false);
   }
   abortTrace(u"录波读取已取消，连接已关闭。"_s);
+  if (ending_live) { emit liveTraceEnded(message); }
 }
 
 bool SerialSession::connected() const {
@@ -114,6 +143,10 @@ void SerialSession::downloadTrace() {
         : busy_ ? u"当前查询尚未完成，请稍后读取录波。"_s : u"请先连接板卡串口。"_s);
     return;
   }
+  if (live_trace_supported_) {
+    emit traceDownloadFailed(u"当前固件采用实时示波，请打开波形分析开始采集。"_s);
+    return;
+  }
   downloading_trace_ = true;
   trace_tick_hz_ = 0;
   trace_rows_ = {};
@@ -121,6 +154,59 @@ void SerialSession::downloadTrace() {
   busy_ = true;
   emit busyChanged(true);
   sendNext();
+}
+
+void SerialSession::startLiveTrace() {
+  if (!live_trace_supported_ || !port_.isOpen()) {
+    emit liveTraceEnded(u"请连接支持实时示波的板卡。"_s);
+    return;
+  }
+  if (live_trace_active_ || awaiting_ == kLiveStart) { return; }
+  if (busy_) {
+    emit liveTraceEnded(u"板卡查询尚未完成。"_s);
+    return;
+  }
+  pending_.append(kLiveStart);
+  busy_ = true;
+  emit busyChanged(true);
+  sendNext();
+}
+
+void SerialSession::stopLiveTrace() {
+  if (!live_trace_active_ || awaiting_ == kLiveStop || pending_.contains(kLiveStop)) { return; }
+  pending_.prepend(kLiveStop);
+  if (!busy_) {
+    busy_ = true;
+    emit busyChanged(true);
+    sendNext();
+  }
+}
+
+void SerialSession::liveTraceReply(const QString& action, const QJsonObject& object) {
+  if (!object.value(u"ok"_s).toBool()) {
+    if (action == kLiveStart) {
+      emit liveTraceEnded(u"板卡拒绝开始示波：%1"_s.arg(object.value(u"error"_s).toString()));
+    } else {
+      fail(u"板卡未能停止实时示波。"_s);
+    }
+    return;
+  }
+  if (action == kLiveStop) {
+    if (live_trace_active_) {
+      live_trace_active_ = false;
+      emit liveTraceEnded({});
+    }
+    return;
+  }
+  const double tick_hz = object.value(u"tick_hz"_s).toDouble();
+  const int decimation = object.value(u"decimation"_s).toInt();
+  // 确认时序无效时仍需停止板上的流，避免继续接收无法绘图的数据。
+  live_trace_active_ = true;
+  if (!std::isfinite(tick_hz) || tick_hz <= 0 || decimation <= 0 || decimation > 10000) {
+    fail(u"板卡返回的示波时基无效。"_s);
+    return;
+  }
+  emit liveTraceStarted(tick_hz, static_cast<unsigned>(decimation));
 }
 
 void SerialSession::abortTrace(const QString& message) {
@@ -191,15 +277,15 @@ void SerialSession::sendNext() {
     return;
   }
   awaiting_ = pending_.takeFirst();
-  // info/status/trace get 是原样命令；动作查询需加 ready 前缀。
+  // info/status 和 trace 是原样命令；动作查询需加 ready 前缀。
   const QString command = awaiting_ == u"info"_s || awaiting_ == u"status"_s ||
-      awaiting_.startsWith(u"trace get "_s) ?
+      awaiting_.startsWith(u"trace "_s) ?
       awaiting_ : u"ready "_s + awaiting_;
-  buffer_.clear();
+  if (!live_trace_active_) { buffer_.clear(); }
   timeout_.start(kWireTimeoutMs);
   if (source_ == Source::Serial) {
-    // 发送新请求前丢弃等待期间积压的字节，避免用旧应答匹配新请求。
-    port_.readAll();
+    // 普通查询丢弃旧应答。示波时应保留积压字节及未成行的样本。
+    if (!live_trace_active_) { port_.readAll(); }
     const QByteArray frame = command.toUtf8() + '\n';
     if (port_.write(frame) != frame.size()) { fail(u"串口写入失败。"_s); }
     return;
@@ -217,13 +303,28 @@ void SerialSession::sendNext() {
 }
 
 void SerialSession::receive(const QByteArray& bytes) {
-  if (awaiting_.isEmpty()) { return; }
+  if (awaiting_.isEmpty() && !live_trace_active_) { return; }
   buffer_ += bytes;
   qsizetype end = buffer_.indexOf('\n');
   while (end >= 0) {
     if (end > kMaxReplyBytes) { fail(u"串口返回超过协议长度。"_s); return; }
     const auto line = buffer_.left(end).trimmed();
     buffer_.remove(0, end + 1);
+    if (line.startsWith('@')) {
+      if (live_trace_active_) {
+        if (const auto sample = wave::decodeTraceStream(line)) {
+          const auto generation = generation_;
+          emit liveTraceSample(*sample);
+          if (generation != generation_) { return; }
+        }
+      }
+      end = buffer_.indexOf('\n');
+      continue;
+    }
+    if (awaiting_.isEmpty()) {
+      end = buffer_.indexOf('\n');
+      continue;
+    }
     const auto document = QJsonDocument::fromJson(line);
     // 拒绝录波请求的应答可能缺少 Matches 所需字段，单独接收以便报告固件给出的原因。
     const bool rejected = downloading_trace_ && document.isObject()
@@ -232,15 +333,22 @@ void SerialSession::receive(const QByteArray& bytes) {
       timeout_.stop();
       const auto action = awaiting_;
       awaiting_.clear();
-      buffer_.clear();  // 丢弃同批剩余行，避免被当作下一请求的应答。
-      if (downloading_trace_) { traceReply(action, document.object()); }
-      else { emit reply(action, document.object()); }
       const auto generation = generation_;
+      const auto object = document.object();
+      if (source_ == Source::Serial && action == u"info"_s && !live_trace_supported_ &&
+          object.value(u"trace_stream"_s).toInt() == 1) {
+        live_trace_supported_ = true;
+        // 上次物理断线可能来不及发停止命令，首次识别板卡后清理旧流。
+        pending_.prepend(kLiveStop);
+      }
+      if (action == kLiveStart || action == kLiveStop) { liveTraceReply(action, object); }
+      else if (downloading_trace_) { traceReply(action, object); }
+      else { emit reply(action, object); }
+      if (generation != generation_) { return; }
       // 回到事件循环再发下一条，避免在 readyRead 回调里重入写串口。
       QTimer::singleShot(0, this, [this, generation] {
         if (generation == generation_ && busy_ && awaiting_.isEmpty()) { sendNext(); }
       });
-      return;
     }
     end = buffer_.indexOf('\n');
   }
@@ -249,7 +357,7 @@ void SerialSession::receive(const QByteArray& bytes) {
 
 void SerialSession::fail(const QString& message) {
   abortTrace(message);
-  close();  // 应答不带请求 ID，真实串口超时后必须重开才能继续。
+  closePort(message);  // 应答不带请求 ID，真实串口超时后必须重开才能继续。
   emit disconnected(message);
 }
 

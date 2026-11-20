@@ -8,7 +8,7 @@
 2. 串口命令 `iq` 转为 `kCurrentTarget` 请求。`Dispatch` 在控制锁内取得板层快照，再调用 `AxisController::Request`。轴需已进入电流模式，目标绝对值不得超过 `current_limit_a`。启动电流模式由轴和板层共同检查。[`axis.cpp`](../phasechord/app/axis.cpp)、[`axis_controller.cpp`](../phasechord/app/axis_controller.cpp)
 3. TIM1 触发 A、B 相电流采样，TIM2 捕获采样时刻。ADC 中断路径读取电流和编码器，生成板层快照并调用 `G431_IO_OnSample`。[`g431_io.c`](../phasechord/board/g431_io.c)、[采样与 PWM 时序](hardware-reference.md#采样与-pwm-时序)
 4. `AxisController::Step` 更新位置估计，检查采样和故障，再按 `iq_slew_a_s` 推进电流目标并计算方向性电流限值。`Servo::StepCurrent` 使用采样时刻的角度做 Park 变换，使用 PWM 生效区间中点的角度做逆变换，得到占空比。[位置估计器](position-estimator-source.md)、[伺服模块](servo-source.md)
-5. `G431_IO_OnSample` 请求板层使能或提交 PWM。如果板层拒绝，轴控制器锁存故障并关桥。录波在板层处理后记录本拍状态。TIM2 的截止检查独立于下一次采样，硬件 break 可直接关断 PWM。[`axis.cpp`](../phasechord/app/axis.cpp)、[`g431_io.c`](../phasechord/board/g431_io.c)
+5. `G431_IO_OnSample` 请求板层使能或提交 PWM。如果板层拒绝，轴控制器锁存故障并关桥。启用录波时，在板层处理后按分频发布本拍状态，最多保留一个待发样本。UART 在前台编码并通过 DMA 发送，命令回复优先。TIM2 的截止检查独立于下一次采样，硬件 break 可直接关断 PWM。[`axis.cpp`](../phasechord/app/axis.cpp)、[`g431_io.c`](../phasechord/board/g431_io.c)、[`console.c`](../phasechord/communication/console.c)
 
 电流环随 PWM 采样运行。在位置模式中，外环平均每 1 ms 运行一次，按实际间隔积分。速度指令复用位置外环，推进位置目标。电流以 A 表示，机械位置和速度分别以电机轴圈和圈/s 表示。参数单位和边界见[配置格式](config-format.md)。
 

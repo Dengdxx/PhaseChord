@@ -1,3 +1,7 @@
+/** @file command.c
+ *  @brief 串口文本命令的解析和参数检查。
+ */
+
 #include "communication/command.h"
 #include <ctype.h>
 #include <math.h>
@@ -30,6 +34,10 @@ Command Command_Parse(const char *line) {
     memcpy(tokens[count++], token, (size_t)n + 1U);
   }
   if (!count) { return c; }
+  if (count == 2 && !strcmp(tokens[0], "trace") && !strcmp(tokens[1], "stop")) {
+    c.kind = COMMAND_TRACE_STOP;
+    return c;
+  }
   struct Entry { const char *name; CommandKind kind; unsigned names, numbers; };
   /* 命令表：names 为名称参数个数，numbers 为随后的数值参数个数；
    * 个数必须完全相等，缺参或多参都算无效。名称按大小写精确匹配。 */

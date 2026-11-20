@@ -1,3 +1,7 @@
+/** @file wave_plot.cpp
+ *  @brief Qwt 波形绘制、滚动窗口和游标。
+ */
+
 #include "wave_plot.hpp"
 
 #include "appearance.hpp"
@@ -45,6 +49,7 @@ const std::array<QColor, 8> kChannelColors{
 // 游标竖线与其顶端的 A/B 标签使用同一颜色。
 const std::array<QColor, 2> kCursorColors{QColor("#7f2651"), QColor("#155b41")};
 const QColor kAnnotationColor("#65584a");
+const QString kPlotGestures = u"单击设置游标 A、B　·　Shift + 单击调整 B　·　滚轮缩放　·　中键拖动平移"_s;
 
 // 图例与轴标题统一按纯文本处理，避免信号名中的符号被当成富文本解析。
 QwtText PlotLabel(const QString& text, const QFont& font, const QColor& color) {
@@ -66,6 +71,55 @@ class TimeScaleDraw : public QwtScaleDraw {
  private:
   bool milliseconds_;
 };
+
+// 实时曲线常跨过丢帧或单圈位置翻转。保留同一个图元，只在绘制时按空点断开线段。
+class LiveCurve : public QwtPlotCurve {
+ public:
+  using QwtPlotCurve::QwtPlotCurve;
+
+  void setLiveSamples(const QVector<QPointF>& samples) {
+    QPointF low(std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity());
+    QPointF high(-low.x(), -low.y());
+    for (const QPointF& point : samples) {
+      if (!std::isfinite(point.y())) { continue; }
+      low = {std::min(low.x(), point.x()), std::min(low.y(), point.y())};
+      high = {std::max(high.x(), point.x()), std::max(high.y(), point.y())};
+    }
+    bounds_ = std::isfinite(low.y()) ? QRectF(low, high) : QRectF(1, 1, -2, -2);
+    setSamples(samples);
+  }
+
+  QRectF boundingRect() const override { return bounds_; }
+
+ protected:
+  void drawCurve(QPainter* painter, int style, const QwtScaleMap& x, const QwtScaleMap& y,
+                 const QRectF& canvas, int from, int to) const override {
+    while (from <= to) {
+      while (from <= to && !std::isfinite(sample(from).y())) { ++from; }
+      int end = from;
+      while (end <= to && std::isfinite(sample(end).y())) { ++end; }
+      if (end > from) {
+        QwtPlotCurve::drawCurve(painter, end - from == 1 ? Dots : style, x, y, canvas, from, end - 1);
+      }
+      from = end;
+    }
+  }
+
+ private:
+  QRectF bounds_;
+};
+
+void ConfigureCurve(QwtPlotCurve* curve, const QColor& color, Qt::PenStyle pen_style, bool discrete) {
+  curve->setPen(color, 1.6, pen_style);
+  curve->setLegendAttribute(QwtPlotCurve::LegendShowLine);
+  curve->setLegendIconSize(QSize(19, 8));
+  curve->setRenderHint(QwtPlotItem::RenderAntialiased);
+  if (discrete) {
+    // 离散量用阶梯线，避免状态码被连成斜线而看不出跳变时刻。
+    curve->setStyle(QwtPlotCurve::Steps);
+    curve->setCurveAttribute(QwtPlotCurve::Inverted);
+  }
+}
 
 // 从按 x 升序排列的样点中查找离 time 最近的点。时间均为秒，返回值借用 samples 内的元素。
 // within_range 为 true 时供游标读数使用，超出首末样点范围即返回 nullptr，缺测点交给读数逻辑处理。
@@ -144,6 +198,7 @@ struct WavePlot::State {
   struct Curve {
     QwtPlotCurve* item;
     qsizetype color_index;
+    qsizetype source_index = -1;
   };
 
   // 一张分图承载同单位、同离散性的全部通道，游标竖线随图创建。
@@ -155,6 +210,7 @@ struct WavePlot::State {
     QwtPlotGrid* grid;
     std::array<QwtPlotMarker*, 2> markers{};
     QVector<Curve> curves;
+    std::optional<bool> milliseconds;
   };
 
   explicit State(WavePlot* owner);
@@ -179,6 +235,8 @@ struct WavePlot::State {
   double full_max = 1.0;
   double view_min = 0.0;
   double view_max = 1.0;
+  bool showing_live = false;
+  bool live_running = false;
   Qt::MouseButton drag_button = Qt::NoButton;
   Cursor drag_cursor = A;
   double drag_origin = 0.0;
@@ -214,7 +272,7 @@ WavePlot::State::State(WavePlot* owner) {
   layout->addWidget(plot_scroll, 1);
 
   // 手势提示须与 eventFilter 中各事件分支保持一致。
-  interaction = new QLabel(u"单击设置游标 A、B　·　Shift + 单击调整 B　·　滚轮缩放　·　中键拖动平移"_s, owner);
+  interaction = new QLabel(kPlotGestures, owner);
   interaction->setObjectName(u"waveGestureHint"_s);
   interaction->setWordWrap(true);
   layout->addWidget(interaction);
@@ -254,6 +312,9 @@ WavePlot::WavePlot(QWidget* parent) : QWidget(parent), state_(std::make_unique<S
 WavePlot::~WavePlot() = default;
 
 void WavePlot::setChannels(QVector<WavePlotChannel> channels, bool reset_view) {
+  state_->showing_live = false;
+  state_->live_running = false;
+  state_->interaction->setText(kPlotGestures);
   state_->channels = std::move(channels);
   if (reset_view) {
     state_->cursor_time = {};
@@ -264,6 +325,38 @@ void WavePlot::setChannels(QVector<WavePlotChannel> channels, bool reset_view) {
   } else {
     state_->setTimeRange(state_->view_min, state_->view_max);
   }
+}
+
+void WavePlot::setLiveWindow(QVector<WavePlotChannel> channels, double start_s, double end_s, bool running) {
+  auto& state = *state_;
+  const bool same_layout = state.showing_live && std::equal(
+      channels.cbegin(), channels.cend(), state.channels.cbegin(), state.channels.cend(),
+      [](const WavePlotChannel& first, const WavePlotChannel& second) {
+        return first.colorIndex == second.colorIndex && first.name == second.name &&
+               first.unit == second.unit && first.discrete == second.discrete;
+      });
+  const bool follow = running || state.live_running || !state.showing_live;
+  if (!state.showing_live || (running && !state.live_running)) {
+    state.cursor_time = {};
+    state.drag_button = Qt::NoButton;
+  }
+  state.showing_live = true;
+  state.live_running = running;
+  state.channels = std::move(channels);
+  state.interaction->setText(running ? u"跟随最新样点 · 停止示波后可测量与缩放"_s : kPlotGestures);
+  if (!same_layout) {
+    state.rebuild(this);
+  } else {
+    for (const auto& plot : state.plots) {
+      for (const auto& curve : plot.curves) {
+        static_cast<LiveCurve*>(curve.item)->setLiveSamples(state.channels[curve.source_index].baseline);
+      }
+    }
+    if (follow) { state.updateReadouts(); }
+  }
+  state.full_min = start_s;
+  state.full_max = end_s;
+  state.setTimeRange(follow ? start_s : state.view_min, follow ? end_s : state.view_max);
 }
 
 void WavePlot::resetView() {
@@ -335,7 +428,7 @@ void WavePlot::State::rebuild(WavePlot* owner) {
   double maximum = -minimum;
   for (qsizetype index = 0; index < channels.size(); ++index) {
     const WavePlotChannel& channel = channels[index];
-    if (channel.baseline.empty() && channel.candidate.empty()) {
+    if (!showing_live && channel.baseline.empty() && channel.candidate.empty()) {
       continue;
     }
     auto group = std::find_if(plots.begin(), plots.end(), [&channel](const Plot& plot) {
@@ -382,12 +475,20 @@ void WavePlot::State::rebuild(WavePlot* owner) {
       group = plots.end() - 1;
     }
 
-    bool needsLegendEntry = true;
-    const bool hasCandidate = std::any_of(channel.candidate.cbegin(), channel.candidate.cend(),
-                                          [](const QPointF& point) { return std::isfinite(point.y()); });
     const auto color_index = (channel.colorIndex >= 0 ? channel.colorIndex : index) %
                              static_cast<qsizetype>(kChannelColors.size());
     const QColor color = appearance.semanticInk(kChannelColors[color_index], canvas_color, 3.0);
+    if (showing_live) {
+      auto* curve = new LiveCurve(PlotLabel(channel.name, annotationFont, annotation_color));
+      ConfigureCurve(curve, color, Qt::SolidLine, channel.discrete);
+      curve->setLiveSamples(channel.baseline);
+      curve->attach(group->widget);
+      group->curves.push_back({curve, color_index, index});
+      continue;
+    }
+    bool needsLegendEntry = true;
+    const bool hasCandidate = std::any_of(channel.candidate.cbegin(), channel.candidate.cend(),
+                                          [](const QPointF& point) { return std::isfinite(point.y()); });
     for (Run run : {Baseline, Candidate}) {
       const auto& samples = Samples(channel, run);
       if (samples.empty()) {
@@ -413,15 +514,7 @@ void WavePlot::State::rebuild(WavePlot* owner) {
           auto* curve = new QwtPlotCurve(PlotLabel(name, annotationFont, annotation_color));
           curve->setItemAttribute(QwtPlotItem::Legend, needsLegendEntry);
           // 基线实线、候选虚线，与页面上来源标识的线型一致。
-          curve->setPen(color, 1.6, run == Baseline ? Qt::SolidLine : Qt::DashLine);
-          curve->setLegendAttribute(QwtPlotCurve::LegendShowLine);
-          curve->setLegendIconSize(QSize(19, 8));
-          curve->setRenderHint(QwtPlotItem::RenderAntialiased);
-          if (channel.discrete) {
-            // 离散量用阶梯线，避免状态码被连成斜线而看不出跳变时刻。
-            curve->setStyle(QwtPlotCurve::Steps);
-            curve->setCurveAttribute(QwtPlotCurve::Inverted);
-          }
+          ConfigureCurve(curve, color, run == Baseline ? Qt::SolidLine : Qt::DashLine, channel.discrete);
           if (end - begin == 1) {
             // 单点线段没有可视线长，改画成点才能看见孤立样点。
             curve->setStyle(QwtPlotCurve::Dots);
@@ -436,7 +529,7 @@ void WavePlot::State::rebuild(WavePlot* owner) {
     }
   }
 
-  if (!plots.empty()) {
+  if (!plots.empty() && !showing_live) {
     if (minimum == maximum) {
       // 全部样点同一时刻时给一个极小跨度，避免坐标轴零宽和随后的除零。
       minimum -= 0.0005;
@@ -445,6 +538,7 @@ void WavePlot::State::rebuild(WavePlot* owner) {
     full_min = minimum;
     full_max = maximum;
   }
+  empty->setText(showing_live ? u"选择通道以显示实时波形。"_s : u"选择记录和通道以显示波形。"_s);
   empty->setVisible(plots.empty());
   plot_scroll->setVisible(!plots.empty());
   interaction->setVisible(!plots.empty());
@@ -461,14 +555,17 @@ void WavePlot::State::setTimeRange(double minimum, double maximum) {
   view_min = std::clamp(minimum, full_min, std::max(full_min, full_max - span));
   view_max = view_min + span;
   const QColor annotation_color = appearance.panelMuted(kAnnotationColor);
-  for (const Plot& plot : plots) {
+  for (Plot& plot : plots) {
     // 跨度在 1 s 阈值两侧切换时，刻度单位随之在秒和毫秒之间切换；
     // 刻度绘制器重建后由 Qwt 接管所有权。
     const bool milliseconds = span < 1.0;
-    plot.widget->setAxisScaleDraw(QwtPlot::xBottom, new TimeScaleDraw(milliseconds));
-    plot.widget->axisWidget(QwtPlot::xBottom)->setMinBorderDist(0, 30);
-    plot.widget->setAxisTitle(QwtPlot::xBottom, PlotLabel(milliseconds ? u"时间 (ms)"_s : u"时间 (s)"_s,
-                                                          plot.widget->axisFont(QwtPlot::xBottom), annotation_color));
+    if (plot.milliseconds != milliseconds) {
+      plot.milliseconds = milliseconds;
+      plot.widget->setAxisScaleDraw(QwtPlot::xBottom, new TimeScaleDraw(milliseconds));
+      plot.widget->axisWidget(QwtPlot::xBottom)->setMinBorderDist(0, 30);
+      plot.widget->setAxisTitle(QwtPlot::xBottom, PlotLabel(milliseconds ? u"时间 (ms)"_s : u"时间 (s)"_s,
+                                                            plot.widget->axisFont(QwtPlot::xBottom), annotation_color));
+    }
     plot.widget->setAxisScale(QwtPlot::xBottom, view_min, view_max);
     plot.widget->replot();
   }
@@ -533,7 +630,7 @@ void WavePlot::State::updateReadouts() {
       const int row = readouts->rowCount();
       readouts->insertRow(row);
       SetCell(readouts, row, 0, channel.name);
-      SetCell(readouts, row, 1, RunName(run));
+      SetCell(readouts, row, 1, showing_live ? u"示波"_s : RunName(run));
       std::array<const QPointF*, 2> points{};
       for (Cursor cursor : {A, B}) {
         if (cursor_time[cursor]) {
@@ -558,6 +655,7 @@ void WavePlot::State::updateReadouts() {
 
 bool WavePlot::eventFilter(QObject* watched, QEvent* event) {
   auto& state = *state_;
+  if (state.live_running) { return QWidget::eventFilter(watched, event); }
   const auto plot = std::find_if(state.plots.cbegin(), state.plots.cend(), [watched](const State::Plot& group) {
     return group.widget->canvas() == watched;
   });

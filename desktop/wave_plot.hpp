@@ -1,3 +1,7 @@
+/** @file wave_plot.hpp
+ *  @brief 波形通道与绘图控件接口。
+ */
+
 #pragma once
 
 #include <QPointF>
@@ -32,6 +36,10 @@ class WavePlot : public QWidget {
   // reset_view 为 true 时清除游标并显示完整时间范围；为 false 时保留游标和当前缩放窗口，
   // 供仅切换可见通道时使用，保留的窗口会按新数据的完整范围重新夹取。
   void setChannels(QVector<WavePlotChannel> channels, bool reset_view = true);
+  // 显示滚动窗口。通道结构相同时只更新样点，保留分图和滚动位置。
+  // 起止时间为有限的秒数且 end_s 大于 start_s。仅使用通道的 baseline 样点。
+  // running 为 true 时跟随窗口并暂停游标与平移，停止后可测量保留的数据。
+  void setLiveWindow(QVector<WavePlotChannel> channels, double start_s, double end_s, bool running);
   // 时间轴恢复到全部通道的完整范围，游标保持不动。
   void resetView();
   // 更新现有分图及后续绘图的颜色，保留录波、视图范围和游标。

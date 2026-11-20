@@ -1,11 +1,17 @@
+/** @file wave_page.hpp
+ *  @brief 波形页的录波加载和示波接口。
+ */
+
 #pragma once
 
 #include <QString>
 #include <QWidget>
 
+#include <functional>
 #include <memory>
 
 class AppearanceTheme;
+class QJsonObject;
 
 // 波形分析页：打开基线与候选录波，选择动作和可见通道，交由 WavePlot 叠加绘制。
 class WavePage : public QWidget {
@@ -25,6 +31,16 @@ class WavePage : public QWidget {
   bool openDemo();
   // 更新当前波形页的颜色，保留录波、动作和通道选择。
   void setAppearance(const AppearanceTheme& theme);
+  // 由串口会话执行启停；只有收到开始应答后才调用 beginLive。
+  void setLiveControls(std::function<void()> start, std::function<void()> stop);
+  // 会话当前能否受理启停命令。串口繁忙期间禁用按钮。
+  void setLiveAvailable(bool available);
+  // 时基为有效的板上计数频率（Hz），decimation 为应答中的非零实际分频。
+  void beginLive(double tick_hz, unsigned decimation);
+  // 接收已校验的样本，其中 tick 和 cycle 为 32 位无符号计数，字段名与录波一致。
+  void appendLiveSample(const QJsonObject& row);
+  // 冻结上位机的最近样本供测量。非空 reason 会显示为停止原因。
+  void endLive(const QString& reason);
 
  private:
   struct State;

@@ -1,3 +1,7 @@
+/** @file cli_regression_test.cpp
+ *  @brief 命令行解析与串口分帧回归测试。
+ */
+
 // 覆盖原生 CLI 的串口分行解析、诊断命令顺序、零偏增益与配置比较；全部使用假串口和临时文件。
 #include <QCoreApplication>
 #include <QTemporaryDir>
@@ -61,6 +65,13 @@ void protocol() {
   Wire wire;
   wire.chunks = {"{\"ok\"", ":true}\r\n"};
   expect(exchangeLine(wire, "ping", 50)["ok"] == true && wire.request == "ping\n", "fragmented UART reply");
+  Rows samples;
+  // 有效帧的 tick=123、cycle=456，交错在 status 应答前。
+  wire.chunks = {"@malformed\r\n@ewAAAMgBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM+s\n",
+                 "{\"ok\":true}\n"};
+  expect(exchangeLine(wire, "status", 50, &samples)["ok"] == true && samples.size() == 1 &&
+             samples.front()["tick"] == 123 && samples.front()["cycle"] == 456,
+         "stream frames were not separated from the command reply");
   expect(rejects([&] { exchangeLine(wire, "status", 10); }), "missing UART reply accepted");
   Rows rows;
   // 170 MHz 计数按 uint32 回绕；85 000 000 计数为 0.5 s，64 点首末相距 31.5 s。

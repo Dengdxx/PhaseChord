@@ -1,3 +1,7 @@
+/** @file experiment.hpp
+ *  @brief 台架试验与 CAN 请求的接口。
+ */
+
 #pragma once
 #include <QCanBusDevice>
 #include <memory>
@@ -88,13 +92,21 @@ struct Experiment {
   void stop(double timeout);
   // 从反馈有效的 IDLE 进入指定闭环模式并启动 UART 心跳；启动被拒或未确认 PWM 启用时抛异常。
   void start(QString mode);
-  // 等待固件报告 trace_ready 后逐点读取并记录指标与可选的动作信息。
-  // 调用前须已触发采集，info 须包含 tick_hz。少于 64 点会记为检查失败。
-  // 超时、读取失败或指标无法计算时抛异常，已读的点仍保留在 traceRows。
+  // 根据 info 选择板上缓存或串口实时录波。
+  bool streamsTrace() const { return info["trace_stream"] == 1; }
+  // 等待下一条运动或输出命令触发录波。流式固件协商采样分频，样本保存在主机。
+  void armTrace(const QString& label, int decimation);
+  // 结束流式采集或读取旧固件的 64 点缓存，再记录指标和动作信息。
+  // 调用前须已触发采集，info 须包含 tick_hz。超时或无法计算指标时抛异常。
   Rows trace(QString label, Row action = {});
   // 在已创建的 path 中写出记录；error 非空或有失败项时返回 1，pass/pending 返回 0。
   // 文件写入失败时抛异常，各文件分别提交，目录可能只留下部分记录。
   int save(QString path, QString error);
+
+ private:
+  QString streamLabel_;
+  int streamDecimation_ = 0;
+  int requestedDecimation_ = 0;
 };
 // 判断状态是否为 IDLE、PWM 关闭且未 armed。若状态为 IDLE 但所需标志无效，可抛异常。
 bool isIdle(const Row& r);

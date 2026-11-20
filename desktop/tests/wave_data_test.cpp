@@ -1,5 +1,10 @@
+/** @file wave_data_test.cpp
+ *  @brief 录波 CSV、时基和实时帧解析测试。
+ */
+
 // 覆盖 trace.csv 解析：采集切分、tick 回绕、缺测断点、位置换圈、时基来源与非法输入拒绝。
 #include "wave_data.hpp"
+#include "wave_stream.hpp"
 
 #include <QCoreApplication>
 #include <QFile>
@@ -20,9 +25,28 @@ static void write(const QString& path, const QByteArray& contents)
     require(file.write(contents) == contents.size(), "write fixture");
 }
 
+static void checkTraceStream()
+{
+    // 固件 v1 帧的独立测试向量，包含接近回绕的 tick 和未提供的位置误差。
+    const QByteArray frame("@+v///7AEAAAAAIC+AAAAPwAAAD4AAKA/AADAP83MzD4AAAA/mpkZP0jhej8AACBAAABgQAAA6EAAAMB/AgABAKRp\r\n");
+    const auto sample = wave::decodeTraceStream(frame);
+    require(sample && sample->value("tick").toInteger() == 4294967290LL &&
+            sample->value("cycle").toInt() == 1200, "stream uses little-endian counters");
+    require(sample->value("ia").toDouble() == -0.25 && sample->value("iq").toDouble() == 1.25 &&
+            sample->value("acceleration_ref").toDouble() == 7.25, "stream decodes float fields in signal order");
+    require(sample->value("position_error").isNull() && sample->value("state").toInt() == 2 &&
+            sample->value("voltage_limited").toInt() == 1, "stream keeps missing floats and discrete flags");
+    auto corrupted = frame;
+    corrupted[10] = 'B';
+    require(!wave::decodeTraceStream(corrupted), "stream rejects an altered byte with original CRC");
+    require(!wave::decodeTraceStream(frame.left(80)) && !wave::decodeTraceStream("{\"ok\":true}\n"),
+            "stream decoder ignores partial frames and JSON replies");
+}
+
 int main(int argc, char** argv)
 {
     QCoreApplication application(argc, argv);
+    checkTraceStream();
     QTemporaryDir directory;
     require(directory.isValid(), "temporary directory");
     const auto csv = directory.filePath("trace.csv");

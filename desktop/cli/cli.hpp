@@ -1,3 +1,7 @@
+/** @file cli.hpp
+ *  @brief 命令行参数、串口会话及数据工具接口。
+ */
+
 #pragma once
 
 #include <QElapsedTimer>
@@ -74,9 +78,15 @@ class Console {
   virtual Row exchange(const QString& command, int timeoutMs = 500);
   // 尽力写出 estop。返回 true 仅表示命令已写出，关桥状态须另行确认。
   virtual bool emergencyStop();
+  // 从下一次命令交换开始收集串口录波样本。调用前须结束上一轮采集。
+  void beginTraceStream();
+  // 停止收集并转移此前命令交换读到的样本。调用方负责先停板端流。
+  virtual Rows takeTraceStream();
 
  private:
   QSerialPort port_;
+  Rows traceSamples_;
+  bool collectingTrace_ = false;
 };
 
 // 一个已解析的子命令：command/action、位置参数与 --选项（值只保留字符串）。
@@ -103,8 +113,9 @@ int runCli(QStringList args);
 int runCli(QStringList args, Console& console);
 // 在已打开的 QIODevice 上发送一条 ASCII 命令并读取一行 JSON 对象。
 // command 不含换行，发送和接收共用 timeoutMs（毫秒）。回复按换行分帧并限长。
-// 不要在同一设备上交错请求。传输失败、超时、超长或回复类型不符时抛异常。
-Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs);
+// 不要在同一设备上交错请求；@ 帧不算应答。有 samples 时保存已解码的录波样本。
+// 传输失败、超时、超长或回复类型不符时抛异常。
+Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs, Rows* samples = nullptr);
 // 离线拟合折算至电机轴的惯量（kg·m²）和两向有效摩擦（N·m）；输出不写入板卡。
 // args 提供录波 CSV 和实测 Kt（N·m/峰值 dq A），所有 CSV 须使用同一 tick 频率；labels 为空时选正反定位录波。
 // 各方向至少需要两个有效窗口，组内加速度变化须达到阈值。参数、记录或拟合无效时抛异常。
