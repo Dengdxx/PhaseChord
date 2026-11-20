@@ -4,7 +4,7 @@
         {
             "name": "Desktop Release",
             "generator": "Ninja",
-            "binaryDir": "${sourceDir}/../build/desktop",
+            "binaryDir": "${sourceDir}/build/desktop",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Release"
             }

@@ -87,21 +87,21 @@ jobs:
 
       - name: Run workbench tests
         shell: pwsh
-        run: ctest --test-dir build/desktop --output-on-failure --no-tests=error
+        run: ctest --test-dir desktop/build/desktop --output-on-failure --no-tests=error
 
       - name: Package Windows workbench
         shell: pwsh
         run: |
-          $qtConfig = Select-String -LiteralPath 'build/desktop/CMakeCache.txt' -Pattern '^Qt6_DIR:PATH=(.+)$'
+          $qtConfig = Select-String -LiteralPath 'desktop/build/desktop/CMakeCache.txt' -Pattern '^Qt6_DIR:PATH=(.+)$'
           $qtRoot = Join-Path $qtConfig.Matches[0].Groups[1].Value '../../..'
           $package = Join-Path $env:RUNNER_TEMP 'phasechord-windows-x64'
           New-Item -ItemType Directory -Path $package | Out-Null
-          Copy-Item -Path 'build/desktop/phasechord.exe', 'build/desktop/qwt.dll' -Destination $package
+          Copy-Item -Path 'desktop/build/desktop/phasechord.exe', 'desktop/build/desktop/qwt.dll' -Destination $package
           & "$qtRoot/bin/windeployqt.exe" --release --no-compiler-runtime --no-translations "$package/phasechord.exe"
           if ($LASTEXITCODE -ne 0) { throw 'windeployqt failed' }
           New-Item -ItemType Directory -Force -Path "$package/canbus" | Out-Null
           Copy-Item "$qtRoot/plugins/canbus/qtpeakcanbus.dll" "$package/canbus"
-          Copy-Item 'build/desktop/_deps/qwt-*/src/qwt/COPYING' "$package/Qwt-LICENSE.txt"
+          Copy-Item 'desktop/build/desktop/_deps/qwt-*/src/qwt/COPYING' "$package/Qwt-LICENSE.txt"
           Copy-Item "$qtRoot/sbom" $package -Recurse
           @'
           Run phasechord.exe. Windows requires the Microsoft Visual C++ x64 Redistributable.
@@ -154,4 +154,4 @@ jobs:
           MAKEFLAGS="-j$(nproc)" cmake --build --preset "Desktop Release"
 
       - name: Run Linux workbench tests
-        run: ctest --test-dir build/desktop --output-on-failure --no-tests=error
+        run: ctest --test-dir desktop/build/desktop --output-on-failure --no-tests=error

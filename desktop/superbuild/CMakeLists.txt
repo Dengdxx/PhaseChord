@@ -4,7 +4,7 @@ project(phasechord_desktop_superbuild LANGUAGES CXX)
 include(../cmake/QtSdk.cmake)
 find_package(Qt6 ${phasechord_qt_version} EXACT CONFIG REQUIRED COMPONENTS Widgets PrintSupport Concurrent SerialPort SerialBus)
 
-get_filename_component(default_desktop_build "${CMAKE_CURRENT_SOURCE_DIR}/../../build/desktop" ABSOLUTE)
+get_filename_component(default_desktop_build "${CMAKE_CURRENT_SOURCE_DIR}/../build/desktop" ABSOLUTE)
 set(PhaseChordDesktop_BINARY_DIR "${default_desktop_build}" CACHE PATH "PhaseChord desktop build directory")
 get_filename_component(desktop_build "${PhaseChordDesktop_BINARY_DIR}" ABSOLUTE BASE_DIR "${CMAKE_BINARY_DIR}")
 if(desktop_build STREQUAL CMAKE_BINARY_DIR)

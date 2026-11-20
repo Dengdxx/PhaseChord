@@ -33,7 +33,7 @@ CTest 应报告所有测试通过。按改动选择测试时，查阅[软件验�
 
 上位机使用 CMake 3.25 或更高版本和 Ninja。Windows 需要 x64 MSVC Build Tools 和 Windows SDK。Linux x86-64 需要 C++ 编译器、`make` 和 Qt 所需的系统开发库。Ubuntu 24.04 的依赖安装命令见 [CI 工作流](../.github/workflows/ci.yml)。
 
-配置时，CMake 会查找 Qt 6.12.0。Windows x64 MSVC 和 Linux x86-64 缺少该版本时，配置步骤会下载并校验 Qt SDK。首次构建下载并校验 Qwt 6.3.0 源码，用 Qt SDK 中的 qmake 构建 Release 动态库。各依赖缓存于 `build/desktop/_deps/`。
+配置时，CMake 会查找 Qt 6.12.0。Windows x64 MSVC 和 Linux x86-64 缺少该版本时，配置步骤会下载并校验 Qt SDK。首次构建下载并校验 Qwt 6.3.0 源码，用 Qt SDK 中的 qmake 构建 Release 动态库。各依赖缓存于 `desktop/build/desktop/_deps/`。
 
 在 Windows 的 x64 开发者 PowerShell 中运行以下命令。Linux 可以使用相同的 preset，在 shell 中用 `cd desktop` 和 `cd ..` 切换目录。
 
@@ -42,19 +42,19 @@ Push-Location desktop
 cmake --preset "Desktop Release"
 cmake --build --preset "Desktop Release"
 Pop-Location
-ctest --test-dir build/desktop --output-on-failure --no-tests=error
+ctest --test-dir desktop/build/desktop --output-on-failure --no-tests=error
 ```
 
 要使用本机的 Qt SDK，在配置命令中指定 `-DCMAKE_PREFIX_PATH=QT_SDK_DIR` 或 `-DQt6_DIR=QT_CONFIG_DIR`。将 `QT_SDK_DIR` 替换为 SDK 根目录，`QT_CONFIG_DIR` 替换为 `Qt6Config.cmake` 所在目录。更换 SDK 时可加 `--fresh` 重新配置。已有用同一 Qt SDK 和编译器构建的 Qwt 6.3.0 时，可传入 `-DQwt_ROOT=QWT_INSTALL_DIR`。Windows 上的 Qwt 安装目录应包含头文件、导入库和 DLL。
 
-Windows 构建会将 `qwt.dll` 复制到 `build/desktop/`。将 EXE 和 Qwt DLL 复制到 `build/workbench/`，再用构建所用 SDK 的 `windeployqt` 部署 Qt DLL 和平台插件。使用单独的运行目录可以避免部署的 DLL 和平台插件影响构建目录中的 CTest。以下 SDK 路径适用于 CMake 自动下载的版本。
+Windows 构建会将 `qwt.dll` 复制到 `desktop/build/desktop/`。将 EXE 和 Qwt DLL 复制到 `desktop/build/workbench/`，再用构建所用 SDK 的 `windeployqt` 部署 Qt DLL 和平台插件。使用单独的运行目录可以避免部署的 DLL 和平台插件影响构建目录中的 CTest。以下 SDK 路径适用于 CMake 自动下载的版本。
 
 ```powershell
-$qtSdk = 'build/desktop/_deps/qt-6.12.0/win64_msvc2022_64/sdk'
-New-Item -ItemType Directory -Force -Path build/workbench | Out-Null
-Copy-Item -Path build/desktop/phasechord.exe, build/desktop/qwt.dll -Destination build/workbench
-& "$qtSdk/bin/windeployqt.exe" --release --no-compiler-runtime --no-translations build/workbench/phasechord.exe
-./build/workbench/phasechord.exe --wave
+$qtSdk = 'desktop/build/desktop/_deps/qt-6.12.0/win64_msvc2022_64/sdk'
+New-Item -ItemType Directory -Force -Path desktop/build/workbench | Out-Null
+Copy-Item -Path desktop/build/desktop/phasechord.exe, desktop/build/desktop/qwt.dll -Destination desktop/build/workbench
+& "$qtSdk/bin/windeployqt.exe" --release --no-compiler-runtime --no-translations desktop/build/workbench/phasechord.exe
+./desktop/build/workbench/phasechord.exe --wave
 ```
 
 程序应打开 **波形分析** 页。各页面和 CLI 的用法见[工作台说明](../desktop/README.md)。若通过 PCAN 做 Windows 实板测试，确认 EXE 旁的 `canbus/` 目录包含 `qtpeakcanbus.dll`。缺少时，从同一 SDK 的 `plugins/canbus/` 复制。Windows 安装包的依赖收集步骤见 [CI 工作流](../.github/workflows/ci.yml)。
