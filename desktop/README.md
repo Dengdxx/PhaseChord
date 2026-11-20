@@ -44,24 +44,27 @@ phasechord.exe --wave --screenshot waveform.png
 
 ## 构建、测试与部署
 
-Windows 自动构建需要 CMake 3.25+、Ninja、x64 MSVC 开发环境和预装的 Qt **6.12.0** MSVC x64 SDK，需含 Widgets、PrintSupport、Concurrent、SerialPort 和 SerialBus 模块。在 x64 MSVC 开发者 PowerShell 中从仓库根目录执行，将 `$qtPrefix` 改为本机路径。
+在 VS Code 打开仓库根目录，在 CMake 面板的「项目状态 → 文件夹」选 `desktop`，选择 `Desktop Release` 预设，然后配置并构建。Windows 需要 CMake 3.25+、Ninja 和 x64 MSVC Build Tools。Linux x86-64 需要 C++ 编译器、Ninja、make 和 Qt 所需的系统开发库，例如 Ubuntu 上的 `libgl1-mesa-dev` 和 `libxkbcommon-dev`。
+
+首次配置会查找 Qt **6.12.0**，缺少时下载并校验对应平台的官方 SDK。首次构建会下载并校验 Qwt **6.3.0** 源码，用所选 Qt SDK 的 qmake 编译 Release 动态库。依赖保存在 `build/desktop/_deps`，后续配置和构建可以复用。
+
+也可以在 x64 MSVC 开发者 PowerShell 中从仓库根目录执行。
 
 ```powershell
-$qtPrefix = "C:/Qt/6.12.0/msvc2022_64"
-cmake -S desktop/superbuild -B build/desktop-superbuild -G Ninja "-DCMAKE_PREFIX_PATH=$qtPrefix"
-cmake --build build/desktop-superbuild
+Push-Location desktop
+cmake --preset "Desktop Release"
+cmake --build --preset "Desktop Release"
+Pop-Location
 ctest --test-dir build/desktop --output-on-failure
-& "$qtPrefix/bin/windeployqt.exe" --release build/desktop/phasechord.exe
+& "build/desktop/_deps/qt-6.12.0/win64_msvc2022_64/sdk/bin/windeployqt.exe" --release build/desktop/phasechord.exe
 ./build/desktop/phasechord.exe --wave
 ```
 
-首次构建会下载并校验 Qwt **6.3.0** 源码，用该 Qt SDK 的 qmake 和 MSVC 构建 Release 动态库。Qwt 安装在 `build/desktop-superbuild` 下，随后 CMake 配置并构建 `build/desktop`。开发时可继续用 `cmake --build build/desktop-superbuild` 或直接构建 `build/desktop`。换 Qt SDK 时，更新 `$qtPrefix` 并在外层配置命令加 `--fresh`。同时保留多个外层构建时，分别传入 `-DPhaseChordDesktop_BINARY_DIR=<目录>`，为各套依赖使用独立的上位机构建目录。[Qwt 构建说明](https://qwt.sourceforge.io/qwtinstall.html)
-
-已有用同一套 Qt 和编译器构建的 Qwt 6.3.0 时，也可用 `cmake -S desktop -B build/desktop-manual -G Ninja "-DCMAKE_PREFIX_PATH=$qtPrefix" "-DQwt_ROOT=$qwtPrefix" -DCMAKE_BUILD_TYPE=Release` 直接配置，其中 `$qwtPrefix` 为 Qwt 安装根。Windows 安装根应包含头文件、导入库和 DLL。移动或更换 Qt SDK 后重新配置时加 `--fresh`，更换 Qwt 安装根时更新 `Qwt_ROOT` 即可。
+使用本机 Qt SDK 时，在配置命令中传入 `-DCMAKE_PREFIX_PATH=<Qt 安装根>` 或 `-DQt6_DIR=<Qt6Config.cmake 所在目录>`，部署时使用同一套 SDK 的 `windeployqt`。已有用相同 Qt 和编译器构建的 Qwt 6.3.0 时，可以传入 `-DQwt_ROOT=<Qwt 安装根>`。Windows 安装根应包含头文件、导入库和 DLL。切换 Qt SDK 时，重新配置时加 `--fresh`。
 
 GUI 和 CLI 均由同一个 C++ 程序执行。随应用分发 Qt DLL、平台插件、Qwt 动态库以及用于 PCAN 的 canbus/qtpeakcanbus.dll。默认台架配置与中文就绪提示编入 EXE。工作台波形绘制基于 [Qwt 项目](https://qwt.sourceforge.io/)。
 
-在 VS Code 打开仓库根目录后，先按上面的自动构建命令准备 `build/desktop`。然后在 CMake 面板的「项目状态 → 文件夹」选 `desktop`，使用 `Desktop Release` 预设构建 `phasechord`。固件调试请选择 `STM32G431CB Debug (OpenOCD)` 启动配置。
+固件调试请选择 `STM32G431CB Debug (OpenOCD)` 启动配置。
 
 ## 演示数据与实现
 

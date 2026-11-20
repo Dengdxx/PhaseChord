@@ -2,37 +2,49 @@ cmake_minimum_required(VERSION 3.25)
 project(phasechord_desktop LANGUAGES CXX)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-find_package(Qt6 6.12.0 EXACT CONFIG REQUIRED COMPONENTS Widgets SerialPort SerialBus)
+include(cmake/QtSdk.cmake)
+set(qt_components Widgets SerialPort SerialBus)
+if(NOT Qwt_ROOT)
+    list(APPEND qt_components PrintSupport Concurrent)
+endif()
+find_package(Qt6 ${phasechord_qt_version} EXACT CONFIG REQUIRED COMPONENTS ${qt_components})
 qt_standard_project_setup()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_compile_options($<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 
-# Qwt 的 qmake 安装没有 CMake 包配置。每次按同一安装根查找，避免换路径后混用旧产物。
 set(Qwt_ROOT "" CACHE PATH "Qwt 6.3.0 installation built with this Qt 6.12.0 kit")
-if(NOT IS_DIRECTORY "${Qwt_ROOT}")
-    message(FATAL_ERROR "Set Qwt_ROOT to the Qwt 6.3.0 installation directory for this Qt 6.12.0 kit.")
+if(Qwt_ROOT)
+    # Qwt 的 qmake 安装没有 CMake 包配置。每次按同一安装根查找，避免混用旧产物。
+    unset(QWT_INCLUDE_DIR CACHE)
+    unset(QWT_LIBRARY CACHE)
+    unset(QWT_DLL CACHE)
+    find_path(QWT_INCLUDE_DIR qwt_plot.h PATHS "${Qwt_ROOT}"
+              PATH_SUFFIXES include include/qwt include/qwt-qt6
+              NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH NO_CACHE REQUIRED)
+    file(STRINGS "${QWT_INCLUDE_DIR}/qwt_global.h" qwt_version_define
+         REGEX "^[ \t]*#[ \t]*define[ \t]+QWT_VERSION[ \t]+")
+    if(NOT qwt_version_define MATCHES "^[ \t]*#[ \t]*define[ \t]+QWT_VERSION[ \t]+0x060300([ \t]|$)")
+        message(FATAL_ERROR "Qwt 6.3.0 is required. Found '${qwt_version_define}' in ${QWT_INCLUDE_DIR}/qwt_global.h.")
+    endif()
+    find_library(QWT_LIBRARY NAMES qwt-qt6 qwt PATHS "${Qwt_ROOT}"
+                 PATH_SUFFIXES lib lib64 "lib/${CMAKE_LIBRARY_ARCHITECTURE}"
+                 NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH NO_CACHE REQUIRED)
+    if(WIN32)
+        find_file(QWT_DLL qwt.dll PATHS "${Qwt_ROOT}" PATH_SUFFIXES bin lib
+                  NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH NO_CACHE REQUIRED)
+    endif()
+else()
+    include(cmake/BuildQwt.cmake)
+    phasechord_build_qwt("${CMAKE_BINARY_DIR}/_deps")
 endif()
-unset(QWT_INCLUDE_DIR CACHE)
-unset(QWT_LIBRARY CACHE)
-unset(QWT_DLL CACHE)
-find_path(QWT_INCLUDE_DIR qwt_plot.h PATHS "${Qwt_ROOT}"
-          PATH_SUFFIXES include include/qwt include/qwt-qt6
-          NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH NO_CACHE REQUIRED)
-file(STRINGS "${QWT_INCLUDE_DIR}/qwt_global.h" qwt_version_define
-     REGEX "^[ \t]*#[ \t]*define[ \t]+QWT_VERSION[ \t]+")
-if(NOT qwt_version_define MATCHES "^[ \t]*#[ \t]*define[ \t]+QWT_VERSION[ \t]+0x060300([ \t]|$)")
-    message(FATAL_ERROR "Qwt 6.3.0 is required. Found '${qwt_version_define}' in ${QWT_INCLUDE_DIR}/qwt_global.h.")
-endif()
-find_library(QWT_LIBRARY NAMES qwt-qt6 qwt PATHS "${Qwt_ROOT}"
-             PATH_SUFFIXES lib lib64 "lib/${CMAKE_LIBRARY_ARCHITECTURE}"
-             NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH NO_CACHE REQUIRED)
 add_library(Qwt::Qwt UNKNOWN IMPORTED)
 set_target_properties(Qwt::Qwt PROPERTIES IMPORTED_LOCATION "${QWT_LIBRARY}"
                       INTERFACE_INCLUDE_DIRECTORIES "${QWT_INCLUDE_DIR}")
+if(NOT Qwt_ROOT)
+    add_dependencies(Qwt::Qwt qwt)
+endif()
 if(WIN32)
-    find_file(QWT_DLL qwt.dll PATHS "${Qwt_ROOT}" PATH_SUFFIXES bin lib
-              NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH NO_CACHE REQUIRED)
     set_property(TARGET Qwt::Qwt PROPERTY INTERFACE_COMPILE_DEFINITIONS QWT_DLL)
 endif()
 
