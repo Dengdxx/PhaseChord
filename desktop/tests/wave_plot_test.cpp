@@ -10,9 +10,11 @@
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QDoubleSpinBox>
+#include <QImage>
 #include <QLabel>
 #include <QMenu>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QPen>
 #include <QPointer>
 #include <QPushButton>
@@ -25,6 +27,7 @@
 #include <qwt_plot_curve.h>
 #include <qwt_scale_div.h>
 #include <qwt_scale_draw.h>
+#include <qwt_scale_map.h>
 #include <qwt_scale_widget.h>
 #include <qwt_text.h>
 
@@ -75,6 +78,91 @@ void CheckSharedRange(const QList<QwtPlot*>& plots) {
               std::abs(first.upperBound() - range.upperBound()) < 1e-10,
           "Time axes diverged");
   }
+}
+
+QImage DrawCurves(const QList<QwtPlotCurve*>& curves, double start, double stop) {
+  QImage image(320, 160, QImage::Format_ARGB32_Premultiplied);
+  image.fill(Qt::white);
+  const QRectF canvas(image.rect());
+  QwtScaleMap x;
+  x.setScaleInterval(start, stop);
+  x.setPaintInterval(canvas.left(), canvas.right());
+  QwtScaleMap y;
+  y.setScaleInterval(-2, 6);
+  y.setPaintInterval(canvas.bottom(), canvas.top());
+  QPainter painter(&image);
+  painter.setRenderHint(QPainter::Antialiasing);
+  for (const auto* curve : curves) {
+    curve->drawSeries(&painter, x, y, canvas, 0, -1);
+  }
+  painter.end();
+  return image;
+}
+
+class CountedTimeSeries : public QwtSeriesData<QPointF> {
+ public:
+  size_t size() const override { return 1000000; }
+  QRectF boundingRect() const override { return {0, 0, 999999, 4}; }
+  QPointF sample(size_t index) const override {
+    ++reads;
+    return {static_cast<double>(index), static_cast<double>(index % 5)};
+  }
+
+  mutable size_t reads = 0;
+};
+
+void CheckVisibleCurveRendering() {
+  const QVector<QPointF> samples{{0, 0}, {1, 1}, {3, 2}, {3, 5}, {4, 3}, {7, 1},
+                                 {7, 4}, {8, 2}, {9, 3}, {14, 0}, {30, 4}};
+  WavePlot plot;
+  WavePlotChannel signal{u"样点"_s, u"A"_s, {}, samples};
+  const auto time_curve = [&plot] {
+    const auto items = plot.findChild<QwtPlot*>()->itemList(QwtPlotItem::Rtti_PlotCurve);
+    return static_cast<QwtPlotCurve*>(items.front());
+  };
+  QwtPlotCurve full_curve;
+  full_curve.setPaintAttribute(QwtPlotCurve::FilterPoints, false);
+  full_curve.setSamples(samples);
+  for (bool discrete : {false, true}) {
+    signal.discrete = discrete;
+    plot.setChannels({signal});
+    auto* curve = time_curve();
+    full_curve.setPen(curve->pen());
+    full_curve.setStyle(curve->style());
+    full_curve.setCurveAttribute(QwtPlotCurve::Inverted, discrete);
+    Check(DrawCurves({curve}, 3, 7) == DrawCurves({&full_curve}, 3, 7),
+          "Curve clipping lost edge samples or altered repeated times");
+    Check(DrawCurves({curve}, 1.4, 2.6) == DrawCurves({&full_curve}, 1.4, 2.6),
+          "Curve clipping lost a segment crossing a window with no samples");
+  }
+
+  signal.candidate.clear();
+  signal.discrete = false;
+  signal.baseline = {{0, 0}, {1, 0}, {4, std::numeric_limits<double>::quiet_NaN()},
+                     {4, 3}, {6, 3}, {10, 1}};
+  plot.setLiveWindow({signal}, 0, 10, false);
+  auto* live_curve = time_curve();
+  QwtPlotCurve before_gap;
+  QwtPlotCurve after_gap;
+  before_gap.setPen(live_curve->pen());
+  after_gap.setPen(live_curve->pen());
+  before_gap.setSamples(signal.baseline.first(2));
+  after_gap.setSamples(signal.baseline.mid(3));
+  Check(DrawCurves({live_curve}, 2, 5) == DrawCurves({&before_gap, &after_gap}, 2, 5),
+        "A shared gap timestamp connected live segments inside the window");
+
+  // 用相同的合成百万点分别绘制完整序列和局部序列。读样次数比耗时更适合作为回归判据。
+  live_curve->setData(new CountedTimeSeries);
+  auto* queried = static_cast<const CountedTimeSeries*>(live_curve->data());
+  full_curve.setCurveAttribute(QwtPlotCurve::Inverted, false);
+  full_curve.setStyle(QwtPlotCurve::Lines);
+  full_curve.setPen(live_curve->pen());
+  full_curve.setData(new CountedTimeSeries);
+  auto* full = static_cast<const CountedTimeSeries*>(full_curve.data());
+  Check(DrawCurves({live_curve}, 500000, 500050) == DrawCurves({&full_curve}, 500000, 500050),
+        "The million-point view changed the cropped waveform");
+  Check(queried->reads < 256 && full->reads >= full->size(),
+        "The narrow view mapped samples outside its interval");
 }
 
 void DoubleClick(QWidget* target, const QPointF& position) {
@@ -201,8 +289,8 @@ int main(int argc, char** argv) {
     // 三种单位/离散性必须分成三张图；未放游标时测量表折叠。
     Check(plots.size() == 3, "Units/discrete signals must use separate plots");
     auto* table = plot.findChild<QTableWidget*>();
-    Check(table && table->rowCount() == 4, "Expected per-run measurements");
-    Check(table->isHidden(), "Unset cursors must leave the measurement table collapsed");
+    Check(table && table->isHidden() && table->rowCount() == 0,
+          "Unset cursors must leave the measurement table empty and collapsed");
     auto* clear = plot.findChild<QPushButton*>(u"clearWaveCursors"_s);
     auto* scroll = plot.findChild<QScrollArea*>(u"wavePlotScroll"_s);
     Check(clear && !clear->isEnabled() && scroll, "Compact cursor controls are missing");
@@ -224,7 +312,8 @@ int main(int argc, char** argv) {
     Cursor(plots.back(), 0.03, false);
     app.processEvents();
     // 放置 A 游标后显示读数表并腾出图表空间。
-    Check(!table->isHidden() && clear->isEnabled(), "First cursor must expose measurements and clear action");
+    Check(!table->isHidden() && table->rowCount() == 4 && clear->isEnabled(),
+          "First cursor must expose per-run measurements and clear action");
     Check(scroll->height() < collapsed_height, "Collapsed readout failed to return space to charts");
     scroll->ensureWidgetVisible(plots.back()->canvas());
     app.processEvents();
@@ -381,6 +470,7 @@ int main(int argc, char** argv) {
     plot.setChannels({});
     Check(plot.findChildren<QwtPlot*>().empty() && table->isHidden(), "Empty channel selection failed");
     CheckMeasurements();
+    CheckVisibleCurveRendering();
     std::cout << "wave_plot_test passed\n";
     return 0;
   } catch (const std::exception& error) {

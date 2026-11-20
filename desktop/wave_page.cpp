@@ -47,6 +47,7 @@
 #include <deque>
 #include <limits>
 #include <optional>
+#include <tuple>
 
 using namespace Qt::StringLiterals;
 
@@ -180,6 +181,7 @@ double CaptureTimeScale(const wave::Capture* capture, double interval_ms) {
 // 页面状态：两轮录波、动作与通道控件，以及由勾选状态刷新波形图的逻辑。
 struct WavePage::State {
   enum class View { Playback, Live, Stopped };
+  enum class LiveRefresh { Controls, Samples, ResetWindow };
   struct LiveSample {
     double time;
     std::array<double, static_cast<std::size_t>(wave::Signal::CurrentLimited) + 1> values;
@@ -240,7 +242,10 @@ struct WavePage::State {
   quint32 last_live_cycle = 0;
   quint64 elapsed_live_ticks = 0;
   quint64 missing_live_samples = 0;
+  quint64 received_live_samples = 0;
   std::deque<LiveSample> live_samples;
+  // 时窗起止（秒）、时基缩放、尾后样点序号和窗内样点数。序号可区分相同 tick 的样点。
+  std::optional<std::tuple<double, double, double, quint64, qsizetype>> painted_live_window;
   QSet<int> playback_checks;
   QVector<WavePlotChannel> plot_channels;
   QVector<WavePlotChannel> x_series;
@@ -386,7 +391,7 @@ struct WavePage::State {
   }
 
   // 采样只追加到上位机缓冲。按显示节奏取最近窗口，当中缺测或位置翻转时断线。
-  void refreshLivePlot(bool reset_window = false) {
+  void refreshLivePlot(LiveRefresh reason = LiveRefresh::Controls) {
     const double latest = latestEnd();
     const double earliest = std::min(earliestEnd(), latest);
     if (follow_live) { review_end = latest; }
@@ -404,6 +409,21 @@ struct WavePage::State {
       history->setValue(qRound((review_end - earliest) / (latest - earliest) * kHistorySliderSteps));
     }
     history_range->setText(u"%1–%2 s"_s.arg(start * scale, 0, 'f', 2).arg(review_end * scale, 0, 'f', 2));
+
+    const QString state = view == View::Live ? u"正在示波"_s : u"示波已停止"_s;
+    if (live_samples.empty()) {
+      status->setFullText(view == View::Live ? u"等待首个样点"_s : u"未收到样点"_s);
+    } else {
+      status->setFullText(u"%1 · 缓存 %2 点 · 缺失 %3"_s
+                              .arg(state).arg(live_samples.size()).arg(missing_live_samples));
+    }
+    live_dirty = false;
+    const auto window = std::make_tuple(start, review_end, scale,
+        received_live_samples - static_cast<quint64>(live_samples.end() - last),
+        static_cast<qsizetype>(last - first));
+    // 回看时，新样点可能全在窗外。此时只更新缓存信息，保留曲线、分析结果和测量读数。
+    if (reason == LiveRefresh::Samples && painted_live_window == window) { return; }
+    painted_live_window = window;
 
     QVector<WavePlotChannel> visible;
     x_series.clear();
@@ -430,17 +450,9 @@ struct WavePage::State {
       if (x) { x_series.push_back(channel); }
       if (checked) { visible.push_back(std::move(channel)); }
     }
-    const QString state = view == View::Live ? u"正在示波"_s : u"示波已停止"_s;
-    if (live_samples.empty()) {
-      status->setFullText(view == View::Live ? u"等待首个样点"_s : u"未收到样点"_s);
-    } else {
-      status->setFullText(u"%1 · 缓存 %2 点 · 缺失 %3"_s
-                              .arg(state).arg(live_samples.size()).arg(missing_live_samples));
-    }
     plot_channels = std::move(visible);
     plot->setLiveWindow(plot_channels, start * scale, review_end * scale, view == View::Live && follow_live);
-    if (reset_window) { plot->resetView(); } else { refreshViews(); }
-    live_dirty = false;
+    if (reason == LiveRefresh::ResetWindow) { plot->resetView(); } else { refreshViews(); }
   }
 
   void returnToPlayback() {
@@ -906,7 +918,7 @@ WavePage::WavePage(QWidget* parent, QSettings* settings) : QWidget(parent), stat
   connect(s.history_limit, &QSpinBox::valueChanged, this, [this](int limit) {
     if (state_->settings) { state_->settings->setValue(u"wave/historyLimit"_s, limit); }
     state_->trimLiveCache();
-    if (state_->view != State::View::Playback) { state_->refreshLivePlot(true); }
+    if (state_->view != State::View::Playback) { state_->refreshLivePlot(State::LiveRefresh::ResetWindow); }
   });
   for (auto* panel : std::array<QWidget*, 3>{s.plot, s.xy_plot, s.analysis}) {
     panel->installEventFilter(this);
@@ -959,9 +971,11 @@ WavePage::WavePage(QWidget* parent, QSettings* settings) : QWidget(parent), stat
   connect(s.show_primary, &QCheckBox::toggled, this, [this] { state_->refreshViews(); });
   connect(s.sample_interval, &QDoubleSpinBox::valueChanged, this, [this] {
     if (state_->view == State::View::Playback) { state_->refreshPlot(true); }
-    else { state_->refreshLivePlot(true); }
+    else { state_->refreshLivePlot(State::LiveRefresh::ResetWindow); }
   });
-  connect(s.history_span, &QDoubleSpinBox::valueChanged, this, [this] { state_->refreshLivePlot(true); });
+  connect(s.history_span, &QDoubleSpinBox::valueChanged, this, [this] {
+    state_->refreshLivePlot(State::LiveRefresh::ResetWindow);
+  });
   s.history->setContextMenuPolicy(Qt::CustomContextMenu);
   connect(s.history, &QWidget::customContextMenuRequested, this, [this](const QPoint& position) {
     auto& state = *state_;
@@ -973,16 +987,17 @@ WavePage::WavePage(QWidget* parent, QSettings* settings) : QWidget(parent), stat
       state.last_live_tick.reset();
       state.elapsed_live_ticks = 0;
       state.missing_live_samples = 0;
+      state.received_live_samples = 0;
       state.live_interval_s = 0;
       state.follow_live = true;
       state.updateControls();
-      state.refreshLivePlot(true);
+      state.refreshLivePlot(State::LiveRefresh::ResetWindow);
     }
   });
   connect(s.follow_button, &QPushButton::clicked, this, [this] {
     state_->follow_live = !state_->follow_live;
     state_->updateControls();
-    state_->refreshLivePlot(true);
+    state_->refreshLivePlot(State::LiveRefresh::ResetWindow);
   });
   connect(s.history, &QSlider::valueChanged, this, [this](int value) {
     auto& state = *state_;
@@ -991,7 +1006,7 @@ WavePage::WavePage(QWidget* parent, QSettings* settings) : QWidget(parent), stat
     state.follow_live = value == kHistorySliderSteps && state.view == State::View::Live;
     state.review_end = earliest + (latest - earliest) * value / kHistorySliderSteps;
     state.updateControls();
-    state.refreshLivePlot(true);
+    state.refreshLivePlot(State::LiveRefresh::ResetWindow);
   });
   connect(s.demo_button, &QPushButton::clicked, this, [this] { openDemo(); });
   connect(s.live_button, &QPushButton::clicked, this, [this] {
@@ -1002,7 +1017,7 @@ WavePage::WavePage(QWidget* parent, QSettings* settings) : QWidget(parent), stat
   s.live_timer = new QTimer(this);
   s.live_timer->setInterval(kLiveRepaintIntervalMs);
   connect(s.live_timer, &QTimer::timeout, this, [this] {
-    if (state_->live_dirty && isVisible()) { state_->refreshLivePlot(); }
+    if (state_->live_dirty && isVisible()) { state_->refreshLivePlot(State::LiveRefresh::Samples); }
   });
   // 清除候选时保留基线仍有样点的已勾选通道。
   connect(s.clear, &QAction::triggered, this, [this] {
@@ -1089,6 +1104,7 @@ void WavePage::beginLive(double tick_hz, unsigned decimation) {
   s.elapsed_live_ticks = 0;
   s.live_interval_s = 0;
   s.missing_live_samples = 0;
+  s.received_live_samples = 0;
   s.live_samples.clear();
   s.error->hide();
   s.updateControls();
@@ -1121,6 +1137,7 @@ void WavePage::appendLiveSample(const QJsonObject& row) {
                                            : value.toDouble(std::numeric_limits<double>::quiet_NaN());
   }
   s.live_samples.push_back(std::move(sample));
+  ++s.received_live_samples;
   s.trimLiveCache();
   s.live_dirty = true;
 }

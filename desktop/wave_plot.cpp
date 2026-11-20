@@ -27,6 +27,7 @@
 #include <QWidgetAction>
 
 #include <qwt_legend.h>
+#include <qwt_painter.h>
 #include <qwt_plot.h>
 #include <qwt_plot_canvas.h>
 #include <qwt_plot_curve.h>
@@ -100,10 +101,54 @@ void SetValueScaleDraw(QwtPlot& plot, int decimals) {
   plot.axisScaleDraw(QwtPlot::yLeft)->setMinimumExtent(46);
 }
 
-// 实时曲线常跨过丢帧或单圈位置翻转。保留同一个图元，只在绘制时按空点断开线段。
-class LiveCurve : public QwtPlotCurve {
+// 时间有序，可以只映射画布覆盖的样点。曲线数据本身仍用于完整量程和游标读数。
+class TimeCurve : public QwtPlotCurve {
  public:
   using QwtPlotCurve::QwtPlotCurve;
+
+  void drawSeries(QPainter* painter, const QwtScaleMap& x, const QwtScaleMap& y,
+                  const QRectF& canvas, int from, int to) const override {
+    if (!painter || dataSize() == 0) { return; }
+    const int last = static_cast<int>(dataSize() - 1);
+    from = std::clamp(from, 0, last);
+    to = to < 0 ? last : std::clamp(to, 0, last);
+    if (from > to) { std::swap(from, to); }
+
+    // Qwt 会为线宽扩大裁剪矩形。两侧额外保留相邻点，让跨界线段和阶梯分别有完整端点。
+    const double padding = QwtPainter::effectivePenWidth(pen()) + 1.0;
+    const auto [left, right] = std::minmax({x.invTransform(canvas.left() - padding),
+                                           x.invTransform(canvas.right() + padding)});
+    const double first_time = sample(from).x();
+    const double last_time = sample(to).x();
+    if (right < first_time || left > last_time) { return; }
+
+    const int begin = left <= first_time ? from :
+        firstAtBoundary(left, from, to + 1, false) - 1;
+    const int end = right >= last_time ? to :
+        firstAtBoundary(right, begin, to + 1, true);
+    QwtPlotCurve::drawSeries(painter, x, y, canvas, begin, end);
+  }
+
+ private:
+  // 下界包含同一时刻的首点，上界跳过该时刻的所有点，原样保留竖直边和缺测标记。
+  int firstAtBoundary(double time, int first, int end, bool after_equal) const {
+    while (first < end) {
+      const int middle = first + (end - first) / 2;
+      const double seconds = sample(middle).x();
+      if (seconds < time || (after_equal && seconds == time)) {
+        first = middle + 1;
+      } else {
+        end = middle;
+      }
+    }
+    return first;
+  }
+};
+
+// 实时曲线常跨过丢帧或单圈位置翻转。保留同一个图元，只在绘制时按空点断开线段。
+class LiveCurve : public TimeCurve {
+ public:
+  using TimeCurve::TimeCurve;
 
   void setLiveSamples(const QVector<QPointF>& samples) {
     QPointF low(std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity());
@@ -689,7 +734,7 @@ void WavePlot::State::rebuild(WavePlot* owner) {
           // 两轮都有有效样点时图例用纯通道名（第一条曲线即基线），只有一轮有样点时补“· 基线”或“· 候选”。
           const auto name = run == Baseline && hasCandidate ? channel.name
                                                             : channel.name + u" · "_s + RunName(run);
-          auto* curve = new QwtPlotCurve(PlotLabel(name, annotationFont, annotation_color));
+          auto* curve = new TimeCurve(PlotLabel(name, annotationFont, annotation_color));
           curve->setItemAttribute(QwtPlotItem::Legend, needsLegendEntry);
           // 基线实线、候选虚线，与页面上来源标识的线型一致。
           ConfigureCurve(curve, color, run == Baseline ? Qt::SolidLine : Qt::DashLine, channel.discrete, line_width);
@@ -1008,6 +1053,11 @@ void WavePlot::State::updateReadouts() {
   cursor_times->setVisible(!plots.empty() && has_pair_cursor);
   clear_cursors->setVisible(!plots.empty() && has_cursor);
   clear_cursors->setEnabled(has_cursor);
+  readouts->setRowCount(0);
+  if (!has_pair_cursor) {
+    cursor_times->clear();
+    return;
+  }
   const QString missing = u"—"_s;
   const QString time_a = cursor_time[A] ? Format(*cursor_time[A], u"s"_s) : missing;
   const QString time_b = cursor_time[B] ? Format(*cursor_time[B], u"s"_s) : missing;
@@ -1015,7 +1065,6 @@ void WavePlot::State::updateReadouts() {
                             ? Format(*cursor_time[B] - *cursor_time[A], u"s"_s, true) : missing;
   cursor_times->setText(u"A  %1     B  %2     Δt (B − A)  %3"_s.arg(time_a, time_b, delta));
 
-  readouts->setRowCount(0);
   for (const WavePlotChannel& channel : channels) {
     for (Run run : {Baseline, Candidate}) {
       const auto& samples = Samples(channel, run);

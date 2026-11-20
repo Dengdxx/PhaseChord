@@ -21,6 +21,7 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QSlider>
+#include <QSpinBox>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QToolButton>
@@ -264,9 +265,13 @@ int main(int argc, char** argv) {
   Require(iq->sample(0) == QPointF(0, 0.25) && iq->sample(iq->dataSize() - 1).x() <= 5.0,
           "history scrub did not recover older samples");
   Require(follow->text() == u"跟随最新"_s, "history scrub did not pause live following");
+  const auto* paused_series = iq->data();
+  const auto prior_status = Detail(page, u"waveAlignment"_s);
   page.appendLiveSample(LiveRow(6034, 6034, 1.25));
   WaitForLivePaint();
-  Require(iq->sample(0) == QPointF(0, 0.25), "sampling moved a paused historic window");
+  Require(iq->data() == paused_series && iq->sample(0) == QPointF(0, 0.25),
+          "a new sample outside the paused window rebuilt its series");
+  Require(Detail(page, u"waveAlignment"_s) != prior_status, "paused view stopped updating the cache count");
   follow->click();
   Require(iq->sample(iq->dataSize() - 1) == QPointF(6.04, 1.25),
           "resuming did not show the sample from the paused interval");
@@ -298,5 +303,21 @@ int main(int argc, char** argv) {
   Require(page.isFullScreen() && !channels->isVisible(), "full screen did not maximize the chart area");
   full_screen->click();
   Require(!page.isFullScreen() && channels->isVisible(), "exiting full screen did not restore channel controls");
+
+  // 样点序号仍需区分多个相同的 tick，即使缓存淘汰时窗内的总点数不变。
+  auto* history_limit = page.findChild<QSpinBox*>(u"waveHistoryLimit"_s);
+  Require(history_limit != nullptr, "live history capacity control");
+  history_limit->setValue(100);
+  page.beginLive(1000, 10);
+  for (quint32 i = 0; i < 100; ++i) { page.appendLiveSample(LiveRow(100, i * 10, i)); }
+  WaitForLivePaint();
+  follow->click();
+  iq = IqCurve(page);
+  Require(iq && iq->dataSize() == 100 && iq->sample(0) == QPointF(0, 0), "repeated tick setup");
+  page.appendLiveSample(LiveRow(100, 1000, 100));
+  WaitForLivePaint();
+  Require(iq->dataSize() == 100 && iq->sample(0) == QPointF(0, 1) && iq->sample(99) == QPointF(0, 100),
+          "evicting a sample with the same tick did not update the paused window");
+  page.endLive({});
   std::puts("wave page checks passed");
 }
