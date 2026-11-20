@@ -28,12 +28,13 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 修改串口录波的解析、采集或显示后，从仓库根目录运行相关测试。`workbench_gui_wave` 在 Qt 离屏环境打开 **波形分析** 页并截图。[工作台测试定义](../desktop/CMakeLists.txt)
 
 ```powershell
-ctest --test-dir desktop/build/desktop -R '^(wave_data|wave_export|wave_plot|wave_analysis|wave_xy_plot|wave_page|native_bench|workbench_gui_wave)$' --output-on-failure --no-tests=error
+ctest --test-dir desktop/build/desktop -R '^(wave_data|wave_export|wave_plot|wave_analysis|wave_xy_plot|wave_page|wave_render_fallback|native_bench|workbench_gui_wave)$' --output-on-failure --no-tests=error
 ```
 
 | 改动范围 | CTest 名称 | 检查内容 |
 | --- | --- | --- |
 | 波形数据和界面 | `wave_data`、`wave_export`、`wave_plot`、`wave_analysis`、`wave_xy_plot`、`wave_page`、`workbench_gui_wave` | 实时帧解码、缓存回看、录波读写、时基和测量、X–Y 配对、直方计数和 FFT 频点及幅值 |
+| 波形绘制 | `wave_plot`、`wave_render_fallback`（Windows） | 密集曲线的峰谷、断线和虚线，慢帧触发的自动减点及缩放恢复，原生 OpenGL 画布失败后的栅格绘制和游标 |
 | 自定义配色 | `appearance`、`workbench_gui_appearance`、`wave_plot` | 外观页入口、色轮、色阶、配色保存和换色后的波形视图 |
 | CLI 和台架流程 | `workbench_cli`、`native_bench`、`bench_stages`、`cli_regressions` | 命令入口、模拟串口与 CAN、P0 至 P6 阶段流程、停机和异常处理 |
 | 配置和辨识 | `config_workflow`、`identify_mechanics` | 配置备份、恢复、应用后读回和离线辨识 |
