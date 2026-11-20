@@ -7,6 +7,8 @@
 
 #include <memory>
 
+class AppearanceTheme;
+
 // 一条待绘制的信号：同一通道的两轮录波共用名称、单位和颜色。
 struct WavePlotChannel {
   QString name;
@@ -32,6 +34,8 @@ class WavePlot : public QWidget {
   void setChannels(QVector<WavePlotChannel> channels, bool reset_view = true);
   // 时间轴恢复到全部通道的完整范围，游标保持不动。
   void resetView();
+  // 更新现有分图及后续绘图的颜色，保留录波、视图范围和游标。
+  void setAppearance(const AppearanceTheme& theme);
 
  protected:
   // 只安装在每个分图的 QwtPlotCanvas 上，处理滚轮缩放、中键平移和左键放置游标。

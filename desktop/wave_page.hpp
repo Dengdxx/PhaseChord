@@ -5,6 +5,8 @@
 
 #include <memory>
 
+class AppearanceTheme;
+
 // 波形分析页：打开基线与候选录波，选择动作和可见通道，交由 WavePlot 叠加绘制。
 class WavePage : public QWidget {
  public:
@@ -21,6 +23,8 @@ class WavePage : public QWidget {
   // 加载内置电机模型的两轮数据，作为基线与候选对照。
   // 任一资源无法载入时显示原因并返回 false，保留当前波形。
   bool openDemo();
+  // 更新当前波形页的颜色，保留录波、动作和通道选择。
+  void setAppearance(const AppearanceTheme& theme);
 
  private:
   struct State;

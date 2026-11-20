@@ -1,3 +1,5 @@
+#include "appearance.hpp"
+#include "appearance_page.hpp"
 #include "cli/cli.hpp"
 #include "serial_session.hpp"
 #include "wave_export.hpp"
@@ -29,6 +31,7 @@
 #include <QScreen>
 #include <QScrollArea>
 #include <QSerialPortInfo>
+#include <QSettings>
 #include <QStackedWidget>
 #include <QTabBar>
 #include <QTableWidget>
@@ -47,6 +50,24 @@ using namespace Qt::StringLiterals;
 
 namespace {
 using Source = SerialSession::Source;
+
+constexpr int kWaveTab = 1;
+constexpr int kAppearanceTab = 2;
+
+enum class ReadinessTone { Unknown, Ready, Pending };
+
+struct ReadinessColors {
+  QColor ink;
+  QColor dot;
+};
+
+const ReadinessColors& ColorsFor(ReadinessTone tone) {
+  static const std::array<ReadinessColors, 3> colors{{
+      {QColor("#726550"), QColor("#eee7db")},
+      {QColor("#396345"), QColor("#e2ecd9")},
+      {QColor("#914919"), QColor("#fae5c7")}}};
+  return colors[static_cast<std::size_t>(tone)];
+}
 
 // 协议动作名和界面标签按同一下标配对，顺序决定就绪表的行号。
 const std::array<const char*, 7> kActions{
@@ -113,7 +134,8 @@ QIcon BrandMark() {
 
 class Workbench : public QWidget {
  public:
-  explicit Workbench(Source initial) {
+  Workbench(Source initial, QSettings& settings)
+      : settings_(settings), appearance_(loadAppearance(settings)) {
     // 就绪阻塞原因到中文提示的映射；查不到时退回固件返回的原始 reason。
     QFile hints_file(u":/ready-hints.zh.json"_s);
     if (hints_file.open(QIODevice::ReadOnly)) {
@@ -122,8 +144,7 @@ class Workbench : public QWidget {
     setObjectName(u"root"_s);
     setWindowTitle(u"PhaseChord · 单轴伺服工作台"_s);
     setWindowIcon(BrandMark());
-    QFile style(u":/art/workbench.qss"_s);
-    if (style.open(QIODevice::ReadOnly)) { setStyleSheet(QString::fromUtf8(style.readAll())); }
+    setStyleSheet(appearance_.styleSheet());
 
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -159,11 +180,14 @@ class Workbench : public QWidget {
     device_layout->addWidget(footer_);
     pages_->addWidget(device);
     waves_ = new WavePage;
+    waves_->setAppearance(appearance_);
     pages_->addWidget(waves_);
     connect(nav_, &QTabBar::currentChanged, this, [this](int index) {
+      // 外观页的模型波形只在首次打开该页时加载。
+      if (index == kAppearanceTab && !pages_->widget(index)) { AddAppearancePage(); }
       pages_->setCurrentIndex(index);
       // 首次进入波形页才加载内置演示；showWaves 已打开记录时 waves_loaded_ 为 true，不会覆盖。
-      if (index == 1 && !waves_loaded_) { waves_loaded_ = waves_->openDemo(); }
+      if (index == kWaveTab && !waves_loaded_) { waves_loaded_ = waves_->openDemo(); }
       UpdateButtons();
     });
     connect(read_trace_, &QPushButton::clicked, this, [this] {
@@ -230,9 +254,12 @@ class Workbench : public QWidget {
     const bool loaded = baseline.isEmpty() ? waves_->openDemo() : waves_->openBaseline(baseline);
     // 切换页签会同步触发回调，先标记已尝试加载，避免回调覆盖指定录波或其错误提示。
     waves_loaded_ = true;
-    nav_->setCurrentIndex(1);
+    nav_->setCurrentIndex(kWaveTab);
     return loaded && (candidate.isEmpty() || waves_->openCandidate(candidate));
   }
+
+  // 切换到外观页，首次进入时创建配色编辑器。
+  void showAppearance() { nav_->setCurrentIndex(kAppearanceTab); }
 
  protected:
   void resizeEvent(QResizeEvent* event) override {
@@ -241,6 +268,24 @@ class Workbench : public QWidget {
   }
 
  private:
+  void AddAppearancePage() {
+    auto* editor = new AppearancePage(appearance_.overrides(), [this](const AppearanceOverrides& overrides) {
+      if (!saveAppearance(settings_, overrides)) { return false; }
+      const AppearanceTheme theme(overrides);
+      if (theme.overrides() == appearance_.overrides()) { return true; }
+
+      // 确认时重设一次样式，随后仅重绘已显示的数据，保留当前页面和会话。
+      appearance_ = theme;
+      setStyleSheet(appearance_.styleSheet());
+      waves_->setAppearance(appearance_);
+      for (int row = 0; row < readiness_->rowCount(); ++row) { PaintReadiness(row); }
+      ShowSelectedAction();
+      PaintFaultState();
+      return true;
+    }, this);
+    pages_->addWidget(editor);
+  }
+
   QFrame* BuildBanner() {
     auto* frame = Card(u"banner"_s);
     auto* row = new QHBoxLayout(frame);
@@ -256,6 +301,7 @@ class Workbench : public QWidget {
     nav_->setDrawBase(false);
     nav_->addTab(u"设备诊断"_s);
     nav_->addTab(u"波形分析"_s);
+    nav_->addTab(u"外观"_s);
     row->addWidget(nav_);
     row->addStretch();
     connection_ = Label({}, u"connection"_s);
@@ -462,7 +508,7 @@ class Workbench : public QWidget {
     connect_->setText(connected ? u"断开"_s : u"连接"_s);
     refresh_->setEnabled(connected && !session_.busy());
     read_trace_->setEnabled(real && connected && !session_.busy());
-    if (nav_->currentIndex() == 1) {
+    if (nav_->currentIndex() == kWaveTab) {
       connection_->setText(u"录波回放"_s);
       return;
     }
@@ -476,19 +522,27 @@ class Workbench : public QWidget {
     status_reply_ = {};
     readiness_replies_ = {};
     details_->clear();
-    metrics_[3]->setStyleSheet({});
+    PaintFaultState();
     for (auto* metric : metrics_) { metric->setText(u"—"_s); }
     for (auto* value : values_) { value->setText(u"—"_s); }
     for (int row = 0; row < readiness_->rowCount(); ++row) {
-      SetReadiness(row, u"待查询"_s, {}, QColor(u"#726550"_s), QColor(u"#eee7db"_s));
+      SetReadiness(row, u"待查询"_s, {}, ReadinessTone::Unknown);
     }
   }
 
-  void SetReadiness(int row, const QString& text, const QString& reason,
-                    const QColor& ink, const QColor& background) {
+  void SetReadiness(int row, const QString& text, const QString& reason, ReadinessTone tone) {
+    readiness_->item(row, 1)->setText(text);
+    reasons_[row] = reason;
+    readiness_tones_[row] = tone;
+    PaintReadiness(row);
+    if (row == readiness_->currentRow()) { ShowSelectedAction(); }
+  }
+
+  void PaintReadiness(int row) {
+    const auto& colors = ColorsFor(readiness_tones_[row]);
     auto* item = readiness_->item(row, 1);
-    item->setText(text);
-    item->setForeground(ink);
+    item->setForeground(appearance_.semanticInk(colors.ink, appearance_.surface()));
+    const auto background = appearance_.semanticBackground(colors.dot, appearance_.surface());
     QPixmap dot(24, 24);
     dot.fill(Qt::transparent);
     QPainter painter(&dot);
@@ -496,20 +550,18 @@ class Workbench : public QWidget {
     painter.setPen(Qt::NoPen);
     painter.setBrush(background);
     painter.drawEllipse(QRectF(1, 1, 22, 22));
-    painter.setBrush(ink);
+    painter.setBrush(appearance_.semanticInk(colors.ink, background, 3.0));
     painter.drawEllipse(QRectF(7, 7, 10, 10));
     painter.end();
     item->setIcon(QIcon(dot));
-    reasons_[row] = reason;
-    if (row == readiness_->currentRow()) { ShowSelectedAction(); }
   }
 
   void ShowSelectedAction() {
     const int row = readiness_->currentRow();
     if (row < 0) { return; }
     next_title_->setText(QString::fromUtf16(kActionNames[row]));
-    const auto* status = readiness_->item(row, 1);
-    next_title_->setStyleSheet(u"color: %1;"_s.arg(status->foreground().color().name()));
+    const auto color = appearance_.semanticInk(ColorsFor(readiness_tones_[row]).ink, appearance_.detailBackground());
+    next_title_->setStyleSheet(u"color: %1;"_s.arg(color.name()));
     next_text_->setText(reasons_[row].isEmpty() ? u"等待就绪查询。"_s : reasons_[row]);
   }
 
@@ -539,10 +591,15 @@ class Workbench : public QWidget {
     // 板级故障优先于轴故障显示。
     metrics_[3]->setText(Truth(object.value(u"board_fault"_s)) ? u"板级故障"_s :
                          (Truth(object.value(u"fault"_s)) ? u"轴故障"_s : u"无故障"_s));
-    metrics_[3]->setStyleSheet(Truth(object.value(u"board_fault"_s)) || Truth(object.value(u"fault"_s))
-                              ? u"color: #a32c1d;"_s : QString{});
     status_reply_ = object;
+    PaintFaultState();
     UpdateDetails();
+  }
+
+  void PaintFaultState() {
+    const bool fault = Truth(status_reply_.value(u"board_fault"_s)) || Truth(status_reply_.value(u"fault"_s));
+    const auto ink = appearance_.semanticInk(QColor("#a32c1d"), appearance_.summaryBackground());
+    metrics_[3]->setStyleSheet(fault ? u"color: %1;"_s.arg(ink.name()) : QString{});
   }
 
   void UpdateDetails() {
@@ -563,21 +620,21 @@ class Workbench : public QWidget {
         metrics_[0]->setText(u"%1 / %2"_s.arg(ready).arg(kActions.size()));
       }
       UpdateDetails();
-      const QColor neutral(u"#eee7db"_s);
       if (!object.value(u"ok"_s).toBool()) {
         // ok=false 表示固件拒绝 ready 查询，不是动作未就绪。
-        SetReadiness(row, u"不支持"_s, u"固件未提供 ready 查询。"_s, QColor(u"#726550"_s), neutral);
+        SetReadiness(row, u"不支持"_s, u"固件未提供 ready 查询。"_s, ReadinessTone::Unknown);
       } else if (object.value(u"ready"_s).toBool()) {
-        SetReadiness(row, u"已就绪"_s, u"固件就绪检查通过"_s, QColor(u"#396345"_s), QColor(u"#e2ecd9"_s));
+        SetReadiness(row, u"已就绪"_s, u"固件就绪检查通过"_s, ReadinessTone::Ready);
       } else {
         const auto reason = object.value(u"reason"_s).toString();
-        SetReadiness(row, u"待处理"_s, hints_.value(reason).toString(reason),
-                     QColor(u"#914919"_s), QColor(u"#fae5c7"_s));
+        SetReadiness(row, u"待处理"_s, hints_.value(reason).toString(reason), ReadinessTone::Pending);
       }
       return;
     }
   }
 
+  QSettings& settings_;
+  AppearanceTheme appearance_;
   SerialSession session_;
   QTabBar* nav_;
   QStackedWidget* pages_;
@@ -605,6 +662,7 @@ class Workbench : public QWidget {
   QBoxLayout* panels_;
   std::array<QLabel*, kFieldNames.size()> values_{};
   std::array<QString, kActions.size()> reasons_{};
+  std::array<ReadinessTone, kActions.size()> readiness_tones_{};
 };
 }  // namespace
 
@@ -628,9 +686,9 @@ int main(int argc, char** argv) {
   parser.setApplicationDescription(u"PhaseChord workbench. Use --cli [command ...] for bench commands.\n"
                                     "Waveform plotting uses Qwt (https://qwt.sourceforge.io/)."_s);
   parser.addHelpOption();
-  const QCommandLineOption gui(u"gui"_s, u"Open a GUI page: device (default) or wave."_s);
+  const QCommandLineOption gui(u"gui"_s, u"Open a GUI page: device (default), wave, or appearance."_s);
   parser.addOption(gui);
-  parser.addPositionalArgument(u"page"_s, u"Page to open with --gui."_s, u"[device|wave]"_s);
+  parser.addPositionalArgument(u"page"_s, u"Page to open with --gui."_s, u"[device|wave|appearance]"_s);
   const QCommandLineOption demo(u"demo"_s, u"Demo scene: calibrated or replacement."_s, u"scene"_s,
                                 u"calibrated"_s);
   const QCommandLineOption screenshot(u"screenshot"_s, u"Save a demo PNG and exit."_s, u"file"_s);
@@ -643,25 +701,29 @@ int main(int argc, char** argv) {
   parser.process(app);
   const auto pages = parser.positionalArguments();
   const auto page = pages.value(0);
-  // 位置参数只允许与 --gui 搭配，且只能取两个已知页面名。
+  const bool open_appearance = page == u"appearance"_s;
+  // 位置参数只允许与 --gui 搭配，且只能取已知页面名。
   if (pages.size() > 1 || (!pages.isEmpty() && (!parser.isSet(gui) ||
-      (page != u"device"_s && page != u"wave"_s)))) {
-    std::fputs("Usage: --gui [device|wave] or --cli [command ...]\n", stderr);
+      (page != u"device"_s && page != u"wave"_s && !open_appearance)))) {
+    std::fputs("Usage: --gui [device|wave|appearance] or --cli [command ...]\n", stderr);
     return 2;
   }
   const auto scene = parser.value(demo);
   if (scene != u"calibrated"_s && scene != u"replacement"_s) { parser.showHelp(2); }
-  Workbench window(scene == u"calibrated"_s ? Source::Calibrated : Source::Replacement);
+  QSettings settings(u"PhaseChord"_s, u"Workbench"_s);
+  settings.setFallbacksEnabled(false);
+  Workbench window(scene == u"calibrated"_s ? Source::Calibrated : Source::Replacement, settings);
   if (parser.isSet(candidate) && !parser.isSet(baseline)) { parser.showHelp(2); }
-  // 波形选项与 device 页互斥，避免参数被静默忽略。
+  // 打开波形的选项与其他页面互斥，避免参数被静默忽略。
   const bool open_wave = page == u"wave"_s || parser.isSet(wave) || parser.isSet(baseline);
-  if (page == u"device"_s && open_wave) {
+  if ((page == u"device"_s || open_appearance) && open_wave) {
     std::fputs("Waveform options require the wave page.\n", stderr);
     return 2;
   }
   const bool wave_ok = !open_wave || window.showWaves(parser.value(baseline), parser.value(candidate));
   // 波形加载失败时普通启动仍继续显示窗口；截图则视为失败，避免留下误导性的图片。
   if (!wave_ok && parser.isSet(screenshot)) { return 2; }
+  if (open_appearance) { window.showAppearance(); }
   QSize size(open_wave ? 1240 : 1120, open_wave ? 830 : 722);
   if (const auto* screen = window.screen()) {
     // 为原生窗口边框预留空间，使窗口完整落在可用桌面内。
@@ -672,7 +734,7 @@ int main(int argc, char** argv) {
   if (parser.isSet(screenshot)) {
     auto save = [&] { app.exit(window.grab().save(parser.value(screenshot), "PNG") ? 0 : 1); };
     // 等首轮绘制完成再抓图；设备页若正在查询板卡，等会话空闲后再抓。
-    if (open_wave || !window.session().busy()) { QTimer::singleShot(0, &window, save); }
+    if (open_wave || open_appearance || !window.session().busy()) { QTimer::singleShot(0, &window, save); }
     else {
       QObject::connect(&window.session(), &SerialSession::busyChanged, &window, [&, save](bool busy) {
         if (!busy) { QTimer::singleShot(0, &window, save); }

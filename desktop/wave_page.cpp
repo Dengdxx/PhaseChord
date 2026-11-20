@@ -1,5 +1,6 @@
 #include "wave_page.hpp"
 
+#include "appearance.hpp"
 #include "wave_data.hpp"
 #include "wave_plot.hpp"
 
@@ -26,11 +27,18 @@
 using namespace Qt::StringLiterals;
 
 namespace {
+const QColor kChannelUnitColor("#716456");
+
 // 让原生 item 样式绘制勾选框、焦点和文字。单位放在单独的右对齐列，
 // 不参与选中和命中测试；文字可用宽度需先扣除单位宽度，否则长名称会盖住单位。
 class ChannelDelegate : public QStyledItemDelegate {
  public:
   using QStyledItemDelegate::QStyledItemDelegate;
+
+  void setAppearance(const AppearanceTheme& theme) {
+    unit_color_ = theme.panelMuted(kChannelUnitColor);
+    selected_unit_color_ = theme.selectionText(kChannelUnitColor);
+  }
 
   void paint(QPainter* painter, const QStyleOptionViewItem& option,
              const QModelIndex& index) const override {
@@ -49,10 +57,14 @@ class ChannelDelegate : public QStyledItemDelegate {
     style->drawControl(QStyle::CE_ItemViewItem, &item, painter, item.widget);
     painter->save();
     painter->setFont(option.font);
-    painter->setPen(QColor("#716456"));
+    painter->setPen(item.state.testFlag(QStyle::State_Selected) ? selected_unit_color_ : unit_color_);
     painter->drawText(item.rect.adjusted(0, 0, -6, 0), Qt::AlignRight | Qt::AlignVCenter, unit);
     painter->restore();
   }
+
+ private:
+  QColor unit_color_ = kChannelUnitColor;
+  QColor selected_unit_color_ = kChannelUnitColor;
 };
 
 // 单行标签：按当前宽度省略文字，完整内容放进 tooltip；窗口缩放时重新计算，
@@ -126,6 +138,7 @@ struct WavePage::State {
   std::optional<wave::Run> candidate;
   QComboBox* actions;
   QListWidget* channels;
+  ChannelDelegate* channel_delegate;
   WavePlot* plot;
   ElidedLabel* baseline_text;
   ElidedLabel* candidate_text;
@@ -363,7 +376,6 @@ WavePage::WavePage(QWidget* parent) : QWidget(parent), state_(std::make_unique<S
   layout->addWidget(files);
   s.error = Text({});
   s.error->setObjectName(u"waveError"_s);
-  s.error->setStyleSheet(u"color: #a12626; background: #fff0ed; padding: 8px;"_s);
   s.error->hide();
   layout->addWidget(s.error);
   auto* controls = new QHBoxLayout;
@@ -393,7 +405,8 @@ WavePage::WavePage(QWidget* parent) : QWidget(parent), state_(std::make_unique<S
   side_layout->addWidget(heading);
   s.channels = new QListWidget;
   s.channels->setObjectName(u"waveChannels"_s);
-  s.channels->setItemDelegate(new ChannelDelegate(s.channels));
+  s.channel_delegate = new ChannelDelegate(s.channels);
+  s.channels->setItemDelegate(s.channel_delegate);
   s.channels->setMinimumWidth(145);
   side_layout->addWidget(s.channels);
   splitter->addWidget(sidebar);
@@ -416,9 +429,20 @@ WavePage::WavePage(QWidget* parent) : QWidget(parent), state_(std::make_unique<S
     state_->rebuildChannels(true);
   });
   s.rebuildChannels();
+  setAppearance(AppearanceTheme{});
 }
 
 WavePage::~WavePage() = default;
+
+void WavePage::setAppearance(const AppearanceTheme& theme) {
+  auto& s = *state_;
+  const QColor background = theme.semanticBackground(QColor("#fff0ed"), theme.surface());
+  const QColor ink = theme.semanticInk(QColor("#a12626"), background);
+  s.error->setStyleSheet(u"color: %1; background: %2; padding: 8px;"_s.arg(ink.name(), background.name()));
+  s.channel_delegate->setAppearance(theme);
+  s.channels->viewport()->update();
+  s.plot->setAppearance(theme);
+}
 
 bool WavePage::openBaseline(const QString& path) { return state_->open(path, false); }
 bool WavePage::openCandidate(const QString& path) { return state_->open(path, true); }

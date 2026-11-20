@@ -1,9 +1,13 @@
 #include "wave_plot.hpp"
 
+#include "appearance.hpp"
+
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMouseEvent>
+#include <QPalette>
+#include <QPen>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QTableWidget>
@@ -40,12 +44,13 @@ const std::array<QColor, 8> kChannelColors{
     QColor("#aa4e22"), QColor("#b43e61"), QColor("#2b6972"), QColor("#3c4a5d")};
 // 游标竖线与其顶端的 A/B 标签使用同一颜色。
 const std::array<QColor, 2> kCursorColors{QColor("#7f2651"), QColor("#155b41")};
+const QColor kAnnotationColor("#65584a");
 
 // 图例与轴标题统一按纯文本处理，避免信号名中的符号被当成富文本解析。
-QwtText PlotLabel(const QString& text, const QFont& font) {
+QwtText PlotLabel(const QString& text, const QFont& font, const QColor& color) {
   QwtText label(text, QwtText::PlainText);
   label.setFont(font);
-  label.setColor(QColor("#65584a"));
+  label.setColor(color);
   return label;
 }
 
@@ -136,16 +141,25 @@ void SetCell(QTableWidget* table, int row, int column, const QString& value,
 // 面板状态。时间量均为秒：full_* 是数据的完整范围，有分图时在 rebuild 中按新数据重算；
 // view_* 是当前可见范围，只由 setTimeRange 修改；cursor_time 为空表示对应游标尚未放置。
 struct WavePlot::State {
+  struct Curve {
+    QwtPlotCurve* item;
+    qsizetype color_index;
+  };
+
   // 一张分图承载同单位、同离散性的全部通道，游标竖线随图创建。
+  // 网格、游标、曲线都由所属的 QwtPlot 销毁。
   struct Plot {
     QString unit;
     bool discrete;
     QwtPlot* widget;
-    std::array<QwtPlotMarker*, 2> markers;
+    QwtPlotGrid* grid;
+    std::array<QwtPlotMarker*, 2> markers{};
+    QVector<Curve> curves;
   };
 
   explicit State(WavePlot* owner);
   void rebuild(WavePlot* owner);
+  void applyPlotAppearance(const Plot& plot) const;
   void setTimeRange(double minimum, double maximum);
   void placeCursor(Cursor cursor, const Plot& plot, double time);
   void updateReadouts();
@@ -157,6 +171,7 @@ struct WavePlot::State {
   QLabel* cursor_times;
   QPushButton* clear_cursors;
   QTableWidget* readouts;
+  AppearanceTheme appearance;
   QVector<WavePlotChannel> channels;
   QVector<Plot> plots;
   std::array<std::optional<double>, 2> cursor_time{};
@@ -181,6 +196,8 @@ WavePlot::State::State(WavePlot* owner) {
   empty->setObjectName(u"muted"_s);
   layout->addWidget(empty);
   auto* plot_host = new QWidget(owner);
+  plot_host->setObjectName(u"wavePlotHost"_s);
+  plot_host->setAttribute(Qt::WA_StyledBackground);
   plot_layout = new QVBoxLayout(plot_host);
   plot_layout->setContentsMargins(0, 0, 0, 0);
   plot_layout->setSizeConstraint(QLayout::SetMinimumSize);
@@ -188,6 +205,8 @@ WavePlot::State::State(WavePlot* owner) {
   // 横向滚动禁用，因为所有分图共享同一时间轴宽度。
   plot_scroll = new QScrollArea(owner);
   plot_scroll->setObjectName(u"wavePlotScroll"_s);
+  plot_scroll->viewport()->setObjectName(u"wavePlotViewport"_s);
+  plot_scroll->viewport()->setAttribute(Qt::WA_StyledBackground);
   plot_scroll->setFrameShape(QFrame::NoFrame);
   plot_scroll->setWidgetResizable(true);
   plot_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -251,6 +270,54 @@ void WavePlot::resetView() {
   state_->setTimeRange(state_->full_min, state_->full_max);
 }
 
+void WavePlot::setAppearance(const AppearanceTheme& theme) {
+  state_->appearance = theme;
+  for (const State::Plot& plot : state_->plots) {
+    state_->applyPlotAppearance(plot);
+    plot.widget->replot();
+  }
+}
+
+void WavePlot::State::applyPlotAppearance(const Plot& plot) const {
+  auto* widget = plot.widget;
+  auto palette = widget->palette();
+  palette.setColor(QPalette::Window, appearance.surface());
+  palette.setColor(QPalette::WindowText, appearance.panelText(QColor("#524537")));
+  widget->setPalette(palette);
+
+  const QColor canvas = appearance.plotCanvas();
+  widget->setCanvasBackground(canvas);
+  plot.grid->setMajorPen(appearance.plotGrid(), 0, Qt::SolidLine);
+  const QColor tick_color = appearance.panelMuted(QColor("#716456"));
+  const QColor annotation_color = appearance.panelMuted(kAnnotationColor);
+  for (auto axis : {QwtPlot::yLeft, QwtPlot::xBottom}) {
+    auto* axis_widget = widget->axisWidget(axis);
+    auto axis_palette = axis_widget->palette();
+    axis_palette.setColor(QPalette::WindowText, tick_color);
+    axis_palette.setColor(QPalette::Text, tick_color);
+    axis_widget->setPalette(axis_palette);
+    QwtText title = axis_widget->title();
+    title.setColor(annotation_color);
+    axis_widget->setTitle(title);
+  }
+  for (Cursor cursor : {A, B}) {
+    auto* marker = plot.markers[cursor];
+    const QColor color = appearance.semanticInk(kCursorColors[cursor], canvas);
+    marker->setLinePen(color, 1.2, Qt::DashLine);
+    QwtText label = marker->label();
+    label.setColor(color);
+    marker->setLabel(label);
+  }
+  for (const Curve& curve : plot.curves) {
+    auto pen = curve.item->pen();
+    pen.setColor(appearance.semanticInk(kChannelColors[curve.color_index], canvas, 3.0));
+    curve.item->setPen(pen);
+    QwtText label = curve.item->title();
+    label.setColor(annotation_color);
+    curve.item->setTitle(label);
+  }
+}
+
 void WavePlot::State::rebuild(WavePlot* owner) {
   for (const Plot& plot : plots) {
     plot.widget->canvas()->removeEventFilter(owner);
@@ -261,6 +328,8 @@ void WavePlot::State::rebuild(WavePlot* owner) {
   QFont annotationFont = owner->font();
   annotationFont.setPointSizeF(9);
   annotationFont.setWeight(QFont::Normal);
+  const QColor annotation_color = appearance.panelMuted(kAnnotationColor);
+  const QColor canvas_color = appearance.plotCanvas();
 
   double minimum = std::numeric_limits<double>::infinity();
   double maximum = -minimum;
@@ -275,26 +344,17 @@ void WavePlot::State::rebuild(WavePlot* owner) {
     if (group == plots.end()) {
       auto* widget = new QwtPlot(owner);
       widget->setAutoFillBackground(true);
-      QPalette palette = widget->palette();
-      palette.setColor(QPalette::Window, QColor("#fffcf7"));
-      palette.setColor(QPalette::WindowText, QColor("#524537"));
-      widget->setPalette(palette);
       auto* canvas = new QwtPlotCanvas(widget);
       canvas->setFrameStyle(QFrame::NoFrame);
       canvas->setMinimumHeight(170);
       widget->setCanvas(canvas);
-      widget->setCanvasBackground(QColor("#fffaf1"));
       for (auto axis : {QwtPlot::yLeft, QwtPlot::xBottom}) {
         widget->setAxisFont(axis, annotationFont);
         widget->setAxisMaxMinor(axis, 0);
-        auto* axisWidget = widget->axisWidget(axis);
-        auto axisPalette = axisWidget->palette();
-        axisPalette.setColor(QPalette::WindowText, QColor("#716456"));
-        axisPalette.setColor(QPalette::Text, QColor("#716456"));
-        axisWidget->setPalette(axisPalette);
       }
       // 离散量没有物理单位，纵轴改称“离散状态”，否则单位为空时轴标题会留白。
-      widget->setAxisTitle(QwtPlot::yLeft, PlotLabel(channel.discrete ? u"离散状态"_s : channel.unit, annotationFont));
+      widget->setAxisTitle(QwtPlot::yLeft, PlotLabel(channel.discrete ? u"离散状态"_s : channel.unit,
+                                                   annotationFont, annotation_color));
       widget->axisScaleDraw(QwtPlot::yLeft)->setMinimumExtent(46);
       // 右侧留出 30 px，避免最后一个时间刻度被画布边缘裁掉。
       widget->axisWidget(QwtPlot::xBottom)->setMinBorderDist(0, 30);
@@ -303,23 +363,20 @@ void WavePlot::State::rebuild(WavePlot* owner) {
       canvas->installEventFilter(owner);
       widget->insertLegend(new QwtLegend, QwtPlot::TopLegend);
       auto* grid = new QwtPlotGrid;
-      grid->setMajorPen(QColor("#e7decd"), 0, Qt::SolidLine);
       grid->attach(widget);
 
-      Plot plot{channel.unit, channel.discrete, widget, {}};
+      Plot plot{channel.unit, channel.discrete, widget, grid};
       for (Cursor cursor : {A, B}) {
         auto* marker = new QwtPlotMarker;
         marker->setLineStyle(QwtPlotMarker::VLine);
-        marker->setLinePen(kCursorColors[cursor], 1.2, Qt::DashLine);
-        QwtText label(cursor == A ? u"A"_s : u"B"_s);
-        label.setColor(kCursorColors[cursor]);
-        marker->setLabel(label);
+        marker->setLabel(QwtText(cursor == A ? u"A"_s : u"B"_s));
         marker->setLabelAlignment(Qt::AlignTop | (cursor == A ? Qt::AlignLeft : Qt::AlignRight));
         marker->setZ(50.0);
         marker->setVisible(false);
         marker->attach(widget);
         plot.markers[cursor] = marker;
       }
+      applyPlotAppearance(plot);
       plot_layout->addWidget(widget);
       plots.push_back(plot);
       group = plots.end() - 1;
@@ -328,6 +385,9 @@ void WavePlot::State::rebuild(WavePlot* owner) {
     bool needsLegendEntry = true;
     const bool hasCandidate = std::any_of(channel.candidate.cbegin(), channel.candidate.cend(),
                                           [](const QPointF& point) { return std::isfinite(point.y()); });
+    const auto color_index = (channel.colorIndex >= 0 ? channel.colorIndex : index) %
+                             static_cast<qsizetype>(kChannelColors.size());
+    const QColor color = appearance.semanticInk(kChannelColors[color_index], canvas_color, 3.0);
     for (Run run : {Baseline, Candidate}) {
       const auto& samples = Samples(channel, run);
       if (samples.empty()) {
@@ -335,8 +395,6 @@ void WavePlot::State::rebuild(WavePlot* owner) {
       }
       minimum = std::min(minimum, samples.front().x());
       maximum = std::max(maximum, samples.back().x());
-      const auto color_index = channel.colorIndex >= 0 ? channel.colorIndex : index;
-      const QColor color = kChannelColors[color_index % kChannelColors.size()];
       // 以 NaN 为界把曲线切成连续段：缺测或单圈位置翻转处断开，不用直线跨越未知区间。
       qsizetype begin = 0;
       while (begin < samples.size()) {
@@ -352,7 +410,7 @@ void WavePlot::State::rebuild(WavePlot* owner) {
           // 两轮都有有效样点时图例用纯通道名（第一条曲线即基线），只有一轮有样点时补“· 基线”或“· 候选”。
           const auto name = run == Baseline && hasCandidate ? channel.name
                                                             : channel.name + u" · "_s + RunName(run);
-          auto* curve = new QwtPlotCurve(PlotLabel(name, annotationFont));
+          auto* curve = new QwtPlotCurve(PlotLabel(name, annotationFont, annotation_color));
           curve->setItemAttribute(QwtPlotItem::Legend, needsLegendEntry);
           // 基线实线、候选虚线，与页面上来源标识的线型一致。
           curve->setPen(color, 1.6, run == Baseline ? Qt::SolidLine : Qt::DashLine);
@@ -370,6 +428,7 @@ void WavePlot::State::rebuild(WavePlot* owner) {
           }
           curve->setSamples(samples.mid(begin, end - begin));
           curve->attach(group->widget);
+          group->curves.push_back({curve, color_index});
           needsLegendEntry = false;
         }
         begin = end;
@@ -401,6 +460,7 @@ void WavePlot::State::setTimeRange(double minimum, double maximum) {
   const double span = std::clamp(maximum - minimum, min_span, full_span);
   view_min = std::clamp(minimum, full_min, std::max(full_min, full_max - span));
   view_max = view_min + span;
+  const QColor annotation_color = appearance.panelMuted(kAnnotationColor);
   for (const Plot& plot : plots) {
     // 跨度在 1 s 阈值两侧切换时，刻度单位随之在秒和毫秒之间切换；
     // 刻度绘制器重建后由 Qwt 接管所有权。
@@ -408,7 +468,7 @@ void WavePlot::State::setTimeRange(double minimum, double maximum) {
     plot.widget->setAxisScaleDraw(QwtPlot::xBottom, new TimeScaleDraw(milliseconds));
     plot.widget->axisWidget(QwtPlot::xBottom)->setMinBorderDist(0, 30);
     plot.widget->setAxisTitle(QwtPlot::xBottom, PlotLabel(milliseconds ? u"时间 (ms)"_s : u"时间 (s)"_s,
-                                                         plot.widget->axisFont(QwtPlot::xBottom)));
+                                                          plot.widget->axisFont(QwtPlot::xBottom), annotation_color));
     plot.widget->setAxisScale(QwtPlot::xBottom, view_min, view_max);
     plot.widget->replot();
   }

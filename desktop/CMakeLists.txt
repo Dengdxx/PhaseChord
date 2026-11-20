@@ -52,9 +52,13 @@ add_library(wave_data STATIC wave_data.cpp wave_export.cpp)
 target_include_directories(wave_data PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(wave_data PUBLIC Qt6::Core)
 
+add_library(workbench_appearance STATIC appearance.cpp)
+target_include_directories(workbench_appearance PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(workbench_appearance PUBLIC Qt6::Gui)
+
 add_library(wave_plot STATIC wave_plot.cpp)
 target_include_directories(wave_plot PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(wave_plot PUBLIC Qt6::Widgets Qwt::Qwt)
+target_link_libraries(wave_plot PUBLIC workbench_appearance Qt6::Widgets Qwt::Qwt)
 
 set(mcu_source_dir "${CMAKE_CURRENT_SOURCE_DIR}/../phasechord")
 add_library(bench_cli STATIC cli/cli.cpp cli/data.cpp cli/mechanics.cpp cli/config.cpp cli/experiment.cpp cli/stages.cpp cli/can_link.cpp)
@@ -62,12 +66,20 @@ target_include_directories(bench_cli PRIVATE "${mcu_source_dir}")
 target_link_libraries(bench_cli PUBLIC wave_data Qt6::SerialPort Qt6::SerialBus)
 qt_add_executable(phasechord
     main.cpp
+    appearance_color_picker.cpp
+    appearance_page.cpp
     serial_session.cpp
     serial_session.hpp
     wave_page.cpp
 )
 target_link_libraries(phasechord PRIVATE bench_cli wave_plot)
-qt_add_resources(phasechord workbench_art PREFIX "/" FILES art/workbench.qss art/chevron.xpm art/check.xpm)
+function(add_workbench_art target)
+    qt_add_resources(${target} ${target}_art PREFIX "/" FILES
+        art/workbench.qss art/workbench-custom.qss
+        art/chevron.xpm art/chevron-light.xpm art/chevron-dark.xpm
+        art/check.xpm art/check-light.xpm art/check-dark.xpm)
+endfunction()
+add_workbench_art(phasechord)
 qt_add_resources(bench_cli ready_hints
     PREFIX "/"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/../host"
@@ -99,6 +111,12 @@ if(BUILD_TESTING)
     target_link_libraries(wave_page_test PRIVATE wave_data wave_plot)
     add_wave_demo(wave_page_test)
     add_test(NAME wave_page COMMAND wave_page_test)
+    add_executable(appearance_test
+        tests/appearance_test.cpp appearance_color_picker.cpp appearance_page.cpp)
+    target_link_libraries(appearance_test PRIVATE wave_data wave_plot)
+    add_workbench_art(appearance_test)
+    add_wave_demo(appearance_test)
+    add_test(NAME appearance COMMAND appearance_test)
     add_test(NAME workbench_cli COMMAND phasechord --cli list)
     add_executable(native_bench_test tests/native_bench_test.cpp)
     target_link_libraries(native_bench_test PRIVATE bench_cli)
@@ -118,10 +136,13 @@ if(BUILD_TESTING)
                          PASS_REGULAR_EXPRESSION "P6")
     add_test(NAME workbench_gui_wave COMMAND phasechord --gui wave --screenshot
              "${CMAKE_CURRENT_BINARY_DIR}/wave-entry.png")
-    set_tests_properties(wave_plot wave_page workbench_gui_wave PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    add_test(NAME workbench_gui_appearance COMMAND phasechord --gui appearance --screenshot
+             "${CMAKE_CURRENT_BINARY_DIR}/appearance-entry.png")
+    set_tests_properties(wave_plot wave_page appearance workbench_gui_wave workbench_gui_appearance
+        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     if(WIN32)
         get_filename_component(qwt_bin "${QWT_DLL}" DIRECTORY)
-        set_tests_properties(wave_data wave_export wave_plot wave_page workbench_cli native_bench bench_stages identify_mechanics config_workflow cli_regressions workbench_gui_wave PROPERTIES
+        set_tests_properties(wave_data wave_export wave_plot wave_page appearance workbench_cli native_bench bench_stages identify_mechanics config_workflow cli_regressions workbench_gui_wave workbench_gui_appearance PROPERTIES
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${qwt_bin}")
     endif()
 endif()

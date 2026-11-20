@@ -1,9 +1,13 @@
 // 覆盖 WavePlot：按单位/离散性分图、共享时间轴、游标吸附与读数、缩放平移及通道替换。
 #include "wave_plot.hpp"
 
+#include "appearance.hpp"
+
 #include <QApplication>
 #include <QLabel>
 #include <QMouseEvent>
+#include <QPen>
+#include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -175,6 +179,32 @@ int main(int argc, char** argv) {
           "Reset failed to restore full range");
 
     Zoom(plots[0], 2, 120);
+    const QPointer<QwtPlot> first_chart = plots[0];
+    const auto default_canvas = first_chart->canvasBackground();
+    const auto default_title_color = first_chart->axisTitle(QwtPlot::xBottom).color();
+    const auto curve_items = first_chart->itemList(QwtPlotItem::Rtti_PlotCurve);
+    auto* first_curve = static_cast<QwtPlotCurve*>(curve_items.front());
+    const auto default_pen = first_curve->pen();
+    const auto before_theme = first_chart->axisScaleDiv(QwtPlot::xBottom);
+    AppearanceOverrides dark_colors;
+    dark_colors.surface = QColor("#282f3a");
+    dark_colors.text = QColor("#eef0f2");
+    const AppearanceTheme dark(dark_colors);
+    plot.setAppearance(dark);
+    // 切换颜色时保留分图及其曲线、缩放和读数，随后缩放也继续使用当前颜色。
+    Check(first_chart && first_chart->itemList(QwtPlotItem::Rtti_PlotCurve) == curve_items,
+          "Applying colors recreated the chart or its curves");
+    Check(first_chart->axisScaleDiv(QwtPlot::xBottom) == before_theme && Cell(table, 0, 4) == u"-4 A"_s,
+          "Applying colors changed the visible range or cursor measurements");
+    Check(first_chart->canvasBackground().color() == dark.plotCanvas() &&
+              first_chart->canvasBackground() != default_canvas &&
+              first_curve->pen().color() != default_pen.color() && first_curve->pen().style() == default_pen.style(),
+          "Applying colors did not update the canvas and pen without changing its pattern");
+    const auto dark_title_color = first_chart->axisTitle(QwtPlot::xBottom).color();
+    Zoom(first_chart, 2, 120);
+    Check(dark_title_color != default_title_color && first_chart->axisTitle(QwtPlot::xBottom).color() == dark_title_color,
+          "Zoom restored the old axis title color");
+
     const auto retained_min = plots[0]->axisScaleDiv(QwtPlot::xBottom).lowerBound();
     plot.setChannels({speed}, false);
     plots = plot.findChildren<QwtPlot*>();
@@ -183,6 +213,11 @@ int main(int argc, char** argv) {
     Check(std::abs(plots[0]->axisScaleDiv(QwtPlot::xBottom).lowerBound() - retained_min) < 1e-10,
           "Channel selection lost the time window");
     Check(Cell(table, 0, 4) == u"-20 turns/s"_s, "Channel selection lost cursor times");
+    Check(plots[0]->canvasBackground().color() == dark.plotCanvas(), "New chart ignored the current theme");
+    plot.setAppearance(AppearanceTheme{});
+    Check(plots[0]->canvasBackground() == default_canvas &&
+              plots[0]->axisTitle(QwtPlot::xBottom).color() == default_title_color,
+          "Restoring defaults left custom plot colors behind");
     clear->click();
     app.processEvents();
     Check(table->isHidden() && !clear->isEnabled(), "Clear must return to compact cursor presentation");
