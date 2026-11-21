@@ -8,6 +8,7 @@
 #include "wave_analysis.hpp"
 #include "wave_data.hpp"
 #include "wave_plot.hpp"
+#include "wave_range_editor.hpp"
 #include "wave_xy_plot.hpp"
 
 #include <QAction>
@@ -228,6 +229,7 @@ struct WavePage::State {
   QPushButton* live_button;
   QPushButton* replay_button;
   QPushButton* reset_button;
+  QPushButton* range_button;
   QTimer* live_timer;
   std::function<void()> start_live;
   std::function<void()> stop_live;
@@ -348,6 +350,7 @@ struct WavePage::State {
     analysis->setVisible(analyze);
     if (primary && xy) { xy_plot->setChannels(x_series, plot_channels, minimum, maximum); }
     if (analyze) { analysis->setChannels(plot_channels, minimum, maximum); }
+    range_button->setEnabled(!plot_channels.isEmpty());
   }
 
   double liveTimeScale() const {
@@ -452,7 +455,7 @@ struct WavePage::State {
     }
     plot_channels = std::move(visible);
     plot->setLiveWindow(plot_channels, start * scale, review_end * scale, view == View::Live && follow_live);
-    if (reason == LiveRefresh::ResetWindow) { plot->resetView(); } else { refreshViews(); }
+    if (reason == LiveRefresh::ResetWindow) { plot->resetTimeRange(); } else { refreshViews(); }
   }
 
   void returnToPlayback() {
@@ -830,6 +833,10 @@ WavePage::WavePage(QWidget* parent, QSettings* settings) : QWidget(parent), stat
   s.show_primary->setChecked(true);
   view_tools->addWidget(s.show_primary);
   view_tools->addStretch();
+  s.range_button = new QPushButton(u"手动量程…"_s);
+  s.range_button->setObjectName(u"waveManualRange"_s);
+  s.range_button->setToolTip(u"选择坐标轴并输入上下限。实时跟随时可调整纵轴或设置时窗。"_s);
+  view_tools->addWidget(s.range_button);
   s.reset_button = new QPushButton(u"自动量程"_s);
   s.reset_button->setObjectName(u"waveAutoRange"_s);
   view_tools->addWidget(s.reset_button);
@@ -940,6 +947,14 @@ WavePage::WavePage(QWidget* parent, QSettings* settings) : QWidget(parent), stat
   connect(s.channels, &QListWidget::itemChanged, this, [this] { state_->refreshPlot(false); });
   connect(s.actions, &QComboBox::currentIndexChanged, this, [this] { state_->rebuildChannels(); });
   s.plot->setTimeRangeChanged([this] { state_->refreshViews(); });
+  connect(s.range_button, &QPushButton::clicked, this, [this] {
+    const auto& state = *state_;
+    QVector<WaveRangeAxis> axes;
+    if (state.plot->isVisible()) { axes.append(state.plot->rangeAxes()); }
+    if (state.xy_plot->isVisible()) { axes.append(state.xy_plot->rangeAxes()); }
+    if (state.analysis->isVisible()) { axes.append(state.analysis->rangeAxes()); }
+    if (!axes.isEmpty()) { openWaveRangeEditor(this, axes); }
+  });
   connect(s.reset_button, &QPushButton::clicked, this, [this] {
     state_->plot->resetView();
     state_->xy_plot->resetView();

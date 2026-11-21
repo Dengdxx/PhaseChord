@@ -85,6 +85,65 @@ void CheckSharedRange(const QList<QwtPlot*>& plots) {
   }
 }
 
+void CheckManualRanges() {
+  WavePlot plot;
+  Check(plot.rangeAxes().isEmpty(), "An empty time plot offered a manual range");
+  WavePlotChannel current{u"电流"_s, u"A"_s, {{0, 0}, {1, 2}, {2, 4}}, {}};
+  WavePlotChannel speed{u"转速"_s, u"turns/s"_s, {{0, 0}, {1, 10}, {2, 20}}, {}};
+  plot.setChannels({current, speed});
+  plot.restoreCursors({1, 2});
+
+  auto axes = plot.rangeAxes();
+  Check(axes.size() == 3 && axes[0].label == u"时间轴 (s)"_s && axes[0].minimum == 0 &&
+            axes[0].maximum == 2 && axes[1].label == u"时域纵轴 (A)"_s,
+        "The time editor did not expose a shared time range and per-group value ranges");
+  int changes = 0;
+  plot.setTimeRangeChanged([&] { ++changes; });
+  const double largest = std::numeric_limits<double>::max();
+  Check(!axes[0].apply(1, 1) && !axes[1].apply(2, 1) && !axes[0].apply(-largest, largest) &&
+            changes == 0 && plot.visibleTimeRange() == std::make_pair(0.0, 2.0),
+        "Invalid manual ranges changed the view");
+  Check(axes[0].apply(-0.125, 0.375) && changes == 1 &&
+            plot.visibleTimeRange() == std::make_pair(-0.125, 0.375) &&
+            plot.cursorPositions() == QVector<double>{1, 2},
+        "Setting an exact time range clamped its endpoints or changed the cursors");
+  auto charts = plot.findChildren<QwtPlot*>();
+  CheckSharedRange(charts);
+  Check(charts.front()->axisTitle(QwtPlot::xBottom).text() == u"时间 (ms)"_s,
+        "A subsecond manual time range did not switch the displayed unit");
+  Check(axes[1].apply(-1.5, 3.75) && charts.back()->axisAutoScale(QwtPlot::yLeft),
+        "Setting a manual value range affected another unit");
+
+  // 隐藏后恢复通道仍沿用对应单位的手动纵轴；旧编辑项不能设置当前不存在的轴。
+  plot.setChannels({speed}, false);
+  Check(!axes[1].apply(-2, 2), "The editor applied a value range to a removed group");
+  plot.setChannels({current, speed}, false);
+  auto current_chart = plot.findChildren<QwtPlot*>().front();
+  Check(current_chart->axisScaleDiv(QwtPlot::yLeft).lowerBound() == -1.5 &&
+            current_chart->axisScaleDiv(QwtPlot::yLeft).upperBound() == 3.75 &&
+            plot.visibleTimeRange() == std::make_pair(-0.125, 0.375),
+        "Rebuilding channel groups lost manual ranges");
+
+  plot.setLiveWindow({current, speed}, 0, 2, true);
+  Check(!axes[0].apply(1, 2), "A stale time editor overrode live following");
+  axes = plot.rangeAxes();
+  Check(axes.size() == 2 && axes[0].label == u"时域纵轴 (A)"_s && axes[0].apply(-2, 2),
+        "Live following did not allow setting a manual value range");
+  current.baseline = {{1, 0}, {2, 20}, {3, 40}};
+  plot.setLiveWindow({current, speed}, 1, 3, true);
+  plot.resetTimeRange();
+  current_chart = plot.findChildren<QwtPlot*>().front();
+  Check(current_chart->axisScaleDiv(QwtPlot::yLeft).lowerBound() == -2 &&
+            current_chart->axisScaleDiv(QwtPlot::yLeft).upperBound() == 2 &&
+            plot.visibleTimeRange() == std::make_pair(1.0, 3.0),
+        "A live sample refresh or time-window reset changed the manual value range");
+
+  plot.resetView();
+  Check(current_chart->axisAutoScale(QwtPlot::yLeft) &&
+            current_chart->axisScaleDiv(QwtPlot::yLeft).upperBound() >= 40,
+        "Automatic range did not clear the manual value range");
+}
+
 QImage DrawCurves(const QList<QwtPlotCurve*>& curves, double start, double stop) {
   QImage image(320, 160, QImage::Format_ARGB32_Premultiplied);
   image.fill(Qt::white);
@@ -631,6 +690,7 @@ int main(int argc, char** argv) {
           "Returning to the default plot format must restore automatic tick text");
     plot.setChannels({});
     Check(plot.findChildren<QwtPlot*>().empty() && table->isHidden(), "Empty channel selection failed");
+    CheckManualRanges();
     CheckMeasurements();
     CheckVisibleCurveRendering();
     CheckDenseRasterRendering();

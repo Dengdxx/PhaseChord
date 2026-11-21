@@ -22,6 +22,7 @@
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPen>
+#include <QPointer>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSpinBox>
@@ -840,6 +841,48 @@ void WaveAnalysis::setChannels(const QVector<WavePlotChannel>& channels,
 void WaveAnalysis::resetView() {
   state_->auto_x = state_->auto_y = true;
   state_->refresh();
+}
+
+QVector<WaveRangeAxis> WaveAnalysis::rangeAxes() {
+  auto& s = *state_;
+  if (s.plot->isHidden()) {
+    return {};
+  }
+  const QPointer<WaveAnalysis> owner(this);
+  const Mode mode = s.mode;
+  const QString unit = s.unit->currentData().toString();
+  const QString chart_name = mode == Mode::Latest ? u"条形图"_s
+                             : mode == Mode::Histogram ? u"直方图"_s
+                                                       : u"频谱"_s;
+  QVector<WaveRangeAxis> axes;
+  for (const auto axis : {QwtPlot::xBottom, QwtPlot::yLeft}) {
+    const bool horizontal = axis == QwtPlot::xBottom;
+    if (horizontal && mode == Mode::Latest) {
+      continue;
+    }
+    const auto& bounds = s.plot->axisScaleDiv(axis);
+    const QString label = u"%1 · %2（%3）"_s.arg(
+        chart_name, horizontal ? u"横轴"_s : u"纵轴"_s,
+        s.plot->axisTitle(axis).text());
+    axes.append({label, bounds.lowerBound(), bounds.upperBound(),
+                 [owner, mode, unit, axis, horizontal](double minimum,
+                                                        double maximum) {
+                   if (!owner || !(minimum < maximum) ||
+                       !std::isfinite(maximum - minimum)) {
+                     return false;
+                   }
+                   auto& current = *owner->state_;
+                   if (current.plot->isHidden() || current.mode != mode ||
+                       current.unit->currentData().toString() != unit) {
+                     return false;
+                   }
+                   (horizontal ? current.auto_x : current.auto_y) = false;
+                   current.plot->setAxisScale(axis, minimum, maximum);
+                   current.plot->replot();
+                   return true;
+                 }});
+  }
+  return axes;
 }
 
 void WaveAnalysis::setPlotFormat(double line_width, int x_decimals,

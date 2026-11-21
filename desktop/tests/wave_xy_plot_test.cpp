@@ -179,9 +179,30 @@ int main(int argc, char** argv) {
               current->axisAutoScale(QwtPlot::yLeft) &&
               current->axisScaleDiv(QwtPlot::xBottom).contains(8.0),
           "Reset must restore automatic fitting of the current samples");
+    const auto ranges = xy.rangeAxes();
+    Check(ranges.size() == 4 && ranges.at(0).label.contains(u"turn"_s) &&
+              ranges.at(3).label.contains(u"turn/s"_s),
+          "Range targets must identify the axes of each nonempty chart");
+    Check(ranges.at(0).apply(-2.5, 10.25) &&
+              ranges.at(1).apply(4.5, 105.25) &&
+              !ranges.at(1).apply(8, 8),
+          "Manual XY bounds must accept valid input and reject equal limits");
+    xy.setChannels(x, {y, second_y}, 1.0, 4.0);
+    Check(current->axisScaleDiv(QwtPlot::xBottom).lowerBound() == -2.5 &&
+              current->axisScaleDiv(QwtPlot::xBottom).upperBound() == 10.25 &&
+              current->axisScaleDiv(QwtPlot::yLeft).lowerBound() == 4.5 &&
+              current->axisScaleDiv(QwtPlot::yLeft).upperBound() == 105.25 &&
+              plots.back()->axisAutoScale(QwtPlot::yLeft),
+          "Manual XY bounds must stay exact on refresh and affect one chart");
+    xy.resetView();
+    Check(current->axisAutoScale(QwtPlot::xBottom) &&
+              current->axisAutoScale(QwtPlot::yLeft),
+          "Reset must unlock both manually configured XY axes");
     xy.setChannels(x, {y, second_y}, 3.5, 3.9);
     Check(current->isHidden(),
           "A time window without paired samples must hide empty plots");
+    Check(xy.rangeAxes().isEmpty() && !ranges.at(0).apply(0, 1),
+          "Empty XY charts must not offer or accept manual ranges");
     Check(VisibleMarkers(current).empty(),
           "An empty window must clear its markers");
 
@@ -192,6 +213,8 @@ int main(int argc, char** argv) {
     xy.setCompact(true);
     xy.setChannels({x, position_ref, duty}, {y, second_y}, 0.0, 4.0);
     const auto multi_x = xy.findChildren<QwtPlot*>();
+    Check(!ranges.at(0).apply(0, 1),
+          "A stale range target must not edit a rebuilt XY chart");
     Check(multi_x.size() == 4,
           "Only X/Y pairs with the same axis units should share a plot");
     auto* shared_current = multi_x.front();

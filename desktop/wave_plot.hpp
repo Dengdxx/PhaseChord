@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include "wave_range_editor.hpp"
+
 #include <QColor>
 #include <QPointF>
 #include <QString>
@@ -40,19 +42,23 @@ class WavePlot : public QWidget {
 
   // 替换要显示的通道并重建各分图。
   // reset_view 为 true 时清除游标并显示完整时间范围；为 false 时保留游标和当前缩放窗口，
-  // 供仅切换可见通道时使用，保留的窗口会按新数据的完整范围重新夹取。
+  // 供仅切换可见通道时使用。手动设置的时间范围保留原端点，其他窗口按完整数据范围夹取。
   void setChannels(QVector<WavePlotChannel> channels, bool reset_view = true);
   // 显示滚动窗口。通道结构相同时只更新样点，保留分图和滚动位置。
   // 起止时间为有限的秒数且 end_s 大于 start_s。仅使用通道的 baseline 样点。
   // running 为 true 时跟随窗口并暂停游标与平移，停止后可测量保留的数据。
   void setLiveWindow(QVector<WavePlotChannel> channels, double start_s, double end_s, bool running);
-  // 时间轴恢复到全部通道的完整范围，游标保持不动。
+  /** 恢复完整时间范围与纵轴自动量程，游标保持不动。 */
   void resetView();
+  /** 恢复完整时间范围，保留纵轴量程与游标。 */
+  void resetTimeRange();
+  /** 返回当前可编辑的量程。跟随实时数据期间只提供纵轴，时间轴使用秒。 */
+  QVector<WaveRangeAxis> rangeAxes();
   /** 并显时缩小分图的最小高度，以便完整显示坐标轴。 */
   void setCompact(bool compact);
   /** 返回当前可见时间范围（秒）。 */
   std::pair<double, double> visibleTimeRange() const;
-  /** 注册滚轮或平移改变时间视窗后的通知。传入空函数可取消。 */
+  /** 注册手动量程、滚轮或平移改变时间视窗后的通知。传入空函数可取消。 */
   void setTimeRangeChanged(std::function<void()> on_change);
   // 更新现有分图及后续绘图的颜色，保留录波、视图范围和游标。
   void setAppearance(const AppearanceTheme& theme);

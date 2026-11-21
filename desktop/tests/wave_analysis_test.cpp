@@ -78,9 +78,22 @@ int main(int argc, char** argv) {
     analysis.setPlotFormat(3.0, 2, 1);
     check(onlyCurve(*plot).pen().widthF() == bar_width,
           "Line width adjustment must not change bars");
+    const auto bar_axes = analysis.rangeAxes();
+    check(bar_axes.size() == 1 && bar_axes.front().label.contains("A") &&
+              bar_axes.front().apply(-2.75, 3.5),
+          "The bar chart must offer only its numeric vertical axis");
+    analysis.setChannels({current}, 0.5, 3.0);
+    check(plot->axisScaleDiv(QwtPlot::yLeft).lowerBound() == -2.75 &&
+              plot->axisScaleDiv(QwtPlot::yLeft).upperBound() == 3.5,
+          "Refreshing bars must keep the exact manual bounds");
+    analysis.resetView();
+    check(plot->axisScaleDiv(QwtPlot::yLeft).lowerBound() != -2.75,
+          "Reset must restore the computed bar range");
     analysis.setChannels({current}, 0.5, 4.0);
     check(plot->isHidden(),
           "A missing last sample must not be shown as its previous value");
+    check(analysis.rangeAxes().isEmpty(),
+          "Empty analysis charts must not offer manual ranges");
 
     analysis.setMode(WaveAnalysis::Mode::Histogram);
     auto* bins = analysis.findChild<QSpinBox*>("waveHistogramBins");
@@ -95,8 +108,22 @@ int main(int argc, char** argv) {
     check(hist.dataSize() == 6 && hist.sample(1) == QPointF(0.0, 1.0) &&
               hist.sample(3) == QPointF(1.0, 2.0),
           "Histogram included nonvisible values or omitted its upper boundary");
+    const auto hist_axes = analysis.rangeAxes();
+    check(hist_axes.size() == 2 && hist_axes.at(0).apply(-2.5, 2.75) &&
+              hist_axes.at(1).apply(0, 20.5) &&
+              !hist_axes.at(1).apply(3, 2),
+          "Histograms must accept finite ordered bounds on both axes");
+    analysis.setChannels({current}, 0.5, 4.0);
+    check(plot->axisScaleDiv(QwtPlot::xBottom).lowerBound() == -2.5 &&
+              plot->axisScaleDiv(QwtPlot::xBottom).upperBound() == 2.75 &&
+              plot->axisScaleDiv(QwtPlot::yLeft).lowerBound() == 0 &&
+              plot->axisScaleDiv(QwtPlot::yLeft).upperBound() == 20.5,
+          "Histogram ranges must stay exact on refresh");
 
     analysis.setMode(WaveAnalysis::Mode::Spectrum);
+    check(!hist_axes.at(0).apply(-2.5, 2.75) &&
+              !bar_axes.front().apply(-2.75, 3.5),
+          "A stale target must not edit another analysis mode");
     current.baseline.clear();
     for (int i = 0; i < 32; ++i) {
       const double time = i / 64.0;

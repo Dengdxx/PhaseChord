@@ -10,14 +10,17 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDialog>
 #include <QDoubleSpinBox>
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
 #include <QJsonObject>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QPen>
+#include <QPointer>
 #include <QPushButton>
 #include <QSettings>
 #include <QSlider>
@@ -28,6 +31,7 @@
 
 #include <qwt_plot.h>
 #include <qwt_plot_curve.h>
+#include <qwt_scale_div.h>
 #include <qwt_text.h>
 
 #include <cmath>
@@ -83,6 +87,32 @@ void WaitForLivePaint() {
   QEventLoop loop;
   QTimer::singleShot(75, &loop, &QEventLoop::quit);
   loop.exec();
+}
+
+void EnterManualRange(WavePage& page, const QString& axis, bool time_available,
+                      const QString& lower, const QString& upper) {
+  auto* button = page.findChild<QPushButton*>(u"waveManualRange"_s);
+  Require(button && button->isVisible() && button->isEnabled(), "manual range action unavailable");
+  button->click();
+  const QPointer<QDialog> dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+  Require(dialog && dialog->objectName() == u"waveRangeDialog"_s, "manual range dialog did not open");
+  auto* axes = dialog->findChild<QComboBox*>(u"waveRangeAxis"_s);
+  auto* minimum = dialog->findChild<QLineEdit*>(u"waveRangeMinimum"_s);
+  auto* maximum = dialog->findChild<QLineEdit*>(u"waveRangeMaximum"_s);
+  auto* apply = dialog->findChild<QPushButton*>(u"waveRangeApply"_s);
+  Require(axes && minimum && maximum && apply, "manual range controls missing");
+  Require((axes->findText(u"时间轴"_s, Qt::MatchContains) >= 0) == time_available,
+          "time range availability did not follow live mode");
+  const int index = axes->findText(axis, Qt::MatchContains);
+  Require(index >= 0, "requested axis missing from manual range options");
+  axes->setCurrentIndex(index);
+  minimum->setText(upper);
+  maximum->setText(upper);
+  apply->click();
+  Require(dialog && dialog->isVisible(), "manual range accepted equal limits");
+  minimum->setText(lower);
+  apply->click();
+  Require(!dialog || !dialog->isVisible(), "manual range did not apply valid limits");
 }
 
 QwtPlotCurve* IqCurve(const WavePage& page) {
@@ -256,7 +286,15 @@ int main(int argc, char** argv) {
           "live wraps or missing samples changed the time axis");
   Require(Detail(page, u"waveAlignment"_s).contains(u"缺失 1"_s), "missing live sample not reported");
 
-  for (quint32 tick = 34; tick <= 6024; tick += 10) { page.appendLiveSample(LiveRow(tick, tick, 1.0)); }
+  EnterManualRange(page, u"时域纵轴"_s, false, u"-2"_s, u"2"_s);
+  page.appendLiveSample(LiveRow(34, 34, 4.0));
+  WaitForLivePaint();
+  const auto y_range = [&]() -> const QwtScaleDiv& { return iq->plot()->axisScaleDiv(QwtPlot::yLeft); };
+  Require(y_range().lowerBound() == -2 && y_range().upperBound() == 2 &&
+              iq->sample(iq->dataSize() - 1).y() == 4.0,
+          "live samples replaced the manual vertical range or were clipped in the data");
+
+  for (quint32 tick = 44; tick <= 6024; tick += 10) { page.appendLiveSample(LiveRow(tick, tick, 1.0)); }
   WaitForLivePaint();
   auto* history = page.findChild<QSlider*>(u"waveHistory"_s);
   auto* follow = page.findChild<QPushButton*>(u"waveFollowLive"_s);
@@ -265,6 +303,9 @@ int main(int argc, char** argv) {
   Require(iq->sample(0) == QPointF(0, 0.25) && iq->sample(iq->dataSize() - 1).x() <= 5.0,
           "history scrub did not recover older samples");
   Require(follow->text() == u"跟随最新"_s, "history scrub did not pause live following");
+  EnterManualRange(page, u"时间轴"_s, true, u"0.10"_s, u"0.40"_s);
+  Require(time_plot->visibleTimeRange() == std::pair<double, double>{0.1, 0.4},
+          "paused live view did not accept a manual time range");
   const auto* paused_series = iq->data();
   const auto prior_status = Detail(page, u"waveAlignment"_s);
   page.appendLiveSample(LiveRow(6034, 6034, 1.25));
@@ -280,6 +321,8 @@ int main(int argc, char** argv) {
   window_span->setValue(1);
   Require(iq->sample(0).x() >= 5.04 && time_plot->visibleTimeRange().second == 6.04,
           "changing window width did not preserve the right edge");
+  Require(y_range().lowerBound() == -2 && y_range().upperBound() == 2,
+          "changing the live time window reset the vertical range");
   interval->setValue(20);
   Require(iq->sample(iq->dataSize() - 1) == QPointF(12.08, 1.25), "manual live interval was not applied");
   interval->setValue(0);
@@ -297,6 +340,14 @@ int main(int argc, char** argv) {
   Require(stops == 1 && actions->isVisible() && actions->currentData() == u"iq_negative/1"_s &&
               Snapshot(page) == saved_playback, "return from live did not restore loaded playback and its channels");
   Require(time_plot->cursorPositions() == QVector<double>{0, 0.1, 0.05}, "return from live lost playback cursors");
+  const auto playback_range = time_plot->visibleTimeRange();
+  EnterManualRange(page, u"时间轴"_s, true, u"0.01"_s, u"0.08"_s);
+  Require(time_plot->visibleTimeRange() == std::pair<double, double>{0.01, 0.08},
+          "manual time entry did not set the requested bounds");
+  auto* auto_range = page.findChild<QPushButton*>(u"waveAutoRange"_s);
+  Require(auto_range, "automatic range control missing");
+  auto_range->click();
+  Require(time_plot->visibleTimeRange() == playback_range, "auto range did not restore the playback window");
   auto* full_screen = page.findChild<QPushButton*>(u"waveFocus"_s);
   Require(full_screen != nullptr, "full screen control");
   full_screen->click();

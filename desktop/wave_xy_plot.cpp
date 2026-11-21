@@ -18,6 +18,7 @@
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPen>
+#include <QPointer>
 #include <QScrollArea>
 #include <QStringList>
 #include <QVBoxLayout>
@@ -594,6 +595,36 @@ void WaveXyPlot::resetView() {
     plot.chart->setAxisAutoScale(QwtPlot::yLeft);
     plot.chart->replot();
   }
+}
+
+QVector<WaveRangeAxis> WaveXyPlot::rangeAxes() {
+  QVector<WaveRangeAxis> axes;
+  for (const auto& plot : state_->plots) {
+    const QPointer<QwtPlot> chart(plot.chart);
+    if (chart->isHidden()) {
+      continue;
+    }
+    const QString chart_name = u"X–Y（%1 × %2）"_s.arg(
+        chart->axisTitle(QwtPlot::xBottom).text(),
+        chart->axisTitle(QwtPlot::yLeft).text());
+    for (const auto axis : {QwtPlot::xBottom, QwtPlot::yLeft}) {
+      const auto& bounds = chart->axisScaleDiv(axis);
+      const QString label = chart_name + (axis == QwtPlot::xBottom
+                                              ? u" · 横轴"_s
+                                              : u" · 纵轴"_s);
+      axes.append({label, bounds.lowerBound(), bounds.upperBound(),
+                   [chart, axis](double minimum, double maximum) {
+                     if (!chart || chart->isHidden() || !(minimum < maximum) ||
+                         !std::isfinite(maximum - minimum)) {
+                       return false;
+                     }
+                     chart->setAxisScale(axis, minimum, maximum);
+                     chart->replot();
+                     return true;
+                   }});
+    }
+  }
+  return axes;
 }
 
 std::optional<WaveXyPlot::State::Measurement> WaveXyPlot::State::nearestPoint(

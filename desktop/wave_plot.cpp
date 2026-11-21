@@ -14,12 +14,14 @@
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMap>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPaintEngine>
 #include <QPainter>
 #include <QPalette>
 #include <QPen>
+#include <QPointer>
 #include <QPolygonF>
 #include <QPushButton>
 #include <QScrollArea>
@@ -71,6 +73,10 @@ const std::array<QColor, 8> kChannelColors{
 const std::array<QColor, 2> kCursorColors{QColor("#7f2651"), QColor("#155b41")};
 const QColor kAnnotationColor("#65584a");
 const QString kPlotGestures = u"单击放置游标 A、B　·　双击样点或游标测量　·　滚轮缩放　·　中键平移"_s;
+
+bool ValidAxisRange(double minimum, double maximum) {
+  return minimum < maximum && std::isfinite(maximum - minimum);
+}
 
 // 图例与轴标题统一按纯文本处理，避免信号名中的符号被当成富文本解析。
 QwtText PlotLabel(const QString& text, const QFont& font, const QColor& color) {
@@ -450,6 +456,7 @@ struct WavePlot::State {
   AppearanceTheme appearance;
   QVector<WavePlotChannel> channels;
   QVector<Plot> plots;
+  QMap<std::pair<QString, bool>, std::pair<double, double>> manual_y_ranges;
   QVector<std::optional<double>> cursor_time{std::nullopt, std::nullopt};
   QVector<Measurement> measurements;
   // Qt 先发送第一次按下再发送双击。保留第一次点击之前的游标和命中位置，
@@ -467,6 +474,7 @@ struct WavePlot::State {
   int x_decimals = -1;
   int y_decimals = -1;
   std::function<void()> time_range_changed;
+  bool manual_time_range = false;
   bool showing_live = false;
   bool compact = false;
   bool live_running = false;
@@ -557,6 +565,7 @@ void WavePlot::setChannels(QVector<WavePlotChannel> channels, bool reset_view) {
   state_->measurements.clear();
   if (reset_view) {
     state_->cursor_time = {std::nullopt, std::nullopt};
+    state_->manual_time_range = false;
   }
   state_->rebuild(this);
   if (reset_view) {
@@ -575,6 +584,7 @@ void WavePlot::setLiveWindow(QVector<WavePlotChannel> channels, double start_s, 
                first.unit == second.unit && first.discrete == second.discrete;
       });
   const bool follow = running || state.live_running || !state.showing_live;
+  if (follow) { state.manual_time_range = false; }
   if (!state.showing_live || (running && !state.live_running)) {
     state.cursor_time = {std::nullopt, std::nullopt};
     state.click_timer.invalidate();
@@ -602,11 +612,52 @@ void WavePlot::setLiveWindow(QVector<WavePlotChannel> channels, double start_s, 
 }
 
 void WavePlot::resetView() {
+  state_->manual_y_ranges.clear();
   for (const auto& plot : state_->plots) {
     plot.widget->setAxisAutoScale(QwtPlot::yLeft);
   }
+  resetTimeRange();
+}
+
+void WavePlot::resetTimeRange() {
+  state_->manual_time_range = false;
   state_->setTimeRange(state_->full_min, state_->full_max);
   if (state_->time_range_changed) { state_->time_range_changed(); }
+}
+
+QVector<WaveRangeAxis> WavePlot::rangeAxes() {
+  QVector<WaveRangeAxis> axes;
+  const QPointer<WavePlot> owner(this);
+  if (!state_->plots.empty() && !state_->live_running) {
+    axes.append(WaveRangeAxis{u"时间轴 (s)"_s, state_->view_min, state_->view_max,
+        [owner](double minimum, double maximum) {
+          if (!owner || !ValidAxisRange(minimum, maximum)) { return false; }
+          auto& state = *owner->state_;
+          if (state.live_running || state.plots.empty()) { return false; }
+          state.manual_time_range = true;
+          state.setTimeRange(minimum, maximum);
+          if (state.time_range_changed) { state.time_range_changed(); }
+          return true;
+        }});
+  }
+  for (const auto& plot : state_->plots) {
+    const auto& range = plot.widget->axisScaleDiv(QwtPlot::yLeft);
+    const QString unit = plot.discrete ? u"离散状态"_s : plot.unit.isEmpty() ? u"无量纲"_s : plot.unit;
+    axes.append(WaveRangeAxis{u"时域纵轴 (%1)"_s.arg(unit), range.lowerBound(), range.upperBound(),
+        [owner, key = std::make_pair(plot.unit, plot.discrete)](double minimum, double maximum) {
+          if (!owner || !ValidAxisRange(minimum, maximum)) { return false; }
+          auto& state = *owner->state_;
+          const auto selected = std::find_if(state.plots.cbegin(), state.plots.cend(), [&](const State::Plot& current) {
+            return current.unit == key.first && current.discrete == key.second;
+          });
+          if (selected == state.plots.cend()) { return false; }
+          state.manual_y_ranges.insert(key, {minimum, maximum});
+          selected->widget->setAxisScale(QwtPlot::yLeft, minimum, maximum);
+          selected->widget->replot();
+          return true;
+        }});
+  }
+  return axes;
 }
 
 std::pair<double, double> WavePlot::visibleTimeRange() const {
@@ -796,6 +847,10 @@ void WavePlot::State::rebuild(WavePlot* owner) {
       widget->setAxisTitle(QwtPlot::yLeft, PlotLabel(channel.discrete ? u"离散状态"_s : channel.unit,
                                                    annotationFont, annotation_color));
       SetValueScaleDraw(*widget, y_decimals);
+      const auto manual_range = manual_y_ranges.constFind({channel.unit, channel.discrete});
+      if (manual_range != manual_y_ranges.constEnd()) {
+        widget->setAxisScale(QwtPlot::yLeft, manual_range->first, manual_range->second);
+      }
       widget->plotLayout()->setAlignCanvasToScales(true);
       widget->setMinimumHeight(compact ? 156 : 260);
       canvas->installEventFilter(owner);
@@ -892,19 +947,24 @@ void WavePlot::State::rebuild(WavePlot* owner) {
 }
 
 // 统一设置所有分图的时间范围，保持共享时间轴。
-// 跨度夹在 [min(完整跨度, 1e-6 s), 完整跨度] 内，起点夹在完整范围内，
-// 因此缩放到极限或平移到边缘时不会越过数据，也不会出现零宽或反转的坐标轴。
+// 手动量程保留端点。其他视图的跨度夹在 [min(完整跨度, 1e-6 s), 完整跨度] 内，起点夹在完整范围内。
 void WavePlot::State::setTimeRange(double minimum, double maximum) {
-  const double full_span = full_max - full_min;
-  const double min_span = std::min(full_span, 1e-6);
-  const double span = std::clamp(maximum - minimum, min_span, full_span);
-  view_min = std::clamp(minimum, full_min, std::max(full_min, full_max - span));
-  view_max = view_min + span;
+  if (manual_time_range) {
+    if (!ValidAxisRange(minimum, maximum)) { return; }
+    view_min = minimum;
+    view_max = maximum;
+  } else {
+    const double full_span = full_max - full_min;
+    const double min_span = std::min(full_span, 1e-6);
+    const double span = std::clamp(maximum - minimum, min_span, full_span);
+    view_min = std::clamp(minimum, full_min, std::max(full_min, full_max - span));
+    view_max = view_min + span;
+  }
   const QColor annotation_color = appearance.panelMuted(kAnnotationColor);
   for (Plot& plot : plots) {
     // 跨度在 1 s 阈值两侧切换时，刻度单位随之在秒和毫秒之间切换；
     // 刻度绘制器重建后由 Qwt 接管所有权。
-    const bool milliseconds = span < 1.0;
+    const bool milliseconds = view_max - view_min < 1.0;
     if (plot.milliseconds != milliseconds) {
       plot.milliseconds = milliseconds;
       SetTimeScaleDraw(*plot.widget, milliseconds, x_decimals);
@@ -1244,8 +1304,13 @@ bool WavePlot::eventFilter(QObject* watched, QEvent* event) {
     if (scale_y) {
       const auto& range = chart->axisScaleDiv(QwtPlot::yLeft);
       const double anchor = chart->invTransform(QwtPlot::yLeft, position.y());
-      chart->setAxisScale(QwtPlot::yLeft, anchor + (range.lowerBound() - anchor) * factor,
-                          anchor + (range.upperBound() - anchor) * factor);
+      const double minimum = anchor + (range.lowerBound() - anchor) * factor;
+      const double maximum = anchor + (range.upperBound() - anchor) * factor;
+      if (ValidAxisRange(minimum, maximum)) {
+        chart->setAxisScale(QwtPlot::yLeft, minimum, maximum);
+        const auto manual_range = state.manual_y_ranges.find({plot->unit, plot->discrete});
+        if (manual_range != state.manual_y_ranges.end()) { *manual_range = {minimum, maximum}; }
+      }
     }
     if (scale_x) {
       const double anchor = chart->invTransform(QwtPlot::xBottom, position.x());

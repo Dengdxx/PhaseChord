@@ -57,7 +57,7 @@ add_library(workbench_appearance STATIC appearance.cpp)
 target_include_directories(workbench_appearance PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(workbench_appearance PUBLIC Qt6::Gui)
 
-add_library(wave_plot STATIC wave_plot.cpp wave_analysis.cpp wave_xy_plot.cpp wave_render.cpp)
+add_library(wave_plot STATIC wave_plot.cpp wave_analysis.cpp wave_xy_plot.cpp wave_render.cpp wave_range_editor.cpp)
 target_include_directories(wave_plot PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(wave_plot PUBLIC workbench_appearance Qt6::Widgets Qwt::Qwt PRIVATE Qt6::OpenGLWidgets)
 

@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include "wave_range_editor.hpp"
+
 #include <QVector>
 #include <QWidget>
 #include <memory>
@@ -26,6 +28,8 @@ class WaveAnalysis : public QWidget {
                    double max_s);
   /** 恢复分析图的自动量程，保留游标和统计参数。 */
   void resetView();
+  /** 返回当前分析图可编辑的数值轴和量程。 */
+  QVector<WaveRangeAxis> rangeAxes();
   /** 设置直方图与频谱线宽及两轴刻度的小数位数。小数位数为 -1 时由 Qwt
    * 自动格式化。 */
   void setPlotFormat(double line_width, int x_decimals, int y_decimals);

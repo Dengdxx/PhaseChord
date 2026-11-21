@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include "wave_range_editor.hpp"
+
 #include <QVector>
 #include <QWidget>
 #include <memory>
@@ -37,6 +39,8 @@ class WaveXyPlot : public QWidget {
   void setPlotFormat(double line_width, int x_decimals, int y_decimals);
   /** 对每张分图的 X、Y 轴恢复自动量程。 */
   void resetView();
+  /** 返回各有数据分图的横纵轴和当前量程，供量程编辑器使用。 */
+  QVector<WaveRangeAxis> rangeAxes();
 
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override;
