@@ -240,7 +240,8 @@ int runCli(QStringList args, Console& console) {
         {"pole-pairs", "Motor pole pairs (1 to 256)"},
         {"backup", "New backup of the previous configuration"},
         {"apply", "Apply to RAM and verify by readback"}};
-    for (const auto& key : cmd->values.split(' ', Qt::SkipEmptyParts)) {
+    const auto value_options = cmd->values.split(' ', Qt::SkipEmptyParts);
+    for (const auto& key : value_options) {
       parser.addOption({key, descriptions.value(key), key});
     }
     for (const auto& key : cmd->flags.split(' ', Qt::SkipEmptyParts)) {
@@ -267,7 +268,7 @@ int runCli(QStringList args, Console& console) {
       throw UsageError(("Expected " + name + " " + cmd->operands).toStdString());
     }
     for (const auto& key : parser.optionNames()) {
-      a.options.insert(key, parser.value(key));
+      a.options.insert(key, value_options.contains(key) ? parser.value(key) : QString());
     }
     if (a.command == "config") {
       return runConfig(a, console);

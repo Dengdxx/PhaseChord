@@ -130,6 +130,9 @@ if(BUILD_TESTING)
     target_link_libraries(native_bench_test PRIVATE bench_cli)
     add_test(NAME native_bench COMMAND native_bench_test "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/config-v2.hex")
     add_test(NAME bench_stages COMMAND native_bench_test --stages)
+    set_tests_properties(bench_stages PROPERTIES
+        ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1"
+        FAIL_REGULAR_EXPRESSION "QCommandLineParser: option not expecting values")
     add_executable(mechanics_test tests/mechanics_test.cpp)
     target_link_libraries(mechanics_test PRIVATE bench_cli)
     add_test(NAME identify_mechanics COMMAND mechanics_test "$<TARGET_FILE:phasechord>")
