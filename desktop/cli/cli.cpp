@@ -336,7 +336,10 @@ int runCli(QStringList args, Console& console) {
       const auto line = a.positional.first();
       const auto words = line.simplified().split(' ');
       // 原始 command 只收单行可打印 ASCII；屏蔽可能使能输出、运动或注入故障的命令，保留只读的 cal status。
-      if (line.trimmed().isEmpty() || line.contains(QRegularExpression("[\\x00-\\x1f\\x7f-\\uffff]")) ||
+      const bool invalid_char = std::any_of(line.cbegin(), line.cend(), [](QChar ch) {
+        return ch.unicode() < u' ' || ch.unicode() > u'~';
+      });
+      if (line.trimmed().isEmpty() || invalid_char ||
           (words != QStringList{"cal", "status"} &&
            QStringList{"start", "iq", "move", "velocity", "torque_ff", "pwm", "cal", "inject"}.contains(
                words.first().toLower()))) {

@@ -139,6 +139,18 @@ void diagnostics() {
   expect(runCli({"doctor", "--port", "COM5"}, d) == 0 && d.calls == QStringList{"info", "status"},
          "legacy firmware queried for readiness");
 }
+void directCommand() {
+  Diag board;
+  expect(runCli({"command", "--port", "mock", "status"}, board) == 0 && board.calls == QStringList{"status"},
+         "printable ASCII command rejected");
+
+  // 控制字符和非 ASCII 字符都须在打开串口前拒绝。
+  board.calls.clear();
+  for (const QString& line : QStringList{"status\t", QStringLiteral("status é")}) {
+    expect(runCli({"command", "--port", "mock", line}, board) != 0 && board.calls.isEmpty(),
+           "invalid direct command reached firmware");
+  }
+}
 void offline(QTemporaryDir& tmp) {
   auto zero = tmp.filePath("zero.csv"), known = tmp.filePath("known.csv");
   Row raw{{"fresh", true}, {"raw", QJsonArray{2048, 2000, 2048}}};
@@ -203,6 +215,7 @@ int main(int argc, char** argv) {
     expect(tmp.isValid(), "temp dir");
     protocol();
     diagnostics();
+    directCommand();
     offline(tmp);
     return 0;
   } catch (const std::exception& e) {
