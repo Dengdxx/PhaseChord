@@ -246,7 +246,7 @@ class StageBoard : public MotorBoard {
                  {"commutation_calibrated", 1},
                  {"encoder_correction_scale_turns", .001},
                  {"cogging_scale_a", .02}};
-  bool invalidC = false, armedTrace = false;
+  bool invalidC = false, armedTrace = false, rejectFirstBreakClear = false;
   int polls = 0, fw = 3, fault = 0;
   double position = 0, velocity = 0, escaped = 0, zeroBias = 0;
   QJsonArray duty{.5, .5, .5};
@@ -375,6 +375,10 @@ class StageBoard : public MotorBoard {
       return ok;
     }
     if (op == "clear") {
+      if (fault == 5 && rejectFirstBreakClear) {
+        rejectFirstBreakClear = false;
+        return {{"ok", false}, {"error", "break still active"}};
+      }
       mode = "idle";
       fault = 0;
       return ok;
@@ -429,10 +433,13 @@ void stageChecks(QTemporaryDir& tmp) {
   require(!result["metrics"].toObject().contains("zero"), "invalid C phase reported zero metrics");
   board.invalidC = false;
   Row pwm{{"duties", QJsonArray{QJsonArray{.5, .5, .5}, QJsonArray{.45, .5, .55}, QJsonArray{.55, .5, .45}}}};
+  board.rejectFirstBreakClear = true;
   result = run("P2", pwm);
   // 三组占空比各读取一次 64 点录波，并通过注入 break 验证关桥响应。
   require(board.calls.count("trace get 63") == 3 && board.calls.contains("inject break") && !board.estopped,
           "P2 traces/fault injection");
+  // 已关桥且采样恢复时，固件仍可能暂时拒绝清除 break；本轮应在超时内继续检查。
+  require(board.calls.count("clear") == 5 && board.mode == "idle", "P2 recovered from transient clear rejection");
   board.failure = "inject spi";
   result = run("P2", pwm, 1);
   // 注入 SPI 故障导致传输中断时仍须急停，并保留已经采集的 trace.csv。

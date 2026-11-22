@@ -256,11 +256,14 @@ void p2(Experiment& b) {
     if (!off) {
       fail(label + ": bridge still active");
     }
-    // 注入源消失后先确认采样与编码器恢复，再 clear 故障；锁存状态不会自行解除。
+    // 采样恢复不代表 break 已解除。等待固件接受 clear，仍锁存时受同一个超时约束。
     b.wait(
-        label + "_cause_cleared", [](const Row& r) { return flag(r, "fresh") && flag(r, "encoder_valid"); },
+        label + "_cause_cleared",
+        [&](const Row& r) {
+          return !flag(r, "pwm") && !flag(r, "armed") && flag(r, "fresh") && flag(r, "encoder_valid") &&
+                 b.call("clear", true).value("ok").toBool();
+        },
         1, true);
-    b.call("clear");
     b.idle(label + "_clear");
   }
 }
