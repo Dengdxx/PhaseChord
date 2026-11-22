@@ -209,9 +209,9 @@ class Workbench : public WorkbenchFrame {
     waves_->setAppearance(appearance_);
     waves_->setLiveControls([this] { session_.startLiveTrace(); }, [this] { session_.stopLiveTrace(); });
     pages_->addWidget(waves_);
-    connect(&session_, &SerialSession::liveTraceStarted, this, [this](double tick_hz, unsigned decimation) {
+    connect(&session_, &SerialSession::liveTraceStarted, this, [this](double tick_hz, unsigned decimation, bool include_adc) {
       waves_loaded_ = true;
-      waves_->beginLive(tick_hz, decimation);
+      waves_->beginLive(tick_hz, decimation, include_adc);
       UpdateButtons();
     });
     connect(&session_, &SerialSession::liveTraceSample, waves_, &WavePage::appendLiveSample);

@@ -28,7 +28,9 @@ const QVector<SignalInfo>& signalsInfo()
         {Signal::PositionError, "position_error", "turn", false},
         {Signal::State, "state", "", true}, {Signal::Fault, "fault", "", true},
         {Signal::VoltageLimited, "voltage_limited", "", true},
-        {Signal::CurrentLimited, "current_limited", "", true}};
+        {Signal::CurrentLimited, "current_limited", "", true},
+        {Signal::AdcA, "adc_a", "码", false}, {Signal::AdcB, "adc_b", "码", false},
+        {Signal::AdcC, "adc_c", "码", false}};
     return list;
 }
 

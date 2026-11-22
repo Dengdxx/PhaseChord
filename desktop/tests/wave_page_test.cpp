@@ -274,6 +274,11 @@ int main(int argc, char** argv) {
   page.resize(1100, 720);
   page.show();
   page.beginLive(1000, 10);
+  for (int i = 0; i < channels->count(); ++i) {
+    if (channels->item(i)->toolTip().startsWith(u"adc_"_s)) {
+      Require(!channels->item(i)->flags().testFlag(Qt::ItemIsEnabled), "legacy stream enabled ADC channels");
+    }
+  }
   auto* iq = IqCurve(page);
   Require(iq && iq->dataSize() == 0 && replay->isVisible() && actions->isHidden(), "live waiting view");
   page.appendLiveSample(LiveRow(0xfffffffaU, 0xfffffffaU, 0.25));
@@ -369,6 +374,37 @@ int main(int argc, char** argv) {
   WaitForLivePaint();
   Require(iq->dataSize() == 100 && iq->sample(0) == QPointF(0, 1) && iq->sample(99) == QPointF(0, 100),
           "evicting a sample with the same tick did not update the paused window");
+  page.endLive({});
+  page.beginLive(1000, 10, true);
+  int adc_channels = 0;
+  for (int i = 0; i < channels->count(); ++i) {
+    auto* channel = channels->item(i);
+    if (channel->toolTip().startsWith(u"adc_"_s)) {
+      Require(channel->flags().testFlag(Qt::ItemIsEnabled), "ADC channel unavailable on extended stream");
+      channel->setCheckState(Qt::Checked);
+      ++adc_channels;
+    }
+  }
+  Require(adc_channels == 3, "expected three ADC channels");
+  auto raw_first = LiveRow(0, 0, 0.25);
+  raw_first.insert(u"adc_a"_s, 0);
+  raw_first.insert(u"adc_b"_s, 4095);
+  raw_first.insert(u"adc_c"_s, 2048);
+  page.appendLiveSample(raw_first);
+  page.appendLiveSample(LiveRow(10, 10, 0.25));
+  WaitForLivePaint();
+  int adc_curves = 0;
+  for (auto* curve : Curves(page)) {
+    if (curve->title().text().contains(u"ADC 原始码"_s)) {
+      const double expected[] = {0, 4095, 2048};
+      const auto phase = curve->title().text().at(0).unicode() - u'A';
+      Require(phase >= 0 && phase < 3 && curve->dataSize() == 2 &&
+              curve->sample(0).y() == expected[phase] && std::isnan(curve->sample(1).y()),
+              "ADC curve lost a sample or joined missing data");
+      ++adc_curves;
+    }
+  }
+  Require(adc_curves == 3, "expected three plotted ADC curves");
   page.endLive({});
   std::puts("wave page checks passed");
 }

@@ -37,8 +37,8 @@ class WavePage : public QWidget {
   void setLiveControls(std::function<void()> start, std::function<void()> stop);
   // 会话当前能否受理启停命令。串口繁忙期间禁用按钮。
   void setLiveAvailable(bool available);
-  // 时基为有效的板上计数频率（Hz），decimation 为应答中的非零实际分频。
-  void beginLive(double tick_hz, unsigned decimation);
+  // 时基为有效的板上计数频率（Hz），decimation 为非零实际分频。扩展帧启用原始 ADC 通道。
+  void beginLive(double tick_hz, unsigned decimation, bool include_adc = false);
   // 接收已校验的样本，其中 tick 和 cycle 为 32 位无符号计数，字段名与录波一致。
   void appendLiveSample(const QJsonObject& row);
   // 冻结上位机的最近样本供测量。非空 reason 会显示为停止原因。

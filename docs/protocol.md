@@ -66,6 +66,8 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 | 60、61、62、63 | `uint8` | `state`、`fault`、`voltage_limited`、`current_limited`，分别为轴状态、轴故障和两个限幅标志。 |
 | 64 | `uint16` | 前 64 字节的 CRC-16/CCITT-FALSE。 |
 
+当 `info` 也返回 `"trace_adc": 1` 时，可用 `trace start_adc <分频>` 开始录波，应答中的 `trace` 为 `"start_adc"`。扩展帧保留上表的前 64 字节，在偏移 64、66、68 处追加 A、B、C 相的 `uint16` ADC 原始码，再在偏移 70 处写入前 70 字节的 CRC。整行由 `@`、96 个 Base64 字符和 LF 组成，共 98 字节。原始码范围为 0–4095，`0xffff` 表示没有有效转换。C 相只在关桥期间更新。`trace start`、`trace arm` 仍使用 90 字节帧，两种格式均用 `trace stop` 停止。
+
 主机按 32 位无符号差值计算相邻 `tick` 的间隔，再除以 `tick_hz` 得到秒。工作台将相邻 `cycle` 的无符号差与 `decimation` 比较，差值不等时在图中断开。[帧格式与 CRC](../phasechord/communication/trace_stream_wire.h)、[编码实现](../phasechord/app/trace.hpp)
 
 工作台在本机保存收到的样本。暂停跟随、移动时窗和清除缓存都由工作台处理，采样会继续。缓存达到容量上限时丢弃最旧的样点。[工作台实时示波](../desktop/README.md#实时示波)、[缓存与时轴实现](../desktop/wave_page.cpp)

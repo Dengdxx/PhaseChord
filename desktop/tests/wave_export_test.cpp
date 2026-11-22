@@ -51,6 +51,7 @@ int main(int argc, char** argv)
     // CSV 列顺序由 signalsInfo() 决定；tick 原样写入，时基另行写入 result.json。
     const auto csv = read(QDir(directory).filePath("trace.csv"));
     require(csv.startsWith("label,sample,tick,cycle,ia,ib,id,iq,iq_ref"), "CLI trace columns");
+    require(!csv.contains("adc_a"), "legacy board trace columns must remain unchanged");
     const auto metadata = QJsonDocument::fromJson(read(QDir(directory).filePath("result.json"))).object();
     require(metadata.value("info").toObject().value("tick_hz").toDouble() == 10, "actual tick_hz");
     require(metadata.value("source").toString() == "board_trace", "board trace source");

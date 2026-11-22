@@ -265,10 +265,11 @@ extern "C" size_t Axis_TraceStreamFrame(char* frame, size_t capacity) {
   if (capacity < TRACE_STREAM_FRAME_SIZE || !trace.pending()) { return 0; }
   phasechord::TraceRecord record;
   const uint32_t mask = G431_ControlLock();
-  const bool available = trace.Take(record);
+  const bool include_adc = trace.includes_adc();
+  const bool available = (!include_adc || capacity >= TRACE_STREAM_ADC_FRAME_SIZE) && trace.Take(record);
   G431_ControlUnlock(mask);
   // 校验和编码在锁外执行，控制中断可抢占前台。
-  return available ? phasechord::EncodeTraceStreamFrame(record, frame, capacity) : 0;
+  return available ? phasechord::EncodeTraceStreamFrame(record, frame, capacity, include_adc) : 0;
 }
 
 // STATUS 由 CAN 层回报状态，不进入控制器，因此不会刷新远程命令时限。
@@ -316,12 +317,12 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
   switch (c.kind) {
     case COMMAND_HELP:
       std::snprintf(reply, capacity,
-        "{\"ok\":true,\"commands\":\"info status zero gain get set save load defaults start current|position ready current|position|r|l|commutation|encoder|cogging reference turns motion torque_ff Nm iq move velocity stop estop clear ping pwm a b c ms cal status|r|l|commutation|encoder|cogging inject adc|spi|overrun|break trace arm|start n, trace stop, table encoder|cogging n\"}\n");
+        "{\"ok\":true,\"commands\":\"info status zero gain get set save load defaults start current|position ready current|position|r|l|commutation|encoder|cogging reference turns motion torque_ff Nm iq move velocity stop estop clear ping pwm a b c ms cal status|r|l|commutation|encoder|cogging inject adc|spi|overrun|break trace arm|start|start_adc n, trace stop, table encoder|cogging n\"}\n");
       return;
     case COMMAND_INFO: {
       const auto* uid = reinterpret_cast<volatile const uint32_t*>(UID_BASE);
       std::snprintf(reply, capacity,
-        "{\"ok\":true,\"fw\":4,\"trace_stream\":1,\"device_id\":%lu,\"sysclk_hz\":%lu,\"tick_hz\":%u,\"board_uid\":\"%08lx%08lx%08lx\"}\n",
+        "{\"ok\":true,\"fw\":4,\"trace_stream\":1,\"trace_adc\":1,\"device_id\":%lu,\"sysclk_hz\":%lu,\"tick_hz\":%u,\"board_uid\":\"%08lx%08lx%08lx\"}\n",
         (unsigned long)DBGMCU->IDCODE,(unsigned long)SystemCoreClock,G431_TIM2_HZ,
         (unsigned long)uid[0],(unsigned long)uid[1],(unsigned long)uid[2]);
       return;
@@ -468,9 +469,10 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
     case COMMAND_TRACE: {
       if (!Integer(c.values[0], phasechord::TraceStream::kMaxDecimation)) { break; }
       const bool arm = std::strcmp(c.name, "arm") == 0;
-      if (!arm && std::strcmp(c.name, "start") != 0) { break; }
+      const bool include_adc = std::strcmp(c.name, "start_adc") == 0;
+      if (!arm && !include_adc && std::strcmp(c.name, "start") != 0) { break; }
       const uint32_t mask = G431_ControlLock();
-      ok = trace.Start(static_cast<unsigned>(c.values[0]), arm);
+      ok = trace.Start(static_cast<unsigned>(c.values[0]), arm, include_adc);
       const unsigned decimation = trace.decimation();
       G431_ControlUnlock(mask);
       if (!ok) { break; }

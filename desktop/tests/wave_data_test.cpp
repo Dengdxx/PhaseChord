@@ -41,6 +41,16 @@ static void checkTraceStream()
     require(!wave::decodeTraceStream(corrupted), "stream rejects an altered byte with original CRC");
     require(!wave::decodeTraceStream(frame.left(80)) && !wave::decodeTraceStream("{\"ok\":true}\n"),
             "stream decoder ignores partial frames and JSON replies");
+    require(!sample->contains("adc_a"), "legacy frames have no raw ADC fields");
+
+    const QByteArray extended("@+v///7AEAAAAAIC+AAAAPwAAAD4AAKA/AADAP83MzD4AAAA/mpkZP0jhej8AACBAAABgQAAA6EAAAMB/AgABAAAA/w///wXO\n");
+    const auto adc = wave::decodeTraceStream(extended);
+    require(adc && adc->value("iq").toDouble() == 1.25 && adc->value("adc_a").toInt(-1) == 0 &&
+            adc->value("adc_b").toInt() == 4095 && adc->value("adc_c").isNull(),
+            "extended stream preserves base fields, full-scale codes and missing ADC values");
+    auto bad_adc = extended;
+    bad_adc[91] = 'A';
+    require(!wave::decodeTraceStream(bad_adc), "ADC extension is covered by CRC");
 }
 
 int main(int argc, char** argv)

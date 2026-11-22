@@ -60,8 +60,8 @@ class SerialSession : public QObject {
   void traceDownloaded(double tick_hz, const QJsonArray& rows);
   // 本次录波未完成；message 为原因，界面直接显示。
   void traceDownloadFailed(const QString& message);
-  // tick_hz 为板端计时频率，decimation 为板卡确认的实际采样分频。
-  void liveTraceStarted(double tick_hz, unsigned decimation);
+  // tick_hz 为板端计时频率，decimation 为实际采样分频，include_adc 表示样本含原始码。
+  void liveTraceStarted(double tick_hz, unsigned decimation, bool include_adc);
   // 串口校验成功的一点实时录波。cycle 可用于发现中间缺失的帧。
   void liveTraceSample(const QJsonObject& row);
   // 主动停止时 reason 为空；未开始或通信中断时提供界面提示。
@@ -99,6 +99,7 @@ class SerialSession : public QObject {
   bool busy_ = false;
   bool downloading_trace_ = false;
   bool live_trace_supported_ = false;
+  bool live_adc_supported_ = false;
   bool live_trace_active_ = false;
   // 来自 info 的 TIM2 计时频率。
   double trace_tick_hz_ = 0;

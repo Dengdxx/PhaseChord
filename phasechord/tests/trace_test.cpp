@@ -58,4 +58,27 @@ int main() {
   assert(phasechord::EncodeTraceStreamFrame(fixture, frame, sizeof(frame)) == sizeof(frame));
   assert(std::string_view(frame, sizeof(frame)) ==
     "@Z0UjAQHvzasAAIA/AAAAwAAAQEAAAIDAAACgQAAAwEAAAOBAAAAAQQAAEEEAACBBAAAwQQAAQEEAAFBBBAUBAK71\n");
+
+  // 原始码无需电流校零；无效转换与开桥期间不更新的 C 相都记为缺测。
+  sample.phase[G431_PHASE_A].raw = 4095;
+  sample.phase[G431_PHASE_A].raw_valid = true;
+  sample.phase[G431_PHASE_C].raw = 2048;
+  sample.phase[G431_PHASE_C].raw_valid = true;
+  assert(trace.Start(400, false, true) && trace.includes_adc());
+  trace.Sample(sample, state);
+  assert(trace.Take(r) && r.adc[0] == 4095 && r.adc[1] == TRACE_STREAM_ADC_MISSING && r.adc[2] == 2048);
+  sample.pwm_enabled = true;
+  assert(phasechord::MakeTraceRecord(sample, state).adc[2] == TRACE_STREAM_ADC_MISSING);
+  assert(trace.Start(400, false) && !trace.includes_adc());
+
+  auto extended_fixture = fixture;
+  extended_fixture.adc[0] = 0;
+  extended_fixture.adc[1] = 4095;
+  char extended_frame[TRACE_STREAM_ADC_FRAME_SIZE]{};
+  assert(phasechord::EncodeTraceStreamFrame(extended_fixture, extended_frame, sizeof(extended_frame) - 1, true) == 0 &&
+         extended_frame[0] == 0);
+  assert(phasechord::EncodeTraceStreamFrame(extended_fixture, extended_frame, sizeof(extended_frame), true) ==
+         sizeof(extended_frame));
+  assert(std::string_view(extended_frame, sizeof(extended_frame)) ==
+    "@Z0UjAQHvzasAAIA/AAAAwAAAQEAAAIDAAACgQAAAwEAAAOBAAAAAQQAAEEEAACBBAAAwQQAAQEEAAFBBBAUBAAAA/w///+xN\n");
 }

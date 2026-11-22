@@ -158,7 +158,9 @@ QString SignalName(const QString& key) {
       {u"velocity_ref"_s, u"参考速度"_s}, {u"acceleration_ref"_s, u"参考加速度"_s},
       {u"position_error"_s, u"跟随误差"_s}, {u"state"_s, u"轴状态"_s},
       {u"fault"_s, u"故障码"_s}, {u"voltage_limited"_s, u"电压限幅"_s},
-      {u"current_limited"_s, u"电流限幅"_s}};
+      {u"current_limited"_s, u"电流限幅"_s},
+      {u"adc_a"_s, u"A 相 ADC 原始码"_s}, {u"adc_b"_s, u"B 相 ADC 原始码"_s},
+      {u"adc_c"_s, u"C 相 ADC 原始码"_s}};
   return names.value(key, key);
 }
 
@@ -185,7 +187,7 @@ struct WavePage::State {
   enum class LiveRefresh { Controls, Samples, ResetWindow };
   struct LiveSample {
     double time;
-    std::array<double, static_cast<std::size_t>(wave::Signal::CurrentLimited) + 1> values;
+    std::array<double, static_cast<std::size_t>(wave::Signal::Count)> values;
     bool gap;
   };
 
@@ -240,6 +242,7 @@ struct WavePage::State {
   double review_end = kLiveWindowSeconds;
   double live_tick_hz = 0;
   unsigned live_decimation = 0;
+  bool live_include_adc = false;
   std::optional<quint32> last_live_tick;
   quint32 last_live_cycle = 0;
   quint64 elapsed_live_ticks = 0;
@@ -562,8 +565,9 @@ struct WavePage::State {
       item->setData(Qt::UserRole, signal.unit);
       item->setData(Qt::AccessibleTextRole, (item->text() + u' ' + signal.unit).trimmed());
       item->setToolTip(signal.name);
-      const bool available = live || (capture && (!capture->series(signal.signal).isEmpty()
-                                               || (other && !other->series(signal.signal).isEmpty())));
+      const bool available = live ? (live_include_adc || signal.signal < wave::Signal::AdcA)
+                                  : (capture && (!capture->series(signal.signal).isEmpty() ||
+                                                 (other && !other->series(signal.signal).isEmpty())));
       item->setFlags(available ? Qt::ItemIsEnabled | Qt::ItemIsUserCheckable : Qt::NoItemFlags);
       const bool preferred = position
           ? signal.signal == wave::Signal::Position || signal.signal == wave::Signal::Velocity
@@ -1103,7 +1107,7 @@ void WavePage::setLiveAvailable(bool available) {
   state_->updateControls();
 }
 
-void WavePage::beginLive(double tick_hz, unsigned decimation) {
+void WavePage::beginLive(double tick_hz, unsigned decimation, bool include_adc) {
   auto& s = *state_;
   const bool from_playback = s.view == State::View::Playback;
   if (from_playback) {
@@ -1115,6 +1119,7 @@ void WavePage::beginLive(double tick_hz, unsigned decimation) {
   s.follow_live = true;
   s.live_tick_hz = tick_hz;
   s.live_decimation = decimation;
+  s.live_include_adc = include_adc;
   s.last_live_tick.reset();
   s.elapsed_live_ticks = 0;
   s.live_interval_s = 0;

@@ -10,6 +10,6 @@
 
 namespace wave {
 // 从一整行串口数据解析实时录波帧。接受行尾 CR/LF；格式或 CRC 有误时返回空。
-// 成功时返回与历史录波相同的字段，不可用的浮点量记为 null。
+// 扩展帧另含三相 ADC 码。不可用的浮点量、ADC 码记为 null。
 std::optional<QJsonObject> decodeTraceStream(const QByteArray& line);
 }  // namespace wave

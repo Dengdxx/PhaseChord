@@ -19,7 +19,10 @@ constexpr qsizetype kMaxReplyBytes = 4096;
 // 单条请求的等待上限，超时按断线处理并关闭会话。
 constexpr int kWireTimeoutMs = 750;
 const auto kLiveStart = u"trace start 400"_s;
+const auto kLiveStartAdc = u"trace start_adc 400"_s;
 const auto kLiveStop = u"trace stop"_s;
+
+bool IsLiveStart(const QString& action) { return action == kLiveStart || action == kLiveStartAdc; }
 
 // 应答没有请求 ID，用字段形态筛掉与当前请求不符的残留行。
 bool Matches(const QString& action, const QJsonObject& object) {
@@ -33,9 +36,9 @@ bool Matches(const QString& action, const QJsonObject& object) {
     return object.value(u"tick"_s).isDouble() && object.value(u"cycle"_s).isDouble()
         && object.value(u"state"_s).isDouble();
   }
-  if (action == kLiveStart || action == kLiveStop) {
+  if (IsLiveStart(action) || action == kLiveStop) {
     return object.value(u"ok"_s).isBool() && (!object.value(u"ok"_s).toBool() ||
-        object.value(u"trace"_s).toString() == (action == kLiveStart ? u"start"_s : u"stop"_s));
+        object.value(u"trace"_s).toString() == action.section(u' ', 1, 1));
   }
   const auto ready = object.value(u"ready"_s);
   const auto ok = object.value(u"ok"_s);
@@ -97,7 +100,7 @@ bool SerialSession::open(const QString& port) {
 void SerialSession::close() { closePort(u"串口已关闭。"_s); }
 
 void SerialSession::stopTraceOnClose() {
-  if ((live_trace_active_ || awaiting_ == kLiveStart) && port_.isOpen()) {
+  if ((live_trace_active_ || IsLiveStart(awaiting_)) && port_.isOpen()) {
     // 用户关闭工作台或断开端口时尽力停止发送；板卡重连后也会清理旧的流。
     port_.write("trace stop\n");
     port_.flush();
@@ -105,7 +108,7 @@ void SerialSession::stopTraceOnClose() {
 }
 
 void SerialSession::closePort(const QString& message) {
-  const bool ending_live = live_trace_active_ || awaiting_ == kLiveStart;
+  const bool ending_live = live_trace_active_ || IsLiveStart(awaiting_);
   // 递增 generation_ 使已排入事件循环的延迟回调失效，随后清空在途状态。
   ++generation_;
   stopTraceOnClose();
@@ -115,6 +118,7 @@ void SerialSession::closePort(const QString& message) {
   buffer_.clear();
   live_trace_active_ = false;
   live_trace_supported_ = false;
+  live_adc_supported_ = false;
   port_.close();
   if (busy_) {
     busy_ = false;
@@ -161,12 +165,12 @@ void SerialSession::startLiveTrace() {
     emit liveTraceEnded(u"请连接支持实时示波的板卡。"_s);
     return;
   }
-  if (live_trace_active_ || awaiting_ == kLiveStart) { return; }
+  if (live_trace_active_ || IsLiveStart(awaiting_)) { return; }
   if (busy_) {
     emit liveTraceEnded(u"板卡查询尚未完成。"_s);
     return;
   }
-  pending_.append(kLiveStart);
+  pending_.append(live_adc_supported_ ? kLiveStartAdc : kLiveStart);
   busy_ = true;
   emit busyChanged(true);
   sendNext();
@@ -184,7 +188,7 @@ void SerialSession::stopLiveTrace() {
 
 void SerialSession::liveTraceReply(const QString& action, const QJsonObject& object) {
   if (!object.value(u"ok"_s).toBool()) {
-    if (action == kLiveStart) {
+    if (IsLiveStart(action)) {
       emit liveTraceEnded(u"板卡拒绝开始示波：%1"_s.arg(object.value(u"error"_s).toString()));
     } else {
       fail(u"板卡未能停止实时示波。"_s);
@@ -206,7 +210,7 @@ void SerialSession::liveTraceReply(const QString& action, const QJsonObject& obj
     fail(u"板卡返回的示波时基无效。"_s);
     return;
   }
-  emit liveTraceStarted(tick_hz, static_cast<unsigned>(decimation));
+  emit liveTraceStarted(tick_hz, static_cast<unsigned>(decimation), action == kLiveStartAdc);
 }
 
 void SerialSession::abortTrace(const QString& message) {
@@ -338,10 +342,11 @@ void SerialSession::receive(const QByteArray& bytes) {
       if (source_ == Source::Serial && action == u"info"_s && !live_trace_supported_ &&
           object.value(u"trace_stream"_s).toInt() == 1) {
         live_trace_supported_ = true;
+        live_adc_supported_ = object.value(u"trace_adc"_s).toInt() == 1;
         // 上次物理断线可能来不及发停止命令，首次识别板卡后清理旧流。
         pending_.prepend(kLiveStop);
       }
-      if (action == kLiveStart || action == kLiveStop) { liveTraceReply(action, object); }
+      if (IsLiveStart(action) || action == kLiveStop) { liveTraceReply(action, object); }
       else if (downloading_trace_) { traceReply(action, object); }
       else { emit reply(action, object); }
       if (generation != generation_) { return; }

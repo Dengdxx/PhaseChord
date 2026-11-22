@@ -19,7 +19,7 @@ bool csvRecords(QString text, QVector<QStringList>& records);
 // 波形通道。枚举值兼作曲线配色索引，新增通道应追加在末尾，避免既有曲线换色。
 enum class Signal { Ia, Ib, Id, Iq, IqRef, DutyA, DutyB, DutyC, Position, Velocity,
                     VelocityRef, AccelerationRef, PositionError, State, Fault,
-                    VoltageLimited, CurrentLimited };
+                    VoltageLimited, CurrentLimited, AdcA, AdcB, AdcC, Count };
 struct SignalInfo {
     Signal signal;
     QString name;

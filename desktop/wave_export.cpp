@@ -49,8 +49,10 @@ QString saveBoardTrace(const QString& parentDir, double tickHz, const QJsonArray
     // 板内回包不带动作标签；固定标签配合 result.json 中的 trigger_command_known=false，
     // 表明这轮录波不能当作两轮相同动作的对比凭证。
     const QString label = QStringLiteral("board_trace_unknown");
+    // 旧版板内录波没有 ADC 扩展字段，导出沿用原有列。
+    const auto legacy_signals = signalsInfo().first(static_cast<qsizetype>(Signal::AdcA));
     QByteArray csv("label,sample,tick,cycle");
-    for (const auto& signal : signalsInfo()) csv += ',' + signal.name.toUtf8();
+    for (const auto& signal : legacy_signals) csv += ',' + signal.name.toUtf8();
     csv += '\n';
     for (qsizetype i = 0; i < rows.size(); ++i) {
         const auto row = rows[i].toObject();
@@ -65,7 +67,7 @@ QString saveBoardTrace(const QString& parentDir, double tickHz, const QJsonArray
         // cycle 缺失或非法时留空。
         if (unsignedInteger(row.value("cycle"), std::numeric_limits<quint32>::max()))
             csv += QByteArray::number(row.value("cycle").toDouble(), 'f', 0);
-        for (const auto& signal : signalsInfo()) {
+        for (const auto& signal : legacy_signals) {
             const bool flag = signal.signal == Signal::VoltageLimited || signal.signal == Signal::CurrentLimited;
             csv += ',' + optionalNumber(row.value(signal.name), signal.discrete, flag);
         }
