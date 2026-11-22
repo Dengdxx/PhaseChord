@@ -17,7 +17,7 @@ cmake --build --preset Release
 Pop-Location
 ```
 
-两个预设分别在 `phasechord/build/Debug/` 和 `phasechord/build/Release/` 生成 `phasechord.elf`、`phasechord.map` 和 `compile_commands.json`。Debug 构建还会生成 `.su` 栈用量报告。Release 使用 Full LTO，默认优化级别为 `-Oz`，轴控制器、位置估计器和伺服数值模块使用 `-O2`。[固件构建配置](../phasechord/CMakeLists.txt)、[STArmClang 工具链](../phasechord/cmake/starm-clang.cmake)
+两个预设分别在 `phasechord/build/Debug/` 和 `phasechord/build/Release/` 生成 `phasechord.elf`、`phasechord.map` 和 `compile_commands.json`。Debug 构建还会生成 `.su` 栈用量报告。Release 使用 Full LTO，默认优化级别为 `-Oz`。两种构建的板层采集、轴控制和位置估计使用 `-O2`，Release 的伺服数值模块也使用 `-O2`。[固件构建配置](../phasechord/CMakeLists.txt)、[STArmClang 工具链](../phasechord/cmake/starm-clang.cmake)
 
 ### 烧录和调试板卡
 

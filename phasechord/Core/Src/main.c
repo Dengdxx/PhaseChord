@@ -90,6 +90,8 @@ int main(void)
   /* USER CODE BEGIN SysInit */
   /* TIM1/TIM2 用 170 MHz 时钟，ADC 异步时钟是 PLLP 42.5 MHz。
      修改时钟树时须同步核对 board/pwm_timing.h 的采集和提交预算。 */
+  /* 时钟和 Flash 等待周期已配置，开启指令预取以减少快环取指等待。 */
+  __HAL_FLASH_PREFETCH_BUFFER_ENABLE();
 
   /* USER CODE END SysInit */
 

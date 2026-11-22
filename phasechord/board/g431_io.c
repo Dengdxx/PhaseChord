@@ -50,7 +50,7 @@ typedef enum {
   COMMITTED,    /* 本拍已写 CCR；下一拍由截止中断推进。 */
 } CycleStage;
 
-/* 采样由优先级 1 的 ADC ISR 发布，前台用控制锁防止拷贝时采样被改写。
+/* 采样由优先级 1 的 ADC ISR 发布，前台通过采样序号检查拷贝是否与中断重叠。
    优先级 0 的截止、break 与更新中断仍可抢占，故障和开桥状态在拷贝末尾补读。 */
 static G431_Snapshot snapshot;
 static G431_PwmTiming timing;  /* 启动时设定；此后只在暂停时替换。 */
@@ -408,7 +408,8 @@ static bool CommitWindowOpen(void)
          TIM1->CNT > timing.edge_guard + G431_PWM_WRITE_GUARD_TICKS;
 }
 
-bool G431_IO_CommitPwm(uint32_t cycle, float a, float b, float c)
+/* 提交与采样中断同在 SRAM 执行，降低 Flash 取指造成的截止抖动。 */
+__RAM_FUNC __attribute__((noinline)) bool G431_IO_CommitPwm(uint32_t cycle, float a, float b, float c)
 {
   if (!(a >= 0.0f && a <= 1.0f && b >= 0.0f && b <= 1.0f && c >= 0.0f && c <= 1.0f))
   {
@@ -600,9 +601,8 @@ bool G431_IO_InjectFault(G431_FaultInjection requested)
   return allowed;
 }
 
-/* 单帧 16 位全双工读取；SPI 非空闲、超时或错误时返回 false。
-   失败时 CS 可能仍为低，由 ReadEncoder 拉高并复位 SPI。 */
-static bool ReadEncoderRegister(uint16_t command, uint16_t *reply, uint32_t *cs_tick)
+/* 启动单帧 16 位全双工事务；SPI 非空闲或有错误时返回 false。 */
+static bool StartEncoderRegister(uint16_t command, uint32_t *cs_tick)
 {
   if ((SPI1->SR & (SPI_BUSY | SPI_ERRORS)) != 0)
   {
@@ -614,10 +614,15 @@ static bool ReadEncoderRegister(uint16_t command, uint16_t *reply, uint32_t *cs_
   /* MT6816 Rev. 2.1 §8.6.2：CS 建立至少 100 ns，保持至少半个 SCK 周期。 */
   WaitTicks(*cs_tick, G431_ENCODER_CS_SETUP_TICKS);
   *(__IO uint16_t *)&SPI1->DR = command;
+  return true;
+}
 
+/* 等待已启动的事务完成。失败时 CS 可能仍为低，由 ReadEncoder 拉高并复位 SPI。 */
+static bool FinishEncoderRegister(uint16_t *reply, uint32_t cs_tick)
+{
   while ((SPI1->SR & SPI_SR_RXNE) == 0)
   {
-    if (TIM2->CNT - *cs_tick >= SPI_TIMEOUT_TICKS)
+    if (TIM2->CNT - cs_tick >= SPI_TIMEOUT_TICKS)
     {
       return false;
     }
@@ -627,7 +632,7 @@ static bool ReadEncoderRegister(uint16_t command, uint16_t *reply, uint32_t *cs_
   /* 等最后一位移出后再按保持时间拉高 CS。 */
   while ((SPI1->SR & SPI_BUSY) != 0)
   {
-    if (TIM2->CNT - *cs_tick >= SPI_TIMEOUT_TICKS)
+    if (TIM2->CNT - cs_tick >= SPI_TIMEOUT_TICKS)
     {
       return false;
     }
@@ -646,21 +651,12 @@ static void InvalidateEncoder(void)
   snapshot.encoder_valid = false;
 }
 
-/* 0x83/0x84 两帧独立事务；帧间保持 CS 为高，使 MT6816 将第二帧识别为新命令。
-   角度时间戳取第一帧 CS 拉低的时刻，应用层按 angle_delay_us 向前补偿。 */
-static void ReadEncoder(void)
+/* 完成第二帧，发布第一帧 CS 拉低时刻对应的角度。 */
+static void ReadEncoder(bool low_started, uint16_t high_reply, uint32_t high_tick, uint32_t low_tick)
 {
-  uint16_t high_reply;
   uint16_t low_reply;
-  uint32_t high_tick = 0;
-  uint32_t low_tick;
 
-  snapshot.encoder_spi_ok = ReadEncoderRegister(0x8300, &high_reply, &high_tick);
-  if (snapshot.encoder_spi_ok)
-  {
-    WaitTicks(TIM2->CNT, G431_ENCODER_CS_HIGH_TICKS);
-    snapshot.encoder_spi_ok = ReadEncoderRegister(0x8400, &low_reply, &low_tick);
-  }
+  snapshot.encoder_spi_ok = low_started && FinishEncoderRegister(&low_reply, low_tick);
   snapshot.encoder_tick = high_tick;
   if (!snapshot.encoder_spi_ok)
   {
@@ -836,8 +832,9 @@ static void EncoderReady(void)
 }
 
 /* 注入结果 → 捕获时间戳 → 发布 A/B 并确认采样阶段 → C 相诊断 → 编码器 → 快环钩子。
-   优先级 0 的中断可随时关桥；ADC 和编码器各自就绪时在短 PRIMASK 区内复查状态。 */
-bool G431_IO_HandleAdcIrq(void)
+   优先级 0 的中断可随时关桥；ADC 和编码器各自就绪时在短 PRIMASK 区内复查状态。
+   保留独立的 SRAM 入口，避免链接优化将采样路径内联回 Flash。 */
+__RAM_FUNC __attribute__((noinline)) bool G431_IO_HandleAdcIrq(void)
 {
   const uint32_t start_cycles = DWT->CYCCNT;
   const uint32_t flags_a = ADC1->ISR;
@@ -878,13 +875,26 @@ bool G431_IO_HandleAdcIrq(void)
                           G431_CurrentAdcInRange(raw_b, current_adc_range);
   discard_injected = false;
 
+  // 第一帧移位期间发布电流样本，避免 ADC 整理和 SPI 等待串行占用提交窗口。
+  uint32_t encoder_tick = 0;
+  const bool encoder_started = request != G431_INJECT_MISSING_SPI &&
+                               StartEncoderRegister(0x8300, &encoder_tick);
   PublishPhase(G431_PHASE_A, raw_a, pair_valid);
   PublishPhase(G431_PHASE_B, raw_b, pair_valid);
   AdcReady(fresh_pair);
+  uint16_t encoder_high = 0;
+  uint32_t encoder_low_tick = 0;
+  bool encoder_low_started = false;
+  if (encoder_started && FinishEncoderRegister(&encoder_high, encoder_tick))
+  {
+    // 第二帧用独立片选，在 C 相诊断和电流重建期间完成移位。
+    WaitTicks(TIM2->CNT, G431_ENCODER_CS_HIGH_TICKS);
+    encoder_low_started = StartEncoderRegister(0x8400, &encoder_low_tick);
+  }
   ReadPhaseC(flags_a);
   StartPhaseC();
   /* 三相零偏进度不同，A/B/C 都完成后才结束采集。 */
-  if (snapshot.phase[G431_PHASE_A].zero_valid &&
+  if (snapshot.zero_active && snapshot.phase[G431_PHASE_A].zero_valid &&
       snapshot.phase[G431_PHASE_B].zero_valid &&
       snapshot.phase[G431_PHASE_C].zero_valid)
   {
@@ -900,7 +910,7 @@ bool G431_IO_HandleAdcIrq(void)
     return true;
   }
 
-  ReadEncoder();
+  ReadEncoder(encoder_low_started, encoder_high, encoder_tick, encoder_low_tick);
   /* 连续性要求：两次触发相隔 3 拍或更久，即使编码器应答正常也不使用角度。 */
   snapshot.encoder_valid = snapshot.encoder_valid && elapsed < 3 * timing.period;
   latest_usable = fresh_pair && snapshot.encoder_valid;
@@ -1009,11 +1019,11 @@ bool G431_IO_ConfigurePwm(const G431_PwmConfig *config)
   return was_paused || G431_IO_Resume();
 }
 
-void G431_IO_Poll(void)
+bool G431_IO_Poll(bool zero_requested)
 {
   if (!started || paused)
   {
-    return;
+    return true;
   }
   const uint32_t previous = G431_ControlLock();
   const uint32_t now = TIM2->CNT;
@@ -1029,31 +1039,45 @@ void G431_IO_Poll(void)
   {
     snapshot.zero_active = false;
   }
+  /* 正常轮询只读这些标量，避免复制完整板层和轴快照时推迟 ADC 中断。 */
+  const bool needs_snapshot = snapshot.fault != G431_FAULT_NONE || !snapshot.running ||
+    !snapshot.current_tick_valid || now - snapshot.current_tick >= 3U * timing.period ||
+    (zero_requested && !snapshot.zero_active);
   G431_ControlUnlock(previous);
+  return needs_snapshot;
+}
+
+uint32_t G431_IO_SampleCycle(void)
+{
+  const volatile uint32_t *cycle = &snapshot.cycle;
+  return *cycle;
 }
 
 void G431_IO_GetSnapshot(G431_Snapshot *sample)
 {
   _Static_assert(sizeof(*sample) % sizeof(uint32_t) == 0 &&
                  _Alignof(G431_Snapshot) >= _Alignof(uint32_t), "snapshot requires aligned word copies");
-  const uint32_t previous = G431_ControlLock();
-  G431_CopyAligned(sample, &snapshot, sizeof(*sample));
+  uint32_t cycle;
+  do
+  {
+    cycle = G431_IO_SampleCycle();
+    G431_CopyAligned(sample, &snapshot, sizeof(*sample));
 
-  /* 控制锁保住测量；优先级 0 仍可更新故障和开桥状态，拷贝末尾在 PRIMASK 内补读。 */
-  const uint32_t primask = __get_PRIMASK();
-  __disable_irq();
-  sample->overruns = snapshot.overruns;
-  sample->fault = snapshot.fault;
-  sample->fault_cycle = snapshot.fault_cycle;
-  sample->fault_tick = snapshot.fault_tick;
-  sample->fault_raw_a = snapshot.fault_raw_a;
-  sample->fault_raw_b = snapshot.fault_raw_b;
-  sample->fault_encoder_raw = snapshot.fault_encoder_raw;
-  sample->pwm_armed = snapshot.pwm_armed;
-  /* MOE 是输出的真实状态，直接读寄存器，不依赖软件记账。 */
-  sample->pwm_enabled = (TIM1->BDTR & TIM_BDTR_MOE) != 0;
-  __set_PRIMASK(primask);
-  G431_ControlUnlock(previous);
+    /* 优先级 0 可在同一拍内更新故障和开桥状态，在短临界区内一起补读。 */
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    sample->overruns = snapshot.overruns;
+    sample->fault = snapshot.fault;
+    sample->fault_cycle = snapshot.fault_cycle;
+    sample->fault_tick = snapshot.fault_tick;
+    sample->fault_raw_a = snapshot.fault_raw_a;
+    sample->fault_raw_b = snapshot.fault_raw_b;
+    sample->fault_encoder_raw = snapshot.fault_encoder_raw;
+    sample->pwm_armed = snapshot.pwm_armed;
+    /* MOE 是输出的真实状态，直接读寄存器，不依赖软件记账。 */
+    sample->pwm_enabled = (TIM1->BDTR & TIM_BDTR_MOE) != 0;
+    __set_PRIMASK(primask);
+  } while (cycle != G431_IO_SampleCycle());
 }
 
 bool G431_IO_RequestZero(void)

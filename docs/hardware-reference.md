@@ -31,12 +31,14 @@ COMP1 与 DAC3_CH1 检查 A 相，COMP3 与 DAC1_CH1 检查 B 相。A/B 的零�
 
 1. TIM1 的 OC4REF 上升沿经 TRGO2 触发 A/B 两相同步注入转换。同一边沿经 TRGO、ITR0/TRC 由 TIM2 CC1 捕获，捕获值作为样本时间戳。ADC 校准或恢复采集后丢弃首轮注入结果。见 [ES0431 Rev 10 §2.5.9 至 §2.5.11](https://www.st.com/resource/en/errata_sheet/es0431-stm32g431xx441xx-device-errata-stmicroelectronics.pdf)及 [RM0440 Rev 9 表 291](https://www.st.com/resource/en/reference_manual/dm00355726.pdf#page=1292)。
 2. 关桥时，ADC1 在注入结束后另行安排 C 相常规转换，约 1 kHz，用于诊断和逐相校零。控制和软件过流检查用同步的 A/B 重建 C 相。
-3. SPI1 用两次独立的 16 位事务发送 `0x8300`、`0x8400`，每次单独控制 CS。固件检查偶校验、缺磁和超时。设定 `angle_delay_us` 时，以第一帧 CS 起点向前补偿编码器的采样延迟，并用实际编码器与采样时序核对。见 [MT6816 Rev 2.1 §8.6](https://www.magntek.com.cn/upload/pdf/202312/MT6816_Rev.2.1_%E4%B8%AD%E6%96%87%E7%89%88.pdf)。
+3. SPI1 用两次独立的 16 位事务发送 `0x8300`、`0x8400`，每次单独控制 CS。第一帧移位时发布 A/B 相样本，第二帧移位时处理 C 相诊断和电流重建。随后检查偶校验、缺磁和超时。设定 `angle_delay_us` 时，以第一帧 CS 起点向前补偿编码器的采样延迟，并用实际编码器与采样时序核对。见 [MT6816 Rev 2.1 §8.6](https://www.magntek.com.cn/upload/pdf/202312/MT6816_Rev.2.1_%E4%B8%AD%E6%96%87%E7%89%88.pdf)。
 4. 采样完整后执行位置估计、采样与 PWM 生效两个时刻的 CORDIC 换算、控制运算和三相 CCR 预装载提交。开桥时先写入中性比较值，等谷底生效再置位 MOE。TIM2 CC2 的截止点按绝对周期递推，缺少完整样本或整个触发流中断时仍能关桥。
 
 实际 PWM 周期由整数 ARR 决定，控制器与 `status.pwm_hz`、`status.pwm_dt` 使用同一周期。位置/速度外环平均每 1 ms 运行一次，使用实际执行间隔。
 
-TIM2 截止、TIM1 启动更新和 break 的 NVIC 优先级为 0，ADC/SPI 为 1，通信为 3，SysTick 为 15。前台用 BASEPRI 屏蔽控制中断并按对齐字读取状态，优先级 0 的中断仍可抢占。更改 MOE、截止状态或提交三个 CCR 时使用短 PRIMASK 临界区。[板层实现](../phasechord/board/g431_io.c)、[临界区实现](../phasechord/board/critical.h)、[固件控制路径](architecture.md)
+ADC 中断处理、采样钩子和 PWM 提交放在 `.RamFunc`，启动时复制到 SRAM。这样可减少快环取指等待，并减小提交时刻的波动。
+
+TIM2 截止、TIM1 启动更新和 break 的 NVIC 优先级为 0，ADC/SPI 为 1，通信为 3，SysTick 为 15。前台处理控制请求时用 BASEPRI 屏蔽控制中断，优先级 0 仍可抢占。只读状态按对齐字复制，若采样序号在复制期间变化就重读。补读故障和开桥状态、更改 MOE、截止状态或提交三个 CCR 时使用短 PRIMASK 临界区。[板层实现](../phasechord/board/g431_io.c)、[临界区实现](../phasechord/board/critical.h)、[固件控制路径](architecture.md)
 
 TIM1 的死区编码初值为 34，约 200 ns。软件检查采样窗口时计入触发延迟、采样孔径和死区，也为 SPI 事务及寄存器提交预留时间。`max_isr_cycles` 记录板层处理一拍的最大 CPU 周期数。计时从进入板层采集处理后开始，到估计、控制、提交及录波发布之后结束。确认闭环条件和 30/40 kHz 的余量时，用示波器核对完整延迟、FD6288 内部时延、实际门极死区及 INA240 建立时间。[时序预算](../phasechord/board/pwm_timing.h)、[实板验证](hardware-validation.md)
 

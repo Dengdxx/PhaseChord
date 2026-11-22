@@ -49,15 +49,18 @@ struct Observation {
   phasechord::AxisStatus axis;
   bool fresh;
 };
-// 前台一致性快照：在控制锁内拷贝板层采样和轴状态，锁外判断新鲜度。
+// 前台一致性快照：若 ADC 中断在拷贝中更新了采样，重读板层采样和轴状态。
 Observation Observe() {
   Observation o{};
-  const uint32_t mask = G431_ControlLock();
-  G431_IO_GetSnapshot(&o.sample);
   static_assert(sizeof(phasechord::AxisStatus) % 4 == 0 && alignof(phasechord::AxisStatus) >= 4);
-  G431_CopyAligned(&o.axis, &axis.status(), sizeof(o.axis));
-  const uint32_t now = TIM2->CNT;
-  G431_ControlUnlock(mask);
+  uint32_t now;
+  uint32_t cycle;
+  do {
+    cycle = G431_IO_SampleCycle();
+    G431_IO_GetSnapshot(&o.sample);
+    G431_CopyAligned(&o.axis, &axis.status(), sizeof(o.axis));
+    now = TIM2->CNT;
+  } while (cycle != G431_IO_SampleCycle());
   // 距最近一次触发达到 3 个 PWM 周期即视为采集中断。
   o.fresh = o.sample.running && o.sample.current_tick_valid &&
     now - o.sample.current_tick < 3U * o.sample.pwm_period_ticks;
@@ -220,23 +223,22 @@ extern "C" void Axis_Init(void) {
 }
 
 extern "C" void Axis_Poll(void) {
-  G431_IO_Poll();
-  const auto observation = Observe();
-  if (!observation.fresh || observation.sample.fault != G431_FAULT_NONE) {
-    // 初次观察已解锁，采样可能恢复；重新取快照再决定是否锁存故障或作废位置。
+  if (G431_IO_Poll(zero_requested)) {
+    // 轮询返回后采样可能已恢复，取快照后再决定是否锁存故障或作废位置。
     const uint32_t mask = G431_ControlLock();
     G431_Snapshot current;
     G431_IO_GetSnapshot(&current);
+    const bool stale = !current.running || !current.current_tick_valid ||
+      TIM2->CNT - current.current_tick >= 3U * current.pwm_period_ticks;
     if (current.fault != G431_FAULT_NONE) { axis.Trip(phasechord::AxisFault::kBoard,current); }
-    if (!current.running || !current.current_tick_valid ||
-        TIM2->CNT - current.current_tick >= 3U * current.pwm_period_ticks) { axis.InvalidateSample(current); }
+    if (stale) { axis.InvalidateSample(current); }
     if (axis.status().state == phasechord::AxisState::kFault) { G431_IO_DisableOutputs(); }
     G431_ControlUnlock(mask);
-  }
-  if (zero_requested && !observation.sample.zero_active) {
-    CopyOffsets(observation.sample);
-    config_error = !ConfigureBreak();
-    zero_requested = false;
+    if (zero_requested && !current.zero_active) {
+      CopyOffsets(current);
+      config_error = !ConfigureBreak();
+      zero_requested = false;
+    }
   }
   // 校准完成且空闲时应用结果并重配板层。
   if (axis.idle() && axis.ConsumeCalibration(config)) { config_error = !ApplyConfig(); }
@@ -244,8 +246,8 @@ extern "C" void Axis_Poll(void) {
   Console_Poll();
 }
 
-// 开桥和提交仍可能被优先级更高的板层保护拒绝，须在失败后锁存故障并关桥。
-extern "C" void G431_IO_OnSample(const G431_Snapshot* sample) {
+// 采样钩子在 SRAM 执行。若板层保护拒绝开桥或提交，仍须锁存故障并关桥。
+extern "C" __RAM_FUNC __attribute__((noinline)) void G431_IO_OnSample(const G431_Snapshot* sample) {
   const auto output = axis.Step(*sample, HardwareSinCos);
   if (output.disable) { G431_IO_DisableOutputs(); }
   else if (output.enable) {

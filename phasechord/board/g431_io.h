@@ -113,8 +113,11 @@ typedef struct {
    在 CubeMX 外设初始化完成后从前台调用；已启动时直接返回 true。
    时序无效或 ADC 校准、启动失败时返回 false，采集仍视为未启动。 */
 bool G431_IO_Start(void);
-/* 前台定期检查采集停摆与零偏超时；3 个 PWM 周期未处理注入结果时作废测量。 */
-void G431_IO_Poll(void);
+/* 前台检查采集停摆与零偏超时；3 个 PWM 周期未处理注入结果时作废测量。
+   有故障、采样过期或待处理的零偏结束时返回 true，调用方可再取一致性快照。 */
+bool G431_IO_Poll(bool zero_requested);
+/* 从前台读取最近一拍的采样序号，用于判断复制多个对象时是否经过了采样中断。 */
+uint32_t G431_IO_SampleCycle(void);
 /* 从前台复制板层快照。sample 须指向可写、4 字节对齐的 G431_Snapshot。
    测量取自最近一次已处理的采集，故障和开桥状态在拷贝末尾补读；使用测量前须检查相应有效位和时间戳。 */
 void G431_IO_GetSnapshot(G431_Snapshot *sample);

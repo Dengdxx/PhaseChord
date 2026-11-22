@@ -45,12 +45,17 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 add_subdirectory(control)
 add_subdirectory(app)
 
-# 对 Release 快环的高频控制运算优先优化执行路径。
-set(fast_loop_optimization "$<$<AND:$<CONFIG:Release>,$<CXX_COMPILER_ID:Clang>>:-O2>")
+# Debug 和 Release 共用 PWM 提交截止窗口，采集、提交和轴控制均优先优化执行时间。
+set_source_files_properties(board/g431_io.c board/measurement.c PROPERTIES
+    COMPILE_OPTIONS "$<$<C_COMPILER_ID:Clang>:-O2>")
+set(fast_loop_optimization "$<$<CXX_COMPILER_ID:Clang>:-O2>")
+set_source_files_properties(app/axis.cpp PROPERTIES COMPILE_OPTIONS "${fast_loop_optimization}")
 set_source_files_properties(app/axis_controller.cpp
     TARGET_DIRECTORY phasechord_axis PROPERTIES COMPILE_OPTIONS "${fast_loop_optimization}")
-set_source_files_properties(control/position_estimator.cpp control/servo.cpp
+set_source_files_properties(control/position_estimator.cpp
     TARGET_DIRECTORY phasechord_control PROPERTIES COMPILE_OPTIONS "${fast_loop_optimization}")
+set_source_files_properties(control/servo.cpp TARGET_DIRECTORY phasechord_control PROPERTIES
+    COMPILE_OPTIONS "$<$<AND:$<CONFIG:Release>,$<CXX_COMPILER_ID:Clang>>:-O2>")
 
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}

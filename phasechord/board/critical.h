@@ -13,7 +13,7 @@
 typedef uint32_t G431_AliasWord __attribute__((__may_alias__));
 
 /* 按 32 位字拷贝。源和目标须各有 size 字节、地址按 4 字节对齐且互不重叠，
-   size 须为 4 的倍数。调用方用 G431_ControlLock 防止控制 ISR 在拷贝时改写数据，
+   size 须为 4 的倍数。调用方须用控制锁保护拷贝，或在采样序号变化时重试，
    并单独处理优先级 0 中断可能改写的字段。volatile 保留固定的逐字访问宽度。 */
 __STATIC_FORCEINLINE void G431_CopyAligned(void *destination, const void *source, size_t size)
 {
