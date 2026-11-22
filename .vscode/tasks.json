@@ -21,6 +21,20 @@
             },
             "dependsOn": "Configure firmware Debug",
             "problemMatcher": []
+        },
+        {
+            "label": "PhaseChord: 烧录并启动",
+            "type": "process",
+            "command": "pwsh",
+            "windows": {
+                "command": "powershell.exe"
+            },
+            "args": ["-NoProfile", "-File", "ocd.ps1", "flash", "build/Debug/phasechord.elf"],
+            "options": {
+                "cwd": "${workspaceFolder}/phasechord"
+            },
+            "dependsOn": "Build firmware Debug",
+            "problemMatcher": []
         }
     ]
 }
