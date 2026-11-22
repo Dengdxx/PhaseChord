@@ -124,6 +124,11 @@ Row identifyMechanics(const Arguments& args, QStringList labels);
 // --apply 只写 RAM，要求固件允许在空闲时重配；restore 须匹配板卡 UID，swap 须先写新备份。
 // 失败时抛异常；应用或读回未确认时先重新备份核对，再决定是否 save。
 int runConfig(const Arguments& args, Console& port);
+/** 从已独占的串口读回完整 RAM 配置，返回与 CLI 备份兼容的 JSON。
+ *  expected_uid 须为目标板卡 UID；UID 不匹配、传输或记录校验失败时抛异常。
+ */
+Row readConfigurationSnapshot(Console& port, const QString& expected_uid,
+                              const QString& assembly);
 // 执行 run/trial/capture；实机 P2–P6 和 trial 需要 --power，非 trial 须从关桥的 IDLE 开始。
 // 实机运行须指定新输出目录。参数或创建目录失败时抛异常；运行阶段异常会记录为 fail，
 // 若本轮可能已使能输出则先尝试急停。保存失败可继续向外抛异常。

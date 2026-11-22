@@ -5,6 +5,7 @@
 #include "appearance.hpp"
 #include "appearance_page.hpp"
 #include "cli/cli.hpp"
+#include "commissioning_panel.hpp"
 #include "serial_session.hpp"
 #include "wave_export.hpp"
 #include "wave_page.hpp"
@@ -14,6 +15,7 @@
 
 #include <QApplication>
 #include <QColor>
+#include <QCloseEvent>
 #include <QCommandLineParser>
 #include <QComboBox>
 #include <QDateTime>
@@ -29,6 +31,7 @@
 #include <QJsonDocument>
 #include <QLabel>
 #include <QIcon>
+#include <QMetaObject>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
@@ -42,12 +45,16 @@
 #include <QStackedWidget>
 #include <QTabBar>
 #include <QTableWidget>
+#include <QTabWidget>
+#include <QThread>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidget>
 
 #include <array>
+#include <atomic>
 #include <cstdio>
+#include <memory>
 #include <string_view>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -174,12 +181,24 @@ class Workbench : public WorkbenchFrame {
     content_layout->setContentsMargins(0, 0, 0, 0);
     content_layout->setSpacing(14);
     content_layout->addWidget(BuildSummary());
-    panels_ = new QBoxLayout(QBoxLayout::LeftToRight);
+    auto* inspection = new QWidget;
+    panels_ = new QBoxLayout(QBoxLayout::LeftToRight, inspection);
     panels_->setContentsMargins(0, 0, 0, 0);
     panels_->setSpacing(15);
     panels_->addWidget(BuildReadiness(), 7);
     panels_->addWidget(BuildTelemetry(), 5);
-    content_layout->addLayout(panels_, 1);
+    commissioning_ = new CommissioningPanel;
+    auto* commissioning_page = new QWidget;
+    auto* commissioning_layout = new QVBoxLayout(commissioning_page);
+    commissioning_layout->setContentsMargins(0, 0, 0, 0);
+    commissioning_layout->addWidget(commissioning_, 0, Qt::AlignTop);
+    commissioning_layout->addStretch();
+    diagnosis_views_ = new QTabWidget;
+    diagnosis_views_->setObjectName(u"diagnosisViews"_s);
+    diagnosis_views_->tabBar()->setObjectName(u"diagnosisTabs"_s);
+    diagnosis_views_->addTab(commissioning_page, u"调试向导"_s);
+    diagnosis_views_->addTab(inspection, u"状态详情"_s);
+    content_layout->addWidget(diagnosis_views_, 1);
     scroll->setWidget(content);
     device_layout->addWidget(scroll, 1);
     footer_ = Label({}, u"muted"_s);
@@ -235,7 +254,7 @@ class Workbench : public WorkbenchFrame {
       if (busy) {
         footer_->setText(u"正在查询板卡、采样与各动作的就绪条件…"_s);
       } else if (session_.connected()) {
-        footer_->setText(u"更新于 %1　·　只读诊断"_s.arg(QTime::currentTime().toString(u"HH:mm:ss"_s)));
+        footer_->setText(u"状态更新于 %1"_s.arg(QTime::currentTime().toString(u"HH:mm:ss"_s)));
       }
     });
     connect(&session_, &SerialSession::disconnected, this, [this](const QString& reason) {
@@ -243,6 +262,8 @@ class Workbench : public WorkbenchFrame {
       UpdateButtons();
       footer_->setText(reason);
     });
+    connect(commissioning_, &CommissioningPanel::stepRequested, this, &Workbench::StartCommissioning);
+    connect(commissioning_, &CommissioningPanel::cancelRequested, this, &Workbench::CancelCommissioning);
     connect(source_, &QComboBox::currentIndexChanged, this, [this] { SelectSource(); });
     connect(refresh_, &QPushButton::clicked, this, [this] { Refresh(); });
     connect(scan_ports_, &QPushButton::clicked, this, [this] { ScanPorts(); });
@@ -263,6 +284,13 @@ class Workbench : public WorkbenchFrame {
     source_->setCurrentIndex(source_->findData(static_cast<int>(initial)));
   }
 
+  ~Workbench() override {
+    if (commission_thread_) {
+      commission_cancel_->store(true);
+      commission_thread_->wait();
+    }
+  }
+
   // 借出会话供截图逻辑等待查询结束。引用随 Workbench 销毁而失效。
   SerialSession& session() { return session_; }
 
@@ -280,6 +308,16 @@ class Workbench : public WorkbenchFrame {
   void showAppearance() { nav_->setCurrentIndex(kAppearanceTab); }
 
  protected:
+  void closeEvent(QCloseEvent* event) override {
+    if (commission_thread_) {
+      CancelCommissioning();
+      footer_->setText(u"正在等待本次调试收尾，请等任务结果返回后再关闭工作台。"_s);
+      event->ignore();
+      return;
+    }
+    WorkbenchFrame::closeEvent(event);
+  }
+
   void resizeEvent(QResizeEvent* event) override {
     WorkbenchFrame::resizeEvent(event);
     panels_->setDirection(event->size().width() < 760 ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
@@ -525,25 +563,99 @@ class Workbench : public WorkbenchFrame {
   }
 
   void Refresh() {
-    if (!session_.connected()) { return; }
+    if (commission_thread_ || !session_.connected()) { return; }
     ResetDisplay();
     session_.refresh();
+  }
+
+  void StartCommissioning(commissioning::Request request) {
+    if (commission_thread_) { return; }
+    if (!session_.connected() || session_.busy() || session_.liveTraceActive()) {
+      commissioning::Result rejected;
+      rejected.message = u"请连接板卡、停止实时示波，并等待当前查询完成。"_s;
+      commissioning_->setResult(request, rejected);
+      return;
+    }
+    const bool real = static_cast<Source>(source_->currentData().toInt()) == Source::Serial;
+    const QString port = port_->currentData().toString();
+    const auto cancel = std::make_shared<std::atomic_bool>(false);
+    const auto result = std::make_shared<commissioning::Result>();
+    commission_cancel_ = cancel;
+    auto* worker = QThread::create([this, request, real, port, cancel, result] {
+      const auto progress = [this, cancel](const QJsonObject& status) {
+        QMetaObject::invokeMethod(this, [this, cancel, status] {
+          if (commission_cancel_ == cancel) { commissioning_->updateProgress(status); }
+        }, Qt::QueuedConnection);
+      };
+      bool running = false;
+      try {
+        if (real) {
+          bench::Console console;
+          console.open(port);
+          running = true;
+          *result = commissioning::run(request, console, *cancel, progress);
+        } else {
+          *result = commissioning::simulate(request, *cancel, progress);
+        }
+      } catch (const std::exception& error) {
+        result->message = QString::fromUtf8(error.what());
+        result->output_unknown = running && (request.step == commissioning::Step::Zero ||
+                                            request.step == commissioning::Step::Resistance);
+      }
+    });
+    worker->setParent(this);
+    commission_thread_ = worker;
+    commissioning_->setBusy(true);
+    // 串口交给任务线程前先让诊断会话释放它，收尾完成后才重新打开。
+    if (real) {
+      session_.close();
+      ResetDisplay();
+    }
+    footer_->setText(u"调试任务正在执行。"_s);
+    UpdateButtons();
+    connect(worker, &QThread::finished, this, [this, worker, request, result, real, port] {
+      commission_thread_ = nullptr;
+      commission_cancel_.reset();
+      commissioning_->setResult(request, *result);
+      commissioning_->setBusy(false);
+      worker->deleteLater();
+      footer_->setText(result->output_unknown ? u"未确认输出已关闭。请使用台架独立断电。"_s : result->message);
+      if (real && session_.open(port)) { Refresh(); }
+      UpdateButtons();
+    });
+    worker->start();
+  }
+
+  void CancelCommissioning() {
+    if (commission_cancel_) { commission_cancel_->store(true); }
   }
 
   void UpdateButtons() {
     const auto source = static_cast<Source>(source_->currentData().toInt());
     const bool real = source == Source::Serial;
     const bool connected = session_.connected();
+    const bool job_active = commission_thread_ != nullptr;
+    const QString source_key = real ? u"serial"_s : source == Source::Calibrated
+        ? u"simulation-calibrated"_s : u"simulation-replacement"_s;
+    commissioning_->setConnection(connected && !job_active && !session_.busy() && !session_.liveTraceActive(),
+                                  source_key, info_reply_.value(u"board_uid"_s).toString());
+    source_->setEnabled(!job_active);
+    nav_->setEnabled(!job_active);
+    diagnosis_views_->setTabEnabled(1, !job_active);
     port_controls_->setVisible(real);
-    port_->setEnabled(!connected);
-    scan_ports_->setEnabled(!connected);
-    connect_->setEnabled(connected || !port_->currentData().toString().isEmpty());
+    port_->setEnabled(!job_active && !connected);
+    scan_ports_->setEnabled(!job_active && !connected);
+    connect_->setEnabled(!job_active && (connected || !port_->currentData().toString().isEmpty()));
     connect_->setText(connected ? u"断开"_s : u"连接"_s);
-    refresh_->setEnabled(connected && !session_.busy());
+    refresh_->setEnabled(!job_active && connected && !session_.busy());
     const bool live_supported = session_.supportsLiveTrace();
     read_trace_->setVisible(!live_supported);
-    read_trace_->setEnabled(real && connected && !session_.busy() && !live_supported);
-    waves_->setLiveAvailable(real && connected && live_supported && (!session_.busy() || session_.liveTraceActive()));
+    read_trace_->setEnabled(!job_active && real && connected && !session_.busy() && !live_supported);
+    waves_->setLiveAvailable(!job_active && real && connected && live_supported && (!session_.busy() || session_.liveTraceActive()));
+    if (job_active) {
+      connection_->setText(real ? u"调试任务占用串口"_s : u"模拟调试"_s);
+      return;
+    }
     if (nav_->currentIndex() == kWaveTab) {
       connection_->setText(session_.liveTraceActive() ? u"实时示波"_s : u"录波回放"_s);
       return;
@@ -673,6 +785,10 @@ class Workbench : public WorkbenchFrame {
   AppearanceTheme appearance_;
   WindowControls* window_controls_ = nullptr;
   SerialSession session_;
+  CommissioningPanel* commissioning_;
+  QTabWidget* diagnosis_views_;
+  QThread* commission_thread_ = nullptr;
+  std::shared_ptr<std::atomic_bool> commission_cancel_;
   QTabBar* nav_;
   QStackedWidget* pages_;
   WavePage* waves_;

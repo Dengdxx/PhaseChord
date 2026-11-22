@@ -7,6 +7,10 @@ QLabel#connection { color: @bannerMuted@; font-size: 12px; }
 QTabBar#pageNav::tab { color: @bannerMuted@; background: transparent; padding: 11px 18px 9px; border-bottom: 2px solid transparent; }
 QTabBar#pageNav::tab:selected { color: @activeTabText@; border-bottom-color: @accentLine@; font-weight: bold; }
 QTabBar#pageNav::tab:hover { background: @tabHover@; }
+QTabWidget#diagnosisViews::pane { border: 0; }
+QTabBar#diagnosisTabs::tab { color: @mutedText@; background: transparent; padding: 7px 14px 6px; border-bottom: 2px solid transparent; }
+QTabBar#diagnosisTabs::tab:selected { color: @activeTabText@; border-bottom-color: @accentLine@; font-weight: bold; }
+QTabBar#diagnosisTabs::tab:hover { background: @tabHover@; }
 QLabel#title { color: @titleText@; font-size: 27px; font-weight: bold; }
 QLabel#heading { color: @headingText@; font-size: 17px; font-weight: bold; }
 QLabel#muted, QLabel#waveAlignment { color: @mutedText@; }
@@ -48,11 +52,13 @@ QFrame#baselineStroke { border-top: 2px solid @waveSourceLine@; }
 QFrame#candidateStroke { border-top: 2px dashed @waveSourceLine@; }
 QWidget#wavePlotPanel, QWidget#waveXyPlot, QWidget#waveAnalysisPanel {
     background: @surface@; border: 1px solid @panelLine@; border-radius: 9px; }
-QDoubleSpinBox#waveSampleInterval, QWidget#waveAnalysisPanel QAbstractSpinBox, QDialog#waveRangeDialog QLineEdit {
+QDoubleSpinBox#waveSampleInterval, QWidget#waveAnalysisPanel QAbstractSpinBox, QDialog#waveRangeDialog QLineEdit,
+QLineEdit#commissioningAssembly, QLineEdit#commissioningDirectory, QDoubleSpinBox#commissioningTimeout {
     background: @surface@; color: @controlText@; border: 1px solid @controlLine@;
     border-radius: 5px; padding: 2px 5px; min-height: 26px; }
 QDoubleSpinBox#waveSampleInterval:focus, QWidget#waveAnalysisPanel QAbstractSpinBox:focus,
-QDialog#waveRangeDialog QLineEdit:focus { border-color: @focus@; }
+QDialog#waveRangeDialog QLineEdit:focus, QLineEdit#commissioningAssembly:focus,
+QLineEdit#commissioningDirectory:focus, QDoubleSpinBox#commissioningTimeout:focus { border-color: @focus@; }
 QLabel#waveHistoryRange { color: @mutedText@; }
 QPushButton#waveFocus:checked { background: @controlPressed@; border-color: @controlHoverLine@; }
 QLabel#waveChannelsHeading { color: @waveHeadingText@; font-size: 15px; font-weight: 600; padding-bottom: 4px; }

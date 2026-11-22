@@ -334,6 +334,16 @@ void apply(Console& port, const Record& active, const QByteArray& bytes) {
   }
 }
 }  // namespace
+Row readConfigurationSnapshot(Console& port, const QString& expected_uid,
+                              const QString& assembly) {
+  const auto uid = call(port, "info")["board_uid"].toString();
+  checkUid(uid);
+  if (uid != expected_uid) {
+    fail(QStringLiteral("板卡 UID 已变化，请重新识别设备。"));
+  }
+  return decode(readRecord(port).bytes, uid, QJsonValue::Null, assembly);
+}
+
 // 写入前核对 restore 的板卡 UID；UID 不验证电机型号、编码器或机械装配。
 int runConfig(const Arguments& args, Console& port) {
   auto meta = [&](QString key) { return args.has(key) ? QJsonValue(args.get(key)) : QJsonValue::Null; };
