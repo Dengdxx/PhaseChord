@@ -9,7 +9,7 @@
 
 class HardwareGuidePage : public QScrollArea {
  public:
-  /** 创建引导页并读取内置板图与测点；资源无效时在页内显示原因。 */
+  /** 创建引导页并核对工程板图与焊盘映射；资源或测点无效时在页内显示原因。 */
   explicit HardwareGuidePage(QWidget* parent = nullptr);
   ~HardwareGuidePage() override;
 

@@ -102,7 +102,7 @@ function(add_hardware_guide_demo target)
     qt_add_resources(${target} ${target}_guide
         PREFIX "/hardware-guide"
         BASE "${CMAKE_CURRENT_SOURCE_DIR}/demo/hardware-guide"
-        FILES demo/hardware-guide/guide.json
+        FILES demo/hardware-guide/guide.json demo/hardware-guide/components.json
               demo/hardware-guide/assets/pcb-front.png demo/hardware-guide/assets/pcb-back.png)
 endfunction()
 add_hardware_guide_demo(phasechord)

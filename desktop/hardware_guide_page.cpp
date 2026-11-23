@@ -1,5 +1,5 @@
 /** @file hardware_guide_page.cpp
- *  @brief 读取内置测点示例，绘制板卡总览和探头定位动画。
+ *  @brief 核对工程板图与原理图焊盘映射，绘制总览和探头定位动画。
  */
 
 #include "hardware_guide_page.hpp"
@@ -43,6 +43,7 @@ struct Face {
 struct Probe {
   QPointF point;
   QString label;
+  QString description;
 };
 
 struct Scene {
@@ -53,6 +54,7 @@ struct Scene {
   QRectF roi;
   Probe black;
   Probe red;
+  QString instructions;
 };
 
 struct Interval {
@@ -66,6 +68,7 @@ struct Interval {
 };
 
 struct Guide {
+  QString notice;
   std::array<Face, 2> faces;
   QList<Scene> scenes;
   int duration_ms;
@@ -77,12 +80,32 @@ struct Guide {
   Interval red;
 };
 
-Probe ReadProbe(const QJsonObject& object) {
-  const auto pad = object.value(u"pad"_s).toString();
+Probe ReadProbe(const QJsonObject& object, const QJsonObject& map,
+                const QString& face) {
+  const auto reference = object.value(u"component"_s).toString();
+  const auto component =
+      map.value(u"components"_s).toObject().value(reference).toObject();
+  const auto pad = component.value(u"pads"_s)
+                       .toObject()
+                       .value(object.value(u"pad_id"_s).toString())
+                       .toObject();
+  const auto pin = object.value(u"pin"_s).toString();
   const auto net = object.value(u"net"_s).toString();
-  return {
-      {object.value(u"x"_s).toDouble(-1), object.value(u"y"_s).toDouble(-1)},
-      pad.isEmpty() || net.isEmpty() ? QString{} : u"%1 · %2"_s.arg(pad, net)};
+  const auto point = pad.value(u"image_px"_s).toArray();
+  // 只接受工程中同面、同引脚且原理图与 PCB 网名一致的焊盘，防止沿用旧测点。
+  if (reference.isEmpty() || pin.isEmpty() || net.isEmpty() ||
+      component.value(u"face"_s).toString() != face ||
+      pad.value(u"pin"_s).toString() != pin ||
+      pad.value(u"net"_s).toString() != net ||
+      pad.value(u"schematic_net"_s).toString() != net || point.size() != 2) {
+    return {};
+  }
+  return {{point[0].toDouble(-1), point[1].toDouble(-1)},
+          u"%1.%2 · %3"_s.arg(reference, pin, net),
+          u"%1 / %2 · %3：%4"_s.arg(map.value(u"schematic"_s).toString(),
+                                    component.value(u"sheet"_s).toString(),
+                                    component.value(u"model"_s).toString(),
+                                    object.value(u"description"_s).toString())};
 }
 
 QString LoadGuide(Guide& guide) {
@@ -91,11 +114,21 @@ QString LoadGuide(Guide& guide) {
     return u"缺少内置测点配置。"_s;
   }
   const auto json = QJsonDocument::fromJson(file.readAll()).object();
-  if (json.value(u"schema_version"_s).toInt() != 1) {
+  if (json.value(u"schema_version"_s).toInt() != 2) {
     return u"测点配置格式无效。"_s;
   }
-  const auto faces =
-      json.value(u"board"_s).toObject().value(u"faces"_s).toObject();
+  guide.notice = json.value(u"notice"_s).toString();
+  const auto board = json.value(u"board"_s).toObject();
+  QFile map_file(kResourceRoot + board.value(u"component_map"_s).toString());
+  if (guide.notice.isEmpty() || !map_file.open(QIODevice::ReadOnly)) {
+    return u"缺少板图来源说明或元件对应表。"_s;
+  }
+  const auto map = QJsonDocument::fromJson(map_file.readAll()).object();
+  if (map.value(u"schema_version"_s).toInt() != 1) {
+    return u"元件对应表格式无效。"_s;
+  }
+  const auto image_size = map.value(u"image_size"_s).toArray();
+  const auto faces = board.value(u"faces"_s).toObject();
   for (size_t i = 0; i < kFaceKeys.size(); ++i) {
     const auto config = faces.value(kFaceKeys[i]).toObject();
     auto& face = guide.faces[i];
@@ -104,7 +137,9 @@ QString LoadGuide(Guide& guide) {
                      config.value(u"height"_s).toInt());
     if (face.label.isEmpty() ||
         !face.image.load(kResourceRoot + config.value(u"asset"_s).toString()) ||
-        face.image.size() != size) {
+        face.image.size() != size || image_size.size() != 2 ||
+        image_size[0].toInt() != size.width() ||
+        image_size[1].toInt() != size.height()) {
       return u"%1 板图缺失或尺寸与测点配置不符。"_s.arg(kFaceKeys[i]);
     }
   }
@@ -149,15 +184,17 @@ QString LoadGuide(Guide& guide) {
         static_cast<size_t>(index - kFaceKeys.begin()),
         {roi.value(u"x"_s).toDouble(-1), roi.value(u"y"_s).toDouble(-1),
          roi.value(u"width"_s).toDouble(), roi.value(u"height"_s).toDouble()},
-        ReadProbe(probes.value(u"black"_s).toObject()),
-        ReadProbe(probes.value(u"red"_s).toObject())};
+        ReadProbe(probes.value(u"black"_s).toObject(), map, face),
+        ReadProbe(probes.value(u"red"_s).toObject(), map, face),
+        config.value(u"instructions"_s).toString()};
     const QRectF board(QPointF{}, guide.faces[scene.face].image.size());
     if (scene.id.isEmpty() || scene.title.isEmpty() || scene.region.isEmpty() ||
         scene.roi.isEmpty() || !board.contains(scene.roi) ||
         !scene.roi.contains(scene.black.point) ||
         !scene.roi.contains(scene.red.point) || scene.black.label.isEmpty() ||
-        scene.red.label.isEmpty()) {
-      return u"测试项目「%1」的区域或测点无效。"_s.arg(scene.title);
+        scene.red.label.isEmpty() || scene.instructions.isEmpty()) {
+      return u"测试项目「%1」的区域无效，或焊盘与板面、引脚、原理图网络不符。"_s
+          .arg(scene.title);
     }
     guide.scenes.append(std::move(scene));
   }
@@ -387,6 +424,12 @@ struct HardwareGuidePage::Ui {
     status = Line({}, u"guideStatus"_s);
     status->setWordWrap(true);
     focus->addWidget(status);
+    probe_details = Line({}, u"guideProbeDetails"_s);
+    probe_details->setWordWrap(true);
+    focus->addWidget(probe_details);
+    instructions = Line({}, u"guideInstructions"_s);
+    instructions->setWordWrap(true);
+    focus->addWidget(instructions);
 
     auto* side = new QWidget;
     side->setObjectName(u"guideOverview"_s);
@@ -452,8 +495,12 @@ struct HardwareGuidePage::Ui {
     region->setText(scene.region);
     face->setText(board.label);
     detail->setScene(board, &scene);
-    detail->setAccessibleDescription(u"黑色参考端：%1；红色测量端：%2。"_s.arg(
-        scene.black.label, scene.red.label));
+    const auto binding = u"红：%1　%2\n黑：%3　%4"_s.arg(
+        scene.red.label, scene.red.description, scene.black.label,
+        scene.black.description);
+    probe_details->setText(binding);
+    instructions->setText(scene.instructions);
+    detail->setAccessibleDescription(binding + u"\n"_s + scene.instructions);
     for (size_t i = 0; i < boards.size(); ++i) {
       boards[i]->setScene(guide.faces[i], i == scene.face ? &scene : nullptr);
       active[i]->setVisible(i == scene.face);
@@ -525,6 +572,8 @@ struct HardwareGuidePage::Ui {
   QLabel* face;
   QLabel* phase;
   QLabel* status;
+  QLabel* probe_details;
+  QLabel* instructions;
   QPushButton* toggle;
   int current = 0;
   bool started = false;
@@ -542,15 +591,12 @@ HardwareGuidePage::HardwareGuidePage(QWidget* parent) : QScrollArea(parent) {
   layout->setContentsMargins(24, 12, 24, 14);
   layout->setSpacing(10);
   layout->addWidget(Line(u"硬件测试引导"_s, u"title"_s));
-  auto* note =
-      Line(u"板图和测点均为占位素材，待替换，不可用于实板接线或判定。"_s,
-           u"muted"_s);
-  note->setWordWrap(true);
-  layout->addWidget(note);
-
   auto ui = std::make_unique<Ui>(this);
   const auto error = LoadGuide(ui->guide);
   if (error.isEmpty()) {
+    auto* note = Line(ui->guide.notice, u"guideNotice"_s);
+    note->setWordWrap(true);
+    layout->addWidget(note);
     ui->setup(layout);
     ui_ = std::move(ui);
   } else {

@@ -672,7 +672,7 @@ class Workbench : public WorkbenchFrame {
       return;
     }
     if (nav_->currentIndex() == kGuideTab) {
-      connection_->setText(u"占位预览"_s);
+      connection_->setText(u"工程板图 · 离线指引"_s);
       return;
     }
     connection_->setText(real ? (connected ? u"串口已连接"_s : u"串口未连接"_s) :
