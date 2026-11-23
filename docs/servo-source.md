@@ -2,6 +2,10 @@
 
 轴控制器将电流和位置反馈交给伺服模块，由伺服模块计算 Iq 目标和三相占空比。轴控制器检查输出有效性，板级代码负责驱动功率级。[`servo.hpp`](../phasechord/control/servo.hpp)、[`servo.cpp`](../phasechord/control/servo.cpp)、[固件控制路径](architecture.md)
 
+![Iq 基础目标先叠加齿槽补偿并限幅，实测电流用采样角变换，负 PI 与电压前馈经 dq 限压后用 PWM 中点角调制三相输出](artifacts/current-control-loop.drawio.svg)
+
+图合并 D/Q 两轴，电流单位为 A，电压为 V，角度为 rad。`Iq_base` 来自电流指令或位置外环，先加 `Iq_cog` 再限幅。误差 `e` 为实测减目标，负 PI 形成负反馈。虚线仅表示 dq 限压后的积分回算，不包括后级死区补偿与最终占空比削顶。功率级与电机为闭环示意，实际输出仍由板层提交或关桥。
+
 ## 调用约定
 
 - 轴控制器按实际控制周期调用 `StepCurrent(input, dt_s)`，默认频率为 20 kHz。伺服模块用同一拍的 A/B 相电流计算 `Iα = Ia` 和 `Iβ = (Ia + 2 Ib) / √3`，再用采样时刻的电角度做 Park 变换，用 PWM 生效区间中点的电角度做逆 Park 变换。[电角度预测](position-estimator-source.md#预测两个时刻的电角度)、[可选 PWM 频率](hardware-reference.md)

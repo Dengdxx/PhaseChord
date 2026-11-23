@@ -6,6 +6,10 @@
 
 ## 从电流指令到 PWM
 
+![前台在控制锁内受理轴请求，采样中断完成位置估计和伺服计算，板层检查并提交输出，独立保护路径可直接关桥](artifacts/firmware-control-path.drawio.svg)
+
+图按执行上下文分组，箭头表示调用或数据交付，双向箭头表示观测与估计结果的交换。虚线为独立保护路径：TIM2 截止检查不依赖下一次 ADC/SPI 完成，硬件 break 无需等待中断即可清除 MOE。直接 PWM 测试和电压式校准绕过图中的伺服计算；开桥、关桥和三相提交仍由板层检查。[采样钩子](../phasechord/app/axis.cpp)、[板层时序与保护](../phasechord/board/g431_io.c)
+
 1. 上电后，`main` 初始化外设并调用 `Axis_Init`，再在主循环中调用 `Axis_Poll`。串口接收器组装出完整的一行后，调用 `Axis_Command` 解析命令。CAN 路径经 `Axis_CanCommand` 进入同一个轴控制器。[`main.c`](../phasechord/Core/Src/main.c)、[`console.c`](../phasechord/communication/console.c)、[`command.c`](../phasechord/communication/command.c)、[`can.c`](../phasechord/communication/can.c)
 2. 串口命令 `iq` 转为 `kCurrentTarget` 请求。`Dispatch` 在控制锁内取得板层快照，再调用 `AxisController::Request`。轴需已进入电流模式，目标绝对值不得超过 `current_limit_a`。启动电流模式由轴和板层共同检查。[`axis.cpp`](../phasechord/app/axis.cpp)、[`axis_controller.cpp`](../phasechord/app/axis_controller.cpp)
 3. TIM1 触发 A、B 相电流采样，TIM2 捕获采样时刻。ADC 中断路径读取电流和编码器，生成板层快照并调用 `G431_IO_OnSample`。[`g431_io.c`](../phasechord/board/g431_io.c)、[采样与 PWM 时序](hardware-reference.md#采样与-pwm-时序)
