@@ -1,6 +1,9 @@
 # 连接板卡并查询固件
 
-板卡正常上电后进入空闲状态（IDLE），持续采样，六路 PWM 输出保持低电平。首次上板先完成逻辑上电和被动采样检查。带电动作需要限流电源、牢固的夹具和独立断电手段。[实板验证](hardware-validation.md)
+板卡正常上电后进入空闲状态（IDLE），持续采样，六路 PWM 输出保持低电平。首次上板先完成逻辑上电和被动采样检查。带电动作需要限压限流电源、牢固的夹具和独立断电手段。按[阶段与供电边界](hardware-validation.md#阶段与供电边界)选择本轮检查；P0 至 P6 均待实板验收。
+
+> [!CAUTION]
+> 工作台的 **硬件测试引导** 仅供离线演练，板图和测点是占位素材，不能作为接线或测量依据。实物接线须核对[板卡参考与原理图](hardware-reference.md)。[引导页说明](../desktop/README.md#查看硬件测试引导)
 
 ## 查询设备状态
 
@@ -14,8 +17,8 @@
    phasechord.exe --cli command --port COM5 "ready current"
    ```
 
-3. `info` 返回板卡 UID、固件协议版本和时钟。当前固件返回 `"fw": 4` 和 `"trace_stream": 1`。正常空闲时，`status` 显示 `"state": "idle"`、`"pwm": 0` 和 `"armed": 0`。采样持续运行时，`fresh` 为 `1`。用 `current_valid` 和 `encoder_valid` 分别核对电流和编码器数据。
-4. 读取 `ready current` 的 `ready` 和 `reason`。如果 `ready` 为 `false`，`reason` 给出首个阻塞原因。用 `phasechord.exe --cli doctor --port COM5 --for current` 可同时查看板卡状态和处理提示。设置新电机或首次调电流环时，按换机流程完成配置和验证。见[从更换电机到第一次电流阶跃](developer-workflow.md)。
+3. `info` 返回板卡 UID、固件协议版本和时钟。当前固件返回 `"fw": 4`、`"trace_stream": 1` 和 `"trace_adc": 1`。最后一项表示支持三相 ADC 原始码的实时示波扩展。正常空闲时，`status` 显示 `"state": "idle"`、`"pwm": 0` 和 `"armed": 0`。采样持续运行时，`fresh` 为 `1`。用 `current_valid` 和 `encoder_valid` 分别核对电流和编码器数据。[能力与状态回复实现](../phasechord/app/axis.cpp)
+4. 读取 `ready current` 的 `ready` 和 `reason`。查询只检查当次前置条件，不使能 PWM，也不代替台架验收。如果 `ready` 为 `false`，`reason` 给出首个阻塞原因。用 `phasechord.exe --cli doctor --port COM5 --for current` 可同时查看板卡状态和处理提示。设置新电机或首次调电流环时，按换机流程完成配置和验证。见[从更换电机到第一次电流阶跃](developer-workflow.md)。
 
 ## 排查连接和故障
 
