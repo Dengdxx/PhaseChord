@@ -41,6 +41,8 @@ ctest --test-dir desktop/build/desktop -R '^(wave_data|wave_export|wave_plot|wav
 | 硬件测试引导 | `hardware_guide`、`workbench_gui_guide` | 工程板图与 144 个元件/506 个焊盘映射、原理图网络、四项场景、暂停与重播、窄屏布局及背面探针投影 |
 | 配置和辨识 | `config_workflow`、`identify_mechanics` | 配置备份、恢复、应用后读回和离线辨识 |
 
+硬件引导测试核对工程数据中的元件、引脚、网络和图片投影，以及场景播放与布局，不构成实板测点或探头接法的验证。接线前仍须核对实物版本和引脚方向。[引导测试实现](../desktop/tests/hardware_guide_test.cpp)、[工程板图与使用边界](../desktop/README.md#查看硬件测试引导)
+
 需要离线查看某阶段的检查项时，运行该阶段的 `--dry-run` 命令。[准备并运行阶段](hardware-validation.md#准备并运行阶段)
 
 ### 用模型录波检查波形图
