@@ -1,0 +1,122 @@
+{
+  "schema_version": 1,
+  "title": "PhaseChord 硬件测试引导",
+  "demo_only": true,
+  "board": {
+    "shape": "circle",
+    "center": [
+      300,
+      300
+    ],
+    "radius": 268,
+    "faces": {
+      "front": {
+        "label": "正面",
+        "width": 600,
+        "height": 600,
+        "asset": "assets/pcb-front.png"
+      },
+      "back": {
+        "label": "背面",
+        "width": 600,
+        "height": 600,
+        "asset": "assets/pcb-back.png"
+      }
+    }
+  },
+  "animation": {
+    "duration_ms": 6100,
+    "focus_padding": 1.25,
+    "phases": {
+      "highlight_end": 0.1,
+      "locate_end": 0.18,
+      "zoom_start": 0.18,
+      "zoom_end": 0.51,
+      "black_start": 0.53,
+      "black_end": 0.69,
+      "red_start": 0.72,
+      "red_end": 0.88
+    }
+  },
+  "tests": [
+    {
+      "id": "logic-power",
+      "title": "逻辑供电",
+      "region_name": "逻辑供电区",
+      "face": "front",
+      "roi": {
+        "x": 105,
+        "y": 275,
+        "width": 200,
+        "height": 150
+      },
+      "probes": {
+        "red": {
+          "x": 165,
+          "y": 320,
+          "pad": "TP1",
+          "net": "3V3",
+          "description": "C7 上端"
+        },
+        "black": {
+          "x": 245,
+          "y": 380,
+          "pad": "TP0",
+          "net": "GND"
+        }
+      }
+    },
+    {
+      "id": "current-sense",
+      "title": "采样信号",
+      "region_name": "电流采样区",
+      "face": "front",
+      "roi": {
+        "x": 300,
+        "y": 275,
+        "width": 190,
+        "height": 170
+      },
+      "probes": {
+        "red": {
+          "x": 350,
+          "y": 325,
+          "pad": "TP3",
+          "net": "SIGNAL"
+        },
+        "black": {
+          "x": 425,
+          "y": 395,
+          "pad": "TP4",
+          "net": "GND"
+        }
+      }
+    },
+    {
+      "id": "aux-power",
+      "title": "接口供电",
+      "region_name": "接口供电区",
+      "face": "back",
+      "roi": {
+        "x": 110,
+        "y": 140,
+        "width": 200,
+        "height": 160
+      },
+      "probes": {
+        "red": {
+          "x": 170,
+          "y": 190,
+          "pad": "TP7",
+          "net": "3V3"
+        },
+        "black": {
+          "x": 250,
+          "y": 250,
+          "pad": "TP8",
+          "net": "GND"
+        }
+      }
+    }
+  ]
+}

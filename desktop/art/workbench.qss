@@ -61,6 +61,10 @@ QDialog#waveRangeDialog QLineEdit:focus, QLineEdit#commissioningAssembly:focus,
 QLineEdit#commissioningDirectory:focus, QDoubleSpinBox#commissioningTimeout:focus { border-color: @focus@; }
 QLabel#waveHistoryRange { color: @mutedText@; }
 QPushButton#waveFocus:checked { background: @controlPressed@; border-color: @controlHoverLine@; }
+QPushButton[guideTest="true"]:checked { background: @selection@; color: @selectionText@; border-color: @controlHoverLine@; font-weight: bold; }
+QPushButton[guideTest="true"]:checked:focus { border-color: @focus@; }
+QWidget[guideCanvas="true"] { background: @insetSurface@; border: 1px solid @panelLine@; }
+QLabel#guidePhase, QLabel#guideActiveFace, QLabel#guideStatus { color: @mutedText@; }
 QLabel#waveChannelsHeading { color: @waveHeadingText@; font-size: 15px; font-weight: 600; padding-bottom: 4px; }
 QListWidget#waveChannels::item { padding: 4px 2px; }
 QListWidget#waveChannels::indicator { width: 12px; height: 12px; border: 1px solid @checkLine@; border-radius: 2px; }

@@ -6,6 +6,7 @@
 #include "appearance_page.hpp"
 #include "cli/cli.hpp"
 #include "commissioning_panel.hpp"
+#include "hardware_guide_page.hpp"
 #include "serial_session.hpp"
 #include "wave_export.hpp"
 #include "wave_page.hpp"
@@ -66,7 +67,8 @@ namespace {
 using Source = SerialSession::Source;
 
 constexpr int kWaveTab = 1;
-constexpr int kAppearanceTab = 2;
+constexpr int kGuideTab = 2;
+constexpr int kAppearanceTab = 3;
 
 enum class ReadinessTone { Unknown, Ready, Pending };
 
@@ -209,6 +211,8 @@ class Workbench : public WorkbenchFrame {
     waves_->setAppearance(appearance_);
     waves_->setLiveControls([this] { session_.startLiveTrace(); }, [this] { session_.stopLiveTrace(); });
     pages_->addWidget(waves_);
+    guide_ = new HardwareGuidePage;
+    pages_->addWidget(guide_);
     connect(&session_, &SerialSession::liveTraceStarted, this, [this](double tick_hz, unsigned decimation, bool include_adc) {
       waves_loaded_ = true;
       waves_->beginLive(tick_hz, decimation, include_adc);
@@ -304,6 +308,12 @@ class Workbench : public WorkbenchFrame {
     return loaded && (candidate.isEmpty() || waves_->openCandidate(candidate));
   }
 
+  // 打开离线引导。截图使用最终落点，素材载入失败时返回 false。
+  bool showHardwareGuide(bool screenshot) {
+    nav_->setCurrentIndex(kGuideTab);
+    return !screenshot || guide_->showFinalFrame();
+  }
+
   // 切换到外观页，首次进入时创建配色编辑器。
   void showAppearance() { nav_->setCurrentIndex(kAppearanceTab); }
 
@@ -358,6 +368,7 @@ class Workbench : public WorkbenchFrame {
     nav_->setDrawBase(false);
     nav_->addTab(u"设备诊断"_s);
     nav_->addTab(u"波形分析"_s);
+    nav_->addTab(u"硬件测试引导"_s);
     nav_->addTab(u"外观"_s);
     row->addWidget(nav_);
     row->addStretch();
@@ -660,6 +671,10 @@ class Workbench : public WorkbenchFrame {
       connection_->setText(session_.liveTraceActive() ? u"实时示波"_s : u"录波回放"_s);
       return;
     }
+    if (nav_->currentIndex() == kGuideTab) {
+      connection_->setText(u"占位预览"_s);
+      return;
+    }
     connection_->setText(real ? (connected ? u"串口已连接"_s : u"串口未连接"_s) :
                          (source == Source::Calibrated ? u"模拟设备 · 已标定"_s : u"模拟设备 · 换机待标定"_s));
   }
@@ -792,6 +807,7 @@ class Workbench : public WorkbenchFrame {
   QTabBar* nav_;
   QStackedWidget* pages_;
   WavePage* waves_;
+  HardwareGuidePage* guide_;
   bool waves_loaded_ = false;
   QPushButton* read_trace_;
   QString trace_parent_;
@@ -839,9 +855,9 @@ int main(int argc, char** argv) {
   parser.setApplicationDescription(u"PhaseChord workbench. Use --cli [command ...] for bench commands.\n"
                                     "Waveform plotting uses Qwt (https://qwt.sourceforge.io/)."_s);
   parser.addHelpOption();
-  const QCommandLineOption gui(u"gui"_s, u"Open a GUI page: device (default), wave, or appearance."_s);
+  const QCommandLineOption gui(u"gui"_s, u"Open a GUI page: device (default), wave, guide, or appearance."_s);
   parser.addOption(gui);
-  parser.addPositionalArgument(u"page"_s, u"Page to open with --gui."_s, u"[device|wave|appearance]"_s);
+  parser.addPositionalArgument(u"page"_s, u"Page to open with --gui."_s, u"[device|wave|guide|appearance]"_s);
   const QCommandLineOption demo(u"demo"_s, u"Demo scene: calibrated or replacement."_s, u"scene"_s,
                                 u"calibrated"_s);
   const QCommandLineOption screenshot(u"screenshot"_s, u"Save a demo PNG and exit."_s, u"file"_s);
@@ -855,10 +871,11 @@ int main(int argc, char** argv) {
   const auto pages = parser.positionalArguments();
   const auto page = pages.value(0);
   const bool open_appearance = page == u"appearance"_s;
+  const bool open_guide = page == u"guide"_s;
   // 位置参数只允许与 --gui 搭配，且只能取已知页面名。
   if (pages.size() > 1 || (!pages.isEmpty() && (!parser.isSet(gui) ||
-      (page != u"device"_s && page != u"wave"_s && !open_appearance)))) {
-    std::fputs("Usage: --gui [device|wave|appearance] or --cli [command ...]\n", stderr);
+      (page != u"device"_s && page != u"wave"_s && !open_appearance && !open_guide)))) {
+    std::fputs("Usage: --gui [device|wave|guide|appearance] or --cli [command ...]\n", stderr);
     return 2;
   }
   const auto scene = parser.value(demo);
@@ -871,7 +888,7 @@ int main(int argc, char** argv) {
   if (parser.isSet(candidate) && !parser.isSet(baseline)) { parser.showHelp(2); }
   // 打开波形的选项与其他页面互斥，避免参数被静默忽略。
   const bool open_wave = page == u"wave"_s || parser.isSet(wave) || parser.isSet(baseline);
-  if ((page == u"device"_s || open_appearance) && open_wave) {
+  if ((page == u"device"_s || open_appearance || open_guide) && open_wave) {
     std::fputs("Waveform options require the wave page.\n", stderr);
     return 2;
   }
@@ -879,6 +896,7 @@ int main(int argc, char** argv) {
   // 波形加载失败时普通启动仍继续显示窗口；截图则视为失败，避免留下误导性的图片。
   if (!wave_ok && parser.isSet(screenshot)) { return 2; }
   if (open_appearance) { window.showAppearance(); }
+  if (open_guide && !window.showHardwareGuide(parser.isSet(screenshot))) { return 2; }
   QSize size(open_wave ? 1240 : 1120, open_wave ? 830 : 722);
   if (const auto* screen = window.screen()) {
     // 为原生窗口边框预留空间，使窗口完整落在可用桌面内。
@@ -889,7 +907,9 @@ int main(int argc, char** argv) {
   if (parser.isSet(screenshot)) {
     auto save = [&] { app.exit(window.grab().save(parser.value(screenshot), "PNG") ? 0 : 1); };
     // 等首轮绘制完成再抓图；设备页若正在查询板卡，等会话空闲后再抓。
-    if (open_wave || open_appearance || !window.session().busy()) { QTimer::singleShot(0, &window, save); }
+    if (open_wave || open_appearance || open_guide || !window.session().busy()) {
+      QTimer::singleShot(0, &window, save);
+    }
     else {
       QObject::connect(&window.session(), &SerialSession::busyChanged, &window, [&, save](bool busy) {
         if (!busy) { QTimer::singleShot(0, &window, save); }

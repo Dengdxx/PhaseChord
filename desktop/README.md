@@ -8,6 +8,14 @@
 2. 将 **数据来源** 改为 **模拟 · 换机待标定**。查询结束后会显示 `3 / 7`。打开 **状态详情**，从 **动作就绪** 中选一项 **待处理** 的动作查看原因。也可在 **调试向导** 里练习各步，模拟结果与实板结果分别标识。
 3. 打开 **波形分析**。首次进入时会加载两份模型录波。在 **动作** 中选择 **正向 Iq 阶跃** 或 **反向 Iq 阶跃**，对照开启电阻前馈前后的电流。选择 **正向定位** 或 **反向定位**，对照开启惯量前馈前后的位置误差。
 
+## 查看硬件测试引导
+
+打开 **硬件测试引导**，选择 **逻辑供电**、**采样信号** 或 **接口供电**。右侧总览固定显示正面和背面，蓝框标出当前区域。左侧先放大该区域，再依次标出黑色参考端和红色测量端。动画结束后会保留两个落点，可 **暂停动画**、**继续播放** 或 **从头播放**。
+
+这页无需连接设备，不发起测试。板图与测点均为占位素材，不能用于实板接线或判定。实际操作见[实板验收](../docs/hardware-validation.md)。
+
+维护示例时，更新[板图和测点配置](demo/hardware-guide/guide.json)后重新构建工作台。区域和触点以各面原图的左上角为原点，向右、向下计像素。换图、裁切或旋转后需更新尺寸并重新标注，不要镜像背面沿用旧坐标。若更改素材路径，也要更新 [CMake 资源列表](CMakeLists.txt)。
+
 ## 检查设备和动作就绪状态
 
 1. 打开 **设备诊断**，在 **数据来源** 中选择 **真实串口**。从 **端口** 列表选择 CH343P 对应的串口，再点击 **连接**。如果找不到端口，检查设备供电、USB 数据线和驱动，再点击 **重扫端口**。
@@ -92,13 +100,14 @@ CPU 绘制时，一段连续时域折线的可见样点数须同时达到 16,384
 ```powershell
 .\phasechord.exe --gui device --demo replacement
 .\phasechord.exe --gui wave --screenshot waveform.png
+.\phasechord.exe --gui guide
 .\phasechord.exe --gui appearance
 .\phasechord.exe --cli
 .\phasechord.exe --cli trial cal --help
 .\phasechord.exe --cli trial cal r --timeout-s 20 --dry-run
 ```
 
-带 `--screenshot` 的命令将模型波形页保存到 `waveform.png` 后退出。要打开自己的录波，使用 `--trace PATH` 或 `--baseline PATH`，需要对照时再加 `--candidate PATH`。路径可以是 CSV 或试验目录。`--wave` 是 `--gui wave` 的简写。
+带 `--screenshot` 的命令将模型波形页保存到 `waveform.png` 后退出。要打开自己的录波，使用 `--trace PATH` 或 `--baseline PATH`，需要对照时再加 `--candidate PATH`。路径可以是 CSV 或试验目录。`--wave` 是 `--gui wave` 的简写。为 `--gui guide` 加上 `--screenshot` 时，截图直接显示首项的最终落点。
 
 `--cli` 必须是首个参数，单独使用会列出子命令。示例中的 `--dry-run` 会打印测阻试验的参数和 `No transport opened.`，不会连接设备。
 

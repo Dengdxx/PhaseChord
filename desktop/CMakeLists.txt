@@ -71,6 +71,7 @@ qt_add_executable(phasechord
     appearance_page.cpp
     commissioning_panel.cpp
     commissioning_panel.hpp
+    hardware_guide_page.cpp
     serial_session.cpp
     serial_session.hpp
     wave_page.cpp
@@ -97,6 +98,14 @@ function(add_wave_demo target)
         FILES demo/wave-demo.csv demo/wave-demo-candidate.csv)
 endfunction()
 add_wave_demo(phasechord)
+function(add_hardware_guide_demo target)
+    qt_add_resources(${target} ${target}_guide
+        PREFIX "/hardware-guide"
+        BASE "${CMAKE_CURRENT_SOURCE_DIR}/demo/hardware-guide"
+        FILES demo/hardware-guide/guide.json
+              demo/hardware-guide/assets/pcb-front.png demo/hardware-guide/assets/pcb-back.png)
+endfunction()
+add_hardware_guide_demo(phasechord)
 if(WIN32)
     target_sources(phasechord PRIVATE workbench.manifest)
     target_link_libraries(phasechord PRIVATE dwmapi)
@@ -146,14 +155,21 @@ if(BUILD_TESTING)
     add_executable(commissioning_test tests/commissioning_test.cpp)
     target_link_libraries(commissioning_test PRIVATE bench_cli)
     add_test(NAME commissioning COMMAND commissioning_test)
+    add_executable(hardware_guide_test tests/hardware_guide_test.cpp hardware_guide_page.cpp)
+    target_include_directories(hardware_guide_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(hardware_guide_test PRIVATE Qt6::Widgets)
+    add_hardware_guide_demo(hardware_guide_test)
+    add_test(NAME hardware_guide COMMAND hardware_guide_test)
     set_tests_properties(workbench_cli PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=no-gui"
                          PASS_REGULAR_EXPRESSION "P6")
     add_test(NAME workbench_gui_wave COMMAND phasechord --gui wave --screenshot
              "${CMAKE_CURRENT_BINARY_DIR}/wave-entry.png")
     add_test(NAME workbench_gui_appearance COMMAND phasechord --gui appearance --screenshot
              "${CMAKE_CURRENT_BINARY_DIR}/appearance-entry.png")
-    set_tests_properties(wave_plot wave_analysis wave_xy_plot wave_page appearance workbench_gui_wave workbench_gui_appearance
-        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    add_test(NAME workbench_gui_guide COMMAND phasechord --gui guide --screenshot
+             "${CMAKE_CURRENT_BINARY_DIR}/guide-entry.png")
+    set_tests_properties(wave_plot wave_analysis wave_xy_plot wave_page appearance hardware_guide
+        workbench_gui_wave workbench_gui_appearance workbench_gui_guide PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     if(WIN32)
         get_filename_component(qwt_bin "${QWT_DLL}" DIRECTORY)
         add_executable(wave_render_test tests/wave_render_test.cpp)
@@ -164,7 +180,8 @@ if(BUILD_TESTING)
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${qwt_bin}"
             SKIP_RETURN_CODE 77
             TIMEOUT 12)
-        set_tests_properties(wave_data wave_export wave_plot wave_analysis wave_xy_plot wave_page appearance workbench_cli native_bench bench_stages identify_mechanics config_workflow cli_regressions commissioning workbench_gui_wave workbench_gui_appearance PROPERTIES
+        set_tests_properties(wave_data wave_export wave_plot wave_analysis wave_xy_plot wave_page appearance workbench_cli native_bench bench_stages identify_mechanics config_workflow cli_regressions commissioning hardware_guide
+            workbench_gui_wave workbench_gui_appearance workbench_gui_guide PROPERTIES
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${qwt_bin}")
     endif()
 endif()
