@@ -34,6 +34,12 @@ COMP1 与 DAC3_CH1 检查 A 相，COMP3 与 DAC1_CH1 检查 B 相。A/B 的零�
 3. SPI1 用两次独立的 16 位事务发送 `0x8300`、`0x8400`，每次单独控制 CS。第一帧移位时发布 A/B 相样本，第二帧移位时处理 C 相诊断和电流重建。随后检查偶校验、缺磁和超时。设定 `angle_delay_us` 时，以第一帧 CS 起点向前补偿编码器的采样延迟，并用实际编码器与采样时序核对。见 [MT6816 Rev 2.1 §8.6](https://www.magntek.com.cn/upload/pdf/202312/MT6816_Rev.2.1_%E4%B8%AD%E6%96%87%E7%89%88.pdf)。
 4. 采样完整后执行位置估计、采样与 PWM 生效两个时刻的 CORDIC 换算、控制运算和三相 CCR 预装载提交。开桥时先写入中性比较值，等谷底生效再置位 MOE。TIM2 CC2 的截止点按绝对周期递推，缺少完整样本或整个触发流中断时仍能关桥。
 
+![正常运行时先触发采样和读取编码器，在截止前提交三相 CCR，比较值到谷底才统一生效，pwm_tick 指向随后生效区间的中点](artifacts/sample-pwm-timing.drawio.svg)
+
+这是已开桥时的事件时间线，不按比例。横向箭头表示时间先后，不是中断调用关系；下方条带表示实际生效的 TIM1 比较值。`current_tick` 是触发捕获值，不是 ADC 转换完成时刻。本拍录波里的占空比已是新指令，电流却在此前比较值仍生效时采得。
+
+同拍谷底为 `current_tick + sample`，提交截止点为 `current_tick + sample − edge_guard`，PWM 生效区间中点为 `current_tick + sample + ARR`。其中 `sample` 是 CCR4，`ARR` 是半周期计数，时差单位为 170 MHz 的 TIM2 ticks。`edge_guard` 包含配置余量和同步容差。提交前同时检查 TIM2 截止与 TIM1 剩余下计数时间，为连续写入三相 CCR 保留固定预算。[时刻推导](../phasechord/board/pwm_timing.h)、[提交窗口检查](../phasechord/board/g431_io.c)
+
 实际 PWM 周期由整数 ARR 决定，控制器与 `status.pwm_hz`、`status.pwm_dt` 使用同一周期。位置/速度外环平均每 1 ms 运行一次，使用实际执行间隔。
 
 ADC 中断处理、采样钩子和 PWM 提交放在 `.RamFunc`，启动时复制到 SRAM。这样可减少快环取指等待，并减小提交时刻的波动。
@@ -45,6 +51,10 @@ TIM1 的死区编码初值为 34，约 200 ns。软件检查采样窗口时计�
 ## 引脚对应
 
 TIM1 CH1、CH2、CH3 分别对应逻辑 A、B、C，相应的原理图电机端子是 C、B、A。
+
+![固件逻辑 A、B、C 分别经 FD6288 的第 3、2、1 桥臂对应原理图电机端子 C、B、A](artifacts/phase-mapping.drawio.svg)
+
+这是逻辑信号对应图，不表示 PCB 位置或实际接线。电流标定、相序检查和录波中的 A/B/C 均按固件逻辑相解释。编码器接口的原理图网名虽为 `SPI3_*`，实际使用 SPI1。[逻辑相定义](../phasechord/board/g431_io.h)、[半桥原理图](schematics/schematics_1.png)
 
 | 功能 | 引脚与复用 |
 | --- | --- |
