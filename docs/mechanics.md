@@ -25,7 +25,11 @@ phasechord.exe --cli identify-mechanics run-a/trace.csv run-b/trace.csv `
 
 默认选择 `position_forward` 和 `position_reverse`。使用其他标签时，对每个标签分别指定一次 `--label`。完整选项见 `phasechord.exe --cli identify-mechanics --help`。
 
-拟合以 `tick` 计算实际时间间隔并处理 32 位回绕。每个窗口从 `velocity` 的端点变化求平均角加速度，以 `iq` 的时间加权均值求平均力矩。零速附近、限幅、故障、模式切换、方向反转、丢样或样点间距超过半个窗口时，工具重新开始窗口。[拟合实现](../desktop/cli/mechanics.cpp)
+![trace.csv 先筛选无故障、未限幅且连续的样点，再从同一时间窗口估计角加速度和力矩；按实测速度分为正负两向，用共享惯量和两个独立截距输出 JSON，供人工复核](artifacts/op-mechanics-identification.drawio.svg)
+
+拟合以 `tick` 计算实际时间间隔并处理 32 位回绕。每个窗口从 `velocity` 的端点变化求平均角加速度 `α = 2π·Δvelocity/Δt`，以 `iq` 的梯形积分均值乘 Kt 求平均力矩 `τ`。两者使用同一实际窗口时长。标签用于选动作，正负分组取实测速度符号，不取标签中的方向名称。
+
+只取电流或位置模式中无故障、未限幅的样点。文件、标签或模式切换，速度低于门槛，方向反转、丢样、零时间间隔、时间差达到半个 32 位计数范围，或样点间距超过半个窗口时，工具重新开始窗口。各方向至少需要两个有效窗口，还须通过组内加速度变化检查，才会输出共享 J 和两个截距。[拟合实现](../desktop/cli/mechanics.cpp)、[不规则采样、分段和可辨识性测试](../desktop/tests/mechanics_test.cpp)
 
 拟合成功时，用下面的字段检查结果。
 
@@ -38,7 +42,9 @@ phasechord.exe --cli identify-mechanics run-a/trace.csv run-b/trace.csv `
 
 出现 `Need at least two usable windows in each direction` 时，检查所选标签及限幅、速度、采样间隔，再补录有效数据。若报告加速度变化不足，增加同向试次中的加减速差异，并用静止噪声和速度估计误差评估 `--min-accel-spread`。该选项默认 0.5 rad/s²。残差偏高或重复试验结果不一致时，复核试验条件和拟合窗口。
 
-模型为 `τ = J·α + b(direction)`。恒定外力（例如重力）与方向摩擦一起计入截距。需要估计摩擦时，可卸载或选择不受重力影响的姿态。带固定外力取得的结果可作为该工况的有效摩擦。速度相关摩擦、齿槽和随角度变化的外力也会影响残差。复核结果后，可单独设置并保存[惯量和摩擦参数](config-format.md)。
+模型为 `τ = J·α + b(direction)`，两向共用一个惯量 J，各有独立截距。正向截距直接作为正向有效摩擦，负向截距取反后作为负向有效摩擦。恒定外力（例如重力）与方向摩擦一起计入截距。需要估计摩擦时，可卸载或选择不受重力影响的姿态。带固定外力取得的结果可作为该工况的有效摩擦。速度相关摩擦、齿槽和随角度变化的外力也会影响残差。
+
+`compatible_parameter_signs` 只检查惯量和摩擦的符号，不证明拟合质量。命令只输出 JSON，不打开串口、不写 RAM，也不执行 `save`。核对 Kt、方向、残差和多轮重复性后，再人工写入并保存[惯量和摩擦参数](config-format.md)。
 
 ## 用模型录波演练
 

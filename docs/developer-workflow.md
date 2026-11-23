@@ -4,6 +4,14 @@
 
 示例用 PowerShell，从仓库根目录运行。将 `phasechord.exe` 所在目录加入 `PATH`，并关闭其他程序中的串口会话。发现端口后，把后续命令中的 `COM5` 换成实际端口。[构建和部署工作台](build.md#构建和部署工作台)
 
+## 流程与写入边界
+
+![旧装配关桥后先备份并预览换机配置，apply 到 RAM 并全量读回，再 save 和物理断电；更换装配后配置限值、确认零电流并校零，按依赖校准，current 就绪后锁轴执行正负阶跃并复核](artifacts/op-motor-swap-to-step.drawio.svg)
+
+这些是人工执行的步骤。换机配置只写 RAM，要让它在断电后保留，必须确认 `save` 成功再断电更换装配。新装配的 `zero` 是关桥零电流测量；带电校准和电流阶跃分别用有界 `trial` 加 `--power` 执行。校准扫转需要可自由转动的空间，首次电流阶跃则必须锁轴；更换夹具前先确认停机并切断主功率。各带电动作均须使用限压限流电源、固定装置和独立断电手段。
+
+配置传输和换机规则见[配置实现](../desktop/cli/config.cpp)及[换机与回读测试](../desktop/tests/config_workflow_test.cpp)。校准前置条件和结果保存分别见[校准依赖图](calibration.md#校准依赖)与[结果边界图](calibration.md#复核并保存结果)。
+
 ## 读取设备和就绪状态
 
 ```powershell
@@ -31,12 +39,12 @@ phasechord.exe --cli doctor --port COM5 --for current --json
    phasechord.exe --cli command --port COM5 save
    ```
 
-回到原装配时，用 `phasechord.exe --cli config restore before.json --port COM5` 预览差异，确认电机与编码器安装位置都对应这份备份，再加 `--apply` 写回。恢复要求板卡 UID 一致。只比较两个文件时，执行 `phasechord.exe --cli config diff before.json after.json`。如果上传中断，在恢复连接后发送 `cfg abort` 清除未应用的暂存数据，重新备份以核对当前生效的配置。
+回到原装配时，用 `phasechord.exe --cli config restore before.json --port COM5` 预览差异，确认电机与编码器安装位置都对应这份备份，再加 `--apply` 写回。恢复要求板卡 UID 一致。只比较两个文件时，执行 `phasechord.exe --cli config diff before.json after.json`。如果上传中断，在恢复连接后发送 `cfg abort` 清除未应用的暂存数据，重新备份以核对当前生效的配置。`cfg abort` 不能撤销已经应用的配置；若 `cfg apply` 的应答或全量读回无法确认，不要直接 `save`，先用新备份核对 RAM。
 
 ## 校准新装配
 
 1. 按校准流程填写实测母线电压、限流和极对数，在功率级关桥且三相实际零电流时校零。[准备参数和零偏](calibration.md#准备参数和零偏)
-2. 相参数未知时先测电阻，再测电感。随后校准换相以建立方向和偏置。需要生成编码器周期修正表时，执行编码器校准，它会同时建立换相关系。[执行单项校准](calibration.md#执行单项校准)
+2. 相参数未知时先测电阻，再测电感。随后用换相校准建立方向和偏置；需要周期修正表时可直接选编码器校准，它同时建立换相关系，无须先执行换相校准。[校准依赖](calibration.md#校准依赖)、[执行单项校准](calibration.md#执行单项校准)
 3. 校准结果在 RAM 生效后，运行 `phasechord.exe --cli doctor --port COM5 --for current`，确认电流模式就绪。
 
 ## 记录正、负方向的电流阶跃
