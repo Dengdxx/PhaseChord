@@ -52,7 +52,11 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 
 当 `info` 返回 `"trace_stream": 1` 时，`trace start <分频>` 从下一拍开始发送。`trace arm <分频>` 等待固件接受 `iq`、`move`、`velocity`、`torque_ff`、`stop`、`estop`、`pwm` 或带电 `cal` 请求，再从下一拍开始。CAN 上对应的轴请求也会触发录波。分频取 1 至 10000 的整数，小于 400 时固件上调至 400。成功应答中的 `trace` 为 `"start"` 或 `"arm"`，`decimation` 为实际分频，`tick_hz` 为时间戳频率（Hz）。默认 20 kHz PWM 下，分频 400 对应 50 个样本/s。[触发与应答](../phasechord/app/axis.cpp)
 
-固件在发送忙时只保留最新的待发样本。命令应答优先，已开始发送的帧会发完。发送 `trace stop` 停止采集、取消等待触发并清空待发样本，应答中的 `trace` 为 `"stop"`。该命令可重复调用。[抽点与发送](../phasechord/app/trace.hpp)、[串口收发](../phasechord/communication/console.c)
+![采样中断只保留最新待发样本，UART DMA 在传帧发完后优先应答，工作台分流并完整缓存已收到的样点](artifacts/data-live-trace.drawio.svg)
+
+采样中断按分频发布到一个最新单样本槽，新样本会覆盖尚未取走的旧样本。前台取样后在控制锁外计算 CRC 并编码 Base64。UART DMA 空闲时优先处理命令应答，再取录波帧；已开始发送的帧会发完。[采样与前台取样](../phasechord/app/axis.cpp)、[抽点与编码](../phasechord/app/trace.hpp)、[串口收发](../phasechord/communication/console.c)
+
+发送 `trace stop` 停止录波采集、取消等待触发并清空待发样本，应答中的 `trace` 为 `"stop"`。该命令可重复调用。
 
 每个样本行由 `@`、88 个标准 Base64 字符和 LF 组成，共 90 字节。解码后的 66 字节按下表排列，多字节字段使用小端序，浮点值使用 IEEE 754 binary32。
 
@@ -66,11 +70,11 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 | 60、61、62、63 | `uint8` | `state`、`fault`、`voltage_limited`、`current_limited`，分别为轴状态、轴故障和两个限幅标志。 |
 | 64 | `uint16` | 前 64 字节的 CRC-16/CCITT-FALSE。 |
 
-当 `info` 也返回 `"trace_adc": 1` 时，可用 `trace start_adc <分频>` 开始录波，应答中的 `trace` 为 `"start_adc"`。扩展帧保留上表的前 64 字节，在偏移 64、66、68 处追加 A、B、C 相的 `uint16` ADC 原始码，再在偏移 70 处写入前 70 字节的 CRC。整行由 `@`、96 个 Base64 字符和 LF 组成，共 98 字节。原始码范围为 0–4095，`0xffff` 表示没有有效转换。C 相只在关桥期间更新。`trace start`、`trace arm` 仍使用 90 字节帧，两种格式均用 `trace stop` 停止。
+当 `info` 也返回 `"trace_adc": 1` 时，可用 `trace start_adc <分频>` 开始录波，应答中的 `trace` 为 `"start_adc"`。扩展帧保留上表的前 64 字节，在偏移 64、66、68 处追加 A、B、C 相的 `uint16` ADC 原始码，再在偏移 70 处写入前 70 字节的 CRC。整行由 `@`、96 个 Base64 字符和 LF 组成，共 98 字节。原始码范围为 0–4095，`0xffff` 表示没有有效转换。C 相只在关桥期间更新，开桥或待开桥时在录波中标为缺测。`trace start`、`trace arm` 仍使用 90 字节帧，两种格式均用 `trace stop` 停止。
 
 主机按 32 位无符号差值计算相邻 `tick` 的间隔，再除以 `tick_hz` 得到秒。工作台将相邻 `cycle` 的无符号差与 `decimation` 比较，差值不等时在图中断开。[帧格式与 CRC](../phasechord/communication/trace_stream_wire.h)、[编码实现](../phasechord/app/trace.hpp)
 
-工作台在本机保存收到的样本。暂停跟随、移动时窗和清除缓存都由工作台处理，采样会继续。缓存达到容量上限时丢弃最旧的样点。[工作台实时示波](../desktop/README.md#实时示波)、[缓存与时轴实现](../desktop/wave_page.cpp)
+工作台在本机缓存通过校验的样本；完整缓存指已收到的样点，不会补回板上覆盖或链路丢失的点。暂停跟随、移动时窗和清除缓存都由工作台处理，采样会继续；缓存满时淘汰最旧的样点。显示减点只改变绘制坐标，游标与窗口内分析仍使用完整样点。[工作台实时示波](../desktop/README.md#实时示波)、[帧校验](../desktop/wave_stream.cpp)、[缓存与时轴](../desktop/wave_page.cpp)、[绘制与游标](../desktop/wave_plot.cpp)
 
 ### 旧版板上录波
 

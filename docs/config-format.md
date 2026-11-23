@@ -51,7 +51,13 @@
 | `cfg apply` | 校验完整记录的头部、CRC 和参数，检查轴仍可重配后应用到 RAM。重配失败时尝试恢复原配置，并通过应答报告恢复结果。重试需要重新上传完整记录。 |
 | `cfg abort` | 放弃暂存记录或正在上传的数据。 |
 
-要将已应用的配置保留到下次上电，读回确认后执行 `save`。[配置传输实现](../phasechord/app/config_transfer.cpp)、[主机测试](../phasechord/tests/config_transfer_test.cpp)
+![完整配置先读回 RAM 快照和 revision，再顺序暂存上传；apply 成功仅改变 RAM，全量读回确认后另行 save](artifacts/data-config-apply.drawio.svg)
+
+快照和上传共用传输暂存区，`cfg snapshot`、`cfg read` 和 `cfg write` 都不改变生效配置。`cfg begin` 要求完整读完当前 RAM 快照且 `revision` 未变；读取默认配置不能代替这份基线。`begin` 和 `apply` 都检查轴处于 IDLE，且校零或校准结果已应用。[传输状态与守卫](../phasechord/app/config_transfer.cpp)、[轴重配条件](../phasechord/app/axis.cpp)
+
+只有完整记录通过校验并重配成功后，新配置才在 RAM 生效。重配失败时固件尝试恢复原配置，应答会区分恢复成功和失败；再次尝试需重新快照并上传。`cfg abort` 只清暂存，不能撤销已应用的配置。[应用与回滚测试](../phasechord/tests/config_transfer_test.cpp)
+
+CLI 的 `config restore` 和 `config swap` 未加 `--apply` 时只预览，加上后会上传并全量读回 RAM 核对。若应用应答或读回无法确认，先重新备份核对，不要保存。要保留到下次上电，读回确认后另行执行 `save`。[CLI 应用与读回](../desktop/cli/config.cpp)、[配置流程测试](../desktop/tests/config_workflow_test.cpp)
 
 ## Flash 持久化
 
@@ -62,6 +68,12 @@
 版本 1 的负载为 944 字节，由前 44 个标量和两张表组成。当前固件支持读取，新增字段取默认值。下一次显式 `save` 才在另一页写入 v2，旧固件仍只能读取 v1。
 
 保存要求轴处于 IDLE，并且校准和校零结果已应用。固件关桥并暂停采集，先擦除目标页，再依次写入头部、负载和末尾的提交双字。每次擦除后，各双字只编程一次。若擦写被打断且上一页仍有效，启动时可加载上一份完整配置。擦写后重启采集，使用软行程时需重建机械参考。掉电测试见[硬件验证](hardware-validation.md)。
+
+![save 擦写另一页并最后写提交双字，旧有效页保持不变；下次加载只有在目标页完整有效且较新时才选用它](artifacts/data-config-commit.drawio.svg)
+
+图中假定已有一份有效记录 `n`。旧页和目标页是本次保存的角色，不固定对应第 62 或 63 页。目标页写完提交双字后，仍须通过头部、CRC、参数及序号检查，下一次启动或 `load` 才会选用它；未提交或校验失败时继续加载旧有效页。虚线表示加载器读取的页数据。[双页提交与加载选择](../phasechord/app/config.cpp)、[擦写中断与回退测试](../phasechord/tests/config_test.cpp)
+
+`save` 返回失败不保证目标页无效：最后一次编程回调可能报错，但提交标记已经写入。加载器始终以实际读取的完整记录和序号为准。板层拒绝在桥臂仍输出时擦写。[Flash 擦写实现](../phasechord/board/config_flash.c)
 
 读取参数页时，板层从 SRAM 执行单次 Flash 字读取，并短暂屏蔽普通中断。在这次读取中收到 ECCD 且无时钟安全故障时，返回读失败并尝试另一页。断电可能使 ECC 地址信息失真，因此用正在进行的读取判断故障来源。见 [STM32G4 RM0440 §5.3.2 和 §5.3.7](https://www.st.com/resource/en/reference_manual/dm00355726.pdf)、[STM32G431 勘误 ES0431 §2.2.2](https://www.st.com/resource/en/errata_sheet/es0431-stm32g431xx441xx-device-errata-stmicroelectronics.pdf)及[板层 Flash 实现](../phasechord/board/config_flash.c)。
 
