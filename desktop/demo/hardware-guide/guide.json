@@ -1,25 +1,20 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "title": "PhaseChord 硬件测试引导",
   "demo_only": true,
   "board": {
-    "shape": "circle",
-    "center": [
-      300,
-      300
-    ],
-    "radius": 268,
+    "component_map": "components.json",
     "faces": {
       "front": {
         "label": "正面",
-        "width": 600,
-        "height": 600,
+        "width": 2800,
+        "height": 2800,
         "asset": "assets/pcb-front.png"
       },
       "back": {
-        "label": "背面",
-        "width": 600,
-        "height": 600,
+        "label": "背面（翻板视角）",
+        "width": 2800,
+        "height": 2800,
         "asset": "assets/pcb-back.png"
       }
     }
@@ -42,81 +37,119 @@
     {
       "id": "logic-power",
       "title": "逻辑供电",
-      "region_name": "逻辑供电区",
+      "region_name": "U3 逻辑供电与 C27 输出滤波",
       "face": "front",
       "roi": {
-        "x": 105,
-        "y": 275,
-        "width": 200,
-        "height": 150
+        "x": 1120,
+        "y": 2007,
+        "width": 286,
+        "height": 343
       },
+      "instructions": "按实板验收流程供电，保持 PWM 关闭。测量 VCC 对 GND 的电压；U3 标称输出 3.3 V，不能将 VCC 与 VCCA 混为同一网络。",
       "probes": {
         "red": {
-          "x": 165,
-          "y": 320,
-          "pad": "TP1",
-          "net": "3V3",
-          "description": "C7 上端"
+          "component": "C27",
+          "pin": "1",
+          "pad_id": "e11",
+          "net": "VCC",
+          "description": "C27 的 1 脚，接 U3.5 输出和 MCU 数字供电。"
         },
         "black": {
-          "x": 245,
-          "y": 380,
-          "pad": "TP0",
-          "net": "GND"
+          "component": "C27",
+          "pin": "2",
+          "pad_id": "e12",
+          "net": "GND",
+          "description": "C27 的 2 脚，逻辑地。"
+        }
+      }
+    },
+    {
+      "id": "analog-reference",
+      "title": "ADC参考",
+      "region_name": "U7 模拟供电与 C21 输出滤波",
+      "face": "front",
+      "roi": {
+        "x": 1853,
+        "y": 2089,
+        "width": 382,
+        "height": 263
+      },
+      "instructions": "保持 PWM 关闭，测量 VCCA 对 GND 的电压，并与 VCC 分别记录。INA240 的供电和参考也使用 VCCA；本页不作电压合格判定。",
+      "probes": {
+        "red": {
+          "component": "C21",
+          "pin": "1",
+          "pad_id": "e11",
+          "net": "VCCA",
+          "description": "C21 的 1 脚，接 U7.5 与 U1.20/21（VREF+、VDDA）。"
+        },
+        "black": {
+          "component": "C21",
+          "pin": "2",
+          "pad_id": "e12",
+          "net": "GND",
+          "description": "C21 的 2 脚，逻辑地。"
         }
       }
     },
     {
       "id": "current-sense",
       "title": "采样信号",
-      "region_name": "电流采样区",
+      "region_name": "U60 输出至 R37 的逻辑 A 电流采样",
       "face": "front",
       "roi": {
-        "x": 300,
-        "y": 275,
-        "width": 190,
-        "height": 170
+        "x": 2134,
+        "y": 1261,
+        "width": 481,
+        "height": 249
       },
+      "instructions": "确认三相实际电流为零且 PWM 关闭，再观察 IA 的静态电平与噪声。链路为 U60.8 → R37.1 → R37.2（IA）→ U1.9 / PA1；不要将 IA−、IB−、IC− 当作示波器地。",
       "probes": {
         "red": {
-          "x": 350,
-          "y": 325,
-          "pad": "TP3",
-          "net": "SIGNAL"
+          "component": "R37",
+          "pin": "2",
+          "pad_id": "e2",
+          "net": "IA",
+          "description": "R37 的 2 脚，接 U1.9 / PA1，软件逻辑 A 电流输入。"
         },
         "black": {
-          "x": 425,
-          "y": 395,
-          "pad": "TP4",
-          "net": "GND"
+          "component": "C10",
+          "pin": "2",
+          "pad_id": "e3",
+          "net": "GND",
+          "description": "C10 的 2 脚，U60 供电滤波的逻辑地。"
         }
       }
     },
     {
       "id": "aux-power",
-      "title": "接口供电",
-      "region_name": "接口供电区",
+      "title": "下载口",
+      "region_name": "U12 下载口的逻辑供电",
       "face": "back",
       "roi": {
-        "x": 110,
-        "y": 140,
-        "width": 200,
-        "height": 160
+        "x": 158,
+        "y": 1131,
+        "width": 338,
+        "height": 572
       },
+      "instructions": "按背面翻板视角定位 U12，核对实物的 1 脚方向后再接线。3/4 脚为 SWDIO/SWCLK，5/6 脚为 USART3_TX/RX；不要凭连接器左右方向推断引脚。",
       "probes": {
         "red": {
-          "x": 170,
-          "y": 190,
-          "pad": "TP7",
-          "net": "3V3"
+          "component": "U12",
+          "pin": "1",
+          "pad_id": "e28",
+          "net": "VCC",
+          "description": "U12 的 1 脚，下载口逻辑供电；不是 USB_5V。"
         },
         "black": {
-          "x": 250,
-          "y": 250,
-          "pad": "TP8",
-          "net": "GND"
+          "component": "U12",
+          "pin": "2",
+          "pad_id": "e27",
+          "net": "GND",
+          "description": "U12 的 2 脚，下载口逻辑地。"
         }
       }
     }
-  ]
+  ],
+  "notice": "板图来自 Board1_1 / PCB1_1 的工程重建，尚未实板核对。背面已按翻板视角镜像；接线前核对实物版本及引脚方向。本页不连接设备、不执行测试。"
 }
