@@ -69,7 +69,7 @@ struct Fixture {
   QPointF point(const QJsonObject& scene, const QString& color) const {
     const auto probe =
         scene.value(u"probes"_s).toObject().value(color).toObject();
-    const auto point = pad(probe).value(u"image_px"_s).toArray();
+    const auto point = pad(probe).value(u"contact_image_px"_s).toArray();
     return {point[0].toDouble(), point[1].toDouble()};
   }
 
@@ -88,6 +88,11 @@ void VerifyMapping(const Fixture& fixture) {
   const auto components = fixture.map.value(u"components"_s).toObject();
   Require(components.size() == 144, "component map is incomplete");
   int pad_count = 0;
+  int contact_count = 0;
+  const auto board_center = fixture.map.value(u"board_outline"_s)
+                                .toObject()
+                                .value(u"center_mil"_s)
+                                .toArray();
   for (const auto value : components) {
     const auto component = value.toObject();
     const auto face = component.value(u"face"_s).toString();
@@ -97,6 +102,11 @@ void VerifyMapping(const Fixture& fixture) {
     Require(matrix.size() == 6 && matrix[0].toDouble() * (back ? -1 : 1) > 0 &&
                 matrix[3].toDouble() < 0,
             "bottom must use the flipped-board projection");
+    Require(std::abs(board_center[0].toDouble() * matrix[0].toDouble() +
+                     matrix[4].toDouble() - 1400) < 0.00001 &&
+                std::abs(board_center[1].toDouble() * matrix[3].toDouble() +
+                         matrix[5].toDouble() - 1400) < 0.00001,
+            "board outline must be centered on both images");
     const auto position = component.value(u"position_mil"_s).toArray();
     const double angle =
         component.value(u"rotation_deg"_s).toDouble() * std::acos(-1.0) / 180;
@@ -119,19 +129,99 @@ void VerifyMapping(const Fixture& fixture) {
               std::abs(world.y() * matrix[3].toDouble() + matrix[5].toDouble() -
                        image[1].toDouble()) < 0.00001,
           "pad does not project onto its source image coordinate");
+      if (pad.contains(u"contact_local_mil"_s)) {
+        const auto contact = pad.value(u"contact_local_mil"_s).toArray();
+        const auto contact_world = pad.value(u"contact_pcb_mil"_s).toArray();
+        const auto contact_image = pad.value(u"contact_image_px"_s).toArray();
+        Require(contact.size() == 2 && contact_world.size() == 2 &&
+                    contact_image.size() == 2,
+                "contact coordinates are incomplete");
+        const double lx = contact[0].toDouble();
+        const double ly = contact[1].toDouble() * (back ? -1 : 1);
+        const QPointF world_contact(
+            position[0].toDouble() + lx * std::cos(angle) -
+                ly * std::sin(angle),
+            position[1].toDouble() + lx * std::sin(angle) +
+                ly * std::cos(angle));
+        Require(std::abs(world_contact.x() - contact_world[0].toDouble()) <
+                        0.00001 &&
+                    std::abs(world_contact.y() - contact_world[1].toDouble()) <
+                        0.00001 &&
+                    std::abs(world_contact.x() * matrix[0].toDouble() +
+                             matrix[4].toDouble() -
+                             contact_image[0].toDouble()) < 0.00001 &&
+                    std::abs(world_contact.y() * matrix[3].toDouble() +
+                             matrix[5].toDouble() -
+                             contact_image[1].toDouble()) < 0.00001,
+                "contact must use the same footprint and image projection as "
+                "its pad");
+        const double pad_angle =
+            -pad.value(u"rotation_deg"_s).toDouble() * std::acos(-1.0) / 180;
+        const double dx = contact[0].toDouble() - local[0].toDouble();
+        const double dy = contact[1].toDouble() - local[1].toDouble();
+        const double px = dx * std::cos(pad_angle) - dy * std::sin(pad_angle);
+        const double py = dx * std::sin(pad_angle) + dy * std::cos(pad_angle);
+        const auto shape = pad.value(u"shape"_s).toArray();
+        // 当前八个触点使用矩形焊盘；保留 2 mil 边距，避免落在轮廓或圆角边缘。
+        Require(shape[0].toString() == u"RECT"_s &&
+                    std::abs(px) < shape[1].toDouble() / 2 - 2 &&
+                    std::abs(py) < shape[2].toDouble() / 2 - 2,
+                "contact must lie inside its own electrical pad");
+        ++contact_count;
+      }
       ++pad_count;
     }
   }
-  Require(pad_count == 506, "electrical pad map is incomplete");
+  Require(pad_count == 506 && contact_count == 8,
+          "electrical pad map or guide contact map is incomplete");
   const auto faces =
       fixture.guide.value(u"board"_s).toObject().value(u"faces"_s).toObject();
-  for (const auto value : faces) {
-    const auto face = value.toObject();
+  for (auto it = faces.begin(); it != faces.end(); ++it) {
+    const auto face = it.value().toObject();
     QImage image(u":/hardware-guide/"_s + face.value(u"asset"_s).toString());
     Require(image.size() == QSize(2800, 2800) &&
                 image.width() == face.value(u"width"_s).toInt() &&
                 image.height() == face.value(u"height"_s).toInt(),
             "engineering image dimensions do not match the guide");
+    const auto transparent_band = [&image](int begin, int end) {
+      for (int y = begin; y < end; ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+          if (image.pixelColor(x, y).alpha() != 0) {
+            return false;
+          }
+        }
+      }
+      return true;
+    };
+    Require(image.hasAlphaChannel() && image.pixelColor(0, 0).alpha() == 0 &&
+                transparent_band(0, 64) && transparent_band(2736, 2800),
+            "board background and former header/footer must be transparent");
+    const auto matrix =
+        fixture.map.value(u"projection"_s).toObject().value(it.key()).toArray();
+    const auto power = components.value(u"Power_24V"_s).toObject();
+    const auto point = power.value(u"position_mil"_s).toArray();
+    const QPoint center(qRound(point[0].toDouble() * matrix[0].toDouble() +
+                               matrix[4].toDouble()),
+                        qRound(point[1].toDouble() * matrix[3].toDouble() +
+                               matrix[5].toDouble()));
+    const auto not_visible = [&image](const QPoint& point) {
+      return !image.rect().contains(point) ||
+             image.pixelColor(point).alpha() == 0;
+    };
+    Require(not_visible(center), "XT30 body must not appear outside the board");
+    for (const auto value : power.value(u"pads"_s).toObject()) {
+      const auto pad = value.toObject();
+      if (pad.value(u"pin"_s).toString() == u"3"_s ||
+          pad.value(u"pin"_s).toString() == u"4"_s) {
+        const auto world = pad.value(u"pcb_mil"_s).toArray();
+        Require(not_visible(
+                    QPoint(qRound(world[0].toDouble() * matrix[0].toDouble() +
+                                  matrix[4].toDouble()),
+                           qRound(world[1].toDouble() * matrix[3].toDouble() +
+                                  matrix[5].toDouble()))),
+                "XT30 off-board mounting pads must not remain visible");
+      }
+    }
   }
   for (const auto value : fixture.guide.value(u"tests"_s).toArray()) {
     const auto scene = value.toObject();
@@ -148,6 +238,24 @@ void VerifyMapping(const Fixture& fixture) {
                   pad.value(u"schematic_net"_s) == probe.value(u"net"_s) &&
                   fixture.roi(scene).contains(fixture.point(scene, color)),
               "probe must bind to a same-face schematic and PCB pad");
+      const auto face =
+          faces.value(scene.value(u"face"_s).toString()).toObject();
+      const QImage image(u":/hardware-guide/"_s +
+                         face.value(u"asset"_s).toString());
+      const QPoint contact = fixture.point(scene, color).toPoint();
+      for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+          const auto pixel = image.pixelColor(contact + QPoint(dx, dy));
+          const auto near = [&pixel](const QColor& metal) {
+            return std::abs(pixel.red() - metal.red()) < 8 &&
+                   std::abs(pixel.green() - metal.green()) < 8 &&
+                   std::abs(pixel.blue() - metal.blue()) < 8;
+          };
+          Require(pixel.alpha() == 255 &&
+                      (near(QColor("#d2bd80")) || near(QColor("#a7b0b5"))),
+                  "probe must touch exposed metal, not a body, label or hole");
+        }
+      }
     }
   }
   const auto logic =
