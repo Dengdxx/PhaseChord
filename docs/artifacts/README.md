@@ -22,7 +22,7 @@
 | [双页 Flash 提交](data-config-commit.drawio.svg) | 保存过程中如何保留旧页，加载时如何选择有效记录？ | [Flash 持久化](../config-format.md#flash-持久化) |
 | [工作台操作边界](data-workbench-boundaries.drawio.svg) | GUI 与 CLI 各能触发哪些动作，离线引导是否访问板卡？ | [工作台操作边界](../../desktop/PRODUCT.md#操作边界) |
 
-原理图仍保存在 [`docs/schematics/`](../schematics/)。工作台硬件引导的[板图与测点素材](../../desktop/demo/hardware-guide/guide.json)是占位示例，不能作为实板接线依据。示意图的单位、范围、简化和操作条件在对应正文中说明。
+原理图仍保存在 [`docs/schematics/`](../schematics/)。工作台硬件引导的[测点配置](../../desktop/demo/hardware-guide/guide.json)和[元件与焊盘对应表](../../desktop/demo/hardware-guide/components.json)来自[无刷板工程](../schematics/brushless.epro)。板图为二维工程重建，尚未实板核对，接线前须确认实物版本和引脚方向。[板图来源与投影说明](../../desktop/README.md#查看硬件测试引导)记录了对应版本和坐标约定。示意图的单位、范围、简化和操作条件在对应正文中说明。
 
 ## 修改配图
 

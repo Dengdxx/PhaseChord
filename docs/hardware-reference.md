@@ -2,6 +2,8 @@
 
 原理图可下载 [PDF](schematics/schematics.pdf)，也可查看[三相半桥和电流采样](schematics/schematics_1.png)及[电源、主控和接口](schematics/schematics_2.png)的分图。
 
+工作台硬件引导的原理图与 PCB 来源为[无刷板工程](schematics/brushless.epro)中的 `Schematic1_1` 和 `Board1_1 / PCB1_1`。板图为二维工程重建，不是实板照片，尚未实板核对；使用位号和测点前须确认实物版本与引脚方向。[工程板图与焊盘映射](../desktop/README.md#查看硬件测试引导)
+
 ## 默认状态与保护
 
 固件加载有效的 Flash 配置后进入 IDLE。两页均无有效记录时使用默认参数，电机及台架参数需实测后填写。TIM1 继续计数并触发 ADC 采样，`MOE=0`、`AOE=0`，六路互补 PWM 输出保持低电平。上电不执行对齐或运动。查询与启动命令见[固件操作](bringup.md)。
