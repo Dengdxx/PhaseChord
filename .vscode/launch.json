@@ -10,7 +10,7 @@
             "executable": "${workspaceFolder}/phasechord/build/Debug/phasechord.elf",
             "preLaunchTask": "Build firmware Debug",
             "configFiles": [
-                "${workspaceFolder}/phasechord/openocd.cfg"
+                "${workspaceFolder}/phasechord/tools/openocd.cfg"
             ],
             "runToEntryPoint": "main"
         }

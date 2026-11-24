@@ -1,0 +1,74 @@
+# 仓库目录与文件归属
+
+仓库按可独立维护的固件、工作台和板卡工程组织。固件与工作台各自保留 CMake 入口、构建预设、源码、测试和构建目录；目录表示文件归属，不改变模块间的调用关系或构建目标。
+
+## 仓库根目录
+
+| 路径 | 职责 |
+| --- | --- |
+| [`phasechord/`](../phasechord/) | STM32G431 固件、CubeMX 工程及固件主机测试 |
+| [`desktop/`](../desktop/) | Qt 工作台、同一程序的 CLI、运行资源和测试 |
+| [`hardware/`](../hardware/) | 板卡工程源文件 `brushless.epro` |
+| [`docs/`](./) | 跨子项目的操作、实现参考、构建与验证文档 |
+| [`docs/artifacts/`](artifacts/) | 文档配图；`schematics/` 保存原理图 PDF 和 PNG 阅读版 |
+| `context/` | 本地设计草稿和实验记录，已在 `.gitignore` 中排除 |
+| `build/`、各子项目的 `build/` | 本地构建产物、依赖下载和试验输出，不提交 Git |
+
+仓库级配置留在根目录。工作台的 `README.md`、`PRODUCT.md`、`DESIGN.md` 和 `.impeccable/` 保留现有入口约定；固件与工作台不合并到根目录的 `src/`。
+
+## 固件
+
+自有源码在 [`phasechord/src/`](../phasechord/src/)，头文件与实现放在同一功能目录。跨模块头文件从该源码根引用，例如 `motor/axis_controller.hpp`，不另建一套转发头。
+
+| 源码目录 | 职责 | 对应主机测试 |
+| --- | --- | --- |
+| `motor/` | 轴入口与状态机、伺服、位置估计和电机校准 | `tests/motor/` |
+| `config/` | 配置格式、传输暂存及板上 Flash 访问 | `tests/config/` |
+| `board/` | STM32G431 采集、PWM 时序和临界区 | `tests/board/` |
+| `communication/` | UART 命令、串口收发及 CAN 协议与传输 | `tests/communication/` |
+| `trace/` | 录波采集、编码和实时帧格式 | `tests/trace/` |
+
+`tests/stubs/` 是通信主机测试使用的外设替身。测试仍在 [`tests/CMakeLists.txt`](../phasechord/tests/CMakeLists.txt) 注册；控制与轴库仍由 [`src/CMakeLists.txt`](../phasechord/src/CMakeLists.txt) 定义，目标名和依赖不因目录迁移而变化。
+
+以下目录和文件保留工具链约定：
+
+- `Core/` 是 CubeMX 生成代码及其 `USER CODE` 扩展区；维护源是 `phasechord.ioc`。重新生成时保留用户代码，再核对外设配置、入口与中断。[CubeMX 再生成](hardware-reference.md#cubemx-再生成)
+- `Drivers/` 是 CubeMX 带入的 STM32 HAL 和 CMSIS 第三方代码，与 `src/` 分开保存，保留上游目录及许可证，不把第三方文件当作自有实现维护。
+- `cmake/` 保存工具链和 CubeMX 构建配置。启动汇编、链接脚本与 `.ioc` 留在固件工程根目录。
+- `tools/` 保存烧录脚本与配套 OpenOCD 配置。脚本省略 ELF 参数时仍使用 `phasechord/build/Debug/phasechord.elf`。[烧录和调试](build.md#烧录和调试板卡)
+
+## 工作台
+
+自有源码在 [`desktop/src/`](../desktop/src/)。`main.cpp` 是程序入口，其余文件按功能归组：
+
+| 源码目录 | 职责 | 对应测试 |
+| --- | --- | --- |
+| `appearance/` | 配色、颜色选择器和外观页；颜色定义片段贴近实现 | `tests/appearance/` |
+| `wave/` | 录波数据、实时帧解析、导出、绘制与分析页 | `tests/wave/` |
+| `device/` | GUI 的串口诊断与实时会话 | 无独立测试目录 |
+| `commissioning/` | 校零与测阻任务及向导面板 | `tests/commissioning/` |
+| `hardware_guide/` | 离线板图与测点播放 | `tests/hardware_guide/` |
+| `cli/` | 命令入口、配置工作流、台架阶段和机械辨识 | `tests/cli/` |
+| `shell/` | 窗口框架和窗口按钮 | 现有 GUI 入口检查 |
+
+配置记录样本只服务 CLI 测试，放在 `tests/cli/fixtures/`。测试仍在 [`desktop/CMakeLists.txt`](../desktop/CMakeLists.txt) 注册。
+
+运行资源与源码、文档配图分开：
+
+- `assets/appearance/`：QSS 和 XPM；`assets/workbench.manifest`：Windows 程序清单。
+- `assets/wave/`：程序内置的模型录波 CSV。
+- `assets/hardware_guide/`：测点配置、元件对应表和板图 PNG。
+- `assets/bench/`：程序内置的中文诊断提示。
+- `examples/`：可复制修改的台架配置示例；程序也嵌入同一份示例。
+
+磁盘目录不决定 Qt 资源 URI。CMake 的资源别名保留 `:/art/…`、`:/wave-demo.csv`、`:/hardware-guide/assets/…`、`:/ready-hints.zh.json` 和 `:/bench-profile.example.json` 等现有路径。调整素材位置时同步资源清单，不改这些运行时引用。
+
+`cmake/` 和 `superbuild/` 保留 CMake 组织约定，`packaging/` 集中维护发布打包脚本与发行元数据。Qt SDK 和 Qwt 由构建配置下载到 `build/`，不复制进源码目录。[构建和部署工作台](build.md#构建和部署工作台)
+
+## 生成素材的维护源
+
+模型录波由固件主机测试的 `servo_plant_test --wave-demo` 生成，更新后重新构建工作台并验证，不手工维护第二套数据生成实现。[维护录波演示](software-validation.md#维护录波演示)
+
+硬件引导板图与元件、焊盘映射来自 `hardware/brushless.epro` 的对应工程版本。仓库未保存版本化的重建入口，原生成工具、版本与完整步骤也未记录，无法从干净仓库完整复现现有 PNG 和元件映射。[板图生成记录与限制](../desktop/README.md#板图生成记录与限制)列出可核对的输入实体与投影规则。重建图片时一起更新投影、触点和测点配置，并运行现有图像与映射测试；不能只换 PNG。
+
+原理图 PDF/PNG 是阅读产物，不是电路设计源。更新时核对对应工程版本，从原理图导出阅读版，再同步文档引用。[板卡与固件参考](hardware-reference.md)

@@ -12,7 +12,7 @@
 
 这些是人工执行的步骤。换机配置只写 RAM，要让它在断电后保留，必须确认 `save` 成功再断电更换装配。新装配的 `zero` 是关桥零电流测量；带电校准和电流阶跃分别用有界 `trial` 加 `--power` 执行。校准扫转需要可自由转动的空间，首次电流阶跃则必须锁轴；更换夹具前先确认停机并切断主功率。各带电动作均须使用限压限流电源、固定装置和独立断电手段。
 
-配置传输和换机规则见[配置实现](../desktop/cli/config.cpp)及[换机与回读测试](../desktop/tests/config_workflow_test.cpp)。校准前置条件和结果保存分别见[校准依赖图](calibration.md#校准依赖)与[结果边界图](calibration.md#复核并保存结果)。
+配置传输和换机规则见[配置实现](../desktop/src/cli/config.cpp)及[换机与回读测试](../desktop/tests/cli/config_workflow_test.cpp)。校准前置条件和结果保存分别见[校准依赖图](calibration.md#校准依赖)与[结果边界图](calibration.md#复核并保存结果)。
 
 ## 读取设备和就绪状态
 

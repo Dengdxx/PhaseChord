@@ -1,0 +1,386 @@
+/** @file appearance.cpp
+ *  @brief 解析和保存工作台配色，并生成配色方案。
+ */
+
+#include "appearance.hpp"
+
+#include <QFile>
+#include <QRandomGenerator>
+#include <QRegularExpression>
+#include <QSettings>
+
+#include <array>
+#include <cmath>
+
+using namespace Qt::StringLiterals;
+
+namespace {
+
+constexpr auto kDefaultBackground = "#f5f1e9";
+constexpr auto kDefaultSurface = "#fffcf7";
+constexpr auto kDefaultText = "#34302a";
+constexpr auto kDefaultAccent = "#a44e2b";
+constexpr auto kDefaultBanner = "#fffaf2";
+constexpr auto kDefaultBannerLine = "#d9cebd";
+constexpr auto kDefaultSummary = "#efe3cf";
+constexpr auto kDefaultDetail = "#f5eee3";
+constexpr auto kDefaultSelection = "#f6e7d4";
+constexpr auto kDefaultPrimary = "#965032";
+constexpr double kTextContrast = 4.5;
+constexpr double kIndicatorContrast = 3.0;
+
+QColor Mix(const QColor& first, const QColor& second, double fraction) {
+  const auto channel = [fraction](int a, int b) { return qRound(a + (b - a) * fraction); };
+  return {channel(first.red(), second.red()), channel(first.green(), second.green()),
+          channel(first.blue(), second.blue())};
+}
+
+double Luminance(const QColor& color) {
+  const auto linear = [](float component) {
+    return component <= 0.04045f ? component / 12.92 : std::pow((component + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * linear(color.redF()) + 0.7152 * linear(color.greenF()) + 0.0722 * linear(color.blueF());
+}
+
+double Contrast(const QColor& first, const QColor& second) {
+  const double a = Luminance(first) + 0.05;
+  const double b = Luminance(second) + 0.05;
+  return qMax(a, b) / qMin(a, b);
+}
+
+QColor ContrastingInk(const QColor& background) {
+  const double light = Luminance(background) + 0.05;
+  return light / 0.05 < 1.05 / light ? QColor(Qt::white) : QColor(Qt::black);
+}
+
+QColor Readable(const QColor& ink, const QColor& background, double ratio = kTextContrast) {
+  if (Contrast(ink, background) >= ratio) { return ink; }
+  // 只向黑或白移动到刚好可读，保留状态和波形的色相差异。
+  const QColor target = ContrastingInk(background);
+  double low = 0;
+  double high = 1;
+  for (int i = 0; i < 8; ++i) {
+    const double middle = (low + high) / 2;
+    if (Contrast(Mix(ink, target, middle), background) >= ratio) { high = middle; }
+    else { low = middle; }
+  }
+  return Mix(ink, target, high);
+}
+
+QColor TintSurface(const QColor& background, const QColor& ink, double fraction) {
+  const auto tint = Mix(background, ink, fraction);
+  if (Contrast(ink, tint) >= kTextContrast) { return tint; }
+  // 接近对比度下限时，改变混色方向，让悬停和按下仍可区分。
+  const QColor edge = Luminance(background) > Luminance(ink) ? Qt::white : Qt::black;
+  return Mix(background, edge, fraction);
+}
+
+QColor Override(const QColor& color, const QColor& builtin) {
+  return color.isValid() && color.alpha() == 255 && color.toRgb() != builtin ? color.toRgb() : QColor{};
+}
+
+struct PaletteHues {
+  int background;
+  int surface;
+  int text;
+  int accent;
+};
+
+int RotateHue(int hue, int steps) { return (hue + steps + 360) % 360; }
+
+int AccentHue(const QColor& accent, const QColor& background) {
+  if (accent.hslHue() >= 0) { return accent.hslHue(); }
+  return background.hslHue() >= 0 ? background.hslHue() : QColor(kDefaultAccent).hslHue();
+}
+
+PaletteHues HarmonyHues(int accent, AppearanceHarmony harmony) {
+  const auto offset = [accent](int background, int surface, int text) {
+    return PaletteHues{RotateHue(accent, background), RotateHue(accent, surface), RotateHue(accent, text), accent};
+  };
+  switch (harmony) {
+    case AppearanceHarmony::Analogous: return offset(-30, 30, -30);
+    case AppearanceHarmony::Triad: return offset(120, 240, 120);
+    case AppearanceHarmony::Complementary: return offset(180, 180, 180);
+    case AppearanceHarmony::SplitComplementary: return offset(150, 210, 150);
+    case AppearanceHarmony::DoubleSplitComplementary: return offset(180, 30, 210);
+    case AppearanceHarmony::Square: return offset(90, 180, 270);
+    case AppearanceHarmony::Compound: return offset(180, 160, 30);
+    case AppearanceHarmony::Custom:
+    case AppearanceHarmony::Monochromatic:
+    case AppearanceHarmony::Shades: return offset(0, 0, 0);
+  }
+  return offset(0, 0, 0);
+}
+
+AppearanceOverrides PaletteForHues(const PaletteHues& hues, bool dark, AppearanceHarmony harmony, QColor accent = {}) {
+  if (!accent.isValid()) { accent = QColor::fromHsl(hues.accent, dark ? 150 : 145, dark ? 166 : 100); }
+  // 色调规则在 HSL 中固定饱和度，角色间的明度差保证高饱和颜色仍可读。
+  const auto color = [&](int hue, int saturation, int lightness) {
+    const int resolved_saturation = harmony == AppearanceHarmony::Shades ? accent.hslSaturation() : saturation;
+    return QColor::fromHsl(hue, resolved_saturation, lightness).toRgb();
+  };
+  if (dark) {
+    return {color(hues.background, 75, 23), color(hues.surface, 70, 39), color(hues.text, 57, 233), accent.toRgb()};
+  }
+  // 浅色面板的 RGB 分量过于接近时，转成六位 HEX 会明显偏移预设色相。
+  const int surface_saturation = harmony == AppearanceHarmony::Custom ? 62 : 120;
+  return {color(hues.background, 84, 235), color(hues.surface, surface_saturation, 249), color(hues.text, 79, 41),
+          accent.toRgb()};
+}
+
+void WriteColor(QSettings& settings, const QString& key, const QColor& color) {
+  if (color.isValid()) { settings.setValue(key, color.name(QColor::HexRgb)); }
+  else { settings.remove(key); }
+}
+
+QString ReadStyle(const QString& path) {
+  QFile file(path);
+  return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString{};
+}
+
+}  // namespace
+
+bool AppearanceOverrides::operator==(const AppearanceOverrides& other) const {
+  return background == other.background && surface == other.surface && text == other.text && accent == other.accent;
+}
+
+AppearanceTheme::AppearanceTheme(const AppearanceOverrides& overrides)
+    : overrides_{Override(overrides.background, QColor(kDefaultBackground)),
+                 Override(overrides.surface, QColor(kDefaultSurface)),
+                 Override(overrides.text, QColor(kDefaultText)),
+                 Override(overrides.accent, QColor(kDefaultAccent))} {}
+
+bool AppearanceTheme::isDefault() const { return overrides_ == AppearanceOverrides{}; }
+
+QColor AppearanceTheme::background() const {
+  return overrides_.background.isValid() ? overrides_.background : QColor(kDefaultBackground);
+}
+
+QColor AppearanceTheme::surface() const {
+  return overrides_.surface.isValid() ? overrides_.surface : QColor(kDefaultSurface);
+}
+
+QColor AppearanceTheme::text() const {
+  return overrides_.text.isValid() ? overrides_.text : QColor(kDefaultText);
+}
+
+QColor AppearanceTheme::accent() const {
+  return overrides_.accent.isValid() ? overrides_.accent : QColor(kDefaultAccent);
+}
+
+QColor AppearanceTheme::bannerBackground() const {
+  return overrides_.background.isValid() || overrides_.surface.isValid()
+      ? Mix(background(), surface(), 0.72) : QColor(kDefaultBanner);
+}
+
+QColor AppearanceTheme::summaryBackground() const {
+  return overrides_.background.isValid() || overrides_.surface.isValid()
+      ? Mix(background(), text(), 0.10) : QColor(kDefaultSummary);
+}
+
+QColor AppearanceTheme::detailBackground() const {
+  return overrides_.surface.isValid() ? TintSurface(surface(), text(), 0.06) : QColor(kDefaultDetail);
+}
+
+QColor AppearanceTheme::plotCanvas() const {
+  return overrides_.surface.isValid() ? Mix(surface(), text(), 0.025) : QColor("#fffaf1");
+}
+
+QColor AppearanceTheme::plotGrid() const {
+  return overrides_.surface.isValid() || overrides_.text.isValid()
+      ? Mix(plotCanvas(), text(), 0.16) : QColor("#e7decd");
+}
+
+QColor AppearanceTheme::panelText(const QColor& default_color) const {
+  return overrides_.surface.isValid() || overrides_.text.isValid()
+      ? Readable(text(), surface()) : default_color;
+}
+
+QColor AppearanceTheme::panelMuted(const QColor& default_color) const {
+  return overrides_.surface.isValid() || overrides_.text.isValid()
+      ? Readable(Mix(text(), surface(), 0.28), surface()) : default_color;
+}
+
+QColor AppearanceTheme::selectionBackground() const {
+  return overrides_.surface.isValid() || overrides_.accent.isValid()
+      ? Mix(surface(), accent(), 0.22) : QColor(kDefaultSelection);
+}
+
+QColor AppearanceTheme::selectionText(const QColor& default_color) const {
+  return overrides_.surface.isValid() || overrides_.text.isValid() || overrides_.accent.isValid()
+      ? Readable(text(), selectionBackground()) : default_color;
+}
+
+QColor AppearanceTheme::semanticInk(const QColor& default_color, const QColor& background, double ratio) const {
+  return isDefault() ? default_color : Readable(default_color, background, ratio);
+}
+
+QColor AppearanceTheme::semanticBackground(const QColor& default_color, const QColor& surface) const {
+  return overrides_.surface.isValid() ? Mix(surface, default_color, 0.16) : default_color;
+}
+
+enum class AppearanceTheme::Kind {
+  Background, Surface, Text, WindowText, BannerText, BannerMuted, PanelText, Muted, HeaderText,
+  Banner, Summary, SummaryText, SummaryMuted, Detail, DetailText, Line, ControlLine, TabHover,
+  Hover, Pressed, Focus, AccentLine, AccentText, AccentPanelText, AccentSummaryText, AccentFill,
+  AccentOutline, AccentHover, OnAccent, DisabledSurface, DisabledLine, DisabledText, Selection,
+  SelectionText, AlternateSurface, InsetSurface, InsetText
+};
+
+QColor AppearanceTheme::roleColor(Kind kind, const QColor& original) const {
+  const bool page_changed = overrides_.background.isValid() || overrides_.text.isValid();
+  const bool panel_changed = overrides_.surface.isValid() || overrides_.text.isValid();
+  const bool accent_changed = overrides_.accent.isValid();
+  const bool banner_changed = overrides_.background.isValid() || overrides_.surface.isValid();
+  const auto banner = bannerBackground();
+  const auto summary = summaryBackground();
+  const auto ink = text();
+  const auto panel = surface();
+  const auto highlight = accent();
+  const auto disabled = Mix(panel, ink, 0.09);
+  const auto against = [&ink](const QColor& background, double tint = 0) {
+    return Readable(Mix(ink, background, tint), background);
+  };
+
+  switch (kind) {
+    case Kind::Background: return background();
+    case Kind::Surface: return panel;
+    case Kind::Text: return ink;
+    case Kind::WindowText: return page_changed ? ink : original;
+    case Kind::BannerText: return page_changed || banner_changed ? against(banner) : original;
+    case Kind::BannerMuted: return page_changed || banner_changed ? against(banner, 0.28) : original;
+    case Kind::PanelText: return panelText(original);
+    case Kind::Muted: {
+      if (!page_changed && !panel_changed) { return original; }
+      const auto muted = panelMuted(original);
+      return Contrast(muted, background()) >= kTextContrast ? muted : ink;
+    }
+    case Kind::HeaderText: return panel_changed ? against(TintSurface(panel, ink, 0.035), 0.28) : original;
+    case Kind::Banner: return banner_changed ? banner : original;
+    case Kind::Summary: return summary;
+    case Kind::SummaryText: return page_changed || panel_changed ? against(summary) : original;
+    case Kind::SummaryMuted: return page_changed || panel_changed ? against(summary, 0.28) : original;
+    case Kind::Detail: return detailBackground();
+    case Kind::DetailText: return panel_changed ? against(detailBackground()) : original;
+    case Kind::Line: return page_changed || panel_changed ? Mix(panel, ink, 0.18) : original;
+    case Kind::ControlLine:
+      return panel_changed ? Readable(Mix(panel, ink, 0.26), panel, kIndicatorContrast) : original;
+    case Kind::TabHover: return page_changed || banner_changed ? TintSurface(banner, ink, 0.07) : original;
+    case Kind::Hover: return panel_changed ? TintSurface(panel, ink, 0.07) : original;
+    case Kind::Pressed: return panel_changed ? TintSurface(panel, ink, 0.13) : original;
+    case Kind::Focus:
+      return panel_changed || accent_changed
+          ? Readable(accent_changed ? highlight : original, panel, kIndicatorContrast) : original;
+    case Kind::AccentLine:
+      return banner_changed || accent_changed
+          ? Readable(accent_changed ? highlight : original, banner, kIndicatorContrast) : original;
+    case Kind::AccentText:
+      return banner_changed || accent_changed ? Readable(accent_changed ? highlight : original, banner) : original;
+    case Kind::AccentPanelText:
+      return panel_changed || accent_changed ? Readable(accent_changed ? highlight : original, panel) : original;
+    case Kind::AccentSummaryText:
+      return page_changed || panel_changed || accent_changed
+          ? Readable(accent_changed ? highlight : original, summary) : original;
+    case Kind::AccentFill: return accent_changed ? highlight : original;
+    case Kind::AccentOutline:
+      return Readable(accent_changed ? highlight : original, panel, kIndicatorContrast);
+    case Kind::AccentHover:
+      return accent_changed ? Mix(highlight, ContrastingInk(highlight) == Qt::white ? Qt::black : Qt::white, 0.14)
+                            : original;
+    case Kind::OnAccent: return accent_changed ? ContrastingInk(highlight) : original;
+    case Kind::DisabledSurface: return panel_changed ? disabled : original;
+    case Kind::DisabledLine: return panel_changed ? Mix(panel, ink, 0.23) : original;
+    case Kind::DisabledText: return panel_changed ? against(disabled, 0.37) : original;
+    case Kind::Selection: return overrides_.surface.isValid() || accent_changed ? selectionBackground() : original;
+    case Kind::SelectionText: return selectionText(original);
+    case Kind::AlternateSurface: return panel_changed ? TintSurface(panel, ink, 0.035) : original;
+    case Kind::InsetSurface: return panel_changed ? TintSurface(panel, ink, 0.055) : original;
+    case Kind::InsetText: return panel_changed ? against(TintSurface(panel, ink, 0.055)) : original;
+  }
+  return original;
+}
+
+QColor AppearanceTheme::frameBorderColor() const {
+  return roleColor(Kind::Line, QColor(kDefaultBannerLine));
+}
+
+QString AppearanceTheme::styleSheet() const {
+  static const auto sheet = ReadStyle(u":/art/workbench.qss"_s);
+  static const auto custom = ReadStyle(u":/art/workbench-custom.qss"_s);
+  static constexpr struct {
+    const char* name;
+    const char* color;
+    Kind kind;
+  } roles[] = {
+#include "workbench-colors.inc"
+  };
+
+  QString result = sheet;
+  const bool use_custom = !isDefault();
+  result.replace(u"@customRules@"_s, use_custom ? custom : QString{});
+  for (const auto& role : roles) {
+    const auto original = QColor(role.color);
+    const auto resolved = use_custom ? roleColor(role.kind, original) : original;
+    const auto value = resolved == original ? QString::fromLatin1(role.color) : resolved.name(QColor::HexRgb);
+    result.replace(u"@%1@"_s.arg(QString::fromLatin1(role.name)), value);
+  }
+  const bool light_icons = ContrastingInk(surface()) == Qt::white;
+  result.replace(u"@checkImage@"_s, !overrides_.surface.isValid() ? u":/art/check.xpm"_s :
+                 (light_icons ? u":/art/check-light.xpm"_s : u":/art/check-dark.xpm"_s));
+  result.replace(u"@chevronImage@"_s, !overrides_.surface.isValid() ? u":/art/chevron.xpm"_s :
+                 (light_icons ? u":/art/chevron-light.xpm"_s : u":/art/chevron-dark.xpm"_s));
+  return result;
+}
+
+QString AppearanceTheme::contrastError() const {
+  if (Contrast(text(), background()) < kTextContrast) { return u"文字与窗口背景的对比度不足，请调整其中一项。"_s; }
+  if (Contrast(text(), surface()) < kTextContrast) { return u"文字与面板背景的对比度不足，请调整其中一项。"_s; }
+  return {};
+}
+
+AppearanceOverrides makeHarmonyPalette(const AppearanceTheme& draft, AppearanceHarmony harmony) {
+  if (harmony == AppearanceHarmony::Custom) { return draft.overrides(); }
+  const auto accent = draft.accent();
+  const auto background = draft.background();
+  const auto hues = HarmonyHues(AccentHue(accent, background), harmony);
+  return PaletteForHues(hues, background.lightness() < 128, harmony, accent.hslHue() >= 0 ? accent : QColor{});
+}
+
+AppearanceOverrides randomAppearancePalette(const AppearanceTheme& draft, AppearanceHarmony harmony) {
+  const auto background = draft.background();
+  auto* random = QRandomGenerator::global();
+  const int rotation = random->bounded(24, 337);
+  if (harmony == AppearanceHarmony::Custom) {
+    const int hue = RotateHue(qMax(0, background.hslHue()), rotation);
+    constexpr std::array accent_offsets{0, 35, 180, 325};
+    const int accent = RotateHue(hue, accent_offsets[random->bounded(static_cast<int>(accent_offsets.size()))]);
+    return PaletteForHues({hue, hue, hue, accent}, background.lightness() < 128, harmony);
+  }
+  const int hue = RotateHue(AccentHue(draft.accent(), background), rotation);
+  return PaletteForHues(HarmonyHues(hue, harmony), background.lightness() < 128, harmony);
+}
+
+QColor parseAppearanceColor(QStringView value) {
+  static const QRegularExpression hex(u"\\A#[0-9A-Fa-f]{6}\\z"_s);
+  value = value.trimmed();
+  return hex.matchView(value).hasMatch() ? QColor::fromString(value) : QColor{};
+}
+
+AppearanceOverrides loadAppearance(QSettings& settings) {
+  const auto read = [&settings](const QString& key) { return parseAppearanceColor(settings.value(key).toString()); };
+  const AppearanceTheme theme({read(u"appearance/background"_s), read(u"appearance/surface"_s),
+                               read(u"appearance/text"_s), read(u"appearance/accent"_s)});
+  return theme.contrastError().isEmpty() ? theme.overrides() : AppearanceOverrides{};
+}
+
+bool saveAppearance(QSettings& settings, const AppearanceOverrides& overrides) {
+  const AppearanceTheme theme(overrides);
+  if (!theme.contrastError().isEmpty()) { return false; }
+  const auto& values = theme.overrides();
+  WriteColor(settings, u"appearance/background"_s, values.background);
+  WriteColor(settings, u"appearance/surface"_s, values.surface);
+  WriteColor(settings, u"appearance/text"_s, values.text);
+  WriteColor(settings, u"appearance/accent"_s, values.accent);
+  settings.sync();
+  return settings.status() == QSettings::NoError;
+}

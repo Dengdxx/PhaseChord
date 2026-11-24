@@ -91,66 +91,71 @@ elseif(WIN32)
     set_property(TARGET Qwt::Qwt PROPERTY INTERFACE_COMPILE_DEFINITIONS QWT_DLL)
 endif()
 
-add_library(wave_data STATIC wave_data.cpp wave_export.cpp wave_stream.cpp)
-target_include_directories(wave_data PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_include_directories(wave_data PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../phasechord")
+add_library(wave_data STATIC src/wave/wave_data.cpp src/wave/wave_export.cpp src/wave/wave_stream.cpp)
+target_include_directories(wave_data PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_include_directories(wave_data PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../phasechord/src")
 target_link_libraries(wave_data PUBLIC Qt6::Core)
 
-add_library(workbench_appearance STATIC appearance.cpp)
-target_include_directories(workbench_appearance PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+add_library(workbench_appearance STATIC src/appearance/appearance.cpp)
+target_include_directories(workbench_appearance PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(workbench_appearance PUBLIC Qt6::Gui)
 
-add_library(wave_plot STATIC wave_plot.cpp wave_analysis.cpp wave_xy_plot.cpp wave_render.cpp wave_range_editor.cpp)
-target_include_directories(wave_plot PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+add_library(wave_plot STATIC src/wave/wave_plot.cpp src/wave/wave_analysis.cpp src/wave/wave_xy_plot.cpp src/wave/wave_render.cpp src/wave/wave_range_editor.cpp)
+target_include_directories(wave_plot PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(wave_plot PUBLIC workbench_appearance Qt6::Widgets Qwt::Qwt PRIVATE Qt6::OpenGLWidgets)
 
-set(mcu_source_dir "${CMAKE_CURRENT_SOURCE_DIR}/../phasechord")
-add_library(bench_cli STATIC cli/cli.cpp cli/data.cpp cli/mechanics.cpp cli/config.cpp cli/experiment.cpp cli/stages.cpp cli/can_link.cpp commissioning.cpp)
+set(mcu_source_dir "${CMAKE_CURRENT_SOURCE_DIR}/../phasechord/src")
+add_library(bench_cli STATIC src/cli/cli.cpp src/cli/data.cpp src/cli/mechanics.cpp src/cli/config.cpp src/cli/experiment.cpp src/cli/stages.cpp src/cli/can_link.cpp src/commissioning/commissioning.cpp)
 target_include_directories(bench_cli PRIVATE "${mcu_source_dir}")
 target_link_libraries(bench_cli PUBLIC wave_data Qt6::SerialPort Qt6::SerialBus)
 qt_add_executable(phasechord
-    main.cpp
-    appearance_color_picker.cpp
-    appearance_page.cpp
-    commissioning_panel.cpp
-    commissioning_panel.hpp
-    hardware_guide_page.cpp
-    serial_session.cpp
-    serial_session.hpp
-    wave_page.cpp
-    window_controls.cpp
-    workbench_frame.cpp
+    src/main.cpp
+    src/appearance/appearance_color_picker.cpp
+    src/appearance/appearance_page.cpp
+    src/commissioning/commissioning_panel.cpp
+    src/commissioning/commissioning_panel.hpp
+    src/hardware_guide/hardware_guide_page.cpp
+    src/device/serial_session.cpp
+    src/device/serial_session.hpp
+    src/wave/wave_page.cpp
+    src/shell/window_controls.cpp
+    src/shell/workbench_frame.cpp
 )
 target_link_libraries(phasechord PRIVATE bench_cli wave_plot)
 function(add_workbench_art target)
-    qt_add_resources(${target} ${target}_art PREFIX "/" FILES
-        art/workbench.qss art/workbench-custom.qss
-        art/chevron.xpm art/chevron-light.xpm art/chevron-dark.xpm
-        art/check.xpm art/check-light.xpm art/check-dark.xpm)
+    qt_add_resources(${target} ${target}_art
+        PREFIX "/art"
+        BASE "${CMAKE_CURRENT_SOURCE_DIR}/assets/appearance"
+        FILES assets/appearance/workbench.qss assets/appearance/workbench-custom.qss
+              assets/appearance/chevron.xpm assets/appearance/chevron-light.xpm assets/appearance/chevron-dark.xpm
+              assets/appearance/check.xpm assets/appearance/check-light.xpm assets/appearance/check-dark.xpm)
 endfunction()
 add_workbench_art(phasechord)
+set_source_files_properties(assets/bench/ready-hints.zh.json PROPERTIES QT_RESOURCE_ALIAS "ready-hints.zh.json")
+set_source_files_properties(examples/bench-profile.example.json PROPERTIES QT_RESOURCE_ALIAS "bench-profile.example.json")
 qt_add_resources(bench_cli ready_hints
     PREFIX "/"
-    BASE "${CMAKE_CURRENT_SOURCE_DIR}/../host"
-    FILES "${CMAKE_CURRENT_SOURCE_DIR}/../host/ready-hints.zh.json" "${CMAKE_CURRENT_SOURCE_DIR}/../host/bench-profile.example.json"
+    FILES assets/bench/ready-hints.zh.json examples/bench-profile.example.json
 )
 function(add_wave_demo target)
     qt_add_resources(${target} ${target}_demo
         PREFIX "/"
-        BASE "${CMAKE_CURRENT_SOURCE_DIR}/demo"
-        FILES demo/wave-demo.csv demo/wave-demo-candidate.csv)
+        BASE "${CMAKE_CURRENT_SOURCE_DIR}/assets/wave"
+        FILES assets/wave/wave-demo.csv assets/wave/wave-demo-candidate.csv)
 endfunction()
 add_wave_demo(phasechord)
 function(add_hardware_guide_demo target)
+    set_source_files_properties(assets/hardware_guide/pcb-front.png PROPERTIES QT_RESOURCE_ALIAS "assets/pcb-front.png")
+    set_source_files_properties(assets/hardware_guide/pcb-back.png PROPERTIES QT_RESOURCE_ALIAS "assets/pcb-back.png")
     qt_add_resources(${target} ${target}_guide
         PREFIX "/hardware-guide"
-        BASE "${CMAKE_CURRENT_SOURCE_DIR}/demo/hardware-guide"
-        FILES demo/hardware-guide/guide.json demo/hardware-guide/components.json
-              demo/hardware-guide/assets/pcb-front.png demo/hardware-guide/assets/pcb-back.png)
+        BASE "${CMAKE_CURRENT_SOURCE_DIR}/assets/hardware_guide"
+        FILES assets/hardware_guide/guide.json assets/hardware_guide/components.json
+              assets/hardware_guide/pcb-front.png assets/hardware_guide/pcb-back.png)
 endfunction()
 add_hardware_guide_demo(phasechord)
 if(WIN32)
-    target_sources(phasechord PRIVATE workbench.manifest)
+    target_sources(phasechord PRIVATE assets/workbench.manifest)
     target_link_libraries(phasechord PRIVATE dwmapi)
     if(phasechord_static_qt)
         if(NOT TARGET Qt6::PeakCanBusPlugin)
@@ -181,7 +186,7 @@ endif()
 include(CTest)
 if(BUILD_TESTING)
     foreach(part data export plot analysis xy_plot)
-        add_executable(wave_${part}_test tests/wave_${part}_test.cpp)
+        add_executable(wave_${part}_test tests/wave/wave_${part}_test.cpp)
         add_test(NAME wave_${part} COMMAND wave_${part}_test)
     endforeach()
     target_link_libraries(wave_data_test PRIVATE wave_data)
@@ -189,39 +194,39 @@ if(BUILD_TESTING)
     target_link_libraries(wave_plot_test PRIVATE wave_plot)
     target_link_libraries(wave_analysis_test PRIVATE wave_plot)
     target_link_libraries(wave_xy_plot_test PRIVATE wave_plot)
-    add_executable(wave_page_test tests/wave_page_test.cpp wave_page.cpp)
+    add_executable(wave_page_test tests/wave/wave_page_test.cpp src/wave/wave_page.cpp)
     target_link_libraries(wave_page_test PRIVATE wave_data wave_plot)
     add_wave_demo(wave_page_test)
     add_test(NAME wave_page COMMAND wave_page_test)
     add_executable(appearance_test
-        tests/appearance_test.cpp appearance_color_picker.cpp appearance_page.cpp)
+        tests/appearance/appearance_test.cpp src/appearance/appearance_color_picker.cpp src/appearance/appearance_page.cpp)
     target_link_libraries(appearance_test PRIVATE wave_data wave_plot)
     add_workbench_art(appearance_test)
     add_wave_demo(appearance_test)
     add_test(NAME appearance COMMAND appearance_test)
     add_test(NAME workbench_cli COMMAND phasechord --cli list)
-    add_executable(native_bench_test tests/native_bench_test.cpp)
+    add_executable(native_bench_test tests/cli/native_bench_test.cpp)
     target_link_libraries(native_bench_test PRIVATE bench_cli)
-    add_test(NAME native_bench COMMAND native_bench_test "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/config-v2.hex")
+    add_test(NAME native_bench COMMAND native_bench_test "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli/fixtures/config-v2.hex")
     add_test(NAME bench_stages COMMAND native_bench_test --stages)
     set_tests_properties(bench_stages PROPERTIES
         ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1"
         FAIL_REGULAR_EXPRESSION "QCommandLineParser: option not expecting values")
-    add_executable(mechanics_test tests/mechanics_test.cpp)
+    add_executable(mechanics_test tests/cli/mechanics_test.cpp)
     target_link_libraries(mechanics_test PRIVATE bench_cli)
     add_test(NAME identify_mechanics COMMAND mechanics_test "$<TARGET_FILE:phasechord>")
-    add_executable(config_workflow_test tests/config_workflow_test.cpp "${mcu_source_dir}/app/config.cpp" "${mcu_source_dir}/app/config_transfer.cpp")
+    add_executable(config_workflow_test tests/cli/config_workflow_test.cpp "${mcu_source_dir}/config/config.cpp" "${mcu_source_dir}/config/config_transfer.cpp")
     target_include_directories(config_workflow_test PRIVATE "${mcu_source_dir}")
     target_link_libraries(config_workflow_test PRIVATE bench_cli)
     add_test(NAME config_workflow COMMAND config_workflow_test "$<TARGET_FILE:phasechord>")
-    add_executable(cli_regression_test tests/cli_regression_test.cpp)
+    add_executable(cli_regression_test tests/cli/cli_regression_test.cpp)
     target_link_libraries(cli_regression_test PRIVATE bench_cli)
     add_test(NAME cli_regressions COMMAND cli_regression_test)
-    add_executable(commissioning_test tests/commissioning_test.cpp)
+    add_executable(commissioning_test tests/commissioning/commissioning_test.cpp)
     target_link_libraries(commissioning_test PRIVATE bench_cli)
     add_test(NAME commissioning COMMAND commissioning_test)
-    add_executable(hardware_guide_test tests/hardware_guide_test.cpp hardware_guide_page.cpp)
-    target_include_directories(hardware_guide_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    add_executable(hardware_guide_test tests/hardware_guide/hardware_guide_test.cpp src/hardware_guide/hardware_guide_page.cpp)
+    target_include_directories(hardware_guide_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(hardware_guide_test PRIVATE Qt6::Widgets)
     add_hardware_guide_demo(hardware_guide_test)
     add_test(NAME hardware_guide COMMAND hardware_guide_test)
@@ -240,7 +245,7 @@ if(BUILD_TESTING)
             get_filename_component(qwt_bin "${QWT_DLL}" DIRECTORY)
             set(test_dll_paths "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${qwt_bin}")
         endif()
-        add_executable(wave_render_test tests/wave_render_test.cpp)
+        add_executable(wave_render_test tests/wave/wave_render_test.cpp)
         target_link_libraries(wave_render_test PRIVATE wave_plot Qt6::OpenGLWidgets)
         add_test(NAME wave_render_fallback COMMAND wave_render_test)
         # Windows GUI 日志默认送往调试器，显式写 stderr 才能让 CTest 保留失败原因。

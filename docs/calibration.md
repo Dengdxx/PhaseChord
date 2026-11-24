@@ -24,7 +24,7 @@
    phasechord.exe --cli command --port COM5 status
    ```
 
-   重复查询 `status`，直到 `zero_active` 为 `0`。确认 `zero` 三项均为 `1` 且 `fresh` 为 `1`。未完成或某相无效时，检查实际电流和 ADC 线性窗后重新校零。`zero` 保持输出关闭，但开始时会清除板层三相旧零偏有效位；超时或取消不会恢复未完成相的旧有效位。零偏先在 RAM 生效，不能按带电校准失败保留旧结果的规则处理。[板层校零](../phasechord/board/g431_io.c)
+   重复查询 `status`，直到 `zero_active` 为 `0`。确认 `zero` 三项均为 `1` 且 `fresh` 为 `1`。未完成或某相无效时，检查实际电流和 ADC 线性窗后重新校零。`zero` 保持输出关闭，但开始时会清除板层三相旧零偏有效位；超时或取消不会恢复未完成相的旧有效位。零偏先在 RAM 生效，不能按带电校准失败保留旧结果的规则处理。[板层校零](../phasechord/src/board/g431_io.c)
 
    支持 ADC 原始码示波时，可在校零前观察采样偏置；原始码可读不等于 `current_valid` 已有效。[被动采样复核](hardware-validation.md#p1-电流采样与编码器)
 
@@ -38,7 +38,7 @@
 
 箭头表示前置依赖，包含本流程要求的实板复核，不是工具自动执行的校准顺序。相电阻和相电感也可来自同口径的外部测量。`r` 不依赖极对数或换相结果；R 到 L 的箭头指 `l` 标定必须使用已生效的 R。已知极对数后，`commutation` 和 `encoder` 均可直接建立方向与偏置，无须先做 `commutation` 再做 `encoder`。齿槽校准使用位置保持，还需要实测 Kt、位置增益和运动限值。
 
-各带电校准共用新鲜且有效的电流、编码器和位置反馈，以及母线和限流配置；软行程须关闭，台架仍须限压限流、固定并能独立断电。逐项以 `doctor --for <动作>` 确认固件就绪，实板重复性另行复核。[就绪与校准依赖实现](../phasechord/app/axis_controller.cpp)、[依赖拒绝测试](../phasechord/tests/axis_controller_test.cpp)
+各带电校准共用新鲜且有效的电流、编码器和位置反馈，以及母线和限流配置；软行程须关闭，台架仍须限压限流、固定并能独立断电。逐项以 `doctor --for <动作>` 确认固件就绪，实板重复性另行复核。[就绪与校准依赖实现](../phasechord/src/motor/axis_controller.cpp)、[依赖拒绝测试](../phasechord/tests/motor/axis_controller_test.cpp)
 
 ## 执行单项校准
 
@@ -74,9 +74,9 @@ phasechord.exe --cli trial cal r --timeout-s 20 --port COM5 --power --out build/
 
 [查看原图（SVG，可放大）](artifacts/op-calibration-result-boundary.drawio.svg)
 
-这是单项带电校准的结果路径，`zero` 不走这条状态机。成功时先关桥，前台再消费结果、重配板层和控制器；不能仅凭 IDLE 或进度条断言新配置已生效。`trial cal` 会核对完成状态并读回结果，P5 也逐项读回，但两者均不自动写 Flash。[前台应用与保存](../phasechord/app/axis.cpp)、[单项与 P5 试验](../desktop/cli/stages.cpp)
+这是单项带电校准的结果路径，`zero` 不走这条状态机。成功时先关桥，前台再消费结果、重配板层和控制器；不能仅凭 IDLE 或进度条断言新配置已生效。`trial cal` 会核对完成状态并读回结果，P5 也逐项读回，但两者均不自动写 Flash。[前台应用与保存](../phasechord/src/motor/axis.cpp)、[单项与 P5 试验](../desktop/src/cli/stages.cpp)
 
-记录外部测得的 R/L、方向、换相结果、转速、负载与温度，比较多次校准结果。保护时序和校准重复性需要实板复核。重新建立方向或换相偏置会停用旧齿槽表；`commutation` 还会停用旧编码器校正表，`encoder` 则启用新表。复核时一起读回这些使能位。[结果应用规则](../phasechord/app/axis_controller.cpp)
+记录外部测得的 R/L、方向、换相结果、转速、负载与温度，比较多次校准结果。保护时序和校准重复性需要实板复核。重新建立方向或换相偏置会停用旧齿槽表；`commutation` 还会停用旧编码器校正表，`encoder` 则启用新表。复核时一起读回这些使能位。[结果应用规则](../phasechord/src/motor/axis_controller.cpp)
 
 确认轴处于 `idle`、`pwm=0`、`armed=0` 后，执行 `phasechord.exe --cli command --port COM5 save`，将本次 RAM 配置写入 Flash。重启后读回关键参数和表项，核对保存结果。使用软行程时，重新建立机械参考。[使用运动限位](bringup.md#使用运动限位)
 

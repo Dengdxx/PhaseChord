@@ -29,7 +29,7 @@
             "windows": {
                 "command": "powershell.exe"
             },
-            "args": ["-NoProfile", "-File", "ocd.ps1", "flash", "build/Debug/phasechord.elf"],
+            "args": ["-NoProfile", "-File", "tools/ocd.ps1", "flash", "build/Debug/phasechord.elf"],
             "options": {
                 "cwd": "${workspaceFolder}/phasechord"
             },

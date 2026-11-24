@@ -4,7 +4,7 @@
 
 ## 串口命令
 
-USART1 使用 115200 baud、8N1。命令为一行可打印 ASCII，最多 127 个字符，以 CR 或 LF 结束。命令区分大小写，参数用空格分隔。每条命令返回一行 JSON，`ok` 表示命令是否被接受。等待应答后再发送下一条命令。实时录波期间，同一串口也会发送以 `@` 开头的样本行。[串口收发](../phasechord/communication/console.c)、[命令解析](../phasechord/communication/command.c)
+USART1 使用 115200 baud、8N1。命令为一行可打印 ASCII，最多 127 个字符，以 CR 或 LF 结束。命令区分大小写，参数用空格分隔。每条命令返回一行 JSON，`ok` 表示命令是否被接受。等待应答后再发送下一条命令。实时录波期间，同一串口也会发送以 `@` 开头的样本行。[串口收发](../phasechord/src/communication/console.c)、[命令解析](../phasechord/src/communication/command.c)
 
 工作台的 `--cli command` 屏蔽启动、运动、直接 PWM、带电校准和故障注入。台架带电动作通过带超时和停机流程的试验命令执行。[校准](calibration.md)、[电流阶跃](developer-workflow.md)、[实板验证](hardware-validation.md)
 
@@ -33,7 +33,7 @@ USART1 使用 115200 baud、8N1。命令为一行可打印 ASCII，最多 127 �
 | `trace arm <分频>`、`trace start <分频>`、`trace stop` | 等待触发、立即开始或停止实时录波。见[实时录波](#实时录波)。 |
 | `table <表名> <索引>` | 读取 `encoder` 或 `cogging` 表中 0 至 255 号量化节点及尺度。 |
 
-UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、运动和力矩设定，以及心跳，会刷新时限。查询状态期间时限照常递减。校准和直接 PWM 测试分别使用校准总时限和指定时长。校零或校准结果应用完成后，轴才接受下一次启动。[轴请求实现](../phasechord/app/axis.cpp)、[轴状态机](../phasechord/app/axis_controller.cpp)
+UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、运动和力矩设定，以及心跳，会刷新时限。查询状态期间时限照常递减。校准和直接 PWM 测试分别使用校准总时限和指定时长。校零或校准结果应用完成后，轴才接受下一次启动。[轴请求实现](../phasechord/src/motor/axis.cpp)、[轴状态机](../phasechord/src/motor/axis_controller.cpp)
 
 ### 状态字段
 
@@ -46,17 +46,17 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 | `voltage_limited`、`current_limited` | 电压和电流限幅标志。 |
 | `fault`、`board_fault` | 轴和板层各自的故障码。 |
 
-字段和枚举定义见[串口应答实现](../phasechord/app/axis.cpp)、[轴状态与故障](../phasechord/app/axis_controller.hpp)和[板层采样与故障](../phasechord/board/g431_io.h)。
+字段和枚举定义见[串口应答实现](../phasechord/src/motor/axis.cpp)、[轴状态与故障](../phasechord/src/motor/axis_controller.hpp)和[板层采样与故障](../phasechord/src/board/g431_io.h)。
 
 ### 实时录波
 
-当 `info` 返回 `"trace_stream": 1` 时，`trace start <分频>` 从下一拍开始发送。`trace arm <分频>` 等待固件接受 `iq`、`move`、`velocity`、`torque_ff`、`stop`、`estop`、`pwm` 或带电 `cal` 请求，再从下一拍开始。CAN 上对应的轴请求也会触发录波。分频取 1 至 10000 的整数，小于 400 时固件上调至 400。成功应答中的 `trace` 为 `"start"` 或 `"arm"`，`decimation` 为实际分频，`tick_hz` 为时间戳频率（Hz）。默认 20 kHz PWM 下，分频 400 对应 50 个样本/s。[触发与应答](../phasechord/app/axis.cpp)
+当 `info` 返回 `"trace_stream": 1` 时，`trace start <分频>` 从下一拍开始发送。`trace arm <分频>` 等待固件接受 `iq`、`move`、`velocity`、`torque_ff`、`stop`、`estop`、`pwm` 或带电 `cal` 请求，再从下一拍开始。CAN 上对应的轴请求也会触发录波。分频取 1 至 10000 的整数，小于 400 时固件上调至 400。成功应答中的 `trace` 为 `"start"` 或 `"arm"`，`decimation` 为实际分频，`tick_hz` 为时间戳频率（Hz）。默认 20 kHz PWM 下，分频 400 对应 50 个样本/s。[触发与应答](../phasechord/src/motor/axis.cpp)
 
 ![采样中断只保留最新待发样本，UART DMA 在传帧发完后优先应答，工作台分流并完整缓存已收到的样点](artifacts/data-live-trace.drawio.svg)
 
 [查看原图（SVG，可放大）](artifacts/data-live-trace.drawio.svg)
 
-采样中断按分频发布到一个最新单样本槽，新样本会覆盖尚未取走的旧样本。前台取样后在控制锁外计算 CRC 并编码 Base64。UART DMA 空闲时优先处理命令应答，再取录波帧；已开始发送的帧会发完。[采样与前台取样](../phasechord/app/axis.cpp)、[抽点与编码](../phasechord/app/trace.hpp)、[串口收发](../phasechord/communication/console.c)
+采样中断按分频发布到一个最新单样本槽，新样本会覆盖尚未取走的旧样本。前台取样后在控制锁外计算 CRC 并编码 Base64。UART DMA 空闲时优先处理命令应答，再取录波帧；已开始发送的帧会发完。[采样与前台取样](../phasechord/src/motor/axis.cpp)、[抽点与编码](../phasechord/src/trace/trace.hpp)、[串口收发](../phasechord/src/communication/console.c)
 
 发送 `trace stop` 停止录波采集、取消等待触发并清空待发样本，应答中的 `trace` 为 `"stop"`。该命令可重复调用。
 
@@ -74,9 +74,9 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 
 当 `info` 也返回 `"trace_adc": 1` 时，可用 `trace start_adc <分频>` 开始录波，应答中的 `trace` 为 `"start_adc"`。扩展帧保留上表的前 64 字节，在偏移 64、66、68 处追加 A、B、C 相的 `uint16` ADC 原始码，再在偏移 70 处写入前 70 字节的 CRC。整行由 `@`、96 个 Base64 字符和 LF 组成，共 98 字节。原始码范围为 0–4095，`0xffff` 表示没有有效转换。C 相只在关桥期间更新，开桥或待开桥时在录波中标为缺测。`trace start`、`trace arm` 仍使用 90 字节帧，两种格式均用 `trace stop` 停止。
 
-主机按 32 位无符号差值计算相邻 `tick` 的间隔，再除以 `tick_hz` 得到秒。工作台将相邻 `cycle` 的无符号差与 `decimation` 比较，差值不等时在图中断开。[帧格式与 CRC](../phasechord/communication/trace_stream_wire.h)、[编码实现](../phasechord/app/trace.hpp)
+主机按 32 位无符号差值计算相邻 `tick` 的间隔，再除以 `tick_hz` 得到秒。工作台将相邻 `cycle` 的无符号差与 `decimation` 比较，差值不等时在图中断开。[帧格式与 CRC](../phasechord/src/trace/trace_stream_wire.h)、[编码实现](../phasechord/src/trace/trace.hpp)
 
-工作台在本机缓存通过校验的样本；完整缓存指已收到的样点，不会补回板上覆盖或链路丢失的点。暂停跟随、移动时窗和清除缓存都由工作台处理，采样会继续；缓存满时淘汰最旧的样点。显示减点只改变绘制坐标，游标与窗口内分析仍使用完整样点。[工作台实时示波](../desktop/README.md#实时示波)、[帧校验](../desktop/wave_stream.cpp)、[缓存与时轴](../desktop/wave_page.cpp)、[绘制与游标](../desktop/wave_plot.cpp)
+工作台在本机缓存通过校验的样本；完整缓存指已收到的样点，不会补回板上覆盖或链路丢失的点。暂停跟随、移动时窗和清除缓存都由工作台处理，采样会继续；缓存满时淘汰最旧的样点。显示减点只改变绘制坐标，游标与窗口内分析仍使用完整样点。[工作台实时示波](../desktop/README.md#实时示波)、[帧校验](../desktop/src/wave/wave_stream.cpp)、[缓存与时轴](../desktop/src/wave/wave_page.cpp)、[绘制与游标](../desktop/src/wave/wave_plot.cpp)
 
 ### 旧版板上录波
 
@@ -100,6 +100,6 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 | 4 | 相对位置（圈） | 10 | 将当前位置设为已知参考（圈） |
 | 5 | 启动电流模式 | 11 | 外部前馈力矩（N·m） |
 
-帧通过格式检查后，固件尝试发送命令应答，并约每 100 ms 另发一帧周期状态。周期状态和成功的状态查询应答的操作码均为 `0`，接受位均为 `1`。轴状态和故障字段分别使用 `AxisState` 和 `AxisFault` 的数值。发送 FIFO 满时丢弃待发送帧并累计错误。[帧解析](../phasechord/communication/can_protocol.c)、[总线收发](../phasechord/communication/can.c)、[轴状态枚举](../phasechord/app/axis_controller.hpp)
+帧通过格式检查后，固件尝试发送命令应答，并约每 100 ms 另发一帧周期状态。周期状态和成功的状态查询应答的操作码均为 `0`，接受位均为 `1`。轴状态和故障字段分别使用 `AxisState` 和 `AxisFault` 的数值。发送 FIFO 满时丢弃待发送帧并累计错误。[帧解析](../phasechord/src/communication/can_protocol.c)、[总线收发](../phasechord/src/communication/can.c)、[轴状态枚举](../phasechord/src/motor/axis_controller.hpp)
 
 发生 Bus-Off 后，固件每隔约 100 ms 尝试重新同步。若轴已因远程超时锁存，恢复通信后仍需显式清故障和启动。验证 CAN 负载、错误恢复和超时关桥的方法见[硬件验证](hardware-validation.md)。

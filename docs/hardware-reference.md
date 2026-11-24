@@ -1,8 +1,8 @@
 # 板卡与固件参考
 
-原理图可下载 [PDF](schematics/schematics.pdf)，也可查看[三相半桥和电流采样](schematics/schematics_1.png)及[电源、主控和接口](schematics/schematics_2.png)的分图。
+原理图可下载 [PDF](artifacts/schematics/schematics.pdf)，也可查看[三相半桥和电流采样](artifacts/schematics/schematics_1.png)及[电源、主控和接口](artifacts/schematics/schematics_2.png)的分图。
 
-工作台硬件引导的原理图与 PCB 来源为[无刷板工程](schematics/brushless.epro)中的 `Schematic1_1` 和 `Board1_1 / PCB1_1`。板图为二维工程重建，不是实板照片，尚未实板核对；使用位号和测点前须确认实物版本与引脚方向。[工程板图与焊盘映射](../desktop/README.md#查看硬件测试引导)
+工作台硬件引导的原理图与 PCB 来源为[无刷板工程](../hardware/brushless.epro)中的 `Schematic1_1` 和 `Board1_1 / PCB1_1`。板图为二维工程重建，不是实板照片，尚未实板核对；使用位号和测点前须确认实物版本与引脚方向。[工程板图与焊盘映射](../desktop/README.md#查看硬件测试引导)
 
 ## 默认状态与保护
 
@@ -42,15 +42,15 @@ COMP1 与 DAC3_CH1 检查 A 相，COMP3 与 DAC1_CH1 检查 B 相。A/B 的零�
 
 这是已开桥时的事件时间线，不按比例。横向箭头表示时间先后，不是中断调用关系；下方条带表示实际生效的 TIM1 比较值。`current_tick` 是触发捕获值，不是 ADC 转换完成时刻。本拍录波里的占空比已是新指令，电流却在此前比较值仍生效时采得。
 
-同拍谷底为 `current_tick + sample`，提交截止点为 `current_tick + sample − edge_guard`，PWM 生效区间中点为 `current_tick + sample + ARR`。其中 `sample` 是 CCR4，`ARR` 是半周期计数，时差单位为 170 MHz 的 TIM2 ticks。`edge_guard` 包含配置余量和同步容差。提交前同时检查 TIM2 截止与 TIM1 剩余下计数时间，为连续写入三相 CCR 保留固定预算。[时刻推导](../phasechord/board/pwm_timing.h)、[提交窗口检查](../phasechord/board/g431_io.c)
+同拍谷底为 `current_tick + sample`，提交截止点为 `current_tick + sample − edge_guard`，PWM 生效区间中点为 `current_tick + sample + ARR`。其中 `sample` 是 CCR4，`ARR` 是半周期计数，时差单位为 170 MHz 的 TIM2 ticks。`edge_guard` 包含配置余量和同步容差。提交前同时检查 TIM2 截止与 TIM1 剩余下计数时间，为连续写入三相 CCR 保留固定预算。[时刻推导](../phasechord/src/board/pwm_timing.h)、[提交窗口检查](../phasechord/src/board/g431_io.c)
 
 实际 PWM 周期由整数 ARR 决定，控制器与 `status.pwm_hz`、`status.pwm_dt` 使用同一周期。位置/速度外环平均每 1 ms 运行一次，使用实际执行间隔。
 
 ADC 中断处理、采样钩子和 PWM 提交放在 `.RamFunc`，启动时复制到 SRAM。这样可减少快环取指等待，并减小提交时刻的波动。
 
-TIM2 截止、TIM1 启动更新和 break 的 NVIC 优先级为 0，ADC/SPI 为 1，通信为 3，SysTick 为 15。前台处理控制请求时用 BASEPRI 屏蔽控制中断，优先级 0 仍可抢占。只读状态按对齐字复制，若采样序号在复制期间变化就重读。补读故障和开桥状态、更改 MOE、截止状态或提交三个 CCR 时使用短 PRIMASK 临界区。[板层实现](../phasechord/board/g431_io.c)、[临界区实现](../phasechord/board/critical.h)、[固件控制路径](architecture.md)
+TIM2 截止、TIM1 启动更新和 break 的 NVIC 优先级为 0，ADC/SPI 为 1，通信为 3，SysTick 为 15。前台处理控制请求时用 BASEPRI 屏蔽控制中断，优先级 0 仍可抢占。只读状态按对齐字复制，若采样序号在复制期间变化就重读。补读故障和开桥状态、更改 MOE、截止状态或提交三个 CCR 时使用短 PRIMASK 临界区。[板层实现](../phasechord/src/board/g431_io.c)、[临界区实现](../phasechord/src/board/critical.h)、[固件控制路径](architecture.md)
 
-TIM1 的死区编码初值为 34，约 200 ns。软件检查采样窗口时计入触发延迟、采样孔径和死区，也为 SPI 事务及寄存器提交预留时间。`max_isr_cycles` 记录板层处理一拍的最大 CPU 周期数。计时从进入板层采集处理后开始，到估计、控制、提交及录波发布之后结束。确认闭环条件和 30/40 kHz 的余量时，用示波器核对完整延迟、FD6288 内部时延、实际门极死区及 INA240 建立时间。[时序预算](../phasechord/board/pwm_timing.h)、[实板验证](hardware-validation.md)
+TIM1 的死区编码初值为 34，约 200 ns。软件检查采样窗口时计入触发延迟、采样孔径和死区，也为 SPI 事务及寄存器提交预留时间。`max_isr_cycles` 记录板层处理一拍的最大 CPU 周期数。计时从进入板层采集处理后开始，到估计、控制、提交及录波发布之后结束。确认闭环条件和 30/40 kHz 的余量时，用示波器核对完整延迟、FD6288 内部时延、实际门极死区及 INA240 建立时间。[时序预算](../phasechord/src/board/pwm_timing.h)、[实板验证](hardware-validation.md)
 
 ## 引脚对应
 
@@ -60,7 +60,7 @@ TIM1 CH1、CH2、CH3 分别对应逻辑 A、B、C，相应的原理图电机端�
 
 [查看原图（SVG，可放大）](artifacts/phase-mapping.drawio.svg)
 
-这是逻辑信号对应图，不表示 PCB 位置或实际接线。电流标定、相序检查和录波中的 A/B/C 均按固件逻辑相解释。编码器接口的原理图网名虽为 `SPI3_*`，实际使用 SPI1。[逻辑相定义](../phasechord/board/g431_io.h)、[半桥原理图](schematics/schematics_1.png)
+这是逻辑信号对应图，不表示 PCB 位置或实际接线。电流标定、相序检查和录波中的 A/B/C 均按固件逻辑相解释。编码器接口的原理图网名虽为 `SPI3_*`，实际使用 SPI1。[逻辑相定义](../phasechord/src/board/g431_io.h)、[半桥原理图](artifacts/schematics/schematics_1.png)
 
 | 功能 | 引脚与复用 |
 | --- | --- |

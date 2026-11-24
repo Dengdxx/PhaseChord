@@ -2,9 +2,9 @@
 
 ## 仓库结构
 
-- `phasechord/` 存放基于 STM32G431 的 FOC 电机控制固件。控制算法放在 `control/`，轴状态和配置放在 `app/`，板级硬件访问放在 `board/`，UART 和 CAN 通信放在 `communication/`。手工修改 CubeMX 生成的 `Core/` 文件时，将改动放在 `USER CODE` 区块内，以便重新生成时保留。
-- `desktop/` 包含 Qt 工作台和命令行工具。命令实现在 `desktop/cli/`，样式和图标在 `desktop/art/`，示例波形在 `desktop/demo/`。
-- `host/` 存放台架配置示例和中文诊断提示。板卡原理图在 `docs/schematics/`。
+- `phasechord/` 存放基于 STM32G431 的 FOC 电机控制固件。自有源码在 `src/`，按 `motor/`、`config/`、`board/`、`communication/` 和 `trace/` 归组；主机测试在 `tests/` 下对应模块中，烧录工具在 `tools/`。`Core/` 和 `Drivers/` 保留 CubeMX 目录约定。手工修改 `Core/` 文件时，将改动放在 `USER CODE` 区块内，以便重新生成时保留。
+- `desktop/` 包含 Qt 工作台和命令行工具。源码在 `src/` 下按功能归组，CLI 在 `src/cli/`，测试在 `tests/` 下对应模块中。运行时样式、诊断提示和模型录波在 `assets/`，台架配置示例在 `examples/`。
+- `hardware/` 保存板卡工程源文件；维护文档在 `docs/`，文档图片和原理图阅读版在 `docs/artifacts/`。目录职责与生成文件约束见[仓库结构](docs/repository-structure.md)。
 
 ## 构建与运行
 

@@ -21,7 +21,7 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 | 通信 | `command`、`console`、`can_protocol`、`can_transport` | 命令解析、串口及 CAN 协议和传输 |
 | 闭环模型 | `servo_plant` | 用控制器的 PWM 驱动电机模型，检查电流阶跃和正反定位 |
 
-闭环模型包含绕组电阻、电感、反电势和转动惯量，向控制器提供模拟 ADC 和量化编码器反馈。可用相同的模型对照启用前馈前后的电流阶跃和定位响应。[闭环模型测试](../phasechord/tests/servo_plant_test.cpp)、[用模型录波演练惯量与摩擦辨识](mechanics.md#用模型录波演练)
+闭环模型包含绕组电阻、电感、反电势和转动惯量，向控制器提供模拟 ADC 和量化编码器反馈。可用相同的模型对照启用前馈前后的电流阶跃和定位响应。[闭环模型测试](../phasechord/tests/motor/servo_plant_test.cpp)、[用模型录波演练惯量与摩擦辨识](mechanics.md#用模型录波演练)
 
 ## 工作台测试
 
@@ -41,7 +41,7 @@ ctest --test-dir desktop/build/desktop -R '^(wave_data|wave_export|wave_plot|wav
 | 硬件测试引导 | `hardware_guide`、`workbench_gui_guide` | PNG 板框圆心/半径与板外透明区域、XT30 隐藏及电源焊盘保留、图像反例、144 个元件/506 个焊盘映射、8 个金属触点、四项场景、播放控制及窄屏/背面投影 |
 | 配置和辨识 | `config_workflow`、`identify_mechanics` | 配置备份、恢复、应用后读回和离线辨识 |
 
-硬件引导测试核对工程数据中的元件、引脚、网络和图片投影，以及场景播放与布局，不构成实板测点或探头接法的验证。接线前仍须核对实物版本和引脚方向。[引导测试实现](../desktop/tests/hardware_guide_test.cpp)、[工程板图与使用边界](../desktop/README.md#查看硬件测试引导)
+硬件引导测试核对工程数据中的元件、引脚、网络和图片投影，以及场景播放与布局，不构成实板测点或探头接法的验证。接线前仍须核对实物版本和引脚方向。[引导测试实现](../desktop/tests/hardware_guide/hardware_guide_test.cpp)、[工程板图与使用边界](../desktop/README.md#查看硬件测试引导)
 
 需要离线查看某阶段的检查项时，运行该阶段的 `--dry-run` 命令。[准备并运行阶段](hardware-validation.md#准备并运行阶段)
 
@@ -51,20 +51,20 @@ ctest --test-dir desktop/build/desktop -R '^(wave_data|wave_export|wave_plot|wav
 2. 在 **分析** 中选 **频谱**，将 **FFT 点数** 设为 32。保持整段时间窗，应看到频率轴及幅值曲线。切换到 **直方图**，调整 **分箱数**，检查计数分布是否随设置变化。
 3. 在 **横轴** 中选 **Id 电流**，保留 **Iq 电流** 作为可见通道。双击同一 X–Y 分图中的两个样点，检查 ΔX 和 ΔY，随后切回 **时间轴**，检查原时轴上的两轮波形。
 
-离屏测试和 `--screenshot` 使用栅格画布。Windows 上的 `wave_render_fallback` 先确认原生 OpenGL 能绘制，再强制使用 D3D11 合成，检查画布回退到栅格后能绘制波形和读取游标。环境无法使用原生 OpenGL 时，该测试跳过；CTest 的 `Skipped` 不代表回退路径已验证。Windows GUI 日志会写入 stderr，失败时记录画布、绘制状态、基线进程耗时和游标读数。[回退测试](../desktop/tests/wave_render_test.cpp)
+离屏测试和 `--screenshot` 使用栅格画布。Windows 上的 `wave_render_fallback` 先确认原生 OpenGL 能绘制，再强制使用 D3D11 合成，检查画布回退到栅格后能绘制波形和读取游标。环境无法使用原生 OpenGL 时，该测试跳过；CTest 的 `Skipped` 不代表回退路径已验证。Windows GUI 日志会写入 stderr，失败时记录画布、绘制状态、基线进程耗时和游标读数。[回退测试](../desktop/tests/wave/wave_render_test.cpp)
 
-基线子进程最多等待 15 秒，每次绘制轮询最多等待 5 秒，CTest 用 35 秒覆盖完整流程。`wave_render_startup_budget` 单独模拟子进程耗时 6 秒初始化，不需要原生 OpenGL，验证父进程不会过早终止正常子进程。这些时限为 Qt、驱动和事件循环初始化留出预算，不是性能合格阈值。测量 GPU 绘制性能时，另行记录点数、通道数和绘制耗时。[测试注册](../desktop/CMakeLists.txt)、[绘图后端](../desktop/wave_render.cpp)
+基线子进程最多等待 15 秒，每次绘制轮询最多等待 5 秒，CTest 用 35 秒覆盖完整流程。`wave_render_startup_budget` 单独模拟子进程耗时 6 秒初始化，不需要原生 OpenGL，验证父进程不会过早终止正常子进程。这些时限为 Qt、驱动和事件循环初始化留出预算，不是性能合格阈值。测量 GPU 绘制性能时，另行记录点数、通道数和绘制耗时。[测试注册](../desktop/CMakeLists.txt)、[绘图后端](../desktop/src/wave/wave_render.cpp)
 
 ## 维护录波演示
 
-[基线](../desktop/demo/wave-demo.csv)和[候选](../desktop/demo/wave-demo-candidate.csv)各含四次 64 点采集，共用 20 kHz 的模型控制频率和 170 MHz 的计时时基。锁轴的 ±0.25 A 电流阶跃每 0.1 ms 采样一次。轴可自由转动时的 ±0.12 圈定位每 12.5 ms 采样一次。候选在电流阶跃中开启电阻前馈，在定位中开启惯量前馈。
+[基线](../desktop/assets/wave/wave-demo.csv)和[候选](../desktop/assets/wave/wave-demo-candidate.csv)各含四次 64 点采集，共用 20 kHz 的模型控制频率和 170 MHz 的计时时基。锁轴的 ±0.25 A 电流阶跃每 0.1 ms 采样一次。轴可自由转动时的 ±0.12 圈定位每 12.5 ms 采样一次。候选在电流阶跃中开启电阻前馈，在定位中开启惯量前馈。
 
 1. 配置[固件主机测试](build.md#运行固件主机测试)。
 2. 从仓库根目录运行以下 PowerShell 命令。生成器会覆盖两份演示 CSV。
 
    ```powershell
    cmake --build phasechord/build/host-tests --target servo_plant_test
-   ./phasechord/build/host-tests/servo_plant_test.exe --wave-demo desktop/demo/wave-demo.csv desktop/demo/wave-demo-candidate.csv
+   ./phasechord/build/host-tests/servo_plant_test.exe --wave-demo desktop/assets/wave/wave-demo.csv desktop/assets/wave/wave-demo-candidate.csv
    ```
 
 3. 重新构建工作台以嵌入新的 CSV。打开 **波形分析**，点击 **模型演示**，检查正反向电流阶跃和定位录波。[构建工作台](build.md#从源码构建)
