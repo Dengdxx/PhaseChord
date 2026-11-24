@@ -1,50 +1,41 @@
-# 提交规范（git commit convention）
+# Repository Guidelines
 
-> 此文件由本仓库的 `commit-msg` Git 钩子在每次提交时读取，用于拦截不合规提交并回注规范。
-> 修改本文件后立即生效，无需重启或重新配置钩子。
+## 仓库结构
 
-## 零、Git 提交规范
+- `phasechord/` 存放基于 STM32G431 的 FOC 电机控制固件。控制算法放在 `control/`，轴状态和配置放在 `app/`，板级硬件访问放在 `board/`，UART 和 CAN 通信放在 `communication/`。手工修改 CubeMX 生成的 `Core/` 文件时，将改动放在 `USER CODE` 区块内，以便重新生成时保留。
+- `desktop/` 包含 Qt 工作台和命令行工具。命令实现在 `desktop/cli/`，样式和图标在 `desktop/art/`，示例波形在 `desktop/demo/`。
+- `host/` 存放台架配置示例和中文诊断提示。板卡原理图在 `docs/schematics/`。
 
-采用 **Conventional Commits**，提交信息使用中文。
+## 构建与运行
 
-- 标题格式：`<type>(<scope>): <中文描述>`
-- type（必填，小写）：`feat`（新功能）/ `fix`（修复）/ `docs`（文档）/ `refactor`（重构）/ `test`（测试）/ `chore`（杂务）/ `perf`（性能）/ `style`（样式）/ `build`（构建）/ `ci`（CI）/ `revert`（回退）
-- scope（可选）：`(模块名)`，如 `(core)`
-- 描述：**必须使用中文**，简洁说明本次改动
-- 标题长度：**一行放得下**，建议不超过 50 个字符，避免折行
-- **正文（必填）**：必须用至少第二个 `-m` 参数提供正文，**简明扼要**地阐明本次改动的信息，比如原因、影响面、实现功能等等（仅供参考，以实际为准），提倡使用**简单的**markdown语法以使信息结构化并增强可读性。正文应当要在能介绍足够充分的信息的同时尽可能地减少字数，做到不说废话只说要点；同时不建议写成完整的markdown文档结构，因为会使信息过重，推荐使用'- xxx'，禁止使用井号标题
-- **禁止字面 `\n`**：不要写反斜杠 n，正文用多个 `-m` 或 `$'...'` 真实换行
-- revert：标题为 `revert: <被回退提交的标题>`，正文注明被回退的 commit SHA 和回退原因；`git revert` 自动生成的默认信息不合规，须手动改写
-- 示例：
-  - `git commit -m "feat(core): 添加 C++20 模块编译支持" -m "- …… " -m "- ……"`
+固件和工作台都用 CMake 和 Ninja 构建。构建固件前，将 STArmClang 加入 `PATH`。在 Windows 上构建工作台或固件主机测试时，使用 Visual Studio 的 x64 开发者 PowerShell。
 
-## 上下文自足（禁止缺失上下文的描述）
+| 工作目录 | 配置 | 构建 |
+| --- | --- | --- |
+| `phasechord/` | `cmake --preset Debug` | `cmake --build --preset Debug` |
+| `desktop/` | `cmake --preset "Desktop Release"` | `cmake --build --preset "Desktop Release"` |
 
-提交信息必须**自足**：任何读者——新同事、审查者、未来的维护者、外部用户——仅凭这条提交信息本身，就能明白改了什么、为什么改、影响是什么。
+构建优化版固件时，两条固件命令都改用 `Release` 预设。在 Windows 上部署工作台后，从仓库根目录运行 `./desktop/build/workbench/phasechord.exe --cli list` 可离线查看台架试验阶段。[构建与部署](docs/build.md)
 
-- 禁止依赖作者私有背景才能看懂的描述，例如：
-  - ❌ `fix: 修复那个问题`（哪个问题？）
-  - ❌ `refactor: 按之前讨论的调整逻辑`（之前讨论的什么？）
-  - ❌ `feat: 补充昨天遗漏的部分`（哪部分？为什么遗漏？）
-  - ❌ `chore: 清理一下`（清理了什么？为什么要清理？）
-  - ❌ `feat: 终极模型（2026-09 定稿）`（内部行话＋过程性日期，读者无法核验）
-  - ❌ `chore: 方案文档同步定稿`（指方案文档即死链，理由必须写进正文）
-- **只写做了什么，不写没做什么**：禁止罗列"XX 不在本次范围 / 暂未实现"类清单；被否方案仅作"为何选当前方案"的动机提及，且必附一句话原因
-- **不得提及任何 Git 索引外的内容**：标题或正文提及任何不在本仓库 Git 索引内的文档 / 路径 / 章节号 / 过程产物（含"方案文档"这类不具名指引），即不合格——决策理由必须写进提交信息本身
-- **自检标准**：把这条提交信息给一个完全不了解本项目上下文的人看，他能看懂吗？看不懂就重写。
+## 代码风格与命名
 
-## 原子提交，单独签出可运行
+使用 C11 和 C++17。
 
-- 每个 commit 只包含**一个逻辑变更**：不混入无关改动（不顺手改格式、不夹带重构、不捎带临时/调试文件）
-- 每个 commit 单独签出时都必须**可运行**：能编译、能通过测试，不依赖后续提交的修补
-- 禁止"先提交一半、下个提交再补全"的提交链：历史中的任何一点都不允许处于破损状态
-- 拆分自检：如果这条提交无法用一句话（一个 type + scope）说清，说明它还不够原子，拆开再提交
+以本项目.clang
 
-## 分支同步与冲突处理
-
-- 日常迭代直接在 `main` 上开发和提交。维护者另有说明，或任务需要独立分支时，再使用单独分支。
-- 同步目标分支或处理冲突时默认使用 `git rebase <目标分支>`；除非维护者明确要求，不用 merge commit 处理分支同步
-
-## 代码注释
+注释用中文。对外接口的注释要说明调用前提和失败时的行为。各模块通过 `.clangd` 指定 CMake 生成的编译数据库，供 clangd 做代码诊断。
 
 项目自有的 C/C++ 源文件和头文件须在文件开头使用 Doxygen `@file` 文件级注释，简述文件职责。
+
+## 测试
+
+构建工作台后，在仓库根目录构建固件主机测试，再用 CTest 运行两组测试。
+
+```sh
+cmake -S phasechord/tests -B phasechord/build/host-tests -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Debug
+cmake --build phasechord/build/host-tests
+ctest --test-dir phasechord/build/host-tests --output-on-failure --no-tests=error
+ctest --test-dir desktop/build/desktop --output-on-failure --no-tests=error
+```
+
+测试文件按 `*_test.c` 或 `*_test.cpp` 命名。固件测试放在 `phasechord/tests/`，工作台测试放在 `desktop/tests/`，分别在 `phasechord/tests/CMakeLists.txt` 和 `desktop/CMakeLists.txt` 中注册。CI 要求测试通过，未设覆盖率门槛。改动时序或保护逻辑时，还需在实板上测量验证。[软件验证](docs/software-validation.md)和[实板验证](docs/hardware-validation.md)
