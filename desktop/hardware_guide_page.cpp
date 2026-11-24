@@ -91,7 +91,8 @@ Probe ReadProbe(const QJsonObject& object, const QJsonObject& map,
                        .toObject();
   const auto pin = object.value(u"pin"_s).toString();
   const auto net = object.value(u"net"_s).toString();
-  const auto point = pad.value(u"image_px"_s).toArray();
+  // 使用露出金属的接触点，避免探针指向被元件本体遮住的焊盘中心。
+  const auto point = pad.value(u"contact_image_px"_s).toArray();
   // 只接受工程中同面、同引脚且原理图与 PCB 网名一致的焊盘，防止沿用旧测点。
   if (reference.isEmpty() || pin.isEmpty() || net.isEmpty() ||
       component.value(u"face"_s).toString() != face ||
@@ -235,7 +236,7 @@ void DrawProbe(QPainter& painter, const QSize& view, const QPointF& point,
   const QColor ring(red ? "#ff9c93" : "#f6fbf8");
   painter.save();
   painter.setOpacity(std::min(amount * 2.0, 1.0));
-  painter.setPen(QPen(ring, 1.5));
+  painter.setPen(QPen(ring, 2));
   painter.setBrush(Qt::NoBrush);
   painter.drawEllipse(point, 10, 10);
   painter.setBrush(body);

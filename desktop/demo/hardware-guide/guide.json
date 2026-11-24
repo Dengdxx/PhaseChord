@@ -40,10 +40,10 @@
       "region_name": "U3 逻辑供电与 C27 输出滤波",
       "face": "front",
       "roi": {
-        "x": 1120,
-        "y": 2007,
-        "width": 286,
-        "height": 343
+        "x": 767,
+        "y": 2143,
+        "width": 333,
+        "height": 404
       },
       "instructions": "按实板验收流程供电，保持 PWM 关闭。测量 VCC 对 GND 的电压；U3 标称输出 3.3 V，不能将 VCC 与 VCCA 混为同一网络。",
       "probes": {
@@ -52,14 +52,14 @@
           "pin": "1",
           "pad_id": "e11",
           "net": "VCC",
-          "description": "C27 的 1 脚，接 U3.5 输出和 MCU 数字供电。"
+          "description": "接触外侧露出的金属焊盘，避开孔；连接 U3.5 输出和 MCU 数字供电。"
         },
         "black": {
           "component": "C27",
           "pin": "2",
           "pad_id": "e12",
           "net": "GND",
-          "description": "C27 的 2 脚，逻辑地。"
+          "description": "接触外侧露出的金属焊盘，不碰元件本体；网络为逻辑地。"
         }
       }
     },
@@ -69,10 +69,10 @@
       "region_name": "U7 模拟供电与 C21 输出滤波",
       "face": "front",
       "roi": {
-        "x": 1853,
-        "y": 2089,
-        "width": 382,
-        "height": 263
+        "x": 1677,
+        "y": 2246,
+        "width": 453,
+        "height": 304
       },
       "instructions": "保持 PWM 关闭，测量 VCCA 对 GND 的电压，并与 VCC 分别记录。INA240 的供电和参考也使用 VCCA；本页不作电压合格判定。",
       "probes": {
@@ -81,14 +81,14 @@
           "pin": "1",
           "pad_id": "e11",
           "net": "VCCA",
-          "description": "C21 的 1 脚，接 U7.5 与 U1.20/21（VREF+、VDDA）。"
+          "description": "接触外侧露出的金属焊盘；连接 U7.5 与 U1.20/21（VREF+、VDDA）。"
         },
         "black": {
           "component": "C21",
           "pin": "2",
           "pad_id": "e12",
           "net": "GND",
-          "description": "C21 的 2 脚，逻辑地。"
+          "description": "接触外侧露出的金属焊盘，不碰元件本体；网络为逻辑地。"
         }
       }
     },
@@ -98,10 +98,10 @@
       "region_name": "U60 输出至 R37 的逻辑 A 电流采样",
       "face": "front",
       "roi": {
-        "x": 2134,
-        "y": 1261,
-        "width": 481,
-        "height": 249
+        "x": 2026,
+        "y": 1217,
+        "width": 575,
+        "height": 287
       },
       "instructions": "确认三相实际电流为零且 PWM 关闭，再观察 IA 的静态电平与噪声。链路为 U60.8 → R37.1 → R37.2（IA）→ U1.9 / PA1；不要将 IA−、IB−、IC− 当作示波器地。",
       "probes": {
@@ -110,14 +110,14 @@
           "pin": "2",
           "pad_id": "e2",
           "net": "IA",
-          "description": "R37 的 2 脚，接 U1.9 / PA1，软件逻辑 A 电流输入。"
+          "description": "接触外侧露出的金属焊盘；连接 U1.9 / PA1，软件逻辑 A 电流输入。"
         },
         "black": {
           "component": "C10",
           "pin": "2",
           "pad_id": "e3",
           "net": "GND",
-          "description": "C10 的 2 脚，U60 供电滤波的逻辑地。"
+          "description": "接触外侧露出的金属焊盘；网络为 U60 供电滤波的逻辑地。"
         }
       }
     },
@@ -127,10 +127,10 @@
       "region_name": "U12 下载口的逻辑供电",
       "face": "back",
       "roi": {
-        "x": 158,
-        "y": 1131,
-        "width": 338,
-        "height": 572
+        "x": 166,
+        "y": 1056,
+        "width": 396,
+        "height": 688
       },
       "instructions": "按背面翻板视角定位 U12，核对实物的 1 脚方向后再接线。3/4 脚为 SWDIO/SWCLK，5/6 脚为 USART3_TX/RX；不要凭连接器左右方向推断引脚。",
       "probes": {
@@ -139,14 +139,14 @@
           "pin": "1",
           "pad_id": "e28",
           "net": "VCC",
-          "description": "U12 的 1 脚，下载口逻辑供电；不是 USB_5V。"
+          "description": "接触连接器外露引脚的金属区；网络为下载口逻辑供电，不是 USB_5V。"
         },
         "black": {
           "component": "U12",
           "pin": "2",
           "pad_id": "e27",
           "net": "GND",
-          "description": "U12 的 2 脚，下载口逻辑地。"
+          "description": "接触连接器外露引脚的金属区；网络为下载口逻辑地。"
         }
       }
     }

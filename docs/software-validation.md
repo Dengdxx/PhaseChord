@@ -38,7 +38,7 @@ ctest --test-dir desktop/build/desktop -R '^(wave_data|wave_export|wave_plot|wav
 | 自定义配色 | `appearance`、`workbench_gui_appearance`、`wave_plot` | 外观页入口、色轮、色阶、配色保存和换色后的波形视图 |
 | CLI 和台架流程 | `workbench_cli`、`native_bench`、`bench_stages`、`cli_regressions` | 命令入口、模拟串口与 CAN、P0 至 P6 阶段流程、停机和异常处理 |
 | 调试向导 | `commissioning` | 模拟完整流程和结果记录、板卡 UID 与参数核对、校准取消及失联处理 |
-| 硬件测试引导 | `hardware_guide`、`workbench_gui_guide` | 工程板图与 144 个元件/506 个焊盘映射、原理图网络、四项场景、暂停与重播、窄屏布局及背面探针投影 |
+| 硬件测试引导 | `hardware_guide`、`workbench_gui_guide` | 透明板图居中、144 个元件/506 个焊盘映射、8 个裸露金属触点与原理图网络、四项场景、暂停与重播、窄屏布局及背面探针投影 |
 | 配置和辨识 | `config_workflow`、`identify_mechanics` | 配置备份、恢复、应用后读回和离线辨识 |
 
 需要离线查看某阶段的检查项时，运行该阶段的 `--dry-run` 命令。[准备并运行阶段](hardware-validation.md#准备并运行阶段)
