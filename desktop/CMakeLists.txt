@@ -175,11 +175,18 @@ if(BUILD_TESTING)
         add_executable(wave_render_test tests/wave_render_test.cpp)
         target_link_libraries(wave_render_test PRIVATE wave_plot Qt6::OpenGLWidgets)
         add_test(NAME wave_render_fallback COMMAND wave_render_test)
+        # Windows GUI 日志默认送往调试器，显式写 stderr 才能让 CTest 保留失败原因。
         set_tests_properties(wave_render_fallback PROPERTIES
-            ENVIRONMENT "QT_QPA_PLATFORM=windows;QT_WIDGETS_RHI=1;QT_WIDGETS_RHI_BACKEND=d3d11"
+            ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1;QT_QPA_PLATFORM=windows;QT_WIDGETS_RHI=1;QT_WIDGETS_RHI_BACKEND=d3d11"
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${qwt_bin}"
             SKIP_RETURN_CODE 77
-            TIMEOUT 12)
+            # 覆盖基线子进程、回退绘制及 Windows 驱动启动，不能短于内层等待预算。
+            TIMEOUT 35)
+        add_test(NAME wave_render_startup_budget COMMAND wave_render_test --startup-budget)
+        set_tests_properties(wave_render_startup_budget PROPERTIES
+            ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1"
+            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${qwt_bin}"
+            TIMEOUT 20)
         set_tests_properties(wave_data wave_export wave_plot wave_analysis wave_xy_plot wave_page appearance workbench_cli native_bench bench_stages identify_mechanics config_workflow cli_regressions commissioning hardware_guide
             workbench_gui_wave workbench_gui_appearance workbench_gui_guide PROPERTIES
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${qwt_bin}")
