@@ -11,6 +11,8 @@ P0 至 P6 的实板验收均待执行。首次上板先完成逻辑供电、复�
 
 ![每轮独立选择一个阶段：P0 和 P1 保持输出关闭，P2 隔离电机，P3 和 P6 锁轴，P4 和 P5 按动作准备行程；带电入口须满足限压限流、固定和独立断电条件](artifacts/op-validation-stages.drawio.svg)
 
+[查看原图（SVG，可放大）](artifacts/op-validation-stages.drawio.svg)
+
 各分支是本轮的独立选项，编号不会让工具自动进入下一阶段或接通电源。选择功率试验前，先人工确认 P0/P1 的电平和采样结果，以及本轮保护前提。`--power` 只是允许本轮使能输出，不能证明台架安全。P5 的 R/L 要保持轴静止，扫转和补偿对照则要留出运动空间；P6 的 Flash 掉电检查是另行断开主功率的人工试验，不属于图中的 CAN/扫频动作。
 
 阶段入口和权限检查见[试验调度](../desktop/cli/experiment.cpp)，各阶段动作见[阶段实现](../desktop/cli/stages.cpp)。[模拟阶段测试](../desktop/tests/native_bench_test.cpp)检查独立运行、关桥和异常处理，不构成实板验收证据。

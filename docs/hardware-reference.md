@@ -38,6 +38,8 @@ COMP1 与 DAC3_CH1 检查 A 相，COMP3 与 DAC1_CH1 检查 B 相。A/B 的零�
 
 ![正常运行时先触发采样和读取编码器，在截止前提交三相 CCR，比较值到谷底才统一生效，pwm_tick 指向随后生效区间的中点](artifacts/sample-pwm-timing.drawio.svg)
 
+[查看原图（SVG，可放大）](artifacts/sample-pwm-timing.drawio.svg)
+
 这是已开桥时的事件时间线，不按比例。横向箭头表示时间先后，不是中断调用关系；下方条带表示实际生效的 TIM1 比较值。`current_tick` 是触发捕获值，不是 ADC 转换完成时刻。本拍录波里的占空比已是新指令，电流却在此前比较值仍生效时采得。
 
 同拍谷底为 `current_tick + sample`，提交截止点为 `current_tick + sample − edge_guard`，PWM 生效区间中点为 `current_tick + sample + ARR`。其中 `sample` 是 CCR4，`ARR` 是半周期计数，时差单位为 170 MHz 的 TIM2 ticks。`edge_guard` 包含配置余量和同步容差。提交前同时检查 TIM2 截止与 TIM1 剩余下计数时间，为连续写入三相 CCR 保留固定预算。[时刻推导](../phasechord/board/pwm_timing.h)、[提交窗口检查](../phasechord/board/g431_io.c)
@@ -55,6 +57,8 @@ TIM1 的死区编码初值为 34，约 200 ns。软件检查采样窗口时计�
 TIM1 CH1、CH2、CH3 分别对应逻辑 A、B、C，相应的原理图电机端子是 C、B、A。
 
 ![固件逻辑 A、B、C 分别经 FD6288 的第 3、2、1 桥臂对应原理图电机端子 C、B、A](artifacts/phase-mapping.drawio.svg)
+
+[查看原图（SVG，可放大）](artifacts/phase-mapping.drawio.svg)
 
 这是逻辑信号对应图，不表示 PCB 位置或实际接线。电流标定、相序检查和录波中的 A/B/C 均按固件逻辑相解释。编码器接口的原理图网名虽为 `SPI3_*`，实际使用 SPI1。[逻辑相定义](../phasechord/board/g431_io.h)、[半桥原理图](schematics/schematics_1.png)
 

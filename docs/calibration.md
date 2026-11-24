@@ -34,6 +34,8 @@
 
 ![共用关桥校零、有效采样和台架保护条件后，相电阻是 l 标定的前置结果；换相或编码器校准独立建立方向和偏置，结合 R/L 验证电流环，再以实测 Kt 和运动参数验证位置保持，最后校准齿槽](artifacts/op-calibration-dependencies.drawio.svg)
 
+[查看原图（SVG，可放大）](artifacts/op-calibration-dependencies.drawio.svg)
+
 箭头表示前置依赖，包含本流程要求的实板复核，不是工具自动执行的校准顺序。相电阻和相电感也可来自同口径的外部测量。`r` 不依赖极对数或换相结果；R 到 L 的箭头指 `l` 标定必须使用已生效的 R。已知极对数后，`commutation` 和 `encoder` 均可直接建立方向与偏置，无须先做 `commutation` 再做 `encoder`。齿槽校准使用位置保持，还需要实测 Kt、位置增益和运动限值。
 
 各带电校准共用新鲜且有效的电流、编码器和位置反馈，以及母线和限流配置；软行程须关闭，台架仍须限压限流、固定并能独立断电。逐项以 `doctor --for <动作>` 确认固件就绪，实板重复性另行复核。[就绪与校准依赖实现](../phasechord/app/axis_controller.cpp)、[依赖拒绝测试](../phasechord/tests/axis_controller_test.cpp)
@@ -69,6 +71,8 @@ phasechord.exe --cli trial cal r --timeout-s 20 --port COM5 --power --out build/
 ## 复核并保存结果
 
 ![单项校准终止后，只有 kComplete 的结果会在关桥回 IDLE 后由前台应用到 RAM；取消或失败不发布新结果，实板复核通过后才人工 save 到 Flash，并在重启后读回](artifacts/op-calibration-result-boundary.drawio.svg)
+
+[查看原图（SVG，可放大）](artifacts/op-calibration-result-boundary.drawio.svg)
 
 这是单项带电校准的结果路径，`zero` 不走这条状态机。成功时先关桥，前台再消费结果、重配板层和控制器；不能仅凭 IDLE 或进度条断言新配置已生效。`trial cal` 会核对完成状态并读回结果，P5 也逐项读回，但两者均不自动写 Flash。[前台应用与保存](../phasechord/app/axis.cpp)、[单项与 P5 试验](../desktop/cli/stages.cpp)
 

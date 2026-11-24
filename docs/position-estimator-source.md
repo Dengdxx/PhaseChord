@@ -4,6 +4,8 @@
 
 ![MT6816 观测先定向校正和展开，再经 PLL 输出机械位置与积分速度，并分别预测采样和 PWM 生效区间中点的电角度](artifacts/position-estimation.drawio.svg)
 
+[查看原图（SVG，可放大）](artifacts/position-estimation.drawio.svg)
+
 输入的 `angle_tick` 由轴控制器从第一帧 CS 起点减去 `angle_delay_us` 对应的计数值。图中的 `θ_sample` 和 `θ_pwm` 分别对应输出的 `current_rad` 和 `pwm_rad`。[观测时间戳与调用](../phasechord/app/axis_controller.cpp)
 
 ## 从编码器读数估计机械位置

@@ -27,6 +27,8 @@ phasechord.exe --cli identify-mechanics run-a/trace.csv run-b/trace.csv `
 
 ![trace.csv 先筛选无故障、未限幅且连续的样点，再从同一时间窗口估计角加速度和力矩；按实测速度分为正负两向，用共享惯量和两个独立截距输出 JSON，供人工复核](artifacts/op-mechanics-identification.drawio.svg)
 
+[查看原图（SVG，可放大）](artifacts/op-mechanics-identification.drawio.svg)
+
 拟合以 `tick` 计算实际时间间隔并处理 32 位回绕。每个窗口从 `velocity` 的端点变化求平均角加速度 `α = 2π·Δvelocity/Δt`，以 `iq` 的梯形积分均值乘 Kt 求平均力矩 `τ`。两者使用同一实际窗口时长。标签用于选动作，正负分组取实测速度符号，不取标签中的方向名称。
 
 只取电流或位置模式中无故障、未限幅的样点。文件、标签或模式切换，速度低于门槛，方向反转、丢样、零时间间隔、时间差达到半个 32 位计数范围，或样点间距超过半个窗口时，工具重新开始窗口。各方向至少需要两个有效窗口，还须通过组内加速度变化检查，才会输出共享 J 和两个截距。[拟合实现](../desktop/cli/mechanics.cpp)、[不规则采样、分段和可辨识性测试](../desktop/tests/mechanics_test.cpp)
