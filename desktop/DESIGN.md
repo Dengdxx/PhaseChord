@@ -103,7 +103,7 @@ Windows 上的正文默认使用 Microsoft YaHei UI，其他平台使用 Qt 应�
 
 按钮与下拉框共用较小圆角和细边框。摘要与内容面板用较大圆角包住整组内容，圆形色点标注逐行状态。
 
-文档配图沿用 `colors.page`、`surface`、`summary`、`ink`、`line` 和 `primary`。架构框使用 9 px 圆角，流程矩形不圆角，判定、数据存储等符号保留语义形状。节点文字为 16 px，边标签为 14 px，字体为 `Noto Sans CJK SC,Microsoft YaHei,Arial,sans-serif`。每图只回答一个问题，解释放在临近正文；连接使用显式端口和正交折点，容器在可编辑模型中真实包含其子节点。
+文档配图沿用 `colors.page`、`surface`、`summary`、`ink`、`line` 和 `primary`。架构框使用 9 px 圆角，流程矩形不圆角，判定、数据存储等符号保留语义形状。节点文字为 16 px，边标签为 14 px，字体为 `Noto Sans CJK SC,Microsoft YaHei,Arial,sans-serif`。每图只回答一个问题，解释放在临近正文；节点、端口、通道和标签共同编排。连接使用显式端口和正交折点，容器在可编辑模型中真实包含其子节点。
 
 ## Components
 
