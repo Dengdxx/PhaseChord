@@ -83,9 +83,17 @@ QString Detail(const WavePage& page, const QString& name) {
   return label->toolTip();
 }
 
-void WaitForLivePaint() {
+template <typename Ready>
+void WaitForLivePaint(Ready ready) {
+  if (ready()) { return; }
+  // 慢速 runner 上首轮绘制可能超过一个刷新周期；等待可观察状态，再由调用方断言结果。
   QEventLoop loop;
-  QTimer::singleShot(75, &loop, &QEventLoop::quit);
+  QTimer poll;
+  QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
+    if (ready()) { loop.quit(); }
+  });
+  poll.start(10);
+  QTimer::singleShot(2000, &loop, &QEventLoop::quit);
   loop.exec();
 }
 
@@ -284,7 +292,7 @@ int main(int argc, char** argv) {
   page.appendLiveSample(LiveRow(0xfffffffaU, 0xfffffffaU, 0.25));
   page.appendLiveSample(LiveRow(4, 4, 0.5));
   page.appendLiveSample(LiveRow(24, 24, 0.75));
-  WaitForLivePaint();
+  WaitForLivePaint([&] { return IqCurve(page) == iq && iq->dataSize() == 4; });
   Require(IqCurve(page) == iq && iq->dataSize() == 4, "live repaint rebuilt the curve or lost a gap");
   Require(iq->sample(0) == QPointF(0, 0.25) && iq->sample(1) == QPointF(0.01, 0.5) &&
               std::isnan(iq->sample(2).y()) && iq->sample(3) == QPointF(0.03, 0.75),
@@ -293,17 +301,18 @@ int main(int argc, char** argv) {
 
   EnterManualRange(page, u"时域纵轴"_s, false, u"-2"_s, u"2"_s);
   page.appendLiveSample(LiveRow(34, 34, 4.0));
-  WaitForLivePaint();
+  WaitForLivePaint([&] { return iq->dataSize() == 5; });
   const auto y_range = [&]() -> const QwtScaleDiv& { return iq->plot()->axisScaleDiv(QwtPlot::yLeft); };
   Require(y_range().lowerBound() == -2 && y_range().upperBound() == 2 &&
               iq->sample(iq->dataSize() - 1).y() == 4.0,
           "live samples replaced the manual vertical range or were clipped in the data");
 
-  for (quint32 tick = 44; tick <= 6024; tick += 10) { page.appendLiveSample(LiveRow(tick, tick, 1.0)); }
-  WaitForLivePaint();
   auto* history = page.findChild<QSlider*>(u"waveHistory"_s);
   auto* follow = page.findChild<QPushButton*>(u"waveFollowLive"_s);
-  Require(history && history->isEnabled() && follow, "live history controls");
+  Require(history && follow, "live history controls");
+  for (quint32 tick = 44; tick <= 6024; tick += 10) { page.appendLiveSample(LiveRow(tick, tick, 1.0)); }
+  WaitForLivePaint([&] { return history->value() > history->minimum(); });
+  Require(history->isEnabled() && history->value() > history->minimum(), "live history is not at the latest window");
   history->setValue(history->minimum());
   Require(iq->sample(0) == QPointF(0, 0.25) && iq->sample(iq->dataSize() - 1).x() <= 5.0,
           "history scrub did not recover older samples");
@@ -314,7 +323,7 @@ int main(int argc, char** argv) {
   const auto* paused_series = iq->data();
   const auto prior_status = Detail(page, u"waveAlignment"_s);
   page.appendLiveSample(LiveRow(6034, 6034, 1.25));
-  WaitForLivePaint();
+  WaitForLivePaint([&] { return Detail(page, u"waveAlignment"_s) != prior_status; });
   Require(iq->data() == paused_series && iq->sample(0) == QPointF(0, 0.25),
           "a new sample outside the paused window rebuilt its series");
   Require(Detail(page, u"waveAlignment"_s) != prior_status, "paused view stopped updating the cache count");
@@ -366,12 +375,14 @@ int main(int argc, char** argv) {
   history_limit->setValue(100);
   page.beginLive(1000, 10);
   for (quint32 i = 0; i < 100; ++i) { page.appendLiveSample(LiveRow(100, i * 10, i)); }
-  WaitForLivePaint();
+  iq = IqCurve(page);
+  Require(iq != nullptr, "repeated tick curve unavailable");
+  WaitForLivePaint([&] { return iq->dataSize() == 100; });
   follow->click();
   iq = IqCurve(page);
   Require(iq && iq->dataSize() == 100 && iq->sample(0) == QPointF(0, 0), "repeated tick setup");
   page.appendLiveSample(LiveRow(100, 1000, 100));
-  WaitForLivePaint();
+  WaitForLivePaint([&] { return iq->dataSize() == 100 && iq->sample(99).y() == 100; });
   Require(iq->dataSize() == 100 && iq->sample(0) == QPointF(0, 1) && iq->sample(99) == QPointF(0, 100),
           "evicting a sample with the same tick did not update the paused window");
   page.endLive({});
@@ -392,7 +403,10 @@ int main(int argc, char** argv) {
   raw_first.insert(u"adc_c"_s, 2048);
   page.appendLiveSample(raw_first);
   page.appendLiveSample(LiveRow(10, 10, 0.25));
-  WaitForLivePaint();
+  WaitForLivePaint([&] {
+    const auto* curve = IqCurve(page);
+    return curve && curve->dataSize() == 2;
+  });
   int adc_curves = 0;
   for (auto* curve : Curves(page)) {
     if (curve->title().text().contains(u"ADC 原始码"_s)) {
