@@ -9,10 +9,13 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QLineF>
+#include <QPainter>
 #include <QProxyStyle>
 #include <QPushButton>
 #include <QVariantAnimation>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -79,6 +82,237 @@ struct Fixture {
             r.value(u"width"_s).toDouble(), r.value(u"height"_s).toDouble()};
   }
 };
+
+bool NearColor(const QColor& pixel, const QColor& color, int tolerance = 4) {
+  return pixel.alpha() == 255 &&
+         std::abs(pixel.red() - color.red()) < tolerance &&
+         std::abs(pixel.green() - color.green()) < tolerance &&
+         std::abs(pixel.blue() - color.blue()) < tolerance;
+}
+
+bool RasterOutlineMatches(const QImage& image, double expected_radius) {
+  // 从画布中心沿四条对角射线寻找板框色，避开下方 USB1；不使用 JSON 定位搜索点。
+  const QPointF origin(image.width() / 2.0, image.height() / 2.0);
+  const std::array<QPointF, 4> directions{QPointF(1, 1), QPointF(-1, 1),
+                                          QPointF(-1, -1), QPointF(1, -1)};
+  std::array<QPointF, 4> outline;
+  for (size_t i = 0; i < directions.size(); ++i) {
+    QPointF sum;
+    int count = 0;
+    for (int r = image.width() * 0.4; r < image.width() / 2; ++r) {
+      const QPoint point =
+          (origin + directions[i] * (r / std::sqrt(2.0))).toPoint();
+      if (NearColor(image.pixelColor(point), QColor("#9ca580"))) {
+        sum += point;
+        ++count;
+      }
+    }
+    if (count == 0) {
+      return false;
+    }
+    outline[i] = sum / count;
+  }
+  // 两条正交弦的中点分别给出圆心在弦上的投影，相加即可还原光栅圆心。
+  const QPointF center =
+      (outline[0] + outline[2] + outline[1] + outline[3]) / 2 - origin;
+  double radius = 0;
+  for (const auto& point : outline) {
+    radius += QLineF(center, point).length() / outline.size();
+  }
+  return QLineF(center, origin).length() < 3 &&
+         std::abs(radius - expected_radius) < 3;
+}
+
+bool OutsideBoardIsTransparent(const QImage& image, double radius,
+                               const QList<QRectF>& visible_components) {
+  const QPointF center(image.width() / 2.0, image.height() / 2.0);
+  // 仅豁免板框的描边/抗锯齿余量，以及真实可见器件的包围盒。
+  const double outside_radius_squared = (radius + 6) * (radius + 6);
+  for (int y = 0; y < image.height(); ++y) {
+    const auto* row = reinterpret_cast<const QRgb*>(image.constScanLine(y));
+    for (int x = 0; x < image.width(); ++x) {
+      if (qAlpha(row[x]) == 0 || (x - center.x()) * (x - center.x()) +
+                                         (y - center.y()) * (y - center.y()) <=
+                                     outside_radius_squared) {
+        continue;
+      }
+      const QPointF point(x, y);
+      if (std::none_of(
+              visible_components.begin(), visible_components.end(),
+              [point](const QRectF& rect) { return rect.contains(point); })) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+bool Xt30RegionIsClear(const QImage& image, const QRectF& region, double radius,
+                       const QList<QRectF>& visible_components) {
+  const QRect pixels = region.toAlignedRect().intersected(image.rect());
+  if (pixels.isEmpty()) {
+    return false;
+  }
+  const QPointF center(image.width() / 2.0, image.height() / 2.0);
+  for (int y = pixels.top(); y <= pixels.bottom(); ++y) {
+    for (int x = pixels.left(); x <= pixels.right(); ++x) {
+      // 背面的 U10 与 XT30 包围盒重叠；不能把应保留的连接器本体当成残留。
+      if (std::any_of(visible_components.begin(), visible_components.end(),
+                      [x, y](const QRectF& rect) {
+                        return rect.contains(QPointF(x, y));
+                      })) {
+        continue;
+      }
+      const auto pixel = image.pixelColor(x, y);
+      if (NearColor(pixel, QColor("#c4c1ae")) ||
+          NearColor(pixel, QColor("#162b31")) ||
+          (pixel.alpha() != 0 &&
+           QLineF(center, QPointF(x, y)).length() > radius + 6)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+bool PowerPadRingIsVisible(const QImage& image, const QPointF& center,
+                           double radius) {
+  for (const auto direction :
+       {QPointF(1, 0), QPointF(-1, 0), QPointF(0, 1), QPointF(0, -1)}) {
+    const QPoint point = (center + direction * radius).toPoint();
+    for (int dy = -1; dy <= 1; ++dy) {
+      for (int dx = -1; dx <= 1; ++dx) {
+        const QPoint sample = point + QPoint(dx, dy);
+        if (!image.rect().contains(sample) ||
+            !NearColor(image.pixelColor(sample), QColor("#d2bd80"), 8)) {
+          return false;
+        }
+      }
+    }
+  }
+  return image.rect().contains(center.toPoint()) &&
+         image.pixelColor(center.toPoint()).alpha() == 0;
+}
+
+void VerifyRaster(const QImage& image, const QJsonObject& map,
+                  const QString& face) {
+  const auto matrix =
+      map.value(u"projection"_s).toObject().value(face).toArray();
+  const double radius = map.value(u"board_outline"_s)
+                            .toObject()
+                            .value(u"radius_mil"_s)
+                            .toDouble() *
+                        std::abs(matrix[0].toDouble());
+  Require(image.hasAlphaChannel() && RasterOutlineMatches(image, radius),
+          "PNG board outline must be centered and match the mapped radius");
+  const auto components = map.value(u"components"_s).toObject();
+  const auto bounds = [](const QJsonObject& component) {
+    const auto b = component.value(u"bounds_px"_s).toObject();
+    return QRectF(b.value(u"x"_s).toDouble(), b.value(u"y"_s).toDouble(),
+                  b.value(u"width"_s).toDouble(),
+                  b.value(u"height"_s).toDouble());
+  };
+  QList<QRectF> visible_components;
+  for (auto it = components.begin(); it != components.end(); ++it) {
+    const auto component = it.value().toObject();
+    if (it.key() != u"Power_24V"_s &&
+        component.value(u"face"_s).toString() == face) {
+      // 元件阴影偏移 3 mil，再计入描边和抗锯齿，当前投影需要 6 px 外扩。
+      visible_components.append(bounds(component).adjusted(-6, -6, 6, 6));
+    }
+  }
+  Require(OutsideBoardIsTransparent(image, radius, visible_components),
+          "PNG background including former header/footer must be transparent");
+  const auto power = components.value(u"Power_24V"_s).toObject();
+  QRectF power_region = bounds(power);
+  if (face == u"back"_s) {
+    power_region.moveLeft(image.width() - power_region.right());
+  }
+  Require(Xt30RegionIsClear(image, power_region, radius, visible_components),
+          "XT30 body or label remains in the on-canvas footprint region");
+  int power_pads = 0;
+  for (const auto value : power.value(u"pads"_s).toObject()) {
+    const auto pad = value.toObject();
+    const auto world = pad.value(u"pcb_mil"_s).toArray();
+    const QPointF center(
+        world[0].toDouble() * matrix[0].toDouble() + matrix[4].toDouble(),
+        world[1].toDouble() * matrix[3].toDouble() + matrix[5].toDouble());
+    const double pad_radius = pad.value(u"shape"_s).toArray()[1].toDouble() /
+                              2 * std::abs(matrix[0].toDouble());
+    if (pad.value(u"pin"_s).toString() == u"3"_s ||
+        pad.value(u"pin"_s).toString() == u"4"_s) {
+      // 板外安装孔整个包围盒都在画布外，这里只验证几何关系，不宣称检测了像素。
+      Require(
+          !QRectF(QPointF{}, image.size())
+               .intersects(QRectF(center.x() - pad_radius,
+                                  center.y() - pad_radius, 2 * pad_radius,
+                                  2 * pad_radius)),
+          "XT30 off-board mounting pads must lie wholly outside the canvas");
+      continue;
+    }
+    const double ring_radius = pad_radius - 5 * std::abs(matrix[0].toDouble());
+    Require(
+        PowerPadRingIsVisible(image, center, ring_radius),
+        "XT30 pins 1/2 must retain visible metal rings and transparent holes");
+    ++power_pads;
+    QImage erased = image;
+    {
+      QPainter painter(&erased);
+      painter.setCompositionMode(QPainter::CompositionMode_Clear);
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(Qt::black);
+      painter.drawEllipse(center, pad_radius + 1, pad_radius + 1);
+    }
+    Require(!PowerPadRingIsVisible(erased, center, ring_radius),
+            "missing power pad must be rejected even with unchanged metadata");
+  }
+  Require(power_pads == 2, "both XT30 on-board power pads must be checked");
+
+  // 反例直接修改 PNG 像素而保持映射不变，证明图像断言能发现不同步及可见残留。
+  QImage shifted(image.size(), image.format());
+  shifted.fill(Qt::transparent);
+  {
+    QPainter painter(&shifted);
+    painter.drawImage(QPoint(10, 0), image);
+  }
+  Require(!RasterOutlineMatches(shifted, radius),
+          "shifted PNG must fail the raster centering check");
+  QImage resized(image.size(), image.format());
+  resized.fill(Qt::transparent);
+  {
+    QPainter painter(&resized);
+    painter.translate(image.width() / 2.0, image.height() / 2.0);
+    painter.scale(0.99, 0.99);
+    painter.translate(-image.width() / 2.0, -image.height() / 2.0);
+    painter.drawImage(QPoint{}, image);
+  }
+  Require(!RasterOutlineMatches(resized, radius),
+          "resized PNG must fail the raster radius check");
+  for (const auto color : {QColor("#c4c1ae"), QColor("#162b31")}) {
+    QImage residue = image;
+    // 此处在板框内且属于原 XT30 包围盒；透明背景检查本身不能检出这种残留。
+    const QPoint point(face == u"front"_s ? 220 : image.width() - 220,
+                       image.height() / 2);
+    {
+      QPainter painter(&residue);
+      painter.fillRect(QRect(point, QSize(12, 12)), color);
+    }
+    Require(
+        !Xt30RegionIsClear(residue, power_region, radius, visible_components),
+        "on-canvas XT30 body/label residue must be rejected");
+  }
+  for (const auto point : {QPoint(500, 180), QPoint(700, 2680)}) {
+    QImage caption = image;
+    {
+      QPainter painter(&caption);
+      painter.setPen(Qt::white);
+      painter.drawText(point, u"old header/footer"_s);
+    }
+    Require(!OutsideBoardIsTransparent(caption, radius, visible_components),
+            "restored subtitle or footer outside the old 64px bands must be "
+            "rejected");
+  }
+}
 
 void VerifyMapping(const Fixture& fixture) {
   Require(fixture.guide.value(u"schema_version"_s).toInt() == 2 &&
@@ -178,50 +412,14 @@ void VerifyMapping(const Fixture& fixture) {
       fixture.guide.value(u"board"_s).toObject().value(u"faces"_s).toObject();
   for (auto it = faces.begin(); it != faces.end(); ++it) {
     const auto face = it.value().toObject();
-    QImage image(u":/hardware-guide/"_s + face.value(u"asset"_s).toString());
+    const QImage image =
+        QImage(u":/hardware-guide/"_s + face.value(u"asset"_s).toString())
+            .convertToFormat(QImage::Format_ARGB32);
     Require(image.size() == QSize(2800, 2800) &&
                 image.width() == face.value(u"width"_s).toInt() &&
                 image.height() == face.value(u"height"_s).toInt(),
             "engineering image dimensions do not match the guide");
-    const auto transparent_band = [&image](int begin, int end) {
-      for (int y = begin; y < end; ++y) {
-        for (int x = 0; x < image.width(); ++x) {
-          if (image.pixelColor(x, y).alpha() != 0) {
-            return false;
-          }
-        }
-      }
-      return true;
-    };
-    Require(image.hasAlphaChannel() && image.pixelColor(0, 0).alpha() == 0 &&
-                transparent_band(0, 64) && transparent_band(2736, 2800),
-            "board background and former header/footer must be transparent");
-    const auto matrix =
-        fixture.map.value(u"projection"_s).toObject().value(it.key()).toArray();
-    const auto power = components.value(u"Power_24V"_s).toObject();
-    const auto point = power.value(u"position_mil"_s).toArray();
-    const QPoint center(qRound(point[0].toDouble() * matrix[0].toDouble() +
-                               matrix[4].toDouble()),
-                        qRound(point[1].toDouble() * matrix[3].toDouble() +
-                               matrix[5].toDouble()));
-    const auto not_visible = [&image](const QPoint& point) {
-      return !image.rect().contains(point) ||
-             image.pixelColor(point).alpha() == 0;
-    };
-    Require(not_visible(center), "XT30 body must not appear outside the board");
-    for (const auto value : power.value(u"pads"_s).toObject()) {
-      const auto pad = value.toObject();
-      if (pad.value(u"pin"_s).toString() == u"3"_s ||
-          pad.value(u"pin"_s).toString() == u"4"_s) {
-        const auto world = pad.value(u"pcb_mil"_s).toArray();
-        Require(not_visible(
-                    QPoint(qRound(world[0].toDouble() * matrix[0].toDouble() +
-                                  matrix[4].toDouble()),
-                           qRound(world[1].toDouble() * matrix[3].toDouble() +
-                                  matrix[5].toDouble()))),
-                "XT30 off-board mounting pads must not remain visible");
-      }
-    }
+    VerifyRaster(image, fixture.map, it.key());
   }
   for (const auto value : fixture.guide.value(u"tests"_s).toArray()) {
     const auto scene = value.toObject();
