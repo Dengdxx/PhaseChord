@@ -15,6 +15,9 @@ find_package(Qt6 ${phasechord_qt_version} EXACT CONFIG QUIET)
 if(Qt6_FOUND OR CMAKE_CROSSCOMPILING)
     return()
 endif()
+if(phasechord_static_qt)
+    message(FATAL_ERROR "Build the static Qt SDK with desktop/packaging/build-static-qt.ps1 and pass its install directory via CMAKE_PREFIX_PATH.")
+endif()
 
 string(REPLACE "." "" qt_version_id "${phasechord_qt_version}")
 if(WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC"

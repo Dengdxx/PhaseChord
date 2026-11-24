@@ -13,8 +13,96 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  desktop-windows:
+    name: Build standalone Windows workbench
+    if: ${{ !github.event.deleted && startsWith(github.ref, 'refs/tags/desktop/v') }}
+    runs-on: windows-2025
+    permissions:
+      contents: read
+    steps:
+      - name: Check static Qt distribution approval
+        if: ${{ vars.PHASECHORD_STATIC_QT_DISTRIBUTION_APPROVED != 'true' }}
+        shell: pwsh
+        run: throw 'Approve static Qt distribution before publishing a desktop release.'
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Build and check standalone Windows workbench
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS_ROOT=%%I"
+          if not defined VS_ROOT exit /b 1
+          call "%VS_ROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
+          pwsh -NoProfile -File desktop/packaging/build-static-qt.ps1 -Directory "%RUNNER_TEMP%/qt-static" || exit /b 1
+          cd desktop
+          cmake --preset "Desktop Release" "-DCMAKE_PREFIX_PATH=%RUNNER_TEMP%/qt-static/install" || exit /b 1
+          cmake --build --preset "Desktop Release" || exit /b 1
+          pwsh -NoProfile -File packaging/check-windows-release.ps1 -Executable build/release/phasechord.exe -Output "%RUNNER_TEMP%/phasechord-windows-x64.exe" || exit /b 1
+
+      - name: Upload Windows workbench
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: phasechord-windows-x64
+          path: ${{ runner.temp }}/phasechord-windows-x64.exe
+          if-no-files-found: error
+          compression-level: 0
+
+  desktop-linux:
+    name: Build standalone Linux workbench
+    if: ${{ !github.event.deleted && startsWith(github.ref, 'refs/tags/desktop/v') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install LLVM 23 and system dependencies
+        run: |
+          curl --fail --location --silent --show-error --retry 3 \
+            https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/keyrings/phasechord-llvm.asc >/dev/null
+          echo 'deb [signed-by=/etc/apt/keyrings/phasechord-llvm.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main' \
+            | sudo tee /etc/apt/sources.list.d/phasechord-llvm.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-23 lld-23 llvm-23 libgl1-mesa-dev libxkbcommon-dev \
+            libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-render-util0 libxcb-xkb1 \
+            libxkbcommon-x11-0 patchelf xauth xvfb
+
+      - name: Build standalone Linux workbench
+        working-directory: desktop
+        run: |
+          cmake --preset 'Desktop Release'
+          MAKEFLAGS="-j$(nproc)" cmake --build --preset 'Desktop Release'
+          cp build/release/phasechord-linux-x86_64.AppImage "$RUNNER_TEMP/"
+
+      - name: Check isolated Linux AppImage
+        run: |
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          cp "$RUNNER_TEMP/phasechord-linux-x86_64.AppImage" "$scratch/"
+          cd "$scratch"
+          unset LD_LIBRARY_PATH QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH
+          export XDG_CONFIG_HOME="$scratch/config" APPIMAGE_EXTRACT_AND_RUN=1
+          timeout 30s ./phasechord-linux-x86_64.AppImage --cli list | grep '^P6 '
+          QT_QPA_PLATFORM=xcb timeout 30s xvfb-run -a ./phasechord-linux-x86_64.AppImage --gui wave --screenshot wave.png
+          test -s wave.png
+
+      - name: Upload Linux workbench
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: phasechord-linux-x86_64
+          path: ${{ runner.temp }}/phasechord-linux-x86_64.AppImage
+          if-no-files-found: error
+          compression-level: 0
+
   publish:
-    if: ${{ !github.event.deleted }}
+    needs: [desktop-windows, desktop-linux]
+    if: ${{ !cancelled() && !github.event.deleted &&
+      (startsWith(github.ref, 'refs/tags/firmware/v') ||
+       (needs.desktop-windows.result == 'success' && needs.desktop-linux.result == 'success')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -44,7 +132,7 @@ jobs:
           echo "::error::No successful CI run found for $commit"
           exit 1
 
-      - name: Download and publish the matching CI artifact
+      - name: Download and publish the matching artifacts
         shell: bash
         env:
           CI_RUN_ID: ${{ steps.ci.outputs.run_id }}
@@ -53,17 +141,21 @@ jobs:
         run: |
           assets="$RUNNER_TEMP/release-assets"
           mkdir -p "$assets"
+          artifact_run="$CI_RUN_ID"
           case "$TAG_NAME" in
             firmware/v*)
-              artifact=phasechord-stm32g431
+              artifacts=(phasechord-stm32g431)
               files=("$assets"/phasechord.{bin,elf,map})
               ;;
             desktop/v*)
-              artifact=phasechord-windows-x64
-              files=("$assets/phasechord-windows-x64.exe")
+              artifact_run="$GITHUB_RUN_ID"
+              artifacts=(phasechord-windows-x64 phasechord-linux-x86_64)
+              files=("$assets/phasechord-windows-x64.exe" "$assets/phasechord-linux-x86_64.AppImage")
               ;;
           esac
-          gh run download "$CI_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$artifact" --dir "$assets"
+          for artifact in "${artifacts[@]}"; do
+            gh run download "$artifact_run" --repo "$GITHUB_REPOSITORY" --name "$artifact" --dir "$assets"
+          done
           for file in "${files[@]}"; do
             test -s "$file"
           done
@@ -73,5 +165,5 @@ jobs:
             exit 1
           fi
           gh release create --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --notes "Built and tested at commit $CI_COMMIT in [CI run $CI_RUN_ID]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID)." \
+            --notes "Built at commit $CI_COMMIT in [run $artifact_run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$artifact_run) and tested in [CI run $CI_RUN_ID]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID)." \
             -- "$TAG_NAME" "${files[@]}"

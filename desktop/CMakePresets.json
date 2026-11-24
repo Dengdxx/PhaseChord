@@ -2,15 +2,30 @@
     "version": 3,
     "configurePresets": [
         {
-            "name": "Desktop Release",
+            "name": "Desktop Debug",
             "generator": "Ninja",
             "binaryDir": "${sourceDir}/build/desktop",
             "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Release"
+                "CMAKE_BUILD_TYPE": "Debug",
+                "PHASECHORD_RELEASE": "OFF"
+            }
+        },
+        {
+            "name": "Desktop Release",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/build/release",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "PHASECHORD_RELEASE": "ON",
+                "BUILD_TESTING": "OFF"
             }
         }
     ],
     "buildPresets": [
+        {
+            "name": "Desktop Debug",
+            "configurePreset": "Desktop Debug"
+        },
         {
             "name": "Desktop Release",
             "configurePreset": "Desktop Release"

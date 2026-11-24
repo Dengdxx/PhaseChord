@@ -52,43 +52,72 @@ CTest 应报告所有测试通过。按改动选择测试时，查阅[软件验�
 
 ## 构建和部署工作台
 
-### 安装发布包
+### 运行发布版
 
-从目标版本的 CI 构建产物获取 `phasechord-windows-x64`，运行其中的 `phasechord-windows-x64.exe` 安装工作台。运行工作台需要 Microsoft Visual C++ x64 Redistributable。[CI 打包步骤](../.github/workflows/ci.yml)、[Microsoft 下载页](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)
+从项目的 GitHub Releases 下载对应平台的文件：
 
-### 从源码构建
+| 平台 | 文件 | 运行方法 |
+| --- | --- | --- |
+| Windows x64 | `phasechord-windows-x64.exe` | 双击打开；不需要安装 Qt 或 VC++ Redistributable。 |
+| Linux x86-64 | `phasechord-linux-x86_64.AppImage` | 执行 `chmod +x phasechord-linux-x86_64.AppImage`，再运行文件。以 Ubuntu 24.04 为验证环境，需要系统图形运行库和 X11 或 XWayland。没有 FUSE 时，可用 `--appimage-extract-and-run` 启动。 |
+
+Windows 将用户设置保存在 `HKEY_CURRENT_USER\Software\PhaseChord\Workbench`，Linux 保存在 `$XDG_CONFIG_HOME/PhaseChord/Workbench.conf`（默认 `~/.config/PhaseChord/Workbench.conf`）。录波和调试证据保存在用户指定的目录，移动发布文件不会移动这些数据。PCAN 实板通信仍需厂商驱动和 PCAN-Basic；离线页面不需要。
+
+### 构建开发版
+
+日常迭代用动态链接的 `Desktop Debug`。分支提交、PR 和手动运行 CI 都只构建并测试工作台 Debug，不生成发布包。
 
 工作台使用 CMake 3.25 或更高版本和 Ninja。Linux x86-64 还需要 C++ 编译器、`make` 和 Qt 所需的系统开发库。Ubuntu 24.04 的依赖安装命令见 [CI 工作流](../.github/workflows/ci.yml)。
 
-配置时，CMake 查找 Qt 6.12.0。Windows x64 MSVC 和 Linux x86-64 缺少该版本时，CMake 会下载并校验 Qt SDK。默认在首次构建时下载并校验 Qwt 6.3.0 源码，再用 Qt SDK 中的 `qmake` 构建 Release 动态库。下载的依赖缓存在 `desktop/build/desktop/_deps/`。[Qt SDK 配置](../desktop/cmake/QtSdk.cmake)、[Qwt 构建配置](../desktop/cmake/BuildQwt.cmake)
+配置时，CMake 查找 Qt 6.12.0。Windows x64 MSVC 和 Linux x86-64 缺少该版本时，CMake 会下载并校验动态 Qt SDK。默认在首次构建时下载并校验 Qwt 6.3.0 源码，再用 Qt SDK 中的 `qmake` 构建同配置的动态库。下载的依赖缓存在 `desktop/build/desktop/_deps/`。[Qt SDK 配置](../desktop/cmake/QtSdk.cmake)、[Qwt 构建配置](../desktop/cmake/BuildQwt.cmake)
 
 在 Windows 的 x64 开发者 PowerShell 中运行以下命令。Linux 可以使用相同的 preset，在 shell 中用 `cd desktop` 和 `cd ..` 切换目录。
 
 ```powershell
 Push-Location desktop
-cmake --preset "Desktop Release"
-cmake --build --preset "Desktop Release"
+cmake --preset "Desktop Debug"
+cmake --build --preset "Desktop Debug"
 Pop-Location
 ctest --test-dir desktop/build/desktop --output-on-failure --no-tests=error
 ```
 
 要使用本机的 Qt SDK，在配置命令中指定 `-DCMAKE_PREFIX_PATH=QT_SDK_DIR` 或 `-DQt6_DIR=QT_CONFIG_DIR`。将 `QT_SDK_DIR` 替换为 SDK 根目录，`QT_CONFIG_DIR` 替换为 `Qt6Config.cmake` 所在目录。SDK 需包含 `OpenGLWidgets` 模块以构建波形画布。更换 SDK 时可加 `--fresh` 重新配置。已有用同一 Qt SDK 和编译器构建的 Qwt 6.3.0 时，可传入 `-DQwt_ROOT=QWT_INSTALL_DIR`。Windows 上的 Qwt 安装目录应包含头文件、导入库和 DLL。[工作台依赖](../desktop/CMakeLists.txt)
 
-### 部署 Windows 构建
-
-Windows 构建会将 `qwt.dll` 复制到 `desktop/build/desktop/`。将 EXE 和 Qwt DLL 复制到 `desktop/build/workbench/`，再用构建所用 SDK 的 `windeployqt` 部署 Qt DLL 和平台插件。使用单独的运行目录可以避免部署的 DLL 和平台插件影响构建目录中的 CTest。以下 SDK 路径适用于 CMake 自动下载的版本。
+Windows 开发版不必生成 `workbench/`。在当前 PowerShell 将构建所用 SDK 的 `bin` 加入 `PATH` 后，即可从构建目录启动。以下路径适用于 CMake 自动下载的 SDK：
 
 ```powershell
-$qtSdk = 'desktop/build/desktop/_deps/qt-6.12.0/win64_msvc2022_64/sdk'
-New-Item -ItemType Directory -Force -Path desktop/build/workbench | Out-Null
-Copy-Item -Path desktop/build/desktop/phasechord.exe, desktop/build/desktop/qwt.dll -Destination desktop/build/workbench
-& "$qtSdk/bin/windeployqt.exe" --release --no-compiler-runtime --no-translations desktop/build/workbench/phasechord.exe
-./desktop/build/workbench/phasechord.exe --gui wave
+$qtSdk = (Resolve-Path 'desktop/build/desktop/_deps/qt-6.12.0/win64_msvc2022_64/sdk').Path
+$env:Path = "$qtSdk/bin;$env:Path"
+./desktop/build/desktop/phasechord.exe --gui wave
 ```
 
-程序应打开 **波形分析** 页并加载模型录波。也可运行 `./desktop/build/workbench/phasechord.exe --cli list`，在终端查看台架阶段。[工作台操作](../desktop/README.md)
+程序应打开 **波形分析** 页并加载模型录波。也可用 `--cli list` 查看台架阶段。[工作台操作](../desktop/README.md)
 
-若通过 PCAN 做 Windows 实板测试，确认程序旁的 `canbus/` 目录包含 `qtpeakcanbus.dll`。缺少时，从同一 SDK 的 `plugins/canbus/` 复制。[CI 打包步骤](../.github/workflows/ci.yml)
+### 构建发布版
+
+发布构建使用 `desktop/build/release/`。Windows 在 x64 Visual Studio 开发者 PowerShell 中构建静态 Qt SDK，再用它构建工作台：
+
+```powershell
+pwsh -NoProfile -File desktop/packaging/build-static-qt.ps1 -Directory desktop/build/qt-static
+$qtSdk = (Resolve-Path 'desktop/build/qt-static/install').Path
+Push-Location desktop
+cmake --preset "Desktop Release" "-DCMAKE_PREFIX_PATH=$qtSdk"
+cmake --build --preset "Desktop Release"
+pwsh -NoProfile -File packaging/check-windows-release.ps1 -Executable build/release/phasechord.exe -Output build/release/phasechord-windows-x64.exe
+Pop-Location
+```
+
+Linux 发布版使用 LLVM 23（Clang、LLD 和 LLVM 归档工具），工作台及随构建编译的 Qwt 使用 Full LTO，预编译 Qt SDK 保持动态链接。安装[发布工作流使用的工具链和系统依赖](../.github/workflows/release.yml)后，从仓库根目录运行。若 `build/release/` 曾使用其他编译器配置，首次配置时加 `--fresh`。
+
+```sh
+cd desktop
+cmake --preset 'Desktop Release'
+cmake --build --preset 'Desktop Release'
+```
+
+取用 `desktop/build/release/phasechord-linux-x86_64.AppImage`，不要单独分发构建目录中的 ELF。Linux 发布版使用预编译 Qt SDK；若指定 `Qwt_ROOT`，还需在该目录放置 Qwt 的 `COPYING` 文件。
+
+确认目标提交的 CI 通过后，推送 `desktop/v*` 标签。发布工作流为该提交构建并检查 Windows EXE 和 Linux AppImage，再发布这两个文件。对外分发 Windows 静态版前，维护者必须确认 Qt 静态链接许可及相应义务，按所选许可提供必要材料，并在推送标签前将仓库 Actions 变量 `PHASECHORD_STATIC_QT_DISTRIBUTION_APPROVED` 设为 `true`。[发布工作流](../.github/workflows/release.yml)
 
 <a name="在同一窗口索引固件和上位机"></a>
 

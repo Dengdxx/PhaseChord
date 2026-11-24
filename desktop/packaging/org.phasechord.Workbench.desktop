@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=PhaseChord
+Comment=Motor commissioning workbench
+Comment[zh_CN]=电机调试工作台
+Exec=phasechord
+Icon=org.phasechord.Workbench
+Terminal=false
+Categories=Science;Engineering;

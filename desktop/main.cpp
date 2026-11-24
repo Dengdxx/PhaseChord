@@ -44,6 +44,7 @@
 #include <QSerialPortInfo>
 #include <QSettings>
 #include <QStackedWidget>
+#include <QStandardPaths>
 #include <QTabBar>
 #include <QTableWidget>
 #include <QTabWidget>
@@ -233,7 +234,9 @@ class Workbench : public WorkbenchFrame {
     });
     connect(read_trace_, &QPushButton::clicked, this, [this] {
       // 先选父目录再发请求；读取完成后 saveBoardTrace 会在其下新建试验目录。
-      trace_parent_ = QFileDialog::getExistingDirectory(this, u"选择录波保存位置（将新建试验目录）"_s);
+      trace_parent_ = QFileDialog::getExistingDirectory(
+          this, u"选择录波保存位置（将新建试验目录）"_s,
+          QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation));
       if (!trace_parent_.isEmpty()) {
         session_.downloadTrace();
         if (session_.busy()) { footer_->setText(u"正在读取板上已完成的录波…"_s); }
@@ -847,6 +850,7 @@ int main(int argc, char** argv) {
   if (GetConsoleProcessList(&processId, 1) == 1 && processId == GetCurrentProcessId()) { FreeConsole(); }
 #endif
   QApplication app(argc, argv);
+  app.setDesktopFileName(u"org.phasechord.Workbench"_s);
   app.setStyle(u"Fusion"_s);
 #ifdef Q_OS_WIN
   app.setFont(QFont(u"Microsoft YaHei UI"_s, 10));

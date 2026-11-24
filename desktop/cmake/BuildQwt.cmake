@@ -18,7 +18,7 @@ function(phasechord_build_qwt dependency_dir)
         message(FATAL_ERROR "Automatic Qwt builds support Windows and Linux. Set Qwt_ROOT.")
     endif()
 
-    # 通过 qmake 的本地配置入口，只构建工作台使用的 Release 动态库。
+    # Qwt 与工作台共用 Qt SDK 和 MSVC 运行库；Debug 在 Windows 上使用 qwtd。
     set(qwt_options [=[
 CONFIG -= debug debug_and_release build_all
 CONFIG += release
@@ -26,6 +26,14 @@ QWT_CONFIG -= QwtSvg QwtOpenGL
 QWT_INSTALL_HEADERS = "$$(PHASECHORD_QWT_PREFIX)/include"
 QWT_INSTALL_LIBS = "$$(PHASECHORD_QWT_PREFIX)/lib"
 ]=])
+    if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+        string(APPEND qwt_options "CONFIG -= release\nCONFIG += debug\n")
+    endif()
+    if(phasechord_static_qt)
+        string(APPEND qwt_options "QWT_CONFIG -= QwtDll\nQMAKE_CFLAGS_RELEASE ~= s,[-/]MD,-MT,g\nQMAKE_CXXFLAGS_RELEASE ~= s,[-/]MD,-MT,g\n")
+    elseif(PHASECHORD_RELEASE AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        string(APPEND qwt_options "QMAKE_CXXFLAGS += -flto=full\nQMAKE_LFLAGS += -flto=full \"--ld-path=${phasechord_lld}\"\n")
+    endif()
     set(qwt_sha dcb085896c28aaec5518cbc08c0ee2b4e60ada7ac929d82639f6189851a6129a)
     # SDK、编译器或构建选项变化时使用独立的安装目录，避免混用二进制。
     string(SHA256 qwt_build_id "${Qt6_DIR}|${CMAKE_CXX_COMPILER}|${CMAKE_CXX_COMPILER_VERSION}|${qwt_options}|${qwt_sha}")
@@ -37,8 +45,14 @@ QWT_INSTALL_LIBS = "$$(PHASECHORD_QWT_PREFIX)/lib"
 
     set(qwt_include "${qwt_install}/include")
     if(WIN32)
-        set(qwt_library "${qwt_install}/lib/qwt.lib")
-        set(qwt_dll "${qwt_install}/lib/qwt.dll")
+        set(qwt_name qwt)
+        if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+            set(qwt_name qwtd)
+        endif()
+        set(qwt_library "${qwt_install}/lib/${qwt_name}.lib")
+        if(NOT phasechord_static_qt)
+            set(qwt_dll "${qwt_install}/lib/${qwt_name}.dll")
+        endif()
     else()
         set(qwt_library "${qwt_install}/lib/libqwt.so")
     endif()
@@ -65,4 +79,5 @@ QWT_INSTALL_LIBS = "$$(PHASECHORD_QWT_PREFIX)/lib"
     set(QWT_INCLUDE_DIR "${qwt_include}" PARENT_SCOPE)
     set(QWT_LIBRARY "${qwt_library}" PARENT_SCOPE)
     set(QWT_DLL "${qwt_dll}" PARENT_SCOPE)
+    set(QWT_LICENSE "${qwt_prefix}/src/qwt/COPYING" PARENT_SCOPE)
 endfunction()

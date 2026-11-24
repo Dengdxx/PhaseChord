@@ -1,13 +1,48 @@
 cmake_minimum_required(VERSION 3.25)
+option(PHASECHORD_RELEASE "构建用于分发的工作台" OFF)
+if(PHASECHORD_RELEASE AND CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux"
+   AND NOT DEFINED CMAKE_CXX_COMPILER AND NOT CMAKE_TOOLCHAIN_FILE)
+    find_program(CMAKE_CXX_COMPILER NAMES clang++-23 REQUIRED)
+endif()
 project(phasechord_desktop LANGUAGES CXX)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+if(PHASECHORD_RELEASE AND NOT (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+    message(FATAL_ERROR "Desktop Release currently supports Windows and Linux only.")
+endif()
+if(PHASECHORD_RELEASE AND WIN32)
+    if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" OR NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+        message(FATAL_ERROR "Desktop Release requires the x64 MSVC toolchain.")
+    endif()
+    set(phasechord_static_qt ON)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
+elseif(PHASECHORD_RELEASE AND NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+    message(FATAL_ERROR "The Linux AppImage currently supports x86-64 only.")
+elseif(PHASECHORD_RELEASE)
+    if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR NOT CMAKE_CXX_COMPILER_VERSION MATCHES "^23\\.")
+        message(FATAL_ERROR "Linux Desktop Release requires LLVM 23; reconfigure with --fresh after changing compilers.")
+    endif()
+    find_program(phasechord_lld NAMES ld.lld-23 REQUIRED)
+    find_program(phasechord_llvm_ar NAMES llvm-ar-23 REQUIRED)
+    find_program(phasechord_llvm_ranlib NAMES llvm-ranlib-23 REQUIRED)
+    set(CMAKE_AR "${phasechord_llvm_ar}")
+    set(CMAKE_RANLIB "${phasechord_llvm_ranlib}")
+    # CMake 的 Clang IPO 默认使用 Thin LTO；发布版明确使用 Full LTO。
+    add_compile_options(-flto=full)
+    add_link_options(-flto=full "--ld-path=${phasechord_lld}")
+endif()
 
 include(cmake/QtSdk.cmake)
 set(qt_components Widgets SerialPort SerialBus OpenGLWidgets)
-if(NOT Qwt_ROOT)
+if(NOT Qwt_ROOT OR phasechord_static_qt)
     list(APPEND qt_components PrintSupport Concurrent)
 endif()
 find_package(Qt6 ${phasechord_qt_version} EXACT CONFIG REQUIRED COMPONENTS ${qt_components})
+if(phasechord_static_qt)
+    get_target_property(qt_core_type Qt6::Core TYPE)
+    if(NOT qt_core_type STREQUAL "STATIC_LIBRARY")
+        message(FATAL_ERROR "Set Qt6_DIR or CMAKE_PREFIX_PATH to Qt built with -static -static-runtime.")
+    endif()
+endif()
 qt_standard_project_setup()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -27,11 +62,17 @@ if(Qwt_ROOT)
     if(NOT qwt_version_define MATCHES "^[ \t]*#[ \t]*define[ \t]+QWT_VERSION[ \t]+0x060300([ \t]|$)")
         message(FATAL_ERROR "Qwt 6.3.0 is required. Found '${qwt_version_define}' in ${QWT_INCLUDE_DIR}/qwt_global.h.")
     endif()
-    find_library(QWT_LIBRARY NAMES qwt-qt6 qwt PATHS "${Qwt_ROOT}"
+    set(qwt_names qwt-qt6 qwt)
+    if(WIN32 AND CMAKE_BUILD_TYPE STREQUAL "Debug")
+        set(qwt_names qwtd)
+    endif()
+    find_library(QWT_LIBRARY NAMES ${qwt_names} PATHS "${Qwt_ROOT}"
                  PATH_SUFFIXES lib lib64 "lib/${CMAKE_LIBRARY_ARCHITECTURE}"
                  NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH NO_CACHE REQUIRED)
-    if(WIN32)
-        find_file(QWT_DLL qwt.dll PATHS "${Qwt_ROOT}" PATH_SUFFIXES bin lib
+    set(QWT_LICENSE "${Qwt_ROOT}/COPYING")
+    if(WIN32 AND NOT phasechord_static_qt)
+        list(POP_BACK qwt_names qwt_name)
+        find_file(QWT_DLL "${qwt_name}.dll" PATHS "${Qwt_ROOT}" PATH_SUFFIXES bin lib
                   NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH NO_CACHE REQUIRED)
     endif()
 else()
@@ -44,7 +85,9 @@ set_target_properties(Qwt::Qwt PROPERTIES IMPORTED_LOCATION "${QWT_LIBRARY}"
 if(NOT Qwt_ROOT)
     add_dependencies(Qwt::Qwt qwt)
 endif()
-if(WIN32)
+if(phasechord_static_qt)
+    set_property(TARGET Qwt::Qwt PROPERTY INTERFACE_LINK_LIBRARIES "Qt6::PrintSupport;Qt6::Concurrent")
+elseif(WIN32)
     set_property(TARGET Qwt::Qwt PROPERTY INTERFACE_COMPILE_DEFINITIONS QWT_DLL)
 endif()
 
@@ -109,8 +152,30 @@ add_hardware_guide_demo(phasechord)
 if(WIN32)
     target_sources(phasechord PRIVATE workbench.manifest)
     target_link_libraries(phasechord PRIVATE dwmapi)
-    add_custom_command(TARGET phasechord POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${QWT_DLL}" "$<TARGET_FILE_DIR:phasechord>")
+    if(phasechord_static_qt)
+        if(NOT TARGET Qt6::PeakCanBusPlugin)
+            message(FATAL_ERROR "Desktop Release requires Qt built with the PeakCAN plugin.")
+        endif()
+        qt_import_plugins(phasechord INCLUDE Qt6::QWindowsIntegrationPlugin Qt6::PeakCanBusPlugin)
+    else()
+        add_custom_command(TARGET phasechord POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${QWT_DLL}" "$<TARGET_FILE_DIR:phasechord>")
+    endif()
+endif()
+
+if(PHASECHORD_RELEASE AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_program(PHASECHORD_BASH bash REQUIRED)
+    find_program(PHASECHORD_PATCHELF patchelf REQUIRED)
+    get_filename_component(qt_sdk "${Qt6_DIR}/../../.." ABSOLUTE)
+    set(packaging "${CMAKE_CURRENT_SOURCE_DIR}/packaging")
+    set(appimage "${CMAKE_CURRENT_BINARY_DIR}/phasechord-linux-x86_64.AppImage")
+    add_custom_command(OUTPUT "${appimage}"
+        COMMAND "${PHASECHORD_BASH}" "${packaging}/appimage.sh"
+                "$<TARGET_FILE:phasechord>" "${appimage}" "${qt_sdk}" "${QWT_LICENSE}" "${PHASECHORD_PATCHELF}"
+        DEPENDS phasechord "${packaging}/appimage.sh" "${packaging}/AppRun"
+                "${packaging}/org.phasechord.Workbench.desktop" "${packaging}/org.phasechord.Workbench.svg"
+        VERBATIM)
+    add_custom_target(phasechord_appimage ALL DEPENDS "${appimage}")
 endif()
 
 include(CTest)
@@ -171,24 +236,27 @@ if(BUILD_TESTING)
     set_tests_properties(wave_plot wave_analysis wave_xy_plot wave_page appearance hardware_guide
         workbench_gui_wave workbench_gui_appearance workbench_gui_guide PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     if(WIN32)
-        get_filename_component(qwt_bin "${QWT_DLL}" DIRECTORY)
+        if(NOT phasechord_static_qt)
+            get_filename_component(qwt_bin "${QWT_DLL}" DIRECTORY)
+            set(test_dll_paths "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${qwt_bin}")
+        endif()
         add_executable(wave_render_test tests/wave_render_test.cpp)
         target_link_libraries(wave_render_test PRIVATE wave_plot Qt6::OpenGLWidgets)
         add_test(NAME wave_render_fallback COMMAND wave_render_test)
         # Windows GUI 日志默认送往调试器，显式写 stderr 才能让 CTest 保留失败原因。
         set_tests_properties(wave_render_fallback PROPERTIES
             ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1;QT_QPA_PLATFORM=windows;QT_WIDGETS_RHI=1;QT_WIDGETS_RHI_BACKEND=d3d11"
-            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${qwt_bin}"
+            ENVIRONMENT_MODIFICATION "${test_dll_paths}"
             SKIP_RETURN_CODE 77
             # 覆盖基线子进程、回退绘制及 Windows 驱动启动，不能短于内层等待预算。
             TIMEOUT 35)
         add_test(NAME wave_render_startup_budget COMMAND wave_render_test --startup-budget)
         set_tests_properties(wave_render_startup_budget PROPERTIES
             ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1"
-            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${qwt_bin}"
+            ENVIRONMENT_MODIFICATION "${test_dll_paths}"
             TIMEOUT 20)
         set_tests_properties(wave_data wave_export wave_plot wave_analysis wave_xy_plot wave_page appearance workbench_cli native_bench bench_stages identify_mechanics config_workflow cli_regressions commissioning hardware_guide
             workbench_gui_wave workbench_gui_appearance workbench_gui_guide PROPERTIES
-            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${qwt_bin}")
+            ENVIRONMENT_MODIFICATION "${test_dll_paths}")
     endif()
 endif()

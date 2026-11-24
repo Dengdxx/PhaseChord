@@ -13,9 +13,11 @@
 | 工作目录 | 配置 | 构建 |
 | --- | --- | --- |
 | `phasechord/` | `cmake --preset Debug` | `cmake --build --preset Debug` |
-| `desktop/` | `cmake --preset "Desktop Release"` | `cmake --build --preset "Desktop Release"` |
+| `desktop/` | `cmake --preset "Desktop Debug"` | `cmake --build --preset "Desktop Debug"` |
 
-构建优化版固件时，两条固件命令都改用 `Release` 预设。在 Windows 上部署工作台后，从仓库根目录运行 `./desktop/build/workbench/phasechord.exe --cli list` 可离线查看台架试验阶段。[构建与部署](docs/build.md)
+构建优化版固件时，两条固件命令都改用 `Release` 预设。
+
+上位机日常开发和常规 CI 使用动态链接的 `Desktop Debug`。推送 `desktop/v*` 标签时，发布工作流使用 `Desktop Release` 生成 Windows 单 EXE 和 Linux AppImage。[构建与部署](docs/build.md#构建和部署上位机)
 
 ## 代码风格与命名
 

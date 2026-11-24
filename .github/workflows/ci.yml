@@ -82,56 +82,12 @@ jobs:
           for /f "usebackq delims=" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS_ROOT=%%I"
           if not defined VS_ROOT exit /b 1
           call "%VS_ROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
-          cmake --preset "Desktop Release" || exit /b 1
-          cmake --build --preset "Desktop Release" || exit /b 1
+          cmake --preset "Desktop Debug" || exit /b 1
+          cmake --build --preset "Desktop Debug" || exit /b 1
 
       - name: Run workbench tests
         shell: pwsh
         run: ctest --test-dir desktop/build/desktop --output-on-failure --no-tests=error
-
-      - name: Package Windows workbench
-        shell: pwsh
-        run: |
-          $qtConfig = Select-String -LiteralPath 'desktop/build/desktop/CMakeCache.txt' -Pattern '^Qt6_DIR:PATH=(.+)$'
-          $qtRoot = Join-Path $qtConfig.Matches[0].Groups[1].Value '../../..'
-          $package = Join-Path $env:RUNNER_TEMP 'phasechord-windows-x64'
-          New-Item -ItemType Directory -Path $package | Out-Null
-          Copy-Item -Path 'desktop/build/desktop/phasechord.exe', 'desktop/build/desktop/qwt.dll' -Destination $package
-          & "$qtRoot/bin/windeployqt.exe" --release --no-compiler-runtime --no-translations "$package/phasechord.exe"
-          if ($LASTEXITCODE -ne 0) { throw 'windeployqt failed' }
-          New-Item -ItemType Directory -Force -Path "$package/canbus" | Out-Null
-          Copy-Item "$qtRoot/plugins/canbus/qtpeakcanbus.dll" "$package/canbus"
-          Copy-Item 'desktop/build/desktop/_deps/qwt-*/src/qwt/COPYING' "$package/Qwt-LICENSE.txt"
-          Copy-Item "$qtRoot/sbom" $package -Recurse
-          @'
-          Run phasechord.exe. Windows requires the Microsoft Visual C++ x64 Redistributable.
-          https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist
-
-          Qt 6.12.0 source: https://download.qt.io/official_releases/qt/6.12/6.12.0/
-          Qwt 6.3.0 source: https://sourceforge.net/projects/qwt/files/qwt/6.3.0/
-          '@ | Set-Content "$package/README.txt"
-          $nsis = Join-Path $env:RUNNER_TEMP 'nsis-3.12.zip'
-          curl.exe --fail --location --silent --show-error --retry 3 --connect-timeout 15 `
-            --output $nsis 'https://downloads.sourceforge.net/project/nsis/NSIS%203/3.12/nsis-3.12.zip'
-          if ($LASTEXITCODE -ne 0) { throw 'Could not download NSIS' }
-          if ((Get-FileHash -Algorithm SHA256 $nsis).Hash -ne '56581F90DB321581C5381193D796FFFCF2D24B2F8FED2160A6C6A3BAA67F2C4F') {
-            throw 'NSIS SHA-256 mismatch'
-          }
-          Expand-Archive -LiteralPath $nsis -DestinationPath $env:RUNNER_TEMP
-          $env:Path = "$env:RUNNER_TEMP/nsis-3.12;$env:Path"
-          $env:PHASECHORD_PACKAGE_DIR = $package
-          $env:PHASECHORD_PACKAGE_VERSION = git rev-parse --short=12 HEAD
-          if ($LASTEXITCODE -ne 0) { throw 'Could not identify the build commit' }
-          cpack --config desktop/installer/CPackConfig.cmake -B $env:RUNNER_TEMP
-          if ($LASTEXITCODE -ne 0) { throw 'Could not build the Windows installer' }
-
-      - name: Upload Windows workbench
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: phasechord-windows-x64
-          path: ${{ runner.temp }}/phasechord-windows-x64.exe
-          if-no-files-found: error
-          compression-level: 0
 
   desktop-linux:
     name: Build and test Linux workbench
@@ -150,8 +106,8 @@ jobs:
         working-directory: desktop
         shell: bash
         run: |
-          cmake --preset "Desktop Release"
-          MAKEFLAGS="-j$(nproc)" cmake --build --preset "Desktop Release"
+          cmake --preset "Desktop Debug"
+          MAKEFLAGS="-j$(nproc)" cmake --build --preset "Desktop Debug"
 
       - name: Run Linux workbench tests
         run: ctest --test-dir desktop/build/desktop --output-on-failure --no-tests=error
