@@ -34,7 +34,7 @@ ctest --test-dir desktop/build/desktop -R '^(wave_data|wave_export|wave_plot|wav
 | 改动范围 | CTest 名称 | 检查内容 |
 | --- | --- | --- |
 | 波形数据和界面 | `wave_data`、`wave_export`、`wave_plot`、`wave_analysis`、`wave_xy_plot`、`wave_page`、`workbench_gui_wave` | 实时帧解码、缓存回看、录波读写、时基和测量、X–Y 配对、直方计数和 FFT 频点及幅值 |
-| 波形绘制 | `wave_plot`、`wave_render_fallback`（Windows） | 密集曲线的峰谷、断线和虚线，慢帧触发的自动减点及缩放恢复，原生 OpenGL 画布失败后的栅格绘制和游标 |
+| 波形绘制 | `wave_plot`、`wave_render_fallback`、`wave_render_startup_budget`（后两项为 Windows） | 密集曲线的峰谷、断线和虚线，慢帧触发的自动减点及缩放恢复，原生 OpenGL 画布失败后的栅格绘制和游标，以及基线子进程初始化预算 |
 | 自定义配色 | `appearance`、`workbench_gui_appearance`、`wave_plot` | 外观页入口、色轮、色阶、配色保存和换色后的波形视图 |
 | CLI 和台架流程 | `workbench_cli`、`native_bench`、`bench_stages`、`cli_regressions` | 命令入口、模拟串口与 CAN、P0 至 P6 阶段流程、停机和异常处理 |
 | 调试向导 | `commissioning` | 模拟完整流程和结果记录、板卡 UID 与参数核对、校准取消及失联处理 |
@@ -51,7 +51,9 @@ ctest --test-dir desktop/build/desktop -R '^(wave_data|wave_export|wave_plot|wav
 2. 在 **分析** 中选 **频谱**，将 **FFT 点数** 设为 32。保持整段时间窗，应看到频率轴及幅值曲线。切换到 **直方图**，调整 **分箱数**，检查计数分布是否随设置变化。
 3. 在 **横轴** 中选 **Id 电流**，保留 **Iq 电流** 作为可见通道。双击同一 X–Y 分图中的两个样点，检查 ΔX 和 ΔY，随后切回 **时间轴**，检查原时轴上的两轮波形。
 
-离屏测试和 `--screenshot` 使用栅格画布。Windows 上的 `wave_render_fallback` 先确认原生 OpenGL 能绘制，再强制使用 D3D11 合成，检查画布回退到栅格后能绘制波形和读取游标。环境无法使用原生 OpenGL 时，该测试跳过。测量 GPU 绘制性能时，记录点数、通道数和绘制耗时。[绘图后端](../desktop/wave_render.cpp)
+离屏测试和 `--screenshot` 使用栅格画布。Windows 上的 `wave_render_fallback` 先确认原生 OpenGL 能绘制，再强制使用 D3D11 合成，检查画布回退到栅格后能绘制波形和读取游标。环境无法使用原生 OpenGL 时，该测试跳过；CTest 的 `Skipped` 不代表回退路径已验证。Windows GUI 日志会写入 stderr，失败时记录画布、绘制状态、基线进程耗时和游标读数。[回退测试](../desktop/tests/wave_render_test.cpp)
+
+基线子进程最多等待 15 秒，每次绘制轮询最多等待 5 秒，CTest 用 35 秒覆盖完整流程。`wave_render_startup_budget` 单独模拟子进程耗时 6 秒初始化，不需要原生 OpenGL，验证父进程不会过早终止正常子进程。这些时限为 Qt、驱动和事件循环初始化留出预算，不是性能合格阈值。测量 GPU 绘制性能时，另行记录点数、通道数和绘制耗时。[测试注册](../desktop/CMakeLists.txt)、[绘图后端](../desktop/wave_render.cpp)
 
 ## 维护录波演示
 
