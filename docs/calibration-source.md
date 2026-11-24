@@ -4,15 +4,15 @@
 
 ## 快环调用与采样约束
 
-校准期间，轴控制器在每个快环周期向 `Calibration` 提供样本和实际采样间隔，并执行返回的关桥、αβ 电压或位置保持指令。校准进入 `kComplete` 后才可读取结果。取消、超时、电流越界、样本无效或响应不足会终止校准并请求关桥。板层处理硬件 break，轴状态机处理停机和故障锁存。[校准算法](../phasechord/control/calibration.cpp)、[轴状态机](../phasechord/app/axis_controller.cpp)
+校准期间，轴控制器在每个快环周期向 `Calibration` 提供样本和实际采样间隔，并执行返回的关桥、αβ 电压或位置保持指令。校准进入 `kComplete` 后才可读取结果。取消、超时、电流越界、样本无效或响应不足会终止校准并请求关桥。板层处理硬件 break，轴状态机处理停机和故障锁存。[校准算法](../phasechord/src/motor/calibration.cpp)、[轴状态机](../phasechord/src/motor/axis_controller.cpp)
 
 ![校准成功后先关桥，再由前台消费结果并应用到 RAM；取消或失败不发布新结果，Flash 保存必须经过实板复核和人工 save](artifacts/op-calibration-result-boundary.drawio.svg)
 
 [查看原图（SVG，可放大）](artifacts/op-calibration-result-boundary.drawio.svg)
 
-`AxisController::Step` 在完成时关桥并置 `calibration_pending`，`Axis_Poll` 再调用 `ConsumeCalibration` 和 `ApplyConfig`。结果待消费时，新的启动、校准和保存请求会被拒绝。编码器和齿槽表收尾期间已经返回关桥指令，但仍未完成，须继续调用快环，不能以 `kOff` 代替 `kComplete`。[前台调度](../phasechord/app/axis.cpp)、[关桥收尾及结果消费测试](../phasechord/tests/axis_controller_test.cpp)
+`AxisController::Step` 在完成时关桥并置 `calibration_pending`，`Axis_Poll` 再调用 `ConsumeCalibration` 和 `ApplyConfig`。结果待消费时，新的启动、校准和保存请求会被拒绝。编码器和齿槽表收尾期间已经返回关桥指令，但仍未完成，须继续调用快环，不能以 `kOff` 代替 `kComplete`。[前台调度](../phasechord/src/motor/axis.cpp)、[关桥收尾及结果消费测试](../phasechord/tests/motor/axis_controller_test.cpp)
 
-零偏累加、增益标定和运行时电流换算都要求原始码处于 ADC 线性窗内。窗外原始码保留用于诊断，对应电流标为无效。每相校零需要 128 个连续有效样本，无效样本会使该相重新累计。500 ms 内未完成校零的相保留无效标记。`zero` 会先清除板层旧零偏有效位，取消或超时后只采纳已完成相的结果；它是关桥测量，不是 `Calibration` 的带电动作。[测量实现](../phasechord/board/measurement.c)、[板层校零调度](../phasechord/board/g431_io.c)、[零偏与线性窗测试](../phasechord/tests/measurement_test.c)、[线性窗测量](hardware-validation.md#p1-电流采样与编码器)
+零偏累加、增益标定和运行时电流换算都要求原始码处于 ADC 线性窗内。窗外原始码保留用于诊断，对应电流标为无效。每相校零需要 128 个连续有效样本，无效样本会使该相重新累计。500 ms 内未完成校零的相保留无效标记。`zero` 会先清除板层旧零偏有效位，取消或超时后只采纳已完成相的结果；它是关桥测量，不是 `Calibration` 的带电动作。[测量实现](../phasechord/src/board/measurement.c)、[板层校零调度](../phasechord/src/board/g431_io.c)、[零偏与线性窗测试](../phasechord/tests/board/measurement_test.c)、[线性窗测量](hardware-validation.md#p1-电流采样与编码器)
 
 ## 电气参数
 
@@ -28,11 +28,11 @@
 
 ### 相电感
 
-先在半幅电压下建立电流，再以 0.5 ms 半周期在全幅和半幅之间切换，适用于 20、30 和 40 kHz 载波。算法将相邻样点的电流差与同一时段的平均电压配对，拟合 `Vα − R·Iα = L·dIα/dt`。`R` 取已生效的相电阻，`Iα` 取区间两端的梯形均值。固件检查电流变化量、施加的电压和轴速。台架可在限流内调整激励电压，使固定脉宽下的电流变化可分辨。[相电感拟合实现](../phasechord/control/calibration.cpp)
+先在半幅电压下建立电流，再以 0.5 ms 半周期在全幅和半幅之间切换，适用于 20、30 和 40 kHz 载波。算法将相邻样点的电流差与同一时段的平均电压配对，拟合 `Vα − R·Iα = L·dIα/dt`。`R` 取已生效的相电阻，`Iα` 取区间两端的梯形均值。固件检查电流变化量、施加的电压和轴速。台架可在限流内调整激励电压，使固定脉宽下的电流变化可分辨。[相电感拟合实现](../phasechord/src/motor/calibration.cpp)
 
 ### 施加电压的估算
 
-`applied_alpha_v` 表示前次与本次电流采样之间的平均电压。区间跨越 PWM 预装载生效点时，按两侧持续时间加权。由已生效的 A/B/C 相占空比和母线电压估算的理想 α 电压为 `Vbus·(2·Da − Db − Dc)/3`。实际死区、驱动压降及采样时序会影响估算，需用波形和限流电源复核。配置的电压幅值限制校准激励，取值受供电、电机和功率级额定值约束。[快环电压估算](../phasechord/app/axis_controller.cpp)
+`applied_alpha_v` 表示前次与本次电流采样之间的平均电压。区间跨越 PWM 预装载生效点时，按两侧持续时间加权。由已生效的 A/B/C 相占空比和母线电压估算的理想 α 电压为 `Vbus·(2·Da − Db − Dc)/3`。实际死区、驱动压降及采样时序会影响估算，需用波形和限流电源复核。配置的电压幅值限制校准激励，取值受供电、电机和功率级额定值约束。[快环电压估算](../phasechord/src/motor/axis_controller.cpp)
 
 ## 编码器与换相
 
@@ -52,4 +52,4 @@
 
 ## 验证
 
-主机测试使用解析 RL 模型、带已知偏置与周期误差的编码器模型，以及带恒定负载与方向摩擦的保持电流模型。检查电气拟合、采样间隔中的电压切换、方向和偏置符号、校正表量化与跨零、齿槽表去均值和跨圈保持，以及取消、超时、无效采样、过流和扫转失步。运行方法见[软件验证](software-validation.md)，测试用例见 [calibration_test.cpp](../phasechord/tests/calibration_test.cpp)。
+主机测试使用解析 RL 模型、带已知偏置与周期误差的编码器模型，以及带恒定负载与方向摩擦的保持电流模型。检查电气拟合、采样间隔中的电压切换、方向和偏置符号、校正表量化与跨零、齿槽表去均值和跨圈保持，以及取消、超时、无效采样、过流和扫转失步。运行方法见[软件验证](software-validation.md)，测试用例见 [calibration_test.cpp](../phasechord/tests/motor/calibration_test.cpp)。

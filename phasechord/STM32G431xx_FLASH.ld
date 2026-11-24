@@ -57,7 +57,7 @@ MEMORY
 {
 RAM (xrw)      : ORIGIN = 0x20000000, LENGTH = 32K
 FLASH (rx)      : ORIGIN = 0x8000000, LENGTH = 124K
-/* 末尾两个 2 KiB 页用于交替写入持久配置。分区边界须与 board/config_flash.c 一致。 */
+/* 末尾两个 2 KiB 页用于交替写入持久配置。分区边界须与 src/config/config_flash.c 一致。 */
 CONFIG (r)     : ORIGIN = 0x801F000, LENGTH = 4K
 }
 

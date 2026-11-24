@@ -1,12 +1,12 @@
 # 位置估计器
 
-位置估计器将 MT6816 的单圈读数展开为机械多圈位置，再预测电流采样时刻和 PWM 生效区间中点的电角度。轴控制器每拍提交编码器观测，并标记读数是否有效且来自本拍。[`position_estimator.hpp`](../phasechord/control/position_estimator.hpp)、[`position_estimator.cpp`](../phasechord/control/position_estimator.cpp)、[固件控制路径](architecture.md)
+位置估计器将 MT6816 的单圈读数展开为机械多圈位置，再预测电流采样时刻和 PWM 生效区间中点的电角度。轴控制器每拍提交编码器观测，并标记读数是否有效且来自本拍。[`position_estimator.hpp`](../phasechord/src/motor/position_estimator.hpp)、[`position_estimator.cpp`](../phasechord/src/motor/position_estimator.cpp)、[固件控制路径](architecture.md)
 
 ![MT6816 观测先定向校正和展开，再经 PLL 输出机械位置与积分速度，并分别预测采样和 PWM 生效区间中点的电角度](artifacts/position-estimation.drawio.svg)
 
 [查看原图（SVG，可放大）](artifacts/position-estimation.drawio.svg)
 
-输入的 `angle_tick` 由轴控制器从第一帧 CS 起点减去 `angle_delay_us` 对应的计数值。图中的 `θ_sample` 和 `θ_pwm` 分别对应输出的 `current_rad` 和 `pwm_rad`。[观测时间戳与调用](../phasechord/app/axis_controller.cpp)
+输入的 `angle_tick` 由轴控制器从第一帧 CS 起点减去 `angle_delay_us` 对应的计数值。图中的 `θ_sample` 和 `θ_pwm` 分别对应输出的 `current_rad` 和 `pwm_rad`。[观测时间戳与调用](../phasechord/src/motor/axis_controller.cpp)
 
 ## 从编码器读数估计机械位置
 
@@ -26,4 +26,4 @@ PLL 与校正表插值改写自 moteus `firmware/v1.2.0`，源码保留 moteus �
 
 分别预测采样和 PWM 生效时刻的相位，可补偿两个时刻之间的转子位移。这里采用了 ODrive 的双时刻相位补偿思路。[ODrive 相位补偿](https://github.com/odriverobotics/ODrive/blob/3a2e4dd1bfbda9e4c534d5c7d8428a99c361e783/Firmware/MotorControl/foc.cpp#L100-L165)、[ODrive MIT 许可](https://github.com/odriverobotics/ODrive/blob/3a2e4dd1bfbda9e4c534d5c7d8428a99c361e783/LICENSE.md)
 
-修改展开、PLL 或时间差计算后，运行 `position_estimator` 和 `axis_controller` 主机测试。实板反馈还受编码器采样延迟和安装误差影响，需用独立角度基准验证。[`position_estimator_test.cpp`](../phasechord/tests/position_estimator_test.cpp)、[软件验证](software-validation.md)、[实板验证](hardware-validation.md)
+修改展开、PLL 或时间差计算后，运行 `position_estimator` 和 `axis_controller` 主机测试。实板反馈还受编码器采样延迟和安装误差影响，需用独立角度基准验证。[`position_estimator_test.cpp`](../phasechord/tests/motor/position_estimator_test.cpp)、[软件验证](software-validation.md)、[实板验证](hardware-validation.md)

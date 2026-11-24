@@ -32,34 +32,33 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 )
 
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
-    board/g431_io.c
-    board/measurement.c
-    board/config_flash.c
-    app/axis.cpp
-    communication/console.c
-    communication/command.c
-    communication/can.c
-    communication/can_protocol.c
+    src/board/g431_io.c
+    src/board/measurement.c
+    src/config/config_flash.c
+    src/motor/axis.cpp
+    src/communication/console.c
+    src/communication/command.c
+    src/communication/can.c
+    src/communication/can_protocol.c
 )
 
-add_subdirectory(control)
-add_subdirectory(app)
+add_subdirectory(src)
 
 # Debug 和 Release 共用 PWM 提交截止窗口，采集、提交和轴控制均优先优化执行时间。
-set_source_files_properties(board/g431_io.c board/measurement.c PROPERTIES
+set_source_files_properties(src/board/g431_io.c src/board/measurement.c PROPERTIES
     COMPILE_OPTIONS "$<$<C_COMPILER_ID:Clang>:-O2>")
 set(fast_loop_optimization "$<$<CXX_COMPILER_ID:Clang>:-O2>")
-set_source_files_properties(app/axis.cpp PROPERTIES COMPILE_OPTIONS "${fast_loop_optimization}")
-set_source_files_properties(app/axis_controller.cpp
+set_source_files_properties(src/motor/axis.cpp PROPERTIES COMPILE_OPTIONS "${fast_loop_optimization}")
+set_source_files_properties(src/motor/axis_controller.cpp
     TARGET_DIRECTORY phasechord_axis PROPERTIES COMPILE_OPTIONS "${fast_loop_optimization}")
-set_source_files_properties(control/position_estimator.cpp
+set_source_files_properties(src/motor/position_estimator.cpp
     TARGET_DIRECTORY phasechord_control PROPERTIES COMPILE_OPTIONS "${fast_loop_optimization}")
-set_source_files_properties(control/servo.cpp TARGET_DIRECTORY phasechord_control PROPERTIES
+set_source_files_properties(src/motor/servo.cpp TARGET_DIRECTORY phasechord_control PROPERTIES
     COMPILE_OPTIONS "$<$<AND:$<CONFIG:Release>,$<CXX_COMPILER_ID:Clang>>:-O2>")
 
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_CURRENT_SOURCE_DIR}/board
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/board
 )
 
 target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE

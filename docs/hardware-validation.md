@@ -15,7 +15,7 @@ P0 至 P6 的实板验收均待执行。首次上板先完成逻辑供电、复�
 
 各分支是本轮的独立选项，编号不会让工具自动进入下一阶段或接通电源。选择功率试验前，先人工确认 P0/P1 的电平和采样结果，以及本轮保护前提。`--power` 只是允许本轮使能输出，不能证明台架安全。P5 的 R/L 要保持轴静止，扫转和补偿对照则要留出运动空间；P6 的 Flash 掉电检查是另行断开主功率的人工试验，不属于图中的 CAN/扫频动作。
 
-阶段入口和权限检查见[试验调度](../desktop/cli/experiment.cpp)，各阶段动作见[阶段实现](../desktop/cli/stages.cpp)。[模拟阶段测试](../desktop/tests/native_bench_test.cpp)检查独立运行、关桥和异常处理，不构成实板验收证据。
+阶段入口和权限检查见[试验调度](../desktop/src/cli/experiment.cpp)，各阶段动作见[阶段实现](../desktop/src/cli/stages.cpp)。[模拟阶段测试](../desktop/tests/cli/native_bench_test.cpp)检查独立运行、关桥和异常处理，不构成实板验收证据。
 
 ## 准备并运行阶段
 
@@ -27,7 +27,7 @@ phasechord.exe --cli run P0 --dry-run
 phasechord.exe --cli ports
 ```
 
-1. 在 `build/` 下复制一份[台架配置示例](../host/bench-profile.example.json)，例如 `build/bench-profile.json`。在 `bench` 下记录本次条件，在对应阶段填写实测目标和判定阈值。`bench` 中的值随结果保存。板上参数需单独写入，并读回确认。[固件参数操作](bringup.md)
+1. 在 `build/` 下复制一份[台架配置示例](../desktop/examples/bench-profile.example.json)，例如 `build/bench-profile.json`。在 `bench` 下记录本次条件，在对应阶段填写实测目标和判定阈值。`bench` 中的值随结果保存。板上参数需单独写入，并读回确认。[固件参数操作](bringup.md)
 2. 关闭占用串口的应用，将示例的 `COM5` 换成板卡端口。保持轴处于 `idle`、`pwm=0`、`armed=0`。每次指定一个尚不存在的输出目录。
 3. 以下以 P0 为例。运行其他阶段时，替换 `P0` 和输出目录名。P0 和 P1 无需 `--power`。P1 会校零，开始前应确认三相实际电流均为零。P2 至 P6 必须加 `--power`，表示允许本次使能输出。P3 至 P6 还可能使电机转动。
 
@@ -60,13 +60,13 @@ phasechord.exe --cli gain --zero build/bench/P1-zero/status.csv --known build/be
 
 `gain` 返回 `gain_a_per_count` 和可用 `command` 发送给板卡的命令。工具要求两段样本的 ADC 码均有效。写入后用独立电流点核对换算值。
 
-支持 `trace_adc` 的固件还可在工作台[实时示波](../desktop/README.md#实时示波)中查看校零前的 A/B/C 相原始码。C 相只在关桥时更新；原始码可见不代表电流换算有效。增益计算仍使用上例的 `status.csv`，阶段录波使用的 `trace arm` 不携带 ADC 扩展。[原始码与有效位实现](../phasechord/app/trace.hpp)、[电流线性窗测试](../phasechord/tests/measurement_test.c)
+支持 `trace_adc` 的固件还可在工作台[实时示波](../desktop/README.md#实时示波)中查看校零前的 A/B/C 相原始码。C 相只在关桥时更新；原始码可见不代表电流换算有效。增益计算仍使用上例的 `status.csv`，阶段录波使用的 `trace arm` 不携带 ADC 扩展。[原始码与有效位实现](../phasechord/src/trace/trace.hpp)、[电流线性窗测试](../phasechord/tests/board/measurement_test.c)
 
 ### P2 PWM 时序与故障关桥
 
 1. 保持电机与功率级隔离。检查逻辑极性后，根据实测母线、电流增益和台架限流设置板上参数和 `trip_current_a`。从中性占空比开始，按 `p2.duties` 选择占空比，再以 `--power` 运行 P2。
 2. 用示波器核对六路互补关系和实际门极死区。确认三相新占空比在同一谷底生效，每个 PWM 周期采样一次。测量采样孔径与模拟前端的建立窗口，记录采样到 PWM 提交的最小余量。
-3. 捕获 P2 注入缺 ADC、缺 SPI、未及时提交和软件 break 时的六路波形，记录关断延迟。确认故障锁存、输出变低。恢复采样后，确认故障依旧锁存。工具在关桥且采样恢复后尝试 `clear`，并在恢复超时内等待固件接受。清除后状态应回到 `idle`，输出保持关闭。串口 `status.fault_tick` 是轴首次锁存故障所用样本的 TIM2 采样计数，实物关断时刻以探头为准。[故障记录实现](../phasechord/app/axis_controller.cpp)、[样本时间戳测试](../phasechord/tests/axis_controller_test.cpp)
+3. 捕获 P2 注入缺 ADC、缺 SPI、未及时提交和软件 break 时的六路波形，记录关断延迟。确认故障锁存、输出变低。恢复采样后，确认故障依旧锁存。工具在关桥且采样恢复后尝试 `clear`，并在恢复超时内等待固件接受。清除后状态应回到 `idle`，输出保持关闭。串口 `status.fault_tick` 是轴首次锁存故障所用样本的 TIM2 采样计数，实物关断时刻以探头为准。[故障记录实现](../phasechord/src/motor/axis_controller.cpp)、[样本时间戳测试](../phasechord/tests/motor/axis_controller_test.cpp)
 4. 在同一隔离台架上，分别用独立模拟激励跨过 COMP1 和 COMP3 的阈值，记录对应的电流及阈值到六路关断的延迟。两比较器检测 A/B 路模拟电压向上越限，其他相位及方向须有独立的保护依据。在无主功率的测试中，还可经调试器确认 HardFault、BusFault 等处理程序清除 MOE 并保持关桥，之后须复位恢复。
 
 ### P3 电流阶跃、限压与停机

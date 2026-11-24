@@ -21,18 +21,18 @@ Pop-Location
 
 ### 烧录和调试板卡
 
-准备 OpenOCD 和 ST-LINK 探针，使用 SWD 连接目标板。烧录和调试前切断功率级供电，按台架接线要求给逻辑部分供电。烧录脚本和 VS Code 共用同一份 [OpenOCD 配置](../phasechord/openocd.cfg)。
+准备 OpenOCD 和 ST-LINK 探针，使用 SWD 连接目标板。烧录和调试前切断功率级供电，按台架接线要求给逻辑部分供电。烧录脚本和 VS Code 共用同一份 [OpenOCD 配置](../phasechord/tools/openocd.cfg)。
 
 烧录 Debug ELF 并校验、复位板卡时，运行以下命令。脚本默认从 `PATH` 查找 OpenOCD，也可以设置 `OPENOCD` 指定其路径。
 
 ```powershell
-./phasechord/ocd.ps1 flash phasechord/build/Debug/phasechord.elf
+./phasechord/tools/ocd.ps1 flash phasechord/build/Debug/phasechord.elf
 ```
 
 脚本成功退出后，通过串口查询固件版本和采样状态。[连接板卡并查询固件](bringup.md)
 
 > [!CAUTION]
-> `./phasechord/ocd.ps1 erase` 会擦除整个主 Flash，包括存放持久化参数的末尾两页。需要保留配置时先备份。[备份与换机](developer-workflow.md#备份与换机)
+> `./phasechord/tools/ocd.ps1 erase` 会擦除整个主 Flash，包括存放持久化参数的末尾两页。需要保留配置时先备份。[备份与换机](developer-workflow.md#备份与换机)
 
 在 VS Code 安装 Cortex-Debug 扩展，在 **运行和调试** 面板选择 **STM32G431CB Debug (ST-LINK)**，按 F5。启动任务会先配置并构建 Debug 固件，再加载 Debug ELF。连接成功后，调试器会运行到 `main`。
 
@@ -134,14 +134,14 @@ cmake --build --preset 'Desktop Release'
 将 LLVM 21 或更新版本的 `clang-format` 和 `clang-tidy` 加入 `PATH`。从仓库根目录检查单个文件，`--dry-run --Werror` 会报告格式差异并在有差异时返回非零状态。要应用格式，将这两个选项换为 `-i`。[格式规则](../.clang-format)、[格式化排除路径](../.clang-format-ignore)
 
 ```powershell
-clang-format --dry-run --Werror phasechord/communication/trace_stream_wire.h
+clang-format --dry-run --Werror phasechord/src/trace/trace_stream_wire.h
 ```
 
 运行 `clang-tidy` 时，用 `-p` 指定该文件对应的构建目录。先配置相应工程。分析工作台代码时，先构建工作台以生成所需的 Qt 头文件。[静态分析规则](../.clang-tidy)
 
 ```powershell
-clang-tidy -p phasechord/build/host-tests phasechord/tests/command_test.c
-clang-tidy -p desktop/build/desktop desktop/wave_data.cpp
+clang-tidy -p phasechord/build/host-tests phasechord/tests/communication/command_test.c
+clang-tidy -p desktop/build/desktop desktop/src/wave/wave_data.cpp
 ```
 
 分析裸机固件时，需要将编译目标和 STArmClang 的运行库路径传给 `clang-tidy`。
@@ -149,5 +149,5 @@ clang-tidy -p desktop/build/desktop desktop/wave_data.cpp
 ```powershell
 $stArmBin = Split-Path -Parent (Get-Command starm-clang).Source
 $stArmRuntime = Join-Path $stArmBin '../lib/clang-runtimes/arm-none-eabi'
-clang-tidy -p phasechord/build/Debug --extra-arg-before=--target=arm-st-none-eabi "--extra-arg=--sysroot=$stArmRuntime" phasechord/board/g431_io.c
+clang-tidy -p phasechord/build/Debug --extra-arg-before=--target=arm-st-none-eabi "--extra-arg=--sysroot=$stArmRuntime" phasechord/src/board/g431_io.c
 ```

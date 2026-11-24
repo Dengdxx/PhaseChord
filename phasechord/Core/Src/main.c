@@ -29,7 +29,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include "app/axis.h"
+#include "motor/axis.h"
 #include "board/g431_io.h"
 /* USER CODE END Includes */
 

@@ -22,8 +22,8 @@
 #include "stm32g4xx_it.h"
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include "board/config_flash.h"
-#include "g431_io.h"
+#include "config/config_flash.h"
+#include "board/g431_io.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/

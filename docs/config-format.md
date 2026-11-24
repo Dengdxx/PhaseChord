@@ -4,7 +4,7 @@
 
 ## 标量顺序与单位
 
-键名除三相偏置和增益外与 `AxisConfig` 成员名一致。表中未标明类型的键为 `float32`，整数参数要求输入整数值。配置通过范围和组合约束检查后，仍需用 `ready` 查询本次动作的运行条件。[默认值](../phasechord/app/config.hpp)、[字段范围与约束](../phasechord/app/config.cpp)
+键名除三相偏置和增益外与 `AxisConfig` 成员名一致。表中未标明类型的键为 `float32`，整数参数要求输入整数值。配置通过范围和组合约束检查后，仍需用 `ready` 查询本次动作的运行条件。[默认值](../phasechord/src/config/config.hpp)、[字段范围与约束](../phasechord/src/config/config.cpp)
 
 修改方向、极对数或换相偏置会清除换相有效位并关闭齿槽补偿，避免继续使用旧相位标定。修改方向时，原坐标下的编码器误差表也会关闭。手工填写实测换相参数时，最后设置 `commutation_calibrated=1`。写入相同值时保留有效状态。
 
@@ -55,11 +55,11 @@
 
 [查看原图（SVG，可放大）](artifacts/data-config-apply.drawio.svg)
 
-快照和上传共用传输暂存区，`cfg snapshot`、`cfg read` 和 `cfg write` 都不改变生效配置。`cfg begin` 要求完整读完当前 RAM 快照且 `revision` 未变；读取默认配置不能代替这份基线。`begin` 和 `apply` 都检查轴处于 IDLE，且校零或校准结果已应用。[传输状态与守卫](../phasechord/app/config_transfer.cpp)、[轴重配条件](../phasechord/app/axis.cpp)
+快照和上传共用传输暂存区，`cfg snapshot`、`cfg read` 和 `cfg write` 都不改变生效配置。`cfg begin` 要求完整读完当前 RAM 快照且 `revision` 未变；读取默认配置不能代替这份基线。`begin` 和 `apply` 都检查轴处于 IDLE，且校零或校准结果已应用。[传输状态与守卫](../phasechord/src/config/config_transfer.cpp)、[轴重配条件](../phasechord/src/motor/axis.cpp)
 
-只有完整记录通过校验并重配成功后，新配置才在 RAM 生效。重配失败时固件尝试恢复原配置，应答会区分恢复成功和失败；再次尝试需重新快照并上传。`cfg abort` 只清暂存，不能撤销已应用的配置。[应用与回滚测试](../phasechord/tests/config_transfer_test.cpp)
+只有完整记录通过校验并重配成功后，新配置才在 RAM 生效。重配失败时固件尝试恢复原配置，应答会区分恢复成功和失败；再次尝试需重新快照并上传。`cfg abort` 只清暂存，不能撤销已应用的配置。[应用与回滚测试](../phasechord/tests/config/config_transfer_test.cpp)
 
-CLI 的 `config restore` 和 `config swap` 未加 `--apply` 时只预览，加上后会上传并全量读回 RAM 核对。若应用应答或读回无法确认，先重新备份核对，不要保存。要保留到下次上电，读回确认后另行执行 `save`。[CLI 应用与读回](../desktop/cli/config.cpp)、[配置流程测试](../desktop/tests/config_workflow_test.cpp)
+CLI 的 `config restore` 和 `config swap` 未加 `--apply` 时只预览，加上后会上传并全量读回 RAM 核对。若应用应答或读回无法确认，先重新备份核对，不要保存。要保留到下次上电，读回确认后另行执行 `save`。[CLI 应用与读回](../desktop/src/cli/config.cpp)、[配置流程测试](../desktop/tests/cli/config_workflow_test.cpp)
 
 ## Flash 持久化
 
@@ -75,11 +75,11 @@ CLI 的 `config restore` 和 `config swap` 未加 `--apply` 时只预览，加�
 
 [查看原图（SVG，可放大）](artifacts/data-config-commit.drawio.svg)
 
-图中假定已有一份有效记录 `n`。旧页和目标页是本次保存的角色，不固定对应第 62 或 63 页。目标页写完提交双字后，仍须通过头部、CRC、参数及序号检查，下一次启动或 `load` 才会选用它；未提交或校验失败时继续加载旧有效页。虚线表示加载器读取的页数据。[双页提交与加载选择](../phasechord/app/config.cpp)、[擦写中断与回退测试](../phasechord/tests/config_test.cpp)
+图中假定已有一份有效记录 `n`。旧页和目标页是本次保存的角色，不固定对应第 62 或 63 页。目标页写完提交双字后，仍须通过头部、CRC、参数及序号检查，下一次启动或 `load` 才会选用它；未提交或校验失败时继续加载旧有效页。虚线表示加载器读取的页数据。[双页提交与加载选择](../phasechord/src/config/config.cpp)、[擦写中断与回退测试](../phasechord/tests/config/config_test.cpp)
 
-`save` 返回失败不保证目标页无效：最后一次编程回调可能报错，但提交标记已经写入。加载器始终以实际读取的完整记录和序号为准。板层拒绝在桥臂仍输出时擦写。[Flash 擦写实现](../phasechord/board/config_flash.c)
+`save` 返回失败不保证目标页无效：最后一次编程回调可能报错，但提交标记已经写入。加载器始终以实际读取的完整记录和序号为准。板层拒绝在桥臂仍输出时擦写。[Flash 擦写实现](../phasechord/src/config/config_flash.c)
 
-读取参数页时，板层从 SRAM 执行单次 Flash 字读取，并短暂屏蔽普通中断。在这次读取中收到 ECCD 且无时钟安全故障时，返回读失败并尝试另一页。断电可能使 ECC 地址信息失真，因此用正在进行的读取判断故障来源。见 [STM32G4 RM0440 §5.3.2 和 §5.3.7](https://www.st.com/resource/en/reference_manual/dm00355726.pdf)、[STM32G431 勘误 ES0431 §2.2.2](https://www.st.com/resource/en/errata_sheet/es0431-stm32g431xx441xx-device-errata-stmicroelectronics.pdf)及[板层 Flash 实现](../phasechord/board/config_flash.c)。
+读取参数页时，板层从 SRAM 执行单次 Flash 字读取，并短暂屏蔽普通中断。在这次读取中收到 ECCD 且无时钟安全故障时，返回读失败并尝试另一页。断电可能使 ECC 地址信息失真，因此用正在进行的读取判断故障来源。见 [STM32G4 RM0440 §5.3.2 和 §5.3.7](https://www.st.com/resource/en/reference_manual/dm00355726.pdf)、[STM32G431 勘误 ES0431 §2.2.2](https://www.st.com/resource/en/errata_sheet/es0431-stm32g431xx441xx-device-errata-stmicroelectronics.pdf)及[板层 Flash 实现](../phasechord/src/config/config_flash.c)。
 
 ### Flash 记录布局
 

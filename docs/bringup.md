@@ -17,7 +17,7 @@
    phasechord.exe --cli command --port COM5 "ready current"
    ```
 
-3. `info` 返回板卡 UID、固件协议版本和时钟。当前固件返回 `"fw": 4`、`"trace_stream": 1` 和 `"trace_adc": 1`。最后一项表示支持三相 ADC 原始码的实时示波扩展。正常空闲时，`status` 显示 `"state": "idle"`、`"pwm": 0` 和 `"armed": 0`。采样持续运行时，`fresh` 为 `1`。用 `current_valid` 和 `encoder_valid` 分别核对电流和编码器数据。[能力与状态回复实现](../phasechord/app/axis.cpp)
+3. `info` 返回板卡 UID、固件协议版本和时钟。当前固件返回 `"fw": 4`、`"trace_stream": 1` 和 `"trace_adc": 1`。最后一项表示支持三相 ADC 原始码的实时示波扩展。正常空闲时，`status` 显示 `"state": "idle"`、`"pwm": 0` 和 `"armed": 0`。采样持续运行时，`fresh` 为 `1`。用 `current_valid` 和 `encoder_valid` 分别核对电流和编码器数据。[能力与状态回复实现](../phasechord/src/motor/axis.cpp)
 4. 读取 `ready current` 的 `ready` 和 `reason`。查询只检查当次前置条件，不使能 PWM，也不代替台架验收。如果 `ready` 为 `false`，`reason` 给出首个阻塞原因。用 `phasechord.exe --cli doctor --port COM5 --for current` 可同时查看板卡状态和处理提示。设置新电机或首次调电流环时，按换机流程完成配置和验证。见[从更换电机到第一次电流阶跃](developer-workflow.md)。
 
 ## 排查连接和故障

@@ -10,21 +10,21 @@
 
 [查看原图（SVG，可放大）](artifacts/firmware-control-path.drawio.svg)
 
-图按执行上下文分组，箭头表示调用或数据交付，双向箭头表示观测与估计结果的交换。虚线为独立保护路径：TIM2 截止检查不依赖下一次 ADC/SPI 完成，硬件 break 无需等待中断即可清除 MOE。直接 PWM 测试和电压式校准绕过图中的伺服计算；开桥、关桥和三相提交仍由板层检查。[采样钩子](../phasechord/app/axis.cpp)、[板层时序与保护](../phasechord/board/g431_io.c)
+图按执行上下文分组，箭头表示调用或数据交付，双向箭头表示观测与估计结果的交换。虚线为独立保护路径：TIM2 截止检查不依赖下一次 ADC/SPI 完成，硬件 break 无需等待中断即可清除 MOE。直接 PWM 测试和电压式校准绕过图中的伺服计算；开桥、关桥和三相提交仍由板层检查。[采样钩子](../phasechord/src/motor/axis.cpp)、[板层时序与保护](../phasechord/src/board/g431_io.c)
 
-1. 上电后，`main` 初始化外设并调用 `Axis_Init`，再在主循环中调用 `Axis_Poll`。串口接收器组装出完整的一行后，调用 `Axis_Command` 解析命令。CAN 路径经 `Axis_CanCommand` 进入同一个轴控制器。[`main.c`](../phasechord/Core/Src/main.c)、[`console.c`](../phasechord/communication/console.c)、[`command.c`](../phasechord/communication/command.c)、[`can.c`](../phasechord/communication/can.c)
-2. 串口命令 `iq` 转为 `kCurrentTarget` 请求。`Dispatch` 在控制锁内取得板层快照，再调用 `AxisController::Request`。轴需已进入电流模式，目标绝对值不得超过 `current_limit_a`。启动电流模式由轴和板层共同检查。[`axis.cpp`](../phasechord/app/axis.cpp)、[`axis_controller.cpp`](../phasechord/app/axis_controller.cpp)
-3. TIM1 触发 A、B 相电流采样，TIM2 捕获采样时刻。ADC 中断路径读取电流和编码器，生成板层快照并调用 `G431_IO_OnSample`。[`g431_io.c`](../phasechord/board/g431_io.c)、[采样与 PWM 时序](hardware-reference.md#采样与-pwm-时序)
+1. 上电后，`main` 初始化外设并调用 `Axis_Init`，再在主循环中调用 `Axis_Poll`。串口接收器组装出完整的一行后，调用 `Axis_Command` 解析命令。CAN 路径经 `Axis_CanCommand` 进入同一个轴控制器。[`main.c`](../phasechord/Core/Src/main.c)、[`console.c`](../phasechord/src/communication/console.c)、[`command.c`](../phasechord/src/communication/command.c)、[`can.c`](../phasechord/src/communication/can.c)
+2. 串口命令 `iq` 转为 `kCurrentTarget` 请求。`Dispatch` 在控制锁内取得板层快照，再调用 `AxisController::Request`。轴需已进入电流模式，目标绝对值不得超过 `current_limit_a`。启动电流模式由轴和板层共同检查。[`axis.cpp`](../phasechord/src/motor/axis.cpp)、[`axis_controller.cpp`](../phasechord/src/motor/axis_controller.cpp)
+3. TIM1 触发 A、B 相电流采样，TIM2 捕获采样时刻。ADC 中断路径读取电流和编码器，生成板层快照并调用 `G431_IO_OnSample`。[`g431_io.c`](../phasechord/src/board/g431_io.c)、[采样与 PWM 时序](hardware-reference.md#采样与-pwm-时序)
 4. `AxisController::Step` 更新位置估计，检查采样和故障，再按 `iq_slew_a_s` 推进电流目标并计算方向性电流限值。`Servo::StepCurrent` 使用采样时刻的角度做 Park 变换，使用 PWM 生效区间中点的角度做逆变换，得到占空比。[位置估计器](position-estimator-source.md)、[伺服模块](servo-source.md)
-5. `G431_IO_OnSample` 请求板层使能、提交 PWM 或关桥。如果板层拒绝使能或提交，轴控制器锁存故障并关桥。TIM2 的截止检查独立于下一次采样，硬件 break 可直接关断 PWM。[`axis.cpp`](../phasechord/app/axis.cpp)、[`g431_io.c`](../phasechord/board/g431_io.c)
+5. `G431_IO_OnSample` 请求板层使能、提交 PWM 或关桥。如果板层拒绝使能或提交，轴控制器锁存故障并关桥。TIM2 的截止检查独立于下一次采样，硬件 break 可直接关断 PWM。[`axis.cpp`](../phasechord/src/motor/axis.cpp)、[`g431_io.c`](../phasechord/src/board/g431_io.c)
 
-启用录波时，采样中断在处理完板层输出后发布样本。前台在控制锁内取走样本，解锁后编码，再通过 UART DMA 发送。固件只保留最新的待发样本，使串口发送落后时也能按原周期运行控制环。命令应答优先。[录波实现](../phasechord/app/trace.hpp)、[串口收发](../phasechord/communication/console.c)、[实时录波协议](protocol.md#实时录波)
+启用录波时，采样中断在处理完板层输出后发布样本。前台在控制锁内取走样本，解锁后编码，再通过 UART DMA 发送。固件只保留最新的待发样本，使串口发送落后时也能按原周期运行控制环。命令应答优先。[录波实现](../phasechord/src/trace/trace.hpp)、[串口收发](../phasechord/src/communication/console.c)、[实时录波协议](protocol.md#实时录波)
 
 ## 运动参考和限流
 
 电流环随 PWM 采样运行。在位置模式中，外环平均每 1 ms 运行一次，按实际间隔积分。启用轨迹时，`move` 以接收命令时的实测位置计算终点，规划从当前参考位置与速度继续加减速。`velocity` 推进位置参考，启用轨迹时按配置限制加减速度。持续跟随误差保护比较实测与规划的位置和速度。
 
-启用软行程后，轴限制位置参考的行程，并在边界禁止向外的 Iq，保留向内返回力矩。启用软速度时，速度从软阈值升至硬超速值的过程中，同向可用电流线性减小。惯量、摩擦和外部力矩前馈共用位置外环的力矩上限。电流环叠加齿槽补偿后应用最终 Iq 限值，电流 PI 按总电压限幅回算。[轴控制器](../phasechord/app/axis_controller.cpp)、[伺服模型与参数口径](servo-source.md)
+启用软行程后，轴限制位置参考的行程，并在边界禁止向外的 Iq，保留向内返回力矩。启用软速度时，速度从软阈值升至硬超速值的过程中，同向可用电流线性减小。惯量、摩擦和外部力矩前馈共用位置外环的力矩上限。电流环叠加齿槽补偿后应用最终 Iq 限值，电流 PI 按总电压限幅回算。[轴控制器](../phasechord/src/motor/axis_controller.cpp)、[伺服模型与参数口径](servo-source.md)
 
 轨迹和跟随误差判据参考了 ODrive 和 moteus 的实现。[ODrive 的限速与限加减速定位](https://github.com/odriverobotics/ODrive/blob/3a2e4dd1bfbda9e4c534d5c7d8428a99c361e783/Firmware/MotorControl/trapTraj.cpp#L18-L88)、[moteus 的跟随误差处理](https://github.com/mjbots/moteus/blob/c412a14f861bdb496618f00f515f25caa35e19ef/fw/bldc_servo_control.h#L1343-L1357)
 
@@ -32,9 +32,9 @@
 
 ### Iq 指令斜坡
 
-在电流模式下，`AxisController::Step` 每拍按 `iq_slew_a_s × dt` 限制 Iq 目标的变化量，参数为零时当拍更新到指令值。停机斜坡从已限幅的 Iq 目标开始，使用独立的 `stop_ramp_a_s`。方向性限流和伺服模块的最终限幅仍在斜坡之后执行。[轴控制器](../phasechord/app/axis_controller.cpp)、[参数参考](config-format.md#标量顺序与单位)
+在电流模式下，`AxisController::Step` 每拍按 `iq_slew_a_s × dt` 限制 Iq 目标的变化量，参数为零时当拍更新到指令值。停机斜坡从已限幅的 Iq 目标开始，使用独立的 `stop_ramp_a_s`。方向性限流和伺服模块的最终限幅仍在斜坡之后执行。[轴控制器](../phasechord/src/motor/axis_controller.cpp)、[参数参考](config-format.md#标量顺序与单位)
 
-主机测试覆盖斜坡、限位、停机和齿槽补偿限幅，闭环模型用于检查电流阶跃。实际 Iq 响应、PWM 波形和保护时间由实板试验测量。[轴控制器测试](../phasechord/tests/axis_controller_test.cpp)、[伺服测试](../phasechord/tests/servo_test.cpp)、[闭环模型测试](../phasechord/tests/servo_plant_test.cpp)、[实板验证](hardware-validation.md)
+主机测试覆盖斜坡、限位、停机和齿槽补偿限幅，闭环模型用于检查电流阶跃。实际 Iq 响应、PWM 波形和保护时间由实板试验测量。[轴控制器测试](../phasechord/tests/motor/axis_controller_test.cpp)、[伺服测试](../phasechord/tests/motor/servo_test.cpp)、[闭环模型测试](../phasechord/tests/motor/servo_plant_test.cpp)、[实板验证](hardware-validation.md)
 
 ## 配置和持久化
 

@@ -50,7 +50,9 @@ PhaseChord FOC 是运行在 STM32G431CBU6 上的单轴电机控制固件，支�
 
 ## 仓库结构
 
-- STM32G431 固件、CubeMX 工程、主机测试和烧录脚本见 [phasechord/](phasechord/)。
-- 工作台 GUI、CLI 和测试见 [desktop/](desktop/)。
-- 台架配置示例和中文诊断提示见 [host/](host/)。
-- 操作、参考和验收文档见 [docs/](docs/)。
+- STM32G431 固件、CubeMX 工程、主机测试和烧录工具见 [phasechord/](phasechord/)。
+- 工作台 GUI、CLI、测试、运行资源和台架配置示例见 [desktop/](desktop/)。
+- 板卡工程源文件见 [hardware/](hardware/)。
+- 操作、参考和验收文档见 [docs/](docs/)，配图与原理图阅读版在 [docs/artifacts/](docs/artifacts/)。
+
+源码、测试和资源的具体归属见[仓库结构](docs/repository-structure.md)。

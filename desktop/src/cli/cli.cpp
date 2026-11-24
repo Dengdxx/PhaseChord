@@ -1,0 +1,421 @@
+/** @file cli.cpp
+ *  @brief 工作台命令行入口与串口收发。
+ */
+
+#include "cli.hpp"
+
+#include <QCommandLineParser>
+#include <QFile>
+#include <QRegularExpression>
+#include <QSerialPortInfo>
+#include <algorithm>
+#include <cmath>
+#include <csignal>
+#include <utility>
+
+#include "wave/wave_stream.hpp"
+
+namespace bench {
+// 信号处理器只能置位；std::signal 上下文里不能做 I/O 或加锁。
+static volatile std::sig_atomic_t interrupted;
+static void interrupt(int) {
+  interrupted = 1;
+}
+void checkInterrupted() {
+  if (interrupted) {
+    fail("Interrupted");
+  }
+}
+
+QString Arguments::require(const QString& key) const {
+  if (get(key).isEmpty()) {
+    throw UsageError(("--" + key + " is required").toStdString());
+  }
+  return get(key);
+}
+double Arguments::numeric(const QString& key, double low, double high) const {
+  bool ok = false;
+  double n = require(key).toDouble(&ok);
+  if (!ok || !std::isfinite(n) || n < low || n > high) {
+    throw UsageError(("Invalid --" + key).toStdString());
+  }
+  return n;
+}
+void Console::open(const QString& name) {
+  // 与固件 USART1 的配置一致；数据位、校验和停止位沿用 QSerialPort 的 8N1 默认值。
+  port_.setPortName(name);
+  port_.setBaudRate(115200);
+  if (!port_.open(QIODevice::ReadWrite)) {
+    fail(name + ": " + port_.errorString());
+  }
+  port_.clear();
+}
+Row Console::exchange(const QString& command, int timeoutMs) {
+  return exchangeLine(port_, command, timeoutMs, collectingTrace_ ? &traceSamples_ : nullptr);
+}
+void Console::beginTraceStream() {
+  traceSamples_.clear();
+  collectingTrace_ = true;
+}
+Rows Console::takeTraceStream() {
+  collectingTrace_ = false;
+  return std::exchange(traceSamples_, {});
+}
+Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs, Rows* samples) {
+  // 中断后仍须尝试清理板上配置暂存和录波流。
+  const bool cleanup = command == "cfg abort" || command == "trace stop";
+  if (!cleanup) {
+    checkInterrupted();
+  }
+  const auto packet = command.toLatin1() + '\n';
+  QElapsedTimer timer;
+  timer.start();
+  auto remaining = [&] { return std::max(0, timeoutMs - int(timer.elapsed())); };
+  if (port.write(packet) != packet.size()) {
+    fail(command + ": write failed");
+  }
+  // 发送队列与接收共用同一计时起点，避免在两段各等一个超时周期。
+  while (port.bytesToWrite() && remaining() > 0) {
+    if (!port.waitForBytesWritten(remaining())) {
+      fail(command + ": " + port.errorString());
+    }
+  }
+  while (remaining() > 0) {
+    if (!cleanup) {
+      checkInterrupted();
+    }
+    if (port.canReadLine()) {
+      // 限长读取仍须得到换行，才算完整的一条回复。
+      const auto line = port.readLine(4097);
+      if (!line.endsWith('\n')) {
+        fail(command + ": response too long");
+      }
+      if (line.startsWith('@')) {
+        if (samples) {
+          if (auto sample = wave::decodeTraceStream(line)) { samples->append(*sample); }
+        }
+        continue;
+      }
+      const auto reply = QJsonValue::fromJson(line);
+      if (!reply.isObject()) {
+        fail(command + ": invalid JSON reply");
+      }
+      return reply.toObject();
+    }
+    // 已超过回复行的长度上限，后续收到换行也无法组成有效回复。
+    if (port.bytesAvailable() > 4096) {
+      fail(command + ": response too long");
+    }
+    if (!port.waitForReadyRead(remaining())) {
+      break;
+    }
+  }
+  fail(command + ": timed out waiting for response");
+}
+bool Console::emergencyStop() {
+  // 前导换行用于结束残留的半行，让 estop 独立成行。写队列未排空时最多等 100 ms。
+  return port_.isOpen() && port_.write("\nestop\n") == 7 &&
+         (!port_.bytesToWrite() || port_.waitForBytesWritten(100)) && !port_.bytesToWrite();
+}
+Row ready(Console& console, const QString& action) {
+  auto r = console.exchange("ready " + action);
+  const auto reason = r["reason"].toString();
+  // 固件 v3 不回显 action；兼容携带该字段的回复，但不能接受其他动作的结果。
+  if (!r["ok"].toBool() || !r["ready"].isBool() || reason.isEmpty() ||
+      (r.contains("action") && r["action"] != action)) {
+    fail("Invalid firmware readiness reply for " + action);
+  }
+  static const Row hints = loadJson(":/ready-hints.zh.json");
+  r["hint"] = hints.value(reason).toString(reason);
+  return r;
+}
+
+// 子命令表的一行：operands 为空格分隔的位置参数名，values/flags 为 --选项名。
+// 选项说明集中在其后的 descriptions，缺项时帮助文本只显示选项名。
+struct Command {
+  QString name, description, operands, values, flags;
+};
+
+static const QList<Command> commands{
+    {"list", "List the P0-P6 bench stages", {}, {}, {}},
+    {"ports", "List serial ports without opening them", {}, {}, {}},
+    {"doctor", "Read device and action readiness", {}, "port for", "json"},
+    {"command", "Send one manual UART command", "LINE", "port", {}},
+    {"analyze", "Calculate trace metrics", "CSV", "tick-hz", {}},
+    {"identify-mechanics", "Fit motor-axis inertia and directional friction from P4 recordings",
+     "CSV...", "kt tick-hz window-ms min-speed min-accel-spread label", {}},
+    {"compare", "Compare matched actions", "BASELINE CANDIDATE", "action-label", {}},
+    {"gain", "Calculate A/count from two captures", {}, "zero known phase amps", {}},
+    {"capture", "Record passive status samples", {}, "port seconds out", {}},
+    {"run", "Run a bench stage", "STAGE", "port profile out can-interface can-channel", "dry-run power"},
+    {"trial cal", "Run one calibration", "KIND", "port timeout-s out", "dry-run power"},
+    {"trial iq-step",
+     "Run a signed current step",
+     {},
+     "port amps hold-s max-iq-error-a max-id-a trace-decimation timeout-s out",
+     "dry-run power"},
+    {"config backup", "Read the board configuration into a new file", "FILE", "port motor assembly", {}},
+    {"config diff", "Compare two saved configurations", "BEFORE AFTER", {}, {}},
+    {"config restore", "Preview or apply a backup", "FILE", "port", "apply"},
+    {"config swap",
+     "Prepare a motor change",
+     {},
+     "port motor assembly previous-motor previous-assembly pole-pairs motor-from backup",
+     "apply"}};
+// 不指定 group 时列出全部命令；trial/config 只列自己的子命令。
+static int help(const QString& group = {}) {
+  print("Usage: phasechord --cli " + (group.isEmpty() ? QString() : group + " ") + "COMMAND [options]");
+  for (const auto& cmd : commands) {
+    if (group.isEmpty() || cmd.name.startsWith(group + " ")) {
+      print("  " + cmd.name.leftJustified(17) + cmd.description);
+    }
+  }
+  return 0;
+}
+
+int runCli(QStringList args) {
+  Console console;
+  return runCli(std::move(args), console);
+}
+int runCli(QStringList args, Console& console) {
+  try {
+    // 信号处理器只置位，在后续命令交换中检查标志。
+    interrupted = 0;
+    std::signal(SIGINT, interrupt);
+    std::signal(SIGTERM, interrupt);
+    if (args.isEmpty() || args.first() == "--help" || args.first() == "-h") {
+      return help();
+    }
+    Arguments a;
+    a.command = args.takeFirst();
+    QString name = a.command;
+    if (name == "trial" || name == "config") {
+      if (args.isEmpty() || args.first() == "--help" || args.first() == "-h") {
+        return help(name);
+      }
+      a.action = args.takeFirst();
+      name += " " + a.action;
+    }
+    const auto cmd =
+        std::find_if(commands.begin(), commands.end(), [&](const Command& c) { return c.name == name; });
+    if (cmd == commands.end()) {
+      throw UsageError(("Unknown command: " + name).toStdString());
+    }
+    QCommandLineParser parser;
+    parser.setApplicationDescription(cmd->description);
+    parser.addHelpOption();
+    // 选项说明按选项名共享；values 与 flags 只决定该命令接受哪些选项。
+    static const QMap<QString, QString> descriptions{
+        {"port", "Serial port, e.g. COM5"},
+        {"for", "Limit diagnosis to one action"},
+        {"kt", "Measured torque constant in N.m per peak dq amp"},
+        {"window-ms", "Minimum integration window in ms (default 20)"},
+        {"min-speed", "Minimum speed magnitude in turns/s (default 0.05)"},
+        {"min-accel-spread", "Minimum within-direction acceleration spread in rad/s² (default 0.5)"},
+        {"label", "Capture label to include (repeatable; default position_forward and position_reverse)"},
+        {"json", "Write the full firmware report as JSON"},
+        {"tick-hz", "Trace timer frequency in Hz (default 170000000)"},
+        {"action-label", "Matching action in both results"},
+        {"zero", "Capture with zero phase current"},
+        {"known", "Capture at the measured reference current"},
+        {"phase", "Measured phase: a, b or c"},
+        {"amps", "Signed phase or step current in amperes"},
+        {"seconds", "Passive capture duration (0, 600] s"},
+        {"out", "New directory for the run artifacts"},
+        {"profile", "JSON bench profile"},
+        {"can-interface", "Optional P6 CAN backend, e.g. pcan"},
+        {"can-channel", "CAN adapter channel, e.g. PCAN_USBBUS1"},
+        {"dry-run", "Show the procedure without opening either transport"},
+        {"power", "Allow powered operation"},
+        {"timeout-s", "Calibration or controlled-stop timeout in seconds"},
+        {"hold-s", "Step hold duration (0.2 to 5 s)"},
+        {"max-iq-error-a", "Zero-current and steady-state tracking tolerance, A"},
+        {"max-id-a", "Maximum recorded absolute Id, A"},
+        {"trace-decimation", "Sample every N cycles (default 16)"},
+        {"motor", "Motor label"},
+        {"assembly", "Assembly label"},
+        {"previous-motor", "Previous motor label"},
+        {"previous-assembly", "Previous assembly label"},
+        {"motor-from", "Take pole pairs, R, L and Kt from this backup"},
+        {"pole-pairs", "Motor pole pairs (1 to 256)"},
+        {"backup", "New backup of the previous configuration"},
+        {"apply", "Apply to RAM and verify by readback"}};
+    const auto value_options = cmd->values.split(' ', Qt::SkipEmptyParts);
+    for (const auto& key : value_options) {
+      parser.addOption({key, descriptions.value(key), key});
+    }
+    for (const auto& key : cmd->flags.split(' ', Qt::SkipEmptyParts)) {
+      parser.addOption(QCommandLineOption(key, descriptions.value(key)));
+    }
+    auto operands = cmd->operands.split(' ', Qt::SkipEmptyParts);
+    for (const auto& arg : operands) {
+      parser.addPositionalArgument(arg, arg);
+    }
+    // QCommandLineParser 需要 argv[0]；占位的程序名随后在帮助文本里改写成 --cli 用法。
+    args.prepend("phasechord --cli " + name);
+    if (!parser.parse(args)) {
+      throw UsageError(parser.errorText().toStdString());
+    }
+    if (parser.isSet("help") || parser.isSet("help-all")) {
+      auto usage = parser.helpText();
+      usage.replace(QRegularExpression("^Usage: [^\\s]+"), "Usage: phasechord --cli " + name);
+      print(usage.trimmed());
+      return 0;
+    }
+    a.positional = parser.positionalArguments();
+    // identify-mechanics 接受任意多个 CSV，其余命令的位置参数数量必须精确匹配。
+    if (name == "identify-mechanics" ? a.positional.isEmpty() : a.positional.size() != operands.size()) {
+      throw UsageError(("Expected " + name + " " + cmd->operands).toStdString());
+    }
+    for (const auto& key : parser.optionNames()) {
+      a.options.insert(key, value_options.contains(key) ? parser.value(key) : QString());
+    }
+    if (a.command == "config") {
+      return runConfig(a, console);
+    }
+    if (a.command == "run" || a.command == "trial" || a.command == "capture") {
+      return runExperiment(a, console);
+    }
+    if (name == "identify-mechanics") {
+      try {
+        printJson(identifyMechanics(a, parser.values("label")));
+      } catch (const std::runtime_error& error) {
+        // 此子命令把无法读取数据或完成拟合也归为用法错误（退出码 2）。
+        throw UsageError(error.what());
+      }
+    } else if (name == "list") {
+      // 只列标题；各阶段的证据项由 run <stage> --dry-run 输出。
+      const auto& stages = stageDescriptions();
+      for (auto it = stages.begin(); it != stages.end(); ++it) {
+        print(it.key() + "  " + it.value().first());
+      }
+    } else if (name == "ports") {
+      const auto ports = QSerialPortInfo::availablePorts();
+      for (const auto& p : ports) {
+        print(p.portName() + "\t" + p.description());
+      }
+      // 未列出端口时提示也走 stdout，退出码仍为 0；提示覆盖最常见的连线与驱动原因。
+      if (ports.isEmpty()) {
+        print("系统未列出串口。请检查 USB 数据线、驱动及设备供电。");
+      }
+    } else if (name == "analyze") {
+      // 按 label 分组计算，默认使用 G431 的 170 MHz。其他时基须通过 --tick-hz 指定。
+      const auto hz = a.has("tick-hz") ? a.numeric("tick-hz", 1, infinity) : 170000000;
+      QMap<QString, Rows> groups;
+      for (const auto& r : loadCsv(a.positional.first())) {
+        if (!r.contains("label")) {
+          fail("CSV requires a label column");
+        }
+        groups[r["label"].toString()].append(r);
+      }
+      Row summary;
+      for (auto it = groups.begin(); it != groups.end(); ++it) {
+        summary[it.key()] = traceMetrics(it.value(), hz);
+      }
+      printJson(summary);
+    } else if (name == "compare") {
+      printJson(compareRuns(a.positional[0], a.positional[1], a.require("action-label")));
+    } else if (name == "gain") {
+      QString phase = a.require("phase");
+      int i = QString("abc").indexOf(phase);
+      if (phase.size() != 1 || i < 0) {
+        throw UsageError("Expected --phase a, b or c");
+      }
+      double amps = a.numeric("amps", -infinity, infinity);
+      double zero = meanRaw(a.require("zero"), i), known = meanRaw(a.require("known"), i);
+      if (amps == 0 || known == zero) {
+        fail("Expected nonzero reference current and distinct ADC means");
+      }
+      // 两次采集的均值差给出有符号 A/count；command 字段可直接粘贴回固件或串口会话。
+      printJson({{"phase", phase},
+                 {"zero_counts", zero},
+                 {"known_counts", known},
+                 {"gain_a_per_count", amps / (known - zero)},
+                 {"command", "gain " + phase + " " + decimal(amps / (known - zero))}});
+    } else if (name == "command") {
+      const auto line = a.positional.first();
+      const auto words = line.simplified().split(' ');
+      // 原始 command 只收单行可打印 ASCII；屏蔽可能使能输出、运动或注入故障的命令，保留只读的 cal status。
+      const bool invalid_char = std::any_of(line.cbegin(), line.cend(), [](QChar ch) {
+        return ch.unicode() < u' ' || ch.unicode() > u'~';
+      });
+      if (line.trimmed().isEmpty() || invalid_char ||
+          (words != QStringList{"cal", "status"} &&
+           QStringList{"start", "iq", "move", "velocity", "torque_ff", "pwm", "cal", "inject"}.contains(
+               words.first().toLower()))) {
+        fail("Expected a single ASCII command; use a bounded run or trial for powered operations");
+      }
+      console.open(a.require("port"));
+      auto reply = console.exchange(line);
+      printJson(reply);
+      // 固件拒绝时以退出码 1 结束，回复本身照常打印供排查。
+      return reply.value("ok") == false;
+    } else {
+      // doctor：先读 info/status；固件协议 v3 起才支持逐动作 ready 查询，旧固件只报告基本状态。
+      QStringList actions{"current", "position", "r", "l", "commutation", "encoder", "cogging"};
+      if (a.has("for")) {
+        if (!actions.contains(a.get("for"))) {
+          throw UsageError("Unknown readiness action");
+        }
+        actions = {a.get("for")};
+      }
+      console.open(a.require("port"));
+      const auto info = console.exchange("info"), status = console.exchange("status");
+      if (!info["ok"].toBool() || !status["state"].isString()) {
+        fail("Invalid info/status reply");
+      }
+      bool supported = value(info, "fw") >= 3;
+      Row checks;
+      if (supported) {
+        for (const auto& action : actions) {
+          checks[action] = ready(console, action);
+        }
+      }
+      if (a.has("json")) {
+        printJson(
+            {{"info", info}, {"status", status}, {"actions", checks}, {"readiness_supported", supported}});
+      } else {
+        print(a.get("port") + " · 固件协议 " + decimal(value(info, "fw")) + " · " +
+              info.value("board_uid").toString("UID 未提供"));
+        const auto pwm = status.contains("pwm") ? (flag(status, "pwm") ? "已启用" : "关闭") : "未报告";
+        print("轴状态 " + status["state"].toString() + " · PWM " + pwm +
+              " · 编码器" + (status["encoder_valid"].toVariant().toBool() ? "有效" : "无有效读数"));
+        // 故障码是固件枚举值，数组下标即码；未知码保留数字并标记“未知”。
+        const QMap<QString, QStringList> faultNames{
+            {"fault",
+             {"无", "板层故障", "采样失效", "编码器失效", "过流", "超速", "命令超时", "控制错误", "标定失败",
+              "急停", "跟随误差"}},
+            {"board_fault", {"无", "ADC", "SPI", "编码器", "超期", "硬件 break"}},
+            {"cal_failure",
+             {"无", "设置无效", "已取消", "超时", "样本无效", "过流", "意外移动", "响应不足"}}};
+        for (const auto* key : {"fault", "board_fault", "cal_failure"}) {
+          if (status.value(key).toInt()) {
+            const int code = status[key].toInt();
+            print(QString("%1=%2 (%3)").arg(key).arg(code).arg(faultNames[key].value(code, "未知")));
+          }
+        }
+        if (!supported) {
+          print("固件不支持按动作查询");
+        }
+        for (const auto& action : actions) {
+          if (checks.contains(action)) {
+            const auto r = checks[action].toObject();
+            print(action.leftJustified(14) +
+                  (r["ready"].toBool() ? QString("就绪")
+                                       : "未就绪 [" + r["reason"].toString() + "] " + r["hint"].toString()));
+          }
+        }
+      }
+      // 指定 --for 时，未就绪或协议版本不支持动作查询都返回 1。
+      return a.has("for") && !checks[a.get("for")].toObject()["ready"].toBool();
+    }
+    return 0;
+  } catch (const UsageError& e) {
+    std::fprintf(stderr, "Usage: %s\n", e.what());
+    return 2;
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "CLI: %s\n", e.what());
+    return 1;
+  }
+}
+}  // namespace bench

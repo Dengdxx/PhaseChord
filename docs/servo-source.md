@@ -1,6 +1,6 @@
 # 伺服控制的数值约定
 
-轴控制器将电流和位置反馈交给伺服模块，由伺服模块计算 Iq 目标和三相占空比。轴控制器检查输出有效性，板级代码负责驱动功率级。[`servo.hpp`](../phasechord/control/servo.hpp)、[`servo.cpp`](../phasechord/control/servo.cpp)、[固件控制路径](architecture.md)
+轴控制器将电流和位置反馈交给伺服模块，由伺服模块计算 Iq 目标和三相占空比。轴控制器检查输出有效性，板级代码负责驱动功率级。[`servo.hpp`](../phasechord/src/motor/servo.hpp)、[`servo.cpp`](../phasechord/src/motor/servo.cpp)、[固件控制路径](architecture.md)
 
 ![Iq 基础目标先叠加齿槽补偿并限幅，实测电流用采样角变换，负 PI 与电压前馈经 dq 限压后用 PWM 中点角调制三相输出](artifacts/current-control-loop.drawio.svg)
 
@@ -24,7 +24,7 @@
 
 ## 验证控制修改
 
-运行 `servo` 检查双时刻角度、限压、积分回算、补偿限流和坏样本恢复。运行 `servo_runtime` 检查死区补偿，运行 `servo_plant` 检查模型闭环响应。实板上的电流、采样窗口和提交截止时间需在台架上测量。[`servo_test.cpp`](../phasechord/tests/servo_test.cpp)、[软件验证](software-validation.md)、[实板验证](hardware-validation.md)
+运行 `servo` 检查双时刻角度、限压、积分回算、补偿限流和坏样本恢复。运行 `servo_runtime` 检查死区补偿，运行 `servo_plant` 检查模型闭环响应。实板上的电流、采样窗口和提交截止时间需在台架上测量。[`servo_test.cpp`](../phasechord/tests/motor/servo_test.cpp)、[软件验证](software-validation.md)、[实板验证](hardware-validation.md)
 
 ## 上游来源
 
