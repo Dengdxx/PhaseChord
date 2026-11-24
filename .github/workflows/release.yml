@@ -72,8 +72,9 @@ jobs:
             | sudo tee /etc/apt/sources.list.d/phasechord-llvm.list >/dev/null
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang-23 lld-23 llvm-23 libgl1-mesa-dev libxkbcommon-dev \
-            libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-render-util0 libxcb-xkb1 \
-            libxkbcommon-x11-0 patchelf xauth xvfb
+            libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxcb-xkb1 \
+            libxkbcommon-x11-0 libglib2.0-0t64 libfontconfig1 libdbus-1-3 libgssapi-krb5-2 \
+            patchelf xauth xvfb
 
       - name: Build standalone Linux workbench
         working-directory: desktop
