@@ -53,6 +53,8 @@
 
 ![完整配置先读回 RAM 快照和 revision，再顺序暂存上传；apply 成功仅改变 RAM，全量读回确认后另行 save](artifacts/data-config-apply.drawio.svg)
 
+[查看原图（SVG，可放大）](artifacts/data-config-apply.drawio.svg)
+
 快照和上传共用传输暂存区，`cfg snapshot`、`cfg read` 和 `cfg write` 都不改变生效配置。`cfg begin` 要求完整读完当前 RAM 快照且 `revision` 未变；读取默认配置不能代替这份基线。`begin` 和 `apply` 都检查轴处于 IDLE，且校零或校准结果已应用。[传输状态与守卫](../phasechord/app/config_transfer.cpp)、[轴重配条件](../phasechord/app/axis.cpp)
 
 只有完整记录通过校验并重配成功后，新配置才在 RAM 生效。重配失败时固件尝试恢复原配置，应答会区分恢复成功和失败；再次尝试需重新快照并上传。`cfg abort` 只清暂存，不能撤销已应用的配置。[应用与回滚测试](../phasechord/tests/config_transfer_test.cpp)
@@ -70,6 +72,8 @@ CLI 的 `config restore` 和 `config swap` 未加 `--apply` 时只预览，加�
 保存要求轴处于 IDLE，并且校准和校零结果已应用。固件关桥并暂停采集，先擦除目标页，再依次写入头部、负载和末尾的提交双字。每次擦除后，各双字只编程一次。若擦写被打断且上一页仍有效，启动时可加载上一份完整配置。擦写后重启采集，使用软行程时需重建机械参考。掉电测试见[硬件验证](hardware-validation.md)。
 
 ![save 擦写另一页并最后写提交双字，旧有效页保持不变；下次加载只有在目标页完整有效且较新时才选用它](artifacts/data-config-commit.drawio.svg)
+
+[查看原图（SVG，可放大）](artifacts/data-config-commit.drawio.svg)
 
 图中假定已有一份有效记录 `n`。旧页和目标页是本次保存的角色，不固定对应第 62 或 63 页。目标页写完提交双字后，仍须通过头部、CRC、参数及序号检查，下一次启动或 `load` 才会选用它；未提交或校验失败时继续加载旧有效页。虚线表示加载器读取的页数据。[双页提交与加载选择](../phasechord/app/config.cpp)、[擦写中断与回退测试](../phasechord/tests/config_test.cpp)
 

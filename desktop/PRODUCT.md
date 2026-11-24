@@ -16,6 +16,8 @@ PhaseChord 是使用 C++、Qt Widgets 和 Qwt 的桌面工作台。台架调试�
 
 ![GUI 状态查询、校零与测 R、录波起停各有边界；配置写入、save 和其他校准在 CLI，硬件引导与板卡无通信](../docs/artifacts/data-workbench-boundaries.drawio.svg)
 
+[查看原图（SVG，可放大）](../docs/artifacts/data-workbench-boundaries.drawio.svg)
+
 **状态详情** 只查询，不因动作已就绪而启动轴。调试向导在操作者逐项确认后可启动校零和相电阻 R 校准，结果仅在 RAM 生效。配置写入、Flash 保存、其他带电校准和台架试验通过 CLI 执行。**波形分析** 只向板卡发出录波起停请求，不下发运动动作；**硬件测试引导** 只读内置素材，不连接硬件、不发起测试。界面应标明读数来自模拟设备、录波文件或实板。
 
 诊断会话与调试任务轮流独占串口。使用 CLI 或其他串口程序前，先在 GUI 断开连接。[页面与串口调度](main.cpp)、[校零与测阻任务](commissioning.cpp)、[实时会话](serial_session.cpp)、[离线引导页](hardware_guide_page.cpp)、[CLI 配置应用](cli/config.cpp)

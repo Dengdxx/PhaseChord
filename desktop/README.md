@@ -4,6 +4,8 @@
 
 ![状态详情只查询，调试向导仅校零和测 R，波形页只起停录波，其他写入与试验交给 CLI；硬件引导只读工程资料](../docs/artifacts/data-workbench-boundaries.drawio.svg)
 
+[查看原图（SVG，可放大）](../docs/artifacts/data-workbench-boundaries.drawio.svg)
+
 状态查询不会启动轴。调试向导在逐项确认后只执行校零和相电阻 R 校准；示波只控制录波起停，回看与分析在本机完成。硬件引导不访问板卡，也不验证实际接线。[任务边界与实现](PRODUCT.md#操作边界)
 
 ## 离线试用
@@ -91,6 +93,8 @@ CPU 绘制时，一段连续时域折线的可见样点数须同时达到 16,384
 4. 点击 **停止示波** 后仍可浏览本次缓存。点击 **录波回放** 返回先前打开的录波，同时结束本次示波会话并清除实时缓存。
 
 ![实时样点从采样中断经过最新待发槽和应答优先 UART DMA，到工作台的已收缓存；显示与分析使用同一窗口的完整样点](../docs/artifacts/data-live-trace.drawio.svg)
+
+[查看原图（SVG，可放大）](../docs/artifacts/data-live-trace.drawio.svg)
 
 工作台以 115200 baud 接收样本，请求每 400 个控制周期采样一次。默认控制频率为 20 kHz 时，约每秒 50 点。固件只保留最新待发样本，命令应答优先，但在传帧会先发完。工作台按板上计数器建立时轴，并在丢样处断线；本机完整缓存指已收到的样点，不补回丢失的点。[实时录波协议](../docs/protocol.md#实时录波)、[串口分流](serial_session.cpp)、[帧校验](wave_stream.cpp)
 

@@ -54,6 +54,8 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 
 ![采样中断只保留最新待发样本，UART DMA 在传帧发完后优先应答，工作台分流并完整缓存已收到的样点](artifacts/data-live-trace.drawio.svg)
 
+[查看原图（SVG，可放大）](artifacts/data-live-trace.drawio.svg)
+
 采样中断按分频发布到一个最新单样本槽，新样本会覆盖尚未取走的旧样本。前台取样后在控制锁外计算 CRC 并编码 Base64。UART DMA 空闲时优先处理命令应答，再取录波帧；已开始发送的帧会发完。[采样与前台取样](../phasechord/app/axis.cpp)、[抽点与编码](../phasechord/app/trace.hpp)、[串口收发](../phasechord/communication/console.c)
 
 发送 `trace stop` 停止录波采集、取消等待触发并清空待发样本，应答中的 `trace` 为 `"stop"`。该命令可重复调用。

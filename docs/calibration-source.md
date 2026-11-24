@@ -8,6 +8,8 @@
 
 ![校准成功后先关桥，再由前台消费结果并应用到 RAM；取消或失败不发布新结果，Flash 保存必须经过实板复核和人工 save](artifacts/op-calibration-result-boundary.drawio.svg)
 
+[查看原图（SVG，可放大）](artifacts/op-calibration-result-boundary.drawio.svg)
+
 `AxisController::Step` 在完成时关桥并置 `calibration_pending`，`Axis_Poll` 再调用 `ConsumeCalibration` 和 `ApplyConfig`。结果待消费时，新的启动、校准和保存请求会被拒绝。编码器和齿槽表收尾期间已经返回关桥指令，但仍未完成，须继续调用快环，不能以 `kOff` 代替 `kComplete`。[前台调度](../phasechord/app/axis.cpp)、[关桥收尾及结果消费测试](../phasechord/tests/axis_controller_test.cpp)
 
 零偏累加、增益标定和运行时电流换算都要求原始码处于 ADC 线性窗内。窗外原始码保留用于诊断，对应电流标为无效。每相校零需要 128 个连续有效样本，无效样本会使该相重新累计。500 ms 内未完成校零的相保留无效标记。`zero` 会先清除板层旧零偏有效位，取消或超时后只采纳已完成相的结果；它是关桥测量，不是 `Calibration` 的带电动作。[测量实现](../phasechord/board/measurement.c)、[板层校零调度](../phasechord/board/g431_io.c)、[零偏与线性窗测试](../phasechord/tests/measurement_test.c)、[线性窗测量](hardware-validation.md#p1-电流采样与编码器)
