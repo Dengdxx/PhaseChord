@@ -1,12 +1,35 @@
 set(phasechord_qt_version 6.12.0)
 
-# 校验官方 SDK 归档。保留下载文件，以便解包中断后重试。
+# 校验并解包官方 SDK 归档，保留已校验的下载文件供解包重试。
+# 传输超时最多重试两次；其他失败立即终止配置，不发布 SDK 完成标记。
 function(phasechord_extract_qt_archive component archive_name sha256 destination)
     set(archive "${qt_sdk_dir}/downloads/${archive_name}")
     message(STATUS "Preparing Qt SDK archive: ${archive_name}")
-    file(DOWNLOAD "${qt_repository}/${component}/${archive_name}" "${archive}"
-        EXPECTED_HASH "SHA256=${sha256}" TLS_VERIFY ON
-        TIMEOUT 300 INACTIVITY_TIMEOUT 30 SHOW_PROGRESS)
+    set(archive_sha "")
+    if(EXISTS "${archive}")
+        file(SHA256 "${archive}" archive_sha)
+    endif()
+    if(NOT archive_sha STREQUAL "${sha256}")
+        foreach(attempt RANGE 1 3)
+            # EXPECTED_HASH 会把传输失败记录为配置错误，重试成功也无法消除；成功后再校验。
+            file(DOWNLOAD "${qt_repository}/${component}/${archive_name}" "${archive}"
+                STATUS download_status TLS_VERIFY ON
+                TIMEOUT 300 INACTIVITY_TIMEOUT 30 SHOW_PROGRESS)
+            list(GET download_status 0 download_code)
+            if(download_code EQUAL 0)
+                break()
+            endif()
+            list(GET download_status 1 download_message)
+            if(NOT download_code EQUAL 28 OR attempt EQUAL 3)
+                message(FATAL_ERROR "Qt SDK download failed: ${archive_name}: ${download_message}")
+            endif()
+            message(STATUS "Qt SDK download timed out; retrying ${archive_name} (${attempt}/2)")
+        endforeach()
+        file(SHA256 "${archive}" archive_sha)
+        if(NOT archive_sha STREQUAL "${sha256}")
+            message(FATAL_ERROR "Qt SDK archive SHA256 mismatch: ${archive_name}: expected ${sha256}, got ${archive_sha}")
+        endif()
+    endif()
     file(ARCHIVE_EXTRACT INPUT "${archive}" DESTINATION "${destination}")
 endfunction()
 
