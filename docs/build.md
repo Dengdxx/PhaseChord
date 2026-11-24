@@ -117,6 +117,8 @@ cmake --build --preset 'Desktop Release'
 
 取用 `desktop/build/release/phasechord-linux-x86_64.AppImage`，不要单独分发构建目录中的 ELF。Linux 发布版使用预编译 Qt SDK；若指定 `Qwt_ROOT`，还需在该目录放置 Qwt 的 `COPYING` 文件。
 
+只需要上位机发布产物时，在私有仓库手动运行 GitHub Actions 的 `Release` 工作流，从运行记录下载 Windows EXE 和 Linux AppImage。手动运行不创建 GitHub Release。
+
 确认目标提交的 CI 通过后，推送 `desktop/v*` 标签。发布工作流为该提交构建并检查 Windows EXE 和 Linux AppImage，再发布这两个文件。对外分发 Windows 静态版前，维护者必须确认 Qt 静态链接许可及相应义务，按所选许可提供必要材料，并在推送标签前将仓库 Actions 变量 `PHASECHORD_STATIC_QT_DISTRIBUTION_APPROVED` 设为 `true`。[发布工作流](../.github/workflows/release.yml)
 
 <a name="在同一窗口索引固件和上位机"></a>
