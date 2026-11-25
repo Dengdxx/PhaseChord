@@ -199,6 +199,7 @@ class MotorBoard : public Console {
 class StreamingMotorBoard : public MotorBoard {
  public:
   bool ended = false;
+  QList<int> traceCycles{0, 400, 1200, 1600, 2000};
   Row exchange(const QString& cmd, int timeout) override {
     if (cmd == "info") {
       auto reply = MotorBoard::exchange(cmd, timeout);
@@ -219,7 +220,7 @@ class StreamingMotorBoard : public MotorBoard {
     require(ended, "host consumed trace before stopping the stream");
     Rows rows;
     // 800 周期样点丢失。停机点用明显不同的电流，防止混入阶跃指标。
-    for (int cycle : {0, 400, 1200, 1600, 2000}) {
+    for (int cycle : traceCycles) {
       rows.append({{"cycle", cycle}, {"tick", cycle * 8500}, {"state", cycle == 2000 ? 5 : 2},
                    {"iq", cycle == 2000 ? 99. : cycle ? target : 0.}, {"iq_ref", target},
                    {"id", 0}, {"da", .4}, {"db", .5}, {"dc", .6}});
@@ -245,7 +246,8 @@ class StageBoard : public MotorBoard {
                  {"electrical_offset_rad", .1},
                  {"commutation_calibrated", 1},
                  {"encoder_correction_scale_turns", .001},
-                 {"cogging_scale_a", .02}};
+                 {"cogging_scale_a", .02},
+                 {"deadtime_comp_v", .01}};
   bool invalidC = false, armedTrace = false, rejectFirstBreakClear = false;
   int polls = 0, fw = 3, fault = 0;
   double position = 0, velocity = 0, escaped = 0, zeroBias = 0;
@@ -308,6 +310,8 @@ class StageBoard : public MotorBoard {
       r["board_fault"] = fault;
       r["fault"] = mode == "fault" ? (canHeartbeat.isValid() ? 6 : 1) : 0;
       r["can_errors"] = 0;
+      r["magnet_errors"] = 0;
+      r["parity_errors"] = 0;
       r["started"] = 1;
       r["config_error"] = 0;
       r["position_whole"] = 0;
@@ -328,6 +332,10 @@ class StageBoard : public MotorBoard {
     }
     if (op == "get" && parameters.contains(arg)) {
       return {{"ok", true}, {"value", parameters[arg]}};
+    }
+    if (op == "set" && parameters.contains(arg)) {
+      parameters[arg] = parts[2].toDouble();
+      return ok;
     }
     if (op == "start") {
       mode = arg;
@@ -616,6 +624,36 @@ void canExchange() {
   }
   require(rejected, "negative CAN acknowledgement accepted");
 }
+void actualSamplingEvidence() {
+  StreamingMotorBoard board;
+  board.traceCycles = {0, 400, 800, 1200, 1600};
+  Experiment b("trial",
+               {{"trial", Row{{"action", "iq-step"},
+                              {"amps", -.25},
+                              {"hold_s", .2},
+                              {"timeout_s", 1},
+                              {"trace_decimation", 400},
+                              {"max_iq_error_a", .02},
+                              {"max_id_a", .02},
+                              {"required_sample_interval_s", .001}}}},
+               board);
+  b.info = board.exchange("info", 500);
+  runTrial(b);
+  const auto evidence = b.actions["iq_negative"].toObject();
+  require(
+      evidence["resolution_limited"] == false && evidence["sample_gaps"] == 0 &&
+          std::abs(evidence["max_sample_interval_s"].toDouble() - .02) < 1e-9 &&
+          evidence["evidence_sufficient"] == false,
+      "actual interval was not checked");
+  require(std::any_of(b.checks.begin(), b.checks.end(),
+                      [](const Row& check) {
+                        return check["name"] == "iq_negative_id_peak" &&
+                               check["status"] == "pending";
+                      }),
+          "undersampled Id peak passed without resolution_limited");
+  require(b.metrics["iq_negative"].toObject()["iq_rise_10_90_s"].isNull(),
+          "undersampled rise time reported");
+}
 void benchRuns(QTemporaryDir& tmp) {
   MotorBoard board;
   // 有界 Iq 阶跃：只启动/停止一次、发送心跳、不触发急停，结果写入 64 点记录。
@@ -684,6 +722,15 @@ void benchRuns(QTemporaryDir& tmp) {
   const auto rates = loadJson(tmp.filePath("rates/result.json"));
   require(rates["result"] == "pending" && rates["metrics"]["rate_40000"]["observed_pwm_hz"] == 40000,
           "P6 status");
+  const auto parameterEvents = rates["events"].toArray();
+  require(std::any_of(parameterEvents.begin(), parameterEvents.end(),
+                      [](const QJsonValue& event) {
+                        return event["parameter"] == "pwm_hz" &&
+                               event["before"] == 20000 &&
+                               event["requested"] == 30000 &&
+                               event["readback"] == 30000;
+                      }),
+          "temporary rate parameter change lacks readback record");
   run.options.remove("power");
   bool refused = false;
   // 未提供 --power 时拒绝运行，且不额外启动轴。
@@ -719,12 +766,88 @@ void watchdogCheck(QTemporaryDir& tmp) {
   require(rateChange > 0 && !axis.calls.first(rateChange).contains("ping"),
           "UART heartbeat masked CAN timeout");
 }
+void singleLeaf(const QString& action) {
+  StageBoard board;
+  Row settings{{"action", action},
+               {"max_zero_noise_a", .01},
+               {"noise_s", 1},
+               {"handturn_s", 3},
+               {"step_a", .1},
+               {"hold_s", .5},
+               {"stop_timeout_s", 1},
+               {"trace_decimation", 16},
+               {"saturation_a", .4},
+               {"max_recovery_error_a", .02},
+               {"max_iq_error_a", .02},
+               {"max_id_a", .02},
+               {"move_turns", .1},
+               {"speed_turns_s", .1},
+               {"max_position_error_turns", .01},
+               {"max_velocity_error_turns_s", .01},
+               {"max_switch_iq_a", .01},
+               {"torque_ff_nm", .01},
+               {"torque_ff_max_travel_turns", .01},
+               {"fault", "spi"},
+               {"pwm_hz", 30000},
+               {"key", "deadtime_comp_v"},
+               {"comparison_speed_turns_s", .1},
+               {"comparison_s", 1}};
+  Experiment b("trial", {{"trial", settings}}, board);
+  b.info = board.exchange("info", 500);
+  if (action.startsWith("can-")) {
+    auto device = std::make_unique<CanBoard>();
+    device->axis = &board;
+    b.can = std::make_unique<CanLink>(std::move(device), 1);
+    b.settings["can_load_s"] = .5;
+  }
+  runTrial(b);
+  require(!b.checks.isEmpty() || !b.metrics.isEmpty(),
+          "single leaf left no checks or metrics: " + action);
+  if (action.startsWith("can-")) {
+    require(!board.calls.contains("clear"),
+            "CAN trial automatically recovered fault");
+    if (action == "can-load") {
+      require(board.mode == "idle", "CAN load ran watchdog test");
+    } else {
+      require(board.mode == "fault", "CAN watchdog did not retain fault");
+    }
+  }
+  if (action == "zero-noise") {
+    require(board.calls.count("zero") == 1 && !b.metrics.contains("handturn"),
+            "zero-noise ran handturn");
+  }
+  if (action == "fault") {
+    require(
+        board.calls.count("inject spi") == 1 && !board.calls.contains("clear"),
+        "fault automatically recovered");
+  }
+  if (action == "pwm") {
+    require(board.calls.filter("pwm ").size() == 1 &&
+                board.calls.filter("inject ").isEmpty(),
+            "PWM ran batch");
+  }
+  if (action == "rate-step") {
+    require(board.calls.contains("set pwm_hz 30000") &&
+                !board.calls.contains("set pwm_hz 40000") &&
+                board.frequency == 20000,
+            "rate-step swept or did not restore");
+  }
+  if (action == "compensation") {
+    require(board.calls.filter("set encoder_correction_enabled").isEmpty(),
+            "comparison changed unrelated algorithm");
+  }
+}
 }  // namespace
 int main(int argc, char** argv) {
   QCoreApplication app(argc, argv);
   try {
     QTemporaryDir tmp;
-    require(tmp.isValid() && argc == 2, "expected test fixture");
+    require(tmp.isValid() && (argc == 2 || argc == 3), "expected test fixture");
+    if (app.arguments().at(1) == "--single") {
+      require(argc == 3, "expected trial action");
+      singleLeaf(app.arguments().at(2));
+      return 0;
+    }
     if (app.arguments().at(1) == "--stages") {
       // --stages 运行阶段与看门狗检查；否则参数是 v2 配置夹具路径。
       stageChecks(tmp);
@@ -734,6 +857,7 @@ int main(int argc, char** argv) {
     configRoundTrip(QString::fromLocal8Bit(argv[1]), tmp);
     canExchange();
     benchRuns(tmp);
+    actualSamplingEvidence();
     return 0;
   } catch (const std::exception& e) {
     std::fprintf(stderr, "%s\n", e.what());

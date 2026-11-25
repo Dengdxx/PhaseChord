@@ -3,6 +3,7 @@
  */
 
 #include <QApplication>
+#include <QComboBox>
 #include <QFile>
 #include <QImage>
 #include <QJsonArray>
@@ -13,6 +14,8 @@
 #include <QPainter>
 #include <QProxyStyle>
 #include <QPushButton>
+#include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
 #include <QVariantAnimation>
 #include <algorithm>
 #include <array>
@@ -563,6 +566,27 @@ int main(int argc, char** argv) {
   page.resize(1100, 650);
   page.show();
   app.processEvents();
+
+  auto* purpose = Find<QComboBox>(page, u"guidePurpose"_s);
+  const QStringList entries{u"首次上板"_s, u"测量指定信号"_s, u"排查异常"_s,
+                            u"继续上次测试"_s, u"已验收板卡换机"_s};
+  Require(purpose->count() == entries.size(), "missing task entry");
+  for (int i = 0; i < entries.size(); ++i) {
+    Require(purpose->itemText(i) == entries[i], "incorrect task entry");
+  }
+
+  auto* tasks = Find<QTreeWidget>(page, u"guideTasks"_s);
+  QTreeWidgetItem* power_task = nullptr;
+  for (QTreeWidgetItemIterator item(tasks); *item; ++item) {
+    if ((*item)->data(0, Qt::UserRole).toString() == u"power.first-dcbus"_s) {
+      power_task = *item;
+    }
+  }
+  Require(power_task &&
+              (power_task->text(0).contains(u"供电"_s) ||
+               power_task->text(0).contains(u"上电"_s)) &&
+              !power_task->text(0).contains(u"P0"_s),
+          "task list must expose first power without requiring a legacy stage");
 
   auto* animation = Find<QVariantAnimation>(page, u"guideAnimation"_s);
   auto* play = Find<QPushButton>(page, u"primary"_s);

@@ -1,0 +1,1022 @@
+/** @file guide_model_test.cpp
+ *  @brief 通过公开目录与会话接口验证安全准入、追加历史及工程候选限制。
+ */
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QJsonDocument>
+#include <QTemporaryDir>
+#include <cstdio>
+#include <cstdlib>
+
+#include "hardware_guide/guide_catalog.hpp"
+#include "hardware_guide/guide_session.hpp"
+
+namespace {
+void Require(bool value, const char* message) {
+  if (!value) {
+    std::fprintf(stderr, "%s\n", message);
+    std::exit(1);
+  }
+}
+QJsonObject Resource(const QString& name) {
+  QFile file(":/guide-data/" + name);
+  Require(file.open(QIODevice::ReadOnly), "resource exists");
+  return QJsonDocument::fromJson(file.readAll()).object();
+}
+void CatalogRejectsUnknownBinding() {
+  auto tasks = Resource("tasks.json");
+  auto list = tasks["tasks"].toArray();
+  auto task = list[0].toObject();
+  task["binding_keys"] = QJsonArray{"unknown-auto-assembly"};
+  list[0] = task;
+  tasks["tasks"] = list;
+  guide::Catalog catalog;
+  Require(
+      !catalog.load(Resource("guide.json"), Resource("components.json"), tasks),
+      "unknown context binding must not silently make evidence permanent");
+  Require(catalog.tasks().isEmpty() && !catalog.errors().isEmpty(),
+          "bad catalog has structured errors, no partial data");
+}
+void CatalogBuiltIn() {
+  guide::Catalog catalog;
+  const bool loaded = catalog.loadBuiltIn();
+  for (const auto& error : catalog.errors()) {
+    std::fprintf(stderr, "%s %s: %s\n", qPrintable(error.code),
+                 qPrintable(error.path), qPrintable(error.message));
+  }
+  Require(loaded, "built-in catalog must load from static QtCore library");
+  Require(catalog.scenes().size() == 7,
+          "four unchanged scenes and three candidates");
+  const auto* scene = catalog.scene("power-dcbus");
+  Require(scene && !scene->precise && !scene->red.contact &&
+              !scene->black.contact && !scene->limitation.isEmpty(),
+          "candidate must never fabricate a precise contact");
+  Require(catalog.scene("logic-power")->precise &&
+              !catalog.scene("logic-power")->hardware_verified,
+          "legacy contacts remain engineering-only");
+  Require(
+      catalog.task("power.first-dcbus")->measurements.size() == 13,
+      "power completion includes five rails, current, six Vgs and safe end");
+  Require(
+      !catalog.task("config.save")->requires.contains("position.small-move"),
+      "current-only save must not require position");
+  Require(catalog.task("cal.rl-reference")->action.isEmpty() &&
+              catalog.task("cal.rl-reference")->measurements[0].related_tasks ==
+                  QStringList{"cal.r"} &&
+              catalog.task("cal.rl-reference")->measurements[1].related_tasks ==
+                  QStringList{"cal.l"},
+          "external R/L card must navigate two separate leaves, never execute "
+          "one action for both");
+  Require(catalog.task("fault.shutdown-delay")->measurements.size() == 4 &&
+              catalog.task("fault.shutdown-delay")->action.isEmpty(),
+          "four external fault traces independently reference leaves");
+  Require(catalog.task("motion.velocity")->measurements.size() == 3 &&
+              catalog.task("motion.velocity")->action.isEmpty(),
+          "positive/negative velocity and mode-switch are independent external "
+          "measurements");
+  Require(catalog.task("algorithm.current-bandwidth")
+              ->parameter_keys.contains("current_bandwidth_hz"),
+          "algorithm binds real firmware parameter keys");
+}
+void CatalogRejectsMissingLeaf() {
+  auto tasks = Resource("tasks.json");
+  auto list = tasks["tasks"].toArray();
+  auto task = list[0].toObject();
+  auto measurements = task["measurements"].toArray();
+  auto m = measurements[0].toObject();
+  m["related_tasks"] = QJsonArray{"nonexistent.leaf"};
+  measurements[0] = m;
+  task["measurements"] = measurements;
+  list[0] = task;
+  tasks["tasks"] = list;
+  guide::Catalog catalog;
+  Require(
+      !catalog.load(Resource("guide.json"), Resource("components.json"), tasks),
+      "external measurement must reference an existing leaf task");
+}
+guide::Catalog ModelCatalog(bool external = false, bool comparison = false,
+                            bool multiple = false, bool fileAnalysis = false,
+                            bool alternatives = false) {
+  auto document = Resource("tasks.json");
+  auto source = document["tasks"].toArray();
+  QJsonObject passive = source[0].toObject();
+  passive["conclusions"] = QJsonArray{"current"};
+  passive["binding_keys"] = QJsonArray{"board_id", "uid", "pcb_revision"};
+  passive["measurements"] =
+      QJsonArray{QJsonObject{{"id", "a"},
+                             {"scene", ""},
+                             {"unit", "A"},
+                             {"criterion", "sample"},
+                             {"description", "模拟外部采样 A"}},
+                 QJsonObject{{"id", "b"},
+                             {"scene", ""},
+                             {"unit", "A"},
+                             {"criterion", "sample"},
+                             {"description", "模拟外部采样 B"}}};
+  passive["criteria"] =
+      QJsonObject{{"sample", QJsonObject{{"kind", "manual"},
+                                         {"approval_key", "sample"},
+                                         {"requires_range", true},
+                                         {"required_interval", true},
+                                         {"required_events", true},
+                                         {"required_attachments", true},
+                                         {"requires_stop", true}}}};
+  passive["prepare"] = QJsonObject{{"manual", QJsonArray{"fixture"}},
+                                   {"device", QJsonArray{}},
+                                   {"approval", QJsonArray{}}};
+  QJsonObject controlled;
+  for (const auto& value : source)
+    if (value.toObject()["id"].toString() == "pwm.single-duty")
+      controlled = value.toObject();
+  controlled["requires"] = QJsonArray{"board.unpowered"};
+  controlled["conclusions"] = QJsonArray{"current"};
+  controlled["binding_keys"] =
+      QJsonArray{"board_id", "uid",    "pcb_revision", "firmware",
+                 "assembly", "supply", "mechanical"};
+  controlled["parameter_keys"] = QJsonArray{"current_limit_a"};
+  controlled["measurements"] = passive["measurements"];
+  controlled["criteria"] = passive["criteria"];
+  controlled["prepare"] = QJsonObject{{"manual", QJsonArray{"fixture"}},
+                                      {"device", QJsonArray{"ready"}},
+                                      {"approval", QJsonArray{"power.entry"}}};
+  if (alternatives) {
+    controlled["requires_any"] =
+        QJsonArray{"commutation.result", "encoder.result"};
+  }
+  QJsonArray modelTasks{passive, controlled};
+  if (alternatives) {
+    for (const auto& id : {"commutation.result", "encoder.result"}) {
+      auto option = passive;
+      option["id"] = id;
+      option["conclusions"] = QJsonArray{};
+      modelTasks.append(option);
+    }
+  }
+  if (external) {
+    QJsonObject reference = passive;
+    reference["id"] = "external.reference";
+    reference["title"] = "模拟外测与对照";
+    reference["measurements"] = QJsonArray{
+        QJsonObject{{"id", "result"},
+                    {"scene", ""},
+                    {"unit", "A"},
+                    {"criterion", "sample"},
+                    {"description", "独立引用实际叶任务 attempt"},
+                    {"related_tasks", QJsonArray{"board.unpowered"}}}};
+    if (multiple) {
+      auto measurements = reference["measurements"].toArray();
+      auto m = measurements[0].toObject();
+      m["id"] = "other-round";
+      measurements.append(m);
+      reference["measurements"] = measurements;
+    }
+    reference["binding_keys"] = controlled["binding_keys"];
+    reference["conclusions"] = QJsonArray{};
+    if (comparison)
+      reference["evidence"] = QJsonObject{
+          {"comparison_pair", true},
+          {"comparison_parameter_keys", QJsonArray{"current_limit_a"}}};
+    modelTasks.append(reference);
+  }
+  if (fileAnalysis) {
+    for (qsizetype i = 0; i < modelTasks.size(); ++i) {
+      auto t = modelTasks[i].toObject();
+      auto criteria = t["criteria"].toObject();
+      auto criterion = criteria["sample"].toObject();
+      criterion["kind"] = "file";
+      criterion["external_measurement"] = false;
+      criteria["sample"] = criterion;
+      t["criteria"] = criteria;
+      modelTasks[i] = t;
+    }
+  }
+  document["tasks"] = modelTasks;
+  guide::Catalog catalog;
+  Require(catalog.load(Resource("guide.json"), Resource("components.json"),
+                       document),
+          "public small catalog fixture");
+  return catalog;
+}
+guide::Context ModelContext(bool simulation = true) {
+  guide::Context c;
+  c.simulation = simulation;
+  c.board_id = "fixture-board";
+  c.uid = "fixture-uid";
+  c.pcb_revision = "fixture-pcb";
+  c.firmware = "fixture-build";
+  c.assembly = {{"motor", "fixture-motor"}, {"encoder", "fixture-encoder"}};
+  c.parameters = {{"current_limit_a", 1.0}, {"unrelated", 5.0}};
+  c.supply = {{"fixture", "limited-supply"}};
+  c.mechanical = {{"fixture", "locked"}};
+  // 以下数值仅为模拟单元测试夹具，绝非硬件阈值。
+  QJsonObject approval{{"approved", true},
+                       {"source", "simulation-fixture"},
+                       {"version", "test-v1"},
+                       {"evidence", QJsonArray{"fixture-approval"}},
+                       {"minimum", 0.0},
+                       {"maximum", 2.0},
+                       {"max_interval_s", 0.001},
+                       {"max_dropped_samples", 0},
+                       {"events", QJsonArray{"edge"}}};
+  c.approvals = {{"sample", approval}, {"power.entry", approval}};
+  return c;
+}
+guide::EvidenceRecord Record(const guide::Context& context,
+                             const QString& attempt, const QString& task,
+                             const QString& measurement) {
+  guide::EvidenceRecord r;
+  r.task_id = task;
+  r.measurement_id = measurement;
+  r.attempt_id = attempt;
+  r.utc = QDateTime::currentDateTimeUtc();
+  r.context = context;
+  r.source = context.simulation ? "simulation" : "manual-hardware";
+  r.instrument = "fixture-instrument";
+  r.probe = "fixture-probe";
+  r.point = "fixture-point";
+  r.reference = "GND";
+  r.reading = 1.0;
+  r.unit = "A";
+  r.approval_key = "sample";
+  r.approval_source = "simulation-fixture";
+  r.approval_version = "test-v1";
+  r.attachments = {"fixture-data.csv"};
+  r.actual_interval_s = 0.0005;
+  r.dropped_samples = 0;
+  r.events = {"edge"};
+  r.stop_confirmed = true;
+  r.verdict = "pass";
+  return r;
+}
+void SessionEvidenceAndRetest() {
+  auto catalog = ModelCatalog();
+  QTemporaryDir directory;
+  auto context = ModelContext();
+  guide::Session session(catalog);
+  QString error;
+  Require(session.create(directory.path(), context, &error),
+          "create evidence fixture");
+  auto attempt = session.startAttempt("board.unpowered", {}, &error);
+  QFile data(session.attemptDirectory(attempt) + "/fixture-data.csv");
+  Require(data.open(QIODevice::WriteOnly), "external fixture attachment");
+  data.write("fixture");
+  data.close();
+  auto a = Record(context, attempt, "board.unpowered", "a");
+  Require(session.appendEvidence(a, &error), "append first measurement");
+  Require(session.evaluateMeasurement("board.unpowered", "a").state ==
+              guide::State::Pass,
+          "sufficient evidence passes one measurement");
+  Require(session.evaluate("board.unpowered").state ==
+              guide::State::PendingEvidence,
+          "one measurement does not pass task");
+  auto b = Record(context, attempt, "board.unpowered", "b");
+  Require(session.appendEvidence(b, &error), "append other measurement");
+  Require(session.evaluate("board.unpowered").state == guide::State::Pass,
+          "all measurements pass");
+  auto retry = session.startAttempt("board.unpowered", "a", &error);
+  QFile retryData(session.attemptDirectory(retry) + "/fixture-data.csv");
+  Require(retryData.open(QIODevice::WriteOnly), "retry attachment");
+  retryData.write("fixture");
+  retryData.close();
+  a = Record(context, retry, "board.unpowered", "a");
+  a.reading = 3.0;
+  Require(session.appendEvidence(a, &error),
+          "append latest failed measurement");
+  Require(session.evaluate("board.unpowered").state == guide::State::Fail,
+          "latest failure cannot be hidden by older pass");
+  Require(session.evaluateMeasurement("board.unpowered", "b").state ==
+              guide::State::Pass,
+          "single measurement retry preserves other evidence");
+  Require(session.attempts().size() == 2, "retest is append-only");
+}
+void Attachment(const guide::Session& session, const QString& attempt) {
+  QFile file(session.attemptDirectory(attempt) + "/fixture-data.csv");
+  Require(file.open(QIODevice::WriteOnly), "fixture raw attachment");
+  file.write("fixture");
+}
+void CompletePassive(guide::Session& session) {
+  QString error;
+  auto attempt = session.startAttempt("board.unpowered", {}, &error);
+  Require(!attempt.isEmpty(), "start passive prerequisite");
+  Attachment(session, attempt);
+  for (const auto& id : {"a", "b"})
+    Require(
+        session.appendEvidence(
+            Record(session.context(), attempt, "board.unpowered", id), &error),
+        "record prerequisite");
+}
+QJsonObject Ready(const guide::Context& context) {
+  return {{"uid", context.uid},
+          {"firmware", context.firmware},
+          {"parameters", context.parameters},
+          {"state", "idle"},
+          {"pwm", 0},
+          {"armed", 0},
+          {"zero_active", 0},
+          {"healthy", true},
+          {"ready", true}};
+}
+void SessionUnknownRecoveryIsDurable() {
+  auto catalog = ModelCatalog();
+  QTemporaryDir directory;
+  auto context = ModelContext();
+  guide::Session session(catalog);
+  QString error;
+  Require(session.create(directory.path(), context, &error),
+          "create recovery fixture");
+  CompletePassive(session);
+  session.confirmPreparation("pwm.single-duty", {"fixture"}, {"ready"});
+  session.setReadback(Ready(context));
+  Require(session.evaluate("pwm.single-duty").action_permitted,
+          "controlled action requires current prerequisites");
+  auto attempt = session.startAttempt("pwm.single-duty", "a", &error);
+  Require(!attempt.isEmpty(), "authorized single controlled attempt");
+  guide::ExecutionRecord unknown;
+  unknown.output_unknown = true;
+  Require(session.finishAttempt(attempt, unknown, &error),
+          "persist communication loss");
+  Require(
+      !session.evaluate("pwm.single-duty").action_permitted &&
+          session.evaluate("pwm.single-duty").state == guide::State::Unknown,
+      "unknown latches, never auto continues");
+  Require(!session.acknowledgeRecovery(&error),
+          "stale/missing readback cannot recover");
+  session.setReadback(Ready(context));
+  Require(session.acknowledgeRecovery(&error),
+          "fresh read-only check plus human recovery");
+  guide::Session restored(catalog);
+  Require(restored.load(directory.path(), &error), "reload recovered session");
+  Require(restored.evaluate("board.unpowered").state == guide::State::Pass,
+          "acknowledged historic unknown must not permanently lock every "
+          "future session");
+  Require(restored.evaluate("pwm.single-duty").state == guide::State::Unknown,
+          "old unknown attempt never becomes a pass");
+  restored.confirmPreparation("pwm.single-duty", {"fixture"}, {"ready"});
+  restored.setReadback(Ready(context));
+  Require(restored.evaluate("pwm.single-duty").action_permitted,
+          "explicit recovered boundary permits a NEW attempt, not automatic "
+          "replay");
+  Require(!restored.startAttempt("pwm.single-duty", "a", &error).isEmpty(),
+          "same task can be deliberately retested after independent recovery");
+}
+void SessionRejectsSimulationApproval() {
+  auto catalog = ModelCatalog();
+  QTemporaryDir directory;
+  auto context = ModelContext(false);
+  auto approval = context.approvals["power.entry"].toObject();
+  approval["source"] = "simulation";
+  context.approvals["power.entry"] = approval;
+  guide::Session rejected(catalog);
+  QString error;
+  Require(!rejected.create(directory.path(), context, &error),
+          "public Session rejects simulation approval in real context");
+  context.simulation = true;
+  guide::Session simulation(catalog);
+  Require(simulation.create(directory.path(), context, &error),
+          "simulation source valid for simulation");
+  context.simulation = false;
+  Require(!simulation.updateContext(context, &error),
+          "cannot convert simulation approval to real context");
+}
+void SessionInterruptedRecoveryWithDifferences() {
+  auto catalog = ModelCatalog();
+  QTemporaryDir directory;
+  auto context = ModelContext();
+  guide::Session session(catalog);
+  QString error;
+  Require(session.create(directory.path(), context, &error),
+          "interrupted create");
+  CompletePassive(session);
+  session.confirmPreparation("pwm.single-duty", {"fixture"}, {"ready"});
+  session.setReadback(Ready(context));
+  const auto id = session.startAttempt("pwm.single-duty", "a", &error);
+  Require(!id.isEmpty(), "interrupted start");
+  guide::Session loaded(catalog);
+  Require(loaded.load(directory.path(), &error), "interrupted reload");
+  auto actual = context;
+  actual.parameters["current_limit_a"] = 1.5;
+  actual.firmware = "actual-new-build";
+  Require(
+      !loaded.updateContext(actual, &error),
+      "unknown differences require explicit fresh recovery, not context text");
+  loaded.setReadback(Ready(actual));
+  Require(
+      loaded.acknowledgeRecovery(&error),
+      "unknown fresh recovery can observe firmware and parameter differences");
+  Require(loaded.context().firmware == actual.firmware &&
+              loaded.context().parameters == actual.parameters &&
+              !loaded.attempts().last().terminal &&
+              loaded.attempts().last().context.firmware == context.firmware,
+          "recovery preserves interrupted attempt and adopts actual context");
+  guide::Session reopened(catalog);
+  Require(reopened.load(directory.path(), &error),
+          "recovery differences reload");
+  Require(reopened.evaluate("board.unpowered").state == guide::State::Pass &&
+              reopened.evaluate("pwm.single-duty").state != guide::State::Pass,
+          "only affected evidence invalidated");
+  reopened.confirmPreparation("pwm.single-duty", {"fixture"}, {"ready"});
+  reopened.setReadback(Ready(actual));
+  Require(!reopened.startAttempt("pwm.single-duty", "a", &error).isEmpty(),
+          "new explicit attempt after recovery, never replay old");
+}
+void SessionExternalReference() {
+  auto catalog = ModelCatalog(true);
+  QTemporaryDir directory;
+  auto context = ModelContext();
+  guide::Session session(catalog);
+  QString error;
+  Require(session.create(directory.path(), context, &error),
+          "create reference fixture");
+  CompletePassive(session);
+  auto related = session.attempts().last().id;
+  guide::ExecutionRecord finished;
+  finished.success = true;
+  finished.stop_confirmed = true;
+  finished.boundary = Ready(context);
+  finished.artifacts = {"run/result.json"};
+  Require(QDir().mkpath(session.attemptDirectory(related) + "/run"),
+          "executor run subdirectory");
+  QFile raw(session.attemptDirectory(related) + "/run/result.json");
+  Require(raw.open(QIODevice::WriteOnly), "legacy raw result");
+  raw.write("{\"legacy\":true}");
+  raw.close();
+  Require(session.finishAttempt(related, finished, &error),
+          "finish referenced leaf");
+  auto attempt = session.startAttempt("external.reference", "result", &error);
+  Attachment(session, attempt);
+  auto record = Record(context, attempt, "external.reference", "result");
+  Require(session.appendEvidence(record, &error),
+          "offline incomplete reference allowed");
+  Require(session.evaluate("external.reference").state ==
+              guide::State::PendingEvidence,
+          "missing actual leaf reference cannot pass external measurement");
+  record.related_attempts = {related};
+  Require(session.appendEvidence(record, &error),
+          "append explicit leaf reference");
+  Require(session.evaluate("external.reference").state == guide::State::Pass,
+          "same-context valid leaf and external evidence pass");
+  guide::Session restored(catalog);
+  Require(restored.load(directory.path(), &error), "reload reference sidecar");
+  Require(
+      restored.attempts().last().evidence.last().related_attempts ==
+              record.related_attempts &&
+          restored.evaluate("external.reference").state == guide::State::Pass,
+      "references survive reload");
+  Require(raw.open(QIODevice::ReadOnly) && raw.readAll() == "{\"legacy\":true}",
+          "session must not rewrite executor raw result");
+}
+void SessionExternalRoundsCannotReuseAttempt() {
+  auto catalog = ModelCatalog(true, false, true);
+  QTemporaryDir directory;
+  auto context = ModelContext();
+  guide::Session session(catalog);
+  QString error;
+  Require(session.create(directory.path(), context, &error),
+          "multiple external rounds");
+  CompletePassive(session);
+  auto leaf = session.attempts().last().id;
+  guide::ExecutionRecord end;
+  end.success = true;
+  end.stop_confirmed = true;
+  end.boundary = Ready(context);
+  end.artifacts = {"run/result.json"};
+  QDir().mkpath(session.attemptDirectory(leaf) + "/run");
+  QFile file(session.attemptDirectory(leaf) + "/run/result.json");
+  Require(file.open(QIODevice::WriteOnly), "round result");
+  file.write("{}");
+  file.close();
+  Require(session.finishAttempt(leaf, end, &error), "round terminal");
+  auto attempt = session.startAttempt("external.reference", {}, &error);
+  Attachment(session, attempt);
+  for (const auto& measurement : {"result", "other-round"}) {
+    auto record = Record(context, attempt, "external.reference", measurement);
+    record.related_attempts = {leaf};
+    Require(session.appendEvidence(record, &error),
+            "record distinct external round");
+  }
+  Require(session.evaluate("external.reference").state != guide::State::Pass,
+          "two independent rounds cannot reuse one leaf attempt");
+}
+void FinishPassive(guide::Session& session, const QString& id) {
+  QString error;
+  Require(QDir().mkpath(session.attemptDirectory(id) + "/run"),
+          "leaf run directory");
+  QFile raw(session.attemptDirectory(id) + "/run/result.json");
+  Require(raw.open(QIODevice::WriteOnly), "leaf result artifact");
+  raw.write("{}");
+  raw.close();
+  guide::ExecutionRecord record;
+  record.success = true;
+  record.stop_confirmed = true;
+  record.boundary = Ready(session.context());
+  record.artifacts = {"run/result.json"};
+  Require(session.finishAttempt(id, record, &error), "leaf terminal result");
+}
+void SessionComparisonEvidence() {
+  auto catalog = ModelCatalog(true, true);
+  QTemporaryDir directory;
+  auto context = ModelContext();
+  auto approval = context.approvals["sample"].toObject();
+  approval["comparison_parameter_keys"] = QJsonArray{"current_limit_a"};
+  context.approvals["sample"] = approval;
+  guide::Session session(catalog);
+  QString error;
+  Require(session.create(directory.path(), context, &error),
+          "create comparison fixture");
+  CompletePassive(session);
+  auto baseline = session.attempts().last().id;
+  FinishPassive(session, baseline);
+  context.parameters["current_limit_a"] = 1.5;
+  Require(session.updateContext(context, &error),
+          "apply external simulated candidate context");
+  CompletePassive(session);
+  auto candidate = session.attempts().last().id;
+  FinishPassive(session, candidate);
+  auto attempt = session.startAttempt("external.reference", "result", &error);
+  Attachment(session, attempt);
+  auto record = Record(context, attempt, "external.reference", "result");
+  record.related_attempts = {baseline, candidate};
+  Require(session.appendEvidence(record, &error), "append comparison evidence");
+  Require(session.evaluate("external.reference").state == guide::State::Pass,
+          "approved same-firmware one-variable comparison can qualify without "
+          "invalidating baseline");
+  auto diff = session.attempts().last().evidence.last().parameter_diff;
+  Require(diff["current_limit_a"].toObject()["baseline"].toDouble() == 1.0 &&
+              diff["current_limit_a"].toObject()["candidate"].toDouble() == 1.5,
+          "record computed actual collected parameter delta");
+  guide::Session restored(catalog);
+  Require(restored.load(directory.path(), &error), "reload comparison");
+  Require(restored.attempts().last().evidence.last().parameter_diff == diff,
+          "computed delta persists");
+  context.parameters["unrelated"] = 6.0;
+  Require(session.updateContext(context, &error),
+          "record confounded condition");
+  Require(
+      session.evaluate("external.reference").state != guide::State::Pass,
+      "unapproved parameter differences cannot qualify as clean comparison");
+  context.parameters["unrelated"] = 5.0;
+  context.firmware = "different-fixture-build";
+  Require(session.updateContext(context, &error),
+          "record a different firmware for offline delta display");
+  CompletePassive(session);
+  auto otherFirmware = session.attempts().last().id;
+  FinishPassive(session, otherFirmware);
+  attempt = session.startAttempt("external.reference", "result", &error);
+  Attachment(session, attempt);
+  record = Record(context, attempt, "external.reference", "result");
+  record.related_attempts = {baseline, otherFirmware};
+  Require(session.appendEvidence(record, &error),
+          "cross-firmware comparison can be recorded offline");
+  Require(
+      !session.attempts().last().evidence.last().parameter_diff.isEmpty() &&
+          session.evaluate("external.reference").state != guide::State::Pass,
+      "cross-firmware delta is readable but not automatically qualified "
+      "without separate version evidence");
+}
+void SessionEvidenceSafetyCases() {
+  auto catalog = ModelCatalog();
+  QTemporaryDir directory;
+  auto context = ModelContext();
+  guide::Session session(catalog);
+  QString error;
+  Require(session.create(directory.path(), context, &error),
+          "safety evidence fixture");
+  CompletePassive(session);
+  auto attempt = session.attempts().last().id;
+  auto record = Record(context, attempt, "board.unpowered", "a");
+  record.actual_interval_s = 0.1;
+  Require(session.appendEvidence(record, &error),
+          "append insufficient actual resolution");
+  Require(session.evaluateMeasurement("board.unpowered", "a").state ==
+              guide::State::PendingEvidence,
+          "insufficient actual sampling resolution cannot pass");
+  record.reading = 3.0;
+  Require(session.appendEvidence(record, &error),
+          "append measured out-of-limit despite insufficient resolution");
+  Require(session.evaluateMeasurement("board.unpowered", "a").state ==
+              guide::State::Fail,
+          "observed limit violation fails even with resolution shortage");
+  record = Record(context, attempt, "board.unpowered", "a");
+  record.dropped_samples = 1;
+  Require(session.appendEvidence(record, &error), "append dropped samples");
+  Require(session.evaluateMeasurement("board.unpowered", "a").state ==
+              guide::State::PendingEvidence,
+          "dropped samples need evidence");
+  record.dropped_samples = 0;
+  record.events = {};
+  Require(session.appendEvidence(record, &error),
+          "append incomplete event coverage");
+  Require(session.evaluateMeasurement("board.unpowered", "a").state ==
+              guide::State::PendingEvidence,
+          "uncovered event cannot pass");
+  record = Record(context, attempt, "board.unpowered", "a");
+  Require(QDir().mkpath(session.attemptDirectory(attempt) + "/not-a-data-file"),
+          "directory attachment fixture");
+  record.attachments = {"not-a-data-file"};
+  Require(session.appendEvidence(record, &error),
+          "record incomplete attachment path");
+  Require(session.evaluateMeasurement("board.unpowered", "a").state ==
+              guide::State::PendingEvidence,
+          "a directory is not an evidence file");
+  record = Record(context, attempt, "board.unpowered", "a");
+  record.source = "imported";
+  record.original_source = "simulation";
+  record.provenance = "fixture-import";
+  Require(session.appendEvidence(record, &error),
+          "import retains original simulation source");
+  Require(session.evaluateMeasurement("board.unpowered", "a").state ==
+              guide::State::Pass,
+          "same simulation provenance may pass simulation evidence");
+  record.source = "imported";
+  record.original_source = "manual-hardware";
+  Require(session.appendEvidence(record, &error),
+          "record foreign original source without lying about it");
+  Require(session.evaluateMeasurement("board.unpowered", "a").state ==
+              guide::State::PendingEvidence,
+          "import cannot launder physical evidence into simulation dependency");
+  record = Record(context, attempt, "board.unpowered", "a");
+  Require(session.appendEvidence(record, &error),
+          "restore source-valid evidence");
+  context.simulation = false;
+  Require(session.updateContext(context, &error),
+          "change session to physical mode");
+  Require(session.evaluate("board.unpowered").state != guide::State::Pass &&
+              !session.conclusion("current").hardware_pass,
+          "simulation cannot satisfy physical conclusion");
+}
+void SessionSelectiveInvalidationAndMissingApproval() {
+  auto catalog = ModelCatalog();
+  QTemporaryDir directory;
+  auto context = ModelContext();
+  guide::Session session(catalog);
+  QString error;
+  Require(session.create(directory.path(), context, &error),
+          "selective context fixture");
+  CompletePassive(session);
+  session.confirmPreparation("pwm.single-duty", {"fixture"}, {"ready"});
+  session.setReadback(Ready(context));
+  auto attempt = session.startAttempt("pwm.single-duty", {}, &error);
+  Require(!attempt.isEmpty(), "start controlled evidence");
+  Attachment(session, attempt);
+  for (const auto& id : {"a", "b"})
+    Require(session.appendEvidence(
+                Record(context, attempt, "pwm.single-duty", id), &error),
+            "controlled evidence");
+  guide::ExecutionRecord end;
+  end.success = true;
+  end.stop_confirmed = true;
+  end.boundary = Ready(context);
+  Require(session.finishAttempt(attempt, end, &error),
+          "known stopped terminal");
+  Require(session.conclusion("current").complete &&
+              !session.conclusion("current").hardware_pass,
+          "simulation completion never claims hardware pass");
+  context.parameters["unrelated"] = 6.0;
+  Require(session.updateContext(context, &error), "unrelated parameter change");
+  Require(session.evaluate("pwm.single-duty").state == guide::State::Pass,
+          "unrelated parameter does not erase evidence");
+  context.parameters["current_limit_a"] = 1.5;
+  Require(session.updateContext(context, &error), "related parameter change");
+  Require(session.evaluate("pwm.single-duty").state ==
+                  guide::State::PendingEvidence &&
+              session.evaluate("board.unpowered").state == guide::State::Pass,
+          "selective parameter invalidation preserves passive board evidence");
+  context.assembly["motor"] = "different-motor";
+  Require(session.updateContext(context, &error), "explicit assembly change");
+  Require(session.evaluate("board.unpowered").state == guide::State::Pass,
+          "assembly-independent board check retained");
+  context.approvals.remove("power.entry");
+  Require(session.updateContext(context, &error), "remove power approval");
+  session.confirmPreparation("pwm.single-duty", {"fixture"}, {"ready"});
+  session.setReadback(Ready(context));
+  Require(!session.evaluate("pwm.single-duty").action_permitted &&
+              session.startAttempt("pwm.single-duty", "a", &error).isEmpty(),
+          "manual checkbox cannot bypass missing power approval");
+  context.approvals.remove("sample");
+  Require(session.updateContext(context, &error),
+          "remove measurement threshold approval");
+  Require(session.evaluate("board.unpowered").state ==
+              guide::State::PendingEvidence,
+          "missing threshold cannot become pass");
+  auto offline = session.startAttempt("board.unpowered", "a", &error);
+  Require(!offline.isEmpty(),
+          "missing approval still allows offline measurement records");
+}
+void SessionCancellationAndInterruptedStart() {
+  auto catalog = ModelCatalog();
+  QTemporaryDir directory;
+  auto context = ModelContext();
+  guide::Session session(catalog);
+  QString error;
+  Require(session.create(directory.path(), context, &error), "cancel fixture");
+  CompletePassive(session);
+  session.confirmPreparation("pwm.single-duty", {"fixture"}, {"ready"});
+  session.setReadback(Ready(context));
+  auto attempt = session.startAttempt("pwm.single-duty", "a", &error);
+  guide::ExecutionRecord end;
+  end.cancelled = true;
+  end.stop_confirmed = true;
+  end.boundary = Ready(context);
+  Require(session.finishAttempt(attempt, end, &error), "safe cancel persists");
+  Require(session.evaluate("pwm.single-duty").state == guide::State::Cancelled,
+          "safe cancel is not pass or unknown");
+  Require(!session.finishAttempt(attempt, end, &error),
+          "terminal cannot be overwritten");
+  session.confirmPreparation("pwm.single-duty", {"fixture"}, {"ready"});
+  auto faulted = Ready(context);
+  faulted["healthy"] = false;
+  session.setReadback(faulted);
+  Require(!session.evaluate("pwm.single-duty").action_permitted,
+          "stopped but faulted does not authorize next action");
+  session.setReadback(Ready(context));
+  attempt = session.startAttempt("pwm.single-duty", "a", &error);
+  Require(!attempt.isEmpty(), "append new attempt after safe cancel");
+  guide::Session restored(catalog);
+  Require(restored.load(directory.path(), &error),
+          "recover start without terminal");
+  Require(restored.evaluate("pwm.single-duty").state == guide::State::Unknown &&
+              restored.startAttempt("pwm.single-duty", "a", &error).isEmpty(),
+          "interrupted start locks output and never auto resumes");
+}
+void SessionManualSourceAndContactRestrictions() {
+  auto catalog = ModelCatalog();
+  QTemporaryDir directory;
+  auto context = ModelContext(false);
+  guide::Session session(catalog);
+  QString error;
+  Require(session.create(directory.path(), context, &error),
+          "physical-mode model fixture only, not hardware evidence");
+  CompletePassive(session);
+  auto attempt = session.attempts().last().id;
+  auto record = Record(context, attempt, "board.unpowered", "a");
+  record.source = "device";
+  Require(session.appendEvidence(record, &error),
+          "record board-origin readback honestly");
+  Require(session.evaluateMeasurement("board.unpowered", "a").state ==
+              guide::State::PendingEvidence,
+          "device readback cannot stand in for independent manual external "
+          "measurement");
+  record.source = "manual-hardware";
+  record.instrument = {};
+  Require(session.appendEvidence(record, &error),
+          "incomplete external instrument");
+  Require(session.evaluateMeasurement("board.unpowered", "a").state ==
+              guide::State::PendingEvidence,
+          "independent external measurement requires instrument identity");
+  guide::Catalog builtIn;
+  Require(builtIn.loadBuiltIn(), "contact restriction catalog");
+  QTemporaryDir powerDirectory;
+  guide::Session power(builtIn);
+  auto powerContext = ModelContext(false);
+  auto approval = powerContext.approvals["sample"].toObject();
+  powerContext.approvals["power.dcbus"] = approval;
+  powerContext.approvals["power.vgs-high-a"] = approval;
+  auto pcb = approval;
+  pcb["pcb_revision"] = powerContext.pcb_revision;
+  pcb["pcb_uuid"] = builtIn.pcb()["pcb_uuid"];
+  powerContext.approvals["pcb.verification"] = pcb;
+  Require(power.create(powerDirectory.path(), powerContext, &error),
+          "physical-mode candidate fixture, not physical verification");
+  auto powerAttempt = power.startAttempt("power.first-dcbus", "dcbus", &error);
+  Attachment(power, powerAttempt);
+  auto candidate =
+      Record(powerContext, powerAttempt, "power.first-dcbus", "dcbus");
+  candidate.point = "power-dcbus";
+  candidate.reference = "PGND";
+  candidate.unit = "V";
+  candidate.approval_key = "power.dcbus";
+  Require(power.appendEvidence(candidate, &error),
+          "record region-only candidate");
+  Require(power.evaluateMeasurement("power.first-dcbus", "dcbus").state ==
+              guide::State::PendingEvidence,
+          "approval cannot manufacture candidate contact");
+  powerAttempt = power.startAttempt("power.first-dcbus", "vgs-high-a", &error);
+  Attachment(power, powerAttempt);
+  candidate =
+      Record(powerContext, powerAttempt, "power.first-dcbus", "vgs-high-a");
+  candidate.unit = "V";
+  candidate.approval_key = "power.vgs-high-a";
+  candidate.probe = "普通接地示波器";
+  Require(power.appendEvidence(candidate, &error),
+          "unmapped six Vgs record remains possible");
+  Require(power.evaluateMeasurement("power.first-dcbus", "vgs-high-a").state ==
+              guide::State::PendingEvidence,
+          "unmapped Vgs never passes with invented contact or ordinary "
+          "grounded probe");
+}
+void SessionDeviceFileAnalysisWithoutProbe() {
+  auto catalog = ModelCatalog(true, false, false, true);
+  QTemporaryDir directory;
+  auto context = ModelContext(false);
+  guide::Session session(catalog);
+  QString error;
+  Require(session.create(directory.path(), context, &error),
+          "device-origin file fixture");
+  auto leaf = session.startAttempt("board.unpowered", {}, &error);
+  Attachment(session, leaf);
+  for (const auto& id : {"a", "b"}) {
+    auto r = Record(context, leaf, "board.unpowered", id);
+    r.source = "device";
+    r.instrument = {};
+    r.probe = {};
+    r.point = {};
+    r.reference = {};
+    Require(session.appendEvidence(r, &error), "device file-origin record");
+  }
+  FinishPassive(session, leaf);
+  auto attempt = session.startAttempt("external.reference", "result", &error);
+  Attachment(session, attempt);
+  auto record = Record(context, attempt, "external.reference", "result");
+  record.source = "device";
+  record.instrument = {};
+  record.probe = {};
+  record.point = {};
+  record.reference = {};
+  record.related_attempts = {leaf};
+  Require(session.appendEvidence(record, &error), "pure device file analysis");
+  Require(session.evaluate("external.reference").state == guide::State::Pass,
+          "pure board-origin file analysis does not require independent "
+          "external probes");
+}
+void SessionAutomaticEvidenceRequiresOriginalExecution() {
+  guide::Catalog catalog;
+  Require(catalog.loadBuiltIn(), "auto result catalog");
+  QTemporaryDir directory;
+  auto context = ModelContext(false);
+  context.approvals["link.identify.result"] = context.approvals["sample"];
+  guide::Session session(catalog);
+  QString error;
+  Require(session.create(directory.path(), context, &error),
+          "auto proof fixture");
+  auto attempt = session.startAttempt("link.identify", "result", &error);
+  Attachment(session, attempt);
+  auto record = Record(context, attempt, "link.identify", "result");
+  record.unit = "";
+  record.reading.reset();
+  record.source = "device";
+  record.approval_key = "link.identify.result";
+  Require(session.appendEvidence(record, &error),
+          "record asserted auto verdict before execution");
+  Require(session.evaluateMeasurement("link.identify", "result").state ==
+              guide::State::PendingEvidence,
+          "pass text alone cannot claim software execution");
+  FinishPassive(session, attempt);
+  Require(session.evaluateMeasurement("link.identify", "result").state ==
+              guide::State::PendingEvidence,
+          "terminal plus empty legacy raw result cannot upgrade manual pass");
+}
+void CatalogRejectsCorruption() {
+  const auto guide = Resource("guide.json");
+  const auto components = Resource("components.json");
+  const auto tasks = Resource("tasks.json");
+  auto reject = [&](const QJsonObject& g, const QJsonObject& c,
+                    const QJsonObject& t, const char* message) {
+    guide::Catalog catalog;
+    Require(!catalog.load(g, c, t) && !catalog.errors().isEmpty() &&
+                catalog.tasks().isEmpty(),
+            message);
+  };
+  auto duplicate = tasks;
+  auto list = duplicate["tasks"].toArray();
+  list.append(list[0]);
+  duplicate["tasks"] = list;
+  reject(guide, components, duplicate, "duplicate task ID rejected");
+  auto cycle = tasks;
+  list = cycle["tasks"].toArray();
+  auto task = list[0].toObject();
+  task["requires"] = QJsonArray{task["id"]};
+  list[0] = task;
+  cycle["tasks"] = list;
+  reject(guide, components, cycle, "dependency cycle rejected");
+  auto pcb = tasks;
+  auto identity = pcb["pcb"].toObject();
+  identity["pcb_uuid"] = "different-pcb";
+  pcb["pcb"] = identity;
+  reject(guide, components, pcb, "PCB identity mismatch rejected");
+  auto candidate = tasks;
+  auto scenes = candidate["scenes"].toArray();
+  auto scene = scenes[0].toObject();
+  scene["reference"] = "GND";
+  scenes[0] = scene;
+  candidate["scenes"] = scenes;
+  reject(guide, components, candidate, "GND and PGND never silently merged");
+  auto wrongNet = components;
+  auto map = wrongNet["components"].toObject();
+  auto component = map["C1"].toObject();
+  auto pads = component["pads"].toObject();
+  auto pad = pads["e2"].toObject();
+  pad["schematic_net"] = "invented-schematic-net";
+  pads["e2"] = pad;
+  component["pads"] = pads;
+  map["C1"] = component;
+  wrongNet["components"] = map;
+  reject(guide, wrongNet, tasks,
+         "PCB and schematic dual-net mismatch rejected");
+}
+void SessionPersistsStart() {
+  guide::Catalog catalog;
+  Require(catalog.loadBuiltIn(), "catalog for session");
+  QTemporaryDir directory;
+  guide::Context context;
+  context.board_id = "manual-board-001";
+  guide::Session session(catalog);
+  QString error;
+  Require(session.create(directory.path(), context, &error),
+          "unknown UID session must accept manual board identity");
+  auto attempt = session.startAttempt("board.unpowered", "result", &error);
+  Require(!attempt.isEmpty(),
+          "offline recording must be allowed without power approval");
+  Require(QFile::exists(session.attemptDirectory(attempt) + "/execution.json"),
+          "start sidecar durable before caller may act");
+  guide::Session restored(catalog);
+  Require(
+      restored.load(directory.path(), &error) &&
+          restored.attempts().size() == 1,
+      "session start survives reload without rewriting automatic artifacts");
+}
+void CatalogAlgorithmExcitation() {
+  guide::Catalog catalog;
+  Require(catalog.loadBuiltIn(), "algorithm excitation catalog");
+  Require(
+      catalog.task("encoder.handturn")->action["max_duration_s"].toDouble() >
+          15,
+      "handturn total budget must include communication outside capture");
+  for (const auto& id :
+       {"algorithm.inductance-feedforward", "algorithm.back-emf-feedforward",
+        "algorithm.mechanics", "algorithm.torque-feedforward"}) {
+    const auto* task = catalog.task(id);
+    Require(task && task->action["trial"] == "position-move" &&
+                task->action["defaults"].toObject()["move_trace_decimation"] ==
+                    400 &&
+                task->prepare["device"].toArray().contains(
+                    "trajectory-configured") &&
+                task->parameter_keys.contains("trajectory_velocity_turns_s") &&
+                task->parameter_keys.contains("trajectory_accel_turns_s2"),
+            "dynamic research needs a nonzero trajectory and recorded motion");
+  }
+  for (const auto& id : {"cal.r", "cal.l", "cal.commutation",
+                         "cal.encoder-basic", "current.step", "config.save"})
+    Require(!catalog.task(id)->binding_keys.contains("mechanical"),
+            "bench preparation switches must not invalidate foundational "
+            "calibration");
+}
+void SessionAlternativeCalibration() {
+  auto catalog = ModelCatalog(false, false, false, false, true);
+  QTemporaryDir directory;
+  guide::Session session(catalog);
+  const auto context = ModelContext();
+  QString error;
+  Require(session.create(directory.path(), context, &error),
+          "create alternative calibration session");
+  CompletePassive(session);
+  session.confirmPreparation("pwm.single-duty", {"fixture"}, {"ready"});
+  session.setReadback(Ready(context));
+  Require(!session.evaluate("pwm.single-duty").action_permitted,
+          "an unsatisfied alternative group must block output");
+  const auto encoder = session.startAttempt("encoder.result", {}, &error);
+  Require(!encoder.isEmpty(), "start encoder calibration alternative");
+  Attachment(session, encoder);
+  for (const auto& id : {"a", "b"}) {
+    Require(session.appendEvidence(
+                Record(context, encoder, "encoder.result", id), &error),
+            "record encoder alternative evidence");
+  }
+  Require(session.evaluate("pwm.single-duty").action_permitted,
+          "encoder calibration alone must satisfy the alternative group");
+}
+}  // namespace
+int main(int argc, char** argv) {
+  QCoreApplication app(argc, argv);
+  if (argc == 2) {
+    const QString name = app.arguments()[1];
+    if (name == "--approval")
+      SessionRejectsSimulationApproval();
+    else if (name == "--recovery")
+      SessionInterruptedRecoveryWithDifferences();
+    else
+      Require(false, "unknown model test case");
+    return 0;
+  }
+  CatalogBuiltIn();
+  CatalogAlgorithmExcitation();
+  CatalogRejectsUnknownBinding();
+  CatalogRejectsMissingLeaf();
+  SessionPersistsStart();
+  SessionEvidenceAndRetest();
+  SessionAlternativeCalibration();
+  SessionRejectsSimulationApproval();
+  SessionInterruptedRecoveryWithDifferences();
+  SessionUnknownRecoveryIsDurable();
+  SessionExternalReference();
+  SessionExternalRoundsCannotReuseAttempt();
+  SessionComparisonEvidence();
+  SessionEvidenceSafetyCases();
+  SessionSelectiveInvalidationAndMissingApproval();
+  SessionCancellationAndInterruptedStart();
+  SessionManualSourceAndContactRestrictions();
+  SessionDeviceFileAnalysisWithoutProbe();
+  SessionAutomaticEvidenceRequiresOriginalExecution();
+  CatalogRejectsCorruption();
+  std::puts("guide_model: catalog behavior passed");
+}

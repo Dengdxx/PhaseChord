@@ -96,6 +96,15 @@ target_include_directories(wave_data PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_include_directories(wave_data PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../phasechord/src")
 target_link_libraries(wave_data PUBLIC Qt6::Core)
 
+add_library(guide_data STATIC src/hardware_guide/guide_catalog.cpp src/hardware_guide/guide_session.cpp src/hardware_guide/guide_saved_configuration.cpp)
+target_include_directories(guide_data PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(guide_data PUBLIC Qt6::Core)
+qt_add_resources(guide_data guide_data_resources
+    PREFIX "/guide-data"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/assets/hardware_guide"
+    FILES assets/hardware_guide/guide.json assets/hardware_guide/components.json
+          assets/hardware_guide/tasks.json assets/hardware_guide/approval.example.json)
+
 add_library(workbench_appearance STATIC src/appearance/appearance.cpp)
 target_include_directories(workbench_appearance PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(workbench_appearance PUBLIC Qt6::Gui)
@@ -105,9 +114,9 @@ target_include_directories(wave_plot PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(wave_plot PUBLIC workbench_appearance Qt6::Widgets Qwt::Qwt PRIVATE Qt6::OpenGLWidgets)
 
 set(mcu_source_dir "${CMAKE_CURRENT_SOURCE_DIR}/../phasechord/src")
-add_library(bench_cli STATIC src/cli/cli.cpp src/cli/data.cpp src/cli/mechanics.cpp src/cli/config.cpp src/cli/experiment.cpp src/cli/stages.cpp src/cli/can_link.cpp src/commissioning/commissioning.cpp)
+add_library(bench_cli STATIC src/cli/cli.cpp src/cli/guide_commands.cpp src/cli/data.cpp src/cli/mechanics.cpp src/cli/config.cpp src/cli/experiment.cpp src/cli/stages.cpp src/cli/can_link.cpp src/commissioning/commissioning.cpp src/hardware_guide/task_execution.cpp src/hardware_guide/guide_workflow.cpp)
 target_include_directories(bench_cli PRIVATE "${mcu_source_dir}")
-target_link_libraries(bench_cli PUBLIC wave_data Qt6::SerialPort Qt6::SerialBus)
+target_link_libraries(bench_cli PUBLIC guide_data wave_data Qt6::SerialPort Qt6::SerialBus)
 qt_add_executable(phasechord
     src/main.cpp
     src/appearance/appearance_color_picker.cpp
@@ -209,6 +218,14 @@ if(BUILD_TESTING)
     target_link_libraries(native_bench_test PRIVATE bench_cli)
     add_test(NAME native_bench COMMAND native_bench_test "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli/fixtures/config-v2.hex")
     add_test(NAME bench_stages COMMAND native_bench_test --stages)
+    foreach(trial zero-noise handturn pwm fault saturation controlled-stop position-hold position-move velocity mode-switch torque-ff compensation rate-step can-load can-watchdog)
+        add_test(NAME bench_trial_${trial} COMMAND native_bench_test --single ${trial})
+        if(WIN32)
+            get_filename_component(trial_qwt_bin "${QWT_DLL}" DIRECTORY)
+            set_tests_properties(bench_trial_${trial} PROPERTIES ENVIRONMENT_MODIFICATION
+                "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${trial_qwt_bin}")
+        endif()
+    endforeach()
     set_tests_properties(bench_stages PROPERTIES
         ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1"
         FAIL_REGULAR_EXPRESSION "QCommandLineParser: option not expecting values")
@@ -222,14 +239,45 @@ if(BUILD_TESTING)
     add_executable(cli_regression_test tests/cli/cli_regression_test.cpp)
     target_link_libraries(cli_regression_test PRIVATE bench_cli)
     add_test(NAME cli_regressions COMMAND cli_regression_test)
+    add_executable(guide_workflow_test tests/hardware_guide/guide_workflow_test.cpp "${mcu_source_dir}/config/config.cpp" "${mcu_source_dir}/config/config_transfer.cpp")
+    target_include_directories(guide_workflow_test PRIVATE "${mcu_source_dir}")
+    target_link_libraries(guide_workflow_test PRIVATE bench_cli)
+    add_test(NAME guide_workflow COMMAND guide_workflow_test)
+    foreach(guide_case parameters raw-checks fault-stop save trajectory budget inspection)
+        add_test(NAME guide_workflow_${guide_case} COMMAND guide_workflow_test --${guide_case})
+    endforeach()
+    add_executable(guide_commands_test tests/cli/guide_commands_test.cpp "${mcu_source_dir}/config/config.cpp" "${mcu_source_dir}/config/config_transfer.cpp")
+    target_include_directories(guide_commands_test PRIVATE "${mcu_source_dir}")
+    target_link_libraries(guide_commands_test PRIVATE bench_cli)
+    add_test(NAME guide_commands COMMAND guide_commands_test)
+    add_test(NAME guide_commands_save COMMAND guide_commands_test --save)
+    add_test(NAME guide_commands_recovery COMMAND guide_commands_test --recovery)
+    add_executable(task_execution_test tests/hardware_guide/task_execution_test.cpp)
+    target_link_libraries(task_execution_test PRIVATE bench_cli)
+    add_test(NAME task_execution COMMAND task_execution_test)
     add_executable(commissioning_test tests/commissioning/commissioning_test.cpp)
     target_link_libraries(commissioning_test PRIVATE bench_cli)
     add_test(NAME commissioning COMMAND commissioning_test)
+    add_executable(guide_model_test tests/hardware_guide/guide_model_test.cpp)
+    target_link_libraries(guide_model_test PRIVATE guide_data)
+    add_test(NAME guide_model COMMAND guide_model_test)
+    add_test(NAME guide_model_approval COMMAND guide_model_test --approval)
+    add_test(NAME guide_model_recovery COMMAND guide_model_test --recovery)
     add_executable(hardware_guide_test tests/hardware_guide/hardware_guide_test.cpp src/hardware_guide/hardware_guide_page.cpp)
     target_include_directories(hardware_guide_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_link_libraries(hardware_guide_test PRIVATE Qt6::Widgets)
+    target_link_libraries(hardware_guide_test PRIVATE bench_cli Qt6::Widgets)
     add_hardware_guide_demo(hardware_guide_test)
     add_test(NAME hardware_guide COMMAND hardware_guide_test)
+    add_executable(hardware_guide_flow_test tests/hardware_guide/hardware_guide_flow_test.cpp src/hardware_guide/hardware_guide_page.cpp)
+    target_include_directories(hardware_guide_flow_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(hardware_guide_flow_test PRIVATE bench_cli Qt6::Widgets)
+    add_hardware_guide_demo(hardware_guide_flow_test)
+    add_test(NAME hardware_guide_flow COMMAND hardware_guide_flow_test)
+    add_executable(hardware_guide_confirmation_test tests/hardware_guide/hardware_guide_confirmation_test.cpp src/hardware_guide/hardware_guide_page.cpp "${mcu_source_dir}/config/config.cpp" "${mcu_source_dir}/config/config_transfer.cpp")
+    target_include_directories(hardware_guide_confirmation_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${mcu_source_dir}")
+    target_link_libraries(hardware_guide_confirmation_test PRIVATE bench_cli Qt6::Widgets)
+    add_hardware_guide_demo(hardware_guide_confirmation_test)
+    add_test(NAME hardware_guide_confirmation COMMAND hardware_guide_confirmation_test)
     set_tests_properties(workbench_cli PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=no-gui"
                          PASS_REGULAR_EXPRESSION "P6")
     add_test(NAME workbench_gui_wave COMMAND phasechord --gui wave --screenshot
@@ -238,7 +286,7 @@ if(BUILD_TESTING)
              "${CMAKE_CURRENT_BINARY_DIR}/appearance-entry.png")
     add_test(NAME workbench_gui_guide COMMAND phasechord --gui guide --screenshot
              "${CMAKE_CURRENT_BINARY_DIR}/guide-entry.png")
-    set_tests_properties(wave_plot wave_analysis wave_xy_plot wave_page appearance hardware_guide
+    set_tests_properties(wave_plot wave_analysis wave_xy_plot wave_page appearance hardware_guide hardware_guide_flow hardware_guide_confirmation
         workbench_gui_wave workbench_gui_appearance workbench_gui_guide PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     if(WIN32)
         if(NOT phasechord_static_qt)
@@ -260,7 +308,7 @@ if(BUILD_TESTING)
             ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1"
             ENVIRONMENT_MODIFICATION "${test_dll_paths}"
             TIMEOUT 20)
-        set_tests_properties(wave_data wave_export wave_plot wave_analysis wave_xy_plot wave_page appearance workbench_cli native_bench bench_stages identify_mechanics config_workflow cli_regressions commissioning hardware_guide
+        set_tests_properties(wave_data wave_export wave_plot wave_analysis wave_xy_plot wave_page appearance workbench_cli native_bench bench_stages identify_mechanics config_workflow cli_regressions commissioning task_execution guide_commands guide_commands_save guide_commands_recovery guide_workflow guide_workflow_parameters guide_workflow_raw-checks guide_workflow_fault-stop guide_workflow_save guide_workflow_trajectory guide_workflow_budget guide_workflow_inspection hardware_guide hardware_guide_flow hardware_guide_confirmation guide_model guide_model_approval guide_model_recovery
             workbench_gui_wave workbench_gui_appearance workbench_gui_guide PROPERTIES
             ENVIRONMENT_MODIFICATION "${test_dll_paths}")
     endif()

@@ -3,21 +3,23 @@
  */
 
 #include "motor/axis.h"
-#include "motor/axis_controller.hpp"
-#include "config/config_transfer.hpp"
-#include "trace/trace.hpp"
-#include "config/config_flash.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
 #include "board/critical.h"
 #include "communication/can.h"
 #include "communication/can_protocol.h"
 #include "communication/command.h"
 #include "communication/console.h"
-#include "tim.h"
+#include "config/config_flash.h"
+#include "config/config_transfer.hpp"
 #include "cordic.h"
-
-#include <cmath>
-#include <cstdio>
-#include <cstring>
+#include "motor/axis_controller.hpp"
+#include "motor/axis_observation.hpp"
+#include "tim.h"
+#include "trace/trace.hpp"
 
 namespace {
 phasechord::AxisConfig config;
@@ -178,16 +180,23 @@ bool Dispatch(const phasechord::AxisRequest& request, const char** blocker = nul
   return accepted;
 }
 
-// 只查询不执行：返回首个阻塞原因；板层输出阻塞作为后备原因。
-const char* QueryReady(const phasechord::AxisRequest& request) {
-  if (const char* reason = DriveConfigBlocker()) { return reason; }
+// 只查询不执行；PWM 也报告实际开桥阻塞，但不改变原 PWM 请求的受理或板层保护。
+phasechord::AxisReadyObservation QueryReady(
+    const phasechord::AxisRequest& request) {
+  phasechord::AxisReadyObservation o;
+  o.config_blocker = DriveConfigBlocker();
+  if (o.config_blocker) {
+    return o;
+  }
   const uint32_t mask = G431_ControlLock();
   G431_Snapshot s;
   GetRequestSample(s);
-  const char* blocker = axis.ReadyBlocker(request, s);
-  if (!blocker) { blocker = G431_IO_OutputBlocker(); }
+  o.controller_blocker = axis.ReadyBlocker(request, s);
+  if (!o.controller_blocker) {
+    o.output_blocker = G431_IO_OutputBlocker();
+  }
   G431_ControlUnlock(mask);
-  return blocker;
+  return o;
 }
 
 void Ack(char* reply, size_t capacity, bool ok) {
@@ -318,27 +327,36 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
   const char* blocker = nullptr;
   switch (c.kind) {
     case COMMAND_HELP:
-      std::snprintf(reply, capacity,
-        "{\"ok\":true,\"commands\":\"info status zero gain get set save load defaults start current|position ready current|position|r|l|commutation|encoder|cogging reference turns motion torque_ff Nm iq move velocity stop estop clear ping pwm a b c ms cal status|r|l|commutation|encoder|cogging inject adc|spi|overrun|break trace arm|start|start_adc n, trace stop, table encoder|cogging n\"}\n");
+      std::snprintf(
+          reply, capacity,
+          "{\"ok\":true,\"commands\":\"info status zero gain get set save load "
+          "defaults start current|position ready "
+          "current|position|pwm|r|l|commutation|encoder|cogging reference "
+          "turns motion torque_ff Nm iq move velocity stop estop clear ping "
+          "pwm a b c ms cal status|r|l|commutation|encoder|cogging inject "
+          "adc|spi|overrun|break trace arm|start|start_adc n, trace stop, "
+          "table encoder|cogging n\"}\n");
       return;
     case COMMAND_INFO: {
       const auto* uid = reinterpret_cast<volatile const uint32_t*>(UID_BASE);
-      std::snprintf(reply, capacity,
-        "{\"ok\":true,\"fw\":4,\"trace_stream\":1,\"trace_adc\":1,\"device_id\":%lu,\"sysclk_hz\":%lu,\"tick_hz\":%u,\"board_uid\":\"%08lx%08lx%08lx\"}\n",
-        (unsigned long)DBGMCU->IDCODE,(unsigned long)SystemCoreClock,G431_TIM2_HZ,
-        (unsigned long)uid[0],(unsigned long)uid[1],(unsigned long)uid[2]);
+      const phasechord::AxisInfo info{DBGMCU->IDCODE,
+                                      SystemCoreClock,
+                                      G431_TIM2_HZ,
+                                      {uid[0], uid[1], uid[2]}};
+      (void)phasechord::FormatAxisInfoReply(info, reply, capacity);
       return;
     }
     case COMMAND_READY:
-      // 查询启动/校准就绪；只返回首个阻塞原因，不使能 PWM。
-      if (!StartName(c.name, request)) {
+      // 查询前置条件，不检查具体 PWM 参数，也不是台架或实板安全批准。
+      if (!std::strcmp(c.name, "pwm")) {
+        request.kind = phasechord::AxisRequestKind::kPwmTest;
+      } else if (!StartName(c.name, request)) {
         request.kind = phasechord::AxisRequestKind::kCalibrate;
         request.calibration = CalibrationName(c.name);
         if (request.calibration == phasechord::CalibrationKind::kNone) { blocker = "unknown_action"; break; }
       }
-      blocker = QueryReady(request);
-      std::snprintf(reply, capacity, "{\"ok\":true,\"ready\":%s,\"reason\":\"%s\"}\n",
-        blocker ? "false" : "true", blocker ? blocker : "ready");
+      (void)phasechord::FormatAxisReadyReply(QueryReady(request), reply,
+                                             capacity);
       return;
     case COMMAND_STATUS: {
       const auto o = Observe(); const auto& s = o.sample; const auto& a = o.axis;

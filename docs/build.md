@@ -73,7 +73,7 @@ Windows 将用户设置保存在 `HKEY_CURRENT_USER\Software\PhaseChord\Workbenc
 
 Qt SDK 下载遇到传输超时时最多重试两次，下载成功并通过 SHA256 校验后才解包。其他下载错误、重试耗尽或校验不符会立即终止配置，不写入 SDK 完成标记。若旧版本的失败配置留下不完整缓存，清理所用构建目录内的 `_deps/qt-6.12.0/` 自动下载缓存，再用 `--fresh` 重新配置；不要删除自行指定的 Qt 安装目录。
 
-在 Windows 的 x64 开发者 PowerShell 中运行以下命令。Linux 可以使用相同的 preset，在 shell 中用 `cd desktop` 和 `cd ..` 切换目录。
+在 Windows 的 x64 开发者 PowerShell 中运行以下命令。中文 MSVC 仅安装中文语言资源时，`VSLANG=1033` 不能切换输出。配置和构建前运行 `chcp 65001`，使 CMake 识别的 `/showIncludes` 前缀与 Ninja 实际收到的 UTF-8 输出一致，避免漏记头文件依赖。曾使用乱码依赖前缀的构建目录须用 `--fresh` 重新配置并完整构建。Linux 可以使用相同的 preset，在 shell 中用 `cd desktop` 和 `cd ..` 切换目录。
 
 ```powershell
 Push-Location desktop

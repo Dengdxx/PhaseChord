@@ -14,6 +14,33 @@
 
 配置传输和换机规则见[配置实现](../desktop/src/cli/config.cpp)及[换机与回读测试](../desktop/tests/cli/config_workflow_test.cpp)。校准前置条件和结果保存分别见[校准依赖图](calibration.md#校准依赖)与[结果边界图](calibration.md#复核并保存结果)。
 
+## 单项动作与对照边界
+
+需要换探头、补抓波形或重测一项时，使用单项入口，不启动整段 P0–P6 批次。新增单项共用既有 `Experiment` 的动作与记录；GUI 和目录型流程使用严格执行边界，旧阶段及既有 `trial cal`、`trial iq-step` 保留脚本和旧固件兼容口径。[单项实现](../desktop/src/cli/stages.cpp)、[执行边界](../desktop/src/hardware_guide/task_execution.cpp)
+
+下面两条命令只检查计划，不打开串口或创建结果目录，示例占空比和时长不是某块板的安全批准值：
+
+```powershell
+phasechord.exe --cli trial pwm --pwm-duration-ms 500 --duty-a 0.5 --duty-b 0.5 --duty-c 0.5 --dry-run
+phasechord.exe --cli trial fault --fault adc --injection-duration-ms 1000 --dry-run
+```
+
+`fault` 每次只选择 `adc`、`spi`、`overrun` 或 `break` 中的一项。结果不会触发下一项；软件 break 注入也不能证明实际比较器阈值。执行实机新单项时，须提供当前 UID、装配、参数读回、准入来源和独立确认，并指定新目录。直接 CLI 的 `--approval-source` 只是专家声明，结果标记 `software_verified=false`；不能用它替代目录中的供电/保护、PCB 及前置任务证据，或把旧结果自动升级为实板通过。
+
+| 目的 | 单项入口 |
+| --- | --- |
+| 分开校零/噪声与手转采集 | `trial zero-noise`、`trial handturn` |
+| 补抓占空比与单类故障 | `trial pwm`、`trial fault` |
+| 电流限压恢复、停机斜坡 | `trial saturation`、`trial controlled-stop` |
+| 一次保持、一个方向定位或低速 | `trial position-hold`、`trial position-move`、`trial velocity` |
+| 模式切换或力矩前馈 | `trial mode-switch`、`trial torque-ff` |
+| 一项补偿或一个频率工况 | `trial compensation`、`trial rate-step` |
+| CAN 正常负载或停心跳超时 | `trial can-load`、`trial can-watchdog` |
+
+具体参数通过对应 `--help` 查询。带输出动作的主机限时不是硬实时断电保证，仍保留固件 PWM 到时、校准总时限及闭环看门狗；参数或传输状态未知时不自动重发、保存或续跑。确认关桥后才切换探头、供电、夹具或行程条件。
+
+算法调试先保存基线，逐项改变研究变量，并记录方向、激励、载荷、温度、实际采样间隔和观测量。GUI 只允许台架/校准十键和位置准备四键的 RAM 编辑；其他带宽、PLL/延迟、补偿使能、频率、惯量/摩擦及完整配置的应用或恢复走 CLI，再重新读回。对照可以显示差值，但未采集的参数、其他工况差异或证据不足时不能自动断言候选更好。[GUI 写入边界](../desktop/PRODUCT.md#操作边界)、[机械辨识](mechanics.md)
+
 ## 读取设备和就绪状态
 
 ```powershell
@@ -59,7 +86,9 @@ phasechord.exe --cli trial iq-step --amps -0.1 --hold-s 0.5 --timeout-s 2 --max-
 
 1. 按本次装配实测值设置 `--amps`、`--hold-s`、Iq 误差上限 `--max-iq-error-a` 和 Id 峰值上限 `--max-id-a`。`--timeout-s` 是等待受控停机的上限。`--trace-decimation` 可请求 1 至 500 的整数分频，默认为 16。实时串口录波将小于 400 的请求提升到 400。旧固件的 `--hold-s` 须覆盖板上 64 点的采集窗口（63 个采样间隔）。[录波协议](protocol.md#实时录波)
 2. 将 `--dry-run` 换成 `--port COM5 --power --out RUN_DIR`，每轮使用一个新目录，分别执行正、负阶跃。工具先检查零电流基线，再触发阶跃和录波，保持期间发送心跳，最后请求停机。确认轴回到 `idle` 且已关桥，查看 `result.json` 中的电流误差、Id 峰值、限幅及截止余量。
-3. 在工作台的 **波形分析** 中打开试验目录，核对 `trace.csv` 中的电流变化。`iq_rise_10_90_s` 按跨过两个阈值的样本线性插值，`iq_settled_in_capture_s` 从首样点起算且要求末尾至少三个样点保持在容差带内。未捕获对应区间时该值为 `null`。串口分频被提升或检测到丢样时，这两项均为 `null`，通过阈值的 Id 峰值检查也标为 `pending`。实际分频和丢样数见 `result.json` 的 `trace_actions`。
+3. 在工作台的 **波形分析** 中打开试验目录，核对 `trace.csv` 中的电流变化。`iq_rise_10_90_s` 按跨过两个阈值的样本线性插值，`iq_settled_in_capture_s` 从首样点起算且要求末尾至少三个样点保持在容差带内。未捕获对应区间时该值为 `null`。串口分频被提升或检测到丢样时，这两项均为 `null`，通过阈值的 Id 峰值检查也标为 `pending`。即使 `resolution_limited=false`，实际样点间隔或激励首末覆盖仍可能不足；严格目录判定按所需分辨率和真实覆盖检查，不能把未观察到的尖峰记为合格。实际分频、丢样及采集记录见 `result.json` 的 `trace_actions`。
+
+目录型 `current.step` 分为 `positive` 和 `negative` 两个测项，GUI 分别选择并填写相应符号的 `amps`；CLI 用 `task run current.step --measurement positive` 或 `--measurement negative` 选择并提供本次选项及准入。原结果方向须与测项一致，只测一种符号不能完成电流模式验证。直接 `trial iq-step` 的旧参数格式不变。
 
 比较时保持方向和测试条件一致。下面以负向动作为例，正向动作用 `iq_positive`。输出的 `condition_differences`、`unrecorded` 和 `changed_parameters` 可用于核对两轮的试验条件和参数差异。
 
@@ -67,4 +96,4 @@ phasechord.exe --cli trial iq-step --amps -0.1 --hold-s 0.5 --timeout-s 2 --max-
 phasechord.exe --cli compare build/bench/baseline build/bench/candidate --action-label iq_negative
 ```
 
-需将当前配置保留到下次上电时，在空闲、关桥后执行 `save`。接下来若要调位置环，先测量 Kt 并设置力矩和速度限值，再进行正反向位置验证。电流环和位置保持通过验收后，可以标定齿槽补偿或用定位录波估算惯量与摩擦。[位置与速度验证](hardware-validation.md#p4-位置与速度)、[机械辨识](mechanics.md)
+需将当前配置保留到下次上电时，在空闲、关桥后执行 `save`。接下来若要调位置环，先测量 Kt 并设置力矩和速度限值，再进行正反向位置验证。电流模式基本验证可作为该模式的流程终点，不要求全部位置或性能研究；按需完成位置保持和小幅定位后，才开展对应运动、齿槽补偿或定位录波辨识。单板模式、板型和算法版本结论分别记录。[位置与速度验证](hardware-validation.md#p4-位置与速度)、[机械辨识](mechanics.md)

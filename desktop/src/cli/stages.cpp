@@ -15,34 +15,45 @@ namespace bench {
 const QMap<QString, QStringList>& stageDescriptions() {
   static const QMap<QString, QStringList> stages{
       {"P0",
-       {"MCU clock, sampling cadence, outputs off", "measure HSE/clock and six idle/reset levels at FD6288",
+       {"MCU clock, sampling cadence, outputs off",
+        "measure HSE/clock and six idle/reset levels at FD6288",
         "record SWD and linked Flash/RAM"}},
       {"P1",
        {"Passive current and encoder measurements",
-        "apply calibrated positive/negative currents for A/B/C mapping and gain",
+        "apply calibrated positive/negative currents for A/B/C mapping and "
+        "gain",
         "scope both encoder frames and record parity/magnet error/recovery",
         "repeat zero/gain at bench temperatures"}},
       {"P2",
        {"Timed PWM, independent deadline and break",
-        "scope PWM polarities, effective deadtime, one ADC trigger/cycle and aperture",
-        "scope six gate inputs during injected faults and physical COMP1/COMP3 break",
-        "record independently measured R/L, pole pairs, direction, offset, and current limits"}},
+        "scope PWM polarities, effective deadtime, one ADC trigger/cycle and "
+        "aperture",
+        "scope six gate inputs during injected faults and physical COMP1/COMP3 "
+        "break",
+        "record independently measured R/L, pole pairs, direction, offset, and "
+        "current limits"}},
       {"P3",
        {"Current step, voltage saturation and ramped stop",
-        "compare external phase current and voltage during steps, saturation and PWM-off"}},
+        "compare external phase current and voltage during steps, saturation "
+        "and PWM-off"}},
       {"P4",
        {"Hold, position/velocity reversal and mode switch",
-        "measure Kt convention, independent motion reference, and load-disturbance recovery"}},
+        "measure Kt convention, independent motion reference, and "
+        "load-disturbance recovery"}},
       {"P5",
        {"Motor calibration and compensation comparisons",
-        "repeat calibrations under different settings and at bench temperatures",
-        "verify cancellation/failure and independent encoder/torque/hold error before/after",
+        "repeat calibrations under different settings and at bench "
+        "temperatures",
+        "verify cancellation/failure and independent encoder/torque/hold error "
+        "before/after",
         "save parameters then verify restoration after reset"}},
       {"P6",
        {"CAN load and timeout, Flash checks, and PWM rate comparison",
-        "verify CAN disconnect/error recovery and bus utilization with an analyzer",
+        "verify CAN disconnect/error recovery and bus utilization with an "
+        "analyzer",
         "power-cycle and interrupt Flash writes at specified points",
-        "record scope timing, efficiency, temperature, and dynamics at each rate"}}};
+        "record scope timing, efficiency, temperature, and dynamics at each "
+        "rate"}}};
   return stages;
 }
 namespace {
@@ -50,26 +61,35 @@ namespace {
 // 用回读值可复现本轮实际设置。
 const QStringList servoKeys =
     QString(
-        "pwm_hz sample_fraction min_duty deadtime_ns deadline_margin_ns bus_voltage_v "
-        "phase_resistance_ohm phase_inductance_h current_bandwidth_hz current_limit_a trip_current_a "
+        "pwm_hz sample_fraction min_duty deadtime_ns deadline_margin_ns "
+        "bus_voltage_v "
+        "phase_resistance_ohm phase_inductance_h current_bandwidth_hz "
+        "current_limit_a trip_current_a "
         "velocity_limit_turns_s "
-        "stop_ramp_a_s command_timeout_ms pole_pairs direction electrical_offset_rad pll_filter_hz "
+        "stop_ramp_a_s command_timeout_ms pole_pairs direction "
+        "electrical_offset_rad pll_filter_hz "
         "angle_delay_us "
-        "gain_a gain_b gain_c offset_a offset_b offset_c current_zero_valid_mask deadtime_comp_v "
+        "gain_a gain_b gain_c offset_a offset_b offset_c "
+        "current_zero_valid_mask deadtime_comp_v "
         "deadtime_blend_a "
-        "cogging_enabled cogging_scale_a encoder_correction_enabled encoder_correction_scale_turns "
+        "cogging_enabled cogging_scale_a encoder_correction_enabled "
+        "encoder_correction_scale_turns "
         "resistance_feedforward_enabled "
-        "inductance_feedforward_enabled back_emf_feedforward_enabled torque_constant_nm_per_a iq_slew_a_s "
+        "inductance_feedforward_enabled back_emf_feedforward_enabled "
+        "torque_constant_nm_per_a iq_slew_a_s "
         "soft_velocity_turns_s "
         "soft_min_turns soft_max_turns")
         .split(' ');
 // 外环、轨迹与机械前馈参数；P4 与单动作标定试验会一并记录。
 const QStringList positionKeys =
     QString(
-        "position_kp position_ki position_kd position_integral_limit_nm torque_limit_nm "
-        "trajectory_velocity_turns_s trajectory_accel_turns_s2 inertia_kg_m2 friction_positive_nm "
+        "position_kp position_ki position_kd position_integral_limit_nm "
+        "torque_limit_nm "
+        "trajectory_velocity_turns_s trajectory_accel_turns_s2 inertia_kg_m2 "
+        "friction_positive_nm "
         "friction_negative_nm "
-        "friction_blend_turns_s following_position_turns following_velocity_turns_s following_timeout_ms")
+        "friction_blend_turns_s following_position_turns "
+        "following_velocity_turns_s following_timeout_ms")
         .split(' ');
 // 各类标定完成后从固件读回的结果键；顺序有意义：r/l 用首个键判断结果为正，
 // 全部键组成 result.json 的 metrics。
@@ -154,11 +174,8 @@ void p0(Experiment& b) {
   b.check("no_sampling_errors", unchanged(rows.first(), rows.last()));
 }
 // 被动检查：校零、零电流噪声、手转编码器跨圈与反转、累计错误；全程 PWM 必须关闭。
-void p1(Experiment& b) {
-  double noise = b.setting("max_zero_noise_a", required, .000001),
-         seconds = b.setting("handturn_s", 15, 3, 60);
-  double distance = b.setting("min_handturn_turns", 1, .001),
-         maxJump = b.setting("max_position_jump_turns", .3, .001, .49);
+void zeroNoise(Experiment& b) {
+  double noise = b.setting("max_zero_noise_a", required, .000001);
   b.note("Keep the rotor stationary at zero phase current.");
   b.call("zero");
   // 校零超时也会清除 zero_active，须同时确认三相零偏有效且样点新鲜。
@@ -188,8 +205,14 @@ void p1(Experiment& b) {
   b.metrics["zero"] = Row{{"stddev_a", deviations}, {"mean_raw", raw}};
   b.check("zero_noise", pass, deviations);
   b.check("zero_capture_pwm_off", all(rows, isIdle));
+}
+// 手转采样不启动校零或输出。
+void handturn(Experiment& b) {
+  double seconds = b.setting("handturn_s", 15, 3, 60);
+  double distance = b.setting("min_handturn_turns", 1, .001),
+         maxJump = b.setting("max_position_jump_turns", .3, .001, .49);
   b.note(QString("Turn the shaft more than %1 turns and reverse within %2 s.").arg(distance).arg(seconds));
-  rows = b.capture("handturn", seconds, .05);
+  auto rows = b.capture("handturn", seconds, .05);
   // 累计位移确认往返行程；单步位移上限用于发现丢圈或编码器跳变。
   double lo = 0, hi = 0, back = 0, forward = 0;
   for (int i = 1; i < rows.size(); ++i) {
@@ -205,10 +228,13 @@ void p1(Experiment& b) {
   b.check("continuous_turn_count", std::max(-back, forward) <= maxJump, std::max(-back, forward));
   b.check("no_measurement_errors", unchanged(rows.first(), rows.last(), {"magnet_errors", "parity_errors"}));
 }
+void p1(Experiment& b) {
+  zeroNoise(b);
+  handturn(b);
+}
 // 限时 PWM：验证占空比命令、到时自动关断，以及四类注入故障的锁存与关桥。
-void p2(Experiment& b) {
-  int duration = int(b.setting("pwm_duration_ms", 700, 250, 10000)),
-      inj = int(b.setting("injection_duration_ms", 1500, 500, 10000));
+void timedPwm(Experiment& b) {
+  int duration = int(b.setting("pwm_duration_ms", 700, 250, 10000));
   const auto min = b.config("min_duty");
   auto duties = b.settings.value("duties").toArray({QJsonArray{.5, .5, .5}, QJsonArray{.45, .5, .55}});
   if (duties.isEmpty() || (b.settings.contains("duties") && !b.settings["duties"].isArray())) {
@@ -235,7 +261,10 @@ void p2(Experiment& b) {
     b.wait(label, [](const Row& s) { return s["state"] == "pwm_test" && flag(s, "pwm"); }, duration / 1000.);
     // pwm 命令自带持续时间，到时固件自行回到 idle；等待该状态确认输出已关。
     b.idle(label + "_auto_off", duration / 1000. + 1);
-    const auto action = b.streamsTrace() ? Row{{"command", command}, {"hold_s", duration / 1000.}} : Row{};
+    const auto action =
+        b.streamsTrace() || b.settings["strict_execution"].toBool()
+            ? Row{{"command", command}, {"hold_s", duration / 1000.}}
+            : Row{};
     auto last = b.trace(label, action).last();
     bool ok = true;
     for (int j = 0; j < 3; ++j) {
@@ -243,28 +272,46 @@ void p2(Experiment& b) {
     }
     b.check(label + "_duty", ok, d);
   }
-  for (const auto& item : QList<QPair<QString, int>>{{"adc", 1}, {"spi", 2}, {"overrun", 4}, {"break", 5}}) {
-    // 注入 break 是软件触发；物理比较器的关断仍须在台架测量。
-    auto label = "inject_" + item.first;
-    b.power("pwm 0.5 0.5 0.5 " + QString::number(inj));
-    b.wait(label, [](const Row& s) { return s["state"] == "pwm_test" && flag(s, "pwm"); }, inj / 1000.);
-    b.call("inject " + item.first);
-    auto s = b.wait(label, [](const Row& r) { return r["state"] == "fault"; }, 1, true);
-    // 故障必须锁存到 fault 且 PWM 与 armed 都关闭；桥臂仍带电时立即终止。
-    bool off = !flag(s, "pwm") && !flag(s, "armed");
-    b.check(label + "_latched_and_off", value(s, "board_fault") == item.second && off, s);
-    if (!off) {
-      fail(label + ": bridge still active");
-    }
-    // 采样恢复不代表 break 已解除。等待固件接受 clear，仍锁存时受同一个超时约束。
-    b.wait(
-        label + "_cause_cleared",
-        [&](const Row& r) {
-          return !flag(r, "pwm") && !flag(r, "armed") && flag(r, "fresh") && flag(r, "encoder_valid") &&
-                 b.call("clear", true).value("ok").toBool();
-        },
-        1, true);
-    b.idle(label + "_clear");
+}
+// 单次注入只确认故障锁存与关桥；旧 P2 批次另负责 clear。
+void injectFault(Experiment& b, const QPair<QString, int>& item, bool clear) {
+  const int inj = int(b.setting("injection_duration_ms", 1500, 500, 10000));
+  // 注入 break 是软件触发；物理比较器的关断仍须在台架测量。
+  auto label = "inject_" + item.first;
+  b.power("pwm 0.5 0.5 0.5 " + QString::number(inj));
+  b.wait(
+      label,
+      [](const Row& s) { return s["state"] == "pwm_test" && flag(s, "pwm"); },
+      inj / 1000.);
+  b.call("inject " + item.first);
+  auto s = b.wait(
+      label, [](const Row& r) { return r["state"] == "fault"; }, 1, true);
+  // 故障必须锁存到 fault 且 PWM 与 armed 都关闭；桥臂仍带电时立即终止。
+  bool off = !flag(s, "pwm") && !flag(s, "armed");
+  b.check(label + "_latched_and_off",
+          value(s, "board_fault") == item.second && off, s);
+  if (!off) {
+    fail(label + ": bridge still active");
+  }
+  if (!clear) {
+    return;
+  }
+  // 采样恢复不代表 break 已解除。等待固件接受 clear，仍锁存时受同一个超时约束。
+  b.wait(
+      label + "_cause_cleared",
+      [&](const Row& r) {
+        return !flag(r, "pwm") && !flag(r, "armed") && flag(r, "fresh") &&
+               flag(r, "encoder_valid") &&
+               b.call("clear", true).value("ok").toBool();
+      },
+      1, true);
+  b.idle(label + "_clear");
+}
+void p2(Experiment& b) {
+  timedPwm(b);
+  for (const auto& item : QList<QPair<QString, int>>{
+           {"adc", 1}, {"spi", 2}, {"overrun", 4}, {"break", 5}}) {
+    injectFault(b, item, true);
   }
 }
 // P3/P6 共用的一组阶跃参数：目标电流、保持时间、受控停机超时与录波分频。
@@ -311,34 +358,23 @@ void stepChecks(Experiment& b, QString label, const StepData& data, double targe
          error = std::abs(avg - target);
   double id = std::max(magnitude(data.status, "id"), magnitude(data.trace, "id"));
   b.check(label + "_tracking", error <= tolerance && (!checkSign || avg * target > 0), error);
-  if (id <= maxId && b.actions[label].toObject().value("resolution_limited").toBool()) {
-    b.pending(label + "_id_peak", "Observed Id is within bounds; UART samples cannot rule out a missed peak");
+  if (id <= maxId &&
+      !b.actions[label].toObject().value("evidence_sufficient").toBool(true)) {
+    b.pending(label + "_id_peak",
+              "Observed Id is within bounds; UART samples cannot rule out a "
+              "missed peak");
   } else {
     b.check(label + "_id_peak", id <= maxId, id);
   }
   b.check(label + "_deadline",
           all(data.status, [](const Row& r) { return value(r, "deadline_margin") > 0; }));
 }
-// P3：20 kHz 基线上的正负 Iq 阶跃、限压恢复与受控停机斜坡；阈值全部由 profile 提供。
-void p3(Experiment& b) {
-  // 阶段结论只对 20 kHz 基线成立，其他载波下的对比放在 P6。
-  if (b.config("pwm_hz") != 20000) {
-    fail("P3 requires the 20 kHz baseline");
-  }
-  const auto s = stepSettings(b);
-  double sat = b.setting("saturation_a", required, s.amps, b.config("current_limit_a")),
-         seconds = b.setting("saturation_s", .2, .1, 2);
-  double tolerance = b.setting("max_iq_error_a", required, .000001),
-         maxId = b.setting("max_id_a", required, .000001);
+// 单次限压与恢复观察，不执行正负阶跃或下一项停机斜坡测试。
+void saturation(Experiment& b, Step s) {
+  double sat =
+      b.setting("saturation_a", required, s.amps, b.config("current_limit_a"));
+  double seconds = b.setting("saturation_s", .2, .1, 2);
   double maxRecovery = b.setting("max_recovery_error_a", required, .000001);
-  b.recordParameters(servoKeys);
-  for (int sign : {1, -1}) {
-    QString label = sign > 0 ? "iq_positive" : "iq_negative";
-    auto op = s;
-    op.amps *= sign;
-    auto data = currentStep(b, label, op);
-    stepChecks(b, label, data, op.amps, tolerance, maxId, false);
-  }
   // 参考值仍在电流限值内；是否确实进入限压，以采样中的 voltage_limited 为准。
   auto cmd = "iq " + decimal(sat), recover = "iq " + decimal(s.amps);
   b.start("current");
@@ -355,8 +391,29 @@ void p3(Experiment& b) {
                                       {"recovery_hold_s", s.hold}});
   auto unlimited = [](const Row& r) { return !flag(r, "voltage_limited"); };
   double error = std::abs(mean(recovery, [](const Row& r) { return value(r, "iq"); }) - s.amps);
-  b.check("voltage_limit_observed", !all(saturated + trace, unlimited));
-  b.check("recovered_after_saturation", error <= maxRecovery && all(recovery, unlimited), error);
+  const bool observed = !all(saturated + trace, unlimited);
+  const bool enough = b.actions["saturation"]
+                          .toObject()
+                          .value("evidence_sufficient")
+                          .toBool(true);
+  if (!observed && !enough && b.settings["strict_execution"].toBool()) {
+    b.pending("voltage_limit_observed",
+              "Actual sampling did not cover the voltage-limit event");
+  } else {
+    b.check("voltage_limit_observed", observed);
+  }
+  if (error <= maxRecovery && all(recovery, unlimited) && !enough &&
+      b.settings["strict_execution"].toBool()) {
+    b.pending("recovered_after_saturation",
+              "Recovery observed but transient evidence is insufficient");
+  } else {
+    b.check("recovered_after_saturation",
+            error <= maxRecovery && all(recovery, unlimited), error);
+  }
+}
+// 单次受控停机斜坡。
+void controlledStop(Experiment& b, Step s) {
+  const auto recover = "iq " + decimal(s.amps);
   // 检查录波覆盖范围内 |iq_ref| 是否单调下降；最终关桥由状态确认。
   b.start("current");
   b.call(recover);
@@ -374,9 +431,42 @@ void p3(Experiment& b) {
     monotonic &= n <= prev + .000001;
     prev = n;
   }
-  b.check("controlled_stop_reference_monotonic", monotonic,
-          Row{{"first_a", std::abs(value(stopped.first(), "iq_ref"))}, {"last_a", prev}});
+  if (monotonic && b.settings["strict_execution"].toBool() &&
+      !b.actions["controlled_stop"]
+           .toObject()
+           .value("evidence_sufficient")
+           .toBool()) {
+    b.pending("controlled_stop_reference_monotonic",
+              "Sampling or begin/end coverage cannot prove the stop ramp");
+  } else {
+    b.check("controlled_stop_reference_monotonic", monotonic,
+            Row{{"first_a", std::abs(value(stopped.first(), "iq_ref"))},
+                {"last_a", prev}});
+  }
   b.check("controlled_stop_pwm_off", isIdle(b.status("stop_final")));
+}
+// P3 保留原有 20 kHz 批次、检查名与顺序。
+void p3(Experiment& b) {
+  if (b.config("pwm_hz") != 20000) {
+    fail("P3 requires the 20 kHz baseline");
+  }
+  const auto s = stepSettings(b);
+  // 在批次开始前验证全部必填条件，避免运行到中途才发现缺阈值。
+  b.setting("saturation_a", required, s.amps, b.config("current_limit_a"));
+  b.setting("saturation_s", .2, .1, 2);
+  b.setting("max_recovery_error_a", required, .000001);
+  const double tolerance = b.setting("max_iq_error_a", required, .000001);
+  const double maxId = b.setting("max_id_a", required, .000001);
+  b.recordParameters(servoKeys);
+  for (int sign : {1, -1}) {
+    QString label = sign > 0 ? "iq_positive" : "iq_negative";
+    auto op = s;
+    op.amps *= sign;
+    auto data = currentStep(b, label, op);
+    stepChecks(b, label, data, op.amps, tolerance, maxId, false);
+  }
+  saturation(b, s);
+  controlledStop(b, s);
 }
 // 在已启动的位置模式下给定机械速度（圈/s）并采集状态，hold 为采样窗口（秒）。
 Rows motion(Experiment& b, QString label, double speed, double hold) {
@@ -384,7 +474,75 @@ Rows motion(Experiment& b, QString label, double speed, double hold) {
   return b.capture(label, hold, .05);
 }
 // P4：位置保持、正反定位/低速、模式切换与可选的力矩前馈。
-// 位置和速度误差取尾段；行程用 position_whole + position_turn 的连续位移，阈值由 profile 提供。
+// 位置和速度误差取尾段；行程用 position_whole + position_turn
+// 的连续位移，阈值由 profile 提供。 位置叶动作复用 P4
+// 的标签与判据，不启动后续测项。
+void positionHold(Experiment& b, double hold, double posError) {
+  auto holdRows = b.capture("position_hold", hold, .05);
+  double drift = peak(holdRows, [&](const Row& r) {
+    return std::abs(travel(r, holdRows.first()));
+  });
+  b.check("position_hold_drift", drift <= posError, drift);
+}
+void positionMove(Experiment& b, double distance, int sign, double hold,
+                  double posError, double d) {
+  QString label = sign > 0 ? "position_forward" : "position_reverse";
+  auto start = b.status(label + "_initial");
+  auto cmd = "move " + decimal(sign * distance);
+  if (d) {
+    b.armTrace(label, int(d));
+  }
+  b.call(cmd);
+  auto rows = b.capture(label, hold, .05);
+  double err =
+      mean(tail(rows), [&](const Row& r) { return travel(r, start); }) -
+      sign * distance;
+  b.check(label + "_error", std::abs(err) <= posError, err);
+  if (d) {
+    for (const auto& r : b.trace(
+             label, {{"command", cmd}, {"decimation", d}, {"hold_s", hold}})) {
+      for (const auto* key :
+           {"velocity_ref", "acceleration_ref", "position_error"}) {
+        (void)value(r, key);
+      }
+    }
+  }
+}
+void torqueFeedforward(Experiment& b, double torque, double thold, double bound,
+                       double hold) {
+  auto start = b.status("torque_ff_initial");
+  auto bounded = [&](const Row& r) {
+    return r["state"] == "position" && flag(r, "pwm") &&
+           flag(r, "position_valid") && std::abs(travel(r, start)) <= bound;
+  };
+  b.call("torque_ff " + decimal(torque));
+  // 施加力矩和撤回后的恢复段都须监控位移与位置反馈，任一次检查失败将触发上层急停。
+  auto rows = b.capture("torque_ff", thold, .05, true, bounded);
+  b.call("torque_ff 0");
+  b.capture("torque_ff_recovery", hold, .05, true, bounded);
+  b.metrics["torque_ff"] = Row{
+      {"command_nm", torque},
+      {"hold_s", thold},
+      {"peak_iq_a", magnitude(rows, "iq")},
+      {"peak_travel_turns",
+       peak(rows, [&](const Row& r) { return std::abs(travel(r, start)); })}};
+}
+void velocityMove(Experiment& b, double speed, int sign, double hold,
+                  double velError) {
+  QString label = sign > 0 ? "velocity_forward" : "velocity_reverse";
+  auto rows = motion(b, label, sign * speed, hold);
+  double err =
+      mean(tail(rows), [](const Row& r) { return value(r, "velocity"); }) -
+      sign * speed;
+  b.check(label + "_error", std::abs(err) <= velError, err);
+}
+void switchCurrent(Experiment& b, double stop, double maxSwitch) {
+  b.start("current");
+  auto rows = b.capture("position_to_current", .4, .05);
+  b.stop(stop);
+  auto iq = magnitude(rows, "iq");
+  b.check("switch_to_zero_current", iq <= maxSwitch, iq);
+}
 void p4(Experiment& b) {
   double distance = b.setting("move_turns", required, .000001, 1000),
          speed = b.setting("speed_turns_s", required, .000001, b.config("velocity_limit_turns_s"));
@@ -409,58 +567,18 @@ void p4(Experiment& b) {
     bound = b.setting("torque_ff_max_travel_turns", required, .000001, distance);
   }
   b.start("position");
-  auto holdRows = b.capture("position_hold", hold, .05);
-  double drift = peak(holdRows, [&](const Row& r) { return std::abs(travel(r, holdRows.first())); });
-  b.check("position_hold_drift", drift <= posError, drift);
+  positionHold(b, hold, posError);
   for (int sign : {1, -1}) {
-    QString label = sign > 0 ? "position_forward" : "position_reverse";
-    auto start = b.status(label + "_initial");
-    auto cmd = "move " + decimal(sign * distance);
-    if (d) {
-      b.armTrace(label, int(d));
-    }
-    b.call(cmd);
-    auto rows = b.capture(label, hold, .05);
-    double err = mean(tail(rows), [&](const Row& r) { return travel(r, start); }) - sign * distance;
-    b.check(label + "_error", std::abs(err) <= posError, err);
-    if (d) {
-      for (const auto& r : b.trace(label, {{"command", cmd}, {"decimation", d}, {"hold_s", hold}})) {
-        for (const auto* key : {"velocity_ref", "acceleration_ref", "position_error"}) {
-          (void)value(r, key);
-        }
-      }
-    }
+    positionMove(b, distance, sign, hold, posError, d);
   }
   if (torque) {
-    auto start = b.status("torque_ff_initial");
-    auto bounded = [&](const Row& r) {
-      return r["state"] == "position" && flag(r, "pwm") && flag(r, "position_valid") &&
-             std::abs(travel(r, start)) <= bound;
-    };
-    b.call("torque_ff " + decimal(torque));
-    // 施加力矩和撤回后的恢复段都须监控位移与位置反馈，任一次检查失败将触发上层急停。
-    auto rows = b.capture("torque_ff", thold, .05, true, bounded);
-    b.call("torque_ff 0");
-    b.capture("torque_ff_recovery", hold, .05, true, bounded);
-    b.metrics["torque_ff"] =
-        Row{{"command_nm", torque},
-            {"hold_s", thold},
-            {"peak_iq_a", magnitude(rows, "iq")},
-            {"peak_travel_turns", peak(rows, [&](const Row& r) { return std::abs(travel(r, start)); })}};
+    torqueFeedforward(b, torque, thold, bound, hold);
   }
   for (int sign : {1, -1}) {
-    QString label = sign > 0 ? "velocity_forward" : "velocity_reverse";
-    auto rows = motion(b, label, sign * speed, hold);
-    double err = mean(tail(rows), [](const Row& r) { return value(r, "velocity"); }) - sign * speed;
-    b.check(label + "_error", std::abs(err) <= velError, err);
+    velocityMove(b, speed, sign, hold, velError);
   }
   b.stop(stop);
-  // 位置模式停机后重新启动电流环，在 0.4 s 采样窗口内检查零目标下的 |Iq| 峰值。
-  b.start("current");
-  auto rows = b.capture("position_to_current", .4, .05);
-  b.stop(stop);
-  auto iq = magnitude(rows, "iq");
-  b.check("switch_to_zero_current", iq <= maxSwitch, iq);
+  switchCurrent(b, stop, maxSwitch);
 }
 // 等待标定停机；fw>=2 的电阻标定另读 cal status，各档是否完整由 valid 表示。
 void calibrate(Experiment& b, QString kind, double timeout) {
@@ -508,6 +626,37 @@ void calibrate(Experiment& b, QString kind, double timeout) {
     }
   }
 }
+void compareCompensation(Experiment& b, QString name, QString key,
+                         double enabled, double scale, double speed,
+                         double hold, double stop) {
+  if (!(scale > 0)) {
+    b.pending(name, "Configure a measured nonzero compensation scale");
+    return;
+  }
+  Row result;
+  for (bool on : {false, true}) {
+    b.set(key, on ? enabled : 0);
+    b.start("position");
+    for (int sign : {1, -1}) {
+      QString label =
+          key + (on ? "_on_" : "_off_") + (sign > 0 ? "forward" : "reverse");
+      auto rows = tail(motion(b, label, sign * speed, hold));
+      result[label] =
+          Row{{"velocity_error_rms_turns_s",
+               std::sqrt(mean(rows,
+                              [&](const Row& r) {
+                                return std::pow(
+                                    value(r, "velocity") - sign * speed, 2);
+                              }))},
+              {"iq_rms_a", std::sqrt(mean(rows, [](const Row& r) {
+                 return std::pow(value(r, "iq"), 2);
+               }))}};
+    }
+    b.stop(stop);
+  }
+  b.metrics[name] = result;
+}
+
 // P5：按 profile 顺序执行标定，可选取消测试和逐项补偿对照。
 // 标定结果先写入 RAM，Flash 持久化由记录步骤单独执行 save。
 void p5(Experiment& b) {
@@ -548,38 +697,22 @@ void p5(Experiment& b) {
   auto encoder = b.config("encoder_correction_enabled"), cogging = b.config("cogging_enabled"),
        deadtime = b.config("deadtime_comp_v");
   b.set("cogging_enabled", 0);
-  auto measure = [&](QString name, QString key, double enabled, double scale) {
-    if (!(scale > 0)) {
-      b.pending(name, "Configure a measured nonzero compensation scale");
-      return;
-    }
-    Row result;
-    for (bool on : {false, true}) {
-      b.set(key, on ? enabled : 0);
-      b.start("position");
-      for (int sign : {1, -1}) {
-        QString label = key + (on ? "_on_" : "_off_") + (sign > 0 ? "forward" : "reverse");
-        auto rows = tail(motion(b, label, sign * speed, hold));
-        result[label] = Row{
-            {"velocity_error_rms_turns_s",
-             std::sqrt(
-                 mean(rows, [&](const Row& r) { return std::pow(value(r, "velocity") - sign * speed, 2); }))},
-            {"iq_rms_a", std::sqrt(mean(rows, [](const Row& r) { return std::pow(value(r, "iq"), 2); }))}};
-      }
-      b.stop(stop);
-    }
-    b.metrics[name] = result;
-  };
-  measure("encoder_comparison", "encoder_correction_enabled", 1, b.config("encoder_correction_scale_turns"));
+  compareCompensation(b, "encoder_comparison", "encoder_correction_enabled", 1,
+                      b.config("encoder_correction_scale_turns"), speed, hold,
+                      stop);
   b.set("encoder_correction_enabled", encoder);
-  measure("cogging_comparison", "cogging_enabled", 1, b.config("cogging_scale_a"));
+  compareCompensation(b, "cogging_comparison", "cogging_enabled", 1,
+                      b.config("cogging_scale_a"), speed, hold, stop);
   b.set("cogging_enabled", cogging);
-  measure("deadtime_comparison", "deadtime_comp_v", deadtime, deadtime);
+  compareCompensation(b, "deadtime_comparison", "deadtime_comp_v", deadtime,
+                      deadtime, speed, hold, stop);
 }
 // P6 CAN 负载：经 CAN 启动电流环并用心跳维持；期间对照 UART 状态，停止心跳后
 // 确认命令超时锁存并关桥，同时统计实达心跳速率、截止余量和错误计数。
-void canLoad(Experiment& b, double step) {
-  double duration = b.setting("can_load_s", 2, .5, 30), freq = b.setting("can_load_hz", 40, 1, 1000);
+void canLoad(Experiment& b, double step, bool watchdogTest = true,
+             bool clear = true, bool load = true) {
+  double duration = load ? b.setting("can_load_s", 2, .5, 30) : 0,
+         freq = b.setting("can_load_hz", 40, 1, 1000);
   double fraction = b.setting("can_measured_rate_fraction", .7, .1, 1),
          watchdog = b.config("command_timeout_ms") / 1000;
   // 预留至少半个看门狗时限给往返和 UART 轮询；实际节拍还取决于主机和总线。
@@ -591,7 +724,9 @@ void canLoad(Experiment& b, double step) {
   b.powered = true;
   b.canTimeout = watchdog;
   auto exchange = [&](int op, float v, QString label) {
-    auto reply = b.can->exchange(op, v, std::min(.2, watchdog / 3));
+    const double timeout = std::min(.2, watchdog / 3);
+    auto reply = b.canExchange ? b.canExchange(op, v, timeout)
+                               : b.can->exchange(op, v, timeout);
     reply["t_s"] = b.seconds();
     reply["label"] = label;
     b.canRows << reply;
@@ -623,6 +758,16 @@ void canLoad(Experiment& b, double step) {
   }
   double elapsed = b.seconds() - start;
   b.canTimeout = 0;
+  if (!watchdogTest) {
+    b.stop(b.setting("stop_timeout_s", required, .1, 30));
+    b.check("can_load_rate", count / elapsed >= freq * fraction,
+            count / elapsed);
+    b.check("can_load_has_margin", value(during, "min_deadline_margin") > 0,
+            during["min_deadline_margin"]);
+    b.check("can_load_no_errors",
+            unchanged(base, b.status("can_load_final"), {"can_errors"}));
+    return;
+  }
   // 心跳停止后固件应在 command_timeout_ms 附近锁存 kCommandTimeout（枚举值 6）并关桥。
   auto off = b.wait("can_watchdog", [](const Row& r) { return r["state"] == "fault"; }, watchdog + 1, true);
   double delay = b.seconds() - last;
@@ -634,35 +779,52 @@ void canLoad(Experiment& b, double step) {
   if (!disabled) {
     fail("CAN watchdog left outputs active");
   }
-  b.check("can_load_rate", count / elapsed >= freq * fraction, count / elapsed);
-  b.check("can_load_has_margin", value(during, "min_deadline_margin") > 0, during["min_deadline_margin"]);
-  b.check("can_load_no_errors", unchanged(base, off, {"can_errors"}));
+  if (load) {
+    b.check("can_load_rate", count / elapsed >= freq * fraction,
+            count / elapsed);
+    b.check("can_load_has_margin", value(during, "min_deadline_margin") > 0,
+            during["min_deadline_margin"]);
+    b.check("can_load_no_errors", unchanged(base, off, {"can_errors"}));
+  }
+  if (!clear) {
+    return;
+  }
   exchange(CAN_CLEAR, 0, "can_clear");
   b.idle("can_clear");
 }
-// CAN 可选。切频后先等反馈重新有效，再比较同条件阶跃；只有走完扫频才恢复原频率。
+// 单载波阶跃，调用方负责正常结束后的原频率恢复。
+void rateStep(Experiment& b, Step s, int hz) {
+  auto label = "rate_" + QString::number(hz);
+  b.set("pwm_hz", hz);
+  b.wait(label + "_ready", feedback, 1);
+  auto rows = currentStep(b, label, s).status;
+  Row stats = b.metrics[label].toObject();
+  stats["observed_pwm_hz"] = rows.last()["pwm_hz"];
+  stats["max_isr_cycles"] =
+      peak(rows, [](const Row& r) { return value(r, "max_isr_cycles"); });
+  auto margin = -peak(
+      rows, [](const Row& r) { return -value(r, "min_deadline_margin"); });
+  stats["min_deadline_margin"] = margin;
+  b.metrics[label] = stats;
+  b.check(label + "_frequency",
+          std::abs(value(rows.last(), "pwm_hz") - hz) <= hz * .01,
+          rows.last()["pwm_hz"]);
+  b.check(label + "_no_overrun",
+          margin > 0 && unchanged(rows.first(), rows.last()));
+}
+// CAN
+// 可选。切频后先等反馈重新有效，再比较同条件阶跃；只有走完扫频才恢复原频率。
 void p6(Experiment& b) {
   auto s = stepSettings(b);
   double rate = b.config("pwm_hz");
   if (b.can) {
     canLoad(b, s.amps);
   } else {
-    b.pending("can_load_and_watchdog", "Run with a terminated CAN bus and adapter arguments");
+    b.pending("can_load_and_watchdog",
+              "Run with a terminated CAN bus and adapter arguments");
   }
   for (int hz : {20000, 30000, 40000}) {
-    auto label = "rate_" + QString::number(hz);
-    b.set("pwm_hz", hz);
-    b.wait(label + "_ready", feedback, 1);
-    auto rows = currentStep(b, label, s).status;
-    Row stats = b.metrics[label].toObject();
-    stats["observed_pwm_hz"] = rows.last()["pwm_hz"];
-    stats["max_isr_cycles"] = peak(rows, [](const Row& r) { return value(r, "max_isr_cycles"); });
-    auto margin = -peak(rows, [](const Row& r) { return -value(r, "min_deadline_margin"); });
-    stats["min_deadline_margin"] = margin;
-    b.metrics[label] = stats;
-    b.check(label + "_frequency", std::abs(value(rows.last(), "pwm_hz") - hz) <= hz * .01,
-            rows.last()["pwm_hz"]);
-    b.check(label + "_no_overrun", margin > 0 && unchanged(rows.first(), rows.last()));
+    rateStep(b, s, hz);
   }
   b.set("pwm_hz", rate);
 }
@@ -705,6 +867,187 @@ void runStage(Experiment& b) {
   handlers.value(b.stage)(b);
 }
 void runTrial(Experiment& b) {
+  if (b.settings["action"] == "can-watchdog") {
+    if (!b.can) {
+      fail("CAN trial requires adapter");
+    }
+    b.recordParameters(servoKeys);
+    canLoad(b, stepSettings(b).amps, true, false, false);
+    return;
+  }
+  if (b.settings["action"] == "can-load") {
+    if (!b.can) {
+      fail("CAN trial requires adapter");
+    }
+    b.recordParameters(servoKeys);
+    canLoad(b, stepSettings(b).amps, false, false);
+    return;
+  }
+  if (b.settings["action"] == "rate-step") {
+    const double hz = b.setting("pwm_hz", required, 20000, 40000);
+    if (hz != 20000 && hz != 30000 && hz != 40000) {
+      fail("Expected PWM rate 20000/30000/40000");
+    }
+    b.recordParameters(servoKeys);
+    const auto rate = b.config("pwm_hz");
+    const auto step = stepSettings(b);
+    rateStep(b, step, int(hz));
+    b.set("pwm_hz", rate);
+    return;
+  }
+  if (b.settings["action"] == "compensation") {
+    const auto key = b.settings["key"].toString();
+    const QMap<QString, QString> names{
+        {"encoder_correction_enabled", "encoder_comparison"},
+        {"cogging_enabled", "cogging_comparison"},
+        {"deadtime_comp_v", "deadtime_comparison"}};
+    if (!names.contains(key)) {
+      fail("Unknown compensation key");
+    }
+    const double speed = b.setting("comparison_speed_turns_s", required,
+                                   .000001, b.config("velocity_limit_turns_s"));
+    const double hold = b.setting("comparison_s", 8, 1, 60);
+    const double stop = b.setting("stop_timeout_s", required, .1, 30);
+    b.recordParameters(servoKeys + positionKeys);
+    const double before = b.config(key);
+    const double scale = key == "deadtime_comp_v"
+                             ? before
+                             : b.config(key == "cogging_enabled"
+                                            ? "cogging_scale_a"
+                                            : "encoder_correction_scale_turns");
+    compareCompensation(b, names[key], key,
+                        key == "deadtime_comp_v" ? before : 1, scale, speed,
+                        hold, stop);
+    b.set(key, before);
+    return;
+  }
+  if (b.settings["action"] == "torque-ff") {
+    b.recordParameters(servoKeys + positionKeys);
+    const double hold = b.setting("hold_s", 2, .5, 20);
+    const double stop = b.setting("stop_timeout_s", required, .1, 30);
+    const double limit = std::min(
+        b.config("torque_limit_nm"),
+        b.config("torque_constant_nm_per_a") * b.config("current_limit_a"));
+    const double torque = b.setting("torque_ff_nm", required, -limit, limit);
+    if (!torque) {
+      fail("Expected nonzero torque_ff_nm");
+    }
+    const double thold = b.setting("torque_ff_hold_s", .2, .1, .5);
+    const double bound =
+        b.setting("torque_ff_max_travel_turns", required, .000001);
+    b.start("position");
+    torqueFeedforward(b, torque, thold, bound, hold);
+    b.stop(stop);
+    return;
+  }
+  if (b.settings["action"] == "mode-switch") {
+    b.recordParameters(servoKeys + positionKeys);
+    const double hold = b.setting("hold_s", 2, .5, 20);
+    const double stop = b.setting("stop_timeout_s", required, .1, 30);
+    const double maximum = b.setting("max_switch_iq_a", required, .000001);
+    b.start("position");
+    b.capture("mode_switch_position", hold, .05);
+    b.stop(stop);
+    switchCurrent(b, stop, maximum);
+    return;
+  }
+  if (b.settings["action"] == "velocity") {
+    b.recordParameters(servoKeys + positionKeys);
+    const double hold = b.setting("hold_s", 2, .5, 20);
+    const double stop = b.setting("stop_timeout_s", required, .1, 30);
+    const double limit = b.config("velocity_limit_turns_s");
+    const double speed = b.setting("speed_turns_s", required, -limit, limit);
+    if (!speed) {
+      fail("Expected nonzero speed_turns_s");
+    }
+    const double error =
+        b.setting("max_velocity_error_turns_s", required, .000001);
+    b.start("position");
+    velocityMove(b, std::abs(speed), speed > 0 ? 1 : -1, hold, error);
+    b.stop(stop);
+    return;
+  }
+  if (b.settings["action"] == "position-move") {
+    b.recordParameters(servoKeys + positionKeys);
+    const double hold = b.setting("hold_s", 2, .5, 20);
+    const double stop = b.setting("stop_timeout_s", required, .1, 30);
+    const double distance = b.setting("move_turns", required, -1000, 1000);
+    if (!distance) {
+      fail("Expected nonzero move_turns");
+    }
+    const double error =
+        b.setting("max_position_error_turns", required, .000001);
+    const double d = b.setting("move_trace_decimation", 0, 0, 500);
+    if (std::floor(d) != d) {
+      fail("move_trace_decimation must be integral");
+    }
+    b.start("position");
+    positionMove(b, std::abs(distance), distance > 0 ? 1 : -1, hold, error, d);
+    b.stop(stop);
+    return;
+  }
+  if (b.settings["action"] == "position-hold") {
+    b.recordParameters(servoKeys + positionKeys);
+    const double hold = b.setting("hold_s", 2, .5, 20);
+    const double error =
+        b.setting("max_position_error_turns", required, .000001);
+    const double stop = b.setting("stop_timeout_s", required, .1, 30);
+    b.start("position");
+    positionHold(b, hold, error);
+    b.stop(stop);
+    return;
+  }
+  if (b.settings["action"] == "controlled-stop") {
+    b.recordParameters(servoKeys);
+    controlledStop(b, stepSettings(b));
+    return;
+  }
+  if (b.settings["action"] == "saturation") {
+    b.recordParameters(servoKeys);
+    saturation(b, stepSettings(b));
+    return;
+  }
+  if (b.settings["action"] == "fault") {
+    const QMap<QString, int> faults{
+        {"adc", 1}, {"spi", 2}, {"overrun", 4}, {"break", 5}};
+    const auto name = b.settings["fault"].toString();
+    if (!faults.contains(name)) {
+      fail("Expected fault adc/spi/overrun/break");
+    }
+    injectFault(b, {name, faults[name]}, false);
+    return;
+  }
+  if (b.settings["action"] == "pwm") {
+    QJsonArray duties;
+    duties.append(b.settings.value("duty").toArray({.5, .5, .5}));
+    b.settings["duties"] = duties;
+    timedPwm(b);
+    return;
+  }
+  if (b.settings["action"] == "handturn") {
+    handturn(b);
+    return;
+  }
+  if (b.settings["action"] == "zero-noise") {
+    zeroNoise(b);
+    return;
+  }
+  if (b.settings["action"] == "cal-cancel") {
+    b.power("cal r");
+    b.wait(
+        "cal_r_before_cancel",
+        [](const Row& r) { return r["state"] == "calibration"; }, 1);
+    b.stop(1);
+    b.check("cal_cancel_pwm_off", isIdle(b.status("cal_r_cancelled")));
+    return;
+  }
+  if (b.settings["action"] == "identify") {
+    b.check("idle_pwm_off", isIdle(b.status("initial")));
+    return;
+  }
+  if (b.settings["action"] != "cal" && b.settings["action"] != "iq-step") {
+    fail("Unknown trial action");
+  }
   bool cal = b.settings["action"] == "cal";
   QString kind = cal ? b.settings["kind"].toString() : "current";
   auto r = ready(b.port, kind);
@@ -739,7 +1082,7 @@ void runTrial(Experiment& b) {
   auto data = currentStep(b, label, s, tolerance);
   auto stats = b.metrics[label].toObject();
   auto response = stepResponse(data.trace, s.amps, tolerance, value(b.info, "tick_hz"));
-  if (b.actions[label].toObject().value("resolution_limited").toBool()) {
+  if (!b.actions[label].toObject().value("evidence_sufficient").toBool(true)) {
     response["iq_rise_10_90_s"] = QJsonValue::Null;
     response["iq_settled_in_capture_s"] = QJsonValue::Null;
   }

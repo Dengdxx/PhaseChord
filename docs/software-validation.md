@@ -15,10 +15,10 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 | 位置估计 | `position_estimator` | 跨圈、方向、编码器校正、无效输入、PLL 和双时刻预测 |
 | 伺服数值 | `servo`、`servo_runtime` | 电流和位置控制、限幅、前馈、实际周期与死区补偿 |
 | 校准 | `calibration` | R/L、换相、编码器、齿槽及失败退出 |
-| 轴状态与运动 | `axis_controller` | 启动、超时、故障锁存、停机、轨迹、软限位和 Iq 斜坡 |
+| 轴状态与运动 | `axis_controller`、`axis_pwm_ready` | 启动、超时、故障锁存、停机、轨迹、软限位、Iq 斜坡，以及 PWM 查询与原请求的受理边界一致性 |
 | 测量与时序 | `measurement`、`pwm_timing` | 电流线性窗、编码器解析、PWM 频率、死区及采样窗口计算 |
 | 参数和录波 | `config`、`config_transfer`、`trace` | 配置格式、旧版迁移、模拟擦写中断、录波触发、分频和实时帧 |
-| 通信 | `command`、`console`、`can_protocol`、`can_transport` | 命令解析、串口及 CAN 协议和传输 |
+| 通信 | `command`、`console`、`can_protocol`、`can_transport`、`axis_observation` | 命令解析、串口及 CAN 协议和传输，info/ready 只读回复、构建身份和输出容量 |
 | 闭环模型 | `servo_plant` | 用控制器的 PWM 驱动电机模型，检查电流阶跃和正反定位 |
 
 闭环模型包含绕组电阻、电感、反电势和转动惯量，向控制器提供模拟 ADC 和量化编码器反馈。可用相同的模型对照启用前馈前后的电流阶跃和定位响应。[闭环模型测试](../phasechord/tests/motor/servo_plant_test.cpp)、[用模型录波演练惯量与摩擦辨识](mechanics.md#用模型录波演练)
@@ -36,14 +36,21 @@ ctest --test-dir desktop/build/desktop -R '^(wave_data|wave_export|wave_plot|wav
 | 波形数据和界面 | `wave_data`、`wave_export`、`wave_plot`、`wave_analysis`、`wave_xy_plot`、`wave_page`、`workbench_gui_wave` | 实时帧解码、缓存回看、录波读写、时基和测量、X–Y 配对、直方计数和 FFT 频点及幅值 |
 | 波形绘制 | `wave_plot`、`wave_render_fallback`、`wave_render_startup_budget`（后两项为 Windows） | 密集曲线的峰谷、断线和虚线，慢帧触发的自动减点及缩放恢复，原生 OpenGL 画布失败后的栅格绘制和游标，以及基线子进程初始化预算 |
 | 自定义配色 | `appearance`、`workbench_gui_appearance`、`wave_plot` | 外观页入口、色轮、色阶、配色保存和换色后的波形视图 |
-| CLI 和台架流程 | `workbench_cli`、`native_bench`、`bench_stages`、`cli_regressions` | 命令入口、模拟串口与 CAN、P0 至 P6 阶段流程、停机和异常处理 |
+| CLI 和台架流程 | `workbench_cli`、`native_bench`、`bench_stages`、`bench_trial_*`、`cli_regressions` | 命令入口、模拟串口与 CAN、P0 至 P6 兼容流程、单项动作、停机和异常处理 |
 | 调试向导 | `commissioning` | 模拟完整流程和结果记录、板卡 UID 与参数核对、校准取消及失联处理 |
-| 硬件测试引导 | `hardware_guide`、`workbench_gui_guide` | PNG 板框圆心/半径与板外透明区域、XT30 隐藏及电源焊盘保留、图像反例、144 个元件/506 个焊盘映射、8 个金属触点、四项场景、播放控制及窄屏/背面投影 |
+| 任务目录与证据 | `guide_model` | 任务/场景/PCB/网络引用校验、依赖与状态、单项重测、模拟/实测隔离、缺判据或分辨率、证据失效和恢复 |
+| 单项执行边界 | `task_execution`、`guide_workflow` | 当前 UID/参数复核、float32 写后读回、准备拒绝、流式采集委托、取消与失步、限时、停机及原始自动证据关联 |
+| 目录型 CLI | `guide_commands` | 离线计划、会话创建、人工记录/重测、来源隔离、准备与批准拒绝、单项执行和恢复 |
+| 硬件测试引导 | `hardware_guide`、`hardware_guide_flow`、`workbench_gui_guide` | 五种目的入口、范围选择、13供电测项、追加记录/重测/恢复及来源隔离；PNG 板框、透明区域、XT30 处理、144 元件/506 焊盘映射、8 工程触点、原四场景、动画及窄屏/背面投影 |
 | 配置和辨识 | `config_workflow`、`identify_mechanics` | 配置备份、恢复、应用后读回和离线辨识 |
 
 硬件引导测试核对工程数据中的元件、引脚、网络和图片投影，以及场景播放与布局，不构成实板测点或探头接法的验证。接线前仍须核对实物版本和引脚方向。[引导测试实现](../desktop/tests/hardware_guide/hardware_guide_test.cpp)、[工程板图与使用边界](../desktop/README.md#查看硬件测试引导)
 
-需要离线查看某阶段的检查项时，运行该阶段的 `--dry-run` 命令。[准备并运行阶段](hardware-validation.md#准备并运行阶段)
+需要离线查看兼容阶段或单项动作时，运行 `--dry-run`；默认不打开传输，也不创建试验目录。[准备并运行阶段](hardware-validation.md#准备并运行阶段)
+
+`guide_model` 用真实目录和临时会话文件检验证据约束，`task_execution` 在外部 Console 替身处注入取消、迟到应答、断联和读回差异，不以私有实现作为通过依据。模拟板成功、软件自动检查通过、单板模式基本运行和板型实测通过是不同结论；主机测试不能提供后两者的实测证据。
+
+修改 `Console` 虚接口或共用头文件后，确认依赖该头的目标已重编译。中文 MSVC 环境配置和构建前运行 `chcp 65001`；曾漏记依赖的目录须重新配置并完整构建。[Windows 构建环境](build.md#构建开发版)
 
 ### 用模型录波检查波形图
 
@@ -67,7 +74,7 @@ ctest --test-dir desktop/build/desktop -R '^(wave_data|wave_export|wave_plot|wav
    ./phasechord/build/host-tests/servo_plant_test.exe --wave-demo desktop/assets/wave/wave-demo.csv desktop/assets/wave/wave-demo-candidate.csv
    ```
 
-3. 重新构建工作台以嵌入新的 CSV。打开 **波形分析**，点击 **模型演示**，检查正反向电流阶跃和定位录波。[构建工作台](build.md#从源码构建)
+3. 重新构建工作台以嵌入新的 CSV。打开 **波形分析**，点击 **模型演示**，检查正反向电流阶跃和定位录波。[构建工作台](build.md#构建开发版)
 
 ## 实板检查
 

@@ -137,7 +137,49 @@ const char* AxisController::DriveBlocker(const G431_Snapshot& s, bool commutatio
   return nullptr;
 }
 
+// 与原直接 PWM 请求共用前置条件，不附加 R/L、换相、位置估计或闭环参数要求。
+const char* AxisController::PwmBlocker(const G431_Snapshot& s) const {
+  if (!configured_) {
+    return "not_configured";
+  }
+  if (status_.state == AxisState::kFault) {
+    return "axis_fault";
+  }
+  if (!idle()) {
+    return "axis_busy";
+  }
+  if (calibration_pending_) {
+    return "calibration_pending";
+  }
+  if (SoftTravelEnabled()) {
+    return "soft_travel";
+  }
+  if (!Fresh(s)) {
+    return "sample_stale";
+  }
+  if (s.fault != G431_FAULT_NONE) {
+    return "board_fault";
+  }
+  if (s.zero_active) {
+    return "zero_in_progress";
+  }
+  if (!s.phase[0].current_valid || !s.phase[1].current_valid) {
+    return !s.phase[0].zero_valid || !s.phase[1].zero_valid ? "current_zero"
+                                                            : "current_sample";
+  }
+  if (!s.encoder_valid) {
+    return "encoder_sample";
+  }
+  if (!(config_.trip_current_a > 0.0f)) {
+    return "trip_current";
+  }
+  return PhasePeak(s) >= config_.trip_current_a ? "overcurrent" : nullptr;
+}
+
 const char* AxisController::ReadyBlocker(const AxisRequest& request, const G431_Snapshot& s) const {
+  if (request.kind == AxisRequestKind::kPwmTest) {
+    return PwmBlocker(s);
+  }
   if (request.kind == AxisRequestKind::kCalibrate) {
     CalibrationSettings settings;
     return CalibrationBlocker(request.calibration, s, settings);
@@ -418,10 +460,9 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       return true;
     case AxisRequestKind::kPwmTest:
       // 直接 PWM 使用已装载配置的过流和占空比限制，须轴空闲、采样有效且软行程关闭。
-      if (!configured_ || !idle() || calibration_pending_ || SoftTravelEnabled() || !Fresh(s) || s.fault != G431_FAULT_NONE || s.zero_active ||
-          !s.phase[0].current_valid || !s.phase[1].current_valid || !s.encoder_valid ||
-          !(config_.trip_current_a > 0.0f) || PhasePeak(s) >= config_.trip_current_a ||
-          r.duration_ms == 0 || r.duration_ms > 10000) { return false; }
+      if (PwmBlocker(s) || r.duration_ms == 0 || r.duration_ms > 10000) {
+        return false;
+      }
       for (unsigned i = 0; i < 3; ++i) {
         if (!std::isfinite(r.duty[i]) || r.duty[i] < config_.min_duty || r.duty[i] > 1.0f - config_.min_duty) { return false; }
       }

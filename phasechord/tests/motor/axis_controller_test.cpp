@@ -250,6 +250,10 @@ void TestRemoteTimeoutAcrossWrap() {
   f.Run(16);
   Check(f.Request(AxisRequestKind::kHeartbeat, 0.0f, true), "heartbeat renews a live remote command");
   f.Run(39);
+  AxisRequest pwm_query{AxisRequestKind::kPwmTest};
+  const char* blocker = f.axis.ReadyBlocker(pwm_query, f.sample);
+  Check(blocker && std::strcmp(blocker, "axis_busy") == 0,
+        "PWM readiness during remote operation does not refresh the heartbeat");
   Check(Off(f.Step()) && f.axis.status().fault == AxisFault::kCommandTimeout,
         "timeout is counted from the heartbeat across a timer wrap");
 }
@@ -578,6 +582,17 @@ void TestEncoderCalibration() {
   Check(!f.Request(AxisRequestKind::kStartCurrent),
         "pending calibration blocks a start with the previous commutation parameters");
   Check(!f.axis.Request(calibrate, f.sample), "a new calibration cannot discard a pending result");
+  AxisRequest pwm{AxisRequestKind::kPwmTest};
+  pwm.duration_ms = 1;
+  const auto pending_before = f.axis.status();
+  const char* pwm_blocker = f.axis.ReadyBlocker(pwm, f.sample);
+  Check(pwm_blocker && std::strcmp(pwm_blocker, "calibration_pending") == 0 &&
+            !f.axis.Request(pwm, f.sample),
+        "PWM query and original request preserve pending calibration");
+  Check(std::memcmp(&pending_before, &f.axis.status(),
+                    sizeof(pending_before)) == 0 &&
+            f.axis.calibration_pending(),
+        "PWM query cannot consume or change calibration results");
   Check(f.axis.ConsumeCalibration(config) && !f.axis.ConsumeCalibration(config), "adopt the calibration result once");
   Check(config.encoder_correction_enabled && config.commutation_calibrated && !config.cogging_enabled,
         "encoder fit enables the new correction and invalidates the old cogging table");
@@ -672,6 +687,27 @@ void TestReadyDiagnosis() {
   CheckBlocked(voltage, calibrate, "calibration_voltage_headroom");
 }
 
+void TestReadyPwmBeforeMotorMeasurements() {
+  auto config = MotorConfig();
+  config.bus_voltage_v = config.current_limit_a = 0.0f;
+  config.phase_resistance_ohm = config.phase_inductance_h = 0.0f;
+  config.pole_pairs = config.commutation_calibrated = 0;
+  AxisFixture f(config);
+  // PWM 就绪不依赖 R/L、换相或位置估计；查询也不验证具体占空比和时长。
+  f.axis.InvalidateSample(f.sample);
+  const auto before = f.axis.status();
+  const auto sample_before = f.sample;
+  AxisRequest pwm{AxisRequestKind::kPwmTest};
+  Check(!f.axis.ReadyBlocker(pwm, f.sample),
+        "PWM readiness permits commissioning before motor measurements");
+  Check(std::memcmp(&before, &f.axis.status(), sizeof(before)) == 0 &&
+            std::memcmp(&sample_before, &f.sample, sizeof(sample_before)) == 0,
+        "PWM query preserves all public status and snapshot bytes");
+  pwm.duration_ms = 1;
+  Check(f.axis.Request(pwm, f.sample),
+        "original PWM request accepts the same healthy prerequisites");
+}
+
 }  // namespace
 
 int main() {
@@ -691,4 +727,5 @@ int main() {
   TestLoopTiming();
   TestEncoderCalibration();
   TestReadyDiagnosis();
+  TestReadyPwmBeforeMotorMeasurements();
 }

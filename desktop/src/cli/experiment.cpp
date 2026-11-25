@@ -11,6 +11,7 @@
 #include <cmath>
 
 #include "communication/can_protocol.h"
+#include "hardware_guide/task_execution.hpp"
 
 namespace bench {
 Experiment::Experiment(QString name, Row p, Console& uart)
@@ -48,10 +49,18 @@ Row Experiment::call(QString cmd, bool allowRejected) {
   }
   // 心跳维持期及 CAN 负载期，UART 请求用看门狗时限的 1/3（限于 1..500 ms）。
   const double timeout = nextPing >= 0 ? watchdog : canTimeout;
+  // 高频查询另有状态、录波或表格记录；其他命令在发送前留计划，丢失回复仍可追溯。
+  const bool recorded = cmd != "status" && !cmd.startsWith("trace get ") &&
+                        !cmd.startsWith("table ");
+  const int index = events.size();
+  if (recorded) {
+    events.append({{"t_s", seconds()}, {"command", cmd}, {"state", "planned"}});
+  }
   auto r = port.exchange(cmd, timeout > 0 ? std::max(1, int(std::min(.5, timeout / 3) * 1000)) : 500);
-  // 高频查询另有状态、录波或表格记录，避免在 events 中重复写入。
-  if (cmd != "status" && !cmd.startsWith("trace get ") && !cmd.startsWith("table ")) {
-    events.append({{"t_s", seconds()}, {"command", cmd}, {"reply", r}});
+  if (recorded) {
+    events[index]["reply"] = r;
+    events[index]["state"] =
+        r.value("ok") == false ? "rejected" : "acknowledged";
   }
   if (!allowRejected && r.value("ok") == false) {
     fail(cmd + ": " + r.value("error").toString("rejected"));
@@ -70,7 +79,22 @@ double Experiment::config(QString key) {
   return value(call("get " + key), "value");
 }
 void Experiment::set(QString key, double n) {
-  call("set " + key + " " + decimal(n));
+  const double before = config(key);
+  const int index = events.size();
+  events.append({{"t_s", seconds()},
+                 {"parameter", key},
+                 {"before", before},
+                 {"requested", n},
+                 {"state", "planned"}});
+  const auto reply = call("set " + key + " " + decimal(n));
+  events[index]["reply"] = reply;
+  const double readback = config(key);
+  events[index]["readback"] = readback;
+  const bool matched = sameRamValue(readback, decimal(n).toDouble());
+  events[index]["state"] = matched ? "verified" : "mismatch";
+  if (!matched) {
+    fail("RAM readback mismatch: " + key);
+  }
 }
 void Experiment::recordParameters(const QStringList& keys) {
   // 允许被旧固件拒绝：缺失的键记 null，仍保留可用的运行记录。
@@ -243,6 +267,60 @@ static Rows streamActionRows(const Rows& raw, const Row& action, double hz) {
   return rows;
 }
 
+// 记录真实间隔、丢样与动作事件覆盖；批准间隔缺失时严格路径不生成瞬态通过。
+static void traceEvidence(Experiment& b, const Rows& rows, Row& action) {
+  const double hz = value(b.info, "tick_hz");
+  double maximum = 0, duration = 0;
+  for (int i = 1; i < rows.size(); ++i) {
+    const double gap = quint32(quint32(value(rows[i], "tick")) -
+                               quint32(value(rows[i - 1], "tick"))) /
+                       hz;
+    maximum = std::max(maximum, gap);
+    duration += gap;
+  }
+  action["max_sample_interval_s"] =
+      rows.size() >= 2 ? QJsonValue(maximum) : QJsonValue::Null;
+  action["observed_duration_s"] = duration;
+  const bool strict = b.settings["strict_execution"].toBool();
+  const bool intervalRequired =
+      b.settings.contains("required_sample_interval_s");
+  bool enough = rows.size() >= 2 && !action["resolution_limited"].toBool();
+  if (intervalRequired) {
+    enough = rows.size() >= 2 && maximum > 0 &&
+             maximum <= b.setting("required_sample_interval_s", 0, .000000001);
+  } else if (strict) {
+    enough = false;
+  }
+  const double permittedGaps = b.setting("max_sample_gaps", 0, 0);
+  if (std::floor(permittedGaps) != permittedGaps) {
+    fail("max_sample_gaps must be integral");
+  }
+  enough &= action["sample_gaps"].toDouble() <= permittedGaps;
+  action["sampling_sufficient"] = enough;
+  Row coverage;
+  const auto command = action["command"].toString();
+  if (!rows.isEmpty() && command.startsWith("iq ")) {
+    const double target = command.mid(3).toDouble();
+    coverage["begin"] = target != 0 && value(rows.first(), "iq") / target < .1;
+    coverage["end"] = target != 0 && value(rows.last(), "iq") / target >= .9;
+  } else if (!rows.isEmpty() && command == "stop") {
+    coverage["begin"] = std::abs(value(rows.first(), "iq_ref")) > 0;
+    coverage["end"] = std::abs(value(rows.last(), "iq_ref")) == 0 ||
+                      rows.last()["state"] == 0;
+  }
+  action["event_coverage"] = coverage;
+  auto requiredEvents = b.settings["required_event_coverage"].toArray();
+  if (strict && (command.startsWith("iq ") || command == "stop") &&
+      requiredEvents.isEmpty()) {
+    requiredEvents = {"begin", "end"};
+  }
+  bool covered = true;
+  for (const auto& event : requiredEvents) {
+    covered &= event.isString() && coverage[event.toString()].toBool();
+  }
+  action["event_coverage_sufficient"] = covered;
+  action["evidence_sufficient"] = enough && covered;
+}
 Rows Experiment::trace(QString label, Row action) {
   if (streamsTrace()) {
     if (streamLabel_ != label) { fail(label + ": trace was not armed"); }
@@ -256,11 +334,27 @@ Rows Experiment::trace(QString label, Row action) {
     action["requested_decimation"] = requestedDecimation_;
     action["sample_gaps"] = gaps;
     action["resolution_limited"] = limited;
+    traceEvidence(*this, rows, action);
     actions[label] = action;
-    if (rows.isEmpty()) { fail(label + ": no trace samples in the action window"); }
-    check(label + "_trace_samples", rows.size() >= 2, rows.size());
-    if (limited) {
-      pending(label + "_trace_resolution", "UART sampling interval or gaps limit transient evidence");
+    if (rows.isEmpty()) {
+      if (settings["strict_execution"].toBool()) {
+        pending(label + "_trace_resolution",
+                "No trace samples in the action window");
+        throw PendingEvidence(
+            (label + ": no trace samples in the action window").toStdString());
+      }
+      fail(label + ": no trace samples in the action window");
+    }
+    if (rows.size() < 2 && settings["strict_execution"].toBool()) {
+      pending(label + "_trace_samples",
+              "At least two samples are needed for transient evidence");
+    } else {
+      check(label + "_trace_samples", rows.size() >= 2, rows.size());
+    }
+    if (limited || !action["evidence_sufficient"].toBool()) {
+      pending(label + "_trace_resolution",
+              "Actual interval, sample gaps or event coverage limit transient "
+              "evidence");
     }
     metrics[label] = traceMetrics(rows, value(info, "tick_hz"));
     return rows;
@@ -277,10 +371,25 @@ Rows Experiment::trace(QString label, Row action) {
     traceRows << r;
   }
   // 64 点是固件记录深度；不足仍保存已读点，但检查项会失败。
-  check(label + "_trace_length", count == 64, count);
+  if (count < 64 && settings["strict_execution"].toBool()) {
+    pending(label + "_trace_length",
+            "Incomplete cached trace; retain observed samples only");
+    if (rows.isEmpty()) {
+      throw PendingEvidence(
+          (label + ": no cached trace samples").toStdString());
+    }
+  } else {
+    check(label + "_trace_length", count == 64, count);
+  }
   metrics[label] = traceMetrics(rows, value(info, "tick_hz"));
   if (!action.isEmpty()) {
+    action["sample_gaps"] = 0;
+    traceEvidence(*this, rows, action);
     actions[label] = action;
+    if (!action["evidence_sufficient"].toBool()) {
+      pending(label + "_trace_resolution",
+              "Actual interval or event coverage limits transient evidence");
+    }
   }
   return rows;
 }
@@ -326,8 +435,96 @@ int Experiment::save(QString path, QString error) {
   print(result.toUpper() + " " + stage + " -> " + path + (error.isEmpty() ? QString() : " (" + error + ")"));
   return result == "fail";
 }
+namespace {
+// 新单项入口用严格执行器；旧 cal/iq-step 与 P0–P6 保留旧固件适配语义。
+int runSingleTrial(const Arguments& args, Console& port) {
+  guide::ExecutionRequest request;
+  request.task = args.action;
+  request.trial = args.action;
+  request.origin = guide::ExecutionOrigin::Cli;
+  if (args.has("profile")) {
+    request.profile = loadJson(args.require("profile"));
+  }
+  const QStringList strings{"fault", "key", "can-interface", "can-channel"};
+  const QStringList metadata{"port",       "profile",       "out",
+                             "uid",        "assembly",      "approval-source",
+                             "parameters", "values",        "dry-run",
+                             "power",      "max-duration-s"};
+  for (auto it = args.options.begin(); it != args.options.end(); ++it) {
+    if (metadata.contains(it.key())) {
+      continue;
+    }
+    auto key = it.key();
+    key.replace('-', '_');
+    request.options[key] =
+        strings.contains(it.key())
+            ? QJsonValue(it.value())
+            : QJsonValue(args.numeric(it.key(), -infinity, infinity));
+  }
+  if (args.has("duty-a") || args.has("duty-b") || args.has("duty-c")) {
+    request.options["duty"] =
+        QJsonArray{args.numeric("duty-a", 0, 1), args.numeric("duty-b", 0, 1),
+                   args.numeric("duty-c", 0, 1)};
+  }
+  if (args.has("values")) {
+    request.options["values"] = loadJson(args.require("values"));
+  }
+  if (args.has("max-duration-s")) {
+    request.max_duration_s = args.numeric(
+        "max-duration-s", std::numeric_limits<double>::min(), 1800);
+  }
+  if (args.has("dry-run") || !args.has("port")) {
+    print("Trial: " + args.action + "\nNo transport opened.");
+    printJson({{"trial", request.trial},
+               {"profile", request.profile},
+               {"options", request.options},
+               {"max_duration_s", request.max_duration_s}});
+    return 0;
+  }
+  request.directory = args.get("out");
+  request.board_uid = args.get("uid");
+  request.assembly = args.get("assembly");
+  request.confirmed = args.has("power");
+  if (args.has("parameters")) {
+    request.parameters = loadJson(args.require("parameters"));
+  }
+  if (args.has("approval-source")) {
+    // 专家针对本次执行声明已核对引用；字符串本身不能证明目录准入或任何实板依赖通过。
+    request.approval_conditions = {
+        Row{{"id", "cli-expert-declaration"},
+            {"approved", true},
+            {"source", args.require("approval-source")},
+            {"source_kind", "expert-declaration"},
+            {"software_verified", false}}};
+    print(
+        "--approval-source "
+        "是专家声明；此入口未软件核验目录型批准或实板依赖，不构成板型验收通过"
+        "。");
+  }
+  port.open(args.require("port"));
+  // 显式端口但无新目录仅做只读准备，不会发送下一项或任何输出命令。
+  if (request.directory.isEmpty()) {
+    printJson(
+        {{"info", port.exchange("info")},
+         {"status", port.exchange("status")},
+         {"message",
+          "只读准备；实际执行需新 --out、当前身份/参数及适用批准来源。"}});
+    return 0;
+  }
+  std::atomic_bool cancel{false};
+  const auto result = guide::run(request, port, cancel);
+  printJson(result.execution);
+  if (!result.message.isEmpty()) {
+    print(result.message);
+  }
+  return result.success ? 0 : 1;
+}
+}  // namespace
 // 离线演练不创建输出目录，也不打开串口或 CAN。
 int runExperiment(const Arguments& a, Console& port) {
+  if (a.command == "trial" && a.action != "cal" && a.action != "iq-step") {
+    return runSingleTrial(a, port);
+  }
   Row profile;
   QString stage = a.command;
   double captureSeconds = 0;
@@ -363,7 +560,7 @@ int runExperiment(const Arguments& a, Console& port) {
       settings["max_id_a"] = a.numeric("max-id-a", std::numeric_limits<double>::min(), 100);
     }
     profile["trial"] = settings;
-    if (a.has("dry-run")) {
+    if (a.has("dry-run") || !a.has("port")) {
       print("Trial: " + a.action + "\nNo transport opened.");
       printJson(settings);
       return 0;
@@ -376,7 +573,7 @@ int runExperiment(const Arguments& a, Console& port) {
     if (!stageDescriptions().contains(stage)) {
       throw UsageError("Expected stage P0-P6");
     }
-    if (a.has("dry-run")) {
+    if (a.has("dry-run") || !a.has("port")) {
       print(stage + " " + stageDescriptions()[stage].join("\n") + "\nNo transport opened.");
       return 0;
     }

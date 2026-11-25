@@ -67,8 +67,11 @@ void protocol() {
   expect(exchangeLine(wire, "ping", 50)["ok"] == true && wire.request == "ping\n", "fragmented UART reply");
   Rows samples;
   // 有效帧的 tick=123、cycle=456，交错在 status 应答前。
-  wire.chunks = {"@malformed\r\n@ewAAAMgBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM+s\n",
-                 "{\"ok\":true}\n"};
+  wire.chunks = {
+      "@malformed\r\n@"
+      "ewAAAMgBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      "AAAAAAAAAAAAAM+s\n",
+      "{\"ok\":true}\n"};
   expect(exchangeLine(wire, "status", 50, &samples)["ok"] == true && samples.size() == 1 &&
              samples.front()["tick"] == 123 && samples.front()["cycle"] == 456,
          "stream frames were not separated from the command reply");
@@ -123,6 +126,36 @@ class Diag : public Console {
     fail("unexpected diagnostic operation: " + s);
   }
 };
+void singleTrialParsing() {
+  Diag board;
+  for (const auto& action : QStringList{"identify",
+                                        "zero-noise",
+                                        "handturn",
+                                        "pwm",
+                                        "fault",
+                                        "saturation",
+                                        "controlled-stop",
+                                        "position-hold",
+                                        "position-move",
+                                        "velocity",
+                                        "mode-switch",
+                                        "torque-ff",
+                                        "cal-cancel",
+                                        "compensation",
+                                        "can-load",
+                                        "can-watchdog",
+                                        "rate-step",
+                                        "parameters",
+                                        "save",
+                                        "recover"}) {
+    expect(runCli({"trial", action}, board) == 0,
+           "default single trial was not dry-run: " + action);
+    expect(runCli({"trial", action, "--dry-run"}, board) == 0,
+           "explicit single trial dry-run: " + action);
+  }
+  expect(runCli({"run", "P0"}, board) == 0, "default legacy stage dry-run");
+  expect(board.calls.isEmpty(), "default dry-run touched the transport");
+}
 void diagnostics() {
   Diag d;
   expect(runCli({"doctor", "--port", "COM5", "--for", "position"}, d) == 1 &&
@@ -215,6 +248,7 @@ int main(int argc, char** argv) {
     expect(tmp.isValid(), "temp dir");
     protocol();
     diagnostics();
+    singleTrialParsing();
     directCommand();
     offline(tmp);
     return 0;

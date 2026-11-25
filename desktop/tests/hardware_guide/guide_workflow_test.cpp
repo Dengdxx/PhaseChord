@@ -1,0 +1,944 @@
+/** @file guide_workflow_test.cpp
+ *  @brief 公开 Catalog/Session/执行桥接集成，仅注入外部设备与文件。
+ */
+#include "hardware_guide/guide_workflow.hpp"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QJsonDocument>
+#include <QTemporaryDir>
+#include <atomic>
+#include <cstdio>
+
+#include "cli/cli.hpp"
+#include "guide_configuration_fixture.hpp"
+
+namespace {
+void require(bool value, const char* message) {
+  if (!value) bench::fail(message);
+}
+QJsonObject resource(const QString& name) {
+  QFile file(":/guide-data/" + name);
+  require(file.open(QIODevice::ReadOnly), "resource open");
+  return QJsonDocument::fromJson(file.readAll()).object();
+}
+class Board : public bench::Console {
+ public:
+  QStringList calls;
+  QString uid = "00112233445566778899aabb";
+  QString revision;
+  bool healthy = true;
+  bool mismatch = false;
+  QString state = "idle";
+  int fault = 0;
+  bench::Row parameters{{"bus_voltage_v", 24},
+                        {"current_limit_a", 2},
+                        {"trip_current_a", 4},
+                        {"pole_pairs", 7},
+                        {"calibration_voltage_v", 1},
+                        {"calibration_current_a", 1},
+                        {"calibration_resistance_target_a", 0},
+                        {"calibration_resistance_max_beta_ratio", .15},
+                        {"calibration_settle_s", .1},
+                        {"calibration_speed_turns_s", .5},
+                        {"torque_constant_nm_per_a", .1},
+                        {"torque_limit_nm", .1},
+                        {"velocity_limit_turns_s", .5},
+                        {"position_kp", 1},
+                        {"current_bandwidth_hz", 100}};
+  bench::Row exchange(const QString& command, int) override {
+    calls << command;
+    if (command == "info") {
+      bench::Row info{
+          {"ok", true}, {"board_uid", uid}, {"fw", 4}, {"tick_hz", 1000}};
+      if (!revision.isEmpty()) {
+        info["build_revision"] = revision;
+        info["build_type"] = "Debug";
+      }
+      return info;
+    }
+    if (command == "status")
+      return {{"ok", true},
+              {"state", state},
+              {"pwm", false},
+              {"armed", false},
+              {"zero_active", false},
+              {"fresh", healthy},
+              {"config_error", false},
+              {"fault", fault},
+              {"board_fault", 0},
+              {"zero", QJsonArray{true, true, true}}};
+    if (command.startsWith("ready "))
+      return {{"ok", true},
+              {"ready", healthy},
+              {"reason", healthy ? "ready" : "stale"}};
+    if (command.startsWith("get ")) {
+      const auto key = command.mid(4);
+      return parameters.contains(key)
+                 ? bench::Row{{"ok", true},
+                              {"value",
+                               double(float(parameters[key].toDouble()))}}
+                 : bench::Row{{"ok", false}};
+    }
+    if (command.startsWith("set ")) {
+      parameters[command.section(' ', 1, 1)] =
+          command.section(' ', 2).toDouble() + (mismatch ? .1 : 0);
+      return {{"ok", true}};
+    }
+    bench::fail("unexpected board command: " + command);
+  }
+};
+guide::Context context(const Board& board) {
+  guide::Context c;
+  c.board_id = "external-fixture";
+  c.uid = board.uid;
+  c.firmware = "manual-fixture-build";
+  c.pcb_revision = "engineering-fixture-not-verified";
+  c.assembly = {{"motor", "fixture"}};
+  c.supply = {{"source", "fixture"}};
+  c.mechanical = {{"fixture", "test-only"}};
+  c.parameters = board.parameters;
+  // 全部数值仅为外部假设备测试夹具，非实板批准或阈值。
+  const QJsonObject approval{{"approved", true},
+                             {"source", "external-test-fixture"},
+                             {"version", "test-v1"},
+                             {"evidence", QJsonArray{"fixture-approval"}}};
+  c.approvals = {{"power.entry", approval},
+                 {"protection.entry", approval},
+                 {"config.position-params.result", approval}};
+  return c;
+}
+guide::Catalog leafCatalog(const QString& taskId) {
+  auto root = resource("tasks.json");
+  QJsonArray selected;
+  for (const auto& value : root["tasks"].toArray()) {
+    auto t = value.toObject();
+    if (t["id"] != taskId) continue;
+    t["requires"] = QJsonArray{};
+    t["requires_any"] = QJsonArray{};
+    // 测试仅裁剪依赖，不更改真实动作/测项/批准/参数组。
+    selected << t;
+  }
+  root["tasks"] = selected;
+  guide::Catalog catalog;
+  require(
+      catalog.load(resource("guide.json"), resource("components.json"), root),
+      "public catalog fixture");
+  return catalog;
+}
+void inspectAndContext() {
+  guide::Catalog catalog;
+  require(catalog.loadBuiltIn(), "built-in catalog");
+  Board board;
+  auto c = context(board);
+  const auto* task = catalog.task("algorithm.current-bandwidth");
+  auto p = guide::inspectTask(*task, c, board);
+  require(p.success && p.context.firmware == c.firmware &&
+              p.context.parameters.contains("current_bandwidth_hz") &&
+              p.readback["parameters"] == p.context.parameters &&
+              p.readback["pwm"] == 0,
+          "legacy manual build and complete real readback");
+  require(!p.device_conditions.contains("zero-current"),
+          "zero valid mask is not verified physical zero current");
+  board.calls.clear();
+  require(
+      guide::inspectTask(*catalog.task("fault.inject-adc"), c, board).success &&
+          board.calls.contains("ready pwm") &&
+          !board.calls.contains("ready current"),
+      "fault injection requires PWM readiness, not R/L");
+  board.state = "fault";
+  board.fault = 1;
+  p = guide::inspectTask(*task, c, board);
+  require(!p.success && p.device_conditions.contains("stopped") &&
+              !p.device_conditions.contains("ready"),
+          "fault with bridge off is stopped but never executable");
+  board.state = "idle";
+  board.fault = 0;
+  p = guide::inspectTask(*task, c, board);
+  require(p.device_conditions.contains("identity") &&
+              p.device_conditions.contains("ready") &&
+              !p.device_conditions.contains("pcb.verification") &&
+              p.context.approvals == c.approvals,
+          "device conditions cannot claim manual PCB or approvals");
+  for (const auto& call : board.calls)
+    require(call == "info" || call == "status" || call.startsWith("get ") ||
+                call.startsWith("ready "),
+            "inspect is strictly read-only");
+  c.firmware.clear();
+  p = guide::inspectTask(*task, c, board);
+  require(!p.success && p.context.firmware.isEmpty(),
+          "protocol fw must never become build identity");
+  board.revision = "unknown";
+  p = guide::inspectTask(*task, c, board);
+  require(!p.success,
+          "unknown build revision must require explicit manual identity");
+  board.revision = "fixture-revision";
+  p = guide::inspectTask(*task, c, board);
+  require(p.success && p.context.firmware == "fixture-revision/Debug",
+          "real build tuple");
+  board.healthy = false;
+  p = guide::inspectTask(*task, c, board);
+  require(!p.success && !p.device_conditions.contains("healthy") &&
+              !p.device_conditions.contains("ready"),
+          "unhealthy cannot claim ready");
+  board.uid = "ffeeddccbbaa998877665544";
+  require(!guide::inspectTask(*task, c, board).success, "UID mismatch blocks");
+  c = context(Board{});
+  require(guide::contextJson(guide::parseContext(guide::contextJson(c))) ==
+              guide::contextJson(c),
+          "context roundtrip");
+  auto bad = guide::contextJson(c);
+  bad["simulation"] = "false";
+  bool rejected = false;
+  try {
+    guide::parseContext(bad);
+  } catch (const std::exception&) {
+    rejected = true;
+  }
+  require(rejected, "string false cannot enable real hardware");
+  bad = guide::contextJson(c);
+  bad["approvals"] = QJsonObject{
+      {"sample", QJsonObject{{"approved", true}, {"source", "operator"}}}};
+  rejected = false;
+  try {
+    guide::parseContext(bad);
+  } catch (const std::exception&) {
+    rejected = true;
+  }
+  require(rejected, "expert source alone is not catalog approval");
+}
+void requestMapping() {
+  guide::Catalog catalog;
+  require(catalog.loadBuiltIn(), "request catalog");
+  Board board;
+  const auto c = context(board);
+  auto request = guide::makeExecutionRequest(*catalog.task("fault.inject-adc"),
+                                             c, "new-run", {{"fault", "break"}},
+                                             guide::ExecutionOrigin::Cli);
+  require(request.options["fault"] == "adc" && !request.confirmed &&
+              request.trial == "fault",
+          "fixed leaf prevents action override");
+  request = guide::makeExecutionRequest(*catalog.task("cal.r"), c, "new-run",
+                                        {{"kind", "encoder"}, {"timeout_s", 3}},
+                                        guide::ExecutionOrigin::Gui);
+  require(request.options["kind"] == "r" && request.options["timeout_s"] == 3 &&
+              request.approval_conditions.size() == 2 &&
+              request.parameters == c.parameters,
+          "cal kind, original underscored options and structured approvals");
+  bool rejected = false;
+  try {
+    guide::makeExecutionRequest(*catalog.task("config.bench-params"), c,
+                                "new-run",
+                                {{"values", QJsonObject{{"position_kp", 2}}}},
+                                guide::ExecutionOrigin::Cli);
+  } catch (const std::exception&) {
+    rejected = true;
+  }
+  require(rejected, "bench parameter group cannot write position group");
+  rejected = false;
+  try {
+    guide::makeExecutionRequest(
+        *catalog.task("algorithm.recover"), c, "new-run",
+        {{"values", QJsonObject{{"current_bandwidth_hz", 200}}}},
+        guide::ExecutionOrigin::Gui);
+  } catch (const std::exception&) {
+    rejected = true;
+  }
+  require(rejected, "GUI cannot write algorithm keys");
+  request = guide::makeExecutionRequest(
+      *catalog.task("algorithm.recover"), c, "new-run",
+      {{"values", QJsonObject{{"current_bandwidth_hz", 200}}}},
+      guide::ExecutionOrigin::Cli);
+  require(request.options["values"].isObject(),
+          "expert CLI algorithm values retained");
+}
+void parameterExecution(bool mismatch) {
+  auto catalog = leafCatalog("config.position-params");
+  const auto* task = catalog.task("config.position-params");
+  Board board;
+  board.mismatch = mismatch;
+  QTemporaryDir directory;
+  guide::Session session(catalog);
+  QString error;
+  auto c = context(board);
+  auto preparation = guide::inspectTask(*task, c, board);
+  require(preparation.success, "parameter preflight");
+  c = preparation.context;
+  require(session.create(directory.path(), c, &error), "parameter session");
+  session.setReadback(preparation.readback);
+  QStringList manual;
+  for (const auto& v : task->prepare["manual"].toArray())
+    manual << v.toString();
+  session.confirmPreparation(task->id, manual, preparation.device_conditions);
+  require(session.evaluate(task->id).action_permitted,
+          "same Session permission");
+  const auto attempt = session.startAttempt(task->id, {}, &error);
+  require(!attempt.isEmpty(), "planned parameter attempt");
+  auto request = guide::makeExecutionRequest(
+      *task, c, session.attemptDirectory(attempt) + "/run",
+      {{"values", QJsonObject{{"position_kp", .123456789}}}},
+      guide::ExecutionOrigin::Gui);
+  request.confirmed = true;
+  std::atomic_bool cancel{false};
+  const auto result = guide::run(request, board, cancel);
+  require(result.success != mismatch && result.stop_confirmed,
+          "real executor verifies float32 write and mismatch");
+  require(guide::attachExecution(session, *task, attempt, result, &error),
+          qPrintable(error));
+  require(session.attempts().last().terminal &&
+              session.attempts().last().execution.readback_parameters.contains(
+                  "position_kp"),
+          "terminal and actual RAM preserved");
+  require(session.evaluate(task->id).state ==
+              (mismatch ? guide::State::Fail : guide::State::Pass),
+          "pass requires actual checks, mismatch fails");
+  if (!mismatch) {
+    const auto after = guide::inspectTask(*task, session.context(), board);
+    require(after.success && session.updateContext(after.context, &error),
+            "actual post-write context");
+    require(session.attempts().last().context.parameters["position_kp"] == 1 &&
+                session.context().parameters["position_kp"] != 1 &&
+                session.evaluate(task->id).state == guide::State::Pass,
+            "RAM evidence applies to verified post-value; pre-value audit "
+            "unchanged");
+  }
+  require(!board.calls.contains("save"), "RAM task never saves");
+  guide::Session reopened(catalog);
+  require(reopened.load(directory.path(), &error),
+          "sidecars reload without overwriting raw result");
+}
+void faultStoppedSession() {
+  auto catalog = leafCatalog("config.position-params");
+  const auto* task = catalog.task("config.position-params");
+  ConfigurationBoard board;
+  auto c = context(Board{});
+  c.parameters = {};
+  c.firmware.clear();
+  const auto preparation = guide::inspectTask(*task, c, board);
+  c = preparation.context;
+  QTemporaryDir directory;
+  guide::Session session(catalog);
+  QString error;
+  require(session.create(directory.path(), c, &error), "fault Session");
+  for (const auto& state : {QString("fault"), QString("off")}) {
+    board.state = "idle";
+    session.setReadback(preparation.readback);
+    QStringList manual;
+    for (const auto& value : task->prepare["manual"].toArray())
+      manual << value.toString();
+    session.confirmPreparation(task->id, manual, preparation.device_conditions);
+    const auto id = session.startAttempt(task->id, {}, &error);
+    require(!id.isEmpty(), "fault boundary attempt");
+    board.state = state;
+    const auto stopped = guide::inspectTask(*task, c, board, true);
+    require(stopped.success && stopped.device_conditions.contains("stopped") &&
+                !stopped.device_conditions.contains("ready"),
+            "actual fault/off stops only");
+    guide::ExecutionRecord end;
+    end.success = true;
+    end.stop_confirmed = true;
+    end.boundary = stopped.readback;
+    require(session.finishAttempt(id, end, &error) &&
+                !session.attempts().last().execution.output_unknown &&
+                session.attempts().last().execution.stop_confirmed,
+            "public Session retains real fault/off confirmed bridge shutdown");
+    session.setReadback(stopped.readback);
+    session.confirmPreparation(task->id, manual, stopped.device_conditions);
+    require(!session.evaluate(task->id).action_permitted,
+            "fault/off never permits automatic new action");
+  }
+  guide::Session loaded(catalog);
+  require(loaded.load(directory.path(), &error) &&
+              !loaded.attempts().last().execution.output_unknown,
+          "safe fault shutdown not downgraded on load");
+  require(!board.calls.contains("clear"), "fault observation never clears");
+}
+void trajectoryAndParameterOrder() {
+  guide::Catalog builtIn;
+  require(builtIn.loadBuiltIn(), "trajectory catalog");
+  auto task = *builtIn.task("config.position-params");
+  task.prepare["device"] =
+      QJsonArray{"identity", "parameters", "stopped",
+                 "healthy",  "ready",      "trajectory-configured"};
+  ConfigurationBoard board;
+  auto c = context(Board{});
+  c.parameters = {};
+  c.firmware.clear();
+  auto preparation = guide::inspectTask(task, c, board);
+  require(!preparation.success &&
+              !preparation.device_conditions.contains("trajectory-configured"),
+          "zero trajectory cannot supply dynamic excitation");
+  board.config.trajectory_velocity_turns_s = .2f;
+  board.config.trajectory_accel_turns_s2 = 1;
+  preparation = guide::inspectTask(task, c, board);
+  require(preparation.success &&
+              preparation.device_conditions.contains("trajectory-configured"),
+          "actual positive velocity and acceleration configure trajectory");
+  c = preparation.context;
+  for (const bool increase : {true, false}) {
+    QTemporaryDir directory;
+    auto request = guide::makeExecutionRequest(
+        *builtIn.task("algorithm.recover"), c, directory.path() + "/run",
+        {{"values",
+          QJsonObject{{"velocity_limit_turns_s", increase ? 1.0 : .5},
+                      {"trajectory_velocity_turns_s", increase ? .8 : .2}}}},
+        guide::ExecutionOrigin::Cli);
+    request.confirmed = true;
+    board.calls.clear();
+    std::atomic_bool cancel{false};
+    const auto result = guide::run(request, board, cancel);
+    require(result.success,
+            "cross-field RAM writes use real ConfigSet constraints");
+    int hard = -1, trajectory = -1;
+    for (int i = 0; i < board.calls.size(); ++i) {
+      if (board.calls[i].startsWith("set velocity_limit_turns_s ")) hard = i;
+      if (board.calls[i].startsWith("set trajectory_velocity_turns_s "))
+        trajectory = i;
+    }
+    require(hard >= 0 && trajectory >= 0 &&
+                (increase ? hard < trajectory : trajectory < hard),
+            "raise hard limit first, lower hard limit after trajectory");
+    c = guide::inspectTask(task, c, board).context;
+  }
+}
+void incompatibleHandturnBudget() {
+  guide::Catalog catalog;
+  require(catalog.loadBuiltIn(), "budget catalog");
+  Board board;
+  const auto c = context(board);
+  QTemporaryDir directory;
+  auto request = guide::makeExecutionRequest(
+      *catalog.task("encoder.handturn"), c, directory.path() + "/run",
+      {{"handturn_s", 15}}, guide::ExecutionOrigin::Cli);
+  request.max_duration_s = 15;
+  std::atomic_bool cancel{false};
+  const auto result = guide::run(request, board, cancel);
+  require(!result.success && board.calls.isEmpty() &&
+              !QFileInfo::exists(request.directory),
+          "incompatible sampling >= total budget rejected before attempt or "
+          "transport");
+}
+void publicSessionPreservesRawChecks() {
+  auto catalog = leafCatalog("link.identify");
+  const auto* task = catalog.task("link.identify");
+  Board board;
+  auto c = context(board);
+  auto approval = c.approvals.value("power.entry").toObject();
+  approval["max_interval_s"] = .001;
+  approval["max_dropped_samples"] = 0;
+  approval["events"] = QJsonArray{"begin", "end"};
+  c.approvals["link.identify.result"] = approval;
+  QTemporaryDir directory;
+  guide::Session session(catalog);
+  QString error;
+  require(session.create(directory.path(), c, &error), "raw session");
+  for (const auto status :
+       {QString("pending"), QString("fail"), QString("legacy")}) {
+    const auto id = session.startAttempt(task->id, {}, &error);
+    auto request = guide::makeExecutionRequest(
+        *task, c, session.attemptDirectory(id) + "/run", {},
+        guide::ExecutionOrigin::Cli);
+    std::atomic_bool cancel{false};
+    const auto result = guide::run(request, board, cancel);
+    require(result.success, "real identify executor fixture");
+    const auto path = request.directory + "/result.json";
+    auto raw = bench::loadJson(path);
+    if (status == "legacy") {
+      auto profile = raw["profile"].toObject();
+      auto trial = profile["trial"].toObject();
+      trial.remove("strict_execution");
+      profile["trial"] = trial;
+      raw["profile"] = profile;
+    } else {
+      raw["result"] = status;
+      raw["checks"] = QJsonArray{
+          QJsonObject{{"name", "external_file_fixture"}, {"status", status}}};
+    }
+    bench::writeJson(path, raw);
+    require(guide::attachExecution(session, *task, id, result, &error),
+            "attach external raw file");
+    auto text = session.attempts().last().evidence.last();
+    text.verdict = "pass";
+    text.observed_out_of_limit = false;
+    text.source = "imported";
+    text.original_source = "device";
+    text.provenance = "external-file-fixture";
+    text.actual_interval_s = .001;
+    text.dropped_samples = 0;
+    text.events = {"begin", "end"};
+    require(session.appendEvidence(text, &error),
+            "direct public Session manual text");
+    require(
+        session.evaluate(task->id).state ==
+            (status == "fail" ? guide::State::Fail
+                              : guide::State::PendingEvidence),
+        "direct public Session cannot elevate pending/fail/legacy raw checks");
+    require(bench::loadJson(path) == raw,
+            "evidence never rewrites original raw checks");
+  }
+  const auto id = session.startAttempt(task->id, {}, &error);
+  auto request = guide::makeExecutionRequest(
+      *task, c, session.attemptDirectory(id) + "/run", {},
+      guide::ExecutionOrigin::Cli);
+  std::atomic_bool cancel{false};
+  const auto result = guide::run(request, board, cancel);
+  require(guide::attachExecution(session, *task, id, result, &error),
+          "observed failure fixture");
+  auto record = session.attempts().last().evidence.last();
+  record.observed_out_of_limit = true;
+  record.verdict = "fail";
+  require(session.appendEvidence(record, &error), "observed fail append");
+  record.observed_out_of_limit = false;
+  record.verdict = "pass";
+  require(session.appendEvidence(record, &error) &&
+              session.evaluate(task->id).state == guide::State::Fail,
+          "observed failure requires new attempt, not replacement text");
+}
+void currentDirectionEvidence() {
+  auto catalog = leafCatalog("current.step");
+  const auto* task = catalog.task("current.step");
+  Board board;
+  board.parameters["pwm_hz"] = 20000;
+  auto c = context(board);
+  c.parameters["pwm_hz"] = 20000;
+  auto qualified = c.approvals.value("power.entry").toObject();
+  qualified["max_interval_s"] = .01;
+  qualified["max_dropped_samples"] = 0;
+  qualified["events"] = QJsonArray{"edge"};
+  c.approvals["current.step.result"] = qualified;
+  QTemporaryDir directory;
+  guide::Session session(catalog);
+  QString error;
+  require(session.create(directory.path(), c, &error), "direction session");
+  const auto append = [&](const QString& measurement, double amps) {
+    const auto p = guide::inspectTask(*task, c, board);
+    require(p.success, "direction preflight");
+    require(session.updateContext(p.context, &error), "direction readback");
+    c = p.context;
+    session.setReadback(p.readback);
+    QStringList manual;
+    for (const auto& v : task->prepare["manual"].toArray())
+      manual << v.toString();
+    session.confirmPreparation(task->id, manual, p.device_conditions);
+    const auto id = session.startAttempt(task->id, measurement, &error);
+    require(!id.isEmpty(), qPrintable(error));
+    const auto run = session.attemptDirectory(id) + "/run";
+    QDir().mkpath(run);
+    const auto file = run + "/result.json";
+    const QString label = amps > 0 ? "iq_positive" : "iq_negative";
+    bench::writeJson(
+        file,
+        {{"stage", "trial"},
+         {"source", "device"},
+         {"result", "pass"},
+         {"info", QJsonObject{{"board_uid", c.uid}, {"tick_hz", 1000}}},
+         {"trace_actions",
+          QJsonObject{{label, QJsonObject{{"sample_gaps", 0},
+                                          {"event_coverage",
+                                           QJsonObject{{"edge", true}}}}}}},
+         {"profile",
+          QJsonObject{{"trial", QJsonObject{{"action", "iq-step"},
+                                            {"strict_execution", true},
+                                            {"amps", amps}}}}},
+         {"metrics", QJsonObject{{label, QJsonObject{{"iq_error_a", 0}}}}},
+         {"checks", QJsonArray{QJsonObject{{"name", label + "_tracking"},
+                                           {"status", "pass"}}}}});
+    guide::ExecutionResult r;
+    r.success = true;
+    r.stop_confirmed = true;
+    r.source = "device";
+    const auto trace = run + "/trace.csv";
+    bench::writeCsv(trace, {QJsonObject{{"label", label}, {"tick", 0}},
+                            QJsonObject{{"label", label}, {"tick", 1}}});
+    r.board_uid = c.uid;
+    r.parameters = c.parameters;
+    r.artifacts = {file, trace};
+    r.execution["last_status"] = QJsonObject{
+        {"state", "idle"}, {"pwm", 0}, {"armed", 0}, {"zero_active", 0}};
+    require(guide::attachExecution(session, *task, id, r, &error),
+            qPrintable(error));
+  };
+  append(task->measurements.first().id, .1);
+  require(session.evaluate(task->id).state != guide::State::Pass &&
+              !session.conclusion("current").complete,
+          "one current sign must not complete current mode");
+  append("negative", .1);
+  require(session.evaluateMeasurement(task->id, "negative").state !=
+              guide::State::Pass,
+          "positive raw result must not satisfy negative measurement");
+  append("negative", -.1);
+  require(session.evaluate(task->id).state == guide::State::Pass,
+          "two separate signs complete step task");
+}
+void savedConfigurationVerification() {
+  auto catalog = leafCatalog("config.save");
+  const auto* task = catalog.task("config.save");
+  ConfigurationBoard board;
+  auto c = context(Board{});
+  c.parameters = {};
+  c.firmware.clear();
+  c.approvals["config.save.result"] = c.approvals.value("power.entry");
+  const auto preparation = guide::inspectTask(*task, c, board);
+  require(preparation.success, "save readonly preflight");
+  c = preparation.context;
+  QTemporaryDir directory;
+  guide::Session session(catalog);
+  QString error;
+  require(session.create(directory.path(), c, &error), "save session");
+  session.setReadback(preparation.readback);
+  QStringList manual;
+  for (const auto& item : task->prepare["manual"].toArray())
+    manual << item.toString();
+  session.confirmPreparation(task->id, manual, preparation.device_conditions);
+  const auto attempt = session.startAttempt(task->id, {}, &error);
+  require(!attempt.isEmpty(), "save explicit start");
+  auto request = guide::makeExecutionRequest(
+      *task, c, session.attemptDirectory(attempt) + "/run", {},
+      guide::ExecutionOrigin::Gui);
+  request.confirmed = true;
+  std::atomic_bool cancel{false};
+  const auto execution = guide::run(request, board, cancel);
+  require(
+      execution.success && board.calls.count("save") == 1 &&
+          guide::attachExecution(session, *task, attempt, execution, &error),
+      "one save with true full snapshot and pending raw result");
+  require(session.evaluate(task->id).state == guide::State::PendingEvidence,
+          "save ok alone is pending");
+  const auto raw = bench::loadJson(request.directory + "/result.json");
+  require(!guide::makeSaveVerificationRequest(session, attempt, false, &error),
+          "no pre-reboot confirmation");
+  const auto verifyRequest =
+      guide::makeSaveVerificationRequest(session, attempt, true, &error);
+  require(verifyRequest.has_value(), qPrintable(error));
+  const auto sessionBefore =
+      bench::loadJson(directory.path() + "/session.json");
+  const auto evidenceBefore =
+      bench::loadJson(session.attemptDirectory(attempt) + "/evidence.json");
+  board.calls.clear();
+  auto result = guide::verifySavedConfiguration(*verifyRequest, board);
+  require(result.success && result.matched && result.differences.isEmpty(),
+          "complete reboot readback matches");
+  require(
+      bench::loadJson(directory.path() + "/session.json") == sessionBefore &&
+          bench::loadJson(session.attemptDirectory(attempt) +
+                          "/evidence.json") == evidenceBefore,
+      "background read does not mutate Session files");
+  for (const auto& call : board.calls)
+    require(call == "info" || call == "status" || call.startsWith("get ") ||
+                call == "cfg snapshot" || call.startsWith("cfg read "),
+            "save verification is strictly read only");
+  require(guide::attachSaveVerification(session, result, &error),
+          qPrintable(error));
+  const auto saveEvaluation = session.evaluate(task->id);
+  require(saveEvaluation.state == guide::State::Pass,
+          qPrintable("UI verification: " +
+                     saveEvaluation.missing_evidence.join(";")));
+  for (int change = 0; change < 4; ++change) {
+    if (change == 0) board.config.iq_slew_a_s = 3;
+    if (change == 1) board.config.encoder_correction[255] = 12;
+    if (change == 2) board.config.cogging[0] = 4;
+    if (change == 3) board.config.position_kp = 2;
+    result = guide::verifySavedConfiguration(*verifyRequest, board);
+    require(result.success && !result.matched &&
+                !result.differences.isEmpty() &&
+                guide::attachSaveVerification(session, result, &error) &&
+                session.evaluate(task->id).state == guide::State::Fail,
+            "any scalar or either table mismatch fails full verification");
+    board.config.position_kp = 1;
+    board.config.iq_slew_a_s = 0;
+    board.config.encoder_correction[255] = -17;
+    board.config.cogging[0] = -27000;
+  }
+  board.corrupt = true;
+  result = guide::verifySavedConfiguration(*verifyRequest, board);
+  require(!result.success &&
+              guide::attachSaveVerification(session, result, &error) &&
+              session.evaluate(task->id).state == guide::State::PendingEvidence,
+          "corrupt readback remains pending, never pass");
+  board.corrupt = false;
+  for (int boundary = 0; boundary < 3; ++boundary) {
+    if (boundary == 0) board.uid = "ffeeddccbbaa998877665544";
+    if (boundary == 1) board.revision = "other-build";
+    if (boundary == 2) board.pwm = true;
+    require(!guide::verifySavedConfiguration(*verifyRequest, board).success,
+            "UID firmware bridge mismatch blocks verification");
+    board.uid = c.uid;
+    board.revision = "fixture-build";
+    board.pwm = false;
+  }
+  result = guide::verifySavedConfiguration(*verifyRequest, board);
+  require(guide::attachSaveVerification(session, result, &error) &&
+              session.evaluate(task->id).state == guide::State::Pass &&
+              bench::loadJson(request.directory + "/result.json") == raw,
+          "fresh re-verification appends evidence without altering pending raw "
+          "result");
+  auto altered = session.context();
+  altered.parameters["position_kp"] = 2;
+  require(session.updateContext(altered, &error) &&
+              session.evaluate(task->id).state != guide::State::Pass,
+          "saved-state evidence must invalidate after current RAM changes");
+  require(session.updateContext(c, &error), "restore tracked RAM context");
+  guide::Session reopened(catalog);
+  require(reopened.load(directory.path(), &error) &&
+              reopened.evaluate(task->id).state == guide::State::Pass,
+          "save full verification survives reload");
+  c.supply["source"] = "changed";
+  require(session.updateContext(c, &error) &&
+              !guide::attachSaveVerification(session, result, &error),
+          "stale background result cannot attach to changed UI Session");
+}
+void comparisonExecution() {
+  auto root = resource("tasks.json");
+  QJsonArray selected;
+  for (const auto& value : root["tasks"].toArray()) {
+    auto task = value.toObject();
+    if (task["id"] != "config.position-params" &&
+        task["id"] != "algorithm.compare")
+      continue;
+    task["requires"] = QJsonArray{};
+    if (task["id"] == "algorithm.compare") {
+      auto evidence = task["evidence"].toObject();
+      evidence["comparison_tasks"] = QJsonArray{"config.position-params"};
+      task["evidence"] = evidence;
+    }
+    selected << task;
+  }
+  root["tasks"] = selected;
+  guide::Catalog catalog;
+  require(
+      catalog.load(resource("guide.json"), resource("components.json"), root),
+      "public paired-leaf catalog fixture");
+  Board board;
+  auto c = context(board);
+  auto approval = c.approvals["power.entry"].toObject();
+  approval["comparison_parameter_keys"] = QJsonArray{"current_bandwidth_hz"};
+  c.approvals["algorithm.compare.result"] = approval;
+  QTemporaryDir directory;
+  guide::Session session(catalog);
+  QString error;
+  require(session.create(directory.path(), c, &error), "comparison session");
+  const auto* leaf = catalog.task("config.position-params");
+  QStringList related;
+  for (const auto bandwidth : {100, 200}) {
+    board.parameters["current_bandwidth_hz"] = bandwidth;
+    const auto preparation =
+        guide::inspectTask(*leaf, session.context(), board);
+    require(preparation.success &&
+                session.updateContext(preparation.context, &error),
+            "comparison current parameters");
+    session.setReadback(preparation.readback);
+    QStringList manual;
+    for (const auto& key : leaf->prepare["manual"].toArray())
+      manual << key.toString();
+    session.confirmPreparation(leaf->id, manual, preparation.device_conditions);
+    const auto attempt = session.startAttempt(leaf->id, {}, &error);
+    require(!attempt.isEmpty(), "paired real leaf starts once");
+    auto request = guide::makeExecutionRequest(
+        *leaf, session.context(), session.attemptDirectory(attempt) + "/run",
+        {{"values", QJsonObject{{"position_kp", 1}}}},
+        guide::ExecutionOrigin::Gui);
+    request.confirmed = true;
+    std::atomic_bool cancel{false};
+    const auto result = guide::run(request, board, cancel);
+    require(result.success &&
+                guide::attachExecution(session, *leaf, attempt, result, &error),
+            "paired actual executor and evidence");
+    related << attempt;
+  }
+  const auto* comparison = catalog.task("algorithm.compare");
+  const auto attempt = session.startAttempt(comparison->id, "result", &error);
+  guide::EvidenceRecord record;
+  record.task_id = comparison->id;
+  record.measurement_id = "result";
+  record.attempt_id = attempt;
+  record.context = session.context();
+  record.utc = QDateTime::currentDateTimeUtc();
+  record.source = "imported";
+  record.original_source = "device";
+  record.provenance = "external-test-analysis-file";
+  record.verdict = "pass";
+  record.stop_confirmed = true;
+  record.approval_key = "algorithm.compare.result";
+  record.approval_source = approval["source"].toString();
+  record.approval_version = approval["version"].toString();
+  record.related_attempts = related;
+  const auto path = session.attemptDirectory(attempt) + "/comparison.json";
+  bench::writeJson(path, {{"baseline", related[0]}, {"candidate", related[1]}});
+  record.attachments = {path};
+  require(session.appendEvidence(record, &error), "paired references append");
+  require(session.attempts()
+                      .last()
+                      .evidence[0]
+                      .parameter_diff["current_bandwidth_hz"]
+                      .toObject()["baseline"] == 100 &&
+              session.attempts()
+                      .last()
+                      .evidence[0]
+                      .parameter_diff["current_bandwidth_hz"]
+                      .toObject()["candidate"] == 200 &&
+              session.evaluate(comparison->id).state == guide::State::Pass,
+          "same-condition baseline/candidate actual parameter diff and leaf "
+          "artifacts");
+  record.related_attempts = {related[0], related[0]};
+  require(session.appendEvidence(record, &error) &&
+              session.evaluate(comparison->id).state ==
+                  guide::State::PendingEvidence,
+          "duplicate pair remains pending, not a comparison");
+}
+void pendingArtifactsAndSampling() {
+  guide::Catalog catalog;
+  require(catalog.loadBuiltIn(), "pending catalog");
+  Board board;
+  auto c = context(board);
+  const auto* task = catalog.task("link.identify");
+  auto approval = c.approvals["power.entry"].toObject();
+  approval["max_interval_s"] = .001;
+  approval["max_dropped_samples"] = 0;
+  approval["events"] = QJsonArray{"begin", "end"};
+  c.approvals["link.identify.result"] = approval;
+  QTemporaryDir directory;
+  guide::Session session(catalog);
+  QString error;
+  require(session.create(directory.path(), c, &error), "pending session");
+  const auto attempt = session.startAttempt(task->id, {}, &error);
+  auto request = guide::makeExecutionRequest(
+      *task, c, session.attemptDirectory(attempt) + "/run", {},
+      guide::ExecutionOrigin::Cli);
+  std::atomic_bool cancel{false};
+  const auto result = guide::run(request, board, cancel);
+  require(result.success, "identify executor success");
+  const auto rawPath = request.directory + "/result.json";
+  const auto original = bench::loadJson(rawPath);
+  require(guide::attachExecution(session, *task, attempt, result, &error),
+          "attach real identify");
+  require(session.evaluate(task->id).state != guide::State::Pass &&
+              !session.attempts().last().evidence[0].actual_interval_s,
+          "successful identify cannot fabricate sampling or events");
+  require(bench::loadJson(rawPath) == original,
+          "attach never rewrites original results");
+  // 外部文件夹具代表已采集的录波，不伪造自有模块方法返回值。
+  const auto next = session.startAttempt(task->id, {}, &error);
+  const auto run = session.attemptDirectory(next) + "/run";
+  require(QDir().mkpath(run), "external artifact fixture");
+  guide::ExecutionResult observed;
+  observed.success = true;
+  observed.source = "device";
+  observed.board_uid = c.uid;
+  observed.stop_confirmed = true;
+  observed.execution["last_status"] = board.exchange("status", 500);
+  observed.parameters = c.parameters;
+  auto raw = original;
+  raw["trace_actions"] = QJsonObject{
+      {"capture", QJsonObject{{"sample_gaps", 0},
+                              {"event_coverage",
+                               QJsonObject{{"begin", true}, {"end", true}}}}}};
+  bench::writeJson(run + "/result.json", raw);
+  bench::writeCsv(run + "/trace.csv", {{{"label", "capture"}, {"tick", 0}},
+                                       {{"label", "capture"}, {"tick", 1}}});
+  observed.artifacts = {run + "/result.json", run + "/trace.csv"};
+  require(guide::attachExecution(session, *task, next, observed, &error),
+          "actual file sampling attach");
+  require(session.attempts().last().evidence[0].actual_interval_s == .001 &&
+              session.attempts().last().evidence[0].dropped_samples == 0 &&
+              session.evaluateMeasurement(task->id, "result").state ==
+                  guide::State::Pass,
+          "real CSV maximum interval and observed metadata permit pass");
+  const auto legacyAttempt = session.startAttempt(task->id, {}, &error);
+  const auto legacyRun = session.attemptDirectory(legacyAttempt) + "/run";
+  require(QDir().mkpath(legacyRun), "legacy external result fixture");
+  auto legacy = raw;
+  auto profile = legacy["profile"].toObject();
+  auto trial = profile["trial"].toObject();
+  trial.remove("strict_execution");
+  profile["trial"] = trial;
+  legacy["profile"] = profile;
+  bench::writeJson(legacyRun + "/result.json", legacy);
+  bench::writeCsv(legacyRun + "/trace.csv",
+                  {{{"label", "capture"}, {"tick", 0}},
+                   {{"label", "capture"}, {"tick", 1}}});
+  observed.artifacts = {legacyRun + "/result.json", legacyRun + "/trace.csv"};
+  require(
+      guide::attachExecution(session, *task, legacyAttempt, observed, &error),
+      "legacy evidence can be retained pending");
+  require(session.attempts().last().evidence[0].verdict == "pending",
+          "legacy expert result cannot be upgraded to catalog hardware pass");
+  // 保存应答即便有 pass 字样，仍不能满足人工重启后的全量读回。
+  auto saveCatalog = leafCatalog("config.save");
+  const auto* saveTask = saveCatalog.task("config.save");
+  auto saveContext = c;
+  saveContext.approvals["config.save.result"] = approval;
+  guide::Session saveSession(saveCatalog);
+  require(saveSession.create(directory.path() + "/save", saveContext, &error),
+          "save session");
+  const auto savePreparation =
+      guide::inspectTask(*saveTask, saveContext, board);
+  require(saveSession.updateContext(savePreparation.context, &error),
+          "save real readback context");
+  saveSession.setReadback(savePreparation.readback);
+  QStringList saveManual;
+  for (const auto& key : saveTask->prepare["manual"].toArray())
+    saveManual << key.toString();
+  saveSession.confirmPreparation(saveTask->id, saveManual,
+                                 savePreparation.device_conditions);
+  const auto saveAttempt = saveSession.startAttempt(saveTask->id, {}, &error);
+  require(!saveAttempt.isEmpty(), "authorized save fixture start");
+  const auto saveRun = saveSession.attemptDirectory(saveAttempt) + "/run";
+  require(QDir().mkpath(saveRun), "save external fixture");
+  bench::writeJson(saveRun + "/result.json", original);
+  observed.artifacts = {saveRun + "/result.json"};
+  require(guide::attachExecution(saveSession, *saveTask, saveAttempt, observed,
+                                 &error),
+          "save response attach");
+  require(saveSession.attempts().last().evidence[0].verdict == "pending" &&
+              saveSession.evaluate(saveTask->id).state ==
+                  guide::State::PendingEvidence,
+          "save-ok never reboot verification");
+  const auto foreignAttempt = session.startAttempt(task->id, {}, &error);
+  require(
+      !guide::attachExecution(session, *task, foreignAttempt, result, &error) &&
+          session.attempts().last().terminal,
+      "foreign run rejects evidence but preserves terminal first");
+}
+}  // namespace
+int main(int argc, char** argv) {
+  QCoreApplication app(argc, argv);
+  try {
+    if (argc == 2) {
+      const QString name = app.arguments()[1];
+      if (name == "--parameters")
+        parameterExecution(false);
+      else if (name == "--raw-checks")
+        publicSessionPreservesRawChecks();
+      else if (name == "--fault-stop")
+        faultStoppedSession();
+      else if (name == "--save")
+        savedConfigurationVerification();
+      else if (name == "--trajectory")
+        trajectoryAndParameterOrder();
+      else if (name == "--budget")
+        incompatibleHandturnBudget();
+      else if (name == "--inspection")
+        inspectAndContext();
+      else
+        bench::fail("unknown workflow test case");
+      return 0;
+    }
+    inspectAndContext();
+    requestMapping();
+    parameterExecution(false);
+    parameterExecution(true);
+    pendingArtifactsAndSampling();
+    faultStoppedSession();
+    trajectoryAndParameterOrder();
+    incompatibleHandturnBudget();
+    publicSessionPreservesRawChecks();
+    currentDirectionEvidence();
+    savedConfigurationVerification();
+    comparisonExecution();
+    return 0;
+  } catch (const std::exception& error) {
+    std::fprintf(stderr, "%s\n", error.what());
+    return 1;
+  }
+}
