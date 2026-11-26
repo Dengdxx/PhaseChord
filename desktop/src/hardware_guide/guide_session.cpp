@@ -192,6 +192,7 @@ struct OriginalChecks {
   bool trace_sampling = false;
   bool status_sampling = false;
   int current_sign = 0;
+  int velocity_sign = 0;
 };
 OriginalChecks ReadOriginalChecks(const QString& directory, const Attempt& a,
                                   const Task& task) {
@@ -233,6 +234,27 @@ OriginalChecks ReadOriginalChecks(const QString& directory, const Attempt& a,
   else if (amps.isDouble() && amps.toDouble() < 0 &&
            metrics.contains("iq_negative"))
     result.current_sign = -1;
+  if (action == "velocity") {
+    const auto speed = trial["speed_turns_s"];
+    QJsonObject execution;
+    if (speed.isDouble() && std::isfinite(speed.toDouble()) && speed.toDouble() != 0 &&
+        ReadJson(directory + "/run/execution.json", execution, nullptr)) {
+      bool observed = false, matching = true;
+      for (const auto& value : execution["operations"].toArray()) {
+        const auto operation = value.toObject();
+        const auto command = operation["command"].toString();
+        if (operation["state"] != "acknowledged" || !command.startsWith("velocity ")) continue;
+        bool valid = false;
+        const auto actual = command.section(' ', 1, 1).toDouble(&valid);
+        if (!valid || !std::isfinite(actual)) matching = false;
+        else if (actual != 0) {
+          observed = true;
+          matching = matching && actual * speed.toDouble() > 0;
+        }
+      }
+      if (observed && matching) result.velocity_sign = speed.toDouble() > 0 ? 1 : -1;
+    }
+  }
   result.pass = strict && original["result"] == "pass";
   bool save_pending = false;
   bool only_save_pending = true;
@@ -1131,7 +1153,14 @@ Evaluation Session::measurementEvidence(
         }
       }
       const auto* related_task = catalog_.task(related->task_id);
-      bool valid = SameIdentityAndConditions(related->context, current) &&
+      bool direction_matches = true;
+      if (task.id == "motion.velocity" && related_task->id == "algorithm.velocity") {
+        const int expected = measurement.id == "positive" ? 1 : measurement.id == "negative" ? -1 : 0;
+        direction_matches = expected != 0 &&
+            ReadOriginalChecks(attemptDirectory(id), *related, *related_task).velocity_sign == expected;
+        if (!direction_matches) missing("引用速度执行的实际方向与本测项不符");
+      }
+      bool valid = direction_matches && SameIdentityAndConditions(related->context, current) &&
                    related->terminal && related->execution.success &&
                    !related->execution.cancelled &&
                    !related->execution.output_unknown;

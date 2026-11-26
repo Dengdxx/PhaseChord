@@ -234,8 +234,9 @@ if(BUILD_TESTING)
         endif()
     endforeach()
     add_test(NAME bench_external_trace_evidence COMMAND native_bench_test --external-trace)
+    add_test(NAME bench_velocity_reference COMMAND native_bench_test --velocity-evidence)
     if(WIN32)
-        set_tests_properties(bench_external_trace_evidence PROPERTIES ENVIRONMENT_MODIFICATION
+        set_tests_properties(bench_external_trace_evidence bench_velocity_reference PROPERTIES ENVIRONMENT_MODIFICATION
             "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${trial_qwt_bin}")
     endif()
     set_tests_properties(bench_stages PROPERTIES
