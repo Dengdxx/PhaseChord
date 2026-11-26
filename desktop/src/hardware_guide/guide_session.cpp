@@ -517,6 +517,10 @@ bool Session::load(const QString& directory, QString* error) {
       a.execution.output_unknown = true;
       if (!recovered.contains(a.id)) unknown = true;
     }
+    if (a.execution.output_unknown && !recovered.contains(a.id) &&
+        (a.context.simulation != context.simulation ||
+         (!a.context.uid.isEmpty() && a.context.uid != context.uid)))
+      return Error(error, "未恢复事件的来源或设备身份与当前会话不符。");
     const auto evidence_path = directory + "/" + a.id + "/evidence.json";
     if (QFile::exists(evidence_path)) {
       QJsonObject evidence;

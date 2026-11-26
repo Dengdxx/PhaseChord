@@ -342,6 +342,22 @@ void SessionRealRecoverySource() {
   guide::ExecutionRecord incident;
   incident.output_unknown = true;
   Require(session.finishAttempt(attempt, incident, &error), "record real-source unknown incident");
+  QFile legacyFile(directory.path() + "/session.json");
+  Require(legacyFile.open(QIODevice::ReadOnly), "read unresolved incident fixture");
+  const auto incidentJson = QJsonDocument::fromJson(legacyFile.readAll()).object();
+  legacyFile.close();
+  auto replaced = incidentJson;
+  auto replacedContext = replaced["context"].toObject();
+  replacedContext["simulation"] = true;
+  replaced["context"] = replacedContext;
+  Require(legacyFile.open(QIODevice::WriteOnly | QIODevice::Truncate), "write legacy source mismatch");
+  legacyFile.write(QJsonDocument(replaced).toJson());
+  legacyFile.close();
+  guide::Session legacy(catalog);
+  Require(!legacy.load(directory.path(), &error), "unresolved persisted incident must retain its original source");
+  Require(legacyFile.open(QIODevice::WriteOnly | QIODevice::Truncate), "restore unresolved fixture");
+  legacyFile.write(QJsonDocument(incidentJson).toJson());
+  legacyFile.close();
   auto simulated = context;
   simulated.simulation = true;
   Require(!session.updateContext(simulated, &error) && !session.context().simulation,
