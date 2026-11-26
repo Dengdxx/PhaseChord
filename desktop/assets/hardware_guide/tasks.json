@@ -2416,6 +2416,7 @@
           "phase_inductance_h",
           "direction",
           "electrical_offset_rad",
+          "iq_slew_a_s",
           "current_limit_a",
           "trip_current_a",
           "pwm_hz"
@@ -2447,6 +2448,7 @@
         "phase_inductance_h",
         "direction",
         "electrical_offset_rad",
+        "iq_slew_a_s",
         "current_limit_a",
         "trip_current_a",
         "pwm_hz"

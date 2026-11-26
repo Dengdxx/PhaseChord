@@ -854,6 +854,7 @@ void currentDirectionEvidence() {
   board.parameters["phase_inductance_h"] = .001;
   board.parameters["direction"] = 1;
   board.parameters["electrical_offset_rad"] = .25;
+  board.parameters["iq_slew_a_s"] = 1;
   auto c = context(board);
   c.parameters["pwm_hz"] = 20000;
   auto qualified = c.approvals.value("power.entry").toObject();
@@ -935,7 +936,7 @@ void currentDirectionEvidence() {
           "two separate signs complete step task");
   const auto calibrated = session.context();
   for (const auto& key : {"phase_resistance_ohm", "phase_inductance_h",
-                          "direction", "electrical_offset_rad"}) {
+                          "direction", "electrical_offset_rad", "iq_slew_a_s"}) {
     auto changed = calibrated;
     changed.parameters[key] = key == QString("direction")
                                   ? -calibrated.parameters[key].toDouble()
