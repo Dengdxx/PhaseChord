@@ -2,9 +2,11 @@
  *  @brief 通过公开页面和外部模拟证据验证独立确认确实传入共用执行器。
  */
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPushButton>
 #include <QTemporaryDir>
 #include <atomic>
@@ -133,10 +135,12 @@ int main(int argc, char** argv) {
           page.applyPreparation(task.id, model);
         });
     int sent = 0;
+    QJsonObject last_values;
     QObject::connect(
         &page, &HardwareGuidePage::executionRequested, &page,
         [&](const guide::ExecutionRequest& request, const QString& attempt) {
           ++sent;
+          last_values = request.options.value("values").toObject();
           require(request.confirmed, "GUI dropped independent confirmation");
           std::atomic_bool cancel{false};
           const auto result = guide::simulate(request, cancel);
@@ -190,6 +194,33 @@ int main(int argc, char** argv) {
                       .contains("CLI"),
               "CLI-only task controls stay disabled with an explicit CLI hint");
     }
+    auto* position_kp = page.findChild<QLineEdit*>("guideRam-position_kp");
+    auto* current_limit = page.findChild<QLineEdit*>("guideRam-current_limit_a");
+    auto* action_confirm =
+        page.findChild<QCheckBox*>("guideActionConfirmation");
+    auto* execute_btn = page.findChild<QPushButton*>("guideExecute");
+    require(position_kp && current_limit && action_confirm && execute_btn,
+            "missing RAM parameter or confirmation controls");
+    require(page.selectTask("config.position-params"),
+            "select position parameter task");
+    position_kp->setText("2.5");
+    require(page.selectTask("config.bench-params") &&
+                !position_kp->isEnabled() && position_kp->text() == "2.5" &&
+                current_limit->isEnabled(),
+            "switching back to bench params must disable position draft while retaining text");
+    current_limit->setText(
+        QString::number(context.parameters["current_limit_a"].toDouble()));
+    require(page.requestPreparation(true, &error), qPrintable(error));
+    action_confirm->setChecked(true);
+    require(execute_btn->isEnabled(),
+            "execute button must be enabled after bench parameter preparation");
+    execute_btn->click();
+    require(sent == 2 && last_values.contains("current_limit_a") &&
+                !last_values.contains("position_kp"),
+            "parameter execution must exclude disabled drafts from other tasks");
+    require(page.selectTask("config.position-params") &&
+                position_kp->text() == "2.5",
+            "position parameter draft must remain intact after bench execution");
     return 0;
   } catch (const std::exception& failure) {
     std::fprintf(stderr, "%s\n", failure.what());
