@@ -629,13 +629,15 @@ void calibrate(Experiment& b, QString kind, double timeout) {
     }
   }
 }
-void compareCompensation(Experiment& b, QString name, QString key,
-                         double enabled, double scale, double speed,
-                         double hold, double stop) {
+Row compareCompensation(Experiment& b, QString name, QString key,
+                        double enabled, double scale, double speed, double hold,
+                        double stop) {
   if (!(scale > 0)) {
     b.pending(name, "Configure a measured nonzero compensation scale");
-    return;
+    return {{"executed", false}};
   }
+  bool motionValid = true, stoppedValid = true;
+  int captures = 0;
   Row result;
   for (bool on : {false, true}) {
     b.set(key, on ? enabled : 0);
@@ -643,7 +645,13 @@ void compareCompensation(Experiment& b, QString name, QString key,
     for (int sign : {1, -1}) {
       QString label =
           key + (on ? "_on_" : "_off_") + (sign > 0 ? "forward" : "reverse");
-      auto rows = tail(motion(b, label, sign * speed, hold));
+      const auto captured = motion(b, label, sign * speed, hold);
+      motionValid &= all(captured, [](const Row& row) {
+        return row["state"] == "position" && flag(row, "pwm") &&
+               flag(row, "fresh");
+      });
+      ++captures;
+      auto rows = tail(captured);
       result[label] =
           Row{{"velocity_error_rms_turns_s",
                std::sqrt(mean(rows,
@@ -656,8 +664,13 @@ void compareCompensation(Experiment& b, QString name, QString key,
                }))}};
     }
     b.stop(stop);
+    stoppedValid &= isIdle(b.statusRows.last());
   }
   b.metrics[name] = result;
+  return {{"executed", true},
+          {"captures", captures},
+          {"motion_valid", motionValid},
+          {"stopped_valid", stoppedValid}};
 }
 
 // P5：按 profile 顺序执行标定，可选取消测试和逐项补偿对照。
@@ -918,10 +931,16 @@ void runTrial(Experiment& b) {
                              : b.config(key == "cogging_enabled"
                                             ? "cogging_scale_a"
                                             : "encoder_correction_scale_turns");
-    compareCompensation(b, names[key], key,
-                        key == "deadtime_comp_v" ? before : 1, scale, speed,
-                        hold, stop);
+    const auto verified = compareCompensation(
+        b, names[key], key, key == "deadtime_comp_v" ? before : 1, scale, speed,
+        hold, stop);
     b.set(key, before);
+    if (verified["executed"].toBool()) {
+      b.check("compensation_motion_valid",
+              verified["motion_valid"].toBool() &&
+                  verified["captures"].toInt() == 4);
+      b.check("compensation_pwm_off", verified["stopped_valid"].toBool());
+    }
     return;
   }
   if (b.settings["action"] == "torque-ff") {

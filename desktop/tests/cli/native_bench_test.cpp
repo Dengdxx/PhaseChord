@@ -1064,8 +1064,25 @@ void singleLeaf(const QString& action, bool events = false) {
             "rate-step swept or did not restore");
   }
   if (action == "compensation") {
+    require(!b.checks.isEmpty() &&
+                std::all_of(
+                    b.checks.begin(), b.checks.end(),
+                    [](const Row& check) { return check["status"] == "pass"; }),
+            "compensation must record verified software checks");
     require(board.calls.filter("set encoder_correction_enabled").isEmpty(),
             "comparison changed unrelated algorithm");
+    StageBoard unconfigured;
+    unconfigured.parameters["deadtime_comp_v"] = 0;
+    Experiment unavailable("trial", {{"trial", settings}}, unconfigured);
+    unavailable.info = unconfigured.exchange("info", 500);
+    runTrial(unavailable);
+    require(std::any_of(unavailable.checks.begin(), unavailable.checks.end(),
+                        [](const Row& check) {
+                          return check["status"] == "pending";
+                        }) &&
+                unconfigured.calls.filter("start ").isEmpty(),
+            "missing compensation scale stays pending without a fabricated "
+            "passing execution");
   }
 }
 }  // namespace
