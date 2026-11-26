@@ -37,6 +37,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "appearance/appearance.hpp"
 #include "guide_catalog.hpp"
 
 #ifdef Q_OS_WIN
@@ -1337,6 +1338,7 @@ struct HardwareGuidePage::Ui {
   int current = 0;
   bool started = false;
   QVariantAnimation animation;
+  AppearanceTheme appearance;
 };
 
 HardwareGuidePage::HardwareGuidePage(QWidget* parent) : QScrollArea(parent) {
@@ -1389,6 +1391,10 @@ void HardwareGuidePage::setAnimationsEnabled(bool enabled) {
   ui_->animations_enabled = enabled;
   findChild<QCheckBox*>(u"guideReducedMotion"_s)->setChecked(!enabled);
   if (!enabled) ui_->finish();
+}
+void HardwareGuidePage::setAppearance(const AppearanceTheme& theme) {
+  if (!ui_) return;
+  ui_->appearance = theme;
 }
 bool HardwareGuidePage::createSession(const QString& directory,
                                       const guide::Context& context,
