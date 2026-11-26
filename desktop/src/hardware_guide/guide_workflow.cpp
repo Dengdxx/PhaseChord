@@ -365,15 +365,20 @@ ExecutionRequest makeExecutionRequest(const Task& task, const Context& context,
     const auto criterion = task.criteria[measurement.criterion].toObject();
     const auto key = criterion["approval_key"].toString();
     const auto a = context.approvals[key].toObject();
-    if (!approved(a)) continue;
-    approvalKeys << key;
-    if (!criterion["external_measurement"].toBool()) {
-      if (a["max_interval_s"].isDouble())
-        request.options["required_sample_interval_s"] = a["max_interval_s"];
-      if (a["max_dropped_samples"].isDouble())
-        request.options["max_sample_gaps"] = a["max_dropped_samples"];
-      if (a["events"].isArray())
-        request.options["required_event_coverage"] = a["events"];
+    if (approved(a)) approvalKeys << key;
+    const auto softwareKey = criterion["external_measurement"].toBool()
+                                 ? criterion["software_approval_key"].toString()
+                                 : key;
+    const auto software = context.approvals[softwareKey].toObject();
+    if (!softwareKey.isEmpty() && approved(software)) {
+      approvalKeys << softwareKey;
+      if (software["max_interval_s"].isDouble())
+        request.options["required_sample_interval_s"] =
+            software["max_interval_s"];
+      if (software["max_dropped_samples"].isDouble())
+        request.options["max_sample_gaps"] = software["max_dropped_samples"];
+      if (software["events"].isArray())
+        request.options["required_event_coverage"] = software["events"];
     }
   }
   approvalKeys.removeDuplicates();

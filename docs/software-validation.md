@@ -41,6 +41,7 @@ ctest --test-dir desktop/build/desktop -R '^(wave_data|wave_export|wave_plot|wav
 | 调试向导 | `commissioning` | 模拟完整流程和结果记录、板卡 UID 与参数核对、校准取消及失联处理 |
 | 任务目录与证据 | `guide_model` | 任务/场景/PCB/网络引用校验、依赖与状态、单项重测、模拟/实测隔离、缺判据或分辨率、证据失效和恢复 |
 | 单项执行边界 | `task_execution`、`guide_workflow` | 当前 UID/参数复核、float32 写后读回、准备拒绝、流式采集委托、取消与失步、限时、停机及原始自动证据关联 |
+| 外测/软件采样分离 | `bench_external_trace_evidence` | 独立软件批准与仪表要求、实际软件执行加外测完成、软件批准撤销不放行 |
 | 录波事件覆盖 | `bench_trace_events_pwm`、`bench_trace_events_position-move` | 实际 PWM/运动覆盖、缺起始/终止观察不通过、活动输出前的空闲不是随后关断 |
 | 状态采样证据 | `guide_workflow_status-evidence` | 实际 status 窗口、设备时间戳回绕、迟到首样本、采样来源隔离，以及无录波的基础校准/故障完成 |
 | 目录型 CLI | `guide_commands` | 离线计划、会话创建、人工记录/重测、来源隔离、准备与批准拒绝、单项执行和恢复 |

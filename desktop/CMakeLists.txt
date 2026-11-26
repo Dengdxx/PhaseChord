@@ -233,6 +233,11 @@ if(BUILD_TESTING)
                 "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${trial_qwt_bin}")
         endif()
     endforeach()
+    add_test(NAME bench_external_trace_evidence COMMAND native_bench_test --external-trace)
+    if(WIN32)
+        set_tests_properties(bench_external_trace_evidence PROPERTIES ENVIRONMENT_MODIFICATION
+            "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${trial_qwt_bin}")
+    endif()
     set_tests_properties(bench_stages PROPERTIES
         ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1"
         FAIL_REGULAR_EXPRESSION "QCommandLineParser: option not expecting values")

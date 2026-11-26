@@ -251,6 +251,11 @@ bool Catalog::load(const QJsonObject& guide, const QJsonObject& components,
           !QStringList{"trace", "status"}.contains(
               criterion["sampling_source"].toString()))
         error("criterion", path, "采样来源只能为 trace 或 status。");
+      if (criterion.contains("software_approval_key") &&
+          (!criterion["external_measurement"].toBool() ||
+           criterion["software_approval_key"].toString().isEmpty() ||
+           criterion["software_approval_key"] == criterion["approval_key"]))
+        error("criterion", path, "软件采样批准须引用独立于外测的非空来源键。");
     }
     if (t.evidence["comparison_pair"].toBool()) {
       if (!t.action.isEmpty() ||

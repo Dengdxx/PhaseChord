@@ -3615,6 +3615,7 @@
         "channel-1": {
           "kind": "auto",
           "approval_key": "pwm.complementary.channel-1",
+          "software_approval_key": "pwm.single-duty.result",
           "requires_range": false,
           "required_interval": true,
           "required_events": true,
@@ -3625,6 +3626,7 @@
         "channel-2": {
           "kind": "auto",
           "approval_key": "pwm.complementary.channel-2",
+          "software_approval_key": "pwm.single-duty.result",
           "requires_range": false,
           "required_interval": true,
           "required_events": true,
@@ -3635,6 +3637,7 @@
         "channel-3": {
           "kind": "auto",
           "approval_key": "pwm.complementary.channel-3",
+          "software_approval_key": "pwm.single-duty.result",
           "requires_range": false,
           "required_interval": true,
           "required_events": true,
@@ -3645,6 +3648,7 @@
         "channel-4": {
           "kind": "auto",
           "approval_key": "pwm.complementary.channel-4",
+          "software_approval_key": "pwm.single-duty.result",
           "requires_range": false,
           "required_interval": true,
           "required_events": true,
@@ -3655,6 +3659,7 @@
         "channel-5": {
           "kind": "auto",
           "approval_key": "pwm.complementary.channel-5",
+          "software_approval_key": "pwm.single-duty.result",
           "requires_range": false,
           "required_interval": true,
           "required_events": true,
@@ -3665,6 +3670,7 @@
         "channel-6": {
           "kind": "auto",
           "approval_key": "pwm.complementary.channel-6",
+          "software_approval_key": "pwm.single-duty.result",
           "requires_range": false,
           "required_interval": true,
           "required_events": true,
@@ -3766,6 +3772,7 @@
         "result": {
           "kind": "auto",
           "approval_key": "pwm.sample-timing.result",
+          "software_approval_key": "pwm.single-duty.result",
           "requires_range": false,
           "required_interval": true,
           "required_events": true,
@@ -4438,6 +4445,7 @@
         "result": {
           "kind": "auto",
           "approval_key": "current.step-probe.result",
+          "software_approval_key": "current.step.result",
           "requires_range": false,
           "required_interval": true,
           "required_events": true,
@@ -4539,6 +4547,7 @@
         "result": {
           "kind": "auto",
           "approval_key": "current.saturation.result",
+          "software_approval_key": "current.step.result",
           "requires_range": false,
           "required_interval": true,
           "required_events": true,
@@ -4640,6 +4649,7 @@
         "result": {
           "kind": "auto",
           "approval_key": "current.controlled-stop.result",
+          "software_approval_key": "current.step.result",
           "requires_range": false,
           "required_interval": true,
           "required_events": true,
@@ -4741,6 +4751,7 @@
         "result": {
           "kind": "auto",
           "approval_key": "current.rate-sweep.result",
+          "software_approval_key": "current.step.result",
           "requires_range": false,
           "required_interval": true,
           "required_events": true,
@@ -5044,6 +5055,7 @@
         "result": {
           "kind": "auto",
           "approval_key": "motion.limits.result",
+          "software_approval_key": "position.small-move.result",
           "requires_range": false,
           "required_interval": true,
           "required_events": true,

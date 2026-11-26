@@ -6,12 +6,14 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QJsonDocument>
 #include <QTemporaryDir>
 #include <QtEndian>
 #include <cmath>
 #include <cstdio>
 
 #include "cli/experiment.hpp"
+#include "hardware_guide/guide_workflow.hpp"
 #include "wave/wave_data.hpp"
 
 using namespace bench;
@@ -784,6 +786,152 @@ void watchdogCheck(QTemporaryDir& tmp) {
   require(rateChange > 0 && !axis.calls.first(rateChange).contains("ping"),
           "UART heartbeat masked CAN timeout");
 }
+void externalTraceEvidence() {
+  class ExternalBoard : public StageBoard {
+   public:
+    Row exchange(const QString& command, int timeout) override {
+      auto row = StageBoard::exchange(command, timeout);
+      if (command == "info") row["board_uid"] = "00112233445566778899aabb";
+      if (command == "status" || command.startsWith("trace get "))
+        row["ok"] = true;
+      return row;
+    }
+  } board;
+  for (const auto& key : QStringList{
+           "current_limit_a", "trip_current_a", "pole_pairs",
+           "calibration_voltage_v", "calibration_current_a",
+           "calibration_resistance_target_a",
+           "calibration_resistance_max_beta_ratio", "calibration_settle_s",
+           "calibration_speed_turns_s", "position_kp"})
+    board.parameters[key] = 1;
+  QTemporaryDir directory;
+  const auto attachment = directory.path() + "/scope-evidence.json";
+  writeJson(attachment,
+            {{"notice", "external fixture, not hardware approval"}});
+  guide::Context context;
+  context.board_id = "external-sampling-fixture";
+  context.uid = "00112233445566778899aabb";
+  context.firmware = "manual-test-build";
+  context.pcb_revision = "test-only";
+  context.assembly = {{"motor", "fixture"}};
+  context.supply = {{"source", "fixture"}};
+  context.mechanical = {{"fixture", "phases-open"}};
+  context.parameters = board.parameters;
+  const Row base{{"approved", true},
+                 {"source", "external-test-fixture"},
+                 {"version", "v1"},
+                 {"evidence", QJsonArray{attachment}}};
+  auto software = base;
+  software["max_interval_s"] = .001;
+  software["max_dropped_samples"] = 0;
+  software["events"] = QJsonArray{"begin", "end"};
+  auto instrument = base;
+  instrument["max_interval_s"] = .000001;
+  instrument["max_dropped_samples"] = 0;
+  instrument["events"] = QJsonArray{"scope-edge"};
+  context.approvals = {{"power.entry", base},
+                       {"protection.entry", base},
+                       {"pwm.single-duty.result", software},
+                       {"pwm.sample-timing.result", instrument}};
+  const auto resource = [](const QString& name) {
+    QFile file(":/guide-data/" + name);
+    require(file.open(QIODevice::ReadOnly),
+            "external sampling catalog resource");
+    return QJsonDocument::fromJson(file.readAll()).object();
+  };
+  auto root = resource("tasks.json");
+  QJsonArray tasks;
+  for (const auto& value : root["tasks"].toArray()) {
+    auto task = value.toObject();
+    if (task["id"] != "pwm.sample-timing") continue;
+    task["requires"] = QJsonArray{};
+    tasks.append(task);
+  }
+  root["tasks"] = tasks;
+  guide::Catalog catalog;
+  require(
+      catalog.load(resource("guide.json"), resource("components.json"), root),
+      "public external sampling leaf catalog");
+  const auto* task = catalog.task("pwm.sample-timing");
+  const auto preparation = guide::inspectTask(*task, context, board);
+  require(preparation.success, preparation.message);
+  context = preparation.context;
+  guide::Session session(catalog);
+  QString error;
+  require(session.create(directory.path() + "/session", context, &error),
+          "external sampling session");
+  session.setReadback(preparation.readback);
+  QStringList manual;
+  for (const auto& value : task->prepare["manual"].toArray())
+    manual << value.toString();
+  session.confirmPreparation(task->id, manual, preparation.device_conditions);
+  const auto id = session.startAttempt(task->id, "result", &error);
+  require(!id.isEmpty(), error);
+  auto request = guide::makeExecutionRequest(
+      *task, context, session.attemptDirectory(id) + "/run",
+      {{"pwm_duration_ms", 250}}, guide::ExecutionOrigin::Cli);
+  request.confirmed = true;
+  require(
+      request.options["required_sample_interval_s"] == .001 &&
+          request.options["required_event_coverage"].toArray() ==
+              QJsonArray{"begin", "end"},
+      "external scope sampling must not become the software trace requirement");
+  std::atomic_bool cancel{false};
+  const auto result = guide::run(request, board, cancel);
+  require(result.success && result.stop_confirmed, result.message);
+  require(loadJson(request.directory + "/result.json")["result"] == "pass",
+          "approved software trace produces complete original checks");
+  require(guide::attachExecution(session, *task, id, result, &error), error);
+  guide::EvidenceRecord record;
+  record.task_id = task->id;
+  record.measurement_id = "result";
+  record.attempt_id = id;
+  record.utc = QDateTime::currentDateTimeUtc();
+  record.context = context;
+  record.source = "manual-hardware";
+  record.instrument = "external-scope-fixture";
+  record.probe = "隔离探头";
+  record.point = "external-adc-trigger";
+  record.reference = "GND";
+  record.actual_interval_s = .000001;
+  record.dropped_samples = 0;
+  record.events = {"scope-edge"};
+  record.stop_confirmed = true;
+  record.verdict = "pass";
+  record.approval_key = "pwm.sample-timing.result";
+  record.approval_source = "external-test-fixture";
+  record.approval_version = "v1";
+  record.attachments = {attachment};
+  require(
+      session.appendEvidence(record, &error) &&
+          session.evaluate(task->id).state == guide::State::Pass,
+      "valid instrument evidence can complete a successful software execution");
+  auto revoked = context;
+  auto invalidSoftware = software;
+  invalidSoftware["approved"] = false;
+  revoked.approvals["pwm.single-duty.result"] = invalidSoftware;
+  require(session.updateContext(revoked, &error) &&
+              !session.evaluate(task->id).action_permitted &&
+              session.startAttempt(task->id, "result", &error).isEmpty() &&
+              !session.outputUnknown(),
+          "missing software sampling admission blocks before a new attempt");
+  require(
+      session.evaluate(task->id).state != guide::State::Pass,
+      "revoked software sampling approval invalidates the combined evidence");
+  guide::Catalog builtIn;
+  require(builtIn.loadBuiltIn(), "current probe built-in catalog");
+  auto currentProbe = context;
+  currentProbe.approvals["current.step.result"] = software;
+  currentProbe.approvals["current.step-probe.result"] = instrument;
+  const auto currentRequest = guide::makeExecutionRequest(
+      *builtIn.task("current.step-probe"), currentProbe,
+      directory.path() + "/current-probe", {{"amps", .1}, {"hold_s", .5}},
+      guide::ExecutionOrigin::Cli);
+  require(currentRequest.options["required_sample_interval_s"] == .001 &&
+              currentRequest.options["required_event_coverage"].toArray() ==
+                  QJsonArray{"begin", "end"},
+          "current-probe software trace uses its separate approved sampling");
+}
 void singleLeaf(const QString& action, bool events = false) {
   StageBoard board;
   Row settings{{"action", action},
@@ -926,6 +1074,10 @@ int main(int argc, char** argv) {
   try {
     QTemporaryDir tmp;
     require(tmp.isValid() && (argc == 2 || argc == 3), "expected test fixture");
+    if (app.arguments().at(1) == "--external-trace") {
+      externalTraceEvidence();
+      return 0;
+    }
     if (app.arguments().at(1) == "--events") {
       require(argc == 3, "expected event coverage action");
       singleLeaf(app.arguments().at(2), true);

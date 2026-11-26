@@ -891,6 +891,14 @@ Evaluation Session::measurementEvidence(
   if (record.verdict != "pass") missing("尚无明确通过结论");
   const bool external = criterion["kind"].toString() == "manual" ||
                         criterion["external_measurement"].toBool();
+  const auto softwareKey = criterion["software_approval_key"].toString();
+  if (!softwareKey.isEmpty()) {
+    const auto software = current.approvals[softwareKey].toObject();
+    if (!Approved(software) || !software["max_interval_s"].isDouble() ||
+        software["max_interval_s"].toDouble() <= 0 ||
+        software != record.context.approvals[softwareKey].toObject())
+      missing("软件采样批准缺失或已变化，须重新取得适用软件证据");
+  }
   if (!current.simulation && external && source != "manual-hardware")
     missing("独立外测须 manual-hardware 来源；板上 device 读回不能代替仪器");
   if (criterion["kind"].toString() == "auto") {
@@ -1254,6 +1262,20 @@ Evaluation Session::evaluateTask(const Task& task,
         (approval["pcb_revision"].toString() != context_.pcb_revision ||
          approval["pcb_uuid"] != catalog_.pcb()["pcb_uuid"])) {
       result.blockers.append("PCB 批准与当前修订/工程身份不符");
+      hard_blocked = true;
+    }
+  }
+  QStringList softwareKeys;
+  for (auto it = task.criteria.begin(); it != task.criteria.end(); ++it) {
+    const auto key = it.value().toObject()["software_approval_key"].toString();
+    if (!key.isEmpty()) softwareKeys.append(key);
+  }
+  softwareKeys.removeDuplicates();
+  for (const auto& key : softwareKeys) {
+    const auto software = context_.approvals[key].toObject();
+    if (!Approved(software) || !software["max_interval_s"].isDouble() ||
+        software["max_interval_s"].toDouble() <= 0) {
+      result.blockers.append("缺独立的软件采样批准与间隔：" + key);
       hard_blocked = true;
     }
   }
