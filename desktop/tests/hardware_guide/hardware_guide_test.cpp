@@ -3,6 +3,7 @@
  */
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QFile>
 #include <QImage>
@@ -10,10 +11,13 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QLineEdit>
 #include <QLineF>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QProxyStyle>
 #include <QPushButton>
+#include <QStackedWidget>
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
 #include <QVariantAnimation>
@@ -563,7 +567,7 @@ int main(int argc, char** argv) {
   const auto aux_red = fixture.point(aux_scene, u"red"_s);
   const auto aux_black = fixture.point(aux_scene, u"black"_s);
   HardwareGuidePage page;
-  page.resize(1100, 650);
+  page.resize(1280, 800);
   page.show();
   app.processEvents();
 
@@ -588,8 +592,23 @@ int main(int argc, char** argv) {
               !power_task->text(0).contains(u"P0"_s),
           "task list must expose first power without requiring a legacy stage");
 
+  QTreeWidgetItem* vgs_group = nullptr;
+  int power_leaves = 0;
+  for (int i = 0; i < power_task->childCount(); ++i) {
+    auto* child = power_task->child(i);
+    if (child->text(0).contains(u"六路 Vgs"_s)) {
+      vgs_group = child;
+      power_leaves += child->childCount();
+    } else {
+      ++power_leaves;
+    }
+  }
+  Require(vgs_group && !vgs_group->isExpanded() && vgs_group->childCount() == 6 &&
+              power_leaves == 13,
+          "power.first-dcbus must group 6 Vgs measurements under a collapsed subgroup totaling 13 items");
+
   auto* animation = Find<QVariantAnimation>(page, u"guideAnimation"_s);
-  auto* play = Find<QPushButton>(page, u"primary"_s);
+  auto* play = Find<QPushButton>(page, u"guidePlayToggle"_s);
   auto* replay = Find<QPushButton>(page, u"guideReplay"_s);
   auto* sample = Find<QPushButton>(page, u"guideTest-current-sense"_s);
   auto* aux = Find<QPushButton>(page, u"guideTest-aux-power"_s);
@@ -597,14 +616,24 @@ int main(int argc, char** argv) {
   auto* active_face = Find<QLabel>(page, u"guideActiveFace"_s);
   auto* phase = Find<QLabel>(page, u"guidePhase"_s);
   auto* detail = Find<QWidget>(page, u"guideDetail"_s);
-  auto* front = Find<QWidget>(page, u"guideOverview-front"_s);
-  auto* back = Find<QWidget>(page, u"guideOverview-back"_s);
+  auto* minimap = Find<QWidget>(page, u"guideMinimap"_s);
+  auto* zoom_out = Find<QPushButton>(page, u"guideZoomOut"_s);
+  auto* zoom_in = Find<QPushButton>(page, u"guideZoomIn"_s);
+  auto* face_front = Find<QPushButton>(page, u"guideFaceFront"_s);
+  auto* face_back = Find<QPushButton>(page, u"guideFaceBack"_s);
+  auto* board_tag = Find<QLabel>(page, u"guideBoardTag"_s);
+  auto* record_btn = Find<QPushButton>(page, u"guideRecord"_s);
+  auto* search = Find<QLineEdit>(page, u"guideSignalSearch"_s);
+  auto* stack = Find<QStackedWidget>(page, u"guideStageStack"_s);
 
   const auto pos = [&page](QWidget* view) {
     return view->mapTo(&page, QPoint{});
   };
-  Require(pos(front).x() > pos(detail).x() && pos(back).y() > pos(front).y(),
-          "overviews not stacked to the right");
+  Require(pos(tasks).x() < pos(detail).x() &&
+              pos(detail).x() < pos(record_btn).x(),
+          "wide layout must display three columns in order");
+  Require(minimap->isVisible() && detail->rect().contains(minimap->geometry()),
+          "minimap overlay must sit cleanly inside the board canvas");
   auto* details = Find<QLabel>(page, u"guideProbeDetails"_s);
   auto* instructions = Find<QLabel>(page, u"guideInstructions"_s);
   auto* notice = Find<QLabel>(page, u"guideNotice"_s);
@@ -615,26 +644,26 @@ int main(int argc, char** argv) {
               details->text().contains(u"Schematic1_1 / P2"_s),
           "engineering source and component binding must be visible");
   Require(
-      ShowsOutline(front, QPointF(logic_roi.center().x(), logic_roi.top())) &&
-          !ShowsOutline(back, QPointF(aux_roi.center().x(), aux_roi.top())),
-      "initial overview highlight is wrong");
-  Require(animation->state() == QAbstractAnimation::Running &&
+      ShowsOutline(minimap, QPointF(logic_roi.center().x(), logic_roi.top())),
+      "initial minimap overview highlight is wrong");
+  Require(animation->duration() == 1120 &&
+              animation->state() == QAbstractAnimation::Running &&
               active_face->text() == u"正面"_s,
-          "logic-power guide did not start");
+          "logic-power 1120ms guide did not start");
   play->click();
-  animation->setCurrentTime(1600);
+  animation->setCurrentTime(380);
   Require(animation->state() == QAbstractAnimation::Paused &&
               phase->text().contains(u"放大"_s),
           "pause or zoom phase failed");
 
-  animation->setCurrentTime(4300);
+  animation->setCurrentTime(728);
   const auto black_only = Render(detail);
   Require(ShowsRing(black_only, logic_roi, logic_black, kBlackRing) &&
               !ShowsRing(black_only, logic_roi, logic_red, kRedRing),
-          "black probe must arrive first at its pad");
+          "black probe must arrive before red probe");
   play->click();
   Require(animation->state() == QAbstractAnimation::Running &&
-              animation->currentTime() == 4300,
+              animation->currentTime() == 728,
           "resume lost its position");
   page.hide();
   page.show();
@@ -649,6 +678,23 @@ int main(int argc, char** argv) {
   Require(animation->state() == QAbstractAnimation::Stopped,
           "guide must not loop");
 
+  zoom_out->click();
+  Require(zoom_out->isChecked() && !zoom_in->isChecked() &&
+              !ShowsRing(Render(detail), logic_roi, logic_red, kRedRing) &&
+              ShowsOutline(detail, QPointF(logic_roi.center().x(), logic_roi.top())),
+          "overview zoom toggle did not reveal full board ROI");
+  QMouseEvent mini_press(QEvent::MouseButtonPress, QPointF(10, 10),
+                         minimap->mapToGlobal(QPointF(10, 10)),
+                         Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+  QMouseEvent mini_release(QEvent::MouseButtonRelease, QPointF(10, 10),
+                           minimap->mapToGlobal(QPointF(10, 10)),
+                           Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+  QApplication::sendEvent(minimap, &mini_press);
+  QApplication::sendEvent(minimap, &mini_release);
+  Require(!zoom_out->isChecked() && zoom_in->isChecked() &&
+              ShowsRing(Render(detail), logic_roi, logic_red, kRedRing),
+          "clicking minimap must toggle back to local probe zoom");
+
   replay->click();
   Require(animation->state() == QAbstractAnimation::Running &&
               animation->currentTime() == 0 &&
@@ -659,7 +705,7 @@ int main(int argc, char** argv) {
   const auto sample_roi = fixture.roi(sample_scene);
   Require(sample->isChecked() &&
               ShowsOutline(
-                  front, QPointF(sample_roi.center().x(), sample_roi.top())) &&
+                  minimap, QPointF(sample_roi.center().x(), sample_roi.top())) &&
               details->text().contains(u"R37.2 · IA"_s) &&
               details->text().contains(u"Schematic1_1 / P1"_s) &&
               instructions->text().contains(u"PWM 关闭"_s),
@@ -671,7 +717,7 @@ int main(int argc, char** argv) {
               ShowsRing(sample_probes, sample_roi,
                         fixture.point(sample_scene, u"red"_s), kRedRing),
           "sampling probes must land on C10.2 and R37.2");
-  animation->setCurrentTime(5000);
+  animation->setCurrentTime(900);
   aux->click();
   Require(animation->currentTime() == 0 && aux->isChecked() &&
               !sample->isChecked() &&
@@ -679,17 +725,48 @@ int main(int argc, char** argv) {
               phase->text().contains(u"框选"_s),
           "switching faces left old animation state");
   Require(
-      !ShowsOutline(front,
-                    QPointF(sample_roi.center().x(), sample_roi.top())) &&
-          ShowsOutline(back, QPointF(aux_roi.center().x(), aux_roi.top())) &&
+      ShowsOutline(minimap, QPointF(aux_roi.center().x(), aux_roi.top())) &&
           details->text().contains(u"U12.1 · VCC"_s) &&
           details->text().contains(u"U12.2 · GND"_s),
-      "overview and connector identity did not follow the flipped face");
+      "minimap and connector identity did not follow the flipped face");
+  Require(page.showFinalFrame(), "could not finish aux animation");
+  face_front->click();
+  Require(active_face->text() == u"正面"_s &&
+              board_tag->text().contains(u"背面"_s) &&
+              !ShowsRing(Render(detail), aux_roi, aux_red, kRedRing),
+          "flipping to opposite face manually must warn and hide back probes");
+  face_back->click();
+  Require(active_face->text() == u"背面（翻板视角）"_s &&
+              ShowsRing(Render(detail), aux_roi, aux_red, kRedRing),
+          "switching back to target face must restore back probes");
 
-  page.resize(520, 600);
+  search->setText(u"Q7"_s);
   app.processEvents();
-  Require(pos(front).y() > pos(detail).y() && pos(back).y() > pos(front).y(),
-          "narrow layout did not stack the detail and overview");
+  Require(page.selectedTask() == u"power.first-dcbus"_s &&
+              page.selectedMeasurement() == u"vgs-high-a"_s,
+          "searching Q7 must expand Vgs subgroup and select vgs-high-a");
+  search->clear();
+  app.processEvents();
+
+  Require(page.selectTask(u"config.bench-params"_s) && stack->currentIndex() == 1,
+          "parameter task did not activate RAM stage");
+  auto* bus_edit = Find<QLineEdit>(page, u"guideRam-bus_voltage_v"_s);
+  bus_edit->setText(u"12.5"_s);
+  Require(page.selectTask(u"config.save"_s) && stack->currentIndex() == 2 &&
+              !Find<QCheckBox>(page, u"guideRebootConfirmed"_s)->isChecked(),
+          "save task did not show unchecked reboot verification stage");
+  Require(page.selectTask(u"config.bench-params"_s) &&
+              bus_edit->text() == u"12.5"_s,
+          "switching tasks discarded unfinished RAM parameter draft");
+  Require(page.selectTask(u"power.first-dcbus"_s) && stack->currentIndex() == 0,
+          "power task did not return to PCB stage");
+  aux->click();
+
+  page.resize(720, 650);
+  app.processEvents();
+  Require(pos(detail).y() > pos(tasks).y() &&
+              pos(record_btn).y() > pos(detail).y(),
+          "narrow layout did not stack task tree, board view, and operations");
   Require(page.showFinalFrame(), "could not show final frame");
   const auto back_probes = Render(detail);
   Require(ShowsRing(back_probes, aux_roi, aux_black, kBlackRing) &&
