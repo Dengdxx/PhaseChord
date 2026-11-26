@@ -6182,7 +6182,9 @@
       ],
       "action": {
         "trial": "compensation",
-        "parameters": {},
+        "parameters": {
+          "key": "deadtime_comp_v"
+        },
         "defaults": {},
         "max_duration_s": 30
       },
@@ -6519,7 +6521,9 @@
       ],
       "action": {
         "trial": "compensation",
-        "parameters": {},
+        "parameters": {
+          "key": "cogging_enabled"
+        },
         "defaults": {},
         "max_duration_s": 30
       },

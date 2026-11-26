@@ -407,6 +407,19 @@ void requestMapping() {
       guide::ExecutionOrigin::Cli);
   require(request.options["values"].isObject(),
           "expert CLI algorithm values retained");
+  for (const auto& id :
+       {"algorithm.deadtime", "algorithm.cogging-comparison"}) {
+    const auto expected = id == QString("algorithm.deadtime")
+                              ? QString("deadtime_comp_v")
+                              : QString("cogging_enabled");
+    const auto replacement =
+        expected == "deadtime_comp_v" ? "cogging_enabled" : "deadtime_comp_v";
+    request = guide::makeExecutionRequest(
+        *catalog.task(id), c, "new-compensation", {{"key", replacement}},
+        guide::ExecutionOrigin::Cli);
+    require(request.options["key"] == expected,
+            "catalog compensation task must retain its fixed experiment key");
+  }
 }
 void parameterExecution(bool mismatch) {
   auto catalog = leafCatalog("config.position-params");
