@@ -1,6 +1,6 @@
 QWidget#root, QWidget#scrollViewport, QWidget#scrollContent { background: @window@; }
 QDialog#waveRangeDialog { background: @window@; }
-QLabel, QToolButton, QListWidget, QTableWidget, QComboBox, QPushButton, QCheckBox { color: @text@; }
+QLabel, QToolButton, QListWidget, QTableWidget, QTreeWidget, QComboBox, QPushButton, QCheckBox { color: @text@; }
 QFrame#banner { background: @banner@; border-bottom: 1px solid @bannerLine@; }
 QLabel#brand { color: @brandText@; font-family: "Segoe UI"; font-size: 21px; font-weight: 700; }
 QLabel#connection { color: @bannerMuted@; font-size: 12px; }
@@ -31,17 +31,20 @@ QToolButton#waveOpenBaseline, QToolButton#waveOpenCandidate { padding-left: 3px;
 QPushButton:hover, QToolButton:hover, QComboBox:hover { border-color: @controlHoverLine@; background: @controlHover@; }
 QPushButton:focus, QToolButton:focus, QComboBox:focus { border-color: @focus@; }
 QPushButton:pressed, QToolButton:pressed { background: @controlPressed@; }
-QPushButton#primary, QPushButton#waveRangeApply { background: @primary@; border-color: @primary@; color: @onPrimary@; font-weight: bold; }
-QPushButton#primary:hover, QPushButton#waveRangeApply:hover { background: @primaryHover@; }
-QPushButton:disabled, QToolButton:disabled, QPushButton#primary:disabled, QComboBox:disabled {
+QPushButton#primary, QPushButton#waveRangeApply, QPushButton[guidePrimary="true"] { background: @primary@; border-color: @primary@; color: @onPrimary@; font-weight: bold; }
+QPushButton#primary:hover, QPushButton#waveRangeApply:hover, QPushButton[guidePrimary="true"]:hover { background: @primaryHover@; }
+QPushButton:disabled, QToolButton:disabled, QPushButton#primary:disabled, QPushButton[guidePrimary="true"]:disabled, QComboBox:disabled {
     background: @disabledSurface@; border-color: @disabledLine@; color: @disabledText@; }
+QPushButton#guideZoomOut, QPushButton#guideZoomIn { padding: 0px; min-height: 24px; font-weight: 600; }
 QToolButton#disclosure { background: transparent; border: none; padding: 4px 0; color: @disclosureText@; }
 QToolButton#disclosure:focus { background: @disclosureFocus@; }
-QTableWidget, QListWidget { background: @surface@; alternate-background-color: @alternateSurface@; border: none; selection-background-color: @selection@; selection-color: @selectionText@; }
+QTableWidget, QListWidget, QTreeWidget { background: @surface@; alternate-background-color: @alternateSurface@; border: none; selection-background-color: @selection@; selection-color: @selectionText@; outline: 0; }
 QHeaderView::section { background: @headerSurface@; color: @headerText@; font-weight: normal; border: none; padding: 6px 10px; }
 QTableWidget::item { padding: 3px 10px; border-bottom: 1px solid @rowLine@; }
 QTableWidget::item:selected { background: @tableSelection@; color: @tableSelectionText@; }
 QListWidget::item { padding: 3px; }
+QTreeWidget#guideTasks::item { padding: 4px 6px; border-radius: 4px; }
+QTreeWidget#guideTasks::item:selected { background: @selection@; color: @selectionText@; }
 QPlainTextEdit { background: @insetSurface@; color: @protocolText@; border: 1px solid @panelLine@; font-family: Consolas; }
 QSplitter::handle { background: @window@; }
 
@@ -82,6 +85,6 @@ QListWidget#waveChannels::indicator:checked { image: url(@checkImage@); }
 QListWidget#waveChannels::indicator:disabled { border-color: @disabledCheckLine@; }
 QLabel#waveAlignment, QLabel#waveGestureHint { color: @mutedText@; font-size: 12px; }
 QLabel#waveCursorTimes { color: @waveHeadingText@; font-weight: 600; }
-QTableWidget:focus, QListWidget:focus { border: 1px solid @itemFocus@; }
+QTableWidget:focus, QListWidget:focus, QTreeWidget:focus { border: 1px solid @itemFocus@; }
 QComboBox::down-arrow { image: url(@chevronImage@); width: 10px; height: 7px; }
 @customRules@
