@@ -53,17 +53,27 @@ QFrame#candidateStroke { border-top: 2px dashed @waveSourceLine@; }
 QWidget#wavePlotPanel, QWidget#waveXyPlot, QWidget#waveAnalysisPanel {
     background: @surface@; border: 1px solid @panelLine@; border-radius: 9px; }
 QDoubleSpinBox#waveSampleInterval, QWidget#waveAnalysisPanel QAbstractSpinBox, QDialog#waveRangeDialog QLineEdit,
-QLineEdit#commissioningAssembly, QLineEdit#commissioningDirectory, QDoubleSpinBox#commissioningTimeout {
+QLineEdit#commissioningAssembly, QLineEdit#commissioningDirectory, QDoubleSpinBox#commissioningTimeout,
+QWidget#guidePage QLineEdit, QWidget#guidePage QDoubleSpinBox, QWidget#guidePage QSpinBox {
     background: @surface@; color: @controlText@; border: 1px solid @controlLine@;
-    border-radius: 5px; padding: 2px 5px; min-height: 26px; }
+    border-radius: 5px; padding: 3px 7px; min-height: 22px; }
 QDoubleSpinBox#waveSampleInterval:focus, QWidget#waveAnalysisPanel QAbstractSpinBox:focus,
 QDialog#waveRangeDialog QLineEdit:focus, QLineEdit#commissioningAssembly:focus,
-QLineEdit#commissioningDirectory:focus, QDoubleSpinBox#commissioningTimeout:focus { border-color: @focus@; }
+QLineEdit#commissioningDirectory:focus, QDoubleSpinBox#commissioningTimeout:focus,
+QWidget#guidePage QLineEdit:focus, QWidget#guidePage QDoubleSpinBox:focus, QWidget#guidePage QSpinBox:focus { border-color: @focus@; }
 QLabel#waveHistoryRange { color: @mutedText@; }
 QPushButton#waveFocus:checked { background: @controlPressed@; border-color: @controlHoverLine@; }
 QPushButton[guideTest="true"]:checked { background: @selection@; color: @selectionText@; border-color: @controlHoverLine@; font-weight: bold; }
 QPushButton[guideTest="true"]:checked:focus { border-color: @focus@; }
 QWidget[guideCanvas="true"] { background: @insetSurface@; border: 1px solid @panelLine@; }
+QFrame#guideSubtleBox { background: @subtle@; border: 1px solid @panelLine@; border-radius: 7px; }
+QFrame#guideBanner[tone="ok"] { background: @successBg@; border: 1px solid @panelLine@; border-radius: 7px; }
+QFrame#guideBanner[tone="ok"] QLabel { color: @successInk@; }
+QFrame#guideBanner[tone="warning"] { background: @warningBg@; border: 1px solid @warningBorder@; border-radius: 7px; }
+QFrame#guideBanner[tone="warning"] QLabel { color: @warningInk@; }
+QFrame#guideBanner[tone="danger"] { background: @dangerBg@; border: 1px solid @dangerBorder@; border-radius: 7px; }
+QFrame#guideBanner[tone="danger"] QLabel { color: @dangerInk@; }
+QFrame#guideBanner[tone="info"] { background: @subtle@; border: 1px solid @panelLine@; border-radius: 7px; }
 QLabel#guidePhase, QLabel#guideActiveFace, QLabel#guideStatus { color: @mutedText@; }
 QLabel#waveChannelsHeading { color: @waveHeadingText@; font-size: 15px; font-weight: 600; padding-bottom: 4px; }
 QListWidget#waveChannels::item { padding: 4px 2px; }

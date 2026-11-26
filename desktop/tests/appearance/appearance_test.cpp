@@ -15,6 +15,7 @@
 #include <QMouseEvent>
 #include <QPixmap>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QStringList>
 #include <QSlider>
@@ -44,8 +45,8 @@ void CheckStyles() {
   const AppearanceTheme defaults;
   const auto original = defaults.styleSheet();
   Require(!original.isEmpty() && !original.contains(u'@'), "resolve default stylesheet resources");
-  Require(original.contains(u"background: #965032; border-color: #965032; color: white;"_s), "default primary button");
-  Require(original.contains(u"border-bottom-color: #a44e2b;"_s), "default selected tab");
+  Require(original.contains(u"background: #ba5332; border-color: #ba5332; color: white;"_s), "default primary button");
+  Require(original.contains(u"border-bottom-color: #d97757;"_s), "default selected tab");
   Require(original.contains(u"url(:/art/chevron.xpm)"_s) && original.contains(u"url(:/art/check.xpm)"_s),
           "default icons");
 
@@ -413,7 +414,7 @@ void CheckPage() {
   }
 
   reset->click();
-  Require(accent->text() == u"#A44E2B"_s && apply->isEnabled() && undo->isEnabled() && writes == 0,
+  Require(accent->text() == u"#D97757"_s && apply->isEnabled() && undo->isEnabled() && writes == 0,
           "reset stages default colors without writing");
   undo->click();
   Require(accent->text() == u"#2863CC"_s && !apply->isEnabled() && !undo->isEnabled() && writes == 0,
@@ -422,9 +423,9 @@ void CheckPage() {
   accent->setText(u"#bad"_s);
   Require(!apply->isEnabled() && undo->isEnabled(), "invalid hex cannot be applied and can be reverted");
   accent->setText(u"#3B7750"_s);
-  background->setText(u"#34302A"_s);
+  background->setText(u"#141413"_s);
   Require(!apply->isEnabled(), "unreadable pair cannot be applied");
-  background->setText(u"#F5F1E9"_s);
+  background->setText(u"#FAF9F5"_s);
   Require(apply->isEnabled(), "corrected draft can be applied");
   apply->click();
   Require(page.isVisible() && feedback->isVisible() && !feedback->text().isEmpty() && undo->isEnabled(),
@@ -438,6 +439,49 @@ void CheckPage() {
   Require(accent->text() == u"#3B7750"_s && !apply->isEnabled() && writes == 2,
           "undo after apply restores the new baseline");
 }
+
+void CheckSemanticContrast() {
+  const AppearanceTheme defaults;
+  const AppearanceTheme dark({QColor("#141a22"), QColor("#202936"), QColor("#eceff4"), QColor("#8ab8ef")});
+  const AppearanceTheme gray_split({QColor("#888888"), QColor("#9e9e9e"), QColor("#141413"), QColor("#d97757")});
+  const AppearanceTheme gray_flat({QColor("#888888"), QColor("#888888"), QColor("#141413"), QColor("#2863cc")});
+  const QRegularExpression muted_rule(u"QLabel#muted[^{]*\\{[^}]*?[;{\\s]color:\\s*(#[0-9a-fA-F]{6})"_s);
+  const QRegularExpression primary_rule(u"QPushButton#primary[^{]*\\{[^}]*?background:\\s*([^;]+);[^}]*?[;{\\s]color:\\s*([^;]+);"_s);
+  const QRegularExpression active_tab_rule(u"QTabBar#pageNav::tab:selected[^{]*\\{[^}]*?[;{\\s]color:\\s*(#[0-9a-fA-F]{6})"_s);
+
+  for (const auto& theme : {defaults, dark, gray_split, gray_flat}) {
+    Require(theme.contrastError().isEmpty(), "test theme itself meets base contrast");
+    Require(AppearanceTheme::contrastRatio(theme.statusSuccessInk(), theme.statusSuccessBg()) >= 4.5,
+            "success badge keeps >= 4.5 contrast");
+    Require(AppearanceTheme::contrastRatio(theme.statusWarningInk(), theme.statusWarningBg()) >= 4.5,
+            "warning badge keeps >= 4.5 contrast");
+    Require(AppearanceTheme::contrastRatio(theme.statusDangerInk(), theme.statusDangerBg()) >= 4.5,
+            "danger badge keeps >= 4.5 contrast");
+    Require(AppearanceTheme::contrastRatio(theme.panelMuted(QColor("#66645c")), theme.surface()) >= 4.5,
+            "muted ink meets >= 4.5 contrast on surface");
+    Require(AppearanceTheme::contrastRatio(theme.panelText(theme.text()), theme.subtleBackground()) >= 4.5,
+            "body text keeps >= 4.5 contrast on subtle surface");
+
+    const auto qss = theme.styleSheet();
+    const auto muted_match = muted_rule.match(qss);
+    Require(muted_match.hasMatch(), "extract resolved muted color from stylesheet");
+    const QColor muted(muted_match.captured(1));
+    Require(AppearanceTheme::contrastRatio(muted, theme.background()) >= 4.5 &&
+                AppearanceTheme::contrastRatio(muted, theme.surface()) >= 4.5,
+            "QSS muted text stays >= 4.5 on both window background and card surface");
+
+    const auto primary_match = primary_rule.match(qss);
+    Require(primary_match.hasMatch(), "extract resolved primary button colors from stylesheet");
+    Require(AppearanceTheme::contrastRatio(QColor(primary_match.captured(2).trimmed()),
+                                           QColor(primary_match.captured(1).trimmed())) >= 4.5,
+            "primary button ink keeps >= 4.5 contrast");
+
+    const auto tab_match = active_tab_rule.match(qss);
+    Require(tab_match.hasMatch(), "extract active tab color from stylesheet");
+    Require(AppearanceTheme::contrastRatio(QColor(tab_match.captured(1)), theme.bannerBackground()) >= 4.5,
+            "active tab text keeps >= 4.5 contrast on banner");
+  }
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -448,4 +492,5 @@ int main(int argc, char** argv) {
   CheckHarmonies();
   CheckWheel();
   CheckPage();
+  CheckSemanticContrast();
 }
