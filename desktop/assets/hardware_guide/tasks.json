@@ -6178,12 +6178,13 @@
       "kind": "controlled",
       "legacy": [],
       "requires": [
-        "current.step"
+        "current.step",
+        "position.small-move"
       ],
       "bench": {
-        "id": "locked",
-        "setup": "限压限流供电，接好三相线，用适合预期力矩的夹具锁轴。",
-        "limitations": "独立断电；确认夹具及制动回馈能力。",
+        "id": "travel",
+        "setup": "限压限流供电，接好三相线；解除锁轴夹具，确认正反运动的安全行程与防护。",
+        "limitations": "独立断电；确认夹具不阻碍运动及电源可承受制动回馈；不在锁轴台架上运行对照。",
         "instruments": [
           "记录仪器量程、带宽、探头差分/隔离及共模范围"
         ],

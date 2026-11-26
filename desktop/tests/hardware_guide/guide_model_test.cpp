@@ -1308,6 +1308,11 @@ void SessionPersistsStart() {
 void CatalogAlgorithmExcitation() {
   guide::Catalog catalog;
   Require(catalog.loadBuiltIn(), "algorithm excitation catalog");
+  const auto* deadtime = catalog.task("algorithm.deadtime");
+  Require(deadtime->bench["id"] == "travel" &&
+              deadtime->bench["setup"].toString().contains("解除锁轴") &&
+              deadtime->requires.contains("position.small-move"),
+          "moving deadtime comparison requires shaft release, safe travel and position prerequisites");
   Require(
       catalog.task("encoder.handturn")->action["max_duration_s"].toDouble() >
           15,
