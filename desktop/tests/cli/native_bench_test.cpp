@@ -902,6 +902,13 @@ void singleLeaf(const QString& action, bool events = false) {
       partial.stop(1);
     }
   }
+  if (action == "torque-ff") {
+    require(!b.checks.isEmpty() &&
+                std::all_of(
+                    b.checks.begin(), b.checks.end(),
+                    [](const Row& check) { return check["status"] == "pass"; }),
+            "torque-feedforward must record verified software checks");
+  }
   if (action == "rate-step") {
     require(board.calls.contains("set pwm_hz 30000") &&
                 !board.calls.contains("set pwm_hz 40000") &&

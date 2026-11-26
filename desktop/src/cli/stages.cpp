@@ -508,8 +508,8 @@ void positionMove(Experiment& b, double distance, int sign, double hold,
     }
   }
 }
-void torqueFeedforward(Experiment& b, double torque, double thold, double bound,
-                       double hold) {
+Row torqueFeedforward(Experiment& b, double torque, double thold, double bound,
+                      double hold) {
   auto start = b.status("torque_ff_initial");
   auto bounded = [&](const Row& r) {
     return r["state"] == "position" && flag(r, "pwm") &&
@@ -519,13 +519,16 @@ void torqueFeedforward(Experiment& b, double torque, double thold, double bound,
   // 施加力矩和撤回后的恢复段都须监控位移与位置反馈，任一次检查失败将触发上层急停。
   auto rows = b.capture("torque_ff", thold, .05, true, bounded);
   b.call("torque_ff 0");
-  b.capture("torque_ff_recovery", hold, .05, true, bounded);
+  const auto recovery =
+      b.capture("torque_ff_recovery", hold, .05, true, bounded);
   b.metrics["torque_ff"] = Row{
       {"command_nm", torque},
       {"hold_s", thold},
       {"peak_iq_a", magnitude(rows, "iq")},
       {"peak_travel_turns",
        peak(rows, [&](const Row& r) { return std::abs(travel(r, start)); })}};
+  return {{"applied_bounds", all(rows, bounded)},
+          {"recovery_bounds", all(recovery, bounded)}};
 }
 void velocityMove(Experiment& b, double speed, int sign, double hold,
                   double velError) {
@@ -936,8 +939,11 @@ void runTrial(Experiment& b) {
     const double bound =
         b.setting("torque_ff_max_travel_turns", required, .000001);
     b.start("position");
-    torqueFeedforward(b, torque, thold, bound, hold);
+    const auto verified = torqueFeedforward(b, torque, thold, bound, hold);
+    b.check("torque_ff_motion_bounds", verified["applied_bounds"].toBool());
+    b.check("torque_ff_recovery_bounds", verified["recovery_bounds"].toBool());
     b.stop(stop);
+    b.check("torque_ff_pwm_off", isIdle(b.statusRows.last()));
     return;
   }
   if (b.settings["action"] == "mode-switch") {
