@@ -204,6 +204,14 @@ QString executionApprovalError(const ExecutionRequest& request,
   auto settings = request.profile["trial"].toObject();
   for (auto it = request.options.begin(); it != request.options.end(); ++it)
     settings[it.key()] = it.value();
+  if (request.trial == "fault" || command.startsWith("inject ")) {
+    const auto duration = settings.contains("injection_duration_ms")
+        ? settings.value("injection_duration_ms") : QJsonValue(1500);
+    if (!duration.isDouble()) return "故障注入时长须为数值";
+    // inject 协议不带时长；PWM 窗口使用注入设置截断后的整数毫秒。
+    error = quantity("commands", "injection_duration_ms", "ms", std::trunc(duration.toDouble()));
+    if (!error.isEmpty()) return error;
+  }
   const auto values = settings["values"].toObject();
   const bool editing =
       request.trial == "parameters" || request.trial == "recover";
@@ -323,9 +331,7 @@ QString executionApprovalError(const ExecutionRequest& request,
     return quantity("commands", "pwm_duration_ms", "ms",
                     command.section(' ', 4, 4).toDouble());
   }
-  if (verb == "inject")
-    return quantity("commands", "injection_duration_ms", "ms",
-                    command.section(' ', 2, 2).toDouble());
+
   return {};
 }
 }  // namespace guide

@@ -39,7 +39,7 @@ GUI 与目录型 CLI 共用[任务目录](../desktop/assets/hardware_guide/tasks
 - 板卡 UID、固件身份及装配须与批准匹配；`mechanical` 是允许的非空工况对象数组，当前人工工况须与其中一项完整匹配，`trials` 和 `calibrations` 限定动作/校准种类。不同任务可引用不同的批准工况，不用勾选制造批准。
 - `parameters` 和 `commands` 的每项范围均须有明确 `unit`、有限的 `minimum` 与 `maximum`；多个批准中的同名范围同时生效。数字参数和命令按协议的 float32 表示比较，实测供电与时间不添加隐式容差。参数单位见[标量格式](config-format.md#标量顺序与单位)，未知单位或缺边界时阻塞。
 - `Context.supply.measured_bus_voltage_v` 是本次独立仪表母线读数，`current_limit_a` 是外部电源限流设定，两者由 `execution_limits.supply` 核对；配置母线与外测值的差异须满足显式批准的 `bus_voltage_error_v`。固件未采集实时母线，不用 RAM 的 `bus_voltage_v` 冒充实测。
-- 总时限由带单位的 `max_duration_s` 限定。实际电流、位移、速度、力矩、PWM 三相占空比及 PWM/注入时长在发送前按 `commands` 核对，串口和 CAN 电流使用同一边界；拒绝不会阻断必要的安全停机收尾。
+- 总时限由带单位的 `max_duration_s` 限定。实际电流、位移、速度、力矩、PWM 三相占空比及 PWM/注入时长在发送前按 `commands` 核对，`inject <故障>` 不带时长，注入时长取本轮 `injection_duration_ms` 的有效整数毫秒（省略时为执行器既有的 1500 ms），在 PWM 开始前检查，而非从协议命令猜测。串口和 CAN 电流使用同一边界；拒绝不会阻断必要的安全停机收尾。
 
 识别与手转采集没有输出/配置副作用，不要求硬件执行边界，但各自测量批准仍必须有效；GUI、目录 CLI 与执行器使用同一副作用判定。参数任务准备只核对边界结构，不以旧 RAM 的越界值阻止修正；拟写入值在创建 attempt 前及实际写入前核对，不能为修正而扩大批准范围。GUI 与目录 CLI 在创建 attempt 前核对请求边界，执行器仍在副作用前重新检查当前读回和实际命令。直接新单项 CLI 还须提供 `--approval-file`、`--supply`、`--mechanical` JSON 文件；`--approval-source` 仅记录专家声明，不能单独授权带电执行。空示例的所有执行范围仍为未批准/空值，不提供硬件默认阈值。软件仅核对数据边界，不能鉴定操作者或验证真实接线、夹具和仪器；实板独立保护与急停仍必需。
 

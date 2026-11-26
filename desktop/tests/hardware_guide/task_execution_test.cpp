@@ -13,6 +13,7 @@
 
 #include "cli/cli.hpp"
 #include "guide_approval_fixture.hpp"
+#include "hardware_guide/guide_execution_limits.hpp"
 
 namespace {
 void require(bool condition, const char* message) {
@@ -398,6 +399,27 @@ void permissionsAndAttempt(const QString& root) {
               bench::loadJson(marker)["owner"] == "session",
           "executor overwrote an existing attempt sidecar");
 }
+void injectionExecutionLimits(const QString& root) {
+  Board board;
+  auto request = controlled(root, "fault-duration-boundary", board);
+  request.trial = "fault";
+  request.options = {{"fault", "adc"}, {"injection_duration_ms", 1500}};
+  auto approval = request.approval_conditions.last().toObject();
+  auto limits = approval["execution_limits"].toObject();
+  auto commands = limits["commands"].toObject();
+  commands["injection_duration_ms"] = guide_fixture::range("ms", 1000, 2000);
+  limits["commands"] = commands;
+  approval["execution_limits"] = limits;
+  request.approval_conditions[request.approval_conditions.size() - 1] = approval;
+  require(guide::executionApprovalError(request, request.parameters, "inject adc").isEmpty(),
+          "inject duration comes from the actual trial setting, not a nonexistent wire token");
+  request.options.remove("injection_duration_ms");
+  require(guide::executionApprovalError(request, request.parameters, "inject adc").isEmpty(),
+          "default injection duration must use the same 1500 ms setting as the executor");
+  request.options["injection_duration_ms"] = 500;
+  require(!guide::executionApprovalError(request, request.parameters).isEmpty(),
+          "unapproved injection duration is rejected before PWM starts");
+}
 void currentExcitationLimits(const QString& root) {
   StreamingBoard board;
   auto request = controlled(root, "unapproved-current", board);
@@ -670,6 +692,7 @@ int main(int argc, char** argv) {
     lostAcknowledgements(root.path());
     zeroCancellation(root.path());
     permissionsAndAttempt(root.path());
+    injectionExecutionLimits(root.path());
     currentExcitationLimits(root.path());
     invalidCalibration(root.path());
     lateResponseBudget(root.path());
