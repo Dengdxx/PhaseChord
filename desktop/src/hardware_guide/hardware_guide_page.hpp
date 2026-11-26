@@ -18,7 +18,8 @@ class HardwareGuidePage : public QScrollArea {
   bool showFinalFrame();
   /** 禁用动画时直接显示最终落点，仍保留旧四场景。 */
   void setAnimationsEnabled(bool enabled);
-  /** 创建/打开追加式会话；失败保留当前会话并返回原因。 */
+  /** 创建/打开追加式会话；当前输出未知时须先明确恢复，不允许替换会话。
+   * 失败保留当前会话并返回原因。 */
   bool createSession(const QString& directory, const guide::Context& context,
                      QString* error = nullptr);
   bool openSession(const QString& directory, QString* error = nullptr);

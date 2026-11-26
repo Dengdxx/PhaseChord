@@ -1394,6 +1394,9 @@ bool HardwareGuidePage::createSession(const QString& directory,
                                       const guide::Context& context,
                                       QString* error) {
   if (!ui_ || ui_->busy) return PageError(error, u"页面无效或任务执行中。"_s);
+  if (ui_->session && ui_->session->outputUnknown())
+    return PageError(error,
+                     u"输出状态未知：须保留当前会话并明确恢复后再替换。"_s);
   auto session = std::make_unique<guide::Session>(ui_->catalog);
   if (!session->create(directory, context, error)) return false;
   ui_->session = std::move(session);
@@ -1408,6 +1411,9 @@ bool HardwareGuidePage::createSession(const QString& directory,
 }
 bool HardwareGuidePage::openSession(const QString& directory, QString* error) {
   if (!ui_ || ui_->busy) return PageError(error, u"页面无效或任务执行中。"_s);
+  if (ui_->session && ui_->session->outputUnknown())
+    return PageError(error,
+                     u"输出状态未知：须保留当前会话并明确恢复后再替换。"_s);
   auto session = std::make_unique<guide::Session>(ui_->catalog);
   if (!session->load(directory, error)) return false;
   ui_->session = std::move(session);

@@ -125,6 +125,23 @@ int main(int argc, char** argv) {
                   "open actual unknown execution in GUI");
   window.showHardwareGuide(false);
   RequireRecovery(!start->isEnabled(), "unknown output disables commissioning");
+  guide::Session alternative(catalog);
+  const auto alternativeDirectory = root.path() + "/same-board-alternative";
+  RequireRecovery(alternative.create(alternativeDirectory, context, &error),
+                  "create a separate session for the same device");
+  RequireRecovery(
+      !page->openSession(alternativeDirectory, &error),
+      "switching sessions must not discard the active recovery lock");
+  const auto replacementDirectory = root.path() + "/same-board-new";
+  RequireRecovery(
+      !page->createSession(replacementDirectory, context, &error) &&
+          !QFile::exists(replacementDirectory + "/session.json"),
+      "creating a session must not discard the active recovery lock");
+  RequireRecovery(
+      page->session()->outputUnknown() &&
+          page->session()->attempts().last().id == attempt &&
+          !start->isEnabled(),
+      "rejected replacement preserves unknown history and arbitration");
   RequireRecovery(page->selectTask("board.unpowered"),
                   "select read-only recovery");
   RequireRecovery(page->requestPreparation(true, &error),
@@ -149,5 +166,8 @@ int main(int argc, char** argv) {
   window.findChild<QTabBar*>("pageNav")->setCurrentIndex(0);
   RequireRecovery(start->isEnabled(),
                   "returning to diagnosis retains recovered controls");
+  RequireRecovery(page->createSession(replacementDirectory, context, &error) &&
+                      page->openSession(alternativeDirectory, &error),
+                  "explicit recovery permits deliberate session replacement");
   return 0;
 }
