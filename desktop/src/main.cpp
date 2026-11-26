@@ -80,9 +80,9 @@ struct ReadinessColors {
 
 const ReadinessColors& ColorsFor(ReadinessTone tone) {
   static const std::array<ReadinessColors, 3> colors{{
-      {QColor("#726550"), QColor("#eee7db")},
-      {QColor("#396345"), QColor("#e2ecd9")},
-      {QColor("#914919"), QColor("#fae5c7")}}};
+      {QColor("#66645c"), QColor("#f2f0e8")},
+      {QColor("#3e5632"), QColor("#ecf1e6")},
+      {QColor("#86572d"), QColor("#f7efe2")}}};
   return colors[static_cast<std::size_t>(tone)];
 }
 
@@ -128,9 +128,9 @@ QIcon BrandMark() {
   painter.setRenderHint(QPainter::Antialiasing);
   painter.scale(4, 4);
   painter.setPen(Qt::NoPen);
-  painter.setBrush(QColor("#e5b07e"));
+  painter.setBrush(QColor("#d97757"));
   painter.drawRoundedRect(QRectF(0, 0, 32, 32), 7, 7);
-  painter.setBrush(QColor("#513521"));
+  painter.setBrush(QColor("#fffefb"));
   QPainterPath mark;
   mark.moveTo(8, 25);
   mark.lineTo(12, 7);
@@ -188,8 +188,8 @@ class Workbench : public WorkbenchFrame {
     panels_ = new QBoxLayout(QBoxLayout::LeftToRight, inspection);
     panels_->setContentsMargins(0, 0, 0, 0);
     panels_->setSpacing(15);
-    panels_->addWidget(BuildReadiness(), 7);
-    panels_->addWidget(BuildTelemetry(), 5);
+    panels_->addWidget(BuildReadiness(), 58);
+    panels_->addWidget(BuildTelemetry(), 42);
     commissioning_ = new CommissioningPanel;
     auto* commissioning_page = new QWidget;
     auto* commissioning_layout = new QVBoxLayout(commissioning_page);
@@ -218,6 +218,7 @@ class Workbench : public WorkbenchFrame {
         [this] { session_.stopLiveTrace(); });
     pages_->addWidget(waves_);
     guide_ = new HardwareGuidePage;
+    guide_->setAppearance(appearance_);
     pages_->addWidget(guide_);
     connect(guide_, &HardwareGuidePage::preparationRequested, this,
             &Workbench::StartGuidePreparation);
@@ -368,6 +369,7 @@ class Workbench : public WorkbenchFrame {
       setStyleSheet(appearance_.styleSheet());
       UpdateChromeColors();
       waves_->setAppearance(appearance_);
+      guide_->setAppearance(appearance_);
       for (int row = 0; row < readiness_->rowCount(); ++row) { PaintReadiness(row); }
       ShowSelectedAction();
       PaintFaultState();
@@ -1024,7 +1026,7 @@ class Workbench : public WorkbenchFrame {
 
   void PaintFaultState() {
     const bool fault = Truth(status_reply_.value(u"board_fault"_s)) || Truth(status_reply_.value(u"fault"_s));
-    const auto ink = appearance_.semanticInk(QColor("#a32c1d"), appearance_.summaryBackground());
+    const auto ink = appearance_.semanticInk(QColor("#a13a32"), appearance_.summaryBackground());
     metrics_[3]->setStyleSheet(fault ? u"color: %1;"_s.arg(ink.name()) : QString{});
   }
 
@@ -1161,7 +1163,7 @@ int main(int argc, char** argv) {
   if (!wave_ok && parser.isSet(screenshot)) { return 2; }
   if (open_appearance) { window.showAppearance(); }
   if (open_guide && !window.showHardwareGuide(parser.isSet(screenshot))) { return 2; }
-  QSize size(open_wave ? 1240 : 1120, open_wave ? 830 : 722);
+  QSize size(1280, 800);
   if (const auto* screen = window.screen()) {
     // 为原生窗口边框预留空间，使窗口完整落在可用桌面内。
     size = size.boundedTo(screen->availableGeometry().size() - QSize(24, 56));

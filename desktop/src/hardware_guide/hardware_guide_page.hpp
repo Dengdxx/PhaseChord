@@ -8,6 +8,8 @@
 
 #include "hardware_guide/guide_workflow.hpp"
 
+class AppearanceTheme;
+
 class HardwareGuidePage : public QScrollArea {
   Q_OBJECT
  public:
@@ -18,6 +20,8 @@ class HardwareGuidePage : public QScrollArea {
   bool showFinalFrame();
   /** 禁用动画时直接显示最终落点，仍保留旧四场景。 */
   void setAnimationsEnabled(bool enabled);
+  /** 同步工作台配色主题，重绘语义标签与提示卡片，保持对比度可读。 */
+  void setAppearance(const AppearanceTheme& theme);
   /** 创建/打开追加式会话；当前输出未知时须先明确恢复，不允许替换会话。
    * 失败保留当前会话并返回原因。 */
   bool createSession(const QString& directory, const guide::Context& context,
