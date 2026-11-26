@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "guide_firmware_identity.hpp"
 #include "guide_saved_configuration.hpp"
 
 namespace guide {
@@ -206,6 +207,7 @@ OriginalChecks ReadOriginalChecks(const QString& directory, const Attempt& a,
   result.fail = original["result"] == "fail";
   const auto trial = original["profile"].toObject()["trial"].toObject();
   const auto checks = original["checks"].toArray();
+  const auto firmware = firmwareIdentity(original["info"].toObject());
   const bool strict =
       !checks.isEmpty() && original["stage"] == "trial" &&
       trial["strict_execution"] == true &&
@@ -214,7 +216,8 @@ OriginalChecks ReadOriginalChecks(const QString& directory, const Attempt& a,
        original["source"] ==
            (a.context.simulation ? "simulation" : "device")) &&
       (a.context.simulation ||
-       original["info"].toObject()["board_uid"] == a.context.uid);
+       (original["info"].toObject()["board_uid"] == a.context.uid &&
+        !firmware.isEmpty() && firmware == a.context.firmware));
   const auto amps = trial.value("amps");
   const auto metrics = original.value("metrics").toObject();
   if (amps.isDouble() && amps.toDouble() > 0 && metrics.contains("iq_positive"))

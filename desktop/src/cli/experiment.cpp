@@ -513,10 +513,10 @@ int runSingleTrial(const Arguments& args, Console& port) {
     request.profile = loadJson(args.require("profile"));
   }
   const QStringList strings{"fault", "key", "can-interface", "can-channel"};
-  const QStringList metadata{"port",       "profile",       "out",
-                             "uid",        "assembly",      "approval-source",
-                             "parameters", "values",        "dry-run",
-                             "power",      "max-duration-s"};
+  const QStringList metadata{
+      "port",     "profile",         "out",        "uid",    "assembly",
+      "firmware", "approval-source", "parameters", "values", "dry-run",
+      "power",    "max-duration-s"};
   for (auto it = args.options.begin(); it != args.options.end(); ++it) {
     if (metadata.contains(it.key())) {
       continue;
@@ -550,6 +550,7 @@ int runSingleTrial(const Arguments& args, Console& port) {
   }
   request.directory = args.get("out");
   request.board_uid = args.get("uid");
+  request.firmware = args.get("firmware");
   request.assembly = args.get("assembly");
   request.confirmed = args.has("power");
   if (args.has("parameters")) {

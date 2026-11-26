@@ -293,6 +293,7 @@ class StageBoard : public MotorBoard {
       return {{"ok", true},
               {"fw", fw},
               {"device_id", 0x10000468},
+              {"build_revision", "manual-test-build"},
               {"sysclk_hz", 170000000},
               {"tick_hz", 170000000}};
     }

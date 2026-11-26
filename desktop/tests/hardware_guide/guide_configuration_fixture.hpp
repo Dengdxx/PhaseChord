@@ -13,6 +13,7 @@ class ConfigurationBoard : public bench::Console {
   phasechord::ConfigTransfer transfer;
   QString uid = "00112233445566778899aabb";
   QString revision = "fixture-build";
+  QString buildType = "Debug";
   QString state = "idle";
   bool corrupt = false;
   bool pwm = false;
@@ -38,7 +39,7 @@ class ConfigurationBoard : public bench::Console {
       return {{"ok", true},
               {"board_uid", uid},
               {"build_revision", revision},
-              {"build_type", "Debug"},
+              {"build_type", buildType},
               {"tick_hz", 20000}};
     if (command == "status")
       return {{"ok", true},

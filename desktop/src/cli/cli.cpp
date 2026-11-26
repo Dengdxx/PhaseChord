@@ -228,7 +228,7 @@ static const QList<Command> commands = [] {
        "motor-from backup",
        "apply"}};
   const QString common =
-      "port profile out uid assembly approval-source max-duration-s "
+      "port profile out uid assembly firmware approval-source max-duration-s "
       "parameters ";
   const QList<QPair<QString, QString>> trials{
       {"identify", ""},
@@ -350,6 +350,7 @@ int runCli(QStringList args, Console& console) {
         {"trace-decimation", "Sample every N cycles (default 16)"},
         {"motor", "Motor label"},
         {"assembly", "Assembly label"},
+        {"firmware", "Firmware build identity captured during preflight"},
         {"previous-motor", "Previous motor label"},
         {"previous-assembly", "Previous assembly label"},
         {"motor-from", "Take pole pairs, R, L and Kt from this backup"},

@@ -29,7 +29,7 @@ class Board : public bench::Console {
  public:
   QStringList calls;
   QString uid = "00112233445566778899aabb";
-  QString revision;
+  QString revision = "fixture-build";
   bool healthy = true;
   bool mismatch = false;
   QString state = "idle";
@@ -95,7 +95,8 @@ guide::Context context(const Board& board) {
   guide::Context c;
   c.board_id = "external-fixture";
   c.uid = board.uid;
-  c.firmware = "manual-fixture-build";
+  c.firmware = board.revision.isEmpty() ? QString("manual-fixture-build")
+                                        : board.revision + "/Debug";
   c.pcb_revision = "engineering-fixture-not-verified";
   c.assembly = {{"motor", "fixture"}};
   c.supply = {{"source", "fixture"}};
@@ -286,6 +287,7 @@ void inspectAndContext() {
   guide::Catalog catalog;
   require(catalog.loadBuiltIn(), "built-in catalog");
   Board board;
+  board.revision.clear();
   auto c = context(board);
   const auto* task = catalog.task("algorithm.current-bandwidth");
   auto p = guide::inspectTask(*task, c, board);
@@ -419,6 +421,48 @@ void requestMapping() {
         guide::ExecutionOrigin::Cli);
     require(request.options["key"] == expected,
             "catalog compensation task must retain its fixed experiment key");
+  }
+}
+void firmwareChangedAfterInspection() {
+  auto catalog = leafCatalog("config.bench-params");
+  const auto* task = catalog.task("config.bench-params");
+  for (const auto& phase :
+       {"before-execution", "after-initial-info", "build-type",
+        "missing-preflight", "missing-build", "unknown-build"}) {
+    ConfigurationBoard board;
+    auto initial = context(Board{});
+    initial.firmware.clear();
+    initial.parameters = {};
+    const auto prepared = guide::inspectTask(*task, initial, board);
+    require(prepared.success, "capture original firmware preflight");
+    QTemporaryDir directory;
+    auto request = guide::makeExecutionRequest(
+        *task, prepared.context, directory.path() + "/run",
+        {{"values", QJsonObject{{"current_limit_a", 1}}}},
+        guide::ExecutionOrigin::Gui);
+    request.confirmed = true;
+    if (phase == QString("before-execution"))
+      board.revision = "replacement-build";
+    else if (phase == QString("build-type"))
+      board.buildType = "Release";
+    else if (phase == QString("missing-preflight"))
+      request.firmware.clear();
+    else if (phase == QString("missing-build"))
+      board.revision.clear();
+    else if (phase == QString("unknown-build"))
+      board.revision = "unknown";
+    board.calls.clear();
+    std::atomic_bool cancel{false};
+    const auto result =
+        guide::run(request, board, cancel, [&](const QJsonObject&) {
+          if (phase == QString("after-initial-info"))
+            board.revision = "replacement-build";
+        });
+    require(!result.success && result.message.contains("固件"),
+            "firmware changed after preflight must reject the execution");
+    for (const auto& call : board.calls)
+      require(!call.startsWith("set ") && call != "save",
+              "firmware mismatch must be rejected before any RAM/Flash write");
   }
 }
 void parameterExecution(bool mismatch) {
@@ -653,6 +697,22 @@ void publicSessionPreservesRawChecks() {
   const auto result = guide::run(request, board, cancel);
   require(guide::attachExecution(session, *task, id, result, &error),
           "observed failure fixture");
+  const auto originalPath = session.attemptDirectory(id) + "/run/result.json";
+  const auto original = bench::loadJson(originalPath);
+  for (const auto& field : {"build_revision", "build_type"}) {
+    auto changed = original;
+    auto info = changed["info"].toObject();
+    info[field] = field == QString("build_revision") ? "unknown" : "Release";
+    changed["info"] = info;
+    bench::writeJson(originalPath, changed);
+    require(session.evaluateMeasurement(task->id, task->measurements.first().id)
+                    .state == guide::State::PendingEvidence,
+            "raw automatic evidence must match captured firmware identity");
+  }
+  bench::writeJson(originalPath, original);
+  require(session.evaluateMeasurement(task->id, task->measurements.first().id)
+                  .state == guide::State::Pass,
+          "actual captured firmware preserves valid automatic evidence");
   auto record = session.attempts().last().evidence.last();
   record.observed_out_of_limit = true;
   record.verdict = "fail";
@@ -705,7 +765,7 @@ void currentDirectionEvidence() {
         {{"stage", "trial"},
          {"source", "device"},
          {"result", "pass"},
-         {"info", QJsonObject{{"board_uid", c.uid}, {"tick_hz", 1000}}},
+         {"info", p.readback["info"]},
          {"trace_actions",
           QJsonObject{
               {label,
@@ -1232,6 +1292,8 @@ int main(int argc, char** argv) {
         inspectAndContext();
       else if (name == "--status-evidence")
         statusCaptureEvidence();
+      else if (name == "--firmware")
+        firmwareChangedAfterInspection();
       else
         bench::fail("unknown workflow test case");
       return 0;
@@ -1239,6 +1301,7 @@ int main(int argc, char** argv) {
     inspectAndContext();
     statusCaptureEvidence();
     requestMapping();
+    firmwareChangedAfterInspection();
     parameterExecution(false);
     parameterExecution(true);
     pendingArtifactsAndSampling();

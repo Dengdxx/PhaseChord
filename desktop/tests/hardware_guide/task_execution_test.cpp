@@ -61,8 +61,12 @@ class Board : public bench::Console {
       QThread::msleep(delayMs);
     }
     if (command == "info") {
-      return {
-          {"ok", true}, {"board_uid", uid}, {"fw", 4}, {"tick_hz", 170000000}};
+      return {{"ok", true},
+              {"board_uid", uid},
+              {"fw", 4},
+              {"build_revision", "fixture-build"},
+              {"build_type", "Debug"},
+              {"tick_hz", 170000000}};
     }
     if (command == "status") {
       if ((active || zeroActive) && cancelOnActive) {
@@ -235,6 +239,7 @@ guide::ExecutionRequest controlled(const QString& root, const QString& name,
   request.trial = "cal-cancel";
   request.directory = QDir(root).filePath(name);
   request.board_uid = board.uid;
+  request.firmware = "fixture-build/Debug";
   request.assembly = "manual-assembly";
   request.parameters = board.parameters;
   request.confirmed = true;
@@ -269,6 +274,7 @@ void calibrationCancel(const QString& root) {
   request.directory = QDir(root).filePath("cal-cancel");
   Board board;
   request.board_uid = board.uid;
+  request.firmware = "fixture-build/Debug";
   request.assembly = "manual-assembly";
   request.parameters = board.parameters;
   request.confirmed = true;
@@ -492,8 +498,9 @@ void expertDeclarationCli(const QString& root) {
   bench::writeJson(parameters, board.parameters);
   const int code = bench::runCli(
       {"trial", "cal-cancel", "--port", "mock", "--out", out, "--uid",
-       board.uid, "--assembly", "manual-assembly", "--parameters", parameters,
-       "--approval-source", "operator-plan-2026", "--power"},
+       board.uid, "--assembly", "manual-assembly", "--firmware",
+       "fixture-build/Debug", "--parameters", parameters, "--approval-source",
+       "operator-plan-2026", "--power"},
       board);
   require(code == 0, "expert CLI declaration failed to execute bounded action");
   const auto conditions = bench::loadJson(QDir(out).filePath(

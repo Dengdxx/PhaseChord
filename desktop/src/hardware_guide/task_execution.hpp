@@ -27,6 +27,8 @@ struct ExecutionRequest {
   QJsonObject options;
   QJsonObject profile;
   QString board_uid;
+  // 预检捕获的构建身份；实板副作用前须与本连接 info 的提交/构建类型一致。
+  QString firmware;
   QString assembly;
   // 操作者刚核对的 RAM
   // 读回；执行器在副作用前重新比对，不把人工确认当成设备读回。

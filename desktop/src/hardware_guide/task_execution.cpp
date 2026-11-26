@@ -13,6 +13,7 @@
 
 #include "cli/experiment.hpp"
 #include "communication/can_protocol.h"
+#include "guide_firmware_identity.hpp"
 
 namespace guide {
 namespace {
@@ -153,6 +154,8 @@ void validate(const ExecutionRequest& request, bool simulation) {
   }
   const bool needsApproval = !passive(request.trial) || !values.isEmpty();
   if (needsApproval) {
+    if (!simulation && request.firmware.trimmed().isEmpty())
+      bench::fail("实板执行须提供预检捕获的固件构建身份。");
     if (!request.confirmed || request.approval_conditions.isEmpty() ||
         request.parameters.isEmpty()) {
       bench::fail("需要本次确认、带来源的批准条件及当前 RAM 读回。");
@@ -374,6 +377,16 @@ class ExecutionConsole final : public Console {
   bench::Rows takeTraceStream() override { return port_.takeTraceStream(); }
   bool emergencyStop() override { return port_.emergencyStop(); }
 
+  void verifyFirmware(const Row& info) {
+    const auto firmware = firmwareIdentity(info);
+    result_.execution["firmware"] = firmware;
+    if (!request_.firmware.isEmpty() && firmware != request_.firmware) {
+      // 构建变化后不能沿用旧关桥缓存；仅取得新边界，不发停机或配置命令。
+      exchange("status");
+      bench::fail("固件构建与预检不符或无法识别，须重新核对后再执行。");
+    }
+  }
+
   void verify(const QString& command) {
     verifying_ = true;
     try {
@@ -382,6 +395,7 @@ class ExecutionConsole final : public Console {
           !validUid(info["board_uid"].toString())) {
         bench::fail("副作用前 UID 已变化。");
       }
+      verifyFirmware(info);
       const auto action = readiness(command);
       if (!action.isEmpty()) {
         const auto ready = bench::ready(*this, action);
@@ -494,6 +508,7 @@ Row plan(const ExecutionRequest& request, const QString& source) {
           {"profile", request.profile},
           {"source", source},
           {"board_uid", request.board_uid},
+          {"expected_firmware", request.firmware},
           {"assembly", request.assembly},
           {"parameters_before", request.parameters},
           {"approval_conditions", request.approval_conditions},
@@ -557,6 +572,7 @@ ExecutionResult run(const ExecutionRequest& request, Console& console,
          result.board_uid != request.board_uid)) {
       bench::fail("板卡 UID 无效或已变化，请重新识别。");
     }
+    port.verifyFirmware(info);
     const auto initial = port.exchange("status");
     if (!result.stop_confirmed ||
         (initial["state"] != "idle" && request.trial != "recover")) {

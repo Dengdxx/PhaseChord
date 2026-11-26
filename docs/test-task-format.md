@@ -30,6 +30,8 @@ GUI 与目录型 CLI 共用[任务目录](../desktop/assets/hardware_guide/tasks
 
 `Context` 包含 `simulation`、人工 `board_id`、设备 `uid`、`pcb_revision`、`firmware`、`assembly`、`supply`、`mechanical`、`parameters` 和 `approvals`。尚未识别 UID 时先登记人工板卡标识，随后关联设备身份；固件协议号不代替构建提交与类型。
 
+预检取得的 `firmware`（构建提交及可用的 `/Debug`、`/Release` 类型）进入 `ExecutionRequest`。执行器在新连接及每次副作用前核对 `info` 的实际构建，差异或无法识别时拒绝写入/激励，只读核对新的关桥边界。严格单项 CLI 的实板执行也须传入 `--firmware`；只读准备与模拟不据此生成实板通过。`execution.json.expected_firmware` 保留预检身份，实际身份及原始 `result.json.info` 不由调用者覆写。实板自动证据缺少实际构建身份或与 attempt 不符时为待补；旧 cal/iq-step 和 P0–P6 的适配入口不改动。
+
 批准配置使用[空示例](../desktop/assets/hardware_guide/approval.example.json)。每个键至少包含明确的 `approved`、`source`、`version` 和 `evidence` 引用；数值界限及采样要求来自维护者确认的依据，不由标称值生成。示例故意全部未批准，不可直接用于实板准入。
 
 基础上板和电机校准保留完整台架快照，但不会仅因锁轴、松轴或保存前关桥的准备切换就丢弃基础能力证据；实际板卡、装配、固件、供电配置和相关参数变化仍按各任务绑定复验。板型和算法性能证据继续绑定测量时的机械工况，不能移用到另一夹具或负载。

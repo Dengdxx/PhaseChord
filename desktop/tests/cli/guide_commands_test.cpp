@@ -28,7 +28,7 @@ class Board : public bench::Console {
  public:
   QStringList calls;
   QString uid = "00112233445566778899aabb";
-  QString revision;
+  QString revision = "manual-test-build";
   QString state = "idle";
   bench::Row parameters{
       {"bus_voltage_v", 24},

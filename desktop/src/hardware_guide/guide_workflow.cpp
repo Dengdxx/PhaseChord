@@ -10,6 +10,7 @@
 #include <cmath>
 
 #include "cli/cli.hpp"
+#include "guide_firmware_identity.hpp"
 #include "guide_saved_configuration.hpp"
 
 namespace guide {
@@ -252,12 +253,9 @@ Preparation inspectTask(const Task& task, const Context& context,
       bench::fail("板卡 UID 与本会话不符。");
     result.context.uid = info["board_uid"].toString();
     // fw 是协议版本，不是构建身份；旧固件只能沿用调用者明确登记的人工版本。
-    const auto revision = info["build_revision"].toString().trimmed();
-    const auto type = info["build_type"].toString().trimmed();
-    const bool known_revision = !revision.isEmpty() && revision != "unknown";
-    const auto firmware = !known_revision
-                              ? context.firmware
-                              : revision + (type.isEmpty() ? "" : "/" + type);
+    const auto identity = firmwareIdentity(info);
+    const bool known_revision = !identity.isEmpty();
+    const auto firmware = known_revision ? identity : context.firmware;
     if (firmware.isEmpty())
       bench::fail("固件无构建身份，请明确登记人工 firmware。");
     if (!observe_changes && known_revision && !context.firmware.isEmpty() &&
@@ -354,6 +352,7 @@ ExecutionRequest makeExecutionRequest(const Task& task, const Context& context,
   request.directory = directory;
   request.origin = origin;
   request.board_uid = context.uid;
+  request.firmware = context.firmware;
   request.assembly = QString::fromUtf8(
       QJsonValue(context.assembly).toJson(QJsonValue::JsonFormat::Compact));
   if (context.assembly.isEmpty()) request.assembly.clear();
