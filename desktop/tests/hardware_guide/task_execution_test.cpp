@@ -617,11 +617,40 @@ void timedStopAndSimulation(const QString& root) {
   std::atomic_bool cancel{false};
   QElapsedTimer clock;
   clock.start();
-  const auto result = guide::run(request, board, cancel);
+  bool delayed = false;
+  const auto result =
+      guide::run(request, board, cancel, [&](const QJsonObject& status) {
+        if (!delayed && status["state"] == "idle") {
+          delayed = true;
+          QThread::msleep(180);
+        }
+      });
   require(!result.success && !result.cancelled && result.stop_confirmed &&
               !result.output_unknown && clock.elapsed() < 1500 &&
-              board.calls.count("cal r") == 1 && board.calls.count("stop") == 1,
-          "absolute action budget did not stop and confirm safely");
+              board.calls.count("cal r") == 0 && board.calls.count("stop") == 0,
+          "budget exhausted after idle observation must not start any output");
+
+  Board activeBoard;
+  auto activeRequest = controlled(root, "budget-after-start", activeBoard);
+  activeRequest.trial = "cal";
+  activeRequest.options = {{"kind", "r"}, {"timeout_s", 5}};
+  activeRequest.max_duration_s = 1;
+  bool activeDelayed = false;
+  clock.restart();
+  // 先观测已开始，再耗尽预算；不要求 CI 主机在 150 ms 内完成全部预检。
+  const auto activeResult = guide::run(
+      activeRequest, activeBoard, cancel, [&](const QJsonObject& status) {
+        if (!activeDelayed && status["state"] == "calibration") {
+          activeDelayed = true;
+          QThread::msleep(1010);
+        }
+      });
+  require(activeDelayed && !activeResult.success &&
+              activeResult.stop_confirmed && !activeResult.output_unknown &&
+              !activeBoard.active && clock.elapsed() < 3000 &&
+              activeBoard.calls.count("cal r") == 1 &&
+              activeBoard.calls.count("stop") == 1,
+          "deadline after activation must still stop and confirm safely");
 
   request = controlled(root, "simulation-only", board);
   const auto simulated = guide::simulate(request, cancel);
