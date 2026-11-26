@@ -1372,8 +1372,40 @@ Conclusion Session::conclusion(const QString& mode) const {
   for (const auto& task : catalog_.tasks())
     if (task.conclusions.contains(mode)) {
       any = true;
-      if (evaluate(task.id).state != State::Pass)
-        result.outstanding_tasks.append(task.id);
+      bool passed = true;
+      if (mode == "board-acceptance") {
+        // 仅复用板卡电气证据；不授予新电机动作许可。
+        for (const auto& measurement : task.measurements) {
+          const Attempt* latest = nullptr;
+          for (auto it = attempts_.crbegin(); it != attempts_.crend(); ++it)
+            if (it->task_id == task.id &&
+                (it->measurement_id.isEmpty() ||
+                 it->measurement_id == measurement.id)) {
+              latest = &*it;
+              break;
+            }
+          if (!latest) {
+            passed = false;
+            continue;
+          }
+          auto board_context = context_;
+          board_context.assembly.insert(
+              "motor", latest->context.assembly.value("motor"));
+          board_context.mechanical = latest->context.mechanical;
+          for (const auto& key : Strings(task.prepare["approval"])) {
+            const auto approval = context_.approvals.value(key).toObject();
+            if (!Approved(approval) || context_.approvals.value(key) !=
+                                           latest->context.approvals.value(key))
+              passed = false;
+          }
+          if (measurementEvidence(task, measurement, latest, &board_context)
+                  .state != State::Pass)
+            passed = false;
+        }
+      } else {
+        passed = evaluate(task.id).state == State::Pass;
+      }
+      if (!passed) result.outstanding_tasks.append(task.id);
     }
   result.complete = any && result.outstanding_tasks.isEmpty() && !unknown_;
   result.hardware_pass = result.complete && !context_.simulation;

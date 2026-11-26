@@ -2,6 +2,7 @@
  *  @brief 通过公开页面和外部模拟证据验证独立确认确实传入共用执行器。
  */
 #include <QApplication>
+#include <QComboBox>
 #include <QDir>
 #include <QLabel>
 #include <QPushButton>
@@ -155,6 +156,23 @@ int main(int argc, char** argv) {
     require(
         sent == 1 && !page.session()->conclusion("acceptance").hardware_pass,
         "GUI must emit one task and never upgrade simulation to hardware");
+    auto* purpose = page.findChild<QComboBox*>("guidePurpose");
+    purpose->setCurrentIndex(purpose->findData("swap"));
+    require(
+        page.selectTask("config.bench-params") &&
+            page.requestPreparation(true, &error) &&
+            page.session()->evaluate("config.bench-params").action_permitted,
+        "simulation has otherwise valid preparation for a new parameter task");
+    const auto beforeSwap = page.session()->attempts().size();
+    require(
+        !page.requestExecution(
+            {{"values", QJsonObject{{"current_limit_a",
+                                     context.parameters["current_limit_a"]}}}},
+            true, &error) &&
+            page.session()->attempts().size() == beforeSwap && sent == 1 &&
+            !page.findChild<QPushButton*>("guideExecute")->isEnabled(),
+        "simulation swap admission blocks before creating any attempt");
+    purpose->setCurrentIndex(purpose->findData("bringup"));
     for (const auto& taskId : {"algorithm.rate", "algorithm.deadtime"}) {
       require(page.selectTask(taskId), "select CLI-only task");
       require(page.requestPreparation(true, &error),

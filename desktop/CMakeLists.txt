@@ -275,6 +275,7 @@ if(BUILD_TESTING)
     add_test(NAME guide_model COMMAND guide_model_test)
     add_test(NAME guide_model_approval COMMAND guide_model_test --approval)
     add_test(NAME guide_model_recovery COMMAND guide_model_test --recovery)
+    add_test(NAME guide_model_swap COMMAND guide_model_test --swap)
     add_executable(hardware_guide_test tests/hardware_guide/hardware_guide_test.cpp src/hardware_guide/hardware_guide_page.cpp)
     target_include_directories(hardware_guide_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(hardware_guide_test PRIVATE bench_cli Qt6::Widgets)
@@ -333,7 +334,7 @@ if(BUILD_TESTING)
             ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1"
             ENVIRONMENT_MODIFICATION "${test_dll_paths}"
             TIMEOUT 20)
-        set_tests_properties(wave_data wave_export wave_plot wave_analysis wave_xy_plot wave_page appearance workbench_cli native_bench bench_stages identify_mechanics config_workflow cli_regressions commissioning task_execution guide_commands guide_commands_save guide_commands_recovery guide_workflow guide_workflow_parameters guide_workflow_raw-checks guide_workflow_fault-stop guide_workflow_save guide_workflow_trajectory guide_workflow_budget guide_workflow_inspection guide_workflow_status-evidence hardware_guide hardware_guide_flow hardware_guide_confirmation hardware_guide_recovery guide_model guide_model_approval guide_model_recovery
+        set_tests_properties(wave_data wave_export wave_plot wave_analysis wave_xy_plot wave_page appearance workbench_cli native_bench bench_stages identify_mechanics config_workflow cli_regressions commissioning task_execution guide_commands guide_commands_save guide_commands_recovery guide_workflow guide_workflow_parameters guide_workflow_raw-checks guide_workflow_fault-stop guide_workflow_save guide_workflow_trajectory guide_workflow_budget guide_workflow_inspection guide_workflow_status-evidence hardware_guide hardware_guide_flow hardware_guide_confirmation hardware_guide_recovery guide_model guide_model_approval guide_model_recovery guide_model_swap
             workbench_gui_wave workbench_gui_appearance workbench_gui_guide PROPERTIES
             ENVIRONMENT_MODIFICATION "${test_dll_paths}")
     endif()

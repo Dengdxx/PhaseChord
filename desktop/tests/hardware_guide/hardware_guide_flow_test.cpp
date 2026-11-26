@@ -273,6 +273,10 @@ int main(int argc, char** argv) {
               page.selectedTask() == u"cal.r"_s,
           "fault reason did not navigate to resistance task");
   purpose->setCurrentIndex(purpose->findData(u"swap"_s));
+  Require(
+      page.selectTask(u"link.identify"_s) && page.selectTask(u"sense.zero"_s) &&
+          page.selectTask(u"fault.inject-adc"_s),
+      "swap entry must expose affected prerequisites for deliberate retest");
   Require(page.selectTask(u"cal.r"_s) &&
               !page.requestExecution({}, true, &error) &&
               execution_requests == 0 &&

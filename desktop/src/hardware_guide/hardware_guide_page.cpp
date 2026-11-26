@@ -591,11 +591,10 @@ struct HardwareGuidePage::Ui {
         if (!attempted && !session->nextTasks(selected_scope).contains(task.id))
           continue;
       }
+      // 换机仍须重测受装配影响的前置，不能只显示校准叶任务而隐藏补证入口。
       if (entry == u"swap"_s &&
-          !(task.id.startsWith(u"cal."_s) ||
-            task.id.startsWith(u"encoder."_s) ||
-            task.id.startsWith(u"config."_s) ||
-            task.id.startsWith(u"position."_s) || task.id == u"current.step"_s))
+          !(task.scope == u"bringup"_s || task.id.startsWith(u"cal."_s) ||
+            task.id.startsWith(u"encoder."_s)))
         continue;
       QString searchable = task.id + u" "_s + task.title;
       for (const auto& m : task.measurements) {
@@ -643,7 +642,7 @@ struct HardwareGuidePage::Ui {
           u"打开 session.json 所在目录；保留历史，不自动续跑。开始无终态须新连接核对后人工恢复。"_s;
     if (entry == u"swap"_s)
       text =
-          u"换机前提：同一板卡/PCB 修订的实板验收及批准证据。装配变更使相关证据失效，须重新校准；不能由勾选制造验收。"_s;
+          u"换机前提：适用的同板卡/PCB 修订电气验收及批准证据，不要求新电机已完成验收。受装配影响的前置、校准及电机证据须重测；不能由勾选制造验收。"_s;
     entry_notice->setText(text);
   }
 
@@ -1100,7 +1099,8 @@ struct HardwareGuidePage::Ui {
   }
   bool swapPermitted() const {
     return purpose->currentData().toString() != u"swap"_s ||
-           (session && session->conclusion(u"acceptance"_s).hardware_pass);
+           (session &&
+            session->conclusion(u"board-acceptance"_s).hardware_pass);
   }
   void refreshWorkflow() {
     const auto* task = catalog.task(current_task);
@@ -1148,7 +1148,8 @@ struct HardwareGuidePage::Ui {
       permitted = false;
     }
     if (!swapPermitted())
-      state += u"\n换机阻塞：缺同板卡修订实板验收证据；模拟不算验收。"_s;
+      state +=
+          u"\n换机阻塞：缺适用的同板卡修订电气实板验收证据；模拟不算验收。"_s;
     evaluation_text->setText(state);
     const bool source_matches =
         session && session->context().simulation == connection_simulation;

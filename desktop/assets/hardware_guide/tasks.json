@@ -206,7 +206,8 @@
       "conclusions": [
         "current",
         "position",
-        "acceptance"
+        "acceptance",
+        "board-acceptance"
       ]
     },
     {
@@ -613,7 +614,8 @@
       "conclusions": [
         "current",
         "position",
-        "acceptance"
+        "acceptance",
+        "board-acceptance"
       ]
     },
     {
@@ -708,7 +710,8 @@
       "conclusions": [
         "current",
         "position",
-        "acceptance"
+        "acceptance",
+        "board-acceptance"
       ]
     },
     {
@@ -2944,7 +2947,8 @@
       ],
       "parameter_keys": [],
       "conclusions": [
-        "acceptance"
+        "acceptance",
+        "board-acceptance"
       ]
     },
     {
@@ -3031,7 +3035,8 @@
       ],
       "parameter_keys": [],
       "conclusions": [
-        "acceptance"
+        "acceptance",
+        "board-acceptance"
       ]
     },
     {
@@ -3213,7 +3218,8 @@
       ],
       "parameter_keys": [],
       "conclusions": [
-        "acceptance"
+        "acceptance",
+        "board-acceptance"
       ]
     },
     {
@@ -3300,7 +3306,8 @@
       ],
       "parameter_keys": [],
       "conclusions": [
-        "acceptance"
+        "acceptance",
+        "board-acceptance"
       ]
     },
     {
@@ -3387,7 +3394,8 @@
       ],
       "parameter_keys": [],
       "conclusions": [
-        "acceptance"
+        "acceptance",
+        "board-acceptance"
       ]
     },
     {
@@ -3512,7 +3520,8 @@
       ],
       "parameter_keys": [],
       "conclusions": [
-        "acceptance"
+        "acceptance",
+        "board-acceptance"
       ]
     },
     {
@@ -3714,7 +3723,8 @@
       ],
       "parameter_keys": [],
       "conclusions": [
-        "acceptance"
+        "acceptance",
+        "board-acceptance"
       ]
     },
     {
@@ -3816,7 +3826,8 @@
       ],
       "parameter_keys": [],
       "conclusions": [
-        "acceptance"
+        "acceptance",
+        "board-acceptance"
       ]
     },
     {
@@ -3975,7 +3986,8 @@
       ],
       "parameter_keys": [],
       "conclusions": [
-        "acceptance"
+        "acceptance",
+        "board-acceptance"
       ]
     },
     {
@@ -4081,7 +4093,8 @@
       ],
       "parameter_keys": [],
       "conclusions": [
-        "acceptance"
+        "acceptance",
+        "board-acceptance"
       ]
     },
     {
@@ -4168,7 +4181,8 @@
       ],
       "parameter_keys": [],
       "conclusions": [
-        "acceptance"
+        "acceptance",
+        "board-acceptance"
       ]
     },
     {
@@ -5441,7 +5455,8 @@
       ],
       "parameter_keys": [],
       "conclusions": [
-        "acceptance"
+        "acceptance",
+        "board-acceptance"
       ]
     },
     {

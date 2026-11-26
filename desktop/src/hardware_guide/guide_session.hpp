@@ -138,6 +138,10 @@ class Session {
   Evaluation evaluateMeasurement(const QString& task_id,
                                  const QString& measurement_id) const;
   QStringList nextTasks(const QString& scope = {}) const;
+  /** 汇总结论；board-acceptance 独立核验板卡电气证据。
+   * 调用方仍须用 evaluate() 核对当次准入，本结论不授予动作许可。
+   * 缺证据、条件变化或输出未知时未完成；模拟不构成硬件通过。
+   */
   Conclusion conclusion(const QString& mode) const;
   const Context& context() const;
   const QList<Attempt>& attempts() const;

@@ -78,6 +78,19 @@ void CatalogBuiltIn() {
   Require(catalog.task("algorithm.current-bandwidth")
               ->parameter_keys.contains("current_bandwidth_hz"),
           "algorithm binds real firmware parameter keys");
+  for (const auto& id :
+       {"board.unpowered", "power.first-dcbus", "link.identify",
+        "power.sequence", "clock.hse", "driver.inputs-idle", "sense.adc-window",
+        "encoder.spi-timing", "sense.gain", "pwm.complementary",
+        "pwm.sample-timing", "fault.shutdown-delay", "protect.comparator",
+        "protect.hardfault", "flash.power-fail"})
+    Require(catalog.task(id)->conclusions.contains("board-acceptance"),
+            "board admission retains electrical and protection acceptance");
+  for (const auto& id :
+       {"cal.rl-reference", "cal.encoder", "current.step-probe", "torque.kt",
+        "motion.limits", "comp.cogging"})
+    Require(!catalog.task(id)->conclusions.contains("board-acceptance"),
+            "motor performance evidence does not gate board admission");
 }
 void CatalogRejectsMissingLeaf() {
   auto tasks = Resource("tasks.json");
@@ -735,6 +748,133 @@ void SessionMissingBoundParameters() {
               guide::State::PendingEvidence,
           "missing bound parameters cannot satisfy evidence applicability");
 }
+void SessionSwapAdmission() {
+  auto document = Resource("tasks.json");
+  QJsonArray tasks;
+  for (const auto& value : document["tasks"].toArray()) {
+    auto task = value.toObject();
+    const auto id = task["id"].toString();
+    if (id != "power.sequence" && id != "cal.rl-reference") continue;
+    // 裁剪前置与叶引用，只验证板卡准入和电机证据各自的上下文适用性。
+    task["requires"] = QJsonArray{};
+    auto measurements = task["measurements"].toArray();
+    for (qsizetype i = 0; i < measurements.size(); ++i) {
+      auto measurement = measurements[i].toObject();
+      measurement["related_tasks"] = QJsonArray{};
+      measurements[i] = measurement;
+    }
+    task["measurements"] = measurements;
+    if (id == "power.sequence") {
+      task["conclusions"] = QJsonArray{"acceptance", "board-acceptance"};
+      auto preparation = task["prepare"].toObject();
+      preparation["approval"] = QJsonArray{"power.entry"};
+      task["prepare"] = preparation;
+    }
+    tasks.append(task);
+  }
+  document["tasks"] = tasks;
+  guide::Catalog catalog;
+  Require(catalog.load(Resource("guide.json"), Resource("components.json"),
+                       document),
+          "swap admission catalog fixture");
+  auto context = ModelContext(false);
+  for (const auto& task : catalog.tasks())
+    for (const auto& measurement : task.measurements)
+      context.approvals[task.criteria[measurement.criterion]
+                            .toObject()["approval_key"]
+                            .toString()] = context.approvals.value("sample");
+  QTemporaryDir directory;
+  guide::Session session(catalog);
+  QString error;
+  Require(session.create(directory.path(), context, &error),
+          "swap admission fixture is not an actual board verification");
+  for (const auto& task : catalog.tasks()) {
+    const auto attempt = session.startAttempt(task.id, {}, &error);
+    Require(!attempt.isEmpty(), "start original acceptance evidence");
+    Attachment(session, attempt);
+    for (const auto& measurement : task.measurements) {
+      auto record = Record(context, attempt, task.id, measurement.id);
+      record.unit = measurement.unit;
+      record.approval_key = task.criteria[measurement.criterion]
+                                .toObject()["approval_key"]
+                                .toString();
+      Require(session.appendEvidence(record, &error),
+              "append original acceptance fixture");
+    }
+    FinishPassive(session, attempt);
+  }
+  Require(session.conclusion("acceptance").hardware_pass &&
+              session.conclusion("board-acceptance").hardware_pass,
+          "original assembly has complete fixture acceptance");
+  auto replacement = context;
+  replacement.assembly["motor"] = "replacement-motor";
+  Require(session.updateContext(replacement, &error),
+          "register replacement motor");
+  Require(!session.conclusion("acceptance").complete &&
+              session.evaluate("cal.rl-reference").state != guide::State::Pass,
+          "replacement motor still requires new motor acceptance evidence");
+  Require(session.conclusion("board-acceptance").hardware_pass,
+          "replacement motor must not invalidate applicable board admission");
+  guide::Session restored(catalog);
+  Require(restored.load(directory.path(), &error) &&
+              restored.conclusion("board-acceptance").hardware_pass &&
+              !restored.conclusion("acceptance").complete,
+          "separate admission survives reopening without rewriting history");
+  replacement.mechanical["fixture"] = "replacement-motor-lock";
+  Require(session.updateContext(replacement, &error) &&
+              session.conclusion("board-acceptance").hardware_pass,
+          "new motor fixture does not assert new motor acceptance");
+  for (const auto& key :
+       {"board_id", "uid", "pcb_revision", "firmware", "supply", "encoder",
+        "phase-wiring", "approval", "preparation-approval", "simulation"}) {
+    auto changed = replacement;
+    const QString field = key;
+    if (field == "board_id")
+      changed.board_id = "other-board";
+    else if (field == "uid")
+      changed.uid = "other-uid";
+    else if (field == "pcb_revision")
+      changed.pcb_revision = "other-pcb";
+    else if (field == "firmware")
+      changed.firmware = "other-firmware";
+    else if (field == "supply")
+      changed.supply["fixture"] = "other-supply";
+    else if (field == "encoder")
+      changed.assembly["encoder"] = "other-encoder";
+    else if (field == "phase-wiring")
+      changed.assembly["phase_wiring"] = "other-wiring";
+    else if (field == "simulation")
+      changed.simulation = true;
+    else if (field == "preparation-approval")
+      changed.approvals.remove("power.entry");
+    else
+      changed.approvals.remove("power.sequence.result");
+    Require(session.updateContext(changed, &error) &&
+                !session.conclusion("board-acceptance").hardware_pass,
+            "board admission still rejects changed board conditions or source");
+    Require(session.updateContext(replacement, &error) &&
+                session.conclusion("board-acceptance").hardware_pass,
+            "only applicable original board evidence can be reused");
+  }
+  const auto retry = session.startAttempt("power.sequence", {}, &error);
+  Attachment(session, retry);
+  auto failed = Record(replacement, retry, "power.sequence", "result");
+  failed.unit.clear();
+  failed.approval_key = "power.sequence.result";
+  failed.verdict = "fail";
+  Require(session.appendEvidence(failed, &error),
+          "record latest board failure");
+  FinishPassive(session, retry);
+  Require(!session.conclusion("board-acceptance").hardware_pass,
+          "board admission never falls back past the latest failure");
+  const auto interrupted = session.startAttempt("power.sequence", {}, &error);
+  guide::ExecutionRecord unknown;
+  unknown.output_unknown = true;
+  Require(session.finishAttempt(interrupted, unknown, &error) &&
+              session.outputUnknown() &&
+              !session.conclusion("board-acceptance").complete,
+          "unknown output cannot be admitted as an accepted board");
+}
 void SessionCancellationAndInterruptedStart() {
   auto catalog = ModelCatalog();
   QTemporaryDir directory;
@@ -1026,6 +1166,8 @@ int main(int argc, char** argv) {
       SessionRejectsSimulationApproval();
     else if (name == "--recovery")
       SessionInterruptedRecoveryWithDifferences();
+    else if (name == "--swap")
+      SessionSwapAdmission();
     else
       Require(false, "unknown model test case");
     return 0;
@@ -1046,6 +1188,7 @@ int main(int argc, char** argv) {
   SessionEvidenceSafetyCases();
   SessionSelectiveInvalidationAndMissingApproval();
   SessionMissingBoundParameters();
+  SessionSwapAdmission();
   SessionCancellationAndInterruptedStart();
   SessionManualSourceAndContactRestrictions();
   SessionDeviceFileAnalysisWithoutProbe();
