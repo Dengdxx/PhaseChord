@@ -59,6 +59,10 @@ struct ExecutionResult {
   QJsonObject execution;
 };
 
+/** 查询单项是否允许由 GUI 请求执行；不代替准备、参数白名单或实板准入。
+ * 未知单项及仅 CLI 的算法使能/PWM 频率动作返回 false。 */
+bool guiSupportsTrial(const QString& trial);
+
 /** 独占已打开的串口执行一个叶动作，不打开串口、不自动开始下一项。
  *  调用方须在传输所属后台线程执行，保持 cancel 有效，并核对当前台架与批准条件。
  *  progress

@@ -1140,6 +1140,13 @@ struct HardwareGuidePage::Ui {
               evaluation.next_steps.join(u"；"_s);
       permitted = evaluation.action_permitted;
     }
+    const auto trial = task->action[u"trial"_s].toString();
+    const bool cliOnly = !trial.isEmpty() && !::guide::guiSupportsTrial(trial);
+    if (cliOnly) {
+      state +=
+          u"\n此动作仅支持 CLI；GUI 可查看条件和记录，不创建执行 attempt。"_s;
+      permitted = false;
+    }
     if (!swapPermitted())
       state += u"\n换机阻塞：缺同板卡修订实板验收证据；模拟不算验收。"_s;
     evaluation_text->setText(state);
@@ -1621,6 +1628,10 @@ bool HardwareGuidePage::requestExecution(const QJsonObject& options,
       !confirmed)
     return PageError(error, u"须本次确认且独占连接可用。"_s);
   const auto* task = ui_->catalog.task(selectedTask());
+  if (task && !task->action.isEmpty() &&
+      !guide::guiSupportsTrial(task->action[u"trial"_s].toString()))
+    return PageError(error,
+                     u"此动作仅支持 CLI；尚未创建执行记录或发送命令。"_s);
   if (!task || task->action.isEmpty() || ui_->prepared_task != task->id ||
       !ui_->swapPermitted())
     return PageError(error, u"须本次只读准备、目录动作与适用实板验收前提。"_s);

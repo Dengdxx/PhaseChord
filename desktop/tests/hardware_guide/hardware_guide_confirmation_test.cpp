@@ -3,6 +3,8 @@
  */
 #include <QApplication>
 #include <QDir>
+#include <QLabel>
+#include <QPushButton>
 #include <QTemporaryDir>
 #include <atomic>
 #include <cstdio>
@@ -153,6 +155,23 @@ int main(int argc, char** argv) {
     require(
         sent == 1 && !page.session()->conclusion("acceptance").hardware_pass,
         "GUI must emit one task and never upgrade simulation to hardware");
+    for (const auto& taskId : {"algorithm.rate", "algorithm.deadtime"}) {
+      require(page.selectTask(taskId), "select CLI-only task");
+      require(page.requestPreparation(true, &error),
+              "prepare CLI-only task readback");
+      const auto attempts = page.session()->attempts().size();
+      error.clear();
+      require(
+          !page.requestExecution({}, true, &error) && error.contains("CLI") &&
+              page.session()->attempts().size() == attempts &&
+              !page.session()->outputUnknown(),
+          "CLI-only GUI actions must be rejected before creating an attempt");
+      require(!page.findChild<QPushButton*>("guideExecute")->isEnabled() &&
+                  page.findChild<QLabel*>("guideEvaluation")
+                      ->text()
+                      .contains("CLI"),
+              "CLI-only task controls stay disabled with an explicit CLI hint");
+    }
     return 0;
   } catch (const std::exception& failure) {
     std::fprintf(stderr, "%s\n", failure.what());

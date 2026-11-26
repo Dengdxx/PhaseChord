@@ -139,8 +139,7 @@ void validate(const ExecutionRequest& request, bool simulation) {
   if (settings.contains("values") && !settings["values"].isObject()) {
     bench::fail("values 须为结构化数值对象。");
   }
-  if (request.origin == ExecutionOrigin::Gui &&
-      (request.trial == "compensation" || request.trial == "rate-step")) {
+  if (request.origin == ExecutionOrigin::Gui && !guiSupportsTrial(request.trial)) {
     bench::fail("算法使能和 PWM 频率修改须使用 CLI。");
   }
   static const QRegularExpression keyPattern("^[a-z][a-z0-9_]*$");
@@ -533,6 +532,11 @@ void finish(const ExecutionRequest& request, ExecutionResult& result) {
   }
 }
 }  // namespace
+
+bool guiSupportsTrial(const QString& trial) {
+  return trials.contains(trial) && trial != "compensation" &&
+         trial != "rate-step";
+}
 
 ExecutionResult run(const ExecutionRequest& request, Console& console,
                     const std::atomic_bool& cancel, const Progress& progress) {
