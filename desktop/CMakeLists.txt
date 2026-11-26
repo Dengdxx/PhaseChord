@@ -226,6 +226,13 @@ if(BUILD_TESTING)
                 "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${trial_qwt_bin}")
         endif()
     endforeach()
+    foreach(event_trial pwm position-move)
+        add_test(NAME bench_trace_events_${event_trial} COMMAND native_bench_test --events ${event_trial})
+        if(WIN32)
+            set_tests_properties(bench_trace_events_${event_trial} PROPERTIES ENVIRONMENT_MODIFICATION
+                "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${trial_qwt_bin}")
+        endif()
+    endforeach()
     set_tests_properties(bench_stages PROPERTIES
         ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1"
         FAIL_REGULAR_EXPRESSION "QCommandLineParser: option not expecting values")

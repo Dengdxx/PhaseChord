@@ -249,21 +249,24 @@ class StageBoard : public MotorBoard {
                  {"cogging_scale_a", .02},
                  {"deadtime_comp_v", .01}};
   bool invalidC = false, armedTrace = false, rejectFirstBreakClear = false;
+  bool hideMotionBegin = false, hideMotionEnd = false, leadingIdlePwm = false;
   int polls = 0, fw = 3, fault = 0;
   double position = 0, velocity = 0, escaped = 0, zeroBias = 0;
   QJsonArray duty{.5, .5, .5};
   Row recorded;
   QElapsedTimer clock, canHeartbeat;
-  StageBoard() {
-    clock.start();
-  }
+  StageBoard() { clock.start(); }
   void trigger(double move = 0) {
     if (!armedTrace) {
       return;
     }
     // 在受控停止或新目标写入时锁存一行录波模板，模拟固件在动作提交点冻结波形。
     armedTrace = false;
-    recorded = {{"iq", target},
+    recorded = {{"state", mode == "pwm_test"   ? 1
+                          : mode == "position" ? 3
+                          : mode == "current"  ? 2
+                                               : 0},
+                {"iq", target},
                 {"iq_ref", target},
                 {"id", 0},
                 {"da", duty[0]},
@@ -412,6 +415,21 @@ class StageBoard : public MotorBoard {
       Row row = recorded;
       row["tick"] = parts.last().toInt() * 8500;
       row["cycle"] = parts.last().toInt();
+      if (recorded["state"] == 3 && hideMotionBegin) {
+        row["velocity_ref"] = 0;
+        row["acceleration_ref"] = 0;
+      }
+      if (recorded["state"] == 1 && leadingIdlePwm &&
+          parts.last().toInt() == 0) {
+        row["state"] = 0;
+        row["da"] = row["db"] = row["dc"] = 0;
+      }
+      if (recorded["state"] == 3 && !hideMotionEnd &&
+          parts.last().toInt() == 63) {
+        row["velocity_ref"] = 0;
+        row["acceleration_ref"] = 0;
+        row["position_error"] = 0;
+      }
       return row;
     }
     return MotorBoard::exchange(cmd, timeout);
@@ -766,7 +784,7 @@ void watchdogCheck(QTemporaryDir& tmp) {
   require(rateChange > 0 && !axis.calls.first(rateChange).contains("ping"),
           "UART heartbeat masked CAN timeout");
 }
-void singleLeaf(const QString& action) {
+void singleLeaf(const QString& action, bool events = false) {
   StageBoard board;
   Row settings{{"action", action},
                {"max_zero_noise_a", .01},
@@ -792,6 +810,12 @@ void singleLeaf(const QString& action) {
                {"key", "deadtime_comp_v"},
                {"comparison_speed_turns_s", .1},
                {"comparison_s", 1}};
+  if (events) {
+    settings["strict_execution"] = true;
+    settings["required_sample_interval_s"] = .01;
+    settings["required_event_coverage"] = QJsonArray{"begin", "end"};
+    settings["move_trace_decimation"] = 16;
+  }
   Experiment b("trial", {{"trial", settings}}, board);
   b.info = board.exchange("info", 500);
   if (action.startsWith("can-")) {
@@ -826,6 +850,58 @@ void singleLeaf(const QString& action) {
                 board.calls.filter("inject ").isEmpty(),
             "PWM ran batch");
   }
+  if (events) {
+    const auto label = action == "pwm" ? "pwm_0" : "position_forward";
+    const auto trace = b.actions[label].toObject();
+    require(trace["event_coverage"].toObject()["begin"] == true &&
+                trace["event_coverage"].toObject()["end"] == true &&
+                trace["evidence_sufficient"] == true,
+            "actual PWM/motion traces must provide requested event coverage");
+    require(
+        std::all_of(b.checks.begin(), b.checks.end(),
+                    [](const Row& check) { return check["status"] == "pass"; }),
+        "covered PWM/motion traces leave no pending automatic checks");
+    if (action == "position-move") {
+      for (const bool missingBegin : {true, false}) {
+        StageBoard incomplete;
+        incomplete.hideMotionBegin = missingBegin;
+        incomplete.hideMotionEnd = !missingBegin;
+        Experiment partial("trial", {{"trial", settings}}, incomplete);
+        partial.info = incomplete.exchange("info", 500);
+        runTrial(partial);
+        const auto observed = partial.actions[label].toObject();
+        require(
+            observed["event_coverage"]
+                        .toObject()[missingBegin ? "begin" : "end"] == false &&
+                observed["evidence_sufficient"] == false,
+            "missing motion start/end remains pending, never fabricated");
+        require(
+            std::any_of(
+                partial.checks.begin(), partial.checks.end(),
+                [](const Row& check) { return check["status"] == "pending"; }),
+            "incomplete motion evidence remains an explicit pending result");
+      }
+    } else {
+      StageBoard incomplete;
+      incomplete.leadingIdlePwm = true;
+      Experiment partial("trial", {{"trial", settings}}, incomplete);
+      partial.info = incomplete.exchange("info", 500);
+      partial.armTrace("pwm_0", 1);
+      partial.power("pwm 0.5 0.5 0.5 700");
+      partial.trace("pwm_0", {{"command", "pwm 0.5 0.5 0.5 700"}});
+      const auto observed = partial.actions["pwm_0"].toObject();
+      require(observed["event_coverage"].toObject()["begin"] == true &&
+                  observed["event_coverage"].toObject()["end"] == false &&
+                  observed["evidence_sufficient"] == false,
+              "idle before PWM is not shutdown after the active output");
+      require(std::any_of(partial.checks.begin(), partial.checks.end(),
+                          [](const Row& check) {
+                            return check["status"] == "pending";
+                          }),
+              "unconfirmed PWM off remains an explicit pending result");
+      partial.stop(1);
+    }
+  }
   if (action == "rate-step") {
     require(board.calls.contains("set pwm_hz 30000") &&
                 !board.calls.contains("set pwm_hz 40000") &&
@@ -843,6 +919,11 @@ int main(int argc, char** argv) {
   try {
     QTemporaryDir tmp;
     require(tmp.isValid() && (argc == 2 || argc == 3), "expected test fixture");
+    if (app.arguments().at(1) == "--events") {
+      require(argc == 3, "expected event coverage action");
+      singleLeaf(app.arguments().at(2), true);
+      return 0;
+    }
     if (app.arguments().at(1) == "--single") {
       require(argc == 3, "expected trial action");
       singleLeaf(app.arguments().at(2));

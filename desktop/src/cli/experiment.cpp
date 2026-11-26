@@ -288,7 +288,8 @@ static Rows streamActionRows(const Rows& raw, const Row& action, double hz) {
 }
 
 // 记录真实间隔、丢样与动作事件覆盖；批准间隔缺失时严格路径不生成瞬态通过。
-static void traceEvidence(Experiment& b, const Rows& rows, Row& action) {
+static void traceEvidence(Experiment& b, const Rows& rows, const QString& label,
+                          Row& action) {
   const double hz = value(b.info, "tick_hz");
   double maximum = 0, duration = 0;
   for (int i = 1; i < rows.size(); ++i) {
@@ -327,10 +328,55 @@ static void traceEvidence(Experiment& b, const Rows& rows, Row& action) {
     coverage["begin"] = std::abs(value(rows.first(), "iq_ref")) > 0;
     coverage["end"] = std::abs(value(rows.last(), "iq_ref")) == 0 ||
                       rows.last()["state"] == 0;
+  } else if (!rows.isEmpty() && command.startsWith("pwm ")) {
+    const auto words = command.split(' ');
+    bool active = false, off = false;
+    for (const auto& row : rows) {
+      bool duty = row["state"] == 1;
+      bool zero = row["state"] == 0;
+      for (int phase = 0; phase < 3; ++phase) {
+        const auto key = QStringList{"da", "db", "dc"}[phase];
+        duty &=
+            row[key].isDouble() && words.size() == 5 &&
+            std::abs(row[key].toDouble() - words[phase + 1].toDouble()) <= .002;
+        zero &= row[key].isDouble() && row[key].toDouble() == 0;
+      }
+      active |= duty;
+      off |= active && zero;
+    }
+    // 关桥可由同一次执行的状态读回确认，但不能据此推断实际门极边沿。
+    for (const auto& row : b.statusRows)
+      if (row["label"] == label + "_auto_off" && isIdle(row)) off = true;
+    coverage["begin"] = active;
+    coverage["end"] = active && off;
+    action["event_coverage_basis"] =
+        Row{{"begin", "trace_pwm"}, {"end", "trace_or_auto_off_status"}};
+  } else if (!rows.isEmpty() && command.startsWith("move ")) {
+    const double target = command.mid(5).toDouble();
+    bool moving = false;
+    for (const auto& row : rows) {
+      moving |= row["state"] == 3 && target != 0 &&
+                (row["velocity_ref"].toDouble() * target > 0 ||
+                 row["acceleration_ref"].toDouble() * target > 0);
+    }
+    const auto& last = rows.last();
+    coverage["begin"] = moving;
+    coverage["end"] = moving && (last["state"] == 3 || last["state"] == 0) &&
+                      last["velocity_ref"].isDouble() &&
+                      last["acceleration_ref"].isDouble() &&
+                      last["position_error"].isDouble() &&
+                      last["velocity_ref"].toDouble() == 0 &&
+                      last["acceleration_ref"].toDouble() == 0 &&
+                      std::abs(last["position_error"].toDouble()) <=
+                          b.setting("max_position_error_turns");
+    action["event_coverage_basis"] =
+        Row{{"begin", "trace_motion"}, {"end", "trace_reference_stopped"}};
   }
   action["event_coverage"] = coverage;
   auto requiredEvents = b.settings["required_event_coverage"].toArray();
-  if (strict && (command.startsWith("iq ") || command == "stop") &&
+  if (strict &&
+      (command.startsWith("iq ") || command == "stop" ||
+       command.startsWith("pwm ") || command.startsWith("move ")) &&
       requiredEvents.isEmpty()) {
     requiredEvents = {"begin", "end"};
   }
@@ -354,7 +400,7 @@ Rows Experiment::trace(QString label, Row action) {
     action["requested_decimation"] = requestedDecimation_;
     action["sample_gaps"] = gaps;
     action["resolution_limited"] = limited;
-    traceEvidence(*this, rows, action);
+    traceEvidence(*this, rows, label, action);
     actions[label] = action;
     if (rows.isEmpty()) {
       if (settings["strict_execution"].toBool()) {
@@ -404,7 +450,7 @@ Rows Experiment::trace(QString label, Row action) {
   metrics[label] = traceMetrics(rows, value(info, "tick_hz"));
   if (!action.isEmpty()) {
     action["sample_gaps"] = 0;
-    traceEvidence(*this, rows, action);
+    traceEvidence(*this, rows, label, action);
     actions[label] = action;
     if (!action["evidence_sufficient"].toBool()) {
       pending(label + "_trace_resolution",
