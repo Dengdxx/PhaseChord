@@ -2549,7 +2549,7 @@ bool HardwareGuidePage::requestExecution(const QJsonObject& options,
   } catch (const std::exception& failure) {
     return PageError(error, QString::fromUtf8(failure.what()));
   }
-  if (!context.simulation) {
+  if (!context.simulation && guide::executionNeedsApproval(request)) {
     const auto boundary_error =
         guide::executionApprovalError(request, context.parameters);
     if (!boundary_error.isEmpty())

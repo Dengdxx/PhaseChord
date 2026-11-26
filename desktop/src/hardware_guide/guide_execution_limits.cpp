@@ -94,9 +94,18 @@ QJsonArray executionApprovals(const Task& task, const Context& context) {
   return result;
 }
 
+bool executionNeedsApproval(const ExecutionRequest& request) {
+  auto settings = request.profile["trial"].toObject();
+  for (auto it = request.options.begin(); it != request.options.end(); ++it) settings[it.key()] = it.value();
+  return !QStringList{"identify", "handturn", "parameters", "recover"}.contains(request.trial) ||
+         !settings["values"].toObject().isEmpty();
+}
+
 QString executionApprovalError(const ExecutionRequest& request,
                                const QJsonObject& parameters,
                                const QString& command) {
+  if (!executionNeedsApproval(request) &&
+      QStringList{"identify", "handturn"}.contains(request.trial)) return {};
   QList<QJsonObject> limits;
   for (const auto& value : request.approval_conditions) {
     const auto a = value.toObject();

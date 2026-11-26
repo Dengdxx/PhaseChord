@@ -17,6 +17,9 @@ struct ExecutionRequest;
  */
 QJsonArray executionApprovals(const Task& task, const Context& context);
 
+/** 判断请求是否会改变 RAM/Flash 或使能输出；识别与手转采集仍需测量批准。 */
+bool executionNeedsApproval(const ExecutionRequest& request);
+
 /** 核对当前参数、外部供电记录、机械工况及实际命令的执行边界。
  * parameters 须为本连接读回；供电和机械数据须由调用方本次独立核对。
  * command 非空时检查将要发送的真实参数；不代替实物测量或急停。

@@ -15,6 +15,7 @@
 #include "cli/cli.hpp"
 #include "cli/experiment.hpp"
 #include "guide_approval_fixture.hpp"
+#include "hardware_guide/guide_execution_limits.hpp"
 #include "guide_configuration_fixture.hpp"
 
 namespace {
@@ -423,6 +424,27 @@ void requestMapping() {
         guide::ExecutionOrigin::Cli);
     require(request.options["key"] == expected,
             "catalog compensation task must retain its fixed experiment key");
+  }
+}
+void readOnlyExecutionBoundary() {
+  guide::Catalog catalog;
+  require(catalog.loadBuiltIn(), "read-only boundary catalog");
+  Board board;
+  auto current = context(board);
+  const QJsonObject measurementApproval{{"approved", true}, {"source", "external-measurement-fixture"},
+      {"version", "v1"}, {"evidence", QJsonArray{"fixture"}}};
+  current.approvals = {{"link.identify.result", measurementApproval},
+                      {"encoder.handturn.result", measurementApproval}};
+  QTemporaryDir directory;
+  for (const auto& id : {"link.identify", "encoder.handturn"}) {
+    auto request = guide::makeExecutionRequest(*catalog.task(id), current,
+        directory.path() + "/" + id, {}, guide::ExecutionOrigin::Gui);
+    require(guide::executionApprovalError(request, current.parameters).isEmpty(),
+            "read-only task must retain measurement approval without requiring power execution limits");
+    if (id == QString("link.identify")) {
+      std::atomic_bool cancel{false};
+      require(guide::run(request, board, cancel).success, "read-only identification still executes");
+    }
   }
 }
 void executionLimits() {
@@ -1379,6 +1401,8 @@ int main(int argc, char** argv) {
         firmwareChangedAfterInspection();
       else if (name == "--limits")
         executionLimits();
+      else if (name == "--readonly")
+        readOnlyExecutionBoundary();
       else
         bench::fail("unknown workflow test case");
       return 0;
@@ -1387,6 +1411,7 @@ int main(int argc, char** argv) {
     statusCaptureEvidence();
     requestMapping();
     firmwareChangedAfterInspection();
+    readOnlyExecutionBoundary();
     executionLimits();
     parameterExecution(false);
     parameterExecution(true);

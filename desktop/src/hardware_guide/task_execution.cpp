@@ -55,10 +55,6 @@ bool stopped(const Row& row) {
          !bench::flag(row, "pwm") && !bench::flag(row, "armed") &&
          !bench::flag(row, "zero_active");
 }
-bool passive(const QString& trial) {
-  return trial == "identify" || trial == "handturn" || trial == "parameters" ||
-         trial == "recover";
-}
 bool effect(const QString& command) {
   const auto verb = command.section(' ', 0, 0);
   return QStringList{"zero", "start", "pwm",      "cal",       "inject",
@@ -153,7 +149,7 @@ void validate(const ExecutionRequest& request, bool simulation) {
     }
     bench::number(it.value(), it.key());
   }
-  const bool needsApproval = !passive(request.trial) || !values.isEmpty();
+  const bool needsApproval = executionNeedsApproval(request);
   if (needsApproval) {
     if (!simulation && request.firmware.trimmed().isEmpty())
       bench::fail("实板执行须提供预检捕获的固件构建身份。");
@@ -605,8 +601,7 @@ ExecutionResult run(const ExecutionRequest& request, Console& console,
     Row profile = request.profile;
     Row settings = options(request);
     settings["strict_execution"] = true;
-    settings["execution_limits_checked"] =
-        !passive(request.trial) || !settings["values"].toObject().isEmpty();
+    settings["execution_limits_checked"] = executionNeedsApproval(request);
     settings["action"] = request.trial;
     profile["trial"] = settings;
     experiment = std::make_unique<bench::Experiment>("trial", profile, port);
