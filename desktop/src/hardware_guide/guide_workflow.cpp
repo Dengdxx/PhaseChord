@@ -306,6 +306,7 @@ Preparation inspectTask(const Task& task, const Context& context,
     if (needsTrajectory && !trajectoryConfigured) isReady = false;
     result.readback = boundary(status);
     result.readback["uid"] = result.context.uid;
+    result.readback["source"] = "device";
     result.readback["firmware"] = firmware;
     result.readback["parameters"] = parameters;
     result.readback["healthy"] = healthy;

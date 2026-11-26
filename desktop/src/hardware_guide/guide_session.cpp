@@ -441,7 +441,9 @@ bool Session::load(const QString& directory, QString* error) {
     const auto recovery = value.toObject();
     const auto readback = recovery["readback"].toObject();
     const auto identity = ReadContext(recovery["context"].toObject());
-    if (!Stopped(readback) || identity.uid.isEmpty() ||
+    if ((readback.contains("source") && readback["source"] !=
+             (identity.simulation ? "simulation" : "device")) ||
+        !Stopped(readback) || identity.uid.isEmpty() ||
         readback["uid"].toString() != identity.uid ||
         identity.firmware.isEmpty() ||
         readback["firmware"].toString() != identity.firmware ||
@@ -472,6 +474,12 @@ bool Session::load(const QString& directory, QString* error) {
          !FindMeasurement(*task, a.measurement_id)))
       return Error(error, "无效或重复 attempt 身份。");
     ids.insert(a.id);
+    for (const auto& value : recoveries) {
+      const auto recovery = value.toObject();
+      if (Strings(recovery["attempt_ids"]).contains(a.id) &&
+          ReadContext(recovery["context"].toObject()).simulation != a.context.simulation)
+        return Error(error, "恢复记录来源与原事件不符，不能确认该事件已恢复。");
+    }
     a.controlled = task->kind == "controlled";
     QJsonObject sidecar;
     if (!ReadJson(directory + "/" + a.id + "/execution.json", sidecar, error))
@@ -522,9 +530,10 @@ bool Session::updateContext(const Context& context, QString* error) {
       (context.board_id.isEmpty() && context.uid.isEmpty()) ||
       !HardwareApprovals(context))
     return Error(error, "需要已打开会话、身份与非模拟的实板批准来源。");
-  if (unknown_ && (context.firmware != context_.firmware ||
+  if (unknown_ && (context.simulation != context_.simulation || context.uid != context_.uid ||
+                   context.board_id != context_.board_id || context.firmware != context_.firmware ||
                    context.parameters != context_.parameters))
-    return Error(error, "状态未知的实际固件/参数差异须经新连接人工恢复确认。");
+    return Error(error, "状态未知时不得改来源或设备身份；实际固件/参数差异须经新连接人工恢复确认。");
   for (const auto& a : attempts_)
     if (a.controlled && !a.terminal && !recovered(a.id))
       return Error(error, "执行中禁止更改上下文；先明确结束或恢复未知状态。");
@@ -560,6 +569,9 @@ bool Session::readyReadback() const {
          readback_["parameters"].toObject() == context_.parameters;
 }
 bool Session::acknowledgeRecovery(QString* error) {
+  const auto expected_source = context_.simulation ? QString("simulation") : QString("device");
+  if (readback_["source"] != expected_source)
+    return Error(error, "恢复读回来源与原事件不符，模拟不能确认实板关桥。");
   const auto observed_uid = readback_["uid"].toString();
   const bool same_uid =
       context_.uid.isEmpty()

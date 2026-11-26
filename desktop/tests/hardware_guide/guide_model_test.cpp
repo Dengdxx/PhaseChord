@@ -321,6 +321,7 @@ void CompletePassive(guide::Session& session) {
 }
 QJsonObject Ready(const guide::Context& context) {
   return {{"uid", context.uid},
+          {"source", context.simulation ? "simulation" : "device"},
           {"firmware", context.firmware},
           {"parameters", context.parameters},
           {"state", "idle"},
@@ -329,6 +330,54 @@ QJsonObject Ready(const guide::Context& context) {
           {"zero_active", 0},
           {"healthy", true},
           {"ready", true}};
+}
+void SessionRealRecoverySource() {
+  auto catalog = ModelCatalog();
+  auto context = ModelContext(false);
+  QTemporaryDir directory;
+  guide::Session session(catalog);
+  QString error;
+  Require(session.create(directory.path(), context, &error), "real-source incident fixture");
+  const auto attempt = session.startAttempt("board.unpowered", "a", &error);
+  guide::ExecutionRecord incident;
+  incident.output_unknown = true;
+  Require(session.finishAttempt(attempt, incident, &error), "record real-source unknown incident");
+  auto simulated = context;
+  simulated.simulation = true;
+  Require(!session.updateContext(simulated, &error) && !session.context().simulation,
+          "an active real incident cannot be converted to a simulated context");
+  auto changedDevice = context;
+  changedDevice.uid = "other-device";
+  Require(!session.updateContext(changedDevice, &error), "active incident identity is immutable");
+  auto observed = Ready(context);
+  observed["source"] = "simulation";
+  session.setReadback(observed);
+  Require(!session.acknowledgeRecovery(&error) && session.outputUnknown(),
+          "simulated stopped readback cannot clear a real incident");
+  observed["source"] = "device";
+  session.setReadback(observed);
+  Require(session.acknowledgeRecovery(&error) && !session.outputUnknown(),
+          "matching real-source observation permits explicit recovery");
+  QFile file(directory.path() + "/session.json");
+  Require(file.open(QIODevice::ReadOnly), "read persisted real recovery");
+  auto saved = QJsonDocument::fromJson(file.readAll()).object();
+  file.close();
+  auto recoveries = saved["recoveries"].toArray();
+  auto recovery = recoveries.last().toObject();
+  auto identity = recovery["context"].toObject();
+  identity["simulation"] = true;
+  recovery["context"] = identity;
+  auto readback = recovery["readback"].toObject();
+  readback["source"] = "simulation";
+  recovery["readback"] = readback;
+  recoveries[recoveries.size() - 1] = recovery;
+  saved["recoveries"] = recoveries;
+  Require(file.open(QIODevice::WriteOnly | QIODevice::Truncate), "write mismatched recovery fixture");
+  file.write(QJsonDocument(saved).toJson());
+  file.close();
+  guide::Session restored(catalog);
+  Require(!restored.load(directory.path(), &error),
+          "persisted recovery source must match the incident rather than its replacement context");
 }
 void SessionUnknownRecoveryIsDurable() {
   auto catalog = ModelCatalog();
@@ -1389,6 +1438,7 @@ int main(int argc, char** argv) {
   SessionRejectsSimulationApproval();
   SessionInterruptedRecoveryWithDifferences();
   SessionUnknownRecoveryIsDurable();
+  SessionRealRecoverySource();
   SessionExternalReference();
   SessionExternalRoundsCannotReuseAttempt();
   SessionComparisonEvidence();
