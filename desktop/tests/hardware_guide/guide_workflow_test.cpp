@@ -657,6 +657,8 @@ void currentDirectionEvidence() {
   board.parameters["pwm_hz"] = 20000;
   board.parameters["phase_resistance_ohm"] = .1;
   board.parameters["phase_inductance_h"] = .001;
+  board.parameters["direction"] = 1;
+  board.parameters["electrical_offset_rad"] = .25;
   auto c = context(board);
   c.parameters["pwm_hz"] = 20000;
   auto qualified = c.approvals.value("power.entry").toObject();
@@ -735,18 +737,22 @@ void currentDirectionEvidence() {
   require(session.evaluate(task->id).state == guide::State::Pass,
           "two separate signs complete step task");
   const auto calibrated = session.context();
-  for (const auto& key : {"phase_resistance_ohm", "phase_inductance_h"}) {
+  for (const auto& key : {"phase_resistance_ohm", "phase_inductance_h",
+                          "direction", "electrical_offset_rad"}) {
     auto changed = calibrated;
-    changed.parameters[key] = calibrated.parameters[key].toDouble() * 2;
+    changed.parameters[key] = key == QString("direction")
+                                  ? -calibrated.parameters[key].toDouble()
+                                  : calibrated.parameters[key].toDouble() * 2;
     require(session.updateContext(changed, &error), "update calibrated value");
-    require(session.evaluateMeasurement(task->id, "positive").state !=
-                    guide::State::Pass &&
-                session.evaluateMeasurement(task->id, "negative").state !=
-                    guide::State::Pass,
-            "changed calibrated R/L must invalidate current-step evidence");
+    require(
+        session.evaluateMeasurement(task->id, "positive").state !=
+                guide::State::Pass &&
+            session.evaluateMeasurement(task->id, "negative").state !=
+                guide::State::Pass,
+        "changed effective calibration must invalidate current-step evidence");
     require(session.updateContext(calibrated, &error) &&
                 session.evaluate(task->id).state == guide::State::Pass,
-            "restoring the verified R/L preserves the original evidence");
+            "restoring verified calibration preserves the original evidence");
   }
   auto approval = c.approvals["power.entry"].toObject();
   approval["comparison_parameter_keys"] = QJsonArray{"current_bandwidth_hz"};

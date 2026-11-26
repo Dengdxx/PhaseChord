@@ -2385,6 +2385,8 @@
           "current_bandwidth_hz",
           "phase_resistance_ohm",
           "phase_inductance_h",
+          "direction",
+          "electrical_offset_rad",
           "current_limit_a",
           "trip_current_a",
           "pwm_hz"
@@ -2414,6 +2416,8 @@
         "current_bandwidth_hz",
         "phase_resistance_ohm",
         "phase_inductance_h",
+        "direction",
+        "electrical_offset_rad",
         "current_limit_a",
         "trip_current_a",
         "pwm_hz"
