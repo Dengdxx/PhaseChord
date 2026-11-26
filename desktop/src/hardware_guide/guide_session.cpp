@@ -241,6 +241,21 @@ OriginalChecks ReadOriginalChecks(const QString& directory, const Attempt& a,
                         only_save_pending && !result.fail;
   return result;
 }
+bool RuntimeContext(const QString& directory, const Context& context,
+                    Context& captured) {
+  QJsonObject original;
+  if (!ReadJson(directory + "/run/result.json", original, nullptr) ||
+      !original["runtime_parameters"].isObject())
+    return false;
+  const auto parameters = original["runtime_parameters"].toObject();
+  if (parameters.isEmpty()) return false;
+  for (auto it = parameters.begin(); it != parameters.end(); ++it)
+    if (!it.value().isDouble() || !std::isfinite(it.value().toDouble()))
+      return false;
+  captured = context;
+  captured.parameters = parameters;
+  return true;
+}
 QJsonObject OriginalExcitation(const QString& directory) {
   QJsonObject original;
   if (!ReadJson(directory + "/run/result.json", original, nullptr)) return {};
@@ -693,9 +708,23 @@ bool Session::appendEvidence(const EvidenceRecord& record, QString* error) {
             if (related.id == saved.related_attempts[0]) baseline = &related;
             if (related.id == saved.related_attempts[1]) candidate = &related;
           }
-          if (baseline && candidate)
-            saved.parameter_diff =
-                ParameterDiff(baseline->context, candidate->context);
+          if (baseline && candidate) {
+            auto before = baseline->context, after = candidate->context;
+            const bool runtime =
+                !catalog_.task(baseline->task_id)->action.isEmpty() ||
+                !catalog_.task(candidate->task_id)->action.isEmpty();
+            if (runtime) {
+              Context capturedBefore, capturedAfter;
+              if (RuntimeContext(attemptDirectory(baseline->id), before,
+                                 capturedBefore) &&
+                  RuntimeContext(attemptDirectory(candidate->id), after,
+                                 capturedAfter)) {
+                before = capturedBefore;
+                after = capturedAfter;
+              }
+            }
+            saved.parameter_diff = ParameterDiff(before, after);
+          }
         }
       }
       QJsonArray records;
@@ -994,7 +1023,26 @@ Evaluation Session::measurementEvidence(
           OriginalExcitation(attemptDirectory(candidate->id)))
         missing(
             "基线/候选动作、幅值/方向、持续时间或实际命令不同，不是同工况激励");
-      const auto diff = ParameterDiff(baseline->context, candidate->context);
+      auto before = baseline->context, after = candidate->context;
+      const bool runtime =
+          !catalog_.task(baseline->task_id)->action.isEmpty() ||
+          !catalog_.task(candidate->task_id)->action.isEmpty();
+      if (runtime) {
+        Context capturedBefore, capturedAfter;
+        if (!RuntimeContext(attemptDirectory(baseline->id), before,
+                            capturedBefore) ||
+            !RuntimeContext(attemptDirectory(candidate->id), after,
+                            capturedAfter)) {
+          missing(
+              "缺完整、有效的原始 runtime_parameters；空值不能视作相同参数");
+        } else {
+          before = capturedBefore;
+          after = capturedAfter;
+          if (before.parameters.keys() != after.parameters.keys())
+            missing("基线/候选运行时参数未完整采集相同键集合");
+        }
+      }
+      const auto diff = ParameterDiff(before, after);
       if (diff != record.parameter_diff)
         missing("未记录已采集参数的完整实际差异");
       if (diff.isEmpty() || comparison_keys.isEmpty())
@@ -1002,8 +1050,7 @@ Evaluation Session::measurementEvidence(
       for (const auto& key : diff.keys()) {
         if (!comparison_keys.contains(key))
           missing("存在非批准研究变量混杂差异 " + key);
-        if (!baseline->context.parameters.contains(key) ||
-            !candidate->context.parameters.contains(key))
+        if (!before.parameters.contains(key) || !after.parameters.contains(key))
           missing("基线/候选参数未完整采集 " + key);
       }
       for (const auto& key : ParameterDiff(candidate->context, current).keys())
@@ -1078,11 +1125,15 @@ Evaluation Session::measurementEvidence(
             related->measurement_id != m.id)
           continue;
         if (comparison) {
+          auto captured = related->context;
+          if (!related_task->action.isEmpty() &&
+              !RuntimeContext(attemptDirectory(id), related->context, captured))
+            valid = false;
           for (const auto& key : related_task->parameter_keys) {
-            if (!related->context.parameters.contains(key)) valid = false;
+            if (!captured.parameters.contains(key)) valid = false;
           }
           for (const auto& key : comparison_keys)
-            if (!related->context.parameters.contains(key)) valid = false;
+            if (!captured.parameters.contains(key)) valid = false;
           for (const auto& key :
                ParameterDiff(related->context, current).keys())
             if (!comparison_keys.contains(key)) valid = false;

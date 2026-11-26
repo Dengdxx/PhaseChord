@@ -707,6 +707,7 @@ void currentDirectionEvidence() {
                                             {"hold_s", hold},
                                             {"timeout_s", 5}}}}},
          {"metrics", QJsonObject{{label, QJsonObject{{"iq_error_a", 0}}}}},
+         {"runtime_parameters", c.parameters},
          {"checks", QJsonArray{QJsonObject{{"name", label + "_tracking"},
                                            {"status", "pass"}}}}});
     guide::ExecutionResult r;
@@ -1031,6 +1032,50 @@ void comparisonExecution() {
               session.evaluate(comparison->id).state == guide::State::Pass,
           "same-condition baseline/candidate actual parameter diff and leaf "
           "artifacts");
+  const auto baselinePath =
+      session.attemptDirectory(related[0]) + "/run/result.json";
+  const auto candidatePath =
+      session.attemptDirectory(related[1]) + "/run/result.json";
+  auto baselineRaw = bench::loadJson(baselinePath);
+  auto candidateRaw = bench::loadJson(candidatePath);
+  auto baselineRuntime = baselineRaw["runtime_parameters"].toObject();
+  auto candidateRuntime = candidateRaw["runtime_parameters"].toObject();
+  baselineRuntime["iq_slew_a_s"] = 1;
+  candidateRuntime["iq_slew_a_s"] = 2;
+  baselineRaw["runtime_parameters"] = baselineRuntime;
+  candidateRaw["runtime_parameters"] = candidateRuntime;
+  bench::writeJson(baselinePath, baselineRaw);
+  bench::writeJson(candidatePath, candidateRaw);
+  require(session.appendEvidence(record, &error) &&
+              session.evaluate(comparison->id).state ==
+                  guide::State::PendingEvidence &&
+              session.attempts().last().evidence.last().parameter_diff.contains(
+                  "iq_slew_a_s"),
+          "runtime-only nonresearch differences must be recorded and reject "
+          "comparison");
+  candidateRuntime["iq_slew_a_s"] = 1;
+  candidateRaw["runtime_parameters"] = candidateRuntime;
+  bench::writeJson(candidatePath, candidateRaw);
+  require(
+      session.appendEvidence(record, &error) &&
+          session.evaluate(comparison->id).state == guide::State::Pass,
+      "matching runtime parameters permit the approved research difference");
+  for (const bool missing : {true, false}) {
+    auto incomplete = candidateRuntime;
+    if (missing)
+      incomplete.remove("iq_slew_a_s");
+    else
+      incomplete["iq_slew_a_s"] = QJsonValue::Null;
+    candidateRaw["runtime_parameters"] = incomplete;
+    bench::writeJson(candidatePath, candidateRaw);
+    require(session.appendEvidence(record, &error) &&
+                session.evaluate(comparison->id).state ==
+                    guide::State::PendingEvidence,
+            "missing or null captured runtime parameters cannot qualify "
+            "comparison");
+  }
+  candidateRaw["runtime_parameters"] = candidateRuntime;
+  bench::writeJson(candidatePath, candidateRaw);
   record.related_attempts = {related[0], related[0]};
   require(session.appendEvidence(record, &error) &&
               session.evaluate(comparison->id).state ==
