@@ -85,11 +85,14 @@ void checkStringArray(const QJsonValue& value, const QString& name) {
     if (!item.isString() || item.toString().trimmed().isEmpty())
       bench::fail(name + " 含无效来源/引用。");
 }
-// 只从实际录波与其动作元数据取分辨率，不把请求分频当实测间隔。
+// 按判据读取实际 trace/status
+// 采集，不把轮询窗口当快环录波或把请求分频当实测间隔。
 void sampling(const QString& runDirectory, const QJsonObject& result,
-              EvidenceRecord& record) {
-  const auto path = runDirectory + "/trace.csv";
-  const auto actions = result["trace_actions"].toObject();
+              const QString& source, EvidenceRecord& record) {
+  const bool status = source == "status";
+  const auto path = runDirectory + (status ? "/status.csv" : "/trace.csv");
+  const auto actions =
+      result[status ? "status_actions" : "trace_actions"].toObject();
   if (!QFileInfo(path).isFile() || actions.isEmpty()) return;
   const auto rows = bench::loadCsv(path, {"label", "tick"});
   const auto hz =
@@ -102,8 +105,22 @@ void sampling(const QString& runDirectory, const QJsonObject& result,
   for (auto it = actions.begin(); it != actions.end(); ++it) {
     const auto action = it.value().toObject();
     bench::Rows selected;
-    for (const auto& row : rows)
-      if (row["label"] == it.key()) selected << row;
+    if (status) {
+      const int first = action["first_index"].toInt(-1);
+      const int last = action["last_index"].toInt(-1);
+      if (action["complete"] != true || first < 0 || last < first ||
+          last >= rows.size() ||
+          action["samples"].toInt(-1) != last - first + 1) {
+        complete = false;
+        continue;
+      }
+      selected = rows.mid(first, last - first + 1);
+      for (const auto& row : selected)
+        if (row["label"] != it.key()) complete = false;
+    } else {
+      for (const auto& row : rows)
+        if (row["label"] == it.key()) selected << row;
+    }
     if (selected.size() < 2) {
       complete = false;
       continue;
@@ -487,7 +504,8 @@ bool attachExecution(Session& session, const Task& task,
       record.observed_out_of_limit = fail;
       record.note =
           "原始自动检查已关联；success、未测峰值与保存应答不代表实板通过。";
-      sampling(runDirectory, original, record);
+      sampling(runDirectory, original,
+               criterion["sampling_source"].toString("trace"), record);
       if (!session.appendEvidence(record, error)) return false;
     }
     if (pass &&

@@ -42,7 +42,7 @@ class CanLink {
 // nextPing 是以本地起点计的下次 UART 心跳时刻，负值表示停发；watchdog、canTimeout 均以秒计。
 struct Experiment {
   QString stage;
-  Row profile, settings, info, metrics, parameters, actions;
+  Row profile, settings, info, metrics, parameters, actions, statusActions;
   Rows checks, events, statusRows, traceRows, tableRows, canRows;
   Console& port;
   std::unique_ptr<CanLink> can;
@@ -93,8 +93,10 @@ struct Experiment {
   // 轮询到 done 成立；timeout 以秒计，约束轮询窗口而非单条串口请求。
   // 超时、通信失败或谓词不成立且检测到 fault（allowFault 为假时）会抛异常。
   Row wait(QString label, Predicate done, double timeout, bool allowFault = false);
-  // 采集状态样本；duration 和 gap 分别为采样窗口与轮询休眠上限，单位为秒，gap 须非负。
-  // 至少读一个样本。healthy 为真时要求轴未进入 fault 且样本新鲜，每点还须通过可选的 bounds。
+  // 采集状态样本；duration 和 gap 分别为采样窗口与轮询休眠上限，单位为秒，gap
+  // 须非负。 至少读一个样本。healthy 为真时要求轴未进入 fault
+  // 且样本新鲜，每点还须通过可选的 bounds。 成功记录 status_actions
+  // 的完整窗口及行范围；不证明输出边沿或高频峰值。
   // 通信失败、状态无效或不满足检查时抛异常，已记录的状态仍保留。
   Rows capture(QString label, double duration, double gap = .1, bool healthy = true, Predicate bounds = {});
   // 确认轴处于 IDLE 且 PWM 关闭、未 armed，再关闭心跳；timeout 单位为秒，确认失败时抛异常。

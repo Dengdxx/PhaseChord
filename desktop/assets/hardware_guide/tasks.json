@@ -759,6 +759,7 @@
         "result": {
           "kind": "auto",
           "approval_key": "sense.static.result",
+          "sampling_source": "status",
           "requires_range": false,
           "required_interval": true,
           "required_events": true,
@@ -980,6 +981,7 @@
         "result": {
           "kind": "auto",
           "approval_key": "sense.zero.result",
+          "sampling_source": "status",
           "requires_range": false,
           "required_interval": true,
           "required_events": true,
@@ -1077,6 +1079,7 @@
         "result": {
           "kind": "auto",
           "approval_key": "encoder.handturn.result",
+          "sampling_source": "status",
           "requires_range": false,
           "required_interval": true,
           "required_events": true,
@@ -1464,8 +1467,8 @@
           "kind": "auto",
           "approval_key": "fault.inject-adc.result",
           "requires_range": false,
-          "required_interval": true,
-          "required_events": true,
+          "required_interval": false,
+          "required_events": false,
           "required_attachments": true,
           "requires_stop": true,
           "external_measurement": false
@@ -1570,8 +1573,8 @@
           "kind": "auto",
           "approval_key": "fault.inject-spi.result",
           "requires_range": false,
-          "required_interval": true,
-          "required_events": true,
+          "required_interval": false,
+          "required_events": false,
           "required_attachments": true,
           "requires_stop": true,
           "external_measurement": false
@@ -1676,8 +1679,8 @@
           "kind": "auto",
           "approval_key": "fault.inject-overrun.result",
           "requires_range": false,
-          "required_interval": true,
-          "required_events": true,
+          "required_interval": false,
+          "required_events": false,
           "required_attachments": true,
           "requires_stop": true,
           "external_measurement": false
@@ -1782,8 +1785,8 @@
           "kind": "auto",
           "approval_key": "fault.inject-break.result",
           "requires_range": false,
-          "required_interval": true,
-          "required_events": true,
+          "required_interval": false,
+          "required_events": false,
           "required_attachments": true,
           "requires_stop": true,
           "external_measurement": false
@@ -1891,8 +1894,8 @@
           "kind": "auto",
           "approval_key": "cal.r.result",
           "requires_range": false,
-          "required_interval": true,
-          "required_events": true,
+          "required_interval": false,
+          "required_events": false,
           "required_attachments": true,
           "requires_stop": true,
           "external_measurement": false
@@ -2007,8 +2010,8 @@
           "kind": "auto",
           "approval_key": "cal.l.result",
           "requires_range": false,
-          "required_interval": true,
-          "required_events": true,
+          "required_interval": false,
+          "required_events": false,
           "required_attachments": true,
           "requires_stop": true,
           "external_measurement": false
@@ -2122,8 +2125,8 @@
           "kind": "auto",
           "approval_key": "cal.commutation.result",
           "requires_range": false,
-          "required_interval": true,
-          "required_events": true,
+          "required_interval": false,
+          "required_events": false,
           "required_attachments": true,
           "requires_stop": true,
           "external_measurement": false
@@ -2237,8 +2240,8 @@
           "kind": "auto",
           "approval_key": "cal.encoder-basic.result",
           "requires_range": false,
-          "required_interval": true,
-          "required_events": true,
+          "required_interval": false,
+          "required_events": false,
           "required_attachments": true,
           "requires_stop": true,
           "external_measurement": false
@@ -2585,6 +2588,7 @@
         "result": {
           "kind": "auto",
           "approval_key": "position.hold.result",
+          "sampling_source": "status",
           "requires_range": false,
           "required_interval": true,
           "required_events": true,
@@ -2694,6 +2698,7 @@
         "result": {
           "kind": "auto",
           "approval_key": "position.small-move.result",
+          "sampling_source": "status",
           "requires_range": false,
           "required_interval": true,
           "required_events": true,
@@ -6169,6 +6174,7 @@
         "result": {
           "kind": "auto",
           "approval_key": "algorithm.deadtime.result",
+          "sampling_source": "status",
           "requires_range": false,
           "required_interval": true,
           "required_events": true,
@@ -6283,8 +6289,8 @@
           "kind": "auto",
           "approval_key": "algorithm.encoder-compensation.result",
           "requires_range": false,
-          "required_interval": true,
-          "required_events": true,
+          "required_interval": false,
+          "required_events": false,
           "required_attachments": true,
           "requires_stop": true,
           "external_measurement": false
@@ -6395,8 +6401,8 @@
           "kind": "auto",
           "approval_key": "algorithm.cogging-calibration.result",
           "requires_range": false,
-          "required_interval": true,
-          "required_events": true,
+          "required_interval": false,
+          "required_events": false,
           "required_attachments": true,
           "requires_stop": true,
           "external_measurement": false
@@ -6505,6 +6511,7 @@
         "result": {
           "kind": "auto",
           "approval_key": "algorithm.cogging-comparison.result",
+          "sampling_source": "status",
           "requires_range": false,
           "required_interval": true,
           "required_events": true,
@@ -6616,6 +6623,7 @@
         "result": {
           "kind": "auto",
           "approval_key": "algorithm.position.result",
+          "sampling_source": "status",
           "requires_range": false,
           "required_interval": true,
           "required_events": true,
@@ -6727,6 +6735,7 @@
         "result": {
           "kind": "auto",
           "approval_key": "algorithm.trajectory.result",
+          "sampling_source": "status",
           "requires_range": false,
           "required_interval": true,
           "required_events": true,
@@ -6838,6 +6847,7 @@
         "result": {
           "kind": "auto",
           "approval_key": "algorithm.velocity.result",
+          "sampling_source": "status",
           "requires_range": false,
           "required_interval": true,
           "required_events": true,
@@ -7304,8 +7314,8 @@
           "kind": "auto",
           "approval_key": "algorithm.can-load.result",
           "requires_range": false,
-          "required_interval": true,
-          "required_events": true,
+          "required_interval": false,
+          "required_events": false,
           "required_attachments": true,
           "requires_stop": true,
           "external_measurement": false
@@ -7414,8 +7424,8 @@
           "kind": "auto",
           "approval_key": "algorithm.cal-cancel.result",
           "requires_range": false,
-          "required_interval": true,
-          "required_events": true,
+          "required_interval": false,
+          "required_events": false,
           "required_attachments": true,
           "requires_stop": true,
           "external_measurement": false
@@ -7851,6 +7861,7 @@
         "result": {
           "kind": "auto",
           "approval_key": "algorithm.velocity.result",
+          "sampling_source": "status",
           "requires_range": false,
           "required_interval": true,
           "required_events": true,

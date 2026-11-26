@@ -186,6 +186,8 @@ struct OriginalChecks {
   bool pass = false;
   bool fail = false;
   bool save_pending = false;
+  bool trace_sampling = false;
+  bool status_sampling = false;
   int current_sign = 0;
 };
 OriginalChecks ReadOriginalChecks(const QString& directory, const Attempt& a,
@@ -197,6 +199,10 @@ OriginalChecks ReadOriginalChecks(const QString& directory, const Attempt& a,
     return result;
   QJsonObject original;
   if (!ReadJson(expected, original, nullptr)) return result;
+  result.trace_sampling = !original["trace_actions"].toObject().isEmpty() &&
+                          QFileInfo(directory + "/run/trace.csv").isFile();
+  result.status_sampling = !original["status_actions"].toObject().isEmpty() &&
+                           QFileInfo(directory + "/run/status.csv").isFile();
   result.fail = original["result"] == "fail";
   const auto trial = original["profile"].toObject()["trial"].toObject();
   const auto checks = original["checks"].toArray();
@@ -871,6 +877,13 @@ Evaluation Session::measurementEvidence(
     if (original.fail) {
       result.state = State::Fail;
       return result;
+    }
+    if (!external && (criterion["required_interval"].toBool() ||
+                      criterion["required_events"].toBool())) {
+      const bool sampling = criterion["sampling_source"] == "status"
+                                ? original.status_sampling
+                                : original.trace_sampling;
+      if (!sampling) missing("缺声明来源的实际采样产物，status 不能代替 trace");
     }
     const bool verified_save =
         original.save_pending && !current.simulation &&

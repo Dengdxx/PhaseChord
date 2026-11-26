@@ -8,10 +8,12 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QTemporaryDir>
+#include <QThread>
 #include <atomic>
 #include <cstdio>
 
 #include "cli/cli.hpp"
+#include "cli/experiment.hpp"
 #include "guide_configuration_fixture.hpp"
 
 namespace {
@@ -132,6 +134,153 @@ guide::Catalog leafCatalog(const QString& taskId, bool comparison = false) {
       catalog.load(resource("guide.json"), resource("components.json"), root),
       "public catalog fixture");
   return catalog;
+}
+class StatusCaptureBoard : public Board {
+ public:
+  quint32 tick = 0xfffffe00u;
+  bool delayNextStatus = false;
+  int calibrationPolls = 0;
+  StatusCaptureBoard() { parameters["phase_resistance_ohm"] = .1; }
+  bench::Row exchange(const QString& command, int timeout) override {
+    if (command.startsWith("cal ")) {
+      calls << command;
+      if (command != "cal status") {
+        state = "calibration";
+        calibrationPolls = 0;
+      }
+      return {{"ok", true}};
+    }
+    if (command.startsWith("pwm ") || command.startsWith("inject ")) {
+      calls << command;
+      state = command.startsWith("pwm ") ? "pwm_test" : "fault";
+      fault = state == "fault" ? 2 : 0;
+      return {{"ok", true}};
+    }
+    if (command == "zero") {
+      calls << command;
+      return {{"ok", true}};
+    }
+    if (command == "status" && state == "calibration" && ++calibrationPolls > 1)
+      state = "idle";
+    auto row = Board::exchange(command, timeout);
+    if (command == "status") {
+      if (delayNextStatus) {
+        delayNextStatus = false;
+        QThread::msleep(250);
+      }
+      tick += 100;
+      row["tick"] = double(tick);
+      row["raw"] = QJsonArray{2048, 2048, 2048};
+      row["amps"] = QJsonArray{0, 0, 0};
+      row["current_valid"] = QJsonArray{1, 1, 1};
+      row["pwm"] = state == "pwm_test" || state == "calibration";
+      row["board_fault"] = fault;
+      row["cal_progress"] = state == "idle" ? 1 : .5;
+      row["cal_failure"] = 0;
+    }
+    return row;
+  }
+};
+void statusCaptureEvidence() {
+  auto catalog = leafCatalog("sense.static");
+  const auto* task = catalog.task("sense.static");
+  StatusCaptureBoard board;
+  auto c = context(board);
+  auto approval = c.approvals["power.entry"].toObject();
+  approval["max_interval_s"] = .2;
+  approval["max_dropped_samples"] = 0;
+  approval["events"] = QJsonArray{"begin", "end"};
+  c.approvals["sense.static.result"] = approval;
+  QTemporaryDir directory;
+  guide::Session session(catalog);
+  QString error;
+  require(session.create(directory.path(), c, &error),
+          "status evidence session");
+  const auto attempt = session.startAttempt(task->id, "result", &error);
+  auto request = guide::makeExecutionRequest(
+      *task, c, session.attemptDirectory(attempt) + "/run",
+      {{"noise_s", 1}, {"max_zero_noise_a", .01}}, guide::ExecutionOrigin::Cli);
+  request.confirmed = true;
+  std::atomic_bool cancel{false};
+  const auto result = guide::run(request, board, cancel);
+  require(result.success, result.message.toUtf8().constData());
+  const auto raw = bench::loadJson(request.directory + "/result.json");
+  require(raw["trace_actions"].toObject().isEmpty(), "no fake hardware trace");
+  require(guide::attachExecution(session, *task, attempt, result, &error),
+          "attach real status capture");
+  require(session.evaluate(task->id).state == guide::State::Pass,
+          "status-only sampling evidence must permit task completion");
+  const auto evidence = session.attempts().last().evidence.last();
+  require(evidence.actual_interval_s == .1 && evidence.dropped_samples == 0 &&
+              evidence.events.contains("begin") &&
+              evidence.events.contains("end"),
+          "status evidence uses actual device tick gaps and capture coverage");
+  auto traceData = resource("tasks.json");
+  QJsonArray traceTasks;
+  for (const auto& value : traceData["tasks"].toArray()) {
+    auto traceTask = value.toObject();
+    if (traceTask["id"] != task->id) continue;
+    traceTask["requires"] = QJsonArray{};
+    auto criteria = traceTask["criteria"].toObject();
+    auto criterion = criteria["result"].toObject();
+    criterion.remove("sampling_source");
+    criteria["result"] = criterion;
+    traceTask["criteria"] = criteria;
+    traceTasks.append(traceTask);
+  }
+  traceData["tasks"] = traceTasks;
+  guide::Catalog traceCatalog;
+  require(traceCatalog.load(resource("guide.json"), resource("components.json"),
+                            traceData),
+          "default trace sampling catalog");
+  guide::Session traceSession(traceCatalog);
+  require(traceSession.load(directory.path(), &error) &&
+              traceSession.evaluate(task->id).state != guide::State::Pass,
+          "status evidence cannot satisfy a trace-required criterion");
+  board.delayNextStatus = true;
+  bench::Experiment late("trial", {{"trial", QJsonObject{}}}, board);
+  late.capture("late_status", .6, .05);
+  require(late.statusActions["late_status"]
+                  .toObject()["event_coverage"]
+                  .toObject()["begin"] == false,
+          "late first status cannot fabricate full-window beginning coverage");
+  for (const auto& taskId : {"cal.r", "fault.inject-spi"}) {
+    auto binaryCatalog = leafCatalog(taskId);
+    const auto* binaryTask = binaryCatalog.task(taskId);
+    StatusCaptureBoard binaryBoard;
+    auto binaryContext = context(binaryBoard);
+    binaryContext.approvals[QString(taskId) + ".result"] = approval;
+    QTemporaryDir binaryDirectory;
+    guide::Session binarySession(binaryCatalog);
+    require(binarySession.create(binaryDirectory.path(), binaryContext, &error),
+            "binary result session");
+    const auto prepared =
+        guide::inspectTask(*binaryTask, binaryContext, binaryBoard);
+    require(prepared.success, "binary result preflight");
+    binaryContext = prepared.context;
+    require(binarySession.updateContext(binaryContext, &error),
+            "binary actual context");
+    binarySession.setReadback(prepared.readback);
+    QStringList manual;
+    for (const auto& value : binaryTask->prepare["manual"].toArray())
+      manual << value.toString();
+    binarySession.confirmPreparation(taskId, manual,
+                                     prepared.device_conditions);
+    const auto id = binarySession.startAttempt(taskId, "result", &error);
+    require(!id.isEmpty(), "binary attempt starts");
+    auto binaryRequest = guide::makeExecutionRequest(
+        *binaryTask, binaryContext, binarySession.attemptDirectory(id) + "/run",
+        {{"timeout_s", 1}}, guide::ExecutionOrigin::Cli);
+    binaryRequest.confirmed = true;
+    const auto outcome = guide::run(binaryRequest, binaryBoard, cancel);
+    require(outcome.success, outcome.message.toUtf8().constData());
+    require(
+        guide::attachExecution(binarySession, *binaryTask, id, outcome, &error),
+        "attach binary software checks");
+    require(
+        binarySession.evaluate(taskId).state == guide::State::Pass,
+        "basic calibration/fault checks must not require nonexistent traces");
+  }
 }
 void inspectAndContext() {
   guide::Catalog catalog;
@@ -1017,11 +1166,14 @@ int main(int argc, char** argv) {
         incompatibleHandturnBudget();
       else if (name == "--inspection")
         inspectAndContext();
+      else if (name == "--status-evidence")
+        statusCaptureEvidence();
       else
         bench::fail("unknown workflow test case");
       return 0;
     }
     inspectAndContext();
+    statusCaptureEvidence();
     requestMapping();
     parameterExecution(false);
     parameterExecution(true);

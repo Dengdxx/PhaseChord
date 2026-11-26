@@ -247,6 +247,10 @@ bool Catalog::load(const QJsonObject& guide, const QJsonObject& components,
               criterion["kind"].toString()) ||
           criterion["approval_key"].toString().isEmpty())
         error("criterion", path, "判据须有类型和批准来源键。");
+      if (criterion.contains("sampling_source") &&
+          !QStringList{"trace", "status"}.contains(
+              criterion["sampling_source"].toString()))
+        error("criterion", path, "采样来源只能为 trace 或 status。");
     }
     if (t.evidence["comparison_pair"].toBool()) {
       if (!t.action.isEmpty() ||

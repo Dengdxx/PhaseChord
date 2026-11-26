@@ -173,7 +173,9 @@ Row Experiment::wait(QString label, Predicate done, double timeout, bool allowFa
   fail(label + ": timed out");
 }
 Rows Experiment::capture(QString label, double duration, double gap, bool healthy, Predicate bounds) {
-  auto deadline = seconds() + duration;
+  const int first = statusRows.size();
+  const double started = seconds();
+  const double deadline = started + duration;
   Rows rows;
   do {
     auto r = status(label);
@@ -187,6 +189,24 @@ Rows Experiment::capture(QString label, double duration, double gap, bool health
     // do-while 保证即使时长为零也至少取一个样本。
     QThread::msleep(static_cast<unsigned long>(std::ceil(1000 * std::clamp(deadline - seconds(), 0., gap))));
   } while (seconds() < deadline);
+  double maximumGap = gap;
+  for (int i = first + 1; i < statusRows.size(); ++i)
+    maximumGap = std::max(maximumGap, value(statusRows[i], "t_s") -
+                                          value(statusRows[i - 1], "t_s"));
+  // 窗口按实际返回时间核对，首个应答迟到不能伪造起始覆盖。
+  const bool begin = value(statusRows[first], "t_s") - started <= maximumGap;
+  const bool end = deadline - value(statusRows.last(), "t_s") <= maximumGap;
+  statusActions[label] =
+      Row{{"source", "status_poll"},
+          {"complete", true},
+          {"first_index", first},
+          {"last_index", statusRows.size() - 1},
+          {"samples", rows.size()},
+          {"duration_s", duration},
+          {"window_start_s", started},
+          {"window_end_s", deadline},
+          {"sample_gaps", 0},
+          {"event_coverage", Row{{"begin", begin}, {"end", end}}}};
   return rows;
 }
 Row Experiment::idle(QString label, double timeout) {
@@ -431,7 +451,8 @@ int Experiment::save(QString path, QString error) {
              {"metrics", metrics},
              {"events", jsonRows(events)},
              {"runtime_parameters", parameters},
-             {"trace_actions", actions}});
+             {"trace_actions", actions},
+             {"status_actions", statusActions}});
   print(result.toUpper() + " " + stage + " -> " + path + (error.isEmpty() ? QString() : " (" + error + ")"));
   return result == "fail";
 }
