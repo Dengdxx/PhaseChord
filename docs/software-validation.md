@@ -19,6 +19,7 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 | 测量与时序 | `measurement`、`pwm_timing` | 电流线性窗、编码器解析、PWM 频率、死区及采样窗口计算 |
 | 参数和录波 | `config`、`config_transfer`、`trace` | 配置格式、旧版迁移、模拟擦写中断、录波触发、分频和实时帧 |
 | 通信 | `command`、`console`、`can_protocol`、`can_transport`、`axis_observation` | 命令解析、串口及 CAN 协议和传输，info/ready 只读回复、构建身份和输出容量 |
+| 构建身份 | `build_revision`（安装 Git 时） | 独立 Git 夹具中提交后仅增量构建，核对 info 身份更新；覆盖打包引用，不修改当前仓库 HEAD |
 | 闭环模型 | `servo_plant` | 用控制器的 PWM 驱动电机模型，检查电流阶跃和正反定位 |
 
 闭环模型包含绕组电阻、电感、反电势和转动惯量，向控制器提供模拟 ADC 和量化编码器反馈。可用相同的模型对照启用前馈前后的电流阶跃和定位响应。[闭环模型测试](../phasechord/tests/motor/servo_plant_test.cpp)、[用模型录波演练惯量与摩擦辨识](mechanics.md#用模型录波演练)

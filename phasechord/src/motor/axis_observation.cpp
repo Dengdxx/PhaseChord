@@ -6,6 +6,8 @@
 
 #include <cstdio>
 
+#include "phasechord_build_revision.hpp"
+
 namespace phasechord {
 namespace {
 bool CompleteReply(int length, char* reply, std::size_t capacity) {

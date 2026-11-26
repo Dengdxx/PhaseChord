@@ -6,24 +6,23 @@ add_library(phasechord_axis STATIC motor/axis_controller.cpp motor/axis_observat
 target_link_libraries(phasechord_axis PUBLIC phasechord_control)
 target_include_directories(phasechord_axis PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
-# 构建身份只用于前台 info；无 Git 元数据的源码包明确报告 unknown。
-set(phasechord_build_revision "unknown")
+# 每次构建查询身份，仅在变化时更新私有头，避免缓存旧身份或无谓重编译。
 find_package(Git QUIET)
-if(Git_FOUND)
-  execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --verify HEAD
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-    OUTPUT_VARIABLE phasechord_git_revision OUTPUT_STRIP_TRAILING_WHITESPACE
-    ERROR_QUIET RESULT_VARIABLE phasechord_git_result)
-  if(phasechord_git_result EQUAL 0 AND phasechord_git_revision MATCHES "^[0-9a-f]+$")
-    string(LENGTH "${phasechord_git_revision}" phasechord_git_length)
-    if(phasechord_git_length GREATER_EQUAL 12)
-      string(SUBSTRING "${phasechord_git_revision}" 0 12 phasechord_build_revision)
-    endif()
-  endif()
-endif()
+set(phasechord_revision_header "${CMAKE_CURRENT_BINARY_DIR}/generated/phasechord_build_revision.hpp")
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
+add_custom_target(phasechord_build_revision
+  COMMAND "${CMAKE_COMMAND}"
+    "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+    "-DOUTPUT_FILE=${phasechord_revision_header}"
+    "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/build_revision.cmake"
+  BYPRODUCTS "${phasechord_revision_header}"
+  VERBATIM)
+add_dependencies(phasechord_axis phasechord_build_revision)
+target_include_directories(phasechord_axis PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set(phasechord_build_type "${CMAKE_BUILD_TYPE}")
 if(NOT phasechord_build_type)
   set(phasechord_build_type "unknown")
 endif()
 set_source_files_properties(motor/axis_observation.cpp PROPERTIES COMPILE_DEFINITIONS
-  "PHASECHORD_BUILD_REVISION=\"${phasechord_build_revision}\";PHASECHORD_BUILD_TYPE=\"${phasechord_build_type}\"")
+  "PHASECHORD_BUILD_TYPE=\"${phasechord_build_type}\"")

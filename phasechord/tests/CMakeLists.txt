@@ -17,6 +17,15 @@ foreach(test config/config config/config_transfer motor/axis_controller motor/ax
   target_link_libraries(${name}_test PRIVATE phasechord_axis)
   add_test(NAME ${name} COMMAND ${name}_test)
 endforeach()
+if(GIT_EXECUTABLE)
+  add_test(NAME build_revision COMMAND "${CMAKE_COMMAND}"
+    "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/.."
+    "-DTEST_BINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}/build-revision-fixture"
+    "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}"
+    "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
+    "-DEXE_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/communication/build_revision_fixture.cmake")
+endif()
 add_executable(command_test communication/command_test.c ../src/communication/command.c)
 target_include_directories(command_test PRIVATE ../src)
 add_test(NAME command COMMAND command_test)
