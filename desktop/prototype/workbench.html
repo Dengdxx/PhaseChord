@@ -881,6 +881,7 @@ const state = {
     ? (initTask === 'power' ? `power:${initMeasure}` : initTask)
     : null,
   draftReadings: {},
+  paramDrafts: {},
   verdict: 'pending',
   approvalLoaded: false,
   prepChecks: [],
@@ -898,11 +899,11 @@ const state = {
   waveFft: false,
   waveLive: false,
   reasonHint: '',
-  itemRecords: {
-    'board.unpowered': { status: 'pending', reading: '', unit: '', verdict: 'pending', criterion: 'board.unpowered.result', source: 'simulation', reason: '已记录，缺批准配置与附件' },
-    aux: { status: 'pending', reading: '3.304', unit: 'V', verdict: 'pending', criterion: 'fw.flash.result', source: 'simulation', reason: '已记模拟读数，缺批准容差与附件' },
-    'power:dcbus': { status: 'pending', reading: '', unit: 'V', verdict: 'pending', criterion: 'power.dcbus', source: 'simulation', reason: '未填批准供电范围，候选区域未核对，保持待补证据' },
-    'power:5v': { status: 'pending', reading: '5.01', unit: 'V', verdict: 'pending', criterion: 'power.5v', source: 'simulation', reason: '已记模拟读数，候选区域未核对且缺批准容差' }
+  itemAttempts: {
+    'board.unpowered': [{ seq: 1, status: 'pending', reading: '', unit: '', verdict: 'pending', criterion: 'board.unpowered.result', source: 'simulation', reason: '已记录，缺批准配置与附件' }],
+    aux: [{ seq: 1, status: 'pending', reading: '3.304', unit: 'V', verdict: 'pending', criterion: 'fw.flash.result', source: 'simulation', reason: '已记模拟读数，缺批准容差与附件' }],
+    'power:dcbus': [{ seq: 1, status: 'pending', reading: '', unit: 'V', verdict: 'pending', criterion: 'power.dcbus', source: 'simulation', reason: '未填批准供电范围，候选区域未核对，保持待补证据' }],
+    'power:5v': [{ seq: 1, status: 'pending', reading: '5.01', unit: 'V', verdict: 'pending', criterion: 'power.5v', source: 'simulation', reason: '已记模拟读数，候选区域未核对且缺批准容差' }]
   },
   appSaved: [...DEFAULT_APPEARANCE],
   appDraft: [...DEFAULT_APPEARANCE],
@@ -1154,6 +1155,23 @@ function escapeAttr(s) {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 }
 
+function escapeHtml(s) {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function latestRecordFor(key) {
+  const list = state.itemAttempts[key];
+  return (list && list.length) ? list[list.length - 1] : null;
+}
+
+function appendAttempt(key, entry) {
+  if (!state.itemAttempts[key]) state.itemAttempts[key] = [];
+  const list = state.itemAttempts[key];
+  const record = { seq: list.length + 1, ...entry };
+  list.push(record);
+  return record;
+}
+
 function parseFiniteNumber(raw) {
   const s = String(raw || '').trim();
   if (!/^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(s)) return Number.NaN;
@@ -1174,10 +1192,10 @@ function currentItemKey() {
 function itemStatusFor(key) {
   if (state.status === 'running') {
     if (key === state.runningKey) return 'running';
-    return (state.itemRecords[key] && state.itemRecords[key].status) || 'untested';
+    return latestRecordFor(key)?.status || 'untested';
   }
   if (key === currentItemKey() && state.status !== 'normal') return state.status;
-  return (state.itemRecords[key] && state.itemRecords[key].status) || 'untested';
+  return latestRecordFor(key)?.status || 'untested';
 }
 
 function syncUrl() {
@@ -1203,12 +1221,19 @@ function updateState(patch) {
       } else {
         state.task = state.runningKey;
       }
-      state.itemRecords[state.runningKey] = {
-        ...(state.itemRecords[state.runningKey] || {}),
+      const runInfo = state.runningKey.startsWith('power:')
+        ? POWER_MEASURES[state.runningKey.slice(6)]
+        : SCENES[state.runningKey];
+      const prevRec = latestRecordFor(state.runningKey);
+      appendAttempt(state.runningKey, {
         status: 'cancelled',
+        reading: prevRec?.reading ?? '',
+        unit: prevRec?.unit ?? runInfo?.unit ?? '',
+        verdict: 'pending',
+        criterion: runInfo?.approvalKey || 'controlled.action',
         source: 'simulation',
         reason: '已停止并确认关桥（idle / pwm=0 / armed=0），需重新准备'
-      };
+      });
     }
     state.runningKey = null;
     state.prepChecks = [];
@@ -1229,7 +1254,7 @@ function updateState(patch) {
       else state.face = 'front';
     }
     if (patch.status === undefined && state.status !== 'unknown' && state.status !== 'running') {
-      state.status = (state.itemRecords[nextKey]?.status) || 'normal';
+      state.status = latestRecordFor(nextKey)?.status || 'normal';
     }
   }
   syncUrl();
@@ -1625,8 +1650,8 @@ function statusMarkHtml(st, lockedByDefault = false) {
 function countSimPassed() {
   const curKey = currentItemKey();
   let count = 0;
-  for (const [k, rec] of Object.entries(state.itemRecords)) {
-    if (k !== curKey && rec.status === 'passed') count++;
+  for (const k of Object.keys(state.itemAttempts)) {
+    if (k !== curKey && latestRecordFor(k)?.status === 'passed') count++;
   }
   if (itemStatusFor(curKey) === 'passed') count++;
   return count;
@@ -1657,9 +1682,9 @@ function renderGuideSidebar() {
     const isCur = state.task === 'power' && state.measure === pm.id;
     const st = itemStatusFor(key);
     const dotCls = statusDotClass(st);
-    const dotTitle = state.itemRecords[key]?.reason || st;
+    const dotTitle = latestRecordFor(key)?.reason || st;
     return `
-      <button class="sub-item ${isCur ? 'selected' : ''}" data-guide-measure="${pm.id}" title="${dotTitle}">
+      <button class="sub-item ${isCur ? 'selected' : ''}" data-guide-measure="${pm.id}" title="${escapeAttr(dotTitle)}">
         <span class="dot ${dotCls}"></span>
         <span>${pm.title}</span>
       </button>
@@ -1912,7 +1937,7 @@ function renderParamsStage() {
               <span class="p-cur mono">模拟读回 ${val}${unit ? ' ' + unit : ''}</span>
             </div>
             <div class="param-input-unit">
-              <input value="" placeholder="留空不写" aria-label="${name}" ${disabled ? 'disabled' : ''}>
+              <input data-param-key="${key}" value="${escapeAttr(state.paramDrafts[key] ?? '')}" placeholder="留空不写" aria-label="${name}" ${disabled ? 'disabled' : ''}>
               <span class="mono">${unit}</span>
             </div>
           </div>
@@ -1971,7 +1996,8 @@ function renderSaveStage() {
 
 function renderOperationPanel(info) {
   const key = currentItemKey();
-  const rec = state.itemRecords[key];
+  const attempts = state.itemAttempts[key] || [];
+  const rec = attempts.length ? attempts[attempts.length - 1] : null;
   const disabled = ['blocked', 'running', 'unknown'].includes(state.status);
   const allPrepChecked = info.checks.every((_, idx) => !!state.prepChecks[idx]);
   const missingGates = [];
@@ -2024,13 +2050,15 @@ function renderOperationPanel(info) {
       : (state.status === 'failed' ? (info.failSampleVal ?? info.sampleVal) : info.sampleVal));
   const showEvalMeta = ['pending', 'passed', 'failed'].includes(state.status);
 
-  const historyText = state.status === 'passed'
-    ? '000002 · simulation · pass（模拟通过，非实板）\n000001 · simulation · pending-evidence'
-    : state.status === 'failed'
-      ? '000002 · simulation · fail（保留现场，不覆写）\n000001 · simulation · pending-evidence'
-      : state.status === 'cancelled'
-        ? '000002 · simulation · cancelled（已确认关桥）\n000001 · simulation · pending-evidence'
-        : '000002 · simulation · pending-evidence\n000001 · simulation · pending-evidence';
+  const historyText = attempts.length
+    ? attempts.slice().reverse().map((a) => {
+        const num = String(a.seq).padStart(6, '0');
+        const valPart = a.reading !== '' && a.reading !== undefined
+          ? ` · ${a.reading}${a.unit ? ' ' + a.unit : ''}`
+          : '';
+        return `${num} · ${a.source || 'simulation'} · ${a.status}${valPart}（${a.reason}）`;
+      }).join('\n')
+    : `尚无记录（当前状态：${state.status}，追加后保留全部历史）`;
 
   return `
     <section class="panel pad op-panel" aria-label="当前项操作">
@@ -2094,7 +2122,7 @@ function renderOperationPanel(info) {
             ${showEvalMeta ? `
               <div class="eval-meta">
                 <span>判据：<span class="mono">${evalCriterion}</span> · 来源：<span class="mono">${evalSourceLabel}</span></span>
-                <span>${rec ? '计算' : '预览'}：<strong>${state.status}</strong> — ${evalReason}</span>
+                <span>${rec ? '计算' : '预览'}：<strong>${state.status}</strong> — ${escapeHtml(evalReason)}</span>
               </div>
             ` : ''}
           </div>
@@ -2124,8 +2152,8 @@ function renderOperationPanel(info) {
             <div class="small muted">下一项：${info.next}</div>
 
             <details class="more">
-              <summary><span>历史与原始数据</span><span>▸</span></summary>
-              <pre>${historyText}</pre>
+              <summary><span>历史与原始数据${attempts.length ? `（${attempts.length} 条）` : ''}</span><span>▸</span></summary>
+              <pre>${escapeHtml(historyText)}</pre>
             </details>
           </div>
         </div>
@@ -3202,7 +3230,7 @@ document.addEventListener('click', (e) => {
           reason = '已归档，人工判定待补证据';
         }
       }
-      state.itemRecords[key] = {
+      appendAttempt(key, {
         status: evalStatus,
         reading: rawReading,
         unit: info.unit || '',
@@ -3210,7 +3238,7 @@ document.addEventListener('click', (e) => {
         criterion: info.approvalKey || 'manual.result',
         source: 'simulation',
         reason
-      };
+      });
       delete state.draftReadings[key];
       updateState({ status: evalStatus });
       break;
@@ -3281,6 +3309,10 @@ document.addEventListener('change', (e) => {
 document.addEventListener('input', (e) => {
   if (e.target.hasAttribute('data-guide-reading')) {
     state.draftReadings[currentItemKey()] = e.target.value;
+    return;
+  }
+  if (e.target.hasAttribute('data-param-key')) {
+    state.paramDrafts[e.target.dataset.paramKey] = e.target.value;
     return;
   }
   if (e.target.hasAttribute('data-app-value')) {
