@@ -62,6 +62,8 @@ class HardwareGuidePage : public QScrollArea {
   void navigateReason(const QString& reason);
 
  signals:
+  /** 人工恢复成功后通知宿主刷新可用性，不表示旧执行通过。 */
+  void recoveryAcknowledged();
   void preparationRequested(const guide::Task& task,
                             const guide::Context& context);
   void executionRequested(const guide::ExecutionRequest& request,

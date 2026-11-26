@@ -337,17 +337,19 @@ void SessionUnknownRecoveryIsDurable() {
   Require(session.finishAttempt(attempt, unknown, &error),
           "persist communication loss");
   Require(
-      !session.evaluate("pwm.single-duty").action_permitted &&
+      session.outputUnknown() &&
+          !session.evaluate("pwm.single-duty").action_permitted &&
           session.evaluate("pwm.single-duty").state == guide::State::Unknown,
       "unknown latches, never auto continues");
-  Require(!session.acknowledgeRecovery(&error),
+  Require(!session.acknowledgeRecovery(&error) && session.outputUnknown(),
           "stale/missing readback cannot recover");
   session.setReadback(Ready(context));
   Require(session.acknowledgeRecovery(&error),
           "fresh read-only check plus human recovery");
   guide::Session restored(catalog);
   Require(restored.load(directory.path(), &error), "reload recovered session");
-  Require(restored.evaluate("board.unpowered").state == guide::State::Pass,
+  Require(!restored.outputUnknown() &&
+              restored.evaluate("board.unpowered").state == guide::State::Pass,
           "acknowledged historic unknown must not permanently lock every "
           "future session");
   Require(restored.evaluate("pwm.single-duty").state == guide::State::Unknown,

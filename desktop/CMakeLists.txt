@@ -278,6 +278,19 @@ if(BUILD_TESTING)
     target_link_libraries(hardware_guide_confirmation_test PRIVATE bench_cli Qt6::Widgets)
     add_hardware_guide_demo(hardware_guide_confirmation_test)
     add_test(NAME hardware_guide_confirmation COMMAND hardware_guide_confirmation_test)
+    get_target_property(recovery_workbench_sources phasechord SOURCES)
+    list(FILTER recovery_workbench_sources INCLUDE REGEX "^src/")
+    list(REMOVE_ITEM recovery_workbench_sources src/main.cpp)
+    add_executable(hardware_guide_recovery_test tests/hardware_guide/hardware_guide_recovery_test.cpp ${recovery_workbench_sources})
+    target_link_libraries(hardware_guide_recovery_test PRIVATE bench_cli wave_plot)
+    if(WIN32)
+        target_link_libraries(hardware_guide_recovery_test PRIVATE dwmapi)
+    endif()
+    add_workbench_art(hardware_guide_recovery_test)
+    add_wave_demo(hardware_guide_recovery_test)
+    add_hardware_guide_demo(hardware_guide_recovery_test)
+    add_test(NAME hardware_guide_recovery COMMAND hardware_guide_recovery_test)
+    set_tests_properties(hardware_guide_recovery PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     set_tests_properties(workbench_cli PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=no-gui"
                          PASS_REGULAR_EXPRESSION "P6")
     add_test(NAME workbench_gui_wave COMMAND phasechord --gui wave --screenshot
@@ -308,7 +321,7 @@ if(BUILD_TESTING)
             ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1"
             ENVIRONMENT_MODIFICATION "${test_dll_paths}"
             TIMEOUT 20)
-        set_tests_properties(wave_data wave_export wave_plot wave_analysis wave_xy_plot wave_page appearance workbench_cli native_bench bench_stages identify_mechanics config_workflow cli_regressions commissioning task_execution guide_commands guide_commands_save guide_commands_recovery guide_workflow guide_workflow_parameters guide_workflow_raw-checks guide_workflow_fault-stop guide_workflow_save guide_workflow_trajectory guide_workflow_budget guide_workflow_inspection hardware_guide hardware_guide_flow hardware_guide_confirmation guide_model guide_model_approval guide_model_recovery
+        set_tests_properties(wave_data wave_export wave_plot wave_analysis wave_xy_plot wave_page appearance workbench_cli native_bench bench_stages identify_mechanics config_workflow cli_regressions commissioning task_execution guide_commands guide_commands_save guide_commands_recovery guide_workflow guide_workflow_parameters guide_workflow_raw-checks guide_workflow_fault-stop guide_workflow_save guide_workflow_trajectory guide_workflow_budget guide_workflow_inspection hardware_guide hardware_guide_flow hardware_guide_confirmation hardware_guide_recovery guide_model guide_model_approval guide_model_recovery
             workbench_gui_wave workbench_gui_appearance workbench_gui_guide PROPERTIES
             ENVIRONMENT_MODIFICATION "${test_dll_paths}")
     endif()

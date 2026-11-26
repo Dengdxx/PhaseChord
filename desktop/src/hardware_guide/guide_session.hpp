@@ -121,6 +121,9 @@ class Session {
    *  fault/off 仅建立关桥边界，不赋予新动作许可。缺核对返回 false。
    */
   bool acknowledgeRecovery(QString* error = nullptr);
+  /** 当前仍须新连接核对并人工恢复时返回 true，不把历史 Unknown 当作锁止。
+   * false 仅表示没有此锁，调用方仍须检查连接、忙碌及动作准入。 */
+  bool outputUnknown() const { return unknown_; }
   /** 测项可单独追加重测；先持久化开始计划。受控任务无许可返回空 ID。 */
   QString startAttempt(const QString& task_id,
                        const QString& measurement_id = {},

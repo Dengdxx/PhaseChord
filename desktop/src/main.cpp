@@ -225,6 +225,8 @@ class Workbench : public WorkbenchFrame {
             &Workbench::StartGuideExecution);
     connect(guide_, &HardwareGuidePage::saveVerificationRequested, this,
             &Workbench::StartSavedConfigurationVerification);
+    connect(guide_, &HardwareGuidePage::recoveryAcknowledged, this,
+            &Workbench::UpdateButtons);
     connect(guide_, &HardwareGuidePage::cancelRequested, this,
             &Workbench::CancelCommissioning);
     connect(guide_, &HardwareGuidePage::waveRequested, this,
@@ -615,9 +617,7 @@ class Workbench : public WorkbenchFrame {
   }
 
   bool GuideOutputUnknown() const {
-    return guide_ && guide_->session() &&
-           guide_->session()->evaluate(u"pwm.single-duty"_s).state ==
-               guide::State::Unknown;
+    return guide_ && guide_->session() && guide_->session()->outputUnknown();
   }
 
   void StartCommissioning(commissioning::Request request) {
@@ -702,9 +702,7 @@ class Workbench : public WorkbenchFrame {
     const QString port = port_->currentData().toString();
     const auto result = std::make_shared<guide::Preparation>();
     commission_cancel_ = std::make_shared<std::atomic_bool>(false);
-    const bool observe_changes =
-        guide_->session() &&
-        guide_->session()->evaluate(task.id).state == guide::State::Unknown;
+    const bool observe_changes = GuideOutputUnknown();
     auto* worker = QThread::create([task, context, real, port, result,
                                     observe_changes] {
       try {

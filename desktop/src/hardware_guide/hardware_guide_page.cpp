@@ -1534,7 +1534,7 @@ bool HardwareGuidePage::recordMeasurement(guide::EvidenceRecord record,
     if (task->kind == u"controlled"_s)
       return PageError(error,
                        u"受控测项须先准备并执行，记录关联原 attempt。"_s);
-    if (ui_->session->evaluate(task->id).state == guide::State::Unknown)
+    if (ui_->session->outputUnknown())
       return PageError(error,
                        u"输出状态未知：独立断电并新连接核对后人工恢复。"_s);
     record.attempt_id =
@@ -1596,8 +1596,7 @@ void HardwareGuidePage::applyPreparation(
   context.firmware = preparation.context.firmware;
   context.parameters = preparation.context.parameters;
   QString error;
-  const bool recovering =
-      ui_->session->evaluate(task_id).state == guide::State::Unknown;
+  const bool recovering = ui_->session->outputUnknown();
   if (!recovering &&
       guide::contextJson(context) !=
           guide::contextJson(ui_->session->context()) &&
@@ -1740,6 +1739,7 @@ bool HardwareGuidePage::acknowledgeRecovery(QString* error) {
   if (!ui_->session->acknowledgeRecovery(error)) return false;
   ui_->clearPreparation();
   ui_->refreshWorkflow();
+  emit recoveryAcknowledged();
   return true;
 }
 void HardwareGuidePage::setConnection(bool available, bool simulation) {
