@@ -18,6 +18,7 @@
 #include <QProxyStyle>
 #include <QPushButton>
 #include <QStackedWidget>
+#include <QTemporaryDir>
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
 #include <QVariantAnimation>
@@ -549,6 +550,89 @@ class ReducedMotionStyle : public QProxyStyle {
     return QProxyStyle::styleHint(hint, option, widget, data);
   }
 };
+
+void VerifyWorkflowRegressions(QApplication& app) {
+  HardwareGuidePage page;
+  page.resize(1280, 800);
+  page.show();
+  app.processEvents();
+
+  auto* record_btn = Find<QPushButton>(page, u"guideRecord"_s);
+  auto* verdict = Find<QComboBox>(page, u"guideVerdict"_s);
+  auto* stop_confirmed = Find<QCheckBox>(page, u"guideStopConfirmed"_s);
+  auto* execute_btn = Find<QPushButton>(page, u"guideExecute"_s);
+
+  Require(page.selectTask(u"pwm.complementary"_s),
+          "controlled task pwm.complementary must be selectable");
+  app.processEvents();
+  Require(record_btn->isVisible() && verdict->isVisible() &&
+              stop_confirmed->isVisible() && execute_btn->isVisible() &&
+              !record_btn->property("guidePrimary").toBool(),
+          "controlled task must retain post-execution record controls while "
+          "keeping execute as primary");
+
+  Require(page.selectTask(u"power.first-dcbus"_s) &&
+              page.selectMeasurement(u"vgs-high-a"_s),
+          "power.first-dcbus / vgs-high-a must be selectable");
+  Require(record_btn->isVisible() &&
+              record_btn->property("guidePrimary").toBool() &&
+              !execute_btn->isVisible(),
+          "manual task must restore record button as primary CTA");
+
+  QTemporaryDir root;
+  Require(root.isValid(), "temporary directory unavailable");
+  guide::Context context;
+  context.simulation = true;
+  context.board_id = u"manual-board-A"_s;
+  context.pcb_revision = u"unverified-engineering"_s;
+  context.firmware = u"manual-build"_s;
+  context.assembly = {{u"motor"_s, u"manual-motor-A"_s},
+                      {u"encoder"_s, u"manual-encoder-A"_s}};
+  context.supply = {{u"configuration"_s, u"manual, no approved range"_s}};
+  context.mechanical = {{u"fixture"_s, u"manual-fixture"_s}};
+  QString error;
+  Require(page.createSession(root.path() + u"/session"_s, context, &error),
+          "create session for sidebar regression failed");
+  Require(page.selectTask(u"power.first-dcbus"_s) &&
+              page.selectMeasurement(u"vgs-high-a"_s),
+          "reselect vgs-high-a after creating session");
+
+  auto* tasks = Find<QTreeWidget>(page, u"guideTasks"_s);
+  QTreeWidgetItem* vgs_group = nullptr;
+  QTreeWidgetItem* vgs_high_a_item = nullptr;
+  for (QTreeWidgetItemIterator it(tasks); *it; ++it) {
+    if ((*it)->data(0, Qt::UserRole + 3).toString() == u"vgs6"_s) {
+      vgs_group = *it;
+    }
+    if ((*it)->data(0, Qt::UserRole + 2).toString() == u"vgs-high-a"_s) {
+      vgs_high_a_item = *it;
+    }
+  }
+  Require(vgs_group && vgs_high_a_item &&
+              vgs_group->text(0).contains(u"（0/6）"_s) &&
+              vgs_high_a_item->text(0).startsWith(u"○ "_s),
+          "initial vgs6 count and leaf prefix must be 0/6 and unrecorded");
+
+  guide::EvidenceRecord record;
+  record.reading = 0.0;
+  record.unit = u"V"_s;
+  record.verdict = u"pending"_s;
+  Require(page.recordMeasurement(record, &error),
+          "record initial vgs-high-a evidence failed");
+  Require(vgs_group->text(0).contains(u"（1/6）"_s) &&
+              vgs_high_a_item->text(0).startsWith(u"… "_s) &&
+              tasks->currentItem() == vgs_high_a_item,
+          "sidebar must update vgs6 count and pending prefix in-place");
+
+  record.observed_out_of_limit = true;
+  record.verdict = u"fail"_s;
+  Require(page.recordMeasurement(record, &error),
+          "record failed vgs-high-a retest failed");
+  Require(vgs_group->text(0).contains(u"（1/6）"_s) &&
+              vgs_high_a_item->text(0).startsWith(u"✕ "_s) &&
+              tasks->currentItem() == vgs_high_a_item,
+          "sidebar must update failed retest prefix in-place without clearing selection");
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -784,6 +868,8 @@ int main(int argc, char** argv) {
               ShowsRing(analog_probes, fixture.roi(analog_scene),
                         fixture.point(analog_scene, u"red"_s), kRedRing),
           "ADC reference probes do not match C21 pads on the narrow layout");
+
+  VerifyWorkflowRegressions(app);
 
   app.setStyle(new ReducedMotionStyle);
   HardwareGuidePage reduced;

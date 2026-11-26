@@ -1046,13 +1046,10 @@ struct HardwareGuidePage::Ui {
     action_confirmation->setChecked(false);
     op_layout->addWidget(action_confirmation);
 
-    auto* cta_row = new QHBoxLayout;
-    cta_row->setSpacing(6);
-    record_button = new QPushButton(u"追加本测项记录"_s);
-    record_button->setObjectName(u"guideRecord"_s);
-    record_button->setProperty("guidePrimary", true);
-    operation_buttons.append(record_button);
-
+    exec_bar = new QWidget;
+    auto* exec_row = new QHBoxLayout(exec_bar);
+    exec_row->setContentsMargins(0, 0, 0, 0);
+    exec_row->setSpacing(6);
     execute_button = new QPushButton(u"执行本次单项"_s);
     execute_button->setObjectName(u"guideExecute"_s);
     execute_button->setProperty("guidePrimary", true);
@@ -1063,13 +1060,22 @@ struct HardwareGuidePage::Ui {
     save_button->setProperty("guidePrimary", true);
     operation_buttons.append(save_button);
 
+    exec_row->addWidget(execute_button, 1);
+    exec_row->addWidget(save_button, 1);
+    op_layout->addWidget(exec_bar);
+
+    auto* cta_row = new QHBoxLayout;
+    cta_row->setSpacing(6);
+    record_button = new QPushButton(u"追加本测项记录"_s);
+    record_button->setObjectName(u"guideRecord"_s);
+    record_button->setProperty("guidePrimary", true);
+    operation_buttons.append(record_button);
+
     cancel_button = new QPushButton(u"取消 / 收尾"_s);
     cancel_button->setObjectName(u"guideCancel"_s);
     operation_buttons.append(cancel_button);
 
     cta_row->addWidget(record_button, 1);
-    cta_row->addWidget(execute_button, 1);
-    cta_row->addWidget(save_button, 1);
     cta_row->addWidget(cancel_button);
     op_layout->addLayout(cta_row);
 
@@ -1350,7 +1356,9 @@ struct HardwareGuidePage::Ui {
         auto values = options[u"values"_s].toObject();
         for (auto it = parameter_fields.cbegin(); it != parameter_fields.cend();
              ++it) {
-          if (it.value()->text().trimmed().isEmpty()) continue;
+          if (!it.value()->isEnabled() ||
+              it.value()->text().trimmed().isEmpty())
+            continue;
           bool ok = false;
           const auto value = it.value()->text().toDouble(&ok);
           if (!ok || !std::isfinite(value)) {
@@ -1443,10 +1451,22 @@ struct HardwareGuidePage::Ui {
 
   QString measurementPrefix(const QString& task_id, const QString& m_id) const {
     if (!session) return u"○"_s;
+    bool has_evidence = false;
+    for (const auto& attempt : session->attempts()) {
+      if (attempt.task_id != task_id) continue;
+      for (const auto& ev : attempt.evidence) {
+        if (ev.measurement_id == m_id) {
+          has_evidence = true;
+          break;
+        }
+      }
+      if (has_evidence) break;
+    }
     const auto st = session->evaluateMeasurement(task_id, m_id).state;
     if (st == ::guide::State::Pass) return u"✓"_s;
     if (st == ::guide::State::Fail || st == ::guide::State::Unknown)
       return u"✕"_s;
+    if (!has_evidence) return u"○"_s;
     if (st == ::guide::State::PendingEvidence || st == ::guide::State::Blocked)
       return u"…"_s;
     return u"○"_s;
@@ -1466,6 +1486,32 @@ struct HardwareGuidePage::Ui {
       }
     }
     return recorded.size();
+  }
+
+  void refreshSidebarStatuses() {
+    // 阻塞目录信号，原地刷新测项前缀与 Vgs 计数，保留当前选中项和展开状态。
+    const QSignalBlocker blocker(tasks);
+    for (int i = 0; i < tasks->topLevelItemCount(); ++i) {
+      auto* top = tasks->topLevelItem(i);
+      if (top->data(0, kTaskRole).toString() != u"power.first-dcbus"_s)
+        continue;
+      const int vgs_count = recordedVgs6Count();
+      for (QTreeWidgetItemIterator it(top); *it; ++it) {
+        auto* item = *it;
+        if (item == top) continue;
+        if (item->data(0, kGroupRole).toString() == u"vgs6"_s) {
+          item->setText(0, u"六路 Vgs 静态关断（%1/6）"_s.arg(vgs_count));
+          continue;
+        }
+        const auto m_id = item->data(0, kMeasurementRole).toString();
+        if (m_id.isEmpty()) continue;
+        const auto* meta = FindPowerMeta(m_id);
+        const QString m_label = meta ? QString::fromUtf16(meta->label) : m_id;
+        item->setText(
+            0, u"%1 %2"_s.arg(measurementPrefix(u"power.first-dcbus"_s, m_id),
+                              m_label));
+      }
+    }
   }
 
   void clearDrafts() {
@@ -1871,8 +1917,10 @@ struct HardwareGuidePage::Ui {
   void refreshWorkflow() {
     const auto* task = catalog.task(current_task);
     unknown_banner->setVisible(session && session->outputUnknown());
+    refreshSidebarStatuses();
     if (!task) {
       inspect_button->setEnabled(false);
+      exec_bar->setVisible(false);
       execute_button->setEnabled(false);
       save_button->setEnabled(false);
       recovery_button->setEnabled(false);
@@ -1946,9 +1994,13 @@ struct HardwareGuidePage::Ui {
     const bool is_controlled = !task->action.isEmpty();
     const bool is_save = task->action[u"trial"_s].toString() == u"save"_s;
     inspect_button->setEnabled(!busy && connection_available && source_matches);
-    record_button->setVisible(!is_controlled);
-    verdict->setVisible(!is_controlled);
-    stop_confirmed->setVisible(!is_controlled);
+    // 受控任务仍可能需在执行后补充外测读数、判据与安全结束证明，不能隐藏记录控件。
+    if (record_button->property("guidePrimary").toBool() != !is_controlled) {
+      record_button->setProperty("guidePrimary", !is_controlled);
+      record_button->style()->unpolish(record_button);
+      record_button->style()->polish(record_button);
+    }
+    exec_bar->setVisible(is_controlled);
     action_confirmation->setVisible(is_controlled);
     execute_button->setVisible(is_controlled && !is_save);
     save_button->setVisible(is_controlled && is_save);
@@ -2103,6 +2155,7 @@ struct HardwareGuidePage::Ui {
   QCheckBox* manual_confirmation;
   QCheckBox* action_confirmation;
   QPushButton* inspect_button;
+  QWidget* exec_bar;
   QPushButton* execute_button;
   QCheckBox* reboot_confirmed;
   QPushButton* verify_save_button;
