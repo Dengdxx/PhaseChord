@@ -787,8 +787,7 @@ void comparisonExecution() {
           "duplicate pair remains pending, not a comparison");
 }
 void pendingArtifactsAndSampling() {
-  guide::Catalog catalog;
-  require(catalog.loadBuiltIn(), "pending catalog");
+  auto catalog = leafCatalog("link.identify");
   Board board;
   auto c = context(board);
   const auto* task = catalog.task("link.identify");
@@ -812,9 +811,11 @@ void pendingArtifactsAndSampling() {
   const auto original = bench::loadJson(rawPath);
   require(guide::attachExecution(session, *task, attempt, result, &error),
           "attach real identify");
-  require(session.evaluate(task->id).state != guide::State::Pass &&
-              !session.attempts().last().evidence[0].actual_interval_s,
-          "successful identify cannot fabricate sampling or events");
+  require(
+      session.evaluate(task->id).state == guide::State::Pass &&
+          !session.attempts().last().evidence[0].actual_interval_s &&
+          session.attempts().last().evidence[0].events.isEmpty(),
+      "successful identity must pass without fabricated sampling or events");
   require(bench::loadJson(rawPath) == original,
           "attach never rewrites original results");
   // 外部文件夹具代表已采集的录波，不伪造自有模块方法返回值。

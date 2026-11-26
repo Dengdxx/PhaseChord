@@ -665,8 +665,8 @@
           "kind": "auto",
           "approval_key": "link.identify.result",
           "requires_range": false,
-          "required_interval": true,
-          "required_events": true,
+          "required_interval": false,
+          "required_events": false,
           "required_attachments": true,
           "requires_stop": true,
           "external_measurement": false
