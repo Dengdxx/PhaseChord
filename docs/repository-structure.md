@@ -60,6 +60,7 @@
 - `assets/hardware_guide/`：任务目录、空批准示例、原测点配置、元件对应表和板图 PNG。[任务与证据契约](test-task-format.md)
 - `assets/bench/`：程序内置的中文诊断提示。
 - `examples/`：可复制修改的台架配置示例；程序也嵌入同一份示例。
+- `prototype/workbench.html`：独立可运行的工作台交互与比例原型，复用 `assets/hardware_guide/` 板图，不参与构建或打包。
 
 磁盘目录不决定 Qt 资源 URI。CMake 的资源别名保留 `:/art/…`、`:/wave-demo.csv`、`:/hardware-guide/assets/…`、`:/ready-hints.zh.json` 和 `:/bench-profile.example.json` 等现有路径。调整素材位置时同步资源清单，不改这些运行时引用。
 
