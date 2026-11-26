@@ -109,15 +109,21 @@ guide::Context context(const Board& board) {
                  {"config.position-params.result", approval}};
   return c;
 }
-guide::Catalog leafCatalog(const QString& taskId) {
+guide::Catalog leafCatalog(const QString& taskId, bool comparison = false) {
   auto root = resource("tasks.json");
   QJsonArray selected;
   for (const auto& value : root["tasks"].toArray()) {
     auto t = value.toObject();
-    if (t["id"] != taskId) continue;
+    if (t["id"] != taskId && !(comparison && t["id"] == "algorithm.compare"))
+      continue;
     t["requires"] = QJsonArray{};
     t["requires_any"] = QJsonArray{};
-    // 测试仅裁剪依赖，不更改真实动作/测项/批准/参数组。
+    if (t["id"] == "algorithm.compare") {
+      auto evidence = t["evidence"].toObject();
+      evidence["comparison_tasks"] = QJsonArray{taskId};
+      t["evidence"] = evidence;
+    }
+    // 测试仅裁剪依赖与比较叶范围，不更改真实动作/测项/批准/参数组。
     selected << t;
   }
   root["tasks"] = selected;
@@ -496,7 +502,7 @@ void publicSessionPreservesRawChecks() {
           "observed failure requires new attempt, not replacement text");
 }
 void currentDirectionEvidence() {
-  auto catalog = leafCatalog("current.step");
+  auto catalog = leafCatalog("current.step", true);
   const auto* task = catalog.task("current.step");
   Board board;
   board.parameters["pwm_hz"] = 20000;
@@ -513,7 +519,8 @@ void currentDirectionEvidence() {
   guide::Session session(catalog);
   QString error;
   require(session.create(directory.path(), c, &error), "direction session");
-  const auto append = [&](const QString& measurement, double amps) {
+  const auto append = [&](const QString& measurement, double amps,
+                          double hold = 2) {
     const auto p = guide::inspectTask(*task, c, board);
     require(p.success, "direction preflight");
     require(session.updateContext(p.context, &error), "direction readback");
@@ -536,13 +543,18 @@ void currentDirectionEvidence() {
          {"result", "pass"},
          {"info", QJsonObject{{"board_uid", c.uid}, {"tick_hz", 1000}}},
          {"trace_actions",
-          QJsonObject{{label, QJsonObject{{"sample_gaps", 0},
-                                          {"event_coverage",
-                                           QJsonObject{{"edge", true}}}}}}},
+          QJsonObject{
+              {label,
+               QJsonObject{{"command", "iq " + QString::number(amps)},
+                           {"hold_s", hold},
+                           {"sample_gaps", 0},
+                           {"event_coverage", QJsonObject{{"edge", true}}}}}}},
          {"profile",
           QJsonObject{{"trial", QJsonObject{{"action", "iq-step"},
                                             {"strict_execution", true},
-                                            {"amps", amps}}}}},
+                                            {"amps", amps},
+                                            {"hold_s", hold},
+                                            {"timeout_s", 5}}}}},
          {"metrics", QJsonObject{{label, QJsonObject{{"iq_error_a", 0}}}}},
          {"checks", QJsonArray{QJsonObject{{"name", label + "_tracking"},
                                            {"status", "pass"}}}}});
@@ -560,8 +572,9 @@ void currentDirectionEvidence() {
         {"state", "idle"}, {"pwm", 0}, {"armed", 0}, {"zero_active", 0}};
     require(guide::attachExecution(session, *task, id, r, &error),
             qPrintable(error));
+    return id;
   };
-  append(task->measurements.first().id, .1);
+  const auto baseline = append(task->measurements.first().id, .1);
   require(session.evaluate(task->id).state != guide::State::Pass &&
               !session.conclusion("current").complete,
           "one current sign must not complete current mode");
@@ -586,6 +599,73 @@ void currentDirectionEvidence() {
                 session.evaluate(task->id).state == guide::State::Pass,
             "restoring the verified R/L preserves the original evidence");
   }
+  auto approval = c.approvals["power.entry"].toObject();
+  approval["comparison_parameter_keys"] = QJsonArray{"current_bandwidth_hz"};
+  c.approvals["algorithm.compare.result"] = approval;
+  board.parameters["current_bandwidth_hz"] = 200;
+  auto candidate = append("positive", .1);
+  const auto pair = session.startAttempt("algorithm.compare", "result", &error);
+  guide::EvidenceRecord record;
+  record.task_id = "algorithm.compare";
+  record.measurement_id = "result";
+  record.attempt_id = pair;
+  record.context = session.context();
+  record.utc = QDateTime::currentDateTimeUtc();
+  record.source = "imported";
+  record.original_source = "device";
+  record.provenance = "external-current-analysis-fixture";
+  record.verdict = "pass";
+  record.stop_confirmed = true;
+  record.approval_key = "algorithm.compare.result";
+  record.approval_source = approval["source"].toString();
+  record.approval_version = approval["version"].toString();
+  const auto analysis = session.attemptDirectory(pair) + "/comparison.json";
+  bench::writeJson(analysis, {{"source", "external-test-analysis"}});
+  record.attachments = {analysis};
+  record.related_attempts = {baseline, candidate};
+  require(session.appendEvidence(record, &error) &&
+              session.evaluate("algorithm.compare").state == guide::State::Pass,
+          "matched current excitation permits approved bandwidth comparison");
+  for (const auto& input : {QJsonObject{{"amps", .2}, {"hold_s", 2}},
+                            QJsonObject{{"amps", -.1}, {"hold_s", 2}},
+                            QJsonObject{{"amps", .1}, {"hold_s", 3}}}) {
+    const auto amps = input["amps"].toDouble();
+    candidate = append(amps > 0 ? "positive" : "negative", amps,
+                       input["hold_s"].toDouble());
+    require(session.evaluateMeasurement(task->id,
+                                        amps > 0 ? "positive" : "negative")
+                    .state == guide::State::Pass,
+            "each candidate remains a valid independent current experiment");
+    record.related_attempts = {baseline, candidate};
+    require(session.appendEvidence(record, &error) &&
+                session.evaluate("algorithm.compare").state ==
+                    guide::State::PendingEvidence,
+            "different amplitude/direction/duration is not same excitation");
+  }
+  candidate = append("positive", .1);
+  const auto resultPath =
+      session.attemptDirectory(candidate) + "/run/result.json";
+  auto raw = bench::loadJson(resultPath);
+  auto profile = raw["profile"].toObject();
+  auto trial = profile["trial"].toObject();
+  trial["timeout_s"] = 20;
+  profile["trial"] = trial;
+  raw["profile"] = profile;
+  bench::writeJson(resultPath, raw);
+  record.related_attempts = {baseline, candidate};
+  require(session.appendEvidence(record, &error) &&
+              session.evaluate("algorithm.compare").state == guide::State::Pass,
+          "host timeout budgets do not alter matched excitation");
+  auto actions = raw["trace_actions"].toObject();
+  auto action = actions["iq_positive"].toObject();
+  action["command"] = "iq 0.2";
+  actions["iq_positive"] = action;
+  raw["trace_actions"] = actions;
+  bench::writeJson(resultPath, raw);
+  require(session.appendEvidence(record, &error) &&
+              session.evaluate("algorithm.compare").state ==
+                  guide::State::PendingEvidence,
+          "actual trace commands must match even when trial options match");
 }
 void savedConfigurationVerification() {
   auto catalog = leafCatalog("config.save");

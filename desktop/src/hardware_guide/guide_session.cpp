@@ -235,6 +235,29 @@ OriginalChecks ReadOriginalChecks(const QString& directory, const Attempt& a,
                         only_save_pending && !result.fail;
   return result;
 }
+QJsonObject OriginalExcitation(const QString& directory) {
+  QJsonObject original;
+  if (!ReadJson(directory + "/run/result.json", original, nullptr)) return {};
+  const auto trial = original["profile"].toObject()["trial"].toObject();
+  QJsonObject excitation;
+  // 主机超时预算和采样统计不改变激励；动作输入与实际录波命令须一致。
+  for (const auto& key : QStringList{
+           "action", "kind", "amps", "hold_s", "duty", "duties",
+           "pwm_duration_ms", "fault", "injection_duration_ms", "move_turns",
+           "speed_turns_s", "torque_ff_hold_s", "comparison_speed_turns_s"})
+    if (trial.contains(key)) excitation[key] = trial[key];
+  QJsonObject commands;
+  const auto actions = original["trace_actions"].toObject();
+  for (auto it = actions.begin(); it != actions.end(); ++it) {
+    const auto action = it.value().toObject();
+    QJsonObject command;
+    for (const auto& key : QStringList{"command", "hold_s"})
+      if (action.contains(key)) command[key] = action[key];
+    if (!command.isEmpty()) commands[it.key()] = command;
+  }
+  if (!commands.isEmpty()) excitation["trace_actions"] = commands;
+  return excitation;
+}
 bool VerifiedSave(const QString& directory, const Attempt& attempt,
                   const EvidenceRecord& evidence) {
   QJsonObject before;
@@ -954,6 +977,10 @@ Evaluation Session::measurementEvidence(
         missing(
             "身份、固件或供电/机械工况不一致；跨固件可离线展示 "
             "delta，但须分别验证，不自动判合格");
+      if (OriginalExcitation(attemptDirectory(baseline->id)) !=
+          OriginalExcitation(attemptDirectory(candidate->id)))
+        missing(
+            "基线/候选动作、幅值/方向、持续时间或实际命令不同，不是同工况激励");
       const auto diff = ParameterDiff(baseline->context, candidate->context);
       if (diff != record.parameter_diff)
         missing("未记录已采集参数的完整实际差异");
