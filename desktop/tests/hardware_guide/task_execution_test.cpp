@@ -404,11 +404,15 @@ void compensationCaptureBudget(const QString& root) {
   auto request = controlled(root, "oversized-compensation", board);
   request.trial = "compensation";
   request.origin = guide::ExecutionOrigin::Cli;
-  request.options = {{"key", "deadtime_comp_v"}, {"comparison_speed_turns_s", .1}, {"comparison_s", 8}};
+  request.options = {{"key", "deadtime_comp_v"},
+                     {"comparison_speed_turns_s", .1},
+                     {"comparison_s", 8}};
   std::atomic_bool cancel{false};
   const auto result = guide::run(request, board, cancel);
-  require(!result.success && result.message.contains("总时限") && board.calls.isEmpty(),
-          "four captures exceeding the deadline must be rejected before changing compensation");
+  require(!result.success && result.message.contains("总时限") &&
+              board.calls.isEmpty(),
+          "four captures exceeding the deadline must be rejected before "
+          "changing compensation");
 }
 void injectionExecutionLimits(const QString& root) {
   Board board;
@@ -421,12 +425,19 @@ void injectionExecutionLimits(const QString& root) {
   commands["injection_duration_ms"] = guide_fixture::range("ms", 1000, 2000);
   limits["commands"] = commands;
   approval["execution_limits"] = limits;
-  request.approval_conditions[request.approval_conditions.size() - 1] = approval;
-  require(guide::executionApprovalError(request, request.parameters, "inject adc").isEmpty(),
-          "inject duration comes from the actual trial setting, not a nonexistent wire token");
+  request.approval_conditions[request.approval_conditions.size() - 1] =
+      approval;
+  require(
+      guide::executionApprovalError(request, request.parameters, "inject adc")
+          .isEmpty(),
+      "inject duration comes from the actual trial setting, not a nonexistent "
+      "wire token");
   request.options.remove("injection_duration_ms");
-  require(guide::executionApprovalError(request, request.parameters, "inject adc").isEmpty(),
-          "default injection duration must use the same 1500 ms setting as the executor");
+  require(
+      guide::executionApprovalError(request, request.parameters, "inject adc")
+          .isEmpty(),
+      "default injection duration must use the same 1500 ms setting as the "
+      "executor");
   request.options["injection_duration_ms"] = 500;
   require(!guide::executionApprovalError(request, request.parameters).isEmpty(),
           "unapproved injection duration is rejected before PWM starts");

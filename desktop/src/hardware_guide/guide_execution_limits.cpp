@@ -96,8 +96,10 @@ QJsonArray executionApprovals(const Task& task, const Context& context) {
 
 bool executionNeedsApproval(const ExecutionRequest& request) {
   auto settings = request.profile["trial"].toObject();
-  for (auto it = request.options.begin(); it != request.options.end(); ++it) settings[it.key()] = it.value();
-  return !QStringList{"identify", "handturn", "parameters", "recover"}.contains(request.trial) ||
+  for (auto it = request.options.begin(); it != request.options.end(); ++it)
+    settings[it.key()] = it.value();
+  return !QStringList{"identify", "handturn", "parameters", "recover"}.contains(
+             request.trial) ||
          !settings["values"].toObject().isEmpty();
 }
 
@@ -105,7 +107,8 @@ QString executionApprovalError(const ExecutionRequest& request,
                                const QJsonObject& parameters,
                                const QString& command) {
   if (!executionNeedsApproval(request) &&
-      QStringList{"identify", "handturn"}.contains(request.trial)) return {};
+      QStringList{"identify", "handturn"}.contains(request.trial))
+    return {};
   QList<QJsonObject> limits;
   for (const auto& value : request.approval_conditions) {
     const auto a = value.toObject();
@@ -206,10 +209,12 @@ QString executionApprovalError(const ExecutionRequest& request,
     settings[it.key()] = it.value();
   if (request.trial == "fault" || command.startsWith("inject ")) {
     const auto duration = settings.contains("injection_duration_ms")
-        ? settings.value("injection_duration_ms") : QJsonValue(1500);
+                              ? settings.value("injection_duration_ms")
+                              : QJsonValue(1500);
     if (!duration.isDouble()) return "故障注入时长须为数值";
     // inject 协议不带时长；PWM 窗口使用注入设置截断后的整数毫秒。
-    error = quantity("commands", "injection_duration_ms", "ms", std::trunc(duration.toDouble()));
+    error = quantity("commands", "injection_duration_ms", "ms",
+                     std::trunc(duration.toDouble()));
     if (!error.isEmpty()) return error;
   }
   const auto values = settings["values"].toObject();
@@ -240,7 +245,9 @@ QString executionApprovalError(const ExecutionRequest& request,
   for (const auto& key : keys) {
     const bool structural = editing && values.isEmpty() && command.isEmpty();
     const auto value = structural ? QJsonValue(QJsonValue::Undefined)
-                      : editing && values.contains(key) ? values.value(key) : parameters.value(key);
+                       : editing && values.contains(key)
+                           ? values.value(key)
+                           : parameters.value(key);
     if (!structural && value.isUndefined()) return "缺本次参数读回：" + key;
     error = quantity("parameters", key, parameterUnit(key), value);
     if (!error.isEmpty()) return error;

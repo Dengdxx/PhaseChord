@@ -237,22 +237,27 @@ OriginalChecks ReadOriginalChecks(const QString& directory, const Attempt& a,
   if (action == "velocity") {
     const auto speed = trial["speed_turns_s"];
     QJsonObject execution;
-    if (speed.isDouble() && std::isfinite(speed.toDouble()) && speed.toDouble() != 0 &&
+    if (speed.isDouble() && std::isfinite(speed.toDouble()) &&
+        speed.toDouble() != 0 &&
         ReadJson(directory + "/run/execution.json", execution, nullptr)) {
       bool observed = false, matching = true;
       for (const auto& value : execution["operations"].toArray()) {
         const auto operation = value.toObject();
         const auto command = operation["command"].toString();
-        if (operation["state"] != "acknowledged" || !command.startsWith("velocity ")) continue;
+        if (operation["state"] != "acknowledged" ||
+            !command.startsWith("velocity "))
+          continue;
         bool valid = false;
         const auto actual = command.section(' ', 1, 1).toDouble(&valid);
-        if (!valid || !std::isfinite(actual)) matching = false;
+        if (!valid || !std::isfinite(actual))
+          matching = false;
         else if (actual != 0) {
           observed = true;
           matching = matching && actual * speed.toDouble() > 0;
         }
       }
-      if (observed && matching) result.velocity_sign = speed.toDouble() > 0 ? 1 : -1;
+      if (observed && matching)
+        result.velocity_sign = speed.toDouble() > 0 ? 1 : -1;
     }
   }
   result.pass = strict && original["result"] == "pass";
@@ -463,7 +468,8 @@ bool Session::load(const QString& directory, QString* error) {
     const auto recovery = value.toObject();
     const auto readback = recovery["readback"].toObject();
     const auto identity = ReadContext(recovery["context"].toObject());
-    if ((readback.contains("source") && readback["source"] !=
+    if ((readback.contains("source") &&
+         readback["source"] !=
              (identity.simulation ? "simulation" : "device")) ||
         !Stopped(readback) || identity.uid.isEmpty() ||
         readback["uid"].toString() != identity.uid ||
@@ -499,7 +505,8 @@ bool Session::load(const QString& directory, QString* error) {
     for (const auto& value : recoveries) {
       const auto recovery = value.toObject();
       if (Strings(recovery["attempt_ids"]).contains(a.id) &&
-          ReadContext(recovery["context"].toObject()).simulation != a.context.simulation)
+          ReadContext(recovery["context"].toObject()).simulation !=
+              a.context.simulation)
         return Error(error, "恢复记录来源与原事件不符，不能确认该事件已恢复。");
     }
     a.controlled = task->kind == "controlled";
@@ -556,10 +563,14 @@ bool Session::updateContext(const Context& context, QString* error) {
       (context.board_id.isEmpty() && context.uid.isEmpty()) ||
       !HardwareApprovals(context))
     return Error(error, "需要已打开会话、身份与非模拟的实板批准来源。");
-  if (unknown_ && (context.simulation != context_.simulation || context.uid != context_.uid ||
-                   context.board_id != context_.board_id || context.firmware != context_.firmware ||
-                   context.parameters != context_.parameters))
-    return Error(error, "状态未知时不得改来源或设备身份；实际固件/参数差异须经新连接人工恢复确认。");
+  if (unknown_ &&
+      (context.simulation != context_.simulation ||
+       context.uid != context_.uid || context.board_id != context_.board_id ||
+       context.firmware != context_.firmware ||
+       context.parameters != context_.parameters))
+    return Error(error,
+                 "状态未知时不得改来源或设备身份；实际固件/"
+                 "参数差异须经新连接人工恢复确认。");
   for (const auto& a : attempts_)
     if (a.controlled && !a.terminal && !recovered(a.id))
       return Error(error, "执行中禁止更改上下文；先明确结束或恢复未知状态。");
@@ -595,7 +606,8 @@ bool Session::readyReadback() const {
          readback_["parameters"].toObject() == context_.parameters;
 }
 bool Session::acknowledgeRecovery(QString* error) {
-  const auto expected_source = context_.simulation ? QString("simulation") : QString("device");
+  const auto expected_source =
+      context_.simulation ? QString("simulation") : QString("device");
   if (readback_["source"] != expected_source)
     return Error(error, "恢复读回来源与原事件不符，模拟不能确认实板关桥。");
   const auto observed_uid = readback_["uid"].toString();
@@ -1158,13 +1170,19 @@ Evaluation Session::measurementEvidence(
       }
       const auto* related_task = catalog_.task(related->task_id);
       bool direction_matches = true;
-      if (task.id == "motion.velocity" && related_task->id == "algorithm.velocity") {
-        const int expected = measurement.id == "positive" ? 1 : measurement.id == "negative" ? -1 : 0;
-        direction_matches = expected != 0 &&
-            ReadOriginalChecks(attemptDirectory(id), *related, *related_task).velocity_sign == expected;
+      if (task.id == "motion.velocity" &&
+          related_task->id == "algorithm.velocity") {
+        const int expected = measurement.id == "positive"   ? 1
+                             : measurement.id == "negative" ? -1
+                                                            : 0;
+        direction_matches =
+            expected != 0 &&
+            ReadOriginalChecks(attemptDirectory(id), *related, *related_task)
+                    .velocity_sign == expected;
         if (!direction_matches) missing("引用速度执行的实际方向与本测项不符");
       }
-      bool valid = direction_matches && SameIdentityAndConditions(related->context, current) &&
+      bool valid = direction_matches &&
+                   SameIdentityAndConditions(related->context, current) &&
                    related->terminal && related->execution.success &&
                    !related->execution.cancelled &&
                    !related->execution.output_unknown;

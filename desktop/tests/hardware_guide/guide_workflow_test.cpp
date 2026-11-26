@@ -15,8 +15,8 @@
 #include "cli/cli.hpp"
 #include "cli/experiment.hpp"
 #include "guide_approval_fixture.hpp"
-#include "hardware_guide/guide_execution_limits.hpp"
 #include "guide_configuration_fixture.hpp"
+#include "hardware_guide/guide_execution_limits.hpp"
 
 namespace {
 void require(bool value, const char* message) {
@@ -426,7 +426,8 @@ void requestMapping() {
             "catalog compensation task must retain its fixed experiment key");
     const auto capture = request.options["comparison_s"].toDouble(8);
     require(capture >= 1 && capture * 4 < request.max_duration_s,
-            "four default compensation captures must fit the catalog execution budget");
+            "four default compensation captures must fit the catalog execution "
+            "budget");
   }
 }
 void readOnlyExecutionBoundary() {
@@ -434,19 +435,26 @@ void readOnlyExecutionBoundary() {
   require(catalog.loadBuiltIn(), "read-only boundary catalog");
   Board board;
   auto current = context(board);
-  const QJsonObject measurementApproval{{"approved", true}, {"source", "external-measurement-fixture"},
-      {"version", "v1"}, {"evidence", QJsonArray{"fixture"}}};
+  const QJsonObject measurementApproval{
+      {"approved", true},
+      {"source", "external-measurement-fixture"},
+      {"version", "v1"},
+      {"evidence", QJsonArray{"fixture"}}};
   current.approvals = {{"link.identify.result", measurementApproval},
-                      {"encoder.handturn.result", measurementApproval}};
+                       {"encoder.handturn.result", measurementApproval}};
   QTemporaryDir directory;
   for (const auto& id : {"link.identify", "encoder.handturn"}) {
     auto request = guide::makeExecutionRequest(*catalog.task(id), current,
-        directory.path() + "/" + id, {}, guide::ExecutionOrigin::Gui);
-    require(guide::executionApprovalError(request, current.parameters).isEmpty(),
-            "read-only task must retain measurement approval without requiring power execution limits");
+                                               directory.path() + "/" + id, {},
+                                               guide::ExecutionOrigin::Gui);
+    require(
+        guide::executionApprovalError(request, current.parameters).isEmpty(),
+        "read-only task must retain measurement approval without requiring "
+        "power execution limits");
     if (id == QString("link.identify")) {
       std::atomic_bool cancel{false};
-      require(guide::run(request, board, cancel).success, "read-only identification still executes");
+      require(guide::run(request, board, cancel).success,
+              "read-only identification still executes");
     }
   }
 }
@@ -482,8 +490,8 @@ void executionLimits() {
   for (const auto& call : board.calls)
     require(!call.startsWith("set "),
             "unapproved parameter reached the device");
-  for (const auto& field : {"valid", "corrective", "unit", "supply", "measurement",
-                            "mechanical", "missing-boundary"}) {
+  for (const auto& field : {"valid", "corrective", "unit", "supply",
+                            "measurement", "mechanical", "missing-boundary"}) {
     ConfigurationBoard fixture;
     auto candidate = current;
     if (field == QString("corrective")) {
@@ -525,7 +533,8 @@ void executionLimits() {
         guide::ExecutionOrigin::Gui);
     planned.confirmed = true;
     const auto observed = guide::run(planned, fixture, cancel);
-    const bool valid = field == QString("valid") || field == QString("corrective");
+    const bool valid =
+        field == QString("valid") || field == QString("corrective");
     require(observed.success == valid &&
                 session.evaluate(task->id).action_permitted == valid,
             "same typed execution boundary must govern Session and executor");

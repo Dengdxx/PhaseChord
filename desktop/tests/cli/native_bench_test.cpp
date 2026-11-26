@@ -794,19 +794,30 @@ void externalVelocityEvidence() {
     Row exchange(const QString& command, int timeout) override {
       auto row = StageBoard::exchange(command, timeout);
       if (command == "info") row["board_uid"] = "00112233445566778899aabb";
-      if (command == "status" || (command.startsWith("get ") && row.contains("value"))) row["ok"] = true;
+      if (command == "status" ||
+          (command.startsWith("get ") && row.contains("value")))
+        row["ok"] = true;
       return row;
     }
   } board;
-  for (const auto& key : QStringList{"current_limit_a", "trip_current_a", "pole_pairs", "calibration_voltage_v",
-      "calibration_current_a", "calibration_resistance_target_a", "calibration_resistance_max_beta_ratio",
-      "calibration_settle_s", "calibration_speed_turns_s", "position_kp"}) board.parameters[key] = 1;
-  const auto resource = [](const QString& name) { QFile file(":/guide-data/" + name); require(file.open(QIODevice::ReadOnly), "velocity fixture resource"); return QJsonDocument::fromJson(file.readAll()).object(); };
+  for (const auto& key : QStringList{
+           "current_limit_a", "trip_current_a", "pole_pairs",
+           "calibration_voltage_v", "calibration_current_a",
+           "calibration_resistance_target_a",
+           "calibration_resistance_max_beta_ratio", "calibration_settle_s",
+           "calibration_speed_turns_s", "position_kp"})
+    board.parameters[key] = 1;
+  const auto resource = [](const QString& name) {
+    QFile file(":/guide-data/" + name);
+    require(file.open(QIODevice::ReadOnly), "velocity fixture resource");
+    return QJsonDocument::fromJson(file.readAll()).object();
+  };
   auto root = resource("tasks.json");
   QJsonArray tasks;
   for (const auto& value : root["tasks"].toArray()) {
     auto task = value.toObject();
-    if (task["id"] != "algorithm.velocity" && task["id"] != "motion.velocity") continue;
+    if (task["id"] != "algorithm.velocity" && task["id"] != "motion.velocity")
+      continue;
     task["requires"] = QJsonArray{};
     task["requires_any"] = QJsonArray{};
     if (task["id"] == "motion.velocity") {
@@ -818,12 +829,17 @@ void externalVelocityEvidence() {
   }
   root["tasks"] = tasks;
   guide::Catalog catalog;
-  require(catalog.load(resource("guide.json"), resource("components.json"), root), "velocity evidence catalog");
+  require(
+      catalog.load(resource("guide.json"), resource("components.json"), root),
+      "velocity evidence catalog");
   for (const auto& key : catalog.task("algorithm.velocity")->parameter_keys)
-    if (!board.parameters.contains(key)) board.parameters[key] = key.startsWith("trajectory_") ? 1 : 0;
+    if (!board.parameters.contains(key))
+      board.parameters[key] = key.startsWith("trajectory_") ? 1 : 0;
   QTemporaryDir directory;
   const auto instrument = directory.path() + "/instrument.json";
-  writeJson(instrument, {{"notice", "external model instrument, not hardware verification"}});
+  writeJson(
+      instrument,
+      {{"notice", "external model instrument, not hardware verification"}});
   guide::Context current;
   current.board_id = "velocity-fixture";
   current.uid = "00112233445566778899aabb";
@@ -831,62 +847,103 @@ void externalVelocityEvidence() {
   current.pcb_revision = "test-only";
   current.assembly = {{"motor", "fixture"}};
   current.supply = {{"fixture", "test-only"}};
-  current.mechanical = {{"bench_id", "travel"}, {"fixture", "velocity-fixture"}};
+  current.mechanical = {{"bench_id", "travel"},
+                        {"fixture", "velocity-fixture"}};
   current.parameters = board.parameters;
-  const Row approval{{"approved", true}, {"source", "external-test-fixture"}, {"version", "v1"},
-                     {"evidence", QJsonArray{instrument}}, {"max_interval_s", .2},
-                     {"max_dropped_samples", 0}, {"events", QJsonArray{"begin", "end"}}};
+  const Row approval{{"approved", true},
+                     {"source", "external-test-fixture"},
+                     {"version", "v1"},
+                     {"evidence", QJsonArray{instrument}},
+                     {"max_interval_s", .2},
+                     {"max_dropped_samples", 0},
+                     {"events", QJsonArray{"begin", "end"}}};
   for (const auto& task : catalog.tasks()) {
-    for (const auto& key : task.prepare["approval"].toArray()) current.approvals[key.toString()] = approval;
-    for (const auto& m : task.measurements) current.approvals[task.criteria[m.criterion].toObject()["approval_key"].toString()] = approval;
+    for (const auto& key : task.prepare["approval"].toArray())
+      current.approvals[key.toString()] = approval;
+    for (const auto& m : task.measurements)
+      current.approvals
+          [task.criteria[m.criterion].toObject()["approval_key"].toString()] =
+          approval;
   }
-  const auto prepared = guide::inspectTask(*catalog.task("algorithm.velocity"), current, board);
+  const auto prepared =
+      guide::inspectTask(*catalog.task("algorithm.velocity"), current, board);
   require(prepared.success, prepared.message);
   current = prepared.context;
   guide_fixture::approveExecution(current);
   guide::Session session(catalog);
   QString error;
-  require(session.create(directory.path() + "/session", current, &error), "velocity session");
+  require(session.create(directory.path() + "/session", current, &error),
+          "velocity session");
   const auto execute = [&](double speed) {
     const auto* task = catalog.task("algorithm.velocity");
     const auto p = guide::inspectTask(*task, current, board);
     require(p.success, p.message);
     session.setReadback(p.readback);
     QStringList manual;
-    for (const auto& v : task->prepare["manual"].toArray()) manual << v.toString();
+    for (const auto& v : task->prepare["manual"].toArray())
+      manual << v.toString();
     session.confirmPreparation(task->id, manual, p.device_conditions);
     const auto attempt = session.startAttempt(task->id, {}, &error);
     require(!attempt.isEmpty(), error);
-    auto request = guide::makeExecutionRequest(*task, current, session.attemptDirectory(attempt) + "/run",
-        {{"speed_turns_s", speed}, {"hold_s", .5}, {"stop_timeout_s", 1}, {"max_velocity_error_turns_s", .02}}, guide::ExecutionOrigin::Cli);
+    auto request = guide::makeExecutionRequest(
+        *task, current, session.attemptDirectory(attempt) + "/run",
+        {{"speed_turns_s", speed},
+         {"hold_s", .5},
+         {"stop_timeout_s", 1},
+         {"max_velocity_error_turns_s", .02}},
+        guide::ExecutionOrigin::Cli);
     request.confirmed = true;
     std::atomic_bool cancel{false};
     const auto result = guide::run(request, board, cancel);
-    require(result.success && guide::attachExecution(session, *task, attempt, result, &error), result.message);
-    require(session.evaluate(task->id).state == guide::State::Pass, "velocity leaf supplies valid actual evidence");
+    require(result.success &&
+                guide::attachExecution(session, *task, attempt, result, &error),
+            result.message);
+    require(session.evaluate(task->id).state == guide::State::Pass,
+            "velocity leaf supplies valid actual evidence");
     return attempt;
   };
   const auto record = [&](const QString& measurement, const QString& leaf) {
     const auto* task = catalog.task("motion.velocity");
     const auto attempt = session.startAttempt(task->id, measurement, &error);
     guide::EvidenceRecord r;
-    r.task_id = task->id; r.measurement_id = measurement; r.attempt_id = attempt;
-    r.utc = QDateTime::currentDateTimeUtc(); r.context = current; r.source = "manual-hardware";
-    r.instrument = "model-instrument"; r.probe = "model-probe"; r.point = "model-point"; r.reference = "model-reference";
-    r.actual_interval_s = .01; r.dropped_samples = 0; r.events = {"begin", "end"};
-    r.attachments = {instrument}; r.related_attempts = {leaf}; r.stop_confirmed = true; r.verdict = "pass";
-    r.approval_key = "motion.velocity." + measurement; r.approval_source = "external-test-fixture"; r.approval_version = "v1";
+    r.task_id = task->id;
+    r.measurement_id = measurement;
+    r.attempt_id = attempt;
+    r.utc = QDateTime::currentDateTimeUtc();
+    r.context = current;
+    r.source = "manual-hardware";
+    r.instrument = "model-instrument";
+    r.probe = "model-probe";
+    r.point = "model-point";
+    r.reference = "model-reference";
+    r.actual_interval_s = .01;
+    r.dropped_samples = 0;
+    r.events = {"begin", "end"};
+    r.attachments = {instrument};
+    r.related_attempts = {leaf};
+    r.stop_confirmed = true;
+    r.verdict = "pass";
+    r.approval_key = "motion.velocity." + measurement;
+    r.approval_source = "external-test-fixture";
+    r.approval_version = "v1";
     require(session.appendEvidence(r, &error), error);
-    guide::ExecutionRecord done; done.success = true; done.stop_confirmed = true;
+    guide::ExecutionRecord done;
+    done.success = true;
+    done.stop_confirmed = true;
     require(session.finishAttempt(attempt, done, &error), error);
   };
   record("positive", execute(.1));
-  require(session.evaluateMeasurement("motion.velocity", "positive").state == guide::State::Pass, "matching forward execution qualifies");
+  require(session.evaluateMeasurement("motion.velocity", "positive").state ==
+              guide::State::Pass,
+          "matching forward execution qualifies");
   record("negative", execute(.1));
-  require(session.evaluateMeasurement("motion.velocity", "negative").state != guide::State::Pass,
-          "a second forward leaf must not qualify reverse-direction acceptance");
+  require(
+      session.evaluateMeasurement("motion.velocity", "negative").state !=
+          guide::State::Pass,
+      "a second forward leaf must not qualify reverse-direction acceptance");
   record("negative", execute(-.1));
-  require(session.evaluate("motion.velocity").state == guide::State::Pass, "distinct matching forward and reverse executions qualify");
+  require(session.evaluate("motion.velocity").state == guide::State::Pass,
+          "distinct matching forward and reverse executions qualify");
 }
 void externalTraceEvidence() {
   class ExternalBoard : public StageBoard {
