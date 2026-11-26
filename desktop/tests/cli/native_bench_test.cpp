@@ -1062,6 +1062,13 @@ void singleLeaf(const QString& action, bool events = false) {
                 !board.calls.contains("set pwm_hz 40000") &&
                 board.frequency == 20000,
             "rate-step swept or did not restore");
+    QTemporaryDir rateResult;
+    require(
+        b.save(rateResult.path(), {}) == 0 &&
+            loadJson(rateResult.path() + "/result.json")["runtime_parameters"]
+                    .toObject()["pwm_hz"] == 30000,
+        "rate-step runtime snapshot must record experimental rate, not "
+        "restored rate");
   }
   if (action == "compensation") {
     require(!b.checks.isEmpty() &&

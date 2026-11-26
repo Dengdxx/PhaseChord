@@ -813,6 +813,8 @@ void rateStep(Experiment& b, Step s, int hz) {
   auto label = "rate_" + QString::number(hz);
   b.set("pwm_hz", hz);
   b.wait(label + "_ready", feedback, 1);
+  // 单项快照属于已应用的实验频率；旧 P6 各频结果仍由 metrics 分别记录。
+  if (b.stage == "trial") b.recordParameters(servoKeys);
   auto rows = currentStep(b, label, s).status;
   Row stats = b.metrics[label].toObject();
   stats["observed_pwm_hz"] = rows.last()["pwm_hz"];
@@ -904,7 +906,6 @@ void runTrial(Experiment& b) {
     if (hz != 20000 && hz != 30000 && hz != 40000) {
       fail("Expected PWM rate 20000/30000/40000");
     }
-    b.recordParameters(servoKeys);
     const auto rate = b.config("pwm_hz");
     const auto step = stepSettings(b);
     rateStep(b, step, int(hz));
