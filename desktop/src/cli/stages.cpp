@@ -923,7 +923,7 @@ void runTrial(Experiment& b) {
     }
     const double speed = b.setting("comparison_speed_turns_s", required,
                                    .000001, b.config("velocity_limit_turns_s"));
-    const double hold = b.setting("comparison_s", 8, 1, 60);
+    const double hold = b.setting("comparison_s", 2, 1, 60);
     const double stop = b.setting("stop_timeout_s", required, .1, 30);
     b.recordParameters(servoKeys + positionKeys);
     const double before = b.config(key);

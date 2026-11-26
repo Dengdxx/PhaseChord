@@ -6227,7 +6227,9 @@
         "parameters": {
           "key": "deadtime_comp_v"
         },
-        "defaults": {},
+        "defaults": {
+          "comparison_s": 2
+        },
         "max_duration_s": 30
       },
       "criteria": {
@@ -6566,7 +6568,9 @@
         "parameters": {
           "key": "cogging_enabled"
         },
-        "defaults": {},
+        "defaults": {
+          "comparison_s": 2
+        },
         "max_duration_s": 30
       },
       "criteria": {

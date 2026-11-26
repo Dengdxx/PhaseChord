@@ -110,6 +110,12 @@ void validate(const ExecutionRequest& request, bool simulation) {
     if (duration >= request.max_duration_s)
       bench::fail("手转采集时长必须小于总预算，须留出只读预检和收尾时间。");
   }
+  if (request.trial == "compensation") {
+    const auto duration = bench::number(settings.contains("comparison_s") ? settings["comparison_s"] : QJsonValue(2),
+                                        "comparison_s", 1, 60);
+    if (duration * 4 >= request.max_duration_s)
+      bench::fail("四段补偿采集不适合当前总时限，须留出读取、起停与恢复预算。");
+  }
   if (request.trial == "cal") {
     if (!QStringList{"r", "l", "commutation", "encoder", "cogging"}.contains(
             settings["kind"].toString())) {

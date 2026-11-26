@@ -424,6 +424,9 @@ void requestMapping() {
         guide::ExecutionOrigin::Cli);
     require(request.options["key"] == expected,
             "catalog compensation task must retain its fixed experiment key");
+    const auto capture = request.options["comparison_s"].toDouble(8);
+    require(capture >= 1 && capture * 4 < request.max_duration_s,
+            "four default compensation captures must fit the catalog execution budget");
   }
 }
 void readOnlyExecutionBoundary() {

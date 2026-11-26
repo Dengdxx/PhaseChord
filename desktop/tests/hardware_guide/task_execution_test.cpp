@@ -399,6 +399,17 @@ void permissionsAndAttempt(const QString& root) {
               bench::loadJson(marker)["owner"] == "session",
           "executor overwrote an existing attempt sidecar");
 }
+void compensationCaptureBudget(const QString& root) {
+  Board board;
+  auto request = controlled(root, "oversized-compensation", board);
+  request.trial = "compensation";
+  request.origin = guide::ExecutionOrigin::Cli;
+  request.options = {{"key", "deadtime_comp_v"}, {"comparison_speed_turns_s", .1}, {"comparison_s", 8}};
+  std::atomic_bool cancel{false};
+  const auto result = guide::run(request, board, cancel);
+  require(!result.success && result.message.contains("总时限") && board.calls.isEmpty(),
+          "four captures exceeding the deadline must be rejected before changing compensation");
+}
 void injectionExecutionLimits(const QString& root) {
   Board board;
   auto request = controlled(root, "fault-duration-boundary", board);
@@ -692,6 +703,7 @@ int main(int argc, char** argv) {
     lostAcknowledgements(root.path());
     zeroCancellation(root.path());
     permissionsAndAttempt(root.path());
+    compensationCaptureBudget(root.path());
     injectionExecutionLimits(root.path());
     currentExcitationLimits(root.path());
     invalidCalibration(root.path());
