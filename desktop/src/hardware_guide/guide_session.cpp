@@ -12,8 +12,10 @@
 #include <algorithm>
 #include <cmath>
 
+#include "guide_execution_limits.hpp"
 #include "guide_firmware_identity.hpp"
 #include "guide_saved_configuration.hpp"
+#include "task_execution.hpp"
 
 namespace guide {
 namespace {
@@ -208,9 +210,15 @@ OriginalChecks ReadOriginalChecks(const QString& directory, const Attempt& a,
   const auto trial = original["profile"].toObject()["trial"].toObject();
   const auto checks = original["checks"].toArray();
   const auto firmware = firmwareIdentity(original["info"].toObject());
+  const auto action = trial["action"].toString();
+  const bool powered = action != "identify" && action != "handturn" &&
+                       !((action == "parameters" || action == "recover") &&
+                         trial["values"].toObject().isEmpty());
   const bool strict =
       !checks.isEmpty() && original["stage"] == "trial" &&
       trial["strict_execution"] == true &&
+      (a.context.simulation || !powered ||
+       trial["execution_limits_checked"] == true) &&
       trial["action"] == task.action["trial"] &&
       (!original.contains("source") ||
        original["source"] ==
@@ -1279,6 +1287,31 @@ Evaluation Session::evaluateTask(const Task& task,
     if (!Approved(software) || !software["max_interval_s"].isDouble() ||
         software["max_interval_s"].toDouble() <= 0) {
       result.blockers.append("缺独立的软件采样批准与间隔：" + key);
+      hard_blocked = true;
+    }
+  }
+  if (!context_.simulation && task.kind == "controlled" &&
+      !task.action.isEmpty()) {
+    ExecutionRequest request;
+    request.task = task.id;
+    request.trial = task.action["trial"].toString();
+    request.options = task.action["defaults"].toObject();
+    const auto fixed = task.action["parameters"].toObject();
+    for (auto it = fixed.begin(); it != fixed.end(); ++it)
+      request.options[it.key()] = it.value();
+    if (task.action.contains("kind"))
+      request.options["kind"] = task.action["kind"];
+    request.board_uid = context_.uid;
+    request.firmware = context_.firmware;
+    request.assembly = QString::fromUtf8(
+        QJsonValue(context_.assembly).toJson(QJsonValue::JsonFormat::Compact));
+    request.supply = context_.supply;
+    request.mechanical = context_.mechanical;
+    request.max_duration_s = task.action["max_duration_s"].toDouble(30);
+    request.approval_conditions = executionApprovals(task, context_);
+    const auto error = executionApprovalError(request, context_.parameters);
+    if (!error.isEmpty()) {
+      result.blockers.append("执行批准：" + error);
       hard_blocked = true;
     }
   }

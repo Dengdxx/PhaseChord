@@ -12,6 +12,7 @@
 #include <cstdio>
 
 #include "cli/cli.hpp"
+#include "guide_approval_fixture.hpp"
 
 namespace {
 void require(bool condition, const char* message) {
@@ -246,6 +247,7 @@ guide::ExecutionRequest controlled(const QString& root, const QString& name,
   request.approval_conditions = {
       bench::Row{{"id", "bench"}, {"approved", true}, {"source", "test-plan"}}};
   board.attempt = request.directory;
+  guide_fixture::approveExecution(request);
   return request;
 }
 
@@ -281,6 +283,7 @@ void calibrationCancel(const QString& root) {
   request.approval_conditions = {
       bench::Row{{"id", "bench"}, {"approved", true}, {"source", "test-plan"}}};
   std::atomic_bool cancel{false};
+  guide_fixture::approveExecution(request);
   const auto result = guide::run(request, board, cancel);
   require(result.success && result.stop_confirmed && !result.output_unknown,
           "cal-cancel failed");
@@ -395,6 +398,28 @@ void permissionsAndAttempt(const QString& root) {
               bench::loadJson(marker)["owner"] == "session",
           "executor overwrote an existing attempt sidecar");
 }
+void currentExcitationLimits(const QString& root) {
+  StreamingBoard board;
+  auto request = controlled(root, "unapproved-current", board);
+  request.trial = "iq-step";
+  request.options = {{"amps", .25},           {"hold_s", .2},
+                     {"timeout_s", 1},        {"trace_decimation", 16},
+                     {"max_iq_error_a", .02}, {"max_id_a", .02}};
+  auto approval = request.approval_conditions.last().toObject();
+  auto limits = approval["execution_limits"].toObject();
+  auto commands = limits["commands"].toObject();
+  commands["iq_a"] = guide_fixture::range("A", -.1, .1);
+  limits["commands"] = commands;
+  approval["execution_limits"] = limits;
+  request.approval_conditions[request.approval_conditions.size() - 1] =
+      approval;
+  std::atomic_bool cancel{false};
+  const auto result = guide::run(request, board, cancel);
+  require(
+      !result.success && result.message.contains("iq_a") &&
+          !board.calls.contains("start current"),
+      "approved software limit does not authorize an out-of-range excitation");
+}
 void invalidCalibration(const QString& root) {
   Board board;
   auto request = controlled(root, "invalid-cal-kind", board);
@@ -496,19 +521,47 @@ void expertDeclarationCli(const QString& root) {
   const auto parameters = QDir(root).filePath("cli-parameters.json");
   const auto out = QDir(root).filePath("cli-expert-declaration");
   bench::writeJson(parameters, board.parameters);
-  const int code = bench::runCli(
-      {"trial", "cal-cancel", "--port", "mock", "--out", out, "--uid",
-       board.uid, "--assembly", "manual-assembly", "--firmware",
-       "fixture-build/Debug", "--parameters", parameters, "--approval-source",
-       "operator-plan-2026", "--power"},
-      board);
-  require(code == 0, "expert CLI declaration failed to execute bounded action");
+  const auto command = QStringList{"trial",
+                                   "cal-cancel",
+                                   "--port",
+                                   "mock",
+                                   "--out",
+                                   out,
+                                   "--uid",
+                                   board.uid,
+                                   "--assembly",
+                                   "manual-assembly",
+                                   "--firmware",
+                                   "fixture-build/Debug",
+                                   "--parameters",
+                                   parameters,
+                                   "--approval-source",
+                                   "operator-plan-2026",
+                                   "--power"};
+  require(bench::runCli(command, board) != 0 && !board.calls.contains("cal r"),
+          "expert string alone must not authorize a powered action");
+  auto approved = controlled(root, "cli-approved-fixture", board);
+  const auto approvalPath = QDir(root).filePath("cli-approval.json");
+  const auto supplyPath = QDir(root).filePath("cli-supply.json");
+  const auto mechanicalPath = QDir(root).filePath("cli-mechanical.json");
+  bench::writeJson(
+      approvalPath,
+      {{"approvals", QJsonObject{{"execution-fixture",
+                                  approved.approval_conditions.last()}}}});
+  bench::writeJson(supplyPath, approved.supply);
+  bench::writeJson(mechanicalPath, approved.mechanical);
+  board.attempt = out;
+  auto bounded = command;
+  bounded << "--approval-file" << approvalPath << "--supply" << supplyPath
+          << "--mechanical" << mechanicalPath;
+  require(bench::runCli(bounded, board) == 0,
+          "explicit execution limits allow the bounded CLI action");
   const auto conditions = bench::loadJson(QDir(out).filePath(
       "execution.json"))["approval_conditions"]
                               .toArray();
-  require(conditions.size() == 1 &&
-              conditions[0]["source_kind"] == "expert-declaration" &&
-              conditions[0]["software_verified"] == false,
+  require(conditions.size() == 2 &&
+              conditions.last()["source_kind"] == "expert-declaration" &&
+              conditions.last()["software_verified"] == false,
           "CLI string became software-verified hardware admission");
 }
 void timedStopAndSimulation(const QString& root) {
@@ -617,6 +670,7 @@ int main(int argc, char** argv) {
     lostAcknowledgements(root.path());
     zeroCancellation(root.path());
     permissionsAndAttempt(root.path());
+    currentExcitationLimits(root.path());
     invalidCalibration(root.path());
     lateResponseBudget(root.path());
     streamedCleanup(root.path());

@@ -1275,7 +1275,20 @@
           "supply",
           "mechanical"
         ],
-        "parameter_keys": [],
+        "parameter_keys": [
+          "bus_voltage_v",
+          "current_limit_a",
+          "trip_current_a",
+          "gain_a",
+          "gain_b",
+          "gain_c",
+          "offset_a",
+          "offset_b",
+          "offset_c",
+          "adc_min_counts",
+          "adc_max_counts",
+          "current_zero_valid_mask"
+        ],
         "sources": [
           "simulation",
           "manual-hardware",
@@ -1297,7 +1310,20 @@
         "assembly",
         "supply"
       ],
-      "parameter_keys": [],
+      "parameter_keys": [
+        "bus_voltage_v",
+        "current_limit_a",
+        "trip_current_a",
+        "gain_a",
+        "gain_b",
+        "gain_c",
+        "offset_a",
+        "offset_b",
+        "offset_c",
+        "adc_min_counts",
+        "adc_max_counts",
+        "current_zero_valid_mask"
+      ],
       "conclusions": []
     },
     {

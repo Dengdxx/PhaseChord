@@ -513,10 +513,21 @@ int runSingleTrial(const Arguments& args, Console& port) {
     request.profile = loadJson(args.require("profile"));
   }
   const QStringList strings{"fault", "key", "can-interface", "can-channel"};
-  const QStringList metadata{
-      "port",     "profile",         "out",        "uid",    "assembly",
-      "firmware", "approval-source", "parameters", "values", "dry-run",
-      "power",    "max-duration-s"};
+  const QStringList metadata{"port",
+                             "profile",
+                             "out",
+                             "uid",
+                             "assembly",
+                             "firmware",
+                             "approval-source",
+                             "approval-file",
+                             "supply",
+                             "mechanical",
+                             "parameters",
+                             "values",
+                             "dry-run",
+                             "power",
+                             "max-duration-s"};
   for (auto it = args.options.begin(); it != args.options.end(); ++it) {
     if (metadata.contains(it.key())) {
       continue;
@@ -556,14 +567,27 @@ int runSingleTrial(const Arguments& args, Console& port) {
   if (args.has("parameters")) {
     request.parameters = loadJson(args.require("parameters"));
   }
+  if (args.has("supply")) request.supply = loadJson(args.require("supply"));
+  if (args.has("mechanical"))
+    request.mechanical = loadJson(args.require("mechanical"));
+  if (args.has("approval-file")) {
+    const auto approvals =
+        loadJson(args.require("approval-file"))["approvals"].toObject();
+    for (auto it = approvals.begin(); it != approvals.end(); ++it) {
+      auto approval = it.value().toObject();
+      if (approval["approved"] != true) continue;
+      approval["id"] = it.key();
+      request.approval_conditions.append(approval);
+    }
+  }
   if (args.has("approval-source")) {
     // 专家针对本次执行声明已核对引用；字符串本身不能证明目录准入或任何实板依赖通过。
-    request.approval_conditions = {
+    request.approval_conditions.append(
         Row{{"id", "cli-expert-declaration"},
             {"approved", true},
             {"source", args.require("approval-source")},
             {"source_kind", "expert-declaration"},
-            {"software_verified", false}}};
+            {"software_verified", false}});
     print(
         "--approval-source "
         "是专家声明；此入口未软件核验目录型批准或实板依赖，不构成板型验收通过"

@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstdio>
 
+#include "../hardware_guide/guide_approval_fixture.hpp"
 #include "../hardware_guide/guide_configuration_fixture.hpp"
 #include "cli/cli.hpp"
 #include "hardware_guide/guide_workflow.hpp"
@@ -103,6 +104,7 @@ guide::Context context(const guide::Catalog& catalog, const Board& board,
   pcb["pcb_uuid"] = catalog.pcb()["pcb_uuid"];
   pcb["pcb_revision"] = c.pcb_revision;
   c.approvals["pcb.verification"] = pcb;
+  guide_fixture::approveExecution(c);
   return c;
 }
 void offlineAndRejections(const guide::Catalog& catalog) {
@@ -259,6 +261,7 @@ void cliSavedConfiguration(const guide::Catalog& builtIn) {
   const auto preparation = guide::inspectTask(*task, c, board);
   require(preparation.success, "CLI save actual preflight");
   c = preparation.context;
+  guide_fixture::approveExecution(c);
   QTemporaryDir directory;
   guide::Session session(catalog);
   QString error;

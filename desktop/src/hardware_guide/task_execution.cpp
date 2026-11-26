@@ -13,6 +13,7 @@
 
 #include "cli/experiment.hpp"
 #include "communication/can_protocol.h"
+#include "guide_execution_limits.hpp"
 #include "guide_firmware_identity.hpp"
 
 namespace guide {
@@ -179,6 +180,10 @@ void validate(const ExecutionRequest& request, bool simulation) {
       }
       ids << id;
     }
+    if (!simulation) {
+      const auto error = executionApprovalError(request, request.parameters);
+      if (!error.isEmpty()) bench::fail("执行批准：" + error);
+    }
   }
 }
 
@@ -250,9 +255,18 @@ class ExecutionConsole final : public Console {
       return reply;
     }
     boundary();
-    if (!verifying_ &&
-        (output(command) || command.startsWith("set ") || command == "save")) {
-      verify(command);
+    const auto verb = command.section(' ', 0, 0);
+    const bool sensitive =
+        output(command) || command.startsWith("set ") || command == "save" ||
+        QStringList{"iq", "move", "velocity", "torque_ff", "inject"}.contains(
+            verb);
+    if (!verifying_ && sensitive) {
+      if (output(command) || command.startsWith("set ") || command == "save")
+        verify(command);
+      else
+        verifyFirmware(exchange("info"));
+      const auto error = executionApprovalError(request_, expected_, command);
+      if (!error.isEmpty()) bench::fail("执行批准：" + error);
       boundary();
     }
     if (command.startsWith("set ")) {
@@ -343,8 +357,16 @@ class ExecutionConsole final : public Console {
   Row exchangeCan(bench::CanLink& link, int opcode, float argument,
                   double timeout) {
     boundary();
-    if (opcode == CAN_START_CURRENT) {
-      verify("start current");
+    if (opcode == CAN_START_CURRENT || opcode == CAN_IQ) {
+      if (opcode == CAN_START_CURRENT)
+        verify("start current");
+      else
+        verifyFirmware(exchange("info"));
+      const auto error = executionApprovalError(
+          request_, expected_,
+          opcode == CAN_IQ ? "iq " + QString::number(argument, 'g', 9)
+                           : QString());
+      if (!error.isEmpty()) bench::fail("执行批准：" + error);
       boundary();
     }
     operations_.append(Row{{"channel", "can"},
@@ -510,6 +532,8 @@ Row plan(const ExecutionRequest& request, const QString& source) {
           {"board_uid", request.board_uid},
           {"expected_firmware", request.firmware},
           {"assembly", request.assembly},
+          {"supply", request.supply},
+          {"mechanical", request.mechanical},
           {"parameters_before", request.parameters},
           {"approval_conditions", request.approval_conditions},
           {"confirmed", request.confirmed},
@@ -581,6 +605,8 @@ ExecutionResult run(const ExecutionRequest& request, Console& console,
     Row profile = request.profile;
     Row settings = options(request);
     settings["strict_execution"] = true;
+    settings["execution_limits_checked"] =
+        !passive(request.trial) || !settings["values"].toObject().isEmpty();
     settings["action"] = request.trial;
     profile["trial"] = settings;
     experiment = std::make_unique<bench::Experiment>("trial", profile, port);

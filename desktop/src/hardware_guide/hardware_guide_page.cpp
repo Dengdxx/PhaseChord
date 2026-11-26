@@ -38,6 +38,7 @@
 #include <utility>
 
 #include "guide_catalog.hpp"
+#include "guide_execution_limits.hpp"
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -1664,27 +1665,24 @@ bool HardwareGuidePage::requestExecution(const QJsonObject& options,
     }
   } else if (options.contains(u"values"_s))
     return PageError(error, u"本任务不是 RAM 编辑；不能附加参数写入。"_s);
+  guide::ExecutionRequest request;
+  try {
+    request = guide::makeExecutionRequest(*task, context, {}, options,
+                                          guide::ExecutionOrigin::Gui,
+                                          selectedMeasurement());
+  } catch (const std::exception& failure) {
+    return PageError(error, QString::fromUtf8(failure.what()));
+  }
+  if (!context.simulation) {
+    const auto boundary_error =
+        guide::executionApprovalError(request, context.parameters);
+    if (!boundary_error.isEmpty())
+      return PageError(error, u"执行批准："_s + boundary_error);
+  }
   const auto attempt =
       ui_->session->startAttempt(task->id, selectedMeasurement(), error);
   if (attempt.isEmpty()) return false;
-  guide::ExecutionRequest request;
-  try {
-    request = guide::makeExecutionRequest(
-        *task, context, ui_->session->attemptDirectory(attempt) + u"/run"_s,
-        options, guide::ExecutionOrigin::Gui, selectedMeasurement());
-  } catch (const std::exception& failure) {
-    guide::ExecutionRecord terminal;
-    terminal.cancelled = true;
-    terminal.stop_confirmed = true;
-    terminal.boundary = ui_->preparation.readback;
-    terminal.messages = {u"构造请求失败，尚未调用执行器："_s +
-                         QString::fromUtf8(failure.what())};
-    QString finish_error;
-    ui_->session->finishAttempt(attempt, terminal, &finish_error);
-    ui_->clearPreparation();
-    ui_->refreshWorkflow();
-    return PageError(error, QString::fromUtf8(failure.what()) + finish_error);
-  }
+  request.directory = ui_->session->attemptDirectory(attempt) + u"/run"_s;
   request.confirmed = true;
   ui_->active_attempt = attempt;
   ui_->record_fields[u"attempt"_s]->setText(attempt);

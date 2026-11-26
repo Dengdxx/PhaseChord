@@ -31,7 +31,73 @@
       "max_interval_s": null,
       "max_dropped_samples": null,
       "events": [],
-      "evidence": []
+      "evidence": [],
+      "execution_limits": {
+        "parameters": {
+          "bus_voltage_v": {
+            "unit": "V",
+            "minimum": null,
+            "maximum": null
+          },
+          "current_limit_a": {
+            "unit": "A",
+            "minimum": null,
+            "maximum": null
+          },
+          "pole_pairs": {
+            "unit": "1",
+            "minimum": null,
+            "maximum": null
+          },
+          "calibration_voltage_v": {
+            "unit": "V",
+            "minimum": null,
+            "maximum": null
+          },
+          "calibration_current_a": {
+            "unit": "A",
+            "minimum": null,
+            "maximum": null
+          },
+          "calibration_resistance_target_a": {
+            "unit": "A",
+            "minimum": null,
+            "maximum": null
+          },
+          "calibration_resistance_max_beta_ratio": {
+            "unit": "1",
+            "minimum": null,
+            "maximum": null
+          },
+          "calibration_settle_s": {
+            "unit": "s",
+            "minimum": null,
+            "maximum": null
+          },
+          "calibration_speed_turns_s": {
+            "unit": "turn/s",
+            "minimum": null,
+            "maximum": null
+          }
+        },
+        "supply": {
+          "measured_bus_voltage_v": {
+            "unit": "V",
+            "minimum": null,
+            "maximum": null
+          },
+          "current_limit_a": {
+            "unit": "A",
+            "minimum": null,
+            "maximum": null
+          },
+          "bus_voltage_error_v": {
+            "unit": "V",
+            "minimum": null,
+            "maximum": null
+          }
+        }
+      }
     },
     "algorithm.inductance-feedforward.result": {
       "approved": false,
@@ -240,7 +306,61 @@
       "max_interval_s": null,
       "max_dropped_samples": null,
       "events": [],
-      "evidence": []
+      "evidence": [],
+      "execution_limits": {
+        "parameters": {
+          "trip_current_a": {
+            "unit": "A",
+            "minimum": null,
+            "maximum": null
+          },
+          "gain_a": {
+            "unit": "A/count",
+            "minimum": null,
+            "maximum": null
+          },
+          "gain_b": {
+            "unit": "A/count",
+            "minimum": null,
+            "maximum": null
+          },
+          "gain_c": {
+            "unit": "A/count",
+            "minimum": null,
+            "maximum": null
+          },
+          "offset_a": {
+            "unit": "count",
+            "minimum": null,
+            "maximum": null
+          },
+          "offset_b": {
+            "unit": "count",
+            "minimum": null,
+            "maximum": null
+          },
+          "offset_c": {
+            "unit": "count",
+            "minimum": null,
+            "maximum": null
+          },
+          "adc_min_counts": {
+            "unit": "count",
+            "minimum": null,
+            "maximum": null
+          },
+          "adc_max_counts": {
+            "unit": "count",
+            "minimum": null,
+            "maximum": null
+          },
+          "current_zero_valid_mask": {
+            "unit": "1",
+            "minimum": null,
+            "maximum": null
+          }
+        }
+      }
     },
     "config.bench-params.result": {
       "approved": false,
@@ -416,7 +536,28 @@
       "max_interval_s": null,
       "max_dropped_samples": null,
       "events": [],
-      "evidence": []
+      "evidence": [],
+      "execution_limits": {
+        "board_uid": "",
+        "firmware": "",
+        "assembly": "",
+        "mechanical": [],
+        "trials": [
+          "iq-step"
+        ],
+        "max_duration_s": {
+          "unit": "s",
+          "minimum": null,
+          "maximum": null
+        },
+        "commands": {
+          "iq_a": {
+            "unit": "A",
+            "minimum": null,
+            "maximum": null
+          }
+        }
+      }
     },
     "config.position-params.result": {
       "approved": false,

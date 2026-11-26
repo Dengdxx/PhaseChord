@@ -10,6 +10,7 @@
 #include <cmath>
 
 #include "cli/cli.hpp"
+#include "guide_execution_limits.hpp"
 #include "guide_firmware_identity.hpp"
 #include "guide_saved_configuration.hpp"
 
@@ -265,6 +266,11 @@ Preparation inspectTask(const Task& task, const Context& context,
     auto keys = guiKeys;
     keys.append(task.parameter_keys);
     keys.append(context.parameters.keys());
+    for (const auto& approval : executionApprovals(task, context))
+      keys.append(approval.toObject()["execution_limits"]
+                      .toObject()["parameters"]
+                      .toObject()
+                      .keys());
     const bool needsTrajectory =
         strings(task.prepare["device"]).contains("trajectory-configured");
     if (needsTrajectory)
@@ -357,20 +363,18 @@ ExecutionRequest makeExecutionRequest(const Task& task, const Context& context,
       QJsonValue(context.assembly).toJson(QJsonValue::JsonFormat::Compact));
   if (context.assembly.isEmpty()) request.assembly.clear();
   request.parameters = context.parameters;
+  request.supply = context.supply;
+  request.mechanical = context.mechanical;
   request.source = context.simulation ? "simulation" : "device";
   request.max_duration_s = task.action["max_duration_s"].toDouble(30);
-  QStringList approvalKeys = strings(task.prepare["approval"]);
   for (const auto& measurement : task.measurements) {
     const auto criterion = task.criteria[measurement.criterion].toObject();
     const auto key = criterion["approval_key"].toString();
-    const auto a = context.approvals[key].toObject();
-    if (approved(a)) approvalKeys << key;
     const auto softwareKey = criterion["external_measurement"].toBool()
                                  ? criterion["software_approval_key"].toString()
                                  : key;
     const auto software = context.approvals[softwareKey].toObject();
     if (!softwareKey.isEmpty() && approved(software)) {
-      approvalKeys << softwareKey;
       if (software["max_interval_s"].isDouble())
         request.options["required_sample_interval_s"] =
             software["max_interval_s"];
@@ -380,14 +384,7 @@ ExecutionRequest makeExecutionRequest(const Task& task, const Context& context,
         request.options["required_event_coverage"] = software["events"];
     }
   }
-  approvalKeys.removeDuplicates();
-  for (const auto& key : approvalKeys) {
-    auto a = context.approvals[key].toObject();
-    if (approved(a)) {
-      a["id"] = key;
-      request.approval_conditions.append(a);
-    }
-  }
+  request.approval_conditions = executionApprovals(task, context);
   const auto values = request.options.value("values").toObject();
   if (request.options.contains("values") &&
       !request.options["values"].isObject())

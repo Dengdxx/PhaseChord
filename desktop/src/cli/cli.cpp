@@ -228,7 +228,8 @@ static const QList<Command> commands = [] {
        "motor-from backup",
        "apply"}};
   const QString common =
-      "port profile out uid assembly firmware approval-source max-duration-s "
+      "port profile out uid assembly firmware approval-source approval-file "
+      "supply mechanical max-duration-s "
       "parameters ";
   const QList<QPair<QString, QString>> trials{
       {"identify", ""},
@@ -351,6 +352,9 @@ int runCli(QStringList args, Console& console) {
         {"motor", "Motor label"},
         {"assembly", "Assembly label"},
         {"firmware", "Firmware build identity captured during preflight"},
+        {"approval-file", "JSON file with typed execution approvals"},
+        {"supply", "JSON file with current independent supply measurements"},
+        {"mechanical", "JSON file with current mechanical conditions"},
         {"previous-motor", "Previous motor label"},
         {"previous-assembly", "Previous assembly label"},
         {"motor-from", "Take pole pairs, R, L and Kt from this backup"},

@@ -25,7 +25,7 @@ phasechord.exe --cli trial pwm --pwm-duration-ms 500 --duty-a 0.5 --duty-b 0.5 -
 phasechord.exe --cli trial fault --fault adc --injection-duration-ms 1000 --dry-run
 ```
 
-`fault` 每次只选择 `adc`、`spi`、`overrun` 或 `break` 中的一项。结果不会触发下一项；软件 break 注入也不能证明实际比较器阈值。执行实机新单项时，须提供当前 UID、预检固件构建身份（`--firmware`）、装配、参数读回、准入来源和独立确认，并指定新目录。直接 CLI 的 `--approval-source` 只是专家声明，结果标记 `software_verified=false`；不能用它替代目录中的供电/保护、PCB 及前置任务证据，或把旧结果自动升级为实板通过。
+`fault` 每次只选择 `adc`、`spi`、`overrun` 或 `break` 中的一项。结果不会触发下一项；软件 break 注入也不能证明实际比较器阈值。执行实机新单项时，须提供当前 UID、预检固件构建身份（`--firmware`）、装配、参数读回、准入来源和独立确认，并指定新目录。直接新单项 CLI 还须提供 `--approval-file`、`--supply`、`--mechanical`，核对带单位的执行范围与本次独立供电/机械记录。`--approval-source` 只是专家声明，结果标记 `software_verified=false`，不能单独授权带电，也不能替代目录中的供电/保护、PCB 及前置任务证据。[执行边界格式](test-task-format.md#上下文与批准依据)
 
 | 目的 | 单项入口 |
 | --- | --- |

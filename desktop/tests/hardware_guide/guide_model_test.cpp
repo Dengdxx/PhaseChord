@@ -748,6 +748,58 @@ void SessionMissingBoundParameters() {
               guide::State::PendingEvidence,
           "missing bound parameters cannot satisfy evidence applicability");
 }
+void SessionProtectionParameters() {
+  auto document = Resource("tasks.json");
+  QJsonArray tasks;
+  for (const auto& value : document["tasks"].toArray()) {
+    auto task = value.toObject();
+    if (task["id"] != "protection.prepare") continue;
+    task["requires"] = QJsonArray{};
+    tasks.append(task);
+  }
+  document["tasks"] = tasks;
+  guide::Catalog catalog;
+  Require(catalog.load(Resource("guide.json"), Resource("components.json"),
+                       document),
+          "protection applicability catalog");
+  auto context = ModelContext(false);
+  context.parameters = {
+      {"bus_voltage_v", 24},    {"current_limit_a", 2},
+      {"trip_current_a", 4},    {"gain_a", .01},
+      {"gain_b", .01},          {"gain_c", .01},
+      {"offset_a", 2048},       {"offset_b", 2048},
+      {"offset_c", 2048},       {"adc_min_counts", 100},
+      {"adc_max_counts", 4000}, {"current_zero_valid_mask", 7}};
+  context.approvals["protection.entry"] = context.approvals.value("sample");
+  context.approvals["protection.prepare.result"] =
+      context.approvals.value("sample");
+  QTemporaryDir directory;
+  guide::Session session(catalog);
+  QString error;
+  Require(session.create(directory.path(), context, &error),
+          "protection session");
+  const auto attempt = session.startAttempt("protection.prepare", {}, &error);
+  Attachment(session, attempt);
+  auto record = Record(context, attempt, "protection.prepare", "result");
+  record.unit.clear();
+  record.approval_key = "protection.prepare.result";
+  Require(session.appendEvidence(record, &error),
+          "record external protection fixture");
+  FinishPassive(session, attempt);
+  Require(session.evaluate("protection.prepare").state == guide::State::Pass,
+          "complete protection fixture initially applies");
+  for (const auto& key : context.parameters.keys()) {
+    auto changed = context;
+    changed.parameters[key] = context.parameters[key].toDouble() + 1;
+    Require(
+        session.updateContext(changed, &error) &&
+            session.evaluate("protection.prepare").state != guide::State::Pass,
+        "threshold and measurement parameter changes must invalidate "
+        "protection evidence");
+    Require(session.updateContext(context, &error),
+            "restore protection fixture");
+  }
+}
 void SessionSwapAdmission() {
   auto document = Resource("tasks.json");
   QJsonArray tasks;
@@ -1168,6 +1220,8 @@ int main(int argc, char** argv) {
       SessionInterruptedRecoveryWithDifferences();
     else if (name == "--swap")
       SessionSwapAdmission();
+    else if (name == "--protection")
+      SessionProtectionParameters();
     else
       Require(false, "unknown model test case");
     return 0;
@@ -1189,6 +1243,7 @@ int main(int argc, char** argv) {
   SessionSelectiveInvalidationAndMissingApproval();
   SessionMissingBoundParameters();
   SessionSwapAdmission();
+  SessionProtectionParameters();
   SessionCancellationAndInterruptedStart();
   SessionManualSourceAndContactRestrictions();
   SessionDeviceFileAnalysisWithoutProbe();

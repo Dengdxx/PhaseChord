@@ -30,15 +30,17 @@ struct ExecutionRequest {
   // 预检捕获的构建身份；实板副作用前须与本连接 info 的提交/构建类型一致。
   QString firmware;
   QString assembly;
+  // 本次外部供电实测和人工机械工况；不能用 RAM 配置冒充实物数据。
+  QJsonObject supply;
+  QJsonObject mechanical;
   // 操作者刚核对的 RAM
   // 读回；执行器在副作用前重新比对，不把人工确认当成设备读回。
   QJsonObject parameters;
   QString source = QStringLiteral("device");
   ExecutionOrigin origin = ExecutionOrigin::Gui;
-  // 每项须包含 id、approved=true 和非空
-  // source；由调用方核验适用依赖与批准证据有效性。
-  // 执行器只检查请求结构与设备读回；CLI
-  // 专家声明不等于软件核验的目录型实板准入。
+  // 批准含 id、来源、版本、证据及本次执行的带单位边界。
+  // 执行器核对范围与工况数据，不鉴定操作者或验证实物台架。
+  // CLI 专家声明不能代替执行边界或目录型实板准入。
   QJsonArray approval_conditions;
   bool confirmed = false;
   // 调用前须指定不存在的 attempt 目录；开始与副作用计划先写入 execution.json。

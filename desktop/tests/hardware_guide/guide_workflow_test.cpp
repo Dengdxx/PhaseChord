@@ -14,6 +14,7 @@
 
 #include "cli/cli.hpp"
 #include "cli/experiment.hpp"
+#include "guide_approval_fixture.hpp"
 #include "guide_configuration_fixture.hpp"
 
 namespace {
@@ -110,6 +111,7 @@ guide::Context context(const Board& board) {
   c.approvals = {{"power.entry", approval},
                  {"protection.entry", approval},
                  {"config.position-params.result", approval}};
+  guide_fixture::approveExecution(c);
   return c;
 }
 guide::Catalog leafCatalog(const QString& taskId, bool comparison = false) {
@@ -423,6 +425,85 @@ void requestMapping() {
             "catalog compensation task must retain its fixed experiment key");
   }
 }
+void executionLimits() {
+  auto catalog = leafCatalog("config.position-params");
+  const auto* task = catalog.task("config.position-params");
+  ConfigurationBoard board;
+  auto initial = context(Board{});
+  initial.firmware.clear();
+  initial.parameters = {};
+  const auto prepared = guide::inspectTask(*task, initial, board);
+  require(prepared.success, "capture execution-limit fixture");
+  auto current = prepared.context;
+  guide_fixture::approveExecution(current);
+  auto approval = current.approvals["power.entry"].toObject();
+  auto limits = approval["execution_limits"].toObject();
+  auto parameters = limits["parameters"].toObject();
+  parameters["position_kp"] = guide_fixture::range("N*m/turn", 0, 1);
+  limits["parameters"] = parameters;
+  approval["execution_limits"] = limits;
+  current.approvals["power.entry"] = approval;
+  QTemporaryDir directory;
+  auto request = guide::makeExecutionRequest(
+      *task, current, directory.path() + "/run",
+      {{"values", QJsonObject{{"position_kp", 1.5}}}},
+      guide::ExecutionOrigin::Gui);
+  request.confirmed = true;
+  board.calls.clear();
+  std::atomic_bool cancel{false};
+  const auto result = guide::run(request, board, cancel);
+  require(!result.success && result.message.contains("position_kp"),
+          "RAM write exceeding the approved execution range must be rejected");
+  for (const auto& call : board.calls)
+    require(!call.startsWith("set "),
+            "unapproved parameter reached the device");
+  for (const auto& field : {"valid", "unit", "supply", "measurement",
+                            "mechanical", "missing-boundary"}) {
+    ConfigurationBoard fixture;
+    auto candidate = current;
+    auto approved = candidate.approvals["power.entry"].toObject();
+    auto boundary = approved["execution_limits"].toObject();
+    if (field == QString("unit")) {
+      auto ranges = boundary["parameters"].toObject();
+      ranges["position_kp"] = guide_fixture::range("A", 0, 1);
+      boundary["parameters"] = ranges;
+    } else if (field == QString("supply"))
+      candidate.supply["current_limit_a"] = 2000;
+    else if (field == QString("measurement"))
+      candidate.supply.remove("measured_bus_voltage_v");
+    else if (field == QString("mechanical"))
+      candidate.mechanical["fixture"] = "different-fixture";
+    if (field == QString("missing-boundary"))
+      approved.remove("execution_limits");
+    else
+      approved["execution_limits"] = boundary;
+    candidate.approvals["power.entry"] = approved;
+    QTemporaryDir output;
+    guide::Session session(catalog);
+    QString error;
+    require(session.create(output.path() + "/session", candidate, &error),
+            "execution-boundary session fixture");
+    session.setReadback(prepared.readback);
+    QStringList manual;
+    for (const auto& value : task->prepare["manual"].toArray())
+      manual << value.toString();
+    session.confirmPreparation(task->id, manual, prepared.device_conditions);
+    auto planned = guide::makeExecutionRequest(
+        *task, candidate, output.path() + "/run",
+        {{"values", QJsonObject{{"position_kp", .5}}}},
+        guide::ExecutionOrigin::Gui);
+    planned.confirmed = true;
+    const auto observed = guide::run(planned, fixture, cancel);
+    const bool valid = field == QString("valid");
+    require(observed.success == valid &&
+                session.evaluate(task->id).action_permitted == valid,
+            "same typed execution boundary must govern Session and executor");
+    if (!valid)
+      for (const auto& call : fixture.calls)
+        require(!call.startsWith("set "),
+                "invalid approval boundary sent a write");
+  }
+}
 void firmwareChangedAfterInspection() {
   auto catalog = leafCatalog("config.bench-params");
   const auto* task = catalog.task("config.bench-params");
@@ -588,6 +669,7 @@ void trajectoryAndParameterOrder() {
               preparation.device_conditions.contains("trajectory-configured"),
           "actual positive velocity and acceleration configure trajectory");
   c = preparation.context;
+  guide_fixture::approveExecution(c);
   for (const bool increase : {true, false}) {
     QTemporaryDir directory;
     auto request = guide::makeExecutionRequest(
@@ -776,6 +858,7 @@ void currentDirectionEvidence() {
          {"profile",
           QJsonObject{{"trial", QJsonObject{{"action", "iq-step"},
                                             {"strict_execution", true},
+                                            {"execution_limits_checked", true},
                                             {"amps", amps},
                                             {"hold_s", hold},
                                             {"timeout_s", 5}}}}},
@@ -1294,6 +1377,8 @@ int main(int argc, char** argv) {
         statusCaptureEvidence();
       else if (name == "--firmware")
         firmwareChangedAfterInspection();
+      else if (name == "--limits")
+        executionLimits();
       else
         bench::fail("unknown workflow test case");
       return 0;
@@ -1302,6 +1387,7 @@ int main(int argc, char** argv) {
     statusCaptureEvidence();
     requestMapping();
     firmwareChangedAfterInspection();
+    executionLimits();
     parameterExecution(false);
     parameterExecution(true);
     pendingArtifactsAndSampling();
