@@ -408,6 +408,7 @@ input[type="checkbox"] {
   color: var(--muted);
 }
 .mark.done { background: var(--green); border-color: var(--green); color: #FFF; }
+.mark.pending { background: var(--amber-soft); border-color: var(--amber-border); color: var(--amber); font-size: 0.65rem; }
 .mark.cur { background: var(--accent); border-color: var(--accent); color: #FFF; }
 .mark.lock { border-radius: 3px; border-color: var(--quiet); color: var(--muted); font-size: 0.65rem; }
 
@@ -542,7 +543,7 @@ button.minimap:hover:not(:disabled) {
 }
 .param-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(6.2rem, 36%);
+  grid-template-columns: minmax(0, 1fr) minmax(7.4rem, 40%);
   align-items: center;
   gap: 0.65rem;
   padding-bottom: 0.5rem;
@@ -552,6 +553,7 @@ button.minimap:hover:not(:disabled) {
 .param-row .p-cur { display: block; font-size: 0.78rem; color: var(--muted); }
 .param-input-unit { display: flex; align-items: center; gap: 0.4rem; min-width: 0; }
 .param-input-unit input { flex: 1; width: 100%; min-width: 0; text-align: right; font-family: "Segoe UI", sans-serif; font-weight: 600; }
+.param-input-unit input::placeholder { font-weight: 400; font-size: 0.84rem; color: var(--muted); }
 .param-input-unit span { font-size: 0.86rem; color: var(--muted); width: 1.75rem; flex: none; }
 
 /* 右栏：高聚焦操作面板 */
@@ -841,6 +843,8 @@ const state = {
   measure: urlParams.get('measure') || 'vcc',
   status: ['normal', 'blocked', 'running', 'pending', 'failed', 'unknown', 'passed'].includes(urlParams.get('state'))
     ? urlParams.get('state') : 'normal',
+  verdict: 'pending',
+  approvalLoaded: false,
   face: urlParams.get('task') === 'aux' ? 'back' : 'front',
   overview: false,
   motion: urlParams.get('motion') !== '0' &&
@@ -875,22 +879,22 @@ const state = {
 const POWER_MEASURES = {
   dcbus: {
     id: 'dcbus', title: 'DCBUS 母线电压', net: 'DCBUS', ref: 'PGND',
-    comp: 'C1', pins: ['1', '2'], sheet: 'P1', unit: 'V', sampleVal: '24.02',
-    nominal: '批准供电设定值', kind: 'candidate', face: 'front',
+    comp: 'C1', pins: ['1', '2'], sheet: 'P2', unit: 'V', sampleVal: '12.02',
+    nominal: '按批准供电范围（Power_24V 非允许上电值）', kind: 'candidate', face: 'front',
     roi: [1755.20, 320.89, 88.69, 207.86], view: [1480, 170, 640, 560],
-    redDesc: 'C1.1 · 候选区域', blackDesc: 'C1.2 · 功率地 PGND（勿接 GND）'
+    redDesc: 'C1.1 · 候选区域（未核对外露触点）', blackDesc: 'C1.2 · 功率地 PGND（勿接 GND）'
   },
   '5v': {
     id: '5v', title: '5V 供电', net: '5V', ref: 'GND',
     comp: 'C20', pins: ['2', '1'], sheet: 'P2', unit: 'V', sampleVal: '5.01',
-    nominal: '标称 5.0 V', kind: 'candidate', face: 'front',
+    nominal: '标称 5.0 V · 容差须批准', kind: 'candidate', face: 'front',
     roi: [625.64, 1903.62, 186.04, 73.65], view: [420, 1660, 640, 540],
-    redDesc: 'C20.2 · U41 输出候选区', blackDesc: 'C20.1 · 逻辑地 GND'
+    redDesc: 'C20.2 · 5V 供电候选区（U20 输入端）', blackDesc: 'C20.1 · 逻辑地 GND'
   },
   vcc: {
     id: 'vcc', title: 'VCC 数字供电', net: 'VCC', ref: 'GND',
     comp: 'C27', pins: ['1', '2'], sheet: 'P2', unit: 'V', sampleVal: '3.298',
-    nominal: '标称 3.3 V', kind: 'precise', face: 'front',
+    nominal: '标称 3.3 V · 容差须批准', kind: 'precise', face: 'front',
     roi: [767, 2143, 333, 404], view: [640, 2070, 640, 560],
     contacts: [[1037.87, 2379.23], [1030.94, 2492.86]],
     redDesc: 'C27.1 外露焊盘（与 VCCA 分开）', blackDesc: 'C27.2 外露焊盘 · 逻辑地 GND'
@@ -898,7 +902,7 @@ const POWER_MEASURES = {
   vcca: {
     id: 'vcca', title: 'VCCA 模拟供电', net: 'VCCA', ref: 'GND',
     comp: 'C21', pins: ['1', '2'], sheet: 'P2', unit: 'V', sampleVal: '3.301',
-    nominal: '标称 3.3 V', kind: 'precise', face: 'front',
+    nominal: '标称 3.3 V · 容差须批准', kind: 'precise', face: 'front',
     roi: [1677, 2246, 453, 304], view: [1580, 2090, 660, 560],
     contacts: [[1967.22, 2314.59], [2075.31, 2314.59]],
     redDesc: 'C21.1 外露焊盘（VDDA / VREF+）', blackDesc: 'C21.2 外露焊盘 · 逻辑地 GND'
@@ -906,7 +910,7 @@ const POWER_MEASURES = {
   vgs: {
     id: 'vgs', title: 'VGS 驱动电源', net: 'VGS', ref: 'GND',
     comp: 'C72', pins: ['2', '1'], sheet: 'P2', unit: 'V', sampleVal: '12.04',
-    nominal: '待确认标称值', kind: 'candidate', face: 'front',
+    nominal: '按批准容差（不以标称值自动判定）', kind: 'candidate', face: 'front',
     roi: [1360.85, 1861.28, 73.65, 186.04], view: [1100, 1660, 620, 560],
     redDesc: 'C72.2 · U20 升压候选区', blackDesc: 'C72.1 · 逻辑地 GND'
   },
@@ -914,21 +918,22 @@ const POWER_MEASURES = {
     id: 'current', title: '静态母线电流', net: 'I_BUS', ref: '稳压电源',
     comp: '电源表头', pins: ['+', '−'], sheet: '台架', unit: 'A', sampleVal: '0.028',
     nominal: '批准静态电流上限', kind: 'manual', face: 'front',
-    roi: [1755.20, 320.89, 88.69, 207.86], view: [0, 0, 2800, 2800],
+    roi: null, view: [0, 0, 2800, 2800],
     redDesc: '直流电源电流读数', blackDesc: '确认无发热或限流触发'
   },
   vgs_all: {
-    id: 'vgs_all', title: '六路 Vgs 静态关断', net: 'Q1–Q6 Vgs', ref: '各管源极 S',
-    comp: 'Q1–Q6', pins: ['G', 'S'], sheet: 'P1', unit: 'V', sampleVal: '0.002',
-    nominal: '≈ 0 V', kind: 'manual', face: 'front',
-    roi: [1850, 480, 720, 960], view: [0, 0, 2800, 2800],
-    redDesc: '六路栅极（高侧须用万用表或差分探头）', blackDesc: '对应源极（禁用接地示波器探头）'
+    id: 'vgs_all', title: '六路 Vgs 静态关断', net: 'Q7–Q12 Vgs', ref: '各管源极 S',
+    comp: 'Q7–Q12', pins: ['G', 'S'], sheet: 'P1', unit: 'V', sampleVal: '0.002',
+    nominal: '按批准容差（静态关断 ≈ 0 V）', kind: 'manual', face: 'front',
+    roi: null, view: [0, 0, 2800, 2800],
+    redDesc: 'Q7/Q8/Q9（高侧）与 Q10/Q11/Q12（低侧）栅极 G；红端网络/接触点未齐全，不补造板图触点',
+    blackDesc: '对应源极 S（低侧接 PGND；高侧浮动参考须用万用表或差分/隔离探头，禁用普通接地地夹）'
   },
   safe_end: {
     id: 'safe_end', title: '断电与安全结束', net: '切断电源', ref: '台架开关',
     comp: '台架', pins: ['OFF', '—'], sheet: '台架', unit: '', sampleVal: '已切断主电源',
     nominal: '母线放电至安全电压', kind: 'manual', face: 'front',
-    roi: [1755.20, 320.89, 88.69, 207.86], view: [0, 0, 2800, 2800],
+    roi: null, view: [0, 0, 2800, 2800],
     redDesc: '人工切断主功率电源', blackDesc: '换接探头或相线前保持断电'
   }
 };
@@ -957,21 +962,21 @@ const SCENES = {
     next: '首次供电'
   },
   pwm: {
-    id: 'pwm', title: '单项占空比输出', comp: 'Q9 / C1', sheet: 'P1',
-    net: 'IA+', ref: 'PGND', unit: 'V', sampleVal: '12.01', nominal: '0.50 × 母线电压',
-    face: 'front', kind: 'candidate', controlled: true,
-    roi: [1755.20, 320.89, 88.69, 207.86], view: [1480, 170, 640, 560],
-    redDesc: 'IA+ 相线端（断开电机相线）', blackDesc: 'C1.2 功率地 PGND',
-    checks: ['电机三相线已断开，编码器磁铁在位', '独立断电开关就位', '确认本次限时 5.0 s 输出'],
+    id: 'pwm', title: '单项占空比输出', comp: 'Q7–Q12 / PGND', sheet: 'P1',
+    net: '相端 IC+/IB+/IA+', ref: 'PGND', unit: 'V', sampleVal: '6.01', nominal: '0.50 × 批准母线电压（平均电压不证明互补或 Vgs）',
+    face: 'front', kind: 'manual', controlled: true,
+    roi: null, view: [0, 0, 2800, 2800],
+    redDesc: '断开电机相线后测逻辑 A/B/C 对应相端（IC+/IB+/IA+，对应 Q7/Q10、Q8/Q11、Q9/Q12 中点）', blackDesc: '功率地 PGND（勿接逻辑地 GND）',
+    checks: ['电机三相线已断开，编码器磁铁在位', '独立断电开关就位', '确认本次单次限时（≤10 s）输出'],
     next: '故障注入验证'
   },
   cal_r: {
-    id: 'cal_r', title: '相电阻标定', comp: 'U60 / 绕组', sheet: 'P1',
-    net: '相线 A', ref: '相线 B', unit: 'Ω', sampleVal: '0.418', nominal: '与线间实测一致',
-    face: 'front', kind: 'candidate', controlled: true,
-    roi: [2026, 1217, 575, 287], view: [1950, 1090, 720, 560],
+    id: 'cal_r', title: '相电阻标定', comp: '绕组 / 三相端子', sheet: 'P1',
+    net: '相线 A', ref: '相线 B', unit: 'Ω', sampleVal: '0.640', nominal: '与线间实测一致（外部独立核对）',
+    face: 'front', kind: 'manual', controlled: true,
+    roi: null, view: [0, 0, 2800, 2800],
     redDesc: '断电复核线间电阻（约为 2 倍相电阻）', blackDesc: '固件测阻完成后自动确认关桥',
-    checks: ['接好电机三相线并保持转轴静止', '独立断电开关就位', '确认启动本次测阻（限时 20 s）'],
+    checks: ['接好电机三相线并保持转轴静止', '独立断电开关就位', '确认启动本次测阻'],
     next: '相电感标定'
   },
   params: {
@@ -1001,16 +1006,16 @@ const SCENES = {
 };
 
 const BENCH_PARAMS = [
-  ['bus_voltage_v', '母线电压', 'V', '24.0'],
-  ['current_limit_a', '电流上限', 'A', '5.0'],
-  ['trip_current_a', '过流阈值', 'A', '8.5'],
+  ['bus_voltage_v', '母线电压', 'V', '12.0'],
+  ['current_limit_a', '电流上限', 'A', '1.0'],
+  ['trip_current_a', '过流阈值', 'A', '2.0'],
   ['pole_pairs', '电机极对数', '', '7'],
-  ['calibration_voltage_v', '校准电压上限', 'V', '3.0'],
-  ['calibration_current_a', '校准电流上限', 'A', '2.0'],
-  ['calibration_resistance_target_a', '测阻目标电流', 'A', '1.5'],
-  ['calibration_resistance_max_beta_ratio', '测阻最大占空比', '', '0.35'],
-  ['calibration_settle_s', '校准稳定等待', 's', '0.40'],
-  ['calibration_speed_turns_s', '换相扫描转速', 'r/s', '0.50']
+  ['calibration_voltage_v', '校准电压上限', 'V', '0.6'],
+  ['calibration_current_a', '校准电流上限', 'A', '0.5'],
+  ['calibration_resistance_target_a', '测阻目标电流', 'A', '0.0'],
+  ['calibration_resistance_max_beta_ratio', '测阻最大占空比', '', '0.0'],
+  ['calibration_settle_s', '校准稳定等待', 's', '0.1'],
+  ['calibration_speed_turns_s', '换相扫描转速', 'r/s', '0.2']
 ];
 
 const DIAG_ACTIONS = [
@@ -1041,6 +1046,7 @@ function syncUrl() {
 
 function updateState(patch) {
   Object.assign(state, patch);
+  if ((patch.task || patch.measure) && patch.verdict === undefined) state.verdict = 'pending';
   if (patch.task === 'aux' && !patch.face) state.face = 'back';
   else if (patch.task && patch.task !== 'aux' && !patch.face) state.face = 'front';
   syncUrl();
@@ -1172,7 +1178,7 @@ function renderDevicePage() {
             <label>证据目录<input value="D:/PhaseChord-Runs/swap-2804"></label>
           </div>
           <div class="small secondary" style="padding:0.55rem 0.75rem;background:var(--subtle);border-radius:5px;margin-bottom:0.75rem">
-            母线电压 <strong class="mono">24 V</strong> · 电流上限 <strong class="mono">5 A</strong> · 过流阈值 <strong class="mono">8.5 A</strong> · 极对数 <strong class="mono">7</strong> · 测阻目标 <strong class="mono">1.5 A</strong>
+            母线电压 <strong class="mono">12 V</strong> · 电流上限 <strong class="mono">1 A</strong> · 过流阈值 <strong class="mono">2 A</strong> · 极对数 <strong class="mono">7</strong> · 校准电压 <strong class="mono">0.6 V</strong> · 校准电流上限 <strong class="mono">0.5 A</strong>
           </div>
           <label class="row small" style="margin-bottom:0.75rem;cursor:pointer">
             <input type="checkbox" checked>
@@ -1396,7 +1402,7 @@ function currentGuideInfo() {
 function renderGuideSidebar() {
   const q = state.search.trim().toLowerCase();
   const match = (s) => !q || s.toLowerCase().includes(q);
-  const doneSim = state.status === 'passed' ? 4 : 3;
+  const doneSim = state.status === 'passed' ? 1 : 0;
 
   return `
     <aside class="sidebar" aria-label="任务目录">
@@ -1413,8 +1419,8 @@ function renderGuideSidebar() {
 
       <div class="progress-inline">
         <div class="row between small">
-          <span>模拟 <strong>${doneSim}/24</strong></span>
-          <span class="muted">实板 0/24</span>
+          <span>模拟通过 <strong>${doneSim}/24</strong></span>
+          <span class="muted">实板通过 0/24</span>
         </div>
         <div class="progress-bar"><div class="progress-fill" style="width:${(doneSim / 24) * 100}%"></div></div>
       </div>
@@ -1425,16 +1431,16 @@ function renderGuideSidebar() {
         ${match('断电检查 下载口 U12 VCC GND') ? `
           <details class="phase" ${state.task === 'aux' || q ? 'open' : ''}>
             <summary><span>01 断电与下载口</span><span class="chev">›</span></summary>
-            <button class="nav-item" data-action="toast" data-msg="断电检查已完成">
-              <span class="mark done">✓</span><span>断电检查</span>
+            <button class="nav-item" data-action="toast" data-msg="断电检查已记录，当前为待补证据（缺批准配置与附件）">
+              <span class="mark pending" title="待补证据">待</span><span>断电检查</span>
             </button>
             <button class="nav-item ${state.task === 'aux' ? 'selected' : ''}" data-guide-task="aux">
-              <span class="mark ${state.task === 'aux' ? 'cur' : 'done'}">${state.task === 'aux' ? '' : '✓'}</span><span>下载口 U12</span>
+              <span class="mark ${state.task === 'aux' ? 'cur' : 'pending'}" ${state.task === 'aux' ? '' : 'title="待补证据"'}>${state.task === 'aux' ? '' : '待'}</span><span>下载口 U12</span>
             </button>
           </details>
         ` : ''}
 
-        ${match('首次供电 DCBUS 5V VCC VCCA VGS C1 C20 C27 C21 C72 电流') ? `
+        ${match('首次供电 DCBUS 5V VCC VCCA VGS C1 C20 C27 C21 C72 电流 Q7 Q8 Q9 Q10 Q11 Q12') ? `
           <details class="phase" ${state.task === 'power' || q ? 'open' : ''}>
             <summary><span>02 首次供电</span><span class="chev">›</span></summary>
             <button class="nav-item ${state.task === 'power' ? 'selected' : ''}" data-guide-task="power">
@@ -1444,10 +1450,22 @@ function renderGuideSidebar() {
               <div class="sub-items">
                 ${Object.values(POWER_MEASURES).filter(pm => match(pm.title + ' ' + pm.net + ' ' + pm.comp)).map((pm, idx) => {
                   const isCur = state.task === 'power' && state.measure === pm.id;
-                  const isDone = idx < 2;
+                  const isPending = idx < 2;
+                  const dotCls = isCur && state.status === 'passed'
+                    ? 'green'
+                    : isCur
+                      ? 'orange'
+                      : isPending
+                        ? 'amber'
+                        : '';
+                  const dotTitle = isCur && state.status === 'passed'
+                    ? '模拟通过（非实板）'
+                    : isPending
+                      ? '已记读数 · 待补证据（候选区域未核对且缺批准容差）'
+                      : '';
                   return `
-                    <button class="sub-item ${isCur ? 'selected' : ''}" data-guide-measure="${pm.id}">
-                      <span class="dot ${isCur ? 'orange' : isDone ? 'green' : ''}"></span>
+                    <button class="sub-item ${isCur ? 'selected' : ''}" data-guide-measure="${pm.id}" ${dotTitle ? `title="${dotTitle}"` : ''}>
+                      <span class="dot ${dotCls}"></span>
                       <span>${pm.title}</span>
                     </button>
                   `;
@@ -1469,7 +1487,7 @@ function renderGuideSidebar() {
           </details>
         ` : ''}
 
-        ${match('PWM 占空比 相电阻 cal.r') ? `
+        ${match('PWM 占空比 Q7 Q8 Q9 Q10 Q11 Q12 相电阻 cal.r') ? `
           <details class="phase" ${['pwm', 'cal_r'].includes(state.task) || q ? 'open' : ''}>
             <summary><span>04 PWM 与标定</span><span class="chev">›</span></summary>
             <button class="nav-item ${state.task === 'pwm' ? 'selected' : ''}" data-guide-task="pwm">
@@ -1503,7 +1521,7 @@ function renderPcbStage(info) {
   const labelRefVb = !onTargetFace || info.kind === 'manual' ? [0, 0, 2800, 2800] : info.view;
 
   let overlay = '';
-  if (onTargetFace) {
+  if (onTargetFace && info.roi) {
     const [rx, ry, rw, rh] = info.roi;
     if (info.kind === 'precise' && info.contacts) {
       overlay += `<rect id="pcb-roi-rect" x="${rx}" y="${ry}" width="${rw}" height="${rh}" rx="8" fill="none" stroke="#D97757" stroke-width="3.5"/>`;
@@ -1572,7 +1590,7 @@ function renderPcbStage(info) {
         <button type="button" class="minimap" data-action="toggle-overview" title="点击切换整板 / 局部" aria-label="切换整板或局部视图">
           <div class="minimap-inner">
             <img src="../assets/hardware_guide/pcb-${state.face}.png" alt="">
-            <span class="minimap-roi" style="left:${info.roi[0] / 28}%;top:${info.roi[1] / 28}%;width:${Math.max(5, info.roi[2] / 28)}%;height:${Math.max(5, info.roi[3] / 28)}%"></span>
+            ${info.roi ? `<span class="minimap-roi" style="left:${info.roi[0] / 28}%;top:${info.roi[1] / 28}%;width:${Math.max(5, info.roi[2] / 28)}%;height:${Math.max(5, info.roi[3] / 28)}%"></span>` : ''}
             <span class="minimap-cam" id="minimap-cam"></span>
           </div>
         </button>
@@ -1612,7 +1630,7 @@ function renderParamsStage() {
               <span class="p-cur mono">板上 ${val}${unit ? ' ' + unit : ''}</span>
             </div>
             <div class="param-input-unit">
-              <input value="${val}" aria-label="${name}" ${disabled ? 'disabled' : ''}>
+              <input value="" placeholder="留空不写" aria-label="${name}" ${disabled ? 'disabled' : ''}>
               <span class="mono">${unit}</span>
             </div>
           </div>
@@ -1672,15 +1690,22 @@ function renderSaveStage() {
 function renderOperationPanel(info) {
   const disabled = ['blocked', 'running', 'unknown'].includes(state.status);
   const statusNotes = {
-    normal: ['neutral', `${info.nominal} · 模拟演练（工程板图未实物核对）`],
+    normal: ['neutral', `${info.nominal} · 模拟演练（未导入批准配置时记录保持待补证据）`],
     blocked: ['amber', '缺少前置通过证据或维护者批准配置，当前仅可查看测点。'],
     running: ['neutral', '正在执行当前单项并等待关桥确认（00:04 / 10.0 s）…'],
-    pending: ['amber', '读数已归档；缺少批准容差或仪表附件，暂记为待补证据。'],
-    failed: ['danger', '读数越限或核对不一致，请断电检查后追加重测。'],
+    pending: ['amber', state.verdict === 'pass' && !state.approvalLoaded
+      ? '读数已归档；缺少维护者批准容差与附件，虽选人工通过仍保持「待补证据」。'
+      : '读数已追加归档，会话评估保持「待补证据」（缺批准容差、附件或实物核对）。'],
+    failed: ['danger', '读数越限或核对不一致，已记为失败并停止后续步骤；请检查后追加重测，不覆盖旧记录。'],
     unknown: ['danger', '输出状态未知锁止：请先切断台架主电源，再用新连接只读核对。'],
-    passed: ['passed', '模拟记录已保存。请手动选择下一测项，系统不会自动连跑。']
+    passed: ['passed', '模拟通过（仅限演练，不构成实板通过）。请手动选择下一测项，系统不会自动连跑。']
   };
   const [tone, noteText] = statusNotes[state.status] || statusNotes.normal;
+  const historyText = state.status === 'passed'
+    ? '000002 · simulation · pass（模拟通过，非实板）\n000001 · simulation · pending-evidence'
+    : state.status === 'failed'
+      ? '000002 · simulation · fail（保留现场，不覆写）\n000001 · simulation · pending-evidence'
+      : '000002 · simulation · pending-evidence\n000001 · simulation · pending-evidence';
 
   return `
     <section class="panel pad op-panel" aria-label="当前项操作">
@@ -1709,6 +1734,17 @@ function renderOperationPanel(info) {
             </div>
           ` : ''}
 
+          ${!info.controlled && state.status !== 'unknown' && state.status !== 'running' ? `
+            <div class="row between small" style="margin-top:0.5rem;gap:0.5rem">
+              <span class="muted">人工判定</span>
+              <select aria-label="人工判定" data-guide-verdict style="flex:1" ${disabled ? 'disabled' : ''}>
+                <option value="pending" ${state.verdict === 'pending' ? 'selected' : ''}>待补证据（默认）</option>
+                <option value="pass" ${state.verdict === 'pass' ? 'selected' : ''}>人工判据通过（仍由会话核验）</option>
+                <option value="fail" ${state.verdict === 'fail' ? 'selected' : ''}>失败 / 已观测越限</option>
+              </select>
+            </div>
+          ` : ''}
+
           <div class="status-note ${tone}">${noteText}</div>
 
           ${state.status === 'unknown' ? `
@@ -1723,7 +1759,7 @@ function renderOperationPanel(info) {
             <div class="row">
               ${info.controlled
                 ? `<button class="primary" style="flex:1" data-set-state="running" ${disabled ? 'disabled' : ''}>${state.task === 'params' ? '写入并核对参数' : state.task === 'save' ? '保存整份 RAM' : '执行单项'}</button>`
-                : `<button class="primary" style="flex:1" data-action="record-pass" ${disabled ? 'disabled' : ''}>${state.status === 'passed' || state.status === 'failed' ? '追加重测' : '记录读数'}</button>`
+                : `<button class="primary" style="flex:1" data-action="record-measurement" ${disabled ? 'disabled' : ''}>${['pending', 'passed', 'failed'].includes(state.status) ? '追加重测' : '追加记录'}</button>`
               }
               <button data-modal="evidence">附件</button>
             </div>
@@ -1734,8 +1770,7 @@ function renderOperationPanel(info) {
 
             <details class="more">
               <summary><span>历史与原始数据</span><span>▸</span></summary>
-              <pre>000002 · simulation · pass
-000001 · simulation · pending</pre>
+              <pre>${historyText}</pre>
             </details>
           </div>
         </div>
@@ -2274,8 +2309,8 @@ function openModal(kind) {
             <label>板卡标识<input value="样机 #03"></label>
             <label>PCB 修订<input value="Board1_1 / PCB1_1"></label>
             <label>装配电机<input value="2804 云台电机 · 7 极对"></label>
-            <label>电源电压设定 (V)<input value="24.0"></label>
-            <label>电源限流设定 (A)<input value="1.0"></label>
+            <label>电源电压设定 (V)<input value="" placeholder="按批准配置填写（勿按 Power_24V 预设）"></label>
+            <label>电源限流设定 (A)<input value="" placeholder="按维护者批准限流填写"></label>
           </div>
           <div class="row between">
             <button data-action="toast" data-msg="选择已有会话目录">打开已有会话…</button>
@@ -2289,10 +2324,12 @@ function openModal(kind) {
       <div class="modal-backdrop" data-close-backdrop>
         <section class="modal-card" role="dialog" aria-modal="true">
           <div class="row between"><h2>维护者批准配置</h2><button class="quiet" data-close-modal>×</button></div>
-          <p class="small secondary" style="margin:0.65rem 0 0.9rem">当前未导入批准文件，实板带电动作保持阻塞。</p>
+          <p class="small secondary" style="margin:0.65rem 0 0.9rem">${state.approvalLoaded
+            ? '已载入模拟演练批准配置（仅用于演练模拟通过流程，不适用于实板会话）。'
+            : '当前未导入批准文件（空示例不放行），实板带电动作保持阻塞；缺批准容差时，读数记录即使选人工通过也保持「待补证据」。'}</p>
           <div class="row" style="justify-content:flex-end">
             <button data-close-modal>关闭</button>
-            <button class="primary" data-close-modal>选择批准 JSON…</button>
+            <button class="${state.approvalLoaded ? '' : 'primary'}" data-action="toggle-sim-approval">${state.approvalLoaded ? '清除批准配置' : '载入模拟演练批准'}</button>
           </div>
         </section>
       </div>
@@ -2321,8 +2358,8 @@ function openModal(kind) {
 // ==================== 原型切换底栏 ====================
 function renderProtoBar() {
   const states = [
-    ['normal', '正常'], ['blocked', '阻塞'], ['running', '执行中'],
-    ['pending', '待补证据'], ['failed', '失败'], ['unknown', '输出未知'], ['passed', '通过']
+    ['normal', '待准备'], ['blocked', '阻塞'], ['running', '执行中'],
+    ['pending', '待补证据'], ['failed', '失败'], ['unknown', '输出未知'], ['passed', '模拟通过（非实板）']
   ];
   const ratios = [
     ['16:10', '比例：16:10'],
@@ -2704,7 +2741,17 @@ document.addEventListener('click', (e) => {
       boardAnim.playOnce = true;
       updateState({ overview: false });
       break;
-    case 'record-pass': updateState({ status: 'passed' }); break;
+    case 'record-measurement':
+      if (state.verdict === 'fail') updateState({ status: 'failed' });
+      else if (state.verdict === 'pass' && state.approvalLoaded) updateState({ status: 'passed' });
+      else updateState({ status: 'pending' });
+      break;
+    case 'toggle-sim-approval':
+      state.approvalLoaded = !state.approvalLoaded;
+      document.getElementById('modal').innerHTML = '';
+      render();
+      showToast(state.approvalLoaded ? '已载入模拟演练批准（仅限模拟）' : '已清除批准配置');
+      break;
     case 'retest': updateState({ status: 'normal' }); break;
     case 'do-recover': updateState({ status: 'normal' }); break;
     case 'wizard-next': updateState({ wizardStep: Math.min(4, state.wizardStep + 1) }); break;
@@ -2721,6 +2768,7 @@ document.addEventListener('change', (e) => {
   else if (t.hasAttribute('data-wave-action')) updateState({ waveAction: t.value });
   else if (t.hasAttribute('data-wave-fft')) updateState({ waveFft: t.value === '1' });
   else if (t.hasAttribute('data-guide-purpose')) updateState({ purpose: t.value });
+  else if (t.hasAttribute('data-guide-verdict')) updateState({ verdict: t.value });
   else if (t.hasAttribute('data-proto-page')) updateState({ page: t.value });
   else if (t.hasAttribute('data-proto-ratio')) updateState({ ratio: t.value });
   else if (t.hasAttribute('data-proto-state')) updateState({ status: t.value });
