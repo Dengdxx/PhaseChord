@@ -2380,6 +2380,8 @@
         ],
         "parameter_keys": [
           "current_bandwidth_hz",
+          "phase_resistance_ohm",
+          "phase_inductance_h",
           "current_limit_a",
           "trip_current_a",
           "pwm_hz"
@@ -2407,6 +2409,8 @@
       ],
       "parameter_keys": [
         "current_bandwidth_hz",
+        "phase_resistance_ohm",
+        "phase_inductance_h",
         "current_limit_a",
         "trip_current_a",
         "pwm_hz"

@@ -500,6 +500,8 @@ void currentDirectionEvidence() {
   const auto* task = catalog.task("current.step");
   Board board;
   board.parameters["pwm_hz"] = 20000;
+  board.parameters["phase_resistance_ohm"] = .1;
+  board.parameters["phase_inductance_h"] = .001;
   auto c = context(board);
   c.parameters["pwm_hz"] = 20000;
   auto qualified = c.approvals.value("power.entry").toObject();
@@ -570,6 +572,20 @@ void currentDirectionEvidence() {
   append("negative", -.1);
   require(session.evaluate(task->id).state == guide::State::Pass,
           "two separate signs complete step task");
+  const auto calibrated = session.context();
+  for (const auto& key : {"phase_resistance_ohm", "phase_inductance_h"}) {
+    auto changed = calibrated;
+    changed.parameters[key] = calibrated.parameters[key].toDouble() * 2;
+    require(session.updateContext(changed, &error), "update calibrated value");
+    require(session.evaluateMeasurement(task->id, "positive").state !=
+                    guide::State::Pass &&
+                session.evaluateMeasurement(task->id, "negative").state !=
+                    guide::State::Pass,
+            "changed calibrated R/L must invalidate current-step evidence");
+    require(session.updateContext(calibrated, &error) &&
+                session.evaluate(task->id).state == guide::State::Pass,
+            "restoring the verified R/L preserves the original evidence");
+  }
 }
 void savedConfigurationVerification() {
   auto catalog = leafCatalog("config.save");

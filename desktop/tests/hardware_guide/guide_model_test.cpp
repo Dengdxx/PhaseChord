@@ -703,6 +703,36 @@ void SessionSelectiveInvalidationAndMissingApproval() {
   Require(!offline.isEmpty(),
           "missing approval still allows offline measurement records");
 }
+void SessionMissingBoundParameters() {
+  auto catalog = ModelCatalog();
+  auto context = ModelContext();
+  // 旧会话可能未采集新增绑定键，双方都缺失不能视作数值一致。
+  context.parameters.remove("current_limit_a");
+  QTemporaryDir directory;
+  guide::Session session(catalog);
+  QString error;
+  Require(session.create(directory.path(), context, &error),
+          "create legacy missing-parameter context");
+  CompletePassive(session);
+  session.confirmPreparation("pwm.single-duty", {"fixture"}, {"ready"});
+  session.setReadback(Ready(context));
+  const auto attempt = session.startAttempt("pwm.single-duty", {}, &error);
+  Require(!attempt.isEmpty(), "append legacy controlled evidence");
+  Attachment(session, attempt);
+  for (const auto& id : {"a", "b"})
+    Require(session.appendEvidence(
+                Record(context, attempt, "pwm.single-duty", id), &error),
+            "append legacy measurement");
+  guide::ExecutionRecord end;
+  end.success = true;
+  end.stop_confirmed = true;
+  end.boundary = Ready(context);
+  Require(session.finishAttempt(attempt, end, &error),
+          "finish legacy controlled evidence");
+  Require(session.evaluateMeasurement("pwm.single-duty", "a").state ==
+              guide::State::PendingEvidence,
+          "missing bound parameters cannot satisfy evidence applicability");
+}
 void SessionCancellationAndInterruptedStart() {
   auto catalog = ModelCatalog();
   QTemporaryDir directory;
@@ -1013,6 +1043,7 @@ int main(int argc, char** argv) {
   SessionComparisonEvidence();
   SessionEvidenceSafetyCases();
   SessionSelectiveInvalidationAndMissingApproval();
+  SessionMissingBoundParameters();
   SessionCancellationAndInterruptedStart();
   SessionManualSourceAndContactRestrictions();
   SessionDeviceFileAnalysisWithoutProbe();
