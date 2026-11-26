@@ -758,6 +758,8 @@ body.capture .proto-bar { display: none; }
 .workbench-frame[data-ratio="narrow"] .probe-strip,
 .workbench-frame[data-ratio="narrow"] .form-grid { grid-template-columns: minmax(0, 1fr); }
 .workbench-frame[data-ratio="narrow"] .guide-grid { flex: none; }
+.workbench-frame[data-ratio="narrow"] .guide-grid > .sidebar,
+.workbench-frame[data-ratio="narrow"] .guide-grid > .op-panel { grid-row: auto; grid-column: auto; }
 .workbench-frame[data-ratio="narrow"] .pcb-canvas { flex: none; }
 .workbench-frame[data-ratio="narrow"] .pcb-canvas svg { height: 21rem; }
 .workbench-frame[data-ratio="narrow"] .wave-main-svg { height: 16rem; }
@@ -1910,23 +1912,29 @@ function applySavedAppearanceToRoot() {
   root.setProperty('--primary-hover', mixHex(primary, '#000000', 0.12));
 }
 
-function renderAppearancePage() {
-  const labels = ['1  窗口背景', '2  面板背景', '3  文字颜色', '4  强调色'];
-  const activeIdx = state.appActive;
-  const activeHsv = state.appHsv[activeIdx];
-  const fullValHex = hsvToHex(activeHsv.h, activeHsv.s, 1);
-  const valInt = Math.round(activeHsv.v * 255);
-  const ramp = state.appTones[activeIdx];
+function getAppearanceFeedback() {
+  const [dBg, dSurf, dTxt] = state.appDraft;
+  return (contrastRatio(dTxt, dBg) < 4.5 || contrastRatio(dTxt, dSurf) < 4.5)
+    ? '文字与背景对比度不足 4.5:1，请调整后再应用。'
+    : '';
+}
 
+function renderToneStripItems(ramp) {
+  return [0, 1, 2, 3, 4, 5, 6].map((tIdx) => {
+    const tCol = toneAt(ramp.base, tIdx);
+    const step = tIdx - 3;
+    const tip = (step === 0 ? '原色 ' : step < 0 ? `浅色 ${-step} ` : `深色 ${step} `) + tCol;
+    return `
+      <button class="tone-btn" data-app-tone="${tIdx}" title="${tip}"
+        style="background:${tCol};color:${inkOn(tCol)};border-color:${tIdx === ramp.sel ? 'var(--accent)' : 'var(--line-strong)'}">
+        ${tIdx === ramp.sel ? '✓' : ''}
+      </button>
+    `;
+  }).join('');
+}
+
+function renderAppearanceLivePreview() {
   const [dBg, dSurf, dTxt, dAcc] = state.appDraft;
-  const cWin = contrastRatio(dTxt, dBg);
-  const cSurf = contrastRatio(dTxt, dSurf);
-  let feedback = '';
-  if (cWin < 4.5 || cSurf < 4.5) feedback = '文字与背景对比度不足 4.5:1，请调整后再应用。';
-
-  const hasChanges = state.appDraft.some((c, i) => c !== state.appSaved[i]);
-  const notDefault = state.appDraft.some((c, i) => c !== DEFAULT_APPEARANCE[i]);
-
   const pLine = mixHex(dSurf, dTxt, 0.14);
   const pHeader = mixHex(dSurf, dTxt, 0.05);
   const pSel = mixHex(dSurf, dAcc, 0.18);
@@ -1938,74 +1946,7 @@ function renderAppearancePage() {
   const pGrid = mixHex(dSurf, dTxt, 0.09);
 
   return `
-    <div class="page">
-      <div class="appearance-grid">
-        <section class="panel appearance-controls">
-          <div class="row between" style="margin-bottom:0.45rem">
-            <h2>界面配色</h2>
-            <div class="row" style="gap:0.4rem">
-              <button data-app-random>随机</button>
-              ${state.appHarmony === 'custom' ? `<button class="check-toggle ${state.appLinkHues ? 'active' : ''}" data-app-link>联动色相</button>` : ''}
-            </div>
-          </div>
-
-          <div class="row" style="margin-bottom:0.45rem;gap:0.65rem">
-            <label for="harmony-select" class="small" style="white-space:nowrap">色彩和谐</label>
-            <select id="harmony-select" data-app-harmony style="flex:1">
-              ${HARMONY_RULES.map(([k, name]) => `<option value="${k}" ${state.appHarmony === k ? 'selected' : ''}>${name}</option>`).join('')}
-            </select>
-          </div>
-
-          <div style="display:grid;gap:0.32rem;margin-bottom:0.45rem">
-            ${labels.map((lbl, idx) => `
-              <div class="swatch-row">
-                <span>${lbl}</span>
-                <button class="swatch-btn ${idx === activeIdx ? 'active' : ''}" data-app-select="${idx}" aria-label="选择${lbl}">
-                  <span class="swatch-inner" style="background:${state.appDraft[idx]}"></span>
-                </button>
-                <input class="mono" value="${state.appDraft[idx]}" data-app-hex="${idx}" aria-label="${lbl}色值">
-              </div>
-            `).join('')}
-          </div>
-
-          <div class="picker-spectrum">
-            <div class="tone-strip" role="group" aria-label="色阶">
-              ${[0, 1, 2, 3, 4, 5, 6].map((tIdx) => {
-                const tCol = toneAt(ramp.base, tIdx);
-                const step = tIdx - 3;
-                const tip = (step === 0 ? '原色 ' : step < 0 ? `浅色 ${-step} ` : `深色 ${step} `) + tCol;
-                return `
-                  <button class="tone-btn" data-app-tone="${tIdx}" title="${tip}"
-                    style="background:${tCol};color:${inkOn(tCol)};border-color:${tIdx === ramp.sel ? 'var(--accent)' : 'var(--line-strong)'}">
-                    ${tIdx === ramp.sel ? '✓' : ''}
-                  </button>
-                `;
-              }).join('')}
-            </div>
-            <canvas id="appearance-wheel" class="wheel-canvas" width="486" height="486" aria-label="配色色轮"></canvas>
-          </div>
-
-          <div class="value-row">
-            <label for="app-value-slider">明度</label>
-            <input id="app-value-slider" class="value-slider" type="range" min="0" max="255" value="${valInt}" data-app-value
-              style="background:linear-gradient(to right, #000000, ${fullValHex})">
-          </div>
-
-          ${feedback ? `<div class="status-note danger" style="margin:0.45rem 0 0">${feedback}</div>` : ''}
-
-          <div class="palette-strip">
-            ${state.appDraft.map(c => `<span style="background:${c}"></span>`).join('')}
-          </div>
-
-          <div class="row appearance-actions">
-            <button data-app-reset ${notDefault ? '' : 'disabled'}>恢复默认</button>
-            <span style="flex:1"></span>
-            <button data-app-undo ${hasChanges ? '' : 'disabled'}>撤销更改</button>
-            <button class="primary" data-app-apply ${hasChanges && !feedback ? '' : 'disabled'}>应用</button>
-          </div>
-        </section>
-
-        <section class="live-preview-root" style="background:${dBg};color:${dTxt};border-color:${pLine}">
+        <section id="app-live-preview" class="live-preview-root" style="background:${dBg};color:${dTxt};border-color:${pLine}">
           <div class="row between">
             <h2 style="color:${dTxt}">实时预览</h2>
             <button style="background:${pPrimary};border-color:${pPrimary};color:#FFFFFF;font-weight:600" tabindex="-1">刷新状态</button>
@@ -2055,9 +1996,140 @@ function renderAppearancePage() {
             </svg>
           </div>
         </section>
+  `;
+}
+
+function renderAppearancePage() {
+  const labels = ['1  窗口背景', '2  面板背景', '3  文字颜色', '4  强调色'];
+  const activeIdx = state.appActive;
+  const activeHsv = state.appHsv[activeIdx];
+  const fullValHex = hsvToHex(activeHsv.h, activeHsv.s, 1);
+  const valInt = Math.round(activeHsv.v * 255);
+  const ramp = state.appTones[activeIdx];
+  const feedback = getAppearanceFeedback();
+
+  const hasChanges = state.appDraft.some((c, i) => c !== state.appSaved[i]);
+  const notDefault = state.appDraft.some((c, i) => c !== DEFAULT_APPEARANCE[i]);
+
+  return `
+    <div class="page">
+      <div class="appearance-grid">
+        <section class="panel appearance-controls">
+          <div class="row between" style="margin-bottom:0.45rem">
+            <h2>界面配色</h2>
+            <div class="row" style="gap:0.4rem">
+              <button data-app-random>随机</button>
+              <button class="check-toggle ${state.appLinkHues ? 'active' : ''}" data-app-link${state.appHarmony === 'custom' ? '' : ' style="display:none"'}>联动色相</button>
+            </div>
+          </div>
+
+          <div class="row" style="margin-bottom:0.45rem;gap:0.65rem">
+            <label for="harmony-select" class="small" style="white-space:nowrap">色彩和谐</label>
+            <select id="harmony-select" data-app-harmony style="flex:1">
+              ${HARMONY_RULES.map(([k, name]) => `<option value="${k}" ${state.appHarmony === k ? 'selected' : ''}>${name}</option>`).join('')}
+            </select>
+          </div>
+
+          <div style="display:grid;gap:0.32rem;margin-bottom:0.45rem">
+            ${labels.map((lbl, idx) => `
+              <div class="swatch-row">
+                <span>${lbl}</span>
+                <button class="swatch-btn ${idx === activeIdx ? 'active' : ''}" data-app-select="${idx}" aria-label="选择${lbl}">
+                  <span class="swatch-inner" style="background:${state.appDraft[idx]}"></span>
+                </button>
+                <input class="mono" value="${state.appDraft[idx]}" data-app-hex="${idx}" aria-label="${lbl}色值">
+              </div>
+            `).join('')}
+          </div>
+
+          <div class="picker-spectrum">
+            <div id="app-tone-strip" class="tone-strip" role="group" aria-label="色阶">
+              ${renderToneStripItems(ramp)}
+            </div>
+            <canvas id="appearance-wheel" class="wheel-canvas" width="486" height="486" aria-label="配色色轮"></canvas>
+          </div>
+
+          <div class="value-row">
+            <label for="app-value-slider">明度</label>
+            <input id="app-value-slider" class="value-slider" type="range" min="0" max="255" value="${valInt}" data-app-value
+              style="background:linear-gradient(to right, #000000, ${fullValHex})">
+          </div>
+
+          <div id="app-feedback" class="status-note danger" style="margin:0.45rem 0 0${feedback ? '' : ';display:none'}">${feedback}</div>
+
+          <div id="app-palette-strip" class="palette-strip">
+            ${state.appDraft.map(c => `<span style="background:${c}"></span>`).join('')}
+          </div>
+
+          <div class="row appearance-actions">
+            <button data-app-reset ${notDefault ? '' : 'disabled'}>恢复默认</button>
+            <span style="flex:1"></span>
+            <button data-app-undo ${hasChanges ? '' : 'disabled'}>撤销更改</button>
+            <button class="primary" data-app-apply ${hasChanges && !feedback ? '' : 'disabled'}>应用</button>
+          </div>
+        </section>
+
+        ${renderAppearanceLivePreview()}
       </div>
     </div>
   `;
+}
+
+// 拖拽明度滑块时保留 input 节点原地更新，避免重渲染中断指针捕获
+function updateAppearanceInPlace() {
+  const activeIdx = state.appActive;
+  const activeHsv = state.appHsv[activeIdx];
+  const fullValHex = hsvToHex(activeHsv.h, activeHsv.s, 1);
+  const feedback = getAppearanceFeedback();
+  const hasChanges = state.appDraft.some((c, i) => c !== state.appSaved[i]);
+  const notDefault = state.appDraft.some((c, i) => c !== DEFAULT_APPEARANCE[i]);
+
+  const harmonySelect = document.getElementById('harmony-select');
+  if (harmonySelect) harmonySelect.value = state.appHarmony;
+
+  const linkBtn = document.querySelector('[data-app-link]');
+  if (linkBtn) {
+    linkBtn.style.display = state.appHarmony === 'custom' ? '' : 'none';
+    linkBtn.classList.toggle('active', state.appLinkHues);
+  }
+
+  for (let i = 0; i < 4; i++) {
+    const swatch = document.querySelector(`[data-app-select="${i}"] .swatch-inner`);
+    if (swatch) swatch.style.background = state.appDraft[i];
+    const hexInput = document.querySelector(`[data-app-hex="${i}"]`);
+    if (hexInput && document.activeElement !== hexInput) hexInput.value = state.appDraft[i];
+  }
+
+  const toneStrip = document.getElementById('app-tone-strip');
+  if (toneStrip) toneStrip.innerHTML = renderToneStripItems(state.appTones[activeIdx]);
+
+  const slider = document.getElementById('app-value-slider');
+  if (slider) slider.style.background = `linear-gradient(to right, #000000, ${fullValHex})`;
+
+  const fbEl = document.getElementById('app-feedback');
+  if (fbEl) {
+    fbEl.textContent = feedback;
+    fbEl.style.display = feedback ? '' : 'none';
+  }
+
+  const strip = document.getElementById('app-palette-strip');
+  if (strip) {
+    const spans = strip.querySelectorAll('span');
+    state.appDraft.forEach((c, i) => { if (spans[i]) spans[i].style.background = c; });
+  }
+
+  const resetBtn = document.querySelector('[data-app-reset]');
+  if (resetBtn) resetBtn.disabled = !notDefault;
+  const undoBtn = document.querySelector('[data-app-undo]');
+  if (undoBtn) undoBtn.disabled = !hasChanges;
+  const applyBtn = document.querySelector('[data-app-apply]');
+  if (applyBtn) applyBtn.disabled = !(hasChanges && !feedback);
+
+  const preview = document.getElementById('app-live-preview');
+  if (preview) preview.outerHTML = renderAppearanceLivePreview();
+
+  drawAppearanceWheel();
+  syncLayoutMetrics();
 }
 
 let wheelSpectrumCache = null;
@@ -2563,7 +2635,9 @@ document.addEventListener('click', (e) => {
 
   if (btn.dataset.nav) { updateState({ page: btn.dataset.nav }); return; }
   if (btn.dataset.jumpGuide) {
-    updateState({ page: 'guide', purpose: 'diagnose', task: btn.dataset.jumpGuide, reasonHint: btn.dataset.reason || '', status: 'normal' });
+    const patch = { page: 'guide', purpose: 'diagnose', task: btn.dataset.jumpGuide, reasonHint: btn.dataset.reason || '' };
+    if (state.status !== 'unknown') patch.status = 'normal';
+    updateState(patch);
     return;
   }
   if (btn.dataset.diagView) { updateState({ diagView: btn.dataset.diagView }); return; }
@@ -2675,9 +2749,7 @@ document.addEventListener('input', (e) => {
     state.appDraft[idx] = hex;
     state.appTones[idx] = { base: hex, sel: 3 };
     state.appHarmony = 'custom';
-    render();
-    const slider = document.getElementById('app-value-slider');
-    if (slider) slider.focus();
+    updateAppearanceInPlace();
     return;
   }
   if (e.target.hasAttribute('data-guide-search')) {
