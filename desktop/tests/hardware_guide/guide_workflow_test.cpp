@@ -479,10 +479,14 @@ void executionLimits() {
   for (const auto& call : board.calls)
     require(!call.startsWith("set "),
             "unapproved parameter reached the device");
-  for (const auto& field : {"valid", "unit", "supply", "measurement",
+  for (const auto& field : {"valid", "corrective", "unit", "supply", "measurement",
                             "mechanical", "missing-boundary"}) {
     ConfigurationBoard fixture;
     auto candidate = current;
+    if (field == QString("corrective")) {
+      fixture.config.position_kp = 2;
+      candidate.parameters["position_kp"] = 2;
+    }
     auto approved = candidate.approvals["power.entry"].toObject();
     auto boundary = approved["execution_limits"].toObject();
     if (field == QString("unit")) {
@@ -505,7 +509,9 @@ void executionLimits() {
     QString error;
     require(session.create(output.path() + "/session", candidate, &error),
             "execution-boundary session fixture");
-    session.setReadback(prepared.readback);
+    auto currentReadback = prepared.readback;
+    currentReadback["parameters"] = candidate.parameters;
+    session.setReadback(currentReadback);
     QStringList manual;
     for (const auto& value : task->prepare["manual"].toArray())
       manual << value.toString();
@@ -516,7 +522,7 @@ void executionLimits() {
         guide::ExecutionOrigin::Gui);
     planned.confirmed = true;
     const auto observed = guide::run(planned, fixture, cancel);
-    const bool valid = field == QString("valid");
+    const bool valid = field == QString("valid") || field == QString("corrective");
     require(observed.success == valid &&
                 session.evaluate(task->id).action_permitted == valid,
             "same typed execution boundary must govern Session and executor");

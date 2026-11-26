@@ -230,9 +230,10 @@ QString executionApprovalError(const ExecutionRequest& request,
     keys.append(limit["parameters"].toObject().keys());
   keys.removeDuplicates();
   for (const auto& key : keys) {
-    const auto value = editing && values.contains(key) ? values.value(key)
-                                                       : parameters.value(key);
-    if (value.isUndefined()) return "缺本次参数读回：" + key;
+    const bool structural = editing && values.isEmpty() && command.isEmpty();
+    const auto value = structural ? QJsonValue(QJsonValue::Undefined)
+                      : editing && values.contains(key) ? values.value(key) : parameters.value(key);
+    if (!structural && value.isUndefined()) return "缺本次参数读回：" + key;
     error = quantity("parameters", key, parameterUnit(key), value);
     if (!error.isEmpty()) return error;
   }
