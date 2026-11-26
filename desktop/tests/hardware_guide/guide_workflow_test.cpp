@@ -935,8 +935,9 @@ void currentDirectionEvidence() {
   require(session.evaluate(task->id).state == guide::State::Pass,
           "two separate signs complete step task");
   const auto calibrated = session.context();
-  for (const auto& key : {"phase_resistance_ohm", "phase_inductance_h",
-                          "direction", "electrical_offset_rad", "iq_slew_a_s"}) {
+  for (const auto& key :
+       {"phase_resistance_ohm", "phase_inductance_h", "direction",
+        "electrical_offset_rad", "iq_slew_a_s"}) {
     auto changed = calibrated;
     changed.parameters[key] = key == QString("direction")
                                   ? -calibrated.parameters[key].toDouble()

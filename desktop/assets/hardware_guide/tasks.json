@@ -2644,6 +2644,8 @@
         ],
         "parameter_keys": [
           "position_kp",
+          "position_ki",
+          "position_kd",
           "torque_constant_nm_per_a"
         ],
         "sources": [
@@ -2670,6 +2672,8 @@
       ],
       "parameter_keys": [
         "position_kp",
+        "position_ki",
+        "position_kd",
         "torque_constant_nm_per_a"
       ],
       "conclusions": [
@@ -2754,6 +2758,8 @@
         ],
         "parameter_keys": [
           "position_kp",
+          "position_ki",
+          "position_kd",
           "velocity_limit_turns_s"
         ],
         "sources": [
@@ -2780,6 +2786,8 @@
       ],
       "parameter_keys": [
         "position_kp",
+        "position_ki",
+        "position_kd",
         "velocity_limit_turns_s"
       ],
       "conclusions": [

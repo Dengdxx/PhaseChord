@@ -966,6 +966,74 @@ void SessionAcceptanceAcrossBenches() {
           "latest failed measurement must not fall back to prior qualified "
           "evidence");
 }
+void SessionPositionGains() {
+  for (const auto& id : {"position.hold", "position.small-move"}) {
+    auto document = Resource("tasks.json");
+    QJsonArray tasks;
+    for (const auto& value : document["tasks"].toArray()) {
+      auto task = value.toObject();
+      if (task["id"] != id) continue;
+      // 裁剪执行和依赖，仅隔离验证记录的真实参数绑定，不产生运动。
+      task["kind"] = "passive";
+      task["action"] = QJsonObject{};
+      task["requires"] = QJsonArray{};
+      task["requires_any"] = QJsonArray{};
+      auto criteria = task["criteria"].toObject();
+      for (const auto& key : criteria.keys()) {
+        auto criterion = criteria[key].toObject();
+        criterion["kind"] = "manual";
+        criteria[key] = criterion;
+      }
+      task["criteria"] = criteria;
+      tasks.append(task);
+    }
+    document["tasks"] = tasks;
+    guide::Catalog catalog;
+    Require(catalog.load(Resource("guide.json"), Resource("components.json"),
+                         document),
+            "position binding catalog");
+    const auto* task = catalog.task(id);
+    auto context = ModelContext(false);
+    for (const auto& key : task->parameter_keys) context.parameters[key] = 1;
+    context.parameters["position_ki"] = 1;
+    context.parameters["position_kd"] = 1;
+    context.approvals["protection.entry"] = context.approvals.value("sample");
+    for (const auto& m : task->measurements)
+      context.approvals
+          [task->criteria[m.criterion].toObject()["approval_key"].toString()] =
+          context.approvals.value("sample");
+    QTemporaryDir directory;
+    guide::Session session(catalog);
+    QString error;
+    Require(session.create(directory.path(), context, &error),
+            "position binding session");
+    const auto attempt = session.startAttempt(id, {}, &error);
+    Attachment(session, attempt);
+    for (const auto& m : task->measurements) {
+      auto r = Record(context, attempt, id, m.id);
+      r.unit = m.unit;
+      r.approval_key =
+          task->criteria[m.criterion].toObject()["approval_key"].toString();
+      Require(session.appendEvidence(r, &error),
+              "record position controller fixture");
+    }
+    FinishPassive(session, attempt);
+    Require(session.evaluate(id).state == guide::State::Pass,
+            "initial position controller applies");
+    for (const auto& key : {"position_ki", "position_kd"}) {
+      auto changed = context;
+      changed.parameters[key] = 2;
+      Require(session.updateContext(changed, &error) &&
+                  session.evaluate(id).state != guide::State::Pass,
+              "changing effective integral or derivative gains invalidates "
+              "position verification");
+      Require(session.updateContext(context, &error) &&
+                  session.evaluate(id).state == guide::State::Pass,
+              "restoring verified PID gains reuses the original unchanged "
+              "evidence");
+    }
+  }
+}
 void SessionProtectionParameters() {
   auto document = Resource("tasks.json");
   QJsonArray tasks;
@@ -1474,6 +1542,7 @@ int main(int argc, char** argv) {
   SessionMissingBoundParameters();
   SessionSwapAdmission();
   SessionProtectionParameters();
+  SessionPositionGains();
   SessionAcceptanceAcrossBenches();
   SessionCancellationAndInterruptedStart();
   SessionManualSourceAndContactRestrictions();
