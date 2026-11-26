@@ -748,6 +748,148 @@ void SessionMissingBoundParameters() {
               guide::State::PendingEvidence,
           "missing bound parameters cannot satisfy evidence applicability");
 }
+void SessionAcceptanceAcrossBenches() {
+  auto document = Resource("tasks.json");
+  QJsonArray tasks;
+  for (const auto& value : document["tasks"].toArray()) {
+    auto task = value.toObject();
+    if (!QStringList{"power.sequence", "sense.gain", "cal.rl-reference"}
+             .contains(task["id"].toString()))
+      continue;
+    task["requires"] = QJsonArray{};
+    auto measurements = task["measurements"].toArray();
+    for (qsizetype i = 0; i < measurements.size(); ++i) {
+      auto measurement = measurements[i].toObject();
+      measurement["related_tasks"] = QJsonArray{};
+      measurements[i] = measurement;
+    }
+    task["measurements"] = measurements;
+    tasks.append(task);
+  }
+  auto dependency = tasks.first().toObject();
+  dependency["id"] = "acceptance.prerequisite";
+  dependency["conclusions"] = QJsonArray{};
+  for (qsizetype i = 0; i < tasks.size(); ++i) {
+    auto task = tasks[i].toObject();
+    if (task["id"] == "cal.rl-reference") {
+      task["requires"] = QJsonArray{"acceptance.prerequisite"};
+      tasks[i] = task;
+    }
+  }
+  tasks.append(dependency);
+  document["tasks"] = tasks;
+  guide::Catalog catalog;
+  Require(catalog.load(Resource("guide.json"), Resource("components.json"),
+                       document),
+          "multi-bench acceptance catalog");
+  auto context = ModelContext(false);
+  context.assembly["phase_wiring"] = "fixture-phase-order";
+  context.approvals["protection.entry"] = context.approvals.value("sample");
+  for (const auto& task : catalog.tasks())
+    for (const auto& m : task.measurements)
+      context.approvals
+          [task.criteria[m.criterion].toObject()["approval_key"].toString()] =
+          context.approvals.value("sample");
+  QTemporaryDir directory;
+  guide::Session session(catalog);
+  QString error;
+  Require(session.create(directory.path(), context, &error),
+          "multi-bench session");
+  const auto recordTask = [&](const guide::Task& task, bool failed = false) {
+    const auto attempt = session.startAttempt(task.id, {}, &error);
+    Attachment(session, attempt);
+    for (const auto& m : task.measurements) {
+      auto record = Record(session.context(), attempt, task.id, m.id);
+      record.unit = m.unit;
+      record.approval_key =
+          task.criteria[m.criterion].toObject()["approval_key"].toString();
+      if (failed) record.verdict = "fail";
+      Require(session.appendEvidence(record, &error),
+              "append qualified bench fixture");
+    }
+    FinishPassive(session, attempt);
+  };
+  for (const auto& task : catalog.tasks()) {
+    context.mechanical = {{"fixture", "fixture-" + task.bench["id"].toString()},
+                          {"bench_id", task.bench["id"]},
+                          {"phases_connected", task.bench["id"] == "locked"}};
+    context.supply["test_condition"] = task.bench["id"];
+    Require(session.updateContext(context, &error),
+            "switch to the task's measured bench");
+    recordTask(task);
+  }
+  Require(session.conclusion("acceptance").hardware_pass,
+          "same-board firmware acceptance must aggregate distinct qualified "
+          "benches");
+  auto live = context;
+  live.mechanical = {{"bench_id", "free"}, {"fixture", "current-live-fixture"}};
+  live.supply["test_condition"] = "current-live-supply";
+  Require(session.updateContext(live, &error) &&
+              session.conclusion("acceptance").hardware_pass &&
+              session.evaluate("cal.rl-reference").state != guide::State::Pass,
+          "historical acceptance does not replace current task conditions");
+  guide::Session restored(catalog);
+  Require(
+      restored.load(directory.path(), &error) &&
+          restored.conclusion("acceptance").hardware_pass,
+      "multi-bench conclusion survives reopening without rewriting records");
+  auto dependencyContext = live;
+  dependencyContext.mechanical = {{"bench_id", "phases-open"},
+                                  {"fixture", "dependency-fixture"}};
+  Require(session.updateContext(dependencyContext, &error),
+          "retest a separate prerequisite");
+  recordTask(*catalog.task("acceptance.prerequisite"), true);
+  Require(
+      session.updateContext(live, &error) &&
+          !session.conclusion("acceptance").complete,
+      "qualified target records cannot bypass the latest prerequisite failure");
+  Require(session.updateContext(dependencyContext, &error),
+          "repeat prerequisite explicitly");
+  recordTask(*catalog.task("acceptance.prerequisite"));
+  Require(session.updateContext(live, &error) &&
+              session.conclusion("acceptance").complete,
+          "new qualified prerequisite restores the conclusion without "
+          "rewriting targets");
+  for (const auto& field : {"uid", "pcb", "firmware", "motor", "encoder",
+                            "phase_wiring", "approval"}) {
+    auto changed = live;
+    const QString key = field;
+    if (key == "uid")
+      changed.uid = "other-board";
+    else if (key == "pcb")
+      changed.pcb_revision = "other-pcb";
+    else if (key == "firmware")
+      changed.firmware = "other-firmware";
+    else if (key == "approval")
+      changed.approvals.remove("power.sequence.result");
+    else
+      changed.assembly[key] = "other-assembly";
+    Require(
+        session.updateContext(changed, &error) &&
+            !session.conclusion("acceptance").complete,
+        "cross-bench aggregation retains identity and approval applicability");
+  }
+  for (const bool missing : {false, true}) {
+    auto unqualified = live;
+    unqualified.mechanical = {{"bench_id", "free"}, {"fixture", "wrong-bench"}};
+    if (missing) unqualified.mechanical.remove("bench_id");
+    Require(session.updateContext(unqualified, &error),
+            "record wrong or missing bench");
+    recordTask(*catalog.task("cal.rl-reference"));
+    Require(
+        !session.conclusion("acceptance").complete,
+        "wrong or missing bench identity cannot be upgraded by aggregation");
+  }
+  auto qualified = context;
+  qualified.mechanical["bench_id"] = "locked";
+  Require(session.updateContext(qualified, &error),
+          "return to qualified bench");
+  recordTask(*catalog.task("cal.rl-reference"), true);
+  Require(session.updateContext(live, &error) &&
+              !session.conclusion("acceptance").complete,
+          "latest failed measurement must not fall back to prior qualified "
+          "evidence");
+}
 void SessionProtectionParameters() {
   auto document = Resource("tasks.json");
   QJsonArray tasks;
@@ -830,6 +972,7 @@ void SessionSwapAdmission() {
                        document),
           "swap admission catalog fixture");
   auto context = ModelContext(false);
+  context.approvals["protection.entry"] = context.approvals.value("sample");
   for (const auto& task : catalog.tasks())
     for (const auto& measurement : task.measurements)
       context.approvals[task.criteria[measurement.criterion]
@@ -841,6 +984,9 @@ void SessionSwapAdmission() {
   Require(session.create(directory.path(), context, &error),
           "swap admission fixture is not an actual board verification");
   for (const auto& task : catalog.tasks()) {
+    context.mechanical["bench_id"] = task.bench["id"];
+    Require(session.updateContext(context, &error),
+            "register the original measured bench");
     const auto attempt = session.startAttempt(task.id, {}, &error);
     Require(!attempt.isEmpty(), "start original acceptance evidence");
     Attachment(session, attempt);
@@ -1222,6 +1368,8 @@ int main(int argc, char** argv) {
       SessionSwapAdmission();
     else if (name == "--protection")
       SessionProtectionParameters();
+    else if (name == "--acceptance")
+      SessionAcceptanceAcrossBenches();
     else
       Require(false, "unknown model test case");
     return 0;
@@ -1244,6 +1392,7 @@ int main(int argc, char** argv) {
   SessionMissingBoundParameters();
   SessionSwapAdmission();
   SessionProtectionParameters();
+  SessionAcceptanceAcrossBenches();
   SessionCancellationAndInterruptedStart();
   SessionManualSourceAndContactRestrictions();
   SessionDeviceFileAnalysisWithoutProbe();

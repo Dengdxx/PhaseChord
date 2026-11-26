@@ -138,9 +138,10 @@ class Session {
   Evaluation evaluateMeasurement(const QString& task_id,
                                  const QString& measurement_id) const;
   QStringList nextTasks(const QString& scope = {}) const;
-  /** 汇总结论；board-acceptance 独立核验板卡电气证据。
+  /** 汇总结论；acceptance 按各测项的已测工况归集当前装配证据。
+   * board-acceptance 独立核验板卡电气证据，不要求新电机已验收。
    * 调用方仍须用 evaluate() 核对当次准入，本结论不授予动作许可。
-   * 缺证据、条件变化或输出未知时未完成；模拟不构成硬件通过。
+   * 缺证据/验收工况、身份或相关配置变化、输出未知时未完成；模拟不构成硬件通过。
    */
   Conclusion conclusion(const QString& mode) const;
   const Context& context() const;
@@ -162,6 +163,7 @@ class Session {
   bool recovered(const QString& attempt_id) const;
   Context evidenceContext(const Attempt& attempt, const Task& task) const;
   bool compatible(const Context& recorded, const Task& task) const;
+  bool measuredTaskPassed(const Task& task, bool fullAcceptance) const;
   Evaluation evaluateTask(const Task& task, QSet<QString>& visiting) const;
   Evaluation measurementEvidence(
       const Task& task, const Measurement& measurement,

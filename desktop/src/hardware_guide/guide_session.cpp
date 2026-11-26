@@ -1401,6 +1401,51 @@ QStringList Session::nextTasks(const QString& scope) const {
   }
   return result;
 }
+bool Session::measuredTaskPassed(const Task& task, bool fullAcceptance) const {
+  // 目录已校验引用和依赖环；按各节点的最新记录核对，不绕过前置失败。
+  if (fullAcceptance) {
+    for (const auto& id : task.requires)
+      if (!measuredTaskPassed(*catalog_.task(id), true)) return false;
+    if (!task.requires_any.isEmpty()) {
+      bool passed = false;
+      for (const auto& id : task.requires_any)
+        passed = passed || measuredTaskPassed(*catalog_.task(id), true);
+      if (!passed) return false;
+    }
+  }
+  for (const auto& measurement : task.measurements) {
+    const Attempt* latest = nullptr;
+    for (auto it = attempts_.crbegin(); it != attempts_.crend(); ++it)
+      if (it->task_id == task.id && (it->measurement_id.isEmpty() ||
+                                     it->measurement_id == measurement.id)) {
+        latest = &*it;
+        break;
+      }
+    if (!latest) return false;
+    auto measured_context = context_;
+    if (fullAcceptance) {
+      const auto bench = task.bench["id"].toString();
+      if (bench.isEmpty() ||
+          latest->context.mechanical.value("bench_id") != bench)
+        return false;
+      measured_context.supply = latest->context.supply;
+    }
+    if (!fullAcceptance || task.conclusions.contains("board-acceptance"))
+      measured_context.assembly.insert("motor",
+                                       latest->context.assembly.value("motor"));
+    measured_context.mechanical = latest->context.mechanical;
+    for (const auto& key : Strings(task.prepare["approval"])) {
+      const auto approval = context_.approvals.value(key).toObject();
+      if (!Approved(approval) ||
+          context_.approvals.value(key) != latest->context.approvals.value(key))
+        return false;
+    }
+    if (measurementEvidence(task, measurement, latest, &measured_context)
+            .state != State::Pass)
+      return false;
+  }
+  return true;
+}
 Conclusion Session::conclusion(const QString& mode) const {
   Conclusion result;
   result.mode = mode;
@@ -1408,39 +1453,10 @@ Conclusion Session::conclusion(const QString& mode) const {
   for (const auto& task : catalog_.tasks())
     if (task.conclusions.contains(mode)) {
       any = true;
-      bool passed = true;
-      if (mode == "board-acceptance") {
-        // 仅复用板卡电气证据；不授予新电机动作许可。
-        for (const auto& measurement : task.measurements) {
-          const Attempt* latest = nullptr;
-          for (auto it = attempts_.crbegin(); it != attempts_.crend(); ++it)
-            if (it->task_id == task.id &&
-                (it->measurement_id.isEmpty() ||
-                 it->measurement_id == measurement.id)) {
-              latest = &*it;
-              break;
-            }
-          if (!latest) {
-            passed = false;
-            continue;
-          }
-          auto board_context = context_;
-          board_context.assembly.insert(
-              "motor", latest->context.assembly.value("motor"));
-          board_context.mechanical = latest->context.mechanical;
-          for (const auto& key : Strings(task.prepare["approval"])) {
-            const auto approval = context_.approvals.value(key).toObject();
-            if (!Approved(approval) || context_.approvals.value(key) !=
-                                           latest->context.approvals.value(key))
-              passed = false;
-          }
-          if (measurementEvidence(task, measurement, latest, &board_context)
-                  .state != State::Pass)
-            passed = false;
-        }
-      } else {
-        passed = evaluate(task.id).state == State::Pass;
-      }
+      const bool passed = mode == "acceptance" ? measuredTaskPassed(task, true)
+                          : mode == "board-acceptance"
+                              ? measuredTaskPassed(task, false)
+                              : evaluate(task.id).state == State::Pass;
       if (!passed) result.outstanding_tasks.append(task.id);
     }
   result.complete = any && result.outstanding_tasks.isEmpty() && !unknown_;
