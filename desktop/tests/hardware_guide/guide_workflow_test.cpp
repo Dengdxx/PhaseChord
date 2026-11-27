@@ -745,15 +745,29 @@ void trajectoryAndParameterOrder() {
   require(preparation.success &&
               preparation.device_conditions.contains("trajectory-configured"),
           "actual positive velocity and acceleration configure trajectory");
+  board.config.inertia_kg_m2 = .001f;
+  board.config.friction_positive_nm = .02f;
+  board.config.friction_negative_nm = .03f;
+  board.config.friction_blend_turns_s = .04f;
+  board.config.inductance_feedforward_enabled = 1;
+  board.config.back_emf_feedforward_enabled = 0;
   const auto movement =
       guide::inspectTask(*builtIn.task("position.small-move"), c, board);
-  const auto limits = movement.context.parameters;
-  require(movement.success &&
-              limits["trajectory_velocity_turns_s"].isDouble() &&
-              limits["trajectory_accel_turns_s2"].isDouble() &&
-              float(limits["trajectory_velocity_turns_s"].toDouble()) == .2f &&
-              float(limits["trajectory_accel_turns_s2"].toDouble()) == 1,
-          "small-move preflight must capture effective trajectory limits");
+  const QJsonObject expected{{"trajectory_velocity_turns_s", .2},
+                             {"trajectory_accel_turns_s2", 1},
+                             {"inertia_kg_m2", .001},
+                             {"friction_positive_nm", .02},
+                             {"friction_negative_nm", .03},
+                             {"friction_blend_turns_s", .04},
+                             {"inductance_feedforward_enabled", 1},
+                             {"back_emf_feedforward_enabled", 0}};
+  for (auto it = expected.begin(); it != expected.end(); ++it) {
+    const auto value = movement.context.parameters.value(it.key());
+    require(movement.success && value.isDouble() &&
+                float(value.toDouble()) == float(it.value().toDouble()),
+            qPrintable(
+                QString("small-move preflight must capture %1").arg(it.key())));
+  }
   ConfigurationBoard positionBoard;
   positionBoard.config.position_ki = 1;
   positionBoard.config.position_integral_limit_nm = .1f;
@@ -1044,6 +1058,9 @@ void currentDirectionEvidence() {
   board.parameters["resistance_feedforward_enabled"] = 0;
   board.parameters["deadtime_comp_v"] = .01;
   board.parameters["deadtime_blend_a"] = .1;
+  board.parameters["min_duty"] = .02;
+  board.parameters["cogging_enabled"] = 1;
+  board.parameters["cogging_scale_a"] = .05;
   const auto inspected = guide::inspectTask(*task, c, board);
   const auto sampling = inspected.context.parameters;
   require(
@@ -1059,6 +1076,11 @@ void currentDirectionEvidence() {
           float(sampling["deadtime_blend_a"].toDouble()) == .1f,
       "current-step preflight must capture effective gains, feedforward and "
       "deadtime compensation parameters");
+  require(
+      inspected.success && float(sampling["min_duty"].toDouble()) == .02f &&
+          sampling["cogging_enabled"].toInt() == 1 &&
+          float(sampling["cogging_scale_a"].toDouble()) == .05f,
+      "current-step preflight must capture the PWM limit and cogging settings");
   c = inspected.context;
   guide_fixture::approveExecution(c);
   c.parameters["pwm_hz"] = 20000;
@@ -1140,13 +1162,15 @@ void currentDirectionEvidence() {
   require(session.evaluate(task->id).state == guide::State::Pass,
           "two separate signs complete step task");
   const auto calibrated = session.context();
-  for (const auto& key : {"phase_resistance_ohm", "phase_inductance_h",
-                          "direction", "electrical_offset_rad", "iq_slew_a_s",
-                          "gain_a", "gain_b", "resistance_feedforward_enabled",
-                          "deadtime_comp_v", "deadtime_blend_a"}) {
+  for (const auto& key :
+       {"phase_resistance_ohm", "phase_inductance_h", "direction",
+        "electrical_offset_rad", "iq_slew_a_s", "gain_a", "gain_b",
+        "resistance_feedforward_enabled", "deadtime_comp_v", "deadtime_blend_a",
+        "min_duty", "cogging_enabled", "cogging_scale_a"}) {
     auto changed = calibrated;
-    if (key == QString("resistance_feedforward_enabled"))
-      changed.parameters[key] = 1;
+    if (key == QString("resistance_feedforward_enabled") ||
+        key == QString("cogging_enabled"))
+      changed.parameters[key] = 1 - calibrated.parameters[key].toInt();
     else
       changed.parameters[key] = key == QString("direction")
                                     ? -calibrated.parameters[key].toDouble()

@@ -1018,10 +1018,18 @@ void SessionPositionGains() {
     context.parameters["position_ki"] = 1;
     context.parameters["position_kd"] = 1;
     context.parameters["position_integral_limit_nm"] = 0;
-    if (id == QString("position.small-move")) {
-      context.parameters["trajectory_velocity_turns_s"] = .2;
-      context.parameters["trajectory_accel_turns_s2"] = .4;
-    }
+    const QJsonObject motion_parameters{{"trajectory_velocity_turns_s", .2},
+                                        {"trajectory_accel_turns_s2", .4},
+                                        {"inertia_kg_m2", .001},
+                                        {"friction_positive_nm", .02},
+                                        {"friction_negative_nm", .03},
+                                        {"friction_blend_turns_s", .04},
+                                        {"inductance_feedforward_enabled", 0},
+                                        {"back_emf_feedforward_enabled", 0}};
+    if (id == QString("position.small-move"))
+      for (auto it = motion_parameters.begin(); it != motion_parameters.end();
+           ++it)
+        context.parameters[it.key()] = it.value();
     context.approvals["protection.entry"] = context.approvals.value("sample");
     for (const auto& m : task->measurements)
       context.approvals
@@ -1061,19 +1069,23 @@ void SessionPositionGains() {
               "unchanged evidence");
     }
     if (id == QString("position.small-move")) {
-      for (const auto& key :
-           {"trajectory_velocity_turns_s", "trajectory_accel_turns_s2"}) {
+      for (auto it = motion_parameters.begin(); it != motion_parameters.end();
+           ++it) {
         auto changed = context;
-        changed.parameters[key] = context.parameters[key].toDouble() * 2;
+        const double before = it.value().toDouble();
+        changed.parameters[it.key()] = before == 0 ? 1 : before * 2;
         Require(
             session.updateContext(changed, &error) &&
-                session.evaluate(id).state != guide::State::Pass,
+                session.evaluate(id).state != guide::State::Pass &&
+                !session.conclusion("position").complete,
             qPrintable(
                 QString("changed %1 must invalidate small-move verification")
-                    .arg(key)));
-        Require(session.updateContext(context, &error) &&
-                    session.evaluate(id).state == guide::State::Pass,
-                "restoring verified trajectory reuses the original evidence");
+                    .arg(it.key())));
+        Require(
+            session.updateContext(context, &error) &&
+                session.evaluate(id).state == guide::State::Pass &&
+                session.conclusion("position").complete,
+            "restoring verified motion settings reuses the original evidence");
       }
     }
   }

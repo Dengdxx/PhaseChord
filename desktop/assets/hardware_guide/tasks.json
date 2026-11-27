@@ -2423,6 +2423,9 @@
           "resistance_feedforward_enabled",
           "deadtime_comp_v",
           "deadtime_blend_a",
+          "min_duty",
+          "cogging_enabled",
+          "cogging_scale_a",
           "gain_a",
           "gain_b",
           "current_limit_a",
@@ -2460,6 +2463,9 @@
         "resistance_feedforward_enabled",
         "deadtime_comp_v",
         "deadtime_blend_a",
+        "min_duty",
+        "cogging_enabled",
+        "cogging_scale_a",
         "gain_a",
         "gain_b",
         "current_limit_a",
@@ -2778,7 +2784,13 @@
           "position_integral_limit_nm",
           "velocity_limit_turns_s",
           "trajectory_velocity_turns_s",
-          "trajectory_accel_turns_s2"
+          "trajectory_accel_turns_s2",
+          "inductance_feedforward_enabled",
+          "back_emf_feedforward_enabled",
+          "inertia_kg_m2",
+          "friction_positive_nm",
+          "friction_negative_nm",
+          "friction_blend_turns_s"
         ],
         "sources": [
           "simulation",
@@ -2809,7 +2821,13 @@
         "position_integral_limit_nm",
         "velocity_limit_turns_s",
         "trajectory_velocity_turns_s",
-        "trajectory_accel_turns_s2"
+        "trajectory_accel_turns_s2",
+        "inductance_feedforward_enabled",
+        "back_emf_feedforward_enabled",
+        "inertia_kg_m2",
+        "friction_positive_nm",
+        "friction_negative_nm",
+        "friction_blend_turns_s"
       ],
       "conclusions": [
         "position"
