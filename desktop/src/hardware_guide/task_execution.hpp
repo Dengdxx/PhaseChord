@@ -1,0 +1,89 @@
+/** @file task_execution.hpp
+ *  @brief 无界面的单项台架执行请求、安全边界与结果。
+ */
+
+#pragma once
+
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QStringList>
+#include <atomic>
+#include <functional>
+
+namespace bench {
+class Console;
+}
+
+namespace guide {
+
+// GUI 只允许写入向导的 14 个 RAM 键；CLI 可执行算法参数的显式计划。
+enum class ExecutionOrigin { Gui, Cli };
+
+struct ExecutionRequest {
+  QString task;
+  QString trial;
+  // 使用 bench profile 的下划线键；cal 的 kind、fault 的 fault 和
+  // parameters/recover 的 values 也在此处。
+  QJsonObject options;
+  QJsonObject profile;
+  QString board_uid;
+  // 预检捕获的构建身份；实板副作用前须与本连接 info 的提交/构建类型一致。
+  QString firmware;
+  QString assembly;
+  // 本次外部供电实测和人工机械工况；不能用 RAM 配置冒充实物数据。
+  QJsonObject supply;
+  QJsonObject mechanical;
+  // 操作者刚核对的 RAM
+  // 读回；执行器在副作用前重新比对，不把人工确认当成设备读回。
+  QJsonObject parameters;
+  QString source = QStringLiteral("device");
+  ExecutionOrigin origin = ExecutionOrigin::Gui;
+  // 批准含 id、来源、版本、证据及本次执行的带单位边界。
+  // 执行器核对范围与工况数据，不鉴定操作者或验证实物台架。
+  // CLI 专家声明不能代替执行边界或目录型实板准入。
+  QJsonArray approval_conditions;
+  bool confirmed = false;
+  // 调用前须指定不存在的 attempt 目录；开始与副作用计划先写入 execution.json。
+  QString directory;
+  double max_duration_s = 30;
+};
+
+struct ExecutionResult {
+  // 执行结束不等于实板通过；result.json 可能仍为
+  // pending，目录/会话须核验测量与依赖。
+  bool success = false;
+  bool cancelled = false;
+  bool stop_confirmed = false;
+  bool output_unknown = false;
+  QString source;
+  QString board_uid;
+  QString message;
+  QStringList artifacts;
+  QJsonObject parameters;
+  QJsonObject execution;
+};
+
+/** 查询单项是否允许由 GUI 请求执行；不代替准备、参数白名单或实板准入。
+ * 未知单项及仅 CLI 的算法使能/PWM 频率动作返回 false。 */
+bool guiSupportsTrial(const QString& trial);
+
+/** 独占已打开的串口执行一个叶动作，不打开串口、不自动开始下一项。
+ *  调用方须在传输所属后台线程执行，保持 cancel 有效，并核对当前台架与批准条件。
+ *  progress
+ * 同步报告状态；拒绝、取消、超时与失步通过结果返回。失步后不把迟到应答当停机证据。
+ *  此严格入口不采用旧 P0–P6/cal/iq-step CLI
+ * 的旧固件适配；旧记录不得自动升级为新实板结论。
+ */
+ExecutionResult run(
+    const ExecutionRequest& request, bench::Console& console,
+    const std::atomic_bool& cancel,
+    const std::function<void(const QJsonObject&)>& progress = {});
+
+/** 演练一次结构化请求；不访问实板、不生成配置备份或实板通过。
+ *  cancel 须覆盖调用过程；失败通过结果返回，所有产物明确标记 simulation。
+ */
+ExecutionResult simulate(
+    const ExecutionRequest& request, const std::atomic_bool& cancel,
+    const std::function<void(const QJsonObject&)>& progress = {});
+
+}  // namespace guide

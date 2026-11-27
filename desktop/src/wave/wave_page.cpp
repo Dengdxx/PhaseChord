@@ -53,7 +53,7 @@
 using namespace Qt::StringLiterals;
 
 namespace {
-const QColor kChannelUnitColor("#716456");
+const QColor kChannelUnitColor("#66645c");
 constexpr double kLiveWindowSeconds = 5;
 constexpr int kDefaultLiveSamples = 12001;
 constexpr int kMaxLiveSamples = 1000000;
@@ -939,13 +939,14 @@ WavePage::WavePage(QWidget* parent, QSettings* settings) : QWidget(parent), stat
   views->addWidget(s.plot);
   views->addWidget(s.xy_plot);
   views->addWidget(s.analysis);
-  views->setStretchFactor(0, 3);
-  views->setStretchFactor(1, 3);
-  views->setStretchFactor(2, 2);
+  views->setStretchFactor(0, 72);
+  views->setStretchFactor(1, 72);
+  views->setStretchFactor(2, 28);
   splitter->addWidget(views);
-  splitter->setStretchFactor(1, 1);
+  splitter->setStretchFactor(0, 18);
+  splitter->setStretchFactor(1, 82);
   splitter->setHandleWidth(10);
-  splitter->setSizes({202, 900});
+  splitter->setSizes({216, 984});
   layout->addWidget(splitter, 1);
   // 勾选变化只增删通道，保留当前缩放窗口和游标；切换动作才会复位视图。
   connect(s.channels, &QListWidget::itemChanged, this, [this] { state_->refreshPlot(false); });
@@ -1087,8 +1088,8 @@ void WavePage::hideEvent(QHideEvent* event) {
 
 void WavePage::setAppearance(const AppearanceTheme& theme) {
   auto& s = *state_;
-  const QColor background = theme.semanticBackground(QColor("#fff0ed"), theme.surface());
-  const QColor ink = theme.semanticInk(QColor("#a12626"), background);
+  const QColor background = theme.statusDangerBg();
+  const QColor ink = theme.statusDangerInk();
   s.error->setStyleSheet(u"color: %1; background: %2; padding: 8px;"_s.arg(ink.name(), background.name()));
   s.channel_delegate->setAppearance(theme);
   s.channels->viewport()->update();

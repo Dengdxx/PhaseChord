@@ -47,7 +47,7 @@
 | `wave/` | 录波数据、实时帧解析、导出、绘制与分析页 | `tests/wave/` |
 | `device/` | GUI 的串口诊断与实时会话 | 无独立测试目录 |
 | `commissioning/` | 校零与测阻任务及向导面板 | `tests/commissioning/` |
-| `hardware_guide/` | 离线板图与测点播放 | `tests/hardware_guide/` |
+| `hardware_guide/` | 共用任务/场景/证据会话、执行桥接及板图引导页 | `tests/hardware_guide/` |
 | `cli/` | 命令入口、配置工作流、台架阶段和机械辨识 | `tests/cli/` |
 | `shell/` | 窗口框架和窗口按钮 | 现有 GUI 入口检查 |
 
@@ -57,9 +57,10 @@
 
 - `assets/appearance/`：QSS 和 XPM；`assets/workbench.manifest`：Windows 程序清单。
 - `assets/wave/`：程序内置的模型录波 CSV。
-- `assets/hardware_guide/`：测点配置、元件对应表和板图 PNG。
+- `assets/hardware_guide/`：任务目录、空批准示例、原测点配置、元件对应表和板图 PNG。[任务与证据契约](test-task-format.md)
 - `assets/bench/`：程序内置的中文诊断提示。
 - `examples/`：可复制修改的台架配置示例；程序也嵌入同一份示例。
+- `prototype/workbench.html`：独立可运行的工作台交互与比例原型，复用 `assets/hardware_guide/` 板图，不参与构建或打包。
 
 磁盘目录不决定 Qt 资源 URI。CMake 的资源别名保留 `:/art/…`、`:/wave-demo.csv`、`:/hardware-guide/assets/…`、`:/ready-hints.zh.json` 和 `:/bench-profile.example.json` 等现有路径。调整素材位置时同步资源清单，不改这些运行时引用。
 

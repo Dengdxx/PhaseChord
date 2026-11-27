@@ -16,16 +16,17 @@ using namespace Qt::StringLiterals;
 
 namespace {
 
-constexpr auto kDefaultBackground = "#f5f1e9";
-constexpr auto kDefaultSurface = "#fffcf7";
-constexpr auto kDefaultText = "#34302a";
-constexpr auto kDefaultAccent = "#a44e2b";
-constexpr auto kDefaultBanner = "#fffaf2";
-constexpr auto kDefaultBannerLine = "#d9cebd";
-constexpr auto kDefaultSummary = "#efe3cf";
-constexpr auto kDefaultDetail = "#f5eee3";
-constexpr auto kDefaultSelection = "#f6e7d4";
-constexpr auto kDefaultPrimary = "#965032";
+constexpr auto kDefaultBackground = "#faf9f5";
+constexpr auto kDefaultSurface = "#fffefb";
+constexpr auto kDefaultText = "#141413";
+constexpr auto kDefaultAccent = "#d97757";
+constexpr auto kDefaultBanner = "#fffefb";
+constexpr auto kDefaultBannerLine = "#e2e0d6";
+constexpr auto kDefaultSummary = "#f2f0e8";
+constexpr auto kDefaultDetail = "#f2f0e8";
+constexpr auto kDefaultSubtle = "#f2f0e8";
+constexpr auto kDefaultSelection = "#e8e6dc";
+constexpr auto kDefaultPrimary = "#ba5332";
 constexpr double kTextContrast = 4.5;
 constexpr double kIndicatorContrast = 3.0;
 
@@ -59,12 +60,38 @@ QColor Readable(const QColor& ink, const QColor& background, double ratio = kTex
   const QColor target = ContrastingInk(background);
   double low = 0;
   double high = 1;
-  for (int i = 0; i < 8; ++i) {
+  for (int i = 0; i < 12; ++i) {
     const double middle = (low + high) / 2;
     if (Contrast(Mix(ink, target, middle), background) >= ratio) { high = middle; }
     else { low = middle; }
   }
-  return Mix(ink, target, high);
+  const QColor candidate = Mix(ink, target, high);
+  return Contrast(candidate, background) >= ratio ? candidate : target;
+}
+
+QColor ReadableOn(const QColor& ink, const QColor& fallback, const QColor& first_bg,
+                  const QColor& second_bg, double ratio = kTextContrast) {
+  if (Contrast(ink, first_bg) >= ratio && Contrast(ink, second_bg) >= ratio) { return ink; }
+  if (Contrast(fallback, first_bg) >= ratio && Contrast(fallback, second_bg) >= ratio) {
+    double low = 0;
+    double high = 1;
+    for (int i = 0; i < 12; ++i) {
+      const double middle = (low + high) / 2;
+      const QColor probe = Mix(ink, fallback, middle);
+      if (Contrast(probe, first_bg) >= ratio && Contrast(probe, second_bg) >= ratio) {
+        high = middle;
+      } else {
+        low = middle;
+      }
+    }
+    const QColor candidate = Mix(ink, fallback, high);
+    if (Contrast(candidate, first_bg) >= ratio && Contrast(candidate, second_bg) >= ratio) {
+      return candidate;
+    }
+    return fallback;
+  }
+  const QColor single = Readable(ink, second_bg, ratio);
+  return Contrast(single, first_bg) >= ratio ? single : fallback;
 }
 
 QColor TintSurface(const QColor& background, const QColor& ink, double fraction) {
@@ -183,22 +210,22 @@ QColor AppearanceTheme::detailBackground() const {
 }
 
 QColor AppearanceTheme::plotCanvas() const {
-  return overrides_.surface.isValid() ? Mix(surface(), text(), 0.025) : QColor("#fffaf1");
+  return overrides_.surface.isValid() ? Mix(surface(), text(), 0.025) : QColor("#fcfbf7");
 }
 
 QColor AppearanceTheme::plotGrid() const {
   return overrides_.surface.isValid() || overrides_.text.isValid()
-      ? Mix(plotCanvas(), text(), 0.16) : QColor("#e7decd");
+      ? Mix(plotCanvas(), text(), 0.16) : QColor("#e6e4db");
 }
 
 QColor AppearanceTheme::panelText(const QColor& default_color) const {
   return overrides_.surface.isValid() || overrides_.text.isValid()
-      ? Readable(text(), surface()) : default_color;
+      ? Readable(text(), surface()) : Readable(default_color, surface());
 }
 
 QColor AppearanceTheme::panelMuted(const QColor& default_color) const {
   return overrides_.surface.isValid() || overrides_.text.isValid()
-      ? Readable(Mix(text(), surface(), 0.28), surface()) : default_color;
+      ? Readable(Mix(text(), surface(), 0.28), surface()) : Readable(default_color, surface());
 }
 
 QColor AppearanceTheme::selectionBackground() const {
@@ -208,15 +235,56 @@ QColor AppearanceTheme::selectionBackground() const {
 
 QColor AppearanceTheme::selectionText(const QColor& default_color) const {
   return overrides_.surface.isValid() || overrides_.text.isValid() || overrides_.accent.isValid()
-      ? Readable(text(), selectionBackground()) : default_color;
+      ? Readable(text(), selectionBackground()) : Readable(default_color, selectionBackground());
 }
 
 QColor AppearanceTheme::semanticInk(const QColor& default_color, const QColor& background, double ratio) const {
-  return isDefault() ? default_color : Readable(default_color, background, ratio);
+  return Readable(default_color, background, ratio);
 }
 
 QColor AppearanceTheme::semanticBackground(const QColor& default_color, const QColor& surface) const {
   return overrides_.surface.isValid() ? Mix(surface, default_color, 0.16) : default_color;
+}
+
+QColor AppearanceTheme::subtleBackground() const {
+  return overrides_.surface.isValid() || overrides_.background.isValid() || overrides_.text.isValid()
+      ? TintSurface(surface(), text(), 0.045) : QColor(kDefaultSubtle);
+}
+
+QColor AppearanceTheme::statusSuccessBg() const {
+  return semanticBackground(QColor("#ecf1e6"), surface());
+}
+
+QColor AppearanceTheme::statusSuccessInk() const {
+  return semanticInk(QColor("#3e5632"), statusSuccessBg());
+}
+
+QColor AppearanceTheme::statusWarningBg() const {
+  return semanticBackground(QColor("#f7efe2"), surface());
+}
+
+QColor AppearanceTheme::statusWarningBorder() const {
+  return isDefault() ? QColor("#e2ceaf") : Mix(statusWarningBg(), statusWarningInk(), 0.35);
+}
+
+QColor AppearanceTheme::statusWarningInk() const {
+  return semanticInk(QColor("#86572d"), statusWarningBg());
+}
+
+QColor AppearanceTheme::statusDangerBg() const {
+  return semanticBackground(QColor("#f9eae6"), surface());
+}
+
+QColor AppearanceTheme::statusDangerBorder() const {
+  return isDefault() ? QColor("#e3bbb2") : Mix(statusDangerBg(), statusDangerInk(), 0.35);
+}
+
+QColor AppearanceTheme::statusDangerInk() const {
+  return semanticInk(QColor("#a13a32"), statusDangerBg());
+}
+
+double AppearanceTheme::contrastRatio(const QColor& first, const QColor& second) {
+  return Contrast(first, second);
 }
 
 enum class AppearanceTheme::Kind {
@@ -224,7 +292,8 @@ enum class AppearanceTheme::Kind {
   Banner, Summary, SummaryText, SummaryMuted, Detail, DetailText, Line, ControlLine, TabHover,
   Hover, Pressed, Focus, AccentLine, AccentText, AccentPanelText, AccentSummaryText, AccentFill,
   AccentOutline, AccentHover, OnAccent, DisabledSurface, DisabledLine, DisabledText, Selection,
-  SelectionText, AlternateSurface, InsetSurface, InsetText
+  SelectionText, AlternateSurface, InsetSurface, InsetText,
+  Subtle, SuccessBg, SuccessInk, WarningBg, WarningBorder, WarningInk, DangerBg, DangerBorder, DangerInk
 };
 
 QColor AppearanceTheme::roleColor(Kind kind, const QColor& original) const {
@@ -251,9 +320,11 @@ QColor AppearanceTheme::roleColor(Kind kind, const QColor& original) const {
     case Kind::BannerMuted: return page_changed || banner_changed ? against(banner, 0.28) : original;
     case Kind::PanelText: return panelText(original);
     case Kind::Muted: {
-      if (!page_changed && !panel_changed) { return original; }
+      if (!page_changed && !panel_changed) {
+        return ReadableOn(original, QColor(kDefaultText), background(), panel);
+      }
       const auto muted = panelMuted(original);
-      return Contrast(muted, background()) >= kTextContrast ? muted : ink;
+      return ReadableOn(muted, ink, background(), panel);
     }
     case Kind::HeaderText: return panel_changed ? against(TintSurface(panel, ink, 0.035), 0.28) : original;
     case Kind::Banner: return banner_changed ? banner : original;
@@ -296,6 +367,15 @@ QColor AppearanceTheme::roleColor(Kind kind, const QColor& original) const {
     case Kind::AlternateSurface: return panel_changed ? TintSurface(panel, ink, 0.035) : original;
     case Kind::InsetSurface: return panel_changed ? TintSurface(panel, ink, 0.055) : original;
     case Kind::InsetText: return panel_changed ? against(TintSurface(panel, ink, 0.055)) : original;
+    case Kind::Subtle: return subtleBackground();
+    case Kind::SuccessBg: return statusSuccessBg();
+    case Kind::SuccessInk: return statusSuccessInk();
+    case Kind::WarningBg: return statusWarningBg();
+    case Kind::WarningBorder: return statusWarningBorder();
+    case Kind::WarningInk: return statusWarningInk();
+    case Kind::DangerBg: return statusDangerBg();
+    case Kind::DangerBorder: return statusDangerBorder();
+    case Kind::DangerInk: return statusDangerInk();
   }
   return original;
 }

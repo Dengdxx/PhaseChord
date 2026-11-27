@@ -20,17 +20,17 @@
     }
   },
   "animation": {
-    "duration_ms": 6100,
+    "duration_ms": 1120,
     "focus_padding": 1.25,
     "phases": {
-      "highlight_end": 0.1,
-      "locate_end": 0.18,
-      "zoom_start": 0.18,
-      "zoom_end": 0.51,
-      "black_start": 0.53,
-      "black_end": 0.69,
-      "red_start": 0.72,
-      "red_end": 0.88
+      "highlight_end": 0.12,
+      "locate_end": 0.16,
+      "zoom_start": 0.16,
+      "zoom_end": 0.56,
+      "black_start": 0.56,
+      "black_end": 0.72,
+      "red_start": 0.66,
+      "red_end": 0.94
     }
   },
   "tests": [

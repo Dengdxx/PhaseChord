@@ -45,6 +45,18 @@ class AppearanceTheme {
   // 语义色保留原有色相。自定义主题下必要时调亮或调暗，使其与实际底色可辨。
   QColor semanticInk(const QColor& default_color, const QColor& background, double ratio = 4.5) const;
   QColor semanticBackground(const QColor& default_color, const QColor& surface) const;
+  // 浅底区块与三档语义状态配色（在自定义与中等灰度主题下保持 >= 4.5:1 文字对比度）。
+  QColor subtleBackground() const;
+  QColor statusSuccessBg() const;
+  QColor statusSuccessInk() const;
+  QColor statusWarningBg() const;
+  QColor statusWarningBorder() const;
+  QColor statusWarningInk() const;
+  QColor statusDangerBg() const;
+  QColor statusDangerBorder() const;
+  QColor statusDangerInk() const;
+  // 计算两种不透明颜色间的 WCAG 相对亮度对比度。
+  static double contrastRatio(const QColor& first, const QColor& second);
 
   // 用已解析的颜色展开 Qt 资源中的工作台样式表。
   QString styleSheet() const;

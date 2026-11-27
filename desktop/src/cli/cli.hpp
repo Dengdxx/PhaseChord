@@ -39,6 +39,11 @@ double value(const Row& row, const QString& key);
 bool flag(const Row& row, const QString& key);
 // 9 位有效数字、小数点固定为 .（不受区域设置影响），用于把数值拼进固件 ASCII 命令。
 QString decimal(double n);
+/** 比较固件 RAM 的 float32 数值，而不是使用硬件容差。
+ *  actual/expected 须来自数值读回或已发送的十进制请求；非有限值或 float32
+ * 溢出返回 false。
+ */
+bool sameRamValue(double actual, double expected);
 // 读取顶层为 JSON 对象的文件。打开失败、解析失败或顶层类型不符时抛异常，消息包含路径。
 Row loadJson(const QString& path);
 // 将对象写入 JSON 文件；默认以 QSaveFile 原子替换，exclusive 为真时仅允许新建。
@@ -79,7 +84,7 @@ class Console {
   // 尽力写出 estop。返回 true 仅表示命令已写出，关桥状态须另行确认。
   virtual bool emergencyStop();
   // 从下一次命令交换开始收集串口录波样本。调用前须结束上一轮采集。
-  void beginTraceStream();
+  virtual void beginTraceStream();
   // 停止收集并转移此前命令交换读到的样本。调用方负责先停板端流。
   virtual Rows takeTraceStream();
 
