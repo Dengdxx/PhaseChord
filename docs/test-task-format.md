@@ -106,7 +106,7 @@ PWM 录波的 `begin` 表示已观察到 PWM 模式及符合命令的三相占�
 
 自动判据须关联实际执行终态和原始 `result.json`；手填 `pass` 不是软件验证。`link.identify` 的只读身份与静态关桥检查不要求该动作未产生的录波间隔或事件覆盖；通过仍须有原始软件检查、执行终态和批准依据，不能据此证明时钟、保护时序或峰值。板源文件分析不强求外部探头，但也不能升级为独立保护时序或峰值验收。
 
-电流阶跃证据绑定当次实际读回的相电阻 `phase_resistance_ohm`、相电感 `phase_inductance_h`、方向 `direction`、电角偏置 `electrical_offset_rad`、有效电流指令斜率 `iq_slew_a_s`、两相电流采样增益 `gain_a`、`gain_b`（A/count）及相关控制参数；R/L、换相、阶跃/斜坡配置或采样增益改变（含极性反转）后须重新验证阶跃，不能沿用旧增益或旧电角估计下的结果。旧记录缺少新增绑定参数时仍为待补证据。位置保持与小幅运动还绑定实际 `position_ki`、`position_kd` 和 `position_integral_limit_nm`（N*m）；调整积分/微分增益或积分限幅后旧验证失效，预检须重新读取，原运行参数继续记录完整 PID 设置。积分限幅为 0 是合法的禁用积分配置；`position_ki` 非零时，将限幅从 0 改为正值会启用积分，须重新验证。小幅运动另绑定实际轨迹速度 `trajectory_velocity_turns_s` 和加速度 `trajectory_accel_turns_s2`；预检读取这两项，修改任一限制后须重新验证小幅运动，原运行参数继续保留轨迹设置。
+电流阶跃证据绑定当次实际读回的相电阻 `phase_resistance_ohm`、相电感 `phase_inductance_h`、方向 `direction`、电角偏置 `electrical_offset_rad`、有效电流指令斜率 `iq_slew_a_s`、电阻前馈开关 `resistance_feedforward_enabled`、两相电流采样增益 `gain_a`、`gain_b`（A/count）及相关控制参数；R/L、换相、阶跃/斜坡配置、电阻前馈开关或采样增益改变（含极性反转）后须重新验证阶跃，不能沿用旧控制配置或旧电角估计下的结果。旧记录缺少新增绑定参数时仍为待补证据。位置保持与小幅运动还绑定实际 `position_ki`、`position_kd` 和 `position_integral_limit_nm`（N*m）；调整积分/微分增益或积分限幅后旧验证失效，预检须重新读取，原运行参数继续记录完整 PID 设置。积分限幅为 0 是合法的禁用积分配置；`position_ki` 非零时，将限幅从 0 改为正值会启用积分，须重新验证。小幅运动另绑定实际轨迹速度 `trajectory_velocity_turns_s` 和加速度 `trajectory_accel_turns_s2`；预检读取这两项，修改任一限制后须重新验证小幅运动，原运行参数继续保留轨迹设置。
 
 缺阈值、读数、附件、适用身份或足够分辨率时为待补证据。实际已观察越限为失败；未观察到短时峰值不能判合格。`resolution_limited=false` 仍须核对真实样点间隔、丢样和事件首末覆盖。执行成功、自动检查通过、单板模式基本运行与板型实测通过分别处理。[采样与录波口径](protocol.md#实时录波)
 

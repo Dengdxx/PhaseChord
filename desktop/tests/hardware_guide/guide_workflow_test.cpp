@@ -1041,14 +1041,17 @@ void currentDirectionEvidence() {
   auto c = context(board);
   board.parameters["gain_a"] = .01;
   board.parameters["gain_b"] = .02;
+  board.parameters["resistance_feedforward_enabled"] = 0;
   const auto inspected = guide::inspectTask(*task, c, board);
   const auto sampling = inspected.context.parameters;
-  require(
-      inspected.success && sampling["gain_a"].isDouble() &&
-          sampling["gain_b"].isDouble() &&
-          float(sampling["gain_a"].toDouble()) == .01f &&
-          float(sampling["gain_b"].toDouble()) == .02f,
-      "current-step preflight must capture effective current-sampling gains");
+  require(inspected.success && sampling["gain_a"].isDouble() &&
+              sampling["gain_b"].isDouble() &&
+              float(sampling["gain_a"].toDouble()) == .01f &&
+              float(sampling["gain_b"].toDouble()) == .02f &&
+              sampling["resistance_feedforward_enabled"].isDouble() &&
+              sampling["resistance_feedforward_enabled"].toDouble() == 0,
+          "current-step preflight must capture effective gains and resistance "
+          "feedforward flag");
   c = inspected.context;
   guide_fixture::approveExecution(c);
   c.parameters["pwm_hz"] = 20000;
@@ -1132,17 +1135,22 @@ void currentDirectionEvidence() {
   const auto calibrated = session.context();
   for (const auto& key :
        {"phase_resistance_ohm", "phase_inductance_h", "direction",
-        "electrical_offset_rad", "iq_slew_a_s", "gain_a", "gain_b"}) {
+        "electrical_offset_rad", "iq_slew_a_s", "gain_a", "gain_b",
+        "resistance_feedforward_enabled"}) {
     auto changed = calibrated;
-    changed.parameters[key] = key == QString("direction")
-                                  ? -calibrated.parameters[key].toDouble()
-                                  : calibrated.parameters[key].toDouble() * 2;
+    if (key == QString("resistance_feedforward_enabled"))
+      changed.parameters[key] = 1;
+    else
+      changed.parameters[key] = key == QString("direction")
+                                    ? -calibrated.parameters[key].toDouble()
+                                    : calibrated.parameters[key].toDouble() * 2;
     require(session.updateContext(changed, &error), "update calibrated value");
     require(
         session.evaluateMeasurement(task->id, "positive").state !=
                 guide::State::Pass &&
             session.evaluateMeasurement(task->id, "negative").state !=
-                guide::State::Pass,
+                guide::State::Pass &&
+            !session.conclusion("current").complete,
         qPrintable(
             QString("changed %1 must invalidate both current-step directions")
                 .arg(key)));
