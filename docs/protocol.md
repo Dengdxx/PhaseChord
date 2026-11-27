@@ -41,11 +41,11 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 
 | 字段 | 含义 |
 | --- | --- |
-| `build_revision` | CMake 配置时 HEAD 的 12 位提交号；无法取得 Git 信息时为 `unknown`。未提交改动不会改变这个值。 |
+| `build_revision` | 每次构建查询 HEAD 得到的 12 位提交号；无法取得 Git 信息时为 `unknown`。未提交改动不会改变这个值。 |
 | `build_type` | 构建类型，如 `Debug` 或 `Release`。 |
 | `ready_pwm` | 数值 `1` 表示支持 PWM 就绪查询。不能仅凭 `fw=4` 假定该能力存在。 |
 
-提交或切换源码版本后，重新运行 CMake 配置再构建，避免沿用旧的构建身份。记录固件时同时保留协议号、构建提交与类型；`unknown` 不能当作可识别的版本，需补充实际烧录来源。[构建身份实现](../phasechord/src/motor/axis_observation.cpp)
+提交或切换源码版本后，增量构建会自动刷新提交身份，不需要仅为此重新运行 CMake 配置。身份未变化时不改写私有生成头。记录固件时同时保留协议号、构建提交与类型；`unknown` 不能当作可识别的版本，需补充实际烧录来源。[身份生成](../phasechord/cmake/build_revision.cmake)、[info 应答实现](../phasechord/src/motor/axis_observation.cpp)
 
 `ready pwm` 不执行输出，不检查尚未提供的占空比与时长。Controller 查询复用原 PWM 请求的状态前提，不强加 R/L 或换相校准；前台还报告适用的板层开桥阻塞。原 PWM 请求的参数范围、受理回复及实际保护路径不变，因此请求可受理与当前实际可开桥是不同事实。[PWM 查询与受理回归](../phasechord/tests/motor/axis_pwm_ready_test.cpp)、[只读应答与容量回归](../phasechord/tests/communication/axis_observation_test.cpp)
 
