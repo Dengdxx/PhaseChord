@@ -13,6 +13,19 @@
                 "${workspaceFolder}/phasechord/tools/openocd.cfg"
             ],
             "runToEntryPoint": "main"
+        },
+        {
+            "name": "STM32G431CB ATfE Debug (ST-LINK)",
+            "type": "cortex-debug",
+            "request": "launch",
+            "servertype": "openocd",
+            "cwd": "${workspaceFolder}/phasechord",
+            "executable": "${workspaceFolder}/phasechord/build/atfe/Debug/phasechord.elf",
+            "preLaunchTask": "Build firmware ATfE Debug",
+            "configFiles": [
+                "${workspaceFolder}/phasechord/tools/openocd.cfg"
+            ],
+            "runToEntryPoint": "main"
         }
     ]
 }

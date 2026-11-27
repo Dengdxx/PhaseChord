@@ -8,7 +8,7 @@
 
 ## 构建与运行
 
-固件和工作台都用 CMake 和 Ninja 构建。构建固件前，将 STArmClang 加入 `PATH`。在 Windows 上构建工作台或固件主机测试时，使用 Visual Studio 的 x64 开发者 PowerShell。
+固件和工作台都用 CMake 和 Ninja 构建。固件默认使用 STArmClang，将它加入 `PATH`。ARM64 主机使用 ATfE 时，将 `ATFE_ROOT` 设为完整安装目录，显式选择 `ATfE Debug` 或 `ATfE Release`；不要把 ATfE 的 `bin` 加入 `PATH` 覆盖主机 Clang。两套工具链共用 `phasechord/cmake/toolchains/` 中的 LLVM 设置，构建目录分开。在 Windows 上构建工作台或固件主机测试时，使用 Visual Studio 的 x64 开发者 PowerShell。
 
 | 工作目录 | 配置 | 构建 |
 | --- | --- | --- |

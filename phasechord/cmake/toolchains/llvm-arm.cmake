@@ -1,0 +1,32 @@
+# 共用 STM32G431 的 LLVM 裸机设置；入口先定位 C 编译器并指定配套工具的名称。
+set(CMAKE_SYSTEM_NAME Generic)
+set(CMAKE_SYSTEM_PROCESSOR arm)
+set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+
+get_filename_component(toolchain_bin "${CMAKE_C_COMPILER}" DIRECTORY)
+find_program(CMAKE_CXX_COMPILER NAMES "${compiler_prefix}clang++"
+    PATHS "${toolchain_bin}" NO_DEFAULT_PATH REQUIRED)
+set(CMAKE_ASM_COMPILER "${CMAKE_C_COMPILER}")
+find_program(CMAKE_LINKER NAMES "${linker_name}"
+    PATHS "${toolchain_bin}" NO_DEFAULT_PATH REQUIRED)
+foreach(tool AR RANLIB OBJCOPY SIZE)
+    string(TOLOWER "${tool}" tool_name)
+    find_program(CMAKE_${tool} NAMES "${tools_prefix}${tool_name}"
+        PATHS "${toolchain_bin}" NO_DEFAULT_PATH REQUIRED)
+endforeach()
+# LTO 静态库也使用同一发行包的归档工具，不依赖主机 LLVM 的版本。
+foreach(language C CXX)
+    set(CMAKE_${language}_COMPILER_AR "${CMAKE_AR}")
+    set(CMAKE_${language}_COMPILER_RANLIB "${CMAKE_RANLIB}")
+    set(CMAKE_EXECUTABLE_SUFFIX_${language} ".elf")
+    set(CMAKE_${language}_FLAGS_DEBUG "-Og -g3" CACHE STRING "${language} Debug 编译选项")
+    set(CMAKE_${language}_FLAGS_RELEASE "-Oz -g0 -flto=full" CACHE STRING "${language} Release 编译选项")
+endforeach()
+set(CMAKE_EXECUTABLE_SUFFIX_ASM ".elf")
+
+set(target_flags "-mcpu=cortex-m4 -mfpu=fpv4-sp-d16 -mfloat-abi=hard")
+set(CMAKE_C_FLAGS_INIT "${target_flags} -Wall -fdata-sections -ffunction-sections -ftls-model=local-exec -fstack-usage")
+set(CMAKE_CXX_FLAGS_INIT "${CMAKE_C_FLAGS_INIT} -fno-rtti -fno-exceptions -fno-threadsafe-statics")
+set(CMAKE_ASM_FLAGS_INIT "${target_flags} -x assembler-with-cpp -MP")
+# Reset_Handler 负责数据、TLS 和构造函数初始化，不再加入运行库的默认启动对象。
+set(CMAKE_EXE_LINKER_FLAGS_INIT "${target_flags} -nostartfiles -Wl,-z,norelro,-z,noexecstack")

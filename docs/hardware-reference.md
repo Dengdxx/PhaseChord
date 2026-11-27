@@ -88,12 +88,17 @@ TIM1 CH1、CH2、CH3 分别对应逻辑 A、B、C，相应的原理图电机端�
 
 命令处理和 Flash 双页编解码的静态调用栈超过 4 KiB，链接脚本为运行和中断预留 6 KiB 栈。快环和校准使用静态内存，实时录波只保留一条待发样本，历史由工作台缓存。链接器报告的 RAM 用量包含最小堆和栈预留，运行时栈水位需实板测量。见[链接脚本](../phasechord/STM32G431xx_FLASH.ld)。
 
+STArmClang 与 ATfE 共用 [Reset_Handler](../phasechord/startup_stm32g431xx.s)：初始化系统，复制 `.data`、`.RamFunc` 和 `.tdata`，清零 `.tbss` 与 `.bss`，以 `_set_tls(__tls_base)` 设置 Picolibc 的单线程 TLS，再调用 `__libc_init_array` 和 `main`。`errno` 依赖 TLS，不能仅调用构造函数初始化并假定运行库已建立线程指针。两套工具链均用 `-nostartfiles`，不再加入默认启动对象。
+
+链接脚本同时保留传统的初始化数组边界和新版 Picolibc 使用的 `__bothinit_array_start/end`，后者覆盖连续的 `.preinit_array` 与 `.init_array`。这些区段仍位于 FLASH；不使用上游 LLD 不接受的 `READONLY` 扩展。[共用工具链设置](../phasechord/cmake/toolchains/llvm-arm.cmake)
+
 ## CubeMX 再生成
 
 用 CubeMX 6.18.1 打开工程文件，选用 STM32Cube G4 V1.6.3、CMake 和 Starm-Clang。工程为每个外设单独生成文件。见 [phasechord.ioc](../phasechord/phasechord.ioc)。
 
 1. 保持 **Keep User Code** 开启。外设启动与中断入口位于 `USER CODE` 区。CORDIC 功能配置在 `cordic.c` 的 `CORDIC_Init 2` 用户代码区。
 2. 若通过 Windows 命令行生成，可用 CubeMX 自带的 JRE 执行 `java.exe -jar STM32CubeMX.exe -q <命令文件>`。`project path` 使用反斜杠，以免生成的 CMake 文件重复包含绝对源码路径。
-3. 再生成后核对 PLLP 和 ADC 分频、中断优先级、用户代码及 6 KiB 栈。确认链接脚本仍为配置记录保留 Flash 末尾 4 KiB，再构建固件。见[构建与调试](build.md)。
+3. 再生成后核对 PLLP 和 ADC 分频、中断优先级、用户代码及 6 KiB 栈。确认预设仍引用 `cmake/toolchains/` 中的自维护入口，不改为生成的工具链文件。
+4. 核对启动代码在构造函数之前设置 TLS，链接脚本保留两种初始化数组边界且未加回 `READONLY`。确认配置记录仍占用 Flash 末尾 4 KiB，再分别构建两套工具链的固件。见[构建与调试](build.md)。
 
 CubeMX 6.18.1-RC2 导入时曾针对 DMA/RIF 和部分 ADC/RCC 派生字段输出 `OptionalMessage_ERROR`，部分 ADC/RCC 派生字段会由生成器写回。遇到该消息时，用上述检查核对再生成后的配置。

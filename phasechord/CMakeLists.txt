@@ -72,3 +72,28 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
     phasechord_control
     phasechord_axis
 )
+
+set(firmware_linker_script "${CMAKE_CURRENT_SOURCE_DIR}/STM32G431xx_FLASH.ld")
+target_link_options(${CMAKE_PROJECT_NAME} PRIVATE
+    "-T${firmware_linker_script}"
+    "LINKER:-Map=phasechord.map"
+    "LINKER:--gc-sections"
+    "LINKER:--print-memory-usage"
+)
+set_property(TARGET ${CMAKE_PROJECT_NAME} APPEND PROPERTY LINK_DEPENDS "${firmware_linker_script}")
+
+add_custom_command(TARGET ${CMAKE_PROJECT_NAME} POST_BUILD
+    COMMAND "${CMAKE_OBJCOPY}" -O binary "$<TARGET_FILE:${CMAKE_PROJECT_NAME}>"
+        "$<TARGET_FILE_DIR:${CMAKE_PROJECT_NAME}>/phasechord.bin"
+    BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/phasechord.bin"
+    VERBATIM
+)
+# 即使 ELF 无需重链，切换 preset 后也更新索引；编译失败时保留上一份可用配置。
+add_custom_target(firmware_clangd ALL
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_SOURCE_DIR}/build/clangd"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "${CMAKE_BINARY_DIR}/compile_commands.json"
+        "${CMAKE_CURRENT_SOURCE_DIR}/build/clangd/compile_commands.json"
+    DEPENDS ${CMAKE_PROJECT_NAME}
+    VERBATIM
+)

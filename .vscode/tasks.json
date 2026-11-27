@@ -23,6 +23,27 @@
             "problemMatcher": []
         },
         {
+            "label": "Configure firmware ATfE Debug",
+            "type": "process",
+            "command": "cmake",
+            "args": ["--preset", "ATfE Debug"],
+            "options": {
+                "cwd": "${workspaceFolder}/phasechord"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "Build firmware ATfE Debug",
+            "type": "process",
+            "command": "cmake",
+            "args": ["--build", "--preset", "ATfE Debug"],
+            "options": {
+                "cwd": "${workspaceFolder}/phasechord"
+            },
+            "dependsOn": "Configure firmware ATfE Debug",
+            "problemMatcher": []
+        },
+        {
             "label": "PhaseChord: 烧录并启动",
             "type": "process",
             "command": "pwsh",

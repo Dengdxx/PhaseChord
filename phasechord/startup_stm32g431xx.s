@@ -8,6 +8,7 @@
   *                - Set the initial PC == Reset_Handler,
   *                - Set the vector table entries with the exceptions ISR address,
   *                - Configure the clock system
+  *                - 初始化 Picolibc 的单线程 TLS
   *                - Branches to main in the C library (which eventually
   *                  calls main()).
   *            After Reset the Cortex-M4 processor is in Thread mode,
@@ -95,6 +96,9 @@ FillZerobss:
 LoopFillZerobss:
   cmp r2, r4
   bcc FillZerobss
+/* Picolibc 的 errno 使用单线程 TLS，构造函数和 main 访问 C 库前必须设置线程指针。 */
+  ldr r0, =__tls_base
+  bl _set_tls
 /* Call static constructors */
     bl __libc_init_array
 /* Call the application's entry point.*/

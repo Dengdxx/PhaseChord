@@ -6,6 +6,6 @@
     "cmake.useCMakePresets": "always",
     "clangd.path": "clangd",
     "clangd.arguments": [
-        "--query-driver=*starm-clang*"
+        "--query-driver=**/starm-clang*,**/clang*"
     ]
 }
