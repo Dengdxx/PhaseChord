@@ -1,0 +1,332 @@
+{
+  "boardGroups": [
+    [
+      "供电与启动",
+      [
+        "board.unpowered",
+        "power.first-dcbus",
+        "link.identify",
+        "power.sequence",
+        "clock.hse",
+        "driver.inputs-idle"
+      ]
+    ],
+    [
+      "电流采样与编码器",
+      [
+        "sense.adc-window",
+        "sense.gain",
+        "encoder.spi-timing"
+      ]
+    ],
+    [
+      "PWM 与保护",
+      [
+        "pwm.complementary",
+        "pwm.sample-timing",
+        "fault.shutdown-delay",
+        "protect.comparator",
+        "protect.hardfault"
+      ]
+    ],
+    [
+      "Flash 掉电恢复",
+      [
+        "flash.power-fail"
+      ]
+    ]
+  ],
+  "assemblyGroups": [
+    [
+      "电机与角度基准",
+      [
+        "cal.rl-reference",
+        "cal.encoder",
+        "torque.kt"
+      ]
+    ],
+    [
+      "电流响应与停机",
+      [
+        "current.step-probe",
+        "current.saturation",
+        "current.controlled-stop",
+        "current.rate-sweep"
+      ]
+    ],
+    [
+      "运动与通信",
+      [
+        "motion.limits",
+        "motion.velocity",
+        "comp.cogging",
+        "can.watchdog"
+      ]
+    ]
+  ],
+  "algorithmGroups": [
+    [
+      "电流环与前馈",
+      [
+        "algorithm.current-bandwidth",
+        "algorithm.angle-delay",
+        "algorithm.iq-ramp",
+        "algorithm.voltage-feedforward",
+        "algorithm.inductance-feedforward",
+        "algorithm.back-emf-feedforward",
+        "algorithm.deadtime"
+      ]
+    ],
+    [
+      "编码器与齿槽补偿",
+      [
+        "algorithm.encoder-compensation",
+        "algorithm.cogging-calibration",
+        "algorithm.cogging-comparison"
+      ]
+    ],
+    [
+      "位置、轨迹与机械",
+      [
+        "algorithm.position",
+        "algorithm.trajectory",
+        "algorithm.velocity",
+        "algorithm.mechanics",
+        "algorithm.torque-feedforward",
+        "algorithm.mode-switch"
+      ]
+    ],
+    [
+      "载波、CAN 与恢复",
+      [
+        "algorithm.rate",
+        "algorithm.can-load",
+        "algorithm.cal-cancel",
+        "algorithm.recover"
+      ]
+    ],
+    [
+      "录波分析与对照",
+      [
+        "algorithm.analyze",
+        "algorithm.compare"
+      ]
+    ]
+  ],
+  "symptoms": [
+    {
+      "title": "无法连接或识别板卡",
+      "keywords": "串口 SWD 固件 端口 身份 无响应 board_not_running",
+      "checks": [
+        [
+          "查端口并只读识别",
+          "选择实际串口，关闭占用它的程序。若端口列表为空，检查 USB 数据线和 CH343P 驱动。连接后用板上已知固件读取身份和静态状态。",
+          [
+            "link.identify"
+          ]
+        ],
+        [
+          "仍无响应或仅由下载器供电",
+          "核对固件来源与板卡的供电方式。只接 SWD 时须先确认供电能力和反灌条件，再查数字与模拟供电。",
+          [
+            "fw.flash",
+            "power.first-dcbus/vcc",
+            "power.first-dcbus/vcca"
+          ]
+        ],
+        [
+          "供电稳定仍反复复位",
+          "观察上电时序和 NRST，再核对 HSE 与系统时钟。",
+          [
+            "power.sequence",
+            "clock.hse"
+          ]
+        ]
+      ]
+    },
+    {
+      "title": "上电异常或母线读数不对",
+      "keywords": "电压 过流 静态电流 电源 VCC VCCA DCBUS bus_voltage",
+      "checks": [
+        [
+          "先核对接线与供电范围",
+          "断电检查极性、短路和地参考，对照当前电源的批准范围。",
+          [
+            "board.unpowered"
+          ]
+        ],
+        [
+          "定位异常电源轨",
+          "对照母线、数字与模拟供电的实测读数，随后核对静态电流。",
+          [
+            "power.first-dcbus/dcbus",
+            "power.first-dcbus/vcc",
+            "power.first-dcbus/vcca",
+            "power.first-dcbus/static-current"
+          ]
+        ],
+        [
+          "检查瞬态与关断",
+          "稳态读数正常而复位时异常，再查上电时序和驱动输入。",
+          [
+            "power.sequence",
+            "driver.inputs-idle"
+          ]
+        ]
+      ]
+    },
+    {
+      "title": "电流漂移、方向或幅值异常",
+      "keywords": "零偏 增益 ADC 采样 符号 current_zero current_sample sample_stale",
+      "checks": [
+        [
+          "确认静态采样",
+          "先观察原始 ADC 是否更新、是否落在线性窗内，再核对零电流时的噪声。",
+          [
+            "sense.static",
+            "sense.zero"
+          ]
+        ],
+        [
+          "对照独立电流基准",
+          "在已知电流工况核对逻辑相、实际相、增益和极性。",
+          [
+            "sense.trust",
+            "sense.gain"
+          ]
+        ],
+        [
+          "查看采样窗与触发余量",
+          "异常只在开关动作中出现时，核对 ADC 窗口与触发时序。",
+          [
+            "sense.adc-window",
+            "pwm.sample-timing"
+          ]
+        ]
+      ]
+    },
+    {
+      "title": "编码器跳变或校准失败",
+      "keywords": "SPI 失锁 角度 换相 极对数 磁铁 encoder_sample commutation pole_pairs",
+      "checks": [
+        [
+          "手转检查角度连续性",
+          "观察手转角度、方向及错误计数，确认编码器与电机装配。",
+          [
+            "encoder.handturn"
+          ]
+        ],
+        [
+          "追查采样与极对数",
+          "核对 SPI 帧错误、极对数和台架参数。",
+          [
+            "encoder.spi-timing",
+            "config.bench-params"
+          ]
+        ],
+        [
+          "复核换相或绝对角",
+          "按症状选择换相、基础编码器校准或独立角度基准。",
+          [
+            "cal.commutation",
+            "cal.encoder-basic",
+            "cal.encoder"
+          ]
+        ]
+      ]
+    },
+    {
+      "title": "过流、故障锁存或未关桥",
+      "keywords": "break 短路 急停 保护 board_fault axis_fault overcurrent outputs_active",
+      "checks": [
+        [
+          "确认输出状态",
+          "关桥状态未知时先独立断电，新连接只读核对后人工恢复。",
+          [
+            "link.identify"
+          ]
+        ],
+        [
+          "核对保护与采样依据",
+          "检查实际电流、零偏、增益和板卡保护条件。",
+          [
+            "protection.prepare",
+            "sense.zero",
+            "sense.trust"
+          ]
+        ],
+        [
+          "按故障来源取证",
+          "在专用验收工况对照独立关断波形、比较器或处理器异常。",
+          [
+            "fault.shutdown-delay",
+            "protect.comparator",
+            "protect.hardfault"
+          ]
+        ]
+      ]
+    },
+    {
+      "title": "电机不动、抖动或定位超差",
+      "keywords": "速度 力矩 电阻 电感 位置 position_reference position_kp torque_constant phase_resistance phase_inductance",
+      "checks": [
+        [
+          "检查基础就绪条件",
+          "先核对板卡状态、装配与台架参数，识别阻塞原因。",
+          [
+            "link.identify",
+            "config.bench-params"
+          ]
+        ],
+        [
+          "复核电机常数与电流方向",
+          "按当前装配核对 R/L 和换相关系，再看已记录的正负电流响应。",
+          [
+            "cal.r",
+            "cal.l",
+            "cal.commutation",
+            "current.step"
+          ]
+        ],
+        [
+          "检查机械参考和位置响应",
+          "核对位置参数、机械参考和行程，再选保持或小幅定位。",
+          [
+            "config.position-params",
+            "motion.limits",
+            "position.hold",
+            "position.small-move"
+          ]
+        ]
+      ]
+    },
+    {
+      "title": "重启后配置丢失",
+      "keywords": "Flash 保存 参数 掉电 RAM config_error",
+      "checks": [
+        [
+          "核对当前板卡与 RAM",
+          "读取设备身份，确认写入的是当前装配的参数。",
+          [
+            "link.identify",
+            "config.bench-params"
+          ]
+        ],
+        [
+          "复核保存和重启读回",
+          "查本次保存前的快照与人工重启后的全量读回差异。",
+          [
+            "config.save"
+          ]
+        ],
+        [
+          "定位掉电窗口",
+          "确需检查擦写中断时，在备份完备的受控逻辑供电台架独立验证。",
+          [
+            "flash.power-fail"
+          ]
+        ]
+      ]
+    }
+  ]
+}

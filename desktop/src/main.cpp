@@ -2,36 +2,25 @@
  *  @brief PhaseChord 工作台入口与页面集成。
  */
 
-#include "appearance/appearance.hpp"
-#include "appearance/appearance_page.hpp"
-#include "cli/cli.hpp"
-#include "commissioning/commissioning_panel.hpp"
-#include "hardware_guide/hardware_guide_page.hpp"
-#include "device/serial_session.hpp"
-#include "wave/wave_export.hpp"
-#include "wave/wave_page.hpp"
-#include "wave/wave_render.hpp"
-#include "shell/window_controls.hpp"
-#include "shell/workbench_frame.hpp"
-
 #include <QApplication>
-#include <QColor>
 #include <QCloseEvent>
-#include <QCommandLineParser>
+#include <QColor>
 #include <QComboBox>
+#include <QCommandLineParser>
 #include <QDateTime>
+#include <QDialog>
 #include <QFile>
 #include <QFileDialog>
 #include <QFont>
 #include <QFrame>
 #include <QGridLayout>
+#include <QHBoxLayout>
 #include <QHash>
 #include <QHeaderView>
-#include <QHBoxLayout>
+#include <QIcon>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
-#include <QIcon>
 #include <QMetaObject>
 #include <QPainter>
 #include <QPainterPath>
@@ -39,6 +28,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QResizeEvent>
+#include <QSaveFile>
 #include <QScreen>
 #include <QScrollArea>
 #include <QSerialPortInfo>
@@ -47,17 +37,27 @@
 #include <QStandardPaths>
 #include <QTabBar>
 #include <QTableWidget>
-#include <QTabWidget>
 #include <QThread>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidget>
-
 #include <array>
 #include <atomic>
 #include <cstdio>
 #include <memory>
 #include <string_view>
+
+#include "appearance/appearance.hpp"
+#include "appearance/appearance_page.hpp"
+#include "cli/cli.hpp"
+#include "device/serial_session.hpp"
+#include "hardware_guide/guide_firmware_identity.hpp"
+#include "hardware_guide/hardware_guide_page.hpp"
+#include "shell/window_controls.hpp"
+#include "shell/workbench_frame.hpp"
+#include "wave/wave_export.hpp"
+#include "wave/wave_page.hpp"
+#include "wave/wave_render.hpp"
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
@@ -68,8 +68,8 @@ namespace {
 using Source = SerialSession::Source;
 
 constexpr int kWaveTab = 1;
-constexpr int kGuideTab = 2;
-constexpr int kAppearanceTab = 3;
+constexpr int kDeviceTab = 0;
+constexpr int kAppearanceTab = 2;
 
 enum class ReadinessTone { Unknown, Ready, Pending };
 
@@ -91,6 +91,13 @@ const std::array<const char*, 7> kActions{
     "current", "position", "r", "l", "commutation", "encoder", "cogging"};
 const std::array<const char16_t*, 7> kActionNames{
     u"电流闭环", u"位置闭环", u"相电阻标定", u"相电感标定", u"换相标定", u"编码器修正", u"齿槽力矩标定"};
+const std::array<const char*, 7> kActionTasks{"current.step",
+                                              "position.hold",
+                                              "cal.r",
+                                              "cal.l",
+                                              "cal.commutation",
+                                              "cal.encoder-basic",
+                                              "algorithm.cogging-calibration"};
 const std::array<const char16_t*, 5> kFieldNames{
     u"PWM 输出", u"快环样本", u"编码器与位置", u"相电流 A / B / C", u"固件版本"};
 
@@ -153,6 +160,11 @@ class Workbench : public WorkbenchFrame {
  public:
   Workbench(Source initial, QSettings& settings)
       : settings_(settings), appearance_(loadAppearance(settings)) {
+    QFont workbenchFont = font();
+    workbenchFont.setFamilies({u"Microsoft YaHei UI"_s, u"Microsoft YaHei"_s,
+                               u"Noto Sans CJK SC"_s, u"sans-serif"_s});
+    workbenchFont.setPixelSize(14);
+    setFont(workbenchFont);
     // 就绪阻塞原因到中文提示的映射；查不到时退回固件返回的原始 reason。
     QFile hints_file(u":/ready-hints.zh.json"_s);
     if (hints_file.open(QIODevice::ReadOnly)) {
@@ -171,9 +183,17 @@ class Workbench : public WorkbenchFrame {
     layout->addWidget(pages_, 1);
     auto* device = new QWidget;
     auto* device_layout = new QVBoxLayout(device);
-    device_layout->setContentsMargins(24, 12, 24, 10);
-    device_layout->setSpacing(12);
+    device_layout->setContentsMargins(0, 0, 0, 0);
+    device_layout->setSpacing(0);
     device_layout->addWidget(BuildConnection());
+    guide_ = new HardwareGuidePage;
+    guide_->setAppearance(appearance_);
+    device_layout->addWidget(guide_, 1);
+    status_dialog_ = new QDialog(this);
+    status_dialog_->setObjectName(u"deviceStatusDialog"_s);
+    status_dialog_->setWindowTitle(u"设备状态详情"_s);
+    status_dialog_->resize(850, 640);
+    auto* dialog_layout = new QVBoxLayout(status_dialog_);
     auto* scroll = new QScrollArea;
     scroll->setFrameShape(QFrame::NoFrame);
     scroll->setWidgetResizable(true);
@@ -190,21 +210,46 @@ class Workbench : public WorkbenchFrame {
     panels_->setSpacing(15);
     panels_->addWidget(BuildReadiness(), 58);
     panels_->addWidget(BuildTelemetry(), 42);
-    commissioning_ = new CommissioningPanel;
-    auto* commissioning_page = new QWidget;
-    auto* commissioning_layout = new QVBoxLayout(commissioning_page);
-    commissioning_layout->setContentsMargins(0, 0, 0, 0);
-    commissioning_layout->addWidget(commissioning_, 0, Qt::AlignTop);
-    commissioning_layout->addStretch();
-    diagnosis_views_ = new QTabWidget;
-    diagnosis_views_->setObjectName(u"diagnosisViews"_s);
-    diagnosis_views_->tabBar()->setObjectName(u"diagnosisTabs"_s);
-    diagnosis_views_->addTab(commissioning_page, u"调试向导"_s);
-    diagnosis_views_->addTab(inspection, u"状态详情"_s);
-    content_layout->addWidget(diagnosis_views_, 1);
+    content_layout->addWidget(inspection, 1);
+    auto* backup_row = new QHBoxLayout;
+    read_ram_ = new QPushButton(u"读取 RAM 参数"_s);
+    read_ram_->setObjectName(u"deviceReadRam"_s);
+    backup_ = new QPushButton(u"导出 RAM 备份…"_s);
+    backup_->setObjectName(u"deviceBackup"_s);
+    backup_row->addWidget(read_ram_);
+    backup_row->addWidget(backup_);
+    auto* board = new QPushButton(u"查看工程板图"_s);
+    board->setObjectName(u"deviceBoardMap"_s);
+    backup_row->addWidget(board);
+    session_settings_ = new QPushButton(u"会话 / 工况…"_s);
+    session_settings_->setObjectName(u"guideSessionButton"_s);
+    backup_row->addWidget(session_settings_);
+    connect(session_settings_, &QPushButton::clicked, this, [this] {
+      status_dialog_->close();
+      guide_->openSessionSettings();
+    });
+    backup_row->addStretch();
+    content_layout->addLayout(backup_row);
+    ram_detail_ = new QPlainTextEdit;
+    ram_detail_->setObjectName(u"deviceRamReadback"_s);
+    ram_detail_->setReadOnly(true);
+    ram_detail_->hide();
+    content_layout->addWidget(ram_detail_);
+    connect(read_ram_, &QPushButton::clicked, this, [this] { ReadRam({}); });
+    connect(backup_, &QPushButton::clicked, this, [this] {
+      const auto path = QFileDialog::getSaveFileName(
+          status_dialog_, u"导出当前 RAM 快照"_s, {}, u"JSON (*.json)"_s);
+      if (!path.isEmpty()) ReadRam(path);
+    });
+    connect(board, &QPushButton::clicked, this, [this] {
+      if (guide_->openTaskFromStatus(u"power.first-dcbus"_s, u"vcc"_s))
+        status_dialog_->close();
+    });
     scroll->setWidget(content);
-    device_layout->addWidget(scroll, 1);
+    dialog_layout->addWidget(scroll);
     footer_ = Label({}, u"muted"_s);
+    footer_->setContentsMargins(24, 3, 24, 6);
+    footer_->hide();
     footer_->setWordWrap(true);
     device_layout->addWidget(footer_);
     pages_->addWidget(device);
@@ -212,14 +257,14 @@ class Workbench : public WorkbenchFrame {
     waves_->setAppearance(appearance_);
     waves_->setLiveControls(
         [this] {
-          if (!commission_thread_ && !GuideOutputUnknown())
-            session_.startLiveTrace();
+          if (!worker_ && !GuideOutputUnknown()) session_.startLiveTrace();
         },
         [this] { session_.stopLiveTrace(); });
     pages_->addWidget(waves_);
-    guide_ = new HardwareGuidePage;
-    guide_->setAppearance(appearance_);
-    pages_->addWidget(guide_);
+    connect(guide_, &HardwareGuidePage::statusDetailsRequested, status_dialog_,
+            &QDialog::open);
+    connect(guide_, &HardwareGuidePage::sessionChanged, this,
+            &Workbench::UpdateButtons);
     connect(guide_, &HardwareGuidePage::preparationRequested, this,
             &Workbench::StartGuidePreparation);
     connect(guide_, &HardwareGuidePage::executionRequested, this,
@@ -229,10 +274,10 @@ class Workbench : public WorkbenchFrame {
     connect(guide_, &HardwareGuidePage::recoveryAcknowledged, this,
             &Workbench::UpdateButtons);
     connect(guide_, &HardwareGuidePage::cancelRequested, this,
-            &Workbench::CancelCommissioning);
+            &Workbench::CancelWorker);
     connect(guide_, &HardwareGuidePage::waveRequested, this,
             [this](const QString& baseline, const QString& candidate) {
-              if (!commission_thread_ && !session_.liveTraceActive())
+              if (!worker_ && !session_.liveTraceActive())
                 showWaves(baseline, candidate);
             });
     connect(&session_, &SerialSession::liveTraceStarted, this, [this](double tick_hz, unsigned decimation, bool include_adc) {
@@ -251,6 +296,7 @@ class Workbench : public WorkbenchFrame {
       pages_->setCurrentIndex(index);
       // 首次进入波形页才加载内置演示；showWaves 已打开记录时 waves_loaded_ 为 true，不会覆盖。
       if (index == kWaveTab && !waves_loaded_) { waves_loaded_ = waves_->openDemo(); }
+      if (index == kDeviceTab && status_reply_.isEmpty()) Refresh();
       UpdateButtons();
     });
     connect(read_trace_, &QPushButton::clicked, this, [this] {
@@ -260,15 +306,20 @@ class Workbench : public WorkbenchFrame {
           QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation));
       if (!trace_parent_.isEmpty()) {
         session_.downloadTrace();
-        if (session_.busy()) { footer_->setText(u"正在读取板上已完成的录波…"_s); }
+        if (session_.busy()) {
+          ShowFeedback(u"正在读取板上已完成的录波…"_s);
+        }
       }
     });
     connect(&session_, &SerialSession::traceDownloadFailed, this,
-            [this](const QString& reason) { footer_->setText(reason); });
+            [this](const QString& reason) { ShowFeedback(reason); });
     connect(&session_, &SerialSession::traceDownloaded, this, [this](double tick_hz, const QJsonArray& rows) {
       QString error;
       const auto dir = wave::saveBoardTrace(trace_parent_, tick_hz, rows, error);
-      if (dir.isEmpty()) { footer_->setText(error); return; }
+      if (dir.isEmpty()) {
+        ShowFeedback(error);
+        return;
+      }
       showWaves(dir, {});
     });
 
@@ -278,20 +329,21 @@ class Workbench : public WorkbenchFrame {
       else { ShowReadiness(action, reply); }
     });
     connect(&session_, &SerialSession::busyChanged, this, [this](bool busy) {
+      if (busy) ResetDisplay();
       UpdateButtons();
       if (busy) {
-        footer_->setText(u"正在查询板卡、采样与各动作的就绪条件…"_s);
+        ShowFeedback(u"正在查询板卡、采样与各动作的就绪条件…"_s);
       } else if (session_.connected()) {
-        footer_->setText(u"状态更新于 %1"_s.arg(QTime::currentTime().toString(u"HH:mm:ss"_s)));
+        ShowFeedback({});
+        refresh_->setToolTip(u"状态更新于 %1"_s.arg(
+            QTime::currentTime().toString(u"HH:mm:ss"_s)));
       }
     });
     connect(&session_, &SerialSession::disconnected, this, [this](const QString& reason) {
       ResetDisplay();
       UpdateButtons();
-      footer_->setText(reason);
+      ShowFeedback(reason);
     });
-    connect(commissioning_, &CommissioningPanel::stepRequested, this, &Workbench::StartCommissioning);
-    connect(commissioning_, &CommissioningPanel::cancelRequested, this, &Workbench::CancelCommissioning);
     connect(source_, &QComboBox::currentIndexChanged, this, [this] { SelectSource(); });
     connect(refresh_, &QPushButton::clicked, this, [this] { Refresh(); });
     connect(scan_ports_, &QPushButton::clicked, this, [this] { ScanPorts(); });
@@ -300,7 +352,7 @@ class Workbench : public WorkbenchFrame {
       if (session_.connected()) {
         session_.close();
         ResetDisplay();
-        footer_->setText(u"串口已断开。"_s);
+        ShowFeedback(u"串口已断开。"_s);
       } else {
         ResetDisplay();
         // 连接成功后立即查询一次；失败时 open 已通过 disconnected 上报原因。
@@ -313,9 +365,9 @@ class Workbench : public WorkbenchFrame {
   }
 
   ~Workbench() override {
-    if (commission_thread_) {
-      commission_cancel_->store(true);
-      commission_thread_->wait();
+    if (worker_) {
+      cancel_->store(true);
+      worker_->wait();
     }
   }
 
@@ -334,7 +386,8 @@ class Workbench : public WorkbenchFrame {
 
   // 打开离线引导。截图使用最终落点，素材载入失败时返回 false。
   bool showHardwareGuide(bool screenshot) {
-    nav_->setCurrentIndex(kGuideTab);
+    nav_->setCurrentIndex(kDeviceTab);
+    UpdateButtons();
     return !screenshot || guide_->showFinalFrame();
   }
 
@@ -343,9 +396,9 @@ class Workbench : public WorkbenchFrame {
 
  protected:
   void closeEvent(QCloseEvent* event) override {
-    if (commission_thread_) {
-      CancelCommissioning();
-      footer_->setText(u"正在等待本次调试收尾，请等任务结果返回后再关闭工作台。"_s);
+    if (worker_) {
+      CancelWorker();
+      ShowFeedback(u"正在等待本次调试收尾，请等任务结果返回后再关闭工作台。"_s);
       event->ignore();
       return;
     }
@@ -354,6 +407,7 @@ class Workbench : public WorkbenchFrame {
 
   void resizeEvent(QResizeEvent* event) override {
     WorkbenchFrame::resizeEvent(event);
+    device_summary_->setWordWrap(event->size().width() < 900);
     panels_->setDirection(event->size().width() < 760 ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
   }
 
@@ -380,20 +434,21 @@ class Workbench : public WorkbenchFrame {
 
   QFrame* BuildBanner() {
     auto* frame = Card(u"banner"_s);
+    frame->setFixedHeight(50);
     auto* row = new QHBoxLayout(frame);
     row->setContentsMargins(24, 5, usesIntegratedChrome() ? 8 : 24, 5);
     row->setSpacing(10);
-    auto* logo = Label({});
-    logo->setPixmap(windowIcon().pixmap(QSize(28, 28), devicePixelRatioF()));
+    auto* logo = Label(u"P"_s, u"workbenchBrandMark"_s);
+    logo->setFixedSize(25,25);
+    logo->setAlignment(Qt::AlignCenter);
     row->addWidget(logo);
     row->addWidget(Label(u"PhaseChord"_s, u"brand"_s));
-    row->addSpacing(24);
+    row->addSpacing(12);
     nav_ = new QTabBar;
     nav_->setObjectName(u"pageNav"_s);
     nav_->setDrawBase(false);
-    nav_->addTab(u"设备诊断"_s);
+    nav_->addTab(u"设备调试"_s);
     nav_->addTab(u"波形分析"_s);
-    nav_->addTab(u"硬件测试引导"_s);
     nav_->addTab(u"外观"_s);
     row->addWidget(nav_);
     row->addStretch();
@@ -418,21 +473,34 @@ class Workbench : public WorkbenchFrame {
 
   QFrame* BuildConnection() {
     auto* frame = new QFrame;
+    frame->setObjectName(u"deviceStrip"_s);
+    frame->setMinimumHeight(55);
     auto* layout = new QVBoxLayout(frame);
-    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setContentsMargins(34, 9, 34, 9);
     auto* row = new QHBoxLayout;
     row->setSpacing(10);
-    row->addWidget(Label(u"设备诊断"_s, u"title"_s));
-    row->addStretch();
+    device_summary_ = Label({}, u"deviceStatusSummary"_s);
+    device_summary_->setWordWrap(false);
+    device_summary_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    link_dot_ = Label(u"●"_s, u"deviceLinkDot"_s);
+    row->addWidget(link_dot_);
+    row->addWidget(device_summary_);
+    refresh_ = new QPushButton(u"只读刷新"_s);
+    refresh_->setObjectName(u"deviceRefresh"_s);
+    row->addWidget(refresh_);
+    auto* status = new QPushButton(u"状态详情"_s);
+    status->setObjectName(u"deviceStatusDetails"_s);
+    row->addWidget(status);
+    connect(status, &QPushButton::clicked, this,
+            [this] { status_dialog_->open(); });
+    row->addStretch(1);
     row->addWidget(Label(u"数据来源"_s, u"muted"_s));
     source_ = new QComboBox;
+    source_->setObjectName(u"deviceSource"_s);
     source_->addItem(u"真实串口"_s, static_cast<int>(Source::Serial));
     source_->addItem(u"模拟 · 已标定"_s, static_cast<int>(Source::Calibrated));
     source_->addItem(u"模拟 · 换机待标定"_s, static_cast<int>(Source::Replacement));
     row->addWidget(source_);
-    refresh_ = new QPushButton(u"刷新状态"_s);
-    refresh_->setObjectName(u"primary"_s);
-    row->addWidget(refresh_);
     layout->addLayout(row);
 
     port_controls_ = new QWidget;
@@ -528,19 +596,25 @@ class Workbench : public WorkbenchFrame {
     next_text_->setAlignment(Qt::AlignTop | Qt::AlignLeft);
     detail_layout->addWidget(next_title_);
     detail_layout->addWidget(next_text_);
-    auto* guide_reason = new QPushButton(u"按 reason 打开测试任务"_s);
-    guide_reason->setObjectName(u"guideReasonNavigation"_s);
-    detail_layout->addWidget(guide_reason);
-    connect(guide_reason, &QPushButton::clicked, this, [this] {
-      if (commission_thread_ || !guide_) return;
+    reason_button_ = new QPushButton(u"查看对应任务"_s);
+    reason_button_->setObjectName(u"guideReasonNavigation"_s);
+    detail_layout->addWidget(reason_button_);
+    connect(reason_button_, &QPushButton::clicked, this, [this] {
+      if (worker_ || !guide_) return;
       const int row = readiness_->currentRow();
       if (row < 0) return;
-      guide_->navigateReason(
+      const auto reply =
           readiness_replies_.value(QString::fromLatin1(kActions[row]))
-              .toObject()
-              .value(u"reason"_s)
-              .toString());
-      nav_->setCurrentIndex(kGuideTab);
+              .toObject();
+      const auto task =
+          reply[u"ready"_s].toBool()
+              ? QString::fromLatin1(kActionTasks[row])
+              : HardwareGuidePage::taskForReason(reply[u"reason"_s].toString());
+      if (task.isEmpty()) {
+        guide_->navigateReason(reply[u"reason"_s].toString());
+        status_dialog_->close();
+      } else if (guide_->openTaskFromStatus(task))
+        status_dialog_->close();
     });
     layout->addWidget(next_step);
     readiness_->setCurrentCell(0, 0);
@@ -605,7 +679,7 @@ class Workbench : public WorkbenchFrame {
     ResetDisplay();
     if (source == Source::Serial) {
       ScanPorts();
-      footer_->setText(u"选择 CH343P 对应的串口并连接。"_s);
+      ShowFeedback(u"选择 CH343P 对应的串口并连接。"_s);
     } else {
       Refresh();
     }
@@ -613,72 +687,113 @@ class Workbench : public WorkbenchFrame {
   }
 
   void Refresh() {
-    if (commission_thread_ || !session_.connected()) { return; }
-    ResetDisplay();
+    if (worker_ || !session_.connected() || session_.busy()) {
+      return;
+    }
     session_.refresh();
+  }
+
+  void ShowFeedback(const QString& message) {
+    footer_->setText(message);
+    footer_->setVisible(!message.isEmpty());
+  }
+
+  void UpdateDeviceSummary() {
+    const auto uid = info_reply_.value(u"board_uid"_s).toString();
+    const auto firmware = guide::firmwareIdentity(info_reply_);
+    QStringList fields;
+    fields << (session_.connected() ? u"已连接"_s : u"未连接"_s)
+           << (uid.isEmpty() ? u"板卡未识别"_s
+                             : u"G431 · %1"_s.arg(uid.right(6)));
+    if (GuideOutputUnknown())
+      fields << u"输出未知 · 待人工恢复"_s;
+    else if (worker_)
+      fields << u"任务进行中"_s;
+    else if (!status_reply_.isEmpty())
+      fields << AxisStateName(status_reply_.value(u"state"_s).toString())
+             << (status_reply_.value(u"pwm"_s).toInt(-1) == 0 &&
+                         status_reply_.value(u"armed"_s).toInt(-1) == 0
+                     ? u"已关桥"_s : values_[0]->text());
+    else
+      fields << u"输出未读"_s;
+    fields << (status_reply_.isEmpty() ? u"故障未读"_s :
+               metrics_[3]->text() == u"无故障"_s ? u"无固件故障"_s : metrics_[3]->text());
+    device_summary_->setText(fields.join(u"　"_s));
+    const auto dot = GuideOutputUnknown() ? appearance_.statusDangerInk()
+                     : uid.isEmpty() ? appearance_.panelMuted(QColor("#76746b"))
+                                     : appearance_.statusSuccessInk();
+    link_dot_->setStyleSheet(u"color:%1;"_s.arg(dot.name()));
+    device_summary_->setToolTip(uid + u" "_s + firmware);
   }
 
   bool GuideOutputUnknown() const {
     return guide_ && guide_->session() && guide_->session()->outputUnknown();
   }
 
-  void StartCommissioning(commissioning::Request request) {
-    if (commission_thread_) { return; }
-    if (GuideOutputUnknown() || !session_.connected() || session_.busy() ||
-        session_.liveTraceActive()) {
-      commissioning::Result rejected;
-      rejected.message =
-          GuideOutputUnknown()
-              ? u"引导会话输出状态未知：独立断电，新连接只读核对后人工恢复。"_s
-              : u"请连接板卡、停止实时示波，并等待当前查询完成。"_s;
-      commissioning_->setResult(request, rejected);
+  void ReadRam(const QString& path) {
+    if (GuideOutputUnknown() || worker_ || !session_.connected() ||
+        session_.busy() || session_.liveTraceActive())
       return;
-    }
+    const QString uid = info_reply_.value(u"board_uid"_s).toString();
+    if (uid.isEmpty()) return;
     const bool real = static_cast<Source>(source_->currentData().toInt()) == Source::Serial;
     const QString port = port_->currentData().toString();
+    const auto assembly =
+        guide_->session()
+            ? QString::fromUtf8(
+                  QJsonDocument(guide_->session()->context().assembly)
+                      .toJson(QJsonDocument::Compact))
+            : QString{};
+    const auto snapshot = std::make_shared<QJsonObject>(
+        real ? QJsonObject{} : session_.simulatedSnapshot());
+    const auto message = std::make_shared<QString>();
     const auto cancel = std::make_shared<std::atomic_bool>(false);
-    const auto result = std::make_shared<commissioning::Result>();
-    commission_cancel_ = cancel;
-    auto* worker = QThread::create([this, request, real, port, cancel, result] {
-      const auto progress = [this, cancel](const QJsonObject& status) {
-        QMetaObject::invokeMethod(this, [this, cancel, status] {
-          if (commission_cancel_ == cancel) { commissioning_->updateProgress(status); }
-        }, Qt::QueuedConnection);
-      };
-      bool running = false;
+    cancel_ = cancel;
+    auto* worker = QThread::create([=] {
       try {
         if (real) {
           bench::Console console;
           console.open(port);
-          running = true;
-          *result = commissioning::run(request, console, *cancel, progress);
-        } else {
-          *result = commissioning::simulate(request, *cancel, progress);
+          const auto state = console.exchange("status");
+          if (state["ok"] != true || state["state"] != "idle")
+            bench::fail(u"请先确认设备空闲。"_s);
+          for (const auto* flag : {"pwm", "armed", "zero_active"}) {
+            if (state[flag] != 0 && state[flag] != false)
+              bench::fail(u"读取配置前须确认关桥且校零结束。"_s);
+          }
+          *snapshot = bench::readConfigurationSnapshot(console, uid, assembly);
+        }
+        if (cancel->load()) {
+          *message = u"配置读取已取消。"_s;
+          return;
+        }
+        if (!path.isEmpty()) {
+          QSaveFile file(path);
+          const QByteArray data = QJsonDocument(*snapshot).toJson();
+          if (!file.open(QIODevice::WriteOnly) ||
+              file.write(data) != data.size() || !file.commit())
+            *message = file.errorString();
         }
       } catch (const std::exception& error) {
-        result->message = QString::fromUtf8(error.what());
-        result->output_unknown = running && (request.step == commissioning::Step::Zero ||
-                                            request.step == commissioning::Step::Resistance);
+        *message = QString::fromUtf8(error.what());
       }
     });
     worker->setParent(this);
-    commission_thread_ = worker;
-    commissioning_->setBusy(true);
-    // 串口交给任务线程前先让诊断会话释放它，收尾完成后才重新打开。
-    if (real) {
-      session_.close();
-      ResetDisplay();
-    }
-    footer_->setText(u"调试任务正在执行。"_s);
+    worker_ = worker;
+    if (real) session_.close();
+    ResetDisplay();
     UpdateButtons();
-    connect(worker, &QThread::finished, this, [this, worker, request, result, real, port] {
-      commission_thread_ = nullptr;
-      commission_cancel_.reset();
-      commissioning_->setResult(request, *result);
-      commissioning_->setBusy(false);
+    connect(worker, &QThread::finished, this, [=] {
+      worker_ = nullptr;
+      cancel_.reset();
       worker->deleteLater();
-      footer_->setText(result->output_unknown ? u"未确认输出已关闭。请使用台架独立断电。"_s : result->message);
-      if (real && session_.open(port)) { Refresh(); }
+      if (real) session_.open(port);
+      Refresh();
+      ram_detail_->setPlainText(
+          message->isEmpty()
+              ? QString::fromUtf8(QJsonDocument(*snapshot).toJson())
+              : *message);
+      ram_detail_->show();
       UpdateButtons();
     });
     worker->start();
@@ -686,7 +801,7 @@ class Workbench : public WorkbenchFrame {
 
   void StartGuidePreparation(const guide::Task& task,
                              const guide::Context& context) {
-    if (commission_thread_ || !session_.connected() || session_.busy() ||
+    if (worker_ || !session_.connected() || session_.busy() ||
         session_.liveTraceActive()) {
       guide::Preparation rejected;
       rejected.message = u"请停止诊断/录波并等待独占连接可用。"_s;
@@ -703,62 +818,72 @@ class Workbench : public WorkbenchFrame {
     }
     const QString port = port_->currentData().toString();
     const auto result = std::make_shared<guide::Preparation>();
-    commission_cancel_ = std::make_shared<std::atomic_bool>(false);
+    cancel_ = std::make_shared<std::atomic_bool>(false);
     const bool observe_changes = GuideOutputUnknown();
-    auto* worker = QThread::create([task, context, real, port, result,
-                                    observe_changes] {
+    // 模拟读回属于 UI 线程；启动 worker 前只复制数据，避免跨线程访问串口对象。
+    const auto info = session_.simulatedReply("info");
+    const auto status = session_.simulatedReply("status");
+    const auto parameters =
+        real ? QJsonObject{}
+             : session_.simulatedSnapshot()["parameters"].toObject();
+    const auto action = guide::readyAction(task);
+    const auto readiness = !real && !action.isEmpty()
+                               ? session_.simulatedReply(action)
+                               : QJsonObject{};
+    auto* worker = QThread::create([=] {
       try {
         if (real) {
           bench::Console console;
           console.open(port);
           *result = guide::inspectTask(task, context, console, observe_changes);
         } else {
-          // 演练边界显式隔离；不把模拟字段写入实板会话或宣称实板读回。
-          result->success = true;
           result->context = context;
-          if (result->context.uid.isEmpty())
-            result->context.uid = u"002900343147501832373433"_s;
-          if (result->context.firmware.isEmpty())
-            result->context.firmware = u"simulation-only"_s;
-          result->readback = {{u"uid"_s, result->context.uid},
-                              {u"firmware"_s, result->context.firmware},
-                              {u"parameters"_s, context.parameters},
-                              {u"state"_s, u"idle"_s},
-                              {u"pwm"_s, 0},
-                              {u"armed"_s, 0},
-                              {u"zero_active"_s, 0},
-                              {u"healthy"_s, true},
-                              {u"ready"_s, true},
-                              {u"source"_s, u"simulation"_s}};
-          for (const auto& condition : task.prepare[u"device"_s].toArray())
-            result->device_conditions.append(condition.toString());
-          result->message = u"simulation 准备演练；不是设备读回或实板通过。"_s;
+          result->context.uid = info["board_uid"].toString();
+          result->context.firmware = guide::firmwareIdentity(info);
+          result->context.parameters = parameters;
+          const bool ready = readiness.isEmpty() || readiness["ready"].toBool();
+          result->success =
+              (context.uid.isEmpty() || context.uid == result->context.uid) &&
+              (observe_changes || ready);
+          result->readback = status;
+          result->readback["uid"] = result->context.uid;
+          result->readback["firmware"] = result->context.firmware;
+          result->readback["parameters"] = parameters;
+          result->readback["healthy"] = true;
+          result->readback["ready"] = ready;
+          result->readback["source"] = "simulation";
+          result->device_conditions = {"identity", "parameters", "healthy",
+                                       "stopped"};
+          if (ready) result->device_conditions.append("ready");
+          if (parameters["trajectory_velocity_turns_s"].toDouble() > 0 &&
+              parameters["trajectory_accel_turns_s2"].toDouble() > 0)
+            result->device_conditions.append("trajectory-configured");
+          result->message = result->success
+                                ? u"模拟设备已完成本次读回。"_s
+                                : u"模拟板卡身份或动作就绪未满足：%1"_s.arg(
+                                      readiness["reason"].toString());
         }
       } catch (const std::exception& error) {
         result->message = QString::fromUtf8(error.what());
       }
     });
     worker->setParent(this);
-    commission_thread_ = worker;
+    worker_ = worker;
     guide_->setBusy(true);
-    if (real) {
-      session_.close();
-      ResetDisplay();
-    }
+    if (real) session_.close();
+    ResetDisplay();
     UpdateButtons();
     connect(worker, &QThread::finished, this,
             [this, worker, task, result, real, port] {
-              commission_thread_ = nullptr;
-              commission_cancel_.reset();
+              worker_ = nullptr;
+              cancel_.reset();
               worker->deleteLater();
-              if (real && session_.open(port)) {
-                Refresh();
-              }
+              if (!real || session_.open(port)) Refresh();
               // 在本次借用期间应用读回；诊断刷新未完成前仲裁仍禁止动作。
               UpdateButtons();
               guide_->applyPreparation(task.id, *result);
               guide_->setBusy(false);
-              footer_->setText(result->message);
+              ShowFeedback(result->message);
             });
     worker->start();
   }
@@ -767,7 +892,7 @@ class Workbench : public WorkbenchFrame {
                            const QString& attempt_id) {
     const bool real =
         static_cast<Source>(source_->currentData().toInt()) == Source::Serial;
-    if (commission_thread_ || !session_.connected() || session_.busy() ||
+    if (worker_ || !session_.connected() || session_.busy() ||
         session_.liveTraceActive() ||
         real == (request.source == u"simulation"_s)) {
       guide::ExecutionResult rejected;
@@ -781,13 +906,13 @@ class Workbench : public WorkbenchFrame {
     const QString port = port_->currentData().toString();
     const auto cancel = std::make_shared<std::atomic_bool>(false);
     const auto result = std::make_shared<guide::ExecutionResult>();
-    commission_cancel_ = cancel;
+    cancel_ = cancel;
     auto* worker = QThread::create([this, request, real, port, cancel, result] {
       const auto progress = [this, cancel](const QJsonObject& status) {
         QMetaObject::invokeMethod(
             this,
             [this, cancel, status] {
-              if (commission_cancel_ == cancel) guide_->updateProgress(status);
+              if (cancel_ == cancel) guide_->updateProgress(status);
             },
             Qt::QueuedConnection);
       };
@@ -807,37 +932,38 @@ class Workbench : public WorkbenchFrame {
       }
     });
     worker->setParent(this);
-    commission_thread_ = worker;
+    worker_ = worker;
     guide_->setBusy(true);
-    if (real) {
-      session_.close();
-      ResetDisplay();
-    }
+    if (real) session_.close();
+    ResetDisplay();
     UpdateButtons();
     connect(
         worker, &QThread::finished, this,
-        [this, worker, attempt_id, result, real, port] {
-          commission_thread_ = nullptr;
-          commission_cancel_.reset();
+        [this, worker, request, attempt_id, result, real, port] {
+          worker_ = nullptr;
+          cancel_.reset();
           worker->deleteLater();
           QString error;
           if (!guide_->completeExecution(attempt_id, *result, &error))
-            footer_->setText(error);
+            ShowFeedback(error);
           else
-            footer_->setText(
+            ShowFeedback(
                 result->output_unknown
                     ? u"未确认输出关闭：独立断电，新连接只读核对后人工恢复。"_s
                     : result->message);
-          if (real && session_.open(port)) {
-            Refresh();
-          }
+          if (!real && result->success && result->stop_confirmed &&
+              !result->output_unknown)
+            session_.applySimulatedAction(request.task, request.options);
+          if (!real || session_.open(port)) Refresh();
           UpdateButtons();
         });
     worker->start();
   }
 
-  void CancelCommissioning() {
-    if (commission_cancel_) { commission_cancel_->store(true); }
+  void CancelWorker() {
+    if (cancel_) {
+      cancel_->store(true);
+    }
   }
 
   void StartSavedConfigurationVerification(
@@ -846,8 +972,8 @@ class Workbench : public WorkbenchFrame {
         static_cast<Source>(source_->currentData().toInt()) == Source::Serial;
     const auto result = std::make_shared<guide::SaveVerificationResult>();
     result->request = request;
-    if (!real || commission_thread_ || !session_.connected() ||
-        session_.busy() || session_.liveTraceActive()) {
+    if (!real || worker_ || !session_.connected() || session_.busy() ||
+        session_.liveTraceActive()) {
       result->message =
           u"请停止其他任务/录波并使用新连接只读核对；未发送保存或运动命令。"_s;
       QString error;
@@ -856,7 +982,7 @@ class Workbench : public WorkbenchFrame {
     }
     const QString port = port_->currentData().toString();
     const auto cancel = std::make_shared<std::atomic_bool>(false);
-    commission_cancel_ = cancel;
+    cancel_ = cancel;
     auto* worker = QThread::create([request, result, port, cancel] {
       try {
         if (!cancel->load()) {
@@ -877,22 +1003,21 @@ class Workbench : public WorkbenchFrame {
       }
     });
     worker->setParent(this);
-    commission_thread_ = worker;
+    worker_ = worker;
     guide_->setBusy(true);
     session_.close();
     ResetDisplay();
-    footer_->setText(
-        u"人工重启后只读核对完整配置；不执行 save、重启或运动。"_s);
+    ShowFeedback(u"人工重启后只读核对完整配置；不执行 save、重启或运动。"_s);
     UpdateButtons();
     connect(worker, &QThread::finished, this, [this, worker, result, port] {
-      commission_thread_ = nullptr;
-      commission_cancel_.reset();
+      worker_ = nullptr;
+      cancel_.reset();
       worker->deleteLater();
       QString error;
       if (!guide_->completeSaveVerification(*result, &error))
-        footer_->setText(error);
+        ShowFeedback(error);
       else
-        footer_->setText(result->message);
+        ShowFeedback(result->message);
       if (session_.open(port)) Refresh();
       UpdateButtons();
     });
@@ -903,19 +1028,20 @@ class Workbench : public WorkbenchFrame {
     const auto source = static_cast<Source>(source_->currentData().toInt());
     const bool real = source == Source::Serial;
     const bool connected = session_.connected();
-    const bool job_active = commission_thread_ != nullptr;
-    const QString source_key = real ? u"serial"_s : source == Source::Calibrated
-        ? u"simulation-calibrated"_s : u"simulation-replacement"_s;
-    commissioning_->setConnection(
-        connected && !job_active && !GuideOutputUnknown() && !session_.busy() &&
-            !session_.liveTraceActive(),
-        source_key, info_reply_.value(u"board_uid"_s).toString());
+    const bool job_active = worker_ != nullptr;
     guide_->setConnection(connected && !job_active && !session_.busy() &&
                               !session_.liveTraceActive(),
                           !real);
     source_->setEnabled(!job_active);
+    session_settings_->setEnabled(!job_active);
     nav_->setEnabled(!job_active);
-    diagnosis_views_->setTabEnabled(1, !job_active);
+    const bool can_read_ram =
+        connected && !job_active && !session_.busy() &&
+        !session_.liveTraceActive() && !GuideOutputUnknown() &&
+        !info_reply_.value(u"board_uid"_s).toString().isEmpty();
+    read_ram_->setEnabled(can_read_ram);
+    backup_->setEnabled(can_read_ram);
+    UpdateDeviceSummary();
     port_controls_->setVisible(real);
     port_->setEnabled(!job_active && !connected);
     scan_ports_->setEnabled(!job_active && !connected);
@@ -936,12 +1062,7 @@ class Workbench : public WorkbenchFrame {
       connection_->setText(session_.liveTraceActive() ? u"实时示波"_s : u"录波回放"_s);
       return;
     }
-    if (nav_->currentIndex() == kGuideTab) {
-      connection_->setText(u"测试会话 · 工程定位未实板核对"_s);
-      return;
-    }
-    connection_->setText(real ? (connected ? u"串口已连接"_s : u"串口未连接"_s) :
-                         (source == Source::Calibrated ? u"模拟设备 · 已标定"_s : u"模拟设备 · 换机待标定"_s));
+    connection_->setText(real ? (connected ? u"串口已连接"_s : u"串口未连接"_s) : u"● 离线演练"_s);
   }
 
   void ResetDisplay() {
@@ -950,6 +1071,10 @@ class Workbench : public WorkbenchFrame {
     status_reply_ = {};
     readiness_replies_ = {};
     details_->clear();
+    ram_detail_->clear();
+    ram_detail_->hide();
+    guide_->setDeviceReadback({}, {}, {});
+    UpdateDeviceSummary();
     PaintFaultState();
     for (auto* metric : metrics_) { metric->setText(u"—"_s); }
     for (auto* value : values_) { value->setText(u"—"_s); }
@@ -991,19 +1116,28 @@ class Workbench : public WorkbenchFrame {
     const auto color = appearance_.semanticInk(ColorsFor(readiness_tones_[row]).ink, appearance_.detailBackground());
     next_title_->setStyleSheet(u"color: %1;"_s.arg(color.name()));
     next_text_->setText(reasons_[row].isEmpty() ? u"等待就绪查询。"_s : reasons_[row]);
+    const auto reply =
+        readiness_replies_.value(QString::fromLatin1(kActions[row])).toObject();
+    reason_button_->setEnabled(reply[u"ok"_s].toBool());
   }
 
   void ShowInfo(const QJsonObject& object) {
     info_reply_ = object;
-    values_[4]->setText(object.value(u"fw"_s).toVariant().toString());
-    if (values_[4]->text().isEmpty()) { values_[4]->setText(u"—"_s); }
+    const auto build = guide::firmwareIdentity(object);
+    values_[4]->setText(
+        u"%1 · 协议 v%2"_s.arg(build.isEmpty() ? u"未返回构建身份"_s : build,
+                               object.value(u"fw"_s).toVariant().toString()));
     UpdateDetails();
   }
 
   void ShowStatus(const QJsonObject& object) {
     const auto state = object.value(u"state"_s).toString();
-    const auto pwm = Truth(object.value(u"pwm"_s)) ? u"PWM 已启用"_s :
-        (Truth(object.value(u"armed"_s)) ? u"PWM 待启用"_s : u"PWM 关闭"_s);
+    const auto pwm = !object.contains(u"pwm"_s) || !object.contains(u"armed"_s)
+                         ? u"桥状态未读"_s
+                     : Truth(object.value(u"pwm"_s))
+                         ? u"PWM 已启用"_s
+                         : (Truth(object.value(u"armed"_s)) ? u"PWM 待启用"_s
+                                                            : u"PWM 关闭"_s);
     values_[0]->setText(pwm);
     values_[1]->setText(Truth(object.value(u"fresh"_s)) ? u"采样有效"_s : u"样本过期"_s);
     values_[2]->setText(u"%1 / %2"_s.arg(Truth(object.value(u"encoder_valid"_s)) ? u"编码器有效"_s : u"编码器异常"_s,
@@ -1017,8 +1151,12 @@ class Workbench : public WorkbenchFrame {
     const auto hz = object.value(u"pwm_hz"_s);
     metrics_[2]->setText(hz.isDouble() ? u"%1 kHz"_s.arg(hz.toDouble() / 1000, 0, 'g', 6) : u"—"_s);
     // 板级故障优先于轴故障显示。
-    metrics_[3]->setText(Truth(object.value(u"board_fault"_s)) ? u"板级故障"_s :
-                         (Truth(object.value(u"fault"_s)) ? u"轴故障"_s : u"无故障"_s));
+    metrics_[3]->setText(
+        !object.contains(u"board_fault"_s) || !object.contains(u"fault"_s)
+            ? u"故障未读"_s
+        : Truth(object.value(u"board_fault"_s))
+            ? u"板级故障"_s
+            : (Truth(object.value(u"fault"_s)) ? u"轴故障"_s : u"无故障"_s));
     status_reply_ = object;
     PaintFaultState();
     UpdateDetails();
@@ -1033,6 +1171,8 @@ class Workbench : public WorkbenchFrame {
   void UpdateDetails() {
     const QJsonObject data{{u"info"_s, info_reply_}, {u"status"_s, status_reply_}, {u"ready"_s, readiness_replies_}};
     details_->setPlainText(QString::fromUtf8(QJsonDocument(data).toJson()));
+    guide_->setDeviceReadback(info_reply_, status_reply_, readiness_replies_);
+    UpdateDeviceSummary();
   }
 
   void ShowReadiness(const QString& action, const QJsonObject& object) {
@@ -1055,7 +1195,10 @@ class Workbench : public WorkbenchFrame {
         SetReadiness(row, u"已就绪"_s, u"固件就绪检查通过"_s, ReadinessTone::Ready);
       } else {
         const auto reason = object.value(u"reason"_s).toString();
-        SetReadiness(row, u"待处理"_s, hints_.value(reason).toString(reason), ReadinessTone::Pending);
+        const auto hint = hints_.value(reason).toString();
+        SetReadiness(row, u"待处理"_s,
+                     hint.isEmpty() ? reason : reason + u" · "_s + hint,
+                     ReadinessTone::Pending);
       }
       return;
     }
@@ -1065,10 +1208,16 @@ class Workbench : public WorkbenchFrame {
   AppearanceTheme appearance_;
   WindowControls* window_controls_ = nullptr;
   SerialSession session_;
-  CommissioningPanel* commissioning_;
-  QTabWidget* diagnosis_views_;
-  QThread* commission_thread_ = nullptr;
-  std::shared_ptr<std::atomic_bool> commission_cancel_;
+  QDialog* status_dialog_ = nullptr;
+  QLabel* device_summary_ = nullptr;
+  QLabel* link_dot_ = nullptr;
+  QPushButton* session_settings_ = nullptr;
+  QPushButton* read_ram_ = nullptr;
+  QPushButton* backup_ = nullptr;
+  QPushButton* reason_button_ = nullptr;
+  QPlainTextEdit* ram_detail_ = nullptr;
+  QThread* worker_ = nullptr;
+  std::shared_ptr<std::atomic_bool> cancel_;
   QTabBar* nav_;
   QStackedWidget* pages_;
   WavePage* waves_;
@@ -1121,7 +1270,9 @@ int main(int argc, char** argv) {
   parser.setApplicationDescription(u"PhaseChord workbench. Use --cli [command ...] for bench commands.\n"
                                     "Waveform plotting uses Qwt (https://qwt.sourceforge.io/)."_s);
   parser.addHelpOption();
-  const QCommandLineOption gui(u"gui"_s, u"Open a GUI page: device (default), wave, guide, or appearance."_s);
+  const QCommandLineOption gui(
+      u"gui"_s,
+      u"Open device (default), wave, or appearance. The guide alias opens device."_s);
   parser.addOption(gui);
   parser.addPositionalArgument(u"page"_s, u"Page to open with --gui."_s, u"[device|wave|guide|appearance]"_s);
   const QCommandLineOption demo(u"demo"_s, u"Demo scene: calibrated or replacement."_s, u"scene"_s,
@@ -1173,10 +1324,9 @@ int main(int argc, char** argv) {
   if (parser.isSet(screenshot)) {
     auto save = [&] { app.exit(window.grab().save(parser.value(screenshot), "PNG") ? 0 : 1); };
     // 等首轮绘制完成再抓图；设备页若正在查询板卡，等会话空闲后再抓。
-    if (open_wave || open_appearance || open_guide || !window.session().busy()) {
+    if (open_wave || open_appearance || !window.session().busy()) {
       QTimer::singleShot(0, &window, save);
-    }
-    else {
+    } else {
       QObject::connect(&window.session(), &SerialSession::busyChanged, &window, [&, save](bool busy) {
         if (!busy) { QTimer::singleShot(0, &window, save); }
       });

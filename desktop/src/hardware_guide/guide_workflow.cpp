@@ -62,21 +62,6 @@ bool stopped(const QJsonObject& status) {
   }
   return true;
 }
-QString readyAction(const Task& task) {
-  const auto trial = task.action["trial"].toString();
-  if (trial == "cal") return task.action["kind"].toString();
-  if (trial == "cal-cancel") return "r";
-  if (trial == "pwm" || trial == "fault") return "pwm";
-  if (QStringList{"position-hold", "position-move", "velocity", "mode-switch",
-                  "torque-ff", "compensation"}
-          .contains(trial))
-    return "position";
-  if (QStringList{"iq-step", "saturation", "controlled-stop", "rate-step",
-                  "can-load", "can-watchdog"}
-          .contains(trial))
-    return "current";
-  return {};
-}
 bool errorMessage(QString* error, const QString& message) {
   if (error) *error = message;
   return false;
@@ -164,6 +149,22 @@ void sampling(const QString& runDirectory, const QJsonObject& result,
   }
 }
 }  // namespace
+
+QString readyAction(const Task& task) {
+  const auto trial = task.action["trial"].toString();
+  if (trial == "cal") return task.action["kind"].toString();
+  if (trial == "cal-cancel") return "r";
+  if (trial == "pwm" || trial == "fault") return "pwm";
+  if (QStringList{"position-hold", "position-move", "velocity", "mode-switch",
+                  "torque-ff", "compensation"}
+          .contains(trial))
+    return "position";
+  if (QStringList{"iq-step", "saturation", "controlled-stop", "rate-step",
+                  "can-load", "can-watchdog"}
+          .contains(trial))
+    return "current";
+  return {};
+}
 
 QJsonObject contextJson(const Context& c) {
   return {{"simulation", c.simulation},
@@ -345,6 +346,15 @@ ExecutionRequest makeExecutionRequest(const Task& task, const Context& context,
     request.options[it.key()] = it.value();
   if (task.action.contains("kind"))
     request.options["kind"] = task.action["kind"];
+  if (request.trial == "iq-step") {
+    const auto amps = request.options.value("amps");
+    const auto limit = context.parameters.value("current_limit_a");
+    if (amps.isDouble() && limit.isDouble() &&
+        std::abs(amps.toDouble()) > limit.toDouble())
+      bench::fail(QString("请求电流 %1 A 超出本次读回的限流 %2 A。")
+                      .arg(amps.toDouble())
+                      .arg(limit.toDouble()));
+  }
   if (task.id == "current.step") {
     const auto amps = request.options.value("amps");
     const int sign = measurement_id == "positive"   ? 1

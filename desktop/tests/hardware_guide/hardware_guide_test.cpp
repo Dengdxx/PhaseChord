@@ -1,5 +1,5 @@
 /** @file hardware_guide_test.cpp
- *  @brief 验证工程元件映射、动画切换和 Qt 画布上的焊盘落点。
+ *  @brief 验证工程元件映射、静态板图、探头落点和测项记录归属。
  */
 
 #include <QApplication>
@@ -13,14 +13,11 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QLineF>
-#include <QMouseEvent>
 #include <QPainter>
-#include <QProxyStyle>
 #include <QPushButton>
 #include <QStackedWidget>
 #include <QTemporaryDir>
-#include <QTreeWidget>
-#include <QTreeWidgetItemIterator>
+#include <QToolButton>
 #include <QVariantAnimation>
 #include <algorithm>
 #include <array>
@@ -33,9 +30,9 @@
 using namespace Qt::StringLiterals;
 
 namespace {
-const QColor kOutline("#83e9f0");
-const QColor kBlackRing("#f6fbf8");
-const QColor kRedRing("#ff9c93");
+const QColor kOutline("#d97757");
+const QColor kBlackContact("#29312e");
+const QColor kRedContact("#b93e36");
 
 void Require(bool condition, const char* message) {
   if (!condition) {
@@ -487,7 +484,8 @@ void VerifyMapping(const Fixture& fixture) {
 template <typename T>
 T* Find(const HardwareGuidePage& page, const QString& name) {
   auto* child = page.findChild<T*>(name);
-  Require(child != nullptr, "missing guide widget");
+  Require(child != nullptr,
+          qPrintable(u"missing guide widget: %1"_s.arg(name)));
   return child;
 }
 
@@ -521,35 +519,46 @@ bool HasColorNear(const QImage& image, const QPointF& point,
   return false;
 }
 
-bool ShowsRing(const QImage& image, QRectF roi, const QPointF& pad,
-               const QColor& color) {
-  // 最终镜头留白 1.25 倍。圆环左侧避开从右侧进入的探针。
-  const auto center = roi.center();
-  roi.setSize(roi.size() * 1.25);
-  roi.moveCenter(center);
-  return HasColorNear(image, Project(image.size(), roi, pad) - QPointF(10, 0),
-                      color);
+bool ShowsContact(const QImage& image, const QRectF& view, const QPointF& pad,
+                  const QColor& color) {
+  return HasColorNear(image, Project(image.size(), view, pad), color);
 }
 
-bool ShowsOutline(QWidget* board, const QPointF& roi_top) {
-  const auto image = Render(board);
-  return HasColorNear(image,
-                      Project(image.size(), QRectF(0, 0, 2800, 2800), roi_top),
-                      kOutline);
-}
-
-class ReducedMotionStyle : public QProxyStyle {
- public:
-  ReducedMotionStyle() : QProxyStyle(u"Fusion"_s) {}
-
-  int styleHint(StyleHint hint, const QStyleOption* option,
-                const QWidget* widget, QStyleHintReturn* data) const override {
-    if (hint == SH_Widget_Animation_Duration) {
-      return 0;
+bool ShowsOutline(QWidget* board, const QRectF& roi, bool back = false) {
+  const auto actual = Render(board);
+  const QSize size = actual.size();
+  const QRectF source(0, 0, 2800, 2800);
+  const auto project = [&](const QPointF& point) { return Project(size, source, point); };
+  static const QImage front_image(u":/hardware-guide/assets/pcb-front.png"_s);
+  static const QImage back_image(u":/hardware-guide/assets/pcb-back.png"_s);
+  QImage bare(size, QImage::Format_ARGB32_Premultiplied);
+  bare.fill(QColor("#f2f0e8"));
+  QPainter base(&bare);
+  base.setRenderHint(QPainter::SmoothPixmapTransform);
+  base.drawImage(QRectF(project(source.topLeft()), project(source.bottomRight())),
+                 back ? back_image : front_image);
+  base.end();
+  QImage expected = bare.copy();
+  QPainter line(&expected);
+  line.setRenderHint(QPainter::Antialiasing);
+  line.setPen(QPen(kOutline, 1.5));
+  line.setBrush(QColor(217, 119, 87, 56));
+  line.drawRect(QRectF(project(roi.topLeft()), project(roi.bottomRight())));
+  line.end();
+  // 细线可能完全落在亚像素上；用同位置的带框/无框底图比较抗锯齿后的颜色。
+  const auto distance = [](const QColor& a, const QColor& b) {
+    return std::max({std::abs(a.red() - b.red()), std::abs(a.green() - b.green()),
+                     std::abs(a.blue() - b.blue())});
+  };
+  const auto center = project(QPointF(roi.center().x(), roi.top())).toPoint();
+  for (int y = center.y() - 1; y <= center.y() + 1; ++y)
+    for (int x = center.x() - 2; x <= center.x() + 2; ++x) {
+      const auto color = expected.pixelColor(x, y);
+      if (distance(color, bare.pixelColor(x, y)) > 32 &&
+          distance(color, actual.pixelColor(x, y)) < 8) return true;
     }
-    return QProxyStyle::styleHint(hint, option, widget, data);
-  }
-};
+  return false;
+}
 
 void VerifyWorkflowRegressions(QApplication& app) {
   HardwareGuidePage page;
@@ -597,41 +606,69 @@ void VerifyWorkflowRegressions(QApplication& app) {
               page.selectMeasurement(u"vgs-high-a"_s),
           "reselect vgs-high-a after creating session");
 
-  auto* tasks = Find<QTreeWidget>(page, u"guideTasks"_s);
-  QTreeWidgetItem* vgs_group = nullptr;
-  QTreeWidgetItem* vgs_high_a_item = nullptr;
-  for (QTreeWidgetItemIterator it(tasks); *it; ++it) {
-    if ((*it)->data(0, Qt::UserRole + 3).toString() == u"vgs6"_s) {
-      vgs_group = *it;
-    }
-    if ((*it)->data(0, Qt::UserRole + 2).toString() == u"vgs-high-a"_s) {
-      vgs_high_a_item = *it;
-    }
-  }
-  Require(vgs_group && vgs_high_a_item &&
-              vgs_group->text(0).contains(u"（0/6）"_s) &&
-              vgs_high_a_item->text(0).startsWith(u"○ "_s),
-          "initial vgs6 count and leaf prefix must be 0/6 and unrecorded");
-
-  guide::EvidenceRecord record;
-  record.reading = 0.0;
-  record.unit = u"V"_s;
-  record.verdict = u"pending"_s;
-  Require(page.recordMeasurement(record, &error),
-          "record initial vgs-high-a evidence failed");
-  Require(vgs_group->text(0).contains(u"（1/6）"_s) &&
-              vgs_high_a_item->text(0).startsWith(u"… "_s) &&
-              tasks->currentItem() == vgs_high_a_item,
-          "sidebar must update vgs6 count and pending prefix in-place");
-
-  record.observed_out_of_limit = true;
-  record.verdict = u"fail"_s;
-  Require(page.recordMeasurement(record, &error),
-          "record failed vgs-high-a retest failed");
-  Require(vgs_group->text(0).contains(u"（1/6）"_s) &&
-              vgs_high_a_item->text(0).startsWith(u"✕ "_s) &&
-              tasks->currentItem() == vgs_high_a_item,
-          "sidebar must update failed retest prefix in-place without clearing selection");
+  auto* reading = Find<QLineEdit>(page, u"guideRecord-reading"_s);
+  auto* hint = Find<QLabel>(page, u"guideReadingRange"_s);
+  Require(page.selectMeasurement(u"vcc"_s), "open VCC reading");
+  Require(
+      reading->isVisible() && record_btn->isVisible() &&
+          !verdict->isVisible() &&
+          !Find<QCheckBox>(page, u"guideManualConfirmation"_s)->isVisible() &&
+          !Find<QPushButton>(page, u"guideInspect"_s)->isVisible() &&
+          !Find<QLabel>(page, u"guidePreparation"_s)->isVisible() &&
+          !Find<QLabel>(page, u"guideEvaluation"_s)
+               ->text()
+               .contains(u"待补："_s),
+      "quick entry must show only current measurement and its immediate "
+      "blocker");
+  reading->setText(u"3.30"_s);
+  Require(page.selectMeasurement(u"vcca"_s) && reading->text().isEmpty(),
+          "analog supply must have its own reading draft");
+  Require(page.selectMeasurement(u"vcc"_s) && reading->text() == u"3.30"_s &&
+              hint->text().contains(u"缺本测项批准范围"_s),
+          "VCC draft must survive selection changes with unapproved range");
+  record_btn->click();
+  const auto& attempts = page.session()->attempts();
+  Require(attempts.size() == 1 && attempts.last().evidence.size() == 1 &&
+              attempts.last().evidence.first().reading == 3.30 &&
+              attempts.last().evidence.first().measurement_id == u"vcc"_s &&
+              attempts.last().evidence.first().verdict == u"pending"_s,
+          "one reading archives only the selected measurement, without passing "
+          "acceptance");
+  context.approvals = {
+      {u"power.vcc"_s, QJsonObject{{"approved", true},
+                                   {"source", "fixture"},
+                                   {"version", "1"},
+                                   {"evidence", QJsonArray{"meter-01"}},
+                                   {"minimum", 3.1},
+                                   {"maximum", 3.4}}}};
+  Require(page.createSession(root.path() + u"/approved"_s, context, &error),
+          "create approved fixture session");
+  Require(page.selectTask(u"power.first-dcbus"_s) &&
+              page.selectMeasurement(u"vcc"_s),
+          "reselect VCC");
+  reading->setText(u"3.1"_s);
+  Require(hint->text().contains(u"读数在范围内"_s),
+          "lower boundary is inclusive");
+  record_btn->click();
+  Require(page.session()->attempts().last().evidence.first().verdict ==
+                  u"pending"_s &&
+              page.session()
+                      ->evaluateMeasurement(u"power.first-dcbus"_s, u"vcc"_s)
+                      .state != guide::State::Pass,
+          "in-range reading alone must not pass acceptance");
+  reading->setText(u"4"_s);
+  Require(hint->text().contains(u"越限"_s), "reading exceeds approved limit");
+  record_btn->click();
+  Require(page.session()
+                  ->evaluateMeasurement(u"power.first-dcbus"_s, u"vcc"_s)
+                  .state == guide::State::Fail,
+          "over-limit reading must fail in the model");
+  reading->setText(u"3.2"_s);
+  context.supply.insert(u"configuration"_s, u"changed bench supply"_s);
+  Require(
+      page.updateSessionContext(context, &error) && reading->text().isEmpty(),
+      "changing bench context must discard measurements drafted on the "
+      "previous setup");
 }
 }  // namespace
 
@@ -646,6 +683,16 @@ int main(int argc, char** argv) {
   const auto analog_scene = fixture.scene(u"analog-reference"_s);
   const QRectF logic_roi = fixture.roi(logic_scene);
   const QRectF aux_roi = fixture.roi(aux_scene);
+  const auto viewports = ReadJson(u"guide.json"_s)["board"].toObject()["local_view_px"].toObject();
+  auto viewport = [&](const QString& id) {
+    const auto box = viewports[id].toArray();
+    Require(box.size() == 4, "missing static viewport");
+    return QRectF(box[0].toDouble(), box[1].toDouble(), box[2].toDouble(), box[3].toDouble());
+  };
+  const auto logic_view = viewport(u"logic-power"_s);
+  const auto sample_view = viewport(u"current-sense"_s);
+  const auto aux_view = viewport(u"aux-power"_s);
+  const auto analog_view = viewport(u"analog-reference"_s);
   const auto logic_red = fixture.point(logic_scene, u"red"_s);
   const auto logic_black = fixture.point(logic_scene, u"black"_s);
   const auto aux_red = fixture.point(aux_scene, u"red"_s);
@@ -655,50 +702,15 @@ int main(int argc, char** argv) {
   page.show();
   app.processEvents();
 
-  auto* purpose = Find<QComboBox>(page, u"guidePurpose"_s);
-  const QStringList entries{u"首次上板"_s, u"测量指定信号"_s, u"排查异常"_s,
-                            u"继续上次测试"_s, u"已验收板卡换机"_s};
-  Require(purpose->count() == entries.size(), "missing task entry");
-  for (int i = 0; i < entries.size(); ++i) {
-    Require(purpose->itemText(i) == entries[i], "incorrect task entry");
-  }
-
-  auto* tasks = Find<QTreeWidget>(page, u"guideTasks"_s);
-  QTreeWidgetItem* power_task = nullptr;
-  for (QTreeWidgetItemIterator item(tasks); *item; ++item) {
-    if ((*item)->data(0, Qt::UserRole).toString() == u"power.first-dcbus"_s) {
-      power_task = *item;
-    }
-  }
-  Require(power_task &&
-              (power_task->text(0).contains(u"供电"_s) ||
-               power_task->text(0).contains(u"上电"_s)) &&
-              !power_task->text(0).contains(u"P0"_s),
-          "task list must expose first power without requiring a legacy stage");
-
-  QTreeWidgetItem* vgs_group = nullptr;
-  int power_leaves = 0;
-  for (int i = 0; i < power_task->childCount(); ++i) {
-    auto* child = power_task->child(i);
-    if (child->text(0).contains(u"六路 Vgs"_s)) {
-      vgs_group = child;
-      power_leaves += child->childCount();
-    } else {
-      ++power_leaves;
-    }
-  }
-  Require(vgs_group && !vgs_group->isExpanded() && vgs_group->childCount() == 6 &&
-              power_leaves == 13,
-          "power.first-dcbus must group 6 Vgs measurements under a collapsed subgroup totaling 13 items");
-
-  auto* animation = Find<QVariantAnimation>(page, u"guideAnimation"_s);
-  auto* play = Find<QPushButton>(page, u"guidePlayToggle"_s);
-  auto* replay = Find<QPushButton>(page, u"guideReplay"_s);
-  auto* sample = Find<QPushButton>(page, u"guideTest-current-sense"_s);
-  auto* aux = Find<QPushButton>(page, u"guideTest-aux-power"_s);
-  auto* analog = Find<QPushButton>(page, u"guideTest-analog-reference"_s);
+  Require(page.selectTask(u"power.first-dcbus"_s) &&
+              page.selectMeasurement(u"vcc"_s),
+          "open the digital supply measurement");
+  app.processEvents();
+  Require(!page.findChild<QVariantAnimation*>() &&
+              !page.findChild<QPushButton*>(u"guideReplay"_s),
+          "board localization must have no playback clock or controls");
+  auto* reference = Find<QToolButton>(page, u"guideReferenceToggle"_s);
   auto* active_face = Find<QLabel>(page, u"guideActiveFace"_s);
-  auto* phase = Find<QLabel>(page, u"guidePhase"_s);
   auto* detail = Find<QWidget>(page, u"guideDetail"_s);
   auto* minimap = Find<QWidget>(page, u"guideMinimap"_s);
   auto* zoom_out = Find<QPushButton>(page, u"guideZoomOut"_s);
@@ -707,17 +719,14 @@ int main(int argc, char** argv) {
   auto* face_back = Find<QPushButton>(page, u"guideFaceBack"_s);
   auto* board_tag = Find<QLabel>(page, u"guideBoardTag"_s);
   auto* record_btn = Find<QPushButton>(page, u"guideRecord"_s);
-  auto* search = Find<QLineEdit>(page, u"guideSignalSearch"_s);
   auto* stack = Find<QStackedWidget>(page, u"guideStageStack"_s);
 
   const auto pos = [&page](QWidget* view) {
     return view->mapTo(&page, QPoint{});
   };
-  Require(pos(tasks).x() < pos(detail).x() &&
-              pos(detail).x() < pos(record_btn).x(),
-          "wide layout must display three columns in order");
-  Require(minimap->isVisible() && detail->rect().contains(minimap->geometry()),
-          "minimap overlay must sit cleanly inside the board canvas");
+  Require(minimap->isVisible() &&
+              pos(minimap).x() >= pos(detail).x() + detail->width(),
+          "local view must show the whole-board locator beside it");
   auto* details = Find<QLabel>(page, u"guideProbeDetails"_s);
   auto* instructions = Find<QLabel>(page, u"guideInstructions"_s);
   auto* notice = Find<QLabel>(page, u"guideNotice"_s);
@@ -728,109 +737,67 @@ int main(int argc, char** argv) {
               details->text().contains(u"Schematic1_1 / P2"_s),
           "engineering source and component binding must be visible");
   Require(
-      ShowsOutline(minimap, QPointF(logic_roi.center().x(), logic_roi.top())),
+      ShowsOutline(minimap, logic_roi),
       "initial minimap overview highlight is wrong");
-  Require(animation->duration() == 1120 &&
-              animation->state() == QAbstractAnimation::Running &&
-              active_face->text() == u"正面"_s,
-          "logic-power 1120ms guide did not start");
-  play->click();
-  animation->setCurrentTime(380);
-  Require(animation->state() == QAbstractAnimation::Paused &&
-              phase->text().contains(u"放大"_s),
-          "pause or zoom phase failed");
-
-  animation->setCurrentTime(728);
-  const auto black_only = Render(detail);
-  Require(ShowsRing(black_only, logic_roi, logic_black, kBlackRing) &&
-              !ShowsRing(black_only, logic_roi, logic_red, kRedRing),
-          "black probe must arrive before red probe");
-  play->click();
-  Require(animation->state() == QAbstractAnimation::Running &&
-              animation->currentTime() == 728,
-          "resume lost its position");
-  page.hide();
-  page.show();
-  Require(animation->state() == QAbstractAnimation::Paused,
-          "hidden guide did not pause");
-  play->click();
-  animation->setCurrentTime(animation->duration());
   const auto final = Render(detail);
-  Require(ShowsRing(final, logic_roi, logic_black, kBlackRing) &&
-              ShowsRing(final, logic_roi, logic_red, kRedRing),
+  Require(ShowsContact(final, logic_view, logic_black, kBlackContact) &&
+              ShowsContact(final, logic_view, logic_red, kRedContact),
           "final probes not projected onto both front pads");
-  Require(animation->state() == QAbstractAnimation::Stopped,
-          "guide must not loop");
-
   zoom_out->click();
   Require(zoom_out->isChecked() && !zoom_in->isChecked() &&
-              !ShowsRing(Render(detail), logic_roi, logic_red, kRedRing) &&
-              ShowsOutline(detail, QPointF(logic_roi.center().x(), logic_roi.top())),
+              !ShowsContact(Render(detail), logic_view, logic_red, kRedContact) &&
+              ShowsOutline(detail, logic_roi),
           "overview zoom toggle did not reveal full board ROI");
-  QMouseEvent mini_press(QEvent::MouseButtonPress, QPointF(10, 10),
-                         minimap->mapToGlobal(QPointF(10, 10)),
-                         Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-  QMouseEvent mini_release(QEvent::MouseButtonRelease, QPointF(10, 10),
-                           minimap->mapToGlobal(QPointF(10, 10)),
-                           Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-  QApplication::sendEvent(minimap, &mini_press);
-  QApplication::sendEvent(minimap, &mini_release);
+  zoom_in->click();
   Require(!zoom_out->isChecked() && zoom_in->isChecked() &&
-              ShowsRing(Render(detail), logic_roi, logic_red, kRedRing),
-          "clicking minimap must toggle back to local probe zoom");
+              ShowsContact(Render(detail), logic_view, logic_red, kRedContact),
+          "local view must restore the static contact labels immediately");
 
-  replay->click();
-  Require(animation->state() == QAbstractAnimation::Running &&
-              animation->currentTime() == 0 &&
-              phase->text().contains(u"框选"_s),
-          "replay did not restart at the full board");
-
-  sample->click();
+  Require(page.selectTask(u"sense.static"_s) && reference->isVisible() &&
+              !reference->isChecked() && !detail->isVisible(),
+          "sampling reference map must open only on request");
+  reference->click();
   const auto sample_roi = fixture.roi(sample_scene);
-  Require(sample->isChecked() &&
-              ShowsOutline(
-                  minimap, QPointF(sample_roi.center().x(), sample_roi.top())) &&
-              details->text().contains(u"R37.2 · IA"_s) &&
-              details->text().contains(u"Schematic1_1 / P1"_s) &&
-              instructions->text().contains(u"PWM 关闭"_s),
-          "sampling scene must show the real schematic signal and conditions");
+  app.processEvents();
+  Require(reference->isChecked(), "sampling reference must stay open");
+  Require(ShowsOutline(minimap, sample_roi),
+          "sampling overview rectangle must match the engineering region");
+  Require(details->text().contains(u"R37.2 · IA"_s) &&
+              details->text().contains(u"Schematic1_1 / P1"_s),
+          "sampling reference must show the identified source");
+  Require(instructions->text().contains(u"PWM 关闭"_s),
+          "sampling reference must retain the idle precondition");
   Require(page.showFinalFrame(), "could not show sampling pads");
   const auto sample_probes = Render(detail);
-  Require(ShowsRing(sample_probes, sample_roi,
-                    fixture.point(sample_scene, u"black"_s), kBlackRing) &&
-              ShowsRing(sample_probes, sample_roi,
-                        fixture.point(sample_scene, u"red"_s), kRedRing),
+  Require(ShowsContact(sample_probes, sample_view,
+                    fixture.point(sample_scene, u"black"_s), kBlackContact) &&
+              ShowsContact(sample_probes, sample_view,
+                        fixture.point(sample_scene, u"red"_s), kRedContact),
           "sampling probes must land on C10.2 and R37.2");
-  animation->setCurrentTime(900);
-  aux->click();
-  Require(animation->currentTime() == 0 && aux->isChecked() &&
-              !sample->isChecked() &&
-              active_face->text() == u"背面（翻板视角）"_s &&
-              phase->text().contains(u"框选"_s),
-          "switching faces left old animation state");
+  Require(page.selectTask(u"fw.flash"_s) && !reference->isChecked() &&
+              !detail->isVisible(),
+          "firmware checklist must not imply a supply measurement");
+  reference->click();
   Require(
-      ShowsOutline(minimap, QPointF(aux_roi.center().x(), aux_roi.top())) &&
+      page.selectedTask() == u"fw.flash"_s &&
+          page.selectedMeasurement() == u"result"_s &&
+          active_face->text().contains(u"背面（翻板视角）"_s),
+      "optional reference map must preserve record ownership and switch face");
+  Require(
+      ShowsOutline(minimap, aux_roi, true) &&
           details->text().contains(u"U12.1 · VCC"_s) &&
           details->text().contains(u"U12.2 · GND"_s),
       "minimap and connector identity did not follow the flipped face");
   Require(page.showFinalFrame(), "could not finish aux animation");
   face_front->click();
-  Require(active_face->text() == u"正面"_s &&
+  Require(active_face->text().contains(u"正面"_s) &&
               board_tag->text().contains(u"背面"_s) &&
-              !ShowsRing(Render(detail), aux_roi, aux_red, kRedRing),
+              !ShowsContact(Render(detail), aux_view, aux_red, kRedContact),
           "flipping to opposite face manually must warn and hide back probes");
   face_back->click();
-  Require(active_face->text() == u"背面（翻板视角）"_s &&
-              ShowsRing(Render(detail), aux_roi, aux_red, kRedRing),
+  Require(active_face->text().contains(u"背面（翻板视角）"_s) &&
+              ShowsContact(Render(detail), aux_view, aux_red, kRedContact),
           "switching back to target face must restore back probes");
-
-  search->setText(u"Q7"_s);
-  app.processEvents();
-  Require(page.selectedTask() == u"power.first-dcbus"_s &&
-              page.selectedMeasurement() == u"vgs-high-a"_s,
-          "searching Q7 must expand Vgs subgroup and select vgs-high-a");
-  search->clear();
-  app.processEvents();
 
   Require(page.selectTask(u"config.bench-params"_s) && stack->currentIndex() == 1,
           "parameter task did not activate RAM stage");
@@ -856,39 +823,38 @@ int main(int argc, char** argv) {
           "switching tasks discarded unfinished RAM parameter draft");
   Require(page.selectTask(u"power.first-dcbus"_s) && stack->currentIndex() == 0,
           "power task did not return to PCB stage");
-  aux->click();
+  Require(page.selectTask(u"fw.flash"_s), "return to firmware task");
+  reference->click();
 
   page.resize(720, 650);
   app.processEvents();
-  Require(pos(detail).y() > pos(tasks).y() &&
-              pos(record_btn).y() > pos(detail).y(),
+  Require(pos(record_btn).y() > pos(detail).y(),
           "narrow layout did not stack task tree, board view, and operations");
   Require(page.showFinalFrame(), "could not show final frame");
   const auto back_probes = Render(detail);
-  Require(ShowsRing(back_probes, aux_roi, aux_black, kBlackRing) &&
-              ShowsRing(back_probes, aux_roi, aux_red, kRedRing),
+  Require(ShowsContact(back_probes, aux_view, aux_black, kBlackContact) &&
+              ShowsContact(back_probes, aux_view, aux_red, kRedContact),
           "back probes do not match the pads after resizing");
 
-  analog->click();
-  Require(page.showFinalFrame() && active_face->text() == u"正面"_s &&
+  Require(page.selectTask(u"power.first-dcbus"_s) &&
+              page.selectMeasurement(u"vcca"_s),
+          "open analog supply measurement");
+  Require(page.showFinalFrame() && active_face->text().contains(u"正面"_s) &&
               details->text().contains(u"C21.1 · VCCA"_s) &&
               details->text().contains(u"C21.2 · GND"_s),
           "ADC reference must remain distinct from digital VCC");
   const auto analog_probes = Render(detail);
-  Require(ShowsRing(analog_probes, fixture.roi(analog_scene),
-                    fixture.point(analog_scene, u"black"_s), kBlackRing) &&
-              ShowsRing(analog_probes, fixture.roi(analog_scene),
-                        fixture.point(analog_scene, u"red"_s), kRedRing),
+  Require(ShowsContact(analog_probes, analog_view,
+                    fixture.point(analog_scene, u"black"_s), kBlackContact) &&
+              ShowsContact(analog_probes, analog_view,
+                        fixture.point(analog_scene, u"red"_s), kRedContact),
           "ADC reference probes do not match C21 pads on the narrow layout");
 
   VerifyWorkflowRegressions(app);
 
-  app.setStyle(new ReducedMotionStyle);
-  HardwareGuidePage reduced;
-  reduced.show();
-  auto* reduced_animation =
-      Find<QVariantAnimation>(reduced, u"guideAnimation"_s);
-  Require(reduced_animation->state() == QAbstractAnimation::Stopped &&
-              reduced_animation->currentTime() == reduced_animation->duration(),
-          "reduced motion did not show the final frame");
+  page.setAnimationsEnabled(false);
+  Require(page.showFinalFrame() &&
+              ShowsContact(Render(detail), analog_view,
+                        fixture.point(analog_scene, u"red"_s), kRedContact),
+          "legacy capture API must preserve static contacts");
 }

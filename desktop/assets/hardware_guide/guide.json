@@ -4,6 +4,15 @@
   "demo_only": true,
   "board": {
     "component_map": "components.json",
+    "local_view_px": {
+      "logic-power": [640, 2070, 640, 560],
+      "analog-reference": [1580, 2090, 660, 560],
+      "current-sense": [1950, 1090, 720, 560],
+      "aux-power": [60, 980, 680, 760],
+      "power-dcbus": [1480, 170, 640, 560],
+      "power-5v": [420, 1660, 640, 540],
+      "power-vgs": [1100, 1660, 620, 560]
+    },
     "faces": {
       "front": {
         "label": "正面",

@@ -23,6 +23,10 @@ enum class State {
   Unknown
 };
 QString stateName(State state);
+
+enum class ReadingRange { Unapproved, Within, Outside };
+/** 比较本测项的批准上下限与有限读数；无可用批准或边界时返回 Unapproved。 */
+ReadingRange compareReading(const QJsonObject& approval, double reading);
 struct Context {
   bool simulation = false;
   QString board_id;

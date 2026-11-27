@@ -404,6 +404,17 @@ bool SameIdentityAndConditions(const Context& left, const Context& right) {
          left.supply == right.supply && left.mechanical == right.mechanical;
 }
 }  // namespace
+
+ReadingRange compareReading(const QJsonObject& approval, double reading) {
+  const auto low = approval["minimum"], high = approval["maximum"];
+  if (!Approved(approval) || (!low.isDouble() && !high.isDouble()) ||
+      !std::isfinite(reading))
+    return ReadingRange::Unapproved;
+  if ((low.isDouble() && reading < low.toDouble()) ||
+      (high.isDouble() && reading > high.toDouble()))
+    return ReadingRange::Outside;
+  return ReadingRange::Within;
+}
 QString stateName(State state) {
   switch (state) {
     case State::NeedsPreparation:
@@ -918,11 +929,9 @@ Evaluation Session::measurementEvidence(
           observed.context.approvals.value(observed.approval_key).toObject();
       // 数值越限也是本次已观察到的失败，后续合格读数不能覆盖；按记录时的批准判断。
       const bool numeric_failure =
-          observed.reading && Approved(recorded_approval) &&
-          ((recorded_approval["minimum"].isDouble() &&
-            *observed.reading < recorded_approval["minimum"].toDouble()) ||
-           (recorded_approval["maximum"].isDouble() &&
-            *observed.reading > recorded_approval["maximum"].toDouble()));
+          observed.reading &&
+          compareReading(recorded_approval, *observed.reading) ==
+              ReadingRange::Outside;
       if (observed.observed_out_of_limit || observed.verdict == "fail" ||
           numeric_failure) {
         result.state = State::Fail;
@@ -943,13 +952,9 @@ Evaluation Session::measurementEvidence(
   const auto recorded_approval =
       record.context.approvals[approval_key].toObject();
   bool failed = record.observed_out_of_limit || record.verdict == "fail";
-  if (record.reading && Approved(approval) && approval == recorded_approval) {
-    if ((approval["minimum"].isDouble() &&
-         *record.reading < approval["minimum"].toDouble()) ||
-        (approval["maximum"].isDouble() &&
-         *record.reading > approval["maximum"].toDouble()))
-      failed = true;
-  }
+  if (record.reading && approval == recorded_approval &&
+      compareReading(approval, *record.reading) == ReadingRange::Outside)
+    failed = true;
   if (failed) {
     result.state = State::Fail;
     return result;

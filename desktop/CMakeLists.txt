@@ -103,7 +103,8 @@ qt_add_resources(guide_data guide_data_resources
     PREFIX "/guide-data"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/assets/hardware_guide"
     FILES assets/hardware_guide/guide.json assets/hardware_guide/components.json
-          assets/hardware_guide/tasks.json assets/hardware_guide/approval.example.json)
+          assets/hardware_guide/tasks.json assets/hardware_guide/approval.example.json
+          assets/hardware_guide/navigation.json)
 
 add_library(workbench_appearance STATIC src/appearance/appearance.cpp)
 target_include_directories(workbench_appearance PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -117,20 +118,22 @@ set(mcu_source_dir "${CMAKE_CURRENT_SOURCE_DIR}/../phasechord/src")
 add_library(bench_cli STATIC src/cli/cli.cpp src/cli/guide_commands.cpp src/cli/data.cpp src/cli/mechanics.cpp src/cli/config.cpp src/cli/experiment.cpp src/cli/stages.cpp src/cli/can_link.cpp src/commissioning/commissioning.cpp src/hardware_guide/task_execution.cpp src/hardware_guide/guide_workflow.cpp)
 target_include_directories(bench_cli PRIVATE "${mcu_source_dir}")
 target_link_libraries(bench_cli PUBLIC guide_data wave_data Qt6::SerialPort Qt6::SerialBus)
+add_library(workbench_guide STATIC
+    src/hardware_guide/hardware_guide_page.cpp
+    src/hardware_guide/guide_daily_panel.cpp
+    src/hardware_guide/guide_library_panel.cpp)
+target_link_libraries(workbench_guide PUBLIC bench_cli workbench_appearance Qt6::Widgets)
 qt_add_executable(phasechord
     src/main.cpp
     src/appearance/appearance_color_picker.cpp
     src/appearance/appearance_page.cpp
-    src/commissioning/commissioning_panel.cpp
-    src/commissioning/commissioning_panel.hpp
-    src/hardware_guide/hardware_guide_page.cpp
     src/device/serial_session.cpp
     src/device/serial_session.hpp
     src/wave/wave_page.cpp
     src/shell/window_controls.cpp
     src/shell/workbench_frame.cpp
 )
-target_link_libraries(phasechord PRIVATE bench_cli wave_plot)
+target_link_libraries(phasechord PRIVATE workbench_guide wave_plot)
 function(add_workbench_art target)
     qt_add_resources(${target} ${target}_art
         PREFIX "/art"
@@ -285,26 +288,31 @@ if(BUILD_TESTING)
     add_test(NAME guide_model_swap COMMAND guide_model_test --swap)
     add_test(NAME guide_model_protection COMMAND guide_model_test --protection)
     add_test(NAME guide_model_acceptance COMMAND guide_model_test --acceptance)
-    add_executable(hardware_guide_test tests/hardware_guide/hardware_guide_test.cpp src/hardware_guide/hardware_guide_page.cpp)
+    add_executable(hardware_guide_test tests/hardware_guide/hardware_guide_test.cpp)
     target_include_directories(hardware_guide_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_link_libraries(hardware_guide_test PRIVATE bench_cli workbench_appearance Qt6::Widgets)
+    target_link_libraries(hardware_guide_test PRIVATE workbench_guide)
     add_hardware_guide_demo(hardware_guide_test)
     add_test(NAME hardware_guide COMMAND hardware_guide_test)
-    add_executable(hardware_guide_flow_test tests/hardware_guide/hardware_guide_flow_test.cpp src/hardware_guide/hardware_guide_page.cpp)
+    add_executable(hardware_guide_flow_test tests/hardware_guide/hardware_guide_flow_test.cpp)
     target_include_directories(hardware_guide_flow_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_link_libraries(hardware_guide_flow_test PRIVATE bench_cli workbench_appearance Qt6::Widgets)
+    target_link_libraries(hardware_guide_flow_test PRIVATE workbench_guide)
     add_hardware_guide_demo(hardware_guide_flow_test)
     add_test(NAME hardware_guide_flow COMMAND hardware_guide_flow_test)
-    add_executable(hardware_guide_confirmation_test tests/hardware_guide/hardware_guide_confirmation_test.cpp src/hardware_guide/hardware_guide_page.cpp "${mcu_source_dir}/config/config.cpp" "${mcu_source_dir}/config/config_transfer.cpp")
+    add_executable(guide_daily_panel_test tests/hardware_guide/guide_daily_panel_test.cpp)
+    target_link_libraries(guide_daily_panel_test PRIVATE workbench_guide)
+    add_hardware_guide_demo(guide_daily_panel_test)
+    add_test(NAME guide_daily_panel COMMAND guide_daily_panel_test)
+    set_tests_properties(guide_daily_panel PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    add_executable(hardware_guide_confirmation_test tests/hardware_guide/hardware_guide_confirmation_test.cpp "${mcu_source_dir}/config/config.cpp" "${mcu_source_dir}/config/config_transfer.cpp")
     target_include_directories(hardware_guide_confirmation_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${mcu_source_dir}")
-    target_link_libraries(hardware_guide_confirmation_test PRIVATE bench_cli workbench_appearance Qt6::Widgets)
+    target_link_libraries(hardware_guide_confirmation_test PRIVATE workbench_guide)
     add_hardware_guide_demo(hardware_guide_confirmation_test)
     add_test(NAME hardware_guide_confirmation COMMAND hardware_guide_confirmation_test)
     get_target_property(recovery_workbench_sources phasechord SOURCES)
     list(FILTER recovery_workbench_sources INCLUDE REGEX "^src/")
     list(REMOVE_ITEM recovery_workbench_sources src/main.cpp)
     add_executable(hardware_guide_recovery_test tests/hardware_guide/hardware_guide_recovery_test.cpp ${recovery_workbench_sources})
-    target_link_libraries(hardware_guide_recovery_test PRIVATE bench_cli wave_plot)
+    target_link_libraries(hardware_guide_recovery_test PRIVATE workbench_guide wave_plot)
     if(WIN32)
         target_link_libraries(hardware_guide_recovery_test PRIVATE dwmapi)
     endif()
@@ -343,7 +351,7 @@ if(BUILD_TESTING)
             ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1"
             ENVIRONMENT_MODIFICATION "${test_dll_paths}"
             TIMEOUT 20)
-        set_tests_properties(wave_data wave_export wave_plot wave_analysis wave_xy_plot wave_page appearance workbench_cli native_bench bench_stages identify_mechanics config_workflow cli_regressions commissioning task_execution guide_commands guide_commands_save guide_commands_recovery guide_workflow guide_workflow_parameters guide_workflow_raw-checks guide_workflow_fault-stop guide_workflow_save guide_workflow_trajectory guide_workflow_cal-cancel guide_workflow_comparison-duration guide_workflow_budget guide_workflow_inspection guide_workflow_status-evidence guide_workflow_firmware guide_workflow_limits guide_workflow_readonly hardware_guide hardware_guide_flow hardware_guide_confirmation hardware_guide_recovery guide_model guide_model_approval guide_model_recovery guide_model_swap guide_model_protection guide_model_acceptance
+        set_tests_properties(guide_daily_panel wave_data wave_export wave_plot wave_analysis wave_xy_plot wave_page appearance workbench_cli native_bench bench_stages identify_mechanics config_workflow cli_regressions commissioning task_execution guide_commands guide_commands_save guide_commands_recovery guide_workflow guide_workflow_parameters guide_workflow_raw-checks guide_workflow_fault-stop guide_workflow_save guide_workflow_trajectory guide_workflow_cal-cancel guide_workflow_comparison-duration guide_workflow_budget guide_workflow_inspection guide_workflow_status-evidence guide_workflow_firmware guide_workflow_limits guide_workflow_readonly hardware_guide hardware_guide_flow hardware_guide_confirmation hardware_guide_recovery guide_model guide_model_approval guide_model_recovery guide_model_swap guide_model_protection guide_model_acceptance
             workbench_gui_wave workbench_gui_appearance workbench_gui_guide PROPERTIES
             ENVIRONMENT_MODIFICATION "${test_dll_paths}")
     endif()

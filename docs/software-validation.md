@@ -38,17 +38,19 @@ ctest --test-dir desktop/build/desktop -R '^(wave_data|wave_export|wave_plot|wav
 | 波形绘制 | `wave_plot`、`wave_render_fallback`、`wave_render_startup_budget`（后两项为 Windows） | 密集曲线的峰谷、断线和虚线，慢帧触发的自动减点及缩放恢复，原生 OpenGL 画布失败后的栅格绘制和游标，以及基线子进程初始化预算 |
 | 自定义配色 | `appearance`、`workbench_gui_appearance`、`wave_plot` | 外观页入口、色轮、色阶、配色保存和换色后的波形视图 |
 | CLI 和台架流程 | `workbench_cli`、`native_bench`、`bench_stages`、`bench_trial_*`、`cli_regressions` | 命令入口、模拟串口与 CAN、P0 至 P6 兼容流程、单项动作、停机和异常处理 |
-| 调试向导 | `commissioning` | 模拟完整流程和结果记录、板卡 UID 与参数核对、校准取消及失联处理 |
+| 调试单步接口 | `commissioning` | 单步接口的模拟结果、板卡 UID 与参数核对、校准取消及失联处理 |
 | 任务目录与证据 | `guide_model` | 任务/场景/PCB/网络引用校验、依赖与状态、单项重测、模拟/实测隔离、缺判据或分辨率、证据失效和恢复 |
 | 单项执行边界 | `task_execution`、`guide_workflow` | 当前 UID/参数复核、float32 写后读回、准备拒绝、流式采集委托、取消与失步、限时、停机及原始自动证据关联 |
 | 外测/软件采样分离 | `bench_external_trace_evidence` | 独立软件批准与仪表要求、实际软件执行加外测完成、软件批准撤销不放行 |
 | 录波事件覆盖 | `bench_trace_events_pwm`、`bench_trace_events_position-move` | 实际 PWM/运动覆盖、缺起始/终止观察不通过、活动输出前的空闲不是随后关断 |
 | 状态采样证据 | `guide_workflow_status-evidence` | 实际 status 窗口、设备时间戳回绕、迟到首样本、采样来源隔离，以及无录波的基础校准/故障完成 |
 | 目录型 CLI | `guide_commands` | 离线计划、会话创建、人工记录/重测、来源隔离、准备与批准拒绝、单项执行和恢复 |
-| 硬件测试引导 | `hardware_guide`、`hardware_guide_flow`、`hardware_guide_recovery`、`workbench_gui_guide` | 五种目的入口、范围选择、13供电测项、追加记录/重测/恢复及来源隔离；主窗口人工恢复后解锁控件且保留未知历史；PNG 板框、透明区域、XT30 处理、144 元件/506 焊盘映射、8 工程触点、原四场景、动画及窄屏/背面投影 |
+| 当前任务 | `guide_daily_panel` | 小电流和位置目标、双向电流基线、首个阻塞原因、逐项准备及独立确认 |
+| 任务入口与设备状态 | `hardware_guide_flow`、`hardware_guide_confirmation`、`hardware_guide_recovery`、`workbench_gui_guide` | 页面入口、供电读数和追加重测、来源隔离、主窗口七项就绪及 RAM 读回、输出未知锁止和人工恢复 |
+| 工程板图 | `hardware_guide` | PNG 板框、透明区域、XT30 处理、144 个元件与 506 个焊盘、八个工程触点、候选区域和正反面静态投影 |
 | 配置和辨识 | `config_workflow`、`identify_mechanics` | 配置备份、恢复、应用后读回和离线辨识 |
 
-硬件引导测试核对工程数据中的元件、引脚、网络和图片投影，以及场景播放与布局，不构成实板测点或探头接法的验证。接线前仍须核对实物版本和引脚方向。[引导测试实现](../desktop/tests/hardware_guide/hardware_guide_test.cpp)、[工程板图与使用边界](../desktop/README.md#查看硬件测试引导)
+硬件引导测试核对工程数据中的元件、引脚、网络和图片投影，以及静态定位与当前测项的对应关系，不构成实板测点或探头接法的验证。接线前仍须核对实物版本和引脚方向。[引导测试实现](../desktop/tests/hardware_guide/hardware_guide_test.cpp)、[工程板图与使用边界](../desktop/README.md#查看硬件测试引导)
 
 需要离线查看兼容阶段或单项动作时，运行 `--dry-run`；默认不打开传输，也不创建试验目录。[准备并运行阶段](hardware-validation.md#准备并运行阶段)
 

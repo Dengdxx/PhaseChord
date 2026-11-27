@@ -5,7 +5,6 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QJsonDocument>
-#include <QLineEdit>
 #include <QTemporaryDir>
 #include <cstdio>
 #include <cstdlib>
@@ -33,6 +32,8 @@ int main(int argc, char** argv) {
   QTemporaryDir root;
   QSettings settings(root.path() + "/settings.ini", QSettings::IniFormat);
   Workbench window(SerialSession::Source::Calibrated, settings);
+  window.resize(1280, 800);
+  window.show();
   window.session().refresh();
   QElapsedTimer timer;
   timer.start();
@@ -41,38 +42,64 @@ int main(int argc, char** argv) {
   } while (window.session().busy() && timer.elapsed() < 2000);
   RequireRecovery(!window.session().busy(),
                   "initial simulated diagnosis completes");
-  auto* panel = window.findChild<CommissioningPanel*>();
+  auto* navigation = window.findChild<QTabBar*>("pageNav");
   auto* page = window.findChild<HardwareGuidePage*>();
-  RequireRecovery(panel && page,
-                  "actual workbench contains both public modules");
-  panel->findChild<QLineEdit*>("commissioningAssembly")
-      ->setText("recovery-test");
-  panel->findChild<QLineEdit*>("commissioningDirectory")->setText(root.path());
-  auto* start = panel->findChild<QPushButton*>("primary");
-  RequireRecovery(start && start->isEnabled(),
-                  "commissioning initially available");
+  auto* details = window.findChild<QDialog*>("deviceStatusDialog");
+  auto* start = window.findChild<QPushButton*>("deviceReadRam");
+  const auto* summary = window.findChild<QLabel*>("deviceStatusSummary");
+  const auto* body = window.findChild<QFrame*>("dailyBody");
+  const auto* equipment = window.findChild<QFrame*>("dailyEquipment");
+  const auto* currentGoal = window.findChild<QPushButton*>("dailyGoalCurrent");
+  const auto* positionGoal = window.findChild<QPushButton*>("dailyGoalPosition");
+  const auto* execute = window.findChild<QPushButton*>("dailyExecute");
+  RequireRecovery(body && equipment && currentGoal && positionGoal && execute && execute->isVisible() &&
+                      std::abs(currentGoal->width() - positionGoal->width()) <= 1 &&
+                      std::abs(3 * equipment->width() - body->width()) < 8 &&
+                      window.rect().contains(execute->mapTo(&window, execute->rect().bottomRight())),
+                  "equal goal cards, 2:1 task layout and execution control must fit the desktop home page");
+  RequireRecovery(navigation && navigation->count() == 3 &&
+                      navigation->tabText(0) == QStringLiteral("设备调试") &&
+                      page && details && start && start->isEnabled() &&
+                      summary->text().contains("373433"),
+                  "device page unifies current readback and guide");
+  window.findChild<QPushButton*>("deviceStatusDetails")->click();
+  RequireRecovery(details->isVisible() &&
+                      details->findChild<QTableWidget*>()->rowCount() == 7,
+                  "status details expose the seven firmware actions");
+  start->click();
+  timer.restart();
+  auto* ram = details->findChild<QPlainTextEdit*>("deviceRamReadback");
+  while ((!start->isEnabled() || ram->isHidden()) && timer.elapsed() < 2000)
+    app.processEvents();
+  const auto snapshot =
+      QJsonDocument::fromJson(ram->toPlainText().toUtf8()).object();
+  RequireRecovery(snapshot["source"] == "simulation" &&
+                      snapshot["parameters"].toObject().size() == 64 &&
+                      snapshot["tables"]
+                              .toObject()["encoder_correction"]
+                              .toArray()
+                              .size() == 256 &&
+                      !page->session(),
+                  "read-only RAM inspection returns the complete model without "
+                  "starting a trial");
+  details->findChild<QPushButton*>("guideReasonNavigation")->click();
+  RequireRecovery(!details->isVisible() &&
+                      page->selectedTask() == "current.step" &&
+                      !page->session(),
+                  "inspecting a ready action opens the same task without "
+                  "creating evidence");
 
   guide::Context context;
   context.simulation = true;
   context.board_id = "external-recovery-fixture";
-  context.uid = "00112233445566778899aabb";
-  context.firmware = "manual-recovery-fixture";
+  context.uid = "002900343147501832373433";
+  context.firmware = "simulation-only";
   context.pcb_revision = "fixture-pcb";
   context.assembly = {{"motor", "fixture"}};
   context.supply = {{"source", "fixture"}};
   context.mechanical = {{"fixture", "phases-open"}};
-  for (const auto& key : QStringList{
-           "bus_voltage_v", "current_limit_a", "trip_current_a", "pole_pairs",
-           "calibration_voltage_v", "calibration_current_a",
-           "calibration_resistance_target_a",
-           "calibration_resistance_max_beta_ratio", "calibration_settle_s",
-           "calibration_speed_turns_s", "torque_constant_nm_per_a",
-           "torque_limit_nm", "velocity_limit_turns_s", "position_kp"})
-    context.parameters[key] = 1;
-  context.parameters["bus_voltage_v"] = 24;
-  context.parameters["current_limit_a"] = 2;
-  context.parameters["trip_current_a"] = 4;
-  context.parameters["pwm_hz"] = 20000;
+  context.parameters =
+      window.session().simulatedSnapshot()["parameters"].toObject();
   const QJsonObject approval{{"approved", true},
                              {"source", "external-fixture"},
                              {"version", "test-only"},
@@ -124,7 +151,8 @@ int main(int argc, char** argv) {
   RequireRecovery(page->openSession(directory, &error),
                   "open actual unknown execution in GUI");
   window.showHardwareGuide(false);
-  RequireRecovery(!start->isEnabled(), "unknown output disables commissioning");
+  RequireRecovery(!start->isEnabled(),
+                  "unknown output disables unrelated RAM inspection");
   guide::Session alternative(catalog);
   const auto alternativeDirectory = root.path() + "/same-board-alternative";
   RequireRecovery(alternative.create(alternativeDirectory, context, &error),
@@ -160,12 +188,14 @@ int main(int argc, char** argv) {
                       page->session()->evaluate("pwm.single-duty").state ==
                           guide::State::Unknown,
                   "recovery preserves the unknown historical verdict");
+  timer.restart();
+  while (window.session().busy() && timer.elapsed() < 2000) app.processEvents();
   RequireRecovery(
       start->isEnabled(),
-      "successful recovery must restore commissioning without rerunning PWM");
+      "successful recovery restores RAM inspection without rerunning PWM");
   window.findChild<QTabBar*>("pageNav")->setCurrentIndex(0);
   RequireRecovery(start->isEnabled(),
-                  "returning to diagnosis retains recovered controls");
+                  "returning to device page retains recovered controls");
   RequireRecovery(page->createSession(replacementDirectory, context, &error) &&
                       page->openSession(alternativeDirectory, &error),
                   "explicit recovery permits deliberate session replacement");

@@ -4,12 +4,12 @@
 
 #include "serial_session.hpp"
 
-#include "wave/wave_stream.hpp"
-
 #include <QJsonArray>
 #include <QJsonDocument>
-
 #include <cmath>
+
+#include "cli/cli.hpp"
+#include "wave/wave_stream.hpp"
 
 using namespace Qt::StringLiterals;
 
@@ -77,6 +77,9 @@ void SerialSession::select(Source source) {
   // 先结束旧会话，避免模拟应答或残留数据落进新的来源状态。
   close();
   source_ = source;
+  if (source != Source::Serial && !simulated_parameters_.contains(source))
+    simulated_parameters_.insert(
+        source, bench::simulatedRamParameters(source == Source::Calibrated));
 }
 
 bool SerialSession::open(const QString& port) {
@@ -366,23 +369,126 @@ void SerialSession::fail(const QString& message) {
   emit disconnected(message);
 }
 
+QJsonObject SerialSession::simulatedSnapshot() const {
+  if (source_ == Source::Serial) return {};
+  QJsonArray nodes;
+  for (int i = 0; i < 256; ++i) nodes.append(0);
+  return {{"source", "simulation"},
+          {"board_uid", fixture("info")["board_uid"]},
+          {"parameters", simulated_parameters_.value(source_)},
+          {"tables",
+           QJsonObject{{"encoder_correction", nodes}, {"cogging", nodes}}}};
+}
+
+QJsonObject SerialSession::simulatedReply(const QString& action) const {
+  return source_ == Source::Serial ? QJsonObject{} : fixture(action);
+}
+
+void SerialSession::applySimulatedAction(const QString& task,
+                                         const QJsonObject& options) {
+  if (source_ == Source::Serial) return;
+  auto& ram = simulated_parameters_[source_];
+  if (task == "config.bench-params" || task == "config.position-params") {
+    const auto values = options["values"].toObject();
+    if (values.contains("pole_pairs") &&
+        values["pole_pairs"] != ram["pole_pairs"])
+      ram["commutation_calibrated"] = 0;
+    for (auto it = values.begin(); it != values.end(); ++it)
+      ram[it.key()] = it.value();
+  } else if (task == "sense.zero")
+    ram["current_zero_valid_mask"] = 7;
+  else if (task == "cal.r")
+    ram["phase_resistance_ohm"] = .8;
+  else if (task == "cal.l")
+    ram["phase_inductance_h"] = .001;
+  else if (task == "cal.commutation" || task == "cal.encoder-basic") {
+    ram["commutation_calibrated"] = 1;
+    if (task == "cal.encoder-basic") ram["encoder_correction_enabled"] = 1;
+  }
+}
+
 QJsonObject SerialSession::fixture(const QString& action) const {
-  // 模拟板卡按固件 v3 的字段回放；已标定设备全部动作就绪，
-  // 换机场景只放行 r/commutation/encoder，其余以相电阻缺失为例给出阻塞原因。
-  const bool calibrated = source_ == Source::Calibrated;
-  if (action == u"info"_s) {
-    // 按 G431 默认配置填写：170 MHz 计时频率。
-    return {{u"ok"_s, true}, {u"fw"_s, 3}, {u"device_id"_s, 0x10000468},
-            {u"board_uid"_s, u"002900343147501832373433"_s}, {u"tick_hz"_s, 170000000}};
+  // 演练数据不参与实板批准。只按本模型支持的 RAM 字段和校准结果推进。
+  const auto& p = simulated_parameters_.value(source_);
+  if (action == "info") {
+    return {{"ok", true},
+            {"fw", 4},
+            {"device_id", 0x10000468},
+            {"build_revision", "simulation-only"},
+            {"board_uid", "002900343147501832373433"},
+            {"tick_hz", 170000000}};
   }
-  if (action == u"status"_s) {
-    return {{u"ok"_s, true}, {u"state"_s, u"idle"_s}, {u"cycle"_s, 64231},
-            {u"pwm"_s, 0}, {u"armed"_s, 0}, {u"fresh"_s, 1},
-            {u"encoder_valid"_s, 1}, {u"position_valid"_s, 1},
-            {u"raw_valid"_s, QJsonArray{1, 1, 1}}, {u"current_valid"_s, QJsonArray{1, 1, 1}},
-            {u"pwm_hz"_s, 20000}, {u"fault"_s, 0}, {u"board_fault"_s, 0}};
+  const int mask = p["current_zero_valid_mask"].toInt();
+  if (action == "status") {
+    return {{"ok", true},
+            {"state", "idle"},
+            {"cycle", 64231},
+            {"pwm", 0},
+            {"armed", 0},
+            {"zero_active", 0},
+            {"fresh", 1},
+            {"encoder_valid", 1},
+            {"position_valid", 1},
+            {"raw_valid", QJsonArray{1, 1, 1}},
+            {"current_valid",
+             QJsonArray{mask & 1, (mask >> 1) & 1, (mask >> 2) & 1}},
+            {"pwm_hz", p["pwm_hz"]},
+            {"fault", 0},
+            {"board_fault", 0}};
   }
-  const bool ready = calibrated || action == u"r"_s || action == u"commutation"_s || action == u"encoder"_s;
-  return {{u"ok"_s, true}, {u"action"_s, action}, {u"ready"_s, ready},
-          {u"reason"_s, ready ? u"ready"_s : u"phase_resistance"_s}};
+  const bool calibration =
+      action != "current" && action != "position" && action != "pwm";
+  const bool closed = !calibration || action == "cogging";
+  const bool position = action == "position" || action == "cogging";
+  QString reason;
+  if ((mask & 3) != 3)
+    reason = "current_zero";
+  else if (action != "pwm" && p["bus_voltage_v"].toDouble() <= 0)
+    reason = "bus_voltage";
+  else if (action != "pwm" && p["current_limit_a"].toDouble() <= 0)
+    reason = "current_limit";
+  else if (p["trip_current_a"].toDouble() <=
+           (action == "pwm" ? 0 : p["current_limit_a"].toDouble()))
+    reason = "trip_current";
+  else if (action == "pwm")
+    reason = "ready";
+  else if ((closed || action == "commutation" || action == "encoder") &&
+           !p["pole_pairs"].toInt())
+    reason = "pole_pairs";
+  else if ((closed || action == "l") &&
+           p["phase_resistance_ohm"].toDouble() <= 0)
+    reason = "phase_resistance";
+  else if (closed && p["phase_inductance_h"].toDouble() <= 0)
+    reason = "phase_inductance";
+  else if (closed && !p["commutation_calibrated"].toInt())
+    reason = "commutation";
+  else if (position && p["torque_constant_nm_per_a"].toDouble() <= 0)
+    reason = "torque_constant";
+  else if (position && p["torque_limit_nm"].toDouble() <= 0)
+    reason = "torque_limit";
+  else if (position && p["velocity_limit_turns_s"].toDouble() <= 0)
+    reason = "velocity_limit";
+  else if (position && p["position_kp"].toDouble() <= 0)
+    reason = "position_kp";
+  else if (calibration && p["calibration_voltage_v"].toDouble() >
+                              (1.0 - 2.0 * p["min_duty"].toDouble()) *
+                                  p["bus_voltage_v"].toDouble() /
+                                  std::sqrt(3.0))
+    reason = "calibration_voltage_headroom";
+  else if (calibration && p["calibration_current_a"].toDouble() <= 0)
+    reason = "calibration_current";
+  else if (calibration && p["calibration_settle_s"].toDouble() <= 0)
+    reason = "calibration_settle";
+  else if (calibration && action != "cogging" &&
+           p["calibration_voltage_v"].toDouble() <= 0)
+    reason = "calibration_voltage";
+  else if ((action == "commutation" || action == "encoder") &&
+           p["calibration_speed_turns_s"].toDouble() <= 0)
+    reason = "calibration_speed";
+  else
+    reason = "ready";
+  return {{"ok", true},
+          {"action", action},
+          {"ready", reason == "ready"},
+          {"reason", reason}};
 }
