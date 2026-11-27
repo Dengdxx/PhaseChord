@@ -2420,6 +2420,8 @@
           "direction",
           "electrical_offset_rad",
           "iq_slew_a_s",
+          "gain_a",
+          "gain_b",
           "current_limit_a",
           "trip_current_a",
           "pwm_hz"
@@ -2452,6 +2454,8 @@
         "direction",
         "electrical_offset_rad",
         "iq_slew_a_s",
+        "gain_a",
+        "gain_b",
         "current_limit_a",
         "trip_current_a",
         "pwm_hz"

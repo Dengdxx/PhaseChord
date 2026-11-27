@@ -893,6 +893,18 @@ void currentDirectionEvidence() {
   board.parameters["electrical_offset_rad"] = .25;
   board.parameters["iq_slew_a_s"] = 1;
   auto c = context(board);
+  board.parameters["gain_a"] = .01;
+  board.parameters["gain_b"] = .02;
+  const auto inspected = guide::inspectTask(*task, c, board);
+  const auto sampling = inspected.context.parameters;
+  require(
+      inspected.success && sampling["gain_a"].isDouble() &&
+          sampling["gain_b"].isDouble() &&
+          float(sampling["gain_a"].toDouble()) == .01f &&
+          float(sampling["gain_b"].toDouble()) == .02f,
+      "current-step preflight must capture effective current-sampling gains");
+  c = inspected.context;
+  guide_fixture::approveExecution(c);
   c.parameters["pwm_hz"] = 20000;
   auto qualified = c.approvals.value("power.entry").toObject();
   qualified["max_interval_s"] = .01;
@@ -974,7 +986,7 @@ void currentDirectionEvidence() {
   const auto calibrated = session.context();
   for (const auto& key :
        {"phase_resistance_ohm", "phase_inductance_h", "direction",
-        "electrical_offset_rad", "iq_slew_a_s"}) {
+        "electrical_offset_rad", "iq_slew_a_s", "gain_a", "gain_b"}) {
     auto changed = calibrated;
     changed.parameters[key] = key == QString("direction")
                                   ? -calibrated.parameters[key].toDouble()
@@ -985,10 +997,25 @@ void currentDirectionEvidence() {
                 guide::State::Pass &&
             session.evaluateMeasurement(task->id, "negative").state !=
                 guide::State::Pass,
-        "changed effective calibration must invalidate current-step evidence");
+        qPrintable(
+            QString("changed %1 must invalidate both current-step directions")
+                .arg(key)));
     require(session.updateContext(calibrated, &error) &&
                 session.evaluate(task->id).state == guide::State::Pass,
             "restoring verified calibration preserves the original evidence");
+  }
+  for (const auto& key : {"gain_a", "gain_b"}) {
+    auto reversed = calibrated;
+    reversed.parameters[key] = -calibrated.parameters[key].toDouble();
+    require(session.updateContext(reversed, &error) &&
+                session.evaluateMeasurement(task->id, "positive").state !=
+                    guide::State::Pass &&
+                session.evaluateMeasurement(task->id, "negative").state !=
+                    guide::State::Pass,
+            "reversed current-sampling gain must invalidate both directions");
+    require(session.updateContext(calibrated, &error) &&
+                session.evaluate(task->id).state == guide::State::Pass,
+            "restoring verified gains preserves the original evidence");
   }
   auto approval = c.approvals["power.entry"].toObject();
   approval["comparison_parameter_keys"] = QJsonArray{"current_bandwidth_hz"};
