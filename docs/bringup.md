@@ -1,9 +1,9 @@
 # 连接板卡并查询固件
 
-板卡正常上电后进入空闲状态（IDLE），持续采样，六路 PWM 输出保持低电平。首次上板先完成逻辑上电和被动采样检查。带电动作需要限压限流电源、牢固的夹具和独立断电手段。按[阶段与供电边界](hardware-validation.md#阶段与供电边界)选择本轮检查；P0 至 P6 均待实板验收。
+固件正常启动后进入空闲状态（IDLE）并持续采样；六路实际关断仍需本板检查。首次上板先核对断电状态、供电关系和批准的电压/限流，再人工上电测量供电及静态关桥，不按 P0–P6 连续运行。仅 SWD 供电须先验证供电能力、反灌和 VCCA 行为，不设为每板必经步骤。带电或运动动作须具备可信采样、适用保护证据、机械条件和独立断电手段。[任务与供电边界](hardware-validation.md#阶段与供电边界)
 
 > [!CAUTION]
-> 工作台的 **硬件测试引导** 只展示工程重建板图与原理图焊盘映射，不连接设备、不发起测试。资料尚未实板核对，接线前须确认实物版本和引脚方向，不能仅凭同名位号套用其他板图。[板卡参考与原理图](hardware-reference.md)、[工程板图与测点来源](../desktop/README.md#查看硬件测试引导)
+> 工程板图及候选测点尚未实物核对。接线前须确认本板版本、引脚方向、外露接触点和参考网络，不能仅凭同名位号套用其他板图。未确定的供电范围或缺少适用保护依据时，禁止相应带电试验；人工准备声明与模拟结果不能替代这些证据。[板卡参考与原理图](hardware-reference.md)、[工程板图与测点来源](../desktop/README.md#查看硬件测试引导)
 
 ## 查询设备状态
 
@@ -17,8 +17,8 @@
    phasechord.exe --cli command --port COM5 "ready current"
    ```
 
-3. `info` 返回板卡 UID、固件协议版本和时钟。当前固件返回 `"fw": 4`、`"trace_stream": 1` 和 `"trace_adc": 1`。最后一项表示支持三相 ADC 原始码的实时示波扩展。正常空闲时，`status` 显示 `"state": "idle"`、`"pwm": 0` 和 `"armed": 0`。采样持续运行时，`fresh` 为 `1`。用 `current_valid` 和 `encoder_valid` 分别核对电流和编码器数据。[能力与状态回复实现](../phasechord/src/motor/axis.cpp)
-4. 读取 `ready current` 的 `ready` 和 `reason`。查询只检查当次前置条件，不使能 PWM，也不代替台架验收。如果 `ready` 为 `false`，`reason` 给出首个阻塞原因。用 `phasechord.exe --cli doctor --port COM5 --for current` 可同时查看板卡状态和处理提示。设置新电机或首次调电流环时，按换机流程完成配置和验证。见[从更换电机到第一次电流阶跃](developer-workflow.md)。
+3. `info` 返回板卡 UID、协议号、构建身份和时钟。当前固件返回 `"fw": 4`、`"trace_stream": 1` 和 `"trace_adc": 1`，并用 `build_revision`、`build_type` 记录构建来源。`trace_adc` 表示支持三相 ADC 原始码的实时示波扩展，`ready_pwm:1` 表示支持 PWM 只读就绪诊断；不能仅凭协议号假定新能力存在。正常空闲时，`status` 显示 `"state": "idle"`、`"pwm": 0` 和 `"armed": 0`。采样持续运行时，`fresh` 为 `1`。用 `current_valid` 和 `encoder_valid` 分别核对电流和编码器数据。[能力与状态回复实现](../phasechord/src/motor/axis.cpp)
+4. 读取 `ready current` 的 `ready` 和 `reason`。查询只检查当次前置条件，不使能 PWM，也不代替台架验收。如果 `ready` 为 `false`，`reason` 给出首个阻塞原因。用 `phasechord.exe --cli doctor --port COM5 --for current` 可同时查看板卡状态和处理提示。支持 `ready_pwm` 的固件可用同样方式查询 `ready pwm`，但此查询不检查具体占空比/时长，也不批准台架或接线安全。设置新电机或首次调电流环时，按换机流程完成配置和验证。见[从更换电机到第一次电流阶跃](developer-workflow.md)。
 
 ## 排查连接和故障
 

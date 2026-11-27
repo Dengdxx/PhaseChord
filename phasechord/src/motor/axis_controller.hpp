@@ -82,8 +82,11 @@ class AxisController {
   // value 始终须有限。调用方负责执行急停或立即关桥类请求的关桥动作。
   // 拒绝时返回 false；仅部分拒绝路径会向 blocker 写入静态原因字符串。
   bool Request(const AxisRequest& request, const G431_Snapshot& sample, const char** blocker = nullptr);
-  // 查询控制器当前能否启动电流、位置或校准模式，不检查板层开桥条件。
-  // sample 要求同 Request。无阻塞返回 nullptr；否则返回静态原因字符串，不支持的请求返回 unknown_action。
+  /** 查询电流、位置、校准或 PWM 的控制器前置条件，不检查板层开桥条件。
+   * sample 要求同 Request；PWM 查询不检查具体 duty、duration_ms 或 value。
+   * 无阻塞返回 nullptr；否则返回静态原因字符串，不支持的请求返回
+   * unknown_action。
+   * 只读查询不代表台架准入或实板安全批准，调用方仍须检查板层及实际请求参数。 */
   const char* ReadyBlocker(const AxisRequest& request, const G431_Snapshot& sample) const;
   // 推进一拍控制。固件在 ADC ISR 中用本拍快照调用；sincos 须为有效的函数指针。
   // 调用方须执行返回的板层动作。控制失败时锁存故障并返回关桥动作；板层开桥或提交失败时，
@@ -114,6 +117,7 @@ class AxisController {
   };
   // 非空返回首个前置条件失败原因；commutation、position 各自附加相应的参数检查。
   const char* DriveBlocker(const G431_Snapshot& sample, bool commutation, bool position) const;
+  const char* PwmBlocker(const G431_Snapshot& sample) const;
   const char* CalibrationBlocker(CalibrationKind kind, const G431_Snapshot& sample,
                                  CalibrationSettings& settings) const;
   bool StartCalibration(CalibrationKind kind, const G431_Snapshot& sample, const char** blocker);

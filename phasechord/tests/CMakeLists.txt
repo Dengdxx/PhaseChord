@@ -11,12 +11,21 @@ foreach(name position_estimator servo calibration servo_runtime)
   target_link_libraries(${name}_test PRIVATE phasechord_control)
   add_test(NAME ${name} COMMAND ${name}_test)
 endforeach()
-foreach(test config/config config/config_transfer motor/axis_controller trace/trace motor/servo_plant)
+foreach(test config/config config/config_transfer motor/axis_controller motor/axis_pwm_ready communication/axis_observation trace/trace motor/servo_plant)
   get_filename_component(name ${test} NAME)
   add_executable(${name}_test ${test}_test.cpp)
   target_link_libraries(${name}_test PRIVATE phasechord_axis)
   add_test(NAME ${name} COMMAND ${name}_test)
 endforeach()
+if(GIT_EXECUTABLE)
+  add_test(NAME build_revision COMMAND "${CMAKE_COMMAND}"
+    "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/.."
+    "-DTEST_BINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}/build-revision-fixture"
+    "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}"
+    "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
+    "-DEXE_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/communication/build_revision_fixture.cmake")
+endif()
 add_executable(command_test communication/command_test.c ../src/communication/command.c)
 target_include_directories(command_test PRIVATE ../src)
 add_test(NAME command COMMAND command_test)
@@ -36,7 +45,7 @@ add_executable(can_transport_test communication/can_transport_test.c ../src/comm
 target_include_directories(can_transport_test PRIVATE stubs ../src)
 add_test(NAME can_transport COMMAND can_transport_test)
 # 基于 assert 的测试在所有构建配置中都必须执行断言。
-foreach(name position_estimator servo calibration servo_runtime config config_transfer axis_controller trace servo_plant command console measurement pwm_timing can_protocol can_transport)
+foreach(name position_estimator servo calibration servo_runtime config config_transfer axis_controller axis_pwm_ready axis_observation trace servo_plant command console measurement pwm_timing can_protocol can_transport)
   if(MSVC)
     target_compile_options(${name}_test PRIVATE /UNDEBUG)
   else()

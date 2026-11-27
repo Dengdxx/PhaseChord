@@ -13,6 +13,7 @@
 #include <csignal>
 #include <utility>
 
+#include "guide_commands.hpp"
 #include "wave/wave_stream.hpp"
 
 namespace bench {
@@ -25,6 +26,12 @@ void checkInterrupted() {
   if (interrupted) {
     fail("Interrupted");
   }
+}
+
+bool sameRamValue(double actual, double expected) {
+  return std::isfinite(actual) && std::isfinite(expected) &&
+         std::isfinite(float(actual)) && std::isfinite(float(expected)) &&
+         float(actual) == float(expected);
 }
 
 QString Arguments::require(const QString& key) const {
@@ -136,32 +143,134 @@ struct Command {
   QString name, description, operands, values, flags;
 };
 
-static const QList<Command> commands{
-    {"list", "List the P0-P6 bench stages", {}, {}, {}},
-    {"ports", "List serial ports without opening them", {}, {}, {}},
-    {"doctor", "Read device and action readiness", {}, "port for", "json"},
-    {"command", "Send one manual UART command", "LINE", "port", {}},
-    {"analyze", "Calculate trace metrics", "CSV", "tick-hz", {}},
-    {"identify-mechanics", "Fit motor-axis inertia and directional friction from P4 recordings",
-     "CSV...", "kt tick-hz window-ms min-speed min-accel-spread label", {}},
-    {"compare", "Compare matched actions", "BASELINE CANDIDATE", "action-label", {}},
-    {"gain", "Calculate A/count from two captures", {}, "zero known phase amps", {}},
-    {"capture", "Record passive status samples", {}, "port seconds out", {}},
-    {"run", "Run a bench stage", "STAGE", "port profile out can-interface can-channel", "dry-run power"},
-    {"trial cal", "Run one calibration", "KIND", "port timeout-s out", "dry-run power"},
-    {"trial iq-step",
-     "Run a signed current step",
-     {},
-     "port amps hold-s max-iq-error-a max-id-a trace-decimation timeout-s out",
-     "dry-run power"},
-    {"config backup", "Read the board configuration into a new file", "FILE", "port motor assembly", {}},
-    {"config diff", "Compare two saved configurations", "BEFORE AFTER", {}, {}},
-    {"config restore", "Preview or apply a backup", "FILE", "port", "apply"},
-    {"config swap",
-     "Prepare a motor change",
-     {},
-     "port motor assembly previous-motor previous-assembly pole-pairs motor-from backup",
-     "apply"}};
+static const QList<Command> commands = [] {
+  QList<Command> table{
+      {"list", "List the P0-P6 bench stages", {}, {}, {}},
+      {"task list", "List the task catalog", {}, "scope", {}},
+      {"task plan",
+       "Offline task plan; explicit port performs read-only preflight",
+       "TASK",
+       "session context port options manual",
+       {}},
+      {"task create",
+       "Create a new append-only task session",
+       {},
+       "session context",
+       {}},
+      {"task summary",
+       "Evaluate session evidence and next tasks",
+       {},
+       "session context mode",
+       {}},
+      {"task record", "Append one manual measurement or imported evidence",
+       "TASK MEASUREMENT",
+       "session context attempt record source reading unit instrument probe "
+       "point reference attachment note verdict related interval-s "
+       "dropped-samples events",
+       "stop-confirmed out-of-limit"},
+      {"task run", "Run exactly one admitted task in the same session", "TASK",
+       "session context port options manual measurement", "confirm simulate"},
+      {"task recover",
+       "New connection readback; explicit human acknowledgement only",
+       {},
+       "session context port",
+       "acknowledge"},
+      {"task verify-save",
+       "Read-only full configuration check after human reboot",
+       {},
+       "session attempt port",
+       "confirm-reboot"},
+      {"ports", "List serial ports without opening them", {}, {}, {}},
+      {"doctor", "Read device and action readiness", {}, "port for", "json"},
+      {"command", "Send one manual UART command", "LINE", "port", {}},
+      {"analyze", "Calculate trace metrics", "CSV", "tick-hz", {}},
+      {"identify-mechanics",
+       "Fit motor-axis inertia and directional friction from P4 recordings",
+       "CSV...",
+       "kt tick-hz window-ms min-speed min-accel-spread label",
+       {}},
+      {"compare",
+       "Compare matched actions",
+       "BASELINE CANDIDATE",
+       "action-label",
+       {}},
+      {"gain",
+       "Calculate A/count from two captures",
+       {},
+       "zero known phase amps",
+       {}},
+      {"capture", "Record passive status samples", {}, "port seconds out", {}},
+      {"run", "Run a bench stage", "STAGE",
+       "port profile out can-interface can-channel", "dry-run power"},
+      {"trial cal", "Run one calibration", "KIND", "port timeout-s out",
+       "dry-run power"},
+      {"trial iq-step",
+       "Run a signed current step",
+       {},
+       "port amps hold-s max-iq-error-a max-id-a trace-decimation timeout-s "
+       "out",
+       "dry-run power"},
+      {"config backup",
+       "Read the board configuration into a new file",
+       "FILE",
+       "port motor assembly",
+       {}},
+      {"config diff",
+       "Compare two saved configurations",
+       "BEFORE AFTER",
+       {},
+       {}},
+      {"config restore", "Preview or apply a backup", "FILE", "port", "apply"},
+      {"config swap",
+       "Prepare a motor change",
+       {},
+       "port motor assembly previous-motor previous-assembly pole-pairs "
+       "motor-from backup",
+       "apply"}};
+  const QString common =
+      "port profile out uid assembly firmware approval-source approval-file "
+      "supply mechanical max-duration-s "
+      "parameters ";
+  const QList<QPair<QString, QString>> trials{
+      {"identify", ""},
+      {"zero-noise", "noise-s max-zero-noise-a"},
+      {"handturn", "handturn-s min-handturn-turns max-position-jump-turns"},
+      {"pwm", "pwm-duration-ms duty-a duty-b duty-c"},
+      {"fault", "fault injection-duration-ms"},
+      {"saturation",
+       "step-a saturation-a saturation-s hold-s stop-timeout-s "
+       "trace-decimation max-recovery-error-a"},
+      {"controlled-stop", "step-a hold-s stop-timeout-s trace-decimation"},
+      {"position-hold", "hold-s stop-timeout-s max-position-error-turns"},
+      {"position-move",
+       "move-turns hold-s stop-timeout-s max-position-error-turns "
+       "move-trace-decimation"},
+      {"velocity",
+       "speed-turns-s hold-s stop-timeout-s max-velocity-error-turns-s"},
+      {"mode-switch", "hold-s stop-timeout-s max-switch-iq-a"},
+      {"torque-ff",
+       "torque-ff-nm torque-ff-hold-s torque-ff-max-travel-turns hold-s "
+       "stop-timeout-s"},
+      {"cal-cancel", ""},
+      {"compensation",
+       "key comparison-speed-turns-s comparison-s stop-timeout-s"},
+      {"can-load",
+       "can-interface can-channel step-a can-load-s can-load-hz "
+       "stop-timeout-s"},
+      {"can-watchdog", "can-interface can-channel step-a stop-timeout-s"},
+      {"rate-step", "pwm-hz step-a hold-s stop-timeout-s trace-decimation"},
+      {"parameters", "values"},
+      {"save", ""},
+      {"recover", "values"}};
+  for (const auto& trial : trials) {
+    table.append({"trial " + trial.first,
+                  "Run one bounded " + trial.first + " task",
+                  {},
+                  common + trial.second,
+                  "dry-run power"});
+  }
+  return table;
+}();
 // 不指定 group 时列出全部命令；trial/config 只列自己的子命令。
 static int help(const QString& group = {}) {
   print("Usage: phasechord --cli " + (group.isEmpty() ? QString() : group + " ") + "COMMAND [options]");
@@ -189,7 +298,7 @@ int runCli(QStringList args, Console& console) {
     Arguments a;
     a.command = args.takeFirst();
     QString name = a.command;
-    if (name == "trial" || name == "config") {
+    if (name == "trial" || name == "config" || name == "task") {
       if (args.isEmpty() || args.first() == "--help" || args.first() == "-h") {
         return help(name);
       }
@@ -207,12 +316,19 @@ int runCli(QStringList args, Console& console) {
     // 选项说明按选项名共享；values 与 flags 只决定该命令接受哪些选项。
     static const QMap<QString, QString> descriptions{
         {"port", "Serial port, e.g. COM5"},
+        {"approval-source",
+         "Expert assertion/reference; not software-verified catalog or "
+         "hardware admission"},
         {"for", "Limit diagnosis to one action"},
         {"kt", "Measured torque constant in N.m per peak dq amp"},
         {"window-ms", "Minimum integration window in ms (default 20)"},
         {"min-speed", "Minimum speed magnitude in turns/s (default 0.05)"},
-        {"min-accel-spread", "Minimum within-direction acceleration spread in rad/s² (default 0.5)"},
-        {"label", "Capture label to include (repeatable; default position_forward and position_reverse)"},
+        {"min-accel-spread",
+         "Minimum within-direction acceleration spread in rad/s² (default "
+         "0.5)"},
+        {"label",
+         "Capture label to include (repeatable; default position_forward and "
+         "position_reverse)"},
         {"json", "Write the full firmware report as JSON"},
         {"tick-hz", "Trace timer frequency in Hz (default 170000000)"},
         {"action-label", "Matching action in both results"},
@@ -229,11 +345,16 @@ int runCli(QStringList args, Console& console) {
         {"power", "Allow powered operation"},
         {"timeout-s", "Calibration or controlled-stop timeout in seconds"},
         {"hold-s", "Step hold duration (0.2 to 5 s)"},
-        {"max-iq-error-a", "Zero-current and steady-state tracking tolerance, A"},
+        {"max-iq-error-a",
+         "Zero-current and steady-state tracking tolerance, A"},
         {"max-id-a", "Maximum recorded absolute Id, A"},
         {"trace-decimation", "Sample every N cycles (default 16)"},
         {"motor", "Motor label"},
         {"assembly", "Assembly label"},
+        {"firmware", "Firmware build identity captured during preflight"},
+        {"approval-file", "JSON file with typed execution approvals"},
+        {"supply", "JSON file with current independent supply measurements"},
+        {"mechanical", "JSON file with current mechanical conditions"},
         {"previous-motor", "Previous motor label"},
         {"previous-assembly", "Previous assembly label"},
         {"motor-from", "Take pole pairs, R, L and Kt from this backup"},
@@ -269,6 +390,9 @@ int runCli(QStringList args, Console& console) {
     }
     for (const auto& key : parser.optionNames()) {
       a.options.insert(key, value_options.contains(key) ? parser.value(key) : QString());
+    }
+    if (a.command == "task") {
+      return runGuideCommand(a, console);
     }
     if (a.command == "config") {
       return runConfig(a, console);
@@ -343,7 +467,9 @@ int runCli(QStringList args, Console& console) {
           (words != QStringList{"cal", "status"} &&
            QStringList{"start", "iq", "move", "velocity", "torque_ff", "pwm", "cal", "inject"}.contains(
                words.first().toLower()))) {
-        fail("Expected a single ASCII command; use a bounded run or trial for powered operations");
+        fail(
+            "Expected a single ASCII command; use a bounded run or trial for "
+            "powered operations");
       }
       console.open(a.require("port"));
       auto reply = console.exchange(line);

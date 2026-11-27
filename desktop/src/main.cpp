@@ -80,9 +80,9 @@ struct ReadinessColors {
 
 const ReadinessColors& ColorsFor(ReadinessTone tone) {
   static const std::array<ReadinessColors, 3> colors{{
-      {QColor("#726550"), QColor("#eee7db")},
-      {QColor("#396345"), QColor("#e2ecd9")},
-      {QColor("#914919"), QColor("#fae5c7")}}};
+      {QColor("#66645c"), QColor("#f2f0e8")},
+      {QColor("#3e5632"), QColor("#ecf1e6")},
+      {QColor("#86572d"), QColor("#f7efe2")}}};
   return colors[static_cast<std::size_t>(tone)];
 }
 
@@ -128,9 +128,9 @@ QIcon BrandMark() {
   painter.setRenderHint(QPainter::Antialiasing);
   painter.scale(4, 4);
   painter.setPen(Qt::NoPen);
-  painter.setBrush(QColor("#e5b07e"));
+  painter.setBrush(QColor("#d97757"));
   painter.drawRoundedRect(QRectF(0, 0, 32, 32), 7, 7);
-  painter.setBrush(QColor("#513521"));
+  painter.setBrush(QColor("#fffefb"));
   QPainterPath mark;
   mark.moveTo(8, 25);
   mark.lineTo(12, 7);
@@ -188,8 +188,8 @@ class Workbench : public WorkbenchFrame {
     panels_ = new QBoxLayout(QBoxLayout::LeftToRight, inspection);
     panels_->setContentsMargins(0, 0, 0, 0);
     panels_->setSpacing(15);
-    panels_->addWidget(BuildReadiness(), 7);
-    panels_->addWidget(BuildTelemetry(), 5);
+    panels_->addWidget(BuildReadiness(), 58);
+    panels_->addWidget(BuildTelemetry(), 42);
     commissioning_ = new CommissioningPanel;
     auto* commissioning_page = new QWidget;
     auto* commissioning_layout = new QVBoxLayout(commissioning_page);
@@ -210,10 +210,31 @@ class Workbench : public WorkbenchFrame {
     pages_->addWidget(device);
     waves_ = new WavePage(nullptr, &settings_);
     waves_->setAppearance(appearance_);
-    waves_->setLiveControls([this] { session_.startLiveTrace(); }, [this] { session_.stopLiveTrace(); });
+    waves_->setLiveControls(
+        [this] {
+          if (!commission_thread_ && !GuideOutputUnknown())
+            session_.startLiveTrace();
+        },
+        [this] { session_.stopLiveTrace(); });
     pages_->addWidget(waves_);
     guide_ = new HardwareGuidePage;
+    guide_->setAppearance(appearance_);
     pages_->addWidget(guide_);
+    connect(guide_, &HardwareGuidePage::preparationRequested, this,
+            &Workbench::StartGuidePreparation);
+    connect(guide_, &HardwareGuidePage::executionRequested, this,
+            &Workbench::StartGuideExecution);
+    connect(guide_, &HardwareGuidePage::saveVerificationRequested, this,
+            &Workbench::StartSavedConfigurationVerification);
+    connect(guide_, &HardwareGuidePage::recoveryAcknowledged, this,
+            &Workbench::UpdateButtons);
+    connect(guide_, &HardwareGuidePage::cancelRequested, this,
+            &Workbench::CancelCommissioning);
+    connect(guide_, &HardwareGuidePage::waveRequested, this,
+            [this](const QString& baseline, const QString& candidate) {
+              if (!commission_thread_ && !session_.liveTraceActive())
+                showWaves(baseline, candidate);
+            });
     connect(&session_, &SerialSession::liveTraceStarted, this, [this](double tick_hz, unsigned decimation, bool include_adc) {
       waves_loaded_ = true;
       waves_->beginLive(tick_hz, decimation, include_adc);
@@ -348,6 +369,7 @@ class Workbench : public WorkbenchFrame {
       setStyleSheet(appearance_.styleSheet());
       UpdateChromeColors();
       waves_->setAppearance(appearance_);
+      guide_->setAppearance(appearance_);
       for (int row = 0; row < readiness_->rowCount(); ++row) { PaintReadiness(row); }
       ShowSelectedAction();
       PaintFaultState();
@@ -506,6 +528,20 @@ class Workbench : public WorkbenchFrame {
     next_text_->setAlignment(Qt::AlignTop | Qt::AlignLeft);
     detail_layout->addWidget(next_title_);
     detail_layout->addWidget(next_text_);
+    auto* guide_reason = new QPushButton(u"按 reason 打开测试任务"_s);
+    guide_reason->setObjectName(u"guideReasonNavigation"_s);
+    detail_layout->addWidget(guide_reason);
+    connect(guide_reason, &QPushButton::clicked, this, [this] {
+      if (commission_thread_ || !guide_) return;
+      const int row = readiness_->currentRow();
+      if (row < 0) return;
+      guide_->navigateReason(
+          readiness_replies_.value(QString::fromLatin1(kActions[row]))
+              .toObject()
+              .value(u"reason"_s)
+              .toString());
+      nav_->setCurrentIndex(kGuideTab);
+    });
     layout->addWidget(next_step);
     readiness_->setCurrentCell(0, 0);
     layout->addSpacing(5);
@@ -582,11 +618,19 @@ class Workbench : public WorkbenchFrame {
     session_.refresh();
   }
 
+  bool GuideOutputUnknown() const {
+    return guide_ && guide_->session() && guide_->session()->outputUnknown();
+  }
+
   void StartCommissioning(commissioning::Request request) {
     if (commission_thread_) { return; }
-    if (!session_.connected() || session_.busy() || session_.liveTraceActive()) {
+    if (GuideOutputUnknown() || !session_.connected() || session_.busy() ||
+        session_.liveTraceActive()) {
       commissioning::Result rejected;
-      rejected.message = u"请连接板卡、停止实时示波，并等待当前查询完成。"_s;
+      rejected.message =
+          GuideOutputUnknown()
+              ? u"引导会话输出状态未知：独立断电，新连接只读核对后人工恢复。"_s
+              : u"请连接板卡、停止实时示波，并等待当前查询完成。"_s;
       commissioning_->setResult(request, rejected);
       return;
     }
@@ -640,8 +684,219 @@ class Workbench : public WorkbenchFrame {
     worker->start();
   }
 
+  void StartGuidePreparation(const guide::Task& task,
+                             const guide::Context& context) {
+    if (commission_thread_ || !session_.connected() || session_.busy() ||
+        session_.liveTraceActive()) {
+      guide::Preparation rejected;
+      rejected.message = u"请停止诊断/录波并等待独占连接可用。"_s;
+      guide_->applyPreparation(task.id, rejected);
+      return;
+    }
+    const bool real =
+        static_cast<Source>(source_->currentData().toInt()) == Source::Serial;
+    if (real == context.simulation) {
+      guide::Preparation rejected;
+      rejected.message = u"模拟与实板会话/连接来源不符。"_s;
+      guide_->applyPreparation(task.id, rejected);
+      return;
+    }
+    const QString port = port_->currentData().toString();
+    const auto result = std::make_shared<guide::Preparation>();
+    commission_cancel_ = std::make_shared<std::atomic_bool>(false);
+    const bool observe_changes = GuideOutputUnknown();
+    auto* worker = QThread::create([task, context, real, port, result,
+                                    observe_changes] {
+      try {
+        if (real) {
+          bench::Console console;
+          console.open(port);
+          *result = guide::inspectTask(task, context, console, observe_changes);
+        } else {
+          // 演练边界显式隔离；不把模拟字段写入实板会话或宣称实板读回。
+          result->success = true;
+          result->context = context;
+          if (result->context.uid.isEmpty())
+            result->context.uid = u"002900343147501832373433"_s;
+          if (result->context.firmware.isEmpty())
+            result->context.firmware = u"simulation-only"_s;
+          result->readback = {{u"uid"_s, result->context.uid},
+                              {u"firmware"_s, result->context.firmware},
+                              {u"parameters"_s, context.parameters},
+                              {u"state"_s, u"idle"_s},
+                              {u"pwm"_s, 0},
+                              {u"armed"_s, 0},
+                              {u"zero_active"_s, 0},
+                              {u"healthy"_s, true},
+                              {u"ready"_s, true},
+                              {u"source"_s, u"simulation"_s}};
+          for (const auto& condition : task.prepare[u"device"_s].toArray())
+            result->device_conditions.append(condition.toString());
+          result->message = u"simulation 准备演练；不是设备读回或实板通过。"_s;
+        }
+      } catch (const std::exception& error) {
+        result->message = QString::fromUtf8(error.what());
+      }
+    });
+    worker->setParent(this);
+    commission_thread_ = worker;
+    guide_->setBusy(true);
+    if (real) {
+      session_.close();
+      ResetDisplay();
+    }
+    UpdateButtons();
+    connect(worker, &QThread::finished, this,
+            [this, worker, task, result, real, port] {
+              commission_thread_ = nullptr;
+              commission_cancel_.reset();
+              worker->deleteLater();
+              if (real && session_.open(port)) {
+                Refresh();
+              }
+              // 在本次借用期间应用读回；诊断刷新未完成前仲裁仍禁止动作。
+              UpdateButtons();
+              guide_->applyPreparation(task.id, *result);
+              guide_->setBusy(false);
+              footer_->setText(result->message);
+            });
+    worker->start();
+  }
+
+  void StartGuideExecution(const guide::ExecutionRequest& request,
+                           const QString& attempt_id) {
+    const bool real =
+        static_cast<Source>(source_->currentData().toInt()) == Source::Serial;
+    if (commission_thread_ || !session_.connected() || session_.busy() ||
+        session_.liveTraceActive() ||
+        real == (request.source == u"simulation"_s)) {
+      guide::ExecutionResult rejected;
+      rejected.source = request.source;
+      rejected.message =
+          u"串口仲裁拒绝：连接/来源不符，或诊断/录波/另一任务占用。未发送动作。"_s;
+      QString error;
+      guide_->completeExecution(attempt_id, rejected, &error);
+      return;
+    }
+    const QString port = port_->currentData().toString();
+    const auto cancel = std::make_shared<std::atomic_bool>(false);
+    const auto result = std::make_shared<guide::ExecutionResult>();
+    commission_cancel_ = cancel;
+    auto* worker = QThread::create([this, request, real, port, cancel, result] {
+      const auto progress = [this, cancel](const QJsonObject& status) {
+        QMetaObject::invokeMethod(
+            this,
+            [this, cancel, status] {
+              if (commission_cancel_ == cancel) guide_->updateProgress(status);
+            },
+            Qt::QueuedConnection);
+      };
+      bool opened = false;
+      try {
+        if (real) {
+          bench::Console console;
+          console.open(port);
+          opened = true;
+          *result = guide::run(request, console, *cancel, progress);
+        } else
+          *result = guide::simulate(request, *cancel, progress);
+      } catch (const std::exception& error) {
+        result->source = request.source;
+        result->message = QString::fromUtf8(error.what());
+        result->output_unknown = opened;
+      }
+    });
+    worker->setParent(this);
+    commission_thread_ = worker;
+    guide_->setBusy(true);
+    if (real) {
+      session_.close();
+      ResetDisplay();
+    }
+    UpdateButtons();
+    connect(
+        worker, &QThread::finished, this,
+        [this, worker, attempt_id, result, real, port] {
+          commission_thread_ = nullptr;
+          commission_cancel_.reset();
+          worker->deleteLater();
+          QString error;
+          if (!guide_->completeExecution(attempt_id, *result, &error))
+            footer_->setText(error);
+          else
+            footer_->setText(
+                result->output_unknown
+                    ? u"未确认输出关闭：独立断电，新连接只读核对后人工恢复。"_s
+                    : result->message);
+          if (real && session_.open(port)) {
+            Refresh();
+          }
+          UpdateButtons();
+        });
+    worker->start();
+  }
+
   void CancelCommissioning() {
     if (commission_cancel_) { commission_cancel_->store(true); }
+  }
+
+  void StartSavedConfigurationVerification(
+      const guide::SaveVerificationRequest& request) {
+    const bool real =
+        static_cast<Source>(source_->currentData().toInt()) == Source::Serial;
+    const auto result = std::make_shared<guide::SaveVerificationResult>();
+    result->request = request;
+    if (!real || commission_thread_ || !session_.connected() ||
+        session_.busy() || session_.liveTraceActive()) {
+      result->message =
+          u"请停止其他任务/录波并使用新连接只读核对；未发送保存或运动命令。"_s;
+      QString error;
+      guide_->completeSaveVerification(*result, &error);
+      return;
+    }
+    const QString port = port_->currentData().toString();
+    const auto cancel = std::make_shared<std::atomic_bool>(false);
+    commission_cancel_ = cancel;
+    auto* worker = QThread::create([request, result, port, cancel] {
+      try {
+        if (!cancel->load()) {
+          bench::Console console;
+          console.open(port);
+          *result = guide::verifySavedConfiguration(request, console);
+        }
+      } catch (const std::exception& failure) {
+        result->message = QString::fromUtf8(failure.what());
+      }
+      if (cancel->load()) {
+        result->success = false;
+        result->matched = false;
+        result->after_snapshot = {};
+        result->readback = {};
+        result->differences.clear();
+        result->message = u"保存读回复验已取消，未计为通过。"_s;
+      }
+    });
+    worker->setParent(this);
+    commission_thread_ = worker;
+    guide_->setBusy(true);
+    session_.close();
+    ResetDisplay();
+    footer_->setText(
+        u"人工重启后只读核对完整配置；不执行 save、重启或运动。"_s);
+    UpdateButtons();
+    connect(worker, &QThread::finished, this, [this, worker, result, port] {
+      commission_thread_ = nullptr;
+      commission_cancel_.reset();
+      worker->deleteLater();
+      QString error;
+      if (!guide_->completeSaveVerification(*result, &error))
+        footer_->setText(error);
+      else
+        footer_->setText(result->message);
+      if (session_.open(port)) Refresh();
+      UpdateButtons();
+    });
+    worker->start();
   }
 
   void UpdateButtons() {
@@ -651,8 +906,13 @@ class Workbench : public WorkbenchFrame {
     const bool job_active = commission_thread_ != nullptr;
     const QString source_key = real ? u"serial"_s : source == Source::Calibrated
         ? u"simulation-calibrated"_s : u"simulation-replacement"_s;
-    commissioning_->setConnection(connected && !job_active && !session_.busy() && !session_.liveTraceActive(),
-                                  source_key, info_reply_.value(u"board_uid"_s).toString());
+    commissioning_->setConnection(
+        connected && !job_active && !GuideOutputUnknown() && !session_.busy() &&
+            !session_.liveTraceActive(),
+        source_key, info_reply_.value(u"board_uid"_s).toString());
+    guide_->setConnection(connected && !job_active && !session_.busy() &&
+                              !session_.liveTraceActive(),
+                          !real);
     source_->setEnabled(!job_active);
     nav_->setEnabled(!job_active);
     diagnosis_views_->setTabEnabled(1, !job_active);
@@ -665,7 +925,9 @@ class Workbench : public WorkbenchFrame {
     const bool live_supported = session_.supportsLiveTrace();
     read_trace_->setVisible(!live_supported);
     read_trace_->setEnabled(!job_active && real && connected && !session_.busy() && !live_supported);
-    waves_->setLiveAvailable(!job_active && real && connected && live_supported && (!session_.busy() || session_.liveTraceActive()));
+    waves_->setLiveAvailable(!job_active && !GuideOutputUnknown() && real &&
+                             connected && live_supported &&
+                             (!session_.busy() || session_.liveTraceActive()));
     if (job_active) {
       connection_->setText(real ? u"调试任务占用串口"_s : u"模拟调试"_s);
       return;
@@ -675,7 +937,7 @@ class Workbench : public WorkbenchFrame {
       return;
     }
     if (nav_->currentIndex() == kGuideTab) {
-      connection_->setText(u"工程板图 · 离线指引"_s);
+      connection_->setText(u"测试会话 · 工程定位未实板核对"_s);
       return;
     }
     connection_->setText(real ? (connected ? u"串口已连接"_s : u"串口未连接"_s) :
@@ -764,7 +1026,7 @@ class Workbench : public WorkbenchFrame {
 
   void PaintFaultState() {
     const bool fault = Truth(status_reply_.value(u"board_fault"_s)) || Truth(status_reply_.value(u"fault"_s));
-    const auto ink = appearance_.semanticInk(QColor("#a32c1d"), appearance_.summaryBackground());
+    const auto ink = appearance_.semanticInk(QColor("#a13a32"), appearance_.summaryBackground());
     metrics_[3]->setStyleSheet(fault ? u"color: %1;"_s.arg(ink.name()) : QString{});
   }
 
@@ -810,7 +1072,7 @@ class Workbench : public WorkbenchFrame {
   QTabBar* nav_;
   QStackedWidget* pages_;
   WavePage* waves_;
-  HardwareGuidePage* guide_;
+  HardwareGuidePage* guide_ = nullptr;
   bool waves_loaded_ = false;
   QPushButton* read_trace_;
   QString trace_parent_;
@@ -901,7 +1163,7 @@ int main(int argc, char** argv) {
   if (!wave_ok && parser.isSet(screenshot)) { return 2; }
   if (open_appearance) { window.showAppearance(); }
   if (open_guide && !window.showHardwareGuide(parser.isSet(screenshot))) { return 2; }
-  QSize size(open_wave ? 1240 : 1120, open_wave ? 830 : 722);
+  QSize size(1280, 800);
   if (const auto* screen = window.screen()) {
     // 为原生窗口边框预留空间，使窗口完整落在可用桌面内。
     size = size.boundedTo(screen->availableGeometry().size() - QSize(24, 56));

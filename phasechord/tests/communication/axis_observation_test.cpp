@@ -1,0 +1,167 @@
+/** @file axis_observation_test.cpp
+ *  @brief 验证实际前台使用的 ready/info 公开拼装接口、板层阻塞、旧字段及容量。
+ */
+
+#include "motor/axis_observation.hpp"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <initializer_list>
+#include <limits>
+#include <string>
+
+#include "motor/axis_controller.hpp"
+
+namespace {
+using namespace phasechord;
+constexpr std::size_t kConsoleReplyCapacity = 1536;
+
+void Check(bool condition) {
+  if (!condition) {
+    std::fprintf(stderr, "axis observation public interface check failed\n");
+    std::exit(EXIT_FAILURE);
+  }
+}
+
+void TestReady(const char* name) {
+  AxisController controller;
+  AxisConfig config;
+  config.trip_current_a = 5.0f;
+  Check(controller.Configure(config));
+  G431_Snapshot sample{};
+  sample.running = sample.current_tick_valid = sample.encoder_valid = true;
+  sample.pwm_period_ticks = G431_TIM2_HZ / 20000;
+  sample.phase[0].current_valid = sample.phase[1].current_valid = true;
+  AxisRequest pwm{AxisRequestKind::kPwmTest};
+  AxisReadyObservation o;
+  o.controller_blocker = controller.ReadyBlocker(pwm, sample);
+  const char* expected = "ready";
+  if (!std::strcmp(name, "ready_board")) {
+    // Controller 可以受理
+    // PWM，但只读前台仍须报告实际开桥阻塞，不能据此称为安全批准。
+    for (const char* reason : {"outputs_active", "break_not_configured",
+                               "break_active", "board_sample", "board_fault",
+                               "board_not_running", "zero_in_progress"}) {
+      o.output_blocker = reason;
+      char reply[kConsoleReplyCapacity];
+      Check(FormatAxisReadyReply(o, reply, sizeof(reply)));
+      Check(std::string(reply) ==
+            std::string("{\"ok\":true,\"ready\":false,\"reason\":\"") + reason +
+                "\"}\n");
+    }
+    pwm.duration_ms = 1;
+    Check(controller.Request(pwm, sample));
+    return;
+  }
+  if (!std::strcmp(name, "ready_controller")) {
+    sample.encoder_valid = false;
+    o.controller_blocker = controller.ReadyBlocker(pwm, sample);
+    o.output_blocker = "break_not_configured";
+    expected = "encoder_sample";
+  }
+  if (!std::strcmp(name, "ready_config")) {
+    o.config_blocker = "config_error";
+    o.controller_blocker = "sample_stale";
+    o.output_blocker = "board_not_running";
+    expected = "config_error";
+  }
+  char reply[kConsoleReplyCapacity];
+  const auto before = controller.status();
+  Check(FormatAxisReadyReply(o, reply, sizeof(reply)));
+  Check(std::string(reply) ==
+        std::string("{\"ok\":true,\"ready\":") +
+            (!std::strcmp(expected, "ready") ? "true" : "false") +
+            ",\"reason\":\"" + expected + "\"}\n");
+  Check(std::memcmp(&before, &controller.status(), sizeof(before)) == 0);
+}
+
+AxisInfo MaxInfo() {
+  AxisInfo info;
+  info.device_id = info.sysclk_hz = info.tick_hz =
+      std::numeric_limits<std::uint32_t>::max();
+  for (auto& uid : info.board_uid) {
+    uid = std::numeric_limits<std::uint32_t>::max();
+  }
+  return info;
+}
+
+void TestInfo() {
+  char reply[kConsoleReplyCapacity];
+  Check(FormatAxisInfoReply(MaxInfo(), reply, sizeof(reply)));
+  const std::string json(reply);
+  // 所有旧字段及 fw 协议号 4 均保持原拼装形式，新增能力为数值 1。
+  Check(json.find(
+            "{\"ok\":true,\"fw\":4,\"trace_stream\":1,\"trace_adc\":1,") == 0);
+  Check(json.find("\"device_id\":4294967295,\"sysclk_hz\":4294967295,\"tick_"
+                  "hz\":4294967295,") != std::string::npos);
+  Check(json.find("\"board_uid\":\"ffffffffffffffffffffffff\"") !=
+        std::string::npos);
+  Check(json.find("\"build_type\":\"Debug\"") != std::string::npos);
+  Check(json.find("\"ready_pwm\":1}\n") != std::string::npos);
+  const std::string key = "\"build_revision\":\"";
+  const auto begin = json.find(key);
+  Check(begin != std::string::npos);
+  const auto end = json.find('"', begin + key.size());
+  const auto revision =
+      json.substr(begin + key.size(), end - begin - key.size());
+  Check(revision == "unknown" ||
+        (revision.size() == 12 &&
+         revision.find_first_not_of("0123456789abcdef") == std::string::npos));
+  AxisInfo distinct{0x12345678,
+                    170000000,
+                    G431_TIM2_HZ,
+                    {0x01234567, 0x89abcdef, 0x00000001}};
+  Check(FormatAxisInfoReply(distinct, reply, sizeof(reply)));
+  Check(std::strstr(reply, "\"board_uid\":\"0123456789abcdef00000001\"") !=
+        nullptr);
+  std::printf("info max reply bytes=%zu (including newline, excluding NUL)\n",
+              json.size());
+}
+
+void TestCapacity() {
+  char full[kConsoleReplyCapacity];
+  const AxisReadyObservation ready{nullptr, "calibration_resistance_beta_ratio",
+                                   "break_not_configured"};
+  for (bool info : {false, true}) {
+    Check(info ? FormatAxisInfoReply(MaxInfo(), full, sizeof(full))
+               : FormatAxisReadyReply(ready, full, sizeof(full)));
+    const auto length = std::strlen(full);
+    for (std::size_t capacity = 0; capacity <= length + 1; ++capacity) {
+      char guarded[kConsoleReplyCapacity + 2];
+      std::memset(guarded, '#', sizeof(guarded));
+      char* reply = guarded + 1;
+      const bool complete =
+          info ? FormatAxisInfoReply(MaxInfo(), reply, capacity)
+               : FormatAxisReadyReply(ready, reply, capacity);
+      Check(complete == (capacity == length + 1));
+      Check(guarded[0] == '#' && reply[capacity] == '#');
+      if (complete) {
+        Check(std::strcmp(reply, full) == 0);
+      } else if (capacity) {
+        Check(reply[0] == '\0');
+      }
+    }
+    std::printf("%s capacity boundary=%zu bytes including NUL\n",
+                info ? "info" : "ready", length + 1);
+  }
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+  const char* name = argc == 2 ? argv[1] : "all";
+  if (!std::strcmp(name, "all")) {
+    for (const char* ready :
+         {"ready_success", "ready_board", "ready_controller", "ready_config"}) {
+      TestReady(ready);
+    }
+    TestInfo();
+    TestCapacity();
+  } else if (!std::strcmp(name, "info")) {
+    TestInfo();
+  } else if (!std::strcmp(name, "capacity")) {
+    TestCapacity();
+  } else {
+    TestReady(name);
+  }
+}

@@ -1,6 +1,6 @@
 # UART 和 CAN 协议
 
-当前固件的 `info` 应答包含 `"fw": 4` 和 `"trace_stream": 1`。串口支持状态查询、配置传输和实时录波，经典 CAN 用于轴控制和状态反馈。[连接板卡并查询固件](bringup.md)
+当前固件的 `info` 应答包含 `"fw": 4` 和 `"trace_stream": 1`。`fw` 是协议号，不是固件构建版本；新增能力通过对应字段探测。串口支持状态查询、配置传输和实时录波，经典 CAN 用于轴控制和状态反馈。[连接板卡并查询固件](bringup.md)
 
 ## 串口命令
 
@@ -13,7 +13,7 @@ USART1 使用 115200 baud、8N1。命令为一行可打印 ASCII，最多 127 �
 | 命令 | 行为 |
 | --- | --- |
 | `help`、`info`、`status` | 查看命令、固件信息或运行状态，含锁存的首个故障现场。 |
-| `ready <动作>` | 查询 `current`、`position`、`r`、`l`、`commutation`、`encoder` 或 `cogging` 的就绪状态，返回 `ready` 和首个阻塞原因 `reason`。自协议 v3 起支持。 |
+| `ready <动作>` | 查询 `current`、`position`、`r`、`l`、`commutation`、`encoder` 或 `cogging` 的就绪状态，返回 `ready` 和首个阻塞原因 `reason`。这些动作自协议 v3 起支持；`info.ready_pwm` 为 `1` 时还支持 `ready pwm`。 |
 | `zero` | 在 IDLE 且实际零电流时启动三相零偏采集。每相取 128 个连续有效点，C 相在无无效样本时约需 128 ms。 |
 | `gain <相> <增益>` | 写入带符号的增益，单位为 A/count。相名为 `a`、`b` 或 `c`。 |
 | `get <键>`、`set <键> <值>` | 读取或更新标量。写入限 IDLE，成功后应用到 RAM。见[参数键和单位](config-format.md#标量顺序与单位)。 |
@@ -34,6 +34,22 @@ USART1 使用 115200 baud、8N1。命令为一行可打印 ASCII，最多 127 �
 | `table <表名> <索引>` | 读取 `encoder` 或 `cogging` 表中 0 至 255 号量化节点及尺度。 |
 
 UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、运动和力矩设定，以及心跳，会刷新时限。查询状态期间时限照常递减。校准和直接 PWM 测试分别使用校准总时限和指定时长。校零或校准结果应用完成后，轴才接受下一次启动。[轴请求实现](../phasechord/src/motor/axis.cpp)、[轴状态机](../phasechord/src/motor/axis_controller.cpp)
+
+### 固件信息与就绪
+
+`info` 保留原有字段，并追加以下构建身份与能力信息：
+
+| 字段 | 含义 |
+| --- | --- |
+| `build_revision` | 每次构建查询 HEAD 得到的 12 位提交号；无法取得 Git 信息时为 `unknown`。未提交改动不会改变这个值。 |
+| `build_type` | 构建类型，如 `Debug` 或 `Release`。 |
+| `ready_pwm` | 数值 `1` 表示支持 PWM 就绪查询。不能仅凭 `fw=4` 假定该能力存在。 |
+
+提交或切换源码版本后，增量构建会自动刷新提交身份，不需要仅为此重新运行 CMake 配置。身份未变化时不改写私有生成头。记录固件时同时保留协议号、构建提交与类型；`unknown` 不能当作可识别的版本，需补充实际烧录来源。[身份生成](../phasechord/cmake/build_revision.cmake)、[info 应答实现](../phasechord/src/motor/axis_observation.cpp)
+
+`ready pwm` 不执行输出，不检查尚未提供的占空比与时长。Controller 查询复用原 PWM 请求的状态前提，不强加 R/L 或换相校准；前台还报告适用的板层开桥阻塞。原 PWM 请求的参数范围、受理回复及实际保护路径不变，因此请求可受理与当前实际可开桥是不同事实。[PWM 查询与受理回归](../phasechord/tests/motor/axis_pwm_ready_test.cpp)、[只读应答与容量回归](../phasechord/tests/communication/axis_observation_test.cpp)
+
+就绪查询不会清故障、启动轴或刷新远程闭环时限。`ready=true` 不等于具体命令参数合法，也不代表供电、接线、采样增益、机械条件或保护已经实板验收；带电动作仍须具备相应台架条件与证据。[实板验证边界](hardware-validation.md)
 
 ### 状态字段
 

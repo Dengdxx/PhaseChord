@@ -170,9 +170,9 @@ AppearancePage::AppearancePage(const AppearanceOverrides& saved,
 
 void AppearancePage::UpdatePageStyle() {
   const AppearanceTheme active(saved_);
-  const auto normal_border = active.panelMuted(QColor(u"#aa856a"_s));
+  const auto normal_border = active.panelMuted(QColor(u"#c9c6b9"_s));
   const auto focus_border = active.semanticInk(active.accent(), active.surface(), 3.0);
-  const auto error_ink = active.semanticInk(QColor(u"#a12626"_s), active.surface());
+  const auto error_ink = active.semanticInk(QColor(u"#a13a32"_s), active.surface());
   setStyleSheet(active.styleSheet() + uR"(
     QLineEdit[appearanceColorInput="true"] { background: %1; color: %2; border: 1px solid %3;
       border-radius: 5px; padding: 5px 8px; selection-background-color: %4; selection-color: %5; }
@@ -181,9 +181,9 @@ void AppearancePage::UpdatePageStyle() {
       background: %4; color: %5; border-color: %6; }
     QLabel#appearanceFeedback { color: %7; }
   )"_s.arg(Hex(active.surface()), Hex(active.text()), Hex(normal_border), Hex(active.selectionBackground()),
-           Hex(active.selectionText(QColor(u"#4d3423"_s))), Hex(focus_border), Hex(error_ink)));
-  color_picker_->setOutlineColors(active.panelMuted(QColor(u"#ccbfad"_s)), focus_border);
-  palette_strip_->setOutline(active.panelMuted(QColor(u"#dfd5c6"_s)));
+           Hex(active.selectionText(QColor(u"#141413"_s))), Hex(focus_border), Hex(error_ink)));
+  color_picker_->setOutlineColors(active.panelMuted(QColor(u"#c9c6b9"_s)), focus_border);
+  palette_strip_->setOutline(active.panelMuted(QColor(u"#e2e0d6"_s)));
 }
 
 QFrame* AppearancePage::BuildForm() {
@@ -498,7 +498,7 @@ void AppearancePage::RefreshPreview() {
   }
   color_picker_->setColors(colors);
   palette_strip_->setColors(colors);
-  const auto outline = theme.panelMuted(QColor(u"#dfd5c6"_s));
+  const auto outline = theme.panelMuted(QColor(u"#e2e0d6"_s));
   const auto canvas = theme.plotCanvas();
   const auto sheet = theme.styleSheet() + uR"(
     QFrame#root { border: 1px solid %1; border-radius: 6px; }
@@ -506,11 +506,11 @@ void AppearancePage::RefreshPreview() {
     QWidget#appearanceSamplePlot { background: %3; border: 1px solid %1; border-radius: 5px; }
   )"_s.arg(Hex(outline), Hex(canvas), Hex(theme.surface()));
   if (preview_->styleSheet() != sheet) { preview_->setStyleSheet(sheet); }
-  sample_status_->item(0, 1)->setForeground(theme.semanticInk(QColor(u"#914919"_s), theme.surface()));
-  sample_status_->item(1, 1)->setForeground(theme.semanticInk(QColor(u"#396345"_s), theme.surface()));
+  sample_status_->item(0, 1)->setForeground(theme.semanticInk(QColor(u"#86572d"_s), theme.surface()));
+  sample_status_->item(1, 1)->setForeground(theme.semanticInk(QColor(u"#3e5632"_s), theme.surface()));
   sample_grid_->setMajorPen(theme.plotGrid(), 0, Qt::SolidLine);
   sample_curve_->setPen(theme.semanticInk(QColor(u"#26725e"_s), canvas, 3.0), 1.5);
-  const auto axis_ink = theme.panelMuted(QColor(u"#716456"_s));
+  const auto axis_ink = theme.panelMuted(QColor(u"#66645c"_s));
   for (auto axis : {QwtAxis::XBottom, QwtAxis::YLeft}) {
     auto* widget = sample_plot_->axisWidget(axis);
     auto palette = widget->palette();

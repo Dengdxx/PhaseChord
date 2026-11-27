@@ -1,0 +1,1356 @@
+{
+  "approvals": {
+    "board.unpowered.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "fw.flash.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "power.entry": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": [],
+      "execution_limits": {
+        "parameters": {
+          "bus_voltage_v": {
+            "unit": "V",
+            "minimum": null,
+            "maximum": null
+          },
+          "current_limit_a": {
+            "unit": "A",
+            "minimum": null,
+            "maximum": null
+          },
+          "pole_pairs": {
+            "unit": "1",
+            "minimum": null,
+            "maximum": null
+          },
+          "calibration_voltage_v": {
+            "unit": "V",
+            "minimum": null,
+            "maximum": null
+          },
+          "calibration_current_a": {
+            "unit": "A",
+            "minimum": null,
+            "maximum": null
+          },
+          "calibration_resistance_target_a": {
+            "unit": "A",
+            "minimum": null,
+            "maximum": null
+          },
+          "calibration_resistance_max_beta_ratio": {
+            "unit": "1",
+            "minimum": null,
+            "maximum": null
+          },
+          "calibration_settle_s": {
+            "unit": "s",
+            "minimum": null,
+            "maximum": null
+          },
+          "calibration_speed_turns_s": {
+            "unit": "turn/s",
+            "minimum": null,
+            "maximum": null
+          }
+        },
+        "supply": {
+          "measured_bus_voltage_v": {
+            "unit": "V",
+            "minimum": null,
+            "maximum": null
+          },
+          "current_limit_a": {
+            "unit": "A",
+            "minimum": null,
+            "maximum": null
+          },
+          "bus_voltage_error_v": {
+            "unit": "V",
+            "minimum": null,
+            "maximum": null
+          }
+        }
+      }
+    },
+    "algorithm.inductance-feedforward.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "algorithm.back-emf-feedforward.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "pcb.verification": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "power.dcbus": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "power.5v": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "power.vcc": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "power.vcca": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "power.vgs-supply": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "power.static-current": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "power.vgs-low-a": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "power.vgs-low-b": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "power.vgs-low-c": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "power.vgs-high-a": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "power.vgs-high-b": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "power.vgs-high-c": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "power.safe-end": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "link.identify.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "sense.static.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "protection.entry": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": [],
+      "execution_limits": {
+        "parameters": {
+          "trip_current_a": {
+            "unit": "A",
+            "minimum": null,
+            "maximum": null
+          },
+          "gain_a": {
+            "unit": "A/count",
+            "minimum": null,
+            "maximum": null
+          },
+          "gain_b": {
+            "unit": "A/count",
+            "minimum": null,
+            "maximum": null
+          },
+          "gain_c": {
+            "unit": "A/count",
+            "minimum": null,
+            "maximum": null
+          },
+          "offset_a": {
+            "unit": "count",
+            "minimum": null,
+            "maximum": null
+          },
+          "offset_b": {
+            "unit": "count",
+            "minimum": null,
+            "maximum": null
+          },
+          "offset_c": {
+            "unit": "count",
+            "minimum": null,
+            "maximum": null
+          },
+          "adc_min_counts": {
+            "unit": "count",
+            "minimum": null,
+            "maximum": null
+          },
+          "adc_max_counts": {
+            "unit": "count",
+            "minimum": null,
+            "maximum": null
+          },
+          "current_zero_valid_mask": {
+            "unit": "1",
+            "minimum": null,
+            "maximum": null
+          }
+        }
+      }
+    },
+    "config.bench-params.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "sense.zero.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "encoder.handturn.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "samples.trust": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "sense.trust.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "protection.prepare.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "pwm.single-duty.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "fault.inject-adc.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "fault.inject-spi.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "fault.inject-overrun.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "fault.inject-break.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "cal.r.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "cal.l.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "cal.commutation.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "cal.encoder-basic.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "current.step.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": [],
+      "execution_limits": {
+        "board_uid": "",
+        "firmware": "",
+        "assembly": "",
+        "mechanical": [],
+        "trials": [
+          "iq-step"
+        ],
+        "max_duration_s": {
+          "unit": "s",
+          "minimum": null,
+          "maximum": null
+        },
+        "commands": {
+          "iq_a": {
+            "unit": "A",
+            "minimum": null,
+            "maximum": null
+          }
+        }
+      }
+    },
+    "config.position-params.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "position.hold.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "position.small-move.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "config.save.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "power.sequence.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "clock.hse.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "driver.inputs-idle.channel-1": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "driver.inputs-idle.channel-2": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "driver.inputs-idle.channel-3": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "driver.inputs-idle.channel-4": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "driver.inputs-idle.channel-5": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "driver.inputs-idle.channel-6": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "sense.adc-window.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "encoder.spi-timing.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "sense.gain.channel-1": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "sense.gain.channel-2": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "sense.gain.channel-3": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "pwm.complementary.channel-1": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "pwm.complementary.channel-2": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "pwm.complementary.channel-3": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "pwm.complementary.channel-4": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "pwm.complementary.channel-5": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "pwm.complementary.channel-6": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "pwm.sample-timing.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "fault.shutdown-delay.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "protect.comparator.channel-1": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "protect.comparator.channel-2": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "protect.hardfault.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "cal.rl-reference.channel-1": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "cal.rl-reference.channel-2": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "cal.encoder.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "current.step-probe.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "current.saturation.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "current.controlled-stop.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "current.rate-sweep.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "torque.kt.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "can.watchdog.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "motion.limits.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "motion.velocity.channel-1": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "motion.velocity.channel-2": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "comp.cogging.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "flash.power-fail.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "algorithm.current-bandwidth.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "algorithm.angle-delay.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "algorithm.iq-ramp.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "algorithm.voltage-feedforward.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "algorithm.deadtime.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "algorithm.encoder-compensation.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "algorithm.cogging-calibration.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "algorithm.cogging-comparison.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "algorithm.position.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "algorithm.trajectory.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "algorithm.velocity.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "algorithm.mechanics.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "algorithm.torque-feedforward.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "algorithm.rate.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "algorithm.can-load.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "algorithm.cal-cancel.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "algorithm.recover.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "algorithm.analyze.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "algorithm.compare.result": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": [],
+      "comparison_parameter_keys": []
+    },
+    "fault.shutdown-delay.adc": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "fault.shutdown-delay.spi": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "fault.shutdown-delay.overrun": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "fault.shutdown-delay.break": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "cal.rl-reference.r": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "cal.rl-reference.l": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "motion.velocity.positive": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "motion.velocity.negative": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "motion.velocity.mode-switch": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "comp.cogging.calibration": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    },
+    "comp.cogging.comparison": {
+      "approved": false,
+      "source": "",
+      "version": "",
+      "minimum": null,
+      "maximum": null,
+      "max_interval_s": null,
+      "max_dropped_samples": null,
+      "events": [],
+      "evidence": []
+    }
+  }
+}

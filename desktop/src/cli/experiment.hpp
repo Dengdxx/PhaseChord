@@ -9,6 +9,12 @@
 #include "cli.hpp"
 
 namespace bench {
+// 严格单项已完成输出但缺少采样证据；调用方须安全收尾并保留 pending
+// 原始结果，不当硬件失败。
+struct PendingEvidence : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
 // P6 的经典 CAN 链路，位率为 500 kbit/s。
 class CanLink {
  public:
@@ -36,10 +42,13 @@ class CanLink {
 // nextPing 是以本地起点计的下次 UART 心跳时刻，负值表示停发；watchdog、canTimeout 均以秒计。
 struct Experiment {
   QString stage;
-  Row profile, settings, info, metrics, parameters, actions;
+  Row profile, settings, info, metrics, parameters, actions, statusActions;
   Rows checks, events, statusRows, traceRows, tableRows, canRows;
   Console& port;
   std::unique_ptr<CanLink> can;
+  // 可选外部 CAN 交换包装器，用于单项执行的写前记录和绝对时限；空值沿用 can
+  // 链路。
+  std::function<Row(int, float, double)> canExchange;
   // 单调时钟，给事件和状态行打相对时间。
   QElapsedTimer clock;
   bool powered = false;
@@ -61,7 +70,9 @@ struct Experiment {
   Row status(QString label);
   // 读取板卡当前参数值。传输失败、固件拒绝或回复缺少有效数值时抛异常。
   double config(QString key);
-  // 写入一个 RAM 参数；固件要求空闲且无待写标定或校零。拒绝或通信失败时抛异常，不执行 save。
+  // 写入并读回一个 RAM 参数；调用前须空闲且无待应用校准或校零。
+  // 拒绝、通信失败或读回失配时抛异常；RAM 可能已改变，不自动回滚或
+  // save，前值与读回保留在 events。
   void set(QString key, double n);
   // 记录板端参数快照；回复未带 value 则记 null（例如旧固件不认识该键）；通信失败仍抛异常。
   void recordParameters(const QStringList& keys);
@@ -82,8 +93,10 @@ struct Experiment {
   // 轮询到 done 成立；timeout 以秒计，约束轮询窗口而非单条串口请求。
   // 超时、通信失败或谓词不成立且检测到 fault（allowFault 为假时）会抛异常。
   Row wait(QString label, Predicate done, double timeout, bool allowFault = false);
-  // 采集状态样本；duration 和 gap 分别为采样窗口与轮询休眠上限，单位为秒，gap 须非负。
-  // 至少读一个样本。healthy 为真时要求轴未进入 fault 且样本新鲜，每点还须通过可选的 bounds。
+  // 采集状态样本；duration 和 gap 分别为采样窗口与轮询休眠上限，单位为秒，gap
+  // 须非负。 至少读一个样本。healthy 为真时要求轴未进入 fault
+  // 且样本新鲜，每点还须通过可选的 bounds。 成功记录 status_actions
+  // 的完整窗口及行范围；不证明输出边沿或高频峰值。
   // 通信失败、状态无效或不满足检查时抛异常，已记录的状态仍保留。
   Rows capture(QString label, double duration, double gap = .1, bool healthy = true, Predicate bounds = {});
   // 确认轴处于 IDLE 且 PWM 关闭、未 armed，再关闭心跳；timeout 单位为秒，确认失败时抛异常。
@@ -112,7 +125,8 @@ struct Experiment {
 bool isIdle(const Row& r);
 // 执行 P0–P6 指定阶段。调用方须先校验 stage、准备传输和台架，并负责异常后的中止。
 void runStage(Experiment& b);
-// 执行单次标定或电流阶跃。调用方须准备传输和台架，并负责异常后的中止。
+// 执行 settings.action 指定的受限叶动作；P0–P6
+// 批次不会在此入口自动续跑。调用方须准备传输和台架，并负责异常后的中止。
 // 未就绪时抛出含固件原因与操作提示的异常。
 void runTrial(Experiment& b);
 // 由一次电流阶跃录波计算 10% 至 90% 上升时间、进入容差带的时间（秒）和超调（A）。

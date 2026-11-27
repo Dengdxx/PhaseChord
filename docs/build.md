@@ -19,6 +19,8 @@ Pop-Location
 
 两个预设分别在 `phasechord/build/Debug/` 和 `phasechord/build/Release/` 生成 `phasechord.elf`、`phasechord.map` 和 `compile_commands.json`。Debug 构建还会生成 `.su` 栈用量报告。Release 使用 Full LTO，默认优化级别为 `-Oz`。两种构建的板层采集、轴控制和位置估计使用 `-O2`，Release 的伺服数值模块也使用 `-O2`。[固件构建配置](../phasechord/CMakeLists.txt)、[STArmClang 工具链](../phasechord/cmake/starm-clang.cmake)
 
+前台 `info.build_revision` 在每次构建时查询当前 Git 提交，不依赖重新执行配置命令；身份未变化时不改写生成头文件。无 Git 元数据的源码包报告 `unknown`，不能拿它作为不同固件版本相同的证据。[身份生成](../phasechord/cmake/build_revision.cmake)
+
 ### 烧录和调试板卡
 
 准备 OpenOCD 和 ST-LINK 探针，使用 SWD 连接目标板。烧录和调试前切断功率级供电，按台架接线要求给逻辑部分供电。烧录脚本和 VS Code 共用同一份 [OpenOCD 配置](../phasechord/tools/openocd.cfg)。
@@ -73,7 +75,7 @@ Windows 将用户设置保存在 `HKEY_CURRENT_USER\Software\PhaseChord\Workbenc
 
 Qt SDK 下载遇到传输超时时最多重试两次，下载成功并通过 SHA256 校验后才解包。其他下载错误、重试耗尽或校验不符会立即终止配置，不写入 SDK 完成标记。若旧版本的失败配置留下不完整缓存，清理所用构建目录内的 `_deps/qt-6.12.0/` 自动下载缓存，再用 `--fresh` 重新配置；不要删除自行指定的 Qt 安装目录。
 
-在 Windows 的 x64 开发者 PowerShell 中运行以下命令。Linux 可以使用相同的 preset，在 shell 中用 `cd desktop` 和 `cd ..` 切换目录。
+在 Windows 的 x64 开发者 PowerShell 中运行以下命令。中文 MSVC 仅安装中文语言资源时，`VSLANG=1033` 不能切换输出。配置和构建前运行 `chcp 65001`，使 CMake 识别的 `/showIncludes` 前缀与 Ninja 实际收到的 UTF-8 输出一致，避免漏记头文件依赖。曾使用乱码依赖前缀的构建目录须用 `--fresh` 重新配置并完整构建。Linux 可以使用相同的 preset，在 shell 中用 `cd desktop` 和 `cd ..` 切换目录。
 
 ```powershell
 Push-Location desktop
@@ -97,13 +99,13 @@ $env:Path = "$qtSdk/bin;$env:Path"
 
 ### 构建发布版
 
-发布构建使用 `desktop/build/release/`。Windows 在 x64 Visual Studio 开发者 PowerShell 中构建静态 Qt SDK，再用它构建工作台：
+发布构建使用 `desktop/build/release/`。Windows 在 VS Code 中选择 `Desktop Release` 后直接配置和构建。首次配置会用 Git 获取 Qt 源码，构建并安装静态 SDK 到 `desktop/build/qt-static/install`。后续配置复用该 SDK。如果已有静态 SDK，可以用 `CMAKE_PREFIX_PATH` 指定安装目录。
+
+从命令行构建时，在仓库根目录的 x64 Visual Studio 开发者 PowerShell 中运行：
 
 ```powershell
-pwsh -NoProfile -File desktop/packaging/build-static-qt.ps1 -Directory desktop/build/qt-static
-$qtSdk = (Resolve-Path 'desktop/build/qt-static/install').Path
 Push-Location desktop
-cmake --preset "Desktop Release" "-DCMAKE_PREFIX_PATH=$qtSdk"
+cmake --preset "Desktop Release"
 cmake --build --preset "Desktop Release"
 pwsh -NoProfile -File packaging/check-windows-release.ps1 -Executable build/release/phasechord.exe -Output build/release/phasechord-windows-x64.exe
 Pop-Location

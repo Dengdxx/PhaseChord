@@ -6,12 +6,15 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QJsonDocument>
 #include <QTemporaryDir>
 #include <QtEndian>
 #include <cmath>
 #include <cstdio>
 
+#include "../hardware_guide/guide_approval_fixture.hpp"
 #include "cli/experiment.hpp"
+#include "hardware_guide/guide_workflow.hpp"
 #include "wave/wave_data.hpp"
 
 using namespace bench;
@@ -199,6 +202,7 @@ class MotorBoard : public Console {
 class StreamingMotorBoard : public MotorBoard {
  public:
   bool ended = false;
+  QList<int> traceCycles{0, 400, 1200, 1600, 2000};
   Row exchange(const QString& cmd, int timeout) override {
     if (cmd == "info") {
       auto reply = MotorBoard::exchange(cmd, timeout);
@@ -219,7 +223,7 @@ class StreamingMotorBoard : public MotorBoard {
     require(ended, "host consumed trace before stopping the stream");
     Rows rows;
     // 800 周期样点丢失。停机点用明显不同的电流，防止混入阶跃指标。
-    for (int cycle : {0, 400, 1200, 1600, 2000}) {
+    for (int cycle : traceCycles) {
       rows.append({{"cycle", cycle}, {"tick", cycle * 8500}, {"state", cycle == 2000 ? 5 : 2},
                    {"iq", cycle == 2000 ? 99. : cycle ? target : 0.}, {"iq_ref", target},
                    {"id", 0}, {"da", .4}, {"db", .5}, {"dc", .6}});
@@ -245,23 +249,27 @@ class StageBoard : public MotorBoard {
                  {"electrical_offset_rad", .1},
                  {"commutation_calibrated", 1},
                  {"encoder_correction_scale_turns", .001},
-                 {"cogging_scale_a", .02}};
+                 {"cogging_scale_a", .02},
+                 {"deadtime_comp_v", .01}};
   bool invalidC = false, armedTrace = false, rejectFirstBreakClear = false;
+  bool hideMotionBegin = false, hideMotionEnd = false, leadingIdlePwm = false;
   int polls = 0, fw = 3, fault = 0;
   double position = 0, velocity = 0, escaped = 0, zeroBias = 0;
   QJsonArray duty{.5, .5, .5};
   Row recorded;
   QElapsedTimer clock, canHeartbeat;
-  StageBoard() {
-    clock.start();
-  }
+  StageBoard() { clock.start(); }
   void trigger(double move = 0) {
     if (!armedTrace) {
       return;
     }
     // 在受控停止或新目标写入时锁存一行录波模板，模拟固件在动作提交点冻结波形。
     armedTrace = false;
-    recorded = {{"iq", target},
+    recorded = {{"state", mode == "pwm_test"   ? 1
+                          : mode == "position" ? 3
+                          : mode == "current"  ? 2
+                                               : 0},
+                {"iq", target},
                 {"iq_ref", target},
                 {"id", 0},
                 {"da", duty[0]},
@@ -286,6 +294,7 @@ class StageBoard : public MotorBoard {
       return {{"ok", true},
               {"fw", fw},
               {"device_id", 0x10000468},
+              {"build_revision", "manual-test-build"},
               {"sysclk_hz", 170000000},
               {"tick_hz", 170000000}};
     }
@@ -308,6 +317,8 @@ class StageBoard : public MotorBoard {
       r["board_fault"] = fault;
       r["fault"] = mode == "fault" ? (canHeartbeat.isValid() ? 6 : 1) : 0;
       r["can_errors"] = 0;
+      r["magnet_errors"] = 0;
+      r["parity_errors"] = 0;
       r["started"] = 1;
       r["config_error"] = 0;
       r["position_whole"] = 0;
@@ -328,6 +339,10 @@ class StageBoard : public MotorBoard {
     }
     if (op == "get" && parameters.contains(arg)) {
       return {{"ok", true}, {"value", parameters[arg]}};
+    }
+    if (op == "set" && parameters.contains(arg)) {
+      parameters[arg] = parts[2].toDouble();
+      return ok;
     }
     if (op == "start") {
       mode = arg;
@@ -404,6 +419,21 @@ class StageBoard : public MotorBoard {
       Row row = recorded;
       row["tick"] = parts.last().toInt() * 8500;
       row["cycle"] = parts.last().toInt();
+      if (recorded["state"] == 3 && hideMotionBegin) {
+        row["velocity_ref"] = 0;
+        row["acceleration_ref"] = 0;
+      }
+      if (recorded["state"] == 1 && leadingIdlePwm &&
+          parts.last().toInt() == 0) {
+        row["state"] = 0;
+        row["da"] = row["db"] = row["dc"] = 0;
+      }
+      if (recorded["state"] == 3 && !hideMotionEnd &&
+          parts.last().toInt() == 63) {
+        row["velocity_ref"] = 0;
+        row["acceleration_ref"] = 0;
+        row["position_error"] = 0;
+      }
       return row;
     }
     return MotorBoard::exchange(cmd, timeout);
@@ -616,6 +646,36 @@ void canExchange() {
   }
   require(rejected, "negative CAN acknowledgement accepted");
 }
+void actualSamplingEvidence() {
+  StreamingMotorBoard board;
+  board.traceCycles = {0, 400, 800, 1200, 1600};
+  Experiment b("trial",
+               {{"trial", Row{{"action", "iq-step"},
+                              {"amps", -.25},
+                              {"hold_s", .2},
+                              {"timeout_s", 1},
+                              {"trace_decimation", 400},
+                              {"max_iq_error_a", .02},
+                              {"max_id_a", .02},
+                              {"required_sample_interval_s", .001}}}},
+               board);
+  b.info = board.exchange("info", 500);
+  runTrial(b);
+  const auto evidence = b.actions["iq_negative"].toObject();
+  require(
+      evidence["resolution_limited"] == false && evidence["sample_gaps"] == 0 &&
+          std::abs(evidence["max_sample_interval_s"].toDouble() - .02) < 1e-9 &&
+          evidence["evidence_sufficient"] == false,
+      "actual interval was not checked");
+  require(std::any_of(b.checks.begin(), b.checks.end(),
+                      [](const Row& check) {
+                        return check["name"] == "iq_negative_id_peak" &&
+                               check["status"] == "pending";
+                      }),
+          "undersampled Id peak passed without resolution_limited");
+  require(b.metrics["iq_negative"].toObject()["iq_rise_10_90_s"].isNull(),
+          "undersampled rise time reported");
+}
 void benchRuns(QTemporaryDir& tmp) {
   MotorBoard board;
   // 有界 Iq 阶跃：只启动/停止一次、发送心跳、不触发急停，结果写入 64 点记录。
@@ -684,6 +744,15 @@ void benchRuns(QTemporaryDir& tmp) {
   const auto rates = loadJson(tmp.filePath("rates/result.json"));
   require(rates["result"] == "pending" && rates["metrics"]["rate_40000"]["observed_pwm_hz"] == 40000,
           "P6 status");
+  const auto parameterEvents = rates["events"].toArray();
+  require(std::any_of(parameterEvents.begin(), parameterEvents.end(),
+                      [](const QJsonValue& event) {
+                        return event["parameter"] == "pwm_hz" &&
+                               event["before"] == 20000 &&
+                               event["requested"] == 30000 &&
+                               event["readback"] == 30000;
+                      }),
+          "temporary rate parameter change lacks readback record");
   run.options.remove("power");
   bool refused = false;
   // 未提供 --power 时拒绝运行，且不额外启动轴。
@@ -719,12 +788,494 @@ void watchdogCheck(QTemporaryDir& tmp) {
   require(rateChange > 0 && !axis.calls.first(rateChange).contains("ping"),
           "UART heartbeat masked CAN timeout");
 }
+void externalVelocityEvidence() {
+  class ExternalBoard : public StageBoard {
+   public:
+    Row exchange(const QString& command, int timeout) override {
+      auto row = StageBoard::exchange(command, timeout);
+      if (command == "info") row["board_uid"] = "00112233445566778899aabb";
+      if (command == "status" ||
+          (command.startsWith("get ") && row.contains("value")))
+        row["ok"] = true;
+      return row;
+    }
+  } board;
+  for (const auto& key : QStringList{
+           "current_limit_a", "trip_current_a", "pole_pairs",
+           "calibration_voltage_v", "calibration_current_a",
+           "calibration_resistance_target_a",
+           "calibration_resistance_max_beta_ratio", "calibration_settle_s",
+           "calibration_speed_turns_s", "position_kp"})
+    board.parameters[key] = 1;
+  const auto resource = [](const QString& name) {
+    QFile file(":/guide-data/" + name);
+    require(file.open(QIODevice::ReadOnly), "velocity fixture resource");
+    return QJsonDocument::fromJson(file.readAll()).object();
+  };
+  auto root = resource("tasks.json");
+  QJsonArray tasks;
+  for (const auto& value : root["tasks"].toArray()) {
+    auto task = value.toObject();
+    if (task["id"] != "algorithm.velocity" && task["id"] != "motion.velocity")
+      continue;
+    task["requires"] = QJsonArray{};
+    task["requires_any"] = QJsonArray{};
+    if (task["id"] == "motion.velocity") {
+      auto measurements = task["measurements"].toArray();
+      measurements.removeLast();
+      task["measurements"] = measurements;
+    }
+    tasks.append(task);
+  }
+  root["tasks"] = tasks;
+  guide::Catalog catalog;
+  require(
+      catalog.load(resource("guide.json"), resource("components.json"), root),
+      "velocity evidence catalog");
+  for (const auto& key : catalog.task("algorithm.velocity")->parameter_keys)
+    if (!board.parameters.contains(key))
+      board.parameters[key] = key.startsWith("trajectory_") ? 1 : 0;
+  QTemporaryDir directory;
+  const auto instrument = directory.path() + "/instrument.json";
+  writeJson(
+      instrument,
+      {{"notice", "external model instrument, not hardware verification"}});
+  guide::Context current;
+  current.board_id = "velocity-fixture";
+  current.uid = "00112233445566778899aabb";
+  current.firmware = "manual-test-build";
+  current.pcb_revision = "test-only";
+  current.assembly = {{"motor", "fixture"}};
+  current.supply = {{"fixture", "test-only"}};
+  current.mechanical = {{"bench_id", "travel"},
+                        {"fixture", "velocity-fixture"}};
+  current.parameters = board.parameters;
+  const Row approval{{"approved", true},
+                     {"source", "external-test-fixture"},
+                     {"version", "v1"},
+                     {"evidence", QJsonArray{instrument}},
+                     {"max_interval_s", .2},
+                     {"max_dropped_samples", 0},
+                     {"events", QJsonArray{"begin", "end"}}};
+  for (const auto& task : catalog.tasks()) {
+    for (const auto& key : task.prepare["approval"].toArray())
+      current.approvals[key.toString()] = approval;
+    for (const auto& m : task.measurements)
+      current.approvals
+          [task.criteria[m.criterion].toObject()["approval_key"].toString()] =
+          approval;
+  }
+  const auto prepared =
+      guide::inspectTask(*catalog.task("algorithm.velocity"), current, board);
+  require(prepared.success, prepared.message);
+  current = prepared.context;
+  guide_fixture::approveExecution(current);
+  guide::Session session(catalog);
+  QString error;
+  require(session.create(directory.path() + "/session", current, &error),
+          "velocity session");
+  const auto execute = [&](double speed) {
+    const auto* task = catalog.task("algorithm.velocity");
+    const auto p = guide::inspectTask(*task, current, board);
+    require(p.success, p.message);
+    session.setReadback(p.readback);
+    QStringList manual;
+    for (const auto& v : task->prepare["manual"].toArray())
+      manual << v.toString();
+    session.confirmPreparation(task->id, manual, p.device_conditions);
+    const auto attempt = session.startAttempt(task->id, {}, &error);
+    require(!attempt.isEmpty(), error);
+    auto request = guide::makeExecutionRequest(
+        *task, current, session.attemptDirectory(attempt) + "/run",
+        {{"speed_turns_s", speed},
+         {"hold_s", .5},
+         {"stop_timeout_s", 1},
+         {"max_velocity_error_turns_s", .02}},
+        guide::ExecutionOrigin::Cli);
+    request.confirmed = true;
+    std::atomic_bool cancel{false};
+    const auto result = guide::run(request, board, cancel);
+    require(result.success &&
+                guide::attachExecution(session, *task, attempt, result, &error),
+            result.message);
+    require(session.evaluate(task->id).state == guide::State::Pass,
+            "velocity leaf supplies valid actual evidence");
+    return attempt;
+  };
+  const auto record = [&](const QString& measurement, const QString& leaf) {
+    const auto* task = catalog.task("motion.velocity");
+    const auto attempt = session.startAttempt(task->id, measurement, &error);
+    guide::EvidenceRecord r;
+    r.task_id = task->id;
+    r.measurement_id = measurement;
+    r.attempt_id = attempt;
+    r.utc = QDateTime::currentDateTimeUtc();
+    r.context = current;
+    r.source = "manual-hardware";
+    r.instrument = "model-instrument";
+    r.probe = "model-probe";
+    r.point = "model-point";
+    r.reference = "model-reference";
+    r.actual_interval_s = .01;
+    r.dropped_samples = 0;
+    r.events = {"begin", "end"};
+    r.attachments = {instrument};
+    r.related_attempts = {leaf};
+    r.stop_confirmed = true;
+    r.verdict = "pass";
+    r.approval_key = "motion.velocity." + measurement;
+    r.approval_source = "external-test-fixture";
+    r.approval_version = "v1";
+    require(session.appendEvidence(r, &error), error);
+    guide::ExecutionRecord done;
+    done.success = true;
+    done.stop_confirmed = true;
+    require(session.finishAttempt(attempt, done, &error), error);
+  };
+  record("positive", execute(.1));
+  require(session.evaluateMeasurement("motion.velocity", "positive").state ==
+              guide::State::Pass,
+          "matching forward execution qualifies");
+  record("negative", execute(.1));
+  require(
+      session.evaluateMeasurement("motion.velocity", "negative").state !=
+          guide::State::Pass,
+      "a second forward leaf must not qualify reverse-direction acceptance");
+  record("negative", execute(-.1));
+  require(session.evaluate("motion.velocity").state == guide::State::Pass,
+          "distinct matching forward and reverse executions qualify");
+}
+void externalTraceEvidence() {
+  class ExternalBoard : public StageBoard {
+   public:
+    Row exchange(const QString& command, int timeout) override {
+      auto row = StageBoard::exchange(command, timeout);
+      if (command == "info") row["board_uid"] = "00112233445566778899aabb";
+      if (command == "status" || command.startsWith("trace get "))
+        row["ok"] = true;
+      return row;
+    }
+  } board;
+  for (const auto& key : QStringList{
+           "current_limit_a", "trip_current_a", "pole_pairs",
+           "calibration_voltage_v", "calibration_current_a",
+           "calibration_resistance_target_a",
+           "calibration_resistance_max_beta_ratio", "calibration_settle_s",
+           "calibration_speed_turns_s", "position_kp"})
+    board.parameters[key] = 1;
+  QTemporaryDir directory;
+  const auto attachment = directory.path() + "/scope-evidence.json";
+  writeJson(attachment,
+            {{"notice", "external fixture, not hardware approval"}});
+  guide::Context context;
+  context.board_id = "external-sampling-fixture";
+  context.uid = "00112233445566778899aabb";
+  context.firmware = "manual-test-build";
+  context.pcb_revision = "test-only";
+  context.assembly = {{"motor", "fixture"}};
+  context.supply = {{"source", "fixture"}};
+  context.mechanical = {{"fixture", "phases-open"}};
+  context.parameters = board.parameters;
+  const Row base{{"approved", true},
+                 {"source", "external-test-fixture"},
+                 {"version", "v1"},
+                 {"evidence", QJsonArray{attachment}}};
+  auto software = base;
+  software["max_interval_s"] = .001;
+  software["max_dropped_samples"] = 0;
+  software["events"] = QJsonArray{"begin", "end"};
+  auto instrument = base;
+  instrument["max_interval_s"] = .000001;
+  instrument["max_dropped_samples"] = 0;
+  instrument["events"] = QJsonArray{"scope-edge"};
+  context.approvals = {{"power.entry", base},
+                       {"protection.entry", base},
+                       {"pwm.single-duty.result", software},
+                       {"pwm.sample-timing.result", instrument}};
+  const auto resource = [](const QString& name) {
+    QFile file(":/guide-data/" + name);
+    require(file.open(QIODevice::ReadOnly),
+            "external sampling catalog resource");
+    return QJsonDocument::fromJson(file.readAll()).object();
+  };
+  auto root = resource("tasks.json");
+  QJsonArray tasks;
+  for (const auto& value : root["tasks"].toArray()) {
+    auto task = value.toObject();
+    if (task["id"] != "pwm.sample-timing") continue;
+    task["requires"] = QJsonArray{};
+    tasks.append(task);
+  }
+  root["tasks"] = tasks;
+  guide::Catalog catalog;
+  require(
+      catalog.load(resource("guide.json"), resource("components.json"), root),
+      "public external sampling leaf catalog");
+  const auto* task = catalog.task("pwm.sample-timing");
+  const auto preparation = guide::inspectTask(*task, context, board);
+  require(preparation.success, preparation.message);
+  context = preparation.context;
+  guide_fixture::approveExecution(context);
+  guide::Session session(catalog);
+  QString error;
+  require(session.create(directory.path() + "/session", context, &error),
+          "external sampling session");
+  session.setReadback(preparation.readback);
+  QStringList manual;
+  for (const auto& value : task->prepare["manual"].toArray())
+    manual << value.toString();
+  session.confirmPreparation(task->id, manual, preparation.device_conditions);
+  const auto id = session.startAttempt(task->id, "result", &error);
+  require(!id.isEmpty(), error);
+  auto request = guide::makeExecutionRequest(
+      *task, context, session.attemptDirectory(id) + "/run",
+      {{"pwm_duration_ms", 250}}, guide::ExecutionOrigin::Cli);
+  request.confirmed = true;
+  require(
+      request.options["required_sample_interval_s"] == .001 &&
+          request.options["required_event_coverage"].toArray() ==
+              QJsonArray{"begin", "end"},
+      "external scope sampling must not become the software trace requirement");
+  std::atomic_bool cancel{false};
+  const auto result = guide::run(request, board, cancel);
+  require(result.success && result.stop_confirmed, result.message);
+  require(loadJson(request.directory + "/result.json")["result"] == "pass",
+          "approved software trace produces complete original checks");
+  require(guide::attachExecution(session, *task, id, result, &error), error);
+  guide::EvidenceRecord record;
+  record.task_id = task->id;
+  record.measurement_id = "result";
+  record.attempt_id = id;
+  record.utc = QDateTime::currentDateTimeUtc();
+  record.context = context;
+  record.source = "manual-hardware";
+  record.instrument = "external-scope-fixture";
+  record.probe = "隔离探头";
+  record.point = "external-adc-trigger";
+  record.reference = "GND";
+  record.actual_interval_s = .000001;
+  record.dropped_samples = 0;
+  record.events = {"scope-edge"};
+  record.stop_confirmed = true;
+  record.verdict = "pass";
+  record.approval_key = "pwm.sample-timing.result";
+  record.approval_source = "external-test-fixture";
+  record.approval_version = "v1";
+  record.attachments = {attachment};
+  require(
+      session.appendEvidence(record, &error) &&
+          session.evaluate(task->id).state == guide::State::Pass,
+      "valid instrument evidence can complete a successful software execution");
+  auto revoked = context;
+  auto invalidSoftware = software;
+  invalidSoftware["approved"] = false;
+  revoked.approvals["pwm.single-duty.result"] = invalidSoftware;
+  require(session.updateContext(revoked, &error) &&
+              !session.evaluate(task->id).action_permitted &&
+              session.startAttempt(task->id, "result", &error).isEmpty() &&
+              !session.outputUnknown(),
+          "missing software sampling admission blocks before a new attempt");
+  require(
+      session.evaluate(task->id).state != guide::State::Pass,
+      "revoked software sampling approval invalidates the combined evidence");
+  guide::Catalog builtIn;
+  require(builtIn.loadBuiltIn(), "current probe built-in catalog");
+  auto currentProbe = context;
+  currentProbe.approvals["current.step.result"] = software;
+  currentProbe.approvals["current.step-probe.result"] = instrument;
+  const auto currentRequest = guide::makeExecutionRequest(
+      *builtIn.task("current.step-probe"), currentProbe,
+      directory.path() + "/current-probe", {{"amps", .1}, {"hold_s", .5}},
+      guide::ExecutionOrigin::Cli);
+  require(currentRequest.options["required_sample_interval_s"] == .001 &&
+              currentRequest.options["required_event_coverage"].toArray() ==
+                  QJsonArray{"begin", "end"},
+          "current-probe software trace uses its separate approved sampling");
+}
+void singleLeaf(const QString& action, bool events = false) {
+  StageBoard board;
+  Row settings{{"action", action},
+               {"max_zero_noise_a", .01},
+               {"noise_s", 1},
+               {"handturn_s", 3},
+               {"step_a", .1},
+               {"hold_s", .5},
+               {"stop_timeout_s", 1},
+               {"trace_decimation", 16},
+               {"saturation_a", .4},
+               {"max_recovery_error_a", .02},
+               {"max_iq_error_a", .02},
+               {"max_id_a", .02},
+               {"move_turns", .1},
+               {"speed_turns_s", .1},
+               {"max_position_error_turns", .01},
+               {"max_velocity_error_turns_s", .01},
+               {"max_switch_iq_a", .01},
+               {"torque_ff_nm", .01},
+               {"torque_ff_max_travel_turns", .01},
+               {"fault", "spi"},
+               {"pwm_hz", 30000},
+               {"key", "deadtime_comp_v"},
+               {"comparison_speed_turns_s", .1},
+               {"comparison_s", 1}};
+  if (events) {
+    settings["strict_execution"] = true;
+    settings["required_sample_interval_s"] = .01;
+    settings["required_event_coverage"] = QJsonArray{"begin", "end"};
+    settings["move_trace_decimation"] = 16;
+  }
+  Experiment b("trial", {{"trial", settings}}, board);
+  b.info = board.exchange("info", 500);
+  if (action.startsWith("can-")) {
+    auto device = std::make_unique<CanBoard>();
+    device->axis = &board;
+    b.can = std::make_unique<CanLink>(std::move(device), 1);
+    b.settings["can_load_s"] = .5;
+  }
+  runTrial(b);
+  require(!b.checks.isEmpty() || !b.metrics.isEmpty(),
+          "single leaf left no checks or metrics: " + action);
+  if (action.startsWith("can-")) {
+    require(!board.calls.contains("clear"),
+            "CAN trial automatically recovered fault");
+    if (action == "can-load") {
+      require(board.mode == "idle", "CAN load ran watchdog test");
+    } else {
+      require(board.mode == "fault", "CAN watchdog did not retain fault");
+    }
+  }
+  if (action == "zero-noise") {
+    require(board.calls.count("zero") == 1 && !b.metrics.contains("handturn"),
+            "zero-noise ran handturn");
+  }
+  if (action == "fault") {
+    require(
+        board.calls.count("inject spi") == 1 && !board.calls.contains("clear"),
+        "fault automatically recovered");
+  }
+  if (action == "pwm") {
+    require(board.calls.filter("pwm ").size() == 1 &&
+                board.calls.filter("inject ").isEmpty(),
+            "PWM ran batch");
+  }
+  if (events) {
+    const auto label = action == "pwm" ? "pwm_0" : "position_forward";
+    const auto trace = b.actions[label].toObject();
+    require(trace["event_coverage"].toObject()["begin"] == true &&
+                trace["event_coverage"].toObject()["end"] == true &&
+                trace["evidence_sufficient"] == true,
+            "actual PWM/motion traces must provide requested event coverage");
+    require(
+        std::all_of(b.checks.begin(), b.checks.end(),
+                    [](const Row& check) { return check["status"] == "pass"; }),
+        "covered PWM/motion traces leave no pending automatic checks");
+    if (action == "position-move") {
+      for (const bool missingBegin : {true, false}) {
+        StageBoard incomplete;
+        incomplete.hideMotionBegin = missingBegin;
+        incomplete.hideMotionEnd = !missingBegin;
+        Experiment partial("trial", {{"trial", settings}}, incomplete);
+        partial.info = incomplete.exchange("info", 500);
+        runTrial(partial);
+        const auto observed = partial.actions[label].toObject();
+        require(
+            observed["event_coverage"]
+                        .toObject()[missingBegin ? "begin" : "end"] == false &&
+                observed["evidence_sufficient"] == false,
+            "missing motion start/end remains pending, never fabricated");
+        require(
+            std::any_of(
+                partial.checks.begin(), partial.checks.end(),
+                [](const Row& check) { return check["status"] == "pending"; }),
+            "incomplete motion evidence remains an explicit pending result");
+      }
+    } else {
+      StageBoard incomplete;
+      incomplete.leadingIdlePwm = true;
+      Experiment partial("trial", {{"trial", settings}}, incomplete);
+      partial.info = incomplete.exchange("info", 500);
+      partial.armTrace("pwm_0", 1);
+      partial.power("pwm 0.5 0.5 0.5 700");
+      partial.trace("pwm_0", {{"command", "pwm 0.5 0.5 0.5 700"}});
+      const auto observed = partial.actions["pwm_0"].toObject();
+      require(observed["event_coverage"].toObject()["begin"] == true &&
+                  observed["event_coverage"].toObject()["end"] == false &&
+                  observed["evidence_sufficient"] == false,
+              "idle before PWM is not shutdown after the active output");
+      require(std::any_of(partial.checks.begin(), partial.checks.end(),
+                          [](const Row& check) {
+                            return check["status"] == "pending";
+                          }),
+              "unconfirmed PWM off remains an explicit pending result");
+      partial.stop(1);
+    }
+  }
+  if (action == "torque-ff") {
+    require(!b.checks.isEmpty() &&
+                std::all_of(
+                    b.checks.begin(), b.checks.end(),
+                    [](const Row& check) { return check["status"] == "pass"; }),
+            "torque-feedforward must record verified software checks");
+  }
+  if (action == "rate-step") {
+    require(board.calls.contains("set pwm_hz 30000") &&
+                !board.calls.contains("set pwm_hz 40000") &&
+                board.frequency == 20000,
+            "rate-step swept or did not restore");
+    QTemporaryDir rateResult;
+    require(
+        b.save(rateResult.path(), {}) == 0 &&
+            loadJson(rateResult.path() + "/result.json")["runtime_parameters"]
+                    .toObject()["pwm_hz"] == 30000,
+        "rate-step runtime snapshot must record experimental rate, not "
+        "restored rate");
+  }
+  if (action == "compensation") {
+    require(!b.checks.isEmpty() &&
+                std::all_of(
+                    b.checks.begin(), b.checks.end(),
+                    [](const Row& check) { return check["status"] == "pass"; }),
+            "compensation must record verified software checks");
+    require(board.calls.filter("set encoder_correction_enabled").isEmpty(),
+            "comparison changed unrelated algorithm");
+    StageBoard unconfigured;
+    unconfigured.parameters["deadtime_comp_v"] = 0;
+    Experiment unavailable("trial", {{"trial", settings}}, unconfigured);
+    unavailable.info = unconfigured.exchange("info", 500);
+    runTrial(unavailable);
+    require(std::any_of(unavailable.checks.begin(), unavailable.checks.end(),
+                        [](const Row& check) {
+                          return check["status"] == "pending";
+                        }) &&
+                unconfigured.calls.filter("start ").isEmpty(),
+            "missing compensation scale stays pending without a fabricated "
+            "passing execution");
+  }
+}
 }  // namespace
 int main(int argc, char** argv) {
   QCoreApplication app(argc, argv);
   try {
     QTemporaryDir tmp;
-    require(tmp.isValid() && argc == 2, "expected test fixture");
+    require(tmp.isValid() && (argc == 2 || argc == 3), "expected test fixture");
+    if (app.arguments().at(1) == "--velocity-evidence") {
+      externalVelocityEvidence();
+      return 0;
+    }
+    if (app.arguments().at(1) == "--external-trace") {
+      externalTraceEvidence();
+      return 0;
+    }
+    if (app.arguments().at(1) == "--events") {
+      require(argc == 3, "expected event coverage action");
+      singleLeaf(app.arguments().at(2), true);
+      return 0;
+    }
+    if (app.arguments().at(1) == "--single") {
+      require(argc == 3, "expected trial action");
+      singleLeaf(app.arguments().at(2));
+      return 0;
+    }
     if (app.arguments().at(1) == "--stages") {
       // --stages 运行阶段与看门狗检查；否则参数是 v2 配置夹具路径。
       stageChecks(tmp);
@@ -734,6 +1285,7 @@ int main(int argc, char** argv) {
     configRoundTrip(QString::fromLocal8Bit(argv[1]), tmp);
     canExchange();
     benchRuns(tmp);
+    actualSamplingEvidence();
     return 0;
   } catch (const std::exception& e) {
     std::fprintf(stderr, "%s\n", e.what());
