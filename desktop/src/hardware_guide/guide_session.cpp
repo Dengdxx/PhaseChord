@@ -305,10 +305,12 @@ QJsonObject OriginalExcitation(const QString& directory) {
   const auto trial = original["profile"].toObject()["trial"].toObject();
   QJsonObject excitation;
   // 主机超时预算和采样统计不改变激励；动作输入与实际录波命令须一致。
-  for (const auto& key : QStringList{
-           "action", "kind", "amps", "hold_s", "duty", "duties",
-           "pwm_duration_ms", "fault", "injection_duration_ms", "move_turns",
-           "speed_turns_s", "torque_ff_hold_s", "comparison_speed_turns_s"})
+  // comparison_s 决定补偿试验的持续运动时间，不只是统计窗口。
+  for (const auto& key :
+       QStringList{"action", "kind", "amps", "hold_s", "duty", "duties",
+                   "pwm_duration_ms", "fault", "injection_duration_ms",
+                   "move_turns", "speed_turns_s", "torque_ff_hold_s",
+                   "comparison_speed_turns_s", "comparison_s"})
     if (trial.contains(key)) excitation[key] = trial[key];
   QJsonObject commands;
   const auto actions = original["trace_actions"].toObject();

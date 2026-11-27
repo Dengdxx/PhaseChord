@@ -1356,6 +1356,163 @@ void savedConfigurationVerification() {
               !guide::attachSaveVerification(session, result, &error),
           "stale background result cannot attach to changed UI Session");
 }
+void compensationDurationComparison() {
+  for (const auto& taskId :
+       {"algorithm.deadtime", "algorithm.cogging-comparison"}) {
+    auto catalog = leafCatalog(taskId, true);
+    const auto* task = catalog.task(taskId);
+    ConfigurationBoard board;
+    board.config.deadtime_comp_v = .01f;
+    board.config.deadtime_blend_a = .1f;
+    board.config.cogging_enabled = 1;
+    board.config.cogging_scale_a = .01f;
+    auto c = context(Board{});
+    auto approval = c.approvals["protection.entry"].toObject();
+    approval["max_interval_s"] = 3;
+    approval["max_dropped_samples"] = 0;
+    approval["events"] = QJsonArray{"begin", "end"};
+    c.approvals
+        [task->criteria["result"].toObject()["approval_key"].toString()] =
+        approval;
+    auto comparisonApproval = approval;
+    comparisonApproval["comparison_parameter_keys"] =
+        QJsonArray{"current_bandwidth_hz"};
+    c.approvals["algorithm.compare.result"] = comparisonApproval;
+    QTemporaryDir directory;
+    guide::Session session(catalog);
+    QString error;
+    require(session.create(directory.path(), c, &error),
+            "compensation comparison session");
+    const auto append = [&](int bandwidth, const QJsonObject& overrides) {
+      board.config.current_bandwidth_hz = bandwidth;
+      const auto prepared = guide::inspectTask(*task, session.context(), board);
+      require(prepared.success, "compensation comparison preflight");
+      auto actual = prepared.context;
+      guide_fixture::approveExecution(actual);
+      require(session.updateContext(actual, &error), "compensation readback");
+      session.setReadback(prepared.readback);
+      QStringList manual;
+      for (const auto& value : task->prepare["manual"].toArray())
+        manual << value.toString();
+      session.confirmPreparation(task->id, manual, prepared.device_conditions);
+      const auto attempt = session.startAttempt(task->id, {}, &error);
+      require(!attempt.isEmpty(), qPrintable(error));
+      auto options = overrides;
+      options["comparison_speed_turns_s"] = .1;
+      options["stop_timeout_s"] = 1;
+      const auto request = guide::makeExecutionRequest(
+          *task, actual, session.attemptDirectory(attempt) + "/run", options,
+          guide::ExecutionOrigin::Cli);
+      const double duration = request.options["comparison_s"].toDouble();
+      require(
+          duration ==
+              (overrides.isEmpty() ? 2 : overrides["comparison_s"].toDouble()),
+          "public compensation request records the effective default or "
+          "explicit duration");
+      QDir().mkpath(request.directory);
+      // 文件夹具重放合法状态采样结果，不为补偿路径伪造 trace_actions 兜底。
+      bench::Rows rows;
+      QJsonObject actions;
+      for (const bool on : {false, true}) {
+        for (const int sign : {1, -1}) {
+          const auto label = request.options["key"].toString() +
+                             (on ? "_on_" : "_off_") +
+                             (sign > 0 ? "forward" : "reverse");
+          const int first = int(rows.size());
+          const double started = actions.size() * duration;
+          for (const double time : {started, started + duration})
+            rows << QJsonObject{{"label", label},
+                                {"tick", time * 20000},
+                                {"state", "position"},
+                                {"pwm", 1},
+                                {"fresh", 1},
+                                {"velocity", sign * .1},
+                                {"iq", 0}};
+          actions[label] = QJsonObject{
+              {"source", "status_poll"},
+              {"complete", true},
+              {"first_index", first},
+              {"last_index", first + 1},
+              {"samples", 2},
+              {"duration_s", duration},
+              {"window_start_s", started},
+              {"window_end_s", started + duration},
+              {"sample_gaps", 0},
+              {"event_coverage", QJsonObject{{"begin", true}, {"end", true}}}};
+        }
+      }
+      auto trial = request.options;
+      trial["action"] = "compensation";
+      trial["strict_execution"] = true;
+      trial["execution_limits_checked"] = true;
+      const auto resultPath = request.directory + "/result.json";
+      const auto statusPath = request.directory + "/status.csv";
+      bench::writeJson(
+          resultPath,
+          {{"stage", "trial"},
+           {"source", "device"},
+           {"result", "pass"},
+           {"info", prepared.readback["info"]},
+           {"profile", QJsonObject{{"trial", trial}}},
+           {"runtime_parameters", actual.parameters},
+           {"status_actions", actions},
+           {"checks",
+            QJsonArray{QJsonObject{{"name", "compensation_motion_valid"},
+                                   {"status", "pass"}},
+                       QJsonObject{{"name", "compensation_pwm_off"},
+                                   {"status", "pass"}}}}});
+      bench::writeCsv(statusPath, rows);
+      guide::ExecutionResult observed;
+      observed.success = true;
+      observed.stop_confirmed = true;
+      observed.source = "device";
+      observed.board_uid = actual.uid;
+      observed.parameters = actual.parameters;
+      observed.artifacts = {resultPath, statusPath};
+      observed.execution["last_status"] = board.exchange("status", 500);
+      require(
+          guide::attachExecution(session, *task, attempt, observed, &error) &&
+              session.evaluate(task->id).state == guide::State::Pass,
+          "each compensation duration is a valid status-only software result");
+      return attempt;
+    };
+    const auto baseline = append(100, {});
+    const auto matching = append(200, {{"comparison_s", 2}});
+    const auto pair =
+        session.startAttempt("algorithm.compare", "result", &error);
+    require(!pair.isEmpty(), "compensation comparison attempt");
+    guide::EvidenceRecord record;
+    record.task_id = "algorithm.compare";
+    record.measurement_id = "result";
+    record.attempt_id = pair;
+    record.context = session.context();
+    record.utc = QDateTime::currentDateTimeUtc();
+    record.source = "imported";
+    record.original_source = "device";
+    record.provenance = "external-compensation-analysis-fixture";
+    record.verdict = "pass";
+    record.stop_confirmed = true;
+    record.approval_key = "algorithm.compare.result";
+    record.approval_source = comparisonApproval["source"].toString();
+    record.approval_version = comparisonApproval["version"].toString();
+    const auto analysis = session.attemptDirectory(pair) + "/comparison.json";
+    bench::writeJson(analysis, {{"source", "external-test-analysis"}});
+    record.attachments = {analysis};
+    record.related_attempts = {baseline, matching};
+    require(
+        session.appendEvidence(record, &error) &&
+            session.evaluate("algorithm.compare").state == guide::State::Pass,
+        "default and explicit two-second compensation have matching "
+        "excitation");
+    const auto shorter = append(200, {{"comparison_s", 1}});
+    record.related_attempts = {baseline, shorter};
+    require(session.appendEvidence(record, &error) &&
+                session.evaluate("algorithm.compare").state ==
+                    guide::State::PendingEvidence,
+            "different compensation durations must not qualify as matching "
+            "excitation");
+  }
+}
 void comparisonExecution() {
   auto root = resource("tasks.json");
   QJsonArray selected;
@@ -1631,6 +1788,8 @@ int main(int argc, char** argv) {
         trajectoryAndParameterOrder();
       else if (name == "--cal-cancel")
         calibrationCancellationEvidence();
+      else if (name == "--comparison-duration")
+        compensationDurationComparison();
       else if (name == "--budget")
         incompatibleHandturnBudget();
       else if (name == "--inspection")
@@ -1663,6 +1822,7 @@ int main(int argc, char** argv) {
     publicSessionPreservesRawChecks();
     currentDirectionEvidence();
     savedConfigurationVerification();
+    compensationDurationComparison();
     comparisonExecution();
     return 0;
   } catch (const std::exception& error) {
