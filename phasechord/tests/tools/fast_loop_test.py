@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+"""以实际 ARM ELF 与链接反例检查快环产物规则，不依赖历史机器上的二进制。"""
+
+import argparse
+from dataclasses import replace
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+HERE = Path(__file__).resolve().parent
+TOOL = HERE.parents[1] / "tools" / "check_fast_loop.py"
+SPEC = importlib.util.spec_from_file_location("check_fast_loop", TOOL)
+CHECK = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = CHECK
+SPEC.loader.exec_module(CHECK)
+ARGS = None
+
+
+class ArmElfTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.cc = ARGS.cc
+        cls.objdump = ARGS.objdump
+        if not cls.cc or not cls.objdump:
+            raise unittest.SkipTest("ARM ELF 反例需要 Clang 和 ARM objdump；CI 显式提供工具")
+        cls.temp = tempfile.TemporaryDirectory(prefix="phasechord-fast-loop-")
+        cls.directory = Path(cls.temp.name)
+        version = subprocess.run(
+            [cls.cc, "--version"], capture_output=True, text=True, check=True
+        ).stdout
+        # ST SDK 的 multilib 绑定 arm-st-none-eabi；不能覆盖为主机 Clang 的 bare-metal triple。
+        cls.target = [] if "STMicroelectronics" in version else ["--target=arm-none-eabi"]
+        cls.linker = [] if "STMicroelectronics" in version else ["-fuse-ld=lld"]
+        cls.build_fixture()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temp.cleanup()
+
+    @classmethod
+    def build_fixture(cls, *defines):
+        elf = cls.directory / ("-".join(defines) if defines else "release")
+        elf = elf.with_suffix(".elf")
+        if not elf.exists():
+            common = [
+                cls.cc,
+                *cls.target,
+                "-mcpu=cortex-m4",
+                "-mthumb",
+                "-mfpu=fpv4-sp-d16",
+                "-mfloat-abi=hard",
+            ]
+            commands = [[
+                *common,
+                "-O2",
+                "-fno-unwind-tables",
+                "-fno-asynchronous-unwind-tables",
+                "-c",
+                str(HERE / "fast_loop_fixture.c"),
+                "-o",
+                str(elf.with_suffix(".o")),
+                *(f"-D{define}" for define in defines),
+            ], [
+                *common,
+                *cls.linker,
+                "-nostdlib",
+                "-Wl,--build-id=none",
+                f"-Wl,-T,{HERE / 'fast_loop_fixture.ld'}",
+                str(elf.with_suffix(".o")),
+                "-o",
+                str(elf),
+            ]]
+            for command in commands:
+                result = subprocess.run(
+                    command, capture_output=True, text=True, errors="replace", check=False
+                )
+                if result.returncode:
+                    raise RuntimeError(
+                        "ARM fixture 构建失败：\n"
+                        + "\n".join((result.stdout + result.stderr).splitlines()[-12:])
+                    )
+        return elf
+
+    def fixture(self, *defines):
+        elf = self.build_fixture(*defines)
+        data = elf.read_bytes()
+        symbols, build_types = CHECK.read_elf(data)
+        result = subprocess.run(
+            [self.objdump, "-d", "--demangle", "--no-show-raw-insn", str(elf)],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return elf, symbols, build_types, result.stdout
+
+    def report(self, *defines, allow_diagnostic=False):
+        _, symbols, types, text = self.fixture(*defines)
+        return CHECK.analyze(symbols, types, text, allow_diagnostic)[0]
+
+    def test_release_with_inlined_control_passes(self):
+        report = self.report()
+        self.assertEqual(report["result"], "pass", report["violations"])
+        self.assertTrue(all(root["sram_executable"] for root in report["roots"]))
+        self.assertTrue(all(edge["present"] for edge in report["required_edges"]))
+
+    def test_flash_outline_and_linker_thunk_fail_for_each_hot_family(self):
+        for value, family in enumerate(
+            ("PositionEstimator::predict", "Servo::StepCurrent", "AxisController::Step", "HardwareSinCos"),
+            1,
+        ):
+            with self.subTest(family=family):
+                report = self.report(f"OUTLINED={value}")
+                self.assertEqual(report["result"], "fail")
+                self.assertIn(
+                    family, [item["family"] for item in report["outlined_hot_functions"]]
+                )
+                # 只确认采样钩子在 SRAM 会漏掉这个实际生成的远跳反例。
+                self.assertTrue(all(root["sram_executable"] for root in report["roots"]))
+
+    def test_outline_in_sram_still_fails_inline_constraint(self):
+        report = self.report("OUTLINED=1", "OUTLINED_IN_RAM")
+        self.assertEqual(report["result"], "fail")
+        self.assertTrue(report["outlined_hot_functions"])
+
+    def test_sample_in_flash_fails(self):
+        report = self.report("SAMPLE_IN_FLASH")
+        self.assertEqual(report["result"], "fail")
+        self.assertFalse(report["roots"][1]["sram_executable"])
+
+    def test_detached_commit_symbol_cannot_pass(self):
+        report = self.report("MISSING_EDGE")
+        self.assertEqual(report["result"], "fail")
+        self.assertFalse(report["required_edges"][1]["present"])
+
+    def test_unreachable_control_symbol_does_not_fail(self):
+        report = self.report("UNREACHABLE_OUTLINED")
+        self.assertEqual(report["result"], "pass", report["violations"])
+
+    def test_indirect_control_call_fails(self):
+        report = self.report("INDIRECT")
+        self.assertEqual(report["result"], "fail")
+        self.assertTrue(any("未解析调用" in item for item in report["violations"]))
+
+    def test_sram_address_without_executable_section_fails(self):
+        _, symbols, types, text = self.fixture()
+        symbols = [
+            replace(symbol, section=replace(symbol.section, flags=3))
+            if symbol.name in CHECK.ROOTS
+            else symbol
+            for symbol in symbols
+        ]
+        report = CHECK.analyze(symbols, types, text)[0]
+        self.assertEqual(report["result"], "fail")
+        self.assertFalse(any(root["sram_executable"] for root in report["roots"]))
+
+    def test_root_function_must_fit_entirely_inside_sram(self):
+        _, symbols, types, text = self.fixture()
+        symbols = [
+            replace(symbol, size=CHECK.RAM_END - symbol.address + 2)
+            if symbol.name == "G431_IO_OnSample"
+            else symbol
+            for symbol in symbols
+        ]
+        report = CHECK.analyze(symbols, types, text)[0]
+        self.assertEqual(report["result"], "fail")
+        self.assertFalse(report["roots"][1]["sram_executable"])
+
+    def test_zero_sized_project_root_is_rejected(self):
+        _, symbols, types, text = self.fixture()
+        symbols = [
+            replace(symbol, size=0) if symbol.name in CHECK.ROOTS else symbol
+            for symbol in symbols
+        ]
+        self.assertEqual(CHECK.analyze(symbols, types, text)[0]["result"], "fail")
+
+    def test_production_probe_is_rejected_even_with_allow_flag(self):
+        self.assertEqual(self.report("PROBE")["result"], "fail")
+        self.assertEqual(
+            self.report("PROBE", allow_diagnostic=True)["result"], "fail"
+        )
+
+    def test_diagnostic_identity_is_explicit_and_separate(self):
+        self.assertEqual(self.report("DIAGNOSTIC", "PROBE")["result"], "fail")
+        report = self.report("DIAGNOSTIC", "PROBE", allow_diagnostic=True)
+        self.assertEqual(report["result"], "pass", report["violations"])
+        self.assertEqual(report["build_kind"], "diagnostic")
+        self.assertEqual(report["build_type"], "Release-diagnostic")
+
+    def test_cli_archives_sha_and_disassembly_on_success_and_failure(self):
+        for defines, exit_code in (((), 0), (("OUTLINED=1",), 1)):
+            with self.subTest(defines=defines):
+                elf, _, _, _ = self.fixture(*defines)
+                output = elf.with_suffix(".reports")
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        str(TOOL),
+                        str(elf),
+                        "--objdump",
+                        self.objdump,
+                        "--out",
+                        str(output),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, exit_code, result.stdout + result.stderr)
+                report = json.loads((output / "fast-loop.json").read_text(encoding="utf-8"))
+                self.assertEqual(
+                    report["elf_sha256"], hashlib.sha256(elf.read_bytes()).hexdigest()
+                )
+                normalized = (output / "fast-loop.disassembly.txt").read_text(encoding="utf-8")
+                self.assertIn("<G431_IO_OnSample>", normalized)
+                self.assertIn("+0x", normalized)
+                self.assertNotRegex(normalized, r"(?m)^\s*2000[0-9a-f]{4}:")
+                self.assertTrue((output / "firmware.disassembly.txt").stat().st_size)
+
+
+class ParserRegressionTest(unittest.TestCase):
+    def test_duplicate_local_runtime_functions_and_zero_sized_aliases_are_valid(self):
+        ram = CHECK.Section(".data", 7, CHECK.RAM_START, 0, 0x100)
+        flash = CHECK.Section(".text", 6, 0x08000000, 0, 0x100)
+        symbols = [
+            CHECK.Symbol(name, CHECK.RAM_START + index * 0x10, 8, 2, ram)
+            for index, name in enumerate(CHECK.ROOTS)
+        ]
+        symbols += [
+            CHECK.Symbol("OUTLINED_FUNCTION_0", 0x08000000, 4, 2, flash),
+            CHECK.Symbol("OUTLINED_FUNCTION_0", 0x08000010, 4, 2, flash),
+            CHECK.Symbol("assembly_alias", 0x08000020, 0, 2, flash),
+        ]
+        text = """
+20000000 <G431_IO_HandleAdcIrq>:
+20000000: bl 20000010 <G431_IO_OnSample>
+20000004: bx lr
+20000010 <G431_IO_OnSample>:
+20000010: bl 20000020 <G431_IO_CommitPwm>
+20000014: bx lr
+20000020 <G431_IO_CommitPwm>:
+20000020: bl 08000000 <OUTLINED_FUNCTION_0>
+20000024: bx lr
+08000000 <OUTLINED_FUNCTION_0>:
+08000000: b.w 08000010 <OUTLINED_FUNCTION_0>
+08000010 <OUTLINED_FUNCTION_0>:
+08000010: b.w 08000020 <assembly_alias>
+08000020 <assembly_alias>:
+08000020: bne 08000022 <assembly_alias+0x2>
+08000022: bx lr
+"""
+        report = CHECK.analyze(symbols, ["Release"], text)[0]
+        self.assertEqual(report["result"], "pass", report["violations"])
+
+    def test_unknown_veneer_target_cannot_be_accepted_from_its_ram_address(self):
+        with self.assertRaises(CHECK.CheckError):
+            CHECK.thunk_target("__Thumbv7ABSLongThunk_missing_control", {})
+
+    def test_gnu_veneer_target_is_resolved(self):
+        self.assertEqual(
+            CHECK.thunk_target("__Control_veneer", {"Control": object()}), "Control"
+        )
+
+    def test_non_elf_and_truncated_section_table_are_rejected(self):
+        for data in (b"not an ELF", b"\x7fELF\x01\x01\x01" + b"\0" * 45):
+            with self.subTest(data=data[:8]), self.assertRaises(CHECK.CheckError):
+                CHECK.read_elf(data)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--cc",
+        default=os.environ.get("PHASECHORD_ARM_CC")
+        or shutil.which("starm-clang")
+        or shutil.which("clang"),
+    )
+    parser.add_argument(
+        "--objdump",
+        default=os.environ.get("PHASECHORD_OBJDUMP")
+        or shutil.which("starm-objdump")
+        or shutil.which("llvm-objdump")
+        or shutil.which("arm-none-eabi-objdump"),
+    )
+    ARGS, remaining = parser.parse_known_args()
+    unittest.main(argv=[sys.argv[0], *remaining])

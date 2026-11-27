@@ -160,6 +160,10 @@ bool PositionEstimator::update(std::uint16_t raw_count, std::uint32_t angle_tick
     return true;
 }
 
+// Release 的两个时刻电角预测须融合进 SRAM 采样钩子，避免 Flash 独立热调用。
+#if defined(PHASECHORD_RELEASE_FAST_LOOP) && defined(__clang__)
+[[gnu::always_inline]]
+#endif
 ElectricalAngles PositionEstimator::predict(std::uint32_t current_tick, std::uint32_t pwm_tick) const {
     if (!estimate_.valid || config_.pole_pairs == 0 ||
         current_tick - estimate_.angle_tick == half_tick_range ||

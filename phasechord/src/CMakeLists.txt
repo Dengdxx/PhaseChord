@@ -6,6 +6,10 @@ add_library(phasechord_axis STATIC motor/axis_controller.cpp motor/axis_observat
 target_link_libraries(phasechord_axis PUBLIC phasechord_control)
 target_include_directories(phasechord_axis PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
+# Release 的采样调度、电角预测和电流 PI 须在 LTO 后融合进 SRAM 采样钩子。
+target_compile_definitions(phasechord_control PRIVATE "$<$<CONFIG:Release>:PHASECHORD_RELEASE_FAST_LOOP=1>")
+target_compile_definitions(phasechord_axis PRIVATE "$<$<CONFIG:Release>:PHASECHORD_RELEASE_FAST_LOOP=1>")
+
 # 每次构建查询身份，仅在变化时更新私有头，避免缓存旧身份或无谓重编译。
 find_package(Git QUIET)
 set(phasechord_revision_header "${CMAKE_CURRENT_BINARY_DIR}/generated/phasechord_build_revision.hpp")
@@ -23,6 +27,10 @@ target_include_directories(phasechord_axis PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/
 set(phasechord_build_type "${CMAKE_BUILD_TYPE}")
 if(NOT phasechord_build_type)
   set(phasechord_build_type "unknown")
+endif()
+option(PHASECHORD_DIAGNOSTIC_BUILD "标识加入本地诊断探针的定位固件，不用于常规 Release 上板" OFF)
+if(PHASECHORD_DIAGNOSTIC_BUILD)
+  string(APPEND phasechord_build_type "-diagnostic")
 endif()
 set_source_files_properties(motor/axis_observation.cpp PROPERTIES COMPILE_DEFINITIONS
   "PHASECHORD_BUILD_TYPE=\"${phasechord_build_type}\"")

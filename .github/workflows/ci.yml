@@ -78,6 +78,12 @@ jobs:
               cmake --build --preset "$preset" --parallel
           done
 
+      - name: Check Release fast-loop artifact
+        shell: bash
+        run: |
+          python3 phasechord/tools/check_fast_loop.py phasechord/build/Release/phasechord.elf \
+            --objdump starm-objdump --out phasechord/build/Release/analysis
+
       - name: Run firmware host tests
         shell: bash
         run: |
@@ -103,6 +109,14 @@ jobs:
             phasechord/build/Release/phasechord.elf
             phasechord/build/Release/phasechord.map
           if-no-files-found: error
+
+      - name: Upload Release fast-loop analysis
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: firmware-release-analysis
+          path: phasechord/build/Release/analysis/
+          if-no-files-found: warn
 
       - name: Upload firmware logs
         if: always()

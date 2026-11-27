@@ -517,6 +517,10 @@ AxisOutput AxisController::Voltage(float alpha, float beta) const {
   return out;
 }
 
+// Release 的伺服调度须融合进 SRAM 采样钩子，避免随 LTO 决策退回独立调用。
+#if defined(PHASECHORD_RELEASE_FAST_LOOP) && defined(__clang__)
+[[gnu::always_inline]]
+#endif
 AxisOutput AxisController::Step(const G431_Snapshot& s, SinCosFunction sincos) {
   AxisOutput out;
   const bool was_valid = status_.position.valid;

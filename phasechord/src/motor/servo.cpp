@@ -150,6 +150,10 @@ bool Servo::StepOuter(const ServoPositionInput& input, float dt_s) {
   return true;
 }
 
+// Release 的电流 PI 须融合进 SRAM 采样钩子；计算和保护判据仍与主机接口一致。
+#if defined(PHASECHORD_RELEASE_FAST_LOOP) && defined(__clang__)
+[[gnu::always_inline]]
+#endif
 ServoCurrentOutput Servo::StepCurrent(const ServoCurrentInput& input, float dt_s) {
   ServoCurrentOutput output{};
   if (!config_valid_ || mode_ == ServoMode::kDisabled ||

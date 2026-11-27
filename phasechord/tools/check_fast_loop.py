@@ -1,0 +1,468 @@
+#!/usr/bin/env python3
+"""检查 STM32G431 Release ELF 的快环链接约束，保存反汇编与机器可读报告。"""
+
+import argparse
+from bisect import bisect_right
+from dataclasses import dataclass
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import struct
+import subprocess
+import sys
+
+
+RAM_START = 0x20000000
+RAM_END = RAM_START + 32 * 1024
+ROOTS = ("G431_IO_HandleAdcIrq", "G431_IO_OnSample", "G431_IO_CommitPwm")
+# 同时识别原符号、LTO 克隆和 thunk 中保留的 mangled 名称。
+INLINE_FAMILIES = {
+    "AxisController::Step": ("AxisController4StepE", "AxisController::Step("),
+    "PositionEstimator::predict": (
+        "PositionEstimator7predictE",
+        "PositionEstimator::predict(",
+    ),
+    "Servo::StepCurrent": ("Servo11StepCurrentE", "Servo::StepCurrent("),
+    "HardwareSinCos": ("HardwareSinCos",),
+}
+BRANCH = re.compile(
+    r"^(?:b|bl|blx|bx|b(?:eq|ne|cs|cc|hs|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le))"
+    r"(?:\.[nw])?$"
+)
+PROBE = re.compile(
+    r"(?:phasechord\w*probe|g431\w*probe|"
+    r"(?:timing|sample|current|servo|pwm|phase|adc|fast_loop)_probe|_probe(?:_|$))",
+    re.IGNORECASE,
+)
+
+
+class CheckError(Exception):
+    """输入产物或反汇编不可用于检查。"""
+
+
+@dataclass(frozen=True)
+class Section:
+    name: str
+    flags: int
+    address: int
+    offset: int
+    size: int
+
+
+@dataclass(frozen=True)
+class Symbol:
+    name: str
+    address: int
+    size: int
+    kind: int
+    section: Section
+
+
+@dataclass(frozen=True)
+class Instruction:
+    address: int
+    mnemonic: str
+    operands: str
+
+
+def read_elf(data):
+    """只接受带符号表的 ARM ELF32 可执行产物；损坏、剥离或其他架构抛出异常。"""
+    if len(data) < 52 or data[:7] != b"\x7fELF\x01\x01\x01":
+        raise CheckError("需要 little-endian ELF32，不能用 BIN、剥离后的文本或主机 ELF")
+    header = struct.unpack_from("<16sHHIIIIIHHHHHH", data)
+    if header[1] != 2 or header[2] != 40:
+        raise CheckError("需要 ARM ET_EXEC 固件 ELF")
+    table_offset, entry_size, section_count, names_index = (
+        header[6],
+        header[11],
+        header[12],
+        header[13],
+    )
+    if entry_size != 40 or not section_count or names_index >= section_count:
+        raise CheckError("ELF section table 缺失或无效")
+    if table_offset + section_count * entry_size > len(data):
+        raise CheckError("ELF section table 越界")
+    raw_sections = [
+        struct.unpack_from("<IIIIIIIIII", data, table_offset + i * entry_size)
+        for i in range(section_count)
+    ]
+
+    def contents(raw):
+        offset, size = raw[4], raw[5]
+        if raw[1] == 8:  # NOBITS（BSS）没有文件内容。
+            return b""
+        if offset + size > len(data):
+            raise CheckError("ELF section 内容越界")
+        return data[offset : offset + size]
+
+    def name_at(strings, offset):
+        if offset >= len(strings):
+            raise CheckError("ELF string table 下标越界")
+        end = strings.find(b"\0", offset)
+        if end < 0:
+            raise CheckError("ELF string table 未终止")
+        return strings[offset:end].decode("utf-8", errors="replace")
+
+    names = contents(raw_sections[names_index])
+    sections = [
+        Section(name_at(names, raw[0]), raw[2], raw[3], raw[4], raw[5])
+        for raw in raw_sections
+    ]
+    symbols = []
+    allocated_strings = set()
+    for index, raw in enumerate(raw_sections):
+        body = contents(raw)
+        if raw[2] & 2:  # 身份只从已分配的 section 读取，不从 DWARF 或符号名字猜测。
+            allocated_strings.update(body.split(b"\0"))
+        if raw[1] != 2:
+            continue
+        if raw[9] != 16 or raw[5] % 16 or raw[6] >= section_count:
+            raise CheckError("ELF symbol table 无效")
+        strings = contents(raw_sections[raw[6]])
+        for offset in range(0, len(body), 16):
+            name, value, size, info, _, section_index = struct.unpack_from(
+                "<IIIBBH", body, offset
+            )
+            if not name or section_index == 0 or section_index >= section_count:
+                continue
+            kind = info & 15
+            symbols.append(
+                Symbol(
+                    name_at(strings, name),
+                    value & ~1 if kind == 2 else value,
+                    size,
+                    kind,
+                    sections[section_index],
+                )
+            )
+    if not symbols:
+        raise CheckError("ELF 无可用符号表；请保留未 strip 的 Release ELF")
+    build_types = [
+        value
+        for value in ("Debug", "Release", "Debug-diagnostic", "Release-diagnostic")
+        if value.encode() in allocated_strings
+    ]
+    return symbols, build_types
+
+
+def parse_disassembly(text):
+    """读取 GNU/LLVM --no-show-raw-insn 输出；保留函数地址和每条指令。"""
+    functions = {}
+    names = {}
+    current = None
+    for line in text.splitlines():
+        header = re.match(r"^([0-9a-fA-F]+) <(.*)>:$", line)
+        if header:
+            current = int(header[1], 16)
+            functions.setdefault(current, [])
+            names[current] = header[2]
+            continue
+        instruction = re.match(
+            r"^\s*([0-9a-fA-F]+):\s+([a-zA-Z][\w.]*)\s*(.*)$", line
+        )
+        if instruction and current is not None:
+            functions[current].append(
+                Instruction(
+                    int(instruction[1], 16), instruction[2], instruction[3].strip()
+                )
+            )
+    if not functions:
+        raise CheckError("反汇编没有函数；检查 objdump 架构支持与输入 ELF")
+    return functions, names
+
+
+def thunk_target(name, by_name):
+    """解析 LLD 和 GNU 的远跳 veneer；未知目标保留为失败，不能按 SRAM 地址放行。"""
+    lld = re.match(r"^__\w+(?:ABS|PI)LongThunk_(.+)$", name)
+    gnu = re.match(r"^__(.+)_veneer$", name)
+    target = lld[1] if lld else gnu[1] if gnu else None
+    if target is None:
+        return None
+    if target not in by_name:
+        raise CheckError(f"无法解析链接 thunk {name} 的真实目标 {target}")
+    return target
+
+
+def analyze(symbols, build_types, disassembly, allow_diagnostic=False):
+    """验证实际链接形态；不据此推断板上执行时间或保护验收。"""
+    functions, readable_names = parse_disassembly(disassembly)
+    groups = {}
+    for symbol in symbols:
+        if symbol.kind == 2:
+            groups.setdefault(symbol.name, {})[symbol.address] = symbol
+
+    def graph_key(symbol):
+        # 运行库各目标文件可拥有同名的 local OUTLINED_FUNCTION；不能被字典覆盖。
+        return (
+            symbol.name
+            if len(groups[symbol.name]) == 1
+            else f"{symbol.name}@0x{symbol.address:08x}"
+        )
+
+    by_name = {
+        graph_key(symbol): symbol
+        for group in groups.values()
+        for symbol in group.values()
+    }
+    by_address = {}
+    for symbol in by_name.values():
+        by_address.setdefault(symbol.address, []).append(symbol)
+    layout_addresses = sorted(functions)
+
+    def extent_end(symbol):
+        if symbol.size:
+            return symbol.address + symbol.size
+        # 编译器运行库的汇编别名可能合法地没有 size；以反汇编边界识别其局部跳转。
+        # 必须检查的三个项目自有函数仍要求显式非零 size。
+        following = bisect_right(layout_addresses, symbol.address)
+        return min(
+            layout_addresses[following]
+            if following < len(layout_addresses)
+            else symbol.section.address + symbol.section.size,
+            symbol.section.address + symbol.section.size,
+        )
+
+    def destination(address):
+        candidates = by_address.get(address)
+        if candidates:
+            return candidates
+        previous = bisect_right(layout_addresses, address) - 1
+        if previous < 0:
+            return None
+        candidates = by_address.get(layout_addresses[previous], [])
+        return [
+            candidate
+            for candidate in candidates
+            if candidate.address <= address < extent_end(candidate)
+        ] or None
+    violations = []
+    roots = []
+    for name in ROOTS:
+        symbol = by_name.get(name)
+        valid = (
+            symbol is not None
+            and symbol.size > 0
+            and symbol.section.flags & 6 == 6
+            and RAM_START <= symbol.section.address
+            and symbol.section.address + symbol.section.size <= RAM_END
+            and symbol.section.address <= symbol.address
+            and symbol.address + symbol.size
+            <= symbol.section.address + symbol.section.size
+            and RAM_START <= symbol.address
+            and symbol.address + symbol.size <= RAM_END
+            and symbol.address in functions
+        )
+        roots.append(
+            {
+                "name": name,
+                "sram_executable": bool(valid),
+                "address": f"0x{symbol.address:08x}" if symbol else None,
+                "size": symbol.size if symbol else None,
+                "section": symbol.section.name if symbol else None,
+                "section_flags": symbol.section.flags if symbol else None,
+            }
+        )
+        if not valid:
+            violations.append(f"{name} 缺失、无反汇编，或完整函数不在可执行 SRAM section")
+
+    diagnostic = any(value.endswith("-diagnostic") for value in build_types)
+    if build_types != ["Release"] and not (
+        allow_diagnostic and build_types == ["Release-diagnostic"]
+    ):
+        violations.append(
+            f"需要唯一的 Release 身份；实际 {build_types or ['unknown']}，"
+            "定位产物须单独标识并显式 --allow-diagnostic"
+        )
+    probes = sorted(symbol.name for symbol in symbols if PROBE.search(symbol.name))
+    if probes and not (diagnostic and allow_diagnostic):
+        violations.append(f"正式 Release 携带诊断探针符号：{', '.join(probes)}")
+
+    edges = {}
+    indirect = {}
+    for symbol in by_name.values():
+        key = graph_key(symbol)
+        resolved = thunk_target(symbol.name, groups)
+        if resolved:
+            if len(groups[resolved]) != 1:
+                raise CheckError(f"链接 thunk {symbol.name} 的同名目标不唯一")
+            edges[key] = [
+                {
+                    "target": graph_key(next(iter(groups[resolved].values()))),
+                    "offset": 0,
+                    "instruction": "linker-thunk",
+                }
+            ]
+            continue
+        outgoing = []
+        for instruction in functions.get(symbol.address, []):
+            if not BRANCH.match(instruction.mnemonic):
+                continue
+            target = re.search(
+                r"\b(?:0x)?([0-9a-fA-F]+)\s+<[^>]+>", instruction.operands
+            )
+            if target:
+                address = int(target[1], 16)
+                if symbol.address <= address < extent_end(symbol):
+                    continue
+                candidates = destination(address)
+                if not candidates:
+                    indirect.setdefault(key, []).append(
+                        f"无法解析跳转目标 0x{address:08x}"
+                    )
+                    continue
+                outgoing.append(
+                    {
+                        "target": graph_key(candidates[0]),
+                        "offset": instruction.address - symbol.address,
+                        "instruction": instruction.mnemonic,
+                    }
+                )
+            elif instruction.mnemonic in ("bl", "blx", "blx.w") or (
+                instruction.mnemonic in ("bx", "bx.w")
+                and instruction.operands.split("@")[0].strip() != "lr"
+            ):
+                indirect.setdefault(key, []).append(
+                    f"+0x{instruction.address - symbol.address:x}: "
+                    f"{instruction.mnemonic} {instruction.operands}"
+                )
+        edges[key] = outgoing
+
+    def reachable(start):
+        pending = [start]
+        seen = set()
+        while pending:
+            current = pending.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            pending.extend(edge["target"] for edge in edges.get(current, []))
+        return seen
+
+    required_edges = []
+    for source, target in zip(ROOTS, ROOTS[1:]):
+        present = target in reachable(source)
+        required_edges.append({"from": source, "to": target, "present": present})
+        if not present:
+            violations.append(f"快环调用链缺失：{source} -> {target}")
+    hot_reachable = set().union(*(reachable(root) for root in ROOTS))
+    outlined = []
+    for name in sorted(hot_reachable):
+        human_name = readable_names.get(by_name[name].address, name) if name in by_name else name
+        for family, markers in INLINE_FAMILIES.items():
+            if any(marker in name or marker in human_name for marker in markers):
+                outlined.append({"family": family, "symbol": name})
+        for reason in indirect.get(name, []):
+            violations.append(f"快环可达函数 {name} 有未解析调用：{reason}")
+    for item in outlined:
+        violations.append(f"快环存在应内联的独立调用：{item['family']} ({item['symbol']})")
+
+    return {
+        "schema": 1,
+        "result": "fail" if violations else "pass",
+        "build_type": build_types[0] if len(build_types) == 1 else "unknown",
+        "build_kind": "diagnostic" if diagnostic else "production",
+        "ram": {"start": f"0x{RAM_START:08x}", "end": f"0x{RAM_END:08x}"},
+        "roots": roots,
+        "required_edges": required_edges,
+        "inline_families": list(INLINE_FAMILIES),
+        "outlined_hot_functions": outlined,
+        "diagnostic_probe_symbols": probes,
+        "root_calls": {root: edges.get(root, []) for root in ROOTS},
+        "violations": violations,
+        "proof_scope": (
+            "证明列出的函数在可执行 SRAM、调用链存在且指定热函数没有可达独立调用；"
+            "不证明路径 WCET、首次 PWM 提交、最小余量或超期计数。"
+            "这些仍须用同一 ELF SHA、配置和板卡实测。"
+        ),
+    }, functions, readable_names
+
+
+def normalized_disassembly(report, functions, readable_names):
+    """按函数内偏移保存关键代码；去掉布局地址，便于比较不同候选。"""
+    output = []
+    for root in report.get("roots", []):
+        if root["address"] is None:
+            continue
+        address = int(root["address"], 16)
+        output.append(f"\n<{root['name']}> size={root['size']} section={root['section']}")
+        for instruction in functions.get(address, []):
+            operands = re.sub(
+                r"\b(?:0x)?[0-9a-fA-F]+\s+<([^>]+)>",
+                lambda match: f"<{match[1]}>",
+                instruction.operands,
+            )
+            operands = re.sub(r"\s+[@;]\s*imm\s*=.*$", "", operands)
+            output.append(
+                f"+0x{instruction.address - address:04x}: "
+                f"{instruction.mnemonic} {operands}".rstrip()
+            )
+    return "\n".join(output).lstrip() + "\n"
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("elf", type=Path, help="未经 strip 的 STM32G431 Release ELF")
+    parser.add_argument("--out", type=Path, required=True, help="检查报告与反汇编目录")
+    parser.add_argument(
+        "--objdump",
+        default=next(
+            (
+                tool
+                for tool in ("starm-objdump", "llvm-objdump", "arm-none-eabi-objdump")
+                if shutil.which(tool)
+            ),
+            None,
+        ),
+        help="STArmClang/LLVM/GNU objdump 可执行路径",
+    )
+    parser.add_argument(
+        "--allow-diagnostic",
+        action="store_true",
+        help="仅用于带 Release-diagnostic 身份的定位产物；正式 CI 不使用",
+    )
+    args = parser.parse_args(argv)
+    args.out.mkdir(parents=True, exist_ok=True)
+    functions, names = {}, {}
+    report = {"schema": 1, "result": "fail", "violations": []}
+    try:
+        data = args.elf.read_bytes()
+        report["elf_sha256"] = hashlib.sha256(data).hexdigest()
+        symbols, build_types = read_elf(data)
+        if not args.objdump:
+            raise CheckError("找不到 objdump；请用 --objdump 指定固件工具链的工具")
+        result = subprocess.run(
+            [args.objdump, "--disassemble", "--demangle", "--no-show-raw-insn", str(args.elf)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        (args.out / "firmware.disassembly.txt").write_text(
+            result.stdout + result.stderr, encoding="utf-8"
+        )
+        if result.returncode:
+            raise CheckError(f"objdump 返回 {result.returncode}；完整输出见 firmware.disassembly.txt")
+        analyzed, functions, names = analyze(
+            symbols, build_types, result.stdout, args.allow_diagnostic
+        )
+        report.update(analyzed)
+    except (OSError, struct.error, CheckError) as error:
+        report["violations"].append(str(error))
+    (args.out / "fast-loop.json").write_text(
+        json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    (args.out / "fast-loop.disassembly.txt").write_text(
+        normalized_disassembly(report, functions, names), encoding="utf-8"
+    )
+    print(f"fast-loop {report['result']}: {args.elf}; reports: {args.out}")
+    for violation in report["violations"]:
+        print(f"  {violation}", file=sys.stderr)
+    return 0 if report["result"] == "pass" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
