@@ -20,6 +20,8 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 | 参数和录波 | `config`、`config_transfer`、`trace` | 配置格式、旧版迁移、模拟擦写中断、录波触发、分频和实时帧 |
 | 通信 | `command`、`console`、`can_protocol`、`can_transport`、`axis_observation` | 命令解析、串口及 CAN 协议和传输，info/ready 只读回复、构建身份和输出容量 |
 | 构建身份 | `build_revision`（安装 Git 时） | 独立 Git 夹具中提交后仅增量构建，核对 info 身份更新；覆盖打包引用，不修改当前仓库 HEAD |
+| Release 链接形态 | `fast_loop_artifacts`（Python 3；实际 ARM 反例需要 Clang 和 objdump） | SRAM 完整驻留、采集到提交调用链、Flash 远跳 thunk、未内联热函数、诊断身份及反汇编归档 |
+| OpenOCD 入口 | `openocd_tools`（安装 PowerShell 7 时） | 模拟默认 Release/显式 ELF、Tcl 路径、非零退出码、只读命令和 SRAM/CCM 范围；不连接板卡 |
 | 闭环模型 | `servo_plant` | 用控制器的 PWM 驱动电机模型，检查电流阶跃和正反定位 |
 
 闭环模型包含绕组电阻、电感、反电势和转动惯量，向控制器提供模拟 ADC 和量化编码器反馈。可用相同的模型对照启用前馈前后的电流阶跃和定位响应。[闭环模型测试](../phasechord/tests/motor/servo_plant_test.cpp)、[用模型录波演练惯量与摩擦辨识](mechanics.md#用模型录波演练)
@@ -47,6 +49,8 @@ ctest --test-dir desktop/build/desktop -R '^(wave_data|wave_export|wave_plot|wav
 | 目录型 CLI | `guide_commands` | 离线计划、会话创建、人工记录/重测、来源隔离、准备与批准拒绝、单项执行和恢复 |
 | 硬件测试引导 | `hardware_guide`、`hardware_guide_flow`、`hardware_guide_recovery`、`workbench_gui_guide` | 五种目的入口、范围选择、13供电测项、追加记录/重测/恢复及来源隔离；主窗口人工恢复后解锁控件且保留未知历史；PNG 板框、透明区域、XT30 处理、144 元件/506 焊盘映射、8 工程触点、原四场景、动画及窄屏/背面投影 |
 | 配置和辨识 | `config_workflow`、`identify_mechanics` | 配置备份、恢复、应用后读回和离线辨识 |
+| 头文件增量构建 | `desktop_incremental_build` | 真实 Release Ninja 对象的头文件修改重编译、丢依赖反例、允许生成源零头依赖、失败恢复；Windows 覆盖中文/空格路径、936 与 UTF-8、无控制台进程及多编译选项 |
+| 候选固件复测 | `firmware_retest` | 模拟完整参数/表恢复、部分应用和动作失败、超时/中断、关桥未知、预检拒绝只读，以及身份与结果归档保留 |
 
 硬件引导测试核对工程数据中的元件、引脚、网络和图片投影，以及场景播放与布局，不构成实板测点或探头接法的验证。接线前仍须核对实物版本和引脚方向。[引导测试实现](../desktop/tests/hardware_guide/hardware_guide_test.cpp)、[工程板图与使用边界](../desktop/README.md#查看硬件测试引导)
 
@@ -54,7 +58,9 @@ ctest --test-dir desktop/build/desktop -R '^(wave_data|wave_export|wave_plot|wav
 
 `guide_model` 用真实目录和临时会话文件检验证据约束，`task_execution` 在外部 Console 替身处注入取消、迟到应答、断联和读回差异，不以私有实现作为通过依据。模拟板成功、软件自动检查通过、单板模式基本运行和板型实测通过是不同结论；主机测试不能提供后两者的实测证据。
 
-修改 `Console` 虚接口或共用头文件后，确认依赖该头的目标已重编译。中文 MSVC 环境配置和构建前运行 `chcp 65001`；曾漏记依赖的目录须重新配置并完整构建。[Windows 构建环境](build.md#构建开发版)
+修改 `Console` 虚接口或共用头文件后，确认依赖该头的目标已重编译。MSVC 的 include 前缀探测与编译使用统一 UTF-8 入口；曾漏记依赖的目录须以 `--fresh` 重新配置并完整构建。Windows CI 另外编译实际 Release CLI 对象并检查仅修改 `cli.hpp` 后的增量构建。[Windows 构建环境](build.md#构建开发版)、[Release 增量检查](build.md#构建发布版)
+
+跨项目日志与格式工具用 `python -m unittest discover -s tools/tests -p '*_test.py'` 回归，CI 的格式任务直接执行。测试使用真实 Git/clang-format 与子进程，覆盖新增文件、改动行、存量/第三方排除、强制彩色 Git 输出、退出码、信号和完整日志摘要，不检查全仓存量格式。
 
 ### 用模型录波检查波形图
 

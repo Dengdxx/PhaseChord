@@ -21,17 +21,41 @@ Pop-Location
 
 前台 `info.build_revision` 在每次构建时查询当前 Git 提交，不依赖重新执行配置命令；身份未变化时不改写生成头文件。无 Git 元数据的源码包报告 `unknown`，不能拿它作为不同固件版本相同的证据。[身份生成](../phasechord/cmake/build_revision.cmake)
 
+### 检查 Release 快环产物
+
+构建完成后检查未经 strip 的实际 ELF，使用同一工具链的 objdump：
+
+```powershell
+python phasechord/tools/check_fast_loop.py phasechord/build/Release/phasechord.elf --objdump starm-objdump --out phasechord/build/Release/analysis
+```
+
+检查要求 `G431_IO_HandleAdcIrq`、`G431_IO_OnSample` 和 `G431_IO_CommitPwm` 的完整函数位于可执行 SRAM section，且采集→采样→提交调用链存在。电角预测、电流 PI、轴采样调度及硬件 sin/cos 不得留下指定的独立热调用；检查会追踪链接器的远跳 thunk，不能用 thunk 自身位于 SRAM 证明其目标也在 SRAM。Release 对前三项施加内联约束，外环仍保留现有调用形态。[检查实现](../phasechord/tools/check_fast_loop.py)、[Release 编译约束](../phasechord/src/CMakeLists.txt)
+
+输出 `fast-loop.json`（ELF SHA256、驻留、调用约束与结论）、`fast-loop.disassembly.txt`（关键函数相对偏移）和 `firmware.disassembly.txt`（完整反汇编）。CI 在 Release 构建后执行，并在失败时也归档分析目录。测试通过实际 ARM 链接反例覆盖 Flash 远跳、位于 SRAM 却未内联、调用链缺失和不可执行 section。[产物回归](../phasechord/tests/tools/fast_loop_test.py)
+
+需要加入本地计时探针时，在 Release 配置命令加 `-DPHASECHORD_DIAGNOSTIC_BUILD=ON`，板端身份会报告 `Release-diagnostic`，优化级别仍为 Release。定位检查须显式加 `--allow-diagnostic`；正式 CI 拒绝诊断身份和约定的探针符号。该身份选项本身不加入探针，也不能识别任意手工插入的诊断指令。常规上板产物应关闭该选项并移除临时探针。
+
+这些规则证明指定的链接形态，不能证明最坏执行时间、首次 PWM 提交、最小余量或超期计数。它们仍须用同一 ELF SHA、板卡和配置复测；峰值、纹波与超调需要独立示波器证据。[参数化复测](hardware-validation.md#按候选固件复测电流环)
+
 ### 烧录和调试板卡
 
 准备 OpenOCD 和 ST-LINK 探针，使用 SWD 连接目标板。烧录和调试前切断功率级供电，按台架接线要求给逻辑部分供电。烧录脚本和 VS Code 共用同一份 [OpenOCD 配置](../phasechord/tools/openocd.cfg)。
 
-烧录 Debug ELF 并校验、复位板卡时，运行以下命令。脚本默认从 `PATH` 查找 OpenOCD，也可以设置 `OPENOCD` 指定其路径。
+常规上板烧录 Release ELF 并校验、复位板卡。省略路径时，脚本先使用显式设置的 `ELF` 环境变量，否则选择 `phasechord/build/Release/phasechord.elf`；OpenOCD 从 `OPENOCD` 或 `PATH` 查找。
+
+```powershell
+./phasechord/tools/ocd.ps1 flash
+```
+
+故障定位时仍可显式指定 Debug：
 
 ```powershell
 ./phasechord/tools/ocd.ps1 flash phasechord/build/Debug/phasechord.elf
 ```
 
 脚本成功退出后，通过串口查询固件版本和采样状态。[连接板卡并查询固件](bringup.md)
+
+需保留锁存现场时，用同一 ELF 符号表确定四字节对齐的 SRAM/CCM 地址，再通过 `probe -Address 地址 -Words 数量` 读取。入口复用现有 OpenOCD 配置，仅连接、读内存和断开，不暂停、复位、恢复执行或清故障；外设地址被拒绝，以免读取具有清除副作用的寄存器。运行中的多字读取不保证原子快照，连接失败后可重读并保留每次输出。
 
 > [!CAUTION]
 > `./phasechord/tools/ocd.ps1 erase` 会擦除整个主 Flash，包括存放持久化参数的末尾两页。需要保留配置时先备份。[备份与换机](developer-workflow.md#备份与换机)
@@ -67,15 +91,17 @@ Windows 将用户设置保存在 `HKEY_CURRENT_USER\Software\PhaseChord\Workbenc
 
 ### 构建开发版
 
-日常迭代用动态链接的 `Desktop Debug`。分支提交、PR 和手动运行 CI 都只构建并测试工作台 Debug，不生成发布包。
+日常迭代用动态链接的 `Desktop Debug`。分支提交、PR 和手动运行 CI 构建并测试 Debug；Windows 还用动态 Qt 构建 Release 的 CLI 对象、检查头文件增量重编译，这项检查不生成发布包。
 
-工作台使用 CMake 3.25 或更高版本和 Ninja。Linux x86-64 还需要 C++ 编译器、`make` 和 Qt 所需的系统开发库。Ubuntu 24.04 的依赖安装命令见 [CI 工作流](../.github/workflows/ci.yml)。
+工作台使用 CMake 3.25 或更高版本、Ninja 和 Python 3。Linux x86-64 还需要 C++ 编译器、`make` 和 Qt 所需的系统开发库。Ubuntu 24.04 的依赖安装命令见 [CI 工作流](../.github/workflows/ci.yml)。
 
 配置时，CMake 查找 Qt 6.12.0。Windows x64 MSVC 和 Linux x86-64 缺少该版本时，CMake 会下载并校验动态 Qt SDK。默认在首次构建时下载并校验 Qwt 6.3.0 源码，再用 Qt SDK 中的 `qmake` 构建同配置的动态库。下载的依赖缓存在 `desktop/build/desktop/_deps/`。[Qt SDK 配置](../desktop/cmake/QtSdk.cmake)、[Qwt 构建配置](../desktop/cmake/BuildQwt.cmake)
 
 Qt SDK 下载遇到传输超时时最多重试两次，下载成功并通过 SHA256 校验后才解包。其他下载错误、重试耗尽或校验不符会立即终止配置，不写入 SDK 完成标记。若旧版本的失败配置留下不完整缓存，清理所用构建目录内的 `_deps/qt-6.12.0/` 自动下载缓存，再用 `--fresh` 重新配置；不要删除自行指定的 Qt 安装目录。
 
-在 Windows 的 x64 开发者 PowerShell 中运行以下命令。中文 MSVC 仅安装中文语言资源时，`VSLANG=1033` 不能切换输出。配置和构建前运行 `chcp 65001`，使 CMake 识别的 `/showIncludes` 前缀与 Ninja 实际收到的 UTF-8 输出一致，避免漏记头文件依赖。曾使用乱码依赖前缀的构建目录须用 `--fresh` 重新配置并完整构建。Linux 可以使用相同的 preset，在 shell 中用 `cd desktop` 和 `cd ..` 切换目录。
+在 Windows 的 x64 开发者 PowerShell 中运行以下命令。MSVC 的 `/utf-8` 控制源码字符集，不能保证诊断输出编码；仅安装中文语言资源时，`VSLANG=1033` 也不能保证英文输出。CMake 现在经同一 Python 入口重探测 `/showIncludes` 前缀，并把该入口写入 Ninja 编译规则。它统一控制台编码，支持无控制台的 CI，直接运行 Ninja 也会使用相同编码；静态 Qt 子构建沿用同一入口。[MSVC 环境](../desktop/cmake/MsvcEnvironment.cmake)、[执行入口](../desktop/tools/msvc-env.py)
+
+曾漏记依赖的 Debug 或 Release 目录须在对应配置命令加 `--fresh` 并完整构建，不能沿用零依赖对象。Linux 可以使用相同的 preset，在 shell 中用 `cd desktop` 和 `cd ..` 切换目录。
 
 ```powershell
 Push-Location desktop
@@ -111,6 +137,14 @@ pwsh -NoProfile -File packaging/check-windows-release.ps1 -Executable build/rele
 Pop-Location
 ```
 
+验证 Release 的增量依赖，从仓库根目录运行：
+
+```powershell
+python desktop/tools/check-incremental-build.py --build-dir desktop/build/release
+```
+
+检查指定的真实 `bench_cli/cli.cpp` 对象是否依赖 `cli.hpp`，确认基线已最新，再仅临时修改该自有头文件，要求 Ninja 自动重编译并继续记录正确依赖。成功或失败都会恢复头文件字节和 mtime；执行时不要同时编译或编辑该头文件。完整编译输出保存在构建目录的 `logs/incremental-build.log`。没有头文件依赖的生成源允许通过，检查不要求所有对象的依赖数非零。[检查实现](../desktop/tools/check-incremental-build.py)、[实际编译反例](../desktop/tests/cmake/incremental_build_test.py)
+
 Linux 发布版使用 LLVM 23（Clang、LLD 和 LLVM 归档工具），工作台及随构建编译的 Qwt 使用 Full LTO，预编译 Qt SDK 保持动态链接。安装[发布工作流使用的工具链和系统依赖](../.github/workflows/release.yml)后，从仓库根目录运行。若 `build/release/` 曾使用其他编译器配置，首次配置时加 `--fresh`。
 
 ```sh
@@ -141,6 +175,14 @@ cmake --build --preset 'Desktop Release'
 clang-format --dry-run --Werror phasechord/src/trace/trace_stream_wire.h
 ```
 
+检查当前提交相对基线的新增文件与改动行时，运行：
+
+```powershell
+python tools/check_format.py --base origin/main
+```
+
+检查使用仓库的格式和排除规则，只将触及改动行的格式替换计为违规；新增文件检查全文。基线是 Git 提交或引用，待检查版本须已提交并检出。CI 固定 clang-format 23，违规返回非零；已有未改行不要求在同一 PR 整理。[改动范围检查](../tools/check_format.py)
+
 运行 `clang-tidy` 时，用 `-p` 指定该文件对应的构建目录。先配置相应工程。分析工作台代码时，先构建工作台以生成所需的 Qt 头文件。[静态分析规则](../.clang-tidy)
 
 ```powershell
@@ -155,3 +197,13 @@ $stArmBin = Split-Path -Parent (Get-Command starm-clang).Source
 $stArmRuntime = Join-Path $stArmBin '../lib/clang-runtimes/arm-none-eabi'
 clang-tidy -p phasechord/build/Debug --extra-arg-before=--target=arm-st-none-eabi "--extra-arg=--sysroot=$stArmRuntime" phasechord/src/board/g431_io.c
 ```
+
+## 保存构建和测试日志
+
+从仓库根目录，用共享入口执行需要保留完整输出的命令：
+
+```powershell
+python tools/run_logged.py --log build/logs/firmware-tests.log -- ctest --test-dir phasechord/build/host-tests --output-on-failure --no-tests=error
+```
+
+入口保存完整 stdout/stderr，成功只显示状态、耗时、日志路径和 CTest 摘要；失败返回原命令退出状态并显示末尾 25 行。CI 对配置、构建和测试使用这一入口，并在成功或失败时归档日志。MSVC include 列表和完整源码诊断按需从日志读取，不默认回传到会话。[日志入口](../tools/run_logged.py)

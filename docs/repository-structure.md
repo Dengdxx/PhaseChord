@@ -12,6 +12,7 @@
 | [`docs/`](./) | 跨子项目的操作、实现参考、构建与验证文档 |
 | [`docs/artifacts/`](artifacts/) | 文档配图；`schematics/` 保存原理图 PDF 和 PNG 阅读版 |
 | `context/` | 本地设计草稿和实验记录，已在 `.gitignore` 中排除 |
+| [`tools/`](../tools/) | 跨子项目的改动行格式检查与日志入口；`tests/` 保存对应工具回归 |
 | `build/`、各子项目的 `build/` | 本地构建产物、依赖下载和试验输出，不提交 Git |
 
 仓库级配置留在根目录。工作台的 `README.md`、`PRODUCT.md`、`DESIGN.md` 和 `.impeccable/` 保留现有入口约定；固件与工作台不合并到根目录的 `src/`。
@@ -35,7 +36,7 @@
 - `Core/` 是 CubeMX 生成代码及其 `USER CODE` 扩展区；维护源是 `phasechord.ioc`。重新生成时保留用户代码，再核对外设配置、入口与中断。[CubeMX 再生成](hardware-reference.md#cubemx-再生成)
 - `Drivers/` 是 CubeMX 带入的 STM32 HAL 和 CMSIS 第三方代码，与 `src/` 分开保存，保留上游目录及许可证，不把第三方文件当作自有实现维护。
 - `cmake/` 保存工具链和 CubeMX 构建配置。启动汇编、链接脚本与 `.ioc` 留在固件工程根目录。
-- `tools/` 保存烧录脚本与配套 OpenOCD 配置。脚本省略 ELF 参数时仍使用 `phasechord/build/Debug/phasechord.elf`。[烧录和调试](build.md#烧录和调试板卡)
+- `tools/` 保存烧录/只读诊断脚本、配套 OpenOCD 配置与 Release ELF 快环检查。省略 ELF 时先使用显式设置的 `ELF` 环境变量，否则选择 `phasechord/build/Release/phasechord.elf`；Debug 须显式指定。工具回归和 ARM 链接反例位于 `tests/tools/`。[烧录和调试](build.md#烧录和调试板卡)
 
 ## 工作台
 
@@ -64,7 +65,7 @@
 
 磁盘目录不决定 Qt 资源 URI。CMake 的资源别名保留 `:/art/…`、`:/wave-demo.csv`、`:/hardware-guide/assets/…`、`:/ready-hints.zh.json` 和 `:/bench-profile.example.json` 等现有路径。调整素材位置时同步资源清单，不改这些运行时引用。
 
-`cmake/` 和 `superbuild/` 保留 CMake 组织约定，`packaging/` 集中维护发布打包脚本与发行元数据。Qt SDK 和 Qwt 由构建配置下载到 `build/`，不复制进源码目录。[构建和部署工作台](build.md#构建和部署工作台)
+`cmake/` 和 `superbuild/` 保留 CMake 组织约定，`packaging/` 集中维护发布打包脚本与发行元数据。`tools/` 保存 MSVC 编码入口、头文件增量检查及候选固件复测；真实构建夹具位于 `tests/cmake/`，复测模拟位于 `tests/tools/`。Qt SDK 和 Qwt 由构建配置下载到 `build/`，不复制进源码目录。[构建和部署工作台](build.md#构建和部署工作台)
 
 ## 生成素材的维护源
 

@@ -163,6 +163,36 @@ phasechord.exe --cli gain --zero build/bench/P1-zero/status.csv --known build/be
 
 每次走查记录操作者目的、页面/任务/测项、实际条件、预期与观察、错误提示、遗漏的信息、重复操作、独立安全处置和附件路径。问题记录须区分“模拟回归发现”与“实板发现”，并说明是否阻止带电或使证据不充分。先保留原证据，再修提示或重测，不能覆盖失败现场。
 
+## 按候选固件复测电流环
+
+已确认本板供电、采样、保护和锁轴条件后，可用参数化入口重复正、负电流动作。它复用已有配置、就绪查询、`trial iq-step` 和关桥命令，不改变控制算法、保护限值或带电准入。备份使用已有 `config backup` 的完整文件，读回使用离线 `config diff` 按固件精度比较参数和表。工具应用测试配置到 RAM，结束时只在确认无故障 idle 后恢复本轮开始前的 RAM 配置，不执行 `save`。[配置备份与恢复](developer-workflow.md#备份与换机)、[复测入口](../desktop/tools/retest.py)
+
+从仓库根目录先保存计划，替换端口、路径和数值为本轮已核对的条件：
+
+```powershell
+python desktop/tools/retest.py --cli-exe phasechord.exe --elf phasechord/build/Release/phasechord.elf --config before.json --port COM5 --direction both --amps 0.05 --max-iq-error-a 0.02 --max-id-a 0.03 --out build/retest
+```
+
+默认不打开串口、不烧录，只在输出根目录下新建时间戳目录，保存输入副本、SHA256 和动作计划。用户按[烧录步骤](build.md#烧录和调试板卡)自行烧录并记录实际 ELF 的 SHA256、校验日志和板卡，再用相同输入在上述命令后加 `--execute --power` 执行。`--direction` 可选 `positive`、`negative` 或 `both`；`--amps` 是正的幅值。时长、受控停机超时及 CLI 子进程超时分别用 `--hold-s`、`--timeout-s`、`--command-timeout-s` 指定。
+
+每轮创建独立目录，保留旧结果，包括失败或中断的结果：
+
+| 记录 | 用途 |
+| --- | --- |
+| `inputs/candidate.elf`、`inputs/configuration.json` | 保留实际候选文件、完整测试配置和对应 SHA256 |
+| `configuration-before.json`、`configuration-applied.json`、`configuration-after.json` | 查看开始前、应用后的全量读回和可完成时的恢复验证 |
+| `action-positive/`、`action-negative/` | 保留既有 CLI 的动作结果、状态采样和可用录波 |
+| `logs/` | 每条 CLI/OpenOCD 子进程的完整 stdout、stderr，包含只读身份及关桥查询 |
+| `result.json` | ELF 与 CLI 文件 SHA、执行器版本、板端身份、方向、参数、命令退出状态、关桥、恢复及待补证据 |
+
+`execution=passed` 只表示本轮软件动作与收尾完成；缺独立波形和实际安装关联证据时，`acceptance` 仍为 `pending`。板端提交号与 `Release` 身份不能区分同提交下的未提交 ELF，因此记录的候选 SHA 不能单独证明板上正在运行该文件，`flash.installation_verified` 保持 `false`，应结合用户烧录记录复核。外部证据和人工验收结论追加保存，不覆盖自动结果。
+
+动作、传输、关桥或恢复失败返回非零，完整或部分结果仍归档。UID 不符、开始前已有输出或身份查询失败时，预检拒绝，不启动本轮写入或急停既有动作。本轮已开始配置应用或动作后的失败会尽力请求停机，并在新 CLI 连接上读回状态；未确认 `pwm=0`、`armed=0` 时标记未知。故障或通信未知时不自动清故障、复位或恢复参数，先按现场条件独立关断，再用保留的完整备份人工恢复。
+
+需要在失败后读取已锁存的诊断数据时，加 `--probe-address` 和 `--probe-words`，地址由同一候选 ELF 的符号表确定；OpenOCD 可用 `--openocd` 指定，默认沿用 `OPENOCD` 和现有配置。工具委托 `ocd.ps1 probe` 读取 SRAM/CCM，不暂停或复位。连接失败后可以单独重读并把日志追加到该轮附件；运行中多字读取的非原子性也应记录。
+
+每次比较保持 ELF、板卡、实际配置、方向、采样频率和台架条件可追溯。首次 PWM 提交、最小余量和超期计数需在同一固件与配置下测量；锁轴电流的峰值、纹波和超调仍由独立示波器补证。静态链接检查通过不能替代这些测量。[Release 检查范围](build.md#检查-release-快环产物)、[软件模拟回归](../desktop/tests/tools/retest_test.py)
+
 ## 阅读结果和记录实测证据
 
 | 文件 | 用途 |

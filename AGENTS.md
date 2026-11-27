@@ -8,22 +8,17 @@
 
 ## 构建与运行
 
-固件和工作台都用 CMake 和 Ninja 构建。构建固件前，将 STArmClang 加入 `PATH`。在 Windows 上构建工作台或固件主机测试时，使用 Visual Studio 的 x64 开发者 PowerShell。
+固件和工作台都用 CMake 和 Ninja 构建。工具链、开发与发布预设、Windows 开发者环境和完整命令以[构建与部署](docs/build.md)为准。固件常规上板使用 Release；定位时显式选择 Debug 或带诊断身份的 Release。
 
-| 工作目录 | 配置 | 构建 |
-| --- | --- | --- |
-| `phasechord/` | `cmake --preset Debug` | `cmake --build --preset Debug` |
-| `desktop/` | `cmake --preset "Desktop Debug"` | `cmake --build --preset "Desktop Debug"` |
+构建、测试的完整日志落盘，默认只返回失败片段、测试摘要和产物路径。[日志入口](tools/run_logged.py)、[CI 工作流](.github/workflows/ci.yml)
 
-构建优化版固件时，两条固件命令都改用 `Release` 预设。
-
-上位机日常开发和常规 CI 使用动态链接的 `Desktop Debug`。推送 `desktop/v*` 标签时，发布工作流使用 `Desktop Release` 生成 Windows 单 EXE 和 Linux AppImage。[构建与部署](docs/build.md#构建和部署上位机)
+实板动作由用户执行。固件准备、只读 OpenOCD 诊断和参数化复测分别见[烧录和调试](docs/build.md#烧录和调试板卡)、[实板验证](docs/hardware-validation.md)及[开发流程](docs/developer-workflow.md)。
 
 ## 代码风格与命名
 
 使用 C11 和 C++17。
 
-以本项目.clang
+遵循根目录的 [`.clang-format`](.clang-format) 和 [`.clang-format-ignore`](.clang-format-ignore)。检查命令与静态分析规则见[格式化和静态分析](docs/build.md#格式化和静态分析-cc)。CI 仅检查新增文件与改动行，存量格式整理另行处理。
 
 注释用中文。对外接口的注释要说明调用前提和失败时的行为。各模块通过 `.clangd` 指定 CMake 生成的编译数据库，供 clangd 做代码诊断。
 
@@ -31,13 +26,6 @@
 
 ## 测试
 
-构建工作台后，在仓库根目录构建固件主机测试，再用 CTest 运行两组测试。
+构建工作台及固件主机测试后，用 CTest 运行两组回归。完整命令见[构建与部署](docs/build.md)，改动与测试的对应关系见[软件验证](docs/software-validation.md)。构建改动还须验证仅修改自有头文件的增量重编译；固件 Release 须检查最终 ELF 的快环链接约束。
 
-```sh
-cmake -S phasechord/tests -B phasechord/build/host-tests -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Debug
-cmake --build phasechord/build/host-tests
-ctest --test-dir phasechord/build/host-tests --output-on-failure --no-tests=error
-ctest --test-dir desktop/build/desktop --output-on-failure --no-tests=error
-```
-
-测试文件按 `*_test.c` 或 `*_test.cpp` 命名。固件测试放在 `phasechord/tests/`，工作台测试放在 `desktop/tests/`，分别在 `phasechord/tests/CMakeLists.txt` 和 `desktop/CMakeLists.txt` 中注册。CI 要求测试通过，未设覆盖率门槛。改动时序或保护逻辑时，还需在实板上测量验证。[软件验证](docs/software-validation.md)和[实板验证](docs/hardware-validation.md)
+测试文件按 `*_test.c`、`*_test.cpp` 命名；工具测试按语言使用 `*_test.py` 或 `*_test.ps1`。固件测试放在 `phasechord/tests/`，工作台测试放在 `desktop/tests/`，分别在对应 CMake 入口注册；跨项目工具的回归放在 `tools/tests/`。CI 要求测试通过，未设覆盖率门槛。改动时序或保护逻辑时，还须按[实板验证](docs/hardware-validation.md)测量，静态检查和主机测试不能证明实际执行时间或板卡验收通过。

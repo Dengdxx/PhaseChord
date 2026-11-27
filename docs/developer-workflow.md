@@ -96,4 +96,6 @@ phasechord.exe --cli trial iq-step --amps -0.1 --hold-s 0.5 --timeout-s 2 --max-
 phasechord.exe --cli compare build/bench/baseline build/bench/candidate --action-label iq_negative
 ```
 
+重复比较候选 ELF 时，可使用[参数化电流环复测](hardware-validation.md#按候选固件复测电流环)。它复用上述 CLI 入口，自动保留每轮 ELF SHA、参数和动作结果，并在已确认关桥且 idle 后恢复开始前的 RAM 配置；烧录与外部示波器验证仍由操作者执行。
+
 需将当前配置保留到下次上电时，在空闲、关桥后执行 `save`。接下来若要调位置环，先测量 Kt 并设置力矩和速度限值，再进行正反向位置验证。电流模式基本验证可作为该模式的流程终点，不要求全部位置或性能研究；按需完成位置保持和小幅定位后，才开展对应运动、齿槽补偿或定位录波辨识。单板模式、板型和算法版本结论分别记录。[位置与速度验证](hardware-validation.md#p4-位置与速度)、[机械辨识](mechanics.md)
