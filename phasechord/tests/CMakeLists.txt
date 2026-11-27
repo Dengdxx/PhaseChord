@@ -17,6 +17,11 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME fast_loop_artifacts COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/tools/fast_loop_test.py" ${phasechord_fast_loop_arguments})
 endif()
+find_program(phasechord_pwsh NAMES pwsh)
+if(phasechord_pwsh)
+  add_test(NAME openocd_tools COMMAND "${phasechord_pwsh}" -NoProfile -File
+    "${CMAKE_CURRENT_SOURCE_DIR}/tools/ocd_test.ps1")
+endif()
 add_subdirectory(../src src)
 foreach(name position_estimator servo calibration servo_runtime)
   add_executable(${name}_test motor/${name}_test.cpp)
