@@ -688,6 +688,26 @@ void SessionEvidenceSafetyCases() {
   Require(session.evaluateMeasurement("board.unpowered", "a").state ==
               guide::State::Fail,
           "observed limit violation fails even with resolution shortage");
+  auto corrected = Record(context, attempt, "board.unpowered", "a");
+  Require(session.appendEvidence(corrected, &error) &&
+              session.evaluateMeasurement("board.unpowered", "a").state ==
+                  guide::State::Fail,
+          "later in-range reading must not hide an observed limit violation "
+          "in the same attempt");
+  guide::Session reloaded(catalog);
+  Require(reloaded.load(directory.path(), &error) &&
+              reloaded.evaluateMeasurement("board.unpowered", "a").state ==
+                  guide::State::Fail,
+          "reload preserves a numeric failure without an explicit fail flag");
+  attempt = session.startAttempt("board.unpowered", "a", &error);
+  Require(!attempt.isEmpty(), "retest creates a new attempt");
+  Attachment(session, attempt);
+  corrected = Record(context, attempt, "board.unpowered", "a");
+  Require(session.appendEvidence(corrected, &error) &&
+              session.evaluateMeasurement("board.unpowered", "a").state ==
+                  guide::State::Pass,
+          "a fresh in-range retest can pass without rewriting failed evidence");
+  FinishPassive(session, attempt);
   record = Record(context, attempt, "board.unpowered", "a");
   record.dropped_samples = 1;
   Require(session.appendEvidence(record, &error), "append dropped samples");

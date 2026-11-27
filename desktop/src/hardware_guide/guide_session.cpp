@@ -925,12 +925,23 @@ Evaluation Session::measurementEvidence(
     return result;
   }
   if (task.action["trial"] != "save") {
-    for (const auto& observed : latest->evidence)
-      if (observed.measurement_id == measurement.id &&
-          (observed.observed_out_of_limit || observed.verdict == "fail")) {
+    for (const auto& observed : latest->evidence) {
+      if (observed.measurement_id != measurement.id) continue;
+      const auto recorded_approval =
+          observed.context.approvals.value(observed.approval_key).toObject();
+      // 数值越限也是本次已观察到的失败，后续合格读数不能覆盖；按记录时的批准判断。
+      const bool numeric_failure =
+          observed.reading && Approved(recorded_approval) &&
+          ((recorded_approval["minimum"].isDouble() &&
+            *observed.reading < recorded_approval["minimum"].toDouble()) ||
+           (recorded_approval["maximum"].isDouble() &&
+            *observed.reading > recorded_approval["maximum"].toDouble()));
+      if (observed.observed_out_of_limit || observed.verdict == "fail" ||
+          numeric_failure) {
         result.state = State::Fail;
         return result;
       }
+    }
   }
   const auto& record = *evidence;
   const auto source = EffectiveSource(record);
