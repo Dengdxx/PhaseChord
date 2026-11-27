@@ -681,19 +681,6 @@ Context Session::evidenceContext(const Attempt& attempt,
   return result;
 }
 
-bool Session::compatible(const Context& recorded, const Task& task) const {
-  if (recorded.simulation != context_.simulation) return false;
-  const auto before = ContextJson(recorded), now = ContextJson(context_);
-  for (const auto& key : task.binding_keys) {
-    if (key == "uid" && recorded.uid.isEmpty() &&
-        !recorded.board_id.isEmpty() && recorded.board_id == context_.board_id)
-      continue;
-    if (before[key] != now[key]) return false;
-  }
-  for (const auto& key : task.parameter_keys)
-    if (recorded.parameters[key] != context_.parameters[key]) return false;
-  return true;
-}
 QString Session::startAttempt(const QString& task_id,
                               const QString& measurement_id, QString* error) {
   const auto* task = catalog_.task(task_id);

@@ -162,7 +162,6 @@ class Session {
   bool readyReadback() const;
   bool recovered(const QString& attempt_id) const;
   Context evidenceContext(const Attempt& attempt, const Task& task) const;
-  bool compatible(const Context& recorded, const Task& task) const;
   bool measuredTaskPassed(const Task& task, bool fullAcceptance) const;
   Evaluation evaluateTask(const Task& task, QSet<QString>& visiting) const;
   Evaluation measurementEvidence(
