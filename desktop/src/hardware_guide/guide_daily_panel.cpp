@@ -1047,11 +1047,13 @@ void GuideDailyPanel::setState(const guide::Session* session,
   const bool acceptedPreparation = ui_->localPreparation &&
                                    ui_->preparedTask.isEmpty() &&
                                    preparedTask == TaskId(ui_->step);
+  // 已发起的新准备可清除旧任务；忙状态保留本次人工核对。
   const bool invalidate =
       replaced || simulation != ui_->simulation || unknown ||
       (!connectionAvailable && !busy) ||
       (context != ui_->sessionContext && !acceptedPreparation) ||
-      (!ui_->preparedTask.isEmpty() && preparedTask.isEmpty());
+      (!ui_->preparedTask.isEmpty() && preparedTask.isEmpty() &&
+       !(ui_->localPreparation && busy));
   if (ui_->simulation && !simulation) {
     // 实板切换时不携带演练幅值和人工设定的判据。
     for (const auto& field : ui_->fields) {

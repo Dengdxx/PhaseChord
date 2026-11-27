@@ -1134,6 +1134,9 @@ struct HardwareGuidePage::Ui {
            it != preparation.readback.end(); ++it)
         snapshot.insert(it.key(), it.value());
     }
+    // 单项准备保留参数快照，动作就绪以随后诊断的当前读回为准。
+    if (!deviceReadback.value(u"readiness"_s).toObject().isEmpty())
+      snapshot.insert(u"readiness"_s, deviceReadback.value(u"readiness"_s));
     daily->setState(session.get(), connection_available, connection_simulation,
                     busy, session && session->outputUnknown(), prepared_task,
                     snapshot);

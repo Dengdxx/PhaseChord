@@ -331,6 +331,8 @@ class Workbench : public WorkbenchFrame {
     connect(&session_, &SerialSession::busyChanged, this, [this](bool busy) {
       if (busy) ResetDisplay();
       UpdateButtons();
+      // 准备后的自动诊断先恢复连接可用，再解除页面忙状态，保留本次人工核对。
+      if (!busy && !worker_) guide_->setBusy(false);
       if (busy) {
         ShowFeedback(u"正在查询板卡、采样与各动作的就绪条件…"_s);
       } else if (session_.connected()) {
@@ -851,6 +853,7 @@ class Workbench : public WorkbenchFrame {
           result->readback["parameters"] = parameters;
           result->readback["healthy"] = true;
           result->readback["ready"] = ready;
+          if (!readiness.isEmpty()) result->readback["readiness"] = readiness;
           result->readback["source"] = "simulation";
           result->device_conditions = {"identity", "parameters", "healthy",
                                        "stopped"};
@@ -882,7 +885,7 @@ class Workbench : public WorkbenchFrame {
               // 在本次借用期间应用读回；诊断刷新未完成前仲裁仍禁止动作。
               UpdateButtons();
               guide_->applyPreparation(task.id, *result);
-              guide_->setBusy(false);
+              guide_->setBusy(session_.busy());
               ShowFeedback(result->message);
             });
     worker->start();
