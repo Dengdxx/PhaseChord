@@ -9,6 +9,7 @@
 #include <QJsonDocument>
 #include <QTemporaryDir>
 #include <QThread>
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 
@@ -191,15 +192,51 @@ void statusCaptureEvidence() {
   StatusCaptureBoard board;
   auto c = context(board);
   auto approval = c.approvals["power.entry"].toObject();
+  // 采样判据不携带执行范围，必须由目录显式引用通用执行批准。
+  approval.remove("execution_limits");
   approval["max_interval_s"] = .2;
   approval["max_dropped_samples"] = 0;
   approval["events"] = QJsonArray{"begin", "end"};
   c.approvals["sense.static.result"] = approval;
+  const auto measurementApproval =
+      c.approvals["sense.static.result"].toObject();
+  const auto conditions = guide::executionApprovals(*task, c);
+  require(
+      !measurementApproval.contains("execution_limits") &&
+          std::any_of(conditions.begin(), conditions.end(),
+                      [](const QJsonValue& value) {
+                        return value["id"] == "power.entry" &&
+                               value.toObject().contains("execution_limits");
+                      }) &&
+          std::any_of(conditions.begin(), conditions.end(),
+                      [](const QJsonValue& value) {
+                        return value["id"] == "protection.entry";
+                      }),
+      "static acquisition uses referenced execution approvals, not copied "
+      "measurement boundaries");
   QTemporaryDir directory;
   guide::Session session(catalog);
   QString error;
   require(session.create(directory.path(), c, &error),
           "status evidence session");
+  QStringList preparation;
+  for (const auto& value : task->prepare["manual"].toArray())
+    preparation << value.toString();
+  session.confirmPreparation(task->id, preparation, {});
+  require(session.evaluate(task->id).action_permitted,
+          "static acquisition execution approvals permit the action");
+  for (const auto& key : {"power.entry", "protection.entry"}) {
+    auto missing = c;
+    missing.approvals.remove(key);
+    require(session.updateContext(missing, &error),
+            "remove one required execution approval");
+    session.confirmPreparation(task->id, preparation, {});
+    require(!session.evaluate(task->id).action_permitted,
+            "measurement approval cannot replace a missing execution approval");
+  }
+  require(session.updateContext(c, &error),
+          "restore valid execution approvals");
+  session.confirmPreparation(task->id, preparation, {});
   const auto attempt = session.startAttempt(task->id, "result", &error);
   auto request = guide::makeExecutionRequest(
       *task, c, session.attemptDirectory(attempt) + "/run",

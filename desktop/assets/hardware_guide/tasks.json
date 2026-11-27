@@ -739,7 +739,10 @@
           "核对本轮接线、装配、仪器/探头、夹具及独立断电手段"
         ],
         "device": [],
-        "approval": []
+        "approval": [
+          "power.entry",
+          "protection.entry"
+        ]
       },
       "measurements": [
         {
