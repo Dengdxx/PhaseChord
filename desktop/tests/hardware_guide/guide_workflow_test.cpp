@@ -745,6 +745,15 @@ void trajectoryAndParameterOrder() {
   require(preparation.success &&
               preparation.device_conditions.contains("trajectory-configured"),
           "actual positive velocity and acceleration configure trajectory");
+  const auto movement =
+      guide::inspectTask(*builtIn.task("position.small-move"), c, board);
+  const auto limits = movement.context.parameters;
+  require(movement.success &&
+              limits["trajectory_velocity_turns_s"].isDouble() &&
+              limits["trajectory_accel_turns_s2"].isDouble() &&
+              float(limits["trajectory_velocity_turns_s"].toDouble()) == .2f &&
+              float(limits["trajectory_accel_turns_s2"].toDouble()) == 1,
+          "small-move preflight must capture effective trajectory limits");
   c = preparation.context;
   guide_fixture::approveExecution(c);
   for (const bool increase : {true, false}) {

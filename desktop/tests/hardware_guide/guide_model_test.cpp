@@ -997,6 +997,10 @@ void SessionPositionGains() {
     for (const auto& key : task->parameter_keys) context.parameters[key] = 1;
     context.parameters["position_ki"] = 1;
     context.parameters["position_kd"] = 1;
+    if (id == QString("position.small-move")) {
+      context.parameters["trajectory_velocity_turns_s"] = .2;
+      context.parameters["trajectory_accel_turns_s2"] = .4;
+    }
     context.approvals["protection.entry"] = context.approvals.value("sample");
     for (const auto& m : task->measurements)
       context.approvals
@@ -1031,6 +1035,22 @@ void SessionPositionGains() {
                   session.evaluate(id).state == guide::State::Pass,
               "restoring verified PID gains reuses the original unchanged "
               "evidence");
+    }
+    if (id == QString("position.small-move")) {
+      for (const auto& key :
+           {"trajectory_velocity_turns_s", "trajectory_accel_turns_s2"}) {
+        auto changed = context;
+        changed.parameters[key] = context.parameters[key].toDouble() * 2;
+        Require(
+            session.updateContext(changed, &error) &&
+                session.evaluate(id).state != guide::State::Pass,
+            qPrintable(
+                QString("changed %1 must invalidate small-move verification")
+                    .arg(key)));
+        Require(session.updateContext(context, &error) &&
+                    session.evaluate(id).state == guide::State::Pass,
+                "restoring verified trajectory reuses the original evidence");
+      }
     }
   }
 }

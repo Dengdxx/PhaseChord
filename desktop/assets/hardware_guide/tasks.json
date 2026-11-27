@@ -2767,7 +2767,9 @@
           "position_kp",
           "position_ki",
           "position_kd",
-          "velocity_limit_turns_s"
+          "velocity_limit_turns_s",
+          "trajectory_velocity_turns_s",
+          "trajectory_accel_turns_s2"
         ],
         "sources": [
           "simulation",
@@ -2795,7 +2797,9 @@
         "position_kp",
         "position_ki",
         "position_kd",
-        "velocity_limit_turns_s"
+        "velocity_limit_turns_s",
+        "trajectory_velocity_turns_s",
+        "trajectory_accel_turns_s2"
       ],
       "conclusions": [
         "position"
