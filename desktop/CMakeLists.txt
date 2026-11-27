@@ -163,6 +163,7 @@ function(add_hardware_guide_demo target)
               assets/hardware_guide/pcb-front.png assets/hardware_guide/pcb-back.png)
 endfunction()
 add_hardware_guide_demo(phasechord)
+include(CTest)
 if(WIN32)
     target_sources(phasechord PRIVATE assets/workbench.manifest)
     target_link_libraries(phasechord PRIVATE dwmapi)
@@ -172,8 +173,14 @@ if(WIN32)
         endif()
         qt_import_plugins(phasechord INCLUDE Qt6::QWindowsIntegrationPlugin Qt6::PeakCanBusPlugin)
     else()
+        if(BUILD_TESTING)
+            set(qt_test_plugins --include-plugins qoffscreen)
+        endif()
         add_custom_command(TARGET phasechord POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${QWT_DLL}" "$<TARGET_FILE_DIR:phasechord>")
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${QWT_DLL}" "$<TARGET_FILE_DIR:phasechord>"
+            COMMAND Qt6::windeployqt --no-translations --no-compiler-runtime ${qt_test_plugins}
+                    "$<TARGET_FILE:phasechord>"
+            VERBATIM)
     endif()
 endif()
 
@@ -192,7 +199,6 @@ if(PHASECHORD_RELEASE AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_custom_target(phasechord_appimage ALL DEPENDS "${appimage}")
 endif()
 
-include(CTest)
 if(BUILD_TESTING)
     foreach(part data export plot analysis xy_plot)
         add_executable(wave_${part}_test tests/wave/wave_${part}_test.cpp)

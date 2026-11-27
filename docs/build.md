@@ -87,11 +87,9 @@ ctest --test-dir desktop/build/desktop --output-on-failure --no-tests=error
 
 要使用本机的 Qt SDK，在配置命令中指定 `-DCMAKE_PREFIX_PATH=QT_SDK_DIR` 或 `-DQt6_DIR=QT_CONFIG_DIR`。将 `QT_SDK_DIR` 替换为 SDK 根目录，`QT_CONFIG_DIR` 替换为 `Qt6Config.cmake` 所在目录。SDK 需包含 `OpenGLWidgets` 模块以构建波形画布。更换 SDK 时可加 `--fresh` 重新配置。已有用同一 Qt SDK 和编译器构建的 Qwt 6.3.0 时，可传入 `-DQwt_ROOT=QWT_INSTALL_DIR`。Windows 上的 Qwt 安装目录应包含头文件、导入库和 DLL。[工作台依赖](../desktop/CMakeLists.txt)
 
-Windows 开发版不必生成 `workbench/`。在当前 PowerShell 将构建所用 SDK 的 `bin` 加入 `PATH` 后，即可从构建目录启动。以下路径适用于 CMake 自动下载的 SDK：
+Windows 动态开发版链接完成后，CMake 把同配置的 Qwt DLL 复制到程序目录，再调用所用 Qt SDK 的 `windeployqt` 部署 Qt DLL 和 Windows 平台插件。启用测试时也部署离屏插件。可在本机双击构建目录里的 `phasechord.exe`，或直接运行：
 
 ```powershell
-$qtSdk = (Resolve-Path 'desktop/build/desktop/_deps/qt-6.12.0/win64_msvc2022_64/sdk').Path
-$env:Path = "$qtSdk/bin;$env:Path"
 ./desktop/build/desktop/phasechord.exe --gui wave
 ```
 
