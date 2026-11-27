@@ -1357,9 +1357,31 @@ void savedConfigurationVerification() {
           "stale background result cannot attach to changed UI Session");
 }
 void compensationDurationComparison() {
+  auto root = resource("tasks.json");
+  QJsonArray selected;
+  for (const auto& value : root["tasks"].toArray()) {
+    auto task = value.toObject();
+    if (!QStringList{"algorithm.deadtime", "algorithm.cogging-comparison",
+                     "algorithm.compare"}
+             .contains(task["id"].toString()))
+      continue;
+    task["requires"] = QJsonArray{};
+    task["requires_any"] = QJsonArray{};
+    if (task["id"] == "algorithm.compare") {
+      auto evidence = task["evidence"].toObject();
+      evidence["comparison_tasks"] =
+          QJsonArray{"algorithm.deadtime", "algorithm.cogging-comparison"};
+      task["evidence"] = evidence;
+    }
+    selected << task;
+  }
+  root["tasks"] = selected;
+  guide::Catalog catalog;
+  require(
+      catalog.load(resource("guide.json"), resource("components.json"), root),
+      "compensation paired-task catalog");
   for (const auto& taskId :
        {"algorithm.deadtime", "algorithm.cogging-comparison"}) {
-    auto catalog = leafCatalog(taskId, true);
     const auto* task = catalog.task(taskId);
     ConfigurationBoard board;
     board.config.deadtime_comp_v = .01f;
@@ -1371,9 +1393,17 @@ void compensationDurationComparison() {
     approval["max_interval_s"] = 3;
     approval["max_dropped_samples"] = 0;
     approval["events"] = QJsonArray{"begin", "end"};
-    c.approvals
-        [task->criteria["result"].toObject()["approval_key"].toString()] =
-        approval;
+    for (const auto& id :
+         {"algorithm.deadtime", "algorithm.cogging-comparison"}) {
+      const auto* related = catalog.task(id);
+      c.approvals
+          [related->criteria["result"].toObject()["approval_key"].toString()] =
+          approval;
+      const auto prepared = guide::inspectTask(*related, c, board);
+      require(prepared.success,
+              "collect common compensation parameter readbacks");
+      c = prepared.context;
+    }
     auto comparisonApproval = approval;
     comparisonApproval["comparison_parameter_keys"] =
         QJsonArray{"current_bandwidth_hz"};
@@ -1383,25 +1413,26 @@ void compensationDurationComparison() {
     QString error;
     require(session.create(directory.path(), c, &error),
             "compensation comparison session");
-    const auto append = [&](int bandwidth, const QJsonObject& overrides) {
+    const auto append = [&](const guide::Task& leaf, int bandwidth,
+                            const QJsonObject& overrides) {
       board.config.current_bandwidth_hz = bandwidth;
-      const auto prepared = guide::inspectTask(*task, session.context(), board);
+      const auto prepared = guide::inspectTask(leaf, session.context(), board);
       require(prepared.success, "compensation comparison preflight");
       auto actual = prepared.context;
       guide_fixture::approveExecution(actual);
       require(session.updateContext(actual, &error), "compensation readback");
       session.setReadback(prepared.readback);
       QStringList manual;
-      for (const auto& value : task->prepare["manual"].toArray())
+      for (const auto& value : leaf.prepare["manual"].toArray())
         manual << value.toString();
-      session.confirmPreparation(task->id, manual, prepared.device_conditions);
-      const auto attempt = session.startAttempt(task->id, {}, &error);
+      session.confirmPreparation(leaf.id, manual, prepared.device_conditions);
+      const auto attempt = session.startAttempt(leaf.id, {}, &error);
       require(!attempt.isEmpty(), qPrintable(error));
       auto options = overrides;
       options["comparison_speed_turns_s"] = .1;
       options["stop_timeout_s"] = 1;
       const auto request = guide::makeExecutionRequest(
-          *task, actual, session.attemptDirectory(attempt) + "/run", options,
+          leaf, actual, session.attemptDirectory(attempt) + "/run", options,
           guide::ExecutionOrigin::Cli);
       const double duration = request.options["comparison_s"].toDouble();
       require(
@@ -1471,13 +1502,13 @@ void compensationDurationComparison() {
       observed.artifacts = {resultPath, statusPath};
       observed.execution["last_status"] = board.exchange("status", 500);
       require(
-          guide::attachExecution(session, *task, attempt, observed, &error) &&
-              session.evaluate(task->id).state == guide::State::Pass,
-          "each compensation duration is a valid status-only software result");
+          guide::attachExecution(session, leaf, attempt, observed, &error) &&
+              session.evaluate(leaf.id).state == guide::State::Pass,
+          "each compensation result is valid independent status-only evidence");
       return attempt;
     };
-    const auto baseline = append(100, {});
-    const auto matching = append(200, {{"comparison_s", 2}});
+    const auto baseline = append(*task, 100, {});
+    const auto matching = append(*task, 200, {{"comparison_s", 2}});
     const auto pair =
         session.startAttempt("algorithm.compare", "result", &error);
     require(!pair.isEmpty(), "compensation comparison attempt");
@@ -1504,13 +1535,24 @@ void compensationDurationComparison() {
             session.evaluate("algorithm.compare").state == guide::State::Pass,
         "default and explicit two-second compensation have matching "
         "excitation");
-    const auto shorter = append(200, {{"comparison_s", 1}});
+    const auto shorter = append(*task, 200, {{"comparison_s", 1}});
     record.related_attempts = {baseline, shorter};
     require(session.appendEvidence(record, &error) &&
                 session.evaluate("algorithm.compare").state ==
                     guide::State::PendingEvidence,
             "different compensation durations must not qualify as matching "
             "excitation");
+    const auto otherId = taskId == QString("algorithm.deadtime")
+                             ? "algorithm.cogging-comparison"
+                             : "algorithm.deadtime";
+    const auto mixed =
+        append(*catalog.task(otherId), 200, {{"comparison_s", 2}});
+    record.related_attempts = {baseline, mixed};
+    require(session.appendEvidence(record, &error) &&
+                session.evaluate("algorithm.compare").state ==
+                    guide::State::PendingEvidence,
+            "different fixed compensation keys must not qualify as the same "
+            "action");
   }
 }
 void comparisonExecution() {
