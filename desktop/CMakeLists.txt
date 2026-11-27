@@ -200,6 +200,10 @@ if(BUILD_TESTING)
     add_test(NAME desktop_incremental_build
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/incremental_build_test.py"
                 --compiler "${CMAKE_CXX_COMPILER}")
+    add_test(NAME firmware_retest
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/retest_test.py")
+    set_tests_properties(firmware_retest PROPERTIES
+        ENVIRONMENT "PHASECHORD_CLI=$<TARGET_FILE:phasechord>;QT_QPA_PLATFORM=offscreen")
     foreach(part data export plot analysis xy_plot)
         add_executable(wave_${part}_test tests/wave/wave_${part}_test.cpp)
         add_test(NAME wave_${part} COMMAND wave_${part}_test)
@@ -328,6 +332,7 @@ if(BUILD_TESTING)
             get_filename_component(qwt_bin "${QWT_DLL}" DIRECTORY)
             set(test_dll_paths "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${qwt_bin}")
         endif()
+        set_tests_properties(firmware_retest PROPERTIES ENVIRONMENT_MODIFICATION "${test_dll_paths}")
         add_executable(wave_render_test tests/wave/wave_render_test.cpp)
         target_link_libraries(wave_render_test PRIVATE wave_plot Qt6::OpenGLWidgets)
         add_test(NAME wave_render_fallback COMMAND wave_render_test)
