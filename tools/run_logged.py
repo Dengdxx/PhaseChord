@@ -19,7 +19,7 @@ def run(command, log_path, tail_lines=25):
         with log_path.open("wb") as log:
             completed = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT)
         code = completed.returncode
-        if code < 0:
+        if code < 0 and sys.platform != "win32":
             code = 128 - code
     except OSError as error:
         log_path.write_text(f"{error}\n", encoding="utf-8")
@@ -35,7 +35,7 @@ def run(command, log_path, tail_lines=25):
     else:
         with log_path.open(encoding="utf-8", errors="replace") as log:
             for line in log:
-                if re.match(r"^\d+% tests passed,|^Total Test time \(real\)", line):
+                if re.match(r"^\d+% tests passed\b|^Total Test time \(real\)", line):
                     print(line, end="")
     return code
 

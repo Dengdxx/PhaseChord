@@ -48,6 +48,12 @@ class RunLoggedTest(unittest.TestCase):
             self.assertLessEqual(result.stdout.count("old include"), 2)
             self.assertIn("error: header dependency missing", result.stdout)
 
+    def test_success_preserves_new_ctest_summary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result, _ = self.invoke(directory, "print('100% tests passed out of 5')")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("100% tests passed out of 5", result.stdout)
+
     def test_cannot_start_is_a_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory) / "missing.log"
