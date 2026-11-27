@@ -8,7 +8,7 @@
 
 ## 构建与运行
 
-固件和工作台都用 CMake 和 Ninja 构建。固件默认使用 STArmClang，将它加入 `PATH`。ARM64 主机使用 ATfE 时，将 `ATFE_ROOT` 设为完整安装目录，显式选择 `ATfE Debug` 或 `ATfE Release`；不要把 ATfE 的 `bin` 加入 `PATH` 覆盖主机 Clang。两套工具链共用 `phasechord/cmake/toolchains/` 中的 LLVM 设置，构建目录分开。在 Windows 上构建工作台或固件主机测试时，使用 Visual Studio 的 x64 开发者 PowerShell。
+固件和工作台都用 CMake 和 Ninja 构建。固件默认 `Debug`、`Release` 在首次配置时按 STArmClang、ATfE 自动选择可运行的完整工具链；后续沿用缓存，不因 PATH 变化或编译失败切换。ATfE 安装目录可通过 `ATFE_ROOT` 指定，或从 PATH 的完整发行包识别；不要覆盖主机 Clang。CI 和复现使用显式的 `STArmClang Debug/Release`、`ATfE Debug/Release`，各自构建目录分开。工具链入口在 `phasechord/cmake/toolchains/`，切换已选编译器须清理缓存。在 Windows 上构建工作台或固件主机测试时，使用 Visual Studio 的 x64 开发者 PowerShell。
 
 | 工作目录 | 配置 | 构建 |
 | --- | --- | --- |

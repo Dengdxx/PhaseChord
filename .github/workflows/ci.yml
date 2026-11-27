@@ -37,7 +37,7 @@ jobs:
         working-directory: phasechord
         shell: bash
         run: |
-          for preset in Debug Release; do
+          for preset in 'STArmClang Debug' 'STArmClang Release'; do
             cmake --preset "$preset"
             cmake --build --preset "$preset" --parallel
           done
@@ -55,9 +55,9 @@ jobs:
         with:
           name: phasechord-stm32g431
           path: |
-            phasechord/build/Release/phasechord.bin
-            phasechord/build/Release/phasechord.elf
-            phasechord/build/Release/phasechord.map
+            phasechord/build/starm/Release/phasechord.bin
+            phasechord/build/starm/Release/phasechord.elf
+            phasechord/build/starm/Release/phasechord.map
           if-no-files-found: error
 
   firmware-atfe:

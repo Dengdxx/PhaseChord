@@ -28,13 +28,13 @@
 | `communication/` | UART 命令、串口收发及 CAN 协议与传输 | `tests/communication/` |
 | `trace/` | 录波采集、编码和实时帧格式 | `tests/trace/` |
 
-`tests/stubs/` 是通信主机测试使用的外设替身。测试仍在 [`tests/CMakeLists.txt`](../phasechord/tests/CMakeLists.txt) 注册；控制与轴库仍由 [`src/CMakeLists.txt`](../phasechord/src/CMakeLists.txt) 定义，目标名和依赖不因目录迁移而变化。
+`tests/stubs/` 是通信主机测试使用的外设替身；`tests/toolchains/` 保存工具链选择的原生编译器替身和 CMake 用例。测试仍在 [`tests/CMakeLists.txt`](../phasechord/tests/CMakeLists.txt) 注册；控制与轴库仍由 [`src/CMakeLists.txt`](../phasechord/src/CMakeLists.txt) 定义，目标名和依赖不因目录迁移而变化。
 
 以下目录和文件保留工具链约定：
 
 - `Core/` 是 CubeMX 生成代码及其 `USER CODE` 扩展区；维护源是 `phasechord.ioc`。重新生成时保留用户代码，再核对外设配置、入口与中断。[CubeMX 再生成](hardware-reference.md#cubemx-再生成)
 - `Drivers/` 是 CubeMX 带入的 STM32 HAL 和 CMSIS 第三方代码，与 `src/` 分开保存，保留上游目录及许可证，不把第三方文件当作自有实现维护。
-- `cmake/` 保存构建配置。`cmake/toolchains/` 是自维护的 STArmClang、ATfE 入口及共用 LLVM 裸机设置；CubeMX 生成的工具链文件与 `cmake/stm32cubemx/` 保留原位置，不作为双工具链的维护入口。启动汇编、链接脚本与 `.ioc` 留在固件工程根目录。[工具链选择](build.md#构建固件)
+- `cmake/` 保存构建配置。`cmake/toolchains/` 保存默认自动选择入口、显式 STArmClang/ATfE 入口及共用 LLVM 裸机设置；CubeMX 生成的工具链文件与 `cmake/stm32cubemx/` 保留原位置，不作为双工具链的维护入口。启动汇编、链接脚本与 `.ioc` 留在固件工程根目录。[工具链选择](build.md#构建固件)
 - `tools/` 保存烧录脚本与配套 OpenOCD 配置。脚本省略 ELF 参数时仍使用 `phasechord/build/Debug/phasechord.elf`。[烧录和调试](build.md#烧录和调试板卡)
 
 ## 工作台

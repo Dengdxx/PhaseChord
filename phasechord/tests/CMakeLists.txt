@@ -35,8 +35,14 @@ add_test(NAME can_protocol COMMAND can_protocol_test)
 add_executable(can_transport_test communication/can_transport_test.c ../src/communication/can.c ../src/communication/can_protocol.c)
 target_include_directories(can_transport_test PRIVATE stubs ../src)
 add_test(NAME can_transport COMMAND can_transport_test)
+add_executable(toolchain_test toolchains/toolchain_test.cpp)
+add_test(NAME toolchain_selection COMMAND ${CMAKE_COMMAND}
+  "-DPROBE_EXECUTABLE=$<TARGET_FILE:toolchain_test>"
+  "-DTEST_DIRECTORY=${CMAKE_CURRENT_BINARY_DIR}/toolchain-tests"
+  "-DTOOLCHAINS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../cmake/toolchains"
+  -P "${CMAKE_CURRENT_SOURCE_DIR}/toolchains/toolchain_cases.cmake")
 # 基于 assert 的测试在所有构建配置中都必须执行断言。
-foreach(name position_estimator servo calibration servo_runtime config config_transfer axis_controller trace servo_plant command console measurement pwm_timing can_protocol can_transport)
+foreach(name position_estimator servo calibration servo_runtime config config_transfer axis_controller trace servo_plant command console measurement pwm_timing can_protocol can_transport toolchain)
   if(MSVC)
     target_compile_options(${name}_test PRIVATE /UNDEBUG)
   else()
