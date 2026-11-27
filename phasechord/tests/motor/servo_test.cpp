@@ -82,7 +82,8 @@ void TestUpstreamCurrentEquations() {
     const float max_v = (0.5f - config.min_duty) * (2.0f / kSqrt3) *
         sample.bus_voltage_v;
     const float vd = std::clamp(vd_request, -max_v, max_v);
-    const float max_q = std::sqrt(max_v * max_v - vd * vd);
+    // D 轴饱和时因子精确为零，避免平方差的 FMA 舍入残差被开方放大。
+    const float max_q = std::sqrt((max_v - vd) * (max_v + vd));
     const float vq = std::clamp(vq_request, -max_q, max_q);
     if (vd != vd_request) { d_integral = -vd - d_p; }
     if (vq != vq_request) { q_integral = -vq - q_p; }
