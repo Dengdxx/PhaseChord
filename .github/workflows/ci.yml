@@ -136,7 +136,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Build Windows workbench
+      - name: Build and test Windows workbench
         shell: cmd
         working-directory: desktop
         run: |
@@ -145,17 +145,22 @@ jobs:
           call "%VS_ROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
           python ../tools/run_logged.py --log build/logs/debug-configure.log -- cmake --preset "Desktop Debug" || exit /b 1
           python ../tools/run_logged.py --log build/logs/debug-build.log -- cmake --build --preset "Desktop Debug" || exit /b 1
-
-      - name: Run workbench tests
-        shell: pwsh
-        run: python tools/run_logged.py --log desktop/build/logs/tests.log -- ctest --test-dir desktop/build/desktop --output-on-failure --no-tests=error
+          python ../tools/run_logged.py --log build/logs/tests.log -- ctest --test-dir build/desktop --output-on-failure --no-tests=error || exit /b 1
+          python ../tools/run_logged.py --log build/logs/openocd-tools.log -- pwsh -NoProfile -File ../phasechord/tests/tools/ocd_test.ps1 || exit /b 1
+          for /f "tokens=1,* delims==" %%A in ('findstr /b "Qt6_DIR:PATH=" build\desktop\CMakeCache.txt') do set "QT_DEBUG_DIR=%%B"
+          if not defined QT_DEBUG_DIR exit /b 1
+          python ../tools/run_logged.py --log build/logs/release-check-configure.log -- cmake -S . -B build/release-check -G Ninja -DCMAKE_BUILD_TYPE=Release -DPHASECHORD_RELEASE=OFF -DBUILD_TESTING=OFF "-DQt6_DIR=%QT_DEBUG_DIR%" || exit /b 1
+          python ../tools/run_logged.py --log build/logs/release-check-build.log -- cmake --build build/release-check --target bench_cli || exit /b 1
+          python ../tools/run_logged.py --log build/logs/release-incremental.log -- python tools/check-incremental-build.py --build-dir build/release-check || exit /b 1
 
       - name: Upload Windows workbench logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: desktop-windows-logs
-          path: desktop/build/logs/
+          path: |
+            desktop/build/logs/
+            desktop/build/release-check/logs/
           if-no-files-found: warn
 
   desktop-linux:

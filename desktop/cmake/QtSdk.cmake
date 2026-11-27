@@ -55,12 +55,15 @@ function(phasechord_build_static_qt sdk_dir)
     execute_process(COMMAND ${qt_git} -c "remote.origin.url=${qt_repository}" submodule update
         --init --depth=1 --jobs 3 -- qtbase qtserialport qtserialbus COMMAND_ERROR_IS_FATAL ANY)
 
-    execute_process(COMMAND "${sdk_dir}/src/configure.bat" -prefix "${sdk_dir}/install"
+    execute_process(COMMAND ${phasechord_msvc_command} "${CMAKE_COMMAND}" -E env --
+        "${sdk_dir}/src/configure.bat" -prefix "${sdk_dir}/install"
         -release -static -static-runtime -opensource -confirm-license -nomake examples -nomake tests -no-openssl
         -submodules qtbase,qtserialport,qtserialbus -- "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
-        WORKING_DIRECTORY "${sdk_dir}/build" COMMAND_ERROR_IS_FATAL ANY)
-    execute_process(COMMAND "${CMAKE_COMMAND}" --build "${sdk_dir}/build" --parallel 4 COMMAND_ERROR_IS_FATAL ANY)
-    execute_process(COMMAND "${CMAKE_COMMAND}" --install "${sdk_dir}/build" COMMAND_ERROR_IS_FATAL ANY)
+        WORKING_DIRECTORY "${sdk_dir}/build" ENCODING UTF-8 COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND ${phasechord_msvc_command} "${CMAKE_COMMAND}"
+        --build "${sdk_dir}/build" --parallel 4 ENCODING UTF-8 COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND ${phasechord_msvc_command} "${CMAKE_COMMAND}"
+        --install "${sdk_dir}/build" ENCODING UTF-8 COMMAND_ERROR_IS_FATAL ANY)
 endfunction()
 
 # 先确定 Qt 的安装根，再由调用方按需加载组件。

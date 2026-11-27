@@ -1,10 +1,12 @@
 cmake_minimum_required(VERSION 3.25)
+include(cmake/MsvcEnvironment.cmake)
 option(PHASECHORD_RELEASE "构建用于分发的工作台" OFF)
 if(PHASECHORD_RELEASE AND CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux"
    AND NOT DEFINED CMAKE_CXX_COMPILER AND NOT CMAKE_TOOLCHAIN_FILE)
     find_program(CMAKE_CXX_COMPILER NAMES clang++-23 REQUIRED)
 endif()
 project(phasechord_desktop LANGUAGES CXX)
+phasechord_configure_msvc_environment()
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 if(PHASECHORD_RELEASE AND NOT (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
     message(FATAL_ERROR "Desktop Release currently supports Windows and Linux only.")
@@ -194,6 +196,10 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME desktop_incremental_build
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/incremental_build_test.py"
+                --compiler "${CMAKE_CXX_COMPILER}")
     foreach(part data export plot analysis xy_plot)
         add_executable(wave_${part}_test tests/wave/wave_${part}_test.cpp)
         add_test(NAME wave_${part} COMMAND wave_${part}_test)
