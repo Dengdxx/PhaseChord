@@ -1,7 +1,16 @@
-# 共用 STM32G431 的 LLVM 裸机设置；入口先定位 C 编译器并指定配套工具的名称。
+# 共用 STM32G431 的 LLVM 裸机设置；入口指定编译器搜索范围及配套工具名称。
 set(CMAKE_SYSTEM_NAME Generic)
 set(CMAKE_SYSTEM_PROCESSOR arm)
 set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+
+# 显式入口仍按各自的工具链范围解析短名称。
+if(NOT IS_ABSOLUTE "${CMAKE_C_COMPILER}")
+    unset(resolved_compiler)
+    find_program(resolved_compiler NAMES "${CMAKE_C_COMPILER}"
+        PATHS ${compiler_search_paths} NO_DEFAULT_PATH NO_CACHE REQUIRED)
+    set(CMAKE_C_COMPILER "${resolved_compiler}" CACHE FILEPATH "固件 C 编译器" FORCE)
+    set(CMAKE_C_COMPILER "${resolved_compiler}")
+endif()
 
 get_filename_component(toolchain_bin "${CMAKE_C_COMPILER}" DIRECTORY)
 find_program(CMAKE_CXX_COMPILER NAMES "${compiler_prefix}clang++"

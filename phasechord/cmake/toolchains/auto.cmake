@@ -41,6 +41,14 @@ if(PHASECHORD_RESOLVED_COMPILER AND NOT CMAKE_C_COMPILER)
 endif()
 
 if(CMAKE_C_COMPILER)
+    # 在探测前解析短名称，并缓存绝对路径以保持跨次 Configure 的工具链选择。
+    if(NOT IS_ABSOLUTE "${CMAKE_C_COMPILER}")
+        unset(resolved_compiler)
+        find_program(resolved_compiler NAMES "${CMAKE_C_COMPILER}"
+            PATHS ENV PATH NO_DEFAULT_PATH NO_CACHE REQUIRED)
+        set(CMAKE_C_COMPILER "${resolved_compiler}" CACHE FILEPATH "固件 C 编译器" FORCE)
+        set(CMAKE_C_COMPILER "${resolved_compiler}")
+    endif()
     get_filename_component(compiler "${CMAKE_C_COMPILER}" REALPATH)
     if(PHASECHORD_RESOLVED_COMPILER AND NOT compiler STREQUAL PHASECHORD_RESOLVED_COMPILER)
         message(FATAL_ERROR "不能在已有构建目录中切换工具链；请清理缓存或使用新构建目录")

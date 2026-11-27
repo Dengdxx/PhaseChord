@@ -4,6 +4,7 @@ if(NOT ATFE_ROOT)
     message(FATAL_ERROR "请通过环境变量 ATFE_ROOT 或 -DATFE_ROOT 指定 ATfE 安装目录")
 endif()
 list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES ATFE_ROOT)
+set(compiler_search_paths "${ATFE_ROOT}/bin")
 find_program(CMAKE_C_COMPILER NAMES clang
     PATHS "${ATFE_ROOT}/bin" NO_DEFAULT_PATH REQUIRED)
 foreach(language C CXX ASM)

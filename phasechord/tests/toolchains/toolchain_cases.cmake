@@ -107,6 +107,14 @@ check_case(cached-st "${st}/bin;${atfe}/bin" "" "${st}/bin/starm-clang${suffix}"
 check_case(cached-atfe "${atfe}/bin" "${atfe}" "${atfe}/bin/clang${suffix}" -DACTION=freeze)
 check_case(compile-failure "${st}/bin;${atfe}/bin" "" "${st}/bin/starm-clang${suffix}" -DACTION=compile-failure)
 check_case(explicit-atfe "${st}/bin;${atfe}/bin" "${atfe}" "${atfe}/bin/clang${suffix}" -DMODE=atfe)
+check_case(short-st "${st}/bin;${atfe}/bin" "" "${st}/bin/starm-clang${suffix}"
+    "-DCMAKE_C_COMPILER=starm-clang${suffix}" -DACTION=freeze)
+check_case(short-atfe "${atfe}/bin;${host}/bin" "" "${atfe}/bin/clang${suffix}"
+    "-DCMAKE_C_COMPILER=clang${suffix}" -DACTION=freeze)
+check_case(explicit-short-st "${st}/bin;${atfe}/bin" "${atfe}" "${st}/bin/starm-clang${suffix}"
+    -DMODE=starm-clang "-DCMAKE_C_COMPILER=starm-clang${suffix}")
+check_case(explicit-short-atfe "${host}/bin;${st}/bin" "${atfe}" "${atfe}/bin/clang${suffix}"
+    -DMODE=atfe "-DCMAKE_C_COMPILER=clang${suffix}")
 
 set(EXPECTED_FAILURE "没有可用的 STArmClang 或 ATfE")
 check_case(host-clang-only "${host}/bin" "" "")
@@ -115,26 +123,32 @@ check_case(change-cached "${st}/bin;${atfe}/bin" "" "" -DACTION=change-cached)
 set(EXPECTED_FAILURE "已选工具链不可用")
 check_case(missing-cached "${cached-st}/bin;${atfe}/bin" "" "" -DACTION=missing-cached)
 
-# 使用真正落盘的 CMakeCache 验证跨次 Configure，不能只在同一脚本进程内重载入口。
+# 使用真正落盘的 CMakeCache 验证默认选择与短名称解析，不能只在同一脚本进程内重载入口。
 find_program(ninja NAMES ninja NO_CACHE REQUIRED)
 set(project_dir "${root}/cache-project")
 file(MAKE_DIRECTORY "${project_dir}")
 file(WRITE "${project_dir}/CMakeLists.txt"
     "cmake_minimum_required(VERSION 3.22)\nproject(toolchain_cache NONE)\n"
     "file(WRITE \"\${CMAKE_BINARY_DIR}/compiler.txt\" \"\${CMAKE_C_COMPILER}\")\n")
-foreach(preference IN ITEMS atfe st)
-    execute_process(COMMAND "${CMAKE_COMMAND}" -E env
-        "PATH=${${preference}}/bin${separator}${original_path}" "ATFE_ROOT="
-        "${CMAKE_COMMAND}" -S "${project_dir}" -B "${root}/cache-build" -G Ninja
-        "-DCMAKE_MAKE_PROGRAM=${ninja}" "-DCMAKE_IGNORE_PATH=${ignore_path}"
-        "-DCMAKE_TOOLCHAIN_FILE=${TOOLCHAINS_DIR}/auto.cmake"
-        RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
-    if(NOT "${status}" STREQUAL "0")
-        message(FATAL_ERROR "跨次配置失败：${output}${error}")
-    endif()
-    file(READ "${root}/cache-build/compiler.txt" selected)
-    if(NOT selected STREQUAL "${atfe}/bin/clang${suffix}")
-        message(FATAL_ERROR "跨次配置擅自切换编译器：${selected}")
-    endif()
+foreach(mode IN ITEMS default short)
+    foreach(preference IN ITEMS atfe st)
+        set(compiler_option)
+        if(mode STREQUAL "short" AND preference STREQUAL "atfe")
+            set(compiler_option "-DCMAKE_C_COMPILER=clang${suffix}")
+        endif()
+        execute_process(COMMAND "${CMAKE_COMMAND}" -E env
+            "PATH=${${preference}}/bin${separator}${original_path}" "ATFE_ROOT="
+            "${CMAKE_COMMAND}" -S "${project_dir}" -B "${root}/cache-build-${mode}" -G Ninja
+            "-DCMAKE_MAKE_PROGRAM=${ninja}" "-DCMAKE_IGNORE_PATH=${ignore_path}"
+            "-DCMAKE_TOOLCHAIN_FILE=${TOOLCHAINS_DIR}/auto.cmake" ${compiler_option}
+            RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
+        if(NOT "${status}" STREQUAL "0")
+            message(FATAL_ERROR "跨次配置失败：${output}${error}")
+        endif()
+        file(READ "${root}/cache-build-${mode}/compiler.txt" selected)
+        if(NOT selected STREQUAL "${atfe}/bin/clang${suffix}")
+            message(FATAL_ERROR "跨次配置擅自切换编译器：${selected}")
+        endif()
+    endforeach()
+    message(STATUS "通过工具链选择用例：跨次 Configure 固定 ${mode} 缓存")
 endforeach()
-message(STATUS "通过工具链选择用例：跨次 Configure 固定缓存")
