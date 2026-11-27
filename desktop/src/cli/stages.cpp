@@ -1059,12 +1059,28 @@ void runTrial(Experiment& b) {
     return;
   }
   if (b.settings["action"] == "cal-cancel") {
+    const double before = b.config("phase_resistance_ohm");
     b.power("cal r");
     b.wait(
         "cal_r_before_cancel",
         [](const Row& r) { return r["state"] == "calibration"; }, 1);
     b.stop(1);
-    b.check("cal_cancel_pwm_off", isIdle(b.status("cal_r_cancelled")));
+    const auto stopped = b.status("cal_r_cancelled");
+    const double after = b.config("phase_resistance_ohm");
+    b.check("cal_cancel_pwm_off", isIdle(stopped));
+    b.metrics["cal_cancel"] = Row{{"cal_failure", stopped["cal_failure"]},
+                                  {"resistance_before_ohm", before},
+                                  {"resistance_after_ohm", after}};
+    // cal_failure=2 为 kCancelled；stop 应答和 idle 不能证明取消。
+    if (stopped["cal_failure"] == 2) {
+      b.check("cal_cancel_reason", true);
+      b.check("cal_cancel_original_resistance", float(before) == float(after));
+    } else {
+      b.pending("cal_cancel_reason",
+                "未观察到取消原因；正常完成抢先时不证明取消。");
+      b.pending("cal_cancel_original_resistance",
+                "未确认取消，前后阻值仅留档。");
+    }
     return;
   }
   if (b.settings["action"] == "identify") {

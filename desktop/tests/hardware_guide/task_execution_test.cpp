@@ -38,11 +38,13 @@ class Board : public bench::Console {
   bool zeroActive = false;
   bool lateCleanupStatus = false;
   int delayMs = 0;
+  int calibrationFailure = 0;
   QList<int> timeouts;
   std::atomic_bool* cancelOnActive = nullptr;
   bench::Row parameters{{"bus_voltage_v", 24},
                         {"current_limit_a", 2},
                         {"trip_current_a", 4},
+                        {"phase_resistance_ohm", .1},
                         {"pole_pairs", 7},
                         {"calibration_voltage_v", 1},
                         {"calibration_current_a", 1},
@@ -83,6 +85,7 @@ class Board : public bench::Console {
               {"fault", 0},
               {"board_fault", 0},
               {"zero", QJsonArray{!zeroActive, !zeroActive, !zeroActive}},
+              {"cal_failure", calibrationFailure},
               {"config_error", false}};
     }
     if (command.startsWith("get ")) {
@@ -106,6 +109,7 @@ class Board : public bench::Console {
     }
     if (command == "cal r") {
       active = true;
+      calibrationFailure = 0;
       if (!attempt.isEmpty()) {
         const auto operations = bench::loadJson(QDir(attempt).filePath(
             "execution.json"))["operations"]
@@ -127,6 +131,7 @@ class Board : public bench::Console {
       return {{"ok", true}};
     }
     if (command == "stop") {
+      if (active) calibrationFailure = 2;
       active = false;
       zeroActive = false;
       if (lateCleanupStatus) {
@@ -295,6 +300,9 @@ void calibrationCancel(const QString& root) {
       bench::loadJson(QDir(request.directory).filePath("execution.json"));
   require(!record["operations"].toArray().isEmpty(),
           "side effects were not recorded");
+  require(
+      bench::loadJson(request.directory + "/result.json")["result"] == "pass",
+      "actual cancellation, not only shutdown, must pass");
 }
 void float32Readback(const QString& root) {
   Board board;

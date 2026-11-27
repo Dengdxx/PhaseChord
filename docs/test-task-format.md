@@ -95,6 +95,8 @@ PWM 录波的 `begin` 表示已观察到 PWM 模式及符合命令的三相占�
 
 基础校准、故障锁存、取消和 CAN 负载软件检查按原始检查、完成/停机边界及适用批准判定，不强求它们未产生的录波。`torque.kt` 的力矩前馈单项明确记录施加段、撤回恢复段的位移/反馈边界和最终关桥检查；这些软件检查不证明 Kt，仍须独立力矩仪表证据。补偿对照单项记录开/关补偿下正反四段的实际模式/PWM/新鲜样点条件和停止关桥检查；没有适用的非零补偿比例时仍待补，不伪造已执行或改善结论。板型和性能外测判据保留其独立采样与仪表要求。
 
+`cal-cancel` 单项先读回 `phase_resistance_ohm`，观察校准运行后请求停止，再核对最终 `cal_failure=2`（[kCancelled](../phasechord/src/motor/calibration.hpp)）与原阻值未变（按 float32 比较）。`cal_cancel_reason`、`cal_cancel_original_resistance` 两项原始检查均通过才证明取消；只记录 stop 应答或关桥的旧结果仍待补。已观察运行后若正常完成抢先于 stop，结果为 `pending`；确认取消但阻值改变则为 `fail`。前后阻值与实际取消原因保存在 `metrics.cal_cancel`，软件不自动恢复参数。
+
 | `source` | 可证明的来源 |
 | --- | --- |
 | `simulation` | 演练或模型，不满足实板依赖或验收 |

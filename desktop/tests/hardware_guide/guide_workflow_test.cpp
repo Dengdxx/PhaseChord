@@ -891,6 +891,128 @@ void publicSessionPreservesRawChecks() {
               session.evaluate(task->id).state == guide::State::Fail,
           "observed failure requires new attempt, not replacement text");
 }
+class CancellationBoard : public Board {
+ public:
+  bool completeBeforeStop = false;
+  bool changeOnCancel = false;
+  int calibrationFailure = 0;
+  CancellationBoard() { parameters["phase_resistance_ohm"] = .1; }
+  bench::Row exchange(const QString& command, int timeout) override {
+    if (command == "cal r") {
+      calls << command;
+      state = "calibration";
+      calibrationFailure = 0;
+      return {{"ok", true}};
+    }
+    if (command == "stop") {
+      calls << command;
+      if (state == "calibration") {
+        if (completeBeforeStop) {
+          // 在 stop 处理前完成，复现状态采样与命令执行之间的竞态。
+          state = "idle";
+          parameters["phase_resistance_ohm"] = .2;
+        } else {
+          calibrationFailure = 2;
+          if (changeOnCancel) parameters["phase_resistance_ohm"] = .2;
+        }
+      }
+      state = "idle";
+      return {{"ok", true}};
+    }
+    auto row = Board::exchange(command, timeout);
+    if (command == "status") {
+      row["pwm"] = state == "calibration";
+      row["armed"] = state == "calibration";
+      row["cal_failure"] = calibrationFailure;
+    }
+    return row;
+  }
+};
+void calibrationCancellationEvidence() {
+  auto catalog = leafCatalog("algorithm.cal-cancel");
+  const auto* task = catalog.task("algorithm.cal-cancel");
+  for (const int outcome : {0, 1, 2}) {
+    CancellationBoard board;
+    board.completeBeforeStop = outcome == 1;
+    board.changeOnCancel = outcome == 2;
+    auto c = context(board);
+    const auto preparation = guide::inspectTask(*task, c, board);
+    require(preparation.success, "cancellation preflight");
+    c = preparation.context;
+    c.approvals["algorithm.cal-cancel.result"] =
+        c.approvals.value("protection.entry");
+    QTemporaryDir directory;
+    guide::Session session(catalog);
+    QString error;
+    require(session.create(directory.path(), c, &error),
+            "cancellation session");
+    session.setReadback(preparation.readback);
+    QStringList manual;
+    for (const auto& value : task->prepare["manual"].toArray())
+      manual << value.toString();
+    session.confirmPreparation(task->id, manual, preparation.device_conditions);
+    const auto attempt = session.startAttempt(task->id, {}, &error);
+    require(!attempt.isEmpty(), qPrintable(error));
+    auto request = guide::makeExecutionRequest(
+        *task, c, session.attemptDirectory(attempt) + "/run", {},
+        guide::ExecutionOrigin::Cli);
+    request.confirmed = true;
+    std::atomic_bool cancel{false};
+    const auto result = guide::run(request, board, cancel);
+    require(result.stop_confirmed && !result.output_unknown &&
+                guide::attachExecution(session, *task, attempt, result, &error),
+            "cancellation fixture executes and confirms shutdown");
+    const auto path = request.directory + "/result.json";
+    const auto raw = bench::loadJson(path);
+    const auto boundary = raw["metrics"].toObject()["cal_cancel"].toObject();
+    require(boundary["cal_failure"] == (outcome == 1 ? 0 : 2) &&
+                float(boundary["resistance_before_ohm"].toDouble()) == .1f &&
+                float(boundary["resistance_after_ohm"].toDouble()) ==
+                    (outcome == 0 ? .1f : .2f),
+            "cancellation result preserves actual reason and RAM readbacks");
+    if (outcome == 1) {
+      require(result.success && raw["result"] == "pending" &&
+                  session.evaluate(task->id).state ==
+                      guide::State::PendingEvidence &&
+                  !session.conclusion("algorithm").complete,
+              "normal completion before stop must remain inconclusive");
+      continue;
+    }
+    if (outcome == 2) {
+      require(!result.success && raw["result"] == "fail" &&
+                  session.evaluate(task->id).state == guide::State::Fail &&
+                  !session.conclusion("algorithm").complete,
+              "confirmed cancellation that changes resistance must fail");
+      continue;
+    }
+    require(result.success && raw["result"] == "pass" &&
+                session.evaluate(task->id).state == guide::State::Pass &&
+                session.conclusion("algorithm").complete,
+            "actual cancellation with unchanged resistance passes");
+    auto legacy = raw;
+    QJsonArray checks;
+    for (const auto& value : raw["checks"].toArray()) {
+      const auto check = value.toObject();
+      if (check["name"] != "cal_cancel_reason" &&
+          check["name"] != "cal_cancel_original_resistance")
+        checks.append(check);
+    }
+    legacy["checks"] = checks;
+    auto metrics = legacy["metrics"].toObject();
+    metrics.remove("cal_cancel");
+    legacy["metrics"] = metrics;
+    bench::writeJson(path, legacy);
+    const auto installed = bench::loadJson(path);
+    require(installed == legacy && installed["checks"] != raw["checks"],
+            "legacy shutdown-only fixture replaces the original result");
+    require(session.evaluate(task->id).state == guide::State::PendingEvidence &&
+                !session.conclusion("algorithm").complete,
+            "legacy shutdown-only result cannot prove cancellation");
+    bench::writeJson(path, raw);
+    require(session.evaluate(task->id).state == guide::State::Pass,
+            "restoring original verified cancellation preserves its evidence");
+  }
+}
 void currentDirectionEvidence() {
   auto catalog = leafCatalog("current.step", true);
   const auto* task = catalog.task("current.step");
@@ -1484,6 +1606,8 @@ int main(int argc, char** argv) {
         savedConfigurationVerification();
       else if (name == "--trajectory")
         trajectoryAndParameterOrder();
+      else if (name == "--cal-cancel")
+        calibrationCancellationEvidence();
       else if (name == "--budget")
         incompatibleHandturnBudget();
       else if (name == "--inspection")
@@ -1511,6 +1635,7 @@ int main(int argc, char** argv) {
     pendingArtifactsAndSampling();
     faultStoppedSession();
     trajectoryAndParameterOrder();
+    calibrationCancellationEvidence();
     incompatibleHandturnBudget();
     publicSessionPreservesRawChecks();
     currentDirectionEvidence();

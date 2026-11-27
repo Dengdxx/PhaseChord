@@ -263,17 +263,22 @@ OriginalChecks ReadOriginalChecks(const QString& directory, const Attempt& a,
   result.pass = strict && original["result"] == "pass";
   bool save_pending = false;
   bool only_save_pending = true;
+  bool cancel_reason = false, cancel_original = false;
   for (const auto& value : checks) {
     const auto check = value.toObject();
     result.fail |= check["status"] == "fail";
     result.pass &=
         !check["name"].toString().isEmpty() && check["status"] == "pass";
+    cancel_reason |= check["name"] == "cal_cancel_reason";
+    cancel_original |= check["name"] == "cal_cancel_original_resistance";
     const bool reboot = check["name"] == "save_reboot_verification" &&
                         check["status"] == "pending";
     save_pending |= reboot;
     only_save_pending &= !check["name"].toString().isEmpty() &&
                          (check["status"] == "pass" || reboot);
   }
+  // 旧取消结果只核对关桥，缺取消原因或原值核对时不能升级为通过。
+  if (action == "cal-cancel") result.pass &= cancel_reason && cancel_original;
   result.save_pending = strict && original["result"] == "pending" &&
                         task.action["trial"] == "save" && save_pending &&
                         only_save_pending && !result.fail;
