@@ -2653,6 +2653,7 @@
           "position_kp",
           "position_ki",
           "position_kd",
+          "position_integral_limit_nm",
           "torque_constant_nm_per_a"
         ],
         "sources": [
@@ -2681,6 +2682,7 @@
         "position_kp",
         "position_ki",
         "position_kd",
+        "position_integral_limit_nm",
         "torque_constant_nm_per_a"
       ],
       "conclusions": [
@@ -2767,6 +2769,7 @@
           "position_kp",
           "position_ki",
           "position_kd",
+          "position_integral_limit_nm",
           "velocity_limit_turns_s",
           "trajectory_velocity_turns_s",
           "trajectory_accel_turns_s2"
@@ -2797,6 +2800,7 @@
         "position_kp",
         "position_ki",
         "position_kd",
+        "position_integral_limit_nm",
         "velocity_limit_turns_s",
         "trajectory_velocity_turns_s",
         "trajectory_accel_turns_s2"

@@ -754,6 +754,21 @@ void trajectoryAndParameterOrder() {
               float(limits["trajectory_velocity_turns_s"].toDouble()) == .2f &&
               float(limits["trajectory_accel_turns_s2"].toDouble()) == 1,
           "small-move preflight must capture effective trajectory limits");
+  ConfigurationBoard positionBoard;
+  positionBoard.config.position_ki = 1;
+  positionBoard.config.position_integral_limit_nm = .1f;
+  for (const auto& id : {"position.hold", "position.small-move"}) {
+    const auto inspected =
+        guide::inspectTask(*builtIn.task(id), c, positionBoard);
+    const auto parameters = inspected.context.parameters;
+    require(
+        inspected.success &&
+            parameters["position_integral_limit_nm"].isDouble() &&
+            float(parameters["position_integral_limit_nm"].toDouble()) == .1f &&
+            float(parameters["position_ki"].toDouble()) == 1,
+        qPrintable(QString("%1 preflight must capture effective integral limit")
+                       .arg(id)));
+  }
   c = preparation.context;
   guide_fixture::approveExecution(c);
   for (const bool increase : {true, false}) {

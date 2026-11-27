@@ -997,6 +997,7 @@ void SessionPositionGains() {
     for (const auto& key : task->parameter_keys) context.parameters[key] = 1;
     context.parameters["position_ki"] = 1;
     context.parameters["position_kd"] = 1;
+    context.parameters["position_integral_limit_nm"] = 0;
     if (id == QString("position.small-move")) {
       context.parameters["trajectory_velocity_turns_s"] = .2;
       context.parameters["trajectory_accel_turns_s2"] = .4;
@@ -1024,17 +1025,20 @@ void SessionPositionGains() {
     FinishPassive(session, attempt);
     Require(session.evaluate(id).state == guide::State::Pass,
             "initial position controller applies");
-    for (const auto& key : {"position_ki", "position_kd"}) {
+    for (const auto& key :
+         {"position_ki", "position_kd", "position_integral_limit_nm"}) {
       auto changed = context;
-      changed.parameters[key] = 2;
+      changed.parameters[key] =
+          key == QString("position_integral_limit_nm") ? .1 : 2;
       Require(session.updateContext(changed, &error) &&
-                  session.evaluate(id).state != guide::State::Pass,
-              "changing effective integral or derivative gains invalidates "
-              "position verification");
+                  session.evaluate(id).state != guide::State::Pass &&
+                  !session.conclusion("position").complete,
+              qPrintable(
+                  QString("changed %1 must invalidate %2").arg(key).arg(id)));
       Require(session.updateContext(context, &error) &&
                   session.evaluate(id).state == guide::State::Pass,
-              "restoring verified PID gains reuses the original unchanged "
-              "evidence");
+              "restoring verified position parameters reuses the original "
+              "unchanged evidence");
     }
     if (id == QString("position.small-move")) {
       for (const auto& key :
