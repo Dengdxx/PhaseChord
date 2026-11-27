@@ -1,3 +1,5 @@
+cmake_minimum_required(VERSION 3.22)
+
 # 用独立 CMake 进程验证选择链；原 PATH 仍用于加载 Windows 运行库，但不参与工具搜索。
 if(DEFINED CASE)
     set(CMAKE_IGNORE_PATH "${IGNORE_PATH}")
