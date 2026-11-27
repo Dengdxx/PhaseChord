@@ -604,7 +604,7 @@ constexpr std::array<ParamSpec, 10> kBenchParams{{
     {u"calibration_voltage_v", u"校准电压上限", u"V"},
     {u"calibration_current_a", u"校准电流上限", u"A"},
     {u"calibration_resistance_target_a", u"测阻目标电流", u"A"},
-    {u"calibration_resistance_max_beta_ratio", u"测阻最大占空比", u""},
+    {u"calibration_resistance_max_beta_ratio", u"测阻正交电流比上限", u""},
     {u"calibration_settle_s", u"校准稳定等待", u"s"},
     {u"calibration_speed_turns_s", u"换相扫描转速", u"r/s"},
 }};
@@ -613,7 +613,7 @@ constexpr std::array<ParamSpec, 4> kPositionParams{{
     {u"torque_constant_nm_per_a", u"力矩常数", u"N·m/A"},
     {u"torque_limit_nm", u"力矩上限", u"N·m"},
     {u"velocity_limit_turns_s", u"速度上限", u"r/s"},
-    {u"position_kp", u"位置比例增益", u""},
+    {u"position_kp", u"位置比例增益", u"N·m/turn"},
 }};
 
 struct PowerMeasureMeta {

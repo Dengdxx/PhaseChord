@@ -834,6 +834,18 @@ int main(int argc, char** argv) {
 
   Require(page.selectTask(u"config.bench-params"_s) && stack->currentIndex() == 1,
           "parameter task did not activate RAM stage");
+  const auto* beta_ratio = Find<QLineEdit>(
+      page, u"guideRam-calibration_resistance_max_beta_ratio"_s);
+  Require(beta_ratio->accessibleName() == u"测阻正交电流比上限"_s,
+          "resistance calibration field must name the measured current ratio");
+  const auto* position_gain = Find<QLineEdit>(page, u"guideRam-position_kp"_s);
+  const auto position_labels =
+      position_gain->parentWidget()->findChildren<QLabel*>();
+  Require(std::any_of(position_labels.begin(), position_labels.end(),
+                      [](const QLabel* label) {
+                        return label->text() == u"N·m/turn"_s;
+                      }),
+          "position proportional gain must display its physical unit");
   auto* bus_edit = Find<QLineEdit>(page, u"guideRam-bus_voltage_v"_s);
   bus_edit->setText(u"12.5"_s);
   Require(page.selectTask(u"config.save"_s) && stack->currentIndex() == 2 &&
