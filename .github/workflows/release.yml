@@ -38,9 +38,8 @@ jobs:
           for /f "usebackq delims=" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS_ROOT=%%I"
           if not defined VS_ROOT exit /b 1
           call "%VS_ROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
-          pwsh -NoProfile -File desktop/packaging/build-static-qt.ps1 -Directory "%RUNNER_TEMP%/qt-static" || exit /b 1
           cd desktop
-          cmake --preset "Desktop Release" "-DCMAKE_PREFIX_PATH=%RUNNER_TEMP%/qt-static/install" || exit /b 1
+          cmake --preset "Desktop Release" || exit /b 1
           cmake --build --preset "Desktop Release" || exit /b 1
           pwsh -NoProfile -File packaging/check-windows-release.ps1 -Executable build/release/phasechord.exe -Output "%RUNNER_TEMP%/phasechord-windows-x64.exe" || exit /b 1
 

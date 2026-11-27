@@ -33,13 +33,50 @@ function(phasechord_extract_qt_archive component archive_name sha256 destination
     file(ARCHIVE_EXTRACT INPUT "${archive}" DESTINATION "${destination}")
 endfunction()
 
+# 从 Qt 超级仓库锁定的子模块版本构建静态 SDK，复用已有的源码和编译产物。
+function(phasechord_build_static_qt sdk_dir)
+    file(MAKE_DIRECTORY "${sdk_dir}/src" "${sdk_dir}/build")
+    file(LOCK "${sdk_dir}" DIRECTORY GUARD FUNCTION)
+    # CMake 在安装成功后生成清单。中断安装时，下一次配置继续准备 SDK。
+    if(EXISTS "${sdk_dir}/build/install_manifest.txt"
+       AND EXISTS "${sdk_dir}/install/lib/cmake/Qt6/Qt6Config.cmake")
+        return()
+    endif()
+
+    message(STATUS "Preparing static Qt ${phasechord_qt_version} SDK. The first build may take a while.")
+    find_package(Git REQUIRED)
+    set(qt_git "${GIT_EXECUTABLE}" -C "${sdk_dir}/src")
+    set(qt_repository "https://github.com/qt/qt5.git")
+    set(qt_revision ef25002ed292b132d1ed3246bfcee1d24a9cd966)
+    execute_process(COMMAND ${qt_git} init --quiet COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND ${qt_git} fetch --depth=1 "${qt_repository}" "${qt_revision}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND ${qt_git} checkout --quiet --detach FETCH_HEAD COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND ${qt_git} -c "remote.origin.url=${qt_repository}" submodule update
+        --init --depth=1 --jobs 3 -- qtbase qtserialport qtserialbus COMMAND_ERROR_IS_FATAL ANY)
+
+    execute_process(COMMAND "${sdk_dir}/src/configure.bat" -prefix "${sdk_dir}/install"
+        -release -static -static-runtime -opensource -confirm-license -nomake examples -nomake tests -no-openssl
+        -submodules qtbase,qtserialport,qtserialbus -- "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+        WORKING_DIRECTORY "${sdk_dir}/build" COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${CMAKE_COMMAND}" --build "${sdk_dir}/build" --parallel 4 COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${CMAKE_COMMAND}" --install "${sdk_dir}/build" COMMAND_ERROR_IS_FATAL ANY)
+endfunction()
+
 # 先确定 Qt 的安装根，再由调用方按需加载组件。
+if(phasechord_static_qt)
+    find_package(Qt6 ${phasechord_qt_version} EXACT CONFIG QUIET
+        HINTS ${CMAKE_PREFIX_PATH} ENV CMAKE_PREFIX_PATH NO_DEFAULT_PATH)
+    if(NOT Qt6_FOUND)
+        set(qt_sdk_dir "${PROJECT_SOURCE_DIR}/build/qt-static")
+        phasechord_build_static_qt("${qt_sdk_dir}")
+        set(Qt6_DIR "${qt_sdk_dir}/install/lib/cmake/Qt6" CACHE PATH "Directory containing Qt6Config.cmake" FORCE)
+    endif()
+    return()
+endif()
 find_package(Qt6 ${phasechord_qt_version} EXACT CONFIG QUIET)
 if(Qt6_FOUND OR CMAKE_CROSSCOMPILING)
     return()
-endif()
-if(phasechord_static_qt)
-    message(FATAL_ERROR "Build the static Qt SDK with desktop/packaging/build-static-qt.ps1 and pass its install directory via CMAKE_PREFIX_PATH.")
 endif()
 
 string(REPLACE "." "" qt_version_id "${phasechord_qt_version}")

@@ -99,13 +99,13 @@ $env:Path = "$qtSdk/bin;$env:Path"
 
 ### 构建发布版
 
-发布构建使用 `desktop/build/release/`。Windows 在 x64 Visual Studio 开发者 PowerShell 中构建静态 Qt SDK，再用它构建工作台：
+发布构建使用 `desktop/build/release/`。Windows 在 VS Code 中选择 `Desktop Release` 后直接配置和构建。首次配置会用 Git 获取 Qt 源码，构建并安装静态 SDK 到 `desktop/build/qt-static/install`。后续配置复用该 SDK。如果已有静态 SDK，可以用 `CMAKE_PREFIX_PATH` 指定安装目录。
+
+从命令行构建时，在仓库根目录的 x64 Visual Studio 开发者 PowerShell 中运行：
 
 ```powershell
-pwsh -NoProfile -File desktop/packaging/build-static-qt.ps1 -Directory desktop/build/qt-static
-$qtSdk = (Resolve-Path 'desktop/build/qt-static/install').Path
 Push-Location desktop
-cmake --preset "Desktop Release" "-DCMAKE_PREFIX_PATH=$qtSdk"
+cmake --preset "Desktop Release"
 cmake --build --preset "Desktop Release"
 pwsh -NoProfile -File packaging/check-windows-release.ps1 -Executable build/release/phasechord.exe -Output build/release/phasechord-windows-x64.exe
 Pop-Location
