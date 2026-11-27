@@ -1042,16 +1042,23 @@ void currentDirectionEvidence() {
   board.parameters["gain_a"] = .01;
   board.parameters["gain_b"] = .02;
   board.parameters["resistance_feedforward_enabled"] = 0;
+  board.parameters["deadtime_comp_v"] = .01;
+  board.parameters["deadtime_blend_a"] = .1;
   const auto inspected = guide::inspectTask(*task, c, board);
   const auto sampling = inspected.context.parameters;
-  require(inspected.success && sampling["gain_a"].isDouble() &&
-              sampling["gain_b"].isDouble() &&
-              float(sampling["gain_a"].toDouble()) == .01f &&
-              float(sampling["gain_b"].toDouble()) == .02f &&
-              sampling["resistance_feedforward_enabled"].isDouble() &&
-              sampling["resistance_feedforward_enabled"].toDouble() == 0,
-          "current-step preflight must capture effective gains and resistance "
-          "feedforward flag");
+  require(
+      inspected.success && sampling["gain_a"].isDouble() &&
+          sampling["gain_b"].isDouble() &&
+          float(sampling["gain_a"].toDouble()) == .01f &&
+          float(sampling["gain_b"].toDouble()) == .02f &&
+          sampling["resistance_feedforward_enabled"].isDouble() &&
+          sampling["resistance_feedforward_enabled"].toDouble() == 0 &&
+          sampling["deadtime_comp_v"].isDouble() &&
+          sampling["deadtime_blend_a"].isDouble() &&
+          float(sampling["deadtime_comp_v"].toDouble()) == .01f &&
+          float(sampling["deadtime_blend_a"].toDouble()) == .1f,
+      "current-step preflight must capture effective gains, feedforward and "
+      "deadtime compensation parameters");
   c = inspected.context;
   guide_fixture::approveExecution(c);
   c.parameters["pwm_hz"] = 20000;
@@ -1133,10 +1140,10 @@ void currentDirectionEvidence() {
   require(session.evaluate(task->id).state == guide::State::Pass,
           "two separate signs complete step task");
   const auto calibrated = session.context();
-  for (const auto& key :
-       {"phase_resistance_ohm", "phase_inductance_h", "direction",
-        "electrical_offset_rad", "iq_slew_a_s", "gain_a", "gain_b",
-        "resistance_feedforward_enabled"}) {
+  for (const auto& key : {"phase_resistance_ohm", "phase_inductance_h",
+                          "direction", "electrical_offset_rad", "iq_slew_a_s",
+                          "gain_a", "gain_b", "resistance_feedforward_enabled",
+                          "deadtime_comp_v", "deadtime_blend_a"}) {
     auto changed = calibrated;
     if (key == QString("resistance_feedforward_enabled"))
       changed.parameters[key] = 1;
