@@ -65,6 +65,7 @@ Command Command_Parse(const char *line) {
       {"inject", COMMAND_INJECT, 1, 0},
       {"table", COMMAND_TABLE, 1, 1},
       {"timing", COMMAND_TIMING, 1, 0},
+      {"telemetry", COMMAND_TELEMETRY, 1, 0},
   };
   for (unsigned i = 0; i < sizeof(entries)/sizeof(entries[0]); ++i) {
     const struct Entry *e = &entries[i];
@@ -88,6 +89,10 @@ Command Command_Parse(const char *line) {
     }
     if (e->kind == COMMAND_TIMING && strcmp(c.name, "status") &&
         strcmp(c.name, "reset")) {
+      return (Command){0};
+    }
+    if (e->kind == COMMAND_TELEMETRY && strcmp(c.name, "status") &&
+        strcmp(c.name, "on") && strcmp(c.name, "off")) {
       return (Command){0};
     }
     c.kind = e->kind;

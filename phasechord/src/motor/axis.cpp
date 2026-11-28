@@ -354,7 +354,8 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
           "turns motion torque_ff Nm iq move velocity stop estop clear ping "
           "pwm a b c ms cal status|r|l|commutation|encoder|cogging inject "
           "adc|spi|overrun|break "
-          "table encoder|cogging n timing status|reset\"}\n");
+          "table encoder|cogging n timing status|reset telemetry "
+          "status|on|off\"}\n");
       return;
     case COMMAND_INFO: {
       const auto* uid = reinterpret_cast<volatile const uint32_t*>(UID_BASE);
@@ -411,6 +412,16 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
       blocker = "timing_disabled";
 #endif
       break;
+    case COMMAND_TELEMETRY:
+      if (!std::strcmp(c.name, "on")) {
+        Can_SetPeriodicFeedback(true);
+      } else if (!std::strcmp(c.name, "off")) {
+        Can_SetPeriodicFeedback(false);
+      }
+      std::snprintf(reply, capacity,
+                    "{\"ok\":true,\"can_periodic\":%s,\"period_ms\":100}\n",
+                    Can_PeriodicFeedbackEnabled() ? "true" : "false");
+      return;
     case COMMAND_READY:
       // 查询前置条件，不检查具体 PWM 参数，也不是台架或实板安全批准。
       if (!std::strcmp(c.name, "pwm")) {
@@ -443,7 +454,8 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
           "errors\":%lu,"
           "\"isr_cycles\":%lu,\"max_isr_cycles\":%lu,\"deadline_margin\":%lu,"
           "\"min_deadline_margin\":%lu,\"overruns\":%lu,"
-          "\"uart_errors\":%lu,\"can_errors\":%lu,\"continuity_losses\":%lu,"
+          "\"uart_errors\":%lu,\"can_errors\":%lu,\"can_telemetry\":%u,"
+          "\"continuity_losses\":%lu,"
           "\"fault_cycle\":%lu,\"fault_tick\":%lu,\"fault_ia\":%.5f,\"fault_"
           "ib\":%.5f,\"fault_encoder\":%u,"
           "\"encoder_prefetched\":%u}\n",
@@ -473,6 +485,7 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
           (unsigned long)s.deadline_margin_ticks,
           (unsigned long)s.min_deadline_margin_ticks, (unsigned long)s.overruns,
           (unsigned long)Console_RxErrors(), (unsigned long)Can_Errors(),
+          Can_PeriodicFeedbackEnabled() ? 1U : 0U,
           (unsigned long)a.continuity_losses, (unsigned long)a.fault_cycle,
           (unsigned long)a.fault_tick, (double)a.fault_ia, (double)a.fault_ib,
           a.fault_encoder, static_cast<unsigned>(s.encoder_prefetched));

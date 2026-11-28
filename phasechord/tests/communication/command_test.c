@@ -34,6 +34,13 @@ int main(void) {
   assert(Command_Parse("timing").kind == COMMAND_INVALID);
   assert(Command_Parse("timing start").kind == COMMAND_INVALID);
   assert(Command_Parse("timing reset extra").kind == COMMAND_INVALID);
+  assert(strcmp(Command_Parse("telemetry status").name, "status") == 0);
+  assert(Command_Parse("telemetry status").kind == COMMAND_TELEMETRY);
+  assert(Command_Parse("telemetry on").kind == COMMAND_TELEMETRY);
+  assert(Command_Parse("telemetry off").kind == COMMAND_TELEMETRY);
+  assert(Command_Parse("telemetry").kind == COMMAND_INVALID);
+  assert(Command_Parse("telemetry pause").kind == COMMAND_INVALID);
+  assert(Command_Parse("telemetry on extra").kind == COMMAND_INVALID);
   Command c = Command_Parse("gain c -0.0081");
   assert(c.phase == 2 && fabsf(c.gain_a_per_count + 0.0081f) < 1e-8f);
   /* 非法类别：未知/空命令、缺参、多参、非法相序、零/非有限/溢出数值和尾随字符。 */

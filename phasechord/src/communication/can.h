@@ -15,10 +15,16 @@ extern "C" {
  * 若在 CAN 管理命令回调内请求切换节点号，暂存目标地址并在回复发完排空后生效；
  * 否则立即停用旧实例并重配过滤器。节点越界或 HAL 失败时返回 false。 */
 bool Can_Init(unsigned node);
+/* 开关 CAN 100 ms 周期状态广播（0x280+node，默认关闭）；不影响显式控制帧回执。
+ */
+void Can_SetPeriodicFeedback(bool enabled);
+/* 返回当前是否已开启 CAN 100 ms 周期状态广播。 */
+bool Can_PeriodicFeedbackEnabled(void);
 /* 从前台周期调用：优先消费 RX FIFO0 的实时控制帧（每轮最多 3 帧），
  * 随后轮询 ISO-TP 超时、RX FIFO1 管理帧（每轮最多 3 帧）并经共用缓冲派发
- * Axis_Command，最后推发 ISO-TP 回复/流控帧（0x380+node）并在空闲时发送
- * 100 ms 周期状态帧。未启动时直接返回；Bus-Off 期间丢弃在途 ISO-TP 并恢复总线。
+ * Axis_Command，最后推发 ISO-TP 回复/流控帧（0x380+node）；开启遥测且空闲时
+ * 每 100 ms 发送一帧状态。未启动时直接返回；Bus-Off 期间丢弃在途 ISO-TP
+ * 并恢复总线。
  */
 void Can_Poll(void);
 /* 返回 CAN 配置、总线、协议、收发失败及 ISO-TP 错误的累计诊断计数。

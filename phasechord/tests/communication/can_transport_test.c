@@ -40,6 +40,7 @@ static unsigned requested_new_node;
 static unsigned realtime_before_mgmt;
 
 static void ResetMock(void) {
+  Can_SetPeriodicFeedback(false);
   now = 0;
   received = commands = starts = stops = fd_frame = off = last_error = 0;
   tx_free = 3;
@@ -455,9 +456,50 @@ static void TestSharedBufferContentionAndDeferredNodeSwitch(void) {
   assert(ReplyBuffer_Owner() == REPLY_OWNER_NONE);
 }
 
+static void TestPeriodicTelemetrySwitch(void) {
+  ResetMock();
+  use_fifo_queues = true;
+  now = 1000;
+  assert(Can_Init(5));
+  assert(!Can_PeriodicFeedbackEnabled());
+
+  /* 默认关闭时不主动发周期状态帧，但仍应答显式心跳请求。 */
+  now += 200;
+  Can_Poll();
+  uint32_t tx_id = 0;
+  uint8_t frame[8];
+  assert(!PopTx(&tx_id, frame));
+
+  const uint8_t hb[8] = {CAN_HEARTBEAT, 0, 0, 0, 0, 0, 0, 0};
+  PushRx(rx0_q, &rx0_tail, 0x205, hb, 8);
+  Can_Poll();
+  assert(PopTx(&tx_id, frame) && tx_id == 0x285 && frame[2] == CAN_HEARTBEAT &&
+         frame[3] == 1);
+  assert(!PopTx(&tx_id, frame));
+
+  /* 开启后需等满 100 ms 才发出周期帧，有 ISO-TP
+   * 待发时继续让路，关闭后立即停止。 */
+  Can_SetPeriodicFeedback(true);
+  assert(Can_PeriodicFeedbackEnabled());
+  now += 99;
+  Can_Poll();
+  assert(!PopTx(&tx_id, frame));
+  now += 1;
+  Can_Poll();
+  assert(PopTx(&tx_id, frame) && tx_id == 0x285 && frame[2] == CAN_STATUS &&
+         frame[3] == 1);
+
+  Can_SetPeriodicFeedback(false);
+  assert(!Can_PeriodicFeedbackEnabled());
+  now += 200;
+  Can_Poll();
+  assert(!PopTx(&tx_id, frame));
+}
+
 int main(void) {
   RunLegacyRealtimeTests();
   TestIsoTpCommandsAndPriority();
   TestSharedBufferContentionAndDeferredNodeSwitch();
+  TestPeriodicTelemetrySwitch();
   return 0;
 }

@@ -25,7 +25,8 @@ static unsigned node_id; /* Can_Init 成功后使用，未初始化时为 0。 *
 static unsigned
     pending_node_id; /* CAN 命令回调改节点号时暂存，待排空后应用。 */
 static uint32_t errors;
-static bool running;        /* FDCAN1 已配置并启动，Can_Poll 才收发。 */
+static bool running; /* FDCAN1 已配置并启动，Can_Poll 才收发。 */
+static bool periodic_feedback_enabled; /* 默认关闭，由 telemetry 命令开启。 */
 static bool in_can_command; /* 当前处于 CAN 管理命令回调，禁止当场重配。 */
 static bool waiting_reinit_drain; /* 正在等待旧节点最后一条回复排空 Tx FIFO。 */
 static uint32_t reinit_wait_ms; /* 开始等待 Tx FIFO 排空的 HAL_GetTick 时刻。 */
@@ -105,9 +106,19 @@ bool Can_Init(unsigned node) {
   }
   node_id = node;
   bus_off = false;
+  last_feedback_ms = HAL_GetTick();
   running = true;
   return true;
 }
+
+void Can_SetPeriodicFeedback(bool enabled) {
+  periodic_feedback_enabled = enabled;
+  if (enabled) {
+    last_feedback_ms = HAL_GetTick();
+  }
+}
+
+bool Can_PeriodicFeedbackEnabled(void) { return periodic_feedback_enabled; }
 
 uint32_t Can_Errors(void) { return errors; }
 
@@ -349,9 +360,10 @@ void Can_Poll(void) {
     }
   }
 
-  /* 6. 仅在无待发 ISO-TP 帧且未等待重配时发送 100 ms 周期状态帧。 */
-  if (!IsoTp_HasPendingTx(&isotp) && !waiting_reinit_drain &&
-      now - last_feedback_ms >= FEEDBACK_PERIOD_MS) {
+  /* 6. 开启遥测且无待发 ISO-TP 帧及重配等待时，每 100 ms 发送周期状态帧。 */
+  if (periodic_feedback_enabled && !IsoTp_HasPendingTx(&isotp) &&
+      !waiting_reinit_drain &&
+      (uint32_t)(now - last_feedback_ms) >= FEEDBACK_PERIOD_MS) {
     last_feedback_ms = now;
     Feedback(CAN_STATUS, true);
   }
