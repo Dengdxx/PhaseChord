@@ -1,11 +1,15 @@
 /** @file hardware_guide_recovery_test.cpp
- *  @brief 通过主窗口公开控件验证恢复后的调试可用性，不连接真实板卡。
+ *  @brief 通过实际主窗口验证准备交接、确认作废与未知输出恢复，不连接实板。
  */
+#include <QAction>
 #include <QApplication>
+#include <QButtonGroup>
+#include <QCheckBox>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QJsonDocument>
 #include <QLineEdit>
+#include <QMenu>
 #include <QTemporaryDir>
 #include <cstdio>
 #include <cstdlib>
@@ -27,12 +31,172 @@ QJsonObject ResourceRecovery(const QString& name) {
   RequireRecovery(file.open(QIODevice::ReadOnly), "open recovery catalog");
   return QJsonDocument::fromJson(file.readAll()).object();
 }
+
+void AwaitWorkbenchIdle(QApplication& app, Workbench& window) {
+  const auto* source = window.findChild<QComboBox*>("deviceSource");
+  QElapsedTimer timer;
+  timer.start();
+  do {
+    app.processEvents();
+  } while ((!source->isEnabled() || window.session().busy()) &&
+           timer.elapsed() < 2000);
+  RequireRecovery(source->isEnabled() && !window.session().busy(),
+                  "workbench worker and automatic diagnosis finish");
+}
+
+void CheckDailyPreparation(QApplication& app, Workbench& window,
+                           const QString& directory) {
+  auto* page = window.findChild<HardwareGuidePage*>();
+  auto data = ResourceRecovery("tasks.json");
+  auto tasks = data["tasks"].toArray();
+  for (int i = 0; i < tasks.size(); ++i) {
+    auto task = tasks[i].toObject();
+    if (task["id"] != "current.step") continue;
+    task["requires"] = QJsonArray{};
+    task["requires_any"] = QJsonArray{};
+    tasks[i] = task;
+  }
+  data["tasks"] = tasks;
+  // 主窗口固定使用内置目录；仅在测试中剔除外部台架前置，保留真实交接与执行器。
+  auto& catalog = const_cast<guide::Catalog&>(page->catalog());
+  RequireRecovery(catalog.load(ResourceRecovery("guide.json"),
+                               ResourceRecovery("components.json"), data),
+                  "load daily handoff fixture");
+  guide::Context context;
+  context.simulation = true;
+  context.board_id = "daily-handoff-fixture";
+  const auto info = window.session().simulatedReply("info");
+  context.uid = info["board_uid"].toString();
+  context.firmware = guide::firmwareIdentity(info);
+  context.assembly = {{"motor", "simulation-only"}};
+  context.parameters =
+      window.session().simulatedSnapshot()["parameters"].toObject();
+  const QJsonObject approval{{"approved", true},
+                             {"source", "simulation"},
+                             {"version", "handoff-fixture"},
+                             {"evidence", QJsonArray{"simulation-only"}},
+                             {"max_interval_s", .001}};
+  context.approvals = {{"power.entry", approval},
+                       {"protection.entry", approval},
+                       {"current.step.result", approval}};
+  QString error;
+  RequireRecovery(page->createSession(directory, context, &error),
+                  "create daily handoff session");
+  page->findChild<QButtonGroup*>("guideSections")->button(0)->click();
+  auto* manual = page->findChild<QCheckBox*>("dailyManualConfirmation");
+  auto* prepare = page->findChild<QPushButton*>("dailyPrepare");
+  auto* confirm = page->findChild<QCheckBox*>("dailyExecutionConfirmation");
+  auto* execute = page->findChild<QPushButton*>("dailyExecute");
+  auto* source = window.findChild<QComboBox*>("deviceSource");
+  page->findChild<QLineEdit*>("dailyOption-amps")->setText(".03");
+  page->findChild<QLineEdit*>("dailyOption-timeout")->setText("2");
+  page->findChild<QLineEdit*>("dailyOption-max_iq_error_a")->setText(".01");
+  page->findChild<QLineEdit*>("dailyOption-max_id_a")->setText(".02");
+  manual->setChecked(true);
+  RequireRecovery(prepare->isEnabled() && prepare->isVisible(),
+                  "daily preparation is available");
+  prepare->click();
+  AwaitWorkbenchIdle(app, window);
+  RequireRecovery(
+      page->session()->evaluate("current.step").action_permitted &&
+          manual->isChecked() && confirm->isEnabled() &&
+          !confirm->isChecked() && !execute->isEnabled(),
+      "automatic diagnosis preserves completed preparation and still "
+      "requires this action's confirmation");
+  confirm->setChecked(true);
+  RequireRecovery(execute->isEnabled(),
+                  "the prepared positive action can be confirmed");
+  page->findChild<QPushButton*>("dailyStepChip")
+      ->menu()
+      ->actions()
+      .at(1)
+      ->trigger();
+  RequireRecovery(!manual->isChecked() && prepare->isVisible() &&
+                      !confirm->isChecked() && !confirm->isEnabled() &&
+                      !execute->isEnabled(),
+                  "changing current direction requires new preparation");
+  manual->setChecked(true);
+  prepare->click();
+  AwaitWorkbenchIdle(app, window);
+  RequireRecovery(manual->isChecked() && confirm->isEnabled() &&
+                      !confirm->isChecked() && !execute->isEnabled(),
+                  "new direction preparation may replace the old task and "
+                  "survives automatic diagnosis");
+  int executions = 0;
+  const auto executionConnection = QObject::connect(
+      page, &HardwareGuidePage::executionRequested, &window,
+      [&](const guide::ExecutionRequest& request, const QString&) {
+        ++executions;
+        RequireRecovery(request.task == "current.step" &&
+                            request.options["amps"] == -.03 &&
+                            request.options["measurement_id"] == "negative" &&
+                            request.confirmed,
+                        "daily action reaches the actual workbench executor");
+      });
+  confirm->setChecked(true);
+  execute->click();
+  AwaitWorkbenchIdle(app, window);
+  RequireRecovery(
+      executions == 1 && page->session()->attempts().size() == 1 &&
+          page->session()->attempts().last().terminal &&
+          page->session()->attempts().last().execution.stop_confirmed &&
+          !page->session()->attempts().last().execution.output_unknown &&
+          !confirm->isChecked() && !execute->isEnabled() &&
+          !page->session()->conclusion("current").hardware_pass,
+      "one confirmed action finishes through the common simulated executor "
+      "without retaining permission or asserting a hardware pass");
+  manual->setChecked(true);
+  prepare->click();
+  AwaitWorkbenchIdle(app, window);
+  RequireRecovery(manual->isChecked() && confirm->isEnabled() &&
+                      !confirm->isChecked() && !execute->isEnabled(),
+                  "a subsequent action is independently prepared through "
+                  "automatic diagnosis");
+  confirm->setChecked(true);
+  // 模拟后续固件回包，经主窗口的真实诊断信号路径更新当前动作就绪。
+  window.session().reply(
+      "current", {{"ok", true}, {"ready", false}, {"reason", "current_zero"}});
+  RequireRecovery(!confirm->isChecked() && !confirm->isEnabled() &&
+                      !execute->isEnabled() &&
+                      page->findChild<QLabel*>("dailyStageTitle")
+                          ->text()
+                          .contains("current_zero"),
+                  "fresh blocked readiness overrides the preparation snapshot");
+  window.session().reply("current",
+                         {{"ok", true}, {"ready", true}, {"reason", "ready"}});
+  RequireRecovery(confirm->isEnabled() && !confirm->isChecked() &&
+                      !execute->isEnabled() && executions == 1,
+                  "restored readiness still requires a new confirmation");
+  confirm->setChecked(true);
+  window.findChild<QPushButton*>("deviceRefresh")->click();
+  AwaitWorkbenchIdle(app, window);
+  RequireRecovery(
+      !manual->isChecked() && !confirm->isEnabled() && !execute->isEnabled(),
+      "a separate user refresh invalidates prior preparation");
+  manual->setChecked(true);
+  prepare->click();
+  AwaitWorkbenchIdle(app, window);
+  confirm->setChecked(true);
+  source->setCurrentIndex(
+      source->findData(int(SerialSession::Source::Replacement)));
+  AwaitWorkbenchIdle(app, window);
+  source->setCurrentIndex(
+      source->findData(int(SerialSession::Source::Calibrated)));
+  AwaitWorkbenchIdle(app, window);
+  RequireRecovery(!manual->isChecked() && !confirm->isChecked() &&
+                      !confirm->isEnabled() && !execute->isEnabled() &&
+                      executions == 1,
+                  "changing the connection source requires new preparation");
+  QObject::disconnect(executionConnection);
+}
 }  // namespace
 int main(int argc, char** argv) {
   QApplication app(argc, argv);
   QTemporaryDir root;
   QSettings settings(root.path() + "/settings.ini", QSettings::IniFormat);
   Workbench window(SerialSession::Source::Calibrated, settings);
+  window.resize(1280, 800);
+  window.show();
   window.session().refresh();
   QElapsedTimer timer;
   timer.start();
@@ -41,38 +205,64 @@ int main(int argc, char** argv) {
   } while (window.session().busy() && timer.elapsed() < 2000);
   RequireRecovery(!window.session().busy(),
                   "initial simulated diagnosis completes");
-  auto* panel = window.findChild<CommissioningPanel*>();
+  auto* navigation = window.findChild<QTabBar*>("pageNav");
   auto* page = window.findChild<HardwareGuidePage*>();
-  RequireRecovery(panel && page,
-                  "actual workbench contains both public modules");
-  panel->findChild<QLineEdit*>("commissioningAssembly")
-      ->setText("recovery-test");
-  panel->findChild<QLineEdit*>("commissioningDirectory")->setText(root.path());
-  auto* start = panel->findChild<QPushButton*>("primary");
-  RequireRecovery(start && start->isEnabled(),
-                  "commissioning initially available");
+  auto* details = window.findChild<QDialog*>("deviceStatusDialog");
+  auto* start = window.findChild<QPushButton*>("deviceReadRam");
+  const auto* summary = window.findChild<QLabel*>("deviceStatusSummary");
+  const auto* body = window.findChild<QFrame*>("dailyBody");
+  const auto* equipment = window.findChild<QFrame*>("dailyEquipment");
+  const auto* currentGoal = window.findChild<QPushButton*>("dailyGoalCurrent");
+  const auto* positionGoal = window.findChild<QPushButton*>("dailyGoalPosition");
+  const auto* execute = window.findChild<QPushButton*>("dailyExecute");
+  RequireRecovery(body && equipment && currentGoal && positionGoal && execute && execute->isVisible() &&
+                      std::abs(currentGoal->width() - positionGoal->width()) <= 1 &&
+                      std::abs(3 * equipment->width() - body->width()) < 8 &&
+                      window.rect().contains(execute->mapTo(&window, execute->rect().bottomRight())),
+                  "equal goal cards, 2:1 task layout and execution control must fit the desktop home page");
+  RequireRecovery(navigation && navigation->count() == 3 &&
+                      navigation->tabText(0) == QStringLiteral("设备调试") &&
+                      page && details && start && start->isEnabled() &&
+                      summary->text().contains("373433"),
+                  "device page unifies current readback and guide");
+  window.findChild<QPushButton*>("deviceStatusDetails")->click();
+  RequireRecovery(details->isVisible() &&
+                      details->findChild<QTableWidget*>()->rowCount() == 7,
+                  "status details expose the seven firmware actions");
+  start->click();
+  timer.restart();
+  auto* ram = details->findChild<QPlainTextEdit*>("deviceRamReadback");
+  while ((!start->isEnabled() || ram->isHidden()) && timer.elapsed() < 2000)
+    app.processEvents();
+  const auto snapshot =
+      QJsonDocument::fromJson(ram->toPlainText().toUtf8()).object();
+  RequireRecovery(snapshot["source"] == "simulation" &&
+                      snapshot["parameters"].toObject().size() == 64 &&
+                      snapshot["tables"]
+                              .toObject()["encoder_correction"]
+                              .toArray()
+                              .size() == 256 &&
+                      !page->session(),
+                  "read-only RAM inspection returns the complete model without "
+                  "starting a trial");
+  details->findChild<QPushButton*>("guideReasonNavigation")->click();
+  RequireRecovery(!details->isVisible() &&
+                      page->selectedTask() == "current.step" &&
+                      !page->session(),
+                  "inspecting a ready action opens the same task without "
+                  "creating evidence");
 
   guide::Context context;
   context.simulation = true;
   context.board_id = "external-recovery-fixture";
-  context.uid = "00112233445566778899aabb";
-  context.firmware = "manual-recovery-fixture";
+  context.uid = "002900343147501832373433";
+  context.firmware = "simulation-only";
   context.pcb_revision = "fixture-pcb";
   context.assembly = {{"motor", "fixture"}};
   context.supply = {{"source", "fixture"}};
   context.mechanical = {{"fixture", "phases-open"}};
-  for (const auto& key : QStringList{
-           "bus_voltage_v", "current_limit_a", "trip_current_a", "pole_pairs",
-           "calibration_voltage_v", "calibration_current_a",
-           "calibration_resistance_target_a",
-           "calibration_resistance_max_beta_ratio", "calibration_settle_s",
-           "calibration_speed_turns_s", "torque_constant_nm_per_a",
-           "torque_limit_nm", "velocity_limit_turns_s", "position_kp"})
-    context.parameters[key] = 1;
-  context.parameters["bus_voltage_v"] = 24;
-  context.parameters["current_limit_a"] = 2;
-  context.parameters["trip_current_a"] = 4;
-  context.parameters["pwm_hz"] = 20000;
+  context.parameters =
+      window.session().simulatedSnapshot()["parameters"].toObject();
   const QJsonObject approval{{"approved", true},
                              {"source", "external-fixture"},
                              {"version", "test-only"},
@@ -124,7 +314,8 @@ int main(int argc, char** argv) {
   RequireRecovery(page->openSession(directory, &error),
                   "open actual unknown execution in GUI");
   window.showHardwareGuide(false);
-  RequireRecovery(!start->isEnabled(), "unknown output disables commissioning");
+  RequireRecovery(!start->isEnabled(),
+                  "unknown output disables unrelated RAM inspection");
   guide::Session alternative(catalog);
   const auto alternativeDirectory = root.path() + "/same-board-alternative";
   RequireRecovery(alternative.create(alternativeDirectory, context, &error),
@@ -160,14 +351,17 @@ int main(int argc, char** argv) {
                       page->session()->evaluate("pwm.single-duty").state ==
                           guide::State::Unknown,
                   "recovery preserves the unknown historical verdict");
+  timer.restart();
+  while (window.session().busy() && timer.elapsed() < 2000) app.processEvents();
   RequireRecovery(
       start->isEnabled(),
-      "successful recovery must restore commissioning without rerunning PWM");
+      "successful recovery restores RAM inspection without rerunning PWM");
   window.findChild<QTabBar*>("pageNav")->setCurrentIndex(0);
   RequireRecovery(start->isEnabled(),
-                  "returning to diagnosis retains recovered controls");
+                  "returning to device page retains recovered controls");
   RequireRecovery(page->createSession(replacementDirectory, context, &error) &&
                       page->openSession(alternativeDirectory, &error),
                   "explicit recovery permits deliberate session replacement");
+  CheckDailyPreparation(app, window, root.path() + "/daily-handoff");
   return 0;
 }

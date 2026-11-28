@@ -1,5 +1,5 @@
 /** @file hardware_guide_page.cpp
- *  @brief 共用任务目录的准备、测量记录和单项请求，保留工程板图定位动画。
+ *  @brief 共用任务目录的准备、测量记录和单项请求，复用工程板图静态定位。
  */
 
 #include "hardware_guide_page.hpp"
@@ -15,7 +15,6 @@
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QGroupBox>
-#include <QHideEvent>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -24,17 +23,16 @@
 #include <QLineEdit>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QScrollArea>
-#include <QShowEvent>
 #include <QSignalBlocker>
 #include <QStackedWidget>
 #include <QStyle>
 #include <QToolButton>
 #include <QTreeWidget>
-#include <QVariantAnimation>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -44,13 +42,11 @@
 
 #include "appearance/appearance.hpp"
 #include "guide_catalog.hpp"
+#include "guide_daily_panel.hpp"
 #include "guide_execution_limits.hpp"
-
-#ifdef Q_OS_WIN
-#include <qt_windows.h>
-
-#include <QGuiApplication>
-#endif
+#include "guide_firmware_identity.hpp"
+#include "guide_library_panel.hpp"
+#include "guide_measurement_labels.hpp"
 
 using namespace Qt::StringLiterals;
 
@@ -81,27 +77,12 @@ struct Scene {
   bool precise = true;
 };
 
-struct Interval {
-  double start;
-  double end;
-
-  double progress(double position) const {
-    const double t = std::clamp((position - start) / (end - start), 0.0, 1.0);
-    return t * t * (3.0 - 2.0 * t);
-  }
-};
-
 struct Guide {
   QString notice;
   std::array<Face, 2> faces;
   QList<Scene> scenes;
-  int duration_ms;
+  QMap<QString, QRectF> local_views;
   double padding;
-  double highlight_end;
-  double locate_end;
-  Interval zoom;
-  Interval black;
-  Interval red;
 };
 
 Probe ReadProbe(const QJsonObject& object, const QJsonObject& map,
@@ -144,6 +125,13 @@ QString LoadGuide(Guide& guide) {
   }
   guide.notice = json.value(u"notice"_s).toString();
   const auto board = json.value(u"board"_s).toObject();
+  const auto viewports = board.value(u"local_view_px"_s).toObject();
+  for (auto it = viewports.begin(); it != viewports.end(); ++it) {
+    const auto box = it.value().toArray();
+    if (box.size() == 4)
+      guide.local_views.insert(it.key(), QRectF(box[0].toDouble(), box[1].toDouble(),
+                                                box[2].toDouble(), box[3].toDouble()));
+  }
   QFile map_file(kResourceRoot + board.value(u"component_map"_s).toString());
   if (guide.notice.isEmpty() || !map_file.open(QIODevice::ReadOnly)) {
     return u"缺少板图来源说明或元件对应表。"_s;
@@ -169,28 +157,11 @@ QString LoadGuide(Guide& guide) {
     }
   }
 
-  const auto animation = json.value(u"animation"_s).toObject();
-  const auto phases = animation.value(u"phases"_s).toObject();
-  auto phase = [&](const QString& key) {
-    return phases.value(key).toDouble(-1);
-  };
-  guide.duration_ms = animation.value(u"duration_ms"_s).toInt();
-  guide.padding = animation.value(u"focus_padding"_s).toDouble();
-  guide.highlight_end = phase(u"highlight_end"_s);
-  guide.locate_end = phase(u"locate_end"_s);
-  guide.zoom = {phase(u"zoom_start"_s), phase(u"zoom_end"_s)};
-  guide.black = {phase(u"black_start"_s), phase(u"black_end"_s)};
-  guide.red = {phase(u"red_start"_s), phase(u"red_end"_s)};
-  const bool monotonic_base =
-      0.0 < guide.highlight_end && guide.highlight_end <= guide.locate_end &&
-      guide.locate_end <= guide.zoom.start && guide.zoom.start < guide.zoom.end &&
-      guide.zoom.end <= guide.black.start && guide.black.start < guide.black.end &&
-      guide.black.end <= 1.0 &&
-      guide.black.start <= guide.red.start && guide.red.start < guide.red.end &&
-      guide.red.end <= 1.0;
-  if (guide.duration_ms <= 0 || guide.padding < 1 || !monotonic_base) {
-    return u"动画时序或局部留白无效。"_s;
-  }
+  guide.padding = json.value(u"animation"_s)
+                      .toObject()
+                      .value(u"focus_padding"_s)
+                      .toDouble();
+  if (guide.padding < 1) return u"板图局部留白无效。"_s;
 
   const auto scenes = json.value(u"tests"_s).toArray();
   for (const auto value : scenes) {
@@ -226,85 +197,50 @@ QString LoadGuide(Guide& guide) {
   return guide.scenes.isEmpty() ? u"内置配置没有测试项目。"_s : QString{};
 }
 
-struct Frame {
-  double outline = 1;
-  double zoom = 0;
-  double black = 0;
-  double red = 0;
-};
-
-// 整板与局部相机保持相同的视口宽高比，只需插值宽度和中心。
-QTransform BoardTransform(const QSizeF& view, const QRectF& board,
-                          const QRectF& roi, double padding, double zoom) {
-  const double aspect = view.width() / view.height();
-  const auto fit_width = [aspect](const QRectF& area) {
-    return std::max(area.width(), area.height() * aspect);
-  };
-  const double full_width = fit_width(board);
+QTransform BoardTransform(const QSizeF& view, const QRectF& area,
+                          double padding = 1) {
   const double scale =
-      view.width() /
-      (full_width + (padding * fit_width(roi) - full_width) * zoom);
-  const QPointF center =
-      board.center() + (roi.center() - board.center()) * zoom;
+      std::min(view.width() / area.width(), view.height() / area.height()) /
+      padding;
   return QTransform::fromTranslate(view.width() / 2, view.height() / 2)
       .scale(scale, scale)
-      .translate(-center.x(), -center.y());
+      .translate(-area.center().x(), -area.center().y());
+}
+
+void DrawRegion(QPainter& painter, const QRectF& rect, bool precise) {
+  const QColor border("#d97757");
+  painter.setPen(QPen(border, 1.5, precise ? Qt::SolidLine : Qt::DashLine));
+  painter.setBrush(QColor(217, 119, 87, 56));
+  painter.drawRect(rect);
 }
 
 void DrawProbe(QPainter& painter, const QSize& view, const QPointF& point,
-               const QString& label, double amount, bool red) {
-  if (amount == 0) {
-    return;
-  }
-  const QColor body(red ? "#e44843" : "#202a30");
-  const QColor ring(red ? "#ff9c93" : "#f6fbf8");
+               const QString& label, bool red) {
+  const QColor ink(red ? "#b93e36" : "#29312e");
+  const double scale = std::clamp(view.height() / 560.0, .35, .75);
+  const QPointF end = point + QPointF(point.x() < view.width() / 2.0 ? 104 : -104,
+                                      red ? -64 : 64) * scale;
+  const QSizeF box(200 * scale, 44 * scale);
+  const double left = std::clamp(end.x() - box.width() / 2.0, 2.0,
+                                 std::max(2.0, view.width() - box.width() - 2));
+  const double top = std::clamp(end.y() - (red ? box.height() : 0.0), 2.0,
+                                std::max(2.0, view.height() - box.height() - 2));
   painter.save();
-  painter.setOpacity(std::min(amount * 2.0, 1.0));
-  painter.setPen(QPen(ring, 2));
-  painter.setBrush(Qt::NoBrush);
-  painter.drawEllipse(point, 10, 10);
-  painter.setBrush(body);
-  painter.drawEllipse(point, 4, 4);
-
-  // 探针以逻辑像素进入画面，落位时尖端与原图焊盘的投影重合。
-  painter.save();
-  painter.translate(point + QPointF(58, red ? -68 : 68) * (1 - amount));
-  painter.rotate(red ? 38 : 136);
-  if (view.width() < 400) {
-    painter.scale(0.8, 0.8);
-  }
-  painter.setPen(QPen(QColor("#eef2f3"), 3.5, Qt::SolidLine, Qt::RoundCap));
-  painter.drawLine(QPointF(0, -29), QPointF(0, 0));
-  painter.setPen(QPen(ring, 1));
-  painter.drawRoundedRect(QRectF(-7, -91, 14, 64), 4, 4);
-  painter.drawRoundedRect(QRectF(-11, -36, 22, 8), 3, 3);
-  painter.setPen(QPen(body, 4, Qt::SolidLine, Qt::RoundCap));
-  painter.drawLine(QPointF(0, -98), QPointF(0, -92));
-  painter.restore();
-
-  if (amount > 0.62) {
-    const QString role = red ? u"红 · 测量端"_s : u"黑 · 参考端"_s;
-    const auto fm = painter.fontMetrics();
-    const int w =
-        std::max(fm.horizontalAdvance(role), fm.horizontalAdvance(label)) + 20;
-    const int h = fm.lineSpacing() * 2 + 10;
-    const double x = std::clamp(point.x() - w - 21, 8.0,
-                                std::max(8.0, view.width() - w - 8.0));
-    const double y = std::clamp(point.y() + (red ? -h - 11 : 12), 8.0,
-                                std::max(8.0, view.height() - h - 8.0));
-    const QRectF callout(x, y, w, h);
-    painter.setOpacity((amount - 0.62) / 0.38);
-    painter.setPen(QPen(ring, 1.5));
-    painter.drawLine(
-        point, QPointF(callout.right(), red ? callout.bottom() - 9 : y + 9));
-    painter.setPen(QPen(body, 1.2));
-    painter.setBrush(QColor("#fffefb"));
-    painter.drawRoundedRect(callout, 6, 6);
-    painter.setPen(QColor("#141413"));
-    painter.drawText(QPointF(x + 10, y + 5 + fm.ascent()), role);
-    painter.drawText(QPointF(x + 10, y + 5 + fm.ascent() + fm.lineSpacing()),
-                     label);
-  }
+  painter.setPen(QPen(Qt::white, 13 * scale, Qt::SolidLine, Qt::RoundCap));
+  painter.drawLine(point, end);
+  painter.setPen(QPen(ink, 7 * scale, Qt::SolidLine, Qt::RoundCap));
+  painter.drawLine(point, end);
+  painter.setPen(QPen(Qt::white, 3 * scale));
+  painter.setBrush(ink);
+  painter.drawEllipse(point, 8 * scale, 8 * scale);
+  const QRectF label_box(QPointF(left, top), box);
+  painter.setPen(QPen(ink, 2 * scale));
+  painter.setBrush(QColor("#fffefb"));
+  painter.drawRoundedRect(label_box, 4 * scale, 4 * scale);
+  auto font = painter.font();
+  font.setPixelSize(qRound(27 * scale));
+  painter.setFont(font);
+  painter.drawText(label_box, Qt::AlignCenter, label);
   painter.restore();
 }
 
@@ -319,10 +255,10 @@ class MinimapOverlay : public QWidget {
   }
 
   void setViewState(const QImage& image, const std::optional<QRectF>& roi,
-                    const QRectF& camera) {
+                    bool precise) {
     image_ = image;
     roi_ = roi;
-    camera_ = camera;
+    precise_ = precise;
     update();
   }
 
@@ -342,21 +278,9 @@ class MinimapOverlay : public QWidget {
     painter.fillRect(rect(), QColor("#f2f0e8"));
     if (!image_.isNull()) {
       const QRectF board(QPointF{}, image_.size());
-      const auto map = BoardTransform(size(), board, {}, 1.0, 0.0);
+      const auto map = BoardTransform(size(), board);
       painter.drawImage(map.mapRect(board), image_);
-      if (roi_) {
-        painter.setPen(QPen(QColor("#83e9f0"), 2));
-        painter.setBrush(QColor(131, 233, 240, 38));
-        painter.drawRect(map.mapRect(*roi_));
-      }
-      if (!camera_.isEmpty()) {
-        const auto cam = map.mapRect(camera_);
-        painter.setBrush(Qt::NoBrush);
-        painter.setPen(QPen(QColor("#fffefb"), 2.4));
-        painter.drawRect(cam);
-        painter.setPen(QPen(QColor("#141413"), 1.2));
-        painter.drawRect(cam);
-      }
+      if (roi_) DrawRegion(painter, map.mapRect(*roi_), precise_);
     }
     painter.setBrush(Qt::NoBrush);
     painter.setPen(QPen(border_, 1));
@@ -377,13 +301,13 @@ class MinimapOverlay : public QWidget {
   std::function<void()> on_toggle_;
   QImage image_;
   std::optional<QRectF> roi_;
-  QRectF camera_;
+  bool precise_ = false;
   QColor border_{"#c9c6b9"};
 };
 
 class BoardView : public QWidget {
  public:
-  explicit BoardView(double padding) : padding_(padding) {
+  explicit BoardView(const Guide& guide) : guide_(guide) {
     setProperty("guideCanvas", true);
     setAttribute(Qt::WA_StyledBackground);
     minimap_ = new MinimapOverlay([this] { toggleOverview(); }, this);
@@ -391,12 +315,12 @@ class BoardView : public QWidget {
     tag_->setObjectName(u"guideBoardTag"_s);
     tag_->setTextFormat(Qt::PlainText);
     tag_->setAttribute(Qt::WA_TransparentForMouseEvents);
-    zoom_out_ = new QPushButton(u"−"_s, this);
+    zoom_out_ = new QPushButton(u"查看整板"_s, this);
     zoom_out_->setObjectName(u"guideZoomOut"_s);
     zoom_out_->setAccessibleName(u"整板视角"_s);
     zoom_out_->setToolTip(u"整板视角"_s);
     zoom_out_->setCheckable(true);
-    zoom_in_ = new QPushButton(u"+"_s, this);
+    zoom_in_ = new QPushButton(u"查看局部"_s, this);
     zoom_in_->setObjectName(u"guideZoomIn"_s);
     zoom_in_->setAccessibleName(u"局部视角"_s);
     zoom_in_->setToolTip(u"局部放大"_s);
@@ -408,8 +332,12 @@ class BoardView : public QWidget {
                      [this] { setOverview(false); });
   }
 
-  void setSkipCallback(std::function<void()> on_skip) {
-    on_skip_ = std::move(on_skip);
+  QWidget* minimap() const { return minimap_; }
+
+  void addToolbar(QHBoxLayout* row) {
+    row->addWidget(tag_, 1);
+    row->addWidget(zoom_out_);
+    row->addWidget(zoom_in_);
   }
 
   // 板图和场景均来自页面持有的只读 Guide，在使用期间不会替换。
@@ -420,13 +348,6 @@ class BoardView : public QWidget {
     wrong_face_ = wrong_face;
     tag_->setText(tag_text);
     tag_->setVisible(!tag_text.isEmpty());
-    layoutOverlays();
-    syncMinimap();
-    update();
-  }
-
-  void setFrame(Frame frame) {
-    frame_ = frame;
     syncMinimap();
     update();
   }
@@ -444,39 +365,19 @@ class BoardView : public QWidget {
   void toggleOverview() { setOverview(!overview_); }
 
   void setOverlayTheme(const AppearanceTheme& theme) {
-    const auto border = theme.panelMuted(QColor("#c9c6b9"));
-    tag_->setStyleSheet(
-        u"background: %1; color: %2; border: 1px solid %3; border-radius: 4px; padding: 3px 8px; font-size: 12px;"_s
-            .arg(theme.surface().name(), theme.panelText(theme.text()).name(),
-                 border.name()));
-    minimap_->setBorderColor(border);
-    layoutOverlays();
+    minimap_->setBorderColor(theme.panelMuted(QColor("#c9c6b9")));
   }
 
  protected:
-  void resizeEvent(QResizeEvent* event) override {
-    QWidget::resizeEvent(event);
-    layoutOverlays();
-    syncMinimap();
-  }
-
-  void mouseReleaseEvent(QMouseEvent* event) override {
-    if (event->button() == Qt::LeftButton && on_skip_) {
-      on_skip_();
-    }
-    QWidget::mouseReleaseEvent(event);
-  }
-
   void paintEvent(QPaintEvent*) override {
     if (image_.isNull() || size().isEmpty()) {
       return;
     }
     const QRectF board(QPointF{}, image_.size());
-    const double effective_zoom =
-        (overview_ || !scene_ || wrong_face_) ? 0.0 : frame_.zoom;
-    const auto map = BoardTransform(
-        size(), board, (scene_ && !wrong_face_) ? scene_->roi : QRectF(),
-        padding_, effective_zoom);
+    const bool local = !overview_ && scene_ && !wrong_face_;
+    const QRectF view = local ? guide_.local_views.value(scene_->id) : board;
+    const auto map = view.isEmpty() ? BoardTransform(size(), scene_->roi, guide_.padding)
+                                     : BoardTransform(size(), view);
     QPainter painter(this);
     painter.setRenderHints(QPainter::Antialiasing |
                            QPainter::SmoothPixmapTransform);
@@ -485,75 +386,42 @@ class BoardView : public QWidget {
       return;
     }
 
-    if (scene_->precise) {
-      painter.setOpacity(overview_ ? 1.0 : frame_.outline);
-      painter.setPen(QPen(QColor("#83e9f0"), 2));
-      painter.setBrush(QColor(128, 228, 237, 28));
-      painter.drawRoundedRect(map.mapRect(scene_->roi), 4, 4);
-      painter.setOpacity(1);
-      if (overview_) {
-        return;
+    DrawRegion(painter, map.mapRect(scene_->roi), scene_->precise);
+    if (!scene_->precise) return;
+    for (const auto* probe : {&scene_->black, &scene_->red}) {
+      const auto at = map.map(probe->point);
+      const bool red = probe == &scene_->red;
+      if (local) {
+        DrawProbe(painter, size(), at, probe->label, red);
+      } else {
+        painter.setPen(QPen(Qt::white, 1));
+        painter.setBrush(QColor(red ? "#e44843" : "#202a30"));
+        painter.drawEllipse(at, 3, 3);
       }
-      DrawProbe(painter, size(), map.map(scene_->black.point),
-                scene_->black.label, frame_.black, false);
-      DrawProbe(painter, size(), map.map(scene_->red.point), scene_->red.label,
-                frame_.red, true);
-      return;
     }
-
-    // 候选区域未完成实物接触点核对：仅绘制虚线定位框，绝不伪造红/黑探头。
-    painter.setOpacity(overview_ ? 0.92 : std::max(0.55, frame_.outline));
-    painter.setPen(QPen(QColor("#d97757"), 2.2, Qt::DashLine));
-    painter.setBrush(QColor(217, 119, 87, 30));
-    painter.drawRoundedRect(map.mapRect(scene_->roi), 5, 5);
   }
 
  private:
-  void layoutOverlays() {
-    if (size().isEmpty()) {
-      return;
-    }
-    const int pad = 10;
-    const int mini = std::clamp(qRound(std::min(width(), height()) * 0.23), 72, 108);
-    minimap_->setGeometry(pad, std::max(pad, height() - mini - pad), mini, mini);
-    tag_->adjustSize();
-    const int max_w = std::max(140, width() - 2 * pad);
-    tag_->setGeometry(pad, pad, std::min(tag_->sizeHint().width() + 2, max_w),
-                      tag_->sizeHint().height());
-    zoom_out_->setGeometry(width() - pad - 58, height() - pad - 26, 28, 24);
-    zoom_in_->setGeometry(width() - pad - 28, height() - pad - 26, 28, 24);
-  }
-
   void syncMinimap() {
-    if (image_.isNull() || size().isEmpty()) {
-      minimap_->setViewState(image_, std::nullopt, {});
-      return;
-    }
-    const QRectF board(QPointF{}, image_.size());
-    const double effective_zoom =
-        (overview_ || !scene_ || wrong_face_) ? 0.0 : frame_.zoom;
-    const auto map = BoardTransform(
-        size(), board, (scene_ && !wrong_face_) ? scene_->roi : QRectF(),
-        padding_, effective_zoom);
-    const QRectF visible =
-        map.inverted().mapRect(QRectF(QPointF{}, size())).intersected(board);
-    const std::optional<QRectF> roi =
-        (scene_ && !wrong_face_) ? std::optional<QRectF>(scene_->roi)
-                                  : std::nullopt;
-    minimap_->setViewState(image_, roi, visible);
+    const bool located = scene_ && !wrong_face_;
+    minimap_->setVisible(located && !overview_);
+    minimap_->setViewState(
+        image_, located ? std::optional<QRectF>(scene_->roi) : std::nullopt,
+        located && scene_->precise);
+    zoom_in_->setVisible(located && overview_);
+    zoom_out_->setVisible(located && !overview_);
+    setFixedHeight(overview_ ? 276 : 246);
   }
 
-  const double padding_;
+  const Guide& guide_;
   QImage image_;
   const Scene* scene_ = nullptr;
-  Frame frame_;
   bool overview_ = false;
   bool wrong_face_ = false;
   MinimapOverlay* minimap_ = nullptr;
   QLabel* tag_ = nullptr;
   QPushButton* zoom_out_ = nullptr;
   QPushButton* zoom_in_ = nullptr;
-  std::function<void()> on_skip_;
 };
 
 QLabel* Line(const QString& text, const QString& role = {}) {
@@ -569,26 +437,102 @@ QFrame* Card(const QString& role = u"card"_s) {
   return frame;
 }
 
-bool AnimationsEnabled(const QWidget& widget) {
-#ifdef Q_OS_WIN
-  // Fusion 不读取 Windows 的「动画效果」设置，需要直接检查系统首选项。
-  BOOL enabled = TRUE;
-  if (QGuiApplication::platformName() == u"windows"_s &&
-      SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0) &&
-      !enabled) {
-    return false;
+// 目录与详情的最小高度相差很大。仅让当前页参与滚动区的尺寸计算。
+class WorkspaceStack final : public QWidget {
+ public:
+  WorkspaceStack() : pages_(new QVBoxLayout(this)) {
+    pages_->setContentsMargins(0,0,0,0);
+    pages_->setSpacing(0);
   }
-#endif
-  return widget.style()->styleHint(QStyle::SH_Widget_Animation_Duration,
-                                   nullptr, &widget) > 0;
-}
-
-enum TreeRoles {
-  kTaskRole = Qt::UserRole,
-  kChildTaskRole = Qt::UserRole + 1,
-  kMeasurementRole = Qt::UserRole + 2,
-  kGroupRole = Qt::UserRole + 3,
+  QWidget* currentWidget() const { return current_; }
+  void addWidget(QWidget* page) {
+    pages_->addWidget(page);
+    if (!current_) current_ = page;
+    page->setVisible(page == current_);
+  }
+  void setCurrentIndex(int index) { setCurrentWidget(pages_->itemAt(index)->widget()); }
+  void setCurrentWidget(QWidget* page) {
+    if (current_ == page) return;
+    current_->hide();
+    current_ = page;
+    page->show();
+    updateGeometry();
+  }
+ private:
+  QVBoxLayout* pages_;
+  QWidget* current_ = nullptr;
 };
+
+QIcon SectionIcon(int index, const AppearanceTheme& theme) {
+  QIcon icon;
+  for (const bool checked : {false, true}) {
+    QPixmap pixmap(36, 36);
+    pixmap.setDevicePixelRatio(2);
+    pixmap.fill(Qt::transparent);
+    QPainter p(&pixmap);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.scale(.75, .75);
+    const auto ink = checked
+                         ? theme.semanticInk(theme.accent(), theme.background())
+                         : theme.panelMuted(QColor("#4d4c46"));
+    p.setPen(QPen(ink, 1.65, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    QPainterPath path;
+    switch (index) {
+      case 0:
+        p.drawEllipse(QPointF(5, 6), 2, 2);
+        p.drawEllipse(QPointF(19, 18), 2, 2);
+        path.moveTo(7, 6);
+        path.lineTo(15, 6);
+        path.cubicTo(21, 6, 21, 14, 15, 14);
+        path.lineTo(9, 14);
+        path.cubicTo(6, 14, 6, 18, 9, 18);
+        path.lineTo(17, 18);
+        break;
+      case 1:
+        path.moveTo(2, 12);
+        path.lineTo(7, 12);
+        path.lineTo(10, 4);
+        path.lineTo(14, 20);
+        path.lineTo(17, 12);
+        path.lineTo(22, 12);
+        break;
+      case 2:
+        path.moveTo(12, 3);
+        path.lineTo(4, 6);
+        path.lineTo(4, 12);
+        path.quadTo(4, 17, 12, 21);
+        path.quadTo(20, 17, 20, 12);
+        path.lineTo(20, 6);
+        path.closeSubpath();
+        path.moveTo(8, 12);
+        path.lineTo(11, 15);
+        path.lineTo(16, 9);
+        break;
+      case 3:
+        for (const QPoint pin :
+             {QPoint(13, 6), QPoint(7, 12), QPoint(17, 18)}) {
+          p.drawLine(3, pin.y(), pin.x() - 2, pin.y());
+          p.drawLine(pin.x() + 2, pin.y(), 21, pin.y());
+          p.drawEllipse(pin, 2, 2);
+        }
+        break;
+      default:
+        path.moveTo(3, 11);
+        path.cubicTo(4, -1, 23, 1, 21, 14);
+        path.cubicTo(20, 22, 11, 23, 6, 18);
+        path.moveTo(3, 6);
+        path.lineTo(3, 11);
+        path.lineTo(8, 11);
+        path.moveTo(12, 7);
+        path.lineTo(12, 12);
+        path.lineTo(15, 14);
+    }
+    p.drawPath(path);
+    p.end();
+    icon.addPixmap(pixmap, QIcon::Normal, checked ? QIcon::On : QIcon::Off);
+  }
+  return icon;
+}
 
 struct ParamSpec {
   const char16_t* key;
@@ -616,149 +560,152 @@ constexpr std::array<ParamSpec, 4> kPositionParams{{
     {u"position_kp", u"位置比例增益", u"N·m/turn"},
 }};
 
-struct PowerMeasureMeta {
-  const char16_t* id;
-  const char16_t* label;
-  const char16_t* tokens;
-  bool in_vgs_group;
-};
-
-constexpr std::array<PowerMeasureMeta, 13> kPowerMeta{{
-    {u"dcbus", u"DCBUS 母线电压", u"DCBUS PGND C1 MT2492", false},
-    {u"5v", u"5V 供电", u"5V GND C20 U20", false},
-    {u"vcc", u"VCC 数字供电", u"VCC GND C27 U3 3.3V", false},
-    {u"vcca", u"VCCA 模拟供电", u"VCCA GND C21 U7 VDDA VREF+", false},
-    {u"vgs-supply", u"VGS 驱动电源", u"VGS GND C72 U20", false},
-    {u"static-current", u"静态母线电流", u"I_BUS 静态电流", false},
-    {u"vgs-low-a", u"A 相低侧 Vgs（Q10）", u"Q10 C47 D10 PGND 低侧 六路", true},
-    {u"vgs-low-b", u"B 相低侧 Vgs（Q11）", u"Q11 C43 D5 PGND 低侧 六路", true},
-    {u"vgs-low-c", u"C 相低侧 Vgs（Q12）", u"Q12 C29 D2 PGND 低侧 六路", true},
-    {u"vgs-high-a", u"A 相高侧 Vgs（Q7）", u"Q7 C45 D9 IC+ 高侧 六路", true},
-    {u"vgs-high-b", u"B 相高侧 Vgs（Q8）", u"Q8 C44 D8 IB+ 高侧 六路", true},
-    {u"vgs-high-c", u"C 相高侧 Vgs（Q9）", u"Q9 C28 D1 IA+ 高侧 六路", true},
-    {u"safe-end", u"断电与安全结束", u"断电 安全结束 OFF", false},
-}};
-
-const PowerMeasureMeta* FindPowerMeta(const QString& id) {
-  for (const auto& entry : kPowerMeta) {
-    if (id == QString::fromUtf16(entry.id)) {
-      return &entry;
-    }
-  }
-  return nullptr;
-}
+using guide::FindPowerMeta;
 }  // namespace
 
 struct HardwareGuidePage::Ui {
-  explicit Ui(HardwareGuidePage* page) : owner(page), animation(page) {}
+  enum class Section { Daily, Diagnose, Acceptance, Special, History };
+  Section section = Section::Daily;
+  bool acceptanceView() const { return section == Section::Acceptance; }
+  explicit Ui(HardwareGuidePage* page) : owner(page) {}
 
   void setup(QVBoxLayout* layout) {
-    // 顶部栏：保留工程真实来源声明、会话入口与场景/范围切换，避免窄窗横向裁切。
-    auto* top_row = new QHBoxLayout;
-    top_row->setSpacing(8);
-    top_row->addWidget(Line(u"硬件测试引导"_s, u"title"_s));
-    top_row->addStretch(1);
+    auto* nav = new QFrame;
+    nav->setObjectName(u"guideNavBar"_s);
+    nav->setFixedHeight(46);
+    auto* top_row = new QHBoxLayout(nav);
+    top_row->setContentsMargins(20, 0, 20, 0);
+    top_row->setSpacing(4);
+    tabs = new QButtonGroup(owner);
+    tabs->setObjectName(u"guideSections"_s);
+    const QStringList names{u"当前任务"_s, u"故障排查"_s, u"板型验收"_s,
+                            u"装配与算法"_s, u"本次记录"_s};
+    for (int i = 0; i < names.size(); ++i) {
+      if (i == 2) top_row->addStretch();
+      auto* button = new QPushButton(names[i]);
+      button->setProperty("workspaceNav", true);
+      button->setCheckable(true);
+      button->setIconSize(QSize(18, 18));
+      button->setIcon(SectionIcon(i, appearance));
+      tabs->addButton(button, i);
+      top_row->addWidget(button);
+    }
+    layout->addWidget(nav);
 
-    top_row->addWidget(Line(u"测试目的"_s, u"muted"_s));
     purpose = new QComboBox;
     purpose->setObjectName(u"guidePurpose"_s);
-    purpose->setAccessibleName(u"测试目的"_s);
-    purpose->addItem(u"首次上板"_s, u"bringup"_s);
-    purpose->addItem(u"测量指定信号"_s, u"signal"_s);
-    purpose->addItem(u"排查异常"_s, u"diagnose"_s);
-    purpose->addItem(u"继续上次测试"_s, u"resume"_s);
+    purpose->addItem(u"本板与当前装配"_s, u"bringup"_s);
     purpose->addItem(u"已验收板卡换机"_s, u"swap"_s);
-    top_row->addWidget(purpose);
-
-    scope = new QComboBox;
-    scope->setObjectName(u"guideScope"_s);
-    scope->addItem(u"基础调试"_s, u"bringup"_s);
-    scope->addItem(u"板型验收"_s, u"acceptance"_s);
-    scope->addItem(u"算法调试"_s, u"algorithm"_s);
-    scope->addItem(u"全部任务"_s, QString{});
-    top_row->addWidget(scope);
-
-    session_dialog_button = new QPushButton(u"会话 / 工况…"_s);
-    session_dialog_button->setObjectName(u"guideSessionButton"_s);
-    top_row->addWidget(session_dialog_button);
-    layout->addLayout(top_row);
-
-    auto* source_note = Line(guide.notice, u"guideNotice"_s);
-    source_note->setWordWrap(true);
-    layout->addWidget(source_note);
-
-    session_status =
-        Line(u"尚未创建/打开会话；未知 UID 时填写人工 board_id。"_s,
-             u"guideSessionStatus"_s);
+    session_status = Line({}, u"guideSessionStatus"_s);
     session_status->setWordWrap(true);
+    session_status->hide();
     layout->addWidget(session_status);
-
-    entry_notice = Line({}, u"guideEntryNotice"_s);
-    entry_notice->setWordWrap(true);
-    layout->addWidget(entry_notice);
 
     unknown_banner = Card(u"guideBanner"_s);
     unknown_banner->setProperty("tone", u"danger"_s);
     auto* unknown_layout = new QHBoxLayout(unknown_banner);
-    unknown_layout->setContentsMargins(10, 6, 10, 6);
-    unknown_label = Line(
-        u"输出状态未知：请先切断台架独立主电源，再用新连接完成只读核对并人工确认恢复。"_s,
-        u"guideUnknownLabel"_s);
+    unknown_label =
+        Line(u"输出状态未知。独立断电后，使用新连接核对并人工恢复。"_s);
     unknown_label->setWordWrap(true);
     unknown_layout->addWidget(unknown_label, 1);
-    unknown_banner->setVisible(false);
+    auto* recover = new QPushButton(u"进入恢复核对"_s);
+    unknown_layout->addWidget(recover);
+    QObject::connect(recover, &QPushButton::clicked, owner,
+                     [this] { openDetail(u"link.identify"_s, {}); });
+    unknown_banner->hide();
     layout->addWidget(unknown_banner);
 
-    // 三栏主工作区：窄屏自动堆叠，宽屏 18 : 56 : 26。
+    workspace = new WorkspaceStack;
+    workspace->setObjectName(u"guideWorkspace"_s);
+    daily = new GuideDailyPanel(catalog);
+    workspace->addWidget(daily);
+    for (auto area : {GuideLibraryPanel::Area::Diagnose,
+                      GuideLibraryPanel::Area::Acceptance,
+                      GuideLibraryPanel::Area::Special}) {
+      auto* browser = new GuideLibraryPanel(catalog, area);
+      workspace->addWidget(browser);
+      QObject::connect(
+          browser, &GuideLibraryPanel::taskRequested, owner,
+          [this](const QString& id, const QString& m) { openDetail(id, m); });
+      QObject::connect(browser, &GuideLibraryPanel::statusRequested, owner,
+                       &HardwareGuidePage::statusDetailsRequested);
+    }
+    auto* history_page = new QWidget;
+    auto* history_layout = new QVBoxLayout(history_page);
+    history_layout->setContentsMargins(0, 0, 0, 0);
+    historyEmpty = Line(u"打开会话后可查看本次记录。"_s);
+    history_layout->addWidget(historyEmpty);
+    historyList = new QTreeWidget;
+    historyList->setObjectName(u"guideSessionHistory"_s);
+    historyList->setHeaderLabels({u"时间"_s, u"任务 / 测项"_s, u"记录"_s});
+    historyList->setRootIsDecorated(false);
+    historyList->setWordWrap(true);
+    history_layout->addWidget(historyList, 1);
+    auto* history_open = new QPushButton(u"打开对应测项"_s);
+    auto* history_actions = new QHBoxLayout;
+    auto* manage_history = new QPushButton(u"会话 / 工况…"_s);
+    QObject::connect(manage_history, &QPushButton::clicked, owner, &HardwareGuidePage::openSessionSettings);
+    history_actions->addWidget(manage_history);
+    history_actions->addStretch();
+    history_actions->addWidget(history_open);
+    history_layout->addLayout(history_actions);
+    auto inspectHistory = [this] {
+      const auto* item = historyList->currentItem();
+      if (item)
+        openDetail(item->data(0, Qt::UserRole).toString(),
+                   item->data(0, Qt::UserRole + 1).toString());
+    };
+    QObject::connect(history_open, &QPushButton::clicked, owner,
+                     inspectHistory);
+    QObject::connect(historyList, &QTreeWidget::itemActivated, owner,
+                     inspectHistory);
+    workspace->addWidget(history_page);
+    detailPage = new QWidget;
+    auto* detail_layout = new QVBoxLayout(detailPage);
+    detail_layout->setContentsMargins(0, 4, 0, 0);
+    detail_layout->setSpacing(16);
+    auto* back = new QPushButton(u"← 返回"_s);
+    back->setObjectName(u"guideBack"_s);
+    auto* detail_heading = new QHBoxLayout;
+    detail_heading->setSpacing(20);
+    detail_heading->addWidget(back, 0, Qt::AlignTop);
+    auto* title_col = new QVBoxLayout;
+    title_col->setSpacing(3);
+    region = Line({}, u"muted"_s);
+    region->setWordWrap(true);
+    task_title = Line({}, u"guideTaskTitle"_s);
+    task_title->setWordWrap(true);
+    title_col->addWidget(region);
+    title_col->addWidget(task_title);
+    detail_heading->addLayout(title_col, 1);
+    detail_layout->addLayout(detail_heading);
+    QObject::connect(back, &QPushButton::clicked, owner, [this] { goBack(); });
     columns = new QBoxLayout(QBoxLayout::LeftToRight);
     columns->setSpacing(12);
-    layout->addLayout(columns, 1);
-
-    // ==================== 左栏：任务目录与搜索（18） ====================
-    nav_panel = Card();
-    nav_panel->setObjectName(u"card"_s);
-    nav_panel->setMinimumWidth(190);
-    auto* nav_layout = new QVBoxLayout(nav_panel);
-    nav_layout->setContentsMargins(10, 10, 10, 10);
-    nav_layout->setSpacing(8);
-    search = new QLineEdit;
-    search->setObjectName(u"guideSignalSearch"_s);
-    search->setPlaceholderText(u"搜索信号 / 元件 (Q7) / ID"_s);
-    search->setClearButtonEnabled(true);
-    nav_layout->addWidget(search);
-
-    tasks = new QTreeWidget;
-    tasks->setObjectName(u"guideTasks"_s);
-    tasks->setHeaderHidden(true);
-    tasks->setIndentation(14);
-    tasks->setAccessibleName(u"测量任务目录"_s);
-    nav_layout->addWidget(tasks, 1);
-    columns->addWidget(nav_panel, 18);
+    detail_layout->addLayout(columns, 1);
+    workspace->addWidget(detailPage);
+    inset = new QVBoxLayout;
+    inset->setContentsMargins(34, 16, 48, 23);
+    inset->addWidget(workspace);
+    layout->addLayout(inset, 1);
 
     // ==================== 中栏：主舞台栈（PCB / RAM 参数 / 保存核对，56） ====================
     stage_panel = Card();
     stage_panel->setObjectName(u"card"_s);
     stage_panel->setMinimumWidth(340);
     auto* stage_layout = new QVBoxLayout(stage_panel);
-    stage_layout->setContentsMargins(12, 10, 12, 10);
-    stage_layout->setSpacing(8);
+    stage_layout->setContentsMargins(17, 15, 17, 15);
+    stage_layout->setSpacing(11);
 
-    auto* stage_header = new QHBoxLayout;
-    stage_header->setSpacing(8);
-    auto* title_col = new QVBoxLayout;
-    title_col->setSpacing(2);
-    task_title = Line({}, u"guideTaskTitle"_s);
-    task_title->setWordWrap(true);
-    region = Line({}, u"heading"_s);
-    title_col->addWidget(region);
-    title_col->addWidget(task_title);
-    stage_header->addLayout(title_col, 1);
-
+    method_heading = Line(u"本项检查"_s, u"heading"_s);
+    stage_layout->addWidget(method_heading);
     face = Line({}, u"guideActiveFace"_s);
-    stage_header->addWidget(face);
 
-    auto* face_row = new QHBoxLayout;
-    face_row->setSpacing(2);
+    face_controls = new QWidget;
+    auto* face_row = new QHBoxLayout(face_controls);
+    face_row->setContentsMargins(0, 0, 0, 0);
+    face_row->setSpacing(4);
+    face_row->addWidget(Line(u"参考图板面"_s));
     face_front = new QPushButton(u"正面"_s);
     face_front->setObjectName(u"guideFaceFront"_s);
     face_front->setCheckable(true);
@@ -771,9 +718,10 @@ struct HardwareGuidePage::Ui {
     face_front->setChecked(true);
     face_row->addWidget(face_front);
     face_row->addWidget(face_back);
-    stage_header->addLayout(face_row);
-    stage_layout->addLayout(stage_header);
+    face_row->addStretch();
 
+    measurement_label = Line(u"测项"_s);
+    stage_layout->addWidget(measurement_label);
     auto* measure_row = new QHBoxLayout;
     measure_row->setSpacing(6);
     measurements = new QComboBox;
@@ -782,19 +730,11 @@ struct HardwareGuidePage::Ui {
     measurements->setMinimumContentsLength(10);
     measure_row->addWidget(measurements, 1);
 
-    scene_group = new QButtonGroup(owner);
-    for (int i = 0; i < guide.scenes.size(); ++i) {
-      const auto& scene = guide.scenes[i];
-      auto* choice = new QPushButton(scene.title);
-      choice->setObjectName(u"guideTest-"_s + scene.id);
-      choice->setProperty("guideTest", true);
-      choice->setCheckable(true);
-      choice->setToolTip(
-          u"%1 · %2"_s.arg(guide.faces[scene.face].label, scene.region));
-      scene_group->addButton(choice, i);
-      measure_row->addWidget(choice);
-    }
-    scene_group->button(0)->setChecked(true);
+    reference_toggle = new QToolButton;
+    reference_toggle->setObjectName(u"guideReferenceToggle"_s);
+    reference_toggle->setText(u"查看参考板图"_s);
+    reference_toggle->setCheckable(true);
+    measure_row->addWidget(reference_toggle);
     stage_layout->addLayout(measure_row);
 
     stage_stack = new QStackedWidget;
@@ -805,54 +745,49 @@ struct HardwareGuidePage::Ui {
     auto* pcb_page = new QWidget;
     auto* pcb_layout = new QVBoxLayout(pcb_page);
     pcb_layout->setContentsMargins(0, 0, 0, 0);
-    pcb_layout->setSpacing(8);
+    pcb_layout->setSpacing(12);
 
-    detail = new BoardView(guide.padding);
+    detail = new BoardView(guide);
     detail->setObjectName(u"guideDetail"_s);
-    detail->setMinimumHeight(280);
+    detail->setFixedHeight(246);
     detail->setAccessibleName(u"板卡局部与探头位置"_s);
-    detail->setSkipCallback([this] {
-      if (animation.state() == QAbstractAnimation::Running) {
-        finish();
-      }
-    });
-    pcb_layout->addWidget(detail, 1);
+    task_context = Line({}, u"guideTaskContext"_s);
+    task_context->setWordWrap(true);
+    pcb_layout->addWidget(task_context);
+    measurement_description = Line({}, u"guideMeasurementDescription"_s);
+    measurement_description->setWordWrap(true);
+    pcb_layout->addWidget(measurement_description);
+    board_area = Card(u"guideBoardBox"_s);
+    auto* board_layout = new QVBoxLayout(board_area);
+    board_layout->setContentsMargins(0, 0, 0, 0);
+    auto* board_tools = new QHBoxLayout;
+    board_tools->setContentsMargins(8, 8, 8, 8);
+    detail->addToolbar(board_tools);
+    board_layout->addLayout(board_tools);
+    board_layout->setSpacing(0);
+    auto* board_row = new QHBoxLayout;
+    board_row->setSpacing(0);
+    board_layout->addLayout(board_row, 1);
+    board_row->addWidget(detail, 69);
+    board_row->addWidget(detail->minimap(), 31);
+    face->setParent(detail->minimap());
+    face->setAttribute(Qt::WA_TransparentForMouseEvents);
+    face->move(8, 4);
+    auto* board_notice = Line(
+        u"%1 / %2 工程板图 · 尚未实板核对"_s.arg(
+            catalog.pcb()["board"].toString(), catalog.pcb()["pcb"].toString()),
+        u"guideNotice"_s);
+    board_notice->setWordWrap(true);
+    board_layout->addWidget(board_notice);
+    pcb_layout->addWidget(board_area);
 
-    auto* controls = new QHBoxLayout;
-    controls->setSpacing(6);
-    phase = Line({}, u"guidePhase"_s);
-    status = Line({}, u"guideStatus"_s);
-    status->setWordWrap(true);
-    auto* replay = new QPushButton(u"重播"_s);
-    replay->setObjectName(u"guideReplay"_s);
-    auto* final_frame = new QPushButton(u"最终落点"_s);
-    final_frame->setObjectName(u"guideFinalFrame"_s);
-    auto* reduced_motion = new QCheckBox(u"关闭动画"_s);
-    reduced_motion->setObjectName(u"guideReducedMotion"_s);
-    toggle = new QPushButton(u"播放指引"_s);
-    toggle->setObjectName(u"guidePlayToggle"_s);
-    controls->addWidget(phase);
-    controls->addWidget(status, 1);
-    controls->addWidget(replay);
-    controls->addWidget(final_frame);
-    controls->addWidget(reduced_motion);
-    controls->addWidget(toggle);
-    pcb_layout->addLayout(controls);
-
-    auto* probe_box = Card(u"guideSubtleBox"_s);
-    auto* probe_box_layout = new QVBoxLayout(probe_box);
-    probe_box_layout->setContentsMargins(10, 8, 10, 8);
-    probe_box_layout->setSpacing(4);
     probe_details = Line({}, u"guideProbeDetails"_s);
     probe_details->setWordWrap(true);
     instructions = Line({}, u"guideInstructions"_s);
     instructions->setWordWrap(true);
-    task_context = Line({}, u"guideTaskContext"_s);
-    task_context->setWordWrap(true);
-    probe_box_layout->addWidget(probe_details);
-    probe_box_layout->addWidget(instructions);
-    probe_box_layout->addWidget(task_context);
-    pcb_layout->addWidget(probe_box);
+    pcb_layout->addWidget(probe_details);
+    pcb_layout->addWidget(instructions);
+    pcb_layout->addStretch(1);
     stage_stack->addWidget(pcb_page);
 
     // ----- 舞台 1：台架 / 校准 10 键与位置 4 键 RAM 编辑 -----
@@ -952,23 +887,20 @@ struct HardwareGuidePage::Ui {
     save_layout->addStretch();
     stage_stack->addWidget(save_page);
 
-    columns->addWidget(stage_panel, 56);
+    columns->addWidget(stage_panel, 135);
 
     // ==================== 右栏：四门控与紧凑操作面板（26） ====================
-    op_scroll = new QScrollArea;
-    op_scroll->setFrameShape(QFrame::NoFrame);
-    op_scroll->setWidgetResizable(true);
-    op_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     op_panel = Card();
     op_panel->setObjectName(u"card"_s);
     op_panel->setMinimumWidth(250);
     auto* op_layout = new QVBoxLayout(op_panel);
-    op_layout->setContentsMargins(10, 10, 10, 10);
+    op_layout->setContentsMargins(17, 15, 17, 15);
     op_layout->setSpacing(8);
 
     // 门控 1：人工准备声明（默认不勾选）
     auto* prep_row = new QHBoxLayout;
-    prep_row->addWidget(Line(u"操作与准入"_s, u"heading"_s));
+    operation_title = Line(u"操作与准入"_s, u"heading"_s);
+    prep_row->addWidget(operation_title);
     prep_row->addStretch();
     approval_badge = Line(u"批准未载入"_s, u"muted"_s);
     prep_row->addWidget(approval_badge);
@@ -992,7 +924,7 @@ struct HardwareGuidePage::Ui {
     inspect_button = new QPushButton(u"只读核对"_s);
     inspect_button->setObjectName(u"guideInspect"_s);
     operation_buttons.append(inspect_button);
-    auto* approval_trigger = new QPushButton(u"载入批准…"_s);
+    approval_trigger = new QPushButton(u"载入批准…"_s);
     approval_trigger->setObjectName(u"guideOpenApproval"_s);
     recovery_button = new QPushButton(u"核对后恢复"_s);
     recovery_button->setObjectName(u"guideRecover"_s);
@@ -1016,7 +948,7 @@ struct HardwareGuidePage::Ui {
     reading_row->setSpacing(6);
     auto* reading_input = new QLineEdit;
     reading_input->setObjectName(u"guideRecord-reading"_s);
-    reading_input->setPlaceholderText(u"人工读数（留空待补）"_s);
+    reading_input->setAccessibleName(u"测量读数"_s);
     record_fields.insert(u"reading"_s, reading_input);
     auto* unit_input = new QLineEdit;
     unit_input->setObjectName(u"guideRecord-unit"_s);
@@ -1025,7 +957,13 @@ struct HardwareGuidePage::Ui {
     record_fields.insert(u"unit"_s, unit_input);
     reading_row->addWidget(reading_input, 1);
     reading_row->addWidget(unit_input);
+    unit_input->setReadOnly(true);
+    reading_hint = Line({}, u"guideReadingRange"_s);
+    reading_hint->setWordWrap(true);
+    reading_label = Line({}, u"guideReadingLabel"_s);
+    op_layout->addWidget(reading_label);
     op_layout->addLayout(reading_row);
+    op_layout->addWidget(reading_hint);
 
     verdict = new QComboBox;
     verdict->setObjectName(u"guideVerdict"_s);
@@ -1082,7 +1020,7 @@ struct HardwareGuidePage::Ui {
 
     auto* secondary_row = new QHBoxLayout;
     secondary_row->setSpacing(6);
-    auto* detail_button = new QPushButton(u"附件与详细字段…"_s);
+    detail_button = new QPushButton(u"附件与详细字段…"_s);
     detail_button->setObjectName(u"guideEvidenceDetails"_s);
     waves_button = new QPushButton(u"打开录波"_s);
     waves_button->setObjectName(u"guideWaves"_s);
@@ -1091,57 +1029,232 @@ struct HardwareGuidePage::Ui {
     secondary_row->addWidget(waves_button);
     op_layout->addLayout(secondary_row);
 
+    history_toggle = new QToolButton;
+    history_toggle->setObjectName(u"guideReadingHistoryToggle"_s);
+    history_toggle->setCheckable(true);
+    op_layout->addWidget(history_toggle, 0, Qt::AlignLeft);
     history = new QPlainTextEdit;
     history->setReadOnly(true);
     history->setObjectName(u"guideHistory"_s);
     history->setMinimumHeight(88);
     history->setPlaceholderText(u"按次追加的历史记录（只读）"_s);
     op_layout->addWidget(history, 1);
+    quick_spacer = new QWidget;
+    op_layout->addWidget(quick_spacer, 1);
+    QObject::connect(history_toggle, &QToolButton::toggled, owner, [this] {
+      history->setVisible(!quickReading() || history_toggle->isChecked());
+    });
 
-    op_scroll->setWidget(op_panel);
-    columns->addWidget(op_scroll, 26);
+    columns->addWidget(op_panel, 100);
 
     setupDialogs(approval_trigger, detail_button);
-    connectControls(replay, final_frame, reduced_motion, face_group);
-    reloadTasks();
-    selectPowerInitial();
+    connectControls(face_group);
+    connectWorkspace();
+    chooseTask(u"power.first-dcbus"_s);
+    measurements->setCurrentIndex(measurements->findData(u"vcc"_s));
+    showSection(Section::Daily);
   }
 
-  void selectPowerInitial() {
-    for (int i = 0; i < tasks->topLevelItemCount(); ++i) {
-      auto* item = tasks->topLevelItem(i);
-      if (item->data(0, kTaskRole).toString() != u"power.first-dcbus"_s)
-        continue;
-      {
-        const QSignalBlocker tasks_blocker(tasks);
-        tasks->setCurrentItem(item);
-      }
-      chooseTask(u"power.first-dcbus"_s);
-      const int vcc_index = measurements->findData(u"vcc"_s);
-      if (vcc_index >= 0) {
-        const QSignalBlocker m_blocker(measurements);
-        measurements->setCurrentIndex(vcc_index);
-      }
-      chooseMeasurement();
-      break;
+  bool selectNode(const QString& id, const QString& measurement) {
+    const auto* task = catalog.task(id);
+    if (!task || busy) return false;
+    if (!measurement.isEmpty() &&
+        std::none_of(task->measurements.cbegin(), task->measurements.cend(),
+                     [&](const auto& m) { return m.id == measurement; }))
+      return false;
+    if (id != current_task) chooseTask(id);
+    if (!measurement.isEmpty())
+      measurements->setCurrentIndex(measurements->findData(measurement));
+    return true;
+  }
+
+  bool openDetail(const QString& id, const QString& measurement) {
+    if (!selectNode(id, measurement)) return false;
+    workspace->setCurrentWidget(detailPage);
+    refreshWorkflow();
+    return true;
+  }
+
+  void goBack() {
+    if (busy) return;
+    const bool reopenStatus = returnToStatus;
+    const QString oldTask = returnTask;
+    const QString oldMeasurement = returnMeasurement;
+    showSection(section);
+    if (reopenStatus) {
+      if (!oldTask.isEmpty()) openDetail(oldTask, oldMeasurement);
+      emit owner->statusDetailsRequested();
     }
-    select(0);
-    started = false;
+  }
+
+  void refreshHistory() {
+    historyList->clear();
+    historyEmpty->setText(!session ? u"打开会话后可查看本次记录。"_s
+                                   : u"本次会话还没有任务记录。"_s);
+    historyEmpty->setVisible(!session || session->attempts().isEmpty());
+    if (!session) return;
+    for (auto it = session->attempts().crbegin();
+         it != session->attempts().crend(); ++it) {
+      const auto& attempt = *it;
+      const auto* task = catalog.task(attempt.task_id);
+      auto append = [&](const QString& m, const QDateTime& when,
+                        const QString& result) {
+        const auto title = task ? task->title : attempt.task_id;
+        auto* row = new QTreeWidgetItem(
+            historyList, {when.toLocalTime().toString(u"MM-dd hh:mm:ss"_s),
+                          title + u" · "_s + m, result});
+        row->setData(0, Qt::UserRole, attempt.task_id);
+        row->setData(0, Qt::UserRole + 1, m);
+        row->setToolTip(2, result);
+      };
+      if (attempt.evidence.isEmpty()) {
+        append(attempt.measurement_id, attempt.started_utc,
+               attempt.terminal ? attempt.execution.messages.join(u"；"_s)
+                                : u"尚无终态"_s);
+      } else
+        for (auto ev = attempt.evidence.crbegin();
+             ev != attempt.evidence.crend(); ++ev) {
+          const auto value =
+              ev->reading ? QString::number(*ev->reading) + u" "_s + ev->unit
+                          : QString{};
+          append(ev->measurement_id, ev->utc,
+                 QStringList{value, ev->source, ev->verdict, ev->note}
+                     .join(u"  "_s)
+                     .trimmed());
+        }
+    }
+    historyList->resizeColumnToContents(0);
+    historyList->resizeColumnToContents(1);
+  }
+
+  void refreshDaily() {
+    QJsonObject snapshot = deviceReadback;
+    if (!prepared_task.isEmpty()) {
+      for (auto it = preparation.readback.begin();
+           it != preparation.readback.end(); ++it)
+        snapshot.insert(it.key(), it.value());
+    }
+    // 单项准备保留参数快照，动作就绪以随后诊断的当前读回为准。
+    if (!deviceReadback.value(u"readiness"_s).toObject().isEmpty())
+      snapshot.insert(u"readiness"_s, deviceReadback.value(u"readiness"_s));
+    daily->setState(session.get(), connection_available, connection_simulation,
+                    busy, session && session->outputUnknown(), prepared_task,
+                    snapshot);
+  }
+
+  void refreshSection() {
+    if (auto* browser =
+            qobject_cast<GuideLibraryPanel*>(workspace->currentWidget()))
+      browser->setSession(session.get());
+    else if (section == Section::History &&
+             workspace->currentWidget() != detailPage)
+      refreshHistory();
+  }
+
+  void showSection(Section next) {
+    section = next;
+    returnToStatus = false;
+    returnTask.clear();
+    returnMeasurement.clear();
+    workspace->setCurrentIndex(static_cast<int>(next));
+    tabs->button(static_cast<int>(next))->setChecked(true);
+    refreshSection();
+    refreshWorkflow();
+  }
+
+  void connectWorkspace() {
+    QObject::connect(tabs, &QButtonGroup::idClicked, owner, [this](int index) {
+      showSection(static_cast<Section>(index));
+    });
+    QObject::connect(daily, &GuideDailyPanel::sessionRequested, owner,
+                     &HardwareGuidePage::openSessionSettings);
+    QObject::connect(
+        daily, &GuideDailyPanel::taskRequested, owner,
+        [this](const QString& id, const QString& m) { openDetail(id, m); });
+    QObject::connect(
+        daily, &GuideDailyPanel::prepareRequested, owner,
+        [this](const QString& id, const QString& m, bool confirmed) {
+          QString error;
+          if (selectNode(id, m) &&
+              !owner->requestPreparation(confirmed, &error))
+            daily->showMessage(error);
+        });
+    QObject::connect(daily, &GuideDailyPanel::executeRequested, owner,
+                     [this](const QString& id, const QString& m,
+                            const QJsonObject& options, bool confirmed) {
+                       QString error;
+                       if (selectNode(id, m) &&
+                           !owner->requestExecution(options, confirmed, &error))
+                         daily->showMessage(error);
+                     });
+    QObject::connect(
+        daily, &GuideDailyPanel::verifyRequested, owner,
+        [this](const QString& attempt, bool reboot) {
+          QString error;
+          if (!owner->requestSaveVerification(attempt, reboot, &error))
+            daily->showMessage(error);
+        });
+    QObject::connect(daily, &GuideDailyPanel::waveRequested, owner,
+                     [this] { emit owner->waveRequested({}, {}); });
+    QObject::connect(daily, &GuideDailyPanel::cancelRequested, owner,
+                     &HardwareGuidePage::cancelRequested);
+  }
+
+  void displayContext(const guide::Context& context) {
+    boardId->setText(context.board_id);
+    pcbRevision->setText(context.pcb_revision);
+    motorName->setText(context.assembly.value("motor").toString());
+    sourceMode->setCurrentIndex(context.simulation ? 1 : 0);
+    auto extra = guide::contextJson(context);
+    for (const auto* key :
+         {"board_id", "pcb_revision", "simulation", "parameters", "approvals"})
+      extra.remove(key);
+    auto assembly = context.assembly;
+    assembly.remove("motor");
+    extra.insert("assembly", assembly);
+    context_editor->setPlainText(jsonText(extra));
+    contextIdentity->setText(context.uid.isEmpty()
+                                 ? u"未读到 UID，可用人工板卡标识建会话。"_s
+                                 : u"板卡 UID　%1"_s.arg(context.uid));
+    contextError->clear();
   }
 
   void setupDialogs(QPushButton* approval_trigger, QPushButton* detail_button) {
     // 拥有于 owner 的次级弹窗：保证测试 findChild 始终可访问所有合规字段。
     context_dialog = new QDialog(owner);
     context_dialog->setWindowTitle(u"会话身份、人工工况与维护者批准"_s);
-    context_dialog->resize(560, 440);
+    context_dialog->resize(620, 420);
     auto* ctx_layout = new QVBoxLayout(context_dialog);
-    ctx_layout->addWidget(Line(
-        u"人工上下文 JSON：board_id / pcb_revision / firmware / assembly / supply / mechanical / 仪器配置。批准另载入，参数由设备读回。"_s));
+    auto* modeRow = new QFormLayout;
+    sourceMode = new QComboBox;
+    sourceMode->addItems({u"实板测量"_s, u"模拟演练"_s});
+    boardId = new QLineEdit;
+    pcbRevision = new QLineEdit;
+    motorName = new QLineEdit;
+    boardId->setObjectName(u"guideBoardId"_s);
+    boardId->setPlaceholderText(u"有 UID 时可留空"_s);
+    contextIdentity = Line({}, u"muted"_s);
+    ctx_layout->addWidget(contextIdentity);
+    modeRow->addRow(u"数据来源"_s, sourceMode);
+    modeRow->addRow(u"板卡标识"_s, boardId);
+    modeRow->addRow(u"PCB 修订"_s, pcbRevision);
+    modeRow->addRow(u"电机 / 装配"_s, motorName);
+    modeRow->addRow(u"装配工况"_s, purpose);
+    ctx_layout->addLayout(modeRow);
+    auto* extra = new QToolButton;
+    extra->setText(u"供电、机械与其他工况（JSON）"_s);
+    extra->setCheckable(true);
+    ctx_layout->addWidget(extra, 0, Qt::AlignLeft);
     context_editor = new QPlainTextEdit(context_dialog);
     context_editor->setObjectName(u"guideContext"_s);
-    context_editor->setPlainText(
-        jsonText(::guide::contextJson(::guide::Context{})));
+    context_editor->hide();
+    QObject::connect(extra, &QToolButton::toggled, context_editor,
+                     &QWidget::setVisible);
     ctx_layout->addWidget(context_editor, 1);
+    contextError = Line({}, u"muted"_s);
+    contextError->setWordWrap(true);
+    ctx_layout->addWidget(contextError);
+    displayContext({});
     auto* ctx_btns = new QHBoxLayout;
     auto addDlgBtn = [&](QHBoxLayout* row, QDialog* dlg, const QString& text,
                          const QString& name, auto callback) {
@@ -1152,26 +1265,40 @@ struct HardwareGuidePage::Ui {
       QObject::connect(button, &QPushButton::clicked, owner, callback);
       return button;
     };
-    const auto editContext = [this]() {
+    const auto editContext = [this](bool updating) {
       const auto doc =
           QJsonDocument::fromJson(context_editor->toPlainText().toUtf8());
       if (!doc.isObject()) throw std::runtime_error("上下文必须是 JSON 对象");
-      auto value = ::guide::parseContext(doc.object());
-      value.approvals = session ? session->context().approvals : QJsonObject{};
-      value.parameters =
-          session ? session->context().parameters : QJsonObject{};
-      return value;
+      auto object = doc.object();
+      object["board_id"] = boardId->text().trimmed();
+      object["pcb_revision"] = pcbRevision->text().trimmed();
+      object["simulation"] = sourceMode->currentIndex() == 1;
+      if (object.contains("assembly") && !object.value("assembly").isObject())
+        throw std::runtime_error("assembly 须为 JSON 对象");
+      auto assembly = object.value("assembly").toObject();
+      if (!motorName->text().trimmed().isEmpty())
+        assembly["motor"] = motorName->text().trimmed();
+      object["assembly"] = assembly;
+      object["approvals"] =
+          updating && session ? session->context().approvals : QJsonObject{};
+      object["parameters"] =
+          updating && session ? session->context().parameters : QJsonObject{};
+      return ::guide::parseContext(object);
     };
     addDlgBtn(
         ctx_btns, context_dialog, u"创建会话"_s, u"guideCreate"_s,
         [this, editContext] {
           try {
-            const auto context = editContext();
+            const auto context = editContext(false);
             const auto dir =
                 QFileDialog::getExistingDirectory(owner, u"选择新会话目录"_s);
             QString error;
-            if (!dir.isEmpty() && !owner->createSession(dir, context, &error))
-              showError(error);
+            if (!dir.isEmpty()) {
+              if (owner->createSession(dir, context, &error))
+                context_dialog->accept();
+              else
+                showError(error);
+            }
           } catch (const std::exception& error) {
             showError(QString::fromUtf8(error.what()));
           }
@@ -1181,15 +1308,21 @@ struct HardwareGuidePage::Ui {
                 const auto dir = QFileDialog::getExistingDirectory(
                     owner, u"选择 session.json 所在目录"_s);
                 QString error;
-                if (!dir.isEmpty() && !owner->openSession(dir, &error))
-                  showError(error);
+                if (!dir.isEmpty()) {
+                  if (owner->openSession(dir, &error))
+                    context_dialog->accept();
+                  else
+                    showError(error);
+                }
               });
     addDlgBtn(
         ctx_btns, context_dialog, u"更新人工工况"_s, u"guideUpdateContext"_s,
         [this, editContext] {
           try {
             QString error;
-            if (!owner->updateSessionContext(editContext(), &error))
+            if (owner->updateSessionContext(editContext(true), &error))
+              context_dialog->accept();
+            else
               showError(error);
           } catch (const std::exception& error) {
             showError(QString::fromUtf8(error.what()));
@@ -1209,10 +1342,30 @@ struct HardwareGuidePage::Ui {
     evidence_dialog = new QDialog(owner);
     evidence_dialog->setWindowTitle(u"判据详情、证据附件与单项选项"_s);
     evidence_dialog->resize(560, 580);
-    auto* ev_layout = new QVBoxLayout(evidence_dialog);
+    auto* dialog_layout = new QVBoxLayout(evidence_dialog);
+    auto* scroll = new QScrollArea;
+    scroll->setWidgetResizable(true);
+    auto* body = new QWidget;
+    auto* ev_layout = new QVBoxLayout(body);
+    scroll->setWidget(body);
+    dialog_layout->addWidget(scroll);
+    ev_layout->addWidget(face_controls);
+    auto* conditions = new QToolButton;
+    conditions->setText(u"显示判据、准入与依赖详情"_s);
+    conditions->setCheckable(true);
+    ev_layout->addWidget(conditions, 0, Qt::AlignLeft);
+    dependency_detail = Line({}, u"guideDependencyDetails"_s);
+    dependency_detail->setWordWrap(true);
+    dependency_detail->hide();
+    ev_layout->addWidget(dependency_detail);
+    QObject::connect(conditions, &QToolButton::toggled, dependency_detail,
+                     &QWidget::setVisible);
     criteria_text = Line({}, u"guideCriteria"_s);
     criteria_text->setWordWrap(true);
+    criteria_text->hide();
     ev_layout->addWidget(criteria_text);
+    QObject::connect(conditions, &QToolButton::toggled, criteria_text,
+                     &QWidget::setVisible);
     auto* form = new QFormLayout;
     const QList<QPair<QString, QString>> secondary_fields{
         {u"instrument"_s, u"仪器 / 量程 / 带宽"_s},
@@ -1233,8 +1386,9 @@ struct HardwareGuidePage::Ui {
       form->addRow(field.second, input);
     }
     ev_layout->addLayout(form);
-    out_of_limit = new QCheckBox(
-        u"已实际观测越限（不因缺阈值掩盖失败）"_s, evidence_dialog);
+    out_of_limit = new QCheckBox(u"观察到异常（即使读数在范围内也判为失败）"_s,
+                                 evidence_dialog);
+    out_of_limit->setObjectName(u"guideObservedAnomaly"_s);
     out_of_limit->setChecked(false);
     ev_layout->addWidget(out_of_limit);
     ev_layout->addWidget(Line(
@@ -1246,13 +1400,8 @@ struct HardwareGuidePage::Ui {
     auto* close_ev = new QPushButton(u"关闭"_s, evidence_dialog);
     QObject::connect(close_ev, &QPushButton::clicked, evidence_dialog,
                      &QDialog::accept);
-    ev_layout->addWidget(close_ev, 0, Qt::AlignRight);
+    dialog_layout->addWidget(close_ev, 0, Qt::AlignRight);
 
-    QObject::connect(session_dialog_button, &QPushButton::clicked, owner,
-                     [this] {
-                       context_dialog->show();
-                       context_dialog->raise();
-                     });
     QObject::connect(approval_trigger, &QPushButton::clicked, owner,
                      [this] { load_approval_button->click(); });
     QObject::connect(detail_button, &QPushButton::clicked, owner, [this] {
@@ -1261,77 +1410,20 @@ struct HardwareGuidePage::Ui {
     });
   }
 
-  void connectControls(QPushButton* replay, QPushButton* final_frame,
-                       QCheckBox* reduced_motion, QButtonGroup* face_group) {
-    animation.setObjectName(u"guideAnimation"_s);
-    animation.setStartValue(0.0);
-    animation.setEndValue(1.0);
-    animation.setDuration(guide.duration_ms);
-    QObject::connect(
-        &animation, &QVariantAnimation::valueChanged, owner,
-        [this](const QVariant& value) { render(value.toDouble()); });
-    QObject::connect(&animation, &QVariantAnimation::stateChanged, owner,
-                     [this] { updateToggle(); });
-    QObject::connect(scene_group, &QButtonGroup::idClicked, owner,
-                     [this](int index) {
-                       select(index);
-                       play();
-                     });
+  void connectControls(QButtonGroup* face_group) {
+    QObject::connect(reference_toggle, &QToolButton::toggled, owner,
+                     [this] { chooseMeasurement(); });
+    QObject::connect(record_fields[u"reading"_s], &QLineEdit::textChanged,
+                     owner, [this] { refreshReading(); });
     QObject::connect(face_group, &QButtonGroup::idClicked, owner,
                      [this](int face_idx) {
                        display_face = static_cast<size_t>(face_idx);
                        updateBoardScene();
                      });
-    QObject::connect(replay, &QPushButton::clicked, owner, [this] {
-      reset();
-      play();
+    QObject::connect(purpose, &QComboBox::currentIndexChanged, owner, [this] {
+      clearPreparation();
+      refreshWorkflow();
     });
-    QObject::connect(final_frame, &QPushButton::clicked, owner,
-                     [this] { finish(); });
-    QObject::connect(reduced_motion, &QCheckBox::toggled, owner,
-                     [this](bool disabled) {
-                       animations_enabled = !disabled;
-                       if (disabled) finish();
-                     });
-    QObject::connect(toggle, &QPushButton::clicked, owner, [this] {
-      if (animation.state() == QAbstractAnimation::Running) {
-        animation.pause();
-      } else {
-        play();
-      }
-    });
-    QObject::connect(
-        tasks, &QTreeWidget::currentItemChanged, owner,
-        [this](QTreeWidgetItem* item) {
-          if (!item) return;
-          const auto top_id = item->data(0, kTaskRole).toString();
-          if (!top_id.isEmpty()) {
-            chooseTask(top_id);
-            return;
-          }
-          const auto child_task = item->data(0, kChildTaskRole).toString();
-          const auto meas_id = item->data(0, kMeasurementRole).toString();
-          const auto group_id = item->data(0, kGroupRole).toString();
-          if (child_task.isEmpty()) return;
-          chooseTask(child_task);
-          if (group_id == u"vgs6"_s) {
-            item->setExpanded(true);
-            return;
-          }
-          if (!meas_id.isEmpty()) {
-            const int idx = measurements->findData(meas_id);
-            if (idx >= 0) {
-              measurements->setCurrentIndex(idx);
-              chooseMeasurement();
-            }
-          }
-        });
-    QObject::connect(purpose, &QComboBox::currentIndexChanged, owner,
-                     [this] { reloadTasks(); });
-    QObject::connect(scope, &QComboBox::currentIndexChanged, owner,
-                     [this] { reloadTasks(); });
-    QObject::connect(search, &QLineEdit::textChanged, owner,
-                     [this] { reloadTasks(); });
     QObject::connect(measurements, &QComboBox::currentIndexChanged, owner,
                      [this] { chooseMeasurement(); });
     QObject::connect(inspect_button, &QPushButton::clicked, owner, [this] {
@@ -1397,21 +1489,23 @@ struct HardwareGuidePage::Ui {
     });
     QObject::connect(record_button, &QPushButton::clicked, owner, [this] {
       ::guide::EvidenceRecord record;
-      record.verdict = verdict->currentData().toString();
+      record.verdict =
+          quickReading() ? u"pending"_s : verdict->currentData().toString();
       record.instrument = record_fields[u"instrument"_s]->text();
       record.probe = record_fields[u"probe"_s]->text();
       record.point = record_fields[u"point"_s]->text();
       record.reference = record_fields[u"reference"_s]->text();
       record.unit = record_fields[u"unit"_s]->text();
       record.note = record_fields[u"note"_s]->text();
-      record.attempt_id = record_fields[u"attempt"_s]->text();
+      if (!quickReading())
+        record.attempt_id = record_fields[u"attempt"_s]->text();
       record.attachments = record_fields[u"attachments"_s]->text().split(
           u';', Qt::SkipEmptyParts);
       record.events =
           record_fields[u"events"_s]->text().split(u';', Qt::SkipEmptyParts);
       record.related_attempts = record_fields[u"related"_s]->text().split(
           u';', Qt::SkipEmptyParts);
-      record.stop_confirmed = stop_confirmed->isChecked();
+      record.stop_confirmed = !quickReading() && stop_confirmed->isChecked();
       record.observed_out_of_limit = out_of_limit->isChecked();
       const auto readNumber = [this](const QString& key,
                                      std::optional<double>& value) {
@@ -1437,8 +1531,29 @@ struct HardwareGuidePage::Ui {
         }
         record.dropped_samples = n;
       }
+      QString result;
+      if (quickReading()) {
+        if (!record.reading && !(record.observed_out_of_limit &&
+                                 (!record.note.trimmed().isEmpty() ||
+                                  !record.attachments.isEmpty()))) {
+          showError(u"请填写读数，或补充无法测量的异常说明。"_s);
+          return;
+        }
+        result = record.observed_out_of_limit ? u"人工观察到异常"_s
+                                              : reading_hint->text();
+        if (!record.note.isEmpty()) record.note += u" · "_s;
+        record.note += result;
+      }
       QString error;
-      if (!owner->recordMeasurement(record, &error)) showError(error);
+      if (!owner->recordMeasurement(record, &error)) {
+        showError(error);
+        return;
+      }
+      if (quickReading()) {
+        resetEvidenceFields();
+        session_status->setText(
+            u"已记录 %1 · %2"_s.arg(task_title->text(), result));
+      }
     });
     QObject::connect(waves_button, &QPushButton::clicked, owner, [this] {
       const auto baseline =
@@ -1450,219 +1565,59 @@ struct HardwareGuidePage::Ui {
     });
   }
 
-  QString measurementPrefix(const QString& task_id, const QString& m_id) const {
-    if (!session) return u"○"_s;
-    bool has_evidence = false;
-    for (const auto& attempt : session->attempts()) {
-      if (attempt.task_id != task_id) continue;
-      for (const auto& ev : attempt.evidence) {
-        if (ev.measurement_id == m_id) {
-          has_evidence = true;
-          break;
-        }
-      }
-      if (has_evidence) break;
-    }
-    const auto st = session->evaluateMeasurement(task_id, m_id).state;
-    if (st == ::guide::State::Pass) return u"✓"_s;
-    if (st == ::guide::State::Fail || st == ::guide::State::Unknown)
-      return u"✕"_s;
-    if (!has_evidence) return u"○"_s;
-    if (st == ::guide::State::PendingEvidence || st == ::guide::State::Blocked)
-      return u"…"_s;
-    return u"○"_s;
+  void resetEvidenceFields() {
+    for (auto it = record_fields.cbegin(); it != record_fields.cend(); ++it)
+      if (it.key() != u"unit"_s) it.value()->clear();
+    verdict->setCurrentIndex(0);
+    stop_confirmed->setChecked(false);
+    out_of_limit->setChecked(false);
   }
 
-  int recordedVgs6Count() const {
-    if (!session) return 0;
-    QSet<QString> recorded;
-    for (const auto& entry : kPowerMeta) {
-      if (!entry.in_vgs_group) continue;
-      const auto id = QString::fromUtf16(entry.id);
-      for (const auto& attempt : session->attempts()) {
-        if (attempt.task_id != u"power.first-dcbus"_s) continue;
-        for (const auto& ev : attempt.evidence) {
-          if (ev.measurement_id == id) recorded.insert(id);
-        }
-      }
+  struct EvidenceDraft {
+    QMap<QString, QString> fields;
+    int verdict = 0;
+    bool stopped = false;
+    bool abnormal = false;
+  };
+
+  void selectDraft(const QString& key) {
+    if (evidence_key == key) return;
+    history_toggle->setChecked(false);
+    if (!evidence_key.isEmpty()) {
+      auto& previous = evidence_drafts[evidence_key];
+      for (auto it = record_fields.cbegin(); it != record_fields.cend(); ++it)
+        previous.fields[it.key()] = it.value()->text();
+      previous.verdict = verdict->currentIndex();
+      previous.stopped = stop_confirmed->isChecked();
+      previous.abnormal = out_of_limit->isChecked();
     }
-    return recorded.size();
+    evidence_key = key;
+    resetEvidenceFields();
+    const auto found = evidence_drafts.constFind(key);
+    if (found != evidence_drafts.cend()) {
+      for (auto it = found->fields.cbegin(); it != found->fields.cend(); ++it)
+        record_fields[it.key()]->setText(it.value());
+      verdict->setCurrentIndex(found->verdict);
+      stop_confirmed->setChecked(found->stopped);
+      out_of_limit->setChecked(found->abnormal);
+    }
+    const QSignalBlocker blocker(reference_toggle);
+    reference_toggle->setChecked(false);
   }
 
-  void refreshSidebarStatuses() {
-    // 阻塞目录信号，原地刷新测项前缀与 Vgs 计数，保留当前选中项和展开状态。
-    const QSignalBlocker blocker(tasks);
-    for (int i = 0; i < tasks->topLevelItemCount(); ++i) {
-      auto* top = tasks->topLevelItem(i);
-      if (top->data(0, kTaskRole).toString() != u"power.first-dcbus"_s)
-        continue;
-      const int vgs_count = recordedVgs6Count();
-      for (QTreeWidgetItemIterator it(top); *it; ++it) {
-        auto* item = *it;
-        if (item == top) continue;
-        if (item->data(0, kGroupRole).toString() == u"vgs6"_s) {
-          item->setText(0, u"六路 Vgs 静态关断（%1/6）"_s.arg(vgs_count));
-          continue;
-        }
-        const auto m_id = item->data(0, kMeasurementRole).toString();
-        if (m_id.isEmpty()) continue;
-        const auto* meta = FindPowerMeta(m_id);
-        const QString m_label = meta ? QString::fromUtf16(meta->label) : m_id;
-        item->setText(
-            0, u"%1 %2"_s.arg(measurementPrefix(u"power.first-dcbus"_s, m_id),
-                              m_label));
-      }
-    }
+  void clearEvidenceDrafts() {
+    evidence_drafts.clear();
+    evidence_key.clear();
+    resetEvidenceFields();
   }
 
   void clearDrafts() {
+    clearEvidenceDrafts();
     param_drafts.clear();
     for (auto* field : parameter_fields) {
       const QSignalBlocker blocker(field);
       field->clear();
     }
-  }
-
-  void reloadTasks() {
-    const auto previous_task = current_task;
-    const auto previous_measure = measurements->currentData().toString();
-    const QSignalBlocker blocker(tasks);
-    tasks->clear();
-    const auto entry = purpose->currentData().toString();
-    const auto selected_scope = scope->currentData().toString();
-    const auto query = search->text().trimmed();
-    QTreeWidgetItem* restore_item = nullptr;
-    QTreeWidgetItem* search_match_child = nullptr;
-    QTreeWidgetItem* vgs_group_to_expand = nullptr;
-
-    for (const auto& task : catalog.tasks()) {
-      if (!selected_scope.isEmpty() && task.scope != selected_scope) continue;
-      if (entry == u"resume"_s && session) {
-        bool attempted = false;
-        for (const auto& attempt : session->attempts())
-          attempted |= attempt.task_id == task.id;
-        if (!attempted && !session->nextTasks(selected_scope).contains(task.id))
-          continue;
-      }
-      // 换机仍须重测受装配影响的前置，不能只显示校准叶任务而隐藏补证入口。
-      if (entry == u"swap"_s &&
-          !(task.scope == u"bringup"_s || task.id.startsWith(u"cal."_s) ||
-            task.id.startsWith(u"encoder."_s)))
-        continue;
-      QString searchable = task.id + u" "_s + task.title;
-      for (const auto& m : task.measurements) {
-        searchable += u" "_s + m.id + u" "_s + m.description;
-        if (task.id == u"power.first-dcbus"_s) {
-          if (const auto* meta = FindPowerMeta(m.id)) {
-            searchable += u" "_s + QString::fromUtf16(meta->label) + u" "_s +
-                          QString::fromUtf16(meta->tokens);
-          }
-        }
-        if (const auto* scene = catalog.scene(m.scene)) {
-          searchable += u" "_s + scene->title + u" "_s + scene->red.component +
-                        u" "_s + scene->red.schematic_net + u" "_s +
-                        scene->black.schematic_net;
-        }
-      }
-      if (!query.isEmpty() && !searchable.contains(query, Qt::CaseInsensitive))
-        continue;
-      const QString display =
-          task.id == u"power.first-dcbus"_s ? u"首次供电 · 13项"_s : task.title;
-      auto* item = new QTreeWidgetItem(tasks, {display});
-      item->setData(0, kTaskRole, task.id);
-      item->setToolTip(
-          0, task.id + u"\n"_s + task.bench.value(u"setup"_s).toString());
-      if (task.id == previous_task) restore_item = item;
-
-      if (task.id == u"power.first-dcbus"_s) {
-        auto* vgs_group = new QTreeWidgetItem(
-            {u"六路 Vgs 静态关断（%1/6）"_s.arg(recordedVgs6Count())});
-        vgs_group->setData(0, kChildTaskRole, task.id);
-        vgs_group->setData(0, kGroupRole, u"vgs6"_s);
-        bool group_inserted = false;
-        for (const auto& m : task.measurements) {
-          const auto* meta = FindPowerMeta(m.id);
-          const QString m_label =
-              meta ? QString::fromUtf16(meta->label) : m.id;
-          const bool in_vgs = meta && meta->in_vgs_group;
-          auto* parent = in_vgs ? vgs_group : item;
-          if (!in_vgs && m.id == u"safe-end"_s && !group_inserted) {
-            item->addChild(vgs_group);
-            group_inserted = true;
-          }
-          auto* child = new QTreeWidgetItem(
-              {u"%1 %2"_s.arg(measurementPrefix(task.id, m.id), m_label)});
-          child->setData(0, kChildTaskRole, task.id);
-          child->setData(0, kMeasurementRole, m.id);
-          child->setToolTip(0, m.description);
-          parent->addChild(child);
-
-          QString child_search = m.id + u" "_s + m_label + u" "_s + m.description;
-          if (meta) child_search += u" "_s + QString::fromUtf16(meta->tokens);
-          if (!query.isEmpty() &&
-              child_search.contains(query, Qt::CaseInsensitive) &&
-              !search_match_child) {
-            search_match_child = child;
-            if (in_vgs) vgs_group_to_expand = vgs_group;
-          }
-          if (task.id == previous_task && m.id == previous_measure) {
-            restore_item = child;
-            if (in_vgs) vgs_group_to_expand = vgs_group;
-          }
-        }
-        if (!group_inserted) item->addChild(vgs_group);
-        vgs_group->setExpanded(vgs_group_to_expand == vgs_group);
-        item->setExpanded(task.id == previous_task || search_match_child != nullptr);
-      }
-    }
-
-    if (search_match_child) {
-      tasks->setCurrentItem(search_match_child);
-    } else if (restore_item) {
-      tasks->setCurrentItem(restore_item);
-    } else if (tasks->topLevelItemCount() > 0) {
-      tasks->setCurrentItem(tasks->topLevelItem(0));
-    }
-    updateEntryNotice();
-    if (auto* current_item = tasks->currentItem()) {
-      const auto top_id = current_item->data(0, kTaskRole).toString();
-      const auto child_task = current_item->data(0, kChildTaskRole).toString();
-      const auto meas_id = current_item->data(0, kMeasurementRole).toString();
-      chooseTask(!top_id.isEmpty() ? top_id : child_task);
-      if (!meas_id.isEmpty()) {
-        const int idx = measurements->findData(meas_id);
-        if (idx >= 0) {
-          measurements->setCurrentIndex(idx);
-          chooseMeasurement();
-        }
-      }
-    } else {
-      clearPreparation();
-      current_task.clear();
-      measurements->clear();
-      task_title->setText(u"当前筛选无任务"_s);
-      task_context->clear();
-      refreshWorkflow();
-    }
-  }
-
-  void updateEntryNotice() {
-    const auto entry = purpose->currentData().toString();
-    QString text;
-    if (entry == u"signal"_s)
-      text =
-          u"按原理图信号/元件搜索；GND 与 PGND 不合并。工程定位不是实板验收。"_s;
-    if (entry == u"diagnose"_s)
-      text = u"从设备 ready reason 导航；桥关仅证明停机，不代表故障已排除。"_s +
-             diagnosis;
-    if (entry == u"resume"_s)
-      text =
-          u"打开 session.json 所在目录；保留历史，不自动续跑。开始无终态须新连接核对后人工恢复。"_s;
-    if (entry == u"swap"_s)
-      text =
-          u"换机前提：适用的同板卡/PCB 修订电气验收及批准证据，不要求新电机已完成验收。受装配影响的前置、校准及电机证据须重测；不能由勾选制造验收。"_s;
-    entry_notice->setText(text);
-    entry_notice->setVisible(!text.isEmpty());
   }
 
   static QString jsonText(const QJsonObject& object) {
@@ -1674,7 +1629,17 @@ struct HardwareGuidePage::Ui {
     for (const auto& item : value.toArray()) result.append(item.toString());
     return result;
   }
-  void showError(const QString& error) { session_status->setText(error); }
+  void notify(const QString& message) {
+    const bool onDaily = workspace->currentWidget() == daily;
+    session_status->setText(message);
+    session_status->setVisible(!onDaily && !message.isEmpty());
+    if (onDaily) daily->showMessage(message);
+  }
+
+  void showError(const QString& error) {
+    notify(error);
+    if (context_dialog->isVisible()) contextError->setText(error);
+  }
 
   void clearPreparation() {
     prepared_task.clear();
@@ -1730,12 +1695,8 @@ struct HardwareGuidePage::Ui {
     }
     current_task = id;
     stage_stack->setCurrentIndex(stageIndexForTask(id));
-    task_title->setText(task->title + u" · "_s + task->id);
-    task_context->setText(u"台架：%1 · 参考：%2 · 仪器：%3 · 限制：%4"_s.arg(
-        task->bench[u"setup"_s].toString(),
-        task->bench[u"reference"_s].toString(),
-        strings(task->bench[u"instruments"_s]).join(u"；"_s),
-        task->bench[u"limitations"_s].toString()));
+    task_context->setText(
+        u"台架　%1"_s.arg(task->bench[u"setup"_s].toString()));
     {
       const QSignalBlocker blocker(measurements);
       const auto prev_m = measurements->currentData().toString();
@@ -1743,11 +1704,9 @@ struct HardwareGuidePage::Ui {
       for (const auto& m : task->measurements) {
         const auto* meta =
             id == u"power.first-dcbus"_s ? FindPowerMeta(m.id) : nullptr;
-        const QString text = meta
-                                 ? u"%1（%2）"_s.arg(
-                                       QString::fromUtf16(meta->label), m.id)
-                                 : u"%1 · %2"_s.arg(m.id, m.description);
+        const QString text = meta ? QString::fromUtf16(meta->label) : m.id + u" · "_s + m.description;
         measurements->addItem(text, m.id);
+        measurements->setItemData(measurements->count() - 1, m.id, Qt::ToolTipRole);
       }
       const int idx = measurements->findData(prev_m);
       if (idx >= 0) measurements->setCurrentIndex(idx);
@@ -1755,42 +1714,18 @@ struct HardwareGuidePage::Ui {
     options_editor->setPlainText(
         jsonText(task->action[u"defaults"_s].toObject()));
     syncParameterStage(id);
-    record_fields[u"attempt"_s]->clear();
     chooseMeasurement();
     refreshWorkflow();
-  }
-
-  void syncSidebarSelection() {
-    if (current_task != u"power.first-dcbus"_s) return;
-    const auto id = measurements->currentData().toString();
-    const QSignalBlocker blocker(tasks);
-    for (int i = 0; i < tasks->topLevelItemCount(); ++i) {
-      auto* top = tasks->topLevelItem(i);
-      if (top->data(0, kTaskRole).toString() != current_task) continue;
-      for (QTreeWidgetItemIterator it(top); *it; ++it) {
-        if ((*it)->data(0, kMeasurementRole).toString() != id) continue;
-        top->setExpanded(true);
-        if (auto* p = (*it)->parent(); p && p != top) p->setExpanded(true);
-        tasks->setCurrentItem(*it);
-        return;
-      }
-    }
   }
 
   void chooseMeasurement() {
     const auto* task = catalog.task(current_task);
     if (!task) return;
     const auto id = measurements->currentData().toString();
-    syncSidebarSelection();
     for (const auto& m : task->measurements) {
       if (m.id != id) continue;
+      selectDraft(current_task + u"/"_s + id);
       record_fields[u"unit"_s]->setText(m.unit);
-      record_fields[u"reading"_s]->clear();
-      record_fields[u"point"_s]->clear();
-      record_fields[u"reference"_s]->clear();
-      verdict->setCurrentIndex(0);
-      out_of_limit->setChecked(false);
-      stop_confirmed->setChecked(false);
       const auto criterion = task->criteria[m.criterion].toObject();
       const auto approval_key = criterion[u"approval_key"_s].toString();
       const auto approval =
@@ -1800,51 +1735,68 @@ struct HardwareGuidePage::Ui {
           u"测项：%1\n判据来源键：%2\n设计目标仅供展示，不生成容差。缺维护者批准/阈值/定位或分辨率，结果保持 pending。\n判据：%3\n批准配置：%4"_s
               .arg(m.description, approval_key, jsonText(criterion),
                    jsonText(approval)));
-      for (int i = 0; i < guide.scenes.size(); ++i) {
-        if (guide.scenes[i].id == m.scene) {
-          select(i);
-          refreshWorkflow();
-          return;
-        }
+      const bool reference_task =
+          task->id == u"fw.flash"_s || task->id == u"sense.static"_s;
+      reference_toggle->setVisible(reference_task);
+      QString scene_id = m.scene;
+      if (reference_task && reference_toggle->isChecked())
+        scene_id =
+            task->id == u"fw.flash"_s ? u"aux-power"_s : u"current-sense"_s;
+      const auto* meta =
+          task->id == u"power.first-dcbus"_s ? FindPowerMeta(id) : nullptr;
+      task_title->setText(
+          meta                             ? QString::fromUtf16(meta->label)
+          : task->measurements.size() == 1 ? task->title
+          : m.id.startsWith(u"channel-"_s)
+              ? u"通道 %1"_s.arg(m.id.sliced(8))
+              : m.description.section(u'：', 0, 0).section(u'；', 0, 0));
+      QString parent_title = task->measurements.size() == 1 ? task->id : task->title;
+      if (meta) {
+        parent_title = meta->in_vgs_group ? u"首次供电 / 六路 Vgs 静态关断"_s
+                     : m.unit == u"V"_s ? u"首次供电 / 电源轨"_s : u"首次供电"_s;
       }
-      animation.stop();
+      region->setText(parent_title);
+      region->setToolTip(task->id);
+      measurement_label->setVisible(task->measurements.size() > 1);
+      measurement_description->setText(m.description);
+      measurements->setVisible(task->measurements.size() > 1);
       current = -1;
       candidate.reset();
-      if (auto* checked = scene_group->checkedButton()) {
-        scene_group->setExclusive(false);
-        checked->setChecked(false);
-        scene_group->setExclusive(true);
-      }
-      const auto* scene = catalog.scene(m.scene);
+      const auto* scene = catalog.scene(scene_id);
+      board_area->setVisible(scene != nullptr);
+      method_heading->setText(scene && !reference_task ? u"测点定位"_s
+                                                       : u"本项检查"_s);
+      measurement_description->setVisible(scene != nullptr);
+      face_controls->setVisible(scene != nullptr);
       if (scene) {
-        const auto face_index = scene->face == u"back"_s ? 1u : 0u;
-        candidate = Scene{scene->id,  scene->title,      scene->title,
-                          face_index, scene->roi,        {},
-                          {},         scene->limitation, false};
-        display_face = face_index;
+        for (int i = 0; i < guide.scenes.size(); ++i) {
+          if (guide.scenes[i].id == scene_id) {
+            select(i);
+            refreshWorkflow();
+            return;
+          }
+        }
+        display_face = scene->face == u"back"_s ? 1u : 0u;
+        candidate = Scene{scene->id,    scene->title,      scene->red.component,
+                          display_face, scene->roi,        {},
+                          {},           scene->limitation, false};
         detail->setOverview(false);
-        region->setText(scene->title);
         probe_details->setText(
-            u"红：%1.%2 / %3\n黑：%4.%5 / %6\n无可靠 contact：只作元件/区域定位，待实物核对。"_s
+            u"红：%1.%2 / %3\n黑：%4.%5 / %6\n无可靠 contact，仅作元件区域定位。"_s
                 .arg(scene->red.component, scene->red.pin,
                      scene->red.schematic_net, scene->black.component,
                      scene->black.pin, scene->black.schematic_net));
-        instructions->setText(scene->instruments.join(u"；"_s) + u"\n"_s +
-                              scene->limitation);
+        instructions->setText(scene->limitation);
       } else {
-        display_face = m.id.startsWith(u"vgs-"_s) ? 1u : 0u;
         detail->setOverview(true);
-        region->setText(u"人工测项：无可靠测点映射"_s);
-        probe_details->setText(
-            u"缺少定位证据；六路 Vgs 红端网络/接触点未齐全，不补造匿名网映射或假尖端。"_s);
-        instructions->setText(
-            m.description +
-            u"\n高侧/浮动参考只用差分或隔离探头，禁用普通接地示波器探头。"_s);
+        probe_details->setText(m.localization_required
+                                   ? u"无可靠工程触点，映射未齐全。"_s
+                                   : QString{});
+        instructions->setText(m.description);
       }
       updateBoardScene();
       detail->setAccessibleDescription(probe_details->text() + u"\n"_s +
                                        instructions->text());
-      finish();
       refreshWorkflow();
       return;
     }
@@ -1856,7 +1808,10 @@ struct HardwareGuidePage::Ui {
                      : (candidate ? &*candidate : nullptr);
     const size_t target_face = active_scene ? active_scene->face : 0u;
     const bool wrong_face = active_scene && display_face != target_face;
-    face->setText(guide.faces[display_face].label);
+    face->setText(u"整板位置 · %1"_s.arg(guide.faces[display_face].label));
+    face->adjustSize();
+    face->show();
+    detail->minimap()->setAccessibleDescription(face->text());
     face_front->setChecked(display_face == 0);
     face_back->setChecked(display_face == 1);
     QString tag;
@@ -1866,11 +1821,11 @@ struct HardwareGuidePage::Ui {
       tag = u"当前显示%1；本测点位于%2"_s.arg(
           guide.faces[display_face].label, guide.faces[target_face].label);
     } else if (active_scene->precise) {
-      tag = u"%1 · %2（工程触点，未实物核对）"_s.arg(
-          guide.faces[display_face].label, active_scene->region);
+      const auto red = active_scene->red.label.section(u'.', 0, 0);
+      const auto black = active_scene->black.label.section(u'.', 0, 0);
+      tag = u"工程触点 · "_s + (red == black ? red : red + u" / "_s + black);
     } else {
-      tag = u"%1 · %2（候选区域，无精确触点）"_s.arg(
-          guide.faces[display_face].label, active_scene->region);
+      tag = u"候选区域 · "_s + active_scene->region;
     }
     detail->setScene(guide.faces[display_face], active_scene, wrong_face, tag);
   }
@@ -1915,10 +1870,71 @@ struct HardwareGuidePage::Ui {
             .name()));
   }
 
+  const ::guide::Measurement* selectedMeasure() const {
+    const auto* task = catalog.task(current_task);
+    const auto id = measurements->currentData().toString();
+    if (task)
+      for (const auto& m : task->measurements)
+        if (m.id == id) return &m;
+    return nullptr;
+  }
+
+  bool quickReading() const {
+    const auto* m = selectedMeasure();
+    return m && !m->unit.isEmpty() && !acceptanceView() &&
+           catalog.task(current_task)->action.isEmpty();
+  }
+
+  void refreshReading() {
+    const auto* m = selectedMeasure();
+    const bool numeric = m && !m->unit.isEmpty();
+    const bool quick = quickReading();
+    const bool writable = m && session && !busy && !session->outputUnknown();
+    record_button->setEnabled(writable);
+    record_button->setText(quick ? u"记录读数"_s : u"追加本测项记录"_s);
+    reading_label->setVisible(numeric);
+    reading_label->setText(numeric ? u"读数　%1"_s.arg(m->unit) : QString{});
+    record_fields[u"reading"_s]->setVisible(numeric);
+    record_fields[u"unit"_s]->hide();
+    reading_hint->setVisible(numeric);
+    verdict->setVisible(!quick);
+    stop_confirmed->setVisible(!quick);
+    if (!numeric) return;
+    const auto criterion =
+        catalog.task(current_task)->criteria[m->criterion].toObject();
+    const auto key = criterion[u"approval_key"_s].toString();
+    const auto approval =
+        session ? session->context().approvals[key].toObject() : QJsonObject{};
+    const auto raw = record_fields[u"reading"_s]->text().trimmed();
+    bool ok = false;
+    const double value = raw.toDouble(&ok);
+    if (!raw.isEmpty() && (!ok || !std::isfinite(value))) {
+      reading_hint->setText(u"读数须为有限数值。"_s);
+      return;
+    }
+    const auto range = ::guide::compareReading(approval, value);
+    if (range == ::guide::ReadingRange::Unapproved) {
+      reading_hint->setText(session ? u"缺本测项批准范围，读数可记录，判定待补。"_s
+                                   : u"打开会话后可核对批准范围并记录读数。"_s);
+      return;
+    }
+    QStringList bounds;
+    if (approval["minimum"].isDouble())
+      bounds << u"≥ %1"_s.arg(approval["minimum"].toDouble());
+    if (approval["maximum"].isDouble())
+      bounds << u"≤ %1"_s.arg(approval["maximum"].toDouble());
+    QString text = u"批准范围 %1 %2"_s.arg(bounds.join(u"，"_s), m->unit);
+    if (!raw.isEmpty())
+      text += range == ::guide::ReadingRange::Outside ? u" · 越限，记录为失败"_s
+                                                      : u" · 读数在范围内"_s;
+    reading_hint->setText(text);
+  }
+
   void refreshWorkflow() {
     const auto* task = catalog.task(current_task);
+    refreshReading();
     unknown_banner->setVisible(session && session->outputUnknown());
-    refreshSidebarStatuses();
+    refreshDaily();
     if (!task) {
       inspect_button->setEnabled(false);
       exec_bar->setVisible(false);
@@ -1950,11 +1966,31 @@ struct HardwareGuidePage::Ui {
           preparation_text->text() +
           u"\nsave 保存整份 RAM，须独立批准与全量快照；人工重启、全量读回仍待证。"_s);
     }
+    const bool quick = quickReading();
+    QString quick_blocker;
+    operation_title->setText(quick              ? u"测量记录"_s
+                             : acceptanceView() ? u"验收记录"_s
+                                                : u"操作与准入"_s);
+    manual_confirmation->setVisible(!quick);
+    preparation_text->setVisible(!quick);
+    inspect_button->setVisible(!quick);
+    approval_trigger->setVisible(!quick);
+    approval_badge->setVisible(!quick);
+    recovery_button->setVisible(!quick && session && session->outputUnknown());
+    cancel_button->setVisible(busy);
+    waves_button->setVisible(!quick);
+    detail_button->setText(quick ? u"补充异常或附件…"_s : u"附件与详细字段…"_s);
+    history->setVisible(!quick || history_toggle->isChecked());
+    quick_spacer->setVisible(quick);
     QString state = u"未打开会话 · 准入与判据待载入会话后核验"_s;
     QString eval_tone = u"info"_s;
     bool permitted = false;
     if (session) {
       const auto evaluation = session->evaluate(current_task);
+      if (quick && task->kind == u"manual-hazard"_s &&
+          !evaluation.blockers.isEmpty() && !session->outputUnknown())
+        quick_blocker =
+            u"带电条件待核对 · %1"_s.arg(evaluation.blockers.front());
       state = ::guide::stateName(evaluation.state) + u"\n阻塞："_s +
               evaluation.blockers.join(u"；"_s) + u"\n待补："_s +
               evaluation.missing_evidence.join(u"；"_s) + u"\n下一步："_s +
@@ -1987,7 +2023,14 @@ struct HardwareGuidePage::Ui {
       eval_tone = u"warning"_s;
     }
     evaluation_banner->setProperty("tone", eval_tone);
-    evaluation_text->setText(state);
+    dependency_detail->setText(
+        u"台架限制：%1\n仪器：%2\n参考：%3\n%4\n%5"_s.arg(
+            task->bench["limitations"].toString(),
+            strings(task->bench["instruments"]).join(u"；"_s),
+            task->bench["reference"].toString(), preparation_text->text(),
+            state));
+    evaluation_banner->setVisible(!quick || !quick_blocker.isEmpty());
+    evaluation_text->setText(quick ? quick_blocker : state);
     applyAppearance();
 
     const bool source_matches =
@@ -2022,6 +2065,20 @@ struct HardwareGuidePage::Ui {
     if (session)
       for (const auto& attempt : session->attempts()) {
         if (attempt.task_id != current_task) continue;
+        if (quick) {
+          for (const auto& evidence : attempt.evidence) {
+            if (evidence.measurement_id !=
+                measurements->currentData().toString())
+              continue;
+            lines.prepend(u"%1 · %2 %3 · %4"_s.arg(
+                evidence.utc.toLocalTime().toString(u"yyyy-MM-dd HH:mm:ss"_s),
+                evidence.reading ? QString::number(*evidence.reading)
+                                 : u"无读数"_s,
+                evidence.unit,
+                evidence.note.isEmpty() ? evidence.verdict : evidence.note));
+          }
+          continue;
+        }
         lines.append(u"%1 · %2 · %3 · %4\n%5"_s.arg(
             attempt.id, attempt.measurement_id,
             attempt.started_utc.toString(Qt::ISODateWithMs),
@@ -2039,21 +2096,16 @@ struct HardwareGuidePage::Ui {
                                : u"无读数"_s,
               evidence.unit, evidence.attachments.join(u"；"_s)));
       }
+    history_toggle->setText(u"本测项记录（%1）"_s.arg(lines.size()));
+    history_toggle->setVisible(quick && !lines.isEmpty());
     history->setPlainText(lines.join(u"\n"_s));
   }
 
   void select(int index) {
-    animation.stop();
     current = index;
-    scene_group->setExclusive(true);
-    if (auto* btn = scene_group->button(index)) {
-      btn->setChecked(true);
-    }
     const auto& scene = guide.scenes[current];
     display_face = scene.face;
     detail->setOverview(false);
-    const auto& board = guide.faces[scene.face];
-    region->setText(scene.region);
     const auto binding = u"红：%1　%2\n黑：%3　%4"_s.arg(
         scene.red.label, scene.red.description, scene.black.label,
         scene.black.description);
@@ -2061,70 +2113,19 @@ struct HardwareGuidePage::Ui {
     instructions->setText(scene.instructions);
     detail->setAccessibleDescription(binding + u"\n"_s + scene.instructions);
     updateBoardScene();
-    reset();
   }
 
-  void reset() {
-    animation.stop();
-    animation.setCurrentTime(0);
-    render(0);
-    updateToggle();
-  }
-
-  void play() {
-    started = true;
-    if (!animations_enabled || !AnimationsEnabled(*detail) || current < 0) {
-      finish();
-    } else if (animation.state() == QAbstractAnimation::Paused) {
-      animation.resume();
-    } else {
-      animation.start();
-    }
-  }
-
-  void finish() {
-    started = true;
-    animation.stop();
-    animation.setCurrentTime(guide.duration_ms);
-    render(1);
-    updateToggle();
-  }
-
-  void updateToggle() {
-    const auto state = animation.state();
-    toggle->setText(state == QAbstractAnimation::Running  ? u"暂停动画"_s
-                    : state == QAbstractAnimation::Paused ? u"继续播放"_s
-                    : animation.currentTime() == guide.duration_ms
-                        ? u"重播指引"_s
-                        : u"播放指引"_s);
-  }
-
-  void render(double progress) {
-    const double zoom = guide.zoom.progress(progress);
-    detail->setFrame({(0.92 - zoom * 0.6) *
-                          Interval{0, guide.highlight_end}.progress(progress),
-                      zoom, guide.black.progress(progress),
-                      guide.red.progress(progress)});
-    if (current < 0) {
-      phase->setText(u"区域定位 / 人工测点核对"_s);
-      status->setText(
-          u"无可靠 contact：不绘制精确探头；不得据此判实板通过。"_s);
-      return;
-    }
-    const auto& scene = guide.scenes[current];
-    if (progress < guide.locate_end) {
-      phase->setText(u"1 / 3　框选区域"_s);
-      status->setText(u"定位%1。"_s.arg(scene.region));
-    } else if (progress < guide.black.start) {
-      phase->setText(u"2 / 3　放大区域"_s);
-      status->setText(u"聚焦%1。"_s.arg(scene.region));
-    } else {
-      phase->setText(u"3 / 3　定位触点"_s);
-      status->setText(progress == 1 ? u"触点已定位，可点击画中画对照整板。"_s
-                                    : u"标出黑色参考端与红色测量端。"_s);
-    }
-  }
-
+  WorkspaceStack* workspace = nullptr;
+  QVBoxLayout* inset = nullptr;
+  QButtonGroup* tabs = nullptr;
+  GuideDailyPanel* daily = nullptr;
+  QWidget* detailPage = nullptr;
+  QTreeWidget* historyList = nullptr;
+  QLabel* historyEmpty = nullptr;
+  QJsonObject deviceReadback;
+  bool returnToStatus = false;
+  QString returnTask;
+  QString returnMeasurement;
   HardwareGuidePage* owner;
   std::unique_ptr<::guide::Session> session;
   QString directory;
@@ -2137,21 +2138,21 @@ struct HardwareGuidePage::Ui {
   bool connection_available = false;
   bool connection_simulation = false;
   bool busy = false;
-  bool animations_enabled = true;
-  QString diagnosis;
   std::optional<Scene> candidate;
   size_t display_face = 0;
-  QComboBox* scope;
-  QLineEdit* search;
-  QLabel* entry_notice;
   QFrame* unknown_banner;
   QLabel* unknown_label;
   QComboBox* measurements;
   QDialog* context_dialog;
   QDialog* evidence_dialog;
-  QPushButton* session_dialog_button;
   QPushButton* load_approval_button;
   QPlainTextEdit* context_editor;
+  QComboBox* sourceMode;
+  QLineEdit* boardId;
+  QLineEdit* pcbRevision;
+  QLineEdit* motorName;
+  QLabel* contextIdentity;
+  QLabel* contextError;
   QLabel* session_status;
   QCheckBox* manual_confirmation;
   QCheckBox* action_confirmation;
@@ -2174,6 +2175,19 @@ struct HardwareGuidePage::Ui {
   QPlainTextEdit* options_editor;
   QList<QPushButton*> operation_buttons;
   QMap<QString, QLineEdit*> record_fields;
+  QMap<QString, EvidenceDraft> evidence_drafts;
+  QString evidence_key;
+  QLabel* reading_label;
+  QLabel* reading_hint;
+  QLabel* method_heading;
+  QLabel* measurement_label;
+  QLabel* measurement_description;
+  QLabel* operation_title;
+  QLabel* dependency_detail;
+  QPushButton* approval_trigger;
+  QPushButton* detail_button;
+  QToolButton* history_toggle;
+  QWidget* quick_spacer;
   QMap<QString, QLineEdit*> parameter_fields;
   QMap<QString, QLabel*> parameter_readbacks;
   QMap<QString, QString> param_drafts;
@@ -2182,31 +2196,25 @@ struct HardwareGuidePage::Ui {
   QCheckBox* out_of_limit;
   Guide guide;
   ::guide::Catalog catalog;
-  QFrame* nav_panel;
   QFrame* stage_panel;
   QFrame* op_panel;
-  QScrollArea* op_scroll;
   QStackedWidget* stage_stack;
-  QTreeWidget* tasks;
   QLabel* task_title;
   QLabel* task_context;
   QString current_task;
   QComboBox* purpose;
   QBoxLayout* columns;
-  QButtonGroup* scene_group;
+  QWidget* board_area;
+  QWidget* face_controls;
+  QToolButton* reference_toggle;
   QPushButton* face_front;
   QPushButton* face_back;
   BoardView* detail;
   QLabel* region;
   QLabel* face;
-  QLabel* phase;
-  QLabel* status;
   QLabel* probe_details;
   QLabel* instructions;
-  QPushButton* toggle;
-  int current = 0;
-  bool started = false;
-  QVariantAnimation animation;
+  int current = -1;
   AppearanceTheme appearance;
 };
 
@@ -2219,8 +2227,8 @@ HardwareGuidePage::HardwareGuidePage(QWidget* parent) : QScrollArea(parent) {
   auto* content = new QWidget;
   content->setObjectName(u"scrollContent"_s);
   auto* layout = new QVBoxLayout(content);
-  layout->setContentsMargins(16, 10, 16, 10);
-  layout->setSpacing(8);
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(4);
   auto ui = std::make_unique<Ui>(this);
   auto error = LoadGuide(ui->guide);
   if (error.isEmpty() && !ui->catalog.loadBuiltIn()) {
@@ -2240,13 +2248,7 @@ HardwareGuidePage::HardwareGuidePage(QWidget* parent) : QScrollArea(parent) {
 
 HardwareGuidePage::~HardwareGuidePage() = default;
 
-bool HardwareGuidePage::showFinalFrame() {
-  if (!ui_) {
-    return false;
-  }
-  ui_->finish();
-  return true;
-}
+bool HardwareGuidePage::showFinalFrame() { return ui_ != nullptr; }
 
 namespace {
 bool PageError(QString* error, const QString& message) {
@@ -2254,16 +2256,29 @@ bool PageError(QString* error, const QString& message) {
   return false;
 }
 }  // namespace
-void HardwareGuidePage::setAnimationsEnabled(bool enabled) {
-  if (!ui_) return;
-  ui_->animations_enabled = enabled;
-  findChild<QCheckBox*>(u"guideReducedMotion"_s)->setChecked(!enabled);
-  if (!enabled) ui_->finish();
-}
+void HardwareGuidePage::setAnimationsEnabled(bool) {}
+
 void HardwareGuidePage::setAppearance(const AppearanceTheme& theme) {
   if (!ui_) return;
   ui_->appearance = theme;
+  for (auto* button : ui_->tabs->buttons())
+    button->setIcon(SectionIcon(ui_->tabs->id(button), theme));
   ui_->applyAppearance();
+}
+
+void HardwareGuidePage::openSessionSettings() {
+  if (!ui_ || ui_->busy) return;
+  guide::Context context;
+  if (ui_->session) {
+    context = ui_->session->context();
+  } else {
+    const auto info = ui_->deviceReadback.value(u"info"_s).toObject();
+    context.uid = info.value(u"board_uid"_s).toString();
+    context.firmware = guide::firmwareIdentity(info);
+    context.simulation = ui_->connection_simulation;
+  }
+  ui_->displayContext(context);
+  ui_->context_dialog->open();
 }
 bool HardwareGuidePage::createSession(const QString& directory,
                                       const guide::Context& context,
@@ -2278,11 +2293,13 @@ bool HardwareGuidePage::createSession(const QString& directory,
   ui_->directory = directory;
   ui_->clearPreparation();
   ui_->clearDrafts();
-  ui_->context_editor->setPlainText(Ui::jsonText(guide::contextJson(context)));
-  ui_->session_status->setText(
+  ui_->displayContext(context);
+  ui_->notify(
       directory + (context.simulation ? u" · simulation（不构成实板通过）"_s
                                       : u" · 实板证据会话"_s));
-  ui_->reloadTasks();
+  ui_->refreshWorkflow();
+  ui_->refreshSection();
+  emit sessionChanged();
   return true;
 }
 bool HardwareGuidePage::openSession(const QString& directory, QString* error) {
@@ -2296,10 +2313,11 @@ bool HardwareGuidePage::openSession(const QString& directory, QString* error) {
   ui_->directory = directory;
   ui_->clearPreparation();
   ui_->clearDrafts();
-  ui_->context_editor->setPlainText(
-      Ui::jsonText(guide::contextJson(ui_->session->context())));
-  ui_->session_status->setText(directory + u" · 已恢复历史；不会自动续跑。"_s);
-  ui_->reloadTasks();
+  ui_->displayContext(ui_->session->context());
+  ui_->notify(directory + u" · 已恢复历史；不会自动续跑。"_s);
+  ui_->refreshWorkflow();
+  ui_->refreshSection();
+  emit sessionChanged();
   return true;
 }
 bool HardwareGuidePage::updateSessionContext(const guide::Context& context,
@@ -2310,9 +2328,12 @@ bool HardwareGuidePage::updateSessionContext(const guide::Context& context,
     return PageError(error, u"批准只能从维护者 JSON 文件载入。"_s);
   if (context.parameters != ui_->session->context().parameters)
     return PageError(error, u"参数须经当前连接只读核对；编辑工况不写 RAM。"_s);
+  const bool changed = guide::contextJson(context) !=
+                       guide::contextJson(ui_->session->context());
   if (!ui_->session->updateContext(context, error)) return false;
+  if (changed) ui_->clearEvidenceDrafts();
   ui_->clearPreparation();
-  ui_->context_editor->setPlainText(Ui::jsonText(guide::contextJson(context)));
+  ui_->displayContext(context);
   ui_->chooseMeasurement();
   return true;
 }
@@ -2335,34 +2356,12 @@ bool HardwareGuidePage::loadApprovalFile(const QString& path, QString* error) {
   }
   if (!ui_->session->updateContext(context, error)) return false;
   ui_->clearPreparation();
-  ui_->context_editor->setPlainText(Ui::jsonText(guide::contextJson(context)));
+  ui_->displayContext(context);
   ui_->chooseMeasurement();
   return true;
 }
 bool HardwareGuidePage::selectTask(const QString& id) {
-  if (!ui_ || ui_->busy || !ui_->catalog.task(id)) return false;
-  for (int i = 0; i < ui_->tasks->topLevelItemCount(); ++i) {
-    auto* item = ui_->tasks->topLevelItem(i);
-    if (item->data(0, Qt::UserRole).toString() != id) continue;
-    ui_->tasks->setCurrentItem(item);
-    ui_->chooseTask(id);
-    return true;
-  }
-  // 公开选择不隐式重置测试目的；目录范围按任务切换，搜索不妨碍稳定 ID 操作。
-  const QSignalBlocker scope_blocker(ui_->scope), search_blocker(ui_->search);
-  ui_->scope->setCurrentIndex(
-      ui_->scope->findData(ui_->catalog.task(id)->scope));
-  ui_->search->clear();
-  ui_->reloadTasks();
-  for (int i = 0; i < ui_->tasks->topLevelItemCount(); ++i) {
-    auto* item = ui_->tasks->topLevelItem(i);
-    if (item->data(0, Qt::UserRole).toString() == id) {
-      ui_->tasks->setCurrentItem(item);
-      ui_->chooseTask(id);
-      return true;
-    }
-  }
-  return false;
+  return ui_ && ui_->openDetail(id, {});
 }
 bool HardwareGuidePage::selectMeasurement(const QString& id) {
   if (!ui_ || ui_->busy) return false;
@@ -2388,6 +2387,9 @@ bool HardwareGuidePage::recordMeasurement(guide::EvidenceRecord record,
                                           QString* error) {
   if (!ui_ || !ui_->session || ui_->busy)
     return PageError(error, u"须打开会话且执行已收尾。"_s);
+  if (ui_->session->outputUnknown())
+    return PageError(error,
+                     u"输出状态未知：独立断电并新连接核对后人工恢复。"_s);
   const auto* task = ui_->catalog.task(selectedTask());
   if (!task || selectedMeasurement().isEmpty())
     return PageError(error, u"须选择目录测项。"_s);
@@ -2425,9 +2427,6 @@ bool HardwareGuidePage::recordMeasurement(guide::EvidenceRecord record,
     if (task->kind == u"controlled"_s)
       return PageError(error,
                        u"受控测项须先准备并执行，记录关联原 attempt。"_s);
-    if (ui_->session->outputUnknown())
-      return PageError(error,
-                       u"输出状态未知：独立断电并新连接核对后人工恢复。"_s);
     record.attempt_id =
         ui_->session->startAttempt(task->id, record.measurement_id, error);
     if (record.attempt_id.isEmpty()) return false;
@@ -2443,7 +2442,7 @@ bool HardwareGuidePage::recordMeasurement(guide::EvidenceRecord record,
     if (!ui_->session->finishAttempt(record.attempt_id, terminal, error))
       return false;
   }
-  ui_->session_status->setText(u"已追加："_s + record.attempt_id +
+  ui_->notify(u"已追加："_s + record.attempt_id +
                                u"；历史未覆盖。"_s);
   ui_->refreshWorkflow();
   return true;
@@ -2488,12 +2487,13 @@ void HardwareGuidePage::applyPreparation(
   context.parameters = preparation.context.parameters;
   QString error;
   const bool recovering = ui_->session->outputUnknown();
-  if (!recovering &&
-      guide::contextJson(context) !=
-          guide::contextJson(ui_->session->context()) &&
-      !ui_->session->updateContext(context, &error)) {
-    ui_->showError(error);
-    return;
+  if (!recovering && guide::contextJson(context) !=
+                         guide::contextJson(ui_->session->context())) {
+    if (!ui_->session->updateContext(context, &error)) {
+      ui_->showError(error);
+      return;
+    }
+    ui_->clearEvidenceDrafts();
   }
   ui_->preparation = preparation;
   ui_->prepared_task = task_id;
@@ -2502,8 +2502,8 @@ void HardwareGuidePage::applyPreparation(
       task_id, Ui::strings(ui_->catalog.task(task_id)->prepare[u"manual"_s]),
       preparation.device_conditions);
   ui_->manual_confirmation->setChecked(true);
-  ui_->context_editor->setPlainText(Ui::jsonText(guide::contextJson(context)));
-  ui_->session_status->setText(preparation.message);
+  ui_->displayContext(context);
+  ui_->notify(preparation.message);
   ui_->chooseMeasurement();
 }
 bool HardwareGuidePage::requestExecution(const QJsonObject& options,
@@ -2588,7 +2588,7 @@ bool HardwareGuidePage::completeExecution(const QString& attempt_id,
       break;
     }
   }
-  ui_->session_status->setText(
+  ui_->notify(
       result.output_unknown
           ? u"输出状态未知：独立断电，新连接只读核对后人工恢复；禁止自动续跑。"_s
           : result.message);
@@ -2619,7 +2619,7 @@ bool HardwareGuidePage::completeSaveVerification(
       guide::attachSaveVerification(*ui_->session, result, error);
   ui_->active_save_verification.clear();
   ui_->reboot_confirmed->setChecked(false);
-  ui_->session_status->setText(result.message);
+  ui_->notify(result.message);
   setBusy(false);
   ui_->refreshWorkflow();
   return attached;
@@ -2649,6 +2649,7 @@ void HardwareGuidePage::setBusy(bool busy) {
   ui_->context_editor->setReadOnly(busy);
   ui_->options_editor->setReadOnly(busy);
   for (auto* field : ui_->record_fields) field->setReadOnly(busy);
+  ui_->record_fields[u"unit"_s]->setReadOnly(true);
   for (auto* field : ui_->parameter_fields) field->setReadOnly(busy);
   ui_->manual_confirmation->setEnabled(!busy);
   ui_->action_confirmation->setEnabled(!busy);
@@ -2656,18 +2657,40 @@ void HardwareGuidePage::setBusy(bool busy) {
   ui_->stop_confirmed->setEnabled(!busy);
   ui_->out_of_limit->setEnabled(!busy);
   ui_->reboot_confirmed->setEnabled(!busy);
-  ui_->tasks->setEnabled(!busy);
+  for (auto* button : ui_->tabs->buttons()) button->setEnabled(!busy);
   ui_->measurements->setEnabled(!busy);
   ui_->purpose->setEnabled(!busy);
-  ui_->scope->setEnabled(!busy);
-  ui_->search->setEnabled(!busy);
   ui_->refreshWorkflow();
 }
 void HardwareGuidePage::updateProgress(const QJsonObject& progress) {
-  if (ui_) ui_->session_status->setText(Ui::jsonText(progress));
+  if (!ui_) return;
+  const auto state = progress.value("state").toString();
+  if (!state.isEmpty()) ui_->notify(u"当前动作状态："_s + state);
+  ui_->session_status->setToolTip(Ui::jsonText(progress));
 }
-void HardwareGuidePage::navigateReason(const QString& reason) {
-  if (!ui_ || ui_->busy) return;
+void HardwareGuidePage::setDeviceReadback(const QJsonObject& info,
+                                          const QJsonObject& status,
+                                          const QJsonObject& readiness) {
+  if (!ui_) return;
+  ui_->deviceReadback = {
+      {u"info"_s, info}, {u"status"_s, status}, {u"readiness"_s, readiness}};
+  ui_->refreshDaily();
+}
+
+bool HardwareGuidePage::openTaskFromStatus(const QString& task_id,
+                                           const QString& measurement_id) {
+  if (!ui_) return false;
+  const bool wasDetail = ui_->workspace->currentWidget() == ui_->detailPage;
+  const QString oldTask = wasDetail ? selectedTask() : QString{};
+  const QString oldMeasure = wasDetail ? selectedMeasurement() : QString{};
+  if (!ui_->openDetail(task_id, measurement_id)) return false;
+  ui_->returnToStatus = true;
+  ui_->returnTask = oldTask;
+  ui_->returnMeasurement = oldMeasure;
+  return true;
+}
+
+QString HardwareGuidePage::taskForReason(const QString& reason) {
   const QMap<QString, QString> tasks{
       {u"bus_voltage"_s, u"power.first-dcbus"_s},
       {u"current_zero"_s, u"sense.zero"_s},
@@ -2686,40 +2709,38 @@ void HardwareGuidePage::navigateReason(const QString& reason) {
       {u"torque_constant"_s, u"config.position-params"_s},
       {u"pole_pairs"_s, u"config.bench-params"_s},
       {u"current_limit"_s, u"config.bench-params"_s},
-      {u"trip_current"_s, u"config.bench-params"_s}};
-  ui_->diagnosis = u"\n固件 reason："_s + reason;
-  ui_->purpose->setCurrentIndex(ui_->purpose->findData(u"diagnose"_s));
-  if (tasks.contains(reason))
-    selectTask(tasks[reason]);
-  else {
+      {u"trip_current"_s, u"config.bench-params"_s},
+      {u"calibration_voltage"_s, u"config.bench-params"_s},
+      {u"calibration_voltage_headroom"_s, u"config.bench-params"_s},
+      {u"calibration_current"_s, u"config.bench-params"_s},
+      {u"calibration_settle"_s, u"config.bench-params"_s},
+      {u"calibration_speed"_s, u"config.bench-params"_s},
+      {u"torque_limit"_s, u"config.position-params"_s},
+      {u"velocity_limit"_s, u"config.position-params"_s}};
+  return tasks.value(reason);
+}
+
+void HardwareGuidePage::navigateReason(const QString& reason) {
+  if (!ui_ || ui_->busy) return;
+  ui_->showSection(Ui::Section::Diagnose);
+  const auto task = taskForReason(reason);
+  if (!task.isEmpty()) {
+    ui_->openDetail(task, {});
+  } else {
     ui_->clearPreparation();
     ui_->refreshWorkflow();
   }
-  ui_->updateEntryNotice();
-}
-
-void HardwareGuidePage::showEvent(QShowEvent* event) {
-  QScrollArea::showEvent(event);
-  if (ui_ && !ui_->started) {
-    ui_->play();
-  }
-}
-
-void HardwareGuidePage::hideEvent(QHideEvent* event) {
-  if (ui_ && ui_->animation.state() == QAbstractAnimation::Running) {
-    ui_->animation.pause();
-  }
-  QScrollArea::hideEvent(event);
+  ui_->notify(u"设备返回原因："_s + reason);
 }
 
 void HardwareGuidePage::resizeEvent(QResizeEvent* event) {
   QScrollArea::resizeEvent(event);
   if (ui_) {
     const bool narrow = width() < 860;
+    const int gutter = width() - viewport()->width();
+    ui_->inset->setContentsMargins(narrow ? 12 : 34, 16,
+                                   narrow ? 12 : std::max(16, 48 - gutter), 23);
     ui_->columns->setDirection(narrow ? QBoxLayout::TopToBottom
                                       : QBoxLayout::LeftToRight);
-    ui_->nav_panel->setMaximumHeight(narrow ? 240 : QWIDGETSIZE_MAX);
-    ui_->op_scroll->setVerticalScrollBarPolicy(
-        narrow ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
   }
 }

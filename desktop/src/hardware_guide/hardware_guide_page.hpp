@@ -18,7 +18,7 @@ class HardwareGuidePage : public QScrollArea {
   ~HardwareGuidePage() override;
   /** 显示最终落点；候选区域不绘制精确探头，加载失败返回 false。 */
   bool showFinalFrame();
-  /** 禁用动画时直接显示最终落点，仍保留旧四场景。 */
+  /** 兼容旧工作台外观设置；工程板图始终静态显示。 */
   void setAnimationsEnabled(bool enabled);
   /** 同步工作台配色主题，重绘语义标签与提示卡片，保持对比度可读。 */
   void setAppearance(const AppearanceTheme& theme);
@@ -62,11 +62,25 @@ class HardwareGuidePage : public QScrollArea {
   /** 主窗口提供串口仲裁结果；来源不同禁止执行和只读核对。 */
   void setConnection(bool available, bool simulation);
   void setBusy(bool busy);
+  /** 打开会话和台架工况设置；当前运行期间不允许替换会话。 */
+  void openSessionSettings();
   void updateProgress(const QJsonObject& progress);
+  /** 更新当前独占连接的只读快照。空对象清除旧显示；快照不授予动作许可。 */
+  void setDeviceReadback(const QJsonObject& info, const QJsonObject& status,
+                         const QJsonObject& readiness);
+  /** 从状态详情进入共用测项并记住返回位置。忙碌或目录无此项时返回 false。 */
+  bool openTaskFromStatus(const QString& task_id,
+                          const QString& measurement_id = {});
+  /** 返回固件阻塞原因对应的任务 ID，未识别的原因返回空串。 */
+  static QString taskForReason(const QString& reason);
   /** 将固件 reason 导航至同一目录任务；未知 reason 保留原文，不放行动作。 */
   void navigateReason(const QString& reason);
 
  signals:
+  /** 返回打开测项前的设备状态详情。 */
+  void statusDetailsRequested();
+  /** 已创建或载入持久化会话，宿主须重新读取当前输出锁止状态。 */
+  void sessionChanged();
   /** 人工恢复成功后通知宿主刷新可用性，不表示旧执行通过。 */
   void recoveryAcknowledged();
   void preparationRequested(const guide::Task& task,
@@ -78,8 +92,6 @@ class HardwareGuidePage : public QScrollArea {
   void waveRequested(const QString& baseline, const QString& candidate);
 
  protected:
-  void showEvent(QShowEvent* event) override;
-  void hideEvent(QHideEvent* event) override;
   void resizeEvent(QResizeEvent* event) override;
 
  private:

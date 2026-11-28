@@ -5,6 +5,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QObject>
@@ -46,6 +47,13 @@ class SerialSession : public QObject {
   bool liveTraceActive() const { return live_trace_active_; }
   // 真实来源取决于端口是否打开；模拟来源始终视为已连接。
   bool connected() const;
+  /** 读取本来源的演练快照；真实串口返回空对象。快照不可用于实板恢复。 */
+  QJsonObject simulatedSnapshot() const;
+  /** 从当前演练 RAM 查询一条 info、status 或动作就绪回执；真实串口返回空对象。
+   */
+  QJsonObject simulatedReply(const QString& action) const;
+  /** 在模拟执行器成功并确认关桥后应用本项结果；真实串口不会受到影响。 */
+  void applySimulatedAction(const QString& task, const QJsonObject& options);
   // 一轮查询或录波下载尚未结束，包括两次请求之间等待调度的间隙。
   bool busy() const { return busy_; }
 
@@ -85,6 +93,7 @@ class SerialSession : public QObject {
   QJsonObject fixture(const QString& action) const;
 
   Source source_ = Source::Serial;
+  QHash<Source, QJsonObject> simulated_parameters_;
   QSerialPort port_;
   QTimer timeout_;
   // 尚未发送的请求队列。

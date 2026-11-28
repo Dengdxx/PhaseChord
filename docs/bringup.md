@@ -8,7 +8,7 @@
 ## 查询设备状态
 
 1. 用 USB 数据线将板卡的 CH343P 转串口接口接到电脑。
-2. 打开工作台，在 **设备诊断** 的 **数据来源** 中选择 **真实串口**，选择端口后点击 **连接**。也可关闭工作台串口会话，在 PowerShell 中执行以下命令。将已部署的 `phasechord.exe` 所在目录加入 `PATH`，并将 `COM5` 换成 `ports` 列出的实际端口。见[工作台说明](../desktop/README.md)和[构建与部署](build.md)。
+2. 打开工作台，在 **设备调试** 的 **数据来源** 中选择 **真实串口**，选择端口后点击 **连接**。也可关闭工作台串口会话，在 PowerShell 中执行以下命令。将已部署的 `phasechord.exe` 所在目录加入 `PATH`，并将 `COM5` 换成 `ports` 列出的实际端口。见[工作台说明](../desktop/README.md)和[构建与部署](build.md)。
 
    ```powershell
    phasechord.exe --cli ports

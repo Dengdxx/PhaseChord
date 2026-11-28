@@ -2,15 +2,60 @@ QWidget#root, QWidget#scrollViewport, QWidget#scrollContent { background: @windo
 QDialog#waveRangeDialog { background: @window@; }
 QLabel, QToolButton, QListWidget, QTableWidget, QTreeWidget, QComboBox, QPushButton, QCheckBox { color: @text@; }
 QFrame#banner { background: @banner@; border-bottom: 1px solid @bannerLine@; }
-QLabel#brand { color: @brandText@; font-family: "Segoe UI"; font-size: 21px; font-weight: 700; }
+QLabel#brand { color: @brandText@; font-family: "Segoe UI"; font-size: 18px; font-weight: 700; }
+QLabel#workbenchBrandMark { color: #4a3020; background: #e8c3a5; border-radius: 5px; font-family: "Segoe UI"; font-size: 15px; font-weight: bold; }
 QLabel#connection { color: @bannerMuted@; font-size: 12px; }
 QTabBar#pageNav::tab { color: @bannerMuted@; background: transparent; padding: 11px 18px 9px; border-bottom: 2px solid transparent; }
 QTabBar#pageNav::tab:selected { color: @activeTabText@; border-bottom-color: @accentLine@; font-weight: bold; }
 QTabBar#pageNav::tab:hover { background: @tabHover@; }
-QTabWidget#diagnosisViews::pane { border: 0; }
-QTabBar#diagnosisTabs::tab { color: @mutedText@; background: transparent; padding: 7px 14px 6px; border-bottom: 2px solid transparent; }
-QTabBar#diagnosisTabs::tab:selected { color: @activeTabText@; border-bottom-color: @accentLine@; font-weight: bold; }
-QTabBar#diagnosisTabs::tab:hover { background: @tabHover@; }
+QFrame#deviceStrip { background: @surface@; border: 0; border-bottom: 1px solid @rowLine@; }
+QLabel#deviceStatusSummary { color: @controlText@; font-size: 13px; }
+QPushButton#deviceRefresh, QPushButton#deviceStatusDetails, QPushButton#guideSessionButton { font-size: 12px; padding: 3px 8px; min-height: 19px; }
+QFrame#guideNavBar { background: @window@; border: 0; border-bottom: 1px solid @panelLine@; }
+QPushButton[workspaceNav="true"] { color: @mutedText@; background: transparent; border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 9px 11px; font-size: 14px; }
+QPushButton[workspaceNav="true"]:checked { color: @detailText@; border-bottom-color: @primary@; font-weight: bold; }
+QPushButton[workspaceNav="true"]:hover { background: @tabHover@; }
+QFrame#dailyBody { background: @surface@; border: 1px solid @panelLine@; border-radius: 10px; }
+QFrame#dailyRail { background: @dailyRailFill@; border: 0; border-bottom: 1px solid @rowLine@; border-top-left-radius: 10px; }
+QFrame#dailyStage { background: @surface@; border: 0; border-bottom-left-radius: 10px; }
+QFrame#dailyEquipment { background: @window@; border: 0; border-left: 1px solid @panelLine@; border-top-right-radius: 10px; border-bottom-right-radius: 10px; }
+QPushButton[dailyGoal="true"] { background: @surface@; border: 1px solid @panelLine@; border-radius: 9px; padding: 0; min-height: 64px; max-height: 64px; }
+QPushButton[dailyGoal="true"]:checked { background: @dailyGoalFill@; border-color: @accentLine@; }
+QLabel#dailyGoalTitle { font-size: 15px; font-weight: 600; }
+QLabel#dailyGoalHint, QLabel#dailyFieldCaption, QLabel#guideReadingRange, QLabel#guideNotice { color: @mutedText@; font-size: 13px; }
+QLabel#dailyGoalTitle[selected="true"], QLabel#dailyGoalGlyph[selected="true"] { color: @detailText@; }
+QLabel#dailyGoalGlyph { color: @mutedText@; }
+QLabel#dailyGoalRadio { background: @surface@; border: 1px solid @controlLine@; border-radius: 7px; }
+QLabel#dailyGoalRadio[selected="true"] { border: 4px solid @primary@; }
+QPushButton#dailyStepChip { background: transparent; border: 0; padding: 0; min-height: 28px; text-align: left; }
+QPushButton#dailyStepChip::menu-indicator { image: none; width: 0; }
+QLabel#dailyStepNumber { border: 1px solid @controlLine@; border-radius: 10px; color: @mutedText@; font-size: 11px; }
+QLabel#dailyStepNumber[active="true"] { background: @primary@; color: @onPrimary@; border-color: @primary@; }
+QLabel#dailyStageTitle { color: @headingText@; font-size: 25px; font-weight: bold; }
+QLabel#dailyStageText { color: @headerText@; font-size: 14px; }
+QLabel#dailyTargetValue { color: @headingText@; font-size: 38px; font-weight: bold; }
+QFrame#dailyDivider { background: @rowLine@; border: 0; }
+QLabel#dailyBoardName { font-size: 16px; font-weight: 600; }
+QLabel#dailyGoalLegend, QLabel#dailyRailTitle { color: @headingText@; font-size: 14px; font-weight: 600; }
+QLabel#dailyBoardMeta { color: @mutedText@; font-family: Consolas; font-size: 11px; }
+QLabel#dailyRowValue { color: @controlText@; font-size: 14px; font-weight: 600; }
+QLabel#dailyStepLabel[active="true"] { color: @detailText@; font-weight: bold; }
+QPushButton#dailySessionLink { border: 0; background: transparent; color: @mutedText@; padding: 2px 4px; font-size: 12px; }
+QPushButton#dailySessionLink:hover, QPushButton#dailySessionLink:focus { color: @detailText@; text-decoration: underline; }
+QLabel#guideTaskTitle { color: @headingText@; font-size: 29px; font-weight: bold; }
+QFrame#guideBoardBox { background: @window@; border: 1px solid @panelLine@; border-radius: 5px; }
+QLabel#guideBoardTag, QLabel#guideReadingLabel { color: @controlText@; font-size: 14px; font-weight: 600; }
+QPushButton#guideBack { border: 0; background: transparent; color: @mutedText@; padding: 3px 8px; }
+QWidget#guideDiagnose, QWidget#guideAcceptance, QWidget#guideSpecial {
+    background: @surface@; border: 1px solid @panelLine@; border-radius: 8px;
+}
+QLabel#guideLibraryTitle { color: @headingText@; font-size: 21px; font-weight: bold; }
+QListWidget#guideGroups::item { padding: 10px 12px; border-radius: 5px; }
+QListWidget#guideGroups::item:selected { color: @selectionText@; background: @selection@; font-weight: bold; }
+QToolButton[guideCheckHeading="true"] { color: @headingText@; background: transparent; border: 0; padding: 6px 0; text-align: left; font-size: 14px; font-weight: bold; }
+QToolButton[guideCheckHeading="true"]:hover { background: @tabHover@; }
+QTreeWidget[taskBrowser="true"]::item { padding: 7px 8px; border-bottom: 1px solid @rowLine@; }
+QLabel#guideSessionStatus { padding: 3px 28px; color: @mutedText@; }
 QLabel#title { color: @titleText@; font-size: 27px; font-weight: bold; }
 QLabel#heading { color: @headingText@; font-size: 17px; font-weight: bold; }
 QLabel#muted, QLabel#waveAlignment { color: @mutedText@; }
@@ -35,6 +80,8 @@ QPushButton#primary, QPushButton#waveRangeApply, QPushButton[guidePrimary="true"
 QPushButton#primary:hover, QPushButton#waveRangeApply:hover, QPushButton[guidePrimary="true"]:hover { background: @primaryHover@; }
 QPushButton:disabled, QToolButton:disabled, QPushButton#primary:disabled, QPushButton[guidePrimary="true"]:disabled, QComboBox:disabled {
     background: @disabledSurface@; border-color: @disabledLine@; color: @disabledText@; }
+QPushButton#dailyExecute { min-height: 24px; min-width: 114px; padding: 5px 15px; }
+QPushButton#dailyExecute:disabled { background: @dailyDisabledAction@; border-color: @dailyDisabledAction@; color: @onPrimary@; }
 QPushButton#guideZoomOut, QPushButton#guideZoomIn { padding: 0px; min-height: 24px; font-weight: 600; }
 QToolButton#disclosure { background: transparent; border: none; padding: 4px 0; color: @disclosureText@; }
 QToolButton#disclosure:focus { background: @disclosureFocus@; }

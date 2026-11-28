@@ -8,20 +8,20 @@
   PhaseChord 上位机受控 UI 原型（改动布局、配色与引导交互时先在此验证并确认，再同步到 Qt 实现）
 
   URL 预览参数：
-    ?page=guide|device|wave|appearance
+    ?page=device|wave|appearance（旧的 guide 链接也打开设备调试）
+    ?section=daily|diagnose|acceptance|special|history
+    ?scenario=verified|new|swap|link-fault|unknown
+    ?item=current.step&measurement=positive
+    ?preview=layout 保留旧布局的对照入口
     ?ratio=16:10|16:9|3:2|fill|narrow
     ?task=power|params|sense|aux|pwm|cal_r|algo|save
     ?measure=vcc|vcca|dcbus|5v|vgs|current|vgs_low_a|vgs_low_b|vgs_low_c|vgs_high_a|vgs_high_b|vgs_high_c|safe_end
     ?state=normal|blocked|running|cancelled|pending|failed|unknown|passed
-    ?diag=status|wizard
-    ?motion=1|0
-    ?anim_t=0..1
     ?capture=1
 
   Qt 布局拉伸权重参考（18:56:26 等权重仅作宽窗起点参考，实际 Qt 按可用空间、DPI 与内容约束重排，窄窗优先保留当前任务、测点、准入与操作入口）：
-    - 设备诊断（.diag-cols）          58 : 42 ；调试向导（.wizard-cols） 20 : 80
     - 波形分析（.wave-cols）          18 : 82 ；主图与频谱纵向比         72 : 28
-    - 硬件测试引导（.guide-grid）    18 : 56 : 26
+    - 设备调试共用只读状态栏，当前任务、排查、验收和专项复用同一个测项详情。
     - 外观（.appearance-grid）       30 : 70（左栏色轮与七档色阶随可用空间等比计算）
 
   迁移不可突破约束：
@@ -306,7 +306,7 @@ input[type="checkbox"] {
   flex-direction: column;
   overflow: hidden;
 }
-.topbar, .alert-strip, .summary-strip, .wave-source-bar { flex: none; }
+.topbar, .alert-strip, .wave-source-bar { flex: none; }
 .topbar {
   display: flex;
   justify-content: space-between;
@@ -538,7 +538,6 @@ button.minimap:hover:not(:disabled) {
   box-shadow: 0 0 0 1px rgba(255, 254, 251, 0.8);
   pointer-events: none;
   z-index: 2;
-  display: none;
 }
 .zoom-ctl { position: absolute; right: 0.65rem; bottom: 0.65rem; display: flex; gap: 4px; }
 .zoom-ctl button { min-width: 1.9rem; min-height: 1.9rem; padding: 0; background: rgba(255, 254, 251, 0.94); font-weight: 700; }
@@ -644,41 +643,11 @@ details.more pre {
   font: 0.78rem/1.5 Consolas, monospace;
 }
 
-/* ==================== 页面 1：设备诊断（58 : 42） ==================== */
-.summary-strip {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  background: var(--subtle);
-  border-radius: var(--radius-md);
-  padding: 0.8rem 1.25rem;
-  gap: 1.15rem;
-  margin-bottom: 0.8rem;
-}
-.sum-item { border-left: 1px solid var(--line-strong); padding-left: 1.15rem; }
-.sum-item:first-child { border-left: 0; padding-left: 0; }
-.sum-label { font-size: 0.86rem; color: var(--muted); }
-.sum-val { font-size: 1.32rem; font-weight: 600; margin-top: 2px; }
-.sum-count { font-family: "Segoe UI", sans-serif; font-size: 1.9rem; font-weight: 650; color: var(--primary); line-height: 1.1; margin-top: 2px; }
-
-.diag-cols {
-  flex: 1 1 0;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 58fr) minmax(0, 42fr);
-  gap: clamp(0.75rem, 1.2%, 1.15rem);
-  align-items: stretch;
-}
-.diag-cols > .panel { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }
-.diag-cols > .panel .more { margin-top: auto; }
 .clean-table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
 .clean-table th { text-align: left; font-weight: 500; font-size: 0.86rem; color: var(--muted); padding: 0.5rem 0.75rem; background: var(--page); border-bottom: 1px solid var(--line); }
 .clean-table td { padding: 0.56rem 0.75rem; border-bottom: 1px solid var(--line-soft); cursor: pointer; }
 .clean-table tr:hover td { background: var(--hover); }
 .clean-table tr.selected td { background: var(--selected); font-weight: 600; }
-
-.wizard-panel { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
-.wizard-cols { display: grid; grid-template-columns: minmax(10rem, 20fr) minmax(0, 80fr); gap: 1.2rem; align-items: start; }
-.kv-grid { display: grid; grid-template-columns: minmax(6.5rem, 32fr) minmax(0, 68fr); gap: 0.5rem 0.75rem; font-size: 0.92rem; }
 
 /* ==================== 页面 2：波形分析（18 : 82，主图/频谱 72 : 28） ==================== */
 .wave-source-bar {
@@ -770,8 +739,6 @@ body.capture .proto-bar { display: none; }
 .toast { position: fixed; bottom: 58px; left: 50%; transform: translateX(-50%); background: #232320; color: #FAF9F5; padding: 8px 14px; border-radius: 6px; font-size: 12px; z-index: 50; }
 .toast:empty { display: none; }
 
-.probe-group, .probe-body, .probe-callout { will-change: transform, opacity; }
-
 /* 窄窗重排 */
 .workbench-frame[data-ratio="narrow"] .modal-backdrop { position: fixed; }
 .workbench-frame[data-ratio="narrow"] .appbar { height: auto; flex: none; padding: 0.4rem 0.9rem; flex-wrap: wrap; gap: 0.4rem 0.75rem; }
@@ -779,13 +746,9 @@ body.capture .proto-bar { display: none; }
 .workbench-frame[data-ratio="narrow"] .appnav button { padding: 0.5rem 0.65rem; font-size: 0.9rem; }
 .workbench-frame[data-ratio="narrow"] .win-btns { display: none; }
 .workbench-frame[data-ratio="narrow"] .page { flex: none; padding: 0.9rem 0.9rem 1.4rem; overflow: visible; }
-.workbench-frame[data-ratio="narrow"] .summary-strip { grid-template-columns: 1fr 1fr; gap: 0.75rem; }
-.workbench-frame[data-ratio="narrow"] .sum-item:nth-child(3) { border-left: 0; padding-left: 0; }
 .workbench-frame[data-ratio="narrow"] .guide-grid,
-.workbench-frame[data-ratio="narrow"] .diag-cols,
 .workbench-frame[data-ratio="narrow"] .appearance-grid,
 .workbench-frame[data-ratio="narrow"] .wave-cols,
-.workbench-frame[data-ratio="narrow"] .wizard-cols,
 .workbench-frame[data-ratio="narrow"] .clean-param-table,
 .workbench-frame[data-ratio="narrow"] .probe-strip,
 .workbench-frame[data-ratio="narrow"] .form-grid { grid-template-columns: minmax(0, 1fr); }
@@ -818,7 +781,7 @@ body.capture .proto-bar { display: none; }
   .guide-grid { grid-template-columns: minmax(11rem, 26fr) minmax(0, 74fr); }
   .guide-grid > .sidebar { grid-row: 1 / 3; }
   .guide-grid > .op-panel { grid-column: 2; }
-  .diag-cols, .appearance-grid { grid-template-columns: 1fr; }
+  .appearance-grid { grid-template-columns: 1fr; }
   .pcb-canvas { flex: none; }
   .pcb-canvas svg { height: 24rem; }
   .wave-main-svg { height: 17rem; }
@@ -832,9 +795,7 @@ body.capture .proto-bar { display: none; }
   .appnav { order: 3; width: 100%; overflow-x: auto; border-top: 1px solid var(--line-soft); }
   .appnav button { padding: 0.5rem 0.65rem; font-size: 0.9rem; }
   .page { padding: 0.9rem 0.9rem 1.5rem; }
-  .summary-strip { grid-template-columns: 1fr 1fr; gap: 0.75rem; }
-  .sum-item:nth-child(3) { border-left: 0; padding-left: 0; }
-  .guide-grid, .wave-cols, .wizard-cols, .clean-param-table, .probe-strip, .form-grid { grid-template-columns: minmax(0, 1fr); }
+  .guide-grid, .wave-cols, .clean-param-table, .probe-strip, .form-grid { grid-template-columns: minmax(0, 1fr); }
   .guide-grid > .sidebar, .guide-grid > .op-panel { grid-row: auto; grid-column: auto; }
   .pcb-canvas svg { height: 21rem; }
   .wave-main-svg { height: 16rem; }
@@ -855,6 +816,11 @@ body.capture .proto-bar { display: none; }
   .mobile-nav[open] > summary { margin-bottom: 0.5rem; }
 }
 </style>
+<link rel="stylesheet" href="guide-shell.css">
+<link rel="stylesheet" href="guide-daily.css">
+<link rel="stylesheet" href="guide-library.css">
+<link rel="stylesheet" href="guide-task.css">
+<link rel="stylesheet" href="guide-device-status.css">
 </head>
 <body>
 <div id="app"></div>
@@ -869,7 +835,7 @@ const rawInitMeasure = urlParams.get('measure') || 'vcc';
 const initMeasure = rawInitMeasure === 'vgs_all' ? 'vgs_low_a' : rawInitMeasure;
 
 const state = {
-  page: ['device', 'wave', 'guide', 'appearance'].includes(urlParams.get('page')) ? urlParams.get('page') : 'guide',
+  page: ['wave', 'appearance'].includes(urlParams.get('page')) ? urlParams.get('page') : 'device',
   ratio: ['16:10', '16:9', '3:2', 'fill', 'narrow'].includes(urlParams.get('ratio')) ? urlParams.get('ratio') : '16:10',
   purpose: urlParams.get('purpose') || 'bringup',
   search: '',
@@ -889,12 +855,6 @@ const state = {
   execConfirmed: false,
   face: (initTask === 'aux' || (initTask === 'power' && initMeasure.startsWith('vgs_'))) ? 'back' : 'front',
   overview: false,
-  motion: urlParams.get('motion') !== '0' &&
-    (urlParams.get('capture') === '1' || !(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)),
-  diagView: urlParams.get('diag') === 'wizard' ? 'wizard' : 'status',
-  diagSource: 'replacement',
-  selectedActionRow: 2,
-  wizardStep: 3,
   waveAction: 'iq_pos',
   waveFft: false,
   waveLive: false,
@@ -1133,16 +1093,6 @@ const BENCH_PARAMS = [
   ['calibration_speed_turns_s', '换相扫描转速', 'r/s', '0.2']
 ];
 
-const DIAG_ACTIONS = [
-  { key: 'current', name: '电流闭环', ok: false, reason: 'phase_resistance', task: 'cal_r', hint: '相电阻尚未标定。请先完成校零与相电阻、相电感标定。' },
-  { key: 'position', name: '位置闭环', ok: false, reason: 'commutation', task: 'cal_r', hint: '换相电角度偏置尚未标定，且需设置力矩常数与位置增益。' },
-  { key: 'r', name: '相电阻标定', ok: false, reason: 'current_zero', task: 'sense', hint: '三相电流零偏尚未校准。请先确认关桥且三相无电流后执行校零。' },
-  { key: 'l', name: '相电感标定', ok: false, reason: 'phase_resistance', task: 'cal_r', hint: '需先完成相电阻标定。' },
-  { key: 'commutation', name: '换相标定', ok: true, reason: 'ok', task: 'pwm', hint: '固件就绪检查通过。执行前请确认转轴可自由旋转。' },
-  { key: 'encoder', name: '编码器修正', ok: true, reason: 'ok', task: 'aux', hint: '固件就绪检查通过。' },
-  { key: 'cogging', name: '齿槽力矩标定', ok: true, reason: 'ok', task: 'algo', hint: '固件就绪检查通过。' }
-];
-
 let toastTimer;
 function showToast(msg) {
   const el = document.getElementById('toast');
@@ -1198,15 +1148,18 @@ function itemStatusFor(key) {
   return latestRecordFor(key)?.status || 'untested';
 }
 
-function syncUrl() {
+function syncUrl(push = false) {
   const url = new URL(location.href);
-  for (const [k, v] of [['page', state.page], ['ratio', state.ratio], ['task', state.task], ['measure', state.measure], ['state', state.status], ['diag', state.diagView]]) {
+  for (const [k, v] of [['page', state.page], ['ratio', state.ratio], ['state', state.status]]) {
     url.searchParams.set(k, v);
   }
-  history.replaceState(null, '', url);
+  guideUI.writeUrl(url);
+  if (push && url.href !== location.href) history.pushState(null, '', url);
+  else history.replaceState(null, '', url);
 }
 
 function updateState(patch) {
+  const previousPage = state.page;
   const prevStatus = state.status;
   const prevKey = currentItemKey();
   Object.assign(state, patch);
@@ -1257,22 +1210,13 @@ function updateState(patch) {
       state.status = latestRecordFor(nextKey)?.status || 'normal';
     }
   }
-  syncUrl();
+  syncUrl(state.page !== previousPage);
   render();
 }
 
 // ==================== 顶栏 ====================
 function renderAppBar() {
   const isUnknown = state.status === 'unknown';
-  const connText = isUnknown
-    ? '输出未知 · 需断电恢复'
-    : state.page === 'wave' && state.waveLive
-      ? '模拟实时示波'
-      : state.diagSource === 'serial'
-        ? 'COM5 已连接'
-        : state.diagSource === 'calibrated'
-          ? '模拟设备 · 已标定'
-          : '模拟设备 · 换机待标定';
   return `
     <header class="appbar">
       <div class="brand">
@@ -1280,166 +1224,16 @@ function renderAppBar() {
         <span>PhaseChord</span>
       </div>
       <nav class="appnav" aria-label="主导航">
-        <button class="${state.page === 'device' ? 'active' : ''}" data-nav="device">设备诊断</button>
-        <button class="${state.page === 'wave' ? 'active' : ''}" data-nav="wave">波形分析</button>
-        <button class="${state.page === 'guide' ? 'active' : ''}" data-nav="guide">硬件测试引导</button>
-        <button class="${state.page === 'appearance' ? 'active' : ''}" data-nav="appearance">外观</button>
+        <button class="${state.page === 'device' ? 'active' : ''}" ${state.page === 'device' ? 'aria-current="page"' : ''} data-nav="device">设备调试</button>
+        <button class="${state.page === 'wave' ? 'active' : ''}" ${state.page === 'wave' ? 'aria-current="page"' : ''} data-nav="wave">波形分析</button>
+        <button class="${state.page === 'appearance' ? 'active' : ''}" ${state.page === 'appearance' ? 'aria-current="page"' : ''} data-nav="appearance">外观</button>
       </nav>
       <div class="chrome-right">
-        <button class="conn-status ${isUnknown ? 'unknown' : ''}" data-action="${isUnknown ? 'jump-recover' : 'jump-conn'}">
-          <span class="dot ${isUnknown ? 'danger' : state.diagSource === 'calibrated' ? 'green' : 'orange'}"></span>
-          <span>${connText}</span>
-        </button>
+        ${isUnknown ? '<button class="conn-status unknown" data-action="jump-recover"><span class="dot danger"></span>输出未知 · 恢复</button>' :
+          '<span class="conn-status"><span class="dot"></span>离线演练</span>'}
         <div class="win-btns" aria-hidden="true"><span>—</span><span>□</span><span>×</span></div>
       </div>
     </header>
-  `;
-}
-
-// ==================== 页面 1：设备诊断 ====================
-function renderDevicePage() {
-  const isUnknown = state.status === 'unknown';
-  const simTag = state.diagSource === 'serial' ? '' : '（模拟）';
-  const calibrated = state.diagSource === 'calibrated';
-  const readyCount = calibrated ? 7 : 3;
-  const sel = DIAG_ACTIONS[state.selectedActionRow] || DIAG_ACTIONS[0];
-  const rowOk = calibrated || sel.ok;
-
-  const statusView = `
-    <div class="diag-cols">
-      <section class="panel pad">
-        <h2 style="margin-bottom:0.65rem">动作就绪</h2>
-        <table class="clean-table">
-          <thead><tr><th>动作</th><th style="width:24%">状态</th></tr></thead>
-          <tbody>
-            ${DIAG_ACTIONS.map((item, idx) => {
-              const ok = calibrated || item.ok;
-              return `
-                <tr class="${idx === state.selectedActionRow ? 'selected' : ''}" data-diag-row="${idx}">
-                  <td>${item.name}</td>
-                  <td><span class="row" style="gap:0.45rem"><span class="dot ${ok ? 'green' : 'orange'}"></span><span style="color:var(${ok ? '--green-ink' : '--accent-ink'})">${ok ? '已就绪' : '待处理'}</span></span></td>
-                </tr>
-              `;
-            }).join('')}
-          </tbody>
-        </table>
-      </section>
-
-      <section class="panel pad">
-        <h2 style="margin-bottom:0.65rem">动作详情</h2>
-        <div class="panel pad" style="background:var(--subtle);border-color:transparent;margin-bottom:0.85rem">
-          <div class="row between">
-            <strong style="color:var(${rowOk ? '--green-ink' : '--accent-ink'})">${sel.name}</strong>
-            ${!rowOk ? `<span class="small mono muted">${sel.reason}</span>` : ''}
-          </div>
-          <p class="small secondary" style="margin:0.4rem 0 0.65rem">${rowOk ? '固件就绪检查通过。' : sel.hint}</p>
-          <div class="row wrap">
-            <button data-jump-guide="${sel.task}" data-reason="${sel.reason}">打开测试任务</button>
-            ${!rowOk ? `<button class="quiet" data-diag-view="wizard">打开调试向导</button>` : ''}
-          </div>
-        </div>
-
-        <h2 style="margin-bottom:0.65rem">板卡与采样</h2>
-        <div class="kv-grid">
-          <span class="muted">PWM 输出</span><strong>PWM 关闭${simTag}</strong>
-          <span class="muted">快环样本</span><strong>采样有效${simTag}</strong>
-          <span class="muted">编码器与位置</span><strong>编码器有效 / ${calibrated ? '位置有效' : '位置无效'}</strong>
-          <span class="muted">相电流 A / B / C</span><strong>${calibrated ? '有效 / 有效 / 有效' : '无效 / 无效 / 无效'}</strong>
-          <span class="muted">固件版本</span><strong class="mono">4</strong>
-        </div>
-
-        <details class="more">
-          <summary><span>协议与原始数据</span><span>▸</span></summary>
-          <pre>{ "source": "${state.diagSource === 'serial' ? 'device' : 'simulation'}", "info": { "fw": 4, "tick_hz": 170000000 }, "status": { "state": "idle", "pwm": 0 }, "ready": { "${sel.key}": { "ready": ${rowOk}, "reason": "${rowOk ? 'ok' : sel.reason}" } } }</pre>
-        </details>
-      </section>
-    </div>
-  `;
-
-  const steps = ['识别板卡', '备份配置', '读回参数', '校零', '测相电阻'];
-  const stepGuides = [
-    '核对已验收板卡 UID、固件版本与空闲状态。',
-    '读出当前整份 RAM 配置并保存至证据目录。',
-    '读取母线供电、限流、极对数及测阻参数。',
-    '确认功率级关闭且三相实际电流为零后采集零偏。',
-    '限时使能功率级注入直流电流，测量绕组相电阻。'
-  ];
-  const ws = state.wizardStep;
-  const wizardView = `
-    <section class="panel pad wizard-panel">
-      <div class="row between" style="margin-bottom:0.75rem">
-        <span class="small muted">已验收驱动板换电机流程${simTag} · 步骤 ${ws + 1} / 5</span>
-        <button data-action="toast" data-msg="已重置模拟步骤" ${isUnknown ? 'disabled' : ''}>重新开始</button>
-      </div>
-      <div class="wizard-cols">
-        <div style="display:grid;gap:2px">
-          ${steps.map((name, idx) => `
-            <button class="nav-item ${idx === ws ? 'selected' : ''}" data-wizard-step="${idx}">
-              <span class="mark ${idx < ws ? 'done' : idx === ws ? 'cur' : ''}">${idx < ws ? '✓' : idx + 1}</span>
-              <span>${name}</span>
-            </button>
-          `).join('')}
-        </div>
-        <div>
-          <h2 style="margin-bottom:0.25rem">${steps[ws]}</h2>
-          <p class="small secondary" style="margin-bottom:0.75rem">${stepGuides[ws]}</p>
-          <div class="form-grid" style="margin:0 0 0.75rem">
-            <label>调试记录名称<input value="台架 A 换电机"></label>
-            <label>证据目录<input value="D:/PhaseChord-Runs/swap-2804"></label>
-          </div>
-          <div class="small secondary" style="padding:0.55rem 0.75rem;background:var(--subtle);border-radius:5px;margin-bottom:0.75rem">
-            模拟设备读回：母线电压 <strong class="mono">12 V</strong> · 电流上限 <strong class="mono">1 A</strong> · 过流阈值 <strong class="mono">2 A</strong> · 极对数 <strong class="mono">7</strong> · 校准电压 <strong class="mono">0.6 V</strong> · 校准电流上限 <strong class="mono">0.5 A</strong>（仅演练，非实板批准默认值）
-          </div>
-          <label class="row small" style="margin-bottom:0.75rem;cursor:pointer">
-            <input type="checkbox" ${isUnknown ? 'disabled' : ''}>
-            <span>确认功率级已关闭、三相电流为零，独立断电可用（须人工本次确认）</span>
-          </label>
-          <div class="row">
-            <button class="primary" data-action="wizard-next" ${isUnknown ? 'disabled' : ''}>开始${steps[ws]}</button>
-            <button disabled>停止</button>
-            <button data-action="toast" data-msg="仅预览界面">打开记录目录</button>
-          </div>
-        </div>
-      </div>
-    </section>
-  `;
-
-  return `
-    <div class="page">
-      <div class="topbar">
-        <h1>设备诊断</h1>
-        <div class="row">
-          <span class="small muted">数据来源</span>
-          <select aria-label="数据来源" data-diag-source>
-            <option value="replacement" ${state.diagSource === 'replacement' ? 'selected' : ''}>模拟 · 换机待标定</option>
-            <option value="calibrated" ${state.diagSource === 'calibrated' ? 'selected' : ''}>模拟 · 已标定</option>
-            <option value="serial" ${state.diagSource === 'serial' ? 'selected' : ''}>真实串口</option>
-          </select>
-          <button class="primary" data-action="toast" data-msg="状态已刷新">刷新状态</button>
-        </div>
-      </div>
-
-      ${isUnknown ? `
-        <div class="alert-strip danger" role="alert">
-          <span>未确认功率级关闭，调试向导与实时示波已锁止。请先独立断电，再完成恢复核对。</span>
-          <button class="danger" data-nav="guide">去恢复</button>
-        </div>
-      ` : ''}
-
-      <div class="summary-strip">
-        <div class="sum-item"><div class="sum-label">动作已就绪${simTag}</div><div class="sum-count">${readyCount} / 7</div></div>
-        <div class="sum-item"><div class="sum-label">轴状态</div><div class="sum-val">空闲${simTag}</div></div>
-        <div class="sum-item"><div class="sum-label">快环采样</div><div class="sum-val mono">20 kHz</div></div>
-        <div class="sum-item"><div class="sum-label">保护状态</div><div class="sum-val">无故障</div></div>
-      </div>
-
-      <div class="segmented" style="margin-bottom:0.75rem;align-self:flex-start">
-        <button class="${state.diagView === 'status' ? 'active' : ''}" data-diag-view="status">状态详情</button>
-        <button class="${state.diagView === 'wizard' ? 'active' : ''}" data-diag-view="wizard">调试向导</button>
-      </div>
-
-      ${state.diagView === 'wizard' ? wizardView : statusView}
-    </div>
   `;
 }
 
@@ -1470,7 +1264,7 @@ function renderWavePage() {
       ${isUnknown ? `
         <div class="alert-strip danger" role="alert">
           <span>未确认功率级关闭，实时示波与在线采样已锁止。请先独立断电，再完成恢复核对。</span>
-          <button class="danger" data-nav="guide">去恢复</button>
+          <button class="danger" data-action="jump-recover">去恢复</button>
         </div>
       ` : ''}
 
@@ -1822,50 +1616,40 @@ function renderGuideSidebar() {
   `;
 }
 
+/** 按板图原始坐标标注测项。整板展示位置，局部视图仅对已有工程触点绘制探头和引脚名。 */
+function renderBoardOverlay(point, overview) {
+  if (!point.roi) return '';
+  const [x, y, w, h] = point.roi;
+  const precise = point.kind === 'precise';
+  const region = `<rect id="pcb-roi-rect" x="${x}" y="${y}" width="${w}" height="${h}" rx="7" fill="none" stroke="#C36D3D" stroke-width="${overview ? 12 : 4}" ${precise ? '' : 'stroke-dasharray="18 10"'}/>`;
+  if (!precise) return region;
+
+  const [vx, vy, vw, vh] = point.view;
+  const pins = point.contacts.map(([px, py], index) => {
+    const color = index === 0 ? '#B93E36' : '#29312E';
+    const contact = `<circle data-gt-contact cx="${px}" cy="${py}" r="${overview ? 22 : 8}" fill="${color}" stroke="white" stroke-width="${overview ? 6 : 3}"/>`;
+    if (overview) return contact;
+    const label = (index === 0 ? point.redLabel : point.blackLabel)
+      || `${point.comp}.${point.pins[index]} · ${index === 0 ? point.net : point.ref}`;
+    const dx = px < vx + vw / 2 ? 104 : -104;
+    const dy = index === 0 ? -64 : 64;
+    const boxWidth = 200, boxHeight = 44;
+    const boxX = Math.max(vx + 6, Math.min(vx + vw - boxWidth - 6, px + dx - boxWidth / 2));
+    const boxY = Math.max(vy + 6, Math.min(vy + vh - boxHeight - 6, py + dy - (index === 0 ? boxHeight : 0)));
+    return `<g class="probe-group">
+      <path d="M${px} ${py} l${dx} ${dy}" fill="none" stroke="white" stroke-width="13" stroke-linecap="round"/>
+      <path d="M${px} ${py} l${dx} ${dy}" fill="none" stroke="${color}" stroke-width="7" stroke-linecap="round"/>
+      ${contact}
+      <rect x="${boxX}" y="${boxY}" width="${boxWidth}" height="${boxHeight}" rx="6" fill="#FFFEFB" stroke="${color}" stroke-width="2"/>
+      <text x="${boxX + boxWidth / 2}" y="${boxY + 31}" text-anchor="middle" font-size="27" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-weight="600" fill="${color}">${escapeHtml(label)}</text>
+    </g>`;
+  });
+  return region + pins.join('');
+}
+
 function renderPcbStage(info) {
   const onTargetFace = state.face === info.face;
   const vb = state.overview || !onTargetFace || info.kind === 'manual' ? [0, 0, 2800, 2800] : info.view;
-  const labelRefVb = !onTargetFace || info.kind === 'manual' ? [0, 0, 2800, 2800] : info.view;
-
-  let overlay = '';
-  if (onTargetFace && info.roi) {
-    const [rx, ry, rw, rh] = info.roi;
-    if (info.kind === 'precise' && info.contacts) {
-      overlay += `<rect id="pcb-roi-rect" x="${rx}" y="${ry}" width="${rw}" height="${rh}" rx="8" fill="none" stroke="#D97757" stroke-width="3.5"/>`;
-      const probes = [
-        { pt: info.contacts[1], color: '#2B302C', label: info.blackLabel, dx: 112, dy: 56, cls: 'black' },
-        { pt: info.contacts[0], color: '#C84B42', label: info.redLabel, dx: 108, dy: -62, cls: 'red' }
-      ];
-      overlay += probes.map(p => {
-        const [x, y] = p.pt;
-        const bx = x + p.dx, by = y + p.dy;
-        const tx = x + p.dx * 0.8, ty = y + p.dy * 0.8;
-        const boxW = Math.max(150, p.label.length * 13 + 24);
-        const boxX = Math.min(labelRefVb[0] + labelRefVb[2] - boxW - 16, Math.max(labelRefVb[0] + 16, bx - 50));
-        const boxY = p.cls === 'red' ? by - 44 : by + 12;
-        return `
-          <g class="probe-group ${p.cls}" data-dx="${p.dx}" data-dy="${p.dy}">
-            <circle class="probe-ring" cx="${x}" cy="${y}" r="13" fill="none" stroke="${p.color}" stroke-width="2.2" opacity="0.55"/>
-            <g class="probe-body">
-              <path d="M${bx} ${by} L${tx} ${ty} L${x} ${y}" stroke="#FFFEFB" stroke-width="18" stroke-linecap="round" fill="none"/>
-              <path d="M${bx} ${by} L${tx} ${ty}" stroke="${p.color}" stroke-width="13" stroke-linecap="round"/>
-              <path d="M${tx} ${ty} L${x} ${y}" stroke="#C6C8BE" stroke-width="6"/>
-              <circle cx="${x}" cy="${y}" r="8" fill="${p.color}" stroke="#FFFEFB" stroke-width="3"/>
-            </g>
-            <g class="probe-callout">
-              <rect x="${boxX}" y="${boxY}" width="${boxW}" height="34" rx="5" fill="#FFFEFBF2" stroke="${p.color}" stroke-width="1.8"/>
-              <text x="${boxX + 11}" y="${boxY + 23}" font-size="17" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-weight="600" fill="#141413">${p.label}</text>
-            </g>
-          </g>
-        `;
-      }).join('');
-    } else if (info.kind === 'candidate') {
-      overlay += `<rect id="pcb-roi-rect" x="${rx - 12}" y="${ry - 12}" width="${rw + 24}" height="${rh + 24}" rx="8" fill="rgba(217,119,87,0.12)" stroke="#D97757" stroke-width="5" stroke-dasharray="14 9"/>`;
-    } else {
-      overlay += `<rect id="pcb-roi-rect" x="${rx}" y="${ry}" width="${rw}" height="${rh}" rx="16" fill="none" stroke="#86572D" stroke-width="8" stroke-dasharray="22 14"/>`;
-    }
-  }
-
   const tagText = !onTargetFace
     ? `测点位于${info.face === 'back' ? '背面' : '正面'}`
     : info.kind === 'precise'
@@ -1883,22 +1667,20 @@ function renderPcbStage(info) {
             <button class="${state.face === 'front' ? 'active' : ''}" data-face="front">正面</button>
             <button class="${state.face === 'back' ? 'active' : ''}" data-face="back">背面</button>
           </div>
-          <button class="quiet" data-action="replay-probe" ${!onTargetFace || info.kind === 'manual' ? 'disabled' : ''}>重播</button>
-          <button class="quiet check-toggle ${state.motion ? 'active' : ''}" data-action="toggle-motion" title="切换测点过渡动效">动效</button>
         </div>
       </div>
 
       <div class="pcb-canvas" id="pcb-stage">
         <svg id="pcb-svg" viewBox="${vb.join(' ')}" role="img" aria-label="${info.title}">
           <image href="../assets/hardware_guide/pcb-${state.face}.png" x="0" y="0" width="2800" height="2800"/>
-          ${overlay}
+          ${onTargetFace ? renderBoardOverlay(info, state.overview) : ''}
         </svg>
         <div class="pcb-tag">${tagText}</div>
         <button type="button" class="minimap" data-action="toggle-overview" title="点击切换整板 / 局部" aria-label="切换整板或局部视图">
           <div class="minimap-inner">
             <img src="../assets/hardware_guide/pcb-${state.face}.png" alt="">
-            ${info.roi ? `<span class="minimap-roi" style="left:${info.roi[0] / 28}%;top:${info.roi[1] / 28}%;width:${Math.max(5, info.roi[2] / 28)}%;height:${Math.max(5, info.roi[3] / 28)}%"></span>` : ''}
-            <span class="minimap-cam" id="minimap-cam"></span>
+            ${onTargetFace && info.roi ? `<span class="minimap-roi" style="left:${info.roi[0] / 28}%;top:${info.roi[1] / 28}%;width:${Math.max(5, info.roi[2] / 28)}%;height:${Math.max(5, info.roi[3] / 28)}%"></span>` : ''}
+            ${vb[2] < 2800 ? `<span class="minimap-cam" style="left:${vb[0] / 28}%;top:${vb[1] / 28}%;width:${vb[2] / 28}%;height:${vb[3] / 28}%"></span>` : ''}
           </div>
         </button>
         <div class="zoom-ctl">
@@ -2773,8 +2555,7 @@ function renderProtoBar() {
   return `
     <div class="proto-bar">
       <select aria-label="页面" data-proto-page>
-        <option value="guide" ${state.page === 'guide' ? 'selected' : ''}>硬件测试引导</option>
-        <option value="device" ${state.page === 'device' ? 'selected' : ''}>设备诊断</option>
+        <option value="device" ${state.page === 'device' ? 'selected' : ''}>设备调试</option>
         <option value="wave" ${state.page === 'wave' ? 'selected' : ''}>波形分析</option>
         <option value="appearance" ${state.page === 'appearance' ? 'selected' : ''}>外观</option>
       </select>
@@ -2782,7 +2563,7 @@ function renderProtoBar() {
         ${ratios.map(([k, n]) => `<option value="${k}" ${state.ratio === k ? 'selected' : ''}>${n}</option>`).join('')}
       </select>
       <span class="small mono" id="proto-dim" style="color:#B0AEA5"></span>
-      ${state.page === 'guide' ? `
+      ${state.page === 'device' && guideUI.legacy ? `
         <span class="proto-sep"></span>
         <select aria-label="场景" data-proto-task>
           <option value="power:vcc" ${state.task === 'power' && state.measure === 'vcc' ? 'selected' : ''}>精确触点 (VCC)</option>
@@ -2794,8 +2575,8 @@ function renderProtoBar() {
           <option value="save:vcc" ${state.task === 'save' ? 'selected' : ''}>保存与重启核对</option>
         </select>
       ` : ''}
-      <span class="proto-sep"></span>
-      <select aria-label="状态" data-proto-state>
+      <span class="proto-sep" ${state.page === 'device' && !guideUI.legacy ? 'hidden' : ''}></span>
+      <select aria-label="状态" data-proto-state ${state.page === 'device' && !guideUI.legacy ? 'hidden' : ''} ${!guideUI.legacy && (state.status === 'unknown' || guideUI.isBusy()) ? 'disabled' : ''}>
         ${states.map(([k, n]) => `<option value="${k}" ${state.status === k ? 'selected' : ''}>状态：${n}</option>`).join('')}
       </select>
     </div>
@@ -2804,235 +2585,16 @@ function renderProtoBar() {
 
 const frameObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(() => syncLayoutMetrics()) : null;
 
-const FULL_VB = [0, 0, 2800, 2800];
-const clamp01 = (v) => Math.max(0, Math.min(1, v));
-const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
-const easeInOutQuad = (t) => (t < 0.5 ? 2 * t * t : 1 - 2 * Math.pow(1 - t, 2));
-
-const boardAnim = {
-  signature: '',
-  lastPage: '',
-  lastFace: '',
-  lastTaskMeasure: '',
-  currentVb: [...FULL_VB],
-  fromVb: [...FULL_VB],
-  toVb: [...FULL_VB],
-  mode: 'scene',
-  duration: 1120,
-  startTime: 0,
-  raf: 0,
-  running: false,
-  forceFullReplay: false,
-  playOnce: false,
-  previewActive: urlParams.has('anim_t'),
-  info: null
-};
-
-function interpViewBox(from, to, rawT) {
-  const e = easeInOutQuad(clamp01(rawT));
-  const fx = from[0] + from[2] / 2, fy = from[1] + from[3] / 2;
-  const tx = to[0] + to[2] / 2, ty = to[1] + to[3] / 2;
-  const dist = Math.hypot(tx - fx, ty - fy);
-  let w = from[2] + (to[2] - from[2]) * e;
-  let h = from[3] + (to[3] - from[3]) * e;
-  if (from[2] < 2000 && to[2] < 2000 && dist > 800) {
-    const lift = Math.min(850, dist * 0.42) * Math.sin(Math.PI * clamp01(rawT));
-    w = Math.min(2800, w + lift);
-    h = Math.min(2800, h + lift * (to[3] / to[2]));
-  }
-  const cx = fx + (tx - fx) * e;
-  const cy = fy + (ty - fy) * e;
-  const x = Math.max(0, Math.min(2800 - w, cx - w / 2));
-  const y = Math.max(0, Math.min(2800 - h, cy - h / 2));
-  return [x, y, w, h];
-}
-
-function applyBoardFrame(rawT, info) {
-  const svg = document.getElementById('pcb-svg');
-  if (!svg || !info) return;
-  const t = clamp01(rawT);
-  const onTargetFace = state.face === info.face;
-  const isPrecise = onTargetFace && info.kind === 'precise';
-  const isCandidate = onTargetFace && info.kind === 'candidate';
-
-  let camT = 1;
-  let roiAlpha = 1;
-  let probeT = state.overview ? 0 : 1;
-  let probeGroupOpacity = state.overview ? 0 : 1;
-
-  if (boardAnim.mode === 'zoom') {
-    camT = t;
-    const zoomFade = easeOutCubic(clamp01(t / 0.55));
-    if (state.overview) {
-      probeGroupOpacity = 1 - zoomFade;
-      probeT = 1;
-    } else {
-      probeGroupOpacity = 1;
-      probeT = easeOutCubic(clamp01((t - 0.35) / 0.65));
-    }
-  } else if (isPrecise && !state.overview) {
-    camT = clamp01(t / 0.80);
-    roiAlpha = clamp01(t / 0.18);
-    probeT = easeOutCubic(clamp01((t - 0.46) / 0.54));
-    probeGroupOpacity = 1;
-  } else if (isCandidate && !state.overview) {
-    camT = t;
-    roiAlpha = clamp01(t / 0.35);
-    probeGroupOpacity = 0;
-  } else {
-    camT = t;
-    roiAlpha = 1;
-    probeGroupOpacity = 0;
-  }
-
-  const vb = interpViewBox(boardAnim.fromVb, boardAnim.toVb, camT);
-  boardAnim.currentVb = vb;
-  svg.setAttribute('viewBox', vb.map(n => n.toFixed(2)).join(' '));
-
-  const roiRect = document.getElementById('pcb-roi-rect');
-  if (roiRect) roiRect.style.opacity = String(roiAlpha);
-
-  const camBox = document.getElementById('minimap-cam');
-  if (camBox) {
-    if (vb[2] < 2760) {
-      camBox.style.display = 'block';
-      camBox.style.left = `${(vb[0] / 28).toFixed(2)}%`;
-      camBox.style.top = `${(vb[1] / 28).toFixed(2)}%`;
-      camBox.style.width = `${Math.max(4, vb[2] / 28).toFixed(2)}%`;
-      camBox.style.height = `${Math.max(4, vb[3] / 28).toFixed(2)}%`;
-    } else {
-      camBox.style.display = 'none';
-    }
-  }
-
-  for (const g of svg.querySelectorAll('.probe-group')) {
-    g.style.opacity = String(probeGroupOpacity);
-    const dx = Number(g.dataset.dx || 0);
-    const dy = Number(g.dataset.dy || 0);
-    const body = g.querySelector('.probe-body');
-    const ring = g.querySelector('.probe-ring');
-    const callout = g.querySelector('.probe-callout');
-    if (body) {
-      const tx = (1 - probeT) * dx * 0.95;
-      const ty = (1 - probeT) * dy * 0.95;
-      body.setAttribute('transform', `translate(${tx.toFixed(2)}, ${ty.toFixed(2)})`);
-      body.style.opacity = String(clamp01(probeT * 2.4));
-    }
-    if (ring) {
-      ring.setAttribute('r', (13 + (1 - probeT) * 11).toFixed(2));
-      ring.style.opacity = String(probeT * 0.55);
-    }
-    if (callout) {
-      const co = clamp01((probeT - 0.35) / 0.65);
-      callout.style.opacity = String(co);
-      callout.setAttribute('transform', `translate(0, ${((1 - probeT) * 8).toFixed(2)})`);
-    }
-  }
-}
-
-function finishBoardAnim() {
-  if (boardAnim.raf) {
-    cancelAnimationFrame(boardAnim.raf);
-    boardAnim.raf = 0;
-  }
-  boardAnim.running = false;
-  if (boardAnim.info && document.getElementById('pcb-svg')) {
-    applyBoardFrame(1, boardAnim.info);
-  }
-}
-
-function syncBoardAnimation() {
-  const svg = document.getElementById('pcb-svg');
-  if (state.page !== 'guide' || !svg) {
-    if (boardAnim.raf) { cancelAnimationFrame(boardAnim.raf); boardAnim.raf = 0; }
-    boardAnim.running = false;
-    boardAnim.lastPage = state.page;
-    boardAnim.currentVb = [...FULL_VB];
-    return;
-  }
-
-  const info = currentGuideInfo();
-  const onTargetFace = state.face === info.face;
-  const targetVb = state.overview || !onTargetFace || info.kind === 'manual' ? [...FULL_VB] : [...info.view];
-  const tm = `${state.task}|${state.measure}`;
-  const sig = `${tm}|${state.face}|${state.overview}`;
-  const changed = sig !== boardAnim.signature || boardAnim.forceFullReplay;
-
-  boardAnim.info = info;
-  if (!changed) {
-    if (!boardAnim.running) {
-      boardAnim.fromVb = [...targetVb];
-      boardAnim.toVb = [...targetVb];
-      if (boardAnim.previewActive && urlParams.has('anim_t')) {
-        boardAnim.fromVb = [...FULL_VB];
-        applyBoardFrame(Number(urlParams.get('anim_t')), info);
-      } else {
-        applyBoardFrame(1, info);
-      }
-    }
-    return;
-  }
-
-  if (boardAnim.raf) { cancelAnimationFrame(boardAnim.raf); boardAnim.raf = 0; }
-  const onlyOverviewChanged = !boardAnim.forceFullReplay &&
-    boardAnim.lastPage === 'guide' &&
-    boardAnim.lastTaskMeasure === tm &&
-    boardAnim.lastFace === state.face;
-
-  boardAnim.fromVb = (boardAnim.forceFullReplay || boardAnim.lastPage !== 'guide' || boardAnim.lastFace !== state.face)
-    ? [...FULL_VB]
-    : [...boardAnim.currentVb];
-  boardAnim.toVb = targetVb;
-  boardAnim.mode = onlyOverviewChanged ? 'zoom' : 'scene';
-  if (boardAnim.mode === 'zoom') boardAnim.duration = 460;
-  else if (onTargetFace && info.kind === 'precise' && !state.overview) boardAnim.duration = 1120;
-  else if (onTargetFace && info.kind === 'candidate' && !state.overview) boardAnim.duration = 620;
-  else boardAnim.duration = 420;
-
-  const shouldPlayOnce = boardAnim.playOnce;
-  boardAnim.forceFullReplay = false;
-  boardAnim.playOnce = false;
-  boardAnim.signature = sig;
-  boardAnim.lastPage = 'guide';
-  boardAnim.lastFace = state.face;
-  boardAnim.lastTaskMeasure = tm;
-
-  if (boardAnim.previewActive && urlParams.has('anim_t')) {
-    boardAnim.running = false;
-    applyBoardFrame(Number(urlParams.get('anim_t')), info);
-    return;
-  }
-
-  if ((!state.motion && !shouldPlayOnce) || urlParams.get('capture') === '1') {
-    boardAnim.running = false;
-    applyBoardFrame(1, info);
-    return;
-  }
-
-  boardAnim.running = true;
-  boardAnim.startTime = performance.now();
-  applyBoardFrame(0, info);
-  const step = (now) => {
-    if (!boardAnim.running) return;
-    const rawT = clamp01((now - boardAnim.startTime) / boardAnim.duration);
-    applyBoardFrame(rawT, info);
-    if (rawT < 1) {
-      boardAnim.raf = requestAnimationFrame(step);
-    } else {
-      boardAnim.raf = 0;
-      boardAnim.running = false;
-    }
-  };
-  boardAnim.raf = requestAnimationFrame(step);
-}
-
 function render() {
+  if (state.status === 'unknown') state.waveLive = false;
+  const lastView = document.querySelector('.guide-scroll');
+  const lastScroll = lastView?.scrollTop || 0;
+  const focus = lastView?.contains(document.activeElement) ? document.activeElement : null;
   document.body.classList.toggle('capture', urlParams.get('capture') === '1');
   let body = '';
-  if (state.page === 'device') body = renderDevicePage();
-  else if (state.page === 'wave') body = renderWavePage();
+  if (state.page === 'wave') body = renderWavePage();
   else if (state.page === 'appearance') body = renderAppearancePage();
-  else body = renderGuidePage();
+  else body = guideUI.legacy ? renderGuidePage() : guideUI.view();
 
   document.getElementById('app').innerHTML = `
     <div class="workbench-frame" id="workbench-frame" data-ratio="${state.ratio}">
@@ -3042,46 +2604,36 @@ function render() {
     </div>
     ${renderProtoBar()}
   `;
+  const nextView = document.querySelector('.guide-scroll');
+  if (nextView && lastView?.dataset.route === nextView.dataset.route) {
+    nextView.scrollTop = lastScroll;
+    if (focus) {
+      const keys = [...focus.attributes].filter(a => a.name.startsWith('data-') || a.name === 'name' || a.name === 'id');
+      const selector = keys.map(a => '[' + a.name + '="' + CSS.escape(a.value) + '"]').join('');
+      if (selector) nextView.querySelector(focus.localName + selector)?.focus({preventScroll:true});
+    }
+  }
   const frame = document.getElementById('workbench-frame');
   if (frameObserver && frame) {
     frameObserver.disconnect();
     frameObserver.observe(frame);
   }
   syncLayoutMetrics();
-  syncBoardAnimation();
   if (state.page === 'appearance') drawAppearanceWheel();
   requestAnimationFrame(syncLayoutMetrics);
 }
 
 // ==================== 事件绑定 ====================
-document.addEventListener('focusin', (e) => {
-  if (boardAnim.running && e.target.closest('input, select')) finishBoardAnim();
-});
-
 document.addEventListener('click', (e) => {
   if (e.target.hasAttribute('data-close-backdrop') || e.target.closest('[data-close-modal]')) {
     document.getElementById('modal').innerHTML = '';
     return;
   }
-  const row = e.target.closest('[data-diag-row]');
-  if (row) { updateState({ selectedActionRow: Number(row.dataset.diagRow) }); return; }
   const btn = e.target.closest('button');
-  if (!btn) {
-    if (boardAnim.running && e.target.closest('#pcb-stage')) finishBoardAnim();
-    return;
-  }
+  if (!btn) return;
   if (btn.disabled) return;
-  boardAnim.previewActive = false;
 
   if (btn.dataset.nav) { updateState({ page: btn.dataset.nav }); return; }
-  if (btn.dataset.jumpGuide) {
-    const patch = { page: 'guide', purpose: 'diagnose', task: btn.dataset.jumpGuide, reasonHint: btn.dataset.reason || '' };
-    if (state.status !== 'unknown' && state.status !== 'running') patch.status = 'normal';
-    updateState(patch);
-    return;
-  }
-  if (btn.dataset.diagView) { updateState({ diagView: btn.dataset.diagView }); return; }
-  if (btn.dataset.wizardStep !== undefined) { updateState({ wizardStep: Number(btn.dataset.wizardStep) }); return; }
   if (btn.dataset.waveLive !== undefined) {
     if (state.status === 'unknown') return;
     updateState({ waveLive: btn.dataset.waveLive === '1' });
@@ -3155,16 +2707,6 @@ document.addEventListener('click', (e) => {
 
   switch (btn.dataset.action) {
     case 'toggle-overview': updateState({ overview: !state.overview }); break;
-    case 'toggle-motion':
-      state.motion = !state.motion;
-      if (!state.motion) finishBoardAnim();
-      render();
-      break;
-    case 'replay-probe':
-      boardAnim.forceFullReplay = true;
-      boardAnim.playOnce = true;
-      updateState({ overview: false });
-      break;
     case 'do-inspect':
       state.readbackDone = true;
       render();
@@ -3261,21 +2803,14 @@ document.addEventListener('click', (e) => {
       state.execConfirmed = false;
       updateState({ status: 'normal' });
       break;
-    case 'wizard-next':
-      if (state.status === 'unknown') break;
-      updateState({ wizardStep: Math.min(4, state.wizardStep + 1) });
-      break;
-    case 'jump-recover': updateState({ page: 'guide' }); break;
-    case 'jump-conn': updateState({ page: 'device' }); break;
+    case 'jump-recover': guideUI.openSection('daily'); if (state.status === 'unknown') guideUI.recover(); break;
     case 'toast': showToast(btn.dataset.msg || ''); break;
   }
 });
 
 document.addEventListener('change', (e) => {
   const t = e.target;
-  boardAnim.previewActive = false;
-  if (t.hasAttribute('data-diag-source')) updateState({ diagSource: t.value });
-  else if (t.hasAttribute('data-wave-action')) updateState({ waveAction: t.value });
+  if (t.hasAttribute('data-wave-action')) updateState({ waveAction: t.value });
   else if (t.hasAttribute('data-wave-fft')) updateState({ waveFft: t.value === '1' });
   else if (t.hasAttribute('data-guide-purpose')) updateState({ purpose: t.value });
   else if (t.hasAttribute('data-guide-verdict')) updateState({ verdict: t.value });
@@ -3397,7 +2932,11 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') document.getElementById('modal').innerHTML = '';
 });
 
-render();
 </script>
+<script src="guide-library.js"></script>
+<script src="guide-task.js"></script>
+<script src="guide-daily.js"></script>
+<script src="guide-device-status.js"></script>
+<script src="guide-shell.js"></script>
 </body>
 </html>

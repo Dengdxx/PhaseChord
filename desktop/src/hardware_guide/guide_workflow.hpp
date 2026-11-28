@@ -7,6 +7,9 @@
 #include "task_execution.hpp"
 
 namespace guide {
+/** 返回该单项需要向固件查询的 ready 动作名；无对应动作时返回空串。 */
+QString readyAction(const Task& task);
+
 struct Preparation {
   bool success = false;
   Context context;

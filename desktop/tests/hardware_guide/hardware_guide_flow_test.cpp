@@ -2,6 +2,7 @@
  *  @brief 通过公开页面操作和外部会话文件验证入口、追加记录与安全准入。
  */
 #include <QApplication>
+#include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFile>
@@ -10,6 +11,7 @@
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTemporaryDir>
@@ -70,14 +72,14 @@ class ReadOnlyBoard : public bench::Console {
     bench::fail(u"unexpected non-readonly command: "_s + command);
   }
 };
-int RedRingPixels(QWidget* view) {
+int RedContactPixels(QWidget* view) {
   QImage image(view->size(), QImage::Format_ARGB32);
   image.fill(Qt::transparent);
   view->render(&image);
   int count = 0;
   for (int y = 0; y < image.height(); ++y)
     for (int x = 0; x < image.width(); ++x)
-      count += image.pixelColor(x, y) == QColor("#ff9c93");
+      count += image.pixelColor(x, y) == QColor("#b93e36");
   return count;
 }
 }  // namespace
@@ -92,17 +94,34 @@ int main(int argc, char** argv) {
   Require(!verify_save->isEnabled() && !confirm_reboot->isChecked(),
           "saved configuration verification must require a session and human "
           "reboot");
-  auto* scope = Find<QComboBox>(page, u"guideScope"_s);
+  auto* scope = Find<QButtonGroup>(page, u"guideScope"_s);
   auto* purpose = Find<QComboBox>(page, u"guidePurpose"_s);
   auto* tasks = Find<QTreeWidget>(page, u"guideTasks"_s);
-  Require(scope->count() == 4,
-          "scope selection must expose bringup, acceptance and algorithm");
-  scope->setCurrentIndex(scope->findData(u"acceptance"_s));
-  Require(tasks->topLevelItemCount() == 23,
-          "23 board acceptance tasks must be accessible");
-  scope->setCurrentIndex(scope->findData(u"algorithm"_s));
-  Require(tasks->topLevelItemCount() == 22,
-          "22 algorithm tasks must be accessible");
+  auto* sections = Find<QButtonGroup>(page, u"guideSections"_s);
+  Require(sections->buttons().size() == 5 && sections->checkedId() == 0 &&
+              page.session() == nullptr,
+          "daily tasks must open without creating a session");
+  auto countTasks = [](QWidget* library) {
+    auto* groups = library->findChild<QListWidget*>();
+    auto* tree = library->findChild<QTreeWidget*>();
+    int count = 0;
+    for (int i = 0; i < groups->count(); ++i) {
+      groups->setCurrentRow(i);
+      count += tree->topLevelItemCount();
+    }
+    return count;
+  };
+  sections->button(2)->click();
+  Require(countTasks(Find<QWidget>(page, u"guideAcceptance"_s)) == 15,
+          "board electrical acceptance must include the 15 marked tasks");
+  sections->button(3)->click();
+  scope->button(1)->click();
+  Require(countTasks(Find<QWidget>(page, u"guideSpecial"_s)) == 22,
+          "all algorithm tasks must remain accessible");
+  scope->button(2)->click();
+  Require(countTasks(Find<QWidget>(page, u"guideSpecial"_s)) ==
+              page.catalog().tasks().size(),
+          "the full catalog must be browsable without a session");
   Require(page.selectTask(u"current.step"_s),
           "cannot select current-only path");
   const auto alternatives = Find<QLabel>(page, u"guidePreparation"_s)->text();
@@ -120,7 +139,7 @@ int main(int argc, char** argv) {
           "first power must retain all 13 measurements");
   Require(page.selectMeasurement(u"vcc"_s) && page.showFinalFrame(),
           "cannot select legacy precise power measurement");
-  Require(RedRingPixels(Find<QWidget>(page, u"guideDetail"_s)) > 0,
+  Require(RedContactPixels(Find<QWidget>(page, u"guideDetail"_s)) > 0,
           "legacy precise contact must still render");
   for (const auto& id : {u"dcbus"_s, u"5v"_s, u"vgs-supply"_s}) {
     Require(page.selectMeasurement(id) && page.showFinalFrame(),
@@ -129,7 +148,7 @@ int main(int argc, char** argv) {
                 ->text()
                 .contains(u"无可靠 contact"_s),
             "candidate contact limitation missing");
-    Require(RedRingPixels(Find<QWidget>(page, u"guideDetail"_s)) == 0,
+    Require(RedContactPixels(Find<QWidget>(page, u"guideDetail"_s)) == 0,
             "candidate region rendered a false precise probe");
   }
   Require(page.selectMeasurement(u"vgs-high-a"_s),
@@ -263,14 +282,17 @@ int main(int argc, char** argv) {
           "reopen lost append-only history");
   Require(!page.acknowledgeRecovery(&error),
           "recovery accepted without new connection readback");
-  purpose->setCurrentIndex(purpose->findData(u"signal"_s));
-  Find<QLineEdit>(page, u"guideSignalSearch"_s)->setText(u"DCBUS"_s);
-  Require(tasks->topLevelItemCount() > 0 &&
-              page.selectedTask() == u"power.first-dcbus"_s,
-          "signal search did not navigate same catalog");
+  sections->button(1)->click();
+  Find<QLineEdit>(page, u"guideSignalSearch"_s)->setText(u"Q7"_s);
+  Require(tasks->currentItem() && tasks->currentItem()->data(
+                                      0, Qt::UserRole + 1) == u"vgs-high-a"_s,
+          "signal search must find the actual measurement");
+  tasks->itemActivated(tasks->currentItem(), 0);
+  Require(page.selectedTask() == u"power.first-dcbus"_s &&
+              page.selectedMeasurement() == u"vgs-high-a"_s,
+          "opening search result must bind the same measurement");
   page.navigateReason(u"phase_resistance"_s);
-  Require(purpose->currentData() == u"diagnose"_s &&
-              page.selectedTask() == u"cal.r"_s,
+  Require(sections->checkedId() == 1 && page.selectedTask() == u"cal.r"_s,
           "fault reason did not navigate to resistance task");
   purpose->setCurrentIndex(purpose->findData(u"swap"_s));
   Require(
@@ -284,7 +306,7 @@ int main(int argc, char** argv) {
                   ->text()
                   .contains(u"实板验收"_s),
           "swap must require real accepted board evidence");
-  purpose->setCurrentIndex(purpose->findData(u"resume"_s));
+  sections->button(4)->click();
   Require(page.session()->attempts().size() == 3,
           "resume entry erased history");
   // 外部持久化的未知状态：打开不自动继续，未核对无法动作。
@@ -298,7 +320,7 @@ int main(int argc, char** argv) {
           "open did not restore persisted unknown state");
   Require(!page.acknowledgeRecovery(&error),
           "unknown restored without readback");
-  purpose->setCurrentIndex(purpose->findData(u"diagnose"_s));
+  purpose->setCurrentIndex(purpose->findData(u"bringup"_s));
   Require(page.selectTask(u"board.unpowered"_s),
           "cannot select readonly recovery task");
   ReadOnlyBoard board;

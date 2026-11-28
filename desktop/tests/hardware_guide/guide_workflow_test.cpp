@@ -1053,6 +1053,16 @@ void currentDirectionEvidence() {
   board.parameters["electrical_offset_rad"] = .25;
   board.parameters["iq_slew_a_s"] = 1;
   auto c = context(board);
+  auto low_limit = c;
+  low_limit.parameters["current_limit_a"] = .05;
+  bool exceeded = false;
+  try {
+    guide::makeExecutionRequest(*task, low_limit, {}, {{"amps", .10}},
+                                guide::ExecutionOrigin::Gui, "positive");
+  } catch (const std::exception& e) {
+    exceeded = QString::fromUtf8(e.what()).contains("0.05");
+  }
+  require(exceeded, "reject requested step above the current readback before creating an attempt");
   board.parameters["gain_a"] = .01;
   board.parameters["gain_b"] = .02;
   board.parameters["resistance_feedforward_enabled"] = 0;
