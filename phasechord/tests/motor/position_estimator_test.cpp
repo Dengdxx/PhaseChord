@@ -185,6 +185,54 @@ void test_moteus_pll_and_prediction() {
     }
 }
 
+void test_base_phase_matches_floor() {
+  constexpr float two_pi_f = static_cast<float>(two_pi);
+  constexpr std::uint16_t pole_counts[] = {1, 7, 65535};
+  constexpr std::uint16_t raw_counts[] = {0, 1, 8191, counts - 1};
+  const float just_below_turn = std::nextafter(two_pi_f, 0.0f);
+  const float just_above_turn = std::nextafter(two_pi_f, 2.0f * two_pi_f);
+  const float offsets[] = {0.0f,
+                           -0.0f,
+                           0.35f,
+                           -0.35f,
+                           -1e-8f,
+                           just_below_turn,
+                           -just_below_turn,
+                           just_above_turn,
+                           -just_above_turn};
+  constexpr std::uint32_t tick = 0xfffffff0u;
+  for (const auto poles : pole_counts) {
+    for (const auto direction : {-1, 1}) {
+      for (const auto offset : offsets) {
+        auto config = config_without_pll();
+        config.pole_pairs = poles;
+        config.direction = static_cast<std::int8_t>(direction);
+        config.electrical_offset_rad = offset;
+        const float offset_turns = std::fmod(offset, two_pi_f) / two_pi_f;
+        for (const auto raw : raw_counts) {
+          phasechord::PositionEstimator estimator;
+          check(
+              estimator.configure(config) && estimator.update(raw, tick, true),
+              "configure bounded base phase and initialize raw angle");
+          // 用原先的 floor 归一化口径保留 float32 整圈边界的舍入行为。
+          const float base =
+              estimator.estimate().fractional_turns * poles + offset_turns;
+          const float fraction = base - std::floor(base);
+          const float expected = two_pi_f * (fraction < 1.0f ? fraction : 0.0f);
+          const auto angles = estimator.predict(tick, tick);
+          check(angles.valid && angles.current_rad == expected &&
+                    angles.pwm_rad == expected,
+                "both electrical phases match the floor reference at the "
+                "sample tick");
+          check(!std::signbit(angles.current_rad) &&
+                    !std::signbit(angles.pwm_rad),
+                "electrical phases normalize negative zero");
+        }
+      }
+    }
+  }
+}
+
 void test_pll_velocity_limit() {
     phasechord::PositionEstimator estimator;
     auto config = config_without_pll();
@@ -200,11 +248,33 @@ void test_pll_velocity_limit() {
 
 }  // namespace
 
+void test_all_directed_raw_counts() {
+  for (const auto direction : {-1, 1}) {
+    phasechord::PositionEstimator estimator;
+    auto config = config_without_pll();
+    config.direction = static_cast<std::int8_t>(direction);
+    check(estimator.configure(config), "configure exhaustive raw direction");
+    for (std::uint32_t raw = 0; raw < counts; ++raw) {
+      estimator.invalidate();
+      check(estimator.update(static_cast<std::uint16_t>(raw), raw + 1, true),
+            "all 14-bit raw samples remain accepted");
+      const float directed =
+          static_cast<float>(static_cast<int>(raw) * direction) / counts;
+      const float expected = directed - std::floor(directed);
+      check(estimator.estimate().fractional_turns == expected &&
+                !std::signbit(estimator.estimate().fractional_turns),
+            "integer raw wrap matches normalized directed observation");
+    }
+  }
+}
+
 int main() {
-    test_wrap_and_direction();
-    test_multi_turn_precision();
-    test_correction_wrap();
-    test_invalid_input();
-    test_moteus_pll_and_prediction();
-    test_pll_velocity_limit();
+  test_all_directed_raw_counts();
+  test_wrap_and_direction();
+  test_multi_turn_precision();
+  test_correction_wrap();
+  test_invalid_input();
+  test_moteus_pll_and_prediction();
+  test_base_phase_matches_floor();
+  test_pll_velocity_limit();
 }

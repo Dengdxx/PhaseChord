@@ -1,5 +1,5 @@
 /** @file console.c
- *  @brief USART1 命令收发与实时录波发送。
+ *  @brief USART1 命令收发。
  */
 
 #include "communication/console.h"
@@ -18,7 +18,7 @@ static volatile uint8_t rx_resync;        /* 置位表示缓冲内容已不可�
 static char line[LINE_CAPACITY];
 static size_t line_length;
 static uint8_t discard_line;              /* 当前行超长或含非法字符，行尾只回错误。 */
-static char tx_buffer[TX_CAPACITY];       /* 单条 DMA 帧；tx_busy 期间不可改写。 */
+static char tx_buffer[TX_CAPACITY]; /* 单条 DMA 回复，tx_busy 期间不可改写。 */
 static volatile uint8_t tx_busy;
 
 void Console_Init(void) {
@@ -80,7 +80,7 @@ static int ReadByte(void) {
 static void Transmit(size_t size) {
   tx_busy = 1;
   if (HAL_UART_Transmit_DMA(&huart1, (uint8_t *)tx_buffer, (uint16_t)size) != HAL_OK) {
-    /* 启动失败就释放缓冲并计错。回复丢失由上层超时报告；录波缺口可由样本时间判断。 */
+    /* 启动失败就释放缓冲并计错，回复丢失由上层超时报告。 */
     tx_busy = 0;
     ++rx_errors;
   }
@@ -91,13 +91,11 @@ void Console_Poll(void) {
   if (huart1.RxState == HAL_UART_STATE_READY) {
     (void)HAL_UART_Receive_IT(&huart1, &rx_byte, 1);
   }
-  /* 上一帧尚未发完时不改写 tx_buffer，也不消费新行。 */
+  /* 上一条回复尚未发完时不改写 tx_buffer，也不消费新行。 */
   if (tx_busy) { return; }
   for (;;) {
     const int ch = ReadByte();
     if (ch == -1) {
-      const size_t size = Axis_TraceStreamFrame(tx_buffer, sizeof(tx_buffer));
-      if (size) { Transmit(size); }
       return;
     }
     if (ch == -2) {

@@ -82,11 +82,8 @@ void TestUpstreamCurrentEquations() {
     const float max_v = (0.5f - config.min_duty) * (2.0f / kSqrt3) *
         sample.bus_voltage_v;
     const float vd = std::clamp(vd_request, -max_v, max_v);
-    // D 轴占满电压时余量为零，避免 ARM 主机的 FMA 舍入残差经开方放大。
-    const float max_q =
-        std::abs(vd) == max_v
-            ? 0.0f
-            : std::sqrt(std::max(0.0f, max_v * max_v - vd * vd));
+    // D 轴饱和时因子精确为零，避免平方差的 FMA 舍入残差被开方放大。
+    const float max_q = std::sqrt((max_v - vd) * (max_v + vd));
     const float vq = std::clamp(vq_request, -max_q, max_q);
     if (vd != vd_request) { d_integral = -vd - d_p; }
     if (vq != vq_request) { q_integral = -vq - q_p; }
@@ -396,7 +393,42 @@ void TestInvalidInputs() {
 
 }  // namespace
 
+void TestChangingBusModulation() {
+  ServoConfig config;
+  config.max_current_a = 2.0f;
+  config.min_duty = .1f;
+  config.deadtime_comp_v = .1f;
+  config.d_gains = config.q_gains = {.5f, 0.0f};
+  Servo servo(config);
+  servo.SetMode(ServoMode::kCurrent);
+  ServoCurrentInput input{0.0f,  0.0f, {0.0f, 1.0f}, {0.0f, 1.0f},
+                          12.0f, 1.0f, 0.0f};
+  for (const float bus : {12.0f, 12.0f, 24.0f, 1.0f, 12.0f}) {
+    input.bus_voltage_v = bus;
+    // 清除上一拍限压回算的积分，单独核对缓存随母线更新。
+    servo.Reset();
+    const auto out = servo.StepCurrent(input);
+    const float max_v = ((1.0f - 2.0f * config.min_duty) * bus -
+                         2.0f * config.deadtime_comp_v) /
+                        std::sqrt(3.0f);
+    Check(out.valid, "valid dynamic bus remains supported");
+    Near(out.vq_v, std::min(.5f, max_v), "bus change updates voltage limit");
+    Near(out.duty_a, .5f, "zero alpha remains centered");
+    Near(out.duty_b, .5f + .8660254038f * out.vq_v * (1.0f / bus),
+         "bus change updates modulation reciprocal");
+  }
+  for (const float bus :
+       {0.0f, .125f, std::numeric_limits<float>::quiet_NaN()}) {
+    input.bus_voltage_v = bus;
+    Check(!servo.StepCurrent(input).valid,
+          "invalid bus or unusable span is rejected");
+    input.bus_voltage_v = 12.0f;
+    Check(servo.StepCurrent(input).valid, "valid bus recovers after rejection");
+  }
+}
+
 int main() {
+  TestChangingBusModulation();
   // 带宽法：Kp = L·2πf，Ki = R·2πf。
   const auto gains = phasechord::ServoCurrentGains::FromBandwidthHz(0.2f, 0.001f, 100.0f);
   Near(gains.kp_v_per_a, 0.62831853f, "Kp from phase inductance and bandwidth");

@@ -4,7 +4,6 @@
 
 // 闭环电机模型测试：用确定性 PMSM 模型验证电阻/惯量前馈，并提供 CSV 录波与波形演示导出。
 #include "motor/axis_controller.hpp"
-#include "trace/trace.hpp"
 #include "board/pwm_timing.h"
 
 #include <algorithm>
@@ -28,6 +27,12 @@ constexpr double kNegativeFriction = 0.0070;
 constexpr double kFrictionBlendRadS = 0.08;
 constexpr double kInitialTurns = 0.98;  // 正向行程会越过编码器零位。
 
+struct ModelSample {
+  uint32_t tick, cycle;
+  float ia, ib;
+  AxisStatus status;
+};
+
 // 模型在主机内生成历史波形，不受板端串口带宽或保留样本数限制。
 class ModelTrace {
  public:
@@ -36,14 +41,18 @@ class ModelTrace {
 
   void Sample(const G431_Snapshot& sample, const AxisStatus& status) {
     if (count_ < kSize && step_++ % decimation_ == 0) {
-      records_[count_++] = MakeTraceRecord(sample, status);
+      records_[count_++] = {sample.current_tick, sample.cycle,
+                            sample.phase[G431_PHASE_A].amps,
+                            sample.phase[G431_PHASE_B].amps, status};
     }
   }
   unsigned count() const { return count_; }
-  const TraceRecord& operator[](unsigned index) const { return records_[index]; }
+  const ModelSample& operator[](unsigned index) const {
+    return records_[index];
+  }
 
  private:
-  TraceRecord records_[kSize]{};
+  ModelSample records_[kSize]{};
   unsigned decimation_;
   unsigned count_ = 0, step_ = 0;
 };
@@ -121,6 +130,9 @@ class MotorFixture {
     sample_.reconstructed_c_valid = true;
 
     const auto output = axis_.Step(sample_);
+    if (output.commit && output.advance_position_outer) {
+      assert(axis_.AdvanceAfterPwmCommit(sample_, G431_FAULT_NONE));
+    }
     assert(axis_.status().fault == AxisFault::kNone);
     if (trace) { trace->Sample(sample_, axis_.status()); }
     if (sample_.pwm_enabled && !output.disable) {
@@ -249,6 +261,24 @@ double RoundTrip(bool inertia_feedforward) {
   return tracking_error;
 }
 
+void WriteModelSample(std::ostream& csv, const char* label, unsigned index,
+                      const ModelSample& sample) {
+  const auto& status = sample.status;
+  const auto& current = status.current;
+  csv << label << ',' << index << ',' << sample.tick << ',' << sample.cycle
+      << ',' << sample.ia << ',' << sample.ib << ',' << current.id_a << ','
+      << current.iq_a << ',' << current.iq_target_a << ',' << current.duty_a
+      << ',' << current.duty_b << ',' << current.duty_c << ','
+      << status.position.fractional_turns << ','
+      << status.position.velocity_turns_s << ','
+      << status.reference_velocity_turns_s << ','
+      << status.reference_acceleration_turns_s2 << ','
+      << status.following_position_error_turns << ',' << unsigned(status.state)
+      << ',' << unsigned(status.fault) << ','
+      << unsigned(current.voltage_limited) << ','
+      << unsigned(current.current_limited) << '\n';
+}
+
 bool ExportTrace(const char* path) {
   // 导出带干摩擦模型的正反位置行程 CSV；200 抽点使 64 点的首末间隔为 0.63 s。
   std::ofstream csv(path);
@@ -265,12 +295,7 @@ bool ExportTrace(const char* path) {
     drive.Request(AxisRequestKind::kMove, move);
     for (unsigned i = 0; i < ModelTrace::kSize * decimation; ++i) { drive.Tick(&capture); }
     for (unsigned i = 0; i < capture.count(); ++i) {
-      const auto& r = capture[i];
-      csv << label << ',' << i << ',' << r.tick << ',' << r.cycle << ',' << r.ia << ',' << r.ib << ','
-          << r.id << ',' << r.iq << ',' << r.iq_ref << ',' << r.da << ',' << r.db << ',' << r.dc << ','
-          << r.position << ',' << r.velocity << ',' << r.reference_velocity << ',' << r.reference_acceleration << ','
-          << r.position_error << ',' << unsigned(r.state) << ',' << unsigned(r.fault) << ','
-          << unsigned(r.voltage_limited) << ',' << unsigned(r.current_limited) << '\n';
+      WriteModelSample(csv, label, i, capture[i]);
     }
     for (unsigned i = 0; i < 20000; ++i) { drive.Tick(); }
   }
@@ -310,13 +335,12 @@ bool ExportWaveDemo(const char* path, bool feedforward) {
                  decimation * std::lround(drive.dt_s() * G431_TIM2_HZ));
         }
         previous_tick = r.tick;
-        absolute_error += position ? std::abs(r.position_error) : std::abs(target - r.iq);
-        peak_iq = std::max(peak_iq, std::abs(static_cast<double>(r.iq)));
-        csv << label << ',' << i << ',' << r.tick << ',' << r.cycle << ',' << r.ia << ',' << r.ib << ','
-            << r.id << ',' << r.iq << ',' << r.iq_ref << ',' << r.da << ',' << r.db << ',' << r.dc << ','
-            << r.position << ',' << r.velocity << ',' << r.reference_velocity << ',' << r.reference_acceleration << ','
-            << r.position_error << ',' << unsigned(r.state) << ',' << unsigned(r.fault) << ','
-            << unsigned(r.voltage_limited) << ',' << unsigned(r.current_limited) << '\n';
+        absolute_error +=
+            position ? std::abs(r.status.following_position_error_turns)
+                     : std::abs(target - r.status.current.iq_a);
+        peak_iq = std::max(
+            peak_iq, std::abs(static_cast<double>(r.status.current.iq_a)));
+        WriteModelSample(csv, label, i, r);
       }
       std::printf("%s %s: mean absolute %s error %.9g, peak |Iq| %.9g A\n",
                   feedforward ? "candidate" : "baseline", label, position ? "position" : "current",

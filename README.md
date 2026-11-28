@@ -1,6 +1,6 @@
 # PhaseChord FOC
 
-PhaseChord FOC 是运行在 STM32G431CBU6 上的单轴电机控制固件，支持电流、位置和速度控制，通过 UART 或 CAN 通信。PhaseChord 工作台用于设备诊断、实时示波和录波回放。工作台的命令行入口提供配置、校准和台架试验工具。
+PhaseChord FOC 是运行在 STM32G431CBU6 上的单轴电机控制固件，支持电流、位置和速度控制，通过 UART 或 CAN 通信。PhaseChord 工作台用于设备诊断及模型、历史录波回放，并兼容旧固件的实时示波。当前固件的电流环波形使用外部示波器测量。工作台的命令行入口提供配置、校准和台架试验工具。
 
 ![工作台通过 UART 访问板上固件，外部控制端通过 CAN 通信，固件在板上完成电流采样和三相控制](docs/artifacts/system-overview.drawio.svg)
 
@@ -22,7 +22,7 @@ PhaseChord FOC 是运行在 STM32G431CBU6 上的单轴电机控制固件，支�
 ### 连接板卡与开展试验
 
 - [连接板卡并查询固件](docs/bringup.md)
-- [实时示波并回看采样缓存](desktop/README.md#实时示波)
+- [兼容旧固件的实时示波与采样缓存](desktop/README.md#实时示波)
 - [按任务开展单板与板型验证](docs/hardware-validation.md)
 - [测量电流零偏、相电阻、相电感和换相参数](docs/calibration.md)
 - [备份配置、换机并记录正反向电流阶跃](docs/developer-workflow.md)
@@ -32,7 +32,7 @@ PhaseChord FOC 是运行在 STM32G431CBU6 上的单轴电机控制固件，支�
 ### 查阅参数与通信协议
 
 - [配置键和单位](docs/config-format.md#标量顺序与单位)、[Flash 记录布局](docs/config-format.md#flash-记录布局)
-- [串口命令与实时录波](docs/protocol.md#串口命令)、[CAN 帧格式](docs/protocol.md#can-协议)
+- [串口命令与历史录波协议](docs/protocol.md#串口命令)、[CAN 帧格式](docs/protocol.md#can-协议)
 
 ## 开发与维护
 

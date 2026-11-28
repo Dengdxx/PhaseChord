@@ -1,10 +1,32 @@
-add_library(phasechord_control STATIC motor/position_estimator.cpp motor/servo.cpp motor/calibration.cpp)
+option(PHASECHORD_PWM_LATCH_NEXT_PEAK "实验：在采样后的下一峰值装载 PWM" OFF)
+option(PHASECHORD_CONTROL_PROFILE "记录诊断构建的快环分段 DWT 统计" OFF)
+option(PHASECHORD_DEFER_POSITION_OUTER "成功提交 PWM 后推进下一拍位置外环" ON)
+option(PHASECHORD_CACHE_MODULATION "按实际母线输入缓存调制系数" ON)
+option(PHASECHORD_CORDIC_BLOCKING_READ "实验：CORDIC 结果使用阻塞总线读取" OFF)
+set(PHASECHORD_CORDIC_PRECISION_CYCLES "6" CACHE STRING "CORDIC 精度周期，实验支持 5 或 6")
+set_property(CACHE PHASECHORD_CORDIC_PRECISION_CYCLES PROPERTY STRINGS 5 6)
+if(NOT PHASECHORD_CORDIC_PRECISION_CYCLES MATCHES "^[56]$")
+  message(FATAL_ERROR "PHASECHORD_CORDIC_PRECISION_CYCLES 只支持 5 或 6")
+endif()
+
+add_library(phasechord_control STATIC motor/position_estimator.cpp motor/servo.cpp motor/calibration.cpp board/control_profile.c)
 target_include_directories(phasechord_control PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(phasechord_control PUBLIC cxx_std_17)
+target_compile_definitions(phasechord_control PUBLIC
+  "PHASECHORD_PWM_LATCH_NEXT_PEAK=$<BOOL:${PHASECHORD_PWM_LATCH_NEXT_PEAK}>"
+  "PHASECHORD_CONTROL_PROFILE=$<BOOL:${PHASECHORD_CONTROL_PROFILE}>"
+  "PHASECHORD_DEFER_POSITION_OUTER=$<BOOL:${PHASECHORD_DEFER_POSITION_OUTER}>"
+  "PHASECHORD_CACHE_MODULATION=$<BOOL:${PHASECHORD_CACHE_MODULATION}>"
+  "PHASECHORD_CORDIC_BLOCKING_READ=$<BOOL:${PHASECHORD_CORDIC_BLOCKING_READ}>"
+  "PHASECHORD_CORDIC_PRECISION_CYCLES=${PHASECHORD_CORDIC_PRECISION_CYCLES}")
 
 add_library(phasechord_axis STATIC motor/axis_controller.cpp motor/axis_observation.cpp config/config.cpp config/config_transfer.cpp)
 target_link_libraries(phasechord_axis PUBLIC phasechord_control)
 target_include_directories(phasechord_axis PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
+# Release 的采样调度、电角预测和电流 PI 须在 LTO 后融合进 SRAM 采样钩子。
+target_compile_definitions(phasechord_control PRIVATE "$<$<CONFIG:Release>:PHASECHORD_RELEASE_FAST_LOOP=1>")
+target_compile_definitions(phasechord_axis PRIVATE "$<$<CONFIG:Release>:PHASECHORD_RELEASE_FAST_LOOP=1>")
 
 # 每次构建查询身份，仅在变化时更新私有头，避免缓存旧身份或无谓重编译。
 find_package(Git QUIET)
@@ -23,6 +45,10 @@ target_include_directories(phasechord_axis PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/
 set(phasechord_build_type "${CMAKE_BUILD_TYPE}")
 if(NOT phasechord_build_type)
   set(phasechord_build_type "unknown")
+endif()
+option(PHASECHORD_DIAGNOSTIC_BUILD "标识加入本地诊断探针的定位固件，不用于常规 Release 上板" OFF)
+if(PHASECHORD_DIAGNOSTIC_BUILD OR PHASECHORD_CONTROL_PROFILE)
+  string(APPEND phasechord_build_type "-diagnostic")
 endif()
 set_source_files_properties(motor/axis_observation.cpp PROPERTIES COMPILE_DEFINITIONS
   "PHASECHORD_BUILD_TYPE=\"${phasechord_build_type}\"")

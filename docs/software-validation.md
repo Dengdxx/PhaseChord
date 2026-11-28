@@ -13,13 +13,16 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 | 改动范围 | CTest 名称 | 检查内容 |
 | --- | --- | --- |
 | 位置估计 | `position_estimator` | 跨圈、方向、编码器校正、无效输入、PLL 和双时刻预测 |
-| 伺服数值 | `servo`、`servo_runtime` | 电流和位置控制、限幅、前馈、实际周期与死区补偿 |
+| 伺服数值 | `servo`、`servo_runtime` | 电流和位置控制、限幅、前馈、实际周期、死区补偿和变化母线输入下的缓存更新 |
 | 校准 | `calibration` | R/L、换相、编码器、齿槽及失败退出 |
-| 轴状态与运动 | `axis_controller`、`axis_pwm_ready` | 启动、超时、故障锁存、停机、轨迹、软限位、Iq 斜坡，以及 PWM 查询与原请求的受理边界一致性 |
-| 测量与时序 | `measurement`、`pwm_timing` | 电流线性窗、编码器解析、PWM 频率、死区及采样窗口计算 |
-| 参数和录波 | `config`、`config_transfer`、`trace` | 配置格式、旧版迁移、模拟擦写中断、录波触发、分频和实时帧 |
-| 通信 | `command`、`console`、`can_protocol`、`can_transport`、`axis_observation` | 命令解析、串口及 CAN 协议和传输，info/ready 只读回复、构建身份和输出容量 |
+| 轴状态与运动 | `axis_controller`、`axis_pwm_ready` | 启动、超时、故障锁存、停机、轨迹、软限位、Iq 斜坡，以及 PWM 查询与原请求的受理边界、成功提交后的外环推进和后置失败关桥 |
+| 测量与时序 | `measurement`、`pwm_timing` | 电流线性窗、编码器解析、PWM 频率、死区、采样窗口、同谷底/下一峰值预算及预测时刻 |
+| 分段计时 | `control_profile_enabled`、`control_profile_disabled` | 完整/缺段帧、可选外环、DWT 回绕、复位，以及关闭宏无参数求值、打点或读计数副作用 |
+| 参数 | `config`、`config_transfer` | 配置格式、旧版迁移和模拟擦写中断 |
+| 通信 | `command`、`console`、`can_protocol`、`can_transport`、`axis_observation` | 命令解析、串口及 CAN 协议和传输，info/ready 只读回复、构建身份和输出容量；当前固件拒绝 trace 命令且空闲时不主动发送录波 |
 | 构建身份 | `build_revision`（安装 Git 时） | 独立 Git 夹具中提交后仅增量构建，核对 info 身份更新；覆盖打包引用，不修改当前仓库 HEAD |
+| Release 链接形态 | `fast_loop_artifacts`（Python 3；实际 ARM 反例需要 Clang 和 objdump） | SRAM 完整驻留、采集到提交调用链、Flash 远跳 thunk、未内联热函数、诊断身份及反汇编归档 |
+| OpenOCD 入口 | `openocd_tools`（安装 PowerShell 7 时） | 模拟默认 Release/显式 ELF、Tcl 路径、非零退出码、只读命令和 SRAM/CCM 范围；不连接板卡 |
 | 闭环模型 | `servo_plant` | 用控制器的 PWM 驱动电机模型，检查电流阶跃和正反定位 |
 | 工具链选择 | `toolchain_selection` | ST 优先、不可运行和不完整时 fallback、普通 Clang 拒绝、显式选择、跨次配置固定缓存及编译失败不切换 |
 
@@ -27,7 +30,7 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 
 ## 工作台测试
 
-修改串口录波的解析、采集或显示后，从仓库根目录运行相关测试。`workbench_gui_wave` 在 Qt 离屏环境打开 **波形分析** 页并截图。[工作台测试定义](../desktop/CMakeLists.txt)
+修改历史固件录波兼容、离线解析或波形显示后，从仓库根目录运行相关测试。当前固件不生产串口录波；CLI 对该能力缺失的处理仍须覆盖有界动作、停机及外部示波证据待补，不能把空录波判为通过。`workbench_gui_wave` 在 Qt 离屏环境打开 **波形分析** 页并截图。[工作台测试定义](../desktop/CMakeLists.txt)
 
 ```powershell
 ctest --test-dir desktop/build/desktop -R '^(wave_data|wave_export|wave_plot|wave_analysis|wave_xy_plot|wave_page|wave_render_fallback|wave_render_startup_budget|native_bench|workbench_gui_wave)$' --output-on-failure --no-tests=error
@@ -50,6 +53,8 @@ ctest --test-dir desktop/build/desktop -R '^(wave_data|wave_export|wave_plot|wav
 | 任务入口与设备状态 | `hardware_guide_flow`、`hardware_guide_confirmation`、`hardware_guide_recovery`、`workbench_gui_guide` | 页面入口、供电读数和追加重测、来源隔离、主窗口七项就绪及 RAM 读回、输出未知锁止和人工恢复 |
 | 工程板图 | `hardware_guide` | PNG 板框、透明区域、XT30 处理、144 个元件与 506 个焊盘、八个工程触点、候选区域和正反面静态投影 |
 | 配置和辨识 | `config_workflow`、`identify_mechanics` | 配置备份、恢复、应用后读回和离线辨识 |
+| 头文件增量构建 | `desktop_incremental_build` | 真实 Release Ninja 对象的头文件修改重编译、丢依赖反例、允许生成源零头依赖、失败恢复；Windows 覆盖中文/空格路径、936 与 UTF-8、无控制台进程及多编译选项 |
+| 候选固件复测 | `firmware_retest` | 模拟完整参数/表恢复、部分应用和动作失败、超时/中断、关桥未知、预检拒绝只读，以及身份与结果归档保留 |
 
 硬件引导测试核对工程数据中的元件、引脚、网络和图片投影，以及静态定位与当前测项的对应关系，不构成实板测点或探头接法的验证。接线前仍须核对实物版本和引脚方向。[引导测试实现](../desktop/tests/hardware_guide/hardware_guide_test.cpp)、[工程板图与使用边界](../desktop/README.md#查看硬件测试引导)
 
@@ -57,7 +62,9 @@ ctest --test-dir desktop/build/desktop -R '^(wave_data|wave_export|wave_plot|wav
 
 `guide_model` 用真实目录和临时会话文件检验证据约束，`task_execution` 在外部 Console 替身处注入取消、迟到应答、断联和读回差异，不以私有实现作为通过依据。模拟板成功、软件自动检查通过、单板模式基本运行和板型实测通过是不同结论；主机测试不能提供后两者的实测证据。
 
-修改 `Console` 虚接口或共用头文件后，确认依赖该头的目标已重编译。中文 MSVC 环境配置和构建前运行 `chcp 65001`；曾漏记依赖的目录须重新配置并完整构建。[Windows 构建环境](build.md#构建开发版)
+修改 `Console` 虚接口或共用头文件后，确认依赖该头的目标已重编译。MSVC 的 include 前缀探测与编译使用统一 UTF-8 入口；曾漏记依赖的目录须以 `--fresh` 重新配置并完整构建。Windows CI 另外编译实际 Release CLI 对象并检查仅修改 `cli.hpp` 后的增量构建。[Windows 构建环境](build.md#构建开发版)、[Release 增量检查](build.md#构建发布版)
+
+跨项目日志与格式工具用 `python -m unittest discover -s tools/tests -p '*_test.py'` 回归，CI 的格式任务直接执行。测试使用真实 Git/clang-format 与子进程，覆盖新增文件、改动行、存量/第三方排除、强制彩色 Git 输出、退出码、信号和完整日志摘要，不检查全仓存量格式。
 
 ### 用模型录波检查波形图
 

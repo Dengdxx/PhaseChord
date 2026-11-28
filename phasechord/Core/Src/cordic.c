@@ -21,6 +21,12 @@
 #include "cordic.h"
 
 /* USER CODE BEGIN 0 */
+#ifndef PHASECHORD_CORDIC_PRECISION_CYCLES
+#define PHASECHORD_CORDIC_PRECISION_CYCLES 6
+#endif
+#if PHASECHORD_CORDIC_PRECISION_CYCLES != 5 && PHASECHORD_CORDIC_PRECISION_CYCLES != 6
+#error PHASECHORD_CORDIC_PRECISION_CYCLES must be 5 or 6
+#endif
 
 /* USER CODE END 0 */
 
@@ -45,7 +51,11 @@ void MX_CORDIC_Init(void)
   /* USER CODE BEGIN CORDIC_Init 2 */
   CORDIC_ConfigTypeDef config = {0};
   config.Function = CORDIC_FUNCTION_COSINE;
+#if PHASECHORD_CORDIC_PRECISION_CYCLES == 5
+  config.Precision = CORDIC_PRECISION_5CYCLES;
+#else
   config.Precision = CORDIC_PRECISION_6CYCLES;
+#endif
   config.Scale = CORDIC_SCALE_0;
   config.NbWrite = CORDIC_NBWRITE_1;
   config.NbRead = CORDIC_NBREAD_2;

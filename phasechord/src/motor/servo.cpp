@@ -67,6 +67,10 @@ void TrackLimitedVoltage(float requested_v, float applied_v,
 
 }  // namespace
 
+ServoSinCos SoftwareSinCos(float radians) {
+  return {std::sin(radians), std::cos(radians)};
+}
+
 ServoCurrentGains ServoCurrentGains::FromBandwidthHz(
     float phase_resistance_ohm, float phase_inductance_h, float bandwidth_hz) {
   const float omega_rad_s = kTwoPi * bandwidth_hz;
@@ -150,7 +154,12 @@ bool Servo::StepOuter(const ServoPositionInput& input, float dt_s) {
   return true;
 }
 
-ServoCurrentOutput Servo::StepCurrent(const ServoCurrentInput& input, float dt_s) {
+// Release 的电流 PI 须融合进 SRAM 采样钩子；计算和保护判据仍与主机接口一致。
+#if defined(PHASECHORD_RELEASE_FAST_LOOP) && defined(__clang__)
+[[gnu::always_inline]]
+#endif
+ServoCurrentOutput Servo::StepCurrent(const ServoCurrentInput& input,
+                                      float dt_s) {
   ServoCurrentOutput output{};
   if (!config_valid_ || mode_ == ServoMode::kDisabled ||
       (mode_ == ServoMode::kPosition && !(config_.torque_constant_nm_per_a > 0.0f))) {
@@ -173,9 +182,24 @@ ServoCurrentOutput Servo::StepCurrent(const ServoCurrentInput& input, float dt_s
     return output;
   }
   // 最坏情况下两相补偿符号相反，先预留 2 × deadtime_comp_v，避免后级占空比削顶绕过积分回算。
+#if PHASECHORD_CACHE_MODULATION
+  if (bus_v != modulation_bus_v_) {
+    const float usable_span_v = (1.0f - 2.0f * config_.min_duty) * bus_v -
+                                2.0f * config_.deadtime_comp_v;
+    if (!(usable_span_v > 0.0f)) {
+      Reset();
+      return output;
+    }
+    modulation_inv_bus_v_ = 1.0f / bus_v;
+    modulation_max_v_ = usable_span_v * kInvSqrt3;
+    modulation_max_v_sq_ = modulation_max_v_ * modulation_max_v_;
+    modulation_bus_v_ = bus_v;
+  }
+#else
   const float usable_span_v = (1.0f - 2.0f * config_.min_duty) * bus_v -
                               2.0f * config_.deadtime_comp_v;
   if (!(usable_span_v > 0.0f)) { Reset(); return output; }
+#endif
 
   // 幅值不变 Clarke：Iα = Ia，Iβ = (Ia + 2Ib)/√3；Park 使用采样时刻角度。
   const float alpha_a = input.phase_a_a;
@@ -214,8 +238,13 @@ ServoCurrentOutput Servo::StepCurrent(const ServoCurrentInput& input, float dt_s
 
   const float min_duty = config_.min_duty;
   // 幅值不变变换下，相电压幅值上限为上述余量 / √3。
+#if PHASECHORD_CACHE_MODULATION
+  const float max_v = modulation_max_v_;
+  const float max_v_sq = modulation_max_v_sq_;
+#else
   const float max_v = usable_span_v * kInvSqrt3;
   const float max_v_sq = max_v * max_v;
+#endif
   output.vd_v = requested_d_v;
   output.vq_v = requested_q_v;
   // D 轴优先，Q 轴只能使用电压圆内的剩余额度。
@@ -231,7 +260,11 @@ ServoCurrentOutput Servo::StepCurrent(const ServoCurrentInput& input, float dt_s
 
   const float alpha_v = pwm.cos_theta * output.vd_v - pwm.sin_theta * output.vq_v;
   const float beta_v = pwm.sin_theta * output.vd_v + pwm.cos_theta * output.vq_v;
+#if PHASECHORD_CACHE_MODULATION
+  const float inv_bus_v = modulation_inv_bus_v_;
+#else
   const float inv_bus_v = 1.0f / bus_v;
+#endif
   // 以死区电压幅值为渐近上限，过零连续，不用电流符号直接阶跃。
   const auto compensate = [&](float current) {
     if (config_.deadtime_comp_v == 0.0f) { return 0.0f; }

@@ -9,6 +9,10 @@
 #include "motor/calibration.hpp"
 #include "motor/servo.hpp"
 
+#ifndef PHASECHORD_DEFER_POSITION_OUTER
+#define PHASECHORD_DEFER_POSITION_OUTER 1
+#endif
+
 namespace phasechord {
 
 // 轴运行状态。kIdle 保持关桥，kPwmTest 直接输出占空比，kCurrent、kPosition 为闭环。
@@ -45,6 +49,7 @@ struct AxisOutput {
   bool enable = false;
   bool disable = false;
   bool commit = false;
+  bool advance_position_outer = false;  // 本拍提交成功后推进位置外环。
   float duty_a = 0.5f, duty_b = 0.5f, duty_c = 0.5f;  // commit 时的 A/B/C 占空比。
 };
 struct AxisStatus {
@@ -62,15 +67,11 @@ struct AxisStatus {
   float referenced_position_turns = 0.0f;  // 参考坐标系中的机械位置（圈）；无效时为 0。
   float reference_velocity_turns_s = 0.0f;  // 规划机械速度（圈/s）。
   float reference_acceleration_turns_s2 = 0.0f;  // 规划机械加速度（圈/s²）。
-  // 跟随误差 = 实测 − 规划，只在位置模式进入外环节拍时更新。
+  // 位置模式的外环节拍更新跟随误差：实测减规划。
+  // 后置外环使用提交前已发布的参考。
   float following_position_error_turns = 0.0f;  // 机械圈。
   float following_velocity_error_turns_s = 0.0f;  // 机械圈/s。
 };
-// 计算弧度角的 {sin, cos}，供宿主测试及不使用 CORDIC 的调用方使用。
-ServoSinCos SoftwareSinCos(float radians);
-// 接收 [0, 2π) 的电角度（rad），返回 {sin, cos}；目标板使用 CORDIC 实现。
-using SinCosFunction = ServoSinCos (*)(float radians);
-
 // 单轴控制逻辑，不直接访问硬件。调用方须串行化访问；固件前台用 G431_ControlLock
 // 与 ADC ISR 中的 Step 互斥，重配估计器时由板层暂停采集。
 class AxisController {
@@ -90,8 +91,15 @@ class AxisController {
   const char* ReadyBlocker(const AxisRequest& request, const G431_Snapshot& sample) const;
   // 推进一拍控制。固件在 ADC ISR 中用本拍快照调用；sincos 须为有效的函数指针。
   // 调用方须执行返回的板层动作。控制失败时锁存故障并返回关桥动作；板层开桥或提交失败时，
-  // 调用方须调用 Trip 并立即关桥。
+  // 调用方须调用 Trip 并立即关桥。需要推进外环时，提交成功后再调用
+  // AdvanceAfterPwmCommit。
   AxisOutput Step(const G431_Snapshot& sample, SinCosFunction sincos = SoftwareSinCos);
+  // 成功提交且要求后置外环时，用本拍快照调用一次，生成下一拍目标。
+  // board_fault 为提交后读回的板层故障；失败时锁存故障，调用方须立即关桥。
+  bool AdvanceAfterPwmCommit(const G431_Snapshot& sample,
+                             G431_Fault board_fault);
+  // 在执行本拍输出动作后更新校准显示进度，避免统计占用 PWM 提交窗口。
+  void UpdateCalibrationProgress();
   // 进入 kFault，保留首个故障码及其采样现场，并取消运行中的校准。
   // fault 须为非 kNone，sample 用于记录现场；调用方负责关桥。
   void Trip(AxisFault fault, const G431_Snapshot& sample);
@@ -104,9 +112,14 @@ class AxisController {
   const AxisStatus& status() const { return status_; }
   // 返回最近一次电阻校准的诊断窗口。前台的读取约束同 status()。
   const ResistanceDiagnostics& resistance_diagnostics() const { return calibration_.resistance_diagnostics(); }
+  // 返回最近一次电气标定测量窗口的运动诊断；读取约束同 status()。
+  const CalibrationMotionDiagnostics& calibration_motion_diagnostics() const {
+    return calibration_.motion_diagnostics();
+  }
   bool idle() const { return status_.state == AxisState::kIdle; }
   bool calibration_pending() const { return calibration_pending_; }  // 结果已出但尚未写回配置。
  private:
+  friend struct AxisControllerTestAccess;
   // 多圈位置。整圈与分数圈分开保存，并累计 float 加法的舍入，避免慢速时增量被吞掉。
   struct Position {
     int64_t whole = 0;
@@ -127,15 +140,18 @@ class AxisController {
   void UpdateReference(float dt);
   bool FollowingError(float dt);
   void UpdateCurrentLimits();
+  AxisOutput StepCalibration(const G431_Snapshot& sample, SinCosFunction sincos,
+                             float measured_iq);
+  AxisOutput StepServo(const G431_Snapshot& sample, SinCosFunction sincos,
+                       float dt);
+  bool StepPositionOuter(const G431_Snapshot& sample, float dt);
   AxisOutput Voltage(float alpha, float beta) const;
   void ResetDrive();  // 清伺服及运行指令，保留估计器、机械参考与校准结果。
   std::uint32_t angle_delay_ticks_ = 0;  // 采样链路延迟，单位为 TIM2 tick。
-  AxisConfig config_{};
-  PositionEstimator estimator_{};
-  Servo servo_{ServoConfig{}};
-  Calibration calibration_{};
-  CoggingTable cogging_{};
+  // 快环状态靠近对象起始地址，减少浮点访存的大偏移地址计算。
   AxisStatus status_{};
+  Servo servo_{ServoConfig{}};
+  PositionEstimator estimator_{};
   float iq_target_ = 0.0f, iq_command_ = 0.0f, velocity_target_ = 0.0f, feedforward_torque_nm_ = 0.0f;
   // target_ 为当前规划位置，goal_ 为定位目的地；position_reference_ 与
   // position_reference_value_ 一起把估计位置换算到 reference 建立的机械坐标。
@@ -150,6 +166,9 @@ class AxisController {
   // 由前后两组计算占空比推算的 α 轴电压（V），用于校准的采样间隔加权。
   float last_alpha_v_ = 0.0f, previous_alpha_v_ = 0.0f;
   bool remote_ = false, configured_ = false, calibration_pending_ = false, calibration_output_off_ = false;
+  AxisConfig config_{};
+  Calibration calibration_{};
+  CoggingTable cogging_{};
 };
 // 返回用于 JSON 状态回报的静态状态名；未知枚举返回 "unknown"。
 const char* AxisStateName(AxisState state);

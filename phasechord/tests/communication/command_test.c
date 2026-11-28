@@ -18,11 +18,22 @@ int main(void) {
   assert(Command_Parse("torque_ff nan").kind == COMMAND_INVALID);
   assert(Command_Parse("torque_ff -0.1").kind == COMMAND_FEEDFORWARD);
   assert(Command_Parse("motion").kind == COMMAND_MOTION);
-  assert(Command_Parse("trace stop").kind == COMMAND_TRACE_STOP);
-  const Command trace = Command_Parse("trace arm 400");
-  assert(trace.kind == COMMAND_TRACE && strcmp(trace.name, "arm") == 0 && trace.values[0] == 400.0f);
+  assert(Command_Parse("trace arm 400").kind == COMMAND_INVALID);
+  assert(Command_Parse("trace start 400").kind == COMMAND_INVALID);
+  assert(Command_Parse("trace start_adc 400").kind == COMMAND_INVALID);
+  assert(Command_Parse("trace stop").kind == COMMAND_INVALID);
+  assert(Command_Parse("trace get 0").kind == COMMAND_INVALID);
   const Command ready = Command_Parse("ready commutation");
   assert(ready.kind == COMMAND_READY && strcmp(ready.name, "commutation") == 0);
+  const Command timing_status = Command_Parse(" timing status \r\n");
+  assert(timing_status.kind == COMMAND_TIMING &&
+         strcmp(timing_status.name, "status") == 0);
+  const Command timing_reset = Command_Parse("timing reset");
+  assert(timing_reset.kind == COMMAND_TIMING &&
+         strcmp(timing_reset.name, "reset") == 0);
+  assert(Command_Parse("timing").kind == COMMAND_INVALID);
+  assert(Command_Parse("timing start").kind == COMMAND_INVALID);
+  assert(Command_Parse("timing reset extra").kind == COMMAND_INVALID);
   Command c = Command_Parse("gain c -0.0081");
   assert(c.phase == 2 && fabsf(c.gain_a_per_count + 0.0081f) < 1e-8f);
   /* 非法类别：未知/空命令、缺参、多参、非法相序、零/非有限/溢出数值和尾随字符。 */

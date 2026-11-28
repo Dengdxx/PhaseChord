@@ -1,0 +1,30 @@
+cmake_minimum_required(VERSION 3.25)
+include("../../../cmake/MsvcEnvironment.cmake")
+project(incremental_dependency_fixture LANGUAGES CXX)
+phasechord_configure_msvc_environment()
+set(CMAKE_CXX_STANDARD 17)
+if(MSVC)
+    # 静态 Qt 的 configure.bat 同样通过 CMake -E env 转交，验证无控制台和空格路径下的编码。
+    list(GET phasechord_msvc_command 0 fixture_python)
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/console-env.cmd"
+        "@echo off\r\n\"${fixture_python}\" -c \"import ctypes; print(ctypes.windll.kernel32.GetConsoleOutputCP())\"\r\n")
+    execute_process(COMMAND ${phasechord_msvc_command} "${CMAKE_COMMAND}" -E env --
+        "${CMAKE_CURRENT_BINARY_DIR}/console-env.cmd"
+        OUTPUT_VARIABLE code_page RESULT_VARIABLE result ENCODING UTF-8)
+    if(NOT result EQUAL 0 OR NOT code_page MATCHES "^65001[\r\n]*$")
+        message(FATAL_ERROR "Batch configure entry lost UTF-8 console encoding: ${code_page}")
+    endif()
+endif()
+option(BREAK_HEADER_DEPENDENCIES "模拟头文件依赖解析失效" OFF)
+if(BREAK_HEADER_DEPENDENCIES)
+    if(MSVC)
+        set(CMAKE_CXX_CL_SHOWINCLUDES_PREFIX "Invalid dependency prefix: ")
+        set(CMAKE_CL_SHOWINCLUDES_PREFIX "Invalid dependency prefix: ")
+    else()
+        set(CMAKE_DEPFILE_FLAGS_CXX "")
+    endif()
+endif()
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated.cpp"
+    "/** @file generated.cpp\n * @brief 没有头文件依赖的生成源反例。\n */\nint generated_value() { return 7; }\n")
+add_library(include_probe OBJECT main.cpp "${CMAKE_CURRENT_BINARY_DIR}/generated.cpp")
+target_compile_options(include_probe PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)

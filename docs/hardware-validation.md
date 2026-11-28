@@ -9,6 +9,8 @@
 
 ## 按目的选择任务
 
+Issue 16 的 Release/LTO 余量对照、峰值锁存首拍检查与分段计时查询按[快环提交余量](fast-loop-experiments.md#上板顺序)执行；该试验不替代下述板型及保护验收。
+
 [共用任务目录](../desktop/assets/hardware_guide/tasks.json)定义单板、板型和算法任务，任务引用独立测量场景，不在 GUI 和 CLI 各维护一套接线或判据。目录加载器检查稳定 ID、依赖、PCB 身份、元件/引脚/焊盘/网络引用和参考端限制。[目录校验](../desktop/src/hardware_guide/guide_catalog.cpp)、[会话与证据](../desktop/src/hardware_guide/guide_session.cpp)
 
 | 目的 | 顺序或前提 | 结论边界 |
@@ -97,7 +99,7 @@ phasechord.exe --cli gain --zero build/bench/P1-zero/status.csv --known build/be
 
 `gain` 返回 `gain_a_per_count` 和可用 `command` 发送给板卡的命令。工具要求两段样本的 ADC 码均有效。写入后用独立电流点核对换算值。
 
-支持 `trace_adc` 的固件还可在工作台[实时示波](../desktop/README.md#实时示波)中查看校零前的 A/B/C 相原始码。C 相只在关桥时更新；原始码可见不代表电流换算有效。增益计算仍使用上例的 `status.csv`，阶段录波使用的 `trace arm` 不携带 ADC 扩展。[原始码与有效位实现](../phasechord/src/trace/trace.hpp)、[电流线性窗测试](../phasechord/tests/board/measurement_test.c)
+当前固件通过 `status.raw`、`raw_valid` 和 `current_valid` 核对 ADC 码及换算有效性，增益计算使用上例的 `status.csv`。C 相只在关桥时独立更新；原始码可读不代表电流换算有效。返回 `trace_adc=1` 的旧固件仍可使用工作台[实时示波](../desktop/README.md#实时示波)，当前固件已移除该数据通道。[电流线性窗测试](../phasechord/tests/board/measurement_test.c)
 
 ### P2 PWM 时序与故障关桥
 
@@ -109,8 +111,8 @@ phasechord.exe --cli gain --zero build/bench/P1-zero/status.csv --known build/be
 ### P3 电流阶跃、限压与停机
 
 1. 用适合预期力矩的夹具锁住电机轴。确认实测相 R/L、极对数、方向、换相偏置、母线及限流均已配置，校零和电流增益均已核对。以 20 kHz 为基线。根据夹具选择小幅的 `p3.step_a`、短时的 `p3.saturation_a`、稳态 Iq 和峰值 Id 阈值，以及允许的限压恢复误差。根据电流与 `stop_ramp_a_s` 设置 `p3.stop_timeout_s`。
-2. 以 `--power` 运行 P3，对照正负向电流、Id 扰动、占空比和提交余量。检查 `voltage_limited` 曾置位，降回小电流后解除限压且 Iq 恢复。用独立电流探头记录上升时间、过冲、稳态误差和限压恢复时间。
-3. 确认 `stop` 的电流斜坡和停机后的六路低电平。在单独一轮检查台架急停和物理关断延迟。若录波窗口只覆盖部分停机过程，用 `status.csv` 和示波器记录补足。
+2. 以 `--power` 运行 P3，用 `status.csv` 核对正负向稳态电流、限幅标志和提交余量；用外部示波器与适用的电流探头记录上升沿、纹波、过冲及限压恢复。检查 `voltage_limited` 曾置位，降回小电流后解除限压且 Iq 恢复。当前固件不经串口提供快环波形，CLI 中依赖波形的峰值与瞬态检查保持 `pending`，按对应判据补充外测记录。
+3. 用示波器确认 `stop` 的电流斜坡和停机后的六路低电平，另存 `status.csv` 中的关桥状态。在单独一轮检查台架急停和物理关断延迟。低频状态轮询不能证明两次查询间没有电流尖峰，也不能给出实际关断延迟。
 
 对照电阻、电感或反电势前馈时，保持电机、夹具、供电、绕组温度和试验动作一致，每轮只改一项。电感交叉项和反电势项需要可控的同转速、同负载工况。用 `compare` 对照同名动作。`iq_positive`、`iq_negative`、`saturation` 和 `controlled_stop` 分别对应两向阶跃、限压和停机。[单动作试验和记录对照](developer-workflow.md)
 
@@ -118,7 +120,7 @@ phasechord.exe --cli gain --zero build/bench/P1-zero/status.csv --known build/be
 
 1. 用独立力矩基准测得电机轴 Kt，按相电流峰值填写。核实机械方向、行程、位置增益、速度和力矩限值。按夹具可用行程选择 `p4.move_turns`、`p4.speed_turns_s`、`p4.hold_s` 和判定阈值，确保正反位置区间与后续持续转动均有机械余量。
 2. 以 `--power` 运行 P4。检查位置保持漂移、正反相对移动、正反低速和停止后切换到零电流模式时的 Iq 峰值。用独立的角度与速度基准核对方向、跨圈连续性和跟踪误差。另选一轮在驻留时施加已知小外扰，记录最大偏差、恢复时间和残余误差。
-3. 需要辨识机械参数或对照位置跟踪时，将 `p4.move_trace_decimation` 设为 1 至 500 的整数，设为 0 则跳过移动录波。实时串口录波按 `p4.hold_s` 截取动作窗口，实际分频至少为 400。旧固件记录每次动作的前 64 个采样点。两种录波的移动标签均为 `position_forward` 和 `position_reverse`，并包含 `velocity_ref`、`acceleration_ref` 和 `position_error`。[惯量与摩擦辨识](mechanics.md)
+3. 当前固件不提供移动录波；对照跟踪波形或辨识机械参数须使用独立采集，不能用低频 `status.csv` 替代。兼容旧固件时，`p4.move_trace_decimation` 可设为 1 至 500 的整数，设为 0 跳过录波。旧实时流按 `p4.hold_s` 截取动作窗口，实际分频至少为 400；v3 缓存保存每次动作的前 64 点。两种历史录波的移动标签均为 `position_forward` 和 `position_reverse`，并包含 `velocity_ref`、`acceleration_ref` 和 `position_error`。[惯量与摩擦辨识](mechanics.md)
 
 对照轨迹或惯量前馈时，保持负载和轨迹限值一致，用 `compare --action-label` 选择同一方向的标签。
 
@@ -163,17 +165,47 @@ phasechord.exe --cli gain --zero build/bench/P1-zero/status.csv --known build/be
 
 每次走查记录操作者目的、页面/任务/测项、实际条件、预期与观察、错误提示、遗漏的信息、重复操作、独立安全处置和附件路径。问题记录须区分“模拟回归发现”与“实板发现”，并说明是否阻止带电或使证据不充分。先保留原证据，再修提示或重测，不能覆盖失败现场。
 
+## 按候选固件复测电流环
+
+已确认本板供电、采样、保护和锁轴条件后，可用参数化入口重复正、负电流动作。它复用已有配置、就绪查询、`trial iq-step` 和关桥命令，不改变控制算法、保护限值或带电准入。备份使用已有 `config backup` 的完整文件，读回使用离线 `config diff` 按固件精度比较参数和表。工具应用测试配置到 RAM，结束时只在确认无故障 idle 后恢复本轮开始前的 RAM 配置，不执行 `save`。[配置备份与恢复](developer-workflow.md#备份与换机)、[复测入口](../desktop/tools/retest.py)
+
+从仓库根目录先保存计划，替换端口、路径和数值为本轮已核对的条件：
+
+```powershell
+python desktop/tools/retest.py --cli-exe phasechord.exe --elf phasechord/build/Release/phasechord.elf --config before.json --port COM5 --direction both --amps 0.05 --max-iq-error-a 0.02 --max-id-a 0.03 --out build/retest
+```
+
+默认不打开串口、不烧录，只在输出根目录下新建时间戳目录，保存输入副本、SHA256 和动作计划。用户按[烧录步骤](build.md#烧录和调试板卡)自行烧录并记录实际 ELF 的 SHA256、校验日志和板卡，再用相同输入在上述命令后加 `--execute --power` 执行。`--direction` 可选 `positive`、`negative` 或 `both`；`--amps` 是正的幅值。时长、受控停机超时及 CLI 子进程超时分别用 `--hold-s`、`--timeout-s`、`--command-timeout-s` 指定。
+
+每轮创建独立目录，保留旧结果，包括失败或中断的结果：
+
+| 记录 | 用途 |
+| --- | --- |
+| `inputs/candidate.elf`、`inputs/configuration.json` | 保留实际候选文件、完整测试配置和对应 SHA256 |
+| `configuration-before.json`、`configuration-applied.json`、`configuration-after.json` | 查看开始前、应用后的全量读回和可完成时的恢复验证 |
+| `action-positive/`、`action-negative/` | 保留既有 CLI 的动作结果、状态采样和可用录波 |
+| `logs/` | 每条 CLI/OpenOCD 子进程的完整 stdout、stderr，包含只读身份及关桥查询 |
+| `result.json` | ELF 与 CLI 文件 SHA、执行器版本、板端身份、方向、参数、命令退出状态、关桥、恢复及待补证据 |
+
+`execution=passed` 只表示本轮软件动作与收尾完成；缺独立波形和实际安装关联证据时，`acceptance` 仍为 `pending`。板端提交号与 `Release` 身份不能区分同提交下的未提交 ELF，因此记录的候选 SHA 不能单独证明板上正在运行该文件，`flash.installation_verified` 保持 `false`，应结合用户烧录记录复核。外部证据和人工验收结论追加保存，不覆盖自动结果。
+
+动作、传输、关桥或恢复失败返回非零，完整或部分结果仍归档。UID 不符、开始前已有输出或身份查询失败时，预检拒绝，不启动本轮写入或急停既有动作。本轮已开始配置应用或动作后的失败会尽力请求停机，并在新 CLI 连接上读回状态；未确认 `pwm=0`、`armed=0` 时标记未知。故障或通信未知时不自动清故障、复位或恢复参数，先按现场条件独立关断，再用保留的完整备份人工恢复。
+
+需要在失败后读取已锁存的诊断数据时，加 `--probe-address` 和 `--probe-words`，地址由同一候选 ELF 的符号表确定；OpenOCD 可用 `--openocd` 指定，默认沿用 `OPENOCD` 和现有配置。工具委托 `ocd.ps1 probe` 读取 SRAM/CCM，不暂停或复位。连接失败后可以单独重读并把日志追加到该轮附件；运行中多字读取的非原子性也应记录。
+
+每次比较保持 ELF、板卡、实际配置、方向、采样频率和台架条件可追溯。首次 PWM 提交、最小余量和超期计数需在同一固件与配置下测量；锁轴电流的峰值、纹波和超调仍由独立示波器补证。静态链接检查通过不能替代这些测量。[Release 检查范围](build.md#检查-release-快环产物)、[软件模拟回归](../desktop/tests/tools/retest_test.py)
+
 ## 阅读结果和记录实测证据
 
 | 文件 | 用途 |
 | --- | --- |
 | `result.json` | 查看 `checks`、`error`、`metrics`、`events` 以及本轮读回的 `runtime_parameters`。 |
 | `status.csv` | 按主机时间和工况标签查看状态、累计错误和多圈位置。多圈位置为 `position_whole` 加 `position_turn`。 |
-| `trace.csv` | 用板上 `tick` 和 `result.json` 中的 `info.tick_hz` 分析按动作分组的录波。相邻时间差须处理 32 位回绕。`position` 是单圈值。 |
+| `trace.csv` | 仅有录波的旧固件或模型数据生成。用板上 `tick` 和 `result.json` 中的 `info.tick_hz` 分析按动作分组的录波。相邻时间差须处理 32 位回绕。`position` 是单圈值。 |
 | `tables.csv`、`can.csv` | 分别保存补偿表的量化值、尺度和解码值，以及 CAN 请求的应答。 |
 
-CSV 有对应数据时才生成。用 `phasechord.exe --cli analyze build/bench/P3-001/trace.csv` 查看各动作的录波统计。命令默认使用 170 MHz。若 `result.json` 中的 `info.tick_hz` 为其他值，以 `--tick-hz` 传入计数频率（Hz）。
+CSV 有对应数据时才生成。当前固件的试验记录保留低频状态、动作与故障结果，波形证据使用另行归档的示波器文件。对已有 `trace.csv` 的旧固件或模型记录，用 `phasechord.exe --cli analyze build/bench/P3-001/trace.csv` 查看各动作的录波统计。命令默认使用 170 MHz。若 `result.json` 中的 `info.tick_hz` 为其他值，以 `--tick-hz` 传入计数频率（Hz）。
 
-串口实时录波时，`result.json` 的 `trace_actions` 记录请求/实际分频、丢样和采集覆盖。`resolution_limited` 为 `false` 不证明证据足够：实际最大样点间隔、丢样、激励开始/结束覆盖都须满足判据；低速 status 轮询不能证明短时峰值或关断延迟。已观察越限仍为失败，未观察到峰值不能据此判合格。检查这些指标时，使用与所需分辨率相符的独立外测。[实时录波与旧版板上录波协议](protocol.md#实时录波)
+兼容旧固件的串口实时录波时，`result.json` 的 `trace_actions` 记录请求/实际分频、丢样和采集覆盖。`resolution_limited` 为 `false` 不证明证据足够：实际最大样点间隔、丢样、激励开始/结束覆盖都须满足判据；低速 status 轮询不能证明短时峰值或关断延迟。已观察越限仍为失败，未观察到峰值不能据此判合格。检查这些指标时，使用与所需分辨率相符的独立外测。[历史录波协议](protocol.md#实时录波)
 
 `result` 为 `pending` 且退出码为 0，表示没有失败项，仍有实测或分辨率不足的项目需要确认。将实测值、仪表波形、测量条件和判定与试验目录一起归档。`result` 为 `fail` 时，查看失败项和 `error`。严格单项路径另外记录执行终态、参数读回与停机证据；旧阶段的异常急停只是尽力写出，不能当作关桥确认。通信失步后不拿迟到应答证明停机，不自动清除、续跑或保存。先独立断电并在新连接上核对身份、参数和关桥，再明确选择恢复或重测。

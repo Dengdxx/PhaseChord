@@ -6,8 +6,11 @@
 
 #include <math.h>
 
-MT6816_Reading MT6816_Decode(uint16_t high_reply, uint16_t low_reply)
-{
+#if defined(__arm__) && defined(__clang__)
+/* 与采集路径融合，避免角度和状态返回值的打包及跨区调用。 */
+__attribute__((always_inline))
+#endif
+MT6816_Reading MT6816_Decode(uint16_t high_reply, uint16_t low_reply) {
   /* MT6816 Rev. 2.1 §8.6.5：两个回复的低字节拼成角度与状态字。 */
   const uint16_t data = (uint16_t)((high_reply << 8) | (low_reply & 0xffu));
   /* 16 位折叠异或得到偶校验：最低位为 0 表示通过。 */

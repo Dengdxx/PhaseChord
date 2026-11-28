@@ -1,5 +1,5 @@
 /** @file axis_observation.hpp
- *  @brief 定义前台只读就绪和构建身份回复的拼装接口。
+ *  @brief 定义前台就绪、构建身份及诊断回复的拼装接口。
  */
 
 #pragma once
@@ -7,10 +7,19 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "board/control_profile.h"
+
 namespace phasechord {
+struct ResistanceDiagnostics;
+struct CalibrationMotionDiagnostics;
 struct AxisInfo {
   std::uint32_t device_id = 0, sysclk_hz = 0, tick_hz = 0;
   std::uint32_t board_uid[3] = {};
+  bool pwm_latch_next_peak = false;
+  std::uint32_t pwm_latch_offset_ticks = 0, pwm_cutoff_offset_ticks = 0;
+  bool defer_position_outer = false, cache_modulation = false;
+  bool cordic_blocking_read = false, control_profile = false;
+  std::uint32_t cordic_precision_cycles = 6;
 };
 // 原因均为调用方持有的静态字符串；按全局配置、控制器、板层开桥的优先级报告。
 struct AxisReadyObservation {
@@ -31,4 +40,15 @@ bool FormatAxisInfoReply(const AxisInfo& info, char* reply,
  * 的前提和容量不足时的行为同 FormatAxisInfoReply。 */
 bool FormatAxisReadyReply(const AxisReadyObservation& observation, char* reply,
                           std::size_t capacity);
+/** 拼装 cal status 的电阻窗口和电气标定运动诊断，不访问硬件。
+ * diagnostics 和 motion 须来自同一次受控制锁保护的快照。
+ * reply 的前提和容量不足时的行为同 FormatAxisInfoReply。 */
+bool FormatCalibrationStatusReply(const ResistanceDiagnostics& diagnostics,
+                                  const CalibrationMotionDiagnostics& motion,
+                                  char* reply, std::size_t capacity);
+/** 拼装 timing status 的累计快照，stats 为空表示构建未启用分段计时。
+ * stats 须来自已脱离控制锁的独立副本。reply 的前提和失败行为同
+ * FormatAxisInfoReply。 */
+bool FormatTimingStatusReply(const ControlProfile_Snapshot* stats, char* reply,
+                             std::size_t capacity);
 }  // namespace phasechord

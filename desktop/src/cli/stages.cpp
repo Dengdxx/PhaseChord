@@ -265,7 +265,13 @@ void timedPwm(Experiment& b) {
         b.streamsTrace() || b.settings["strict_execution"].toBool()
             ? Row{{"command", command}, {"hold_s", duration / 1000.}}
             : Row{};
-    auto last = b.trace(label, action).last();
+    const auto rows = b.trace(label, action);
+    if (rows.isEmpty()) {
+      b.pending(label + "_duty",
+                "Use an external oscilloscope to verify PWM duty");
+      continue;
+    }
+    const auto& last = rows.last();
     bool ok = true;
     for (int j = 0; j < 3; ++j) {
       ok &= std::abs(value(last, QStringList{"da", "db", "dc"}[j]) - d[j].toDouble()) <= .002;
@@ -356,7 +362,8 @@ void stepChecks(Experiment& b, QString label, const StepData& data, double targe
                 double maxId, bool checkSign) {
   double avg = mean(tail(data.status), [](const Row& r) { return value(r, "iq"); }),
          error = std::abs(avg - target);
-  double id = std::max(magnitude(data.status, "id"), magnitude(data.trace, "id"));
+  double id = magnitude(data.status, "id");
+  if (!data.trace.isEmpty()) id = std::max(id, magnitude(data.trace, "id"));
   b.check(label + "_tracking", error <= tolerance && (!checkSign || avg * target > 0), error);
   if (id <= maxId &&
       !b.actions[label].toObject().value("evidence_sufficient").toBool(true)) {
@@ -396,14 +403,16 @@ void saturation(Experiment& b, Step s) {
                           .toObject()
                           .value("evidence_sufficient")
                           .toBool(true);
-  if (!observed && !enough && b.settings["strict_execution"].toBool()) {
+  const bool needsTransientEvidence = b.settings["strict_execution"].toBool() ||
+                                      b.traceMode() == device::TraceMode::None;
+  if (!observed && !enough && needsTransientEvidence) {
     b.pending("voltage_limit_observed",
               "Actual sampling did not cover the voltage-limit event");
   } else {
     b.check("voltage_limit_observed", observed);
   }
   if (error <= maxRecovery && all(recovery, unlimited) && !enough &&
-      b.settings["strict_execution"].toBool()) {
+      needsTransientEvidence) {
     b.pending("recovered_after_saturation",
               "Recovery observed but transient evidence is insufficient");
   } else {
@@ -431,11 +440,12 @@ void controlledStop(Experiment& b, Step s) {
     monotonic &= n <= prev + .000001;
     prev = n;
   }
-  if (monotonic && b.settings["strict_execution"].toBool() &&
-      !b.actions["controlled_stop"]
-           .toObject()
-           .value("evidence_sufficient")
-           .toBool()) {
+  if (stopped.isEmpty() ||
+      (monotonic && b.settings["strict_execution"].toBool() &&
+       !b.actions["controlled_stop"]
+            .toObject()
+            .value("evidence_sufficient")
+            .toBool())) {
     b.pending("controlled_stop_reference_monotonic",
               "Sampling or begin/end coverage cannot prove the stop ramp");
   } else {
@@ -849,6 +859,11 @@ void p6(Experiment& b) {
 }  // namespace
 // 用带符号目标归一化，使负向阶跃沿与正向一样按向上越过阈值处理。
 Row stepResponse(const Rows& rows, double target, double tolerance, double hz) {
+  if (rows.isEmpty()) {
+    return {{"iq_rise_10_90_s", QJsonValue::Null},
+            {"iq_settled_in_capture_s", QJsonValue::Null},
+            {"iq_overshoot_a", QJsonValue::Null}};
+  }
   QList<double> times{0};
   int lastOutside = -1;
   double peakRatio = -infinity;
@@ -979,7 +994,7 @@ void runTrial(Experiment& b) {
   }
   if (b.settings["action"] == "velocity") {
     b.recordParameters(servoKeys + positionKeys);
-    const double hold = b.setting("hold_s", 2, .5, 20);
+    const double hold = b.setting("hold_s", 2, .5, 60);
     const double stop = b.setting("stop_timeout_s", required, .1, 30);
     const double limit = b.config("velocity_limit_turns_s");
     const double speed = b.setting("speed_turns_s", required, -limit, limit);
@@ -990,7 +1005,36 @@ void runTrial(Experiment& b) {
         b.setting("max_velocity_error_turns_s", required, .000001);
     b.start("position");
     velocityMove(b, std::abs(speed), speed > 0 ? 1 : -1, hold, error);
-    b.stop(stop);
+    const double stopDeadline = b.seconds() + stop;
+    b.call("velocity 0");
+    int settled = 0;
+    Row reference;
+    // 先完成轨迹减速并连续观察低速，再切换到电流停机；避免在速度仍非零时直接释放转矩。
+    const auto stopped = b.wait(
+        "velocity_decelerated",
+        [&](const Row& row) {
+          if (row["state"] != "position" || !flag(row, "pwm") ||
+              !flag(row, "fresh") || !flag(row, "position_valid")) {
+            settled = 0;
+            return false;
+          }
+          reference = b.call("motion");
+          settled = value(reference, "reference_velocity_turns_s") == 0 &&
+                            std::abs(value(row, "velocity")) < .05
+                        ? settled + 1
+                        : 0;
+          return settled >= 3;
+        },
+        std::max(0.0, stopDeadline - b.seconds()));
+    const double remaining = stopDeadline - b.seconds();
+    if (remaining <= 0)
+      fail("velocity deceleration exhausted the stop timeout");
+    b.metrics["velocity_deceleration"] = Row{
+        {"reference_velocity_turns_s", reference["reference_velocity_turns_s"]},
+        {"observed_velocity_turns_s", stopped["velocity"]},
+        {"consecutive_samples", settled}};
+    b.stop(remaining);
+    b.check("velocity_deceleration_confirmed", true);
     return;
   }
   if (b.settings["action"] == "position-move") {
@@ -1116,14 +1160,17 @@ void runTrial(Experiment& b) {
   }
   // 旧固件的 64 点窗口须全部落在 hold 内；实时录波由主机按 hold 截取。
   const auto before = b.status("iq_step_before_start");
-  if (!b.streamsTrace() && 63 * s.decimation * value(before, "pwm_dt") > s.hold) {
+  if (b.traceMode() == device::TraceMode::Cached &&
+      63 * s.decimation * value(before, "pwm_dt") > s.hold) {
     fail("Step hold shorter than trace");
   }
   double tolerance = b.setting("max_iq_error_a"), id = b.setting("max_id_a");
   QString label = s.amps > 0 ? "iq_positive" : "iq_negative";
   auto data = currentStep(b, label, s, tolerance);
   auto stats = b.metrics[label].toObject();
-  auto response = stepResponse(data.trace, s.amps, tolerance, value(b.info, "tick_hz"));
+  auto response =
+      stepResponse(data.trace, s.amps, tolerance,
+                   data.trace.isEmpty() ? 0 : value(b.info, "tick_hz"));
   if (!b.actions[label].toObject().value("evidence_sufficient").toBool(true)) {
     response["iq_rise_10_90_s"] = QJsonValue::Null;
     response["iq_settled_in_capture_s"] = QJsonValue::Null;

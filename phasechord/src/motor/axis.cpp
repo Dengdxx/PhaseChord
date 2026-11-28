@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "board/control_profile.h"
 #include "board/critical.h"
 #include "communication/can.h"
 #include "communication/can_protocol.h"
@@ -19,13 +20,18 @@
 #include "motor/axis_controller.hpp"
 #include "motor/axis_observation.hpp"
 #include "tim.h"
-#include "trace/trace.hpp"
+
+#ifndef PHASECHORD_CORDIC_BLOCKING_READ
+#define PHASECHORD_CORDIC_BLOCKING_READ 0
+#endif
+#ifndef PHASECHORD_CORDIC_PRECISION_CYCLES
+#define PHASECHORD_CORDIC_PRECISION_CYCLES 6
+#endif
 
 namespace {
 phasechord::AxisConfig config;
 phasechord::ConfigTransfer config_transfer;
 phasechord::AxisController axis;
-phasechord::TraceStream trace;
 bool started, config_loaded, config_error, zero_requested;
 const phasechord::ConfigFlashIo flash{nullptr, ConfigFlash_Read, ConfigFlash_Erase, ConfigFlash_Program};
 
@@ -36,11 +42,16 @@ const phasechord::ConfigFlashIo flash{nullptr, ConfigFlash_Read, ConfigFlash_Era
   // 估计器的电角度已归一化到 [0, 2π)，减一次 2π 即可折回 [-π, π)。
   if (radians >= pi) { radians -= 2.0f * pi; }
   CORDIC->WDATA = static_cast<uint32_t>(static_cast<int32_t>(radians * (2147483648.0f / pi)));
+#if PHASECHORD_CORDIC_BLOCKING_READ
+  // 实验模式（RM0440
+  // §17.3.6）：结果寄存器读取会阻塞总线，此路径没有软件超时，可能延迟保护中断。
+#else
   const uint32_t start = TIM2->CNT;
   // 超过 100 个 TIM2 计数（约 0.6 µs）时返回 NaN；电流环会拒绝非有限的角度结果。
   while ((CORDIC->CSR & CORDIC_CSR_RRDY) == 0) {
     if (TIM2->CNT - start > 100) { return {NAN,NAN}; }
   }
+#endif
   const int32_t cosine = static_cast<int32_t>(CORDIC->RDATA);
   const int32_t sine = static_cast<int32_t>(CORDIC->RDATA);
   return {sine * (1.0f / 2147483648.0f), cosine * (1.0f / 2147483648.0f)};
@@ -167,14 +178,6 @@ bool Dispatch(const phasechord::AxisRequest& request, const char** blocker = nul
     if (!*blocker) { *blocker = board_blocker; }
   }
   const bool accepted = !board_blocker && axis.Request(request, s, blocker);
-  if (accepted && (request.kind == phasechord::AxisRequestKind::kCurrentTarget ||
-      request.kind == phasechord::AxisRequestKind::kFeedforwardTorque ||
-      request.kind == phasechord::AxisRequestKind::kMove || request.kind == phasechord::AxisRequestKind::kVelocity ||
-      request.kind == phasechord::AxisRequestKind::kStop || request.kind == phasechord::AxisRequestKind::kEmergencyStop ||
-      request.kind == phasechord::AxisRequestKind::kPwmTest || request.kind == phasechord::AxisRequestKind::kCalibrate)) {
-    // 启动模式本身不触发录波；等待实际运动指令或直接改变输出的动作。
-    trace.Trigger();
-  }
   if (axis.idle() || axis.status().state == phasechord::AxisState::kFault) { G431_IO_DisableOutputs(); }
   G431_ControlUnlock(mask);
   return accepted;
@@ -255,8 +258,12 @@ extern "C" void Axis_Poll(void) {
   Console_Poll();
 }
 
-// 采样钩子在 SRAM 执行。若板层保护拒绝开桥或提交，仍须锁存故障并关桥。
+// 采样钩子在 SRAM
+// 推进估计、控制与保护。前台按需查询状态，波形由外部示波器测量。
+// 板层保护拒绝开桥或提交时，锁存故障并关桥。
 extern "C" __RAM_FUNC __attribute__((noinline)) void G431_IO_OnSample(const G431_Snapshot* sample) {
+  const bool calibrating =
+      axis.status().state == phasechord::AxisState::kCalibration;
   const auto output = axis.Step(*sample, HardwareSinCos);
   if (output.disable) { G431_IO_DisableOutputs(); }
   else if (output.enable) {
@@ -264,23 +271,25 @@ extern "C" __RAM_FUNC __attribute__((noinline)) void G431_IO_OnSample(const G431
       axis.Trip(G431_IO_GetFault() == G431_FAULT_NONE ? phasechord::AxisFault::kControl : phasechord::AxisFault::kBoard, *sample);
       G431_IO_DisableOutputs();
     }
-  } else if (output.commit && !G431_IO_CommitPwm(sample->cycle, output.duty_a, output.duty_b, output.duty_c)) {
-    axis.Trip(G431_IO_GetFault() == G431_FAULT_NONE ? phasechord::AxisFault::kControl : phasechord::AxisFault::kBoard, *sample);
-    G431_IO_DisableOutputs();
+  } else if (output.commit) {
+    if (!G431_IO_CommitPwm(sample->cycle, output.duty_a, output.duty_b,
+                           output.duty_c)) {
+      axis.Trip(G431_IO_GetFault() == G431_FAULT_NONE
+                    ? phasechord::AxisFault::kControl
+                    : phasechord::AxisFault::kBoard,
+                *sample);
+      G431_IO_DisableOutputs();
+    }
+#if PHASECHORD_DEFER_POSITION_OUTER
+    else if (output.advance_position_outer &&
+             !axis.AdvanceAfterPwmCommit(*sample, G431_IO_GetFault())) {
+      G431_IO_DisableOutputs();
+    }
+#endif
   }
-  // 先处理板层结果再录波；提交失败时 Trip 已清空电流环缓存，仍保留采样和故障状态。
-  trace.Sample(*sample, axis.status());
-}
-
-extern "C" size_t Axis_TraceStreamFrame(char* frame, size_t capacity) {
-  if (capacity < TRACE_STREAM_FRAME_SIZE || !trace.pending()) { return 0; }
-  phasechord::TraceRecord record;
-  const uint32_t mask = G431_ControlLock();
-  const bool include_adc = trace.includes_adc();
-  const bool available = (!include_adc || capacity >= TRACE_STREAM_ADC_FRAME_SIZE) && trace.Take(record);
-  G431_ControlUnlock(mask);
-  // 校验和编码在锁外执行，控制中断可抢占前台。
-  return available ? phasechord::EncodeTraceStreamFrame(record, frame, capacity, include_adc) : 0;
+  if (calibrating) {
+    axis.UpdateCalibrationProgress();
+  }
 }
 
 // STATUS 由 CAN 层回报状态，不进入控制器，因此不会刷新远程命令时限。
@@ -334,18 +343,63 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
           "current|position|pwm|r|l|commutation|encoder|cogging reference "
           "turns motion torque_ff Nm iq move velocity stop estop clear ping "
           "pwm a b c ms cal status|r|l|commutation|encoder|cogging inject "
-          "adc|spi|overrun|break trace arm|start|start_adc n, trace stop, "
-          "table encoder|cogging n\"}\n");
+          "adc|spi|overrun|break "
+          "table encoder|cogging n timing status|reset\"}\n");
       return;
     case COMMAND_INFO: {
       const auto* uid = reinterpret_cast<volatile const uint32_t*>(UID_BASE);
-      const phasechord::AxisInfo info{DBGMCU->IDCODE,
-                                      SystemCoreClock,
-                                      G431_TIM2_HZ,
-                                      {uid[0], uid[1], uid[2]}};
+      phasechord::AxisInfo info{DBGMCU->IDCODE,
+                                SystemCoreClock,
+                                G431_TIM2_HZ,
+                                {uid[0], uid[1], uid[2]}};
+      info.pwm_latch_next_peak =
+          G431_IO_GetPwmLatchMode() == G431_PWM_LATCH_NEXT_PEAK;
+      info.defer_position_outer = PHASECHORD_DEFER_POSITION_OUTER;
+      info.cache_modulation = PHASECHORD_CACHE_MODULATION;
+      info.cordic_blocking_read = PHASECHORD_CORDIC_BLOCKING_READ;
+      info.cordic_precision_cycles = PHASECHORD_CORDIC_PRECISION_CYCLES;
+      info.control_profile = PHASECHORD_CONTROL_PROFILE;
+      // 应用配置失败时不把 RAM 中待应用的参数当作运行时序。
+      if (started && !config_error) {
+        info.pwm_latch_offset_ticks = G431_IO_GetPwmLatchOffsetTicks();
+        info.pwm_cutoff_offset_ticks = G431_IO_GetPwmCutoffOffsetTicks();
+      }
       (void)phasechord::FormatAxisInfoReply(info, reply, capacity);
       return;
     }
+    case COMMAND_TIMING:
+      if (!std::strcmp(c.name, "status")) {
+#if PHASECHORD_CONTROL_PROFILE
+        ControlProfile_Snapshot stats;
+        const uint32_t mask = G431_ControlLock();
+        ControlProfile_GetSnapshot(&stats);
+        G431_ControlUnlock(mask);
+        (void)phasechord::FormatTimingStatusReply(&stats, reply, capacity);
+#else
+        (void)phasechord::FormatTimingStatusReply(nullptr, reply, capacity);
+#endif
+        return;
+      }
+#if PHASECHORD_CONTROL_PROFILE
+      {
+        const uint32_t mask = G431_ControlLock();
+        if (axis.idle()) {
+          G431_Snapshot sample;
+          G431_IO_GetSnapshot(&sample);
+          if (!sample.pwm_enabled && !sample.pwm_armed) {
+            ControlProfile_Reset();
+            ok = true;
+          }
+        }
+        G431_ControlUnlock(mask);
+        if (!ok) {
+          blocker = "requires_idle_pwm_off";
+        }
+      }
+#else
+      blocker = "timing_disabled";
+#endif
+      break;
     case COMMAND_READY:
       // 查询前置条件，不检查具体 PWM 参数，也不是台架或实板安全批准。
       if (!std::strcmp(c.name, "pwm")) {
@@ -466,15 +520,16 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
     case COMMAND_CALIBRATE:
       if (!std::strcmp(c.name,"status")) {
         phasechord::ResistanceDiagnostics d;
+        phasechord::CalibrationMotionDiagnostics motion;
+        static_assert(sizeof(motion) % sizeof(uint32_t) == 0);
         // 在控制锁内拷贝，避免与快环并发读写。
         const uint32_t mask = G431_ControlLock();
         G431_CopyAligned(&d, &axis.resistance_diagnostics(), sizeof(d));
+        G431_CopyAligned(&motion, &axis.calibration_motion_diagnostics(),
+                         sizeof(motion));
         G431_ControlUnlock(mask);
-        std::snprintf(reply,capacity,
-          "{\"ok\":true,\"low\":{\"valid\":%u,\"alpha_a\":%.7g,\"beta_a\":%.7g,\"alpha_v\":%.7g},"
-          "\"high\":{\"valid\":%u,\"alpha_a\":%.7g,\"beta_a\":%.7g,\"alpha_v\":%.7g}}\n",
-          (unsigned)d.low.valid,(double)d.low.mean_alpha_a,(double)d.low.mean_beta_a,(double)d.low.mean_alpha_v,
-          (unsigned)d.high.valid,(double)d.high.mean_alpha_a,(double)d.high.mean_beta_a,(double)d.high.mean_alpha_v);
+        (void)phasechord::FormatCalibrationStatusReply(d, motion, reply,
+                                                       capacity);
         return;
       }
       request.kind=phasechord::AxisRequestKind::kCalibrate; request.calibration=CalibrationName(c.name);
@@ -486,27 +541,6 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
       else if(!std::strcmp(c.name,"overrun")) ok=G431_IO_InjectFault(G431_INJECT_OVERRUN);
       else if(!std::strcmp(c.name,"break")) ok=G431_IO_InjectFault(G431_INJECT_BREAK);
       break;
-    case COMMAND_TRACE: {
-      if (!Integer(c.values[0], phasechord::TraceStream::kMaxDecimation)) { break; }
-      const bool arm = std::strcmp(c.name, "arm") == 0;
-      const bool include_adc = std::strcmp(c.name, "start_adc") == 0;
-      if (!arm && !include_adc && std::strcmp(c.name, "start") != 0) { break; }
-      const uint32_t mask = G431_ControlLock();
-      ok = trace.Start(static_cast<unsigned>(c.values[0]), arm, include_adc);
-      const unsigned decimation = trace.decimation();
-      G431_ControlUnlock(mask);
-      if (!ok) { break; }
-      std::snprintf(reply, capacity, "{\"ok\":true,\"trace\":\"%s\",\"decimation\":%u,\"tick_hz\":%u}\n",
-        c.name, decimation, (unsigned)G431_TIM2_HZ);
-      return;
-    }
-    case COMMAND_TRACE_STOP: {
-      const uint32_t mask = G431_ControlLock();
-      trace.Stop();
-      G431_ControlUnlock(mask);
-      std::snprintf(reply, capacity, "{\"ok\":true,\"trace\":\"stop\"}\n");
-      return;
-    }
     case COMMAND_TABLE: {
       if(!Integer(c.values[0],255)) break;
       const unsigned n=(unsigned)c.values[0]; int value; float scale;

@@ -95,7 +95,10 @@ bool PositionEstimator::update(std::uint16_t raw_count, std::uint32_t angle_tick
     }
 
     // 先应用方向，再用定向后的单圈位置索引校正表。
-    float measured = wrap_turns(static_cast<float>(raw_count * config_.direction) * turns_per_count);
+    const auto directed_count =
+        static_cast<std::uint32_t>(raw_count * config_.direction) &
+        (PositionEstimatorConfig::counts_per_turn - 1u);
+    float measured = static_cast<float>(directed_count) * turns_per_count;
     if (correction_per_entry_turns_ != 0.0f) {
         // 跨零时把最后一个节点与第一个节点连起来。
         const float index = measured * PositionEstimatorConfig::correction_size;
@@ -160,22 +163,35 @@ bool PositionEstimator::update(std::uint16_t raw_count, std::uint32_t angle_tick
     return true;
 }
 
-ElectricalAngles PositionEstimator::predict(std::uint32_t current_tick, std::uint32_t pwm_tick) const {
-    if (!estimate_.valid || config_.pole_pairs == 0 ||
-        current_tick - estimate_.angle_tick == half_tick_range ||
-        pwm_tick - estimate_.angle_tick == half_tick_range) {
-        return {};
-    }
+// Release 的两个时刻电角预测须融合进 SRAM 采样钩子，避免 Flash 独立热调用。
+#if defined(PHASECHORD_RELEASE_FAST_LOOP) && defined(__clang__)
+[[gnu::always_inline]]
+#endif
+ElectricalAngles PositionEstimator::predict(std::uint32_t current_tick,
+                                            std::uint32_t pwm_tick) const {
+  if (!estimate_.valid || config_.pole_pairs == 0 ||
+      current_tick - estimate_.angle_tick == half_tick_range ||
+      pwm_tick - estimate_.angle_tick == half_tick_range) {
+    return {};
+  }
 
-    // 对两个时刻分别应用同一传播速度；电流采样可能早于编码器采样，时差可以为负。
-    const float phase = wrap_turns(estimate_.fractional_turns * config_.pole_pairs + electrical_offset_turns_);
-    const float electrical_turns_s = propagation_velocity_turns_s_ * config_.pole_pairs;
-    const float current_dt = elapsed_seconds(current_tick, estimate_.angle_tick, seconds_per_tick_);
-    const float pwm_dt = elapsed_seconds(pwm_tick, estimate_.angle_tick, seconds_per_tick_);
-    return {true,
-            two_pi * wrap_turns(phase + current_dt * electrical_turns_s),
-            two_pi * wrap_turns(phase + pwm_dt * electrical_turns_s),
-            two_pi * electrical_turns_s};
+  // 机械单圈位置、16 位极对数和取模后的零偏把基准电角限制在 [-1,
+  // 65536]，可直接截断整圈。
+  const float base_phase = estimate_.fractional_turns * config_.pole_pairs +
+                           electrical_offset_turns_;
+  const float fraction = base_phase - static_cast<std::int32_t>(base_phase);
+  const float wrapped = fraction < 0.0f ? fraction + 1.0f : fraction + 0.0f;
+  const float phase = wrapped < 1.0f ? wrapped : 0.0f;
+  // 对两个时刻分别应用同一传播速度；电流采样可能早于编码器采样，时差可以为负。
+  const float electrical_turns_s =
+      propagation_velocity_turns_s_ * config_.pole_pairs;
+  const float current_dt =
+      elapsed_seconds(current_tick, estimate_.angle_tick, seconds_per_tick_);
+  const float pwm_dt =
+      elapsed_seconds(pwm_tick, estimate_.angle_tick, seconds_per_tick_);
+  return {true, two_pi * wrap_turns(phase + current_dt * electrical_turns_s),
+          two_pi * wrap_turns(phase + pwm_dt * electrical_turns_s),
+          two_pi * electrical_turns_s};
 }
 
 }  // namespace phasechord

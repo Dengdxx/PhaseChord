@@ -339,7 +339,7 @@ void TIM1_BRK_TIM15_IRQHandler(void)
 void TIM1_UP_TIM16_IRQHandler(void)
 {
   /* USER CODE BEGIN TIM1_UP_TIM16_IRQn 0 */
-  /* 开桥时由板层按 TIM2 验证谷底，并独占 UIF 的读取和清除。 */
+  /* 开桥时由板层按 TIM2 验证锁存边沿，并独占 UIF 的读取和清除。 */
   G431_IO_HandleUpdateIrq();
   return;
 
@@ -375,6 +375,9 @@ void TIM2_IRQHandler(void)
   /* USER CODE BEGIN TIM2_IRQn 0 */
   /* 板层直接维护 CC2 截止点，TIM1 漏触发或 ADC/SPI 停摆时仍会执行关桥检查。 */
   G431_IO_HandleDeadlineIrq();
+#if PHASECHORD_PWM_LATCH_NEXT_PEAK
+  G431_IO_HandleArmCompareIrq();
+#endif
   return;
 
   /* USER CODE END TIM2_IRQn 0 */

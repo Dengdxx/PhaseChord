@@ -6,6 +6,10 @@
 
 #pragma once
 
+#ifndef PHASECHORD_CACHE_MODULATION
+#define PHASECHORD_CACHE_MODULATION 1
+#endif
+
 namespace phasechord {
 
 // kDisabled 不产生输出；kCurrent 直接跟踪 command_iq_a；kPosition 跟踪 StepOuter 保持的 Iq 目标。
@@ -52,6 +56,11 @@ struct ServoSinCos {
   float sin_theta;
   float cos_theta;
 };
+
+// 计算弧度角的 {sin, cos}，供宿主测试及不使用 CORDIC 的调用方使用。
+ServoSinCos SoftwareSinCos(float radians);
+// 接收 [0, 2π) 的电角度（rad），返回 {sin, cos}；目标板使用 CORDIC 实现。
+using SinCosFunction = ServoSinCos (*)(float radians);
 
 struct ServoCurrentInput {
   // 从同一时刻采得的 A/B 相电流重构 C 相：Ic = -Ia - Ib。
@@ -105,9 +114,11 @@ class Servo {
   // 下限夹到 [-max_current_a, 0]，上限夹到 [0, max_current_a]；配置无效时忽略。
   void SetCurrentLimits(float min_a, float max_a);
 
-  // 更新位置模式的 Iq 保持目标。平均 1 kHz 调用，在同拍 StepCurrent 之前传入实际外环间隔（s）。
-  // 配置无效、模式不符或 Kt 不为正时返回 false，不改状态；输入不有限或 dt_s 不在 (0, 0.1] 时
-  // 清空控制器状态并返回 false。调用方不能沿用失败前的目标继续驱动。
+  // 更新位置模式的 Iq 保持目标，供随后一次 StepCurrent
+  // 读取；生效拍由轴调度决定。 平均 1 kHz 调用，传入实际外环间隔（s）。
+  // 配置无效、模式不符或 Kt 不为正时返回 false，不改状态；输入不有限或 dt_s
+  // 不在 (0, 0.1] 时 清空控制器状态并返回
+  // false。调用方不能沿用失败前的目标继续驱动。
   bool StepOuter(const ServoPositionInput& input, float dt_s = kPositionPeriodS);
 
   // 计算本拍占空比。按实际 PWM 周期调用，传入同拍相电流、两个时刻的换相角和实际间隔（s）。
@@ -126,6 +137,13 @@ class Servo {
   float cogging_iq_a_ = 0.0f;  // 上一电流拍的齿槽电流，A；外环据此预留电流余量。
   float min_iq_a_;  // 含齿槽补偿的 Iq 限幅，A。
   float max_iq_a_;
+#if PHASECHORD_CACHE_MODULATION
+  // 配置随对象固定；母线输入变化时重算，不依赖积分或模式状态。
+  float modulation_bus_v_ = 0.0f;
+  float modulation_inv_bus_v_ = 0.0f;
+  float modulation_max_v_ = 0.0f;
+  float modulation_max_v_sq_ = 0.0f;
+#endif
 };
 
 }  // namespace phasechord

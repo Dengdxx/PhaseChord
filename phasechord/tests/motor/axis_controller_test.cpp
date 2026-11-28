@@ -3,12 +3,25 @@
  */
 
 #include "motor/axis_controller.hpp"
-#include "board/pwm_timing.h"
 
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
+
+#include "board/pwm_timing.h"
+
+namespace phasechord {
+struct AxisControllerTestAccess {
+  static float PositionDifference(std::int64_t whole, float fraction,
+                                  std::int64_t other_whole,
+                                  float other_fraction) {
+    return AxisController::Position{whole, fraction}.Difference(
+        {other_whole, other_fraction});
+  }
+};
+}  // namespace phasechord
 
 namespace {
 
@@ -78,13 +91,28 @@ struct AxisFixture {
     Check(Off(Step()), "idle publishes a safe output decision");
   }
 
-  AxisOutput Step() {
+  AxisOutput Step(SinCosFunction sincos = SoftwareSinCos,
+                  bool complete_commit = true) {
     ++sample.cycle;
     sample.current_tick += timing.period;
     // 编码器采样晚于电流触发 1 us，覆盖两个时刻各自的预测路径。
     sample.encoder_tick = sample.current_tick + G431_TIM2_HZ / 1000000;
     sample.pwm_tick = G431_PwmMidpoint(&timing, sample.current_tick);
-    return axis.Step(sample);
+    const auto output = axis.Step(sample, sincos);
+    if (complete_commit && output.commit && output.advance_position_outer) {
+      Check(AfterPwmCommit(),
+            "fixture's commit advances the position outer loop");
+    }
+    axis.UpdateCalibrationProgress();
+    return output;
+  }
+
+  bool AfterPwmCommit(G431_Fault fault = G431_FAULT_NONE) {
+    if (axis.AdvanceAfterPwmCommit(sample, fault)) {
+      return true;
+    }
+    sample.pwm_enabled = sample.pwm_armed = false;
+    return false;
   }
 
   bool Request(AxisRequestKind kind, float value = 0.0f, bool remote = false) {
@@ -105,19 +133,19 @@ struct AxisFixture {
     sample.reconstructed_c_amps = -ia - ib;
   }
 
-  void Enable() {
+  void Enable(SinCosFunction sincos = SoftwareSinCos) {
     // 模拟板卡三步使能握手：请求中性占空比、等待 MOE、再提交有效占空比。
-    const auto arm = Step();
+    const auto arm = Step(sincos);
     Check(arm.enable && !arm.commit && !arm.disable, "first sample only requests neutral arming");
     Near(arm.duty_a, 0.5f, 1e-7f, "neutral arming duty A");
     Near(arm.duty_b, 0.5f, 1e-7f, "neutral arming duty B");
     Near(arm.duty_c, 0.5f, 1e-7f, "neutral arming duty C");
     sample.pwm_armed = true;
-    const auto wait = Step();
+    const auto wait = Step(sincos);
     Check(!wait.enable && !wait.commit && !wait.disable, "wait for the board to complete arming");
     sample.pwm_armed = false;
     sample.pwm_enabled = true;
-    const auto drive = Step();
+    const auto drive = Step(sincos);
     Check(drive.commit && !drive.enable && !drive.disable, "commit starts after the board reports MOE");
   }
 
@@ -349,9 +377,14 @@ void TestTrajectoryAndFollowingError() {
   stalled.Run(40);
   Check(stalled.Request(AxisRequestKind::kMove, 0.2f), "apply sustained tracking error");
   stalled.Run(70);
-  for (unsigned j = 0; j < 80 && stalled.axis.status().fault == AxisFault::kNone; ++j) { stalled.Step(); }
-  Check(stalled.axis.status().fault == AxisFault::kFollowingError && Off(stalled.Step()),
-        "persistent following error is latched and disables the bridge");
+  AxisOutput fault_output;
+  for (unsigned j = 0;
+       j < 80 && stalled.axis.status().fault == AxisFault::kNone; ++j) {
+    fault_output = stalled.Step();
+  }
+  Check(stalled.axis.status().fault == AxisFault::kFollowingError &&
+            Off(fault_output),
+        "a following fault disables the bridge before this sample can commit");
   Near(stalled.axis.status().following_position_error_turns, -0.2f, 1e-6f, "fault retains signed tracking error");
 
   config.following_position_turns = 0.0f;
@@ -375,6 +408,74 @@ void TestTrajectoryAndFollowingError() {
   Check(Off(remote.Step()) && remote.axis.status().fault == AxisFault::kCommandTimeout,
         "an unfinished trajectory cannot extend the remote deadline");
 }
+
+void TestPositionDifferenceAcrossInt32Range() {
+  constexpr std::int64_t origin = std::int64_t{1} << 40;
+  constexpr auto difference = AxisControllerTestAccess::PositionDifference;
+  Near(difference(origin + 123, 0.25f, origin, 0.75f), 122.5f, 0.0f,
+       "large positive coordinates retain narrow positive differences and "
+       "fractions");
+  Near(difference(-origin - 123, 0.75f, -origin, 0.25f), -122.5f, 0.0f,
+       "large negative coordinates retain narrow negative differences and "
+       "fractions");
+  constexpr std::int64_t wide = std::int64_t{1} << 33;
+  Near(difference(origin + wide, 0.25f, origin, 0.75f),
+       static_cast<float>(wide), 0.0f,
+       "positive differences outside int32 still use the wide conversion");
+  Near(difference(-origin - wide, 0.75f, -origin, 0.25f),
+       static_cast<float>(-wide), 0.0f,
+       "negative differences outside int32 still use the wide conversion");
+}
+
+#if PHASECHORD_DEFER_POSITION_OUTER
+void TestPositionOuterAfterPwmCommit() {
+  auto config = MotorConfig();
+  config.trajectory_velocity_turns_s = 1.0f;
+  config.trajectory_accel_turns_s2 = 8.0f;
+  AxisFixture f(config);
+  Check(
+      f.Request(AxisRequestKind::kStartPosition) &&
+          f.Request(AxisRequestKind::kVelocity, 1.0f),
+      "start position mode and request a trajectory before opening the bridge");
+  for (unsigned i = 0; i < 24; ++i) {
+    const auto output = f.Step();
+    Check(output.enable && !output.commit && !output.advance_position_outer,
+          "unarmed PWM does not report an outer-loop action");
+  }
+  Near(f.axis.status().reference_velocity_turns_s, 0.0f, 0.0f,
+       "the trajectory does not advance with the bridge off");
+  f.sample.pwm_enabled = true;
+
+  bool advanced = false;
+  for (unsigned i = 0; i < 24 && !advanced; ++i) {
+    const auto output = f.Step(SoftwareSinCos, false);
+    Check(output.commit && output.advance_position_outer,
+          "position asks to advance only after a successful commit");
+    Near(f.axis.status().reference_velocity_turns_s, 0.0f, 0.0f,
+         "the uncommitted sample uses the previous reference");
+    Check(f.AfterPwmCommit(),
+          "apply the position action after the simulated CCR write");
+    advanced = f.axis.status().reference_velocity_turns_s > 0.0f;
+  }
+  Check(advanced,
+        "a successfully committed outer-loop sample publishes the new "
+        "trajectory reference");
+  Near(f.axis.status().current.iq_target_a, 0.0f, 0.0f,
+       "the update cannot change the Iq already committed");
+  const auto next_output = f.Step(SoftwareSinCos, false);
+  Check(next_output.commit && f.axis.status().current.iq_target_a > 0.0f,
+        "the following PWM sample consumes the just-published outer-loop Iq");
+
+  Check(!f.AfterPwmCommit(G431_FAULT_BREAK) &&
+            f.axis.status().state == AxisState::kFault &&
+            f.axis.status().fault == AxisFault::kBoard &&
+            f.axis.status().fault_cycle == f.sample.cycle &&
+            !f.sample.pwm_enabled && !f.sample.pwm_armed,
+        "a late board fault is latched on this sample and the actuator closes "
+        "the bridge");
+  Check(Off(f.Step()), "faulted position cannot keep generating PWM");
+}
+#endif
 
 void TestSlowTrajectoryAtDifferentLoopRates() {
   for (const unsigned hz : {20000U, 30000U, 40000U}) {
@@ -531,6 +632,67 @@ void TestLoopTiming() {
     }
     Check(updates >= 99 && updates <= 101, "roughly 100 outer updates occur in 100 ms at every PWM rate");
     Near(previous, 0.35f, 0.002f, "position integration uses actual elapsed time at every PWM rate");
+  }
+}
+
+unsigned sincos_calls;
+
+ServoSinCos CountSinCos(float radians) {
+  ++sincos_calls;
+  return SoftwareSinCos(radians);
+}
+
+ServoSinCos InvalidSinCos(float) {
+  return {std::numeric_limits<float>::quiet_NaN(), 1.0f};
+}
+
+void TestVoltageCalibrationAngles() {
+  for (auto kind :
+       {CalibrationKind::kResistance, CalibrationKind::kInductance,
+        CalibrationKind::kCommutation, CalibrationKind::kEncoderCorrection}) {
+    auto config = MotorConfig();
+    config.commutation_calibrated = 0;
+    config.calibration_voltage_v = 1.0f;
+    config.calibration_current_a = 1.0f;
+    const bool sweeps = kind == CalibrationKind::kCommutation ||
+                        kind == CalibrationKind::kEncoderCorrection;
+    if (sweeps) {
+      config.phase_resistance_ohm = config.phase_inductance_h = 0.0f;
+    }
+    AxisFixture f(config);
+    AxisRequest calibrate{AxisRequestKind::kCalibrate};
+    calibrate.calibration = kind;
+    Check(f.axis.Request(calibrate, f.sample),
+          "open-loop calibration starts without a commutation fit");
+
+    const unsigned expected_calls = sweeps ? 1U : 0U;
+    sincos_calls = 0;
+    f.Enable(CountSinCos);
+    Check(sincos_calls == expected_calls,
+          "first calibration duty only computes the commanded sweep angle");
+
+    sincos_calls = 0;
+    const auto output = f.Step(CountSinCos);
+    Check(output.commit && !output.disable && !output.enable &&
+              sincos_calls == expected_calls,
+          "voltage calibration never computes feedback angles");
+    for (float duty : {output.duty_a, output.duty_b, output.duty_c}) {
+      Check(duty >= config.min_duty && duty <= 1.0f - config.min_duty,
+            "calibration commits duty within the configured limits");
+    }
+    Check(output.duty_a > output.duty_b,
+          "initial calibration voltage drives positive alpha");
+    Near(output.duty_b, output.duty_c, 1e-6f,
+         "initial calibration voltage leaves beta at zero");
+
+    if (kind == CalibrationKind::kCommutation) {
+      Check(
+          Off(f.Step(InvalidSinCos)) &&
+              f.axis.status().fault == AxisFault::kCalibration &&
+              f.axis.status().calibration_failure ==
+                  CalibrationFailure::kInvalidSample,
+          "a nonfinite sweep angle faults the calibration and disables output");
+    }
   }
 }
 
@@ -720,11 +882,16 @@ int main() {
   TestRemoteTimeoutAcrossWrap();
   TestStops();
   TestPositionCommands();
+  TestPositionDifferenceAcrossInt32Range();
+#if PHASECHORD_DEFER_POSITION_OUTER
+  TestPositionOuterAfterPwmCommit();
+#endif
   TestTrajectoryAndFollowingError();
   TestSlowTrajectoryAtDifferentLoopRates();
   TestSoftTravelAndFeedforward();
   TestIqSlewAndDirectionalSpeedLimit();
   TestLoopTiming();
+  TestVoltageCalibrationAngles();
   TestEncoderCalibration();
   TestReadyDiagnosis();
   TestReadyPwmBeforeMotorMeasurements();

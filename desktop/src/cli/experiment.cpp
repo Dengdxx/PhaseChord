@@ -240,6 +240,7 @@ void Experiment::start(QString mode) {
   wait("start_" + mode, [&](const Row& r) { return r["state"] == mode && flag(r, "pwm"); }, 1);
 }
 void Experiment::armTrace(const QString& label, int decimation) {
+  if (traceMode() == device::TraceMode::None) return;
   const auto command = "trace arm " + QString::number(decimation);
   if (!streamsTrace()) {
     call(command);
@@ -388,6 +389,15 @@ static void traceEvidence(Experiment& b, const Rows& rows, const QString& label,
   action["evidence_sufficient"] = enough && covered;
 }
 Rows Experiment::trace(QString label, Row action) {
+  if (traceMode() == device::TraceMode::None) {
+    action["source"] = "unavailable";
+    action["evidence_sufficient"] = false;
+    actions[label] = action;
+    pending(label + "_trace_resolution",
+            "Firmware provides no trace. Use an external oscilloscope for "
+            "transient evidence.");
+    return {};
+  }
   if (streamsTrace()) {
     if (streamLabel_ != label) { fail(label + ": trace was not armed"); }
     if (call("trace stop")["trace"] != "stop") { fail(label + ": unexpected trace stop acknowledgement"); }
