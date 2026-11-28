@@ -3,13 +3,17 @@
  */
 
 #include "communication/console.h"
-#include "usart.h"
 
+#include <stdbool.h>
 #include <string.h>
 
-/* 容量取定值以保证接收路径有界：256 字节接收环、127 字符行长、1536 字节回复缓冲
- * （最大 status 回复留有余量）；缓冲区都在静态区，不占用中断栈。 */
-enum { RX_CAPACITY = 256, LINE_CAPACITY = 128, TX_CAPACITY = 1536 };
+#include "communication/reply_buffer.h"
+#include "usart.h"
+
+/* 容量取定值以保证接收路径有界：256 字节接收环、127 字符行长，回复共用 1536
+ * 字节缓冲；缓冲区都在静态区，不占用中断栈。 */
+enum { RX_CAPACITY = 256, LINE_CAPACITY = 128 };
+enum { PENDING_NONE = 0, PENDING_COMMAND = 1, PENDING_ERROR = 2 };
 static uint8_t rx_byte;
 static char rx_buffer[RX_CAPACITY];
 static volatile uint16_t rx_head, rx_tail; /* 中断只写 head，前台只写 tail。 */
@@ -18,7 +22,8 @@ static volatile uint8_t rx_resync;        /* 置位表示缓冲内容已不可�
 static char line[LINE_CAPACITY];
 static size_t line_length;
 static uint8_t discard_line;              /* 当前行超长或含非法字符，行尾只回错误。 */
-static char tx_buffer[TX_CAPACITY]; /* 单条 DMA 回复，tx_busy 期间不可改写。 */
+static char* tx_buffer; /* 借用共用前台回复缓冲，tx_busy 期间不可释放或改写。 */
+static uint8_t pending_reply; /* 共用缓冲被占时保留已收齐的行或错误提示。 */
 static volatile uint8_t tx_busy;
 
 void Console_Init(void) {
@@ -78,12 +83,39 @@ static int ReadByte(void) {
 }
 
 static void Transmit(size_t size) {
+  if (!size) {
+    ReplyBuffer_Release(REPLY_OWNER_CONSOLE);
+    tx_buffer = NULL;
+    return;
+  }
   tx_busy = 1;
-  if (HAL_UART_Transmit_DMA(&huart1, (uint8_t *)tx_buffer, (uint16_t)size) != HAL_OK) {
+  if (HAL_UART_Transmit_DMA(&huart1, (uint8_t*)tx_buffer, (uint16_t)size) !=
+      HAL_OK) {
     /* 启动失败就释放缓冲并计错，回复丢失由上层超时报告。 */
     tx_busy = 0;
+    ReplyBuffer_Release(REPLY_OWNER_CONSOLE);
+    tx_buffer = NULL;
     ++rx_errors;
   }
+}
+
+static bool DispatchPendingReply(void) {
+  char* reply = ReplyBuffer_Acquire(REPLY_OWNER_CONSOLE);
+  if (!reply) {
+    return false;
+  }
+  tx_buffer = reply;
+  if (pending_reply == PENDING_ERROR) {
+    static const char error[] =
+        "{\"ok\":false,\"error\":\"receive error or long line; retry\"}\n";
+    memcpy(tx_buffer, error, sizeof(error));
+  } else {
+    tx_buffer[0] = '\0';
+    Axis_Command(line, tx_buffer, PHASECHORD_REPLY_CAPACITY);
+  }
+  pending_reply = PENDING_NONE;
+  Transmit(strlen(tx_buffer));
+  return true;
 }
 
 void Console_Poll(void) {
@@ -93,6 +125,15 @@ void Console_Poll(void) {
   }
   /* 上一条回复尚未发完时不改写 tx_buffer，也不消费新行。 */
   if (tx_busy) { return; }
+  /* 仅在前台确认 DMA 结束后归还共用缓冲，不在中断内修改归属。 */
+  if (tx_buffer) {
+    ReplyBuffer_Release(REPLY_OWNER_CONSOLE);
+    tx_buffer = NULL;
+  }
+  if (pending_reply != PENDING_NONE) {
+    (void)DispatchPendingReply();
+    return;
+  }
   for (;;) {
     const int ch = ReadByte();
     if (ch == -1) {
@@ -109,14 +150,15 @@ void Console_Poll(void) {
       if (discard_line) {
         discard_line = 0;
         line_length = 0;
-        static const char error[] = "{\"ok\":false,\"error\":\"receive error or long line; retry\"}\n";
-        memcpy(tx_buffer, error, sizeof(error));
+        pending_reply = PENDING_ERROR;
       } else if (line_length) {
         line[line_length] = '\0';
-        Axis_Command(line, tx_buffer, sizeof(tx_buffer));
         line_length = 0;
-      } else { continue; }
-      Transmit(strlen(tx_buffer));
+        pending_reply = PENDING_COMMAND;
+      } else {
+        continue;
+      }
+      (void)DispatchPendingReply();
       return;
     }
     if (discard_line) { continue; }

@@ -61,6 +61,14 @@ void MX_FDCAN1_Init(void)
   }
   /* USER CODE BEGIN FDCAN1_Init 2 */
 
+  /* 初始化尚未 Start，CCE 允许修改 DAR 与 RXGFC.LSS；
+     开启自动重传避免多帧分片丢包，并将标准过滤器扩为 2（实时 + 管理通道）。 */
+  hfdcan1.Init.AutoRetransmission = ENABLE;
+  CLEAR_BIT(hfdcan1.Instance->CCCR, FDCAN_CCCR_DAR);
+  hfdcan1.Init.StdFiltersNbr = 2;
+  MODIFY_REG(hfdcan1.Instance->RXGFC, FDCAN_RXGFC_LSS,
+             (hfdcan1.Init.StdFiltersNbr << FDCAN_RXGFC_LSS_Pos));
+
   /* USER CODE END FDCAN1_Init 2 */
 
 }

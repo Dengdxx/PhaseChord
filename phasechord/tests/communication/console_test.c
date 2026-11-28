@@ -4,9 +4,12 @@
 
 /* 控制台测试：覆盖 USART 行组装、接收错误重同步、环形缓冲溢出和超长行丢弃。 */
 #include "communication/console.h"
-#include "usart.h"
+
 #include <assert.h>
 #include <string.h>
+
+#include "communication/reply_buffer.h"
+#include "usart.h"
 
 /* HAL 桩把接收字节交给 RxCplt 回调，并记录最近发送内容和执行过的命令。 */
 UART_HandleTypeDef huart1 = {HAL_UART_STATE_READY, HAL_UART_STATE_READY};
@@ -115,6 +118,24 @@ int main(void) {
   complete_tx();
   Console_Poll();
   Console_Poll();
+  assert(commands == 5 && transmissions == before + 2 &&
+         ReplyBuffer_Owner() == REPLY_OWNER_NONE);
+
+  /* CAN 占用共用回复缓冲时暂缓消费新串口行，释放后立刻补发执行。 */
+  assert(ReplyBuffer_Acquire(REPLY_OWNER_CAN) != NULL);
+  feed("info\n");
+  Console_Poll();
+  assert(commands == 5 && transmissions == before + 2 &&
+         ReplyBuffer_Owner() == REPLY_OWNER_CAN);
+  Console_Poll();
   assert(commands == 5 && transmissions == before + 2);
+  ReplyBuffer_Release(REPLY_OWNER_CAN);
+  Console_Poll();
+  assert(commands == 6 && transmissions == before + 3 &&
+         strcmp(executed, "info") == 0 &&
+         ReplyBuffer_Owner() == REPLY_OWNER_CONSOLE);
+  complete_tx();
+  Console_Poll();
+  assert(ReplyBuffer_Owner() == REPLY_OWNER_NONE);
   return 0;
 }

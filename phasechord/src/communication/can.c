@@ -1,35 +1,108 @@
 /** @file can.c
- *  @brief 轮询 FDCAN 轴命令，发送回执和状态，并处理总线错误。
+ *  @brief 轮询 FDCAN 实时控制通道与 ISO-TP 管理通道，发送回执并处理总线错误。
  */
 
 #include "communication/can.h"
+
+#include <string.h>
+
 #include "communication/can_protocol.h"
+#include "communication/console.h"
+#include "communication/isotp.h"
+#include "communication/reply_buffer.h"
 #include "fdcan.h"
 
-static unsigned node_id;          /* Can_Init 成功后使用，未初始化时为 0。 */
+enum {
+  TX_SLOTS = 3,
+  FEEDBACK_PERIOD_MS = 100,
+  CAN_CMD_CAPACITY = 128,
+  ISOTP_TIMEOUT_MS = 250,
+  ISOTP_RX_BLOCK_SIZE = 2,
+  ISOTP_RX_STMIN = 0
+};
+
+static unsigned node_id; /* Can_Init 成功后使用，未初始化时为 0。 */
+static unsigned
+    pending_node_id; /* CAN 命令回调改节点号时暂存，待排空后应用。 */
 static uint32_t errors;
-static bool running;              /* FDCAN1 已配置并启动，Can_Poll 才收发。 */
-static uint32_t last_feedback_ms; /* 上次尝试发送周期状态帧的 HAL_GetTick 时刻。 */
-static uint32_t recovery_ms;      /* 本次 Bus-Off 的初检或最近一次重同步尝试时刻。 */
-static bool bus_off;              /* 已处于 Bus-Off，用于每次故障只计一次。 */
+static bool running;        /* FDCAN1 已配置并启动，Can_Poll 才收发。 */
+static bool in_can_command; /* 当前处于 CAN 管理命令回调，禁止当场重配。 */
+static bool waiting_reinit_drain; /* 正在等待旧节点最后一条回复排空 Tx FIFO。 */
+static uint32_t reinit_wait_ms; /* 开始等待 Tx FIFO 排空的 HAL_GetTick 时刻。 */
+static uint32_t
+    last_feedback_ms;        /* 上次尝试发送周期状态帧的 HAL_GetTick 时刻。 */
+static uint32_t recovery_ms; /* 本次 Bus-Off 的初检或最近一次重同步尝试时刻。 */
+static bool bus_off;         /* 已处于 Bus-Off，用于每次故障只计一次。 */
+static uint8_t isotp_rx_buf[CAN_CMD_CAPACITY];
+static IsoTp isotp;
+static char* cmd_reply; /* 当前 CAN 回复持有的共用前台缓冲，非空表示占用中。 */
+
+static void ReleaseReplyBuffer(void) {
+  if (cmd_reply) {
+    ReplyBuffer_Release(REPLY_OWNER_CAN);
+    cmd_reply = NULL;
+  }
+}
+
+static void InitIsoTp(void) {
+  const IsoTpConfig config = {
+      isotp_rx_buf,   sizeof(isotp_rx_buf), ISOTP_RX_BLOCK_SIZE,
+      ISOTP_RX_STMIN, ISOTP_TIMEOUT_MS,     ISOTP_TIMEOUT_MS,
+  };
+  IsoTp_Init(&isotp, &config);
+}
 
 bool Can_Init(unsigned node) {
+  if (in_can_command) {
+    if (node < 1U || node > 127U) {
+      return false;
+    }
+    pending_node_id = (node == node_id) ? 0U : node;
+    return true;
+  }
+  ReleaseReplyBuffer();
+  pending_node_id = 0U;
+  waiting_reinit_drain = false;
+  InitIsoTp();
   /* 先退出软件收发状态，再校验新节点号，避免失败后继续使用旧地址。 */
-  if (running) { (void)HAL_FDCAN_Stop(&hfdcan1); running = false; }
-  if (node < 1 || node > 127) { return false; }
-  FDCAN_FilterTypeDef filter = {0};
-  filter.IdType = FDCAN_STANDARD_ID;
-  filter.FilterIndex = 0;
-  filter.FilterType = FDCAN_FILTER_MASK;
-  filter.FilterConfig = FDCAN_FILTER_TO_RXFIFO0;
-  /* 掩码 0x7ff 要求 11 位全等：只让本节点的命令帧进入 FIFO0。 */
-  filter.FilterID1 = 0x200U + node;
-  filter.FilterID2 = 0x7ff;
+  if (running) {
+    running = false;
+    if (HAL_FDCAN_Stop(&hfdcan1) != HAL_OK) {
+      ++errors;
+      return false;
+    }
+  }
+  if (node < 1U || node > 127U) {
+    return false;
+  }
+  FDCAN_FilterTypeDef real_filter = {0};
+  real_filter.IdType = FDCAN_STANDARD_ID;
+  real_filter.FilterIndex = 0;
+  real_filter.FilterType = FDCAN_FILTER_MASK;
+  real_filter.FilterConfig = FDCAN_FILTER_TO_RXFIFO0;
+  /* 掩码 0x7ff 要求 11 位全等：只让本节点的实时控制帧进入 FIFO0。 */
+  real_filter.FilterID1 = 0x200U + node;
+  real_filter.FilterID2 = 0x7ff;
+
+  FDCAN_FilterTypeDef mgmt_filter = {0};
+  mgmt_filter.IdType = FDCAN_STANDARD_ID;
+  mgmt_filter.FilterIndex = 1;
+  mgmt_filter.FilterType = FDCAN_FILTER_MASK;
+  mgmt_filter.FilterConfig = FDCAN_FILTER_TO_RXFIFO1;
+  /* 掩码 0x7ff 要求 11 位全等：只让本节点的 ISO-TP 管理帧进入 FIFO1。 */
+  mgmt_filter.FilterID1 = 0x300U + node;
+  mgmt_filter.FilterID2 = 0x7ff;
+
   /* 其余标准/扩展帧和远程帧一律拒绝；任一步失败都不进入 running。 */
-  if (HAL_FDCAN_ConfigFilter(&hfdcan1, &filter) != HAL_OK ||
+  if (HAL_FDCAN_ConfigFilter(&hfdcan1, &real_filter) != HAL_OK ||
+      HAL_FDCAN_ConfigFilter(&hfdcan1, &mgmt_filter) != HAL_OK ||
       HAL_FDCAN_ConfigGlobalFilter(&hfdcan1, FDCAN_REJECT, FDCAN_REJECT,
-                                   FDCAN_REJECT_REMOTE, FDCAN_REJECT_REMOTE) != HAL_OK ||
-      HAL_FDCAN_Start(&hfdcan1) != HAL_OK) { ++errors; return false; }
+                                   FDCAN_REJECT_REMOTE,
+                                   FDCAN_REJECT_REMOTE) != HAL_OK ||
+      HAL_FDCAN_Start(&hfdcan1) != HAL_OK) {
+    ++errors;
+    return false;
+  }
   node_id = node;
   bus_off = false;
   running = true;
@@ -40,7 +113,10 @@ uint32_t Can_Errors(void) { return errors; }
 
 /* 尝试把回执送进 Tx FIFO；队列满时放弃这一帧，避免阻塞前台。 */
 static void Feedback(uint8_t opcode, bool accepted) {
-  if (HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) == 0) { ++errors; return; }
+  if (HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) == 0U) {
+    ++errors;
+    return;
+  }
   FDCAN_TxHeaderTypeDef header = {0};
   header.Identifier = 0x280U + node_id;
   header.IdType = FDCAN_STANDARD_ID;
@@ -54,48 +130,234 @@ static void Feedback(uint8_t opcode, bool accepted) {
   Axis_CanFeedback(data);
   data[2] = opcode;
   data[3] = accepted ? 1 : 0;
-  if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &header, data) != HAL_OK) { ++errors; }
+  if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &header, data) != HAL_OK) {
+    ++errors;
+  }
+}
+
+static bool SendMgmtFrame(uint8_t frame[ISOTP_FRAME_SIZE]) {
+  if (HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) == 0U) {
+    return false;
+  }
+  FDCAN_TxHeaderTypeDef header = {0};
+  header.Identifier = 0x380U + node_id;
+  header.IdType = FDCAN_STANDARD_ID;
+  header.TxFrameType = FDCAN_DATA_FRAME;
+  header.DataLength = FDCAN_DLC_BYTES_8;
+  header.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
+  header.BitRateSwitch = FDCAN_BRS_OFF;
+  header.FDFormat = FDCAN_CLASSIC_CAN;
+  header.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
+  return HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &header, frame) == HAL_OK;
+}
+
+/* 剥离末尾可选 CR/LF 后校验 1..127 字节可打印 ASCII，合法时写入 NUL 结尾行。 */
+static bool CopyValidCommandLine(const uint8_t* raw, size_t len,
+                                 char line[CAN_CMD_CAPACITY]) {
+  while (len > 0U && (raw[len - 1U] == '\n' || raw[len - 1U] == '\r')) {
+    --len;
+  }
+  if (len == 0U || len >= CAN_CMD_CAPACITY) {
+    return false;
+  }
+  for (size_t i = 0; i < len; ++i) {
+    if (raw[i] < 32U || raw[i] >= 127U) {
+      return false;
+    }
+    line[i] = (char)raw[i];
+  }
+  line[len] = '\0';
+  return true;
+}
+
+static void ProcessManagementCommand(void) {
+  if (!IsoTp_RxReady(&isotp) || IsoTp_TxBusy(&isotp) || cmd_reply) {
+    return;
+  }
+  cmd_reply = ReplyBuffer_Acquire(REPLY_OWNER_CAN);
+  if (!cmd_reply) {
+    /* 共用回复缓冲被串口 DMA 占用，保留已收齐的命令待下轮继续尝试。 */
+    return;
+  }
+  size_t raw_len = 0;
+  const uint8_t* raw = IsoTp_RxData(&isotp, &raw_len);
+  char line[CAN_CMD_CAPACITY];
+  const bool valid = CopyValidCommandLine(raw, raw_len, line);
+  IsoTp_ConsumeRx(&isotp);
+  if (valid) {
+    cmd_reply[0] = '\0';
+    in_can_command = true;
+    Axis_Command(line, cmd_reply, PHASECHORD_REPLY_CAPACITY);
+    in_can_command = false;
+    if (cmd_reply[0] == '\0') {
+      static const char overflow[] =
+          "{\"ok\":false,\"error\":\"reply overflow\"}\n";
+      memcpy(cmd_reply, overflow, sizeof(overflow));
+    }
+  } else {
+    static const char invalid[] =
+        "{\"ok\":false,\"error\":\"invalid command\"}\n";
+    memcpy(cmd_reply, invalid, sizeof(invalid));
+  }
+  if (!IsoTp_Send(&isotp, (const uint8_t*)cmd_reply, strlen(cmd_reply))) {
+    ++errors;
+    ReleaseReplyBuffer();
+  }
 }
 
 void Can_Poll(void) {
-  if (!running) { return; }
+  if (!running) {
+    return;
+  }
   const uint32_t now = HAL_GetTick();
   FDCAN_ProtocolStatusTypeDef protocol;
-  if (HAL_FDCAN_GetProtocolStatus(&hfdcan1, &protocol) != HAL_OK) { ++errors; return; }
+  if (HAL_FDCAN_GetProtocolStatus(&hfdcan1, &protocol) != HAL_OK) {
+    ++errors;
+    return;
+  }
   /* 读取 PSR 后 LEC 变为 NO_CHANGE；只有新的协议错误才累计。 */
   if (protocol.LastErrorCode != FDCAN_PROTOCOL_ERROR_NONE &&
-      protocol.LastErrorCode != FDCAN_PROTOCOL_ERROR_NO_CHANGE) { ++errors; }
+      protocol.LastErrorCode != FDCAN_PROTOCOL_ERROR_NO_CHANGE) {
+    ++errors;
+  }
   if (protocol.BusOff) {
-    if (!bus_off) { ++errors; recovery_ms = now; }
-    bus_off = true;
-    if (now - recovery_ms >= 100) {
+    if (!bus_off) {
+      ++errors;
       recovery_ms = now;
-      /* 重新进入总线同步；期间若轴已因远程命令超时锁存，仍须显式 clear/start。 */
-      if (HAL_FDCAN_Stop(&hfdcan1) != HAL_OK || HAL_FDCAN_Start(&hfdcan1) != HAL_OK) { ++errors; }
+      /* 进入 Bus-Off 时丢弃在途 ISO-TP 会话并释放共用回复缓冲。 */
+      IsoTp_Reset(&isotp);
+      ReleaseReplyBuffer();
+      waiting_reinit_drain = false;
+    }
+    bus_off = true;
+    if (now - recovery_ms >= FEEDBACK_PERIOD_MS) {
+      recovery_ms = now;
+      /* 重新进入总线同步；期间若轴已因远程命令超时锁存，仍须显式 clear/start。
+       */
+      if (HAL_FDCAN_Stop(&hfdcan1) != HAL_OK ||
+          HAL_FDCAN_Start(&hfdcan1) != HAL_OK) {
+        ++errors;
+      }
     }
     return;
   }
   bus_off = false;
-  /* 每轮最多取 3 帧，限制前台耗时；剩余帧留到下次，持续超载时由外设丢弃。 */
-  for (unsigned i = 0; i < 3 && HAL_FDCAN_GetRxFifoFillLevel(&hfdcan1, FDCAN_RX_FIFO0); ++i) {
+
+  /* 1. 优先消费 RX FIFO0 的实时控制帧（每轮最多 3 帧）。 */
+  for (unsigned i = 0;
+       i < TX_SLOTS && HAL_FDCAN_GetRxFifoFillLevel(&hfdcan1, FDCAN_RX_FIFO0);
+       ++i) {
     FDCAN_RxHeaderTypeDef header;
-    /* HAL 先按帧头长度拷贝负载，FD 帧最多 64 字节；类型和长度在拷贝后才校验。 */
+    /* HAL 先按帧头长度拷贝负载，FD 帧最多 64 字节；类型和长度在拷贝后才校验。
+     */
     uint8_t data[64];
-    if (HAL_FDCAN_GetRxMessage(&hfdcan1, FDCAN_RX_FIFO0, &header, data) != HAL_OK) { ++errors; break; }
+    if (HAL_FDCAN_GetRxMessage(&hfdcan1, FDCAN_RX_FIFO0, &header, data) !=
+        HAL_OK) {
+      ++errors;
+      break;
+    }
     uint8_t opcode;
     float value;
-    /* 只接受本节点的标准、经典、8 字节数据帧；FD/远程帧和畸形负载计错后继续。 */
-    if (header.IdType != FDCAN_STANDARD_ID || header.RxFrameType != FDCAN_DATA_FRAME ||
-        header.FDFormat != FDCAN_CLASSIC_CAN || header.DataLength != FDCAN_DLC_BYTES_8 ||
-        !Can_Decode(data, &opcode, &value)) { ++errors; continue; }
+    /* 只接受本节点的标准、经典、8 字节数据帧；FD/远程帧和畸形负载计错后继续。
+     */
+    if (header.IdType != FDCAN_STANDARD_ID ||
+        header.RxFrameType != FDCAN_DATA_FRAME ||
+        header.FDFormat != FDCAN_CLASSIC_CAN ||
+        header.DataLength != FDCAN_DLC_BYTES_8 ||
+        !Can_Decode(data, &opcode, &value)) {
+      ++errors;
+      continue;
+    }
     Feedback(opcode, Axis_CanCommand(opcode, value));
   }
-  if (now - last_feedback_ms >= 100) {
+
+  /* 2. 轮询 ISO-TP 超时，TX 超时释放共用回复缓冲。 */
+  const uint32_t timeout_events = IsoTp_PollTimeouts(&isotp, now);
+  if (timeout_events & ISOTP_EVENT_RX_ERROR) {
+    ++errors;
+  }
+  if (timeout_events & ISOTP_EVENT_TX_ERROR) {
+    ++errors;
+    ReleaseReplyBuffer();
+  }
+
+  /* 3. 未等待节点号切换排空时，消费 RX FIFO1 并派发已收齐的管理命令。 */
+  if (!waiting_reinit_drain) {
+    for (unsigned i = 0; i < TX_SLOTS && !IsoTp_RxReady(&isotp) &&
+                         HAL_FDCAN_GetRxFifoFillLevel(&hfdcan1, FDCAN_RX_FIFO1);
+         ++i) {
+      FDCAN_RxHeaderTypeDef header;
+      uint8_t data[64];
+      if (HAL_FDCAN_GetRxMessage(&hfdcan1, FDCAN_RX_FIFO1, &header, data) !=
+          HAL_OK) {
+        ++errors;
+        break;
+      }
+      if (header.IdType != FDCAN_STANDARD_ID ||
+          header.RxFrameType != FDCAN_DATA_FRAME ||
+          header.FDFormat != FDCAN_CLASSIC_CAN || header.DataLength == 0U ||
+          header.DataLength > FDCAN_DLC_BYTES_8) {
+        ++errors;
+        continue;
+      }
+      const uint32_t events =
+          IsoTp_OnFrame(&isotp, data, (uint8_t)header.DataLength, now);
+      if (events & ISOTP_EVENT_RX_ERROR) {
+        ++errors;
+      }
+      if (events & ISOTP_EVENT_TX_ERROR) {
+        ++errors;
+        ReleaseReplyBuffer();
+      }
+    }
+    ProcessManagementCommand();
+  }
+
+  /* 4. 推发 ISO-TP 回复或流控帧（每轮最多 3 帧）。 */
+  for (unsigned i = 0;
+       i < TX_SLOTS && HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) > 0U; ++i) {
+    uint8_t tx_frame[ISOTP_FRAME_SIZE];
+    if (!IsoTp_NextTxFrame(&isotp, now, tx_frame)) {
+      break;
+    }
+    if (!SendMgmtFrame(tx_frame)) {
+      ++errors;
+      if (IsoTp_TxBusy(&isotp)) {
+        IsoTp_ResetTx(&isotp);
+        ReleaseReplyBuffer();
+      }
+      break;
+    }
+  }
+
+  /* 5. 发送结束立即归还共用缓冲；如有待生效节点号，排空 Tx FIFO 后切换。 */
+  if (cmd_reply && !IsoTp_TxBusy(&isotp)) {
+    ReleaseReplyBuffer();
+  }
+  if (!cmd_reply && !IsoTp_TxBusy(&isotp) && pending_node_id != 0U) {
+    if (!waiting_reinit_drain) {
+      waiting_reinit_drain = true;
+      reinit_wait_ms = now;
+    }
+    if (HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) >= TX_SLOTS ||
+        (uint32_t)(now - reinit_wait_ms) >= FEEDBACK_PERIOD_MS) {
+      const unsigned next_node = pending_node_id;
+      pending_node_id = 0U;
+      waiting_reinit_drain = false;
+      (void)Can_Init(next_node);
+      return;
+    }
+  }
+
+  /* 6. 仅在无待发 ISO-TP 帧且未等待重配时发送 100 ms 周期状态帧。 */
+  if (!IsoTp_HasPendingTx(&isotp) && !waiting_reinit_drain &&
+      now - last_feedback_ms >= FEEDBACK_PERIOD_MS) {
     last_feedback_ms = now;
     Feedback(CAN_STATUS, true);
   }
   if (hfdcan1.ErrorCode != HAL_FDCAN_ERROR_NONE) {
-    /* 把 HAL 留下的错误位合计为一次再清除。其中可能包含前面已计过的收发失败。 */
+    /* 把 HAL 留下的错误位合计为一次再清除。其中可能包含前面已计过的收发失败。
+     */
     ++errors;
     hfdcan1.ErrorCode = HAL_FDCAN_ERROR_NONE;
   }
