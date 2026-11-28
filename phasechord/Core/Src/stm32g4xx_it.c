@@ -25,6 +25,9 @@
 #include "board/encoder_spi.h"
 #include "config/config_flash.h"
 #include "board/g431_io.h"
+
+/* 向量表直接进入 SRAM，采样入口不经过 Flash 远跳。 */
+__RAM_FUNC void ADC1_2_IRQHandler(void);
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/

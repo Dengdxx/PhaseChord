@@ -322,6 +322,45 @@ void TestStops() {
         Off(f.Step()), "emergency stop latches and disables without ramping");
 }
 
+void TestCoggingConfigurationRefresh() {
+  auto config = MotorConfig();
+  config.cogging_enabled = 1;
+  config.cogging_scale_a = 0.2f;
+  for (auto& point : config.cogging) {
+    point = 32767;
+  }
+  AxisFixture f(config);
+  auto start_and_check = [&](float expected) {
+    Check(f.Request(AxisRequestKind::kStartCurrent),
+          "start after each cogging configuration");
+    f.Enable();
+    Near(f.axis.status().current.iq_target_a, expected, 1e-7f,
+         "cogging uses the current table and scale");
+    Check(f.Request(AxisRequestKind::kStop),
+          "stop before changing cogging configuration");
+    for (unsigned i = 0; i < 200 && !f.axis.idle(); ++i) {
+      f.Step();
+    }
+    Check(f.axis.idle(), "cogging test reaches idle before reconfiguration");
+    f.sample.pwm_enabled = f.sample.pwm_armed = false;
+  };
+  start_and_check(0.2f);
+
+  config.cogging_scale_a = 0.4f;
+  for (auto& point : config.cogging) {
+    point = -16384;
+  }
+  Check(f.axis.Configure(config), "refresh both cogging table and scale");
+  Check(Off(f.Step()), "reconfiguration establishes a new idle observation");
+  start_and_check((0.4f / 32767.0f) * -16384.0f);
+
+  config.cogging_scale_a = 0.0f;
+  Check(f.axis.Configure(config),
+        "turn off cogging scale without disabling the table");
+  Check(Off(f.Step()), "observe after zero scale reconfiguration");
+  start_and_check(0.0f);
+}
+
 void TestPositionCommands() {
   AxisFixture f(MotorConfig(), 0, kCounts - 1024);
   Check(f.Request(AxisRequestKind::kStartPosition), "enter position hold");
@@ -1065,6 +1104,7 @@ int main() {
   TestMissingCallbackAndUncalibratedClear();
   TestRemoteTimeoutAcrossWrap();
   TestStops();
+  TestCoggingConfigurationRefresh();
   TestPositionCommands();
   TestPositionDifferenceAcrossInt32Range();
 #if PHASECHORD_DEFER_POSITION_OUTER

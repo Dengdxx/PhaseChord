@@ -26,6 +26,12 @@ void Control(void) __asm__(
     "_ZN10phasechord14AxisController4StepERK13G431_Snapshot");
 #elif OUTLINED == 4
 void Control(void) __asm__("HardwareSinCos");
+#elif OUTLINED == 5
+void Control(void) __asm__(
+    "_ZN10phasechord14AxisController19UpdateCurrentLimitsEv");
+#elif OUTLINED == 6
+void Control(void) __asm__(
+    "_ZN10phasechord24CoggingCurrentFromCountsERKSt5arrayIsLm256EEff");
 #else
 void Control(void) __asm__("_ZNK10phasechord17PositionEstimator7predictEjj");
 #endif
@@ -66,3 +72,35 @@ void G431_IO_OnSample(void) {
 }
 
 RAM_CODE void G431_IO_HandleAdcIrq(void) { G431_IO_OnSample(); }
+
+#if defined(ADC_VIA_FLASH) || defined(ADC_VECTOR_BYPASS)
+__attribute__((noinline, used)) void FixtureFlashBridge(void) {
+  G431_IO_HandleAdcIrq();
+}
+#endif
+
+#ifdef ADC_IN_FLASH
+__attribute__((noinline, used))
+#else
+RAM_CODE
+#endif
+void ADC1_2_IRQHandler(void) {
+#if defined(MISSING_ADC_EDGE)
+  ++fixture_counter;
+#elif defined(ADC_VIA_FLASH)
+  FixtureFlashBridge();
+#else
+  G431_IO_HandleAdcIrq();
+#endif
+}
+
+typedef void (*VectorEntry)(void);
+enum { ADC_VECTOR_INDEX = 16 + 18 };
+__attribute__((used, section(".isr_vector")))
+const VectorEntry fixture_vectors[ADC_VECTOR_INDEX + 1] = {
+#ifdef ADC_VECTOR_BYPASS
+    [ADC_VECTOR_INDEX] = FixtureFlashBridge,
+#else
+    [ADC_VECTOR_INDEX] = ADC1_2_IRQHandler,
+#endif
+};

@@ -17,6 +17,10 @@ import sys
 RAM_START = 0x20000000
 RAM_END = RAM_START + 32 * 1024
 ROOTS = ("G431_IO_HandleAdcIrq", "G431_IO_OnSample", "G431_IO_CommitPwm")
+ADC_IRQ_ENTRY = "ADC1_2_IRQHandler"
+# STM32G431 的 ADC1_2_IRQn 为 18，外部 IRQ 向量排在头 16 个内核向量之后。
+ADC_VECTOR_INDEX = 16 + 18
+ADC_VECTOR_OFFSET = 4 * ADC_VECTOR_INDEX
 # 同时识别原符号、LTO 克隆和 thunk 中保留的 mangled 名称。
 INLINE_FAMILIES = {
     "AxisController::Step": ("AxisController4StepE", "AxisController::Step("),
@@ -26,6 +30,14 @@ INLINE_FAMILIES = {
     ),
     "Servo::StepCurrent": ("Servo11StepCurrentE", "Servo::StepCurrent("),
     "HardwareSinCos": ("HardwareSinCos",),
+    "AxisController::UpdateCurrentLimits": (
+        "AxisController19UpdateCurrentLimitsE",
+        "AxisController::UpdateCurrentLimits(",
+    ),
+    "CoggingCurrentFromCounts": (
+        "24CoggingCurrentFromCountsE",
+        "CoggingCurrentFromCounts(",
+    ),
 }
 BRANCH = re.compile(
     r"^(?:b|bl|blx|bx|b(?:eq|ne|cs|cc|hs|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le))"
@@ -112,8 +124,11 @@ def read_elf(data):
     ]
     symbols = []
     allocated_strings = set()
+    vectors = []
     for index, raw in enumerate(raw_sections):
         body = contents(raw)
+        if sections[index].name == ".isr_vector" and raw[2] & 2:
+            vectors.append(body)
         if raw[2] & 2:  # 身份只从已分配的 section 读取，不从 DWARF 或符号名字猜测。
             allocated_strings.update(body.split(b"\0"))
         if raw[1] != 2:
@@ -144,7 +159,10 @@ def read_elf(data):
         for value in ("Debug", "Release", "Debug-diagnostic", "Release-diagnostic")
         if value.encode() in allocated_strings
     ]
-    return symbols, build_types
+    adc_vector = None
+    if len(vectors) == 1 and len(vectors[0]) >= ADC_VECTOR_OFFSET + 4:
+        adc_vector = struct.unpack_from("<I", vectors[0], ADC_VECTOR_OFFSET)[0]
+    return symbols, build_types, adc_vector
 
 
 def parse_disassembly(text):
@@ -185,7 +203,7 @@ def thunk_target(name, by_name):
     return target
 
 
-def analyze(symbols, build_types, disassembly, allow_diagnostic=False):
+def analyze(symbols, build_types, disassembly, *, adc_vector, allow_diagnostic=False):
     """验证实际链接形态；不据此推断板上执行时间或保护验收。"""
     functions, readable_names = parse_disassembly(disassembly)
     groups = {}
@@ -215,7 +233,7 @@ def analyze(symbols, build_types, disassembly, allow_diagnostic=False):
         if symbol.size:
             return symbol.address + symbol.size
         # 编译器运行库的汇编别名可能合法地没有 size；以反汇编边界识别其局部跳转。
-        # 必须检查的三个项目自有函数仍要求显式非零 size。
+        # 必须检查的项目自有函数仍要求显式非零 size。
         following = bisect_right(layout_addresses, symbol.address)
         return min(
             layout_addresses[following]
@@ -237,11 +255,8 @@ def analyze(symbols, build_types, disassembly, allow_diagnostic=False):
             for candidate in candidates
             if candidate.address <= address < extent_end(candidate)
         ] or None
-    violations = []
-    roots = []
-    for name in ROOTS:
-        symbol = by_name.get(name)
-        valid = (
+    def in_executable_sram(symbol):
+        return (
             symbol is not None
             and symbol.size > 0
             and symbol.section.flags & 6 == 6
@@ -254,18 +269,33 @@ def analyze(symbols, build_types, disassembly, allow_diagnostic=False):
             and symbol.address + symbol.size <= RAM_END
             and symbol.address in functions
         )
-        roots.append(
-            {
-                "name": name,
-                "sram_executable": bool(valid),
-                "address": f"0x{symbol.address:08x}" if symbol else None,
-                "size": symbol.size if symbol else None,
-                "section": symbol.section.name if symbol else None,
-                "section_flags": symbol.section.flags if symbol else None,
-            }
-        )
+    violations = []
+
+    def describe_sram_function(name):
+        symbol = by_name.get(name)
+        valid = in_executable_sram(symbol)
         if not valid:
             violations.append(f"{name} 缺失、无反汇编，或完整函数不在可执行 SRAM section")
+        return {
+            "name": name,
+            "sram_executable": bool(valid),
+            "address": f"0x{symbol.address:08x}" if symbol else None,
+            "size": symbol.size if symbol else None,
+            "section": symbol.section.name if symbol else None,
+            "section_flags": symbol.section.flags if symbol else None,
+        }
+
+    roots = [describe_sram_function(name) for name in ROOTS]
+    adc_irq = describe_sram_function(ADC_IRQ_ENTRY)
+    irq_symbol = by_name.get(ADC_IRQ_ENTRY)
+    vector_matches = irq_symbol is not None and adc_vector == (irq_symbol.address | 1)
+    adc_irq.update(
+        vector_index=ADC_VECTOR_INDEX,
+        vector_entry=f"0x{adc_vector:08x}" if adc_vector is not None else None,
+        vector_matches=vector_matches,
+    )
+    if not vector_matches:
+        violations.append(f"ADC 向量必须直接指向 {ADC_IRQ_ENTRY} 的 Thumb 入口")
 
     diagnostic = any(value.endswith("-diagnostic") for value in build_types)
     if build_types != ["Release"] and not (
@@ -315,6 +345,7 @@ def analyze(symbols, build_types, disassembly, allow_diagnostic=False):
                 outgoing.append(
                     {
                         "target": graph_key(candidates[0]),
+                        "target_offset": address - candidates[0].address,
                         "offset": instruction.address - symbol.address,
                         "instruction": instruction.mnemonic,
                     }
@@ -329,15 +360,21 @@ def analyze(symbols, build_types, disassembly, allow_diagnostic=False):
                 )
         edges[key] = outgoing
 
-    def reachable(start):
+    def reachable(start, sram_only=False):
         pending = [start]
         seen = set()
         while pending:
             current = pending.pop()
             if current in seen:
                 continue
+            if sram_only and not in_executable_sram(by_name.get(current)):
+                continue
             seen.add(current)
-            pending.extend(edge["target"] for edge in edges.get(current, []))
+            pending.extend(
+                edge["target"]
+                for edge in edges.get(current, [])
+                if not sram_only or not edge.get("target_offset")
+            )
         return seen
 
     required_edges = []
@@ -346,6 +383,13 @@ def analyze(symbols, build_types, disassembly, allow_diagnostic=False):
         required_edges.append({"from": source, "to": target, "present": present})
         if not present:
             violations.append(f"快环调用链缺失：{source} -> {target}")
+    # 只约束进入快环的分支。未处理的 ADC 中断仍可调用 Flash 中的 HAL。
+    adc_sram_path = ROOTS[0] in reachable(ADC_IRQ_ENTRY, sram_only=True)
+    required_edges.append(
+        {"from": ADC_IRQ_ENTRY, "to": ROOTS[0], "present": adc_sram_path, "sram_only": True}
+    )
+    if not adc_sram_path:
+        violations.append(f"ADC 入口缺少纯 SRAM 调用链：{ADC_IRQ_ENTRY} -> {ROOTS[0]}")
     hot_reachable = set().union(*(reachable(root) for root in ROOTS))
     outlined = []
     for name in sorted(hot_reachable):
@@ -365,14 +409,15 @@ def analyze(symbols, build_types, disassembly, allow_diagnostic=False):
         "build_kind": "diagnostic" if diagnostic else "production",
         "ram": {"start": f"0x{RAM_START:08x}", "end": f"0x{RAM_END:08x}"},
         "roots": roots,
+        "adc_irq": adc_irq,
         "required_edges": required_edges,
         "inline_families": list(INLINE_FAMILIES),
         "outlined_hot_functions": outlined,
         "diagnostic_probe_symbols": probes,
-        "root_calls": {root: edges.get(root, []) for root in ROOTS},
+        "root_calls": {root: edges.get(root, []) for root in (*ROOTS, ADC_IRQ_ENTRY)},
         "violations": violations,
         "proof_scope": (
-            "证明列出的函数在可执行 SRAM、调用链存在且指定热函数没有可达独立调用；"
+            "证明链接向量直达 ADC 的 SRAM 入口、快环调用链存在且指定热函数没有可达独立调用；"
             "不证明路径 WCET、首次 PWM 提交、最小余量或超期计数。"
             "这些仍须用同一 ELF SHA、配置和板卡实测。"
         ),
@@ -382,7 +427,10 @@ def analyze(symbols, build_types, disassembly, allow_diagnostic=False):
 def normalized_disassembly(report, functions, readable_names):
     """按函数内偏移保存关键代码；去掉布局地址，便于比较不同候选。"""
     output = []
-    for root in report.get("roots", []):
+    entries = [*report.get("roots", [])]
+    if "adc_irq" in report:
+        entries.insert(0, report["adc_irq"])
+    for root in entries:
         if root["address"] is None:
             continue
         address = int(root["address"], 16)
@@ -429,7 +477,7 @@ def main(argv=None):
     try:
         data = args.elf.read_bytes()
         report["elf_sha256"] = hashlib.sha256(data).hexdigest()
-        symbols, build_types = read_elf(data)
+        symbols, build_types, adc_vector = read_elf(data)
         if not args.objdump:
             raise CheckError("找不到 objdump；请用 --objdump 指定固件工具链的工具")
         result = subprocess.run(
@@ -447,7 +495,8 @@ def main(argv=None):
         if result.returncode:
             raise CheckError(f"objdump 返回 {result.returncode}；完整输出见 firmware.disassembly.txt")
         analyzed, functions, names = analyze(
-            symbols, build_types, result.stdout, args.allow_diagnostic
+            symbols, build_types, result.stdout,
+            adc_vector=adc_vector, allow_diagnostic=args.allow_diagnostic,
         )
         report.update(analyzed)
     except (OSError, struct.error, CheckError) as error:

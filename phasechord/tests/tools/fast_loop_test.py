@@ -24,6 +24,16 @@ SPEC.loader.exec_module(CHECK)
 ARGS = None
 
 
+OUTLINED_FAMILIES = (
+    "PositionEstimator::predict",
+    "Servo::StepCurrent",
+    "AxisController::Step",
+    "HardwareSinCos",
+    "AxisController::UpdateCurrentLimits",
+    "CoggingCurrentFromCounts",
+)
+
+
 class ArmElfTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -94,7 +104,7 @@ class ArmElfTest(unittest.TestCase):
     def fixture(self, *defines):
         elf = self.build_fixture(*defines)
         data = elf.read_bytes()
-        symbols, build_types = CHECK.read_elf(data)
+        symbols, build_types, adc_vector = CHECK.read_elf(data)
         result = subprocess.run(
             [self.objdump, "-d", "--demangle", "--no-show-raw-insn", str(elf)],
             capture_output=True,
@@ -103,23 +113,49 @@ class ArmElfTest(unittest.TestCase):
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        return elf, symbols, build_types, result.stdout
+        return elf, symbols, build_types, result.stdout, adc_vector
 
     def report(self, *defines, allow_diagnostic=False):
-        _, symbols, types, text = self.fixture(*defines)
-        return CHECK.analyze(symbols, types, text, allow_diagnostic)[0]
+        _, symbols, types, text, adc_vector = self.fixture(*defines)
+        return CHECK.analyze(symbols, types, text, adc_vector=adc_vector,
+                             allow_diagnostic=allow_diagnostic)[0]
 
     def test_release_with_inlined_control_passes(self):
         report = self.report()
         self.assertEqual(report["result"], "pass", report["violations"])
         self.assertTrue(all(root["sram_executable"] for root in report["roots"]))
         self.assertTrue(all(edge["present"] for edge in report["required_edges"]))
+        irq = report["adc_irq"]
+        self.assertTrue(irq["sram_executable"])
+        self.assertTrue(irq["vector_matches"])
+        self.assertEqual(int(irq["vector_entry"], 16), int(irq["address"], 16) | 1)
+
+    def test_adc_entry_body_in_flash_fails(self):
+        report = self.report("ADC_IN_FLASH")
+        self.assertEqual(report["result"], "fail")
+        self.assertFalse(report["adc_irq"]["sram_executable"])
+        self.assertTrue(report["adc_irq"]["vector_matches"])
+        self.assertTrue(all(root["sram_executable"] for root in report["roots"]))
+
+    def test_vector_bypassing_sram_adc_entry_fails(self):
+        report = self.report("ADC_VECTOR_BYPASS")
+        self.assertEqual(report["result"], "fail")
+        self.assertTrue(report["adc_irq"]["sram_executable"])
+        self.assertFalse(report["adc_irq"]["vector_matches"])
+
+    def test_adc_entry_without_sram_path_to_handler_fails(self):
+        for define in ("MISSING_ADC_EDGE", "ADC_VIA_FLASH"):
+            with self.subTest(define=define):
+                report = self.report(define)
+                self.assertEqual(report["result"], "fail")
+                self.assertTrue(report["adc_irq"]["vector_matches"])
+                adc_path = report["required_edges"][-1]
+                self.assertEqual(adc_path["from"], CHECK.ADC_IRQ_ENTRY)
+                self.assertTrue(adc_path["sram_only"])
+                self.assertFalse(adc_path["present"])
 
     def test_flash_outline_and_linker_thunk_fail_for_each_hot_family(self):
-        for value, family in enumerate(
-            ("PositionEstimator::predict", "Servo::StepCurrent", "AxisController::Step", "HardwareSinCos"),
-            1,
-        ):
+        for value, family in enumerate(OUTLINED_FAMILIES, 1):
             with self.subTest(family=family):
                 report = self.report(f"OUTLINED={value}")
                 self.assertEqual(report["result"], "fail")
@@ -130,9 +166,13 @@ class ArmElfTest(unittest.TestCase):
                 self.assertTrue(all(root["sram_executable"] for root in report["roots"]))
 
     def test_outline_in_sram_still_fails_inline_constraint(self):
-        report = self.report("OUTLINED=1", "OUTLINED_IN_RAM")
-        self.assertEqual(report["result"], "fail")
-        self.assertTrue(report["outlined_hot_functions"])
+        for value, family in enumerate(OUTLINED_FAMILIES, 1):
+            with self.subTest(family=family):
+                report = self.report(f"OUTLINED={value}", "OUTLINED_IN_RAM")
+                self.assertEqual(report["result"], "fail")
+                self.assertIn(
+                    family, [item["family"] for item in report["outlined_hot_functions"]]
+                )
 
     def test_sample_in_flash_fails(self):
         report = self.report("SAMPLE_IN_FLASH")
@@ -154,36 +194,36 @@ class ArmElfTest(unittest.TestCase):
         self.assertTrue(any("未解析调用" in item for item in report["violations"]))
 
     def test_sram_address_without_executable_section_fails(self):
-        _, symbols, types, text = self.fixture()
+        _, symbols, types, text, adc_vector = self.fixture()
         symbols = [
             replace(symbol, section=replace(symbol.section, flags=3))
             if symbol.name in CHECK.ROOTS
             else symbol
             for symbol in symbols
         ]
-        report = CHECK.analyze(symbols, types, text)[0]
+        report = CHECK.analyze(symbols, types, text, adc_vector=adc_vector)[0]
         self.assertEqual(report["result"], "fail")
         self.assertFalse(any(root["sram_executable"] for root in report["roots"]))
 
     def test_root_function_must_fit_entirely_inside_sram(self):
-        _, symbols, types, text = self.fixture()
+        _, symbols, types, text, adc_vector = self.fixture()
         symbols = [
             replace(symbol, size=CHECK.RAM_END - symbol.address + 2)
             if symbol.name == "G431_IO_OnSample"
             else symbol
             for symbol in symbols
         ]
-        report = CHECK.analyze(symbols, types, text)[0]
+        report = CHECK.analyze(symbols, types, text, adc_vector=adc_vector)[0]
         self.assertEqual(report["result"], "fail")
         self.assertFalse(report["roots"][1]["sram_executable"])
 
     def test_zero_sized_project_root_is_rejected(self):
-        _, symbols, types, text = self.fixture()
+        _, symbols, types, text, adc_vector = self.fixture()
         symbols = [
             replace(symbol, size=0) if symbol.name in CHECK.ROOTS else symbol
             for symbol in symbols
         ]
-        self.assertEqual(CHECK.analyze(symbols, types, text)[0]["result"], "fail")
+        self.assertEqual(CHECK.analyze(symbols, types, text, adc_vector=adc_vector)[0]["result"], "fail")
 
     def test_production_probe_is_rejected_even_with_allow_flag(self):
         self.assertEqual(self.report("PROBE")["result"], "fail")
@@ -201,7 +241,7 @@ class ArmElfTest(unittest.TestCase):
     def test_cli_archives_sha_and_disassembly_on_success_and_failure(self):
         for defines, exit_code in (((), 0), (("OUTLINED=1",), 1)):
             with self.subTest(defines=defines):
-                elf, _, _, _ = self.fixture(*defines)
+                elf, _, _, _, _ = self.fixture(*defines)
                 output = elf.with_suffix(".reports")
                 result = subprocess.run(
                     [
@@ -223,6 +263,7 @@ class ArmElfTest(unittest.TestCase):
                     report["elf_sha256"], hashlib.sha256(elf.read_bytes()).hexdigest()
                 )
                 normalized = (output / "fast-loop.disassembly.txt").read_text(encoding="utf-8")
+                self.assertIn("<ADC1_2_IRQHandler>", normalized)
                 self.assertIn("<G431_IO_OnSample>", normalized)
                 self.assertIn("+0x", normalized)
                 self.assertNotRegex(normalized, r"(?m)^\s*2000[0-9a-f]{4}:")
@@ -241,8 +282,11 @@ class ParserRegressionTest(unittest.TestCase):
             CHECK.Symbol("OUTLINED_FUNCTION_0", 0x08000000, 4, 2, flash),
             CHECK.Symbol("OUTLINED_FUNCTION_0", 0x08000010, 4, 2, flash),
             CHECK.Symbol("assembly_alias", 0x08000020, 0, 2, flash),
+            CHECK.Symbol(CHECK.ADC_IRQ_ENTRY, 0x20000030, 4, 2, ram),
         ]
         text = """
+20000030 <ADC1_2_IRQHandler>:
+20000030: b.w 20000000 <G431_IO_HandleAdcIrq>
 20000000 <G431_IO_HandleAdcIrq>:
 20000000: bl 20000010 <G431_IO_OnSample>
 20000004: bx lr
@@ -260,8 +304,17 @@ class ParserRegressionTest(unittest.TestCase):
 08000020: bne 08000022 <assembly_alias+0x2>
 08000022: bx lr
 """
-        report = CHECK.analyze(symbols, ["Release"], text)[0]
+        report = CHECK.analyze(symbols, ["Release"], text, adc_vector=0x20000031)[0]
         self.assertEqual(report["result"], "pass", report["violations"])
+        # 跳到采样函数内部不能代替从该函数入口调用。
+        skips_entry = text.replace(
+            "b.w 20000000 <G431_IO_HandleAdcIrq>",
+            "b.w 20000002 <G431_IO_HandleAdcIrq+0x2>",
+        )
+        report = CHECK.analyze(
+            symbols, ["Release"], skips_entry, adc_vector=0x20000031
+        )[0]
+        self.assertFalse(report["required_edges"][-1]["present"])
 
     def test_unknown_veneer_target_cannot_be_accepted_from_its_ram_address(self):
         with self.assertRaises(CHECK.CheckError):

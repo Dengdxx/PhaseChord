@@ -85,6 +85,7 @@ bool AxisController::Configure(const AxisConfig& config) {
   }
   configured_ = estimator_.configure(p);
   std::copy(std::begin(config.cogging), std::end(config.cogging), cogging_.begin());
+  cogging_amps_per_count_ = config.cogging_scale_a / 32767.0f;
   servo_ = Servo(ServoSettings(config));
   status_.position = {};
   status_.position_reference_valid = false;
@@ -292,6 +293,10 @@ bool AxisController::FollowingError(float dt) {
   return false;
 }
 
+// 条件限位也融合进 SRAM 采样路径，避免跨区调用重复保存浮点寄存器。
+#if defined(PHASECHORD_RELEASE_FAST_LOOP) && defined(__clang__)
+[[gnu::always_inline]]
+#endif
 void AxisController::UpdateCurrentLimits() {
   // 电流软限位只限制 Iq 指令：行程边界禁止向外 Iq，超出软速度后线性降低同向 Iq 上限。
   // 惯性或外载仍可能造成越界；软限制不用于校准。
@@ -718,9 +723,14 @@ AxisOutput AxisController::StepCalibration(const G431_Snapshot& s,
   }
 #endif
   // 闭环驱动中叠加齿槽补偿，校准与停机斜坡期间除外。
-  const float cogging = config_.cogging_enabled && status_.state != AxisState::kCalibration &&
-    status_.state != AxisState::kStopping ?
-    CoggingCurrent(cogging_, config_.cogging_scale_a, status_.position.fractional_turns) : 0.0f;
+  // 按原比例判零以保持旧接口的 +0；换算系数下溢不能改变非零比例的运算。
+  const float cogging =
+      config_.cogging_enabled && config_.cogging_scale_a != 0.0f &&
+              status_.state != AxisState::kCalibration &&
+              status_.state != AxisState::kStopping
+          ? CoggingCurrentFromCounts(cogging_, cogging_amps_per_count_,
+                                     status_.position.fractional_turns)
+          : 0.0f;
   // 电压前馈用 PLL 积分速度，避开相位校正带来的比例项波动。
   status_.current = servo_.StepCurrent({s.phase[0].amps, s.phase[1].amps, sample_angle,
     pwm_angle, config_.bus_voltage_v, iq_target_, cogging,

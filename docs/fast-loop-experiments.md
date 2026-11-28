@@ -18,6 +18,10 @@
 
 默认数值路径还将原始编码器方向归一化改为整数掩码、内联 MT6816 解码，并在位置整圈差能用 32 位表达时避免 64 位转浮点。超出该范围仍走原来的 64 位转换。Flash 预取沿用已启用的配置。
 
+轴配置时计算 `cogging_scale_a / 32767.0f` 并与齿槽表一起更新。已启用齿槽补偿的闭环拍直接用缓存系数和归一到 `[0, 1)` 的位置插值，跨零仍连接首末节点。兼容的 `CoggingCurrent` 仍接收 `[0, 1)` 的位置，零比例返回 `+0`。准备好的插值和软行程、软速度条件路径里的 `UpdateCurrentLimits` 均在 Release 强制内联，沿用原运算和限值公式。[轴控制](../phasechord/src/motor/axis_controller.cpp)、[齿槽插值](../phasechord/src/motor/calibration.hpp)
+
+`ADC1_2_IRQHandler` 整个函数位于普通 SRAM。Flash 中的向量直接指向该入口，正常快环从此处直接调用 SRAM 中的 `G431_IO_HandleAdcIrq`。板层未接管的中断仍由 HAL 处理。[中断入口](../phasechord/Core/Src/stm32g4xx_it.c)、[链接证据](build.md#检查-release-快环产物)
+
 跟随误差保护仍在提交前的外环节拍检查当前已发布的参考；电流有效性、过流、超速和命令超时也在提交前。后置外环失败或观察到板层故障时立即要求关桥。外环后置增加一拍 Iq 生效延迟，20 kHz 时为 50 µs，30 kHz 时约 33.3 µs。
 
 提交超期仍锁存关桥。CCM 迁移和 40 kHz 多速率方案另行验证。
@@ -47,7 +51,7 @@ cmake --build phasechord/build/peak-profile
 
 同步对照使用当前编码器驱动串行等待两帧。旧版 `3bc4850` 将 SPI 移位与 ADC 记账重叠。用上述同源码构建比较预取开关时，记录 `info.encoder_async` 和实际采样中的 `status.encoder_prefetched`。[同步读取实现](../phasechord/src/board/encoder_spi.c)
 
-同步读取和同谷底锁存均为长期保留的方案，后续整理不能因默认采用预取而删除同步实现或其对照构建。编码器采集与 PWM 锁存是两个独立开关：当前默认组合为异步编码器、同谷底锁存；计算平台有更多余量时，仍可关闭预取验证同拍同步读取。
+同拍同步读取、同谷底锁存和下一峰值锁存均长期保留。编码器采集与 PWM 锁存是两个独立开关，默认组合为异步编码器和同谷底锁存。关闭预取即可在选定的锁存模式下验证同拍同步读取。
 
 ## 锁存与开桥时序
 
@@ -98,7 +102,7 @@ phasechord.exe --cli command 'timing status' --port COM6
 | 5 | CCR 提交至实际位置外环完成，仅后置外环实际更新的拍计入此槽 |
 | 6 | 最后一个实际阶段至末尾打点 |
 
-`max_to_pwm_cycles` 是采集处理入口至写完 CCR；`max_irq_cycles` 是入口至末尾打点。入口位于 `G431_IO_HandleAdcIrq` 内，不包含 ADC 触发至 ISR 入口、异常进出栈和 Flash IRQ 包装函数。聚合最大值的成本发生在末尾打点之后，计入诊断版 `status.max_isr_cycles`，不计入分段 `max_irq_cycles`。分段计时本身也有开销，因此最终余量用关闭分段计时的同模式固件确认。
+`max_to_pwm_cycles` 从采集处理入口计到写完 CCR，`max_irq_cycles` 计到末尾打点。计时起点位于 `G431_IO_HandleAdcIrq` 内，ADC 触发、异常进出栈及外层 ADC 中断入口开销在统计范围之外。聚合最大值的成本发生在末尾打点之后，只计入诊断版 `status.max_isr_cycles`。分段计时本身也有开销，最终余量用关闭分段计时的同模式固件确认。
 
 异步模式的 PendSV 和 DMA、TIM7 服务发生在 ADC 处理之外。槽 1 的减少量反映 ADC 内取得结果的时间变化。另测真实片选和 SPI 完整耗时、服务中断成本及下次采样前的预取余量，才能判断整体收益。
 
@@ -118,18 +122,17 @@ phasechord.exe --cli command 'timing status' --port COM6
 
 ## 后续工作与已作取舍
 
-下表对应 Issue 16 的剩余实现方向。异步编码器、分段计时、外环后置、母线系数缓存、核心热函数内联和 Flash 预取已经实现，不再作为未完成的编码任务。
+下表列出 Issue 16 尚待实现的优化和验证前提。
 
 | 尚未完成的实现 | 当前边界与下一步 |
 | --- | --- |
-| 数值优化收尾 | 死区补偿仍有动态除法，齿槽补偿仍计算 `scale_a / 32767`；齿槽校准先算测量 Iq，随后电流环再次做 Clarke/Park。先测开启对应功能时的成本，再选择预计算或复用，不能把随电流变化的分母当作固定常量缓存。 |
-| 条件 Flash 调用整理 | 软行程/软速度启用时的 `UpdateCurrentLimits`、齿槽补偿启用时的 `CoggingCurrent` 仍有 Flash 调用。`AdcReady` 和解码已融合，不能把以上条件路径称为普通电流模式每拍必经调用。 |
+| 死区和齿槽校准 | 死区补偿的除法分母随电流变化。齿槽校准先算测量 Iq，随后电流环再次做 Clarke/Park。分别测量对应分支的开销，再评估动态除法和复用变换结果的方案。 |
 | MT6816 单片选连续读取 | 当前使用两个独立片选。已查的 Rev 2.1 手册未给出可依赖的 burst 或跨较长间隔的高低字节一致性约定；单片选合并事务尚未实现，须先取得协议依据并做实板复核。 |
-| 原生 CCM 与 RAM 中断入口 | 核心路径已在普通 SRAM；原生 CCM 迁移、向量搬移和 ADC IRQ 包装入口搬移尚未实现。迁移时仍须保证 DMA 缓冲位于可被 DMA 访问的内存，并核对启动复制和实际取指路径。 |
+| 原生 CCM 与中断向量迁移 | 本轮只静态核对 CCM 容量。生产构建沿用普通 SRAM 中的快环代码、位于 Flash 的向量表、现有栈布局和启动复制。若迁移，核对实际取指路径、启动复制和 DMA 缓冲可达性。 |
 | 40 kHz 多速率控制 | 频率参数已有 40 kHz，尚未实现 PWM、电流环和编码器采集的独立分频调度，也未完成 40 kHz 性能验收。 |
 | 控制计算分层 | 当前 PendSV 只启动 SPI 预取；位置外环虽然在 CCR 提交后执行，仍属于 ADC 调用链。将控制计算拆到更低优先级上下文的方案尚未实现。 |
 
-实现依据见[伺服计算](../phasechord/src/motor/servo.cpp)、[轴控制](../phasechord/src/motor/axis_controller.cpp)、[齿槽补偿](../phasechord/src/motor/calibration.cpp)和[编码器驱动](../phasechord/src/board/encoder_spi.c)。ST MCSDK、AN4296 等补充来源仍未完成系统对照；后续采纳相关编译或内存布局做法时需补齐依据。
+实现依据见[伺服计算](../phasechord/src/motor/servo.cpp)、[轴控制](../phasechord/src/motor/axis_controller.cpp)、[齿槽标定](../phasechord/src/motor/calibration.cpp)和[编码器驱动](../phasechord/src/board/encoder_spi.c)。后续采用 ST MCSDK、AN4296 等来源中的编译或内存布局做法时，需核对其运行条件。
 
 MT6816 当前事务依据为[原厂 Rev 2.1 手册 §8.6.2、§8.6.5](https://www.magntek.com.cn/upload/pdf/202312/MT6816_Rev.2.1_%E4%B8%AD%E6%96%87%E7%89%88.pdf)。没有找到合并事务约定不等于证明硬件不支持，不能据此直接更改线上事务格式。
 

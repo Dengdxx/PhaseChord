@@ -73,9 +73,11 @@ python3 phasechord/tools/check_fast_loop.py phasechord/build/atfe/Release/phasec
 
 使用自动 `Release` 预设时，将 ELF 和分析目录改到 `phasechord/build/Release/`，按配置日志或缓存中的编译器路径选择同发行包的 objdump。
 
-检查要求 `G431_IO_HandleAdcIrq`、`G431_IO_OnSample` 和 `G431_IO_CommitPwm` 的完整函数位于可执行 SRAM section，且采集→采样→提交调用链存在。电角预测、电流 PI、轴采样调度及硬件 sin/cos 不得留下指定的独立热调用；检查会追踪链接器的远跳 thunk，不能用 thunk 自身位于 SRAM 证明其目标也在 SRAM。Release 对前三项施加内联约束，外环仍保留现有调用形态。[检查实现](../phasechord/tools/check_fast_loop.py)、[Release 编译约束](../phasechord/src/CMakeLists.txt)
+检查要求 `ADC1_2_IRQHandler`、`G431_IO_HandleAdcIrq`、`G431_IO_OnSample` 和 `G431_IO_CommitPwm` 的完整函数位于可执行 SRAM 段。Flash 向量表的 ADC 项必须精确指向 `ADC1_2_IRQHandler` 的 Thumb 入口。检查从该入口到板层采集的 SRAM 路径，以及后续采样和提交调用链。回退到 HAL 的分支仍可调用 Flash。[检查实现](../phasechord/tools/check_fast_loop.py)、[ADC 中断入口](../phasechord/Core/Src/stm32g4xx_it.c)
 
-输出 `fast-loop.json`（ELF SHA256、驻留、调用约束与结论）、`fast-loop.disassembly.txt`（关键函数相对偏移）和 `firmware.disassembly.txt`（完整反汇编）。CI 在 Release 构建后执行，并在失败时也归档分析目录。测试通过实际 ARM 链接反例覆盖 Flash 远跳、位于 SRAM 却未内联、调用链缺失和不可执行 section。[产物回归](../phasechord/tests/tools/fast_loop_test.py)
+检查还会查找轴采样调度、电角预测、电流 PI、硬件 sin/cos、条件软限值更新和齿槽预计算插值留下的独立热调用。遇到链接器远跳 thunk 时，沿跳转继续检查实际目标。位置外环保留独立调用边界。[Release 编译约束](../phasechord/src/CMakeLists.txt)、[快环默认行为](fast-loop-experiments.md#默认行为与实验开关)
+
+输出 `fast-loop.json`（ELF SHA256、驻留、调用约束与结论）、`fast-loop.disassembly.txt`（关键函数相对偏移）和 `firmware.disassembly.txt`（完整反汇编）。其中 `adc_irq` 记录 ADC 入口地址、函数范围、向量值及匹配结果。CI 在 Release 构建后执行，并在失败时也归档分析目录。实际 ARM 链接反例覆盖错误的 ADC 向量或入口驻留、Flash 远跳、未内联热函数、调用链缺失和不可执行段。[产物回归](../phasechord/tests/tools/fast_loop_test.py)
 
 使用内置分段计时时，在独立的 Release 构建目录设置 `-DPHASECHORD_CONTROL_PROFILE=ON`。手工加入计时探针的构建使用 `-DPHASECHORD_DIAGNOSTIC_BUILD=ON` 标记身份。两者均报告 `Release-diagnostic`，保留 Release 优化。检查这类定位产物时显式加 `--allow-diagnostic`，正式 CI 检查常规 Release 身份和约定的探针符号。[分段计时](fast-loop-experiments.md#分段计时)
 
@@ -83,7 +85,7 @@ python3 phasechord/tools/check_fast_loop.py phasechord/build/atfe/Release/phasec
 
 ### 烧录和调试板卡
 
-快环的外环后置、分段计时、下一峰值锁存及 CORDIC 对照使用独立 CMake 选项和构建目录，见[快环实验构建](fast-loop-experiments.md#构建对照)。默认保留 Full LTO、同一谷底锁存和 CORDIC 轮询超时。
+快环的编码器预取、外环后置、分段计时、下一峰值锁存及 CORDIC 对照使用独立 CMake 选项和构建目录。默认使用 Full LTO、异步编码器、同一谷底锁存和 CORDIC 轮询超时。[快环实验构建](fast-loop-experiments.md#构建对照)
 
 准备 OpenOCD 和 ST-LINK 探针，使用 SWD 连接目标板。烧录和调试前切断功率级供电，按台架接线要求给逻辑部分供电。烧录脚本和 VS Code 共用同一份 [OpenOCD 配置](../phasechord/tools/openocd.cfg)。
 

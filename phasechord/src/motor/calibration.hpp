@@ -115,9 +115,25 @@ struct alignas(4) CalibrationMotionDiagnostics {
 };
 static_assert(sizeof(CalibrationMotionDiagnostics) % 4 == 0);
 
+// 按预先换算的 A/表项码值系数插值；调用方须保证校正后的位置已归一到 [0, 1)。
+#if defined(PHASECHORD_RELEASE_FAST_LOOP) && defined(__clang__)
+[[gnu::always_inline]]
+#endif
+inline float CoggingCurrentFromCounts(const CoggingTable& table,
+                                      float amps_per_count,
+                                      float normalized_turns) {
+  // 节点位于 i/256，索引截断得到左节点，末节点与首节点跨零相邻。
+  const float index = normalized_turns * kCoggingTableSize;
+  const auto left = static_cast<unsigned int>(index);
+  const auto right = (left + 1) % kCoggingTableSize;
+  const float fraction = index - static_cast<float>(left);
+  return amps_per_count *
+         (table[left] * (1.0f - fraction) + table[right] * fraction);
+}
+
 // 按校正后的单圈位置插值齿槽表，返回 Iq 补偿电流（A）。
-// 传入与标定相同坐标下的 fractional_turns，范围为 [0, 1)，函数不检查索引越界。
-// 第 i 个节点位于 i / kCoggingTableSize，表项乘以 scale_a / 32767 后跨零插值；scale_a 为零时返回 0。
+// 调用方须传入与标定同坐标系且已归一到 [0, 1) 的位置。表项 32767 对应
+// scale_a，比例为零时返回 0。
 float CoggingCurrent(const CoggingTable& table, float scale_a, float fractional_turns);
 
 // 由快环推进的标定状态机。标定用的激励、采样和结果复核方法见 docs/calibration.md。

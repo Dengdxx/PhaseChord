@@ -82,12 +82,7 @@ float CoggingCurrent(const CoggingTable& table, float scale_a, float fractional_
   if (scale_a == 0.0f) {
     return 0.0f;
   }
-  // 节点位于 i/256，索引截断得到左节点；末节点与首节点跨零相邻。
-  const float index = fractional_turns * kCoggingTableSize;
-  const auto left = static_cast<unsigned int>(index);
-  const auto right = (left + 1) % kCoggingTableSize;
-  const float fraction = index - static_cast<float>(left);
-  return scale_a / 32767.0f * (table[left] * (1.0f - fraction) + table[right] * fraction);
+  return CoggingCurrentFromCounts(table, scale_a / 32767.0f, fractional_turns);
 }
 
 bool Calibration::Start(CalibrationKind kind, const CalibrationSettings& settings) {

@@ -7,6 +7,7 @@ MEMORY
 }
 SECTIONS
 {
+  .isr_vector : { KEEP(*(.isr_vector)) } > FLASH
   .text : { *(.text*) } > FLASH
   .rodata : { *(.rodata*) } > FLASH
   .ARM.exidx : { *(.ARM.exidx*) } > FLASH

@@ -7,6 +7,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <limits>
 
 namespace {
 
@@ -492,6 +494,45 @@ void TestCogging() {
        1e-7, "cogging interpolates across encoder zero");
 }
 
+void TestPreparedCogging() {
+  CoggingTable table{};
+  table.front() = std::numeric_limits<std::int16_t>::max();
+  table[1] = std::numeric_limits<std::int16_t>::min();
+  table[kCoggingTableSize - 2] = 16383;
+  table.back() = std::numeric_limits<std::int16_t>::min();
+
+  constexpr float bin = 1.0f / kCoggingTableSize;
+  const float positions[] = {
+      0.0f,       std::nextafter(0.0f, 1.0f), 0.5f * bin,
+      bin,        std::nextafter(bin, 1.0f),  0.5f,
+      1.0f - bin, 1.0f - 0.25f * bin,         std::nextafter(1.0f, 0.0f)};
+  for (float scale :
+       {0.01f, 0.25f, 100.0f, std::numeric_limits<float>::denorm_min()}) {
+    const float amps_per_count = scale / 32767.0f;
+    for (float position : positions) {
+      // 依原入口的运算次序重算，逐位检查插值和系数换算的舍入。
+      const float index = position * kCoggingTableSize;
+      const auto left = static_cast<unsigned int>(index);
+      const auto right = (left + 1) % kCoggingTableSize;
+      const float fraction = index - static_cast<float>(left);
+      const float original =
+          scale / 32767.0f *
+          (table[left] * (1.0f - fraction) + table[right] * fraction);
+      const float prepared =
+          CoggingCurrentFromCounts(table, amps_per_count, position);
+      const float compatible = CoggingCurrent(table, scale, position);
+      Check(std::memcmp(&prepared, &original, sizeof(float)) == 0,
+            "prepared cogging matches original interpolation bitwise");
+      Check(std::memcmp(&compatible, &original, sizeof(float)) == 0,
+            "compatible cogging matches original interpolation bitwise");
+    }
+  }
+
+  const float disabled = CoggingCurrent(table, 0.0f, bin);
+  Check(disabled == 0.0f && !std::signbit(disabled),
+        "zero cogging scale keeps positive zero at a negative table entry");
+}
+
 void TestFailures() {
   Calibration calibration;
   Check(!calibration.Start(CalibrationKind::kResistance, {}), "empty settings cannot energize");
@@ -557,5 +598,6 @@ int main() {
   TestRepeatedEncoderCalibration();
   TestEncoderSweepSinCosProvider();
   TestCogging();
+  TestPreparedCogging();
   TestFailures();
 }

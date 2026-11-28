@@ -175,6 +175,8 @@ class AxisController {
   AxisConfig config_{};
   Calibration calibration_{};
   CoggingTable cogging_{};
+  float cogging_amps_per_count_ =
+      0.0f;  // 配置时计算；运行中保持与 cogging_ 同步。
 };
 // 返回用于 JSON 状态回报的静态状态名；未知枚举返回 "unknown"。
 const char* AxisStateName(AxisState state);
