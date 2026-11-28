@@ -13,6 +13,7 @@ USART1 使用 115200 baud、8N1。命令为一行可打印 ASCII，最多 127 �
 | 命令 | 行为 |
 | --- | --- |
 | `help`、`info`、`status` | 查看命令、固件信息或运行状态，含锁存的首个故障现场。 |
+| `timing status`、`timing reset` | 只读查询诊断分段 DWT 最大值，或在 IDLE、关桥且未 armed 时清零统计。关闭分段计时的构建查询返回 `enabled=false`，复位返回 `timing_disabled`。详见[计时口径](fast-loop-experiments.md#分段计时)。 |
 | `ready <动作>` | 查询 `current`、`position`、`r`、`l`、`commutation`、`encoder` 或 `cogging` 的就绪状态，返回 `ready` 和首个阻塞原因 `reason`。这些动作自协议 v3 起支持；`info.ready_pwm` 为 `1` 时还支持 `ready pwm`。 |
 | `zero` | 在 IDLE 且实际零电流时启动三相零偏采集。每相取 128 个连续有效点，C 相在无无效样本时约需 128 ms。 |
 | `gain <相> <增益>` | 写入带符号的增益，单位为 A/count。相名为 `a`、`b` 或 `c`。 |
@@ -41,9 +42,13 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 | 字段 | 含义 |
 | --- | --- |
 | `build_revision` | 每次构建查询 HEAD 得到的 12 位提交号；无法取得 Git 信息时为 `unknown`。未提交改动不会改变这个值。 |
-| `build_type` | 构建类型，如 `Debug` 或 `Release`。 |
+| `build_type` | 构建类型，如 `Debug`、`Release` 或带分段计时的 `Release-diagnostic`。 |
 | `ready_pwm` | 数值 `1` 表示支持 PWM 就绪查询。不能仅凭 `fw=4` 假定该能力存在。 |
 | `trace_stream`、`trace_adc` | 当前均为 `0`，不支持串口实时录波及 ADC 扩展。旧固件返回 `1` 时才适用下文的历史录波协议。 |
+| `pwm_latch_mode` | `same_valley` 或 `next_peak`，表示本构建的 CCR 锁存边沿。 |
+| `pwm_latch_offset_ticks`、`pwm_cutoff_offset_ticks` | 采样捕获到锁存、提交截止点的 TIM2 ticks；未成功配置时为 0。 |
+| `defer_position_outer`、`cache_modulation`、`cordic_blocking_read`、`control_profile` | 本构建的外环后置、调制系数缓存、CORDIC 直接阻塞读和分段计时开关，布尔值。 |
+| `cordic_precision_cycles` | CORDIC 精度周期数，5 或 6。 |
 
 提交或切换源码版本后，增量构建会自动刷新提交身份，不需要仅为此重新运行 CMake 配置。身份未变化时不改写私有生成头。记录固件时同时保留协议号、构建提交与类型；`unknown` 不能当作可识别的版本，需补充实际烧录来源。[身份生成](../phasechord/cmake/build_revision.cmake)、[info 应答实现](../phasechord/src/motor/axis_observation.cpp)
 

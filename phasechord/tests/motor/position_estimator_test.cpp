@@ -248,12 +248,33 @@ void test_pll_velocity_limit() {
 
 }  // namespace
 
+void test_all_directed_raw_counts() {
+  for (const auto direction : {-1, 1}) {
+    phasechord::PositionEstimator estimator;
+    auto config = config_without_pll();
+    config.direction = static_cast<std::int8_t>(direction);
+    check(estimator.configure(config), "configure exhaustive raw direction");
+    for (std::uint32_t raw = 0; raw < counts; ++raw) {
+      estimator.invalidate();
+      check(estimator.update(static_cast<std::uint16_t>(raw), raw + 1, true),
+            "all 14-bit raw samples remain accepted");
+      const float directed =
+          static_cast<float>(static_cast<int>(raw) * direction) / counts;
+      const float expected = directed - std::floor(directed);
+      check(estimator.estimate().fractional_turns == expected &&
+                !std::signbit(estimator.estimate().fractional_turns),
+            "integer raw wrap matches normalized directed observation");
+    }
+  }
+}
+
 int main() {
-    test_wrap_and_direction();
-    test_multi_turn_precision();
-    test_correction_wrap();
-    test_invalid_input();
-    test_moteus_pll_and_prediction();
-    test_base_phase_matches_floor();
-    test_pll_velocity_limit();
+  test_all_directed_raw_counts();
+  test_wrap_and_direction();
+  test_multi_turn_precision();
+  test_correction_wrap();
+  test_invalid_input();
+  test_moteus_pll_and_prediction();
+  test_base_phase_matches_floor();
+  test_pll_velocity_limit();
 }

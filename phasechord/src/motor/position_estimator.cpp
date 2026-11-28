@@ -95,7 +95,10 @@ bool PositionEstimator::update(std::uint16_t raw_count, std::uint32_t angle_tick
     }
 
     // 先应用方向，再用定向后的单圈位置索引校正表。
-    float measured = wrap_turns(static_cast<float>(raw_count * config_.direction) * turns_per_count);
+    const auto directed_count =
+        static_cast<std::uint32_t>(raw_count * config_.direction) &
+        (PositionEstimatorConfig::counts_per_turn - 1u);
+    float measured = static_cast<float>(directed_count) * turns_per_count;
     if (correction_per_entry_turns_ != 0.0f) {
         // 跨零时把最后一个节点与第一个节点连起来。
         const float index = measured * PositionEstimatorConfig::correction_size;

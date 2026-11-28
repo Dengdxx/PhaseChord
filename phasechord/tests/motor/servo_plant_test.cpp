@@ -130,6 +130,9 @@ class MotorFixture {
     sample_.reconstructed_c_valid = true;
 
     const auto output = axis_.Step(sample_);
+    if (output.commit && output.advance_position_outer) {
+      assert(axis_.AdvanceAfterPwmCommit(sample_, G431_FAULT_NONE));
+    }
     assert(axis_.status().fault == AxisFault::kNone);
     if (trace) { trace->Sample(sample_, axis_.status()); }
     if (sample_.pwm_enabled && !output.disable) {

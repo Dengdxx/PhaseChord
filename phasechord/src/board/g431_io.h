@@ -8,6 +8,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#ifndef PHASECHORD_PWM_LATCH_NEXT_PEAK
+#define PHASECHORD_PWM_LATCH_NEXT_PEAK 0
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -41,10 +45,17 @@ typedef struct {
   bool current_valid;     /* 原始值和零偏有效、原始码在线性窗内，且换算结果有限。 */
 } G431_PhaseSample;
 
+typedef enum {
+  G431_PWM_LATCH_SAME_VALLEY,
+  G431_PWM_LATCH_NEXT_PEAK,
+} G431_PwmLatchMode;
+
 typedef struct {
   uint32_t pwm_hz;             /* 只接受 20/30/40 kHz；实际周期由整数 ARR 决定。 */
   uint32_t deadtime_ns;        /* 互补桥臂死区请求值，编码时向上取整到 DTG 档位。 */
-  uint32_t deadline_margin_ns; /* 提交截止点距同拍谷底的保护余量（另计同步容差），至少 500 ns。 */
+  uint32_t
+      deadline_margin_ns; /* 提交截止点距锁存边沿的保护余量（另计同步容差），至少
+                             500 ns。 */
   float sample_fraction;       /* CCR4 / ARR；在下计数期间采样，取值 0.5–0.99。 */
   float min_duty;              /* 占空比限幅下界；上界为 1 - min_duty。 */
 } G431_PwmConfig;
@@ -85,7 +96,8 @@ typedef struct {
   uint32_t magnet_errors; /* 累计：偶校验通过且编码器报告磁通密度不足。 */
   uint32_t isr_cycles;    /* 最近一次走到末尾的 ADC ISR 板层处理耗时（DWT 周期），含抢占、不含入栈。 */
   uint32_t max_isr_cycles;  /* 同口径峰值；重配 PWM 时清零。 */
-  uint32_t deadline_margin_ticks;      /* 最近一次正常提交写完 CCR 后距同拍谷底的 TIM1 tick 数。 */
+  uint32_t deadline_margin_ticks; /* 最近一次正常提交写完 CCR 后距锁存边沿的
+                                     TIM1 ticks。 */
   uint32_t min_deadline_margin_ticks;  /* 同口径最小值；重配 PWM 时两项余量均清零。 */
   uint32_t overruns;      /* 累计：首个锁存故障为 OVERRUN 的次数。 */
   G431_Fault fault;       /* 锁存的首个故障；为 NONE 时，下列现场字段不表示当前故障。 */
@@ -124,21 +136,29 @@ void G431_IO_GetSnapshot(G431_Snapshot *sample);
 /* 重配载波、采样点与死区。已暂停时保持暂停，否则自动恢复采集。
    从前台调用，config 须非空，且板层已启动、输出关闭、未采集零偏；状态或时序不满足时返回 false。 */
 bool G431_IO_ConfigurePwm(const G431_PwmConfig *config);
+/* 读取此构建选定的 CCR 锁存边沿。 */
+G431_PwmLatchMode G431_IO_GetPwmLatchMode(void);
+/* 读取从采样捕获到 CCR 锁存边沿的 TIM2 ticks；采集配置前为 0。 */
+uint32_t G431_IO_GetPwmLatchOffsetTicks(void);
+/* 读取从采样捕获到独立提交截止点的 TIM2 ticks；采集配置前为 0。 */
+uint32_t G431_IO_GetPwmCutoffOffsetTicks(void);
 /* 设置 A/B 相模拟电压的向上越限阈值（ADC 码 1–4094），将 COMP1/COMP3 接入 TIM1 break。
    从前台在启动后且输出关闭时调用；码值越界、状态不符或正在重配时返回 false。
    阈值相同则不重配；重配时若发现比较器已越限，会关桥并尝试锁存 BREAK，仍返回 true。 */
 bool G431_IO_ConfigureBreak(uint16_t phase_a_counts, uint16_t phase_b_counts);
-/* 请求开桥。受理后的下一拍先采 A/B、读编码器并提交中性比较值，再由 TIM1 更新中断在谷底置 MOE。
+/* 请求开桥。受理后的下一拍先采 A/B、读编码器并提交中性比较值。确认锁存后，
+   在谷底置 MOE；峰顶锁存构建会再验证一拍中性采集。
    从快环钩子调用。要求已配置 break 且无阻塞原因，A/B 电流与编码器有效、样本
-   未满一拍。满足条件时返回 true 表示请求已受理，待谷底置 MOE；否则返回 false。 */
+   未满一拍。满足条件时返回 true 表示请求已受理，待谷底置 MOE；否则返回 false。
+ */
 bool G431_IO_EnableOutputs(void);
 /* 从前台查询首个开桥阻塞原因（静态字符串）；无阻塞返回 NULL。
    此查询不检查距上次采样的时间，不保证随后请求开桥成功。 */
 const char *G431_IO_OutputBlocker(void);
-/* 在本拍提交窗口内写三相 CCR 预装载值，由谷底更新统一生效。
-   从 G431_IO_OnSample 调用，传入本拍 cycle 和 0–1 的归一化占空比；比较值受 min_duty 限幅。
-   不在运行或待提交状态、拍号或捕获不符、参数无效时直接返回 false；
-   其余情况下发现 break 或窗口已过时，锁存对应故障并返回 false。 */
+/* 在本拍提交窗口内写三相 CCR 预装载值，由选定的更新边沿统一锁存。
+   从 G431_IO_OnSample 调用，传入本拍 cycle 和 0–1 的归一化占空比；比较值受
+   min_duty 限幅。 不在运行或待提交状态、拍号或捕获不符、参数无效时直接返回
+   false； 其余情况下发现 break 或窗口已过时，锁存对应故障并返回 false。 */
 bool G431_IO_CommitPwm(uint32_t cycle, float a, float b, float c);
 /* 立即关桥，取消待处理的开桥及故障注入请求；不改变已锁存的故障。
    可从前台、控制中断或致命异常处理器调用。 */
@@ -189,8 +209,14 @@ bool G431_IO_HandleAdcIrq(void);
 void G431_IO_HandleDeadlineIrq(void);
 /* 锁存 break 并保持关桥，直到显式清故障。由 TIM1_BRK_TIM15_IRQHandler 在优先级 0 调用。 */
 void G431_IO_HandleBreakIrq(void);
-/* 校验开桥谷底后置 MOE。由 TIM1_UP_TIM16_IRQHandler 在优先级 0 调用；只处理已使能的更新事件。 */
+/* 验证开桥前的 CCR 锁存。由 TIM1_UP_TIM16_IRQHandler 在优先级 0
+ * 调用；只处理已使能的更新事件。 */
 void G431_IO_HandleUpdateIrq(void);
+#if PHASECHORD_PWM_LATCH_NEXT_PEAK
+/* 在已验证的中性峰顶锁存之后，确认谷底并置 MOE。由 TIM2_IRQHandler 在优先级 0
+ * 调用。 */
+void G431_IO_HandleArmCompareIrq(void);
+#endif
 
 /* 在 ADC ISR 内调用的快环钩子，默认弱实现为空；样本可能无效。
    sample 为借用的板层快照，不得在返回后保留；优先级 0 中断仍可关桥并更新故障。

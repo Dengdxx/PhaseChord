@@ -64,6 +64,7 @@ Command Command_Parse(const char *line) {
       {"cal", COMMAND_CALIBRATE, 1, 0},
       {"inject", COMMAND_INJECT, 1, 0},
       {"table", COMMAND_TABLE, 1, 1},
+      {"timing", COMMAND_TIMING, 1, 0},
   };
   for (unsigned i = 0; i < sizeof(entries)/sizeof(entries[0]); ++i) {
     const struct Entry *e = &entries[i];
@@ -84,6 +85,10 @@ Command Command_Parse(const char *line) {
       }
       c.phase = (unsigned)(c.name[0] - 'a');
       c.gain_a_per_count = c.values[0];
+    }
+    if (e->kind == COMMAND_TIMING && strcmp(c.name, "status") &&
+        strcmp(c.name, "reset")) {
+      return (Command){0};
     }
     c.kind = e->kind;
     return c;

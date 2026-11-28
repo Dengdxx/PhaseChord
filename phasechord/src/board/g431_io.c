@@ -4,13 +4,14 @@
 
 #include "g431_io.h"
 
+#include <math.h>
+
 #include "adc.h"
+#include "control_profile.h"
 #include "critical.h"
 #include "measurement.h"
 #include "pwm_timing.h"
 #include "spi.h"
-
-#include <math.h>
 
 enum {
   /* 关桥时 C 相约每毫秒调度一次；后续采样检查到旧值已满 2 ms 时使其失效。 */
@@ -37,10 +38,13 @@ enum {
                       TIM_CCER_CC2NE | TIM_CCER_CC3E | TIM_CCER_CC3NE)
 
 typedef enum {
-  PWM_OFF,          /* MOE/AOE 已清，六路输出为低。 */
-  PWM_ARMED,        /* 已受理开桥请求，等下一拍采样后写入中性值。 */
-  PWM_WAIT_BOTTOM,  /* 中性值已提交，等谷底装载后由更新中断置 MOE。 */
-  PWM_ON,           /* 输出使能，每拍在截止点前提交三相占空比。 */
+  PWM_OFF,   /* MOE/AOE 已清，六路输出为低。 */
+  PWM_ARMED, /* 已受理开桥请求，等下一拍采样后写入中性值。 */
+#if PHASECHORD_PWM_LATCH_NEXT_PEAK
+  PWM_WAIT_PEAK, /* 首拍中性值已提交，等峰顶更新确认锁存。 */
+#endif
+  PWM_WAIT_BOTTOM, /* 等谷底安全置 MOE。 */
+  PWM_ON,          /* 输出使能，每拍在截止点前提交三相占空比。 */
 } PwmState;
 
 typedef enum {
@@ -66,6 +70,10 @@ static uint32_t spi_cr1;            /* 启动时的 SPI 配置，事务失败后
 static uint32_t spi_cr2;
 static uint32_t phase_c_divider;    /* 关桥时按此拍数间隔调度 C 相诊断，约 1 kHz。 */
 static uint32_t arm_bottom_tick;    /* 预装中性值后预期置 MOE 的谷底计数。 */
+#if PHASECHORD_PWM_LATCH_NEXT_PEAK
+static volatile bool
+    arm_neutral_ready; /* 峰顶之后的中性拍已提交，且快环钩子已返回。 */
+#endif
 static uint32_t fault_sample_cycle; /* 锁存时的采样拍号，不一定等于故障关联的预期拍号。 */
 static volatile uint32_t deadline_capture; /* 截止状态机预期的捕获时刻，由截止中断逐拍递推。 */
 static volatile uint32_t deadline_cycle;
@@ -90,6 +98,10 @@ static void StopOutputs(void)
   CLEAR_BIT(TIM1->BDTR, TIM_BDTR_MOE | TIM_BDTR_AOE);
   CLEAR_BIT(TIM1->DIER, TIM_DIER_UIE);
   CLEAR_BIT(TIM2->DIER, TIM_DIER_CC2IE);
+#if PHASECHORD_PWM_LATCH_NEXT_PEAK
+  CLEAR_BIT(TIM2->DIER, TIM_DIER_CC3IE);
+  TIM2->SR = ~TIM_SR_CC3IF;
+#endif
   pwm_state = PWM_OFF;
   snapshot.pwm_armed = false;
   snapshot.pwm_enabled = false;
@@ -137,7 +149,7 @@ static void ConfigureEncoderSelect(void)
   HAL_GPIO_Init(ENCODER_CS_GPIO_Port, &gpio);
 }
 
-/* 连写三个 CCR；调用方须保证三笔写完仍在同一谷底更新之前。 */
+/* 连写三个 CCR；调用方须保证三笔写完仍在同一锁存边沿之前。 */
 static void WriteCompares(uint32_t a, uint32_t b, uint32_t c)
 {
   TIM1->CCR1 = a;
@@ -147,13 +159,15 @@ static void WriteCompares(uint32_t a, uint32_t b, uint32_t c)
 
 static void PrepareCarrier(void)
 {
-  /* CEN=0 时先按边沿对齐配置：DIR 向上，CNT=0 的 UG 装载 ARR/CCR 与 RCR=1，
-     随后切到中心对齐模式 1，使之后每个更新事件都落在谷底（下计数结束）。 */
+  /* CEN=0 时先按边沿对齐配置。UG 在 DIR 向上、CNT=0 时装载 ARR/CCR 和 REP_CNT，
+     随后切到中心对齐模式 1。 */
   TIM1->CR1 = TIM_CR1_ARPE | TIM_CR1_URS;
   CLEAR_BIT(TIM1->CR1, TIM_CR1_DIR);
   TIM1->CNT = 0;
   TIM1->ARR = timing.arr;
-  TIM1->RCR = 1;
+  /* RM0440 §29.3.5：常规模式由 UG 装载 RCR=1，从谷底更新。峰顶模式先让
+     UG 装载 RCR=0，载波启动后才写入最终的 RCR=1。 */
+  TIM1->RCR = PHASECHORD_PWM_LATCH_NEXT_PEAK ? 0 : 1;
   TIM1->CCR4 = timing.sample;
   WriteCompares(timing.arr / 2, timing.arr / 2, timing.arr / 2);
   /* 三对 PWM 引脚已由 MX_TIM1_Init 切到 TIM1 复用；OSSI/OSSR 维持关桥时的低电平。 */
@@ -163,6 +177,20 @@ static void PrepareCarrier(void)
   TIM1->EGR = TIM_EGR_UG;
   SET_BIT(TIM1->CR1, TIM_CR1_CMS_0);
   TIM1->SR = ~TIM_SR_UIF;
+}
+
+static inline void StartCarrier(void) {
+#if PHASECHORD_PWM_LATCH_NEXT_PEAK
+  /* 首次溢出时 REP_CNT=0，触发更新并装载 RCR=1；之后每隔两次边沿在峰顶更新。
+     CEN 与 RCR 连写期间不能被中断拖过首次溢出。 */
+  const uint32_t primask = __get_PRIMASK();
+  __disable_irq();
+  SET_BIT(TIM1->CR1, TIM_CR1_CEN);
+  TIM1->RCR = 1;
+  __set_PRIMASK(primask);
+#else
+  SET_BIT(TIM1->CR1, TIM_CR1_CEN);
+#endif
 }
 
 static void UseTiming(const G431_PwmTiming *settings)
@@ -248,7 +276,7 @@ bool G431_IO_Start(void)
   started = true;
   SET_BIT(TIM1->DIER, TIM_DIER_BIE);
   /* 直接用寄存器启动：HAL_TIM_PWM_Start 会在高级定时器上置 MOE。 */
-  SET_BIT(TIM1->CR1, TIM_CR1_CEN);
+  StartCarrier();
   return true;
 }
 
@@ -400,12 +428,23 @@ static uint32_t DutyCompare(float duty, float arr, uint32_t low, uint32_t high)
   return compare;
 }
 
-/* TIM2 截止点和 TIM1 下计数的剩余时间都须容纳三次 CCR 写入，避免跨谷底而分拍生效。 */
+#if PHASECHORD_PWM_LATCH_NEXT_PEAK
+static inline uint32_t PeakSlack(void) {
+  const bool down = (TIM1->CR1 & TIM_CR1_DIR) != 0;
+  return G431_PwmPeakSlack(&timing, TIM1->CNT, down);
+}
+#endif
+
+/* TIM2 截止点和 TIM1 锁存边沿均须留足三次 CCR 写入，避免跨边沿而分拍生效。 */
 static bool CommitWindowOpen(void)
 {
   return G431_TickBefore(TIM2->CNT + G431_PWM_WRITE_GUARD_TICKS, TIM2->CCR2) &&
+#if PHASECHORD_PWM_LATCH_NEXT_PEAK
+         PeakSlack() > timing.edge_guard + G431_PWM_WRITE_GUARD_TICKS;
+#else
          (TIM1->CR1 & TIM_CR1_DIR) != 0 &&
          TIM1->CNT > timing.edge_guard + G431_PWM_WRITE_GUARD_TICKS;
+#endif
 }
 
 /* 提交与采样中断同在 SRAM 执行，降低 Flash 取指造成的截止抖动。 */
@@ -443,8 +482,13 @@ __RAM_FUNC __attribute__((noinline)) bool G431_IO_CommitPwm(uint32_t cycle, floa
     {
       /* 写入保护量按三次连续寄存器写入留出，不在三次写入之间插入其他操作。 */
       WriteCompares(compare_a, compare_b, compare_c);
+#if PHASECHORD_PWM_LATCH_NEXT_PEAK
+      const uint32_t slack = PeakSlack();
+#else
       const uint32_t slack = TIM1->CNT;
+#endif
       stage = COMMITTED;
+      CONTROL_PROFILE_MARK(CONTROL_PROFILE_PWM_COMMITTED);
       snapshot.deadline_margin_ticks = slack;
       if (snapshot.min_deadline_margin_ticks == 0 || slack < snapshot.min_deadline_margin_ticks)
       {
@@ -488,6 +532,46 @@ void G431_IO_HandleDeadlineIrq(void)
   }
 }
 
+/* 调用方已确认中性比较值锁存及谷底相位，且在优先级 0 或已屏蔽中断。 */
+static inline void EnableMainOutput(void) {
+  if ((TIM1->SR & BREAK_FLAGS) != 0 || BreakInputActive()) {
+    LatchFault(G431_FAULT_BREAK, deadline_cycle);
+    return;
+  }
+  SET_BIT(TIM1->BDTR, TIM_BDTR_MOE);
+  /* 置位后立即回读：break 输入可能恰好在写 MOE 的同一拍生效。 */
+  if ((TIM1->SR & BREAK_FLAGS) != 0 || (TIM1->BDTR & TIM_BDTR_MOE) == 0) {
+    LatchFault(G431_FAULT_BREAK, deadline_cycle);
+    return;
+  }
+  pwm_state = PWM_ON;
+  snapshot.pwm_enabled = true;
+  snapshot.pwm_armed = false;
+}
+
+#if PHASECHORD_PWM_LATCH_NEXT_PEAK
+void G431_IO_HandleArmCompareIrq(void) {
+  if ((TIM2->SR & TIM_SR_CC3IF) == 0 || (TIM2->DIER & TIM_DIER_CC3IE) == 0) {
+    return;
+  }
+  CLEAR_BIT(TIM2->DIER, TIM_DIER_CC3IE);
+  TIM2->SR = ~TIM_SR_CC3IF;
+  const uint32_t now = TIM2->CNT;
+  /* CC3 比期望谷底晚一份同步余量，避开相位边界。上一峰顶已锁存中性值，
+     且谷底前一拍的 ADC/SPI 已复核；这拍的独立截止点可以已经推进。 */
+  if (pwm_state != PWM_WAIT_BOTTOM || !arm_neutral_ready ||
+      !snapshot.current_tick_valid ||
+      !G431_CaptureMatches(snapshot.current_tick,
+                           arm_bottom_tick - timing.sample) ||
+      now - arm_bottom_tick > timing.arr / 4 ||
+      (TIM1->CR1 & TIM_CR1_DIR) != 0 || TIM1->CNT > timing.arr / 4) {
+    LatchFault(G431_FAULT_OVERRUN, deadline_cycle);
+    return;
+  }
+  EnableMainOutput();
+}
+#endif
+
 void G431_IO_HandleUpdateIrq(void)
 {
   if ((TIM1->SR & TIM_SR_UIF) == 0 || (TIM1->DIER & TIM_DIER_UIE) == 0)
@@ -500,6 +584,20 @@ void G431_IO_HandleUpdateIrq(void)
   /* UIE 只在开桥时临时打开；进入即关闭，运行期不再走这条路径。 */
   CLEAR_BIT(TIM1->DIER, TIM_DIER_UIE);
   TIM1->SR = ~TIM_SR_UIF;
+#if PHASECHORD_PWM_LATCH_NEXT_PEAK
+  if (pwm_state == PWM_WAIT_PEAK) {
+    const uint32_t now = TIM2->CNT;
+    const uint32_t peak = arm_bottom_tick - timing.arr;
+    if ((TIM1->CR1 & TIM_CR1_DIR) == 0 ||
+        (peak - now > G431_PWM_SYNC_GUARD_TICKS &&
+         now - peak > timing.arr / 4)) {
+      LatchFault(G431_FAULT_OVERRUN, deadline_cycle);
+    } else {
+      /* 不在峰顶置 MOE，下一次 ADC 孔径可能紧跟在峰顶之后。 */
+      pwm_state = PWM_WAIT_BOTTOM;
+    }
+  }
+#else
   if (pwm_state == PWM_WAIT_BOTTOM)
   {
     /* 确认 UIF 对应刚结束的下计数与预装载传输，而不是更早或更晚的一次更新。 */
@@ -511,26 +609,12 @@ void G431_IO_HandleUpdateIrq(void)
     {
       LatchFault(G431_FAULT_OVERRUN, deadline_cycle);
     }
-    else if ((TIM1->SR & BREAK_FLAGS) != 0 || BreakInputActive())
-    {
-      LatchFault(G431_FAULT_BREAK, deadline_cycle);
-    }
     else
     {
-      SET_BIT(TIM1->BDTR, TIM_BDTR_MOE);
-      /* 置位后立即回读：break 输入可能恰好在写 MOE 的同一拍生效。 */
-      if ((TIM1->SR & BREAK_FLAGS) != 0 || (TIM1->BDTR & TIM_BDTR_MOE) == 0)
-      {
-        LatchFault(G431_FAULT_BREAK, deadline_cycle);
-      }
-      else
-      {
-        pwm_state = PWM_ON;
-        snapshot.pwm_enabled = true;
-        snapshot.pwm_armed = false;
-      }
+      EnableMainOutput();
     }
   }
+#endif
   __set_PRIMASK(primask);
 }
 
@@ -792,10 +876,10 @@ static void AdcReady(bool pair_valid)
   __set_PRIMASK(primask);
 }
 
-/* 编码器完成后推进状态机：开桥等待期间预装中性值并等谷底，运行期进入 WAIT_COMMIT。
+/* 编码器完成后推进状态机：开桥等待期间预装中性值，运行期进入 WAIT_COMMIT。
    预装同样受提交窗口约束，写不完就按 OVERRUN 关桥。 */
-static void EncoderReady(void)
-{
+static bool EncoderReady(void) {
+  bool trailing_neutral = false;
   const uint32_t primask = __get_PRIMASK();
   __disable_irq();
   if (pwm_state != PWM_OFF && stage == WAIT_SPI)
@@ -806,29 +890,47 @@ static void EncoderReady(void)
       const G431_Fault fault = snapshot.encoder_spi_ok ? G431_FAULT_ENCODER : G431_FAULT_SPI;
       LatchFault(fault, deadline_cycle);
     }
+#if PHASECHORD_PWM_LATCH_NEXT_PEAK
+    else if (pwm_state != PWM_ON)
+#else
     else if (pwm_state == PWM_ARMED)
+#endif
     {
       if (CommitWindowOpen())
       {
         const uint32_t neutral = timing.arr / 2;
         WriteCompares(neutral, neutral, neutral);
-        arm_bottom_tick = snapshot.current_tick + timing.sample;
         stage = COMMITTED;
+#if PHASECHORD_PWM_LATCH_NEXT_PEAK
+        if (pwm_state == PWM_ARMED) {
+          arm_bottom_tick = G431_PwmMidpoint(&timing, snapshot.current_tick);
+          arm_neutral_ready = false;
+          pwm_state = PWM_WAIT_PEAK;
+          TIM2->CCR3 = arm_bottom_tick + G431_PWM_SYNC_GUARD_TICKS;
+          TIM2->SR = ~TIM_SR_CC3IF;
+          SET_BIT(TIM2->DIER, TIM_DIER_CC3IE);
+          TIM1->SR = ~TIM_SR_UIF;
+          SET_BIT(TIM1->DIER, TIM_DIER_UIE);
+        } else {
+          trailing_neutral = true;
+        }
+#else
+        arm_bottom_tick = snapshot.current_tick + timing.sample;
         pwm_state = PWM_WAIT_BOTTOM;
         TIM1->SR = ~TIM_SR_UIF;
         SET_BIT(TIM1->DIER, TIM_DIER_UIE);
+#endif
       }
       else
       {
         LatchFault(G431_FAULT_OVERRUN, deadline_cycle);
       }
-    }
-    else
-    {
+    } else {
       stage = WAIT_COMMIT;
     }
   }
   __set_PRIMASK(primask);
+  return trailing_neutral;
 }
 
 /* 注入结果 → 启动编码器首帧 → 捕获与发布 A/B → C 相诊断 → 编码器完成 →
@@ -868,6 +970,7 @@ __RAM_FUNC __attribute__((noinline)) bool G431_IO_HandleAdcIrq(void)
   const bool encoder_started = request != G431_INJECT_MISSING_SPI &&
                                StartEncoderRegister(0x8300, &encoder_tick);
   const uint32_t elapsed = ReadTriggerTick();
+  CONTROL_PROFILE_BEGIN(snapshot.cycle, start_cycles);
   const bool adc_ok = (flags_b & ADC_ISR_JEOS) != 0 &&
                       ((flags_a | flags_b) & ADC_ISR_JQOVF) == 0;
   snapshot.adc_errors += !adc_ok;
@@ -908,6 +1011,7 @@ __RAM_FUNC __attribute__((noinline)) bool G431_IO_HandleAdcIrq(void)
     /* 有 ADC 结果但没有本拍编码器完成；停在 WAIT_SPI，等截止中断记 SPI 故障。 */
     InvalidateEncoder();
     latest_usable = false;
+    CONTROL_PROFILE_FINISH();
     return true;
   }
 
@@ -915,15 +1019,25 @@ __RAM_FUNC __attribute__((noinline)) bool G431_IO_HandleAdcIrq(void)
   /* 连续性要求：两次触发相隔 3 拍或更久，即使编码器应答正常也不使用角度。 */
   snapshot.encoder_valid = snapshot.encoder_valid && elapsed < 3 * timing.period;
   latest_usable = fresh_pair && snapshot.encoder_valid;
-  EncoderReady();
+  CONTROL_PROFILE_MARK(CONTROL_PROFILE_SPI_READY);
+  const bool trailing_neutral = EncoderReady();
 
   if (request == G431_INJECT_OVERRUN)
   {
-    /* 在优先级 1 内拖到本拍谷底；更早的优先级 0 截止中断抢占并锁存 OVERRUN。 */
-    WaitTicks(snapshot.current_tick, timing.sample);
+    /* 拖到本拍锁存边沿，使独立的优先级 0 截止中断抢占并锁存 OVERRUN。 */
+    WaitTicks(snapshot.current_tick, timing.latch_offset);
   }
 
   G431_IO_OnSample(&snapshot);
+#if PHASECHORD_PWM_LATCH_NEXT_PEAK
+  /* CC3 不能让当前中性拍的钩子看见 MOE 已开，否则它会尝试重复提交。 */
+  if (trailing_neutral) {
+    arm_neutral_ready = true;
+  }
+#else
+  (void)trailing_neutral;
+#endif
+  CONTROL_PROFILE_FINISH();
   snapshot.isr_cycles = DWT->CYCCNT - start_cycles;
   if (snapshot.isr_cycles > snapshot.max_isr_cycles)
   {
@@ -968,6 +1082,10 @@ bool G431_IO_Pause(void)
     HAL_NVIC_DisableIRQ(ADC1_2_IRQn);
     CLEAR_BIT(TIM1->CR1, TIM_CR1_CEN);
     CLEAR_BIT(TIM2->DIER, TIM_DIER_CC2IE);
+#if PHASECHORD_PWM_LATCH_NEXT_PEAK
+    CLEAR_BIT(TIM2->DIER, TIM_DIER_CC3IE);
+    TIM2->SR = ~TIM_SR_CC3IF;
+#endif
     InvalidateMeasurements();
   }
   G431_ControlUnlock(previous);
@@ -990,7 +1108,11 @@ bool G431_IO_Resume(void)
   WaitTicks(TIM2->CNT, ADC_DRAIN_TICKS);
   ADC1->ISR = ADC_INJECTED_FLAGS | ADC_REGULAR_FLAGS;
   ADC2->ISR = ADC_INJECTED_FLAGS;
+#if PHASECHORD_PWM_LATCH_NEXT_PEAK
+  TIM2->SR = ~(TIM_SR_CC1IF | TIM_SR_CC1OF | TIM_SR_CC2IF | TIM_SR_CC3IF);
+#else
   TIM2->SR = ~(TIM_SR_CC1IF | TIM_SR_CC1OF | TIM_SR_CC2IF);
+#endif
   HAL_NVIC_ClearPendingIRQ(ADC1_2_IRQn);
   last_irq_tick = TIM2->CNT;
   discard_injected = true;
@@ -998,7 +1120,7 @@ bool G431_IO_Resume(void)
   regular_pending = false;
   paused = false;
   HAL_NVIC_EnableIRQ(ADC1_2_IRQn);
-  SET_BIT(TIM1->CR1, TIM_CR1_CEN);
+  StartCarrier();
   return true;
 }
 
@@ -1019,6 +1141,14 @@ bool G431_IO_ConfigurePwm(const G431_PwmConfig *config)
   UseTiming(&settings);
   return was_paused || G431_IO_Resume();
 }
+
+G431_PwmLatchMode G431_IO_GetPwmLatchMode(void) {
+  return G431_PwmBuildLatchMode();
+}
+
+uint32_t G431_IO_GetPwmLatchOffsetTicks(void) { return timing.latch_offset; }
+
+uint32_t G431_IO_GetPwmCutoffOffsetTicks(void) { return timing.cutoff_offset; }
 
 bool G431_IO_Poll(bool zero_requested)
 {

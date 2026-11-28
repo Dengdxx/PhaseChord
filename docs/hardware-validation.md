@@ -9,6 +9,8 @@
 
 ## 按目的选择任务
 
+Issue 16 的 Release/LTO 余量对照、峰值锁存首拍检查与分段计时查询按[快环提交余量](fast-loop-experiments.md#上板顺序)执行；该试验不替代下述板型及保护验收。
+
 [共用任务目录](../desktop/assets/hardware_guide/tasks.json)定义单板、板型和算法任务，任务引用独立测量场景，不在 GUI 和 CLI 各维护一套接线或判据。目录加载器检查稳定 ID、依赖、PCB 身份、元件/引脚/焊盘/网络引用和参考端限制。[目录校验](../desktop/src/hardware_guide/guide_catalog.cpp)、[会话与证据](../desktop/src/hardware_guide/guide_session.cpp)
 
 | 目的 | 顺序或前提 | 结论边界 |

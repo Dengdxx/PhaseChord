@@ -7,6 +7,9 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <limits>
+
+#include "board/control_profile.h"
 
 namespace phasechord {
 namespace {
@@ -201,7 +204,13 @@ void AxisController::Position::Advance(float turns) {
 }
 // 返回 this - other，单位为圈；整圈部分先做整数差，避免大位置处的 float 精度损失。
 float AxisController::Position::Difference(const Position& other) const {
-  return static_cast<float>(whole - other.whole) + (fraction - other.fraction);
+  const auto delta = whole - other.whole;
+  const bool fits_int32 = delta >= std::numeric_limits<std::int32_t>::min() &&
+                          delta <= std::numeric_limits<std::int32_t>::max();
+  const float whole_turns =
+      fits_int32 ? static_cast<float>(static_cast<std::int32_t>(delta))
+                 : static_cast<float>(delta);
+  return whole_turns + (fraction - other.fraction);
 }
 // 把估计器结果转成用于轨迹运算的 Position；调用前需确认 position.valid。
 AxisController::Position AxisController::MeasuredPosition() const {
@@ -526,6 +535,7 @@ AxisOutput AxisController::Step(const G431_Snapshot& s, SinCosFunction sincos) {
   const uint32_t angle_tick = s.encoder_tick - angle_delay_ticks_;
   estimator_.update(s.encoder_raw, angle_tick, s.encoder_valid && Fresh(s));
   status_.position = estimator_.estimate();
+  CONTROL_PROFILE_MARK(CONTROL_PROFILE_ESTIMATOR_DONE);
   // 位置从有效变为无效即计一次连续性丢失；单圈传感器无法恢复丢失的圈数。
   if (was_valid && !status_.position.valid) { ++status_.continuity_losses; }
   // 位置失效时机械参考随之失效，软行程必须重新 reference。
@@ -587,10 +597,13 @@ AxisOutput AxisController::StepCalibration(const G431_Snapshot& s,
       calibration_.kind() == CalibrationKind::kResistance ||
       calibration_.kind() == CalibrationKind::kInductance;
   if (electrical_measurement) {
-    // R/L 辨识按谷底前后时长加权两组占空比，估算采样间的平均 α 电压。
-    const float before_bottom = static_cast<float>(s.pwm_tick - s.current_tick - s.pwm_period_ticks / 2U);
-    const float old_weight = before_bottom / static_cast<float>(s.pwm_period_ticks);
-    input.applied_alpha_v = previous_alpha_v_ * old_weight + last_alpha_v_ * (1.0f - old_weight);
+    // R/L 辨识按锁存边沿前后时长加权两组占空比，估算采样间的平均 α 电压。
+    const float latch_offset = static_cast<float>(s.pwm_tick - s.current_tick -
+                                                  s.pwm_period_ticks / 2U);
+    const float old_weight =
+        latch_offset / static_cast<float>(s.pwm_period_ticks);
+    input.applied_alpha_v =
+        previous_alpha_v_ * old_weight + last_alpha_v_ * (1.0f - old_weight);
     input.applied_voltage_valid = true;
   }
   input.encoder_raw = s.encoder_raw;
@@ -676,12 +689,23 @@ AxisOutput AxisController::StepCalibration(const G431_Snapshot& s,
   if (SoftTravelEnabled() || config_.soft_velocity_turns_s > 0.0f) {
     UpdateCurrentLimits();
   }
+#if PHASECHORD_DEFER_POSITION_OUTER
+  // 跟随保护仍在原有外环节拍、提交前检查当前已发布的参考。规划只在提交成功后推进。
+  if (status_.state == AxisState::kPosition &&
+      outer_phase_ + dt >= Servo::kPositionPeriodS &&
+      FollowingError(outer_elapsed_ + dt)) {
+    Trip(AxisFault::kFollowingError, s);
+    out.disable = true;
+    return out;
+  }
+#else
   if ((status_.state == AxisState::kPosition ||
        status_.state == AxisState::kCalibration) &&
       !StepPositionOuter(s, dt)) {
     out.disable = true;
     return out;
   }
+#endif
   // 闭环驱动中叠加齿槽补偿，校准与停机斜坡期间除外。
   const float cogging = config_.cogging_enabled && status_.state != AxisState::kCalibration &&
     status_.state != AxisState::kStopping ?
@@ -690,10 +714,37 @@ AxisOutput AxisController::StepCalibration(const G431_Snapshot& s,
   status_.current = servo_.StepCurrent({s.phase[0].amps, s.phase[1].amps, sample_angle,
     pwm_angle, config_.bus_voltage_v, iq_target_, cogging,
     status_.position.velocity_turns_s * config_.pole_pairs * kTwoPi}, dt);
+  CONTROL_PROFILE_MARK(CONTROL_PROFILE_CURRENT_DONE);
   if (!status_.current.valid) { Trip(AxisFault::kControl, s); out.disable = true; return out; }
   out.commit = true;
+#if PHASECHORD_DEFER_POSITION_OUTER
+  // 能走到此处的校准只有使用位置伺服的齿槽校准。
+  out.advance_position_outer = status_.state == AxisState::kPosition ||
+                               status_.state == AxisState::kCalibration;
+#endif
   out.duty_a = status_.current.duty_a; out.duty_b = status_.current.duty_b; out.duty_c = status_.current.duty_c;
   return out;
+}
+
+bool AxisController::AdvanceAfterPwmCommit(const G431_Snapshot& s,
+                                           G431_Fault board_fault) {
+#if PHASECHORD_DEFER_POSITION_OUTER
+  if (status_.state == AxisState::kPosition ||
+      (status_.state == AxisState::kCalibration &&
+       calibration_.kind() == CalibrationKind::kCogging)) {
+    if (board_fault != G431_FAULT_NONE) {
+      Trip(AxisFault::kBoard, s);
+      return false;
+    }
+    if (s.pwm_enabled) {
+      return StepPositionOuter(s, s.pwm_dt);
+    }
+  }
+#else
+  (void)s;
+  (void)board_fault;
+#endif
+  return true;
 }
 
 // 将外环保持在独立栈帧，避免纯电流模式为位置计算占用寄存器和栈。
@@ -712,11 +763,13 @@ bool AxisController::StepPositionOuter(const G431_Snapshot& s, float dt) {
     if (position && TrajectoryEnabled()) {
       UpdateReference(outer_elapsed_);
     }
+#if !PHASECHORD_DEFER_POSITION_OUTER
     // 跟随误差保护只用于位置模式，超时即锁存停机。
     if (position && FollowingError(outer_elapsed_)) {
       Trip(AxisFault::kFollowingError, s);
       return false;
     }
+#endif
     if (!servo_.StepOuter(
             {MeasuredPosition().Difference(target_),
              status_.position.velocity_turns_s,
@@ -729,6 +782,9 @@ bool AxisController::StepPositionOuter(const G431_Snapshot& s, float dt) {
     // 外环用实际间隔积分，调度相位保留余数以维持平均 1 kHz。
     outer_elapsed_ = 0.0f;
     outer_phase_ -= Servo::kPositionPeriodS;
+#if PHASECHORD_DEFER_POSITION_OUTER
+    CONTROL_PROFILE_MARK(CONTROL_PROFILE_OUTER_DONE);
+#endif
   }
   return true;
 }

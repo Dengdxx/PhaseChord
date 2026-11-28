@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "board/control_profile.h"
 #include "board/critical.h"
 #include "communication/can.h"
 #include "communication/can_protocol.h"
@@ -19,6 +20,13 @@
 #include "motor/axis_controller.hpp"
 #include "motor/axis_observation.hpp"
 #include "tim.h"
+
+#ifndef PHASECHORD_CORDIC_BLOCKING_READ
+#define PHASECHORD_CORDIC_BLOCKING_READ 0
+#endif
+#ifndef PHASECHORD_CORDIC_PRECISION_CYCLES
+#define PHASECHORD_CORDIC_PRECISION_CYCLES 6
+#endif
 
 namespace {
 phasechord::AxisConfig config;
@@ -34,11 +42,16 @@ const phasechord::ConfigFlashIo flash{nullptr, ConfigFlash_Read, ConfigFlash_Era
   // 估计器的电角度已归一化到 [0, 2π)，减一次 2π 即可折回 [-π, π)。
   if (radians >= pi) { radians -= 2.0f * pi; }
   CORDIC->WDATA = static_cast<uint32_t>(static_cast<int32_t>(radians * (2147483648.0f / pi)));
+#if PHASECHORD_CORDIC_BLOCKING_READ
+  // 实验模式（RM0440
+  // §17.3.6）：结果寄存器读取会阻塞总线，此路径没有软件超时，可能延迟保护中断。
+#else
   const uint32_t start = TIM2->CNT;
   // 超过 100 个 TIM2 计数（约 0.6 µs）时返回 NaN；电流环会拒绝非有限的角度结果。
   while ((CORDIC->CSR & CORDIC_CSR_RRDY) == 0) {
     if (TIM2->CNT - start > 100) { return {NAN,NAN}; }
   }
+#endif
   const int32_t cosine = static_cast<int32_t>(CORDIC->RDATA);
   const int32_t sine = static_cast<int32_t>(CORDIC->RDATA);
   return {sine * (1.0f / 2147483648.0f), cosine * (1.0f / 2147483648.0f)};
@@ -267,6 +280,12 @@ extern "C" __RAM_FUNC __attribute__((noinline)) void G431_IO_OnSample(const G431
                 *sample);
       G431_IO_DisableOutputs();
     }
+#if PHASECHORD_DEFER_POSITION_OUTER
+    else if (output.advance_position_outer &&
+             !axis.AdvanceAfterPwmCommit(*sample, G431_IO_GetFault())) {
+      G431_IO_DisableOutputs();
+    }
+#endif
   }
   if (calibrating) {
     axis.UpdateCalibrationProgress();
@@ -325,17 +344,62 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
           "turns motion torque_ff Nm iq move velocity stop estop clear ping "
           "pwm a b c ms cal status|r|l|commutation|encoder|cogging inject "
           "adc|spi|overrun|break "
-          "table encoder|cogging n\"}\n");
+          "table encoder|cogging n timing status|reset\"}\n");
       return;
     case COMMAND_INFO: {
       const auto* uid = reinterpret_cast<volatile const uint32_t*>(UID_BASE);
-      const phasechord::AxisInfo info{DBGMCU->IDCODE,
-                                      SystemCoreClock,
-                                      G431_TIM2_HZ,
-                                      {uid[0], uid[1], uid[2]}};
+      phasechord::AxisInfo info{DBGMCU->IDCODE,
+                                SystemCoreClock,
+                                G431_TIM2_HZ,
+                                {uid[0], uid[1], uid[2]}};
+      info.pwm_latch_next_peak =
+          G431_IO_GetPwmLatchMode() == G431_PWM_LATCH_NEXT_PEAK;
+      info.defer_position_outer = PHASECHORD_DEFER_POSITION_OUTER;
+      info.cache_modulation = PHASECHORD_CACHE_MODULATION;
+      info.cordic_blocking_read = PHASECHORD_CORDIC_BLOCKING_READ;
+      info.cordic_precision_cycles = PHASECHORD_CORDIC_PRECISION_CYCLES;
+      info.control_profile = PHASECHORD_CONTROL_PROFILE;
+      // 应用配置失败时不把 RAM 中待应用的参数当作运行时序。
+      if (started && !config_error) {
+        info.pwm_latch_offset_ticks = G431_IO_GetPwmLatchOffsetTicks();
+        info.pwm_cutoff_offset_ticks = G431_IO_GetPwmCutoffOffsetTicks();
+      }
       (void)phasechord::FormatAxisInfoReply(info, reply, capacity);
       return;
     }
+    case COMMAND_TIMING:
+      if (!std::strcmp(c.name, "status")) {
+#if PHASECHORD_CONTROL_PROFILE
+        ControlProfile_Snapshot stats;
+        const uint32_t mask = G431_ControlLock();
+        ControlProfile_GetSnapshot(&stats);
+        G431_ControlUnlock(mask);
+        (void)phasechord::FormatTimingStatusReply(&stats, reply, capacity);
+#else
+        (void)phasechord::FormatTimingStatusReply(nullptr, reply, capacity);
+#endif
+        return;
+      }
+#if PHASECHORD_CONTROL_PROFILE
+      {
+        const uint32_t mask = G431_ControlLock();
+        if (axis.idle()) {
+          G431_Snapshot sample;
+          G431_IO_GetSnapshot(&sample);
+          if (!sample.pwm_enabled && !sample.pwm_armed) {
+            ControlProfile_Reset();
+            ok = true;
+          }
+        }
+        G431_ControlUnlock(mask);
+        if (!ok) {
+          blocker = "requires_idle_pwm_off";
+        }
+      }
+#else
+      blocker = "timing_disabled";
+#endif
+      break;
     case COMMAND_READY:
       // 查询前置条件，不检查具体 PWM 参数，也不是台架或实板安全批准。
       if (!std::strcmp(c.name, "pwm")) {

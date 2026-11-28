@@ -9,6 +9,10 @@
 #include "motor/calibration.hpp"
 #include "motor/servo.hpp"
 
+#ifndef PHASECHORD_DEFER_POSITION_OUTER
+#define PHASECHORD_DEFER_POSITION_OUTER 1
+#endif
+
 namespace phasechord {
 
 // 轴运行状态。kIdle 保持关桥，kPwmTest 直接输出占空比，kCurrent、kPosition 为闭环。
@@ -45,6 +49,7 @@ struct AxisOutput {
   bool enable = false;
   bool disable = false;
   bool commit = false;
+  bool advance_position_outer = false;  // 本拍提交成功后推进位置外环。
   float duty_a = 0.5f, duty_b = 0.5f, duty_c = 0.5f;  // commit 时的 A/B/C 占空比。
 };
 struct AxisStatus {
@@ -62,7 +67,8 @@ struct AxisStatus {
   float referenced_position_turns = 0.0f;  // 参考坐标系中的机械位置（圈）；无效时为 0。
   float reference_velocity_turns_s = 0.0f;  // 规划机械速度（圈/s）。
   float reference_acceleration_turns_s2 = 0.0f;  // 规划机械加速度（圈/s²）。
-  // 跟随误差 = 实测 − 规划，只在位置模式进入外环节拍时更新。
+  // 位置模式的外环节拍更新跟随误差：实测减规划。
+  // 后置外环使用提交前已发布的参考。
   float following_position_error_turns = 0.0f;  // 机械圈。
   float following_velocity_error_turns_s = 0.0f;  // 机械圈/s。
 };
@@ -85,8 +91,13 @@ class AxisController {
   const char* ReadyBlocker(const AxisRequest& request, const G431_Snapshot& sample) const;
   // 推进一拍控制。固件在 ADC ISR 中用本拍快照调用；sincos 须为有效的函数指针。
   // 调用方须执行返回的板层动作。控制失败时锁存故障并返回关桥动作；板层开桥或提交失败时，
-  // 调用方须调用 Trip 并立即关桥。
+  // 调用方须调用 Trip 并立即关桥。需要推进外环时，提交成功后再调用
+  // AdvanceAfterPwmCommit。
   AxisOutput Step(const G431_Snapshot& sample, SinCosFunction sincos = SoftwareSinCos);
+  // 成功提交且要求后置外环时，用本拍快照调用一次，生成下一拍目标。
+  // board_fault 为提交后读回的板层故障；失败时锁存故障，调用方须立即关桥。
+  bool AdvanceAfterPwmCommit(const G431_Snapshot& sample,
+                             G431_Fault board_fault);
   // 在执行本拍输出动作后更新校准显示进度，避免统计占用 PWM 提交窗口。
   void UpdateCalibrationProgress();
   // 进入 kFault，保留首个故障码及其采样现场，并取消运行中的校准。
@@ -108,6 +119,7 @@ class AxisController {
   bool idle() const { return status_.state == AxisState::kIdle; }
   bool calibration_pending() const { return calibration_pending_; }  // 结果已出但尚未写回配置。
  private:
+  friend struct AxisControllerTestAccess;
   // 多圈位置。整圈与分数圈分开保存，并累计 float 加法的舍入，避免慢速时增量被吞掉。
   struct Position {
     int64_t whole = 0;

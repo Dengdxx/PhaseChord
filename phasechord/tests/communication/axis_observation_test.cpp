@@ -97,7 +97,14 @@ void TestInfo() {
                   "hz\":4294967295,") != std::string::npos);
   Check(json.find("\"board_uid\":\"ffffffffffffffffffffffff\"") !=
         std::string::npos);
+#if PHASECHORD_CONTROL_PROFILE
+  Check(json.find("\"build_type\":\"Debug-diagnostic\"") != std::string::npos);
+#else
   Check(json.find("\"build_type\":\"Debug\"") != std::string::npos);
+#endif
+  Check(json.find(
+            "\"pwm_latch_mode\":\"same_valley\",\"pwm_latch_offset_ticks\":0,"
+            "\"pwm_cutoff_offset_ticks\":0,") != std::string::npos);
   Check(json.find("\"ready_pwm\":1}\n") != std::string::npos);
   const std::string key = "\"build_revision\":\"";
   const auto begin = json.find(key);
@@ -112,9 +119,25 @@ void TestInfo() {
                     170000000,
                     G431_TIM2_HZ,
                     {0x01234567, 0x89abcdef, 0x00000001}};
+  distinct.pwm_latch_next_peak = true;
+  distinct.pwm_latch_offset_ticks = 8075;
+  distinct.pwm_cutoff_offset_ticks = 7719;
+  distinct.defer_position_outer = true;
+  distinct.cordic_blocking_read = true;
+  distinct.cordic_precision_cycles = 5;
+  distinct.control_profile = true;
   Check(FormatAxisInfoReply(distinct, reply, sizeof(reply)));
   Check(std::strstr(reply, "\"board_uid\":\"0123456789abcdef00000001\"") !=
         nullptr);
+  Check(std::strstr(
+            reply,
+            "\"pwm_latch_mode\":\"next_peak\",\"pwm_latch_offset_ticks\":8075,"
+            "\"pwm_cutoff_offset_ticks\":7719,") != nullptr);
+  Check(
+      std::strstr(reply,
+                  "\"defer_position_outer\":true,\"cache_modulation\":false,"
+                  "\"cordic_blocking_read\":true,\"cordic_precision_cycles\":5,"
+                  "\"control_profile\":true,") != nullptr);
   std::printf("info max reply bytes=%zu (including newline, excluding NUL)\n",
               json.size());
 }
@@ -196,6 +219,28 @@ void TestCalibrationStatus() {
     }
   }
 }
+
+void TestTimingStatus() {
+  char reply[kConsoleReplyCapacity];
+  Check(FormatTimingStatusReply(nullptr, reply, sizeof(reply)));
+  Check(std::string(reply) == "{\"ok\":true,\"enabled\":false}\n");
+
+  const ControlProfile_Snapshot stats{
+      4294967295u, 13, 7, 72, 127, {0, 25, 11, 22, 12, 43, 6}, 70, 119};
+  Check(FormatTimingStatusReply(&stats, reply, sizeof(reply)));
+  const std::string json(reply);
+  Check(json ==
+        "{\"ok\":true,\"enabled\":true,\"frames\":4294967295,\"current_"
+        "frames\":13,"
+        "\"discarded_frames\":7,\"last_cycle\":72,\"last_valid_mask\":127,"
+        "\"max_segment_cycles\":[0,25,11,22,12,43,6],"
+        "\"max_to_pwm_cycles\":70,\"max_irq_cycles\":119}\n");
+  std::memset(reply, '#', sizeof(reply));
+  Check(!FormatTimingStatusReply(&stats, reply, json.size()));
+  Check(reply[0] == '\0' && reply[json.size()] == '#');
+  Check(FormatTimingStatusReply(&stats, reply, json.size() + 1));
+  Check(std::string(reply) == json);
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -208,6 +253,7 @@ int main(int argc, char** argv) {
     TestInfo();
     TestCapacity();
     TestCalibrationStatus();
+    TestTimingStatus();
   } else if (!std::strcmp(name, "info")) {
     TestInfo();
   } else if (!std::strcmp(name, "capacity")) {

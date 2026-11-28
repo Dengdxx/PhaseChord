@@ -41,6 +41,8 @@ python phasechord/tools/check_fast_loop.py phasechord/build/Release/phasechord.e
 
 ### 烧录和调试板卡
 
+快环的外环后置、分段计时、下一峰值锁存及 CORDIC 对照使用独立 CMake 选项和构建目录，见[快环实验构建](fast-loop-experiments.md#构建对照)。默认保留 Full LTO、同一谷底锁存和 CORDIC 轮询超时。
+
 准备 OpenOCD 和 ST-LINK 探针，使用 SWD 连接目标板。烧录和调试前切断功率级供电，按台架接线要求给逻辑部分供电。烧录脚本和 VS Code 共用同一份 [OpenOCD 配置](../phasechord/tools/openocd.cfg)。
 
 常规上板烧录 Release ELF 并校验、复位板卡。省略路径时，脚本先使用显式设置的 `ELF` 环境变量，否则选择 `phasechord/build/Release/phasechord.elf`；OpenOCD 从 `OPENOCD` 或 `PATH` 查找。
@@ -101,7 +103,9 @@ Windows 将用户设置保存在 `HKEY_CURRENT_USER\Software\PhaseChord\Workbenc
 
 Qt SDK 下载遇到传输超时时最多重试两次，下载成功并通过 SHA256 校验后才解包。其他下载错误、重试耗尽或校验不符会立即终止配置，不写入 SDK 完成标记。若旧版本的失败配置留下不完整缓存，清理所用构建目录内的 `_deps/qt-6.12.0/` 自动下载缓存，再用 `--fresh` 重新配置；不要删除自行指定的 Qt 安装目录。
 
-在 Windows 的 x64 开发者 PowerShell 中运行以下命令。MSVC 的 `/utf-8` 控制源码字符集，不能保证诊断输出编码；仅安装中文语言资源时，`VSLANG=1033` 也不能保证英文输出。CMake 现在经同一 Python 入口重探测 `/showIncludes` 前缀，并把该入口写入 Ninja 编译规则。它统一控制台编码，支持无控制台的 CI，直接运行 Ninja 也会使用相同编码；静态 Qt 子构建沿用同一入口。[MSVC 环境](../desktop/cmake/MsvcEnvironment.cmake)、[执行入口](../desktop/tools/msvc-env.py)
+在 Windows 的 x64 开发者 PowerShell 中运行以下命令。MSVC 的 `/utf-8` 控制源码字符集，不能保证诊断输出编码；仅安装中文语言资源时，`VSLANG=1033` 也不能保证英文输出。CMake 现在经同一 Python 入口重探测 `/showIncludes` 前缀，并把该入口写入 Ninja 编译规则。该入口统一编译子进程的控制台编码，直接运行 Ninja 也会使用相同编码；静态 Qt 子构建沿用同一入口。[MSVC 环境](../desktop/cmake/MsvcEnvironment.cmake)、[执行入口](../desktop/tools/msvc-env.py)
+
+Windows 无控制台的 CI 或后台配置还须由该入口启动 CMake，例如在 `desktop/` 中运行 `python tools/msvc-env.py cmake --preset "Desktop Debug"`。CMake 按自身控制台编码写入 Ninja 的依赖前缀，仅包装后续编译不能修正配置时的编码。已有控制台的 x64 开发者 PowerShell 按以下命令运行即可。
 
 曾漏记依赖的 Debug 或 Release 目录须在对应配置命令加 `--fresh` 并完整构建，不能沿用零依赖对象。Linux 可以使用相同的 preset，在 shell 中用 `cd desktop` 和 `cd ..` 切换目录。
 

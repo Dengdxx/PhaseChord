@@ -8,12 +8,12 @@
 #include "g431_io.h"
 
 enum {
-  /* 截止点到谷底额外预留的同步余量（TIM2 ticks）。G431_CaptureMatches 取一半，
-     用于比较实测与预期的捕获时刻或周期。 */
+  /* 截止点到锁存边沿额外预留的同步余量（TIM2 ticks）。G431_CaptureMatches
+     取一半， 用于比较实测与预期的捕获时刻或周期。 */
   G431_PWM_SYNC_GUARD_TICKS = 16,
   /* 截止点前为写三相 CCR 预留的固定预算（TIM2 ticks）。 */
   G431_PWM_WRITE_GUARD_TICKS = 48,
-  /* deadline_margin_ns 请求值下限；实际截止点距谷底另加同步容差。 */
+  /* deadline_margin_ns 请求值下限；实际截止点距锁存边沿另加同步容差。 */
   G431_PWM_MIN_MARGIN_NS = 500,
   /* tDTS=1/170 MHz 时 DTG 编码的上限：1008 tDTS ≈ 5929 ns。 */
   G431_PWM_MAX_DEADTIME_NS = 5929,
@@ -34,8 +34,10 @@ enum {
   /* 采集预算：触发 + 转换 + 两次编码器事务（CS 建立、帧、保持）+ 帧间高电平，
      再加 128 ticks 固定余量，覆盖中断入口、外设访问与记账。这是配置下限，
      实际采集与提交由 TIM2 截止检查判定。 */
-  G431_PWM_ACQUISITION_TICKS = G431_ADC_TRIGGER_TICKS + G431_ADC_CONVERSION_TICKS +
-      2 * (G431_ENCODER_CS_SETUP_TICKS + G431_ENCODER_FRAME_TICKS + G431_ENCODER_CS_HOLD_TICKS) +
+  G431_PWM_ACQUISITION_TICKS = G431_ADC_TRIGGER_TICKS +
+      G431_ADC_CONVERSION_TICKS +
+      2 * (G431_ENCODER_CS_SETUP_TICKS + G431_ENCODER_FRAME_TICKS +
+           G431_ENCODER_CS_HOLD_TICKS) +
       G431_ENCODER_CS_HIGH_TICKS + 128,
 };
 
@@ -44,7 +46,8 @@ typedef struct {
   uint32_t period;          /* 完整 PWM 周期 = 2×arr（TIM2 ticks）。 */
   uint32_t sample;          /* 采样比较值 CCR4，等于下计数触发时距谷底的 tick 数。 */
   uint32_t cutoff_offset;   /* 采样捕获到提交截止点的 TIM2 ticks。 */
-  uint32_t edge_guard;      /* 提交截止点到同拍谷底的保护量（TIM2 ticks）。 */
+  uint32_t latch_offset;    /* 采样捕获到 CCR 锁存边沿的 TIM2 ticks。 */
+  uint32_t edge_guard;      /* 提交截止点到锁存边沿的保护量（TIM2 ticks）。 */
   uint32_t duty_min;        /* 最小占空比对应的比较值，向上取整。 */
   uint32_t deadtime_code;   /* 可直接写入 TIM1_BDTR.DTG 的编码。 */
 } G431_PwmTiming;
@@ -58,8 +61,9 @@ static inline uint32_t G431_PwmTicksFromNs(uint32_t ns)
 /* 由 config 推导 TIM1/TIM2 时序，写入调用方提供的 t。配置超出范围，或采集、
    提交、死区和采样窗预算无法同时满足时返回 false，此时 t 可能只填了一部分。
    实际运行余量由 TIM2 截止检查和 ISR 统计确认。 */
-static inline bool G431_PwmMakeTiming(const G431_PwmConfig *config, G431_PwmTiming *t)
-{
+static inline bool G431_PwmMakeTimingForMode(const G431_PwmConfig* config,
+                                             G431_PwmLatchMode mode,
+                                             G431_PwmTiming* t) {
   if ((config->pwm_hz != 20000 && config->pwm_hz != 30000 && config->pwm_hz != 40000) ||
       config->deadtime_ns == 0 || config->deadtime_ns > G431_PWM_MAX_DEADTIME_NS ||
       config->deadline_margin_ns < G431_PWM_MIN_MARGIN_NS || config->deadline_margin_ns >= 25000 ||
@@ -77,12 +81,13 @@ static inline bool G431_PwmMakeTiming(const G431_PwmConfig *config, G431_PwmTimi
   const uint32_t deadtime = G431_PwmTicksFromNs(config->deadtime_ns);
   /* 计算截止点时额外扣除同步容差，以吸收 TIM1 触发到 TIM2 捕获的误差。 */
   t->edge_guard = margin + G431_PWM_SYNC_GUARD_TICKS;
-  /* 采样后到截止点只有 sample - edge_guard ticks，必须容纳整个采集与寄存器写入。 */
-  if (t->sample <= t->edge_guard + G431_PWM_WRITE_GUARD_TICKS + G431_PWM_ACQUISITION_TICKS)
-  {
+  /* 下数到谷底需 sample ticks，下一峰顶还需完整的上数半周期。 */
+  t->latch_offset = t->sample + (mode == G431_PWM_LATCH_NEXT_PEAK ? t->arr : 0);
+  if (t->latch_offset <=
+      t->edge_guard + G431_PWM_WRITE_GUARD_TICKS + G431_PWM_ACQUISITION_TICKS) {
     return false;
   }
-  t->cutoff_offset = t->sample - t->edge_guard;
+  t->cutoff_offset = t->latch_offset - t->edge_guard;
   const float duty_ticks = config->min_duty * (float)t->arr;
   t->duty_min = (uint32_t)duty_ticks;
   t->duty_min += (float)t->duty_min < duty_ticks;
@@ -116,6 +121,26 @@ static inline bool G431_PwmMakeTiming(const G431_PwmConfig *config, G431_PwmTimi
          t->sample > t->arr - t->duty_min + encoded_ticks + aperture_ticks;
 }
 
+static inline G431_PwmLatchMode G431_PwmBuildLatchMode(void) {
+  return PHASECHORD_PWM_LATCH_NEXT_PEAK ? G431_PWM_LATCH_NEXT_PEAK
+                                        : G431_PWM_LATCH_SAME_VALLEY;
+}
+
+static inline bool G431_PwmMakeTiming(const G431_PwmConfig* config,
+                                      G431_PwmTiming* t) {
+  return G431_PwmMakeTimingForMode(config, G431_PwmBuildLatchMode(), t);
+}
+
+/* 峰顶锁存时，从所属采样后的下计数或随后的上计数推算距峰顶的剩余时间。
+   仍在采样点之前的下计数属于另一个写入窗口，返回 0。 */
+static inline uint32_t G431_PwmPeakSlack(const G431_PwmTiming* t,
+                                         uint32_t count, bool down) {
+  if (down) {
+    return count <= t->sample ? count + t->arr : 0;
+  }
+  return t->arr - count;
+}
+
 /* 判断 TIM2 时间戳 a 是否早于 b，可跨 32 位回绕。调用方须保证两者实际间隔
    小于半个计数范围；相等时返回 false。 */
 static inline bool G431_TickBefore(uint32_t a, uint32_t b)
@@ -130,11 +155,11 @@ static inline bool G431_CaptureMatches(uint32_t captured, uint32_t expected)
   return captured - expected + tolerance <= 2 * tolerance;
 }
 
-/* 从有效的 CCR4 触发捕获推算 PWM 生效区间的中点（TIM2 ticks）。若本拍提交，
-   经过 sample ticks 后新比较值在谷底装载，再过半周期到达区间中点。 */
+/* 从有效的 CCR4 触发捕获推算 PWM 生效区间的中点（TIM2 ticks）。
+   新比较值在锁存边沿统一更新，再过半周期到达区间中点。 */
 static inline uint32_t G431_PwmMidpoint(const G431_PwmTiming *t, uint32_t capture)
 {
-  return capture + t->sample + t->arr;
+  return capture + t->latch_offset + t->arr;
 }
 
 #endif
