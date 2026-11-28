@@ -1,6 +1,6 @@
 # 位置估计器
 
-位置估计器将 MT6816 的单圈读数展开为机械多圈位置，再预测电流采样时刻和 PWM 生效区间中点的电角度。轴控制器每拍提交编码器观测，并标记读数是否有效且来自本拍。[`position_estimator.hpp`](../phasechord/src/motor/position_estimator.hpp)、[`position_estimator.cpp`](../phasechord/src/motor/position_estimator.cpp)、[固件控制路径](architecture.md)
+位置估计器将 MT6816 的单圈读数展开为机械多圈位置，再预测电流采样时刻和 PWM 生效区间中点的电角度。轴控制器以首帧实际 CS 下降沿的时间戳为基准，补偿传感器延迟后提交观测。正常异步模式在上一拍预取编码器反馈，供本拍使用。[`position_estimator.hpp`](../phasechord/src/motor/position_estimator.hpp)、[`position_estimator.cpp`](../phasechord/src/motor/position_estimator.cpp)、[固件控制路径](architecture.md)
 
 ![MT6816 观测先定向校正和展开，再经 PLL 输出机械位置与积分速度，并分别预测采样和 PWM 生效区间中点的电角度](artifacts/position-estimation.drawio.svg)
 

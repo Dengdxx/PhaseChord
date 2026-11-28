@@ -524,25 +524,36 @@ AxisOutput AxisController::Voltage(float alpha, float beta) const {
   return out;
 }
 
+// Release 将观测更新融合进快环，避免在每拍引入调用边界。
+#if defined(PHASECHORD_RELEASE_FAST_LOOP) && defined(__clang__)
+[[gnu::always_inline]]
+#endif
+bool AxisController::ObserveEncoder(uint16_t raw, uint32_t encoder_tick,
+                                    bool valid) {
+  const bool was_valid = status_.position.valid;
+  // 回溯 angle_delay_us，补偿编码器事务与传感器的固定延迟。
+  const bool accepted =
+      estimator_.update(raw, encoder_tick - angle_delay_ticks_, valid);
+  status_.position = estimator_.estimate();
+  // 单圈传感器无法补回失效期间的整圈，机械参考也随连续性失效。
+  if (was_valid && !status_.position.valid) { ++status_.continuity_losses; }
+  if (!status_.position.valid) { status_.position_reference_valid = false; }
+  status_.referenced_position_turns =
+      status_.position_reference_valid
+          ? position_reference_value_ +
+                MeasuredPosition().Difference(position_reference_)
+          : 0.0f;
+  return accepted;
+}
+
 // Release 的伺服调度须融合进 SRAM 采样钩子，避免随 LTO 决策退回独立调用。
 #if defined(PHASECHORD_RELEASE_FAST_LOOP) && defined(__clang__)
 [[gnu::always_inline]]
 #endif
 AxisOutput AxisController::Step(const G431_Snapshot& s, SinCosFunction sincos) {
   AxisOutput out;
-  const bool was_valid = status_.position.valid;
-  // 角度时间戳向前回溯 angle_delay_us，补偿编码器事务与传感器固定延迟。
-  const uint32_t angle_tick = s.encoder_tick - angle_delay_ticks_;
-  estimator_.update(s.encoder_raw, angle_tick, s.encoder_valid && Fresh(s));
-  status_.position = estimator_.estimate();
+  ObserveEncoder(s.encoder_raw, s.encoder_tick, s.encoder_valid && Fresh(s));
   CONTROL_PROFILE_MARK(CONTROL_PROFILE_ESTIMATOR_DONE);
-  // 位置从有效变为无效即计一次连续性丢失；单圈传感器无法恢复丢失的圈数。
-  if (was_valid && !status_.position.valid) { ++status_.continuity_losses; }
-  // 位置失效时机械参考随之失效，软行程必须重新 reference。
-  if (!status_.position.valid) { status_.position_reference_valid = false; }
-  // 把估计位置换算到机械参考坐标；参考无效时报告为 0。
-  status_.referenced_position_turns = status_.position_reference_valid ?
-    position_reference_value_ + MeasuredPosition().Difference(position_reference_) : 0.0f;
   if (s.fault != G431_FAULT_NONE) { Trip(AxisFault::kBoard, s); }
   if (idle() || status_.state == AxisState::kFault) { out.disable = true; return out; }
   if (!Fresh(s)) { Trip(AxisFault::kSample, s); out.disable = true; return out; }

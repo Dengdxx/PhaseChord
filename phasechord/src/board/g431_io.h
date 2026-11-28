@@ -71,10 +71,10 @@ typedef enum {
 
 typedef enum {
   /* 代号从 1 起，0 表示没有待处理的注入请求。 */
-  G431_INJECT_MISSING_ADC = 1,  /* 本轮不发布 ADC 结果，等截止点检出。 */
-  G431_INJECT_MISSING_SPI,      /* 本轮跳过编码器读取。 */
-  G431_INJECT_OVERRUN,          /* 在优先级 1 的 ISR 内拖过优先级 0 截止点。 */
-  G431_INJECT_BREAK,            /* 用 TIM1 BG 模拟比较器 break。 */
+  G431_INJECT_MISSING_ADC = 1, /* 本轮不发布 ADC 结果，等截止点检出。 */
+  G431_INJECT_MISSING_SPI,     /* 本轮不发布编码器结果，等截止点检出。 */
+  G431_INJECT_OVERRUN,         /* 在优先级 1 的 ISR 内拖过优先级 0 截止点。 */
+  G431_INJECT_BREAK,           /* 用 TIM1 BG 模拟比较器 break。 */
 } G431_FaultInjection;
 
 typedef struct {
@@ -116,9 +116,12 @@ typedef struct {
   bool encoder_no_magnet; /* 状态字的磁通密度不足标志；仅在偶校验通过时可信。 */
   bool encoder_spi_ok;    /* 两帧 SPI 事务均完成且无错误。 */
   bool zero_active;       /* 零偏采集中；禁止开桥及重配采样窗或零偏。 */
-  bool running;           /* 已收到 ADC 注入中断，且尚未暂停或由 Poll 判定停摆。 */
-  bool pwm_armed;         /* 已接受开桥请求，等待谷底使能 MOE。 */
-  bool pwm_enabled;       /* GetSnapshot 时按 TIM1 MOE 现场读取。 */
+  bool running;     /* 已收到 ADC 注入中断，且尚未暂停或由 Poll 判定停摆。 */
+  bool pwm_armed;   /* 已接受开桥请求，等待谷底使能 MOE。 */
+  bool pwm_enabled; /* GetSnapshot 时按 TIM1 MOE 现场读取。 */
+  bool
+      encoder_prefetched; /* 编码器结果由上一拍预取；时间戳仍是首帧实际片选时刻。
+                           */
 } G431_Snapshot;
 
 /* 启动板层采集，保持六路 PWM 输出为低。
@@ -146,7 +149,7 @@ uint32_t G431_IO_GetPwmCutoffOffsetTicks(void);
    从前台在启动后且输出关闭时调用；码值越界、状态不符或正在重配时返回 false。
    阈值相同则不重配；重配时若发现比较器已越限，会关桥并尝试锁存 BREAK，仍返回 true。 */
 bool G431_IO_ConfigureBreak(uint16_t phase_a_counts, uint16_t phase_b_counts);
-/* 请求开桥。受理后的下一拍先采 A/B、读编码器并提交中性比较值。确认锁存后，
+/* 请求开桥。受理后的下一拍确认 A/B 和编码器有效，再提交中性比较值。确认锁存后，
    在谷底置 MOE；峰顶锁存构建会再验证一拍中性采集。
    从快环钩子调用。要求已配置 break 且无阻塞原因，A/B 电流与编码器有效、样本
    未满一拍。满足条件时返回 true 表示请求已受理，待谷底置 MOE；否则返回 false。
@@ -222,6 +225,15 @@ void G431_IO_HandleArmCompareIrq(void);
    sample 为借用的板层快照，不得在返回后保留；优先级 0 中断仍可关桥并更新故障。
    实现须检查测量有效位，且在本拍截止前完成所需的 PWM 提交。 */
 void G431_IO_OnSample(const G431_Snapshot *sample);
+
+/* 在 ADC ISR 内查询本拍是否需要同拍编码器测量。默认允许使用上一拍的预取结果。
+ */
+bool G431_IO_EncoderNeedsSync(void);
+/* 切换至同拍采集时，先向估计器补交尚未消费的预取结果，不推进伺服或校准。
+   调用方提供实际首帧片选时刻和有效位；返回 false
+   时本拍位置无效，禁止开桥或提交。 */
+bool G431_IO_OnEncoderObservation(uint16_t raw, uint32_t encoder_tick,
+                                  bool valid);
 
 #ifdef __cplusplus
 }

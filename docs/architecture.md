@@ -10,13 +10,16 @@
 
 [查看原图（SVG，可放大）](artifacts/firmware-control-path.drawio.svg)
 
-图按执行上下文分组，箭头表示调用或数据交付，双向箭头表示观测与估计结果的交换。虚线为独立保护路径：TIM2 截止检查不依赖下一次 ADC/SPI 完成，硬件 break 无需等待中断即可清除 MOE。直接 PWM 测试和电压式校准绕过图中的伺服计算；开桥、关桥和三相提交仍由板层检查。[采样钩子](../phasechord/src/motor/axis.cpp)、[板层时序与保护](../phasechord/src/board/g431_io.c)
+图按执行上下文分组，箭头表示调用或数据交付，双向箭头表示观测与估计结果的交换。虚线为独立保护路径。TIM2 检查 PWM 提交和编码器预取的截止点，硬件 break 无需等待中断即可清除 MOE。直接 PWM 测试和电压式校准绕过图中的伺服计算，开桥、关桥和三相提交仍由板层检查。[采样钩子](../phasechord/src/motor/axis.cpp)、[板层时序与保护](../phasechord/src/board/g431_io.c)
 
 1. 上电后，`main` 初始化外设并调用 `Axis_Init`，再在主循环中调用 `Axis_Poll`。串口接收器组装出完整的一行后，调用 `Axis_Command` 解析命令。CAN 路径经 `Axis_CanCommand` 进入同一个轴控制器。[`main.c`](../phasechord/Core/Src/main.c)、[`console.c`](../phasechord/src/communication/console.c)、[`command.c`](../phasechord/src/communication/command.c)、[`can.c`](../phasechord/src/communication/can.c)
 2. 串口命令 `iq` 转为 `kCurrentTarget` 请求。`Dispatch` 在控制锁内取得板层快照，再调用 `AxisController::Request`。轴需已进入电流模式，目标绝对值不得超过 `current_limit_a`。启动电流模式由轴和板层共同检查。[`axis.cpp`](../phasechord/src/motor/axis.cpp)、[`axis_controller.cpp`](../phasechord/src/motor/axis_controller.cpp)
-3. TIM1 触发 A、B 相电流采样，TIM2 捕获采样时刻。ADC 中断路径读取电流和编码器，生成板层快照并调用 `G431_IO_OnSample`。[`g431_io.c`](../phasechord/src/board/g431_io.c)、[采样与 PWM 时序](hardware-reference.md#采样与-pwm-时序)
-4. `AxisController::Step` 更新位置估计，检查采样和故障，再按 `iq_slew_a_s` 推进电流目标并计算方向性电流限值。`Servo::StepCurrent` 使用采样时刻的角度做 Park 变换，使用 PWM 生效区间中点的角度做逆变换，得到占空比。[位置估计器](position-estimator-source.md)、[伺服模块](servo-source.md)
+3. TIM1 触发 A、B 相电流采样，TIM2 捕获采样时刻。ADC 中断取上一拍预取且分配给本拍的完整编码器结果，将电流和编码器一起发布到板层快照，再调用 `G431_IO_OnSample`。编码器时间戳为预取首帧的实际 CS 时刻。[`g431_io.c`](../phasechord/src/board/g431_io.c)、[采样与 PWM 时序](hardware-reference.md#采样与-pwm-时序)
+4. `AxisController::Step` 更新最近一次编码器观测时刻的位置估计，检查采样和故障，再按 `iq_slew_a_s` 推进电流目标并计算方向性电流限值。`Servo::StepCurrent` 使用分别外推到电流采样时刻和 PWM 生效区间中点的电角度做 Park 变换和逆变换，得到占空比。[位置估计器](position-estimator-source.md)、[伺服模块](servo-source.md)
 5. `G431_IO_OnSample` 请求板层使能、提交 PWM 或关桥。如果板层拒绝使能或提交，轴控制器锁存故障并关桥。TIM2 的截止检查独立于下一次采样，硬件 break 可直接关断 PWM。[`axis.cpp`](../phasechord/src/motor/axis.cpp)、[`g431_io.c`](../phasechord/src/board/g431_io.c)
+6. 快环钩子返回后，板层排入下一拍预取。ADC 退出后由 PendSV 启动事务，DMA 与 TIM7 推进两次独立片选。ADC 对每个结果只取一次，要求拍号匹配、首帧时间距本拍采样少于一个周期，且结果在本拍采样沿前就绪。桥已使能或正在等待使能时，传输超时、错误或缺帧会锁存 SPI 故障，偶校验失败或缺磁会锁存编码器故障。[`encoder_spi.c`](../phasechord/src/board/encoder_spi.c)
+
+首次启动、恢复采集和结束校准后，先同步读取一拍再排入预取。校准期间使用同拍同步读取。由预取切到同步时，先向位置估计器补交上一拍未消费的有效观测，避免两次更新间隔接近两个 PWM 周期。以 20 kHz、`pll_filter_hz=3000` 为例，这个间隔可能触发 PLL 的 `dt × kp ≥ 1` 失效条件。桥接观测缺失、无效或被估计器拒绝时，本拍按无效位置处理。[`axis.cpp`](../phasechord/src/motor/axis.cpp)、[PLL 连续性条件](position-estimator-source.md#从编码器读数估计机械位置)
 
 默认在成功提交 PWM 后推进位置外环与轨迹，新的 Iq 目标供下一拍使用；跟随误差保护仍在提交前检查当前已发布的参考。电流模式不调用后置外环。构建可选择下一峰值锁存与诊断分段计时，具体时刻、开关和实板对照见[快环提交余量](fast-loop-experiments.md)。
 

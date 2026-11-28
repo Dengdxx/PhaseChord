@@ -48,6 +48,7 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 | `pwm_latch_mode` | `same_valley` 或 `next_peak`，表示本构建的 CCR 锁存边沿。 |
 | `pwm_latch_offset_ticks`、`pwm_cutoff_offset_ticks` | 采样捕获到锁存、提交截止点的 TIM2 ticks；未成功配置时为 0。 |
 | `defer_position_outer`、`cache_modulation`、`cordic_blocking_read`、`control_profile` | 本构建的外环后置、调制系数缓存、CORDIC 直接阻塞读和分段计时开关，布尔值。 |
+| `encoder_async` | 本构建的编码器预取开关，布尔值，默认 `true`。本拍实际使用的采集方式见 `status.encoder_prefetched`。 |
 | `cordic_precision_cycles` | CORDIC 精度周期数，5 或 6。 |
 
 提交或切换源码版本后，增量构建会自动刷新提交身份，不需要仅为此重新运行 CMake 配置。身份未变化时不改写私有生成头。记录固件时同时保留协议号、构建提交与类型；`unknown` 不能当作可识别的版本，需补充实际烧录来源。[身份生成](../phasechord/cmake/build_revision.cmake)、[info 应答实现](../phasechord/src/motor/axis_observation.cpp)
@@ -62,7 +63,8 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 | --- | --- |
 | `fresh` | 板层采样在运行，最近一次有效触发距查询时刻少于三个 PWM 周期。 |
 | `raw_valid`、`current_valid`、`adc_range` | 原始转换有效标志、标定后电流可用标志及 ADC 码线性窗。C 相的原始数据只在关桥时更新。 |
-| `position_whole`、`position_turn`、`velocity` | 单圈编码器展开后的位置整数圈数、单圈小数和机械速度（圈/s）。两项位置相加得到多圈位置。 |
+| `encoder_prefetched` | 数值 `1` 表示本拍发布了上一拍预取的编码器结果。同步读取或缺帧时为 `0`。读数是否可用由 `encoder_valid` 给出。 |
+| `position_whole`、`position_turn`、`velocity` | 最近一次实际编码器观测时刻的位置整数圈数、单圈小数和机械速度（圈/s）。两项位置相加得到多圈位置。 |
 | `position_valid`、`continuity_losses` | 位置有效标志和位置连续性丢失次数。连续性中断或重新配置后，多圈位置起点重新建立。 |
 | `voltage_limited`、`current_limited` | 电压和电流限幅标志。 |
 | `fault`、`board_fault` | 轴和板层各自的故障码。 |

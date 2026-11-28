@@ -86,7 +86,7 @@ phasechord.exe --cli ports
 
 1. 保持 PWM 关闭且转子静止。按台架允许的噪声填写 `p1.max_zero_noise_a`，运行 P1。校零后按提示缓慢转轴并反向，两次经过编码器零点，核对 `position_whole`、`position_turn`、方向和噪声。
 2. 对 A/B/C 相分别施加已知正负电流，用参考电流表标定并用其他电流点复核有符号增益。逻辑 A/B/C 对应物理桥臂 C/B/A。C 相独立 ADC 供停机诊断，控制中的 C 相电流由 A/B 重建。测出三相共用的线性区，将最小和最大码写入 `adc_min_counts` 和 `adc_max_counts`，确认零点及噪声仍在有效窗内。复测温升后的偏置、增益和线性区。
-3. 用逻辑分析仪记录 SPI 的两次 16 位事务、片选时序及延迟。用受控刺激检查丢帧、校验错误、失磁和恢复时的 `encoder_valid`、错误计数和关桥状态。失去位置连续性后须重建机械参考。[参考点与软限位](bringup.md#使用运动限位)
+3. 用逻辑分析仪记录 SPI 的两次 16 位事务。测量 CS 下降到首个 SCK、末个 SCK 到 CS 上升、两帧之间的高电平及整次采集的持续时间。对预取构建，核对稳定采样时 `encoder_prefetched=1`，记录预取相对下一采样沿的余量。用受控刺激检查丢帧、校验错误、失磁和恢复时的 `encoder_valid`、错误计数和关桥状态。失去位置连续性后须重建机械参考。[参考点与软限位](bringup.md#使用运动限位)、[快环对照](fast-loop-experiments.md#上板顺序)
 
 可用 `capture` 记录 PWM 关闭时的零电流和已知电流。下例测 A 相，第二次采样前由参考电流表确认注入的电流和方向。`--amps` 使用参考电流表的带符号读数。
 
@@ -104,9 +104,11 @@ phasechord.exe --cli gain --zero build/bench/P1-zero/status.csv --known build/be
 ### P2 PWM 时序与故障关桥
 
 1. 保持电机与功率级隔离。检查逻辑极性后，根据实测母线、电流增益和台架限流设置板上参数和 `trip_current_a`。从中性占空比开始，按 `p2.duties` 选择占空比，再以 `--power` 运行 P2。
-2. 用示波器核对六路互补关系和实际门极死区。确认三相新占空比在同一谷底生效，每个 PWM 周期采样一次。测量采样孔径与模拟前端的建立窗口，记录采样到 PWM 提交的最小余量。
+2. 用示波器核对六路互补关系和实际门极死区。确认三相新占空比在 `info.pwm_latch_mode` 所示边沿统一生效，每个 PWM 周期采样一次。默认锁存在同一谷底。测量采样孔径与模拟前端的建立窗口，记录采样到 PWM 提交的最小余量。
 3. 捕获 P2 注入缺 ADC、缺 SPI、未及时提交和软件 break 时的六路波形，记录关断延迟。确认故障锁存、输出变低。恢复采样后，确认故障依旧锁存。工具在关桥且采样恢复后尝试 `clear`，并在恢复超时内等待固件接受。清除后状态应回到 `idle`，输出保持关闭。串口 `status.fault_tick` 是轴首次锁存故障所用样本的 TIM2 采样计数，实物关断时刻以探头为准。[故障记录实现](../phasechord/src/motor/axis_controller.cpp)、[样本时间戳测试](../phasechord/tests/motor/axis_controller_test.cpp)
 4. 在同一隔离台架上，分别用独立模拟激励跨过 COMP1 和 COMP3 的阈值，记录对应的电流及阈值到六路关断的延迟。两比较器检测 A/B 路模拟电压向上越限，其他相位及方向须有独立的保护依据。在无主功率的测试中，还可经调试器确认 HardFault、BusFault 等处理程序清除 MOE 并保持关桥，之后须复位恢复。
+
+`inject spi` 丢弃本拍的编码器结果，用于检查 TIM2 CC2 对缺帧的关桥。异步构建还需单独验证接收 DMA 未按时完成时的 TIM2 CC4 关桥。可在无主功率的故障试验中受控地阻止接收 DMA 完成，记录下一采样沿的关桥和故障锁存，区分两种注入的记录。[板层注入](../phasechord/src/board/g431_io.c)、[编码器预取截止](../phasechord/src/board/encoder_spi.c)
 
 ### P3 电流阶跃、限压与停机
 
@@ -135,6 +137,8 @@ phasechord.exe --cli gain --zero build/bench/P1-zero/status.csv --known build/be
 3. `p5.compare_compensation` 默认启用，会运行正反向低速动作。只校准时设为 `false`。需要对照时填写速度、持续时间和停机超时，给持续转动留足行程。各轮保持同一负载、温度和运动条件。用 `tables.csv` 核对量化及跨圈连续性，用独立的角度或力矩基准查低速纹波、保持误差和温漂。`p5.cancel_resistance_calibration` 可检查测阻时执行停机后的关桥。
 4. 在独立限流下，以相同绕组、母线和温度复测固定电压、目标电流两种电阻校准。`result.json` 的 `metrics.r_windows` 保存最近一次电阻校准的两档电流和电压。对照 `cal status`，检查响应不足或正交电流异常时的退出和结果保留。[测阻参数与诊断](calibration-source.md#相电阻)
 5. 每个成功校准先在 RAM 生效；某项失败不会回滚之前已成功的项目。P5 不会自动执行 `save`。复核后，在 IDLE 下手动保存，重启并读回关键参数、使能位和表节点，检查 PWM 保持关闭。[结果生效与保存边界](calibration.md#复核并保存结果)
+
+预取构建进入校准时，确认同拍同步读取且 `encoder_prefetched=0`，编码器和位置在模式切换时保持有效。校准结束并完成预热后，确认重新采用预取。应用校准结果时可能暂停采集并重建位置参考，结合采样状态判断连续性变化。[校准切换](architecture.md#从电流指令到-pwm)
 
 ### P6 CAN 超时、扫频与掉电恢复
 

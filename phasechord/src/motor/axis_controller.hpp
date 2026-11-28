@@ -89,6 +89,12 @@ class AxisController {
    * unknown_action。
    * 只读查询不代表台架准入或实板安全批准，调用方仍须检查板层及实际请求参数。 */
   const char* ReadyBlocker(const AxisRequest& request, const G431_Snapshot& sample) const;
+  // 补交一次编码器观测并更新机械位置，不推进控制或校准。
+  // 调用方须串行化访问并按实际观测顺序传入首帧 CS 的 TIM2
+  // 计数；此处补偿配置的传感器延迟。
+  // 无效观测或估计器拒绝更新时清除位置及机械参考并返回
+  // false，由调用方处理本拍故障。
+  bool ObserveEncoder(uint16_t raw, uint32_t encoder_tick, bool valid);
   // 推进一拍控制。固件在 ADC ISR 中用本拍快照调用；sincos 须为有效的函数指针。
   // 调用方须执行返回的板层动作。控制失败时锁存故障并返回关桥动作；板层开桥或提交失败时，
   // 调用方须调用 Trip 并立即关桥。需要推进外环时，提交成功后再调用

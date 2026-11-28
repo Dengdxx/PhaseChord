@@ -258,6 +258,16 @@ extern "C" void Axis_Poll(void) {
   Console_Poll();
 }
 
+extern "C" bool G431_IO_OnEncoderObservation(uint16_t raw,
+                                             uint32_t encoder_tick,
+                                             bool valid) {
+  return axis.ObserveEncoder(raw, encoder_tick, valid);
+}
+
+extern "C" bool G431_IO_EncoderNeedsSync(void) {
+  return axis.status().state == phasechord::AxisState::kCalibration;
+}
+
 // 采样钩子在 SRAM
 // 推进估计、控制与保护。前台按需查询状态，波形由外部示波器测量。
 // 板层保护拒绝开桥或提交时，锁存故障并关桥。
@@ -359,6 +369,7 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
       info.cordic_blocking_read = PHASECHORD_CORDIC_BLOCKING_READ;
       info.cordic_precision_cycles = PHASECHORD_CORDIC_PRECISION_CYCLES;
       info.control_profile = PHASECHORD_CONTROL_PROFILE;
+      info.encoder_async = PHASECHORD_ENCODER_ASYNC;
       // 应用配置失败时不把 RAM 中待应用的参数当作运行时序。
       if (started && !config_error) {
         info.pwm_latch_offset_ticks = G431_IO_GetPwmLatchOffsetTicks();
@@ -414,36 +425,57 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
       return;
     case COMMAND_STATUS: {
       const auto o = Observe(); const auto& s = o.sample; const auto& a = o.axis;
-      std::snprintf(reply, capacity,
-        "{\"ok\":true,\"state\":\"%s\",\"fault\":%u,\"board_fault\":%u,\"started\":%u,\"config_loaded\":%u,\"config_error\":%u,"
-        "\"cycle\":%lu,\"tick\":%lu,\"pwm\":%u,\"armed\":%u,\"fresh\":%u,\"pwm_hz\":%.3f,\"pwm_dt\":%.9f,"
-        "\"raw\":[%u,%u,%u],\"raw_valid\":[%u,%u,%u],\"current_valid\":[%u,%u,%u],\"adc_range\":[%lu,%lu],\"zero\":[%u,%u,%u],\"zero_active\":%u,\"amps\":[%.5f,%.5f,%.5f],"
-        "\"encoder\":%u,\"encoder_valid\":%u,\"position_whole\":%lld,\"position_turn\":%.7f,\"position_valid\":%u,\"velocity\":%.5f,"
-        "\"id\":%.5f,\"iq\":%.5f,\"iq_ref\":%.5f,\"vd\":%.5f,\"vq\":%.5f,\"voltage_limited\":%u,\"current_limited\":%u,"
-        "\"cal_progress\":%.4f,\"cal_failure\":%u,\"adc_errors\":%lu,\"spi_errors\":%lu,\"timing_errors\":%lu,\"parity_errors\":%lu,\"magnet_errors\":%lu,"
-        "\"isr_cycles\":%lu,\"max_isr_cycles\":%lu,\"deadline_margin\":%lu,\"min_deadline_margin\":%lu,\"overruns\":%lu,"
-        "\"uart_errors\":%lu,\"can_errors\":%lu,\"continuity_losses\":%lu,"
-        "\"fault_cycle\":%lu,\"fault_tick\":%lu,\"fault_ia\":%.5f,\"fault_ib\":%.5f,\"fault_encoder\":%u}\n",
-        phasechord::AxisStateName(a.state),(unsigned)a.fault,(unsigned)s.fault,started,config_loaded,config_error,
-        (unsigned long)s.cycle,(unsigned long)s.current_tick,s.pwm_enabled,s.pwm_armed,o.fresh,
-        (double)s.pwm_hz,(double)s.pwm_dt,s.phase[0].raw,s.phase[1].raw,s.phase[2].raw,
-        s.phase[0].raw_valid,s.phase[1].raw_valid,s.phase[2].raw_valid,
-        s.phase[0].current_valid,s.phase[1].current_valid,s.phase[2].current_valid,
-        (unsigned long)config.adc_min_counts,(unsigned long)config.adc_max_counts,
-        s.phase[0].zero_valid,s.phase[1].zero_valid,s.phase[2].zero_valid,s.zero_active,
-        (double)s.phase[0].amps,(double)s.phase[1].amps,(double)s.phase[2].amps,
-        s.encoder_raw,s.encoder_valid && o.fresh,(long long)a.position.whole_turns,
-        (double)a.position.fractional_turns,a.position.valid,(double)a.position.velocity_turns_s,
-        (double)a.current.id_a,(double)a.current.iq_a,(double)a.current.iq_target_a,
-        (double)a.current.vd_v,(double)a.current.vq_v,a.current.voltage_limited,a.current.current_limited,
-        (double)a.calibration_progress,(unsigned)a.calibration_failure,
-        (unsigned long)s.adc_errors,(unsigned long)s.spi_errors,(unsigned long)s.timing_errors,
-        (unsigned long)s.parity_errors,(unsigned long)s.magnet_errors,(unsigned long)s.isr_cycles,
-        (unsigned long)s.max_isr_cycles,(unsigned long)s.deadline_margin_ticks,
-        (unsigned long)s.min_deadline_margin_ticks,(unsigned long)s.overruns,
-        (unsigned long)Console_RxErrors(),(unsigned long)Can_Errors(),(unsigned long)a.continuity_losses,
-        (unsigned long)a.fault_cycle,(unsigned long)a.fault_tick,
-        (double)a.fault_ia,(double)a.fault_ib,a.fault_encoder);
+      std::snprintf(
+          reply, capacity,
+          "{\"ok\":true,\"state\":\"%s\",\"fault\":%u,\"board_fault\":%u,"
+          "\"started\":%u,\"config_loaded\":%u,\"config_error\":%u,"
+          "\"cycle\":%lu,\"tick\":%lu,\"pwm\":%u,\"armed\":%u,\"fresh\":%u,"
+          "\"pwm_hz\":%.3f,\"pwm_dt\":%.9f,"
+          "\"raw\":[%u,%u,%u],\"raw_valid\":[%u,%u,%u],\"current_valid\":[%u,%"
+          "u,%u],\"adc_range\":[%lu,%lu],\"zero\":[%u,%u,%u],\"zero_active\":%"
+          "u,\"amps\":[%.5f,%.5f,%.5f],"
+          "\"encoder\":%u,\"encoder_valid\":%u,\"position_whole\":%lld,"
+          "\"position_turn\":%.7f,\"position_valid\":%u,\"velocity\":%.5f,"
+          "\"id\":%.5f,\"iq\":%.5f,\"iq_ref\":%.5f,\"vd\":%.5f,\"vq\":%.5f,"
+          "\"voltage_limited\":%u,\"current_limited\":%u,"
+          "\"cal_progress\":%.4f,\"cal_failure\":%u,\"adc_errors\":%lu,\"spi_"
+          "errors\":%lu,\"timing_errors\":%lu,\"parity_errors\":%lu,\"magnet_"
+          "errors\":%lu,"
+          "\"isr_cycles\":%lu,\"max_isr_cycles\":%lu,\"deadline_margin\":%lu,"
+          "\"min_deadline_margin\":%lu,\"overruns\":%lu,"
+          "\"uart_errors\":%lu,\"can_errors\":%lu,\"continuity_losses\":%lu,"
+          "\"fault_cycle\":%lu,\"fault_tick\":%lu,\"fault_ia\":%.5f,\"fault_"
+          "ib\":%.5f,\"fault_encoder\":%u,"
+          "\"encoder_prefetched\":%u}\n",
+          phasechord::AxisStateName(a.state), (unsigned)a.fault,
+          (unsigned)s.fault, started, config_loaded, config_error,
+          (unsigned long)s.cycle, (unsigned long)s.current_tick, s.pwm_enabled,
+          s.pwm_armed, o.fresh, (double)s.pwm_hz, (double)s.pwm_dt,
+          s.phase[0].raw, s.phase[1].raw, s.phase[2].raw, s.phase[0].raw_valid,
+          s.phase[1].raw_valid, s.phase[2].raw_valid, s.phase[0].current_valid,
+          s.phase[1].current_valid, s.phase[2].current_valid,
+          (unsigned long)config.adc_min_counts,
+          (unsigned long)config.adc_max_counts, s.phase[0].zero_valid,
+          s.phase[1].zero_valid, s.phase[2].zero_valid, s.zero_active,
+          (double)s.phase[0].amps, (double)s.phase[1].amps,
+          (double)s.phase[2].amps, s.encoder_raw, s.encoder_valid && o.fresh,
+          (long long)a.position.whole_turns,
+          (double)a.position.fractional_turns, a.position.valid,
+          (double)a.position.velocity_turns_s, (double)a.current.id_a,
+          (double)a.current.iq_a, (double)a.current.iq_target_a,
+          (double)a.current.vd_v, (double)a.current.vq_v,
+          a.current.voltage_limited, a.current.current_limited,
+          (double)a.calibration_progress, (unsigned)a.calibration_failure,
+          (unsigned long)s.adc_errors, (unsigned long)s.spi_errors,
+          (unsigned long)s.timing_errors, (unsigned long)s.parity_errors,
+          (unsigned long)s.magnet_errors, (unsigned long)s.isr_cycles,
+          (unsigned long)s.max_isr_cycles,
+          (unsigned long)s.deadline_margin_ticks,
+          (unsigned long)s.min_deadline_margin_ticks, (unsigned long)s.overruns,
+          (unsigned long)Console_RxErrors(), (unsigned long)Can_Errors(),
+          (unsigned long)a.continuity_losses, (unsigned long)a.fault_cycle,
+          (unsigned long)a.fault_tick, (double)a.fault_ia, (double)a.fault_ib,
+          a.fault_encoder, static_cast<unsigned>(s.encoder_prefetched));
       return;
     }
     case COMMAND_MOTION: {

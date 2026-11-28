@@ -23,8 +23,9 @@ COMP1 与 DAC3_CH1 检查 A 相，COMP3 与 DAC1_CH1 检查 B 相。A/B 的零�
 | TIM1 | 中心对齐模式 1，默认 20 kHz，可配置 30 或 40 kHz。RCR=1，默认谷底统一更新三相；实验构建可选下一峰值。 |
 | ADC 触发 | TIM1 CH4 PWM1，默认 CCR4=3825，TRGO2=OC4REF。上升沿触发 ADC1 注入转换，ADC2 在双 ADC 注入同时模式下跟随。 |
 | ADC1、ADC2 | 12 位，PLLP=340 MHz/8=42.5 MHz，异步分频 1，采样时间 12.5 个 ADC 时钟周期。 |
-| TIM2 | 170 MHz、32 位自由计数。CC1 捕获采样时刻，CC2 维护 PWM 提交截止点。 |
-| SPI1 | 主机、Mode 3、16 位、MSB first、软件片选，时钟为 170 MHz/16=10.625 MHz。生成代码保留 DMA1 Channel1/2（RX/TX、半字、普通模式），快环直接使用 SPI 寄存器。 |
+| TIM2 | 170 MHz、32 位自由计数。CC1 捕获采样时刻，CC2 维护 PWM 提交截止，CC3 用于峰值构建的开桥校验，CC4 由异步编码器独占，用于预取截止。 |
+| SPI1 | 主机、Mode 3、16 位、MSB first、软件片选，时钟为 170 MHz/16=10.625 MHz。预取使用两路半字 DMA，启动预热及校准由同步路径读写 SPI 寄存器。 |
+| TIM7、DMA1 CH1/CH2、PendSV | 异步构建专用。TIM7 单脉冲安排 CS 间隔，并经 `TIM7_UP` 触发 DMA1 CH2 向 SPI1 写命令。DMA1 CH1 由 `SPI1_RX` 请求收取数据。DMA 的收发缓冲位于普通 SRAM。PendSV 从 ADC 中断退出后启动预取。 |
 | USART1、USART3 | 115200 baud、8N1。USART1 使用中断接收和 DMA1 Channel5 发送，生成代码保留接收 DMA 初始化。USART3 引到下载口。 |
 | FDCAN1 | 25 MHz HSE、经典 CAN 普通模式、500 kbit/s。Prescaler=1、Seg1=39、Seg2=10、SJW=10，采样点为 80%。[CAN 帧格式](protocol.md#can-协议) |
 | CORDIC | COSINE，6 个计算周期，scale 0，Q1.31，一次写入并按 cos、sin 顺序读取两次。 |
@@ -33,26 +34,26 @@ COMP1 与 DAC3_CH1 检查 A 相，COMP3 与 DAC1_CH1 检查 B 相。A/B 的零�
 
 1. TIM1 的 OC4REF 上升沿经 TRGO2 触发 A/B 两相同步注入转换。同一边沿经 TRGO、ITR0/TRC 由 TIM2 CC1 捕获，捕获值作为样本时间戳。ADC 校准或恢复采集后丢弃首轮注入结果。见 [ES0431 Rev 10 §2.5.9 至 §2.5.11](https://www.st.com/resource/en/errata_sheet/es0431-stm32g431xx441xx-device-errata-stmicroelectronics.pdf)及 [RM0440 Rev 9 表 291](https://www.st.com/resource/en/reference_manual/dm00355726.pdf#page=1292)。
 2. 关桥时，ADC1 在注入结束后另行安排 C 相常规转换，约 1 kHz，用于诊断和逐相校零。控制和软件过流检查用同步的 A/B 重建 C 相。
-3. SPI1 用两次独立的 16 位事务发送 `0x8300`、`0x8400`，每次单独控制 CS。第一帧移位时发布 A/B 相样本，第二帧移位时处理 C 相诊断和电流重建。随后检查偶校验、缺磁和超时。设定 `angle_delay_us` 时，以第一帧 CS 起点向前补偿编码器的采样延迟，并用实际编码器与采样时序核对。见 [MT6816 Rev 2.1 §8.6](https://www.magntek.com.cn/upload/pdf/202312/MT6816_Rev.2.1_%E4%B8%AD%E6%96%87%E7%89%88.pdf)。
+3. 正常采样从上一拍的预取中取得编码器反馈。SPI1 用两次独立的 16 位事务发送 `0x8300`、`0x8400`，分别控制 CS。PendSV 启动第一帧，TIM7 在建立时间结束后触发发送 DMA。两次接收完成、两次保持结束及一次帧间高电平结束共需五次服务中断，另有一次启动用的 PendSV。保持时间结束时检查移位器和 FIFO 空闲，再拉高 CS。编码器时间戳取第一帧 CS 实际下降沿，`angle_delay_us` 从该时刻向前补偿传感器延迟。[MT6816 Rev 2.1 §8.6](https://www.magntek.com.cn/upload/pdf/202312/MT6816_Rev.2.1_%E4%B8%AD%E6%96%87%E7%89%88.pdf)、[采集驱动](../phasechord/src/board/encoder_spi.c)
 4. 采样完整后执行位置估计、采样与 PWM 生效两个时刻的 CORDIC 换算、控制运算和三相 CCR 预装载提交。开桥时先写入中性比较值，等谷底生效再置位 MOE。TIM2 CC2 的截止点按绝对周期递推，缺少完整样本或整个触发流中断时仍能关桥。
 
-![正常运行时先触发采样和读取编码器，在截止前提交三相 CCR，比较值到谷底才统一生效，pwm_tick 指向随后生效区间的中点](artifacts/sample-pwm-timing.drawio.svg)
+![同步对照构建在触发采样后读取编码器并提交三相 CCR。比较值在谷底统一生效，pwm_tick 指向随后生效区间的中点](artifacts/sample-pwm-timing.drawio.svg)
 
 [查看原图（SVG，可放大）](artifacts/sample-pwm-timing.drawio.svg)
 
-这是已开桥时的事件时间线，不按比例。横向箭头表示时间先后，不是中断调用关系；下方条带表示实际生效的 TIM1 比较值。`current_tick` 是触发捕获值，不是 ADC 转换完成时刻。本拍录波里的占空比已是新指令，电流却在此前比较值仍生效时采得。
+图中编码器读取的位置对应同步采集，横向箭头表示事件先后，下方条带表示实际生效的 TIM1 比较值。`current_tick` 为 ADC 触发的捕获值。异步模式把两帧 SPI 读移到两次 ADC 控制之间，并用下一采样沿作为预取截止。若 CC4 到点时仍未完成，保护中断先锁存 SPI 故障并关闭已使能或待使能的桥。SPI 或 DMA 错误可提前触发同一路径。事务完成后，偶校验失败或缺磁按编码器故障处理。[独立截止实现](../phasechord/src/board/encoder_spi.c)
 
 同拍谷底为 `current_tick + sample`，提交截止点为 `current_tick + sample − edge_guard`，PWM 生效区间中点为 `current_tick + sample + ARR`。其中 `sample` 是 CCR4，`ARR` 是半周期计数，时差单位为 170 MHz 的 TIM2 ticks。`edge_guard` 包含配置余量和同步容差。提交前同时检查 TIM2 截止与 TIM1 剩余下计数时间，为连续写入三相 CCR 保留固定预算。[时刻推导](../phasechord/src/board/pwm_timing.h)、[提交窗口检查](../phasechord/src/board/g431_io.c)
 
-上述时序图及谷底公式描述默认构建。实验性的下一峰值锁存将锁存、截止和电压中点各延后一段 `ARR`，独立截止保护仍启用；开桥先验证峰值中性锁存，再在后续谷底使能。切换选项与待测项目见[快环提交余量](fast-loop-experiments.md)。
+谷底公式适用默认锁存模式。实验性的下一峰值锁存将锁存、PWM 截止和电压中点各延后一段 `ARR`。开桥先验证峰值中性锁存，再在后续谷底使能。峰值模式同样要保证编码器在下一采样沿前就绪。[快环提交余量](fast-loop-experiments.md)
 
 实际 PWM 周期由整数 ARR 决定，控制器与 `status.pwm_hz`、`status.pwm_dt` 使用同一周期。位置/速度外环平均每 1 ms 运行一次，使用实际执行间隔。
 
 ADC 中断处理、采样钩子和 PWM 提交放在 `.RamFunc`，启动时复制到 SRAM。这样可减少快环取指等待，并减小提交时刻的波动。
 
-TIM2 截止、TIM1 启动更新和 break 的 NVIC 优先级为 0，ADC/SPI 为 1，通信为 3，SysTick 为 15。前台处理控制请求时用 BASEPRI 屏蔽控制中断，优先级 0 仍可抢占。只读状态按对齐字复制，若采样序号在复制期间变化就重读。补读故障和开桥状态、更改 MOE、截止状态或提交三个 CCR 时使用短 PRIMASK 临界区。[板层实现](../phasechord/src/board/g431_io.c)、[临界区实现](../phasechord/src/board/critical.h)、[固件控制路径](architecture.md)
+TIM2 截止、TIM1 启动更新和 break 的 NVIC 优先级为 0，ADC、SPI、两路编码器 DMA 和 TIM7 为 1，通信为 3，PendSV 和 SysTick 为 15。前台处理控制请求时用 BASEPRI 屏蔽控制中断，优先级 0 仍可抢占。ADC 统一发布电流和编码器状态，前台按对齐字复制，若采样序号变化就重读。故障、开桥、比较提交和预取传输状态使用短 PRIMASK 临界区保护。[板层实现](../phasechord/src/board/g431_io.c)、[临界区实现](../phasechord/src/board/critical.h)、[固件控制路径](architecture.md)
 
-TIM1 的死区编码初值为 34，约 200 ns。软件检查采样窗口时计入触发延迟、采样孔径和死区，也为 SPI 事务及寄存器提交预留时间。`max_isr_cycles` 记录板层处理一拍的最大 CPU 周期数。计时从进入板层采集处理后开始，到估计、控制、提交及录波发布之后结束。确认闭环条件和 30/40 kHz 的余量时，用示波器核对完整延迟、FD6288 内部时延、实际门极死区及 INA240 建立时间。[时序预算](../phasechord/src/board/pwm_timing.h)、[实板验证](hardware-validation.md)
+TIM1 的死区编码初值为 34，约 200 ns。软件检查采样窗口时计入触发延迟、采样孔径和死区，也为同步 SPI 事务及寄存器提交预留时间。`max_isr_cycles` 记录从进入板层 ADC 处理到快环钩子和本拍收尾完成的最大周期数，异步服务发生在这个区间之外。确认闭环条件和 30/40 kHz 的余量时，用示波器核对完整延迟、FD6288 内部时延、实际门极死区及 INA240 建立时间。[时序预算](../phasechord/src/board/pwm_timing.h)、[实板验证](hardware-validation.md)
 
 ## 引脚对应
 

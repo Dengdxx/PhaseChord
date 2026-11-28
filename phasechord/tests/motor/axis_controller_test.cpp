@@ -4,6 +4,7 @@
 
 #include "motor/axis_controller.hpp"
 
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -70,7 +71,10 @@ bool Off(const AxisOutput& output) {
 }
 
 struct AxisFixture {
-  explicit AxisFixture(const AxisConfig& config, uint32_t tick = 0, uint16_t encoder_raw = 0) {
+  explicit AxisFixture(const AxisConfig& config, uint32_t tick = 0,
+                       uint16_t encoder_raw = 0,
+                       int32_t encoder_offset_ticks = G431_TIM2_HZ / 1000000)
+      : encoder_offset_ticks_(encoder_offset_ticks) {
     const G431_PwmConfig pwm{config.pwm_hz, config.deadtime_ns, config.deadline_margin_ns,
                              config.sample_fraction, config.min_duty};
     Check(G431_PwmMakeTiming(&pwm, &timing), "test uses supported PWM timing");
@@ -95,8 +99,9 @@ struct AxisFixture {
                   bool complete_commit = true) {
     ++sample.cycle;
     sample.current_tick += timing.period;
-    // 编码器采样晚于电流触发 1 us，覆盖两个时刻各自的预测路径。
-    sample.encoder_tick = sample.current_tick + G431_TIM2_HZ / 1000000;
+    // 正常夹具默认同拍晚 1 us，异步夹具保留先前实际采集的时间戳。
+    sample.encoder_tick =
+        sample.current_tick + static_cast<uint32_t>(encoder_offset_ticks_);
     sample.pwm_tick = G431_PwmMidpoint(&timing, sample.current_tick);
     const auto output = axis.Step(sample, sincos);
     if (complete_commit && output.commit && output.advance_position_outer) {
@@ -106,6 +111,8 @@ struct AxisFixture {
     axis.UpdateCalibrationProgress();
     return output;
   }
+
+  void SetEncoderOffsetTicks(int32_t ticks) { encoder_offset_ticks_ = ticks; }
 
   bool AfterPwmCommit(G431_Fault fault = G431_FAULT_NONE) {
     if (axis.AdvanceAfterPwmCommit(sample, fault)) {
@@ -158,6 +165,9 @@ struct AxisFixture {
   AxisController axis;
   G431_Snapshot sample{};
   G431_PwmTiming timing{};
+
+ private:
+  int32_t encoder_offset_ticks_;
 };
 
 void TestStartup() {
@@ -637,13 +647,187 @@ void TestLoopTiming() {
 
 unsigned sincos_calls;
 
+std::array<float, 2> sincos_arguments{};
 ServoSinCos CountSinCos(float radians) {
+  if (sincos_calls < sincos_arguments.size()) {
+    sincos_arguments[sincos_calls] = radians;
+  }
   ++sincos_calls;
   return SoftwareSinCos(radians);
 }
 
 ServoSinCos InvalidSinCos(float) {
   return {std::numeric_limits<float>::quiet_NaN(), 1.0f};
+}
+
+void TestPreviousCycleEncoderFrames() {
+  auto config = MotorConfig();
+  config.pll_filter_hz = 400.0f;
+  config.pole_pairs = 7;
+  config.electrical_offset_rad = -0.35f;
+  config.angle_delay_us = 4.0f;
+  constexpr uint32_t period = G431_TIM2_HZ / 20000;
+  constexpr uint32_t encoder_age = 3 * period / 5;
+  constexpr uint32_t sensor_delay = 4 * (G431_TIM2_HZ / 1000000);
+  constexpr uint32_t start_tick = UINT32_MAX - 5 * period + 200;
+  constexpr uint16_t start_raw = kCounts - 10;
+  AxisFixture f(config, start_tick, start_raw,
+                -static_cast<int32_t>(encoder_age));
+  Check(f.Request(AxisRequestKind::kStartCurrent),
+        "start with a valid earlier encoder frame");
+  f.Enable();
+  Check(f.Request(AxisRequestKind::kCurrentTarget, 0.25f),
+        "set target for delayed angle test");
+
+  PositionEstimatorConfig estimator_config;
+  estimator_config.tick_hz = G431_TIM2_HZ;
+  estimator_config.pll_filter_hz = config.pll_filter_hz;
+  estimator_config.direction = static_cast<int8_t>(config.direction);
+  estimator_config.pole_pairs = static_cast<uint16_t>(config.pole_pairs);
+  estimator_config.electrical_offset_rad = config.electrical_offset_rad;
+  PositionEstimator reference;
+  // 开桥前保持原始角度不变，独立估计器可从最后一个静止帧开始。
+  Check(reference.configure(estimator_config) &&
+            reference.update(f.sample.encoder_raw,
+                             f.sample.encoder_tick - sensor_delay, true),
+        "initialize a stationary reference estimate");
+
+  bool capture_wrapped_before_encoder = false;
+  for (unsigned step = 1; step <= 40; ++step) {
+    const uint32_t previous_encoder_tick = f.sample.encoder_tick;
+    f.sample.encoder_raw =
+        static_cast<uint16_t>((start_raw + step * 4u) % kCounts);
+    sincos_calls = 0;
+    const auto output = f.Step(CountSinCos);
+    Check(output.commit && sincos_calls == 2,
+          "new earlier frame drives both control angles");
+    Check(f.sample.encoder_tick - previous_encoder_tick == period &&
+              f.sample.current_tick - f.sample.encoder_tick == encoder_age,
+          "each earlier frame retains its own timestamp");
+    capture_wrapped_before_encoder |= f.sample.current_tick < encoder_age &&
+                                      f.sample.encoder_tick > start_tick;
+    const uint32_t angle_tick = f.sample.encoder_tick - sensor_delay;
+    Check(reference.update(f.sample.encoder_raw, angle_tick, true),
+          "feed each real frame once");
+    const auto expected =
+        reference.predict(f.sample.current_tick, f.sample.pwm_tick);
+    Check(expected.valid && f.axis.status().position.angle_tick == angle_tick,
+          "axis keeps the compensated encoder timestamp");
+    Near(std::remainder(sincos_arguments[0] - expected.current_rad, kTwoPi),
+         0.0f, 2e-5f, "current transforms at the present ADC tick");
+    Near(std::remainder(sincos_arguments[1] - expected.pwm_rad, kTwoPi), 0.0f,
+         2e-5f, "PWM transforms at the present output midpoint");
+  }
+
+  const auto& position = f.axis.status().position;
+  Check(capture_wrapped_before_encoder && f.sample.encoder_raw < start_raw &&
+            position.whole_turns == 1 && position.velocity_turns_s > 0.0f,
+        "delayed measurements remain continuous across raw and TIM2 rollover");
+  Check(std::abs(std::remainder(sincos_arguments[1] - sincos_arguments[0],
+                                kTwoPi)) > 0.001f,
+        "nonzero speed distinguishes the current and PWM angles");
+
+  // 在相同运行初态分别模拟重放旧帧和收到一帧无效的新测量。
+  for (const bool duplicate : {true, false}) {
+    auto broken = f;
+    ++broken.sample.cycle;
+    broken.sample.current_tick += period;
+    broken.sample.pwm_tick =
+        G431_PwmMidpoint(&broken.timing, broken.sample.current_tick);
+    if (!duplicate) {
+      broken.sample.encoder_tick += period;
+      broken.sample.encoder_valid = false;
+    }
+    sincos_calls = 0;
+    const auto output = broken.axis.Step(broken.sample, CountSinCos);
+    Check(Off(output) && sincos_calls == 0 &&
+              broken.axis.status().fault == AxisFault::kEncoder &&
+              broken.axis.status().fault_tick == broken.sample.current_tick &&
+              !broken.axis.status().position.valid &&
+              broken.axis.status().continuity_losses == 1,
+          duplicate ? "duplicate earlier frame faults in the detecting cycle"
+                    : "invalid earlier frame faults in the detecting cycle");
+  }
+}
+
+void TestEncoderHandoffToCalibration() {
+  auto config = MotorConfig();
+  config.pll_filter_hz = 3000.0f;
+  config.calibration_current_a = 1.0f;
+  config.calibration_voltage_v = 0.5f;
+  config.calibration_settle_s = 0.02f;
+  config.angle_delay_us = 3.0f;
+  constexpr uint32_t period = G431_TIM2_HZ / 20000;
+  constexpr uint32_t sensor_delay = 3 * (G431_TIM2_HZ / 1000000);
+  constexpr int32_t sync_offset = G431_TIM2_HZ / 1000000;
+  AxisFixture f(config, 0, 1024);
+  Check(f.Request(AxisRequestKind::kSetPositionReference, 0.25f),
+        "record a reference during synchronous priming");
+  f.SetEncoderOffsetTicks(-static_cast<int32_t>(3 * period / 5));
+  for (unsigned step = 0; step < 4; ++step) {
+    Check(Off(f.Step()) && f.axis.status().position.valid,
+          "fresh prefetched frames preserve the high-bandwidth PLL while idle");
+  }
+  AxisRequest request{AxisRequestKind::kCalibrate};
+  request.calibration = CalibrationKind::kResistance;
+  Check(f.axis.Request(request, f.sample), "start calibration after prefetch");
+  f.SetEncoderOffsetTicks(sync_offset);
+
+  // 跨过预取直接提交同步帧，真实间隔超过 3000 Hz PLL 的有效范围。
+  auto without_bridge = f;
+  Check(Off(without_bridge.Step()) &&
+            without_bridge.axis.status().fault == AxisFault::kEncoder,
+        "switching to a synchronous frame without the bridge loses continuity");
+
+  // 补交失败后由板层发布无效帧，本拍不能用下一次读数掩盖失效。
+  auto bad_bridge = f;
+  const uint32_t intermediate_tick = f.sample.encoder_tick + period;
+  Check(!bad_bridge.axis.ObserveEncoder(f.sample.encoder_raw, intermediate_tick,
+                                        false) &&
+            !bad_bridge.axis.status().position_reference_valid &&
+            bad_bridge.axis.status().continuity_losses == 1 &&
+            bad_bridge.axis.status().state == AxisState::kCalibration,
+        "invalid bridge clears tracking without advancing the control state");
+  bad_bridge.sample.encoder_valid = false;
+  Check(Off(bad_bridge.Step()) && !bad_bridge.axis.status().position.valid &&
+            bad_bridge.axis.status().fault == AxisFault::kEncoder &&
+            bad_bridge.axis.status().continuity_losses == 1,
+        "invalid bridge remains invalid for this control frame");
+
+  Check(f.axis.ObserveEncoder(f.sample.encoder_raw, intermediate_tick, true) &&
+            f.axis.status().position.angle_tick ==
+                intermediate_tick - sensor_delay &&
+            f.axis.status().position_reference_valid &&
+            f.axis.status().continuity_losses == 0 &&
+            f.axis.status().state == AxisState::kCalibration,
+        "the still-unconsumed prefetch bridges both real observation times");
+  f.Enable();
+  Check(f.axis.status().position.angle_tick ==
+                f.sample.encoder_tick - sensor_delay &&
+            f.axis.status().continuity_losses == 0 &&
+            f.axis.status().position_reference_valid,
+        "the subsequent synchronous observation preserves the reference");
+
+  f.SetCurrent(0.2f, -0.1f);
+  for (unsigned step = 0; step < 410; ++step) {
+    Check(f.Step().commit, "entered synchronous resistance measurement");
+  }
+  const auto samples = f.axis.calibration_motion_diagnostics().samples;
+  const float progress = f.axis.status().calibration_progress;
+  Check(samples > 0 && progress > 0.0f,
+        "fixture reached the resistance window");
+  // 用已开始计数的窗口确认独立观测不会多记一次校准采样。
+  Check(f.axis.ObserveEncoder(f.sample.encoder_raw,
+                              f.sample.encoder_tick + period / 2, true),
+        "accept a distinct intermediate observation");
+  f.axis.UpdateCalibrationProgress();
+  Check(f.axis.calibration_motion_diagnostics().samples == samples &&
+            f.axis.status().calibration_progress == progress,
+        "observation alone never advances calibration");
+  Check(f.Step().commit &&
+            f.axis.calibration_motion_diagnostics().samples == samples + 1 &&
+            f.axis.status().calibration_progress > progress,
+        "one synchronous control tick advances calibration once");
 }
 
 void TestVoltageCalibrationAngles() {
@@ -891,6 +1075,8 @@ int main() {
   TestSoftTravelAndFeedforward();
   TestIqSlewAndDirectionalSpeedLimit();
   TestLoopTiming();
+  TestPreviousCycleEncoderFrames();
+  TestEncoderHandoffToCalibration();
   TestVoltageCalibrationAngles();
   TestEncoderCalibration();
   TestReadyDiagnosis();

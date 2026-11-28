@@ -1,6 +1,6 @@
 # 对照快环提交余量
 
-[Issue 16](https://github.com/Dengdxx/PhaseChord/issues/16) 的首轮实现保留 Release Full LTO，默认仍在采样后的同一谷底装载 PWM。先比较默认优化，再单独测试下一峰值装载和 CORDIC 读取方式。主机回归和 ELF 检查不能证明实际余量；电流波形使用外部示波器。
+[Issue 16](https://github.com/Dengdxx/PhaseChord/issues/16) 的实现保留 Release Full LTO，默认在采样后的同一谷底装载 PWM，并在 ADC 中断间隙预取编码器反馈。先用同一源码比较异步预取与同步读取，再单独对照下一峰值装载和 CORDIC 读取方式。实际提交余量、SPI 时序和电流波形需要实板测量。
 
 ## 默认行为与实验开关
 
@@ -10,6 +10,7 @@
 | --- | --- | --- |
 | `PHASECHORD_DEFER_POSITION_OUTER` | `ON` | 成功提交 PWM 后推进位置外环与轨迹，新 Iq 在下一拍电流环读取。提交失败、关桥和取消期间不推进。 |
 | `PHASECHORD_CACHE_MODULATION` | `ON` | 缓存母线倒数和调制电压限值；实际母线输入变化时重算，仍支持逐拍变更母线输入。 |
+| `PHASECHORD_ENCODER_ASYNC` | `ON` | 正常采样消费上一拍预取的 MT6816 结果。关闭时用同拍同步读取做对照。 |
 | `PHASECHORD_PWM_LATCH_NEXT_PEAK` | `OFF` | 实验：由同一谷底改为下一峰值锁存，延长提交窗口，并同步改变 PWM 角度预测的目标时刻。 |
 | `PHASECHORD_CONTROL_PROFILE` | `OFF` | 诊断：在 ISR 中记录分段 DWT 最大耗时，Release 构建身份变为 `Release-diagnostic`。关闭时打点宏不产生 DWT 读取、存储或调用。 |
 | `PHASECHORD_CORDIC_BLOCKING_READ` | `OFF` | 实验：直接读两次 CORDIC 结果，省去 `RRDY` 轮询。总线读取会等待结果，没有软件超时，并可能延迟保护中断。 |
@@ -19,7 +20,7 @@
 
 跟随误差保护仍在提交前的外环节拍检查当前已发布的参考；电流有效性、过流、超速和命令超时也在提交前。后置外环失败或观察到板层故障时立即要求关桥。外环后置增加一拍 Iq 生效延迟，20 kHz 时为 50 µs，30 kHz 时约 33.3 µs。
 
-本轮保持超期关桥，不采用 `UDIS` 回收保护量或超期自动顺延。编码器仍为本拍同步读取；CCM 迁移、异步编码器和 40 kHz 多速率方案留待测量后决定。
+提交超期仍锁存关桥。CCM 迁移和 40 kHz 多速率方案另行验证。
 
 ## 构建对照
 
@@ -29,6 +30,9 @@
 $toolchain = (Resolve-Path phasechord/cmake/toolchains/starm-clang.cmake).Path
 cmake -S phasechord -B phasechord/build/valley -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_TOOLCHAIN_FILE=$toolchain"
 cmake --build phasechord/build/valley
+
+cmake -S phasechord -B phasechord/build/valley-sync-encoder -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_TOOLCHAIN_FILE=$toolchain" -DPHASECHORD_ENCODER_ASYNC=OFF
+cmake --build phasechord/build/valley-sync-encoder
 
 cmake -S phasechord -B phasechord/build/peak -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_TOOLCHAIN_FILE=$toolchain" -DPHASECHORD_PWM_LATCH_NEXT_PEAK=ON
 cmake --build phasechord/build/peak
@@ -40,6 +44,8 @@ cmake --build phasechord/build/peak-profile
 需要单独核对外环后置与缓存收益时，在另一个谷底构建中关闭 `PHASECHORD_DEFER_POSITION_OUTER` 和 `PHASECHORD_CACHE_MODULATION`；其余优化仍保留。直接读取 CORDIC 的 6/5 周期构建也各用独立目录，先保持谷底模式与相同 PWM 频率。
 
 每个 ELF 均运行[快环链接检查](build.md#检查-release-快环产物)。分段计时构建显式加 `--allow-diagnostic`。记录实际 ELF、SHA256、`info` 和完整参数备份；`build_revision` 无法区分同一提交下的不同开关和未提交源码。
+
+同步对照使用当前编码器驱动串行等待两帧。旧版 `3bc4850` 将 SPI 移位与 ADC 记账重叠。用上述同源码构建比较预取开关时，记录 `info.encoder_async` 和实际采样中的 `status.encoder_prefetched`。[同步读取实现](../phasechord/src/board/encoder_spi.c)
 
 ## 锁存与开桥时序
 
@@ -64,6 +70,8 @@ cmake --build phasechord/build/peak-profile
 
 峰值模式仍在谷底置 MOE：先提交中性值，等待实际峰值更新确认锁存，再确认下一采样拍的中性提交和轴钩子已结束，通过 TIM2 CC3 在随后谷底附近开桥。任何条件缺失或 CC3 过早均关桥报错；停止、故障和暂停取消挂起的开桥。RCR 相位、中性锁存及首次六路输出必须通过示波器核对，功能模型不能证明定时器真实相位。
 
+异步预取还要赶上下次采样沿。两帧移位及片选间隔本身至少需要 608 ticks（约 3.58 µs），另需留出 ADC 退出、PendSV、DMA 仲裁和中断服务时间。以上表为例，峰值模式在 20 kHz 和约 30 kHz 逼近允许的最晚 CCR 写入起点时，距离下次采样分别只有 446 和 432 ticks。核对 CCR 提交余量时也要检查两帧是否赶上下次采样，超时由独立的 TIM2 CC4 检查。[采集驱动与超时](../phasechord/src/board/encoder_spi.c)
+
 RCR 初始化依据 [RM0440 Rev 9 §29.3.3、§29.3.5](https://www.st.com/resource/en/reference_manual/dm00355726.pdf)：先以 RCR=0 产生 UG，启动计数后在短临界区写 RCR=1，选择峰值更新。CORDIC 阻塞读取依据同一手册 §17.3.6；软件超时路径只在默认轮询模式保留。
 
 ## 分段计时
@@ -81,8 +89,8 @@ phasechord.exe --cli command 'timing status' --port COM6
 | 槽 | 测量区间 |
 | --- | --- |
 | 0 | 固定为 0，入口基准槽 |
-| 1 | 采集处理入口至 SPI 完成 |
-| 2 | SPI 完成至位置估计完成 |
+| 1 | 采集处理入口至取到预取结果或完成本拍同步读取 |
+| 2 | 编码器结果就绪至位置估计完成 |
 | 3 | 位置估计完成至电流控制完成，包含控制调度和保护 |
 | 4 | 电流控制完成至写完三相 CCR |
 | 5 | CCR 提交至实际位置外环完成，仅后置外环实际更新的拍计入此槽 |
@@ -90,16 +98,18 @@ phasechord.exe --cli command 'timing status' --port COM6
 
 `max_to_pwm_cycles` 是采集处理入口至写完 CCR；`max_irq_cycles` 是入口至末尾打点。入口位于 `G431_IO_HandleAdcIrq` 内，不包含 ADC 触发至 ISR 入口、异常进出栈和 Flash IRQ 包装函数。聚合最大值的成本发生在末尾打点之后，计入诊断版 `status.max_isr_cycles`，不计入分段 `max_irq_cycles`。分段计时本身也有开销，因此最终余量用关闭分段计时的同模式固件确认。
 
-关闭外环后置时，外环耗时计入槽 3，槽 5 保持为 0。只有入口、SPI、估计、电流环、提交及结束均齐全的帧更新耗时最大值。`frames` 统计执行了末尾聚合的帧，`current_frames` 记录其中打点完整的帧，缺少任一必需打点的帧计入 `discarded_frames`。打点前提前退出的中断不在这些计数中。成功提交后外环才故障的帧仍可能计入统计，故障结论以 `status` 为准。各段最大值可能来自不同帧，不能把最大值相加当作一次 ISR 耗时。DWT 周期除以 170 得到 µs。
+异步模式的 PendSV 和 DMA、TIM7 服务发生在 ADC 处理之外。槽 1 的减少量反映 ADC 内取得结果的时间变化。另测真实片选和 SPI 完整耗时、服务中断成本及下次采样前的预取余量，才能判断整体收益。
+
+关闭外环后置时，外环耗时计入槽 3，槽 5 保持为 0。只有入口、编码器结果、估计、电流环、提交及结束均齐全的帧更新耗时最大值。`frames` 统计执行了末尾聚合的帧，`current_frames` 记录其中打点完整的帧，缺少任一必需打点的帧计入 `discarded_frames`。打点前提前退出的中断不在这些计数中。成功提交后外环才故障的帧仍可能计入统计，故障结论以 `status` 为准。各段最大值可能来自不同帧，不能把最大值相加当作一次 ISR 耗时。DWT 周期除以 170 得到 µs。
 
 ## 上板顺序
 
 沿用已验证板卡的锁轴、小电流工况：12.4 V、外部限流 0.5 A、目标 ±0.05 A，各保持 0.5 s，软件限流 0.5 A、过流阈值 1 A。实际波形、首次使能和关断仍由示波器记录。每次换 ELF 都人工断开主功率后烧录，恢复供电后重新读回身份与参数。
 
-1. **谷底 20 kHz**：复现关桥静态采样、正负小电流与停机；记录最小提交余量、最大 ISR、超期及采样错误增量。需要时与关闭外环后置/缓存的参考构建比较。
+1. **谷底 20 kHz**：固定锁存方式、参数和测试动作，对照默认预取和同步构建。先关桥观察静态采样、手转与片选，再测正负小电流及停机。记录最小提交余量、最大 ISR、编码器错误、超期及其他采样错误增量。需要时再单独关闭外环后置或缓存进行比较。
 2. **谷底诊断版**：重复相同动作，查询分段值。完成后用非诊断版确认实际余量，避免把打点开销当成优化本身。
 3. **峰值 20 kHz**：先核对载波、采样、峰值装载和谷底开桥，再跑相同正负小电流。检查首拍中性输出和停止/故障取消开桥，补测缺 ADC、缺 SPI、超期和 break 的实际关断。
-4. **峰值 30 kHz**：只将 RAM 参数 `pwm_hz` 改为 30000；重新核对采样窗口和保护，再比较同电流带宽下的阶跃、纹波、超调与余量。20 kHz 参数备份保留用于恢复，不执行 `save`。
+4. **峰值 30 kHz**：只将 RAM 参数 `pwm_hz` 改为 30000。重新核对提交窗口、预取截止及关桥保护，再比较同电流带宽下的阶跃、纹波、超调与余量。20 kHz 参数备份保留用于恢复，频率改动只留在 RAM。
 5. **位置与 CORDIC**：电流对照完成后，再按位置模式需要解除锁轴，覆盖外环更新拍、轨迹、跟随保护和停止；CORDIC 6 周期直接读与 5 周期各单独比较。高速、重载、限压工况另行扩大，不能由锁轴小电流代替。
 
 使用已有[参数化复测工具](hardware-validation.md#按候选固件复测电流环)保存每条命令、完整配置、关桥状态和结果。电流瞬态与实际门极时序缺失时，保留待补证据结论。

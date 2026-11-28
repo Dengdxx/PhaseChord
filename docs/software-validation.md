@@ -15,8 +15,9 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 | 位置估计 | `position_estimator` | 跨圈、方向、编码器校正、无效输入、PLL 和双时刻预测 |
 | 伺服数值 | `servo`、`servo_runtime` | 电流和位置控制、限幅、前馈、实际周期、死区补偿和变化母线输入下的缓存更新 |
 | 校准 | `calibration` | R/L、换相、编码器、齿槽及失败退出 |
-| 轴状态与运动 | `axis_controller`、`axis_pwm_ready` | 启动、超时、故障锁存、停机、轨迹、软限位、Iq 斜坡，以及 PWM 查询与原请求的受理边界、成功提交后的外环推进和后置失败关桥 |
+| 轴状态与运动 | `axis_controller`、`axis_pwm_ready` | 启动、超时、故障锁存、停机、轨迹、软限位、Iq 斜坡、PWM 请求边界、提交后外环和失败关桥，以及高带宽 PLL 从预取切到同拍校准时的观测衔接 |
 | 测量与时序 | `measurement`、`pwm_timing` | 电流线性窗、编码器解析、PWM 频率、死区、采样窗口、同谷底/下一峰值预算及预测时刻 |
+| 编码器预取 | `encoder_pipeline` | 预取拍号及首帧、完成时间的接收边界，过期和迟到结果拒绝，TIM2 与拍号回绕 |
 | 分段计时 | `control_profile_enabled`、`control_profile_disabled` | 完整/缺段帧、可选外环、DWT 回绕、复位，以及关闭宏无参数求值、打点或读计数副作用 |
 | 参数 | `config`、`config_transfer` | 配置格式、旧版迁移和模拟擦写中断 |
 | 通信 | `command`、`console`、`can_protocol`、`can_transport`、`axis_observation` | 命令解析、串口及 CAN 协议和传输，info/ready 只读回复、构建身份和输出容量；当前固件拒绝 trace 命令且空闲时不主动发送录波 |
@@ -27,6 +28,8 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 | 工具链选择 | `toolchain_selection` | ST 优先、不可运行和不完整时 fallback、普通 Clang 拒绝、显式选择、跨次配置固定缓存及编译失败不切换 |
 
 闭环模型包含绕组电阻、电感、反电势和转动惯量，向控制器提供模拟 ADC 和量化编码器反馈。可用相同的模型对照启用前馈前后的电流阶跃和定位响应。[闭环模型测试](../phasechord/tests/motor/servo_plant_test.cpp)、[用模型录波演练惯量与摩擦辨识](mechanics.md#用模型录波演练)
+
+预取单元测试覆盖采样端接受结果的条件。DMA 请求、片选间隔、优先级抢占、提交余量和实际超时关断延迟按实板步骤测量。[预取测试](../phasechord/tests/board/encoder_pipeline_test.c)、[快环实板对照](fast-loop-experiments.md#上板顺序)
 
 ## 工作台测试
 

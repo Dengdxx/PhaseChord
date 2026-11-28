@@ -179,6 +179,22 @@ void test_moteus_pll_and_prediction() {
         near(std::remainder(angles.pwm_rad - (phase + speed * 80e-6), two_pi),
              0.0, 2e-5, "ODrive PWM midpoint angle");
         near(angles.velocity_rad_s, speed, 0.02, "moteus instantaneous electrical velocity");
+        // 前一拍完成的帧携带原采样时间。本拍电流和 PWM 都晚于该观测。
+        constexpr std::uint32_t encoder_age_ticks = 3 * step_ticks / 5;
+        const auto delayed = estimator.predict(tick + encoder_age_ticks,
+                                               tick + encoder_age_ticks + 75);
+        check(delayed.valid,
+              "previous-cycle frame supports dual forward prediction");
+        near(std::remainder(delayed.current_rad -
+                                (phase + speed * (encoder_age_ticks * 1e-6)),
+                            two_pi),
+             0.0, 2e-5,
+             "delayed sample angle advances from the encoder timestamp");
+        near(std::remainder(
+                 delayed.pwm_rad -
+                     (phase + speed * ((encoder_age_ticks + 75) * 1e-6)),
+                 two_pi),
+             0.0, 2e-5, "delayed PWM angle advances to a different timestamp");
         check(angles.current_rad >= 0.0f && angles.current_rad < two_pi &&
               angles.pwm_rad >= 0.0f && angles.pwm_rad < two_pi, "wrapped electrical phase range");
         filtered_counts += dt * instantaneous;

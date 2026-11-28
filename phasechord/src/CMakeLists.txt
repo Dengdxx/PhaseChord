@@ -1,4 +1,5 @@
 option(PHASECHORD_PWM_LATCH_NEXT_PEAK "实验：在采样后的下一峰值装载 PWM" OFF)
+option(PHASECHORD_ENCODER_ASYNC "在采样空档异步预取下一拍编码器反馈" ON)
 option(PHASECHORD_CONTROL_PROFILE "记录诊断构建的快环分段 DWT 统计" OFF)
 option(PHASECHORD_DEFER_POSITION_OUTER "成功提交 PWM 后推进下一拍位置外环" ON)
 option(PHASECHORD_CACHE_MODULATION "按实际母线输入缓存调制系数" ON)
@@ -13,6 +14,7 @@ add_library(phasechord_control STATIC motor/position_estimator.cpp motor/servo.c
 target_include_directories(phasechord_control PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(phasechord_control PUBLIC cxx_std_17)
 target_compile_definitions(phasechord_control PUBLIC
+  "PHASECHORD_ENCODER_ASYNC=$<BOOL:${PHASECHORD_ENCODER_ASYNC}>"
   "PHASECHORD_PWM_LATCH_NEXT_PEAK=$<BOOL:${PHASECHORD_PWM_LATCH_NEXT_PEAK}>"
   "PHASECHORD_CONTROL_PROFILE=$<BOOL:${PHASECHORD_CONTROL_PROFILE}>"
   "PHASECHORD_DEFER_POSITION_OUTER=$<BOOL:${PHASECHORD_DEFER_POSITION_OUTER}>"

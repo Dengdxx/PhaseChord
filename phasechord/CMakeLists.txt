@@ -34,6 +34,7 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     src/board/g431_io.c
     src/board/measurement.c
+    src/board/encoder_spi.c
     src/config/config_flash.c
     src/motor/axis.cpp
     src/communication/console.c
@@ -45,7 +46,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 add_subdirectory(src)
 
 # Debug 和 Release 共用 PWM 提交截止窗口，采集、提交和轴控制均优先优化执行时间。
-set_source_files_properties(src/board/g431_io.c src/board/measurement.c PROPERTIES
+set_source_files_properties(src/board/g431_io.c src/board/measurement.c src/board/encoder_spi.c PROPERTIES
     COMPILE_OPTIONS "$<$<C_COMPILER_ID:Clang>:-O2>")
 set(fast_loop_optimization "$<$<CXX_COMPILER_ID:Clang>:-O2>")
 set_source_files_properties(src/motor/axis.cpp PROPERTIES COMPILE_OPTIONS "${fast_loop_optimization}")

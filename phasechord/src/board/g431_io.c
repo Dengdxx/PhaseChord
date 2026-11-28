@@ -9,27 +9,21 @@
 #include "adc.h"
 #include "control_profile.h"
 #include "critical.h"
+#include "encoder_spi.h"
 #include "measurement.h"
 #include "pwm_timing.h"
-#include "spi.h"
 
 enum {
   /* 关桥时 C 相约每毫秒调度一次；后续采样检查到旧值已满 2 ms 时使其失效。 */
   PHASE_C_MAX_AGE_TICKS = 2 * (G431_TIM2_HZ / 1000),
   /* 128 个 C 相样本约需 128 ms；0.5 s 给无效样本后的整批重采留余量。 */
   ZERO_TIMEOUT_TICKS = G431_TIM2_HZ / 2,
-  /* 单帧 SPI 的轮询超时为 4 µs；正常帧传输约 1.5 µs。 */
-  SPI_TIMEOUT_TICKS = 4 * (G431_TIM2_HZ / 1000000),
   /* 更换 DAC/COMP 阈值后等 25 µs，再恢复 break 路由。 */
   BREAK_SETTLE_TICKS = 25 * (G431_TIM2_HZ / 1000000),
   /* 停止或重建载波后，为在途 ADC 转换预留 2 µs。 */
   ADC_DRAIN_TICKS = 2 * (G431_TIM2_HZ / 1000000),
 };
 
-/* 任一置位都表示本次编码器事务不可信。 */
-#define SPI_ERRORS (SPI_SR_OVR | SPI_SR_MODF | SPI_SR_FRE)
-/* FIFO 与移位器均须空闲，避免上一帧残留混入下一帧。 */
-#define SPI_BUSY (SPI_SR_BSY | SPI_SR_FTLVL | SPI_SR_FRLVL)
 /* 两组状态位均写 1 清除。 */
 #define ADC_INJECTED_FLAGS (ADC_ISR_JEOC | ADC_ISR_JEOS | ADC_ISR_JQOVF)
 #define ADC_REGULAR_FLAGS (ADC_ISR_EOC | ADC_ISR_EOS | ADC_ISR_OVR)
@@ -66,8 +60,10 @@ static uint32_t zero_start_tick;
 static uint32_t last_irq_tick;      /* 最近一次处理注入结果的 ISR 入口附近计数，供 Poll 检测停摆。 */
 static uint32_t last_capture_tick;  /* 上一次 CC1 捕获值，用于折算经过的 PWM 周期数。 */
 static uint32_t regular_start_tick; /* C 相常规转换的启动计数。 */
-static uint32_t spi_cr1;            /* 启动时的 SPI 配置，事务失败后原样恢复。 */
-static uint32_t spi_cr2;
+#if PHASECHORD_ENCODER_ASYNC
+static bool
+    encoder_pipeline; /* 上一拍已进入预取模式，缺帧时禁止以同步结果补替。 */
+#endif
 static uint32_t phase_c_divider;    /* 关桥时按此拍数间隔调度 C 相诊断，约 1 kHz。 */
 static uint32_t arm_bottom_tick;    /* 预装中性值后预期置 MOE 的谷底计数。 */
 #if PHASECHORD_PWM_LATCH_NEXT_PEAK
@@ -136,17 +132,13 @@ static void LatchFault(G431_Fault fault, uint32_t cycle)
   }
 }
 
-/* PC4 是软件片选：CubeMX 只配了低速输出，这里改为高速推挽并保持空闲高。 */
-static void ConfigureEncoderSelect(void)
-{
-  GPIO_InitTypeDef gpio = {
-    .Pin = ENCODER_CS_Pin,
-    .Mode = GPIO_MODE_OUTPUT_PP,
-    .Pull = GPIO_NOPULL,
-    .Speed = GPIO_SPEED_FREQ_HIGH,
-  };
-  HAL_GPIO_WritePin(ENCODER_CS_GPIO_Port, ENCODER_CS_Pin, GPIO_PIN_SET);
-  HAL_GPIO_Init(ENCODER_CS_GPIO_Port, &gpio);
+void EncoderSpi_OnFault(bool transport, uint32_t cycle) {
+  const uint32_t primask = __get_PRIMASK();
+  __disable_irq();
+  if (pwm_state != PWM_OFF) {
+    LatchFault(transport ? G431_FAULT_SPI : G431_FAULT_ENCODER, cycle);
+  }
+  __set_PRIMASK(primask);
 }
 
 /* 连写三个 CCR；调用方须保证三笔写完仍在同一锁存边沿之前。 */
@@ -215,7 +207,6 @@ bool G431_IO_Start(void)
     return true;
   }
   G431_IO_DisableOutputs();
-  ConfigureEncoderSelect();
 
   /* 标称初值；死区和采样窗口的实板验证步骤见 docs/hardware-validation.md。 */
   const G431_PwmConfig defaults = {
@@ -245,11 +236,6 @@ bool G431_IO_Start(void)
     return false;
   }
 
-  /* 记录原始配置；事务失败后靠外设复位清 MODF/OVR，再按这两份值恢复。 */
-  spi_cr1 = SPI1->CR1 & ~SPI_CR1_SPE;
-  spi_cr2 = SPI1->CR2;
-  SET_BIT(SPI1->CR1, SPI_CR1_SPE);
-
   /* DWT 周期计数用于统计 ISR 耗时，不含异常入栈。 */
   CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
   DWT->CYCCNT = 0;
@@ -263,6 +249,7 @@ bool G431_IO_Start(void)
   SET_BIT(TIM2->CR1, TIM_CR1_CEN);
   SET_BIT(TIM2->CCER, TIM_CCER_CC1E);
   TIM2->SR = 0;
+  EncoderSpi_Init();
 
   /* 从机先开始监听；只有主机 ADC1 触发 JEOS 中断，避免双注入模式下重复进入。 */
   if (HAL_ADCEx_InjectedStart(&hadc2) != HAL_OK ||
@@ -280,7 +267,7 @@ bool G431_IO_Start(void)
   return true;
 }
 
-/* 以 TIM2 自由计数忙等。只在 TIM2 已运行时调用，用于片选、阈值稳定和转换排空等短等待。 */
+/* 以自由运行的 TIM2 计数短暂等待。用于阈值稳定、转换排空和超期注入。 */
 static void WaitTicks(uint32_t start, uint32_t ticks)
 {
   while (TIM2->CNT - start < ticks)
@@ -685,47 +672,6 @@ bool G431_IO_InjectFault(G431_FaultInjection requested)
   return allowed;
 }
 
-/* 启动单帧 16 位全双工事务；SPI 非空闲或有错误时返回 false。 */
-static bool StartEncoderRegister(uint16_t command, uint32_t *cs_tick)
-{
-  if ((SPI1->SR & (SPI_BUSY | SPI_ERRORS)) != 0)
-  {
-    return false;
-  }
-
-  ENCODER_CS_GPIO_Port->BSRR = (uint32_t)ENCODER_CS_Pin << 16;
-  *cs_tick = TIM2->CNT;
-  /* MT6816 Rev. 2.1 §8.6.2：CS 建立至少 100 ns，保持至少半个 SCK 周期。 */
-  WaitTicks(*cs_tick, G431_ENCODER_CS_SETUP_TICKS);
-  *(__IO uint16_t *)&SPI1->DR = command;
-  return true;
-}
-
-/* 等待已启动的事务完成。失败时 CS 可能仍为低，由 ReadEncoder 拉高并复位 SPI。 */
-static bool FinishEncoderRegister(uint16_t *reply, uint32_t cs_tick)
-{
-  while ((SPI1->SR & SPI_SR_RXNE) == 0)
-  {
-    if (TIM2->CNT - cs_tick >= SPI_TIMEOUT_TICKS)
-    {
-      return false;
-    }
-  }
-  *reply = *(__IO uint16_t *)&SPI1->DR;
-
-  /* 等最后一位移出后再按保持时间拉高 CS。 */
-  while ((SPI1->SR & SPI_BUSY) != 0)
-  {
-    if (TIM2->CNT - cs_tick >= SPI_TIMEOUT_TICKS)
-    {
-      return false;
-    }
-  }
-  WaitTicks(TIM2->CNT, G431_ENCODER_CS_HOLD_TICKS);
-  ENCODER_CS_GPIO_Port->BSRR = ENCODER_CS_Pin;
-  return (SPI1->SR & SPI_ERRORS) == 0;
-}
-
 /* SPI 错误或采集失效时保留历史单圈计数，仅撤销本次读数的有效性与状态位。 */
 static void InvalidateEncoder(void)
 {
@@ -733,36 +679,49 @@ static void InvalidateEncoder(void)
   snapshot.encoder_parity_ok = false;
   snapshot.encoder_no_magnet = false;
   snapshot.encoder_valid = false;
+  snapshot.encoder_prefetched = false;
 }
 
-/* 完成第二帧，发布第一帧 CS 拉低时刻对应的角度。 */
-static void ReadEncoder(bool low_started, uint16_t high_reply, uint32_t high_tick, uint32_t low_tick)
-{
-  uint16_t low_reply;
-
-  snapshot.encoder_spi_ok = low_started && FinishEncoderRegister(&low_reply, low_tick);
-  snapshot.encoder_tick = high_tick;
-  if (!snapshot.encoder_spi_ok)
+/* 编码器结果只随 ADC 快照发布，保证前台仍可用采样序号检查一致性。 */
+static void ReadEncoder(bool prefetch) {
+  EncoderSpi_Frame frame;
+  bool prefetched = false;
+#if PHASECHORD_ENCODER_ASYNC
+  if (encoder_pipeline) {
+    if (!snapshot.current_tick_valid ||
+        !EncoderSpi_Take(snapshot.cycle, snapshot.current_tick, timing.period,
+                         &frame)) {
+      EncoderSpi_Cancel();
+      InvalidateEncoder();
+      return;
+    }
+    prefetched = true;
+    if (!prefetch && frame.valid) {
+      /* 先补交上一拍的观测，避免切到同拍读取时估计器跨过两个采样间隔。 */
+      if (G431_IO_OnEncoderObservation(frame.raw, frame.tick, true)) {
+        EncoderSpi_ReadSynchronous(snapshot.cycle, &frame);
+        prefetched = false;
+      } else {
+        frame.valid = false;
+      }
+    }
+  } else
+#else
+  (void)prefetch;
+#endif
   {
-    ENCODER_CS_GPIO_Port->BSRR = ENCODER_CS_Pin;
-    /* 外设复位中止残帧并清空收发 FIFO，避免错误延续到下一拍。 */
-    __HAL_RCC_SPI1_FORCE_RESET();
-    __HAL_RCC_SPI1_RELEASE_RESET();
-    SPI1->CR2 = spi_cr2;
-    SPI1->CR1 = spi_cr1 | SPI_CR1_SPE;
-    ++snapshot.spi_errors;
-    InvalidateEncoder();
-    return;
+    EncoderSpi_ReadSynchronous(snapshot.cycle, &frame);
   }
 
-  const MT6816_Reading reading = MT6816_Decode(high_reply, low_reply);
-  snapshot.encoder_raw = reading.counts;
-  snapshot.encoder_parity_ok = reading.parity_ok;
-  snapshot.encoder_no_magnet = reading.no_magnet;
-  snapshot.encoder_valid = reading.parity_ok && !reading.no_magnet;
-  snapshot.parity_errors += !reading.parity_ok;
-  /* 校验通过时，磁通密度不足标志才可用于计数。 */
-  snapshot.magnet_errors += reading.parity_ok && reading.no_magnet;
+  snapshot.encoder_tick = frame.tick;
+  if (frame.spi_ok) {
+    snapshot.encoder_raw = frame.raw;
+  }
+  snapshot.encoder_spi_ok = frame.spi_ok;
+  snapshot.encoder_parity_ok = frame.parity_ok;
+  snapshot.encoder_no_magnet = frame.no_magnet;
+  snapshot.encoder_valid = frame.valid;
+  snapshot.encoder_prefetched = prefetched;
 }
 
 /* 低频 C 相与 A/B 不同步，不能替代由同拍 A/B 重建的电流。 */
@@ -855,7 +814,7 @@ static uint32_t ReadTriggerTick(void)
   return elapsed;
 }
 
-/* 由 ADC ISR 在发布 A/B 后调用：推进到等待编码器，或锁存 ADC 故障。
+/* 由 ADC ISR 在发布 A/B 后调用：推进到待确认编码器，或锁存 ADC 故障。
    输出关闭时只更新数据，不参与截止状态机。 */
 static void AdcReady(bool pair_valid)
 {
@@ -933,9 +892,9 @@ static bool EncoderReady(void) {
   return trailing_neutral;
 }
 
-/* 注入结果 → 启动编码器首帧 → 捕获与发布 A/B → C 相诊断 → 编码器完成 →
-   快环钩子。 优先级 0 的中断可随时关桥；ADC 和编码器各自就绪时在短 PRIMASK
-   区内复查状态。 保留独立的 SRAM 入口，避免链接优化将采样路径内联回 Flash。 */
+/* 发布电流和编码器结果后执行快环。下一拍预取排在快环钩子之后，由 PendSV 启动。
+   优先级 0 可随时关桥；阶段转换在短 PRIMASK 区内复查状态。保留独立 SRAM 入口，
+   避免链接优化将采样路径内联回 Flash。 */
 __RAM_FUNC __attribute__((noinline)) bool G431_IO_HandleAdcIrq(void)
 {
   const uint32_t start_cycles = DWT->CYCCNT;
@@ -964,11 +923,6 @@ __RAM_FUNC __attribute__((noinline)) bool G431_IO_HandleAdcIrq(void)
   last_irq_tick = TIM2->CNT;
   snapshot.running = true;
 
-  /* 首帧移位期间处理捕获和 ADC 校验，再发布电流，避免这些记账串行占用提交窗口。
-   */
-  uint32_t encoder_tick = 0;
-  const bool encoder_started = request != G431_INJECT_MISSING_SPI &&
-                               StartEncoderRegister(0x8300, &encoder_tick);
   const uint32_t elapsed = ReadTriggerTick();
   CONTROL_PROFILE_BEGIN(snapshot.cycle, start_cycles);
   const bool adc_ok = (flags_b & ADC_ISR_JEOS) != 0 &&
@@ -986,15 +940,6 @@ __RAM_FUNC __attribute__((noinline)) bool G431_IO_HandleAdcIrq(void)
   PublishPhase(G431_PHASE_A, raw_a, pair_valid);
   PublishPhase(G431_PHASE_B, raw_b, pair_valid);
   AdcReady(fresh_pair);
-  uint16_t encoder_high = 0;
-  uint32_t encoder_low_tick = 0;
-  bool encoder_low_started = false;
-  if (encoder_started && FinishEncoderRegister(&encoder_high, encoder_tick))
-  {
-    // 第二帧用独立片选，在 C 相诊断和电流重建期间完成移位。
-    WaitTicks(TIM2->CNT, G431_ENCODER_CS_HIGH_TICKS);
-    encoder_low_started = StartEncoderRegister(0x8400, &encoder_low_tick);
-  }
   ReadPhaseC(flags_a);
   StartPhaseC();
   /* 三相零偏进度不同，A/B/C 都完成后才结束采集。 */
@@ -1008,14 +953,23 @@ __RAM_FUNC __attribute__((noinline)) bool G431_IO_HandleAdcIrq(void)
 
   if (request == G431_INJECT_MISSING_SPI)
   {
-    /* 有 ADC 结果但没有本拍编码器完成；停在 WAIT_SPI，等截止中断记 SPI 故障。 */
+    /* 模拟本拍缺帧。即使预取已完成，也丢弃结果并由独立截止中断确认 SPI 故障。
+     */
+#if PHASECHORD_ENCODER_ASYNC
+    EncoderSpi_Cancel();
+#endif
     InvalidateEncoder();
     latest_usable = false;
     CONTROL_PROFILE_FINISH();
     return true;
   }
 
-  ReadEncoder(encoder_low_started, encoder_high, encoder_tick, encoder_low_tick);
+#if PHASECHORD_ENCODER_ASYNC
+  const bool prefetch = !G431_IO_EncoderNeedsSync();
+#else
+  const bool prefetch = false;
+#endif
+  ReadEncoder(prefetch);
   /* 连续性要求：两次触发相隔 3 拍或更久，即使编码器应答正常也不使用角度。 */
   snapshot.encoder_valid = snapshot.encoder_valid && elapsed < 3 * timing.period;
   latest_usable = fresh_pair && snapshot.encoder_valid;
@@ -1037,6 +991,19 @@ __RAM_FUNC __attribute__((noinline)) bool G431_IO_HandleAdcIrq(void)
 #else
   (void)trailing_neutral;
 #endif
+#if PHASECHORD_ENCODER_ASYNC
+  encoder_pipeline = prefetch;
+  if (prefetch && snapshot.current_tick_valid) {
+    /* 拒绝排队由驱动记录；下一拍没有合格结果时仍按缺帧处理。 */
+    (void)EncoderSpi_Request(snapshot.cycle + 1,
+                             snapshot.current_tick + timing.period);
+  }
+#endif
+  EncoderSpi_Counters encoder_counters;
+  EncoderSpi_GetCounters(&encoder_counters);
+  snapshot.spi_errors = encoder_counters.spi_errors;
+  snapshot.parity_errors = encoder_counters.parity_errors;
+  snapshot.magnet_errors = encoder_counters.magnet_errors;
   CONTROL_PROFILE_FINISH();
   snapshot.isr_cycles = DWT->CYCCNT - start_cycles;
   if (snapshot.isr_cycles > snapshot.max_isr_cycles)
@@ -1056,9 +1023,22 @@ __weak void G431_IO_OnSample(const G431_Snapshot *sample)
   (void)sample;
 }
 
+__weak bool G431_IO_EncoderNeedsSync(void) { return false; }
+
+__weak bool G431_IO_OnEncoderObservation(uint16_t raw, uint32_t encoder_tick,
+                                         bool valid) {
+  (void)raw;
+  (void)encoder_tick;
+  return valid;
+}
+
 /* 把快环视为停摆：清除运行与捕获有效位、编码器和三相电流，但保留零偏与标定参数。 */
 static void InvalidateMeasurements(void)
 {
+#if PHASECHORD_ENCODER_ASYNC
+  EncoderSpi_Cancel();
+  encoder_pipeline = false;
+#endif
   snapshot.running = false;
   snapshot.current_tick_valid = false;
   InvalidateEncoder();
@@ -1103,6 +1083,9 @@ bool G431_IO_Resume(void)
   {
     return false;
   }
+#if PHASECHORD_ENCODER_ASYNC
+  EncoderSpi_Cancel();
+#endif
   PrepareCarrier();
   /* 计数停止期间软件更新可能已改变 OC4REF；先让由此产生的转换结束再清标志。 */
   WaitTicks(TIM2->CNT, ADC_DRAIN_TICKS);

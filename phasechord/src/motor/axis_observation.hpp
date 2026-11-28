@@ -20,6 +20,7 @@ struct AxisInfo {
   bool defer_position_outer = false, cache_modulation = false;
   bool cordic_blocking_read = false, control_profile = false;
   std::uint32_t cordic_precision_cycles = 6;
+  bool encoder_async = false;
 };
 // 原因均为调用方持有的静态字符串；按全局配置、控制器、板层开桥的优先级报告。
 struct AxisReadyObservation {

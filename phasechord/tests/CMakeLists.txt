@@ -70,6 +70,9 @@ endforeach()
 add_executable(pwm_timing_test board/pwm_timing_test.c)
 target_include_directories(pwm_timing_test PRIVATE ../src)
 add_test(NAME pwm_timing COMMAND pwm_timing_test)
+add_executable(encoder_pipeline_test board/encoder_pipeline_test.c)
+target_include_directories(encoder_pipeline_test PRIVATE ../src)
+add_test(NAME encoder_pipeline COMMAND encoder_pipeline_test)
 add_executable(can_protocol_test communication/can_protocol_test.c ../src/communication/can_protocol.c)
 target_include_directories(can_protocol_test PRIVATE ../src)
 add_test(NAME can_protocol COMMAND can_protocol_test)
@@ -83,7 +86,7 @@ add_test(NAME toolchain_selection COMMAND ${CMAKE_COMMAND}
   "-DTOOLCHAINS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../cmake/toolchains"
   -P "${CMAKE_CURRENT_SOURCE_DIR}/toolchains/toolchain_cases.cmake")
 # 基于 assert 的测试在所有构建配置中都必须执行断言。
-foreach(name position_estimator servo calibration servo_runtime config config_transfer axis_controller axis_pwm_ready axis_observation servo_plant command console measurement pwm_timing can_protocol can_transport toolchain)
+foreach(name position_estimator servo calibration servo_runtime config config_transfer axis_controller axis_pwm_ready axis_observation servo_plant command console measurement pwm_timing encoder_pipeline can_protocol can_transport toolchain)
   if(MSVC)
     target_compile_options(${name}_test PRIVATE /UNDEBUG)
   else()

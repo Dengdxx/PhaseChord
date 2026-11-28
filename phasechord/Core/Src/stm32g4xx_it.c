@@ -22,6 +22,7 @@
 #include "stm32g4xx_it.h"
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "board/encoder_spi.h"
 #include "config/config_flash.h"
 #include "board/g431_io.h"
 /* USER CODE END Includes */
@@ -196,7 +197,9 @@ void DebugMon_Handler(void)
 void PendSV_Handler(void)
 {
   /* USER CODE BEGIN PendSV_IRQn 0 */
-
+#if PHASECHORD_ENCODER_ASYNC
+  EncoderSpi_HandlePendSv();
+#endif
   /* USER CODE END PendSV_IRQn 0 */
   /* USER CODE BEGIN PendSV_IRQn 1 */
 
@@ -229,7 +232,10 @@ void SysTick_Handler(void)
 void DMA1_Channel1_IRQHandler(void)
 {
   /* USER CODE BEGIN DMA1_Channel1_IRQn 0 */
-
+#if PHASECHORD_ENCODER_ASYNC
+  EncoderSpi_HandleRxDmaIrq();
+  return;
+#endif
   /* USER CODE END DMA1_Channel1_IRQn 0 */
   HAL_DMA_IRQHandler(&hdma_spi1_rx);
   /* USER CODE BEGIN DMA1_Channel1_IRQn 1 */
@@ -243,7 +249,10 @@ void DMA1_Channel1_IRQHandler(void)
 void DMA1_Channel2_IRQHandler(void)
 {
   /* USER CODE BEGIN DMA1_Channel2_IRQn 0 */
-
+#if PHASECHORD_ENCODER_ASYNC
+  EncoderSpi_HandleTxDmaIrq();
+  return;
+#endif
   /* USER CODE END DMA1_Channel2_IRQn 0 */
   HAL_DMA_IRQHandler(&hdma_spi1_tx);
   /* USER CODE BEGIN DMA1_Channel2_IRQn 1 */
@@ -378,6 +387,9 @@ void TIM2_IRQHandler(void)
 #if PHASECHORD_PWM_LATCH_NEXT_PEAK
   G431_IO_HandleArmCompareIrq();
 #endif
+#if PHASECHORD_ENCODER_ASYNC
+  EncoderSpi_HandleDeadlineIrq();
+#endif
   return;
 
   /* USER CODE END TIM2_IRQn 0 */
@@ -393,7 +405,10 @@ void TIM2_IRQHandler(void)
 void SPI1_IRQHandler(void)
 {
   /* USER CODE BEGIN SPI1_IRQn 0 */
-
+#if PHASECHORD_ENCODER_ASYNC
+  EncoderSpi_HandleSpiIrq();
+  return;
+#endif
   /* USER CODE END SPI1_IRQn 0 */
   HAL_SPI_IRQHandler(&hspi1);
   /* USER CODE BEGIN SPI1_IRQn 1 */
@@ -430,5 +445,10 @@ void USART3_IRQHandler(void)
 }
 
 /* USER CODE BEGIN 1 */
-
+#if PHASECHORD_ENCODER_ASYNC
+void TIM7_IRQHandler(void)
+{
+  EncoderSpi_HandleTimerIrq();
+}
+#endif
 /* USER CODE END 1 */

@@ -105,7 +105,8 @@ void TestInfo() {
   Check(json.find(
             "\"pwm_latch_mode\":\"same_valley\",\"pwm_latch_offset_ticks\":0,"
             "\"pwm_cutoff_offset_ticks\":0,") != std::string::npos);
-  Check(json.find("\"ready_pwm\":1}\n") != std::string::npos);
+  Check(json.find("\"encoder_async\":false,\"ready_pwm\":1}\n") !=
+        std::string::npos);
   const std::string key = "\"build_revision\":\"";
   const auto begin = json.find(key);
   Check(begin != std::string::npos);
@@ -126,6 +127,7 @@ void TestInfo() {
   distinct.cordic_blocking_read = true;
   distinct.cordic_precision_cycles = 5;
   distinct.control_profile = true;
+  distinct.encoder_async = true;
   Check(FormatAxisInfoReply(distinct, reply, sizeof(reply)));
   Check(std::strstr(reply, "\"board_uid\":\"0123456789abcdef00000001\"") !=
         nullptr);
@@ -133,11 +135,11 @@ void TestInfo() {
             reply,
             "\"pwm_latch_mode\":\"next_peak\",\"pwm_latch_offset_ticks\":8075,"
             "\"pwm_cutoff_offset_ticks\":7719,") != nullptr);
-  Check(
-      std::strstr(reply,
-                  "\"defer_position_outer\":true,\"cache_modulation\":false,"
-                  "\"cordic_blocking_read\":true,\"cordic_precision_cycles\":5,"
-                  "\"control_profile\":true,") != nullptr);
+  Check(std::strstr(
+            reply,
+            "\"defer_position_outer\":true,\"cache_modulation\":false,"
+            "\"cordic_blocking_read\":true,\"cordic_precision_cycles\":5,"
+            "\"control_profile\":true,\"encoder_async\":true,") != nullptr);
   std::printf("info max reply bytes=%zu (including newline, excluding NUL)\n",
               json.size());
 }
