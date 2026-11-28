@@ -104,7 +104,7 @@ phasechord.exe --cli gain --zero build/bench/P1-zero/status.csv --known build/be
 ### P2 PWM 时序与故障关桥
 
 1. 保持电机与功率级隔离。检查逻辑极性后，根据实测母线、电流增益和台架限流设置板上参数和 `trip_current_a`。从中性占空比开始，按 `p2.duties` 选择占空比，再以 `--power` 运行 P2。
-2. 用示波器核对六路互补关系和实际门极死区。确认三相新占空比在 `info.pwm_latch_mode` 所示边沿统一生效，每个 PWM 周期采样一次。默认锁存在同一谷底。测量采样孔径与模拟前端的建立窗口，记录采样到 PWM 提交的最小余量。
+2. 用示波器核对六路互补关系和实际门极死区。确认三相新占空比在 `info.pwm_latch_mode` 所示边沿统一生效，每个 PWM 周期采样一次。默认锁存在下一峰值，同拍谷底为可选对照。测量采样孔径与模拟前端的建立窗口，记录采样到 PWM 提交的最小余量。
 3. 捕获 P2 注入缺 ADC、缺 SPI、未及时提交和软件 break 时的六路波形，记录关断延迟。确认故障锁存、输出变低。恢复采样后，确认故障依旧锁存。工具在关桥且采样恢复后尝试 `clear`，并在恢复超时内等待固件接受。清除后状态应回到 `idle`，输出保持关闭。串口 `status.fault_tick` 是轴首次锁存故障所用样本的 TIM2 采样计数，实物关断时刻以探头为准。[故障记录实现](../phasechord/src/motor/axis_controller.cpp)、[样本时间戳测试](../phasechord/tests/motor/axis_controller_test.cpp)
 4. 在同一隔离台架上，分别用独立模拟激励跨过 COMP1 和 COMP3 的阈值，记录对应的电流及阈值到六路关断的延迟。两比较器检测 A/B 路模拟电压向上越限，其他相位及方向须有独立的保护依据。在无主功率的测试中，还可经调试器确认 HardFault、BusFault 等处理程序清除 MOE 并保持关桥，之后须复位恢复。
 

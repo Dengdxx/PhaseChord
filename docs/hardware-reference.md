@@ -20,7 +20,7 @@ COMP1 与 DAC3_CH1 检查 A 相，COMP3 与 DAC1_CH1 检查 B 相。A/B 的零�
 | --- | --- |
 | HSE、SYSCLK | 25 MHz 晶振。PLL M=5、N=68、R=2，SYSCLK 和 HCLK 为 170 MHz。 |
 | 电源、总线 | Range 1 Boost，Flash latency 4。APB1 和 APB2 均为 170 MHz。 |
-| TIM1 | 中心对齐模式 1，默认 20 kHz，可配置 30 或 40 kHz。RCR=1，默认谷底统一更新三相；实验构建可选下一峰值。 |
+| TIM1 | 中心对齐模式 1，默认 20 kHz，可配置 30 或 40 kHz。RCR=1，默认在下一峰值统一更新三相；同拍谷底为可选构建。 |
 | ADC 触发 | TIM1 CH4 PWM1，默认 CCR4=3825，TRGO2=OC4REF。上升沿触发 ADC1 注入转换，ADC2 在双 ADC 注入同时模式下跟随。 |
 | ADC1、ADC2 | 12 位，PLLP=340 MHz/8=42.5 MHz，异步分频 1，采样时间 12.5 个 ADC 时钟周期。 |
 | TIM2 | 170 MHz、32 位自由计数。CC1 捕获采样时刻，CC2 维护 PWM 提交截止，CC3 用于峰值构建的开桥校验，CC4 由异步编码器独占，用于预取截止。 |
@@ -35,9 +35,9 @@ COMP1 与 DAC3_CH1 检查 A 相，COMP3 与 DAC1_CH1 检查 B 相。A/B 的零�
 1. TIM1 的 OC4REF 上升沿经 TRGO2 触发 A/B 两相同步注入转换。同一边沿经 TRGO、ITR0/TRC 由 TIM2 CC1 捕获，捕获值作为样本时间戳。ADC 校准或恢复采集后丢弃首轮注入结果。见 [ES0431 Rev 10 §2.5.9 至 §2.5.11](https://www.st.com/resource/en/errata_sheet/es0431-stm32g431xx441xx-device-errata-stmicroelectronics.pdf)及 [RM0440 Rev 9 表 291](https://www.st.com/resource/en/reference_manual/dm00355726.pdf#page=1292)。
 2. 关桥时，ADC1 在注入结束后另行安排 C 相常规转换，约 1 kHz，用于诊断和逐相校零。控制和软件过流检查用同步的 A/B 重建 C 相。
 3. 正常采样从上一拍的预取中取得编码器反馈。SPI1 用两次独立的 16 位事务发送 `0x8300`、`0x8400`，分别控制 CS。PendSV 启动第一帧，TIM7 在建立时间结束后触发发送 DMA。两次接收完成、两次保持结束及一次帧间高电平结束共需五次服务中断，另有一次启动用的 PendSV。保持时间结束时检查移位器和 FIFO 空闲，再拉高 CS。编码器时间戳取第一帧 CS 实际下降沿，`angle_delay_us` 从该时刻向前补偿传感器延迟。[MT6816 Rev 2.1 §8.6](https://www.magntek.com.cn/upload/pdf/202312/MT6816_Rev.2.1_%E4%B8%AD%E6%96%87%E7%89%88.pdf)、[采集驱动](../phasechord/src/board/encoder_spi.c)
-4. 采样完整后执行位置估计、采样与 PWM 生效两个时刻的 CORDIC 换算、控制运算和三相 CCR 预装载提交。开桥时先写入中性比较值，等谷底生效再置位 MOE。TIM2 CC2 的截止点按绝对周期递推，缺少完整样本或整个触发流中断时仍能关桥。
+4. 采样完整后执行位置估计、采样与 PWM 生效两个时刻的 CORDIC 换算、控制运算和三相 CCR 预装载提交。开桥时先写入中性比较值，默认等待峰值锁存确认及后续中性拍，再在谷底置位 MOE。TIM2 CC2 的截止点按绝对周期递推，缺少完整样本或整个触发流中断时仍能关桥。
 
-![同步对照构建在触发采样后读取编码器并提交三相 CCR。比较值在谷底统一生效，pwm_tick 指向随后生效区间的中点](artifacts/sample-pwm-timing.drawio.svg)
+![同步采集、同拍谷底锁存的对照构建在采样后读取编码器并提交三相 CCR。pwm_tick 指向随后生效区间的中点](artifacts/sample-pwm-timing.drawio.svg)
 
 [查看原图（SVG，可放大）](artifacts/sample-pwm-timing.drawio.svg)
 
@@ -45,7 +45,7 @@ COMP1 与 DAC3_CH1 检查 A 相，COMP3 与 DAC1_CH1 检查 B 相。A/B 的零�
 
 同拍谷底为 `current_tick + sample`，提交截止点为 `current_tick + sample − edge_guard`，PWM 生效区间中点为 `current_tick + sample + ARR`。其中 `sample` 是 CCR4，`ARR` 是半周期计数，时差单位为 170 MHz 的 TIM2 ticks。`edge_guard` 包含配置余量和同步容差。提交前同时检查 TIM2 截止与 TIM1 剩余下计数时间，为连续写入三相 CCR 保留固定预算。[时刻推导](../phasechord/src/board/pwm_timing.h)、[提交窗口检查](../phasechord/src/board/g431_io.c)
 
-谷底公式适用默认锁存模式。实验性的下一峰值锁存将锁存、PWM 截止和电压中点各延后一段 `ARR`。开桥先验证峰值中性锁存，再在后续谷底使能。峰值模式同样要保证编码器在下一采样沿前就绪。[快环提交余量](fast-loop-experiments.md)
+谷底公式适用可选的同拍谷底模式。默认的下一峰值锁存将锁存、PWM 截止和电压中点各延后一段 `ARR`。开桥先验证峰值中性锁存，再在后续谷底使能。峰值模式同样要保证编码器在下一采样沿前就绪。[快环提交余量](fast-loop-experiments.md)
 
 实际 PWM 周期由整数 ARR 决定，控制器与 `status.pwm_hz`、`status.pwm_dt` 使用同一周期。位置/速度外环平均每 1 ms 运行一次，使用实际执行间隔。
 

@@ -82,6 +82,13 @@ static void TestNextPeakTimingAndGuards(void) {
     assert(peak.cutoff_offset < peak.latch_offset &&
            peak.latch_offset < peak.period);
 
+    G431_PwmTiming build;
+    assert(G431_PwmMakeTiming(&config, &build));
+    const G431_PwmTiming* expected =
+        PHASECHORD_PWM_LATCH_NEXT_PEAK ? &peak : &valley;
+    assert(build.latch_offset == expected->latch_offset);
+    assert(build.cutoff_offset == expected->cutoff_offset);
+
     const uint32_t capture = UINT32_MAX - peak.sample / 2;
     const uint32_t cutoff = capture + peak.cutoff_offset;
     const uint32_t midpoint = G431_PwmMidpoint(&peak, capture);

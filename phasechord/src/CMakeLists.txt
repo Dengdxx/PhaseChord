@@ -1,4 +1,4 @@
-option(PHASECHORD_PWM_LATCH_NEXT_PEAK "实验：在采样后的下一峰值装载 PWM" OFF)
+option(PHASECHORD_PWM_LATCH_NEXT_PEAK "在采样后的下一峰值装载 PWM" ON)
 option(PHASECHORD_ENCODER_ASYNC "在采样空档异步预取下一拍编码器反馈" ON)
 option(PHASECHORD_CONTROL_PROFILE "记录诊断构建的快环分段 DWT 统计" OFF)
 option(PHASECHORD_DEFER_POSITION_OUTER "成功提交 PWM 后推进下一拍位置外环" ON)

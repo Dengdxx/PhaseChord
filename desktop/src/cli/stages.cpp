@@ -356,8 +356,9 @@ StepData currentStep(Experiment& b, QString label, Step s, double tolerance = -1
           all(rows, [](const Row& r) { return r["state"] == "current" && flag(r, "pwm"); }));
   return {rows, b.trace(label, {{"command", cmd}, {"decimation", s.decimation}, {"hold_s", s.hold}})};
 }
-// 稳态 Iq 用串口样本尾段均值；Id 峰值合看串口状态和板上录波，避免漏掉轮询间的尖峰。
-// deadline_margin 是最近一次 PWM 提交到同拍谷底的 TIM1 tick，轮询样点不能证明每拍均无超期。
+// 稳态 Iq 用串口样本尾段均值；Id
+// 峰值合看串口状态和板上录波，避免漏掉轮询间的尖峰。 deadline_margin 以 TIM1
+// tick 记录提交到所选锁存边沿的余量。 状态轮询不能证明每拍均无超期。
 void stepChecks(Experiment& b, QString label, const StepData& data, double target, double tolerance,
                 double maxId, bool checkSign) {
   double avg = mean(tail(data.status), [](const Row& r) { return value(r, "iq"); }),
