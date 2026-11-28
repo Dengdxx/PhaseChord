@@ -4,10 +4,11 @@
 
 #pragma once
 
-#include "config/config.hpp"
 #include "board/g431_io.h"
+#include "config/config.hpp"
 #include "motor/calibration.hpp"
 #include "motor/servo.hpp"
+#include "motor/tone.hpp"
 
 #ifndef PHASECHORD_DEFER_POSITION_OUTER
 #define PHASECHORD_DEFER_POSITION_OUTER 1
@@ -20,6 +21,9 @@ namespace phasechord {
 // 输出开环旋转电压矢量（保留过流与远程看门狗保护，可无编码器运行）。 闭环收到
 // stop 后进入 kStopping，将 Iq 目标按斜率降至零附近再回 kIdle。 校准或开环收到
 // stop 直接关桥回 kIdle，故障进 kFault；kClear 成功后回 kIdle 并保持关桥。
+// kTone 是空闲时发声：以 Iq = 0 的电流环开桥，
+// 音播完或收到 stop 后关桥回 kIdle。
+// 数值经 CAN 反馈上线，新状态只能追加在末尾。
 enum class AxisState {
   kIdle,
   kPwmTest,
@@ -28,7 +32,8 @@ enum class AxisState {
   kCalibration,
   kStopping,
   kFault,
-  kOpenLoop
+  kOpenLoop,
+  kTone = 9
 };
 // 首个故障码保留到 kClear 成功。kSample 包括采样失效与 A/B 电流换算无效；
 // kControl 包括控制计算失败，以及未被板层归类的开桥或 PWM 提交失败。
@@ -42,6 +47,10 @@ enum class AxisFault {
 // kSetPositionReference
 // 仅在空闲且关桥时接受，调用方应提供独立确认的当前机械坐标。
 // 启用软行程后，闭环启动前须建立机械参考，且不接受 PWM 测试、校准或开环启动。
+// kTone 在电流模式、位置模式或 kTone 状态下叠加一个通道的定时长单音；
+// 空闲时收到则先按电流模式的启动条件开桥，进入 kTone 状态。
+// kToneStop 让全部通道提前释放。
+// 两者都不刷新远程命令时限，提示音不能充当心跳。
 enum class AxisRequestKind {
   kStartCurrent,
   kStartPosition,
@@ -57,7 +66,9 @@ enum class AxisRequestKind {
   kSetPositionReference,
   kFeedforwardTorque,
   kStartOpenLoop,
-  kOpenLoopTarget
+  kOpenLoopTarget,
+  kTone,
+  kToneStop
 };
 struct AxisRequest {
   AxisRequestKind kind;
@@ -67,7 +78,14 @@ struct AxisRequest {
   float value = 0.0f;
   float elec_hz = 0.0f;                // kOpenLoopTarget 的有符号电频率（Hz）。
   float duty[3] = {0.5f, 0.5f, 0.5f};  // PWM 测试的 A/B/C 占空比，范围 [min_duty, 1 - min_duty]。
-  uint32_t duration_ms = 0;  // PWM 测试时长，允许 1 至 10000 ms。
+  uint32_t duration_ms = 0;  // PWM 测试或单音时长，允许 1 至 10000 ms。
+  // kTone 的通道号、频率（Hz）和 q 轴电压幅值（V）。
+  // 通道号须小于 ToneGenerator::kChannels，
+  // 频率须在 100 Hz 至四分之一 pwm_hz 之间，幅值须为正。
+  // 各通道幅值之和不超过可用相电压幅值的 25%，
+  // 各通道估计电流纹波之和不超过过流余量的一半。
+  unsigned tone_channel = 0;
+  float tone_hz = 0.0f, tone_v = 0.0f;
   bool remote = false;       // 开环及闭环启动时读取；远程启动须置 true
                              // 并及时发送心跳或有效控制指令。
   CalibrationKind calibration = CalibrationKind::kNone;  // kCalibrate 的目标校准。
@@ -84,21 +102,24 @@ struct AxisOutput {
 struct AxisStatus {
   AxisState state = AxisState::kIdle;
   AxisFault fault = AxisFault::kNone;  // 锁存的首个故障。
-  PositionEstimate position{};  // 机械多圈位置（圈）和速度（圈/s），读取前检查 valid。
+  PositionEstimate
+      position{};  // 机械多圈位置（圈）和速度（圈/s），读取前检查 valid。
   ServoCurrentOutput current{};  // 电流环输出与限幅标志；开环驱动只更新占空比。
   uint32_t continuity_losses = 0;  // 位置估计从有效转为无效的累计次数。
   uint32_t fault_cycle = 0, fault_tick = 0;  // 首次 Trip 所用快照的 PWM 周期号与 TIM2 采样计数。
   float fault_ia = 0.0f, fault_ib = 0.0f;  // 同一快照的 A/B 相电流（A）。
-  uint16_t fault_encoder = 0;  // 故障现场的原始编码器读数。
-  float calibration_progress = 0.0f;  // 最近一拍的显示进度，搜寻电阻平台时可回退。
+  uint16_t fault_encoder = 0;              // 故障现场的原始编码器读数。
+  float calibration_progress =
+      0.0f;  // 最近一拍的显示进度，搜寻电阻平台时可回退。
   CalibrationFailure calibration_failure = CalibrationFailure::kNone;
   bool position_reference_valid = false;  // 机械参考已建立，且位置连续性未丢失、控制器未重配。
+  bool tone_active = false;               // 任一音频通道正在发声或释放。
   float referenced_position_turns = 0.0f;  // 参考坐标系中的机械位置（圈）；无效时为 0。
   float reference_velocity_turns_s = 0.0f;  // 规划机械速度（圈/s）。
   float reference_acceleration_turns_s2 = 0.0f;  // 规划机械加速度（圈/s²）。
   // 位置模式的外环节拍更新跟随误差：实测减规划。
   // 后置外环使用提交前已发布的参考。
-  float following_position_error_turns = 0.0f;  // 机械圈。
+  float following_position_error_turns = 0.0f;    // 机械圈。
   float following_velocity_error_turns_s = 0.0f;  // 机械圈/s。
 };
 // 单轴控制逻辑，不直接访问硬件。调用方须串行化访问；固件前台用 G431_ControlLock
@@ -106,14 +127,19 @@ struct AxisStatus {
 class AxisController {
  public:
   // 重建估计器、齿槽表和伺服，作废旧位置及机械参考。仅空闲时可调用；
-  // 状态或配置不合法时拒绝重配；估计器无法装载时控制器不可启动。两种情况均返回 false。
+  // 状态或配置不合法时拒绝重配；估计器无法装载时控制器不可启动。
+  // 两种情况均返回 false。
   bool Configure(const AxisConfig& config);
-  // 应用一条命令。sample 应为最新一拍快照；若采样已超期，调用方须标记 running=false。
-  // value 始终须有限。调用方负责执行急停或立即关桥类请求的关桥动作。
-  // 拒绝时返回 false；仅部分拒绝路径会向 blocker 写入静态原因字符串。
-  bool Request(const AxisRequest& request, const G431_Snapshot& sample, const char** blocker = nullptr);
-  /** 查询电流、位置、校准或 PWM 的控制器前置条件，不检查板层开桥条件。
-   * sample 要求同 Request；PWM 查询不检查具体 duty、duration_ms 或 value。
+  // 应用一条命令。sample 应为最新一拍快照；若采样已超期，
+  // 调用方须标记 running=false。value 始终须有限。
+  // 调用方负责执行急停或立即关桥类请求的关桥动作。拒绝时返回 false；
+  // 仅部分拒绝路径会向 blocker 写入静态原因字符串。
+  bool Request(const AxisRequest& request, const G431_Snapshot& sample,
+               const char** blocker = nullptr);
+  /** 查询电流、位置、校准、PWM 或单音的控制器前置条件，不检查板层开桥条件。
+   * sample 要求同 Request。
+   * PWM 查询不检查具体 duty、duration_ms 或 value；
+   * 单音查询只检查状态和空闲发声的开桥前提，不检查通道、频率、幅值和时长。
    * 无阻塞返回 nullptr；否则返回静态原因字符串，不支持的请求返回
    * unknown_action。
    * 只读查询不代表台架准入或实板安全批准，调用方仍须检查板层及实际请求参数。 */
@@ -124,6 +150,11 @@ class AxisController {
   // 无效观测或估计器拒绝更新时清除位置及机械参考并返回
   // false，由调用方处理本拍故障。
   bool ObserveEncoder(uint16_t raw, uint32_t encoder_tick, bool valid);
+  /** 估计 q 轴正弦电压注入引起的电流纹波幅值（A）：amplitude_v / |R + j2πfL|。
+   * 这是开环 RL 模型的估计，不是上界：闭环在带宽内会压低纹波，
+   * 环路延时在带宽以上会略微放大。
+   * 须已装载相电阻或相电感为正的配置，frequency_hz 须为正。 */
+  float ToneRippleA(float frequency_hz, float amplitude_v) const;
   // 推进一拍控制。固件在 ADC ISR 中用本拍快照调用；sincos 须为有效的函数指针。
   // 调用方须执行返回的板层动作。控制失败时锁存故障并返回关桥动作；板层开桥或提交失败时，
   // 调用方须调用 Trip 并立即关桥。需要推进外环时，提交成功后再调用
@@ -155,7 +186,8 @@ class AxisController {
   bool calibration_pending() const { return calibration_pending_; }  // 结果已出但尚未写回配置。
  private:
   friend struct AxisControllerTestAccess;
-  // 多圈位置。整圈与分数圈分开保存，并累计 float 加法的舍入，避免慢速时增量被吞掉。
+  // 多圈位置。整圈与分数圈分开保存，并累计 float 加法的舍入，
+  // 避免慢速时增量被吞掉。
   struct Position {
     int64_t whole = 0;
     float fraction = 0.0f;
@@ -174,9 +206,13 @@ class AxisController {
   const char* CascadePositionBlocker() const;
   const char* OpenLoopBlocker(const G431_Snapshot& sample) const;
   const char* PwmBlocker(const G431_Snapshot& sample) const;
-  const char* CalibrationBlocker(CalibrationKind kind, const G431_Snapshot& sample,
+  const char* ToneStateBlocker(const G431_Snapshot& sample) const;
+  const char* ToneParameterBlocker(const AxisRequest& request) const;
+  const char* CalibrationBlocker(CalibrationKind kind,
+                                 const G431_Snapshot& sample,
                                  CalibrationSettings& settings) const;
-  bool StartCalibration(CalibrationKind kind, const G431_Snapshot& sample, const char** blocker);
+  bool StartCalibration(CalibrationKind kind, const G431_Snapshot& sample,
+                        const char** blocker);
   Position MeasuredPosition() const;
   bool SoftTravelEnabled() const;
   bool TrajectoryEnabled() const;
@@ -191,7 +227,8 @@ class AxisController {
                        float dt);
   bool StepPositionOuter(const G431_Snapshot& sample, float dt);
   AxisOutput Voltage(float alpha, float beta) const;
-  void ResetDrive();  // 清伺服及运行指令，保留估计器、机械参考与校准结果。
+  void
+  ResetDrive();  // 清伺服、运行指令和单音，保留估计器、机械参考与校准结果。
   std::uint32_t angle_delay_ticks_ = 0;  // 采样链路延迟，单位为 TIM2 tick。
   // 快环状态靠近对象起始地址，减少浮点访存的大偏移地址计算。
   AxisStatus status_{};
@@ -209,6 +246,7 @@ class AxisController {
   float following_position_elapsed_ = -1.0f;
   float following_velocity_elapsed_ = -1.0f;
   float test_duty_[3] = {0.5f, 0.5f, 0.5f};
+  ToneGenerator tone_{};
   // PWM 测试的起始与时长、最近一次刷新命令时限的采样时间戳，均用 TIM2 计数。
   uint32_t test_start_tick_ = 0, test_duration_ticks_ = 0, last_command_tick_ = 0;
   // 由前后两组计算占空比推算的 α 轴电压（V），用于校准的采样间隔加权。

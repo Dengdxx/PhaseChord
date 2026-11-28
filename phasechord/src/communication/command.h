@@ -40,7 +40,10 @@ typedef enum {
   COMMAND_TIMING,
   COMMAND_TELEMETRY,
   COMMAND_OPEN_LOOP,
-  COMMAND_STREAM
+  COMMAND_STREAM,
+  COMMAND_TONE,
+  COMMAND_TONE_STOP,
+  COMMAND_TONE_PLAY
 } CommandKind;
 
 /* Command_Parse 的输出。COMMAND_INVALID 表示解析失败，其余字段均为零；
@@ -57,8 +60,12 @@ typedef struct {
 
 /* 解析一行 ASCII 命令。由前台传入以 NUL 结尾的 line，返回值自带名称和参数。
  * 行内以空白分隔、大小写敏感，CR/LF 可作行尾；参数个数和数值格式必须完全匹配。
- * gain 只接受 a/b/c 相和非零增益。空行、未知命令、参数不匹配、词长超过 39 个字符、
- * 超过 6 个词或数字含无效后缀或非有限值时，返回零初始化的 COMMAND_INVALID。
+ * gain 只接受 a/b/c 相和非零增益。tone 带通道、Hz、V、毫秒四个数值，
+ * tone stop 单独识别为 COMMAND_TONE_STOP；
+ * tone play <序列名> <V> 识别为 COMMAND_TONE_PLAY，name 为序列名，
+ * values[0] 为电压。
+ * 空行、未知命令、参数不匹配、词长超过 39 个字符、超过 6 个词，
+ * 或数字含无效后缀或非有限值时，返回零初始化的 COMMAND_INVALID。
  * 轴状态和参数量程由调用方检查。 */
 Command Command_Parse(const char *line);
 

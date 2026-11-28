@@ -67,6 +67,25 @@ int main(void) {
     assert(parsed.kind == COMMAND_STREAM && strcmp(parsed.name, "on") == 0 &&
            parsed.values[0] == stream_hz[i]);
   }
+  const Command tone = Command_Parse("tone 0 1000 0.5 200");
+  assert(tone.kind == COMMAND_TONE && tone.values[0] == 0.0f &&
+         tone.values[1] == 1000.0f && tone.values[2] == 0.5f &&
+         tone.values[3] == 200.0f);
+  assert(Command_Parse(" tone stop \r\n").kind == COMMAND_TONE_STOP);
+  /* tone 只有四个数值或单独的 stop 两种形式。 */
+  assert(Command_Parse("tone").kind == COMMAND_INVALID);
+  assert(Command_Parse("tone 0 1000 0.5").kind == COMMAND_INVALID);
+  assert(Command_Parse("tone 0 1000 0.5 200 1").kind == COMMAND_INVALID);
+  assert(Command_Parse("tone stop 0").kind == COMMAND_INVALID);
+  assert(Command_Parse("tone start").kind == COMMAND_INVALID);
+  const Command play = Command_Parse("tone play startup 0.4");
+  assert(play.kind == COMMAND_TONE_PLAY && strcmp(play.name, "startup") == 0 &&
+         play.values[0] == 0.4f);
+  assert(Command_Parse("tone play startup").kind == COMMAND_INVALID);
+  assert(Command_Parse("tone play startup 0.4 1").kind == COMMAND_INVALID);
+  assert(Command_Parse("tone play startup x").kind == COMMAND_INVALID);
+  assert(Command_Parse("tone play startup inf").kind == COMMAND_INVALID);
+  assert(Command_Parse("tone 0 1000 nan 200").kind == COMMAND_INVALID);
   Command c = Command_Parse("gain c -0.0081");
   assert(c.phase == 2 && fabsf(c.gain_a_per_count + 0.0081f) < 1e-8f);
   /* 非法类别：未知/空命令、缺参、多参、非法相序、零/非有限/溢出数值和尾随字符。 */

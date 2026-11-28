@@ -270,7 +270,8 @@ unsigned HAL_FDCAN_GetProtocolStatus(FDCAN_HandleTypeDef* h,
   last_error = FDCAN_PROTOCOL_ERROR_NO_CHANGE;
   return HAL_OK;
 }
-bool Axis_CanCommand(uint8_t op, float value) {
+bool Axis_CanCommand(uint8_t op, float value, const uint8_t args[3]) {
+  assert(!args[0] && !args[1] && !args[2]);
   assert(op == incoming_opcode && value == 0);
   last_command = op;
   ++commands;

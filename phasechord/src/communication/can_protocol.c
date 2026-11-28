@@ -6,7 +6,10 @@
 #include <math.h>
 #include <string.h>
 bool Can_Decode(const uint8_t data[8], uint8_t *opcode, float *value) {
-  if (data[0] > CAN_TORQUE_FF || data[1] || data[2] || data[3]) { return false; }
+  if (data[0] > CAN_TONE ||
+      (data[0] != CAN_TONE && (data[1] || data[2] || data[3]))) {
+    return false;
+  }
   /* 按线上小端显式拼接，再 memcpy 到 float，避免依赖缓冲区对齐和主机端序。 */
   const uint32_t bits = (uint32_t)data[4] | (uint32_t)data[5] << 8 |
     (uint32_t)data[6] << 16 | (uint32_t)data[7] << 24;

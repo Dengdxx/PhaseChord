@@ -6,6 +6,7 @@
 
 #include <ctype.h>
 #include <math.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -24,6 +25,13 @@ static int word(const char **text, char *out, size_t capacity) {
   return (int)n;
 }
 
+/* 数字必须被完整消费且有限；"1x"、溢出成 inf 或 "nan" 都会被拒绝。 */
+static bool number(const char* text, float* value) {
+  char* end;
+  *value = strtof(text, &end);
+  return end != text && !*end && isfinite(*value);
+}
+
 Command Command_Parse(const char *line) {
   Command c = {0};
   /* 固定 6 个词、每词最多 39 字符：限制前台解析的栈占用，超限按无效命令处理。 */
@@ -37,6 +45,20 @@ Command Command_Parse(const char *line) {
     memcpy(tokens[count++], token, (size_t)n + 1U);
   }
   if (!count) { return c; }
+  /* tone 的常规形式是四个数值，stop 和 play 两种名称形式命令表表达不了，
+   * 单独识别。*/
+  if (count == 2 && !strcmp(tokens[0], "tone") && !strcmp(tokens[1], "stop")) {
+    c.kind = COMMAND_TONE_STOP;
+    return c;
+  }
+  if (count == 4 && !strcmp(tokens[0], "tone") && !strcmp(tokens[1], "play")) {
+    if (!number(tokens[3], &c.values[0])) {
+      return (Command){0};
+    }
+    memcpy(c.name, tokens[2], strlen(tokens[2]) + 1U);
+    c.kind = COMMAND_TONE_PLAY;
+    return c;
+  }
   struct Entry { const char *name; CommandKind kind; unsigned names, numbers; };
   /* 命令表：names 为名称参数个数，numbers 为随后的数值参数个数；
    * 个数必须完全相等，缺参或多参都算无效。名称按大小写精确匹配。 */
@@ -72,6 +94,7 @@ Command Command_Parse(const char *line) {
       {"open_loop", COMMAND_OPEN_LOOP, 0, 2},
       {"stream", COMMAND_STREAM, 1, 0},
       {"stream", COMMAND_STREAM, 1, 1},
+      {"tone", COMMAND_TONE, 0, 4},
   };
   for (unsigned i = 0; i < sizeof(entries)/sizeof(entries[0]); ++i) {
     const struct Entry *e = &entries[i];
@@ -81,11 +104,9 @@ Command Command_Parse(const char *line) {
     }
     if (e->names) { memcpy(c.name, tokens[1], strlen(tokens[1]) + 1U); }
     for (unsigned j = 0; j < e->numbers; ++j) {
-      char *end;
-      const char *text = tokens[1 + e->names + j];
-      c.values[j] = strtof(text, &end);
-      /* 数字必须被完整消费且有限；"1x"、溢出成 inf 或 "nan" 都会被拒绝。 */
-      if (end == text || *end || !isfinite(c.values[j])) { return (Command){0}; }
+      if (!number(tokens[1 + e->names + j], &c.values[j])) {
+        return (Command){0};
+      }
     }
     if (e->kind == COMMAND_GAIN) {
       /* 非零有符号增益保留电流方向并保证电流与 ADC 码之间的换算可逆。 */

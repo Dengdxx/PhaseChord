@@ -79,6 +79,9 @@ struct ServoCurrentInput {
   float command_iq_a;  // 电流模式的目标 Iq，A；位置模式忽略。
   float cogging_iq_a;  // 齿槽补偿电流，A；在统一限幅点之前加到基础 Iq 上。
   float electrical_velocity_rad_s = 0.0f;  // 有符号电角速度，rad/s；仅电感/反电势前馈启用时必需。
+  // 叠加到 q 轴电压前馈的注入电压，V；必须有限。
+  // 与前馈一样经过电压圆限幅和积分回算，并计入输出的 vq_v。
+  float injection_q_v = 0.0f;
 };
 
 struct ServoPositionInput {

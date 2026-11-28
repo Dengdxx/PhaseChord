@@ -334,7 +334,7 @@ void Can_Poll(void) {
       ++errors;
       continue;
     }
-    Feedback(opcode, Axis_CanCommand(opcode, value));
+    Feedback(opcode, Axis_CanCommand(opcode, value, &data[1]));
   }
 
   /* 2. 轮询 ISO-TP 超时，TX 超时释放共用回复缓冲。 */

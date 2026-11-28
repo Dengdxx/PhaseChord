@@ -33,14 +33,14 @@ void Can_Poll(void);
  * HAL 错误位按轮询汇总，清轴故障时保留该计数。 */
 uint32_t Can_Errors(void);
 /* 应用层实现：把操作码 opcode 和参数 value 提交给轴状态机，返回是否接受。
- * 从前台传入已解码的值，单位随操作码而定（A、机械圈、圈/s、N·m）。请求按远程命令
- * 处理：闭环启动后受 command_timeout_ms
- * 约束，心跳刷新时限，状态查询只读取状态。 未知操作码、状态不符或参数越界时返回
- * false，回执的 accepted 字节为 0。 */
-bool Axis_CanCommand(uint8_t opcode, float value);
-/* 应用层实现：填充反馈帧的 [0]=轴状态、[1]=故障、[2..3]=0、[4..7]=Iq（A，小端
- * float32）。 调用方随后把 [2]/[3] 覆盖为操作码和接受标志；data 至少可写 8
- * 字节。 */
+ * args 为帧内 data[1..3]，只有 CAN_TONE 使用，其余操作码下恒为 0。
+ * 从前台传入已解码的值，单位随操作码而定（A、机械圈、圈/s、N·m）。
+ * 请求按远程命令处理：闭环启动后受 command_timeout_ms 约束，心跳刷新时限，
+ * 状态查询只读取状态。
+ * 未知操作码、状态不符或参数越界时返回 false，回执的 accepted 字节为 0。 */
+bool Axis_CanCommand(uint8_t opcode, float value, const uint8_t args[3]);
+/* 应用层实现：填充反馈帧的 [0]=轴状态、[1]=故障、[2..3]=0、[4..7]=Iq（A，小端 float32）。
+ * 调用方随后把 [2]/[3] 覆盖为操作码和接受标志；data 至少可写 8 字节。 */
 void Axis_CanFeedback(uint8_t data[8]);
 #ifdef __cplusplus
 }
