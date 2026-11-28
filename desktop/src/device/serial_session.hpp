@@ -5,6 +5,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QElapsedTimer>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -12,24 +13,37 @@
 #include <QSerialPort>
 #include <QStringList>
 #include <QTimer>
+#include <array>
+#include <cstdint>
+#include <memory>
 
-// 与板卡逐行收发的串口会话，同一时刻只允许一个未完成请求。
-// 在创建对象的线程调用，依赖该线程的 Qt 事件循环推进收发和超时。
-// 通信超时或串口错误会结束本轮并发出 disconnected，真实串口须重新打开。
+#include "communication/isotp.h"
+#include "device/can_transport.hpp"
+
+// 与板卡收发的设备会话（支持串口与 CAN
+// 管理通道），同一时刻只允许一个未完成请求。 在创建对象的线程调用，依赖该线程的
+// Qt 事件循环推进收发和超时。 通信超时或传输错误会结束本轮并发出
+// disconnected，真实连接须重新打开。
 class SerialSession : public QObject {
   Q_OBJECT
 
  public:
-  // Serial 走真实串口；另两种用内置应答模拟已标定/换机待标定的板卡。
-  enum class Source { Serial, Calibrated, Replacement };
+  // Serial/Can 走真实硬件链路；另两种用内置应答模拟已标定/换机待标定的板卡。
+  enum class Source { Serial, Can, Calibrated, Replacement };
 
   explicit SerialSession(QObject* parent = nullptr);
   ~SerialSession() override;
   // 关闭现有连接后切换来源；模拟来源不需要 open，connected() 直接为 true。
   void select(Source source);
-  // 用设备名 port 以 115200 8N1、无流控打开真实串口，替换已有连接并清空收发缓冲区。
-  // 模拟来源直接返回 false；尝试打开端口失败时还会发出 disconnected。
+  // 用设备名 port 以 115200
+  // 8N1、无流控打开真实串口，替换已有连接并清空收发缓冲区。 非 Serial
+  // 来源直接返回 false；尝试打开端口失败时还会发出 disconnected。
   bool open(const QString& port);
+  // 打开指定 CAN 适配器与节点（默认 500 kbit/s）；非 Can 来源返回 false。
+  bool openCan(const device::CanEndpoint& endpoint);
+  // 注入已打开的 CAN 传输后端（供异步环回测试使用）；非 Can 来源返回 false。
+  bool openCanTransport(std::shared_ptr<device::CanTransport> transport,
+                        int node, const device::CanEndpoint& endpoint = {});
   // 关闭端口并取消未完成的查询或录波下载。可重复调用，取消下载时发出 traceDownloadFailed。
   void close();
   // 排队 info、status 和七项 ready 查询。仅在会话已连接且空闲时受理。
@@ -90,12 +104,23 @@ class SerialSession : public QObject {
   void traceReply(const QString& action, const QJsonObject& object);
   // 作废进行中的录波并上报原因；未在录波时无动作。
   void abortTrace(const QString& message);
+  // CAN ISO-TP 异步收发推进与错误处理。
+  void pumpCanTx();
+  void receiveCanFrames();
   // 模拟来源的应答内容，字段名按固件 info/status/ready 应答构造。
   QJsonObject fixture(const QString& action) const;
 
   Source source_ = Source::Serial;
   QHash<Source, QJsonObject> simulated_parameters_;
   QSerialPort port_;
+  std::shared_ptr<device::CanTransport> can_transport_;
+  device::CanEndpoint can_endpoint_;
+  bool can_owned_ = false;
+  IsoTp can_isotp_{};
+  std::array<std::uint8_t, ISOTP_MAX_LENGTH + 1> can_rx_buffer_{};
+  QByteArray can_tx_payload_;
+  QElapsedTimer can_clock_;
+  QTimer can_pump_;
   QTimer timeout_;
   // 尚未发送的请求队列。
   QStringList pending_;

@@ -104,12 +104,14 @@ QWidget#wavePlotPanel, QWidget#waveXyPlot, QWidget#waveAnalysisPanel {
     background: @surface@; border: 1px solid @panelLine@; border-radius: 9px; }
 QDoubleSpinBox#waveSampleInterval, QWidget#waveAnalysisPanel QAbstractSpinBox, QDialog#waveRangeDialog QLineEdit,
 QLineEdit#commissioningAssembly, QLineEdit#commissioningDirectory, QDoubleSpinBox#commissioningTimeout,
+QSpinBox#deviceCanNode,
 QWidget#guidePage QLineEdit, QWidget#guidePage QDoubleSpinBox, QWidget#guidePage QSpinBox {
     background: @surface@; color: @controlText@; border: 1px solid @controlLine@;
     border-radius: 5px; padding: 3px 7px; min-height: 22px; }
 QDoubleSpinBox#waveSampleInterval:focus, QWidget#waveAnalysisPanel QAbstractSpinBox:focus,
 QDialog#waveRangeDialog QLineEdit:focus, QLineEdit#commissioningAssembly:focus,
 QLineEdit#commissioningDirectory:focus, QDoubleSpinBox#commissioningTimeout:focus,
+QSpinBox#deviceCanNode:focus,
 QWidget#guidePage QLineEdit:focus, QWidget#guidePage QDoubleSpinBox:focus, QWidget#guidePage QSpinBox:focus { border-color: @focus@; }
 QLabel#waveHistoryRange { color: @mutedText@; }
 QPushButton#waveFocus:checked { background: @controlPressed@; border-color: @controlHoverLine@; }

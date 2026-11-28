@@ -6,6 +6,7 @@ const guideUI = (() => {
     history: ['本次记录', 'history']
   };
   const scenarios = { verified: '已验证装配', new: '新板首次上电', swap: '已验收板换机', 'link-fault': '连接异常', unknown: '输出未知' };
+  const linkModes = { demo: '模拟演练', serial: '真实串口', can: '真实 CAN' };
   const marks = {
     route: '<circle cx="5" cy="6" r="2"/><circle cx="19" cy="18" r="2"/><path d="M7 6h8a4 4 0 0 1 0 8H9a2 2 0 0 0 0 4h8"/>',
     pulse: '<path d="M2 12h5l3-8 4 16 3-8h5"/>',
@@ -18,7 +19,7 @@ const guideUI = (() => {
   const taskTrail = [];
   const aliases = {power:'power.first-dcbus', params:'config.bench-params', sense:'sense.static', aux:'fw.flash', pwm:'pwm.single-duty', cal_r:'cal.r', algo:'algorithm.current-bandwidth', save:'config.save'};
   const legacy = urlParams.get('preview') === 'layout' || urlParams.has('anim_t');
-  let section = 'daily', item = '', measurement = '', session = 'verified';
+  let section = 'daily', item = '', measurement = '', session = 'verified', linkMode = 'demo';
   let historyScope = 'current', historyResult = 'all';
   let recoveryStage = 0;
   let dialogOpener = null;
@@ -140,12 +141,29 @@ const guideUI = (() => {
         `<div class="gh-empty">${icon('history',30)}<h3>${inScope.length ? '没有符合筛选的记录' : '还没有演练记录'}</h3><p>${inScope.length ? '调整上方筛选可查看其他结果。' : '执行任务或记录测量后，可以在这里回看。'}</p><button data-gh-section="daily">返回当前任务</button></div>`}
       </section>`;
   }
+  function linkBar() {
+    if (linkMode === 'serial') {
+      return `<div class="gh-link-bar" aria-label="串口连接参数">
+        <label><span>端口</span><select aria-label="串口"><option>COM5 · USB-SERIAL CH343</option></select></label>
+        <button type="button">重扫端口</button><button type="button" class="primary">连接</button>
+      </div>`;
+    }
+    if (linkMode === 'can') {
+      return `<div class="gh-link-bar" aria-label="CAN 连接参数">
+        <label><span>后端</span><select aria-label="CAN 后端"><option>peakcan</option></select></label>
+        <label><span>通道</span><input type="text" aria-label="CAN 通道" value="PCAN_USBBUS1"></label>
+        <label><span>节点</span><input type="number" min="1" max="127" aria-label="CAN 节点" value="1"></label>
+        <button type="button">重扫通道</button><button type="button" class="primary">连接</button>
+      </div>`;
+    }
+    return '';
+  }
   function view() {
     const count = events.filter(e => e.session === session).length;
     const body = item ? GuideTask.render(item, measurement, section) : section === 'daily' ? DailyGuide.render() : section === 'history' ? historyView() : GuideLibrary.render(section);
     const selectedScenario = state.status === 'unknown' ? 'unknown' : session;
     return `<main class="page guide-page" aria-label="设备调试">${item ? '' : '<h1 class="gh-sr-title">设备调试</h1>'}<header class="gh-device-top">
-      ${DeviceStatus.render()}<label class="gh-scenario"><span>演练工况</span><select aria-label="演练工况" data-gh-scenario ${state.status === 'unknown' || DailyGuide.running() ? 'disabled' : ''}>${Object.entries(scenarios).map(([k,v])=>`<option value="${k}" ${selectedScenario === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label></header>
+      ${DeviceStatus.render()}<label class="gh-scenario"><span>数据来源</span><select aria-label="数据来源" data-gh-link>${Object.entries(linkModes).map(([k,v])=>`<option value="${k}" ${linkMode === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label><label class="gh-scenario"><span>演练工况</span><select aria-label="演练工况" data-gh-scenario ${state.status === 'unknown' || DailyGuide.running() ? 'disabled' : ''}>${Object.entries(scenarios).map(([k,v])=>`<option value="${k}" ${selectedScenario === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label></header>${linkBar()}
       <nav class="gh-nav" aria-label="设备调试工作区">${Object.entries(sections).map(([key,[label,mark]])=>`<button data-gh-section="${key}" ${section === key ? 'aria-current="page"' : ''}>${icon(mark)}<span>${label}</span>${key === 'history' && count ? `<small>${count}</small>` : ''}</button>`).join('')}</nav>
       ${DailyGuide.running() && (item || section !== 'daily') ? '<div class="gh-warning" role="status"><strong>日常调试动作正在进行</strong><button data-gh-section="daily">返回动作并收尾</button></div>' : ''}
       <div class="guide-scroll" data-route="${escapeAttr([section,item,measurement,session].join('/'))}">${body}</div></main>`;
@@ -195,7 +213,8 @@ const guideUI = (() => {
     }
   });
   document.addEventListener('change', e => {
-    if (e.target.matches('[data-gh-scenario]')) changeScenario(e.target.value);
+    if (e.target.matches('[data-gh-link]')) { linkMode = e.target.value; render(); }
+    else if (e.target.matches('[data-gh-scenario]')) changeScenario(e.target.value);
     else if (e.target.matches('[data-gh-scope]')) {historyScope = e.target.value; historyResult = 'all'; render();}
     else if (e.target.matches('[data-gh-result]')) {historyResult = e.target.value; render();}
     else if (e.target.matches('[data-gh-off]')) document.querySelector('[data-gh-read-recovery]').disabled = !e.target.checked;

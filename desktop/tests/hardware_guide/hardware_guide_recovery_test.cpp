@@ -363,5 +363,30 @@ int main(int argc, char** argv) {
                       page->openSession(alternativeDirectory, &error),
                   "explicit recovery permits deliberate session replacement");
   CheckDailyPreparation(app, window, root.path() + "/daily-handoff");
+  auto* source_combo = window.findChild<QComboBox*>("deviceSource");
+  auto* can_node = window.findChild<QSpinBox*>("deviceCanNode");
+  auto* can_backend = window.findChild<QComboBox*>("deviceCanBackend");
+  auto* can_channel = window.findChild<QComboBox*>("deviceCanChannel");
+  auto* scan_can = window.findChild<QPushButton*>("deviceScanCan");
+  RequireRecovery(
+      source_combo && can_node && can_backend && can_channel && scan_can,
+      "device CAN connection widgets exist");
+  RequireRecovery(can_node->parentWidget()->isHidden(),
+                  "CAN controls stay hidden when simulated source is active");
+  RequireRecovery(can_node->value() == 1 && can_node->minimum() == 1 &&
+                      can_node->maximum() == 127,
+                  "CAN node selector defaults to 1 with valid 1..127 range");
+  const int can_source_index =
+      source_combo->findData(static_cast<int>(SerialSession::Source::Can));
+  const int prev_source_index = source_combo->currentIndex();
+  RequireRecovery(can_source_index >= 0, "device source lists real CAN option");
+  source_combo->setCurrentIndex(can_source_index);
+  app.processEvents();
+  RequireRecovery(!can_node->parentWidget()->isHidden(),
+                  "selecting real CAN reveals CAN adapter controls");
+  source_combo->setCurrentIndex(prev_source_index);
+  app.processEvents();
+  RequireRecovery(can_node->parentWidget()->isHidden(),
+                  "returning to simulated source hides CAN controls again");
   return 0;
 }

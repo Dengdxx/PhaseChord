@@ -13,6 +13,8 @@
 #include <csignal>
 #include <utility>
 
+#include "device/can_isotp.hpp"
+#include "experiment.hpp"
 #include "guide_commands.hpp"
 #include "wave/wave_stream.hpp"
 
@@ -49,6 +51,11 @@ double Arguments::numeric(const QString& key, double low, double high) const {
   return n;
 }
 void Console::open(const QString& name) {
+  canMux_.reset();
+  canEndpoint_ = {};
+  if (port_.isOpen()) {
+    port_.close();
+  }
   // 与固件 USART1 的配置一致；数据位、校验和停止位沿用 QSerialPort 的 8N1 默认值。
   port_.setPortName(name);
   port_.setBaudRate(115200);
@@ -57,10 +64,60 @@ void Console::open(const QString& name) {
   }
   port_.clear();
 }
+void Console::openCan(const device::CanEndpoint& endpoint) {
+  if (!endpoint.valid()) {
+    fail("Invalid CAN endpoint configuration");
+  }
+  QString error;
+  auto transport = device::openCanTransport(endpoint, &error);
+  if (!transport) {
+    fail(error);
+  }
+  openCanTransport(std::move(transport), endpoint.node, endpoint);
+}
+void Console::openCanTransport(std::shared_ptr<device::CanTransport> transport,
+                               int node, const device::CanEndpoint& endpoint) {
+  if (node < 1 || node > 127) {
+    fail("CAN node ID must be 1..127");
+  }
+  if (!transport || !transport->isOpen()) {
+    fail("CAN transport is not open");
+  }
+  if (port_.isOpen()) {
+    port_.close();
+  }
+  canEndpoint_ = endpoint;
+  canEndpoint_.node = node;
+  canMux_ = std::make_shared<device::CanMux>(std::move(transport));
+}
+std::unique_ptr<CanLink> Console::borrowCanLink(int node) {
+  if (!canMux_) {
+    return {};
+  }
+  if (node != canEndpoint_.node) {
+    fail("Firmware can_node_id (" + QString::number(node) +
+         ") does not match --can-node (" + QString::number(canEndpoint_.node) +
+         ")");
+  }
+  return std::make_unique<CanLink>(canMux_, node);
+}
 Row Console::exchange(const QString& command, int timeoutMs) {
-  return exchangeLine(port_, command, timeoutMs, collectingTrace_ ? &traceSamples_ : nullptr);
+  if (canMux_) {
+    const bool cleanup = command == "cfg abort" || command == "trace stop";
+    return device::exchangeCanIsoTp(*canMux_, canEndpoint_.node, command,
+                                    timeoutMs, [cleanup] {
+                                      if (!cleanup) {
+                                        checkInterrupted();
+                                      }
+                                    });
+  }
+  return exchangeLine(port_, command, timeoutMs,
+                      collectingTrace_ ? &traceSamples_ : nullptr);
 }
 void Console::beginTraceStream() {
+  if (canMux_) {
+    fail("CAN transport does not support UART trace streaming");
+  }
   traceSamples_.clear();
   collectingTrace_ = true;
 }
@@ -120,9 +177,67 @@ Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs, Rows* s
   fail(command + ": timed out waiting for response");
 }
 bool Console::emergencyStop() {
+  if (canMux_) {
+    return device::sendCanEmergencyStop(*canMux_, canEndpoint_.node);
+  }
   // 前导换行用于结束残留的半行，让 estop 独立成行。写队列未排空时最多等 100 ms。
   return port_.isOpen() && port_.write("\nestop\n") == 7 &&
          (!port_.bytesToWrite() || port_.waitForBytesWritten(100)) && !port_.bytesToWrite();
+}
+DeviceTarget resolveDeviceTarget(const Arguments& args, bool allowDualCan) {
+  const bool hasPort = args.has("port");
+  const bool hasIf = args.has("can-interface");
+  const bool hasCh = args.has("can-channel");
+  const bool hasNode = args.has("can-node");
+  if (hasIf != hasCh) {
+    throw UsageError("Specify both --can-interface and --can-channel");
+  }
+  if (hasNode && !hasIf) {
+    throw UsageError("--can-node requires --can-interface and --can-channel");
+  }
+  int node = 1;
+  if (hasNode) {
+    const double raw = args.numeric("can-node", 1, 127);
+    if (std::floor(raw) != raw) {
+      throw UsageError("Invalid --can-node");
+    }
+    node = int(raw);
+  }
+  if (!allowDualCan && hasPort && hasIf) {
+    throw UsageError(
+        "Specify either --port or --can-interface/--can-channel, not both");
+  }
+  DeviceTarget target;
+  if (hasPort) {
+    target.kind = DeviceTarget::Kind::Serial;
+    target.port = args.require("port");
+    if (allowDualCan && hasIf) {
+      target.can = {args.require("can-interface"), args.require("can-channel"),
+                    node, 500000};
+    }
+  } else if (hasIf) {
+    target.kind = DeviceTarget::Kind::Can;
+    target.can = {args.require("can-interface"), args.require("can-channel"),
+                  node, 500000};
+  }
+  return target;
+}
+DeviceTarget requireDeviceTarget(const Arguments& args, bool allowDualCan) {
+  auto target = resolveDeviceTarget(args, allowDualCan);
+  if (!target.isSet()) {
+    throw UsageError("--port or --can-interface/--can-channel is required");
+  }
+  return target;
+}
+DeviceTarget openDevice(const Arguments& args, Console& console,
+                        bool allowDualCan) {
+  const auto target = requireDeviceTarget(args, allowDualCan);
+  if (target.kind == DeviceTarget::Kind::Can) {
+    console.openCan(target.can);
+  } else {
+    console.open(target.port);
+  }
+  return target;
 }
 Row ready(Console& console, const QString& action) {
   auto r = console.exchange("ready " + action);
@@ -148,9 +263,9 @@ static const QList<Command> commands = [] {
       {"list", "List the P0-P6 bench stages", {}, {}, {}},
       {"task list", "List the task catalog", {}, "scope", {}},
       {"task plan",
-       "Offline task plan; explicit port performs read-only preflight",
+       "Offline task plan; explicit port/CAN performs read-only preflight",
        "TASK",
-       "session context port options manual",
+       "session context port can-interface can-channel can-node options manual",
        {}},
       {"task create",
        "Create a new append-only task session",
@@ -169,20 +284,35 @@ static const QList<Command> commands = [] {
        "dropped-samples events",
        "stop-confirmed out-of-limit"},
       {"task run", "Run exactly one admitted task in the same session", "TASK",
-       "session context port options manual measurement", "confirm simulate"},
+       "session context port can-interface can-channel can-node options manual "
+       "measurement",
+       "confirm simulate"},
       {"task recover",
        "New connection readback; explicit human acknowledgement only",
        {},
-       "session context port",
+       "session context port can-interface can-channel can-node",
        "acknowledge"},
       {"task verify-save",
        "Read-only full configuration check after human reboot",
        {},
-       "session attempt port",
+       "session attempt port can-interface can-channel can-node",
        "confirm-reboot"},
       {"ports", "List serial ports without opening them", {}, {}, {}},
-      {"doctor", "Read device and action readiness", {}, "port for", "json"},
-      {"command", "Send one manual UART command", "LINE", "port", {}},
+      {"can-channels",
+       "List Qt CAN backends and channels without opening them",
+       {},
+       "can-interface",
+       {}},
+      {"doctor",
+       "Read device and action readiness",
+       {},
+       "port can-interface can-channel can-node for",
+       "json"},
+      {"command",
+       "Send one manual ASCII command",
+       "LINE",
+       "port can-interface can-channel can-node",
+       {}},
       {"analyze", "Calculate trace metrics", "CSV", "tick-hz", {}},
       {"identify-mechanics",
        "Fit motor-axis inertia and directional friction from P4 recordings",
@@ -199,37 +329,43 @@ static const QList<Command> commands = [] {
        {},
        "zero known phase amps",
        {}},
-      {"capture", "Record passive status samples", {}, "port seconds out", {}},
+      {"capture",
+       "Record passive status samples",
+       {},
+       "port can-interface can-channel can-node seconds out",
+       {}},
       {"run", "Run a bench stage", "STAGE",
-       "port profile out can-interface can-channel", "dry-run power"},
-      {"trial cal", "Run one calibration", "KIND", "port timeout-s out",
+       "port profile out can-interface can-channel can-node", "dry-run power"},
+      {"trial cal", "Run one calibration", "KIND",
+       "port can-interface can-channel can-node timeout-s out",
        "dry-run power"},
       {"trial iq-step",
        "Run a signed current step",
        {},
-       "port amps hold-s max-iq-error-a max-id-a trace-decimation timeout-s "
-       "out",
+       "port can-interface can-channel can-node amps hold-s max-iq-error-a "
+       "max-id-a trace-decimation timeout-s out",
        "dry-run power"},
       {"config backup",
        "Read the board configuration into a new file",
        "FILE",
-       "port motor assembly",
+       "port can-interface can-channel can-node motor assembly",
        {}},
       {"config diff",
        "Compare two saved configurations",
        "BEFORE AFTER",
        {},
        {}},
-      {"config restore", "Preview or apply a backup", "FILE", "port", "apply"},
+      {"config restore", "Preview or apply a backup", "FILE",
+       "port can-interface can-channel can-node", "apply"},
       {"config swap",
        "Prepare a motor change",
        {},
-       "port motor assembly previous-motor previous-assembly pole-pairs "
-       "motor-from backup",
+       "port can-interface can-channel can-node motor assembly previous-motor "
+       "previous-assembly pole-pairs motor-from backup",
        "apply"}};
   const QString common =
-      "port profile out uid assembly firmware approval-source approval-file "
-      "supply mechanical max-duration-s "
+      "port can-interface can-channel can-node profile out uid assembly "
+      "firmware approval-source approval-file supply mechanical max-duration-s "
       "parameters ";
   const QList<QPair<QString, QString>> trials{
       {"identify", ""},
@@ -254,10 +390,8 @@ static const QList<Command> commands = [] {
       {"cal-cancel", ""},
       {"compensation",
        "key comparison-speed-turns-s comparison-s stop-timeout-s"},
-      {"can-load",
-       "can-interface can-channel step-a can-load-s can-load-hz "
-       "stop-timeout-s"},
-      {"can-watchdog", "can-interface can-channel step-a stop-timeout-s"},
+      {"can-load", "step-a can-load-s can-load-hz stop-timeout-s"},
+      {"can-watchdog", "step-a stop-timeout-s"},
       {"rate-step", "pwm-hz step-a hold-s stop-timeout-s trace-decimation"},
       {"parameters", "values"},
       {"save", ""},
@@ -339,9 +473,10 @@ int runCli(QStringList args, Console& console) {
         {"seconds", "Passive capture duration (0, 600] s"},
         {"out", "New directory for the run artifacts"},
         {"profile", "JSON bench profile"},
-        {"can-interface", "Optional P6 CAN backend, e.g. pcan"},
+        {"can-interface", "CAN backend, e.g. pcan"},
         {"can-channel", "CAN adapter channel, e.g. PCAN_USBBUS1"},
-        {"dry-run", "Show the procedure without opening either transport"},
+        {"can-node", "CAN node ID (1 to 127, default 1)"},
+        {"dry-run", "Show the procedure without opening any transport"},
         {"power", "Allow powered operation"},
         {"timeout-s", "Calibration or controlled-stop timeout in seconds"},
         {"hold-s", "Step hold duration (0.2 to 5 s)"},
@@ -422,6 +557,30 @@ int runCli(QStringList args, Console& console) {
       if (ports.isEmpty()) {
         print("系统未列出串口。请检查 USB 数据线、驱动及设备供电。");
       }
+    } else if (name == "can-channels") {
+      const QStringList backends = a.has("can-interface")
+                                       ? QStringList{a.require("can-interface")}
+                                       : device::availableCanBackends();
+      bool anyChannel = false;
+      for (const auto& backend : backends) {
+        QString error;
+        const auto channels = device::availableCanChannels(backend, &error);
+        for (const auto& ch : channels) {
+          anyChannel = true;
+          print(ch.backend + "\t" + ch.channel +
+                (ch.description.isEmpty() ? QString() : "\t" + ch.description));
+        }
+        if (channels.isEmpty() && !error.isEmpty()) {
+          print(backend + "\t(unavailable: " + error + ")");
+        } else if (channels.isEmpty()) {
+          print(backend + "\t(no channels)");
+        }
+      }
+      if (!anyChannel) {
+        print(
+            "未检测到 CAN 通道。请检查 CAN 适配器、驱动或指定 "
+            "--can-interface。");
+      }
     } else if (name == "analyze") {
       // 按 label 分组计算，默认使用 G431 的 170 MHz。其他时基须通过 --tick-hz 指定。
       const auto hz = a.has("tick-hz") ? a.numeric("tick-hz", 1, infinity) : 170000000;
@@ -471,7 +630,7 @@ int runCli(QStringList args, Console& console) {
             "Expected a single ASCII command; use a bounded run or trial for "
             "powered operations");
       }
-      console.open(a.require("port"));
+      openDevice(a, console);
       auto reply = console.exchange(line);
       printJson(reply);
       // 固件拒绝时以退出码 1 结束，回复本身照常打印供排查。
@@ -485,7 +644,7 @@ int runCli(QStringList args, Console& console) {
         }
         actions = {a.get("for")};
       }
-      console.open(a.require("port"));
+      const auto target = openDevice(a, console);
       const auto info = console.exchange("info"), status = console.exchange("status");
       if (!info["ok"].toBool() || !status["state"].isString()) {
         fail("Invalid info/status reply");
@@ -501,7 +660,8 @@ int runCli(QStringList args, Console& console) {
         printJson(
             {{"info", info}, {"status", status}, {"actions", checks}, {"readiness_supported", supported}});
       } else {
-        print(a.get("port") + " · 固件协议 " + decimal(value(info, "fw")) + " · " +
+        print(target.displayName() + " · 固件协议 " +
+              decimal(value(info, "fw")) + " · " +
               info.value("board_uid").toString("UID 未提供"));
         const auto pwm = status.contains("pwm") ? (flag(status, "pwm") ? "已启用" : "关闭") : "未报告";
         print("轴状态 " + status["state"].toString() + " · PWM " + pwm +

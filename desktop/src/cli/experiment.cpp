@@ -522,24 +522,21 @@ int runSingleTrial(const Arguments& args, Console& port) {
   if (args.has("profile")) {
     request.profile = loadJson(args.require("profile"));
   }
+  const bool allowDualCan =
+      args.action == "can-load" || args.action == "can-watchdog";
+  const auto target = resolveDeviceTarget(args, allowDualCan);
   const QStringList strings{"fault", "key", "can-interface", "can-channel"};
-  const QStringList metadata{"port",
-                             "profile",
-                             "out",
-                             "uid",
-                             "assembly",
-                             "firmware",
-                             "approval-source",
-                             "approval-file",
-                             "supply",
-                             "mechanical",
-                             "parameters",
-                             "values",
-                             "dry-run",
-                             "power",
-                             "max-duration-s"};
+  const QStringList metadata{
+      "port",          "can-node", "profile",    "out",
+      "uid",           "assembly", "firmware",   "approval-source",
+      "approval-file", "supply",   "mechanical", "parameters",
+      "values",        "dry-run",  "power",      "max-duration-s"};
   for (auto it = args.options.begin(); it != args.options.end(); ++it) {
     if (metadata.contains(it.key())) {
+      continue;
+    }
+    if ((it.key() == "can-interface" || it.key() == "can-channel") &&
+        !args.action.startsWith("can-")) {
       continue;
     }
     auto key = it.key();
@@ -561,7 +558,7 @@ int runSingleTrial(const Arguments& args, Console& port) {
     request.max_duration_s = args.numeric(
         "max-duration-s", std::numeric_limits<double>::min(), 1800);
   }
-  if (args.has("dry-run") || !args.has("port")) {
+  if (args.has("dry-run") || !target.isSet()) {
     print("Trial: " + args.action + "\nNo transport opened.");
     printJson({{"trial", request.trial},
                {"profile", request.profile},
@@ -603,7 +600,7 @@ int runSingleTrial(const Arguments& args, Console& port) {
         "是专家声明；此入口未软件核验目录型批准或实板依赖，不构成板型验收通过"
         "。");
   }
-  port.open(args.require("port"));
+  openDevice(args, port, allowDualCan);
   // 显式端口但无新目录仅做只读准备，不会发送下一项或任何输出命令。
   if (request.directory.isEmpty()) {
     printJson(
@@ -631,8 +628,9 @@ int runExperiment(const Arguments& a, Console& port) {
   QString stage = a.command;
   double captureSeconds = 0;
   if (stage == "capture") {
-    // 上限 600 s，避免无人值守时长时间占用串口。
+    // 上限 600 s，避免无人值守时长时间占用通信链路。
     captureSeconds = a.numeric("seconds", std::numeric_limits<double>::min(), 600);
+    requireDeviceTarget(a);
   } else if (stage == "trial") {
     // 标定试验的超时约束标定等待窗口，电流阶跃的超时约束受控停机窗口。
     Row settings{
@@ -662,7 +660,8 @@ int runExperiment(const Arguments& a, Console& port) {
       settings["max_id_a"] = a.numeric("max-id-a", std::numeric_limits<double>::min(), 100);
     }
     profile["trial"] = settings;
-    if (a.has("dry-run") || !a.has("port")) {
+    const auto target = resolveDeviceTarget(a);
+    if (a.has("dry-run") || !target.isSet()) {
       print("Trial: " + a.action + "\nNo transport opened.");
       printJson(settings);
       return 0;
@@ -675,7 +674,8 @@ int runExperiment(const Arguments& a, Console& port) {
     if (!stageDescriptions().contains(stage)) {
       throw UsageError("Expected stage P0-P6");
     }
-    if (a.has("dry-run") || !a.has("port")) {
+    const auto target = resolveDeviceTarget(a, stage == "P6");
+    if (a.has("dry-run") || !target.isSet()) {
       print(stage + " " + stageDescriptions()[stage].join("\n") + "\nNo transport opened.");
       return 0;
     }
@@ -683,14 +683,12 @@ int runExperiment(const Arguments& a, Console& port) {
       // P0/P1 不使能输出（P1 会校零）；已校验阶段名，可以直接按字符串比较。
       throw UsageError("Powered stages require --power");
     }
-    if (a.has("can-interface") != a.has("can-channel") || (a.has("can-interface") && stage != "P6")) {
-      // CAN 只在 P6 且两项适配器参数都给出时启用。
-      throw UsageError("Specify both CAN adapter options for P6");
-    }
     // 默认台架配置编入 EXE 资源。
     profile = loadJson(a.get("profile", ":/bench-profile.example.json"));
   }
-  const auto portName = a.require("port"), path = a.require("out");
+  const bool allowDualCan = stage == "P6";
+  requireDeviceTarget(a, allowDualCan);
+  const auto path = a.require("out");
   QFileInfo out(path);
   // 输出目录必须新建，避免本次结果与旧记录混在一起。
   if (!QDir().mkpath(out.absolutePath()) || !out.dir().mkdir(out.fileName())) {
@@ -703,20 +701,24 @@ int runExperiment(const Arguments& a, Console& port) {
   }
   QString error;
   try {
-    port.open(portName);
+    openDevice(a, port, allowDualCan);
     b.info = b.call("info");
     const auto initial = b.status("initial");
     // trial 由后续就绪查询和启动流程判断能否运行；其他实机入口在此要求关桥且未 armed。
     if (stage != "trial" && !isIdle(initial)) {
       fail("Begin with axis idle and PWM off");
     }
-    if (a.has("can-interface")) {
+    if (stage == "P6" && (port.isCan() || a.has("can-interface"))) {
       // 节点地址由固件配置决定，须为 1–127 的整数。
       const double node = b.config("can_node_id");
       if (node < 1 || node > 127 || std::floor(node) != node) {
         fail("Invalid firmware CAN node ID");
       }
-      b.can = CanLink::open(a.require("can-interface"), a.require("can-channel"), int(node));
+      b.can = port.borrowCanLink(int(node));
+      if (!b.can) {
+        b.can = CanLink::open(a.require("can-interface"),
+                              a.require("can-channel"), int(node));
+      }
     }
     if (stage == "capture") {
       b.capture("passive", captureSeconds, .1, false);

@@ -7,6 +7,7 @@
 #include <memory>
 
 #include "cli.hpp"
+#include "device/can_transport.hpp"
 #include "device/trace_support.hpp"
 
 namespace bench {
@@ -23,6 +24,8 @@ class CanLink {
   static std::unique_ptr<CanLink> open(const QString& backend, const QString& channel, int node);
   // 接管未连接的非空设备并连接。node 须与板端一致（1..127）；越界或连接失败时抛异常。
   CanLink(std::unique_ptr<QCanBusDevice> device, int node);
+  // 复用已连接且分流的 CAN 通道。mux 非空且 node 在 1..127。
+  CanLink(std::shared_ptr<device::CanMux> mux, int node);
   // 发送固件支持的 opcode 及其参数，n 的单位由 opcode 决定。
   // 写入或等待写出失败时抛异常。成功返回仅表示主机已提交命令。
   void send(int opcode, float n = 0);
@@ -34,7 +37,7 @@ class CanLink {
   Row exchange(int opcode, float n = 0, double timeout = .2);
 
  private:
-  std::unique_ptr<QCanBusDevice> device_;
+  std::shared_ptr<device::CanMux> mux_;
   int node_ = 0;
 };
 

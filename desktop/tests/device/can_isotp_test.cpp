@@ -1,0 +1,590 @@
+/** @file can_isotp_test.cpp
+ *  @brief 验证 CAN ISO-TP 管理通道、CanMux 复用、CLI 与异步 SerialSession
+ * 的集成行为。
+ */
+
+#include "device/can_isotp.hpp"
+
+#include <QByteArray>
+#include <QCoreApplication>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMetaObject>
+#include <QQueue>
+#include <QString>
+#include <QStringList>
+#include <QTemporaryDir>
+#include <QtEndian>
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "cli/cli.hpp"
+#include "cli/experiment.hpp"
+#include "communication/can_protocol.h"
+#include "communication/isotp.h"
+#include "config/config.hpp"
+#include "config/config_transfer.hpp"
+#include "device/can_transport.hpp"
+#include "device/serial_session.hpp"
+
+namespace {
+
+void Require(bool condition, const QString& message) {
+  if (!condition) {
+    throw std::runtime_error(message.toStdString());
+  }
+}
+
+// 模拟 STM32 固件侧的经典 CAN 双通道行为：
+// - 0x200+node / 0x280+node 处理实时 8 字节命令与周期状态帧；
+// - 0x300+node / 0x380+node 经真实 IsoTp 状态机与 ConfigTransfer 处理管理命令。
+class LoopbackCanTransport final : public device::CanTransport {
+ public:
+  explicit LoopbackCanTransport(int boardNode = 1)
+      : board_node_(boardNode),
+        rt_rx_id_(static_cast<std::uint32_t>(0x200 + boardNode)),
+        rt_tx_id_(static_cast<std::uint32_t>(0x280 + boardNode)),
+        mgmt_rx_id_(static_cast<std::uint32_t>(0x300 + boardNode)),
+        mgmt_tx_id_(static_cast<std::uint32_t>(0x380 + boardNode)) {
+    const IsoTpConfig cfg{rx_buf_.data(), rx_buf_.size(), 2, 0, 250, 250};
+    IsoTp_Init(&tp_, &cfg);
+  }
+
+  phasechord::AxisConfig config;
+  phasechord::ConfigTransfer transfer;
+  bool drop_mgmt_replies = false;
+  bool inject_write_error = false;
+  bool emit_async_signals = false;
+  bool estop_seen = false;
+  QList<int> realtime_opcodes;
+  int mgmt_commands_handled = 0;
+
+  void setBoardIq(float iq) { board_iq_ = iq; }
+
+  void injectRealtimeStatus(float iq, std::uint8_t state = 0,
+                            std::uint8_t fault = 0) {
+    enqueueRealtimeAck(state, fault, CAN_STATUS, 1, iq);
+  }
+
+  void triggerTransportError(const QString& message) {
+    open_ = false;
+    error_ = message;
+    emit errorOccurred(message);
+  }
+
+  bool isOpen() const override { return open_; }
+
+  void close() override { open_ = false; }
+
+  bool writeFrame(const device::CanFrame& frame) override {
+    if (!open_) {
+      error_ = QStringLiteral("transport closed");
+      return false;
+    }
+    if (inject_write_error) {
+      error_ = QStringLiteral("simulated write failure");
+      return false;
+    }
+    if (!frame.isStandardClassicData() || frame.payload.size() > 8) {
+      error_ = QStringLiteral("unexpected CAN frame format");
+      return false;
+    }
+
+    if (frame.id == rt_rx_id_ && frame.payload.size() == 8) {
+      const auto* bytes =
+          reinterpret_cast<const std::uint8_t*>(frame.payload.constData());
+      const std::uint8_t opcode = bytes[0];
+      const std::uint32_t rawBits = qFromLittleEndian<quint32>(bytes + 4);
+      float param = 0.0f;
+      std::memcpy(&param, &rawBits, sizeof(param));
+      if (bytes[1] == 0 && bytes[2] == 0 && bytes[3] == 0 &&
+          std::isfinite(param)) {
+        realtime_opcodes.append(opcode);
+        if (opcode == CAN_ESTOP) {
+          estop_seen = true;
+          enqueueRealtimeAck(4, 9, opcode, 1, 0.0f);
+        } else if (opcode == CAN_IQ) {
+          board_iq_ = param;
+          enqueueRealtimeAck(2, 0, opcode, 1, board_iq_);
+        } else {
+          enqueueRealtimeAck(0, 0, opcode, 1, board_iq_);
+        }
+      }
+      return true;
+    }
+
+    if (frame.id == mgmt_rx_id_) {
+      if (drop_mgmt_replies) {
+        return true;
+      }
+      now_ms_ += 2;
+      const auto* bytes =
+          reinterpret_cast<const std::uint8_t*>(frame.payload.constData());
+      const auto events = IsoTp_OnFrame(
+          &tp_, bytes, static_cast<std::uint8_t>(frame.payload.size()),
+          now_ms_);
+      if ((events & ISOTP_EVENT_RX_COMPLETE) != 0 && IsoTp_RxReady(&tp_)) {
+        std::size_t len = 0;
+        const std::uint8_t* req = IsoTp_RxData(&tp_, &len);
+        const std::string line(reinterpret_cast<const char*>(req), len);
+        IsoTp_ConsumeRx(&tp_);
+        handleCommand(line);
+      }
+      pumpBoardTx();
+      return true;
+    }
+
+    // 发往其他节点的帧由真实节点过滤忽略。
+    return true;
+  }
+
+  bool waitForFramesWritten(int) override { return open_; }
+
+  qint64 framesAvailable() const override { return rx_queue_.size(); }
+
+  bool readFrame(device::CanFrame& frame) override {
+    if (rx_queue_.isEmpty()) {
+      return false;
+    }
+    frame = rx_queue_.dequeue();
+    return true;
+  }
+
+  bool waitForFramesReceived(int timeoutMs) override {
+    if (!open_) {
+      return false;
+    }
+    if (!rx_queue_.isEmpty()) {
+      return true;
+    }
+    QElapsedTimer timer;
+    timer.start();
+    while (rx_queue_.isEmpty() && timer.elapsed() < timeoutMs) {
+      QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+    }
+    return !rx_queue_.isEmpty();
+  }
+
+  QString errorString() const override { return error_; }
+
+ private:
+  void pushRxFrame(const device::CanFrame& frame) {
+    rx_queue_.enqueue(frame);
+    if (emit_async_signals && !async_notify_pending_) {
+      async_notify_pending_ = true;
+      QMetaObject::invokeMethod(
+          this,
+          [this] {
+            async_notify_pending_ = false;
+            if (open_ && !rx_queue_.isEmpty()) {
+              emit framesReceived();
+            }
+          },
+          Qt::QueuedConnection);
+    }
+  }
+
+  void enqueueRealtimeAck(std::uint8_t state, std::uint8_t fault,
+                          std::uint8_t opcode, std::uint8_t accepted,
+                          float iq) {
+    device::CanFrame frame;
+    frame.id = rt_tx_id_;
+    frame.payload.resize(8);
+    frame.payload[0] = static_cast<char>(state);
+    frame.payload[1] = static_cast<char>(fault);
+    frame.payload[2] = static_cast<char>(opcode);
+    frame.payload[3] = static_cast<char>(accepted);
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &iq, sizeof(bits));
+    qToLittleEndian(bits, frame.payload.data() + 4);
+    pushRxFrame(frame);
+  }
+
+  void pumpBoardTx() {
+    std::uint8_t out[8]{};
+    while (IsoTp_NextTxFrame(&tp_, now_ms_, out)) {
+      device::CanFrame frame;
+      frame.id = mgmt_tx_id_;
+      frame.payload = QByteArray(reinterpret_cast<const char*>(out), 8);
+      pushRxFrame(frame);
+      now_ms_ += 1;
+    }
+  }
+
+  void handleCommand(const std::string& line) {
+    ++mgmt_commands_handled;
+    const QString qline = QString::fromStdString(line).trimmed();
+    QByteArray replyBytes;
+    if (qline == QStringLiteral("info")) {
+      const QJsonObject obj{
+          {QStringLiteral("ok"), true},
+          {QStringLiteral("fw"), 4},
+          {QStringLiteral("device_id"), 0x10000468},
+          {QStringLiteral("board_uid"),
+           QStringLiteral("00112233445566778899aabb")},
+          {QStringLiteral("trace_stream"), 0},
+          {QStringLiteral("trace_adc"), 0},
+          {QStringLiteral("can_isotp"), 1},
+          {QStringLiteral("git"), QStringLiteral("isotp-test")},
+          {QStringLiteral("profile"), QStringLiteral("sim")},
+      };
+      replyBytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+    } else if (qline == QStringLiteral("status")) {
+      const QJsonObject obj{
+          {QStringLiteral("ok"), true},
+          {QStringLiteral("state"), QStringLiteral("IDLE")},
+          {QStringLiteral("cycle"), 64231},
+          {QStringLiteral("fault"), 0},
+          {QStringLiteral("faults"), QStringLiteral("none")},
+          {QStringLiteral("board_fault"), 0},
+          {QStringLiteral("pwm"), 0},
+          {QStringLiteral("armed"), 0},
+          {QStringLiteral("raw_valid"), 7},
+          {QStringLiteral("current_valid"), 7},
+          {QStringLiteral("encoder_valid"), true},
+          {QStringLiteral("tick"), 12345},
+          // 超过 1000 字节以覆盖连续帧序号 0..15 回绕与多轮 BS=2 流控握手。
+          {QStringLiteral("pad"), QString(950, QLatin1Char('s'))},
+      };
+      replyBytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+    } else if (qline.startsWith(QStringLiteral("ready "))) {
+      const QString action = qline.mid(6).trimmed();
+      const QJsonObject obj{
+          {QStringLiteral("ok"), true},
+          {QStringLiteral("action"), action},
+          {QStringLiteral("ready"), true},
+          {QStringLiteral("reason"), QStringLiteral("ready")},
+      };
+      replyBytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+    } else if (qline == QStringLiteral("ping") ||
+               qline == QStringLiteral("estop")) {
+      replyBytes = QByteArrayLiteral("{\"ok\":true}");
+    } else if (qline.startsWith(QStringLiteral("set "))) {
+      const QStringList parts =
+          qline.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+      bool okNum = false;
+      const double v = parts.size() == 3 ? parts[2].toDouble(&okNum) : 0.0;
+      const bool okSet =
+          parts.size() == 3 && okNum &&
+          phasechord::ConfigSet(config, parts[1].toUtf8().constData(),
+                                static_cast<float>(v));
+      const QJsonObject obj =
+          okSet ? QJsonObject{{QStringLiteral("ok"), true},
+                              {QStringLiteral("key"), parts[1]},
+                              {QStringLiteral("value"), v}}
+                : QJsonObject{
+                      {QStringLiteral("ok"), false},
+                      {QStringLiteral("error"), QStringLiteral("invalid set")}};
+      replyBytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+    } else if (qline.startsWith(QStringLiteral("get "))) {
+      const QString key = qline.mid(4).trimmed();
+      float val = 0.0f;
+      const bool okGet =
+          phasechord::ConfigGet(config, key.toUtf8().constData(), val);
+      const QJsonObject obj =
+          okGet
+              ? QJsonObject{{QStringLiteral("ok"), true},
+                            {QStringLiteral("key"), key},
+                            {QStringLiteral("value"), static_cast<double>(val)}}
+              : QJsonObject{
+                    {QStringLiteral("ok"), false},
+                    {QStringLiteral("error"), QStringLiteral("unknown key")}};
+      replyBytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+    } else {
+      std::array<char, 1536> buf{};
+      if (transfer.Handle(
+              line.c_str(), buf.data(), buf.size(), config, [] { return true; },
+              [] { return true; })) {
+        replyBytes = QByteArray(buf.data());
+      } else {
+        replyBytes =
+            QByteArrayLiteral("{\"ok\":false,\"error\":\"unknown command\"}");
+      }
+    }
+    tx_storage_ = replyBytes.toStdString();
+    IsoTp_ResetTx(&tp_);
+    Require(IsoTp_Send(
+                &tp_, reinterpret_cast<const std::uint8_t*>(tx_storage_.data()),
+                tx_storage_.size()),
+            QStringLiteral("board failed to enqueue ISO-TP reply"));
+  }
+
+  int board_node_ = 1;
+  std::uint32_t rt_rx_id_ = 0;
+  std::uint32_t rt_tx_id_ = 0;
+  std::uint32_t mgmt_rx_id_ = 0;
+  std::uint32_t mgmt_tx_id_ = 0;
+  std::array<std::uint8_t, 4096> rx_buf_{};
+  IsoTp tp_{};
+  std::string tx_storage_;
+  QQueue<device::CanFrame> rx_queue_;
+  bool open_ = true;
+  bool async_notify_pending_ = false;
+  QString error_;
+  std::uint32_t now_ms_ = 100;
+  float board_iq_ = 0.0f;
+};
+
+// 将 Console::openCan 接入内存环回传输层，以真实生产解析器执行 runCli。
+class LoopbackConsole final : public bench::Console {
+ public:
+  explicit LoopbackConsole(std::shared_ptr<LoopbackCanTransport> transport)
+      : transport_(std::move(transport)) {}
+
+  void openCan(const device::CanEndpoint& endpoint) override {
+    ++open_can_calls;
+    last_endpoint = endpoint;
+    openCanTransport(transport_, endpoint.node, endpoint);
+  }
+
+  int open_can_calls = 0;
+  device::CanEndpoint last_endpoint;
+
+ private:
+  std::shared_ptr<LoopbackCanTransport> transport_;
+};
+
+void TestConsoleAndCanMux() {
+  auto board = std::make_shared<LoopbackCanTransport>(1);
+  bench::Console console;
+  console.openCanTransport(
+      board, 1, {QStringLiteral("virtual"), QStringLiteral("can0"), 1, 500000});
+  Require(console.isCan(), QStringLiteral("console should report CAN mode"));
+
+  // 单帧往返。
+  const auto info = console.exchange(QStringLiteral("info"), 500);
+  Require(info.value(QStringLiteral("ok")).toBool() &&
+              info.value(QStringLiteral("can_isotp")).toInt() == 1,
+          QStringLiteral("ISO-TP info reply mismatch"));
+
+  // 超过 1000 字节的长应答，覆盖多次流控与连续帧序号回绕。
+  const auto status = console.exchange(QStringLiteral("status"), 1000);
+  Require(status.value(QStringLiteral("ok")).toBool() &&
+              status.value(QStringLiteral("pad")).toString().size() == 950,
+          QStringLiteral("long ISO-TP status reply truncated"));
+
+  // 多帧主机请求（> 7 字节）与读回验证。
+  const auto setReply =
+      console.exchange(QStringLiteral("set cogging_scale_a 0.375"), 500);
+  Require(setReply.value(QStringLiteral("ok")).toBool(),
+          QStringLiteral("multi-frame set command failed"));
+  const auto getReply =
+      console.exchange(QStringLiteral("get cogging_scale_a"), 500);
+  Require(getReply.value(QStringLiteral("ok")).toBool() &&
+              std::abs(getReply.value(QStringLiteral("value")).toDouble() -
+                       0.375) < 1e-4,
+          QStringLiteral("config readback after ISO-TP set mismatch"));
+
+  // 验证 CanMux 允许在同一物理通道并发复用实时控制帧与管理通道。
+  auto canLink = console.borrowCanLink(1);
+  Require(canLink != nullptr, QStringLiteral("borrowCanLink returned null"));
+  board->injectRealtimeStatus(1.25f);
+  const auto infoDuringStatus = console.exchange(QStringLiteral("info"), 500);
+  Require(infoDuringStatus.value(QStringLiteral("ok")).toBool(),
+          QStringLiteral("ISO-TP info interrupted by realtime frame"));
+  const auto rtStatus = canLink->exchange(CAN_STATUS, 0.0f, 0.2);
+  Require(
+      std::abs(rtStatus.value(QStringLiteral("iq")).toDouble() - 1.25) < 1e-4,
+      QStringLiteral("CanMux failed to buffer realtime status frame"));
+  const auto rtIq = canLink->exchange(CAN_IQ, 0.5f, 0.2);
+  Require(
+      rtIq.value(QStringLiteral("opcode")).toInt() == CAN_IQ &&
+          std::abs(rtIq.value(QStringLiteral("iq")).toDouble() - 0.5) < 1e-4,
+      QStringLiteral("realtime CanLink exchange over shared CanMux failed"));
+
+  // 急停应走经典 CAN 实时帧 0x200+node [CAN_ESTOP]。
+  Require(console.emergencyStop() && board->estop_seen,
+          QStringLiteral("Console::emergencyStop must emit CAN_ESTOP frame"));
+
+  // 节点不匹配时应超时抛错。
+  bench::Console wrongNodeConsole;
+  wrongNodeConsole.openCanTransport(
+      board, 2, {QStringLiteral("virtual"), QStringLiteral("can0"), 2, 500000});
+  bool threwMismatch = false;
+  try {
+    wrongNodeConsole.exchange(QStringLiteral("info"), 80);
+  } catch (const std::exception&) {
+    threwMismatch = true;
+  }
+  Require(threwMismatch, QStringLiteral("mismatched node ID did not fail"));
+
+  // 应答丢弃时应按超时中止。
+  board->drop_mgmt_replies = true;
+  bool threwTimeout = false;
+  try {
+    console.exchange(QStringLiteral("info"), 80);
+  } catch (const std::exception&) {
+    threwTimeout = true;
+  }
+  Require(threwTimeout,
+          QStringLiteral("dropped reply did not trigger timeout"));
+}
+
+void TestCliOverCan() {
+  auto board = std::make_shared<LoopbackCanTransport>(1);
+  LoopbackConsole cliConsole(board);
+
+  // 默认 --can-node 应为 1。
+  Require(bench::runCli(
+              {QStringLiteral("doctor"), QStringLiteral("--can-interface"),
+               QStringLiteral("virtual"), QStringLiteral("--can-channel"),
+               QStringLiteral("can0"), QStringLiteral("--json")},
+              cliConsole) == 0,
+          QStringLiteral("CLI doctor over CAN failed"));
+  Require(cliConsole.last_endpoint.node == 1,
+          QStringLiteral("CLI default --can-node should be 1"));
+
+  Require(bench::runCli(
+              {QStringLiteral("command"), QStringLiteral("--can-interface"),
+               QStringLiteral("virtual"), QStringLiteral("--can-channel"),
+               QStringLiteral("can0"), QStringLiteral("set iq_slew_a_s 12.5")},
+              cliConsole) == 0,
+          QStringLiteral("CLI command over CAN failed"));
+  Require(std::abs(board->config.iq_slew_a_s - 12.5f) < 1e-4f,
+          QStringLiteral("CLI command did not update board RAM config"));
+
+  // 完整 v2 1044B 配置备份往返。
+  QTemporaryDir tmpDir;
+  Require(tmpDir.isValid(), QStringLiteral("temporary dir unavailable"));
+  const QString backupPath =
+      QDir(tmpDir.path()).filePath(QStringLiteral("can-backup.json"));
+  Require(
+      bench::runCli({QStringLiteral("config"), QStringLiteral("backup"),
+                     QStringLiteral("--can-interface"),
+                     QStringLiteral("virtual"), QStringLiteral("--can-channel"),
+                     QStringLiteral("can0"), QStringLiteral("--assembly"),
+                     QStringLiteral("bench-can"), backupPath},
+                    cliConsole) == 0,
+      QStringLiteral("CLI config backup over CAN failed"));
+  const auto backupJson = bench::loadJson(backupPath);
+  Require(backupJson.value(QStringLiteral("config_version")).toInt() == 2 &&
+              backupJson.value(QStringLiteral("assembly")).toString() ==
+                  QStringLiteral("bench-can"),
+          QStringLiteral("CAN config backup JSON incomplete"));
+
+  // 参数校验与互斥检查，均应返回 UsageError 退出码 2。
+  bench::Console unusedConsole;
+  const std::vector<QStringList> invalidArgSets = {
+      {QStringLiteral("doctor"), QStringLiteral("--port"),
+       QStringLiteral("COM1"), QStringLiteral("--can-interface"),
+       QStringLiteral("virtual"), QStringLiteral("--can-channel"),
+       QStringLiteral("can0")},
+      {QStringLiteral("doctor"), QStringLiteral("--can-interface"),
+       QStringLiteral("virtual")},
+      {QStringLiteral("doctor"), QStringLiteral("--can-channel"),
+       QStringLiteral("can0")},
+      {QStringLiteral("doctor"), QStringLiteral("--can-interface"),
+       QStringLiteral("virtual"), QStringLiteral("--can-channel"),
+       QStringLiteral("can0"), QStringLiteral("--can-node"),
+       QStringLiteral("0")},
+      {QStringLiteral("doctor"), QStringLiteral("--can-interface"),
+       QStringLiteral("virtual"), QStringLiteral("--can-channel"),
+       QStringLiteral("can0"), QStringLiteral("--can-node"),
+       QStringLiteral("128")},
+      {QStringLiteral("doctor"), QStringLiteral("--can-node"),
+       QStringLiteral("2")},
+  };
+  for (const auto& args : invalidArgSets) {
+    Require(bench::runCli(args, unusedConsole) == 2,
+            QStringLiteral(
+                "expected UsageError (exit 2) for invalid CAN CLI args: ") +
+                args.join(QLatin1Char(' ')));
+  }
+
+  // can-channels 无硬件环境也应安全执行完毕。
+  Require(bench::runCli({QStringLiteral("can-channels")}, unusedConsole) == 0,
+          QStringLiteral("CLI can-channels failed"));
+}
+
+void TestSerialSessionAsyncCan() {
+  auto board = std::make_shared<LoopbackCanTransport>(1);
+  board->emit_async_signals = true;
+
+  SerialSession session;
+  session.select(SerialSession::Source::Can);
+
+  QStringList actions;
+  QString disconnectMessage;
+  QString traceFailure;
+  bool busySeen = false;
+  QObject::connect(&session, &SerialSession::reply, &session,
+                   [&](const QString& action, const QJsonObject& obj) {
+                     if (obj.value(QStringLiteral("ok")).toBool()) {
+                       actions.append(action);
+                     }
+                   });
+  QObject::connect(&session, &SerialSession::busyChanged, &session,
+                   [&](bool busy) {
+                     if (busy) {
+                       busySeen = true;
+                     }
+                   });
+  QObject::connect(
+      &session, &SerialSession::disconnected, &session,
+      [&](const QString& message) { disconnectMessage = message; });
+  QObject::connect(&session, &SerialSession::traceDownloadFailed, &session,
+                   [&](const QString& message) { traceFailure = message; });
+
+  Require(session.openCanTransport(
+              board, 1,
+              {QStringLiteral("virtual"), QStringLiteral("can0"), 1, 500000}),
+          QStringLiteral("SerialSession::openCanTransport failed"));
+  Require(session.connected(),
+          QStringLiteral("SerialSession should be connected"));
+
+  // CAN 模式明确拒绝读取串口旧版板上录波。
+  session.downloadTrace();
+  Require(!traceFailure.isEmpty(),
+          QStringLiteral("CAN SerialSession must reject downloadTrace"));
+
+  session.refresh();
+  QElapsedTimer timer;
+  timer.start();
+  while (session.busy() && timer.elapsed() < 3000) {
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+  }
+  Require(
+      !session.busy() && busySeen,
+      QStringLiteral("SerialSession refresh did not finish asynchronously"));
+  const QStringList expectedActions = {
+      QStringLiteral("info"),        QStringLiteral("status"),
+      QStringLiteral("current"),     QStringLiteral("position"),
+      QStringLiteral("r"),           QStringLiteral("l"),
+      QStringLiteral("commutation"), QStringLiteral("encoder"),
+      QStringLiteral("cogging")};
+  Require(actions == expectedActions,
+          QStringLiteral("SerialSession refresh action sequence mismatch"));
+
+  // 注入传输错误应触发 disconnected 并关闭会话。
+  board->triggerTransportError(QStringLiteral("simulated bus off"));
+  timer.restart();
+  while ((session.connected() || disconnectMessage.isEmpty()) &&
+         timer.elapsed() < 1000) {
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+  }
+  Require(!session.connected() && !disconnectMessage.isEmpty(),
+          QStringLiteral("transport error did not disconnect SerialSession"));
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  QCoreApplication app(argc, argv);
+  try {
+    TestConsoleAndCanMux();
+    TestCliOverCan();
+    TestSerialSessionAsyncCan();
+    return 0;
+  } catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+  }
+}

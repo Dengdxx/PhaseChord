@@ -1,10 +1,9 @@
 /** @file can_link.cpp
- *  @brief 通过 Qt CAN 总线发送轴命令并读取回执和状态。
+ *  @brief 通过统一 CAN 传输层发送轴命令并读取回执和状态。
  */
 
-#include <QCanBus>
-#include <QRegularExpression>
 #include <QtEndian>
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -12,33 +11,44 @@
 #include "experiment.hpp"
 
 namespace bench {
-std::unique_ptr<CanLink> CanLink::open(const QString& backend, const QString& channel, int node) {
-  QString plugin = backend, name = channel;
-  if (backend == "pcan" || backend == "peakcan") {
-    // PCAN_USBBUS1..16 对应 Qt PeakCAN 的 usb0..15；其他通道名原样交给插件。
-    plugin = "peakcan";
-    static const QRegularExpression usb("^PCAN_USBBUS([1-9]|1[0-6])$");
-    auto match = usb.match(channel.toUpper());
-    if (match.hasMatch()) {
-      name = "usb" + QString::number(match.captured(1).toInt() - 1);
-    }
-  }
-  QString error;
-  std::unique_ptr<QCanBusDevice> device(QCanBus::instance()->createDevice(plugin, name, &error));
-  if (!device) {
-    fail("CAN " + plugin + "/" + name + ": " + error);
-  }
-  return std::make_unique<CanLink>(std::move(device), node);
-}
-CanLink::CanLink(std::unique_ptr<QCanBusDevice> device, int node) : device_(std::move(device)), node_(node) {
+std::unique_ptr<CanLink> CanLink::open(const QString& backend,
+                                       const QString& channel, int node) {
   if (node < 1 || node > 127) {
     fail("CAN node ID must be 1..127");
   }
-  device_->setConfigurationParameter(QCanBusDevice::BitRateKey, 500000);
-  if (!device_->connectDevice()) {
-    fail("CAN: " + device_->errorString());
+  QString error;
+  auto transport =
+      device::openCanTransport({backend, channel, node, 500000}, &error);
+  if (!transport) {
+    fail(error);
+  }
+  return std::make_unique<CanLink>(
+      std::make_shared<device::CanMux>(std::move(transport)), node);
+}
+
+CanLink::CanLink(std::unique_ptr<QCanBusDevice> device, int node) {
+  if (node < 1 || node > 127) {
+    fail("CAN node ID must be 1..127");
+  }
+  QString error;
+  auto transport = device::wrapCanBusDevice(std::move(device), 500000, &error);
+  if (!transport) {
+    fail(error);
+  }
+  mux_ = std::make_shared<device::CanMux>(std::move(transport));
+  node_ = node;
+}
+
+CanLink::CanLink(std::shared_ptr<device::CanMux> mux, int node)
+    : mux_(std::move(mux)), node_(node) {
+  if (node_ < 1 || node_ > 127) {
+    fail("CAN node ID must be 1..127");
+  }
+  if (!mux_ || !mux_->transport().isOpen()) {
+    fail("CAN: transport is not open");
   }
 }
+
 // 命令为标准 ID 0x200+node，8 字节 [opcode,0,0,0,float32 小端]；板端要求保留字节为零。
 void CanLink::send(int opcode, float n) {
   QByteArray data(8, '\0');
@@ -46,11 +56,14 @@ void CanLink::send(int opcode, float n) {
   quint32 bits;
   std::memcpy(&bits, &n, 4);
   qToLittleEndian(bits, data.data() + 4);
-  if (!device_->writeFrame(QCanBusFrame(0x200 + node_, data)) ||
-      (device_->framesToWrite() && !device_->waitForFramesWritten(50))) {
-    fail("CAN write: " + device_->errorString());
+  device::CanFrame frame;
+  frame.id = static_cast<std::uint32_t>(0x200 + node_);
+  frame.payload = std::move(data);
+  if (!mux_->writeFrame(frame)) {
+    fail("CAN write: " + mux_->transport().errorString());
   }
 }
+
 // 反馈使用标准 ID 0x280+node，并在偏移 2 回显 opcode。
 Row CanLink::exchange(int opcode, float n, double timeout) {
   QElapsedTimer timer;
@@ -58,16 +71,15 @@ Row CanLink::exchange(int opcode, float n, double timeout) {
   send(opcode, n);
   while (timer.elapsed() < timeout * 1000) {
     checkInterrupted();
-    if (!device_->framesAvailable() &&
-        !device_->waitForFramesReceived(std::max(1, int(timeout * 1000 - timer.elapsed())))) {
+    device::CanFrame frame;
+    const int remaining = std::max(1, int(timeout * 1000 - timer.elapsed()));
+    if (!mux_->readRealtimeFrame(frame, remaining, checkInterrupted)) {
       break;
     }
-    const auto frame = device_->readFrame();
-    if (frame.frameId() != quint32(0x280 + node_) || frame.frameType() != QCanBusFrame::DataFrame ||
-        frame.hasExtendedFrameFormat() || frame.hasFlexibleDataRateFormat()) {
+    if (frame.id != quint32(0x280 + node_) || !frame.isStandardClassicData()) {
       continue;
     }
-    auto data = frame.payload();
+    const auto& data = frame.payload;
     if (data.size() != 8) {
       fail("Expected 8-byte CAN feedback");
     }

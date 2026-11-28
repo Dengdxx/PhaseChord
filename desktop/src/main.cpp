@@ -33,6 +33,7 @@
 #include <QScrollArea>
 #include <QSerialPortInfo>
 #include <QSettings>
+#include <QSpinBox>
 #include <QStackedWidget>
 #include <QStandardPaths>
 #include <QTabBar>
@@ -50,6 +51,7 @@
 #include "appearance/appearance.hpp"
 #include "appearance/appearance_page.hpp"
 #include "cli/cli.hpp"
+#include "device/can_transport.hpp"
 #include "device/serial_session.hpp"
 #include "hardware_guide/guide_firmware_identity.hpp"
 #include "hardware_guide/hardware_guide_page.hpp"
@@ -66,6 +68,16 @@ using namespace Qt::StringLiterals;
 
 namespace {
 using Source = SerialSession::Source;
+
+struct ConnectionTarget {
+  Source source = Source::Calibrated;
+  QString port;
+  device::CanEndpoint can;
+
+  bool isReal() const {
+    return source == Source::Serial || source == Source::Can;
+  }
+};
 
 constexpr int kWaveTab = 1;
 constexpr int kDeviceTab = 0;
@@ -362,6 +374,25 @@ class Workbench : public WorkbenchFrame {
       }
       UpdateButtons();
     });
+    connect(can_backend_, &QComboBox::currentIndexChanged, this,
+            [this] { ScanCanChannels(); });
+    connect(can_channel_, &QComboBox::currentTextChanged, this,
+            [this] { UpdateButtons(); });
+    connect(scan_can_, &QPushButton::clicked, this,
+            [this] { ScanCanChannels(); });
+    connect(can_connect_, &QPushButton::clicked, this, [this] {
+      if (session_.connected()) {
+        session_.close();
+        ResetDisplay();
+        ShowFeedback(u"CAN 已断开。"_s);
+      } else {
+        ResetDisplay();
+        if (session_.openCan(CurrentCanEndpoint())) {
+          Refresh();
+        }
+      }
+      UpdateButtons();
+    });
 
     source_->setCurrentIndex(source_->findData(static_cast<int>(initial)));
   }
@@ -500,6 +531,7 @@ class Workbench : public WorkbenchFrame {
     source_ = new QComboBox;
     source_->setObjectName(u"deviceSource"_s);
     source_->addItem(u"真实串口"_s, static_cast<int>(Source::Serial));
+    source_->addItem(u"真实 CAN"_s, static_cast<int>(Source::Can));
     source_->addItem(u"模拟 · 已标定"_s, static_cast<int>(Source::Calibrated));
     source_->addItem(u"模拟 · 换机待标定"_s, static_cast<int>(Source::Replacement));
     row->addWidget(source_);
@@ -522,6 +554,46 @@ class Workbench : public WorkbenchFrame {
     read_trace_ = new QPushButton(u"读取板上录波"_s);
     port_row->addWidget(read_trace_);
     layout->addWidget(port_controls_);
+
+    can_controls_ = new QWidget;
+    auto* can_row = new QHBoxLayout(can_controls_);
+    can_row->setContentsMargins(0, 0, 0, 0);
+    can_row->setSpacing(10);
+    can_row->addWidget(Label(u"后端"_s, u"muted"_s));
+    can_backend_ = new QComboBox;
+    can_backend_->setObjectName(u"deviceCanBackend"_s);
+    const auto backends = device::availableCanBackends();
+    for (const auto& backend : backends) {
+      can_backend_->addItem(backend, backend);
+    }
+    if (can_backend_->count() == 0) {
+      can_backend_->addItem(u"未检测到 CAN 插件"_s, QString{});
+    } else if (const int pcanIndex = can_backend_->findData(u"peakcan"_s);
+               pcanIndex >= 0) {
+      can_backend_->setCurrentIndex(pcanIndex);
+    }
+    can_row->addWidget(can_backend_);
+    can_row->addWidget(Label(u"通道"_s, u"muted"_s));
+    can_channel_ = new QComboBox;
+    can_channel_->setObjectName(u"deviceCanChannel"_s);
+    can_channel_->setEditable(true);
+    can_channel_->setSizeAdjustPolicy(
+        QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    can_channel_->setMinimumContentsLength(14);
+    can_row->addWidget(can_channel_, 1);
+    can_row->addWidget(Label(u"节点"_s, u"muted"_s));
+    can_node_ = new QSpinBox;
+    can_node_->setObjectName(u"deviceCanNode"_s);
+    can_node_->setRange(1, 127);
+    can_node_->setValue(1);
+    can_row->addWidget(can_node_);
+    scan_can_ = new QPushButton(u"重扫通道"_s);
+    scan_can_->setObjectName(u"deviceScanCan"_s);
+    can_row->addWidget(scan_can_);
+    can_connect_ = new QPushButton(u"连接"_s);
+    can_connect_->setObjectName(u"primary"_s);
+    can_row->addWidget(can_connect_);
+    layout->addWidget(can_controls_);
     return frame;
   }
 
@@ -674,6 +746,74 @@ class Workbench : public WorkbenchFrame {
     UpdateButtons();
   }
 
+  void ScanCanChannels() {
+    const QString backend = can_backend_->currentData().toString();
+    const QString previous = CurrentCanChannel();
+    can_channel_->clear();
+    if (!backend.isEmpty()) {
+      const auto channels = device::availableCanChannels(backend);
+      for (const auto& ch : channels) {
+        can_channel_->addItem(
+            ch.description.isEmpty()
+                ? ch.channel
+                : u"%1 · %2"_s.arg(ch.channel, ch.description),
+            ch.channel);
+      }
+    }
+    if (!previous.isEmpty()) {
+      const int idx = can_channel_->findData(previous);
+      if (idx >= 0) {
+        can_channel_->setCurrentIndex(idx);
+      } else {
+        can_channel_->setEditText(previous);
+      }
+    }
+    UpdateButtons();
+  }
+
+  QString CurrentCanChannel() const {
+    const int index = can_channel_->currentIndex();
+    if (index >= 0 &&
+        can_channel_->currentText() == can_channel_->itemText(index)) {
+      const QString data = can_channel_->itemData(index).toString();
+      if (!data.isEmpty()) {
+        return data;
+      }
+    }
+    return can_channel_->currentText().trimmed();
+  }
+
+  device::CanEndpoint CurrentCanEndpoint() const {
+    return {can_backend_->currentData().toString(), CurrentCanChannel(),
+            can_node_->value(), 500000};
+  }
+
+  bool HasCanTarget() const { return CurrentCanEndpoint().valid(); }
+
+  ConnectionTarget CurrentTarget() const {
+    const auto source = static_cast<Source>(source_->currentData().toInt());
+    return {source, port_->currentData().toString(), CurrentCanEndpoint()};
+  }
+
+  static void OpenTarget(bench::Console& console,
+                         const ConnectionTarget& target) {
+    if (target.source == Source::Can) {
+      console.openCan(target.can);
+    } else {
+      console.open(target.port);
+    }
+  }
+
+  bool ReopenSession(const ConnectionTarget& target) {
+    if (target.source == Source::Can) {
+      return session_.openCan(target.can);
+    }
+    if (target.source == Source::Serial) {
+      return session_.open(target.port);
+    }
+    return true;
+  }
+
   void SelectSource() {
     const auto source = static_cast<Source>(source_->currentData().toInt());
     session_.select(source);
@@ -681,6 +821,9 @@ class Workbench : public WorkbenchFrame {
     if (source == Source::Serial) {
       ScanPorts();
       ShowFeedback(u"选择 CH343P 对应的串口并连接。"_s);
+    } else if (source == Source::Can) {
+      ScanCanChannels();
+      ShowFeedback(u"选择 CAN 后端、通道与节点号（默认 1）并连接。"_s);
     } else {
       Refresh();
     }
@@ -737,8 +880,8 @@ class Workbench : public WorkbenchFrame {
       return;
     const QString uid = info_reply_.value(u"board_uid"_s).toString();
     if (uid.isEmpty()) return;
-    const bool real = static_cast<Source>(source_->currentData().toInt()) == Source::Serial;
-    const QString port = port_->currentData().toString();
+    const auto target = CurrentTarget();
+    const bool real = target.isReal();
     const auto assembly =
         guide_->session()
             ? QString::fromUtf8(
@@ -754,7 +897,7 @@ class Workbench : public WorkbenchFrame {
       try {
         if (real) {
           bench::Console console;
-          console.open(port);
+          OpenTarget(console, target);
           const auto state = console.exchange("status");
           if (state["ok"] != true || state["state"] != "idle")
             bench::fail(u"请先确认设备空闲。"_s);
@@ -788,7 +931,7 @@ class Workbench : public WorkbenchFrame {
       worker_ = nullptr;
       cancel_.reset();
       worker->deleteLater();
-      if (real) session_.open(port);
+      if (real) ReopenSession(target);
       Refresh();
       ram_detail_->setPlainText(
           message->isEmpty()
@@ -809,19 +952,18 @@ class Workbench : public WorkbenchFrame {
       guide_->applyPreparation(task.id, rejected);
       return;
     }
-    const bool real =
-        static_cast<Source>(source_->currentData().toInt()) == Source::Serial;
+    const auto target = CurrentTarget();
+    const bool real = target.isReal();
     if (real == context.simulation) {
       guide::Preparation rejected;
       rejected.message = u"模拟与实板会话/连接来源不符。"_s;
       guide_->applyPreparation(task.id, rejected);
       return;
     }
-    const QString port = port_->currentData().toString();
     const auto result = std::make_shared<guide::Preparation>();
     cancel_ = std::make_shared<std::atomic_bool>(false);
     const bool observe_changes = GuideOutputUnknown();
-    // 模拟读回属于 UI 线程；启动 worker 前只复制数据，避免跨线程访问串口对象。
+    // 模拟读回属于 UI 线程；启动 worker 前只复制数据，避免跨线程访问连接对象。
     const auto info = session_.simulatedReply("info");
     const auto status = session_.simulatedReply("status");
     const auto parameters =
@@ -835,7 +977,7 @@ class Workbench : public WorkbenchFrame {
       try {
         if (real) {
           bench::Console console;
-          console.open(port);
+          OpenTarget(console, target);
           *result = guide::inspectTask(task, context, console, observe_changes);
         } else {
           result->context = context;
@@ -876,11 +1018,11 @@ class Workbench : public WorkbenchFrame {
     ResetDisplay();
     UpdateButtons();
     connect(worker, &QThread::finished, this,
-            [this, worker, task, result, real, port] {
+            [this, worker, task, result, real, target] {
               worker_ = nullptr;
               cancel_.reset();
               worker->deleteLater();
-              if (!real || session_.open(port)) Refresh();
+              if (!real || ReopenSession(target)) Refresh();
               // 在本次借用期间应用读回；诊断刷新未完成前仲裁仍禁止动作。
               UpdateButtons();
               guide_->applyPreparation(task.id, *result);
@@ -892,24 +1034,24 @@ class Workbench : public WorkbenchFrame {
 
   void StartGuideExecution(const guide::ExecutionRequest& request,
                            const QString& attempt_id) {
-    const bool real =
-        static_cast<Source>(source_->currentData().toInt()) == Source::Serial;
+    const auto target = CurrentTarget();
+    const bool real = target.isReal();
     if (worker_ || !session_.connected() || session_.busy() ||
         session_.liveTraceActive() ||
         real == (request.source == u"simulation"_s)) {
       guide::ExecutionResult rejected;
       rejected.source = request.source;
       rejected.message =
-          u"串口仲裁拒绝：连接/来源不符，或诊断/录波/另一任务占用。未发送动作。"_s;
+          u"链路仲裁拒绝：连接/来源不符，或诊断/录波/另一任务占用。未发送动作。"_s;
       QString error;
       guide_->completeExecution(attempt_id, rejected, &error);
       return;
     }
-    const QString port = port_->currentData().toString();
     const auto cancel = std::make_shared<std::atomic_bool>(false);
     const auto result = std::make_shared<guide::ExecutionResult>();
     cancel_ = cancel;
-    auto* worker = QThread::create([this, request, real, port, cancel, result] {
+    auto* worker = QThread::create([this, request, real, target, cancel,
+                                    result] {
       const auto progress = [this, cancel](const QJsonObject& status) {
         QMetaObject::invokeMethod(
             this,
@@ -922,7 +1064,7 @@ class Workbench : public WorkbenchFrame {
       try {
         if (real) {
           bench::Console console;
-          console.open(port);
+          OpenTarget(console, target);
           opened = true;
           *result = guide::run(request, console, *cancel, progress);
         } else
@@ -941,7 +1083,7 @@ class Workbench : public WorkbenchFrame {
     UpdateButtons();
     connect(
         worker, &QThread::finished, this,
-        [this, worker, request, attempt_id, result, real, port] {
+        [this, worker, request, attempt_id, result, real, target] {
           worker_ = nullptr;
           cancel_.reset();
           worker->deleteLater();
@@ -956,7 +1098,7 @@ class Workbench : public WorkbenchFrame {
           if (!real && result->success && result->stop_confirmed &&
               !result->output_unknown)
             session_.applySimulatedAction(request.task, request.options);
-          if (!real || session_.open(port)) Refresh();
+          if (!real || ReopenSession(target)) Refresh();
           UpdateButtons();
         });
     worker->start();
@@ -970,8 +1112,8 @@ class Workbench : public WorkbenchFrame {
 
   void StartSavedConfigurationVerification(
       const guide::SaveVerificationRequest& request) {
-    const bool real =
-        static_cast<Source>(source_->currentData().toInt()) == Source::Serial;
+    const auto target = CurrentTarget();
+    const bool real = target.isReal();
     const auto result = std::make_shared<guide::SaveVerificationResult>();
     result->request = request;
     if (!real || worker_ || !session_.connected() || session_.busy() ||
@@ -982,14 +1124,13 @@ class Workbench : public WorkbenchFrame {
       guide_->completeSaveVerification(*result, &error);
       return;
     }
-    const QString port = port_->currentData().toString();
     const auto cancel = std::make_shared<std::atomic_bool>(false);
     cancel_ = cancel;
-    auto* worker = QThread::create([request, result, port, cancel] {
+    auto* worker = QThread::create([request, result, target, cancel] {
       try {
         if (!cancel->load()) {
           bench::Console console;
-          console.open(port);
+          OpenTarget(console, target);
           *result = guide::verifySavedConfiguration(request, console);
         }
       } catch (const std::exception& failure) {
@@ -1011,7 +1152,7 @@ class Workbench : public WorkbenchFrame {
     ResetDisplay();
     ShowFeedback(u"人工重启后只读核对完整配置；不执行 save、重启或运动。"_s);
     UpdateButtons();
-    connect(worker, &QThread::finished, this, [this, worker, result, port] {
+    connect(worker, &QThread::finished, this, [this, worker, result, target] {
       worker_ = nullptr;
       cancel_.reset();
       worker->deleteLater();
@@ -1020,7 +1161,7 @@ class Workbench : public WorkbenchFrame {
         ShowFeedback(error);
       else
         ShowFeedback(result->message);
-      if (session_.open(port)) Refresh();
+      if (ReopenSession(target)) Refresh();
       UpdateButtons();
     });
     worker->start();
@@ -1028,7 +1169,9 @@ class Workbench : public WorkbenchFrame {
 
   void UpdateButtons() {
     const auto source = static_cast<Source>(source_->currentData().toInt());
-    const bool real = source == Source::Serial;
+    const bool serial = source == Source::Serial;
+    const bool can = source == Source::Can;
+    const bool real = serial || can;
     const bool connected = session_.connected();
     const bool job_active = worker_ != nullptr;
     guide_->setConnection(connected && !job_active && !session_.busy() &&
@@ -1044,34 +1187,51 @@ class Workbench : public WorkbenchFrame {
     read_ram_->setEnabled(can_read_ram);
     backup_->setEnabled(can_read_ram);
     UpdateDeviceSummary();
-    port_controls_->setVisible(real);
+    port_controls_->setVisible(serial);
     port_->setEnabled(!job_active && !connected);
     scan_ports_->setEnabled(!job_active && !connected);
     connect_->setEnabled(!job_active && (connected || !port_->currentData().toString().isEmpty()));
     connect_->setText(connected ? u"断开"_s : u"连接"_s);
+    can_controls_->setVisible(can);
+    can_backend_->setEnabled(!job_active && !connected);
+    can_channel_->setEnabled(!job_active && !connected);
+    can_node_->setEnabled(!job_active && !connected);
+    scan_can_->setEnabled(!job_active && !connected);
+    can_connect_->setEnabled(!job_active && (connected || HasCanTarget()));
+    can_connect_->setText(connected ? u"断开"_s : u"连接"_s);
     refresh_->setEnabled(!job_active && connected && !session_.busy());
     const bool live_supported = session_.supportsLiveTrace();
     const bool cached_supported = session_.supportsCachedTrace();
     read_trace_->setVisible(!live_supported);
-    read_trace_->setEnabled(!job_active && real && connected &&
+    read_trace_->setEnabled(!job_active && serial && connected &&
                             !session_.busy() && cached_supported);
     read_trace_->setToolTip(
-        real && connected && !session_.busy() && !live_supported &&
+        serial && connected && !session_.busy() && !live_supported &&
                 !cached_supported
             ? u"当前固件不提供板上录波。请用外部示波器测量瞬态。"_s
             : u"读取已完成的 64 点记录，保存并打开波形。"_s);
-    waves_->setLiveAvailable(!job_active && !GuideOutputUnknown() && real &&
+    waves_->setLiveAvailable(!job_active && !GuideOutputUnknown() && serial &&
                              connected && live_supported &&
                              (!session_.busy() || session_.liveTraceActive()));
     if (job_active) {
-      connection_->setText(real ? u"调试任务占用串口"_s : u"模拟调试"_s);
+      connection_->setText(can      ? u"调试任务占用 CAN"_s
+                           : serial ? u"调试任务占用串口"_s
+                                    : u"模拟调试"_s);
       return;
     }
     if (nav_->currentIndex() == kWaveTab) {
       connection_->setText(session_.liveTraceActive() ? u"实时示波"_s : u"录波回放"_s);
       return;
     }
-    connection_->setText(real ? (connected ? u"串口已连接"_s : u"串口未连接"_s) : u"● 离线演练"_s);
+    if (can) {
+      connection_->setText(connected
+                               ? u"CAN 已连接 · #%1"_s.arg(can_node_->value())
+                               : u"CAN 未连接"_s);
+    } else if (serial) {
+      connection_->setText(connected ? u"串口已连接"_s : u"串口未连接"_s);
+    } else {
+      connection_->setText(u"● 离线演练"_s);
+    }
   }
 
   void ResetDisplay() {
@@ -1242,6 +1402,12 @@ class Workbench : public WorkbenchFrame {
   QComboBox* source_;
   QComboBox* port_;
   QWidget* port_controls_;
+  QWidget* can_controls_;
+  QComboBox* can_backend_;
+  QComboBox* can_channel_;
+  QSpinBox* can_node_;
+  QPushButton* scan_can_;
+  QPushButton* can_connect_;
   QLabel* connection_;
   QLabel* footer_;
   QPushButton* connect_;

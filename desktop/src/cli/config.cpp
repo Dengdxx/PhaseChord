@@ -406,6 +406,7 @@ int runConfig(const Arguments& args, Console& port) {
   if (args.has("pole-pairs") && args.has("motor-from")) {
     throw UsageError("Choose --pole-pairs or --motor-from");
   }
+  requireDeviceTarget(args);
   Row replacement, source;
   if (args.action == "restore") {
     replacement = loadSnapshot(args.positional.first());
@@ -417,7 +418,7 @@ int runConfig(const Arguments& args, Console& port) {
   if (args.has("pole-pairs")) {
     poles = int(integer(args.numeric("pole-pairs", 1, 256), "pole-pairs", 1, 256));
   }
-  port.open(args.require("port"));
+  openDevice(args, port);
   const QString uid = call(port, "info")["board_uid"].toString();
   checkUid(uid);
   if (args.action == "restore" && replacement["board_uid"] != uid) {

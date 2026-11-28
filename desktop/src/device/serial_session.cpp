@@ -25,6 +25,11 @@ const auto kLiveStop = u"trace stop"_s;
 
 bool IsLiveStart(const QString& action) { return action == kLiveStart || action == kLiveStartAdc; }
 
+bool IsSimulated(SerialSession::Source source) {
+  return source == SerialSession::Source::Calibrated ||
+         source == SerialSession::Source::Replacement;
+}
+
 // 应答没有请求 ID，用字段形态筛掉与当前请求不符的残留行。
 bool Matches(const QString& action, const QJsonObject& object) {
   if (action == u"info"_s) {
@@ -52,10 +57,13 @@ bool Matches(const QString& action, const QJsonObject& object) {
 }  // namespace
 
 SerialSession::SerialSession(QObject* parent) : QObject(parent) {
+  can_clock_.start();
+  can_pump_.setInterval(1);
+  connect(&can_pump_, &QTimer::timeout, this, [this] { pumpCanTx(); });
   // 每条请求单独计时；应答到达即停止，超时后由 fail 关闭会话。
   timeout_.setSingleShot(true);
   connect(&timeout_, &QTimer::timeout, this, [this] {
-    fail(u"查询 %1 超时。请检查串口与固件后重新连接。"_s.arg(awaiting_));
+    fail(u"查询 %1 超时。请检查连接与固件后重新连接。"_s.arg(awaiting_));
   });
   connect(&port_, &QSerialPort::readyRead, this, [this] { receive(port_.readAll()); });
   connect(&port_, &QSerialPort::errorOccurred, this, [this](QSerialPort::SerialPortError error) {
@@ -78,7 +86,7 @@ void SerialSession::select(Source source) {
   // 先结束旧会话，避免模拟应答或残留数据落进新的来源状态。
   close();
   source_ = source;
-  if (source != Source::Serial && !simulated_parameters_.contains(source))
+  if (IsSimulated(source) && !simulated_parameters_.contains(source))
     simulated_parameters_.insert(
         source, bench::simulatedRamParameters(source == Source::Calibrated));
 }
@@ -101,7 +109,80 @@ bool SerialSession::open(const QString& port) {
   return true;
 }
 
-void SerialSession::close() { closePort(u"串口已关闭。"_s); }
+bool SerialSession::openCan(const device::CanEndpoint& endpoint) {
+  if (source_ != Source::Can) {
+    return false;
+  }
+  close();
+  QString error;
+  auto transport = device::openCanTransport(endpoint, &error);
+  if (!transport) {
+    emit disconnected(
+        u"无法打开 CAN %1：%2"_s.arg(endpoint.displayName(), error));
+    return false;
+  }
+  if (!openCanTransport(transport, endpoint.node, endpoint)) {
+    transport->close();
+    return false;
+  }
+  can_owned_ = true;
+  return true;
+}
+
+bool SerialSession::openCanTransport(
+    std::shared_ptr<device::CanTransport> transport, int node,
+    const device::CanEndpoint& endpoint) {
+  if (source_ != Source::Can) {
+    return false;
+  }
+  close();
+  if (node < 1 || node > 127 || !transport || !transport->isOpen()) {
+    emit disconnected(u"无法初始化 CAN 会话：通道未打开或节点号无效。"_s);
+    return false;
+  }
+  can_transport_ = std::move(transport);
+  can_endpoint_ = endpoint;
+  can_endpoint_.node = node;
+  const IsoTpConfig cfg{
+      can_rx_buffer_.data(),
+      can_rx_buffer_.size(),
+      0u,
+      0u,
+      static_cast<std::uint32_t>(kWireTimeoutMs),
+      static_cast<std::uint32_t>(kWireTimeoutMs),
+  };
+  IsoTp_Init(&can_isotp_, &cfg);
+  const auto generation = generation_;
+  connect(
+      can_transport_.get(), &device::CanTransport::framesReceived, this,
+      [this, generation] {
+        if (generation == generation_) {
+          receiveCanFrames();
+        }
+      },
+      Qt::QueuedConnection);
+  connect(can_transport_.get(), &device::CanTransport::errorOccurred, this,
+          [this, generation](const QString& message) {
+            QTimer::singleShot(0, this, [this, generation, message] {
+              if (generation == generation_ && source_ == Source::Can &&
+                  can_transport_) {
+                fail(u"CAN 已断开：%1"_s.arg(message));
+              }
+            });
+          });
+  if (can_transport_->framesAvailable() > 0) {
+    QTimer::singleShot(0, this, [this, generation] {
+      if (generation == generation_) {
+        receiveCanFrames();
+      }
+    });
+  }
+  return true;
+}
+
+void SerialSession::close() {
+  closePort(source_ == Source::Can ? u"CAN 已关闭。"_s : u"串口已关闭。"_s);
+}
 
 void SerialSession::stopTraceOnClose() {
   if ((live_trace_active_ || IsLiveStart(awaiting_)) && port_.isOpen()) {
@@ -116,15 +197,26 @@ void SerialSession::closePort(const QString& message) {
   // 递增 generation_ 使已排入事件循环的延迟回调失效，随后清空在途状态。
   ++generation_;
   stopTraceOnClose();
+  can_pump_.stop();
   timeout_.stop();
   pending_.clear();
   awaiting_.clear();
   buffer_.clear();
+  IsoTp_Reset(&can_isotp_);
+  can_tx_payload_.clear();
   live_trace_active_ = false;
   cached_trace_supported_ = false;
   live_trace_supported_ = false;
   live_adc_supported_ = false;
   port_.close();
+  if (can_transport_) {
+    disconnect(can_transport_.get(), nullptr, this, nullptr);
+    if (can_owned_) {
+      can_transport_->close();
+    }
+    can_transport_.reset();
+  }
+  can_owned_ = false;
   if (busy_) {
     busy_ = false;
     emit busyChanged(false);
@@ -134,7 +226,13 @@ void SerialSession::closePort(const QString& message) {
 }
 
 bool SerialSession::connected() const {
-  return source_ != Source::Serial || port_.isOpen();
+  if (source_ == Source::Serial) {
+    return port_.isOpen();
+  }
+  if (source_ == Source::Can) {
+    return can_transport_ && can_transport_->isOpen();
+  }
+  return true;
 }
 
 void SerialSession::refresh() {
@@ -308,6 +406,19 @@ void SerialSession::sendNext() {
     if (port_.write(frame) != frame.size()) { fail(u"串口写入失败。"_s); }
     return;
   }
+  if (source_ == Source::Can) {
+    can_tx_payload_ = command.toUtf8();
+    IsoTp_Reset(&can_isotp_);
+    if (!IsoTp_Send(
+            &can_isotp_,
+            reinterpret_cast<const std::uint8_t*>(can_tx_payload_.constData()),
+            static_cast<size_t>(can_tx_payload_.size()))) {
+      fail(u"CAN ISO-TP 命令超长。"_s);
+      return;
+    }
+    pumpCanTx();
+    return;
+  }
   const auto generation = generation_;
   const auto frame = QJsonDocument(fixture(awaiting_)).toJson(QJsonDocument::Compact) + "\r\n";
   const auto middle = frame.size() / 2;
@@ -380,14 +491,86 @@ void SerialSession::receive(const QByteArray& bytes) {
   if (buffer_.size() > kMaxReplyBytes) { fail(u"串口返回没有有效的行结束符。"_s); }
 }
 
+void SerialSession::pumpCanTx() {
+  if (source_ != Source::Can || !can_transport_ || !can_transport_->isOpen()) {
+    return;
+  }
+  const auto now = static_cast<std::uint32_t>(can_clock_.elapsed());
+  std::uint8_t txFrame[ISOTP_FRAME_SIZE];
+  while (IsoTp_NextTxFrame(&can_isotp_, now, txFrame)) {
+    device::CanFrame out;
+    out.id = static_cast<std::uint32_t>(0x300 + can_endpoint_.node);
+    out.payload =
+        QByteArray(reinterpret_cast<const char*>(txFrame), ISOTP_FRAME_SIZE);
+    if (!can_transport_->writeFrame(out)) {
+      fail(u"CAN 写入失败：%1"_s.arg(can_transport_->errorString()));
+      return;
+    }
+  }
+  if (IsoTp_HasPendingTx(&can_isotp_)) {
+    if (!can_pump_.isActive()) {
+      can_pump_.start();
+    }
+  } else {
+    can_pump_.stop();
+  }
+}
+
+void SerialSession::receiveCanFrames() {
+  if (source_ != Source::Can || !can_transport_) {
+    return;
+  }
+  const auto replyId = static_cast<std::uint32_t>(0x380 + can_endpoint_.node);
+  const auto now = static_cast<std::uint32_t>(can_clock_.elapsed());
+  const auto generation = generation_;
+  device::CanFrame frame;
+  while (can_transport_ && can_transport_->framesAvailable() > 0 &&
+         can_transport_->readFrame(frame)) {
+    if (frame.id != replyId) {
+      continue;
+    }
+    if (!frame.isStandardClassicData() || frame.payload.isEmpty() ||
+        frame.payload.size() > ISOTP_FRAME_SIZE) {
+      fail(u"CAN 管理帧格式无效。"_s);
+      return;
+    }
+    const auto ev = IsoTp_OnFrame(
+        &can_isotp_,
+        reinterpret_cast<const std::uint8_t*>(frame.payload.constData()),
+        static_cast<std::uint8_t>(frame.payload.size()), now);
+    if (ev & (ISOTP_EVENT_RX_ERROR | ISOTP_EVENT_TX_ERROR)) {
+      fail(u"CAN ISO-TP 传输错误，请检查总线与固件后重新连接。"_s);
+      return;
+    }
+    pumpCanTx();
+    if (generation != generation_) {
+      return;
+    }
+    if (IsoTp_RxReady(&can_isotp_)) {
+      size_t len = 0;
+      const auto* data = IsoTp_RxData(&can_isotp_, &len);
+      QByteArray raw(reinterpret_cast<const char*>(data),
+                     static_cast<qsizetype>(len));
+      IsoTp_ConsumeRx(&can_isotp_);
+      if (!raw.endsWith('\n')) {
+        raw.append('\n');
+      }
+      receive(raw);
+      if (generation != generation_) {
+        return;
+      }
+    }
+  }
+}
+
 void SerialSession::fail(const QString& message) {
   abortTrace(message);
-  closePort(message);  // 应答不带请求 ID，真实串口超时后必须重开才能继续。
+  closePort(message);  // 应答不带请求 ID，超时后必须重开才能继续。
   emit disconnected(message);
 }
 
 QJsonObject SerialSession::simulatedSnapshot() const {
-  if (source_ == Source::Serial) return {};
+  if (!IsSimulated(source_)) return {};
   QJsonArray nodes;
   for (int i = 0; i < 256; ++i) nodes.append(0);
   return {{"source", "simulation"},
@@ -398,12 +581,12 @@ QJsonObject SerialSession::simulatedSnapshot() const {
 }
 
 QJsonObject SerialSession::simulatedReply(const QString& action) const {
-  return source_ == Source::Serial ? QJsonObject{} : fixture(action);
+  return IsSimulated(source_) ? fixture(action) : QJsonObject{};
 }
 
 void SerialSession::applySimulatedAction(const QString& task,
                                          const QJsonObject& options) {
-  if (source_ == Source::Serial) return;
+  if (!IsSimulated(source_)) return;
   auto& ram = simulated_parameters_[source_];
   if (task == "config.bench-params" || task == "config.position-params") {
     const auto values = options["values"].toObject();

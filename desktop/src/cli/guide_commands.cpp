@@ -317,7 +317,7 @@ int runGuideCommand(const Arguments& args, Console& console) {
           "recover requires a new real device connection, not simulation");
     // 无叶动作，不调用执行器；人工选择之前只读显示新边界。
     guide::Task diagnostic;
-    console.open(args.require("port"));
+    openDevice(args, console);
     const auto preparation =
         guide::inspectTask(diagnostic, context, console, true);
     printJson({{"success", preparation.success},
@@ -341,7 +341,7 @@ int runGuideCommand(const Arguments& args, Console& console) {
     const auto request = guide::makeSaveVerificationRequest(
         session, args.require("attempt"), true, &error);
     if (!request) fail(error);
-    console.open(args.require("port"));
+    openDevice(args, console);
     const auto result = guide::verifySavedConfiguration(*request, console);
     checked(guide::attachSaveVerification(session, result, &error), error);
     printJson({{"attempt_id", request->attempt_id},
@@ -359,13 +359,14 @@ int runGuideCommand(const Arguments& args, Console& console) {
     return 0;
   }
   if (offlinePlan) {
+    const auto target = resolveDeviceTarget(args);
     auto result = evaluation(session.evaluate(task->id));
     QJsonObject report{{"task", taskJson(*task)},
                        {"context", guide::contextJson(context)},
                        {"options", objectOption(args, "options")},
-                       {"offline", !args.has("port")}};
-    if (args.has("port")) {
-      console.open(args.require("port"));
+                       {"offline", !target.isSet()}};
+    if (target.isSet()) {
+      openDevice(args, console);
       const auto preparation = guide::inspectTask(*task, context, console);
       report["preflight"] = QJsonObject{
           {"success", preparation.success},
@@ -402,16 +403,17 @@ int runGuideCommand(const Arguments& args, Console& console) {
     throw UsageError(
         "No software action; use record and referenced leaf tasks");
   const bool simulation = args.has("simulate");
-  if (simulation != context.simulation || (simulation && args.has("port")))
+  const auto target = resolveDeviceTarget(args);
+  if (simulation != context.simulation || (simulation && target.isSet()))
     throw UsageError(
-        "--simulate requires simulation session and no port; real sessions "
-        "cannot be simulated in place");
+        "--simulate requires simulation session and no connection target; "
+        "real sessions cannot be simulated in place");
   const auto options = objectOption(args, "options");
   guide::Preparation preparation;
   if (simulation)
     preparation = simulationPreparation(context);
   else {
-    console.open(args.require("port"));
+    openDevice(args, console);
     preparation = guide::inspectTask(*task, context, console);
   }
   if (!preparation.success) fail(preparation.message);

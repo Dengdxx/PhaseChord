@@ -399,6 +399,10 @@ class ExecutionConsole final : public Console {
     return reply;
   }
   void beginTraceCleanup() { traceCleanup_ = true; }
+  bool isCan() const override { return port_.isCan(); }
+  std::unique_ptr<bench::CanLink> borrowCanLink(int node) override {
+    return port_.borrowCanLink(node);
+  }
   void beginTraceStream() override { port_.beginTraceStream(); }
   bench::Rows takeTraceStream() override { return port_.takeTraceStream(); }
   bool emergencyStop() override { return port_.emergencyStop(); }
@@ -670,9 +674,12 @@ ExecutionResult run(const ExecutionRequest& request, Console& console,
         if (node < 1 || node > 127 || std::floor(node) != node) {
           bench::fail("CAN 节点 ID 无效。");
         }
-        experiment->can =
-            bench::CanLink::open(settings["can_interface"].toString(),
-                                 settings["can_channel"].toString(), int(node));
+        experiment->can = port.borrowCanLink(int(node));
+        if (!experiment->can) {
+          experiment->can = bench::CanLink::open(
+              settings["can_interface"].toString(),
+              settings["can_channel"].toString(), int(node));
+        }
         experiment->canExchange = [&](int opcode, float argument,
                                       double timeout) {
           return port.exchangeCan(*experiment->can, opcode, argument, timeout);

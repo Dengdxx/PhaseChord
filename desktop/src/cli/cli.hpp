@@ -11,9 +11,13 @@
 #include <QStringList>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 
+#include "device/can_transport.hpp"
+
 namespace bench {
+class CanLink;
 // 固件回复、CSV 行与 result.json 共用同一 JSON 行结构。
 using Row = QJsonObject;
 using Rows = QList<Row>;
@@ -71,17 +75,28 @@ bool adcValid(const Row& row, int phase, bool current = false);
 // 检查 CLI 信号处理器置位的中断标志；收到 SIGINT/SIGTERM 后抛出消息为 Interrupted 的异常。
 void checkInterrupted();
 
-// 串口控制台抽象。真实实现打开 115200 8N1 的 QSerialPort；测试子类重写 open/exchange 注入模拟板卡。
+// 控制台通信抽象。可打开 115200 8N1 串口或标准 ISO-TP CAN 通道；
+// 测试子类重写 open/exchange 注入模拟板卡。
 class Console {
  public:
   virtual ~Console() = default;
   // 打开指定串口并尝试清空缓冲；打开失败时抛异常，消息含端口名与系统错误。
   virtual void open(const QString& name);
-  // 在已打开的串口上发送一条无换行的 ASCII 命令并返回一个 JSON 对象。
-  // 发送与接收共用 timeoutMs（毫秒），同一串口上的请求须串行。
+  // 打开指定 CAN 适配器节点（默认 500 kbit/s）；失败时抛异常。
+  virtual void openCan(const device::CanEndpoint& endpoint);
+  // 注入已打开的 CAN 传输后端（供自动化环回测试复用）。
+  void openCanTransport(std::shared_ptr<device::CanTransport> transport,
+                        int node, const device::CanEndpoint& endpoint = {});
+  virtual bool isCan() const { return canMux_ != nullptr; }
+  // 当控制台自身运行在 CAN 通道上时，返回共用底层 CanMux
+  // 的实时控制链路；否则返回空指针。
+  virtual std::unique_ptr<CanLink> borrowCanLink(int node);
+  // 在已打开的串口或 CAN 管理通道上发送一条无换行的 ASCII 命令并返回一个 JSON
+  // 对象。 发送与接收共用 timeoutMs（毫秒），同一链路上的请求须串行。
   // 传输或格式错误时抛异常，固件拒绝时返回原始回复。
   virtual Row exchange(const QString& command, int timeoutMs = 500);
-  // 尽力写出 estop。返回 true 仅表示命令已写出，关桥状态须另行确认。
+  // 尽力写出 estop（串口发 \nestop\n，CAN 发 0x200+node 急停帧）。
+  // 返回 true 仅表示命令已写出，关桥状态须另行确认。
   virtual bool emergencyStop();
   // 从下一次命令交换开始收集串口录波样本。调用前须结束上一轮采集。
   virtual void beginTraceStream();
@@ -90,8 +105,25 @@ class Console {
 
  private:
   QSerialPort port_;
+  std::shared_ptr<device::CanMux> canMux_;
+  device::CanEndpoint canEndpoint_;
   Rows traceSamples_;
   bool collectingTrace_ = false;
+};
+
+// 已解析的命令连接目标：串口或 CAN 节点。
+struct DeviceTarget {
+  enum class Kind { None, Serial, Can };
+  Kind kind = Kind::None;
+  QString port;
+  device::CanEndpoint can;
+
+  bool isSet() const { return kind != Kind::None; }
+  QString displayName() const {
+    return kind == Kind::Serial ? port
+           : kind == Kind::Can  ? can.displayName()
+                                : QString();
+  }
 };
 
 // 一个已解析的子命令：command/action、位置参数与 --选项（值只保留字符串）。
@@ -111,7 +143,19 @@ struct Arguments {
   double numeric(const QString& key, double low, double high) const;
 };
 
-// 使用真实串口控制台的 CLI 入口。
+// 解析命令行中的 --port / --can-interface / --can-channel / --can-node（默认
+// 1）。 allowDualCan 为假时 --port 与 CAN 参数互斥；参数不成对或越界时抛出
+// UsageError。
+DeviceTarget resolveDeviceTarget(const Arguments& args,
+                                 bool allowDualCan = false);
+// 要求命令行明确指定至少一个连接目标，否则抛出 UsageError。
+DeviceTarget requireDeviceTarget(const Arguments& args,
+                                 bool allowDualCan = false);
+// 校验目标并打开对应串口或 CAN 控制台，返回已解析目标。
+DeviceTarget openDevice(const Arguments& args, Console& console,
+                        bool allowDualCan = false);
+
+// 使用真实串口或 CAN 控制台的 CLI 入口。
 int runCli(QStringList args);
 // 解析并执行子命令。args 从子命令名开始，console 由调用方持有。
 // 会安装 SIGINT 和 SIGTERM 处理器。返回进程退出码，0 为成功，1 为运行失败，2 为用法错误。
