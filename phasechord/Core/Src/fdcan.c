@@ -61,6 +61,11 @@ void MX_FDCAN1_Init(void)
   }
   /* USER CODE BEGIN FDCAN1_Init 2 */
 
+  /* 初始化尚未 Start，CCE 允许修改 DAR；瞬时发送错误应由外设重发回执。
+     与 .ioc 保持一致，USER CODE 也覆盖尚未重新生成的初始化字段。 */
+  hfdcan1.Init.AutoRetransmission = ENABLE;
+  CLEAR_BIT(hfdcan1.Instance->CCCR, FDCAN_CCCR_DAR);
+
   /* USER CODE END FDCAN1_Init 2 */
 
 }
