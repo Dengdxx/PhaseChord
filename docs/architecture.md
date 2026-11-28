@@ -17,7 +17,7 @@
 3. TIM1 触发 A、B 相电流采样，TIM2 捕获采样时刻。ADC 中断取上一拍预取且分配给本拍的完整编码器结果，将电流和编码器一起发布到板层快照，再调用 `G431_IO_OnSample`。编码器时间戳为预取首帧的实际 CS 时刻。[`g431_io.c`](../phasechord/src/board/g431_io.c)、[采样与 PWM 时序](hardware-reference.md#采样与-pwm-时序)
 4. `AxisController::Step` 更新最近一次编码器观测时刻的位置估计，检查采样和故障，再按 `iq_slew_a_s` 推进电流目标并计算方向性电流限值。`Servo::StepCurrent` 使用分别外推到电流采样时刻和 PWM 生效区间中点的电角度做 Park 变换和逆变换，得到占空比。[位置估计器](position-estimator-source.md)、[伺服模块](servo-source.md)
 5. `G431_IO_OnSample` 请求板层使能、提交 PWM 或关桥。如果板层拒绝使能或提交，轴控制器锁存故障并关桥。TIM2 的截止检查独立于下一次采样，硬件 break 可直接关断 PWM。[`axis.cpp`](../phasechord/src/motor/axis.cpp)、[`g431_io.c`](../phasechord/src/board/g431_io.c)
-6. 快环钩子返回后，板层排入下一拍预取。ADC 退出后由 PendSV 启动事务，DMA 与 TIM7 推进两次独立片选。ADC 对每个结果只取一次，要求拍号匹配、首帧时间距本拍采样少于一个周期，且结果在本拍采样沿前就绪。桥已使能或正在等待使能时，传输超时、错误或缺帧会锁存 SPI 故障，偶校验失败或缺磁会锁存编码器故障。[`encoder_spi.c`](../phasechord/src/board/encoder_spi.c)
+6. 快环钩子返回后，板层排入下一拍预取。ADC 退出后由 PendSV 启动事务，DMA 与 TIM7 推进两次独立片选。ADC 对每个结果只取一次，要求拍号匹配、首帧时间距本拍采样少于一个周期，且结果在本拍采样沿前就绪。首次偶校验失败的包丢弃并计数，原截止前预算允许时完整重读一次，只有通过校验的新包才交给 ADC，时间戳取重读首帧的实际 CS。桥已使能或正在等待使能时，传输超时、错误或缺帧会锁存 SPI 故障；重读仍坏、预算不足或校验有效的缺磁帧锁存编码器故障。重读不延长原截止，同步读取仍首错失败。[`encoder_spi.c`](../phasechord/src/board/encoder_spi.c)
 
 首次启动、恢复采集和结束校准后，先同步读取一拍再排入预取。校准期间使用同拍同步读取。由预取切到同步时，先向位置估计器补交上一拍未消费的有效观测，避免两次更新间隔接近两个 PWM 周期。以 20 kHz、`pll_filter_hz=3000` 为例，这个间隔可能触发 PLL 的 `dt × kp ≥ 1` 失效条件。桥接观测缺失、无效或被估计器拒绝时，本拍按无效位置处理。[`axis.cpp`](../phasechord/src/motor/axis.cpp)、[PLL 连续性条件](position-estimator-source.md#从编码器读数估计机械位置)
 

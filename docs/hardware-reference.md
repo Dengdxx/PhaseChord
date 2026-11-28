@@ -24,7 +24,7 @@ COMP1 与 DAC3_CH1 检查 A 相，COMP3 与 DAC1_CH1 检查 B 相。A/B 的零�
 | ADC 触发 | TIM1 CH4 PWM1，默认 CCR4=3825，TRGO2=OC4REF。上升沿触发 ADC1 注入转换，ADC2 在双 ADC 注入同时模式下跟随。 |
 | ADC1、ADC2 | 12 位，PLLP=340 MHz/8=42.5 MHz，异步分频 1，采样时间 12.5 个 ADC 时钟周期。 |
 | TIM2 | 170 MHz、32 位自由计数。CC1 捕获采样时刻，CC2 维护 PWM 提交截止，CC3 用于峰值构建的开桥校验，CC4 由异步编码器独占，用于预取截止。 |
-| SPI1 | 主机、Mode 3、16 位、MSB first、软件片选，时钟为 170 MHz/16=10.625 MHz。预取使用两路半字 DMA，启动预热及校准由同步路径读写 SPI 寄存器。 |
+| SPI1 | 主机、Mode 3、16 位、MSB first、软件片选，时钟为 170 MHz/32=5.3125 MHz，PC4 片选使用低速 GPIO 边沿。预取使用两路半字 DMA，启动预热及校准由同步路径读写 SPI 寄存器。 |
 | TIM7、DMA1 CH1/CH2、PendSV | 异步构建专用。TIM7 单脉冲安排 CS 间隔，并经 `TIM7_UP` 触发 DMA1 CH2 向 SPI1 写命令。DMA1 CH1 由 `SPI1_RX` 请求收取数据。DMA 的收发缓冲位于普通 SRAM。PendSV 从 ADC 中断退出后启动预取。 |
 | USART1、USART3 | 115200 baud、8N1。USART1 使用中断接收和 DMA1 Channel5 发送，生成代码保留接收 DMA 初始化。USART3 引到下载口。 |
 | FDCAN1 | 25 MHz HSE、经典 CAN 普通模式、500 kbit/s。Prescaler=1、Seg1=39、Seg2=10、SJW=10，采样点为 80%。[CAN 帧格式](protocol.md#can-协议) |
@@ -41,7 +41,7 @@ COMP1 与 DAC3_CH1 检查 A 相，COMP3 与 DAC1_CH1 检查 B 相。A/B 的零�
 
 [查看原图（SVG，可放大）](artifacts/sample-pwm-timing.drawio.svg)
 
-图中编码器读取的位置对应同步采集，横向箭头表示事件先后，下方条带表示实际生效的 TIM1 比较值。`current_tick` 为 ADC 触发的捕获值。异步模式把两帧 SPI 读移到两次 ADC 控制之间，并用下一采样沿作为预取截止。若 CC4 到点时仍未完成，保护中断先锁存 SPI 故障并关闭已使能或待使能的桥。SPI 或 DMA 错误可提前触发同一路径。事务完成后，偶校验失败或缺磁按编码器故障处理。[独立截止实现](../phasechord/src/board/encoder_spi.c)
+图中编码器读取的位置对应同步采集，横向箭头表示事件先后，下方条带表示实际生效的 TIM1 比较值。`current_tick` 为 ADC 触发的捕获值。异步模式把两帧 SPI 读移到两次 ADC 控制之间，并用下一采样沿作为预取截止。若 CC4 到点时仍未完成，保护中断先锁存 SPI 故障并关闭已使能或待使能的桥。SPI 或 DMA 错误可提前触发同一路径。异步预取遇到首个偶校验坏帧时丢弃并计数，原截止前预算允许则完整重读一次，仅发布重读后有效的新角度；连续失败或预算不足仍按编码器故障处理，不延长截止或复用旧角度。偶校验有效的缺磁帧立即按编码器故障处理。同步预热和校准路径保持首错失败，避免在 ADC 中增加一整包读取。[独立截止与重读实现](../phasechord/src/board/encoder_spi.c)
 
 同拍谷底为 `current_tick + sample`，提交截止点为 `current_tick + sample − edge_guard`，PWM 生效区间中点为 `current_tick + sample + ARR`。其中 `sample` 是 CCR4，`ARR` 是半周期计数，时差单位为 170 MHz 的 TIM2 ticks。`edge_guard` 包含配置余量和同步容差。提交前同时检查 TIM2 截止与 TIM1 剩余下计数时间，为连续写入三相 CCR 保留固定预算。[时刻推导](../phasechord/src/board/pwm_timing.h)、[提交窗口检查](../phasechord/src/board/g431_io.c)
 
@@ -89,7 +89,7 @@ TIM1 CH1、CH2、CH3 分别对应逻辑 A、B、C，相应的原理图电机端�
 | 应用 Flash | 从 `0x08000000` 起 124 KiB。 |
 | 配置页 | 第 62 页 `0x0801F000`、第 63 页 `0x0801F800`，各 2 KiB。见[配置记录格式](config-format.md#flash-记录布局)。 |
 
-命令处理和 Flash 双页编解码的静态调用栈超过 4 KiB，链接脚本为运行和中断预留 6 KiB 栈。快环和校准使用静态内存，实时录波只保留一条待发样本，历史由工作台缓存。链接器报告的 RAM 用量包含最小堆和栈预留，运行时栈水位需实板测量。见[链接脚本](../phasechord/STM32G431xx_FLASH.ld)。
+命令处理和 Flash 双页编解码的静态调用栈超过 4 KiB，链接脚本为运行和中断预留 6 KiB 栈。快环和校准使用静态内存，当前固件没有录波缓存或主动波形推送。链接器报告的 RAM 用量包含最小堆和栈预留，运行时栈水位需实板测量。见[链接脚本](../phasechord/STM32G431xx_FLASH.ld)。
 
 STArmClang 与 ATfE 共用 [Reset_Handler](../phasechord/startup_stm32g431xx.s)：初始化系统，复制 `.data`、`.RamFunc` 和 `.tdata`，清零 `.tbss` 与 `.bss`，以 `_set_tls(__tls_base)` 设置 Picolibc 的单线程 TLS，再调用 `__libc_init_array` 和 `main`。`errno` 依赖 TLS，不能仅调用构造函数初始化并假定运行库已建立线程指针。两套工具链均用 `-nostartfiles`，不再加入默认启动对象。
 

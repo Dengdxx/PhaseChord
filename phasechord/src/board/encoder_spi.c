@@ -25,6 +25,10 @@ enum {
 #define RX_FLAGS (DMA_IFCR_CTCIF1 | DMA_IFCR_CHTIF1 | DMA_IFCR_CTEIF1)
 #define TX_FLAGS (DMA_IFCR_CTCIF2 | DMA_IFCR_CHTIF2 | DMA_IFCR_CTEIF2)
 
+_Static_assert(G431_ENCODER_SPI_DIVISOR ==
+                   (2u << (SPI_BAUDRATEPRESCALER_32 >> SPI_CR1_BR_Pos)),
+               "encoder SPI divisor must match the frame timing budget");
+
 static uint32_t spi_cr1, spi_cr2;
 static uint16_t last_raw;
 static volatile EncoderSpi_Counters counters;
@@ -64,6 +68,7 @@ typedef enum {
   ENCODER_GAP,
   ENCODER_RECEIVE_LOW,
   ENCODER_HOLD_LOW,
+  ENCODER_RETRY_GAP,
 } EncoderPhase;
 
 /* ADC、DMA、SPI、TIM7 同为优先级 1，不互相抢占；PendSV 启动点受 PRIMASK 保护。
@@ -71,6 +76,13 @@ typedef enum {
    收尾，不在保护中断等待外设。 */
 static volatile EncoderPhase encoder_phase;
 static volatile bool request_pending, frame_ready, timeout_pending;
+static bool parity_retried;
+/* 供 SWD 读回的重读统计，避免在每拍的测量快照中复制。 */
+static volatile struct {
+  uint32_t parity_retries;         /* 已启动的重读。 */
+  uint32_t parity_recovered;       /* 重读有效且按时发布。 */
+  uint32_t parity_retry_no_budget; /* 原截止前不足以再次读取。 */
+} retry_counters __attribute__((used));
 static uint32_t request_cycle, request_sample_tick;
 static uint32_t packet_deadline;
 static EncoderSpi_Frame encoder_frame;
@@ -128,6 +140,24 @@ static void BeginFrame(uint16_t command, bool first) {
   ArmTimer(G431_ENCODER_CS_SETUP_TICKS, true);
 }
 
+/* 启动重读所需的最短窗口包含重新片选与两个完整 SPI 事务。 */
+static bool RetryFits(uint32_t delay) {
+  return G431_TickBefore(TIM2->CNT + delay + ENCODER_PACKET_MIN_TICKS,
+                         packet_deadline);
+}
+
+/* 已确认帧未超期；只有最终结果对 ADC 可见。 */
+static void PublishFrame(void) {
+  StopTransport();
+  encoder_phase = ENCODER_IDLE;
+  frame_ready = true;
+  if (!encoder_frame.valid) {
+    EncoderSpi_OnFault(false, encoder_frame.cycle);
+  } else if (parity_retried) {
+    ++retry_counters.parity_recovered;
+  }
+}
+
 /* 调用方已屏蔽中断。错误包只发布一次，后续采样可诊断并重新预取，不自动开桥。 */
 static void FailTransport(void) {
   StopTransport();
@@ -150,13 +180,17 @@ static void FailTransport(void) {
 /* 初始化只在启动时执行；保留函数边界，便于独立核对 DMA/定时器的真实配置序列。
  */
 __attribute__((noinline)) void EncoderSpi_Init(void) {
-  /* CubeMX 只把 PC4 配为低速输出，采集驱动恢复已验证的高速片选边沿。 */
+  /* 片选翻转频率低，使用低速输出；建立时间包含边沿传播余量。 */
   GPIO_InitTypeDef gpio = {.Pin = ENCODER_CS_Pin,
                            .Mode = GPIO_MODE_OUTPUT_PP,
                            .Pull = GPIO_NOPULL,
-                           .Speed = GPIO_SPEED_FREQ_HIGH};
+                           .Speed = GPIO_SPEED_FREQ_LOW};
   HAL_GPIO_WritePin(ENCODER_CS_GPIO_Port, ENCODER_CS_Pin, GPIO_PIN_SET);
   HAL_GPIO_Init(ENCODER_CS_GPIO_Port, &gpio);
+  /* 初始化时尚无事务；驱动固定协议时钟，复位缓存也沿用相同分频。 */
+  CLEAR_BIT(SPI1->CR1, SPI_CR1_SPE);
+  MODIFY_REG(SPI1->CR1, SPI_CR1_BR, SPI_BAUDRATEPRESCALER_32);
+  hspi1.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_32;
   spi_cr1 = SPI1->CR1 & ~SPI_CR1_SPE;
   spi_cr2 = SPI1->CR2 & ~SPI_REQUESTS;
   SPI1->CR2 = spi_cr2;
@@ -214,6 +248,7 @@ bool EncoderSpi_Request(uint32_t cycle, uint32_t sample_tick) {
   }
   request_cycle = cycle;
   request_sample_tick = sample_tick;
+  parity_retried = false;
   encoder_frame = (EncoderSpi_Frame){.cycle = cycle, .raw = last_raw};
   /* 从排队起即覆盖 PendSV 饥饿；同步轮询的 4 µs 不作为整包中断服务预算。 */
   packet_deadline = sample_tick;
@@ -380,6 +415,16 @@ void EncoderSpi_HandleTimerIrq(void) {
     } else if (encoder_phase == ENCODER_GAP) {
       encoder_phase = ENCODER_RECEIVE_LOW;
       BeginFrame(0x8400, false);
+    } else if (encoder_phase == ENCODER_RETRY_GAP) {
+      if (RetryFits(0)) {
+        ++retry_counters.parity_retries;
+        parity_retried = true;
+        encoder_phase = ENCODER_RECEIVE_HIGH;
+        BeginFrame(0x8300, true);
+      } else {
+        ++retry_counters.parity_retry_no_budget;
+        PublishFrame();
+      }
     } else if (encoder_phase == ENCODER_HOLD_HIGH ||
                encoder_phase == ENCODER_HOLD_LOW) {
       /* RX DMA 完成不等于移位器空闲。保持时间过去后只检查一次，绝不在中断轮询。
@@ -396,13 +441,16 @@ void EncoderSpi_HandleTimerIrq(void) {
           encoder_frame.complete_tick = TIM2->CNT;
           if (!G431_TickBefore(encoder_frame.complete_tick, packet_deadline)) {
             FailTransport();
+          } else if (!encoder_frame.parity_ok && !parity_retried &&
+                     RetryFits(G431_ENCODER_CS_HIGH_TICKS)) {
+            /* 坏字中的弱磁位也未通过校验。重读沿用原拍号和 CC4 截止。 */
+            encoder_phase = ENCODER_RETRY_GAP;
+            ArmTimer(G431_ENCODER_CS_HIGH_TICKS, false);
           } else {
-            StopTransport();
-            encoder_phase = ENCODER_IDLE;
-            frame_ready = true;
-            if (!encoder_frame.valid) {
-              EncoderSpi_OnFault(false, encoder_frame.cycle);
+            if (!encoder_frame.parity_ok && !parity_retried) {
+              ++retry_counters.parity_retry_no_budget;
             }
+            PublishFrame();
           }
         }
       }

@@ -29,7 +29,7 @@ typedef struct {
 
 typedef struct {
   uint32_t spi_errors;
-  uint32_t parity_errors;
+  uint32_t parity_errors; /* 每个坏包均计数，包括随后被重读恢复的包。 */
   uint32_t magnet_errors;
 } EncoderSpi_Counters;
 
@@ -57,6 +57,7 @@ void EncoderSpi_Init(void);
 void EncoderSpi_Cancel(void);
 /** 排入下一拍预取；从 ADC 尾部调用，实际事务在退出 ADC 后由 PendSV 启动。
  *  上一帧须已取走或取消。拒绝重复请求时记 SPI 错误并通知 OnFault，返回 false。
+ *  首次偶校验失败且原截止前有余量时可完整重读一次，重读结果仍只交给原定拍号。
  */
 bool EncoderSpi_Request(uint32_t cycle, uint32_t sample_tick);
 /** 取走一帧；从 ADC ISR 调用，即使帧过期也会丢弃，不能重复消费。
@@ -65,8 +66,8 @@ bool EncoderSpi_Request(uint32_t cycle, uint32_t sample_tick);
 bool EncoderSpi_Take(uint32_t cycle, uint32_t sample_tick, uint32_t period,
                      EncoderSpi_Frame* frame);
 /** 同拍读取两个独立片选的寄存器；用于预热和需要同拍相位的校准。
- *  从 ADC ISR 调用，先取消预取。每帧超时 4 µs，失败在 frame 中报告，不直接通知
- * OnFault。
+ *  从 ADC ISR 调用，先取消预取。每帧超时 4 µs，同步读取仅尝试一次，失败在 frame
+ * 中报告。
  */
 void EncoderSpi_ReadSynchronous(uint32_t cycle, EncoderSpi_Frame* frame);
 /** 在 ADC ISR 或控制锁内复制累计错误计数，counters 须非空。 */
