@@ -42,9 +42,12 @@ bool Matches(const QString& action, const QJsonObject& object) {
     return object.value(u"tick"_s).isDouble() && object.value(u"cycle"_s).isDouble()
         && object.value(u"state"_s).isDouble();
   }
-  if (IsLiveStart(action) || action == kLiveStop) {
-    return object.value(u"ok"_s).isBool() && (!object.value(u"ok"_s).toBool() ||
-        object.value(u"trace"_s).toString() == action.section(u' ', 1, 1));
+  if (IsLiveStart(action) || action == kLiveStop ||
+      action.startsWith(u"telemetry "_s)) {
+    return object.value(u"ok"_s).isBool() &&
+           (!object.value(u"ok"_s).toBool() ||
+            action.startsWith(u"telemetry "_s) ||
+            object.value(u"trace"_s).toString() == action.section(u' ', 1, 1));
   }
   const auto ready = object.value(u"ready"_s);
   const auto ok = object.value(u"ok"_s);
@@ -244,6 +247,16 @@ void SerialSession::refresh() {
   sendNext();
 }
 
+void SerialSession::setCanTelemetry(bool enabled) {
+  if (source_ != Source::Can || !connected() || busy_) {
+    return;
+  }
+  pending_ = {enabled ? u"telemetry on"_s : u"telemetry off"_s};
+  busy_ = true;
+  emit busyChanged(true);
+  sendNext();
+}
+
 void SerialSession::downloadTrace() {
   if (source_ != Source::Serial || !port_.isOpen() || busy_) {
     emit traceDownloadFailed(source_ != Source::Serial ? u"请选择真实串口以读取板上录波。"_s
@@ -393,10 +406,12 @@ void SerialSession::sendNext() {
     return;
   }
   awaiting_ = pending_.takeFirst();
-  // info/status 和 trace 是原样命令；动作查询需加 ready 前缀。
+  // info/status、trace 和 telemetry 是原样命令；动作查询需加 ready 前缀。
   const QString command = awaiting_ == u"info"_s || awaiting_ == u"status"_s ||
-      awaiting_.startsWith(u"trace "_s) ?
-      awaiting_ : u"ready "_s + awaiting_;
+                                  awaiting_.startsWith(u"trace "_s) ||
+                                  awaiting_.startsWith(u"telemetry "_s)
+                              ? awaiting_
+                              : u"ready "_s + awaiting_;
   if (!live_trace_active_) { buffer_.clear(); }
   timeout_.start(kWireTimeoutMs);
   if (source_ == Source::Serial) {

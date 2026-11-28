@@ -154,6 +154,7 @@ const guideUI = (() => {
         <label><span>通道</span><input type="text" aria-label="CAN 通道" value="PCAN_USBBUS1"></label>
         <label><span>节点</span><input type="number" min="1" max="127" aria-label="CAN 节点" value="1"></label>
         <button type="button">重扫通道</button><button type="button" class="primary">连接</button>
+        <label class="gh-check"><input type="checkbox" aria-label="CAN 周期状态"> 周期状态</label>
       </div>`;
     }
     return '';

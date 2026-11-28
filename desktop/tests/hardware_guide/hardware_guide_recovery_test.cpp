@@ -368,9 +368,12 @@ int main(int argc, char** argv) {
   auto* can_backend = window.findChild<QComboBox*>("deviceCanBackend");
   auto* can_channel = window.findChild<QComboBox*>("deviceCanChannel");
   auto* scan_can = window.findChild<QPushButton*>("deviceScanCan");
-  RequireRecovery(
-      source_combo && can_node && can_backend && can_channel && scan_can,
-      "device CAN connection widgets exist");
+  auto* can_telemetry = window.findChild<QCheckBox*>("deviceCanTelemetry");
+  RequireRecovery(source_combo && can_node && can_backend && can_channel &&
+                      scan_can && can_telemetry,
+                  "device CAN connection widgets exist");
+  RequireRecovery(!can_telemetry->isChecked(),
+                  "CAN periodic telemetry toggle defaults to off");
   RequireRecovery(can_node->parentWidget()->isHidden(),
                   "CAN controls stay hidden when simulated source is active");
   RequireRecovery(can_node->value() == 1 && can_node->minimum() == 1 &&

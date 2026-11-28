@@ -48,6 +48,9 @@ class SerialSession : public QObject {
   void close();
   // 排队 info、status 和七项 ready 查询。仅在会话已连接且空闲时受理。
   void refresh();
+  // 开关 CAN 100 ms 周期状态广播（telemetry on/off）。仅在 CAN
+  // 来源已连接且空闲时受理。
+  void setCanTelemetry(bool enabled);
   // 从已连接且空闲的真实串口读取板上已完成的 64 点录波。
   // 先查询 info/status，再按采样顺序读取缓存。完整读回时发出 traceDownloaded；
   // 前提不满足、应答无效或传输中断时发出 traceDownloadFailed。

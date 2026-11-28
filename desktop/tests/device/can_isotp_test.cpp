@@ -64,6 +64,7 @@ class LoopbackCanTransport final : public device::CanTransport {
   bool inject_write_error = false;
   bool emit_async_signals = false;
   bool estop_seen = false;
+  bool periodic_telemetry = false;
   QList<int> realtime_opcodes;
   int mgmt_commands_handled = 0;
 
@@ -250,6 +251,7 @@ class LoopbackCanTransport final : public device::CanTransport {
           {QStringLiteral("raw_valid"), 7},
           {QStringLiteral("current_valid"), 7},
           {QStringLiteral("encoder_valid"), true},
+          {QStringLiteral("can_telemetry"), periodic_telemetry ? 1 : 0},
           {QStringLiteral("tick"), 12345},
           // 超过 1000 字节以覆盖连续帧序号 0..15 回绕与多轮 BS=2 流控握手。
           {QStringLiteral("pad"), QString(950, QLatin1Char('s'))},
@@ -267,6 +269,20 @@ class LoopbackCanTransport final : public device::CanTransport {
     } else if (qline == QStringLiteral("ping") ||
                qline == QStringLiteral("estop")) {
       replyBytes = QByteArrayLiteral("{\"ok\":true}");
+    } else if (qline == QStringLiteral("telemetry status") ||
+               qline == QStringLiteral("telemetry on") ||
+               qline == QStringLiteral("telemetry off")) {
+      if (qline == QStringLiteral("telemetry on")) {
+        periodic_telemetry = true;
+      } else if (qline == QStringLiteral("telemetry off")) {
+        periodic_telemetry = false;
+      }
+      const QJsonObject obj{
+          {QStringLiteral("ok"), true},
+          {QStringLiteral("can_periodic"), periodic_telemetry},
+          {QStringLiteral("period_ms"), 100},
+      };
+      replyBytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
     } else if (qline.startsWith(QStringLiteral("set "))) {
       const QStringList parts =
           qline.split(QLatin1Char(' '), Qt::SkipEmptyParts);
@@ -451,6 +467,31 @@ void TestCliOverCan() {
   Require(std::abs(board->config.iq_slew_a_s - 12.5f) < 1e-4f,
           QStringLiteral("CLI command did not update board RAM config"));
 
+  // 验证 telemetry status|on|off 默认关闭且可经 CLI 切换。
+  Require(!board->periodic_telemetry,
+          QStringLiteral("loopback board telemetry should default to false"));
+  Require(bench::runCli(
+              {QStringLiteral("command"), QStringLiteral("--can-interface"),
+               QStringLiteral("virtual"), QStringLiteral("--can-channel"),
+               QStringLiteral("can0"), QStringLiteral("telemetry status")},
+              cliConsole) == 0 &&
+              !board->periodic_telemetry,
+          QStringLiteral("CLI telemetry status failed"));
+  Require(bench::runCli(
+              {QStringLiteral("command"), QStringLiteral("--can-interface"),
+               QStringLiteral("virtual"), QStringLiteral("--can-channel"),
+               QStringLiteral("can0"), QStringLiteral("telemetry on")},
+              cliConsole) == 0 &&
+              board->periodic_telemetry,
+          QStringLiteral("CLI telemetry on failed"));
+  Require(bench::runCli(
+              {QStringLiteral("command"), QStringLiteral("--can-interface"),
+               QStringLiteral("virtual"), QStringLiteral("--can-channel"),
+               QStringLiteral("can0"), QStringLiteral("telemetry off")},
+              cliConsole) == 0 &&
+              !board->periodic_telemetry,
+          QStringLiteral("CLI telemetry off failed"));
+
   // 完整 v2 1044B 配置备份往返。
   QTemporaryDir tmpDir;
   Require(tmpDir.isValid(), QStringLiteral("temporary dir unavailable"));
@@ -512,6 +553,7 @@ void TestSerialSessionAsyncCan() {
   session.select(SerialSession::Source::Can);
 
   QStringList actions;
+  bool lastPeriodic = false;
   QString disconnectMessage;
   QString traceFailure;
   bool busySeen = false;
@@ -519,6 +561,10 @@ void TestSerialSessionAsyncCan() {
                    [&](const QString& action, const QJsonObject& obj) {
                      if (obj.value(QStringLiteral("ok")).toBool()) {
                        actions.append(action);
+                       if (action.startsWith(QStringLiteral("telemetry "))) {
+                         lastPeriodic =
+                             obj.value(QStringLiteral("can_periodic")).toBool();
+                       }
                      }
                    });
   QObject::connect(&session, &SerialSession::busyChanged, &session,
@@ -562,6 +608,22 @@ void TestSerialSessionAsyncCan() {
       QStringLiteral("cogging")};
   Require(actions == expectedActions,
           QStringLiteral("SerialSession refresh action sequence mismatch"));
+
+  // 验证异步 SerialSession::setCanTelemetry 开关控制。
+  session.setCanTelemetry(true);
+  timer.restart();
+  while (session.busy() && timer.elapsed() < 1000) {
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+  }
+  Require(!session.busy() && board->periodic_telemetry && lastPeriodic,
+          QStringLiteral("SerialSession::setCanTelemetry(true) failed"));
+  session.setCanTelemetry(false);
+  timer.restart();
+  while (session.busy() && timer.elapsed() < 1000) {
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+  }
+  Require(!session.busy() && !board->periodic_telemetry && !lastPeriodic,
+          QStringLiteral("SerialSession::setCanTelemetry(false) failed"));
 
   // 注入传输错误应触发 disconnected 并关闭会话。
   board->triggerTransportError(QStringLiteral("simulated bus off"));

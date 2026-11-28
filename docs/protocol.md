@@ -32,6 +32,7 @@ USART1 使用 115200 baud、8N1。命令为一行可打印 ASCII，最多 127 �
 | `cal <动作>`、`cal status` | 启动有时限的带电校准，或读取最近一次 R 的低、高两档窗口与本轮 R/L 测量阶段的运动诊断。标定动作见[单轴校准](calibration.md#执行单项校准)。 |
 | `inject <故障>` | 输出运行时注入一次缺采样（`adc`）、缺编码器读数（`spi`）、计算超期（`overrun`）或软件 break（`break`）。 |
 | `table <表名> <索引>` | 读取 `encoder` 或 `cogging` 表中 0 至 255 号量化节点及尺度。 |
+| `telemetry <status\|on\|off>` | 查询或开关 CAN `100 ms` 周期状态广播（`0x280 + node`，上电默认关闭；`status.can_telemetry` 同步报告当前状态）。 |
 
 UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、运动和力矩设定，以及心跳，会刷新时限。查询状态期间时限照常递减。校准和直接 PWM 测试分别使用校准总时限和指定时长。校零或校准结果应用完成后，轴才接受下一次启动。[轴请求实现](../phasechord/src/motor/axis.cpp)、[轴状态机](../phasechord/src/motor/axis_controller.cpp)
 
@@ -125,7 +126,7 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 | 4 | 相对位置（圈） | 10 | 将当前位置设为已知参考（圈） |
 | 5 | 启动电流模式 | 11 | 外部前馈力矩（N·m） |
 
-帧通过格式检查后，固件尝试发送命令应答，并约每 100 ms 另发一帧周期状态。周期状态和成功的状态查询应答的操作码均为 `0`，接受位均为 `1`。轴状态和故障字段分别使用 `AxisState` 和 `AxisFault` 的数值。发送 FIFO 满时丢弃待发送帧并累计错误。[帧解析](../phasechord/src/communication/can_protocol.c)、[总线收发](../phasechord/src/communication/can.c)、[轴状态枚举](../phasechord/src/motor/axis_controller.hpp)
+帧通过格式检查后，固件尝试发送命令应答。周期状态广播默认关闭；经 `telemetry on` 开启后（`status.can_telemetry` 为 `1`），无 ISO-TP 待发且未等待重配时约每 `100 ms` 另发一帧周期状态，断电/重启后恢复为关闭。周期状态和成功的状态查询应答的操作码均为 `0`，接受位均为 `1`。显式发往 `0x200 + node` 的实时命令回执始终开启。轴状态和故障字段分别使用 `AxisState` 和 `AxisFault` 的数值。发送 FIFO 满时丢弃待发送帧并累计错误。[帧解析](../phasechord/src/communication/can_protocol.c)、[总线收发](../phasechord/src/communication/can.c)、[轴状态枚举](../phasechord/src/motor/axis_controller.hpp)
 
 发生 Bus-Off 后，固件每隔约 100 ms 尝试重新同步。若轴已因远程超时锁存，恢复通信后仍需显式清故障和启动。验证 CAN 负载、错误恢复和超时关桥的方法见[硬件验证](hardware-validation.md)。
 

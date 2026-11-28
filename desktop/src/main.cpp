@@ -3,6 +3,7 @@
  */
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QCloseEvent>
 #include <QColor>
 #include <QComboBox>
@@ -33,6 +34,7 @@
 #include <QScrollArea>
 #include <QSerialPortInfo>
 #include <QSettings>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QStandardPaths>
@@ -335,22 +337,37 @@ class Workbench : public WorkbenchFrame {
       showWaves(dir, {});
     });
 
-    connect(&session_, &SerialSession::reply, this, [this](const QString& action, const QJsonObject& reply) {
-      if (action == u"info"_s) { ShowInfo(reply); }
-      else if (action == u"status"_s) { ShowStatus(reply); }
-      else { ShowReadiness(action, reply); }
-    });
+    connect(&session_, &SerialSession::reply, this,
+            [this](const QString& action, const QJsonObject& reply) {
+              if (action == u"info"_s) {
+                ShowInfo(reply);
+              } else if (action == u"status"_s) {
+                ShowStatus(reply);
+              } else if (action.startsWith(u"telemetry "_s)) {
+                ShowCanTelemetry(reply);
+              } else {
+                ShowReadiness(action, reply);
+              }
+            });
     connect(&session_, &SerialSession::busyChanged, this, [this](bool busy) {
-      if (busy) ResetDisplay();
+      if (busy && !telemetry_pending_) {
+        ResetDisplay();
+      }
       UpdateButtons();
       // 准备后的自动诊断先恢复连接可用，再解除页面忙状态，保留本次人工核对。
       if (!busy && !worker_) guide_->setBusy(false);
       if (busy) {
-        ShowFeedback(u"正在查询板卡、采样与各动作的就绪条件…"_s);
-      } else if (session_.connected()) {
-        ShowFeedback({});
-        refresh_->setToolTip(u"状态更新于 %1"_s.arg(
-            QTime::currentTime().toString(u"HH:mm:ss"_s)));
+        if (!telemetry_pending_) {
+          ShowFeedback(u"正在查询板卡、采样与各动作的就绪条件…"_s);
+        }
+      } else {
+        const bool was_telemetry = telemetry_pending_;
+        telemetry_pending_ = false;
+        if (!was_telemetry && session_.connected()) {
+          ShowFeedback({});
+          refresh_->setToolTip(u"状态更新于 %1"_s.arg(
+              QTime::currentTime().toString(u"HH:mm:ss"_s)));
+        }
       }
     });
     connect(&session_, &SerialSession::disconnected, this, [this](const QString& reason) {
@@ -392,6 +409,12 @@ class Workbench : public WorkbenchFrame {
         }
       }
       UpdateButtons();
+    });
+    connect(can_telemetry_, &QCheckBox::toggled, this, [this](bool checked) {
+      if (!worker_ && session_.connected() && !session_.busy()) {
+        telemetry_pending_ = true;
+        session_.setCanTelemetry(checked);
+      }
     });
 
     source_->setCurrentIndex(source_->findData(static_cast<int>(initial)));
@@ -593,6 +616,11 @@ class Workbench : public WorkbenchFrame {
     can_connect_ = new QPushButton(u"连接"_s);
     can_connect_->setObjectName(u"primary"_s);
     can_row->addWidget(can_connect_);
+    can_telemetry_ = new QCheckBox(u"周期状态"_s);
+    can_telemetry_->setObjectName(u"deviceCanTelemetry"_s);
+    can_telemetry_->setToolTip(
+        u"开关板卡 100 ms 周期 CAN 状态广播（上电默认关闭）"_s);
+    can_row->addWidget(can_telemetry_);
     layout->addWidget(can_controls_);
     return frame;
   }
@@ -1199,6 +1227,8 @@ class Workbench : public WorkbenchFrame {
     scan_can_->setEnabled(!job_active && !connected);
     can_connect_->setEnabled(!job_active && (connected || HasCanTarget()));
     can_connect_->setText(connected ? u"断开"_s : u"连接"_s);
+    can_telemetry_->setEnabled(!job_active && can && connected &&
+                               !session_.busy());
     refresh_->setEnabled(!job_active && connected && !session_.busy());
     const bool live_supported = session_.supportsLiveTrace();
     const bool cached_supported = session_.supportsCachedTrace();
@@ -1239,6 +1269,11 @@ class Workbench : public WorkbenchFrame {
     info_reply_ = {};
     status_reply_ = {};
     readiness_replies_ = {};
+    telemetry_pending_ = false;
+    {
+      const QSignalBlocker blocker(can_telemetry_);
+      can_telemetry_->setChecked(false);
+    }
     details_->clear();
     ram_detail_->clear();
     ram_detail_->hide();
@@ -1327,8 +1362,30 @@ class Workbench : public WorkbenchFrame {
             ? u"板级故障"_s
             : (Truth(object.value(u"fault"_s)) ? u"轴故障"_s : u"无故障"_s));
     status_reply_ = object;
+    {
+      const QSignalBlocker blocker(can_telemetry_);
+      can_telemetry_->setChecked(Truth(object.value(u"can_telemetry"_s)));
+    }
     PaintFaultState();
     UpdateDetails();
+  }
+
+  void ShowCanTelemetry(const QJsonObject& object) {
+    const QSignalBlocker blocker(can_telemetry_);
+    if (!object.value(u"ok"_s).toBool()) {
+      can_telemetry_->setChecked(
+          Truth(status_reply_.value(u"can_telemetry"_s)));
+      ShowFeedback(u"当前固件不支持 CAN 周期状态开关。"_s);
+      return;
+    }
+    const bool enabled = Truth(object.value(u"can_periodic"_s));
+    can_telemetry_->setChecked(enabled);
+    if (!status_reply_.isEmpty()) {
+      status_reply_.insert(u"can_telemetry"_s, enabled ? 1 : 0);
+      UpdateDetails();
+    }
+    ShowFeedback(enabled ? u"已开启 100 ms CAN 周期状态广播。"_s
+                         : u"已关闭 CAN 周期状态广播。"_s);
   }
 
   void PaintFaultState() {
@@ -1408,6 +1465,8 @@ class Workbench : public WorkbenchFrame {
   QSpinBox* can_node_;
   QPushButton* scan_can_;
   QPushButton* can_connect_;
+  QCheckBox* can_telemetry_;
+  bool telemetry_pending_ = false;
   QLabel* connection_;
   QLabel* footer_;
   QPushButton* connect_;
