@@ -14,10 +14,23 @@ int main(void) {
   /* 0x7f800000 为 +inf，0x7fc00000 为 NaN，二者都必须拒绝。 */
   bytes[7]=0x7f; bytes[6]=0x80; assert(!Can_Decode(bytes,&opcode,&value));
   bytes[6]=0xc0; assert(!Can_Decode(bytes,&opcode,&value));
-  /* 操作码超出 CAN_TORQUE_FF 时拒绝。 */
-  bytes[7]=bytes[6]=0; bytes[0]=100; assert(!Can_Decode(bytes,&opcode,&value));
-  for (unsigned op=CAN_STATUS;op<=CAN_TORQUE_FF;++op) {
+  /* 操作码超出 CAN_TONE 时拒绝。 */
+  bytes[7] = bytes[6] = 0;
+  bytes[0] = CAN_TONE + 1;
+  assert(!Can_Decode(bytes, &opcode, &value));
+  for (unsigned op = CAN_STATUS; op <= CAN_TONE; ++op) {
     bytes[0]=(uint8_t)op; assert(Can_Decode(bytes,&opcode,&value) && opcode==op);
   }
+  /* 只有 CAN_TONE 可以在字节 1..3 携带通道、幅值和时长。 */
+  bytes[0] = CAN_TONE;
+  bytes[1] = 3;
+  bytes[2] = 50;
+  bytes[3] = 20;
+  bytes[6] = 0x7a;
+  bytes[7] = 0x44;
+  assert(Can_Decode(bytes, &opcode, &value) && opcode == CAN_TONE &&
+         value == 1000.0f);
+  bytes[0] = CAN_TORQUE_FF;
+  assert(!Can_Decode(bytes, &opcode, &value));
   return 0;
 }

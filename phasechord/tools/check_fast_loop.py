@@ -38,6 +38,7 @@ INLINE_FAMILIES = {
         "24CoggingCurrentFromCountsE",
         "CoggingCurrentFromCounts(",
     ),
+    "ToneGenerator::Step": ("ToneGenerator4StepE", "ToneGenerator::Step("),
 }
 BRANCH = re.compile(
     r"^(?:b|bl|blx|bx)(?:eq|ne|cs|cc|hs|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le)?"

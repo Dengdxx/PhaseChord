@@ -215,6 +215,16 @@ void directCommand() {
           board.calls == QStringList{"status", "open_loop 0 0"},
       "direct command must leave powered operations to a bounded trial");
 
+  // 音频注入会向绕组加电压，与直接 PWM 一样不走原始命令入口；
+  // tone stop 同样被挡下。
+  board.calls.clear();
+  for (const QString& line :
+       QStringList{"tone 0 1000 0.5 200", "tone stop", "pwm 0.5 0.5 0.5 100"}) {
+    expect(runCli({"command", "--port", "mock", line}, board) != 0 &&
+               board.calls.isEmpty(),
+           "powered direct command reached firmware");
+  }
+
   // 控制字符和非 ASCII 字符都须在打开串口前拒绝。
   board.calls.clear();
   for (const QString& line : QStringList{"status\t", QStringLiteral("status é")}) {

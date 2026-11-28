@@ -21,6 +21,7 @@
 #include "cordic.h"
 #include "motor/axis_controller.hpp"
 #include "motor/axis_observation.hpp"
+#include "motor/tone_sequence.hpp"
 #include "tim.h"
 
 #ifndef PHASECHORD_CORDIC_BLOCKING_READ
@@ -34,6 +35,7 @@ namespace {
 phasechord::AxisConfig config;
 phasechord::ConfigTransfer config_transfer;
 phasechord::AxisController axis;
+phasechord::ToneSequencer melody;
 bool started, config_loaded, config_error, zero_requested;
 bool stream_enabled, stream_has_sent;
 uint32_t stream_hz, stream_period_ticks, stream_last_tick;
@@ -221,7 +223,9 @@ void GetRequestSample(G431_Snapshot& s) {
 // 前台命令入口，在控制锁内读取快照并提交请求。启动或校准时优先报告控制器的拒绝原因。
 bool Dispatch(const phasechord::AxisRequest& request, const char** blocker = nullptr) {
   const bool drive_start = IsDriveStart(request);
-  if (drive_start || request.kind == phasechord::AxisRequestKind::kPwmTest) {
+  // 单音在空闲时会开桥，运行中则配置必然已生效，统一检查不会误拒。
+  if (drive_start || request.kind == phasechord::AxisRequestKind::kPwmTest ||
+      request.kind == phasechord::AxisRequestKind::kTone) {
     if (const char* reason = DriveConfigBlocker()) {
       if (blocker) { *blocker = reason; }
       return false;
@@ -241,7 +245,9 @@ bool Dispatch(const phasechord::AxisRequest& request, const char** blocker = nul
   const bool require_encoder =
       request.kind != phasechord::AxisRequestKind::kStartOpenLoop;
   const char* board_blocker =
-      drive_start ? G431_IO_OutputBlockerFor(require_encoder) : nullptr;
+      (drive_start ||
+       (request.kind == phasechord::AxisRequestKind::kTone && axis.idle()))
+          ? G431_IO_OutputBlockerFor(require_encoder) : nullptr;
   if (board_blocker && blocker) {
     *blocker = axis.ReadyBlocker(request, s);
     if (!*blocker) { *blocker = board_blocker; }
@@ -264,7 +270,10 @@ phasechord::AxisReadyObservation QueryReady(
   G431_Snapshot s;
   GetRequestSample(s);
   o.controller_blocker = axis.ReadyBlocker(request, s);
-  if (!o.controller_blocker) {
+  // 运行中叠加单音不再开桥，此时板层的 outputs_active 不是阻塞。
+  const bool overlay =
+      request.kind == phasechord::AxisRequestKind::kTone && !axis.idle();
+  if (!o.controller_blocker && !overlay) {
     const bool require_encoder =
         request.kind != phasechord::AxisRequestKind::kStartOpenLoop;
     o.output_blocker = G431_IO_OutputBlockerFor(require_encoder);
@@ -288,6 +297,26 @@ phasechord::CalibrationKind CalibrationName(const char* name) {
   if (!std::strcmp(name,"encoder")) return phasechord::CalibrationKind::kEncoderCorrection;
   if (!std::strcmp(name,"cogging")) return phasechord::CalibrationKind::kCogging;
   return phasechord::CalibrationKind::kNone;
+}
+// 到点时提交序列的下一个音；被拒即取消序列并返回 false。
+// 没有到点的音时返回 true。
+bool AdvanceMelody(const char** blocker = nullptr) {
+  phasechord::ToneSequencer::Request note;
+  // tone_active 是单字节，前台无锁读取不会撕裂；
+  // 晚一拍看到只会让下一个音晚一轮提交。
+  if (!melody.Poll(TIM2->CNT, G431_TIM2_HZ, axis.status().tone_active, note)) {
+    return true;
+  }
+  phasechord::AxisRequest request{phasechord::AxisRequestKind::kTone};
+  request.tone_channel = phasechord::ToneSequencer::kChannel;
+  request.tone_hz = note.hz;
+  request.tone_v = note.volts;
+  request.duration_ms = note.duration_ms;
+  if (Dispatch(request, blocker)) {
+    return true;
+  }
+  melody.Cancel();
+  return false;
 }
 bool StartName(const char* name, phasechord::AxisRequest& request) {
   if (!std::strcmp(name,"current")) request.kind = phasechord::AxisRequestKind::kStartCurrent;
@@ -327,6 +356,7 @@ extern "C" void Axis_Poll(void) {
   }
   // 校准完成且空闲时应用结果并重配板层。
   if (axis.idle() && axis.ConsumeCalibration(config)) { config_error = !ApplyConfig(); }
+  (void)AdvanceMelody();
   Can_Poll();
   Console_Poll();
 }
@@ -382,7 +412,8 @@ extern "C" __RAM_FUNC __attribute__((noinline)) void G431_IO_OnSample(const G431
 }
 
 // STATUS 由 CAN 层回报状态，不进入控制器，因此不会刷新远程命令时限。
-extern "C" bool Axis_CanCommand(uint8_t opcode, float value) {
+extern "C" bool Axis_CanCommand(uint8_t opcode, float value,
+                                const uint8_t args[3]) {
   phasechord::AxisRequest r{phasechord::AxisRequestKind::kHeartbeat};
   r.value = value; r.remote = true;
   switch (opcode) {
@@ -398,6 +429,17 @@ extern "C" bool Axis_CanCommand(uint8_t opcode, float value) {
     case CAN_REFERENCE: r.kind = phasechord::AxisRequestKind::kSetPositionReference; break;
     case CAN_TORQUE_FF: r.kind = phasechord::AxisRequestKind::kFeedforwardTorque; break;
     case CAN_VELOCITY: r.kind = phasechord::AxisRequestKind::kVelocity; break;
+    case CAN_TONE:
+      // 字节依次为通道、10 mV 一格的幅值、10 ms 一格的时长；
+      // 幅值为 0 表示停止全部通道。
+      melody.Cancel();
+      r.kind = args[1] ? phasechord::AxisRequestKind::kTone
+                       : phasechord::AxisRequestKind::kToneStop;
+      r.tone_channel = args[0];
+      r.tone_hz = value;
+      r.tone_v = args[1] * 0.01f;
+      r.duration_ms = args[2] * 10U;
+      break;
     default: return false;
   }
   return Dispatch(r);
@@ -429,13 +471,14 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
           reply, capacity,
           "{\"ok\":true,\"commands\":\"info status zero gain get set save load "
           "defaults start current|position|open_loop ready "
-          "current|position|open_loop|pwm|r|l|commutation|encoder|cogging "
+          "current|position|open_loop|pwm|tone|r|l|commutation|encoder|cogging "
           "reference turns motion torque_ff Nm iq open_loop V Hz move velocity "
           "stop estop clear ping "
           "pwm a b c ms cal status|r|l|commutation|encoder|cogging inject "
           "adc|spi|overrun|break "
           "table encoder|cogging n timing status|reset telemetry "
-          "status|on|off stream status|on|off\"}\n");
+          "status|on|off stream status|on|off "
+          "tone ch Hz V ms|stop|play startup|done|alert V\"}\n");
       return;
     case COMMAND_INFO: {
       const auto* uid = reinterpret_cast<volatile const uint32_t*>(UID_BASE);
@@ -528,6 +571,8 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
       // 查询前置条件，不检查具体 PWM 参数，也不是台架或实板安全批准。
       if (!std::strcmp(c.name, "pwm")) {
         request.kind = phasechord::AxisRequestKind::kPwmTest;
+      } else if (!std::strcmp(c.name, "tone")) {
+        request.kind = phasechord::AxisRequestKind::kTone;
       } else if (!StartName(c.name, request)) {
         request.kind = phasechord::AxisRequestKind::kCalibrate;
         request.calibration = CalibrationName(c.name);
@@ -561,7 +606,7 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
           "\"continuity_losses\":%lu,"
           "\"fault_cycle\":%lu,\"fault_tick\":%lu,\"fault_ia\":%.5f,\"fault_"
           "ib\":%.5f,\"fault_encoder\":%u,"
-          "\"encoder_prefetched\":%u}\n",
+          "\"encoder_prefetched\":%u,\"tone\":%u}\n",
           phasechord::AxisStateName(a.state), (unsigned)a.fault,
           (unsigned)s.fault, started, config_loaded, config_error,
           (unsigned long)config.outer_loop_mode, (unsigned long)s.cycle,
@@ -592,7 +637,7 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
           Can_PeriodicFeedbackEnabled() ? 1U : 0U,
           (unsigned long)a.continuity_losses, (unsigned long)a.fault_cycle,
           (unsigned long)a.fault_tick, (double)a.fault_ia, (double)a.fault_ib,
-          a.fault_encoder, static_cast<unsigned>(s.encoder_prefetched));
+          a.fault_encoder, static_cast<unsigned>(s.encoder_prefetched), a.tone_active);
       return;
     }
     case COMMAND_MOTION: {
@@ -701,6 +746,44 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
       else if(!std::strcmp(c.name,"spi")) ok=G431_IO_InjectFault(G431_INJECT_MISSING_SPI);
       else if(!std::strcmp(c.name,"overrun")) ok=G431_IO_InjectFault(G431_INJECT_OVERRUN);
       else if(!std::strcmp(c.name,"break")) ok=G431_IO_InjectFault(G431_INJECT_BREAK);
+      break;
+    case COMMAND_TONE:
+      // 转成整数前拒绝小数通道和毫秒；量程由控制器检查并给出拒绝原因。
+      if (!Integer(c.values[0], 255) || !Integer(c.values[3], 1000000)) break;
+      melody.Cancel();
+      request.kind = phasechord::AxisRequestKind::kTone;
+      request.tone_channel = (unsigned)c.values[0];
+      request.tone_hz = c.values[1];
+      request.tone_v = c.values[2];
+      request.duration_ms = (uint32_t)c.values[3];
+      ok = Dispatch(request, &blocker);
+      if (ok) {
+        // 配置只在空闲时由前台改写，受理后的轴不空闲，锁外读取纹波估计是一致的。
+        std::snprintf(
+            reply, capacity,
+            "{\"ok\":true,\"tone\":{\"channel\":%u,\"hz\":%.9g,\"v\":%.9g,"
+            "\"ms\":%lu,\"ripple_a\":%.6g}}\n",
+            request.tone_channel, (double)request.tone_hz,
+            (double)request.tone_v, (unsigned long)request.duration_ms,
+            (double)axis.ToneRippleA(request.tone_hz, request.tone_v));
+        return;
+      }
+      break;
+    case COMMAND_TONE_PLAY: {
+      const auto* found = phasechord::FindToneMelody(c.name);
+      if (!found) {
+        blocker = "tone_melody";
+        break;
+      }
+      // 首个音立即提交，受理与否由它决定；后续音由 Axis_Poll 按时间推进。
+      melody.Start(*found, c.values[0]);
+      ok = AdvanceMelody(&blocker);
+      break;
+    }
+    case COMMAND_TONE_STOP:
+      melody.Cancel();
+      request.kind = phasechord::AxisRequestKind::kToneStop;
+      ok = Dispatch(request);
       break;
     case COMMAND_TABLE: {
       if(!Integer(c.values[0],255)) break;

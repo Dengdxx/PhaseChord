@@ -1,9 +1,11 @@
 /** @file axis_controller_test.cpp
- *  @brief 轴控制器主机测试：覆盖启动互锁、故障锁存、停止、轨迹、环路时序、编码器标定与就绪诊断。
+ *  @brief 轴控制器主机测试：覆盖启动互锁、故障锁存、停止、轨迹、环路时序、
+ * 编码器标定、就绪诊断与单音注入。
  */
 
 #include "motor/axis_controller.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -1588,6 +1590,319 @@ void TestOpenLoopMode() {
         "open loop target rejected outside kOpenLoop");
 }
 
+AxisRequest ToneRequest(float hz = 1000.0f, float volts = 0.5f,
+                        uint32_t ms = 20, unsigned channel = 0) {
+  AxisRequest tone{AxisRequestKind::kTone};
+  tone.tone_channel = channel;
+  tone.tone_hz = hz;
+  tone.tone_v = volts;
+  tone.duration_ms = ms;
+  return tone;
+}
+
+void CheckToneRejected(AxisFixture& f, const AxisRequest& tone,
+                       const char* expected) {
+  const bool was_active = f.axis.status().tone_active;
+  const auto state = f.axis.status().state;
+  const char* reason = nullptr;
+  Check(!f.axis.Request(tone, f.sample, &reason) && reason &&
+            std::strcmp(reason, expected) == 0,
+        expected);
+  Check(f.axis.status().tone_active == was_active &&
+            f.axis.status().state == state,
+        "a rejected tone changes nothing");
+}
+
+void TestToneAcceptance() {
+  // 12 V 母线、min_duty 0.15：可用相电压幅值 0.7 × 12 / √3 ≈ 4.85 V，
+  // 单音上限 ≈ 1.21 V。
+  auto config = MotorConfig();
+  config.bus_voltage_v = 12.0f;
+  AxisFixture f(config);
+  const auto tone = ToneRequest();
+  AxisRequest pwm{AxisRequestKind::kPwmTest};
+  pwm.duration_ms = 100;
+  Check(f.axis.Request(pwm, f.sample), "start a PWM test");
+  CheckToneRejected(f, tone, "tone_state");
+  Check(f.Request(AxisRequestKind::kStop), "stop the PWM test");
+
+  auto calibration_config = config;
+  calibration_config.calibration_voltage_v = 0.5f;
+  calibration_config.calibration_current_a = 1.0f;
+  AxisFixture calibrating(calibration_config);
+  AxisRequest calibrate{AxisRequestKind::kCalibrate};
+  calibrate.calibration = CalibrationKind::kResistance;
+  Check(calibrating.axis.Request(calibrate, calibrating.sample),
+        "start a calibration");
+  CheckToneRejected(calibrating, tone, "tone_state");
+  Check(calibrating.Request(AxisRequestKind::kEmergencyStop), "latch a fault");
+  CheckToneRejected(calibrating, tone, "tone_state");
+
+  Check(f.Request(AxisRequestKind::kStartCurrent),
+        "start current mode for tones");
+  f.Enable();
+  CheckToneRejected(f, ToneRequest(1000.0f, 0.5f, 20, ToneGenerator::kChannels),
+                    "tone_channel");
+  CheckToneRejected(f, ToneRequest(99.0f), "tone_frequency");
+  CheckToneRejected(f, ToneRequest(5001.0f), "tone_frequency");
+  CheckToneRejected(f, ToneRequest(std::numeric_limits<float>::quiet_NaN()),
+                    "tone_frequency");
+  CheckToneRejected(f, ToneRequest(1000.0f, 0.5f, 0), "tone_duration");
+  CheckToneRejected(f, ToneRequest(1000.0f, 0.5f, 10001), "tone_duration");
+  CheckToneRejected(f, ToneRequest(1000.0f, 0.0f), "tone_voltage");
+  CheckToneRejected(f, ToneRequest(1000.0f, 1.25f), "tone_voltage");
+  CheckToneRejected(
+      f, ToneRequest(1000.0f, std::numeric_limits<float>::quiet_NaN()),
+      "tone_voltage");
+  // 100 Hz 下阻抗约 1.02 Ω，1 V 的纹波估计约 0.98 A，
+  // 超过余量 (5 − 4) / 2 = 0.5 A。
+  CheckToneRejected(f, ToneRequest(100.0f, 1.0f), "tone_current");
+  Near(f.axis.ToneRippleA(1000.0f, 0.5f), 0.5f / std::sqrt(0.64f + 39.478418f),
+       1e-6f, "ripple estimate follows the RL impedance");
+  Check(f.axis.Request(ToneRequest(100.0f, 0.5f), f.sample) &&
+            f.axis.status().tone_active,
+        "accept the lowest frequency within the current margin");
+  Check(f.axis.Request(ToneRequest(5000.0f, 1.2f, 10000), f.sample),
+        "accept the highest frequency, voltage and duration");
+
+  AxisFixture position(config);
+  Check(position.Request(AxisRequestKind::kStartPosition),
+        "start position mode for tones");
+  position.Enable();
+  Check(position.axis.Request(tone, position.sample) &&
+            position.axis.status().tone_active,
+        "position mode accepts a tone");
+  position.Run(4);
+  Check(position.axis.status().tone_active &&
+            position.axis.status().state == AxisState::kPosition,
+        "position mode keeps playing");
+}
+
+void TestToneLifecycle() {
+  auto config = MotorConfig();
+  config.bus_voltage_v = 12.0f;
+  AxisFixture f(config);
+  Check(f.Request(AxisRequestKind::kStartCurrent), "start current mode");
+  f.Enable();
+  f.Run(4);
+  const float quiet_vq = f.axis.status().current.vq_v;
+  // 5 kHz 为采样率的四分之一，持续段的 vq 在 0 和 ±幅值之间交替。
+  Check(f.axis.Request(ToneRequest(5000.0f, 0.5f, 10), f.sample),
+        "accept a 10 ms tone");
+  float peak = 0.0f;
+  for (unsigned step = 0; step < 200; ++step) {
+    Check(f.Step().commit && f.axis.status().tone_active,
+          "the tone plays for its duration");
+    peak = std::max(peak, std::abs(f.axis.status().current.vq_v - quiet_vq));
+  }
+  Near(peak, 0.5f, 1e-4f, "status Vq carries the injected amplitude");
+  f.Run(45);
+  Check(!f.axis.status().tone_active,
+        "the tone ends after its duration and release");
+  Near(f.axis.status().current.vq_v, quiet_vq, 1e-6f,
+       "Vq returns to the quiet value");
+  Check(f.axis.status().state == AxisState::kCurrent,
+        "an expired tone leaves the axis running");
+
+  Check(f.axis.Request(ToneRequest(1000.0f, 0.5f, 10000), f.sample),
+        "accept a long tone");
+  f.Run(100);
+  Check(f.Request(AxisRequestKind::kToneStop) && f.axis.status().tone_active,
+        "tone stop releases through the envelope");
+  f.Run(45);
+  Check(!f.axis.status().tone_active &&
+            f.axis.status().state == AxisState::kCurrent,
+        "tone stop silences the tone and keeps the axis running");
+  Check(f.Request(AxisRequestKind::kToneStop),
+        "tone stop without a tone is accepted");
+
+  Check(f.Request(AxisRequestKind::kCurrentTarget, 0.3f),
+        "command a current before stopping");
+  f.Run(4);
+  Check(f.axis.Request(ToneRequest(1000.0f, 0.5f, 10000), f.sample),
+        "accept a tone before stop");
+  Check(f.Request(AxisRequestKind::kStop) && !f.axis.status().tone_active,
+        "stop silences the tone at once");
+  CheckToneRejected(f, ToneRequest(), "tone_state");  // 停机斜坡中。
+  f.Run(10);
+  Check(f.axis.status().state == AxisState::kStopping,
+        "the stop ramp continues without the tone");
+
+  AxisFixture faulted(config);
+  Check(faulted.Request(AxisRequestKind::kStartCurrent),
+        "start current mode before a fault");
+  faulted.Enable();
+  Check(faulted.axis.Request(ToneRequest(1000.0f, 0.5f, 10000), faulted.sample),
+        "accept a tone before a fault");
+  faulted.Run(10);
+  faulted.SetCurrent(5.5f, 0.0f);
+  Check(Off(faulted.Step()) &&
+            faulted.axis.status().fault == AxisFault::kOvercurrent &&
+            !faulted.axis.status().tone_active,
+        "a fault silences the tone");
+
+  // 播放期间不发心跳：tone 和 tone stop 都不刷新远程命令时限。
+  config.command_timeout_ms = 2;
+  AxisFixture remote(config);
+  Check(remote.Request(AxisRequestKind::kStartCurrent, 0.0f, true),
+        "start remote current mode");
+  remote.Enable();
+  remote.Run(16);
+  auto remote_tone = ToneRequest(1000.0f, 0.5f, 10000);
+  remote_tone.remote = true;
+  Check(remote.axis.Request(remote_tone, remote.sample),
+        "accept a tone in remote mode");
+  remote.Run(10);
+  auto remote_stop = AxisRequest{AxisRequestKind::kToneStop};
+  remote_stop.remote = true;
+  Check(remote.axis.Request(remote_stop, remote.sample),
+        "accept tone stop in remote mode");
+  Check(remote.axis.Request(remote_tone, remote.sample),
+        "retrigger the tone in remote mode");
+  remote.Run(10);
+  Check(Off(remote.Step()) &&
+            remote.axis.status().fault == AxisFault::kCommandTimeout &&
+            !remote.axis.status().tone_active,
+        "a playing tone does not hold off the command timeout");
+}
+
+void TestToneChannels() {
+  auto config = MotorConfig();
+  config.bus_voltage_v = 12.0f;
+  AxisFixture f(config);
+  Check(f.Request(AxisRequestKind::kStartCurrent),
+        "start current mode for chords");
+  f.Enable();
+  f.Run(4);
+  const float quiet_vq = f.axis.status().current.vq_v;
+  // 5 kHz 同频同相的两个通道：vq 的峰值是两者之和。
+  Check(f.axis.Request(ToneRequest(5000.0f, 0.5f, 100, 0), f.sample) &&
+            f.axis.Request(ToneRequest(5000.0f, 0.3f, 100, 1), f.sample),
+        "accept two channels");
+  float peak = 0.0f;
+  for (unsigned step = 0; step < 200; ++step) {
+    Check(f.Step().commit, "a chord keeps committing");
+    peak = std::max(peak, std::abs(f.axis.status().current.vq_v - quiet_vq));
+  }
+  Near(peak, 0.8f, 1e-4f, "status Vq carries the sum of both channels");
+  // 电压上限约 1.21 V，按各通道幅值之和检查：已占 0.8 V，再加 0.5 V 超限。
+  CheckToneRejected(f, ToneRequest(1000.0f, 0.5f, 100, 2), "tone_voltage");
+  Check(f.axis.Request(ToneRequest(1000.0f, 0.4f, 100, 2), f.sample),
+        "accept a third channel inside the summed voltage limit");
+  // 改写通道 0：过渡期间按新旧幅值的较大者计入，0.5 + 0.3 + 0.4 已满，
+  // 不能再升。
+  CheckToneRejected(f, ToneRequest(5000.0f, 0.6f, 100, 0), "tone_voltage");
+  Check(f.axis.Request(ToneRequest(5000.0f, 0.2f, 100, 0), f.sample),
+        "lowering a playing channel is accepted");
+  // 纹波也按通道求和：100 Hz 下 0.4 V 约 0.39 A，单独可受理，
+  // 叠在已有通道上超过 0.5 A。
+  Check(f.Request(AxisRequestKind::kToneStop), "release every channel");
+  f.Run(45);
+  Check(!f.axis.status().tone_active, "tone stop silences all channels");
+  Check(f.axis.Request(ToneRequest(100.0f, 0.4f, 100, 0), f.sample),
+        "one low tone fits the current margin");
+  CheckToneRejected(f, ToneRequest(100.0f, 0.4f, 100, 1), "tone_current");
+}
+
+void TestIdleTone() {
+  auto config = MotorConfig();
+  config.bus_voltage_v = 12.0f;
+  config.cogging_enabled = 1;
+  config.cogging_scale_a = 0.2f;
+  config.cogging[0] = 32767;
+  config.command_timeout_ms = 2;
+  AxisFixture f(config);
+  AxisRequest query{AxisRequestKind::kTone};
+  Check(!f.axis.ReadyBlocker(query, f.sample),
+        "an idle healthy axis is ready for a tone");
+  // 参数不合法时保持空闲，不开桥。
+  CheckToneRejected(f, ToneRequest(50.0f), "tone_frequency");
+  Check(f.axis.idle() && Off(f.Step()),
+        "a rejected idle tone leaves the bridge off");
+
+  auto tone = ToneRequest(5000.0f, 0.5f, 10);
+  tone.remote = true;
+  Check(f.axis.Request(tone, f.sample) &&
+            f.axis.status().state == AxisState::kTone &&
+            f.axis.status().tone_active,
+        "an idle tone enters the tone state");
+  Check(std::strcmp(AxisStateName(AxisState::kTone), "tone") == 0 &&
+            static_cast<int>(AxisState::kTone) == 9,
+        "the tone state is appended after the existing CAN state values");
+  Check(!f.axis.ReadyBlocker(query, f.sample),
+        "a playing axis accepts more tones");
+  CheckBlocked(f, AxisRequest{AxisRequestKind::kStartCurrent}, "axis_busy");
+  Check(!f.Request(AxisRequestKind::kCurrentTarget, 0.1f) &&
+            !f.Request(AxisRequestKind::kMove, 0.1f),
+        "the tone state takes no motion commands");
+  f.Enable();
+  float peak = 0.0f;
+  // 开桥握手不推进发生器；10 ms 加 2 ms 释放，
+  // 远超 2 ms 的命令时限也不触发超时。
+  for (unsigned step = 0; step < 235; ++step) {
+    Check(f.Step().commit && f.axis.status().state == AxisState::kTone,
+          "the idle tone plays its full duration");
+    Near(f.axis.status().current.iq_target_a, 0.0f, 0.0f,
+         "the idle tone holds zero Iq without cogging compensation");
+    peak = std::max(peak, std::abs(f.axis.status().current.vq_v));
+  }
+  Near(peak, 0.5f, 1e-4f, "the idle tone reaches its amplitude");
+  bool off = false;
+  for (unsigned step = 0; step < 10 && !off; ++step) {
+    off = Off(f.Step());
+  }
+  Check(off && f.axis.idle() && !f.axis.status().tone_active &&
+            f.axis.status().fault == AxisFault::kNone,
+        "the idle tone disables the bridge and returns to idle when it ends");
+  f.sample.pwm_enabled = false;
+
+  // stop 立即结束并关桥，不走电流斜坡。
+  Check(f.axis.Request(ToneRequest(1000.0f, 0.5f, 10000), f.sample),
+        "start a long idle tone");
+  f.Enable();
+  f.Run(50);
+  Check(f.Request(AxisRequestKind::kStop) && f.axis.idle() &&
+            !f.axis.status().tone_active && Off(f.Step()),
+        "stop ends an idle tone at once");
+  f.sample.pwm_enabled = false;
+
+  // tone stop 走释放，再自动关桥。
+  Check(f.axis.Request(ToneRequest(1000.0f, 0.5f, 10000), f.sample),
+        "start another idle tone");
+  f.Enable();
+  f.Run(50);
+  Check(f.Request(AxisRequestKind::kToneStop), "release the idle tone");
+  f.Run(30);
+  off = false;
+  for (unsigned step = 0; step < 15 && !off; ++step) {
+    off = Off(f.Step());
+  }
+  Check(off && f.axis.idle(),
+        "tone stop releases and then disables the bridge");
+  f.sample.pwm_enabled = false;
+
+  // 故障照常锁存。
+  Check(f.axis.Request(ToneRequest(1000.0f, 0.5f, 10000), f.sample),
+        "start a tone before a fault");
+  f.Enable();
+  f.SetCurrent(5.5f, 0.0f);
+  Check(Off(f.Step()) && f.axis.status().fault == AxisFault::kOvercurrent &&
+            !f.axis.status().tone_active,
+        "protection still trips during an idle tone");
+
+  // 空闲发声的前提与电流模式启动相同。
+  auto uncalibrated = config;
+  uncalibrated.commutation_calibrated = 0;
+  AxisFixture blocked(uncalibrated);
+  CheckToneRejected(blocked, ToneRequest(), "commutation");
+  Check(blocked.axis.idle(), "a blocked idle tone stays idle");
+  auto travel = config;
+  travel.soft_min_turns = -1.0f;
+  travel.soft_max_turns = 1.0f;
+  AxisFixture unreferenced(travel);
+  CheckToneRejected(unreferenced, ToneRequest(), "position_reference");
+}
+
 }  // namespace
 
 int main() {
@@ -1625,4 +1940,8 @@ int main() {
   TestReadyDiagnosis();
   TestReadyPwmBeforeMotorMeasurements();
   TestOpenLoopMode();
+  TestToneAcceptance();
+  TestToneLifecycle();
+  TestToneChannels();
+  TestIdleTone();
 }

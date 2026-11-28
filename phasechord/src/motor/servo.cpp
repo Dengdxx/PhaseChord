@@ -227,6 +227,7 @@ ServoCurrentOutput Servo::StepCurrent(const ServoCurrentInput& input,
       !std::isfinite(sample.sin_theta) || !std::isfinite(sample.cos_theta) ||
       !std::isfinite(pwm.sin_theta) || !std::isfinite(pwm.cos_theta) ||
       !std::isfinite(base_iq_a) || !std::isfinite(input.cogging_iq_a) ||
+      !std::isfinite(input.injection_q_v) ||
       ((config_.enable_inductance_feedforward || config_.enable_back_emf_feedforward) &&
        !std::isfinite(input.electrical_velocity_rad_s))) {
     Reset();
@@ -282,6 +283,7 @@ ServoCurrentOutput Servo::StepCurrent(const ServoCurrentInput& input,
   if (config_.enable_back_emf_feedforward) {
     q_feedforward_v += input.electrical_velocity_rad_s * config_.back_emf_v_per_rad_s;
   }
+  q_feedforward_v += input.injection_q_v;
   const float requested_d_v = d_feedforward_v +
       ApplyCurrentPi(d_error_a, config_.d_gains, d_p_v, d_integral_v_, dt_s);
   const float requested_q_v = q_feedforward_v +

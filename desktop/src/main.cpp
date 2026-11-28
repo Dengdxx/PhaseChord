@@ -136,7 +136,8 @@ QString AxisStateName(const QString& state) {
       {u"idle"_s, u"空闲"_s},         {u"current"_s, u"电流闭环"_s},
       {u"position"_s, u"位置闭环"_s}, {u"calibration"_s, u"标定中"_s},
       {u"fault"_s, u"故障"_s},        {u"pwm_test"_s, u"PWM 测试"_s},
-      {u"stopping"_s, u"正在停止"_s}, {u"open_loop"_s, u"开环运行"_s}};
+      {u"stopping"_s, u"正在停止"_s}, {u"open_loop"_s, u"开环运行"_s},
+      {u"tone"_s, u"提示音"_s}};
   return names.value(state, state);
 }
 

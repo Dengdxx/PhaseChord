@@ -71,6 +71,8 @@ const char* AxisStateName(AxisState state) {
     case AxisState::kFault: return "fault";
     case AxisState::kOpenLoop:
       return "open_loop";
+    case AxisState::kTone:
+      return "tone";
   }
   return "unknown";
 }
@@ -115,6 +117,8 @@ void AxisController::ResetDrive() {
   open_loop_voltage_v_ = open_loop_elec_hz_ = open_loop_angle_rad_ = 0.0f;
   remote_ = false;
   status_.current = {};
+  tone_.Reset();
+  status_.tone_active = false;
 }
 
 const char* AxisController::StartStateBlocker() const {
@@ -255,12 +259,80 @@ const char* AxisController::OpenLoopBlocker(const G431_Snapshot& s) const {
   return PhasePeak(s) >= config_.trip_current_a ? "overcurrent" : nullptr;
 }
 
+float AxisController::ToneRippleA(float frequency_hz, float amplitude_v) const {
+  const float reactance = kTwoPi * frequency_hz * config_.phase_inductance_h;
+  return amplitude_v /
+         std::sqrt(config_.phase_resistance_ohm * config_.phase_resistance_ohm +
+                   reactance * reactance);
+}
+
+// 闭环或已在空闲发声时可直接叠加；空闲时要求与电流模式启动相同的前提。
+const char* AxisController::ToneStateBlocker(const G431_Snapshot& s) const {
+  if (status_.state == AxisState::kCurrent ||
+      status_.state == AxisState::kPosition ||
+      status_.state == AxisState::kTone) {
+    return nullptr;
+  }
+  if (!idle()) {
+    return "tone_state";
+  }
+  if (const char* blocker = DriveBlocker(s, true, false)) {
+    return blocker;
+  }
+  return SoftTravelEnabled() && !status_.position_reference_valid
+             ? "position_reference"
+             : nullptr;
+}
+
+// 限值全部由现有配置推导。比较都写成"在范围内"的否定，NaN 参数一并拒绝。
+const char* AxisController::ToneParameterBlocker(const AxisRequest& r) const {
+  if (r.tone_channel >= ToneGenerator::kChannels) {
+    return "tone_channel";
+  }
+  if (!(r.tone_hz >= 100.0f && r.tone_hz <= config_.pwm_hz * 0.25f)) {
+    return "tone_frequency";
+  }
+  if (r.duration_ms == 0 || r.duration_ms > 10000) {
+    return "tone_duration";
+  }
+  // 各通道峰值可能同时出现，电压和纹波都按幅值直接相加。
+  // 被改写的通道在包络过渡期间取新旧幅值的较大者。
+  float total_v = 0.0f, total_ripple_a = 0.0f;
+  for (unsigned i = 0; i < ToneGenerator::kChannels; ++i) {
+    const bool requested = i == r.tone_channel;
+    const float volts = requested ? std::max(r.tone_v, tone_.amplitude_v(i))
+                                  : tone_.amplitude_v(i);
+    if (volts > 0.0f) {
+      total_v += volts;
+      total_ripple_a +=
+          ToneRippleA(requested ? r.tone_hz : tone_.frequency_hz(i), volts);
+    }
+  }
+  // 与 Servo::StepCurrent 的电压圆半径相同；只让音频占用其中四分之一。
+  const float available_v =
+      ((1.0f - 2.0f * config_.min_duty) * config_.bus_voltage_v -
+       2.0f * config_.deadtime_comp_v) *
+      kInvSqrt3;
+  if (!(r.tone_v > 0.0f && total_v <= 0.25f * available_v)) {
+    return "tone_voltage";
+  }
+  // 纹波估计未计入延时和参数误差在带宽附近的放大，只用过流余量的一半。
+  if (!(total_ripple_a <=
+        0.5f * (config_.trip_current_a - config_.current_limit_a))) {
+    return "tone_current";
+  }
+  return nullptr;
+}
+
 const char* AxisController::ReadyBlocker(const AxisRequest& request, const G431_Snapshot& s) const {
   if (request.kind == AxisRequestKind::kPwmTest) {
     return PwmBlocker(s);
   }
   if (request.kind == AxisRequestKind::kStartOpenLoop) {
     return OpenLoopBlocker(s);
+  }
+  if (request.kind == AxisRequestKind::kTone) {
+    return ToneStateBlocker(s);
   }
   if (request.kind == AxisRequestKind::kCalibrate) {
     CalibrationSettings settings;
@@ -517,6 +589,8 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
         servo_.SetMode(ServoMode::kCurrent);
         status_.state = AxisState::kStopping;
         remote_ = false;
+        tone_.Reset();
+        status_.tone_active = false;
       } else {
         // 校准中停机立即取消校准并记录失败原因。
         if (status_.state == AxisState::kCalibration) {
@@ -659,6 +733,33 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       return true;
     case AxisRequestKind::kCalibrate:
       return StartCalibration(r.calibration, s, blocker);
+    case AxisRequestKind::kTone: {
+      const char* reason = ToneStateBlocker(s);
+      if (!reason) {
+        reason = ToneParameterBlocker(r);
+      }
+      if (reason) {
+        if (blocker) {
+          *blocker = reason;
+        }
+        return false;
+      }
+      if (idle()) {
+        // 空闲发声：零 Iq 目标的本地电流环，不受远程命令时限约束，
+        // 音播完自动关桥。
+        ResetDrive();
+        servo_ = Servo(ServoSettings(config_));
+        status_.state = AxisState::kTone;
+        servo_.SetMode(ServoMode::kCurrent);
+      }
+      tone_.Start(r.tone_channel, r.tone_hz, r.tone_v, r.duration_ms,
+                  static_cast<float>(config_.pwm_hz));
+      status_.tone_active = true;
+      return true;
+    }
+    case AxisRequestKind::kToneStop:
+      tone_.Stop();
+      return true;
   }
   // 接受新的电流、运动或前馈设定时刷新远程命令时限。
   last_command_tick_ = s.current_tick;
@@ -949,19 +1050,36 @@ AxisOutput AxisController::StepCalibration(const G431_Snapshot& s,
     return out;
   }
 #endif
-  // 闭环驱动中叠加齿槽补偿，校准与停机斜坡期间除外。
+  // 闭环驱动中叠加齿槽补偿，校准、停机斜坡与空闲发声期间除外。
   // 按原比例判零以保持旧接口的 +0；换算系数下溢不能改变非零比例的运算。
   const float cogging =
       config_.cogging_enabled && config_.cogging_scale_a != 0.0f &&
               status_.state != AxisState::kCalibration &&
-              status_.state != AxisState::kStopping
+              status_.state != AxisState::kStopping &&
+              status_.state != AxisState::kTone
           ? CoggingCurrentFromCounts(cogging_, cogging_amps_per_count_,
                                      status_.position.fractional_turns)
           : 0.0f;
+  // 音频只在闭环和空闲发声状态下推进；进入其他状态的路径都已清掉发生器。
+  const float tone_v = status_.state == AxisState::kCurrent ||
+                               status_.state == AxisState::kPosition ||
+                               status_.state == AxisState::kTone
+                           ? tone_.Step()
+                           : 0.0f;
+  status_.tone_active = tone_.active();
+  if (status_.state == AxisState::kTone && !status_.tone_active) {
+    // 空闲发声的最后一个通道已释放完，本拍输出为零，直接关桥。
+    status_.state = AxisState::kIdle;
+    ResetDrive();
+    out.disable = true;
+    return out;
+  }
   // 电压前馈用 PLL 积分速度，避开相位校正带来的比例项波动。
-  status_.current = servo_.StepCurrent({s.phase[0].amps, s.phase[1].amps, sample_angle,
-    pwm_angle, config_.bus_voltage_v, iq_target_, cogging,
-    status_.position.velocity_turns_s * config_.pole_pairs * kTwoPi}, dt);
+  status_.current = servo_.StepCurrent(
+      {s.phase[0].amps, s.phase[1].amps, sample_angle, pwm_angle,
+       config_.bus_voltage_v, iq_target_, cogging,
+       status_.position.velocity_turns_s * config_.pole_pairs * kTwoPi, tone_v},
+      dt);
   CONTROL_PROFILE_MARK(CONTROL_PROFILE_CURRENT_DONE);
   if (!status_.current.valid) { Trip(AxisFault::kControl, s); out.disable = true; return out; }
   out.commit = true;

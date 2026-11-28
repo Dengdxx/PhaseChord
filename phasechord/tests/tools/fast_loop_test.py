@@ -31,6 +31,7 @@ OUTLINED_FAMILIES = (
     "HardwareSinCos",
     "AxisController::UpdateCurrentLimits",
     "CoggingCurrentFromCounts",
+    "ToneGenerator::Step",
 )
 
 

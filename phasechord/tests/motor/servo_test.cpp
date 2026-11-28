@@ -1,5 +1,5 @@
 /** @file servo_test.cpp
- *  @brief 验证 dq 变换、电流 PI、前馈、位置 PID、串联外环及输入校验。
+ *  @brief 验证 dq 变换、电流 PI、前馈、q 轴电压注入、位置 PID、串联外环及输入校验。
  */
 
 #include "motor/servo.hpp"
@@ -615,6 +615,77 @@ void TestInvalidInputs() {
         "reject negative velocity integral limits");
 }
 
+void TestVoltageInjection() {
+  ServoConfig config{};
+  config.max_current_a = 5.0f;
+  config.min_duty = 0.1f;
+  config.q_gains = {1.5f, 1000.0f};
+  config.d_gains = {2.0f, 600.0f};
+  const float max_v = 0.8f * 12.0f / kSqrt3;
+  ServoCurrentInput input{0.3f,  -0.1f, {0.6f, 0.8f}, {0.0f, 1.0f},
+                          12.0f, 1.0f,  0.0f};
+
+  // 注入为零时与不带注入字段的输入逐位一致。
+  Servo plain(config), zero(config), injected(config);
+  for (auto* servo : {&plain, &zero, &injected}) {
+    servo->SetMode(ServoMode::kCurrent);
+  }
+  auto zero_input = input;
+  zero_input.injection_q_v = 0.0f;
+  auto tone_input = input;
+  tone_input.injection_q_v = 0.75f;
+  for (unsigned step = 0; step < 4; ++step) {
+    const auto reference = plain.StepCurrent(input);
+    const auto same = zero.StepCurrent(zero_input);
+    Check(same.vd_v == reference.vd_v && same.vq_v == reference.vq_v &&
+              same.duty_a == reference.duty_a &&
+              same.duty_b == reference.duty_b &&
+              same.duty_c == reference.duty_c &&
+              same.voltage_limited == reference.voltage_limited,
+          "zero injection leaves the output bit-identical");
+    // 未限压时注入只平移 vq，不进入积分：每拍的增量都等于注入量。
+    const auto shifted = injected.StepCurrent(tone_input);
+    Check(!shifted.voltage_limited,
+          "a small injection stays inside the voltage circle");
+    Near(shifted.vq_v - reference.vq_v, 0.75f,
+         "unlimited injection adds directly to Vq");
+    Near(shifted.vd_v, reference.vd_v, "injection leaves Vd untouched");
+  }
+
+  // 注入把电压推过电压圆：首拍削顶，回算出的积分抵掉超限量，此后请求值恰好停在圆上，不再累积。
+  ServoConfig integral_only{};
+  integral_only.max_current_a = 5.0f;
+  integral_only.min_duty = 0.1f;
+  integral_only.q_gains.ki_v_per_a_s = 1000.0f;
+  Servo saturated(integral_only);
+  saturated.SetMode(ServoMode::kCurrent);
+  auto limit_input = CurrentInput(12.0f);
+  limit_input.injection_q_v = 10.0f;
+  for (unsigned step = 0; step < 200; ++step) {
+    const auto out = saturated.StepCurrent(limit_input);
+    Check(out.valid && out.voltage_limited == (step == 0),
+          "an oversized injection is limited once, then back-calculation holds "
+          "it on the circle");
+    Near(out.vq_v, max_v, "limited injection clamps Vq to the voltage circle");
+  }
+  // 撤掉注入后的首拍即脱离限压；积分只带着回算出的超限量，幅值不超过电压上限。
+  limit_input.injection_q_v = 0.0f;
+  const auto released = saturated.StepCurrent(limit_input);
+  Check(released.valid && !released.voltage_limited,
+        "removing the injection leaves the limit at once");
+  Near(released.vq_v, max_v - 10.0f,
+       "the integral holds only the back-calculated excess");
+  Check(std::abs(released.vq_v) <= max_v,
+        "the integral stays within the voltage limit");
+
+  limit_input.injection_q_v = std::numeric_limits<float>::quiet_NaN();
+  Check(!saturated.StepCurrent(limit_input).valid,
+        "reject a nonfinite injection");
+  limit_input.injection_q_v = 0.0f;
+  Near(saturated.StepCurrent(limit_input).vq_v, 0.0f,
+       "a rejected injection clears the integral");
+}
+
 }  // namespace
 
 void TestChangingBusModulation() {
@@ -670,4 +741,5 @@ int main() {
   TestCascadeVoltageAntiWindup();
   TestCascadeIgnoresUnrelatedVoltageLimit();
   TestInvalidInputs();
+  TestVoltageInjection();
 }

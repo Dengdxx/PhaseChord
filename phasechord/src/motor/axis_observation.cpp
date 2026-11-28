@@ -36,7 +36,7 @@ bool FormatAxisInfoReply(const AxisInfo& info, char* reply,
       "\"defer_position_outer\":%s,\"cache_modulation\":%s,"
       "\"cordic_blocking_read\":%s,\"cordic_precision_cycles\":%lu,"
       "\"control_profile\":%s,\"encoder_async\":%s,\"ready_pwm\":1,"
-      "\"can_isotp\":1,\"open_loop\":1,\"uart_stream\":1}\n",
+      "\"can_isotp\":1,\"open_loop\":1,\"uart_stream\":1,\"tone\":1}\n",
       static_cast<unsigned long>(info.device_id),
       static_cast<unsigned long>(info.sysclk_hz),
       static_cast<unsigned long>(info.tick_hz),

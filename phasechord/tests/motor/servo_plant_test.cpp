@@ -108,6 +108,17 @@ class MotorFixture {
     assert(axis_.Request({kind, value}, sample_));
   }
 
+  void Tone(float hz, float volts, uint32_t ms) {
+    AxisRequest tone{AxisRequestKind::kTone};
+    tone.tone_hz = hz;
+    tone.tone_v = volts;
+    tone.duration_ms = ms;
+    assert(axis_.Request(tone, sample_));
+  }
+  float ToneRippleA(float hz, float volts) const {
+    return axis_.ToneRippleA(hz, volts);
+  }
+
   void Start(AxisRequestKind kind) {
     Request(kind);
     Tick();
@@ -230,6 +241,34 @@ double SmallCurrentResponse(bool resistance_feedforward) {
   assert(peak_current < 0.45);
   assert(drive.status().state == AxisState::kCurrent);
   return startup_error;
+}
+
+void ToneRipple() {
+  // 堵转、零 Iq 目标下注入 1 kHz 单音，
+  // 模型里的电流纹波与受理时给出的估计值相符。
+  // 电流环带宽 160 Hz，远低于音频，纹波应接近开环 RL 估计而不是被抵消。
+  MotorFixture drive(MotorConfig(), true);
+  drive.Start(AxisRequestKind::kStartCurrent);
+  constexpr float hz = 1000.0f, volts = 0.5f;
+  const double estimate = drive.ToneRippleA(hz, volts);
+  drive.Tone(hz, volts, 100);
+  double peak = 0.0;
+  for (unsigned step = 0; step < 1600; ++step) {
+    drive.Tick();
+    assert(drive.status().tone_active);
+    if (step >= 200) {
+      peak = std::max(peak, std::abs(drive.iq_a()));
+    }
+  }
+  // 估计不是上界：一拍半的环路延时让 160 Hz 的环在 1 kHz 处把纹波放大约 7%，
+  // 模型实测比估计高约 4%。受理时只用一半过流余量正是为了盖住这部分。
+  assert(peak > 0.85 * estimate && peak < 1.15 * estimate);
+  for (unsigned step = 0; step < 600; ++step) {
+    drive.Tick();
+  }
+  assert(!drive.status().tone_active);
+  assert(std::abs(drive.iq_a()) < 0.01);
+  assert(drive.status().state == AxisState::kCurrent);
 }
 
 double RoundTrip(bool inertia_feedforward) {
@@ -432,6 +471,8 @@ int main(int argc, char** argv) {
   const double current_error_with_feedforward = SmallCurrentResponse(true);
   // 电阻前馈应把启动电流误差降到无前馈的 85% 以下。
   assert(current_error_with_feedforward < current_error_without_feedforward * 0.85);
+
+  ToneRipple();
 
   const double position_error_without_feedforward = RoundTrip(false);
   const double position_error_with_feedforward = RoundTrip(true);

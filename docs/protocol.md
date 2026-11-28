@@ -6,7 +6,7 @@
 
 USART1 使用 921600 baud、8N1（启用 8 字节硬件 FIFO）。命令为一行可打印 ASCII，最多 127 个字符，以 CR 或 LF 结束。命令区分大小写，参数用空格分隔。每条命令返回一行 JSON，`ok` 表示命令是否被接受。普通命令应答期间等待回复后再发下一条命令；开启 `stream on` 后，固件在前台空闲时连续推送 `$` 开头的精简遥测帧。[串口收发](../phasechord/src/communication/console.c)、[命令解析](../phasechord/src/communication/command.c)
 
-工作台的 `--cli command` 屏蔽启动、运动、直接 PWM、带电校准和故障注入。台架带电动作通过带超时和停机流程的试验命令执行。[校准](calibration.md)、[电流阶跃](developer-workflow.md)、[实板验证](hardware-validation.md)
+工作台的 `--cli command` 屏蔽启动、运动、直接 PWM、带电校准、故障注入和音频注入。台架带电动作通过带超时和停机流程的试验命令执行。[校准](calibration.md)、[电流阶跃](developer-workflow.md)、[实板验证](hardware-validation.md)
 
 下表的尖括号内是命令参数。
 
@@ -14,7 +14,7 @@ USART1 使用 921600 baud、8N1（启用 8 字节硬件 FIFO）。命令为一�
 | --- | --- |
 | `help`、`info`、`status` | 查看命令、固件信息或运行状态，含锁存的首个故障现场。 |
 | `timing status`、`timing reset` | 只读查询诊断分段 DWT 最大值，或在 IDLE、关桥且未 armed 时清零统计。关闭分段计时的构建查询返回 `enabled=false`，复位返回 `timing_disabled`。详见[计时口径](fast-loop-experiments.md#分段计时)。 |
-| `ready <动作>` | 查询 `open_loop`、`current`、`position`、`r`、`l`、`commutation`、`encoder` 或 `cogging` 的就绪状态，返回 `ready` 和首个阻塞原因 `reason`。闭环与校准动作自协议 v3 起支持；`info.ready_pwm` 为 `1` 时还支持 `ready pwm`；`info.open_loop` 为 `1` 时支持 `ready open_loop`（不要求编码器及 R/L/换相标定，仅要求停机空闲、电压模式采样与门极故障正常）。 |
+| `ready <动作>` | 查询 `open_loop`、`current`、`position`、`r`、`l`、`commutation`、`encoder` 或 `cogging` 的就绪状态，返回 `ready` 和首个阻塞原因 `reason`。闭环与校准动作自协议 v3 起支持；`info.ready_pwm` 为 `1` 时还支持 `ready pwm`；`info.open_loop` 为 `1` 时支持 `ready open_loop`（不要求编码器及 R/L/换相标定，仅要求停机空闲、电压模式采样与门极故障正常）；`info.tone` 为 `1` 时还支持 `ready tone`。 |
 | `zero` | 在 IDLE 且实际零电流时启动三相零偏采集。每相取 128 个连续有效点，C 相在无无效样本时约需 128 ms。 |
 | `gain <相> <增益>` | 写入带符号的增益，单位为 A/count。相名为 `a`、`b` 或 `c`。 |
 | `get <键>`、`set <键> <值>` | 读取或更新标量。写入限 IDLE，成功后应用到 RAM。见[参数键和单位](config-format.md#标量顺序与单位)。 |
@@ -32,11 +32,12 @@ USART1 使用 921600 baud、8N1（启用 8 字节硬件 FIFO）。命令为一�
 | `pwm <A占空比> <B占空比> <C占空比> <毫秒>` | 直接 PWM 测试。占空比取 `min_duty` 至 `1 - min_duty`，时长为 1 至 10000 ms 的整数，到期自动关桥。 |
 | `cal <动作>`、`cal status` | 启动有时限的带电校准，或读取最近一次 R 的低、高两档窗口与本轮 R/L 测量阶段的运动诊断。标定动作见[单轴校准](calibration.md#执行单项校准)。 |
 | `inject <故障>` | 输出运行时注入一次缺采样（`adc`）、缺编码器读数（`spi`）、计算超期（`overrun`）或软件 break（`break`）。 |
+| `tone <通道> <赫兹> <伏特> <毫秒>`、`tone play <序列> <伏特>`、`tone stop` | 沿 q 轴叠加定时长正弦电压，让电机发声；空闲时会开桥。`tone play` 播放内置提示音，`tone stop` 让全部通道提前释放。见[音频注入](#音频注入)。 |
 | `table <表名> <索引>` | 读取 `encoder` 或 `cogging` 表中 0 至 255 号量化节点及尺度。 |
 | `telemetry <status\|on\|off>` | 查询或开关 CAN `100 ms` 周期状态广播（`0x280 + node`，上电默认关闭；`status.can_telemetry` 同步报告当前状态）。 |
 | `stream <status\|on [Hz]\|off>` | 查询或开关 USART1 前台精简遥测推流（`on` 默认 200 Hz，范围 1 至 500 整数 Hz），开启后在前台空闲时推送 66 字节 `$` 帧，不占用快环中断。 |
 
-UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、运动和力矩设定，以及心跳，会刷新时限。查询状态期间时限照常递减。校准和直接 PWM 测试分别使用校准总时限和指定时长。校零或校准结果应用完成后，轴才接受下一次启动。[轴请求实现](../phasechord/src/motor/axis.cpp)、[轴状态机](../phasechord/src/motor/axis_controller.cpp)
+UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、运动和力矩设定，以及心跳，会刷新时限。查询状态期间时限照常递减。`tone` 和 `tone stop` 不刷新时限，播放期间仍须按时发送心跳。校准和直接 PWM 测试分别使用校准总时限和指定时长。校零或校准结果应用完成后，轴才接受下一次启动。[轴请求实现](../phasechord/src/motor/axis.cpp)、[轴状态机](../phasechord/src/motor/axis_controller.cpp)
 
 ### 固件信息与就绪
 
@@ -49,6 +50,7 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 | `ready_pwm` | 数值 `1` 表示支持 PWM 就绪查询。不能仅凭 `fw=4` 假定该能力存在。 |
 | `open_loop` | 数值 `1` 表示支持连续开环模式（`ready open_loop`、`start open_loop`、`open_loop` 及 `status.state = "open_loop"`）。 |
 | `uart_stream` | 数值 `1` 表示支持串口开关式精简遥测推流（`stream status\|on [Hz]\|off`）。 |
+| `tone` | 数值 `1` 表示支持 `tone` 各命令、`ready tone`、`status.tone` 字段、`tone` 轴状态和 CAN 操作码 12。 |
 | `trace_stream`、`trace_adc` | 当前均为 `0`，不支持串口实时录波及 ADC 扩展。旧固件返回 `1` 时才适用下文的历史录波协议。 |
 | `pwm_latch_mode` | `same_valley` 或 `next_peak`，表示本构建的 CCR 锁存边沿。 |
 | `pwm_latch_offset_ticks`、`pwm_cutoff_offset_ticks` | 采样捕获到锁存、提交截止点的 TIM2 ticks；未成功配置时为 0。 |
@@ -62,6 +64,31 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 
 就绪查询不会清故障、启动轴或刷新远程闭环时限。`ready=true` 不等于具体命令参数合法，也不代表供电、接线、采样增益、机械条件或保护已经实板验收；带电动作仍须具备相应台架条件与证据。[实板验证边界](hardware-validation.md)
 
+### 音频注入
+
+`tone` 把正弦电压加到电流环的 q 轴电压前馈上，电机绕组和转子充当扬声器。音频电压与其他前馈一起经过电压圆限幅和积分回算，限压时不会让电流环积分饱和。共 4 个通道（0 至 3），各自计时，输出求和。对正在发声的通道再发 `tone` 会改写它，相位和包络保持连续。起音和释放各约 2 ms。[发生器](../phasechord/src/motor/tone.hpp)、[受理条件](../phasechord/src/motor/axis_controller.cpp)
+
+电流模式和位置模式下，音频叠加在正常控制上。轴空闲时收到 `tone`，固件按 `start current` 的全部前提开桥，进入 `tone` 状态，以 Iq = 0 的电流环发声，不加齿槽补偿；最后一个通道释放完后自动关桥回到空闲。`tone` 状态不接受 `iq`、`move` 等运动命令，也不受远程命令时限约束，时长上限 10 s 就是它的时限。`ready tone` 查询状态和空闲发声的开桥前提，不检查通道、频率、幅值和时长。
+
+参数依次为通道、频率（Hz）、q 轴电压幅值（V）和时长（ms），通道和时长须为整数。固件按下表顺序检查，拒绝时 `error` 和 `reason` 给出首个不满足的条件。限值全部由已装载的配置推导。
+
+| 条件 | 拒绝原因 |
+| --- | --- |
+| 轴处于电流模式、位置模式或 `tone` 状态，或空闲且满足电流模式的启动前提 | 非空闲时为 `tone_state`；空闲时为 `ready current` 的阻塞原因 |
+| 通道为 0 至 3 | `tone_channel` |
+| 频率在 100 Hz 至 `pwm_hz / 4` 之间 | `tone_frequency` |
+| 时长为 1 至 10000 ms | `tone_duration` |
+| 电压大于 0，且各通道幅值之和不超过可用相电压幅值的 25% | `tone_voltage` |
+| 各通道电流纹波估计之和不超过 `(trip_current_a − current_limit_a) / 2` | `tone_current` |
+
+求和时，被改写的通道取新旧幅值的较大者，其余通道取各自当前的幅值。可用相电压幅值为 `((1 − 2·min_duty)·bus_voltage_v − 2·deadtime_comp_v) / √3`。12 V 母线、默认 `min_duty` 0.15、未启用死区补偿时约为 4.85 V，全部通道合计上限约 1.21 V。
+
+受理后应答 `{"ok":true,"tone":{"channel":0,"hz":1000,"v":0.5,"ms":200,"ripple_a":0.0789}}`。`ripple_a` 是本通道按开环 RL 模型算出的电流纹波幅值 `V / √(R² + (2πfL)²)`，单位 A。它是估计值，不是上界：闭环模型中，环路延时让 1 kHz 的纹波比估计高约 4%，受理时只用一半过流余量来覆盖这类偏差。实际纹波须按[实板验证](hardware-validation.md#音频注入)测量。
+
+`tone play <序列> <伏特>` 在通道 0 上依次播放内置序列 `startup`、`done` 或 `alert`，每个音用同一电压。前台按时间逐个提交音符，每个音都按上表受理；未知序列返回 `tone_melody`，首个音被拒时返回它的拒绝原因。音符之间不关桥。新的 `tone`、`tone stop`，以及让音提前静音的 `stop` 或故障，都会结束序列。固件不会自行播放提示音。[序列](../phasechord/src/motor/tone_sequence.hpp)
+
+闭环中 `stop`、急停、故障和远程命令超时都会立即静音，不走释放；`tone` 状态下 `stop` 立即关桥。`tone stop` 走释放，`tone` 状态下释放完再关桥。低于 `current_bandwidth_hz` 的音会被电流环抵消一部分，音量下降。20 kHz 下占空比每格约为母线电压的 1/4250，12 V 时约 3 mV，幅值接近这个量级的音会被量化掉。
+
 ### 状态字段
 
 | 字段 | 含义 |
@@ -74,7 +101,9 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 | `voltage_limited`、`current_limited` | 电压和电流限幅标志。 |
 | `fault`、`board_fault` | 轴和板层各自的故障码，见下文故障码表。 |
 | `fault_cycle`、`fault_tick`、`fault_ia`、`fault_ib`、`fault_encoder` | 轴首次锁存故障所用样本的拍号、TIM2 计数、A/B 相电流与编码器原始码。在 `fault` 非零时作为当前锁存现场解释。 |
-| `state` | 轴状态字符串：`"idle"`、`"current"`、`"position"`、`"calibration"`、`"fault"`、`"pwm_test"`、`"stopping"` 或 `"open_loop"`（对应 `AxisState` 枚举值 `7`）。开环态保留 A/B 电流采样检测、硬件 break、软件过流跳闸、远程超时看门狗以及编码器有效时的超速保护；不因无编码器而阻断输出。 |
+| `state` | 轴状态字符串：`"idle"`、`"current"`、`"position"`、`"calibration"`、`"fault"`、`"pwm_test"`、`"stopping"` 或 `"open_loop"`（枚举值 `7`）、`"tone"`（枚举值 `9`）。开环态保留 A/B 电流采样检测、硬件 break、软件过流跳闸、远程超时看门狗以及编码器有效时的超速保护；不因无编码器而阻断输出。 |
+| `tone` | `1` 表示任一通道正在发声或释放。 |
+| `vq` | 送入逆 Park 的 q 轴电压，播放时包含音频分量。 |
 
 字段和枚举定义见[串口应答实现](../phasechord/src/motor/axis.cpp)、[轴状态与故障](../phasechord/src/motor/axis_controller.hpp)和[板层采样与故障](../phasechord/src/board/g431_io.h)。
 
@@ -167,7 +196,7 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 
 | 方向 | 标准 ID | 字节 0–3 | 字节 4–7 |
 | --- | --- | --- | --- |
-| 主机到板卡 | `0x200 + node` | 操作码、`0`、`0`、`0` | 有限的 IEEE 754 小端 `float32` 参数。无参数时填零。 |
+| 主机到板卡 | `0x200 + node` | 操作码、`0`、`0`、`0`；操作码 12 例外，见下文 | 有限的 IEEE 754 小端 `float32` 参数。无参数时填零。 |
 | 板卡到主机 | `0x280 + node` | 轴状态、轴故障、请求操作码、是否接受（`0` 或 `1`） | 当前测得的 Iq，小端 `float32`，单位为 A。 |
 
 | 操作码 | 动作 | 操作码 | 动作 |
@@ -178,6 +207,9 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 | 3 | Iq（A） | 9 | 速度（圈/s） |
 | 4 | 相对位置（圈） | 10 | 将当前位置设为已知参考（圈） |
 | 5 | 启动电流模式 | 11 | 外部前馈力矩（N·m） |
+| 12 | 音频注入（Hz） | | |
+
+操作码 12 的字节 1 至 3 依次为通道、幅值和时长，float32 为频率。幅值每格 10 mV，时长每格 10 ms，最长 2.55 s；幅值为 0 表示停止全部通道，此时其余字段忽略。受理条件与串口 `tone` 相同，回执只有接受位，不带拒绝原因和纹波估计。它不刷新远程命令时限。轴状态字节的 `9` 表示 `tone` 状态；保留 `7` 的开环状态和 `8` 的阻抗状态编号。
 
 帧通过格式检查后，固件尝试发送命令应答。周期状态广播默认关闭；经 `telemetry on` 开启后（`status.can_telemetry` 为 `1`），无 ISO-TP 待发且未等待重配时约每 `100 ms` 另发一帧周期状态，断电/重启后恢复为关闭。周期状态和成功的状态查询应答的操作码均为 `0`，接受位均为 `1`。显式发往 `0x200 + node` 的实时命令回执始终开启。轴状态和故障字段分别使用 `AxisState` 和 `AxisFault` 的数值。发送 FIFO 满时丢弃待发送帧并累计错误。[帧解析](../phasechord/src/communication/can_protocol.c)、[总线收发](../phasechord/src/communication/can.c)、[轴状态枚举](../phasechord/src/motor/axis_controller.hpp)
 

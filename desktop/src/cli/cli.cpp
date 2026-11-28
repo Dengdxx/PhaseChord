@@ -726,7 +726,7 @@ int runCli(QStringList args, Console& console) {
       const auto words = line.simplified().split(' ');
       if (words != QStringList{"cal", "status"} &&
           QStringList{"start", "iq", "move", "velocity", "torque_ff", "pwm",
-                      "cal", "inject"}
+                      "cal", "inject", "tone"}
               .contains(words.first().toLower())) {
         fail("Use a bounded run or trial for powered operations");
       }
