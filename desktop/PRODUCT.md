@@ -4,7 +4,7 @@
 
 ## 平台与使用场景
 
-PhaseChord 是使用 C++、Qt Widgets 和 Qwt 的桌面工作台。台架调试人员通过 USB 串口检查 STM32G431 单轴驱动板，也可以用模拟设备和模型录波离线练习。
+PhaseChord 是使用 C++、Qt Widgets 和 Qwt 的桌面工作台。台架调试人员通过 USB 串口或 500 kbit/s 经典 CAN（实时控制帧与 ISO-TP 管理通道）检查和调试 STM32G431 单轴驱动板，也可以用模拟设备和模型录波离线练习。
 
 ## 核心任务
 
@@ -23,6 +23,6 @@ GUI RAM 编辑只允许台架/校准十键（母线、限流、跳闸、极对�
 
 `save` 是独立确认的任务，保存整份 RAM，不仅是白名单键；要求关桥，保留完整快照，人工重启后另行全量读回。收到 save 成功不等于已跨重启验证。取消已确认关桥与输出未知分开；未知时独立断电，新连接只读核对并人工选择继续，禁止自动清除、重发、续跑或保存。[会话与证据契约](../docs/test-task-format.md)
 
-诊断会话与调试任务轮流独占串口。使用 CLI 或其他串口程序前，先在 GUI 断开连接。[页面与串口调度](src/main.cpp)、[实时会话](src/device/serial_session.cpp)、[任务引导页](src/hardware_guide/hardware_guide_page.cpp)、[共用执行器](src/hardware_guide/task_execution.cpp)、[CLI 配置应用](src/cli/config.cpp)
+诊断会话与调试任务轮流独占当前选择的真实串口或 CAN 通道（`P6`、`can-load`、`can-watchdog` 在 CAN 连接模式下共用底层复用的实时与管理通道）。使用 CLI 或其他收发程序前，先在 GUI 断开连接。[页面与链路调度](src/main.cpp)、[实时会话](src/device/serial_session.cpp)、[CAN 传输层](src/device/can_transport.cpp)、[任务引导页](src/hardware_guide/hardware_guide_page.cpp)、[共用执行器](src/hardware_guide/task_execution.cpp)、[CLI 配置应用](src/cli/config.cpp)
 
 操作步骤见[工作台说明](README.md)。

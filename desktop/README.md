@@ -70,9 +70,9 @@
 
 ## 检查设备和动作就绪状态
 
-1. 在 **设备调试** 将 **数据来源** 设为 **真实串口**，选择 CH343P 对应端口并点击 **连接**。若没有列出端口，核对供电、USB 数据线及驱动，再点 **重扫端口**。
+1. 在 **设备调试** 选择 **数据来源**：连接串口时选 **真实串口**，选择 CH343P 对应端口并点击 **连接**（可点 **重扫端口** 刷新）；连接 CAN 时选 **真实 CAN**，选择 QtSerialBus 后端插件（默认优先 `peakcan`）、输入或选择通道并设置节点号（默认 `1`，范围 `1..127`，位率 `500 kbit/s`），再点击 **连接**（可点 **重扫通道** 刷新）。
 2. 连接后，状态栏显示本轮板卡身份、固件、输出及故障状态。点击 **只读刷新** 重新查询。打开 **状态详情** 查看七项动作的就绪结果、首个阻塞原因和采样状态，展开 **协议与原始数据** 可核对 `info`、`status` 和 `ready` 应答。旧固件若拒绝就绪查询，对应动作显示 **不支持**。
-3. 要备份当前配置，在设备空闲关桥时选择 **读取 RAM 参数** 或 **导出 RAM 备份…**。导出会重新核对板卡 UID 并读取 RAM。模拟快照带有模拟来源标识。使用 CLI 或其他串口程序前，先在工作台断开真实串口。[接线与串口设置](../docs/bringup.md)
+3. 要备份当前配置，在设备空闲关桥时选择 **读取 RAM 参数** 或 **导出 RAM 备份…**。导出会重新核对板卡 UID 并读取 RAM；实时示波与旧版 `64` 点板上录波读取仅适用于串口来源。模拟快照带有模拟来源标识。使用 CLI 或其他收发程序前，先在工作台断开当前真实连接。[接线与串口设置](../docs/bringup.md)
 
 <a id="跟随调试向导"></a>
 
@@ -161,13 +161,13 @@ CPU 绘制时，一段连续时域折线的可见样点数须同时达到 16,384
 
 带 `--screenshot` 的命令将模型波形页保存到 `waveform.png` 后退出。要打开自己的录波，使用 `--trace PATH` 或 `--baseline PATH`，需要对照时再加 `--candidate PATH`。路径可以是 CSV 或试验目录。`--wave` 是 `--gui wave` 的简写。`--gui guide` 是 **设备调试** 页的兼容入口。
 
-`--cli` 必须是首个参数，单独使用会列出子命令。示例中的 `--dry-run` 会打印测阻试验的参数和 `No transport opened.`，不会连接设备。
+`--cli` 必须是首个参数，单独使用会列出子命令。示例中的 `--dry-run` 会打印测阻试验的参数和 `No transport opened.`，不会连接设备。各实机子命令（`doctor`、`command`、`config backup/diff/restore/swap`、`run`、`trial`、`capture`）除 `--port <串口>` 外，也可改用 `--can-interface <后端> --can-channel <通道> [--can-node <1..127>]`（`--can-node` 默认为 `1`）；在 CAN 模式下运行 `run P6`、`trial can-load` 或 `trial can-watchdog` 时共用同一 CAN 通道复用实时与 ISO-TP 管理帧。
 
 | 任务 | 子命令 | 用法 |
 | --- | --- | --- |
-| 查找串口，读取设备和动作状态 | `ports`、`doctor` | [换机与试验流程](../docs/developer-workflow.md) |
+| 查找串口或 CAN 通道，读取设备和动作状态 | `ports`、`can-channels`、`doctor` | [换机与试验流程](../docs/developer-workflow.md) |
 | 备份、比较、恢复或为换机准备配置 | `config backup`、`config diff`、`config restore`、`config swap` | [换机与试验流程](../docs/developer-workflow.md) |
-| 发送单条 UART 命令 | `command` | [连接板卡并查询固件](../docs/bringup.md#查询设备状态) |
+| 发送单条 ASCII 管理命令（串口或 CAN ISO-TP） | `command` | [连接板卡并查询固件](../docs/bringup.md#查询设备状态) |
 | 执行单项校准或 Iq 阶跃 | `trial cal`、`trial iq-step` | [换机与试验流程](../docs/developer-workflow.md) |
 | 管理任务会话、计划、记录、单项执行与恢复 | `task` | [任务和证据格式](../docs/test-task-format.md) |
 | 查看或执行兼容台架阶段 | `list`、`run` | [准备并运行阶段](../docs/hardware-validation.md#准备并运行阶段) |

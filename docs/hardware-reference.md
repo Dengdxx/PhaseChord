@@ -27,7 +27,7 @@ COMP1 与 DAC3_CH1 检查 A 相，COMP3 与 DAC1_CH1 检查 B 相。A/B 的零�
 | SPI1 | 主机、Mode 3、16 位、MSB first、软件片选，时钟为 170 MHz/16=10.625 MHz。预取使用两路半字 DMA，启动预热及校准由同步路径读写 SPI 寄存器。 |
 | TIM7、DMA1 CH1/CH2、PendSV | 异步构建专用。TIM7 单脉冲安排 CS 间隔，并经 `TIM7_UP` 触发 DMA1 CH2 向 SPI1 写命令。DMA1 CH1 由 `SPI1_RX` 请求收取数据。DMA 的收发缓冲位于普通 SRAM。PendSV 从 ADC 中断退出后启动预取。 |
 | USART1、USART3 | 115200 baud、8N1。USART1 使用中断接收和 DMA1 Channel5 发送，生成代码保留接收 DMA 初始化。USART3 引到下载口。 |
-| FDCAN1 | 25 MHz HSE、经典 CAN 普通模式、500 kbit/s。Prescaler=1、Seg1=39、Seg2=10、SJW=10，采样点为 80%。[CAN 帧格式](protocol.md#can-协议) |
+| FDCAN1 | 25 MHz HSE、经典 CAN 普通模式、500 kbit/s（启用自动重传）。Prescaler=1、Seg1=39、Seg2=10、SJW=10，采样点为 80%。配置 2 组标准滤波器：Filter 0 将 `0x200 + node` 实时帧路由至 `RX_FIFO0`，Filter 1 将 `0x300 + node` ISO-TP 管理帧路由至 `RX_FIFO1`。[CAN 帧格式](protocol.md#can-协议) |
 | CORDIC | COSINE，6 个计算周期，scale 0，Q1.31，一次写入并按 cos、sin 顺序读取两次。 |
 
 ## 采样与 PWM 时序
@@ -89,7 +89,7 @@ TIM1 CH1、CH2、CH3 分别对应逻辑 A、B、C，相应的原理图电机端�
 | 应用 Flash | 从 `0x08000000` 起 124 KiB。 |
 | 配置页 | 第 62 页 `0x0801F000`、第 63 页 `0x0801F800`，各 2 KiB。见[配置记录格式](config-format.md#flash-记录布局)。 |
 
-命令处理和 Flash 双页编解码的静态调用栈超过 4 KiB，链接脚本为运行和中断预留 6 KiB 栈。快环和校准使用静态内存，实时录波只保留一条待发样本，历史由工作台缓存。链接器报告的 RAM 用量包含最小堆和栈预留，运行时栈水位需实板测量。见[链接脚本](../phasechord/STM32G431xx_FLASH.ld)。
+命令处理和 Flash 双页编解码的静态调用栈超过 4 KiB，链接脚本为运行和中断预留 6 KiB 栈。快环和校准使用静态内存，串口与 CAN ISO-TP 管理通道在前台轮询下共用同一块 `1536` 字节静态 JSON 应答缓存（`ReplyBuffer`），实时录波只保留一条待发样本，历史由工作台缓存。链接器报告的 RAM 用量包含最小堆和栈预留，运行时栈水位需实板测量。见[链接脚本](../phasechord/STM32G431xx_FLASH.ld)。
 
 STArmClang 与 ATfE 共用 [Reset_Handler](../phasechord/startup_stm32g431xx.s)：初始化系统，复制 `.data`、`.RamFunc` 和 `.tdata`，清零 `.tbss` 与 `.bss`，以 `_set_tls(__tls_base)` 设置 Picolibc 的单线程 TLS，再调用 `__libc_init_array` 和 `main`。`errno` 依赖 TLS，不能仅调用构造函数初始化并假定运行库已建立线程指针。两套工具链均用 `-nostartfiles`，不再加入默认启动对象。
 

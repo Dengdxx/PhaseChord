@@ -1,6 +1,6 @@
 # UART 和 CAN 协议
 
-当前固件的 `info` 应答包含 `"fw": 4`、`"trace_stream": 0` 和 `"trace_adc": 0`。`fw` 是协议号，不是固件构建版本；能力须按对应字段判断。串口支持命令应答、状态查询和配置传输，经典 CAN 用于轴控制和状态反馈。采样中断不再生成录波样本，固件不主动推送串口波形；电流环波形使用外部示波器测量。[连接板卡并查询固件](bringup.md)
+当前固件的 `info` 应答包含 `"fw": 4`、`"trace_stream": 0`、`"trace_adc": 0` 和 `"can_isotp": 1`。`fw` 是协议号，不是固件构建版本；能力须按对应字段判断。串口与 CAN ISO-TP 管理通道均支持命令应答、状态查询和配置传输，经典 CAN 实时帧用于轴控制和状态反馈。采样中断不再生成录波样本，固件不主动推送串口波形；电流环波形使用外部示波器测量。[连接板卡并查询固件](bringup.md)
 
 ## 串口命令
 
@@ -128,3 +128,17 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 帧通过格式检查后，固件尝试发送命令应答，并约每 100 ms 另发一帧周期状态。周期状态和成功的状态查询应答的操作码均为 `0`，接受位均为 `1`。轴状态和故障字段分别使用 `AxisState` 和 `AxisFault` 的数值。发送 FIFO 满时丢弃待发送帧并累计错误。[帧解析](../phasechord/src/communication/can_protocol.c)、[总线收发](../phasechord/src/communication/can.c)、[轴状态枚举](../phasechord/src/motor/axis_controller.hpp)
 
 发生 Bus-Off 后，固件每隔约 100 ms 尝试重新同步。若轴已因远程超时锁存，恢复通信后仍需显式清故障和启动。验证 CAN 负载、错误恢复和超时关桥的方法见[硬件验证](hardware-validation.md)。
+
+### CAN 管理通道（ISO-TP）
+
+经典 CAN 在同一总线上另设标准 ISO 15765-2（ISO-TP，Normal Addressing，8 字节标准帧，不足部分填 `0x00`）管理通道，承载与串口相同的 ASCII 命令与 JSON 应答。实时控制通道优先使用 `RX_FIFO0`（Filter 0 仅收 `0x200 + node`），管理通道使用 `RX_FIFO1`（Filter 1 仅收 `0x300 + node`），前台每次轮询先排空实时帧。
+
+| 方向 | 标准 ID | 流控 / 容量约束 |
+| --- | --- | --- |
+| 主机到板卡 | `0x300 + node` | 单条 ASCII 命令不含换行，最长 127 字节；板卡接收配置 `BS = 2`、`STmin = 0 ms`，`N_Cr` 超时 `250 ms`。 |
+| 板卡到主机 | `0x380 + node` | 返回单条不含换行的 JSON 应答（缓存上限 `1536` 字节），支持 `SF` 及多帧 `FF/CF` 传输，`N_Bs` 流控超时 `250 ms`。 |
+
+- **互斥应答缓存**：串口与 CAN 管理通道共用同一块静态 `1536` 字节 JSON 应答缓存（`ReplyBuffer`）。串口正在发送应答时，收齐的 CAN 命令延后分派；CAN 命令执行或 ISO-TP 多帧应答发送期间，延后串口待处理命令与错误报告。
+- **错误与溢出应答**：ISO-TP 接收到的命令行语法无效、非可打印 ASCII 或为空时返回 `{"ok":false,"error":"invalid command"}`；单条应答超过 `1536` 字节时返回 `{"ok":false,"error":"reply overflow"}`。
+- **延迟切换节点地址**：通过 CAN 修改 `can_node_id` 时，固件先发送完当前节点下的配置应答并等待发送 FIFO 排空（或最长 `100 ms` 保护等待），随后再把 Filter 0/1 切换为新 `can_node_id`。
+- **能力探测**：固件在 `info` 中返回 `"can_isotp": 1` 表示支持该管理通道。`FDCAN1` 启用自动重传并配置 2 组标准滤波器；发生 Bus-Off 时会同步复位 CAN ISO-TP 收发状态。
