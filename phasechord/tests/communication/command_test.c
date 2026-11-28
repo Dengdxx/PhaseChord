@@ -18,9 +18,11 @@ int main(void) {
   assert(Command_Parse("torque_ff nan").kind == COMMAND_INVALID);
   assert(Command_Parse("torque_ff -0.1").kind == COMMAND_FEEDFORWARD);
   assert(Command_Parse("motion").kind == COMMAND_MOTION);
-  assert(Command_Parse("trace stop").kind == COMMAND_TRACE_STOP);
-  const Command trace = Command_Parse("trace arm 400");
-  assert(trace.kind == COMMAND_TRACE && strcmp(trace.name, "arm") == 0 && trace.values[0] == 400.0f);
+  assert(Command_Parse("trace arm 400").kind == COMMAND_INVALID);
+  assert(Command_Parse("trace start 400").kind == COMMAND_INVALID);
+  assert(Command_Parse("trace start_adc 400").kind == COMMAND_INVALID);
+  assert(Command_Parse("trace stop").kind == COMMAND_INVALID);
+  assert(Command_Parse("trace get 0").kind == COMMAND_INVALID);
   const Command ready = Command_Parse("ready commutation");
   assert(ready.kind == COMMAND_READY && strcmp(ready.name, "commutation") == 0);
   Command c = Command_Parse("gain c -0.0081");

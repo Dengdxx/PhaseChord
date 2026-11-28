@@ -171,8 +171,14 @@ ElectricalAngles PositionEstimator::predict(std::uint32_t current_tick, std::uin
         return {};
     }
 
+    // 机械单圈位置、16 位极对数和取模后的零偏把基准电角限制在 [-1,
+    // 65536]，可直接截断整圈。
+    const float base_phase = estimate_.fractional_turns * config_.pole_pairs +
+                             electrical_offset_turns_;
+    const float fraction = base_phase - static_cast<std::int32_t>(base_phase);
+    const float wrapped = fraction < 0.0f ? fraction + 1.0f : fraction + 0.0f;
+    const float phase = wrapped < 1.0f ? wrapped : 0.0f;
     // 对两个时刻分别应用同一传播速度；电流采样可能早于编码器采样，时差可以为负。
-    const float phase = wrap_turns(estimate_.fractional_turns * config_.pole_pairs + electrical_offset_turns_);
     const float electrical_turns_s = propagation_velocity_turns_s_ * config_.pole_pairs;
     const float current_dt = elapsed_seconds(current_tick, estimate_.angle_tick, seconds_per_tick_);
     const float pwm_dt = elapsed_seconds(pwm_tick, estimate_.angle_tick, seconds_per_tick_);

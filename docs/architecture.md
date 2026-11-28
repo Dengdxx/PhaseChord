@@ -18,7 +18,7 @@
 4. `AxisController::Step` 更新位置估计，检查采样和故障，再按 `iq_slew_a_s` 推进电流目标并计算方向性电流限值。`Servo::StepCurrent` 使用采样时刻的角度做 Park 变换，使用 PWM 生效区间中点的角度做逆变换，得到占空比。[位置估计器](position-estimator-source.md)、[伺服模块](servo-source.md)
 5. `G431_IO_OnSample` 请求板层使能、提交 PWM 或关桥。如果板层拒绝使能或提交，轴控制器锁存故障并关桥。TIM2 的截止检查独立于下一次采样，硬件 break 可直接关断 PWM。[`axis.cpp`](../phasechord/src/motor/axis.cpp)、[`g431_io.c`](../phasechord/src/board/g431_io.c)
 
-启用录波时，采样中断在处理完板层输出后发布样本。前台在控制锁内取走样本，解锁后编码，再通过 UART DMA 发送。固件只保留最新的待发样本，使串口发送落后时也能按原周期运行控制环。命令应答优先。[录波实现](../phasechord/src/trace/trace.hpp)、[串口收发](../phasechord/src/communication/console.c)、[实时录波协议](protocol.md#实时录波)
+采样中断保留控制所需的 ADC、编码器反馈、状态更新和保护，不再生成串口录波样本。前台收到 `status` 或 `cal status` 时读取现有状态并应答；固件没有录波缓存、触发、帧编码或主动波形推送。电流波形与保护关断时间由外部示波器测量，低频状态轮询用于核对运行状态、稳态读数和故障统计。[采样钩子](../phasechord/src/motor/axis.cpp)、[串口收发](../phasechord/src/communication/console.c)、[实板验证](hardware-validation.md#p3-电流阶跃限压与停机)
 
 ## 运动参考和限流
 

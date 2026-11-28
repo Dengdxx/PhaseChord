@@ -43,6 +43,7 @@ class SerialSession : public QObject {
   // 停止示波。若有查询在途，则在该应答后优先发停止命令。
   void stopLiveTrace();
   bool supportsLiveTrace() const { return live_trace_supported_; }
+  bool supportsCachedTrace() const { return cached_trace_supported_; }
   bool liveTraceActive() const { return live_trace_active_; }
   // 真实来源取决于端口是否打开；模拟来源始终视为已连接。
   bool connected() const;
@@ -98,6 +99,7 @@ class SerialSession : public QObject {
   // 一轮查询或录波进行中。
   bool busy_ = false;
   bool downloading_trace_ = false;
+  bool cached_trace_supported_ = false;
   bool live_trace_supported_ = false;
   bool live_adc_supported_ = false;
   bool live_trace_active_ = false;

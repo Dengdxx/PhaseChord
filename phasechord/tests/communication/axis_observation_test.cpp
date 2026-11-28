@@ -1,5 +1,5 @@
 /** @file axis_observation_test.cpp
- *  @brief 验证实际前台使用的 ready/info 公开拼装接口、板层阻塞、旧字段及容量。
+ *  @brief 验证前台只读回复的公开拼装接口、标定诊断、旧字段及容量。
  */
 
 #include "motor/axis_observation.hpp"
@@ -90,9 +90,9 @@ void TestInfo() {
   char reply[kConsoleReplyCapacity];
   Check(FormatAxisInfoReply(MaxInfo(), reply, sizeof(reply)));
   const std::string json(reply);
-  // 所有旧字段及 fw 协议号 4 均保持原拼装形式，新增能力为数值 1。
+  // 协议号仍为 4，旧上位机可以显式识别本固件未提供录波能力。
   Check(json.find(
-            "{\"ok\":true,\"fw\":4,\"trace_stream\":1,\"trace_adc\":1,") == 0);
+            "{\"ok\":true,\"fw\":4,\"trace_stream\":0,\"trace_adc\":0,") == 0);
   Check(json.find("\"device_id\":4294967295,\"sysclk_hz\":4294967295,\"tick_"
                   "hz\":4294967295,") != std::string::npos);
   Check(json.find("\"board_uid\":\"ffffffffffffffffffffffff\"") !=
@@ -146,6 +146,56 @@ void TestCapacity() {
                 info ? "info" : "ready", length + 1);
   }
 }
+
+void TestCalibrationStatus() {
+  ResistanceDiagnostics resistance;
+  resistance.low = {0.1f, -0.002f, 0.3f, true};
+  CalibrationMotionDiagnostics motion;
+  motion.samples = 160;
+  motion.first_raw = 16380;
+  motion.last_raw = 5;
+  motion.delta_counts = 9;
+  motion.min_delta_counts = -3;
+  motion.max_delta_counts = 9;
+  motion.last_velocity_turns_s = -0.011f;
+  motion.peak_abs_velocity_turns_s = 0.013f;
+  char full[kConsoleReplyCapacity];
+  Check(FormatCalibrationStatusReply(resistance, motion, full, sizeof(full)));
+  const std::string json(full);
+  Check(json.find("\"low\":{\"valid\":1,\"alpha_a\":0.1,\"beta_a\":-0.002,"
+                  "\"alpha_v\":0.3}") != std::string::npos);
+  Check(
+      json.find(
+          "\"high\":{\"valid\":0,\"alpha_a\":0,\"beta_a\":0,\"alpha_v\":0}") !=
+      std::string::npos);
+  Check(json.find("\"motion\":{\"samples\":160,\"first_raw\":16380,\"last_"
+                  "raw\":5,\"delta_counts\":9,") != std::string::npos);
+  Check(json.find("\"min_delta_counts\":-3,\"max_delta_counts\":9,\"last_"
+                  "velocity_turns_s\":-0.011,") != std::string::npos);
+  Check(json.find("\"peak_abs_velocity_turns_s\":0.013}}\n") !=
+        std::string::npos);
+  resistance.high = {std::numeric_limits<float>::max(),
+                     -std::numeric_limits<float>::max(),
+                     std::numeric_limits<float>::max(), true};
+  motion.samples = std::numeric_limits<std::uint32_t>::max();
+  motion.min_delta_counts = std::numeric_limits<std::int32_t>::min();
+  motion.max_delta_counts = std::numeric_limits<std::int32_t>::max();
+  Check(FormatCalibrationStatusReply(resistance, motion, full, sizeof(full)));
+  const auto length = std::strlen(full);
+  for (std::size_t capacity = 0; capacity <= length + 1; ++capacity) {
+    char guarded[kConsoleReplyCapacity + 2];
+    std::memset(guarded, '#', sizeof(guarded));
+    const bool complete =
+        FormatCalibrationStatusReply(resistance, motion, guarded + 1, capacity);
+    Check(complete == (capacity == length + 1));
+    Check(guarded[0] == '#' && guarded[capacity + 1] == '#');
+    if (complete) {
+      Check(std::strcmp(guarded + 1, full) == 0);
+    } else if (capacity) {
+      Check(guarded[1] == '\0');
+    }
+  }
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -157,6 +207,7 @@ int main(int argc, char** argv) {
     }
     TestInfo();
     TestCapacity();
+    TestCalibrationStatus();
   } else if (!std::strcmp(name, "info")) {
     TestInfo();
   } else if (!std::strcmp(name, "capacity")) {

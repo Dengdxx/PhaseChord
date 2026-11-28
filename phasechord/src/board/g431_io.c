@@ -831,9 +831,9 @@ static void EncoderReady(void)
   __set_PRIMASK(primask);
 }
 
-/* 注入结果 → 捕获时间戳 → 发布 A/B 并确认采样阶段 → C 相诊断 → 编码器 → 快环钩子。
-   优先级 0 的中断可随时关桥；ADC 和编码器各自就绪时在短 PRIMASK 区内复查状态。
-   保留独立的 SRAM 入口，避免链接优化将采样路径内联回 Flash。 */
+/* 注入结果 → 启动编码器首帧 → 捕获与发布 A/B → C 相诊断 → 编码器完成 →
+   快环钩子。 优先级 0 的中断可随时关桥；ADC 和编码器各自就绪时在短 PRIMASK
+   区内复查状态。 保留独立的 SRAM 入口，避免链接优化将采样路径内联回 Flash。 */
 __RAM_FUNC __attribute__((noinline)) bool G431_IO_HandleAdcIrq(void)
 {
   const uint32_t start_cycles = DWT->CYCCNT;
@@ -862,6 +862,11 @@ __RAM_FUNC __attribute__((noinline)) bool G431_IO_HandleAdcIrq(void)
   last_irq_tick = TIM2->CNT;
   snapshot.running = true;
 
+  /* 首帧移位期间处理捕获和 ADC 校验，再发布电流，避免这些记账串行占用提交窗口。
+   */
+  uint32_t encoder_tick = 0;
+  const bool encoder_started = request != G431_INJECT_MISSING_SPI &&
+                               StartEncoderRegister(0x8300, &encoder_tick);
   const uint32_t elapsed = ReadTriggerTick();
   const bool adc_ok = (flags_b & ADC_ISR_JEOS) != 0 &&
                       ((flags_a | flags_b) & ADC_ISR_JQOVF) == 0;
@@ -875,10 +880,6 @@ __RAM_FUNC __attribute__((noinline)) bool G431_IO_HandleAdcIrq(void)
                           G431_CurrentAdcInRange(raw_b, current_adc_range);
   discard_injected = false;
 
-  // 第一帧移位期间发布电流样本，避免 ADC 整理和 SPI 等待串行占用提交窗口。
-  uint32_t encoder_tick = 0;
-  const bool encoder_started = request != G431_INJECT_MISSING_SPI &&
-                               StartEncoderRegister(0x8300, &encoder_tick);
   PublishPhase(G431_PHASE_A, raw_a, pair_valid);
   PublishPhase(G431_PHASE_B, raw_b, pair_valid);
   AdcReady(fresh_pair);

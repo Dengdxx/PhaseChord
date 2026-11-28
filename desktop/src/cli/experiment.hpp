@@ -7,6 +7,7 @@
 #include <memory>
 
 #include "cli.hpp"
+#include "device/trace_support.hpp"
 
 namespace bench {
 // 严格单项已完成输出但缺少采样证据；调用方须安全收尾并保留 pending
@@ -105,12 +106,14 @@ struct Experiment {
   void stop(double timeout);
   // 从反馈有效的 IDLE 进入指定闭环模式并启动 UART 心跳；启动被拒或未确认 PWM 启用时抛异常。
   void start(QString mode);
-  // 根据 info 选择板上缓存或串口实时录波。
-  bool streamsTrace() const { return info["trace_stream"] == 1; }
-  // 等待下一条运动或输出命令触发录波。流式固件协商采样分频，样本保存在主机。
+  // 根据 info 判断无录波、旧版板上缓存或串口实时录波。
+  device::TraceMode traceMode() const { return device::traceMode(info); }
+  bool streamsTrace() const { return traceMode() == device::TraceMode::Stream; }
+  // 等待下一条运动或输出命令触发录波。流式固件协商采样分频，无录波时不发送命令。
   void armTrace(const QString& label, int decimation);
   // 结束流式采集或读取旧固件的 64 点缓存，再记录指标和动作信息。
-  // 调用前须已触发采集，info 须包含 tick_hz。超时或无法计算指标时抛异常。
+  // 支持录波时须先触发采集，info 须包含 tick_hz。超时或无法计算指标时抛异常。
+  // 无录波时记录待补外部示波证据并返回空样本。
   Rows trace(QString label, Row action = {});
   // 在已创建的 path 中写出记录；error 非空或有失败项时返回 1，pass/pending 返回 0。
   // 文件写入失败时抛异常，各文件分别提交，目录可能只留下部分记录。
@@ -129,9 +132,12 @@ void runStage(Experiment& b);
 // 批次不会在此入口自动续跑。调用方须准备传输和台架，并负责异常后的中止。
 // 未就绪时抛出含固件原因与操作提示的异常。
 void runTrial(Experiment& b);
-// 由一次电流阶跃录波计算 10% 至 90% 上升时间、进入容差带的时间（秒）和超调（A）。
-// rows 须非空，按采样顺序提供 tick 和 Iq（A）；hz 须为正，target 为非零带符号目标，tolerance 为绝对容差（A）。
+// 由一次电流阶跃录波计算 10% 至 90%
+// 上升时间、进入容差带的时间（秒）和超调（A）。 无样本时各指标返回 null。否则
+// rows 须按采样顺序提供 tick 和 Iq（A），hz 须为正， target
+// 为非零带符号目标，tolerance 为绝对容差（A）。
 // 以录波首点为时间零点。首点已达到 10% 或未捕获完整上升沿时，上升时间为 null。
-// 末尾连续处于容差带内的样点不足 3 个时，稳定时间为 null。所用字段无效时抛异常。
+// 末尾连续处于容差带内的样点不足 3 个时，稳定时间为
+// null。所用字段无效时抛异常。
 Row stepResponse(const Rows& rows, double target, double tolerance, double hz);
 }  // namespace bench

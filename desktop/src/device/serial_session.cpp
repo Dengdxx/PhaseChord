@@ -4,12 +4,12 @@
 
 #include "serial_session.hpp"
 
-#include "wave/wave_stream.hpp"
-
 #include <QJsonArray>
 #include <QJsonDocument>
-
 #include <cmath>
+
+#include "device/trace_support.hpp"
+#include "wave/wave_stream.hpp"
 
 using namespace Qt::StringLiterals;
 
@@ -117,6 +117,7 @@ void SerialSession::closePort(const QString& message) {
   awaiting_.clear();
   buffer_.clear();
   live_trace_active_ = false;
+  cached_trace_supported_ = false;
   live_trace_supported_ = false;
   live_adc_supported_ = false;
   port_.close();
@@ -149,6 +150,11 @@ void SerialSession::downloadTrace() {
   }
   if (live_trace_supported_) {
     emit traceDownloadFailed(u"当前固件采用实时示波，请打开波形分析开始采集。"_s);
+    return;
+  }
+  if (!cached_trace_supported_) {
+    emit traceDownloadFailed(
+        u"当前固件不提供板上录波。请用外部示波器测量瞬态。"_s);
     return;
   }
   downloading_trace_ = true;
@@ -235,6 +241,10 @@ void SerialSession::traceReply(const QString& action, const QJsonObject& object)
     return;
   }
   if (action == u"info"_s) {
+    if (!cached_trace_supported_) {
+      abortTrace(u"当前固件不提供缓存录波。请用外部示波器测量瞬态。"_s);
+      return;
+    }
     // tick_hz 是板上 TIM2 的计数频率，用于把 tick 还原成时间；缺失时无法建立时间轴。
     trace_tick_hz_ = object.value(u"tick_hz"_s).toDouble();
     if (!std::isfinite(trace_tick_hz_) || trace_tick_hz_ <= 0) {
@@ -339,12 +349,18 @@ void SerialSession::receive(const QByteArray& bytes) {
       awaiting_.clear();
       const auto generation = generation_;
       const auto object = document.object();
-      if (source_ == Source::Serial && action == u"info"_s && !live_trace_supported_ &&
-          object.value(u"trace_stream"_s).toInt() == 1) {
-        live_trace_supported_ = true;
-        live_adc_supported_ = object.value(u"trace_adc"_s).toInt() == 1;
-        // 上次物理断线可能来不及发停止命令，首次识别板卡后清理旧流。
-        pending_.prepend(kLiveStop);
+      if (source_ == Source::Serial && action == u"info"_s &&
+          object.value(u"ok"_s).toBool()) {
+        const auto mode = device::traceMode(object);
+        const bool was_live_supported = live_trace_supported_;
+        cached_trace_supported_ = mode == device::TraceMode::Cached;
+        live_trace_supported_ = mode == device::TraceMode::Stream;
+        live_adc_supported_ =
+            live_trace_supported_ && object.value(u"trace_adc"_s).toInt() == 1;
+        if (live_trace_supported_ && !was_live_supported) {
+          // 上次物理断线可能来不及发停止命令，首次识别流式板卡后清理旧流。
+          pending_.prepend(kLiveStop);
+        }
       }
       if (IsLiveStart(action) || action == kLiveStop) { liveTraceReply(action, object); }
       else if (downloading_trace_) { traceReply(action, object); }

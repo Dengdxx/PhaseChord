@@ -8,16 +8,18 @@
 
 将 CMake 3.22 或更高版本、Ninja 和 STArmClang 加入 `PATH`。CI 使用 STArmClang 21.1.1。Linux 下的工具链安装和构建命令见 [CI 工作流](../.github/workflows/ci.yml)。
 
+上板运行和性能验证使用 Release。Debug 用于断点与故障定位，带电运行前需核对该构建的实际时序余量。
+
 ```powershell
 Push-Location phasechord
-cmake --preset Debug
-cmake --build --preset Debug
 cmake --preset Release
 cmake --build --preset Release
 Pop-Location
 ```
 
-两个预设分别在 `phasechord/build/Debug/` 和 `phasechord/build/Release/` 生成 `phasechord.elf`、`phasechord.map` 和 `compile_commands.json`。Debug 构建还会生成 `.su` 栈用量报告。Release 使用 Full LTO，默认优化级别为 `-Oz`。两种构建的板层采集、轴控制和位置估计使用 `-O2`，Release 的伺服数值模块也使用 `-O2`。[固件构建配置](../phasechord/CMakeLists.txt)、[STArmClang 工具链](../phasechord/cmake/starm-clang.cmake)
+需要调试构建时，将上述预设改为 `Debug`。两个预设分别在 `phasechord/build/Debug/` 和 `phasechord/build/Release/` 生成 `phasechord.elf`、`phasechord.map` 和 `compile_commands.json`。Debug 构建还会生成 `.su` 栈用量报告。Release 使用 Full LTO，默认优化级别为 `-Oz`。两种构建的板层采集、轴控制、位置估计和校准状态机使用 `-O2`，Release 的伺服数值模块也使用 `-O2`。[固件构建配置](../phasechord/CMakeLists.txt)、[STArmClang 工具链](../phasechord/cmake/starm-clang.cmake)
+
+Release 的 LTO 将电角预测与电流 PI 合并到 SRAM 采样钩子，减少浮点寄存器和中间结构的搬运；位置外环保留独立调用边界。修改编译选项后，应从链接图确认快环放置，并在实板核对首次提交、最小截止余量和超期计数。[采样钩子](../phasechord/src/motor/axis.cpp)、[快环调度](../phasechord/src/motor/axis_controller.cpp)
 
 前台 `info.build_revision` 在每次构建时查询当前 Git 提交，不依赖重新执行配置命令；身份未变化时不改写生成头文件。无 Git 元数据的源码包报告 `unknown`，不能拿它作为不同固件版本相同的证据。[身份生成](../phasechord/cmake/build_revision.cmake)
 

@@ -34,25 +34,36 @@ Command Command_Parse(const char *line) {
     memcpy(tokens[count++], token, (size_t)n + 1U);
   }
   if (!count) { return c; }
-  if (count == 2 && !strcmp(tokens[0], "trace") && !strcmp(tokens[1], "stop")) {
-    c.kind = COMMAND_TRACE_STOP;
-    return c;
-  }
   struct Entry { const char *name; CommandKind kind; unsigned names, numbers; };
   /* 命令表：names 为名称参数个数，numbers 为随后的数值参数个数；
    * 个数必须完全相等，缺参或多参都算无效。名称按大小写精确匹配。 */
   static const struct Entry entries[] = {
-    {"help",COMMAND_HELP,0,0}, {"status",COMMAND_STATUS,0,0}, {"info",COMMAND_INFO,0,0},
-    {"zero",COMMAND_ZERO,0,0}, {"stop",COMMAND_STOP,0,0}, {"estop",COMMAND_ESTOP,0,0},
-    {"clear",COMMAND_CLEAR,0,0}, {"ping",COMMAND_PING,0,0}, {"save",COMMAND_SAVE,0,0},
-    {"load",COMMAND_LOAD,0,0}, {"defaults",COMMAND_DEFAULTS,0,0},
-    {"get",COMMAND_GET,1,0}, {"set",COMMAND_SET,1,1}, {"gain",COMMAND_GAIN,1,1},
-    {"start",COMMAND_START,1,0}, {"ready",COMMAND_READY,1,0},
-    {"iq",COMMAND_IQ,0,1}, {"move",COMMAND_MOVE,0,1},
-    {"reference",COMMAND_REFERENCE,0,1}, {"torque_ff",COMMAND_FEEDFORWARD,0,1},
-    {"motion",COMMAND_MOTION,0,0}, {"velocity",COMMAND_VELOCITY,0,1}, {"pwm",COMMAND_PWM,0,4},
-    {"cal",COMMAND_CALIBRATE,1,0}, {"inject",COMMAND_INJECT,1,0},
-    {"trace",COMMAND_TRACE,1,1}, {"table",COMMAND_TABLE,1,1},
+      {"help", COMMAND_HELP, 0, 0},
+      {"status", COMMAND_STATUS, 0, 0},
+      {"info", COMMAND_INFO, 0, 0},
+      {"zero", COMMAND_ZERO, 0, 0},
+      {"stop", COMMAND_STOP, 0, 0},
+      {"estop", COMMAND_ESTOP, 0, 0},
+      {"clear", COMMAND_CLEAR, 0, 0},
+      {"ping", COMMAND_PING, 0, 0},
+      {"save", COMMAND_SAVE, 0, 0},
+      {"load", COMMAND_LOAD, 0, 0},
+      {"defaults", COMMAND_DEFAULTS, 0, 0},
+      {"get", COMMAND_GET, 1, 0},
+      {"set", COMMAND_SET, 1, 1},
+      {"gain", COMMAND_GAIN, 1, 1},
+      {"start", COMMAND_START, 1, 0},
+      {"ready", COMMAND_READY, 1, 0},
+      {"iq", COMMAND_IQ, 0, 1},
+      {"move", COMMAND_MOVE, 0, 1},
+      {"reference", COMMAND_REFERENCE, 0, 1},
+      {"torque_ff", COMMAND_FEEDFORWARD, 0, 1},
+      {"motion", COMMAND_MOTION, 0, 0},
+      {"velocity", COMMAND_VELOCITY, 0, 1},
+      {"pwm", COMMAND_PWM, 0, 4},
+      {"cal", COMMAND_CALIBRATE, 1, 0},
+      {"inject", COMMAND_INJECT, 1, 0},
+      {"table", COMMAND_TABLE, 1, 1},
   };
   for (unsigned i = 0; i < sizeof(entries)/sizeof(entries[0]); ++i) {
     const struct Entry *e = &entries[i];

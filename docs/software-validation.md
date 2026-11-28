@@ -17,8 +17,8 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 | 校准 | `calibration` | R/L、换相、编码器、齿槽及失败退出 |
 | 轴状态与运动 | `axis_controller`、`axis_pwm_ready` | 启动、超时、故障锁存、停机、轨迹、软限位、Iq 斜坡，以及 PWM 查询与原请求的受理边界一致性 |
 | 测量与时序 | `measurement`、`pwm_timing` | 电流线性窗、编码器解析、PWM 频率、死区及采样窗口计算 |
-| 参数和录波 | `config`、`config_transfer`、`trace` | 配置格式、旧版迁移、模拟擦写中断、录波触发、分频和实时帧 |
-| 通信 | `command`、`console`、`can_protocol`、`can_transport`、`axis_observation` | 命令解析、串口及 CAN 协议和传输，info/ready 只读回复、构建身份和输出容量 |
+| 参数 | `config`、`config_transfer` | 配置格式、旧版迁移和模拟擦写中断 |
+| 通信 | `command`、`console`、`can_protocol`、`can_transport`、`axis_observation` | 命令解析、串口及 CAN 协议和传输，info/ready 只读回复、构建身份和输出容量；当前固件拒绝 trace 命令且空闲时不主动发送录波 |
 | 构建身份 | `build_revision`（安装 Git 时） | 独立 Git 夹具中提交后仅增量构建，核对 info 身份更新；覆盖打包引用，不修改当前仓库 HEAD |
 | Release 链接形态 | `fast_loop_artifacts`（Python 3；实际 ARM 反例需要 Clang 和 objdump） | SRAM 完整驻留、采集到提交调用链、Flash 远跳 thunk、未内联热函数、诊断身份及反汇编归档 |
 | OpenOCD 入口 | `openocd_tools`（安装 PowerShell 7 时） | 模拟默认 Release/显式 ELF、Tcl 路径、非零退出码、只读命令和 SRAM/CCM 范围；不连接板卡 |
@@ -28,7 +28,7 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 
 ## 工作台测试
 
-修改串口录波的解析、采集或显示后，从仓库根目录运行相关测试。`workbench_gui_wave` 在 Qt 离屏环境打开 **波形分析** 页并截图。[工作台测试定义](../desktop/CMakeLists.txt)
+修改历史固件录波兼容、离线解析或波形显示后，从仓库根目录运行相关测试。当前固件不生产串口录波；CLI 对该能力缺失的处理仍须覆盖有界动作、停机及外部示波证据待补，不能把空录波判为通过。`workbench_gui_wave` 在 Qt 离屏环境打开 **波形分析** 页并截图。[工作台测试定义](../desktop/CMakeLists.txt)
 
 ```powershell
 ctest --test-dir desktop/build/desktop -R '^(wave_data|wave_export|wave_plot|wave_analysis|wave_xy_plot|wave_page|wave_render_fallback|wave_render_startup_budget|native_bench|workbench_gui_wave)$' --output-on-failure --no-tests=error

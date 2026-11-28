@@ -66,7 +66,8 @@ class IncrementalBuildTest(unittest.TestCase):
             shutil.copy2(DESKTOP / "cmake" / "MsvcEnvironment.cmake", environment / "cmake")
             shutil.copy2(DESKTOP / "tools" / "msvc-env.cmd", environment / "tools")
             shutil.copy2(DESKTOP / "tools" / "msvc-env.py", environment / "tools")
-            creation_flags = subprocess.CREATE_NO_WINDOW if headless else 0
+            # CREATE_NO_WINDOW 仍可有隐藏控制台；此反例需要真正未附加控制台的进程。
+            creation_flags = subprocess.DETACHED_PROCESS if headless else 0
             if headless:
                 no_console = subprocess.run(
                     [sys.executable, "-c",
@@ -104,7 +105,8 @@ class IncrementalBuildTest(unittest.TestCase):
                 else:
                     flags = "-DPHASECHORD_COMPILER_ARGUMENT=1 -DPHASECHORD_SECOND_ARGUMENT=2"
                 command.append("-DCMAKE_CXX_COMPILER_ARG1=" + flags)
-            if sys.platform == "win32" and not headless:
+            # CMake 生成 Ninja 前缀时也读取自身控制台编码，配置与编译须经同一入口。
+            if sys.platform == "win32":
                 command = [
                     os.environ["COMSPEC"], "/d", "/c", "call",
                     str(environment / "tools" / "msvc-env.cmd"), *command,

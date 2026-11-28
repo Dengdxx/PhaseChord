@@ -17,7 +17,7 @@
    phasechord.exe --cli command --port COM5 "ready current"
    ```
 
-3. `info` 返回板卡 UID、协议号、构建身份和时钟。当前固件返回 `"fw": 4`、`"trace_stream": 1` 和 `"trace_adc": 1`，并用 `build_revision`、`build_type` 记录构建来源。`trace_adc` 表示支持三相 ADC 原始码的实时示波扩展，`ready_pwm:1` 表示支持 PWM 只读就绪诊断；不能仅凭协议号假定新能力存在。正常空闲时，`status` 显示 `"state": "idle"`、`"pwm": 0` 和 `"armed": 0`。采样持续运行时，`fresh` 为 `1`。用 `current_valid` 和 `encoder_valid` 分别核对电流和编码器数据。[能力与状态回复实现](../phasechord/src/motor/axis.cpp)
+3. `info` 返回板卡 UID、协议号、构建身份和时钟。当前固件返回 `"fw": 4`、`"trace_stream": 0` 和 `"trace_adc": 0`，并用 `build_revision`、`build_type` 记录构建来源。快环已移除串口录波，电流波形用外部示波器测量。`ready_pwm:1` 表示支持 PWM 只读就绪诊断；不能仅凭协议号假定新能力存在。正常空闲时，`status` 显示 `"state": "idle"`、`"pwm": 0` 和 `"armed": 0`。采样持续运行时，`fresh` 为 `1`。用 `current_valid` 和 `encoder_valid` 分别核对电流和编码器数据。[能力与状态回复实现](../phasechord/src/motor/axis.cpp)
 4. 读取 `ready current` 的 `ready` 和 `reason`。查询只检查当次前置条件，不使能 PWM，也不代替台架验收。如果 `ready` 为 `false`，`reason` 给出首个阻塞原因。用 `phasechord.exe --cli doctor --port COM5 --for current` 可同时查看板卡状态和处理提示。支持 `ready_pwm` 的固件可用同样方式查询 `ready pwm`，但此查询不检查具体占空比/时长，也不批准台架或接线安全。设置新电机或首次调电流环时，按换机流程完成配置和验证。见[从更换电机到第一次电流阶跃](developer-workflow.md)。
 
 ## 排查连接和故障
@@ -45,7 +45,7 @@
 
 #### 读取采样与录波
 
-按固件版本选择录波读取方式。[采样状态字段](protocol.md#状态字段)、[实时录波](protocol.md#实时录波)、[旧版板上录波](protocol.md#旧版板上录波)
+当前固件用 `status` 查询最近一次采样与控制状态；这些低频读数不能代替外部示波器。实时录波和板上缓存仅适用于声明对应能力的旧固件。[采样状态字段](protocol.md#状态字段)、[历史实时录波](protocol.md#实时录波)、[旧版板上录波](protocol.md#旧版板上录波)
 
 ### CAN 协议
 

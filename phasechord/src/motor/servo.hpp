@@ -53,6 +53,11 @@ struct ServoSinCos {
   float cos_theta;
 };
 
+// 计算弧度角的 {sin, cos}，供宿主测试及不使用 CORDIC 的调用方使用。
+ServoSinCos SoftwareSinCos(float radians);
+// 接收 [0, 2π) 的电角度（rad），返回 {sin, cos}；目标板使用 CORDIC 实现。
+using SinCosFunction = ServoSinCos (*)(float radians);
+
 struct ServoCurrentInput {
   // 从同一时刻采得的 A/B 相电流重构 C 相：Ic = -Ia - Ib。
   float phase_a_a;

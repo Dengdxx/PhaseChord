@@ -3,12 +3,14 @@
  */
 
 #include "motor/axis_controller.hpp"
-#include "board/pwm_timing.h"
 
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
+
+#include "board/pwm_timing.h"
 
 namespace {
 
@@ -78,13 +80,15 @@ struct AxisFixture {
     Check(Off(Step()), "idle publishes a safe output decision");
   }
 
-  AxisOutput Step() {
+  AxisOutput Step(SinCosFunction sincos = SoftwareSinCos) {
     ++sample.cycle;
     sample.current_tick += timing.period;
     // 编码器采样晚于电流触发 1 us，覆盖两个时刻各自的预测路径。
     sample.encoder_tick = sample.current_tick + G431_TIM2_HZ / 1000000;
     sample.pwm_tick = G431_PwmMidpoint(&timing, sample.current_tick);
-    return axis.Step(sample);
+    const auto output = axis.Step(sample, sincos);
+    axis.UpdateCalibrationProgress();
+    return output;
   }
 
   bool Request(AxisRequestKind kind, float value = 0.0f, bool remote = false) {
@@ -105,19 +109,19 @@ struct AxisFixture {
     sample.reconstructed_c_amps = -ia - ib;
   }
 
-  void Enable() {
+  void Enable(SinCosFunction sincos = SoftwareSinCos) {
     // 模拟板卡三步使能握手：请求中性占空比、等待 MOE、再提交有效占空比。
-    const auto arm = Step();
+    const auto arm = Step(sincos);
     Check(arm.enable && !arm.commit && !arm.disable, "first sample only requests neutral arming");
     Near(arm.duty_a, 0.5f, 1e-7f, "neutral arming duty A");
     Near(arm.duty_b, 0.5f, 1e-7f, "neutral arming duty B");
     Near(arm.duty_c, 0.5f, 1e-7f, "neutral arming duty C");
     sample.pwm_armed = true;
-    const auto wait = Step();
+    const auto wait = Step(sincos);
     Check(!wait.enable && !wait.commit && !wait.disable, "wait for the board to complete arming");
     sample.pwm_armed = false;
     sample.pwm_enabled = true;
-    const auto drive = Step();
+    const auto drive = Step(sincos);
     Check(drive.commit && !drive.enable && !drive.disable, "commit starts after the board reports MOE");
   }
 
@@ -534,6 +538,67 @@ void TestLoopTiming() {
   }
 }
 
+unsigned sincos_calls;
+
+ServoSinCos CountSinCos(float radians) {
+  ++sincos_calls;
+  return SoftwareSinCos(radians);
+}
+
+ServoSinCos InvalidSinCos(float) {
+  return {std::numeric_limits<float>::quiet_NaN(), 1.0f};
+}
+
+void TestVoltageCalibrationAngles() {
+  for (auto kind :
+       {CalibrationKind::kResistance, CalibrationKind::kInductance,
+        CalibrationKind::kCommutation, CalibrationKind::kEncoderCorrection}) {
+    auto config = MotorConfig();
+    config.commutation_calibrated = 0;
+    config.calibration_voltage_v = 1.0f;
+    config.calibration_current_a = 1.0f;
+    const bool sweeps = kind == CalibrationKind::kCommutation ||
+                        kind == CalibrationKind::kEncoderCorrection;
+    if (sweeps) {
+      config.phase_resistance_ohm = config.phase_inductance_h = 0.0f;
+    }
+    AxisFixture f(config);
+    AxisRequest calibrate{AxisRequestKind::kCalibrate};
+    calibrate.calibration = kind;
+    Check(f.axis.Request(calibrate, f.sample),
+          "open-loop calibration starts without a commutation fit");
+
+    const unsigned expected_calls = sweeps ? 1U : 0U;
+    sincos_calls = 0;
+    f.Enable(CountSinCos);
+    Check(sincos_calls == expected_calls,
+          "first calibration duty only computes the commanded sweep angle");
+
+    sincos_calls = 0;
+    const auto output = f.Step(CountSinCos);
+    Check(output.commit && !output.disable && !output.enable &&
+              sincos_calls == expected_calls,
+          "voltage calibration never computes feedback angles");
+    for (float duty : {output.duty_a, output.duty_b, output.duty_c}) {
+      Check(duty >= config.min_duty && duty <= 1.0f - config.min_duty,
+            "calibration commits duty within the configured limits");
+    }
+    Check(output.duty_a > output.duty_b,
+          "initial calibration voltage drives positive alpha");
+    Near(output.duty_b, output.duty_c, 1e-6f,
+         "initial calibration voltage leaves beta at zero");
+
+    if (kind == CalibrationKind::kCommutation) {
+      Check(
+          Off(f.Step(InvalidSinCos)) &&
+              f.axis.status().fault == AxisFault::kCalibration &&
+              f.axis.status().calibration_failure ==
+                  CalibrationFailure::kInvalidSample,
+          "a nonfinite sweep angle faults the calibration and disables output");
+    }
+  }
+}
+
 void TestEncoderCalibration() {
   auto config = MotorConfig(40000);
   config.calibration_settle_s = 0.005f;
@@ -725,6 +790,7 @@ int main() {
   TestSoftTravelAndFeedforward();
   TestIqSlewAndDirectionalSpeedLimit();
   TestLoopTiming();
+  TestVoltageCalibrationAngles();
   TestEncoderCalibration();
   TestReadyDiagnosis();
   TestReadyPwmBeforeMotorMeasurements();

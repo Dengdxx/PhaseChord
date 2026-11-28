@@ -4,10 +4,11 @@
 
 #pragma once
 
-#include "position_estimator.hpp"
-
 #include <array>
 #include <cstdint>
+
+#include "position_estimator.hpp"
+#include "servo.hpp"
 
 namespace phasechord {
 
@@ -100,6 +101,20 @@ struct ResistanceDiagnostics {
   ResistancePoint high;
 };
 
+// R/L 测量阶段的运动诊断，包含触发速度保护的样本。
+struct alignas(4) CalibrationMotionDiagnostics {
+  std::uint32_t samples = 0;
+  std::uint16_t first_raw = 0;
+  std::uint16_t last_raw = 0;
+  // 相对首拍的展开编码器计数，正向沿原始计数增大方向。
+  std::int32_t delta_counts = 0;
+  std::int32_t min_delta_counts = 0;
+  std::int32_t max_delta_counts = 0;
+  float last_velocity_turns_s = 0.0f;
+  float peak_abs_velocity_turns_s = 0.0f;
+};
+static_assert(sizeof(CalibrationMotionDiagnostics) % 4 == 0);
+
 // 按校正后的单圈位置插值齿槽表，返回 Iq 补偿电流（A）。
 // 传入与标定相同坐标下的 fractional_turns，范围为 [0, 1)，函数不检查索引越界。
 // 第 i 个节点位于 i / kCoggingTableSize，表项乘以 scale_a / 32767 后跨零插值；scale_a 为零时返回 0。
@@ -115,9 +130,13 @@ class Calibration {
   // 运行中拒绝重启并保留原状态；配置无效时进入 kFailed，原因为 kSettings。两种情况均返回 false。
   bool Start(CalibrationKind kind, const CalibrationSettings& settings);
   // 推进标定并返回本拍动作。运行中须每拍调用，包括上一拍要求关桥时；调用方须执行返回的动作。
-  // 编码器扫转采集时，相邻原始角度的位移须小于 1/256 机械圈，否则以 kMotion 失败。
-  // 超时、过流、样本无效或测量失败时进入 kFailed 并返回 kOff，正常完成或空闲时也返回 kOff。
-  CalibrationAction Step(const CalibrationInput& input);
+  // sincos 须为有效函数；目标板扫转复用
+  // CORDIC，非有限返回值使本轮失败并请求关桥。
+  // 编码器扫转采集时，相邻原始角度的位移须小于 1/256 机械圈，否则以 kMotion
+  // 失败。 超时、过流、样本无效或测量失败时进入 kFailed 并返回
+  // kOff，正常完成或空闲时也返回 kOff。
+  CalibrationAction Step(const CalibrationInput& input,
+                         SinCosFunction sincos = SoftwareSinCos);
   // 取消正在运行的标定，置 kFailed/kCancelled。调用方负责关桥；其他状态不变。
   void Cancel();
   CalibrationState state() const { return state_; }
@@ -129,6 +148,10 @@ class Calibration {
   const CalibrationResult* result() const { return state_ == CalibrationState::kComplete ? &result_ : nullptr; }
   // 返回对象内部的诊断窗口，失败后仍可取得最后完成的平台。需要保留快照时须复制。
   const ResistanceDiagnostics& resistance_diagnostics() const { return resistance_diagnostics_; }
+  // 返回本轮测量样本的运动摘要。完成或失败后保留，成功启动下一轮时清空。
+  const CalibrationMotionDiagnostics& motion_diagnostics() const {
+    return motion_diagnostics_;
+  }
 
  private:
   // 共用阶段。编码器和齿槽扫描结束后，关输出，用 kReduce 与 kQuantize 分拍生成结果表。
@@ -136,21 +159,24 @@ class Calibration {
 
   // 记录失败原因并返回关输出；State 转入 kFailed。
   CalibrationAction Fail(CalibrationFailure failure);
+  bool ObserveMotion(const CalibrationInput& input);
   CalibrationAction StepResistance(const CalibrationInput& input, float beta_a);
   CalibrationAction StepInductance(const CalibrationInput& input);
-  CalibrationAction StepEncoder(const CalibrationInput& input);
+  CalibrationAction StepEncoder(const CalibrationInput& input,
+                                SinCosFunction sincos);
   CalibrationAction StepCogging(const CalibrationInput& input);
   // 每拍处理一个表项；kReduce 找满幅比例，kQuantize 归一化并量化。
   CalibrationAction StepTable();
   // 重置当前阶段的计时与累加器；传入当前阶段即重新开始该点的采集。
   void ChangeStage(Stage stage);
   CalibrationAction Voltage(float alpha_v, float beta_v = 0.0f) const;
-  CalibrationAction SweepVoltage() const;
+  CalibrationAction SweepVoltage(SinCosFunction sincos);
   CalibrationAction CoggingPosition() const;
 
   CalibrationSettings settings_{};
   CalibrationResult result_{};
   ResistanceDiagnostics resistance_diagnostics_{};
+  CalibrationMotionDiagnostics motion_diagnostics_{};
   CalibrationState state_ = CalibrationState::kIdle;
   CalibrationFailure failure_ = CalibrationFailure::kNone;
   CalibrationKind kind_ = CalibrationKind::kNone;

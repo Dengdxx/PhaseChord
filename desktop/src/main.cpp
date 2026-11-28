@@ -450,7 +450,6 @@ class Workbench : public WorkbenchFrame {
     connect_->setObjectName(u"primary"_s);
     port_row->addWidget(connect_);
     read_trace_ = new QPushButton(u"读取板上录波"_s);
-    read_trace_->setToolTip(u"读取已完成的 64 点记录，保存并打开波形。"_s);
     port_row->addWidget(read_trace_);
     layout->addWidget(port_controls_);
     return frame;
@@ -923,8 +922,15 @@ class Workbench : public WorkbenchFrame {
     connect_->setText(connected ? u"断开"_s : u"连接"_s);
     refresh_->setEnabled(!job_active && connected && !session_.busy());
     const bool live_supported = session_.supportsLiveTrace();
+    const bool cached_supported = session_.supportsCachedTrace();
     read_trace_->setVisible(!live_supported);
-    read_trace_->setEnabled(!job_active && real && connected && !session_.busy() && !live_supported);
+    read_trace_->setEnabled(!job_active && real && connected &&
+                            !session_.busy() && cached_supported);
+    read_trace_->setToolTip(
+        real && connected && !session_.busy() && !live_supported &&
+                !cached_supported
+            ? u"当前固件不提供板上录波。请用外部示波器测量瞬态。"_s
+            : u"读取已完成的 64 点记录，保存并打开波形。"_s);
     waves_->setLiveAvailable(!job_active && !GuideOutputUnknown() && real &&
                              connected && live_supported &&
                              (!session_.busy() || session_.liveTraceActive()));

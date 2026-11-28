@@ -102,8 +102,15 @@ bool Calibration::Start(CalibrationKind kind, const CalibrationSettings& setting
     return false;
   }
   settings_ = settings;
-  result_ = {};
+  // 表项在完成前逐拍覆盖，避免在控制锁内整块清零而阻塞采样。
+  result_.phase_resistance_ohm = 0.0f;
+  result_.phase_inductance_h = 0.0f;
+  result_.direction = 0;
+  result_.electrical_offset_rad = 0.0f;
+  result_.encoder_scale_turns = 0.0f;
+  result_.cogging_scale_a = 0.0f;
   if (kind == CalibrationKind::kResistance) { resistance_diagnostics_ = {}; }
+  motion_diagnostics_ = {};
   state_ = CalibrationState::kRunning;
   failure_ = CalibrationFailure::kNone;
   elapsed_s_ = 0.0f;
@@ -141,7 +148,8 @@ void Calibration::Cancel() {
   }
 }
 
-CalibrationAction Calibration::Step(const CalibrationInput& input) {
+CalibrationAction Calibration::Step(const CalibrationInput& input,
+                                    SinCosFunction sincos) {
   if (state_ != CalibrationState::kRunning) {
     return {};
   }
@@ -176,7 +184,8 @@ CalibrationAction Calibration::Step(const CalibrationInput& input) {
     case CalibrationKind::kResistance: return StepResistance(input, beta);
     case CalibrationKind::kInductance: return StepInductance(input);
     case CalibrationKind::kCommutation:
-    case CalibrationKind::kEncoderCorrection: return StepEncoder(input);
+    case CalibrationKind::kEncoderCorrection:
+      return StepEncoder(input, sincos);
     case CalibrationKind::kCogging: return StepCogging(input);
     default: return {};
   }
@@ -184,6 +193,30 @@ CalibrationAction Calibration::Step(const CalibrationInput& input) {
 
 CalibrationAction Calibration::Voltage(float alpha_v, float beta_v) const {
   return {CalibrationDrive::kVoltage, alpha_v, beta_v};
+}
+
+bool Calibration::ObserveMotion(const CalibrationInput& input) {
+  auto& motion = motion_diagnostics_;
+  if (motion.samples == 0) {
+    motion.first_raw = input.encoder_raw;
+  } else {
+    // 按最短方向展开相邻测量拍，驻留间隔跨过半圈时存在整圈歧义。
+    const int delta = input.encoder_raw - motion.last_raw;
+    motion.delta_counts +=
+        WrapIndex(delta + kCountsPerTurn / 2, kCountsPerTurn) -
+        kCountsPerTurn / 2;
+    motion.min_delta_counts =
+        std::min(motion.min_delta_counts, motion.delta_counts);
+    motion.max_delta_counts =
+        std::max(motion.max_delta_counts, motion.delta_counts);
+  }
+  ++motion.samples;
+  motion.last_raw = input.encoder_raw;
+  motion.last_velocity_turns_s = input.position.velocity_turns_s;
+  const float speed = std::abs(motion.last_velocity_turns_s);
+  motion.peak_abs_velocity_turns_s =
+      std::max(motion.peak_abs_velocity_turns_s, speed);
+  return speed <= settings_.velocity_tolerance_turns_s;
 }
 
 CalibrationAction Calibration::StepResistance(const CalibrationInput& input, float beta_a) {
@@ -207,7 +240,7 @@ CalibrationAction Calibration::StepResistance(const CalibrationInput& input, flo
     return Voltage(resistance_voltage_v_);
   }
   // 反电势会混入 ΔV/ΔI，轴速超过容许值时不取样。
-  if (std::abs(input.position.velocity_turns_s) > settings_.velocity_tolerance_turns_s) {
+  if (!ObserveMotion(input)) {
     return Fail(CalibrationFailure::kMotion);
   }
   if (!input.applied_voltage_valid || !std::isfinite(input.applied_alpha_v)) {
@@ -307,7 +340,7 @@ CalibrationAction Calibration::StepInductance(const CalibrationInput& input) {
     return Voltage(high_voltage_ ? settings_.voltage_v : low_voltage);
   }
   // 反电势会污染 V−R·I，测量期间轴速须低于阈值。
-  if (std::abs(input.position.velocity_turns_s) > settings_.velocity_tolerance_turns_s) {
+  if (!ObserveMotion(input)) {
     return Fail(CalibrationFailure::kMotion);
   }
   // 每拍至多推进一次电平切换；区间跨越 PWM 生效点时，仍用调用方提供的加权 Vα。
@@ -346,21 +379,30 @@ CalibrationAction Calibration::StepInductance(const CalibrationInput& input) {
   return Voltage(high_voltage_ ? settings_.voltage_v : low_voltage);
 }
 
-CalibrationAction Calibration::SweepVoltage() const {
+[[gnu::always_inline]] inline CalibrationAction Calibration::SweepVoltage(
+    SinCosFunction sincos) {
   // sweep_turns_ 是机械圈进度；乘极对数得到电气圈，取小数部分让电压矢量沿圆周连续旋转。
   const float electrical_turns = sweep_turns_ * settings_.pole_pairs;
-  const float angle = kTwoPi * (electrical_turns - std::floor(electrical_turns));
-  return Voltage(settings_.voltage_v * std::cos(angle), settings_.voltage_v * std::sin(angle));
+  // 进度限于非负的 1.125 个机械圈，整数截断可直接取得整圈数。
+  const float angle = kTwoPi * (electrical_turns -
+                                static_cast<std::uint32_t>(electrical_turns));
+  const auto phase = sincos(angle);
+  if (!std::isfinite(phase.sin_theta) || !std::isfinite(phase.cos_theta)) {
+    return Fail(CalibrationFailure::kInvalidSample);
+  }
+  return Voltage(settings_.voltage_v * phase.cos_theta,
+                 settings_.voltage_v * phase.sin_theta);
 }
 
-CalibrationAction Calibration::StepEncoder(const CalibrationInput& input) {
+[[gnu::always_inline]] inline CalibrationAction Calibration::StepEncoder(
+    const CalibrationInput& input, SinCosFunction sincos) {
   if (stage_ == Stage::kBegin) {
     // 以原始计数建立展开起点，之后只用增量累计，避免跨零跳变。
     sweep_turns_ = previous_sweep_turns_ = 0.0f;
     raw_turns_ = static_cast<float>(input.encoder_raw) / kCountsPerTurn;
     previous_raw_ = input.encoder_raw;
     ChangeStage(Stage::kSettle);
-    return SweepVoltage();
+    return SweepVoltage(sincos);
   }
   int raw_delta = static_cast<int>(input.encoder_raw) - previous_raw_;
   // 恰好半圈无法判断转向，按失步处理；其余增量折回 ±半圈，实现单圈展开。
@@ -384,7 +426,7 @@ CalibrationAction Calibration::StepEncoder(const CalibrationInput& input) {
       capturing_encoder_ = false;
       ChangeStage(stage_ == Stage::kSettle ? Stage::kSweep : Stage::kReverseSweep);
     }
-    return SweepVoltage();
+    return SweepVoltage(sincos);
   }
 
   // 反向扫转沿正向电压矢量轨迹返回；用距换向点的行程判断何时开始采集。
@@ -455,7 +497,7 @@ CalibrationAction Calibration::StepEncoder(const CalibrationInput& input) {
       return {};
     }
     ChangeStage(Stage::kReverseSettle);
-    return SweepVoltage();
+    return SweepVoltage(sincos);
   }
 
   previous_sweep_turns_ = sweep_turns_;
@@ -463,7 +505,7 @@ CalibrationAction Calibration::StepEncoder(const CalibrationInput& input) {
   const float step = input.dt_s * settings_.sweep_electrical_turns_s / settings_.pole_pairs;
   sweep_turns_ = reverse ? std::max(0.0f, sweep_turns_ - step)
                         : std::min(kSweepTurns, sweep_turns_ + step);
-  return SweepVoltage();
+  return SweepVoltage(sincos);
 }
 
 CalibrationAction Calibration::CoggingPosition() const {

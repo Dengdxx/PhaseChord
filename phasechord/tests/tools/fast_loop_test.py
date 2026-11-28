@@ -72,6 +72,8 @@ class ArmElfTest(unittest.TestCase):
                 *common,
                 *cls.linker,
                 "-nostdlib",
+                # 小型反例固定单线程链接，规避 Windows ST LLD 并行堆损坏，不改变产物规则。
+                "-Wl,--threads=1",
                 "-Wl,--build-id=none",
                 f"-Wl,-T,{HERE / 'fast_loop_fixture.ld'}",
                 str(elf.with_suffix(".o")),

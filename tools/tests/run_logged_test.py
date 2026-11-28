@@ -63,7 +63,7 @@ class RunLoggedTest(unittest.TestCase):
                 capture_output=True, text=True,
             )
             self.assertEqual(result.returncode, 127)
-            self.assertTrue(log.read_text())
+            self.assertTrue(log.read_text(encoding="utf-8"))
 
     @unittest.skipUnless(os.name == "posix", "POSIX 进程信号")
     def test_signal_exit_uses_shell_status(self):

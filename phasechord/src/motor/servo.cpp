@@ -67,6 +67,10 @@ void TrackLimitedVoltage(float requested_v, float applied_v,
 
 }  // namespace
 
+ServoSinCos SoftwareSinCos(float radians) {
+  return {std::sin(radians), std::cos(radians)};
+}
+
 ServoCurrentGains ServoCurrentGains::FromBandwidthHz(
     float phase_resistance_ohm, float phase_inductance_h, float bandwidth_hz) {
   const float omega_rad_s = kTwoPi * bandwidth_hz;

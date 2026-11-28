@@ -26,7 +26,7 @@
 
    重复查询 `status`，直到 `zero_active` 为 `0`。确认 `zero` 三项均为 `1` 且 `fresh` 为 `1`。未完成或某相无效时，检查实际电流和 ADC 线性窗后重新校零。`zero` 保持输出关闭，但开始时会清除板层三相旧零偏有效位；超时或取消不会恢复未完成相的旧有效位。零偏先在 RAM 生效，不能按带电校准失败保留旧结果的规则处理。[板层校零](../phasechord/src/board/g431_io.c)
 
-   支持 ADC 原始码示波时，可在校零前观察采样偏置；原始码可读不等于 `current_valid` 已有效。[被动采样复核](hardware-validation.md#p1-电流采样与编码器)
+   用 `status.raw` 和 `raw_valid` 核对校零前的 ADC 偏置；原始码可读不等于 `current_valid` 已有效。ADC 原始码实时示波仅适用于支持该能力的旧固件。[被动采样复核](hardware-validation.md#p1-电流采样与编码器)
 
 4. 运行 `phasechord.exe --cli doctor --port COM5 --for r` 查询电阻校准是否就绪。做其他校准时，把 `r` 换成 `l`、`commutation`、`encoder` 或 `cogging`。未就绪时先处理返回的首个阻塞原因。
 

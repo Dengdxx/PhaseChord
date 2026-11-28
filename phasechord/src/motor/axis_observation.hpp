@@ -1,5 +1,5 @@
 /** @file axis_observation.hpp
- *  @brief 定义前台只读就绪和构建身份回复的拼装接口。
+ *  @brief 定义前台就绪、构建身份和标定诊断回复的拼装接口。
  */
 
 #pragma once
@@ -8,6 +8,8 @@
 #include <cstdint>
 
 namespace phasechord {
+struct ResistanceDiagnostics;
+struct CalibrationMotionDiagnostics;
 struct AxisInfo {
   std::uint32_t device_id = 0, sysclk_hz = 0, tick_hz = 0;
   std::uint32_t board_uid[3] = {};
@@ -31,4 +33,10 @@ bool FormatAxisInfoReply(const AxisInfo& info, char* reply,
  * 的前提和容量不足时的行为同 FormatAxisInfoReply。 */
 bool FormatAxisReadyReply(const AxisReadyObservation& observation, char* reply,
                           std::size_t capacity);
+/** 拼装 cal status 的电阻窗口和电气标定运动诊断，不访问硬件。
+ * diagnostics 和 motion 须来自同一次受控制锁保护的快照。
+ * reply 的前提和容量不足时的行为同 FormatAxisInfoReply。 */
+bool FormatCalibrationStatusReply(const ResistanceDiagnostics& diagnostics,
+                                  const CalibrationMotionDiagnostics& motion,
+                                  char* reply, std::size_t capacity);
 }  // namespace phasechord

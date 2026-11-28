@@ -1,10 +1,10 @@
 # UART 和 CAN 协议
 
-当前固件的 `info` 应答包含 `"fw": 4` 和 `"trace_stream": 1`。`fw` 是协议号，不是固件构建版本；新增能力通过对应字段探测。串口支持状态查询、配置传输和实时录波，经典 CAN 用于轴控制和状态反馈。[连接板卡并查询固件](bringup.md)
+当前固件的 `info` 应答包含 `"fw": 4`、`"trace_stream": 0` 和 `"trace_adc": 0`。`fw` 是协议号，不是固件构建版本；能力须按对应字段判断。串口支持命令应答、状态查询和配置传输，经典 CAN 用于轴控制和状态反馈。采样中断不再生成录波样本，固件不主动推送串口波形；电流环波形使用外部示波器测量。[连接板卡并查询固件](bringup.md)
 
 ## 串口命令
 
-USART1 使用 115200 baud、8N1。命令为一行可打印 ASCII，最多 127 个字符，以 CR 或 LF 结束。命令区分大小写，参数用空格分隔。每条命令返回一行 JSON，`ok` 表示命令是否被接受。等待应答后再发送下一条命令。实时录波期间，同一串口也会发送以 `@` 开头的样本行。[串口收发](../phasechord/src/communication/console.c)、[命令解析](../phasechord/src/communication/command.c)
+USART1 使用 115200 baud、8N1。命令为一行可打印 ASCII，最多 127 个字符，以 CR 或 LF 结束。命令区分大小写，参数用空格分隔。每条命令返回一行 JSON，`ok` 表示命令是否被接受。等待应答后再发送下一条命令。[串口收发](../phasechord/src/communication/console.c)、[命令解析](../phasechord/src/communication/command.c)
 
 工作台的 `--cli command` 屏蔽启动、运动、直接 PWM、带电校准和故障注入。台架带电动作通过带超时和停机流程的试验命令执行。[校准](calibration.md)、[电流阶跃](developer-workflow.md)、[实板验证](hardware-validation.md)
 
@@ -28,9 +28,8 @@ USART1 使用 115200 baud、8N1。命令为一行可打印 ASCII，最多 127 �
 | `stop` | 按 `stop_ramp_a_s` 降低闭环 Iq 目标后关桥。重复发送会继续当前斜坡。直接 PWM 测试和校准会立即取消并关桥。 |
 | `estop`、`clear` | 立即关桥并锁存急停，或在故障源排除且采样有效后清故障回到 IDLE。 |
 | `pwm <A占空比> <B占空比> <C占空比> <毫秒>` | 直接 PWM 测试。占空比取 `min_duty` 至 `1 - min_duty`，时长为 1 至 10000 ms 的整数，到期自动关桥。 |
-| `cal <动作>`、`cal status` | 启动有时限的带电校准，或读取最近一次 R 标定的低、高两档完整窗口。标定动作见[单轴校准](calibration.md#执行单项校准)。 |
+| `cal <动作>`、`cal status` | 启动有时限的带电校准，或读取最近一次 R 的低、高两档窗口与本轮 R/L 测量阶段的运动诊断。标定动作见[单轴校准](calibration.md#执行单项校准)。 |
 | `inject <故障>` | 输出运行时注入一次缺采样（`adc`）、缺编码器读数（`spi`）、计算超期（`overrun`）或软件 break（`break`）。 |
-| `trace arm <分频>`、`trace start <分频>`、`trace stop` | 等待触发、立即开始或停止实时录波。见[实时录波](#实时录波)。 |
 | `table <表名> <索引>` | 读取 `encoder` 或 `cogging` 表中 0 至 255 号量化节点及尺度。 |
 
 UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、运动和力矩设定，以及心跳，会刷新时限。查询状态期间时限照常递减。校准和直接 PWM 测试分别使用校准总时限和指定时长。校零或校准结果应用完成后，轴才接受下一次启动。[轴请求实现](../phasechord/src/motor/axis.cpp)、[轴状态机](../phasechord/src/motor/axis_controller.cpp)
@@ -44,6 +43,7 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 | `build_revision` | 每次构建查询 HEAD 得到的 12 位提交号；无法取得 Git 信息时为 `unknown`。未提交改动不会改变这个值。 |
 | `build_type` | 构建类型，如 `Debug` 或 `Release`。 |
 | `ready_pwm` | 数值 `1` 表示支持 PWM 就绪查询。不能仅凭 `fw=4` 假定该能力存在。 |
+| `trace_stream`、`trace_adc` | 当前均为 `0`，不支持串口实时录波及 ADC 扩展。旧固件返回 `1` 时才适用下文的历史录波协议。 |
 
 提交或切换源码版本后，增量构建会自动刷新提交身份，不需要仅为此重新运行 CMake 配置。身份未变化时不改写私有生成头。记录固件时同时保留协议号、构建提交与类型；`unknown` 不能当作可识别的版本，需补充实际烧录来源。[身份生成](../phasechord/cmake/build_revision.cmake)、[info 应答实现](../phasechord/src/motor/axis_observation.cpp)
 
@@ -66,13 +66,15 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 
 ### 实时录波
 
-当 `info` 返回 `"trace_stream": 1` 时，`trace start <分频>` 从下一拍开始发送。`trace arm <分频>` 等待固件接受 `iq`、`move`、`velocity`、`torque_ff`、`stop`、`estop`、`pwm` 或带电 `cal` 请求，再从下一拍开始。CAN 上对应的轴请求也会触发录波。分频取 1 至 10000 的整数，小于 400 时固件上调至 400。成功应答中的 `trace` 为 `"start"` 或 `"arm"`，`decimation` 为实际分频，`tick_hz` 为时间戳频率（Hz）。默认 20 kHz PWM 下，分频 400 对应 50 个样本/s。[触发与应答](../phasechord/src/motor/axis.cpp)
+本节仅供读取旧固件和历史记录。当前固件已删除录波缓存、触发、编码及串口推流路径，`trace` 命令不再受理。`status` 仍可读取最近一次控制结果和故障统计；轮询数据不能证明电流上升沿、高频峰值或实际关断延迟。
 
-![采样中断只保留最新待发样本，UART DMA 在传帧发完后优先应答，工作台分流并完整缓存已收到的样点](artifacts/data-live-trace.drawio.svg)
+旧固件的 `info` 返回 `"trace_stream": 1` 时，`trace start <分频>` 从下一拍开始发送。`trace arm <分频>` 等待固件接受 `iq`、`move`、`velocity`、`torque_ff`、`stop`、`estop`、`pwm` 或带电 `cal` 请求，再从下一拍开始。CAN 上对应的轴请求也会触发录波。分频取 1 至 10000 的整数，小于 400 时固件上调至 400。成功应答中的 `trace` 为 `"start"` 或 `"arm"`，`decimation` 为实际分频，`tick_hz` 为时间戳频率（Hz）。默认 20 kHz PWM 下，分频 400 对应 50 个样本/s。
+
+![旧固件的采样中断只保留最新待发样本，UART DMA 在传帧发完后优先应答，工作台分流并完整缓存已收到的样点](artifacts/data-live-trace.drawio.svg)
 
 [查看原图（SVG，可放大）](artifacts/data-live-trace.drawio.svg)
 
-采样中断按分频发布到一个最新单样本槽，新样本会覆盖尚未取走的旧样本。前台取样后在控制锁外计算 CRC 并编码 Base64。UART DMA 空闲时优先处理命令应答，再取录波帧；已开始发送的帧会发完。[采样与前台取样](../phasechord/src/motor/axis.cpp)、[抽点与编码](../phasechord/src/trace/trace.hpp)、[串口收发](../phasechord/src/communication/console.c)
+旧固件的采样中断按分频发布到一个最新单样本槽，新样本会覆盖尚未取走的旧样本。前台取样后在控制锁外计算 CRC 并编码 Base64。UART DMA 空闲时优先处理命令应答，再取录波帧；已开始发送的帧会发完。
 
 发送 `trace stop` 停止录波采集、取消等待触发并清空待发样本，应答中的 `trace` 为 `"stop"`。该命令可重复调用。
 
@@ -90,13 +92,13 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 
 当 `info` 也返回 `"trace_adc": 1` 时，可用 `trace start_adc <分频>` 开始录波，应答中的 `trace` 为 `"start_adc"`。扩展帧保留上表的前 64 字节，在偏移 64、66、68 处追加 A、B、C 相的 `uint16` ADC 原始码，再在偏移 70 处写入前 70 字节的 CRC。整行由 `@`、96 个 Base64 字符和 LF 组成，共 98 字节。原始码范围为 0–4095，`0xffff` 表示没有有效转换。C 相只在关桥期间更新，开桥或待开桥时在录波中标为缺测。`trace start`、`trace arm` 仍使用 90 字节帧，两种格式均用 `trace stop` 停止。
 
-主机按 32 位无符号差值计算相邻 `tick` 的间隔，再除以 `tick_hz` 得到秒。工作台将相邻 `cycle` 的无符号差与 `decimation` 比较，差值不等时在图中断开。[帧格式与 CRC](../phasechord/src/trace/trace_stream_wire.h)、[编码实现](../phasechord/src/trace/trace.hpp)
+主机按 32 位无符号差值计算相邻 `tick` 的间隔，再除以 `tick_hz` 得到秒。工作台将相邻 `cycle` 的无符号差与 `decimation` 比较，差值不等时在图中断开。[帧格式与 CRC](../phasechord/src/trace/trace_stream_wire.h)、[历史帧解码](../desktop/src/wave/wave_stream.cpp)
 
 工作台在本机缓存通过校验的样本；完整缓存指已收到的样点，不会补回板上覆盖或链路丢失的点。暂停跟随、移动时窗和清除缓存都由工作台处理，采样会继续；缓存满时淘汰最旧的样点。显示减点只改变绘制坐标，游标与窗口内分析仍使用完整样点。[工作台实时示波](../desktop/README.md#实时示波)、[帧校验](../desktop/src/wave/wave_stream.cpp)、[缓存与时轴](../desktop/src/wave/wave_page.cpp)、[绘制与游标](../desktop/src/wave/wave_plot.cpp)
 
 ### 旧版板上录波
 
-协议 v3 的板上缓存保存 64 点，采满即停。它用 `trace arm <分频>` 或 `trace start <分频>` 启动采集，实际分频等于请求值。等待 `status` 返回 `"trace_ready": 1` 和 `"trace_count": 64` 后，用 `trace get <索引>` 查询 0 至 63 号样本，每个样本返回一行 JSON。v4 使用[实时录波](#实时录波)。[在工作台下载旧版录波](../desktop/README.md#读取旧固件的板上录波)
+协议 v3 的板上缓存保存 64 点，采满即停。它用 `trace arm <分频>` 或 `trace start <分频>` 启动采集，实际分频等于请求值。等待 `status` 返回 `"trace_ready": 1` 和 `"trace_count": 64` 后，用 `trace get <索引>` 查询 0 至 63 号样本，每个样本返回一行 JSON。部分旧版 v4 固件支持上述实时录波；当前 v4 固件两种方式均不支持。[在工作台下载旧版录波](../desktop/README.md#读取旧固件的板上录波)
 
 ## CAN 协议
 

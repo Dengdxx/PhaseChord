@@ -88,6 +88,71 @@ void TestElectrical(CalibrationKind kind) {
   }
 }
 
+void TestElectricalMotionDiagnostics(CalibrationKind kind) {
+  Calibration calibration;
+  auto settings = Settings();
+  settings.settle_s = 0.001f;
+  settings.velocity_tolerance_turns_s = 0.01f;
+  Check(calibration.Start(kind, settings), "start motion diagnostics test");
+
+  auto input = Input(settings.settle_s);
+  input.encoder_raw = 100;
+  input.position.velocity_turns_s = 2.0f * settings.velocity_tolerance_turns_s;
+  Check(calibration.Step(input).drive == CalibrationDrive::kVoltage &&
+            calibration.Step(input).drive == CalibrationDrive::kVoltage &&
+            calibration.motion_diagnostics().samples == 0,
+        "settling samples do not enter motion diagnostics");
+
+  constexpr auto counts = PositionEstimatorConfig::counts_per_turn;
+  const auto& motion = calibration.motion_diagnostics();
+  input.encoder_raw = counts - 1;
+  input.position.velocity_turns_s = settings.velocity_tolerance_turns_s;
+  Check(calibration.Step(input).drive == CalibrationDrive::kVoltage,
+        "positive velocity boundary is accepted");
+  input.encoder_raw = 1;
+  input.position.velocity_turns_s = -settings.velocity_tolerance_turns_s;
+  Check(calibration.Step(input).drive == CalibrationDrive::kVoltage,
+        "negative velocity boundary is accepted");
+  input.encoder_raw = counts - 3;
+  input.position.velocity_turns_s = 0.0f;
+  Check(calibration.Step(input).drive == CalibrationDrive::kVoltage &&
+            motion.samples == 3 && motion.first_raw == counts - 1 &&
+            motion.last_raw == counts - 3 && motion.delta_counts == -2 &&
+            motion.min_delta_counts == -2 && motion.max_delta_counts == 2,
+        "measurement counts unwrap forwards and backwards across zero");
+  Check(motion.last_velocity_turns_s == 0.0f &&
+            motion.peak_abs_velocity_turns_s ==
+                settings.velocity_tolerance_turns_s,
+        "diagnostics keep latest signed and peak absolute velocity");
+
+  constexpr float rejected_velocity = -0.012f;
+  input.encoder_raw = 2;
+  input.position.velocity_turns_s = rejected_velocity;
+  Check(calibration.Step(input).drive == CalibrationDrive::kOff &&
+            calibration.failure() == CalibrationFailure::kMotion &&
+            !calibration.result(),
+        "velocity guard still rejects the sample and hides the calibration "
+        "result");
+  Check(motion.samples == 4 && motion.last_raw == 2 &&
+            motion.delta_counts == 3 && motion.min_delta_counts == -2 &&
+            motion.max_delta_counts == 3 &&
+            motion.last_velocity_turns_s == rejected_velocity &&
+            motion.peak_abs_velocity_turns_s == -rejected_velocity,
+        "motion failure includes the rejected sample in its diagnostics");
+
+  input.position.velocity_turns_s = 0.0f;
+  Check(calibration.Step(input).drive == CalibrationDrive::kOff &&
+            motion.samples == 4,
+        "later samples cannot change failed calibration diagnostics");
+  Check(calibration.Start(kind, settings) && motion.samples == 0 &&
+            motion.first_raw == 0 && motion.last_raw == 0 &&
+            motion.delta_counts == 0 && motion.min_delta_counts == 0 &&
+            motion.max_delta_counts == 0 &&
+            motion.last_velocity_turns_s == 0.0f &&
+            motion.peak_abs_velocity_turns_s == 0.0f,
+        "new measurement resets motion diagnostics");
+}
+
 void RunResistance(Calibration& calibration, const CalibrationSettings& settings, double resistance,
                    float low_beta_ratio, float high_beta_ratio) {
   Check(calibration.Start(CalibrationKind::kResistance, settings), "start resistance test");
@@ -165,26 +230,36 @@ double EncoderError(double directed_raw_turns) {
   return 0.0015 * std::sin(kTwoPi * directed_raw_turns) + 0.0007 * std::cos(2.0 * kTwoPi * directed_raw_turns);
 }
 
-void TestEncoder(CalibrationKind kind, int direction) {
-  // 原始角基准取 0.972 圈，使扫描跨越编码器零位。
-  constexpr double raw_datum = 0.972;
-  Calibration calibration;
-  const auto settings = Settings();
-  Check(calibration.Start(kind, settings), "start encoder calibration");
+struct EncoderModel {
+  int direction;
+  double raw_datum = 0.972;  // 让正向扫转跨过编码器零位。
+  double error_scale = 1.0;
+};
+
+void SimulateEncoderSweep(Calibration& calibration,
+                          const CalibrationSettings& settings,
+                          EncoderModel model, float stop_progress = 1.0f) {
   auto input = Input(0.0005f);
   double last_angle = 0.0;
   double electrical_angle = 0.0;
   double hysteresis = 0.0;
   float last_progress = 0.0f;
-  for (int i = 0; i < 10000 && calibration.state() == CalibrationState::kRunning; ++i) {
-    const double target = electrical_angle / (kTwoPi * settings.pole_pairs) + raw_datum + hysteresis;
+  for (int i = 0;
+       i < 10000 && calibration.state() == CalibrationState::kRunning &&
+       last_progress < stop_progress;
+       ++i) {
+    const double target = electrical_angle / (kTwoPi * settings.pole_pairs) +
+                          model.raw_datum + hysteresis;
     double directed_raw_turns = target;
     // 用四次不动点迭代反解 encoder_raw，使读数带上待拟合的周期误差。
     for (int iteration = 0; iteration < 4; ++iteration) {
-      directed_raw_turns = target - EncoderError(directed_raw_turns);
+      directed_raw_turns =
+          target - model.error_scale * EncoderError(directed_raw_turns);
     }
     constexpr auto counts = PositionEstimatorConfig::counts_per_turn;
-    input.encoder_raw = static_cast<std::uint16_t>(std::lround(direction * directed_raw_turns * counts)) & (counts - 1);
+    input.encoder_raw = static_cast<std::uint16_t>(std::lround(
+                            model.direction * directed_raw_turns * counts)) &
+                        (counts - 1);
     const auto action = calibration.Step(input);
     Check(calibration.progress() >= last_progress, "sweep progress is monotonic");
     last_progress = calibration.progress();
@@ -198,10 +273,20 @@ void TestEncoder(CalibrationKind kind, int direction) {
       hysteresis = std::abs(change) < 1e-7 ? 0.0 : std::copysign(0.0008, change);
     }
   }
+}
+
+void TestEncoder(CalibrationKind kind, int direction) {
+  Calibration calibration;
+  const auto settings = Settings();
+  const EncoderModel model{direction};
+  Check(calibration.Start(kind, settings), "start encoder calibration");
+  SimulateEncoderSweep(calibration, settings, model);
 
   const auto* result = calibration.result();
   Check(result && result->direction == direction, "encoder direction and sweep completed");
-  Near(std::remainder(result->electrical_offset_rad + raw_datum * kTwoPi * settings.pole_pairs, kTwoPi),
+  Near(std::remainder(result->electrical_offset_rad +
+                          model.raw_datum * kTwoPi * settings.pole_pairs,
+                      kTwoPi),
        0.0, 0.001, "electrical offset in the estimator convention");
   if (kind == CalibrationKind::kCommutation) {
     Check(result->encoder_scale_turns == 0.0f, "commutation completes without encoder correction data");
@@ -229,9 +314,131 @@ void TestEncoder(CalibrationKind kind, int direction) {
     estimator.invalidate();
     Check(estimator.update(static_cast<std::uint16_t>(raw), 10, true), "apply encoder calibration");
     const double directed = direction * static_cast<double>(raw) / PositionEstimatorConfig::counts_per_turn;
-    const double expected = kTwoPi * settings.pole_pairs * (directed + EncoderError(directed) - raw_datum);
+    const double expected =
+        kTwoPi * settings.pole_pairs *
+        (directed + EncoderError(directed) - model.raw_datum);
     Near(std::remainder(estimator.predict(10, 10).current_rad - expected, kTwoPi),
          0.0, 0.003, "corrected electrical angle including periodic wrap");
+  }
+}
+
+void TestRepeatedEncoderCalibration() {
+  const auto settings = Settings();
+  constexpr auto kind = CalibrationKind::kEncoderCorrection;
+  Calibration calibration;
+  Check(calibration.Start(kind, settings), "start first encoder calibration");
+  SimulateEncoderSweep(calibration, settings, {1});
+  const auto* first = calibration.result();
+  Check(first && first->encoder_scale_turns > 0.0f,
+        "first encoder calibration publishes a nonzero table");
+
+  // 在量化阶段中途取消，覆盖表已部分改写的情形。
+  constexpr float partial_progress = 0.975f;
+  Check(calibration.Start(kind, settings) && !calibration.result(),
+        "starting again hides the last encoder result");
+  SimulateEncoderSweep(calibration, settings, {1, 0.613, 1.5},
+                       partial_progress);
+  Check(calibration.state() == CalibrationState::kRunning &&
+            calibration.progress() >= partial_progress && !calibration.result(),
+        "partial encoder table is hidden");
+  calibration.Cancel();
+  Check(calibration.failure() == CalibrationFailure::kCancelled &&
+            !calibration.result(),
+        "cancelled encoder calibration does not publish a partial table");
+
+  const EncoderModel replacement{-1, 0.469, 0.45};
+  Check(calibration.Start(kind, settings),
+        "restart encoder calibration after cancellation");
+  SimulateEncoderSweep(calibration, settings, replacement);
+  Calibration fresh;
+  Check(fresh.Start(kind, settings),
+        "start encoder calibration on a fresh instance");
+  SimulateEncoderSweep(fresh, settings, replacement);
+  const auto* result = calibration.result();
+  const auto* expected = fresh.result();
+  Check(result && expected && result->direction == replacement.direction &&
+            result->direction == expected->direction &&
+            result->electrical_offset_rad == expected->electrical_offset_rad &&
+            result->encoder_scale_turns == expected->encoder_scale_turns &&
+            result->encoder_table == expected->encoder_table,
+        "reused encoder calibration publishes the same complete result as a "
+        "fresh instance");
+
+  Check(calibration.Start(CalibrationKind::kCommutation, settings),
+        "start commutation after encoder calibration");
+  SimulateEncoderSweep(calibration, settings, replacement);
+  result = calibration.result();
+  Check(result && result->direction == replacement.direction &&
+            result->encoder_scale_turns == 0.0f,
+        "commutation completes without publishing an encoder scale from the "
+        "prior run");
+}
+
+constexpr ServoSinCos kProbeSinCos{0.6f, 0.8f};
+int sweep_sincos_calls = 0;
+float sweep_angle_rad = 0.0f;
+
+ServoSinCos RecordSweepSinCos(float radians) {
+  ++sweep_sincos_calls;
+  sweep_angle_rad = radians;
+  return kProbeSinCos;
+}
+
+void TestEncoderSweepSinCosProvider() {
+  auto settings = Settings();
+  settings.settle_s = 0.001f;
+  settings.voltage_v = 1.5f;
+  auto input = Input(0.0005f);
+  const double step_rad =
+      kTwoPi * settings.sweep_electrical_turns_s * input.dt_s;
+
+  for (const auto kind :
+       {CalibrationKind::kCommutation, CalibrationKind::kEncoderCorrection}) {
+    Calibration calibration;
+    Check(calibration.Start(kind, settings),
+          "start sweep with injected sincos");
+    sweep_sincos_calls = 0;
+    sweep_angle_rad = 0.0f;
+    double rotor_turns = 0.0;
+    bool angle_wrapped = false;
+    for (int i = 0; i < 320; ++i) {
+      constexpr auto counts = PositionEstimatorConfig::counts_per_turn;
+      input.encoder_raw =
+          static_cast<std::uint16_t>(std::lround(rotor_turns * counts));
+      const int previous_calls = sweep_sincos_calls;
+      const float previous_angle_rad = sweep_angle_rad;
+      const auto action = calibration.Step(input, RecordSweepSinCos);
+      // 首拍建立磁场，随后两拍等待；从开始推进角度时检查替换回调。
+      if (i < 3) {
+        continue;
+      }
+      Check(sweep_sincos_calls == previous_calls + 1,
+            "each rotating voltage uses the injected sincos");
+      Check(sweep_angle_rad >= 0.0f && sweep_angle_rad < kTwoPi,
+            "sweep angle is wrapped to one electrical turn");
+      const double delta_rad = std::remainder(
+          static_cast<double>(sweep_angle_rad) - previous_angle_rad, kTwoPi);
+      Near(delta_rad, step_rad, 3e-6,
+           "sweep advances by one electrical angle step");
+      rotor_turns += delta_rad / (kTwoPi * settings.pole_pairs);
+      angle_wrapped = angle_wrapped || sweep_angle_rad < previous_angle_rad;
+      Check(action.drive == CalibrationDrive::kVoltage,
+            "sincos produces a sweep voltage action");
+      Near(action.alpha_v, settings.voltage_v * kProbeSinCos.cos_theta, 1e-6,
+           "alpha uses the provider cosine");
+      Near(action.beta_v, settings.voltage_v * kProbeSinCos.sin_theta, 1e-6,
+           "beta uses the provider sine");
+    }
+    Check(angle_wrapped, "sweep crosses the electrical angle origin");
+
+    const auto invalid_sincos = [](float) -> ServoSinCos {
+      return {NAN, 1.0f};
+    };
+    Check(calibration.Step(input, invalid_sincos).drive ==
+                  CalibrationDrive::kOff &&
+              calibration.failure() == CalibrationFailure::kInvalidSample &&
+              !calibration.result(),
+          "invalid sweep sincos fails with drive off and no result");
   }
 }
 
@@ -343,8 +550,12 @@ int main() {
   TestElectrical(CalibrationKind::kResistance);
   TestResistanceOptions();
   TestElectrical(CalibrationKind::kInductance);
+  TestElectricalMotionDiagnostics(CalibrationKind::kResistance);
+  TestElectricalMotionDiagnostics(CalibrationKind::kInductance);
   TestEncoder(CalibrationKind::kCommutation, 1);
   TestEncoder(CalibrationKind::kEncoderCorrection, -1);
+  TestRepeatedEncoderCalibration();
+  TestEncoderSweepSinCosProvider();
   TestCogging();
   TestFailures();
 }

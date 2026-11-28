@@ -6,6 +6,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QTemporaryDir>
 #include <QtEndian>
@@ -198,6 +199,25 @@ class MotorBoard : public Console {
     fail("Unexpected command: " + cmd);
   }
 };
+
+class NoTraceMotorBoard : public MotorBoard {
+ public:
+  Row exchange(const QString& cmd, int timeout) override {
+    require(!cmd.startsWith("trace "),
+            "board without trace received a trace command: " + cmd);
+    auto reply = MotorBoard::exchange(cmd, timeout);
+    if (cmd == "info") {
+      reply["fw"] = 4;
+      reply["trace_stream"] = 0;
+      reply["trace_adc"] = 0;
+    } else if (cmd == "status") {
+      reply.remove("trace_ready");
+      reply.remove("trace_count");
+    }
+    return reply;
+  }
+};
+
 // 模拟新固件，以主机已收流式样本代替固定长度缓存。
 class StreamingMotorBoard : public MotorBoard {
  public:
@@ -370,6 +390,9 @@ class StageBoard : public MotorBoard {
     if (op == "velocity") {
       velocity = n;
       return ok;
+    }
+    if (cmd == "motion") {
+      return {{"ok", true}, {"reference_velocity_turns_s", velocity}};
     }
     if (op == "torque_ff") {
       if (n) {
@@ -676,6 +699,202 @@ void actualSamplingEvidence() {
   require(b.metrics["iq_negative"].toObject()["iq_rise_10_90_s"].isNull(),
           "undersampled rise time reported");
 }
+
+void noTraceCurrentSteps(QTemporaryDir& tmp) {
+  for (const bool positive : {true, false}) {
+    NoTraceMotorBoard board;
+    const QString label = positive ? "iq_positive" : "iq_negative";
+    const auto out = tmp.filePath("no-trace-" + label);
+    Arguments trial{"trial",
+                    "iq-step",
+                    {},
+                    {{"port", "mock"},
+                     {"amps", positive ? ".25" : "-.25"},
+                     {"hold-s", ".2"},
+                     {"trace-decimation", "500"},
+                     {"max-iq-error-a", ".02"},
+                     {"max-id-a", ".02"},
+                     {"timeout-s", "1"},
+                     {"out", out},
+                     {"power", {}}}};
+    require(runExperiment(trial, board) == 0 && board.starts == 1 &&
+                board.stops == 1 && board.pings >= 1 && !board.current &&
+                !board.estopped && board.target == (positive ? .25 : -.25),
+            "status-only signed step must finish with a confirmed stop");
+    const auto result = loadJson(out + "/result.json");
+    const auto action = result["trace_actions"][label].toObject();
+    const auto metrics = result["metrics"][label].toObject();
+    const auto checks = result["checks"].toArray();
+    require(result["result"] == "pending" &&
+                QFileInfo::exists(out + "/status.csv") &&
+                !QFileInfo::exists(out + "/trace.csv") &&
+                action["source"] == "unavailable" &&
+                action["evidence_sufficient"] == false,
+            "step without firmware trace leaves transient evidence pending");
+    require(metrics["iq_rise_10_90_s"].isNull() &&
+                metrics["iq_settled_in_capture_s"].isNull() &&
+                metrics["iq_overshoot_a"].isNull(),
+            "step without firmware trace must not invent transient metrics");
+    require(std::any_of(checks.begin(), checks.end(),
+                        [&](const QJsonValue& check) {
+                          const auto row = check.toObject();
+                          return row["name"] == label + "_id_peak" &&
+                                 row["status"] == "pending";
+                        }),
+            "state polling cannot pass the Id peak check");
+  }
+}
+
+// 速度试验使用真实执行器，替身分别延迟规划速度与实测速度的归零。
+class VelocityStopBoard : public StageBoard {
+ public:
+  bool decelerating = false, referenceStuck = false, speedStuck = false,
+       rejectStop = false;
+  int decelerationPolls = 0;
+  std::atomic_bool* cancelDuringVelocity = nullptr;
+
+  VelocityStopBoard() {
+    for (const auto& key : QStringList{
+             "current_limit_a", "trip_current_a", "pole_pairs",
+             "calibration_voltage_v", "calibration_current_a",
+             "calibration_resistance_target_a",
+             "calibration_resistance_max_beta_ratio", "calibration_settle_s",
+             "calibration_speed_turns_s", "position_kp"}) {
+      parameters[key] = 1;
+    }
+  }
+  Row exchange(const QString& command, int timeout) override {
+    if (command == "motion" && decelerating) {
+      calls << command;
+      return {{"ok", true},
+              {"reference_velocity_turns_s",
+               referenceStuck || decelerationPolls <= 2 ? .1 : 0}};
+    }
+    if (command == "stop" && rejectStop) {
+      calls << command;
+      return {{"ok", false}};
+    }
+    auto reply = StageBoard::exchange(command, timeout);
+    if (command == "info") {
+      reply["board_uid"] = "00112233445566778899aabb";
+    } else if (command.startsWith("get ") && reply.contains("value")) {
+      reply["ok"] = true;
+    } else if (command == "status") {
+      reply["ok"] = true;
+      if (decelerating && mode == "position") {
+        ++decelerationPolls;
+        reply["velocity"] = speedStuck || decelerationPolls <= 4 ? .1 : 0;
+      }
+      if (cancelDuringVelocity && mode == "position" && velocity != 0)
+        cancelDuringVelocity->store(true);
+    } else if (command == "velocity 0") {
+      decelerating = true;
+    }
+    return reply;
+  }
+  bool emergencyStop() override {
+    calls << "estop";
+    mode = "fault";
+    return MotorBoard::emergencyStop();
+  }
+};
+
+guide::ExecutionRequest velocityRequest(QTemporaryDir& tmp, const QString& name,
+                                        const VelocityStopBoard& board,
+                                        double hold = .5) {
+  guide::ExecutionRequest request;
+  request.task = request.trial = "velocity";
+  request.origin = guide::ExecutionOrigin::Cli;
+  request.board_uid = "00112233445566778899aabb";
+  request.firmware = "manual-test-build";
+  request.assembly = "velocity-test-only";
+  request.directory = tmp.filePath(name);
+  request.parameters = board.parameters;
+  request.options = {{"speed_turns_s", .1},
+                     {"hold_s", hold},
+                     {"stop_timeout_s", 1},
+                     {"max_velocity_error_turns_s", .02}};
+  request.max_duration_s = 90;
+  request.confirmed = true;
+  guide_fixture::approveExecution(request);
+  return request;
+}
+
+void boundedVelocityStops(QTemporaryDir& tmp) {
+  {
+    VelocityStopBoard board;
+    auto request = velocityRequest(tmp, "velocity-deceleration", board);
+    std::atomic_bool cancel{false};
+    const auto result = guide::run(request, board, cancel);
+    const int zero = board.calls.indexOf("velocity 0"),
+              stop = board.calls.indexOf("stop");
+    require(result.success && result.stop_confirmed && !result.output_unknown &&
+                board.mode == "idle" && zero >= 0 && stop > zero &&
+                board.decelerationPolls >= 7,
+            "velocity must finish reference and observed deceleration before "
+            "stopping");
+    const auto saved = loadJson(request.directory + "/result.json");
+    require(
+        saved["metrics"]["velocity_deceleration"]["consecutive_samples"] == 3 &&
+            saved["metrics"]["velocity_deceleration"]
+                 ["reference_velocity_turns_s"] == 0,
+        "deceleration evidence missing");
+  }
+  {
+    VelocityStopBoard board;
+    auto request = velocityRequest(tmp, "velocity-too-long", board, 61);
+    std::atomic_bool cancel{false};
+    const auto result = guide::run(request, board, cancel);
+    require(!result.success && result.stop_confirmed &&
+                result.message.contains("hold_s") &&
+                !board.calls.contains("start position"),
+            "velocity window above sixty seconds must be rejected before "
+            "enabling outputs");
+  }
+  {
+    VelocityStopBoard board;
+    auto request =
+        velocityRequest(tmp, "velocity-sixty-second-window", board, 60);
+    // 在首个速度采样后取消，验证一分钟窗口确实开始且仍能有界收尾，无需实等一分钟。
+    std::atomic_bool cancel{false};
+    board.cancelDuringVelocity = &cancel;
+    const auto result = guide::run(request, board, cancel);
+    require(result.cancelled && !result.success && result.stop_confirmed &&
+                !result.output_unknown &&
+                board.calls.contains("velocity 0.1") &&
+                board.calls.contains("stop") && board.mode == "idle",
+            "sixty-second velocity window was rejected or cancellation failed "
+            "to stop");
+  }
+  for (const bool referenceStuck : {true, false}) {
+    VelocityStopBoard board;
+    board.referenceStuck = referenceStuck;
+    board.speedStuck = !referenceStuck;
+    board.rejectStop = !referenceStuck;
+    auto request = velocityRequest(tmp,
+                                   referenceStuck ? "velocity-reference-timeout"
+                                                  : "velocity-speed-timeout",
+                                   board);
+    request.options["stop_timeout_s"] = .2;
+    std::atomic_bool cancel{false};
+    const auto result = guide::run(request, board, cancel);
+    require(!result.success &&
+                result.message.contains("velocity_decelerated: timed out") &&
+                board.calls.contains("velocity 0"),
+            "unfinished reference or actual deceleration passed");
+    if (referenceStuck) {
+      require(result.stop_confirmed && !result.output_unknown &&
+                  board.mode == "idle",
+              "deceleration timeout did not confirm fallback bridge shutdown");
+    } else {
+      require(result.output_unknown && !result.stop_confirmed &&
+                  board.calls.contains("estop"),
+              "rejected fallback stop must request estop without inventing "
+              "confirmation");
+    }
+  }
+}
+
 void benchRuns(QTemporaryDir& tmp) {
   MotorBoard board;
   // 有界 Iq 阶跃：只启动/停止一次、发送心跳、不触发急停，结果写入 64 点记录。
@@ -1286,6 +1505,8 @@ int main(int argc, char** argv) {
     canExchange();
     benchRuns(tmp);
     actualSamplingEvidence();
+    noTraceCurrentSteps(tmp);
+    boundedVelocityStops(tmp);
     return 0;
   } catch (const std::exception& e) {
     std::fprintf(stderr, "%s\n", e.what());
