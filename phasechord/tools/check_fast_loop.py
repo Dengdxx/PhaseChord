@@ -40,7 +40,7 @@ INLINE_FAMILIES = {
     ),
 }
 BRANCH = re.compile(
-    r"^(?:b|bl|blx|bx|b(?:eq|ne|cs|cc|hs|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le))"
+    r"^(?:b|bl|blx|bx)(?:eq|ne|cs|cc|hs|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le)?"
     r"(?:\.[nw])?$"
 )
 PROBE = re.compile(

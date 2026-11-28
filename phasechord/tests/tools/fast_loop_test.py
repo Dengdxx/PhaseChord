@@ -165,6 +165,13 @@ class ArmElfTest(unittest.TestCase):
                 # 只确认采样钩子在 SRAM 会漏掉这个实际生成的远跳反例。
                 self.assertTrue(all(root["sram_executable"] for root in report["roots"]))
 
+    def test_conditional_calls_count_as_branches(self):
+        # 编译器会把 if 保护的调用生成为 bleq 这类带条件的 bl，漏认会放过独立热调用。
+        for mnemonic in ("bl", "bleq", "blxne", "bne", "b.w", "bleq.w"):
+            self.assertTrue(CHECK.BRANCH.match(mnemonic), mnemonic)
+        for mnemonic in ("bic", "bfi", "blah"):
+            self.assertFalse(CHECK.BRANCH.match(mnemonic), mnemonic)
+
     def test_outline_in_sram_still_fails_inline_constraint(self):
         for value, family in enumerate(OUTLINED_FAMILIES, 1):
             with self.subTest(family=family):
