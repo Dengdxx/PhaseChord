@@ -1,0 +1,16 @@
+# ATfE_ROOT 指向完整发行包；显式定位可避免误用 PATH 中的主机 clang。
+set(ATFE_ROOT "$ENV{ATFE_ROOT}" CACHE PATH "Arm Toolchain for Embedded 安装目录")
+if(NOT ATFE_ROOT)
+    message(FATAL_ERROR "请通过环境变量 ATFE_ROOT 或 -DATFE_ROOT 指定 ATfE 安装目录")
+endif()
+list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES ATFE_ROOT)
+set(compiler_search_paths "${ATFE_ROOT}/bin")
+find_program(CMAKE_C_COMPILER NAMES clang
+    PATHS "${ATFE_ROOT}/bin" NO_DEFAULT_PATH REQUIRED)
+foreach(language C CXX ASM)
+    set(CMAKE_${language}_COMPILER_TARGET arm-none-eabi)
+endforeach()
+set(compiler_prefix "")
+set(tools_prefix "llvm-")
+set(linker_name "ld.lld")
+include("${CMAKE_CURRENT_LIST_DIR}/llvm-arm.cmake")

@@ -6,7 +6,7 @@
             "hidden": true,
             "generator": "Ninja",
             "binaryDir": "${sourceDir}/build/${presetName}",
-		    "toolchainFile": "${sourceDir}/cmake/starm-clang.cmake",
+            "toolchainFile": "${sourceDir}/cmake/toolchains/auto.cmake",
             "cacheVariables": {
             }
         },
@@ -23,6 +23,30 @@
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Release"
             }
+        },
+        {
+            "name": "STArmClang Debug",
+            "inherits": "Debug",
+            "binaryDir": "${sourceDir}/build/starm/Debug",
+            "toolchainFile": "${sourceDir}/cmake/toolchains/starm-clang.cmake"
+        },
+        {
+            "name": "STArmClang Release",
+            "inherits": "Release",
+            "binaryDir": "${sourceDir}/build/starm/Release",
+            "toolchainFile": "${sourceDir}/cmake/toolchains/starm-clang.cmake"
+        },
+        {
+            "name": "ATfE Debug",
+            "inherits": "Debug",
+            "binaryDir": "${sourceDir}/build/atfe/Debug",
+            "toolchainFile": "${sourceDir}/cmake/toolchains/atfe.cmake"
+        },
+        {
+            "name": "ATfE Release",
+            "inherits": "Release",
+            "binaryDir": "${sourceDir}/build/atfe/Release",
+            "toolchainFile": "${sourceDir}/cmake/toolchains/atfe.cmake"
         }
     ],
     "buildPresets": [
@@ -33,6 +57,22 @@
         {
             "name": "Release",
             "configurePreset": "Release"
+        },
+        {
+            "name": "STArmClang Debug",
+            "configurePreset": "STArmClang Debug"
+        },
+        {
+            "name": "STArmClang Release",
+            "configurePreset": "STArmClang Release"
+        },
+        {
+            "name": "ATfE Debug",
+            "configurePreset": "ATfE Debug"
+        },
+        {
+            "name": "ATfE Release",
+            "configurePreset": "ATfE Release"
         }
     ]
 }

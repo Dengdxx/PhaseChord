@@ -1,6 +1,6 @@
 # 验证软件改动
 
-构建改动涉及的工程，再按改动范围选择 CTest 测试。工具链要求、构建步骤和全量测试命令见[构建、测试和调试 PhaseChord](build.md)。
+构建改动涉及的工程，再按改动范围选择 CTest 测试。修改固件工具链、启动代码或链接脚本时，分别构建 STArmClang 与 ATfE 的 Debug/Release，检查内存占用、初始化数组和 SRAM 快环布局，再运行主机测试。CI 在 x86-64 上验证 STArmClang，在 ARM64 上验证原生 ATfE，并在两种主机上运行固件主机测试。工具链要求、构建步骤和全量测试命令见[构建、测试和调试 PhaseChord](build.md)。
 
 ## 固件主机测试
 
@@ -21,6 +21,7 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 | 通信 | `command`、`console`、`can_protocol`、`can_transport`、`axis_observation` | 命令解析、串口及 CAN 协议和传输，info/ready 只读回复、构建身份和输出容量 |
 | 构建身份 | `build_revision`（安装 Git 时） | 独立 Git 夹具中提交后仅增量构建，核对 info 身份更新；覆盖打包引用，不修改当前仓库 HEAD |
 | 闭环模型 | `servo_plant` | 用控制器的 PWM 驱动电机模型，检查电流阶跃和正反定位 |
+| 工具链选择 | `toolchain_selection` | ST 优先、不可运行和不完整时 fallback、普通 Clang 拒绝、显式选择、跨次配置固定缓存及编译失败不切换 |
 
 闭环模型包含绕组电阻、电感、反电势和转动惯量，向控制器提供模拟 ADC 和量化编码器反馈。可用相同的模型对照启用前馈前后的电流阶跃和定位响应。[闭环模型测试](../phasechord/tests/motor/servo_plant_test.cpp)、[用模型录波演练惯量与摩擦辨识](mechanics.md#用模型录波演练)
 

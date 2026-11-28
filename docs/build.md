@@ -6,7 +6,7 @@
 
 ### 构建固件
 
-将 CMake 3.22 或更高版本、Ninja 和 STArmClang 加入 `PATH`。CI 使用 STArmClang 21.1.1。Linux 下的工具链安装和构建命令见 [CI 工作流](../.github/workflows/ci.yml)。
+将 CMake 3.22 或更高版本和 Ninja 加入 `PATH`，安装 STArmClang 或 ATfE。默认 `Debug`、`Release` 首次配置时优先选择可运行的 STArmClang，不可用时选择 ATfE。在 VS Code 选择这两个预设并点击 **Configure**，与下面的终端命令使用同一条选择链，无须额外指定编译器参数。CI 使用显式预设固定 STArmClang 21.1.1 和 ATfE 23.1.0。[CI 工作流](../.github/workflows/ci.yml)
 
 ```powershell
 Push-Location phasechord
@@ -17,7 +17,43 @@ cmake --build --preset Release
 Pop-Location
 ```
 
-两个预设分别在 `phasechord/build/Debug/` 和 `phasechord/build/Release/` 生成 `phasechord.elf`、`phasechord.map` 和 `compile_commands.json`。Debug 构建还会生成 `.su` 栈用量报告。Release 使用 Full LTO，默认优化级别为 `-Oz`。两种构建的板层采集、轴控制和位置估计使用 `-O2`，Release 的伺服数值模块也使用 `-O2`。[固件构建配置](../phasechord/CMakeLists.txt)、[STArmClang 工具链](../phasechord/cmake/starm-clang.cmake)
+两个预设分别在 `phasechord/build/Debug/` 和 `phasechord/build/Release/` 生成 `phasechord.elf`、`phasechord.bin`、`phasechord.map` 和 `compile_commands.json`。Debug 构建还会生成 `.su` 栈用量报告。Release 使用 Full LTO，默认优化级别为 `-Oz`。两种构建的板层采集、轴控制和位置估计使用 `-O2`，Release 的伺服数值模块也使用 `-O2`。[固件构建配置](../phasechord/CMakeLists.txt)、[自动选择入口](../phasechord/cmake/toolchains/auto.cmake)
+
+选择依据是整套工具和 ARM 运行库是否存在，以及编译器能否在本机执行 `--version`，不只看文件名或主机架构。找到但无法运行的 x86-64 STArmClang 会被跳过，普通系统 Clang 不会被当作 ATfE。选择结果和跳过原因显示在配置日志中；不会自动下载工具链。
+
+选定编译器路径后写入缓存，后续 **Configure** 不因 PATH 顺序变化而换用另一套。已选工具链缺失、修改编译器路径、编译或链接失败均直接报错，不触发 fallback。要更换工具链，清理对应缓存再配置；CMake 3.24 或更新版本可用 `--fresh`。
+
+#### 在 ARM64 主机上使用 ATfE
+
+从 [ATfE 23.1.0 发布页](https://github.com/arm/arm-toolchain/releases/tag/release-23.1.0-ATfE)下载并解压 `ATfE-23.1.0-Linux-AArch64.tar.xz`。这是运行在 Linux ARM64 主机上的编译器，固件目标仍为 STM32G431。自动入口先检查 `ATFE_ROOT` 指定的安装目录，再检查 PATH 中的完整发行包。推荐设置 `ATFE_ROOT`，避免覆盖主机测试使用的 Clang；也可将 SDK 的 `bin` 放在主机 Clang 之后，自动入口仍能找到它。
+
+VS Code 的 Configure 进程需要继承该环境。只在已打开的集成终端中 `export` 不一定会影响 Configure；在启动 VS Code 的环境中设置后重新打开窗口。以下以安装在 `~/toolchains/` 为例，从仓库根目录运行：
+
+```sh
+export ATFE_ROOT="$HOME/toolchains/ATfE-23.1.0-Linux-AArch64"
+cd phasechord
+cmake --preset Debug
+cmake --build --preset Debug
+cmake --preset Release
+cmake --build --preset Release
+cd ..
+```
+
+这些命令仍将产物放在 `phasechord/build/Debug/` 和 `phasechord/build/Release/`。也可在首次配置时传入 `-DATFE_ROOT=安装目录`，后续配置沿用缓存。它是安装提示，不会强制跳过可用的 STArmClang。
+
+需要固定工具链进行 CI 或对照试验时，使用下列显式预设，它们不互相 fallback。两套工具链的目标文件、运行库和 LTO 产物不能混用。
+
+| 预设 | 工具链 | 构建目录 |
+| --- | --- | --- |
+| `Debug`、`Release` | STArmClang 优先的自动选择 | `phasechord/build/Debug/`、`Release/` |
+| `STArmClang Debug`、`STArmClang Release` | 固定 STArmClang | `phasechord/build/starm/Debug/`、`Release/` |
+| `ATfE Debug`、`ATfE Release` | 固定 ATfE，需设置 `ATFE_ROOT` | `phasechord/build/atfe/Debug/`、`Release/` |
+
+迁移旧工具链入口或更换安装路径时，先清理对应构建缓存再配置。VS Code 可运行 **CMake: Delete Cache and Reconfigure**；之后仍使用默认 `Debug/Release`。
+
+两套工具链共用 [LLVM 裸机设置](../phasechord/cmake/toolchains/llvm-arm.cmake)、Picolibc、启动代码、链接脚本和优化策略，编译器与归档、链接、导出工具均从同一发行包定位。不提供 Newlib 或 LLVM libc 预设。自维护入口在 `cmake/toolchains/`，不修改 CubeMX 生成的工具链文件。工作台仍使用本机 C++ 工具链，不受该选择影响。
+
+不同编译器生成的代码大小与快环用时可能不同，构建通过后仍须核对内存占用、启动状态和实板截止余量。[内存与启动约定](hardware-reference.md#内存布局)、[实板验证](hardware-validation.md)
 
 前台 `info.build_revision` 在每次构建时查询当前 Git 提交，不依赖重新执行配置命令；身份未变化时不改写生成头文件。无 Git 元数据的源码包报告 `unknown`，不能拿它作为不同固件版本相同的证据。[身份生成](../phasechord/cmake/build_revision.cmake)
 
@@ -31,12 +67,14 @@ Pop-Location
 ./phasechord/tools/ocd.ps1 flash phasechord/build/Debug/phasechord.elf
 ```
 
+省略 ELF 参数仍使用 `phasechord/build/Debug/phasechord.elf`，对应默认预设本次选定的工具链。烧录显式预设产物时，将参数换成 `phasechord/build/starm/Debug/phasechord.elf` 或 `phasechord/build/atfe/Debug/phasechord.elf`。
+
 脚本成功退出后，通过串口查询固件版本和采样状态。[连接板卡并查询固件](bringup.md)
 
 > [!CAUTION]
 > `./phasechord/tools/ocd.ps1 erase` 会擦除整个主 Flash，包括存放持久化参数的末尾两页。需要保留配置时先备份。[备份与换机](developer-workflow.md#备份与换机)
 
-在 VS Code 安装 Cortex-Debug 扩展，在 **运行和调试** 面板选择 **STM32G431CB Debug (ST-LINK)**，按 F5。启动任务会先配置并构建 Debug 固件，再加载 Debug ELF。连接成功后，调试器会运行到 `main`。
+在 VS Code 安装 Cortex-Debug 扩展，在 **运行和调试** 面板选择 **STM32G431CB Debug (ST-LINK)**，按 F5。默认入口会构建并加载自动选定工具链的产物。需要固定 ATfE 时，先按上文设置安装目录，再选择 **STM32G431CB ATfE Debug (ST-LINK)**。启动任务会先配置并构建对应的 Debug 固件，再加载 ELF。连接成功后，调试器会运行到 `main`。
 
 ### 运行固件主机测试
 
@@ -129,9 +167,9 @@ cmake --build --preset 'Desktop Release'
 
 ## 在同一窗口索引固件和工作台
 
-在 VS Code 安装 clangd 扩展，从仓库根目录打开窗口。先按上文配置固件 Debug、固件主机测试和工作台，生成三个构建目录的编译数据库。各源码目录的 `.clangd` 指定相应的 `compile_commands.json`，让 clangd 按各工程的实际编译参数分析代码。
+在 VS Code 安装 clangd 扩展，从仓库根目录打开窗口。先按上文构建所选的固件预设，并配置固件主机测试和工作台，生成各工程的编译数据库。固件预设构建成功后，将本次数据库更新到 `phasechord/build/clangd/compile_commands.json`；即使 ELF 无需重链也会更新，编译失败时保留上次成功的配置。固件 `.clangd` 使用这个入口，不再强制指定 STArmClang，其他模块仍使用各自的数据库。
 
-移动仓库或更换工具链后，重新配置受影响的工程。如果 clangd 仍在使用旧的编译数据库，在命令面板运行 **clangd: Restart language server**。
+VS Code 允许 clangd 查询 STArmClang 和 ATfE 驱动，以取得目标与运行库头文件路径。移动仓库或更换工具链后，重新配置并构建受影响的工程。如果 clangd 仍在使用旧的编译数据库，在命令面板运行 **clangd: Restart language server**。
 
 ## 格式化和静态分析 C/C++
 
@@ -148,10 +186,17 @@ clang-tidy -p phasechord/build/host-tests phasechord/tests/communication/command
 clang-tidy -p desktop/build/desktop desktop/src/wave/wave_data.cpp
 ```
 
-分析裸机固件时，需要将编译目标和 STArmClang 的运行库路径传给 `clang-tidy`。
+分析裸机固件时，使用与工具链相同 LLVM 主版本的 `clang-tidy`，并补充运行库路径。STArmClang 的编译数据库还需显式补充目标：
 
 ```powershell
 $stArmBin = Split-Path -Parent (Get-Command starm-clang).Source
 $stArmRuntime = Join-Path $stArmBin '../lib/clang-runtimes/arm-none-eabi'
-clang-tidy -p phasechord/build/Debug --extra-arg-before=--target=arm-st-none-eabi "--extra-arg=--sysroot=$stArmRuntime" phasechord/src/board/g431_io.c
+clang-tidy -p phasechord/build/starm/Debug --extra-arg-before=--target=arm-st-none-eabi "--extra-arg=--sysroot=$stArmRuntime" phasechord/src/board/g431_io.c
+```
+
+ATfE 的数据库已包含裸机目标，使用对应构建目录和运行库根目录。下例在设置 `ATFE_ROOT` 的 PowerShell 中运行：
+
+```powershell
+$atfeRuntime = Join-Path $env:ATFE_ROOT 'lib/clang-runtimes/arm-none-eabi'
+clang-tidy -p phasechord/build/atfe/Debug "--extra-arg=--sysroot=$atfeRuntime" phasechord/src/board/g431_io.c
 ```
