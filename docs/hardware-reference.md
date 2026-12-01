@@ -41,6 +41,8 @@ COMP1 与 DAC3_CH1 检查 A 相，COMP3 与 DAC1_CH1 检查 B 相。A/B 的零�
 
 [查看原图（SVG，可放大）](artifacts/sample-pwm-timing.drawio.svg)
 
+谷底装载的竖线与下方新旧 CCR 条带边界对齐，表示比较值从该更新边沿起生效。
+
 图中编码器读取的位置对应同步采集，横向箭头表示事件先后，下方条带表示实际生效的 TIM1 比较值。`current_tick` 为 ADC 触发的捕获值。异步模式把两帧 SPI 读移到两次 ADC 控制之间，并用下一采样沿作为预取截止。若 CC4 到点时仍未完成，保护中断先锁存 SPI 故障并关闭已使能或待使能的桥。SPI 或 DMA 错误可提前触发同一路径。异步预取遇到首个偶校验坏帧时丢弃并计数，原截止前预算允许则完整重读一次，仅发布重读后有效的新角度；连续失败或预算不足仍按编码器故障处理，不延长截止或复用旧角度。偶校验有效的缺磁帧立即按编码器故障处理。同步预热和校准路径保持首错失败，避免在 ADC 中增加一整包读取。[独立截止与重读实现](../phasechord/src/board/encoder_spi.c)
 
 同拍谷底为 `current_tick + sample`，提交截止点为 `current_tick + sample − edge_guard`，PWM 生效区间中点为 `current_tick + sample + ARR`。其中 `sample` 是 CCR4，`ARR` 是半周期计数，时差单位为 170 MHz 的 TIM2 ticks。`edge_guard` 包含配置余量和同步容差。提交前同时检查 TIM2 截止与 TIM1 剩余下计数时间，为连续写入三相 CCR 保留固定预算。[时刻推导](../phasechord/src/board/pwm_timing.h)、[提交窗口检查](../phasechord/src/board/g431_io.c)
