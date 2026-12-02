@@ -101,11 +101,11 @@
 .gt-points dt { color: var(--muted); }
 .gt-points dd { margin: 0; }
 .workbench-frame[data-ratio="narrow"] .gt-body { grid-template-columns: 1fr; }
-@media (max-width: 860px) {
+@container workbench (max-width: 860px) {
   .gt-body { grid-template-columns: 1fr; }
   .gt-page { overflow-y: visible; }
 }
-@media (max-width: 500px) {
+@container workbench (max-width: 500px) {
   .gt-values, .gt-pair { grid-template-columns: 1fr; }
   .gt-head { flex-wrap: wrap; }
 }

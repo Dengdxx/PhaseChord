@@ -10,7 +10,7 @@
 .ds-link[data-tone="busy"] i { background: var(--amber); }
 .ds-board { font-variant-numeric: tabular-nums; color: var(--ink); }
 .ds-tools { display: flex; align-items: center; gap: .3rem; }
-.ds-tools button, .ds-refresh { min-height: 1.75rem; padding: .15rem .5rem; font-size: .84rem; }
+.ds-tools button, .ds-refresh { min-height: 24px; padding: 2px 8px; font-size: 12px; }
 .ds-tools button:last-child { font-weight: 550; }
 #ds-dialog {
   width: min(41rem, calc(100vw - 1.4rem)); max-height: min(85vh, 48rem); padding: 0;
@@ -51,7 +51,7 @@ button.ds-inline {
 .ds-config-tools { padding-top: .7rem; }
 .ds-config details { padding: .5rem 0; }
 .ds-config code { overflow-wrap: anywhere; }
-@media (max-width: 650px) {
+@container workbench (max-width: 650px) {
   .ds-strip { flex-basis: 100%; gap: .25rem .55rem; }
   .ds-list > div, .ds-ready > div { grid-template-columns: minmax(6.8rem, .75fr) minmax(0, 1.25fr); }
 }

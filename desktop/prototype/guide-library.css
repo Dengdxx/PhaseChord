@@ -68,7 +68,7 @@
 .gl-check-tasks button:hover { color: var(--ink); border-color: var(--line-strong); background: var(--hover); }
 .gl-results > .gl-check-tasks { margin-bottom: 1rem; }
 .gl-empty { padding: 2rem 0; text-align: center; color: var(--muted); }
-@media (max-width: 760px) {
+@container workbench (max-width: 760px) {
   .gl-columns { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
   .gl-index { flex-direction: row; flex-wrap: wrap; gap: .35rem; }
   .gl-library .gl-choice { width: auto; border: 1px solid var(--line); padding: .37rem .58rem; font-size: .83rem; gap: .4rem; }

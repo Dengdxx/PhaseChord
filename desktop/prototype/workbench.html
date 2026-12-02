@@ -84,8 +84,8 @@ body {
   --stage-pad-top: 0.75rem;
   --stage-pad-x: 1rem;
   --stage-pad-bottom: 3.4rem;
-  --avail-h: max(38rem, calc(100vh - var(--stage-pad-top) - var(--stage-pad-bottom)));
-  min-height: 100vh;
+  --avail-h: calc(100dvh - var(--stage-pad-top) - var(--stage-pad-bottom));
+  min-height: 100dvh;
   padding: var(--stage-pad-top) var(--stage-pad-x) var(--stage-pad-bottom);
   display: flex;
   flex-direction: column;
@@ -96,7 +96,7 @@ body.capture {
   --stage-pad-top: 10px;
   --stage-pad-x: 10px;
   --stage-pad-bottom: 10px;
-  --avail-h: calc(100vh - 20px);
+  --avail-h: calc(100dvh - 20px);
   padding: 10px;
 }
 #app {
@@ -215,6 +215,19 @@ input[type="checkbox"] {
   flex-direction: column;
   overflow: hidden;
 }
+/* 逻辑画布只表达排版坐标；外框比例决定可用空间，缩放统一作用于整页。 */
+.workbench-canvas {
+  position: absolute;
+  inset: 0 auto auto 0;
+  display: flex;
+  flex-direction: column;
+  transform-origin: top left;
+  container: workbench / inline-size;
+}
+dialog:modal {
+  transform: scale(var(--prototype-scale, 1));
+  transform-origin: center;
+}
 .workbench-frame[data-ratio="16:10"] { --win-aspect: 16 / 10; --win-aspect-num: 1.6; }
 .workbench-frame[data-ratio="16:9"]  { --win-aspect: 16 / 9;  --win-aspect-num: 1.7777778; }
 .workbench-frame[data-ratio="3:2"]   { --win-aspect: 3 / 2;   --win-aspect-num: 1.5; }
@@ -235,12 +248,12 @@ input[type="checkbox"] {
 }
 
 .appbar {
-  flex: 0 0 3.25rem;
-  height: 3.25rem;
+  flex: 0 0 32px;
+  height: 32px;
   display: flex;
   align-items: center;
-  padding: 0 1.1rem 0 1.5rem;
-  gap: 1.4rem;
+  padding: 0 16px;
+  gap: 16px;
   border-bottom: 1px solid var(--line);
   background: var(--surface);
 }
@@ -249,13 +262,13 @@ input[type="checkbox"] {
   align-items: center;
   gap: 0.5rem;
   font-family: "Segoe UI", sans-serif;
-  font-size: 1.2rem;
-  font-weight: 700;
+  font-size: 16px;
+  font-weight: 600;
   flex: none;
 }
 .brand-mark {
-  width: 1.65rem;
-  height: 1.65rem;
+  width: 20px;
+  height: 20px;
   border-radius: 5px;
   background: #E8C3A5;
   color: #4A3020;
@@ -263,7 +276,7 @@ input[type="checkbox"] {
   align-items: center;
   justify-content: center;
   font-weight: 800;
-  font-size: 0.96rem;
+  font-size: 13px;
 }
 .appnav { display: flex; align-self: stretch; gap: 0.15rem; }
 .appnav button {
@@ -271,8 +284,8 @@ input[type="checkbox"] {
   border-bottom: 2px solid transparent;
   border-radius: 0;
   background: transparent;
-  padding: 0 0.95rem;
-  font-size: 0.96rem;
+  padding: 0 12px;
+  font-size: 13px;
   color: var(--muted);
   min-height: 0;
 }
@@ -777,8 +790,7 @@ body.capture .proto-bar { display: none; }
 .workbench-frame[data-ratio="narrow"] .mobile-nav > summary::-webkit-details-marker { display: none; }
 .workbench-frame[data-ratio="narrow"] .mobile-nav[open] > summary { margin-bottom: 0.5rem; }
 
-@media (max-width: 920px) {
-  .workbench-frame { width: 100% !important; height: auto !important; aspect-ratio: auto !important; overflow: visible !important; }
+@container workbench (max-width: 920px) {
   .page { flex: none; overflow: visible; }
   .guide-grid { grid-template-columns: minmax(11rem, 26fr) minmax(0, 74fr); }
   .guide-grid > .sidebar { grid-row: 1 / 3; }
@@ -791,8 +803,7 @@ body.capture .proto-bar { display: none; }
   .algo-svg { height: 16rem; }
   .win-btns { display: none; }
 }
-@media (max-width: 740px) {
-  body { padding: 0.65rem 0.65rem 4.8rem; }
+@container workbench (max-width: 740px) {
   .appbar { height: auto; flex: none; padding: 0.4rem 0.9rem; flex-wrap: wrap; gap: 0.4rem 0.75rem; }
   .appnav { order: 3; width: 100%; overflow-x: auto; border-top: 1px solid var(--line-soft); }
   .appnav button { padding: 0.5rem 0.65rem; font-size: 0.9rem; }
@@ -1525,7 +1536,7 @@ function renderGuideSidebar() {
         <div class="progress-bar"><div class="progress-fill" style="width:${(doneSim / 24) * 100}%"></div></div>
       </div>
 
-      <details class="mobile-nav" ${window.innerWidth > 740 && state.ratio !== 'narrow' ? 'open' : ''}>
+      <details class="mobile-nav" ${state.ratio !== 'narrow' ? 'open' : ''}>
         <summary><span>任务目录</span><span>▾</span></summary>
 
         ${showPhase01 ? `
@@ -2463,6 +2474,16 @@ function drawAppearanceWheel() {
 function syncLayoutMetrics() {
   const frame = document.getElementById('workbench-frame');
   if (!frame) return;
+  const canvas = document.getElementById('workbench-canvas');
+  const narrow = state.ratio === 'narrow';
+  // 坐标下限只限定排版预算；所有比例都由外框尺寸统一换算，避免物理像素触发重排。
+  const scale = narrow ? frame.clientWidth / 560 : Math.min(frame.clientWidth / 1280, frame.clientHeight / 720);
+  const width = frame.clientWidth / scale;
+  canvas.style.width = width + 'px';
+  canvas.style.height = narrow ? 'auto' : frame.clientHeight / scale + 'px';
+  canvas.style.transform = `scale(${scale})`;
+  document.documentElement.style.setProperty('--prototype-scale', scale);
+  if (narrow) frame.style.height = Math.ceil(canvas.scrollHeight * scale) + 2 + 'px';
   const dim = document.getElementById('proto-dim');
   if (dim) {
     const label = state.ratio === 'fill' ? '铺满' : state.ratio === 'narrow' ? '窄窗' : state.ratio;
@@ -2601,9 +2622,11 @@ function render() {
 
   document.getElementById('app').innerHTML = `
     <div class="workbench-frame" id="workbench-frame" data-ratio="${state.ratio}">
+      <div class="workbench-canvas" id="workbench-canvas">
       ${renderAppBar()}
       ${body}
       <div id="modal"></div>
+      </div>
     </div>
     ${renderProtoBar()}
   `;
@@ -2620,6 +2643,7 @@ function render() {
   if (frameObserver && frame) {
     frameObserver.disconnect();
     frameObserver.observe(frame);
+    frameObserver.observe(document.getElementById('workbench-canvas'));
   }
   syncLayoutMetrics();
   if (state.page === 'appearance') drawAppearanceWheel();

@@ -37,7 +37,7 @@
   grid-template-areas: "steps equipment" "stage equipment"; grid-template-rows: auto 1fr;
   align-items: stretch; overflow: hidden;
 }
-@media (min-width: 921px) {
+@container workbench (min-width: 921px) {
   .workbench-frame:not([data-ratio="narrow"]) .guide-scroll:has(> .daily-workspace) { display: flex; flex-direction: column; }
 }
 .daily-rail {
@@ -101,12 +101,12 @@
 .daily-equipment .daily-data div { padding: .42rem 0; }
 .daily-equipment .daily-data dd, .daily-equipment .daily-data dt { font-size: .82rem; }
 .daily-setup { margin: .4rem 0; color: var(--ink-secondary); font-size: .88rem; }
-@media (max-width: 980px) {
+@container workbench (max-width: 980px) {
   .daily-rail, .daily-equipment { padding: .8rem; }
   .daily-stage { padding: 1.1rem; }
   .daily-targets button { gap: .5rem; padding-inline: .7rem; }
 }
-@media (max-width: 760px) {
+@container workbench (max-width: 760px) {
   .daily-layout { grid-template-columns: minmax(0,1fr); grid-template-areas: "steps" "stage" "equipment"; grid-template-rows: auto; }
   .daily-rail, .daily-equipment { border: 0; }
   .daily-rail { border-bottom: 1px solid var(--line); }
@@ -121,7 +121,7 @@
 .workbench-frame[data-ratio="narrow"] .daily-rail li { min-height: 2rem; }
 .workbench-frame[data-ratio="narrow"] .daily-equipment { border: 0; border-top: 1px solid var(--line); }
 .workbench-frame[data-ratio="narrow"] .daily-stage { min-height: 0; }
-@media (max-width: 550px) {
+@container workbench (max-width: 550px) {
   .daily-targets > div { grid-template-columns: 1fr; gap: .35rem; }
   .daily-targets button { min-height: 2.9rem; }
   .daily-targets button > span:nth-child(2) { display: flex; align-items: baseline; gap: .55rem; }

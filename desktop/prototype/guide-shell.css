@@ -2,9 +2,10 @@
 .gh-sr-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .gh-device-top, .gh-nav, .guide-scroll { padding-inline: clamp(1.2rem, 2.7%, 2.8rem); }
 .gh-device-top {
-  display: flex; align-items: center; gap: 1.15rem; flex: none;
-  padding-block: .75rem; background: var(--surface); border-bottom: 1px solid var(--line-soft);
+  display: flex; align-items: center; gap: 12px; flex: none;
+  padding-block: 4px; background: var(--surface); border-bottom: 1px solid var(--line-soft);
 }
+.gh-device-top select { min-height: 24px; padding: 2px 8px; font-size: 12px; }
 .gh-device-top > :first-child { flex: 1; min-width: 0; }
 .gh-scenario, .gh-filters { display: flex; align-items: center; gap: .6rem; }
 .gh-scenario { flex: none; border-left: 1px solid var(--line); padding-left: 1rem; }
@@ -23,10 +24,11 @@
   border-bottom: 1px solid var(--line); scrollbar-width: thin;
 }
 .gh-nav button {
-  padding: .65rem .95rem .74rem; min-height: 2.8rem; gap: .5rem;
+  padding: 4px 12px; min-height: 28px; gap: 6px; font-size: 12px;
   border: 0; border-bottom: 2px solid transparent; border-radius: 0;
   color: var(--ink-secondary); background: transparent;
 }
+.gh-nav .guide-icon { width: 14px; height: 14px; }
 .gh-nav button:first-child { margin-left: -.5rem; }
 .gh-nav [data-gh-section="acceptance"] { margin-left: auto; }
 .gh-nav button:hover { background: var(--subtle); }
@@ -68,11 +70,11 @@
 .workbench-frame[data-ratio="narrow"] .guide-page { padding: 0; }
 .workbench-frame[data-ratio="narrow"] .guide-scroll { overflow: visible; }
 .workbench-frame[data-ratio="narrow"] .gh-device-top { position: sticky; top: 0; z-index: 2; }
-@media (max-width: 920px) {
+@container workbench (max-width: 920px) {
   .guide-scroll { flex: auto; overflow: visible; scrollbar-gutter: auto; }
   .gh-device-top { position: sticky; top: 0; z-index: 2; }
 }
-@media (max-width: 740px) {
+@container workbench (max-width: 740px) {
   .guide-page { padding: 0; }
   .gh-device-top { flex-wrap: wrap; gap: .45rem .8rem; }
   .gh-device-top > :first-child { flex-basis: 100%; }

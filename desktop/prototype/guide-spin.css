@@ -2,12 +2,12 @@
  * 视觉打磨参考 Damir Sokolovsky 的 unslop（CC BY 4.0）：https://github.com/heydamir/unslop。
  */
 
-@media (min-width: 921px) {
+@container workbench (min-width: 921px) {
   .workbench-frame:not([data-ratio="narrow"]) .guide-scroll:has(> .spin-workspace) {
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    padding-block: 0.9rem 1.05rem;
+    padding-block: 8px;
   }
 }
 
@@ -32,14 +32,13 @@
 
 .spin-pane-ctrl {
   align-self: start;
-  max-height: 100%;
+  max-height: none;
   display: flex;
   flex-direction: column;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 8px;
-  overflow-x: hidden;
-  overflow-y: auto;
+  overflow: visible;
 }
 
 .spin-mode-bar {
@@ -432,8 +431,8 @@
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 8px 16px;
+  gap: 6px;
+  padding: 6px 16px;
 }
 
 .spin-zone-head {
@@ -534,7 +533,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  min-height: 28px;
+  min-height: 24px;
   border-bottom: 1px solid var(--line);
 }
 
@@ -542,7 +541,7 @@
   flex: 1 1 0;
   width: 100%;
   min-width: 0;
-  min-height: 28px;
+  min-height: 24px;
   border: 0;
   padding: 2px 0;
   background: transparent;
@@ -633,9 +632,6 @@
 
 /* 底部动作栏 */
 .spin-dock {
-  position: sticky;
-  bottom: 0;
-  z-index: 2;
   flex: none;
   background: var(--surface);
   border-top: 1px solid var(--line);
@@ -1158,7 +1154,7 @@
 
 .spin-param-groups {
   display: grid;
-  gap: 8px;
+  gap: 4px;
 }
 .spin-param-group {
   display: grid;
@@ -1224,10 +1220,10 @@
   min-height: 420px;
 }
 
-@media (max-width: 920px) {
+@container workbench (max-width: 920px) {
   .spin-workspace, .spin-shell {
-  flex: none;
-}
+    flex: none;
+  }
   .spin-shell {
     grid-template-columns: 1fr;
     gap: 0.75rem;
@@ -1247,7 +1243,7 @@
   }
 }
 
-@media (max-width: 740px) {
+@container workbench (max-width: 740px) {
   .spin-meters-band {
     grid-template-columns: 1fr;
     gap: 0.45rem;
