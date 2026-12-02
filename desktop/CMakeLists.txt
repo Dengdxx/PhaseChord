@@ -108,9 +108,20 @@ qt_add_resources(guide_data guide_data_resources
           assets/hardware_guide/tasks.json assets/hardware_guide/approval.example.json
           assets/hardware_guide/navigation.json)
 
+add_library(motor_profiles STATIC src/motor_profile/motor_profile.cpp)
+target_include_directories(motor_profiles PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(motor_profiles PUBLIC Qt6::Core)
+qt_add_resources(motor_profiles motor_profile_examples
+    PREFIX "/motor-profiles"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/assets/motor_profiles"
+    FILES assets/motor_profiles/2804-a0.json)
+
 add_library(workbench_appearance STATIC src/appearance/appearance.cpp)
 target_include_directories(workbench_appearance PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(workbench_appearance PUBLIC Qt6::Gui)
+
+add_library(motor_profile_ui STATIC src/motor_profile/motor_profile_dialog.cpp)
+target_link_libraries(motor_profile_ui PUBLIC motor_profiles workbench_appearance Qt6::Widgets)
 
 add_library(wave_plot STATIC src/wave/wave_plot.cpp src/wave/wave_analysis.cpp src/wave/wave_xy_plot.cpp src/wave/wave_render.cpp src/wave/wave_range_editor.cpp)
 target_include_directories(wave_plot PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -150,7 +161,7 @@ qt_add_executable(phasechord
     src/shell/window_controls.cpp
     src/shell/workbench_frame.cpp
 )
-target_link_libraries(phasechord PRIVATE workbench_guide wave_plot)
+target_link_libraries(phasechord PRIVATE workbench_guide wave_plot motor_profile_ui)
 function(add_workbench_art target)
     qt_add_resources(${target} ${target}_art
         PREFIX "/art"
@@ -221,6 +232,22 @@ endif()
 
 if(BUILD_TESTING)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_executable(motor_profile_dialog_test tests/motor_profile/motor_profile_dialog_test.cpp)
+    target_link_libraries(motor_profile_dialog_test PRIVATE motor_profile_ui)
+    add_workbench_art(motor_profile_dialog_test)
+    add_test(NAME motor_profile_dialog COMMAND motor_profile_dialog_test)
+    set_tests_properties(motor_profile_dialog PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    if(WIN32)
+        set_tests_properties(motor_profile_dialog PROPERTIES ENVIRONMENT_MODIFICATION
+            "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+    endif()
+    add_executable(motor_profile_test tests/motor_profile/motor_profile_test.cpp)
+    target_link_libraries(motor_profile_test PRIVATE motor_profiles)
+    add_test(NAME motor_profile COMMAND motor_profile_test)
+    if(WIN32)
+        set_tests_properties(motor_profile PROPERTIES ENVIRONMENT_MODIFICATION
+            "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+    endif()
     add_test(NAME desktop_incremental_build
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/incremental_build_test.py"
                 --compiler "${CMAKE_CXX_COMPILER}")
@@ -356,7 +383,7 @@ if(BUILD_TESTING)
     list(FILTER recovery_workbench_sources INCLUDE REGEX "^src/")
     list(REMOVE_ITEM recovery_workbench_sources src/main.cpp)
     add_executable(hardware_guide_recovery_test tests/hardware_guide/hardware_guide_recovery_test.cpp ${recovery_workbench_sources})
-    target_link_libraries(hardware_guide_recovery_test PRIVATE workbench_guide wave_plot)
+    target_link_libraries(hardware_guide_recovery_test PRIVATE workbench_guide wave_plot motor_profile_ui)
     if(WIN32)
         target_link_libraries(hardware_guide_recovery_test PRIVATE dwmapi)
     endif()
@@ -366,7 +393,7 @@ if(BUILD_TESTING)
     add_test(NAME hardware_guide_recovery COMMAND hardware_guide_recovery_test)
     set_tests_properties(hardware_guide_recovery PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     add_executable(workbench_layout_test tests/shell/workbench_layout_test.cpp ${recovery_workbench_sources})
-    target_link_libraries(workbench_layout_test PRIVATE workbench_guide wave_plot)
+    target_link_libraries(workbench_layout_test PRIVATE workbench_guide wave_plot motor_profile_ui)
     if(WIN32)
         target_link_libraries(workbench_layout_test PRIVATE dwmapi)
     endif()

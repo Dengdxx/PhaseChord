@@ -59,6 +59,7 @@
 #include "hardware_guide/guide_spin_panel.hpp"
 #include "hardware_guide/guide_spin_session.hpp"
 #include "hardware_guide/hardware_guide_page.hpp"
+#include "motor_profile/motor_profile_dialog.hpp"
 #include "shell/proportional_ui.hpp"
 #include "shell/window_controls.hpp"
 #include "shell/workbench_frame.hpp"
@@ -643,6 +644,15 @@ class Workbench : public WorkbenchFrame {
       event->ignore();
       return;
     }
+    if (motor_profiles_ && !motor_profiles_->close()) {
+      event->ignore();
+      return;
+    }
+    // 资料窗确认期间主界面仍可操作，关闭前再次检查新启动的动作。
+    if (worker_ || spin_active_) {
+      event->ignore();
+      return;
+    }
     closing_ = true;
     WorkbenchFrame::closeEvent(event);
   }
@@ -660,6 +670,7 @@ class Workbench : public WorkbenchFrame {
       UpdateChromeColors();
       waves_->setAppearance(appearance_);
       guide_->setAppearance(appearance_);
+      if (motor_profiles_) motor_profiles_->setAppearance(appearance_);
       for (int row = 0; row < readiness_->rowCount(); ++row) { PaintReadiness(row); }
       ShowSelectedAction();
       PaintFaultState();
@@ -687,6 +698,27 @@ class Workbench : public WorkbenchFrame {
     nav_->addTab(u"波形分析"_s);
     nav_->addTab(u"外观"_s);
     row->addWidget(nav_);
+    auto* profiles = new QPushButton(u"电机档案…"_s);
+    profiles->setObjectName(u"motorProfileButton"_s);
+    profiles->setStyleSheet(
+        u"font-size: 14px; padding: 2px 10px; min-height: 16px;"_s);
+    row->addWidget(profiles);
+    connect(profiles, &QPushButton::clicked, this, [this] {
+      if (!motor_profiles_ || !motor_profiles_->isVisible()) {
+        const auto path = QStandardPaths::writableLocation(
+                              QStandardPaths::AppLocalDataLocation) +
+                          u"/motor-profiles.json"_s;
+        // 独立资料窗不随主窗口比例缩小，也不阻塞试转和急停操作。
+        motor_profiles_ = std::make_unique<motor_profile::MotorProfileDialog>(
+            path, appearance_);
+      }
+      if (motor_profiles_->isMinimized())
+        motor_profiles_->showNormal();
+      else
+        motor_profiles_->show();
+      motor_profiles_->raise();
+      motor_profiles_->activateWindow();
+    });
     row->addStretch();
     connection_ = Label({}, u"connection"_s);
     row->addWidget(connection_);
@@ -1646,6 +1678,7 @@ class Workbench : public WorkbenchFrame {
 
   QSettings& settings_;
   AppearanceTheme appearance_;
+  std::unique_ptr<motor_profile::MotorProfileDialog> motor_profiles_;
   ProportionalUi* ui_scale_ = nullptr;
   WindowControls* window_controls_ = nullptr;
   SerialSession session_;
@@ -1718,6 +1751,8 @@ int main(int argc, char** argv) {
 #endif
   QCoreApplication::setAttribute(Qt::AA_UseStyleSheetPropagationInWidgetStyles);
   QApplication app(argc, argv);
+  app.setOrganizationName(u"PhaseChord"_s);
+  app.setApplicationName(u"Workbench"_s);
   app.setDesktopFileName(u"org.phasechord.Workbench"_s);
   app.setStyle(u"Fusion"_s);
 #ifdef Q_OS_WIN

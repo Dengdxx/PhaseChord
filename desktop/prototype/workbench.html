@@ -836,6 +836,7 @@ body.capture .proto-bar { display: none; }
 <link rel="stylesheet" href="readability.css">
 <link rel="stylesheet" href="guide-task.css">
 <link rel="stylesheet" href="guide-device-status.css">
+<link rel="stylesheet" href="motor-profile.css">
 </head>
 <body>
 <div id="app"></div>
@@ -1243,6 +1244,7 @@ function renderAppBar() {
         <button class="${state.page === 'wave' ? 'active' : ''}" ${state.page === 'wave' ? 'aria-current="page"' : ''} data-nav="wave">波形分析</button>
         <button class="${state.page === 'appearance' ? 'active' : ''}" ${state.page === 'appearance' ? 'aria-current="page"' : ''} data-nav="appearance">外观</button>
       </nav>
+      <button class="motor-profile-launch" type="button" data-motor-profile-open aria-haspopup="dialog">电机档案…</button>
       <div class="chrome-right">
         ${isUnknown ? '<button class="conn-status unknown" data-action="jump-recover"><span class="dot danger"></span>输出未知 · 恢复</button>' :
           '<span class="conn-status"><span class="dot"></span>离线演练</span>'}
@@ -2966,6 +2968,7 @@ document.addEventListener('keydown', (e) => {
 <script src="guide-daily.js"></script>
 <script src="guide-spin.js"></script>
 <script src="guide-device-status.js"></script>
+<script src="motor-profile.js"></script>
 <script src="guide-shell.js"></script>
 </body>
 </html>

@@ -200,6 +200,11 @@ int main(int argc, char** argv) {
   auto* sections = window.findChild<QButtonGroup*>(u"guideSections"_s);
   auto* guide = window.findChild<HardwareGuidePage*>(u"guidePage"_s);
   RequireLayout(sections && guide, "workbench guide must initialize");
+  auto* profiles = window.findChild<QPushButton*>(u"motorProfileButton"_s);
+  RequireLayout(
+      profiles && profiles->isVisible() &&
+          window.findChild<QTabBar*>(u"pageNav"_s)->count() == 3,
+      "handbook library must have a separate entry beside the three pages");
   sections->button(1)->click();
   auto* panel = guide->spinPanel();
   auto* serial_controls = window.findChild<QWidget*>(u"deviceSerialControls"_s);
@@ -213,6 +218,9 @@ int main(int argc, char** argv) {
       serial_controls->setVisible(with_serial_controls);
       window.resize(size);
       SettleLayout(window);
+      RequireLayout(window.rect().contains(profiles->mapTo(
+                        &window, profiles->rect().bottomRight())),
+                    "handbook entry must remain inside the resized window");
       auto* summary = window.findChild<QLabel*>(u"deviceStatusSummary"_s);
       RequireLayout(summary && !summary->wordWrap(),
                     "device strip must use the updated logical window width");
