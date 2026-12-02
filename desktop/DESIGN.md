@@ -88,6 +88,8 @@ components:
 
 Windows 上的正文默认使用 Microsoft YaHei UI，其他平台使用 Qt 应用字体。正文与主要控件采用 16 px 设计字号，辅助文字约 14 px，参数数字 16 px、单位 13 px，并留出独立间距。标题按用途区分层级，试转参数使用右对齐等宽数字。样式指定品牌与大号就绪计数使用 Segoe UI，参数与原始协议使用 Consolas。设计字号与布局度量按客户区统一缩放。[字号与间距原型](prototype/readability.css)
 
+Windows GUI 默认通过 Qt 的 `windows:fontengine=freetype` 使用 FreeType 绘制字体，统一不同字号下的栅格化观感；显式的 `QT_QPA_PLATFORM` 或 Qt `-platform` 选项仍可选择其他后端。数值框为上下按钮预留独立宽度，按钮和箭头都由主题完整绘制，避免只设按钮宽度后小字号原生箭头消失。[启动设置](src/main.cpp)、[数值控件样式](assets/appearance/workbench.qss)、[渲染回归](tests/shell/spin_control_render_test.cpp)
+
 ## Layout
 
 主导航依次为 **设备调试**、**波形分析** 和 **外观**。窗口默认启动尺寸为 `1280×800`，受可用桌面边界约束。[页面集成](src/main.cpp)

@@ -409,6 +409,11 @@ QString AppearanceTheme::styleSheet() const {
                  (light_icons ? u":/art/check-light.xpm"_s : u":/art/check-dark.xpm"_s));
   result.replace(u"@chevronImage@"_s, !overrides_.surface.isValid() ? u":/art/chevron.xpm"_s :
                  (light_icons ? u":/art/chevron-light.xpm"_s : u":/art/chevron-dark.xpm"_s));
+  result.replace(u"@spinUpImage@"_s,
+                 !overrides_.surface.isValid()
+                     ? u":/art/chevron-up.xpm"_s
+                     : (light_icons ? u":/art/chevron-up-light.xpm"_s
+                                    : u":/art/chevron-up-dark.xpm"_s));
   return result;
 }
 

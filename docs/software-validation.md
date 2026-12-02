@@ -46,6 +46,7 @@ ctest --test-dir desktop/build/desktop -R '^(wave_data|wave_export|wave_plot|wav
 | 波形数据和界面 | `wave_data`、`wave_export`、`wave_plot`、`wave_analysis`、`wave_xy_plot`、`wave_page`、`workbench_gui_wave` | 实时帧解码、缓存回看、录波读写、时基和测量、X–Y 配对、直方计数和 FFT 频点及幅值 |
 | 波形绘制 | `wave_plot`、`wave_render_fallback`、`wave_render_startup_budget`（后两项为 Windows） | 密集曲线的峰谷、断线和虚线，慢帧触发的自动减点及缩放恢复，原生 OpenGL 画布失败后的栅格绘制和游标，以及基线子进程初始化预算 |
 | 自定义配色 | `appearance`、`workbench_gui_appearance`、`wave_plot` | 外观页入口、色轮、色阶、配色保存和换色后的波形视图 |
+| 数值调节控件 | `spin_control_render` | 三种比例及浅深主题下，实际箭头像素、点击增减和负数文本宽度；防止小字号步进按钮空白 |
 | CLI 和台架流程 | `workbench_cli`、`native_bench`、`bench_stages`、`bench_trial_*`、`cli_regressions` | 命令入口、模拟串口与 CAN、P0 至 P6 兼容流程、单项动作、停机和异常处理 |
 | 调试单步接口 | `commissioning` | 单步接口的模拟结果、板卡 UID 与参数核对、校准取消及失联处理 |
 | 任务目录与证据 | `guide_model` | 任务/场景/PCB/网络引用校验、依赖与状态、单项重测、模拟/实测隔离、缺判据或分辨率、证据失效和恢复 |

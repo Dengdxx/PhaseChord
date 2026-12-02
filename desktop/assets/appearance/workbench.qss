@@ -110,6 +110,9 @@ QSpinBox#deviceCanNode,
 QWidget#guidePage QLineEdit, QWidget#guidePage QDoubleSpinBox, QWidget#guidePage QSpinBox {
     background: @surface@; color: @controlText@; border: 1px solid @controlLine@;
     border-radius: 5px; padding: 3px 7px; min-height: 22px; }
+QDoubleSpinBox#waveSampleInterval, QWidget#waveAnalysisPanel QAbstractSpinBox,
+QDoubleSpinBox#commissioningTimeout, QSpinBox#deviceCanNode,
+QWidget#guidePage QDoubleSpinBox, QWidget#guidePage QSpinBox { padding-right: 22px; }
 QDoubleSpinBox#waveSampleInterval:focus, QWidget#waveAnalysisPanel QAbstractSpinBox:focus,
 QDialog#waveRangeDialog QLineEdit:focus, QLineEdit#commissioningAssembly:focus,
 QLineEdit#commissioningDirectory:focus, QDoubleSpinBox#commissioningTimeout:focus,
@@ -145,11 +148,25 @@ QWidget#spinParamCell { background: transparent; border: 0; }
 QFrame#spinParamReadonly { background: @insetSurface@; border: 1px solid @panelLine@; border-radius: 6px; }
 QWidget#spinParamCell QDoubleSpinBox {
     background: transparent; color: @controlText@; border: 0; border-bottom: 1px solid @controlLine@;
-    border-radius: 0; padding: 2px 0px; min-height: 23px; font-family: Consolas; font-size: 16px; }
+    border-radius: 0; padding: 2px 18px 2px 0px; min-height: 23px; font-family: Consolas; font-size: 16px; }
 QWidget#spinParamCell QDoubleSpinBox:focus { border-color: @focus@; }
-/* 步进区域参与比例换算，给小窗口中的数字保留完整显示宽度。 */
-QWidget#spinParamCell QDoubleSpinBox::up-button,
-QWidget#spinParamCell QDoubleSpinBox::down-button { width: 14px; }
+/* 同时接管按钮与箭头绘制，避免部分样式化后原生箭头在小字号下消失。 */
+QAbstractSpinBox::up-button, QWidget#spinParamCell QDoubleSpinBox::up-button {
+    subcontrol-origin: border; subcontrol-position: top right; width: 18px;
+    background: @headerSurface@; border: 0; border-left: 1px solid @controlLine@;
+    border-bottom: 1px solid @controlLine@; border-top-right-radius: 4px; }
+QAbstractSpinBox::down-button, QWidget#spinParamCell QDoubleSpinBox::down-button {
+    subcontrol-origin: border; subcontrol-position: bottom right; width: 18px;
+    background: @headerSurface@; border: 0; border-left: 1px solid @controlLine@;
+    border-bottom-right-radius: 4px; }
+QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover,
+QWidget#spinParamCell QDoubleSpinBox::up-button:hover, QWidget#spinParamCell QDoubleSpinBox::down-button:hover { background: @controlHover@; }
+QAbstractSpinBox::up-button:pressed, QAbstractSpinBox::down-button:pressed,
+QWidget#spinParamCell QDoubleSpinBox::up-button:pressed, QWidget#spinParamCell QDoubleSpinBox::down-button:pressed { background: @controlPressed@; }
+QAbstractSpinBox::up-button:disabled, QAbstractSpinBox::down-button:disabled,
+QWidget#spinParamCell QDoubleSpinBox::up-button:disabled, QWidget#spinParamCell QDoubleSpinBox::down-button:disabled { background: @disabledSurface@; }
+QAbstractSpinBox::up-arrow { image: url(@spinUpImage@); width: 10px; height: 6px; }
+QAbstractSpinBox::down-arrow { image: url(@chevronImage@); width: 10px; height: 6px; }
 QWidget#spinParamCell QLineEdit {
     background: transparent; border: 0; padding: 0; min-height: 0; }
 QLabel#spinZoneTitle { color: @headingText@; font-weight: 600; font-size: 16px; }

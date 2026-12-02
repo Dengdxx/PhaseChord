@@ -360,7 +360,7 @@ struct GuideSpinPanel::Ui {
     box->addWidget(nameLbl);
 
     auto* ctrl = new QHBoxLayout;
-    ctrl->setSpacing(8);
+    ctrl->setSpacing(6);
     auto* spin = new QDoubleSpinBox;
     spin->setObjectName(u"spinParam-"_s + QString::fromLatin1(spec.key));
     spin->setAccessibleName(QString::fromUtf16(spec.label));

@@ -1750,6 +1750,13 @@ int main(int argc, char** argv) {
   if (GetConsoleProcessList(&processId, 1) == 1 && processId == GetCurrentProcessId()) { FreeConsole(); }
 #endif
   QCoreApplication::setAttribute(Qt::AA_UseStyleSheetPropagationInWidgetStyles);
+#ifdef Q_OS_WIN
+  // Windows 高 DPI 下统一使用 FreeType
+  // 字体栅格化，保留显式指定的测试或平台后端。
+  if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) {
+    qputenv("QT_QPA_PLATFORM", "windows:fontengine=freetype");
+  }
+#endif
   QApplication app(argc, argv);
   app.setOrganizationName(u"PhaseChord"_s);
   app.setApplicationName(u"Workbench"_s);
