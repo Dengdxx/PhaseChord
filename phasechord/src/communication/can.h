@@ -6,10 +6,12 @@
 #define PHASECHORD_CAN_H
 #include <stdbool.h>
 #include <stdint.h>
+
+#include "communication/can_impedance.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* 以节点地址 node 启动 FDCAN1：过滤器 0 接收 0x200+node 至 RX
+/* 以节点地址 node 启动 FDCAN1：过滤器 0 接收 0x200+node 和 0x100+node 至 RX
  * FIFO0（实时控制）， 过滤器 1 接收 0x300+node 至 RX FIFO1（ISO-TP 管理通道）。
  * 从前台在 MX_FDCAN1_Init 后调用，node 须在 1–127。
  * 若在 CAN 管理命令回调内请求切换节点号，暂存目标地址并在回复发完排空后生效；
@@ -39,6 +41,11 @@ uint32_t Can_Errors(void);
  * 状态查询只读取状态。
  * 未知操作码、状态不符或参数越界时返回 false，回执的 accepted 字节为 0。 */
 bool Axis_CanCommand(uint8_t opcode, float value, const uint8_t args[3]);
+/* 应用层实现：提交完整阻抗设定并填充同轮测量反馈，返回是否受理。
+ * 调用方须在前台提供有限的已解码 command 和可写 8B reply；拒绝也须填充反馈。
+ * 数据帧不会启动模式；仅已显式启动的阻抗模式接受，并刷新该模式控制时限。 */
+bool Axis_CanImpedanceCommand(const CanImpedanceCommand* command,
+                              uint8_t reply[8]);
 /* 应用层实现：填充反馈帧的 [0]=轴状态、[1]=故障、[2..3]=0、[4..7]=Iq（A，小端
  * float32）。 调用方随后把 [2]/[3] 覆盖为操作码和接受标志；data 至少可写 8
  * 字节。 */

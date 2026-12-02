@@ -30,7 +30,8 @@ FDCAN_HandleTypeDef hfdcan1 = {.Instance = &registers};
 static uint32_t now;
 static unsigned received, commands, starts, stops, fd_frame, off, last_error,
     tx_free = 1;
-static uint32_t filter_id, mgmt_filter_id;
+static uint32_t filter_id, mgmt_filter_id, impedance_filter_id,
+    realtime_filter_type;
 static uint32_t filter_config[2];
 static bool use_fifo_queues;
 /* 管理用例手动驱动帧交换；回执寿命用例另启用真实三槽 FIFO 生命周期。 */
@@ -48,6 +49,9 @@ static char last_axis_cmd[128];
 static char next_axis_reply[PHASECHORD_REPLY_CAPACITY];
 static unsigned requested_new_node;
 static unsigned realtime_before_mgmt;
+static unsigned impedance_commands;
+static bool impedance_accepted = true;
+static CanImpedanceCommand last_impedance;
 
 static void ResetMock(void) {
   Can_SetPeriodicFeedback(false);
@@ -64,6 +68,9 @@ static void ResetMock(void) {
   received = commands = starts = stops = fd_frame = off = last_error = 0;
   tx_free = 3;
   filter_id = mgmt_filter_id = 0;
+  impedance_filter_id = realtime_filter_type = impedance_commands = 0;
+  impedance_accepted = true;
+  memset(&last_impedance, 0, sizeof(last_impedance));
   filter_config[0] = filter_config[1] = 0;
   rx0_head = rx0_tail = rx1_head = rx1_tail = tx_head = tx_tail = 0;
   axis_cmd_calls = 0;
@@ -154,6 +161,8 @@ unsigned HAL_FDCAN_ConfigFilter(FDCAN_HandleTypeDef* h,
   ++filter_updates;
   if (f->FilterIndex == 0) {
     filter_id = f->FilterID1;
+    impedance_filter_id = f->FilterID2;
+    realtime_filter_type = f->FilterType;
     filter_config[0] = f->FilterConfig;
   } else if (f->FilterIndex == 1) {
     mgmt_filter_id = f->FilterID1;
@@ -241,7 +250,7 @@ unsigned HAL_FDCAN_GetRxMessage(FDCAN_HandleTypeDef* h, unsigned fifo,
     --received;
     *r = (FDCAN_RxHeaderTypeDef){FDCAN_STANDARD_ID, FDCAN_DATA_FRAME,
                                  fd_frame ? FDCAN_FD_CAN : FDCAN_CLASSIC_CAN,
-                                 fd_frame ? 64 : 8};
+                                 fd_frame ? 64 : 8, filter_id};
     /* HAL 先拷贝载荷，调用方随后才检查 FD/DLC 字段。 */
     memset(d, 0, fd_frame ? 64 : 8);
     d[0] = incoming_opcode;
@@ -258,7 +267,8 @@ unsigned HAL_FDCAN_GetRxMessage(FDCAN_HandleTypeDef* h, unsigned fifo,
   }
   *r =
       (FDCAN_RxHeaderTypeDef){FDCAN_STANDARD_ID, FDCAN_DATA_FRAME,
-                              f->fd ? FDCAN_FD_CAN : FDCAN_CLASSIC_CAN, f->dlc};
+                               f->fd ? FDCAN_FD_CAN : FDCAN_CLASSIC_CAN, f->dlc,
+                               f->id};
   memcpy(d, f->data, f->dlc);
   return HAL_OK;
 }
@@ -280,6 +290,21 @@ bool Axis_CanCommand(uint8_t op, float value, const uint8_t args[3]) {
 void Axis_CanFeedback(uint8_t data[8]) {
   memset(data, 0, 8);
   data[0] = 7;
+}
+bool Axis_CanImpedanceCommand(const CanImpedanceCommand* command,
+                              uint8_t reply[8]) {
+  ++impedance_commands;
+  last_impedance = *command;
+  const CanImpedanceFeedback feedback = {.state = 8,
+                                         .accepted = impedance_accepted,
+                                         .position_rad = 0.25f,
+                                         .velocity_rad_s = -0.5f,
+                                         .iq_a = 0.125f,
+                                         .position_valid = true,
+                                         .velocity_valid = true,
+                                         .iq_valid = true};
+  CanImpedance_EncodeFeedback(&feedback, reply);
+  return impedance_accepted;
 }
 void Axis_Command(const char* line, char* reply, size_t capacity) {
   const size_t cmd_len = strlen(line);
@@ -859,8 +884,63 @@ static void TestManagementFrameKeepsIsoTpLifetime(void) {
   assert(PopTx(&id, frame) && id == 0x285 && frame[2] == CAN_HEARTBEAT);
 }
 
+static void TestImpedanceChannel(void) {
+  for (unsigned node = 1; node <= 127; node += 126) {
+    ResetMock();
+    use_fifo_queues = true;
+    assert(Can_Init(node));
+    assert(realtime_filter_type == FDCAN_FILTER_DUAL &&
+           impedance_filter_id == CAN_IMPEDANCE_COMMAND_ID_BASE + node);
+    const CanImpedanceCommand command = {-0.25f, 0.5f, 0.125f, 0.001953125f,
+                                         -0.001953125f};
+    uint8_t data[8];
+    assert(CanImpedance_EncodeCommand(&command, data));
+    PushRx(rx0_q, &rx0_tail, CAN_IMPEDANCE_COMMAND_ID_BASE + node, data, 8);
+    Can_Poll();
+    assert(
+        impedance_commands == 1 && commands == 0 &&
+        last_impedance.position_rad == command.position_rad &&
+        last_impedance.velocity_rad_s == command.velocity_rad_s &&
+        last_impedance.stiffness_nm_per_rad == command.stiffness_nm_per_rad &&
+        last_impedance.damping_nm_s_per_rad == command.damping_nm_s_per_rad &&
+        last_impedance.feedforward_torque_nm == command.feedforward_torque_nm);
+    uint32_t id;
+    CanImpedanceFeedback feedback;
+    assert(PopTx(&id, data) && id == CAN_IMPEDANCE_FEEDBACK_ID_BASE + node);
+    assert(CanImpedance_DecodeFeedback(data, &feedback) && feedback.accepted &&
+           feedback.state == 8 && feedback.position_valid &&
+           feedback.position_rad == 0.25f && feedback.velocity_rad_s == -0.5f &&
+           feedback.iq_a == 0.125f);
+
+    /* 拒绝也返回测量，不能把收到完整帧当作命令已生效。 */
+    impedance_accepted = false;
+    assert(CanImpedance_EncodeCommand(&command, data));
+    PushRx(rx0_q, &rx0_tail, CAN_IMPEDANCE_COMMAND_ID_BASE + node, data, 8);
+    Can_Poll();
+    assert(PopTx(&id, data) && CanImpedance_DecodeFeedback(data, &feedback) &&
+           !feedback.accepted && impedance_commands == 2);
+
+    const unsigned before = Can_Errors();
+    const unsigned foreign = node == 1 ? 2 : 1;
+    PushRx(rx0_q, &rx0_tail, CAN_IMPEDANCE_COMMAND_ID_BASE + foreign, data, 8);
+    PushRx(rx0_q, &rx0_tail, CAN_IMPEDANCE_COMMAND_ID_BASE + node, data, 7);
+    PushRx(rx0_q, &rx0_tail, 0x200u + foreign, data, 8);
+    Can_Poll();
+    assert(impedance_commands == 2 && commands == 0 &&
+           Can_Errors() == before + 3 && tx_head == tx_tail);
+
+    /* Tx 满只丢反馈，仍消费设定；沿用实时回执计错语义。 */
+    tx_free = 0;
+    assert(CanImpedance_EncodeCommand(&command, data));
+    PushRx(rx0_q, &rx0_tail, CAN_IMPEDANCE_COMMAND_ID_BASE + node, data, 8);
+    Can_Poll();
+    assert(impedance_commands == 3 && Can_Errors() == before + 4);
+  }
+}
+
 int main(void) {
   RunLegacyRealtimeTests();
+  TestImpedanceChannel();
   TestIsoTpCommandsAndPriority();
   TestSharedBufferContentionAndDeferredNodeSwitch();
   TestPeriodicTelemetrySwitch();

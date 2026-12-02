@@ -9,6 +9,9 @@
 #include <string.h>
 
 int main(void) {
+  assert(Command_Parse("start impedance").kind == COMMAND_START);
+  assert(Command_Parse("ready impedance").kind == COMMAND_READY);
+  assert(Command_Parse("impedance 0 0 0 0 0").kind == COMMAND_INVALID);
   /* 前后空白与行尾 CRLF 不参与分词。 */
   assert(Command_Parse(" status \r\n").kind == COMMAND_STATUS);
   assert(Command_Parse("zero").kind == COMMAND_ZERO);

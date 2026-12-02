@@ -1,5 +1,5 @@
 /** @file servo.hpp
- *  @brief 实现位置 PID 或串联外环和 dq 电流 PI 内环。
+ *  @brief 实现位置 PID、串联外环、纯阻抗外环和 dq 电流 PI 内环。
  *
  *  调用方提供采样、换相角和控制周期，并负责提交占空比或关桥。
  *  算法来源见 docs/servo-source.md。
@@ -13,8 +13,9 @@
 
 namespace phasechord {
 
-// kDisabled 不产生输出；kCurrent 直接跟踪 command_iq_a；kPosition 跟踪 StepOuter 保持的 Iq 目标。
-enum class ServoMode { kDisabled, kCurrent, kPosition };
+// kDisabled 不产生输出；kCurrent 跟踪
+// command_iq_a；位置和阻抗模式跟踪各自外环保持的 Iq。
+enum class ServoMode { kDisabled, kCurrent, kPosition, kImpedance };
 
 struct ServoCurrentGains {
   float kp_v_per_a = 0.0f;
@@ -32,7 +33,8 @@ struct ServoConfig {
   ServoCurrentGains q_gains{};
   float max_current_a = 0.0f;  // Iq 限幅基准，A（dq 幅值，与相电流峰值同尺度）。
   float min_duty = 0.0f;  // 须在 [0, 0.5) 内；按实测采样窗口确定，调制区间为 [min_duty, 1 - min_duty]。
-  float torque_constant_nm_per_a = 0.0f;  // 以 dq 电流幅值为准的 N·m/A；位置模式要求为正。
+  float torque_constant_nm_per_a =
+      0.0f;  // 以 dq 电流幅值为准的 N·m/A；位置和阻抗模式要求为正。
   float max_torque_nm = 0.0f;  // 外环力矩上限，N·m。
   float position_kp = 0.0f;  // N·m / turn
   float position_ki = 0.0f;  // N·m / (turn · s)
@@ -76,8 +78,8 @@ struct ServoCurrentInput {
   ServoSinCos sample_angle;  // ADC 采样时刻的电角度正弦和余弦，用于 Park 变换。
   ServoSinCos pwm_angle;  // PWM 生效区间中点的电角度正余弦，用于逆 Park。
   float bus_voltage_v;  // 母线电压，V；必须 >0 且有限。
-  float command_iq_a;  // 电流模式的目标 Iq，A；位置模式忽略。
-  float cogging_iq_a;  // 齿槽补偿电流，A；在统一限幅点之前加到基础 Iq 上。
+  float command_iq_a;   // 电流模式的目标 Iq，A；位置和阻抗模式忽略。
+  float cogging_iq_a;   // 齿槽补偿电流，A；在统一限幅点之前加入，阻抗模式忽略。
   float electrical_velocity_rad_s = 0.0f;  // 有符号电角速度，rad/s；仅电感/反电势前馈启用时必需。
   // 叠加到 q 轴电压前馈的注入电压，V；必须有限。
   // 与前馈一样经过电压圆限幅和积分回算，并计入输出的 vq_v。
@@ -94,6 +96,16 @@ struct ServoPositionInput {
   bool track_position = true;
   // 串联位置跟踪时须为有限正值，限制叠加位置修正后的速度目标，turn/s。
   float velocity_limit_turns_s = 0.0f;
+};
+
+/** 电机轴 SI 阻抗输入；误差采用实测减目标，不使用位置积分或机械补偿。 */
+struct ServoImpedanceInput {
+  float position_error_rad;
+  float measured_velocity_rad_s;
+  float desired_velocity_rad_s;
+  float stiffness_nm_per_rad;
+  float damping_nm_s_per_rad;
+  float feedforward_torque_nm;
 };
 
 struct ServoCurrentOutput {
@@ -141,10 +153,20 @@ class Servo {
     return outer_velocity_target_turns_s_;
   }
 
-  // 计算本拍占空比。按实际 PWM 周期调用，传入同拍相电流、两个时刻的换相角和实际间隔（s）。
-  // 禁用、配置无效或位置模式 Kt 不为正时返回无效输出，不改状态；输入非法、dt_s 不在 (0, 0.01]
+  /** 更新纯阻抗律的 Iq 保持目标；调用方按外环节拍提供同一份 SI 输入。
+   *  模式不符、配置无效或 Kt 非正时返回 false；非有限输入或负增益会清状态并返回
+   * false。
+   *  不叠加位置积分、轨迹、惯量、摩擦或齿槽补偿，力矩与方向性电流限幅仍生效。
+   */
+  bool StepImpedance(const ServoImpedanceInput& input);
+
+  // 计算本拍占空比。按实际 PWM
+  // 周期调用，传入同拍相电流、两个时刻的换相角和实际间隔（s）。
+  // 禁用、配置无效或位置/阻抗模式 Kt
+  // 不为正时返回无效输出，不改状态；输入非法、dt_s 不在 (0, 0.01]
   // 或扣除死区与占空比余量后无可用电压时，返回无效输出并清空控制器状态。
-  ServoCurrentOutput StepCurrent(const ServoCurrentInput& input, float dt_s = kCurrentPeriodS);
+  ServoCurrentOutput StepCurrent(const ServoCurrentInput& input,
+                                 float dt_s = kCurrentPeriodS);
 
  private:
   enum class IqVoltageLimit { kNone, kIncrease, kDecrease };
@@ -155,7 +177,7 @@ class Servo {
   float d_integral_v_ = 0.0f;  // 电流环积分项，V。
   float q_integral_v_ = 0.0f;
   float outer_integral_nm_ = 0.0f;  // 位置 PID 或速度 PI 的积分力矩，N·m。
-  float position_iq_a_ = 0.0f;  // StepOuter 保持的 Iq 指令，A。
+  float position_iq_a_ = 0.0f;      // 位置或阻抗外环保持的 Iq 指令，A。
   float outer_velocity_target_turns_s_ = 0.0f;
   float cogging_iq_a_ = 0.0f;  // 上一电流拍的齿槽电流，A；外环据此预留电流余量。
   IqVoltageLimit iq_voltage_limit_ =

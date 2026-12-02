@@ -14,7 +14,7 @@ USART1 使用 921600 baud、8N1（启用 8 字节硬件 FIFO）。命令为一�
 | --- | --- |
 | `help`、`info`、`status` | 查看命令、固件信息或运行状态，含锁存的首个故障现场。 |
 | `timing status`、`timing reset` | 只读查询诊断分段 DWT 最大值，或在 IDLE、关桥且未 armed 时清零统计。关闭分段计时的构建查询返回 `enabled=false`，复位返回 `timing_disabled`。详见[计时口径](fast-loop-experiments.md#分段计时)。 |
-| `ready <动作>` | 查询 `open_loop`、`current`、`position`、`r`、`l`、`commutation`、`encoder` 或 `cogging` 的就绪状态，返回 `ready` 和首个阻塞原因 `reason`。闭环与校准动作自协议 v3 起支持；`info.ready_pwm` 为 `1` 时还支持 `ready pwm`；`info.open_loop` 为 `1` 时支持 `ready open_loop`（不要求编码器及 R/L/换相标定，仅要求停机空闲、电压模式采样与门极故障正常）；`info.tone` 为 `1` 时还支持 `ready tone`。 |
+| `ready <动作>` | 查询 `open_loop`、`current`、`position`、`impedance`、`r`、`l`、\`commutation\`、\`encoder\` 或 `cogging` 等的就绪状态，返回 `ready` 和首个阻塞原因 `reason`。闭环与校准动作自协议 v3 起支持；`info.ready_pwm` 为 `1` 时支持 `ready pwm`；`info.open_loop` 为 `1` 时支持 `ready open_loop`（不要求编码器及 R/L/换相标定，仅要求停机空闲、电压模式采样与门极故障正常）；`info.tone` 为 `1` 时还支持 `ready tone`。 |
 | `zero` | 在 IDLE 且实际零电流时启动三相零偏采集。每相取 128 个连续有效点，C 相在无无效样本时约需 128 ms。 |
 | `gain <相> <增益>` | 写入带符号的增益，单位为 A/count。相名为 `a`、`b` 或 `c`。 |
 | `get <键>`、`set <键> <值>` | 读取或更新标量。写入限 IDLE，成功后应用到 RAM。见[参数键和单位](config-format.md#标量顺序与单位)。 |
@@ -23,6 +23,7 @@ USART1 使用 921600 baud、8N1（启用 8 字节硬件 FIFO）。命令为一�
 | `start open_loop`、`open_loop <电压> <电频率Hz>` | 在满足 `ready open_loop` 前提后启动连续开环旋转电压矢量（`open_loop` 态，初始电压和电频率为 0，不强制编码器有效），再设置 q 轴开环电压幅值（`>= 0`，受母线电压与 `min_duty` 约束）和带符号电频率 `elec_hz`。 |
 | `start current`、`iq <安培>` | 启动零 Iq 目标的电流模式，再设置目标。 |
 | `start position` | 启动配置选定的外环，速度参考取零。从当前位置建立位置目标。串联外环缺少有效位置增益或移动限速时，以零速直控启动。 |
+| `start impedance` | 在机械参考与闭环前提满足后，显式进入零初始增益/前馈的阻抗模式；设定由独立五字段 CAN 帧更新。 |
 | `move <圈数>`、`velocity <圈每秒>` | `move` 相对实测位置移动。串联位移要求移动限速大于零且低于硬超速阈值。串联定速直接给速度环设定目标，给定绝对值须低于硬超速阈值。单外环按规划速度推进位置参考，定速绝对值超过硬超速阈值时拒绝。两者共用轨迹加速度，单位以电机轴为准。[外环选择与增益](servo-source.md#位置外环) |
 | `reference <圈数>`、`motion` | 在 IDLE、关桥且编码器有效时，把当前实测位置赋为给定机械坐标。用 `motion` 读取机械参考、规划速度和加速度、跟随误差。 |
 | `torque_ff <牛米>` | 写入位置模式的外部力矩前馈，受配置力矩上限和最终 Iq 限值约束。输入零取消。 |
@@ -48,6 +49,7 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 | `build_revision` | 每次构建查询 HEAD 得到的 12 位提交号；无法取得 Git 信息时为 `unknown`。未提交改动不会改变这个值。 |
 | `build_type` | 构建类型，如 `Debug`、`Release` 或带分段计时的 `Release-diagnostic`。 |
 | `ready_pwm` | 数值 `1` 表示支持 PWM 就绪查询。不能仅凭 `fw=4` 假定该能力存在。 |
+| `can_impedance`、`can_impedance_version` | `1` / `1` 表示支持经典 CAN 阻抗 v1、`ready impedance` 与 `start impedance`。报文精度和增益单位见[阻抗协议](impedance-control.md)。 |
 | `open_loop` | 数值 `1` 表示支持连续开环模式（`ready open_loop`、`start open_loop`、`open_loop` 及 `status.state = "open_loop"`）。 |
 | `uart_stream` | 数值 `1` 表示支持串口开关式精简遥测推流（`stream status\|on [Hz]\|off`）。 |
 | `tone` | 数值 `1` 表示支持 `tone` 各命令、`ready tone`、`status.tone` 字段、`tone` 轴状态和 CAN 操作码 12。 |
@@ -101,7 +103,7 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 | `voltage_limited`、`current_limited` | 电压和电流限幅标志。 |
 | `fault`、`board_fault` | 轴和板层各自的故障码，见下文故障码表。 |
 | `fault_cycle`、`fault_tick`、`fault_ia`、`fault_ib`、`fault_encoder` | 轴首次锁存故障所用样本的拍号、TIM2 计数、A/B 相电流与编码器原始码。在 `fault` 非零时作为当前锁存现场解释。 |
-| `state` | 轴状态字符串：`"idle"`、`"current"`、`"position"`、`"calibration"`、`"fault"`、`"pwm_test"`、`"stopping"` 或 `"open_loop"`（枚举值 `7`）、`"tone"`（枚举值 `9`）。开环态保留 A/B 电流采样检测、硬件 break、软件过流跳闸、远程超时看门狗以及编码器有效时的超速保护；不因无编码器而阻断输出。 |
+| `state` | 轴状态字符串：`"idle"`、`"current"`、`"position"`、`"calibration"`、`"fault"`、`"pwm_test"`、`"stopping"`、`"open_loop"`（枚举值 `7`）、`"impedance"`（枚举值 `8`）或 `"tone"`（枚举值 `9`）。开环态保留 A/B 电流采样检测、硬件 break、软件过流跳闸、远程超时看门狗以及编码器有效时的超速保护；不因无编码器而阻断输出。 |
 | `tone` | `1` 表示任一通道正在发声或释放。 |
 | `vq` | 送入逆 Park 的 q 轴电压，播放时包含音频分量。 |
 
@@ -192,6 +194,8 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 
 ## CAN 协议
 
+阻抗扩展另使用 `0x100 + node` 设定五字段、`0x180 + node` 返回位置/速度/Iq，旧帧地址和语义保留；旧实时帧增加操作码 `13` 显式启动阻抗模式。固定量程、位序、受理和有效位见[经典 CAN 单轴阻抗控制 v1](impedance-control.md)。
+
 板卡使用经典 CAN，速率为 500 kbit/s，节点号取 `can_node_id`，默认 `1`，范围为 1 至 127。协议只接收本节点的 11 位标准 ID、8 字节的数据帧。总线需要终端匹配。
 
 | 方向 | 标准 ID | 字节 0–3 | 字节 4–7 |
@@ -207,9 +211,9 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 | 3 | Iq（A） | 9 | 速度（圈/s） |
 | 4 | 相对位置（圈） | 10 | 将当前位置设为已知参考（圈） |
 | 5 | 启动电流模式 | 11 | 外部前馈力矩（N·m） |
-| 12 | 音频注入（Hz） | | |
+| 12 | 音频注入（Hz） | 13 | 启动阻抗模式 |
 
-操作码 12 的字节 1 至 3 依次为通道、幅值和时长，float32 为频率。幅值每格 10 mV，时长每格 10 ms，最长 2.55 s；幅值为 0 表示停止全部通道，此时其余字段忽略。受理条件与串口 `tone` 相同，回执只有接受位，不带拒绝原因和纹波估计。它不刷新远程命令时限。轴状态字节的 `9` 表示 `tone` 状态；保留 `7` 的开环状态和 `8` 的阻抗状态编号。
+操作码 12 的字节 1 至 3 依次为通道、幅值和时长，float32 为频率。幅值每格 10 mV，时长每格 10 ms，最长 2.55 s；幅值为 0 表示停止全部通道，此时其余字段忽略。受理条件与串口 `tone` 相同，回执只有接受位，不带拒绝原因和纹波估计。它不刷新远程命令时限。轴状态字节的 `9` 表示 `tone` 状态、`8` 表示 `impedance` 状态、`7` 表示 `open_loop` 状态。
 
 帧通过格式检查后，固件尝试发送命令应答。周期状态广播默认关闭；经 `telemetry on` 开启后（`status.can_telemetry` 为 `1`），无 ISO-TP 待发且未等待重配时约每 `100 ms` 另发一帧周期状态，断电/重启后恢复为关闭。周期状态和成功的状态查询应答的操作码均为 `0`，接受位均为 `1`。显式发往 `0x200 + node` 的实时命令回执始终开启。轴状态和故障字段分别使用 `AxisState` 和 `AxisFault` 的数值。发送 FIFO 满时丢弃待发送帧并累计错误。[帧解析](../phasechord/src/communication/can_protocol.c)、[总线收发](../phasechord/src/communication/can.c)、[轴状态枚举](../phasechord/src/motor/axis_controller.hpp)
 
@@ -219,7 +223,7 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 
 ### CAN 管理通道（ISO-TP）
 
-经典 CAN 在同一总线上另设标准 ISO 15765-2（ISO-TP，Normal Addressing，8 字节标准帧，不足部分填 `0x00`）管理通道，承载与串口相同的 ASCII 命令与 JSON 应答。实时控制通道优先使用 `RX_FIFO0`（Filter 0 仅收 `0x200 + node`），管理通道使用 `RX_FIFO1`（Filter 1 仅收 `0x300 + node`），前台每次轮询先排空实时帧。
+经典 CAN 在同一总线上另设标准 ISO 15765-2（ISO-TP，Normal Addressing，8 字节标准帧，不足部分填 `0x00`）管理通道，承载与串口相同的 ASCII 命令与 JSON 应答。实时控制通道优先使用 `RX_FIFO0`（Filter 0 精确接收 `0x200 + node` 与 `0x100 + node`），管理通道使用 `RX_FIFO1`（Filter 1 仅收 `0x300 + node`），前台每轮优先处理最多三帧实时命令，再服务管理通道。
 
 | 方向 | 标准 ID | 流控 / 容量约束 |
 | --- | --- | --- |

@@ -6,7 +6,7 @@
 #include <math.h>
 #include <string.h>
 bool Can_Decode(const uint8_t data[8], uint8_t *opcode, float *value) {
-  if (data[0] > CAN_TONE ||
+  if (data[0] > CAN_START_IMPEDANCE ||
       (data[0] != CAN_TONE && (data[1] || data[2] || data[3]))) {
     return false;
   }

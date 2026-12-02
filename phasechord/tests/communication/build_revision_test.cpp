@@ -9,7 +9,7 @@
 
 int main(int argc, char** argv) {
   if (argc != 2) return 2;
-  char reply[512];
+  char reply[1536];
   if (!phasechord::FormatAxisInfoReply({}, reply, sizeof(reply))) return 1;
   const auto expected = std::string("\"build_revision\":\"") + argv[1] + "\"";
   if (std::string(reply).find(expected) != std::string::npos) return 0;

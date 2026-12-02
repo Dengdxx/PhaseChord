@@ -4,6 +4,7 @@
 
 #include "motor/axis_observation.hpp"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -86,6 +87,36 @@ AxisInfo MaxInfo() {
   return info;
 }
 
+void TestCanImpedanceObservation() {
+  AxisStatus status;
+  status.state = AxisState::kImpedance;
+  status.position.valid = status.position_reference_valid = true;
+  status.referenced_position_turns = 0.25f;
+  status.position.velocity_turns_s = -0.5f;
+  status.current.valid = true;
+  status.current.iq_a = -0.125f;
+  G431_Snapshot sample{};
+  sample.running = sample.current_tick_valid = sample.encoder_valid = true;
+  sample.phase[0].current_valid = sample.phase[1].current_valid = true;
+  auto feedback = MakeCanImpedanceFeedback(status, sample, true);
+  Check(feedback.state == 8 && feedback.accepted && feedback.position_valid &&
+        feedback.velocity_valid && feedback.iq_valid);
+  Check(std::abs(feedback.position_rad - 1.5707963268f) < 1e-6f &&
+        std::abs(feedback.velocity_rad_s + 3.1415926536f) < 1e-6f &&
+        feedback.iq_a == -0.125f);
+  status.position_reference_valid = false;
+  feedback = MakeCanImpedanceFeedback(status, sample, false);
+  Check(!feedback.position_valid && feedback.velocity_valid &&
+        feedback.iq_valid && !feedback.accepted);
+  sample.phase[1].current_valid = false;
+  feedback = MakeCanImpedanceFeedback(status, sample, false);
+  Check(feedback.velocity_valid && !feedback.iq_valid);
+  sample.current_tick_valid = false;
+  feedback = MakeCanImpedanceFeedback(status, sample, false);
+  Check(!feedback.position_valid && !feedback.velocity_valid &&
+        !feedback.iq_valid);
+}
+
 void TestInfo() {
   char reply[kConsoleReplyCapacity];
   Check(FormatAxisInfoReply(MaxInfo(), reply, sizeof(reply)));
@@ -105,11 +136,15 @@ void TestInfo() {
   Check(json.find(
             "\"pwm_latch_mode\":\"same_valley\",\"pwm_latch_offset_ticks\":0,"
             "\"pwm_cutoff_offset_ticks\":0,") != std::string::npos);
-  Check(
-      json.find(
-          "\"encoder_async\":false,\"ready_pwm\":1,"
-          "\"can_isotp\":1,\"open_loop\":1,\"uart_stream\":1,\"tone\":1}\n") !=
-      std::string::npos);
+  Check(json.find("\"encoder_async\":false,\"ready_pwm\":1,"
+                  "\"can_isotp\":1,\"open_loop\":1,\"uart_stream\":1,"
+                  "\"tone\":1,\"can_impedance\":1,"
+                  "\"can_impedance_version\":1}\n") != std::string::npos);
+  Check(static_cast<unsigned>(AxisState::kOpenLoop) == 7 &&
+        static_cast<unsigned>(AxisState::kImpedance) == 8 &&
+        static_cast<unsigned>(AxisState::kTone) == 9);
+  Check(std::strcmp(AxisStateName(AxisState::kImpedance), "impedance") == 0);
+  Check(std::strcmp(AxisStateName(AxisState::kTone), "tone") == 0);
   const std::string key = "\"build_revision\":\"";
   const auto begin = json.find(key);
   Check(begin != std::string::npos);
@@ -260,6 +295,7 @@ int main(int argc, char** argv) {
       TestReady(ready);
     }
     TestInfo();
+    TestCanImpedanceObservation();
     TestCapacity();
     TestCalibrationStatus();
     TestTimingStatus();

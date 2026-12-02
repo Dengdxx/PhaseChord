@@ -63,15 +63,24 @@ float PhasePeak(const G431_Snapshot& s) {
 
 const char* AxisStateName(AxisState state) {
   switch (state) {
-    case AxisState::kIdle: return "idle";
-    case AxisState::kPwmTest: return "pwm_test";
-    case AxisState::kCurrent: return "current";
-    case AxisState::kPosition: return "position";
-    case AxisState::kCalibration: return "calibration";
-    case AxisState::kStopping: return "stopping";
-    case AxisState::kFault: return "fault";
+    case AxisState::kIdle:
+      return "idle";
+    case AxisState::kPwmTest:
+      return "pwm_test";
+    case AxisState::kCurrent:
+      return "current";
+    case AxisState::kPosition:
+      return "position";
+    case AxisState::kCalibration:
+      return "calibration";
+    case AxisState::kStopping:
+      return "stopping";
+    case AxisState::kFault:
+      return "fault";
     case AxisState::kOpenLoop:
       return "open_loop";
+    case AxisState::kImpedance:
+      return "impedance";
     case AxisState::kTone:
       return "tone";
   }
@@ -108,8 +117,10 @@ bool AxisController::Configure(const AxisConfig& config) {
 void AxisController::ResetDrive() {
   servo_.SetMode(ServoMode::kDisabled);
   servo_.Reset();
-  iq_target_ = iq_command_ = velocity_target_ = outer_elapsed_ = outer_phase_ = 0.0f;
+  iq_target_ = iq_command_ = velocity_target_ = outer_elapsed_ = outer_phase_ =
+      0.0f;
   feedforward_torque_nm_ = 0.0f;
+  impedance_target_ = {};
   following_position_elapsed_ = following_velocity_elapsed_ = -1.0f;
   tracking_move_ = false;
   direct_velocity_ = false;
@@ -377,7 +388,8 @@ const char* AxisController::ToneParameterBlocker(const AxisRequest& r) const {
   return ToneParameterBlocker(r, ToneSnapshot());
 }
 
-const char* AxisController::ReadyBlocker(const AxisRequest& request, const G431_Snapshot& s) const {
+const char* AxisController::ReadyBlocker(const AxisRequest& request,
+                                         const G431_Snapshot& s) const {
   if (request.kind == AxisRequestKind::kPwmTest) {
     return PwmBlocker(s);
   }
@@ -392,10 +404,29 @@ const char* AxisController::ReadyBlocker(const AxisRequest& request, const G431_
     return CalibrationBlocker(request.calibration, s, settings);
   }
   const bool position = request.kind == AxisRequestKind::kStartPosition;
-  if (!position && request.kind != AxisRequestKind::kStartCurrent) { return "unknown_action"; }
-  if (const char* blocker = DriveBlocker(s, true, position)) { return blocker; }
-  // 软行程启用时必须先建立机械参考，否则无法判断越界方向。
-  return SoftTravelEnabled() && !status_.position_reference_valid ? "position_reference" : nullptr;
+  const bool impedance = request.kind == AxisRequestKind::kStartImpedance;
+  if (!position && !impedance &&
+      request.kind != AxisRequestKind::kStartCurrent) {
+    return "unknown_action";
+  }
+  if (const char* blocker = DriveBlocker(s, true, position)) {
+    return blocker;
+  }
+  if (impedance) {
+    if (!(config_.torque_constant_nm_per_a > 0.0f)) {
+      return "torque_constant";
+    }
+    if (!(config_.torque_limit_nm > 0.0f)) {
+      return "torque_limit";
+    }
+    if (!(config_.velocity_limit_turns_s > 0.0f)) {
+      return "velocity_limit";
+    }
+  }
+  // 阻抗总是使用机械参考；其他闭环在启用软行程时才要求该参考。
+  return (impedance || SoftTravelEnabled()) && !status_.position_reference_valid
+             ? "position_reference"
+             : nullptr;
 }
 
 void AxisController::Position::Advance(float turns) {
@@ -480,13 +511,18 @@ void AxisController::UpdateReference(float dt) {
     target_.Advance(delta);
   }
   status_.reference_velocity_turns_s = next_velocity;
-  status_.reference_acceleration_turns_s2 = accel > 0.0f ? (next_velocity - previous_velocity) / dt : 0.0f;
+  status_.reference_acceleration_turns_s2 =
+      accel > 0.0f ? (next_velocity - previous_velocity) / dt : 0.0f;
 }
 
 bool AxisController::FollowingError(float dt) {
   // 跟随误差取实测减规划；门限为零时跳过该项，following_timeout_ms 为零时整体关闭。
   status_.following_position_error_turns =
-      direct_velocity_ ? 0.0f : MeasuredPosition().Difference(target_);
+      status_.state == AxisState::kImpedance
+          ? status_.referenced_position_turns -
+                impedance_target_.position_rad / kTwoPi
+      : direct_velocity_ ? 0.0f
+                         : MeasuredPosition().Difference(target_);
   status_.following_velocity_error_turns_s =
     status_.position.velocity_turns_s - status_.reference_velocity_turns_s;
   if (config_.following_timeout_ms == 0) { return false; }
@@ -503,7 +539,8 @@ bool AxisController::FollowingError(float dt) {
     elapsed = elapsed < 0.0f ? 0.0f : elapsed + dt;
     return elapsed >= timeout;
   };
-  if (config_.outer_loop_mode == AxisConfig::kOuterLoopCombined) {
+  if (status_.state == AxisState::kImpedance ||
+      config_.outer_loop_mode == AxisConfig::kOuterLoopCombined) {
     return timed_out(position_exceeded || velocity_exceeded,
                      following_position_elapsed_);
   }
@@ -628,15 +665,27 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       }
       status_.fault = AxisFault::kNone;
       status_.state = AxisState::kIdle;
-      ResetDrive(); return true;
+      ResetDrive();
+      return true;
     case AxisRequestKind::kHeartbeat:
+      if (status_.state == AxisState::kImpedance) {
+        return false;
+      }
       // 心跳只刷新远程时限；本地模式下忽略。
-      if (remote_) { last_command_tick_ = s.current_tick; }
+      if (remote_) {
+        last_command_tick_ = s.current_tick;
+      }
       return true;
     case AxisRequestKind::kStop:
-      if (status_.state == AxisState::kFault) { return false; }
-      if (status_.state == AxisState::kStopping) { return true; }
-      if (status_.state == AxisState::kCurrent || status_.state == AxisState::kPosition) {
+      if (status_.state == AxisState::kFault) {
+        return false;
+      }
+      if (status_.state == AxisState::kStopping) {
+        return true;
+      }
+      if (status_.state == AxisState::kCurrent ||
+          status_.state == AxisState::kPosition ||
+          status_.state == AxisState::kImpedance) {
         // 由电流环执行停机，斜坡从已限幅的 Iq 目标起步。
         iq_target_ = status_.current.iq_target_a;
         servo_.SetMode(ServoMode::kCurrent);
@@ -647,7 +696,8 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       } else {
         // 校准中停机立即取消校准并记录失败原因。
         if (status_.state == AxisState::kCalibration) {
-          calibration_.Cancel(); status_.calibration_failure = calibration_.failure();
+          calibration_.Cancel();
+          status_.calibration_failure = calibration_.failure();
         }
         status_.state = AxisState::kIdle;
         ResetDrive();
@@ -655,23 +705,58 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       return true;
     case AxisRequestKind::kStartCurrent:
     case AxisRequestKind::kStartPosition:
+    case AxisRequestKind::kStartImpedance:
       if (const char* reason = ReadyBlocker(r, s)) {
-        if (blocker) { *blocker = reason; }
+        if (blocker) {
+          *blocker = reason;
+        }
         return false;
       }
       // 恢复配置时准备的伺服与全局限值，位置目标从实测位置起步，避免使能时突然移动。
       ResetDrive();
       servo_ = startup_servo_;
-      status_.state = r.kind == AxisRequestKind::kStartCurrent ? AxisState::kCurrent : AxisState::kPosition;
-      servo_.SetMode(status_.state == AxisState::kCurrent ? ServoMode::kCurrent : ServoMode::kPosition);
+      status_.state =
+          r.kind == AxisRequestKind::kStartCurrent    ? AxisState::kCurrent
+          : r.kind == AxisRequestKind::kStartPosition ? AxisState::kPosition
+                                                      : AxisState::kImpedance;
+      servo_.SetMode(status_.state == AxisState::kCurrent ? ServoMode::kCurrent
+                     : status_.state == AxisState::kPosition
+                         ? ServoMode::kPosition
+                         : ServoMode::kImpedance);
       // 只整定了速度环时，以零速启动，等待定速给定。
       direct_velocity_ =
           status_.state == AxisState::kPosition && CascadePositionBlocker();
       goal_ = target_ = MeasuredPosition();
-      status_.following_position_error_turns = status_.following_velocity_error_turns_s = 0.0f;
-      remote_ = r.remote;
+      if (status_.state == AxisState::kImpedance)
+        impedance_target_.position_rad =
+            status_.referenced_position_turns * kTwoPi;
+      status_.following_position_error_turns =
+          status_.following_velocity_error_turns_s = 0.0f;
+      remote_ = status_.state == AxisState::kImpedance || r.remote;
       last_command_tick_ = s.current_tick;
       return true;
+    case AxisRequestKind::kImpedanceTarget: {
+      const auto& target = r.impedance;
+      if (status_.state != AxisState::kImpedance ||
+          !std::isfinite(target.position_rad) ||
+          !std::isfinite(target.velocity_rad_s) ||
+          !std::isfinite(target.stiffness_nm_per_rad) ||
+          target.stiffness_nm_per_rad < 0.0f ||
+          !std::isfinite(target.damping_nm_s_per_rad) ||
+          target.damping_nm_s_per_rad < 0.0f ||
+          !std::isfinite(target.feedforward_torque_nm) ||
+          std::abs(target.velocity_rad_s) >
+              config_.velocity_limit_turns_s * kTwoPi ||
+          std::abs(target.feedforward_torque_nm) > config_.torque_limit_nm ||
+          (SoftTravelEnabled() &&
+           (target.position_rad < config_.soft_min_turns * kTwoPi ||
+            target.position_rad > config_.soft_max_turns * kTwoPi))) {
+        return false;
+      }
+      impedance_target_ = target;
+      status_.reference_velocity_turns_s = target.velocity_rad_s / kTwoPi;
+      break;
+    }
     case AxisRequestKind::kStartOpenLoop:
       if (const char* reason = OpenLoopBlocker(s)) {
         if (blocker) {
@@ -1095,7 +1180,8 @@ AxisOutput AxisController::StepCalibration(const G431_Snapshot& s,
   }
 #if PHASECHORD_DEFER_POSITION_OUTER
   // 跟随保护仍在原有外环节拍、提交前检查当前已发布的参考。规划只在提交成功后推进。
-  if (status_.state == AxisState::kPosition &&
+  if ((status_.state == AxisState::kPosition ||
+       status_.state == AxisState::kImpedance) &&
       outer_phase_ + dt >= Servo::kPositionPeriodS &&
       FollowingError(outer_elapsed_ + dt)) {
     Trip(AxisFault::kFollowingError, s);
@@ -1104,18 +1190,20 @@ AxisOutput AxisController::StepCalibration(const G431_Snapshot& s,
   }
 #else
   if ((status_.state == AxisState::kPosition ||
+       status_.state == AxisState::kImpedance ||
        status_.state == AxisState::kCalibration) &&
       !StepPositionOuter(s, dt)) {
     out.disable = true;
     return out;
   }
 #endif
-  // 闭环驱动中叠加齿槽补偿，校准、停机斜坡与空闲发声期间除外。
+  // 旧闭环驱动叠加齿槽补偿；阻抗、校准、停机与空闲发声期间不叠加。
   // 按原比例判零以保持旧接口的 +0；换算系数下溢不能改变非零比例的运算。
   const float cogging =
       config_.cogging_enabled && config_.cogging_scale_a != 0.0f &&
               status_.state != AxisState::kCalibration &&
               status_.state != AxisState::kStopping &&
+              status_.state != AxisState::kImpedance &&
               status_.state != AxisState::kTone
           ? CoggingCurrentFromCounts(cogging_, cogging_amps_per_count_,
                                      status_.position.fractional_turns)
@@ -1141,14 +1229,21 @@ AxisOutput AxisController::StepCalibration(const G431_Snapshot& s,
        status_.position.velocity_turns_s * config_.pole_pairs * kTwoPi, tone_v},
       dt);
   CONTROL_PROFILE_MARK(CONTROL_PROFILE_CURRENT_DONE);
-  if (!status_.current.valid) { Trip(AxisFault::kControl, s); out.disable = true; return out; }
+  if (!status_.current.valid) {
+    Trip(AxisFault::kControl, s);
+    out.disable = true;
+    return out;
+  }
   out.commit = true;
 #if PHASECHORD_DEFER_POSITION_OUTER
   // 能走到此处的校准只有使用位置伺服的齿槽校准。
   out.advance_position_outer = status_.state == AxisState::kPosition ||
+                               status_.state == AxisState::kImpedance ||
                                status_.state == AxisState::kCalibration;
 #endif
-  out.duty_a = status_.current.duty_a; out.duty_b = status_.current.duty_b; out.duty_c = status_.current.duty_c;
+  out.duty_a = status_.current.duty_a;
+  out.duty_b = status_.current.duty_b;
+  out.duty_c = status_.current.duty_c;
   return out;
 }
 
@@ -1156,6 +1251,7 @@ bool AxisController::AdvanceAfterPwmCommit(const G431_Snapshot& s,
                                            G431_Fault board_fault) {
 #if PHASECHORD_DEFER_POSITION_OUTER
   if (status_.state == AxisState::kPosition ||
+      status_.state == AxisState::kImpedance ||
       (status_.state == AxisState::kCalibration &&
        calibration_.kind() == CalibrationKind::kCogging)) {
     if (board_fault != G431_FAULT_NONE) {
@@ -1179,6 +1275,7 @@ __attribute__((noinline))
 #endif
 bool AxisController::StepPositionOuter(const G431_Snapshot& s, float dt) {
   const bool position = status_.state == AxisState::kPosition;
+  const bool impedance = status_.state == AxisState::kImpedance;
   // 无轨迹时每拍推进规划；有轨迹时在外环节拍上推进，保持与 1 kHz 外环一致。
   if (position && !TrajectoryEnabled()) {
     UpdateReference(dt);
@@ -1190,19 +1287,30 @@ bool AxisController::StepPositionOuter(const G431_Snapshot& s, float dt) {
       UpdateReference(outer_elapsed_);
     }
 #if !PHASECHORD_DEFER_POSITION_OUTER
-    // 跟随误差保护只用于位置模式，超时即锁存停机。
-    if (position && FollowingError(outer_elapsed_)) {
+    // 位置和阻抗模式按外环节拍检查跟随误差，超时即锁存停机。
+    if ((position || impedance) && FollowingError(outer_elapsed_)) {
       Trip(AxisFault::kFollowingError, s);
       return false;
     }
 #endif
-    if (!servo_.StepOuter(
-            {direct_velocity_ ? 0.0f : MeasuredPosition().Difference(target_),
-             status_.position.velocity_turns_s,
-             status_.reference_velocity_turns_s, feedforward_torque_nm_,
-             status_.reference_acceleration_turns_s2, !direct_velocity_,
-             config_.trajectory_velocity_turns_s},
-            outer_elapsed_)) {
+    bool accepted;
+    if (impedance) {
+      const auto target = impedance_target_;
+      accepted = servo_.StepImpedance(
+          {status_.referenced_position_turns * kTwoPi - target.position_rad,
+           status_.position.velocity_turns_s * kTwoPi, target.velocity_rad_s,
+           target.stiffness_nm_per_rad, target.damping_nm_s_per_rad,
+           target.feedforward_torque_nm});
+    } else {
+      accepted = servo_.StepOuter(
+          {direct_velocity_ ? 0.0f : MeasuredPosition().Difference(target_),
+           status_.position.velocity_turns_s,
+           status_.reference_velocity_turns_s, feedforward_torque_nm_,
+           status_.reference_acceleration_turns_s2, !direct_velocity_,
+           config_.trajectory_velocity_turns_s},
+          outer_elapsed_);
+    }
+    if (!accepted) {
       Trip(AxisFault::kControl, s);
       return false;
     }

@@ -18,7 +18,7 @@ namespace phasechord {
 struct ToneMelody;
 
 // 轴运行状态。kIdle 保持关桥，kPwmTest 直接输出占空比，kCurrent、kPosition
-// 为闭环， kOpenLoop
+// 及 kImpedance 为闭环， kOpenLoop
 // 输出开环旋转电压矢量（保留过流与远程看门狗保护，可无编码器运行）。 闭环收到
 // stop 后进入 kStopping，将 Iq 目标按斜率降至零附近再回 kIdle。 校准或开环收到
 // stop 直接关桥回 kIdle，故障进 kFault；kClear 成功后回 kIdle 并保持关桥。
@@ -34,7 +34,8 @@ enum class AxisState {
   kStopping,
   kFault,
   kOpenLoop,
-  kTone = 9  // 保留开环的 7 和阻抗模式的 8。
+  kImpedance = 8,
+  kTone = 9
 };
 // 首个故障码保留到 kClear 成功。kSample 包括采样失效与 A/B 电流换算无效；
 // kControl 包括控制计算失败，以及未被板层归类的开桥或 PWM 提交失败。
@@ -45,7 +46,8 @@ enum class AxisFault {
 // 轴请求类型。kCurrentTarget
 // 仅用于电流模式；kMove、kVelocity、kFeedforwardTorque 仅用于位置模式；
 // kStartOpenLoop、kOpenLoopTarget 用于开环旋转电压矢量模式。
-// kSetPositionReference
+// 阻抗启动须先建立机械参考；kImpedanceTarget 使用该参考坐标中的绝对电机轴 SI
+// 目标。 kSetPositionReference
 // 仅在空闲且关桥时接受，调用方应提供独立确认的当前机械坐标。
 // 启用软行程后，闭环启动前须建立机械参考，且不接受 PWM 测试、校准或开环启动。
 // kTone 在电流模式、位置模式或 kTone 状态下叠加一个通道的定时长单音；
@@ -69,8 +71,23 @@ enum class AxisRequestKind {
   kStartOpenLoop,
   kOpenLoopTarget,
   kTone,
-  kToneStop
+  kToneStop,
+  kStartImpedance,
+  kImpedanceTarget
 };
+
+/** 电机轴阻抗目标，位置/速度单位为 rad、rad/s，增益单位为
+ * N·m/rad、N·m·s/rad，前馈为 N·m。 前台须持有控制锁，以一次 Request
+ * 完整替换五字段；零增益和零前馈合法。
+ */
+struct ImpedanceTarget {
+  float position_rad = 0.0f;
+  float velocity_rad_s = 0.0f;
+  float stiffness_nm_per_rad = 0.0f;
+  float damping_nm_s_per_rad = 0.0f;
+  float feedforward_torque_nm = 0.0f;
+};
+
 struct AxisRequest {
   AxisRequestKind kind;
   // Iq、速度、力矩和开环相电压幅值的单位分别为 A、机械圈/s、N·m 和
@@ -87,9 +104,12 @@ struct AxisRequest {
   // 各通道估计电流纹波之和不超过过流余量的一半。
   unsigned tone_channel = 0;
   float tone_hz = 0.0f, tone_v = 0.0f;
-  bool remote = false;       // 开环及闭环启动时读取；远程启动须置 true
-                             // 并及时发送心跳或有效控制指令。
+  // 旧模式远程启动须置 true；阻抗启动忽略此值，始终启用命令时限。
+  // Configure 已保证时限为 1..10000 ms；阻抗仅接受合法五字段帧续期。
+  bool remote = false;
   CalibrationKind calibration = CalibrationKind::kNone;  // kCalibrate 的目标校准。
+  // 仅 kImpedanceTarget 读取，完整五字段一次生效。
+  ImpedanceTarget impedance{};
 };
 // Step 返回的板层动作，至多一项置位：enable 请求预装中性占空比、在谷底使能 MOE；
 // disable 请求立即关桥；commit 请求在截止前提交本拍的三相占空比。全为 false 时保持现状。
@@ -97,7 +117,7 @@ struct AxisOutput {
   bool enable = false;
   bool disable = false;
   bool commit = false;
-  bool advance_position_outer = false;  // 本拍提交成功后推进位置外环。
+  bool advance_position_outer = false;  // 本拍提交成功后推进位置或阻抗外环。
   float duty_a = 0.5f, duty_b = 0.5f, duty_c = 0.5f;  // commit 时的 A/B/C 占空比。
 };
 struct AxisStatus {
@@ -116,9 +136,9 @@ struct AxisStatus {
   bool position_reference_valid = false;  // 机械参考已建立，且位置连续性未丢失、控制器未重配。
   bool tone_active = false;               // 任一音频通道正在发声或释放。
   float referenced_position_turns = 0.0f;  // 参考坐标系中的机械位置（圈）；无效时为 0。
-  float reference_velocity_turns_s = 0.0f;  // 规划机械速度（圈/s）。
+  float reference_velocity_turns_s = 0.0f;  // 规划或阻抗目标机械速度（圈/s）。
   float reference_acceleration_turns_s2 = 0.0f;  // 规划机械加速度（圈/s²）。
-  // 位置模式的外环节拍更新跟随误差：实测减规划。
+  // 位置/阻抗模式的外环节拍更新跟随误差：实测减参考。
   // 后置外环使用提交前已发布的参考。
   float following_position_error_turns = 0.0f;    // 机械圈。
   float following_velocity_error_turns_s = 0.0f;  // 机械圈/s。
@@ -128,23 +148,24 @@ struct AxisStatus {
 class AxisController {
  public:
   // 重建估计器、齿槽表和伺服，作废旧位置及机械参考。仅空闲时可调用；
-  // 状态或配置不合法时拒绝重配；估计器无法装载时控制器不可启动。
-  // 两种情况均返回 false。
+  // 状态或配置不合法时拒绝重配；估计器无法装载时控制器不可启动。两种情况均返回
+  // false。
   bool Configure(const AxisConfig& config);
-  // 应用一条命令。sample 应为最新一拍快照；若采样已超期，
-  // 调用方须标记 running=false。value 始终须有限。
+  // 应用一条命令。sample 应为最新一拍快照；若采样已超期，调用方须标记
+  // running=false。value 始终须有限。
   // 调用方负责执行急停或立即关桥类请求的关桥动作。拒绝时返回 false；
   // 仅部分拒绝路径会向 blocker 写入静态原因字符串。
   bool Request(const AxisRequest& request, const G431_Snapshot& sample,
                const char** blocker = nullptr);
-  /** 查询电流、位置、校准、PWM 或单音的控制器前置条件，不检查板层开桥条件。
-   * sample 要求同 Request。
-   * PWM 查询不检查具体 duty、duration_ms 或 value；
+  /** 查询电流、位置、阻抗、单音、校准或 PWM
+   * 的控制器前置条件，不检查板层开桥条件。 sample 要求同 Request；PWM
+   * 查询不检查具体 duty、duration_ms 或 value；
    * 单音查询只检查状态和空闲发声的开桥前提，不检查通道、频率、幅值和时长。
    * 无阻塞返回 nullptr；否则返回静态原因字符串，不支持的请求返回
    * unknown_action。
    * 只读查询不代表台架准入或实板安全批准，调用方仍须检查板层及实际请求参数。 */
-  const char* ReadyBlocker(const AxisRequest& request, const G431_Snapshot& sample) const;
+  const char* ReadyBlocker(const AxisRequest& request,
+                           const G431_Snapshot& sample) const;
   // 补交一次编码器观测并更新机械位置，不推进控制或校准。
   // 调用方须串行化访问并按实际观测顺序传入首帧 CS 的 TIM2
   // 计数；此处补偿配置的传感器延迟。
@@ -282,6 +303,7 @@ class AxisController {
       0.0f;  // 配置时计算；运行中保持与 cogging_ 同步。
   // 暂停重配时构造完整的禁用态，启动临界区只复制，避免重新校验配置挤占采集窗口。
   Servo startup_servo_{ServoConfig{}};
+  ImpedanceTarget impedance_target_{};
   float open_loop_voltage_v_ = 0.0f;  // 开环电压矢量幅值（相峰值 V）。
   float open_loop_elec_hz_ = 0.0f;    // 开环有符号电频率（Hz）。
   float open_loop_angle_rad_ = 0.0f;  // 开环累加电角度（rad），范围 [0, 2π)。

@@ -11,6 +11,7 @@ enum {
   FDCAN_STANDARD_ID,
   FDCAN_EXTENDED_ID,
   FDCAN_FILTER_MASK,
+  FDCAN_FILTER_DUAL,
   FDCAN_FILTER_TO_RXFIFO0,
   FDCAN_FILTER_TO_RXFIFO1,
   FDCAN_REJECT,
@@ -47,7 +48,9 @@ typedef struct {
 typedef struct {uint32_t IdType,FilterIndex,FilterType,FilterConfig,FilterID1,FilterID2;} FDCAN_FilterTypeDef;
 typedef struct {uint32_t Identifier,IdType,TxFrameType,DataLength,ErrorStateIndicator,
   BitRateSwitch,FDFormat,TxEventFifoControl;} FDCAN_TxHeaderTypeDef;
-typedef struct {uint32_t IdType,RxFrameType,FDFormat,DataLength;} FDCAN_RxHeaderTypeDef;
+typedef struct {
+  uint32_t IdType, RxFrameType, FDFormat, DataLength, Identifier;
+} FDCAN_RxHeaderTypeDef;
 typedef struct {uint32_t BusOff,LastErrorCode;} FDCAN_ProtocolStatusTypeDef;
 extern FDCAN_HandleTypeDef hfdcan1;
 unsigned HAL_FDCAN_Stop(FDCAN_HandleTypeDef*);
