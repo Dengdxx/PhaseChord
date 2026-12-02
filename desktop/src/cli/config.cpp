@@ -464,6 +464,21 @@ int runConfig(const Arguments& args, Console& port) {
     result["supply_note"] = "Retain bus_voltage_v only while the bench supply is unchanged.";
   }
   if (write) {
+    if (port.isCan() && current.value("parameters")
+                                .toObject()
+                                .value("board")
+                                .toObject()
+                                .value("can_node_id")
+                                .toInt() != replacement.value("parameters")
+                                                .toObject()
+                                                .value("board")
+                                                .toObject()
+                                                .value("can_node_id")
+                                                .toInt()) {
+      fail("Changing board.can_node_id during CAN config " + args.action +
+           " --apply is not supported; use --port or update can_node_id first "
+           "and reconnect with --can-node");
+    }
     auto bytes = encode(replacement);
     if (swap) {
       writeJson(args.get("backup"), current, true);

@@ -13,6 +13,27 @@ static G431_PwmConfig DefaultConfig(void)
   return (G431_PwmConfig){20000, 200, 2000, 0.9f, 0.15f};
 }
 
+static void TestEncoderAcquisitionBudget(void) {
+  /* 每次读取传输 16 位，片选保持至少半个 SCK 周期。 */
+  assert(G431_ENCODER_FRAME_TICKS == 16u * G431_ENCODER_SPI_DIVISOR);
+  assert(2u * G431_ENCODER_CS_HOLD_TICKS >= G431_ENCODER_SPI_DIVISOR);
+
+  const uint32_t frame_ticks = G431_ENCODER_CS_SETUP_TICKS +
+                               G431_ENCODER_FRAME_TICKS +
+                               G431_ENCODER_CS_HOLD_TICKS;
+  const uint32_t acquisition_ticks =
+      G431_ADC_TRIGGER_TICKS + G431_ADC_CONVERSION_TICKS + 2 * frame_ticks +
+      G431_ENCODER_CS_HIGH_TICKS;
+  assert(G431_PWM_ACQUISITION_TICKS > acquisition_ticks);
+
+  const G431_PwmConfig config = DefaultConfig();
+  G431_PwmTiming timing;
+  assert(
+      G431_PwmMakeTimingForMode(&config, G431_PWM_LATCH_SAME_VALLEY, &timing));
+  assert(timing.cutoff_offset >
+         G431_PWM_ACQUISITION_TICKS + G431_PWM_WRITE_GUARD_TICKS);
+}
+
 static void TestRatesAndTickWrap(void)
 {
   const uint32_t rates[] = {20000, 30000, 40000};
@@ -60,6 +81,13 @@ static void TestNextPeakTimingAndGuards(void) {
     assert(peak.cutoff_offset == valley.cutoff_offset + peak.arr);
     assert(peak.cutoff_offset < peak.latch_offset &&
            peak.latch_offset < peak.period);
+
+    G431_PwmTiming build;
+    assert(G431_PwmMakeTiming(&config, &build));
+    const G431_PwmTiming* expected =
+        PHASECHORD_PWM_LATCH_NEXT_PEAK ? &peak : &valley;
+    assert(build.latch_offset == expected->latch_offset);
+    assert(build.cutoff_offset == expected->cutoff_offset);
 
     const uint32_t capture = UINT32_MAX - peak.sample / 2;
     const uint32_t cutoff = capture + peak.cutoff_offset;
@@ -133,6 +161,7 @@ static void TestDeadtimeAndAperture(void)
 
 int main(void)
 {
+  TestEncoderAcquisitionBudget();
   TestRatesAndTickWrap();
   TestNextPeakTimingAndGuards();
   TestDeadtimeAndAperture();

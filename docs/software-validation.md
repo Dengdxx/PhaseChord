@@ -20,7 +20,7 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 | 编码器预取 | `encoder_pipeline` | 预取拍号及首帧、完成时间的接收边界，过期和迟到结果拒绝，TIM2 与拍号回绕 |
 | 分段计时 | `control_profile_enabled`、`control_profile_disabled` | 完整/缺段帧、可选外环、DWT 回绕、复位，以及关闭宏无参数求值、打点或读计数副作用 |
 | 参数 | `config`、`config_transfer` | 配置格式、旧版迁移和模拟擦写中断 |
-| 通信 | `command`、`console`、`can_protocol`、`can_transport`、`axis_observation` | 命令解析、串口及 CAN 协议和传输，info/ready 只读回复、构建身份和输出容量；当前固件拒绝 trace 命令且空闲时不主动发送录波 |
+| 通信 | `command`、`console`、`can_protocol`、`can_transport`、`axis_observation` | 命令解析、串口及 CAN 协议和传输，CAN 满 FIFO 丢帧、过期反馈取消及 Bus-Off 恢复，info/ready 只读回复、构建身份和输出容量；当前固件拒绝 trace 命令且空闲时不主动发送录波 |
 | 构建身份 | `build_revision`（安装 Git 时） | 独立 Git 夹具中提交后仅增量构建，核对 info 身份更新；覆盖打包引用，不修改当前仓库 HEAD |
 | Release 链接形态 | `fast_loop_artifacts`（Python 3；实际 ARM 反例需要 Clang 和 objdump） | ADC 向量与 SRAM 入口、采集到提交调用链、Flash 远跳 thunk、热函数内联（含软限值和齿槽插值）、诊断身份及反汇编归档 |
 | OpenOCD 入口 | `openocd_tools`（安装 PowerShell 7 时） | 模拟默认 Release/显式 ELF、Tcl 路径、非零退出码、只读命令和 SRAM/CCM 范围；不连接板卡 |
@@ -29,7 +29,9 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 
 闭环模型包含绕组电阻、电感、反电势和转动惯量，向控制器提供模拟 ADC 和量化编码器反馈。可用相同的模型对照启用前馈前后的电流阶跃和定位响应。[闭环模型测试](../phasechord/tests/motor/servo_plant_test.cpp)、[用模型录波演练惯量与摩擦辨识](mechanics.md#用模型录波演练)
 
-预取单元测试覆盖采样端接受结果的条件。DMA 请求、片选间隔、优先级抢占、提交余量和实际超时关断延迟按实板步骤测量。[预取测试](../phasechord/tests/board/encoder_pipeline_test.c)、[快环实板对照](fast-loop-experiments.md#上板顺序)
+`axis_controller` 还覆盖取消齿槽校准后启动恢复全局限流，以及重新配置后首拍使用新的 R/L 增益、限流和零积分状态。主机回归检查启动行为；控制锁持续时间及首次提交余量仍需实板测量。[启动回归](../phasechord/tests/motor/axis_controller_test.cpp)
+
+预取单元测试覆盖采样端接受结果的条件。DMA 请求、片选间隔、优先级抢占、有界重读的实际预算、提交余量和超时关断延迟按实板步骤测量。[预取测试](../phasechord/tests/board/encoder_pipeline_test.c)、[快环实板对照](fast-loop-experiments.md#上板顺序)
 
 ## 工作台测试
 

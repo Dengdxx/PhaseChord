@@ -24,12 +24,13 @@ enum {
   G431_ADC_SAMPLE_TICKS = 50,
   /* 采样加转换共 2×12.5 个 ADC 周期，用于估算一次注入转换的时间。 */
   G431_ADC_CONVERSION_TICKS = 2 * G431_ADC_SAMPLE_TICKS,
-  /* SPI1 用 16 位帧、时钟 10.625 MHz：每位 16 个 TIM2 ticks，一帧 256 ticks。
+  /* SPI1 分频 32，16 位帧、时钟 5.3125 MHz，给实板 MISO 返回保留采样裕量。
      CS 建立和保持分别按 MT6816 的最短要求 100 ns 和半个 SCK 周期留出余量，
      帧间另留片选高电平时间。 */
-  G431_ENCODER_FRAME_TICKS = 16 * 16,
+  G431_ENCODER_SPI_DIVISOR = 32,
+  G431_ENCODER_FRAME_TICKS = 16 * G431_ENCODER_SPI_DIVISOR,
   G431_ENCODER_CS_SETUP_TICKS = 26,
-  G431_ENCODER_CS_HOLD_TICKS = 12,
+  G431_ENCODER_CS_HOLD_TICKS = G431_ENCODER_SPI_DIVISOR / 2 + 4,
   G431_ENCODER_CS_HIGH_TICKS = 20,
   /* 采集预算：触发 + 转换 + 两次编码器事务（CS 建立、帧、保持）+ 帧间高电平，
      再加 128 ticks 固定余量，覆盖中断入口、外设访问与记账。这是配置下限，

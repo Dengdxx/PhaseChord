@@ -145,13 +145,77 @@ static void TestStminDecodingAndPacing(void) {
   assert(IsoTp_NextTxFrame(&tp, 102, frame));
   assert(frame[0] == 0x22);
 
-  /* 保留 STmin 值 0x80 按 ISO 15765-2 视为 127 ms。 */
+  /* 保留 STmin 值 0x80 按 ISO 15765-2 视为 127 ms；
+   * 跨块续传仍须距上一帧 CF（t=102）满 127 ms。 */
   const uint8_t fc_reserved[3] = {0x30, 0, 0x80};
   assert(IsoTp_OnFrame(&tp, fc_reserved, 3, 105) == ISOTP_EVENT_NONE);
-  assert(IsoTp_NextTxFrame(&tp, 105, frame));
+  assert(!IsoTp_NextTxFrame(&tp, 105, frame));
+  assert(!IsoTp_NextTxFrame(&tp, 228, frame));
+  assert(IsoTp_NextTxFrame(&tp, 229, frame));
   assert(frame[0] == 0x23);
-  assert(!IsoTp_NextTxFrame(&tp, 231, frame));
-  assert(IsoTp_NextTxFrame(&tp, 232, frame));
+  assert(!IsoTp_NextTxFrame(&tp, 355, frame));
+  assert(IsoTp_NextTxFrame(&tp, 356, frame));
+  assert(frame[0] == 0x24);
+  assert(!IsoTp_TxBusy(&tp));
+}
+
+static void TestCrossBlockStminPacing(void) {
+  uint8_t rx_buf[64];
+  IsoTp tp;
+  const IsoTpConfig cfg = {rx_buf, sizeof(rx_buf), 0, 0, 250, 250};
+  IsoTp_Init(&tp, &cfg);
+
+  /* BS=1、STmin=100：FF 后 CF1 立即发出，后续跨块 CF2 距 CF1 须满 100 ms；
+   * 迟到 CTS 立即放行。 */
+  uint8_t data[28];
+  for (size_t i = 0; i < sizeof(data); ++i) {
+    data[i] = (uint8_t)(i + 1u);
+  }
+  assert(IsoTp_Send(&tp, data, sizeof(data)));
+  uint8_t frame[8];
+  assert(IsoTp_NextTxFrame(&tp, 0, frame));
+  assert((frame[0] >> 4) == ISOTP_PCI_FF);
+
+  const uint8_t fc_bs1[3] = {0x30, 1, 100};
+  assert(IsoTp_OnFrame(&tp, fc_bs1, 3, 1) == ISOTP_EVENT_NONE);
+  assert(IsoTp_NextTxFrame(&tp, 1, frame));
+  assert(frame[0] == 0x21);
+
+  assert(IsoTp_OnFrame(&tp, fc_bs1, 3, 2) == ISOTP_EVENT_NONE);
+  assert(!IsoTp_NextTxFrame(&tp, 2, frame));
+  assert(!IsoTp_NextTxFrame(&tp, 100, frame));
+  assert(IsoTp_NextTxFrame(&tp, 101, frame));
+  assert(frame[0] == 0x22);
+
+  /* 等待超过 STmin 后收到 CTS，应立即发送 CF3。 */
+  assert(IsoTp_OnFrame(&tp, fc_bs1, 3, 250) == ISOTP_EVENT_NONE);
+  assert(IsoTp_NextTxFrame(&tp, 250, frame));
+  assert(frame[0] == 0x23);
+
+  assert(IsoTp_OnFrame(&tp, fc_bs1, 3, 350) == ISOTP_EVENT_NONE);
+  assert(IsoTp_NextTxFrame(&tp, 350, frame));
+  assert(frame[0] == 0x24);
+  assert(!IsoTp_TxBusy(&tp));
+
+  /* BS=2、STmin=100 跨 uint32_t 回绕时的块边界节流。 */
+  const uint32_t t_ff = UINT32_MAX - 150u;
+  const uint32_t t_cf1 = UINT32_MAX - 120u;
+  const uint32_t t_cf2 = UINT32_MAX - 20u;
+  assert(IsoTp_Send(&tp, data, sizeof(data)));
+  assert(IsoTp_NextTxFrame(&tp, t_ff, frame));
+  const uint8_t fc_bs2[3] = {0x30, 2, 100};
+  assert(IsoTp_OnFrame(&tp, fc_bs2, 3, t_cf1) == ISOTP_EVENT_NONE);
+  assert(IsoTp_NextTxFrame(&tp, t_cf1, frame));
+  assert(frame[0] == 0x21);
+  assert(!IsoTp_NextTxFrame(&tp, t_cf2 - 1u, frame));
+  assert(IsoTp_NextTxFrame(&tp, t_cf2, frame));
+  assert(frame[0] == 0x22);
+
+  assert(IsoTp_OnFrame(&tp, fc_bs2, 3, UINT32_MAX - 10u) == ISOTP_EVENT_NONE);
+  assert(!IsoTp_NextTxFrame(&tp, 78u, frame));
+  assert(IsoTp_NextTxFrame(&tp, 79u, frame));
+  assert(frame[0] == 0x23);
+  assert(IsoTp_NextTxFrame(&tp, 179u, frame));
   assert(frame[0] == 0x24);
   assert(!IsoTp_TxBusy(&tp));
 }
@@ -259,6 +323,7 @@ int main(void) {
   TestSingleFrameAndErrors();
   TestMultiFrameVariants();
   TestStminDecodingAndPacing();
+  TestCrossBlockStminPacing();
   TestFlowControlWaitAndOverflow();
   TestRxErrorsInterruptAndTimeoutWrap();
   return 0;

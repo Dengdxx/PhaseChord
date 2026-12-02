@@ -28,7 +28,22 @@ enum {
 #define HAL_FDCAN_ERROR_NONE 0u
 #define FDCAN_PROTOCOL_ERROR_NONE 0u
 #define FDCAN_PROTOCOL_ERROR_NO_CHANGE 7u
-typedef struct {uint32_t ErrorCode;} FDCAN_HandleTypeDef;
+#define FDCAN_TX_BUFFER0 1u
+#define FDCAN_TX_BUFFER1 2u
+#define FDCAN_TX_BUFFER2 4u
+#define FDCAN_TXFQS_TFFL 7u
+#define FDCAN_TXFQS_TFGI_Pos 8u
+#define FDCAN_TXFQS_TFGI (3u << FDCAN_TXFQS_TFGI_Pos)
+#define FDCAN_TXFQS_TFQPI_Pos 16u
+#define FDCAN_TXFQS_TFQPI (3u << FDCAN_TXFQS_TFQPI_Pos)
+#define FDCAN_TXFQS_TFQF (1u << 21u)
+typedef struct {
+  uint32_t TXFQS, TXBRP;
+} FDCAN_GlobalTypeDef;
+typedef struct {
+  uint32_t ErrorCode, LatestTxFifoQRequest;
+  FDCAN_GlobalTypeDef* Instance;
+} FDCAN_HandleTypeDef;
 typedef struct {uint32_t IdType,FilterIndex,FilterType,FilterConfig,FilterID1,FilterID2;} FDCAN_FilterTypeDef;
 typedef struct {uint32_t Identifier,IdType,TxFrameType,DataLength,ErrorStateIndicator,
   BitRateSwitch,FDFormat,TxEventFifoControl;} FDCAN_TxHeaderTypeDef;
@@ -39,7 +54,11 @@ unsigned HAL_FDCAN_Stop(FDCAN_HandleTypeDef*);
 unsigned HAL_FDCAN_Start(FDCAN_HandleTypeDef*);
 unsigned HAL_FDCAN_ConfigFilter(FDCAN_HandleTypeDef*,FDCAN_FilterTypeDef*);
 unsigned HAL_FDCAN_ConfigGlobalFilter(FDCAN_HandleTypeDef*,unsigned,unsigned,unsigned,unsigned);
-unsigned HAL_FDCAN_GetTxFifoFreeLevel(FDCAN_HandleTypeDef*);
+unsigned HAL_FDCAN_GetTxFifoFreeLevel(const FDCAN_HandleTypeDef*);
+uint32_t HAL_FDCAN_GetLatestTxFifoQRequestBuffer(const FDCAN_HandleTypeDef*);
+uint32_t HAL_FDCAN_IsTxBufferMessagePending(const FDCAN_HandleTypeDef*,
+                                            uint32_t);
+unsigned HAL_FDCAN_AbortTxRequest(FDCAN_HandleTypeDef*, uint32_t);
 unsigned HAL_FDCAN_AddMessageToTxFifoQ(FDCAN_HandleTypeDef*,FDCAN_TxHeaderTypeDef*,uint8_t*);
 unsigned HAL_FDCAN_GetRxFifoFillLevel(FDCAN_HandleTypeDef*,unsigned);
 unsigned HAL_FDCAN_GetRxMessage(FDCAN_HandleTypeDef*,unsigned,FDCAN_RxHeaderTypeDef*,uint8_t*);

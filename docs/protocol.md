@@ -128,6 +128,8 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 
 帧通过格式检查后，固件尝试发送命令应答。周期状态广播默认关闭；经 `telemetry on` 开启后（`status.can_telemetry` 为 `1`），无 ISO-TP 待发且未等待重配时约每 `100 ms` 另发一帧周期状态，断电/重启后恢复为关闭。周期状态和成功的状态查询应答的操作码均为 `0`，接受位均为 `1`。显式发往 `0x200 + node` 的实时命令回执始终开启。轴状态和故障字段分别使用 `AxisState` 和 `AxisFault` 的数值。发送 FIFO 满时丢弃待发送帧并累计错误。[帧解析](../phasechord/src/communication/can_protocol.c)、[总线收发](../phasechord/src/communication/can.c)、[轴状态枚举](../phasechord/src/motor/axis_controller.hpp)
 
+反馈帧遇到瞬时发送错误或仲裁失败时由 FDCAN 自动重传。前台轮询发现实时回执队头自入队满 100 ms 后，申请取消该帧的后续重传，避免断线期间积压旧反馈；ISO-TP 管理分片按 250 ms 回收，避免软件会话超时后仍占住发送队列。已在总线上的帧仍可能完成。取消仅作用于 FIFO 队头，逐个等待外设释放槽位，不阻塞命令处理。发送错误和帧过期仍累计到诊断计数，重传不会重新执行轴命令。[传输实现](../phasechord/src/communication/can.c)、[回归测试](../phasechord/tests/communication/can_transport_test.c)
+
 发生 Bus-Off 后，固件每隔约 100 ms 尝试重新同步。若轴已因远程超时锁存，恢复通信后仍需显式清故障和启动。验证 CAN 负载、错误恢复和超时关桥的方法见[硬件验证](hardware-validation.md)。
 
 ### CAN 管理通道（ISO-TP）

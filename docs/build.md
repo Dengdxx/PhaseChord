@@ -85,7 +85,7 @@ python3 phasechord/tools/check_fast_loop.py phasechord/build/atfe/Release/phasec
 
 ### 烧录和调试板卡
 
-快环的编码器预取、外环后置、分段计时、下一峰值锁存及 CORDIC 对照使用独立 CMake 选项和构建目录。默认使用 Full LTO、异步编码器、同一谷底锁存和 CORDIC 轮询超时。[快环实验构建](fast-loop-experiments.md#构建对照)
+快环的编码器预取、外环后置、分段计时、下一峰值锁存及 CORDIC 对照使用独立 CMake 选项和构建目录。默认使用 Full LTO、异步编码器、下一峰值锁存和 CORDIC 轮询超时。既有构建目录会保留缓存中的锁存选项，切换时须显式设置 `-DPHASECHORD_PWM_LATCH_NEXT_PEAK=ON`。[快环实验构建](fast-loop-experiments.md#构建对照)
 
 准备 OpenOCD 和 ST-LINK 探针，使用 SWD 连接目标板。烧录和调试前切断功率级供电，按台架接线要求给逻辑部分供电。烧录脚本和 VS Code 共用同一份 [OpenOCD 配置](../phasechord/tools/openocd.cfg)。
 

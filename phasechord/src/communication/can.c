@@ -34,6 +34,10 @@ static uint32_t
     last_feedback_ms;        /* 上次尝试发送周期状态帧的 HAL_GetTick 时刻。 */
 static uint32_t recovery_ms; /* 本次 Bus-Off 的初检或最近一次重同步尝试时刻。 */
 static bool bus_off;         /* 已处于 Bus-Off，用于每次故障只计一次。 */
+static uint32_t queued_ms[TX_SLOTS];
+static uint32_t
+    feedback_slots; /* 槽最近一次入队为实时回执，管理帧使用 ISO-TP 超时。 */
+static uint32_t cancel_requested; /* 每个物理槽本次入队是否已申请取消。 */
 static uint8_t isotp_rx_buf[CAN_CMD_CAPACITY];
 static IsoTp isotp;
 static char* cmd_reply; /* 当前 CAN 回复持有的共用前台缓冲，非空表示占用中。 */
@@ -106,6 +110,7 @@ bool Can_Init(unsigned node) {
   }
   node_id = node;
   bus_off = false;
+  feedback_slots = cancel_requested = 0;
   last_feedback_ms = HAL_GetTick();
   running = true;
   return true;
@@ -121,6 +126,44 @@ void Can_SetPeriodicFeedback(bool enabled) {
 bool Can_PeriodicFeedbackEnabled(void) { return periodic_feedback_enabled; }
 
 uint32_t Can_Errors(void) { return errors; }
+
+/* FIFO 只取消队头，其他槽的取消不会回收空间（RM0440，Tx FIFO）。
+ * 本前台是唯一入队者，读取队头到申请取消之间不会重用该槽。外设完成取消前
+ * 不重复申请，也不等待；已上总线的帧仍可能完成发送。管理帧沿用 250 ms 超时，
+ * 同时回收外设中的旧分片，避免软件会话结束后仍占住队头。
+ */
+static void ExpireQueuedFrame(uint32_t now) {
+  const unsigned head =
+      (hfdcan1.Instance->TXFQS & FDCAN_TXFQS_TFGI) >> FDCAN_TXFQS_TFGI_Pos;
+  const uint32_t mask = 1U << head;
+  const uint32_t timeout =
+      (feedback_slots & mask) ? FEEDBACK_PERIOD_MS : ISOTP_TIMEOUT_MS;
+  if ((cancel_requested & mask) ||
+      !HAL_FDCAN_IsTxBufferMessagePending(&hfdcan1, mask) ||
+      now - queued_ms[head] < timeout) {
+    return;
+  }
+  if (HAL_FDCAN_AbortTxRequest(&hfdcan1, mask) == HAL_OK) {
+    cancel_requested |= mask;
+  }
+  ++errors;
+}
+
+/* 成功入队后登记实际物理槽；槽重用时须清除上一代的类型和取消标记。 */
+static void RecordQueuedFrame(bool feedback) {
+  const uint32_t mask = HAL_FDCAN_GetLatestTxFifoQRequestBuffer(&hfdcan1);
+  if (feedback) {
+    feedback_slots |= mask;
+  } else {
+    feedback_slots &= ~mask;
+  }
+  for (unsigned slot = 0; slot < TX_SLOTS; ++slot) {
+    if (mask & (1U << slot)) {
+      queued_ms[slot] = HAL_GetTick();
+    }
+  }
+  cancel_requested &= ~mask;
+}
 
 /* 尝试把回执送进 Tx FIFO；队列满时放弃这一帧，避免阻塞前台。 */
 static void Feedback(uint8_t opcode, bool accepted) {
@@ -143,7 +186,9 @@ static void Feedback(uint8_t opcode, bool accepted) {
   data[3] = accepted ? 1 : 0;
   if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &header, data) != HAL_OK) {
     ++errors;
+    return;
   }
+  RecordQueuedFrame(true);
 }
 
 static bool SendMgmtFrame(uint8_t frame[ISOTP_FRAME_SIZE]) {
@@ -159,7 +204,11 @@ static bool SendMgmtFrame(uint8_t frame[ISOTP_FRAME_SIZE]) {
   header.BitRateSwitch = FDCAN_BRS_OFF;
   header.FDFormat = FDCAN_CLASSIC_CAN;
   header.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
-  return HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &header, frame) == HAL_OK;
+  if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &header, frame) != HAL_OK) {
+    return false;
+  }
+  RecordQueuedFrame(false);
+  return true;
 }
 
 /* 剥离末尾可选 CR/LF 后校验 1..127 字节可打印 ASCII，合法时写入 NUL 结尾行。 */
@@ -245,14 +294,20 @@ void Can_Poll(void) {
       recovery_ms = now;
       /* 重新进入总线同步；期间若轴已因远程命令超时锁存，仍须显式 clear/start。
        */
-      if (HAL_FDCAN_Stop(&hfdcan1) != HAL_OK ||
-          HAL_FDCAN_Start(&hfdcan1) != HAL_OK) {
+      if (HAL_FDCAN_Stop(&hfdcan1) != HAL_OK) {
         ++errors;
+      } else {
+        /* Stop 置 CCE，清除硬件收发 FIFO；同步丢弃旧槽的寿命与取消标记。 */
+        feedback_slots = cancel_requested = 0;
+        if (HAL_FDCAN_Start(&hfdcan1) != HAL_OK) {
+          ++errors;
+        }
       }
     }
     return;
   }
   bus_off = false;
+  ExpireQueuedFrame(now);
 
   /* 1. 优先消费 RX FIFO0 的实时控制帧（每轮最多 3 帧）。 */
   for (unsigned i = 0;
@@ -365,7 +420,10 @@ void Can_Poll(void) {
       !waiting_reinit_drain &&
       (uint32_t)(now - last_feedback_ms) >= FEEDBACK_PERIOD_MS) {
     last_feedback_ms = now;
-    Feedback(CAN_STATUS, true);
+    /* 周期状态不挤占命令回执，也不在离线期间积压。 */
+    if (HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) == TX_SLOTS) {
+      Feedback(CAN_STATUS, true);
+    }
   }
   if (hfdcan1.ErrorCode != HAL_FDCAN_ERROR_NONE) {
     /* 把 HAL 留下的错误位合计为一次再清除。其中可能包含前面已计过的收发失败。

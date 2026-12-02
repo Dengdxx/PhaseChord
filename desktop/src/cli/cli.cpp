@@ -88,7 +88,7 @@ void Console::openCanTransport(std::shared_ptr<device::CanTransport> transport,
   }
   canEndpoint_ = endpoint;
   canEndpoint_.node = node;
-  canMux_ = std::make_shared<device::CanMux>(std::move(transport));
+  canMux_ = std::make_shared<device::CanMux>(std::move(transport), node, true);
 }
 std::unique_ptr<CanLink> Console::borrowCanLink(int node) {
   if (!canMux_) {

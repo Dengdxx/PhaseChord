@@ -111,7 +111,8 @@ uint32_t IsoTp_PollTimeouts(IsoTp* tp, uint32_t now_ms);
 bool IsoTp_Send(IsoTp* tp, const uint8_t* data, size_t len);
 
 /* 拉取下一帧待发 8 字节经典 CAN 帧（不足 8 字节部分以 0x00 填充）。
- * 优先级：待发流控帧 > SF/FF > CF（块内首帧立即发送，后续帧按 STmin 节流）。
+ * 优先级：待发流控帧 > SF/FF > CF；
+ * FF 后首帧 CF 立即发送，后续 CF（含跨块边界）按 STmin 节流。
  * 有可立即发出的帧时写入 frame 并返回 true，否则返回 false。 */
 bool IsoTp_NextTxFrame(IsoTp* tp, uint32_t now_ms, uint8_t frame[8]);
 

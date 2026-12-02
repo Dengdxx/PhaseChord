@@ -26,6 +26,9 @@ class CanLink {
   CanLink(std::unique_ptr<QCanBusDevice> device, int node);
   // 复用已连接且分流的 CAN 通道。mux 非空且 node 在 1..127。
   CanLink(std::shared_ptr<device::CanMux> mux, int node);
+  CanLink(const CanLink&) = delete;
+  CanLink& operator=(const CanLink&) = delete;
+  ~CanLink();
   // 发送固件支持的 opcode 及其参数，n 的单位由 opcode 决定。
   // 写入或等待写出失败时抛异常。成功返回仅表示主机已提交命令。
   void send(int opcode, float n = 0);

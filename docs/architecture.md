@@ -17,11 +17,13 @@
 3. TIM1 触发 A、B 相电流采样，TIM2 捕获采样时刻。ADC 中断取上一拍预取且分配给本拍的完整编码器结果，将电流和编码器一起发布到板层快照，再调用 `G431_IO_OnSample`。编码器时间戳为预取首帧的实际 CS 时刻。[`g431_io.c`](../phasechord/src/board/g431_io.c)、[采样与 PWM 时序](hardware-reference.md#采样与-pwm-时序)
 4. `AxisController::Step` 更新最近一次编码器观测时刻的位置估计，检查采样和故障，再按 `iq_slew_a_s` 推进电流目标并计算方向性电流限值。`Servo::StepCurrent` 使用分别外推到电流采样时刻和 PWM 生效区间中点的电角度做 Park 变换和逆变换，得到占空比。[位置估计器](position-estimator-source.md)、[伺服模块](servo-source.md)
 5. `G431_IO_OnSample` 请求板层使能、提交 PWM 或关桥。如果板层拒绝使能或提交，轴控制器锁存故障并关桥。TIM2 的截止检查独立于下一次采样，硬件 break 可直接关断 PWM。[`axis.cpp`](../phasechord/src/motor/axis.cpp)、[`g431_io.c`](../phasechord/src/board/g431_io.c)
-6. 快环钩子返回后，板层排入下一拍预取。ADC 退出后由 PendSV 启动事务，DMA 与 TIM7 推进两次独立片选。ADC 对每个结果只取一次，要求拍号匹配、首帧时间距本拍采样少于一个周期，且结果在本拍采样沿前就绪。桥已使能或正在等待使能时，传输超时、错误或缺帧会锁存 SPI 故障，偶校验失败或缺磁会锁存编码器故障。[`encoder_spi.c`](../phasechord/src/board/encoder_spi.c)
+6. 快环钩子返回后，板层排入下一拍预取。ADC 退出后由 PendSV 启动事务，DMA 与 TIM7 推进两次独立片选。ADC 对每个结果只取一次，要求拍号匹配、首帧时间距本拍采样少于一个周期，且结果在本拍采样沿前就绪。首次偶校验失败的包丢弃并计数，原截止前预算允许时完整重读一次，只有通过校验的新包才交给 ADC，时间戳取重读首帧的实际 CS。桥已使能或正在等待使能时，传输超时、错误或缺帧会锁存 SPI 故障；重读仍坏、预算不足或校验有效的缺磁帧锁存编码器故障。重读不延长原截止，同步读取仍首错失败。[`encoder_spi.c`](../phasechord/src/board/encoder_spi.c)
 
 首次启动、恢复采集和结束校准后，先同步读取一拍再排入预取。校准期间使用同拍同步读取。由预取切到同步时，先向位置估计器补交上一拍未消费的有效观测，避免两次更新间隔接近两个 PWM 周期。以 20 kHz、`pll_filter_hz=3000` 为例，这个间隔可能触发 PLL 的 `dt × kp ≥ 1` 失效条件。桥接观测缺失、无效或被估计器拒绝时，本拍按无效位置处理。[`axis.cpp`](../phasechord/src/motor/axis.cpp)、[PLL 连续性条件](position-estimator-source.md#从编码器读数估计机械位置)
 
-默认在成功提交 PWM 后推进位置外环与轨迹，新的 Iq 目标供下一拍使用；跟随误差保护仍在提交前检查当前已发布的参考。电流模式不调用后置外环。构建可选择下一峰值锁存与诊断分段计时，具体时刻、开关和实板对照见[快环提交余量](fast-loop-experiments.md)。
+轴配置时预构造禁用态的 `startup_servo_`，包含当前 R/L、PI 增益和全局电流限值。电流或位置模式启动时，在控制锁内复位驱动状态、复制模板并切换模式，位置目标仍从实测位置起步，减少屏蔽控制中断期间的构造计算。齿槽校准使用专用限流；取消后再次启动闭环会恢复模板中的全局限值，重新配置则刷新模板。[启动与重配实现](../phasechord/src/motor/axis_controller.cpp)、[启动回归](../phasechord/tests/motor/axis_controller_test.cpp)
+
+默认在成功提交 PWM 后推进位置外环与轨迹，新的 Iq 目标供下一拍使用；跟随误差保护仍在提交前检查当前已发布的参考。电流模式不调用后置外环。默认采用下一峰值锁存，同拍谷底保留为可选构建；诊断分段计时另行开启。具体时刻、开关和实板对照见[快环提交余量](fast-loop-experiments.md)。
 
 采样中断保留控制所需的 ADC、编码器反馈、状态更新和保护，不再生成串口录波样本。前台收到 `status` 或 `cal status` 时读取现有状态并应答；固件没有录波缓存、触发、帧编码或主动波形推送。电流波形与保护关断时间由外部示波器测量，低频状态轮询用于核对运行状态、稳态读数和故障统计。[采样钩子](../phasechord/src/motor/axis.cpp)、[串口收发](../phasechord/src/communication/console.c)、[实板验证](hardware-validation.md#p3-电流阶跃限压与停机)
 

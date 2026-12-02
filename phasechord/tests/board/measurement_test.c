@@ -24,6 +24,14 @@ static void TestEncoder(void)
 
   reading = MT6816_Decode(0xab40, 0xcd02);
   assert(reading.counts == 4096 && reading.parity_ok && reading.no_magnet);
+
+  /* 台架捕获的坏帧必须丢弃，即使前后回复的角度高字节都相同。 */
+  reading = MT6816_Decode(0x0f, 0xd1);
+  assert(reading.counts == 1012 && reading.parity_ok && !reading.no_magnet);
+  reading = MT6816_Decode(0x0f, 0x70);
+  assert(reading.counts == 988 && !reading.parity_ok);
+  reading = MT6816_Decode(0x0f, 0x2d);
+  assert(reading.counts == 971 && reading.parity_ok && !reading.no_magnet);
 }
 
 static void TestCurrent(void)

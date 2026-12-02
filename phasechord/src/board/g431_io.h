@@ -9,7 +9,7 @@
 #include <stdint.h>
 
 #ifndef PHASECHORD_PWM_LATCH_NEXT_PEAK
-#define PHASECHORD_PWM_LATCH_NEXT_PEAK 0
+#define PHASECHORD_PWM_LATCH_NEXT_PEAK 1
 #endif
 
 #ifdef __cplusplus

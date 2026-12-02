@@ -10,14 +10,14 @@
 | [固件控制路径](firmware-control-path.drawio.svg) | 哪些工作在前台、采样中断和独立保护路径中执行？ | [固件控制路径](../architecture.md) |
 | [电流控制环](current-control-loop.drawio.svg) | 齿槽补偿、双时刻角度、负反馈和限压如何衔接？ | [伺服数值约定](../servo-source.md) |
 | [位置估计](position-estimation.drawio.svg) | 单圈编码器如何变成多圈位置与两种预测角度？ | [位置估计器](../position-estimator-source.md) |
-| [采样与 PWM 时刻](sample-pwm-timing.drawio.svg) | 采样、提交、谷底生效和 PWM 区间中点有何区别？ | [采样与 PWM 时序](../hardware-reference.md#采样与-pwm-时序) |
+| [采样与 PWM 时刻](sample-pwm-timing.drawio.svg) | 同步读取、同拍谷底对照中，采样、提交、生效和 PWM 区间中点有何区别？ | [采样与 PWM 时序](../hardware-reference.md#采样与-pwm-时序) |
 | [逻辑相序对应](phase-mapping.drawio.svg) | 固件逻辑相、驱动输入与原理图端子如何对应？ | [引脚对应](../hardware-reference.md#引脚对应) |
 | [验收阶段边界](op-validation-stages.drawio.svg) | 各阶段对供电、隔离、锁轴和运动空间有何要求？ | [阶段与供电边界](../hardware-validation.md#阶段与供电边界) |
 | [校准依赖](op-calibration-dependencies.drawio.svg) | R/L、换相、编码器和齿槽校准有哪些前置条件？ | [校准依赖](../calibration.md#校准依赖) |
 | [校准结果生效](op-calibration-result-boundary.drawio.svg) | 单项校准何时更新 RAM，何时人工保存 Flash？ | [复核并保存结果](../calibration.md#复核并保存结果)、[快环与前台分工](../calibration-source.md#快环调用与采样约束) |
 | [换机到首次阶跃](op-motor-swap-to-step.drawio.svg) | 备份、配置写入、断电换机与首次阶跃如何衔接？ | [流程与写入边界](../developer-workflow.md#流程与写入边界) |
 | [机械辨识](op-mechanics-identification.drawio.svg) | 录波如何形成拟合窗口，并得到共享惯量和两向截距？ | [拟合并复核结果](../mechanics.md#拟合并复核结果) |
-| [实时录波数据流](data-live-trace.drawio.svg) | 采样、发送、接收缓存与显示之间如何分工？ | [实时录波协议](../protocol.md#实时录波)、[工作台实时示波](../../desktop/README.md#实时示波) |
+| [旧固件实时录波数据流](data-live-trace.drawio.svg) | 旧固件的采样、发送与工作台接收缓存、显示之间如何分工？ | [历史实时录波协议](../protocol.md#实时录波)、[工作台实时示波](../../desktop/README.md#实时示波) |
 | [完整配置应用](data-config-apply.drawio.svg) | 快照、分块上传、应用和读回何时改变生效配置？ | [串口配置传输](../config-format.md#串口配置传输) |
 | [双页 Flash 提交](data-config-commit.drawio.svg) | 保存过程中如何保留旧页，加载时如何选择有效记录？ | [Flash 持久化](../config-format.md#flash-持久化) |
 | [工作台操作边界](data-workbench-boundaries.drawio.svg) | GUI 与 CLI 各能触发哪些动作，离线引导是否访问板卡？ | [工作台操作边界](../../desktop/PRODUCT.md#操作边界) |

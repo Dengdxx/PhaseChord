@@ -72,6 +72,8 @@ foreach(profile_mode enabled disabled)
 endforeach()
 add_executable(pwm_timing_test board/pwm_timing_test.c)
 target_include_directories(pwm_timing_test PRIVATE ../src)
+target_compile_definitions(pwm_timing_test PRIVATE
+  "PHASECHORD_PWM_LATCH_NEXT_PEAK=$<BOOL:${PHASECHORD_PWM_LATCH_NEXT_PEAK}>")
 add_test(NAME pwm_timing COMMAND pwm_timing_test)
 add_executable(encoder_pipeline_test board/encoder_pipeline_test.c)
 target_include_directories(encoder_pipeline_test PRIVATE ../src)

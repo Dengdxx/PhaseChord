@@ -23,9 +23,11 @@ class Firmware : public Console {
   phasechord::AxisConfig config;
   phasechord::ConfigTransfer transfer;
   QStringList calls;
-  bool rejectChunk = false, corruptReadback = false;
+  bool rejectChunk = false, corruptReadback = false, canMode = false;
   const QString uid = "0123456789abcdef01234567";
-  void open(const QString&) override {}
+  void open(const QString&) override { canMode = false; }
+  void openCan(const device::CanEndpoint&) override { canMode = true; }
+  bool isCan() const override { return canMode; }
   Row exchange(const QString& cmd, int) override {
     calls << cmd;
     if (cmd == "info") {
@@ -176,6 +178,41 @@ void test(const QString& exe) {
               std::abs(board.config.torque_constant_nm_per_a - .2) < 1e-6 &&
               board.config.cogging[0] == 0 && !board.calls.contains("save"),
           "foreign motor import included board, limits or assembly");
+
+  // CAN 恢复预览允许显示 can_node_id 差异；--apply 若修改 can_node_id
+  // 须在上传前拒绝，节点不变时正常写入并核对。
+  replacement["board_uid"] = board.uid;
+  writeJson(candidate, replacement);
+  Arguments canRestore{"config",
+                       "restore",
+                       {candidate},
+                       {{"can-interface", "virtual"},
+                        {"can-channel", "can0"},
+                        {"can-node", "25"}}};
+  board.calls.clear();
+  require(
+      runConfig(canRestore, board) == 0 && !board.calls.contains("cfg apply"),
+      "CAN restore preview with differing node failed");
+
+  canRestore.options["apply"] = "";
+  board.calls.clear();
+  require(rejects([&] { runConfig(canRestore, board); }) &&
+              !board.calls.contains("cfg begin") &&
+              !board.calls.contains("cfg apply") &&
+              board.config.can_node_id == 25,
+          "CAN restore --apply accepted can_node_id change");
+
+  brd["can_node_id"] = 25;
+  params["board"] = brd;
+  motor["pole_pairs"] = 9;
+  params["motor"] = motor;
+  replacement["parameters"] = params;
+  writeJson(candidate, replacement);
+  board.calls.clear();
+  require(runConfig(canRestore, board) == 0 &&
+              board.calls.contains("cfg apply") &&
+              board.config.pole_pairs == 9 && board.config.can_node_id == 25,
+          "CAN restore --apply with matching node failed");
 }
 }  // namespace
 int main(int argc, char** argv) {

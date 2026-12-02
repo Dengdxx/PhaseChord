@@ -1,9 +1,10 @@
 /** @file can_transport_test.c
- *  @brief 验证实时 CAN 通道、ISO-TP 管理通道、共用缓冲互斥及节点号延迟切换。
+ *  @brief 验证 CAN 双通道、回执寿命、共用缓冲互斥及节点号延迟切换。
  */
 
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "communication/can.h"
@@ -13,7 +14,7 @@
 #include "communication/reply_buffer.h"
 #include "fdcan.h"
 
-enum { QUEUE_CAP = 32 };
+enum { QUEUE_CAP = 32, kTxSlots = 3 };
 
 struct MockFrame {
   uint32_t id;
@@ -24,13 +25,22 @@ struct MockFrame {
 
 /* HAL 桩记录双过滤器、Tx 队列及两路 Rx FIFO
  * 状态，兼容原实时用例与管理通道测试。 */
-FDCAN_HandleTypeDef hfdcan1;
+static FDCAN_GlobalTypeDef registers;
+FDCAN_HandleTypeDef hfdcan1 = {.Instance = &registers};
 static uint32_t now;
 static unsigned received, commands, starts, stops, fd_frame, off, last_error,
     tx_free = 1;
 static uint32_t filter_id, mgmt_filter_id;
 static uint32_t filter_config[2];
 static bool use_fifo_queues;
+/* 管理用例手动驱动帧交换；回执寿命用例另启用真实三槽 FIFO 生命周期。 */
+static bool use_hardware_tx_fifo;
+static uint8_t incoming_opcode = CAN_HEARTBEAT, last_command;
+static unsigned hw_tx_head, hw_tx_put, hw_tx_count, abort_requests;
+static uint32_t abort_pending, last_abort_request;
+static bool transmit_before_abort, stop_fails;
+static unsigned filter_updates;
+static uint8_t tx_opcode[kTxSlots];
 static struct MockFrame rx0_q[QUEUE_CAP], rx1_q[QUEUE_CAP], tx_q[QUEUE_CAP];
 static unsigned rx0_head, rx0_tail, rx1_head, rx1_tail, tx_head, tx_tail;
 static unsigned axis_cmd_calls;
@@ -41,6 +51,15 @@ static unsigned realtime_before_mgmt;
 
 static void ResetMock(void) {
   Can_SetPeriodicFeedback(false);
+  use_hardware_tx_fifo = false;
+  hw_tx_head = hw_tx_put = hw_tx_count = abort_requests = 0;
+  abort_pending = last_abort_request = 0;
+  transmit_before_abort = stop_fails = false;
+  filter_updates = 0;
+  incoming_opcode = CAN_HEARTBEAT;
+  last_command = 0;
+  memset(&registers, 0, sizeof(registers));
+  hfdcan1.LatestTxFifoQRequest = 0;
   now = 0;
   received = commands = starts = stops = fd_frame = off = last_error = 0;
   tx_free = 3;
@@ -65,6 +84,32 @@ static void PushRx(struct MockFrame* q, unsigned* tail, uint32_t id,
   ++(*tail);
 }
 
+static void UpdateTxStatus(void) {
+  registers.TXFQS = (kTxSlots - hw_tx_count) |
+                    (hw_tx_head << FDCAN_TXFQS_TFGI_Pos) |
+                    (hw_tx_put << FDCAN_TXFQS_TFQPI_Pos);
+  if (hw_tx_count == kTxSlots) {
+    registers.TXFQS |= FDCAN_TXFQS_TFQF;
+  }
+}
+
+static void FinishHeadTransmission(void) {
+  assert(hw_tx_count != 0);
+  const uint32_t head = 1u << hw_tx_head;
+  assert(registers.TXBRP & head);
+  registers.TXBRP &= ~head;
+  abort_pending &= ~head;
+  hw_tx_head = (hw_tx_head + 1) % kTxSlots;
+  --hw_tx_count;
+  UpdateTxStatus();
+}
+
+static void FinishHeadCancellation(void) {
+  /* 写 TXBCR 只预约取消，实际释放队头需等待外设完成。 */
+  assert(abort_pending & (1u << hw_tx_head));
+  FinishHeadTransmission();
+}
+
 static bool PopTx(uint32_t* id, uint8_t out[8]) {
   if (tx_head == tx_tail) {
     return false;
@@ -73,23 +118,40 @@ static bool PopTx(uint32_t* id, uint8_t out[8]) {
   *id = f->id;
   memcpy(out, f->data, 8);
   ++tx_head;
+  if (use_hardware_tx_fifo) {
+    FinishHeadTransmission();
+  }
   return true;
 }
 
 uint32_t HAL_GetTick(void) { return now; }
 unsigned HAL_FDCAN_Stop(FDCAN_HandleTypeDef* h) {
-  (void)h;
   ++stops;
+  if (stop_fails) {
+    return HAL_ERROR;
+  }
+  if (use_hardware_tx_fifo) {
+    /* HAL 置 CCE 时硬件清发送请求和收发 FIFO。 */
+    received = hw_tx_head = hw_tx_put = hw_tx_count = 0;
+    rx0_head = rx0_tail = rx1_head = rx1_tail = tx_head = tx_tail = 0;
+    h->Instance->TXBRP = abort_pending = 0;
+    h->LatestTxFifoQRequest = 0;
+    UpdateTxStatus();
+  }
   return HAL_OK;
 }
 unsigned HAL_FDCAN_Start(FDCAN_HandleTypeDef* h) {
   (void)h;
   ++starts;
+  if (use_hardware_tx_fifo) {
+    UpdateTxStatus();
+  }
   return HAL_OK;
 }
 unsigned HAL_FDCAN_ConfigFilter(FDCAN_HandleTypeDef* h,
                                 FDCAN_FilterTypeDef* f) {
   (void)h;
+  ++filter_updates;
   if (f->FilterIndex == 0) {
     filter_id = f->FilterID1;
     filter_config[0] = f->FilterConfig;
@@ -106,16 +168,30 @@ unsigned HAL_FDCAN_ConfigGlobalFilter(FDCAN_HandleTypeDef* h, unsigned a,
   (void)b;
   (void)c;
   (void)d;
+  ++filter_updates;
   return HAL_OK;
 }
-unsigned HAL_FDCAN_GetTxFifoFreeLevel(FDCAN_HandleTypeDef* h) {
-  (void)h;
-  return tx_free;
+unsigned HAL_FDCAN_GetTxFifoFreeLevel(const FDCAN_HandleTypeDef* h) {
+  return use_hardware_tx_fifo ? h->Instance->TXFQS & FDCAN_TXFQS_TFFL : tx_free;
 }
 unsigned HAL_FDCAN_AddMessageToTxFifoQ(FDCAN_HandleTypeDef* h,
                                        FDCAN_TxHeaderTypeDef* t, uint8_t* d) {
-  (void)h;
   assert(t->DataLength == 8);
+  if (use_hardware_tx_fifo) {
+    if (hw_tx_count == kTxSlots) {
+      return HAL_ERROR;
+    }
+    assert(t->Identifier == filter_id + 0x80 ||
+           t->Identifier == mgmt_filter_id + 0x80);
+    const uint32_t slot = 1u << hw_tx_put;
+    assert(!(registers.TXBRP & slot));
+    tx_opcode[hw_tx_put] = d[2];
+    registers.TXBRP |= slot;
+    h->LatestTxFifoQRequest = slot;
+    hw_tx_put = (hw_tx_put + 1) % kTxSlots;
+    ++hw_tx_count;
+    UpdateTxStatus();
+  }
   if (!use_fifo_queues) {
     /* 原实时测试用例期待节点 127 的 0x2ff 反馈帧。 */
     assert(t->Identifier == 0x2ff && d[0] == 7);
@@ -130,6 +206,24 @@ unsigned HAL_FDCAN_AddMessageToTxFifoQ(FDCAN_HandleTypeDef* h,
   memcpy(f.data, d, 8);
   tx_q[tx_tail % QUEUE_CAP] = f;
   ++tx_tail;
+  return HAL_OK;
+}
+uint32_t HAL_FDCAN_GetLatestTxFifoQRequestBuffer(const FDCAN_HandleTypeDef* h) {
+  return h->LatestTxFifoQRequest;
+}
+uint32_t HAL_FDCAN_IsTxBufferMessagePending(const FDCAN_HandleTypeDef* h,
+                                            uint32_t mask) {
+  return (h->Instance->TXBRP & mask) != 0;
+}
+unsigned HAL_FDCAN_AbortTxRequest(FDCAN_HandleTypeDef* h, uint32_t mask) {
+  ++abort_requests;
+  last_abort_request = mask;
+  if (transmit_before_abort) {
+    /* 外设可能在读 TXBRP 与写 TXBCR 之间发完旧队头。 */
+    transmit_before_abort = false;
+    FinishHeadTransmission();
+  }
+  abort_pending |= h->Instance->TXBRP & mask;
   return HAL_OK;
 }
 unsigned HAL_FDCAN_GetRxFifoFillLevel(FDCAN_HandleTypeDef* h, unsigned fifo) {
@@ -150,7 +244,7 @@ unsigned HAL_FDCAN_GetRxMessage(FDCAN_HandleTypeDef* h, unsigned fifo,
                                  fd_frame ? 64 : 8};
     /* HAL 先拷贝载荷，调用方随后才检查 FD/DLC 字段。 */
     memset(d, 0, fd_frame ? 64 : 8);
-    d[0] = CAN_HEARTBEAT;
+    d[0] = incoming_opcode;
     return HAL_OK;
   }
   const struct MockFrame* f = NULL;
@@ -177,7 +271,8 @@ unsigned HAL_FDCAN_GetProtocolStatus(FDCAN_HandleTypeDef* h,
   return HAL_OK;
 }
 bool Axis_CanCommand(uint8_t op, float value) {
-  assert(op == CAN_HEARTBEAT && value == 0);
+  assert(op == incoming_opcode && value == 0);
+  last_command = op;
   ++commands;
   return true;
 }
@@ -496,10 +591,286 @@ static void TestPeriodicTelemetrySwitch(void) {
   assert(!PopTx(&tx_id, frame));
 }
 
+static void StartNode(uint32_t tick) {
+  ResetMock();
+  use_fifo_queues = false;
+  use_hardware_tx_fifo = true;
+  now = tick;
+  UpdateTxStatus();
+  off = fd_frame = 0;
+  incoming_opcode = CAN_HEARTBEAT;
+  assert(Can_Init(127) && filter_id == 0x27f);
+}
+
+static void TestExpiredHead(void) {
+  StartNode(10);
+  received = 1;
+  Can_Poll();
+  assert(registers.TXBRP == FDCAN_TX_BUFFER0);
+
+  now = 109;
+  Can_Poll();
+  assert(abort_requests == 0);
+  now = 110;
+  Can_Poll();
+  if (abort_requests != 1 || last_abort_request != FDCAN_TX_BUFFER0) {
+    fprintf(
+        stderr,
+        "100 ms: expected one cancellation of pending FIFO head 0, got %u\n",
+        abort_requests);
+    exit(EXIT_FAILURE);
+  }
+  assert(registers.TXBRP == FDCAN_TX_BUFFER0);
+  Can_Poll();
+  assert(abort_requests == 1);
+  FinishHeadCancellation();
+  assert(registers.TXBRP == 0 && hw_tx_head == 1);
+
+  /* 环形队列回到槽 0 时，这一代回执有自己的寿命。 */
+  received = 2;
+  Can_Poll();
+  FinishHeadTransmission();
+  FinishHeadTransmission();
+  now = 130;
+  received = 1;
+  Can_Poll();
+  assert(registers.TXBRP == FDCAN_TX_BUFFER0);
+  now = 229;
+  Can_Poll();
+  assert(abort_requests == 1);
+  now = 230;
+  Can_Poll();
+  assert(abort_requests == 2 && last_abort_request == FDCAN_TX_BUFFER0);
+  FinishHeadCancellation();
+}
+
+static void TestOverdueHeadsAcrossTickWrap(void) {
+  const uint32_t start = UINT32_MAX - 50u;
+  StartNode(start);
+  const unsigned before = abort_requests;
+  received = 2;
+  Can_Poll();
+  assert(registers.TXBRP == (FDCAN_TX_BUFFER0 | FDCAN_TX_BUFFER1));
+  now = start + 99u;
+  Can_Poll();
+  assert(abort_requests == before);
+  ++now;
+  Can_Poll();
+  assert(abort_requests == before + 1 &&
+         last_abort_request == FDCAN_TX_BUFFER0);
+  FinishHeadCancellation();
+  Can_Poll();
+  assert(abort_requests == before + 2 &&
+         last_abort_request == FDCAN_TX_BUFFER1);
+  FinishHeadCancellation();
+}
+
+static void TestHeadCompletesBeforeAbort(void) {
+  StartNode(150);
+  received = 1;
+  Can_Poll();
+  now = 175;
+  received = 1;
+  Can_Poll();
+  assert(registers.TXBRP == (FDCAN_TX_BUFFER0 | FDCAN_TX_BUFFER1));
+
+  const unsigned before = abort_requests;
+  now = 250;
+  transmit_before_abort = true;
+  Can_Poll();
+  assert(abort_requests == before + 1 &&
+         last_abort_request == FDCAN_TX_BUFFER0);
+  assert(registers.TXBRP == FDCAN_TX_BUFFER1 && abort_pending == 0);
+  assert(hw_tx_head == 1);
+  FinishHeadTransmission();
+}
+
+static void TestPeriodicFeedbackLeavesRoomForReplies(void) {
+  StartNode(350);
+  Can_SetPeriodicFeedback(true);
+  received = 1;
+  Can_Poll();
+  assert(hw_tx_count == 1 && tx_opcode[hw_tx_head] == CAN_HEARTBEAT);
+
+  now = 450;
+  Can_Poll();
+  assert(hw_tx_count == 1 && tx_opcode[hw_tx_head] == CAN_HEARTBEAT);
+  FinishHeadCancellation();
+
+  now = 550;
+  Can_Poll();
+  assert(hw_tx_count == 1 && tx_opcode[hw_tx_head] == CAN_STATUS);
+  FinishHeadTransmission();
+}
+
+static void TestReceiveQuotaAndCongestedEstop(void) {
+  StartNode(575);
+  const unsigned before = commands;
+  /* 每轮最多处理三帧，即使还有待处理命令。 */
+  received = 5;
+  Can_Poll();
+  assert(commands == before + 3 && received == 2 && hw_tx_count == kTxSlots);
+  while (hw_tx_count != 0) {
+    FinishHeadTransmission();
+  }
+  Can_Poll();
+  assert(commands == before + 5 && received == 0 && hw_tx_count == 2);
+  received = 1;
+  Can_Poll();
+  assert(hw_tx_count == kTxSlots);
+
+  const uint32_t old_errors = Can_Errors();
+  incoming_opcode = CAN_ESTOP;
+  received = 1;
+  Can_Poll();
+  assert(last_command == CAN_ESTOP && commands == before + 7);
+  assert(Can_Errors() > old_errors);
+  assert(hw_tx_count == kTxSlots);
+}
+
+static void TestBusOffRetriesFailedStopBeforeFlushing(void) {
+  StartNode(600);
+  received = 1;
+  Can_Poll();
+  assert(registers.TXBRP == FDCAN_TX_BUFFER0 && tx_opcode[0] == CAN_HEARTBEAT);
+  received = 1;
+  const unsigned old_starts = starts, old_stops = stops,
+                 old_commands = commands;
+  const uint32_t old_errors = Can_Errors();
+  off = 1;
+  Can_Poll();
+  assert(Can_Errors() == old_errors + 1);
+  now = 699;
+  Can_Poll();
+  assert(starts == old_starts && registers.TXBRP == FDCAN_TX_BUFFER0);
+  now = 700;
+  stop_fails = true;
+  Can_Poll();
+  assert(starts == old_starts && stops == old_stops + 1);
+  assert(registers.TXBRP == FDCAN_TX_BUFFER0 && received == 1 &&
+         commands == old_commands);
+  assert(Can_Errors() == old_errors + 2);
+
+  stop_fails = false;
+  now = 799;
+  Can_Poll();
+  assert(starts == old_starts && stops == old_stops + 1);
+  now = 800;
+  Can_Poll();
+  assert(starts == old_starts + 1 && stops == old_stops + 2);
+  assert(registers.TXBRP == 0 && received == 0 && commands == old_commands);
+  now = 899;
+  Can_Poll();
+  assert(starts == old_starts + 1);
+
+  off = 0;
+  received = 1;
+  Can_Poll();
+  assert(commands == old_commands + 1 && hw_tx_count == 1);
+  assert(tx_opcode[hw_tx_head] == CAN_HEARTBEAT);
+  FinishHeadTransmission();
+}
+
+static void TestInvalidFramesAndProtocolErrors(void) {
+  StartNode(910);
+  const uint32_t old_errors = Can_Errors();
+  const unsigned old_commands = commands;
+  fd_frame = 1;
+  received = 1;
+  Can_Poll();
+  assert(commands == old_commands && Can_Errors() == old_errors + 1);
+  last_error = 3;
+  Can_Poll();
+  assert(Can_Errors() == old_errors + 2);
+  Can_Poll();
+  assert(Can_Errors() == old_errors + 2);
+}
+
+static void TestInitStopFailureDisablesPolling(void) {
+  StartNode(1000);
+  received = 1;
+  Can_Poll();
+  assert(registers.TXBRP == FDCAN_TX_BUFFER0);
+  const unsigned old_stops = stops, old_starts = starts;
+  const unsigned old_commands = commands, old_filters = filter_updates;
+  const unsigned old_aborts = abort_requests;
+
+  stop_fails = true;
+  assert(!Can_Init(126));
+  assert(stops == old_stops + 1 && starts == old_starts);
+  assert(filter_updates == old_filters && filter_id == 0x27f);
+
+  /* 旧实例仍有待处理数据，重配失败后的软件轮询不能继续服务。 */
+  received = 1;
+  now = 1200;
+  Can_Poll();
+  assert(received == 1 && commands == old_commands);
+  assert(registers.TXBRP == FDCAN_TX_BUFFER0 && abort_requests == old_aborts);
+  stop_fails = false;
+}
+
+static void TestManagementFrameKeepsIsoTpLifetime(void) {
+  ResetMock();
+  use_fifo_queues = use_hardware_tx_fifo = true;
+  now = 1000;
+  UpdateTxStatus();
+  assert(Can_Init(5));
+
+  /* 槽 0 先用于已过期的实时回执，再环绕重用为管理回复，不能沿用旧回收标记。 */
+  const uint8_t hb[8] = {CAN_HEARTBEAT, 0, 0, 0, 0, 0, 0, 0};
+  PushRx(rx0_q, &rx0_tail, 0x205, hb, 8);
+  Can_Poll();
+  now += 100;
+  Can_Poll();
+  assert(abort_requests == 1);
+  FinishHeadCancellation();
+  tx_head = tx_tail;
+  PushRx(rx0_q, &rx0_tail, 0x205, hb, 8);
+  PushRx(rx0_q, &rx0_tail, 0x205, hb, 8);
+  Can_Poll();
+  uint32_t id;
+  uint8_t frame[8];
+  assert(PopTx(&id, frame) && PopTx(&id, frame));
+  assert(hw_tx_head == 0);
+
+  const uint8_t info[8] = {0x04, 'i', 'n', 'f', 'o', 0, 0, 0};
+  PushRx(rx1_q, &rx1_tail, 0x305, info, 8);
+  Can_Poll();
+  assert(registers.TXBRP == FDCAN_TX_BUFFER0);
+  assert(ReplyBuffer_Owner() == REPLY_OWNER_CAN);
+  now += 100;
+  Can_Poll();
+  assert(abort_requests == 1 && registers.TXBRP == FDCAN_TX_BUFFER0);
+  assert(ReplyBuffer_Owner() == REPLY_OWNER_CAN);
+
+  /* 250 ms 后同时释放回复缓冲并取消旧管理帧，恢复实时回执的发送空间。 */
+  now += 150;
+  Can_Poll();
+  assert(ReplyBuffer_Owner() == REPLY_OWNER_NONE);
+  if (abort_requests != 2 || last_abort_request != FDCAN_TX_BUFFER0) {
+    fprintf(stderr, "expired management frame still blocks the FIFO head\n");
+    exit(EXIT_FAILURE);
+  }
+  FinishHeadCancellation();
+  tx_head = tx_tail;
+  PushRx(rx0_q, &rx0_tail, 0x205, hb, 8);
+  Can_Poll();
+  assert(PopTx(&id, frame) && id == 0x285 && frame[2] == CAN_HEARTBEAT);
+}
+
 int main(void) {
   RunLegacyRealtimeTests();
   TestIsoTpCommandsAndPriority();
   TestSharedBufferContentionAndDeferredNodeSwitch();
   TestPeriodicTelemetrySwitch();
+  TestExpiredHead();
+  TestOverdueHeadsAcrossTickWrap();
+  TestHeadCompletesBeforeAbort();
+  TestPeriodicFeedbackLeavesRoomForReplies();
+  TestReceiveQuotaAndCongestedEstop();
+  TestBusOffRetriesFailedStopBeforeFlushing();
+  TestInvalidFramesAndProtocolErrors();
+  TestInitStopFailureDisablesPolling();
+  TestManagementFrameKeepsIsoTpLifetime();
   return 0;
 }

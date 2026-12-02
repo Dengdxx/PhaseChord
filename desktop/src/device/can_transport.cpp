@@ -14,6 +14,9 @@
 namespace device {
 namespace {
 
+constexpr qsizetype kMaxRealtimeQueue = 256;
+constexpr qsizetype kMaxMgmtQueue = 1024;
+
 class QtCanBusTransport final : public CanTransport {
  public:
   explicit QtCanBusTransport(std::unique_ptr<QCanBusDevice> device)
@@ -185,32 +188,66 @@ std::shared_ptr<CanTransport> wrapCanBusDevice(
   return std::make_shared<QtCanBusTransport>(std::move(device));
 }
 
-CanMux::CanMux(std::shared_ptr<CanTransport> transport)
-    : transport_(std::move(transport)) {}
+CanMux::CanMux(std::shared_ptr<CanTransport> transport, int node,
+               bool bufferMgmt)
+    : transport_(std::move(transport)), node_(node), buffer_mgmt_(bufferMgmt) {}
+
+void CanMux::retainRealtime() { ++realtime_consumers_; }
+
+void CanMux::releaseRealtime() {
+  if (realtime_consumers_ > 0) {
+    --realtime_consumers_;
+  }
+  if (realtime_consumers_ == 0) {
+    realtime_rx_.clear();
+  }
+}
 
 bool CanMux::writeFrame(const CanFrame& frame) {
   return transport_ && transport_->writeFrame(frame) &&
          transport_->waitForFramesWritten(50);
 }
 
-void CanMux::drainTransport() {
+void CanMux::drainTransport(bool acceptRealtime, bool acceptMgmt) {
   if (!transport_) {
     return;
   }
+  const bool filterNode = node_ >= 1 && node_ <= 127;
+  const std::uint32_t expectedMgmtId =
+      static_cast<std::uint32_t>(0x380 + node_);
+  const std::uint32_t expectedRtId = static_cast<std::uint32_t>(0x280 + node_);
   CanFrame frame;
   while (transport_->framesAvailable() > 0 && transport_->readFrame(frame)) {
-    if (frame.id >= 0x381u && frame.id <= 0x3FFu && !frame.extended) {
-      mgmt_rx_.append(frame);
-    } else {
-      realtime_rx_.append(frame);
+    const bool mgmtIdMatch = filterNode
+                                 ? (frame.id == expectedMgmtId)
+                                 : (frame.id >= 0x381u && frame.id <= 0x3FFu);
+    if (mgmtIdMatch && !frame.extended && !frame.error) {
+      if (acceptMgmt) {
+        if (mgmt_rx_.size() >= kMaxMgmtQueue) {
+          mgmt_rx_.removeFirst();
+        }
+        mgmt_rx_.append(frame);
+      }
+      continue;
+    }
+    const bool rtIdMatch = filterNode
+                               ? (frame.id == expectedRtId)
+                               : (frame.id >= 0x281u && frame.id <= 0x2FFu);
+    if (rtIdMatch && frame.isStandardClassicData()) {
+      if (acceptRealtime) {
+        if (realtime_rx_.size() >= kMaxRealtimeQueue) {
+          realtime_rx_.removeFirst();
+        }
+        realtime_rx_.append(frame);
+      }
     }
   }
 }
 
-bool CanMux::readFromQueue(QList<CanFrame>& queue, CanFrame& frame,
-                           int timeoutMs,
+bool CanMux::readFromQueue(QList<CanFrame>& queue, bool acceptRealtime,
+                           bool acceptMgmt, CanFrame& frame, int timeoutMs,
                            const std::function<void()>& checkInterrupt) {
-  drainTransport();
+  drainTransport(acceptRealtime, acceptMgmt);
   if (!queue.isEmpty()) {
     frame = queue.takeFirst();
     return true;
@@ -227,7 +264,7 @@ bool CanMux::readFromQueue(QList<CanFrame>& queue, CanFrame& frame,
     const int remaining =
         std::max(1, timeoutMs - static_cast<int>(timer.elapsed()));
     const bool ready = transport_->waitForFramesReceived(remaining);
-    drainTransport();
+    drainTransport(acceptRealtime, acceptMgmt);
     if (!queue.isEmpty()) {
       frame = queue.takeFirst();
       return true;
@@ -241,12 +278,14 @@ bool CanMux::readFromQueue(QList<CanFrame>& queue, CanFrame& frame,
 
 bool CanMux::readRealtimeFrame(CanFrame& frame, int timeoutMs,
                                const std::function<void()>& checkInterrupt) {
-  return readFromQueue(realtime_rx_, frame, timeoutMs, checkInterrupt);
+  return readFromQueue(realtime_rx_, true, buffer_mgmt_, frame, timeoutMs,
+                       checkInterrupt);
 }
 
 bool CanMux::readMgmtFrame(CanFrame& frame, int timeoutMs,
                            const std::function<void()>& checkInterrupt) {
-  return readFromQueue(mgmt_rx_, frame, timeoutMs, checkInterrupt);
+  return readFromQueue(mgmt_rx_, realtime_consumers_ > 0, true, frame,
+                       timeoutMs, checkInterrupt);
 }
 
 }  // namespace device

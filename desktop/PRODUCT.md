@@ -13,7 +13,7 @@ PhaseChord 是使用 C++、Qt Widgets 和 Qwt 的桌面工作台。台架调试�
 
 ## 操作边界
 
-![状态详情只查询；任务页逐项确认后复用 CLI 执行器，允许14键 RAM与独立保存；波形页只起停录波，完整配置和其他参数走 CLI](../docs/artifacts/data-workbench-boundaries.drawio.svg)
+![状态详情只查询；任务页逐项确认后复用 CLI 执行器，允许 14 键 RAM 与独立保存；波形页只控制旧固件录波起停，完整配置和其他参数走 CLI](../docs/artifacts/data-workbench-boundaries.drawio.svg)
 
 [查看原图（SVG，可放大）](../docs/artifacts/data-workbench-boundaries.drawio.svg)
 

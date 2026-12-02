@@ -101,13 +101,22 @@ std::shared_ptr<CanTransport> wrapCanBusDevice(
 
 // 同通道帧多路复用器：按标准 ID 把实时反馈（0x281..0x2FF）与管理应答
 // （0x381..0x3FF）分流，允许同一物理适配器同时跑实时控制与 ISO-TP 命令。
-// 非线程安全，须在同一线程串行调用。
+// 指定 node（1..127）时只保留目标节点帧，未注册实时消费者时不缓存实时帧，
+// 且两路队列均设上限。非线程安全，须在同一线程串行调用。
 class CanMux {
  public:
-  explicit CanMux(std::shared_ptr<CanTransport> transport);
+  explicit CanMux(std::shared_ptr<CanTransport> transport, int node = 0,
+                  bool bufferMgmt = true);
+  CanMux(const CanMux&) = delete;
+  CanMux& operator=(const CanMux&) = delete;
 
   CanTransport& transport() const { return *transport_; }
   std::shared_ptr<CanTransport> sharedTransport() const { return transport_; }
+
+  void retainRealtime();
+  void releaseRealtime();
+  qsizetype bufferedRealtimeFrames() const { return realtime_rx_.size(); }
+  qsizetype bufferedMgmtFrames() const { return mgmt_rx_.size(); }
 
   bool writeFrame(const CanFrame& frame);
   bool readRealtimeFrame(CanFrame& frame, int timeoutMs,
@@ -116,11 +125,15 @@ class CanMux {
                      const std::function<void()>& checkInterrupt = {});
 
  private:
-  void drainTransport();
-  bool readFromQueue(QList<CanFrame>& queue, CanFrame& frame, int timeoutMs,
+  void drainTransport(bool acceptRealtime, bool acceptMgmt);
+  bool readFromQueue(QList<CanFrame>& queue, bool acceptRealtime,
+                     bool acceptMgmt, CanFrame& frame, int timeoutMs,
                      const std::function<void()>& checkInterrupt);
 
   std::shared_ptr<CanTransport> transport_;
+  int node_ = 0;
+  bool buffer_mgmt_ = true;
+  int realtime_consumers_ = 0;
   QList<CanFrame> realtime_rx_;
   QList<CanFrame> mgmt_rx_;
 };

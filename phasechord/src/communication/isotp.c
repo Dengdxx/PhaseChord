@@ -145,8 +145,9 @@ static uint32_t HandleFlowControl(IsoTp* tp, const uint8_t* data, uint8_t dlc,
     tp->tx_block_remaining = data[1];
     tp->tx_stmin_ms = DecodeStminMs(data[2]);
     tp->tx_wait_count = 0u;
-    /* 收到 CTS 后的第一帧连续帧立即发出，后续块内帧再按 STmin 间隔发送。 */
-    tp->tx_wait_stmin = false;
+    /* FF 后的首帧连续帧（tx_offset == 6）立即发出；
+     * 跨块续传沿用上一帧 CF 的 STmin 间隔。 */
+    tp->tx_wait_stmin = (tp->tx_offset > 6u) && (tp->tx_stmin_ms > 0u);
     tp->tx_state = ISOTP_TX_SEND_CF;
     return ISOTP_EVENT_NONE;
   }
@@ -305,6 +306,7 @@ bool IsoTp_NextTxFrame(IsoTp* tp, uint32_t now_ms, uint8_t frame[8]) {
       IsoTp_ResetTx(tp);
       return true;
     }
+    tp->tx_last_cf_ms = now_ms;
     if (tp->tx_block_size != 0u) {
       --tp->tx_block_remaining;
       if (tp->tx_block_remaining == 0u) {
@@ -315,7 +317,6 @@ bool IsoTp_NextTxFrame(IsoTp* tp, uint32_t now_ms, uint8_t frame[8]) {
         return true;
       }
     }
-    tp->tx_last_cf_ms = now_ms;
     tp->tx_wait_stmin = tp->tx_stmin_ms > 0u;
     return true;
   }

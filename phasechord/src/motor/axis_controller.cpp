@@ -86,7 +86,8 @@ bool AxisController::Configure(const AxisConfig& config) {
   configured_ = estimator_.configure(p);
   std::copy(std::begin(config.cogging), std::end(config.cogging), cogging_.begin());
   cogging_amps_per_count_ = config.cogging_scale_a / 32767.0f;
-  servo_ = Servo(ServoSettings(config));
+  startup_servo_ = Servo(ServoSettings(config));
+  servo_ = startup_servo_;
   status_.position = {};
   status_.position_reference_valid = false;
   status_.referenced_position_turns = 0.0f;
@@ -422,9 +423,9 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
         if (blocker) { *blocker = reason; }
         return false;
       }
-      // 重建伺服以恢复配置的全局限值，位置目标从实测位置起步，避免使能时突然移动。
+      // 恢复配置时准备的伺服与全局限值，位置目标从实测位置起步，避免使能时突然移动。
       ResetDrive();
-      servo_ = Servo(ServoSettings(config_));
+      servo_ = startup_servo_;
       status_.state = r.kind == AxisRequestKind::kStartCurrent ? AxisState::kCurrent : AxisState::kPosition;
       servo_.SetMode(status_.state == AxisState::kCurrent ? ServoMode::kCurrent : ServoMode::kPosition);
       goal_ = target_ = MeasuredPosition();

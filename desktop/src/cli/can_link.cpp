@@ -23,7 +23,8 @@ std::unique_ptr<CanLink> CanLink::open(const QString& backend,
     fail(error);
   }
   return std::make_unique<CanLink>(
-      std::make_shared<device::CanMux>(std::move(transport)), node);
+      std::make_shared<device::CanMux>(std::move(transport), node, false),
+      node);
 }
 
 CanLink::CanLink(std::unique_ptr<QCanBusDevice> device, int node) {
@@ -35,7 +36,8 @@ CanLink::CanLink(std::unique_ptr<QCanBusDevice> device, int node) {
   if (!transport) {
     fail(error);
   }
-  mux_ = std::make_shared<device::CanMux>(std::move(transport));
+  mux_ = std::make_shared<device::CanMux>(std::move(transport), node, false);
+  mux_->retainRealtime();
   node_ = node;
 }
 
@@ -46,6 +48,13 @@ CanLink::CanLink(std::shared_ptr<device::CanMux> mux, int node)
   }
   if (!mux_ || !mux_->transport().isOpen()) {
     fail("CAN: transport is not open");
+  }
+  mux_->retainRealtime();
+}
+
+CanLink::~CanLink() {
+  if (mux_) {
+    mux_->releaseRealtime();
   }
 }
 

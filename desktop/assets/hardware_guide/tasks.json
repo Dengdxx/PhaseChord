@@ -3601,7 +3601,7 @@
     },
     {
       "id": "pwm.complementary",
-      "title": "六路互补、死区与同谷底更新",
+      "title": "六路互补、死区与统一锁存",
       "scope": "acceptance",
       "kind": "controlled",
       "legacy": [],

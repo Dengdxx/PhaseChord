@@ -222,6 +222,71 @@ void TestStartup() {
   Near(axis.axis.status().current.iq_target_a, 1.0f, 1e-7f, "first closed-loop commit uses accepted target");
 }
 
+void TestCurrentStartAfterCoggingStop() {
+  auto config = MotorConfig();
+  config.calibration_current_a = 0.25f;
+  // 保持转子静止，使第一格的保持误差足以触及标定限流。
+  config.position_kp = 100.0f;
+  AxisFixture f(config);
+  AxisRequest calibrate{AxisRequestKind::kCalibrate};
+  calibrate.calibration = CalibrationKind::kCogging;
+  Check(f.axis.Request(calibrate, f.sample),
+        "start current-limited cogging calibration");
+  f.Enable();
+  f.Run(24);
+  Near(std::abs(f.axis.status().current.iq_target_a),
+       config.calibration_current_a, 1e-6f,
+       "cogging uses the lower calibration current limit");
+
+  Check(
+      f.Request(AxisRequestKind::kStop) && f.axis.idle() && Off(f.Step()) &&
+          f.axis.status().calibration_failure == CalibrationFailure::kCancelled,
+      "stop cancels cogging and disables its output");
+  f.sample.pwm_enabled = false;
+  Check(f.Request(AxisRequestKind::kStartCurrent) &&
+            f.Request(AxisRequestKind::kCurrentTarget, 1.0f),
+        "restart above the calibration limit without reconfiguring");
+  f.Enable();
+  Near(f.axis.status().current.iq_target_a, 1.0f, 1e-6f,
+       "current startup restores the drive current limit");
+}
+
+void TestCurrentStartAfterReconfigure() {
+  auto config = MotorConfig();
+  config.current_limit_a = 0.5f;
+  AxisFixture f(config);
+
+  config.current_limit_a = 1.5f;
+  config.phase_resistance_ohm = 1.2f;
+  config.phase_inductance_h = 0.0015f;
+  Check(f.axis.Configure(config) && Off(f.Step()),
+        "reconfigure and observe while idle");
+  Check(f.Request(AxisRequestKind::kStartCurrent),
+        "start after reconfiguration");
+  Check(!f.Request(AxisRequestKind::kCurrentTarget, 2.0f) &&
+            f.Request(AxisRequestKind::kCurrentTarget, config.current_limit_a),
+        "accept the new current limit and reject higher targets");
+  f.Enable();
+  const auto& first = f.axis.status().current;
+  Near(first.iq_target_a, config.current_limit_a, 1e-6f,
+       "first commit uses the new limit instead of the old lower limit");
+
+  // 零实测电流时，首拍电压包含比例项和一次积分，后续一拍只增加积分项。
+  const float omega = kTwoPi * config.current_bandwidth_hz;
+  const float integral_step = omega * config.phase_resistance_ohm *
+                              config.current_limit_a * f.sample.pwm_dt;
+  const float first_vq = first.vq_v;
+  Near(first_vq,
+       omega * config.phase_inductance_h * config.current_limit_a +
+           integral_step,
+       1e-5f,
+       "first commit uses the new proportional gain and starts with zero "
+       "integral");
+  Check(f.Step().commit, "commit the next current sample");
+  Near(f.axis.status().current.vq_v - first_vq, integral_step, 1e-5f,
+       "the next integral step uses the new phase resistance");
+}
+
 void TestFaultLatch(AxisFault fault) {
   AxisFixture f(MotorConfig());
   Check(f.Request(AxisRequestKind::kStartCurrent), "start before testing fault");
@@ -1097,6 +1162,8 @@ void TestReadyPwmBeforeMotorMeasurements() {
 
 int main() {
   TestStartup();
+  TestCurrentStartAfterCoggingStop();
+  TestCurrentStartAfterReconfigure();
   TestFaultLatch(AxisFault::kSample);
   TestFaultLatch(AxisFault::kEncoder);
   TestFaultLatch(AxisFault::kOvercurrent);

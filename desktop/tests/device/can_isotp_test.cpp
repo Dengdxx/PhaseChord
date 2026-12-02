@@ -75,6 +75,8 @@ class LoopbackCanTransport final : public device::CanTransport {
     enqueueRealtimeAck(state, fault, CAN_STATUS, 1, iq);
   }
 
+  void injectFrame(const device::CanFrame& frame) { pushRxFrame(frame); }
+
   void triggerTransportError(const QString& message) {
     open_ = false;
     error_ = message;
@@ -636,6 +638,69 @@ void TestSerialSessionAsyncCan() {
           QStringLiteral("transport error did not disconnect SerialSession"));
 }
 
+void TestCanMuxQueueBoundsAndFiltering() {
+  auto board = std::make_shared<LoopbackCanTransport>(1);
+
+  // 1. 纯管理会话（无
+  // CanLink）应忽略杂散帧及本节点实时帧，不堆积实时或管理缓冲。
+  auto mgmtOnlyMux = std::make_shared<device::CanMux>(board, 1, true);
+  board->injectFrame({0x123u, QByteArray(8, '\x01')});
+  device::CanFrame extMgmt{0x381u, QByteArray(8, '\x02')};
+  extMgmt.extended = true;
+  board->injectFrame(extMgmt);
+  board->injectFrame({0x282u, QByteArray(8, '\x03')});
+  board->injectFrame({0x382u, QByteArray(8, '\x04')});
+  board->injectRealtimeStatus(3.5f);
+  const auto infoReply =
+      device::exchangeCanIsoTp(*mgmtOnlyMux, 1, QStringLiteral("info"), 500);
+  Require(infoReply.value(QStringLiteral("ok")).toBool(),
+          QStringLiteral("mgmtOnlyMux info failed"));
+  Require(mgmtOnlyMux->bufferedRealtimeFrames() == 0,
+          QStringLiteral("management-only mux buffered realtime frames"));
+  Require(
+      mgmtOnlyMux->bufferedMgmtFrames() == 0,
+      QStringLiteral("management-only mux retained stray management frames"));
+
+  // 2. 存在实时消费者时，实时队列设 256 上限并丢弃最旧帧；析构 CanLink
+  // 后立即清空。
+  {
+    bench::CanLink borrowed(mgmtOnlyMux, 1);
+    for (int i = 0; i < 300; ++i) {
+      board->injectRealtimeStatus(static_cast<float>(i));
+    }
+    const auto infoWithLink =
+        device::exchangeCanIsoTp(*mgmtOnlyMux, 1, QStringLiteral("info"), 500);
+    Require(infoWithLink.value(QStringLiteral("ok")).toBool(),
+            QStringLiteral("borrowed CanLink info failed"));
+    Require(mgmtOnlyMux->bufferedRealtimeFrames() == 256,
+            QStringLiteral("realtime queue did not cap at 256 frames"));
+    device::CanFrame oldestFrame;
+    Require(mgmtOnlyMux->readRealtimeFrame(oldestFrame, 0) &&
+                oldestFrame.payload.size() == 8,
+            QStringLiteral("failed to read buffered realtime frame"));
+    const auto bits =
+        qFromLittleEndian<quint32>(oldestFrame.payload.constData() + 4);
+    float oldestIq = 0.0f;
+    std::memcpy(&oldestIq, &bits, sizeof(oldestIq));
+    Require(std::abs(oldestIq - 44.0f) < 1e-4f,
+            QStringLiteral("realtime queue did not drop oldest frames first"));
+  }
+  Require(mgmtOnlyMux->bufferedRealtimeFrames() == 0,
+          QStringLiteral("releasing CanLink did not clear realtime queue"));
+
+  // 3. 独立 CanLink（bufferMgmt=false）不缓存管理帧。
+  auto rtOnlyMux = std::make_shared<device::CanMux>(board, 1, false);
+  bench::CanLink standalone(rtOnlyMux, 1);
+  board->injectFrame({0x381u, QByteArray(8, '\x05')});
+  board->injectFrame({0x382u, QByteArray(8, '\x06')});
+  board->injectFrame({0x555u, QByteArray(8, '\x07')});
+  const auto rtReply = standalone.exchange(CAN_STATUS, 0.0f, 0.2);
+  Require(rtReply.value(QStringLiteral("opcode")).toInt() == CAN_STATUS,
+          QStringLiteral("standalone CanLink exchange failed"));
+  Require(rtOnlyMux->bufferedMgmtFrames() == 0,
+          QStringLiteral("standalone CanLink buffered management frames"));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -644,6 +709,7 @@ int main(int argc, char** argv) {
     TestConsoleAndCanMux();
     TestCliOverCan();
     TestSerialSessionAsyncCan();
+    TestCanMuxQueueBoundsAndFiltering();
     return 0;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
