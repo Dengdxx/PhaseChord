@@ -68,10 +68,131 @@
 .gl-check-tasks button:hover { color: var(--ink); border-color: var(--line-strong); background: var(--hover); }
 .gl-results > .gl-check-tasks { margin-bottom: 1rem; }
 .gl-empty { padding: 2rem 0; text-align: center; color: var(--muted); }
+
+/* 排查页保持两列等高；症状与步骤自然排列，较长列表在各自内容区滚动。 */
+@container workbench (min-width: 921px) {
+  .guide-scroll:has(> .gl-library[data-gl-section="diagnose"]) {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    padding-block: 8px;
+  }
+}
+.gl-library[data-gl-section="diagnose"] {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 16px;
+}
+.gl-library[data-gl-section="diagnose"] .gl-header {
+  flex: none;
+  gap: 16px;
+  margin-bottom: 12px;
+}
+.gl-library[data-gl-section="diagnose"] h2 {
+  font-size: 18px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+.gl-library[data-gl-section="diagnose"] .gl-search {
+  width: 280px;
+}
+.gl-library[data-gl-section="diagnose"] .gl-search input[type="search"] {
+  min-height: 28px;
+  padding-block: 4px;
+  font-size: 13px;
+}
+.gl-library[data-gl-section="diagnose"] .gl-pane {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.gl-library[data-gl-section="diagnose"] .gl-columns {
+  flex: 1 1 0;
+  min-height: 0;
+  grid-template-columns: minmax(0, 24fr) minmax(0, 76fr);
+  gap: 20px;
+}
+.gl-library[data-gl-section="diagnose"] .gl-index {
+  min-height: 0;
+  align-self: stretch;
+  gap: 4px;
+  overflow: auto;
+  border-right: 1px solid var(--line-soft);
+  padding-right: 12px;
+}
+.gl-library[data-gl-section="diagnose"] .gl-choice {
+  flex: none;
+  min-height: 44px;
+  padding: 8px 12px;
+  font-size: 13px;
+  line-height: 20px;
+}
+.gl-library[data-gl-section="diagnose"] .gl-choice[aria-pressed="true"] {
+  font-weight: 500;
+  box-shadow: inset 2px 0 var(--primary);
+}
+.gl-library[data-gl-section="diagnose"] .gl-group {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.gl-library[data-gl-section="diagnose"] .gl-group-head {
+  flex: none;
+  min-height: 32px;
+  padding: 0 0 8px;
+}
+.gl-library[data-gl-section="diagnose"] h3 {
+  font-size: 16px;
+  font-weight: 500;
+}
+.gl-library[data-gl-section="diagnose"] .gl-checks {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+  padding-left: 24px;
+}
+.gl-library[data-gl-section="diagnose"] .gl-checks summary {
+  padding-block: 12px;
+  font-size: 14px;
+  font-weight: 400;
+}
+.gl-library[data-gl-section="diagnose"] .gl-checks details[open] > summary {
+  font-weight: 500;
+}
+.gl-library[data-gl-section="diagnose"] .gl-checks p {
+  font-size: 13px;
+  line-height: 1.6;
+}
+.gl-library[data-gl-section="diagnose"] .gl-check-tasks button {
+  min-height: 28px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+.gl-library[data-gl-section="diagnose"] .gl-results {
+  min-height: 0;
+  overflow: auto;
+}
 @container workbench (max-width: 760px) {
   .gl-columns { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
   .gl-index { flex-direction: row; flex-wrap: wrap; gap: .35rem; }
   .gl-library .gl-choice { width: auto; border: 1px solid var(--line); padding: .37rem .58rem; font-size: .83rem; gap: .4rem; }
   .gl-index .gl-arrow { display: none; }
   .gl-search { flex: 1 1 14rem; }
+  .gl-library[data-gl-section="diagnose"] .gl-pane,
+  .gl-library[data-gl-section="diagnose"] .gl-columns,
+  .gl-library[data-gl-section="diagnose"] .gl-checks {
+    flex: none;
+    overflow: visible;
+  }
+  .gl-library[data-gl-section="diagnose"] .gl-columns {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+  .gl-library[data-gl-section="diagnose"] .gl-index {
+    border-right: 0;
+    padding-right: 0;
+  }
 }
