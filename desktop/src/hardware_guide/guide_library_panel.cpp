@@ -94,7 +94,7 @@ GuideLibraryPanel::GuideLibraryPanel(const guide::Catalog& catalog, Area area,
   search_->setAccessibleName(u"搜索测项"_s);
   search_->setMaximumWidth(diagnose ? 280 : 308);
   if (diagnose)
-    search_->setFixedHeight(28);
+    search_->setFixedHeight(32);
   else
     search_->setMinimumHeight(35);
   if (area == Area::Diagnose) search_->setObjectName(u"guideSignalSearch"_s);
@@ -240,7 +240,7 @@ void GuideLibraryPanel::loadGroups() {
     const bool diagnose = area_ == Area::Diagnose;
     if (diagnose) {
       content->setObjectName(u"guideSymptomRow"_s);
-      content->setMinimumHeight(44);
+      content->setMinimumHeight(48);
       line->setContentsMargins(12, 8, 12, 8);
     } else {
       line->setContentsMargins(10, 4, 10, 4);

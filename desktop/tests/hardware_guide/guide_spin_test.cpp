@@ -466,9 +466,9 @@ void TestPanelSafetyAndWavePlot() {
                   plot->axisTitle(QwtPlot::xBottom).isEmpty() != visible,
               "compact tracks must share the final time axis");
       Require(plot->minimumHeight() ==
-                      qRound((compact ? (visible ? 126 : 100) : 260) * scale) &&
+                      qRound((compact ? (visible ? 114 : 88) : 260) * scale) &&
                   plot->canvas()->minimumHeight() ==
-                      qRound((compact ? 60 : 170) * scale),
+                      qRound((compact ? 48 : 170) * scale),
               "shared-axis track metrics must retain their design scale");
       const auto map = plot->canvasMap(QwtPlot::xBottom);
       const int canvasLeft = plot->canvas()->mapTo(wavePlot, QPoint()).x();

@@ -559,7 +559,7 @@ struct HardwareGuidePage::Ui {
   void setup(QVBoxLayout* layout) {
     auto* nav = new QFrame;
     nav->setObjectName(u"guideNavBar"_s);
-    nav->setFixedHeight(28);
+    nav->setFixedHeight(32);
     auto* top_row = new QHBoxLayout(nav);
     top_row->setContentsMargins(20, 0, 20, 0);
     top_row->setSpacing(4);
@@ -572,7 +572,7 @@ struct HardwareGuidePage::Ui {
       auto* button = new QPushButton(names[i]);
       button->setProperty("workspaceNav", true);
       button->setCheckable(true);
-      button->setIconSize(QSize(14, 14));
+      button->setIconSize(QSize(16, 16));
       button->setIcon(SectionIcon(i, appearance));
       tabs->addButton(button, i);
       top_row->addWidget(button);

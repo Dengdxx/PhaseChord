@@ -182,7 +182,7 @@ class Workbench : public WorkbenchFrame {
     QFont workbenchFont = font();
     workbenchFont.setFamilies({u"Microsoft YaHei UI"_s, u"Microsoft YaHei"_s,
                                u"Noto Sans CJK SC"_s, u"sans-serif"_s});
-    workbenchFont.setPixelSize(14);
+    workbenchFont.setPixelSize(16);
     setFont(workbenchFont);
     // 就绪阻塞原因到中文提示的映射；查不到时退回固件返回的原始 reason。
     QFile hints_file(u":/ready-hints.zh.json"_s);
@@ -670,7 +670,7 @@ class Workbench : public WorkbenchFrame {
 
   QFrame* BuildBanner() {
     auto* frame = Card(u"banner"_s);
-    frame->setFixedHeight(32);
+    frame->setFixedHeight(34);
     auto* row = new QHBoxLayout(frame);
     row->setContentsMargins(16, 0, usesIntegratedChrome() ? 8 : 16, 0);
     row->setSpacing(10);
@@ -710,7 +710,7 @@ class Workbench : public WorkbenchFrame {
   QFrame* BuildConnection() {
     auto* frame = new QFrame;
     frame->setObjectName(u"deviceStrip"_s);
-    frame->setMinimumHeight(32);
+    frame->setMinimumHeight(34);
     auto* layout = new QVBoxLayout(frame);
     layout->setContentsMargins(16, 4, 16, 4);
     auto* row = new QHBoxLayout;
@@ -741,6 +741,7 @@ class Workbench : public WorkbenchFrame {
     layout->addLayout(row);
 
     port_controls_ = new QWidget;
+    port_controls_->setObjectName(u"deviceSerialControls"_s);
     auto* port_row = new QHBoxLayout(port_controls_);
     port_row->setContentsMargins(0, 0, 0, 0);
     port_row->setSpacing(10);

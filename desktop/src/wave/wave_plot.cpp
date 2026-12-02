@@ -557,7 +557,7 @@ WavePlot::State::State(WavePlot* owner) : owner(owner) {
   readouts->setAlternatingRowColors(true);
   readouts->setEditTriggers(QAbstractItemView::NoEditTriggers);
   readouts->verticalHeader()->hide();
-  readouts->verticalHeader()->setDefaultSectionSize(28);
+  readouts->verticalHeader()->setDefaultSectionSize(32);
   readouts->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
   readouts->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
   layout->addWidget(readouts);
@@ -565,7 +565,7 @@ WavePlot::State::State(WavePlot* owner) : owner(owner) {
 
 QFont WavePlot::State::annotationFont() const {
   QFont font = owner->font();
-  font.setPointSizeF(9 * ui_scale);
+  font.setPixelSize(qRound(14 * ui_scale));
   font.setWeight(QFont::Normal);
   return font;
 }
@@ -578,9 +578,8 @@ void WavePlot::State::applyPlotMetrics(const Plot& plot) const {
   const bool show_time_axis = !compact || widget == plots.last().widget;
   const QFont font = annotationFont();
   widget->setFont(font);
-  widget->setMinimumHeight(
-      pixels(compact ? (show_time_axis ? 126 : 100) : 260));
-  widget->canvas()->setMinimumHeight(pixels(compact ? 60 : 170));
+  widget->setMinimumHeight(pixels(compact ? (show_time_axis ? 114 : 88) : 260));
+  widget->canvas()->setMinimumHeight(pixels(compact ? 48 : 170));
   widget->plotLayout()->setSpacing(pixels(5));
   widget->plotLayout()->setCanvasMargin(pixels(4));
   for (auto axis : {QwtPlot::yLeft, QwtPlot::xBottom}) {
@@ -638,7 +637,7 @@ void WavePlot::State::applyUiMetrics() {
                                            : pixels(plot_spacing));
   cursor_header->setSpacing(cursor_spacing < 0 ? cursor_spacing
                                                : pixels(cursor_spacing));
-  readouts->verticalHeader()->setDefaultSectionSize(pixels(28));
+  readouts->verticalHeader()->setDefaultSectionSize(pixels(32));
   for (const auto& plot : plots) {
     applyPlotMetrics(plot);
     applyPlotAppearance(plot);
@@ -801,7 +800,7 @@ void WavePlot::setCompact(bool compact) {
   state_->compact = compact;
   state_->applyUiMetrics();
   for (const auto& plot : state_->plots) {
-    plot.widget->setAxisMaxMajor(QwtPlot::yLeft, compact ? 4 : 8);
+    plot.widget->setAxisMaxMajor(QwtPlot::yLeft, compact ? 2 : 8);
     plot.widget->replot();
   }
   state_->alignPlotCanvases();
@@ -984,14 +983,14 @@ void WavePlot::State::rebuild(WavePlot* owner) {
       auto* widget = new QwtPlot(owner);
       widget->setAutoFillBackground(true);
       auto* canvas = makeWaveCanvas(widget);
-      canvas->setMinimumHeight(compact ? 60 : 170);
+      canvas->setMinimumHeight(compact ? 48 : 170);
       widget->setCanvas(canvas);
       for (auto axis : {QwtPlot::yLeft, QwtPlot::xBottom}) {
         widget->setAxisFont(axis, annotationFont);
         widget->setAxisMaxMinor(axis, 0);
       }
       if (compact) {
-        widget->setAxisMaxMajor(QwtPlot::yLeft, 4);
+        widget->setAxisMaxMajor(QwtPlot::yLeft, 2);
       }
       // 离散量没有物理单位，纵轴改称“离散状态”，否则单位为空时轴标题会留白。
       widget->setAxisTitle(QwtPlot::yLeft, PlotLabel(channel.discrete ? u"离散状态"_s : channel.unit,
@@ -1002,7 +1001,7 @@ void WavePlot::State::rebuild(WavePlot* owner) {
         widget->setAxisScale(QwtPlot::yLeft, manual_range->first, manual_range->second);
       }
       widget->plotLayout()->setAlignCanvasToScales(true);
-      widget->setMinimumHeight(compact ? 126 : 260);
+      widget->setMinimumHeight(compact ? 114 : 260);
       canvas->installEventFilter(owner);
       widget->axisWidget(QwtPlot::yLeft)->installEventFilter(owner);
       widget->axisWidget(QwtPlot::xBottom)->installEventFilter(owner);

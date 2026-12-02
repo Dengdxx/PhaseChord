@@ -6,6 +6,7 @@
 
 #include <QApplication>
 #include <QComboBox>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QImage>
 #include <QKeyEvent>
@@ -468,7 +469,19 @@ void CheckScaledPage() {
   QObject::connect(&scale, &ProportionalUi::updated, page,
                    [page](qreal factor) { page->setUiScale(factor); });
   scale.setStyleSheet(active.styleSheet());
-  const auto settle = [] {
+  const auto settle = [&root, &scale] {
+    const auto expected = std::min(root.contentsRect().width() / 1280.0,
+                                   root.contentsRect().height() / 720.0);
+    QElapsedTimer timeout;
+    timeout.start();
+    while (std::abs(scale.factor() - expected) >= 0.0001 &&
+           timeout.elapsed() < 5000) {
+      QApplication::sendPostedEvents();
+      QApplication::processEvents();
+    }
+    Require(
+        std::abs(scale.factor() - expected) < 0.0001,
+        "appearance scale must settle to the current window before inspection");
     for (int pass = 0; pass < 8; ++pass) {
       QApplication::sendPostedEvents();
       QApplication::processEvents();
@@ -482,8 +495,8 @@ void CheckScaledPage() {
   auto* preview_button = Child<QPushButton>(*preview, u"primary"_s);
   const int design_height = undo->sizeHint().height();
   const int preview_design_height = preview_button->sizeHint().height();
-  Require(undo->font().pixelSize() == 13 &&
-              preview_button->font().pixelSize() == 13,
+  Require(undo->font().pixelSize() == 16 &&
+              preview_button->font().pixelSize() == 16,
           "appearance controls start with their real design font size");
 
   accent->setText(u"#3B7750"_s);
@@ -491,13 +504,15 @@ void CheckScaledPage() {
   settle();
   Require(std::abs(scale.factor() - 0.625) < 0.0001,
           "appearance fixture must reach the real small-window scale");
-  if (undo->font().pixelSize() != 8 || preview_button->font().pixelSize() != 8)
+  if (undo->font().pixelSize() != 10 ||
+      preview_button->font().pixelSize() != 10)
     std::fprintf(stderr,
                  "appearance scale=%.3f editor-font=%d preview-font=%d\n",
                  scale.factor(), undo->font().pixelSize(),
                  preview_button->font().pixelSize());
   Require(
-      undo->font().pixelSize() == 8 && preview_button->font().pixelSize() == 8,
+      undo->font().pixelSize() == 10 &&
+          preview_button->font().pixelSize() == 10,
       "appearance page and draft preview must scale their real control fonts");
   Require(std::abs(undo->sizeHint().height() - qRound(design_height * 0.625)) <=
                   2 &&
@@ -512,7 +527,7 @@ void CheckScaledPage() {
 
   accent->setText(u"#3861B2"_s);
   settle();
-  Require(preview_button->font().pixelSize() == 8 &&
+  Require(preview_button->font().pixelSize() == 10 &&
               preview_button->palette().color(QPalette::Button) ==
                   QColor("#3861b2") &&
               writes == 0,
@@ -520,8 +535,8 @@ void CheckScaledPage() {
           "preview color");
   root.resize(1280, 720);
   settle();
-  Require(undo->font().pixelSize() == 13 &&
-              preview_button->font().pixelSize() == 13 &&
+  Require(undo->font().pixelSize() == 16 &&
+              preview_button->font().pixelSize() == 16 &&
               undo->sizeHint().height() == design_height &&
               preview_button->sizeHint().height() == preview_design_height &&
               preview_button->palette().color(QPalette::Button) ==

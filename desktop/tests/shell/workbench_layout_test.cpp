@@ -7,6 +7,7 @@
 #include <QEventLoop>
 #include <QFontDatabase>
 #include <QFontInfo>
+#include <QLineEdit>
 #include <QScrollBar>
 #include <QTemporaryDir>
 #include <cstdio>
@@ -201,72 +202,118 @@ int main(int argc, char** argv) {
   RequireLayout(sections && guide, "workbench guide must initialize");
   sections->button(1)->click();
   auto* panel = guide->spinPanel();
+  auto* serial_controls = window.findChild<QWidget*>(u"deviceSerialControls"_s);
+  RequireLayout(serial_controls, "serial connection controls must exist");
   const QList<QSize> sizes{{1280, 800}, {800, 500}, {1024, 640}, {1440, 810}};
-  for (const auto size : sizes) {
-    sections->button(1)->click();
-    window.resize(size);
-    SettleLayout(window);
-    auto* summary = window.findChild<QLabel*>(u"deviceStatusSummary"_s);
-    RequireLayout(summary && !summary->wordWrap(),
-                  "device strip must use the updated logical window width");
-    for (const auto& mode : {u"Open"_s, u"Current"_s, u"Outer"_s}) {
-      panel->findChild<QPushButton*>(u"spinMode"_s + mode)->click();
+  // 只显示真实连接控件行以覆盖高度预算；数据源仍是模型，不打开串口。
+  for (const bool with_serial_controls : {false, true}) {
+    const QString suffix = with_serial_controls ? u"-serial"_s : QString{};
+    for (const auto size : sizes) {
+      sections->button(1)->click();
+      serial_controls->setVisible(with_serial_controls);
+      window.resize(size);
       SettleLayout(window);
-      auto* control = panel->findChild<QWidget*>(u"spinControlCard"_s);
-      auto* scope = panel->findChild<QWidget*>(u"spinScopePane"_s);
-      auto* start = panel->findChild<QPushButton*>(u"spinStartButton"_s);
-      auto* stop = panel->findChild<QPushButton*>(u"spinEstopButton"_s);
-      RequireLayout(control && scope && start && stop,
-                    "spin layout widgets must exist");
-      const auto bottom = [panel](QWidget* child) {
-        return child->mapTo(panel, child->rect().bottomLeft()).y();
-      };
-      if (guide->verticalScrollBar()->maximum() ||
-          std::abs(bottom(control) - bottom(scope)) > 2) {
-        std::fprintf(
-            stderr,
-            "layout %dx%d %s: scroll=%d control=%d scope=%d factor=%.3f\n",
-            size.width(), size.height(), qPrintable(mode),
-            guide->verticalScrollBar()->maximum(), bottom(control),
-            bottom(scope), ProportionalUi::factorFor(&window));
-        RequireLayout(false, "spin page must fit and align both columns");
+      auto* summary = window.findChild<QLabel*>(u"deviceStatusSummary"_s);
+      RequireLayout(summary && !summary->wordWrap(),
+                    "device strip must use the updated logical window width");
+      for (const auto& mode : {u"Open"_s, u"Current"_s, u"Outer"_s}) {
+        panel->findChild<QPushButton*>(u"spinMode"_s + mode)->click();
+        if (mode == u"Current"_s)
+          panel->findChild<QDoubleSpinBox*>(u"spinIqSpin"_s)->setValue(-0.05);
+        if (mode == u"Outer"_s)
+          panel->findChild<QDoubleSpinBox*>(u"spinPosMoveSpin"_s)
+              ->setValue(-0.01);
+        SettleLayout(window);
+        auto* control = panel->findChild<QWidget*>(u"spinControlCard"_s);
+        auto* scope = panel->findChild<QWidget*>(u"spinScopePane"_s);
+        auto* start = panel->findChild<QPushButton*>(u"spinStartButton"_s);
+        auto* stop = panel->findChild<QPushButton*>(u"spinEstopButton"_s);
+        RequireLayout(control && scope && start && stop,
+                      "spin layout widgets must exist");
+        const auto bottom = [panel](QWidget* child) {
+          return child->mapTo(panel, child->rect().bottomLeft()).y();
+        };
+        if (guide->verticalScrollBar()->maximum() ||
+            std::abs(bottom(control) - bottom(scope)) > 2) {
+          std::fprintf(stderr,
+                       "layout %dx%d %s serial=%d: scroll=%d control=%d "
+                       "scope=%d factor=%.3f\n",
+                       size.width(), size.height(), qPrintable(mode),
+                       with_serial_controls,
+                       guide->verticalScrollBar()->maximum(), bottom(control),
+                       bottom(scope), ProportionalUi::factorFor(&window));
+          RequireLayout(false, "spin page must fit and align both columns");
+        }
+        RequireLayout(panel->rect().contains(
+                          start->mapTo(panel, start->rect().bottomRight())) &&
+                          panel->rect().contains(
+                              stop->mapTo(panel, stop->rect().bottomRight())),
+                      "start and estop must remain inside the visible panel");
+        auto* waveScroll = panel->findChild<QScrollArea*>(u"wavePlotScroll"_s);
+        RequireLayout(waveScroll, "spin waveform scroll area must exist");
+        if (waveScroll->verticalScrollBar()->maximum()) {
+          std::fprintf(
+              stderr,
+              "wave scroll %dx%d %s serial=%d: maximum=%d viewport=%d "
+              "host=%d\n",
+              size.width(), size.height(), qPrintable(mode),
+              with_serial_controls, waveScroll->verticalScrollBar()->maximum(),
+              waveScroll->viewport()->height(), waveScroll->widget()->height());
+          RequireLayout(false,
+                        "all three waveform tracks must remain visible without "
+                        "internal scrolling");
+        }
+        for (auto* button :
+             {panel->findChild<QPushButton*>(u"spinModeOpen"_s), start})
+          RequireLayout(
+              std::abs(QFontInfo(button->font()).pixelSize() -
+                       qRound(16 * ProportionalUi::factorFor(&window))) <= 1,
+              "button typography must follow the current window scale");
+        for (auto* input : panel->findChildren<QDoubleSpinBox*>()) {
+          if (!input->isVisibleTo(panel)) continue;
+          auto* text = input->findChild<QLineEdit*>();
+          const auto margins = text->textMargins();
+          const int available = text->contentsRect().width() - margins.left() -
+                                margins.right() - 4;
+          const int required =
+              text->fontMetrics().horizontalAdvance(text->displayText());
+          if (available < required) {
+            std::fprintf(stderr,
+                         "clipped %s at %dx%d: available=%d required=%d\n",
+                         qPrintable(input->objectName()), size.width(),
+                         size.height(), available, required);
+            RequireLayout(
+                false,
+                "visible numeric values must fit without horizontal clipping");
+          }
+        }
+        if (argc > 1) {
+          const auto file = QString::fromLocal8Bit(argv[1]) +
+                            u"/qt-%1%2-%3x%4.png"_s.arg(mode.toLower(), suffix)
+                                .arg(size.width())
+                                .arg(size.height());
+          RequireLayout(window.grab().save(file),
+                        "cannot save workbench layout screenshot");
+        }
       }
-      RequireLayout(panel->rect().contains(
-                        start->mapTo(panel, start->rect().bottomRight())) &&
-                        panel->rect().contains(
-                            stop->mapTo(panel, stop->rect().bottomRight())),
-                    "start and estop must remain inside the visible panel");
-      for (auto* button :
-           {panel->findChild<QPushButton*>(u"spinModeOpen"_s), start})
+      sections->button(2)->click();
+      SettleLayout(window);
+      auto* diagnose = window.findChild<QWidget*>(u"guideDiagnose"_s);
+      auto* index = diagnose->findChild<QWidget*>(u"guideDiagnoseIndex"_s);
+      auto* steps = diagnose->findChild<QWidget*>(u"guideDiagnoseSteps"_s);
+      RequireLayout(index && steps, "diagnostic columns must exist");
+      RequireLayout(guide->verticalScrollBar()->maximum() == 0,
+                    "diagnostic card must fit inside the workbench");
+      RequireLayout(std::abs(index->height() - steps->height()) <= 2,
+                    "diagnostic columns must use the same available height");
+      if (argc > 1)
         RequireLayout(
-            std::abs(QFontInfo(button->font()).pixelSize() -
-                     qRound(13 * ProportionalUi::factorFor(&window))) <= 1,
-            "button typography must follow the current window scale");
-      if (argc > 1) {
-        const auto file = QString::fromLocal8Bit(argv[1]) +
-                          u"/qt-%1-%2x%3.png"_s.arg(mode.toLower())
-                              .arg(size.width())
-                              .arg(size.height());
-        RequireLayout(window.grab().save(file),
-                      "cannot save workbench layout screenshot");
-      }
+            window.grab().save(QString::fromLocal8Bit(argv[1]) +
+                               u"/qt-diagnose%1-%2x%3.png"_s.arg(suffix)
+                                   .arg(size.width())
+                                   .arg(size.height())),
+            "cannot save diagnostic layout screenshot");
     }
-    sections->button(2)->click();
-    SettleLayout(window);
-    auto* diagnose = window.findChild<QWidget*>(u"guideDiagnose"_s);
-    auto* index = diagnose->findChild<QWidget*>(u"guideDiagnoseIndex"_s);
-    auto* steps = diagnose->findChild<QWidget*>(u"guideDiagnoseSteps"_s);
-    RequireLayout(index && steps, "diagnostic columns must exist");
-    RequireLayout(guide->verticalScrollBar()->maximum() == 0,
-                  "diagnostic card must fit inside the workbench");
-    RequireLayout(std::abs(index->height() - steps->height()) <= 2,
-                  "diagnostic columns must use the same available height");
-    if (argc > 1)
-      RequireLayout(
-          window.grab().save(
-              QString::fromLocal8Bit(argv[1]) +
-              u"/qt-diagnose-%1x%2.png"_s.arg(size.width()).arg(size.height())),
-          "cannot save diagnostic layout screenshot");
   }
   return 0;
 }

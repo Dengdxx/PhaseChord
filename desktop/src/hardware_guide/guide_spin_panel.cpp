@@ -354,18 +354,19 @@ struct GuideSpinPanel::Ui {
     cell->setObjectName(u"spinParamCell"_s);
     auto* box = new QVBoxLayout(cell);
     box->setContentsMargins(0, 0, 0, 0);
-    box->setSpacing(2);
+    box->setSpacing(4);
     auto* nameLbl =
         MakeLabel(QString::fromUtf16(spec.label), u"spinCellLabel"_s);
     box->addWidget(nameLbl);
 
     auto* ctrl = new QHBoxLayout;
-    ctrl->setSpacing(4);
+    ctrl->setSpacing(8);
     auto* spin = new QDoubleSpinBox;
     spin->setObjectName(u"spinParam-"_s + QString::fromLatin1(spec.key));
     spin->setAccessibleName(QString::fromUtf16(spec.label));
     spin->setButtonSymbols(QAbstractSpinBox::UpDownArrows);
     spin->setAlignment(Qt::AlignRight);
+    spin->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     spin->setRange(spec.minVal, spec.maxVal);
     spin->setSingleStep(spec.step);
     spin->setDecimals(spec.decimals);
@@ -440,7 +441,7 @@ struct GuideSpinPanel::Ui {
     auto* modeBar = new QFrame;
     modeBar->setObjectName(u"spinModeBar"_s);
     auto* modeRow = new QHBoxLayout(modeBar);
-    modeRow->setContentsMargins(16, 8, 16, 8);
+    modeRow->setContentsMargins(16, 6, 16, 6);
     modeRow->setSpacing(8);
     modeGroup = new QButtonGroup(owner);
     const std::array<std::pair<const char*, const char16_t*>, 3> modeDefs{{
@@ -842,7 +843,7 @@ struct GuideSpinPanel::Ui {
     auto* pOpen = new QWidget;
     auto* pOpenGrid = new QGridLayout(pOpen);
     pOpenGrid->setContentsMargins(0, 0, 0, 0);
-    pOpenGrid->setSpacing(8);
+    pOpenGrid->setSpacing(14);
     for (int i = 0; i < int(kBenchSpecs.size()); ++i) {
       addParamCell(pOpenGrid, i / 3, i % 3, kBenchSpecs[i], paramWidgets);
     }
@@ -867,7 +868,7 @@ struct GuideSpinPanel::Ui {
     auto* pCur = new QWidget;
     auto* pCurGrid = new QGridLayout(pCur);
     pCurGrid->setContentsMargins(0, 0, 0, 0);
-    pCurGrid->setSpacing(8);
+    pCurGrid->setSpacing(14);
     for (int i = 0; i < int(kInnerSpecs.size()); ++i) {
       addParamCell(pCurGrid, i / 3, i % 3, kInnerSpecs[i], paramWidgets);
     }
@@ -912,17 +913,21 @@ struct GuideSpinPanel::Ui {
       auto* group = new QWidget;
       group->setObjectName(u"spinParamGroup"_s);
       group->setProperty("group", id);
-      auto* groupBox = new QVBoxLayout(group);
+      auto* groupBox = new QHBoxLayout(group);
       groupBox->setContentsMargins(0, 0, 0, 0);
-      groupBox->setSpacing(2);
-      groupBox->addWidget(MakeLabel(title, u"spinParamGroupTitle"_s));
+      groupBox->setSpacing(12);
+      auto* groupTitle = MakeLabel(title, u"spinParamGroupTitle"_s);
+      groupTitle->setFixedWidth(58);
+      groupBox->addWidget(groupTitle, 0, Qt::AlignTop);
       auto* grid = new QGridLayout;
-      grid->setHorizontalSpacing(8);
+      grid->setHorizontalSpacing(14);
       for (int col = 0; col < int(indices.size()); ++col) {
         addParamCell(grid, 0, col, kOuterSpecs[indices[col]], paramWidgets);
-        grid->setColumnStretch(col, 1);
+        // 末项 Kt 的单位更长，单行约束组给它稍多宽度，避免小窗口裁掉数字。
+        grid->setColumnStretch(
+            col, id == u"limits"_s && col == int(indices.size()) - 1 ? 11 : 10);
       }
-      groupBox->addLayout(grid);
+      groupBox->addLayout(grid, 1);
       pOuterGroups->addWidget(group);
     };
     addOuterGroup(u"gain"_s, u"反馈增益"_s, {0, 1, 2});
@@ -975,7 +980,7 @@ struct GuideSpinPanel::Ui {
     for (auto* part : {modeBar, banner, metersBand, paramsZone, dock})
       part->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
     heroBand->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
-    rootLayout->addWidget(ctrlCard, 43);
+    rootLayout->addWidget(ctrlCard, 46);
 
     // ── 右栏：4-KPI 栏 + WavePlot 三轨同步示波器 + 底部状态条 ──
     scopePane = new QWidget;
@@ -1019,7 +1024,7 @@ struct GuideSpinPanel::Ui {
     wavePlot = new WavePlot;
     wavePlot->setObjectName(u"spinWavePlot"_s);
     wavePlot->setCompact(true);
-    wavePlot->setMinimumHeight(400);
+    wavePlot->setMinimumHeight(348);
     scopeLayout->addWidget(wavePlot, 1);
     scopeCol->addWidget(scopeCard, 1);
 
@@ -1051,7 +1056,7 @@ struct GuideSpinPanel::Ui {
     metaCol->addLayout(metaRow);
     scopeCol->addWidget(metaCard);
 
-    rootLayout->addWidget(scopePane, 57);
+    rootLayout->addWidget(scopePane, 54);
 
     // ── 台架参数模态弹窗（电流 / 外环模式下停机编辑） ──
     benchDialog = new QDialog(owner);
@@ -1079,8 +1084,12 @@ struct GuideSpinPanel::Ui {
     dlgFoot->addWidget(dlgClose);
     dlgLayout->addLayout(dlgFoot);
 
-    for (auto* spin : owner->findChildren<QDoubleSpinBox*>())
+    for (auto* spin : owner->findChildren<QDoubleSpinBox*>()) {
       spin->setAlignment(Qt::AlignRight);
+      if (!spin->objectName().startsWith(u"spinParam-"_s) &&
+          spin != durationSpin)
+        spin->setMinimumWidth(104);
+    }
     wireSignals(dlgClose);
   }
 
