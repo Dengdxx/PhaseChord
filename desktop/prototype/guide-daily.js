@@ -8,8 +8,8 @@
     positive: { title: '正向小电流', command: '正向 Iq 阶跃', fixture: '锁轴夹具已固定，限流和独立断电手段已核对。', result: '正向 Iq 跟踪通过', amplitude: '+0.10 A', unit: '电流目标' },
     negative: { title: '负向小电流', command: '负向 Iq 阶跃', fixture: '锁轴夹具保持固定，本次使用负向目标。', result: '负向 Iq 跟踪通过', amplitude: '−0.10 A', unit: '电流目标' },
     hold: { title: '当前位置保持', command: '位置保持', fixture: '已解除锁轴；机械参考、可用行程和独立断电手段已核对。', result: '保持漂移在演练限值内', amplitude: '当前位置', unit: '位置目标' },
-    forward: { title: '正向小位移', command: '正向小位移', fixture: '正向有效行程与限位已核对，运动范围内无人。', result: '正向跟踪通过', amplitude: '+0.02 圈', unit: '相对位移' },
-    reverse: { title: '反向小位移', command: '反向小位移', fixture: '反向有效行程与限位已核对，运动范围内无人。', result: '反向跟踪通过', amplitude: '−0.02 圈', unit: '相对位移' },
+    forward: { title: '正向小位移', command: '正向小位移', fixture: '正向有效行程与限位已核对，运动范围内无人。', result: '正向跟踪通过', amplitude: '+0.02 rev', unit: '相对位移' },
+    reverse: { title: '反向小位移', command: '反向小位移', fixture: '反向有效行程与限位已核对，运动范围内无人。', result: '反向跟踪通过', amplitude: '−0.02 rev', unit: '相对位移' },
   };
   function fresh(scenario = 'verified', goal = 'current') {
     return { scenario, goal, step: 'positive', readback: null,
@@ -18,6 +18,7 @@
       ended: false, result: '', passed: [], quit: false };
   }
   let run = fresh();
+  let boardSide = urlParams.get('pcb') === 'back' ? 'back' : 'front';
   const locked = () => state.status === 'unknown';
   const log = (title, detail, outcome) => window.guideUI.log(title, detail, outcome);
   function record(task, measure, outcome, detail) {
@@ -158,35 +159,37 @@
     return `<dl class="daily-data">${data.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>`;
   }
   function boardCard(nextCheck, device) {
-    const saving = ['save','verify'].includes(run.step);
-    const conditions = saving ? [['供电','主功率断开'],['逻辑电源','可控重启']] :
-      [['接线','接好三相线'],['夹具',readyForPosition() ? '解锁转轴，留足行程' : '锁住电机轴']];
     const setup = device.unknown ? '先独立切断主电源，再用新连接核对输出。' :
       device.linkFailed ? '检查端口、USB 连接和供电来源，再重新读取。' : nextCheck && GuideLibrary.task(nextCheck.id)?.setup;
-    return `<aside class="daily-equipment" aria-label="台架要求"><div class="daily-equipment-heading"><h3>台架要求</h3><span>PCB · 正面</span></div>
-      <div class="daily-board-art"><img src="../assets/hardware_guide/pcb-front.png" width="280" height="280" alt="PhaseChord 驱动板 PCB 正面工程图"></div>
-      <div class="daily-board-caption"><strong>PhaseChord</strong><span>STM32G431</span></div>${setup ? `<p class="daily-setup">${escapeHtml(setup)}</p>` : rows(conditions)}</aside>`;
+    const isBack = boardSide === 'back';
+    const sideLabel = isBack ? '反面' : '正面';
+    const boardImg = isBack ? '../assets/hardware_guide/pcb-back.png' : '../assets/hardware_guide/pcb-front.png';
+    return `<aside class="daily-equipment" aria-label="PCB 视图"><div class="daily-equipment-heading"><span class="daily-board-tag">PCB</span><button type="button" class="daily-board-side" data-daily-action="toggle-board-side" aria-pressed="${isBack}" title="点击切换至 PCB ${isBack ? '正面' : '反面'}">${sideLabel}</button></div>
+      <div class="daily-board-art"><img src="${boardImg}" width="280" height="280" alt="PhaseChord 驱动板 PCB ${sideLabel}工程图"></div>
+      <div class="daily-board-caption"><strong>PhaseChord</strong><span>STM32G431</span></div>${setup ? `<p class="daily-setup">${escapeHtml(setup)}</p>` : ''}</aside>`;
   }
   function check(text) {
     return `<label class="daily-check"><input type="checkbox" data-daily-check ${run.requested ? 'checked' : ''}> <span>${text}</span></label>`;
   }
 
-  /** 返回设备状态与当前任务目标；动作运行中、输出未知或首次供电未核对时不展示历史读回。 */
+  /** 返回设备状态与当前任务目标；未连接、动作运行中、输出未知或首次供电未核对时不展示历史读回。 */
   function deviceState() {
+    const disconnected = window.guideUI?.isConnected ? !window.guideUI.isConnected() : false;
     const unknown = locked();
     const initialChecks = initialBoardChecks();
-    if (unknown || run.running || initialChecks.length || run.linkFailed) {
+    if (disconnected || unknown || run.running || initialChecks.length || run.linkFailed) {
       run.readback = null;
     } else if (!run.readback) {
       run.readback = GuideTask.deviceReadback();
     }
-    return {readback:run.readback, linkFailed:run.linkFailed, running:run.running,
+    return {readback:run.readback, disconnected, linkFailed:run.linkFailed, running:run.running,
       unknown, initialChecks, goal:run.goal};
   }
 
-  /** 重新读取本地模拟设备，保留当前任务，不提交记录或发起动作。 */
+  /** 重新读取设备状态，保留当前任务，不提交记录或发起动作。 */
   function refreshDevice() {
-    if (!locked() && !run.running && !initialBoardChecks().length) {
+    const disconnected = window.guideUI?.isConnected ? !window.guideUI.isConnected() : false;
+    if (!disconnected && !locked() && !run.running && !initialBoardChecks().length) {
       run.linkFailed = false;
       run.readback = GuideTask.deviceReadback();
     }
@@ -249,6 +252,9 @@
     if (device.unknown || device.linkFailed) {
       run.requested = false;
       card = stage('动作已暂停', device.unknown ? '恢复输出状态后，可重新确认单项动作。' : '重新连接后，可继续当前目标。', '');
+    } else if (device.disconnected) {
+      run.requested = false;
+      card = stage('等待连接设备', '请在上方连接串口或 CAN，或将数据来源切换为「模拟」。', '');
     } else if (run.quit) card = stage('提前结束本轮？', '已完成的项目将保留，未执行的项目仍可在新一轮验证。', '', button('confirm-exit','确认结束',{primary:true}) + button('stay','返回当前步骤'));
     else if (run.reviewStep) card = pastStage();
     else if (blockers.length) {
@@ -274,6 +280,12 @@
     if (id === 'unknown') state.status = 'unknown';
   }
   function handle(action, value) {
+    if (action === 'toggle-board-side') {
+      boardSide = boardSide === 'front' ? 'back' : 'front';
+      render();
+      document.querySelector('[data-daily-action="toggle-board-side"]')?.focus({ preventScroll: true });
+      return;
+    }
     if (locked()) return;
     if (action === 'history' || action === 'diagnose') { window.guideUI.openSection(action); return; }
     if (action === 'task') { window.guideUI.openTask(...value.split('/')); return; }

@@ -4,6 +4,7 @@
 .appnav button { font-size: 15px; }
 .chrome-right { font-size: 14px; }
 .gh-device-top select { min-height: 26px; font-size: 14px; }
+.gh-link-bar select, .gh-link-bar input:not([type="checkbox"]), .gh-link-bar button { min-height: 26px; padding: 2px 10px; font-size: 14px; }
 .gh-nav button { min-height: 32px; font-size: 14px; }
 
 .spin-shell { grid-template-columns: minmax(440px, 46fr) minmax(0, 54fr); }
@@ -23,24 +24,23 @@
 .spin-workspace input.spin-mini-input[type="number"] {
   min-height: 28px; font-size: 16px;
 }
-.spin-params-zone { gap: 6px; padding: 6px 16px; }
+.spin-params-zone { gap: 4px; padding: 5px 16px; }
 .spin-param-group { grid-template-columns: 58px minmax(0, 1fr); gap: 12px; }
 .spin-param-group h4 { font-size: 14px; line-height: 20px; }
-.spin-ledger { gap: 14px; }
+.spin-ledger { gap: 6px 10px; }
 .spin-param-group:has(#spin-outer-trajectory_velocity_turns_s) .spin-ledger {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
-.spin-cell { gap: 4px; }
+.spin-cell { gap: 2px; }
 .spin-cell-head label, .spin-cell-head > span { font-size: 14px; line-height: 20px; }
-.spin-cell-ctrl { gap: 8px; min-height: 28px; }
-.spin-workspace .spin-cell-ctrl input[type="number"] { font-size: 16px; min-height: 28px; }
-.spin-workspace .spin-cell-ctrl input[type="number"]::-webkit-inner-spin-button { width: 14px; }
+.spin-cell-ctrl { gap: 5px; min-height: 28px; padding: 0 7px; }
+.spin-workspace .spin-cell-ctrl input[type="number"] { font-size: 16px; min-height: 24px; }
 @container workbench (min-width: 921px) {
-  .spin-param-group:has(#spin-outer-torque_constant_nm_per_a) .spin-ledger {
-    grid-template-columns: 10fr 10fr 10fr 11fr;
+  .spin-param-group:has(#spin-outer-position_kp) .spin-ledger {
+    grid-template-columns: 9fr 11fr 11fr;
   }
 }
-.spin-cell-ctrl small { font-size: 13px; line-height: 20px; }
+.spin-cell-ctrl small { font-size: 12px; line-height: 20px; }
 .spin-cell.is-readonly strong { font-size: 16px; }
 .spin-metric-val { font-size: 24px; line-height: 32px; }
 .spin-metric-sub { font-size: 13px; line-height: 20px; }

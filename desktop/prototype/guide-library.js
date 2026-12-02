@@ -293,20 +293,6 @@
       ],
     },
     {
-      id: "pwm.complementary", title: "六路互补、死区与同谷底更新",
-      scope: "acceptance", kind: "controlled", bench: "phases-open",
-      requires: ["protection.prepare"],
-      trial: "pwm", maxDuration: 10,
-      measurements: [
-        {id: "channel-1", description: "六 Vgs，高侧浮动差分/隔离，时序实测"},
-        {id: "channel-2", description: "六 Vgs，高侧浮动差分/隔离，时序实测"},
-        {id: "channel-3", description: "六 Vgs，高侧浮动差分/隔离，时序实测"},
-        {id: "channel-4", description: "六 Vgs，高侧浮动差分/隔离，时序实测"},
-        {id: "channel-5", description: "六 Vgs，高侧浮动差分/隔离，时序实测"},
-        {id: "channel-6", description: "六 Vgs，高侧浮动差分/隔离，时序实测"},
-      ],
-    },
-    {
       id: "pwm.sample-timing", title: "ADC 触发、模拟建立与提交余量",
       scope: "acceptance", kind: "controlled", bench: "phases-open",
       requires: ["protection.prepare"],
@@ -344,57 +330,12 @@
       ],
     },
     {
-      id: "cal.rl-reference", title: "R/L 外部基准对照及重复性",
-      scope: "acceptance", kind: "passive", bench: "locked",
-      requires: ["current.step"],
-      measurements: [
-        {id: "r", description: "四线电阻基准与独立 cal r 结果；保留独立仪器/探头、夹具、供电准备，不能由叶任务默认准备代替。"},
-        {id: "l", description: "LCR 基准与独立 cal l 结果；保留独立仪器/探头、夹具、供电准备，不能由叶任务默认准备代替。"},
-      ],
-    },
-    {
       id: "cal.encoder", title: "编码器非线性与绝对角度参考",
       scope: "acceptance", kind: "controlled", bench: "free",
       requires: ["current.step"],
       trial: "cal", maxDuration: 1800, actionKind: "encoder",
       measurements: [
         {id: "result", description: "角度基准；原始节点与拟合残差"},
-      ],
-    },
-    {
-      id: "current.step-probe", title: "Iq 阶跃上升、超调与稳态误差",
-      scope: "acceptance", kind: "controlled", bench: "locked",
-      requires: ["current.step"],
-      trial: "iq-step", maxDuration: 30,
-      measurements: [
-        {id: "result", description: "外部电流探头"},
-      ],
-    },
-    {
-      id: "current.saturation", title: "电压饱和与恢复",
-      scope: "acceptance", kind: "controlled", bench: "locked",
-      requires: ["current.step"],
-      trial: "saturation", maxDuration: 30,
-      measurements: [
-        {id: "result", description: "外部电流探头"},
-      ],
-    },
-    {
-      id: "current.controlled-stop", title: "受控停机/急停与关断延迟",
-      scope: "acceptance", kind: "controlled", bench: "locked",
-      requires: ["current.step"],
-      trial: "controlled-stop", maxDuration: 30,
-      measurements: [
-        {id: "result", description: "外部电流探头与示波器"},
-      ],
-    },
-    {
-      id: "current.rate-sweep", title: "载波频率对照、纹波、功率及温升",
-      scope: "acceptance", kind: "controlled", bench: "locked",
-      requires: ["current.step"],
-      trial: "rate-step", maxDuration: 30,
-      measurements: [
-        {id: "result", description: "20/30/40 kHz 候选，频率实际读回、功率计/温度计；恢复走 CLI"},
       ],
     },
     {
@@ -407,15 +348,6 @@
       ],
     },
     {
-      id: "can.watchdog", title: "CAN 负载、超时、断线与 Bus-Off",
-      scope: "acceptance", kind: "controlled", bench: "locked",
-      requires: ["current.step"],
-      trial: "can-watchdog", maxDuration: 30,
-      measurements: [
-        {id: "result", description: "CAN 适配器、总线分析仪及外部关断时序"},
-      ],
-    },
-    {
       id: "motion.limits", title: "机械参考、软限位与越界拒绝",
       scope: "acceptance", kind: "controlled", bench: "travel",
       requires: ["current.step"],
@@ -425,226 +357,11 @@
       ],
     },
     {
-      id: "motion.velocity", title: "正反转速度、失锁恢复和模式切换",
-      scope: "acceptance", kind: "passive", bench: "travel",
-      requires: ["current.step"],
-      measurements: [
-        {id: "positive", description: "正向速度基准；实际有符号参数和独立 attempt；保留独立仪器/探头、夹具、供电准备，不能由叶任务默认准备代替。"},
-        {id: "negative", description: "反向速度基准；不同于正向的独立 attempt；保留独立仪器/探头、夹具、供电准备，不能由叶任务默认准备代替。"},
-        {id: "mode-switch", description: "模式切换及失锁恢复；保留独立仪器/探头、夹具、供电准备，不能由叶任务默认准备代替。"},
-      ],
-    },
-    {
-      id: "comp.cogging", title: "齿槽校准与补偿同工况对照",
-      scope: "acceptance", kind: "passive", bench: "travel",
-      requires: ["current.step"],
-      measurements: [
-        {id: "calibration", description: "独立齿槽校准原始结果；保留独立仪器/探头、夹具、供电准备，不能由叶任务默认准备代替。"},
-        {id: "comparison", description: "补偿基线/候选同工况独立结果；保留独立仪器/探头、夹具、供电准备，不能由叶任务默认准备代替。"},
-      ],
-    },
-    {
       id: "flash.power-fail", title: "Flash 擦除/写入/提交掉电恢复",
       scope: "acceptance", kind: "manual-hazard", bench: "power-cut",
       requires: ["power.first-dcbus"],
       measurements: [
         {id: "result", description: "人工高风险逻辑供电切断，记录窗口与跨重启完整快照"},
-      ],
-    },
-    {
-      id: "algorithm.current-bandwidth", title: "电流带宽与同工况频域对照",
-      scope: "algorithm", kind: "controlled", bench: "locked",
-      requires: ["current.step"],
-      trial: "iq-step", maxDuration: 30,
-      measurements: [
-        {id: "result", description: "同板卡/固件/装配/供电/机械基线与候选，记录真实采样和外部判据引用；白名单外参数应用与恢复仅 CLI 步骤。"},
-      ],
-    },
-    {
-      id: "algorithm.angle-delay", title: "角度延迟与 PLL",
-      scope: "algorithm", kind: "controlled", bench: "locked",
-      requires: ["current.step"],
-      trial: "iq-step", maxDuration: 30,
-      measurements: [
-        {id: "result", description: "同板卡/固件/装配/供电/机械基线与候选，记录真实采样和外部判据引用；白名单外参数应用与恢复仅 CLI 步骤。"},
-      ],
-    },
-    {
-      id: "algorithm.iq-ramp", title: "Iq 斜坡与停机",
-      scope: "algorithm", kind: "controlled", bench: "locked",
-      requires: ["current.step"],
-      trial: "controlled-stop", maxDuration: 30,
-      measurements: [
-        {id: "result", description: "同板卡/固件/装配/供电/机械基线与候选，记录真实采样和外部判据引用；白名单外参数应用与恢复仅 CLI 步骤。"},
-      ],
-    },
-    {
-      id: "algorithm.voltage-feedforward", title: "电阻电压前馈：锁轴阶跃对照",
-      scope: "algorithm", kind: "controlled", bench: "locked",
-      requires: ["current.step"],
-      trial: "iq-step", maxDuration: 30,
-      measurements: [
-        {id: "result", description: "只改变电阻电压前馈；同供电、绕组温度、夹具与正负 Iq 阶跃对照。锁轴结果不能验证电感或反电势前馈。"},
-      ],
-    },
-    {
-      id: "algorithm.inductance-feedforward", title: "电感交叉前馈：运动工况对照",
-      scope: "algorithm", kind: "controlled", bench: "travel", setup: "接好三相线、解除锁轴并预留批准行程；使用有加减速的定位轨迹。",
-      requires: ["current.step", "position.small-move"],
-      trial: "position-move", maxDuration: 30, defaults: {"move_trace_decimation": 400},
-      measurements: [
-        {id: "result", description: "本轮只改变一个研究变量；多轮正反定位，核对实际速度、加速度、非零电流、行程及采样覆盖。静止保持或外加 torque_ff 不能验证惯量/摩擦或速度相关前馈。"},
-      ],
-    },
-    {
-      id: "algorithm.back-emf-feedforward", title: "反电势前馈：运动工况对照",
-      scope: "algorithm", kind: "controlled", bench: "travel", setup: "接好三相线、解除锁轴并预留批准行程；使用有加减速的定位轨迹。",
-      requires: ["current.step", "position.small-move"],
-      trial: "position-move", maxDuration: 30, defaults: {"move_trace_decimation": 400},
-      measurements: [
-        {id: "result", description: "本轮只改变一个研究变量；多轮正反定位，核对实际速度、加速度、非零电流、行程及采样覆盖。静止保持或外加 torque_ff 不能验证惯量/摩擦或速度相关前馈。"},
-      ],
-    },
-    {
-      id: "algorithm.deadtime", title: "死区补偿对照",
-      scope: "algorithm", kind: "controlled", bench: "travel", setup: "限压限流供电，接好三相线；解除锁轴夹具，确认正反运动的安全行程与防护。",
-      requires: ["current.step", "position.small-move"],
-      trial: "compensation", maxDuration: 30, defaults: {"comparison_s": 2}, parameters: {"key": "deadtime_comp_v"},
-      measurements: [
-        {id: "result", description: "同板卡/固件/装配/供电/机械基线与候选，记录真实采样和外部判据引用；白名单外参数应用与恢复仅 CLI 步骤。"},
-      ],
-    },
-    {
-      id: "algorithm.encoder-compensation", title: "编码器校准与补偿对照",
-      scope: "algorithm", kind: "controlled", bench: "free",
-      requires: ["current.step"],
-      trial: "cal", maxDuration: 1800, actionKind: "encoder",
-      measurements: [
-        {id: "result", description: "同板卡/固件/装配/供电/机械基线与候选，记录真实采样和外部判据引用；白名单外参数应用与恢复仅 CLI 步骤。"},
-      ],
-    },
-    {
-      id: "algorithm.cogging-calibration", title: "齿槽辨识",
-      scope: "algorithm", kind: "controlled", bench: "travel",
-      requires: ["current.step", "position.small-move"],
-      trial: "cal", maxDuration: 1800, actionKind: "cogging",
-      measurements: [
-        {id: "result", description: "同板卡/固件/装配/供电/机械基线与候选，记录真实采样和外部判据引用；白名单外参数应用与恢复仅 CLI 步骤。"},
-      ],
-    },
-    {
-      id: "algorithm.cogging-comparison", title: "齿槽补偿对照",
-      scope: "algorithm", kind: "controlled", bench: "travel",
-      requires: ["current.step", "position.small-move"],
-      trial: "compensation", maxDuration: 30, defaults: {"comparison_s": 2}, parameters: {"key": "cogging_enabled"},
-      measurements: [
-        {id: "result", description: "同板卡/固件/装配/供电/机械基线与候选，记录真实采样和外部判据引用；白名单外参数应用与恢复仅 CLI 步骤。"},
-      ],
-    },
-    {
-      id: "algorithm.position", title: "位置增益与保持",
-      scope: "algorithm", kind: "controlled", bench: "travel",
-      requires: ["current.step", "position.small-move"],
-      trial: "position-hold", maxDuration: 30,
-      measurements: [
-        {id: "result", description: "同板卡/固件/装配/供电/机械基线与候选，记录真实采样和外部判据引用；白名单外参数应用与恢复仅 CLI 步骤。"},
-      ],
-    },
-    {
-      id: "algorithm.trajectory", title: "轨迹与小行程跟随",
-      scope: "algorithm", kind: "controlled", bench: "travel",
-      requires: ["current.step", "position.small-move"],
-      trial: "position-move", maxDuration: 30,
-      measurements: [
-        {id: "result", description: "同板卡/固件/装配/供电/机械基线与候选，记录真实采样和外部判据引用；白名单外参数应用与恢复仅 CLI 步骤。"},
-      ],
-    },
-    {
-      id: "algorithm.velocity", title: "速度跟踪与模式切换",
-      scope: "algorithm", kind: "controlled", bench: "travel",
-      requires: ["current.step", "position.small-move"],
-      trial: "velocity", maxDuration: 30,
-      measurements: [
-        {id: "result", description: "同板卡/固件/装配/供电/机械基线与候选，记录真实采样和外部判据引用；白名单外参数应用与恢复仅 CLI 步骤。"},
-      ],
-    },
-    {
-      id: "algorithm.mechanics", title: "机械辨识：多轮正反轨迹",
-      scope: "algorithm", kind: "controlled", bench: "travel", setup: "接好三相线、解除锁轴并预留批准行程；使用有加减速的定位轨迹。",
-      requires: ["current.step", "position.small-move"],
-      trial: "position-move", maxDuration: 30, defaults: {"move_trace_decimation": 400},
-      measurements: [
-        {id: "result", description: "本轮只改变一个研究变量；多轮正反定位，核对实际速度、加速度、非零电流、行程及采样覆盖。静止保持或外加 torque_ff 不能验证惯量/摩擦或速度相关前馈。"},
-      ],
-    },
-    {
-      id: "algorithm.torque-feedforward", title: "惯量/摩擦前馈：有加减速的定位",
-      scope: "algorithm", kind: "controlled", bench: "travel", setup: "接好三相线、解除锁轴并预留批准行程；使用有加减速的定位轨迹。",
-      requires: ["current.step", "position.small-move"],
-      trial: "position-move", maxDuration: 30, defaults: {"move_trace_decimation": 400},
-      measurements: [
-        {id: "result", description: "本轮只改变一个研究变量；多轮正反定位，核对实际速度、加速度、非零电流、行程及采样覆盖。静止保持或外加 torque_ff 不能验证惯量/摩擦或速度相关前馈。"},
-      ],
-    },
-    {
-      id: "algorithm.rate", title: "载波频率同工况对照",
-      scope: "algorithm", kind: "controlled", bench: "locked",
-      requires: ["current.step"],
-      trial: "rate-step", maxDuration: 30,
-      measurements: [
-        {id: "result", description: "同板卡/固件/装配/供电/机械基线与候选，记录真实采样和外部判据引用；白名单外参数应用与恢复仅 CLI 步骤。"},
-      ],
-    },
-    {
-      id: "algorithm.can-load", title: "CAN 负载影响",
-      scope: "algorithm", kind: "controlled", bench: "locked",
-      requires: ["current.step"],
-      trial: "can-load", maxDuration: 30,
-      measurements: [
-        {id: "result", description: "同板卡/固件/装配/供电/机械基线与候选，记录真实采样和外部判据引用；白名单外参数应用与恢复仅 CLI 步骤。"},
-      ],
-    },
-    {
-      id: "algorithm.cal-cancel", title: "校准取消与原值边界",
-      scope: "algorithm", kind: "controlled", bench: "free",
-      requires: ["current.step"],
-      trial: "cal-cancel", maxDuration: 30,
-      measurements: [
-        {id: "result", description: "同板卡/固件/装配/供电/机械基线与候选，记录真实采样和外部判据引用；白名单外参数应用与恢复仅 CLI 步骤。"},
-      ],
-    },
-    {
-      id: "algorithm.recover", title: "异常后只读核对和人工恢复",
-      scope: "algorithm", kind: "controlled", bench: "phases-open",
-      requires: ["current.step"],
-      trial: "recover", maxDuration: 30,
-      measurements: [
-        {id: "result", description: "同板卡/固件/装配/供电/机械基线与候选，记录真实采样和外部判据引用；白名单外参数应用与恢复仅 CLI 步骤。"},
-      ],
-    },
-    {
-      id: "algorithm.analyze", title: "录波 analyze 与实际 tick/间隔证据",
-      scope: "algorithm", kind: "passive", bench: "locked",
-      requires: ["current.step"],
-      measurements: [
-        {id: "result", description: "离线 analyze/compare，关联原始任务/测项/attempt 及实际 tick_hz、参数差异和分析产物；不同工况不可直接作算法优劣结论。"},
-      ],
-    },
-    {
-      id: "algorithm.compare", title: "同工况基线/候选 compare",
-      scope: "algorithm", kind: "passive", bench: "locked",
-      requires: ["current.step"],
-      measurements: [
-        {id: "result", description: "离线 analyze/compare，关联原始任务/测项/attempt 及实际 tick_hz、参数差异和分析产物；不同工况不可直接作算法优劣结论。"},
-      ],
-    },
-    {
-      id: "algorithm.mode-switch", title: "模式切换与受控停机",
-      scope: "algorithm", kind: "controlled", bench: "travel",
-      requires: ["current.step", "position.small-move"],
-      trial: "mode-switch", maxDuration: 30,
-      measurements: [
-        {id: "result", description: "同板卡/固件/装配/供电/机械基线与候选，记录真实采样和外部判据引用；白名单外参数应用与恢复仅 CLI 步骤。"},
       ],
     },
   ];
@@ -667,8 +384,7 @@
 
   const measureNames = {
     adc: 'ADC 注入关断时序', spi: 'SPI 注入关断时序', overrun: '超时注入关断时序',
-    break: 'Break 注入关断时序', r: '电阻外部基准', l: '电感外部基准',
-    calibration: '齿槽校准', comparison: '补偿对照', 'mode-switch': '模式切换与恢复',
+    break: 'Break 注入关断时序',
   };
 
   function measureTitle(task, measure) {
@@ -692,29 +408,6 @@
     unpowered: '断电', 'phases-open': '相线断开', 'known-current': '已知电流基准',
     locked: '锁轴', free: '轴可自由转动', travel: '留出运动行程', 'power-cut': '可控逻辑供电',
   };
-
-  // 分组只改变浏览顺序，同一测项在故障、验收与专项入口共享记录。
-  const boardGroups = [
-    ['供电与启动', ['board.unpowered', 'power.first-dcbus', 'link.identify', 'power.sequence', 'clock.hse', 'driver.inputs-idle']],
-    ['电流采样与编码器', ['sense.adc-window', 'sense.gain', 'encoder.spi-timing']],
-    ['PWM 与保护', ['pwm.complementary', 'pwm.sample-timing', 'fault.shutdown-delay', 'protect.comparator', 'protect.hardfault']],
-    ['Flash 掉电恢复', ['flash.power-fail']],
-  ];
-  const assemblyGroups = [
-    ['电机与角度基准', ['cal.rl-reference', 'cal.encoder', 'torque.kt']],
-    ['电流响应与停机', ['current.step-probe', 'current.saturation', 'current.controlled-stop', 'current.rate-sweep']],
-    ['运动与通信', ['motion.limits', 'motion.velocity', 'comp.cogging', 'can.watchdog']],
-  ];
-  const algorithmGroups = [
-    ['电流环与前馈', ['algorithm.current-bandwidth', 'algorithm.angle-delay', 'algorithm.iq-ramp', 'algorithm.voltage-feedforward', 'algorithm.inductance-feedforward', 'algorithm.back-emf-feedforward', 'algorithm.deadtime']],
-    ['编码器与齿槽补偿', ['algorithm.encoder-compensation', 'algorithm.cogging-calibration', 'algorithm.cogging-comparison']],
-    ['位置、轨迹与机械', ['algorithm.position', 'algorithm.trajectory', 'algorithm.velocity', 'algorithm.mechanics', 'algorithm.torque-feedforward', 'algorithm.mode-switch']],
-    ['载波、CAN 与恢复', ['algorithm.rate', 'algorithm.can-load', 'algorithm.cal-cancel', 'algorithm.recover']],
-    ['录波分析与对照', ['algorithm.analyze', 'algorithm.compare']],
-  ];
-  const scopes = { bringup: '基础调试', acceptance: '板型与装配验收', algorithm: '算法调试' };
-  const allGroups = Object.entries(scopes).map(([scope, label]) =>
-    [label, tasks.filter(task => task.scope === scope).map(task => task.id)]);
 
   const symptoms = [
     { title: '无法连接或识别板卡', keywords: '串口 SWD 固件 端口 身份 无响应 board_not_running',
@@ -761,15 +454,8 @@
       ] },
   ];
 
-  const headings = { diagnose: '故障排查', acceptance: '板卡电气验收', special: '装配与算法专项' };
   const expandedChecks = symptoms.map(() => new Set([0]));
-  const views = {
-    diagnose: { choice: 0, query: '' },
-    acceptance: { choice: 0, query: '' },
-    special: { tab: 'assembly', choice: 0, query: '' },
-  };
-  const tabs = { assembly: '装配验收', algorithm: '算法试验', all: '全部任务' };
-  const tabGroups = { assembly: assemblyGroups, algorithm: algorithmGroups, all: allGroups };
+  const view = { choice: 0, query: '' };
   const statusText = { passed: '已通过', 'in-range': '读数在范围内', pending: '待补证', failed: '未通过', unmeasured: '未测' };
 
   function escape(text) {
@@ -796,20 +482,8 @@
       ${status(task, measure)}<span class="gl-arrow" aria-hidden="true">›</span></button>`;
   }
 
-  function groupPane(section) {
-    const view = views[section];
-    const groups = section === 'acceptance' ? boardGroups : tabGroups[view.tab];
-    const [title, ids] = groups[view.choice];
-    const done = ids.filter(id => window.guideUI?.completed?.(id)).length;
-    return `<div class="gl-columns">
-      <nav class="gl-index" aria-label="任务分组">${groups.map(([name, items], i) =>
-        `<button type="button" data-gl-choice="${i}" class="gl-choice" aria-pressed="${i === view.choice}"><span>${name}</span><small>${items.length}</small></button>`).join('')}</nav>
-      <section class="gl-group"><header class="gl-group-head"><h3>${title}</h3><span>${done} / ${ids.length} 已通过</span></header>
-      <div class="gl-task-list">${ids.map(id => taskRow(id)).join('')}</div></section></div>`;
-  }
-
   function diagnosisPane() {
-    const choice = views.diagnose.choice;
+    const choice = view.choice;
     const symptom = symptoms[choice];
     return `<div class="gl-columns"><nav class="gl-index" aria-label="按症状选择">
       ${symptoms.map((item, i) => `<button type="button" data-gl-choice="${i}" class="gl-choice" aria-pressed="${choice === i}"><span>${item.title}</span><span class="gl-arrow" aria-hidden="true">›</span></button>`).join('')}</nav>
@@ -826,28 +500,24 @@
       </section></div>`;
   }
 
-  function searchPane(section, query) {
+  function searchPane(query) {
     const words = query.trim().toLocaleLowerCase().split(/\s+/);
     const matches = text => words.every(word => text.toLocaleLowerCase().includes(word));
-    const groups = section === 'acceptance' ? boardGroups : section === 'special' ? tabGroups[views.special.tab] : allGroups;
     const rows = [];
-    for (const [, ids] of groups) {
-      for (const id of ids) {
-        const task = byId.get(id);
-        const searchable = task.title + ' ' + id;
-        if (matches(searchable)) {
-          rows.push(taskRow(id));
-          continue;
-        }
-        for (const m of task.measurements) {
-          const pins = id === 'power.first-dcbus' ? powerSignals[m.id][1] : '';
-          if (matches([searchable, m.id, m.title, m.scene, pins, m.description].join(' ')))
-            rows.push(taskRow(id, task.measurements.length > 1 ? m.id : undefined));
-        }
+    for (const task of tasks) {
+      const searchable = task.title + ' ' + task.id;
+      if (matches(searchable)) {
+        rows.push(taskRow(task.id));
+        continue;
+      }
+      for (const m of task.measurements) {
+        const pins = task.id === 'power.first-dcbus' ? powerSignals[m.id][1] : '';
+        if (matches([searchable, m.id, m.title, m.scene, pins, m.description].join(' ')))
+          rows.push(taskRow(task.id, task.measurements.length > 1 ? m.id : undefined));
       }
     }
-    const suggestions = section === 'diagnose' ? symptoms.flatMap((item, i) =>
-      matches(item.title + ' ' + item.keywords) ? [`<button type="button" data-gl-choice="${i}">${item.title} <span aria-hidden="true">›</span></button>`] : []) : [];
+    const suggestions = symptoms.flatMap((item, i) =>
+      matches(item.title + ' ' + item.keywords) ? [`<button type="button" data-gl-choice="${i}">${item.title} <span aria-hidden="true">›</span></button>`] : []);
     return `<div class="gl-results" aria-label="搜索结果">
       ${suggestions.length ? `<div class="gl-check-tasks">${suggestions.join('')}</div>` : ''}
       ${rows.length ? `<header class="gl-group-head"><h3>匹配任务与测项</h3><span>${rows.length} 项</span></header>${rows.join('')}`
@@ -855,27 +525,23 @@
       </div>`;
   }
 
-  function pane(section) {
-    const query = views[section].query.trim();
-    if (query) return searchPane(section, query);
-    return section === 'diagnose' ? diagnosisPane() : groupPane(section);
+  function pane() {
+    const query = view.query.trim();
+    return query ? searchPane(query) : diagnosisPane();
   }
 
-  /** 返回指定工作区的离线 HTML。宿主页负责展示详情及保管本地演练记录。 */
-  function renderLibrary(section) {
-    const view = views[section];
-    const placeholder = section === 'diagnose' ? '搜索症状或测点' : '搜索任务或测项';
-    return `<section class="gl-library" data-gl-section="${section}" aria-label="${headings[section]}">
-      <div class="gl-header"><h2>${headings[section]}</h2><label class="gl-search">
+  /** 返回故障排查工作区的离线 HTML。宿主页负责展示详情及保管本地记录。 */
+  function renderLibrary() {
+    const placeholder = '搜索症状或测点';
+    return `<section class="gl-library" data-gl-section="diagnose" aria-label="故障排查">
+      <div class="gl-header"><h2>故障排查</h2><label class="gl-search">
         <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8.2" cy="8.2" r="5.6"/><path d="m12.5 12.5 4 4"/></svg>
         <input type="search" data-gl-search aria-label="${placeholder}" placeholder="${placeholder}" value="${escape(view.query)}"></label></div>
-      ${section === 'special' ? `<div class="gl-tabs" role="group" aria-label="专项目标">${Object.entries(tabs).map(([id, label]) =>
-        `<button type="button" aria-pressed="${view.tab === id}" data-gl-tab="${id}">${label}</button>`).join('')}</div>` : ''}
-      <div class="gl-pane">${pane(section)}</div></section>`;
+      <div class="gl-pane">${pane()}</div></section>`;
   }
 
   document.addEventListener('click', event => {
-    const node = event.target.closest?.('[data-gl-task], [data-gl-choice], [data-gl-tab]');
+    const node = event.target.closest?.('[data-gl-task], [data-gl-choice]');
     const root = node?.closest('[data-gl-section]');
     if (!root) return;
     const data = node.dataset;
@@ -883,30 +549,19 @@
       window.guideUI.openTask(data.glTask, data.glMeasure);
       return;
     }
-    const section = root.dataset.glSection;
-    const view = views[section];
-    if (data.glTab) {
-      view.tab = data.glTab;
-      view.choice = 0;
-      for (const tab of root.querySelectorAll('[data-gl-tab]'))
-        tab.setAttribute('aria-pressed', String(tab === node));
-    } else {
-      view.choice = Number(data.glChoice);
-    }
+    view.choice = Number(data.glChoice);
     view.query = '';
     root.querySelector('[data-gl-search]').value = '';
-    root.querySelector('.gl-pane').innerHTML = pane(section);
-    if (data.glChoice !== undefined)
-      root.querySelector(`[data-gl-choice="${view.choice}"]`)?.focus({preventScroll: true});
+    root.querySelector('.gl-pane').innerHTML = pane();
+    root.querySelector(`[data-gl-choice="${view.choice}"]`)?.focus({preventScroll: true});
   });
 
   document.addEventListener('input', event => {
     const search = event.target.closest?.('[data-gl-search]');
     if (!search) return;
     const root = search.closest('[data-gl-section]');
-    const section = root.dataset.glSection;
-    views[section].query = search.value;
-    root.querySelector('.gl-pane').innerHTML = pane(section);
+    view.query = search.value;
+    root.querySelector('.gl-pane').innerHTML = pane();
   });
 
   document.addEventListener('toggle', event => {

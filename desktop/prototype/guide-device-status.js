@@ -17,6 +17,7 @@
   function summary(state) {
     if (state.unknown) return ['连接待核对','输出未知','故障未读','danger'];
     if (state.linkFailed) return ['连接异常','输出未读','故障未读','danger'];
+    if (state.disconnected) return ['未连接','输出未读','故障未读','offline'];
     const spin = window.SpinGuide?.statusSummary?.();
     if (spin) return spin;
     if (state.running) return ['已连接','演练动作中','故障待读','busy'];
@@ -31,9 +32,10 @@
   function refreshButton(state) {
     if (state.unknown) return '<button type="button" class="danger" data-ds-command="recover">恢复核对</button>';
     const spinRunning = window.SpinGuide?.running?.() || false;
-    const disabled = state.running || spinRunning || state.initialChecks.length > 0;
-    const title = (state.running || spinRunning) ? '当前动作结束后可刷新' :
-      state.initialChecks.length ? '请先核对首次供电条件，也可离线查看板图' : '仅刷新本地演练读回';
+    const disabled = state.disconnected || state.running || spinRunning || state.initialChecks.length > 0;
+    const title = state.disconnected ? '请先连接设备' :
+      (state.running || spinRunning) ? '当前动作结束后可刷新' :
+      state.initialChecks.length ? '请先核对首次供电条件，也可离线查看板图' : '仅刷新设备只读信息';
     return `<button type="button" class="ds-refresh" data-ds-command="refresh" ${disabled ? 'disabled' : ''} title="${esc(title)}">${state.linkFailed ? '重连并读取' : '只读刷新'}</button>`;
   }
 
@@ -111,7 +113,8 @@
         ${state.linkFailed ? '<p>本轮未收到板卡应答。检查模拟连接后可重新读取。</p>' : ''}`;
     }
     const at = lastRefresh.get(guideUI.sessionKey());
-    return `<header><div><h2 id="ds-title">设备状态详情</h2><p>本地演练 · 只读</p></div>
+    const sourceLabel = ({ serial: '串口', can: 'CAN', demo: '模拟' })[guideUI.linkMode()] || '串口';
+    return `<header><div><h2 id="ds-title">设备状态详情</h2><p>${sourceLabel} · 只读</p></div>
       <button type="button" data-ds-command="close" aria-label="关闭状态详情">关闭</button></header>
       <div class="ds-dialog-body">${data}
         <section class="ds-board-links"><h3>工程板图</h3>

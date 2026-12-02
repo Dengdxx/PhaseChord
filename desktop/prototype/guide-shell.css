@@ -13,11 +13,12 @@
 .gh-scenario select { font-weight: 550; background: var(--surface); }
 .gh-link-bar {
   display: flex; align-items: center; gap: .6rem 1rem; flex-wrap: wrap; flex: none;
-  padding: .45rem clamp(1.2rem, 2.7%, 2.8rem); background: var(--surface); border-bottom: 1px solid var(--line-soft);
+  padding: 4px clamp(1.2rem, 2.7%, 2.8rem); background: var(--surface); border-bottom: 1px solid var(--line-soft);
 }
 .gh-link-bar label { display: inline-flex; align-items: center; gap: .45rem; }
 .gh-link-bar label > span { color: var(--ink-secondary); font-size: .87rem; }
 .gh-link-bar input[type="number"] { width: 5rem; }
+.gh-link-bar .gh-check { padding: 0; margin: 0; border: 0; gap: .35rem; font-size: 13px; }
 .guide-icon { display: inline-block; vertical-align: middle; flex: none; }
 .gh-nav {
   display: flex; gap: .3rem; flex: none; align-items: stretch; overflow-x: auto;
@@ -30,7 +31,7 @@
 }
 .gh-nav .guide-icon { width: 14px; height: 14px; }
 .gh-nav button:first-child { margin-left: -.5rem; }
-.gh-nav [data-gh-section="acceptance"] { margin-left: auto; }
+.gh-nav [data-gh-section="history"] { margin-left: auto; }
 .gh-nav button:hover { background: var(--subtle); }
 .gh-nav button[aria-current] { color: var(--accent-ink); border-bottom-color: var(--primary); font-weight: 650; }
 .gh-nav small { background: var(--selected); padding: .03rem .36rem; border-radius: .6rem; font-variant-numeric: tabular-nums; }

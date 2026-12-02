@@ -49,10 +49,7 @@
 .gl-status.gl-passed { color: var(--green-ink); }
 .gl-status.gl-pending { color: var(--amber); }
 .gl-status.gl-failed { color: var(--danger); }
-.gl-tabs, .gl-check-tasks { display: flex; flex-wrap: wrap; gap: .45rem; }
-.gl-tabs { border-bottom: 1px solid var(--line); margin: -.35rem 0 1.2rem; }
-.gl-tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--muted); padding: .65rem .25rem; margin-right: 1rem; }
-.gl-tabs button[aria-pressed="true"] { border-bottom-color: var(--accent); color: var(--ink); font-weight: 650; }
+.gl-check-tasks { display: flex; flex-wrap: wrap; gap: .45rem; }
 .gl-checks { margin: 0; padding: 0 0 0 1.7rem; }
 .gl-checks li { padding: 0 .2rem 0 .15rem; border-bottom: 1px solid var(--line-soft); }
 .gl-checks li::marker { color: var(--muted); font-size: .82rem; font-variant-numeric: tabular-nums; }

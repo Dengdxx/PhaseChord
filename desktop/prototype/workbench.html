@@ -9,10 +9,11 @@
   当前试转原型验证：分组参数与三轨波形在默认窗口下的可读性、操作层级和状态反馈。
 
   URL 预览参数：
-    ?page=device|wave|appearance（旧的 guide 链接也打开设备调试）
-    ?section=daily|spin|diagnose|acceptance|special|history
+    ?page=device|wave|motors|appearance（旧的 guide 链接也打开设备调试）
+    ?section=daily|spin|diagnose|history
+    ?link=serial|can|demo（数据来源；默认串口）
     ?spin=open|current|outer（电机试转的默认模式）
-    ?scenario=verified|new|swap|link-fault|unknown
+    ?scenario=unknown
     ?item=current.step&measurement=positive
     ?preview=layout 保留旧布局的对照入口
     ?ratio=16:10|16:9|3:2|fill|narrow
@@ -23,7 +24,7 @@
 
   Qt 布局拉伸权重参考（18:56:26 等权重仅作宽窗起点参考，实际 Qt 按可用空间、DPI 与内容约束重排，窄窗优先保留当前任务、测点、准入与操作入口）：
     - 波形分析（.wave-cols）          18 : 82 ；主图与频谱纵向比         72 : 28
-    - 设备调试共用只读状态栏，当前任务、排查、验收和专项复用同一个测项详情。
+    - 设备调试共用只读状态栏，当前任务和故障排查复用同一个测项详情。
     - 外观（.appearance-grid）       30 : 70（左栏色轮与七档色阶随可用空间等比计算）
 
   迁移不可突破约束：
@@ -851,7 +852,7 @@ const rawInitMeasure = urlParams.get('measure') || 'vcc';
 const initMeasure = rawInitMeasure === 'vgs_all' ? 'vgs_low_a' : rawInitMeasure;
 
 const state = {
-  page: ['wave', 'appearance'].includes(urlParams.get('page')) ? urlParams.get('page') : 'device',
+  page: ['wave', 'motors', 'appearance'].includes(urlParams.get('page')) ? urlParams.get('page') : 'device',
   ratio: ['16:10', '16:9', '3:2', 'fill', 'narrow'].includes(urlParams.get('ratio')) ? urlParams.get('ratio') : '16:10',
   purpose: urlParams.get('purpose') || 'bringup',
   search: '',
@@ -1106,7 +1107,7 @@ const BENCH_PARAMS = [
   ['calibration_resistance_target_a', '测阻目标电流', 'A', '0.0'],
   ['calibration_resistance_max_beta_ratio', '测阻正交电流比上限', '', '0.0'],
   ['calibration_settle_s', '校准稳定等待', 's', '0.1'],
-  ['calibration_speed_turns_s', '换相扫描转速', 'r/s', '0.2']
+  ['calibration_speed_turns_s', '换相扫描转速', 'rev/s', '0.2']
 ];
 
 let toastTimer;
@@ -1175,6 +1176,8 @@ function syncUrl(push = false) {
 }
 
 function updateState(patch) {
+  if (state.page === 'motors' && patch.page && patch.page !== 'motors' &&
+      window.MotorProfiles?.confirmLeave && !window.MotorProfiles.confirmLeave()) return;
   const previousPage = state.page;
   const prevStatus = state.status;
   const prevKey = currentItemKey();
@@ -1233,6 +1236,13 @@ function updateState(patch) {
 // ==================== 顶栏 ====================
 function renderAppBar() {
   const isUnknown = state.status === 'unknown';
+  const mode = window.guideUI?.linkMode?.() || 'serial';
+  const connected = Boolean(window.guideUI?.isConnected?.());
+  const statusPill = mode === 'demo'
+    ? '<span class="conn-status"><span class="dot green"></span>模拟</span>'
+    : mode === 'can'
+    ? `<span class="conn-status"><span class="dot${connected ? ' green' : ''}"></span>${connected ? 'CAN 已连接' : 'CAN 未连接'}</span>`
+    : `<span class="conn-status"><span class="dot${connected ? ' green' : ''}"></span>${connected ? '串口已连接' : '串口未连接'}</span>`;
   return `
     <header class="appbar">
       <div class="brand">
@@ -1242,12 +1252,11 @@ function renderAppBar() {
       <nav class="appnav" aria-label="主导航">
         <button class="${state.page === 'device' ? 'active' : ''}" ${state.page === 'device' ? 'aria-current="page"' : ''} data-nav="device">设备调试</button>
         <button class="${state.page === 'wave' ? 'active' : ''}" ${state.page === 'wave' ? 'aria-current="page"' : ''} data-nav="wave">波形分析</button>
+        <button class="${state.page === 'motors' ? 'active' : ''}" ${state.page === 'motors' ? 'aria-current="page"' : ''} data-nav="motors">电机档案</button>
         <button class="${state.page === 'appearance' ? 'active' : ''}" ${state.page === 'appearance' ? 'aria-current="page"' : ''} data-nav="appearance">外观</button>
       </nav>
-      <button class="motor-profile-launch" type="button" data-motor-profile-open aria-haspopup="dialog">电机档案…</button>
       <div class="chrome-right">
-        ${isUnknown ? '<button class="conn-status unknown" data-action="jump-recover"><span class="dot danger"></span>输出未知 · 恢复</button>' :
-          '<span class="conn-status"><span class="dot"></span>离线演练</span>'}
+        ${isUnknown ? '<button class="conn-status unknown" data-action="jump-recover"><span class="dot danger"></span>输出未知 · 恢复</button>' : statusPill}
         <div class="win-btns" aria-hidden="true"><span>—</span><span>□</span><span>×</span></div>
       </div>
     </header>
@@ -2584,6 +2593,7 @@ function renderProtoBar() {
       <select aria-label="页面" data-proto-page>
         <option value="device" ${state.page === 'device' ? 'selected' : ''}>设备调试</option>
         <option value="wave" ${state.page === 'wave' ? 'selected' : ''}>波形分析</option>
+        <option value="motors" ${state.page === 'motors' ? 'selected' : ''}>电机档案</option>
         <option value="appearance" ${state.page === 'appearance' ? 'selected' : ''}>外观</option>
       </select>
       <select aria-label="外容器比例" data-proto-ratio>
@@ -2620,6 +2630,7 @@ function render() {
   document.body.classList.toggle('capture', urlParams.get('capture') === '1');
   let body = '';
   if (state.page === 'wave') body = renderWavePage();
+  else if (state.page === 'motors') body = window.MotorProfiles ? window.MotorProfiles.render() : '';
   else if (state.page === 'appearance') body = renderAppearancePage();
   else body = guideUI.legacy ? renderGuidePage() : guideUI.view();
 
@@ -2650,6 +2661,7 @@ function render() {
   }
   syncLayoutMetrics();
   if (state.page === 'appearance') drawAppearanceWheel();
+  if (state.page === 'motors') window.MotorProfiles?.refreshStatus?.();
   requestAnimationFrame(syncLayoutMetrics);
 }
 

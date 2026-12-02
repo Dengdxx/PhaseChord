@@ -32,13 +32,14 @@
 
 .spin-pane-ctrl {
   align-self: stretch;
+  min-height: 0;
   max-height: none;
   display: flex;
   flex-direction: column;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 8px;
-  overflow: visible;
+  overflow-y: auto;
 }
 
 .spin-mode-bar {
@@ -131,7 +132,7 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 8px 16px;
+  padding: 6px 16px;
   border-bottom: 1px solid var(--line-soft);
 }
 
@@ -159,14 +160,18 @@
 .spin-hero-input::-webkit-outer-spin-button,
 .spin-hero-input::-webkit-inner-spin-button,
 .spin-mini-input::-webkit-outer-spin-button,
-.spin-mini-input::-webkit-inner-spin-button {
+.spin-mini-input::-webkit-inner-spin-button,
+.spin-workspace .spin-cell-ctrl input[type="number"]::-webkit-outer-spin-button,
+.spin-workspace .spin-cell-ctrl input[type="number"]::-webkit-inner-spin-button {
   -webkit-appearance: none;
   margin: 0;
 }
 
 .spin-hero-input,
-.spin-workspace input.spin-mini-input[type="number"] {
+.spin-workspace input.spin-mini-input[type="number"],
+.spin-workspace .spin-cell-ctrl input[type="number"] {
   -moz-appearance: textfield;
+  appearance: textfield;
 }
 
 .spin-workspace input.spin-hero-input[type="number"] {
@@ -342,7 +347,7 @@
   justify-content: space-between;
   gap: 0.4rem;
   flex-wrap: wrap;
-  padding-top: 0.38rem;
+  padding-top: 4px;
   border-top: 1px dashed var(--line-soft);
 }
 
@@ -358,7 +363,7 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.85rem;
-  padding: 0.48rem 0.95rem;
+  padding: 6px 15px;
   background: color-mix(in srgb, var(--page) 68%, var(--surface));
   border-bottom: 1px solid var(--line-soft);
 }
@@ -426,7 +431,7 @@
   pointer-events: none;
 }
 
-/* 参数按职责分组，数值框负责输入与步进，组内用对齐和留白区分字段。 */
+/* 参数按职责分组，数值框直接输入数值（不显示步进按钮），组内用对齐和留白区分字段。 */
 .spin-params-zone {
   flex: none;
   display: flex;
@@ -533,8 +538,21 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  min-height: 24px;
-  border-bottom: 1px solid var(--line);
+  min-height: 28px;
+  padding: 0 6px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.spin-cell-ctrl:hover:not(:has(input:disabled)) {
+  border-color: var(--muted);
+}
+
+.spin-cell-ctrl:has(input:disabled) {
+  background: var(--subtle);
+  border-color: var(--line);
 }
 
 .spin-workspace .spin-cell-ctrl input[type="number"] {
@@ -543,7 +561,7 @@
   min-width: 0;
   min-height: 24px;
   border: 0;
-  padding: 2px 0;
+  padding: 0;
   background: transparent;
   font-family: Consolas, monospace;
   font-size: 14px;
@@ -636,10 +654,10 @@
   flex: none;
   background: var(--surface);
   border-top: 1px solid var(--line);
-  padding: 8px 16px;
+  padding: 6px 16px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .spin-confirm {
@@ -845,7 +863,7 @@
 .spin-track {
   min-height: 0;
   display: grid;
-  grid-template-columns: 72px minmax(0, 1fr);
+  grid-template-columns: 78px minmax(0, 1fr);
   border-bottom: 1px solid var(--line-soft);
 }
 
@@ -1002,7 +1020,7 @@
 }
 
 .spin-x-axis {
-  padding-left: 64px;
+  padding-left: 70px;
   display: flex;
   justify-content: space-between;
   font-family: Consolas, monospace;
@@ -1172,15 +1190,14 @@
   color: var(--muted);
 }
 .spin-ledger.has-four {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 .spin-cell-ctrl:focus-within {
-  border-bottom-color: var(--primary);
-  box-shadow: 0 1px 0 var(--primary);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 .spin-cell input:focus-visible {
-  outline: 1px solid var(--primary);
-  outline-offset: 1px;
+  outline: none;
 }
 .spin-mode-bar .segmented .active {
   background: var(--selected);

@@ -7,7 +7,7 @@
   color: var(--ink);
 }
 .daily-targets { margin: 0; padding: 0; border: 0; min-width: 0; }
-.daily-targets legend, .daily-rail h3, .daily-equipment h3 {
+.daily-targets legend, .daily-rail h3 {
   margin: 0 0 .55rem; padding: 0;
   font-size: .96rem; font-weight: 650;
 }
@@ -87,19 +87,32 @@
 .daily-exceptions[open] { width: 100%; }
 .daily-exceptions button { margin: .5rem .4rem 0 0; }
 .daily-equipment { grid-area: equipment; display: flex; flex-direction: column; min-width: 0; padding: 1.15rem; background: var(--page); border-left: 1px solid var(--line); }
-.daily-equipment-heading, .daily-board-caption { display: flex; justify-content: space-between; align-items: baseline; gap: .4rem; }
-.daily-equipment-heading h3 { margin: 0; }
-.daily-equipment-heading > span, .daily-board-caption > span { font: .73rem/1.3 Consolas, monospace; color: var(--muted); }
+.daily-equipment-heading { display: flex; justify-content: space-between; align-items: center; gap: .4rem; }
+.daily-board-caption { display: flex; justify-content: space-between; align-items: baseline; gap: .4rem; }
+.daily-board-tag, .daily-board-caption > span { font: .8rem/1.3 Consolas, monospace; color: var(--muted); }
+.daily-board-side {
+  min-height: 1.65rem;
+  padding: .12rem .58rem;
+  font-size: .8rem;
+  font-weight: 550;
+  color: var(--ink-secondary);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+}
+.daily-board-side:hover {
+  background: var(--hover);
+  border-color: var(--muted);
+  color: var(--ink);
+}
 .daily-board-art {
   position: relative; flex: 1 1 auto; min-height: 8rem; margin: .8rem 0 .55rem;
   background: radial-gradient(circle, #d4d7c8 .8px, transparent 1px) 0 0 / .8rem .8rem, #eff0e7;
   border: 1px solid var(--line); border-radius: 7px;
 }
 .daily-board-art img { position: absolute; inset: 0; width: 100%; height: 100%; padding: .75rem; object-fit: contain; }
-.daily-board-caption { padding: .05rem 0 .45rem; }
+.daily-board-caption { padding: .05rem 0 0; }
 .daily-board-caption strong { font: 630 1.02rem/1.3 'Segoe UI', sans-serif; }
-.daily-equipment .daily-data div { padding: .42rem 0; }
-.daily-equipment .daily-data dd, .daily-equipment .daily-data dt { font-size: .82rem; }
 .daily-setup { margin: .4rem 0; color: var(--ink-secondary); font-size: .88rem; }
 @container workbench (max-width: 980px) {
   .daily-rail, .daily-equipment { padding: .8rem; }

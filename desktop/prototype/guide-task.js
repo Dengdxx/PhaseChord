@@ -6,13 +6,13 @@
   const positionParameters = [
     ['torque_constant_nm_per_a', '力矩常数', 'N·m/A'],
     ['torque_limit_nm', '力矩上限', 'N·m'],
-    ['velocity_limit_turns_s', '速度上限', 'r/s'],
-    ['position_kp', '位置比例增益', 'N·m/turn']
+    ['velocity_limit_turns_s', '速度上限', 'rev/s'],
+    ['position_kp', '位置比例增益', 'N·m/rev']
   ];
   const settings = {
     'iq-step': [['amps', '目标电流', 'A']],
-    'position-move': [['move_turns', '目标位移', 'turn']],
-    'velocity': [['speed_turns_s', '目标速度', 'r/s']],
+    'position-move': [['move_turns', '目标位移', 'rev']],
+    'velocity': [['speed_turns_s', '目标速度', 'rev/s']],
     'torque-ff': [['torque_ff_nm', '施加力矩', 'N·m']],
     'saturation': [['saturation_a', '限压试验电流', 'A']],
     'pwm': [['duty_a', 'A 相占空比', '0–1'], ['duty_b', 'B 相占空比', '0–1'], ['duty_c', 'C 相占空比', '0–1'], ['pwm_duration_ms', '持续时间', 'ms']],
@@ -225,7 +225,7 @@
       return measure.unit === 'V' ? '首次供电 / 电源轨' : '首次供电';
     }
     if (task.measurements.length > 1) return task.title;
-    return {bringup: '基础调试', acceptance: '验收测项', algorithm: '算法专项'}[task.scope];
+    return {bringup: '基础调试', acceptance: '故障排查'}[task.scope] || '故障排查';
   }
 
   function boardPanel(point, overview) {
@@ -333,7 +333,7 @@
     const records = guideUI.records(id, measure.id);
     const multi = task.measurements.length > 1;
     const title = point?.title || measureName(task, measure);
-    const quick = !!measure.unit && !task.trial && section !== 'acceptance';
+    const quick = !!measure.unit && !task.trial;
     const check = checkReading(point, draft.reading);
     const outside = check === 'outside';
     const details = measure.description || '';
@@ -343,11 +343,9 @@
         const status = guideUI.measureStatus(id, m.id);
         return `<option value="${esc(m.id)}" ${m.id === measure.id ? 'selected' : ''}>${esc(label)}${status !== 'unmeasured' ? ' · ' + esc(guideUI.resultName(status)) : ''}</option>`;
       }).join('')}</select></label>` : '';
-    const algorithm = task.scope === 'algorithm' && !['algorithm.recover', 'algorithm.cal-cancel'].includes(id);
-    const offlineAnalysis = id === 'algorithm.compare' || id === 'algorithm.analyze';
     const files = `<label class="gt-attachments">关联附件<input type="file" multiple data-gt-files></label><span data-gt-filenames>${esc(draft.files.join('、'))}</span>`;
     const evidence = `<label>${quick ? '备注' : '观察与证据'}<textarea data-gt-draft="note" rows="2" placeholder="现象或判定依据">${esc(draft.note)}</textarea></label>
-      ${quick || section === 'acceptance' ? files : `<details${draft.files.length ? ' open' : ''}><summary>附件（${draft.files.length}）</summary>${files}</details>`}`;
+      ${quick ? files : `<details${draft.files.length ? ' open' : ''}><summary>附件（${draft.files.length}）</summary>${files}</details>`}`;
     const saveButton = `<button class="primary" type="submit" ${locked ? 'disabled' : ''}>${quick ? '记录读数' : (records.length ? '追加重测记录' : '记录本次结果')}</button>`;
     const latest = records[0];
     return `<article class="gt-page" data-gt-task="${esc(id)}" data-gt-measure="${esc(measure.id)}" data-gt-capture="${quick ? 'reading' : 'full'}">
@@ -359,7 +357,7 @@
         <h3>${point?.roi ? '测点定位' : '本项检查'}</h3>
         ${selection}
         <div class="gt-group">
-          ${offlineAnalysis ? '<p><strong>输入</strong>　已有试验记录、录波与实际采样时钟。</p>' : task.setup ? `<p><strong>台架</strong>　${esc(task.setup)}</p>` : ''}
+          ${task.setup ? `<p><strong>台架</strong>　${esc(task.setup)}</p>` : ''}
           ${details && details !== title ? `<p>${esc(details)}</p>` : ''}
           ${point ? boardPanel(point, draft.overview) : ''}
           ${point ? `<dl class="gt-points"><dt>${point.roi || point.group ? '测量端' : '观察'}</dt><dd>${esc(point.redDesc)}</dd><dt>${point.roi || point.group ? '参考端' : '复核'}</dt><dd>${esc(point.blackDesc)}</dd></dl>` : ''}
@@ -368,11 +366,10 @@
         ${actionPanel(task, draft, locked)}
         <details class="gt-task-info"><summary>任务信息</summary><p>${esc(task.title)}</p><code class="gt-id">${esc(id)} / ${esc(measure.id)}</code></details>
       </section>
-      <section class="gt-pane gt-capture"><h3>${section === 'acceptance' ? '验收记录' : '测量记录'}</h3>
+      <section class="gt-pane gt-capture"><h3>测量记录</h3>
         <form data-gt-record>
           ${measure.unit ? `<label>读数 <small>${esc(measure.unit)}</small><input name="reading" type="number" step="any" value="${esc(draft.reading)}" data-gt-draft="reading" aria-describedby="gt-range">
             <small id="gt-range" data-check="${check}" aria-live="polite">${esc(rangeNote(point, check))}</small></label>` : ''}
-          ${algorithm ? `<div class="gt-pair"><label>基线记录<input data-gt-draft="baseline" value="${esc(draft.baseline)}" placeholder="运行编号或文件名"></label><label>候选记录<input data-gt-draft="candidate" value="${esc(draft.candidate)}" placeholder="运行编号或文件名"></label></div>` : ''}
           <p class="gt-error" role="alert" data-gt-error></p>
           ${quick ? `${saveButton}<details class="gt-extra"${draft.anomaly || draft.note || draft.files.length ? ' open' : ''}><summary>补充异常或附件</summary>
             <label class="gt-check"><input type="checkbox" data-gt-draft="anomaly" ${draft.anomaly ? 'checked' : ''}>观察到异常</label>${evidence}</details>` :
