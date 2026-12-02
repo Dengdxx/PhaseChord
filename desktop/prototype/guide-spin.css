@@ -1,4 +1,6 @@
-/* 电机试转界面样式：左栏自然高度控制卡片 + 右栏三轨同步示波台，对齐 PhaseChord 暖纸质感与发丝分隔语言 */
+/* 电机试转界面样式：自然高度控制区与三轨示波，沿用 PhaseChord 暖白与陶土色。
+ * 视觉打磨参考 Damir Sokolovsky 的 unslop（CC BY 4.0）：https://github.com/heydamir/unslop。
+ */
 
 @media (min-width: 921px) {
   .workbench-frame:not([data-ratio="narrow"]) .guide-scroll:has(> .spin-workspace) {
@@ -21,8 +23,8 @@
   flex: 1 1 0;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(24rem, 40fr) minmax(0, 60fr);
-  gap: 0.9rem;
+  grid-template-columns: minmax(440px, 43fr) minmax(0, 57fr);
+  gap: 16px;
   align-items: stretch;
 }
 
@@ -35,8 +37,7 @@
   flex-direction: column;
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 10px;
-  box-shadow: 0 1px 3px rgba(20, 20, 19, 0.03);
+  border-radius: 8px;
   overflow-x: hidden;
   overflow-y: auto;
 }
@@ -45,10 +46,9 @@
   flex: none;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 0.6rem;
-  padding: 0.54rem 1rem;
-  background: color-mix(in srgb, var(--subtle) 44%, var(--surface));
+  gap: 12px;
+  padding: 8px 16px;
+  background: var(--surface);
   border-bottom: 1px solid var(--line-soft);
 }
 
@@ -59,9 +59,9 @@
 
 .spin-mode-bar .segmented button {
   flex: 1 1 0;
-  min-height: 1.72rem;
-  padding: 0.14rem 0.5rem;
-  font-size: 0.82rem;
+  min-height: 28px;
+  padding: 4px 12px;
+  font-size: 13px;
 }
 
 .spin-mode-tag {
@@ -69,25 +69,10 @@
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  font-size: 0.76rem;
-  font-weight: 550;
+  font-size: 12px;
+  font-weight: 500;
   color: var(--muted);
   white-space: nowrap;
-}
-
-.spin-mode-tag i {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-
-.spin-mode-tag.is-open i {
-  background: var(--green-ink);
-}
-
-.spin-mode-tag.is-outer i {
-  background: #3B6284;
 }
 
 /* 条件状态通知条：扁平左色条贴边，仅异常/阻断时占用高度 */
@@ -101,7 +86,7 @@
   border-bottom: 1px solid var(--line-soft);
   border-left: 3px solid var(--line-strong);
   background: var(--subtle);
-  font-size: 0.77rem;
+  font-size: 12px;
   line-height: 1.32;
 }
 
@@ -125,7 +110,7 @@
 }
 
 .spin-alert-copy strong {
-  font-weight: 650;
+  font-weight: 600;
   margin-right: 0.35rem;
 }
 
@@ -137,7 +122,7 @@
   flex: none;
   min-height: 1.65rem;
   padding: 0.12rem 0.55rem;
-  font-size: 0.75rem;
+  font-size: 12px;
   background: var(--surface);
 }
 
@@ -146,8 +131,8 @@
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 0.46rem;
-  padding: 0.72rem 0.95rem 0.68rem;
+  gap: 4px;
+  padding: 8px 16px;
   border-bottom: 1px solid var(--line-soft);
 }
 
@@ -160,8 +145,8 @@
 }
 
 .spin-zone-title {
-  font-size: 0.8rem;
-  font-weight: 650;
+  font-size: 13px;
+  font-weight: 500;
   color: var(--ink-secondary);
 }
 
@@ -175,32 +160,29 @@
 .spin-hero-input::-webkit-outer-spin-button,
 .spin-hero-input::-webkit-inner-spin-button,
 .spin-mini-input::-webkit-outer-spin-button,
-.spin-mini-input::-webkit-inner-spin-button,
-.spin-cell-ctrl input::-webkit-outer-spin-button,
-.spin-cell-ctrl input::-webkit-inner-spin-button {
+.spin-mini-input::-webkit-inner-spin-button {
   -webkit-appearance: none;
   margin: 0;
 }
 
 .spin-hero-input,
-.spin-mini-input,
-.spin-cell-ctrl input {
+.spin-workspace input.spin-mini-input[type="number"] {
   -moz-appearance: textfield;
 }
 
-.spin-hero-input {
-  width: 5.8rem;
-  min-height: 2rem;
-  padding: 0.14rem 0.45rem;
-  font-family: "Segoe UI", Consolas, monospace;
-  font-size: 1.24rem;
-  font-weight: 650;
+.spin-workspace input.spin-hero-input[type="number"] {
+  width: 88px;
+  min-height: 32px;
+  padding: 2px 8px;
+  font-family: Consolas, monospace;
+  font-size: 22px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   text-align: right;
   color: var(--ink);
-  background: var(--page);
+  background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: 4px;
 }
 
 .spin-hero-input:focus {
@@ -216,12 +198,12 @@
   cursor: default;
 }
 
-.spin-mini-input {
+.spin-workspace input.spin-mini-input[type="number"] {
   width: 3.9rem;
   min-height: 1.65rem;
   padding: 0.08rem 0.32rem;
   font-family: "Segoe UI", Consolas, monospace;
-  font-size: 0.84rem;
+  font-size: 13px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   text-align: right;
@@ -232,7 +214,7 @@
 }
 
 .spin-unit {
-  font-size: 0.78rem;
+  font-size: 12px;
   color: var(--muted);
   min-width: 1.25rem;
 }
@@ -245,13 +227,13 @@
 }
 
 .spin-chip-btn {
-  min-height: 1.6rem;
-  padding: 0.1rem 0.46rem;
-  font-size: 0.74rem;
+  min-height: 24px;
+  padding: 2px 8px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
-  background: var(--page);
-  border: 1px solid var(--line);
-  border-radius: 5px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
   color: var(--ink-secondary);
 }
 
@@ -262,10 +244,10 @@
 }
 
 .spin-chip-btn.is-active {
-  background: color-mix(in srgb, var(--accent) 11%, var(--surface));
-  border-color: var(--accent);
-  color: var(--accent-ink);
-  font-weight: 600;
+  background: var(--subtle);
+  border-color: var(--line);
+  color: var(--ink);
+  font-weight: 500;
 }
 
 /* 自定义滑条：细腻轨道与指柄 */
@@ -288,19 +270,16 @@
 .spin-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 14px;
-  height: 14px;
-  margin-top: -5px;
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
   border-radius: 50%;
-  background: var(--primary);
+  background: var(--ink-secondary);
   border: 2px solid var(--surface);
-  box-shadow: 0 1px 3px rgba(20, 20, 19, 0.24);
-  transition: transform 100ms ease, background 120ms ease;
 }
 
 .spin-slider:hover:not(:disabled)::-webkit-slider-thumb {
-  transform: scale(1.1);
-  background: var(--primary-hover);
+  background: var(--primary);
 }
 
 .spin-slider::-moz-range-track {
@@ -326,7 +305,7 @@
 .spin-slider-scale {
   display: flex;
   justify-content: space-between;
-  font-size: 0.7rem;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--muted);
   margin-top: 0.1rem;
@@ -338,24 +317,24 @@
   justify-content: space-between;
   gap: 0.4rem;
   flex-wrap: wrap;
-  font-size: 0.73rem;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--muted);
   margin-top: 0.08rem;
 }
 
 .spin-compact-seg button {
-  min-height: 1.56rem;
-  padding: 0.08rem 0.44rem;
-  font-size: 0.74rem;
+  min-height: 24px;
+  padding: 2px 8px;
+  font-size: 12px;
 }
 
 .spin-dir-btn,
 .spin-step-btn {
   min-height: 1.75rem;
   padding: 0.12rem 0.48rem;
-  font-size: 0.75rem;
-  font-weight: 550;
+  font-size: 12px;
+  font-weight: 500;
 }
 
 .spin-duration-bar {
@@ -369,7 +348,7 @@
 }
 
 .spin-duration-chip {
-  font-size: 0.72rem;
+  font-size: 12px;
   color: var(--amber);
   font-variant-numeric: tabular-nums;
 }
@@ -397,13 +376,13 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 0.35rem;
-  font-size: 0.71rem;
+  font-size: 12px;
   color: var(--muted);
 }
 
 .spin-meter-head strong {
   font-family: Consolas, monospace;
-  font-size: 0.72rem;
+  font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--ink-secondary);
@@ -423,7 +402,7 @@
   max-width: 100%;
   border-radius: 999px;
   background: var(--accent);
-  transition: width 150ms linear, background-color 150ms ease;
+  transition: background-color 120ms ease;
 }
 
 .spin-meter-fill.is-aux {
@@ -448,13 +427,13 @@
   pointer-events: none;
 }
 
-/* 参数账本区（发丝格线 + 扁平微调步进器 + 量级底条） */
+/* 参数按职责分组，数值框负责输入与步进，组内用对齐和留白区分字段。 */
 .spin-params-zone {
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 0.48rem;
-  padding: 0.68rem 0.95rem 0.72rem;
+  gap: 8px;
+  padding: 8px 16px;
 }
 
 .spin-zone-head {
@@ -469,7 +448,7 @@
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
-  font-size: 0.72rem;
+  font-size: 12px;
   color: var(--muted);
 }
 
@@ -505,53 +484,35 @@
 .spin-zone-actions button {
   min-height: 1.62rem;
   padding: 0.1rem 0.52rem;
-  font-size: 0.75rem;
+  font-size: 12px;
 }
 
 .spin-ledger {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 1px;
-  background: var(--line-soft);
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  overflow: hidden;
+  gap: 8px;
+  background: transparent;
 }
 
 .spin-cell {
   position: relative;
-  background: var(--surface);
-  padding: 0.34rem 0.5rem 0.38rem;
+  padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.14rem;
+  gap: 2px;
   min-width: 0;
-  transition: background 120ms ease;
 }
 
 .spin-cell:hover:not(.is-readonly) {
-  background: color-mix(in srgb, var(--page) 75%, var(--surface));
+  background: transparent;
 }
 
 .spin-cell:focus-within:not(.is-readonly) {
-  background: color-mix(in srgb, var(--accent) 5%, var(--surface));
-  box-shadow: inset 0 -2px 0 var(--accent);
+  background: transparent;
 }
 
 .spin-cell.is-readonly {
   background: color-mix(in srgb, var(--page) 86%, var(--surface));
-}
-
-.spin-cell[data-row-group="pid"] {
-  box-shadow: inset 2px 0 0 color-mix(in srgb, #3B6284 42%, transparent);
-}
-
-.spin-cell[data-row-group="traj"] {
-  box-shadow: inset 2px 0 0 color-mix(in srgb, #3E5632 42%, transparent);
-}
-
-.spin-cell[data-row-group="lim"] {
-  box-shadow: inset 2px 0 0 color-mix(in srgb, #D97757 42%, transparent);
 }
 
 .spin-cell-head {
@@ -563,103 +524,57 @@
 
 .spin-cell-head label,
 .spin-cell-head > span {
-  font-size: 0.7rem;
-  color: var(--muted);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ink-secondary);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .spin-cell-ctrl {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 0.2rem;
+  gap: 4px;
+  min-height: 28px;
+  border-bottom: 1px solid var(--line);
 }
 
-.spin-cell-ctrl input {
+.spin-workspace .spin-cell-ctrl input[type="number"] {
+  flex: 1 1 0;
   width: 100%;
   min-width: 0;
-  min-height: 1.32rem;
+  min-height: 28px;
   border: 0;
-  padding: 0;
+  padding: 2px 0;
   background: transparent;
-  font-family: "Segoe UI", Consolas, monospace;
-  font-size: 0.88rem;
-  font-weight: 600;
+  font-family: Consolas, monospace;
+  font-size: 14px;
+  font-weight: 400;
   font-variant-numeric: tabular-nums;
+  text-align: right;
   color: var(--ink);
 }
 
-.spin-cell-ctrl input:focus {
+.spin-workspace .spin-cell-ctrl input[type="number"]:focus {
   outline: none;
-  color: var(--accent-ink);
+  color: var(--ink);
 }
 
-.spin-cell-ctrl input:disabled {
+.spin-workspace .spin-cell-ctrl input[type="number"]:disabled {
   color: var(--muted);
   cursor: default;
 }
 
 .spin-cell-ctrl small {
   flex: none;
-  font-size: 0.67rem;
+  font-size: 11px;
+  line-height: 16px;
   color: var(--muted);
-}
-
-.spin-nudge-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.14rem;
-  opacity: 0.36;
-  transition: opacity 120ms ease;
-}
-
-.spin-cell:hover .spin-nudge-group,
-.spin-cell:focus-within .spin-nudge-group {
-  opacity: 1;
-}
-
-.spin-nudge-btn {
-  width: 1.12rem;
-  height: 1.12rem;
-  min-height: 0;
-  padding: 0;
-  font-size: 0.74rem;
-  line-height: 1;
-  border-radius: 3px;
-  border: 1px solid var(--line);
-  background: var(--page);
-  color: var(--ink-secondary);
-}
-
-.spin-nudge-btn:hover:not(:disabled) {
-  background: var(--hover);
-  border-color: var(--line-strong);
-  color: var(--ink);
-}
-
-.spin-cell-bar {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 2px;
-  background: transparent;
-  pointer-events: none;
-}
-
-.spin-cell-bar > i {
-  display: block;
-  height: 100%;
-  width: 0%;
-  background: color-mix(in srgb, var(--accent) 42%, transparent);
-  transition: width 120ms ease;
+  white-space: nowrap;
 }
 
 .spin-cell.is-readonly strong {
   font-family: "Segoe UI", Consolas, monospace;
-  font-size: 0.84rem;
+  font-size: 13px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--ink-secondary);
@@ -676,7 +591,7 @@
 .spin-ff-btn {
   min-height: 1.35rem;
   padding: 0.06rem 0.16rem;
-  font-size: 0.69rem;
+  font-size: 12px;
   font-weight: 500;
   border-radius: 4px;
   border: 1px solid var(--line);
@@ -688,7 +603,7 @@
   background: color-mix(in srgb, var(--accent) 13%, var(--surface));
   border-color: var(--accent);
   color: var(--accent-ink);
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .spin-bench-line {
@@ -696,7 +611,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
-  font-size: 0.74rem;
+  font-size: 12px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
@@ -712,26 +627,29 @@
   flex: none;
   min-height: 1.55rem;
   padding: 0.06rem 0.4rem;
-  font-size: 0.74rem;
+  font-size: 12px;
   color: var(--accent-ink);
 }
 
 /* 底部动作栏 */
 .spin-dock {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
   flex: none;
-  background: color-mix(in srgb, var(--subtle) 48%, var(--surface));
+  background: var(--surface);
   border-top: 1px solid var(--line);
-  padding: 0.62rem 0.95rem 0.68rem;
+  padding: 8px 16px;
   display: flex;
   flex-direction: column;
-  gap: 0.45rem;
+  gap: 8px;
 }
 
 .spin-confirm {
   display: flex;
   align-items: center;
   gap: 0.45rem;
-  font-size: 0.82rem;
+  font-size: 13px;
   font-weight: 500;
   color: var(--ink-secondary);
   cursor: pointer;
@@ -752,9 +670,9 @@
 }
 
 .spin-actions button {
-  min-height: 2.15rem;
-  padding: 0.3rem 1rem;
-  font-size: 0.86rem;
+  min-height: 32px;
+  padding: 4px 16px;
+  font-size: 13px;
 }
 
 /* ── 右栏：暖纸画布 + 三轨实时示波台 ──────────────────────────────────────── */
@@ -763,7 +681,7 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.62rem;
+  gap: 12px;
   overflow: hidden;
 }
 
@@ -781,7 +699,7 @@
 
 .spin-metric {
   min-width: 0;
-  padding: 0.42rem 0.6rem;
+  padding: 8px 12px;
 }
 
 .spin-metric + .spin-metric {
@@ -792,48 +710,23 @@
   display: flex;
   align-items: center;
   gap: 0.32rem;
-  font-size: 0.72rem;
+  font-size: 12px;
   color: var(--muted);
   margin-bottom: 0.1rem;
 }
 
-.spin-metric-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex: none;
-  background: var(--quiet);
-}
-
-.spin-metric-dot.is-iq {
-  background: var(--accent);
-}
-
-.spin-metric-dot.is-speed {
-  background: var(--green-ink);
-}
-
-.spin-metric-dot.is-pos {
-  background: #3B6284;
-}
-
 .spin-metric-val {
-  font-family: "Segoe UI", Consolas, monospace;
-  font-size: 1.02rem;
-  font-weight: 700;
+  font-family: Consolas, monospace;
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   color: var(--ink);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .spin-metric-val.is-accent {
   color: var(--accent-ink);
-}
-
-.spin-metric-val.is-green {
-  color: var(--green-ink);
 }
 
 .spin-metric-val.is-warn {
@@ -845,8 +738,9 @@
 }
 
 .spin-metric-sub {
-  margin-top: 0.06rem;
-  font-size: 0.69rem;
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 16px;
   font-variant-numeric: tabular-nums;
   color: var(--muted);
   white-space: nowrap;
@@ -883,8 +777,8 @@
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
-  font-size: 0.79rem;
-  font-weight: 650;
+  font-size: 13px;
+  font-weight: 600;
   color: var(--ink-secondary);
 }
 
@@ -896,13 +790,12 @@
 }
 
 .spin-live-dot.is-running {
-  background: var(--green);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 24%, transparent);
+  background: var(--green-ink);
 }
 
 .spin-scope-sample {
-  font-size: 0.71rem;
-  font-weight: 450;
+  font-size: 12px;
+  font-weight: 400;
   color: var(--muted);
 }
 
@@ -910,7 +803,7 @@
   display: inline-flex;
   align-items: center;
   gap: 0.65rem;
-  font-size: 0.71rem;
+  font-size: 12px;
   color: var(--ink-secondary);
   flex-wrap: wrap;
 }
@@ -955,7 +848,7 @@
 .spin-track {
   min-height: 0;
   display: grid;
-  grid-template-columns: 3.45rem minmax(0, 1fr);
+  grid-template-columns: 72px minmax(0, 1fr);
   border-bottom: 1px solid var(--line-soft);
 }
 
@@ -964,25 +857,26 @@
 }
 
 .spin-track-axis {
-  background: color-mix(in srgb, var(--page) 74%, var(--surface));
+  background: var(--surface);
   border-right: 1px solid var(--line-soft);
-  padding: 0.16rem 0.36rem;
+  padding: 8px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   text-align: right;
   font-family: Consolas, monospace;
-  font-size: 0.65rem;
+  font-size: 11px;
+  line-height: 16px;
   font-variant-numeric: tabular-nums;
   color: var(--muted);
 }
 
 .spin-track-axis.is-speed {
-  color: var(--green-ink);
+  color: var(--muted);
 }
 
 .spin-track-axis.is-pos {
-  color: #3B6284;
+  color: var(--muted);
 }
 
 .spin-track-canvas {
@@ -994,28 +888,26 @@
 
 .spin-track-tag {
   position: absolute;
-  top: 0.16rem;
-  left: 0.38rem;
-  font-size: 0.67rem;
-  font-weight: 550;
-  color: var(--muted);
-  background: color-mix(in srgb, var(--surface) 88%, transparent);
-  padding: 0 0.24rem;
-  border-radius: 3px;
+  top: 8px;
+  left: 8px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--ink-secondary);
+  background: var(--surface);
+  padding: 0 4px;
   pointer-events: none;
 }
 
 .spin-track-readout {
   position: absolute;
-  top: 0.16rem;
-  right: 0.45rem;
+  top: 8px;
+  right: 8px;
   font-family: Consolas, monospace;
-  font-size: 0.71rem;
-  font-weight: 650;
+  font-size: 12px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
-  background: color-mix(in srgb, var(--surface) 88%, transparent);
-  padding: 0 0.28rem;
-  border-radius: 3px;
+  background: var(--surface);
+  padding: 0 4px;
   pointer-events: none;
 }
 
@@ -1049,10 +941,6 @@
   vector-effect: non-scaling-stroke;
 }
 
-.spin-area-iq {
-  fill: rgba(217, 119, 87, 0.11);
-}
-
 .spin-line-iq {
   fill: none;
   stroke: #D97757;
@@ -1068,14 +956,6 @@
   stroke-width: 1.4;
   stroke-dasharray: 5 4;
   vector-effect: non-scaling-stroke;
-}
-
-.spin-line-ref.is-open {
-  stroke: var(--amber);
-}
-
-.spin-area-speed {
-  fill: rgba(62, 86, 50, 0.1);
 }
 
 .spin-line-speed {
@@ -1094,10 +974,6 @@
   stroke-dasharray: 5 4;
   opacity: 0.65;
   vector-effect: non-scaling-stroke;
-}
-
-.spin-area-pos {
-  fill: rgba(59, 98, 132, 0.1);
 }
 
 .spin-line-pos {
@@ -1129,11 +1005,11 @@
 }
 
 .spin-x-axis {
-  padding-left: 3.1rem;
+  padding-left: 64px;
   display: flex;
   justify-content: space-between;
   font-family: Consolas, monospace;
-  font-size: 0.66rem;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
   color: var(--muted);
 }
@@ -1150,17 +1026,12 @@
   width: 0%;
   border-radius: 999px;
   background: var(--primary);
-  transition: width 160ms linear;
+  transition: background-color 120ms ease;
 }
 
 .spin-progress-fill.is-continuous {
   width: 100%;
-  background: repeating-linear-gradient(
-    90deg,
-    var(--primary) 0 24%,
-    color-mix(in srgb, var(--primary) 35%, transparent) 24% 40%
-  );
-  opacity: 0.85;
+  background: var(--primary);
 }
 
 .spin-progress-meta {
@@ -1168,7 +1039,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
-  font-size: 0.71rem;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--muted);
 }
@@ -1180,7 +1051,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
-  font-size: 0.74rem;
+  font-size: 12px;
   color: var(--muted);
 }
 
@@ -1194,7 +1065,7 @@
 }
 
 .spin-meta-items span strong {
-  font-weight: 550;
+  font-weight: 500;
   color: var(--ink-secondary);
   margin-left: 0.24rem;
 }
@@ -1203,7 +1074,7 @@
   flex: none;
   min-height: 1.6rem;
   padding: 0.1rem 0.5rem;
-  font-size: 0.73rem;
+  font-size: 12px;
 }
 
 /* ── 弹窗：台架参数 & 模拟工况 ────────────────────────────────────────────── */
@@ -1227,14 +1098,14 @@
 
 #spin-sim-dialog .gh-dialog-head h3,
 #spin-bench-dialog .gh-dialog-head h3 {
-  font-size: 0.96rem;
+  font-size: 13px;
 }
 
 #spin-sim-dialog .gh-dialog-head button,
 #spin-bench-dialog .gh-dialog-head button {
   width: auto;
   padding: 0.16rem 0.52rem;
-  font-size: 0.8rem;
+  font-size: 13px;
 }
 
 #spin-sim-dialog::backdrop,
@@ -1251,7 +1122,7 @@
 
 .spin-dialog-note {
   margin: 0;
-  font-size: 0.78rem;
+  font-size: 12px;
   color: var(--muted);
 }
 
@@ -1265,7 +1136,7 @@
   justify-content: flex-start;
   text-align: left;
   padding: 0.46rem 0.58rem;
-  font-size: 0.78rem;
+  font-size: 12px;
 }
 
 .spin-sim-grid button.is-active {
@@ -1284,11 +1155,60 @@
   border-top: 1px solid var(--line-soft);
 }
 
+
+.spin-param-groups {
+  display: grid;
+  gap: 8px;
+}
+.spin-param-group {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+}
+.spin-param-group h4 {
+  margin: 0;
+  padding-top: 4px;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.spin-ledger.has-four {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.spin-cell-ctrl:focus-within {
+  border-bottom-color: var(--primary);
+  box-shadow: 0 1px 0 var(--primary);
+}
+.spin-cell input:focus-visible {
+  outline: 1px solid var(--primary);
+  outline-offset: 1px;
+}
+.spin-mode-bar .segmented .active {
+  background: var(--selected);
+  color: var(--ink);
+  font-weight: 600;
+}
+.spin-duration-bar .segmented {
+  background: transparent;
+  border-color: transparent;
+}
+.spin-duration-bar .segmented .active {
+  background: var(--subtle);
+  color: var(--ink);
+  box-shadow: none;
+}
 /* ── 响应式回退（窄窗格 & 小屏幕） ────────────────────────────────────────── */
 
 .workbench-frame[data-ratio="narrow"] .spin-shell {
+  flex: none;
   grid-template-columns: 1fr;
   gap: 0.75rem;
+}
+
+.workbench-frame[data-ratio="narrow"] .spin-workspace {
+  flex: none;
 }
 
 .workbench-frame[data-ratio="narrow"] .spin-pane-ctrl {
@@ -1301,10 +1221,13 @@
 }
 
 .workbench-frame[data-ratio="narrow"] .spin-scope {
-  min-height: 17.5rem;
+  min-height: 420px;
 }
 
 @media (max-width: 920px) {
+  .spin-workspace, .spin-shell {
+  flex: none;
+}
   .spin-shell {
     grid-template-columns: 1fr;
     gap: 0.75rem;
@@ -1320,7 +1243,7 @@
   }
 
   .spin-scope {
-    min-height: 17.5rem;
+    min-height: 420px;
   }
 }
 
@@ -1343,7 +1266,8 @@
     border-top: 1px solid var(--line-soft);
   }
 
-  .spin-ledger {
+  .spin-ledger,
+  .spin-ledger.has-four {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
