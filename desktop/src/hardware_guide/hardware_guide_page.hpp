@@ -9,6 +9,7 @@
 #include "hardware_guide/guide_workflow.hpp"
 
 class AppearanceTheme;
+class GuideSpinPanel;
 
 class HardwareGuidePage : public QScrollArea {
   Q_OBJECT
@@ -62,6 +63,10 @@ class HardwareGuidePage : public QScrollArea {
   /** 主窗口提供串口仲裁结果；来源不同禁止执行和只读核对。 */
   void setConnection(bool available, bool simulation);
   void setBusy(bool busy);
+  /** 标记「电机试转」占用设备连接期间锁定其他页签与单项任务操作。 */
+  void setSpinBusy(bool active);
+  /** 返回嵌入式「电机试转」面板实例（资源加载失败时为空指针）。 */
+  GuideSpinPanel* spinPanel() const;
   /** 打开会话和台架工况设置；当前运行期间不允许替换会话。 */
   void openSessionSettings();
   void updateProgress(const QJsonObject& progress);
@@ -90,6 +95,8 @@ class HardwareGuidePage : public QScrollArea {
   void saveVerificationRequested(const guide::SaveVerificationRequest& request);
   void cancelRequested();
   void waveRequested(const QString& baseline, const QString& candidate);
+  /** 用户切换到「电机试转」子页时发出，供宿主按需触发只读参数同步。 */
+  void spinSectionEntered();
 
  protected:
   void resizeEvent(QResizeEvent* event) override;

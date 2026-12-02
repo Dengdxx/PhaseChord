@@ -1158,6 +1158,151 @@ void TestReadyPwmBeforeMotorMeasurements() {
         "original PWM request accepts the same healthy prerequisites");
 }
 
+void TestOpenLoopMode() {
+  // 开环允许未完成
+  // R/L、换相、极对数或编码器失效/无磁铁时启动，仅要求基本保护参数与 A/B
+  // 电流有效。
+  auto config = MotorConfig();
+  config.phase_resistance_ohm = 0.0f;
+  config.phase_inductance_h = 0.0f;
+  config.pole_pairs = 0;
+  config.commutation_calibrated = 0;
+  config.current_limit_a = 0.0f;
+  config.torque_constant_nm_per_a = 0.0f;
+  config.position_kp = 0.0f;
+  config.velocity_limit_turns_s = 10.0f;
+  config.command_timeout_ms = 5;
+
+  AxisConfig bad_vbus = config;
+  bad_vbus.bus_voltage_v = 0.0f;
+  AxisFixture vbus_f(bad_vbus);
+  AxisRequest ol_start{AxisRequestKind::kStartOpenLoop};
+  Check(std::strcmp(vbus_f.axis.ReadyBlocker(ol_start, vbus_f.sample),
+                    "bus_voltage") == 0 &&
+            !vbus_f.axis.Request(ol_start, vbus_f.sample),
+        "open loop requires positive bus voltage");
+
+  AxisConfig bad_trip = config;
+  bad_trip.trip_current_a = 0.0f;
+  AxisFixture trip_f(bad_trip);
+  Check(std::strcmp(trip_f.axis.ReadyBlocker(ol_start, trip_f.sample),
+                    "trip_current") == 0 &&
+            !trip_f.axis.Request(ol_start, trip_f.sample),
+        "open loop requires positive overcurrent trip threshold");
+
+  AxisConfig soft_cfg = config;
+  soft_cfg.soft_min_turns = -1.0f;
+  soft_cfg.soft_max_turns = 1.0f;
+  AxisFixture soft_f(soft_cfg);
+  Check(std::strcmp(soft_f.axis.ReadyBlocker(ol_start, soft_f.sample),
+                    "soft_travel") == 0 &&
+            !soft_f.axis.Request(ol_start, soft_f.sample),
+        "open loop rejects startup when soft travel limits are enabled");
+
+  AxisFixture f(config);
+  f.sample.encoder_valid = false;
+  Check(!f.axis.ReadyBlocker(ol_start, f.sample),
+        "open loop permits uncalibrated motor without valid encoder");
+  Check(f.Request(AxisRequestKind::kStartOpenLoop, 0.0f, true),
+        "start remote open loop without encoder");
+  Check(f.axis.status().state == AxisState::kOpenLoop &&
+            !std::strcmp(AxisStateName(f.axis.status().state), "open_loop"),
+        "axis reports open_loop state");
+  f.Enable();
+  Near(f.axis.status().current.vq_v, 0.0f, 1e-6f,
+       "open loop starts at neutral 0 V vector");
+
+  const float max_v =
+      (1.0f - 2.0f * config.min_duty) * config.bus_voltage_v * 0.5773502692f;
+  AxisRequest bad_target{AxisRequestKind::kOpenLoopTarget};
+  bad_target.value = -0.1f;
+  bad_target.elec_hz = 10.0f;
+  Check(!f.axis.Request(bad_target, f.sample),
+        "open loop rejects negative voltage amplitude");
+  bad_target.value = max_v + 0.05f;
+  Check(!f.axis.Request(bad_target, f.sample),
+        "open loop rejects voltage above modulation headroom");
+  bad_target.value = 1.5f;
+  bad_target.elec_hz = 1001.0f;
+  Check(!f.axis.Request(bad_target, f.sample),
+        "open loop rejects electrical frequency above 1000 Hz");
+
+  AxisRequest target{AxisRequestKind::kOpenLoopTarget};
+  target.value = 3.0f;
+  target.elec_hz = 50.0f;
+  Check(f.axis.Request(target, f.sample),
+        "open loop accepts valid voltage and electrical frequency");
+  float prev_da = 0.5f;
+  bool rotated = false;
+  for (unsigned i = 0; i < 40; ++i) {
+    const auto out = f.Step();
+    Check(out.commit && !out.disable,
+          "open loop commits PWM without valid encoder");
+    if (i > 0 && std::abs(out.duty_a - prev_da) > 1e-3f) {
+      rotated = true;
+    }
+    prev_da = out.duty_a;
+  }
+  Check(rotated && f.axis.status().current.valid,
+        "open loop rotates voltage vector across PWM cycles");
+  Near(f.axis.status().current.vq_v, 3.0f, 1e-5f,
+       "open loop publishes requested q-axis voltage");
+
+  // 有编码器且超速时开环同样执行超速保护；无编码器且过流时触发过流保护。
+  f.SetCurrent(2.6f, 2.5f);
+  Check(Off(f.Step()) && f.axis.status().state == AxisState::kFault &&
+            f.axis.status().fault == AxisFault::kOvercurrent,
+        "open loop preserves overcurrent protection");
+  f.sample.pwm_enabled = false;
+  f.SetCurrent(0.0f, 0.0f);
+  Check(f.Request(AxisRequestKind::kClear) && f.axis.idle(),
+        "open loop clears non-encoder fault without encoder_valid");
+
+  // 远程看门狗超时保护同样约束开环运行。
+  Check(f.Request(AxisRequestKind::kStartOpenLoop, 0.0f, true),
+        "restart remote open loop for watchdog check");
+  f.Enable();
+  Check(f.axis.Request(target, f.sample), "set open loop target");
+  f.Run(99);
+  Check(Off(f.Step()) && f.axis.status().state == AxisState::kFault &&
+            f.axis.status().fault == AxisFault::kCommandTimeout &&
+            !f.axis.Request(target, f.sample),
+        "open loop trips on command watchdog timeout and blocks target writes");
+  f.sample.pwm_enabled = false;
+  Check(f.Request(AxisRequestKind::kClear) && f.axis.idle(),
+        "clear watchdog fault without encoder");
+
+  // 编码器有效时超速保护仍对开环生效。
+  auto enc_cfg = config;
+  enc_cfg.pll_filter_hz = 400.0f;
+  AxisFixture enc_f(enc_cfg);
+  Check(enc_f.Request(AxisRequestKind::kStartOpenLoop, 0.0f, true),
+        "start open loop with valid encoder");
+  enc_f.Enable();
+  Check(enc_f.axis.Request(target, enc_f.sample),
+        "set open loop target with valid encoder");
+  for (unsigned i = 0; i < 60 && !enc_f.axis.idle() &&
+                       enc_f.axis.status().state != AxisState::kFault;
+       ++i) {
+    enc_f.sample.encoder_raw = static_cast<uint16_t>(
+        (enc_f.sample.encoder_raw + kCounts / 200) % kCounts);
+    enc_f.Step();
+  }
+  Check(
+      Off(enc_f.Step()) && enc_f.axis.status().state == AxisState::kFault &&
+          enc_f.axis.status().fault == AxisFault::kOverspeed,
+      "open loop triggers overspeed fault when encoder velocity exceeds limit");
+
+  // stop 直接关桥回空闲；非 kOpenLoop 状态拒绝 kOpenLoopTarget。
+  Check(f.Request(AxisRequestKind::kStartOpenLoop, 0.0f, true),
+        "restart open loop for stop check");
+  f.Enable();
+  Check(f.Request(AxisRequestKind::kStop) && f.axis.idle() && Off(f.Step()),
+        "stop in open loop immediately returns to idle and disables PWM");
+  Check(!f.axis.Request(target, f.sample),
+        "open loop target rejected outside kOpenLoop");
+}
+
 }  // namespace
 
 int main() {
@@ -1188,4 +1333,5 @@ int main() {
   TestEncoderCalibration();
   TestReadyDiagnosis();
   TestReadyPwmBeforeMotorMeasurements();
+  TestOpenLoopMode();
 }

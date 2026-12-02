@@ -41,12 +41,39 @@ int main(void) {
   assert(Command_Parse("telemetry").kind == COMMAND_INVALID);
   assert(Command_Parse("telemetry pause").kind == COMMAND_INVALID);
   assert(Command_Parse("telemetry on extra").kind == COMMAND_INVALID);
+  assert(Command_Parse("start open_loop").kind == COMMAND_START);
+  assert(strcmp(Command_Parse("ready open_loop").name, "open_loop") == 0);
+  const Command ol = Command_Parse("open_loop 1.5 -42.0");
+  assert(ol.kind == COMMAND_OPEN_LOOP && fabsf(ol.values[0] - 1.5f) < 1e-6f &&
+         fabsf(ol.values[1] + 42.0f) < 1e-6f);
+  const Command ol_zero = Command_Parse("open_loop 0 0");
+  assert(ol_zero.kind == COMMAND_OPEN_LOOP && ol_zero.values[0] == 0.0f &&
+         ol_zero.values[1] == 0.0f);
   Command c = Command_Parse("gain c -0.0081");
   assert(c.phase == 2 && fabsf(c.gain_a_per_count + 0.0081f) < 1e-8f);
   /* 非法类别：未知/空命令、缺参、多参、非法相序、零/非有限/溢出数值和尾随字符。 */
-  const char *invalid[] = {"", "start", "ready", "ready current extra", "zero extra", "gain", "gain a",
-    "gain d 1", "gain a 0", "gain a nan", "gain b inf", "gain a 1e40",
-    "gain a 1 x", "gain aa 1", "gain a 0.1x", "gain a 1e-99"};
+  const char* invalid[] = {"",
+                           "start",
+                           "ready",
+                           "ready current extra",
+                           "zero extra",
+                           "gain",
+                           "gain a",
+                           "gain d 1",
+                           "gain a 0",
+                           "gain a nan",
+                           "gain b inf",
+                           "gain a 1e40",
+                           "gain a 1 x",
+                           "gain aa 1",
+                           "gain a 0.1x",
+                           "gain a 1e-99",
+                           "open_loop",
+                           "open_loop 1.5",
+                           "open_loop 1.5 10 20",
+                           "open_loop nan 10",
+                           "open_loop 1.5 inf",
+                           "open_loop 1.5 10x"};
   for (unsigned i = 0; i < sizeof(invalid)/sizeof(invalid[0]); ++i) {
     assert(Command_Parse(invalid[i]).kind == COMMAND_INVALID);
   }

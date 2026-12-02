@@ -30,20 +30,51 @@ const QStringList trials{"identify",      "zero-noise",    "handturn",
                          "compensation",  "can-load",      "can-watchdog",
                          "rate-step",     "parameters",    "save",
                          "recover"};
-const QStringList guiKeys{"bus_voltage_v",
-                          "current_limit_a",
-                          "trip_current_a",
-                          "pole_pairs",
-                          "calibration_voltage_v",
-                          "calibration_current_a",
-                          "calibration_resistance_target_a",
-                          "calibration_resistance_max_beta_ratio",
-                          "calibration_settle_s",
-                          "calibration_speed_turns_s",
-                          "torque_constant_nm_per_a",
-                          "torque_limit_nm",
-                          "velocity_limit_turns_s",
-                          "position_kp"};
+// 向导常规参数/位置试验仍要求的 14 项基础读回键。
+const QStringList requiredReadbackKeys{"bus_voltage_v",
+                                       "current_limit_a",
+                                       "trip_current_a",
+                                       "pole_pairs",
+                                       "calibration_voltage_v",
+                                       "calibration_current_a",
+                                       "calibration_resistance_target_a",
+                                       "calibration_resistance_max_beta_ratio",
+                                       "calibration_settle_s",
+                                       "calibration_speed_turns_s",
+                                       "torque_constant_nm_per_a",
+                                       "torque_limit_nm",
+                                       "velocity_limit_turns_s",
+                                       "position_kp"};
+// GUI 允许写入 RAM 的 26 个调参键：台架/标定 10 键 + 电流环 7 键 + 位置外环 9
+// 键。 载波频率、ADC/死区底层时序与内部标定表等高风险项仍保留给 CLI。
+const QStringList guiWritableParamKeys{
+    "bus_voltage_v",
+    "current_limit_a",
+    "trip_current_a",
+    "pole_pairs",
+    "calibration_voltage_v",
+    "calibration_current_a",
+    "calibration_resistance_target_a",
+    "calibration_resistance_max_beta_ratio",
+    "calibration_settle_s",
+    "calibration_speed_turns_s",
+    "current_bandwidth_hz",
+    "iq_slew_a_s",
+    "deadtime_comp_v",
+    "deadtime_blend_a",
+    "resistance_feedforward_enabled",
+    "inductance_feedforward_enabled",
+    "back_emf_feedforward_enabled",
+    "torque_constant_nm_per_a",
+    "torque_limit_nm",
+    "velocity_limit_turns_s",
+    "position_kp",
+    "position_ki",
+    "position_kd",
+    "position_integral_limit_nm",
+    "trajectory_velocity_turns_s",
+    "trajectory_accel_turns_s2",
+};
 
 bool validUid(const QString& uid) {
   static const QRegularExpression pattern("^[0-9a-f]{24}$");
@@ -152,7 +183,7 @@ void validate(const ExecutionRequest& request, bool simulation) {
   for (auto it = values.begin(); it != values.end(); ++it) {
     if (!keyPattern.match(it.key()).hasMatch() ||
         (request.origin == ExecutionOrigin::Gui &&
-         !guiKeys.contains(it.key()))) {
+         !guiAllowsParameter(it.key()))) {
       bench::fail("此参数不在当前入口的 RAM 写入权限内：" + it.key());
     }
     bench::number(it.value(), it.key());
@@ -169,8 +200,9 @@ void validate(const ExecutionRequest& request, bool simulation) {
         QStringList{"position-hold", "position-move", "velocity",
                     "mode-switch",   "torque-ff",     "compensation"}
             .contains(request.trial);
-    const auto requiredKeys =
-        position || !values.isEmpty() ? guiKeys : guiKeys.first(10);
+    const auto requiredKeys = position || !values.isEmpty()
+                                  ? requiredReadbackKeys
+                                  : requiredReadbackKeys.first(10);
     for (const auto& key : requiredKeys) {
       bench::number(request.parameters[key], key);
     }
@@ -585,6 +617,12 @@ bool guiSupportsTrial(const QString& trial) {
          trial != "rate-step";
 }
 
+const QStringList& guiWritableKeys() { return guiWritableParamKeys; }
+
+bool guiAllowsParameter(const QString& key) {
+  return guiWritableParamKeys.contains(key);
+}
+
 ExecutionResult run(const ExecutionRequest& request, Console& console,
                     const std::atomic_bool& cancel, const Progress& progress) {
   ExecutionResult result;
@@ -649,7 +687,7 @@ ExecutionResult run(const ExecutionRequest& request, Console& console,
       for (const auto& key : order) {
         experiment->set(key, bench::number(values[key], key));
       }
-      auto readbackKeys = guiKeys;
+      auto readbackKeys = requiredReadbackKeys;
       readbackKeys.append(values.keys());
       readbackKeys.removeDuplicates();
       for (const auto& key : readbackKeys) {

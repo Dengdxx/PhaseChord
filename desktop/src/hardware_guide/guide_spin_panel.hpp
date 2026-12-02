@@ -1,0 +1,71 @@
+/** @file guide_spin_panel.hpp
+ *  @brief 电机试转工作台面板：三档模式目标控制、停机态 RAM
+ * 调参与三轨同步示波器。
+ */
+
+#pragma once
+
+#include <QJsonObject>
+#include <QWidget>
+#include <memory>
+
+#include "hardware_guide/guide_spin_session.hpp"
+
+class AppearanceTheme;
+
+/** 电机试转页面部件。
+ *
+ *  包含开环/电流/位置外环目标设定、往复激励器、停机态 RAM 参数账本、
+ *  独立断电前确认勾选及急停动作，并复用 WavePlot
+ * 同时显示电流、转速与位置三轨波形。
+ */
+class GuideSpinPanel final : public QWidget {
+  Q_OBJECT
+
+ public:
+  explicit GuideSpinPanel(QWidget* parent = nullptr);
+  ~GuideSpinPanel() override;
+
+  /** 同步工作台配色主题至波形绘图区与语义卡片。 */
+  void setAppearance(const AppearanceTheme& theme);
+  /** 更新宿主连接可用性、模拟状态、他任务占用及未知输出锁止状态。 */
+  void setConnectionState(bool available, bool simulation, bool externalBusy,
+                          bool unknownOutput, const QString& linkLabel = {});
+  /** 注入板卡 info/status/ready
+   * 只读快照，用于判断闭环标定、编码器及远程占用阻塞。 */
+  void setDeviceReadback(const QJsonObject& info, const QJsonObject& status,
+                         const QJsonObject& readiness);
+  /** 将从设备或模拟快照读取到的 RAM 参数同步为已应用基线与编辑草稿。 */
+  void applyLoadedParameters(const QJsonObject& parameters);
+  /** 写后读回成功时更新已应用基线并提示摘要。 */
+  void notifyParametersWritten(const QJsonObject& parameters,
+                               const QString& summary);
+  /** 由控制器或宿主驱动试转运行阶段切换，并按安全规范刷新锁定与勾选状态。 */
+  void setSpinPhase(guide::SpinPhase phase, const QString& detail = {});
+  /** 接收一拍 200 ms 遥测样本并刷新 KPI 读数、裕量仪条及三轨同步波形。 */
+  void appendTelemetry(const guide::SpinTelemetry& sample);
+  /** 显示操作失败或拒绝提示，不改变已锁定故障外的参数基线。 */
+  void showMessage(const QString& message);
+
+  /** 返回当前界面设定的试转目标与已生效参数快照。 */
+  guide::SpinTarget currentTarget() const;
+
+ signals:
+  void startSpinRequested(const guide::SpinTarget& target);
+  void targetUpdated(const guide::SpinTarget& target);
+  void relativeMoveRequested(double turns);
+  void stopSpinRequested();
+  void emergencyStopRequested();
+  void clearFaultRequested();
+  void reprobeRequested();
+  void readParametersRequested();
+  void writeParametersRequested(const QJsonObject& values);
+  void statusDetailsRequested();
+
+ protected:
+  void resizeEvent(QResizeEvent* event) override;
+
+ private:
+  struct Ui;
+  std::unique_ptr<Ui> ui_;
+};

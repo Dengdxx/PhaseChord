@@ -136,4 +136,69 @@ QLabel#waveAlignment, QLabel#waveGestureHint { color: @mutedText@; font-size: 12
 QLabel#waveCursorTimes { color: @waveHeadingText@; font-weight: 600; }
 QTableWidget:focus, QListWidget:focus, QTreeWidget:focus { border: 1px solid @itemFocus@; }
 QComboBox::down-arrow { image: url(@chevronImage@); width: 10px; height: 7px; }
+QFrame#spinControlCard, QFrame#spinKpiBar, QFrame#spinMetaBar {
+    background: @surface@; border: 1px solid @panelLine@; border-radius: 9px; }
+QFrame#spinDivider { background: @rowLine@; border: 0; }
+QFrame#spinParamCell { background: @subtle@; border: 1px solid @panelLine@; border-radius: 6px; }
+QFrame#spinParamReadonly { background: @insetSurface@; border: 1px solid @panelLine@; border-radius: 6px; }
+QFrame#spinParamCell QDoubleSpinBox {
+    background: @surface@; color: @controlText@; border: 1px solid @controlLine@;
+    border-radius: 4px; padding: 1px 5px; min-height: 18px; font-family: Consolas; }
+QFrame#spinParamCell QDoubleSpinBox:focus { border-color: @focus@; }
+QFrame#spinParamCell QLineEdit {
+    background: transparent; border: 0; padding: 0; min-height: 0; }
+QFrame#spinParamCell QDoubleSpinBox::up-button,
+QFrame#spinParamCell QDoubleSpinBox::down-button { width: 0px; height: 0px; border: none; }
+QLabel#spinZoneTitle { color: @headingText@; font-weight: 600; font-size: 13px; }
+QLabel#spinModeTag, QLabel#spinParamsSync {
+    background: @subtle@; color: @mutedText@; border: 1px solid @panelLine@;
+    border-radius: 9px; padding: 2px 8px; font-size: 11px; }
+QLabel#spinParamsSync[dirty="true"] {
+    background: @warningBg@; color: @warningInk@; border-color: @warningBorder@; font-weight: 600; }
+QLabel#spinWarnTag {
+    background: @warningBg@; color: @warningInk@; border: 1px solid @warningBorder@;
+    border-radius: 5px; padding: 1px 6px; font-size: 11px; }
+QLabel#spinSubNote, QLabel#spinScaleNote, QLabel#spinCellLabel, QLabel#spinCellUnit,
+QLabel#spinUnit, QLabel#spinMeterLabel { color: @mutedText@; font-size: 12px; }
+QLabel#spinMeterVal, QLabel#spinCellReadonlyVal {
+    color: @controlText@; font-family: Consolas; font-weight: 600; font-size: 12px; }
+QFrame#spinBanner[tone="info"] { background: @subtle@; border: 0; border-bottom: 1px solid @panelLine@; }
+QFrame#spinBanner[tone="info"] QLabel { color: @controlText@; }
+QFrame#spinBanner[tone="warning"] { background: @warningBg@; border: 0; border-bottom: 1px solid @warningBorder@; }
+QFrame#spinBanner[tone="warning"] QLabel { color: @warningInk@; }
+QFrame#spinBanner[tone="danger"] { background: @dangerBg@; border: 0; border-bottom: 1px solid @dangerBorder@; }
+QFrame#spinBanner[tone="danger"] QLabel { color: @dangerInk@; }
+QPushButton[spinSegment="true"] {
+    background: @subtle@; color: @controlText@; border: 1px solid @controlLine@;
+    border-radius: 6px; padding: 4px 10px; min-height: 22px; font-weight: 600; }
+QPushButton[spinSegment="true"]:checked {
+    background: @selection@; color: @selectionText@; border-color: @controlHoverLine@; }
+QPushButton[spinMiniSeg="true"] {
+    background: @surface@; color: @controlText@; border: 1px solid @controlLine@;
+    border-radius: 5px; padding: 2px 8px; min-height: 18px; font-size: 12px; }
+QPushButton[spinMiniSeg="true"]:checked {
+    background: @selection@; color: @selectionText@; border-color: @controlHoverLine@; font-weight: 600; }
+QPushButton[spinPreset="true"] {
+    background: @subtle@; color: @controlText@; border: 1px solid @controlLine@;
+    border-radius: 5px; padding: 2px 7px; min-height: 18px; font-size: 12px; }
+QPushButton[spinPreset="true"]:hover, QPushButton[spinMiniSeg="true"]:hover {
+    background: @controlHover@; border-color: @controlHoverLine@; }
+QPushButton#spinNudgeBtn {
+    background: @surface@; color: @controlText@; border: 1px solid @controlLine@;
+    border-radius: 4px; padding: 0px; min-height: 0px; font-weight: 600; }
+QPushButton#spinNudgeBtn:hover { background: @controlHover@; border-color: @controlHoverLine@; }
+QPushButton#spinSendMoveBtn, QPushButton#spinOpenBenchBtn, QPushButton#spinDetailsBtn,
+QPushButton#spinBannerAction, QPushButton#spinResetParams, QPushButton#spinApplyParams,
+QPushButton#spinOlDirBtn, QPushButton#spinVelDirBtn {
+    padding: 3px 9px; min-height: 19px; font-size: 12px; }
+QPushButton#spinEstopButton {
+    background: @dangerBg@; color: @dangerInk@; border: 1px solid @dangerBorder@;
+    font-weight: bold; }
+QPushButton#spinEstopButton:hover { background: @dangerBorder@; color: @onPrimary@; }
+QPushButton#spinEstopButton:disabled {
+    background: @disabledSurface@; color: @disabledText@; border-color: @disabledLine@; }
+QProgressBar#spinIqMeter, QProgressBar#spinAuxMeter, QProgressBar#spinProgressBar {
+    background: @insetSurface@; border: 1px solid @panelLine@; border-radius: 3px; }
+QProgressBar#spinIqMeter::chunk, QProgressBar#spinAuxMeter::chunk, QProgressBar#spinProgressBar::chunk {
+    background: @primary@; border-radius: 2px; }
 @customRules@

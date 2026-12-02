@@ -56,6 +56,8 @@ class WavePlot : public QWidget {
   QVector<WaveRangeAxis> rangeAxes();
   /** 并显时缩小分图的最小高度，以便完整显示坐标轴。 */
   void setCompact(bool compact);
+  /** 紧凑模式由父布局分配高度，避免 Qwt 的首选宽高比撑高整个页面。 */
+  bool hasHeightForWidth() const override;
   /** 返回当前可见时间范围（秒）。 */
   std::pair<double, double> visibleTimeRange() const;
   /** 注册手动量程、滚轮或平移改变时间视窗后的通知。传入空函数可取消。 */

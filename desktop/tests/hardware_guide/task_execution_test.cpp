@@ -393,7 +393,35 @@ void permissionsAndAttempt(const QString& root) {
   std::atomic_bool cancel{false};
   const auto rejected = guide::run(request, board, cancel);
   require(!rejected.success && board.calls.isEmpty(),
-          "profile bypassed GUI fourteen-key boundary");
+          "profile bypassed GUI parameter boundary");
+
+  // 验证 GUI 放开后的电流环与位置外环参数均可通过核对并写入 RAM。
+  Board tunedBoard;
+  const bench::Row expandedValues{
+      {"current_bandwidth_hz", 320},
+      {"iq_slew_a_s", 45},
+      {"deadtime_comp_v", .12},
+      {"resistance_feedforward_enabled", 1},
+      {"position_ki", 0.25},
+      {"position_kd", 0.04},
+      {"position_integral_limit_nm", 0.3},
+      {"trajectory_velocity_turns_s", 12},
+      {"trajectory_accel_turns_s2", 30},
+  };
+  for (auto it = expandedValues.begin(); it != expandedValues.end(); ++it) {
+    tunedBoard.parameters[it.key()] = 0;
+  }
+  auto tuned = controlled(root, "gui-expanded-tuning-values", tunedBoard);
+  tuned.trial = "parameters";
+  tuned.options["values"] = expandedValues;
+  const auto expanded = guide::run(tuned, tunedBoard, cancel);
+  require(expanded.success && expanded.stop_confirmed &&
+              !expanded.output_unknown &&
+              guide::guiAllowsParameter("current_bandwidth_hz") &&
+              guide::guiAllowsParameter("position_ki") &&
+              !guide::guiAllowsParameter("pwm_hz"),
+          "expanded GUI tuning keys must pass whitelist and read back cleanly");
+
   request.trial = "rate-step";
   request.directory = QDir(root).filePath("forbidden-rate");
   require(!guide::run(request, board, cancel).success && board.calls.isEmpty(),

@@ -1,0 +1,1341 @@
+/** @file guide_spin_session.cpp
+ *  @brief 实现电机试转的状态控制、75 ms 实机通信调度、离线物理仿真与停机态 RAM
+ * 校验。
+ */
+
+#include "hardware_guide/guide_spin_session.hpp"
+
+#include <QElapsedTimer>
+#include <QFile>
+#include <QJsonDocument>
+#include <QMap>
+#include <QThread>
+#include <QTimer>
+#include <algorithm>
+#include <cmath>
+#include <deque>
+#include <exception>
+#include <optional>
+#include <utility>
+
+#include "cli/cli.hpp"
+#include "hardware_guide/task_execution.hpp"
+
+using namespace Qt::StringLiterals;
+
+namespace guide {
+namespace {
+
+constexpr int kSamplePeriodMs = 200;
+constexpr int kHeartbeatIntervalMs = 75;
+constexpr int kRunCommandTimeoutMs = 250;
+constexpr int kIdleCommandTimeoutMs = 500;
+constexpr int kStopConfirmDeadlineMs = 1500;
+constexpr double kStopRampRateAs = 1.0;
+
+QJsonObject LoadReadyHints() {
+  QFile file(u":/ready-hints.zh.json"_s);
+  if (!file.open(QIODevice::ReadOnly)) return {};
+  return QJsonDocument::fromJson(file.readAll()).object();
+}
+
+QString ReasonMessage(const QString& reason) {
+  static const QJsonObject hints = LoadReadyHints();
+  const auto hint = hints.value(reason).toString();
+  return hint.isEmpty() ? reason : u"%1 · %2"_s.arg(reason, hint);
+}
+
+double ParamOr(const QJsonObject& params, const QString& key, double fallback) {
+  const auto v = params.value(key);
+  return v.isDouble() && std::isfinite(v.toDouble()) ? v.toDouble() : fallback;
+}
+
+double ComputeOpenLoopMaxVoltage(const QJsonObject& params) {
+  const double vbus = std::max(0.0, ParamOr(params, u"bus_voltage_v"_s, 12.0));
+  const double minDuty =
+      std::clamp(ParamOr(params, u"min_duty"_s, 0.15), 0.0001, 0.49);
+  return (1.0 - 2.0 * minDuty) * vbus / std::sqrt(3.0);
+}
+
+double ComputeOpenLoopElecHz(const SpinTarget& target, int signOverride) {
+  const int dir = signOverride * (target.olDir >= 0 ? 1 : -1);
+  if (target.olUseElecHz) {
+    return std::clamp(dir * std::abs(target.olElecHz), -1000.0, 1000.0);
+  }
+  const int pp = std::max(1, static_cast<int>(std::lround(ParamOr(
+                                 target.parameters, u"pole_pairs"_s, 7.0))));
+  return std::clamp(dir * std::abs(target.olSpeedRps) * pp, -1000.0, 1000.0);
+}
+
+bool IsStoppedStatus(const bench::Row& row) {
+  return row.value(u"ok"_s).toBool() &&
+         (row.value(u"state"_s) == u"idle"_s ||
+          row.value(u"state"_s) == u"fault"_s) &&
+         !bench::flag(row, u"pwm"_s) && !bench::flag(row, u"armed"_s);
+}
+
+QString FormatCommandError(const QString& prefix, const bench::Row& reply) {
+  const auto err = reply.value(u"error"_s).toString();
+  const auto reason = reply.value(u"reason"_s).toString();
+  const auto key = !reason.isEmpty() ? reason : err;
+  return key.isEmpty() ? prefix : u"%1（%2）"_s.arg(prefix, ReasonMessage(key));
+}
+
+QString ModeActionName(SpinMode mode) {
+  switch (mode) {
+    case SpinMode::OpenLoop:
+      return u"open_loop"_s;
+    case SpinMode::Current:
+      return u"current"_s;
+    case SpinMode::Outer:
+      return u"position"_s;
+  }
+  return u"current"_s;
+}
+
+QString FormatTargetCommand(const SpinTarget& target, int stepSign,
+                            std::optional<double> explicitMove = std::nullopt) {
+  if (target.mode == SpinMode::OpenLoop) {
+    const double maxV = ComputeOpenLoopMaxVoltage(target.parameters);
+    const double v = std::clamp(std::abs(target.olVoltageV), 0.0, maxV);
+    const double hz = ComputeOpenLoopElecHz(target, stepSign);
+    return u"open_loop %1 %2"_s.arg(bench::decimal(v), bench::decimal(hz));
+  }
+  if (target.mode == SpinMode::Current) {
+    const double lim =
+        std::max(0.0, ParamOr(target.parameters, u"current_limit_a"_s, 1.0));
+    const double iq = std::clamp(stepSign * target.iqTargetA, -lim, lim);
+    return u"iq %1"_s.arg(bench::decimal(iq));
+  }
+  if (target.outerCmd == SpinOuterCmd::Velocity) {
+    const double vLim = std::max(
+        0.0, ParamOr(target.parameters, u"velocity_limit_turns_s"_s, 0.5));
+    const int dir = stepSign * (target.velDir >= 0 ? 1 : -1);
+    const double v =
+        std::clamp(dir * std::abs(target.velSpeedRps), -vLim, vLim);
+    return u"velocity %1"_s.arg(bench::decimal(v));
+  }
+  const double delta = explicitMove ? *explicitMove
+                                    : (stepSign > 0 ? target.posMoveTurns
+                                                    : -target.posMoveTurns);
+  return u"move %1"_s.arg(bench::decimal(std::clamp(delta, -1000.0, 1000.0)));
+}
+
+SpinTelemetry TelemetryFromStatus(const bench::Row& status,
+                                  const bench::Row& motion, double timeSec,
+                                  double elapsedSec, int heartbeatCount,
+                                  int lastHbAgoMs, int stepSign,
+                                  const SpinTarget& target) {
+  SpinTelemetry t;
+  t.timeSec = timeSec;
+  t.elapsedSec = elapsedSec;
+  t.axisState = status.value(u"state"_s).toString(u"idle"_s);
+  t.fault = status.value(u"fault"_s).toInt();
+  t.boardFault = status.value(u"board_fault"_s).toInt();
+  t.pwmEnabled = bench::flag(status, u"pwm"_s);
+  t.encoderValid = status.value(u"encoder_valid"_s).toBool() ||
+                   status.value(u"encoder_valid"_s).toInt() != 0;
+  t.iqA = status.value(u"iq"_s).toDouble();
+  t.iqRefA = status.value(u"iq_ref"_s).toDouble();
+  t.idA = status.value(u"id"_s).toDouble();
+  t.vqV = status.value(u"vq"_s).toDouble();
+  const double kt = std::max(
+      0.0, ParamOr(target.parameters, u"torque_constant_nm_per_a"_s, 0.1));
+  t.torqueNm = std::abs(t.iqA) * kt;
+  t.busVoltageV = ParamOr(target.parameters, u"bus_voltage_v"_s, 12.0);
+  t.currentLimited = status.value(u"current_limited"_s).toBool() ||
+                     status.value(u"current_limited"_s).toInt() != 0;
+  t.voltageLimited = status.value(u"voltage_limited"_s).toBool() ||
+                     status.value(u"voltage_limited"_s).toInt() != 0;
+  t.heartbeatCount = heartbeatCount;
+  t.lastHeartbeatAgoMs = lastHbAgoMs;
+
+  if (t.encoderValid) {
+    t.speedRps = status.value(u"velocity"_s).toDouble();
+    t.posTurns = status.value(u"position_whole"_s).toDouble() +
+                 status.value(u"position_turn"_s).toDouble();
+  }
+  if (target.mode == SpinMode::OpenLoop) {
+    const int pp = std::max(1, static_cast<int>(std::lround(ParamOr(
+                                   target.parameters, u"pole_pairs"_s, 7.0))));
+    t.speedRefRps = ComputeOpenLoopElecHz(target, stepSign) / pp;
+  } else if (target.mode == SpinMode::Outer && !motion.isEmpty() &&
+             t.encoderValid) {
+    t.speedRefRps = motion.value(u"reference_velocity_turns_s"_s).toDouble();
+    if (motion.value(u"reference_valid"_s).toInt() != 0 ||
+        motion.value(u"reference_valid"_s).toBool()) {
+      t.posRefTurns =
+          t.posTurns - motion.value(u"position_error_turns"_s).toDouble();
+      t.posGoalTurns = t.posRefTurns;
+    }
+  }
+  return t;
+}
+
+bool TryEmergencyStop(bench::Console* console) {
+  if (!console) return false;
+  try {
+    return console->emergencyStop();
+  } catch (...) {
+    return false;
+  }
+}
+
+bool ConfirmStopped(bench::Console& console, int deadlineMs,
+                    const std::function<void(const bench::Row&)>& onStatus,
+                    const std::atomic_bool* emergencyRequested = nullptr) {
+  QElapsedTimer timer;
+  timer.start();
+  while (timer.elapsed() < deadlineMs) {
+    if (emergencyRequested && emergencyRequested->load()) return false;
+    const int timeout = std::min(
+        kRunCommandTimeoutMs, std::max(20, int(deadlineMs - timer.elapsed())));
+    const auto status = console.exchange(u"status"_s, timeout);
+    if (onStatus) onStatus(status);
+    if (IsStoppedStatus(status)) return true;
+    QThread::msleep(20);
+  }
+  return false;
+}
+
+}  // namespace
+
+const QStringList& spinManagedParameterKeys() {
+  static const QStringList keys{
+      u"bus_voltage_v"_s,
+      u"current_limit_a"_s,
+      u"trip_current_a"_s,
+      u"pole_pairs"_s,
+      u"min_duty"_s,
+      u"current_bandwidth_hz"_s,
+      u"iq_slew_a_s"_s,
+      u"deadtime_comp_v"_s,
+      u"deadtime_blend_a"_s,
+      u"resistance_feedforward_enabled"_s,
+      u"inductance_feedforward_enabled"_s,
+      u"back_emf_feedforward_enabled"_s,
+      u"position_kp"_s,
+      u"position_ki"_s,
+      u"position_kd"_s,
+      u"trajectory_velocity_turns_s"_s,
+      u"trajectory_accel_turns_s2"_s,
+      u"position_integral_limit_nm"_s,
+      u"torque_limit_nm"_s,
+      u"velocity_limit_turns_s"_s,
+      u"torque_constant_nm_per_a"_s,
+      u"stop_ramp_a_s"_s,
+      u"command_timeout_ms"_s,
+  };
+  return keys;
+}
+
+struct SpinController::Impl {
+  explicit Impl(SpinController* owner) : q(owner) {
+    qRegisterMetaType<guide::SpinPhase>();
+    qRegisterMetaType<guide::SpinTelemetry>();
+    simTimer.setInterval(kSamplePeriodMs);
+    QObject::connect(&simTimer, &QTimer::timeout, q,
+                     [this] { stepSimulation(); });
+    simClock.start();
+  }
+
+  ~Impl() { shutdownWorker(); }
+
+  void shutdownWorker() {
+    stopRequested.store(true);
+    estopRequested.store(true);
+    if (worker) {
+      worker->wait(3000);
+      if (worker->isRunning()) {
+        worker->terminate();
+        worker->wait(1000);
+      }
+      worker = nullptr;
+    }
+    simTimer.stop();
+  }
+
+  void setPhase(SpinPhase next, const QString& detail = {}) {
+    phase = next;
+    emit q->phaseChanged(next, detail);
+  }
+
+  void setActive(bool next) {
+    if (activeEmitted == next) return;
+    activeEmitted = next;
+    emit q->activeChanged(next);
+  }
+
+  SpinTarget snapshotTarget() const {
+    std::lock_guard<std::mutex> lock(mutex);
+    return target;
+  }
+
+  bool startWorker(std::function<void()> body) {
+    if (worker != nullptr) {
+      emit q->operationFailed(u"上一项控制操作尚未结束，请稍候。"_s);
+      return false;
+    }
+    stopRequested.store(false);
+    estopRequested.store(false);
+    setActive(true);
+    auto* thread = QThread::create(std::move(body));
+    thread->setParent(q);
+    worker = thread;
+    QObject::connect(thread, &QThread::finished, q, [this, thread] {
+      if (worker == thread) {
+        worker = nullptr;
+      }
+      thread->deleteLater();
+      setActive(false);
+    });
+    thread->start();
+    return true;
+  }
+
+  void stepSimulation() {
+    if (!simulated) {
+      simTimer.stop();
+      return;
+    }
+    const auto tgt = snapshotTarget();
+    const double dtSec = kSamplePeriodMs / 1000.0;
+    const double timeSec = simClock.elapsed() / 1000.0;
+    const auto& p = !simParameters.isEmpty() ? simParameters : tgt.parameters;
+    const double curLimit =
+        std::max(0.2, ParamOr(p, u"current_limit_a"_s, 1.0));
+    const double vbus = std::max(6.0, ParamOr(p, u"bus_voltage_v"_s, 12.0));
+    const double kt =
+        std::max(0.01, ParamOr(p, u"torque_constant_nm_per_a"_s, 0.1));
+
+    if (phase == SpinPhase::Running) {
+      simElapsedSec += dtSec;
+      simHeartbeats += std::max(
+          1, int(std::lround(double(kSamplePeriodMs) / kHeartbeatIntervalMs)));
+      const int periodToggle =
+          tgt.excitation == SpinExcitation::Step &&
+                  (int(std::floor(simElapsedSec /
+                                  std::max(0.5, tgt.stepPeriodSec))) %
+                       2 ==
+                   1)
+              ? -1
+              : 1;
+      if (periodToggle != simLastStepSign) {
+        simLastStepSign = periodToggle;
+        if (tgt.mode == SpinMode::Outer &&
+            tgt.outerCmd == SpinOuterCmd::Position) {
+          simPosGoalTurns = periodToggle > 0 ? tgt.posMoveTurns : 0.0;
+        }
+      }
+
+      SpinTelemetry tel;
+      tel.timeSec = timeSec;
+      tel.elapsedSec = simElapsedSec;
+      tel.busVoltageV = vbus - std::abs(simIq) * 0.1;
+      tel.pwmEnabled = true;
+      tel.encoderValid = true;
+      tel.heartbeatCount = simHeartbeats;
+      tel.lastHeartbeatAgoMs =
+          int((simClock.elapsed() % kHeartbeatIntervalMs) + 12);
+
+      if (simActiveMode == SpinMode::Current) {
+        tel.axisState = u"current"_s;
+        const double goal =
+            std::clamp(periodToggle * tgt.iqTargetA, -curLimit, curLimit);
+        const double slew = ParamOr(p, u"iq_slew_a_s"_s, 0.0);
+        if (slew > 0.0) {
+          const double maxDelta = slew * dtSec;
+          const double diff = goal - simIqRef;
+          simIqRef = std::abs(diff) <= maxDelta
+                         ? goal
+                         : simIqRef + std::copysign(maxDelta, diff);
+        } else {
+          simIqRef = goal;
+        }
+        tel.currentLimited =
+            std::abs(periodToggle * tgt.iqTargetA) > curLimit + 1e-4;
+        const double bwAlpha = std::clamp(
+            0.22 + ParamOr(p, u"current_bandwidth_hz"_s, 200.0) / 600.0, 0.25,
+            0.85);
+        const double ripple =
+            std::sin(simElapsedSec * 7.2) *
+            (ParamOr(p, u"deadtime_comp_v"_s, 0.0) > 0.0 ? 0.015 : 0.03);
+        simIq += (simIqRef - simIq) * bwAlpha + ripple;
+        simSpeedRps += (simIq * 24.0 - simSpeedRps) * 0.14;
+        simPosTurns += simSpeedRps * dtSec;
+        simVq = simSpeedRps * 0.095 + simIq * 0.42;
+      } else if (simActiveMode == SpinMode::OpenLoop) {
+        tel.axisState = u"open_loop"_s;
+        const double maxV = ComputeOpenLoopMaxVoltage(p);
+        const double vTarget = std::clamp(std::abs(tgt.olVoltageV), 0.0, maxV);
+        const int pp = std::max(
+            1, static_cast<int>(std::lround(ParamOr(p, u"pole_pairs"_s, 7.0))));
+        const double targetRps = ComputeOpenLoopElecHz(tgt, periodToggle) / pp;
+        const double signedV = std::copysign(
+            vTarget, targetRps == 0.0 ? double(tgt.olDir) : targetRps);
+        simIqRef = 0.0;
+        simVq += (signedV - simVq) * 0.45;
+        const double rawIq =
+            signedV * 0.38 + std::sin(simElapsedSec * 5.0) * 0.03;
+        tel.currentLimited = std::abs(rawIq) > curLimit;
+        simIq = std::clamp(rawIq, -curLimit, curLimit);
+        simSpeedRps += (targetRps - simSpeedRps) * 0.28;
+        simPosTurns += simSpeedRps * dtSec;
+        tel.speedRefRps = targetRps;
+      } else {
+        tel.axisState = u"position"_s;
+        const double kp = ParamOr(p, u"position_kp"_s, 1.0);
+        const double ki = ParamOr(p, u"position_ki"_s, 0.0);
+        const double kd = ParamOr(p, u"position_kd"_s, 0.05);
+        const double trajV = ParamOr(p, u"trajectory_velocity_turns_s"_s, 0.0);
+        const double trajA = ParamOr(p, u"trajectory_accel_turns_s2"_s, 0.0);
+        const double iMax =
+            std::max(0.0, ParamOr(p, u"position_integral_limit_nm"_s, 0.2));
+        const double tMax =
+            std::max(0.05, ParamOr(p, u"torque_limit_nm"_s, 0.6));
+        const double vMax =
+            std::max(0.2, ParamOr(p, u"velocity_limit_turns_s"_s, 20.0));
+        const bool velMode = tgt.outerCmd == SpinOuterCmd::Velocity;
+        const bool trajOn = trajV > 0.0 && trajA > 0.0;
+        const double reqVel =
+            velMode ? std::clamp(periodToggle * (tgt.velDir >= 0 ? 1 : -1) *
+                                     std::abs(tgt.velSpeedRps),
+                                 -vMax, vMax)
+                    : 0.0;
+
+        constexpr int kSubSteps = 4;
+        const double subDt = dtSec / kSubSteps;
+        bool saturated = velMode && std::abs(tgt.velSpeedRps) > vMax + 1e-4;
+        double lastTorque = 0.0;
+        for (int s = 0; s < kSubSteps; ++s) {
+          if (velMode) {
+            if (trajOn) {
+              const double prevV = simRefVelRps;
+              const double clampedReq = std::clamp(reqVel, -trajV, trajV);
+              const double maxDv = trajA * subDt;
+              const double dv = clampedReq - prevV;
+              const double nextV = std::abs(dv) <= maxDv
+                                       ? clampedReq
+                                       : prevV + std::copysign(maxDv, dv);
+              simRefVelRps = nextV;
+              simRefPosTurns += 0.5 * (prevV + nextV) * subDt;
+            } else {
+              simRefVelRps = reqVel;
+              simRefPosTurns += reqVel * subDt;
+            }
+            simPosGoalTurns = simRefPosTurns;
+          } else {
+            const double remaining = simPosGoalTurns - simRefPosTurns;
+            if (trajOn) {
+              const double prevV = simRefVelRps;
+              const double halfStep = 0.5 * trajA * subDt;
+              const double signedPrev = remaining < 0.0 ? -prevV : prevV;
+              const double rad = halfStep * halfStep +
+                                 2.0 * trajA * std::abs(remaining) -
+                                 trajA * subDt * signedPrev;
+              const double brake =
+                  std::max(0.0, std::sqrt(std::max(0.0, rad)) - halfStep);
+              const double goalV =
+                  std::abs(remaining) < 1e-7
+                      ? 0.0
+                      : std::copysign(std::min(trajV, brake), remaining);
+              const double maxDv = trajA * subDt;
+              double nextV = prevV + std::clamp(goalV - prevV, -maxDv, maxDv);
+              double delta = 0.5 * (prevV + nextV) * subDt;
+              if (std::abs(prevV) <= maxDv &&
+                  std::abs(remaining) <= 0.5 * trajA * subDt * subDt) {
+                delta = remaining;
+                nextV = 0.0;
+              }
+              simRefPosTurns += delta;
+              simRefVelRps = nextV;
+            } else {
+              simRefPosTurns = simPosGoalTurns;
+              simRefVelRps = 0.0;
+            }
+          }
+          const double posErr = simPosTurns - simRefPosTurns;
+          const double velErr = simSpeedRps - simRefVelRps;
+          const double pdNm = kp * posErr + kd * velErr;
+          const double nextInt =
+              std::clamp(simIntegralNm + posErr * ki * subDt, -iMax, iMax);
+          const double minT = std::max(-tMax, -curLimit * kt);
+          const double maxT = std::min(tMax, curLimit * kt);
+          const double prevT = -(pdNm + simIntegralNm);
+          const double dT =
+              std::clamp(simIntegralNm - nextInt, std::min(0.0, minT - prevT),
+                         std::max(0.0, maxT - prevT));
+          simIntegralNm -= dT;
+          const double rawT = -(pdNm + simIntegralNm);
+          const double cmdT = std::clamp(rawT, -tMax, tMax);
+          lastTorque = cmdT;
+          const double rawIq = cmdT / kt;
+          simIqRef = std::clamp(rawIq, -curLimit, curLimit);
+          if (std::abs(rawT) > tMax + 1e-4 ||
+              std::abs(rawIq) > curLimit + 1e-4) {
+            saturated = true;
+          }
+          simIq += (simIqRef - simIq) * 0.28;
+          simSpeedRps = std::clamp(
+              simSpeedRps + (simIq * 12.0 - simSpeedRps * 1.1) * subDt, -vMax,
+              vMax);
+          simPosTurns += simSpeedRps * subDt;
+        }
+        tel.torqueNm = std::abs(lastTorque);
+        tel.currentLimited = saturated;
+        tel.speedRefRps = simRefVelRps;
+        tel.posRefTurns = simRefPosTurns;
+        tel.posGoalTurns = simPosGoalTurns;
+        simVq = simSpeedRps * 0.095 + simIq * 0.42;
+      }
+
+      tel.iqA = simIq;
+      tel.iqRefA = simIqRef;
+      tel.idA = std::sin(simElapsedSec * 4.5) * 0.02;
+      tel.vqV = simVq;
+      tel.torqueNm = simActiveMode == SpinMode::Outer ? tel.torqueNm
+                                                      : std::abs(simIq) * kt;
+      tel.speedRps = simSpeedRps;
+      tel.posTurns = simPosTurns;
+      emit q->telemetryUpdated(tel);
+
+      if (tgt.durationMode == SpinDurationMode::Timed &&
+          simElapsedSec >= std::max(0.5, tgt.durationSec)) {
+        beginSimRampStop(u"定时时间到"_s);
+      }
+      return;
+    }
+
+    if (phase == SpinPhase::Stopping) {
+      if (simActiveMode == SpinMode::OpenLoop) {
+        finishSimStop();
+        return;
+      }
+      const double stepDown = kStopRampRateAs * dtSec;
+      simIqRef = 0.0;
+      if (std::abs(simIq) <= stepDown) {
+        simIq = 0.0;
+      } else {
+        simIq -= std::copysign(stepDown, simIq);
+      }
+      simVq *= 0.65;
+      simSpeedRps *= 0.78;
+      if (std::abs(simSpeedRps) < 0.05) simSpeedRps = 0.0;
+      simPosTurns += simSpeedRps * dtSec;
+
+      SpinTelemetry tel;
+      tel.timeSec = timeSec;
+      tel.elapsedSec = simElapsedSec;
+      tel.axisState = u"stopping"_s;
+      tel.pwmEnabled = true;
+      tel.iqA = simIq;
+      tel.iqRefA = 0.0;
+      tel.vqV = simVq;
+      tel.torqueNm = std::abs(simIq) * kt;
+      tel.speedRps = simSpeedRps;
+      tel.speedRefRps = 0.0;
+      tel.posTurns = simPosTurns;
+      tel.busVoltageV = vbus;
+      emit q->telemetryUpdated(tel);
+
+      if (simIq == 0.0 && simStopClock.elapsed() >= 450) {
+        finishSimStop();
+      }
+    }
+  }
+
+  void beginSimRampStop(const QString& triggerReason) {
+    if (phase != SpinPhase::Running) return;
+    simStopReason = triggerReason;
+    if (simActiveMode == SpinMode::OpenLoop) {
+      finishSimStop();
+      return;
+    }
+    simStopClock.restart();
+    setPhase(SpinPhase::Stopping, u"正在降流停机…"_s);
+  }
+
+  void finishSimStop() {
+    simTimer.stop();
+    simIq = 0.0;
+    simIqRef = 0.0;
+    simVq = 0.0;
+    simSpeedRps = 0.0;
+    simRefVelRps = 0.0;
+    SpinTelemetry tel;
+    tel.timeSec = simClock.elapsed() / 1000.0;
+    tel.axisState = u"idle"_s;
+    tel.posTurns = simPosTurns;
+    tel.busVoltageV = ParamOr(simParameters, u"bus_voltage_v"_s, 12.0);
+    emit q->telemetryUpdated(tel);
+    setPhase(SpinPhase::Idle, simStopReason);
+    emit q->eventLogged(u"已停止"_s, u"%1，已关桥"_s.arg(simStopReason));
+    setActive(false);
+  }
+
+  void runRealSpin(const SpinTarget& initialTarget,
+                   const ConsoleFactory& factory) {
+    std::unique_ptr<bench::Console> console;
+    bool armedOrRunning = false;
+    bool uncertain = false;
+    bool hadError = false;
+    QString finalMessage;
+    SpinPhase finalPhase = SpinPhase::Idle;
+    QElapsedTimer totalClock;
+    totalClock.start();
+
+    auto publishStatus = [&](const bench::Row& st, const bench::Row& motion,
+                             int hbCount, int lastHbAgo, int stepSign,
+                             const SpinTarget& tgt) {
+      auto tel = TelemetryFromStatus(st, motion, totalClock.elapsed() / 1000.0,
+                                     totalClock.elapsed() / 1000.0, hbCount,
+                                     lastHbAgo, stepSign, tgt);
+      QMetaObject::invokeMethod(
+          q, [this, tel] { emit q->telemetryUpdated(tel); },
+          Qt::QueuedConnection);
+    };
+
+    try {
+      if (!factory) bench::fail(u"缺少串口或 CAN 连接句柄。"_s);
+      console = factory();
+      const auto info = console->exchange(u"info"_s, kIdleCommandTimeoutMs);
+      if (!info.value(u"ok"_s).toBool()) {
+        bench::fail(FormatCommandError(u"读取固件信息失败"_s, info));
+      }
+      if (initialTarget.mode == SpinMode::OpenLoop &&
+          info.value(u"open_loop"_s).toInt(0) == 0) {
+        bench::fail(
+            u"当前固件不支持开环模式（未声明 open_loop），请升级固件或切换闭环模式。"_s);
+      }
+      const auto initial =
+          console->exchange(u"status"_s, kIdleCommandTimeoutMs);
+      if (!IsStoppedStatus(initial) || initial.value(u"state"_s) != u"idle"_s) {
+        bench::fail(u"设备当前未处于健康关桥空闲态，无法启动试转。"_s);
+      }
+
+      int normalStopDeadlineMs = kStopConfirmDeadlineMs;
+      if (initialTarget.mode != SpinMode::OpenLoop) {
+        const double ramp = bench::value(
+            console->exchange(u"get stop_ramp_a_s"_s, kIdleCommandTimeoutMs),
+            u"value"_s);
+        const double limit = bench::value(
+            console->exchange(u"get current_limit_a"_s, kIdleCommandTimeoutMs),
+            u"value"_s);
+        // 固件限流与斜坡参数已校验；为最坏降流时间另留关桥通信预算。
+        normalStopDeadlineMs +=
+            static_cast<int>(std::ceil(1000.0 * limit / ramp));
+      }
+
+      const QString action = ModeActionName(initialTarget.mode);
+      const auto readyReply = bench::ready(*console, action);
+      if (!readyReply.value(u"ready"_s).toBool()) {
+        bench::fail(u"未就绪：%1"_s.arg(
+            ReasonMessage(readyReply.value(u"reason"_s).toString())));
+      }
+
+      int hbCount = 0;
+      if (stopRequested.load()) {
+        finalMessage = u"启动前已取消试转"_s;
+      } else {
+        // 发出启动后即可能开桥；回执丢失时须按输出未知处理。
+        armedOrRunning = true;
+        const auto startReply =
+            console->exchange(u"start "_s + action, kIdleCommandTimeoutMs);
+        if (!startReply.value(u"ok"_s).toBool()) {
+          armedOrRunning = false;
+          bench::fail(FormatCommandError(u"启动试转失败"_s, startReply));
+        }
+
+        int stepSign = 1;
+        if (!stopRequested.load()) {
+          const auto initCmd = FormatTargetCommand(initialTarget, stepSign);
+          const auto initReply =
+              console->exchange(initCmd, kRunCommandTimeoutMs);
+          if (!initReply.value(u"ok"_s).toBool()) {
+            // 初始设定被拒时走安全停机。
+            stopRequested.store(true);
+            hadError = true;
+            finalMessage = FormatCommandError(u"目标设定被拒绝"_s, initReply);
+          }
+        }
+
+        if (!stopRequested.load()) {
+          QMetaObject::invokeMethod(
+              q,
+              [this] {
+                setPhase(SpinPhase::Running);
+                emit q->eventLogged(u"开始试转"_s, u"实机链路已开启输出"_s);
+              },
+              Qt::QueuedConnection);
+        }
+
+        QElapsedTimer pingClock;
+        QElapsedTimer statusClock;
+        QElapsedTimer hbClock;
+        totalClock.restart();
+        pingClock.start();
+        statusClock.start();
+        hbClock.start();
+        hbCount = 1;
+        int lastStepIndex = 0;
+
+        while (!stopRequested.load() && !estopRequested.load()) {
+          SpinTarget currentTarget;
+          std::optional<double> manualMove;
+          bool sendTarget = false;
+          {
+            std::lock_guard<std::mutex> lock(mutex);
+            currentTarget = target;
+            if (pendingTargetUpdate) {
+              pendingTargetUpdate = false;
+              sendTarget = true;
+            }
+            if (!pendingMoves.empty()) {
+              manualMove = pendingMoves.front();
+              pendingMoves.pop_front();
+            }
+          }
+
+          const double elapsedSec = totalClock.elapsed() / 1000.0;
+          if (currentTarget.durationMode == SpinDurationMode::Timed &&
+              elapsedSec >= std::max(0.5, currentTarget.durationSec)) {
+            stopRequested.store(true);
+            finalMessage = u"定时试转已完成"_s;
+            break;
+          }
+
+          if (currentTarget.excitation == SpinExcitation::Step) {
+            const double halfPeriod =
+                std::max(0.5, currentTarget.stepPeriodSec);
+            const int stepIdx =
+                static_cast<int>(std::floor(elapsedSec / halfPeriod));
+            if (stepIdx != lastStepIndex) {
+              lastStepIndex = stepIdx;
+              stepSign = (stepIdx % 2 == 1) ? -1 : 1;
+              sendTarget = true;
+            }
+          } else if (stepSign != 1) {
+            stepSign = 1;
+            sendTarget = true;
+          }
+
+          bool sentHeartbeatEquiv = false;
+          if (manualMove) {
+            const auto cmd = FormatTargetCommand(currentTarget, 1, *manualMove);
+            const auto r = console->exchange(cmd, kRunCommandTimeoutMs);
+            if (!r.value(u"ok"_s).toBool()) {
+              finalMessage = FormatCommandError(u"相对位移指令被拒绝"_s, r);
+              hadError = true;
+              stopRequested.store(true);
+              break;
+            }
+            sentHeartbeatEquiv = true;
+          } else if (sendTarget) {
+            const auto cmd = FormatTargetCommand(currentTarget, stepSign);
+            const auto r = console->exchange(cmd, kRunCommandTimeoutMs);
+            if (!r.value(u"ok"_s).toBool()) {
+              finalMessage = FormatCommandError(u"目标更新被拒绝"_s, r);
+              hadError = true;
+              stopRequested.store(true);
+              break;
+            }
+            sentHeartbeatEquiv = true;
+          } else if (pingClock.elapsed() >= kHeartbeatIntervalMs) {
+            const auto pingReply =
+                console->exchange(u"ping"_s, kRunCommandTimeoutMs);
+            if (!pingReply.value(u"ok"_s).toBool()) {
+              bench::fail(u"运行心跳被固件拒绝。"_s);
+            }
+            ++hbCount;
+            sentHeartbeatEquiv = true;
+          }
+          if (sentHeartbeatEquiv) {
+            pingClock.restart();
+            hbClock.restart();
+          }
+
+          if (statusClock.elapsed() >= kSamplePeriodMs) {
+            statusClock.restart();
+            const auto st =
+                console->exchange(u"status"_s, kRunCommandTimeoutMs);
+            bench::Row motion;
+            if (currentTarget.mode == SpinMode::Outer) {
+              motion = console->exchange(u"motion"_s, kRunCommandTimeoutMs);
+            }
+            publishStatus(st, motion, hbCount, int(hbClock.elapsed()), stepSign,
+                          currentTarget);
+            if (st.value(u"state"_s) == u"fault"_s ||
+                bench::flag(st, u"fault"_s) ||
+                bench::flag(st, u"board_fault"_s)) {
+              armedOrRunning = false;
+              finalPhase = SpinPhase::Fault;
+              finalMessage = u"设备触发保护故障（fault=%1，board_fault=%2）"_s
+                                 .arg(st.value(u"fault"_s).toInt())
+                                 .arg(st.value(u"board_fault"_s).toInt());
+              break;
+            }
+          }
+          QThread::msleep(10);
+        }
+      }
+
+      if (estopRequested.load()) {
+        const bool sent = TryEmergencyStop(console.get());
+        if (sent && ConfirmStopped(*console, kStopConfirmDeadlineMs,
+                                   [&](const bench::Row& st) {
+                                     publishStatus(st, {}, hbCount, 0, 1,
+                                                   snapshotTarget());
+                                   })) {
+          finalPhase = SpinPhase::Fault;
+          finalMessage = u"已急停，PWM 已关断"_s;
+        } else {
+          uncertain = true;
+          finalPhase = SpinPhase::Uncertain;
+          finalMessage = u"急停后未能确认关桥，请独立断电后重新核对状态。"_s;
+        }
+      } else if (armedOrRunning) {
+        QMetaObject::invokeMethod(
+            q,
+            [this] { setPhase(SpinPhase::Stopping, u"正在停止并确认关桥…"_s); },
+            Qt::QueuedConnection);
+        const auto stopReply =
+            console->exchange(u"stop"_s, kRunCommandTimeoutMs);
+        bench::Row stoppedStatus;
+        if (!stopReply.value(u"ok"_s).toBool()) {
+          TryEmergencyStop(console.get());
+          uncertain = true;
+          finalPhase = SpinPhase::Uncertain;
+          finalMessage = u"停机命令被拒绝，已触发急停；输出状态未知。"_s;
+        } else if (ConfirmStopped(
+                       *console, normalStopDeadlineMs,
+                       [&](const bench::Row& st) {
+                         stoppedStatus = st;
+                         publishStatus(st, {}, hbCount, 0, 1, snapshotTarget());
+                       },
+                       &estopRequested)) {
+          if (stoppedStatus.value(u"state"_s) == u"fault"_s ||
+              bench::flag(stoppedStatus, u"fault"_s) ||
+              bench::flag(stoppedStatus, u"board_fault"_s)) {
+            finalPhase = SpinPhase::Fault;
+            finalMessage =
+                u"停机时设备触发保护故障，已确认关桥（fault=%1，board_fault=%2）"_s
+                    .arg(stoppedStatus.value(u"fault"_s).toInt())
+                    .arg(stoppedStatus.value(u"board_fault"_s).toInt());
+          } else {
+            finalPhase = SpinPhase::Idle;
+            if (finalMessage.isEmpty())
+              finalMessage = u"已正常停机并确认关桥"_s;
+          }
+        } else {
+          const bool sent = TryEmergencyStop(console.get());
+          if (estopRequested.load() && sent &&
+              ConfirmStopped(
+                  *console, kStopConfirmDeadlineMs, [&](const bench::Row& st) {
+                    publishStatus(st, {}, hbCount, 0, 1, snapshotTarget());
+                  })) {
+            finalPhase = SpinPhase::Fault;
+            finalMessage = u"已急停，PWM 已关断"_s;
+          } else {
+            uncertain = true;
+            finalPhase = SpinPhase::Uncertain;
+            finalMessage =
+                u"停机未确认关桥，已尝试急停；请先核对状态或独立断电。"_s;
+          }
+        }
+      }
+    } catch (const std::exception& error) {
+      hadError = true;
+      if (armedOrRunning) {
+        TryEmergencyStop(console.get());
+        uncertain = true;
+        finalPhase = SpinPhase::Uncertain;
+        finalMessage = u"通信异常：%1（已尝试急停，状态未知）"_s.arg(
+            QString::fromUtf8(error.what()));
+      } else {
+        finalPhase = SpinPhase::Idle;
+        finalMessage = QString::fromUtf8(error.what());
+      }
+    }
+
+    // 显式在信号回到 UI 前释放传输句柄，保证宿主可立即安全重连。
+    console.reset();
+    QMetaObject::invokeMethod(
+        q,
+        [this, finalPhase, finalMessage, uncertain, hadError] {
+          setPhase(finalPhase, finalMessage);
+          if (!finalMessage.isEmpty()) {
+            if (hadError || uncertain || finalPhase == SpinPhase::Fault) {
+              emit q->operationFailed(finalMessage);
+            } else {
+              emit q->eventLogged(u"试转结束"_s, finalMessage);
+            }
+          }
+        },
+        Qt::QueuedConnection);
+  }
+
+  SpinController* q;
+  mutable std::mutex mutex;
+  SpinPhase phase = SpinPhase::Idle;
+  SpinMode simActiveMode = SpinMode::Current;
+  bool simulated = true;
+  bool simCalibrated = true;
+  QJsonObject simParameters;
+  SpinTarget target;
+  bool pendingTargetUpdate = false;
+  std::deque<double> pendingMoves;
+
+  QThread* worker = nullptr;
+  bool activeEmitted = false;
+  std::atomic_bool stopRequested{false};
+  std::atomic_bool estopRequested{false};
+
+  QTimer simTimer;
+  QElapsedTimer simClock;
+  QElapsedTimer simStopClock;
+  double simElapsedSec = 0.0;
+  int simHeartbeats = 0;
+  int simLastStepSign = 1;
+  double simIq = 0.0;
+  double simIqRef = 0.0;
+  double simVq = 0.0;
+  double simSpeedRps = 0.0;
+  double simRefVelRps = 0.0;
+  double simPosTurns = 0.0;
+  double simRefPosTurns = 0.0;
+  double simPosGoalTurns = 0.0;
+  double simIntegralNm = 0.0;
+  QString simStopReason;
+};
+
+SpinController::SpinController(QObject* parent)
+    : QObject(parent), impl_(std::make_unique<Impl>(this)) {}
+
+SpinController::~SpinController() = default;
+
+SpinPhase SpinController::phase() const { return impl_->phase; }
+
+bool SpinController::isBusy() const {
+  return impl_->phase == SpinPhase::Running ||
+         impl_->phase == SpinPhase::Stopping || impl_->worker != nullptr;
+}
+
+bool SpinController::simulated() const { return impl_->simulated; }
+
+bool SpinController::calibratedSimulation() const {
+  return impl_->simCalibrated;
+}
+
+void SpinController::setSimulatedMode(bool simulated, bool calibrated) {
+  if (isBusy()) return;
+  impl_->simulated = simulated;
+  impl_->simCalibrated = calibrated;
+  impl_->simTimer.stop();
+  impl_->simIq = impl_->simIqRef = impl_->simVq = 0.0;
+  impl_->simSpeedRps = impl_->simRefVelRps = 0.0;
+  impl_->simPosTurns = impl_->simRefPosTurns = impl_->simPosGoalTurns = 0.0;
+  impl_->simIntegralNm = 0.0;
+  if (impl_->phase != SpinPhase::Idle) {
+    impl_->setPhase(SpinPhase::Idle);
+  }
+}
+
+void SpinController::setSimulatedParameters(const QJsonObject& parameters) {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  impl_->simParameters = parameters;
+  if (!parameters.isEmpty()) impl_->target.parameters = parameters;
+}
+
+void SpinController::updateTarget(const SpinTarget& target) {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  impl_->target = target;
+  if (!impl_->simulated && impl_->phase == SpinPhase::Running) {
+    impl_->pendingTargetUpdate = true;
+  }
+}
+
+void SpinController::sendRelativeMove(double turns) {
+  if (impl_->phase != SpinPhase::Running) return;
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  if (impl_->target.mode != SpinMode::Outer ||
+      impl_->target.outerCmd != SpinOuterCmd::Position) {
+    return;
+  }
+  if (impl_->simulated) {
+    impl_->simPosGoalTurns = impl_->simPosTurns + turns;
+    emit eventLogged(u"发送相对位移"_s, u"%1 圈"_s.arg(turns, 0, 'f', 2));
+    return;
+  }
+  impl_->pendingMoves.push_back(turns);
+}
+
+void SpinController::startSpin(const SpinTarget& target,
+                               const ConsoleFactory& factory) {
+  if (isBusy() || impl_->phase == SpinPhase::Fault ||
+      impl_->phase == SpinPhase::Uncertain) {
+    emit operationFailed(
+        u"当前状态不允许启动试转，请先确认停机并清除故障或重读状态。"_s);
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->target = target;
+    if (impl_->simParameters.isEmpty() && !target.parameters.isEmpty()) {
+      impl_->simParameters = target.parameters;
+    }
+    impl_->pendingTargetUpdate = false;
+    impl_->pendingMoves.clear();
+  }
+
+  if (impl_->simulated) {
+    const auto& p = !impl_->simParameters.isEmpty() ? impl_->simParameters
+                                                    : target.parameters;
+    if (target.mode != SpinMode::OpenLoop) {
+      const bool hasComm = ParamOr(p, u"commutation_calibrated"_s,
+                                   impl_->simCalibrated ? 1.0 : 0.0) != 0.0;
+      const bool hasZero = (int(ParamOr(p, u"current_zero_valid_mask"_s,
+                                        impl_->simCalibrated ? 7.0 : 0.0)) &
+                            3) == 3;
+      if (!hasComm || !hasZero) {
+        emit operationFailed(
+            u"当前模拟电机尚未完成闭环标定，请先标定或切到开环模式。"_s);
+        return;
+      }
+    }
+    impl_->simActiveMode = target.mode;
+    impl_->simElapsedSec = 0.0;
+    impl_->simHeartbeats = 1;
+    impl_->simLastStepSign = 1;
+    impl_->simIq = impl_->simIqRef = impl_->simVq = 0.0;
+    impl_->simSpeedRps = impl_->simRefVelRps = 0.0;
+    impl_->simPosTurns = impl_->simRefPosTurns = 0.0;
+    impl_->simIntegralNm = 0.0;
+    impl_->simPosGoalTurns = target.mode == SpinMode::Outer &&
+                                     target.outerCmd == SpinOuterCmd::Position
+                                 ? target.posMoveTurns
+                                 : 0.0;
+    impl_->setActive(true);
+    impl_->setPhase(SpinPhase::Running);
+    impl_->simTimer.start();
+    emit eventLogged(u"开始试转"_s, u"离线仿真已开启"_s);
+    return;
+  }
+
+  impl_->startWorker(
+      [this, target, factory] { impl_->runRealSpin(target, factory); });
+}
+
+void SpinController::stopSpin() {
+  if (impl_->simulated) {
+    if (impl_->phase != SpinPhase::Running) return;
+    impl_->beginSimRampStop(u"手动停止"_s);
+    return;
+  }
+  if (impl_->worker) impl_->stopRequested.store(true);
+}
+
+void SpinController::emergencyStop(const ConsoleFactory& factory) {
+  impl_->estopRequested.store(true);
+  impl_->stopRequested.store(true);
+  if (impl_->simulated) {
+    impl_->simTimer.stop();
+    impl_->simIq = impl_->simIqRef = impl_->simVq = 0.0;
+    impl_->simSpeedRps = impl_->simRefVelRps = 0.0;
+    SpinTelemetry tel;
+    tel.timeSec = impl_->simClock.elapsed() / 1000.0;
+    tel.axisState = u"fault"_s;
+    tel.posTurns = impl_->simPosTurns;
+    tel.busVoltageV = ParamOr(impl_->simParameters, u"bus_voltage_v"_s, 12.0);
+    emit telemetryUpdated(tel);
+    impl_->setPhase(SpinPhase::Fault, u"已急停，PWM 已关断"_s);
+    emit eventLogged(u"急停"_s, u"模拟链路已急停关断 PWM"_s);
+    impl_->setActive(false);
+    return;
+  }
+  if (impl_->worker == nullptr && factory) {
+    impl_->startWorker([this, factory] {
+      bool faultConfirmed = false;
+      try {
+        auto console = factory();
+        const bool sent = TryEmergencyStop(console.get());
+        if (sent) {
+          faultConfirmed = ConfirmStopped(*console, kStopConfirmDeadlineMs, {});
+        }
+        console.reset();
+      } catch (...) {
+        faultConfirmed = false;
+      }
+      QMetaObject::invokeMethod(
+          this,
+          [this, faultConfirmed] {
+            if (faultConfirmed) {
+              impl_->setPhase(SpinPhase::Fault, u"已急停，PWM 已关断"_s);
+              emit eventLogged(u"急停"_s, u"已发送急停并确认关断 PWM"_s);
+            } else {
+              impl_->setPhase(
+                  SpinPhase::Uncertain,
+                  u"急停未能确认关桥，请使用独立断电手段并重新核对状态。"_s);
+              emit operationFailed(
+                  u"急停未能确认关桥，请独立断电并重新核对。"_s);
+            }
+          },
+          Qt::QueuedConnection);
+    });
+  }
+}
+
+void SpinController::clearFault(const ConsoleFactory& factory) {
+  if (isBusy()) return;
+  if (impl_->simulated) {
+    impl_->setPhase(SpinPhase::Idle);
+    emit eventLogged(u"清除故障"_s, u"已恢复待机"_s);
+    return;
+  }
+  impl_->startWorker([this, factory] {
+    try {
+      if (!factory) bench::fail(u"缺少连接句柄。"_s);
+      auto console = factory();
+      const auto r = console->exchange(u"clear"_s, kIdleCommandTimeoutMs);
+      const auto st = console->exchange(u"status"_s, kIdleCommandTimeoutMs);
+      const bool cleared = r.value(u"ok"_s).toBool() && IsStoppedStatus(st) &&
+                           st.value(u"state"_s) == u"idle"_s;
+      console.reset();
+      QMetaObject::invokeMethod(
+          this,
+          [this, cleared, st] {
+            if (cleared) {
+              impl_->setPhase(SpinPhase::Idle);
+              emit eventLogged(u"清除故障"_s, u"设备已回到健康空闲态"_s);
+            } else {
+              emit operationFailed(
+                  u"清除故障被拒绝，请确认故障源（过流/样本/硬件 break）已消除。"_s);
+            }
+          },
+          Qt::QueuedConnection);
+    } catch (const std::exception& error) {
+      const auto msg = QString::fromUtf8(error.what());
+      QMetaObject::invokeMethod(
+          this, [this, msg] { emit operationFailed(msg); },
+          Qt::QueuedConnection);
+    }
+  });
+}
+
+void SpinController::reprobe(const ConsoleFactory& factory) {
+  if (isBusy()) return;
+  if (impl_->simulated) {
+    impl_->setPhase(SpinPhase::Idle);
+    emit eventLogged(u"读取设备状态"_s, u"模拟设备已确认待机"_s);
+    return;
+  }
+  impl_->startWorker([this, factory] {
+    try {
+      if (!factory) bench::fail(u"缺少连接句柄。"_s);
+      auto console = factory();
+      const auto st = console->exchange(u"status"_s, kIdleCommandTimeoutMs);
+      console.reset();
+      const bool safeIdle =
+          IsStoppedStatus(st) && st.value(u"state"_s) == u"idle"_s;
+      const bool faultLatched =
+          st.value(u"state"_s) == u"fault"_s && IsStoppedStatus(st);
+      QMetaObject::invokeMethod(
+          this,
+          [this, safeIdle, faultLatched] {
+            if (safeIdle) {
+              impl_->setPhase(SpinPhase::Idle);
+              emit eventLogged(u"状态已核对"_s,
+                               u"确认设备处于健康空闲关桥态"_s);
+            } else if (faultLatched) {
+              impl_->setPhase(SpinPhase::Fault,
+                              u"已关桥并锁存故障，请排查后清除故障"_s);
+            } else {
+              emit operationFailed(u"未能确认安全关桥空闲，请独立断电。"_s);
+            }
+          },
+          Qt::QueuedConnection);
+    } catch (const std::exception& error) {
+      const auto msg = QString::fromUtf8(error.what());
+      QMetaObject::invokeMethod(
+          this, [this, msg] { emit operationFailed(msg); },
+          Qt::QueuedConnection);
+    }
+  });
+}
+
+void SpinController::readParameters(const ConsoleFactory& factory,
+                                    const QStringList& keys) {
+  if (isBusy()) {
+    emit operationFailed(u"试转运行期间不读取参数或变更配置。"_s);
+    return;
+  }
+  if (impl_->simulated) {
+    QJsonObject subset;
+    for (const auto& k : keys) {
+      if (impl_->simParameters.contains(k))
+        subset.insert(k, impl_->simParameters.value(k));
+    }
+    emit parametersLoaded(subset);
+    return;
+  }
+  impl_->startWorker([this, factory, keys] {
+    try {
+      if (!factory) bench::fail(u"缺少连接句柄。"_s);
+      auto console = factory();
+      QJsonObject loaded;
+      for (const auto& key : keys) {
+        const auto reply =
+            console->exchange(u"get "_s + key, kIdleCommandTimeoutMs);
+        if (reply.value(u"ok"_s).toBool() && reply.contains(u"value"_s)) {
+          loaded.insert(key, reply.value(u"value"_s));
+        }
+      }
+      console.reset();
+      QMetaObject::invokeMethod(
+          this,
+          [this, loaded] {
+            setSimulatedParameters(loaded);
+            emit parametersLoaded(loaded);
+          },
+          Qt::QueuedConnection);
+    } catch (const std::exception& error) {
+      const auto msg = QString::fromUtf8(error.what());
+      QMetaObject::invokeMethod(
+          this, [this, msg] { emit operationFailed(msg); },
+          Qt::QueuedConnection);
+    }
+  });
+}
+
+void SpinController::writeParameters(const ConsoleFactory& factory,
+                                     const QJsonObject& values) {
+  if (impl_->phase != SpinPhase::Idle) {
+    emit operationFailed(u"仅允许在停机空闲状态修改 RAM 参数。"_s);
+    return;
+  }
+  if (impl_->worker != nullptr) {
+    emit operationFailed(u"工作线程正忙，请稍后再试。"_s);
+    return;
+  }
+  if (values.isEmpty()) return;
+
+  for (auto it = values.begin(); it != values.end(); ++it) {
+    if (!guiAllowsParameter(it.key())) {
+      emit operationFailed(
+          u"此参数不在 GUI 停机调参白名单内：%1"_s.arg(it.key()));
+      return;
+    }
+    if (!it.value().isDouble() || !std::isfinite(it.value().toDouble())) {
+      emit operationFailed(u"参数数值无效：%1"_s.arg(it.key()));
+      return;
+    }
+  }
+
+  if (impl_->simulated) {
+    QJsonObject merged = impl_->simParameters;
+    if (values.contains(u"pole_pairs"_s) &&
+        values.value(u"pole_pairs"_s) != merged.value(u"pole_pairs"_s)) {
+      merged.insert(u"commutation_calibrated"_s, 0);
+    }
+    for (auto it = values.begin(); it != values.end(); ++it) {
+      merged.insert(it.key(), it.value());
+    }
+    setSimulatedParameters(merged);
+    emit parametersWritten(values,
+                           u"已写入 %1 项参数到模拟 RAM"_s.arg(values.size()));
+    emit eventLogged(u"写入 RAM"_s,
+                     u"模拟参数已同步（%1 项）"_s.arg(values.size()));
+    return;
+  }
+
+  impl_->startWorker([this, factory, values] {
+    QJsonObject readbacks;
+    bool attemptedWrite = false;
+    try {
+      if (!factory) bench::fail(u"缺少连接句柄。"_s);
+      auto console = factory();
+      const auto status = console->exchange(u"status"_s, kIdleCommandTimeoutMs);
+      if (!IsStoppedStatus(status) || status.value(u"state"_s) != u"idle"_s) {
+        bench::fail(u"仅允许在停机空闲且关桥态写入 RAM 参数。"_s);
+      }
+
+      // 与 task_execution.cpp
+      // 保持一致的跨字段优先级：先提高上限，再收紧下属目标或减小限制。
+      QStringList order = values.keys();
+      QMap<QString, int> priorities;
+      for (const auto& key : order) {
+        const double before = bench::value(
+            console->exchange(u"get "_s + key, kIdleCommandTimeoutMs),
+            u"value"_s);
+        const bool increase = values.value(key).toDouble() > before;
+        int p = 4;
+        if (key == u"trip_current_a"_s || key == u"bus_voltage_v"_s ||
+            key == u"current_limit_a"_s || key == u"velocity_limit_turns_s"_s) {
+          p = increase ? (key == u"trip_current_a"_s    ? 0
+                          : key == u"bus_voltage_v"_s   ? 1
+                          : key == u"current_limit_a"_s ? 2
+                                                        : 3)
+                       : 8;
+        }
+        priorities.insert(key, p);
+      }
+      std::stable_sort(order.begin(), order.end(),
+                       [&](const QString& a, const QString& b) {
+                         return priorities[a] < priorities[b];
+                       });
+
+      for (const auto& key : order) {
+        const double req = values.value(key).toDouble();
+        const auto dec = bench::decimal(req);
+        attemptedWrite = true;
+        const auto setReply = console->exchange(u"set %1 %2"_s.arg(key, dec),
+                                                kIdleCommandTimeoutMs);
+        if (!setReply.value(u"ok"_s).toBool()) {
+          bench::fail(u"写入 RAM 被拒绝：%1"_s.arg(key));
+        }
+        const double actual = bench::value(
+            console->exchange(u"get "_s + key, kIdleCommandTimeoutMs),
+            u"value"_s);
+        if (!bench::sameRamValue(actual, dec.toDouble())) {
+          bench::fail(u"RAM 写后读回不匹配：%1"_s.arg(key));
+        }
+        readbacks.insert(key, actual);
+      }
+      console.reset();
+      QMetaObject::invokeMethod(
+          this,
+          [this, readbacks] {
+            QJsonObject merged = impl_->simParameters;
+            for (auto it = readbacks.begin(); it != readbacks.end(); ++it) {
+              merged.insert(it.key(), it.value());
+            }
+            setSimulatedParameters(merged);
+            emit parametersWritten(
+                readbacks,
+                u"已写入并读回校验 %1 项 RAM 参数"_s.arg(readbacks.size()));
+            emit eventLogged(
+                u"写入 RAM"_s,
+                u"实机 %1 项参数已写后读回核对"_s.arg(readbacks.size()));
+          },
+          Qt::QueuedConnection);
+    } catch (const std::exception& error) {
+      auto msg = QString::fromUtf8(error.what());
+      if (attemptedWrite)
+        msg += u"；部分参数可能已生效，请重新读取 RAM 核对。"_s;
+      QMetaObject::invokeMethod(
+          this,
+          [this, msg, readbacks] {
+            if (!readbacks.isEmpty()) {
+              QJsonObject merged = impl_->simParameters;
+              for (auto it = readbacks.begin(); it != readbacks.end(); ++it)
+                merged.insert(it.key(), it.value());
+              setSimulatedParameters(merged);
+              emit parametersLoaded(readbacks);
+            }
+            emit operationFailed(msg);
+          },
+          Qt::QueuedConnection);
+    }
+  });
+}
+
+}  // namespace guide

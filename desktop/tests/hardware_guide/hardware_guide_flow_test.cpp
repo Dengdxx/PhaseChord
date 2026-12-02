@@ -98,9 +98,13 @@ int main(int argc, char** argv) {
   auto* purpose = Find<QComboBox>(page, u"guidePurpose"_s);
   auto* tasks = Find<QTreeWidget>(page, u"guideTasks"_s);
   auto* sections = Find<QButtonGroup>(page, u"guideSections"_s);
-  Require(sections->buttons().size() == 5 && sections->checkedId() == 0 &&
+  Require(sections->buttons().size() == 6 && sections->checkedId() == 0 &&
               page.session() == nullptr,
           "daily tasks must open without creating a session");
+  sections->button(1)->click();
+  app.processEvents();
+  Require(Find<QWidget>(page, u"guideSpinPanel"_s)->isVisibleTo(&page),
+          "motor spin tab must reveal the embedded spin panel");
   auto countTasks = [](QWidget* library) {
     auto* groups = library->findChild<QListWidget*>();
     auto* tree = library->findChild<QTreeWidget*>();
@@ -111,10 +115,10 @@ int main(int argc, char** argv) {
     }
     return count;
   };
-  sections->button(2)->click();
+  sections->button(3)->click();
   Require(countTasks(Find<QWidget>(page, u"guideAcceptance"_s)) == 15,
           "board electrical acceptance must include the 15 marked tasks");
-  sections->button(3)->click();
+  sections->button(4)->click();
   scope->button(1)->click();
   Require(countTasks(Find<QWidget>(page, u"guideSpecial"_s)) == 22,
           "all algorithm tasks must remain accessible");
@@ -282,7 +286,7 @@ int main(int argc, char** argv) {
           "reopen lost append-only history");
   Require(!page.acknowledgeRecovery(&error),
           "recovery accepted without new connection readback");
-  sections->button(1)->click();
+  sections->button(2)->click();
   Find<QLineEdit>(page, u"guideSignalSearch"_s)->setText(u"Q7"_s);
   Require(tasks->currentItem() && tasks->currentItem()->data(
                                       0, Qt::UserRole + 1) == u"vgs-high-a"_s,
@@ -292,7 +296,7 @@ int main(int argc, char** argv) {
               page.selectedMeasurement() == u"vgs-high-a"_s,
           "opening search result must bind the same measurement");
   page.navigateReason(u"phase_resistance"_s);
-  Require(sections->checkedId() == 1 && page.selectedTask() == u"cal.r"_s,
+  Require(sections->checkedId() == 2 && page.selectedTask() == u"cal.r"_s,
           "fault reason did not navigate to resistance task");
   purpose->setCurrentIndex(purpose->findData(u"swap"_s));
   Require(
@@ -306,7 +310,7 @@ int main(int argc, char** argv) {
                   ->text()
                   .contains(u"实板验收"_s),
           "swap must require real accepted board evidence");
-  sections->button(4)->click();
+  sections->button(5)->click();
   Require(page.session()->attempts().size() == 3,
           "resume entry erased history");
   // 外部持久化的未知状态：打开不自动继续，未核对无法动作。

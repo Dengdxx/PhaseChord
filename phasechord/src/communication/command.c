@@ -66,6 +66,7 @@ Command Command_Parse(const char *line) {
       {"table", COMMAND_TABLE, 1, 1},
       {"timing", COMMAND_TIMING, 1, 0},
       {"telemetry", COMMAND_TELEMETRY, 1, 0},
+      {"open_loop", COMMAND_OPEN_LOOP, 0, 2},
   };
   for (unsigned i = 0; i < sizeof(entries)/sizeof(entries[0]); ++i) {
     const struct Entry *e = &entries[i];

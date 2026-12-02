@@ -158,6 +158,9 @@ bool G431_IO_EnableOutputs(void);
 /* 从前台查询首个开桥阻塞原因（静态字符串）；无阻塞返回 NULL。
    此查询不检查距上次采样的时间，不保证随后请求开桥成功。 */
 const char *G431_IO_OutputBlocker(void);
+/* 按是否要求编码器有效查询首个开桥阻塞原因；其余约束同 G431_IO_OutputBlocker。
+ */
+const char* G431_IO_OutputBlockerFor(bool require_encoder);
 /* 在本拍提交窗口内写三相 CCR 预装载值，由选定的更新边沿统一锁存。
    从 G431_IO_OnSample 调用，传入本拍 cycle 和 0–1 的归一化占空比；比较值受
    min_duty 限幅。 不在运行或待提交状态、拍号或捕获不符、参数无效时直接返回
@@ -170,8 +173,9 @@ void G431_IO_DisableOutputs(void);
 G431_Fault G431_IO_GetFault(void);
 /* 清除板层故障并恢复 break 中断，不自动开桥。
    从前台调用；要求已启动、输出已关、未重配 break、比较器未越限，且有未满一拍的
-   窗内同步 A/B 原始码和有效编码器读数。
-   若有锁存故障，样本须来自故障之后；条件不满足或清标志后 break 仍有效时返回 false，不清故障码。 */
+   窗内同步 A/B 原始码；清除 SPI 或编码器故障还须有效编码器读数。
+   若有锁存故障，样本须来自故障之后；条件不满足或清标志后 break 仍有效时返回
+   false，不清故障码。 */
 bool G431_IO_ClearFault(void);
 /* 暂停快环采集并作废测量，供重配或写 Flash；TIM2 仍自由计数。
    从前台调用；未启动、输出未关（含等待开桥）或正在采集零偏时返回 false。已暂停时返回 true。 */
@@ -229,6 +233,9 @@ void G431_IO_OnSample(const G431_Snapshot *sample);
 /* 在 ADC ISR 内查询本拍是否需要同拍编码器测量。默认允许使用上一拍的预取结果。
  */
 bool G431_IO_EncoderNeedsSync(void);
+/* 在开桥与 SPI 完成检查前查询当前运行模式是否要求编码器有效。默认返回 true；
+   仅允许无编码器开环状态返回 false。 */
+bool G431_IO_RequireEncoder(void);
 /* 切换至同拍采集时，先向估计器补交尚未消费的预取结果，不推进伺服或校准。
    调用方提供实际首帧片选时刻和有效位；返回 false
    时本拍位置无效，禁止开桥或提交。 */

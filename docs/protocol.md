@@ -14,19 +14,20 @@ USART1 使用 115200 baud、8N1。命令为一行可打印 ASCII，最多 127 �
 | --- | --- |
 | `help`、`info`、`status` | 查看命令、固件信息或运行状态，含锁存的首个故障现场。 |
 | `timing status`、`timing reset` | 只读查询诊断分段 DWT 最大值，或在 IDLE、关桥且未 armed 时清零统计。关闭分段计时的构建查询返回 `enabled=false`，复位返回 `timing_disabled`。详见[计时口径](fast-loop-experiments.md#分段计时)。 |
-| `ready <动作>` | 查询 `current`、`position`、`r`、`l`、`commutation`、`encoder` 或 `cogging` 的就绪状态，返回 `ready` 和首个阻塞原因 `reason`。这些动作自协议 v3 起支持；`info.ready_pwm` 为 `1` 时还支持 `ready pwm`。 |
+| `ready <动作>` | 查询 `open_loop`、`current`、`position`、`r`、`l`、`commutation`、`encoder` 或 `cogging` 的就绪状态，返回 `ready` 和首个阻塞原因 `reason`。闭环与校准动作自协议 v3 起支持；`info.ready_pwm` 为 `1` 时还支持 `ready pwm`；`info.open_loop` 为 `1` 时支持 `ready open_loop`（不要求编码器及 R/L/换相标定，仅要求停机空闲、电压模式采样与门极故障正常）。 |
 | `zero` | 在 IDLE 且实际零电流时启动三相零偏采集。每相取 128 个连续有效点，C 相在无无效样本时约需 128 ms。 |
 | `gain <相> <增益>` | 写入带符号的增益，单位为 A/count。相名为 `a`、`b` 或 `c`。 |
 | `get <键>`、`set <键> <值>` | 读取或更新标量。写入限 IDLE，成功后应用到 RAM。见[参数键和单位](config-format.md#标量顺序与单位)。 |
 | `save`、`load`、`defaults` | 在 IDLE 保存 RAM 到 Flash、从 Flash 加载到 RAM 或把 RAM 恢复为默认参数。无有效页时 `load` 应用默认值并返回失败。 |
 | `cfg <操作>` | 分块传输当前或默认的完整配置。见[串口配置传输](config-format.md#串口配置传输)。 |
+| `start open_loop`、`open_loop <电压> <电频率Hz>` | 在满足 `ready open_loop` 前提后启动连续开环旋转电压矢量（`open_loop` 态，初始电压和电频率为 0，不强制编码器有效），再设置 q 轴开环电压幅值（`>= 0`，受母线电压与 `min_duty` 约束）和带符号电频率 `elec_hz`。 |
 | `start current`、`iq <安培>` | 启动零 Iq 目标的电流模式，再设置目标。 |
 | `start position` | 以当前多圈位置建立保持目标，清零速度前馈。 |
 | `move <圈数>`、`velocity <圈每秒>` | 位置模式下相对实测位置移动，或按给定速度推进位置目标。单位以电机轴为准。 |
 | `reference <圈数>`、`motion` | 在 IDLE、关桥且编码器有效时，把当前实测位置赋为给定机械坐标。用 `motion` 读取机械参考、规划速度和加速度、跟随误差。 |
 | `torque_ff <牛米>` | 写入位置模式的外部力矩前馈，受配置力矩上限和最终 Iq 限值约束。输入零取消。 |
-| `ping` | 刷新远程闭环命令时限，默认 500 ms。 |
-| `stop` | 按 `stop_ramp_a_s` 降低闭环 Iq 目标后关桥。重复发送会继续当前斜坡。直接 PWM 测试和校准会立即取消并关桥。 |
+| `ping` | 刷新远程电流、位置或开环命令时限，默认 500 ms。 |
+| `stop` | 按 `stop_ramp_a_s` 降低闭环 Iq 目标后关桥。重复发送会继续当前斜坡。直接 PWM 测试、开环运行和校准会立即取消并关桥。 |
 | `estop`、`clear` | 立即关桥并锁存急停，或在故障源排除且采样有效后清故障回到 IDLE。 |
 | `pwm <A占空比> <B占空比> <C占空比> <毫秒>` | 直接 PWM 测试。占空比取 `min_duty` 至 `1 - min_duty`，时长为 1 至 10000 ms 的整数，到期自动关桥。 |
 | `cal <动作>`、`cal status` | 启动有时限的带电校准，或读取最近一次 R 的低、高两档窗口与本轮 R/L 测量阶段的运动诊断。标定动作见[单轴校准](calibration.md#执行单项校准)。 |
@@ -45,6 +46,7 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 | `build_revision` | 每次构建查询 HEAD 得到的 12 位提交号；无法取得 Git 信息时为 `unknown`。未提交改动不会改变这个值。 |
 | `build_type` | 构建类型，如 `Debug`、`Release` 或带分段计时的 `Release-diagnostic`。 |
 | `ready_pwm` | 数值 `1` 表示支持 PWM 就绪查询。不能仅凭 `fw=4` 假定该能力存在。 |
+| `open_loop` | 数值 `1` 表示支持连续开环模式（`ready open_loop`、`start open_loop`、`open_loop` 及 `status.state = "open_loop"`）。 |
 | `trace_stream`、`trace_adc` | 当前均为 `0`，不支持串口实时录波及 ADC 扩展。旧固件返回 `1` 时才适用下文的历史录波协议。 |
 | `pwm_latch_mode` | `same_valley` 或 `next_peak`，表示本构建的 CCR 锁存边沿。 |
 | `pwm_latch_offset_ticks`、`pwm_cutoff_offset_ticks` | 采样捕获到锁存、提交截止点的 TIM2 ticks；未成功配置时为 0。 |
@@ -69,6 +71,7 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 | `position_valid`、`continuity_losses` | 位置有效标志和位置连续性丢失次数。连续性中断或重新配置后，多圈位置起点重新建立。 |
 | `voltage_limited`、`current_limited` | 电压和电流限幅标志。 |
 | `fault`、`board_fault` | 轴和板层各自的故障码。 |
+| `state` | 轴状态字符串：`"idle"`、`"current"`、`"position"`、`"calibration"`、`"fault"`、`"pwm_test"`、`"stopping"` 或 `"open_loop"`（对应 `AxisState` 枚举值 `7`）。开环态保留 A/B 电流采样检测、硬件 break、软件过流跳闸、远程超时看门狗以及编码器有效时的超速保护；不因无编码器而阻断输出。 |
 
 字段和枚举定义见[串口应答实现](../phasechord/src/motor/axis.cpp)、[轴状态与故障](../phasechord/src/motor/axis_controller.hpp)和[板层采样与故障](../phasechord/src/board/g431_io.h)。
 

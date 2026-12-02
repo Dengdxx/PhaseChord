@@ -72,6 +72,9 @@ class SerialSession : public QObject {
   QJsonObject simulatedReply(const QString& action) const;
   /** 在模拟执行器成功并确认关桥后应用本项结果；真实串口不会受到影响。 */
   void applySimulatedAction(const QString& task, const QJsonObject& options);
+  /** 在停机态更新演练 RAM 参数（修改 pole_pairs
+   * 会清除换相标定有效位）；真实串口无动作。 */
+  void applySimulatedParameters(const QJsonObject& values);
   // 一轮查询或录波下载尚未结束，包括两次请求之间等待调度的间隙。
   bool busy() const { return busy_; }
 

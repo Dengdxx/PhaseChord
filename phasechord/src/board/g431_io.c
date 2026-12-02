@@ -85,7 +85,11 @@ static bool started;
 static bool paused;
 static bool have_capture;      /* 有 CC1 捕获即可作为间隔基准，即使该次发生 overcapture。 */
 static bool regular_pending;   /* C 相常规转换已启动，结果尚未读取。 */
-static bool latest_usable;     /* 最近一拍 A/B 同步且在线性窗内，编码器有效；开桥前另查零偏和样本年龄。 */
+static bool
+    latest_adc_usable; /* 最近一拍 A/B
+                          同步且在线性窗内；开桥前另查零偏和样本年龄。 */
+static bool
+    latest_usable; /* 最近一拍 A/B 与编码器均有效；闭环和标定开桥前检查。 */
 static bool discard_injected = true; /* 启动、恢复或 Poll 检出停摆后丢弃首轮注入。 */
 
 /* 清 AOE 防止后续更新事件自动开桥；保留 break 标志和已锁存的故障。 */
@@ -135,7 +139,7 @@ static void LatchFault(G431_Fault fault, uint32_t cycle)
 void EncoderSpi_OnFault(bool transport, uint32_t cycle) {
   const uint32_t primask = __get_PRIMASK();
   __disable_irq();
-  if (pwm_state != PWM_OFF) {
+  if (pwm_state != PWM_OFF && G431_IO_RequireEncoder()) {
     LatchFault(transport ? G431_FAULT_SPI : G431_FAULT_ENCODER, cycle);
   }
   __set_PRIMASK(primask);
@@ -356,25 +360,30 @@ bool G431_IO_ConfigureBreak(uint16_t phase_a_counts, uint16_t phase_b_counts)
 }
 
 /* 调用方须已用 PRIMASK 屏蔽可屏蔽中断；控制锁挡不住优先级 0 的故障和开桥状态更新。 */
-static const char *OutputBlocker(void)
-{
+static const char* OutputBlocker(bool require_encoder) {
   if (first_fault != G431_FAULT_NONE) { return "board_fault"; }
   if (!started || paused) { return "board_not_running"; }
   if (pwm_state != PWM_OFF) { return "outputs_active"; }
   if (!break_configured || break_configuring) { return "break_not_configured"; }
   if ((TIM1->SR & BREAK_FLAGS) != 0 || BreakInputActive()) { return "break_active"; }
   if (snapshot.zero_active) { return "zero_in_progress"; }
-  if (!snapshot.reconstructed_c_valid || !latest_usable) { return "board_sample"; }
+  const bool sample_ok = require_encoder ? latest_usable : latest_adc_usable;
+  if (!snapshot.reconstructed_c_valid || !sample_ok) {
+    return "board_sample";
+  }
   return NULL;
 }
 
-const char *G431_IO_OutputBlocker(void)
-{
+const char* G431_IO_OutputBlockerFor(bool require_encoder) {
   const uint32_t primask = __get_PRIMASK();
   __disable_irq();
-  const char *blocker = OutputBlocker();
+  const char* blocker = OutputBlocker(require_encoder);
   __set_PRIMASK(primask);
   return blocker;
+}
+
+const char* G431_IO_OutputBlocker(void) {
+  return G431_IO_OutputBlockerFor(true);
 }
 
 bool G431_IO_EnableOutputs(void)
@@ -382,7 +391,7 @@ bool G431_IO_EnableOutputs(void)
   const uint32_t primask = __get_PRIMASK();
   __disable_irq();
   /* 本拍样本已过去太久就不再用它开桥；等下一拍新鲜样本再请求。 */
-  const bool ready = OutputBlocker() == NULL &&
+  const bool ready = OutputBlocker(G431_IO_RequireEncoder()) == NULL &&
                      TIM2->CNT - snapshot.current_tick < timing.period;
   if (ready)
   {
@@ -624,12 +633,18 @@ bool G431_IO_ClearFault(void)
 {
   const uint32_t primask = __get_PRIMASK();
   __disable_irq();
+  /* 编码器和 SPI 故障须待编码器恢复才允许清除；其余故障无编码器开环也可在新鲜
+   * A/B 下恢复。 */
+  const bool sample_ok =
+      (first_fault == G431_FAULT_ENCODER || first_fault == G431_FAULT_SPI)
+          ? latest_usable
+          : latest_adc_usable;
   /* 除状态条件外，还要求故障后已有新的采样拍，防止同一现场被反复清除又立即触发。 */
-  bool cleared = started && pwm_state == PWM_OFF && !break_configuring &&
-                 (TIM1->BDTR & TIM_BDTR_MOE) == 0 && !BreakInputActive() && latest_usable &&
-                 TIM2->CNT - snapshot.current_tick < timing.period &&
-                 (first_fault == G431_FAULT_NONE ||
-                  snapshot.cycle != fault_sample_cycle);
+  bool cleared =
+      started && pwm_state == PWM_OFF && !break_configuring &&
+      (TIM1->BDTR & TIM_BDTR_MOE) == 0 && !BreakInputActive() && sample_ok &&
+      TIM2->CNT - snapshot.current_tick < timing.period &&
+      (first_fault == G431_FAULT_NONE || snapshot.cycle != fault_sample_cycle);
   if (cleared)
   {
     /* 清标志后回读，拒绝清除重新置位的 break 故障。 */
@@ -843,8 +858,7 @@ static bool EncoderReady(void) {
   __disable_irq();
   if (pwm_state != PWM_OFF && stage == WAIT_SPI)
   {
-    if (!snapshot.encoder_valid)
-    {
+    if (!snapshot.encoder_valid && G431_IO_RequireEncoder()) {
       /* SPI 事务成功但角度无效，和 SPI 事务本身失败分开报告。 */
       const G431_Fault fault = snapshot.encoder_spi_ok ? G431_FAULT_ENCODER : G431_FAULT_SPI;
       LatchFault(fault, deadline_cycle);
@@ -950,6 +964,7 @@ __RAM_FUNC __attribute__((noinline)) bool G431_IO_HandleAdcIrq(void)
     snapshot.zero_active = false;
   }
   UpdateReconstructedCurrent();
+  latest_adc_usable = fresh_pair;
 
   if (request == G431_INJECT_MISSING_SPI)
   {
@@ -1025,6 +1040,8 @@ __weak void G431_IO_OnSample(const G431_Snapshot *sample)
 
 __weak bool G431_IO_EncoderNeedsSync(void) { return false; }
 
+__weak bool G431_IO_RequireEncoder(void) { return true; }
+
 __weak bool G431_IO_OnEncoderObservation(uint16_t raw, uint32_t encoder_tick,
                                          bool valid) {
   (void)raw;
@@ -1042,6 +1059,7 @@ static void InvalidateMeasurements(void)
   snapshot.running = false;
   snapshot.current_tick_valid = false;
   InvalidateEncoder();
+  latest_adc_usable = false;
   latest_usable = false;
   for (unsigned phase = 0; phase < G431_PHASE_COUNT; ++phase)
   {
@@ -1243,9 +1261,13 @@ bool G431_IO_SetCurrentAdcRange(uint16_t min_counts, uint16_t max_counts)
     }
     UpdateReconstructedCurrent();
     /* 收紧线性窗后，旧样本也须满足新窗才能用于开桥或清故障。 */
-    latest_usable = latest_usable &&
-                    G431_CurrentAdcInRange(snapshot.phase[G431_PHASE_A].raw, current_adc_range) &&
-                    G431_CurrentAdcInRange(snapshot.phase[G431_PHASE_B].raw, current_adc_range);
+    const bool in_range =
+        G431_CurrentAdcInRange(snapshot.phase[G431_PHASE_A].raw,
+                               current_adc_range) &&
+        G431_CurrentAdcInRange(snapshot.phase[G431_PHASE_B].raw,
+                               current_adc_range);
+    latest_adc_usable = latest_adc_usable && in_range;
+    latest_usable = latest_usable && in_range;
   }
   G431_ControlUnlock(previous);
   return allowed;

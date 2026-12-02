@@ -16,8 +16,10 @@
 
   function summary(state) {
     if (state.unknown) return ['连接待核对','输出未知','故障未读','danger'];
-    if (state.running) return ['已连接','演练动作中','故障待读','busy'];
     if (state.linkFailed) return ['连接异常','输出未读','故障未读','danger'];
+    const spin = window.SpinGuide?.statusSummary?.();
+    if (spin) return spin;
+    if (state.running) return ['已连接','演练动作中','故障待读','busy'];
     if (!state.readback) return ['待连接','输出未读','故障未读','offline'];
     const {state:axis, pwm, armed, fault, board_fault:boardFault} = state.readback.status;
     const stopped = axis === 'idle' && pwm === 0 && armed === 0;
@@ -28,8 +30,9 @@
 
   function refreshButton(state) {
     if (state.unknown) return '<button type="button" class="danger" data-ds-command="recover">恢复核对</button>';
-    const disabled = state.running || state.initialChecks.length > 0;
-    const title = state.running ? '当前动作结束后可刷新' :
+    const spinRunning = window.SpinGuide?.running?.() || false;
+    const disabled = state.running || spinRunning || state.initialChecks.length > 0;
+    const title = (state.running || spinRunning) ? '当前动作结束后可刷新' :
       state.initialChecks.length ? '请先核对首次供电条件，也可离线查看板图' : '仅刷新本地演练读回';
     return `<button type="button" class="ds-refresh" data-ds-command="refresh" ${disabled ? 'disabled' : ''} title="${esc(title)}">${state.linkFailed ? '重连并读取' : '只读刷新'}</button>`;
   }

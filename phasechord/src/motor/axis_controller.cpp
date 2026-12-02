@@ -64,6 +64,8 @@ const char* AxisStateName(AxisState state) {
     case AxisState::kCalibration: return "calibration";
     case AxisState::kStopping: return "stopping";
     case AxisState::kFault: return "fault";
+    case AxisState::kOpenLoop:
+      return "open_loop";
   }
   return "unknown";
 }
@@ -104,6 +106,7 @@ void AxisController::ResetDrive() {
   tracking_move_ = false;
   status_.reference_velocity_turns_s = status_.reference_acceleration_turns_s2 = 0.0f;
   last_alpha_v_ = previous_alpha_v_ = 0.0f;
+  open_loop_voltage_v_ = open_loop_elec_hz_ = open_loop_angle_rad_ = 0.0f;
   remote_ = false;
   status_.current = {};
 }
@@ -179,9 +182,52 @@ const char* AxisController::PwmBlocker(const G431_Snapshot& s) const {
   return PhasePeak(s) >= config_.trip_current_a ? "overcurrent" : nullptr;
 }
 
+// 开环允许无编码器及 R/L/换相标定启动，仍须满足母线电压、过流阈值、A/B
+// 电流与软行程关闭。
+const char* AxisController::OpenLoopBlocker(const G431_Snapshot& s) const {
+  if (s.fault != G431_FAULT_NONE) {
+    return "board_fault";
+  }
+  if (status_.state == AxisState::kFault) {
+    return "axis_fault";
+  }
+  if (!idle()) {
+    return "axis_busy";
+  }
+  if (calibration_pending_) {
+    return "calibration_pending";
+  }
+  if (!configured_) {
+    return "not_configured";
+  }
+  if (SoftTravelEnabled()) {
+    return "soft_travel";
+  }
+  if (!Fresh(s)) {
+    return "sample_stale";
+  }
+  if (s.zero_active) {
+    return "zero_in_progress";
+  }
+  if (!s.phase[0].current_valid || !s.phase[1].current_valid) {
+    return !s.phase[0].zero_valid || !s.phase[1].zero_valid ? "current_zero"
+                                                            : "current_sample";
+  }
+  if (!(config_.bus_voltage_v > 0.0f)) {
+    return "bus_voltage";
+  }
+  if (!(config_.trip_current_a > 0.0f)) {
+    return "trip_current";
+  }
+  return PhasePeak(s) >= config_.trip_current_a ? "overcurrent" : nullptr;
+}
+
 const char* AxisController::ReadyBlocker(const AxisRequest& request, const G431_Snapshot& s) const {
   if (request.kind == AxisRequestKind::kPwmTest) {
     return PwmBlocker(s);
+  }
+  if (request.kind == AxisRequestKind::kStartOpenLoop) {
+    return OpenLoopBlocker(s);
   }
   if (request.kind == AxisRequestKind::kCalibrate) {
     CalibrationSettings settings;
@@ -378,20 +424,27 @@ bool AxisController::StartCalibration(CalibrationKind kind, const G431_Snapshot&
 
 bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const char** blocker) {
   // 拒绝非有限值，防止 NaN 穿过后续比较。
-  if (!std::isfinite(r.value)) { return false; }
+  if (!std::isfinite(r.value) || !std::isfinite(r.elec_hz)) {
+    return false;
+  }
   switch (r.kind) {
     case AxisRequestKind::kEmergencyStop:
       // 急停跳过斜坡与启动条件检查。
       Trip(AxisFault::kEmergencyStop, s); return true;
     case AxisRequestKind::kClear:
-      // 仅当输出关闭、板层无故障且有新鲜有效采样时才能清故障；
-      // 清除采样或过流故障前还须确认电流换算已恢复。
+      // 仅当输出关闭、板层无故障且有新鲜有效电流采样时才能清故障；
+      // 清除采样或过流故障前须确认电流换算已恢复，清除编码器故障前须确认编码器恢复。
       if (status_.state != AxisState::kFault || s.pwm_enabled || s.pwm_armed ||
-          s.fault != G431_FAULT_NONE || !Fresh(s) || !s.encoder_valid || s.zero_active ||
-          !s.phase[0].raw_valid || !s.phase[1].raw_valid ||
-          ((status_.fault == AxisFault::kSample || status_.fault == AxisFault::kOvercurrent) &&
+          s.fault != G431_FAULT_NONE || !Fresh(s) ||
+          (status_.fault == AxisFault::kEncoder && !s.encoder_valid) ||
+          s.zero_active || !s.phase[0].raw_valid || !s.phase[1].raw_valid ||
+          ((status_.fault == AxisFault::kSample ||
+            status_.fault == AxisFault::kOvercurrent) &&
            (!s.phase[0].current_valid || !s.phase[1].current_valid)) ||
-          (config_.trip_current_a > 0.0f && PhasePeak(s) >= config_.trip_current_a)) { return false; }
+          (config_.trip_current_a > 0.0f &&
+           PhasePeak(s) >= config_.trip_current_a)) {
+        return false;
+      }
       status_.fault = AxisFault::kNone;
       status_.state = AxisState::kIdle;
       ResetDrive(); return true;
@@ -433,6 +486,32 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       remote_ = r.remote;
       last_command_tick_ = s.current_tick;
       return true;
+    case AxisRequestKind::kStartOpenLoop:
+      if (const char* reason = OpenLoopBlocker(s)) {
+        if (blocker) {
+          *blocker = reason;
+        }
+        return false;
+      }
+      ResetDrive();
+      status_.state = AxisState::kOpenLoop;
+      remote_ = r.remote;
+      last_command_tick_ = s.current_tick;
+      return true;
+    case AxisRequestKind::kOpenLoopTarget: {
+      if (status_.state != AxisState::kOpenLoop) {
+        return false;
+      }
+      const float available =
+          (1.0f - 2.0f * config_.min_duty) * kInvSqrt3 * config_.bus_voltage_v;
+      if (r.value < 0.0f || r.value > available ||
+          std::abs(r.elec_hz) > 1000.0f) {
+        return false;
+      }
+      open_loop_voltage_v_ = r.value;
+      open_loop_elec_hz_ = r.elec_hz;
+      break;
+    }
     case AxisRequestKind::kCurrentTarget:
       if (status_.state != AxisState::kCurrent || std::abs(r.value) > config_.current_limit_a) { return false; }
       iq_command_ = r.value; break;
@@ -552,6 +631,48 @@ bool AxisController::ObserveEncoder(uint16_t raw, uint32_t encoder_tick,
   return accepted;
 }
 
+// Release 开环步进与 Step 同路内联，避免 HardwareSinCos 退化为间接分支。
+#if defined(PHASECHORD_RELEASE_FAST_LOOP) && defined(__clang__)
+[[gnu::always_inline]]
+#endif
+AxisOutput AxisController::StepOpenLoop(const G431_Snapshot& s,
+                                        SinCosFunction sincos, float dt) {
+  AxisOutput out;
+  open_loop_angle_rad_ += open_loop_elec_hz_ * kTwoPi * dt;
+  if (open_loop_angle_rad_ >= kTwoPi) {
+    open_loop_angle_rad_ -= kTwoPi;
+  }
+  if (open_loop_angle_rad_ < 0.0f) {
+    open_loop_angle_rad_ += kTwoPi;
+    if (open_loop_angle_rad_ >= kTwoPi) {
+      open_loop_angle_rad_ = 0.0f;
+    }
+  }
+  const auto trig = sincos(open_loop_angle_rad_);
+  if (!std::isfinite(trig.sin_theta) || !std::isfinite(trig.cos_theta)) {
+    Trip(AxisFault::kControl, s);
+    out.disable = true;
+    return out;
+  }
+  const float alpha_v = -open_loop_voltage_v_ * trig.sin_theta;
+  const float beta_v = open_loop_voltage_v_ * trig.cos_theta;
+  out = Voltage(alpha_v, beta_v);
+  const float i_alpha = s.phase[0].amps;
+  const float i_beta = (s.phase[0].amps + 2.0f * s.phase[1].amps) * kInvSqrt3;
+  status_.current.id_a = i_alpha * trig.cos_theta + i_beta * trig.sin_theta;
+  status_.current.iq_a = -i_alpha * trig.sin_theta + i_beta * trig.cos_theta;
+  status_.current.iq_target_a = 0.0f;
+  status_.current.vd_v = 0.0f;
+  status_.current.vq_v = open_loop_voltage_v_;
+  status_.current.duty_a = out.duty_a;
+  status_.current.duty_b = out.duty_b;
+  status_.current.duty_c = out.duty_c;
+  status_.current.voltage_limited = false;
+  status_.current.current_limited = false;
+  status_.current.valid = true;
+  return out;
+}
+
 // Release 的伺服调度须融合进 SRAM 采样钩子，避免随 LTO 决策退回独立调用。
 #if defined(PHASECHORD_RELEASE_FAST_LOOP) && defined(__clang__)
 [[gnu::always_inline]]
@@ -564,12 +685,20 @@ AxisOutput AxisController::Step(const G431_Snapshot& s, SinCosFunction sincos) {
   if (idle() || status_.state == AxisState::kFault) { out.disable = true; return out; }
   if (!Fresh(s)) { Trip(AxisFault::kSample, s); out.disable = true; return out; }
   {
-    // 保护检查按固定优先级锁存一个原因：电流换算、位置、过流、超速。
-    if (!s.phase[0].current_valid || !s.phase[1].current_valid) { Trip(AxisFault::kSample, s); }
-    else if (!status_.position.valid) { Trip(AxisFault::kEncoder, s); }
-    else if (PhasePeak(s) >= config_.trip_current_a) { Trip(AxisFault::kOvercurrent, s); }
-    else if (config_.velocity_limit_turns_s > 0.0f &&
-      std::abs(status_.position.velocity_turns_s) > config_.velocity_limit_turns_s) { Trip(AxisFault::kOverspeed, s); }
+    // 保护检查按固定优先级锁存一个原因：电流换算、位置、过流、超速（开环允许无编码器）。
+    if (!s.phase[0].current_valid || !s.phase[1].current_valid) {
+      Trip(AxisFault::kSample, s);
+    } else if (status_.state != AxisState::kOpenLoop &&
+               !status_.position.valid) {
+      Trip(AxisFault::kEncoder, s);
+    } else if (PhasePeak(s) >= config_.trip_current_a) {
+      Trip(AxisFault::kOvercurrent, s);
+    } else if (status_.position.valid &&
+               config_.velocity_limit_turns_s > 0.0f &&
+               std::abs(status_.position.velocity_turns_s) >
+                   config_.velocity_limit_turns_s) {
+      Trip(AxisFault::kOverspeed, s);
+    }
   }
   // 远程超时用 TIM2 无符号差，跨计数回绕仍成立。
   if (remote_ && config_.command_timeout_ms &&
@@ -594,6 +723,9 @@ AxisOutput AxisController::Step(const G431_Snapshot& s, SinCosFunction sincos) {
 
   const float dt = s.pwm_dt;
   if (!(dt > 0.0f && dt < 0.001f)) { Trip(AxisFault::kControl, s); out.disable = true; return out; }
+  if (status_.state == AxisState::kOpenLoop) {
+    return StepOpenLoop(s, sincos, dt);
+  }
   // 电压校准独立于 dq 伺服，为 PWM 提交保留计算时间。
   if (status_.state == AxisState::kCalibration &&
       calibration_.kind() != CalibrationKind::kCogging) {

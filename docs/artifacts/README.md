@@ -9,6 +9,7 @@
 | [系统接口](system-overview.drawio.svg) | 工作台、板上固件、功率级和外部 CAN 控制端如何连接？ | [项目入口](../../README.md) |
 | [固件控制路径](firmware-control-path.drawio.svg) | 哪些工作在前台、采样中断和独立保护路径中执行？ | [固件控制路径](../architecture.md) |
 | [电流控制环](current-control-loop.drawio.svg) | 齿槽补偿、双时刻角度、负反馈和限压如何衔接？ | [伺服数值约定](../servo-source.md) |
+| [位置外环](position-control-loop.drawio.svg) | 单层 1 kHz 位置/速度误差 PD、限幅积分回算与前馈如何合成 Iq_base？ | [位置外环](../servo-source.md#位置外环)、[运动参考和限流](../architecture.md#运动参考和限流) |
 | [位置估计](position-estimation.drawio.svg) | 单圈编码器如何变成多圈位置与两种预测角度？ | [位置估计器](../position-estimator-source.md) |
 | [采样与 PWM 时刻](sample-pwm-timing.drawio.svg) | 同步读取、同拍谷底对照中，采样、提交、生效和 PWM 区间中点有何区别？ | [采样与 PWM 时序](../hardware-reference.md#采样与-pwm-时序) |
 | [逻辑相序对应](phase-mapping.drawio.svg) | 固件逻辑相、驱动输入与原理图端子如何对应？ | [引脚对应](../hardware-reference.md#引脚对应) |

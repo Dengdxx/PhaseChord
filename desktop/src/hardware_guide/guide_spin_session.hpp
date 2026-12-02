@@ -1,0 +1,157 @@
+/** @file guide_spin_session.hpp
+ *  @brief 电机试转的控制会话、实时遥测与停机态 RAM 参数读写接口。
+ */
+
+#pragma once
+
+#include <QJsonObject>
+#include <QObject>
+#include <QString>
+#include <QStringList>
+#include <atomic>
+#include <functional>
+#include <limits>
+#include <memory>
+#include <mutex>
+
+namespace bench {
+class Console;
+}
+
+namespace guide {
+
+/** 电机试转的控制层级。 */
+enum class SpinMode { OpenLoop, Current, Outer };
+
+/** 位置外环模式的指令形式。 */
+enum class SpinOuterCmd { Position, Velocity };
+
+/** 试转期间的目标激励方式。 */
+enum class SpinExcitation { Constant, Step };
+
+/** 试转时长约束方式。 */
+enum class SpinDurationMode { Timed, Continuous };
+
+/** 试转控制状态机的对外阶段。 */
+enum class SpinPhase { Idle, Running, Stopping, Fault, Uncertain };
+
+/** 下发给试转控制器的目标与有效 RAM 参数快照。 */
+struct SpinTarget {
+  SpinMode mode = SpinMode::Current;
+  SpinOuterCmd outerCmd = SpinOuterCmd::Position;
+  SpinExcitation excitation = SpinExcitation::Constant;
+  double stepPeriodSec = 2.0;
+  SpinDurationMode durationMode = SpinDurationMode::Timed;
+  double durationSec = 5.0;
+  double iqTargetA = 0.5;
+  double olVoltageV = 1.5;
+  double olSpeedRps = 6.0;
+  int olDir = 1;
+  bool olUseElecHz = false;
+  double olElecHz = 42.0;
+  double velSpeedRps = 6.0;
+  int velDir = 1;
+  double posMoveTurns = 1.0;
+  QJsonObject parameters;
+};
+
+/** 200 ms 节拍发布给波形与 KPI 栏的实测/仿真快照。 */
+struct SpinTelemetry {
+  double timeSec = 0.0;
+  double elapsedSec = 0.0;
+  double iqA = 0.0;
+  double iqRefA = 0.0;
+  double idA = 0.0;
+  double vqV = 0.0;
+  double torqueNm = 0.0;
+  double speedRps = 0.0;
+  double speedRefRps = std::numeric_limits<double>::quiet_NaN();
+  double posTurns = 0.0;
+  double posGoalTurns = 0.0;
+  double posRefTurns = std::numeric_limits<double>::quiet_NaN();
+  double busVoltageV = 12.0;
+  bool encoderValid = true;
+  bool pwmEnabled = false;
+  bool currentLimited = false;
+  bool voltageLimited = false;
+  int heartbeatCount = 0;
+  int lastHeartbeatAgoMs = 0;
+  QString axisState = QStringLiteral("idle");
+  int fault = 0;
+  int boardFault = 0;
+};
+
+/** 返回电机试转界面读取/管理的 RAM 参数键清单（含 20 个可写调参键及 3
+ * 个只读保护键）。 */
+const QStringList& spinManagedParameterKeys();
+
+/** 协调电机试转的实机线程会话与离线仿真引擎。
+ *
+ *  线程约定：全部公开方法须在创建该对象的 Qt
+ * 线程调用；实机模式下通过调用方提供的 ConsoleFactory 在工作线程独占打开串口或
+ * CAN，运行或停机阶段拒绝任何 RAM 写入。
+ */
+class SpinController final : public QObject {
+  Q_OBJECT
+
+ public:
+  using ConsoleFactory = std::function<std::unique_ptr<bench::Console>()>;
+
+  explicit SpinController(QObject* parent = nullptr);
+  ~SpinController() override;
+
+  SpinPhase phase() const;
+  bool isBusy() const;
+  bool simulated() const;
+  bool calibratedSimulation() const;
+
+  /** 切换模拟与实机路径；运行中调用会被忽略。 */
+  void setSimulatedMode(bool simulated, bool calibrated);
+  /** 设置模拟设备的参数基线，供离线仿真步进使用。 */
+  void setSimulatedParameters(const QJsonObject& parameters);
+  /** 更新目标设定与激励配置；仅影响目标指令，不修改控制器 RAM 参数。 */
+  void updateTarget(const SpinTarget& target);
+  /** 位置外环运行期手动追加一次相对位移；非运行或非位置位移模式时无动作。 */
+  void sendRelativeMove(double turns);
+
+  /** 按当前模式检查前置并启动试转；busy 或已失步时拒绝启动并报告原因。 */
+  void startSpin(const SpinTarget& target, const ConsoleFactory& factory = {});
+  /** 取消尚未发送的启动，或请求固件停止并确认关桥；停机时仍保留固件故障。 */
+  void stopSpin();
+  /** 立即请求紧急停机（串口 estop 或 CAN
+   * 急停帧）并锁存故障状态；未处于运行线程时可通过 factory 发送独立急停。 */
+  void emergencyStop(const ConsoleFactory& factory = {});
+  /** 停机态下尝试清除轴与板层故障（须先排除诱因）。 */
+  void clearFault(const ConsoleFactory& factory = {});
+  /** 在命令超时转入 Uncertain 后，重新打开连接只读核对状态，确认 idle
+   * 且关桥才解锁。 */
+  void reprobe(const ConsoleFactory& factory = {});
+
+  /** 停机态从设备读回指定 RAM 键；运行或工作线程占用时拒绝并发出
+   * operationFailed。 */
+  void readParameters(const ConsoleFactory& factory,
+                      const QStringList& keys = spinManagedParameterKeys());
+  /** 停机态写入白名单 RAM 参数并执行逐键读回核对；运行期或越权键立即拒绝。
+   *  写入不具原子性，失败时不回滚；已核实键通过 parametersLoaded 更新。
+   *  调用方收到 operationFailed 后须重新读取 RAM，核对尚未确认的写入结果。 */
+  void writeParameters(const ConsoleFactory& factory,
+                       const QJsonObject& values);
+
+ signals:
+  void activeChanged(bool active);
+  void phaseChanged(guide::SpinPhase phase, const QString& detail);
+  void telemetryUpdated(const guide::SpinTelemetry& sample);
+  void parametersLoaded(const QJsonObject& parameters);
+  void parametersWritten(const QJsonObject& values, const QString& summary);
+  void operationFailed(const QString& message);
+  void eventLogged(const QString& title, const QString& detail);
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace guide
+
+Q_DECLARE_METATYPE(guide::SpinPhase)
+Q_DECLARE_METATYPE(guide::SpinTelemetry)

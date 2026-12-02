@@ -599,17 +599,22 @@ QJsonObject SerialSession::simulatedReply(const QString& action) const {
   return IsSimulated(source_) ? fixture(action) : QJsonObject{};
 }
 
+void SerialSession::applySimulatedParameters(const QJsonObject& values) {
+  if (!IsSimulated(source_)) return;
+  auto& ram = simulated_parameters_[source_];
+  if (values.contains("pole_pairs") &&
+      values["pole_pairs"] != ram["pole_pairs"])
+    ram["commutation_calibrated"] = 0;
+  for (auto it = values.begin(); it != values.end(); ++it)
+    ram[it.key()] = it.value();
+}
+
 void SerialSession::applySimulatedAction(const QString& task,
                                          const QJsonObject& options) {
   if (!IsSimulated(source_)) return;
   auto& ram = simulated_parameters_[source_];
   if (task == "config.bench-params" || task == "config.position-params") {
-    const auto values = options["values"].toObject();
-    if (values.contains("pole_pairs") &&
-        values["pole_pairs"] != ram["pole_pairs"])
-      ram["commutation_calibrated"] = 0;
-    for (auto it = values.begin(); it != values.end(); ++it)
-      ram[it.key()] = it.value();
+    applySimulatedParameters(options["values"].toObject());
   } else if (task == "sense.zero")
     ram["current_zero_valid_mask"] = 7;
   else if (task == "cal.r")
@@ -631,6 +636,7 @@ QJsonObject SerialSession::fixture(const QString& action) const {
             {"device_id", 0x10000468},
             {"build_revision", "simulation-only"},
             {"board_uid", "002900343147501832373433"},
+            {"open_loop", 1},
             {"tick_hz", 170000000}};
   }
   const int mask = p["current_zero_valid_mask"].toInt();
@@ -651,21 +657,24 @@ QJsonObject SerialSession::fixture(const QString& action) const {
             {"fault", 0},
             {"board_fault", 0}};
   }
-  const bool calibration =
-      action != "current" && action != "position" && action != "pwm";
-  const bool closed = !calibration || action == "cogging";
+  const bool open_loop = action == "open_loop";
+  const bool calibration = action != "current" && action != "position" &&
+                           action != "pwm" && !open_loop;
+  const bool closed = (!calibration && !open_loop) || action == "cogging";
   const bool position = action == "position" || action == "cogging";
   QString reason;
   if ((mask & 3) != 3)
     reason = "current_zero";
   else if (action != "pwm" && p["bus_voltage_v"].toDouble() <= 0)
     reason = "bus_voltage";
-  else if (action != "pwm" && p["current_limit_a"].toDouble() <= 0)
+  else if (action != "pwm" && !open_loop &&
+           p["current_limit_a"].toDouble() <= 0)
     reason = "current_limit";
   else if (p["trip_current_a"].toDouble() <=
-           (action == "pwm" ? 0 : p["current_limit_a"].toDouble()))
+           ((action == "pwm" || open_loop) ? 0
+                                           : p["current_limit_a"].toDouble()))
     reason = "trip_current";
-  else if (action == "pwm")
+  else if (action == "pwm" || open_loop)
     reason = "ready";
   else if ((closed || action == "commutation" || action == "encoder") &&
            !p["pole_pairs"].toInt())

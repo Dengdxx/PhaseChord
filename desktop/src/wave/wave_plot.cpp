@@ -668,9 +668,14 @@ void WavePlot::setCompact(bool compact) {
   if (state_->compact == compact) { return; }
   state_->compact = compact;
   for (const auto& plot : state_->plots) {
-    plot.widget->canvas()->setMinimumHeight(compact ? 90 : 170);
-    plot.widget->setMinimumHeight(compact ? 156 : 260);
+    plot.widget->canvas()->setMinimumHeight(compact ? 60 : 170);
+    plot.widget->setMinimumHeight(compact ? 126 : 260);
   }
+  updateGeometry();
+}
+
+bool WavePlot::hasHeightForWidth() const {
+  return !state_->compact && QWidget::hasHeightForWidth();
 }
 
 void WavePlot::setTimeRangeChanged(std::function<void()> on_change) {
@@ -837,7 +842,7 @@ void WavePlot::State::rebuild(WavePlot* owner) {
       auto* widget = new QwtPlot(owner);
       widget->setAutoFillBackground(true);
       auto* canvas = makeWaveCanvas(widget);
-      canvas->setMinimumHeight(compact ? 90 : 170);
+      canvas->setMinimumHeight(compact ? 60 : 170);
       widget->setCanvas(canvas);
       for (auto axis : {QwtPlot::yLeft, QwtPlot::xBottom}) {
         widget->setAxisFont(axis, annotationFont);
@@ -852,7 +857,7 @@ void WavePlot::State::rebuild(WavePlot* owner) {
         widget->setAxisScale(QwtPlot::yLeft, manual_range->first, manual_range->second);
       }
       widget->plotLayout()->setAlignCanvasToScales(true);
-      widget->setMinimumHeight(compact ? 156 : 260);
+      widget->setMinimumHeight(compact ? 126 : 260);
       canvas->installEventFilter(owner);
       widget->axisWidget(QwtPlot::yLeft)->installEventFilter(owner);
       widget->axisWidget(QwtPlot::xBottom)->installEventFilter(owner);

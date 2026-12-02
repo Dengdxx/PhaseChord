@@ -16,7 +16,8 @@ class Console;
 
 namespace guide {
 
-// GUI 只允许写入向导的 14 个 RAM 键；CLI 可执行算法参数的显式计划。
+// GUI 允许写入向导与「电机试转」开放的白名单 RAM 参数；底层时序及硬件标定表仅限
+// CLI。
 enum class ExecutionOrigin { Gui, Cli };
 
 struct ExecutionRequest {
@@ -66,6 +67,12 @@ struct ExecutionResult {
 /** 查询单项是否允许由 GUI 请求执行；不代替准备、参数白名单或实板准入。
  * 未知单项及仅 CLI 的算法使能/PWM 频率动作返回 false。 */
 bool guiSupportsTrial(const QString& trial);
+
+/** 返回 GUI 允许在停机态写入 RAM 的参数键名白名单。 */
+const QStringList& guiWritableKeys();
+
+/** 判断指定参数键名是否位于 GUI RAM 写入白名单内。 */
+bool guiAllowsParameter(const QString& key);
 
 /** 独占已打开的串口执行一个叶动作，不打开串口、不自动开始下一项。
  *  调用方须在传输所属后台线程执行，保持 cancel 有效，并核对当前台架与批准条件。

@@ -136,8 +136,9 @@ void CopyOffsets(const G431_Snapshot& s) {
 // 这些请求共用启动检查；直接 PWM 测试另有独立的前置条件。
 bool IsDriveStart(const phasechord::AxisRequest& request) {
   return request.kind == phasechord::AxisRequestKind::kStartCurrent ||
-    request.kind == phasechord::AxisRequestKind::kStartPosition ||
-    request.kind == phasechord::AxisRequestKind::kCalibrate;
+         request.kind == phasechord::AxisRequestKind::kStartPosition ||
+         request.kind == phasechord::AxisRequestKind::kStartOpenLoop ||
+         request.kind == phasechord::AxisRequestKind::kCalibrate;
 }
 
 // 启动前的全局配置障碍：配置错误或板层尚未运行。
@@ -172,7 +173,10 @@ bool Dispatch(const phasechord::AxisRequest& request, const char** blocker = nul
     if (!G431_IO_ClearFault()) { G431_ControlUnlock(mask); return false; }
     GetRequestSample(s);
   }
-  const char* board_blocker = drive_start ? G431_IO_OutputBlocker() : nullptr;
+  const bool require_encoder =
+      request.kind != phasechord::AxisRequestKind::kStartOpenLoop;
+  const char* board_blocker =
+      drive_start ? G431_IO_OutputBlockerFor(require_encoder) : nullptr;
   if (board_blocker && blocker) {
     *blocker = axis.ReadyBlocker(request, s);
     if (!*blocker) { *blocker = board_blocker; }
@@ -196,7 +200,9 @@ phasechord::AxisReadyObservation QueryReady(
   GetRequestSample(s);
   o.controller_blocker = axis.ReadyBlocker(request, s);
   if (!o.controller_blocker) {
-    o.output_blocker = G431_IO_OutputBlocker();
+    const bool require_encoder =
+        request.kind != phasechord::AxisRequestKind::kStartOpenLoop;
+    o.output_blocker = G431_IO_OutputBlockerFor(require_encoder);
   }
   G431_ControlUnlock(mask);
   return o;
@@ -221,6 +227,8 @@ phasechord::CalibrationKind CalibrationName(const char* name) {
 bool StartName(const char* name, phasechord::AxisRequest& request) {
   if (!std::strcmp(name,"current")) request.kind = phasechord::AxisRequestKind::kStartCurrent;
   else if (!std::strcmp(name,"position")) request.kind = phasechord::AxisRequestKind::kStartPosition;
+  else if (!std::strcmp(name, "open_loop"))
+    request.kind = phasechord::AxisRequestKind::kStartOpenLoop;
   else return false;
   return true;
 }
@@ -266,6 +274,10 @@ extern "C" bool G431_IO_OnEncoderObservation(uint16_t raw,
 
 extern "C" bool G431_IO_EncoderNeedsSync(void) {
   return axis.status().state == phasechord::AxisState::kCalibration;
+}
+
+extern "C" bool G431_IO_RequireEncoder(void) {
+  return axis.status().state != phasechord::AxisState::kOpenLoop;
 }
 
 // 采样钩子在 SRAM
@@ -349,9 +361,10 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
       std::snprintf(
           reply, capacity,
           "{\"ok\":true,\"commands\":\"info status zero gain get set save load "
-          "defaults start current|position ready "
-          "current|position|pwm|r|l|commutation|encoder|cogging reference "
-          "turns motion torque_ff Nm iq move velocity stop estop clear ping "
+          "defaults start current|position|open_loop ready "
+          "current|position|open_loop|pwm|r|l|commutation|encoder|cogging "
+          "reference turns motion torque_ff Nm iq open_loop V Hz move velocity "
+          "stop estop clear ping "
           "pwm a b c ms cal status|r|l|commutation|encoder|cogging inject "
           "adc|spi|overrun|break "
           "table encoder|cogging n timing status|reset telemetry "
@@ -547,6 +560,12 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
       if (!StartName(c.name, request)) { blocker = "unknown_action"; break; }
       ok = Dispatch(request, &blocker); break;
     case COMMAND_IQ: request.kind = phasechord::AxisRequestKind::kCurrentTarget; ok=Dispatch(request); break;
+    case COMMAND_OPEN_LOOP:
+      request.kind = phasechord::AxisRequestKind::kOpenLoopTarget;
+      request.value = c.values[0];
+      request.elec_hz = c.values[1];
+      ok = Dispatch(request);
+      break;
     case COMMAND_REFERENCE: request.kind = phasechord::AxisRequestKind::kSetPositionReference; ok=Dispatch(request); break;
     case COMMAND_FEEDFORWARD: request.kind = phasechord::AxisRequestKind::kFeedforwardTorque; ok=Dispatch(request); break;
     case COMMAND_MOVE: request.kind = phasechord::AxisRequestKind::kMove; ok=Dispatch(request); break;

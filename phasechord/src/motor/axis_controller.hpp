@@ -15,32 +15,61 @@
 
 namespace phasechord {
 
-// 轴运行状态。kIdle 保持关桥，kPwmTest 直接输出占空比，kCurrent、kPosition 为闭环。
-// 闭环收到 stop 后进入 kStopping，将 Iq 目标按斜率降至零附近再回 kIdle。
-// 校准完成或收到 stop 回 kIdle，校准失败进 kFault；kClear 成功后回 kIdle 并保持关桥。
-enum class AxisState { kIdle, kPwmTest, kCurrent, kPosition, kCalibration, kStopping, kFault };
+// 轴运行状态。kIdle 保持关桥，kPwmTest 直接输出占空比，kCurrent、kPosition
+// 为闭环， kOpenLoop
+// 输出开环旋转电压矢量（保留过流与远程看门狗保护，可无编码器运行）。 闭环收到
+// stop 后进入 kStopping，将 Iq 目标按斜率降至零附近再回 kIdle。 校准或开环收到
+// stop 直接关桥回 kIdle，故障进 kFault；kClear 成功后回 kIdle 并保持关桥。
+enum class AxisState {
+  kIdle,
+  kPwmTest,
+  kCurrent,
+  kPosition,
+  kCalibration,
+  kStopping,
+  kFault,
+  kOpenLoop
+};
 // 首个故障码保留到 kClear 成功。kSample 包括采样失效与 A/B 电流换算无效；
 // kControl 包括控制计算失败，以及未被板层归类的开桥或 PWM 提交失败。
 enum class AxisFault {
   kNone, kBoard, kSample, kEncoder, kOvercurrent, kOverspeed, kCommandTimeout,
   kControl, kCalibration, kEmergencyStop, kFollowingError
 };
-// 轴请求类型。kCurrentTarget 仅用于电流模式；kMove、kVelocity、kFeedforwardTorque 仅用于位置模式。
-// kSetPositionReference 仅在空闲且关桥时接受，调用方应提供独立确认的当前机械坐标。
-// 启用软行程后，闭环启动前须建立机械参考，且不接受 PWM 测试或校准。
+// 轴请求类型。kCurrentTarget
+// 仅用于电流模式；kMove、kVelocity、kFeedforwardTorque 仅用于位置模式；
+// kStartOpenLoop、kOpenLoopTarget 用于开环旋转电压矢量模式。
+// kSetPositionReference
+// 仅在空闲且关桥时接受，调用方应提供独立确认的当前机械坐标。
+// 启用软行程后，闭环启动前须建立机械参考，且不接受 PWM 测试、校准或开环启动。
 enum class AxisRequestKind {
-  kStartCurrent, kStartPosition, kCurrentTarget, kMove, kVelocity, kStop,
-  kEmergencyStop, kClear, kHeartbeat, kPwmTest, kCalibrate, kSetPositionReference,
-  kFeedforwardTorque
+  kStartCurrent,
+  kStartPosition,
+  kCurrentTarget,
+  kMove,
+  kVelocity,
+  kStop,
+  kEmergencyStop,
+  kClear,
+  kHeartbeat,
+  kPwmTest,
+  kCalibrate,
+  kSetPositionReference,
+  kFeedforwardTorque,
+  kStartOpenLoop,
+  kOpenLoopTarget
 };
 struct AxisRequest {
   AxisRequestKind kind;
-  // Iq、速度和力矩的单位分别为 A、机械圈/s 和 N·m，幅值超出相应配置上限时拒绝请求。
-  // move 为相对实测位置的位移，reference 为当前位置的机械坐标，两者范围均为 [-1000, 1000] 圈。
+  // Iq、速度、力矩和开环相电压幅值的单位分别为 A、机械圈/s、N·m 和
+  // V，幅值超出相应上限时拒绝请求。 move 为相对实测位置的位移，reference
+  // 为当前位置的机械坐标，两者范围均为 [-1000, 1000] 圈。
   float value = 0.0f;
+  float elec_hz = 0.0f;                // kOpenLoopTarget 的有符号电频率（Hz）。
   float duty[3] = {0.5f, 0.5f, 0.5f};  // PWM 测试的 A/B/C 占空比，范围 [min_duty, 1 - min_duty]。
   uint32_t duration_ms = 0;  // PWM 测试时长，允许 1 至 10000 ms。
-  bool remote = false;  // 仅闭环启动时读取；远程运行须及时发送心跳或有效控制指令。
+  bool remote = false;       // 开环及闭环启动时读取；远程启动须置 true
+                             // 并及时发送心跳或有效控制指令。
   CalibrationKind calibration = CalibrationKind::kNone;  // kCalibrate 的目标校准。
 };
 // Step 返回的板层动作，至多一项置位：enable 请求预装中性占空比、在谷底使能 MOE；
@@ -136,6 +165,7 @@ class AxisController {
   };
   // 非空返回首个前置条件失败原因；commutation、position 各自附加相应的参数检查。
   const char* DriveBlocker(const G431_Snapshot& sample, bool commutation, bool position) const;
+  const char* OpenLoopBlocker(const G431_Snapshot& sample) const;
   const char* PwmBlocker(const G431_Snapshot& sample) const;
   const char* CalibrationBlocker(CalibrationKind kind, const G431_Snapshot& sample,
                                  CalibrationSettings& settings) const;
@@ -146,6 +176,8 @@ class AxisController {
   void UpdateReference(float dt);
   bool FollowingError(float dt);
   void UpdateCurrentLimits();
+  AxisOutput StepOpenLoop(const G431_Snapshot& sample, SinCosFunction sincos,
+                          float dt);
   AxisOutput StepCalibration(const G431_Snapshot& sample, SinCosFunction sincos,
                              float measured_iq);
   AxisOutput StepServo(const G431_Snapshot& sample, SinCosFunction sincos,
@@ -179,6 +211,9 @@ class AxisController {
       0.0f;  // 配置时计算；运行中保持与 cogging_ 同步。
   // 暂停重配时构造完整的禁用态，启动临界区只复制，避免重新校验配置挤占采集窗口。
   Servo startup_servo_{ServoConfig{}};
+  float open_loop_voltage_v_ = 0.0f;  // 开环电压矢量幅值（相峰值 V）。
+  float open_loop_elec_hz_ = 0.0f;    // 开环有符号电频率（Hz）。
+  float open_loop_angle_rad_ = 0.0f;  // 开环累加电角度（rad），范围 [0, 2π)。
 };
 // 返回用于 JSON 状态回报的静态状态名；未知枚举返回 "unknown"。
 const char* AxisStateName(AxisState state);

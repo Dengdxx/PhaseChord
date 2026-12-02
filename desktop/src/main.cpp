@@ -56,6 +56,8 @@
 #include "device/can_transport.hpp"
 #include "device/serial_session.hpp"
 #include "hardware_guide/guide_firmware_identity.hpp"
+#include "hardware_guide/guide_spin_panel.hpp"
+#include "hardware_guide/guide_spin_session.hpp"
 #include "hardware_guide/hardware_guide_page.hpp"
 #include "shell/window_controls.hpp"
 #include "shell/workbench_frame.hpp"
@@ -123,9 +125,10 @@ bool Truth(const QJsonValue& value) {
 // 将固件状态名转为界面文字。保留未知状态名，便于诊断新版固件。
 QString AxisStateName(const QString& state) {
   static const QHash<QString, QString> names{
-      {u"idle"_s, u"空闲"_s}, {u"current"_s, u"电流闭环"_s}, {u"position"_s, u"位置闭环"_s},
-      {u"calibration"_s, u"标定中"_s}, {u"fault"_s, u"故障"_s},
-      {u"pwm_test"_s, u"PWM 测试"_s}, {u"stopping"_s, u"正在停止"_s}};
+      {u"idle"_s, u"空闲"_s},         {u"current"_s, u"电流闭环"_s},
+      {u"position"_s, u"位置闭环"_s}, {u"calibration"_s, u"标定中"_s},
+      {u"fault"_s, u"故障"_s},        {u"pwm_test"_s, u"PWM 测试"_s},
+      {u"stopping"_s, u"正在停止"_s}, {u"open_loop"_s, u"开环运行"_s}};
   return names.value(state, state);
 }
 
@@ -271,7 +274,8 @@ class Workbench : public WorkbenchFrame {
     waves_->setAppearance(appearance_);
     waves_->setLiveControls(
         [this] {
-          if (!worker_ && !GuideOutputUnknown()) session_.startLiveTrace();
+          if (!worker_ && !spin_active_ && !GuideOutputUnknown())
+            session_.startLiveTrace();
         },
         [this] { session_.stopLiveTrace(); });
     pages_->addWidget(waves_);
@@ -291,9 +295,155 @@ class Workbench : public WorkbenchFrame {
             &Workbench::CancelWorker);
     connect(guide_, &HardwareGuidePage::waveRequested, this,
             [this](const QString& baseline, const QString& candidate) {
-              if (!worker_ && !session_.liveTraceActive())
+              if (!worker_ && !spin_active_ && !session_.liveTraceActive())
                 showWaves(baseline, candidate);
             });
+
+    connect(
+        &spin_controller_, &guide::SpinController::activeChanged, this,
+        [this](bool active) {
+          if (active) {
+            spin_active_ = true;
+            if (spin_target_.isReal() && session_.connected()) {
+              session_.close();
+              spin_real_owned_ = true;
+            }
+            guide_->setSpinBusy(true);
+            UpdateButtons();
+            return;
+          }
+          spin_active_ = false;
+          guide_->setSpinBusy(false);
+          const bool owned = spin_real_owned_;
+          spin_real_owned_ = false;
+          const bool do_refresh = spin_refresh_after_end_;
+          spin_refresh_after_end_ = true;
+          if (owned && !closing_ && ReopenSession(spin_target_) && do_refresh) {
+            Refresh();
+          }
+          UpdateButtons();
+        });
+    connect(&spin_controller_, &guide::SpinController::phaseChanged, this,
+            [this](guide::SpinPhase phase, const QString& detail) {
+              if (auto* spin = guide_->spinPanel()) {
+                spin->setSpinPhase(phase, detail);
+              }
+              UpdateButtons();
+            });
+    connect(&spin_controller_, &guide::SpinController::telemetryUpdated, this,
+            [this](const guide::SpinTelemetry& sample) {
+              if (auto* spin = guide_->spinPanel())
+                spin->appendTelemetry(sample);
+            });
+    connect(&spin_controller_, &guide::SpinController::parametersLoaded, this,
+            [this](const QJsonObject& params) {
+              if (auto* spin = guide_->spinPanel())
+                spin->applyLoadedParameters(params);
+            });
+    connect(&spin_controller_, &guide::SpinController::parametersWritten, this,
+            [this](const QJsonObject& values, const QString& summary) {
+              if (!CurrentTarget().isReal()) {
+                session_.applySimulatedParameters(values);
+                Refresh();
+              }
+              if (auto* spin = guide_->spinPanel()) {
+                spin->notifyParametersWritten(values, summary);
+              }
+            });
+    connect(&spin_controller_, &guide::SpinController::operationFailed, this,
+            [this](const QString& msg) {
+              if (auto* spin = guide_->spinPanel()) spin->showMessage(msg);
+              ShowFeedback(msg);
+            });
+
+    auto canStartSpinOp = [this](bool allowWhenUnknown = false) {
+      return !worker_ && !session_.busy() && !session_.liveTraceActive() &&
+             (allowWhenUnknown || !GuideOutputUnknown());
+    };
+    if (auto* spin = guide_->spinPanel()) {
+      connect(spin, &GuideSpinPanel::startSpinRequested, this,
+              [this, canStartSpinOp](const guide::SpinTarget& target) {
+                if (!session_.connected() || !canStartSpinOp()) return;
+                spin_target_ = CurrentTarget();
+                spin_refresh_after_end_ = true;
+                spin_controller_.setSimulatedMode(
+                    !spin_target_.isReal(),
+                    spin_target_.source == Source::Calibrated);
+                spin_controller_.startSpin(
+                    target, MakeSpinConsoleFactory(spin_target_));
+              });
+      connect(spin, &GuideSpinPanel::targetUpdated, this,
+              [this](const guide::SpinTarget& target) {
+                spin_controller_.updateTarget(target);
+              });
+      connect(
+          spin, &GuideSpinPanel::relativeMoveRequested, this,
+          [this](double turns) { spin_controller_.sendRelativeMove(turns); });
+      connect(spin, &GuideSpinPanel::stopSpinRequested, this,
+              [this] { spin_controller_.stopSpin(); });
+      connect(spin, &GuideSpinPanel::emergencyStopRequested, this, [this] {
+        if (spin_active_) {
+          spin_controller_.emergencyStop();
+          return;
+        }
+        if (worker_ || (!session_.connected() && CurrentTarget().isReal()))
+          return;
+        spin_target_ = CurrentTarget();
+        spin_refresh_after_end_ = true;
+        spin_controller_.setSimulatedMode(
+            !spin_target_.isReal(), spin_target_.source == Source::Calibrated);
+        spin_controller_.emergencyStop(MakeSpinConsoleFactory(spin_target_));
+      });
+      connect(
+          spin, &GuideSpinPanel::clearFaultRequested, this,
+          [this, canStartSpinOp] {
+            if (!session_.connected() || !canStartSpinOp(true)) return;
+            spin_target_ = CurrentTarget();
+            spin_refresh_after_end_ = true;
+            spin_controller_.clearFault(MakeSpinConsoleFactory(spin_target_));
+          });
+      connect(spin, &GuideSpinPanel::reprobeRequested, this,
+              [this, canStartSpinOp] {
+                if (!session_.connected() || !canStartSpinOp(true)) return;
+                spin_target_ = CurrentTarget();
+                spin_refresh_after_end_ = true;
+                spin_controller_.reprobe(MakeSpinConsoleFactory(spin_target_));
+              });
+      connect(spin, &GuideSpinPanel::readParametersRequested, this,
+              [this, canStartSpinOp] {
+                if (!session_.connected() || !canStartSpinOp()) return;
+                spin_target_ = CurrentTarget();
+                spin_refresh_after_end_ = false;
+                spin_controller_.readParameters(
+                    MakeSpinConsoleFactory(spin_target_));
+              });
+      connect(spin, &GuideSpinPanel::writeParametersRequested, this,
+              [this, canStartSpinOp](const QJsonObject& values) {
+                if (!session_.connected() || !canStartSpinOp()) return;
+                spin_target_ = CurrentTarget();
+                spin_refresh_after_end_ = true;
+                spin_controller_.writeParameters(
+                    MakeSpinConsoleFactory(spin_target_), values);
+              });
+    }
+    connect(
+        guide_, &HardwareGuidePage::spinSectionEntered, this,
+        [this, canStartSpinOp] {
+          if (!CurrentTarget().isReal()) {
+            const auto p =
+                session_.simulatedSnapshot().value(u"parameters"_s).toObject();
+            spin_controller_.setSimulatedParameters(p);
+            if (auto* spin = guide_->spinPanel())
+              spin->applyLoadedParameters(p);
+          } else if (session_.connected() && canStartSpinOp() &&
+                     !spin_active_ && !spin_ram_synced_) {
+            spin_ram_synced_ = true;
+            spin_target_ = CurrentTarget();
+            spin_refresh_after_end_ = false;
+            spin_controller_.readParameters(
+                MakeSpinConsoleFactory(spin_target_));
+          }
+        });
     connect(&session_, &SerialSession::liveTraceStarted, this, [this](double tick_hz, unsigned decimation, bool include_adc) {
       waves_loaded_ = true;
       waves_->beginLive(tick_hz, decimation, include_adc);
@@ -355,7 +505,7 @@ class Workbench : public WorkbenchFrame {
       }
       UpdateButtons();
       // 准备后的自动诊断先恢复连接可用，再解除页面忙状态，保留本次人工核对。
-      if (!busy && !worker_) guide_->setBusy(false);
+      if (!busy && !worker_ && !spin_active_) guide_->setBusy(false);
       if (busy) {
         if (!telemetry_pending_) {
           ShowFeedback(u"正在查询板卡、采样与各动作的就绪条件…"_s);
@@ -367,19 +517,29 @@ class Workbench : public WorkbenchFrame {
           ShowFeedback({});
           refresh_->setToolTip(u"状态更新于 %1"_s.arg(
               QTime::currentTime().toString(u"HH:mm:ss"_s)));
+          if (!CurrentTarget().isReal()) {
+            const auto p =
+                session_.simulatedSnapshot().value(u"parameters"_s).toObject();
+            spin_controller_.setSimulatedParameters(p);
+            if (auto* spin = guide_->spinPanel())
+              spin->applyLoadedParameters(p);
+          }
         }
       }
     });
-    connect(&session_, &SerialSession::disconnected, this, [this](const QString& reason) {
-      ResetDisplay();
-      UpdateButtons();
-      ShowFeedback(reason);
-    });
+    connect(&session_, &SerialSession::disconnected, this,
+            [this](const QString& reason) {
+              spin_ram_synced_ = false;
+              ResetDisplay();
+              UpdateButtons();
+              ShowFeedback(reason);
+            });
     connect(source_, &QComboBox::currentIndexChanged, this, [this] { SelectSource(); });
     connect(refresh_, &QPushButton::clicked, this, [this] { Refresh(); });
     connect(scan_ports_, &QPushButton::clicked, this, [this] { ScanPorts(); });
     connect(port_, &QComboBox::currentIndexChanged, this, [this] { UpdateButtons(); });
     connect(connect_, &QPushButton::clicked, this, [this] {
+      spin_ram_synced_ = false;
       if (session_.connected()) {
         session_.close();
         ResetDisplay();
@@ -387,7 +547,9 @@ class Workbench : public WorkbenchFrame {
       } else {
         ResetDisplay();
         // 连接成功后立即查询一次；失败时 open 已通过 disconnected 上报原因。
-        if (session_.open(port_->currentData().toString())) { Refresh(); }
+        if (session_.open(port_->currentData().toString())) {
+          Refresh();
+        }
       }
       UpdateButtons();
     });
@@ -398,6 +560,7 @@ class Workbench : public WorkbenchFrame {
     connect(scan_can_, &QPushButton::clicked, this,
             [this] { ScanCanChannels(); });
     connect(can_connect_, &QPushButton::clicked, this, [this] {
+      spin_ram_synced_ = false;
       if (session_.connected()) {
         session_.close();
         ResetDisplay();
@@ -411,7 +574,8 @@ class Workbench : public WorkbenchFrame {
       UpdateButtons();
     });
     connect(can_telemetry_, &QCheckBox::toggled, this, [this](bool checked) {
-      if (!worker_ && session_.connected() && !session_.busy()) {
+      if (!worker_ && !spin_active_ && session_.connected() &&
+          !session_.busy()) {
         telemetry_pending_ = true;
         session_.setCanTelemetry(checked);
       }
@@ -421,6 +585,7 @@ class Workbench : public WorkbenchFrame {
   }
 
   ~Workbench() override {
+    closing_ = true;
     if (worker_) {
       cancel_->store(true);
       worker_->wait();
@@ -452,12 +617,15 @@ class Workbench : public WorkbenchFrame {
 
  protected:
   void closeEvent(QCloseEvent* event) override {
-    if (worker_) {
-      CancelWorker();
-      ShowFeedback(u"正在等待本次调试收尾，请等任务结果返回后再关闭工作台。"_s);
+    if (worker_ || spin_active_) {
+      if (worker_) CancelWorker();
+      if (spin_active_) spin_controller_.stopSpin();
+      ShowFeedback(
+          u"正在等待本次调试或试转收尾，请等结果返回后再关闭工作台。"_s);
       event->ignore();
       return;
     }
+    closing_ = true;
     WorkbenchFrame::closeEvent(event);
   }
 
@@ -832,6 +1000,16 @@ class Workbench : public WorkbenchFrame {
     }
   }
 
+  static guide::SpinController::ConsoleFactory MakeSpinConsoleFactory(
+      const ConnectionTarget& target) {
+    if (!target.isReal()) return {};
+    return [target] {
+      auto console = std::make_unique<bench::Console>();
+      OpenTarget(*console, target);
+      return console;
+    };
+  }
+
   bool ReopenSession(const ConnectionTarget& target) {
     if (target.source == Source::Can) {
       return session_.openCan(target.can);
@@ -844,6 +1022,10 @@ class Workbench : public WorkbenchFrame {
 
   void SelectSource() {
     const auto source = static_cast<Source>(source_->currentData().toInt());
+    spin_ram_synced_ = false;
+    spin_controller_.setSimulatedMode(
+        source != Source::Serial && source != Source::Can,
+        source == Source::Calibrated);
     session_.select(source);
     ResetDisplay();
     if (source == Source::Serial) {
@@ -859,7 +1041,7 @@ class Workbench : public WorkbenchFrame {
   }
 
   void Refresh() {
-    if (worker_ || !session_.connected() || session_.busy()) {
+    if (worker_ || spin_active_ || !session_.connected() || session_.busy()) {
       return;
     }
     session_.refresh();
@@ -879,8 +1061,8 @@ class Workbench : public WorkbenchFrame {
                              : u"G431 · %1"_s.arg(uid.right(6)));
     if (GuideOutputUnknown())
       fields << u"输出未知 · 待人工恢复"_s;
-    else if (worker_)
-      fields << u"任务进行中"_s;
+    else if (worker_ || spin_active_)
+      fields << (spin_active_ ? u"试转进行中"_s : u"任务进行中"_s);
     else if (!status_reply_.isEmpty())
       fields << AxisStateName(status_reply_.value(u"state"_s).toString())
              << (status_reply_.value(u"pwm"_s).toInt(-1) == 0 &&
@@ -903,8 +1085,8 @@ class Workbench : public WorkbenchFrame {
   }
 
   void ReadRam(const QString& path) {
-    if (GuideOutputUnknown() || worker_ || !session_.connected() ||
-        session_.busy() || session_.liveTraceActive())
+    if (GuideOutputUnknown() || worker_ || spin_active_ ||
+        !session_.connected() || session_.busy() || session_.liveTraceActive())
       return;
     const QString uid = info_reply_.value(u"board_uid"_s).toString();
     if (uid.isEmpty()) return;
@@ -973,7 +1155,7 @@ class Workbench : public WorkbenchFrame {
 
   void StartGuidePreparation(const guide::Task& task,
                              const guide::Context& context) {
-    if (worker_ || !session_.connected() || session_.busy() ||
+    if (worker_ || spin_active_ || !session_.connected() || session_.busy() ||
         session_.liveTraceActive()) {
       guide::Preparation rejected;
       rejected.message = u"请停止诊断/录波并等待独占连接可用。"_s;
@@ -1064,7 +1246,7 @@ class Workbench : public WorkbenchFrame {
                            const QString& attempt_id) {
     const auto target = CurrentTarget();
     const bool real = target.isReal();
-    if (worker_ || !session_.connected() || session_.busy() ||
+    if (worker_ || spin_active_ || !session_.connected() || session_.busy() ||
         session_.liveTraceActive() ||
         real == (request.source == u"simulation"_s)) {
       guide::ExecutionResult rejected;
@@ -1144,8 +1326,8 @@ class Workbench : public WorkbenchFrame {
     const bool real = target.isReal();
     const auto result = std::make_shared<guide::SaveVerificationResult>();
     result->request = request;
-    if (!real || worker_ || !session_.connected() || session_.busy() ||
-        session_.liveTraceActive()) {
+    if (!real || worker_ || spin_active_ || !session_.connected() ||
+        session_.busy() || session_.liveTraceActive()) {
       result->message =
           u"请停止其他任务/录波并使用新连接只读核对；未发送保存或运动命令。"_s;
       QString error;
@@ -1201,10 +1383,26 @@ class Workbench : public WorkbenchFrame {
     const bool can = source == Source::Can;
     const bool real = serial || can;
     const bool connected = session_.connected();
-    const bool job_active = worker_ != nullptr;
+    const bool job_active = worker_ != nullptr || spin_active_;
     guide_->setConnection(connected && !job_active && !session_.busy() &&
                               !session_.liveTraceActive(),
                           !real);
+    if (auto* spin = guide_->spinPanel()) {
+      const QString port_name = port_->currentData().toString();
+      const QString link_label =
+          can ? u"CAN #%1"_s.arg(can_node_->value())
+          : serial
+              ? (port_name.isEmpty() ? u"串口"_s : u"串口 %1"_s.arg(port_name))
+              : (source == Source::Calibrated ? u"模拟 · 已标定"_s
+                                              : u"模拟 · 待标定"_s);
+      const bool spin_ext_busy =
+          worker_ != nullptr || session_.busy() || session_.liveTraceActive() ||
+          (spin_active_ &&
+           spin_controller_.phase() != guide::SpinPhase::Running &&
+           spin_controller_.phase() != guide::SpinPhase::Stopping);
+      spin->setConnectionState(connected || spin_real_owned_, !real,
+                               spin_ext_busy, GuideOutputUnknown(), link_label);
+    }
     source_->setEnabled(!job_active);
     session_settings_->setEnabled(!job_active);
     nav_->setEnabled(!job_active);
@@ -1244,9 +1442,12 @@ class Workbench : public WorkbenchFrame {
                              connected && live_supported &&
                              (!session_.busy() || session_.liveTraceActive()));
     if (job_active) {
-      connection_->setText(can      ? u"调试任务占用 CAN"_s
-                           : serial ? u"调试任务占用串口"_s
-                                    : u"模拟调试"_s);
+      connection_->setText(spin_active_ ? (can      ? u"试转占用 CAN"_s
+                                           : serial ? u"试转占用串口"_s
+                                                    : u"模拟试转"_s)
+                                        : (can      ? u"调试任务占用 CAN"_s
+                                           : serial ? u"调试任务占用串口"_s
+                                                    : u"模拟调试"_s));
       return;
     }
     if (nav_->currentIndex() == kWaveTab) {
@@ -1480,6 +1681,13 @@ class Workbench : public WorkbenchFrame {
   std::array<QLabel*, kFieldNames.size()> values_{};
   std::array<QString, kActions.size()> reasons_{};
   std::array<ReadinessTone, kActions.size()> readiness_tones_{};
+  guide::SpinController spin_controller_;
+  bool spin_active_ = false;
+  bool spin_real_owned_ = false;
+  bool spin_refresh_after_end_ = true;
+  bool spin_ram_synced_ = false;
+  bool closing_ = false;
+  ConnectionTarget spin_target_;
 };
 }  // namespace
 

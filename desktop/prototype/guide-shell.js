@@ -1,7 +1,7 @@
 /** 硬件引导原型的页内导航、演练记录和输出未知恢复。所有记录只存在于当前页面。 */
 const guideUI = (() => {
   const sections = {
-    daily: ['当前任务', 'route'], diagnose: ['故障排查', 'pulse'],
+    daily: ['当前任务', 'route'], spin: ['电机试转', 'spin'], diagnose: ['故障排查', 'pulse'],
     acceptance: ['板型验收', 'shield'], special: ['装配与算法', 'sliders'],
     history: ['本次记录', 'history']
   };
@@ -9,6 +9,7 @@ const guideUI = (() => {
   const linkModes = { demo: '模拟演练', serial: '真实串口', can: '真实 CAN' };
   const marks = {
     route: '<circle cx="5" cy="6" r="2"/><circle cx="19" cy="18" r="2"/><path d="M7 6h8a4 4 0 0 1 0 8H9a2 2 0 0 0 0 4h8"/>',
+    spin: '<path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/><circle cx="12" cy="12" r="2.2"/>',
     pulse: '<path d="M2 12h5l3-8 4 16 3-8h5"/>',
     shield: '<path d="M12 3 4 6v6c0 4 4 7 8 9 4-2 8-5 8-9V6z"/><path d="m8 12 3 3 5-6"/>',
     sliders: '<path d="M3 6h8m4 0h6M3 12h2m4 0h12M3 18h12m4 0h2"/><circle cx="13" cy="6" r="2"/><circle cx="7" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
@@ -93,8 +94,9 @@ const guideUI = (() => {
   function openStatusTask(id, measure) {
     openTask(id, measure, true);
   }
+  function isBusy() { return DailyGuide.running() || (window.SpinGuide?.running?.() || false); }
   function changeScenario(next) {
-    if (!Object.hasOwn(scenarios, next) || state.status === 'unknown' || DailyGuide.running()) return;
+    if (!Object.hasOwn(scenarios, next) || state.status === 'unknown' || isBusy()) return;
     if (next !== 'unknown') session = next;
     state.status = next === 'unknown' ? 'unknown' : 'normal';
     if (state.status === 'unknown') {
@@ -106,6 +108,7 @@ const guideUI = (() => {
     taskTrail.length = 0;
     section = 'daily'; item = ''; measurement = '';
     DailyGuide.scenario(next);
+    window.SpinGuide?.scenario?.(next);
     syncUrl(); render();
   }
   function log(title, detail, outcome = '完成', taskId = '', measureId = '', extra = {}) {
@@ -125,7 +128,7 @@ const guideUI = (() => {
   function record(id, measureId, data) {
     const task = GuideLibrary.task(id);
     const m = task?.measurements.find(m => m.id === measureId);
-    if (!m || state.status === 'unknown' || DailyGuide.running()) return false;
+    if (!m || state.status === 'unknown' || isBusy()) return false;
     log(m.title, data.detail || m.title, data.outcome, id, measureId, data);
     return true;
   }
@@ -161,12 +164,18 @@ const guideUI = (() => {
   }
   function view() {
     const count = events.filter(e => e.session === session).length;
-    const body = item ? GuideTask.render(item, measurement, section) : section === 'daily' ? DailyGuide.render() : section === 'history' ? historyView() : GuideLibrary.render(section);
+    const body = item ? GuideTask.render(item, measurement, section) : section === 'daily' ? DailyGuide.render() : section === 'spin' ? SpinGuide.render() : section === 'history' ? historyView() : GuideLibrary.render(section);
     const selectedScenario = state.status === 'unknown' ? 'unknown' : session;
+    const spinRunning = window.SpinGuide?.running?.() || false;
+    const busyBanner = DailyGuide.running() && (item || section !== 'daily')
+      ? '<div class="gh-warning" role="status"><strong>日常调试动作正在进行</strong><button data-gh-section="daily">返回动作并收尾</button></div>'
+      : spinRunning && (item || section !== 'spin')
+      ? '<div class="gh-warning" role="status"><strong>电机试转正在运行</strong><button data-gh-section="spin">返回电机试转</button></div>'
+      : '';
     return `<main class="page guide-page" aria-label="设备调试">${item ? '' : '<h1 class="gh-sr-title">设备调试</h1>'}<header class="gh-device-top">
-      ${DeviceStatus.render()}<label class="gh-scenario"><span>数据来源</span><select aria-label="数据来源" data-gh-link>${Object.entries(linkModes).map(([k,v])=>`<option value="${k}" ${linkMode === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label><label class="gh-scenario"><span>演练工况</span><select aria-label="演练工况" data-gh-scenario ${state.status === 'unknown' || DailyGuide.running() ? 'disabled' : ''}>${Object.entries(scenarios).map(([k,v])=>`<option value="${k}" ${selectedScenario === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label></header>${linkBar()}
+      ${DeviceStatus.render()}<label class="gh-scenario"><span>数据来源</span><select aria-label="数据来源" data-gh-link ${isBusy() ? 'disabled' : ''}>${Object.entries(linkModes).map(([k,v])=>`<option value="${k}" ${linkMode === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label><label class="gh-scenario"><span>演练工况</span><select aria-label="演练工况" data-gh-scenario ${state.status === 'unknown' || isBusy() ? 'disabled' : ''}>${Object.entries(scenarios).map(([k,v])=>`<option value="${k}" ${selectedScenario === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label></header>${linkBar()}
       <nav class="gh-nav" aria-label="设备调试工作区">${Object.entries(sections).map(([key,[label,mark]])=>`<button data-gh-section="${key}" ${section === key ? 'aria-current="page"' : ''}>${icon(mark)}<span>${label}</span>${key === 'history' && count ? `<small>${count}</small>` : ''}</button>`).join('')}</nav>
-      ${DailyGuide.running() && (item || section !== 'daily') ? '<div class="gh-warning" role="status"><strong>日常调试动作正在进行</strong><button data-gh-section="daily">返回动作并收尾</button></div>' : ''}
+      ${busyBanner}
       <div class="guide-scroll" data-route="${escapeAttr([section,item,measurement,session].join('/'))}">${body}</div></main>`;
   }
   function closeDialog() {
@@ -203,6 +212,7 @@ const guideUI = (() => {
       log('输出状态恢复','已模拟独立断电，新连接核对关桥，原动作保持停止。');
       state.status = 'normal';
       DailyGuide.scenario(session);
+      window.SpinGuide?.scenario?.(session);
       syncUrl(); render();
     } else if (b.hasAttribute('data-gh-detail')) {
       const entry = events.find(e => e.key === Number(b.dataset.ghDetail));
@@ -234,14 +244,14 @@ const guideUI = (() => {
     session = initial !== 'unknown' && Object.hasOwn(scenarios, initial) ? initial : 'verified';
     if (initial === 'unknown') state.status = 'unknown';
     if (state.status === 'unknown') state.waveLive = false;
-    if (!legacy) DailyGuide.scenario(session);
+    if (!legacy) { DailyGuide.scenario(session); window.SpinGuide?.scenario?.(session); }
     syncUrl();
     render();
     if (!legacy && state.page === 'device' && urlParams.get('diag') === 'status') DeviceStatus.open();
   }
   return {legacy,icon,view,writeUrl,start,log,record,records,measureStatus,resultName,openSection,openTask,openStatusTask,recover,back,
     completed:id => measureStatus(id) === 'passed',
-    isUnknown:() => state.status === 'unknown', isBusy:() => DailyGuide.running(), sessionKey:() => session};
+    isUnknown:() => state.status === 'unknown', isBusy, linkMode:() => linkMode, sessionKey:() => session};
 })();
 window.guideUI = guideUI;
 guideUI.start();

@@ -47,6 +47,8 @@
 #include "guide_firmware_identity.hpp"
 #include "guide_library_panel.hpp"
 #include "guide_measurement_labels.hpp"
+#include "guide_page_stack.hpp"
+#include "guide_spin_panel.hpp"
 
 using namespace Qt::StringLiterals;
 
@@ -437,31 +439,7 @@ QFrame* Card(const QString& role = u"card"_s) {
   return frame;
 }
 
-// 目录与详情的最小高度相差很大。仅让当前页参与滚动区的尺寸计算。
-class WorkspaceStack final : public QWidget {
- public:
-  WorkspaceStack() : pages_(new QVBoxLayout(this)) {
-    pages_->setContentsMargins(0,0,0,0);
-    pages_->setSpacing(0);
-  }
-  QWidget* currentWidget() const { return current_; }
-  void addWidget(QWidget* page) {
-    pages_->addWidget(page);
-    if (!current_) current_ = page;
-    page->setVisible(page == current_);
-  }
-  void setCurrentIndex(int index) { setCurrentWidget(pages_->itemAt(index)->widget()); }
-  void setCurrentWidget(QWidget* page) {
-    if (current_ == page) return;
-    current_->hide();
-    current_ = page;
-    page->show();
-    updateGeometry();
-  }
- private:
-  QVBoxLayout* pages_;
-  QWidget* current_ = nullptr;
-};
+using WorkspaceStack = GuidePageStack;
 
 QIcon SectionIcon(int index, const AppearanceTheme& theme) {
   QIcon icon;
@@ -489,6 +467,14 @@ QIcon SectionIcon(int index, const AppearanceTheme& theme) {
         path.lineTo(17, 18);
         break;
       case 1:
+        path.moveTo(12, 4);
+        path.arcTo(4, 4, 16, 16, 90, -250);
+        path.moveTo(9, 2);
+        path.lineTo(13, 4);
+        path.lineTo(10, 7);
+        p.drawEllipse(QPointF(12, 12), 2.5, 2.5);
+        break;
+      case 2:
         path.moveTo(2, 12);
         path.lineTo(7, 12);
         path.lineTo(10, 4);
@@ -496,7 +482,7 @@ QIcon SectionIcon(int index, const AppearanceTheme& theme) {
         path.lineTo(17, 12);
         path.lineTo(22, 12);
         break;
-      case 2:
+      case 3:
         path.moveTo(12, 3);
         path.lineTo(4, 6);
         path.lineTo(4, 12);
@@ -508,7 +494,7 @@ QIcon SectionIcon(int index, const AppearanceTheme& theme) {
         path.lineTo(11, 15);
         path.lineTo(16, 9);
         break;
-      case 3:
+      case 4:
         for (const QPoint pin :
              {QPoint(13, 6), QPoint(7, 12), QPoint(17, 18)}) {
           p.drawLine(3, pin.y(), pin.x() - 2, pin.y());
@@ -564,7 +550,7 @@ using guide::FindPowerMeta;
 }  // namespace
 
 struct HardwareGuidePage::Ui {
-  enum class Section { Daily, Diagnose, Acceptance, Special, History };
+  enum class Section { Daily, Spin, Diagnose, Acceptance, Special, History };
   Section section = Section::Daily;
   bool acceptanceView() const { return section == Section::Acceptance; }
   explicit Ui(HardwareGuidePage* page) : owner(page) {}
@@ -578,10 +564,10 @@ struct HardwareGuidePage::Ui {
     top_row->setSpacing(4);
     tabs = new QButtonGroup(owner);
     tabs->setObjectName(u"guideSections"_s);
-    const QStringList names{u"当前任务"_s, u"故障排查"_s, u"板型验收"_s,
-                            u"装配与算法"_s, u"本次记录"_s};
+    const QStringList names{u"当前任务"_s, u"电机试转"_s,   u"故障排查"_s,
+                            u"板型验收"_s, u"装配与算法"_s, u"本次记录"_s};
     for (int i = 0; i < names.size(); ++i) {
-      if (i == 2) top_row->addStretch();
+      if (i == 3) top_row->addStretch();
       auto* button = new QPushButton(names[i]);
       button->setProperty("workspaceNav", true);
       button->setCheckable(true);
@@ -619,6 +605,9 @@ struct HardwareGuidePage::Ui {
     workspace->setObjectName(u"guideWorkspace"_s);
     daily = new GuideDailyPanel(catalog);
     workspace->addWidget(daily);
+    spin = new GuideSpinPanel;
+    spin->setObjectName(u"guideSpinPanel"_s);
+    workspace->addWidget(spin);
     for (auto area : {GuideLibraryPanel::Area::Diagnose,
                       GuideLibraryPanel::Area::Acceptance,
                       GuideLibraryPanel::Area::Special}) {
@@ -1138,8 +1127,13 @@ struct HardwareGuidePage::Ui {
     if (!deviceReadback.value(u"readiness"_s).toObject().isEmpty())
       snapshot.insert(u"readiness"_s, deviceReadback.value(u"readiness"_s));
     daily->setState(session.get(), connection_available, connection_simulation,
-                    busy, session && session->outputUnknown(), prepared_task,
-                    snapshot);
+                    busy || spin_busy, session && session->outputUnknown(),
+                    prepared_task, snapshot);
+    if (spin) {
+      spin->setConnectionState(connection_available || spin_busy,
+                               connection_simulation, busy,
+                               session && session->outputUnknown());
+    }
   }
 
   void refreshSection() {
@@ -1149,6 +1143,9 @@ struct HardwareGuidePage::Ui {
     else if (section == Section::History &&
              workspace->currentWidget() != detailPage)
       refreshHistory();
+    else if (section == Section::Spin &&
+             workspace->currentWidget() != detailPage)
+      emit owner->spinSectionEntered();
   }
 
   void showSection(Section next) {
@@ -1198,6 +1195,8 @@ struct HardwareGuidePage::Ui {
                      [this] { emit owner->waveRequested({}, {}); });
     QObject::connect(daily, &GuideDailyPanel::cancelRequested, owner,
                      &HardwareGuidePage::cancelRequested);
+    QObject::connect(spin, &GuideSpinPanel::statusDetailsRequested, owner,
+                     &HardwareGuidePage::statusDetailsRequested);
   }
 
   void displayContext(const guide::Context& context) {
@@ -1838,6 +1837,7 @@ struct HardwareGuidePage::Ui {
 
   void applyAppearance() {
     detail->setOverlayTheme(appearance);
+    if (spin) spin->setAppearance(appearance);
     const auto updateBanner = [&](QFrame* frame, const QString& tone) {
       QColor bg = appearance.subtleBackground();
       QColor border = appearance.panelMuted(QColor("#e2e0d6"));
@@ -2119,6 +2119,7 @@ struct HardwareGuidePage::Ui {
   QVBoxLayout* inset = nullptr;
   QButtonGroup* tabs = nullptr;
   GuideDailyPanel* daily = nullptr;
+  GuideSpinPanel* spin = nullptr;
   QWidget* detailPage = nullptr;
   QTreeWidget* historyList = nullptr;
   QLabel* historyEmpty = nullptr;
@@ -2138,6 +2139,7 @@ struct HardwareGuidePage::Ui {
   bool connection_available = false;
   bool connection_simulation = false;
   bool busy = false;
+  bool spin_busy = false;
   std::optional<Scene> candidate;
   size_t display_face = 0;
   QFrame* unknown_banner;
@@ -2645,22 +2647,31 @@ void HardwareGuidePage::setConnection(bool available, bool simulation) {
 void HardwareGuidePage::setBusy(bool busy) {
   if (!ui_) return;
   ui_->busy = busy;
-  for (auto* button : ui_->operation_buttons) button->setEnabled(!busy);
-  ui_->context_editor->setReadOnly(busy);
-  ui_->options_editor->setReadOnly(busy);
-  for (auto* field : ui_->record_fields) field->setReadOnly(busy);
+  const bool navLocked = ui_->busy || ui_->spin_busy;
+  for (auto* button : ui_->operation_buttons) button->setEnabled(!navLocked);
+  ui_->context_editor->setReadOnly(navLocked);
+  ui_->options_editor->setReadOnly(navLocked);
+  for (auto* field : ui_->record_fields) field->setReadOnly(navLocked);
   ui_->record_fields[u"unit"_s]->setReadOnly(true);
-  for (auto* field : ui_->parameter_fields) field->setReadOnly(busy);
-  ui_->manual_confirmation->setEnabled(!busy);
-  ui_->action_confirmation->setEnabled(!busy);
-  ui_->verdict->setEnabled(!busy);
-  ui_->stop_confirmed->setEnabled(!busy);
-  ui_->out_of_limit->setEnabled(!busy);
-  ui_->reboot_confirmed->setEnabled(!busy);
-  for (auto* button : ui_->tabs->buttons()) button->setEnabled(!busy);
-  ui_->measurements->setEnabled(!busy);
-  ui_->purpose->setEnabled(!busy);
+  for (auto* field : ui_->parameter_fields) field->setReadOnly(navLocked);
+  ui_->manual_confirmation->setEnabled(!navLocked);
+  ui_->action_confirmation->setEnabled(!navLocked);
+  ui_->verdict->setEnabled(!navLocked);
+  ui_->stop_confirmed->setEnabled(!navLocked);
+  ui_->out_of_limit->setEnabled(!navLocked);
+  ui_->reboot_confirmed->setEnabled(!navLocked);
+  for (auto* button : ui_->tabs->buttons()) button->setEnabled(!navLocked);
+  ui_->measurements->setEnabled(!navLocked);
+  ui_->purpose->setEnabled(!navLocked);
   ui_->refreshWorkflow();
+}
+void HardwareGuidePage::setSpinBusy(bool active) {
+  if (!ui_) return;
+  ui_->spin_busy = active;
+  setBusy(ui_->busy);
+}
+GuideSpinPanel* HardwareGuidePage::spinPanel() const {
+  return ui_ ? ui_->spin : nullptr;
 }
 void HardwareGuidePage::updateProgress(const QJsonObject& progress) {
   if (!ui_) return;
@@ -2674,6 +2685,7 @@ void HardwareGuidePage::setDeviceReadback(const QJsonObject& info,
   if (!ui_) return;
   ui_->deviceReadback = {
       {u"info"_s, info}, {u"status"_s, status}, {u"readiness"_s, readiness}};
+  if (ui_->spin) ui_->spin->setDeviceReadback(info, status, readiness);
   ui_->refreshDaily();
 }
 
