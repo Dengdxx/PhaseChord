@@ -204,6 +204,7 @@ void CopyOffsets(const G431_Snapshot& s) {
 bool IsDriveStart(const phasechord::AxisRequest& request) {
   return request.kind == phasechord::AxisRequestKind::kStartCurrent ||
          request.kind == phasechord::AxisRequestKind::kStartPosition ||
+         request.kind == phasechord::AxisRequestKind::kStartImpedance ||
          request.kind == phasechord::AxisRequestKind::kStartOpenLoop ||
          request.kind == phasechord::AxisRequestKind::kCalibrate;
 }
@@ -323,6 +324,8 @@ bool AdvanceMelody(const char** blocker = nullptr) {
 bool StartName(const char* name, phasechord::AxisRequest& request) {
   if (!std::strcmp(name,"current")) request.kind = phasechord::AxisRequestKind::kStartCurrent;
   else if (!std::strcmp(name,"position")) request.kind = phasechord::AxisRequestKind::kStartPosition;
+  else if (!std::strcmp(name, "impedance"))
+    request.kind = phasechord::AxisRequestKind::kStartImpedance;
   else if (!std::strcmp(name, "open_loop"))
     request.kind = phasechord::AxisRequestKind::kStartOpenLoop;
   else return false;
@@ -426,6 +429,9 @@ extern "C" bool Axis_CanCommand(uint8_t opcode, float value,
     case CAN_MOVE: r.kind = phasechord::AxisRequestKind::kMove; break;
     case CAN_START_CURRENT: r.kind = phasechord::AxisRequestKind::kStartCurrent; break;
     case CAN_START_POSITION: r.kind = phasechord::AxisRequestKind::kStartPosition; break;
+    case CAN_START_IMPEDANCE:
+      r.kind = phasechord::AxisRequestKind::kStartImpedance;
+      break;
     case CAN_CLEAR: r.kind = phasechord::AxisRequestKind::kClear; break;
     case CAN_HEARTBEAT: break;
     case CAN_REFERENCE: r.kind = phasechord::AxisRequestKind::kSetPositionReference; break;
@@ -454,6 +460,30 @@ extern "C" bool Axis_CanCommand(uint8_t opcode, float value,
   }
   return accepted;
 }
+// 五字段更新与反馈采样在同一控制锁内，编码放到锁外，避免阻塞采样中断。
+extern "C" bool Axis_CanImpedanceCommand(const CanImpedanceCommand* command,
+                                         uint8_t reply[8]) {
+  phasechord::AxisRequest request{
+      phasechord::AxisRequestKind::kImpedanceTarget};
+  request.impedance = {command->position_rad, command->velocity_rad_s,
+                       command->stiffness_nm_per_rad,
+                       command->damping_nm_s_per_rad,
+                       command->feedforward_torque_nm};
+  request.remote = true;
+  const uint32_t mask = G431_ControlLock();
+  G431_Snapshot sample;
+  GetRequestSample(sample);
+  const bool accepted = axis.Request(request, sample);
+  const auto& status = axis.status();
+  if (axis.idle() || status.state == phasechord::AxisState::kFault)
+    G431_IO_DisableOutputs();
+  const auto feedback =
+      phasechord::MakeCanImpedanceFeedback(status, sample, accepted);
+  G431_ControlUnlock(mask);
+  CanImpedance_EncodeFeedback(&feedback, reply);
+  return accepted;
+}
+
 // Iq 取状态缓存中的电流环读数；字节 2、3 留给 CAN 层填命令回执。
 extern "C" void Axis_CanFeedback(uint8_t data[8]) {
   const auto o = Observe();
@@ -480,8 +510,9 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
       std::snprintf(
           reply, capacity,
           "{\"ok\":true,\"commands\":\"info status zero gain get set save load "
-          "defaults start current|position|open_loop ready "
-          "current|position|open_loop|pwm|tone|r|l|commutation|encoder|cogging "
+          "defaults start current|position|open_loop|impedance ready "
+          "current|position|open_loop|impedance|pwm|tone|r|l|commutation|"
+          "encoder|cogging "
           "reference turns motion torque_ff Nm iq open_loop V Hz move velocity "
           "stop estop clear ping "
           "pwm a b c ms cal status|r|l|commutation|encoder|cogging inject "

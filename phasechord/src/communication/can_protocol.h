@@ -20,7 +20,8 @@ enum {
   CAN_VELOCITY,
   CAN_REFERENCE,
   CAN_TORQUE_FF,
-  CAN_TONE
+  CAN_TONE,
+  CAN_START_IMPEDANCE
 };
 /* 把 8 字节经典 CAN 数据帧解成操作码和 float32 参数。
  * 调用方须先确认标准 ID、经典格式和 8 字节长度，并提供可写的 opcode、value。

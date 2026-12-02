@@ -83,11 +83,11 @@ bool Can_Init(unsigned node) {
   FDCAN_FilterTypeDef real_filter = {0};
   real_filter.IdType = FDCAN_STANDARD_ID;
   real_filter.FilterIndex = 0;
-  real_filter.FilterType = FDCAN_FILTER_MASK;
+  real_filter.FilterType = FDCAN_FILTER_DUAL;
   real_filter.FilterConfig = FDCAN_FILTER_TO_RXFIFO0;
-  /* 掩码 0x7ff 要求 11 位全等：只让本节点的实时控制帧进入 FIFO0。 */
+  /* 双 ID 精确匹配：旧实时命令和阻抗设定均进入 FIFO0，保留管理过滤器。 */
   real_filter.FilterID1 = 0x200U + node;
-  real_filter.FilterID2 = 0x7ff;
+  real_filter.FilterID2 = CAN_IMPEDANCE_COMMAND_ID_BASE + node;
 
   FDCAN_FilterTypeDef mgmt_filter = {0};
   mgmt_filter.IdType = FDCAN_STANDARD_ID;
@@ -166,13 +166,13 @@ static void RecordQueuedFrame(bool feedback) {
 }
 
 /* 尝试把回执送进 Tx FIFO；队列满时放弃这一帧，避免阻塞前台。 */
-static void Feedback(uint8_t opcode, bool accepted) {
+static void SendRealtimeFrame(uint32_t identifier, uint8_t data[8]) {
   if (HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) == 0U) {
     ++errors;
     return;
   }
   FDCAN_TxHeaderTypeDef header = {0};
-  header.Identifier = 0x280U + node_id;
+  header.Identifier = identifier;
   header.IdType = FDCAN_STANDARD_ID;
   header.TxFrameType = FDCAN_DATA_FRAME;
   header.DataLength = FDCAN_DLC_BYTES_8;
@@ -180,15 +180,19 @@ static void Feedback(uint8_t opcode, bool accepted) {
   header.BitRateSwitch = FDCAN_BRS_OFF;
   header.FDFormat = FDCAN_CLASSIC_CAN;
   header.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
-  uint8_t data[8];
-  Axis_CanFeedback(data);
-  data[2] = opcode;
-  data[3] = accepted ? 1 : 0;
   if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &header, data) != HAL_OK) {
     ++errors;
     return;
   }
   RecordQueuedFrame(true);
+}
+
+static void Feedback(uint8_t opcode, bool accepted) {
+  uint8_t data[8];
+  Axis_CanFeedback(data);
+  data[2] = opcode;
+  data[3] = accepted ? 1 : 0;
+  SendRealtimeFrame(0x280U + node_id, data);
 }
 
 static bool SendMgmtFrame(uint8_t frame[ISOTP_FRAME_SIZE]) {
@@ -322,19 +326,31 @@ void Can_Poll(void) {
       ++errors;
       break;
     }
-    uint8_t opcode;
-    float value;
     /* 只接受本节点的标准、经典、8 字节数据帧；FD/远程帧和畸形负载计错后继续。
      */
     if (header.IdType != FDCAN_STANDARD_ID ||
         header.RxFrameType != FDCAN_DATA_FRAME ||
         header.FDFormat != FDCAN_CLASSIC_CAN ||
-        header.DataLength != FDCAN_DLC_BYTES_8 ||
-        !Can_Decode(data, &opcode, &value)) {
+        header.DataLength != FDCAN_DLC_BYTES_8) {
       ++errors;
       continue;
     }
-    Feedback(opcode, Axis_CanCommand(opcode, value, &data[1]));
+    if (header.Identifier == CAN_IMPEDANCE_COMMAND_ID_BASE + node_id) {
+      CanImpedanceCommand command;
+      uint8_t reply[8];
+      CanImpedance_DecodeCommand(data, &command);
+      (void)Axis_CanImpedanceCommand(&command, reply);
+      SendRealtimeFrame(CAN_IMPEDANCE_FEEDBACK_ID_BASE + node_id, reply);
+    } else {
+      uint8_t opcode;
+      float value;
+      if (header.Identifier != 0x200U + node_id ||
+          !Can_Decode(data, &opcode, &value)) {
+        ++errors;
+        continue;
+      }
+      Feedback(opcode, Axis_CanCommand(opcode, value, &data[1]));
+    }
   }
 
   /* 2. 轮询 ISO-TP 超时，TX 超时释放共用回复缓冲。 */

@@ -41,6 +41,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     src/communication/command.c
     src/communication/can.c
     src/communication/can_protocol.c
+    src/communication/can_impedance.c
     src/communication/isotp.c
     src/communication/reply_buffer.c
 )

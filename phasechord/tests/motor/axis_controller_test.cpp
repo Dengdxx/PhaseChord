@@ -1,5 +1,5 @@
 /** @file axis_controller_test.cpp
- *  @brief 轴控制器主机测试：覆盖启动互锁、故障锁存、停止、轨迹、环路时序、
+ *  @brief 轴控制器主机测试：覆盖启动互锁、保护、位置与阻抗控制、环路时序、
  * 编码器标定、就绪诊断与单音注入。
  */
 
@@ -18,6 +18,10 @@
 
 namespace phasechord {
 struct AxisControllerTestAccess {
+  static ImpedanceTarget Impedance(const AxisController& axis) {
+    return axis.impedance_target_;
+  }
+
   static float PositionDifference(std::int64_t whole, float fraction,
                                   std::int64_t other_whole,
                                   float other_fraction) {
@@ -1997,6 +2001,464 @@ void TestToneRotatingSidebandAndPreflightSnapshot() {
         "snapshot melody preflight accepts safe rotating amplitude");
 }
 
+AxisConfig ImpedanceAxisConfig() {
+  auto config = MotorConfig();
+  config.position_kp = 0.0f;
+  return config;
+}
+
+bool ImpedanceRequest(AxisFixture& fixture, const ImpedanceTarget& target) {
+  AxisRequest request{AxisRequestKind::kImpedanceTarget};
+  request.impedance = target;
+  return fixture.axis.Request(request, fixture.sample);
+}
+
+void StartImpedance(AxisFixture& fixture, float reference = 0.0f,
+                    bool remote = false) {
+  Check(fixture.Request(AxisRequestKind::kSetPositionReference, reference),
+        "establish the motor-shaft mechanical reference before impedance");
+  Check(fixture.Request(AxisRequestKind::kStartImpedance, 0.0f, remote),
+        "start impedance with a known mechanical reference");
+  fixture.Enable();
+}
+
+void TestImpedanceReadinessAndStartup() {
+  static_assert(static_cast<int>(AxisState::kImpedance) == 8);
+  static_assert(static_cast<int>(AxisState::kOpenLoop) == 7);
+  auto config = ImpedanceAxisConfig();
+  AxisRequest start{AxisRequestKind::kStartImpedance};
+  AxisFixture f(config, 0, kCounts / 4);
+  CheckBlocked(f, start, "position_reference");
+  Check(!ImpedanceRequest(f, {}),
+        "a five-field target cannot implicitly start impedance");
+  Check(f.Request(AxisRequestKind::kSetPositionReference, 0.375f),
+        "reference impedance in a coordinate different from raw encoder "
+        "position");
+  Check(!f.axis.ReadyBlocker(start, f.sample) && f.axis.idle(),
+        "impedance readiness does not require the legacy position Kp");
+  Check(!f.Request(AxisRequestKind::kStartPosition),
+        "legacy position mode still requires its own configured Kp");
+  Check(f.axis.Request(start, f.sample) &&
+            f.axis.status().state == AxisState::kImpedance &&
+            !std::strcmp(AxisStateName(f.axis.status().state), "impedance"),
+        "explicit start publishes the appended impedance state");
+  const auto initial = AxisControllerTestAccess::Impedance(f.axis);
+  Near(initial.position_rad, 0.375f * kTwoPi, 1e-6f,
+       "startup target captures referenced mechanical radians");
+  Check(initial.velocity_rad_s == 0.0f &&
+            initial.stiffness_nm_per_rad == 0.0f &&
+            initial.damping_nm_s_per_rad == 0.0f &&
+            initial.feedforward_torque_nm == 0.0f,
+        "impedance startup cannot reuse gains, velocity or feedforward");
+  f.Enable();
+  f.Run(24);
+  Near(f.axis.status().current.iq_target_a, 0.0f, 1e-7f,
+       "default zero-gain impedance starts without torque");
+
+  for (auto member :
+       {&AxisConfig::torque_constant_nm_per_a, &AxisConfig::torque_limit_nm,
+        &AxisConfig::velocity_limit_turns_s, &AxisConfig::phase_resistance_ohm,
+        &AxisConfig::phase_inductance_h}) {
+    auto missing = config;
+    missing.*member = 0.0f;
+    AxisFixture blocked(missing);
+    Check(blocked.Request(AxisRequestKind::kSetPositionReference),
+          "a missing motor parameter does not prevent referencing");
+    Check(blocked.axis.ReadyBlocker(start, blocked.sample) &&
+              !blocked.axis.Request(start, blocked.sample),
+          "impedance still requires Kt, torque/speed limits, R and L");
+  }
+  config.commutation_calibrated = 0;
+  AxisFixture uncalibrated(config);
+  Check(uncalibrated.Request(AxisRequestKind::kSetPositionReference) &&
+            uncalibrated.axis.ReadyBlocker(start, uncalibrated.sample) &&
+            !uncalibrated.axis.Request(start, uncalibrated.sample),
+        "impedance cannot bypass commutation calibration");
+}
+
+void TestImpedanceTargetReplacementAndUnits() {
+  auto config = ImpedanceAxisConfig();
+  AxisFixture f(config, 0, kCounts / 4);
+  StartImpedance(f, 0.375f);
+  const float position = 0.375f * kTwoPi;
+  Check(ImpedanceRequest(f, {position + 0.2f, 0, 0.5f, 0, 0}),
+        "accept a spring target in referenced motor-shaft radians");
+  f.Run(24);
+  Near(f.axis.status().current.iq_target_a, 0.2f, 2e-6f,
+       "axis converts its referenced turns to radians before the spring law");
+  Check(ImpedanceRequest(f, {position, 0.25f * kTwoPi, 0, 0.1f, 0}),
+        "accept desired angular velocity in radians per second");
+  f.Run(24);
+  Near(f.axis.status().current.iq_target_a, 0.05f * kTwoPi, 2e-6f,
+       "desired velocity is not incorrectly treated as turns per second");
+
+  const ImpedanceTarget first{position + 0.3f, 0.4f, 0.2f, 0.03f, 0.1f};
+  const ImpedanceTarget last{position - 0.1f, -0.2f, 0.3f, 0.04f, -0.02f};
+  Check(ImpedanceRequest(f, first) && ImpedanceRequest(f, last),
+        "multiple complete impedance frames can arrive before the next outer "
+        "step");
+  const auto accepted = AxisControllerTestAccess::Impedance(f.axis);
+  Check(accepted.position_rad == last.position_rad &&
+            accepted.velocity_rad_s == last.velocity_rad_s &&
+            accepted.stiffness_nm_per_rad == last.stiffness_nm_per_rad &&
+            accepted.damping_nm_s_per_rad == last.damping_nm_s_per_rad &&
+            accepted.feedforward_torque_nm == last.feedforward_torque_nm,
+        "the latest accepted frame replaces all five fields together");
+  f.Run(24);
+  Near(f.axis.status().current.iq_target_a, -0.116f, 3e-6f,
+       "one outer step consumes the last complete frame rather than mixed "
+       "fields");
+  Check(ImpedanceRequest(f, {}),
+        "zero gains and feedforward are valid replacement values");
+  f.Run(24);
+  Near(f.axis.status().current.iq_target_a, 0.0f, 1e-7f,
+       "a zero frame clears every previously active impedance contribution");
+
+  config.pll_filter_hz = 400.0f;
+  AxisFixture moving(config);
+  StartImpedance(moving);
+  Check(ImpedanceRequest(moving, {0, 0, 0, 0.01f, 0}),
+        "accept pure damping of measured mechanical velocity");
+  for (unsigned j = 1; j <= 800; ++j) {
+    moving.sample.encoder_raw =
+        static_cast<uint16_t>(std::lround(j * moving.sample.pwm_dt * kCounts)) &
+        (kCounts - 1);
+    Check(moving.Step().commit,
+          "measured damping remains active during smooth encoder motion");
+  }
+  Check(moving.axis.status().position.velocity_turns_s > 0.8f,
+        "the encoder fixture establishes nonzero measured velocity");
+  Near(moving.axis.status().current.iq_target_a,
+       -moving.axis.status().position.velocity_turns_s * kTwoPi * 0.01f / 0.5f,
+       0.005f,
+       "measured velocity is converted from turns per second to radians per "
+       "second");
+}
+
+void TestImpedanceValidationAndWatchdog() {
+  AxisFixture f(ImpedanceAxisConfig());
+  StartImpedance(f);
+  const ImpedanceTarget valid{0, 0, 0, 0, 0.1f};
+  float ImpedanceTarget::* fields[] = {
+      &ImpedanceTarget::position_rad,
+      &ImpedanceTarget::velocity_rad_s,
+      &ImpedanceTarget::stiffness_nm_per_rad,
+      &ImpedanceTarget::damping_nm_s_per_rad,
+      &ImpedanceTarget::feedforward_torque_nm,
+  };
+  for (const auto field : fields) {
+    for (const float bad : {std::numeric_limits<float>::quiet_NaN(),
+                            std::numeric_limits<float>::infinity(),
+                            -std::numeric_limits<float>::infinity()}) {
+      auto invalid = valid;
+      invalid.*field = bad;
+      Check(ImpedanceRequest(f, valid) && !ImpedanceRequest(f, invalid),
+            "axis rejects every nonfinite target field without replacing the "
+            "accepted frame");
+      f.Run(24);
+      Near(f.axis.status().current.iq_target_a, 0.2f, 1e-6f,
+           "rejected impedance frames preserve the previous accepted torque");
+    }
+  }
+  for (const auto gain : {&ImpedanceTarget::stiffness_nm_per_rad,
+                          &ImpedanceTarget::damping_nm_s_per_rad}) {
+    auto invalid = valid;
+    invalid.*gain = -0.001f;
+    Check(!ImpedanceRequest(f, invalid),
+          "axis rejects negative stiffness and damping");
+  }
+  for (const float sign : {-1.0f, 1.0f}) {
+    auto invalid = valid;
+    invalid.velocity_rad_s = sign * (30.0f * kTwoPi + 0.01f);
+    Check(!ImpedanceRequest(f, invalid),
+          "target speed must respect the configured angular-speed limit");
+    invalid = valid;
+    invalid.feedforward_torque_nm = sign * 2.001f;
+    Check(!ImpedanceRequest(f, invalid),
+          "target feedforward must respect the configured torque limit");
+  }
+  const AxisRequestKind legacy[] = {
+      AxisRequestKind::kHeartbeat,         AxisRequestKind::kMove,
+      AxisRequestKind::kVelocity,          AxisRequestKind::kCurrentTarget,
+      AxisRequestKind::kFeedforwardTorque, AxisRequestKind::kOpenLoopTarget,
+  };
+  for (const auto kind : legacy)
+    Check(!f.Request(kind),
+          "legacy motion, current, torque and heartbeat commands cannot update "
+          "impedance");
+
+  auto remote_config = ImpedanceAxisConfig();
+  remote_config.command_timeout_ms = 3;
+  AxisFixture remote(remote_config);
+  StartImpedance(remote, 0.0f, true);
+  Check(ImpedanceRequest(remote, {}),
+        "a valid zero frame refreshes the impedance watchdog");
+  remote.Run(30);
+  for (const auto kind : legacy)
+    Check(!remote.Request(kind, 0.0f, true),
+          "legacy commands cannot act as impedance heartbeats");
+  auto invalid = valid;
+  invalid.stiffness_nm_per_rad = -1.0f;
+  Check(!ImpedanceRequest(remote, invalid),
+        "rejected frames cannot renew the command deadline");
+  AxisRequest query{AxisRequestKind::kStartImpedance};
+  Check(remote.axis.ReadyBlocker(query, remote.sample) != nullptr,
+        "readiness queries do not renew active impedance commands");
+  remote.Run(29);
+  Check(Off(remote.Step()) &&
+            remote.axis.status().fault == AxisFault::kCommandTimeout,
+        "impedance times out from its last valid five-field frame despite "
+        "legacy traffic");
+  Check(!ImpedanceRequest(remote, valid),
+        "a faulted impedance axis cannot resume from another target");
+
+  AxisFixture forced_remote(remote_config);
+  StartImpedance(forced_remote, 0.0f, false);
+  Check(ImpedanceRequest(forced_remote, {}),
+        "accept a valid frame after an impedance start marked local by its "
+        "caller");
+  forced_remote.Run(59);
+  Check(
+      Off(forced_remote.Step()) &&
+          forced_remote.axis.status().fault == AxisFault::kCommandTimeout,
+      "impedance forces command supervision even when request.remote is false");
+
+  remote_config.command_timeout_ms = 2;
+  AxisFixture wrapped(remote_config, UINT32_MAX - 22U * 8500U);
+  StartImpedance(wrapped, 0.0f, true);
+  Check(ImpedanceRequest(wrapped, {}),
+        "accept an impedance frame across the timer wrap");
+  wrapped.Run(39);
+  Check(ImpedanceRequest(wrapped, {}),
+        "only a valid impedance frame extends the wrapped deadline");
+  wrapped.Run(39);
+  Check(Off(wrapped.Step()) &&
+            wrapped.axis.status().fault == AxisFault::kCommandTimeout,
+        "unsigned watchdog timing remains correct for remote impedance");
+}
+
+void TestImpedanceCompensationAndDirectionalLimits() {
+  auto config = ImpedanceAxisConfig();
+  config.position_kp = 20.0f;
+  config.position_ki = 20.0f;
+  config.position_kd = 10.0f;
+  config.position_integral_limit_nm = 1.0f;
+  config.trajectory_velocity_turns_s = 0.01f;
+  config.trajectory_accel_turns_s2 = 0.02f;
+  config.inertia_kg_m2 = 0.1f;
+  config.friction_positive_nm = 0.3f;
+  config.friction_negative_nm = 0.4f;
+  config.cogging_enabled = 1;
+  config.cogging_scale_a = 0.25f;
+  for (auto& entry : config.cogging) entry = 32767;
+  AxisFixture compensated(config);
+  StartImpedance(compensated, 0.125f);
+  Check(
+      ImpedanceRequest(compensated, {0.125f * kTwoPi + 0.2f, 2.0f, 0.1f, 0, 0}),
+      "apply impedance with legacy trajectory and compensation configured");
+  compensated.Run(300);
+  Near(compensated.axis.status().current.iq_target_a, 0.04f, 3e-6f,
+       "axis impedance excludes trajectory, legacy PID, mechanical feedforward "
+       "and cogging");
+  Near(compensated.axis.status().reference_acceleration_turns_s2, 0.0f, 0.0f,
+       "impedance does not publish a trajectory acceleration");
+
+  config = ImpedanceAxisConfig();
+  config.soft_min_turns = -0.25f;
+  config.soft_max_turns = 0.25f;
+  AxisFixture travel(config);
+  StartImpedance(travel, 0.25f);
+  ImpedanceTarget target{0.25f * kTwoPi, 0, 0, 0, 0.5f};
+  auto outside = target;
+  outside.position_rad += 0.01f;
+  Check(!ImpedanceRequest(travel, outside),
+        "impedance refuses rather than clips targets beyond soft travel");
+  outside.position_rad = -0.25f * kTwoPi - 0.01f;
+  Check(!ImpedanceRequest(travel, outside),
+        "negative soft-travel target is checked in radians");
+  Check(ImpedanceRequest(travel, target),
+        "an exact soft-boundary target is legal");
+  travel.Run(24);
+  Near(travel.axis.status().current.iq_target_a, 0.0f, 1e-7f,
+       "positive soft boundary blocks outward impedance torque");
+  target.feedforward_torque_nm = -0.5f;
+  Check(ImpedanceRequest(travel, target),
+        "negative impedance torque may return from the soft boundary");
+  travel.Run(24);
+  Near(travel.axis.status().current.iq_target_a, -1.0f, 1e-6f,
+       "soft travel preserves inward impedance torque");
+
+  config = ImpedanceAxisConfig();
+  config.soft_velocity_turns_s = 10.0f;
+  config.pll_filter_hz = 200.0f;
+  AxisFixture speed(config);
+  StartImpedance(speed);
+  Check(ImpedanceRequest(speed, {0, 0, 0, 0, 2.0f}),
+        "request torque before soft-speed foldback");
+  for (unsigned j = 1; j < 1200; ++j) {
+    speed.sample.encoder_raw = static_cast<uint16_t>(std::lround(
+                                   j * 20.0f * speed.sample.pwm_dt * kCounts)) &
+                               (kCounts - 1);
+    Check(speed.Step().commit,
+          "impedance remains active inside the hard velocity limit");
+  }
+  Near(speed.axis.status().current.iq_target_a, 2.0f, 0.05f,
+       "soft speed folds accelerating impedance torque through directional Iq "
+       "limits");
+  Check(ImpedanceRequest(speed, {0, 0, 0, 0, -2.0f}),
+        "reverse torque is valid during positive motion");
+  speed.Run(24);
+  Near(speed.axis.status().current.iq_target_a, -4.0f, 1e-6f,
+       "soft speed leaves full braking impedance torque available");
+}
+
+void TestImpedanceStopsAndProtection() {
+  auto config = ImpedanceAxisConfig();
+  AxisFixture stopped(config);
+  StartImpedance(stopped);
+  Check(ImpedanceRequest(stopped, {0, 0, 0, 0, 0.25f}),
+        "set a pre-stop impedance torque");
+  stopped.Run(24);
+  Check(stopped.Request(AxisRequestKind::kStop) &&
+            stopped.axis.status().state == AxisState::kStopping,
+        "impedance stop enters the existing controlled current ramp");
+  stopped.Run(20);
+  Near(stopped.axis.status().current.iq_target_a, 0.4f, 1e-5f,
+       "impedance stop ramps from effective Iq at stop_ramp_a_s");
+  AxisOutput output;
+  for (unsigned j = 0; j < 120 && !stopped.axis.idle(); ++j)
+    output = stopped.Step();
+  Check(stopped.axis.idle() && Off(output),
+        "controlled impedance stop eventually closes the bridge");
+  stopped.sample.pwm_enabled = false;
+  Check(stopped.Request(AxisRequestKind::kStartImpedance),
+        "restart requires a fresh explicit start");
+  stopped.Enable();
+  stopped.Run(24);
+  Near(stopped.axis.status().current.iq_target_a, 0.0f, 1e-7f,
+       "an explicit impedance restart cannot restore the previous torque");
+  Check(stopped.Request(AxisRequestKind::kEmergencyStop) &&
+            Off(stopped.Step()) &&
+            stopped.axis.status().fault == AxisFault::kEmergencyStop,
+        "impedance emergency stop latches and disables immediately");
+
+  AxisFixture encoder(config);
+  StartImpedance(encoder);
+  encoder.sample.encoder_valid = false;
+  Check(Off(encoder.Step()) &&
+            encoder.axis.status().fault == AxisFault::kEncoder &&
+            !encoder.axis.status().position_reference_valid,
+        "encoder loss disables impedance and invalidates its mechanical "
+        "reference");
+  encoder.sample.encoder_valid = true;
+  encoder.sample.pwm_enabled = false;
+  encoder.Step();
+  Check(encoder.Request(AxisRequestKind::kClear) &&
+            !encoder.Request(AxisRequestKind::kStartImpedance),
+        "clearing an encoder fault does not recreate the impedance reference");
+  AxisFixture current(config);
+  StartImpedance(current);
+  current.SetCurrent(6.0f, -3.0f);
+  Check(Off(current.Step()) &&
+            current.axis.status().fault == AxisFault::kOvercurrent,
+        "impedance retains phase overcurrent protection");
+  AxisFixture sample(config);
+  StartImpedance(sample);
+  sample.sample.phase[1].current_valid = false;
+  Check(Off(sample.Step()) && sample.axis.status().fault == AxisFault::kSample,
+        "impedance cannot drive with invalid A/B current samples");
+
+  for (const bool velocity : {false, true}) {
+    auto guarded = config;
+    guarded.following_timeout_ms = 3;
+    guarded.following_position_turns = velocity ? 0.0f : 0.05f;
+    guarded.following_velocity_turns_s = velocity ? 0.1f : 0.0f;
+    AxisFixture following(guarded);
+    StartImpedance(following);
+    Check(
+        ImpedanceRequest(following, {velocity ? 0.0f : 0.1f * kTwoPi,
+                                     velocity ? 0.2f * kTwoPi : 0.0f, 0, 0, 0}),
+        "following protection also observes zero-gain impedance targets");
+    AxisOutput fault_output;
+    for (unsigned j = 0;
+         j < 200 && following.axis.status().fault == AxisFault::kNone; ++j)
+      fault_output = following.Step();
+    Check(following.axis.status().fault == AxisFault::kFollowingError &&
+              Off(fault_output),
+          "sustained impedance following error faults before committing the "
+          "failing sample");
+    Near(velocity ? following.axis.status().following_velocity_error_turns_s
+                  : following.axis.status().following_position_error_turns,
+         velocity ? -0.2f : -0.1f, 2e-6f,
+         "following diagnostics preserve signed mechanical turn units");
+  }
+  config.pll_filter_hz = 400.0f;
+  config.velocity_limit_turns_s = 5.0f;
+  AxisFixture overspeed(config);
+  StartImpedance(overspeed);
+  for (unsigned j = 1;
+       j <= 400 && overspeed.axis.status().fault == AxisFault::kNone; ++j) {
+    overspeed.sample.encoder_raw =
+        static_cast<uint16_t>(
+            std::lround(j * 10.0f * overspeed.sample.pwm_dt * kCounts)) &
+        (kCounts - 1);
+    output = overspeed.Step();
+  }
+  Check(overspeed.axis.status().fault == AxisFault::kOverspeed && Off(output),
+        "impedance retains the hard measured-velocity trip");
+}
+
+void TestImpedanceWithEitherOuterLoop() {
+  for (const auto mode :
+       {AxisConfig::kOuterLoopCombined, AxisConfig::kOuterLoopCascade}) {
+    auto config = ImpedanceAxisConfig();
+    config.outer_loop_mode = mode;
+    config.position_kp = 10.0f;
+    config.cascade_position_kp = 10.0f;
+    config.velocity_kp = 5.0f;
+    config.velocity_ki = 2.0f;
+    config.torque_constant_nm_per_a = 0.5f;
+    AxisFixture f(config);
+    StartImpedance(f);
+    Check(ImpedanceRequest(f, {0.1f, 0.2f, 1.0f, 0.5f, 0.03f}),
+          "impedance accepts one SI target with either configured position "
+          "outer loop");
+    CheckToneRejected(f, ToneRequest(), "tone_state");
+    f.Run(40);
+    Near(f.axis.status().current.iq_target_a, 0.46f, 1e-6f,
+         "impedance torque excludes the selected position and velocity gains");
+  }
+}
+
+#if PHASECHORD_DEFER_POSITION_OUTER
+void TestImpedanceOuterAfterPwmCommit() {
+  AxisFixture f(ImpedanceAxisConfig());
+  StartImpedance(f);
+  Check(ImpedanceRequest(f, {0, 0, 0, 0, 0.25f}),
+        "set torque before testing deferred impedance updates");
+  for (unsigned j = 0; j < 24; ++j) {
+    const auto output = f.Step(SoftwareSinCos, false);
+    Check(output.commit && output.advance_position_outer,
+          "impedance asks for an outer update after a successful PWM commit");
+    Near(f.axis.status().current.iq_target_a, 0.0f, 1e-7f,
+         "without commit completion the new impedance torque remains "
+         "unconsumed");
+  }
+  bool consumed = false;
+  for (unsigned j = 0; j < 26; ++j) {
+    Check(f.Step(SoftwareSinCos, false).commit,
+          "the deferred fixture continues to produce valid PWM");
+    consumed |= f.axis.status().current.iq_target_a > 0.4f;
+    Check(f.AfterPwmCommit(),
+          "advance impedance only after the simulated PWM write");
+  }
+  Check(consumed,
+        "a later PWM sample consumes the committed 1 kHz impedance update");
+  Check(!f.AfterPwmCommit(G431_FAULT_BREAK) &&
+            f.axis.status().fault == AxisFault::kBoard && Off(f.Step()),
+        "a late board fault also closes the impedance bridge");
+}
+#endif
 }  // namespace
 
 int main() {
@@ -2040,4 +2502,13 @@ int main() {
   TestToneChannels();
   TestIdleTone();
   TestToneRotatingSidebandAndPreflightSnapshot();
+  TestImpedanceReadinessAndStartup();
+  TestImpedanceTargetReplacementAndUnits();
+  TestImpedanceValidationAndWatchdog();
+  TestImpedanceCompensationAndDirectionalLimits();
+  TestImpedanceStopsAndProtection();
+  TestImpedanceWithEitherOuterLoop();
+#if PHASECHORD_DEFER_POSITION_OUTER
+  TestImpedanceOuterAfterPwmCommit();
+#endif
 }

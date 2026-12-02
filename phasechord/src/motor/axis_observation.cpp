@@ -6,6 +6,7 @@
 
 #include <cstdio>
 
+#include "motor/axis_controller.hpp"
 #include "motor/calibration.hpp"
 #include "phasechord_build_revision.hpp"
 
@@ -24,6 +25,29 @@ bool CompleteReply(int length, char* reply, std::size_t capacity) {
 const char* JsonBool(bool value) { return value ? "true" : "false"; }
 }  // namespace
 
+CanImpedanceFeedback MakeCanImpedanceFeedback(const AxisStatus& status,
+                                              const G431_Snapshot& sample,
+                                              bool accepted) {
+  constexpr float kTwoPi = 6.2831853072f;
+  static_assert(static_cast<unsigned>(AxisState::kImpedance) < 16);
+  static_assert(static_cast<unsigned>(AxisFault::kFollowingError) < 16);
+  CanImpedanceFeedback feedback{};
+  feedback.state = static_cast<uint8_t>(status.state);
+  feedback.fault = static_cast<uint8_t>(status.fault);
+  feedback.accepted = accepted;
+  feedback.position_rad = status.referenced_position_turns * kTwoPi;
+  feedback.velocity_rad_s = status.position.velocity_turns_s * kTwoPi;
+  feedback.iq_a = status.current.iq_a;
+  feedback.velocity_valid = sample.running && sample.current_tick_valid &&
+                            sample.encoder_valid && status.position.valid;
+  feedback.position_valid =
+      feedback.velocity_valid && status.position_reference_valid;
+  feedback.iq_valid = feedback.velocity_valid && status.current.valid &&
+                      sample.phase[0].current_valid &&
+                      sample.phase[1].current_valid;
+  return feedback;
+}
+
 bool FormatAxisInfoReply(const AxisInfo& info, char* reply,
                          std::size_t capacity) {
   const int length = std::snprintf(
@@ -36,7 +60,8 @@ bool FormatAxisInfoReply(const AxisInfo& info, char* reply,
       "\"defer_position_outer\":%s,\"cache_modulation\":%s,"
       "\"cordic_blocking_read\":%s,\"cordic_precision_cycles\":%lu,"
       "\"control_profile\":%s,\"encoder_async\":%s,\"ready_pwm\":1,"
-      "\"can_isotp\":1,\"open_loop\":1,\"uart_stream\":1,\"tone\":1}\n",
+      "\"can_isotp\":1,\"open_loop\":1,\"uart_stream\":1,\"tone\":1,"
+      "\"can_impedance\":1,\"can_impedance_version\":1}\n",
       static_cast<unsigned long>(info.device_id),
       static_cast<unsigned long>(info.sysclk_hz),
       static_cast<unsigned long>(info.tick_hz),

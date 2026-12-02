@@ -8,10 +8,20 @@
 #include <cstdint>
 
 #include "board/control_profile.h"
+#include "board/g431_io.h"
+#include "communication/can_impedance.h"
 
 namespace phasechord {
 struct ResistanceDiagnostics;
 struct CalibrationMotionDiagnostics;
+struct AxisStatus;
+/** 将同次受理时的状态与采样转换为 CAN 阻抗反馈数据，不访问硬件。
+ * 调用方须在控制锁内提供一致快照，并已把过期采样的 running 置为 false。
+ * 无效坐标/采样只清对应 valid；线上的零值与饱和由反馈编码器处理。
+ */
+CanImpedanceFeedback MakeCanImpedanceFeedback(const AxisStatus& status,
+                                              const G431_Snapshot& sample,
+                                              bool accepted);
 struct AxisInfo {
   std::uint32_t device_id = 0, sysclk_hz = 0, tick_hz = 0;
   std::uint32_t board_uid[3] = {};

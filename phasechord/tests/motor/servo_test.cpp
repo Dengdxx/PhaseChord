@@ -1,6 +1,6 @@
 /** @file servo_test.cpp
  *  @brief 验证 dq 变换、电流 PI、前馈、q 轴电压注入、位置
- * PID、串联外环及输入校验。
+ * PID、串联外环、阻抗外环及输入校验。
  */
 
 #include "motor/servo.hpp"
@@ -18,6 +18,7 @@ constexpr float kSqrt3 = 1.7320508076f;
 using phasechord::Servo;
 using phasechord::ServoConfig;
 using phasechord::ServoCurrentInput;
+using phasechord::ServoImpedanceInput;
 using phasechord::ServoMode;
 using phasechord::ServoPositionInput;
 
@@ -687,6 +688,197 @@ void TestVoltageInjection() {
        "a rejected injection clears the integral");
 }
 
+ServoConfig ImpedanceConfig() {
+  ServoConfig config;
+  config.max_current_a = 5.0f;
+  config.max_torque_nm = 2.0f;
+  config.torque_constant_nm_per_a = 0.5f;
+  config.q_gains.kp_v_per_a = 1.0f;
+  return config;
+}
+
+void TestImpedanceLaw() {
+  Servo servo(ImpedanceConfig());
+  servo.SetMode(ServoMode::kImpedance);
+  auto current = CurrentInput(24.0f);
+  current.command_iq_a = 4.0f;
+  current.cogging_iq_a = 1.0f;
+  const struct {
+    ServoImpedanceInput input;
+    float torque_nm;
+  } cases[] = {
+      {{7.0f, 3.0f, -4.0f, 0.0f, 0.0f, 0.0f}, 0.0f},
+      {{-0.25f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f}, 0.5f},
+      {{0.25f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f}, -0.5f},
+      {{0.0f, 2.0f, 0.0f, 0.0f, 0.125f, 0.0f}, -0.25f},
+      {{0.0f, -2.0f, 1.0f, 0.0f, 0.125f, 0.0f}, 0.375f},
+      {{0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -0.25f}, -0.25f},
+      {{0.25f, 2.0f, 3.0f, 0.5f, 0.1f, 0.2f}, 0.175f},
+  };
+  for (const auto& test : cases) {
+    Check(servo.StepImpedance(test.input), "accept finite SI impedance input");
+    const auto output = servo.StepCurrent(current);
+    Check(output.valid, "impedance produces a valid current-loop output");
+    Near(output.iq_target_a, test.torque_nm / 0.5f,
+         "spring, damping and feedforward use motor-shaft SI units and Kt");
+    Near(output.id_a, 0.0f, "impedance retains the zero D-axis current target");
+  }
+}
+
+void TestImpedanceLimits() {
+  auto config = ImpedanceConfig();
+  config.max_current_a = 1.5f;
+  config.max_torque_nm = 0.5f;
+  Servo torque_limited(config);
+  torque_limited.SetMode(ServoMode::kImpedance);
+  auto current = CurrentInput(24.0f);
+  for (const float sign : {-1.0f, 1.0f}) {
+    Check(torque_limited.StepImpedance({0, 0, 0, 0, 0, sign * 2.0f}),
+          "large finite torque is accepted before limiting");
+    Near(torque_limited.StepCurrent(current).iq_target_a, sign,
+         "torque limit applies before conversion through Kt");
+  }
+  config.max_torque_nm = 2.0f;
+  Servo current_limited(config);
+  current_limited.SetMode(ServoMode::kImpedance);
+  for (const float sign : {-1.0f, 1.0f}) {
+    Check(current_limited.StepImpedance({0, 0, 0, 0, 0, sign * 2.0f}),
+          "accept torque above the available current budget");
+    Near(current_limited.StepCurrent(current).iq_target_a, sign * 1.5f,
+         "current and torque limits use their intersection");
+  }
+  current_limited.SetCurrentLimits(-0.25f, 0.75f);
+  Check(current_limited.StepImpedance({0, 0, 0, 0, 0, 2.0f}),
+        "accept positive torque under asymmetric current limits");
+  Near(current_limited.StepCurrent(current).iq_target_a, 0.75f,
+       "positive impedance torque respects its directional current limit");
+  Check(current_limited.StepImpedance({0, 0, 0, 0, 0, -2.0f}),
+        "accept braking torque under asymmetric current limits");
+  Near(current_limited.StepCurrent(current).iq_target_a, -0.25f,
+       "negative impedance torque respects its directional current limit");
+  current_limited.SetCurrentLimits(-1.5f, 0.0f);
+  Check(current_limited.StepImpedance({0, 0, 0, 0, 0, 0.1f}),
+        "accept a command at a zero outward-current allowance");
+  Near(current_limited.StepCurrent(current).iq_target_a, 0.0f,
+       "a soft-stop directional limit removes outward impedance torque");
+}
+
+void TestImpedanceExcludesMechanicalCompensation() {
+  auto config = ImpedanceConfig();
+  config.position_kp = 20.0f;
+  config.position_ki = 1000.0f;
+  config.position_kd = 10.0f;
+  config.position_integral_limit_nm = 2.0f;
+  config.inertia_kg_m2 = 0.1f;
+  config.friction_positive_nm = 0.8f;
+  config.friction_negative_nm = 0.9f;
+  Servo servo(config);
+  servo.SetMode(ServoMode::kPosition);
+  Check(servo.StepOuter({-0.1f, 0, 1.0f, 0, 2.0f}),
+        "prime the legacy position integral and mechanical compensation");
+  servo.SetMode(ServoMode::kImpedance);
+  auto current = CurrentInput(24.0f);
+  current.cogging_iq_a = 3.0f;
+  for (int i = 0; i < 64; ++i) {
+    Check(servo.StepImpedance({0.1f, 0, 2.0f, 0.5f, 0, 0.25f}),
+          "repeated impedance input remains valid");
+    Near(servo.StepCurrent(current).iq_target_a, 0.4f,
+         "impedance adds no legacy PID integral, friction, inertia or cogging");
+  }
+
+  config = ImpedanceConfig();
+  config.q_gains = {};
+  config.phase_resistance_ohm = 2.0f;
+  config.back_emf_v_per_rad_s = 0.1f;
+  config.enable_resistance_feedforward = true;
+  config.enable_back_emf_feedforward = true;
+  Servo electrical_feedforward(config);
+  electrical_feedforward.SetMode(ServoMode::kImpedance);
+  Check(electrical_feedforward.StepImpedance({0, 0, 0, 0, 0, 0.25f}),
+        "accept torque with electrical voltage feedforward enabled");
+  current.cogging_iq_a = 0.0f;
+  current.electrical_velocity_rad_s = 3.0f;
+  Near(electrical_feedforward.StepCurrent(current).vq_v, 1.3f,
+       "impedance retains resistance and back-EMF voltage feedforward");
+}
+
+void TestImpedanceModesAndReset() {
+  auto config = ImpedanceConfig();
+  config.q_gains = {0.0f, 1000.0f};
+  Servo servo(config);
+  const ServoImpedanceInput target{0, 0, 0, 0, 0, 0.5f};
+  Check(!servo.StepImpedance(target), "disabled servo rejects impedance steps");
+  servo.SetMode(ServoMode::kImpedance);
+  auto current = CurrentInput(24.0f);
+  Check(servo.StepImpedance(target), "enter impedance mode");
+  Near(servo.StepCurrent(current).vq_v, 0.05f,
+       "impedance uses the existing current PI");
+  servo.SetMode(ServoMode::kImpedance);
+  Near(servo.StepCurrent(current).vq_v, 0.1f,
+       "selecting the same impedance mode preserves its current integral");
+  servo.Reset();
+  Near(servo.StepCurrent(current).iq_target_a, 0.0f,
+       "reset clears the impedance held current target");
+  Near(servo.StepCurrent(current).vq_v, 0.0f,
+       "reset clears the impedance current integral");
+  Check(servo.StepImpedance(target), "reset retains impedance mode");
+  servo.SetMode(ServoMode::kCurrent);
+  current.command_iq_a = -0.3f;
+  Check(!servo.StepImpedance(target), "current mode rejects impedance steps");
+  Near(servo.StepCurrent(current).iq_target_a, -0.3f,
+       "switching out of impedance restores direct current control");
+  servo.SetMode(ServoMode::kImpedance);
+  Near(servo.StepCurrent(current).iq_target_a, 0.0f,
+       "reentering impedance cannot resume a stale torque target");
+  servo.SetMode(ServoMode::kDisabled);
+  Check(!servo.StepCurrent(current).valid,
+        "disabled impedance cannot drive PWM");
+}
+
+void TestInvalidImpedanceInput() {
+  const ServoImpedanceInput valid{0, 0, 0, 0, 0, 0.25f};
+  auto current = CurrentInput(24.0f);
+  Servo servo(ImpedanceConfig());
+  servo.SetMode(ServoMode::kImpedance);
+  float ServoImpedanceInput::* fields[] = {
+      &ServoImpedanceInput::position_error_rad,
+      &ServoImpedanceInput::measured_velocity_rad_s,
+      &ServoImpedanceInput::desired_velocity_rad_s,
+      &ServoImpedanceInput::stiffness_nm_per_rad,
+      &ServoImpedanceInput::damping_nm_s_per_rad,
+      &ServoImpedanceInput::feedforward_torque_nm,
+  };
+  for (const auto field : fields) {
+    for (const float bad : {std::numeric_limits<float>::quiet_NaN(),
+                            std::numeric_limits<float>::infinity(),
+                            -std::numeric_limits<float>::infinity()}) {
+      auto input = valid;
+      input.*field = bad;
+      Check(servo.StepImpedance(valid), "prime a valid impedance target");
+      Check(!servo.StepImpedance(input),
+            "reject every nonfinite impedance field");
+      Near(servo.StepCurrent(current).iq_target_a, 0.0f,
+           "invalid impedance input clears the previously held target");
+    }
+  }
+  for (const auto gain : {&ServoImpedanceInput::stiffness_nm_per_rad,
+                          &ServoImpedanceInput::damping_nm_s_per_rad}) {
+    auto input = valid;
+    input.*gain = -0.001f;
+    Check(servo.StepImpedance(valid) && !servo.StepImpedance(input),
+          "negative stiffness or damping is rejected");
+    Near(servo.StepCurrent(current).iq_target_a, 0.0f,
+         "negative impedance gain clears the held target");
+  }
+  auto no_kt = ImpedanceConfig();
+  no_kt.torque_constant_nm_per_a = 0.0f;
+  Servo unconfigured(no_kt);
+  unconfigured.SetMode(ServoMode::kImpedance);
+  Check(!unconfigured.StepImpedance(valid) &&
+            !unconfigured.StepCurrent(current).valid,
+        "impedance requires a positive torque constant");
+}
+
 }  // namespace
 
 void TestChangingBusModulation() {
@@ -743,4 +935,9 @@ int main() {
   TestCascadeIgnoresUnrelatedVoltageLimit();
   TestInvalidInputs();
   TestVoltageInjection();
+  TestImpedanceLaw();
+  TestImpedanceLimits();
+  TestImpedanceExcludesMechanicalCompensation();
+  TestImpedanceModesAndReset();
+  TestInvalidImpedanceInput();
 }

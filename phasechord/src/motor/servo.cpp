@@ -5,7 +5,7 @@
 // See docs/servo-source.md for the upstream revision and changes.
 
 /** @file servo.cpp
- *  @brief 实现单轴位置 PID 或串联外环、dq 电流快环和双角度变换。
+ *  @brief 实现单轴位置 PID、串联外环、阻抗外环、dq 电流快环和双角度变换。
  */
 
 #include "servo.hpp"
@@ -205,6 +205,30 @@ bool Servo::StepOuter(const ServoPositionInput& input, float dt_s) {
   return true;
 }
 
+bool Servo::StepImpedance(const ServoImpedanceInput& input) {
+  const float kt = config_.torque_constant_nm_per_a;
+  if (!config_valid_ || mode_ != ServoMode::kImpedance || !(kt > 0.0f)) {
+    return false;
+  }
+  if (!std::isfinite(input.position_error_rad) ||
+      !std::isfinite(input.measured_velocity_rad_s) ||
+      !std::isfinite(input.desired_velocity_rad_s) ||
+      !NonnegativeFinite(input.stiffness_nm_per_rad) ||
+      !NonnegativeFinite(input.damping_nm_s_per_rad) ||
+      !std::isfinite(input.feedforward_torque_nm)) {
+    Reset();
+    return false;
+  }
+  const float torque_nm =
+      -input.stiffness_nm_per_rad * input.position_error_rad +
+      input.damping_nm_s_per_rad *
+          (input.desired_velocity_rad_s - input.measured_velocity_rad_s) +
+      input.feedforward_torque_nm;
+  position_iq_a_ =
+      std::clamp(torque_nm, -config_.max_torque_nm, config_.max_torque_nm) / kt;
+  return true;
+}
+
 // Release 的电流 PI 须融合进 SRAM 采样钩子；计算和保护判据仍与主机接口一致。
 #if defined(PHASECHORD_RELEASE_FAST_LOOP) && defined(__clang__)
 [[gnu::always_inline]]
@@ -213,7 +237,8 @@ ServoCurrentOutput Servo::StepCurrent(const ServoCurrentInput& input,
                                       float dt_s) {
   ServoCurrentOutput output{};
   if (!config_valid_ || mode_ == ServoMode::kDisabled ||
-      (mode_ == ServoMode::kPosition && !(config_.torque_constant_nm_per_a > 0.0f))) {
+      ((mode_ == ServoMode::kPosition || mode_ == ServoMode::kImpedance) &&
+       !(config_.torque_constant_nm_per_a > 0.0f))) {
     return output;
   }
 
@@ -221,13 +246,15 @@ ServoCurrentOutput Servo::StepCurrent(const ServoCurrentInput& input,
   const auto& sample = input.sample_angle;
   const auto& pwm = input.pwm_angle;
   const float base_iq_a =
-      mode_ == ServoMode::kPosition ? position_iq_a_ : input.command_iq_a;
+      mode_ == ServoMode::kPosition || mode_ == ServoMode::kImpedance
+          ? position_iq_a_
+          : input.command_iq_a;
   if (!(dt_s > 0.0f && dt_s <= 0.01f) || !(bus_v > 0.0f) ||
       !std::isfinite(bus_v) || !std::isfinite(input.phase_a_a) ||
       !std::isfinite(input.phase_b_a) || !std::isfinite(sample.sin_theta) ||
       !std::isfinite(sample.cos_theta) || !std::isfinite(pwm.sin_theta) ||
       !std::isfinite(pwm.cos_theta) || !std::isfinite(base_iq_a) ||
-      !std::isfinite(input.cogging_iq_a) ||
+      (mode_ != ServoMode::kImpedance && !std::isfinite(input.cogging_iq_a)) ||
       !std::isfinite(input.injection_q_v) ||
       ((config_.enable_inductance_feedforward ||
         config_.enable_back_emf_feedforward) &&
@@ -235,7 +262,8 @@ ServoCurrentOutput Servo::StepCurrent(const ServoCurrentInput& input,
     Reset();
     return output;
   }
-  // 最坏情况下两相补偿符号相反，先预留 2 × deadtime_comp_v，避免后级占空比削顶绕过积分回算。
+  // 最坏情况下两相补偿符号相反，先预留 2 ×
+  // deadtime_comp_v，避免后级占空比削顶绕过积分回算。
 #if PHASECHORD_CACHE_MODULATION
   if (bus_v != modulation_bus_v_) {
     const float usable_span_v = (1.0f - 2.0f * config_.min_duty) * bus_v -
@@ -261,7 +289,7 @@ ServoCurrentOutput Servo::StepCurrent(const ServoCurrentInput& input,
   output.id_a = sample.cos_theta * alpha_a + sample.sin_theta * beta_a;
   output.iq_a = sample.cos_theta * beta_a - sample.sin_theta * alpha_a;
 
-  cogging_iq_a_ = input.cogging_iq_a;
+  cogging_iq_a_ = mode_ == ServoMode::kImpedance ? 0.0f : input.cogging_iq_a;
   const float requested_iq_a = base_iq_a + cogging_iq_a_;
   output.iq_target_a = std::clamp(requested_iq_a, min_iq_a_, max_iq_a_);
   output.current_limited = requested_iq_a != output.iq_target_a;
