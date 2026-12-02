@@ -1,4 +1,4 @@
-/* 电机试转界面样式：自然高度控制区与三轨示波，沿用 PhaseChord 暖白与陶土色。
+/* 电机试转界面样式：等高控制卡与三轨示波，沿用 PhaseChord 暖白与陶土色。
  * 视觉打磨参考 Damir Sokolovsky 的 unslop（CC BY 4.0）：https://github.com/heydamir/unslop。
  */
 
@@ -28,10 +28,10 @@
   align-items: stretch;
 }
 
-/* ── 左栏：自然高度控制卡片（发丝线分区） ─────────────────────── */
+/* ── 左栏：控件自然排列，启停栏落在卡片底部 ───────────────────── */
 
 .spin-pane-ctrl {
-  align-self: start;
+  align-self: stretch;
   max-height: none;
   display: flex;
   flex-direction: column;
@@ -632,6 +632,7 @@
 
 /* 底部动作栏 */
 .spin-dock {
+  margin-top: auto;
   flex: none;
   background: var(--surface);
   border-top: 1px solid var(--line);
