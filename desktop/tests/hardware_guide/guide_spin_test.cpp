@@ -229,6 +229,147 @@ class FakeConsole final : public bench::Console {
   std::shared_ptr<FakeBoardState> state_;
 };
 
+void TestOuterZeroReadbackAndReadiness() {
+  GuideSpinPanel panel;
+  panel.resize(1100, 760);
+  panel.show();
+  panel.setConnectionState(true, false, false, false, u"串口 TEST"_s);
+  const QJsonObject status{{u"state"_s, u"idle"_s},
+                           {u"pwm"_s, 0},
+                           {u"armed"_s, 0},
+                           {u"encoder_valid"_s, 1}};
+  const auto readiness = [](bool ready, const QString& reason) {
+    return QJsonObject{{u"position"_s, QJsonObject{{u"ready"_s, ready},
+                                                   {u"reason"_s, reason}}}};
+  };
+  panel.setDeviceReadback({}, status, readiness(false, u"torque_constant"_s));
+  panel.findChild<QPushButton*>(u"spinModeOuter"_s)->click();
+  auto parameters = panel.currentTarget().parameters;
+  parameters.insert(u"torque_constant_nm_per_a"_s, 0.0);
+  parameters.insert(u"torque_limit_nm"_s, 0.0);
+  parameters.insert(u"velocity_limit_turns_s"_s, 0.0);
+  panel.applyLoadedParameters(parameters);
+  for (const auto& key : {u"torque_constant_nm_per_a"_s, u"torque_limit_nm"_s,
+                          u"velocity_limit_turns_s"_s}) {
+    auto* editor = panel.findChild<QDoubleSpinBox*>(u"spinParam-"_s + key);
+    Require(
+        editor && editor->value() == 0.0 &&
+            editor->findChild<QLineEdit*>()->text().toDouble() == 0.0,
+        "unconfigured outer parameters must display the actual zero readback");
+  }
+  auto* badge = panel.findChild<QLabel*>(u"spinParamsSync"_s);
+  auto* apply = panel.findChild<QPushButton*>(u"spinApplyParams"_s);
+  auto* confirm = panel.findChild<QCheckBox*>(u"spinConfirmCheck"_s);
+  auto* start = panel.findChild<QPushButton*>(u"spinStartButton"_s);
+  auto* banner = panel.findChild<QFrame*>(u"spinBanner"_s);
+  auto* bannerText = panel.findChild<QLabel*>(u"spinBannerText"_s);
+  Require(badge->text() == u"RAM 已读回"_s && !apply->isEnabled(),
+          "a zero RAM baseline must stay clean without claiming readiness");
+  confirm->setChecked(true);
+  Require(!start->isEnabled(),
+          "an acknowledged torque blocker must still prevent starting");
+  Require(bannerText->text().contains(u"torque_constant"_s) &&
+              bannerText->text().contains(u"相电流峰值"_s) &&
+              !bannerText->text().contains(u"R/L"_s),
+          "the readiness banner must show the specific torque-constant hint "
+          "and reason");
+  int detailRequests = 0;
+  QObject::connect(&panel, &GuideSpinPanel::statusDetailsRequested,
+                   [&] { ++detailRequests; });
+  panel.findChild<QPushButton*>(u"spinBannerAction"_s)->click();
+  Require(detailRequests == 1 &&
+              panel.currentTarget().mode == guide::SpinMode::Outer,
+          "a readiness blocker must offer details without switching excitation "
+          "mode");
+  QJsonObject written;
+  QObject::connect(&panel, &GuideSpinPanel::writeParametersRequested,
+                   [&](const QJsonObject& values) { written = values; });
+  panel.findChild<QDoubleSpinBox*>(u"spinParam-torque_constant_nm_per_a"_s)
+      ->setValue(0.01);
+  Require(
+      badge->text() == u"待写入 RAM"_s && apply->isEnabled(),
+      "editing a zero torque constant to 0.01 must create a writable draft");
+  apply->click();
+  Require(written.size() == 1 &&
+              written.value(u"torque_constant_nm_per_a"_s).toDouble() == 0.01,
+          "applying the draft must request the actual torque-constant change");
+  panel.setDeviceReadback({}, status, readiness(false, u"future_blocker"_s));
+  Require(bannerText->text().contains(u"future_blocker"_s) &&
+              !bannerText->text().contains(u"R/L"_s),
+          "an unknown firmware readiness reason must remain visible verbatim");
+  panel.setDeviceReadback({}, status, readiness(true, u"ready"_s));
+  Require(!banner->isVisible() && start->isEnabled(),
+          "a fresh ready reply must remove the blocker and restore confirmed "
+          "starting");
+  panel.findChild<QPushButton*>(u"spinModeCurrent"_s)->click();
+  panel.setDeviceReadback(
+      {}, status,
+      {{u"current"_s, QJsonObject{{u"ready"_s, false},
+                                  {u"reason"_s, u"phase_inductance"_s}}}});
+  Require(bannerText->text().contains(u"phase_inductance"_s) &&
+              bannerText->text().contains(u"相电感"_s),
+          "current mode must show its own specific readiness reason");
+}
+
+void TestParameterReadbackPreservesDraft() {
+  GuideSpinPanel panel;
+  panel.setConnectionState(true, true, false, false, u"模拟 · 已标定"_s);
+  panel.findChild<QPushButton*>(u"spinModeOuter"_s)->click();
+  auto parameters = panel.currentTarget().parameters;
+  panel.applyLoadedParameters(parameters);
+  auto* kp = panel.findChild<QDoubleSpinBox*>(u"spinParam-position_kp"_s);
+  auto* ki = panel.findChild<QDoubleSpinBox*>(u"spinParam-position_ki"_s);
+  auto* kt =
+      panel.findChild<QDoubleSpinBox*>(u"spinParam-torque_constant_nm_per_a"_s);
+  kp->setValue(0.25);
+  kt->setValue(0.02);
+  parameters.insert(u"position_kp"_s, 0.15);
+  parameters.insert(u"position_ki"_s, 0.05);
+  parameters.insert(u"torque_constant_nm_per_a"_s, 0.03);
+  panel.applyLoadedParameters(parameters);
+  Require(kp->value() == 0.25 && kt->value() == 0.02 && ki->value() == 0.05,
+          "RAM readback must preserve edited fields while updating untouched "
+          "editors");
+  Require(
+      panel.currentTarget().parameters.value(u"position_kp"_s).toDouble() ==
+              0.15 &&
+          panel.currentTarget()
+                  .parameters.value(u"torque_constant_nm_per_a"_s)
+                  .toDouble() == 0.03,
+      "preserving a draft must still update the actual applied RAM baseline");
+  QJsonObject written;
+  QObject::connect(&panel, &GuideSpinPanel::writeParametersRequested,
+                   [&](const QJsonObject& values) { written = values; });
+  panel.findChild<QPushButton*>(u"spinApplyParams"_s)->click();
+  Require(written.size() == 2 &&
+              written.value(u"position_kp"_s).toDouble() == 0.25 &&
+              written.value(u"torque_constant_nm_per_a"_s).toDouble() == 0.02,
+          "the retained draft must write only fields differing from the "
+          "refreshed baseline");
+  panel.notifyParametersWritten(written, {});
+  Require(
+      panel.findChild<QLabel*>(u"spinParamsSync"_s)->text() == u"RAM 已读回"_s,
+      "confirmed draft writes must clear the pending changes against the "
+      "loaded baseline");
+  kp->setValue(0.35);
+  panel.setConnectionState(false, true, false, false, u"模拟 · 已标定"_s);
+  panel.setConnectionState(true, true, false, false, u"模拟 · 已标定"_s);
+  parameters = panel.currentTarget().parameters;
+  parameters.insert(u"position_kp"_s, 0.20);
+  panel.applyLoadedParameters(parameters);
+  Require(kp->value() == 0.35,
+          "reconnecting the same source must preserve its unwritten draft");
+  panel.setConnectionState(true, true, false, false, u"模拟 · 待标定"_s);
+  parameters.insert(u"position_kp"_s, 0.45);
+  panel.applyLoadedParameters(parameters);
+  Require(kp->value() == 0.45 &&
+              panel.findChild<QLabel*>(u"spinParamsSync"_s)->text() ==
+                  u"RAM 已读回"_s &&
+              !panel.findChild<QPushButton*>(u"spinApplyParams"_s)->isEnabled(),
+          "a different source must load its own values without inheriting an "
+          "old source's pending draft");
+}
+
 void TestPanelSafetyAndWavePlot() {
   GuideSpinPanel panel;
   panel.resize(1100, 760);
@@ -1035,6 +1176,8 @@ void TestSimulatedRunAndRunningWriteLock() {
 
 int main(int argc, char** argv) {
   QApplication app(argc, argv);
+  TestOuterZeroReadbackAndReadiness();
+  TestParameterReadbackPreservesDraft();
   TestPanelSafetyAndWavePlot();
   TestStyledPanelLayout();
   TestControllerRealProtocols();

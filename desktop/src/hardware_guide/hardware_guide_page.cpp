@@ -2645,6 +2645,11 @@ void HardwareGuidePage::setConnection(bool available, bool simulation) {
   ui_->connection_simulation = simulation;
   ui_->refreshWorkflow();
 }
+void HardwareGuidePage::invalidatePreparation() {
+  if (!ui_) return;
+  ui_->clearPreparation();
+  ui_->refreshWorkflow();
+}
 void HardwareGuidePage::setBusy(bool busy) {
   if (!ui_) return;
   ui_->busy = busy;

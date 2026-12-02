@@ -56,6 +56,7 @@ ctest --test-dir desktop/build/desktop -R '^(wave_data|wave_export|wave_plot|wav
 | 状态采样证据 | `guide_workflow_status-evidence` | 实际 status 窗口、设备时间戳回绕、迟到首样本、采样来源隔离，以及无录波的基础校准/故障完成 |
 | 目录型 CLI | `guide_commands` | 离线计划、会话创建、人工记录/重测、来源隔离、准备与批准拒绝、单项执行和恢复 |
 | 当前任务 | `guide_daily_panel` | 小电流和位置目标、双向电流基线、首个阻塞原因、逐项准备及独立确认 |
+| 试转参数与就绪 | `guide_spin`、`hardware_guide_recovery` | 未配置零值、具体固件原因、读回保留草稿、同设备查询保留参数标记；显式刷新仍作废任务准备 |
 | 任务入口与设备状态 | `hardware_guide_flow`、`hardware_guide_confirmation`、`hardware_guide_recovery`、`workbench_gui_guide` | 页面入口、供电读数和追加重测、来源隔离、主窗口七项就绪及 RAM 读回、输出未知锁止和人工恢复 |
 | 工程板图 | `hardware_guide` | PNG 板框、透明区域、XT30 处理、144 个元件与 506 个焊盘、八个工程触点、候选区域和正反面静态投影 |
 | 配置和辨识 | `config_workflow`、`identify_mechanics` | 配置备份、恢复、应用后读回和离线辨识 |

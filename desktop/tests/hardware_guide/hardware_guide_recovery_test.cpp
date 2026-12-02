@@ -168,7 +168,16 @@ void CheckDailyPreparation(QApplication& app, Workbench& window,
                       !execute->isEnabled() && executions == 1,
                   "restored readiness still requires a new confirmation");
   confirm->setChecked(true);
+  auto* spin = page->spinPanel();
+  spin->applyLoadedParameters(
+      window.session().simulatedSnapshot()["parameters"].toObject());
+  auto* spin_readback = spin->findChild<QLabel*>("spinParamsSync");
+  RequireRecovery(spin_readback && spin_readback->text() == "RAM 已读回",
+                  "refresh fixture starts with an acknowledged RAM baseline");
   window.findChild<QPushButton*>("deviceRefresh")->click();
+  RequireRecovery(spin_readback->text() == "RAM 已读回",
+                  "starting a read-only refresh must preserve RAM readback "
+                  "while invalidating action preparation");
   AwaitWorkbenchIdle(app, window);
   RequireRecovery(
       !manual->isChecked() && !confirm->isEnabled() && !execute->isEnabled(),
@@ -245,6 +254,12 @@ int main(int argc, char** argv) {
                       !page->session(),
                   "read-only RAM inspection returns the complete model without "
                   "starting a trial");
+  const auto* spin = page->spinPanel();
+  RequireRecovery(
+      spin->findChild<QLabel*>("spinParamsSync")->text() == "RAM 已读回" &&
+          spin->currentTarget().parameters["torque_constant_nm_per_a"] ==
+              snapshot["parameters"].toObject()["torque_constant_nm_per_a"],
+      "the full RAM inspection must synchronize the spin baseline and marker");
   details->findChild<QPushButton*>("guideReasonNavigation")->click();
   RequireRecovery(!details->isVisible() &&
                       page->selectedTask() == "current.step" &&

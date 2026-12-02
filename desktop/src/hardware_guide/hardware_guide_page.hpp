@@ -63,6 +63,8 @@ class HardwareGuidePage : public QScrollArea {
   /** 主窗口提供串口仲裁结果；来源不同禁止执行和只读核对。 */
   void setConnection(bool available, bool simulation);
   void setBusy(bool busy);
+  /** 使上次动作准备与人工确认失效；保留试转面板的参数读回。 */
+  void invalidatePreparation();
   /** 标记「电机试转」占用设备连接期间锁定其他页签与单项任务操作。 */
   void setSpinBusy(bool active);
   /** 返回嵌入式「电机试转」面板实例（资源加载失败时为空指针）。 */

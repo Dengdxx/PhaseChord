@@ -35,7 +35,8 @@ class GuideSpinPanel final : public QWidget {
    * 只读快照，用于判断闭环标定、编码器及远程占用阻塞。 */
   void setDeviceReadback(const QJsonObject& info, const QJsonObject& status,
                          const QJsonObject& readiness);
-  /** 将从设备或模拟快照读取到的 RAM 参数同步为已应用基线与编辑草稿。 */
+  /** 更新设备或模拟快照的 RAM 基线；保留已有未写入草稿，其余编辑器随读回同步。
+   */
   void applyLoadedParameters(const QJsonObject& parameters);
   /** 写后读回成功时更新已应用基线并提示摘要。 */
   void notifyParametersWritten(const QJsonObject& parameters,

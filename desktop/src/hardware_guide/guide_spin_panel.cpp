@@ -9,9 +9,11 @@
 #include <QCheckBox>
 #include <QDialog>
 #include <QDoubleSpinBox>
+#include <QFile>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QJsonDocument>
 #include <QLabel>
 #include <QProgressBar>
 #include <QPushButton>
@@ -74,9 +76,9 @@ constexpr std::array<ParamFieldSpec, 9> kOuterSpecs{{
      40.0},
     {"position_integral_limit_nm", u"积分上限", u"N·m", 0.0, 20.0, 0.05, 2,
      0.2},
-    {"torque_limit_nm", u"力矩上限", u"N·m", 0.05, 20.0, 0.05, 2, 0.6},
-    {"velocity_limit_turns_s", u"速度上限", u"圈/s", 0.5, 200.0, 0.5, 1, 20.0},
-    {"torque_constant_nm_per_a", u"力矩常数 Kt", u"N·m/A", 0.01, 5.0, 0.01, 2,
+    {"torque_limit_nm", u"力矩上限", u"N·m", 0.0, 20.0, 0.05, 2, 0.6},
+    {"velocity_limit_turns_s", u"速度上限", u"圈/s", 0.0, 200.0, 0.5, 1, 20.0},
+    {"torque_constant_nm_per_a", u"力矩常数 Kt", u"N·m/A", 0.0, 5.0, 0.01, 2,
      0.12},
 }};
 
@@ -126,6 +128,16 @@ QJsonObject DefaultSpinParameters() {
 }
 
 bool SameValue(double a, double b) { return std::abs(a - b) <= 1e-4; }
+
+QString ReadinessMessage(const QString& reason) {
+  static const QJsonObject hints = [] {
+    QFile file(u":/ready-hints.zh.json"_s);
+    if (!file.open(QIODevice::ReadOnly)) return QJsonObject{};
+    return QJsonDocument::fromJson(file.readAll()).object();
+  }();
+  const auto hint = hints.value(reason).toString();
+  return hint.isEmpty() ? reason : u"%1 · %2"_s.arg(reason, hint);
+}
 
 bool TruthFlag(const QJsonObject& obj, const QString& key) {
   return obj.value(key).toBool() || obj.value(key).toInt() != 0;
@@ -1307,6 +1319,8 @@ struct GuideSpinPanel::Ui {
         emit owner->clearFaultRequested();
       } else if (act == u"reprobe"_s) {
         emit owner->reprobeRequested();
+      } else if (act == u"details"_s) {
+        emit owner->statusDetailsRequested();
       }
     });
 
@@ -1487,12 +1501,20 @@ struct GuideSpinPanel::Ui {
           u"当前固件未声明开环支持（info.open_loop=0），请升级固件或切换闭环模式。"_s;
     } else if (mode != guide::SpinMode::OpenLoop && closedLoopBlocked()) {
       tone = u"warning"_s;
-      msg =
-          !encoderValid()
-              ? u"无编码器反馈：闭环控制需要编码器，可直接切到开环模式。"_s
-              : u"未满足闭环就绪条件（如未完成 R/L 或换相标定），可先切到开环试转。"_s;
-      blockerActionId = u"switch-open"_s;
-      actLabel = u"切到开环"_s;
+      const auto action =
+          mode == guide::SpinMode::Current ? u"current"_s : u"position"_s;
+      const auto reason =
+          readinessReply.value(action).toObject().value(u"reason"_s).toString();
+      msg = reason.isEmpty()
+                ? (!encoderValid()
+                       ? u"无编码器反馈：请查看设备详情，核对编码器采样状态。"_s
+                       : u"未满足闭环就绪条件，请查看设备详情中的具体原因。"_s)
+                : u"未就绪：%1"_s.arg(ReadinessMessage(reason));
+      const bool canTryOpen =
+          reason == u"commutation"_s || reason == u"phase_resistance"_s ||
+          reason == u"phase_inductance"_s || reason == u"encoder_sample"_s;
+      blockerActionId = canTryOpen ? u"switch-open"_s : u"details"_s;
+      actLabel = canTryOpen ? u"切到开环"_s : u"查看详情"_s;
     } else if (phase == guide::SpinPhase::Stopping) {
       tone = u"info"_s;
       msg = phaseDetail.isEmpty() ? u"正在停机并确认关桥…"_s : phaseDetail;
@@ -1792,8 +1814,14 @@ void GuideSpinPanel::setConnectionState(bool available, bool simulation,
   if (!ui_) return;
   const bool connChanged =
       (available != ui_->connAvailable) || (simulation != ui_->isSimulation);
-  if (connChanged || (!linkLabel.isEmpty() && linkLabel != ui_->linkText))
-    ui_->readbackKeys.clear();
+  const bool sourceChanged =
+      simulation != ui_->isSimulation ||
+      (!linkLabel.isEmpty() && linkLabel != ui_->linkText);
+  if (sourceChanged) {
+    ui_->draftParams = ui_->appliedParams;
+    ui_->syncParamEditors();
+  }
+  if (connChanged || sourceChanged) ui_->readbackKeys.clear();
   ui_->connAvailable = available;
   ui_->isSimulation = simulation;
   ui_->extBusy = externalBusy;
@@ -1823,9 +1851,11 @@ void GuideSpinPanel::setDeviceReadback(const QJsonObject& info,
 
 void GuideSpinPanel::applyLoadedParameters(const QJsonObject& parameters) {
   if (!ui_ || parameters.isEmpty()) return;
+  const auto pending = ui_->dirtyValues(parameters.keys());
   for (auto it = parameters.begin(); it != parameters.end(); ++it) {
     ui_->appliedParams.insert(it.key(), it.value());
-    ui_->draftParams.insert(it.key(), it.value());
+    if (!pending.contains(it.key()))
+      ui_->draftParams.insert(it.key(), it.value());
     ui_->readbackKeys.insert(it.key());
   }
   ui_->syncParamEditors();

@@ -56,6 +56,7 @@
 #include "device/can_transport.hpp"
 #include "device/serial_session.hpp"
 #include "hardware_guide/guide_firmware_identity.hpp"
+#include "hardware_guide/guide_saved_configuration.hpp"
 #include "hardware_guide/guide_spin_panel.hpp"
 #include "hardware_guide/guide_spin_session.hpp"
 #include "hardware_guide/hardware_guide_page.hpp"
@@ -309,21 +310,24 @@ class Workbench : public WorkbenchFrame {
         [this](bool active) {
           if (active) {
             spin_active_ = true;
-            if (spin_target_.isReal() && session_.connected()) {
-              session_.close();
-              spin_real_owned_ = true;
-            }
+            // 借出连接前先保留试转上下文，避免短暂断连清除同设备读回标记。
             guide_->setSpinBusy(true);
+            if (spin_target_.isReal() && session_.connected()) {
+              spin_real_owned_ = true;
+              session_.close();
+            }
             UpdateButtons();
             return;
           }
           spin_active_ = false;
-          guide_->setSpinBusy(false);
           const bool owned = spin_real_owned_;
-          spin_real_owned_ = false;
           const bool do_refresh = spin_refresh_after_end_;
           spin_refresh_after_end_ = true;
-          if (owned && !closing_ && ReopenSession(spin_target_) && do_refresh) {
+          const bool reopened =
+              owned && !closing_ && ReopenSession(spin_target_);
+          spin_real_owned_ = false;
+          guide_->setSpinBusy(false);
+          if (reopened && do_refresh) {
             Refresh();
           }
           UpdateButtons();
@@ -425,6 +429,7 @@ class Workbench : public WorkbenchFrame {
       connect(spin, &GuideSpinPanel::writeParametersRequested, this,
               [this, canStartSpinOp](const QJsonObject& values) {
                 if (!session_.connected() || !canStartSpinOp()) return;
+                guide_->invalidatePreparation();
                 spin_target_ = CurrentTarget();
                 spin_refresh_after_end_ = true;
                 spin_controller_.writeParameters(
@@ -509,8 +514,6 @@ class Workbench : public WorkbenchFrame {
         ResetDisplay();
       }
       UpdateButtons();
-      // 准备后的自动诊断先恢复连接可用，再解除页面忙状态，保留本次人工核对。
-      if (!busy && !worker_ && !spin_active_) guide_->setBusy(false);
       if (busy) {
         if (!telemetry_pending_) {
           ShowFeedback(u"正在查询板卡、采样与各动作的就绪条件…"_s);
@@ -540,7 +543,10 @@ class Workbench : public WorkbenchFrame {
               ShowFeedback(reason);
             });
     connect(source_, &QComboBox::currentIndexChanged, this, [this] { SelectSource(); });
-    connect(refresh_, &QPushButton::clicked, this, [this] { Refresh(); });
+    connect(refresh_, &QPushButton::clicked, this, [this] {
+      guide_->invalidatePreparation();
+      Refresh();
+    });
     connect(scan_ports_, &QPushButton::clicked, this, [this] { ScanPorts(); });
     connect(port_, &QComboBox::currentIndexChanged, this, [this] { UpdateButtons(); });
     connect(connect_, &QPushButton::clicked, this, [this] {
@@ -1066,6 +1072,7 @@ class Workbench : public WorkbenchFrame {
   }
 
   void SelectSource() {
+    guide_->invalidatePreparation();
     const auto source = static_cast<Source>(source_->currentData().toInt());
     spin_ram_synced_ = false;
     spin_controller_.setSimulatedMode(
@@ -1135,6 +1142,7 @@ class Workbench : public WorkbenchFrame {
       return;
     const QString uid = info_reply_.value(u"board_uid"_s).toString();
     if (uid.isEmpty()) return;
+    guide_->invalidatePreparation();
     const auto target = CurrentTarget();
     const bool real = target.isReal();
     const auto assembly =
@@ -1179,6 +1187,7 @@ class Workbench : public WorkbenchFrame {
     });
     worker->setParent(this);
     worker_ = worker;
+    UpdateButtons();
     if (real) session_.close();
     ResetDisplay();
     UpdateButtons();
@@ -1186,7 +1195,15 @@ class Workbench : public WorkbenchFrame {
       worker_ = nullptr;
       cancel_.reset();
       worker->deleteLater();
-      if (real) ReopenSession(target);
+      const bool reopened = !real || ReopenSession(target);
+      UpdateButtons();
+      if (reopened && message->isEmpty()) {
+        const auto parameters =
+            real ? guide::configurationParameters(*snapshot)
+                 : snapshot->value(u"parameters"_s).toObject();
+        if (auto* spin = guide_->spinPanel())
+          spin->applyLoadedParameters(parameters);
+      }
       Refresh();
       ram_detail_->setPlainText(
           message->isEmpty()
@@ -1429,9 +1446,10 @@ class Workbench : public WorkbenchFrame {
     const bool real = serial || can;
     const bool connected = session_.connected();
     const bool job_active = worker_ != nullptr || spin_active_;
-    guide_->setConnection(connected && !job_active && !session_.busy() &&
-                              !session_.liveTraceActive(),
-                          !real);
+    // 连接身份与临时占用分开传递，查询和同设备交接不代表板卡已断开。
+    guide_->setBusy(job_active || session_.busy() ||
+                    session_.liveTraceActive());
+    guide_->setConnection(connected || spin_real_owned_, !real);
     if (auto* spin = guide_->spinPanel()) {
       const QString port_name = port_->currentData().toString();
       const QString link_label =

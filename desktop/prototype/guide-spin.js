@@ -57,9 +57,9 @@
     trajectory_velocity_turns_s: { label: '轨迹速度', unit: '圈/s', min: 0, max: 100, step: 0.5, digits: 1, group: 'traj' },
     trajectory_accel_turns_s2: { label: '轨迹加速度', unit: '圈/s²', min: 0, max: 500, step: 1, digits: 1, group: 'traj' },
     position_integral_limit_nm: { label: '积分上限', unit: 'N·m', min: 0, max: 10, step: 0.05, digits: 2, group: 'lim' },
-    torque_limit_nm: { label: '力矩上限', unit: 'N·m', min: 0.05, max: 10, step: 0.05, digits: 2, group: 'lim' },
-    velocity_limit_turns_s: { label: '速度上限', unit: '圈/s', min: 1, max: 100, step: 0.5, digits: 1, group: 'lim' },
-    torque_constant_nm_per_a: { label: '力矩常数 Kt', unit: 'N·m/A', min: 0.01, max: 5.0, step: 0.01, digits: 2, group: 'lim' },
+    torque_limit_nm: { label: '力矩上限', unit: 'N·m', min: 0, max: 10, step: 0.05, digits: 2, group: 'lim' },
+    velocity_limit_turns_s: { label: '速度上限', unit: '圈/s', min: 0, max: 100, step: 0.5, digits: 1, group: 'lim' },
+    torque_constant_nm_per_a: { label: '力矩常数 Kt', unit: 'N·m/A', min: 0, max: 5.0, step: 0.01, digits: 2, group: 'lim' },
   });
 
   const SAMPLE_PERIOD_MS = 200;
@@ -244,6 +244,21 @@
     );
   }
 
+  function getOuterParameterBlocker() {
+    if (uiState.mode !== 'outer') return null;
+    const required = [
+      ['torque_constant_nm_per_a', 'torque_constant', '力矩常数 Kt（N·m/A，相电流峰值口径）'],
+      ['torque_limit_nm', 'torque_limit', '力矩上限'],
+      ['velocity_limit_turns_s', 'velocity_limit', '速度上限'],
+      ['position_kp', 'position_kp', '位置反馈增益 Kp'],
+    ];
+    const missing = required.find(([key]) => !(uiState.outerApplied[key] > 0));
+    return missing ? {
+      tone: 'warn', title: `未就绪：${missing[1]}`,
+      detail: `需要配置${missing[2]}，再写入 RAM；未配置的 0 按原值显示。`, action: null,
+    } : null;
+  }
+
   function getStartBlocker() {
     const ctx = getHostContext();
     if (ctx.linkDown) {
@@ -310,6 +325,8 @@
         action: { id: 'switch-open', label: '切到开环' },
       };
     }
+    const outerBlocker = getOuterParameterBlocker();
+    if (outerBlocker) return outerBlocker;
     if (uiState.phase === 'stopping') {
       return {
         tone: 'info',
@@ -335,6 +352,7 @@
     if (ctx.linkDown || ctx.unknown || ctx.dailyBusy || uiState.simFlags.remoteActive) return false;
     if (!uiState.confirmed) return false;
     if (uiState.mode !== 'open' && (ctx.needsCalibration || !ctx.encoderValid)) return false;
+    if (getOuterParameterBlocker()) return false;
     return true;
   }
 
