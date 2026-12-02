@@ -79,6 +79,33 @@ void TestInternalDocumentEvents() {
           "text document internals must not trigger a full metric refresh");
 }
 
+void TestResizeCoalescing() {
+  QWidget root;
+  root.setAttribute(Qt::WA_DontShowOnScreen);
+  root.resize(1280, 720);
+  auto* child = new QWidget(&root);
+  child->setMinimumSize(160, 80);
+  ProportionalUi ui(&root);
+  ui.setStyleSheet(u"QWidget { color: #222222; }"_s);
+  root.show();
+  DrainEvents();
+  int updates = 0;
+  QObject::connect(&ui, &ProportionalUi::updated, &root,
+                   [&](qreal) { ++updates; });
+  for (int i = 0; i < 8; ++i) {
+    root.resize(1200 - i * 10, 720 - i * 4);
+    QApplication::processEvents();
+  }
+  Require(updates == 0,
+          "a continuous resize burst must not reapply metrics between events");
+  const qreal expected = 1130.0 / 1280.0;
+  Require(WaitUntil([&] { return Near(ui.factor(), expected); }) &&
+              updates == 1 &&
+              child->minimumSize() ==
+                  QSize(qRound(160 * expected), qRound(80 * expected)),
+          "settled resize must apply the final native metrics exactly once");
+}
+
 void TestInitialRefreshAndManagedEvents() {
   QWidget root;
   root.setAttribute(Qt::WA_DontShowOnScreen);
@@ -137,6 +164,20 @@ void TestInitialRefreshAndManagedEvents() {
               label->minimumSize() == QSize(100, 50) &&
               label->font().pixelSize() == 10,
           "explicit refresh must still update native metrics synchronously");
+  DrainEvents();
+  updates.clear();
+  root.resize(802, 450);
+  DrainEvents();
+  ui.setStyleSheet(sheet);
+  DrainEvents();
+  Require(updates.isEmpty() && Near(ui.factor(), 0.625),
+          "unchanged scale and stylesheet must not reapply captured metrics");
+  layout->addSpacing(32);
+  auto* added_spacing = layout->itemAt(layout->count() - 1)->spacerItem();
+  ui.refresh();
+  Require(added_spacing->sizeHint().height() == 20,
+          "explicit refresh must scale newly inserted spacing at an unchanged "
+          "factor");
 }
 
 void TestDesignBaselines() {
@@ -303,10 +344,10 @@ void TestDesignBaselines() {
   const int updates_before_readback = update_count;
   ram_readback->show();
   DrainEvents();
-  Require(update_count > updates_before_readback &&
+  Require(update_count == updates_before_readback &&
               dialog->size() == QSize(500, 250),
-          "showing RAM readback must preserve the user's dialog size at the "
-          "same scale");
+          "showing captured RAM readback must preserve the dialog size without "
+          "reapplying metrics");
   ui.refresh();
   Require(
       dialog->size() == QSize(500, 250),
@@ -369,5 +410,6 @@ int main(int argc, char** argv) {
   TestDesignBaselines();
   TestInitialRefreshAndManagedEvents();
   TestInternalDocumentEvents();
+  TestResizeCoalescing();
   return 0;
 }

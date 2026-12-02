@@ -95,7 +95,18 @@ struct ProportionalUi::Impl {
     QHash<QSpacerItem*, QSize> spacers;
   };
 
-  Impl(ProportionalUi* owner, QWidget* root) : owner(owner), root(root) {}
+  Impl(ProportionalUi* owner, QWidget* root)
+      : owner(owner), root(root), resize_timer(owner) {
+    resize_timer.setSingleShot(true);
+    resize_timer.setInterval(80);
+    QObject::connect(&resize_timer, &QTimer::timeout, owner,
+                     [this] { this->owner->refresh(); });
+  }
+
+  qreal targetFactor() const {
+    return std::min(root->contentsRect().width() / 1280.0,
+                    root->contentsRect().height() / 720.0);
+  }
 
   bool excluded(QObject* object) const {
     for (auto* current = object; current; current = current->parent()) {
@@ -130,6 +141,7 @@ struct ProportionalUi::Impl {
         if (design.dialog && widget->testAttribute(Qt::WA_Resized))
           design.dialog_size = widget->size();
         widgets.insert(widget, design);
+        metrics_dirty = true;
         QObject::connect(widget, &QObject::destroyed, owner,
                          [this, widget] { widgets.remove(widget); });
       }
@@ -147,6 +159,7 @@ struct ProportionalUi::Impl {
       }
       layouts.insert(layout,
                      {layout->contentsMargins(), horizontal, vertical, {}});
+      metrics_dirty = true;
       QObject::connect(layout, &QObject::destroyed, owner,
                        [this, layout] { layouts.remove(layout); });
     }
@@ -158,13 +171,16 @@ struct ProportionalUi::Impl {
           spacers.insert(spacer,
                          design.spacers.value(spacer, spacer->sizeHint()));
       }
+      if (design.spacers != spacers) metrics_dirty = true;
       design.spacers = std::move(spacers);
     }
     for (auto* child : object->children()) capture(child);
   }
 
   void schedule() {
-    if (pending || applying) return;
+    if (applying) return;
+    resize_timer.stop();
+    if (pending) return;
     pending = true;
     QTimer::singleShot(0, owner, [this] {
       pending = false;
@@ -174,10 +190,12 @@ struct ProportionalUi::Impl {
 
   ProportionalUi* owner;
   QWidget* root;
+  QTimer resize_timer;
   QHash<QWidget*, Widget> widgets;
   QHash<QLayout*, Layout> layouts;
   QString sheet;
   qreal factor = 1.0;
+  bool metrics_dirty = true;
   bool pending = false, applying = false;
 };
 
@@ -215,14 +233,20 @@ QString ProportionalUi::scaledStyleSheet(const QString& design_sheet,
 
 void ProportionalUi::refresh() {
   auto& state = *impl_;
+  state.resize_timer.stop();
   if (state.applying || state.root->contentsRect().isEmpty()) return;
   state.applying = true;
   state.capture(state.root);
-  state.factor = std::min(state.root->contentsRect().width() / 1280.0,
-                          state.root->contentsRect().height() / 720.0);
+  const auto factor = state.targetFactor();
+  const auto sheet = scaledStyleSheet(state.sheet, factor);
+  if (!state.metrics_dirty && factor == state.factor &&
+      state.root->styleSheet() == sheet) {
+    state.applying = false;
+    return;
+  }
+  state.factor = factor;
   if (const auto font = state.widgets.value(state.root).font)
     state.root->setFont(ScaledFont(*font, state.factor, true));
-  const auto sheet = scaledStyleSheet(state.sheet, state.factor);
   if (state.root->styleSheet() != sheet) state.root->setStyleSheet(sheet);
   for (auto it = state.layouts.cbegin(); it != state.layouts.cend(); ++it) {
     if (state.excluded(it.key())) continue;
@@ -289,6 +313,7 @@ void ProportionalUi::refresh() {
       }
     }
   }
+  state.metrics_dirty = false;
   state.applying = false;
   emit updated(state.factor);
 }
@@ -310,8 +335,17 @@ bool ProportionalUi::eventFilter(QObject* watched, QEvent* event) {
       // 在 QSS 将最小尺寸写回控件前缓存，避免动态控件重复乘比例。
       impl_->capture(watched);
       impl_->schedule();
-    } else if (event->type() == QEvent::Show ||
-               (watched == impl_->root && event->type() == QEvent::Resize)) {
+    } else if (watched == impl_->root && event->type() == QEvent::Resize) {
+      // 原生布局随拖动伸缩，昂贵的整窗样式只在尺寸停稳后更新。
+      if (!impl_->pending) {
+        if (impl_->targetFactor() != impl_->factor)
+          impl_->resize_timer.start();
+        else
+          impl_->resize_timer.stop();
+      }
+    } else if (event->type() == QEvent::Show &&
+               (watched == impl_->root ||
+                !impl_->widgets.contains(qobject_cast<QWidget*>(watched)))) {
       impl_->schedule();
     }
   }
