@@ -16,8 +16,10 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSignalBlocker>
+#include <QStyledItemDelegate>
 #include <QToolButton>
 #include <QTreeWidget>
+#include <algorithm>
 
 #include "guide_measurement_labels.hpp"
 
@@ -37,11 +39,31 @@ QTreeWidgetItem* row(QTreeWidget* tree, QTreeWidgetItem* parent,
   return parent ? new QTreeWidgetItem(parent, {text})
                 : new QTreeWidgetItem(tree, {text});
 }
+
+// 条目高度随已缩放的行内控件计算，避免沿用固定像素高度。
+class SymptomItemDelegate final : public QStyledItemDelegate {
+ public:
+  using QStyledItemDelegate::QStyledItemDelegate;
+
+  QSize sizeHint(const QStyleOptionViewItem& option,
+                 const QModelIndex& index) const override {
+    auto hint = QStyledItemDelegate::sizeHint(option, index);
+    const auto* view = qobject_cast<const QListWidget*>(parent());
+    auto* content = view->itemWidget(view->item(index.row()));
+    if (!content) return hint;
+    const int height = content->hasHeightForWidth() && option.rect.width() > 0
+                           ? content->heightForWidth(option.rect.width())
+                           : content->sizeHint().height();
+    hint.setHeight(std::max(content->minimumHeight(), height));
+    return hint;
+  }
+};
 }  // namespace
 
 GuideLibraryPanel::GuideLibraryPanel(const guide::Catalog& catalog, Area area,
                                      QWidget* parent)
     : QWidget(parent), catalog_(catalog), area_(area) {
+  const bool diagnose = area == Area::Diagnose;
   setObjectName(area == Area::Diagnose     ? u"guideDiagnose"_s
                 : area == Area::Acceptance ? u"guideAcceptance"_s
                                            : u"guideSpecial"_s);
@@ -50,9 +72,16 @@ GuideLibraryPanel::GuideLibraryPanel(const guide::Catalog& catalog, Area area,
   if (file.open(QIODevice::ReadOnly))
     navigation_ = QJsonDocument::fromJson(file.readAll()).object();
   auto* layout = new QVBoxLayout(this);
-  layout->setContentsMargins(28, 26, 28, 24);
-  layout->setSpacing(18);
+  if (diagnose) {
+    layout->setContentsMargins(16, 16, 16, 16);
+    layout->setSpacing(12);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+  } else {
+    layout->setContentsMargins(28, 26, 28, 24);
+    layout->setSpacing(18);
+  }
   auto* bar = new QHBoxLayout;
+  if (diagnose) bar->setSpacing(16);
   auto* title = new QLabel(area == Area::Diagnose     ? u"故障排查"_s
                            : area == Area::Acceptance ? u"板卡电气验收"_s
                                                       : u"装配与算法专项"_s);
@@ -63,8 +92,11 @@ GuideLibraryPanel::GuideLibraryPanel(const guide::Catalog& catalog, Area area,
   search_->setClearButtonEnabled(true);
   search_->setPlaceholderText(area == Area::Diagnose ? u"搜索症状或测点"_s : u"搜索任务或测项"_s);
   search_->setAccessibleName(u"搜索测项"_s);
-  search_->setMaximumWidth(308);
-  search_->setMinimumHeight(35);
+  search_->setMaximumWidth(diagnose ? 280 : 308);
+  if (diagnose)
+    search_->setFixedHeight(28);
+  else
+    search_->setMinimumHeight(35);
   if (area == Area::Diagnose) search_->setObjectName(u"guideSignalSearch"_s);
   bar->addWidget(search_, 1);
   layout->addLayout(bar);
@@ -86,14 +118,31 @@ GuideLibraryPanel::GuideLibraryPanel(const guide::Catalog& catalog, Area area,
     connect(scope_, &QButtonGroup::idClicked, this, &GuideLibraryPanel::loadGroups);
   }
   auto* split = new QHBoxLayout;
-  split->setSpacing(30);
+  split->setSpacing(diagnose ? 20 : 30);
   groups_list_ = new QListWidget;
   groups_list_->setObjectName(u"guideGroups"_s);
   groups_list_->setAccessibleName(u"任务分组"_s);
   groups_list_->setWordWrap(true);
   groups_list_->setMinimumWidth(90);
-  split->addWidget(groups_list_, 1);
+  if (diagnose) {
+    groups_list_->setItemDelegate(new SymptomItemDelegate(groups_list_));
+    groups_list_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    groups_list_->setResizeMode(QListView::Adjust);
+    groups_list_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
+    auto* index = new QWidget;
+    index->setObjectName(u"guideDiagnoseIndex"_s);
+    auto* index_layout = new QVBoxLayout(index);
+    index_layout->setContentsMargins(0, 0, 12, 0);
+    index_layout->addWidget(groups_list_);
+    split->addWidget(index, 24);
+  } else {
+    split->addWidget(groups_list_, 1);
+  }
   auto* right = new QVBoxLayout;
+  if (diagnose) {
+    right->setContentsMargins(0, 0, 0, 0);
+    right->setSpacing(8);
+  }
   auto* group_head = new QHBoxLayout;
   hint_ = new QLabel;
   hint_->setObjectName(u"heading"_s);
@@ -110,6 +159,12 @@ GuideLibraryPanel::GuideLibraryPanel(const guide::Catalog& catalog, Area area,
   checks_ = new QScrollArea;
   checks_->setFrameShape(QFrame::NoFrame);
   checks_->setWidgetResizable(true);
+  if (diagnose) {
+    checks_->setObjectName(u"guideDiagnoseChecks"_s);
+    checks_->viewport()->setObjectName(u"guideDiagnoseChecksViewport"_s);
+    checks_->setMinimumSize(0, 0);
+    checks_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+  }
   right->addWidget(checks_, 1);
   tasks_ = new QTreeWidget;
   tasks_->setProperty("taskBrowser", true);
@@ -123,7 +178,14 @@ GuideLibraryPanel::GuideLibraryPanel(const guide::Catalog& catalog, Area area,
   tasks_->setAccessibleName(u"任务与测项"_s);
   if (area == Area::Diagnose) tasks_->setObjectName(u"guideTasks"_s);
   right->addWidget(tasks_, 1);
-  split->addLayout(right, 3);
+  if (diagnose) {
+    auto* steps = new QWidget;
+    steps->setObjectName(u"guideDiagnoseSteps"_s);
+    steps->setLayout(right);
+    split->addWidget(steps, 76);
+  } else {
+    split->addLayout(right, 3);
+  }
   layout->addLayout(split, 1);
   const auto activate = [this](QTreeWidgetItem* item) {
     if (!item) return;
@@ -175,14 +237,21 @@ void GuideLibraryPanel::loadGroups() {
     auto* content = new QWidget;
     content->setAttribute(Qt::WA_TransparentForMouseEvents);
     auto* line = new QHBoxLayout(content);
-    line->setContentsMargins(10, 4, 10, 4);
+    const bool diagnose = area_ == Area::Diagnose;
+    if (diagnose) {
+      content->setObjectName(u"guideSymptomRow"_s);
+      content->setMinimumHeight(44);
+      line->setContentsMargins(12, 8, 12, 8);
+    } else {
+      line->setContentsMargins(10, 4, 10, 4);
+    }
     auto* title = new QLabel(itemTitle);
     title->setWordWrap(true);
     line->addWidget(title, 1);
     auto* count = new QLabel(suffix);
     count->setObjectName(u"muted"_s);
     line->addWidget(count);
-    item->setSizeHint(QSize(100, 40));
+    if (!diagnose) item->setSizeHint(QSize(100, 40));
     groups_list_->setItemWidget(item, content);
   }
   groups_list_->setCurrentRow(0);
@@ -219,10 +288,12 @@ void GuideLibraryPanel::setRecordState(QTreeWidgetItem* item, const QString& id,
 }
 
 void GuideLibraryPanel::showChecks(const QJsonArray& checks, int group) {
+  const bool diagnose = area_ == Area::Diagnose;
   auto* content = new QWidget;
+  if (diagnose) content->setObjectName(u"guideDiagnoseChecksContent"_s);
   auto* list = new QVBoxLayout(content);
-  list->setContentsMargins(0, 0, 0, 0);
-  list->setSpacing(3);
+  list->setContentsMargins(diagnose ? 24 : 0, 0, 0, 0);
+  list->setSpacing(diagnose ? 0 : 3);
   if (!expanded_checks_.contains(group)) expanded_checks_[group].insert(0);
   for (int i = 0; i < checks.size(); ++i) {
     const auto step = checks.at(i).toArray();
@@ -231,17 +302,30 @@ void GuideLibraryPanel::showChecks(const QJsonArray& checks, int group) {
     heading->setText(step.at(0).toString());
     heading->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     heading->setCheckable(true);
-    heading->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    heading->setSizePolicy(
+        QSizePolicy::Expanding,
+        diagnose ? QSizePolicy::Maximum : QSizePolicy::Preferred);
     list->addWidget(heading);
     auto* body = new QWidget;
     auto* body_layout = new QVBoxLayout(body);
-    body_layout->setContentsMargins(6, 0, 6, 10);
+    if (diagnose) {
+      body_layout->setContentsMargins(0, 0, 0, 12);
+      body_layout->setSpacing(8);
+      body->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
+    } else {
+      body_layout->setContentsMargins(6, 0, 6, 10);
+    }
     auto* instructions = new QLabel(step.at(1).toString());
     instructions->setWordWrap(true);
+    if (diagnose) instructions->setObjectName(u"guideDiagnoseInstructions"_s);
     body_layout->addWidget(instructions);
     auto* actions = new QGridLayout;
     int index = 0;
     const auto add = [&](QPushButton* button) {
+      if (diagnose) {
+        button->setObjectName(u"guideDiagnoseTask"_s);
+        button->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Maximum);
+      }
       actions->addWidget(button, index / 2, index % 2, Qt::AlignLeft);
       ++index;
     };

@@ -32,6 +32,8 @@ struct WavePlotChannel {
   bool discrete = false;
   // 指定固定的配色索引以跨列表更新保持颜色，负值则按当前列表顺序配色。
   int colorIndex = -1;
+  // 实时示波的参考通道使用虚线；离线录波仍按基线与候选区分线型。
+  bool reference = false;
 };
 
 // Qwt 波形面板：按单位与离散性分图，各图共享一条时间轴，支持双游标测量及缩放平移。
@@ -54,8 +56,13 @@ class WavePlot : public QWidget {
   void resetTimeRange();
   /** 返回当前可编辑的量程。跟随实时数据期间只提供纵轴，时间轴使用秒。 */
   QVector<WaveRangeAxis> rangeAxes();
-  /** 并显时缩小分图的最小高度，以便完整显示坐标轴。 */
+  /** 缩小分图最小高度，多轨时仅在最后一轨显示共享时间轴。 */
   void setCompact(bool compact);
+  /** 按设计比例更新内部布局和绘图度量，保留通道、量程与游标。
+   *  仅允许宿主在 GUI
+   * 线程传入有限正数；重复传入同一比例会重新应用当前子图度量。
+   */
+  void setUiScale(qreal scale);
   /** 紧凑模式由父布局分配高度，避免 Qwt 的首选宽高比撑高整个页面。 */
   bool hasHeightForWidth() const override;
   /** 返回当前可见时间范围（秒）。 */

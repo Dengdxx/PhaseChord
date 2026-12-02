@@ -3,7 +3,6 @@
  */
 
 #include "appearance/appearance.hpp"
-#include "appearance/appearance_page.hpp"
 
 #include <QApplication>
 #include <QComboBox>
@@ -17,15 +16,18 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSettings>
-#include <QStringList>
 #include <QSlider>
+#include <QStringList>
 #include <QTemporaryDir>
-
+#include <QVBoxLayout>
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+
+#include "appearance/appearance_page.hpp"
+#include "shell/proportional_ui.hpp"
 
 using namespace Qt::StringLiterals;
 
@@ -431,13 +433,101 @@ void CheckPage() {
   Require(page.isVisible() && feedback->isVisible() && !feedback->text().isEmpty() && undo->isEnabled(),
           "failed save leaves the draft open with feedback");
   apply->click();
-  Require(writes == 2 && page.isVisible() && committed.accent == QColor("#3b7750") &&
-              !committed.background.isValid() && !feedback->isVisible() && !apply->isEnabled() && !undo->isEnabled(),
-          "successful apply commits the edited override and keeps the page open");
+  Require(
+      writes == 2 && page.isVisible() &&
+          committed.accent == QColor("#3b7750") &&
+          !committed.background.isValid() && !feedback->isVisible() &&
+          !apply->isEnabled() && !undo->isEnabled(),
+      "successful apply commits the edited override and keeps the page open");
   reset->click();
   undo->click();
   Require(accent->text() == u"#3B7750"_s && !apply->isEnabled() && writes == 2,
           "undo after apply restores the new baseline");
+}
+
+void CheckScaledPage() {
+  AppearanceOverrides saved;
+  saved.accent = QColor("#2863cc");
+  const AppearanceTheme active(saved);
+  QWidget root;
+  root.setAttribute(Qt::WA_DontShowOnScreen);
+  root.resize(1280, 720);
+  auto* layout = new QVBoxLayout(&root);
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSizeConstraint(QLayout::SetNoConstraint);
+  int writes = 0;
+  auto* page = new AppearancePage(
+      saved,
+      [&](const AppearanceOverrides&) {
+        ++writes;
+        return true;
+      },
+      &root);
+  layout->addWidget(page);
+  ProportionalUi scale(&root);
+  QObject::connect(&scale, &ProportionalUi::updated, page,
+                   [page](qreal factor) { page->setUiScale(factor); });
+  scale.setStyleSheet(active.styleSheet());
+  const auto settle = [] {
+    for (int pass = 0; pass < 8; ++pass) {
+      QApplication::sendPostedEvents();
+      QApplication::processEvents();
+    }
+  };
+  root.show();
+  settle();
+  auto* undo = Child<QPushButton>(*page, u"appearanceUndo"_s);
+  auto* accent = Child<QLineEdit>(*page, u"appearanceAccent"_s);
+  auto* preview = Child<QWidget>(*page, u"root"_s);
+  auto* preview_button = Child<QPushButton>(*preview, u"primary"_s);
+  const int design_height = undo->sizeHint().height();
+  const int preview_design_height = preview_button->sizeHint().height();
+  Require(undo->font().pixelSize() == 13 &&
+              preview_button->font().pixelSize() == 13,
+          "appearance controls start with their real design font size");
+
+  accent->setText(u"#3B7750"_s);
+  root.resize(800, 450);
+  settle();
+  Require(std::abs(scale.factor() - 0.625) < 0.0001,
+          "appearance fixture must reach the real small-window scale");
+  if (undo->font().pixelSize() != 8 || preview_button->font().pixelSize() != 8)
+    std::fprintf(stderr,
+                 "appearance scale=%.3f editor-font=%d preview-font=%d\n",
+                 scale.factor(), undo->font().pixelSize(),
+                 preview_button->font().pixelSize());
+  Require(
+      undo->font().pixelSize() == 8 && preview_button->font().pixelSize() == 8,
+      "appearance page and draft preview must scale their real control fonts");
+  Require(std::abs(undo->sizeHint().height() - qRound(design_height * 0.625)) <=
+                  2 &&
+              std::abs(preview_button->sizeHint().height() -
+                       qRound(preview_design_height * 0.625)) <= 2,
+          "appearance page and preview must scale native button content "
+          "dimensions");
+  Require(
+      preview_button->palette().color(QPalette::Button) == QColor("#3b7750") &&
+          accent->text() == u"#3B7750"_s && writes == 0,
+      "proportional styling must retain the unsaved preview palette");
+
+  accent->setText(u"#3861B2"_s);
+  settle();
+  Require(preview_button->font().pixelSize() == 8 &&
+              preview_button->palette().color(QPalette::Button) ==
+                  QColor("#3861b2") &&
+              writes == 0,
+          "editing a scaled draft must keep its font size and update the real "
+          "preview color");
+  root.resize(1280, 720);
+  settle();
+  Require(undo->font().pixelSize() == 13 &&
+              preview_button->font().pixelSize() == 13 &&
+              undo->sizeHint().height() == design_height &&
+              preview_button->sizeHint().height() == preview_design_height &&
+              preview_button->palette().color(QPalette::Button) ==
+                  QColor("#3861b2"),
+          "appearance style round trip must restore design metrics without "
+          "losing the draft");
 }
 
 void CheckSemanticContrast() {
@@ -493,4 +583,5 @@ int main(int argc, char** argv) {
   CheckWheel();
   CheckPage();
   CheckSemanticContrast();
+  CheckScaledPage();
 }

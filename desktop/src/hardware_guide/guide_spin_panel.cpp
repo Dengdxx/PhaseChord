@@ -15,7 +15,7 @@
 #include <QLabel>
 #include <QProgressBar>
 #include <QPushButton>
-#include <QResizeEvent>
+#include <QSet>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QStackedWidget>
@@ -65,17 +65,17 @@ constexpr std::array<ParamFieldSpec, 4> kInnerSpecs{{
 }};
 
 constexpr std::array<ParamFieldSpec, 9> kOuterSpecs{{
-    {"position_kp", u"位置 Kp", u"N·m/t", 0.0, 100.0, 0.05, 2, 0.8},
-    {"position_ki", u"位置 Ki", u"N·m/t·s", 0.0, 100.0, 0.05, 2, 0.0},
-    {"position_kd", u"位置 Kd", u"N·m/t/s", 0.0, 20.0, 0.005, 3, 0.05},
-    {"trajectory_velocity_turns_s", u"轨迹速度", u"t/s", 0.0, 200.0, 0.5, 1,
+    {"position_kp", u"Kp", u"N·m/圈", 0.0, 100.0, 0.05, 2, 0.8},
+    {"position_ki", u"Ki", u"N·m/(圈·s)", 0.0, 100.0, 0.05, 2, 0.0},
+    {"position_kd", u"Kd", u"N·m/(圈/s)", 0.0, 20.0, 0.005, 3, 0.05},
+    {"trajectory_velocity_turns_s", u"轨迹速度", u"圈/s", 0.0, 200.0, 0.5, 1,
      20.0},
-    {"trajectory_accel_turns_s2", u"轨迹加速度", u"t/s²", 0.0, 500.0, 1.0, 1,
+    {"trajectory_accel_turns_s2", u"轨迹加速度", u"圈/s²", 0.0, 500.0, 1.0, 1,
      40.0},
     {"position_integral_limit_nm", u"积分上限", u"N·m", 0.0, 20.0, 0.05, 2,
      0.2},
     {"torque_limit_nm", u"力矩上限", u"N·m", 0.05, 20.0, 0.05, 2, 0.6},
-    {"velocity_limit_turns_s", u"速度上限", u"t/s", 0.5, 200.0, 0.5, 1, 20.0},
+    {"velocity_limit_turns_s", u"速度上限", u"圈/s", 0.5, 200.0, 0.5, 1, 20.0},
     {"torque_constant_nm_per_a", u"力矩常数 Kt", u"N·m/A", 0.01, 5.0, 0.01, 2,
      0.12},
 }};
@@ -137,8 +137,6 @@ struct GuideSpinPanel::Ui {
   struct ParamCellWidgets {
     ParamFieldSpec spec{};
     QDoubleSpinBox* spin = nullptr;
-    QPushButton* minusBtn = nullptr;
-    QPushButton* plusBtn = nullptr;
   };
 
   explicit Ui(GuideSpinPanel* qPtr)
@@ -178,6 +176,18 @@ struct GuideSpinPanel::Ui {
     if (isBusy() || statusReply.isEmpty()) return false;
     const auto st = statusReply.value(u"state"_s).toString();
     return !st.isEmpty() && st != u"idle"_s && st != u"fault"_s;
+  }
+
+  bool canEditRam() const {
+    if (phase != guide::SpinPhase::Idle || !connAvailable || extBusy ||
+        unknownOut || isRemoteActive())
+      return false;
+    if (isSimulation && statusReply.isEmpty()) return true;
+    return statusReply.value(u"state"_s) == u"idle"_s &&
+           (isSimulation || (statusReply.contains(u"pwm"_s) &&
+                             statusReply.contains(u"armed"_s))) &&
+           !TruthFlag(statusReply, u"pwm"_s) &&
+           !TruthFlag(statusReply, u"armed"_s);
   }
 
   bool encoderValid() const {
@@ -231,6 +241,14 @@ struct GuideSpinPanel::Ui {
       if (!SameValue(d, a)) diff.insert(key, d);
     }
     return diff;
+  }
+
+  QString parameterReadbackLabel(const QStringList& keys, bool dirty) const {
+    if (dirty) return u"待写入 RAM"_s;
+    const bool complete = std::all_of(
+        keys.begin(), keys.end(),
+        [this](const QString& key) { return readbackKeys.contains(key); });
+    return complete ? u"RAM 已读回"_s : u"未读回"_s;
   }
 
   double speedRpsFromUnit(double displayVal, SpeedUnit unit) const {
@@ -315,12 +333,12 @@ struct GuideSpinPanel::Ui {
       posRefPts.append({pt.t, pt.posRef});
     }
     QVector<WavePlotChannel> channels{
-        {u"电流 Iq"_s, u"A"_s, iqPts, {}, false, 0},
-        {u"电流参考"_s, u"A"_s, iqRefPts, {}, false, 3},
-        {u"实测转速"_s, u"r/s"_s, spdPts, {}, false, 1},
-        {u"目标转速"_s, u"r/s"_s, spdRefPts, {}, false, 4},
-        {u"实测位置"_s, u"圈"_s, posPts, {}, false, 2},
-        {u"参考位置"_s, u"圈"_s, posRefPts, {}, false, 5},
+        {u"电流 Iq"_s, u"A"_s, iqPts, {}, false, 4},
+        {u"电流参考"_s, u"A"_s, iqRefPts, {}, false, 4, true},
+        {u"实测转速"_s, u"圈/s"_s, spdPts, {}, false, 3},
+        {u"目标转速"_s, u"圈/s"_s, spdRefPts, {}, false, 3, true},
+        {u"实测位置"_s, u"圈"_s, posPts, {}, false, 6},
+        {u"参考位置"_s, u"圈"_s, posRefPts, {}, false, 6, true},
     };
     const double endS = scopeHistory.isEmpty()
                             ? kWindowSpanSec
@@ -332,37 +350,22 @@ struct GuideSpinPanel::Ui {
   void addParamCell(QGridLayout* grid, int row, int col,
                     const ParamFieldSpec& spec,
                     std::vector<ParamCellWidgets>& list) {
-    auto* cell = new QFrame;
+    auto* cell = new QWidget;
     cell->setObjectName(u"spinParamCell"_s);
     auto* box = new QVBoxLayout(cell);
-    box->setContentsMargins(7, 5, 7, 5);
-    box->setSpacing(3);
-
-    auto* head = new QHBoxLayout;
-    head->setSpacing(3);
+    box->setContentsMargins(0, 0, 0, 0);
+    box->setSpacing(2);
     auto* nameLbl =
         MakeLabel(QString::fromUtf16(spec.label), u"spinCellLabel"_s);
-    head->addWidget(nameLbl, 1);
-
-    auto* minusBtn = new QPushButton(u"−"_s);
-    minusBtn->setObjectName(u"spinNudgeBtn"_s);
-    minusBtn->setFixedSize(18, 18);
-    minusBtn->setFocusPolicy(Qt::NoFocus);
-    auto* plusBtn = new QPushButton(u"+"_s);
-    plusBtn->setObjectName(u"spinNudgeBtn"_s);
-    plusBtn->setFixedSize(18, 18);
-    plusBtn->setFocusPolicy(Qt::NoFocus);
-    head->addWidget(minusBtn);
-    head->addWidget(plusBtn);
-    box->addLayout(head);
+    box->addWidget(nameLbl);
 
     auto* ctrl = new QHBoxLayout;
     ctrl->setSpacing(4);
     auto* spin = new QDoubleSpinBox;
     spin->setObjectName(u"spinParam-"_s + QString::fromLatin1(spec.key));
     spin->setAccessibleName(QString::fromUtf16(spec.label));
-    // NoButtons 在当前 Qt 样式下会把编辑区压成 1 px；原生按钮改由样式隐藏。
     spin->setButtonSymbols(QAbstractSpinBox::UpDownArrows);
+    spin->setAlignment(Qt::AlignRight);
     spin->setRange(spec.minVal, spec.maxVal);
     spin->setSingleStep(spec.step);
     spin->setDecimals(spec.decimals);
@@ -382,13 +385,8 @@ struct GuideSpinPanel::Ui {
                        syncMatchingEditors(key, val);
                        refreshParamBadges();
                      });
-    QObject::connect(minusBtn, &QPushButton::clicked, owner,
-                     [spin] { spin->stepDown(); });
-    QObject::connect(plusBtn, &QPushButton::clicked, owner,
-                     [spin] { spin->stepUp(); });
-
     grid->addWidget(cell, row, col);
-    list.push_back({spec, spin, minusBtn, plusBtn});
+    list.push_back({spec, spin});
   }
 
   void syncMatchingEditors(const QString& key, double val) {
@@ -428,10 +426,10 @@ struct GuideSpinPanel::Ui {
 
   void build() {
     rootLayout = new QBoxLayout(QBoxLayout::LeftToRight, owner);
-    rootLayout->setContentsMargins(0, 4, 0, 0);
-    rootLayout->setSpacing(12);
+    rootLayout->setContentsMargins(0, 0, 0, 0);
+    rootLayout->setSpacing(16);
 
-    // ── 左栏：自然高度控制卡片 ──
+    // ── 左栏：控件自然排列，剩余高度留在启停栏之前 ──
     ctrlCard = new QFrame;
     ctrlCard->setObjectName(u"spinControlCard"_s);
     auto* ctrlLayout = new QVBoxLayout(ctrlCard);
@@ -442,7 +440,7 @@ struct GuideSpinPanel::Ui {
     auto* modeBar = new QFrame;
     modeBar->setObjectName(u"spinModeBar"_s);
     auto* modeRow = new QHBoxLayout(modeBar);
-    modeRow->setContentsMargins(14, 8, 14, 8);
+    modeRow->setContentsMargins(16, 8, 16, 8);
     modeRow->setSpacing(8);
     modeGroup = new QButtonGroup(owner);
     const std::array<std::pair<const char*, const char16_t*>, 3> modeDefs{{
@@ -484,8 +482,8 @@ struct GuideSpinPanel::Ui {
     auto* heroBand = new QWidget;
     heroBand->setObjectName(u"spinHeroBand"_s);
     auto* heroLayout = new QVBoxLayout(heroBand);
-    heroLayout->setContentsMargins(14, 10, 14, 10);
-    heroLayout->setSpacing(8);
+    heroLayout->setContentsMargins(16, 8, 16, 8);
+    heroLayout->setSpacing(4);
     targetStack = new GuidePageStack;
     targetStack->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
 
@@ -525,7 +523,8 @@ struct GuideSpinPanel::Ui {
     auto* olSRow = new QHBoxLayout;
     olSRow->addWidget(MakeLabel(u"速度"_s, u"spinZoneTitle"_s));
     olUnitGroup = new QButtonGroup(owner);
-    const std::array<const char16_t*, 3> olUnitLabels{u"r/s", u"RPM", u"Hz"};
+    const std::array<const char16_t*, 3> olUnitLabels{u"圈/s", u"RPM",
+                                                      u"Hz（电气）"};
     for (int i = 0; i < 3; ++i) {
       auto* b = new QPushButton(QString::fromUtf16(olUnitLabels[i]));
       b->setProperty("spinMiniSeg", true);
@@ -545,7 +544,7 @@ struct GuideSpinPanel::Ui {
     olSpeedSpin->setDecimals(1);
     olSpeedSpin->setValue(6.0);
     olSRow->addWidget(olSpeedSpin);
-    olSpeedUnitLbl = MakeLabel(u"r/s"_s, u"spinUnit"_s);
+    olSpeedUnitLbl = MakeLabel(u"圈/s"_s, u"spinUnit"_s);
     olSRow->addWidget(olSpeedUnitLbl);
     openCol->addLayout(olSRow);
 
@@ -629,7 +628,7 @@ struct GuideSpinPanel::Ui {
     outerHead->addWidget(outerVelBtn);
 
     velUnitGroup = new QButtonGroup(owner);
-    velRpsBtn = new QPushButton(u"r/s"_s);
+    velRpsBtn = new QPushButton(u"圈/s"_s);
     velRpsBtn->setProperty("spinMiniSeg", true);
     velRpsBtn->setCheckable(true);
     velRpsBtn->setChecked(true);
@@ -663,7 +662,7 @@ struct GuideSpinPanel::Ui {
     velSpeedSpin->setSingleStep(0.5);
     velSpeedSpin->setDecimals(1);
     velSpeedSpin->setValue(6.0);
-    velUnitLbl = MakeLabel(u"r/s"_s, u"spinUnit"_s);
+    velUnitLbl = MakeLabel(u"圈/s"_s, u"spinUnit"_s);
     outerHead->addWidget(velDirBtn);
     outerHead->addWidget(velSpeedSpin);
     outerHead->addWidget(velUnitLbl);
@@ -703,7 +702,7 @@ struct GuideSpinPanel::Ui {
     velBodyLayout->setSpacing(4);
     auto* velPresetRow = new QHBoxLayout;
     for (double vs : {2.0, 5.0, 10.0, 20.0}) {
-      auto* b = new QPushButton(u"%1 r/s"_s.arg(vs, 0, 'f', 0));
+      auto* b = new QPushButton(u"%1 圈/s"_s.arg(vs, 0, 'f', 0));
       b->setProperty("spinPreset", true);
       velPresetBtns.append({vs, b});
       velPresetRow->addWidget(b);
@@ -790,7 +789,7 @@ struct GuideSpinPanel::Ui {
     auto* metersBand = new QFrame;
     metersBand->setObjectName(u"spinMetersBand"_s);
     auto* mGrid = new QGridLayout(metersBand);
-    mGrid->setContentsMargins(14, 7, 14, 7);
+    mGrid->setContentsMargins(16, 8, 16, 8);
     mGrid->setHorizontalSpacing(14);
     mGrid->setVerticalSpacing(3);
     iqMeterVal = MakeLabel(u"0.00 / 2.0 A"_s, u"spinMeterVal"_s);
@@ -819,12 +818,12 @@ struct GuideSpinPanel::Ui {
     auto* paramsZone = new QFrame;
     paramsZone->setObjectName(u"spinParamsZone"_s);
     auto* pLayout = new QVBoxLayout(paramsZone);
-    pLayout->setContentsMargins(14, 9, 14, 9);
+    pLayout->setContentsMargins(16, 6, 16, 6);
     pLayout->setSpacing(6);
     auto* pHead = new QHBoxLayout;
     pHead->setSpacing(6);
     paramsTitleLbl = MakeLabel(u"电流环参数"_s, u"spinZoneTitle"_s);
-    paramsSyncLbl = MakeLabel(u"已同步"_s, u"spinParamsSync"_s);
+    paramsSyncLbl = MakeLabel(u"未读回"_s, u"spinParamsSync"_s);
     resetParamsBtn = new QPushButton(u"重置"_s);
     resetParamsBtn->setObjectName(u"spinResetParams"_s);
     applyParamsBtn = new QPushButton(u"写入 RAM"_s);
@@ -843,7 +842,7 @@ struct GuideSpinPanel::Ui {
     auto* pOpen = new QWidget;
     auto* pOpenGrid = new QGridLayout(pOpen);
     pOpenGrid->setContentsMargins(0, 0, 0, 0);
-    pOpenGrid->setSpacing(5);
+    pOpenGrid->setSpacing(8);
     for (int i = 0; i < int(kBenchSpecs.size()); ++i) {
       addParamCell(pOpenGrid, i / 3, i % 3, kBenchSpecs[i], paramWidgets);
     }
@@ -868,16 +867,16 @@ struct GuideSpinPanel::Ui {
     auto* pCur = new QWidget;
     auto* pCurGrid = new QGridLayout(pCur);
     pCurGrid->setContentsMargins(0, 0, 0, 0);
-    pCurGrid->setSpacing(5);
+    pCurGrid->setSpacing(8);
     for (int i = 0; i < int(kInnerSpecs.size()); ++i) {
       addParamCell(pCurGrid, i / 3, i % 3, kInnerSpecs[i], paramWidgets);
     }
     addParamCell(pCurGrid, 1, 1, kBenchSpecs[1], paramWidgets);
-    auto* ffCell = new QFrame;
+    auto* ffCell = new QWidget;
     ffCell->setObjectName(u"spinParamCell"_s);
     auto* ffBox = new QVBoxLayout(ffCell);
-    ffBox->setContentsMargins(7, 5, 7, 5);
-    ffBox->setSpacing(3);
+    ffBox->setContentsMargins(0, 0, 0, 0);
+    ffBox->setSpacing(2);
     ffBox->addWidget(MakeLabel(u"电压前馈"_s, u"spinCellLabel"_s));
     auto* ffRow = new QHBoxLayout;
     ffRow->setSpacing(3);
@@ -905,12 +904,30 @@ struct GuideSpinPanel::Ui {
 
     // 5c. 位置外环参数页
     auto* pOuter = new QWidget;
-    auto* pOuterGrid = new QGridLayout(pOuter);
-    pOuterGrid->setContentsMargins(0, 0, 0, 0);
-    pOuterGrid->setSpacing(5);
-    for (int i = 0; i < int(kOuterSpecs.size()); ++i) {
-      addParamCell(pOuterGrid, i / 3, i % 3, kOuterSpecs[i], paramWidgets);
-    }
+    auto* pOuterGroups = new QVBoxLayout(pOuter);
+    pOuterGroups->setContentsMargins(0, 0, 0, 0);
+    pOuterGroups->setSpacing(6);
+    auto addOuterGroup = [&](const QString& id, const QString& title,
+                             const std::vector<int>& indices) {
+      auto* group = new QWidget;
+      group->setObjectName(u"spinParamGroup"_s);
+      group->setProperty("group", id);
+      auto* groupBox = new QVBoxLayout(group);
+      groupBox->setContentsMargins(0, 0, 0, 0);
+      groupBox->setSpacing(2);
+      groupBox->addWidget(MakeLabel(title, u"spinParamGroupTitle"_s));
+      auto* grid = new QGridLayout;
+      grid->setHorizontalSpacing(8);
+      for (int col = 0; col < int(indices.size()); ++col) {
+        addParamCell(grid, 0, col, kOuterSpecs[indices[col]], paramWidgets);
+        grid->setColumnStretch(col, 1);
+      }
+      groupBox->addLayout(grid);
+      pOuterGroups->addWidget(group);
+    };
+    addOuterGroup(u"gain"_s, u"反馈增益"_s, {0, 1, 2});
+    addOuterGroup(u"trajectory"_s, u"轨迹"_s, {3, 4});
+    addOuterGroup(u"limits"_s, u"约束"_s, {5, 6, 7, 8});
     paramsStack->addWidget(pOuter);
     paramsStack->setCurrentIndex(1);
     pLayout->addWidget(paramsStack);
@@ -925,13 +942,13 @@ struct GuideSpinPanel::Ui {
     bFootRow->addWidget(openBenchBtn);
     pLayout->addWidget(benchFooter);
     ctrlLayout->addWidget(paramsZone);
-    ctrlLayout->addWidget(MakeDivider());
+    ctrlLayout->addStretch();
 
     // 6. 确认与启停动作坞
     auto* dock = new QFrame;
     dock->setObjectName(u"spinDock"_s);
     auto* dockCol = new QVBoxLayout(dock);
-    dockCol->setContentsMargins(14, 9, 14, 11);
+    dockCol->setContentsMargins(16, 8, 16, 8);
     dockCol->setSpacing(8);
     confirmCheck = new QCheckBox(u"转轴无卡阻，可随时断电"_s);
     confirmCheck->setObjectName(u"spinConfirmCheck"_s);
@@ -955,14 +972,17 @@ struct GuideSpinPanel::Ui {
     dockCol->addLayout(btnRow);
     ctrlLayout->addWidget(dock);
 
-    rootLayout->addWidget(ctrlCard, 4, Qt::AlignTop);
+    for (auto* part : {modeBar, banner, metersBand, paramsZone, dock})
+      part->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
+    heroBand->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
+    rootLayout->addWidget(ctrlCard, 43);
 
     // ── 右栏：4-KPI 栏 + WavePlot 三轨同步示波器 + 底部状态条 ──
     scopePane = new QWidget;
     scopePane->setObjectName(u"spinScopePane"_s);
     auto* scopeCol = new QVBoxLayout(scopePane);
     scopeCol->setContentsMargins(0, 0, 0, 0);
-    scopeCol->setSpacing(9);
+    scopeCol->setSpacing(12);
 
     auto* kpiCard = new QFrame;
     kpiCard->setObjectName(u"spinKpiBar"_s);
@@ -981,11 +1001,27 @@ struct GuideSpinPanel::Ui {
     }
     scopeCol->addWidget(kpiCard);
 
+    auto* scopeCard = new QFrame;
+    scopeCard->setObjectName(u"spinScopeCard"_s);
+    auto* scopeLayout = new QVBoxLayout(scopeCard);
+    scopeLayout->setContentsMargins(0, 0, 0, 0);
+    scopeLayout->setSpacing(8);
+    auto* scopeHead = new QHBoxLayout;
+    scopeHead->setContentsMargins(12, 8, 12, 0);
+    scopeHead->setSpacing(8);
+    scopeTitle = MakeLabel(u"待机预览"_s, u"spinScopeTitle"_s);
+    scopeSample = MakeLabel({}, u"spinScopeSample"_s);
+    scopeHead->addWidget(scopeTitle);
+    scopeHead->addStretch();
+    scopeHead->addWidget(scopeSample);
+    scopeLayout->addLayout(scopeHead);
+
     wavePlot = new WavePlot;
     wavePlot->setObjectName(u"spinWavePlot"_s);
     wavePlot->setCompact(true);
     wavePlot->setMinimumHeight(400);
-    scopeCol->addWidget(wavePlot, 1);
+    scopeLayout->addWidget(wavePlot, 1);
+    scopeCol->addWidget(scopeCard, 1);
 
     auto* metaCard = new QFrame;
     metaCard->setObjectName(u"spinMetaBar"_s);
@@ -1015,7 +1051,7 @@ struct GuideSpinPanel::Ui {
     metaCol->addLayout(metaRow);
     scopeCol->addWidget(metaCard);
 
-    rootLayout->addWidget(scopePane, 6);
+    rootLayout->addWidget(scopePane, 57);
 
     // ── 台架参数模态弹窗（电流 / 外环模式下停机编辑） ──
     benchDialog = new QDialog(owner);
@@ -1032,7 +1068,7 @@ struct GuideSpinPanel::Ui {
     }
     dlgLayout->addLayout(dlgGrid);
     auto* dlgFoot = new QHBoxLayout;
-    dialogSyncLbl = MakeLabel(u"已同步"_s, u"spinParamsSync"_s);
+    dialogSyncLbl = MakeLabel(u"未读回"_s, u"spinParamsSync"_s);
     dialogApplyBtn = new QPushButton(u"写入 RAM"_s);
     dialogApplyBtn->setObjectName(u"spinDialogApplyRam"_s);
     dialogApplyBtn->setProperty("guidePrimary", true);
@@ -1043,6 +1079,8 @@ struct GuideSpinPanel::Ui {
     dlgFoot->addWidget(dlgClose);
     dlgLayout->addLayout(dlgFoot);
 
+    for (auto* spin : owner->findChildren<QDoubleSpinBox*>())
+      spin->setAlignment(Qt::AlignRight);
     wireSignals(dlgClose);
   }
 
@@ -1217,7 +1255,7 @@ struct GuideSpinPanel::Ui {
                      &GuideSpinPanel::emergencyStopRequested);
 
     QObject::connect(resetParamsBtn, &QPushButton::clicked, owner, [this] {
-      if (isBusy()) return;
+      if (!canEditRam()) return;
       for (const auto& k : activeParamKeys()) {
         draftParams.insert(k, appliedParams.value(k));
       }
@@ -1225,7 +1263,7 @@ struct GuideSpinPanel::Ui {
       refreshParamBadges();
     });
     QObject::connect(applyParamsBtn, &QPushButton::clicked, owner, [this] {
-      if (isBusy()) return;
+      if (!canEditRam()) return;
       const auto diff = dirtyValues(activeParamKeys());
       if (!diff.isEmpty()) emit owner->writeParametersRequested(diff);
     });
@@ -1235,7 +1273,7 @@ struct GuideSpinPanel::Ui {
     QObject::connect(dlgClose, &QPushButton::clicked, benchDialog,
                      &QDialog::accept);
     QObject::connect(dialogApplyBtn, &QPushButton::clicked, owner, [this] {
-      if (isBusy()) return;
+      if (!canEditRam()) return;
       QStringList benchKeys;
       for (const auto& s : kBenchSpecs) benchKeys << QString::fromLatin1(s.key);
       const auto diff = dirtyValues(benchKeys);
@@ -1320,13 +1358,13 @@ struct GuideSpinPanel::Ui {
       olSpeedSpin->setSingleStep(1.0);
       olSpeedSpin->setDecimals(1);
       olSpeedSlider->setRange(1, 50 * pp);
-      olSpeedUnitLbl->setText(u"Hz"_s);
+      olSpeedUnitLbl->setText(u"Hz（电气）"_s);
     } else {
       olSpeedSpin->setRange(0.5, 50.0);
       olSpeedSpin->setSingleStep(0.5);
       olSpeedSpin->setDecimals(1);
       olSpeedSlider->setRange(5, 500);
-      olSpeedUnitLbl->setText(u"r/s"_s);
+      olSpeedUnitLbl->setText(u"圈/s"_s);
     }
     olSpeedSpin->setValue(speedToUnit(olSpeedRps, olUnit));
 
@@ -1343,7 +1381,7 @@ struct GuideSpinPanel::Ui {
       velSpeedSpin->setSingleStep(0.5);
       velSpeedSpin->setDecimals(1);
       velSpeedSlider->setRange(2, int(std::floor(maxSpd * 10.0)));
-      velUnitLbl->setText(u"r/s"_s);
+      velUnitLbl->setText(u"圈/s"_s);
     }
     velSpeedSpin->setValue(std::clamp(speedToUnit(velSpeedRps, velUnit),
                                       velSpeedSpin->minimum(),
@@ -1356,9 +1394,10 @@ struct GuideSpinPanel::Ui {
   }
 
   void refreshParamBadges() {
-    const auto activeDirty = dirtyValues(activeParamKeys());
+    const auto activeKeys = activeParamKeys();
+    const auto activeDirty = dirtyValues(activeKeys);
     const bool hasDirty = !activeDirty.isEmpty();
-    paramsSyncLbl->setText(hasDirty ? u"待写入"_s : u"已同步"_s);
+    paramsSyncLbl->setText(parameterReadbackLabel(activeKeys, hasDirty));
     paramsSyncLbl->setProperty("dirty", hasDirty);
     paramsSyncLbl->style()->unpolish(paramsSyncLbl);
     paramsSyncLbl->style()->polish(paramsSyncLbl);
@@ -1366,23 +1405,20 @@ struct GuideSpinPanel::Ui {
     QStringList benchKeys;
     for (const auto& s : kBenchSpecs) benchKeys << QString::fromLatin1(s.key);
     const bool benchDirty = !dirtyValues(benchKeys).isEmpty();
-    dialogSyncLbl->setText(benchDirty ? u"待写入"_s : u"已同步"_s);
-    dialogApplyBtn->setEnabled(!isBusy() && connAvailable && !extBusy &&
-                               !isRemoteActive() && benchDirty);
+    dialogSyncLbl->setText(parameterReadbackLabel(benchKeys, benchDirty));
+    dialogSyncLbl->setProperty("dirty", benchDirty);
+    dialogSyncLbl->style()->unpolish(dialogSyncLbl);
+    dialogSyncLbl->style()->polish(dialogSyncLbl);
+    dialogApplyBtn->setEnabled(canEditRam() && benchDirty);
 
-    const bool lockAllParams =
-        isBusy() || !connAvailable || extBusy || isRemoteActive();
+    const bool lockAllParams = !canEditRam();
     applyParamsBtn->setEnabled(!lockAllParams && hasDirty);
     resetParamsBtn->setEnabled(!lockAllParams);
     for (auto& w : paramWidgets) {
       w.spin->setEnabled(!lockAllParams);
-      w.minusBtn->setEnabled(!lockAllParams);
-      w.plusBtn->setEnabled(!lockAllParams);
     }
     for (auto& w : dialogParamWidgets) {
       w.spin->setEnabled(!lockAllParams);
-      w.minusBtn->setEnabled(!lockAllParams);
-      w.plusBtn->setEnabled(!lockAllParams);
     }
     for (auto* b : ffButtons) b->setEnabled(!lockAllParams);
 
@@ -1561,13 +1597,13 @@ struct GuideSpinPanel::Ui {
     velDirBtn->setText(velDir > 0 ? u"正转"_s : u"反转"_s);
     const int pp = activePolePairs();
     const double sRps = olDir * olSpeedRps;
-    olEquivLabel->setText(
-        u"= %1 r/s · %2 RPM · %3 Hz (%4 对极)"_s.arg(FormatSigned(sRps, 1))
-            .arg(int(std::lround(sRps * 60.0)))
-            .arg(FormatSigned(sRps * pp, 1))
-            .arg(pp));
+    olEquivLabel->setText(u"= %1 圈/s · %2 RPM · %3 Hz（电气，%4 对极）"_s
+                              .arg(FormatSigned(sRps, 1))
+                              .arg(int(std::lround(sRps * 60.0)))
+                              .arg(FormatSigned(sRps * pp, 1))
+                              .arg(pp));
     velEquivLabel->setText(
-        u"= %1 r/s · %2 RPM（上限 %3 t/s）"_s
+        u"= %1 圈/s · %2 RPM（上限 %3 圈/s）"_s
             .arg(FormatSigned(velDir * velSpeedRps, 1))
             .arg(int(std::lround(velDir * velSpeedRps * 60.0)))
             .arg(appliedValue(u"velocity_limit_turns_s"_s, 20.0), 0, 'f', 1));
@@ -1575,6 +1611,14 @@ struct GuideSpinPanel::Ui {
     refreshBanner();
     refreshParamBadges();
     refreshButtons();
+    scopeTitle->setText(!connAvailable ? u"连接断开 · 保留记录"_s
+                        : unknownOut || phase == guide::SpinPhase::Uncertain
+                            ? u"输出未知 · 保留记录"_s
+                        : isBusy()    ? u"运行记录"_s
+                        : hasRunTrace ? u"上次运行"_s
+                                      : u"待机预览"_s);
+    scopeSample->setText(isSimulation ? u"30 s · 5 Hz 演练状态"_s
+                                      : u"30 s · 5 Hz 状态抽样"_s);
   }
 
   struct ScopePoint {
@@ -1682,6 +1726,8 @@ struct GuideSpinPanel::Ui {
 
   std::array<QLabel*, 4> kpiVals{};
   std::array<QLabel*, 4> kpiSubs{};
+  QLabel* scopeTitle = nullptr;
+  QLabel* scopeSample = nullptr;
   WavePlot* wavePlot = nullptr;
   QProgressBar* runProgressBar = nullptr;
   QLabel* progressLbl = nullptr;
@@ -1715,6 +1761,7 @@ struct GuideSpinPanel::Ui {
 
   QJsonObject appliedParams;
   QJsonObject draftParams;
+  QSet<QString> readbackKeys;
   QJsonObject infoReply;
   QJsonObject statusReply;
   QJsonObject readinessReply;
@@ -1736,6 +1783,8 @@ void GuideSpinPanel::setConnectionState(bool available, bool simulation,
   if (!ui_) return;
   const bool connChanged =
       (available != ui_->connAvailable) || (simulation != ui_->isSimulation);
+  if (connChanged || (!linkLabel.isEmpty() && linkLabel != ui_->linkText))
+    ui_->readbackKeys.clear();
   ui_->connAvailable = available;
   ui_->isSimulation = simulation;
   ui_->extBusy = externalBusy;
@@ -1768,6 +1817,7 @@ void GuideSpinPanel::applyLoadedParameters(const QJsonObject& parameters) {
   for (auto it = parameters.begin(); it != parameters.end(); ++it) {
     ui_->appliedParams.insert(it.key(), it.value());
     ui_->draftParams.insert(it.key(), it.value());
+    ui_->readbackKeys.insert(it.key());
   }
   ui_->syncParamEditors();
   ui_->refreshTargetBounds();
@@ -1781,6 +1831,7 @@ void GuideSpinPanel::notifyParametersWritten(const QJsonObject& parameters,
   for (auto it = parameters.begin(); it != parameters.end(); ++it) {
     ui_->appliedParams.insert(it.key(), it.value());
     ui_->draftParams.insert(it.key(), it.value());
+    ui_->readbackKeys.insert(it.key());
   }
   ui_->syncParamEditors();
   ui_->refreshTargetBounds();
@@ -1839,7 +1890,8 @@ void GuideSpinPanel::appendTelemetry(const guide::SpinTelemetry& sample) {
     ui_->kpiVals[2]->setText(u"无编码器"_s);
     ui_->kpiSubs[2]->setText(u"无反馈"_s);
   } else {
-    ui_->kpiVals[1]->setText(u"%1 r/s"_s.arg(FormatSigned(sample.speedRps, 1)));
+    ui_->kpiVals[1]->setText(
+        u"%1 圈/s"_s.arg(FormatSigned(sample.speedRps, 1)));
     ui_->kpiSubs[1]->setText(
         u"%1 RPM"_s.arg(int(std::lround(sample.speedRps * 60.0))));
     ui_->kpiVals[2]->setText(u"%1 圈"_s.arg(FormatSigned(sample.posTurns, 2)));
@@ -1915,15 +1967,4 @@ void GuideSpinPanel::showMessage(const QString& message) {
 
 guide::SpinTarget GuideSpinPanel::currentTarget() const {
   return ui_ ? ui_->buildTarget() : guide::SpinTarget{};
-}
-
-void GuideSpinPanel::resizeEvent(QResizeEvent* event) {
-  QWidget::resizeEvent(event);
-  if (ui_ && ui_->rootLayout && ui_->ctrlCard) {
-    const bool narrow = width() < 920;
-    ui_->rootLayout->setDirection(narrow ? QBoxLayout::TopToBottom
-                                         : QBoxLayout::LeftToRight);
-    ui_->rootLayout->setAlignment(ui_->ctrlCard,
-                                  narrow ? Qt::Alignment{} : Qt::AlignTop);
-  }
 }

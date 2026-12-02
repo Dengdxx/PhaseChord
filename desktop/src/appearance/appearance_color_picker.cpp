@@ -16,9 +16,10 @@
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QVBoxLayout>
-
 #include <algorithm>
 #include <cmath>
+
+#include "shell/proportional_ui.hpp"
 
 using namespace Qt::StringLiterals;
 
@@ -37,7 +38,8 @@ QPointF Direction(qreal turns) {
 
 QColor InkOn(const QColor& color) {
   const auto linear = [](double component) {
-    return component <= 0.04045 ? component / 12.92 : std::pow((component + 0.055) / 1.055, 2.4);
+    return component <= 0.04045 ? component / 12.92
+                                : std::pow((component + 0.055) / 1.055, 2.4);
   };
   const double luminance = 0.2126 * linear(color.redF()) + 0.7152 * linear(color.greenF()) +
                            0.0722 * linear(color.blueF());
@@ -512,12 +514,17 @@ void AppearanceColorPicker::RefreshValue() {
   value_->setValue(colors_[active_].value());
   const auto& active = hsv_[active_];
   const auto color = FromHsv(active.hue, active.saturation, 1);
-  const auto style = uR"(
+  const auto design_style =
+      uR"(
     QSlider::groove:horizontal { height: 6px; border: 1px solid %1; border-radius: 4px;
       background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 0, stop: 0 black, stop: 1 %2); }
     QSlider::handle:horizontal { width: 12px; margin: -4px 0; border-radius: 7px;
       background: white; border: 1px solid #292622; }
     QSlider::handle:horizontal:focus { border: 2px solid %3; }
   )"_s.arg(border_color_.name(), color.name(), focus_color_.name());
-  if (value_->styleSheet() != style) { value_->setStyleSheet(style); }
+  const auto style = ProportionalUi::scaledStyleSheet(
+      design_style, ProportionalUi::factorFor(this));
+  if (value_->styleSheet() != style) {
+    value_->setStyleSheet(style);
+  }
 }

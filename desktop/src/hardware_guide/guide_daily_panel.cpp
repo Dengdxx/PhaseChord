@@ -23,6 +23,7 @@
 
 #include "hardware_guide/guide_workflow.hpp"
 #include "hardware_guide/hardware_guide_page.hpp"
+#include "shell/proportional_ui.hpp"
 
 using namespace Qt::StringLiterals;
 
@@ -1081,6 +1082,7 @@ void GuideDailyPanel::showMessage(const QString& message) {
 void GuideDailyPanel::resizeEvent(QResizeEvent* event) {
   QWidget::resizeEvent(event);
   if (ui_)
-    ui_->columns->setDirection(width() < 720 ? QBoxLayout::TopToBottom
-                                             : QBoxLayout::LeftToRight);
+    ui_->columns->setDirection(width() / ProportionalUi::factorFor(this) < 720
+                                   ? QBoxLayout::TopToBottom
+                                   : QBoxLayout::LeftToRight);
 }

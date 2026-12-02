@@ -49,6 +49,7 @@
 #include "guide_measurement_labels.hpp"
 #include "guide_page_stack.hpp"
 #include "guide_spin_panel.hpp"
+#include "shell/proportional_ui.hpp"
 
 using namespace Qt::StringLiterals;
 
@@ -558,7 +559,7 @@ struct HardwareGuidePage::Ui {
   void setup(QVBoxLayout* layout) {
     auto* nav = new QFrame;
     nav->setObjectName(u"guideNavBar"_s);
-    nav->setFixedHeight(46);
+    nav->setFixedHeight(28);
     auto* top_row = new QHBoxLayout(nav);
     top_row->setContentsMargins(20, 0, 20, 0);
     top_row->setSpacing(4);
@@ -571,7 +572,7 @@ struct HardwareGuidePage::Ui {
       auto* button = new QPushButton(names[i]);
       button->setProperty("workspaceNav", true);
       button->setCheckable(true);
-      button->setIconSize(QSize(18, 18));
+      button->setIconSize(QSize(14, 14));
       button->setIcon(SectionIcon(i, appearance));
       tabs->addButton(button, i);
       top_row->addWidget(button);
@@ -674,7 +675,7 @@ struct HardwareGuidePage::Ui {
     detail_layout->addLayout(columns, 1);
     workspace->addWidget(detailPage);
     inset = new QVBoxLayout;
-    inset->setContentsMargins(34, 16, 48, 23);
+    inset->setContentsMargins(16, 8, 16, 8);
     inset->addWidget(workspace);
     layout->addLayout(inset, 1);
 
@@ -2748,10 +2749,11 @@ void HardwareGuidePage::navigateReason(const QString& reason) {
 void HardwareGuidePage::resizeEvent(QResizeEvent* event) {
   QScrollArea::resizeEvent(event);
   if (ui_) {
-    const bool narrow = width() < 860;
-    const int gutter = width() - viewport()->width();
-    ui_->inset->setContentsMargins(narrow ? 12 : 34, 16,
-                                   narrow ? 12 : std::max(16, 48 - gutter), 23);
+    const auto scale = ProportionalUi::factorFor(this);
+    const bool narrow = width() / scale < 860;
+    ui_->inset->setContentsMargins(
+        qRound((narrow ? 12 : 16) * scale), qRound(8 * scale),
+        qRound((narrow ? 12 : 16) * scale), qRound(8 * scale));
     ui_->columns->setDirection(narrow ? QBoxLayout::TopToBottom
                                       : QBoxLayout::LeftToRight);
   }

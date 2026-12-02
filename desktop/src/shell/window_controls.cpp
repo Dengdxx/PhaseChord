@@ -31,7 +31,7 @@ class WindowControls::CaptionButton : public QAbstractButton {
       : QAbstractButton(parent), action_(action) {
     setObjectName(name);
     setFocusPolicy(Qt::StrongFocus);
-    setFixedSize(38, 34);
+    setFixedSize(38, 26);
     SetAction(action, label);
   }
 
@@ -76,6 +76,8 @@ class WindowControls::CaptionButton : public QAbstractButton {
     }
 
     painter.translate(bounds.center());
+    const auto scale = height() / 26.0;
+    painter.scale(scale, scale);
     painter.setBrush(Qt::NoBrush);
     painter.setPen(QPen(close_highlight ? QColor(Qt::white) : ink_, 1.25, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     switch (action_) {

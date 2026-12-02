@@ -116,6 +116,10 @@ add_library(wave_plot STATIC src/wave/wave_plot.cpp src/wave/wave_analysis.cpp s
 target_include_directories(wave_plot PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(wave_plot PUBLIC workbench_appearance Qt6::Widgets Qwt::Qwt PRIVATE Qt6::OpenGLWidgets)
 
+add_library(workbench_scale STATIC src/shell/proportional_ui.cpp src/shell/proportional_ui.hpp)
+target_include_directories(workbench_scale PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(workbench_scale PUBLIC Qt6::Widgets)
+
 set(mcu_source_dir "${CMAKE_CURRENT_SOURCE_DIR}/../phasechord/src")
 set_source_files_properties("${mcu_source_dir}/communication/isotp.c" PROPERTIES LANGUAGE CXX)
 add_library(bench_cli STATIC
@@ -135,7 +139,7 @@ add_library(workbench_guide STATIC
     src/hardware_guide/guide_spin_panel.hpp
     src/hardware_guide/guide_spin_session.cpp
     src/hardware_guide/guide_spin_session.hpp)
-target_link_libraries(workbench_guide PUBLIC bench_cli workbench_appearance wave_plot Qt6::Widgets)
+target_link_libraries(workbench_guide PUBLIC bench_cli workbench_appearance wave_plot workbench_scale Qt6::Widgets)
 qt_add_executable(phasechord
     src/main.cpp
     src/appearance/appearance_color_picker.cpp
@@ -239,7 +243,7 @@ if(BUILD_TESTING)
     add_test(NAME wave_page COMMAND wave_page_test)
     add_executable(appearance_test
         tests/appearance/appearance_test.cpp src/appearance/appearance_color_picker.cpp src/appearance/appearance_page.cpp)
-    target_link_libraries(appearance_test PRIVATE wave_data wave_plot)
+    target_link_libraries(appearance_test PRIVATE wave_data wave_plot workbench_scale)
     add_workbench_art(appearance_test)
     add_wave_demo(appearance_test)
     add_test(NAME appearance COMMAND appearance_test)
@@ -339,6 +343,10 @@ if(BUILD_TESTING)
     add_hardware_guide_demo(guide_spin_test)
     add_test(NAME guide_spin COMMAND guide_spin_test)
     set_tests_properties(guide_spin PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    add_executable(proportional_ui_test tests/shell/proportional_ui_test.cpp)
+    target_link_libraries(proportional_ui_test PRIVATE workbench_scale)
+    add_test(NAME proportional_ui COMMAND proportional_ui_test)
+    set_tests_properties(proportional_ui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     add_executable(hardware_guide_confirmation_test tests/hardware_guide/hardware_guide_confirmation_test.cpp "${mcu_source_dir}/config/config.cpp" "${mcu_source_dir}/config/config_transfer.cpp")
     target_include_directories(hardware_guide_confirmation_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${mcu_source_dir}")
     target_link_libraries(hardware_guide_confirmation_test PRIVATE workbench_guide)
@@ -357,6 +365,16 @@ if(BUILD_TESTING)
     add_hardware_guide_demo(hardware_guide_recovery_test)
     add_test(NAME hardware_guide_recovery COMMAND hardware_guide_recovery_test)
     set_tests_properties(hardware_guide_recovery PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    add_executable(workbench_layout_test tests/shell/workbench_layout_test.cpp ${recovery_workbench_sources})
+    target_link_libraries(workbench_layout_test PRIVATE workbench_guide wave_plot)
+    if(WIN32)
+        target_link_libraries(workbench_layout_test PRIVATE dwmapi)
+    endif()
+    add_workbench_art(workbench_layout_test)
+    add_wave_demo(workbench_layout_test)
+    add_hardware_guide_demo(workbench_layout_test)
+    add_test(NAME workbench_layout COMMAND workbench_layout_test)
+    set_tests_properties(workbench_layout PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     set_tests_properties(workbench_cli PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=no-gui"
                          PASS_REGULAR_EXPRESSION "P6")
     add_test(NAME workbench_gui_wave COMMAND phasechord --gui wave --screenshot
@@ -388,8 +406,8 @@ if(BUILD_TESTING)
             ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1"
             ENVIRONMENT_MODIFICATION "${test_dll_paths}"
             TIMEOUT 20)
-        set_tests_properties(guide_daily_panel guide_spin wave_data wave_export wave_plot wave_analysis wave_xy_plot wave_page appearance workbench_cli native_bench bench_stages identify_mechanics config_workflow cli_regressions can_isotp commissioning task_execution guide_commands guide_commands_save guide_commands_recovery guide_workflow guide_workflow_parameters guide_workflow_raw-checks guide_workflow_fault-stop guide_workflow_save guide_workflow_trajectory guide_workflow_cal-cancel guide_workflow_comparison-duration guide_workflow_budget guide_workflow_inspection guide_workflow_status-evidence guide_workflow_firmware guide_workflow_limits guide_workflow_readonly hardware_guide hardware_guide_flow hardware_guide_confirmation hardware_guide_recovery guide_model guide_model_approval guide_model_recovery guide_model_swap guide_model_protection guide_model_acceptance
-            workbench_gui_wave workbench_gui_appearance workbench_gui_guide PROPERTIES
+        set_tests_properties(guide_daily_panel guide_spin proportional_ui wave_data wave_export wave_plot wave_analysis wave_xy_plot wave_page appearance workbench_cli native_bench bench_stages identify_mechanics config_workflow cli_regressions can_isotp commissioning task_execution guide_commands guide_commands_save guide_commands_recovery guide_workflow guide_workflow_parameters guide_workflow_raw-checks guide_workflow_fault-stop guide_workflow_save guide_workflow_trajectory guide_workflow_cal-cancel guide_workflow_comparison-duration guide_workflow_budget guide_workflow_inspection guide_workflow_status-evidence guide_workflow_firmware guide_workflow_limits guide_workflow_readonly hardware_guide hardware_guide_flow hardware_guide_confirmation hardware_guide_recovery guide_model guide_model_approval guide_model_recovery guide_model_swap guide_model_protection guide_model_acceptance
+            workbench_gui_wave workbench_gui_appearance workbench_gui_guide workbench_layout PROPERTIES
             ENVIRONMENT_MODIFICATION "${test_dll_paths}")
     endif()
 endif()

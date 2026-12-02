@@ -62,9 +62,6 @@ class GuideSpinPanel final : public QWidget {
   void writeParametersRequested(const QJsonObject& values);
   void statusDetailsRequested();
 
- protected:
-  void resizeEvent(QResizeEvent* event) override;
-
  private:
   struct Ui;
   std::unique_ptr<Ui> ui_;

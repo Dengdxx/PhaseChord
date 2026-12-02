@@ -59,10 +59,12 @@
 #include "hardware_guide/guide_spin_panel.hpp"
 #include "hardware_guide/guide_spin_session.hpp"
 #include "hardware_guide/hardware_guide_page.hpp"
+#include "shell/proportional_ui.hpp"
 #include "shell/window_controls.hpp"
 #include "shell/workbench_frame.hpp"
 #include "wave/wave_export.hpp"
 #include "wave/wave_page.hpp"
+#include "wave/wave_plot.hpp"
 #include "wave/wave_render.hpp"
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -195,6 +197,8 @@ class Workbench : public WorkbenchFrame {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
+    // 由比例模块收缩内容，避免旧布局的最小尺寸先阻止窗口缩小。
+    layout->setSizeConstraint(QLayout::SetNoConstraint);
     layout->addWidget(BuildBanner());
     pages_ = new QStackedWidget;
     layout->addWidget(pages_, 1);
@@ -582,6 +586,20 @@ class Workbench : public WorkbenchFrame {
     });
 
     source_->setCurrentIndex(source_->findData(static_cast<int>(initial)));
+    ui_scale_ = new ProportionalUi(this);
+    connect(ui_scale_, &ProportionalUi::updated, this, [this](qreal factor) {
+      const auto logical_width = width() / factor;
+      device_summary_->setWordWrap(logical_width < 900);
+      panels_->setDirection(logical_width < 760 ? QBoxLayout::TopToBottom
+                                                : QBoxLayout::LeftToRight);
+      for (auto* widget : findChildren<QWidget*>()) {
+        if (auto* plot = dynamic_cast<WavePlot*>(widget))
+          plot->setUiScale(factor);
+        if (auto* appearance = dynamic_cast<AppearancePage*>(widget))
+          appearance->setUiScale(factor);
+      }
+    });
+    ui_scale_->setStyleSheet(appearance_.styleSheet());
   }
 
   ~Workbench() override {
@@ -629,12 +647,6 @@ class Workbench : public WorkbenchFrame {
     WorkbenchFrame::closeEvent(event);
   }
 
-  void resizeEvent(QResizeEvent* event) override {
-    WorkbenchFrame::resizeEvent(event);
-    device_summary_->setWordWrap(event->size().width() < 900);
-    panels_->setDirection(event->size().width() < 760 ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
-  }
-
  private:
   void AddAppearancePage() {
     auto* editor = new AppearancePage(appearance_.overrides(), [this](const AppearanceOverrides& overrides) {
@@ -644,7 +656,7 @@ class Workbench : public WorkbenchFrame {
 
       // 确认时重设一次样式，随后仅重绘已显示的数据，保留当前页面和会话。
       appearance_ = theme;
-      setStyleSheet(appearance_.styleSheet());
+      ui_scale_->setStyleSheet(appearance_.styleSheet());
       UpdateChromeColors();
       waves_->setAppearance(appearance_);
       guide_->setAppearance(appearance_);
@@ -658,12 +670,12 @@ class Workbench : public WorkbenchFrame {
 
   QFrame* BuildBanner() {
     auto* frame = Card(u"banner"_s);
-    frame->setFixedHeight(50);
+    frame->setFixedHeight(32);
     auto* row = new QHBoxLayout(frame);
-    row->setContentsMargins(24, 5, usesIntegratedChrome() ? 8 : 24, 5);
+    row->setContentsMargins(16, 0, usesIntegratedChrome() ? 8 : 16, 0);
     row->setSpacing(10);
     auto* logo = Label(u"P"_s, u"workbenchBrandMark"_s);
-    logo->setFixedSize(25,25);
+    logo->setFixedSize(20, 20);
     logo->setAlignment(Qt::AlignCenter);
     row->addWidget(logo);
     row->addWidget(Label(u"PhaseChord"_s, u"brand"_s));
@@ -698,9 +710,9 @@ class Workbench : public WorkbenchFrame {
   QFrame* BuildConnection() {
     auto* frame = new QFrame;
     frame->setObjectName(u"deviceStrip"_s);
-    frame->setMinimumHeight(55);
+    frame->setMinimumHeight(32);
     auto* layout = new QVBoxLayout(frame);
-    layout->setContentsMargins(34, 9, 34, 9);
+    layout->setContentsMargins(16, 4, 16, 4);
     auto* row = new QHBoxLayout;
     row->setSpacing(10);
     device_summary_ = Label({}, u"deviceStatusSummary"_s);
@@ -1633,6 +1645,7 @@ class Workbench : public WorkbenchFrame {
 
   QSettings& settings_;
   AppearanceTheme appearance_;
+  ProportionalUi* ui_scale_ = nullptr;
   WindowControls* window_controls_ = nullptr;
   SerialSession session_;
   QDialog* status_dialog_ = nullptr;
@@ -1702,6 +1715,7 @@ int main(int argc, char** argv) {
   DWORD processId;
   if (GetConsoleProcessList(&processId, 1) == 1 && processId == GetCurrentProcessId()) { FreeConsole(); }
 #endif
+  QCoreApplication::setAttribute(Qt::AA_UseStyleSheetPropagationInWidgetStyles);
   QApplication app(argc, argv);
   app.setDesktopFileName(u"org.phasechord.Workbench"_s);
   app.setStyle(u"Fusion"_s);

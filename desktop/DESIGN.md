@@ -19,7 +19,7 @@ colors:
 typography:
   body:
     fontFamily: "Microsoft YaHei UI"
-    fontSize: "10pt"
+    fontSize: "13px"
     fontWeight: 400
   title:
     fontFamily: "Microsoft YaHei UI"
@@ -86,13 +86,15 @@ components:
 
 ## Typography
 
-Windows 上的正文默认使用 Microsoft YaHei UI，其他平台使用 Qt 应用字体。页面标题与面板标题各占一级。字段名用常规字重，字段值加粗。样式指定品牌与大号就绪计数使用 Segoe UI，原始协议使用等宽字体 Consolas。
+Windows 上的正文默认使用 Microsoft YaHei UI，其他平台使用 Qt 应用字体。正文与控件采用 13 px 设计字号，标题按用途区分层级，试转参数使用右对齐等宽数字。样式指定品牌与大号就绪计数使用 Segoe UI，参数与原始协议使用 Consolas。设计字号与布局度量按客户区统一缩放。
 
 ## Layout
 
 主导航依次为 **设备调试**、**波形分析** 和 **外观**。窗口默认启动尺寸为 `1280×800`，受可用桌面边界约束。[页面集成](src/main.cpp)
 
-设备页顶部常驻数据来源、连接控件、设备读回摘要、**只读刷新** 和 **状态详情**。次级导航分为 **当前任务**、**电机试转**、**故障排查**、**板型验收**、**装配与算法** 和 **本次记录**。当前任务将本次动作、首个阻塞原因与台架要求放在一起；**电机试转** 采用左控制卡自然高度配右四项 KPI、30 s 滚动三轨 `WavePlot` 示波器（`A`、`r/s`、`圈`）及状态底栏；从状态详情或任务库打开测项均进入同一详情页。[设备状态](src/main.cpp)、[当前任务](src/hardware_guide/guide_daily_panel.cpp)、[电机试转](src/hardware_guide/guide_spin_panel.cpp)、[任务库](src/hardware_guide/guide_library_panel.cpp)
+Qt 原生界面采用 `1280×720` 逻辑内容预算，缩放因子为客户区宽度与高度相对该预算的较小值。公共控制器从原始设计值更新样式表、字体、布局间距、控件约束和应用内弹窗；断点使用换算后的逻辑宽度，同一比例缩小不会改成另一种排版。波形自行更新绘图字体和内部留白，保留现有 OpenGL 与栅格路径。控制器启用 Qt 的样式表字体和调色板传播，主题切换继续经过原有对比度检查。[比例接口](src/shell/proportional_ui.hpp)、[整窗验证](tests/shell/workbench_layout_test.cpp)
+
+设备页顶部常驻数据来源、连接控件、设备读回摘要、**只读刷新** 和 **状态详情**。品牌栏、设备栏与次级导航分别采用约 32、32、28 px 设计高度。次级导航分为 **当前任务**、**电机试转**、**故障排查**、**板型验收**、**装配与算法** 和 **本次记录**。当前任务将本次动作、首个阻塞原因与台架要求放在一起；**电机试转** 采用约 `43:57` 等高两列，左侧控件自然排列，启停栏贴卡片底部，多余高度留在卡片内部；右侧为读数、30 s 三轨 `WavePlot`（`A`、`圈/s`、`圈`）及状态底栏。**故障排查** 使用约 `24:76` 的症状与步骤两列，标题与搜索收紧，较长内容在列表或步骤区内滚动。从状态详情或任务库打开测项均进入同一详情页。[设备状态](src/main.cpp)、[当前任务](src/hardware_guide/guide_daily_panel.cpp)、[电机试转](src/hardware_guide/guide_spin_panel.cpp)、[任务库](src/hardware_guide/guide_library_panel.cpp)
 
 波形分析左侧通道栏与右侧绘图区按 `18:82` 分配，绘图区纵向按 `72:28` 区分时域主图与频谱分析区；实时示波另显示缓存滑条和时窗控件。外观页空间不足时，预览排在配色表单下方。[波形页](src/wave/wave_page.cpp)
 
@@ -114,7 +116,7 @@ Windows 上的正文默认使用 Microsoft YaHei UI，其他平台使用 Qt 应�
 - 状态详情展示板上动作就绪和首个原因，提供只读 RAM 读回与备份。单项执行有独立的本次确认，输出未知时显示人工恢复入口。[主窗口](src/main.cpp)、[任务准入](src/hardware_guide/guide_workflow.cpp)
 - 测项详情按任务显示静态工程板图、RAM 参数或保存复验。板图同时提供局部定位和整板位置；已映射触点标明测量端、参考端，候选区域使用虚线框。人工测项按目录显示接线说明。附件、工况和动作选项置于相应弹窗。[测项与定位](src/hardware_guide/hardware_guide_page.cpp)
 - Qwt 图布使用 `#fcfbf7` 暖白纸底与 `#e6e4db` 网格。刻度、轴标题和图例沿用界面字体，以 9 pt 常规字重排印。来源栏用线段分别标识基线实线和候选虚线，图内按通道列出颜色。通道单位右对齐，设置游标后显示 A、B 和差值读数。
-- **电机试转**（`GuideSpinPanel` + `SpinController`）复用 `WavePlot::setLiveWindow` 在同一视图中同步绘制电流、转速与位置三轨，并在停机收尾刷新时保留最近一轮试转波形。停机态 RAM 调参网格与模式联动，运行/停机期内锁定参数编辑与页签切换；真实串口/CAN 下通过宿主临时关闭 `SerialSession`、交由工作线程独占 `bench::Console` 维持 75 ms 心跳，并在收尾退出后重连刷新，指令超时自动急停转入 `Uncertain` 待人工核对。[试转会话](src/hardware_guide/guide_spin_session.cpp)、[试转面板](src/hardware_guide/guide_spin_panel.cpp)
+- **电机试转**（`GuideSpinPanel` + `SpinController`）复用 `WavePlot::setLiveWindow` 同步绘制电流、转速与位置，实测为实线、参考为同色虚线；开环电流轨仅绘制安培，电压保留在目标和读数中。紧凑三轨共享底部时间标尺，限制主刻度密度，并区分待机预览、运行、停机保留记录与输出未知。外环 RAM 按反馈增益、轨迹和约束分组，状态区分未读回、完整读回与待写入；运行、停机、故障及输出未知时锁定调参。真实串口/CAN 会话继续独占连接、维持 75 ms 心跳并在收尾后重连刷新。[试转会话](src/hardware_guide/guide_spin_session.cpp)、[试转面板](src/hardware_guide/guide_spin_panel.cpp)
 
 ## Do's and Don'ts
 

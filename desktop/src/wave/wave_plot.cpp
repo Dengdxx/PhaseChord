@@ -101,15 +101,16 @@ class FormattedScaleDraw : public QwtScaleDraw {
   int decimals_;
 };
 
-void SetTimeScaleDraw(QwtPlot& plot, bool milliseconds, int decimals) {
+void SetTimeScaleDraw(QwtPlot& plot, bool milliseconds, int decimals,
+                      qreal ui_scale) {
   plot.setAxisScaleDraw(QwtPlot::xBottom, new FormattedScaleDraw(milliseconds ? 1000.0 : 1.0, decimals));
   // 时间刻度在图的右侧需要留白，避免窗口收窄时裁切。
-  plot.axisWidget(QwtPlot::xBottom)->setMinBorderDist(0, 30);
+  plot.axisWidget(QwtPlot::xBottom)->setMinBorderDist(0, qRound(30 * ui_scale));
 }
 
-void SetValueScaleDraw(QwtPlot& plot, int decimals) {
+void SetValueScaleDraw(QwtPlot& plot, int decimals, qreal ui_scale) {
   plot.setAxisScaleDraw(QwtPlot::yLeft, decimals < 0 ? new QwtScaleDraw : new FormattedScaleDraw(1.0, decimals));
-  plot.axisScaleDraw(QwtPlot::yLeft)->setMinimumExtent(46);
+  plot.axisScaleDraw(QwtPlot::yLeft)->setMinimumExtent(46 * ui_scale);
 }
 
 // 维持原折线路径，仅合并量化后同向的水平或竖直线段。折返、极值和跨像素边界的线段均保留。
@@ -430,6 +431,10 @@ struct WavePlot::State {
   };
 
   explicit State(WavePlot* owner);
+  QFont annotationFont() const;
+  void applyUiMetrics();
+  void applyPlotMetrics(const Plot& plot) const;
+  void alignPlotCanvases() const;
   void rebuild(WavePlot* owner);
   void applyPlotAppearance(const Plot& plot) const;
   void setTimeRange(double minimum, double maximum);
@@ -445,7 +450,11 @@ struct WavePlot::State {
   void updateMeasurements();
   void showCursorMenu(const Plot& plot, qsizetype cursor, const QPoint& global_position);
 
+  WavePlot* owner;
   QVBoxLayout* plot_layout;
+  QHBoxLayout* cursor_header;
+  int plot_spacing = 0;
+  int cursor_spacing = 0;
   QScrollArea* plot_scroll;
   QLabel* empty;
   QLabel* interaction;
@@ -471,6 +480,7 @@ struct WavePlot::State {
   double view_min = 0.0;
   double view_max = 1.0;
   double line_width = 1.6;
+  qreal ui_scale = 1.0;
   int x_decimals = -1;
   int y_decimals = -1;
   std::function<void()> time_range_changed;
@@ -485,7 +495,7 @@ struct WavePlot::State {
   double drag_view_max = 1.0;
 };
 
-WavePlot::State::State(WavePlot* owner) {
+WavePlot::State::State(WavePlot* owner) : owner(owner) {
   auto* layout = new QVBoxLayout(owner);
   owner->setObjectName(u"wavePlotPanel"_s);
   owner->setAttribute(Qt::WA_StyledBackground);
@@ -499,6 +509,7 @@ WavePlot::State::State(WavePlot* owner) {
   plot_host->setAttribute(Qt::WA_StyledBackground);
   plot_layout = new QVBoxLayout(plot_host);
   plot_layout->setContentsMargins(0, 0, 0, 0);
+  plot_spacing = plot_layout->spacing();
   plot_layout->setSizeConstraint(QLayout::SetMinimumSize);
   // 各分图有最小高度，容器随分图数量增高，竖向由滚动区域承担；
   // 横向滚动禁用，因为所有分图共享同一时间轴宽度。
@@ -523,12 +534,13 @@ WavePlot::State::State(WavePlot* owner) {
   cursor_times->setObjectName(u"waveCursorTimes"_s);
   cursor_times->setTextFormat(Qt::PlainText);
   cursor_times->setWordWrap(true);
-  auto* cursor_header = new QHBoxLayout;
+  cursor_header = new QHBoxLayout;
   cursor_header->addWidget(cursor_times, 1);
   clear_cursors = new QPushButton(u"清除游标"_s, owner);
   clear_cursors->setObjectName(u"clearWaveCursors"_s);
   cursor_header->addWidget(clear_cursors);
   layout->addLayout(cursor_header);
+  cursor_spacing = cursor_header->spacing();
   QObject::connect(clear_cursors, &QPushButton::clicked, owner, [this] {
     cursor_time = {std::nullopt, std::nullopt};
     measurements.clear();
@@ -551,7 +563,123 @@ WavePlot::State::State(WavePlot* owner) {
   layout->addWidget(readouts);
 }
 
+QFont WavePlot::State::annotationFont() const {
+  QFont font = owner->font();
+  font.setPointSizeF(9 * ui_scale);
+  font.setWeight(QFont::Normal);
+  return font;
+}
+
+void WavePlot::State::applyPlotMetrics(const Plot& plot) const {
+  const auto pixels = [this](int logical) {
+    return qRound(logical * ui_scale);
+  };
+  auto* widget = plot.widget;
+  const bool show_time_axis = !compact || widget == plots.last().widget;
+  const QFont font = annotationFont();
+  widget->setFont(font);
+  widget->setMinimumHeight(
+      pixels(compact ? (show_time_axis ? 126 : 100) : 260));
+  widget->canvas()->setMinimumHeight(pixels(compact ? 60 : 170));
+  widget->plotLayout()->setSpacing(pixels(5));
+  widget->plotLayout()->setCanvasMargin(pixels(4));
+  for (auto axis : {QwtPlot::yLeft, QwtPlot::xBottom}) {
+    widget->setAxisFont(axis, font);
+    auto* axis_widget = widget->axisWidget(axis);
+    axis_widget->setMargin(pixels(4));
+    axis_widget->setSpacing(pixels(2));
+    QwtText title = axis_widget->title();
+    if (axis == QwtPlot::xBottom) {
+      const bool milliseconds =
+          plot.milliseconds.value_or(view_max - view_min < 1.0);
+      title.setText(show_time_axis
+                        ? (milliseconds ? u"时间 (ms)"_s : u"时间 (s)"_s)
+                        : QString{});
+    }
+    title.setFont(font);
+    axis_widget->setTitle(title);
+    auto* draw = widget->axisScaleDraw(axis);
+    draw->setSpacing(4 * ui_scale);
+    draw->setTickLength(QwtScaleDiv::MinorTick, 4 * ui_scale);
+    draw->setTickLength(QwtScaleDiv::MediumTick, 6 * ui_scale);
+    draw->setTickLength(QwtScaleDiv::MajorTick, 8 * ui_scale);
+    if (axis == QwtPlot::xBottom) {
+      // 保留共享时间轴的横向边距，仅省去上方分图的刻度、标签与标题高度。
+      for (auto component :
+           {QwtAbstractScaleDraw::Backbone, QwtAbstractScaleDraw::Ticks,
+            QwtAbstractScaleDraw::Labels})
+        draw->enableComponent(component, show_time_axis);
+    }
+  }
+  widget->axisScaleDraw(QwtPlot::yLeft)->setMinimumExtent(46 * ui_scale);
+  widget->axisWidget(QwtPlot::xBottom)->setMinBorderDist(0, pixels(30));
+  if (auto* legend = widget->legend()) legend->setFont(font);
+  for (const auto& curve : plot.curves) {
+    QwtText title = curve.item->title();
+    title.setFont(font);
+    curve.item->setTitle(title);
+    curve.item->setLegendIconSize(QSize(pixels(19), pixels(8)));
+    auto pen = curve.item->pen();
+    pen.setWidthF(line_width * ui_scale);
+    curve.item->setPen(pen);
+  }
+}
+
+void WavePlot::State::applyUiMetrics() {
+  // 所有度量从设计值重算，宿主反复应用同一比例时也不会累乘。
+  const auto pixels = [this](int logical) {
+    return qRound(logical * ui_scale);
+  };
+  owner->layout()->setContentsMargins(pixels(14), pixels(10), pixels(14),
+                                      pixels(10));
+  owner->layout()->setSpacing(pixels(8));
+  plot_layout->setContentsMargins(0, 0, 0, 0);
+  plot_layout->setSpacing(plot_spacing < 0 ? plot_spacing
+                                           : pixels(plot_spacing));
+  cursor_header->setSpacing(cursor_spacing < 0 ? cursor_spacing
+                                               : pixels(cursor_spacing));
+  readouts->verticalHeader()->setDefaultSectionSize(pixels(28));
+  for (const auto& plot : plots) {
+    applyPlotMetrics(plot);
+    applyPlotAppearance(plot);
+  }
+}
+
+void WavePlot::State::alignPlotCanvases() const {
+  if (plots.size() < 2) return;
+  QVector<double> previous;
+  QVector<double> extents;
+  QVector<int> widths;
+  int widest = 0;
+  for (const auto& plot : plots) {
+    auto* draw = plot.widget->axisScaleDraw(QwtPlot::yLeft);
+    previous.append(draw->minimumExtent());
+    draw->setMinimumExtent(46 * ui_scale);
+    const auto font = plot.widget->axisFont(QwtPlot::yLeft);
+    extents.append(draw->extent(font));
+    const int width = plot.widget->axisWidget(QwtPlot::yLeft)
+                          ->dimForLength(plot.widget->height(), font);
+    widths.append(width);
+    widest = std::max(widest, width);
+  }
+  // 刻度最小宽度不包含超长数字与单位标题；按完整轴宽补齐后才能共享像素时间坐标。
+  bool changed = false;
+  for (qsizetype i = 0; i < plots.size(); ++i) {
+    const double extent = extents[i] + widest - widths[i];
+    plots[i].widget->axisScaleDraw(QwtPlot::yLeft)->setMinimumExtent(extent);
+    changed |= extent != previous[i];
+  }
+  if (changed) {
+    for (const auto& plot : plots) {
+      // Qwt 的最小刻度宽度不通知布局，须先重排，避免新轴宽沿用旧画布位置。
+      plot.widget->updateLayout();
+      plot.widget->replot();
+    }
+  }
+}
+
 WavePlot::WavePlot(QWidget* parent) : QWidget(parent), state_(std::make_unique<State>(this)) {
+  setProperty("ownsProportionalMetrics", true);
   state_->rebuild(this);
 }
 
@@ -577,12 +705,17 @@ void WavePlot::setChannels(QVector<WavePlotChannel> channels, bool reset_view) {
 
 void WavePlot::setLiveWindow(QVector<WavePlotChannel> channels, double start_s, double end_s, bool running) {
   auto& state = *state_;
-  const bool same_layout = state.showing_live && std::equal(
-      channels.cbegin(), channels.cend(), state.channels.cbegin(), state.channels.cend(),
-      [](const WavePlotChannel& first, const WavePlotChannel& second) {
-        return first.colorIndex == second.colorIndex && first.name == second.name &&
-               first.unit == second.unit && first.discrete == second.discrete;
-      });
+  const bool same_layout =
+      state.showing_live &&
+      std::equal(
+          channels.cbegin(), channels.cend(), state.channels.cbegin(),
+          state.channels.cend(),
+          [](const WavePlotChannel& first, const WavePlotChannel& second) {
+            return first.colorIndex == second.colorIndex &&
+                   first.name == second.name && first.unit == second.unit &&
+                   first.discrete == second.discrete &&
+                   first.reference == second.reference;
+          });
   const bool follow = running || state.live_running || !state.showing_live;
   if (follow) { state.manual_time_range = false; }
   if (!state.showing_live || (running && !state.live_running)) {
@@ -665,12 +798,21 @@ std::pair<double, double> WavePlot::visibleTimeRange() const {
 }
 
 void WavePlot::setCompact(bool compact) {
-  if (state_->compact == compact) { return; }
   state_->compact = compact;
+  state_->applyUiMetrics();
   for (const auto& plot : state_->plots) {
-    plot.widget->canvas()->setMinimumHeight(compact ? 60 : 170);
-    plot.widget->setMinimumHeight(compact ? 126 : 260);
+    plot.widget->setAxisMaxMajor(QwtPlot::yLeft, compact ? 4 : 8);
+    plot.widget->replot();
   }
+  state_->alignPlotCanvases();
+  updateGeometry();
+}
+
+void WavePlot::setUiScale(qreal scale) {
+  Q_ASSERT(std::isfinite(scale) && scale > 0.0);
+  state_->ui_scale = scale;
+  state_->applyUiMetrics();
+  state_->refreshReadouts();
   updateGeometry();
 }
 
@@ -695,25 +837,23 @@ void WavePlot::setPlotFormat(double line_width, int x_decimals, int y_decimals) 
   if (line_width == state.line_width && x_decimals == state.x_decimals && y_decimals == state.y_decimals) {
     return;
   }
-  for (const State::Plot& plot : state.plots) {
-    if (line_width != state.line_width) {
-      for (const auto& curve : plot.curves) {
-        auto pen = curve.item->pen();
-        pen.setWidthF(line_width);
-        curve.item->setPen(pen);
-      }
-    }
-    if (x_decimals != state.x_decimals && plot.milliseconds) {
-      SetTimeScaleDraw(*plot.widget, *plot.milliseconds, x_decimals);
-    }
-    if (y_decimals != state.y_decimals) {
-      SetValueScaleDraw(*plot.widget, y_decimals);
-    }
-    plot.widget->replot();
-  }
+  const bool x_changed = x_decimals != state.x_decimals;
+  const bool y_changed = y_decimals != state.y_decimals;
   state.line_width = line_width;
   state.x_decimals = x_decimals;
   state.y_decimals = y_decimals;
+  for (const State::Plot& plot : state.plots) {
+    if (x_changed && plot.milliseconds) {
+      SetTimeScaleDraw(*plot.widget, *plot.milliseconds, x_decimals,
+                       state.ui_scale);
+    }
+    if (y_changed) {
+      SetValueScaleDraw(*plot.widget, y_decimals, state.ui_scale);
+    }
+    state.applyPlotMetrics(plot);
+    plot.widget->replot();
+  }
+  state.alignPlotCanvases();
 }
 
 QVector<double> WavePlot::cursorPositions() const {
@@ -742,9 +882,10 @@ void WavePlot::restoreCursors(const QVector<double>& positions) {
 
 void WavePlot::State::applyCursorAppearance(QwtPlotMarker& marker, qsizetype index) const {
   const QColor color = appearance.semanticInk(kCursorColors[index % kCursorColors.size()], appearance.plotCanvas());
-  marker.setLinePen(color, 1.2, Qt::DashLine);
+  marker.setLinePen(color, 1.2 * ui_scale, Qt::DashLine);
   QwtText label = marker.label();
   label.setColor(color);
+  label.setFont(annotationFont());
   marker.setLabel(label);
 }
 
@@ -797,9 +938,12 @@ void WavePlot::State::applyPlotAppearance(const Plot& plot) const {
   }
   const QColor measurement_color = appearance.semanticInk(kAnnotationColor, canvas);
   for (auto* marker : plot.measurement_markers) {
-    marker->setSymbol(new QwtSymbol(QwtSymbol::Ellipse, canvas, QPen(measurement_color, 2), QSize(9, 9)));
+    marker->setSymbol(new QwtSymbol(
+        QwtSymbol::Ellipse, canvas, QPen(measurement_color, 2 * ui_scale),
+        QSize(qRound(9 * ui_scale), qRound(9 * ui_scale))));
     QwtText label = marker->label();
     label.setColor(measurement_color);
+    label.setFont(annotationFont());
     marker->setLabel(label);
   }
   for (const Curve& curve : plot.curves) {
@@ -822,9 +966,7 @@ void WavePlot::State::rebuild(WavePlot* owner) {
   }
   plots.clear();
   drag_button = Qt::NoButton;
-  QFont annotationFont = owner->font();
-  annotationFont.setPointSizeF(9);
-  annotationFont.setWeight(QFont::Normal);
+  const QFont annotationFont = this->annotationFont();
   const QColor annotation_color = appearance.panelMuted(kAnnotationColor);
   const QColor canvas_color = appearance.plotCanvas();
 
@@ -848,10 +990,13 @@ void WavePlot::State::rebuild(WavePlot* owner) {
         widget->setAxisFont(axis, annotationFont);
         widget->setAxisMaxMinor(axis, 0);
       }
+      if (compact) {
+        widget->setAxisMaxMajor(QwtPlot::yLeft, 4);
+      }
       // 离散量没有物理单位，纵轴改称“离散状态”，否则单位为空时轴标题会留白。
       widget->setAxisTitle(QwtPlot::yLeft, PlotLabel(channel.discrete ? u"离散状态"_s : channel.unit,
                                                    annotationFont, annotation_color));
-      SetValueScaleDraw(*widget, y_decimals);
+      SetValueScaleDraw(*widget, y_decimals, ui_scale);
       const auto manual_range = manual_y_ranges.constFind({channel.unit, channel.discrete});
       if (manual_range != manual_y_ranges.constEnd()) {
         widget->setAxisScale(QwtPlot::yLeft, manual_range->first, manual_range->second);
@@ -886,7 +1031,9 @@ void WavePlot::State::rebuild(WavePlot* owner) {
     const QColor color = appearance.semanticInk(wavePlotChannelColor(color_index), canvas_color, 3.0);
     if (showing_live) {
       auto* curve = new LiveCurve(PlotLabel(channel.name, annotationFont, annotation_color));
-      ConfigureCurve(curve, color, Qt::SolidLine, channel.discrete, line_width);
+      ConfigureCurve(curve, color,
+                     channel.reference ? Qt::DashLine : Qt::SolidLine,
+                     channel.discrete, line_width);
       curve->setLiveSamples(channel.baseline);
       curve->attach(group->widget);
       group->curves.push_back({curve, color_index, index});
@@ -948,6 +1095,7 @@ void WavePlot::State::rebuild(WavePlot* owner) {
   empty->setVisible(plots.empty());
   plot_scroll->setVisible(!plots.empty());
   interaction->setVisible(!plots.empty());
+  applyUiMetrics();
   updateReadouts();
 }
 
@@ -965,20 +1113,19 @@ void WavePlot::State::setTimeRange(double minimum, double maximum) {
     view_min = std::clamp(minimum, full_min, std::max(full_min, full_max - span));
     view_max = view_min + span;
   }
-  const QColor annotation_color = appearance.panelMuted(kAnnotationColor);
   for (Plot& plot : plots) {
     // 跨度在 1 s 阈值两侧切换时，刻度单位随之在秒和毫秒之间切换；
     // 刻度绘制器重建后由 Qwt 接管所有权。
     const bool milliseconds = view_max - view_min < 1.0;
     if (plot.milliseconds != milliseconds) {
       plot.milliseconds = milliseconds;
-      SetTimeScaleDraw(*plot.widget, milliseconds, x_decimals);
-      plot.widget->setAxisTitle(QwtPlot::xBottom, PlotLabel(milliseconds ? u"时间 (ms)"_s : u"时间 (s)"_s,
-                                                            plot.widget->axisFont(QwtPlot::xBottom), annotation_color));
+      SetTimeScaleDraw(*plot.widget, milliseconds, x_decimals, ui_scale);
+      applyPlotMetrics(plot);
     }
     plot.widget->setAxisScale(QwtPlot::xBottom, view_min, view_max);
     plot.widget->replot();
   }
+  alignPlotCanvases();
 }
 
 // 把游标吸附到该分图（同单位、同离散性）所有通道、两轮录波中最近的有限样点。
@@ -1030,6 +1177,7 @@ void WavePlot::State::refreshReadouts() {
   for (const Plot& plot : plots) {
     plot.widget->replot();
   }
+  alignPlotCanvases();
 }
 
 std::optional<qsizetype> WavePlot::State::cursorAt(const Plot& plot, double x) const {
@@ -1206,7 +1354,8 @@ void WavePlot::State::showCursorMenu(const Plot& plot, qsizetype cursor, const Q
   menu->addSection(u"游标 %1"_s.arg(CursorName(cursor)));
   auto* edit = new QWidget(menu);
   auto* row = new QHBoxLayout(edit);
-  row->setContentsMargins(8, 4, 8, 4);
+  row->setContentsMargins(qRound(8 * ui_scale), qRound(4 * ui_scale),
+                          qRound(8 * ui_scale), qRound(4 * ui_scale));
   auto* time = new QDoubleSpinBox(edit);
   time->setAccessibleName(u"游标时间 (s)"_s);
   time->setDecimals(9);
@@ -1281,8 +1430,10 @@ void WavePlot::State::updateReadouts() {
   }
   // 表格最多展开 4 行后改为内部滚动，避免通道多时挤占波形高度。
   const int shown_rows = std::clamp(readouts->rowCount(), 1, 4);
-  readouts->setFixedHeight(readouts->horizontalHeader()->sizeHint().height() +
-                           shown_rows * readouts->verticalHeader()->defaultSectionSize() + 4);
+  readouts->setFixedHeight(
+      readouts->horizontalHeader()->sizeHint().height() +
+      shown_rows * readouts->verticalHeader()->defaultSectionSize() +
+      qRound(4 * ui_scale));
 }
 
 bool WavePlot::eventFilter(QObject* watched, QEvent* event) {

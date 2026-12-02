@@ -2,6 +2,13 @@
  *  @brief 电机试转面板安全性与控制器状态机、串口协议顺序及停机调参单元测试。
  */
 
+#include <qwt_plot.h>
+#include <qwt_plot_curve.h>
+#include <qwt_scale_div.h>
+#include <qwt_scale_draw.h>
+#include <qwt_scale_map.h>
+#include <qwt_text.h>
+
 #include <QAbstractButton>
 #include <QApplication>
 #include <QButtonGroup>
@@ -246,11 +253,49 @@ void TestPanelSafetyAndWavePlot() {
   auto* dialogApply = panel.findChild<QPushButton*>(u"spinDialogApplyRam"_s);
   auto* banner = panel.findChild<QFrame*>(u"spinBanner"_s);
   auto* bannerAction = panel.findChild<QPushButton*>(u"spinBannerAction"_s);
+  auto* scopeTitle = panel.findChild<QLabel*>(u"spinScopeTitle"_s);
+  auto* paramsBadge = panel.findChild<QLabel*>(u"spinParamsSync"_s);
   auto* wavePlot =
       dynamic_cast<WavePlot*>(panel.findChild<QWidget*>(u"spinWavePlot"_s));
   Require(modeOpen && modeCur && modeOuter && confirm && startBtn && applyBtn &&
-              resetBtn && dialogApply && banner && bannerAction && wavePlot,
+              resetBtn && dialogApply && banner && bannerAction && wavePlot &&
+              scopeTitle && paramsBadge,
           "missing expected GuideSpinPanel widgets");
+  Require(scopeTitle->text() == u"待机预览"_s,
+          "idle preview must be distinct from captured telemetry");
+
+  // 默认参数与部分写后读回都不能冒称已取得当前模式的完整 RAM 基线。
+  Require(paramsBadge->text() == u"未读回"_s && resetBtn->isEnabled(),
+          "default simulated parameters must stay usable without claiming "
+          "readback");
+  panel.applyLoadedParameters({{u"current_bandwidth_hz"_s, 200.0}});
+  Require(paramsBadge->text() == u"未读回"_s,
+          "partial parameter readback must remain incomplete");
+  panel.findChild<QDoubleSpinBox*>(u"spinParam-deadtime_comp_v"_s)
+      ->setValue(0.02);
+  Require(paramsBadge->text() == u"待写入 RAM"_s,
+          "draft edits must take precedence over incomplete readback");
+  panel.notifyParametersWritten({{u"deadtime_comp_v"_s, 0.02}}, {});
+  Require(paramsBadge->text() == u"未读回"_s,
+          "a confirmed single write cannot prove the remaining parameters");
+  panel.applyLoadedParameters({{u"iq_slew_a_s"_s, 0.0},
+                               {u"deadtime_blend_a"_s, 0.1},
+                               {u"current_limit_a"_s, 2.0},
+                               {u"resistance_feedforward_enabled"_s, 0},
+                               {u"inductance_feedforward_enabled"_s, 0},
+                               {u"back_emf_feedforward_enabled"_s, 0}});
+  Require(paramsBadge->text() == u"RAM 已读回"_s,
+          "all active parameter keys must establish a readback baseline");
+  modeOpen->click();
+  Require(paramsBadge->text() == u"未读回"_s,
+          "readback completeness must follow the selected mode");
+  modeCur->click();
+  Require(paramsBadge->text() == u"RAM 已读回"_s,
+          "returning to a read mode must preserve its baseline");
+  panel.setConnectionState(true, true, false, false, u"模拟 · 待标定"_s);
+  Require(paramsBadge->text() == u"未读回"_s && resetBtn->isEnabled(),
+          "a data source change must invalidate readback without gating "
+          "simulation");
 
   // 未勾选安全确认前不能启动。
   Require(!confirm->isChecked() && !startBtn->isEnabled(),
@@ -265,6 +310,8 @@ void TestPanelSafetyAndWavePlot() {
   confirm->setChecked(true);
   panel.setSpinPhase(guide::SpinPhase::Running);
   Require(!startBtn->isEnabled(), "start must disable while running");
+  Require(scopeTitle->text() == u"运行记录"_s,
+          "running scope must identify live telemetry");
 
   // 运行及停机阶段锁定全部 RAM 调参编辑器与写入按钮。
   for (auto* sp : panel.findChildren<QDoubleSpinBox*>()) {
@@ -298,10 +345,14 @@ void TestPanelSafetyAndWavePlot() {
   confirm->setChecked(true);
   panel.setSpinPhase(guide::SpinPhase::Fault, u"过流跳闸"_s);
   Require(!confirm->isChecked(), "confirmation must reset on Fault");
+  Require(!resetBtn->isEnabled(), "fault phase must lock RAM edits");
   panel.setSpinPhase(guide::SpinPhase::Idle);
   confirm->setChecked(true);
   panel.setSpinPhase(guide::SpinPhase::Uncertain, u"超时"_s);
   Require(!confirm->isChecked(), "confirmation must reset on Uncertain");
+  Require(
+      !resetBtn->isEnabled() && scopeTitle->text() == u"输出未知 · 保留记录"_s,
+      "unknown output must lock RAM edits and retain the scope record");
   panel.setSpinPhase(guide::SpinPhase::Idle);
   confirm->setChecked(true);
   panel.setConnectionState(false, true, false, false);
@@ -346,7 +397,8 @@ void TestPanelSafetyAndWavePlot() {
     sample.timeSec = 0.2 * (i + 1);
     sample.elapsedSec = sample.timeSec;
     sample.iqA = i == 3 ? 1.4 : 0.4;
-    sample.iqRefA = 0.5;
+    sample.iqRefA = 40.0;
+    sample.vqV = 80.0;
     sample.speedRps = i == 3 ? 12.5 : 4.0;
     sample.speedRefRps = 12.0;
     sample.posTurns = i == 3 ? 3.2 : 0.5;
@@ -362,20 +414,116 @@ void TestPanelSafetyAndWavePlot() {
     bool hasRps = false;
     bool hasTurn = false;
     for (const auto& ax : axes) {
-      if (ax.label.contains(u"(A)"_s) && ax.maximum >= 1.35) hasAmp = true;
-      if (ax.label.contains(u"(r/s)"_s) && ax.maximum >= 12.0) hasRps = true;
+      if (ax.label.contains(u"(A)"_s) && ax.maximum >= 1.35 && ax.maximum < 2.0)
+        hasAmp = true;
+      if (ax.label.contains(u"(圈/s)"_s) && ax.maximum >= 12.0) hasRps = true;
       if (ax.label.contains(u"(圈)"_s) && ax.maximum >= 3.0) hasTurn = true;
     }
     return hasAmp && hasRps && hasTurn;
   };
-  Require(
-      verifyScopeAxes(),
-      "WavePlot must display A, r/s and turn tracks with injected telemetry");
+  Require(verifyScopeAxes(),
+          "open-loop scope must show A, turns/s and turn tracks without "
+          "voltage sharing the current scale");
+  Require(scopeTitle->text() == u"上次运行"_s,
+          "stopped scope must identify the retained run");
+  int plotCount = 0;
+  int dashedReferences = 0;
+  QVector<QwtPlot*> tracks;
+  for (auto* widget : wavePlot->findChildren<QWidget*>()) {
+    auto* plot = dynamic_cast<QwtPlot*>(widget);
+    if (!plot) continue;
+    tracks.append(plot);
+    ++plotCount;
+    Require(plot->axisScaleDiv(QwtPlot::yLeft)
+                    .ticks(QwtScaleDiv::MajorTick)
+                    .size() <= 5,
+            "compact tracks must avoid crowded major ticks");
+    for (auto* item : plot->itemList(QwtPlotItem::Rtti_PlotCurve)) {
+      auto* curve = static_cast<QwtPlotCurve*>(item);
+      if (curve->title().text().contains(u"目标"_s) ||
+          curve->title().text().contains(u"参考"_s)) {
+        Require(curve->pen().style() == Qt::DashLine,
+                "scope references must use dashed lines");
+        ++dashedReferences;
+      } else {
+        Require(curve->pen().style() == Qt::SolidLine,
+                "measured scope samples must use solid lines");
+      }
+    }
+  }
+  Require(plotCount == 3 && dashedReferences >= 2,
+          "all three tracks and reference roles must remain visible");
+  const auto verifySharedTimeAxis = [&](bool compact, qreal scale) {
+    QApplication::processEvents();
+    double firstLeft = 0.0;
+    double firstRight = 0.0;
+    for (int i = 0; i < tracks.size(); ++i) {
+      auto* plot = tracks[i];
+      const bool visible = !compact || i == tracks.size() - 1;
+      const auto* draw = plot->axisScaleDraw(QwtPlot::xBottom);
+      Require(draw->hasComponent(QwtAbstractScaleDraw::Labels) == visible &&
+                  draw->hasComponent(QwtAbstractScaleDraw::Ticks) == visible &&
+                  plot->axisTitle(QwtPlot::xBottom).isEmpty() != visible,
+              "compact tracks must share the final time axis");
+      Require(plot->minimumHeight() ==
+                      qRound((compact ? (visible ? 126 : 100) : 260) * scale) &&
+                  plot->canvas()->minimumHeight() ==
+                      qRound((compact ? 60 : 170) * scale),
+              "shared-axis track metrics must retain their design scale");
+      const auto map = plot->canvasMap(QwtPlot::xBottom);
+      const int canvasLeft = plot->canvas()->mapTo(wavePlot, QPoint()).x();
+      const double left = canvasLeft + map.transform(0.0);
+      const double right = canvasLeft + map.transform(30.0);
+      if (i == 0) {
+        firstLeft = left;
+        firstRight = right;
+      } else {
+        Require(std::abs(left - firstLeft) <= 1.0 &&
+                    std::abs(right - firstRight) <= 1.0,
+                "all track canvases must align the same time coordinates");
+      }
+    }
+  };
+  verifySharedTimeAxis(true, 1.0);
+  wavePlot->setUiScale(0.75);
+  wavePlot->setUiScale(0.75);
+  verifySharedTimeAxis(true, 0.75);
+  wavePlot->setCompact(false);
+  verifySharedTimeAxis(false, 0.75);
+  wavePlot->setCompact(true);
+  wavePlot->setUiScale(1.0);
+  verifySharedTimeAxis(true, 1.0);
   panel.setDeviceReadback({{u"open_loop"_s, 1}},
                           {{u"state"_s, u"idle"_s}, {u"encoder_valid"_s, 1}},
                           {});
   Require(verifyScopeAxes(),
           "post-stop setDeviceReadback must preserve captured spin trace");
+  panel.applyLoadedParameters({{u"bus_voltage_v"_s, 12.4},
+                               {u"current_limit_a"_s, 2.0},
+                               {u"trip_current_a"_s, 3.0},
+                               {u"pole_pairs"_s, 7}});
+  Require(paramsBadge->text() == u"RAM 已读回"_s,
+          "open-loop parameters must have their own complete readback");
+  panel.setConnectionState(false, true, false, false);
+  Require(paramsBadge->text() == u"未读回"_s && verifyScopeAxes(),
+          "disconnect must invalidate readback while preserving captured "
+          "telemetry");
+  panel.setConnectionState(true, true, false, false);
+  panel.setSpinPhase(guide::SpinPhase::Uncertain);
+  Require(verifyScopeAxes(), "unknown output must preserve captured samples");
+
+  // 轴状态与实际桥输出均须读回关断，才允许真实设备调参。
+  panel.setSpinPhase(guide::SpinPhase::Idle);
+  panel.setConnectionState(true, false, false, false);
+  panel.setDeviceReadback({}, {{u"state"_s, u"idle"_s}}, {});
+  Require(!resetBtn->isEnabled(), "real RAM editing requires bridge readback");
+  panel.setDeviceReadback(
+      {}, {{u"state"_s, u"idle"_s}, {u"pwm"_s, 1}, {u"armed"_s, 1}}, {});
+  Require(!resetBtn->isEnabled(), "idle state cannot prove the bridge is off");
+  panel.setDeviceReadback(
+      {}, {{u"state"_s, u"idle"_s}, {u"pwm"_s, 0}, {u"armed"_s, 0}}, {});
+  Require(resetBtn->isEnabled(),
+          "verified bridge-off idle must allow RAM editing");
 }
 
 void TestStyledPanelLayout() {

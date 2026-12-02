@@ -4,16 +4,21 @@
 
 #include "appearance_page.hpp"
 
-#include "appearance_color_picker.hpp"
-#include "wave/wave_data.hpp"
+#include <qwt_plot.h>
+#include <qwt_plot_canvas.h>
+#include <qwt_plot_curve.h>
+#include <qwt_plot_grid.h>
+#include <qwt_scale_engine.h>
+#include <qwt_scale_widget.h>
+#include <qwt_text.h>
 
 #include <QAbstractItemView>
 #include <QButtonGroup>
 #include <QComboBox>
 #include <QFrame>
 #include <QGridLayout>
-#include <QHeaderView>
 #include <QHBoxLayout>
+#include <QHeaderView>
 #include <QIcon>
 #include <QKeyEvent>
 #include <QLabel>
@@ -30,17 +35,13 @@
 #include <QStyle>
 #include <QTableWidget>
 #include <QVBoxLayout>
-
-#include <qwt_plot.h>
-#include <qwt_plot_canvas.h>
-#include <qwt_plot_curve.h>
-#include <qwt_plot_grid.h>
-#include <qwt_scale_engine.h>
-#include <qwt_scale_widget.h>
-#include <qwt_text.h>
-
 #include <algorithm>
+#include <cmath>
 #include <utility>
+
+#include "appearance_color_picker.hpp"
+#include "shell/proportional_ui.hpp"
+#include "wave/wave_data.hpp"
 
 using namespace Qt::StringLiterals;
 
@@ -168,21 +169,38 @@ AppearancePage::AppearancePage(const AppearanceOverrides& saved,
   SetDraft(saved_);
 }
 
+void AppearancePage::setUiScale(qreal factor) {
+  Q_ASSERT(std::isfinite(factor) && factor > 0.0);
+  if (ui_scale_ == factor) return;
+  ui_scale_ = factor;
+  UpdatePageStyle();
+  RefreshPreview();
+  UpdateLayout();
+}
+
 void AppearancePage::UpdatePageStyle() {
   const AppearanceTheme active(saved_);
   const auto normal_border = active.panelMuted(QColor(u"#c9c6b9"_s));
-  const auto focus_border = active.semanticInk(active.accent(), active.surface(), 3.0);
-  const auto error_ink = active.semanticInk(QColor(u"#a13a32"_s), active.surface());
-  setStyleSheet(active.styleSheet() + uR"(
+  const auto focus_border =
+      active.semanticInk(active.accent(), active.surface(), 3.0);
+  const auto error_ink =
+      active.semanticInk(QColor(u"#a13a32"_s), active.surface());
+  const auto design_sheet = active.styleSheet() +
+                            uR"(
     QLineEdit[appearanceColorInput="true"] { background: %1; color: %2; border: 1px solid %3;
       border-radius: 5px; padding: 5px 8px; selection-background-color: %4; selection-color: %5; }
     QLineEdit[appearanceColorInput="true"]:focus, QPushButton#appearanceSwatch:focus { border-color: %6; }
     QPushButton#appearanceSwatch:checked, QPushButton#appearanceLinkHues:checked {
       background: %4; color: %5; border-color: %6; }
     QLabel#appearanceFeedback { color: %7; }
-  )"_s.arg(Hex(active.surface()), Hex(active.text()), Hex(normal_border), Hex(active.selectionBackground()),
-           Hex(active.selectionText(QColor(u"#141413"_s))), Hex(focus_border), Hex(error_ink)));
-  color_picker_->setOutlineColors(active.panelMuted(QColor(u"#c9c6b9"_s)), focus_border);
+  )"_s.arg(Hex(active.surface()), Hex(active.text()), Hex(normal_border),
+                            Hex(active.selectionBackground()),
+                            Hex(active.selectionText(QColor(u"#141413"_s))),
+                            Hex(focus_border), Hex(error_ink));
+  const auto sheet = ProportionalUi::scaledStyleSheet(design_sheet, ui_scale_);
+  if (styleSheet() != sheet) setStyleSheet(sheet);
+  color_picker_->setOutlineColors(active.panelMuted(QColor(u"#c9c6b9"_s)),
+                                  focus_border);
   palette_strip_->setOutline(active.panelMuted(QColor(u"#e2e0d6"_s)));
 }
 
@@ -454,28 +472,41 @@ void AppearancePage::keyPressEvent(QKeyEvent* event) {
 }
 
 void AppearancePage::resizeEvent(QResizeEvent* event) {
-  const int width = event->size().width();
-  const int scroll_extent = style()->pixelMetric(QStyle::PM_ScrollBarExtent);
-  const int content_width = width - 2 * kPageMargin - scroll_extent;
+  UpdateLayout();
+  QWidget::resizeEvent(event);
+}
+
+void AppearancePage::UpdateLayout() {
+  const auto scale = ui_scale_;
+  const auto px = [scale](int value) { return qRound(value * scale); };
+  const int logical_width = qRound(width() / scale);
+  const int scroll_extent =
+      qRound(style()->pixelMetric(QStyle::PM_ScrollBarExtent) / scale);
+  const int content_width = logical_width - 2 * kPageMargin - scroll_extent;
   const bool stacked = content_width < kEditorWidth + kPanelGap + kPreviewWidth;
-  panels_->setDirection(stacked ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+  panels_->setDirection(stacked ? QBoxLayout::TopToBottom
+                                : QBoxLayout::LeftToRight);
   if (stacked) {
     editor_->setMinimumWidth(0);
     editor_->setMaximumWidth(QWIDGETSIZE_MAX);
   } else {
-    editor_->setFixedWidth(kEditorWidth);
+    editor_->setFixedWidth(px(kEditorWidth));
   }
   const int editor_width = stacked ? content_width : kEditorWidth;
-  const int wheel_width = editor_width - 2 * (kPanelInset + editor_->frameWidth()) - kToneStripWidth;
+  const int wheel_width = editor_width -
+                          2 * (kPanelInset + editor_->frameWidth()) -
+                          kToneStripWidth;
   int diameter = std::clamp(wheel_width, 168, kWheelDiameter);
   if (!stacked) {
     const auto margins = layout()->contentsMargins();
-    const int available_height = event->size().height() - margins.top() - margins.bottom();
-    const int editor_controls = editor_->sizeHint().height() - color_picker_->wheelSize();
-    diameter = std::min(diameter, std::max(184, available_height - editor_controls));
+    const int available_height =
+        qRound((height() - margins.top() - margins.bottom()) / scale);
+    const int editor_controls = qRound(
+        (editor_->sizeHint().height() - color_picker_->wheelSize()) / scale);
+    diameter =
+        std::min(diameter, std::max(184, available_height - editor_controls));
   }
-  color_picker_->setWheelSize(diameter);
-  QWidget::resizeEvent(event);
+  color_picker_->setWheelSize(px(diameter));
 }
 
 void AppearancePage::RefreshPreview() {
@@ -500,13 +531,18 @@ void AppearancePage::RefreshPreview() {
   palette_strip_->setColors(colors);
   const auto outline = theme.panelMuted(QColor(u"#e2e0d6"_s));
   const auto canvas = theme.plotCanvas();
-  const auto sheet = theme.styleSheet() + uR"(
+  const auto design_sheet = theme.styleSheet() +
+                            uR"(
     QFrame#root { border: 1px solid %1; border-radius: 6px; }
     QFrame#appearancePlotCanvas { background: %2; }
     QWidget#appearanceSamplePlot { background: %3; border: 1px solid %1; border-radius: 5px; }
   )"_s.arg(Hex(outline), Hex(canvas), Hex(theme.surface()));
-  if (preview_->styleSheet() != sheet) { preview_->setStyleSheet(sheet); }
-  sample_status_->item(0, 1)->setForeground(theme.semanticInk(QColor(u"#86572d"_s), theme.surface()));
+  const auto sheet = ProportionalUi::scaledStyleSheet(design_sheet, ui_scale_);
+  if (preview_->styleSheet() != sheet) {
+    preview_->setStyleSheet(sheet);
+  }
+  sample_status_->item(0, 1)->setForeground(
+      theme.semanticInk(QColor(u"#86572d"_s), theme.surface()));
   sample_status_->item(1, 1)->setForeground(theme.semanticInk(QColor(u"#3e5632"_s), theme.surface()));
   sample_grid_->setMajorPen(theme.plotGrid(), 0, Qt::SolidLine);
   sample_curve_->setPen(theme.semanticInk(QColor(u"#26725e"_s), canvas, 3.0), 1.5);
