@@ -39,8 +39,9 @@ uint32_t Can_Errors(void);
  * 状态查询只读取状态。
  * 未知操作码、状态不符或参数越界时返回 false，回执的 accepted 字节为 0。 */
 bool Axis_CanCommand(uint8_t opcode, float value, const uint8_t args[3]);
-/* 应用层实现：填充反馈帧的 [0]=轴状态、[1]=故障、[2..3]=0、[4..7]=Iq（A，小端 float32）。
- * 调用方随后把 [2]/[3] 覆盖为操作码和接受标志；data 至少可写 8 字节。 */
+/* 应用层实现：填充反馈帧的 [0]=轴状态、[1]=故障、[2..3]=0、[4..7]=Iq（A，小端
+ * float32）。 调用方随后把 [2]/[3] 覆盖为操作码和接受标志；data 至少可写 8
+ * 字节。 */
 void Axis_CanFeedback(uint8_t data[8]);
 #ifdef __cplusplus
 }

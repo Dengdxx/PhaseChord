@@ -222,13 +222,15 @@ ServoCurrentOutput Servo::StepCurrent(const ServoCurrentInput& input,
   const auto& pwm = input.pwm_angle;
   const float base_iq_a =
       mode_ == ServoMode::kPosition ? position_iq_a_ : input.command_iq_a;
-  if (!(dt_s > 0.0f && dt_s <= 0.01f) || !(bus_v > 0.0f) || !std::isfinite(bus_v) ||
-      !std::isfinite(input.phase_a_a) || !std::isfinite(input.phase_b_a) ||
-      !std::isfinite(sample.sin_theta) || !std::isfinite(sample.cos_theta) ||
-      !std::isfinite(pwm.sin_theta) || !std::isfinite(pwm.cos_theta) ||
-      !std::isfinite(base_iq_a) || !std::isfinite(input.cogging_iq_a) ||
+  if (!(dt_s > 0.0f && dt_s <= 0.01f) || !(bus_v > 0.0f) ||
+      !std::isfinite(bus_v) || !std::isfinite(input.phase_a_a) ||
+      !std::isfinite(input.phase_b_a) || !std::isfinite(sample.sin_theta) ||
+      !std::isfinite(sample.cos_theta) || !std::isfinite(pwm.sin_theta) ||
+      !std::isfinite(pwm.cos_theta) || !std::isfinite(base_iq_a) ||
+      !std::isfinite(input.cogging_iq_a) ||
       !std::isfinite(input.injection_q_v) ||
-      ((config_.enable_inductance_feedforward || config_.enable_back_emf_feedforward) &&
+      ((config_.enable_inductance_feedforward ||
+        config_.enable_back_emf_feedforward) &&
        !std::isfinite(input.electrical_velocity_rad_s))) {
     Reset();
     return output;

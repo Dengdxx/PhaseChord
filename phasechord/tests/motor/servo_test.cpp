@@ -1,5 +1,6 @@
 /** @file servo_test.cpp
- *  @brief 验证 dq 变换、电流 PI、前馈、q 轴电压注入、位置 PID、串联外环及输入校验。
+ *  @brief 验证 dq 变换、电流 PI、前馈、q 轴电压注入、位置
+ * PID、串联外环及输入校验。
  */
 
 #include "motor/servo.hpp"

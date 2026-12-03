@@ -247,7 +247,8 @@ bool Dispatch(const phasechord::AxisRequest& request, const char** blocker = nul
   const char* board_blocker =
       (drive_start ||
        (request.kind == phasechord::AxisRequestKind::kTone && axis.idle()))
-          ? G431_IO_OutputBlockerFor(require_encoder) : nullptr;
+          ? G431_IO_OutputBlockerFor(require_encoder)
+          : nullptr;
   if (board_blocker && blocker) {
     *blocker = axis.ReadyBlocker(request, s);
     if (!*blocker) { *blocker = board_blocker; }
@@ -638,7 +639,8 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
           Can_PeriodicFeedbackEnabled() ? 1U : 0U,
           (unsigned long)a.continuity_losses, (unsigned long)a.fault_cycle,
           (unsigned long)a.fault_tick, (double)a.fault_ia, (double)a.fault_ib,
-          a.fault_encoder, static_cast<unsigned>(s.encoder_prefetched), a.tone_active);
+          a.fault_encoder, static_cast<unsigned>(s.encoder_prefetched),
+          a.tone_active);
       return;
     }
     case COMMAND_MOTION: {
@@ -776,7 +778,11 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
         blocker = "tone_melody";
         break;
       }
-      // 首个音立即提交，受理与否由它决定；后续音由 Axis_Poll 按时间推进。
+      // 全部音符都可受理后再开始，避免应答成功却因后续音符越限而中途取消。
+      const uint32_t mask = G431_ControlLock();
+      blocker = axis.ToneMelodyBlocker(*found, c.values[0]);
+      G431_ControlUnlock(mask);
+      if (blocker) break;
       melody.Start(*found, c.values[0]);
       ok = AdvanceMelody(&blocker);
       break;
