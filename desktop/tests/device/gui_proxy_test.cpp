@@ -17,8 +17,10 @@
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTimer>
 #include <QtEndian>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <exception>
@@ -546,12 +548,77 @@ void TestBusyAndDisconnectedSemantics(const QString& socketName) {
           QStringLiteral("Console::emergencyStop must bypass busy lock"));
 }
 
+void TestInterruptedRequestStream(const QString& socketName, bool timeout,
+                                  bool emergency) {
+  std::atomic_bool started{false};
+  int estopCalls = 0;
+  device::GuiProxyBackend backend;
+  backend.status = [] {
+    device::GuiProxyStatus status;
+    status.connected = true;
+    status.transport = QStringLiteral("serial");
+    return status;
+  };
+  backend.exchange = [&](const QString& command, int,
+                         device::GuiProxyReplyCallback done) {
+    if (command == QStringLiteral("slow")) {
+      started.store(true);
+      QTimer::singleShot(timeout ? 2400 : 100, QCoreApplication::instance(),
+                         [done = std::move(done), command] {
+                           done(true, {{QStringLiteral("cmd"), command}}, {});
+                         });
+    } else {
+      done(true, {{QStringLiteral("cmd"), command}}, {});
+    }
+  };
+  backend.emergencyStop = [&](QString*) {
+    ++estopCalls;
+    return true;
+  };
+  device::GuiProxyServer server(std::move(backend));
+  Require(server.start(socketName), QStringLiteral("stream server start"));
+  RunWhilePumpingEvents([&] {
+    device::GuiProxyClient client;
+    client.connectToGui(socketName);
+    bool interrupted = false;
+    try {
+      client.exchange(QStringLiteral("slow"), 100, [&] {
+        if (!timeout && started.load()) {
+          throw std::runtime_error("interrupted after dispatch");
+        }
+      });
+    } catch (const std::runtime_error&) {
+      interrupted = true;
+    }
+    Require(interrupted, QStringLiteral("slow request must be interrupted"));
+    if (emergency) {
+      Require(client.emergencyStop(),
+              QStringLiteral("interrupted stream lost emergency-stop reply"));
+    } else {
+      const auto reply = client.exchange(QStringLiteral("cfg abort"));
+      Require(
+          reply[QStringLiteral("cmd")] == QStringLiteral("cfg abort"),
+          QStringLiteral("cfg abort consumed the interrupted request reply"));
+    }
+    return 0;
+  });
+  Require(estopCalls == (emergency ? 1 : 0),
+          QStringLiteral("emergency stop must reach the backend exactly once"));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   QCoreApplication app(argc, argv);
   const QString pid = QString::number(QCoreApplication::applicationPid());
   try {
+    TestInterruptedRequestStream(QStringLiteral("phasechord-interrupt-") + pid,
+                                 false, false);
+    TestInterruptedRequestStream(QStringLiteral("phasechord-timeout-") + pid,
+                                 true, false);
+    TestInterruptedRequestStream(QStringLiteral("phasechord-estop-") + pid,
+                                 false, true);
+    if (app.arguments().contains(QStringLiteral("--request-stream"))) return 0;
     TestCliArgumentValidation(QStringLiteral("phasechord-missing-") + pid);
     TestSerialSessionEndToEnd(QStringLiteral("phasechord-e2e-") + pid);
     TestBusyAndDisconnectedSemantics(QStringLiteral("phasechord-busy-") + pid);
