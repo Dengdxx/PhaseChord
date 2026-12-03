@@ -60,32 +60,32 @@ struct ParamFieldSpec {
 };
 
 constexpr std::array<ParamFieldSpec, 4> kBenchSpecs{{
-    {"bus_voltage_v", u"母线电压", u"V", 6.0, 60.0, 0.1, 1, 12.4},
-    {"current_limit_a", u"运行限流", u"A", 0.2, 50.0, 0.1, 1, 2.0},
-    {"trip_current_a", u"过流跳闸", u"A", 0.5, 60.0, 0.1, 1, 3.0},
+    {"bus_voltage_v", u"母线电压", u"V", 6.0, 60.0, 0.1, 4, 12.4},
+    {"current_limit_a", u"运行限流", u"A", 0.2, 50.0, 0.1, 4, 2.0},
+    {"trip_current_a", u"过流跳闸", u"A", 0.5, 60.0, 0.1, 4, 3.0},
     {"pole_pairs", u"极对数", u"pp", 1.0, 30.0, 1.0, 0, 7.0},
 }};
 
 constexpr std::array<ParamFieldSpec, 4> kInnerSpecs{{
-    {"current_bandwidth_hz", u"电流带宽", u"Hz", 20.0, 2000.0, 10.0, 0, 200.0},
-    {"iq_slew_a_s", u"Iq 变化率", u"A/s", 0.0, 500.0, 5.0, 0, 0.0},
-    {"deadtime_comp_v", u"死区补偿", u"V", 0.0, 2.0, 0.02, 2, 0.0},
-    {"deadtime_blend_a", u"补偿过渡", u"A", 0.01, 2.0, 0.01, 2, 0.1},
+    {"current_bandwidth_hz", u"电流带宽", u"Hz", 20.0, 2000.0, 10.0, 4, 200.0},
+    {"iq_slew_a_s", u"Iq 变化率", u"A/s", 0.0, 500.0, 5.0, 4, 0.0},
+    {"deadtime_comp_v", u"死区补偿", u"V", 0.0, 2.0, 0.02, 4, 0.0},
+    {"deadtime_blend_a", u"补偿过渡", u"A", 0.01, 2.0, 0.01, 4, 0.1},
 }};
 
 constexpr std::array<ParamFieldSpec, 9> kOuterSpecs{{
-    {"position_kp", u"Kp", u"N·m/rev", 0.0, 100.0, 0.05, 2, 0.8},
-    {"position_ki", u"Ki", u"N·m/(rev·s)", 0.0, 100.0, 0.05, 2, 0.0},
-    {"position_kd", u"Kd", u"N·m/(rev/s)", 0.0, 20.0, 0.005, 3, 0.05},
-    {"trajectory_velocity_turns_s", u"轨迹速度", u"rev/s", 0.0, 200.0, 0.5, 1,
+    {"position_kp", u"Kp", u"N·m/rev", 0.0, 100.0, 0.05, 4, 0.8},
+    {"position_ki", u"Ki", u"N·m/(rev·s)", 0.0, 100.0, 0.05, 4, 0.0},
+    {"position_kd", u"Kd", u"N·m/(rev/s)", 0.0, 20.0, 0.005, 4, 0.05},
+    {"trajectory_velocity_turns_s", u"轨迹速度", u"rev/s", 0.0, 200.0, 0.5, 4,
      20.0},
-    {"trajectory_accel_turns_s2", u"轨迹加速度", u"rev/s²", 0.0, 500.0, 1.0, 1,
+    {"trajectory_accel_turns_s2", u"轨迹加速度", u"rev/s²", 0.0, 500.0, 1.0, 4,
      40.0},
-    {"position_integral_limit_nm", u"积分上限", u"N·m", 0.0, 20.0, 0.05, 2,
+    {"position_integral_limit_nm", u"积分上限", u"N·m", 0.0, 20.0, 0.05, 4,
      0.2},
-    {"torque_limit_nm", u"力矩上限", u"N·m", 0.0, 20.0, 0.05, 2, 0.6},
-    {"velocity_limit_turns_s", u"速度上限", u"rev/s", 0.0, 200.0, 0.5, 1, 20.0},
-    {"torque_constant_nm_per_a", u"力矩常数 Kt", u"N·m/A", 0.0, 5.0, 0.01, 2,
+    {"torque_limit_nm", u"力矩上限", u"N·m", 0.0, 20.0, 0.05, 4, 0.6},
+    {"velocity_limit_turns_s", u"速度上限", u"rev/s", 0.0, 200.0, 0.5, 4, 20.0},
+    {"torque_constant_nm_per_a", u"力矩常数 Kt", u"N·m/A", 0.0, 5.0, 0.01, 4,
      0.12},
 }};
 
@@ -147,7 +147,12 @@ class NaturalDoubleSpinBox final : public QDoubleSpinBox {
 
   QString textFromValue(double value) const override {
     const double clean = std::abs(value) < 1e-12 ? 0.0 : value;
-    return QString::number(clean, 'g', 7);
+    QString text = QString::number(clean, 'f', decimals());
+    if (decimals() > 0 && text.contains(QLatin1Char('.'))) {
+      while (text.endsWith(QLatin1Char('0'))) text.chop(1);
+      if (text.endsWith(QLatin1Char('.'))) text.chop(1);
+    }
+    return text == u"-0"_s ? u"0"_s : text;
   }
 
   double valueFromText(const QString& text) const override {
@@ -664,7 +669,7 @@ struct GuideSpinPanel::Ui {
     olVoltageSpin->setObjectName(u"spinOlVoltageSpin"_s);
     olVoltageSpin->setRange(0.0, 12.0);
     olVoltageSpin->setSingleStep(0.1);
-    olVoltageSpin->setDecimals(1);
+    olVoltageSpin->setDecimals(4);
     olVoltageSpin->setValue(1.5);
     olVRow->addWidget(olVoltageSpin);
     olVRow->addWidget(MakeLabel(u"V"_s, u"spinUnit"_s));
@@ -696,7 +701,7 @@ struct GuideSpinPanel::Ui {
     olSpeedSpin->setObjectName(u"spinOlSpeedSpin"_s);
     olSpeedSpin->setRange(0.5, 50.0);
     olSpeedSpin->setSingleStep(0.5);
-    olSpeedSpin->setDecimals(1);
+    olSpeedSpin->setDecimals(4);
     olSpeedSpin->setValue(6.0);
     olSRow->addWidget(olSpeedSpin);
     olSpeedUnitLbl = MakeLabel(u"rev/s"_s, u"spinUnit"_s);
@@ -723,7 +728,7 @@ struct GuideSpinPanel::Ui {
     iqSpin->setObjectName(u"spinIqSpin"_s);
     iqSpin->setRange(-2.0, 2.0);
     iqSpin->setSingleStep(0.05);
-    iqSpin->setDecimals(2);
+    iqSpin->setDecimals(4);
     iqSpin->setValue(0.5);
     iqTop->addWidget(iqSpin);
     iqTop->addWidget(MakeLabel(u"A"_s, u"spinUnit"_s));
@@ -800,7 +805,7 @@ struct GuideSpinPanel::Ui {
     posMoveSpin->setObjectName(u"spinPosMoveSpin"_s);
     posMoveSpin->setRange(-20.0, 20.0);
     posMoveSpin->setSingleStep(0.1);
-    posMoveSpin->setDecimals(2);
+    posMoveSpin->setDecimals(4);
     posMoveSpin->setValue(1.0);
     posMoveUnitLbl = MakeLabel(u"rev"_s, u"spinUnit"_s);
     sendMoveBtn = new QPushButton(u"发送"_s);
@@ -815,7 +820,7 @@ struct GuideSpinPanel::Ui {
     velSpeedSpin->setObjectName(u"spinVelSpeedSpin"_s);
     velSpeedSpin->setRange(0.5, 50.0);
     velSpeedSpin->setSingleStep(0.5);
-    velSpeedSpin->setDecimals(1);
+    velSpeedSpin->setDecimals(4);
     velSpeedSpin->setValue(6.0);
     velUnitLbl = MakeLabel(u"rev/s"_s, u"spinUnit"_s);
     outerHead->addWidget(velDirBtn);
@@ -898,7 +903,7 @@ struct GuideSpinPanel::Ui {
     durationSpin->setObjectName(u"spinDurationSpin"_s);
     durationSpin->setRange(0.5, 60.0);
     durationSpin->setSingleStep(0.5);
-    durationSpin->setDecimals(1);
+    durationSpin->setDecimals(4);
     durationSpin->setValue(5.0);
     durationUnitLbl = MakeLabel(u"s"_s, u"spinUnit"_s);
     contHeartbeatLbl = MakeLabel(u"心跳 75 ms"_s, u"spinWarnTag"_s);
@@ -1567,19 +1572,19 @@ struct GuideSpinPanel::Ui {
     if (olUnit == SpeedUnit::Rpm) {
       olSpeedSpin->setRange(30.0, 3000.0);
       olSpeedSpin->setSingleStep(30.0);
-      olSpeedSpin->setDecimals(0);
+      olSpeedSpin->setDecimals(4);
       olSpeedSlider->setRange(30, 3000);
       olSpeedUnitLbl->setText(u"RPM"_s);
     } else if (olUnit == SpeedUnit::Hz) {
       olSpeedSpin->setRange(1.0, 50.0 * pp);
       olSpeedSpin->setSingleStep(1.0);
-      olSpeedSpin->setDecimals(1);
+      olSpeedSpin->setDecimals(4);
       olSpeedSlider->setRange(1, 50 * pp);
       olSpeedUnitLbl->setText(u"eHz"_s);
     } else {
       olSpeedSpin->setRange(0.5, 50.0);
       olSpeedSpin->setSingleStep(0.5);
-      olSpeedSpin->setDecimals(1);
+      olSpeedSpin->setDecimals(4);
       olSpeedSlider->setRange(5, 500);
       olSpeedUnitLbl->setText(u"rev/s"_s);
     }
@@ -1590,13 +1595,13 @@ struct GuideSpinPanel::Ui {
     if (velUnit == SpeedUnit::Rpm) {
       velSpeedSpin->setRange(10.0, maxSpd * 60.0);
       velSpeedSpin->setSingleStep(30.0);
-      velSpeedSpin->setDecimals(0);
+      velSpeedSpin->setDecimals(4);
       velSpeedSlider->setRange(10, int(std::floor(maxSpd * 60.0)));
       velUnitLbl->setText(u"RPM"_s);
     } else {
       velSpeedSpin->setRange(0.2, maxSpd);
       velSpeedSpin->setSingleStep(0.5);
-      velSpeedSpin->setDecimals(1);
+      velSpeedSpin->setDecimals(4);
       velSpeedSlider->setRange(2, int(std::floor(maxSpd * 10.0)));
       velUnitLbl->setText(u"rev/s"_s);
     }

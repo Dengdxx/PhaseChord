@@ -371,6 +371,61 @@ void TestParameterReadbackPreservesDraft() {
           "old source's pending draft");
 }
 
+void TestFinePrecisionAndTrimmedFormatting() {
+  GuideSpinPanel panel;
+  panel.setConnectionState(true, true, false, false, u"模拟"_s);
+  panel.findChild<QPushButton*>(u"spinModeOuter"_s)->click();
+  panel.findChild<QPushButton*>(u"spinOuterVelBtn"_s)->click();
+
+  auto* kp = panel.findChild<QDoubleSpinBox*>(u"spinParam-position_kp"_s);
+  auto* ki = panel.findChild<QDoubleSpinBox*>(u"spinParam-position_ki"_s);
+  auto* kd = panel.findChild<QDoubleSpinBox*>(u"spinParam-position_kd"_s);
+  auto* kt =
+      panel.findChild<QDoubleSpinBox*>(u"spinParam-torque_constant_nm_per_a"_s);
+  auto* vel = panel.findChild<QDoubleSpinBox*>(u"spinVelSpeedSpin"_s);
+  auto* pp = panel.findChild<QDoubleSpinBox*>(u"spinParam-pole_pairs"_s);
+  Require(kp && ki && kd && kt && vel && pp,
+          "expected outer spinbox controls must exist");
+  Require(kp->decimals() == 4 && ki->decimals() == 4 && kd->decimals() == 4 &&
+              kt->decimals() == 4 && vel->decimals() == 4 &&
+              pp->decimals() == 0,
+          "floating-point spin inputs must allow 4 decimals while pole_pairs "
+          "stays integer");
+
+  int pos = 0;
+  QString fine = u"0.0025"_s;
+  QString finer = u"0.0005"_s;
+  QString tooFine = u"0.00005"_s;
+  Require(kp->validate(fine, pos) == QValidator::Acceptable &&
+              ki->validate(finer, pos) == QValidator::Acceptable &&
+              kp->validate(tooFine, pos) == QValidator::Invalid,
+          "outer PI inputs must accept up to 4 decimals and reject 5 decimals");
+
+  QJsonObject params = panel.currentTarget().parameters;
+  params.insert(u"position_kp"_s, 0.0025);
+  params.insert(u"position_ki"_s, 0.0005);
+  panel.applyLoadedParameters(params);
+  Require(
+      std::abs(kp->value() - 0.0025) < 1e-9 &&
+          std::abs(ki->value() - 0.0005) < 1e-9 && kp->text() == u"0.0025"_s &&
+          ki->text() == u"0.0005"_s,
+      "RAM readback must preserve 4-decimal PI values without rounding to 2 "
+      "decimals");
+
+  // 去掉无效尾零：0.1 显示为 "0.1"，而不是 "0.1000"。
+  kp->setValue(0.1);
+  Require(kp->text() == u"0.1"_s,
+          "0.1 must display without trailing zeros as '0.1'");
+  kp->setValue(0.0005);
+  Require(kp->text() == u"0.0005"_s,
+          "4-decimal values must display all 4 significant fractional digits");
+  kp->setValue(0.0);
+  Require(kp->text() == u"0"_s, "zero must display simply as '0'");
+  vel->setValue(1.5);
+  Require(vel->text() == u"1.5"_s,
+          "hero speed input must also trim trailing zeros cleanly");
+}
+
 void TestPanelSafetyAndWavePlot() {
   GuideSpinPanel panel;
   panel.resize(1100, 760);
@@ -1220,6 +1275,7 @@ int main(int argc, char** argv) {
   QApplication app(argc, argv);
   TestOuterZeroReadbackAndReadiness();
   TestParameterReadbackPreservesDraft();
+  TestFinePrecisionAndTrimmedFormatting();
   TestPanelSafetyAndWavePlot();
   TestStyledPanelLayout();
   TestControllerRealProtocols();
