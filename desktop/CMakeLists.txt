@@ -34,7 +34,7 @@ elseif(PHASECHORD_RELEASE)
 endif()
 
 include(cmake/QtSdk.cmake)
-set(qt_components Widgets SerialPort SerialBus OpenGLWidgets)
+set(qt_components Widgets SerialPort SerialBus OpenGLWidgets Network)
 if(NOT Qwt_ROOT OR phasechord_static_qt)
     list(APPEND qt_components PrintSupport Concurrent)
 endif()
@@ -138,10 +138,11 @@ add_library(bench_cli STATIC
     src/cli/config.cpp src/cli/experiment.cpp src/cli/stages.cpp src/cli/can_link.cpp
     src/device/can_transport.hpp src/device/can_transport.cpp
     src/device/can_isotp.hpp src/device/can_isotp.cpp
+    src/device/gui_proxy.hpp src/device/gui_proxy.cpp
     "${mcu_source_dir}/communication/isotp.c"
     src/commissioning/commissioning.cpp src/hardware_guide/task_execution.cpp src/hardware_guide/guide_workflow.cpp)
 target_include_directories(bench_cli PUBLIC "${mcu_source_dir}")
-target_link_libraries(bench_cli PUBLIC guide_data wave_data Qt6::SerialPort Qt6::SerialBus)
+target_link_libraries(bench_cli PUBLIC guide_data wave_data Qt6::SerialPort Qt6::SerialBus Qt6::Network)
 add_library(workbench_guide STATIC
     src/hardware_guide/hardware_guide_page.cpp
     src/hardware_guide/guide_daily_panel.cpp
@@ -323,6 +324,15 @@ if(BUILD_TESTING)
     target_include_directories(can_isotp_test PRIVATE "${mcu_source_dir}")
     target_link_libraries(can_isotp_test PRIVATE bench_cli)
     add_test(NAME can_isotp COMMAND can_isotp_test)
+    add_executable(gui_proxy_test
+        tests/device/gui_proxy_test.cpp
+        src/device/serial_session.cpp
+        src/device/serial_session.hpp
+        "${mcu_source_dir}/config/config.cpp"
+        "${mcu_source_dir}/config/config_transfer.cpp")
+    target_include_directories(gui_proxy_test PRIVATE "${mcu_source_dir}")
+    target_link_libraries(gui_proxy_test PRIVATE bench_cli)
+    add_test(NAME gui_proxy COMMAND gui_proxy_test)
     add_executable(guide_workflow_test tests/hardware_guide/guide_workflow_test.cpp "${mcu_source_dir}/config/config.cpp" "${mcu_source_dir}/config/config_transfer.cpp")
     target_include_directories(guide_workflow_test PRIVATE "${mcu_source_dir}")
     target_link_libraries(guide_workflow_test PRIVATE bench_cli)
@@ -440,7 +450,7 @@ if(BUILD_TESTING)
             ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1"
             ENVIRONMENT_MODIFICATION "${test_dll_paths}"
             TIMEOUT 20)
-        set_tests_properties(guide_daily_panel guide_spin proportional_ui spin_control_render wave_data wave_export wave_plot wave_analysis wave_xy_plot wave_page appearance workbench_cli native_bench bench_stages identify_mechanics config_workflow cli_regressions can_isotp commissioning task_execution guide_commands guide_commands_save guide_commands_recovery guide_workflow guide_workflow_parameters guide_workflow_raw-checks guide_workflow_fault-stop guide_workflow_save guide_workflow_trajectory guide_workflow_cal-cancel guide_workflow_comparison-duration guide_workflow_budget guide_workflow_inspection guide_workflow_status-evidence guide_workflow_firmware guide_workflow_limits guide_workflow_readonly hardware_guide hardware_guide_flow hardware_guide_confirmation hardware_guide_recovery guide_model guide_model_approval guide_model_recovery guide_model_swap guide_model_protection guide_model_acceptance
+        set_tests_properties(guide_daily_panel guide_spin proportional_ui spin_control_render wave_data wave_export wave_plot wave_analysis wave_xy_plot wave_page appearance workbench_cli native_bench bench_stages identify_mechanics config_workflow cli_regressions can_isotp gui_proxy commissioning task_execution guide_commands guide_commands_save guide_commands_recovery guide_workflow guide_workflow_parameters guide_workflow_raw-checks guide_workflow_fault-stop guide_workflow_save guide_workflow_trajectory guide_workflow_cal-cancel guide_workflow_comparison-duration guide_workflow_budget guide_workflow_inspection guide_workflow_status-evidence guide_workflow_firmware guide_workflow_limits guide_workflow_readonly hardware_guide hardware_guide_flow hardware_guide_confirmation hardware_guide_recovery guide_model guide_model_approval guide_model_recovery guide_model_swap guide_model_protection guide_model_acceptance
             workbench_gui_wave workbench_gui_appearance workbench_gui_guide workbench_layout workbench_layout_performance PROPERTIES
             ENVIRONMENT_MODIFICATION "${test_dll_paths}")
     endif()

@@ -6,9 +6,11 @@
 
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <algorithm>
 #include <cmath>
 
 #include "cli/cli.hpp"
+#include "communication/can_protocol.h"
 #include "device/trace_support.hpp"
 #include "wave/wave_stream.hpp"
 
@@ -24,6 +26,16 @@ const auto kLiveStartAdc = u"trace start_adc 400"_s;
 const auto kLiveStop = u"trace stop"_s;
 
 bool IsLiveStart(const QString& action) { return action == kLiveStart || action == kLiveStartAdc; }
+
+bool IsValidRawCommand(const QString& command) {
+  if (command.isEmpty() || command.trimmed().isEmpty() ||
+      command.size() > 127) {
+    return false;
+  }
+  return std::all_of(command.cbegin(), command.cend(), [](QChar ch) {
+    return ch.unicode() >= 0x20 && ch.unicode() <= 0x7E;
+  });
+}
 
 bool IsSimulated(SerialSession::Source source) {
   return source == SerialSession::Source::Calibrated;
@@ -195,8 +207,10 @@ void SerialSession::stopTraceOnClose() {
 
 void SerialSession::closePort(const QString& message) {
   const bool ending_live = live_trace_active_ || IsLiveStart(awaiting_);
+  const bool ending_raw = raw_command_active_;
   // 递增 generation_ 使已排入事件循环的延迟回调失效，随后清空在途状态。
   ++generation_;
+  raw_command_active_ = false;
   stopTraceOnClose();
   can_pump_.stop();
   timeout_.stop();
@@ -224,6 +238,9 @@ void SerialSession::closePort(const QString& message) {
   }
   abortTrace(u"录波读取已取消，连接已关闭。"_s);
   if (ending_live) { emit liveTraceEnded(message); }
+  if (ending_raw) {
+    emit rawCommandFinished(false, {}, message);
+  }
 }
 
 bool SerialSession::connected() const {
@@ -234,6 +251,56 @@ bool SerialSession::connected() const {
     return can_transport_ && can_transport_->isOpen();
   }
   return true;
+}
+
+QString SerialSession::targetDisplayName() const {
+  if (source_ == Source::Serial && port_.isOpen()) {
+    return port_.portName();
+  }
+  if (source_ == Source::Can && can_transport_ && can_transport_->isOpen()) {
+    return can_endpoint_.displayName();
+  }
+  return {};
+}
+
+bool SerialSession::sendRawCommand(const QString& command, int timeoutMs) {
+  if ((source_ != Source::Serial && source_ != Source::Can) || !connected() ||
+      busy_ || live_trace_active_ || !IsValidRawCommand(command)) {
+    return false;
+  }
+  raw_command_active_ = true;
+  raw_timeout_ms_ = std::clamp(timeoutMs, 100, 10000);
+  pending_ = {command};
+  const auto generation = generation_;
+  busy_ = true;
+  emit busyChanged(true);
+  if (generation == generation_ && raw_command_active_) {
+    sendNext();
+  }
+  return true;
+}
+
+bool SerialSession::sendEmergencyStop() {
+  if (source_ == Source::Serial) {
+    if (!port_.isOpen()) {
+      return false;
+    }
+    const qint64 written = port_.write("\nestop\n");
+    port_.flush();
+    return written == 7;
+  }
+  if (source_ == Source::Can) {
+    if (!can_transport_ || !can_transport_->isOpen() ||
+        can_endpoint_.node < 1 || can_endpoint_.node > 127) {
+      return false;
+    }
+    device::CanFrame frame;
+    frame.id = static_cast<std::uint32_t>(0x200 + can_endpoint_.node);
+    frame.payload = QByteArray(8, '\0');
+    frame.payload[0] = static_cast<char>(CAN_ESTOP);
+    return can_transport_->writeFrame(frame);
+  }
+  return false;
 }
 
 void SerialSession::refresh() {
@@ -406,14 +473,16 @@ void SerialSession::sendNext() {
     return;
   }
   awaiting_ = pending_.takeFirst();
-  // info/status、trace 和 telemetry 是原样命令；动作查询需加 ready 前缀。
-  const QString command = awaiting_ == u"info"_s || awaiting_ == u"status"_s ||
+  // raw_command_active_ 及 info/status、trace、telemetry
+  // 均按原样发送；其余动作加 ready 前缀。
+  const QString command = raw_command_active_ || awaiting_ == u"info"_s ||
+                                  awaiting_ == u"status"_s ||
                                   awaiting_.startsWith(u"trace "_s) ||
                                   awaiting_.startsWith(u"telemetry "_s)
                               ? awaiting_
                               : u"ready "_s + awaiting_;
   if (!live_trace_active_) { buffer_.clear(); }
-  timeout_.start(kWireTimeoutMs);
+  timeout_.start(raw_command_active_ ? raw_timeout_ms_ : kWireTimeoutMs);
   if (source_ == Source::Serial) {
     // 普通查询丢弃旧应答。示波时应保留积压字节及未成行的样本。
     if (!live_trace_active_) { port_.readAll(); }
@@ -468,6 +537,29 @@ void SerialSession::receive(const QByteArray& bytes) {
     if (awaiting_.isEmpty()) {
       end = buffer_.indexOf('\n');
       continue;
+    }
+    if (raw_command_active_) {
+      if (line.isEmpty()) {
+        end = buffer_.indexOf('\n');
+        continue;
+      }
+      timeout_.stop();
+      awaiting_.clear();
+      raw_command_active_ = false;
+      buffer_.clear();
+      const auto document = QJsonDocument::fromJson(line);
+      const auto generation = generation_;
+      busy_ = false;
+      emit busyChanged(false);
+      if (generation != generation_) {
+        return;
+      }
+      if (document.isObject()) {
+        emit rawCommandFinished(true, document.object(), {});
+      } else {
+        emit rawCommandFinished(false, {}, u"固件返回了无效 JSON 应答。"_s);
+      }
+      return;
     }
     const auto document = QJsonDocument::fromJson(line);
     // 拒绝录波请求的应答可能缺少 Matches 所需字段，单独接收以便报告固件给出的原因。

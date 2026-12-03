@@ -11,8 +11,10 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QTemporaryDir>
+#include <QThread>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 
 // 主窗口尚未独立成可链接模块；复用实际实现并重命名入口，不增加生产测试接口。
 #define main phasechord_application_entry
@@ -411,5 +413,29 @@ int main(int argc, char** argv) {
   app.processEvents();
   RequireRecovery(can_node->parentWidget()->isHidden(),
                   "returning to simulated source hides CAN controls again");
+
+  // 模拟模式下开启代理时，仅用于校验 --via-gui
+  // 客户端会被明确拒绝而不会误写实板。
+  const QString proxyName = u"phasechord-recovery-test-"_s +
+                            QString::number(QCoreApplication::applicationPid());
+  RequireRecovery(window.startGuiProxy(proxyName),
+                  "start workbench GUI proxy on unique test socket");
+  bool rejectedSimulatedProxy = false;
+  auto* probeThread = QThread::create([&] {
+    try {
+      device::GuiProxyClient client;
+      client.connectToGui(proxyName);
+    } catch (const std::exception&) {
+      rejectedSimulatedProxy = true;
+    }
+  });
+  timer.restart();
+  probeThread->start();
+  while (!probeThread->isFinished() && timer.elapsed() < 2000) {
+    app.processEvents(QEventLoop::AllEvents, 10);
+  }
+  RequireRecovery(probeThread->wait(100) && rejectedSimulatedProxy,
+                  "simulated Workbench rejects --via-gui client connection");
+  probeThread->deleteLater();
   return 0;
 }

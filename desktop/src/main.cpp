@@ -49,11 +49,13 @@
 #include <cstdio>
 #include <memory>
 #include <string_view>
+#include <utility>
 
 #include "appearance/appearance.hpp"
 #include "appearance/appearance_page.hpp"
 #include "cli/cli.hpp"
 #include "device/can_transport.hpp"
+#include "device/gui_proxy.hpp"
 #include "device/serial_session.hpp"
 #include "hardware_guide/guide_firmware_identity.hpp"
 #include "hardware_guide/guide_saved_configuration.hpp"
@@ -135,6 +137,31 @@ QString AxisStateName(const QString& state) {
       {u"fault"_s, u"故障"_s},        {u"pwm_test"_s, u"PWM 测试"_s},
       {u"stopping"_s, u"正在停止"_s}, {u"open_loop"_s, u"开环运行"_s}};
   return names.value(state, state);
+}
+
+// 按命令字判定是否为只读查询；其余均视为可能改写设备状态。
+bool IsReadOnlyProxyCommand(const QString& command) {
+  const auto words = command.simplified().split(u' ', Qt::SkipEmptyParts);
+  if (words.isEmpty()) return false;
+  const QString first = words.first().toLower();
+  if (first == u"help"_s || first == u"status"_s || first == u"info"_s ||
+      first == u"ping"_s || first == u"get"_s || first == u"ready"_s ||
+      first == u"motion"_s || first == u"table"_s) {
+    return true;
+  }
+  if (words.size() >= 2) {
+    const QString second = words.at(1).toLower();
+    if ((first == u"cal"_s && second == u"status"_s) ||
+        (first == u"timing"_s && second == u"status"_s) ||
+        (first == u"telemetry"_s && second == u"status"_s) ||
+        (first == u"cfg"_s &&
+         (second == u"snapshot"_s || second == u"defaults"_s ||
+          second == u"read"_s)) ||
+        (first == u"trace"_s && second == u"get"_s)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 QLabel* Label(const QString& text, const QString& role = {}) {
@@ -544,19 +571,48 @@ class Workbench : public WorkbenchFrame {
                 ShowReadiness(action, reply);
               }
             });
+    proxy_refresh_timer_.setSingleShot(true);
+    proxy_refresh_timer_.setInterval(300);
+    connect(&proxy_refresh_timer_, &QTimer::timeout, this, [this] {
+      if (!proxy_state_dirty_ || worker_ || spin_active_ ||
+          proxy_command_active_ || !session_.connected() || session_.busy() ||
+          session_.liveTraceActive()) {
+        return;
+      }
+      proxy_state_dirty_ = false;
+      Refresh();
+    });
+    connect(&session_, &SerialSession::rawCommandFinished, this,
+            [this](bool ok, const QJsonObject& reply, const QString& error) {
+              auto done = std::exchange(proxy_pending_reply_, {});
+              const bool mutates = proxy_command_mutates_;
+              proxy_command_active_ = false;
+              proxy_command_mutates_ = false;
+              if (ok && mutates) {
+                proxy_state_dirty_ = true;
+                spin_ram_synced_ = false;
+                if (guide_) guide_->invalidatePreparation();
+              }
+              UpdateButtons();
+              if (done) done(ok, reply, error);
+              if (proxy_state_dirty_ && !proxy_pending_reply_) {
+                proxy_refresh_timer_.start(300);
+              }
+            });
     connect(&session_, &SerialSession::busyChanged, this, [this](bool busy) {
-      if (busy && !telemetry_pending_) {
+      const bool suppress_ui = telemetry_pending_ || proxy_command_active_;
+      if (busy && !suppress_ui) {
         ResetDisplay();
       }
       UpdateButtons();
       if (busy) {
-        if (!telemetry_pending_) {
+        if (!suppress_ui) {
           ShowFeedback(u"正在查询板卡、采样与各动作的就绪条件…"_s);
         }
       } else {
         const bool was_telemetry = telemetry_pending_;
         telemetry_pending_ = false;
-        if (!was_telemetry && session_.connected()) {
+        if (!was_telemetry && !proxy_command_active_ && session_.connected()) {
           ShowFeedback({});
           refresh_->setToolTip(u"状态更新于 %1"_s.arg(
               QTime::currentTime().toString(u"HH:mm:ss"_s)));
@@ -651,6 +707,8 @@ class Workbench : public WorkbenchFrame {
 
   ~Workbench() override {
     closing_ = true;
+    proxy_refresh_timer_.stop();
+    gui_proxy_.reset();
     if (worker_) {
       cancel_->store(true);
       worker_->wait();
@@ -659,6 +717,35 @@ class Workbench : public WorkbenchFrame {
 
   // 借出会话供截图逻辑等待查询结束。引用随 Workbench 销毁而失效。
   SerialSession& session() { return session_; }
+
+  /** 启动本机 CLI 复用代理；已被其他活跃窗口占用或监听失败时返回 false。 */
+  bool startGuiProxy(const QString& serverName = {}) {
+    if (gui_proxy_ && gui_proxy_->isListening()) {
+      if (serverName.isEmpty() || gui_proxy_->serverName() == serverName) {
+        return true;
+      }
+      gui_proxy_.reset();
+    }
+    device::GuiProxyBackend backend;
+    backend.status = [this] { return ProxyStatus(); };
+    backend.exchange = [this](const QString& command, int timeoutMs,
+                              device::GuiProxyReplyCallback done) {
+      ExecuteProxyCommand(command, timeoutMs, std::move(done));
+    };
+    backend.emergencyStop = [this](QString* error) {
+      return TriggerProxyEmergencyStop(error);
+    };
+    auto server = std::make_unique<device::GuiProxyServer>(std::move(backend));
+    if (!server->start(serverName)) {
+      return false;
+    }
+    gui_proxy_ = std::move(server);
+    return true;
+  }
+
+  QString guiProxyServerName() const {
+    return gui_proxy_ ? gui_proxy_->serverName() : QString{};
+  }
 
   // 打开基线并切到波形页。空 baseline 加载内置演示，非空 candidate 在基线加载成功后打开。
   // 任一指定记录读取失败时返回 false，波形页显示错误。
@@ -1588,7 +1675,122 @@ class Workbench : public WorkbenchFrame {
     }
   }
 
+  device::GuiProxyStatus ProxyStatus() const {
+    device::GuiProxyStatus st;
+    const auto src = session_.source();
+    if (src != Source::Serial && src != Source::Can) {
+      st.transport = u"none"_s;
+      st.busy_reason =
+          u"GUI 当前处于模拟模式，--via-gui 仅支持复用真实串口或 CAN 连接。"_s;
+      return st;
+    }
+    const bool is_can = src == Source::Can;
+    const auto target_label = [&]() -> QString {
+      const QString live = session_.targetDisplayName();
+      if (!live.isEmpty()) return live;
+      const auto current = CurrentTarget();
+      return is_can ? current.can.displayName() : current.port;
+    };
+    if (spin_active_) {
+      st.connected = true;
+      st.is_can = is_can;
+      st.transport = is_can ? u"can"_s : u"serial"_s;
+      st.target = target_label();
+      st.can_node = is_can ? CurrentCanEndpoint().node : 0;
+      st.busy = true;
+      st.busy_reason = u"GUI 正在执行电机试转，请等待试转停止后再发命令。"_s;
+      return st;
+    }
+    if (worker_ != nullptr) {
+      st.connected = true;
+      st.is_can = is_can;
+      st.transport = is_can ? u"can"_s : u"serial"_s;
+      st.target = target_label();
+      st.can_node = is_can ? CurrentCanEndpoint().node : 0;
+      st.busy = true;
+      st.busy_reason = u"GUI 正在执行调试任务，请等待任务完成后再发命令。"_s;
+      return st;
+    }
+    if (!session_.connected()) {
+      st.transport = u"none"_s;
+      st.busy_reason = u"GUI 当前未连接实板设备。"_s;
+      return st;
+    }
+    st.connected = true;
+    st.is_can = is_can;
+    st.transport = is_can ? u"can"_s : u"serial"_s;
+    st.target = session_.targetDisplayName();
+    st.can_node = session_.canNode();
+    if (session_.liveTraceActive()) {
+      st.busy = true;
+      st.busy_reason = u"GUI 正在进行实时示波，请先停止示波再执行 CLI 命令。"_s;
+    } else if (proxy_command_active_) {
+      st.busy = true;
+      st.busy_reason = u"GUI 代理正在处理上一条命令。"_s;
+    } else if (session_.busy()) {
+      st.busy = true;
+      st.busy_reason = u"GUI 正在刷新设备状态或读取录波。"_s;
+    }
+    return st;
+  }
+
+  void ExecuteProxyCommand(const QString& command, int timeoutMs,
+                           device::GuiProxyReplyCallback done) {
+    proxy_refresh_timer_.stop();
+    const auto st = ProxyStatus();
+    if (!st.connected || st.busy) {
+      if (done) done(false, {}, st.busy_reason);
+      return;
+    }
+    if (proxy_command_active_) {
+      if (done) done(false, {}, u"GUI 代理正在处理上一条命令。"_s);
+      return;
+    }
+    proxy_command_active_ = true;
+    proxy_command_mutates_ = !IsReadOnlyProxyCommand(command);
+    proxy_pending_reply_ = std::move(done);
+    if (!session_.sendRawCommand(command, timeoutMs)) {
+      auto failed = std::exchange(proxy_pending_reply_, {});
+      proxy_command_active_ = false;
+      proxy_command_mutates_ = false;
+      if (failed) failed(false, {}, u"当前连接状态或命令格式不允许透传。"_s);
+    }
+  }
+
+  bool TriggerProxyEmergencyStop(QString* error) {
+    const auto src = session_.source();
+    if (src != Source::Serial && src != Source::Can) {
+      if (error) {
+        *error = u"GUI 当前处于模拟模式，无法对实板发送急停。"_s;
+      }
+      return false;
+    }
+    if (spin_active_) {
+      spin_controller_.emergencyStop();
+      return true;
+    }
+    if (worker_) {
+      CancelWorker();
+      return true;
+    }
+    if (!session_.connected()) {
+      if (error) *error = u"GUI 当前未连接实板，无法发送急停。"_s;
+      return false;
+    }
+    if (!session_.sendEmergencyStop()) {
+      if (error) *error = u"急停命令发送失败，请立即物理断电检查。"_s;
+      return false;
+    }
+    proxy_state_dirty_ = true;
+    spin_ram_synced_ = false;
+    if (guide_) guide_->invalidatePreparation();
+    proxy_refresh_timer_.start(300);
+    return true;
+  }
+
   void ResetDisplay() {
+    proxy_refresh_timer_.stop();
+    proxy_state_dirty_ = false;
     // 清空上一块板卡或上一次查询的缓存，避免新旧应答混在同一屏。
     info_reply_ = {};
     status_reply_ = {};
@@ -1819,6 +2021,12 @@ class Workbench : public WorkbenchFrame {
   bool spin_ram_synced_ = false;
   bool closing_ = false;
   ConnectionTarget spin_target_;
+  std::unique_ptr<device::GuiProxyServer> gui_proxy_;
+  device::GuiProxyReplyCallback proxy_pending_reply_;
+  bool proxy_command_active_ = false;
+  bool proxy_command_mutates_ = false;
+  bool proxy_state_dirty_ = false;
+  QTimer proxy_refresh_timer_;
 };
 }  // namespace
 
@@ -1922,6 +2130,9 @@ int main(int argc, char** argv) {
     size = size.boundedTo(screen->availableGeometry().size() - QSize(24, 56));
   }
   window.resize(size);
+  if (!parser.isSet(screenshot)) {
+    window.startGuiProxy();
+  }
   window.show();
   if (parser.isSet(screenshot)) {
     auto save = [&] { app.exit(window.grab().save(parser.value(screenshot), "PNG") ? 0 : 1); };

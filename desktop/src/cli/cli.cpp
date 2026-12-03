@@ -51,6 +51,7 @@ double Arguments::numeric(const QString& key, double low, double high) const {
   return n;
 }
 void Console::open(const QString& name) {
+  guiProxy_.reset();
   canMux_.reset();
   canEndpoint_ = {};
   if (port_.isOpen()) {
@@ -86,9 +87,24 @@ void Console::openCanTransport(std::shared_ptr<device::CanTransport> transport,
   if (port_.isOpen()) {
     port_.close();
   }
+  guiProxy_.reset();
   canEndpoint_ = endpoint;
   canEndpoint_.node = node;
   canMux_ = std::make_shared<device::CanMux>(std::move(transport), node, true);
+}
+void Console::openGuiProxy(const QString& serverName) {
+  guiProxy_.reset();
+  canMux_.reset();
+  canEndpoint_ = {};
+  if (port_.isOpen()) {
+    port_.close();
+  }
+  auto client = std::make_unique<device::GuiProxyClient>();
+  client->connectToGui(serverName);
+  guiProxy_ = std::move(client);
+}
+QString Console::guiTargetDisplay() const {
+  return guiProxy_ ? guiProxy_->targetDisplay() : QString();
 }
 std::unique_ptr<CanLink> Console::borrowCanLink(int node) {
   if (!canMux_) {
@@ -102,6 +118,9 @@ std::unique_ptr<CanLink> Console::borrowCanLink(int node) {
   return std::make_unique<CanLink>(canMux_, node);
 }
 Row Console::exchange(const QString& command, int timeoutMs) {
+  if (guiProxy_) {
+    return guiProxy_->exchange(command, timeoutMs, [] { checkInterrupted(); });
+  }
   if (canMux_) {
     const bool cleanup = command == "cfg abort" || command == "trace stop";
     return device::exchangeCanIsoTp(*canMux_, canEndpoint_.node, command,
@@ -115,6 +134,11 @@ Row Console::exchange(const QString& command, int timeoutMs) {
                       collectingTrace_ ? &traceSamples_ : nullptr);
 }
 void Console::beginTraceStream() {
+  if (guiProxy_) {
+    fail(
+        "GUI proxy does not support UART trace streaming; disconnect GUI and "
+        "use --port");
+  }
   if (canMux_) {
     fail("CAN transport does not support UART trace streaming");
   }
@@ -177,6 +201,9 @@ Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs, Rows* s
   fail(command + ": timed out waiting for response");
 }
 bool Console::emergencyStop() {
+  if (guiProxy_) {
+    return guiProxy_->emergencyStop();
+  }
   if (canMux_) {
     return device::sendCanEmergencyStop(*canMux_, canEndpoint_.node);
   }
@@ -189,6 +216,7 @@ DeviceTarget resolveDeviceTarget(const Arguments& args, bool allowDualCan) {
   const bool hasIf = args.has("can-interface");
   const bool hasCh = args.has("can-channel");
   const bool hasNode = args.has("can-node");
+  const bool hasViaGui = args.has("via-gui");
   if (hasIf != hasCh) {
     throw UsageError("Specify both --can-interface and --can-channel");
   }
@@ -203,12 +231,19 @@ DeviceTarget resolveDeviceTarget(const Arguments& args, bool allowDualCan) {
     }
     node = int(raw);
   }
+  if (hasViaGui && (hasPort || hasIf)) {
+    throw UsageError(
+        "--via-gui cannot be combined with --port or "
+        "--can-interface/--can-channel");
+  }
   if (!allowDualCan && hasPort && hasIf) {
     throw UsageError(
         "Specify either --port or --can-interface/--can-channel, not both");
   }
   DeviceTarget target;
-  if (hasPort) {
+  if (hasViaGui) {
+    target.kind = DeviceTarget::Kind::GuiProxy;
+  } else if (hasPort) {
     target.kind = DeviceTarget::Kind::Serial;
     target.port = args.require("port");
     if (allowDualCan && hasIf) {
@@ -225,14 +260,18 @@ DeviceTarget resolveDeviceTarget(const Arguments& args, bool allowDualCan) {
 DeviceTarget requireDeviceTarget(const Arguments& args, bool allowDualCan) {
   auto target = resolveDeviceTarget(args, allowDualCan);
   if (!target.isSet()) {
-    throw UsageError("--port or --can-interface/--can-channel is required");
+    throw UsageError(
+        "--port, --can-interface/--can-channel, or --via-gui is required");
   }
   return target;
 }
 DeviceTarget openDevice(const Arguments& args, Console& console,
                         bool allowDualCan) {
-  const auto target = requireDeviceTarget(args, allowDualCan);
-  if (target.kind == DeviceTarget::Kind::Can) {
+  auto target = requireDeviceTarget(args, allowDualCan);
+  if (target.kind == DeviceTarget::Kind::GuiProxy) {
+    console.openGuiProxy(target.guiProxy);
+    target.guiProxy = console.guiTargetDisplay();
+  } else if (target.kind == DeviceTarget::Kind::Can) {
     console.openCan(target.can);
   } else {
     console.open(target.port);
@@ -307,12 +346,9 @@ static const QList<Command> commands = [] {
        "Read device and action readiness",
        {},
        "port can-interface can-channel can-node for",
-       "json"},
-      {"command",
-       "Send one manual ASCII command",
-       "LINE",
-       "port can-interface can-channel can-node",
-       {}},
+       "json via-gui"},
+      {"command", "Send one manual ASCII command", "LINE",
+       "port can-interface can-channel can-node", "via-gui"},
       {"analyze", "Calculate trace metrics", "CSV", "tick-hz", {}},
       {"identify-mechanics",
        "Fit motor-axis inertia and directional friction from P4 recordings",
@@ -333,7 +369,7 @@ static const QList<Command> commands = [] {
        "Record passive status samples",
        {},
        "port can-interface can-channel can-node seconds out",
-       {}},
+       "via-gui"},
       {"run", "Run a bench stage", "STAGE",
        "port profile out can-interface can-channel can-node", "dry-run power"},
       {"trial cal", "Run one calibration", "KIND",
@@ -345,24 +381,21 @@ static const QList<Command> commands = [] {
        "port can-interface can-channel can-node amps hold-s max-iq-error-a "
        "max-id-a trace-decimation timeout-s out",
        "dry-run power"},
-      {"config backup",
-       "Read the board configuration into a new file",
-       "FILE",
-       "port can-interface can-channel can-node motor assembly",
-       {}},
+      {"config backup", "Read the board configuration into a new file", "FILE",
+       "port can-interface can-channel can-node motor assembly", "via-gui"},
       {"config diff",
        "Compare two saved configurations",
        "BEFORE AFTER",
        {},
        {}},
       {"config restore", "Preview or apply a backup", "FILE",
-       "port can-interface can-channel can-node", "apply"},
+       "port can-interface can-channel can-node", "apply via-gui"},
       {"config swap",
        "Prepare a motor change",
        {},
        "port can-interface can-channel can-node motor assembly previous-motor "
        "previous-assembly pole-pairs motor-from backup",
-       "apply"}};
+       "apply via-gui"}};
   const QString common =
       "port can-interface can-channel can-node profile out uid assembly "
       "firmware approval-source approval-file supply mechanical max-duration-s "
@@ -476,6 +509,8 @@ int runCli(QStringList args, Console& console) {
         {"can-interface", "CAN backend, e.g. pcan"},
         {"can-channel", "CAN adapter channel, e.g. PCAN_USBBUS1"},
         {"can-node", "CAN node ID (1 to 127, default 1)"},
+        {"via-gui",
+         "Reuse the active serial or CAN connection held by the running GUI"},
         {"dry-run", "Show the procedure without opening any transport"},
         {"power", "Allow powered operation"},
         {"timeout-s", "Calibration or controlled-stop timeout in seconds"},

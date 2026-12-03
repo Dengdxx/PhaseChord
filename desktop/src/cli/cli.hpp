@@ -15,6 +15,7 @@
 #include <stdexcept>
 
 #include "device/can_transport.hpp"
+#include "device/gui_proxy.hpp"
 
 namespace bench {
 class CanLink;
@@ -87,7 +88,14 @@ class Console {
   // 注入已打开的 CAN 传输后端（供自动化环回测试复用）。
   void openCanTransport(std::shared_ptr<device::CanTransport> transport,
                         int node, const device::CanEndpoint& endpoint = {});
-  virtual bool isCan() const { return canMux_ != nullptr; }
+  // 连接到运行中的 GUI 代理，复用其当前持有的真实串口或 CAN
+  // 连接；失败时抛异常。
+  virtual void openGuiProxy(const QString& serverName = {});
+  // 返回通过 GUI 代理连接到的目标描述；未走 GUI 代理时返回空字符串。
+  virtual QString guiTargetDisplay() const;
+  virtual bool isCan() const {
+    return canMux_ != nullptr || (guiProxy_ && guiProxy_->isCan());
+  }
   // 当控制台自身运行在 CAN 通道上时，返回共用底层 CanMux
   // 的实时控制链路；否则返回空指针。
   virtual std::unique_ptr<CanLink> borrowCanLink(int node);
@@ -107,22 +115,28 @@ class Console {
   QSerialPort port_;
   std::shared_ptr<device::CanMux> canMux_;
   device::CanEndpoint canEndpoint_;
+  std::unique_ptr<device::GuiProxyClient> guiProxy_;
   Rows traceSamples_;
   bool collectingTrace_ = false;
 };
 
-// 已解析的命令连接目标：串口或 CAN 节点。
+// 已解析的命令连接目标：串口、CAN 节点或 GUI IPC 代理。
 struct DeviceTarget {
-  enum class Kind { None, Serial, Can };
+  enum class Kind { None, Serial, Can, GuiProxy };
   Kind kind = Kind::None;
   QString port;
   device::CanEndpoint can;
+  QString guiProxy;
 
   bool isSet() const { return kind != Kind::None; }
   QString displayName() const {
-    return kind == Kind::Serial ? port
-           : kind == Kind::Can  ? can.displayName()
-                                : QString();
+    if (kind == Kind::Serial) return port;
+    if (kind == Kind::Can) return can.displayName();
+    if (kind == Kind::GuiProxy) {
+      return guiProxy.isEmpty() ? QStringLiteral("GUI")
+                                : QStringLiteral("GUI (%1)").arg(guiProxy);
+    }
+    return QString();
   }
 };
 
@@ -144,11 +158,11 @@ struct Arguments {
 };
 
 // 解析命令行中的 --port / --can-interface / --can-channel / --can-node（默认
-// 1）。 allowDualCan 为假时 --port 与 CAN 参数互斥；参数不成对或越界时抛出
+// 1）或 --via-gui。allowDualCan 为假时目标参数互斥；参数不成对或越界时抛出
 // UsageError。
 DeviceTarget resolveDeviceTarget(const Arguments& args,
                                  bool allowDualCan = false);
-// 要求命令行明确指定至少一个连接目标，否则抛出 UsageError。
+// 要求命令行明确指定至少一个连接目标（直连或 --via-gui），否则抛出 UsageError。
 DeviceTarget requireDeviceTarget(const Arguments& args,
                                  bool allowDualCan = false);
 // 校验目标并打开对应串口或 CAN 控制台，返回已解析目标。

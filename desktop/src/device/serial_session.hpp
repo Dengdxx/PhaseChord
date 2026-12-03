@@ -65,6 +65,20 @@ class SerialSession : public QObject {
   bool liveTraceActive() const { return live_trace_active_; }
   // 硬件来源取决于端口或总线是否打开；模拟来源始终视为已连接。
   bool connected() const;
+  Source source() const { return source_; }
+  /** 返回当前真实硬件连接目标名称；未连接或处于模拟模式时返回空字符串。 */
+  QString targetDisplayName() const;
+  /** 返回当前 CAN 节点号（1..127）；非 CAN 模式返回 0。 */
+  int canNode() const {
+    return source_ == Source::Can ? can_endpoint_.node : 0;
+  }
+  /** 仅在真实硬件已连接且空闲（非实时示波中）时发送一条原始 ASCII 命令。
+   *  command 须为 1..127 字节无换行可打印 ASCII；timeoutMs 限幅到 [100,
+   * 10000]。 受理时返回 true，并在完成后严格触发一次 rawCommandFinished 信号。
+   */
+  bool sendRawCommand(const QString& command, int timeoutMs = 750);
+  /** 尽力向已连接的串口或 CAN 节点发出急停指令（不受 busy() 状态限制）。 */
+  bool sendEmergencyStop();
   /** 读取本来源的演练快照；串口与 CAN 来源返回空对象。快照不可用于实板恢复。 */
   QJsonObject simulatedSnapshot() const;
   /** 从当前演练 RAM 查询一条 info、status 或动作就绪回执；串口与 CAN
@@ -96,6 +110,10 @@ class SerialSession : public QObject {
   void liveTraceSample(const QJsonObject& row);
   // 主动停止时 reason 为空；未开始或通信中断时提供界面提示。
   void liveTraceEnded(const QString& reason);
+  // sendRawCommand() 完成后触发；ok 为真时携带固件返回的 JSON 对象，否则携带
+  // error。
+  void rawCommandFinished(bool ok, const QJsonObject& reply,
+                          const QString& error);
 
  private:
   // 取 pending_ 队首发送；队列空时结束 busy 状态，录波则发出完成信号。
@@ -144,6 +162,8 @@ class SerialSession : public QObject {
   bool live_trace_supported_ = false;
   bool live_adc_supported_ = false;
   bool live_trace_active_ = false;
+  bool raw_command_active_ = false;
+  int raw_timeout_ms_ = 750;
   // 来自 info 的 TIM2 计时频率。
   double trace_tick_hz_ = 0;
   QJsonArray trace_rows_;
