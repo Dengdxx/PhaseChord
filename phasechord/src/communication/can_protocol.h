@@ -27,7 +27,8 @@ enum {
  * data[0] 为操作码，data[4..7] 为小端 float32。data[1..3] 只有 CAN_TONE 使用，
  * 依次为通道、幅值（10 mV 一格，0 表示停止全部通道）和时长（10 ms 一格），
  * 由调用方直接从帧里读取；其余操作码须为 0。
- * 未知操作码、非 CAN_TONE 的保留字节非零或参数为 NaN/Inf 时返回 false，
+ * 停止音频时忽略其余字段并将 *value 置零。
+ * 未知操作码、非 CAN_TONE 的保留字节非零或其余命令参数为 NaN/Inf 时返回 false，
  * 保留 *opcode，此时勿使用 *value。*/
 bool Can_Decode(const uint8_t data[8], uint8_t *opcode, float *value);
 #endif
