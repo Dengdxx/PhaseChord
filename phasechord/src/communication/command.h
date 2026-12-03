@@ -39,7 +39,8 @@ typedef enum {
   COMMAND_READY,
   COMMAND_TIMING,
   COMMAND_TELEMETRY,
-  COMMAND_OPEN_LOOP
+  COMMAND_OPEN_LOOP,
+  COMMAND_STREAM
 } CommandKind;
 
 /* Command_Parse 的输出。COMMAND_INVALID 表示解析失败，其余字段均为零；

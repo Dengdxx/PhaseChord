@@ -106,7 +106,8 @@ void TestInfo() {
             "\"pwm_latch_mode\":\"same_valley\",\"pwm_latch_offset_ticks\":0,"
             "\"pwm_cutoff_offset_ticks\":0,") != std::string::npos);
   Check(json.find("\"encoder_async\":false,\"ready_pwm\":1,"
-                  "\"can_isotp\":1,\"open_loop\":1}\n") != std::string::npos);
+                  "\"can_isotp\":1,\"open_loop\":1,\"uart_stream\":1}\n") !=
+        std::string::npos);
   const std::string key = "\"build_revision\":\"";
   const auto begin = json.find(key);
   Check(begin != std::string::npos);

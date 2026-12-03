@@ -3,10 +3,13 @@
  */
 
 #include "communication/command.h"
+
 #include <ctype.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "communication/stream_wire.h"
 
 /* 从 *text 跳过分隔空白取一个词到 out，返回长度；容量不足返回 -1，行尾返回 0。
  * 成功时 *text 停在词后或行尾，容量不足时停在该词首个放不下的字符。 */
@@ -67,11 +70,15 @@ Command Command_Parse(const char *line) {
       {"timing", COMMAND_TIMING, 1, 0},
       {"telemetry", COMMAND_TELEMETRY, 1, 0},
       {"open_loop", COMMAND_OPEN_LOOP, 0, 2},
+      {"stream", COMMAND_STREAM, 1, 0},
+      {"stream", COMMAND_STREAM, 1, 1},
   };
   for (unsigned i = 0; i < sizeof(entries)/sizeof(entries[0]); ++i) {
     const struct Entry *e = &entries[i];
     if (strcmp(e->name, tokens[0])) { continue; }
-    if (count != 1 + e->names + e->numbers) { return c; }
+    if (count != 1 + e->names + e->numbers) {
+      continue;
+    }
     if (e->names) { memcpy(c.name, tokens[1], strlen(tokens[1]) + 1U); }
     for (unsigned j = 0; j < e->numbers; ++j) {
       char *end;
@@ -95,6 +102,20 @@ Command Command_Parse(const char *line) {
     if (e->kind == COMMAND_TELEMETRY && strcmp(c.name, "status") &&
         strcmp(c.name, "on") && strcmp(c.name, "off")) {
       return (Command){0};
+    }
+    if (e->kind == COMMAND_STREAM) {
+      if (e->numbers == 0U) {
+        if (strcmp(c.name, "status") && strcmp(c.name, "on") &&
+            strcmp(c.name, "off")) {
+          return (Command){0};
+        }
+      } else {
+        if (strcmp(c.name, "on") || c.values[0] < (float)STREAM_MIN_HZ ||
+            c.values[0] > (float)STREAM_MAX_HZ ||
+            floorf(c.values[0]) != c.values[0]) {
+          return (Command){0};
+        }
+      }
     }
     c.kind = e->kind;
     return c;

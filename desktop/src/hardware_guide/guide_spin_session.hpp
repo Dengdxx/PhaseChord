@@ -55,7 +55,8 @@ struct SpinTarget {
   QJsonObject parameters;
 };
 
-/** 200 ms 节拍发布给波形与 KPI 栏的实测/仿真快照。 */
+/** 发布给波形与 KPI 栏的实测/仿真快照（串口支持推流时按 200 Hz 发布，其余路径按
+ * 200 ms 抽样）。 */
 struct SpinTelemetry {
   double timeSec = 0.0;
   double elapsedSec = 0.0;
@@ -76,6 +77,7 @@ struct SpinTelemetry {
   bool voltageLimited = false;
   int heartbeatCount = 0;
   int lastHeartbeatAgoMs = 0;
+  int sampleRateHz = 0;
   QString axisState = QStringLiteral("idle");
   int fault = 0;
   int boardFault = 0;

@@ -54,10 +54,10 @@ bool Matches(const QString& action, const QJsonObject& object) {
         && object.value(u"state"_s).isDouble();
   }
   if (IsLiveStart(action) || action == kLiveStop ||
-      action.startsWith(u"telemetry "_s)) {
+      action.startsWith(u"telemetry "_s) || action == u"stream off"_s) {
     return object.value(u"ok"_s).isBool() &&
            (!object.value(u"ok"_s).toBool() ||
-            action.startsWith(u"telemetry "_s) ||
+            action.startsWith(u"telemetry "_s) || action == u"stream off"_s ||
             object.value(u"trace"_s).toString() == action.section(u' ', 1, 1));
   }
   const auto ready = object.value(u"ready"_s);
@@ -129,6 +129,7 @@ bool SerialSession::open(const QString& port) {
     emit disconnected(u"无法打开 %1：%2"_s.arg(port, port_.errorString()));
     return false;
   }
+  uart_stream_cleared_ = false;
   port_.clear();
   return true;
 }
@@ -231,6 +232,7 @@ void SerialSession::closePort(const QString& message) {
   IsoTp_Reset(&can_isotp_);
   can_tx_payload_.clear();
   live_trace_active_ = false;
+  uart_stream_cleared_ = false;
   cached_trace_supported_ = false;
   live_trace_supported_ = false;
   live_adc_supported_ = false;
@@ -489,7 +491,8 @@ void SerialSession::sendNext() {
   const QString command = raw_command_active_ || awaiting_ == u"info"_s ||
                                   awaiting_ == u"status"_s ||
                                   awaiting_.startsWith(u"trace "_s) ||
-                                  awaiting_.startsWith(u"telemetry "_s)
+                                  awaiting_.startsWith(u"telemetry "_s) ||
+                                  awaiting_.startsWith(u"stream "_s)
                               ? awaiting_
                               : u"ready "_s + awaiting_;
   if (!live_trace_active_) { buffer_.clear(); }
@@ -545,6 +548,10 @@ void SerialSession::receive(const QByteArray& bytes) {
       end = buffer_.indexOf('\n');
       continue;
     }
+    if (line.startsWith('$')) {
+      end = buffer_.indexOf('\n');
+      continue;
+    }
     if (awaiting_.isEmpty()) {
       end = buffer_.indexOf('\n');
       continue;
@@ -594,10 +601,20 @@ void SerialSession::receive(const QByteArray& bytes) {
           // 上次物理断线可能来不及发停止命令，首次识别流式板卡后清理旧流。
           pending_.prepend(kLiveStop);
         }
+        if (object.value(u"uart_stream"_s).toInt() == 1 &&
+            !uart_stream_cleared_) {
+          // 若此前试转异常断连未能关流，首次识别支持推流的板卡后清理残留流。
+          uart_stream_cleared_ = true;
+          pending_.prepend(u"stream off"_s);
+        }
       }
-      if (IsLiveStart(action) || action == kLiveStop) { liveTraceReply(action, object); }
-      else if (downloading_trace_) { traceReply(action, object); }
-      else { emit reply(action, object); }
+      if (IsLiveStart(action) || action == kLiveStop) {
+        liveTraceReply(action, object);
+      } else if (downloading_trace_) {
+        traceReply(action, object);
+      } else if (action != u"stream off"_s) {
+        emit reply(action, object);
+      }
       if (generation != generation_) { return; }
       // 回到事件循环再发下一条，避免在 readyRead 回调里重入写串口。
       QTimer::singleShot(0, this, [this, generation] {

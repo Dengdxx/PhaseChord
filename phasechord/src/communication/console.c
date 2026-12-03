@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "communication/reply_buffer.h"
+#include "communication/stream_wire.h"
 #include "usart.h"
 
 /* 容量取定值以保证接收路径有界：256 字节接收环、127 字符行长，回复共用 1536
@@ -23,6 +24,8 @@ static char line[LINE_CAPACITY];
 static size_t line_length;
 static uint8_t discard_line;              /* 当前行超长或含非法字符，行尾只回错误。 */
 static char* tx_buffer; /* 借用共用前台回复缓冲，tx_busy 期间不可释放或改写。 */
+static char stream_tx[STREAM_LINE_SIZE +
+                      1U]; /* 串口推流专用静态发送缓冲，不占用 ReplyBuffer。 */
 static uint8_t pending_reply; /* 共用缓冲被占时保留已收齐的行或错误提示。 */
 static volatile uint8_t tx_busy;
 
@@ -82,22 +85,31 @@ static int ReadByte(void) {
   return result;
 }
 
+static bool StartDmaTx(char* buffer, size_t size) {
+  tx_busy = 1;
+  if (HAL_UART_Transmit_DMA(&huart1, (uint8_t*)buffer, (uint16_t)size) ==
+      HAL_OK) {
+    return true;
+  }
+  tx_busy = 0;
+  ++rx_errors;
+  return false;
+}
+
 static void Transmit(size_t size) {
   if (!size) {
     ReplyBuffer_Release(REPLY_OWNER_CONSOLE);
     tx_buffer = NULL;
     return;
   }
-  tx_busy = 1;
-  if (HAL_UART_Transmit_DMA(&huart1, (uint8_t*)tx_buffer, (uint16_t)size) !=
-      HAL_OK) {
-    /* 启动失败就释放缓冲并计错，回复丢失由上层超时报告。 */
-    tx_busy = 0;
+  if (!StartDmaTx(tx_buffer, size)) {
+    /* 启动失败就释放缓冲，回复丢失由上层超时报告。 */
     ReplyBuffer_Release(REPLY_OWNER_CONSOLE);
     tx_buffer = NULL;
-    ++rx_errors;
   }
 }
+
+static void TransmitStream(size_t size) { (void)StartDmaTx(stream_tx, size); }
 
 static bool DispatchPendingReply(void) {
   char* reply = ReplyBuffer_Acquire(REPLY_OWNER_CONSOLE);
@@ -137,6 +149,11 @@ void Console_Poll(void) {
   for (;;) {
     const int ch = ReadByte();
     if (ch == -1) {
+      const size_t stream_size =
+          Axis_PollStreamFrame(stream_tx, sizeof(stream_tx));
+      if (stream_size > 0U && stream_size < sizeof(stream_tx)) {
+        TransmitStream(stream_size);
+      }
       return;
     }
     if (ch == -2) {

@@ -49,6 +49,24 @@ int main(void) {
   const Command ol_zero = Command_Parse("open_loop 0 0");
   assert(ol_zero.kind == COMMAND_OPEN_LOOP && ol_zero.values[0] == 0.0f &&
          ol_zero.values[1] == 0.0f);
+  /* stream 命令支持无数值的 status/on/off 以及带 [1, 500] 整数频率的 on。 */
+  const Command stream_status = Command_Parse("stream status");
+  assert(stream_status.kind == COMMAND_STREAM &&
+         strcmp(stream_status.name, "status") == 0);
+  const Command stream_on_default = Command_Parse("stream on");
+  assert(stream_on_default.kind == COMMAND_STREAM &&
+         strcmp(stream_on_default.name, "on") == 0 &&
+         stream_on_default.values[0] == 0.0f);
+  const Command stream_off = Command_Parse("stream off");
+  assert(stream_off.kind == COMMAND_STREAM &&
+         strcmp(stream_off.name, "off") == 0);
+  const char* stream_cmds[] = {"stream on 1", "stream on 200", "stream on 500"};
+  const float stream_hz[] = {1.0f, 200.0f, 500.0f};
+  for (unsigned i = 0; i < 3U; ++i) {
+    const Command parsed = Command_Parse(stream_cmds[i]);
+    assert(parsed.kind == COMMAND_STREAM && strcmp(parsed.name, "on") == 0 &&
+           parsed.values[0] == stream_hz[i]);
+  }
   Command c = Command_Parse("gain c -0.0081");
   assert(c.phase == 2 && fabsf(c.gain_a_per_count + 0.0081f) < 1e-8f);
   /* 非法类别：未知/空命令、缺参、多参、非法相序、零/非有限/溢出数值和尾随字符。 */
@@ -73,7 +91,19 @@ int main(void) {
                            "open_loop 1.5 10 20",
                            "open_loop nan 10",
                            "open_loop 1.5 inf",
-                           "open_loop 1.5 10x"};
+                           "open_loop 1.5 10x",
+                           "stream",
+                           "stream pause",
+                           "stream status extra",
+                           "stream status 200",
+                           "stream off 200",
+                           "stream on 0",
+                           "stream on -1",
+                           "stream on 501",
+                           "stream on 200.5",
+                           "stream on nan",
+                           "stream on inf",
+                           "stream on 10x"};
   for (unsigned i = 0; i < sizeof(invalid)/sizeof(invalid[0]); ++i) {
     assert(Command_Parse(invalid[i]).kind == COMMAND_INVALID);
   }

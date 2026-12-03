@@ -171,6 +171,7 @@ class SerialSession : public QObject {
   bool live_trace_supported_ = false;
   bool live_adc_supported_ = false;
   bool live_trace_active_ = false;
+  bool uart_stream_cleared_ = false;
   bool raw_command_active_ = false;
   int raw_timeout_ms_ = 750;
   // 来自 info 的 TIM2 计时频率。

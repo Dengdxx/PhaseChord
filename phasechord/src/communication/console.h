@@ -27,6 +27,10 @@ uint32_t Console_RxErrors(void);
  * 请求按远程命令处理：闭环启动后受 command_timeout_ms 约束，ping 刷新时限，
  * status 等查询只读取状态。 */
 void Axis_Command(const char *line, char *reply, size_t capacity);
+/* 由应用实现，在串口与 DMA 均空闲时按需生成一条精简推流帧写入 frame。
+ * capacity 至少应能容纳完整帧与 NUL；无待发帧时返回 0，否则返回写入长度
+ * （小于 capacity 且不含 NUL），不得重入 Console。 */
+size_t Axis_PollStreamFrame(char* frame, size_t capacity);
 
 #ifdef __cplusplus
 }

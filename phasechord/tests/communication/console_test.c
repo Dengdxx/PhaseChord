@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "communication/reply_buffer.h"
+#include "communication/stream_wire.h"
 #include "usart.h"
 
 /* HAL 桩把接收字节交给 RxCplt 回调，并记录最近发送内容和执行过的命令。 */
@@ -20,6 +21,8 @@ static unsigned interrupt_after;
 static uint32_t primask;
 static char executed[80];
 static char transmitted[768];
+static char pending_stream[STREAM_LINE_SIZE + 1U];
+static size_t pending_stream_len;
 
 unsigned HAL_UART_Receive_IT(UART_HandleTypeDef *uart, uint8_t *data, uint16_t n) {
   assert(n == 1);
@@ -49,6 +52,15 @@ void Axis_Command(const char *line, char *reply, size_t capacity) {
   memcpy(executed, line, strlen(line) + 1U);
   memcpy(reply, "OK\r\n", sizeof("OK\r\n"));
   ++commands;
+}
+size_t Axis_PollStreamFrame(char* frame, size_t capacity) {
+  if (!pending_stream_len || capacity <= pending_stream_len) {
+    return 0;
+  }
+  memcpy(frame, pending_stream, pending_stream_len + 1U);
+  const size_t n = pending_stream_len;
+  pending_stream_len = 0;
+  return n;
 }
 static void feed(const char *text) {
   while (*text) {
@@ -137,5 +149,51 @@ int main(void) {
   complete_tx();
   Console_Poll();
   assert(ReplyBuffer_Owner() == REPLY_OWNER_NONE);
+
+  /* 未开启或无待发推流帧时，空闲轮询不触发 DMA。 */
+  const unsigned before_stream = transmissions;
+  Console_Poll();
+  assert(transmissions == before_stream &&
+         ReplyBuffer_Owner() == REPLY_OWNER_NONE);
+
+  /* 空闲且待发流帧存在时发出推流帧，且不申请 ReplyBuffer。 */
+  StreamSample stream_sample;
+  memset(&stream_sample, 0, sizeof(stream_sample));
+  stream_sample.seq = 42;
+  pending_stream_len = StreamWire_Encode(&stream_sample, pending_stream);
+  assert(pending_stream_len == STREAM_LINE_SIZE);
+  Console_Poll();
+  assert(transmissions == before_stream + 1 &&
+         strcmp(transmitted, pending_stream) == 0 &&
+         ReplyBuffer_Owner() == REPLY_OWNER_NONE);
+
+  /* DMA 在途时不启动下一条流帧。 */
+  pending_stream_len = StreamWire_Encode(&stream_sample, pending_stream);
+  Console_Poll();
+  assert(transmissions == before_stream + 1 &&
+         pending_stream_len == STREAM_LINE_SIZE);
+  complete_tx();
+
+  /* CAN 持有 ReplyBuffer 时仍允许串口发送推流帧，释放前保持归属不变。 */
+  assert(ReplyBuffer_Acquire(REPLY_OWNER_CAN) != NULL);
+  Console_Poll();
+  assert(transmissions == before_stream + 2 &&
+         strcmp(transmitted, pending_stream) == 0 &&
+         ReplyBuffer_Owner() == REPLY_OWNER_CAN);
+  complete_tx();
+  ReplyBuffer_Release(REPLY_OWNER_CAN);
+
+  /* 同拍既有完整命令又有待发流帧时，优先发送命令回复，下一空闲轮询再发流帧。 */
+  pending_stream_len = StreamWire_Encode(&stream_sample, pending_stream);
+  feed("ping\n");
+  Console_Poll();
+  assert(transmissions == before_stream + 3 && strcmp(executed, "ping") == 0 &&
+         strcmp(transmitted, "OK\r\n") == 0 &&
+         pending_stream_len == STREAM_LINE_SIZE);
+  complete_tx();
+  Console_Poll();
+  assert(transmissions == before_stream + 4 &&
+         strcmp(transmitted, pending_stream) == 0);
+  complete_tx();
   return 0;
 }

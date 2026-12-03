@@ -4,6 +4,7 @@
 
 #include "motor/axis.h"
 
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -14,6 +15,7 @@
 #include "communication/can_protocol.h"
 #include "communication/command.h"
 #include "communication/console.h"
+#include "communication/stream_wire.h"
 #include "config/config_flash.h"
 #include "config/config_transfer.hpp"
 #include "cordic.h"
@@ -33,6 +35,9 @@ phasechord::AxisConfig config;
 phasechord::ConfigTransfer config_transfer;
 phasechord::AxisController axis;
 bool started, config_loaded, config_error, zero_requested;
+bool stream_enabled, stream_has_sent;
+uint32_t stream_hz, stream_period_ticks, stream_last_tick;
+uint16_t stream_seq;
 const phasechord::ConfigFlashIo flash{nullptr, ConfigFlash_Read, ConfigFlash_Erase, ConfigFlash_Program};
 
 // CORDIC 接收 angle/π 的 Q1.31 编码，先读 cos 再读 sin。
@@ -80,6 +85,66 @@ Observation Observe() {
   // 采集中断后旧位置不能作为前台判断依据。
   if (!o.fresh) { o.axis.position.valid = false; }
   return o;
+}
+
+int32_t ClampWholeTurns(int64_t whole) {
+  if (whole > INT32_MAX) {
+    return INT32_MAX;
+  }
+  if (whole < INT32_MIN) {
+    return INT32_MIN;
+  }
+  return static_cast<int32_t>(whole);
+}
+
+StreamSample BuildStreamSample(const Observation& o,
+                               const phasechord::AxisConfig& cfg,
+                               uint16_t seq) {
+  const auto& s = o.sample;
+  const auto& a = o.axis;
+  uint8_t flags = 0;
+  if (s.pwm_enabled) {
+    flags |= STREAM_FLAG_PWM;
+  }
+  if (o.fresh) {
+    flags |= STREAM_FLAG_FRESH;
+  }
+  if (s.encoder_valid && o.fresh) {
+    flags |= STREAM_FLAG_ENCODER_VALID;
+  }
+  if (a.current.current_limited) {
+    flags |= STREAM_FLAG_CURRENT_LIMITED;
+  }
+  if (a.current.voltage_limited) {
+    flags |= STREAM_FLAG_VOLTAGE_LIMITED;
+  }
+  if (cfg.outer_loop_mode == 1U) {
+    flags |= STREAM_FLAG_OUTER_CASCADE;
+  }
+  if (a.position_reference_valid && o.fresh) {
+    flags |= STREAM_FLAG_REFERENCE_VALID;
+  }
+  if (a.position.valid) {
+    flags |= STREAM_FLAG_POSITION_VALID;
+  }
+
+  StreamSample sample{};
+  sample.tick = (o.fresh && s.current_tick_valid) ? s.current_tick : TIM2->CNT;
+  sample.state = static_cast<uint8_t>(a.state);
+  sample.fault = static_cast<uint8_t>(a.fault);
+  sample.board_fault = static_cast<uint8_t>(s.fault);
+  sample.flags = flags;
+  sample.position_whole = ClampWholeTurns(a.position.whole_turns);
+  sample.position_turn = a.position.fractional_turns;
+  sample.velocity = a.position.velocity_turns_s;
+  sample.reference_velocity = a.reference_velocity_turns_s;
+  sample.position_error = a.following_position_error_turns;
+  sample.iq = a.current.iq_a;
+  sample.iq_ref = a.current.iq_target_a;
+  sample.id = a.current.id_a;
+  sample.vq = a.current.vq_v;
+  sample.seq = seq;
+  return sample;
 }
 
 // 按 ADC 码上升方向设置 A/B 比较器阈值；负增益时对应负电流侧。
@@ -368,7 +433,7 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
           "pwm a b c ms cal status|r|l|commutation|encoder|cogging inject "
           "adc|spi|overrun|break "
           "table encoder|cogging n timing status|reset telemetry "
-          "status|on|off\"}\n");
+          "status|on|off stream status|on|off\"}\n");
       return;
     case COMMAND_INFO: {
       const auto* uid = reinterpret_cast<volatile const uint32_t*>(UID_BASE);
@@ -435,6 +500,28 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
                     "{\"ok\":true,\"can_periodic\":%s,\"period_ms\":100}\n",
                     Can_PeriodicFeedbackEnabled() ? "true" : "false");
       return;
+    case COMMAND_STREAM: {
+      if (!std::strcmp(c.name, "on")) {
+        const uint32_t hz = c.values[0] >= 1.0f
+                                ? static_cast<uint32_t>(c.values[0])
+                                : static_cast<uint32_t>(STREAM_DEFAULT_HZ);
+        stream_enabled = true;
+        stream_hz = hz;
+        stream_period_ticks = G431_TIM2_HZ / hz;
+        stream_has_sent = false;
+        stream_seq = 0;
+      } else if (!std::strcmp(c.name, "off")) {
+        stream_enabled = false;
+        stream_hz = 0;
+        stream_period_ticks = 0;
+        stream_has_sent = false;
+      }
+      std::snprintf(reply, capacity,
+                    "{\"ok\":true,\"enabled\":%s,\"hz\":%lu}\n",
+                    stream_enabled ? "true" : "false",
+                    static_cast<unsigned long>(stream_hz));
+      return;
+    }
     case COMMAND_READY:
       // 查询前置条件，不检查具体 PWM 参数，也不是台架或实板安全批准。
       if (!std::strcmp(c.name, "pwm")) {
@@ -628,4 +715,29 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
   } else {
     Ack(reply,capacity,ok);
   }
+}
+
+extern "C" size_t Axis_PollStreamFrame(char* frame, size_t capacity) {
+  if (!stream_enabled || !frame || capacity <= STREAM_LINE_SIZE ||
+      stream_period_ticks == 0U) {
+    return 0;
+  }
+  const uint32_t now = TIM2->CNT;
+  if (stream_has_sent) {
+    const uint32_t elapsed = now - stream_last_tick;
+    if (elapsed < stream_period_ticks) {
+      return 0;
+    }
+    if (elapsed < 2U * stream_period_ticks) {
+      stream_last_tick += stream_period_ticks;
+    } else {
+      stream_last_tick = now;
+    }
+  } else {
+    stream_last_tick = now;
+    stream_has_sent = true;
+  }
+  const auto o = Observe();
+  const StreamSample sample = BuildStreamSample(o, config, stream_seq++);
+  return StreamWire_Encode(&sample, frame);
 }

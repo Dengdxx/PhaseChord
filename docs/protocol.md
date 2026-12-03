@@ -4,7 +4,7 @@
 
 ## 串口命令
 
-USART1 使用 921600 baud、8N1（启用 8 字节硬件 FIFO）。命令为一行可打印 ASCII，最多 127 个字符，以 CR 或 LF 结束。命令区分大小写，参数用空格分隔。每条命令返回一行 JSON，`ok` 表示命令是否被接受。等待应答后再发送下一条命令。[串口收发](../phasechord/src/communication/console.c)、[命令解析](../phasechord/src/communication/command.c)
+USART1 使用 921600 baud、8N1（启用 8 字节硬件 FIFO）。命令为一行可打印 ASCII，最多 127 个字符，以 CR 或 LF 结束。命令区分大小写，参数用空格分隔。每条命令返回一行 JSON，`ok` 表示命令是否被接受。普通命令应答期间等待回复后再发下一条命令；开启 `stream on` 后，固件在前台空闲时连续推送 `$` 开头的精简遥测帧。[串口收发](../phasechord/src/communication/console.c)、[命令解析](../phasechord/src/communication/command.c)
 
 工作台的 `--cli command` 屏蔽启动、运动、直接 PWM、带电校准和故障注入。台架带电动作通过带超时和停机流程的试验命令执行。[校准](calibration.md)、[电流阶跃](developer-workflow.md)、[实板验证](hardware-validation.md)
 
@@ -34,6 +34,7 @@ USART1 使用 921600 baud、8N1（启用 8 字节硬件 FIFO）。命令为一�
 | `inject <故障>` | 输出运行时注入一次缺采样（`adc`）、缺编码器读数（`spi`）、计算超期（`overrun`）或软件 break（`break`）。 |
 | `table <表名> <索引>` | 读取 `encoder` 或 `cogging` 表中 0 至 255 号量化节点及尺度。 |
 | `telemetry <status\|on\|off>` | 查询或开关 CAN `100 ms` 周期状态广播（`0x280 + node`，上电默认关闭；`status.can_telemetry` 同步报告当前状态）。 |
+| `stream <status\|on [Hz]\|off>` | 查询或开关 USART1 前台精简遥测推流（`on` 默认 200 Hz，范围 1 至 500 整数 Hz），开启后在前台空闲时推送 66 字节 `$` 帧，不占用快环中断。 |
 
 UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、运动和力矩设定，以及心跳，会刷新时限。查询状态期间时限照常递减。校准和直接 PWM 测试分别使用校准总时限和指定时长。校零或校准结果应用完成后，轴才接受下一次启动。[轴请求实现](../phasechord/src/motor/axis.cpp)、[轴状态机](../phasechord/src/motor/axis_controller.cpp)
 
@@ -47,6 +48,7 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 | `build_type` | 构建类型，如 `Debug`、`Release` 或带分段计时的 `Release-diagnostic`。 |
 | `ready_pwm` | 数值 `1` 表示支持 PWM 就绪查询。不能仅凭 `fw=4` 假定该能力存在。 |
 | `open_loop` | 数值 `1` 表示支持连续开环模式（`ready open_loop`、`start open_loop`、`open_loop` 及 `status.state = "open_loop"`）。 |
+| `uart_stream` | 数值 `1` 表示支持串口开关式精简遥测推流（`stream status\|on [Hz]\|off`）。 |
 | `trace_stream`、`trace_adc` | 当前均为 `0`，不支持串口实时录波及 ADC 扩展。旧固件返回 `1` 时才适用下文的历史录波协议。 |
 | `pwm_latch_mode` | `same_valley` 或 `next_peak`，表示本构建的 CCR 锁存边沿。 |
 | `pwm_latch_offset_ticks`、`pwm_cutoff_offset_ticks` | 采样捕获到锁存、提交截止点的 TIM2 ticks；未成功配置时为 0。 |
@@ -74,6 +76,24 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 | `state` | 轴状态字符串：`"idle"`、`"current"`、`"position"`、`"calibration"`、`"fault"`、`"pwm_test"`、`"stopping"` 或 `"open_loop"`（对应 `AxisState` 枚举值 `7`）。开环态保留 A/B 电流采样检测、硬件 break、软件过流跳闸、远程超时看门狗以及编码器有效时的超速保护；不因无编码器而阻断输出。 |
 
 字段和枚举定义见[串口应答实现](../phasechord/src/motor/axis.cpp)、[轴状态与故障](../phasechord/src/motor/axis_controller.hpp)和[板层采样与故障](../phasechord/src/board/g431_io.h)。
+
+### 精简串口遥测推流
+
+发送 `stream on`（或 `stream on <Hz>`，整数 1 至 500，默认 200 Hz）后，固件在前台 `Console_Poll` 读取到串口 RX 环空闲、无待发命令回复且 UART TX DMA 空闲时，按 `TIM2` 硬件节拍采样 `Observe()` 无锁快照并推送一行 66 字节精简帧，不触碰 20 kHz 快环中断也不占用串口/CAN 共用 `ReplyBuffer`。发送 `stream off` 即停止推流；与 `@` 历史录波帧不同，`$` 帧由串口收发层自动分流，不影响同步 JSON 命令交互。
+
+每行由 `$`、64 个无填充标准 Base64 字符和 LF 组成（共 66 字节），解码后的 48 字节按小端布局，前 46 字节为载荷，末 2 字节为 CRC-16/CCITT-FALSE：
+
+| 字节偏移 | 类型 | 字段与说明 |
+| --- | --- | --- |
+| 0 | `uint32` | `tick`，优先取采样 `TIM2` 捕获计数，未运行时回落当前 `TIM2->CNT`。 |
+| 4、5、6、7 | `uint8` | `state`、`fault`、`board_fault`、`flags`（位 0–7 依次为 `pwm`、`fresh`、`encoder_valid`、`current_limited`、`voltage_limited`、`outer_cascade`、`reference_valid`、`position_valid`）。 |
+| 8、12、16 | `int32`、`float32`、`float32` | `position_whole`（圈）、`position_turn`（圈）、`velocity`（圈/s）。 |
+| 20、24 | `float32` | `reference_velocity`（圈/s）、`position_error`（圈）。 |
+| 28、32、36、40 | `float32` | `iq`、`iq_ref`、`id`（A）与 `vq`（V）。 |
+| 44 | `uint16` | `seq`，递增帧序号（每次开启归零）。 |
+| 46 | `uint16` | 前 46 字节的 CRC-16/CCITT-FALSE。 |
+
+详见[帧定义](../phasechord/src/communication/stream_wire.h)。
 
 ### 实时录波
 

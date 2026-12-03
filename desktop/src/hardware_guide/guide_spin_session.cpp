@@ -19,6 +19,7 @@
 #include <utility>
 
 #include "cli/cli.hpp"
+#include "communication/stream_wire.h"
 #include "hardware_guide/task_execution.hpp"
 
 using namespace Qt::StringLiterals;
@@ -27,6 +28,8 @@ namespace guide {
 namespace {
 
 constexpr int kSamplePeriodMs = 200;
+constexpr int kStreamRateHz = STREAM_DEFAULT_HZ;
+constexpr int kStreamPumpMaxMs = 15;
 constexpr int kHeartbeatIntervalMs = 75;
 constexpr int kRunCommandTimeoutMs = 250;
 constexpr int kIdleCommandTimeoutMs = 500;
@@ -124,6 +127,28 @@ QString FormatTargetCommand(const SpinTarget& target, int stepSign,
   return u"move %1"_s.arg(bench::decimal(std::clamp(delta, -1000.0, 1000.0)));
 }
 
+void PopulateOuterReferences(SpinTelemetry& t, bool encoderValid,
+                             bool hasMotion, bool referenceValid,
+                             double refVelRps, double posErrTurns,
+                             bool directCascadeVelocity, int stepSign,
+                             const SpinTarget& target) {
+  const double kt = std::max(
+      0.0, ParamOr(target.parameters, u"torque_constant_nm_per_a"_s, 0.1));
+  t.torqueNm = std::abs(t.iqA) * kt;
+  t.busVoltageV = ParamOr(target.parameters, u"bus_voltage_v"_s, 12.0);
+  if (target.mode == SpinMode::OpenLoop) {
+    const int pp = std::max(1, static_cast<int>(std::lround(ParamOr(
+                                   target.parameters, u"pole_pairs"_s, 7.0))));
+    t.speedRefRps = ComputeOpenLoopElecHz(target, stepSign) / pp;
+  } else if (target.mode == SpinMode::Outer && hasMotion && encoderValid) {
+    t.speedRefRps = refVelRps;
+    if (!directCascadeVelocity && referenceValid) {
+      t.posRefTurns = t.posTurns - posErrTurns;
+      t.posGoalTurns = t.posRefTurns;
+    }
+  }
+}
+
 SpinTelemetry TelemetryFromStatus(const bench::Row& status,
                                   const bench::Row& motion, double timeSec,
                                   double elapsedSec, int heartbeatCount,
@@ -142,10 +167,6 @@ SpinTelemetry TelemetryFromStatus(const bench::Row& status,
   t.iqRefA = status.value(u"iq_ref"_s).toDouble();
   t.idA = status.value(u"id"_s).toDouble();
   t.vqV = status.value(u"vq"_s).toDouble();
-  const double kt = std::max(
-      0.0, ParamOr(target.parameters, u"torque_constant_nm_per_a"_s, 0.1));
-  t.torqueNm = std::abs(t.iqA) * kt;
-  t.busVoltageV = ParamOr(target.parameters, u"bus_voltage_v"_s, 12.0);
   t.currentLimited = status.value(u"current_limited"_s).toBool() ||
                      status.value(u"current_limited"_s).toInt() != 0;
   t.voltageLimited = status.value(u"voltage_limited"_s).toBool() ||
@@ -158,22 +179,51 @@ SpinTelemetry TelemetryFromStatus(const bench::Row& status,
     t.posTurns = status.value(u"position_whole"_s).toDouble() +
                  status.value(u"position_turn"_s).toDouble();
   }
-  if (target.mode == SpinMode::OpenLoop) {
-    const int pp = std::max(1, static_cast<int>(std::lround(ParamOr(
-                                   target.parameters, u"pole_pairs"_s, 7.0))));
-    t.speedRefRps = ComputeOpenLoopElecHz(target, stepSign) / pp;
-  } else if (target.mode == SpinMode::Outer && !motion.isEmpty() &&
-             t.encoderValid) {
-    t.speedRefRps = motion.value(u"reference_velocity_turns_s"_s).toDouble();
-    const bool directVelocity = target.outerCmd == SpinOuterCmd::Velocity &&
-                                status.value(u"outer_loop_mode"_s).toInt() == 1;
-    if (!directVelocity && (motion.value(u"reference_valid"_s).toInt() != 0 ||
-                            motion.value(u"reference_valid"_s).toBool())) {
-      t.posRefTurns =
-          t.posTurns - motion.value(u"position_error_turns"_s).toDouble();
-      t.posGoalTurns = t.posRefTurns;
-    }
+  const bool directVelocity = target.outerCmd == SpinOuterCmd::Velocity &&
+                              status.value(u"outer_loop_mode"_s).toInt() == 1;
+  const bool refValid = motion.value(u"reference_valid"_s).toInt() != 0 ||
+                        motion.value(u"reference_valid"_s).toBool();
+  PopulateOuterReferences(
+      t, t.encoderValid, !motion.isEmpty(), refValid,
+      motion.value(u"reference_velocity_turns_s"_s).toDouble(),
+      motion.value(u"position_error_turns"_s).toDouble(), directVelocity,
+      stepSign, target);
+  return t;
+}
+
+SpinTelemetry TelemetryFromStream(const StreamSample& sample, double timeSec,
+                                  double elapsedSec, int heartbeatCount,
+                                  int lastHbAgoMs, int stepSign,
+                                  const SpinTarget& target, int rateHz) {
+  SpinTelemetry t;
+  t.sampleRateHz = rateHz;
+  t.timeSec = timeSec;
+  t.elapsedSec = elapsedSec;
+  t.axisState = QString::fromLatin1(StreamWire_StateName(sample.state));
+  t.fault = sample.fault;
+  t.boardFault = sample.board_fault;
+  t.pwmEnabled = (sample.flags & STREAM_FLAG_PWM) != 0;
+  t.encoderValid = (sample.flags & STREAM_FLAG_ENCODER_VALID) != 0;
+  t.iqA = sample.iq;
+  t.iqRefA = sample.iq_ref;
+  t.idA = sample.id;
+  t.vqV = sample.vq;
+  t.currentLimited = (sample.flags & STREAM_FLAG_CURRENT_LIMITED) != 0;
+  t.voltageLimited = (sample.flags & STREAM_FLAG_VOLTAGE_LIMITED) != 0;
+  t.heartbeatCount = heartbeatCount;
+  t.lastHeartbeatAgoMs = lastHbAgoMs;
+
+  if (t.encoderValid) {
+    t.speedRps = sample.velocity;
+    t.posTurns = static_cast<double>(sample.position_whole) +
+                 static_cast<double>(sample.position_turn);
   }
+  const bool directVelocity = target.outerCmd == SpinOuterCmd::Velocity &&
+                              (sample.flags & STREAM_FLAG_OUTER_CASCADE) != 0;
+  const bool refValid = (sample.flags & STREAM_FLAG_REFERENCE_VALID) != 0;
+  PopulateOuterReferences(t, t.encoderValid, true, refValid,
+                          sample.reference_velocity, sample.position_error,
+                          directVelocity, stepSign, target);
   return t;
 }
 
@@ -635,15 +685,36 @@ struct SpinController::Impl {
     QElapsedTimer totalClock;
     totalClock.start();
 
+    double maxPublishedTimeSec = 0.0;
     auto publishStatus = [&](const bench::Row& st, const bench::Row& motion,
                              int hbCount, int lastHbAgo, int stepSign,
                              const SpinTarget& tgt) {
-      auto tel = TelemetryFromStatus(st, motion, totalClock.elapsed() / 1000.0,
-                                     totalClock.elapsed() / 1000.0, hbCount,
+      const double elapsedSec = totalClock.elapsed() / 1000.0;
+      const double timeSec =
+          maxPublishedTimeSec > 0.0
+              ? std::max(elapsedSec, maxPublishedTimeSec + 0.001)
+              : elapsedSec;
+      maxPublishedTimeSec = timeSec;
+      auto tel = TelemetryFromStatus(st, motion, timeSec, elapsedSec, hbCount,
                                      lastHbAgo, stepSign, tgt);
       QMetaObject::invokeMethod(
           q, [this, tel] { emit q->telemetryUpdated(tel); },
           Qt::QueuedConnection);
+    };
+
+    bool streamActive = false;
+    auto stopStreamBestEffort = [&] {
+      if (console) {
+        console->setStreamCallback({});
+      }
+      if (!streamActive || !console) {
+        return;
+      }
+      streamActive = false;
+      try {
+        (void)console->exchange(u"stream off"_s, kRunCommandTimeoutMs);
+      } catch (...) {
+      }
     };
 
     try {
@@ -653,6 +724,12 @@ struct SpinController::Impl {
       if (!info.value(u"ok"_s).toBool()) {
         bench::fail(FormatCommandError(u"读取固件信息失败"_s, info));
       }
+      const bool canStream =
+          !console->isCan() && info.value(u"uart_stream"_s).toInt(0) == 1;
+      const double rawTickHz = info.value(u"tick_hz"_s).toDouble(170000000.0);
+      const double tickHz = (std::isfinite(rawTickHz) && rawTickHz > 0.0)
+                                ? rawTickHz
+                                : 170000000.0;
       if (initialTarget.mode == SpinMode::OpenLoop &&
           info.value(u"open_loop"_s).toInt(0) == 0) {
         bench::fail(
@@ -753,7 +830,70 @@ struct SpinController::Impl {
         hbCount = 1;
         int lastStepIndex = 0;
 
+        SpinTarget activeTarget = initialTarget;
+        bool hasStreamTime = false;
+        std::uint32_t lastStreamTick = 0;
+        double streamTimeSec = 0.0;
+        bool streamFaultDetected = false;
+        int streamFaultCode = 0;
+        int streamBoardFaultCode = 0;
+
+        if (canStream && !stopRequested.load()) {
+          console->setStreamCallback([&](const StreamSample& sample) {
+            const double elapsedSec = totalClock.elapsed() / 1000.0;
+            if (!hasStreamTime) {
+              hasStreamTime = true;
+              lastStreamTick = sample.tick;
+              streamTimeSec = elapsedSec;
+            } else {
+              const std::uint32_t deltaTicks = sample.tick - lastStreamTick;
+              lastStreamTick = sample.tick;
+              const double dtSec = static_cast<double>(deltaTicks) / tickHz;
+              if (dtSec > 0.0 && dtSec <= 2.0) {
+                streamTimeSec += dtSec;
+              } else {
+                streamTimeSec = std::max(elapsedSec, streamTimeSec + 1e-4);
+              }
+            }
+            maxPublishedTimeSec = std::max(maxPublishedTimeSec, streamTimeSec);
+            auto tel = TelemetryFromStream(
+                sample, streamTimeSec, elapsedSec, hbCount,
+                int(hbClock.elapsed()), stepSign, activeTarget, kStreamRateHz);
+            QMetaObject::invokeMethod(
+                q, [this, tel] { emit q->telemetryUpdated(tel); },
+                Qt::QueuedConnection);
+            if (sample.state == STREAM_STATE_FAULT || sample.fault != 0 ||
+                sample.board_fault != 0) {
+              streamFaultDetected = true;
+              streamFaultCode = sample.fault;
+              streamBoardFaultCode = sample.board_fault;
+            }
+          });
+          const auto streamReply = console->exchange(
+              u"stream on %1"_s.arg(kStreamRateHz), kRunCommandTimeoutMs);
+          if (streamReply.value(u"ok"_s).toBool()) {
+            streamActive = true;
+          } else {
+            console->setStreamCallback({});
+          }
+        }
+
+        auto checkStreamFault = [&] {
+          if (!streamFaultDetected) {
+            return false;
+          }
+          armedOrRunning = false;
+          finalPhase = SpinPhase::Fault;
+          finalMessage = u"设备触发保护故障（fault=%1，board_fault=%2）"_s
+                             .arg(streamFaultCode)
+                             .arg(streamBoardFaultCode);
+          return true;
+        };
+
         while (!stopRequested.load() && !estopRequested.load()) {
+          if (checkStreamFault()) {
+            break;
+          }
           SpinTarget currentTarget;
           std::optional<double> manualMove;
           bool sendTarget = false;
@@ -769,6 +909,7 @@ struct SpinController::Impl {
               pendingMoves.pop_front();
             }
           }
+          activeTarget = currentTarget;
 
           const double elapsedSec = totalClock.elapsed() / 1000.0;
           if (currentTarget.durationMode == SpinDurationMode::Timed &&
@@ -828,31 +969,62 @@ struct SpinController::Impl {
           if (sentHeartbeatEquiv) {
             pingClock.restart();
             hbClock.restart();
-          }
-
-          if (statusClock.elapsed() >= kSamplePeriodMs) {
-            statusClock.restart();
-            const auto st =
-                console->exchange(u"status"_s, kRunCommandTimeoutMs);
-            bench::Row motion;
-            if (currentTarget.mode == SpinMode::Outer) {
-              motion = console->exchange(u"motion"_s, kRunCommandTimeoutMs);
-            }
-            publishStatus(st, motion, hbCount, int(hbClock.elapsed()), stepSign,
-                          currentTarget);
-            if (st.value(u"state"_s) == u"fault"_s ||
-                bench::flag(st, u"fault"_s) ||
-                bench::flag(st, u"board_fault"_s)) {
-              armedOrRunning = false;
-              finalPhase = SpinPhase::Fault;
-              finalMessage = u"设备触发保护故障（fault=%1，board_fault=%2）"_s
-                                 .arg(st.value(u"fault"_s).toInt())
-                                 .arg(st.value(u"board_fault"_s).toInt());
+            if (checkStreamFault()) {
               break;
             }
           }
-          QThread::msleep(10);
+
+          if (streamActive) {
+            int waitMs = kStreamPumpMaxMs;
+            waitMs = std::min(
+                waitMs,
+                std::max(1, kHeartbeatIntervalMs - int(pingClock.elapsed())));
+            if (currentTarget.excitation == SpinExcitation::Step) {
+              const double halfPeriod =
+                  std::max(0.5, currentTarget.stepPeriodSec);
+              const double nextFlipSec = (lastStepIndex + 1) * halfPeriod;
+              const int msToFlip = int(std::ceil(
+                  (nextFlipSec - totalClock.elapsed() / 1000.0) * 1000.0));
+              waitMs = std::min(waitMs, std::max(1, msToFlip));
+            }
+            if (currentTarget.durationMode == SpinDurationMode::Timed) {
+              const double endSec = std::max(0.5, currentTarget.durationSec);
+              const int msToEnd = int(
+                  std::ceil((endSec - totalClock.elapsed() / 1000.0) * 1000.0));
+              waitMs = std::min(waitMs, std::max(1, msToEnd));
+            }
+            console->pumpStream(waitMs);
+            if (checkStreamFault()) {
+              break;
+            }
+          } else {
+            if (statusClock.elapsed() >= kSamplePeriodMs) {
+              statusClock.restart();
+              const auto st =
+                  console->exchange(u"status"_s, kRunCommandTimeoutMs);
+              bench::Row motion;
+              if (currentTarget.mode == SpinMode::Outer) {
+                motion = console->exchange(u"motion"_s, kRunCommandTimeoutMs);
+              }
+              publishStatus(st, motion, hbCount, int(hbClock.elapsed()),
+                            stepSign, currentTarget);
+              if (st.value(u"state"_s) == u"fault"_s ||
+                  bench::flag(st, u"fault"_s) ||
+                  bench::flag(st, u"board_fault"_s)) {
+                armedOrRunning = false;
+                finalPhase = SpinPhase::Fault;
+                finalMessage = u"设备触发保护故障（fault=%1，board_fault=%2）"_s
+                                   .arg(st.value(u"fault"_s).toInt())
+                                   .arg(st.value(u"board_fault"_s).toInt());
+                break;
+              }
+            }
+            QThread::msleep(10);
+          }
         }
+        // 进入停机确认前先注销流回调，保证 ConfirmStopped 的 status
+        // 时间基单调连续。
+        console->setStreamCallback({});
       }
 
       if (estopRequested.load()) {
@@ -919,6 +1091,7 @@ struct SpinController::Impl {
           }
         }
       }
+      stopStreamBestEffort();
     } catch (const std::exception& error) {
       hadError = true;
       if (armedOrRunning) {
@@ -931,6 +1104,7 @@ struct SpinController::Impl {
         finalPhase = SpinPhase::Idle;
         finalMessage = QString::fromUtf8(error.what());
       }
+      stopStreamBestEffort();
     }
 
     // 显式在信号回到 UI 前释放传输句柄，保证宿主可立即安全重连。

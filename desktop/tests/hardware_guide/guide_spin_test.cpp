@@ -26,6 +26,7 @@
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSemaphore>
+#include <QThread>
 #include <QTimer>
 #include <algorithm>
 #include <cmath>
@@ -37,6 +38,7 @@
 
 #include "appearance/appearance.hpp"
 #include "cli/cli.hpp"
+#include "communication/stream_wire.h"
 #include "hardware_guide/guide_spin_panel.hpp"
 #include "hardware_guide/guide_spin_session.hpp"
 #include "hardware_guide/hardware_guide_page.hpp"
@@ -67,6 +69,9 @@ struct FakeBoardState {
   std::mutex mutex;
   QString boardUid = u"TEST-BOARD"_s;
   int infoOpenLoop = 1;
+  int infoUartStream = 0;
+  bool streamEnabled = false;
+  QByteArrayList queuedStreamLines;
   int outerLoopMode = 0;
   QString state = u"idle"_s;
   int pwm = 0;
@@ -114,7 +119,9 @@ class FakeConsole final : public bench::Console {
     if (command == u"info"_s) {
       return {{u"ok"_s, true},
               {u"open_loop"_s, state_->infoOpenLoop},
-              {u"fw"_s, 2},
+              {u"uart_stream"_s, state_->infoUartStream},
+              {u"tick_hz"_s, 170000000.0},
+              {u"fw"_s, 4},
               {u"board_uid"_s, state_->boardUid}};
     }
     if (command == u"status"_s) {
@@ -206,6 +213,16 @@ class FakeConsole final : public bench::Console {
         command == u"ping"_s) {
       return {{u"ok"_s, true}};
     }
+    if (command.startsWith(u"stream "_s)) {
+      if (command.startsWith(u"stream on"_s)) {
+        state_->streamEnabled = true;
+      } else if (command == u"stream off"_s) {
+        state_->streamEnabled = false;
+      }
+      return {{u"ok"_s, true},
+              {u"enabled"_s, state_->streamEnabled},
+              {u"hz"_s, 200}};
+    }
     if (command == u"save"_s) {
       if (state_->rejectSave)
         return {{u"ok"_s, false}, {u"reason"_s, u"busy"_s}};
@@ -239,8 +256,32 @@ class FakeConsole final : public bench::Console {
     return true;
   }
 
+  void setStreamCallback(bench::StreamCallback callback) override {
+    streamCb_ = std::move(callback);
+  }
+
+  void pumpStream(int waitMs) override {
+    QByteArrayList pending;
+    {
+      std::lock_guard<std::mutex> lock(state_->mutex);
+      pending.swap(state_->queuedStreamLines);
+    }
+    for (const QByteArray& line : pending) {
+      if (!streamCb_) continue;
+      StreamSample sample{};
+      if (StreamWire_Decode(line.constData(), static_cast<size_t>(line.size()),
+                            &sample)) {
+        streamCb_(sample);
+      }
+    }
+    if (pending.isEmpty() && waitMs > 0) {
+      QThread::msleep(static_cast<unsigned long>(std::min(waitMs, 5)));
+    }
+  }
+
  private:
   std::shared_ptr<FakeBoardState> state_;
+  bench::StreamCallback streamCb_;
 };
 
 void TestOuterZeroReadbackAndReadiness() {
@@ -1717,6 +1758,168 @@ void TestSaveToFlashBoundary() {
           "successful saveToFlash checks status before and after save");
 }
 
+QByteArray EncodeTestStreamFrame(const StreamSample& sample) {
+  char buf[STREAM_LINE_SIZE + 1];
+  const size_t n = StreamWire_Encode(&sample, buf);
+  Require(n == STREAM_LINE_SIZE, "StreamWire_Encode failed in test");
+  return QByteArray(buf, static_cast<qsizetype>(n));
+}
+
+void TestUartStreamSpin() {
+  // 1. 串口支持精简推流时开启 stream on 200，不再发 status/motion 轮询并按 tick
+  // 展开时间。
+  {
+    auto board = std::make_shared<FakeBoardState>();
+    board->infoUartStream = 1;
+    board->outerLoopMode = 1;
+    board->ram.insert(u"cascade_position_kp"_s, 4.0);
+    board->ram.insert(u"trajectory_velocity_turns_s"_s, 2.0);
+    for (int i = 0; i < 3; ++i) {
+      StreamSample s{};
+      s.tick = 1000000U + static_cast<std::uint32_t>(i) * 850000U;
+      s.state = 3U;
+      s.flags = STREAM_FLAG_PWM | STREAM_FLAG_FRESH |
+                STREAM_FLAG_ENCODER_VALID | STREAM_FLAG_OUTER_CASCADE |
+                STREAM_FLAG_REFERENCE_VALID | STREAM_FLAG_POSITION_VALID;
+      s.position_whole = 1;
+      s.position_turn = 0.25f;
+      s.velocity = 4.0f;
+      s.reference_velocity = 4.2f;
+      s.position_error = -0.05f;
+      s.iq = 0.55f;
+      s.iq_ref = 0.60f;
+      s.id = 0.01f;
+      s.vq = 1.8f;
+      s.seq = static_cast<std::uint16_t>(i);
+      board->queuedStreamLines.append(EncodeTestStreamFrame(s));
+    }
+
+    guide::SpinController ctrl;
+    ctrl.setSimulatedMode(false, true);
+    QList<bool> activeEvents;
+    QList<guide::SpinTelemetry> samples;
+    QObject::connect(&ctrl, &guide::SpinController::activeChanged,
+                     [&](bool active) { activeEvents.append(active); });
+    QObject::connect(
+        &ctrl, &guide::SpinController::telemetryUpdated,
+        [&](const guide::SpinTelemetry& tel) { samples.append(tel); });
+
+    guide::SpinTarget target;
+    target.mode = guide::SpinMode::Outer;
+    target.outerCmd = guide::SpinOuterCmd::Position;
+    target.posMoveTurns = 1.0;
+    target.durationMode = guide::SpinDurationMode::Continuous;
+    target.parameters = {{u"velocity_limit_turns_s"_s, 20.0},
+                         {u"cascade_position_kp"_s, 4.0},
+                         {u"trajectory_velocity_turns_s"_s, 2.0},
+                         {u"torque_constant_nm_per_a"_s, 0.1},
+                         {u"bus_voltage_v"_s, 12.4}};
+    ctrl.startSpin(target,
+                   [board] { return std::make_unique<FakeConsole>(board); });
+    Require(WaitUntil([&] {
+              return ctrl.phase() == guide::SpinPhase::Running &&
+                     samples.size() >= 3;
+            }),
+            "streamed outer run did not emit 3 samples");
+
+    Require(samples[0].sampleRateHz == 200 &&
+                std::abs((samples[1].timeSec - samples[0].timeSec) - 0.005) <
+                    1e-6 &&
+                std::abs((samples[2].timeSec - samples[1].timeSec) - 0.005) <
+                    1e-6 &&
+                std::abs(samples[2].iqA - 0.55) < 1e-4 &&
+                std::abs(samples[2].speedRefRps - 4.2) < 1e-4 &&
+                std::abs(samples[2].posRefTurns - 1.30) < 1e-4,
+            "stream telemetry tick timeline or values mismatch");
+
+    ctrl.stopSpin();
+    Require(WaitUntil([&] {
+              return activeEvents.size() == 2 &&
+                     ctrl.phase() == guide::SpinPhase::Idle;
+            }),
+            "streamed run did not settle cleanly");
+    std::lock_guard<std::mutex> lock(board->mutex);
+    Require(board->commands.contains(u"stream on 200"_s) &&
+                board->commands.contains(u"stream off"_s) &&
+                !board->streamEnabled &&
+                !board->commands.contains(u"motion"_s) &&
+                board->commands.count(u"status"_s) <= 2,
+            "streamed run must disable polling and close stream on stop");
+  }
+
+  // 2. 推流帧报告故障时须立即切入 Fault 并尽力发 stream off。
+  {
+    auto board = std::make_shared<FakeBoardState>();
+    board->infoUartStream = 1;
+    StreamSample faultFrame{};
+    faultFrame.tick = 2000000U;
+    faultFrame.state = STREAM_STATE_FAULT;
+    faultFrame.fault = 4U;
+    faultFrame.board_fault = 0U;
+    faultFrame.flags = STREAM_FLAG_FRESH | STREAM_FLAG_ENCODER_VALID;
+    board->queuedStreamLines.append(EncodeTestStreamFrame(faultFrame));
+
+    guide::SpinController ctrl;
+    ctrl.setSimulatedMode(false, true);
+    guide::SpinTarget target;
+    target.mode = guide::SpinMode::Current;
+    target.iqTargetA = 0.4;
+    target.durationMode = guide::SpinDurationMode::Continuous;
+    ctrl.startSpin(target,
+                   [board] { return std::make_unique<FakeConsole>(board); });
+    Require(WaitUntil([&] {
+              return ctrl.phase() == guide::SpinPhase::Fault && !ctrl.isBusy();
+            }),
+            "stream fault frame did not abort run into Fault phase");
+    std::lock_guard<std::mutex> lock(board->mutex);
+    Require(board->commands.contains(u"stream off"_s) &&
+                !board->streamEnabled && !board->commands.contains(u"stop"_s),
+            "stream fault exit must turn stream off without ramp stop");
+  }
+
+  // 3. 面板在 200 Hz 节流绘制与停机冲刷后应展示末点并显示串口推流徽标。
+  {
+    GuideSpinPanel panel;
+    panel.resize(1100, 760);
+    panel.show();
+    panel.setConnectionState(true, false, false, false, u"串口 TEST"_s);
+    auto* scopeSample = panel.findChild<QLabel*>(u"spinScopeSample"_s);
+    WavePlot* wavePlot = nullptr;
+    for (auto* w : panel.findChildren<QWidget*>()) {
+      if (auto* candidate = dynamic_cast<WavePlot*>(w)) {
+        wavePlot = candidate;
+        break;
+      }
+    }
+    Require(scopeSample && wavePlot, "missing scope widgets");
+
+    panel.setSpinPhase(guide::SpinPhase::Running);
+    for (int i = 0; i < 5; ++i) {
+      guide::SpinTelemetry tel;
+      tel.sampleRateHz = 200;
+      tel.timeSec = 0.005 * (i + 1);
+      tel.elapsedSec = tel.timeSec;
+      tel.iqA = i == 4 ? 1.8 : 0.2;
+      tel.iqRefA = 0.5;
+      tel.speedRps = i == 4 ? 15.0 : 1.0;
+      tel.posTurns = i == 4 ? 4.5 : 0.1;
+      tel.encoderValid = true;
+      tel.pwmEnabled = true;
+      tel.axisState = u"current"_s;
+      panel.appendTelemetry(tel);
+    }
+    panel.setSpinPhase(guide::SpinPhase::Idle);
+    Require(scopeSample->text() == u"30 s · 200 Hz 串口推流"_s,
+            "scope sample label must reflect 200 Hz uart stream");
+    const auto axes = wavePlot->rangeAxes();
+    const bool flushed =
+        std::any_of(axes.cbegin(), axes.cend(), [](const auto& ax) {
+          return ax.label.contains(u"(rev/s)"_s) && ax.maximum >= 14.5;
+        });
+    Require(flushed, "throttled panel must flush tail stream point on stop");
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1740,5 +1943,6 @@ int main(int argc, char** argv) {
   TestFaultClearBoundary();
   TestSimulatedRunAndRunningWriteLock();
   TestSaveToFlashBoundary();
+  TestUartStreamSpin();
   return 0;
 }

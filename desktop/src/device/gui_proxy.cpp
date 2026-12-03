@@ -46,12 +46,15 @@ bool IsEmergencyStopCommand(const QString& command) {
 
 bool IsLiveStreamCommand(const QString& command) {
   const auto words = CommandWords(command);
-  if (words.size() < 2 || words.first().compare(QStringLiteral("trace"),
-                                                Qt::CaseInsensitive) != 0) {
+  if (words.size() < 2) {
     return false;
   }
+  const QString head = words.first().toLower();
   const QString sub = words[1].toLower();
-  return sub == QStringLiteral("start") || sub == QStringLiteral("start_adc");
+  if (head == QStringLiteral("trace")) {
+    return sub == QStringLiteral("start") || sub == QStringLiteral("start_adc");
+  }
+  return head == QStringLiteral("stream") && sub == QStringLiteral("on");
 }
 
 bool IsCanNodeChangeCommand(const QString& command) {
@@ -257,8 +260,8 @@ void GuiProxyServer::handleLine(QLocalSocket* client, const QByteArray& line) {
     sendJson(client,
              {{QStringLiteral("ok"), false},
               {QStringLiteral("error"),
-               QStringLiteral("GUI 代理不支持流式 trace start "
-                              "命令，请使用波形页或断开后使用 --port。")}});
+               QStringLiteral("GUI 代理不支持流式 trace start 或 stream on "
+                              "命令，请使用工作台界面或断开后使用 --port。")}});
     return;
   }
 

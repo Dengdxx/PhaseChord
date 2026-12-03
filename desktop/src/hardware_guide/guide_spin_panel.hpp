@@ -46,7 +46,8 @@ class GuideSpinPanel final : public QWidget {
                                const QString& summary);
   /** 由控制器或宿主驱动试转运行阶段切换，并按安全规范刷新锁定与勾选状态。 */
   void setSpinPhase(guide::SpinPhase phase, const QString& detail = {});
-  /** 接收一拍 200 ms 遥测样本并刷新 KPI 读数、裕量仪条及三轨同步波形。 */
+  /** 接收一拍遥测样本（200 Hz 推流或 5 Hz 抽样）并刷新 KPI
+   * 读数、裕量仪条及三轨同步波形。 */
   void appendTelemetry(const guide::SpinTelemetry& sample);
   /** 显示操作失败或拒绝提示，不改变已锁定故障外的参数基线。 */
   void showMessage(const QString& message);

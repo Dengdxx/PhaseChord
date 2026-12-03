@@ -9,6 +9,7 @@
 #include <QCheckBox>
 #include <QDialog>
 #include <QDoubleSpinBox>
+#include <QElapsedTimer>
 #include <QEvent>
 #include <QFile>
 #include <QFocusEvent>
@@ -32,6 +33,7 @@
 #include <QSlider>
 #include <QStackedWidget>
 #include <QStyle>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <array>
@@ -48,8 +50,9 @@ using namespace Qt::StringLiterals;
 
 namespace {
 
-constexpr int kMaxScopeSamples = 150;
+constexpr int kMaxScopeSamples = 6500;
 constexpr double kWindowSpanSec = 30.0;
+constexpr int kUiRedrawIntervalMs = 33;
 
 struct ParamFieldSpec {
   const char* key;
@@ -310,6 +313,10 @@ struct GuideSpinPanel::Ui {
       : owner(qPtr),
         appliedParams(DefaultSpinParameters()),
         draftParams(appliedParams) {
+    redrawTimer = new QTimer(owner);
+    redrawTimer->setSingleShot(true);
+    QObject::connect(redrawTimer, &QTimer::timeout, owner,
+                     [this] { flushTelemetryUi(); });
     build();
     syncParamEditors();
     refreshTargetBounds();
@@ -546,10 +553,15 @@ struct GuideSpinPanel::Ui {
                         double spdRef, double pos, double posRef) {
     ScopePoint pt{t, iq, iqRef, spd, spdRef, pos, posRef};
     if (!scopeHistory.isEmpty() && pt.t <= scopeHistory.last().t) {
-      pt.t = scopeHistory.last().t + 0.01;
+      pt.t = scopeHistory.last().t + 1e-4;
     }
     scopeHistory.push_back(pt);
-    while (scopeHistory.size() > kMaxScopeSamples) scopeHistory.removeFirst();
+    while (scopeHistory.size() > 1 &&
+           (scopeHistory.size() > kMaxScopeSamples ||
+            scopeHistory.last().t - scopeHistory.front().t >
+                kWindowSpanSec + 0.5)) {
+      scopeHistory.removeFirst();
+    }
   }
 
   void resetIdleScopePreview() {
@@ -2226,12 +2238,115 @@ struct GuideSpinPanel::Ui {
         : isBusy()    ? u"运行记录"_s
         : hasRunTrace ? u"上次运行"_s
                       : u"待机预览"_s);
-    scopeSample->setText(isSimulation ? u"30 s · 5 Hz 演练状态"_s
-                                      : u"30 s · 5 Hz 状态抽样"_s);
+    refreshScopeSampleText();
     if (!isBusy() && !hasRunTrace) {
       refreshIdleStatus();
     }
     refreshScopeOverlays();
+  }
+
+  void refreshScopeSampleText() {
+    if (!scopeSample) return;
+    if (isSimulation) {
+      scopeSample->setText(u"30 s · 5 Hz 演练状态"_s);
+    } else if (activeSampleRateHz > 0) {
+      scopeSample->setText(u"30 s · %1 Hz 串口推流"_s.arg(activeSampleRateHz));
+    } else {
+      scopeSample->setText(u"30 s · 5 Hz 状态抽样"_s);
+    }
+  }
+
+  void updateTelemetryWidgets(const guide::SpinTelemetry& sample) {
+    kpiVals[0]->setText(u"%1 A"_s.arg(FormatSigned(sample.iqA, 2)));
+    kpiSubs[0]->setText(
+        mode == guide::SpinMode::OpenLoop
+            ? u"Vq %1 V"_s.arg(FormatSigned(sample.vqV, 2))
+            : u"参考 %1 A"_s.arg(FormatSigned(sample.iqRefA, 2)));
+
+    if (!sample.encoderValid) {
+      kpiVals[1]->setText(u"无编码器"_s);
+      kpiSubs[1]->setText(u"无反馈"_s);
+      kpiVals[2]->setText(u"无编码器"_s);
+      kpiSubs[2]->setText(u"无反馈"_s);
+    } else {
+      kpiVals[1]->setText(u"%1 rev/s"_s.arg(FormatSigned(sample.speedRps, 1)));
+      kpiSubs[1]->setText(
+          u"%1 RPM"_s.arg(int(std::lround(sample.speedRps * 60.0))));
+      kpiVals[2]->setText(u"%1 rev"_s.arg(FormatSigned(sample.posTurns, 2)));
+      kpiSubs[2]->setText(
+          std::isfinite(sample.posGoalTurns) &&
+                  mode == guide::SpinMode::Outer &&
+                  outerCmd == guide::SpinOuterCmd::Position
+              ? u"目标 %1 rev"_s.arg(FormatSigned(sample.posGoalTurns, 2))
+              : u"多圈累计"_s);
+    }
+
+    kpiSubs[3]->setText(
+        phase == guide::SpinPhase::Running
+            ? (durationMode == guide::SpinDurationMode::Timed
+                   ? u"%1 / %2 s"_s.arg(sample.elapsedSec, 0, 'f', 1)
+                         .arg(durationSpin->value(), 0, 'f', 1)
+                   : u"%1 s · 心跳 %2"_s.arg(sample.elapsedSec, 0, 'f', 1)
+                         .arg(sample.heartbeatCount))
+            : (phase == guide::SpinPhase::Stopping ? u"降流关桥中"_s
+                                                   : u"待机"_s));
+
+    const double trip = std::max(0.5, appliedValue(u"trip_current_a"_s, 3.0));
+    const double lim = std::max(0.2, appliedValue(u"current_limit_a"_s, 2.0));
+    const double absIq = std::abs(sample.iqA);
+    iqMeterBar->setValue(
+        std::clamp(int(std::lround((absIq / trip) * 1000.0)), 0, 1000));
+    iqMeterVal->setText(
+        u"%1 / %2 A"_s.arg(absIq, 0, 'f', 2).arg(lim, 0, 'f', 1));
+
+    if (mode == guide::SpinMode::Outer) {
+      const double tLim =
+          std::max(0.05, appliedValue(u"torque_limit_nm"_s, 0.6));
+      auxMeterLabel->setText(u"力矩占比"_s);
+      auxMeterBar->setValue(std::clamp(
+          int(std::lround((sample.torqueNm / tLim) * 1000.0)), 0, 1000));
+      auxMeterVal->setText(u"%1 / %2 N·m"_s.arg(sample.torqueNm, 0, 'f', 2)
+                               .arg(tLim, 0, 'f', 2));
+    } else {
+      const double vbus = std::max(6.0, sample.busVoltageV);
+      const double absVq = std::abs(sample.vqV);
+      const int ratio =
+          std::clamp(int(std::lround((absVq / vbus) * 1000.0)), 0, 1000);
+      auxMeterLabel->setText(u"调制深度"_s);
+      auxMeterBar->setValue(ratio);
+      auxMeterVal->setText(
+          u"%1% · %2 V"_s.arg(ratio / 10).arg(absVq, 0, 'f', 1));
+    }
+
+    const int prog =
+        phase == guide::SpinPhase::Running &&
+                durationMode == guide::SpinDurationMode::Timed
+            ? std::clamp(
+                  int(std::lround((sample.elapsedSec /
+                                   std::max(0.5, durationSpin->value())) *
+                                  1000.0)),
+                  0, 1000)
+            : 0;
+    runProgressBar->setValue(prog);
+    axisMetaLbl->setText(u"状态 %1"_s.arg(sample.axisState));
+    busIdMetaLbl->setText(
+        u"母线/Id %1 V · Id %2 A"_s.arg(sample.busVoltageV, 0, 'f', 1)
+            .arg(FormatSigned(sample.idA, 2)));
+    protectMetaLbl->setText(sample.axisState == u"FAULT"_s ? u"保护 故障"_s
+                                                           : u"保护 正常"_s);
+    linkMetaLbl->setText(u"链路 %1 · %2"_s.arg(
+        linkText, sample.encoderValid ? u"编码有效"_s : u"无编码"_s));
+  }
+
+  void flushTelemetryUi() {
+    if (redrawTimer) redrawTimer->stop();
+    pendingRedraw = false;
+    redrawClock.restart();
+    updateWavePlot(isBusy());
+    if (hasLatestTelemetry) {
+      updateTelemetryWidgets(latestTelemetry);
+    }
+    refreshScopeSampleText();
   }
 
   void refreshIdleStatus() {
@@ -2478,6 +2593,12 @@ struct GuideSpinPanel::Ui {
   QJsonObject statusReply;
   QJsonObject readinessReply;
   QVector<ScopePoint> scopeHistory;
+  QElapsedTimer redrawClock;
+  QTimer* redrawTimer = nullptr;
+  bool pendingRedraw = false;
+  int activeSampleRateHz = 0;
+  guide::SpinTelemetry latestTelemetry;
+  bool hasLatestTelemetry = false;
 };
 
 GuideSpinPanel::GuideSpinPanel(QWidget* parent)
@@ -2523,6 +2644,7 @@ void GuideSpinPanel::setConnectionState(bool available, bool simulation,
   if (connChanged || sourceChanged) {
     ui_->readbackKeys.clear();
     ui_->statusReply.remove(u"outer_loop_mode"_s);
+    ui_->activeSampleRateHz = 0;
   }
   ui_->connAvailable = available;
   ui_->isSimulation = simulation;
@@ -2630,8 +2752,17 @@ void GuideSpinPanel::setSpinPhase(guide::SpinPhase phase,
       phase == guide::SpinPhase::Uncertain) {
     const QSignalBlocker b(ui_->confirmCheck);
     ui_->confirmCheck->setChecked(false);
-    ui_->updateWavePlot(false);
+    if (ui_->pendingRedraw) {
+      ui_->flushTelemetryUi();
+    } else {
+      ui_->updateWavePlot(false);
+    }
   } else if (phase == guide::SpinPhase::Running) {
+    if (ui_->redrawTimer) ui_->redrawTimer->stop();
+    ui_->pendingRedraw = false;
+    ui_->redrawClock.invalidate();
+    ui_->activeSampleRateHz = 0;
+    ui_->hasLatestTelemetry = false;
     ui_->hasRunTrace = true;
     ui_->scopeHistory.clear();
   }
@@ -2656,90 +2787,23 @@ void GuideSpinPanel::appendTelemetry(const guide::SpinTelemetry& sample) {
   const double posRefPlot = sample.encoderValid ? sample.posRefTurns : qNan;
   ui_->appendScopePoint(sample.timeSec, sample.iqA, iqRefCurve, spdPlot,
                         spdRefPlot, posPlot, posRefPlot);
-  ui_->updateWavePlot(ui_->isBusy());
-
-  ui_->kpiVals[0]->setText(u"%1 A"_s.arg(FormatSigned(sample.iqA, 2)));
-  ui_->kpiSubs[0]->setText(
-      ui_->mode == guide::SpinMode::OpenLoop
-          ? u"Vq %1 V"_s.arg(FormatSigned(sample.vqV, 2))
-          : u"参考 %1 A"_s.arg(FormatSigned(sample.iqRefA, 2)));
-
-  if (!sample.encoderValid) {
-    ui_->kpiVals[1]->setText(u"无编码器"_s);
-    ui_->kpiSubs[1]->setText(u"无反馈"_s);
-    ui_->kpiVals[2]->setText(u"无编码器"_s);
-    ui_->kpiSubs[2]->setText(u"无反馈"_s);
-  } else {
-    ui_->kpiVals[1]->setText(
-        u"%1 rev/s"_s.arg(FormatSigned(sample.speedRps, 1)));
-    ui_->kpiSubs[1]->setText(
-        u"%1 RPM"_s.arg(int(std::lround(sample.speedRps * 60.0))));
-    ui_->kpiVals[2]->setText(u"%1 rev"_s.arg(FormatSigned(sample.posTurns, 2)));
-    ui_->kpiSubs[2]->setText(
-        std::isfinite(sample.posGoalTurns) &&
-                ui_->mode == guide::SpinMode::Outer &&
-                ui_->outerCmd == guide::SpinOuterCmd::Position
-            ? u"目标 %1 rev"_s.arg(FormatSigned(sample.posGoalTurns, 2))
-            : u"多圈累计"_s);
+  if (sample.sampleRateHz > 0) {
+    ui_->activeSampleRateHz = sample.sampleRateHz;
   }
+  ui_->latestTelemetry = sample;
+  ui_->hasLatestTelemetry = true;
 
-  ui_->kpiSubs[3]->setText(
-      ui_->phase == guide::SpinPhase::Running
-          ? (ui_->durationMode == guide::SpinDurationMode::Timed
-                 ? u"%1 / %2 s"_s.arg(sample.elapsedSec, 0, 'f', 1)
-                       .arg(ui_->durationSpin->value(), 0, 'f', 1)
-                 : u"%1 s · 心跳 %2"_s.arg(sample.elapsedSec, 0, 'f', 1)
-                       .arg(sample.heartbeatCount))
-          : (ui_->phase == guide::SpinPhase::Stopping ? u"降流关桥中"_s
-                                                      : u"待机"_s));
-
-  const double trip =
-      std::max(0.5, ui_->appliedValue(u"trip_current_a"_s, 3.0));
-  const double lim =
-      std::max(0.2, ui_->appliedValue(u"current_limit_a"_s, 2.0));
-  const double absIq = std::abs(sample.iqA);
-  ui_->iqMeterBar->setValue(
-      std::clamp(int(std::lround((absIq / trip) * 1000.0)), 0, 1000));
-  ui_->iqMeterVal->setText(
-      u"%1 / %2 A"_s.arg(absIq, 0, 'f', 2).arg(lim, 0, 'f', 1));
-
-  if (ui_->mode == guide::SpinMode::Outer) {
-    const double tLim =
-        std::max(0.05, ui_->appliedValue(u"torque_limit_nm"_s, 0.6));
-    ui_->auxMeterLabel->setText(u"力矩占比"_s);
-    ui_->auxMeterBar->setValue(std::clamp(
-        int(std::lround((sample.torqueNm / tLim) * 1000.0)), 0, 1000));
-    ui_->auxMeterVal->setText(
-        u"%1 / %2 N·m"_s.arg(sample.torqueNm, 0, 'f', 2).arg(tLim, 0, 'f', 2));
+  if (!ui_->isBusy() || !ui_->redrawClock.isValid() ||
+      ui_->redrawClock.elapsed() >= kUiRedrawIntervalMs) {
+    ui_->flushTelemetryUi();
   } else {
-    const double vbus = std::max(6.0, sample.busVoltageV);
-    const double absVq = std::abs(sample.vqV);
-    const int ratio =
-        std::clamp(int(std::lround((absVq / vbus) * 1000.0)), 0, 1000);
-    ui_->auxMeterLabel->setText(u"调制深度"_s);
-    ui_->auxMeterBar->setValue(ratio);
-    ui_->auxMeterVal->setText(
-        u"%1% · %2 V"_s.arg(ratio / 10).arg(absVq, 0, 'f', 1));
+    ui_->pendingRedraw = true;
+    const int remainingMs =
+        std::max(1, kUiRedrawIntervalMs - int(ui_->redrawClock.elapsed()));
+    if (ui_->redrawTimer && !ui_->redrawTimer->isActive()) {
+      ui_->redrawTimer->start(remainingMs);
+    }
   }
-
-  const int prog =
-      ui_->phase == guide::SpinPhase::Running &&
-              ui_->durationMode == guide::SpinDurationMode::Timed
-          ? std::clamp(
-                int(std::lround((sample.elapsedSec /
-                                 std::max(0.5, ui_->durationSpin->value())) *
-                                1000.0)),
-                0, 1000)
-          : 0;
-  ui_->runProgressBar->setValue(prog);
-  ui_->axisMetaLbl->setText(u"状态 %1"_s.arg(sample.axisState));
-  ui_->busIdMetaLbl->setText(
-      u"母线/Id %1 V · Id %2 A"_s.arg(sample.busVoltageV, 0, 'f', 1)
-          .arg(FormatSigned(sample.idA, 2)));
-  ui_->protectMetaLbl->setText(sample.axisState == u"FAULT"_s ? u"保护 故障"_s
-                                                              : u"保护 正常"_s);
-  ui_->linkMetaLbl->setText(u"链路 %1 · %2"_s.arg(
-      ui_->linkText, sample.encoderValid ? u"编码有效"_s : u"无编码"_s));
 }
 
 void GuideSpinPanel::showMessage(const QString& message) {

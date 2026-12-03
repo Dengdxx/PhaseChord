@@ -8,6 +8,7 @@
 #include <QFile>
 #include <QRegularExpression>
 #include <QSerialPortInfo>
+#include <QThread>
 #include <algorithm>
 #include <cmath>
 #include <csignal>
@@ -131,8 +132,45 @@ Row Console::exchange(const QString& command, int timeoutMs) {
                                     });
   }
   return exchangeLine(port_, command, timeoutMs,
-                      collectingTrace_ ? &traceSamples_ : nullptr);
+                      collectingTrace_ ? &traceSamples_ : nullptr,
+                      streamCallback_);
 }
+
+static bool DrainReadyStreamLines(QIODevice& port,
+                                  const StreamCallback& callback) {
+  bool consumed = false;
+  while (port.canReadLine()) {
+    const auto line = port.readLine(4097);
+    consumed = true;
+    if (callback && line.startsWith(STREAM_FRAME_PREFIX)) {
+      StreamSample sample{};
+      if (StreamWire_Decode(line.constData(), static_cast<size_t>(line.size()),
+                            &sample)) {
+        callback(sample);
+      }
+    }
+  }
+  return consumed;
+}
+
+void Console::setStreamCallback(StreamCallback callback) {
+  streamCallback_ = std::move(callback);
+}
+
+void Console::pumpStream(int waitMs) {
+  if (guiProxy_ || canMux_ || !port_.isOpen()) {
+    if (waitMs > 0) {
+      QThread::msleep(static_cast<unsigned long>(waitMs));
+    }
+    return;
+  }
+  if (!DrainReadyStreamLines(port_, streamCallback_) && waitMs > 0) {
+    if (port_.waitForReadyRead(waitMs)) {
+      DrainReadyStreamLines(port_, streamCallback_);
+    }
+  }
+}
+
 void Console::beginTraceStream() {
   if (guiProxy_) {
     fail(
@@ -149,7 +187,8 @@ Rows Console::takeTraceStream() {
   collectingTrace_ = false;
   return std::exchange(traceSamples_, {});
 }
-Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs, Rows* samples) {
+Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs,
+                 Rows* samples, const StreamCallback& streamCallback) {
   // 中断后仍须尝试清理板上配置暂存和录波流。
   const bool cleanup = command == "cfg abort" || command == "trace stop";
   if (!cleanup) {
@@ -181,6 +220,16 @@ Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs, Rows* s
       if (line.startsWith('@')) {
         if (samples) {
           if (auto sample = wave::decodeTraceStream(line)) { samples->append(*sample); }
+        }
+        continue;
+      }
+      if (line.startsWith(STREAM_FRAME_PREFIX)) {
+        if (streamCallback) {
+          StreamSample sample{};
+          if (StreamWire_Decode(line.constData(),
+                                static_cast<size_t>(line.size()), &sample)) {
+            streamCallback(sample);
+          }
         }
         continue;
       }

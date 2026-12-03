@@ -14,6 +14,7 @@
 #include <memory>
 #include <stdexcept>
 
+#include "communication/stream_wire.h"
 #include "device/can_transport.hpp"
 #include "device/gui_proxy.hpp"
 
@@ -23,6 +24,7 @@ class CanLink;
 using Row = QJsonObject;
 using Rows = QList<Row>;
 using Predicate = std::function<bool(const Row&)>;
+using StreamCallback = std::function<void(const StreamSample&)>;
 // 传给 number()/Arguments::numeric() 表示该侧不设界限。
 constexpr double infinity = std::numeric_limits<double>::infinity();
 
@@ -112,6 +114,11 @@ class Console {
   virtual void beginTraceStream();
   // 停止收集并转移此前命令交换读到的样本。调用方负责先停板端流。
   virtual Rows takeTraceStream();
+  // 注册或清空串口精简流（$ 帧）回调。仅影响串口路径，不影响 CAN/代理。
+  virtual void setStreamCallback(StreamCallback callback);
+  // 消费串口缓冲区中的完整推流帧并在未立即收到数据时最多等待 waitMs 毫秒。
+  // 非串口连接或测试桩默认路径按 waitMs 短暂休眠；绝不丢弃未成行字节。
+  virtual void pumpStream(int waitMs);
 
  private:
   QSerialPort port_;
@@ -120,6 +127,7 @@ class Console {
   std::unique_ptr<device::GuiProxyClient> guiProxy_;
   Rows traceSamples_;
   bool collectingTrace_ = false;
+  StreamCallback streamCallback_;
 };
 
 // 已解析的命令连接目标：串口、CAN 节点或 GUI IPC 代理。
@@ -178,9 +186,11 @@ int runCli(QStringList args);
 int runCli(QStringList args, Console& console);
 // 在已打开的 QIODevice 上发送一条 ASCII 命令并读取一行 JSON 对象。
 // command 不含换行，发送和接收共用 timeoutMs（毫秒）。回复按换行分帧并限长。
-// 不要在同一设备上交错请求；@ 帧不算应答。有 samples 时保存已解码的录波样本。
-// 传输失败、超时、超长或回复类型不符时抛异常。
-Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs, Rows* samples = nullptr);
+// 不要在同一设备上交错请求；@ 和 $ 帧不算应答。有 samples 或 streamCallback
+// 时分别保存对应解码样本。 传输失败、超时、超长或回复类型不符时抛异常。
+Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs,
+                 Rows* samples = nullptr,
+                 const StreamCallback& streamCallback = {});
 // 离线拟合折算至电机轴的惯量（kg·m²）和两向有效摩擦（N·m）；输出不写入板卡。
 // args 提供录波 CSV 和实测 Kt（N·m/峰值 dq A），所有 CSV 须使用同一 tick 频率；labels 为空时选正反定位录波。
 // 各方向至少需要两个有效窗口，组内加速度变化须达到阈值。参数、记录或拟合无效时抛异常。

@@ -49,6 +49,9 @@ add_test(NAME command COMMAND command_test)
 add_executable(console_test communication/console_test.c ../src/communication/console.c ../src/communication/reply_buffer.c)
 target_include_directories(console_test PRIVATE stubs ../src)
 add_test(NAME console COMMAND console_test)
+add_executable(stream_wire_test communication/stream_wire_test.c)
+target_include_directories(stream_wire_test PRIVATE ../src)
+add_test(NAME stream_wire COMMAND stream_wire_test)
 add_executable(isotp_test communication/isotp_test.c ../src/communication/isotp.c)
 target_include_directories(isotp_test PRIVATE ../src)
 add_test(NAME isotp COMMAND isotp_test)
@@ -91,7 +94,7 @@ add_test(NAME toolchain_selection COMMAND ${CMAKE_COMMAND}
   "-DTOOLCHAINS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../cmake/toolchains"
   -P "${CMAKE_CURRENT_SOURCE_DIR}/toolchains/toolchain_cases.cmake")
 # 基于 assert 的测试在所有构建配置中都必须执行断言。
-foreach(name position_estimator servo calibration servo_runtime config config_transfer axis_controller axis_pwm_ready axis_observation servo_plant command console isotp measurement pwm_timing encoder_pipeline can_protocol can_transport toolchain)
+foreach(name position_estimator servo calibration servo_runtime config config_transfer axis_controller axis_pwm_ready axis_observation servo_plant command console stream_wire isotp measurement pwm_timing encoder_pipeline can_protocol can_transport toolchain)
   if(MSVC)
     target_compile_options(${name}_test PRIVATE /UNDEBUG)
   else()

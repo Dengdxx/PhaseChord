@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include "cli/experiment.hpp"
+#include "communication/stream_wire.h"
 
 using namespace bench;
 namespace {
@@ -75,6 +76,32 @@ void protocol() {
   expect(exchangeLine(wire, "status", 50, &samples)["ok"] == true && samples.size() == 1 &&
              samples.front()["tick"] == 123 && samples.front()["cycle"] == 456,
          "stream frames were not separated from the command reply");
+  // 精简推流帧（$）与损坏流帧同样须与 JSON 命令应答隔离，无论是否注册回调。
+  StreamSample wireSample{};
+  wireSample.tick = 987654U;
+  wireSample.state = 3U;
+  wireSample.flags = STREAM_FLAG_PWM | STREAM_FLAG_ENCODER_VALID;
+  wireSample.iq = 0.75f;
+  wireSample.seq = 9U;
+  char encodedStream[STREAM_LINE_SIZE + 1];
+  expect(StreamWire_Encode(&wireSample, encodedStream) == STREAM_LINE_SIZE,
+         "failed to encode compact stream test frame");
+  QList<StreamSample> streamFrames;
+  wire.chunks = {QByteArray("$malformed\r\n") +
+                     QByteArray(encodedStream, STREAM_LINE_SIZE),
+                 "{\"ok\":true,\"state\":\"position\"}\n"};
+  const auto statusReply =
+      exchangeLine(wire, "status", 50, nullptr,
+                   [&](const StreamSample& s) { streamFrames.append(s); });
+  expect(statusReply["ok"] == true && statusReply["state"] == "position" &&
+             streamFrames.size() == 1 && streamFrames.front().tick == 987654U &&
+             streamFrames.front().seq == 9U &&
+             std::abs(streamFrames.front().iq - 0.75f) < 1e-6f,
+         "compact stream frames were not separated cleanly");
+  wire.chunks = {QByteArray(encodedStream, STREAM_LINE_SIZE),
+                 "{\"ok\":true}\n"};
+  expect(exchangeLine(wire, "ping", 50)["ok"] == true,
+         "unsubscribed compact stream frame must still be skipped");
   expect(rejects([&] { exchangeLine(wire, "status", 10); }), "missing UART reply accepted");
   Rows rows;
   // 170 MHz 计数按 uint32 回绕；85 000 000 计数为 0.5 s，64 点首末相距 31.5 s。
