@@ -32,5 +32,17 @@ int main(void) {
          value == 1000.0f);
   bytes[0] = CAN_TORQUE_FF;
   assert(!Can_Decode(bytes, &opcode, &value));
+  /* 停止音频的帧忽略其余字段，包括频率中的 NaN/Inf。 */
+  bytes[0] = CAN_TONE;
+  bytes[1] = bytes[3] = 255;
+  bytes[2] = 0;
+  bytes[6] = 0xc0;
+  bytes[7] = 0x7f;
+  assert(Can_Decode(bytes, &opcode, &value) && opcode == CAN_TONE &&
+         value == 0);
+  bytes[6] = 0x80;
+  assert(Can_Decode(bytes, &opcode, &value) && value == 0);
+  bytes[2] = 1;
+  assert(!Can_Decode(bytes, &opcode, &value));
   return 0;
 }
