@@ -34,15 +34,12 @@ struct ExecutionRequest {
   // 本次外部供电实测和人工机械工况；不能用 RAM 配置冒充实物数据。
   QJsonObject supply;
   QJsonObject mechanical;
-  // 操作者刚核对的 RAM
-  // 读回；执行器在副作用前重新比对，不把人工确认当成设备读回。
+  // 操作者核对的 RAM 读回；批量写入时作历史参照。
   QJsonObject parameters;
   QString source = QStringLiteral("device");
   ExecutionOrigin origin = ExecutionOrigin::Gui;
-  // 批准含 id、来源、版本、证据及本次执行的带单位边界。
-  // 执行器核对范围与工况数据，不鉴定操作者或验证实物台架。
-  // CLI 专家声明不能代替执行边界或目录型实板准入。
-  QJsonArray approval_conditions;
+  // 本次操作前的人工明确确认（--power 或界面确认）；
+  // 真实运行边界与安全拦截由固件 ready 检查、硬件保护和急停承担。
   bool confirmed = false;
   // 调用前须指定不存在的 attempt 目录；开始与副作用计划先写入 execution.json。
   QString directory;
@@ -76,8 +73,14 @@ const QStringList& guiWritableKeys();
 /** 判断指定参数键名是否位于 GUI RAM 写入白名单内。 */
 bool guiAllowsParameter(const QString& key);
 
+/** 按固件跨字段依赖对批量 RAM
+ * 写入排序：先提高保护上限，最后降低上限与切换外环模式。 */
+QStringList orderParameterWrites(
+    const QJsonObject& values,
+    const std::function<double(const QString&)>& readBefore);
+
 /** 独占已打开的串口执行一个叶动作，不打开串口、不自动开始下一项。
- *  调用方须在传输所属后台线程执行，保持 cancel 有效，并核对当前台架与批准条件。
+ *  调用方须在传输所属后台线程执行，保持 cancel 有效，并确认当次人工操作条件。
  *  progress
  * 同步报告状态；拒绝、取消、超时与失步通过结果返回。失步后不把迟到应答当停机证据。
  *  此严格入口不采用旧 P0–P6/cal/iq-step CLI

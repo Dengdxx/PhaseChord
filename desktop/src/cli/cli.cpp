@@ -421,8 +421,7 @@ static const QList<Command> commands = [] {
        "apply via-gui"}};
   const QString common =
       "port can-interface can-channel can-node profile out uid assembly "
-      "firmware approval-source approval-file supply mechanical max-duration-s "
-      "parameters ";
+      "firmware max-duration-s ";
   const QList<QPair<QString, QString>> trials{
       {"identify", ""},
       {"zero-noise", "noise-s max-zero-noise-a"},
@@ -506,9 +505,6 @@ int runCli(QStringList args, Console& console) {
     // 选项说明按选项名共享；values 与 flags 只决定该命令接受哪些选项。
     static const QMap<QString, QString> descriptions{
         {"port", "Serial port, e.g. COM5"},
-        {"approval-source",
-         "Expert assertion/reference; not software-verified catalog or "
-         "hardware admission"},
         {"for", "Limit diagnosis to one action"},
         {"kt", "Measured torque constant in N.m per peak dq amp"},
         {"window-ms", "Minimum integration window in ms (default 20)"},
@@ -545,9 +541,6 @@ int runCli(QStringList args, Console& console) {
         {"motor", "Motor label"},
         {"assembly", "Assembly label"},
         {"firmware", "Firmware build identity captured during preflight"},
-        {"approval-file", "JSON file with typed execution approvals"},
-        {"supply", "JSON file with current independent supply measurements"},
-        {"mechanical", "JSON file with current mechanical conditions"},
         {"previous-motor", "Previous motor label"},
         {"previous-assembly", "Previous assembly label"},
         {"motor-from", "Take pole pairs, R, L and Kt from this backup"},
@@ -675,18 +668,12 @@ int runCli(QStringList args, Console& console) {
                  {"command", "gain " + phase + " " + decimal(amps / (known - zero))}});
     } else if (name == "command") {
       const auto line = a.positional.first();
-      const auto words = line.simplified().split(' ');
-      // 原始 command 只收单行可打印 ASCII；屏蔽可能使能输出、运动或注入故障的命令，保留只读的 cal status。
+      // 原始 command 仅校验单行可打印 ASCII，由固件状态机与就绪保护决定受理。
       const bool invalid_char = std::any_of(line.cbegin(), line.cend(), [](QChar ch) {
         return ch.unicode() < u' ' || ch.unicode() > u'~';
       });
-      if (line.trimmed().isEmpty() || invalid_char ||
-          (words != QStringList{"cal", "status"} &&
-           QStringList{"start", "iq", "move", "velocity", "torque_ff", "pwm", "cal", "inject"}.contains(
-               words.first().toLower()))) {
-        fail(
-            "Expected a single ASCII command; use a bounded run or trial for "
-            "powered operations");
+      if (line.trimmed().isEmpty() || invalid_char) {
+        fail("Expected a single printable ASCII command");
       }
       openDevice(a, console);
       auto reply = console.exchange(line);

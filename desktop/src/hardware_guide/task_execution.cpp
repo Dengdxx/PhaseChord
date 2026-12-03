@@ -13,7 +13,6 @@
 
 #include "cli/experiment.hpp"
 #include "communication/can_protocol.h"
-#include "guide_execution_limits.hpp"
 #include "guide_firmware_identity.hpp"
 
 namespace guide {
@@ -132,9 +131,8 @@ void validate(const ExecutionRequest& request, bool simulation) {
   if (!simulation && request.source != "device") {
     bench::fail("实机执行来源须为 device；模拟请使用 simulate。");
   }
-  if (request.trial != "identify" &&
-      (!validUid(request.board_uid) || request.assembly.trimmed().isEmpty())) {
-    bench::fail("请先核对本次板卡 UID 与人工装配标识。");
+  if (!request.board_uid.isEmpty() && !validUid(request.board_uid)) {
+    bench::fail("板卡 UID 格式无效。");
   }
   const auto settings = options(request);
   if (request.trial == "handturn") {
@@ -192,38 +190,12 @@ void validate(const ExecutionRequest& request, bool simulation) {
     }
     bench::number(it.value(), it.key());
   }
-  const bool needsApproval = executionNeedsApproval(request);
-  if (needsApproval) {
-    if (!simulation && request.firmware.trimmed().isEmpty())
-      bench::fail("实板执行须提供预检捕获的固件构建身份。");
-    if (!request.confirmed || request.approval_conditions.isEmpty() ||
-        request.parameters.isEmpty()) {
-      bench::fail("需要本次确认、带来源的批准条件及当前 RAM 读回。");
-    }
-    const bool position =
-        QStringList{"position-hold", "position-move", "velocity",
-                    "mode-switch",   "torque-ff",     "compensation"}
-            .contains(request.trial);
-    const auto requiredKeys = position || !values.isEmpty()
-                                  ? requiredReadbackKeys
-                                  : requiredReadbackKeys.first(10);
-    for (const auto& key : requiredKeys) {
-      bench::number(request.parameters[key], key);
-    }
-    QStringList ids;
-    for (const auto& condition : request.approval_conditions) {
-      const auto row = condition.toObject();
-      const auto id = row["id"].toString();
-      if (id.isEmpty() || ids.contains(id) || row["approved"] != true ||
-          row["source"].toString().trimmed().isEmpty()) {
-        bench::fail("批准条件缺失、重复或未明确批准。");
-      }
-      ids << id;
-    }
-    if (!simulation) {
-      const auto error = executionApprovalError(request, request.parameters);
-      if (!error.isEmpty()) bench::fail("执行批准：" + error);
-    }
+  const bool modifiesOrPowers =
+      !QStringList{"identify", "handturn", "parameters", "recover"}.contains(
+          request.trial) ||
+      !values.isEmpty();
+  if (modifiesOrPowers && !request.confirmed) {
+    bench::fail("需要本次明确确认后再执行。");
   }
 }
 
@@ -238,7 +210,7 @@ class ExecutionConsole final : public Console {
         result_(result),
         cancel_(cancel),
         progress_(progress),
-        expected_(request.parameters) {
+        lastValue_(request.parameters) {
     clock_.start();
   }
 
@@ -295,24 +267,19 @@ class ExecutionConsole final : public Console {
       return reply;
     }
     boundary();
-    const auto verb = command.section(' ', 0, 0);
-    const bool sensitive =
-        output(command) || command.startsWith("set ") || command == "save" ||
-        QStringList{"iq", "move", "velocity", "torque_ff", "inject"}.contains(
-            verb);
-    if (!verifying_ && sensitive) {
-      if (output(command) || command.startsWith("set ") || command == "save")
-        verify(command);
-      else
-        verifyFirmware(exchange("info"));
-      const auto error = executionApprovalError(request_, expected_, command);
-      if (!error.isEmpty()) bench::fail("执行批准：" + error);
+    const auto action = output(command) ? readiness(command) : QString{};
+    if (!action.isEmpty()) {
+      const auto ready = bench::ready(*this, action);
+      if (!ready["ready"].toBool()) {
+        bench::fail("ready " + action + ": " + ready["reason"].toString() +
+                    " — " + ready["hint"].toString());
+      }
       boundary();
     }
     if (command.startsWith("set ")) {
       const auto key = command.section(' ', 1, 1);
-      if (!expected_.contains(key)) {
-        expected_[key] = bench::value(exchange("get " + key), "value");
+      if (!lastValue_.contains(key)) {
+        lastValue_[key] = bench::value(exchange("get " + key), "value");
       }
     }
     const bool sideEffect = effect(command);
@@ -373,15 +340,19 @@ class ExecutionConsole final : public Console {
       }
     }
     if (command.startsWith("get ") && reply["ok"].toBool()) {
-      result_.parameters[command.mid(4)] = bench::value(reply, "value");
+      const auto key = command.mid(4);
+      const auto value = bench::value(reply, "value");
+      lastValue_[key] = value;
+      result_.parameters[key] = value;
     }
     if (command.startsWith("set ") && reply["ok"].toBool()) {
       const auto key = command.section(' ', 1, 1);
       const double requested = command.section(' ', 2).toDouble();
+      const QJsonValue before = lastValue_.value(key);
       const auto readback = exchange("get " + key);
       const auto actual = bench::value(readback, "value");
       auto row = operations_[index].toObject();
-      row["before"] = expected_[key];
+      row["before"] = before;
       row["requested"] = requested;
       row["readback"] = actual;
       operations_[index] = row;
@@ -389,7 +360,6 @@ class ExecutionConsole final : public Console {
       if (!bench::sameRamValue(actual, requested)) {
         bench::fail("RAM 写后读回不匹配：" + key);
       }
-      expected_[key] = actual;
     }
     boundary();
     return reply;
@@ -397,16 +367,12 @@ class ExecutionConsole final : public Console {
   Row exchangeCan(bench::CanLink& link, int opcode, float argument,
                   double timeout) {
     boundary();
-    if (opcode == CAN_START_CURRENT || opcode == CAN_IQ) {
-      if (opcode == CAN_START_CURRENT)
-        verify("start current");
-      else
-        verifyFirmware(exchange("info"));
-      const auto error = executionApprovalError(
-          request_, expected_,
-          opcode == CAN_IQ ? "iq " + QString::number(argument, 'g', 9)
-                           : QString());
-      if (!error.isEmpty()) bench::fail("执行批准：" + error);
+    if (opcode == CAN_START_CURRENT) {
+      const auto ready = bench::ready(*this, "current");
+      if (!ready["ready"].toBool()) {
+        bench::fail("ready current: " + ready["reason"].toString() + " — " +
+                    ready["hint"].toString());
+      }
       boundary();
     }
     operations_.append(Row{{"channel", "can"},
@@ -450,42 +416,6 @@ class ExecutionConsole final : public Console {
       // 构建变化后不能沿用旧关桥缓存；仅取得新边界，不发停机或配置命令。
       exchange("status");
       bench::fail("固件构建与预检不符或无法识别，须重新核对后再执行。");
-    }
-  }
-
-  void verify(const QString& command) {
-    verifying_ = true;
-    try {
-      const auto info = exchange("info");
-      if (info["board_uid"] != result_.board_uid ||
-          !validUid(info["board_uid"].toString())) {
-        bench::fail("副作用前 UID 已变化。");
-      }
-      verifyFirmware(info);
-      const auto action = readiness(command);
-      if (!action.isEmpty()) {
-        const auto ready = bench::ready(*this, action);
-        if (!ready["ready"].toBool()) {
-          bench::fail("ready " + action + ": " + ready["reason"].toString() +
-                      " — " + ready["hint"].toString());
-        }
-      }
-      for (auto it = expected_.begin(); it != expected_.end(); ++it) {
-        const auto actual = bench::value(exchange("get " + it.key()), "value");
-        if (!bench::sameRamValue(actual, bench::number(it.value(), it.key()))) {
-          bench::fail("副作用前 RAM 已变化：" + it.key());
-        }
-      }
-      const auto state = exchange("status");
-      if (!stopped(state) || state["state"] != "idle" ||
-          !bench::flag(state, "fresh") || bench::flag(state, "config_error") ||
-          bench::flag(state, "fault") || bench::flag(state, "board_fault")) {
-        bench::fail("副作用前须确认健康空闲、关桥且校零结束。");
-      }
-      verifying_ = false;
-    } catch (...) {
-      verifying_ = false;
-      throw;
     }
   }
 
@@ -560,11 +490,10 @@ class ExecutionConsole final : public Console {
   ExecutionResult& result_;
   const std::atomic_bool& cancel_;
   const Progress& progress_;
-  Row expected_;
+  Row lastValue_;
   QJsonArray operations_;
   QElapsedTimer clock_;
-  bool pending_ = false, lost_ = false, verifying_ = false,
-       traceCleanup_ = false;
+  bool pending_ = false, lost_ = false, traceCleanup_ = false;
 };
 
 Row plan(const ExecutionRequest& request, const QString& source) {
@@ -579,7 +508,6 @@ Row plan(const ExecutionRequest& request, const QString& source) {
           {"supply", request.supply},
           {"mechanical", request.mechanical},
           {"parameters_before", request.parameters},
-          {"approval_conditions", request.approval_conditions},
           {"confirmed", request.confirmed},
           {"max_duration_s", request.max_duration_s},
           {"state", "running"},
@@ -627,6 +555,36 @@ bool guiAllowsParameter(const QString& key) {
   return guiWritableParamKeys.contains(key);
 }
 
+QStringList orderParameterWrites(
+    const QJsonObject& values,
+    const std::function<double(const QString&)>& readBefore) {
+  QStringList order = values.keys();
+  QMap<QString, int> priorities;
+  for (const auto& key : order) {
+    const double before = readBefore(key);
+    const bool increase = values.value(key).toDouble() > before;
+    int p = 4;
+    if (key == QStringLiteral("trip_current_a") ||
+        key == QStringLiteral("bus_voltage_v") ||
+        key == QStringLiteral("current_limit_a") ||
+        key == QStringLiteral("velocity_limit_turns_s")) {
+      p = increase ? (key == QStringLiteral("trip_current_a")    ? 0
+                      : key == QStringLiteral("bus_voltage_v")   ? 1
+                      : key == QStringLiteral("current_limit_a") ? 2
+                                                                 : 3)
+                   : 8;
+    }
+    // 先写入并核对目标控制器的增益，再切换外环模式。
+    if (key == QStringLiteral("outer_loop_mode")) p = 9;
+    priorities.insert(key, p);
+  }
+  std::stable_sort(order.begin(), order.end(),
+                   [&](const QString& a, const QString& b) {
+                     return priorities[a] < priorities[b];
+                   });
+  return order;
+}
+
 ExecutionResult run(const ExecutionRequest& request, Console& console,
                     const std::atomic_bool& cancel, const Progress& progress) {
   ExecutionResult result;
@@ -648,14 +606,19 @@ ExecutionResult run(const ExecutionRequest& request, Console& console,
     }
     port.verifyFirmware(info);
     const auto initial = port.exchange("status");
+    const bool healthy =
+        initial["ok"] == true && bench::flag(initial, "fresh") &&
+        !bench::flag(initial, "config_error") &&
+        !bench::flag(initial, "fault") && !bench::flag(initial, "board_fault");
     if (!result.stop_confirmed ||
-        (initial["state"] != "idle" && request.trial != "recover")) {
-      bench::fail("开始前须确认空闲、关桥且校零结束。");
+        (request.trial != "recover" && initial["state"] != "idle") ||
+        (request.trial != "identify" && request.trial != "recover" &&
+         !healthy)) {
+      bench::fail("开始前须确认健康空闲、关桥且校零结束。");
     }
     Row profile = request.profile;
     Row settings = options(request);
     settings["strict_execution"] = true;
-    settings["execution_limits_checked"] = executionNeedsApproval(request);
     settings["action"] = request.trial;
     profile["trial"] = settings;
     experiment = std::make_unique<bench::Experiment>("trial", profile, port);
@@ -664,34 +627,16 @@ ExecutionResult run(const ExecutionRequest& request, Console& console,
       experiment->check("idle_pwm_off", result.stop_confirmed, initial);
     } else if (request.trial == "parameters" || request.trial == "recover") {
       const auto values = settings["values"].toObject();
-      // 固件独立校验跨字段合法性；先提高上限，再降低请求值，避免合法组合被中间态拒绝。
-      QStringList order = values.keys();
-      auto priority = [&](const QString& key) {
-        const double before =
-            bench::value(port.exchange("get " + key), "value");
-        const bool increase = values[key].toDouble() > before;
-        if (key == "trip_current_a" || key == "bus_voltage_v" ||
-            key == "current_limit_a" || key == "velocity_limit_turns_s") {
-          return increase ? (key == "trip_current_a"    ? 0
-                             : key == "bus_voltage_v"   ? 1
-                             : key == "current_limit_a" ? 2
-                                                        : 3)
-                          : 8;
-        }
-        return 4;
-      };
-      QMap<QString, int> priorities;
-      for (const auto& key : order) {
-        priorities[key] = priority(key);
-      }
-      std::stable_sort(order.begin(), order.end(),
-                       [&](const QString& a, const QString& b) {
-                         return priorities[a] < priorities[b];
-                       });
+      // 固件独立校验跨字段合法性；先提高上限，再降低请求值与切换模式。
+      const QStringList order =
+          orderParameterWrites(values, [&](const QString& key) {
+            return bench::value(port.exchange("get " + key), "value");
+          });
       for (const auto& key : order) {
         experiment->set(key, bench::number(values[key], key));
       }
       auto readbackKeys = requiredReadbackKeys;
+      readbackKeys.append(request.parameters.keys());
       readbackKeys.append(values.keys());
       readbackKeys.removeDuplicates();
       for (const auto& key : readbackKeys) {

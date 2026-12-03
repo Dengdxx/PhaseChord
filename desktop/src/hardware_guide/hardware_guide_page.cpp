@@ -44,7 +44,6 @@
 #include "guide_calibration_panel.hpp"
 #include "guide_catalog.hpp"
 #include "guide_daily_panel.hpp"
-#include "guide_execution_limits.hpp"
 #include "guide_firmware_identity.hpp"
 #include "guide_library_panel.hpp"
 #include "guide_measurement_labels.hpp"
@@ -2574,12 +2573,6 @@ bool HardwareGuidePage::requestExecution(const QJsonObject& options,
                                           selectedMeasurement());
   } catch (const std::exception& failure) {
     return PageError(error, QString::fromUtf8(failure.what()));
-  }
-  if (!context.simulation && guide::executionNeedsApproval(request)) {
-    const auto boundary_error =
-        guide::executionApprovalError(request, context.parameters);
-    if (!boundary_error.isEmpty())
-      return PageError(error, u"执行批准："_s + boundary_error);
   }
   const auto attempt =
       ui_->session->startAttempt(task->id, selectedMeasurement(), error);

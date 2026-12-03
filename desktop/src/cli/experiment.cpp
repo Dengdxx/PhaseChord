@@ -526,11 +526,9 @@ int runSingleTrial(const Arguments& args, Console& port) {
       args.action == "can-load" || args.action == "can-watchdog";
   const auto target = resolveDeviceTarget(args, allowDualCan);
   const QStringList strings{"fault", "key", "can-interface", "can-channel"};
-  const QStringList metadata{
-      "port",          "can-node", "profile",    "out",
-      "uid",           "assembly", "firmware",   "approval-source",
-      "approval-file", "supply",   "mechanical", "parameters",
-      "values",        "dry-run",  "power",      "max-duration-s"};
+  const QStringList metadata{"port",    "can-node", "profile",       "out",
+                             "uid",     "assembly", "firmware",      "values",
+                             "dry-run", "power",    "max-duration-s"};
   for (auto it = args.options.begin(); it != args.options.end(); ++it) {
     if (metadata.contains(it.key())) {
       continue;
@@ -571,43 +569,12 @@ int runSingleTrial(const Arguments& args, Console& port) {
   request.firmware = args.get("firmware");
   request.assembly = args.get("assembly");
   request.confirmed = args.has("power");
-  if (args.has("parameters")) {
-    request.parameters = loadJson(args.require("parameters"));
-  }
-  if (args.has("supply")) request.supply = loadJson(args.require("supply"));
-  if (args.has("mechanical"))
-    request.mechanical = loadJson(args.require("mechanical"));
-  if (args.has("approval-file")) {
-    const auto approvals =
-        loadJson(args.require("approval-file"))["approvals"].toObject();
-    for (auto it = approvals.begin(); it != approvals.end(); ++it) {
-      auto approval = it.value().toObject();
-      if (approval["approved"] != true) continue;
-      approval["id"] = it.key();
-      request.approval_conditions.append(approval);
-    }
-  }
-  if (args.has("approval-source")) {
-    // 专家针对本次执行声明已核对引用；字符串本身不能证明目录准入或任何实板依赖通过。
-    request.approval_conditions.append(
-        Row{{"id", "cli-expert-declaration"},
-            {"approved", true},
-            {"source", args.require("approval-source")},
-            {"source_kind", "expert-declaration"},
-            {"software_verified", false}});
-    print(
-        "--approval-source "
-        "是专家声明；此入口未软件核验目录型批准或实板依赖，不构成板型验收通过"
-        "。");
-  }
   openDevice(args, port, allowDualCan);
   // 显式端口但无新目录仅做只读准备，不会发送下一项或任何输出命令。
   if (request.directory.isEmpty()) {
-    printJson(
-        {{"info", port.exchange("info")},
-         {"status", port.exchange("status")},
-         {"message",
-          "只读准备；实际执行需新 --out、当前身份/参数及适用批准来源。"}});
+    printJson({{"info", port.exchange("info")},
+               {"status", port.exchange("status")},
+               {"message", "只读准备；实际执行需新 --out 及 --power。"}});
     return 0;
   }
   std::atomic_bool cancel{false};
