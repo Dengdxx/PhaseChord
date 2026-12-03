@@ -31,14 +31,16 @@ class CalibrationBoard final : public ConfigurationBoard {
  public:
   bool refuse = false, loseReply = false, energized = false;
   bool motionFault = false;
+  bench::Row motionDiagnostics{{"samples", 17},
+                               {"position_span_counts", 6},
+                               {"position_limit_counts", 4},
+                               {"peak_abs_velocity_turns_s", .02}};
   double progress = 1.0;
   std::atomic_bool* cancelOnMotion = nullptr;
   bench::Row exchange(const QString& command, int timeout) override {
     if (command == "cal status") {
       calls << command;
-      return {{"ok", true},
-              {"motion", bench::Row{{"samples", 17},
-                                    {"peak_abs_velocity_turns_s", .02}}}};
+      return {{"ok", true}, {"motion", motionDiagnostics}};
     }
     if (command == "clear") {
       calls << command;
@@ -211,12 +213,28 @@ void checkDirectCalibration() {
   board.motionFault = true;
   const auto failed =
       commissioning::runCalibration("r", changed.ram, board, cancel);
-  require(!failed.success && failed.message.contains("fault=8") &&
-              failed.message.contains("cal_failure=6") &&
-              failed.message.contains("0.02 rev/s") &&
-              !board.calls.contains("clear"),
-          "retain the first R/L fault reason and measured peak; never clear or "
-          "restart automatically");
+  require(
+      !failed.success && failed.message.contains("fault=8") &&
+          failed.message.contains("cal_failure=6") &&
+          failed.message.contains(
+              QStringLiteral("轴位置变化 6 码，门限 4 码")) &&
+          !failed.message.contains("rev/s") && !board.calls.contains("clear"),
+      "retain the first R/L fault reason and show the encoder span and limit");
+  board.motionDiagnostics = {{"samples", 17},
+                             {"peak_abs_velocity_turns_s", .02}};
+  const auto older =
+      commissioning::runCalibration("l", changed.ram, board, cancel);
+  require(!older.success && older.message.contains("cal_failure=6") &&
+              older.message.contains("0.02 rev/s"),
+          "older firmware must still report the measured peak");
+  board.motionDiagnostics = {};
+  const auto noDiagnostics =
+      commissioning::runCalibration("r", changed.ram, board, cancel);
+  require(!noDiagnostics.success &&
+              noDiagnostics.message.contains("cal_failure=6") &&
+              !noDiagnostics.message.contains(QStringLiteral("轴位置变化")) &&
+              !noDiagnostics.message.contains("rev/s"),
+          "missing motion diagnostics must preserve the original fault");
   board.motionFault = false;
   board.progress = .4;
   require(

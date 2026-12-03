@@ -23,7 +23,8 @@ enum class CalibrationState { kIdle, kRunning, kComplete, kFailed };
 // 标定失败原因：
 // kSettings 配置不满足启动条件；kCancelled 外部取消；kTimeout 超过总时限；
 // kInvalidSample 本阶段需要的样本无效；kOvercurrent αβ 电流矢量越限；
-// kMotion 轴速越限、扫转跟随异常或校正表不单调；kInsufficientResponse 电气响应不足或拟合无效。
+// kMotion 锁轴位移越限、扫转跟随异常或校正表不单调；kInsufficientResponse
+// 电气响应不足或拟合无效。
 enum class CalibrationFailure {
   kNone, kSettings, kCancelled, kTimeout, kInvalidSample, kOvercurrent, kMotion, kInsufficientResponse,
 };
@@ -46,7 +47,9 @@ struct CalibrationSettings {
   float sweep_electrical_turns_s = 0.0f;  // 扫转的电气转速，电气圈/s；除以极对数得到机械转速。
   std::uint16_t pole_pairs = 0;  // 机械角到电角度的换算系数；扫转要求非零。
   float position_tolerance_turns = 0.0f;  // 齿槽保持的机械位置容差，须小于半个表分度。
-  float velocity_tolerance_turns_s = 0.0f;  // R/L 与齿槽采集期间允许的机械轴速。
+  float velocity_tolerance_turns_s = 0.0f;  // 齿槽采集期间允许的机械轴速。
+  // R/L 滑动均值窗口，取约 1 ms 内的 PWM 采样数。
+  unsigned electrical_motion_window_samples = 20;
 };
 
 // 快环样本。标定运行期间每拍都须提供有效相电流、原始编码器计数和位置估计，关输出期间也一样。
@@ -101,7 +104,7 @@ struct ResistanceDiagnostics {
   ResistancePoint high;
 };
 
-// R/L 测量阶段的运动诊断，包含触发速度保护的样本。
+// R/L 从基准采样到退出的运动诊断，包含触发位移门限的样本。
 struct alignas(4) CalibrationMotionDiagnostics {
   std::uint32_t samples = 0;
   std::uint16_t first_raw = 0;
@@ -112,6 +115,9 @@ struct alignas(4) CalibrationMotionDiagnostics {
   std::int32_t max_delta_counts = 0;
   float last_velocity_turns_s = 0.0f;
   float peak_abs_velocity_turns_s = 0.0f;
+  std::uint32_t position_span_counts = 0;  // 滤波后角位置的峰峰范围，向下取整。
+  // 达到位移门限即中止，零表示本轮不是 R/L。
+  std::uint32_t position_limit_counts = 0;
 };
 static_assert(sizeof(CalibrationMotionDiagnostics) % 4 == 0);
 
@@ -141,9 +147,11 @@ class Calibration {
  public:
   // 检查标定参数。通过时返回 nullptr，失败时返回静态原因字符串。
   static const char* SettingsBlocker(CalibrationKind kind, const CalibrationSettings& settings);
-  // 启动标定，保存参数，首个驱动动作由 Step 返回。调用方先确认功率级可安全使能并检查母线余量；
-  // 编码器扫转须允许轴低负载自由旋转，齿槽标定须已验证换相和闭环且停用齿槽前馈。
-  // 运行中拒绝重启并保留原状态；配置无效时进入 kFailed，原因为 kSettings。两种情况均返回 false。
+  // 启动标定并保存参数，首个驱动动作由 Step 返回。
+  // 调用方先确认功率级可安全使能并检查母线余量。R/L 须锁轴，编码器扫转须
+  // 允许轴低负载自由旋转，齿槽标定须已验证换相和闭环且停用齿槽前馈。
+  // 运行中拒绝重启并保留原状态，配置无效时进入 kFailed/kSettings。
+  // 两种情况均返回 false。
   bool Start(CalibrationKind kind, const CalibrationSettings& settings);
   // 推进标定并返回本拍动作。运行中须每拍调用，包括上一拍要求关桥时；调用方须执行返回的动作。
   // sincos 须为有效函数；目标板扫转复用
@@ -164,7 +172,7 @@ class Calibration {
   const CalibrationResult* result() const { return state_ == CalibrationState::kComplete ? &result_ : nullptr; }
   // 返回对象内部的诊断窗口，失败后仍可取得最后完成的平台。需要保留快照时须复制。
   const ResistanceDiagnostics& resistance_diagnostics() const { return resistance_diagnostics_; }
-  // 返回本轮测量样本的运动摘要。完成或失败后保留，成功启动下一轮时清空。
+  // 返回本轮 R/L 的运动摘要。完成或失败后保留，成功启动下一轮时清空。
   const CalibrationMotionDiagnostics& motion_diagnostics() const {
     return motion_diagnostics_;
   }
@@ -175,7 +183,7 @@ class Calibration {
 
   // 记录失败原因并返回关输出；State 转入 kFailed。
   CalibrationAction Fail(CalibrationFailure failure);
-  bool ObserveMotion(const CalibrationInput& input);
+  bool ObserveElectricalMotion(const CalibrationInput& input);
   CalibrationAction StepResistance(const CalibrationInput& input, float beta_a);
   CalibrationAction StepInductance(const CalibrationInput& input);
   CalibrationAction StepEncoder(const CalibrationInput& input,
@@ -193,6 +201,12 @@ class Calibration {
   CalibrationResult result_{};
   ResistanceDiagnostics resistance_diagnostics_{};
   CalibrationMotionDiagnostics motion_diagnostics_{};
+  static constexpr unsigned kMaxElectricalMotionWindowSamples = 40;
+  std::array<std::int32_t, kMaxElectricalMotionWindowSamples> motion_window_{};
+  unsigned motion_next_ = 0;
+  std::int32_t motion_sum_ = 0;
+  std::int32_t motion_min_sum_ = 0;
+  std::int32_t motion_max_sum_ = 0;
   CalibrationState state_ = CalibrationState::kIdle;
   CalibrationFailure failure_ = CalibrationFailure::kNone;
   CalibrationKind kind_ = CalibrationKind::kNone;

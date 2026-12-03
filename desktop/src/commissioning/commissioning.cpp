@@ -439,12 +439,20 @@ CalibrationReadback runCalibration(const QString& action, const Row& expected,
         faultStatus["fault"] == 8) {
       try {
         const auto motion = Call(port, "cal status")["motion"].toObject();
-        if (motion["samples"].toInt() > 0 &&
-            motion["peak_abs_velocity_turns_s"].isDouble())
-          result.message +=
-              u"；测量窗口峰值估算速度 %1 rev/s。检查转轴固定和编码器静止读数。"_s
-                  .arg(motion["peak_abs_velocity_turns_s"].toDouble(), 0, 'g',
-                       4);
+        if (motion["samples"].toInt() > 0) {
+          const int span = motion["position_span_counts"].toInt(-1);
+          const int limit = motion["position_limit_counts"].toInt();
+          if (span >= 0 && limit > 0) {
+            result.message +=
+                u"。标定期间轴位置变化 %1 码，门限 %2 码。"_s.arg(span).arg(
+                    limit);
+          } else if (motion["peak_abs_velocity_turns_s"].isDouble()) {
+            result.message +=
+                u"。测量窗口峰值估算速度 %1 rev/s。检查转轴固定和编码器静止读数。"_s
+                    .arg(motion["peak_abs_velocity_turns_s"].toDouble(), 0, 'g',
+                         4);
+          }
+        }
       } catch (const std::exception&) {
         // 部分旧固件缺少运动诊断；保留首次故障读回。
       }

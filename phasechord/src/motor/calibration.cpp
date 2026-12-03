@@ -12,6 +12,7 @@ namespace {
 
 constexpr int kEncoderBins = PositionEstimatorConfig::correction_size;
 constexpr int kCountsPerTurn = PositionEstimatorConfig::counts_per_turn;
+constexpr std::uint32_t kElectricalMotionLimitCounts = 4;
 constexpr float kTwoPi = 6.28318530717958647692f;
 // 正反向各扫 1.125 个机械圈。每次起步先走 1/16 圈，尾端留余量以采齐一圈节点。
 constexpr float kLeadTurns = 1.0f / 16.0f;
@@ -32,7 +33,10 @@ const char* Calibration::SettingsBlocker(CalibrationKind kind, const Calibration
       if (!Positive(settings.min_current_a) || settings.min_current_a >= settings.max_current_a) {
         return "calibration_current";
       }
-      if (!Positive(settings.average_s) || !Positive(settings.velocity_tolerance_turns_s)) {
+      if (!Positive(settings.average_s) ||
+          settings.electrical_motion_window_samples == 0 ||
+          settings.electrical_motion_window_samples >
+              kMaxElectricalMotionWindowSamples) {
         return "calibration_timing";
       }
       if (kind == CalibrationKind::kResistance) {
@@ -106,6 +110,12 @@ bool Calibration::Start(CalibrationKind kind, const CalibrationSettings& setting
   result_.cogging_scale_a = 0.0f;
   if (kind == CalibrationKind::kResistance) { resistance_diagnostics_ = {}; }
   motion_diagnostics_ = {};
+  if (kind == CalibrationKind::kResistance ||
+      kind == CalibrationKind::kInductance) {
+    motion_diagnostics_.position_limit_counts = kElectricalMotionLimitCounts;
+    motion_next_ = 0;
+    motion_sum_ = 0;
+  }
   state_ = CalibrationState::kRunning;
   failure_ = CalibrationFailure::kNone;
   elapsed_s_ = 0.0f;
@@ -176,8 +186,18 @@ CalibrationAction Calibration::Step(const CalibrationInput& input,
     return StepTable();
   }
   switch (kind_) {
-    case CalibrationKind::kResistance: return StepResistance(input, beta);
-    case CalibrationKind::kInductance: return StepInductance(input);
+    case CalibrationKind::kResistance:
+    case CalibrationKind::kInductance:
+      if (!ObserveElectricalMotion(input)) {
+        return Fail(CalibrationFailure::kMotion);
+      }
+      // 差模激励前先用中性 PWM 采满基准窗口，后续驻留和换档沿用同一位置范围。
+      if (motion_diagnostics_.samples <
+          settings_.electrical_motion_window_samples) {
+        return Voltage(0.0f);
+      }
+      return kind_ == CalibrationKind::kResistance ? StepResistance(input, beta)
+                                                   : StepInductance(input);
     case CalibrationKind::kCommutation:
     case CalibrationKind::kEncoderCorrection:
       return StepEncoder(input, sincos);
@@ -190,12 +210,12 @@ CalibrationAction Calibration::Voltage(float alpha_v, float beta_v) const {
   return {CalibrationDrive::kVoltage, alpha_v, beta_v};
 }
 
-bool Calibration::ObserveMotion(const CalibrationInput& input) {
+bool Calibration::ObserveElectricalMotion(const CalibrationInput& input) {
   auto& motion = motion_diagnostics_;
   if (motion.samples == 0) {
     motion.first_raw = input.encoder_raw;
   } else {
-    // 按最短方向展开相邻测量拍，驻留间隔跨过半圈时存在整圈歧义。
+    // 驻留和采集都逐拍展开，以免跨零或换档时丢失滑移量。
     const int delta = input.encoder_raw - motion.last_raw;
     motion.delta_counts +=
         WrapIndex(delta + kCountsPerTurn / 2, kCountsPerTurn) -
@@ -211,7 +231,27 @@ bool Calibration::ObserveMotion(const CalibrationInput& input) {
   const float speed = std::abs(motion.last_velocity_turns_s);
   motion.peak_abs_velocity_turns_s =
       std::max(motion.peak_abs_velocity_turns_s, speed);
-  return speed <= settings_.velocity_tolerance_turns_s;
+
+  const auto window = settings_.electrical_motion_window_samples;
+  if (motion.samples > window) {
+    motion_sum_ -= motion_window_[motion_next_];
+  }
+  motion_window_[motion_next_] = motion.delta_counts;
+  motion_sum_ += motion.delta_counts;
+  if (++motion_next_ == window) {
+    motion_next_ = 0;
+  }
+  if (motion.samples == window) {
+    motion_min_sum_ = motion_max_sum_ = motion_sum_;
+  } else if (motion.samples > window &&
+             (motion_sum_ < motion_min_sum_ || motion_sum_ > motion_max_sum_)) {
+    motion_min_sum_ = std::min(motion_min_sum_, motion_sum_);
+    motion_max_sum_ = std::max(motion_max_sum_, motion_sum_);
+    // 用窗口内计数和保留不足一码的均值精度，比较范围时才还原为码。
+    motion.position_span_counts =
+        static_cast<std::uint32_t>(motion_max_sum_ - motion_min_sum_) / window;
+  }
+  return motion.position_span_counts < motion.position_limit_counts;
 }
 
 CalibrationAction Calibration::StepResistance(const CalibrationInput& input, float beta_a) {
@@ -233,10 +273,6 @@ CalibrationAction Calibration::StepResistance(const CalibrationInput& input, flo
       ChangeStage(Stage::kMeasure);
     }
     return Voltage(resistance_voltage_v_);
-  }
-  // 反电势会混入 ΔV/ΔI，轴速超过容许值时不取样。
-  if (!ObserveMotion(input)) {
-    return Fail(CalibrationFailure::kMotion);
   }
   if (!input.applied_voltage_valid || !std::isfinite(input.applied_alpha_v)) {
     return Fail(CalibrationFailure::kInvalidSample);
@@ -333,10 +369,6 @@ CalibrationAction Calibration::StepInductance(const CalibrationInput& input) {
       ChangeStage(Stage::kMeasure);
     }
     return Voltage(high_voltage_ ? settings_.voltage_v : low_voltage);
-  }
-  // 反电势会污染 V−R·I，测量期间轴速须低于阈值。
-  if (!ObserveMotion(input)) {
-    return Fail(CalibrationFailure::kMotion);
   }
   // 每拍至多推进一次电平切换；区间跨越 PWM 生效点时，仍用调用方提供的加权 Vα。
   if (!input.applied_voltage_valid || !std::isfinite(input.applied_alpha_v) || input.dt_s > settings_.pulse_s) {

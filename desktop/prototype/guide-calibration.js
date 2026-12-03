@@ -86,6 +86,9 @@
     const a = actions[selected], reason = block(read);
     const runs = latest.get(guideUI.sessionKey());
     const last = runs?.get(selected);
+    const feedback = read?.status.state === 'fault' && read.status.cal_failure === 6
+      ? '标定期间轴位置变化 6 码，门限 4 码。'
+      : reason || (last ? last.time + ' 已读回 · ' + last.change : '');
     const saved = GuideTask.configurationSummary();
     const nav = groups.map(([group, ids]) => `<div class="cal-group"><h3>${group}</h3>${ids.map(id =>
       `<button type="button" data-cal-select="${id}" aria-pressed="${selected === id}"><strong>${actions[id].title}</strong>
@@ -102,7 +105,7 @@
       ${selected === 'encoder' || selected === 'cogging' ? tablePlot(selected,config) : ''}</section>
       <section class="cal-prep"><h4>执行条件</h4><p>${a.setup}</p>${a.effect ? `<p class="cal-effect">${a.effect}</p>` : ''}</section>
       <div class="cal-run"><button type="button" class="primary" data-cal-action="prepare" ${reason ? 'disabled' : ''}>开始标定</button>
-      <span role="status">${reason || (last ? last.time + ' 已读回 · ' + last.change : '')}</span></div>
+      <span role="status">${feedback}</span></div>
       </article></div>
       <footer class="cal-footer"><div><strong>配置保存</strong><span>${!read ? '等待读取 RAM' : saved.saved ? '当前 RAM 与已保存快照一致' : runs?.size ? '标定结果已写入 RAM，尚未保存到 Flash。' : '保存整份 RAM 配置，包含两张补偿表。'}</span></div>
       <button type="button" data-cal-action="save" ${!read || read.status.state !== 'idle' || guideUI.isBusy() || guideUI.isUnknown() || saved.saved ? 'disabled' : ''}>保存到 Flash</button></footer>

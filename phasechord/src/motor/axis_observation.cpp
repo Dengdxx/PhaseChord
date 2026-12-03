@@ -84,7 +84,8 @@ bool FormatCalibrationStatusReply(const ResistanceDiagnostics& diagnostics,
       "counts\":%ld,"
       "\"min_delta_counts\":%ld,\"max_delta_counts\":%ld,\"last_velocity_turns_"
       "s\":%.7g,"
-      "\"peak_abs_velocity_turns_s\":%.7g}}\n",
+      "\"peak_abs_velocity_turns_s\":%.7g,\"position_span_counts\":%lu,"
+      "\"position_limit_counts\":%lu}}\n",
       static_cast<unsigned>(low.valid), static_cast<double>(low.mean_alpha_a),
       static_cast<double>(low.mean_beta_a),
       static_cast<double>(low.mean_alpha_v), static_cast<unsigned>(high.valid),
@@ -98,7 +99,9 @@ bool FormatCalibrationStatusReply(const ResistanceDiagnostics& diagnostics,
       static_cast<long>(motion.min_delta_counts),
       static_cast<long>(motion.max_delta_counts),
       static_cast<double>(motion.last_velocity_turns_s),
-      static_cast<double>(motion.peak_abs_velocity_turns_s));
+      static_cast<double>(motion.peak_abs_velocity_turns_s),
+      static_cast<unsigned long>(motion.position_span_counts),
+      static_cast<unsigned long>(motion.position_limit_counts));
   return CompleteReply(length, reply, capacity);
 }
 

@@ -384,6 +384,7 @@ const char* AxisController::CalibrationBlocker(CalibrationKind kind, const G431_
   settings.average_s = std::max(0.02f, settings.settle_s);
   // 电感标定的电压脉冲至少跨 4 个 PWM 周期，且不短于 0.5 ms。
   settings.pulse_s = std::max(0.0005f, 4.0f * sample.pwm_dt);
+  settings.electrical_motion_window_samples = config_.pwm_hz / 1000;
   settings.sweep_electrical_turns_s = config_.calibration_speed_turns_s * config_.pole_pairs;
   settings.pole_pairs = static_cast<uint16_t>(config_.pole_pairs);
   settings.position_tolerance_turns = 1.0f / 2048.0f;

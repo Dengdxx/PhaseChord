@@ -90,69 +90,129 @@ void TestElectrical(CalibrationKind kind) {
   }
 }
 
-void TestElectricalMotionDiagnostics(CalibrationKind kind) {
+void TestElectricalMotionDiagnostics(CalibrationKind kind, unsigned window) {
   Calibration calibration;
   auto settings = Settings();
-  settings.settle_s = 0.001f;
-  settings.velocity_tolerance_turns_s = 0.01f;
+  settings.velocity_tolerance_turns_s = 0.0f;
+  settings.electrical_motion_window_samples = window;
   Check(calibration.Start(kind, settings), "start motion diagnostics test");
 
-  auto input = Input(settings.settle_s);
-  input.encoder_raw = 100;
-  input.position.velocity_turns_s = 2.0f * settings.velocity_tolerance_turns_s;
-  Check(calibration.Step(input).drive == CalibrationDrive::kVoltage &&
-            calibration.Step(input).drive == CalibrationDrive::kVoltage &&
-            calibration.motion_diagnostics().samples == 0,
-        "settling samples do not enter motion diagnostics");
-
   constexpr auto counts = PositionEstimatorConfig::counts_per_turn;
-  const auto& motion = calibration.motion_diagnostics();
+  auto input = Input(0.001f / window);
   input.encoder_raw = counts - 1;
-  input.position.velocity_turns_s = settings.velocity_tolerance_turns_s;
-  Check(calibration.Step(input).drive == CalibrationDrive::kVoltage,
-        "positive velocity boundary is accepted");
-  input.encoder_raw = 1;
-  input.position.velocity_turns_s = -settings.velocity_tolerance_turns_s;
-  Check(calibration.Step(input).drive == CalibrationDrive::kVoltage,
-        "negative velocity boundary is accepted");
-  input.encoder_raw = counts - 3;
-  input.position.velocity_turns_s = 0.0f;
-  Check(calibration.Step(input).drive == CalibrationDrive::kVoltage &&
-            motion.samples == 3 && motion.first_raw == counts - 1 &&
-            motion.last_raw == counts - 3 && motion.delta_counts == -2 &&
-            motion.min_delta_counts == -2 && motion.max_delta_counts == 2,
-        "measurement counts unwrap forwards and backwards across zero");
-  Check(motion.last_velocity_turns_s == 0.0f &&
-            motion.peak_abs_velocity_turns_s ==
-                settings.velocity_tolerance_turns_s,
-        "diagnostics keep latest signed and peak absolute velocity");
+  const auto& motion = calibration.motion_diagnostics();
+  for (unsigned i = 1; i < window; ++i) {
+    const auto action = calibration.Step(input);
+    Check(action.drive == CalibrationDrive::kVoltage && action.alpha_v == 0.0f,
+          "collect a full position reference before applying voltage");
+  }
+  Check(calibration.Step(input).alpha_v > 0.0f && motion.samples == window &&
+            motion.position_span_counts == 0 &&
+            motion.position_limit_counts == 4,
+        "start excitation at the end of the position reference window");
 
-  constexpr float rejected_velocity = -0.012f;
-  input.encoder_raw = 2;
-  input.position.velocity_turns_s = rejected_velocity;
+  input.encoder_raw = 15;
+  input.position.velocity_turns_s = -0.012f;
+  Check(calibration.Step(input).drive == CalibrationDrive::kVoltage &&
+            motion.position_span_counts == 0,
+        "moving average rejects a short encoder excursion");
+  input.position.velocity_turns_s = 0.0f;
+  for (int raw : {counts - 1, 0, 1, 2, 0}) {
+    input.encoder_raw = static_cast<std::uint16_t>(raw);
+    for (unsigned i = 0; i < window; ++i) {
+      Check(calibration.Step(input).drive == CalibrationDrive::kVoltage,
+            "keep driving while filtered travel is below four counts");
+    }
+  }
+  Check(motion.first_raw == counts - 1 && motion.last_raw == 0 &&
+            motion.delta_counts == 1 && motion.min_delta_counts == 0 &&
+            motion.max_delta_counts == 16 && motion.position_span_counts == 3,
+        "unwrap across zero and keep range after a partial return");
+
+  input.encoder_raw = counts - 2;
+  for (unsigned i = 1; i < window; ++i) {
+    Check(calibration.Step(input).drive == CalibrationDrive::kVoltage,
+          "a fractional range below four counts remains valid");
+  }
   Check(calibration.Step(input).drive == CalibrationDrive::kOff &&
             calibration.failure() == CalibrationFailure::kMotion &&
-            !calibration.result(),
-        "velocity guard still rejects the sample and hides the calibration "
-        "result");
-  Check(motion.samples == 4 && motion.last_raw == 2 &&
-            motion.delta_counts == 3 && motion.min_delta_counts == -2 &&
-            motion.max_delta_counts == 3 &&
-            motion.last_velocity_turns_s == rejected_velocity &&
-            motion.peak_abs_velocity_turns_s == -rejected_velocity,
-        "motion failure includes the rejected sample in its diagnostics");
+            !calibration.result() && calibration.progress() == 0.0f &&
+            motion.position_span_counts == 4,
+        "four counts of filtered travel during settling aborts R/L");
+  Check(motion.samples == 7 * window + 1 && motion.last_raw == counts - 2 &&
+            motion.delta_counts == -1 && motion.min_delta_counts == -1 &&
+            motion.last_velocity_turns_s == 0.0f &&
+            motion.peak_abs_velocity_turns_s == 0.012f,
+        "record the triggering sample and keep the legacy velocity evidence");
 
-  input.position.velocity_turns_s = 0.0f;
   Check(calibration.Step(input).drive == CalibrationDrive::kOff &&
-            motion.samples == 4,
+            motion.samples == 7 * window + 1,
         "later samples cannot change failed calibration diagnostics");
   Check(calibration.Start(kind, settings) && motion.samples == 0 &&
             motion.first_raw == 0 && motion.last_raw == 0 &&
             motion.delta_counts == 0 && motion.min_delta_counts == 0 &&
             motion.max_delta_counts == 0 &&
             motion.last_velocity_turns_s == 0.0f &&
-            motion.peak_abs_velocity_turns_s == 0.0f,
+            motion.peak_abs_velocity_turns_s == 0.0f &&
+            motion.position_span_counts == 0 &&
+            motion.position_limit_counts == 4,
         "new measurement resets motion diagnostics");
+}
+
+void TestElectricalIgnoresEncoderQuantization(CalibrationKind kind) {
+  Calibration calibration;
+  auto settings = Settings();
+  settings.settle_s = 0.004f;
+  settings.velocity_tolerance_turns_s = 0.01f;
+  Check(calibration.Start(kind, settings), "start locked-axis calibration");
+
+  auto input = Input(0.00005f);
+  input.encoder_raw = PositionEstimatorConfig::counts_per_turn - 1;
+  for (unsigned i = 0; i < 120; ++i) {
+    Check(calibration.Step(input).drive == CalibrationDrive::kVoltage,
+          "settle with the shaft locked");
+  }
+  input.encoder_raw = 0;
+  input.position.velocity_turns_s = 0.01140f;
+  for (unsigned i = 0; i < 40; ++i) {
+    Check(calibration.Step(input).drive == CalibrationDrive::kVoltage,
+          "one encoder count across zero must not abort R/L");
+  }
+}
+
+void TestResistanceTracksMotionAcrossVoltageLevels() {
+  auto settings = Settings();
+  settings.settle_s = 0.004f;
+  settings.average_s = 0.005f;
+  Calibration calibration;
+  Check(calibration.Start(CalibrationKind::kResistance, settings),
+        "start resistance test across voltage levels");
+  auto input = Input(0.00005f);
+  input.encoder_raw = 100;
+  for (unsigned i = 0; i < settings.electrical_motion_window_samples; ++i) {
+    calibration.Step(input);
+  }
+  input.encoder_raw = 102;
+  input.phase_a_a = 0.3f;
+  input.phase_b_a = -0.15f;
+  input.applied_alpha_v = settings.voltage_v / 2.0f;
+  for (unsigned i = 0;
+       i < 300 && !calibration.resistance_diagnostics().low.valid; ++i) {
+    Check(calibration.Step(input).drive == CalibrationDrive::kVoltage,
+          "two counts of travel allow completing the first voltage level");
+  }
+  Check(calibration.resistance_diagnostics().low.valid,
+        "complete the first voltage level before further movement");
+  input.encoder_raw = 98;
+  input.applied_alpha_v = settings.voltage_v;
+  for (unsigned i = 0; i < settings.electrical_motion_window_samples; ++i) {
+    calibration.Step(input);
+  }
+  Check(calibration.failure() == CalibrationFailure::kMotion &&
+            calibration.motion_diagnostics().position_span_counts == 4 &&
+            !calibration.resistance_diagnostics().high.valid &&
+            !calibration.result(),
+        "travel across both voltage levels is retained and rejects the result");
 }
 
 void RunResistance(Calibration& calibration, const CalibrationSettings& settings, double resistance,
@@ -588,11 +648,16 @@ void TestFailures() {
 }  // namespace
 
 int main() {
+  TestElectricalIgnoresEncoderQuantization(CalibrationKind::kResistance);
+  TestElectricalIgnoresEncoderQuantization(CalibrationKind::kInductance);
   TestElectrical(CalibrationKind::kResistance);
   TestResistanceOptions();
   TestElectrical(CalibrationKind::kInductance);
-  TestElectricalMotionDiagnostics(CalibrationKind::kResistance);
-  TestElectricalMotionDiagnostics(CalibrationKind::kInductance);
+  for (unsigned window : {20u, 30u, 40u}) {
+    TestElectricalMotionDiagnostics(CalibrationKind::kResistance, window);
+    TestElectricalMotionDiagnostics(CalibrationKind::kInductance, window);
+  }
+  TestResistanceTracksMotionAcrossVoltageLevels();
   TestEncoder(CalibrationKind::kCommutation, 1);
   TestEncoder(CalibrationKind::kEncoderCorrection, -1);
   TestRepeatedEncoderCalibration();

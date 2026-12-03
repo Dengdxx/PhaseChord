@@ -953,7 +953,7 @@ void TestEncoderHandoffToCalibration() {
         "the subsequent synchronous observation preserves the reference");
 
   f.SetCurrent(0.2f, -0.1f);
-  for (unsigned step = 0; step < 410; ++step) {
+  for (unsigned step = 0; step < 410 + config.pwm_hz / 1000; ++step) {
     Check(f.Step().commit, "entered synchronous resistance measurement");
   }
   const auto samples = f.axis.calibration_motion_diagnostics().samples;
@@ -999,6 +999,15 @@ void TestVoltageCalibrationAngles() {
     Check(sincos_calls == expected_calls,
           "first calibration duty only computes the commanded sweep angle");
 
+    if (!sweeps) {
+      for (unsigned i = 2; i < config.pwm_hz / 1000; ++i) {
+        const auto neutral = f.Step(CountSinCos);
+        Check(neutral.commit && neutral.duty_a == 0.5f &&
+                  neutral.duty_b == 0.5f && neutral.duty_c == 0.5f,
+              "electrical calibration records a position reference at neutral "
+              "duty");
+      }
+    }
     sincos_calls = 0;
     const auto output = f.Step(CountSinCos);
     Check(output.commit && !output.disable && !output.enable &&
@@ -1022,6 +1031,24 @@ void TestVoltageCalibrationAngles() {
           "a nonfinite sweep angle faults the calibration and disables output");
     }
   }
+}
+
+void TestElectricalCalibrationHardOverspeed() {
+  auto config = MotorConfig();
+  config.calibration_voltage_v = 1.0f;
+  config.calibration_current_a = 1.0f;
+  config.pll_filter_hz = 400.0f;
+  config.velocity_limit_turns_s = 0.1f;
+  AxisFixture f(config);
+  AxisRequest request{AxisRequestKind::kCalibrate};
+  request.calibration = CalibrationKind::kResistance;
+  Check(f.axis.Request(request, f.sample), "start R for overspeed test");
+  f.Enable();
+  f.Run(config.pwm_hz / 1000);
+  f.sample.encoder_raw = 40;
+  Check(Off(f.Step()) && f.axis.status().fault == AxisFault::kOverspeed &&
+            f.axis.calibration_motion_diagnostics().position_span_counts == 0,
+        "hard overspeed disables drive before the position range can trigger");
 }
 
 void TestEncoderCalibration() {
@@ -1370,6 +1397,7 @@ int main() {
   TestPreviousCycleEncoderFrames();
   TestEncoderHandoffToCalibration();
   TestVoltageCalibrationAngles();
+  TestElectricalCalibrationHardOverspeed();
   TestEncoderCalibration();
   TestReadyDiagnosis();
   TestReadyPwmBeforeMotorMeasurements();

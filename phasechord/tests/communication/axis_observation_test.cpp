@@ -184,6 +184,8 @@ void TestCalibrationStatus() {
   motion.max_delta_counts = 9;
   motion.last_velocity_turns_s = -0.011f;
   motion.peak_abs_velocity_turns_s = 0.013f;
+  motion.position_span_counts = 6;
+  motion.position_limit_counts = 4;
   char full[kConsoleReplyCapacity];
   Check(FormatCalibrationStatusReply(resistance, motion, full, sizeof(full)));
   const std::string json(full);
@@ -197,14 +199,16 @@ void TestCalibrationStatus() {
                   "raw\":5,\"delta_counts\":9,") != std::string::npos);
   Check(json.find("\"min_delta_counts\":-3,\"max_delta_counts\":9,\"last_"
                   "velocity_turns_s\":-0.011,") != std::string::npos);
-  Check(json.find("\"peak_abs_velocity_turns_s\":0.013}}\n") !=
-        std::string::npos);
+  Check(json.find(
+            "\"peak_abs_velocity_turns_s\":0.013,\"position_span_counts\":6,"
+            "\"position_limit_counts\":4}}\n") != std::string::npos);
   resistance.high = {std::numeric_limits<float>::max(),
                      -std::numeric_limits<float>::max(),
                      std::numeric_limits<float>::max(), true};
   motion.samples = std::numeric_limits<std::uint32_t>::max();
   motion.min_delta_counts = std::numeric_limits<std::int32_t>::min();
   motion.max_delta_counts = std::numeric_limits<std::int32_t>::max();
+  motion.position_span_counts = std::numeric_limits<std::uint32_t>::max();
   Check(FormatCalibrationStatusReply(resistance, motion, full, sizeof(full)));
   const auto length = std::strlen(full);
   for (std::size_t capacity = 0; capacity <= length + 1; ++capacity) {
