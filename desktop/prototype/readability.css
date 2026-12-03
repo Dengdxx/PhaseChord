@@ -7,7 +7,9 @@
 .gh-link-bar select, .gh-link-bar input:not([type="checkbox"]), .gh-link-bar button { min-height: 26px; padding: 2px 10px; font-size: 14px; }
 .gh-nav button { min-height: 32px; font-size: 14px; }
 
-.spin-shell { grid-template-columns: minmax(440px, 46fr) minmax(0, 54fr); }
+@container workbench (min-width: 1081px) {
+  .spin-shell { grid-template-columns: minmax(490px, 46fr) minmax(0, 54fr); }
+}
 .spin-mode-bar .segmented button { font-size: 16px; min-height: 32px; }
 .spin-mode-bar { padding-block: 6px; }
 .spin-mode-tag, .spin-alert, .spin-alert button,
@@ -35,7 +37,7 @@
 .spin-cell-head label, .spin-cell-head > span { font-size: 14px; line-height: 20px; }
 .spin-cell-ctrl { gap: 5px; min-height: 28px; padding: 0 7px; }
 .spin-workspace .spin-cell-ctrl input[type="number"] { font-size: 16px; min-height: 24px; }
-@container workbench (min-width: 921px) {
+@container workbench (min-width: 741px) {
   .spin-param-group:has(#spin-outer-position_kp) .spin-ledger {
     grid-template-columns: 9fr 11fr 11fr;
   }

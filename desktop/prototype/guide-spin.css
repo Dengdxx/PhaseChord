@@ -2,11 +2,11 @@
  * 视觉打磨参考 Damir Sokolovsky 的 unslop（CC BY 4.0）：https://github.com/heydamir/unslop。
  */
 
-@container workbench (min-width: 921px) {
+@container workbench (min-width: 1081px) {
   .workbench-frame:not([data-ratio="narrow"]) .guide-scroll:has(> .spin-workspace) {
     display: flex;
     flex-direction: column;
-    overflow: hidden;
+    overflow: auto;
     padding-block: 8px;
   }
 }
@@ -1238,7 +1238,7 @@
   min-height: 420px;
 }
 
-@container workbench (max-width: 920px) {
+@container workbench (max-width: 1080px) {
   .spin-workspace, .spin-shell {
     flex: none;
   }

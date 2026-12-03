@@ -67,11 +67,11 @@
 .gl-empty { padding: 2rem 0; text-align: center; color: var(--muted); }
 
 /* 排查页保持两列等高；症状与步骤自然排列，较长列表在各自内容区滚动。 */
-@container workbench (min-width: 921px) {
+@container workbench (min-width: 741px) {
   .guide-scroll:has(> .gl-library[data-gl-section="diagnose"]) {
     display: flex;
     flex-direction: column;
-    overflow: hidden;
+    overflow: auto;
     padding-block: 8px;
   }
 }
@@ -172,7 +172,7 @@
   min-height: 0;
   overflow: auto;
 }
-@container workbench (max-width: 760px) {
+@container workbench (max-width: 740px) {
   .gl-columns { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
   .gl-index { flex-direction: row; flex-wrap: wrap; gap: .35rem; }
   .gl-library .gl-choice { width: auto; border: 1px solid var(--line); padding: .37rem .58rem; font-size: .83rem; gap: .4rem; }

@@ -72,7 +72,6 @@
 .workbench-frame[data-ratio="narrow"] .guide-scroll { overflow: visible; }
 .workbench-frame[data-ratio="narrow"] .gh-device-top { position: sticky; top: 0; z-index: 2; }
 @container workbench (max-width: 920px) {
-  .guide-scroll { flex: auto; overflow: visible; scrollbar-gutter: auto; }
   .gh-device-top { position: sticky; top: 0; z-index: 2; }
 }
 @container workbench (max-width: 740px) {
