@@ -658,7 +658,7 @@ void TestPanelSafetyAndWavePlot() {
   Require(legendBox &&
               legendBox->findChildren<QLabel*>(u"spinLegendText"_s).size() == 4,
           "merged scope header legend must show all 4 series roles");
-  const auto verifySharedTimeAxis = [&](bool compact, qreal scale) {
+  const auto verifySharedTimeAxis = [&](bool compact) {
     QApplication::processEvents();
     double firstLeft = 0.0;
     double firstRight = 0.0;
@@ -670,11 +670,9 @@ void TestPanelSafetyAndWavePlot() {
                   draw->hasComponent(QwtAbstractScaleDraw::Ticks) == visible &&
                   plot->axisTitle(QwtPlot::xBottom).isEmpty() != visible,
               "compact tracks must share the final time axis");
-      Require(plot->minimumHeight() ==
-                      qRound((compact ? (visible ? 114 : 88) : 260) * scale) &&
-                  plot->canvas()->minimumHeight() ==
-                      qRound((compact ? 48 : 170) * scale),
-              "shared-axis track metrics must retain their design scale");
+      Require(plot->minimumHeight() == (compact ? (visible ? 114 : 88) : 260) &&
+                  plot->canvas()->minimumHeight() == (compact ? 48 : 170),
+              "shared-axis track metrics must retain their design size");
       const auto map = plot->canvasMap(QwtPlot::xBottom);
       const int canvasLeft = plot->canvas()->mapTo(wavePlot, QPoint()).x();
       const double left = canvasLeft + map.transform(0.0);
@@ -689,15 +687,11 @@ void TestPanelSafetyAndWavePlot() {
       }
     }
   };
-  verifySharedTimeAxis(true, 1.0);
-  wavePlot->setUiScale(0.75);
-  wavePlot->setUiScale(0.75);
-  verifySharedTimeAxis(true, 0.75);
+  verifySharedTimeAxis(true);
   wavePlot->setCompact(false);
-  verifySharedTimeAxis(false, 0.75);
+  verifySharedTimeAxis(false);
   wavePlot->setCompact(true);
-  wavePlot->setUiScale(1.0);
-  verifySharedTimeAxis(true, 1.0);
+  verifySharedTimeAxis(true);
   panel.setDeviceReadback({{u"open_loop"_s, 1}},
                           {{u"state"_s, u"idle"_s}, {u"encoder_valid"_s, 1}},
                           {});

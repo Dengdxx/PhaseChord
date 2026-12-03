@@ -23,6 +23,7 @@
 #include <QPen>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QSet>
 #include <QSignalBlocker>
 #include <QSlider>
@@ -38,7 +39,6 @@
 #include "appearance/appearance.hpp"
 #include "hardware_guide/guide_page_stack.hpp"
 #include "hardware_guide/task_execution.hpp"
-#include "shell/proportional_ui.hpp"
 #include "wave/wave_plot.hpp"
 
 using namespace Qt::StringLiterals;
@@ -195,10 +195,9 @@ class NaturalDoubleSpinBox final : public QDoubleSpinBox {
   void fitEditField() {
     if (!lineEdit()) return;
     // Qt QStyleSheetStyle 在 NoButtons 与盒模型样式组合下会把内部编辑区裁成 1px
-    // 宽， 此处按当前缩放比例直接以控件内容区铺满文本框。
-    const qreal scale = ProportionalUi::factorFor(this);
-    const int padX = ctrlFrame_ ? 0 : std::max(1, qRound(7 * scale));
-    const int padY = ctrlFrame_ ? 0 : std::max(1, qRound(3 * scale));
+    // 宽，此处直接以控件内容区铺满文本框。
+    const int padX = ctrlFrame_ ? 0 : 7;
+    const int padY = ctrlFrame_ ? 0 : 3;
     const QRect inner = rect().adjusted(padX, padY, -padX, -padY);
     if (inner.isValid()) lineEdit()->setGeometry(inner);
   }
@@ -1221,7 +1220,7 @@ struct GuideSpinPanel::Ui {
     wavePlot->setObjectName(u"spinWavePlot"_s);
     wavePlot->setCompact(true);
     wavePlot->setShowLegend(false);
-    wavePlot->setMinimumHeight(310);
+    wavePlot->setMinimumHeight(350);
     scopeLayout->addWidget(wavePlot, 1);
 
     auto* scopeFoot = new QFrame;
@@ -1265,6 +1264,7 @@ struct GuideSpinPanel::Ui {
     scopeCol->addWidget(metaCard);
 
     rootLayout->addWidget(scopePane, 54);
+    updateResponsiveLayout(owner->width());
 
     // ── 台架参数模态弹窗（电流 / 外环模式下停机编辑） ──
     benchDialog = new QDialog(owner);
@@ -1938,6 +1938,22 @@ struct GuideSpinPanel::Ui {
     double posRef = 0.0;
   };
 
+  void updateResponsiveLayout(int availableWidth) {
+    if (!rootLayout || !ctrlCard || !scopePane) return;
+    const bool narrow = availableWidth > 0 && availableWidth < 1080;
+    const auto direction =
+        narrow ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight;
+    const int ctrl_min = narrow ? 0 : 490;
+    const bool changed = rootLayout->direction() != direction ||
+                         ctrlCard->minimumWidth() != ctrl_min;
+    rootLayout->setDirection(direction);
+    rootLayout->setStretchFactor(ctrlCard, narrow ? 0 : 46);
+    rootLayout->setStretchFactor(scopePane, narrow ? 1 : 54);
+    ctrlCard->setMinimumWidth(ctrl_min);
+    if (changed) owner->updateGeometry();
+  }
+
+  int hostWidth = -1;
   GuideSpinPanel* owner = nullptr;
   QBoxLayout* rootLayout = nullptr;
   QFrame* ctrlCard = nullptr;
@@ -2301,4 +2317,16 @@ void GuideSpinPanel::showMessage(const QString& message) {
 
 guide::SpinTarget GuideSpinPanel::currentTarget() const {
   return ui_ ? ui_->buildTarget() : guide::SpinTarget{};
+}
+
+void GuideSpinPanel::setAvailableWidth(int width) {
+  if (!ui_) return;
+  ui_->hostWidth = width;
+  ui_->updateResponsiveLayout(width);
+}
+
+void GuideSpinPanel::resizeEvent(QResizeEvent* event) {
+  QWidget::resizeEvent(event);
+  if (ui_ && ui_->hostWidth < 0)
+    ui_->updateResponsiveLayout(event->size().width());
 }

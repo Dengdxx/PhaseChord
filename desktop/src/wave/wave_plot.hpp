@@ -70,11 +70,6 @@ class WavePlot : public QWidget {
   void setShowLegend(bool show);
   /** 更新分图画布内的轨道标题与读数，按分图显示顺序对应，不重建分图结构。 */
   void setTrackOverlays(const QVector<WavePlotTrackOverlay>& overlays);
-  /** 按设计比例更新内部布局和绘图度量，保留通道、量程与游标。
-   *  仅允许宿主在 GUI
-   * 线程传入有限正数；重复传入同一比例会重新应用当前子图度量。
-   */
-  void setUiScale(qreal scale);
   /** 紧凑模式由父布局分配高度，避免 Qwt 的首选宽高比撑高整个页面。 */
   bool hasHeightForWidth() const override;
   /** 返回当前可见时间范围（秒）。 */

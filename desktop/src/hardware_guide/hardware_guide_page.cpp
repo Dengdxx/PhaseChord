@@ -50,7 +50,6 @@
 #include "guide_measurement_labels.hpp"
 #include "guide_page_stack.hpp"
 #include "guide_spin_panel.hpp"
-#include "shell/proportional_ui.hpp"
 
 using namespace Qt::StringLiterals;
 
@@ -1142,6 +1141,20 @@ struct HardwareGuidePage::Ui {
       emit owner->spinSectionEntered();
   }
 
+  void updateResponsiveLayout() {
+    const int page_width = owner->width();
+    const bool narrow = page_width > 0 && page_width < 860;
+    const int side_margin = narrow ? 12 : 16;
+    inset->setContentsMargins(side_margin, 8, side_margin, 8);
+    columns->setDirection(narrow ? QBoxLayout::TopToBottom
+                                 : QBoxLayout::LeftToRight);
+    if (spin && owner->viewport()) {
+      const int available =
+          std::max(0, owner->viewport()->width() - 2 * side_margin);
+      spin->setAvailableWidth(available);
+    }
+  }
+
   void showSection(Section next) {
     section = next;
     returnToStatus = false;
@@ -1149,6 +1162,7 @@ struct HardwareGuidePage::Ui {
     returnMeasurement.clear();
     workspace->setCurrentIndex(static_cast<int>(next));
     tabs->button(static_cast<int>(next))->setChecked(true);
+    updateResponsiveLayout();
     refreshSection();
     refreshWorkflow();
     if (next == Section::Calibration) emit calibration->readRequested();
@@ -2781,13 +2795,5 @@ void HardwareGuidePage::navigateReason(const QString& reason) {
 
 void HardwareGuidePage::resizeEvent(QResizeEvent* event) {
   QScrollArea::resizeEvent(event);
-  if (ui_) {
-    const auto scale = ProportionalUi::factorFor(this);
-    const bool narrow = width() / scale < 860;
-    ui_->inset->setContentsMargins(
-        qRound((narrow ? 12 : 16) * scale), qRound(8 * scale),
-        qRound((narrow ? 12 : 16) * scale), qRound(8 * scale));
-    ui_->columns->setDirection(narrow ? QBoxLayout::TopToBottom
-                                      : QBoxLayout::LeftToRight);
-  }
+  if (ui_) ui_->updateResponsiveLayout();
 }

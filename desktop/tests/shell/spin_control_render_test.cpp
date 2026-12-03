@@ -20,7 +20,6 @@
 #include <cstdlib>
 
 #include "appearance/appearance.hpp"
-#include "shell/proportional_ui.hpp"
 
 using namespace Qt::StringLiterals;
 
@@ -89,7 +88,7 @@ void Click(QWidget& widget, QPoint point) {
   Settle();
 }
 
-void Check(const AppearanceTheme& theme, const QString& name, qreal scale,
+void Check(const AppearanceTheme& theme, const QString& name,
            const QString& screenshots) {
   QWidget root;
   root.setObjectName(u"guidePage"_s);
@@ -100,25 +99,24 @@ void Check(const AppearanceTheme& theme, const QString& name, qreal scale,
   root.setAutoFillBackground(true);
   QWidget cell(&root);
   cell.setObjectName(u"spinParamCell"_s);
-  cell.setGeometry(qRound(8 * scale), qRound(8 * scale), qRound(112 * scale),
-                   qRound(36 * scale));
+  cell.setGeometry(8, 8, 112, 36);
   QDoubleSpinBox spin(&cell);
   spin.setDecimals(3);
   spin.setRange(-100.0, 100.0);
   spin.setSingleStep(0.005);
   spin.setAlignment(Qt::AlignRight);
   spin.setValue(-12.345);
-  spin.setGeometry(0, 0, qRound(112 * scale), qRound(32 * scale));
+  spin.setGeometry(0, 0, 112, 32);
   const auto sheet = theme.styleSheet();
   Require(!sheet.isEmpty() && !sheet.contains(u'@'),
           "the fixture must load the real resolved theme resources");
-  root.setStyleSheet(ProportionalUi::scaledStyleSheet(sheet, scale));
-  root.resize(qRound(128 * scale), qRound(52 * scale));
+  root.setStyleSheet(sheet);
+  root.resize(128, 52);
   root.show();
   Settle();
   auto* edit = spin.findChild<QLineEdit*>();
-  Require(edit && QFontInfo(edit->font()).pixelSize() == qRound(16 * scale),
-          "the parameter font must scale from its 16-pixel design size");
+  Require(edit && QFontInfo(edit->font()).pixelSize() == 16,
+          "the parameter font must use the 16-pixel design size");
   QStyleOptionSpinBox option;
   option.initFrom(&spin);
   option.rect = spin.rect();
@@ -144,13 +142,12 @@ void Check(const AppearanceTheme& theme, const QString& name, qreal scale,
       edit->fontMetrics().horizontalAdvance(edit->displayText());
   const QRect text_area =
       edit->geometry().adjusted(margins.left() + 2, 0, -margins.right() - 2, 0);
-  std::fprintf(stderr, "%s scale=%.2f font=%d arrows=%dx%d/%dx%d text=%d/%d\n",
-               qPrintable(name), scale, QFontInfo(edit->font()).pixelSize(),
+  std::fprintf(stderr, "%s font=%d arrows=%dx%d/%dx%d text=%d/%d\n",
+               qPrintable(name), QFontInfo(edit->font()).pixelSize(),
                up_ink.width(), up_ink.height(), down_ink.width(),
                down_ink.height(), available, required);
   if (!screenshots.isEmpty())
-    Require(image.save(screenshots + u"/"_s + name + u"-"_s +
-                       QString::number(scale, 'f', 2) + u".png"_s),
+    Require(image.save(screenshots + u"/"_s + name + u".png"_s),
             "cannot save the requested render screenshot");
   Require(up_ink.width() >= 3 && up_ink.height() >= 2 &&
               down_ink.width() >= 3 && down_ink.height() >= 2,
@@ -185,9 +182,7 @@ int main(int argc, char** argv) {
   const AppearanceTheme defaults;
   const AppearanceTheme dark({QColor("#141a22"), QColor("#202936"),
                               QColor("#eceff4"), QColor("#8ab8ef")});
-  for (qreal scale : {0.8, 1.0, 1.25}) {
-    Check(defaults, u"default"_s, scale, screenshots);
-    Check(dark, u"dark"_s, scale, screenshots);
-  }
+  Check(defaults, u"default"_s, screenshots);
+  Check(dark, u"dark"_s, screenshots);
   return 0;
 }

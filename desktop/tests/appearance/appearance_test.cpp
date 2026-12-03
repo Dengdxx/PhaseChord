@@ -28,7 +28,6 @@
 #include <cstdlib>
 
 #include "appearance/appearance_page.hpp"
-#include "shell/proportional_ui.hpp"
 
 using namespace Qt::StringLiterals;
 
@@ -446,7 +445,7 @@ void CheckPage() {
           "undo after apply restores the new baseline");
 }
 
-void CheckScaledPage() {
+void CheckResponsivePage() {
   AppearanceOverrides saved;
   saved.accent = QColor("#2863cc");
   const AppearanceTheme active(saved);
@@ -465,23 +464,8 @@ void CheckScaledPage() {
       },
       &root);
   layout->addWidget(page);
-  ProportionalUi scale(&root);
-  QObject::connect(&scale, &ProportionalUi::updated, page,
-                   [page](qreal factor) { page->setUiScale(factor); });
-  scale.setStyleSheet(active.styleSheet());
-  const auto settle = [&root, &scale] {
-    const auto expected = std::min(root.contentsRect().width() / 1280.0,
-                                   root.contentsRect().height() / 720.0);
-    QElapsedTimer timeout;
-    timeout.start();
-    while (std::abs(scale.factor() - expected) >= 0.0001 &&
-           timeout.elapsed() < 5000) {
-      QApplication::sendPostedEvents();
-      QApplication::processEvents();
-    }
-    Require(
-        std::abs(scale.factor() - expected) < 0.0001,
-        "appearance scale must settle to the current window before inspection");
+  root.setStyleSheet(active.styleSheet());
+  const auto settle = [] {
     for (int pass = 0; pass < 8; ++pass) {
       QApplication::sendPostedEvents();
       QApplication::processEvents();
@@ -491,6 +475,7 @@ void CheckScaledPage() {
   settle();
   auto* undo = Child<QPushButton>(*page, u"appearanceUndo"_s);
   auto* accent = Child<QLineEdit>(*page, u"appearanceAccent"_s);
+  auto* editor = Child<QWidget>(*page, u"card"_s);
   auto* preview = Child<QWidget>(*page, u"root"_s);
   auto* preview_button = Child<QPushButton>(*preview, u"primary"_s);
   const int design_height = undo->sizeHint().height();
@@ -498,51 +483,45 @@ void CheckScaledPage() {
   Require(undo->font().pixelSize() == 16 &&
               preview_button->font().pixelSize() == 16,
           "appearance controls start with their real design font size");
+  Require(
+      preview->mapTo(page, QPoint{}).x() > editor->mapTo(page, QPoint{}).x(),
+      "wide appearance page arranges preview beside the editor");
 
   accent->setText(u"#3B7750"_s);
-  root.resize(800, 450);
+  root.resize(640, 480);
   settle();
-  Require(std::abs(scale.factor() - 0.625) < 0.0001,
-          "appearance fixture must reach the real small-window scale");
-  if (undo->font().pixelSize() != 10 ||
-      preview_button->font().pixelSize() != 10)
-    std::fprintf(stderr,
-                 "appearance scale=%.3f editor-font=%d preview-font=%d\n",
-                 scale.factor(), undo->font().pixelSize(),
-                 preview_button->font().pixelSize());
-  Require(
-      undo->font().pixelSize() == 10 &&
-          preview_button->font().pixelSize() == 10,
-      "appearance page and draft preview must scale their real control fonts");
-  Require(std::abs(undo->sizeHint().height() - qRound(design_height * 0.625)) <=
-                  2 &&
-              std::abs(preview_button->sizeHint().height() -
-                       qRound(preview_design_height * 0.625)) <= 2,
-          "appearance page and preview must scale native button content "
-          "dimensions");
+  Require(undo->font().pixelSize() == 16 &&
+              preview_button->font().pixelSize() == 16,
+          "appearance page and draft preview keep fixed 16px fonts");
+  Require(undo->sizeHint().height() == design_height &&
+              preview_button->sizeHint().height() == preview_design_height,
+          "appearance page and preview preserve logical button dimensions");
+  Require(preview->mapTo(page, QPoint{}).y() >=
+              editor->mapTo(page, editor->rect().bottomLeft()).y(),
+          "narrow appearance page stacks preview below editor");
   Require(
       preview_button->palette().color(QPalette::Button) == QColor("#3b7750") &&
           accent->text() == u"#3B7750"_s && writes == 0,
-      "proportional styling must retain the unsaved preview palette");
+      "responsive layout must retain the unsaved preview palette");
 
   accent->setText(u"#3861B2"_s);
   settle();
-  Require(preview_button->font().pixelSize() == 10 &&
+  Require(preview_button->font().pixelSize() == 16 &&
               preview_button->palette().color(QPalette::Button) ==
                   QColor("#3861b2") &&
               writes == 0,
-          "editing a scaled draft must keep its font size and update the real "
-          "preview color");
+          "editing a narrow draft keeps fixed font size and updates preview");
   root.resize(1280, 720);
   settle();
   Require(undo->font().pixelSize() == 16 &&
               preview_button->font().pixelSize() == 16 &&
               undo->sizeHint().height() == design_height &&
               preview_button->sizeHint().height() == preview_design_height &&
+              preview->mapTo(page, QPoint{}).x() >
+                  editor->mapTo(page, QPoint{}).x() &&
               preview_button->palette().color(QPalette::Button) ==
                   QColor("#3861b2"),
-          "appearance style round trip must restore design metrics without "
-          "losing the draft");
+          "appearance layout round trip restores columns without losing draft");
 }
 
 void CheckSemanticContrast() {
@@ -590,6 +569,7 @@ void CheckSemanticContrast() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  QCoreApplication::setAttribute(Qt::AA_UseStyleSheetPropagationInWidgetStyles);
   QApplication app(argc, argv);
   app.setStyle(u"Fusion"_s);
   CheckStyles();
@@ -598,5 +578,5 @@ int main(int argc, char** argv) {
   CheckWheel();
   CheckPage();
   CheckSemanticContrast();
-  CheckScaledPage();
+  CheckResponsivePage();
 }

@@ -19,8 +19,6 @@
 #include <algorithm>
 #include <cmath>
 
-#include "shell/proportional_ui.hpp"
-
 using namespace Qt::StringLiterals;
 
 namespace {
@@ -514,7 +512,7 @@ void AppearanceColorPicker::RefreshValue() {
   value_->setValue(colors_[active_].value());
   const auto& active = hsv_[active_];
   const auto color = FromHsv(active.hue, active.saturation, 1);
-  const auto design_style =
+  const auto style =
       uR"(
     QSlider::groove:horizontal { height: 6px; border: 1px solid %1; border-radius: 4px;
       background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 0, stop: 0 black, stop: 1 %2); }
@@ -522,8 +520,6 @@ void AppearanceColorPicker::RefreshValue() {
       background: white; border: 1px solid #292622; }
     QSlider::handle:horizontal:focus { border: 2px solid %3; }
   )"_s.arg(border_color_.name(), color.name(), focus_color_.name());
-  const auto style = ProportionalUi::scaledStyleSheet(
-      design_style, ProportionalUi::factorFor(this));
   if (value_->styleSheet() != style) {
     value_->setStyleSheet(style);
   }

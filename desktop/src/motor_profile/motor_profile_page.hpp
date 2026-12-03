@@ -31,8 +31,6 @@ class MotorProfilePage final : public QWidget {
    *  存在活动子模态窗、用户取消或保存失败时返回 false。
    */
   bool confirmLeave();
-  /** 按当前窗口宽度与比例缩放重新计算左侧栏和字段栏布局。 */
-  void updateResponsiveLayout();
 
  protected:
   void resizeEvent(QResizeEvent* event) override;

@@ -65,7 +65,6 @@
 #include "hardware_guide/guide_spin_session.hpp"
 #include "hardware_guide/hardware_guide_page.hpp"
 #include "motor_profile/motor_profile_page.hpp"
-#include "shell/proportional_ui.hpp"
 #include "shell/window_controls.hpp"
 #include "shell/workbench_frame.hpp"
 #include "wave/wave_export.hpp"
@@ -236,8 +235,9 @@ class Workbench : public WorkbenchFrame {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
-    // 由比例模块收缩内容，避免旧布局的最小尺寸先阻止窗口缩小。
+    // 允许窗口自由缩窄并由各页面布局重排或滚动，避免标签最小宽度锁死窗口。
     layout->setSizeConstraint(QLayout::SetNoConstraint);
+    setMinimumSize(640, 480);
     layout->addWidget(BuildBanner());
     pages_ = new QStackedWidget;
     layout->addWidget(pages_, 1);
@@ -771,21 +771,7 @@ class Workbench : public WorkbenchFrame {
       source_->setCurrentIndex(source_->findData(static_cast<int>(initial)));
     }
     SelectSource();
-    ui_scale_ = new ProportionalUi(this);
-    connect(ui_scale_, &ProportionalUi::updated, this, [this](qreal factor) {
-      const auto logical_width = width() / factor;
-      device_summary_->setWordWrap(logical_width < 900);
-      panels_->setDirection(logical_width < 760 ? QBoxLayout::TopToBottom
-                                                : QBoxLayout::LeftToRight);
-      for (auto* widget : findChildren<QWidget*>()) {
-        if (auto* plot = dynamic_cast<WavePlot*>(widget))
-          plot->setUiScale(factor);
-        if (auto* appearance = dynamic_cast<AppearancePage*>(widget))
-          appearance->setUiScale(factor);
-      }
-      if (motor_profiles_) motor_profiles_->updateResponsiveLayout();
-    });
-    ui_scale_->setStyleSheet(appearance_.styleSheet());
+    UpdateResponsiveLayout(width());
   }
 
   ~Workbench() override {
@@ -877,7 +863,18 @@ class Workbench : public WorkbenchFrame {
     WorkbenchFrame::closeEvent(event);
   }
 
+  void resizeEvent(QResizeEvent* event) override {
+    WorkbenchFrame::resizeEvent(event);
+    UpdateResponsiveLayout(event->size().width());
+  }
+
  private:
+  void UpdateResponsiveLayout(int window_width) {
+    device_summary_->setWordWrap(window_width < 900);
+    panels_->setDirection(window_width < 760 ? QBoxLayout::TopToBottom
+                                             : QBoxLayout::LeftToRight);
+  }
+
   void AddMotorProfilePage() {
     if (motor_profiles_) {
       return;
@@ -904,7 +901,7 @@ class Workbench : public WorkbenchFrame {
 
           // 确认时重设一次样式，随后仅重绘已显示的数据，保留当前页面和会话。
           appearance_ = theme;
-          ui_scale_->setStyleSheet(appearance_.styleSheet());
+          setStyleSheet(appearance_.styleSheet());
           UpdateChromeColors();
           waves_->setAppearance(appearance_);
           guide_->setAppearance(appearance_);
@@ -2170,7 +2167,6 @@ class Workbench : public WorkbenchFrame {
   QWidget* appearance_slot_ = nullptr;
   motor_profile::MotorProfilePage* motor_profiles_ = nullptr;
   AppearancePage* appearance_page_ = nullptr;
-  ProportionalUi* ui_scale_ = nullptr;
   WindowControls* window_controls_ = nullptr;
   SerialSession session_;
   QDialog* status_dialog_ = nullptr;

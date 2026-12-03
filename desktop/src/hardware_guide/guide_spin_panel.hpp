@@ -12,6 +12,7 @@
 #include "hardware_guide/guide_spin_session.hpp"
 
 class AppearanceTheme;
+class QResizeEvent;
 
 /** 电机试转页面部件。
  *
@@ -52,6 +53,11 @@ class GuideSpinPanel final : public QWidget {
 
   /** 返回当前界面设定的试转目标与已生效参数快照。 */
   guide::SpinTarget currentTarget() const;
+  /** 按宿主滚动视口的可用逻辑宽度更新左右并列或上下堆叠布局。 */
+  void setAvailableWidth(int width);
+
+ protected:
+  void resizeEvent(QResizeEvent* event) override;
 
  signals:
   void startSpinRequested(const guide::SpinTarget& target);

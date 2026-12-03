@@ -32,9 +32,6 @@ class AppearancePage : public QWidget {
   AppearancePage(const AppearanceOverrides& saved,
                  std::function<bool(const AppearanceOverrides&)> apply,
                  QWidget* parent = nullptr);
-  /** 从设计主题重算页面及草稿预览的比例；须在 GUI 线程传入有限正数，保留草稿。
-   */
-  void setUiScale(qreal factor);
 
  protected:
   void keyPressEvent(QKeyEvent* event) override;
@@ -66,7 +63,6 @@ class AppearancePage : public QWidget {
   const std::function<bool(const AppearanceOverrides&)> apply_;
   AppearanceOverrides saved_;
   AppearanceOverrides draft_;
-  qreal ui_scale_ = 1.0;
   std::array<Field, 4> fields_;
   QBoxLayout* panels_;
   QFrame* editor_;

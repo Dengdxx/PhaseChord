@@ -31,7 +31,6 @@
 
 #include "appearance/appearance.hpp"
 #include "motor_profile.hpp"
-#include "shell/proportional_ui.hpp"
 
 using namespace Qt::StringLiterals;
 
@@ -139,9 +138,6 @@ struct MotorProfilePage::Ui {
     body->setSpacing(0);
     auto* list_host = new QWidget;
     list_host->setObjectName(u"motorProfileListHost"_s);
-    // 左侧档案栏随窗口宽度在侧栏和顶部栏之间切换，自管尺寸上限以避免
-    // ProportionalUi 固化窄态高度。
-    list_host->setProperty("ownsProportionalMetrics", true);
     auto* list_host_layout = new QVBoxLayout(list_host);
     list_host_layout->setContentsMargins(0, 0, 0, 0);
     list_host_layout->setSpacing(0);
@@ -546,15 +542,13 @@ struct MotorProfilePage::Ui {
   }
 
   void resize() {
-    const qreal scale = ProportionalUi::factorFor(owner);
-    const int effective_width =
-        owner->width() > 0 ? owner->width() : qRound(1120 * scale);
-    const bool narrow = (effective_width / scale) < 760.0;
+    const int effective_width = owner->width() > 0 ? owner->width() : 1120;
+    const bool narrow = effective_width < 760;
     body->setDirection(narrow ? QBoxLayout::TopToBottom
                               : QBoxLayout::LeftToRight);
-    list->setMinimumWidth(narrow ? 0 : qRound(200 * scale));
-    list->setMaximumWidth(narrow ? QWIDGETSIZE_MAX : qRound(236 * scale));
-    list->setMaximumHeight(narrow ? qRound(120 * scale) : QWIDGETSIZE_MAX);
+    list->setMinimumWidth(narrow ? 0 : 200);
+    list->setMaximumWidth(narrow ? QWIDGETSIZE_MAX : 236);
+    list->setMaximumHeight(narrow ? 120 : QWIDGETSIZE_MAX);
     const int columns = narrow ? 2 : 3;
     if (columns != metadata_columns) {
       while (auto* item = metadata->takeAt(0)) delete item;
@@ -633,10 +627,6 @@ bool MotorProfilePage::hasModalOperation() const {
 bool MotorProfilePage::confirmLeave() {
   if (hasModalOperation()) return false;
   return ui_->resolveDraft();
-}
-
-void MotorProfilePage::updateResponsiveLayout() {
-  if (ui_) ui_->resize();
 }
 
 void MotorProfilePage::resizeEvent(QResizeEvent* event) {

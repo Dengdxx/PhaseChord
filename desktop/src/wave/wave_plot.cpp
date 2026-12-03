@@ -102,16 +102,15 @@ class FormattedScaleDraw : public QwtScaleDraw {
   int decimals_;
 };
 
-void SetTimeScaleDraw(QwtPlot& plot, bool milliseconds, int decimals,
-                      qreal ui_scale) {
+void SetTimeScaleDraw(QwtPlot& plot, bool milliseconds, int decimals) {
   plot.setAxisScaleDraw(QwtPlot::xBottom, new FormattedScaleDraw(milliseconds ? 1000.0 : 1.0, decimals));
   // 时间刻度在图的右侧需要留白，避免窗口收窄时裁切。
-  plot.axisWidget(QwtPlot::xBottom)->setMinBorderDist(0, qRound(30 * ui_scale));
+  plot.axisWidget(QwtPlot::xBottom)->setMinBorderDist(0, 30);
 }
 
-void SetValueScaleDraw(QwtPlot& plot, int decimals, qreal ui_scale) {
+void SetValueScaleDraw(QwtPlot& plot, int decimals) {
   plot.setAxisScaleDraw(QwtPlot::yLeft, decimals < 0 ? new QwtScaleDraw : new FormattedScaleDraw(1.0, decimals));
-  plot.axisScaleDraw(QwtPlot::yLeft)->setMinimumExtent(46 * ui_scale);
+  plot.axisScaleDraw(QwtPlot::yLeft)->setMinimumExtent(46);
 }
 
 // 维持原折线路径，仅合并量化后同向的水平或竖直线段。折返、极值和跨像素边界的线段均保留。
@@ -328,13 +327,11 @@ class TrackOverlayItem final : public QwtPlotItem {
   const WavePlotTrackOverlay& overlay() const { return overlay_; }
 
   void setStyle(const QColor& title_color, const QColor& readout_color,
-                const QColor& backdrop_color, const QFont& base_font,
-                qreal ui_scale) {
+                const QColor& backdrop_color, const QFont& base_font) {
     title_color_ = title_color;
     readout_color_ = readout_color;
     backdrop_color_ = backdrop_color;
     base_font_ = base_font;
-    ui_scale_ = ui_scale;
   }
 
   int rtti() const override { return QwtPlotItem::Rtti_PlotUserItem; }
@@ -350,18 +347,18 @@ class TrackOverlayItem final : public QwtPlotItem {
     painter->setRenderHint(QPainter::TextAntialiasing, true);
 
     QFont title_font = base_font_;
-    title_font.setPixelSize(std::max(9, qRound(11 * ui_scale_)));
+    title_font.setPixelSize(11);
     title_font.setWeight(QFont::DemiBold);
 
     QFont readout_font = base_font_;
-    readout_font.setPixelSize(std::max(9, qRound(11 * ui_scale_)));
+    readout_font.setPixelSize(11);
     readout_font.setWeight(QFont::Normal);
 
-    const qreal margin_x = 8.0 * ui_scale_;
-    const qreal margin_y = 4.0 * ui_scale_;
-    const qreal pad_x = 5.0 * ui_scale_;
-    const qreal pad_y = 2.0 * ui_scale_;
-    const qreal radius = 3.0 * ui_scale_;
+    constexpr qreal margin_x = 8.0;
+    constexpr qreal margin_y = 4.0;
+    constexpr qreal pad_x = 5.0;
+    constexpr qreal pad_y = 2.0;
+    constexpr qreal radius = 3.0;
     QColor pill = backdrop_color_;
     pill.setAlpha(215);
 
@@ -399,7 +396,6 @@ class TrackOverlayItem final : public QwtPlotItem {
   QColor readout_color_;
   QColor backdrop_color_;
   QFont base_font_;
-  qreal ui_scale_ = 1.0;
 };
 
 void ConfigureCurve(QwtPlotCurve* curve, const QColor& color, Qt::PenStyle pen_style, bool discrete, double width) {
@@ -572,7 +568,6 @@ struct WavePlot::State {
   double view_min = 0.0;
   double view_max = 1.0;
   double line_width = 1.6;
-  qreal ui_scale = 1.0;
   int x_decimals = -1;
   int y_decimals = -1;
   std::function<void()> time_range_changed;
@@ -658,28 +653,25 @@ WavePlot::State::State(WavePlot* owner) : owner(owner) {
 
 QFont WavePlot::State::annotationFont() const {
   QFont font = owner->font();
-  font.setPixelSize(qRound(14 * ui_scale));
+  font.setPixelSize(14);
   font.setWeight(QFont::Normal);
   return font;
 }
 
 void WavePlot::State::applyPlotMetrics(const Plot& plot) const {
-  const auto pixels = [this](int logical) {
-    return qRound(logical * ui_scale);
-  };
   auto* widget = plot.widget;
   const bool show_time_axis = !compact || widget == plots.last().widget;
   const QFont font = annotationFont();
   widget->setFont(font);
-  widget->setMinimumHeight(pixels(compact ? (show_time_axis ? 114 : 88) : 260));
-  widget->canvas()->setMinimumHeight(pixels(compact ? 48 : 170));
-  widget->plotLayout()->setSpacing(pixels(5));
-  widget->plotLayout()->setCanvasMargin(pixels(4));
+  widget->setMinimumHeight(compact ? (show_time_axis ? 114 : 88) : 260);
+  widget->canvas()->setMinimumHeight(compact ? 48 : 170);
+  widget->plotLayout()->setSpacing(5);
+  widget->plotLayout()->setCanvasMargin(4);
   for (auto axis : {QwtPlot::yLeft, QwtPlot::xBottom}) {
     widget->setAxisFont(axis, font);
     auto* axis_widget = widget->axisWidget(axis);
-    axis_widget->setMargin(pixels(4));
-    axis_widget->setSpacing(pixels(2));
+    axis_widget->setMargin(4);
+    axis_widget->setSpacing(2);
     QwtText title = axis_widget->title();
     if (axis == QwtPlot::xBottom) {
       const bool milliseconds =
@@ -693,10 +685,10 @@ void WavePlot::State::applyPlotMetrics(const Plot& plot) const {
     title.setFont(font);
     axis_widget->setTitle(title);
     auto* draw = widget->axisScaleDraw(axis);
-    draw->setSpacing(4 * ui_scale);
-    draw->setTickLength(QwtScaleDiv::MinorTick, 4 * ui_scale);
-    draw->setTickLength(QwtScaleDiv::MediumTick, 6 * ui_scale);
-    draw->setTickLength(QwtScaleDiv::MajorTick, 8 * ui_scale);
+    draw->setSpacing(4);
+    draw->setTickLength(QwtScaleDiv::MinorTick, 4);
+    draw->setTickLength(QwtScaleDiv::MediumTick, 6);
+    draw->setTickLength(QwtScaleDiv::MajorTick, 8);
     if (axis == QwtPlot::xBottom) {
       // 保留共享时间轴的横向边距，仅省去上方分图的刻度、标签与标题高度。
       for (auto component :
@@ -705,37 +697,30 @@ void WavePlot::State::applyPlotMetrics(const Plot& plot) const {
         draw->enableComponent(component, show_time_axis);
     }
   }
-  widget->axisScaleDraw(QwtPlot::yLeft)->setMinimumExtent(46 * ui_scale);
-  widget->axisWidget(QwtPlot::xBottom)->setMinBorderDist(0, pixels(30));
+  widget->axisScaleDraw(QwtPlot::yLeft)->setMinimumExtent(46);
+  widget->axisWidget(QwtPlot::xBottom)->setMinBorderDist(0, 30);
   if (auto* legend = widget->legend()) legend->setFont(font);
   for (const auto& curve : plot.curves) {
     QwtText title = curve.item->title();
     title.setFont(font);
     curve.item->setTitle(title);
-    curve.item->setLegendIconSize(QSize(pixels(19), pixels(8)));
+    curve.item->setLegendIconSize(QSize(19, 8));
     auto pen = curve.item->pen();
-    pen.setWidthF(line_width * ui_scale);
+    pen.setWidthF(line_width);
     curve.item->setPen(pen);
   }
 }
 
 void WavePlot::State::applyUiMetrics() {
-  // 所有度量从设计值重算，宿主反复应用同一比例时也不会累乘。
-  const auto pixels = [this](int logical) {
-    return qRound(logical * ui_scale);
-  };
   const bool tight_scope = compact && !show_legend;
-  owner->layout()->setContentsMargins(tight_scope ? pixels(8) : pixels(14),
-                                      tight_scope ? pixels(2) : pixels(10),
-                                      tight_scope ? pixels(8) : pixels(14),
-                                      tight_scope ? pixels(4) : pixels(10));
-  owner->layout()->setSpacing(tight_scope ? pixels(4) : pixels(8));
+  owner->layout()->setContentsMargins(
+      tight_scope ? 8 : 14, tight_scope ? 2 : 10, tight_scope ? 8 : 14,
+      tight_scope ? 4 : 10);
+  owner->layout()->setSpacing(tight_scope ? 4 : 8);
   plot_layout->setContentsMargins(0, 0, 0, 0);
-  plot_layout->setSpacing(plot_spacing < 0 ? plot_spacing
-                                           : pixels(plot_spacing));
-  cursor_header->setSpacing(cursor_spacing < 0 ? cursor_spacing
-                                               : pixels(cursor_spacing));
-  readouts->verticalHeader()->setDefaultSectionSize(pixels(32));
+  plot_layout->setSpacing(plot_spacing);
+  cursor_header->setSpacing(cursor_spacing);
+  readouts->verticalHeader()->setDefaultSectionSize(32);
   for (const auto& plot : plots) {
     applyPlotMetrics(plot);
     applyPlotAppearance(plot);
@@ -751,7 +736,7 @@ void WavePlot::State::alignPlotCanvases() const {
   for (const auto& plot : plots) {
     auto* draw = plot.widget->axisScaleDraw(QwtPlot::yLeft);
     previous.append(draw->minimumExtent());
-    draw->setMinimumExtent(46 * ui_scale);
+    draw->setMinimumExtent(46);
     const auto font = plot.widget->axisFont(QwtPlot::yLeft);
     extents.append(draw->extent(font));
     const int width = plot.widget->axisWidget(QwtPlot::yLeft)
@@ -776,7 +761,6 @@ void WavePlot::State::alignPlotCanvases() const {
 }
 
 WavePlot::WavePlot(QWidget* parent) : QWidget(parent), state_(std::make_unique<State>(this)) {
-  setProperty("ownsProportionalMetrics", true);
   state_->rebuild(this);
 }
 
@@ -932,14 +916,6 @@ void WavePlot::setTrackOverlays(const QVector<WavePlotTrackOverlay>& overlays) {
   }
 }
 
-void WavePlot::setUiScale(qreal scale) {
-  Q_ASSERT(std::isfinite(scale) && scale > 0.0);
-  state_->ui_scale = scale;
-  state_->applyUiMetrics();
-  state_->refreshReadouts();
-  updateGeometry();
-}
-
 bool WavePlot::hasHeightForWidth() const {
   return !state_->compact && QWidget::hasHeightForWidth();
 }
@@ -968,11 +944,10 @@ void WavePlot::setPlotFormat(double line_width, int x_decimals, int y_decimals) 
   state.y_decimals = y_decimals;
   for (const State::Plot& plot : state.plots) {
     if (x_changed && plot.milliseconds) {
-      SetTimeScaleDraw(*plot.widget, *plot.milliseconds, x_decimals,
-                       state.ui_scale);
+      SetTimeScaleDraw(*plot.widget, *plot.milliseconds, x_decimals);
     }
     if (y_changed) {
-      SetValueScaleDraw(*plot.widget, y_decimals, state.ui_scale);
+      SetValueScaleDraw(*plot.widget, y_decimals);
     }
     state.applyPlotMetrics(plot);
     plot.widget->replot();
@@ -1006,7 +981,7 @@ void WavePlot::restoreCursors(const QVector<double>& positions) {
 
 void WavePlot::State::applyCursorAppearance(QwtPlotMarker& marker, qsizetype index) const {
   const QColor color = appearance.semanticInk(kCursorColors[index % kCursorColors.size()], appearance.plotCanvas());
-  marker.setLinePen(color, 1.2 * ui_scale, Qt::DashLine);
+  marker.setLinePen(color, 1.2, Qt::DashLine);
   QwtText label = marker.label();
   label.setColor(color);
   label.setFont(annotationFont());
@@ -1062,9 +1037,8 @@ void WavePlot::State::applyPlotAppearance(const Plot& plot) const {
   }
   const QColor measurement_color = appearance.semanticInk(kAnnotationColor, canvas);
   for (auto* marker : plot.measurement_markers) {
-    marker->setSymbol(new QwtSymbol(
-        QwtSymbol::Ellipse, canvas, QPen(measurement_color, 2 * ui_scale),
-        QSize(qRound(9 * ui_scale), qRound(9 * ui_scale))));
+    marker->setSymbol(new QwtSymbol(QwtSymbol::Ellipse, canvas,
+                                    QPen(measurement_color, 2), QSize(9, 9)));
     QwtText label = marker->label();
     label.setColor(measurement_color);
     label.setFont(annotationFont());
@@ -1088,7 +1062,7 @@ void WavePlot::State::applyPlotAppearance(const Plot& plot) const {
     const QColor title_color =
         appearance.semanticInk(wavePlotChannelColor(color_index), canvas, 3.0);
     plot.overlay->setStyle(title_color, appearance.panelMuted(kAnnotationColor),
-                           canvas, owner->font(), ui_scale);
+                           canvas, owner->font());
   }
 }
 
@@ -1138,7 +1112,7 @@ void WavePlot::State::rebuild(WavePlot* owner) {
             PlotLabel(channel.discrete ? u"离散状态"_s : channel.unit,
                       annotationFont, annotation_color));
       }
-      SetValueScaleDraw(*widget, y_decimals, ui_scale);
+      SetValueScaleDraw(*widget, y_decimals);
       const auto manual_range = manual_y_ranges.constFind({channel.unit, channel.discrete});
       if (manual_range != manual_y_ranges.constEnd()) {
         widget->setAxisScale(QwtPlot::yLeft, manual_range->first, manual_range->second);
@@ -1269,7 +1243,7 @@ void WavePlot::State::setTimeRange(double minimum, double maximum) {
     const bool milliseconds = view_max - view_min < 1.0;
     if (plot.milliseconds != milliseconds) {
       plot.milliseconds = milliseconds;
-      SetTimeScaleDraw(*plot.widget, milliseconds, x_decimals, ui_scale);
+      SetTimeScaleDraw(*plot.widget, milliseconds, x_decimals);
       applyPlotMetrics(plot);
     }
     plot.widget->setAxisScale(QwtPlot::xBottom, view_min, view_max);
@@ -1504,8 +1478,7 @@ void WavePlot::State::showCursorMenu(const Plot& plot, qsizetype cursor, const Q
   menu->addSection(u"游标 %1"_s.arg(CursorName(cursor)));
   auto* edit = new QWidget(menu);
   auto* row = new QHBoxLayout(edit);
-  row->setContentsMargins(qRound(8 * ui_scale), qRound(4 * ui_scale),
-                          qRound(8 * ui_scale), qRound(4 * ui_scale));
+  row->setContentsMargins(8, 4, 8, 4);
   auto* time = new QDoubleSpinBox(edit);
   time->setAccessibleName(u"游标时间 (s)"_s);
   time->setDecimals(9);
@@ -1582,8 +1555,7 @@ void WavePlot::State::updateReadouts() {
   const int shown_rows = std::clamp(readouts->rowCount(), 1, 4);
   readouts->setFixedHeight(
       readouts->horizontalHeader()->sizeHint().height() +
-      shown_rows * readouts->verticalHeader()->defaultSectionSize() +
-      qRound(4 * ui_scale));
+      shown_rows * readouts->verticalHeader()->defaultSectionSize() + 4);
 }
 
 bool WavePlot::eventFilter(QObject* watched, QEvent* event) {

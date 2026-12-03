@@ -40,7 +40,6 @@
 #include <utility>
 
 #include "appearance_color_picker.hpp"
-#include "shell/proportional_ui.hpp"
 #include "wave/wave_data.hpp"
 
 using namespace Qt::StringLiterals;
@@ -169,15 +168,6 @@ AppearancePage::AppearancePage(const AppearanceOverrides& saved,
   SetDraft(saved_);
 }
 
-void AppearancePage::setUiScale(qreal factor) {
-  Q_ASSERT(std::isfinite(factor) && factor > 0.0);
-  if (ui_scale_ == factor) return;
-  ui_scale_ = factor;
-  UpdatePageStyle();
-  RefreshPreview();
-  UpdateLayout();
-}
-
 void AppearancePage::UpdatePageStyle() {
   const AppearanceTheme active(saved_);
   const auto normal_border = active.panelMuted(QColor(u"#c9c6b9"_s));
@@ -185,8 +175,8 @@ void AppearancePage::UpdatePageStyle() {
       active.semanticInk(active.accent(), active.surface(), 3.0);
   const auto error_ink =
       active.semanticInk(QColor(u"#a13a32"_s), active.surface());
-  const auto design_sheet = active.styleSheet() +
-                            uR"(
+  const auto sheet = active.styleSheet() +
+                     uR"(
     QLineEdit[appearanceColorInput="true"] { background: %1; color: %2; border: 1px solid %3;
       border-radius: 5px; padding: 5px 8px; selection-background-color: %4; selection-color: %5; }
     QLineEdit[appearanceColorInput="true"]:focus, QPushButton#appearanceSwatch:focus { border-color: %6; }
@@ -194,10 +184,9 @@ void AppearancePage::UpdatePageStyle() {
       background: %4; color: %5; border-color: %6; }
     QLabel#appearanceFeedback { color: %7; }
   )"_s.arg(Hex(active.surface()), Hex(active.text()), Hex(normal_border),
-                            Hex(active.selectionBackground()),
-                            Hex(active.selectionText(QColor(u"#141413"_s))),
-                            Hex(focus_border), Hex(error_ink));
-  const auto sheet = ProportionalUi::scaledStyleSheet(design_sheet, ui_scale_);
+                     Hex(active.selectionBackground()),
+                     Hex(active.selectionText(QColor(u"#141413"_s))),
+                     Hex(focus_border), Hex(error_ink));
   if (styleSheet() != sheet) setStyleSheet(sheet);
   color_picker_->setOutlineColors(active.panelMuted(QColor(u"#c9c6b9"_s)),
                                   focus_border);
@@ -477,12 +466,8 @@ void AppearancePage::resizeEvent(QResizeEvent* event) {
 }
 
 void AppearancePage::UpdateLayout() {
-  const auto scale = ui_scale_;
-  const auto px = [scale](int value) { return qRound(value * scale); };
-  const int logical_width = qRound(width() / scale);
-  const int scroll_extent =
-      qRound(style()->pixelMetric(QStyle::PM_ScrollBarExtent) / scale);
-  const int content_width = logical_width - 2 * kPageMargin - scroll_extent;
+  const int scroll_extent = style()->pixelMetric(QStyle::PM_ScrollBarExtent);
+  const int content_width = width() - 2 * kPageMargin - scroll_extent;
   const bool stacked = content_width < kEditorWidth + kPanelGap + kPreviewWidth;
   panels_->setDirection(stacked ? QBoxLayout::TopToBottom
                                 : QBoxLayout::LeftToRight);
@@ -490,7 +475,7 @@ void AppearancePage::UpdateLayout() {
     editor_->setMinimumWidth(0);
     editor_->setMaximumWidth(QWIDGETSIZE_MAX);
   } else {
-    editor_->setFixedWidth(px(kEditorWidth));
+    editor_->setFixedWidth(kEditorWidth);
   }
   const int editor_width = stacked ? content_width : kEditorWidth;
   const int wheel_width = editor_width -
@@ -499,14 +484,13 @@ void AppearancePage::UpdateLayout() {
   int diameter = std::clamp(wheel_width, 168, kWheelDiameter);
   if (!stacked) {
     const auto margins = layout()->contentsMargins();
-    const int available_height =
-        qRound((height() - margins.top() - margins.bottom()) / scale);
-    const int editor_controls = qRound(
-        (editor_->sizeHint().height() - color_picker_->wheelSize()) / scale);
+    const int available_height = height() - margins.top() - margins.bottom();
+    const int editor_controls =
+        editor_->sizeHint().height() - color_picker_->wheelSize();
     diameter =
         std::min(diameter, std::max(184, available_height - editor_controls));
   }
-  color_picker_->setWheelSize(px(diameter));
+  color_picker_->setWheelSize(diameter);
 }
 
 void AppearancePage::RefreshPreview() {
@@ -531,13 +515,12 @@ void AppearancePage::RefreshPreview() {
   palette_strip_->setColors(colors);
   const auto outline = theme.panelMuted(QColor(u"#e2e0d6"_s));
   const auto canvas = theme.plotCanvas();
-  const auto design_sheet = theme.styleSheet() +
-                            uR"(
+  const auto sheet = theme.styleSheet() +
+                     uR"(
     QFrame#root { border: 1px solid %1; border-radius: 6px; }
     QFrame#appearancePlotCanvas { background: %2; }
     QWidget#appearanceSamplePlot { background: %3; border: 1px solid %1; border-radius: 5px; }
   )"_s.arg(Hex(outline), Hex(canvas), Hex(theme.surface()));
-  const auto sheet = ProportionalUi::scaledStyleSheet(design_sheet, ui_scale_);
   if (preview_->styleSheet() != sheet) {
     preview_->setStyleSheet(sheet);
   }

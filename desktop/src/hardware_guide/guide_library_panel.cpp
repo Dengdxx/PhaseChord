@@ -14,6 +14,7 @@
 #include <QListWidget>
 #include <QMap>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QStyledItemDelegate>
@@ -91,8 +92,8 @@ GuideLibraryPanel::GuideLibraryPanel(const guide::Catalog& catalog,
   bar->addWidget(search_, 1);
   layout->addLayout(bar);
 
-  auto* split = new QHBoxLayout;
-  split->setSpacing(20);
+  split_ = new QBoxLayout(QBoxLayout::LeftToRight);
+  split_->setSpacing(20);
   groups_list_ = new QListWidget;
   groups_list_->setObjectName(u"guideGroups"_s);
   groups_list_->setAccessibleName(u"任务分组"_s);
@@ -103,12 +104,12 @@ GuideLibraryPanel::GuideLibraryPanel(const guide::Catalog& catalog,
   groups_list_->setResizeMode(QListView::Adjust);
   groups_list_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
 
-  auto* index = new QWidget;
-  index->setObjectName(u"guideDiagnoseIndex"_s);
-  auto* index_layout = new QVBoxLayout(index);
+  index_ = new QWidget;
+  index_->setObjectName(u"guideDiagnoseIndex"_s);
+  auto* index_layout = new QVBoxLayout(index_);
   index_layout->setContentsMargins(0, 0, 12, 0);
   index_layout->addWidget(groups_list_);
-  split->addWidget(index, 24);
+  split_->addWidget(index_, 24);
 
   auto* right = new QVBoxLayout;
   right->setContentsMargins(0, 0, 0, 0);
@@ -150,11 +151,12 @@ GuideLibraryPanel::GuideLibraryPanel(const guide::Catalog& catalog,
   tasks_->setAccessibleName(u"任务与测项"_s);
   right->addWidget(tasks_, 1);
 
-  auto* steps = new QWidget;
-  steps->setObjectName(u"guideDiagnoseSteps"_s);
-  steps->setLayout(right);
-  split->addWidget(steps, 76);
-  layout->addLayout(split, 1);
+  steps_ = new QWidget;
+  steps_->setObjectName(u"guideDiagnoseSteps"_s);
+  steps_->setLayout(right);
+  split_->addWidget(steps_, 76);
+  layout->addLayout(split_, 1);
+  updateResponsiveLayout();
 
   const auto activate = [this](QTreeWidgetItem* item) {
     if (!item) return;
@@ -383,4 +385,20 @@ void GuideLibraryPanel::refresh() {
     hint_->setText(group.toObject()[u"title"_s].toString());
     showChecks(checks, selected);
   }
+}
+
+void GuideLibraryPanel::updateResponsiveLayout() {
+  if (!split_ || !index_ || !steps_ || !groups_list_) return;
+  const bool narrow = width() > 0 && width() < 740;
+  split_->setDirection(narrow ? QBoxLayout::TopToBottom
+                              : QBoxLayout::LeftToRight);
+  split_->setStretchFactor(index_, narrow ? 0 : 24);
+  split_->setStretchFactor(steps_, narrow ? 1 : 76);
+  groups_list_->setMinimumHeight(narrow ? 100 : 0);
+  groups_list_->setMaximumHeight(narrow ? 140 : QWIDGETSIZE_MAX);
+}
+
+void GuideLibraryPanel::resizeEvent(QResizeEvent* event) {
+  QWidget::resizeEvent(event);
+  updateResponsiveLayout();
 }

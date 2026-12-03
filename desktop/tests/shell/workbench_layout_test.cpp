@@ -1,5 +1,5 @@
 /** @file workbench_layout_test.cpp
- *  @brief 验证整窗比例缩放、试转控件可见性和启停栏的底部对齐。
+ *  @brief 验证固定逻辑字号下的响应式重排、试转控件可见性和启停栏对齐。
  */
 
 #include <QButtonGroup>
@@ -28,23 +28,11 @@ void RequireLayout(bool condition, const char* message) {
   }
 }
 
-void SettleLayout(Workbench& window) {
-  auto* scale =
-      window.findChild<ProportionalUi*>(QString{}, Qt::FindDirectChildrenOnly);
-  const auto expected = [&window] {
-    return std::min(window.contentsRect().width() / 1280.0,
-                    window.contentsRect().height() / 720.0);
-  };
-  QElapsedTimer timeout;
-  timeout.start();
-  int pass = 0;
-  do {
+void SettleLayout(Workbench&) {
+  for (int pass = 0; pass < 8; ++pass) {
     QApplication::sendPostedEvents();
     QApplication::processEvents(QEventLoop::AllEvents, 20);
-  } while ((++pass < 10 || std::abs(scale->factor() - expected()) > 0.00001) &&
-           timeout.elapsed() < 5000);
-  RequireLayout(std::abs(scale->factor() - expected()) <= 0.00001,
-                "native scale must settle to the latest window size");
+  }
 }
 
 class RootStyleChanges final : public QObject {
@@ -57,39 +45,33 @@ class RootStyleChanges final : public QObject {
 };
 
 void CheckPerformance(Workbench& window) {
-  auto* scale =
-      window.findChild<ProportionalUi*>(QString{}, Qt::FindDirectChildrenOnly);
   auto* summary = window.findChild<QLabel*>(u"deviceStatusSummary"_s);
   auto* daily = window.findChild<GuideDailyPanel*>();
   auto* font_probe = window.findChild<QPushButton*>(u"spinModeOpen"_s);
-  RequireLayout(scale && summary && daily && font_probe,
+  RequireLayout(summary && daily && font_probe,
                 "performance fixture must use the real workbench");
   SettleLayout(window);
   const int design_font = QFontInfo(font_probe->font()).pixelSize();
-  std::fprintf(stderr,
-               "performance design-font requested=%d actual=%d factor=%.6f\n",
-               font_probe->font().pixelSize(), design_font, scale->factor());
-  int updates = 0;
+  std::fprintf(stderr, "performance design-font requested=%d actual=%d\n",
+               font_probe->font().pixelSize(), design_font);
+  RequireLayout(std::abs(design_font - 16) <= 1,
+                "initial button font must match the 16px design size");
   RootStyleChanges styles;
   window.installEventFilter(&styles);
-  const auto connection = QObject::connect(scale, &ProportionalUi::updated,
-                                           &window, [&](qreal) { ++updates; });
   const auto measure = [&](const char* label, auto action) {
     SettleLayout(window);
-    updates = 0;
     styles.count = 0;
     QElapsedTimer timer;
     timer.start();
     action();
     SettleLayout(window);
     std::fprintf(stderr,
-                 "performance %s updates=%d styles=%d elapsed-ms=%lld "
-                 "widgets=%lld factor=%.4f\n",
-                 label, updates, styles.count,
-                 static_cast<long long>(timer.elapsed()),
+                 "performance %s styles=%d elapsed-ms=%lld widgets=%lld "
+                 "size=%dx%d\n",
+                 label, styles.count, static_cast<long long>(timer.elapsed()),
                  static_cast<long long>(window.findChildren<QWidget*>().size()),
-                 scale->factor());
-    return updates;
+                 window.width(), window.height());
+    return styles.count;
   };
   const int idle = measure("idle", [] {
     for (int i = 0; i < 6; ++i) QApplication::processEvents();
@@ -110,31 +92,35 @@ void CheckPerformance(Workbench& window) {
   });
   window.resize(1600, 800);
   SettleLayout(window);
-  const int same_scale = measure("same-factor-resize", [&] {
+  const int same_height_resize = measure("same-height-resize", [&] {
     for (int i = 0; i < 5; ++i) {
       window.resize(1600 + i * 2, 800);
       QApplication::processEvents();
     }
   });
-  const int changing_scale = measure("changing-factor-resize", [&] {
+  const int changing_resize = measure("changing-aspect-resize", [&] {
     for (int i = 0; i < 3; ++i) {
       window.resize(1280 + i * 8, 720 + i * 4);
       QApplication::processEvents();
     }
   });
-  const int changing_styles = styles.count;
-  const int fine_scale = measure("fine-factor-resize", [&] {
+  const int fine_resize = measure("fine-resize", [&] {
     for (int i = 0; i < 3; ++i) {
       window.resize(1274 + i, 800);
       QApplication::processEvents();
     }
   });
-  const int fine_styles = styles.count;
+  const int narrow_roundtrip = measure("narrow-roundtrip-resize", [&] {
+    window.resize(800, 500);
+    QApplication::processEvents();
+    window.resize(1280, 800);
+    QApplication::processEvents();
+  });
   int replies = 0;
   const auto readback =
       QObject::connect(&window.session(), &SerialSession::reply, &window,
                        [&](const QString&, const QJsonObject&) { ++replies; });
-  measure("read-only-refresh", [&] {
+  const int refresh_styles = measure("read-only-refresh", [&] {
     window.findChild<QPushButton*>(u"deviceRefresh"_s)->click();
     QElapsedTimer timeout;
     timeout.start();
@@ -145,27 +131,16 @@ void CheckPerformance(Workbench& window) {
   RequireLayout(replies == 9 && !window.session().busy(),
                 "performance refresh must complete the nine simulated replies");
   const int rendered_font = QFontInfo(font_probe->font()).pixelSize();
-  const int expected_font = qRound(design_font * scale->factor());
-  std::fprintf(
-      stderr,
-      "performance near-design-font factor=%.6f actual=%d expected=%d\n",
-      scale->factor(), rendered_font, expected_font);
-  QObject::disconnect(connection);
-  RequireLayout(
-      idle == 0 && labels == 0,
-      "idle and label text changes must not reapply proportional metrics");
-  RequireLayout(visibility == 0,
-                "showing an already captured feedback label must not reapply "
-                "whole-window metrics");
-  RequireLayout(
-      same_scale == 0,
-      "resizing at an unchanged factor must not reapply whole-window metrics");
-  RequireLayout(changing_scale == 1 && changing_styles == 1 &&
-                    fine_scale == 1 && fine_styles == 1,
-                "a resize burst must apply and repolish only its final scale");
-  RequireLayout(
-      rendered_font == expected_font,
-      "near-design QSS fonts must match the rounded native pixel size");
+  std::fprintf(stderr, "performance post-resize-font actual=%d\n",
+               rendered_font);
+  RequireLayout(idle == 0 && labels == 0 && visibility == 0 &&
+                    same_height_resize == 0 && changing_resize == 0 &&
+                    fine_resize == 0 && narrow_roundtrip == 0 &&
+                    refresh_styles == 0,
+                "resizing and content updates must not trigger root QSS "
+                "repolish");
+  RequireLayout(std::abs(rendered_font - 16) <= 1,
+                "fixed logical font size must remain 16px across resizes");
 }
 }  // namespace
 
@@ -221,8 +196,10 @@ int main(int argc, char** argv) {
       window.resize(size);
       SettleLayout(window);
       auto* summary = window.findChild<QLabel*>(u"deviceStatusSummary"_s);
-      RequireLayout(summary && !summary->wordWrap(),
-                    "device strip must use the updated logical window width");
+      RequireLayout(summary && summary->wordWrap() == (size.width() < 900),
+                    "device strip must wrap only below the logical breakpoint");
+      const bool wide = size.width() >= 1120;
+      const bool tall = size.height() >= 760;
       for (const auto& mode : {u"Open"_s, u"Current"_s, u"Outer"_s}) {
         panel->findChild<QPushButton*>(u"spinMode"_s + mode)->click();
         if (mode == u"Current"_s)
@@ -240,16 +217,28 @@ int main(int argc, char** argv) {
         const auto bottom = [panel](QWidget* child) {
           return child->mapTo(panel, child->rect().bottomLeft()).y();
         };
-        if (guide->verticalScrollBar()->maximum() ||
-            std::abs(bottom(control) - bottom(scope)) > 2) {
+        if (wide && tall &&
+            (guide->verticalScrollBar()->maximum() ||
+             std::abs(bottom(control) - bottom(scope)) > 2)) {
           std::fprintf(stderr,
                        "layout %dx%d %s serial=%d: scroll=%d control=%d "
-                       "scope=%d factor=%.3f\n",
+                       "scope=%d\n",
                        size.width(), size.height(), qPrintable(mode),
                        with_serial_controls,
                        guide->verticalScrollBar()->maximum(), bottom(control),
-                       bottom(scope), ProportionalUi::factorFor(&window));
-          RequireLayout(false, "spin page must fit and align both columns");
+                       bottom(scope));
+          RequireLayout(false,
+                        "wide spin page must fit and align both columns");
+        }
+        if (wide) {
+          RequireLayout(
+              control->mapTo(panel, QPoint{}).x() <
+                  scope->mapTo(panel, QPoint{}).x(),
+              "wide spin page must arrange control card beside scope pane");
+        } else {
+          RequireLayout(
+              scope->mapTo(panel, QPoint{}).y() >= bottom(control),
+              "narrow spin page must stack scope pane below control card");
         }
         RequireLayout(panel->rect().contains(
                           start->mapTo(panel, start->rect().bottomRight())) &&
@@ -273,9 +262,8 @@ int main(int argc, char** argv) {
         for (auto* button :
              {panel->findChild<QPushButton*>(u"spinModeOpen"_s), start})
           RequireLayout(
-              std::abs(QFontInfo(button->font()).pixelSize() -
-                       qRound(16 * ProportionalUi::factorFor(&window))) <= 1,
-              "button typography must follow the current window scale");
+              std::abs(QFontInfo(button->font()).pixelSize() - 16) <= 1,
+              "button typography must stay at the 16px design size");
         for (auto* input : panel->findChildren<QDoubleSpinBox*>()) {
           if (!input->isVisibleTo(panel)) continue;
           auto* text = input->findChild<QLineEdit*>();
@@ -314,10 +302,33 @@ int main(int argc, char** argv) {
       auto* index = diagnose->findChild<QWidget*>(u"guideDiagnoseIndex"_s);
       auto* steps = diagnose->findChild<QWidget*>(u"guideDiagnoseSteps"_s);
       RequireLayout(index && steps, "diagnostic columns must exist");
-      RequireLayout(guide->verticalScrollBar()->maximum() == 0,
-                    "diagnostic card must fit inside the workbench");
-      RequireLayout(std::abs(index->height() - steps->height()) <= 2,
-                    "diagnostic columns must use the same available height");
+      if (wide && tall && guide->verticalScrollBar()->maximum() != 0) {
+        std::fprintf(stderr,
+                     "diagnose %dx%d serial=%d: scroll=%d diagnose=%dx%d "
+                     "index=%dx%d steps=%dx%d\n",
+                     size.width(), size.height(), with_serial_controls,
+                     guide->verticalScrollBar()->maximum(), diagnose->width(),
+                     diagnose->height(), index->width(), index->height(),
+                     steps->width(), steps->height());
+        RequireLayout(false,
+                      "wide diagnostic card must fit inside the workbench");
+      }
+      if (index->mapTo(diagnose, QPoint{}).x() >=
+              steps->mapTo(diagnose, QPoint{}).x() ||
+          std::abs(index->height() - steps->height()) > 2) {
+        std::fprintf(stderr,
+                     "diagnose columns %dx%d serial=%d: index=%d,%d %dx%d "
+                     "steps=%d,%d %dx%d\n",
+                     size.width(), size.height(), with_serial_controls,
+                     index->mapTo(diagnose, QPoint{}).x(),
+                     index->mapTo(diagnose, QPoint{}).y(), index->width(),
+                     index->height(), steps->mapTo(diagnose, QPoint{}).x(),
+                     steps->mapTo(diagnose, QPoint{}).y(), steps->width(),
+                     steps->height());
+        RequireLayout(
+            false,
+            "diagnostic columns must stay side-by-side with equal height");
+      }
       if (argc > 1)
         RequireLayout(
             window.grab().save(QString::fromLocal8Bit(argv[1]) +
@@ -326,6 +337,19 @@ int main(int argc, char** argv) {
                                    .arg(size.height())),
             "cannot save diagnostic layout screenshot");
     }
+  }
+  sections->button(2)->click();
+  window.resize(700, 500);
+  SettleLayout(window);
+  {
+    auto* diagnose = window.findChild<QWidget*>(u"guideDiagnose"_s);
+    auto* index = diagnose->findChild<QWidget*>(u"guideDiagnoseIndex"_s);
+    auto* steps = diagnose->findChild<QWidget*>(u"guideDiagnoseSteps"_s);
+    RequireLayout(index && steps, "diagnostic columns must exist");
+    RequireLayout(
+        steps->mapTo(diagnose, QPoint{}).y() >=
+            index->mapTo(diagnose, index->rect().bottomLeft()).y(),
+        "narrow diagnostic page must stack steps below symptom index");
   }
   page_nav->setCurrentIndex(2);
   window.resize(1280, 800);
