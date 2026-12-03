@@ -105,8 +105,9 @@ QJsonObject exchangeCanIsoTp(CanMux& mux, int node, const QString& command,
       return parseReply(command, tp);
     }
 
-    int waitMs = std::max(
-        1, static_cast<int>(timeout) - static_cast<int>(clock.elapsed()));
+    int waitMs =
+        std::min(50, std::max(1, static_cast<int>(timeout) -
+                                     static_cast<int>(clock.elapsed())));
     if (IsoTp_HasPendingTx(&tp)) {
       waitMs = std::min(waitMs, 1);
     }

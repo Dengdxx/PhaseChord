@@ -8,6 +8,7 @@
 #include <QFile>
 #include <QRegularExpression>
 #include <QSerialPortInfo>
+#include <QThread>
 #include <algorithm>
 #include <cmath>
 #include <csignal>
@@ -28,6 +29,35 @@ void checkInterrupted() {
   if (interrupted) {
     fail("Interrupted");
   }
+}
+
+bool EmergencyStopRequest::request() {
+  state_.store(State::Requested);
+  QElapsedTimer timer;
+  timer.start();
+  while (state_.load() == State::Requested && timer.elapsed() < 1000) {
+    QThread::msleep(1);
+  }
+  return state_.load() == State::Sent;
+}
+
+void Console::checkEmergencyStop() {
+  if (!emergencyStopRequest_) return;
+  auto& state = emergencyStopRequest_->state_;
+  if (state.load() == EmergencyStopRequest::State::Idle) return;
+  if (state.load() == EmergencyStopRequest::State::Requested) {
+    bool sent = false;
+    try {
+      sent = emergencyStop();
+    } catch (...) {
+      state.store(EmergencyStopRequest::State::Failed);
+      throw;
+    }
+    state.store(sent ? EmergencyStopRequest::State::Sent
+                     : EmergencyStopRequest::State::Failed);
+  }
+  // 急停已打断普通应答流，禁止后续动作或用残留应答确认关桥。
+  fail("任务已请求急停。");
 }
 
 bool sameRamValue(double actual, double expected) {
@@ -118,20 +148,26 @@ std::unique_ptr<CanLink> Console::borrowCanLink(int node) {
   return std::make_unique<CanLink>(canMux_, node);
 }
 Row Console::exchange(const QString& command, int timeoutMs) {
+  checkEmergencyStop();
   if (guiProxy_) {
-    return guiProxy_->exchange(command, timeoutMs, [] { checkInterrupted(); });
+    return guiProxy_->exchange(command, timeoutMs, [this] {
+      checkEmergencyStop();
+      checkInterrupted();
+    });
   }
   if (canMux_) {
     const bool cleanup = command == "cfg abort" || command == "trace stop";
     return device::exchangeCanIsoTp(*canMux_, canEndpoint_.node, command,
-                                    timeoutMs, [cleanup] {
+                                    timeoutMs, [this, cleanup] {
+                                      checkEmergencyStop();
                                       if (!cleanup) {
                                         checkInterrupted();
                                       }
                                     });
   }
   return exchangeLine(port_, command, timeoutMs,
-                      collectingTrace_ ? &traceSamples_ : nullptr);
+                      collectingTrace_ ? &traceSamples_ : nullptr,
+                      [this] { checkEmergencyStop(); });
 }
 void Console::beginTraceStream() {
   if (guiProxy_) {
@@ -149,9 +185,11 @@ Rows Console::takeTraceStream() {
   collectingTrace_ = false;
   return std::exchange(traceSamples_, {});
 }
-Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs, Rows* samples) {
+Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs,
+                 Rows* samples, const std::function<void()>& checkInterrupt) {
   // 中断后仍须尝试清理板上配置暂存和录波流。
   const bool cleanup = command == "cfg abort" || command == "trace stop";
+  if (checkInterrupt) checkInterrupt();
   if (!cleanup) {
     checkInterrupted();
   }
@@ -164,11 +202,14 @@ Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs, Rows* s
   }
   // 发送队列与接收共用同一计时起点，避免在两段各等一个超时周期。
   while (port.bytesToWrite() && remaining() > 0) {
-    if (!port.waitForBytesWritten(remaining())) {
+    if (checkInterrupt) checkInterrupt();
+    if (!port.waitForBytesWritten(std::min(50, remaining())) &&
+        (!port.isOpen() || remaining() == 0)) {
       fail(command + ": " + port.errorString());
     }
   }
   while (remaining() > 0) {
+    if (checkInterrupt) checkInterrupt();
     if (!cleanup) {
       checkInterrupted();
     }
@@ -194,8 +235,8 @@ Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs, Rows* s
     if (port.bytesAvailable() > 4096) {
       fail(command + ": response too long");
     }
-    if (!port.waitForReadyRead(remaining())) {
-      break;
+    if (!port.waitForReadyRead(std::min(50, remaining())) && !port.isOpen()) {
+      fail(command + ": " + port.errorString());
     }
   }
   fail(command + ": timed out waiting for response");
