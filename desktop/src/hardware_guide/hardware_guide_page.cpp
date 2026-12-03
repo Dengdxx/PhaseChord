@@ -483,26 +483,6 @@ QIcon SectionIcon(int index, const AppearanceTheme& theme) {
         path.lineTo(17, 12);
         path.lineTo(22, 12);
         break;
-      case 3:
-        path.moveTo(12, 3);
-        path.lineTo(4, 6);
-        path.lineTo(4, 12);
-        path.quadTo(4, 17, 12, 21);
-        path.quadTo(20, 17, 20, 12);
-        path.lineTo(20, 6);
-        path.closeSubpath();
-        path.moveTo(8, 12);
-        path.lineTo(11, 15);
-        path.lineTo(16, 9);
-        break;
-      case 4:
-        for (const QPoint pin :
-             {QPoint(13, 6), QPoint(7, 12), QPoint(17, 18)}) {
-          p.drawLine(3, pin.y(), pin.x() - 2, pin.y());
-          p.drawLine(pin.x() + 2, pin.y(), 21, pin.y());
-          p.drawEllipse(pin, 2, 2);
-        }
-        break;
       default:
         path.moveTo(3, 11);
         path.cubicTo(4, -1, 23, 1, 21, 14);
@@ -537,23 +517,22 @@ constexpr std::array<ParamSpec, 10> kBenchParams{{
     {u"calibration_resistance_target_a", u"测阻目标电流", u"A"},
     {u"calibration_resistance_max_beta_ratio", u"测阻正交电流比上限", u""},
     {u"calibration_settle_s", u"校准稳定等待", u"s"},
-    {u"calibration_speed_turns_s", u"换相扫描转速", u"r/s"},
+    {u"calibration_speed_turns_s", u"换相扫描转速", u"rev/s"},
 }};
 
 constexpr std::array<ParamSpec, 4> kPositionParams{{
     {u"torque_constant_nm_per_a", u"力矩常数", u"N·m/A"},
     {u"torque_limit_nm", u"力矩上限", u"N·m"},
-    {u"velocity_limit_turns_s", u"速度上限", u"r/s"},
-    {u"position_kp", u"位置比例增益", u"N·m/turn"},
+    {u"velocity_limit_turns_s", u"速度上限", u"rev/s"},
+    {u"position_kp", u"位置比例增益", u"N·m/rev"},
 }};
 
 using guide::FindPowerMeta;
 }  // namespace
 
 struct HardwareGuidePage::Ui {
-  enum class Section { Daily, Spin, Diagnose, Acceptance, Special, History };
+  enum class Section { Daily, Spin, Diagnose, History };
   Section section = Section::Daily;
-  bool acceptanceView() const { return section == Section::Acceptance; }
   explicit Ui(HardwareGuidePage* page) : owner(page) {}
 
   void setup(QVBoxLayout* layout) {
@@ -565,8 +544,8 @@ struct HardwareGuidePage::Ui {
     top_row->setSpacing(4);
     tabs = new QButtonGroup(owner);
     tabs->setObjectName(u"guideSections"_s);
-    const QStringList names{u"当前任务"_s, u"电机试转"_s,   u"故障排查"_s,
-                            u"板型验收"_s, u"装配与算法"_s, u"本次记录"_s};
+    const QStringList names{u"当前任务"_s, u"电机试转"_s, u"故障排查"_s,
+                            u"本次记录"_s};
     for (int i = 0; i < names.size(); ++i) {
       if (i == 3) top_row->addStretch();
       auto* button = new QPushButton(names[i]);
@@ -609,17 +588,13 @@ struct HardwareGuidePage::Ui {
     spin = new GuideSpinPanel;
     spin->setObjectName(u"guideSpinPanel"_s);
     workspace->addWidget(spin);
-    for (auto area : {GuideLibraryPanel::Area::Diagnose,
-                      GuideLibraryPanel::Area::Acceptance,
-                      GuideLibraryPanel::Area::Special}) {
-      auto* browser = new GuideLibraryPanel(catalog, area);
-      workspace->addWidget(browser);
-      QObject::connect(
-          browser, &GuideLibraryPanel::taskRequested, owner,
-          [this](const QString& id, const QString& m) { openDetail(id, m); });
-      QObject::connect(browser, &GuideLibraryPanel::statusRequested, owner,
-                       &HardwareGuidePage::statusDetailsRequested);
-    }
+    auto* browser = new GuideLibraryPanel(catalog);
+    workspace->addWidget(browser);
+    QObject::connect(
+        browser, &GuideLibraryPanel::taskRequested, owner,
+        [this](const QString& id, const QString& m) { openDetail(id, m); });
+    QObject::connect(browser, &GuideLibraryPanel::statusRequested, owner,
+                     &HardwareGuidePage::statusDetailsRequested);
     auto* history_page = new QWidget;
     auto* history_layout = new QVBoxLayout(history_page);
     history_layout->setContentsMargins(0, 0, 0, 0);
@@ -1882,7 +1857,7 @@ struct HardwareGuidePage::Ui {
 
   bool quickReading() const {
     const auto* m = selectedMeasure();
-    return m && !m->unit.isEmpty() && !acceptanceView() &&
+    return m && !m->unit.isEmpty() &&
            catalog.task(current_task)->action.isEmpty();
   }
 
@@ -1969,9 +1944,7 @@ struct HardwareGuidePage::Ui {
     }
     const bool quick = quickReading();
     QString quick_blocker;
-    operation_title->setText(quick              ? u"测量记录"_s
-                             : acceptanceView() ? u"验收记录"_s
-                                                : u"操作与准入"_s);
+    operation_title->setText(quick ? u"测量记录"_s : u"操作与准入"_s);
     manual_confirmation->setVisible(!quick);
     preparation_text->setVisible(!quick);
     inspect_button->setVisible(!quick);

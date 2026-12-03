@@ -142,16 +142,28 @@ class GoalGlyph : public QLabel {
 };
 class BenchBoard : public QWidget {
  public:
-  BenchBoard() : image_(u":/hardware-guide/assets/pcb-front.png"_s) {
+  BenchBoard()
+      : front_(u":/hardware-guide/assets/pcb-front.png"_s),
+        back_(u":/hardware-guide/assets/pcb-back.png"_s) {
     setAccessibleName(u"PhaseChord PCB 正面工程图"_s);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     setMinimumHeight(100);
   }
   QSize sizeHint() const override { return {220, 200}; }
 
+  /** 切换工程板图的正反面显示。 */
+  void setBackSide(bool back) {
+    if (back_side_ == back) return;
+    back_side_ = back;
+    setAccessibleName(back ? u"PhaseChord PCB 反面工程图"_s
+                           : u"PhaseChord PCB 正面工程图"_s);
+    update();
+  }
+
  protected:
   void paintEvent(QPaintEvent*) override {
-    if (image_.isNull()) return;
+    const QPixmap& image = back_side_ ? back_ : front_;
+    if (image.isNull()) return;
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
     const QRectF bounds = QRectF(rect()).adjusted(.5, .5, -.5, -.5);
@@ -166,19 +178,21 @@ class BenchBoard : public QWidget {
              1.5, Qt::SolidLine, Qt::RoundCap));
     for (int y = 6; y < height(); y += 11)
       for (int x = 6; x < width(); x += 11) painter.drawPoint(x, y);
-    const auto size = image_.size().scaled(
+    const auto size = image.size().scaled(
         contentsRect().adjusted(11, 11, -11, -11).size(), Qt::KeepAspectRatio);
     QRect target(QPoint{}, size);
     target.moveCenter(contentsRect().center());
     painter.setRenderHint(QPainter::SmoothPixmapTransform);
-    painter.drawPixmap(target, image_, image_.rect());
+    painter.drawPixmap(target, image, image.rect());
     painter.setPen(light ? QColor(224, 223, 212)
                          : palette().color(QPalette::Mid));
     painter.drawPath(clip);
   }
 
  private:
-  QPixmap image_;
+  QPixmap front_;
+  QPixmap back_;
+  bool back_side_ = false;
 };
 struct Issue {
   QString text;
@@ -219,9 +233,8 @@ struct GuideDailyPanel::Ui {
   QLabel* caption;
   QLabel* value;
   QWidget* toolsRow;
-  QWidget* setupRows;
-  QLabel* wiring;
-  QLabel* support;
+  BenchBoard* boardView;
+  QPushButton* boardSide;
   QLabel* stageText;
   QLabel* title;
   QLabel* fixture;
@@ -392,13 +405,13 @@ struct GuideDailyPanel::Ui {
       });
     };
     add(u"amps"_s, u"目标电流幅值（A）"_s);
-    add(u"move_turns"_s, u"相对位移幅值（圈）"_s);
+    add(u"move_turns"_s, u"相对位移幅值（rev）"_s);
     add(u"hold_s"_s, u"保持时间（s）"_s, u"0.5"_s);
     add(u"timeout"_s, u"停机超时（s）"_s);
     add(u"trace_decimation"_s, u"录波分频"_s, u"16"_s);
     add(u"max_iq_error_a"_s, u"Iq 误差上限（A）"_s);
     add(u"max_id_a"_s, u"Id 峰值上限（A）"_s);
-    add(u"max_position_error_turns"_s, u"位置误差上限（圈）"_s);
+    add(u"max_position_error_turns"_s, u"位置误差上限（rev）"_s);
     main->addWidget(parameters);
     advanced = Button(u"高级参数 ▸"_s, u"dailyAdvanced"_s);
     advanced->setCheckable(true);
@@ -451,44 +464,33 @@ struct GuideDailyPanel::Ui {
     bench->setContentsMargins(18, 16, 18, 12);
     bench->setSpacing(9);
     auto* benchHeading = new QHBoxLayout;
-    benchHeading->setContentsMargins(0, 0, 0, 8);
-    benchHeading->addWidget(Label(u"台架要求"_s, u"dailyRailTitle"_s));
+    benchHeading->setContentsMargins(0, 0, 0, 4);
+    benchHeading->addWidget(Label(u"PCB"_s, u"dailyBoardMeta"_s));
     benchHeading->addStretch();
-    benchHeading->addWidget(Label(u"PCB · 正面"_s, u"dailyBoardMeta"_s));
+    boardSide = Button(u"正面"_s, u"dailyBoardSide"_s);
+    boardSide->setCheckable(true);
+    boardSide->setChecked(false);
+    boardSide->setToolTip(u"点击切换至 PCB 反面"_s);
+    benchHeading->addWidget(boardSide);
     bench->addLayout(benchHeading);
-    bench->addWidget(new BenchBoard, 1);
+    boardView = new BenchBoard;
+    bench->addWidget(boardView, 1);
     auto* captionRow = new QHBoxLayout;
     captionRow->addWidget(Label(u"PhaseChord"_s, u"dailyBoardName"_s));
     captionRow->addStretch();
     captionRow->addWidget(Label(u"STM32G431"_s, u"dailyBoardMeta"_s));
     bench->addLayout(captionRow);
-    setupRows = new QWidget;
-    auto* setup = new QVBoxLayout(setupRows);
-    setup->setContentsMargins(0, 0, 0, 0);
-    setup->setSpacing(6);
-    for (int i = 0; i < 2; ++i) {
-      auto* pair = new QHBoxLayout;
-      pair->setContentsMargins(0, 3, 0, 3);
-      pair->addWidget(
-          Label(i == 0 ? u"接线"_s : u"夹具"_s, u"dailyFieldCaption"_s));
-      pair->addStretch();
-      auto* item = Label({}, u"dailyRowValue"_s);
-      pair->addWidget(item);
-      if (i == 0)
-        wiring = item;
-      else
-        support = item;
-      setup->addLayout(pair);
-      auto* line = Card(u"dailyDivider"_s);
-      line->setFixedHeight(1);
-      setup->addWidget(line);
-    }
-    bench->addWidget(setupRows);
     fixture = Label({}, u"dailyStageText"_s);
     fixtureLimits = Label({}, u"muted"_s);
     bench->addWidget(fixture);
     bench->addWidget(fixtureLimits);
     columns->addWidget(right, 1);
+    QObject::connect(boardSide, &QPushButton::toggled, page, [this](bool back) {
+      boardSide->setText(back ? u"反面"_s : u"正面"_s);
+      boardSide->setToolTip(back ? u"点击切换至 PCB 正面"_s
+                                 : u"点击切换至 PCB 反面"_s);
+      boardView->setBackSide(back);
+    });
     QObject::connect(
         advanced, &QPushButton::toggled, page, [this](bool expanded) {
           advanced->setText(expanded ? u"收起高级参数 ▾"_s : u"高级参数 ▸"_s);
@@ -751,7 +753,7 @@ struct GuideDailyPanel::Ui {
           return u"电流幅值须在本次读回的电流上限内（%1 A）。"_s.arg(limit);
       }
       if (f.key == u"move_turns" && value > 1000)
-        return u"相对位移幅值不能超过 1000 圈。"_s;
+        return u"相对位移幅值不能超过 1000 rev。"_s;
       if ((step == Step::Negative && f.key == u"amps") ||
           (step == Step::Reverse && f.key == u"move_turns"))
         value = -value;
@@ -785,7 +787,7 @@ struct GuideDailyPanel::Ui {
       return {
           {u"输出状态未知。先独立断电，再通过设备状态完成恢复。"_s, {}, false}};
     if (busy) return {{u"当前设备任务进行中，等待收尾。"_s, {}, false}};
-    if (!connected) return {{u"请连接设备，再核对本次单项。"_s, {}, false}};
+    if (!connected) return {{u"等待连接设备"_s, {}, false}};
     if (session && session->context().simulation != simulation)
       return {{u"会话与连接的数据来源不匹配。"_s, {}, true}};
     if (step == Step::Verify && session) {
@@ -839,28 +841,23 @@ struct GuideDailyPanel::Ui {
   }
   void refreshBlockers() {
     const auto next = step == Step::Result ? QList<Issue>{} : blockers();
-    const auto* nextTask = catalog.task(
-        !next.isEmpty() && !next.first().task.isEmpty() ? next.first().task
-                                                        : TaskId(step));
-    const bool showSetup = !next.isEmpty() && nextTask;
+    const auto* nextTask = (!next.isEmpty() && !next.first().task.isEmpty())
+                               ? catalog.task(next.first().task)
+                               : nullptr;
+    const bool showSetup = nextTask != nullptr;
     fixture->setVisible(showSetup);
     fixtureLimits->setVisible(showSetup);
     if (showSetup) {
       fixture->setText(nextTask->bench[u"setup"_s].toString());
       fixtureLimits->setText(nextTask->bench[u"limitations"_s].toString());
     }
-    setupRows->setVisible(!showSetup);
-    const bool saving = step == Step::Save || step == Step::Verify;
-    wiring->setText(saving ? u"主功率断开"_s : u"接好三相线"_s);
-    support->setText(saving     ? u"可控逻辑电源"_s
-                     : motion() ? u"解锁转轴，留足行程"_s
-                                : u"锁住电机轴"_s);
     title->setText(next.isEmpty() ? StepName(step) : next.first().text);
-    stageText->setText(!next.isEmpty() ? u"当前目标 · %1"_s.arg(StepName(step))
-                       : step == Step::Result ? QString{}
-                       : step == Step::Verify
-                           ? u"人工重启并重连，核对保存前后的完整配置。"_s
-                           : u"按当前台架条件单独确认本次动作。"_s);
+    stageText->setText(
+        !connected ? u"请在上方连接串口或 CAN，或将数据来源切换为「模拟」。"_s
+        : !next.isEmpty()      ? u"当前目标 · %1"_s.arg(StepName(step))
+        : step == Step::Result ? QString{}
+        : step == Step::Verify ? u"人工重启并重连，核对保存前后的完整配置。"_s
+                               : u"按当前台架条件单独确认本次动作。"_s);
     const auto label = next.isEmpty() ? QString{} : actionLabel(next.first());
     correct->setText(label);
     correct->setVisible(!label.isEmpty());
@@ -990,7 +987,7 @@ struct GuideDailyPanel::Ui {
           text = (step == Step::Negative || step == Step::Reverse ? u"−"_s
                                                                   : u"+"_s) +
                  text;
-        text += currentTarget ? u" A"_s : u" 圈"_s;
+        text += currentTarget ? u" A"_s : u" rev"_s;
       }
       caption->setText((currentTarget ? u"电流目标"_s : u"位置目标"_s) +
                        (simulation ? u"（演练值）"_s : QString{}));

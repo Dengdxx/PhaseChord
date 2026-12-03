@@ -94,38 +94,22 @@ int main(int argc, char** argv) {
   Require(!verify_save->isEnabled() && !confirm_reboot->isChecked(),
           "saved configuration verification must require a session and human "
           "reboot");
-  auto* scope = Find<QButtonGroup>(page, u"guideScope"_s);
-  auto* purpose = Find<QComboBox>(page, u"guidePurpose"_s);
   auto* tasks = Find<QTreeWidget>(page, u"guideTasks"_s);
   auto* sections = Find<QButtonGroup>(page, u"guideSections"_s);
-  Require(sections->buttons().size() == 6 && sections->checkedId() == 0 &&
-              page.session() == nullptr,
-          "daily tasks must open without creating a session");
+  Require(sections->buttons().size() == 4 && sections->checkedId() == 0 &&
+              page.session() == nullptr &&
+              page.findChild<QWidget*>(u"guideAcceptance"_s) == nullptr &&
+              page.findChild<QWidget*>(u"guideSpecial"_s) == nullptr,
+          "daily tasks must open without creating a session and omit removed "
+          "acceptance/assembly tabs");
   sections->button(1)->click();
   app.processEvents();
   Require(Find<QWidget>(page, u"guideSpinPanel"_s)->isVisibleTo(&page),
           "motor spin tab must reveal the embedded spin panel");
-  auto countTasks = [](QWidget* library) {
-    auto* groups = library->findChild<QListWidget*>();
-    auto* tree = library->findChild<QTreeWidget*>();
-    int count = 0;
-    for (int i = 0; i < groups->count(); ++i) {
-      groups->setCurrentRow(i);
-      count += tree->topLevelItemCount();
-    }
-    return count;
-  };
-  sections->button(3)->click();
-  Require(countTasks(Find<QWidget>(page, u"guideAcceptance"_s)) == 15,
-          "board electrical acceptance must include the 15 marked tasks");
-  sections->button(4)->click();
-  scope->button(1)->click();
-  Require(countTasks(Find<QWidget>(page, u"guideSpecial"_s)) == 22,
-          "all algorithm tasks must remain accessible");
-  scope->button(2)->click();
-  Require(countTasks(Find<QWidget>(page, u"guideSpecial"_s)) ==
-              page.catalog().tasks().size(),
-          "the full catalog must be browsable without a session");
+  sections->button(2)->click();
+  app.processEvents();
+  Require(Find<QWidget>(page, u"guideDiagnose"_s)->isVisibleTo(&page),
+          "diagnose tab must remain accessible");
   Require(page.selectTask(u"current.step"_s),
           "cannot select current-only path");
   const auto alternatives = Find<QLabel>(page, u"guidePreparation"_s)->text();
@@ -298,6 +282,7 @@ int main(int argc, char** argv) {
   page.navigateReason(u"phase_resistance"_s);
   Require(sections->checkedId() == 2 && page.selectedTask() == u"cal.r"_s,
           "fault reason did not navigate to resistance task");
+  auto* purpose = Find<QComboBox>(page, u"guidePurpose"_s);
   purpose->setCurrentIndex(purpose->findData(u"swap"_s));
   Require(
       page.selectTask(u"link.identify"_s) && page.selectTask(u"sense.zero"_s) &&
@@ -310,7 +295,7 @@ int main(int argc, char** argv) {
                   ->text()
                   .contains(u"实板验收"_s),
           "swap must require real accepted board evidence");
-  sections->button(5)->click();
+  sections->button(3)->click();
   Require(page.session()->attempts().size() == 3,
           "resume entry erased history");
   // 外部持久化的未知状态：打开不自动继续，未核对无法动作。

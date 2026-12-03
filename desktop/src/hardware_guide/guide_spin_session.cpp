@@ -963,7 +963,7 @@ void SpinController::sendRelativeMove(double turns) {
   }
   if (impl_->simulated) {
     impl_->simPosGoalTurns = impl_->simPosTurns + turns;
-    emit eventLogged(u"发送相对位移"_s, u"%1 圈"_s.arg(turns, 0, 'f', 2));
+    emit eventLogged(u"发送相对位移"_s, u"%1 rev"_s.arg(turns, 0, 'f', 2));
     return;
   }
   impl_->pendingMoves.push_back(turns);

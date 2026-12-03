@@ -28,15 +28,15 @@ class SerialSession : public QObject {
   Q_OBJECT
 
  public:
-  // Serial/Can 走真实硬件链路；另两种用内置应答模拟已标定/换机待标定的板卡。
-  enum class Source { Serial, Can, Calibrated, Replacement };
+  // Serial/Can 走硬件链路；Calibrated 用内置应答模拟就绪态板卡。
+  enum class Source { Serial, Can, Calibrated };
 
   explicit SerialSession(QObject* parent = nullptr);
   ~SerialSession() override;
   // 关闭现有连接后切换来源；模拟来源不需要 open，connected() 直接为 true。
   void select(Source source);
   // 用设备名 port 以 115200
-  // 8N1、无流控打开真实串口，替换已有连接并清空收发缓冲区。 非 Serial
+  // 8N1、无流控打开串口，替换已有连接并清空收发缓冲区。 非 Serial
   // 来源直接返回 false；尝试打开端口失败时还会发出 disconnected。
   bool open(const QString& port);
   // 打开指定 CAN 适配器与节点（默认 500 kbit/s）；非 Can 来源返回 false。
@@ -51,11 +51,11 @@ class SerialSession : public QObject {
   // 开关 CAN 100 ms 周期状态广播（telemetry on/off）。仅在 CAN
   // 来源已连接且空闲时受理。
   void setCanTelemetry(bool enabled);
-  // 从已连接且空闲的真实串口读取板上已完成的 64 点录波。
+  // 从已连接且空闲的串口读取板上已完成的 64 点录波。
   // 先查询 info/status，再按采样顺序读取缓存。完整读回时发出 traceDownloaded；
   // 前提不满足、应答无效或传输中断时发出 traceDownloadFailed。
   void downloadTrace();
-  // 开始实时示波。仅在支持流式录波的真实串口已连接且空闲时受理。
+  // 开始实时示波。仅在支持流式录波的串口已连接且空闲时受理。
   // 板卡确认后发出 liveTraceStarted，随后逐条上报有效样本。
   void startLiveTrace();
   // 停止示波。若有查询在途，则在该应答后优先发停止命令。
@@ -63,17 +63,18 @@ class SerialSession : public QObject {
   bool supportsLiveTrace() const { return live_trace_supported_; }
   bool supportsCachedTrace() const { return cached_trace_supported_; }
   bool liveTraceActive() const { return live_trace_active_; }
-  // 真实来源取决于端口是否打开；模拟来源始终视为已连接。
+  // 硬件来源取决于端口或总线是否打开；模拟来源始终视为已连接。
   bool connected() const;
-  /** 读取本来源的演练快照；真实串口返回空对象。快照不可用于实板恢复。 */
+  /** 读取本来源的演练快照；串口与 CAN 来源返回空对象。快照不可用于实板恢复。 */
   QJsonObject simulatedSnapshot() const;
-  /** 从当前演练 RAM 查询一条 info、status 或动作就绪回执；真实串口返回空对象。
+  /** 从当前演练 RAM 查询一条 info、status 或动作就绪回执；串口与 CAN
+   * 来源返回空对象。
    */
   QJsonObject simulatedReply(const QString& action) const;
-  /** 在模拟执行器成功并确认关桥后应用本项结果；真实串口不会受到影响。 */
+  /** 在模拟执行器成功并确认关桥后应用本项结果；硬件连接不会受到影响。 */
   void applySimulatedAction(const QString& task, const QJsonObject& options);
   /** 在停机态更新演练 RAM 参数（修改 pole_pairs
-   * 会清除换相标定有效位）；真实串口无动作。 */
+   * 会清除换相标定有效位）；硬件连接无动作。 */
   void applySimulatedParameters(const QJsonObject& values);
   // 一轮查询或录波下载尚未结束，包括两次请求之间等待调度的间隙。
   bool busy() const { return busy_; }
@@ -83,7 +84,7 @@ class SerialSession : public QObject {
   void reply(const QString& action, const QJsonObject& object);
   // 一轮查询或录波的开始/结束，界面据此禁用发起新请求的控件。
   void busyChanged(bool busy);
-  // 打开真实串口失败或通信故障导致会话关闭时报告原因。
+  // 打开串口或 CAN 失败，以及通信故障导致会话关闭时报告原因。
   void disconnected(const QString& message);
   // 录波下载完成。tick_hz 为板上 TIM2 计数频率（Hz），rows 按采样顺序排列，sample 从 0 开始。
   void traceDownloaded(double tick_hz, const QJsonArray& rows);

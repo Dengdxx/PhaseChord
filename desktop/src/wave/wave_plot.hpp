@@ -36,6 +36,13 @@ struct WavePlotChannel {
   bool reference = false;
 };
 
+/** 紧凑分图画布左上与右上角的标题和实时读数覆盖信息。 */
+struct WavePlotTrackOverlay {
+  QString title;
+  QString readout;
+  int colorIndex = -1;
+};
+
 // Qwt 波形面板：按单位与离散性分图，各图共享一条时间轴，支持双游标测量及缩放平移。
 class WavePlot : public QWidget {
  public:
@@ -58,6 +65,11 @@ class WavePlot : public QWidget {
   QVector<WaveRangeAxis> rangeAxes();
   /** 缩小分图最小高度，多轨时仅在最后一轨显示共享时间轴。 */
   void setCompact(bool compact);
+  /** 控制是否在每个分图上方插入独立 Qwt
+   * 图例。关闭时由外部合并图例与轨内标签替代。 */
+  void setShowLegend(bool show);
+  /** 更新分图画布内的轨道标题与读数，按分图显示顺序对应，不重建分图结构。 */
+  void setTrackOverlays(const QVector<WavePlotTrackOverlay>& overlays);
   /** 按设计比例更新内部布局和绘图度量，保留通道、量程与游标。
    *  仅允许宿主在 GUI
    * 线程传入有限正数；重复传入同一比例会重新应用当前子图度量。

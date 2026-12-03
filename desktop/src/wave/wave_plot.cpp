@@ -4,15 +4,28 @@
 
 #include "wave_plot.hpp"
 
-#include "appearance/appearance.hpp"
-#include "wave_render.hpp"
+#include <qwt_clipper.h>
+#include <qwt_legend.h>
+#include <qwt_painter.h>
+#include <qwt_plot.h>
+#include <qwt_plot_canvas.h>
+#include <qwt_plot_curve.h>
+#include <qwt_plot_grid.h>
+#include <qwt_plot_item.h>
+#include <qwt_plot_layout.h>
+#include <qwt_plot_marker.h>
+#include <qwt_scale_draw.h>
+#include <qwt_scale_map.h>
+#include <qwt_scale_widget.h>
+#include <qwt_symbol.h>
 
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
-#include <QHeaderView>
+#include <QFontMetricsF>
 #include <QHBoxLayout>
+#include <QHeaderView>
 #include <QLabel>
 #include <QMap>
 #include <QMenu>
@@ -30,27 +43,15 @@
 #include <QVBoxLayout>
 #include <QWheelEvent>
 #include <QWidgetAction>
-
-#include <qwt_clipper.h>
-#include <qwt_legend.h>
-#include <qwt_painter.h>
-#include <qwt_plot.h>
-#include <qwt_plot_canvas.h>
-#include <qwt_plot_curve.h>
-#include <qwt_plot_grid.h>
-#include <qwt_plot_layout.h>
-#include <qwt_plot_marker.h>
-#include <qwt_scale_draw.h>
-#include <qwt_scale_map.h>
-#include <qwt_scale_widget.h>
-#include <qwt_symbol.h>
-
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
 #include <numeric>
 #include <optional>
+
+#include "appearance/appearance.hpp"
+#include "wave_render.hpp"
 
 using namespace Qt::StringLiterals;
 
@@ -312,6 +313,95 @@ class LiveCurve : public TimeCurve {
   QRectF bounds_;
 };
 
+// 紧凑示波器合并图例时，在分图画布左上和右上渲染轨道标题与实时读数，替代独立
+// QwtLegend 占用的行高。
+class TrackOverlayItem final : public QwtPlotItem {
+ public:
+  TrackOverlayItem() {
+    setItemAttribute(QwtPlotItem::AutoScale, false);
+    setZ(60.0);
+  }
+
+  void setOverlay(WavePlotTrackOverlay overlay) {
+    overlay_ = std::move(overlay);
+  }
+  const WavePlotTrackOverlay& overlay() const { return overlay_; }
+
+  void setStyle(const QColor& title_color, const QColor& readout_color,
+                const QColor& backdrop_color, const QFont& base_font,
+                qreal ui_scale) {
+    title_color_ = title_color;
+    readout_color_ = readout_color;
+    backdrop_color_ = backdrop_color;
+    base_font_ = base_font;
+    ui_scale_ = ui_scale;
+  }
+
+  int rtti() const override { return QwtPlotItem::Rtti_PlotUserItem; }
+
+  void draw(QPainter* painter, const QwtScaleMap&, const QwtScaleMap&,
+            const QRectF& canvas_rect) const override {
+    if (!painter || (overlay_.title.isEmpty() && overlay_.readout.isEmpty())) {
+      return;
+    }
+    painter->save();
+    painter->setClipRect(canvas_rect);
+    painter->setRenderHint(QPainter::Antialiasing, true);
+    painter->setRenderHint(QPainter::TextAntialiasing, true);
+
+    QFont title_font = base_font_;
+    title_font.setPixelSize(std::max(9, qRound(11 * ui_scale_)));
+    title_font.setWeight(QFont::DemiBold);
+
+    QFont readout_font = base_font_;
+    readout_font.setPixelSize(std::max(9, qRound(11 * ui_scale_)));
+    readout_font.setWeight(QFont::Normal);
+
+    const qreal margin_x = 8.0 * ui_scale_;
+    const qreal margin_y = 4.0 * ui_scale_;
+    const qreal pad_x = 5.0 * ui_scale_;
+    const qreal pad_y = 2.0 * ui_scale_;
+    const qreal radius = 3.0 * ui_scale_;
+    QColor pill = backdrop_color_;
+    pill.setAlpha(215);
+
+    auto draw_badge = [&](const QString& text, const QFont& font,
+                          const QColor& ink, bool align_right) {
+      if (text.isEmpty()) {
+        return;
+      }
+      const QFontMetricsF metrics(font);
+      const qreal text_w = metrics.horizontalAdvance(text);
+      const qreal text_h = metrics.height();
+      const qreal box_w = text_w + 2.0 * pad_x;
+      const qreal box_h = text_h + 2.0 * pad_y;
+      const qreal x = align_right ? (canvas_rect.right() - margin_x - box_w)
+                                  : (canvas_rect.left() + margin_x);
+      const qreal y = canvas_rect.top() + margin_y;
+      const QRectF box(x, y, box_w, box_h);
+      painter->setPen(Qt::NoPen);
+      painter->setBrush(pill);
+      painter->drawRoundedRect(box, radius, radius);
+      painter->setFont(font);
+      painter->setPen(ink);
+      painter->drawText(box.adjusted(pad_x, pad_y, -pad_x, -pad_y),
+                        Qt::AlignLeft | Qt::AlignVCenter, text);
+    };
+
+    draw_badge(overlay_.title, title_font, title_color_, false);
+    draw_badge(overlay_.readout, readout_font, readout_color_, true);
+    painter->restore();
+  }
+
+ private:
+  WavePlotTrackOverlay overlay_;
+  QColor title_color_;
+  QColor readout_color_;
+  QColor backdrop_color_;
+  QFont base_font_;
+  qreal ui_scale_ = 1.0;
+};
+
 void ConfigureCurve(QwtPlotCurve* curve, const QColor& color, Qt::PenStyle pen_style, bool discrete, double width) {
   curve->setPaintAttribute(QwtPlotCurve::FilterPoints, false);
   curve->setPaintAttribute(QwtPlotCurve::FilterPointsAggressive, false);
@@ -417,6 +507,7 @@ struct WavePlot::State {
     bool discrete;
     QwtPlot* widget;
     QwtPlotGrid* grid;
+    TrackOverlayItem* overlay = nullptr;
     QVector<QwtPlotMarker*> markers;
     std::array<QwtPlotMarker*, 3> measurement_markers{};
     QVector<Curve> curves;
@@ -464,6 +555,7 @@ struct WavePlot::State {
   QTableWidget* readouts;
   AppearanceTheme appearance;
   QVector<WavePlotChannel> channels;
+  QVector<WavePlotTrackOverlay> track_overlays;
   QVector<Plot> plots;
   QMap<std::pair<QString, bool>, std::pair<double, double>> manual_y_ranges;
   QVector<std::optional<double>> cursor_time{std::nullopt, std::nullopt};
@@ -487,6 +579,7 @@ struct WavePlot::State {
   bool manual_time_range = false;
   bool showing_live = false;
   bool compact = false;
+  bool show_legend = true;
   bool live_running = false;
   Qt::MouseButton drag_button = Qt::NoButton;
   qsizetype drag_cursor = A;
@@ -594,6 +687,8 @@ void WavePlot::State::applyPlotMetrics(const Plot& plot) const {
       title.setText(show_time_axis
                         ? (milliseconds ? u"时间 (ms)"_s : u"时间 (s)"_s)
                         : QString{});
+    } else if (compact && !show_legend) {
+      title.setText(QString{});
     }
     title.setFont(font);
     axis_widget->setTitle(title);
@@ -629,9 +724,12 @@ void WavePlot::State::applyUiMetrics() {
   const auto pixels = [this](int logical) {
     return qRound(logical * ui_scale);
   };
-  owner->layout()->setContentsMargins(pixels(14), pixels(10), pixels(14),
-                                      pixels(10));
-  owner->layout()->setSpacing(pixels(8));
+  const bool tight_scope = compact && !show_legend;
+  owner->layout()->setContentsMargins(tight_scope ? pixels(8) : pixels(14),
+                                      tight_scope ? pixels(2) : pixels(10),
+                                      tight_scope ? pixels(8) : pixels(14),
+                                      tight_scope ? pixels(4) : pixels(10));
+  owner->layout()->setSpacing(tight_scope ? pixels(4) : pixels(8));
   plot_layout->setContentsMargins(0, 0, 0, 0);
   plot_layout->setSpacing(plot_spacing < 0 ? plot_spacing
                                            : pixels(plot_spacing));
@@ -807,6 +905,33 @@ void WavePlot::setCompact(bool compact) {
   updateGeometry();
 }
 
+void WavePlot::setShowLegend(bool show) {
+  if (state_->show_legend == show) {
+    return;
+  }
+  state_->show_legend = show;
+  if (state_->plots.empty()) {
+    state_->applyUiMetrics();
+    return;
+  }
+  state_->rebuild(this);
+  state_->setTimeRange(state_->view_min, state_->view_max);
+}
+
+void WavePlot::setTrackOverlays(const QVector<WavePlotTrackOverlay>& overlays) {
+  state_->track_overlays = overlays;
+  for (qsizetype i = 0; i < state_->plots.size(); ++i) {
+    const auto& plot = state_->plots[i];
+    if (!plot.overlay) {
+      continue;
+    }
+    plot.overlay->setOverlay(i < overlays.size() ? overlays[i]
+                                                 : WavePlotTrackOverlay{});
+    state_->applyPlotAppearance(plot);
+    plot.widget->replot();
+  }
+}
+
 void WavePlot::setUiScale(qreal scale) {
   Q_ASSERT(std::isfinite(scale) && scale > 0.0);
   state_->ui_scale = scale;
@@ -953,6 +1078,18 @@ void WavePlot::State::applyPlotAppearance(const Plot& plot) const {
     label.setColor(annotation_color);
     curve.item->setTitle(label);
   }
+  if (plot.overlay) {
+    const int color_index =
+        plot.overlay->overlay().colorIndex >= 0
+            ? plot.overlay->overlay().colorIndex
+            : (!plot.curves.empty()
+                   ? static_cast<int>(plot.curves.front().color_index)
+                   : 0);
+    const QColor title_color =
+        appearance.semanticInk(wavePlotChannelColor(color_index), canvas, 3.0);
+    plot.overlay->setStyle(title_color, appearance.panelMuted(kAnnotationColor),
+                           canvas, owner->font(), ui_scale);
+  }
 }
 
 void WavePlot::State::rebuild(WavePlot* owner) {
@@ -993,8 +1130,14 @@ void WavePlot::State::rebuild(WavePlot* owner) {
         widget->setAxisMaxMajor(QwtPlot::yLeft, 2);
       }
       // 离散量没有物理单位，纵轴改称“离散状态”，否则单位为空时轴标题会留白。
-      widget->setAxisTitle(QwtPlot::yLeft, PlotLabel(channel.discrete ? u"离散状态"_s : channel.unit,
-                                                   annotationFont, annotation_color));
+      // 紧凑模式下若由外部显示合并图例与轨内标签，则省去 yLeft
+      // 竖排标题以留出绘图区。
+      if (!(compact && !show_legend)) {
+        widget->setAxisTitle(
+            QwtPlot::yLeft,
+            PlotLabel(channel.discrete ? u"离散状态"_s : channel.unit,
+                      annotationFont, annotation_color));
+      }
       SetValueScaleDraw(*widget, y_decimals, ui_scale);
       const auto manual_range = manual_y_ranges.constFind({channel.unit, channel.discrete});
       if (manual_range != manual_y_ranges.constEnd()) {
@@ -1005,11 +1148,19 @@ void WavePlot::State::rebuild(WavePlot* owner) {
       canvas->installEventFilter(owner);
       widget->axisWidget(QwtPlot::yLeft)->installEventFilter(owner);
       widget->axisWidget(QwtPlot::xBottom)->installEventFilter(owner);
-      widget->insertLegend(new QwtLegend, QwtPlot::TopLegend);
+      if (show_legend) {
+        widget->insertLegend(new QwtLegend, QwtPlot::TopLegend);
+      }
       auto* grid = new QwtPlotGrid;
       grid->attach(widget);
+      auto* overlay = new TrackOverlayItem;
+      const qsizetype plot_index = plots.size();
+      if (plot_index < track_overlays.size()) {
+        overlay->setOverlay(track_overlays[plot_index]);
+      }
+      overlay->attach(widget);
 
-      Plot plot{channel.unit, channel.discrete, widget, grid};
+      Plot plot{channel.unit, channel.discrete, widget, grid, overlay};
       for (qsizetype i = 0; i < static_cast<qsizetype>(plot.measurement_markers.size()); ++i) {
         auto* marker = new QwtPlotMarker;
         marker->setItemAttribute(QwtPlotItem::AutoScale, false);

@@ -78,6 +78,22 @@ int main(int argc, char** argv) {
     Find<QPushButton>(panel, "dailyWave")->click();
     Require(waves == 1 && !prepare->isEnabled() && !execute->isEnabled(),
             "offline browsing");
+    Require(Find<QLabel>(panel, "dailyStageTitle")->text() == u"等待连接设备",
+            "disconnected stage must prompt connecting device");
+    for (const auto* lbl : panel.findChildren<QLabel*>()) {
+      Require(lbl->text() != u"台架要求" && lbl->text() != u"接线" &&
+                  lbl->text() != u"夹具",
+              "removed bench setup requirement chrome must not appear");
+    }
+    auto* boardSide = Find<QPushButton>(panel, "dailyBoardSide");
+    Require(boardSide->text() == u"正面" && !boardSide->isChecked(),
+            "PCB view must default to front side");
+    boardSide->click();
+    Require(boardSide->text() == u"反面" && boardSide->isChecked(),
+            "clicking PCB side toggle must switch to back side");
+    boardSide->click();
+    Require(boardSide->text() == u"正面" && !boardSide->isChecked(),
+            "clicking PCB side toggle again must switch back to front side");
     auto* display = Find<QLabel>(panel, "dailyTargetValue");
     panel.setState(nullptr, true, true, false, false, {}, {});
     int sessionRequests = 0;

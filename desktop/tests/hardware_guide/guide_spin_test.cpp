@@ -2,6 +2,7 @@
  *  @brief 电机试转面板安全性与控制器状态机、串口协议顺序及停机调参单元测试。
  */
 
+#include <qwt_legend.h>
 #include <qwt_plot.h>
 #include <qwt_plot_curve.h>
 #include <qwt_scale_div.h>
@@ -313,7 +314,7 @@ void TestOuterZeroReadbackAndReadiness() {
 
 void TestParameterReadbackPreservesDraft() {
   GuideSpinPanel panel;
-  panel.setConnectionState(true, true, false, false, u"模拟 · 已标定"_s);
+  panel.setConnectionState(true, true, false, false, u"模拟"_s);
   panel.findChild<QPushButton*>(u"spinModeOuter"_s)->click();
   auto parameters = panel.currentTarget().parameters;
   panel.applyLoadedParameters(parameters);
@@ -352,14 +353,14 @@ void TestParameterReadbackPreservesDraft() {
       "confirmed draft writes must clear the pending changes against the "
       "loaded baseline");
   kp->setValue(0.35);
-  panel.setConnectionState(false, true, false, false, u"模拟 · 已标定"_s);
-  panel.setConnectionState(true, true, false, false, u"模拟 · 已标定"_s);
+  panel.setConnectionState(false, true, false, false, u"模拟"_s);
+  panel.setConnectionState(true, true, false, false, u"模拟"_s);
   parameters = panel.currentTarget().parameters;
   parameters.insert(u"position_kp"_s, 0.20);
   panel.applyLoadedParameters(parameters);
   Require(kp->value() == 0.35,
           "reconnecting the same source must preserve its unwritten draft");
-  panel.setConnectionState(true, true, false, false, u"模拟 · 待标定"_s);
+  panel.setConnectionState(true, true, false, false, u"串口 COM3"_s);
   parameters.insert(u"position_kp"_s, 0.45);
   panel.applyLoadedParameters(parameters);
   Require(kp->value() == 0.45 &&
@@ -374,7 +375,7 @@ void TestPanelSafetyAndWavePlot() {
   GuideSpinPanel panel;
   panel.resize(1100, 760);
   panel.show();
-  panel.setConnectionState(true, true, false, false, u"模拟 · 已标定"_s);
+  panel.setConnectionState(true, true, false, false, u"模拟"_s);
   QApplication::processEvents();
 
   // 确认不存在任何运行期热调/即时生效控件。
@@ -433,7 +434,7 @@ void TestPanelSafetyAndWavePlot() {
   modeCur->click();
   Require(paramsBadge->text() == u"RAM 已读回"_s,
           "returning to a read mode must preserve its baseline");
-  panel.setConnectionState(true, true, false, false, u"模拟 · 待标定"_s);
+  panel.setConnectionState(true, true, false, false, u"串口 COM3"_s);
   Require(paramsBadge->text() == u"未读回"_s && resetBtn->isEnabled(),
           "a data source change must invalidate readback without gating "
           "simulation");
@@ -557,8 +558,8 @@ void TestPanelSafetyAndWavePlot() {
     for (const auto& ax : axes) {
       if (ax.label.contains(u"(A)"_s) && ax.maximum >= 1.35 && ax.maximum < 2.0)
         hasAmp = true;
-      if (ax.label.contains(u"(圈/s)"_s) && ax.maximum >= 12.0) hasRps = true;
-      if (ax.label.contains(u"(圈)"_s) && ax.maximum >= 3.0) hasTurn = true;
+      if (ax.label.contains(u"(rev/s)"_s) && ax.maximum >= 12.0) hasRps = true;
+      if (ax.label.contains(u"(rev)"_s) && ax.maximum >= 3.0) hasTurn = true;
     }
     return hasAmp && hasRps && hasTurn;
   };
@@ -594,6 +595,13 @@ void TestPanelSafetyAndWavePlot() {
   }
   Require(plotCount == 3 && dashedReferences >= 2,
           "all three tracks and reference roles must remain visible");
+  Require(wavePlot->findChildren<QwtLegend*>().isEmpty(),
+          "compact spin scope must use the merged header legend without "
+          "per-track QwtLegend rows");
+  auto* legendBox = panel.findChild<QWidget*>(u"spinScopeLegend"_s);
+  Require(legendBox &&
+              legendBox->findChildren<QLabel*>(u"spinLegendText"_s).size() == 4,
+          "merged scope header legend must show all 4 series roles");
   const auto verifySharedTimeAxis = [&](bool compact, qreal scale) {
     QApplication::processEvents();
     double firstLeft = 0.0;
@@ -665,6 +673,40 @@ void TestPanelSafetyAndWavePlot() {
       {}, {{u"state"_s, u"idle"_s}, {u"pwm"_s, 0}, {u"armed"_s, 0}}, {});
   Require(resetBtn->isEnabled(),
           "verified bridge-off idle must allow RAM editing");
+
+  // 验证外环位移不带离散预设按钮、约束区为
+  // 2x2，且参数输入框使用自然小数无步进箭头。
+  panel.setConnectionState(true, true, false, false, u"模拟"_s);
+  modeOuter->click();
+  QApplication::processEvents();
+  auto* outerPosBtn = panel.findChild<QPushButton*>(u"spinOuterPosBtn"_s);
+  Require(outerPosBtn != nullptr, "outer position button must exist");
+  outerPosBtn->click();
+  QApplication::processEvents();
+  for (auto* b : panel.findChildren<QAbstractButton*>()) {
+    if (b->isVisibleTo(&panel) && b->property("spinPreset").toBool()) {
+      Require(!b->text().contains(u"圈"_s) && !b->text().contains(u"rev"_s),
+              "outer displacement must not show discrete preset buttons");
+    }
+  }
+  auto* kpSpin = panel.findChild<QDoubleSpinBox*>(u"spinParam-position_kp"_s);
+  Require(kpSpin && kpSpin->buttonSymbols() == QAbstractSpinBox::NoButtons &&
+              kpSpin->textFromValue(0.8) == u"0.8"_s &&
+              kpSpin->textFromValue(0.0) == u"0"_s &&
+              kpSpin->textFromValue(20.0) == u"20"_s,
+          "spin param inputs must render full-box natural precision without "
+          "step buttons");
+  Require(panel.findChild<QFrame*>(u"spinCellCtrl"_s) != nullptr,
+          "spin param inputs must sit inside full-bordered spinCellCtrl");
+  for (auto* g : panel.findChildren<QWidget*>(u"spinParamGroup"_s)) {
+    if (g->property("group") == u"limits"_s) {
+      auto cells = g->findChildren<QWidget*>(u"spinParamCell"_s);
+      Require(cells.size() == 4 && cells[0]->y() == cells[1]->y() &&
+                  cells[2]->y() == cells[3]->y() &&
+                  cells[2]->y() > cells[0]->y(),
+              "outer limits parameter group must wrap into a 2x2 grid");
+    }
+  }
 }
 
 void TestStyledPanelLayout() {

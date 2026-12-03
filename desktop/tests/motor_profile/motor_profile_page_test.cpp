@@ -1,8 +1,9 @@
-/** @file motor_profile_dialog_test.cpp
- *  @brief 通过真实控件验证本地电机资料编辑、持久化、布局及未保存草稿处理。
+/** @file motor_profile_page_test.cpp
+ *  @brief
+ * 通过真实控件验证嵌入式电机档案页的资料编辑、持久化、响应式布局与离开确认。
  */
 
-#include "motor_profile/motor_profile_dialog.hpp"
+#include "motor_profile/motor_profile_page.hpp"
 
 #include <QAbstractButton>
 #include <QApplication>
@@ -39,8 +40,8 @@
 
 using namespace Qt::StringLiterals;
 using motor_profile::MotorProfile;
-using motor_profile::MotorProfileDialog;
 using motor_profile::MotorProfileLibrary;
+using motor_profile::MotorProfilePage;
 
 namespace {
 void Require(bool condition, const char* message) {
@@ -73,17 +74,16 @@ void Settle() {
   }
 }
 
-void Show(MotorProfileDialog& dialog) {
-  Require(dialog.objectName() == u"motorProfileDialog"_s,
-          "dialog must expose its stable object name");
-  Require(!dialog.testAttribute(Qt::WA_DeleteOnClose),
-          "a caller-owned dialog must survive close");
-  dialog.setAttribute(Qt::WA_DontShowOnScreen);
-  dialog.resize(900, 650);
-  dialog.show();
+void Show(MotorProfilePage& page) {
+  Require(page.objectName() == u"motorProfilePage"_s,
+          "page must expose its stable object name");
+  Require(page.findChild<QAbstractButton*>(u"motorProfileClose"_s) == nullptr,
+          "embedded motor profile page must not show a dialog Close button");
+  page.setAttribute(Qt::WA_DontShowOnScreen);
+  page.resize(1120, 720);
+  page.show();
   Settle();
-  Require(dialog.isVisible() && !dialog.isModal(),
-          "the library editor must open as a nonmodal window");
+  Require(page.isVisible(), "the motor profile page must open cleanly");
 }
 
 void Click(QWidget& owner, const QString& name) {
@@ -94,15 +94,15 @@ void Click(QWidget& owner, const QString& name) {
 }
 
 template <typename Action>
-void Answer(MotorProfileDialog& dialog, const QString& name,
+void Answer(MotorProfilePage& page, const QString& name,
             QMessageBox::StandardButton answer, Action&& action) {
   bool answered = false;
   QTimer responder;
-  QObject::connect(&responder, &QTimer::timeout, &dialog, [&] {
-    for (auto* box : dialog.findChildren<QMessageBox*>(name)) {
+  QObject::connect(&responder, &QTimer::timeout, &page, [&] {
+    for (auto* box : page.findChildren<QMessageBox*>(name)) {
       if (!box->isVisible()) continue;
       Require(box->windowModality() == Qt::WindowModal,
-              "confirmation must only block its editor window");
+              "confirmation must stay scoped to its host window");
       auto* button = box->button(answer);
       Require(button != nullptr,
               "confirmation must offer the requested choice");
@@ -148,8 +148,8 @@ MotorProfile ProfileNamed(const QString& path, const QString& name) {
   return *found;
 }
 
-void Select(MotorProfileDialog& dialog, const QString& name) {
-  auto* list = Child<QListWidget>(dialog, u"motorProfileList"_s);
+void Select(MotorProfilePage& page, const QString& name) {
+  auto* list = Child<QListWidget>(page, u"motorProfileList"_s);
   for (int row = 0; row < list->count(); ++row) {
     if (!list->item(row)->text().contains(name)) continue;
     list->setCurrentRow(row);
@@ -173,13 +173,13 @@ QString Cell(const QTableWidget& table, int row, int column) {
   return table.item(row, column)->text();
 }
 
-void CaptureProfileLayouts(MotorProfileDialog& dialog, const QString& path) {
-  auto* scroll = Child<QScrollArea>(dialog, u"motorProfileEditorScroll"_s);
-  auto* table = Child<QTableWidget>(dialog, u"motorProfileFields"_s);
+void CaptureProfileLayouts(MotorProfilePage& page, const QString& path) {
+  auto* scroll = Child<QScrollArea>(page, u"motorProfileEditorScroll"_s);
+  auto* table = Child<QTableWidget>(page, u"motorProfileFields"_s);
   Require(QDir().mkpath(QFileInfo(path).absolutePath()),
           "cannot create the requested screenshot directory");
   const auto capture = [&](QSize size, const QString& output) {
-    dialog.resize(size);
+    page.resize(size);
     Settle();
     scroll->verticalScrollBar()->setValue(
         size.width() >= 760 ? 0 : scroll->verticalScrollBar()->maximum());
@@ -195,19 +195,19 @@ void CaptureProfileLayouts(MotorProfileDialog& dialog, const QString& path) {
     const QRect first_area(
         table->viewport()->mapTo(scroll->viewport(), first.topLeft()),
         first.size());
-    Require(dialog.size() == size &&
+    Require(page.size() == size &&
                 scroll->viewport()->rect().intersects(header_area) &&
                 scroll->viewport()->rect().intersects(first_area),
             "profile screenshots must show the table header and first handbook "
             "field");
-    Require(dialog.grab().save(output, "PNG"),
+    Require(page.grab().save(output, "PNG"),
             "cannot save the requested profile editor screenshot");
   };
-  capture(QSize(1120, 760), path);
+  capture(QSize(1120, 720), path);
   const QFileInfo target(path);
   capture(QSize(600, 500),
           target.dir().filePath(target.completeBaseName() + u"-narrow.png"_s));
-  dialog.resize(900, 650);
+  page.resize(1120, 720);
   scroll->verticalScrollBar()->setValue(0);
   Settle();
 }
@@ -220,10 +220,10 @@ void TestCrudAndLayout(const QString& path, const QString& screenshot) {
       u"厂家手册原文，不进行数值换算；不同工况允许同名参数。"_s.repeated(10);
   QString saved_id;
   {
-    MotorProfileDialog dialog(path, theme);
-    Show(dialog);
-    auto* list = Child<QListWidget>(dialog, u"motorProfileList"_s);
-    auto* table = Child<QTableWidget>(dialog, u"motorProfileFields"_s);
+    MotorProfilePage page(path, theme);
+    Show(page);
+    auto* list = Child<QListWidget>(page, u"motorProfileList"_s);
+    auto* table = Child<QTableWidget>(page, u"motorProfileFields"_s);
     Require(list->count() == 1,
             "a missing library must seed exactly one example");
     list->setCurrentRow(0);
@@ -233,29 +233,28 @@ void TestCrudAndLayout(const QString& path, const QString& screenshot) {
     Require(Profiles(path).size() == 1 &&
                 Profiles(path).first().fields.size() == 37,
             "the explicitly seeded example must persist in the chosen file");
-    if (!screenshot.isEmpty()) CaptureProfileLayouts(dialog, screenshot);
-    for (const auto& action : {u"motorProfileImport"_s, u"motorProfileExport"_s,
-                               u"motorProfileClose"_s})
-      Child<QAbstractButton>(dialog, action);
+    if (!screenshot.isEmpty()) CaptureProfileLayouts(page, screenshot);
+    for (const auto& action :
+         {u"motorProfileImport"_s, u"motorProfileExport"_s})
+      Child<QAbstractButton>(page, action);
 
-    Click(dialog, u"motorProfileNew"_s);
-    Require(
-        table->rowCount() == 0 &&
-            Child<QLineEdit>(dialog, u"motorProfileName"_s)->text().isEmpty(),
-        "a new profile must not inherit the example's name or fields");
-    Child<QLineEdit>(dialog, u"motorProfileName"_s)->setText(original_name);
-    Child<QLineEdit>(dialog, u"motorProfileManufacturer"_s)
+    Click(page, u"motorProfileNew"_s);
+    Require(table->rowCount() == 0 &&
+                Child<QLineEdit>(page, u"motorProfileName"_s)->text().isEmpty(),
+            "a new profile must not inherit the example's name or fields");
+    Child<QLineEdit>(page, u"motorProfileName"_s)->setText(original_name);
+    Child<QLineEdit>(page, u"motorProfileManufacturer"_s)
         ->setText(u"测试制造方"_s);
-    Child<QLineEdit>(dialog, u"motorProfileModel"_s)->setText(u"2804"_s);
-    Child<QLineEdit>(dialog, u"motorProfileRevision"_s)->setText(u"A0 原文"_s);
-    Child<QLineEdit>(dialog, u"motorProfileSourceTitle"_s)
+    Child<QLineEdit>(page, u"motorProfileModel"_s)->setText(u"2804"_s);
+    Child<QLineEdit>(page, u"motorProfileRevision"_s)->setText(u"A0 原文"_s);
+    Child<QLineEdit>(page, u"motorProfileSourceTitle"_s)
         ->setText(u"规格书.pdf"_s);
-    Child<QLineEdit>(dialog, u"motorProfileSourcePath"_s)
+    Child<QLineEdit>(page, u"motorProfileSourcePath"_s)
         ->setText(u"C:/手册原件/规格书.pdf"_s);
-    Child<QPlainTextEdit>(dialog, u"motorProfileNotes"_s)
+    Child<QPlainTextEdit>(page, u"motorProfileNotes"_s)
         ->setPlainText(u"仅为本机手册资料，保留原始文字。"_s);
-    Click(dialog, u"motorProfileAddRow"_s);
-    Click(dialog, u"motorProfileAddRow"_s);
+    Click(page, u"motorProfileAddRow"_s);
+    Click(page, u"motorProfileAddRow"_s);
     Require(table->rowCount() == 2, "AddRow must create editable rows");
     const QStringList first{u"电流"_s, u"0.50–2.00"_s, u"A"_s, long_notes,
                             u"P2"_s};
@@ -265,7 +264,7 @@ void TestCrudAndLayout(const QString& path, const QString& screenshot) {
       SetCell(*table, 0, column, first[column]);
       SetCell(*table, 1, column, second[column]);
     }
-    Click(dialog, u"motorProfileAddRow"_s);
+    Click(page, u"motorProfileAddRow"_s);
     auto* row_widget = table->cellWidget(2, 5);
     Require(row_widget != nullptr,
             "each field row must expose its delete action");
@@ -279,7 +278,7 @@ void TestCrudAndLayout(const QString& path, const QString& screenshot) {
     remove_row->click();
     Settle();
     Require(table->rowCount() == 2, "row delete must remove only that row");
-    Click(dialog, u"motorProfileSave"_s);
+    Click(page, u"motorProfileSave"_s);
     const auto saved = ProfileNamed(path, original_name);
     saved_id = saved.id;
     Require(Profiles(path).size() == 2 && saved.fields.size() == 2 &&
@@ -295,18 +294,17 @@ void TestCrudAndLayout(const QString& path, const QString& screenshot) {
                 saved.fields[1].page == u"P3"_s,
             "control save must preserve metadata, duplicate names and original "
             "range strings");
-    Child<QLineEdit>(dialog, u"motorProfileName"_s)->setText(updated_name);
-    Click(dialog, u"motorProfileSave"_s);
+    Child<QLineEdit>(page, u"motorProfileName"_s)->setText(updated_name);
+    Click(page, u"motorProfileSave"_s);
     Require(Profiles(path).size() == 2 &&
                 ProfileNamed(path, updated_name).id == saved_id,
             "editing a saved profile must update its stable id without "
             "creating a copy");
-    Click(dialog, u"motorProfileClose"_s);
-    Require(!dialog.isVisible(),
-            "a clean editor must close without confirmation");
+    Require(page.confirmLeave(),
+            "a clean page must allow leaving without confirmation");
   }
 
-  MotorProfileDialog reopened(path, theme);
+  MotorProfilePage reopened(path, theme);
   Show(reopened);
   Require(Child<QListWidget>(reopened, u"motorProfileList"_s)->count() == 2,
           "an existing library must not seed another example on reopen");
@@ -336,7 +334,7 @@ void TestCrudAndLayout(const QString& path, const QString& screenshot) {
       QFontInfo(table->font()).pixelSize() == 16 &&
           QFontInfo(Child<QLineEdit>(reopened, u"motorProfileName"_s)->font())
                   .pixelSize() == 16,
-      "the profile editor must retain readable 16-pixel control fonts");
+      "the profile page must retain readable 16-pixel control fonts");
   Require(table->wordWrap() &&
               table->rowHeight(0) > table->fontMetrics().height() * 2,
           "long handbook notes must wrap into a taller table row");
@@ -353,50 +351,50 @@ void TestCrudAndLayout(const QString& path, const QString& screenshot) {
 }
 
 void TestUnsavedChoices(const QString& path) {
-  MotorProfileDialog dialog(path, AppearanceTheme{});
-  Show(dialog);
-  Click(dialog, u"motorProfileNew"_s);
-  auto* name = Child<QLineEdit>(dialog, u"motorProfileName"_s);
+  MotorProfilePage page(path, AppearanceTheme{});
+  Show(page);
+  Click(page, u"motorProfileNew"_s);
+  auto* name = Child<QLineEdit>(page, u"motorProfileName"_s);
   name->setText(u"由未保存确认写入的草稿"_s);
-  Answer(dialog, u"motorProfileUnsaved"_s, QMessageBox::Cancel,
-         [&] { Click(dialog, u"motorProfileNew"_s); });
+  Answer(page, u"motorProfileUnsaved"_s, QMessageBox::Cancel,
+         [&] { Click(page, u"motorProfileNew"_s); });
   Require(name->text() == u"由未保存确认写入的草稿"_s,
           "Cancel must preserve the current draft when New is requested");
-  Answer(dialog, u"motorProfileUnsaved"_s, QMessageBox::Save,
-         [&] { Click(dialog, u"motorProfileNew"_s); });
+  Answer(page, u"motorProfileUnsaved"_s, QMessageBox::Save,
+         [&] { Click(page, u"motorProfileNew"_s); });
   Require(name->text().isEmpty() && Profiles(path).size() == 2 &&
               ProfileNamed(path, u"由未保存确认写入的草稿"_s).fields.isEmpty(),
           "Save before New must persist a name-only profile before clearing "
           "the editor");
   name->setText(u"应丢弃的新建草稿"_s);
-  Answer(dialog, u"motorProfileUnsaved"_s, QMessageBox::Discard,
-         [&] { Click(dialog, u"motorProfileNew"_s); });
+  Answer(page, u"motorProfileUnsaved"_s, QMessageBox::Discard,
+         [&] { Click(page, u"motorProfileNew"_s); });
   Require(name->text().isEmpty() && Profiles(path).size() == 2,
           "Discard before New must clear the draft without creating a profile");
-  const QString draft = u"取消关闭后仍保留的草稿"_s;
+  const QString draft = u"取消离开后仍保留的草稿"_s;
   name->setText(draft);
-  bool closed = true;
-  Answer(dialog, u"motorProfileUnsaved"_s, QMessageBox::Cancel,
-         [&] { closed = dialog.close(); });
-  Require(!closed && dialog.isVisible() && name->text() == draft,
-          "Cancel must reject close and preserve the visible unsaved draft");
-  Answer(dialog, u"motorProfileUnsaved"_s, QMessageBox::Discard,
-         [&] { dialog.close(); });
-  Require(!dialog.isVisible() && Profiles(path).size() == 2,
-          "Discard must close without persisting the unsaved draft");
+  bool left = true;
+  Answer(page, u"motorProfileUnsaved"_s, QMessageBox::Cancel,
+         [&] { left = page.confirmLeave(); });
+  Require(!left && name->text() == draft,
+          "Cancel must reject leaving and preserve the visible unsaved draft");
+  Answer(page, u"motorProfileUnsaved"_s, QMessageBox::Discard,
+         [&] { left = page.confirmLeave(); });
+  Require(left && Profiles(path).size() == 2,
+          "Discard must leave without persisting the unsaved draft");
 }
 
-void TestActiveCellEditorSurvivesCancelledClose(const QString& path) {
-  MotorProfileDialog dialog(path, AppearanceTheme{});
-  Show(dialog);
+void TestActiveCellEditorSurvivesCancelledLeave(const QString& path) {
+  MotorProfilePage page(path, AppearanceTheme{});
+  Show(page);
   const auto original = Profiles(path).first();
-  Select(dialog, original.name);
-  auto* table = Child<QTableWidget>(dialog, u"motorProfileFields"_s);
+  Select(page, original.name);
+  auto* table = Child<QTableWidget>(page, u"motorProfileFields"_s);
   auto* item = table->item(0, 1);
   Require(item != nullptr,
           "the saved profile must have an editable value cell");
   const auto previous = item->text();
-  dialog.activateWindow();
+  page.activateWindow();
   table->setCurrentItem(item);
   table->setFocus(Qt::OtherFocusReason);
   table->editItem(item);
@@ -416,74 +414,74 @@ void TestActiveCellEditorSurvivesCancelledClose(const QString& path) {
   Require(item->text() == previous,
           "the regression must start with delegate text not yet committed "
           "to the item");
-  bool closed = true;
-  Answer(dialog, u"motorProfileUnsaved"_s, QMessageBox::Cancel,
-         [&] { closed = dialog.close(); });
-  Require(
-      !closed && dialog.isVisible() &&
-          (Cell(*table, 0, 1) == edited ||
-           (editor && editor->toPlainText() == edited)),
-      "Cancel must reject close and retain the active cell editor's new text");
-  Click(dialog, u"motorProfileSave"_s);
+  bool left = true;
+  Answer(page, u"motorProfileUnsaved"_s, QMessageBox::Cancel,
+         [&] { left = page.confirmLeave(); });
+  Require(!left && (Cell(*table, 0, 1) == edited ||
+                    (editor && editor->toPlainText() == edited)),
+          "Cancel must reject leaving and retain the active cell editor's new "
+          "text");
+  Click(page, u"motorProfileSave"_s);
   const auto saved = ProfileNamed(path, original.name);
   Require(
       saved.id == original.id && saved.fields.first().value == edited,
-      "Save after cancelling close must persist the delegate's original text");
+      "Save after cancelling leave must persist the delegate's original text");
 }
 
-void TestCloseDuringFileDialog(const QString& path) {
-  MotorProfileDialog dialog(path, AppearanceTheme{});
-  Show(dialog);
+void TestLeaveDuringFileDialog(const QString& path) {
+  MotorProfilePage page(path, AppearanceTheme{});
+  Show(page);
   bool attempted = false;
   QTimer responder;
-  QObject::connect(&responder, &QTimer::timeout, &dialog, [&] {
-    auto* chooser = dialog.findChild<QFileDialog*>(u"motorProfileImportFile"_s);
+  QObject::connect(&responder, &QTimer::timeout, &page, [&] {
+    auto* chooser = page.findChild<QFileDialog*>(u"motorProfileImportFile"_s);
     if (!chooser || !chooser->isVisible()) return;
     responder.stop();
     attempted = true;
-    Require(!dialog.close() && dialog.isVisible() && chooser->isVisible(),
-            "a window-modal file chooser must prevent its owner from closing");
+    Require(page.hasModalOperation() && !page.confirmLeave() &&
+                chooser->isVisible(),
+            "a window-modal file chooser must prevent leaving its host");
     chooser->reject();
   });
   responder.start(1);
-  Click(dialog, u"motorProfileImport"_s);
-  Require(attempted && dialog.isVisible() && Profiles(path).size() == 1,
-          "cancelling the file chooser must preserve its owner and library");
-  Require(dialog.close(),
-          "the owner must close after its modal operation ends");
+  Click(page, u"motorProfileImport"_s);
+  Require(attempted && !page.hasModalOperation() && Profiles(path).size() == 1,
+          "cancelling the file chooser must preserve its page and library");
+  Require(page.confirmLeave(),
+          "the page must allow leaving after its modal operation ends");
 }
 
 void TestFailedSavePreservesDraft(const QString& path) {
-  MotorProfileDialog dialog(path, AppearanceTheme{});
-  Show(dialog);
-  auto* list = Child<QListWidget>(dialog, u"motorProfileList"_s);
+  MotorProfilePage page(path, AppearanceTheme{});
+  Show(page);
+  auto* list = Child<QListWidget>(page, u"motorProfileList"_s);
   Require(list->count() == 1,
           "failed-save fixture must contain the seed profile");
   list->setCurrentRow(0);
-  auto* name = Child<QLineEdit>(dialog, u"motorProfileName"_s);
-  auto* status = Child<QLabel>(dialog, u"motorProfileStatus"_s);
+  auto* name = Child<QLineEdit>(page, u"motorProfileName"_s);
+  auto* status = Child<QLabel>(page, u"motorProfileStatus"_s);
   const QString draft = u"保存失败也不能丢失的草稿"_s;
   name->setText(draft);
   const auto previous_status = status->text();
   const QByteArray broken("{broken");
   Write(path, broken);
-  Click(dialog, u"motorProfileSave"_s);
+  Click(page, u"motorProfileSave"_s);
   Require(name->text() == draft && !status->text().isEmpty() &&
-              status->text() != previous_status && Read(path) == broken,
+              status->text() != previous_status &&
+              status->property("statusError").toBool() && Read(path) == broken,
           "core failure must report an error and preserve both the draft and "
           "damaged file");
-  Answer(dialog, u"motorProfileUnsaved"_s, QMessageBox::Discard,
-         [&] { dialog.close(); });
+  Answer(page, u"motorProfileUnsaved"_s, QMessageBox::Discard,
+         [&] { Require(page.confirmLeave(), "discard leaves damaged state"); });
 }
 
 void TestExistingEmptyLibrary(const QString& path) {
   Write(path, QByteArray("{\"schema_version\":1,\"profiles\":[]}"));
-  MotorProfileDialog dialog(path, AppearanceTheme{});
-  Show(dialog);
+  MotorProfilePage page(path, AppearanceTheme{});
+  Show(page);
   Require(
-      Child<QListWidget>(dialog, u"motorProfileList"_s)->count() == 0 &&
-          Child<QTableWidget>(dialog, u"motorProfileFields"_s)->rowCount() ==
-              0 &&
+      Child<QListWidget>(page, u"motorProfileList"_s)->count() == 0 &&
+          Child<QTableWidget>(page, u"motorProfileFields"_s)->rowCount() == 0 &&
           Profiles(path).isEmpty(),
       "an existing empty library must remain empty instead of reseeding");
 }
@@ -493,6 +491,7 @@ int main(int argc, char** argv) {
   QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
   QApplication app(argc, argv);
   app.setStyle(u"Fusion"_s);
+  app.setStyleSheet(AppearanceTheme{}.styleSheet());
 #ifdef Q_OS_WIN
   for (const auto& file :
        {u"msyh.ttc"_s, u"msyhbd.ttc"_s, u"consola.ttf"_s, u"consolab.ttf"_s,
@@ -504,14 +503,14 @@ int main(int argc, char** argv) {
   if (argc == 3 && QString::fromLocal8Bit(argv[1]) == u"--screenshot"_s)
     screenshot = QString::fromLocal8Bit(argv[2]);
   else
-    Require(argc == 1, "usage: motor_profile_dialog_test [--screenshot path]");
+    Require(argc == 1, "usage: motor_profile_page_test [--screenshot path]");
   QTemporaryDir directory;
   Require(directory.isValid(), "temporary profile directory must be available");
   TestCrudAndLayout(directory.filePath(u"crud.json"_s), screenshot);
   TestUnsavedChoices(directory.filePath(u"unsaved.json"_s));
-  TestActiveCellEditorSurvivesCancelledClose(
+  TestActiveCellEditorSurvivesCancelledLeave(
       directory.filePath(u"active-editor.json"_s));
-  TestCloseDuringFileDialog(directory.filePath(u"modal-close.json"_s));
+  TestLeaveDuringFileDialog(directory.filePath(u"modal-close.json"_s));
   TestFailedSavePreservesDraft(directory.filePath(u"failed-save.json"_s));
   TestExistingEmptyLibrary(directory.filePath(u"empty.json"_s));
   return 0;

@@ -182,7 +182,8 @@ int main(int argc, char** argv) {
   QTemporaryDir temporary;
   QSettings settings(temporary.filePath(u"workbench.ini"_s),
                      QSettings::IniFormat);
-  Workbench window(Source::Calibrated, settings);
+  Workbench window(Source::Calibrated, settings,
+                   temporary.filePath(u"motor-profiles.json"_s));
   window.setAttribute(Qt::WA_DontShowOnScreen);
   window.resize(1280, 800);
   window.show();
@@ -200,11 +201,12 @@ int main(int argc, char** argv) {
   auto* sections = window.findChild<QButtonGroup*>(u"guideSections"_s);
   auto* guide = window.findChild<HardwareGuidePage*>(u"guidePage"_s);
   RequireLayout(sections && guide, "workbench guide must initialize");
-  auto* profiles = window.findChild<QPushButton*>(u"motorProfileButton"_s);
+  auto* page_nav = window.findChild<QTabBar*>(u"pageNav"_s);
   RequireLayout(
-      profiles && profiles->isVisible() &&
-          window.findChild<QTabBar*>(u"pageNav"_s)->count() == 3,
-      "handbook library must have a separate entry beside the three pages");
+      window.findChild<QPushButton*>(u"motorProfileButton"_s) == nullptr &&
+          page_nav && page_nav->count() == 4 &&
+          page_nav->tabText(2) == u"电机档案"_s,
+      "motor profiles must live in its top-level tab beside the three pages");
   sections->button(1)->click();
   auto* panel = guide->spinPanel();
   auto* serial_controls = window.findChild<QWidget*>(u"deviceSerialControls"_s);
@@ -218,9 +220,6 @@ int main(int argc, char** argv) {
       serial_controls->setVisible(with_serial_controls);
       window.resize(size);
       SettleLayout(window);
-      RequireLayout(window.rect().contains(profiles->mapTo(
-                        &window, profiles->rect().bottomRight())),
-                    "handbook entry must remain inside the resized window");
       auto* summary = window.findChild<QLabel*>(u"deviceStatusSummary"_s);
       RequireLayout(summary && !summary->wordWrap(),
                     "device strip must use the updated logical window width");
@@ -286,10 +285,15 @@ int main(int argc, char** argv) {
           const int required =
               text->fontMetrics().horizontalAdvance(text->displayText());
           if (available < required) {
-            std::fprintf(stderr,
-                         "clipped %s at %dx%d: available=%d required=%d\n",
-                         qPrintable(input->objectName()), size.width(),
-                         size.height(), available, required);
+            std::fprintf(
+                stderr,
+                "clipped %s at %dx%d: available=%d required=%d "
+                "spin=%dx%d text=%d,%d,%dx%d contents=%dx%d margins=%d,%d\n",
+                qPrintable(input->objectName()), size.width(), size.height(),
+                available, required, input->width(), input->height(), text->x(),
+                text->y(), text->width(), text->height(),
+                text->contentsRect().width(), text->contentsRect().height(),
+                margins.left(), margins.right());
             RequireLayout(
                 false,
                 "visible numeric values must fit without horizontal clipping");
@@ -323,5 +327,24 @@ int main(int argc, char** argv) {
             "cannot save diagnostic layout screenshot");
     }
   }
+  page_nav->setCurrentIndex(2);
+  window.resize(1280, 800);
+  SettleLayout(window);
+  auto* mp_page = window.findChild<QWidget*>(u"motorProfilePage"_s);
+  auto* mp_save = window.findChild<QPushButton*>(u"motorProfileSave"_s);
+  auto* mp_fields = window.findChild<QTableWidget*>(u"motorProfileFields"_s);
+  RequireLayout(mp_page && mp_page->isVisible() && mp_save && mp_fields &&
+                    window.rect().contains(mp_save->mapTo(
+                        &window, mp_save->rect().bottomRight())) &&
+                    window.rect().contains(
+                        mp_fields->mapTo(&window, mp_fields->rect().topLeft())),
+                "embedded motor profile page must fit inside the workbench");
+  if (argc > 1) {
+    RequireLayout(window.grab().save(QString::fromLocal8Bit(argv[1]) +
+                                     u"/qt-motors-1280x800.png"_s),
+                  "cannot save motor profile layout screenshot");
+  }
+  page_nav->setCurrentIndex(0);
+  SettleLayout(window);
   return 0;
 }

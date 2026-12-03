@@ -1,14 +1,13 @@
-/** @file motor_profile_dialog.cpp
- *  @brief 实现手册档案的本地编辑、导入导出和未保存草稿确认。
+/** @file motor_profile_page.cpp
+ *  @brief 实现嵌入主窗口的电机手册档案编辑、导入导出与离开前草稿确认。
  */
-#include "motor_profile_dialog.hpp"
+#include "motor_profile_page.hpp"
 
 #include <QAbstractButton>
 #include <QBoxLayout>
-#include <QCloseEvent>
+#include <QDialog>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QFont>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHeaderView>
@@ -20,9 +19,10 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QResizeEvent>
-#include <QScreen>
 #include <QScrollArea>
+#include <QShowEvent>
 #include <QSignalBlocker>
+#include <QStyle>
 #include <QStyledItemDelegate>
 #include <QTableWidget>
 #include <algorithm>
@@ -31,6 +31,7 @@
 
 #include "appearance/appearance.hpp"
 #include "motor_profile.hpp"
+#include "shell/proportional_ui.hpp"
 
 using namespace Qt::StringLiterals;
 
@@ -71,11 +72,12 @@ class OriginalFieldsTable final : public QTableWidget {
  public:
   using QTableWidget::QTableWidget;
   void fitColumns() {
-    const int width = std::max(680, viewport()->width()) - 44;
-    const std::array<int, 5> shares{20, 17, 13, 36, 14};
+    constexpr int kDeleteColWidth = 36;
+    const int width = std::max(460, viewport()->width()) - kDeleteColWidth - 4;
+    const std::array<int, 5> shares{18, 21, 11, 41, 9};
     for (int column = 0; column < 5; ++column)
       setColumnWidth(column, width * shares[column] / 100);
-    setColumnWidth(5, 44);
+    setColumnWidth(5, kDeleteColWidth);
     resizeRowsToContents();
   }
 
@@ -93,8 +95,8 @@ QLabel* Text(const QString& text, QWidget* parent = nullptr) {
 }
 }  // namespace
 
-struct MotorProfileDialog::Ui {
-  Ui(MotorProfileDialog* owner, QString path)
+struct MotorProfilePage::Ui {
+  Ui(MotorProfilePage* owner, QString path)
       : owner(owner), path(std::move(path)), library(this->path) {}
 
   QPushButton* button(const QString& text, const char* name, QBoxLayout* row) {
@@ -106,18 +108,27 @@ struct MotorProfileDialog::Ui {
   }
 
   void setup() {
-    auto* root = new QVBoxLayout(owner);
+    auto* outer = new QVBoxLayout(owner);
+    outer->setContentsMargins(16, 12, 16, 12);
+    outer->setSpacing(0);
+
+    auto* shell = new QFrame;
+    shell->setObjectName(u"motorProfileShell"_s);
+    auto* root = new QVBoxLayout(shell);
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
+
     auto* head = new QFrame;
     head->setObjectName(u"motorProfileHeader"_s);
     auto* header = new QVBoxLayout(head);
-    header->setContentsMargins(20, 14, 20, 14);
-    auto* title = Text(u"电机手册档案"_s);
+    header->setContentsMargins(18, 12, 18, 12);
+    header->setSpacing(4);
+    auto* title = Text(u"电机档案"_s);
     title->setObjectName(u"motorProfileTitle"_s);
     header->addWidget(title);
     auto* subtitle = Text(
-        u"只录手册已有的固有参数，保留名称、原值、单位与条件；不修改设备配置。"_s);
+        u"只录手册已有的固有参数，保留名称、原值、单位与条件；切换档案仅用于查看参考。"_s);
+    subtitle->setObjectName(u"motorProfileSubtitle"_s);
     subtitle->setWordWrap(true);
     header->addWidget(subtitle);
     root->addWidget(head);
@@ -126,11 +137,21 @@ struct MotorProfileDialog::Ui {
     body = new QBoxLayout(QBoxLayout::LeftToRight, workspace);
     body->setContentsMargins(0, 0, 0, 0);
     body->setSpacing(0);
+    auto* list_host = new QWidget;
+    list_host->setObjectName(u"motorProfileListHost"_s);
+    // 左侧档案栏随窗口宽度在侧栏和顶部栏之间切换，自管尺寸上限以避免
+    // ProportionalUi 固化窄态高度。
+    list_host->setProperty("ownsProportionalMetrics", true);
+    auto* list_host_layout = new QVBoxLayout(list_host);
+    list_host_layout->setContentsMargins(0, 0, 0, 0);
+    list_host_layout->setSpacing(0);
     list = new QListWidget;
     list->setObjectName(u"motorProfileList"_s);
     list->setAccessibleName(u"本机电机手册档案"_s);
     list->setWordWrap(true);
-    body->addWidget(list);
+    list_host_layout->addWidget(list);
+    body->addWidget(list_host);
+
     auto* scroll = new QScrollArea;
     scroll->setObjectName(u"motorProfileEditorScroll"_s);
     scroll->setWidgetResizable(true);
@@ -141,7 +162,8 @@ struct MotorProfileDialog::Ui {
     editor->setObjectName(u"motorProfileEditor"_s);
     auto* content = new QVBoxLayout(editor);
     content->setContentsMargins(18, 14, 18, 14);
-    content->setSpacing(12);
+    content->setSpacing(10);
+
     auto* tools = new QHBoxLayout;
     tools->setSpacing(8);
     auto* create = button(u"新建档案"_s, "motorProfileNew", tools);
@@ -150,13 +172,16 @@ struct MotorProfileDialog::Ui {
     delete_button = button(u"删除档案"_s, "motorProfileDelete", tools);
     tools->addStretch();
     content->addLayout(tools);
+
     metadata = new QGridLayout;
-    metadata->setHorizontalSpacing(14);
-    metadata->setVerticalSpacing(10);
-    const QStringList labels{
-        u"档案名（必填）"_s,         u"厂家（可空）"_s,
-        u"型号（可空）"_s,           u"手册版本（可空）"_s,
-        u"手册名称／来源（可空）"_s, u"本机手册路径（可空）"_s};
+    metadata->setHorizontalSpacing(12);
+    metadata->setVerticalSpacing(8);
+    const QStringList labels{u"档案名"_s,
+                             u"厂家（可空）"_s,
+                             u"型号（可空）"_s,
+                             u"手册版本（可空）"_s,
+                             u"手册名称 / 来源（可空）"_s,
+                             u"本机手册路径（可空）"_s};
     const std::array<const char*, 6> names{
         "motorProfileName",        "motorProfileManufacturer",
         "motorProfileModel",       "motorProfileRevision",
@@ -165,7 +190,9 @@ struct MotorProfileDialog::Ui {
       auto* cell = new QWidget;
       auto* column = new QVBoxLayout(cell);
       column->setContentsMargins(0, 0, 0, 0);
+      column->setSpacing(4);
       auto* label = Text(labels[index]);
+      label->setObjectName(u"motorProfileFieldLabel"_s);
       label->setWordWrap(true);
       edits[index] = new QLineEdit;
       edits[index]->setObjectName(QString::fromLatin1(names[index]));
@@ -177,35 +204,44 @@ struct MotorProfileDialog::Ui {
                        [this] { changed(); });
     }
     content->addLayout(metadata);
-    content->addWidget(Text(u"档案备注（可空）"_s));
+
+    auto* notes_label = Text(u"档案备注"_s);
+    notes_label->setObjectName(u"motorProfileFieldLabel"_s);
+    content->addWidget(notes_label);
     notes = new QPlainTextEdit;
     notes->setObjectName(u"motorProfileNotes"_s);
-    notes->setMaximumHeight(64);
-    notes->setMinimumHeight(44);
+    notes->setMinimumHeight(34);
+    notes->setMaximumHeight(52);
     content->addWidget(notes);
+
     table = new OriginalFieldsTable;
     table->setObjectName(u"motorProfileFields"_s);
     table->setColumnCount(6);
-    table->setHorizontalHeaderLabels({u"参数原名"_s, u"原始值\n范围／文本"_s,
-                                      u"原始单位"_s, u"条件／原文备注"_s,
+    table->setHorizontalHeaderLabels({u"参数原名"_s, u"原始值/范围/文本"_s,
+                                      u"原始单位"_s, u"条件/原文备注"_s,
                                       u"页码"_s, QString{}});
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+    table->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft |
+                                                   Qt::AlignVCenter);
     table->verticalHeader()->hide();
     table->setWordWrap(true);
-    // 长原文可能超过整个视口，允许滚动查看单行内尚未显示的部分。
+    // 长原文可能超过视口高度，按像素滚动以便完整核对每条手册条目。
     table->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     delegate = new OriginalTextDelegate(table);
     table->setItemDelegate(delegate);
-    table->setMinimumHeight(240);
+    table->setMinimumHeight(210);
     table->setSelectionBehavior(QAbstractItemView::SelectItems);
     content->addWidget(table, 1);
+
     empty = Text(u"手册给出什么就添加什么，没有的参数不占空行。"_s);
+    empty->setObjectName(u"muted"_s);
     empty->setWordWrap(true);
     content->addWidget(empty);
-    auto* add = new QPushButton(u"＋ 添加手册参数"_s);
+    auto* add = new QPushButton(u"+ 添加手册参数"_s);
     add->setObjectName(u"motorProfileAddRow"_s);
     add->setAutoDefault(false);
     content->addWidget(add, 0, Qt::AlignLeft);
+
     scroll->setWidget(editor);
     body->addWidget(scroll, 1);
     root->addWidget(workspace, 1);
@@ -213,16 +249,20 @@ struct MotorProfileDialog::Ui {
     auto* footer = new QFrame;
     footer->setObjectName(u"motorProfileFooter"_s);
     auto* bottom = new QHBoxLayout(footer);
-    bottom->setContentsMargins(20, 12, 20, 12);
+    bottom->setContentsMargins(18, 10, 18, 10);
+    bottom->setSpacing(10);
     status = Text({});
     status->setObjectName(u"motorProfileStatus"_s);
+    status->setProperty("statusError", false);
     status->setWordWrap(true);
     status->setMinimumWidth(0);
     bottom->addWidget(status, 1);
-    auto* close = button(u"关闭"_s, "motorProfileClose", bottom);
     auto* save = button(u"保存档案"_s, "motorProfileSave", bottom);
+    save->setProperty("guidePrimary", true);
     root->addWidget(footer);
-    QObject::connect(close, &QPushButton::clicked, owner, &QWidget::close);
+
+    outer->addWidget(shell, 1);
+
     QObject::connect(save, &QPushButton::clicked, owner,
                      [this] { saveDraft(); });
     QObject::connect(create, &QPushButton::clicked, owner, [this] {
@@ -262,10 +302,9 @@ struct MotorProfileDialog::Ui {
   void message(const QString& text, bool error = false) {
     status_error = error;
     status->setText(text);
-    status->setStyleSheet(
-        u"color: %1;"_s.arg((error ? appearance.statusDangerInk()
-                                   : appearance.panelMuted(QColor("#66645c")))
-                                .name()));
+    status->setProperty("statusError", error);
+    status->style()->unpolish(status);
+    status->style()->polish(status);
   }
 
   void changed() {
@@ -331,9 +370,9 @@ struct MotorProfileDialog::Ui {
     remove->setAutoDefault(false);
     table->setCellWidget(row, 5, remove);
     QObject::connect(remove, &QPushButton::clicked, owner, [this, remove] {
-      for (int row = 0; row < table->rowCount(); ++row) {
-        if (table->cellWidget(row, 5) != remove) continue;
-        table->removeRow(row);
+      for (int r = 0; r < table->rowCount(); ++r) {
+        if (table->cellWidget(r, 5) != remove) continue;
+        table->removeRow(r);
         empty->setVisible(table->rowCount() == 0);
         changed();
         break;
@@ -507,12 +546,15 @@ struct MotorProfileDialog::Ui {
   }
 
   void resize() {
-    const bool narrow = owner->width() < 760;
+    const qreal scale = ProportionalUi::factorFor(owner);
+    const int effective_width =
+        owner->width() > 0 ? owner->width() : qRound(1120 * scale);
+    const bool narrow = (effective_width / scale) < 760.0;
     body->setDirection(narrow ? QBoxLayout::TopToBottom
                               : QBoxLayout::LeftToRight);
-    list->setMinimumWidth(narrow ? 0 : 180);
-    list->setMaximumWidth(narrow ? QWIDGETSIZE_MAX : 240);
-    list->setMaximumHeight(narrow ? 120 : QWIDGETSIZE_MAX);
+    list->setMinimumWidth(narrow ? 0 : qRound(200 * scale));
+    list->setMaximumWidth(narrow ? QWIDGETSIZE_MAX : qRound(236 * scale));
+    list->setMaximumHeight(narrow ? qRound(120 * scale) : QWIDGETSIZE_MAX);
     const int columns = narrow ? 2 : 3;
     if (columns != metadata_columns) {
       while (auto* item = metadata->takeAt(0)) delete item;
@@ -523,7 +565,7 @@ struct MotorProfileDialog::Ui {
     table->fitColumns();
   }
 
-  MotorProfileDialog* owner;
+  MotorProfilePage* owner;
   QString path;
   MotorProfileLibrary library;
   AppearanceTheme appearance;
@@ -544,20 +586,13 @@ struct MotorProfileDialog::Ui {
   QPushButton* export_button = nullptr;
 };
 
-MotorProfileDialog::MotorProfileDialog(QString storage_file,
-                                       const AppearanceTheme& appearance,
-                                       QWidget* parent)
-    : QDialog(parent),
+MotorProfilePage::MotorProfilePage(QString storage_file,
+                                   const AppearanceTheme& appearance,
+                                   QWidget* parent)
+    : QWidget(parent),
       ui_(std::make_unique<Ui>(this, std::move(storage_file))) {
-  setObjectName(u"motorProfileDialog"_s);
-  setWindowTitle(u"电机手册档案"_s);
-  setWindowModality(Qt::NonModal);
-  QFont text = font();
-  text.setFamilies({u"Microsoft YaHei UI"_s, u"Microsoft YaHei"_s,
-                    u"Noto Sans CJK SC"_s, u"sans-serif"_s});
-  text.setPixelSize(16);
-  setFont(text);
-  setMinimumSize(480, 360);
+  setObjectName(u"motorProfilePage"_s);
+  setAttribute(Qt::WA_StyledBackground);
   ui_->setup();
   setAppearance(appearance);
   const bool missing = !QFileInfo::exists(ui_->path);
@@ -577,71 +612,40 @@ MotorProfileDialog::MotorProfileDialog(QString storage_file,
     ui_->showProfile(profile);
     if (!error.isEmpty()) ui_->message(error, true);
   }
-  QSize initial(1120, 760);
-  if (const auto* display = screen())
-    initial =
-        initial.boundedTo(display->availableGeometry().size() - QSize(28, 28));
-  resize(initial);
   ui_->resize();
 }
 
-MotorProfileDialog::~MotorProfileDialog() = default;
+MotorProfilePage::~MotorProfilePage() = default;
 
-void MotorProfileDialog::setAppearance(const AppearanceTheme& appearance) {
+void MotorProfilePage::setAppearance(const AppearanceTheme& appearance) {
   ui_->appearance = appearance;
-  const auto surface = appearance.surface().name();
-  const auto line = appearance.panelMuted(QColor("#e2e0d6")).name();
-  const auto ink = appearance.text().name();
-  const auto accent = appearance.accent().name();
-  const auto selected = appearance.selectionBackground().name();
-  const auto selected_ink = appearance.selectionText(appearance.text()).name();
-  setStyleSheet(
-      uR"(
-    QDialog, QWidget#motorProfileEditor { background: %1; color: %2; }
-    QLabel, QLineEdit, QPlainTextEdit, QListWidget, QTableWidget, QHeaderView, QPushButton { font-size: 16px; color: %2; }
-    QLabel#motorProfileTitle { font-size: 22px; font-weight: 600; }
-    QFrame#motorProfileHeader, QFrame#motorProfileFooter { border: 0; background: %1; }
-    QFrame#motorProfileHeader { border-bottom: 1px solid %3; }
-    QFrame#motorProfileFooter { border-top: 1px solid %3; }
-    QListWidget#motorProfileList { background: %4; border: 0; border-right: 1px solid %3; }
-    QListWidget::item { padding: 10px 12px; }
-    QListWidget::item:selected { background: %5; color: %6; }
-    QLineEdit, QPlainTextEdit, QTableWidget { background: %1; border: 1px solid %3; border-radius: 4px; padding: 5px; selection-background-color: %5; selection-color: %6; }
-    QTableWidget { gridline-color: %3; padding: 0; }
-    QTableWidget::item { padding: 5px 4px; }
-    QHeaderView::section { background: %7; border: 0; border-bottom: 1px solid %3; padding: 8px; }
-    QPushButton { background: %1; border: 1px solid %3; border-radius: 4px; padding: 5px 10px; min-height: 24px; }
-    QPushButton:focus, QLineEdit:focus, QPlainTextEdit:focus { border-color: %8; }
-    QPushButton#motorProfileSave { background: %8; border-color: %8; color: %9; }
-    QPushButton:disabled { color: %10; }
-    QPushButton#motorProfileRemoveRow { border: 0; padding: 0; min-height: 30px; }
-  )"_s.arg(surface, ink, line, appearance.background().name(), selected,
-           selected_ink, appearance.subtleBackground().name(), accent,
-           appearance.semanticInk(Qt::white, appearance.accent()).name(),
-           appearance.panelMuted(QColor("#66645c")).name()));
   ui_->message(ui_->status->text(), ui_->status_error);
 }
 
-void MotorProfileDialog::reject() { close(); }
-
-void MotorProfileDialog::closeEvent(QCloseEvent* event) {
-  // 主窗口可在资料窗的模态操作期间请求关闭，须先让该操作正常返回。
+bool MotorProfilePage::hasModalOperation() const {
   for (auto* child :
        findChildren<QDialog*>(QString{}, Qt::FindDirectChildrenOnly)) {
-    if (!child->isVisible() || !child->isModal()) continue;
-    event->ignore();
-    return;
+    if (child->isVisible() && child->isModal()) return true;
   }
-  if (!ui_->resolveDraft()) {
-    event->ignore();
-    return;
-  }
-  setResult(QDialog::Rejected);
-  event->accept();
+  return false;
 }
 
-void MotorProfileDialog::resizeEvent(QResizeEvent* event) {
-  QDialog::resizeEvent(event);
+bool MotorProfilePage::confirmLeave() {
+  if (hasModalOperation()) return false;
+  return ui_->resolveDraft();
+}
+
+void MotorProfilePage::updateResponsiveLayout() {
+  if (ui_) ui_->resize();
+}
+
+void MotorProfilePage::resizeEvent(QResizeEvent* event) {
+  QWidget::resizeEvent(event);
+  if (ui_) ui_->resize();
+}
+
+void MotorProfilePage::showEvent(QShowEvent* event) {
+  QWidget::showEvent(event);
   if (ui_) ui_->resize();
 }
 

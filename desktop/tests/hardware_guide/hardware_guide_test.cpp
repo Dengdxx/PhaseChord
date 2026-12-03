@@ -810,7 +810,7 @@ int main(int argc, char** argv) {
       position_gain->parentWidget()->findChildren<QLabel*>();
   Require(std::any_of(position_labels.begin(), position_labels.end(),
                       [](const QLabel* label) {
-                        return label->text() == u"N·m/turn"_s;
+                        return label->text() == u"N·m/rev"_s;
                       }),
           "position proportional gain must display its physical unit");
   auto* bus_edit = Find<QLineEdit>(page, u"guideRam-bus_voltage_v"_s);

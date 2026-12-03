@@ -60,7 +60,7 @@
 #include "hardware_guide/guide_spin_panel.hpp"
 #include "hardware_guide/guide_spin_session.hpp"
 #include "hardware_guide/hardware_guide_page.hpp"
-#include "motor_profile/motor_profile_dialog.hpp"
+#include "motor_profile/motor_profile_page.hpp"
 #include "shell/proportional_ui.hpp"
 #include "shell/window_controls.hpp"
 #include "shell/workbench_frame.hpp"
@@ -78,7 +78,7 @@ namespace {
 using Source = SerialSession::Source;
 
 struct ConnectionTarget {
-  Source source = Source::Calibrated;
+  Source source = Source::Serial;
   QString port;
   device::CanEndpoint can;
 
@@ -87,9 +87,10 @@ struct ConnectionTarget {
   }
 };
 
-constexpr int kWaveTab = 1;
 constexpr int kDeviceTab = 0;
-constexpr int kAppearanceTab = 2;
+constexpr int kWaveTab = 1;
+constexpr int kMotorsTab = 2;
+constexpr int kAppearanceTab = 3;
 
 enum class ReadinessTone { Unknown, Ready, Pending };
 
@@ -179,8 +180,15 @@ QIcon BrandMark() {
 
 class Workbench : public WorkbenchFrame {
  public:
-  Workbench(Source initial, QSettings& settings)
-      : settings_(settings), appearance_(loadAppearance(settings)) {
+  Workbench(Source initial, QSettings& settings,
+            QString motor_profiles_path = {})
+      : settings_(settings),
+        appearance_(loadAppearance(settings)),
+        motor_profiles_path_(motor_profiles_path.isEmpty()
+                                 ? QStandardPaths::writableLocation(
+                                       QStandardPaths::AppLocalDataLocation) +
+                                       u"/motor-profiles.json"_s
+                                 : std::move(motor_profiles_path)) {
     QFont workbenchFont = font();
     workbenchFont.setFamilies({u"Microsoft YaHei UI"_s, u"Microsoft YaHei"_s,
                                u"Noto Sans CJK SC"_s, u"sans-serif"_s});
@@ -285,6 +293,18 @@ class Workbench : public WorkbenchFrame {
         },
         [this] { session_.stopLiveTrace(); });
     pages_->addWidget(waves_);
+    motors_slot_ = new QWidget;
+    motors_slot_->setObjectName(u"motorProfileSlot"_s);
+    auto* motors_slot_layout = new QVBoxLayout(motors_slot_);
+    motors_slot_layout->setContentsMargins(0, 0, 0, 0);
+    motors_slot_layout->setSpacing(0);
+    pages_->addWidget(motors_slot_);
+    appearance_slot_ = new QWidget;
+    appearance_slot_->setObjectName(u"appearanceSlot"_s);
+    auto* appearance_slot_layout = new QVBoxLayout(appearance_slot_);
+    appearance_slot_layout->setContentsMargins(0, 0, 0, 0);
+    appearance_slot_layout->setSpacing(0);
+    pages_->addWidget(appearance_slot_);
     connect(guide_, &HardwareGuidePage::statusDetailsRequested, status_dialog_,
             &QDialog::open);
     connect(guide_, &HardwareGuidePage::sessionChanged, this,
@@ -465,12 +485,27 @@ class Workbench : public WorkbenchFrame {
       UpdateButtons();
     });
     connect(nav_, &QTabBar::currentChanged, this, [this](int index) {
+      if (current_tab_ == kMotorsTab && index != kMotorsTab &&
+          motor_profiles_ && !motor_profiles_->confirmLeave()) {
+        const QSignalBlocker blocker(nav_);
+        nav_->setCurrentIndex(kMotorsTab);
+        return;
+      }
+      if (index == kMotorsTab && !motor_profiles_) {
+        AddMotorProfilePage();
+      }
       // 外观页的模型波形只在首次打开该页时加载。
-      if (index == kAppearanceTab && !pages_->widget(index)) { AddAppearancePage(); }
+      if (index == kAppearanceTab && !appearance_page_) {
+        AddAppearancePage();
+      }
+      current_tab_ = index;
       pages_->setCurrentIndex(index);
       // 首次进入波形页才加载内置演示；showWaves 已打开记录时 waves_loaded_ 为 true，不会覆盖。
       if (index == kWaveTab && !waves_loaded_) { waves_loaded_ = waves_->openDemo(); }
-      if (index == kDeviceTab && status_reply_.isEmpty()) Refresh();
+      if (index == kDeviceTab && status_reply_.isEmpty() &&
+          session_.connected()) {
+        Refresh();
+      }
       UpdateButtons();
     });
     connect(read_trace_, &QPushButton::clicked, this, [this] {
@@ -592,7 +627,11 @@ class Workbench : public WorkbenchFrame {
       }
     });
 
-    source_->setCurrentIndex(source_->findData(static_cast<int>(initial)));
+    {
+      const QSignalBlocker blocker(source_);
+      source_->setCurrentIndex(source_->findData(static_cast<int>(initial)));
+    }
+    SelectSource();
     ui_scale_ = new ProportionalUi(this);
     connect(ui_scale_, &ProportionalUi::updated, this, [this](qreal factor) {
       const auto logical_width = width() / factor;
@@ -605,6 +644,7 @@ class Workbench : public WorkbenchFrame {
         if (auto* appearance = dynamic_cast<AppearancePage*>(widget))
           appearance->setUiScale(factor);
       }
+      if (motor_profiles_) motor_profiles_->updateResponsiveLayout();
     });
     ui_scale_->setStyleSheet(appearance_.styleSheet());
   }
@@ -637,6 +677,9 @@ class Workbench : public WorkbenchFrame {
     return !screenshot || guide_->showFinalFrame();
   }
 
+  // 切换到电机档案页，首次进入时按需初始化页面并加载档案库。
+  void showMotorProfiles() { nav_->setCurrentIndex(kMotorsTab); }
+
   // 切换到外观页，首次进入时创建配色编辑器。
   void showAppearance() { nav_->setCurrentIndex(kAppearanceTab); }
 
@@ -650,11 +693,12 @@ class Workbench : public WorkbenchFrame {
       event->ignore();
       return;
     }
-    if (motor_profiles_ && !motor_profiles_->close()) {
+    if (motor_profiles_ && (motor_profiles_->hasModalOperation() ||
+                            !motor_profiles_->confirmLeave())) {
       event->ignore();
       return;
     }
-    // 资料窗确认期间主界面仍可操作，关闭前再次检查新启动的动作。
+    // 确认期间主界面仍可操作，关闭前再次检查新启动的动作。
     if (worker_ || spin_active_) {
       event->ignore();
       return;
@@ -664,25 +708,47 @@ class Workbench : public WorkbenchFrame {
   }
 
  private:
-  void AddAppearancePage() {
-    auto* editor = new AppearancePage(appearance_.overrides(), [this](const AppearanceOverrides& overrides) {
-      if (!saveAppearance(settings_, overrides)) { return false; }
-      const AppearanceTheme theme(overrides);
-      if (theme.overrides() == appearance_.overrides()) { return true; }
+  void AddMotorProfilePage() {
+    if (motor_profiles_) {
+      return;
+    }
+    motor_profiles_ = new motor_profile::MotorProfilePage(
+        motor_profiles_path_, appearance_, motors_slot_);
+    motors_slot_->layout()->addWidget(motor_profiles_);
+  }
 
-      // 确认时重设一次样式，随后仅重绘已显示的数据，保留当前页面和会话。
-      appearance_ = theme;
-      ui_scale_->setStyleSheet(appearance_.styleSheet());
-      UpdateChromeColors();
-      waves_->setAppearance(appearance_);
-      guide_->setAppearance(appearance_);
-      if (motor_profiles_) motor_profiles_->setAppearance(appearance_);
-      for (int row = 0; row < readiness_->rowCount(); ++row) { PaintReadiness(row); }
-      ShowSelectedAction();
-      PaintFaultState();
-      return true;
-    }, this);
-    pages_->addWidget(editor);
+  void AddAppearancePage() {
+    if (appearance_page_) {
+      return;
+    }
+    appearance_page_ = new AppearancePage(
+        appearance_.overrides(),
+        [this](const AppearanceOverrides& overrides) {
+          if (!saveAppearance(settings_, overrides)) {
+            return false;
+          }
+          const AppearanceTheme theme(overrides);
+          if (theme.overrides() == appearance_.overrides()) {
+            return true;
+          }
+
+          // 确认时重设一次样式，随后仅重绘已显示的数据，保留当前页面和会话。
+          appearance_ = theme;
+          ui_scale_->setStyleSheet(appearance_.styleSheet());
+          UpdateChromeColors();
+          waves_->setAppearance(appearance_);
+          guide_->setAppearance(appearance_);
+          if (motor_profiles_) motor_profiles_->setAppearance(appearance_);
+          for (int row = 0; row < readiness_->rowCount(); ++row) {
+            PaintReadiness(row);
+          }
+          ShowSelectedAction();
+          PaintFaultState();
+          UpdateButtons();
+          return true;
+        },
+        appearance_slot_);
+    appearance_slot_->layout()->addWidget(appearance_page_);
   }
 
   QFrame* BuildBanner() {
@@ -702,32 +768,18 @@ class Workbench : public WorkbenchFrame {
     nav_->setDrawBase(false);
     nav_->addTab(u"设备调试"_s);
     nav_->addTab(u"波形分析"_s);
+    nav_->addTab(u"电机档案"_s);
     nav_->addTab(u"外观"_s);
     row->addWidget(nav_);
-    auto* profiles = new QPushButton(u"电机档案…"_s);
-    profiles->setObjectName(u"motorProfileButton"_s);
-    profiles->setStyleSheet(
-        u"font-size: 14px; padding: 2px 10px; min-height: 16px;"_s);
-    row->addWidget(profiles);
-    connect(profiles, &QPushButton::clicked, this, [this] {
-      if (!motor_profiles_ || !motor_profiles_->isVisible()) {
-        const auto path = QStandardPaths::writableLocation(
-                              QStandardPaths::AppLocalDataLocation) +
-                          u"/motor-profiles.json"_s;
-        // 独立资料窗不随主窗口比例缩小，也不阻塞试转和急停操作。
-        motor_profiles_ = std::make_unique<motor_profile::MotorProfileDialog>(
-            path, appearance_);
-      }
-      if (motor_profiles_->isMinimized())
-        motor_profiles_->showNormal();
-      else
-        motor_profiles_->show();
-      motor_profiles_->raise();
-      motor_profiles_->activateWindow();
-    });
     row->addStretch();
+    auto* conn_row = new QHBoxLayout;
+    conn_row->setContentsMargins(0, 0, 0, 0);
+    conn_row->setSpacing(5);
+    connection_dot_ = Label(u"●"_s, u"connectionDot"_s);
     connection_ = Label({}, u"connection"_s);
-    row->addWidget(connection_);
+    conn_row->addWidget(connection_dot_);
+    conn_row->addWidget(connection_);
+    row->addLayout(conn_row);
     if (usesIntegratedChrome()) {
       window_controls_ = new WindowControls(this, frame);
       row->addWidget(window_controls_);
@@ -771,10 +823,9 @@ class Workbench : public WorkbenchFrame {
     row->addWidget(Label(u"数据来源"_s, u"muted"_s));
     source_ = new QComboBox;
     source_->setObjectName(u"deviceSource"_s);
-    source_->addItem(u"真实串口"_s, static_cast<int>(Source::Serial));
-    source_->addItem(u"真实 CAN"_s, static_cast<int>(Source::Can));
-    source_->addItem(u"模拟 · 已标定"_s, static_cast<int>(Source::Calibrated));
-    source_->addItem(u"模拟 · 换机待标定"_s, static_cast<int>(Source::Replacement));
+    source_->addItem(u"串口"_s, static_cast<int>(Source::Serial));
+    source_->addItem(u"CAN"_s, static_cast<int>(Source::Can));
+    source_->addItem(u"模拟"_s, static_cast<int>(Source::Calibrated));
     row->addWidget(source_);
     layout->addLayout(row);
 
@@ -1075,17 +1126,14 @@ class Workbench : public WorkbenchFrame {
     guide_->invalidatePreparation();
     const auto source = static_cast<Source>(source_->currentData().toInt());
     spin_ram_synced_ = false;
-    spin_controller_.setSimulatedMode(
-        source != Source::Serial && source != Source::Can,
-        source == Source::Calibrated);
+    spin_controller_.setSimulatedMode(source == Source::Calibrated, true);
     session_.select(source);
     ResetDisplay();
+    ShowFeedback({});
     if (source == Source::Serial) {
       ScanPorts();
-      ShowFeedback(u"选择 CH343P 对应的串口并连接。"_s);
     } else if (source == Source::Can) {
       ScanCanChannels();
-      ShowFeedback(u"选择 CAN 后端、通道与节点号（默认 1）并连接。"_s);
     } else {
       Refresh();
     }
@@ -1456,8 +1504,7 @@ class Workbench : public WorkbenchFrame {
           can ? u"CAN #%1"_s.arg(can_node_->value())
           : serial
               ? (port_name.isEmpty() ? u"串口"_s : u"串口 %1"_s.arg(port_name))
-              : (source == Source::Calibrated ? u"模拟 · 已标定"_s
-                                              : u"模拟 · 待标定"_s);
+              : u"模拟"_s;
       const bool spin_ext_busy =
           worker_ != nullptr || session_.busy() || session_.liveTraceActive() ||
           (spin_active_ &&
@@ -1493,7 +1540,8 @@ class Workbench : public WorkbenchFrame {
     refresh_->setEnabled(!job_active && connected && !session_.busy());
     const bool live_supported = session_.supportsLiveTrace();
     const bool cached_supported = session_.supportsCachedTrace();
-    read_trace_->setVisible(!live_supported);
+    read_trace_->setVisible(serial && connected && !live_supported &&
+                            cached_supported);
     read_trace_->setEnabled(!job_active && serial && connected &&
                             !session_.busy() && cached_supported);
     read_trace_->setToolTip(
@@ -1504,27 +1552,39 @@ class Workbench : public WorkbenchFrame {
     waves_->setLiveAvailable(!job_active && !GuideOutputUnknown() && serial &&
                              connected && live_supported &&
                              (!session_.busy() || session_.liveTraceActive()));
+    auto setBannerBadge = [this](const QString& text, const QColor& dot) {
+      connection_->setText(text);
+      if (connection_dot_) {
+        connection_dot_->setStyleSheet(
+            u"color:%1; font-size:11px;"_s.arg(dot.name()));
+      }
+    };
+    const QColor ok_dot = appearance_.statusSuccessInk();
+    const QColor muted_dot = appearance_.panelMuted(QColor("#76746b"));
     if (job_active) {
-      connection_->setText(spin_active_ ? (can      ? u"试转占用 CAN"_s
-                                           : serial ? u"试转占用串口"_s
-                                                    : u"模拟试转"_s)
-                                        : (can      ? u"调试任务占用 CAN"_s
-                                           : serial ? u"调试任务占用串口"_s
-                                                    : u"模拟调试"_s));
+      setBannerBadge(spin_active_ ? (can      ? u"试转占用 CAN"_s
+                                     : serial ? u"试转占用串口"_s
+                                              : u"模拟试转"_s)
+                                  : (can      ? u"调试任务占用 CAN"_s
+                                     : serial ? u"调试任务占用串口"_s
+                                              : u"模拟调试"_s),
+                     ok_dot);
       return;
     }
     if (nav_->currentIndex() == kWaveTab) {
-      connection_->setText(session_.liveTraceActive() ? u"实时示波"_s : u"录波回放"_s);
+      setBannerBadge(session_.liveTraceActive() ? u"实时示波"_s : u"录波回放"_s,
+                     session_.liveTraceActive() ? ok_dot : muted_dot);
       return;
     }
     if (can) {
-      connection_->setText(connected
-                               ? u"CAN 已连接 · #%1"_s.arg(can_node_->value())
-                               : u"CAN 未连接"_s);
+      setBannerBadge(connected ? u"CAN 已连接 · #%1"_s.arg(can_node_->value())
+                               : u"CAN 未连接"_s,
+                     connected ? ok_dot : muted_dot);
     } else if (serial) {
-      connection_->setText(connected ? u"串口已连接"_s : u"串口未连接"_s);
+      setBannerBadge(connected ? u"串口已连接"_s : u"串口未连接"_s,
+                     connected ? ok_dot : muted_dot);
     } else {
-      connection_->setText(u"● 离线演练"_s);
+      setBannerBadge(u"模拟"_s, ok_dot);
     }
   }
 
@@ -1696,7 +1756,12 @@ class Workbench : public WorkbenchFrame {
 
   QSettings& settings_;
   AppearanceTheme appearance_;
-  std::unique_ptr<motor_profile::MotorProfileDialog> motor_profiles_;
+  QString motor_profiles_path_;
+  int current_tab_ = kDeviceTab;
+  QWidget* motors_slot_ = nullptr;
+  QWidget* appearance_slot_ = nullptr;
+  motor_profile::MotorProfilePage* motor_profiles_ = nullptr;
+  AppearancePage* appearance_page_ = nullptr;
   ProportionalUi* ui_scale_ = nullptr;
   WindowControls* window_controls_ = nullptr;
   SerialSession session_;
@@ -1733,7 +1798,8 @@ class Workbench : public WorkbenchFrame {
   QPushButton* can_connect_;
   QCheckBox* can_telemetry_;
   bool telemetry_pending_ = false;
-  QLabel* connection_;
+  QLabel* connection_dot_ = nullptr;
+  QLabel* connection_ = nullptr;
   QLabel* footer_;
   QPushButton* connect_;
   QPushButton* refresh_;
@@ -1789,11 +1855,13 @@ int main(int argc, char** argv) {
   parser.addHelpOption();
   const QCommandLineOption gui(
       u"gui"_s,
-      u"Open device (default), wave, or appearance. The guide alias opens device."_s);
+      u"Open device (default), wave, motors, or appearance. The guide alias opens device."_s);
   parser.addOption(gui);
-  parser.addPositionalArgument(u"page"_s, u"Page to open with --gui."_s, u"[device|wave|guide|appearance]"_s);
-  const QCommandLineOption demo(u"demo"_s, u"Demo scene: calibrated or replacement."_s, u"scene"_s,
-                                u"calibrated"_s);
+  parser.addPositionalArgument(u"page"_s, u"Page to open with --gui."_s,
+                               u"[device|wave|motors|guide|appearance]"_s);
+  const QCommandLineOption demo(
+      u"demo"_s, u"Start in simulated mode: calibrated or sim."_s, u"scene"_s,
+      u"calibrated"_s);
   const QCommandLineOption screenshot(u"screenshot"_s, u"Save a demo PNG and exit."_s, u"file"_s);
   const QCommandLineOption wave(u"wave"_s, u"Open the waveform view (motor model demo by default)."_s);
   const QCommandLineOption baseline({u"trace"_s, u"baseline"_s}, u"Baseline CSV or CLI trial directory."_s, u"path"_s);
@@ -1805,30 +1873,47 @@ int main(int argc, char** argv) {
   const auto pages = parser.positionalArguments();
   const auto page = pages.value(0);
   const bool open_appearance = page == u"appearance"_s;
+  const bool open_motors = page == u"motors"_s;
   const bool open_guide = page == u"guide"_s;
   // 位置参数只允许与 --gui 搭配，且只能取已知页面名。
-  if (pages.size() > 1 || (!pages.isEmpty() && (!parser.isSet(gui) ||
-      (page != u"device"_s && page != u"wave"_s && !open_appearance && !open_guide)))) {
-    std::fputs("Usage: --gui [device|wave|guide|appearance] or --cli [command ...]\n", stderr);
+  if (pages.size() > 1 ||
+      (!pages.isEmpty() &&
+       (!parser.isSet(gui) ||
+        (page != u"device"_s && page != u"wave"_s && !open_motors &&
+         !open_appearance && !open_guide)))) {
+    std::fputs(
+        "Usage: --gui [device|wave|motors|guide|appearance] or --cli [command "
+        "...]\n",
+        stderr);
     return 2;
   }
-  const auto scene = parser.value(demo);
-  if (scene != u"calibrated"_s && scene != u"replacement"_s) { parser.showHelp(2); }
+  Source initial = Source::Serial;
+  if (parser.isSet(demo)) {
+    const auto scene = parser.value(demo);
+    if (scene != u"calibrated"_s && scene != u"sim"_s) {
+      parser.showHelp(2);
+    }
+    initial = Source::Calibrated;
+  }
   // 抓图走 QWidget 的栅格路径，避免读取原生窗口尚未合成的 OpenGL 画布。
   if (parser.isSet(screenshot)) { setWaveCanvasHardwareEnabled(false); }
   QSettings settings(u"PhaseChord"_s, u"Workbench"_s);
   settings.setFallbacksEnabled(false);
-  Workbench window(scene == u"calibrated"_s ? Source::Calibrated : Source::Replacement, settings);
+  Workbench window(initial, settings);
   if (parser.isSet(candidate) && !parser.isSet(baseline)) { parser.showHelp(2); }
   // 打开波形的选项与其他页面互斥，避免参数被静默忽略。
   const bool open_wave = page == u"wave"_s || parser.isSet(wave) || parser.isSet(baseline);
-  if ((page == u"device"_s || open_appearance || open_guide) && open_wave) {
+  if ((page == u"device"_s || open_motors || open_appearance || open_guide) &&
+      open_wave) {
     std::fputs("Waveform options require the wave page.\n", stderr);
     return 2;
   }
   const bool wave_ok = !open_wave || window.showWaves(parser.value(baseline), parser.value(candidate));
   // 波形加载失败时普通启动仍继续显示窗口；截图则视为失败，避免留下误导性的图片。
   if (!wave_ok && parser.isSet(screenshot)) { return 2; }
+  if (open_motors) {
+    window.showMotorProfiles();
+  }
   if (open_appearance) { window.showAppearance(); }
   if (open_guide && !window.showHardwareGuide(parser.isSet(screenshot))) { return 2; }
   QSize size(1280, 800);
@@ -1841,7 +1926,8 @@ int main(int argc, char** argv) {
   if (parser.isSet(screenshot)) {
     auto save = [&] { app.exit(window.grab().save(parser.value(screenshot), "PNG") ? 0 : 1); };
     // 等首轮绘制完成再抓图；设备页若正在查询板卡，等会话空闲后再抓。
-    if (open_wave || open_appearance || !window.session().busy()) {
+    if (open_wave || open_motors || open_appearance ||
+        !window.session().busy()) {
       QTimer::singleShot(0, &window, save);
     } else {
       QObject::connect(&window.session(), &SerialSession::busyChanged, &window, [&, save](bool busy) {

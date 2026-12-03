@@ -26,8 +26,7 @@ const auto kLiveStop = u"trace stop"_s;
 bool IsLiveStart(const QString& action) { return action == kLiveStart || action == kLiveStartAdc; }
 
 bool IsSimulated(SerialSession::Source source) {
-  return source == SerialSession::Source::Calibrated ||
-         source == SerialSession::Source::Replacement;
+  return source == SerialSession::Source::Calibrated;
 }
 
 // 应答没有请求 ID，用字段形态筛掉与当前请求不符的残留行。
@@ -90,8 +89,7 @@ void SerialSession::select(Source source) {
   close();
   source_ = source;
   if (IsSimulated(source) && !simulated_parameters_.contains(source))
-    simulated_parameters_.insert(
-        source, bench::simulatedRamParameters(source == Source::Calibrated));
+    simulated_parameters_.insert(source, bench::simulatedRamParameters(true));
 }
 
 bool SerialSession::open(const QString& port) {
@@ -259,8 +257,10 @@ void SerialSession::setCanTelemetry(bool enabled) {
 
 void SerialSession::downloadTrace() {
   if (source_ != Source::Serial || !port_.isOpen() || busy_) {
-    emit traceDownloadFailed(source_ != Source::Serial ? u"请选择真实串口以读取板上录波。"_s
-        : busy_ ? u"当前查询尚未完成，请稍后读取录波。"_s : u"请先连接板卡串口。"_s);
+    emit traceDownloadFailed(source_ != Source::Serial
+                                 ? u"请选择串口以读取板上录波。"_s
+                             : busy_ ? u"当前查询尚未完成，请稍后读取录波。"_s
+                                     : u"请先连接板卡串口。"_s);
     return;
   }
   if (live_trace_supported_) {

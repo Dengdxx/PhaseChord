@@ -186,8 +186,7 @@ void CheckDailyPreparation(QApplication& app, Workbench& window,
   prepare->click();
   AwaitWorkbenchIdle(app, window);
   confirm->setChecked(true);
-  source->setCurrentIndex(
-      source->findData(int(SerialSession::Source::Replacement)));
+  source->setCurrentIndex(source->findData(int(SerialSession::Source::Serial)));
   AwaitWorkbenchIdle(app, window);
   source->setCurrentIndex(
       source->findData(int(SerialSession::Source::Calibrated)));
@@ -229,11 +228,14 @@ int main(int argc, char** argv) {
                       std::abs(3 * equipment->width() - body->width()) < 8 &&
                       window.rect().contains(execute->mapTo(&window, execute->rect().bottomRight())),
                   "equal goal cards, 2:1 task layout and execution control must fit the desktop home page");
-  RequireRecovery(navigation && navigation->count() == 3 &&
-                      navigation->tabText(0) == QStringLiteral("设备调试") &&
-                      page && details && start && start->isEnabled() &&
-                      summary->text().contains("373433"),
-                  "device page unifies current readback and guide");
+  RequireRecovery(
+      navigation && navigation->count() == 4 &&
+          navigation->tabText(0) == QStringLiteral("设备调试") &&
+          navigation->tabText(2) == QStringLiteral("电机档案") &&
+          window.findChild<QPushButton*>("deviceSource") == nullptr && page &&
+          details && start && start->isEnabled() &&
+          summary->text().contains("373433"),
+      "device page unifies current readback and guide");
   window.findChild<QPushButton*>("deviceStatusDetails")->click();
   RequireRecovery(details->isVisible() &&
                       details->findChild<QTableWidget*>()->rowCount() == 7,
@@ -384,9 +386,12 @@ int main(int argc, char** argv) {
   auto* can_channel = window.findChild<QComboBox*>("deviceCanChannel");
   auto* scan_can = window.findChild<QPushButton*>("deviceScanCan");
   auto* can_telemetry = window.findChild<QCheckBox*>("deviceCanTelemetry");
-  RequireRecovery(source_combo && can_node && can_backend && can_channel &&
-                      scan_can && can_telemetry,
-                  "device CAN connection widgets exist");
+  RequireRecovery(source_combo && source_combo->count() == 3 &&
+                      source_combo->itemText(0) == u"串口"_s &&
+                      source_combo->itemText(1) == u"CAN"_s &&
+                      source_combo->itemText(2) == u"模拟"_s && can_node &&
+                      can_backend && can_channel && scan_can && can_telemetry,
+                  "device CAN connection and converged source widgets exist");
   RequireRecovery(!can_telemetry->isChecked(),
                   "CAN periodic telemetry toggle defaults to off");
   RequireRecovery(can_node->parentWidget()->isHidden(),
