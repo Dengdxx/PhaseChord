@@ -396,7 +396,6 @@ struct SpinController::Impl {
         const double vMax =
             std::max(0.2, ParamOr(p, u"velocity_limit_turns_s"_s, 20.0));
         const bool velMode = tgt.outerCmd == SpinOuterCmd::Velocity;
-        const bool trajOn = trajV > 0.0 && trajA > 0.0;
         const double reqVel =
             velMode ? std::clamp(periodToggle * (tgt.velDir >= 0 ? 1 : -1) *
                                      std::abs(tgt.velSpeedRps),
@@ -409,14 +408,11 @@ struct SpinController::Impl {
         double lastTorque = 0.0;
         for (int s = 0; s < kSubSteps; ++s) {
           if (velMode) {
-            if (trajOn) {
+            if (trajA > 0.0) {
               const double prevV = simRefVelRps;
-              const double clampedReq = std::clamp(reqVel, -trajV, trajV);
               const double maxDv = trajA * subDt;
-              const double dv = clampedReq - prevV;
-              const double nextV = std::abs(dv) <= maxDv
-                                       ? clampedReq
-                                       : prevV + std::copysign(maxDv, dv);
+              const double nextV =
+                  prevV + std::clamp(reqVel - prevV, -maxDv, maxDv);
               simRefVelRps = nextV;
               simRefPosTurns += 0.5 * (prevV + nextV) * subDt;
             } else {
@@ -426,7 +422,7 @@ struct SpinController::Impl {
             simPosGoalTurns = simRefPosTurns;
           } else {
             const double remaining = simPosGoalTurns - simRefPosTurns;
-            if (trajOn) {
+            if (trajV > 0.0 && trajA > 0.0) {
               const double prevV = simRefVelRps;
               const double halfStep = 0.5 * trajA * subDt;
               const double signedPrev = remaining < 0.0 ? -prevV : prevV;

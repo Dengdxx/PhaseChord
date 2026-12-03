@@ -469,15 +469,55 @@ void TestTrajectoryAndFollowingError() {
   f.Run(3800);
   Near(f.axis.status().reference_velocity_turns_s, 0.0f, 1e-6f, "move ends at zero velocity");
   Near(f.axis.status().following_position_error_turns, -0.25f, 1e-6f, "trajectory holds the exact multi-turn goal");
-  Check(f.Request(AxisRequestKind::kVelocity, 5.0f), "velocity command accepted under the hard limit");
+  Check(!f.Request(AxisRequestKind::kVelocity,
+                   config.velocity_limit_turns_s + 1.0f),
+        "velocity command above the hard limit is rejected");
+  Check(f.Request(AxisRequestKind::kVelocity, 1.2f),
+        "velocity command accepted above the move speed limit");
   f.Run(4000);
-  Near(f.axis.status().reference_velocity_turns_s, 1.0f, 1e-6f, "velocity command obeys the profile speed cap");
+  Near(f.axis.status().reference_velocity_turns_s, 1.2f, 1e-6f,
+       "velocity reaches its own target");
   Check(f.Request(AxisRequestKind::kMove, -0.25f), "retarget the running trajectory in reverse");
   f.Run(200);
   Check(f.axis.status().reference_velocity_turns_s > 0.8f, "retargeting preserves bounded deceleration");
-  f.Run(20000);
+  f.Run(24000);
   Near(f.axis.status().following_position_error_turns, 0.25f, 1e-6f, "retarget remains relative to actual measured position");
   Near(f.axis.status().reference_velocity_turns_s, 0.0f, 1e-6f, "reverse move ends at zero velocity");
+
+  auto velocity_config = config;
+  velocity_config.trajectory_velocity_turns_s = 0.0f;
+  velocity_config.soft_min_turns = -0.25f;
+  velocity_config.soft_max_turns = 0.25f;
+  AxisFixture velocity(velocity_config);
+  Check(velocity.Request(AxisRequestKind::kSetPositionReference),
+        "establish the soft travel reference");
+  Check(velocity.Request(AxisRequestKind::kStartPosition),
+        "start with only an acceleration limit");
+  velocity.Enable();
+  Check(velocity.Request(AxisRequestKind::kVelocity, -0.6f),
+        "accept reverse velocity without a move speed limit");
+  velocity.Run(200);
+  Check(velocity.axis.status().reference_velocity_turns_s < 0.0f &&
+            velocity.axis.status().reference_velocity_turns_s > -0.1f,
+        "reverse velocity ramps using acceleration alone");
+  velocity.Run(2000);
+  Near(velocity.axis.status().reference_velocity_turns_s, -0.6f, 1e-6f,
+       "reverse ramp reaches the requested speed");
+  Check(velocity.Request(AxisRequestKind::kMove, 0.25f),
+        "switch to a move with planning disabled");
+  velocity.Run(25);
+  Near(velocity.axis.status().following_position_error_turns, -0.25f, 1e-6f,
+       "unprofiled move holds its exact goal");
+  Near(velocity.axis.status().reference_velocity_turns_s, 0.0f, 1e-6f,
+       "unprofiled move clears the velocity reference");
+  Check(velocity.Request(AxisRequestKind::kVelocity, -0.6f),
+        "travel toward the lower soft limit");
+  velocity.Run(24000);
+  Near(velocity.axis.status().following_position_error_turns, 0.25f, 1e-6f,
+       "velocity reference stops at the soft travel boundary without a move "
+       "speed limit");
+  Near(velocity.axis.status().reference_velocity_turns_s, 0.0f, 1e-6f,
+       "velocity reference settles at zero on the soft limit");
 
   config.following_position_turns = 0.1f;
   config.following_timeout_ms = 5;

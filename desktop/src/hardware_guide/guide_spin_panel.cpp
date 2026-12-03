@@ -77,14 +77,15 @@ constexpr std::array<ParamFieldSpec, 9> kOuterSpecs{{
     {"position_kp", u"Kp", u"N·m/rev", 0.0, 100.0, 0.05, 4, 0.8},
     {"position_ki", u"Ki", u"N·m/(rev·s)", 0.0, 100.0, 0.05, 4, 0.0},
     {"position_kd", u"Kd", u"N·m/(rev/s)", 0.0, 20.0, 0.005, 4, 0.05},
-    {"trajectory_velocity_turns_s", u"轨迹速度", u"rev/s", 0.0, 200.0, 0.5, 4,
+    {"trajectory_velocity_turns_s", u"移动限速", u"rev/s", 0.0, 200.0, 0.5, 4,
      20.0},
     {"trajectory_accel_turns_s2", u"轨迹加速度", u"rev/s²", 0.0, 500.0, 1.0, 4,
      40.0},
     {"position_integral_limit_nm", u"积分上限", u"N·m", 0.0, 20.0, 0.05, 4,
      0.2},
     {"torque_limit_nm", u"力矩上限", u"N·m", 0.0, 20.0, 0.05, 4, 0.6},
-    {"velocity_limit_turns_s", u"速度上限", u"rev/s", 0.0, 200.0, 0.5, 4, 20.0},
+    {"velocity_limit_turns_s", u"超速保护阈值", u"rev/s", 0.0, 200.0, 0.5, 4,
+     20.0},
     {"torque_constant_nm_per_a", u"力矩常数 Kt", u"N·m/A", 0.0, 5.0, 0.01, 4,
      0.12},
 }};
@@ -358,6 +359,8 @@ struct GuideSpinPanel::Ui {
            << u"back_emf_feedforward_enabled"_s;
     } else {
       for (const auto& s : kOuterSpecs) keys << QString::fromLatin1(s.key);
+      if (outerCmd == guide::SpinOuterCmd::Velocity)
+        keys.removeOne(u"trajectory_velocity_turns_s"_s);
     }
     return keys;
   }
@@ -851,22 +854,6 @@ struct GuideSpinPanel::Ui {
     auto* velBodyLayout = new QVBoxLayout(velBody);
     velBodyLayout->setContentsMargins(0, 0, 0, 0);
     velBodyLayout->setSpacing(4);
-    auto* velPresetRow = new QHBoxLayout;
-    for (double vs : {2.0, 5.0, 10.0, 20.0}) {
-      auto* b = new QPushButton(u"%1 rev/s"_s.arg(vs, 0, 'f', 0));
-      b->setProperty("spinPreset", true);
-      velPresetBtns.append({vs, b});
-      velPresetRow->addWidget(b);
-      QObject::connect(b, &QPushButton::clicked, owner, [this, vs] {
-        velSpeedRps = vs;
-        const QSignalBlocker sb(velSpeedSpin);
-        velSpeedSpin->setValue(speedToUnit(vs, velUnit));
-        syncSlidersFromState();
-        notifyTargetChange();
-      });
-    }
-    velPresetRow->addStretch();
-    velBodyLayout->addLayout(velPresetRow);
     velSpeedSlider = new QSlider(Qt::Horizontal);
     velSpeedSlider->setObjectName(u"spinVelSpeedSlider"_s);
     velSpeedSlider->setRange(5, 500);
@@ -1087,6 +1074,16 @@ struct GuideSpinPanel::Ui {
         }
       }
       groupBox->addLayout(grid, 1);
+      if (id == u"trajectory"_s) {
+        auto* moveLimit = grid->itemAtPosition(0, 0)->widget();
+        auto* acceleration = grid->itemAtPosition(0, 1)->widget();
+        QObject::connect(outerCmdGroup, &QButtonGroup::idClicked, group,
+                         [grid, moveLimit, acceleration](int command) {
+                           const bool move = command == 0;
+                           moveLimit->setVisible(move);
+                           grid->addWidget(acceleration, 0, move ? 1 : 0);
+                         });
+      }
       pOuterGroups->addWidget(group);
     };
     addOuterGroup(u"gain"_s, u"反馈增益"_s, {0, 1, 2});
@@ -1450,8 +1447,7 @@ struct GuideSpinPanel::Ui {
     QObject::connect(velSpeedSpin, &QDoubleSpinBox::valueChanged, owner,
                      [this](double disp) {
                        if (syncingControls) return;
-                       velSpeedRps = std::clamp(speedRpsFromUnit(disp, velUnit),
-                                                0.2, 100.0);
+                       velSpeedRps = speedRpsFromUnit(disp, velUnit);
                        syncSlidersFromState();
                        if (!isBusy() && !hasRunTrace) resetIdleScopePreview();
                        refreshAll();
@@ -1590,26 +1586,27 @@ struct GuideSpinPanel::Ui {
     }
     olSpeedSpin->setValue(speedToUnit(olSpeedRps, olUnit));
 
-    const double maxSpd =
-        std::max(0.5, appliedValue(u"velocity_limit_turns_s"_s, 20.0));
+    const double maxSpd = appliedValue(u"velocity_limit_turns_s"_s, 20.0);
+    const double minSpd = std::min(0.2, maxSpd);
     if (velUnit == SpeedUnit::Rpm) {
-      velSpeedSpin->setRange(10.0, maxSpd * 60.0);
+      velSpeedSpin->setRange(minSpd * 60.0, maxSpd * 60.0);
       velSpeedSpin->setSingleStep(30.0);
       velSpeedSpin->setDecimals(4);
-      velSpeedSlider->setRange(10, int(std::floor(maxSpd * 60.0)));
+      velSpeedSlider->setRange(int(std::ceil(minSpd * 60.0)),
+                               int(std::floor(maxSpd * 60.0)));
       velUnitLbl->setText(u"RPM"_s);
     } else {
-      velSpeedSpin->setRange(0.2, maxSpd);
+      velSpeedSpin->setRange(minSpd, maxSpd);
       velSpeedSpin->setSingleStep(0.5);
       velSpeedSpin->setDecimals(4);
-      velSpeedSlider->setRange(2, int(std::floor(maxSpd * 10.0)));
+      velSpeedSlider->setRange(int(std::ceil(minSpd * 10.0)),
+                               int(std::floor(maxSpd * 10.0)));
       velUnitLbl->setText(u"rev/s"_s);
     }
     velSpeedSpin->setValue(std::clamp(speedToUnit(velSpeedRps, velUnit),
                                       velSpeedSpin->minimum(),
                                       velSpeedSpin->maximum()));
-    for (const auto& pair : velPresetBtns)
-      pair.second->setVisible(pair.first <= maxSpd + 1e-4);
+    velSpeedRps = speedRpsFromUnit(velSpeedSpin->value(), velUnit);
 
     syncingControls = false;
     syncSlidersFromState();
@@ -1801,7 +1798,6 @@ struct GuideSpinPanel::Ui {
     velDirBtn->setEnabled(!targetLocked);
     velSpeedSpin->setEnabled(!targetLocked);
     velSpeedSlider->setEnabled(!targetLocked);
-    for (const auto& p : velPresetBtns) p.second->setEnabled(!targetLocked);
     outerInputStack->setCurrentIndex(outerPos ? 0 : 1);
 
     const bool blocked = busy || locked || phase == guide::SpinPhase::Fault ||
@@ -1841,7 +1837,7 @@ struct GuideSpinPanel::Ui {
             .arg(FormatSigned(sRps * pp, 1))
             .arg(pp));
     velEquivLabel->setText(
-        u"= %1 rev/s · %2 RPM（上限 %3 rev/s）"_s
+        u"= %1 rev/s · %2 RPM（超速保护阈值 %3 rev/s）"_s
             .arg(FormatSigned(velDir * velSpeedRps, 1))
             .arg(int(std::lround(velDir * velSpeedRps * 60.0)))
             .arg(appliedValue(u"velocity_limit_turns_s"_s, 20.0), 0, 'f', 1));
@@ -1987,7 +1983,6 @@ struct GuideSpinPanel::Ui {
   QSlider* velSpeedSlider = nullptr;
   QLabel* velUnitLbl = nullptr;
   QLabel* velEquivLabel = nullptr;
-  QVector<std::pair<double, QPushButton*>> velPresetBtns;
 
   QButtonGroup* durModeGroup = nullptr;
   QPushButton* durTimedBtn = nullptr;

@@ -27,7 +27,7 @@
 | 43 | `can_node_id` (`uint32`) | CAN 节点地址，范围为 1 至 127，默认 1。 |
 | 44–45 | `adc_min_counts`、`adc_max_counts` (`uint32`) | 三相共用的电流 ADC 有效闭区间，默认 `[1, 4094]`。以三相正反向线性范围的交集配置。见[硬件验证](hardware-validation.md)。 |
 | 46–47 | `calibration_resistance_max_beta_ratio`、`calibration_resistance_target_a` | R 标定的正交电流比上限和第二档目标电流（A）。正交电流比上限为零时跳过该判据，目标电流为零时第二档使用固定电压。 |
-| 48–49 | `trajectory_velocity_turns_s`、`trajectory_accel_turns_s2` | 正常轨迹的最高机械速度和加减速度。两项均为正时生效。 |
+| 48–49 | `trajectory_velocity_turns_s`、`trajectory_accel_turns_s2` | 位移模式的移动限速（圈/s）和两种模式共用的加减速度（圈/s²）。两项均为正时规划位移。定速模式按指令速度运行，加减速度为正时按斜坡跟随，为零时直接更新速度参考。 |
 | 50–52 | `following_position_turns`、`following_velocity_turns_s`、`following_timeout_ms`（最后一项 uint32） | 位置模式跟随误差门限和持续时间。各门限为零时跳过该项，时间为零时全部关闭。 |
 | 53–55 | `soft_min_turns`、`soft_max_turns`、`soft_velocity_turns_s` | 已建立参考的电机轴坐标边界，上下界均为零时关闭行程约束。软速度为正时须低于硬超速值。 |
 | 56 | `iq_slew_a_s` | 电流模式指令变化率（A/s），为零时直接阶跃。`stop_ramp_a_s` 单独控制停机。 |

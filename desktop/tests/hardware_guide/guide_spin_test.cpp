@@ -738,6 +738,22 @@ void TestPanelSafetyAndWavePlot() {
   Require(outerPosBtn != nullptr, "outer position button must exist");
   outerPosBtn->click();
   QApplication::processEvents();
+  auto* moveLimit = panel.findChild<QDoubleSpinBox*>(
+      u"spinParam-trajectory_velocity_turns_s"_s);
+  auto* acceleration = panel.findChild<QDoubleSpinBox*>(
+      u"spinParam-trajectory_accel_turns_s2"_s);
+  moveLimit->setValue(0.5);
+  panel.findChild<QPushButton*>(u"spinOuterVelBtn"_s)->click();
+  Require(!moveLimit->isVisibleTo(&panel) && acceleration->isVisibleTo(&panel),
+          "velocity must show acceleration only in the trajectory row");
+  for (auto* button : panel.findChildren<QPushButton*>())
+    Require(!(button->isVisibleTo(&panel) &&
+              button->property("spinPreset").toBool()),
+            "constant speed must not show speed presets");
+  resetBtn->click();
+  outerPosBtn->click();
+  Require(moveLimit->isVisibleTo(&panel) && moveLimit->value() == 0.5,
+          "switching back to position must preserve its move-limit draft");
   for (auto* b : panel.findChildren<QAbstractButton*>()) {
     if (b->isVisibleTo(&panel) && b->property("spinPreset").toBool()) {
       Require(!b->text().contains(u"圈"_s) && !b->text().contains(u"rev"_s),
@@ -1227,6 +1243,33 @@ void TestEmergencyDuringStopRamp() {
           "estop must interrupt a long normal-stop ramp and confirm shutdown");
 }
 
+void TestSimulatedVelocityReference() {
+  for (const double moveLimit : {0.5, 0.0}) {
+    guide::SpinController ctrl;
+    ctrl.setSimulatedMode(true, true);
+    guide::SpinTarget target;
+    target.mode = guide::SpinMode::Outer;
+    target.outerCmd = guide::SpinOuterCmd::Velocity;
+    target.velSpeedRps = 0.6;
+    target.velDir = moveLimit > 0 ? 1 : -1;
+    target.parameters = {{u"trajectory_velocity_turns_s"_s, moveLimit},
+                         {u"trajectory_accel_turns_s2"_s, 1.0},
+                         {u"velocity_limit_turns_s"_s, 3.0}};
+    bool ramped = false;
+    bool reached = false;
+    QObject::connect(&ctrl, &guide::SpinController::telemetryUpdated,
+                     [&](const guide::SpinTelemetry& sample) {
+                       const double speed = target.velDir * sample.speedRefRps;
+                       ramped |= speed > 0 && speed < 0.59;
+                       reached |= std::abs(speed - 0.6) < 1e-6;
+                     });
+    ctrl.startSpin(target);
+    Require(WaitUntil([&] { return reached; }) && ramped,
+            "velocity must ramp to its own target independently of the move "
+            "speed limit");
+  }
+}
+
 void TestSimulatedRunAndRunningWriteLock() {
   guide::SpinController ctrl;
   ctrl.setSimulatedMode(true, true);
@@ -1285,6 +1328,7 @@ int main(int argc, char** argv) {
   TestStoppedFaultAndSlowRamp();
   TestPartialParameterWriteReadback();
   TestEmergencyDuringStopRamp();
+  TestSimulatedVelocityReference();
   TestSimulatedRunAndRunningWriteLock();
   return 0;
 }

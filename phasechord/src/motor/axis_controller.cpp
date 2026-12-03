@@ -268,17 +268,16 @@ AxisController::Position AxisController::MeasuredPosition() const {
 bool AxisController::SoftTravelEnabled() const {
   return config_.soft_min_turns < config_.soft_max_turns;
 }
-// 速度和加速度上限均为正时才启用梯形轨迹。
+// 位移轨迹还需移动限速；定速指令本身给出目标速度。
 bool AxisController::TrajectoryEnabled() const {
-  return config_.trajectory_accel_turns_s2 > 0.0f && config_.trajectory_velocity_turns_s > 0.0f;
+  return config_.trajectory_accel_turns_s2 > 0.0f &&
+         (!tracking_move_ || config_.trajectory_velocity_turns_s > 0.0f);
 }
 
 void AxisController::UpdateReference(float dt) {
   float requested_velocity = velocity_target_;
   const float accel = TrajectoryEnabled() ? config_.trajectory_accel_turns_s2 : 0.0f;
   const float previous_velocity = status_.reference_velocity_turns_s;
-  const float velocity_limit = config_.trajectory_velocity_turns_s;
-  if (accel > 0.0f) { requested_velocity = std::clamp(requested_velocity, -velocity_limit, velocity_limit); }
   float remaining = goal_.Difference(target_);
   bool finite_goal = tracking_move_;
   if (SoftTravelEnabled() && !finite_goal && requested_velocity != 0.0f) {
@@ -289,7 +288,8 @@ void AxisController::UpdateReference(float dt) {
     finite_goal = true;
   }
   if (accel > 0.0f && finite_goal) {
-    const float speed = tracking_move_ ? velocity_limit : std::abs(requested_velocity);
+    const float speed = tracking_move_ ? config_.trajectory_velocity_turns_s
+                                       : std::abs(requested_velocity);
     // 预留下一拍位移与刹车距离；radicand 由 v² = 2as 反解可用速度。
     const float signed_previous = remaining < 0.0f ? -previous_velocity : previous_velocity;
     const float half_step = 0.5f * accel * dt;
@@ -528,8 +528,10 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       goal_ = MeasuredPosition();
       goal_.Advance(delta);
       // 有轨迹时由 UpdateReference 逐步逼近 goal_，否则直接跳到目标。
-      tracking_move_ = TrajectoryEnabled();
-      if (!tracking_move_) { target_ = goal_; }
+      tracking_move_ = true;
+      if (!TrajectoryEnabled()) {
+        target_ = goal_;
+      }
       velocity_target_ = 0.0f;
       break;
     }

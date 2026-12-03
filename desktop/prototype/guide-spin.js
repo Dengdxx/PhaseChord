@@ -54,11 +54,11 @@
     position_kp: { label: 'Kp', unit: 'N·m/rev', min: 0, max: 50, group: 'pid' },
     position_ki: { label: 'Ki', unit: 'N·m/(rev·s)', min: 0, max: 50, group: 'pid' },
     position_kd: { label: 'Kd', unit: 'N·m/(rev/s)', min: 0, max: 10, group: 'pid' },
-    trajectory_velocity_turns_s: { label: '轨迹速度', unit: 'rev/s', min: 0, max: 100, group: 'traj' },
+    trajectory_velocity_turns_s: { label: '移动限速', unit: 'rev/s', min: 0, max: 100, group: 'traj' },
     trajectory_accel_turns_s2: { label: '轨迹加速度', unit: 'rev/s²', min: 0, max: 500, group: 'traj' },
     position_integral_limit_nm: { label: '积分上限', unit: 'N·m', min: 0, max: 10, group: 'lim' },
     torque_limit_nm: { label: '力矩上限', unit: 'N·m', min: 0, max: 10, group: 'lim' },
-    velocity_limit_turns_s: { label: '速度上限', unit: 'rev/s', min: 0, max: 100, group: 'lim' },
+    velocity_limit_turns_s: { label: '超速保护阈值', unit: 'rev/s', min: 0, max: 100, group: 'lim' },
     torque_constant_nm_per_a: { label: '力矩常数 Kt', unit: 'N·m/A', min: 0, max: 5.0, group: 'lim' },
   });
 
@@ -282,7 +282,7 @@
     const required = [
       ['torque_constant_nm_per_a', 'torque_constant', '力矩常数 Kt（N·m/A，相电流峰值口径）'],
       ['torque_limit_nm', 'torque_limit', '力矩上限'],
-      ['velocity_limit_turns_s', 'velocity_limit', '速度上限'],
+      ['velocity_limit_turns_s', 'velocity_limit', '超速保护阈值'],
       ['position_kp', 'position_kp', '位置反馈增益 Kp'],
     ];
     const missing = required.find(([key]) => !(uiState.outerApplied[key] > 0));
@@ -618,7 +618,6 @@
         const maxSpd = Math.max(1, o.velocity_limit_turns_s);
         const iMax = Math.max(0, o.position_integral_limit_nm);
         const isVelCmd = uiState.outerCmd === 'vel';
-        const trajOn = o.trajectory_velocity_turns_s > 0 && o.trajectory_accel_turns_s2 > 0;
 
         if (!isVelCmd && uiState.excitation === 'step') {
           uiState.simPosGoalTurns = stepSign > 0 ? uiState.posMoveTurns : 0;
@@ -631,13 +630,10 @@
 
         for (let step = 0; step < subSteps; step += 1) {
           if (isVelCmd) {
-            if (trajOn) {
+            if (o.trajectory_accel_turns_s2 > 0) {
               const prevV = uiState.simRefVelRps;
-              const vLim = o.trajectory_velocity_turns_s;
-              const clampedReq = clamp(reqVel, -vLim, vLim);
               const maxDv = o.trajectory_accel_turns_s2 * subDt;
-              const dv = clampedReq - prevV;
-              const nextV = Math.abs(dv) <= maxDv ? clampedReq : prevV + Math.sign(dv) * maxDv;
+              const nextV = prevV + clamp(reqVel - prevV, -maxDv, maxDv);
               uiState.simRefVelRps = nextV;
               uiState.simRefPosTurns += 0.5 * (prevV + nextV) * subDt;
             } else {
@@ -647,7 +643,7 @@
             uiState.simPosGoalTurns = uiState.simRefPosTurns;
           } else {
             const remaining = uiState.simPosGoalTurns - uiState.simRefPosTurns;
-            if (trajOn) {
+            if (o.trajectory_velocity_turns_s > 0 && o.trajectory_accel_turns_s2 > 0) {
               const accel = o.trajectory_accel_turns_s2;
               const speed = o.trajectory_velocity_turns_s;
               const prevV = uiState.simRefVelRps;
@@ -1566,22 +1562,14 @@
       if (uiState.outerCmd === 'vel') {
         const uMeta = getSpeedBounds(uiState.velUnit, false);
         const dispSpd = formatSpeedValue(uiState.velSpeedRps, uiState.velUnit);
-        const presets = [2, 5, 10, 20].filter((v) => v <= uiState.outerApplied.velocity_limit_turns_s + 1e-4);
-        const presetHtml = presets
-          .map((v) => {
-            const active = Math.abs(uiState.velSpeedRps - v) < 0.25 ? 'is-active' : '';
-            return `<button type="button" class="spin-chip-btn ${active}" data-spin-preset="velSpeed" data-spin-val="${v}" ${targetLocked ? 'disabled' : ''}>${v} rev/s</button>`;
-          })
-          .join('');
 
         controlsHtml = `
           ${cmdHeader}
-          <div class="spin-presets">${presetHtml}</div>
           <div>
             <input type="range" class="spin-slider" data-spin-slider="velSpeed" min="${uMeta.min}" max="${uMeta.max}" step="${uMeta.step}" value="${escAttr(dispSpd)}" aria-label="速度滑条" ${targetLocked ? 'disabled' : ''} />
             <div class="spin-sub-note">
               <span data-spin-live="velEquiv">= ${formatSigned(uiState.velDir * uiState.velSpeedRps, 1)} rev/s · ${uiState.velDir * Math.round(uiState.velSpeedRps * 60)} RPM</span>
-              <span>上限 ${formatNumber(uiState.outerApplied.velocity_limit_turns_s)} rev/s</span>
+              <span>超速保护阈值 ${formatNumber(uiState.outerApplied.velocity_limit_turns_s)} rev/s</span>
             </div>
           </div>
           ${renderDurationBar()}
@@ -1770,7 +1758,8 @@
           <h4>${label}</h4>
           <div class="spin-ledger ${group === 'lim' ? 'has-four' : ''}">
             ${Object.entries(OUTER_META)
-              .filter(([, meta]) => meta.group === group)
+              .filter(([key, meta]) => meta.group === group &&
+                (key !== 'trajectory_velocity_turns_s' || uiState.outerCmd === 'pos'))
               .map(([key, meta]) => renderLedgerCell('outer', key, meta, uiState.outerDraft[key], busy))
               .join('')}
           </div>
@@ -2182,8 +2171,6 @@
         uiState.iqTarget = clamp(val, -limit, limit);
       } else if (kind === 'olVoltage') {
         uiState.olVoltageV = val;
-      } else if (kind === 'velSpeed') {
-        uiState.velSpeedRps = clamp(val, 0.5, 50.0);
       }
       syncIdleRefPreview();
       if (typeof window.render === 'function') window.render();

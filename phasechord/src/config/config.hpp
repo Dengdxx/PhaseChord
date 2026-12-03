@@ -101,9 +101,10 @@ struct AxisConfig {
   // 电阻标定：正交电流比上限，为 0 时关闭该判据；第二档目标电流 A，为 0 时改用固定电压。
   float calibration_resistance_max_beta_ratio = 0;
   float calibration_resistance_target_a = 0;
-  // 正常轨迹的最高机械速度 turn/s 与加减速度 turn/s²；两项均为正时启用轨迹规划。
+  // 移动限速（turn/s）仅用于 move。两项均为正时规划位移，加速度单独为正时也对
+  // velocity 生效。
   float trajectory_velocity_turns_s = 0;
-  float trajectory_accel_turns_s2 = 0;
+  float trajectory_accel_turns_s2 = 0;  // 参考速度的加减速度（turn/s²）。
   // 跟随误差门限：位置 turn、速度 turn/s、持续时间 ms；时间为 0 时全部关闭。
   float following_position_turns = 0;
   float following_velocity_turns_s = 0;
