@@ -3,6 +3,8 @@
  */
 
 #include <QButtonGroup>
+#include <QCheckBox>
+#include <QComboBox>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFontDatabase>
@@ -392,6 +394,31 @@ int main(int argc, char** argv) {
                                      u"/qt-motors-1280x800.png"_s),
                   "cannot save motor profile layout screenshot");
   }
+  RequireLayout(window.showWaves({}, {}), "demo waves must load");
+  SettleLayout(window);
+  auto* analysis_mode = window.findChild<QComboBox*>(u"waveAnalysisMode"_s);
+  auto* show_primary = window.findChild<QCheckBox*>(u"waveShowPrimary"_s);
+  RequireLayout(analysis_mode && show_primary,
+                "wave analysis controls must exist");
+  show_primary->setChecked(true);
+  analysis_mode->setCurrentIndex(2);
+  SettleLayout(window);
+  RequireLayout(!window.hasHeightForWidth() && window.heightForWidth(640) == -1,
+                "top-level workbench must not adopt child height-for-width");
+  window.resize(640, 480);
+  SettleLayout(window);
+  RequireLayout(window.size() == QSize(640, 480),
+                "workbench must shrink to 640x480 during wave analysis");
+  page_nav->setCurrentIndex(2);
+  SettleLayout(window);
+  RequireLayout(!window.hasHeightForWidth() && window.size() == QSize(640, 480),
+                "workbench must keep 640x480 when switching to motors tab");
+  page_nav->setCurrentIndex(0);
+  SettleLayout(window);
+  RequireLayout(
+      !window.hasHeightForWidth() && window.size() == QSize(640, 480),
+      "workbench must keep 640x480 when switching back to device tab");
+  analysis_mode->setCurrentIndex(0);
   page_nav->setCurrentIndex(0);
   SettleLayout(window);
   return 0;

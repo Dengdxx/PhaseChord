@@ -28,6 +28,10 @@ WorkbenchFrame::WorkbenchFrame() {
   }
 }
 
+bool WorkbenchFrame::hasHeightForWidth() const { return false; }
+
+int WorkbenchFrame::heightForWidth(int) const { return -1; }
+
 bool WorkbenchFrame::usesIntegratedChrome() const {
 #ifdef Q_OS_WIN
   return QGuiApplication::platformName() == u"windows"_s;

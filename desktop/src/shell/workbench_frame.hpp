@@ -15,6 +15,9 @@ class QShowEvent;
 class WorkbenchFrame : public QWidget {
  public:
   WorkbenchFrame();
+  // 顶层窗口不由子页的 heightForWidth 接管系统缩放，避免撑高窗口或阻碍缩高。
+  bool hasHeightForWidth() const override;
+  int heightForWidth(int width) const override;
 
  protected:
   bool usesIntegratedChrome() const;
