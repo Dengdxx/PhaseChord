@@ -45,6 +45,8 @@
 .cal-prep { border-top: 1px solid var(--line-soft); padding-top: 13px; }
 .cal-prep h4 { margin-bottom: 4px; }
 .cal-prep .cal-effect { color: var(--amber); }
+.cal-option { display: flex; align-items: center; gap: 8px; margin: 6px 0; font-size: 14px; color: var(--ink); }
+.cal-steps { color: var(--ink-secondary); }
 .cal-run { margin-top: auto; padding-top: 14px; }
 .cal-run button { padding-inline: 18px; }
 .cal-footer { margin-top: 12px; padding: 10px 16px; }

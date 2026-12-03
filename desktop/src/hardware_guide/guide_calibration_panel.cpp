@@ -4,6 +4,7 @@
 #include "guide_calibration_panel.hpp"
 
 #include <QButtonGroup>
+#include <QCheckBox>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QJsonArray>
@@ -25,25 +26,29 @@ namespace {
 struct Item {
   QString task, action, group, title, description, setup;
 };
-const std::array<Item, 6> items{
+// 列表按依赖顺序合并为 4 项；rl 和 sweep 在上位机分别串联 R/L 或按勾选分派。
+const std::array<Item, 4> items{
     {{"sense.zero", "zero", u"电流采样"_s, u"三相电流校零"_s,
       u"测量三相零电流时的 ADC 偏置。"_s,
       u"保持关桥，确认三相实际电流均为零。"_s},
-     {"cal.r", "r", u"电机电气参数"_s, u"相电阻辨识"_s,
-      u"用两档电压和稳态电流辨识绕组相电阻。"_s,
-      u"固定电机轴，核对限压、限流及独立断电条件。"_s},
-     {"cal.l", "l", u"电机电气参数"_s, u"相电感辨识"_s,
-      u"用电流瞬态和已生效的相电阻估算相电感。"_s,
-      u"固定电机轴，核对相电阻和允许的脉冲电流。"_s},
-     {"cal.commutation", "commutation", u"编码器与换相"_s, u"换相标定"_s,
-      u"正反向扫转，测量编码器方向和换相偏置。"_s,
-      u"核对极对数，给转轴留出自由扫转行程。完成后停用旧编码器误差表和齿槽补偿。"_s},
-     {"cal.encoder-basic", "encoder", u"编码器与换相"_s, u"编码器误差校正"_s,
-      u"正反向扫转，测量单圈角度偏差并生成 256 点校正表。"_s,
-      u"核对极对数和双向行程。完成后同时更新方向和换相偏置，停用旧齿槽补偿。"_s},
+     {"cal.rl", "rl", u"电机电气参数"_s, u"相电阻与相电感"_s,
+      u"先用两档电压和稳态电流辨识相电阻，再用电流瞬态和刚测得的相电阻估算相电感。两步连续执行，相电阻失败时不再测相电感。"_s,
+      u"固定电机轴，核对台架的限压、限流和独立断电条件。"_s},
+     {"cal.sweep", "sweep", u"编码器与换相"_s, u"换相与编码器"_s,
+      u"正反向扫转，确定编码器方向和换相电角度偏置；勾选误差表时，同一次扫转还会生成 256 点角度校正表。"_s,
+      u"核对极对数，卸除外载，确认转轴可低负载自由转动，正反两个方向均有整圈以上行程。"_s},
      {"algorithm.cogging-calibration", "cogging", u"齿槽补偿"_s, u"齿槽标定"_s,
-      u"在 256 个位置双向驻留，测量抵消齿槽力矩所需的电流。"_s,
+      u"在 256 个机械位置双向驻留，测量抵消齿槽力矩所需的电流。"_s,
       u"先验证电流闭环和位置保持，卸除周期性外负载并留出完整行程。"_s}}};
+int taskIndex(const QString& task) {
+  if (task == "sense.zero") return 0;
+  if (task == "cal.r" || task == "cal.l" || task == "cal.rl") return 1;
+  if (task == "cal.commutation" || task == "cal.encoder-basic" ||
+      task == "cal.encoder" || task == "cal.sweep")
+    return 2;
+  if (task == "algorithm.cogging-calibration") return 3;
+  return -1;
+}
 QString number(const QJsonObject& p, const QString& key, double scale = 1) {
   return p[key].isDouble() ? QString::number(p[key].toDouble() * scale, 'g', 6)
                            : u"—"_s;
@@ -54,19 +59,20 @@ QString summary(int i, const QJsonObject& p) {
     case 0:
       return p["current_zero_valid_mask"].toInt() == 7 ? u"三相有效"_s
                                                        : u"待校零"_s;
-    case 1:
-      return p["phase_resistance_ohm"].toDouble() > 0
-                 ? number(p, "phase_resistance_ohm") + u" Ω"_s
-                 : u"待标定"_s;
+    case 1: {
+      const bool hasR = p["phase_resistance_ohm"].toDouble() > 0;
+      const bool hasL = p["phase_inductance_h"].toDouble() > 0;
+      if (hasR && hasL) {
+        return number(p, "phase_resistance_ohm") + u" Ω · "_s +
+               number(p, "phase_inductance_h", 1000) + u" mH"_s;
+      }
+      return hasR ? u"R 已标定 · L 待标定"_s : u"待标定"_s;
+    }
     case 2:
-      return p["phase_inductance_h"].toDouble() > 0
-                 ? number(p, "phase_inductance_h", 1000) + u" mH"_s
-                 : u"待标定"_s;
-    case 3:
-      return p["commutation_calibrated"].toInt() ? u"换相有效"_s : u"待标定"_s;
-    case 4:
-      return p["encoder_correction_enabled"].toInt() ? u"误差表已启用"_s
-                                                     : u"误差表未启用"_s;
+      if (!p["commutation_calibrated"].toInt()) return u"待标定"_s;
+      return p["encoder_correction_enabled"].toInt()
+                 ? u"换相有效 · 误差表启用"_s
+                 : u"换相有效 · 误差表未启用"_s;
     default:
       return p["cogging_enabled"].toInt() ? u"补偿已启用"_s : u"补偿未启用"_s;
   }
@@ -138,12 +144,14 @@ class TablePlot : public QWidget {
 
 struct GuideCalibrationPanel::Ui {
   GuideCalibrationPanel* owner;
-  int index = 4;
+  int index = 2;
   QBoxLayout* columns;
   QButtonGroup* list;
-  std::array<QLabel*, 6> states;
+  std::array<QLabel*, 4> states;
   std::array<QLabel*, 3> metricNames, metricValues;
-  QLabel *title, *ready, *description, *setup, *feedback, *storage;
+  QLabel *title, *ready, *description, *setup, *effectLabel, *feedback,
+      *storage;
+  QCheckBox* encoderTableCheck;
   QPushButton *read, *run, *save, *verify, *cancel;
   QFrame* faultStrip;
   QLabel* faultText;
@@ -242,6 +250,14 @@ struct GuideCalibrationPanel::Ui {
     setup = label({});
     setup->setWordWrap(true);
     box->addWidget(setup);
+    encoderTableCheck = new QCheckBox(u"生成并启用编码器误差表"_s);
+    encoderTableCheck->setObjectName("calibrationEncoderTable");
+    encoderTableCheck->setChecked(true);
+    box->addWidget(encoderTableCheck);
+    effectLabel = label({}, "muted");
+    effectLabel->setObjectName("calibrationEffect");
+    effectLabel->setWordWrap(true);
+    box->addWidget(effectLabel);
     box->addStretch();
     auto* ops = new QHBoxLayout;
     run = new QPushButton;
@@ -272,6 +288,8 @@ struct GuideCalibrationPanel::Ui {
     main->addStretch();
     QObject::connect(list, &QButtonGroup::idClicked, panel,
                      [this](int i) { select(i); });
+    QObject::connect(encoderTableCheck, &QCheckBox::toggled, panel,
+                     [this] { refresh(); });
     QObject::connect(read, &QPushButton::clicked, panel,
                      &GuideCalibrationPanel::readRequested);
     QObject::connect(cancel, &QPushButton::clicked, panel,
@@ -300,16 +318,25 @@ struct GuideCalibrationPanel::Ui {
   }
   void confirm(bool saving) {
     const auto expected = snapshot;
-    const QString task = saving ? u"config.save"_s : items[index].task;
-    const QString text =
-        saving ? u"将当前 RAM 的全部参数和两张补偿表保存到 Flash。"_s
-               : items[index].setup;
+    const bool enc = encoderTableCheck && encoderTableCheck->isChecked();
+    const QString task =
+        saving       ? u"config.save"_s
+        : index == 2 ? (enc ? u"cal.encoder-basic"_s : u"cal.commutation"_s)
+                     : items[index].task;
+    const QString action = saving ? u"save"_s
+                           : index == 2
+                               ? (enc ? u"encoder"_s : u"commutation"_s)
+                               : items[index].action;
+    QString text = saving ? u"将当前 RAM 的全部参数和两张补偿表保存到 Flash。"_s
+                          : items[index].setup;
+    if (!saving && effectLabel->isVisible() && !effectLabel->text().isEmpty()) {
+      text += u"\n\n"_s + effectLabel->text();
+    }
     if (QMessageBox::question(owner,
                               saving ? u"保存到 Flash"_s : items[index].title,
                               text, QMessageBox::Ok | QMessageBox::Cancel,
                               QMessageBox::Cancel) == QMessageBox::Ok)
-      emit owner->actionRequested(
-          task, saving ? u"save"_s : items[index].action, expected);
+      emit owner->actionRequested(task, action, expected);
   }
   void refresh() {
     const auto uid = device["info"].toObject()["board_uid"].toString();
@@ -317,9 +344,21 @@ struct GuideCalibrationPanel::Ui {
         available && !uid.isEmpty() && snapshot["board_uid"] == uid;
     const auto p = fresh ? parameters : QJsonObject{};
     const auto& item = items[index];
+    const bool encEnabled = encoderTableCheck->isChecked();
     title->setText(item.title);
     description->setText(item.description);
     setup->setText(item.setup);
+    encoderTableCheck->setVisible(index == 2);
+    encoderTableCheck->setEnabled(!busy);
+    const QString effectText =
+        index == 1 ? u"将依次执行相电阻（cal r）和相电感（cal l）。"_s
+        : index == 2
+            ? (encEnabled
+                   ? u"更新方向与换相偏置，启用新的编码器误差表，并停用旧齿槽补偿。"_s
+                   : u"更新方向与换相偏置，停用旧编码器误差表和齿槽补偿。"_s)
+            : QString{};
+    effectLabel->setVisible(!effectText.isEmpty());
+    effectLabel->setText(effectText);
     for (int i = 0; i < int(items.size()); ++i)
       states[i]->setText(summary(i, p));
     auto metric = [&](int i, const QString& name, const QString& key,
@@ -337,31 +376,30 @@ struct GuideCalibrationPanel::Ui {
         metric(i, QString(QChar('A' + i)) + u" 相零偏"_s,
                "offset_" + QString(QChar('a' + i)), "counts", 1,
                p["current_zero_valid_mask"].toInt() & (1 << i));
-    } else if (index <= 2) {
-      metric(0, u"相电阻 R"_s, "phase_resistance_ohm", u"Ω"_s);
-      metric(1, u"相电感 L"_s, "phase_inductance_h", "mH", 1000);
+    } else if (index == 1) {
+      metric(0, u"相电阻 R"_s, "phase_resistance_ohm", u"Ω"_s, 1,
+             p["phase_resistance_ohm"].toDouble() > 0);
+      metric(1, u"相电感 L"_s, "phase_inductance_h", "mH", 1000,
+             p["phase_inductance_h"].toDouble() > 0);
       metric(2, u"校准电流上限"_s, "calibration_current_a", "A");
-    } else if (index <= 4) {
+    } else if (index == 2) {
       metric(0, u"编码器方向"_s, "direction", {}, 1, comm);
       metric(1, u"换相偏置"_s, "electrical_offset_rad", "rad", 1, comm);
-      if (index == 3)
-        metric(2, u"极对数"_s, "pole_pairs");
-      else
-        metric(2, u"校正满幅"_s, "encoder_correction_scale_turns", u"°"_s, 360,
-               p["encoder_correction_enabled"].toInt());
+      metric(2, u"校正满幅"_s, "encoder_correction_scale_turns", u"°"_s, 360,
+             p["encoder_correction_enabled"].toInt());
     } else {
       metric(0, u"补偿满幅"_s, "cogging_scale_a", "mA", 1000,
              p["cogging_enabled"].toInt());
       metric(1, u"运行限流"_s, "current_limit_a", "A");
       metric(2, u"转矩常数 Kt"_s, "torque_constant_nm_per_a", u"N·m/A"_s);
     }
-    const bool enc = index == 4;
+    const bool enc = index == 2;
     const QString key = enc ? "encoder_correction" : "cogging";
     plot->nodes = snapshot["tables"].toObject()[key].toArray();
     plot->scale = enc ? p["encoder_correction_scale_turns"].toDouble() * 360
                       : p["cogging_scale_a"].toDouble() * 1000;
     plot->encoder = enc;
-    plot->setVisible((enc || index == 5) && p[key + "_enabled"].toInt() &&
+    plot->setVisible((enc || index == 3) && p[key + "_enabled"].toInt() &&
                      plot->nodes.size() == 256);
     plot->update();
     const auto status = device["status"].toObject();
@@ -384,7 +422,11 @@ struct GuideCalibrationPanel::Ui {
     const bool idle = fresh && status["state"] == "idle" && off("pwm") &&
                       off("armed") && off("zero_active") && off("fault") &&
                       off("board_fault");
-    const auto reply = device["readiness"].toObject()[item.action].toObject();
+    const QString readyAction =
+        index == 1   ? u"r"_s
+        : index == 2 ? (encEnabled ? u"encoder"_s : u"commutation"_s)
+                     : item.action;
+    const auto reply = device["readiness"].toObject()[readyAction].toObject();
     const bool deviceReady =
         idle && (index == 0 || (reply["ok"] == true && reply["ready"] == true));
     ready->setText(unknown       ? u"输出未知"_s
@@ -422,12 +464,17 @@ GuideCalibrationPanel::GuideCalibrationPanel(QWidget* parent)
 }
 GuideCalibrationPanel::~GuideCalibrationPanel() = default;
 bool GuideCalibrationPanel::selectTask(const QString& task) {
-  for (int i = 0; i < int(items.size()); ++i) {
-    if (items[i].task != task) continue;
-    ui_->select(i);
-    return true;
+  const int i = taskIndex(task);
+  if (i < 0) return false;
+  if (i == 2 && task == "cal.commutation") {
+    const QSignalBlocker b(ui_->encoderTableCheck);
+    ui_->encoderTableCheck->setChecked(false);
+  } else if (i == 2 && (task == "cal.encoder-basic" || task == "cal.encoder")) {
+    const QSignalBlocker b(ui_->encoderTableCheck);
+    ui_->encoderTableCheck->setChecked(true);
   }
-  return false;
+  ui_->select(i);
+  return true;
 }
 void GuideCalibrationPanel::setAppearance(const AppearanceTheme& theme) {
   ui_->plot->lineColor = theme.semanticInk(theme.accent(), theme.surface());
@@ -445,14 +492,15 @@ void GuideCalibrationPanel::setSnapshot(const QJsonObject& snapshot,
   ui_->parameters = snapshot["source"] == "simulation"
                         ? snapshot["parameters"].toObject()
                         : guide::configurationParameters(snapshot);
-  for (int i = 0; i < int(items.size()); ++i) {
-    if (items[i].task != completedTask || snapshot.isEmpty()) continue;
+  const int i = taskIndex(completedTask);
+  if (i >= 0 && !snapshot.isEmpty()) {
     auto change = summary(i, ui_->parameters);
     if (!previous.isEmpty() && summary(i, previous) != change)
       change = summary(i, previous) + u" → "_s + change;
-    ui_->lastReadbacks[completedTask] =
+    const QString& key = items[i].task;
+    ui_->lastReadbacks[key] =
         QTime::currentTime().toString("HH:mm:ss") + u" 已读回 · "_s + change;
-    if (i == ui_->index) showMessage(ui_->lastReadbacks[completedTask]);
+    if (i == ui_->index) showMessage(ui_->lastReadbacks[key]);
   }
   ui_->refresh();
 }

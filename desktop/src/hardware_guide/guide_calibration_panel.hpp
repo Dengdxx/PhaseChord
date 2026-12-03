@@ -1,5 +1,5 @@
 /** @file guide_calibration_panel.hpp
- *  @brief 集中展示六项标定的设备读回和单圈补偿曲线。
+ *  @brief 集中展示四项标定的设备读回和单圈补偿曲线。
  */
 #pragma once
 

@@ -368,7 +368,8 @@ CalibrationReadback runCalibration(const QString& action, const Row& expected,
   };
   JobConsole port(console, cancel, observe);
   try {
-    const QStringList powered{"r", "l", "commutation", "encoder", "cogging"};
+    const QStringList powered{"r",           "l",       "rl",
+                              "commutation", "encoder", "cogging"};
     if (!powered.contains(action) && action != "zero" && action != "save" &&
         action != "verify")
       bench::fail(u"未知标定动作。"_s);
@@ -401,24 +402,36 @@ CalibrationReadback runCalibration(const QString& action, const Row& expected,
     } else if (action == "zero") {
       ZeroCurrent(port);
     } else {
-      const auto ready = bench::ready(port, action);
-      if (ready["ready"] != true)
-        bench::fail(u"设备未就绪：%1"_s.arg(ready["reason"].toString()));
-      Call(port, "cal " + action);
-      bench::Experiment trial("trial", {}, port);
-      const auto state = trial.idle("cal_" + action, 1800);
-      RequireIdle(state, true);
-      if (bench::value(state, "cal_progress") < .999 ||
-          bench::value(state, "cal_failure") != 0)
-        bench::fail(
-            u"标定未完成，失败码 %1。"_s.arg(state["cal_failure"].toInt()));
+      const auto runSingleCal = [&](const QString& stepAction) {
+        CheckCanceled(cancel);
+        const auto ready = bench::ready(port, stepAction);
+        if (ready["ready"] != true)
+          bench::fail(u"设备未就绪：%1"_s.arg(ready["reason"].toString()));
+        Call(port, "cal " + stepAction);
+        bench::Experiment trial("trial", {}, port);
+        const auto state = trial.idle("cal_" + stepAction, 1800);
+        RequireIdle(state, true);
+        if (bench::value(state, "cal_progress") < .999 ||
+            bench::value(state, "cal_failure") != 0)
+          bench::fail(
+              u"标定未完成，失败码 %1。"_s.arg(state["cal_failure"].toInt()));
+      };
+      if (action == "rl") {
+        runSingleCal(u"r"_s);
+        RequireIdle(Call(port, "status"), true);
+        runSingleCal(u"l"_s);
+      } else {
+        runSingleCal(action);
+      }
     }
     RequireIdle(Call(port, "status"), true);
     result.ram = bench::readConfigurationSnapshot(port, uid, {});
     const auto values = guide::configurationParameters(result.ram);
     if ((action == "zero" && values["current_zero_valid_mask"] != 7) ||
-        (action == "r" && !(values["phase_resistance_ohm"].toDouble() > 0)) ||
-        (action == "l" && !(values["phase_inductance_h"].toDouble() > 0)) ||
+        ((action == "r" || action == "rl") &&
+         !(values["phase_resistance_ohm"].toDouble() > 0)) ||
+        ((action == "l" || action == "rl") &&
+         !(values["phase_inductance_h"].toDouble() > 0)) ||
         ((action == "commutation" || action == "encoder") &&
          values["commutation_calibrated"] != 1) ||
         (action == "encoder" && values["encoder_correction_enabled"] != 1) ||
@@ -434,7 +447,8 @@ CalibrationReadback runCalibration(const QString& action, const Row& expected,
     const auto reasons = bench::faultDescriptions(faultStatus);
     if (!reasons.isEmpty())
       result.message = u"设备故障：%1"_s.arg(reasons.join(u" · "_s));
-    if (!result.output_unknown && (action == "r" || action == "l") &&
+    if (!result.output_unknown &&
+        (action == "r" || action == "l" || action == "rl") &&
         ReportsStopped(faultStatus) && faultStatus["cal_failure"] == 6 &&
         faultStatus["fault"] == 8) {
       try {

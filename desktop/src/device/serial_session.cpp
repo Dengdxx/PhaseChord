@@ -738,8 +738,11 @@ void SerialSession::applySimulatedAction(const QString& task,
     ram["phase_resistance_ohm"] = .806;
   else if (task == "cal.l")
     ram["phase_inductance_h"] = .000982;
-  else if (task == "cal.commutation" || task == "cal.encoder-basic" ||
-           task == "cal.encoder" || task == "algorithm.cogging-calibration") {
+  else if (task == "cal.rl") {
+    ram["phase_resistance_ohm"] = .806;
+    ram["phase_inductance_h"] = .000982;
+  } else if (task == "cal.commutation" || task == "cal.encoder-basic" ||
+             task == "cal.encoder" || task == "algorithm.cogging-calibration") {
     const bool cogging = task == "algorithm.cogging-calibration";
     const bool encoder = task == "cal.encoder-basic" || task == "cal.encoder";
     if (!cogging) {

@@ -77,8 +77,7 @@ void CheckCalibrationPage(QApplication& app, Workbench& window,
   confirm("calibrationStart", QMessageBox::Cancel);
   RequireRecovery(window.session().simulatedSnapshot() == before,
                   "cancel must preserve simulated RAM");
-  for (const char* action :
-       {"zero", "r", "l", "commutation", "encoder", "cogging"}) {
+  for (const char* action : {"zero", "rl", "sweep", "cogging"}) {
     panel->findChild<QPushButton*>("calibration-" + QByteArray(action))
         ->click();
     confirm("calibrationStart");
@@ -87,16 +86,17 @@ void CheckCalibrationPage(QApplication& app, Workbench& window,
       RequireRecovery(
           p["offset_a"] == 2047.9 && p["current_zero_valid_mask"] == 7,
           "zero readback");
-    if (QString(action) == "r")
-      RequireRecovery(p["phase_resistance_ohm"] == .806, "resistance readback");
-    if (QString(action) == "l")
-      RequireRecovery(p["phase_inductance_h"] == .000982,
-                      "inductance readback");
-    if (QString(action) == "commutation")
-      RequireRecovery(p["direction"] == -1 && p["commutation_calibrated"] == 1,
-                      "commutation readback");
-    if (QString(action) == "encoder" || QString(action) == "cogging") {
-      const bool encoder = QString(action) == "encoder";
+    if (QString(action) == "rl")
+      RequireRecovery(p["phase_resistance_ohm"] == .806 &&
+                          p["phase_inductance_h"] == .000982,
+                      "merged resistance and inductance readback");
+    if (QString(action) == "sweep" || QString(action) == "cogging") {
+      const bool encoder = QString(action) == "sweep";
+      if (encoder) {
+        RequireRecovery(
+            p["direction"] == -1 && p["commutation_calibrated"] == 1,
+            "commutation readback from sweep");
+      }
       const QString key = encoder ? "encoder_correction" : "cogging";
       const auto table = window.session()
                              .simulatedSnapshot()["tables"]
@@ -114,7 +114,11 @@ void CheckCalibrationPage(QApplication& app, Workbench& window,
   }
   confirm("calibrationSave");
   const auto saved = window.session().simulatedSnapshot();
-  panel->findChild<QPushButton*>("calibration-commutation")->click();
+  panel->findChild<QPushButton*>("calibration-sweep")->click();
+  auto* encoderCheck = panel->findChild<QCheckBox*>("calibrationEncoderTable");
+  RequireRecovery(encoderCheck && encoderCheck->isChecked(),
+                  "sweep defaults to generating the encoder correction table");
+  encoderCheck->setChecked(false);
   confirm("calibrationStart");
   RequireRecovery(params()["cogging_enabled"] == 0 &&
                       params()["encoder_correction_enabled"] == 0,

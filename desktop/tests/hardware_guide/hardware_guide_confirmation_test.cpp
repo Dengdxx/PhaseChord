@@ -162,7 +162,7 @@ void checkDirectCalibration() {
                    [&](const QString& task, const QString& action,
                        const bench::Row& expected) {
                      requested =
-                         task == "cal.r" && action == "r" && expected == ram;
+                         task == "cal.rl" && action == "rl" && expected == ram;
                    });
   QTimer::singleShot(0, [] {
     auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
@@ -173,12 +173,19 @@ void checkDirectCalibration() {
   panel->findChild<QPushButton*>("calibrationStart")->click();
   require(requested && !page.session() && !QApplication::activeModalWidget(),
           "real calibration must not open session intake");
-  for (const auto& action :
-       QStringList{"zero", "r", "l", "commutation", "encoder", "cogging"}) {
+  for (const auto& action : QStringList{"zero", "r", "l", "rl", "commutation",
+                                        "encoder", "cogging"}) {
+    const int rBefore = board.calls.count("cal r");
+    const int lBefore = board.calls.count("cal l");
     const auto result =
         commissioning::runCalibration(action, ram, board, cancel);
     require(result.success && !result.output_unknown && !result.ram.isEmpty(),
             "direct calibration without session");
+    if (action == "rl") {
+      require(board.calls.count("cal r") == rBefore + 1 &&
+                  board.calls.count("cal l") == lBefore + 1,
+              "merged rl calibration must execute cal r then cal l");
+    }
     ram = result.ram;
   }
   auto save = commissioning::runCalibration("save", ram, board, cancel);
@@ -200,10 +207,10 @@ void checkDirectCalibration() {
                          board.uid);
     QTimer::singleShot(3000, &saveLoop, &QEventLoop::quit);
     saveLoop.exec();
-    require(spinSaved["board_uid"] == board.uid &&
-                spinSaved["tables"].toObject()["cogging"].toArray().size() ==
-                    256,
-            "spin saveToFlash captures full pre-save snapshot on the board");
+    require(
+        spinSaved["board_uid"] == board.uid &&
+            spinSaved["tables"].toObject()["cogging"].toArray().size() == 256,
+        "spin saveToFlash captures full pre-save snapshot on the board");
   }
   require(commissioning::runCalibration("verify", save.saved, board, cancel)
               .success,
@@ -240,6 +247,14 @@ void checkDirectCalibration() {
               QStringLiteral("轴位置变化 6 码，门限 4 码")) &&
           !failed.message.contains("rev/s") && !board.calls.contains("clear"),
       "retain the first R/L fault reason and show the encoder span and limit");
+  {
+    const int lCallsBefore = board.calls.count("cal l");
+    const auto rlFailed =
+        commissioning::runCalibration("rl", changed.ram, board, cancel);
+    require(!rlFailed.success && rlFailed.message.contains("cal_failure=6") &&
+                board.calls.count("cal l") == lCallsBefore,
+            "merged rl calibration stops after R fault without sending cal l");
+  }
   board.motionDiagnostics = {{"samples", 17},
                              {"peak_abs_velocity_turns_s", .02}};
   const auto older =
