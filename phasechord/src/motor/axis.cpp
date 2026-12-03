@@ -302,9 +302,10 @@ phasechord::CalibrationKind CalibrationName(const char* name) {
 // 没有到点的音时返回 true。
 bool AdvanceMelody(const char** blocker = nullptr) {
   phasechord::ToneSequencer::Request note;
-  // tone_active 是单字节，前台无锁读取不会撕裂；
-  // 晚一拍看到只会让下一个音晚一轮提交。
-  if (!melody.Poll(TIM2->CNT, G431_TIM2_HZ, axis.status().tone_active, note)) {
+  const uint32_t mask = G431_ControlLock();
+  const bool tone_active = axis.status().tone_active;
+  G431_ControlUnlock(mask);
+  if (!melody.Poll(TIM2->CNT, G431_TIM2_HZ, tone_active, note)) {
     return true;
   }
   phasechord::AxisRequest request{phasechord::AxisRequestKind::kTone};
