@@ -11,6 +11,8 @@
   .spin-shell { grid-template-columns: minmax(490px, 46fr) minmax(0, 54fr); }
 }
 .spin-mode-bar .segmented button { font-size: 16px; min-height: 32px; }
+.spin-mode-bar .spin-outer-impl { flex: none; }
+.spin-mode-bar .spin-outer-impl button { flex: none; font-size: 14px; min-height: 28px; padding: 2px 10px; }
 .spin-mode-bar { padding-block: 6px; }
 .spin-mode-tag, .spin-alert, .spin-alert button,
 .spin-unit, .spin-chip-btn, .spin-slider-scale, .spin-sub-note,
@@ -18,7 +20,7 @@
 .spin-duration-chip, .spin-meter-head, .spin-meter-head strong,
 .spin-sync-tag, .spin-zone-actions button, .spin-ff-btn,
 .spin-bench-line, .spin-bench-line button,
-.spin-metric-label { font-size: 14px; }
+.spin-metric-label, .spin-param-note { font-size: 14px; }
 .spin-zone-title, .spin-confirm, .spin-actions button { font-size: 16px; }
 .spin-workspace input.spin-hero-input[type="number"] {
   width: 104px; min-height: 38px; font-size: 26px;
@@ -27,21 +29,13 @@
   min-height: 28px; font-size: 16px;
 }
 .spin-params-zone { gap: 4px; padding: 5px 16px; }
-.spin-param-group { grid-template-columns: 58px minmax(0, 1fr); gap: 12px; }
+.spin-param-group { grid-template-columns: 64px minmax(0, 1fr); gap: 12px; }
 .spin-param-group h4 { font-size: 14px; line-height: 20px; }
 .spin-ledger { gap: 6px 10px; }
-.spin-param-group:has(#spin-outer-trajectory_velocity_turns_s) .spin-ledger {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
 .spin-cell { gap: 2px; }
 .spin-cell-head label, .spin-cell-head > span { font-size: 14px; line-height: 20px; }
 .spin-cell-ctrl { gap: 5px; min-height: 28px; padding: 0 7px; }
 .spin-workspace .spin-cell-ctrl input[type="number"] { font-size: 16px; min-height: 24px; }
-@container workbench (min-width: 741px) {
-  .spin-param-group:has(#spin-outer-position_kp) .spin-ledger {
-    grid-template-columns: 9fr 11fr 11fr;
-  }
-}
 .spin-cell-ctrl small { font-size: 12px; line-height: 20px; }
 .spin-cell.is-readonly strong { font-size: 16px; }
 .spin-metric-val { font-size: 24px; line-height: 32px; }

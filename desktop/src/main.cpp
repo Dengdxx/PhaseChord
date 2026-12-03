@@ -473,6 +473,24 @@ class Workbench : public WorkbenchFrame {
                 panel->showMessage(message);
               }
             });
+    connect(&spin_controller_, &guide::SpinController::flashSaved, this,
+            [this](const QString& message, const QJsonObject& saved) {
+              if (!CurrentTarget().isReal()) {
+                session_.applySimulatedAction(u"config.save"_s, {});
+                if (auto* panel = guide_->calibrationPanel()) {
+                  panel->setSnapshot(session_.simulatedSnapshot());
+                  panel->setSavedSnapshot(session_.simulatedSavedSnapshot());
+                }
+                Refresh();
+              } else if (!saved.isEmpty()) {
+                const auto uid = saved.value(u"board_uid"_s).toString();
+                if (!uid.isEmpty()) RecordCalibrationSave(uid, saved);
+                if (auto* panel = guide_->calibrationPanel())
+                  panel->setSnapshot(saved);
+              }
+              if (auto* spin = guide_->spinPanel()) spin->showMessage(message);
+              ShowFeedback(message);
+            });
 
     auto canStartSpinOp = [this](bool allowWhenUnknown = false) {
       return !worker_ && !session_.busy() && !session_.liveTraceActive() &&
@@ -554,6 +572,21 @@ class Workbench : public WorkbenchFrame {
                 spin_refresh_after_end_ = true;
                 spin_controller_.writeParameters(
                     MakeSpinConsoleFactory(spin_target_), values);
+              });
+      connect(spin, &GuideSpinPanel::saveToFlashRequested, this,
+              [this, canStartSpinOp] {
+                if (!session_.connected() || !canStartSpinOp()) return;
+                guide_->invalidatePreparation();
+                spin_target_ = CurrentTarget();
+                spin_refresh_after_end_ = true;
+                spin_controller_.setSimulatedMode(
+                    !spin_target_.isReal(),
+                    spin_target_.source == Source::Calibrated);
+                spin_controller_.saveToFlash(
+                    MakeSpinConsoleFactory(spin_target_),
+                    spin_target_.isReal()
+                        ? info_reply_.value(u"board_uid"_s).toString()
+                        : QString{});
               });
     }
     connect(

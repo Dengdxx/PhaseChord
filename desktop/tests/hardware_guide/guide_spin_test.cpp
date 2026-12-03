@@ -22,9 +22,11 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QList>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSemaphore>
+#include <QTimer>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -63,6 +65,7 @@ bool WaitUntil(Pred&& pred, int timeoutMs = 5000) {
 
 struct FakeBoardState {
   std::mutex mutex;
+  QString boardUid = u"TEST-BOARD"_s;
   int infoOpenLoop = 1;
   int outerLoopMode = 0;
   QString state = u"idle"_s;
@@ -76,6 +79,7 @@ struct FakeBoardState {
   bool blockReady = false;
   bool blockStart = false;
   bool faultOnStop = false;
+  bool rejectSave = false;
   int stopDelayMs = 0;
   QElapsedTimer stopClock;
   QSemaphore blockedCommandEntered;
@@ -111,7 +115,7 @@ class FakeConsole final : public bench::Console {
       return {{u"ok"_s, true},
               {u"open_loop"_s, state_->infoOpenLoop},
               {u"fw"_s, 2},
-              {u"board_uid"_s, u"TEST-BOARD"_s}};
+              {u"board_uid"_s, state_->boardUid}};
     }
     if (command == u"status"_s) {
       if (state_->stopClock.isValid() &&
@@ -202,6 +206,11 @@ class FakeConsole final : public bench::Console {
         command == u"ping"_s) {
       return {{u"ok"_s, true}};
     }
+    if (command == u"save"_s) {
+      if (state_->rejectSave)
+        return {{u"ok"_s, false}, {u"reason"_s, u"busy"_s}};
+      return {{u"ok"_s, true}};
+    }
     if (command.startsWith(u"get "_s)) {
       const QString key = command.mid(4);
       return {{u"ok"_s, true}, {u"value"_s, state_->ram.value(key, 0.0)}};
@@ -268,48 +277,66 @@ void TestOuterZeroReadbackAndReadiness() {
   auto* start = panel.findChild<QPushButton*>(u"spinStartButton"_s);
   auto* banner = panel.findChild<QFrame*>(u"spinBanner"_s);
   auto* bannerText = panel.findChild<QLabel*>(u"spinBannerText"_s);
-  auto* outerController = panel.findChild<QComboBox*>(u"spinOuterController"_s);
-  Require(outerController && !outerController->isEnabled() &&
-              outerController->currentData().toInt() == 0,
-          "firmware without a cascade mode readback uses the combined loop");
+  auto* bannerAction = panel.findChild<QPushButton*>(u"spinBannerAction"_s);
+  auto* outerCascadeBtn =
+      panel.findChild<QPushButton*>(u"spinOuterViewCascade"_s);
+  auto* outerSingleBtn =
+      panel.findChild<QPushButton*>(u"spinOuterViewSingle"_s);
+  auto* benchDialog = panel.findChild<QDialog*>(u"spinBenchDialog"_s);
+  auto* benchApply = panel.findChild<QPushButton*>(u"spinDialogApplyRam"_s);
+  Require(outerCascadeBtn && outerSingleBtn && !outerCascadeBtn->isEnabled() &&
+              outerSingleBtn->isChecked() && benchDialog && benchApply,
+          "firmware without a cascade mode readback locks to single loop");
   Require(badge->text() == u"RAM 已读回"_s && !apply->isEnabled(),
           "a zero RAM baseline must stay clean without claiming readiness");
   confirm->setChecked(true);
   Require(!start->isEnabled(),
           "an acknowledged torque blocker must still prevent starting");
-  Require(bannerText->text().contains(u"torque_constant"_s) &&
-              bannerText->text().contains(u"相电流峰值"_s) &&
+  Require(bannerText->text().contains(u"缺 3 项"_s) &&
+              bannerText->text().contains(u"力矩常数 Kt"_s) &&
+              bannerText->text().contains(u"力矩上限"_s) &&
+              bannerText->text().contains(u"超速保护阈值"_s) &&
               !bannerText->text().contains(u"R/L"_s),
-          "the readiness banner must show the specific torque-constant hint "
-          "and reason");
-  int detailRequests = 0;
-  QObject::connect(&panel, &GuideSpinPanel::statusDetailsRequested,
-                   [&] { ++detailRequests; });
-  panel.findChild<QPushButton*>(u"spinBannerAction"_s)->click();
-  Require(detailRequests == 1 &&
+          "the readiness banner must list all missing outer parameters "
+          "at once");
+  Require(bannerAction->isVisible() && bannerAction->text() == u"台架参数…"_s,
+          "missing Kt must offer a shortcut to the bench dialog");
+  bannerAction->click();
+  Require(benchDialog->isVisible() &&
               panel.currentTarget().mode == guide::SpinMode::Outer,
-          "a readiness blocker must offer details without switching excitation "
-          "mode");
+          "clicking the Kt shortcut opens bench parameters in outer mode");
   QJsonObject written;
   QObject::connect(&panel, &GuideSpinPanel::writeParametersRequested,
                    [&](const QJsonObject& values) { written = values; });
-  panel.findChild<QDoubleSpinBox*>(u"spinParam-torque_constant_nm_per_a"_s)
+  benchDialog
+      ->findChild<QDoubleSpinBox*>(u"spinParam-torque_constant_nm_per_a"_s)
       ->setValue(0.01);
-  Require(
-      badge->text() == u"待写入 RAM"_s && apply->isEnabled(),
-      "editing a zero torque constant to 0.01 must create a writable draft");
-  apply->click();
+  Require(!apply->isEnabled() && benchApply->isEnabled(),
+          "editing Kt dirties bench parameters without dirtying outer gains");
+  benchApply->click();
   Require(written.size() == 1 &&
               written.value(u"torque_constant_nm_per_a"_s).toDouble() == 0.01,
-          "applying the draft must request the actual torque-constant change");
+          "applying bench parameters requests the actual Kt write");
+  panel.notifyParametersWritten(written, {});
+  Require(!benchDialog->isVisible(),
+          "confirmed Kt write closes the bench dialog");
+
+  int detailRequests = 0;
+  QObject::connect(&panel, &GuideSpinPanel::statusDetailsRequested,
+                   [&] { ++detailRequests; });
   panel.setDeviceReadback({}, status, readiness(false, u"future_blocker"_s));
   Require(bannerText->text().contains(u"future_blocker"_s) &&
-              !bannerText->text().contains(u"R/L"_s),
+              !bannerText->text().contains(u"R/L"_s) &&
+              bannerAction->text() == u"查看详情"_s,
           "an unknown firmware readiness reason must remain visible verbatim");
+  bannerAction->click();
+  Require(detailRequests == 1,
+          "an unknown readiness blocker offers status details");
   panel.setDeviceReadback({}, status, readiness(true, u"ready"_s));
   Require(!banner->isVisible() && start->isEnabled(),
           "a fresh ready reply must remove the blocker and restore confirmed "
           "starting");
+
   auto cascadeStatus = status;
   cascadeStatus[u"outer_loop_mode"_s] = 1;
   panel.setDeviceReadback({}, cascadeStatus,
@@ -320,50 +347,73 @@ void TestOuterZeroReadbackAndReadiness() {
       panel.findChild<QDoubleSpinBox*>(u"spinParam-cascade_position_kp"_s);
   auto* velocityGain =
       panel.findChild<QDoubleSpinBox*>(u"spinParam-velocity_kp"_s);
-  Require(outerController->isEnabled() &&
-              outerController->currentData().toInt() == 1 &&
+  auto* velIntegralLimit = panel.findChild<QDoubleSpinBox*>(
+      u"spinParam-velocity_integral_limit_nm"_s);
+  auto* posNote = panel.findChild<QLabel*>(u"spinParamNote"_s);
+  Require(outerCascadeBtn->isEnabled() && outerCascadeBtn->isChecked() &&
               !legacyGain->isVisibleTo(&panel) &&
               cascadePosition->isVisibleTo(&panel) &&
-              velocityGain->isVisibleTo(&panel) && !start->isEnabled() &&
-              bannerText->text().contains(u"速度比例增益"_s),
-          "cascade shows its own gains and readiness reason");
+              velocityGain->isVisibleTo(&panel) &&
+              velIntegralLimit->isVisibleTo(&panel) && !start->isEnabled() &&
+              bannerText->text().contains(u"速度 Kp"_s),
+          "cascade shows its own gains including integral limit and readiness");
   panel.applyLoadedParameters({{u"cascade_position_kp"_s, 0},
                                {u"velocity_limit_turns_s"_s, 20.0},
+                               {u"torque_limit_nm"_s, 0.6},
                                {u"velocity_kp"_s, 0.02},
-                               {u"velocity_ki"_s, 0.01}});
+                               {u"velocity_ki"_s, 0.01},
+                               {u"velocity_integral_limit_nm"_s, 0.3}});
   panel.setDeviceReadback({}, cascadeStatus, readiness(true, u"ready"_s));
   Require(!start->isEnabled() &&
               bannerText->text().contains(u"cascade_position_kp"_s),
           "cascade position target requires its own position gain");
   panel.findChild<QPushButton*>(u"spinOuterVelBtn"_s)->click();
-  Require(!cascadePosition->isVisibleTo(&panel) &&
+  Require(cascadePosition->isVisibleTo(&panel) &&
+              !cascadePosition->isEnabled() && posNote->isVisibleTo(&panel) &&
               velocityGain->isVisibleTo(&panel) && start->isEnabled(),
-          "velocity target uses only the cascade velocity gains");
-  outerController->setCurrentIndex(outerController->findData(0));
+          "velocity disables cascade position gain in place with explanation");
+
+  // 编辑串联草稿后切到单环视图，二者参数表完全隔离且提示切换到单环。
+  velocityGain->setValue(0.05);
+  outerSingleBtn->click();
   Require(legacyGain->isVisibleTo(&panel) &&
               !velocityGain->isVisibleTo(&panel) && !start->isEnabled() &&
-              apply->isEnabled() &&
+              !apply->isEnabled() &&
+              bannerText->text().contains(u"设备当前使用串联"_s) &&
+              bannerAction->text() == u"切换到单环"_s &&
               panel.currentTarget()
                       .parameters.value(u"outer_loop_mode"_s)
                       .toInt() == 1,
-          "a pending controller draft changes the editors and prevents an "
-          "unintended start before writeback");
-  apply->click();
-  Require(written.value(u"outer_loop_mode"_s) == 0,
-          "mode selection uses the idle RAM write path");
+          "switching view isolates drafts and blocks start with switch action");
+  written = QJsonObject{};
+  bannerAction->click();
+  Require(written.size() == 1 && written.value(u"outer_loop_mode"_s) == 0,
+          "banner switch action uses the idle RAM write path");
   panel.notifyParametersWritten(written, {});
+  Require(!confirm->isChecked() && !start->isEnabled(),
+          "controller switch resets safety confirmation");
+  confirm->setChecked(true);
   Require(start->isEnabled() && panel.currentTarget()
                                         .parameters.value(u"outer_loop_mode"_s)
                                         .toInt() == 0,
           "writeback enables motion with the applied controller");
+  outerCascadeBtn->click();
+  Require(velocityGain->value() == 0.05 && apply->isEnabled(),
+          "returning to cascade preserves its own unwritten draft");
+  panel.findChild<QPushButton*>(u"spinResetParams"_s)->click();
+  Require(std::abs(velocityGain->value() - 0.02) < 1e-6 && !apply->isEnabled(),
+          "resetting cascade reverts only cascade parameters");
+
   panel.setDeviceReadback({}, cascadeStatus, readiness(true, u"ready"_s));
   panel.setConnectionState(false, false, false, false);
   panel.setConnectionState(true, false, false, false);
   panel.setDeviceReadback({}, status, readiness(true, u"ready"_s));
-  Require(!outerController->isEnabled() &&
-              outerController->currentData().toInt() == 0 &&
-              !panel.currentTarget().parameters.contains(u"outer_loop_mode"_s),
-          "reconnecting to v2 must discard stale v3 controller support");
+  Require(
+      !outerCascadeBtn->isEnabled() && outerSingleBtn->isChecked() &&
+          !panel.currentTarget().parameters.contains(u"outer_loop_mode"_s) &&
+          !panel.currentTarget().parameters.contains(
+              u"velocity_integral_limit_nm"_s),
+      "reconnecting to v2 must discard stale v3/v4 controller support");
   panel.findChild<QPushButton*>(u"spinModeCurrent"_s)->click();
   panel.setDeviceReadback(
       {}, status,
@@ -381,24 +431,25 @@ void TestSimulatedCascadeReadiness() {
   auto* start = panel.findChild<QPushButton*>(u"spinStartButton"_s);
   auto* banner = panel.findChild<QLabel*>(u"spinBannerText"_s);
   panel.findChild<QCheckBox*>(u"spinConfirmCheck"_s)->setChecked(true);
-  Require(!start->isEnabled() && banner->text().contains(u"velocity_kp"_s),
-          "standalone simulation refuses an unconfigured velocity controller");
+  Require(!start->isEnabled() && banner->text().contains(u"缺 2 项"_s) &&
+              banner->text().contains(u"速度 Kp"_s) &&
+              banner->text().contains(u"位置 Kp"_s),
+          "standalone simulation lists all missing cascade gains");
   panel.notifyParametersWritten({{u"velocity_kp"_s, 0.02}}, {});
-  Require(
-      !start->isEnabled() && banner->text().contains(u"cascade_position_kp"_s),
-      "writing velocity gain reveals the remaining position blocker");
+  Require(!start->isEnabled() && banner->text().contains(u"缺 1 项"_s) &&
+              banner->text().contains(u"位置 Kp"_s),
+          "writing velocity gain narrows remaining missing items");
   panel.findChild<QPushButton*>(u"spinOuterVelBtn"_s)->click();
   Require(start->isEnabled(), "velocity bypasses the position gain");
   auto* velocity = panel.findChild<QDoubleSpinBox*>(u"spinVelSpeedSpin"_s);
   velocity->setValue(velocity->maximum());
-  Require(!start->isEnabled() && banner->text().contains(u"velocity_target"_s),
+  Require(!start->isEnabled() && banner->text().contains(u"定速目标超出范围"_s),
           "cascade velocity at the hard limit is not a valid target");
   velocity->setValue(0);
   Require(start->isEnabled(), "zero speed is a valid cascade velocity target");
   panel.findChild<QPushButton*>(u"spinOuterPosBtn"_s)->click();
   panel.notifyParametersWritten({{u"cascade_position_kp"_s, 4.0}}, {});
-  Require(!start->isEnabled() &&
-              banner->text().contains(u"trajectory_velocity_turns_s"_s),
+  Require(!start->isEnabled() && banner->text().contains(u"移动限速"_s),
           "cascade position needs a move cap below the hard limit");
   panel.notifyParametersWritten({{u"trajectory_velocity_turns_s"_s, 1.0}}, {});
   Require(start->isEnabled(), "writing a valid move cap enables position");
@@ -413,23 +464,21 @@ void TestParameterReadbackPreservesDraft() {
   panel.applyLoadedParameters(parameters);
   auto* kp = panel.findChild<QDoubleSpinBox*>(u"spinParam-position_kp"_s);
   auto* ki = panel.findChild<QDoubleSpinBox*>(u"spinParam-position_ki"_s);
-  auto* kt =
-      panel.findChild<QDoubleSpinBox*>(u"spinParam-torque_constant_nm_per_a"_s);
+  auto* kd = panel.findChild<QDoubleSpinBox*>(u"spinParam-position_kd"_s);
   kp->setValue(0.25);
-  kt->setValue(0.02);
+  kd->setValue(0.08);
   parameters.insert(u"position_kp"_s, 0.15);
   parameters.insert(u"position_ki"_s, 0.05);
-  parameters.insert(u"torque_constant_nm_per_a"_s, 0.03);
+  parameters.insert(u"position_kd"_s, 0.03);
   panel.applyLoadedParameters(parameters);
-  Require(kp->value() == 0.25 && kt->value() == 0.02 && ki->value() == 0.05,
+  Require(kp->value() == 0.25 && kd->value() == 0.08 && ki->value() == 0.05,
           "RAM readback must preserve edited fields while updating untouched "
           "editors");
   Require(
       panel.currentTarget().parameters.value(u"position_kp"_s).toDouble() ==
               0.15 &&
-          panel.currentTarget()
-                  .parameters.value(u"torque_constant_nm_per_a"_s)
-                  .toDouble() == 0.03,
+          panel.currentTarget().parameters.value(u"position_kd"_s).toDouble() ==
+              0.03,
       "preserving a draft must still update the actual applied RAM baseline");
   QJsonObject written;
   QObject::connect(&panel, &GuideSpinPanel::writeParametersRequested,
@@ -437,7 +486,7 @@ void TestParameterReadbackPreservesDraft() {
   panel.findChild<QPushButton*>(u"spinApplyParams"_s)->click();
   Require(written.size() == 2 &&
               written.value(u"position_kp"_s).toDouble() == 0.25 &&
-              written.value(u"torque_constant_nm_per_a"_s).toDouble() == 0.02,
+              written.value(u"position_kd"_s).toDouble() == 0.08,
           "the retained draft must write only fields differing from the "
           "refreshed baseline");
   panel.notifyParametersWritten(written, {});
@@ -540,6 +589,7 @@ void TestPanelSafetyAndWavePlot() {
   auto* startBtn = panel.findChild<QPushButton*>(u"spinStartButton"_s);
   auto* applyBtn = panel.findChild<QPushButton*>(u"spinApplyParams"_s);
   auto* resetBtn = panel.findChild<QPushButton*>(u"spinResetParams"_s);
+  auto* saveFlashBtn = panel.findChild<QPushButton*>(u"spinSaveFlash"_s);
   auto* dialogApply = panel.findChild<QPushButton*>(u"spinDialogApplyRam"_s);
   auto* banner = panel.findChild<QFrame*>(u"spinBanner"_s);
   auto* bannerAction = panel.findChild<QPushButton*>(u"spinBannerAction"_s);
@@ -548,23 +598,46 @@ void TestPanelSafetyAndWavePlot() {
   auto* wavePlot =
       dynamic_cast<WavePlot*>(panel.findChild<QWidget*>(u"spinWavePlot"_s));
   Require(modeOpen && modeCur && modeOuter && confirm && startBtn && applyBtn &&
-              resetBtn && dialogApply && banner && bannerAction && wavePlot &&
-              scopeTitle && paramsBadge,
+              resetBtn && saveFlashBtn && dialogApply && banner &&
+              bannerAction && wavePlot && scopeTitle && paramsBadge,
           "missing expected GuideSpinPanel widgets");
   Require(scopeTitle->text() == u"待机预览"_s,
           "idle preview must be distinct from captured telemetry");
 
   // 默认参数与部分写后读回都不能冒称已取得当前模式的完整 RAM 基线。
-  Require(paramsBadge->text() == u"未读回"_s && resetBtn->isEnabled(),
+  Require(paramsBadge->text() == u"未读回"_s && resetBtn->isEnabled() &&
+              saveFlashBtn->isEnabled(),
           "default simulated parameters must stay usable without claiming "
           "readback");
+  int flashSaveRequests = 0;
+  QObject::connect(&panel, &GuideSpinPanel::saveToFlashRequested,
+                   [&] { ++flashSaveRequests; });
+  QTimer::singleShot(0, [] {
+    auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+    Require(box && box->button(QMessageBox::Cancel),
+            "save to Flash must ask confirmation first");
+    box->button(QMessageBox::Cancel)->click();
+  });
+  saveFlashBtn->click();
+  Require(flashSaveRequests == 0,
+          "canceling save-to-Flash dialog must not emit saveToFlashRequested");
+  QTimer::singleShot(0, [] {
+    auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+    Require(box && box->button(QMessageBox::Ok),
+            "save to Flash dialog must offer Ok");
+    box->button(QMessageBox::Ok)->click();
+  });
+  saveFlashBtn->click();
+  Require(flashSaveRequests == 1,
+          "confirming save-to-Flash must emit saveToFlashRequested");
   panel.applyLoadedParameters({{u"current_bandwidth_hz"_s, 200.0}});
   Require(paramsBadge->text() == u"未读回"_s,
           "partial parameter readback must remain incomplete");
   panel.findChild<QDoubleSpinBox*>(u"spinParam-deadtime_comp_v"_s)
       ->setValue(0.02);
-  Require(paramsBadge->text() == u"待写入 RAM"_s,
-          "draft edits must take precedence over incomplete readback");
+  Require(paramsBadge->text() == u"待写入 RAM"_s && !saveFlashBtn->isEnabled(),
+          "draft edits must take precedence over incomplete readback and block "
+          "saving stale RAM to Flash");
   panel.notifyParametersWritten({{u"deadtime_comp_v"_s, 0.02}}, {});
   Require(paramsBadge->text() == u"未读回"_s,
           "a confirmed single write cannot prove the remaining parameters");
@@ -615,8 +688,8 @@ void TestPanelSafetyAndWavePlot() {
             "feedforward toggle must lock while spinning");
   }
   Require(!applyBtn->isEnabled() && !resetBtn->isEnabled() &&
-              !dialogApply->isEnabled(),
-          "RAM apply/reset buttons must lock while running");
+              !saveFlashBtn->isEnabled() && !dialogApply->isEnabled(),
+          "RAM apply/reset/save buttons must lock while running");
 
   panel.setSpinPhase(guide::SpinPhase::Stopping);
   for (auto* sp : panel.findChildren<QDoubleSpinBox*>()) {
@@ -626,8 +699,8 @@ void TestPanelSafetyAndWavePlot() {
     }
   }
   Require(!applyBtn->isEnabled() && !resetBtn->isEnabled() &&
-              !dialogApply->isEnabled(),
-          "RAM apply/reset buttons must stay locked while stopping");
+              !saveFlashBtn->isEnabled() && !dialogApply->isEnabled(),
+          "RAM apply/reset/save buttons must stay locked while stopping");
 
   panel.setSpinPhase(guide::SpinPhase::Idle);
   Require(!confirm->isChecked(),
@@ -792,7 +865,8 @@ void TestPanelSafetyAndWavePlot() {
   panel.applyLoadedParameters({{u"bus_voltage_v"_s, 12.4},
                                {u"current_limit_a"_s, 2.0},
                                {u"trip_current_a"_s, 3.0},
-                               {u"pole_pairs"_s, 7}});
+                               {u"pole_pairs"_s, 7},
+                               {u"torque_constant_nm_per_a"_s, 0.12}});
   Require(paramsBadge->text() == u"RAM 已读回"_s,
           "open-loop parameters must have their own complete readback");
   panel.setConnectionState(false, true, false, false);
@@ -832,16 +906,18 @@ void TestPanelSafetyAndWavePlot() {
       u"spinParam-trajectory_accel_turns_s2"_s);
   moveLimit->setValue(0.5);
   panel.findChild<QPushButton*>(u"spinOuterVelBtn"_s)->click();
-  Require(!moveLimit->isVisibleTo(&panel) && acceleration->isVisibleTo(&panel),
-          "velocity must show acceleration only in the trajectory row");
+  Require(moveLimit->isVisibleTo(&panel) && !moveLimit->isEnabled() &&
+              acceleration->isVisibleTo(&panel) && acceleration->isEnabled(),
+          "velocity disables moveLimit in place while keeping shared layout");
   for (auto* button : panel.findChildren<QPushButton*>())
     Require(!(button->isVisibleTo(&panel) &&
               button->property("spinPreset").toBool()),
             "constant speed must not show speed presets");
-  resetBtn->click();
   outerPosBtn->click();
-  Require(moveLimit->isVisibleTo(&panel) && moveLimit->value() == 0.5,
-          "switching back to position must preserve its move-limit draft");
+  Require(moveLimit->isVisibleTo(&panel) && moveLimit->isEnabled() &&
+              moveLimit->value() == 0.5,
+          "switching back to position restores moveLimit editability and "
+          "draft");
   for (auto* b : panel.findChildren<QAbstractButton*>()) {
     if (b->isVisibleTo(&panel) && b->property("spinPreset").toBool()) {
       Require(!b->text().contains(u"圈"_s) && !b->text().contains(u"rev"_s),
@@ -858,12 +934,14 @@ void TestPanelSafetyAndWavePlot() {
   Require(panel.findChild<QFrame*>(u"spinCellCtrl"_s) != nullptr,
           "spin param inputs must sit inside full-bordered spinCellCtrl");
   for (auto* g : panel.findChildren<QWidget*>(u"spinParamGroup"_s)) {
-    if (g->property("group") == u"limits"_s) {
+    const auto group = g->property("group").toString();
+    if (group == u"shared"_s || group == u"single-pid"_s) {
       auto cells = g->findChildren<QWidget*>(u"spinParamCell"_s);
       Require(cells.size() == 4 && cells[0]->y() == cells[1]->y() &&
                   cells[2]->y() == cells[3]->y() &&
                   cells[2]->y() > cells[0]->y(),
-              "outer limits parameter group must wrap into a 2x2 grid");
+              "single PID and shared parameter groups must wrap into 2x2 "
+              "grids");
     }
   }
 }
@@ -892,8 +970,7 @@ void TestStyledPanelLayout() {
   auto* panel = page.spinPanel();
   panel->setConnectionState(true, true, false, false);
   page.show();
-  for (const auto& mode : {u"Open"_s, u"Current"_s, u"Outer"_s}) {
-    panel->findChild<QPushButton*>(u"spinMode"_s + mode)->click();
+  auto checkVisible = [&](const QString& label) {
     QApplication::processEvents();
     for (auto* spin : panel->findChildren<QDoubleSpinBox*>()) {
       if (!spin->isVisible()) continue;
@@ -904,9 +981,25 @@ void TestStyledPanelLayout() {
                                        edit->text())),
           "styled spin editor must leave enough width to display its value");
     }
+    if (page.verticalScrollBar()->maximum() != 0) {
+      std::fprintf(stderr, "scroll overflow in %s: max=%d\n",
+                   label.toUtf8().constData(),
+                   page.verticalScrollBar()->maximum());
+    }
     Require(
         page.verticalScrollBar()->maximum() == 0,
         "spin controls and three waveform tracks must fit the default window");
+  };
+  for (const auto& mode : {u"Open"_s, u"Current"_s, u"Outer"_s}) {
+    panel->findChild<QPushButton*>(u"spinMode"_s + mode)->click();
+    if (mode == u"Outer"_s) {
+      panel->findChild<QPushButton*>(u"spinOuterViewCascade"_s)->click();
+      checkVisible(u"Outer-Cascade"_s);
+      panel->findChild<QPushButton*>(u"spinOuterViewSingle"_s)->click();
+      checkVisible(u"Outer-Single"_s);
+    } else {
+      checkVisible(mode);
+    }
   }
 }
 
@@ -1567,6 +1660,63 @@ void TestSimulatedRunAndRunningWriteLock() {
           "simulated finish must emit activeChanged(false)");
 }
 
+void TestSaveToFlashBoundary() {
+  // 1. 模拟链路在停机空闲时保存。
+  {
+    guide::SpinController ctrl;
+    ctrl.setSimulatedMode(true, true);
+    int saved = 0;
+    QObject::connect(&ctrl, &guide::SpinController::flashSaved,
+                     [&] { ++saved; });
+    ctrl.saveToFlash({});
+    Require(saved == 1, "simulated saveToFlash must emit flashSaved");
+  }
+
+  // 2. 实机协议边界：校验连接身份、停机空闲、拒写拒绝与成功顺序。
+  auto board = std::make_shared<FakeBoardState>();
+  guide::SpinController ctrl;
+  ctrl.setSimulatedMode(false, true);
+  int finished = 0, saved = 0, failed = 0;
+  QObject::connect(&ctrl, &guide::SpinController::activeChanged,
+                   [&](bool active) {
+                     if (!active) ++finished;
+                   });
+  QObject::connect(&ctrl, &guide::SpinController::flashSaved, [&] { ++saved; });
+  QObject::connect(&ctrl, &guide::SpinController::operationFailed,
+                   [&] { ++failed; });
+  auto invoke = [&](const QString& uid) {
+    const int previous = finished;
+    ctrl.saveToFlash([board] { return std::make_unique<FakeConsole>(board); },
+                     uid);
+    Require(WaitUntil([&] { return finished > previous; }),
+            "saveToFlash worker must finish");
+  };
+
+  board->armed = 1;
+  invoke({});
+  Require(failed == 1 && !board->commands.contains(u"save"_s),
+          "armed bridge must not receive save");
+
+  board->armed = 0;
+  board->commands.clear();
+  invoke(u"OTHER-BOARD"_s);
+  Require(failed == 2 && !board->commands.contains(u"save"_s),
+          "wrong board UID must not receive save");
+
+  board->rejectSave = true;
+  board->commands.clear();
+  invoke({});
+  Require(failed == 3 && saved == 0 && board->commands.count(u"save"_s) == 1,
+          "rejected save must emit operationFailed");
+
+  board->rejectSave = false;
+  board->commands.clear();
+  invoke({});
+  Require(saved == 1 && board->commands ==
+                            QStringList{u"status"_s, u"save"_s, u"status"_s},
+          "successful saveToFlash checks status before and after save");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1589,5 +1739,6 @@ int main(int argc, char** argv) {
   TestSimulatedCascadeMotionPreflight();
   TestFaultClearBoundary();
   TestSimulatedRunAndRunningWriteLock();
+  TestSaveToFlashBoundary();
   return 0;
 }

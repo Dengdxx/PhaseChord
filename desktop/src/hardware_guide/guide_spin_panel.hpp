@@ -16,9 +16,9 @@ class QResizeEvent;
 
 /** 电机试转页面部件。
  *
- *  包含开环/电流/位置外环目标设定、往复激励器、停机态 RAM 参数账本、
- *  独立断电前确认勾选及急停动作，并复用 WavePlot
- * 同时显示电流、转速与位置三轨波形。
+ *  包含开环/电流/外环目标设定、往复激励器、停机态 RAM 参数账本、
+ *  保存到 Flash、独立断电前确认勾选及急停动作，并复用 WavePlot
+ *  同时显示电流、转速与位置三轨波形。
  */
 class GuideSpinPanel final : public QWidget {
   Q_OBJECT
@@ -69,6 +69,7 @@ class GuideSpinPanel final : public QWidget {
   void reprobeRequested();
   void readParametersRequested();
   void writeParametersRequested(const QJsonObject& values);
+  void saveToFlashRequested();
   void statusDetailsRequested();
 
  private:

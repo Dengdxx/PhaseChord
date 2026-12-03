@@ -142,6 +142,12 @@ class SpinController final : public QObject {
    *  调用方收到 operationFailed 后须重新读取 RAM，核对尚未确认的写入结果。 */
   void writeParameters(const ConsoleFactory& factory,
                        const QJsonObject& values);
+  /** 停机空闲且关桥态下将当前 RAM 全部参数与补偿表保存到 Flash。
+   *  须在创建对象的 Qt 线程且空闲无后台任务时调用；指定 expectedUid
+   * 时先校验身份 并读取保存前快照。运行中、线程忙、非空闲关桥或写入失败时发出
+   * operationFailed。 */
+  void saveToFlash(const ConsoleFactory& factory,
+                   const QString& expectedUid = {});
 
  signals:
   void activeChanged(bool active);
@@ -149,6 +155,7 @@ class SpinController final : public QObject {
   void telemetryUpdated(const guide::SpinTelemetry& sample);
   void parametersLoaded(const QJsonObject& parameters);
   void parametersWritten(const QJsonObject& values, const QString& summary);
+  void flashSaved(const QString& message, const QJsonObject& saved);
   void operationFailed(const QString& message);
   /** 确认关桥且轴和板层故障均已清零。指定板卡 UID 时附带同一设备的最新 RAM。 */
   void faultCleared(const QString& message, const QJsonObject& ram);

@@ -123,6 +123,23 @@ void CheckCalibrationPage(QApplication& app, Workbench& window,
   RequireRecovery(saved == window.session().simulatedSnapshot(),
                   "simulated reboot restores the entire saved snapshot");
   sections->button(1)->click();
+  {
+    auto* spinSave = window.findChild<QPushButton*>("spinSaveFlash");
+    RequireRecovery(spinSave && spinSave->isEnabled(),
+                    "clean spin page allows saving to Flash");
+    QTimer::singleShot(0, [] {
+      auto* dialog =
+          qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+      RequireRecovery(dialog && dialog->button(QMessageBox::Ok),
+                      "spin Flash save must require confirmation");
+      dialog->button(QMessageBox::Ok)->click();
+    });
+    spinSave->click();
+    AwaitWorkbenchIdle(app, window);
+    RequireRecovery(window.session().simulatedSavedSnapshot() ==
+                        window.session().simulatedSnapshot(),
+                    "spin save-to-Flash updates simulated saved snapshot");
+  }
   window.findChild<QPushButton*>("spinEstopButton")->click();
   AwaitWorkbenchIdle(app, window);
   sections->button(4)->click();

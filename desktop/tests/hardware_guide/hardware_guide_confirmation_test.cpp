@@ -185,6 +185,26 @@ void checkDirectCalibration() {
   require(save.success && save.save_sent && !save.saved.isEmpty() &&
               board.calls.count("save") == 1,
           "one confirmed Flash write");
+  {
+    QEventLoop saveLoop;
+    QJsonObject spinSaved;
+    QObject::connect(&recovery, &guide::SpinController::flashSaved,
+                     [&](const QString&, const QJsonObject& snapshot) {
+                       spinSaved = snapshot;
+                     });
+    QObject::connect(&recovery, &guide::SpinController::activeChanged,
+                     [&](bool active) {
+                       if (!active) saveLoop.quit();
+                     });
+    recovery.saveToFlash([] { return std::make_unique<CalibrationBoard>(); },
+                         board.uid);
+    QTimer::singleShot(3000, &saveLoop, &QEventLoop::quit);
+    saveLoop.exec();
+    require(spinSaved["board_uid"] == board.uid &&
+                spinSaved["tables"].toObject()["cogging"].toArray().size() ==
+                    256,
+            "spin saveToFlash captures full pre-save snapshot on the board");
+  }
   require(commissioning::runCalibration("verify", save.saved, board, cancel)
               .success,
           "read-only reboot verification");

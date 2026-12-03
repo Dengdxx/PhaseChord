@@ -1,7 +1,7 @@
 /**
  * @file 电机试转交互原型脚本。
  *
- * 三档联动结构（开环 / 电流 / 外环）：左栏包含目标设定、往复阶跃激励器、
+ * 三档联动结构（开环 / 电流 / 外环，外环含串联与单环两种实现）：左栏包含目标设定、往复阶跃激励器、
  * 电流/调制裕量与分组参数；右栏三轨同步示波器同时展示电流、转速与位置。
  */
 (() => {
@@ -12,6 +12,7 @@
     current_limit_a: 2.0,
     trip_current_a: 3.0,
     pole_pairs: 7,
+    torque_constant_nm_per_a: 0.12,
   });
 
   const BENCH_META = Object.freeze({
@@ -19,6 +20,7 @@
     current_limit_a: { min: 0.2, max: 10.0, label: '运行限流', unit: 'A' },
     trip_current_a: { min: 0.5, max: 15.0, label: '过流跳闸', unit: 'A' },
     pole_pairs: { min: 1, max: 30, label: '极对数', unit: '', integer: true },
+    torque_constant_nm_per_a: { min: 0, max: 5.0, label: '力矩常数 Kt', unit: 'N·m/A' },
   });
 
   const DEFAULT_INNER = Object.freeze({
@@ -38,35 +40,55 @@
     deadtime_blend_a: { label: '补偿过渡', unit: 'A', min: 0.01, max: 2.0 },
   });
 
+  // 串联与单环各自独有增益：只在本体系内写入 RAM 或重置，不触碰另一体系字段。
+  const CASCADE_KEYS = Object.freeze([
+    'velocity_kp',
+    'velocity_ki',
+    'velocity_integral_limit_nm',
+    'cascade_position_kp',
+  ]);
+  const SINGLE_KEYS = Object.freeze([
+    'position_kp',
+    'position_ki',
+    'position_kd',
+    'position_integral_limit_nm',
+  ]);
+  // 两种外环共用的轨迹与保护约束：对应固件中的同一组配置字段。
+  const SHARED_KEYS = Object.freeze([
+    'trajectory_velocity_turns_s',
+    'trajectory_accel_turns_s2',
+    'torque_limit_nm',
+    'velocity_limit_turns_s',
+  ]);
+
   const DEFAULT_OUTER = Object.freeze({
-    outer_loop_mode: 1,
     cascade_position_kp: 0,
     velocity_kp: 0,
     velocity_ki: 0,
+    velocity_integral_limit_nm: 0,
     position_kp: 0.8,
     position_ki: 0.0,
     position_kd: 0.05,
+    position_integral_limit_nm: 0.2,
     trajectory_velocity_turns_s: 20.0,
     trajectory_accel_turns_s2: 40.0,
-    position_integral_limit_nm: 0.2,
     torque_limit_nm: 0.6,
     velocity_limit_turns_s: 20.0,
-    torque_constant_nm_per_a: 0.12,
   });
 
   const OUTER_META = Object.freeze({
-    velocity_kp: { label: '速度 Kp', unit: 'N·m/(rev/s)', min: 0, max: 50, group: 'pid' },
-    velocity_ki: { label: '速度 Ki', unit: 'N·m/rev', min: 0, max: 50, group: 'pid' },
-    cascade_position_kp: { label: '位置 Kp', unit: 's⁻¹', min: 0, max: 50, group: 'pid' },
-    position_kp: { label: 'Kp', unit: 'N·m/rev', min: 0, max: 50, group: 'pid' },
-    position_ki: { label: 'Ki', unit: 'N·m/(rev·s)', min: 0, max: 50, group: 'pid' },
-    position_kd: { label: 'Kd', unit: 'N·m/(rev/s)', min: 0, max: 10, group: 'pid' },
-    trajectory_velocity_turns_s: { label: '移动限速', unit: 'rev/s', min: 0, max: 100, group: 'traj' },
-    trajectory_accel_turns_s2: { label: '轨迹加速度', unit: 'rev/s²', min: 0, max: 500, group: 'traj' },
-    position_integral_limit_nm: { label: '积分上限', unit: 'N·m', min: 0, max: 10, group: 'lim' },
-    torque_limit_nm: { label: '力矩上限', unit: 'N·m', min: 0, max: 10, group: 'lim' },
-    velocity_limit_turns_s: { label: '超速保护阈值', unit: 'rev/s', min: 0, max: 100, group: 'lim' },
-    torque_constant_nm_per_a: { label: '力矩常数 Kt', unit: 'N·m/A', min: 0, max: 5.0, group: 'lim' },
+    velocity_kp: { label: '速度 Kp', unit: 'N·m/(rev/s)', min: 0, max: 50 },
+    velocity_ki: { label: '速度 Ki', unit: 'N·m/rev', min: 0, max: 50 },
+    velocity_integral_limit_nm: { label: '积分限幅', unit: 'N·m', min: 0, max: 10 },
+    cascade_position_kp: { label: '位置 Kp', unit: 's⁻¹', min: 0, max: 50 },
+    position_kp: { label: 'Kp', unit: 'N·m/rev', min: 0, max: 50 },
+    position_ki: { label: 'Ki', unit: 'N·m/(rev·s)', min: 0, max: 50 },
+    position_kd: { label: 'Kd', unit: 'N·m/(rev/s)', min: 0, max: 10 },
+    position_integral_limit_nm: { label: '积分上限', unit: 'N·m', min: 0, max: 10 },
+    trajectory_velocity_turns_s: { label: '移动限速', unit: 'rev/s', min: 0, max: 100 },
+    trajectory_accel_turns_s2: { label: '轨迹加速度', unit: 'rev/s²', min: 0, max: 500 },
+    torque_limit_nm: { label: '力矩上限', unit: 'N·m', min: 0, max: 10 },
+    velocity_limit_turns_s: { label: '超速保护阈值', unit: 'rev/s', min: 0, max: 100 },
   });
 
   const SAMPLE_PERIOD_MS = 200;
@@ -77,7 +99,7 @@
   const STEP_PERIODS = [1.0, 2.0, 4.0];
 
   function getActiveKt() {
-    return Math.max(0.01, uiState.outerApplied.torque_constant_nm_per_a || 0.12);
+    return Math.max(0.01, uiState.benchApplied.torque_constant_nm_per_a || 0.12);
   }
 
   const esc = (text) =>
@@ -145,10 +167,19 @@
     return arr;
   }
 
-  const previewMode = new URLSearchParams(location.search).get('spin');
+  const previewParam = new URLSearchParams(location.search).get('spin');
+  const initialMode =
+    previewParam === 'open' || previewParam === 'current'
+      ? previewParam
+      : previewParam === 'outer' || previewParam === 'cascade' || previewParam === 'single'
+        ? 'outer'
+        : 'current';
+  const initialOuterView = previewParam === 'single' ? 'single' : 'cascade';
   const uiState = {
     scenarioId: 'verified',
-    mode: ['open', 'current', 'outer'].includes(previewMode) ? previewMode : 'current',
+    mode: initialMode,
+    outerView: initialOuterView, // 'cascade' | 'single'
+    outerLoopMode: 1, // 设备 RAM 中生效的控制器：1 = 串联，0 = 单环
     outerCmd: 'pos', // 'pos' | 'vel'
     excitation: 'const', // 'const' | 'step'
     stepPeriodSec: 2.0,
@@ -278,11 +309,20 @@
     return innerChanged || curLimChanged;
   }
 
-  function isOuterDirty() {
-    return uiState.outerDraft.outer_loop_mode !== uiState.outerApplied.outer_loop_mode ||
-      Object.keys(OUTER_META).some(
+  function ownOuterKeys(view = uiState.outerView) {
+    return (view === 'cascade' ? CASCADE_KEYS : SINGLE_KEYS).concat(SHARED_KEYS);
+  }
+
+  function isOuterDirty(view = uiState.outerView) {
+    return ownOuterKeys(view).some(
       (k) => Math.abs(uiState.outerDraft[k] - uiState.outerApplied[k]) > 1e-9,
     );
+  }
+
+  function isCurrentModeDirty() {
+    if (uiState.mode === 'open') return isBenchDirty();
+    if (uiState.mode === 'current') return isInnerDirty();
+    return isOuterDirty();
   }
 
   function validCascadeMoveLimit(moveLimit, hardLimit) {
@@ -295,38 +335,61 @@
 
   function getOuterParameterBlocker(command = uiState.outerCmd) {
     if (uiState.mode !== 'outer') return null;
-    if (uiState.outerDraft.outer_loop_mode !== uiState.outerApplied.outer_loop_mode) {
-      return { tone: 'warn', title: '外环控制器待写入 RAM', detail: '写入并读回后可开始试转。', action: null };
+    const viewMode = uiState.outerView === 'cascade' ? 1 : 0;
+    if (viewMode !== uiState.outerLoopMode) {
+      const currentLabel = uiState.outerLoopMode === 1 ? '串联' : '单环';
+      const targetLabel = viewMode === 1 ? '串联' : '单环';
+      return {
+        tone: 'warn',
+        title: `设备当前使用${currentLabel}`,
+        detail: '切换会重配轴控制器，原有机械参考失效。',
+        action: { id: 'switch-controller', label: `切换到${targetLabel}` },
+      };
     }
-    const required = [
-      ['torque_constant_nm_per_a', 'torque_constant', '力矩常数 Kt（N·m/A，相电流峰值口径）'],
-      ['torque_limit_nm', 'torque_limit', '力矩上限'],
-      ['velocity_limit_turns_s', 'velocity_limit', '超速保护阈值'],
-    ];
-    if (uiState.outerApplied.outer_loop_mode === 1) {
-      required.push(['velocity_kp', 'velocity_kp', '速度 Kp']);
-      if (command === 'pos') {
-        required.push(['cascade_position_kp', 'cascade_position_kp', '位置 Kp']);
+
+    const missingLabels = [];
+    const missingKt = !(uiState.benchApplied.torque_constant_nm_per_a > 0);
+    if (missingKt) missingLabels.push('力矩常数 Kt');
+    if (!(uiState.outerApplied.torque_limit_nm > 0)) missingLabels.push('力矩上限');
+    if (!(uiState.outerApplied.velocity_limit_turns_s > 0)) missingLabels.push('超速保护阈值');
+
+    if (uiState.outerView === 'cascade') {
+      if (!(uiState.outerApplied.velocity_kp > 0)) missingLabels.push('速度 Kp');
+      if (command === 'pos' && !(uiState.outerApplied.cascade_position_kp > 0)) {
+        missingLabels.push('位置 Kp');
       }
-    } else {
-      required.push(['position_kp', 'position_kp', '位置反馈增益 Kp']);
+    } else if (!(uiState.outerApplied.position_kp > 0)) {
+      missingLabels.push('Kp');
     }
-    const missing = required.find(([key]) => !(uiState.outerApplied[key] > 0));
-    if (missing) return {
-      tone: 'warn', title: `未就绪：${missing[1]}`,
-      detail: `需要配置${missing[2]}，再写入 RAM；未配置的 0 按原值显示。`, action: null,
-    };
+
+    if (missingLabels.length > 0) {
+      return {
+        tone: 'warn',
+        title: `未就绪：缺 ${missingLabels.length} 项`,
+        detail: `需配置 ${missingLabels.join('、')}，再写入 RAM。`,
+        action: missingKt ? { id: 'open-bench', label: '台架参数…' } : null,
+      };
+    }
+
     const applied = uiState.outerApplied;
-    if (applied.outer_loop_mode === 1) {
+    if (uiState.outerView === 'cascade') {
       if (command === 'pos' &&
           !validCascadeMoveLimit(applied.trajectory_velocity_turns_s, applied.velocity_limit_turns_s)) {
-        return { tone: 'warn', title: '未就绪：移动限速',
-          detail: '串联位移的移动限速须大于 0，且低于超速保护阈值。', action: null };
+        return {
+          tone: 'warn',
+          title: '未就绪：移动限速',
+          detail: '串联位移的移动限速须大于 0，且低于超速保护阈值。',
+          action: null,
+        };
       }
       if (command === 'vel' &&
           !validCascadeVelocity(uiState.velSpeedRps, applied.velocity_limit_turns_s)) {
-        return { tone: 'warn', title: '定速目标超出范围',
-          detail: '串联定速的目标速度绝对值须低于超速保护阈值。', action: null };
+        return {
+          tone: 'warn',
+          title: '定速目标超出范围',
+          detail: '串联定速的目标速度绝对值须低于超速保护阈值。',
+          action: null,
+        };
       }
     }
     return null;
@@ -445,7 +508,7 @@
 
   function getSpeedBounds(unit, allowHz) {
     const pp = getActivePolePairs();
-    const min = !allowHz && uiState.outerApplied.outer_loop_mode === 1 ? 0 : 0.5;
+    const min = !allowHz && uiState.outerView === 'cascade' ? 0 : 0.5;
     if (unit === 'rpm') return { min: min * 60, max: 3000, step: 30, label: 'RPM' };
     if (allowHz && unit === 'hz') return { min: 1, max: 50 * pp, step: 1, label: 'eHz' };
     return { min, max: 50.0, step: 0.5, label: 'rev/s' };
@@ -468,7 +531,7 @@
   function updateVelocityTarget(v) {
     const bounds = getSpeedBounds(uiState.velUnit, false);
     const value = displayUnitToRps(clamp(v, bounds.min, bounds.max), uiState.velUnit);
-    if (uiState.phase === 'running' && uiState.outerApplied.outer_loop_mode === 1 &&
+    if (uiState.phase === 'running' && uiState.outerLoopMode === 1 &&
         !validCascadeVelocity(value, uiState.outerApplied.velocity_limit_turns_s)) return;
     uiState.velSpeedRps = value;
   }
@@ -664,9 +727,16 @@
         const kt = getActiveKt();
         const subSteps = 4;
         const subDt = dtSec / subSteps;
-        const cascade = o.outer_loop_mode === 1;
+        const cascade = uiState.outerLoopMode === 1;
         const maxSpd = cascade ? o.velocity_limit_turns_s : Math.max(1, o.velocity_limit_turns_s);
-        const iMax = Math.max(0, cascade ? o.torque_limit_nm : o.position_integral_limit_nm);
+        const iMax = Math.max(
+          0,
+          cascade
+            ? (o.velocity_integral_limit_nm > 0
+                ? Math.min(o.velocity_integral_limit_nm, o.torque_limit_nm)
+                : o.torque_limit_nm)
+            : o.position_integral_limit_nm,
+        );
         const isVelCmd = uiState.outerCmd === 'vel';
 
         if (!isVelCmd && uiState.excitation === 'step') {
@@ -676,6 +746,7 @@
         const reqVel = isVelCmd ? clamp(stepSign * uiState.velDir * uiState.velSpeedRps, -maxSpd, maxSpd) : 0;
         let clampedIqRef = 0;
         let lastTorque = 0;
+        let lastSpeedRef = uiState.simRefVelRps;
         let saturated = isVelCmd && Math.abs(uiState.velSpeedRps) > maxSpd + 1e-4;
 
         for (let step = 0; step < subSteps; step += 1) {
@@ -722,6 +793,7 @@
           const speedRef = cascade && !isVelCmd
             ? clamp(uiState.simRefVelRps - o.cascade_position_kp * posErr, -moveLimit, moveLimit)
             : uiState.simRefVelRps;
+          lastSpeedRef = speedRef;
           const velErr = uiState.currentSpeedRps - speedRef;
           const pdNm = cascade ? o.velocity_kp * velErr : o.position_kp * posErr + o.position_kd * velErr;
           const integralRate = cascade ? velErr * o.velocity_ki : posErr * o.position_ki;
@@ -763,7 +835,7 @@
           uiState.currentIq,
           clampedIqRef,
           ctx.encoderValid ? uiState.currentSpeedRps : null,
-          ctx.encoderValid ? uiState.simRefVelRps : null,
+          ctx.encoderValid ? (cascade ? lastSpeedRef : uiState.simRefVelRps) : null,
           ctx.encoderValid ? uiState.simPosTurns : null,
           ctx.encoderValid && !(cascade && isVelCmd) ? uiState.simRefPosTurns : null,
         );
@@ -870,9 +942,11 @@
     } else if (uiState.mode === 'open') {
       targetDesc = `开环 ${formatNumber(uiState.olDir * uiState.olVoltageV)} V @ ${formatSpeedValue(uiState.olSpeedRps, uiState.olUnit)} ${getSpeedBounds(uiState.olUnit, true).label}`;
     } else if (uiState.outerCmd === 'vel') {
-      targetDesc = `外环定速 ${formatSigned(uiState.velDir * uiState.velSpeedRps, 1)} rev/s`;
+      const outerName = uiState.outerLoopMode === 1 ? '串联' : '单环';
+      targetDesc = `${outerName}定速 ${formatSigned(uiState.velDir * uiState.velSpeedRps, 1)} rev/s`;
     } else {
-      targetDesc = `外环位移 ${formatSigned(uiState.posMoveTurns, 2)} rev`;
+      const outerName = uiState.outerLoopMode === 1 ? '串联' : '单环';
+      targetDesc = `${outerName}位移 ${formatSigned(uiState.posMoveTurns, 2)} rev`;
     }
 
     const exciteLabel = uiState.excitation === 'step' ? `，往复 ${uiState.stepPeriodSec} s` : '';
@@ -955,7 +1029,7 @@
     uiState.busVoltageRead = uiState.benchApplied.bus_voltage_v;
     logEvent(
       '写入台架参数',
-      `母线 ${formatNumber(uiState.benchApplied.bus_voltage_v)} V · 限流 ${formatNumber(uiState.benchApplied.current_limit_a)} A · 跳闸 ${formatNumber(uiState.benchApplied.trip_current_a)} A · ${formatNumber(uiState.benchApplied.pole_pairs, { integer: true })} pp`,
+      `母线 ${formatNumber(uiState.benchApplied.bus_voltage_v)} V · 限流 ${formatNumber(uiState.benchApplied.current_limit_a)} A · 跳闸 ${formatNumber(uiState.benchApplied.trip_current_a)} A · ${formatNumber(uiState.benchApplied.pole_pairs, { integer: true })} pp · Kt ${formatNumber(uiState.benchApplied.torque_constant_nm_per_a)} N·m/A`,
       'ok',
     );
     if (closeDialog) {
@@ -989,12 +1063,17 @@
 
   function applyOuterRam() {
     if (!canEditRam() || !isOuterDirty()) return;
-    uiState.outerApplied = { ...uiState.outerDraft };
+    const keys = ownOuterKeys();
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      uiState.outerApplied[k] = uiState.outerDraft[k];
+    }
     const o = uiState.outerApplied;
-    const summary = o.outer_loop_mode === 1
-      ? `三级串联，速度 Kp=${formatNumber(o.velocity_kp)}，速度 Ki=${formatNumber(o.velocity_ki)}，位置 Kp=${formatNumber(o.cascade_position_kp)}`
-      : `单外环，Kp=${formatNumber(o.position_kp)}，Ki=${formatNumber(o.position_ki)}，Kd=${formatNumber(o.position_kd)}`;
-    logEvent('写入外环参数', summary, 'ok');
+    const title = uiState.outerView === 'cascade' ? '写入串联参数' : '写入单环参数';
+    const summary = uiState.outerView === 'cascade'
+      ? `速度 Kp=${formatNumber(o.velocity_kp)}，速度 Ki=${formatNumber(o.velocity_ki)}，积分限幅=${formatNumber(o.velocity_integral_limit_nm)}，位置 Kp=${formatNumber(o.cascade_position_kp)}`
+      : `Kp=${formatNumber(o.position_kp)}，Ki=${formatNumber(o.position_ki)}，Kd=${formatNumber(o.position_kd)}，积分上限=${formatNumber(o.position_integral_limit_nm)}`;
+    logEvent(title, summary, 'ok');
     if (typeof window.render === 'function') window.render();
   }
 
@@ -1233,7 +1312,14 @@
         ? `剩余 ${Math.max(0, uiState.durationSec - uiState.elapsedSec).toFixed(1)} s`
         : `${formatNumber(uiState.benchApplied.current_limit_a)} A 限流 / ${formatNumber(uiState.benchApplied.trip_current_a)} A 跳闸`;
 
-    const modeTag = runningMode === 'open' ? '开环' : runningMode === 'current' ? '电流' : '外环';
+    const modeTag =
+      runningMode === 'open'
+        ? '开环'
+        : runningMode === 'current'
+          ? '电流'
+          : uiState.outerLoopMode === 1
+            ? '串联'
+            : '单环';
 
     const axisText =
       ctx.linkDown
@@ -1268,7 +1354,7 @@
     const benchSummary =
       uiState.mode === 'current'
         ? `台架 ${formatNumber(uiState.benchApplied.bus_voltage_v)} V · 跳闸 ${formatNumber(uiState.benchApplied.trip_current_a)} A · ${formatNumber(uiState.benchApplied.pole_pairs, { integer: true })} pp${benchSuffix}`
-        : `台架 ${formatNumber(uiState.benchApplied.bus_voltage_v)} V · 限流 ${formatNumber(uiState.benchApplied.current_limit_a)} A · 跳闸 ${formatNumber(uiState.benchApplied.trip_current_a)} A · ${formatNumber(uiState.benchApplied.pole_pairs, { integer: true })} pp${benchSuffix}`;
+        : `台架 ${formatNumber(uiState.benchApplied.bus_voltage_v)} V · 限流 ${formatNumber(uiState.benchApplied.current_limit_a)} A · 跳闸 ${formatNumber(uiState.benchApplied.trip_current_a)} A · ${formatNumber(uiState.benchApplied.pole_pairs, { integer: true })} pp · Kt ${formatNumber(uiState.benchApplied.torque_constant_nm_per_a)} N·m/A${benchSuffix}`;
 
     const trackIqVal = ctx.offline
       ? '--'
@@ -1384,18 +1470,20 @@
     }
 
     const applyParamsBtn = document.querySelector('[data-spin-action="apply-params"]');
+    const currentDirty = isCurrentModeDirty();
     if (applyParamsBtn) {
-      if (uiState.mode === 'outer') {
-        applyParamsBtn.disabled =
-          !canEditRam() || !isOuterDirty();
-      } else if (uiState.mode === 'current') {
-        applyParamsBtn.disabled = !canEditRam() || !isInnerDirty();
-      } else {
-        applyParamsBtn.disabled = !canEditRam() || !isBenchDirty();
-      }
+      applyParamsBtn.disabled = !canEditRam() || !currentDirty;
     }
 
+    const saveFlashBtn = document.querySelector('[data-spin-action="save-flash"]');
     const benchDirty = isBenchDirty();
+    if (saveFlashBtn) {
+      const anyDirty = currentDirty || benchDirty;
+      saveFlashBtn.disabled = !canEditRam() || anyDirty;
+      saveFlashBtn.title = anyDirty
+        ? '存在待写入 RAM 的修改，请先写入 RAM 后再保存到 Flash'
+        : '将当前 RAM 全部参数与补偿表保存到模拟 Flash';
+    }
     const dlgBadge = document.querySelector('[data-spin-live="ramStatus"]');
     if (dlgBadge) {
       dlgBadge.className = `spin-sync-tag ${benchDirty ? 'is-dirty' : ''}`.trim();
@@ -1465,12 +1553,18 @@
 
   function renderModeBar() {
     const busy = isBusyPhase();
-    const tagMap = {
-      open: { cls: 'is-open', text: '电压矢量' },
-      current: { cls: '', text: '电流内环' },
-      outer: { cls: 'is-outer', text: uiState.outerApplied.outer_loop_mode === 1 ? '三级串联' : '位置外环' },
-    };
-    const tag = tagMap[uiState.mode] || tagMap.current;
+    const outerLive = uiState.outerLoopMode;
+    const cascadeDot = outerLive === 1 ? '<i class="spin-impl-live" title="设备当前生效"></i>' : '';
+    const singleDot = outerLive === 0 ? '<i class="spin-impl-live" title="设备当前生效"></i>' : '';
+    const rightSlot =
+      uiState.mode === 'outer'
+        ? `<div class="segmented spin-compact-seg spin-outer-impl" role="group" aria-label="外环实现">
+             <button type="button" class="${uiState.outerView === 'cascade' ? 'active' : ''}" data-spin-outer-view="cascade" ${busy ? 'disabled' : ''}>串联${cascadeDot}</button>
+             <button type="button" class="${uiState.outerView === 'single' ? 'active' : ''}" data-spin-outer-view="single" ${busy ? 'disabled' : ''}>单环${singleDot}</button>
+           </div>`
+        : uiState.mode === 'open'
+          ? '<span class="spin-mode-tag is-open"><span>电压矢量</span></span>'
+          : '<span class="spin-mode-tag"><span>电流内环</span></span>';
     return `
       <div class="spin-mode-bar">
         <div class="segmented" role="tablist" aria-label="试转层级">
@@ -1478,7 +1572,7 @@
           <button type="button" class="${uiState.mode === 'current' ? 'active' : ''}" data-spin-mode="current" ${busy ? 'disabled' : ''}>电流</button>
           <button type="button" class="${uiState.mode === 'outer' ? 'active' : ''}" data-spin-mode="outer" ${busy ? 'disabled' : ''}>外环</button>
         </div>
-        <span class="spin-mode-tag ${tag.cls}"><span>${esc(tag.text)}</span></span>
+        ${rightSlot}
       </div>
     `;
   }
@@ -1710,14 +1804,15 @@
     `;
   }
 
-  function renderLedgerCell(scope, key, cfg, valueNum, disabled) {
+  function renderLedgerCell(scope, key, cfg, valueNum, disabled, title = '') {
     const val = formatNumber(valueNum, cfg);
     const stepAttr = cfg.integer ? '1' : 'any';
     const inputAttr =
       scope === 'ram' ? `data-spin-ram="${key}"` : scope === 'inner' ? `data-spin-inner="${key}"` : `data-spin-outer="${key}"`;
+    const titleAttr = title ? ` title="${escAttr(title)}"` : '';
 
     return `
-      <div class="spin-cell">
+      <div class="spin-cell"${titleAttr}>
         <div class="spin-cell-head">
           <label for="spin-${scope}-${key}">${esc(cfg.label)}</label>
         </div>
@@ -1735,6 +1830,10 @@
     if (uiState.mode === 'open') {
       const busy = !canEditRam();
       const dirty = isBenchDirty();
+      const anyDirty = dirty;
+      const saveTitle = anyDirty
+        ? '存在待写入 RAM 的修改，请先写入 RAM 后再保存到 Flash'
+        : '将当前 RAM 全部参数与补偿表保存到模拟 Flash';
       const cells = Object.entries(BENCH_META)
         .map(([key, cfg]) => renderLedgerCell('ram', key, cfg, uiState.benchDraft[key], busy))
         .join('');
@@ -1749,6 +1848,7 @@
             <div class="spin-zone-actions">
               <button type="button" class="quiet" data-spin-action="reset-params" ${busy ? 'disabled' : ''}>重置</button>
               <button type="button" data-spin-action="apply-params" ${busy || !dirty ? 'disabled' : ''}>写入 RAM</button>
+              <button type="button" data-spin-action="save-flash" ${busy || anyDirty ? 'disabled' : ''} title="${escAttr(saveTitle)}">保存到 Flash</button>
             </div>
           </div>
           <div class="spin-ledger">
@@ -1769,6 +1869,10 @@
     if (uiState.mode === 'current') {
       const busy = !canEditRam();
       const dirty = isInnerDirty();
+      const anyDirty = dirty || isBenchDirty();
+      const saveTitle = anyDirty
+        ? '存在待写入 RAM 的修改，请先写入 RAM 后再保存到 Flash'
+        : '将当前 RAM 全部参数与补偿表保存到模拟 Flash';
       const innerCells = Object.entries(INNER_NUM_META)
         .map(([key, cfg]) => renderLedgerCell('inner', key, cfg, uiState.innerDraft[key], busy))
         .join('');
@@ -1785,6 +1889,7 @@
             <div class="spin-zone-actions">
               <button type="button" class="quiet" data-spin-action="reset-params" ${busy ? 'disabled' : ''}>重置</button>
               <button type="button" data-spin-action="apply-params" ${busy || !dirty ? 'disabled' : ''}>写入 RAM</button>
+              <button type="button" data-spin-action="save-flash" ${busy || anyDirty ? 'disabled' : ''} title="${escAttr(saveTitle)}">保存到 Flash</button>
             </div>
           </div>
           <div class="spin-ledger">
@@ -1808,40 +1913,71 @@
     }
 
     const busy = !canEditRam();
+    const cascade = uiState.outerView === 'cascade';
     const dirty = isOuterDirty();
-    const cascade = uiState.outerDraft.outer_loop_mode === 1;
     const pos = uiState.outerCmd === 'pos';
-    const cascadeGains = ['velocity_kp', 'velocity_ki', 'cascade_position_kp'];
-    const legacyGains = ['position_kp', 'position_ki', 'position_kd', 'position_integral_limit_nm'];
-    const outerGroups = [['pid', '反馈增益'], ['traj', '轨迹'], ['lim', '约束']]
-      .map(([group, label]) => `
-        <section class="spin-param-group" aria-label="${label}">
-          <h4>${label}</h4>
-          <div class="spin-ledger ${group === 'lim' ? 'has-four' : ''}">
-            ${Object.entries(OUTER_META)
-              .filter(([key, meta]) => meta.group === group &&
-                (pos || !['trajectory_velocity_turns_s', 'cascade_position_kp'].includes(key)) &&
-                !(cascade ? legacyGains : cascadeGains).includes(key))
-              .map(([key, meta]) => renderLedgerCell('outer', key, meta, uiState.outerDraft[key], busy))
-              .join('')}
+    const zoneTitle = cascade ? '串联参数' : '单环参数';
+    const renderCell = (key, extraDisabled = false, title = '') =>
+      renderLedgerCell('outer', key, OUTER_META[key], uiState.outerDraft[key], busy || extraDisabled, title);
+
+    const sharedGroup = `
+      <section class="spin-param-group" aria-label="共用">
+        <h4 title="两种外环共用这组固件字段">共用</h4>
+        <div class="spin-ledger has-four">
+          ${renderCell('trajectory_velocity_turns_s', !pos)}
+          ${renderCell('trajectory_accel_turns_s2')}
+          ${renderCell('torque_limit_nm')}
+          ${renderCell('velocity_limit_turns_s')}
+        </div>
+      </section>
+    `;
+
+    const outerGroups = cascade
+      ? `
+        <section class="spin-param-group" aria-label="速度环">
+          <h4>速度环</h4>
+          <div class="spin-ledger">
+            ${renderCell('velocity_kp')}
+            ${renderCell('velocity_ki')}
+            ${renderCell('velocity_integral_limit_nm', false, '0 表示沿用力矩上限；大于 0 时取它与力矩上限中较小者')}
           </div>
-        </section>`).join('');
-    const benchSummary = `台架 ${formatNumber(uiState.benchApplied.bus_voltage_v)} V · 限流 ${formatNumber(uiState.benchApplied.current_limit_a)} A · 跳闸 ${formatNumber(uiState.benchApplied.trip_current_a)} A · ${formatNumber(uiState.benchApplied.pole_pairs, { integer: true })} pp${isBenchDirty() ? '（待写入）' : ''}`;
+        </section>
+        <section class="spin-param-group ${pos ? '' : 'is-inactive'}" aria-label="位置环">
+          <h4>位置环</h4>
+          <div class="spin-ledger">
+            ${renderCell('cascade_position_kp', !pos)}
+            ${pos ? '' : '<span class="spin-param-note">定速时不经过位置环</span>'}
+          </div>
+        </section>
+        ${sharedGroup}
+      `
+      : `
+        <section class="spin-param-group" aria-label="位置 PID">
+          <h4>位置 PID</h4>
+          <div class="spin-ledger has-four">
+            ${SINGLE_KEYS.map((key) => renderCell(key)).join('')}
+          </div>
+        </section>
+        ${sharedGroup}
+      `;
+
+    const benchSummary = `台架 ${formatNumber(uiState.benchApplied.bus_voltage_v)} V · 限流 ${formatNumber(uiState.benchApplied.current_limit_a)} A · 跳闸 ${formatNumber(uiState.benchApplied.trip_current_a)} A · ${formatNumber(uiState.benchApplied.pole_pairs, { integer: true })} pp · Kt ${formatNumber(uiState.benchApplied.torque_constant_nm_per_a)} N·m/A${isBenchDirty() ? '（待写入）' : ''}`;
+    const anyDirty = dirty || isBenchDirty();
+    const saveTitle = anyDirty
+      ? '存在待写入 RAM 的修改，请先写入 RAM 后再保存到 Flash'
+      : '将当前 RAM 全部参数与补偿表保存到模拟 Flash';
 
     return `
       <div class="spin-params-zone">
         <div class="spin-zone-head">
           <div class="spin-inline">
-            <span class="spin-zone-title">外环参数</span>
-            <select aria-label="外环控制器" data-spin-outer-controller ${busy ? 'disabled' : ''}>
-              <option value="1" ${cascade ? 'selected' : ''}>三级串联</option>
-              <option value="0" ${!cascade ? 'selected' : ''}>单外环</option>
-            </select>
+            <span class="spin-zone-title">${zoneTitle}</span>
             <span class="spin-sync-tag ${pInfo.cls}" data-spin-live="paramsStatus"><i></i><span>${esc(pInfo.text)}</span></span>
           </div>
           <div class="spin-zone-actions">
             <button type="button" class="quiet" data-spin-action="reset-params" ${busy ? 'disabled' : ''}>重置</button>
             <button type="button" data-spin-action="apply-params" ${busy || !dirty ? 'disabled' : ''}>写入 RAM</button>
+            <button type="button" data-spin-action="save-flash" ${busy || anyDirty ? 'disabled' : ''} title="${escAttr(saveTitle)}">保存到 Flash</button>
           </div>
         </div>
         <div class="spin-param-groups">${outerGroups}</div>
@@ -2133,6 +2269,16 @@
     if (typeof window.render === 'function') window.render();
   }
 
+  function resetTracePreview() {
+    uiState.simPosTurns = 0;
+    uiState.simRefPosTurns = 0;
+    uiState.simPosGoalTurns = 0;
+    uiState.simRefVelRps = 0;
+    uiState.hasRunTrace = false;
+    uiState.confirmed = false;
+    syncIdleRefPreview();
+  }
+
   function triggerRelativeMove(turns) {
     uiState.simPosGoalTurns = uiState.simPosTurns + turns;
     logEvent('发送相对位移', `${formatSigned(turns, 2)} rev（目标 ${formatSigned(uiState.simPosGoalTurns, 2)} rev）`, 'ok');
@@ -2151,13 +2297,19 @@
       const next = modeBtn.getAttribute('data-spin-mode');
       if (next && next !== uiState.mode) {
         uiState.mode = next;
-        uiState.simPosTurns = 0;
-        uiState.simRefPosTurns = 0;
-        uiState.simPosGoalTurns = 0;
-        uiState.simRefVelRps = 0;
-        uiState.hasRunTrace = false;
-        uiState.confirmed = false;
-        syncIdleRefPreview();
+        resetTracePreview();
+        if (typeof window.render === 'function') window.render();
+      }
+      return;
+    }
+
+    const outerViewBtn = e.target.closest('[data-spin-outer-view]');
+    if (outerViewBtn) {
+      if (isBusyPhase()) return;
+      const next = outerViewBtn.getAttribute('data-spin-outer-view');
+      if ((next === 'cascade' || next === 'single') && next !== uiState.outerView) {
+        uiState.outerView = next;
+        resetTracePreview();
         if (typeof window.render === 'function') window.render();
       }
       return;
@@ -2167,7 +2319,7 @@
     if (outerCmdBtn) {
       const next = outerCmdBtn.getAttribute('data-spin-outer-cmd');
       if (next && next !== uiState.outerCmd) {
-        if (uiState.phase === 'running' && uiState.outerApplied.outer_loop_mode === 1 &&
+        if (uiState.phase === 'running' && uiState.outerLoopMode === 1 &&
             getOuterParameterBlocker(next)) return;
         uiState.outerCmd = next;
         if (uiState.phase === 'running') {
@@ -2285,14 +2437,51 @@
         uiState.innerDraft = { ...DEFAULT_INNER };
         uiState.benchDraft.current_limit_a = DEFAULT_BENCH.current_limit_a;
       } else {
-        if (isBusyPhase()) return;
-        uiState.outerDraft = { ...DEFAULT_OUTER };
+        if (!canEditRam()) return;
+        const keys = ownOuterKeys();
+        for (let i = 0; i < keys.length; i += 1) {
+          const k = keys[i];
+          uiState.outerDraft[k] = DEFAULT_OUTER[k];
+        }
       }
       if (typeof window.render === 'function') window.render();
+    } else if (action === 'switch-controller') {
+      if (!canEditRam()) return;
+      const nextCtrl = uiState.outerView === 'cascade' ? 1 : 0;
+      if (uiState.outerLoopMode !== nextCtrl) {
+        uiState.outerLoopMode = nextCtrl;
+        uiState.confirmed = false;
+        logEvent(
+          '切换外环控制器',
+          nextCtrl === 1
+            ? '已切换到串联（位置 P → 速度 PI），原有机械参考失效'
+            : '已切换到单环（位置 PID），原有机械参考失效',
+          'ok',
+        );
+        if (typeof window.render === 'function') window.render();
+      }
     } else if (action === 'apply-params') {
       if (uiState.mode === 'open') applyBenchRam(false);
       else if (uiState.mode === 'current') applyInnerRam();
       else applyOuterRam();
+    } else if (action === 'save-flash') {
+      if (!canEditRam() || isCurrentModeDirty() || isBenchDirty()) return;
+      if (window.guideUI && typeof window.guideUI.dialog === 'function') {
+        window.guideUI.dialog(
+          '保存到 Flash',
+          '<p>将当前设备 RAM 的全部配置参数与补偿表写入模拟 Flash，掉电重启后继续生效。</p><div class="cal-dialog-actions"><button data-gh-close>取消</button><button class="primary" data-spin-action="confirm-save-flash">确认保存</button></div>',
+        );
+      }
+    } else if (action === 'confirm-save-flash') {
+      if (window.guideUI && typeof window.guideUI.closeDialog === 'function') {
+        window.guideUI.closeDialog();
+      }
+      if (!canEditRam() || isCurrentModeDirty() || isBenchDirty()) return;
+      if (window.GuideTask && typeof window.GuideTask.saveConfiguration === 'function') {
+        window.GuideTask.saveConfiguration();
+      }
+      logEvent('保存到 Flash', '已将当前演练 RAM 配置保存到模拟 Flash', 'ok');
+      if (typeof window.render === 'function') window.render();
     } else if (action === 'reset-ram') {
       if (isBusyPhase() || uiState.simFlags.remoteActive) return;
       uiState.benchDraft = { ...DEFAULT_BENCH };
@@ -2375,12 +2564,6 @@
   });
 
   document.addEventListener('change', (e) => {
-    const outerController = e.target.closest('[data-spin-outer-controller]');
-    if (outerController && canEditRam()) {
-      uiState.outerDraft.outer_loop_mode = Number(outerController.value);
-      if (typeof window.render === 'function') window.render();
-      return;
-    }
     const chk = e.target.closest('[data-spin-action="toggle-confirm"]');
     if (chk) {
       uiState.confirmed = Boolean(chk.checked);
@@ -2662,10 +2845,11 @@
       if (uiState.phase === 'stopping') {
         return [linkText, '正在停机', '降流关桥中', 'busy'];
       }
+      const outerName = uiState.outerLoopMode === 1 ? '串联' : '单环';
       const modeNames = {
         open: '开环运行中',
         current: '电流试转中',
-        outer: uiState.outerCmd === 'vel' ? '外环定速中' : '外环位置中',
+        outer: uiState.outerCmd === 'vel' ? `${outerName}定速中` : `${outerName}位移中`,
       };
       const modeName = modeNames[uiState.activeMode] || '试转中';
       const detail =

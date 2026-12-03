@@ -30,6 +30,7 @@ constexpr int kSamplePeriodMs = 200;
 constexpr int kHeartbeatIntervalMs = 75;
 constexpr int kRunCommandTimeoutMs = 250;
 constexpr int kIdleCommandTimeoutMs = 500;
+constexpr int kSaveCommandTimeoutMs = 5000;
 constexpr int kStopConfirmDeadlineMs = 1500;
 constexpr double kStopRampRateAs = 1.0;
 
@@ -449,6 +450,7 @@ struct SpinController::Impl {
         const double subDt = dtSec / kSubSteps;
         bool saturated = velMode && std::abs(tgt.velSpeedRps) > vMax + 1e-4;
         double lastTorque = 0.0;
+        double lastSpeedRef = simRefVelRps;
         for (int s = 0; s < kSubSteps; ++s) {
           if (velMode) {
             if (trajA > 0.0) {
@@ -500,6 +502,7 @@ struct SpinController::Impl {
                   ? std::clamp(simRefVelRps - positionGain * posErr,
                                -positionSpeedLimit, positionSpeedLimit)
                   : simRefVelRps;
+          lastSpeedRef = velocityTarget;
           const double velErr = simSpeedRps - velocityTarget;
           const double pdNm = cascade ? kp * velErr : kp * posErr + kd * velErr;
           const double integralError = cascade ? velErr : posErr;
@@ -529,7 +532,7 @@ struct SpinController::Impl {
         }
         tel.torqueNm = std::abs(lastTorque);
         tel.currentLimited = saturated;
-        tel.speedRefRps = simRefVelRps;
+        tel.speedRefRps = cascade ? lastSpeedRef : simRefVelRps;
         if (!directVelocity) {
           tel.posRefTurns = simRefPosTurns;
           tel.posGoalTurns = simPosGoalTurns;
@@ -1473,6 +1476,69 @@ void SpinController::writeParameters(const ConsoleFactory& factory,
             }
             emit operationFailed(msg);
           },
+          Qt::QueuedConnection);
+    }
+  });
+}
+
+void SpinController::saveToFlash(const ConsoleFactory& factory,
+                                 const QString& expectedUid) {
+  if (impl_->phase != SpinPhase::Idle) {
+    emit operationFailed(u"仅允许在停机空闲状态保存到 Flash。"_s);
+    return;
+  }
+  if (impl_->worker != nullptr) {
+    emit operationFailed(u"工作线程正忙，请稍后再试。"_s);
+    return;
+  }
+  if (impl_->simulated) {
+    emit flashSaved(u"整份配置已保存到模拟 Flash。"_s, {});
+    emit eventLogged(u"保存到 Flash"_s,
+                     u"模拟 RAM 整份配置已保存到模拟 Flash"_s);
+    return;
+  }
+  impl_->startWorker([this, factory, expectedUid] {
+    try {
+      if (!factory) bench::fail(u"缺少连接句柄。"_s);
+      auto console = factory();
+      if (!expectedUid.isEmpty()) {
+        const auto info = console->exchange(u"info"_s, kIdleCommandTimeoutMs);
+        if (!info.value(u"ok"_s).toBool() ||
+            info.value(u"board_uid"_s).toString() != expectedUid) {
+          bench::fail(u"板卡身份已变化，请重新读取设备状态。"_s);
+        }
+      }
+      const auto status = console->exchange(u"status"_s, kIdleCommandTimeoutMs);
+      if (!IsStoppedStatus(status) || status.value(u"state"_s) != u"idle"_s ||
+          bench::flag(status, u"zero_active"_s)) {
+        bench::fail(u"仅允许在停机空闲且关桥态保存到 Flash。"_s);
+      }
+      QJsonObject saved;
+      if (!expectedUid.isEmpty()) {
+        saved = bench::readConfigurationSnapshot(*console, expectedUid, {});
+      }
+      const auto reply = console->exchange(u"save"_s, kSaveCommandTimeoutMs);
+      if (!reply.value(u"ok"_s).toBool()) {
+        bench::fail(FormatCommandError(u"保存到 Flash 被拒绝"_s, reply));
+      }
+      const auto after = console->exchange(u"status"_s, kIdleCommandTimeoutMs);
+      if (!IsStoppedStatus(after) || after.value(u"state"_s) != u"idle"_s) {
+        bench::fail(u"保存后未能确认空闲关桥状态，请重新读取设备状态。"_s);
+      }
+      console.reset();
+      QMetaObject::invokeMethod(
+          this,
+          [this, saved] {
+            emit flashSaved(u"整份配置已保存到 Flash，掉电重启后继续生效。"_s,
+                            saved);
+            emit eventLogged(u"保存到 Flash"_s,
+                             u"实机 RAM 整份配置与补偿表已写入 Flash"_s);
+          },
+          Qt::QueuedConnection);
+    } catch (const std::exception& error) {
+      const auto msg = QString::fromUtf8(error.what());
+      QMetaObject::invokeMethod(
+          this, [this, msg] { emit operationFailed(msg); },
           Qt::QueuedConnection);
     }
   });

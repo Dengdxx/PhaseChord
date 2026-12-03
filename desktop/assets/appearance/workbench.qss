@@ -161,7 +161,8 @@ QFrame#spinScopeFoot { background: transparent; border: 0; border-top: 1px solid
 QFrame#spinLiveDot { background: @mutedText@; border: 0; border-radius: 3px; }
 QFrame#spinLiveDot[live="true"] { background: @successInk@; }
 QLabel#spinLegendText { color: @mutedText@; font-size: 13px; }
-QFrame#spinModeTrack { background: @insetSurface@; border: 1px solid @panelLine@; border-radius: 7px; }
+QFrame#spinModeTrack, QFrame#spinOuterImplTrack {
+    background: @insetSurface@; border: 1px solid @panelLine@; border-radius: 7px; }
 QFrame#spinDivider { background: @rowLine@; border: 0; }
 QWidget#spinParamCell { background: transparent; border: 0; }
 QFrame#spinParamReadonly { background: @insetSurface@; border: 1px solid @panelLine@; border-radius: 6px; }
@@ -227,6 +228,9 @@ QLabel#spinZoneTitle { color: @headingText@; font-weight: 600; font-size: 16px; 
 QLabel#spinModeTag, QLabel#spinParamsSync {
     background: transparent; color: @mutedText@; border: 0; padding: 0px; font-size: 14px; }
 QLabel#spinParamGroupTitle { color: @mutedText@; font-size: 14px; font-weight: normal; }
+QLabel#spinParamNote { color: @mutedText@; font-size: 14px; }
+QWidget#spinParamGroup[inactive="true"] QLabel#spinParamGroupTitle,
+QWidget#spinParamGroup[inactive="true"] QLabel#spinCellLabel { color: @disabledText@; }
 QLabel#spinScopeTitle { color: @headingText@; font-size: 14px; font-weight: 500; }
 QLabel#spinScopeSample { color: @mutedText@; font-size: 14px; }
 QLabel#spinParamsSync[dirty="true"] {
@@ -252,6 +256,15 @@ QPushButton[spinSegment="true"]:hover {
     color: @controlText@; background: @tabHover@; }
 QPushButton[spinSegment="true"]:checked {
     background: @surface@; color: @headingText@; border-color: @panelLine@; font-weight: 600; }
+QPushButton[spinOuterImpl="true"] {
+    background: transparent; color: @mutedText@; border: 1px solid transparent;
+    border-radius: 5px; padding: 2px 10px; min-height: 18px; font-size: 14px; font-weight: 500; }
+QPushButton[spinOuterImpl="true"]:hover:enabled {
+    color: @controlText@; background: @tabHover@; }
+QPushButton[spinOuterImpl="true"]:checked {
+    background: @surface@; color: @headingText@; border-color: @panelLine@; font-weight: 600; }
+QPushButton[spinOuterImpl="true"]:disabled {
+    color: @disabledText@; }
 QPushButton[spinMiniSeg="true"] {
     background: @surface@; color: @controlText@; border: 1px solid @controlLine@;
     border-radius: 5px; padding: 2px 8px; min-height: 18px; font-size: 14px; }
@@ -263,7 +276,7 @@ QPushButton[spinPreset="true"] {
 QPushButton[spinPreset="true"]:hover, QPushButton[spinMiniSeg="true"]:hover {
     background: @controlHover@; border-color: @controlHoverLine@; }
 QPushButton#spinSendMoveBtn, QPushButton#spinBannerAction, QPushButton#spinApplyParams,
-QPushButton#spinOlDirBtn, QPushButton#spinVelDirBtn {
+QPushButton#spinSaveFlash, QPushButton#spinOlDirBtn, QPushButton#spinVelDirBtn {
     padding: 3px 9px; min-height: 19px; font-size: 14px; }
 QPushButton#spinOpenBenchBtn {
     border: 0; background: transparent; color: @detailText@;
