@@ -639,11 +639,12 @@ bool G431_IO_ClearFault(void)
       (first_fault == G431_FAULT_ENCODER || first_fault == G431_FAULT_SPI)
           ? latest_usable
           : latest_adc_usable;
-  /* 除状态条件外，还要求故障后已有新的采样拍，防止同一现场被反复清除又立即触发。 */
+  /* 新鲜度与全局三周期口径一致，避免前台在 ADC 转换窗口内清故障被误拒；
+     同时保留故障后新采样拍检查，防止同一现场被反复清除又立即触发。 */
   bool cleared =
       started && pwm_state == PWM_OFF && !break_configuring &&
       (TIM1->BDTR & TIM_BDTR_MOE) == 0 && !BreakInputActive() && sample_ok &&
-      TIM2->CNT - snapshot.current_tick < timing.period &&
+      TIM2->CNT - snapshot.current_tick < 3U * timing.period &&
       (first_fault == G431_FAULT_NONE || snapshot.cycle != fault_sample_cycle);
   if (cleared)
   {

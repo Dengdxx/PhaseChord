@@ -163,6 +163,10 @@ class AxisController {
     void Advance(float turns);
     float Difference(const Position& other) const;
   };
+  // 各类启动与校准共用的基础状态、采样和传感器前置检查。
+  const char* BaseStartBlocker(const G431_Snapshot& sample,
+                               bool forbid_soft_travel,
+                               bool require_encoder) const;
   // 非空返回首个前置条件失败原因；commutation、position 各自附加相应的参数检查。
   const char* DriveBlocker(const G431_Snapshot& sample, bool commutation, bool position) const;
   const char* CascadePositionBlocker() const;

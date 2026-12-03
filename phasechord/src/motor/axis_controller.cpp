@@ -117,18 +117,49 @@ void AxisController::ResetDrive() {
   status_.current = {};
 }
 
-const char* AxisController::DriveBlocker(const G431_Snapshot& s, bool commutation, bool position) const {
-  if (s.fault != G431_FAULT_NONE) { return "board_fault"; }
-  if (status_.state == AxisState::kFault) { return "axis_fault"; }
-  if (!idle()) { return "axis_busy"; }
-  if (calibration_pending_) { return "calibration_pending"; }
-  if (!configured_) { return "not_configured"; }
-  if (!Fresh(s)) { return "sample_stale"; }
-  if (s.zero_active) { return "zero_in_progress"; }
-  if (!s.phase[0].current_valid || !s.phase[1].current_valid) {
-    return !s.phase[0].zero_valid || !s.phase[1].zero_valid ? "current_zero" : "current_sample";
+const char* AxisController::BaseStartBlocker(const G431_Snapshot& s,
+                                             bool forbid_soft_travel,
+                                             bool require_encoder) const {
+  if (s.fault != G431_FAULT_NONE) {
+    return "board_fault";
   }
-  if (!s.encoder_valid) { return "encoder_sample"; }
+  if (status_.state == AxisState::kFault) {
+    return "axis_fault";
+  }
+  if (!idle()) {
+    return "axis_busy";
+  }
+  if (calibration_pending_) {
+    return "calibration_pending";
+  }
+  if (!configured_) {
+    return "not_configured";
+  }
+  if (forbid_soft_travel && SoftTravelEnabled()) {
+    return "soft_travel";
+  }
+  if (!Fresh(s)) {
+    return "sample_stale";
+  }
+  if (s.zero_active) {
+    return "zero_in_progress";
+  }
+  if (!s.phase[0].current_valid || !s.phase[1].current_valid) {
+    return !s.phase[0].zero_valid || !s.phase[1].zero_valid ? "current_zero"
+                                                            : "current_sample";
+  }
+  if (require_encoder && !s.encoder_valid) {
+    return "encoder_sample";
+  }
+  return nullptr;
+}
+
+const char* AxisController::DriveBlocker(const G431_Snapshot& s,
+                                         bool commutation,
+                                         bool position) const {
+  if (const char* blocker = BaseStartBlocker(s, false, true)) {
+    return blocker;
+  }
   if (!status_.position.valid) { return "position_estimate"; }
   if (!(config_.bus_voltage_v > 0.0f)) { return "bus_voltage"; }
   if (!(config_.current_limit_a > 0.0f)) { return "current_limit"; }
@@ -174,36 +205,8 @@ const char* AxisController::CascadePositionBlocker() const {
 
 // 与原直接 PWM 请求共用前置条件，不附加 R/L、换相、位置估计或闭环参数要求。
 const char* AxisController::PwmBlocker(const G431_Snapshot& s) const {
-  if (!configured_) {
-    return "not_configured";
-  }
-  if (status_.state == AxisState::kFault) {
-    return "axis_fault";
-  }
-  if (!idle()) {
-    return "axis_busy";
-  }
-  if (calibration_pending_) {
-    return "calibration_pending";
-  }
-  if (SoftTravelEnabled()) {
-    return "soft_travel";
-  }
-  if (!Fresh(s)) {
-    return "sample_stale";
-  }
-  if (s.fault != G431_FAULT_NONE) {
-    return "board_fault";
-  }
-  if (s.zero_active) {
-    return "zero_in_progress";
-  }
-  if (!s.phase[0].current_valid || !s.phase[1].current_valid) {
-    return !s.phase[0].zero_valid || !s.phase[1].zero_valid ? "current_zero"
-                                                            : "current_sample";
-  }
-  if (!s.encoder_valid) {
-    return "encoder_sample";
+  if (const char* blocker = BaseStartBlocker(s, true, true)) {
+    return blocker;
   }
   if (!(config_.trip_current_a > 0.0f)) {
     return "trip_current";
@@ -214,33 +217,8 @@ const char* AxisController::PwmBlocker(const G431_Snapshot& s) const {
 // 开环允许无编码器及 R/L/换相标定启动，仍须满足母线电压、过流阈值、A/B
 // 电流与软行程关闭。
 const char* AxisController::OpenLoopBlocker(const G431_Snapshot& s) const {
-  if (s.fault != G431_FAULT_NONE) {
-    return "board_fault";
-  }
-  if (status_.state == AxisState::kFault) {
-    return "axis_fault";
-  }
-  if (!idle()) {
-    return "axis_busy";
-  }
-  if (calibration_pending_) {
-    return "calibration_pending";
-  }
-  if (!configured_) {
-    return "not_configured";
-  }
-  if (SoftTravelEnabled()) {
-    return "soft_travel";
-  }
-  if (!Fresh(s)) {
-    return "sample_stale";
-  }
-  if (s.zero_active) {
-    return "zero_in_progress";
-  }
-  if (!s.phase[0].current_valid || !s.phase[1].current_valid) {
-    return !s.phase[0].zero_valid || !s.phase[1].zero_valid ? "current_zero"
-                                                            : "current_sample";
+  if (const char* blocker = BaseStartBlocker(s, true, false)) {
+    return blocker;
   }
   if (!(config_.bus_voltage_v > 0.0f)) {
     return "bus_voltage";
