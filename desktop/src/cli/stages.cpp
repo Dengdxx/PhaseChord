@@ -86,6 +86,7 @@ const QStringList positionKeys =
     QString(
         "position_kp position_ki position_kd position_integral_limit_nm "
         "outer_loop_mode cascade_position_kp velocity_kp velocity_ki "
+        "velocity_integral_limit_nm "
         "torque_limit_nm "
         "trajectory_velocity_turns_s trajectory_accel_turns_s2 inertia_kg_m2 "
         "friction_positive_nm "

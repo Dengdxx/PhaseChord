@@ -74,6 +74,7 @@ const QStringList guiWritableParamKeys{
     "cascade_position_kp",
     "velocity_kp",
     "velocity_ki",
+    "velocity_integral_limit_nm",
     "position_integral_limit_nm",
     "trajectory_velocity_turns_s",
     "trajectory_accel_turns_s2",

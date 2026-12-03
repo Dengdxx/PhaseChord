@@ -11,18 +11,20 @@
 namespace guide {
 bool completeConfigurationSnapshot(const QJsonObject& snapshot) {
   const int version = snapshot["config_version"].toInt();
-  if ((version != 2 && version != 3) ||
+  if ((version != 2 && version != 3 && version != 4) ||
       !QRegularExpression("^[0-9a-f]{24}$")
            .match(snapshot["board_uid"].toString())
            .hasMatch())
     return false;
   const auto parameters = snapshot["parameters"].toObject();
   if (parameters.size() != 3) return false;
-  if (version == 3) {
+  if (version == 3 || version == 4) {
     const auto assembly = parameters["assembly"].toObject();
     for (const auto* key : {"outer_loop_mode", "cascade_position_kp",
                             "velocity_kp", "velocity_ki"})
       if (!assembly.contains(key)) return false;
+    if (version == 4 && !assembly.contains("velocity_integral_limit_nm"))
+      return false;
   }
   int count = 0;
   for (const auto* group : {"board", "motor", "assembly"}) {
@@ -32,7 +34,8 @@ bool completeConfigurationSnapshot(const QJsonObject& snapshot) {
       ++count;
     }
   }
-  if (count != (version == 3 ? 68 : 64)) return false;
+  const int expectedCount = version == 4 ? 69 : version == 3 ? 68 : 64;
+  if (count != expectedCount) return false;
   const auto tables = snapshot["tables"].toObject();
   if (tables.size() != 2) return false;
   for (const auto* key : {"encoder_correction", "cogging"}) {

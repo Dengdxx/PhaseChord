@@ -52,8 +52,8 @@ std::string Hex(const std::uint8_t* data, std::size_t count) {
 
 void Snapshot(phasechord::ConfigTransfer& transfer, unsigned revision, const Record& expected) {
   const auto snapshot = Command(transfer, "cfg snapshot");
-  assert(snapshot.find("\"version\":3") != std::string::npos);
-  assert(snapshot.find("\"size\":1060") != std::string::npos);
+  assert(snapshot.find("\"version\":4") != std::string::npos);
+  assert(snapshot.find("\"size\":1064") != std::string::npos);
   assert(snapshot.find("\"revision\":" + std::to_string(revision)) !=
          std::string::npos);
   // 快照以 48 字节分块读回，逐块与期望记录比较。
@@ -90,6 +90,7 @@ int main() {
   replacement.cascade_position_kp = 3;
   replacement.velocity_kp = .005f;
   replacement.velocity_ki = .01f;
+  replacement.velocity_integral_limit_nm = .25f;
   Record target{};
   phasechord::ConfigEncodeRecord(replacement, target.data());
 
@@ -149,6 +150,7 @@ int main() {
   assert(active.can_node_id == 24 && active.encoder_correction[255] == 2 && active.cogging[0] == 17000);
   assert(active.outer_loop_mode == replacement.outer_loop_mode &&
          active.cascade_position_kp == 3);
-  assert(active.velocity_kp == .005f && active.velocity_ki == .01f);
+  assert(active.velocity_kp == .005f && active.velocity_ki == .01f &&
+         active.velocity_integral_limit_nm == .25f);
   Snapshot(transfer, 3, target);
 }

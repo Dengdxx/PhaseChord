@@ -77,10 +77,11 @@ void test(const QString& exe) {
   for (auto v : params) {
     count += v.toObject().size();
   }
-  require(snap["config_version"] == 3 && count == 68 && snap["motor"] == "M1" &&
+  require(snap["config_version"] == 4 && count == 69 && snap["motor"] == "M1" &&
               snap["tables"]["cogging"][0] == -27000 &&
-              params.value("assembly")["outer_loop_mode"] == 1,
-          "v3 backup preserves the default cascade and metadata");
+              params.value("assembly")["outer_loop_mode"] == 1 &&
+              params.value("assembly")["velocity_integral_limit_nm"] == 0,
+          "v4 backup preserves the default cascade and metadata");
   // 替换值同时改动电机、板级、编码器表和齿槽表，后续断言据此区分哪些字段允许被写入。
   auto replacement = snap;
   auto motor = params["motor"].toObject();
@@ -97,6 +98,7 @@ void test(const QString& exe) {
   assembly["cascade_position_kp"] = 2;
   assembly["velocity_kp"] = .04;
   assembly["velocity_ki"] = .1;
+  assembly["velocity_integral_limit_nm"] = .25;
   params["assembly"] = assembly;
   replacement["parameters"] = params;
   auto tables = snap["tables"].toObject();
@@ -144,6 +146,7 @@ void test(const QString& exe) {
           board.config.cascade_position_kp == 2 &&
           std::abs(board.config.velocity_kp - .04f) < 1e-7f &&
           std::abs(board.config.velocity_ki - .1f) < 1e-7f &&
+          std::abs(board.config.velocity_integral_limit_nm - .25f) < 1e-7f &&
           std::abs(board.config.position_kp - .9f) < 1e-7f,
       "firmware codec round trip");
   // 清掉上一轮命令，只在本轮 cfg apply 成功后破坏回读，保留正常的写入前快照。
@@ -231,12 +234,13 @@ void test(const QString& exe) {
               board.config.pole_pairs == 9 && board.config.can_node_id == 25,
           "CAN restore --apply with matching node failed");
 
-  // V2 文件经 V3 设备的完整上传使用新布局，同时保留已调好的单外环增益。
+  // V2 和 V3 文件经 V4 设备的完整上传使用新布局，同时保留已有参数。
   auto v2 = snap;
   auto legacyParams = v2["parameters"].toObject();
   auto legacyAssembly = legacyParams["assembly"].toObject();
-  for (const auto* key : {"outer_loop_mode", "cascade_position_kp",
-                          "velocity_kp", "velocity_ki"}) {
+  for (const auto* key :
+       {"outer_loop_mode", "cascade_position_kp", "velocity_kp", "velocity_ki",
+        "velocity_integral_limit_nm"}) {
     legacyAssembly.remove(key);
   }
   legacyParams["assembly"] = legacyAssembly;
@@ -248,10 +252,34 @@ void test(const QString& exe) {
       "config", "restore", {oldPath}, {{"port", "test"}, {"apply", ""}}};
   require(runConfig(upgrade, board) == 0 && board.config.outer_loop_mode == 1 &&
               board.config.velocity_kp == 0 && board.config.velocity_ki == 0 &&
+              board.config.velocity_integral_limit_nm == 0 &&
               board.config.cascade_position_kp == 0 &&
               board.config.encoder_correction[255] == -17 &&
               std::abs(board.config.position_kp - .9f) < 1e-7f,
           "v2 upload defaults to cascade and preserves legacy data");
+
+  auto v3 = snap;
+  auto v3Params = v3["parameters"].toObject();
+  auto v3Assembly = v3Params["assembly"].toObject();
+  v3Assembly["outer_loop_mode"] = 0;
+  v3Assembly["cascade_position_kp"] = 3;
+  v3Assembly["velocity_kp"] = .05;
+  v3Assembly["velocity_ki"] = .12;
+  v3Assembly.remove("velocity_integral_limit_nm");
+  v3Params["assembly"] = v3Assembly;
+  v3["parameters"] = v3Params;
+  v3["config_version"] = 3;
+  const auto v3Path = tmp.filePath("legacy-v3.json");
+  writeJson(v3Path, v3);
+  Arguments upgradeV3{
+      "config", "restore", {v3Path}, {{"port", "test"}, {"apply", ""}}};
+  require(runConfig(upgradeV3, board) == 0 &&
+              board.config.outer_loop_mode == 0 &&
+              board.config.cascade_position_kp == 3 &&
+              std::abs(board.config.velocity_kp - .05f) < 1e-7f &&
+              std::abs(board.config.velocity_ki - .12f) < 1e-7f &&
+              board.config.velocity_integral_limit_nm == 0,
+          "v3 upload preserves existing cascade fields and zeroes new limit");
   for (bool latestFirst : {false, true}) {
     cli.start(exe, {"--cli", "config", "diff", latestFirst ? path : oldPath,
                     latestFirst ? oldPath : path});

@@ -486,6 +486,41 @@ void TestCascadeVoltageAntiWindup() {
   }
 }
 
+void TestCascadeVelocityIntegralLimit() {
+  struct Case {
+    float limit_nm;
+    float expected_iq_a;
+    const char* name;
+  };
+  const Case cases[]{
+      {0.4f, 0.8f, "velocity integral stops at velocity_integral_limit_nm"},
+      {0.0f, 2.0f, "zero velocity integral limit falls back to torque_limit"},
+      {2.5f, 2.0f,
+       "velocity integral limit above torque_limit clamps to torque_limit"},
+  };
+  for (const auto& c : cases) {
+    ServoConfig config{};
+    config.max_current_a = 8.0f;
+    config.max_torque_nm = 1.0f;
+    config.torque_constant_nm_per_a = 0.5f;
+    config.use_cascade = true;
+    config.velocity_kp = 0.0f;
+    config.velocity_ki = 1000.0f;
+    config.velocity_integral_limit_nm = c.limit_nm;
+    Servo servo(config);
+    servo.SetMode(ServoMode::kPosition);
+    const auto current = CurrentInput(24.0f);
+    ServoPositionInput outer{0.0f, 0.0f, 1.0f, 0.0f, 0.0f, false};
+    for (int i = 0; i < 5; ++i) {
+      Check(servo.StepOuter(outer), "saturate cascade velocity integral");
+      servo.StepCurrent(current);
+    }
+    outer.desired_velocity_turns_s = 0.0f;
+    Check(servo.StepOuter(outer), "read held velocity integral torque");
+    Near(servo.StepCurrent(current).iq_target_a, c.expected_iq_a, c.name);
+  }
+}
+
 void TestCascadeIgnoresUnrelatedVoltageLimit() {
   auto config = CascadeVoltageLimitConfig();
   config.d_gains.kp_v_per_a = 2.0f;
@@ -572,6 +607,12 @@ void TestInvalidInputs() {
   Servo invalid_integral_limit(config);
   invalid_integral_limit.SetMode(ServoMode::kPosition);
   Check(!invalid_integral_limit.StepOuter({0.0f, 0.0f, 0.0f, 0.0f}), "reject negative integral limits");
+  config.position_integral_limit_nm = 0.0f;
+  config.velocity_integral_limit_nm = -1.0f;
+  Servo invalid_velocity_integral_limit(config);
+  invalid_velocity_integral_limit.SetMode(ServoMode::kPosition);
+  Check(!invalid_velocity_integral_limit.StepOuter({0.0f, 0.0f, 0.0f, 0.0f}),
+        "reject negative velocity integral limits");
 }
 
 }  // namespace
@@ -625,6 +666,7 @@ int main() {
   TestPositionFeedforwardAndDirectionalLimits();
   TestCascadePositionAndVelocity();
   TestCascadeAntiWindup();
+  TestCascadeVelocityIntegralLimit();
   TestCascadeVoltageAntiWindup();
   TestCascadeIgnoresUnrelatedVoltageLimit();
   TestInvalidInputs();

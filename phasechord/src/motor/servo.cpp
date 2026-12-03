@@ -53,7 +53,8 @@ bool ValidConfig(const ServoConfig& config) {
          std::isfinite(config.friction_blend_turns_s) &&
          NonnegativeFinite(config.cascade_position_kp) &&
          NonnegativeFinite(config.velocity_kp) &&
-         NonnegativeFinite(config.velocity_ki);
+         NonnegativeFinite(config.velocity_ki) &&
+         NonnegativeFinite(config.velocity_integral_limit_nm);
 }
 
 // moteus simple PI 约定：误差为实测减目标，比例项由调用方给出，
@@ -149,7 +150,10 @@ bool Servo::StepOuter(const ServoPositionInput& input, float dt_s) {
         input.measured_velocity_turns_s - velocity_target;
     proportional_nm = config_.velocity_kp * velocity_error;
     integral_rate_nm_s = velocity_error * config_.velocity_ki;
-    integral_limit_nm = config_.max_torque_nm;
+    integral_limit_nm = config_.velocity_integral_limit_nm > 0.0f
+                            ? std::min(config_.velocity_integral_limit_nm,
+                                       config_.max_torque_nm)
+                            : config_.max_torque_nm;
   } else {
     const float position_error = input.position_error_turns;
     const float velocity_error =

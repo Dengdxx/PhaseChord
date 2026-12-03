@@ -88,8 +88,10 @@ constexpr Field fields[] = {
     {"assembly", "cascade_position_kp", 'f'},
     {"assembly", "velocity_kp", 'f'},
     {"assembly", "velocity_ki", 'f'},
+    {"assembly", "velocity_integral_limit_nm", 'f'},
 };
 constexpr int kV2FieldCount = 64;
+constexpr int kV3FieldCount = 68;
 // 传输记录由头部、标量和两张表组成，不含 Flash 页填充及提交双字。
 constexpr int tableSize = 256, headerSize = 20;
 int fieldCount(quint32 version) {
@@ -97,6 +99,8 @@ int fieldCount(quint32 version) {
     case 2:
       return kV2FieldCount;
     case 3:
+      return kV3FieldCount;
+    case 4:
       return std::size(fields);
     default:
       fail("Unsupported configuration version");
@@ -264,18 +268,24 @@ Row loadSnapshot(const QString& file) {
 }
 // 旧备份按固件的迁移规则补充串联参数，旧增益保持原值。
 Row restoreSnapshot(Row snapshot, int targetVersion) {
-  if (snapshot["config_version"] == targetVersion) {
+  const int sourceVersion = snapshot["config_version"].toInt();
+  if (sourceVersion == targetVersion) {
     return snapshot;
   }
-  if (snapshot["config_version"] != 2 || targetVersion != 3) {
-    fail("A v3 backup requires firmware that supports v3 configuration");
+  if ((sourceVersion != 2 && sourceVersion != 3) || targetVersion != 4) {
+    fail(
+        QString("A v%1 backup requires firmware that supports v4 configuration")
+            .arg(sourceVersion));
   }
   auto parameters = snapshot["parameters"].toObject();
   auto assembly = parameters["assembly"].toObject();
-  assembly["outer_loop_mode"] = 1;
-  assembly["cascade_position_kp"] = 0;
-  assembly["velocity_kp"] = 0;
-  assembly["velocity_ki"] = 0;
+  if (sourceVersion == 2) {
+    assembly["outer_loop_mode"] = 1;
+    assembly["cascade_position_kp"] = 0;
+    assembly["velocity_kp"] = 0;
+    assembly["velocity_ki"] = 0;
+  }
+  assembly["velocity_integral_limit_nm"] = 0;
   parameters["assembly"] = assembly;
   snapshot["parameters"] = parameters;
   snapshot["config_version"] = targetVersion;

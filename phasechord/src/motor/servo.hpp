@@ -54,6 +54,8 @@ struct ServoConfig {
   float cascade_position_kp = 0.0f;  // 位置比例增益，1/s。
   float velocity_kp = 0.0f;          // 速度比例增益，N·m / (turn / s)。
   float velocity_ki = 0.0f;          // 速度积分增益，N·m / turn。
+  // 速度积分限幅，N·m；0 沿用 max_torque_nm，正值时与其取小。
+  float velocity_integral_limit_nm = 0.0f;
 };
 
 // 电角度的正弦/余弦，角度以 rad 计。

@@ -21,6 +21,7 @@
 | `velocity_kp` | N·m/(圈/s) | 速度比例增益。启动 `start position` 时必须大于零，且 `pll_filter_hz` 必须大于零。 |
 | `velocity_ki` | N·m/圈 | 速度积分增益。设为零时使用速度比例反馈。 |
 | `cascade_position_kp` | 1/s | 位置比例增益。`move` 和齿槽标定要求大于零。 |
+| `velocity_integral_limit_nm` | N·m | 串联速度积分上限。设为 0 时沿用力矩上限，大于 0 时取它与力矩上限中较小者。 |
 
 从旧配置迁移后，三个串联增益的初值均为零。调试时先通过速度 PI 验证定速跟随，再整定位置 P。固件入口继续使用 `start position`。缺少位置 P 或有效移动限速时，串联模式以零速启动，等待 `velocity <圈每秒>`。位置条件具备后可用 `move <圈数>` 设置相对位移。定速给定的绝对值须低于硬超速阈值，从位移切到定速时，加速度斜坡衔接上一拍速度 PI 的实际给定。
 
@@ -34,7 +35,7 @@
 
 单外环在平均 1 kHz 下用 `position_kp`、`position_ki`、`position_kd` 调节位置与速度误差。误差均取实测值减目标值，`position_kd` 乘以速度误差。反馈与前馈合成为 `τ_cmd = τ_ff − (Kp·e_θ + I + Kd·e_ω)`。接受 `velocity` 命令后按规划速度推进位置参考。
 
-两种模式的外环基础力矩受 `±torque_limit_nm` 约束，基础 Iq 叠加齿槽补偿后受方向性 Iq 限值约束。积分计算为上一拍齿槽补偿预留电流余量。串联外环用力矩上限限制速度积分，电流环 Q 轴限压且仍有同向电流误差时，速度积分暂停增加该方向的力矩，允许反向调整。单外环用 `position_integral_limit_nm` 限制位置积分。过流、硬超速、急停和电流环使用同一套实现。[轴控制器](../phasechord/src/motor/axis_controller.cpp) · [伺服实现](../phasechord/src/motor/servo.cpp)
+两种模式的外环基础力矩受 `±torque_limit_nm` 约束，基础 Iq 叠加齿槽补偿后受方向性 Iq 限值约束。积分计算为上一拍齿槽补偿预留电流余量。串联外环默认用 `torque_limit_nm` 限制速度积分，当 `velocity_integral_limit_nm` 大于零时取它与 `torque_limit_nm` 中较小者；电流环 Q 轴限压且仍有同向电流误差时，速度积分暂停增加该方向的力矩，允许反向调整。单外环用 `position_integral_limit_nm` 限制位置积分。过流、硬超速、急停和电流环使用同一套实现。[轴控制器](../phasechord/src/motor/axis_controller.cpp) · [伺服实现](../phasechord/src/motor/servo.cpp)
 
 ## 调用约定
 

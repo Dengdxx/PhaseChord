@@ -106,6 +106,7 @@ void SerialSession::select(Source source) {
     parameters["cascade_position_kp"] = 4.0;
     parameters["velocity_kp"] = 0.08;
     parameters["velocity_ki"] = 0.1;
+    parameters["velocity_integral_limit_nm"] = 0;
     parameters["trajectory_velocity_turns_s"] = 0.25;
     simulated_parameters_.insert(source, parameters);
     QJsonArray nodes;

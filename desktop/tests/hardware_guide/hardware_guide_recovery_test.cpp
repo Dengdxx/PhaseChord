@@ -365,11 +365,12 @@ int main(int argc, char** argv) {
       QJsonDocument::fromJson(ram->toPlainText().toUtf8()).object();
   const auto parameters = snapshot["parameters"].toObject();
   RequireRecovery(snapshot["source"] == "simulation" &&
-                      parameters.size() == 68 &&
+                      parameters.size() == 69 &&
                       parameters["outer_loop_mode"] == 1 &&
                       parameters.contains("cascade_position_kp") &&
                       parameters.contains("velocity_kp") &&
                       parameters.contains("velocity_ki") &&
+                      parameters.contains("velocity_integral_limit_nm") &&
                       snapshot["tables"]
                               .toObject()["encoder_correction"]
                               .toArray()

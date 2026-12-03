@@ -46,6 +46,7 @@ ServoConfig ServoSettings(const AxisConfig& c) {
   result.cascade_position_kp = c.cascade_position_kp;
   result.velocity_kp = c.velocity_kp;
   result.velocity_ki = c.velocity_ki;
+  result.velocity_integral_limit_nm = c.velocity_integral_limit_nm;
   return result;
 }
 // 这里只检查快照的可用标志；前台调用方在交给控制器前另行判断时间戳是否超期。

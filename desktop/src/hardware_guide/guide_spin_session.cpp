@@ -249,6 +249,7 @@ const QStringList& spinManagedParameterKeys() {
       u"cascade_position_kp"_s,
       u"velocity_kp"_s,
       u"velocity_ki"_s,
+      u"velocity_integral_limit_nm"_s,
       u"trajectory_velocity_turns_s"_s,
       u"trajectory_accel_turns_s2"_s,
       u"position_integral_limit_nm"_s,
@@ -426,8 +427,10 @@ struct SpinController::Impl {
         const double trajA = ParamOr(p, u"trajectory_accel_turns_s2"_s, 0.0);
         const double tMax =
             std::max(0.05, ParamOr(p, u"torque_limit_nm"_s, 0.6));
+        const double velIntLimit =
+            ParamOr(p, u"velocity_integral_limit_nm"_s, 0.0);
         const double iMax =
-            cascade ? tMax
+            cascade ? (velIntLimit > 0.0 ? std::min(velIntLimit, tMax) : tMax)
                     : std::max(0.0, ParamOr(p, u"position_integral_limit_nm"_s,
                                             0.2));
         const double hard = ParamOr(p, u"velocity_limit_turns_s"_s, 20.0);
