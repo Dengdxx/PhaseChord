@@ -177,11 +177,35 @@ int main(int argc, char** argv) {
   auto* guide = window.findChild<HardwareGuidePage*>(u"guidePage"_s);
   RequireLayout(sections && guide, "workbench guide must initialize");
   auto* page_nav = window.findChild<QTabBar*>(u"pageNav"_s);
+  auto* banner_connection = window.findChild<QWidget*>(u"bannerConnection"_s);
   RequireLayout(
       window.findChild<QPushButton*>(u"motorProfileButton"_s) == nullptr &&
-          page_nav && page_nav->count() == 4 &&
+          page_nav && banner_connection && page_nav->count() == 4 &&
           page_nav->tabText(2) == u"电机档案"_s,
       "motor profiles must live in its top-level tab beside the three pages");
+  const auto verifyBannerTabsFit = [&](bool expect_connection_visible) {
+    SettleLayout(window);
+    RequireLayout(
+        banner_connection->isVisibleTo(&window) == expect_connection_visible,
+        "banner connection indicator must hide below 760px width");
+    if (page_nav->tabRect(page_nav->count() - 1).right() >
+        page_nav->rect().right()) {
+      std::fprintf(
+          stderr,
+          "banner tabs overflow at %dx%d: lastTabRight=%d navRight=%d\n",
+          window.width(), window.height(),
+          page_nav->tabRect(page_nav->count() - 1).right(),
+          page_nav->rect().right());
+      RequireLayout(false,
+                    "top-level navigation tabs must fit inside banner bar");
+    }
+    for (auto* scroller : page_nav->findChildren<QToolButton*>())
+      RequireLayout(!scroller->isVisible(),
+                    "top-level navigation must not show tab scroll buttons");
+  };
+  verifyBannerTabsFit(true);
+  window.resize(640, 480);
+  verifyBannerTabsFit(false);
   sections->button(1)->click();
   auto* panel = guide->spinPanel();
   auto* serial_controls = window.findChild<QWidget*>(u"deviceSerialControls"_s);

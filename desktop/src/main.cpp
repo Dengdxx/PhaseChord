@@ -873,6 +873,7 @@ class Workbench : public WorkbenchFrame {
     device_summary_->setWordWrap(window_width < 900);
     panels_->setDirection(window_width < 760 ? QBoxLayout::TopToBottom
                                              : QBoxLayout::LeftToRight);
+    if (banner_connection_) banner_connection_->setVisible(window_width >= 760);
   }
 
   void AddMotorProfilePage() {
@@ -939,14 +940,16 @@ class Workbench : public WorkbenchFrame {
     nav_->addTab(u"外观"_s);
     row->addWidget(nav_);
     row->addStretch();
-    auto* conn_row = new QHBoxLayout;
+    banner_connection_ = new QWidget(frame);
+    banner_connection_->setObjectName(u"bannerConnection"_s);
+    auto* conn_row = new QHBoxLayout(banner_connection_);
     conn_row->setContentsMargins(0, 0, 0, 0);
     conn_row->setSpacing(5);
     connection_dot_ = Label(u"●"_s, u"connectionDot"_s);
     connection_ = Label({}, u"connection"_s);
     conn_row->addWidget(connection_dot_);
     conn_row->addWidget(connection_);
-    row->addLayout(conn_row);
+    row->addWidget(banner_connection_);
     if (usesIntegratedChrome()) {
       window_controls_ = new WindowControls(this, frame);
       row->addWidget(window_controls_);
@@ -2201,6 +2204,7 @@ class Workbench : public WorkbenchFrame {
   QPushButton* can_connect_;
   QCheckBox* can_telemetry_;
   bool telemetry_pending_ = false;
+  QWidget* banner_connection_ = nullptr;
   QLabel* connection_dot_ = nullptr;
   QLabel* connection_ = nullptr;
   QLabel* footer_;

@@ -10,6 +10,13 @@ QLabel#connection { color: @bannerMuted@; font-size: 14px; }
 QTabBar#pageNav::tab { font-size: 15px; color: @bannerMuted@; background: transparent; padding: 4px 12px; border-bottom: 2px solid transparent; }
 QTabBar#pageNav::tab:selected { color: @activeTabText@; border-bottom-color: @accentLine@; font-weight: bold; }
 QTabBar#pageNav::tab:hover { background: @tabHover@; }
+QTabBar#pageNav::scroller { width: 36px; }
+QTabBar#pageNav QToolButton {
+    background: @banner@; color: @bannerMuted@; border: 1px solid @controlLine@;
+    border-radius: 4px; padding: 0px; min-height: 0px; }
+QTabBar#pageNav QToolButton:hover { background: @tabHover@; color: @controlText@; }
+QTabBar#pageNav QToolButton:pressed { background: @controlPressed@; }
+QTabBar#pageNav QToolButton:disabled { background: @banner@; color: @disabledText@; border-color: @rowLine@; }
 QFrame#deviceStrip { background: @surface@; border: 0; border-bottom: 1px solid @rowLine@; }
 QLabel#deviceStatusSummary { color: @controlText@; font-size: 14px; }
 QPushButton#deviceRefresh, QPushButton#deviceStatusDetails, QPushButton#guideSessionButton { font-size: 14px; padding: 2px 8px; min-height: 16px; }
