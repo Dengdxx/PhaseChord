@@ -590,7 +590,7 @@ std::optional<SaveVerificationRequest> makeSaveVerificationRequest(
       const auto before = bench::loadJson(beforePath);
       if (!completeConfigurationSnapshot(before) ||
           before["board_uid"] != attempt.context.uid)
-        return rejected("保存前快照不完整：需要64标量与两张256点表。");
+        return rejected("保存前快照须包含本板全部参数和两张 256 点表。");
       return SaveVerificationRequest{attempt.id, attempt.context, before, true};
     } catch (const std::exception& failure) {
       return rejected(QString::fromUtf8(failure.what()));
@@ -643,9 +643,10 @@ SaveVerificationResult verifySavedConfiguration(
     result.success = true;
     result.matched = result.differences.isEmpty();
     result.message =
-        result.matched ? "人工重启后64标量与两张256点表完整匹配。必要机械参考仍"
-                         "须重新建立。"
-                       : "重启后全量配置存在差异；复验失败，不自动保存或恢复。";
+        result.matched
+            ? "人工重启后，参数和两张 256 点表读回一致。若使用机械参考，"
+              "须重新建立。"
+            : "重启后全量配置存在差异；复验失败，不自动保存或恢复。";
   } catch (const std::exception& failure) {
     result.message = QString::fromUtf8(failure.what());
   }

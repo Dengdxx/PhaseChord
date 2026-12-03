@@ -39,6 +39,10 @@
   });
 
   const DEFAULT_OUTER = Object.freeze({
+    outer_loop_mode: 1,
+    cascade_position_kp: 0,
+    velocity_kp: 0,
+    velocity_ki: 0,
     position_kp: 0.8,
     position_ki: 0.0,
     position_kd: 0.05,
@@ -51,6 +55,9 @@
   });
 
   const OUTER_META = Object.freeze({
+    velocity_kp: { label: '速度 Kp', unit: 'N·m/(rev/s)', min: 0, max: 50, group: 'pid' },
+    velocity_ki: { label: '速度 Ki', unit: 'N·m/rev', min: 0, max: 50, group: 'pid' },
+    cascade_position_kp: { label: '位置 Kp', unit: 's⁻¹', min: 0, max: 50, group: 'pid' },
     position_kp: { label: 'Kp', unit: 'N·m/rev', min: 0, max: 50, group: 'pid' },
     position_ki: { label: 'Ki', unit: 'N·m/(rev·s)', min: 0, max: 50, group: 'pid' },
     position_kd: { label: 'Kd', unit: 'N·m/(rev/s)', min: 0, max: 10, group: 'pid' },
@@ -272,24 +279,57 @@
   }
 
   function isOuterDirty() {
-    return Object.keys(OUTER_META).some(
+    return uiState.outerDraft.outer_loop_mode !== uiState.outerApplied.outer_loop_mode ||
+      Object.keys(OUTER_META).some(
       (k) => Math.abs(uiState.outerDraft[k] - uiState.outerApplied[k]) > 1e-9,
     );
   }
 
-  function getOuterParameterBlocker() {
+  function validCascadeMoveLimit(moveLimit, hardLimit) {
+    return Math.fround(moveLimit) > 0 && Math.fround(moveLimit) < Math.fround(hardLimit);
+  }
+
+  function validCascadeVelocity(target, hardLimit) {
+    return Math.fround(Math.abs(target)) < Math.fround(hardLimit);
+  }
+
+  function getOuterParameterBlocker(command = uiState.outerCmd) {
     if (uiState.mode !== 'outer') return null;
+    if (uiState.outerDraft.outer_loop_mode !== uiState.outerApplied.outer_loop_mode) {
+      return { tone: 'warn', title: '外环控制器待写入 RAM', detail: '写入并读回后可开始试转。', action: null };
+    }
     const required = [
       ['torque_constant_nm_per_a', 'torque_constant', '力矩常数 Kt（N·m/A，相电流峰值口径）'],
       ['torque_limit_nm', 'torque_limit', '力矩上限'],
       ['velocity_limit_turns_s', 'velocity_limit', '超速保护阈值'],
-      ['position_kp', 'position_kp', '位置反馈增益 Kp'],
     ];
+    if (uiState.outerApplied.outer_loop_mode === 1) {
+      required.push(['velocity_kp', 'velocity_kp', '速度 Kp']);
+      if (command === 'pos') {
+        required.push(['cascade_position_kp', 'cascade_position_kp', '位置 Kp']);
+      }
+    } else {
+      required.push(['position_kp', 'position_kp', '位置反馈增益 Kp']);
+    }
     const missing = required.find(([key]) => !(uiState.outerApplied[key] > 0));
-    return missing ? {
+    if (missing) return {
       tone: 'warn', title: `未就绪：${missing[1]}`,
       detail: `需要配置${missing[2]}，再写入 RAM；未配置的 0 按原值显示。`, action: null,
-    } : null;
+    };
+    const applied = uiState.outerApplied;
+    if (applied.outer_loop_mode === 1) {
+      if (command === 'pos' &&
+          !validCascadeMoveLimit(applied.trajectory_velocity_turns_s, applied.velocity_limit_turns_s)) {
+        return { tone: 'warn', title: '未就绪：移动限速',
+          detail: '串联位移的移动限速须大于 0，且低于超速保护阈值。', action: null };
+      }
+      if (command === 'vel' &&
+          !validCascadeVelocity(uiState.velSpeedRps, applied.velocity_limit_turns_s)) {
+        return { tone: 'warn', title: '定速目标超出范围',
+          detail: '串联定速的目标速度绝对值须低于超速保护阈值。', action: null };
+      }
+    }
+    return null;
   }
 
   function getStartBlocker() {
@@ -405,9 +445,10 @@
 
   function getSpeedBounds(unit, allowHz) {
     const pp = getActivePolePairs();
-    if (unit === 'rpm') return { min: 30, max: 3000, step: 30, label: 'RPM' };
+    const min = !allowHz && uiState.outerApplied.outer_loop_mode === 1 ? 0 : 0.5;
+    if (unit === 'rpm') return { min: min * 60, max: 3000, step: 30, label: 'RPM' };
     if (allowHz && unit === 'hz') return { min: 1, max: 50 * pp, step: 1, label: 'eHz' };
-    return { min: 0.5, max: 50.0, step: 0.5, label: 'rev/s' };
+    return { min, max: 50.0, step: 0.5, label: 'rev/s' };
   }
 
   function rpsToDisplayUnit(rps, unit) {
@@ -422,6 +463,14 @@
     if (unit === 'rpm') return val / 60;
     if (unit === 'hz') return val / pp;
     return val;
+  }
+
+  function updateVelocityTarget(v) {
+    const bounds = getSpeedBounds(uiState.velUnit, false);
+    const value = displayUnitToRps(clamp(v, bounds.min, bounds.max), uiState.velUnit);
+    if (uiState.phase === 'running' && uiState.outerApplied.outer_loop_mode === 1 &&
+        !validCascadeVelocity(value, uiState.outerApplied.velocity_limit_turns_s)) return;
+    uiState.velSpeedRps = value;
   }
 
   function formatSpeedValue(rps, unit) {
@@ -615,8 +664,9 @@
         const kt = getActiveKt();
         const subSteps = 4;
         const subDt = dtSec / subSteps;
-        const maxSpd = Math.max(1, o.velocity_limit_turns_s);
-        const iMax = Math.max(0, o.position_integral_limit_nm);
+        const cascade = o.outer_loop_mode === 1;
+        const maxSpd = cascade ? o.velocity_limit_turns_s : Math.max(1, o.velocity_limit_turns_s);
+        const iMax = Math.max(0, cascade ? o.torque_limit_nm : o.position_integral_limit_nm);
         const isVelCmd = uiState.outerCmd === 'vel';
 
         if (!isVelCmd && uiState.excitation === 'step') {
@@ -635,10 +685,10 @@
               const maxDv = o.trajectory_accel_turns_s2 * subDt;
               const nextV = prevV + clamp(reqVel - prevV, -maxDv, maxDv);
               uiState.simRefVelRps = nextV;
-              uiState.simRefPosTurns += 0.5 * (prevV + nextV) * subDt;
+              if (!cascade) uiState.simRefPosTurns += 0.5 * (prevV + nextV) * subDt;
             } else {
               uiState.simRefVelRps = reqVel;
-              uiState.simRefPosTurns += reqVel * subDt;
+              if (!cascade) uiState.simRefPosTurns += reqVel * subDt;
             }
             uiState.simPosGoalTurns = uiState.simRefPosTurns;
           } else {
@@ -668,9 +718,14 @@
           }
 
           const posErr = uiState.simPosTurns - uiState.simRefPosTurns;
-          const velErr = uiState.currentSpeedRps - uiState.simRefVelRps;
-          const pdNm = o.position_kp * posErr + o.position_kd * velErr;
-          const nextInt = clamp(uiState.simIntegralNm + posErr * o.position_ki * subDt, -iMax, iMax);
+          const moveLimit = cascade ? o.trajectory_velocity_turns_s : maxSpd;
+          const speedRef = cascade && !isVelCmd
+            ? clamp(uiState.simRefVelRps - o.cascade_position_kp * posErr, -moveLimit, moveLimit)
+            : uiState.simRefVelRps;
+          const velErr = uiState.currentSpeedRps - speedRef;
+          const pdNm = cascade ? o.velocity_kp * velErr : o.position_kp * posErr + o.position_kd * velErr;
+          const integralRate = cascade ? velErr * o.velocity_ki : posErr * o.position_ki;
+          const nextInt = clamp(uiState.simIntegralNm + integralRate * subDt, -iMax, iMax);
           const minT = Math.max(-o.torque_limit_nm, -curLimit * kt);
           const maxT = Math.min(o.torque_limit_nm, curLimit * kt);
           const prevTorque = -(pdNm + uiState.simIntegralNm);
@@ -710,7 +765,7 @@
           ctx.encoderValid ? uiState.currentSpeedRps : null,
           ctx.encoderValid ? uiState.simRefVelRps : null,
           ctx.encoderValid ? uiState.simPosTurns : null,
-          ctx.encoderValid ? uiState.simRefPosTurns : null,
+          ctx.encoderValid && !(cascade && isVelCmd) ? uiState.simRefPosTurns : null,
         );
       }
 
@@ -936,7 +991,9 @@
     if (!canEditRam() || !isOuterDirty()) return;
     uiState.outerApplied = { ...uiState.outerDraft };
     const o = uiState.outerApplied;
-    const summary = `Kp=${formatNumber(o.position_kp)}, Ki=${formatNumber(o.position_ki)}, Kd=${formatNumber(o.position_kd)}, trajV=${formatNumber(o.trajectory_velocity_turns_s)}, trajA=${formatNumber(o.trajectory_accel_turns_s2)}, Kt=${formatNumber(o.torque_constant_nm_per_a)}`;
+    const summary = o.outer_loop_mode === 1
+      ? `三级串联，速度 Kp=${formatNumber(o.velocity_kp)}，速度 Ki=${formatNumber(o.velocity_ki)}，位置 Kp=${formatNumber(o.cascade_position_kp)}`
+      : `单外环，Kp=${formatNumber(o.position_kp)}，Ki=${formatNumber(o.position_ki)}，Kd=${formatNumber(o.position_kd)}`;
     logEvent('写入外环参数', summary, 'ok');
     if (typeof window.render === 'function') window.render();
   }
@@ -1411,7 +1468,7 @@
     const tagMap = {
       open: { cls: 'is-open', text: '电压矢量' },
       current: { cls: '', text: '电流内环' },
-      outer: { cls: 'is-outer', text: '位置外环' },
+      outer: { cls: 'is-outer', text: uiState.outerApplied.outer_loop_mode === 1 ? '三级串联' : '位置外环' },
     };
     const tag = tagMap[uiState.mode] || tagMap.current;
     return `
@@ -1752,6 +1809,10 @@
 
     const busy = !canEditRam();
     const dirty = isOuterDirty();
+    const cascade = uiState.outerDraft.outer_loop_mode === 1;
+    const pos = uiState.outerCmd === 'pos';
+    const cascadeGains = ['velocity_kp', 'velocity_ki', 'cascade_position_kp'];
+    const legacyGains = ['position_kp', 'position_ki', 'position_kd', 'position_integral_limit_nm'];
     const outerGroups = [['pid', '反馈增益'], ['traj', '轨迹'], ['lim', '约束']]
       .map(([group, label]) => `
         <section class="spin-param-group" aria-label="${label}">
@@ -1759,7 +1820,8 @@
           <div class="spin-ledger ${group === 'lim' ? 'has-four' : ''}">
             ${Object.entries(OUTER_META)
               .filter(([key, meta]) => meta.group === group &&
-                (key !== 'trajectory_velocity_turns_s' || uiState.outerCmd === 'pos'))
+                (pos || !['trajectory_velocity_turns_s', 'cascade_position_kp'].includes(key)) &&
+                !(cascade ? legacyGains : cascadeGains).includes(key))
               .map(([key, meta]) => renderLedgerCell('outer', key, meta, uiState.outerDraft[key], busy))
               .join('')}
           </div>
@@ -1770,7 +1832,11 @@
       <div class="spin-params-zone">
         <div class="spin-zone-head">
           <div class="spin-inline">
-            <span class="spin-zone-title">位置外环参数</span>
+            <span class="spin-zone-title">外环参数</span>
+            <select aria-label="外环控制器" data-spin-outer-controller ${busy ? 'disabled' : ''}>
+              <option value="1" ${cascade ? 'selected' : ''}>三级串联</option>
+              <option value="0" ${!cascade ? 'selected' : ''}>单外环</option>
+            </select>
             <span class="spin-sync-tag ${pInfo.cls}" data-spin-live="paramsStatus"><i></i><span>${esc(pInfo.text)}</span></span>
           </div>
           <div class="spin-zone-actions">
@@ -2101,6 +2167,8 @@
     if (outerCmdBtn) {
       const next = outerCmdBtn.getAttribute('data-spin-outer-cmd');
       if (next && next !== uiState.outerCmd) {
+        if (uiState.phase === 'running' && uiState.outerApplied.outer_loop_mode === 1 &&
+            getOuterParameterBlocker(next)) return;
         uiState.outerCmd = next;
         if (uiState.phase === 'running') {
           uiState.simIntegralNm = 0;
@@ -2307,6 +2375,12 @@
   });
 
   document.addEventListener('change', (e) => {
+    const outerController = e.target.closest('[data-spin-outer-controller]');
+    if (outerController && canEditRam()) {
+      uiState.outerDraft.outer_loop_mode = Number(outerController.value);
+      if (typeof window.render === 'function') window.render();
+      return;
+    }
     const chk = e.target.closest('[data-spin-action="toggle-confirm"]');
     if (chk) {
       uiState.confirmed = Boolean(chk.checked);
@@ -2336,11 +2410,7 @@
         }
         numIn.value = formatSpeedValue(uiState.olSpeedRps, uiState.olUnit);
       } else if (key === 'velSpeed') {
-        if (valid) {
-          const uMeta = getSpeedBounds(uiState.velUnit, false);
-          const clampedDisp = clamp(v, uMeta.min, uMeta.max);
-          uiState.velSpeedRps = clamp(displayUnitToRps(clampedDisp, uiState.velUnit), 0.5, 50.0);
-        }
+        if (valid) updateVelocityTarget(v);
         numIn.value = formatSpeedValue(uiState.velSpeedRps, uiState.velUnit);
       } else if (key === 'posMove') {
         if (valid) uiState.posMoveTurns = clamp(v, -5.0, 5.0);
@@ -2421,7 +2491,8 @@
         uiState.olSpeedRps = clamp(displayUnitToRps(v, uiState.olUnit), 0.5, 50.0);
         if (box) box.value = formatSpeedValue(uiState.olSpeedRps, uiState.olUnit);
       } else if (key === 'velSpeed') {
-        uiState.velSpeedRps = clamp(displayUnitToRps(v, uiState.velUnit), 0.5, 50.0);
+        updateVelocityTarget(v);
+        slider.value = String(rpsToDisplayUnit(uiState.velSpeedRps, uiState.velUnit));
         if (box) box.value = formatSpeedValue(uiState.velSpeedRps, uiState.velUnit);
       } else if (key === 'posMove') {
         uiState.posMoveTurns = v;
@@ -2453,10 +2524,8 @@
         uiState.olSpeedRps = clamp(displayUnitToRps(clampedDisp, uiState.olUnit), 0.5, 50.0);
         if (sliderEl) sliderEl.value = String(clampedDisp);
       } else if (key === 'velSpeed') {
-        const uMeta = getSpeedBounds(uiState.velUnit, false);
-        const clampedDisp = clamp(v, uMeta.min, uMeta.max);
-        uiState.velSpeedRps = clamp(displayUnitToRps(clampedDisp, uiState.velUnit), 0.5, 50.0);
-        if (sliderEl) sliderEl.value = String(clampedDisp);
+        updateVelocityTarget(v);
+        if (sliderEl) sliderEl.value = String(rpsToDisplayUnit(uiState.velSpeedRps, uiState.velUnit));
       } else if (key === 'posMove') {
         uiState.posMoveTurns = clamp(v, -5.0, 5.0);
         if (sliderEl) sliderEl.value = String(uiState.posMoveTurns);

@@ -1,7 +1,8 @@
 /** @file servo.hpp
- *  @brief 实现位置 PID 外环和 dq 电流 PI 内环。
+ *  @brief 实现位置 PID 或串联外环和 dq 电流 PI 内环。
  *
- *  调用方提供采样、换相角和控制周期，并负责提交占空比或关桥。算法来源见 docs/servo-source.md。
+ *  调用方提供采样、换相角和控制周期，并负责提交占空比或关桥。
+ *  算法来源见 docs/servo-source.md。
  */
 
 #pragma once
@@ -49,6 +50,10 @@ struct ServoConfig {
   float friction_positive_nm = 0.0f;  // 正转方向摩擦前馈幅值，N·m。
   float friction_negative_nm = 0.0f;  // 反转方向摩擦前馈幅值，N·m。
   float friction_blend_turns_s = 0.01f;  // 摩擦前馈达到全幅时的机械速度绝对值，turn/s；须为正。
+  bool use_cascade = false;          // true 时位置 P 的速度目标送入速度 PI。
+  float cascade_position_kp = 0.0f;  // 位置比例增益，1/s。
+  float velocity_kp = 0.0f;          // 速度比例增益，N·m / (turn / s)。
+  float velocity_ki = 0.0f;          // 速度积分增益，N·m / turn。
 };
 
 // 电角度的正弦/余弦，角度以 rad 计。
@@ -80,6 +85,10 @@ struct ServoPositionInput {
   float desired_velocity_turns_s;  // 轨迹给定速度，turn/s；也决定摩擦前馈方向。
   float feedforward_torque_nm;  // 外部力矩前馈，N·m。
   float desired_acceleration_turns_s2 = 0.0f;  // 轨迹给定加速度，turn/s²；用于惯量前馈。
+  // 串联外环置 false 时执行定速，直接跟踪轨迹给定速度。
+  bool track_position = true;
+  // 串联位置跟踪时须为有限正值，限制叠加位置修正后的速度目标，turn/s。
+  float velocity_limit_turns_s = 0.0f;
 };
 
 struct ServoCurrentOutput {
@@ -107,19 +116,25 @@ class Servo {
 
   // 切换模式会清空积分、外环保持目标和齿槽缓存；相同模式不清状态。
   void SetMode(ServoMode mode);
-  // 清空积分、外环 Iq 目标和齿槽缓存，保留模式及 Iq 限值。
+  // 清空积分、外环参考、齿槽缓存和限压状态，保留模式及 Iq 限值。
   void Reset();
 
   // 设置齿槽补偿后的 Iq 限值。传入有限的 min_a 和 max_a，单位 A。
   // 下限夹到 [-max_current_a, 0]，上限夹到 [0, max_current_a]；配置无效时忽略。
   void SetCurrentLimits(float min_a, float max_a);
 
-  // 更新位置模式的 Iq 保持目标，供随后一次 StepCurrent
-  // 读取；生效拍由轴调度决定。 平均 1 kHz 调用，传入实际外环间隔（s）。
-  // 配置无效、模式不符或 Kt 不为正时返回 false，不改状态；输入不有限或 dt_s
-  // 不在 (0, 0.1] 时 清空控制器状态并返回
-  // false。调用方不能沿用失败前的目标继续驱动。
+  // 更新外环参考与 Iq 保持目标。生效拍由轴调度决定，平均 1 kHz 调用。
+  // dt_s 须在 (0, 0.1]。串联定速忽略位置误差和速度限值；串联位置跟踪
+  // 要求速度限值为有限正值；单外环忽略速度限值。参与运算的字段须为有限值。
+  // 配置无效、模式不符或 Kt 不为正时返回 false 并保留状态；输入非法时
+  // 清空控制器状态并返回 false。失败后调用方须停止驱动。
   bool StepOuter(const ServoPositionInput& input, float dt_s = kPositionPeriodS);
+
+  // 返回最近一次成功更新的速度参考，串联时为进入速度 PI 的目标，单位 turn/s。
+  // Reset 后返回零。
+  float outer_velocity_target_turns_s() const {
+    return outer_velocity_target_turns_s_;
+  }
 
   // 计算本拍占空比。按实际 PWM 周期调用，传入同拍相电流、两个时刻的换相角和实际间隔（s）。
   // 禁用、配置无效或位置模式 Kt 不为正时返回无效输出，不改状态；输入非法、dt_s 不在 (0, 0.01]
@@ -127,14 +142,19 @@ class Servo {
   ServoCurrentOutput StepCurrent(const ServoCurrentInput& input, float dt_s = kCurrentPeriodS);
 
  private:
+  enum class IqVoltageLimit { kNone, kIncrease, kDecrease };
+
   ServoConfig config_;
   bool config_valid_;
   ServoMode mode_ = ServoMode::kDisabled;
   float d_integral_v_ = 0.0f;  // 电流环积分项，V。
   float q_integral_v_ = 0.0f;
-  float position_integral_nm_ = 0.0f;  // 位置环积分力矩，N·m。
+  float outer_integral_nm_ = 0.0f;  // 位置 PID 或速度 PI 的积分力矩，N·m。
   float position_iq_a_ = 0.0f;  // StepOuter 保持的 Iq 指令，A。
+  float outer_velocity_target_turns_s_ = 0.0f;
   float cogging_iq_a_ = 0.0f;  // 上一电流拍的齿槽电流，A；外环据此预留电流余量。
+  IqVoltageLimit iq_voltage_limit_ =
+      IqVoltageLimit::kNone;  // 上一拍受限的 Iq 调节方向。
   float min_iq_a_;  // 含齿槽补偿的 Iq 限幅，A。
   float max_iq_a_;
 #if PHASECHORD_CACHE_MODULATION

@@ -101,7 +101,13 @@ void SerialSession::select(Source source) {
   close();
   source_ = source;
   if (IsSimulated(source) && !simulated_parameters_.contains(source)) {
-    simulated_parameters_.insert(source, bench::simulatedRamParameters(true));
+    auto parameters = bench::simulatedRamParameters(true);
+    parameters["outer_loop_mode"] = 1;
+    parameters["cascade_position_kp"] = 4.0;
+    parameters["velocity_kp"] = 0.08;
+    parameters["velocity_ki"] = 0.1;
+    parameters["trajectory_velocity_turns_s"] = 0.25;
+    simulated_parameters_.insert(source, parameters);
     QJsonArray nodes;
     for (int i = 0; i < 256; ++i) nodes.append(0);
     simulated_tables_ = {{"encoder_correction", nodes}, {"cogging", nodes}};
@@ -788,6 +794,7 @@ QJsonObject SerialSession::fixture(const QString& action) const {
             {"current_valid",
              QJsonArray{mask & 1, (mask >> 1) & 1, (mask >> 2) & 1}},
             {"pwm_hz", p["pwm_hz"]},
+            {"outer_loop_mode", p["outer_loop_mode"]},
             {"fault", simulated_estop_ ? 9 : 0},
             {"board_fault", 0}};
   }
@@ -828,7 +835,22 @@ QJsonObject SerialSession::fixture(const QString& action) const {
     reason = "torque_limit";
   else if (position && p["velocity_limit_turns_s"].toDouble() <= 0)
     reason = "velocity_limit";
-  else if (position && p["position_kp"].toDouble() <= 0)
+  else if (position && p["outer_loop_mode"].toInt() == 1 &&
+           p["pll_filter_hz"].toDouble() <= 0)
+    reason = "pll_filter_hz";
+  else if (position && p["outer_loop_mode"].toInt() == 1 &&
+           p["velocity_kp"].toDouble() <= 0)
+    reason = "velocity_kp";
+  else if (action == "cogging" && p["outer_loop_mode"].toInt() == 1 &&
+           p["cascade_position_kp"].toDouble() <= 0)
+    reason = "cascade_position_kp";
+  else if (action == "cogging" && p["outer_loop_mode"].toInt() == 1 &&
+           (!(p["trajectory_velocity_turns_s"].toDouble() > 0.0) ||
+            !(static_cast<float>(p["trajectory_velocity_turns_s"].toDouble()) <
+              static_cast<float>(p["velocity_limit_turns_s"].toDouble()))))
+    reason = "trajectory_velocity_turns_s";
+  else if (position && p["outer_loop_mode"].toInt() == 0 &&
+           p["position_kp"].toDouble() <= 0)
     reason = "position_kp";
   else if (calibration && p["calibration_voltage_v"].toDouble() >
                               (1.0 - 2.0 * p["min_duty"].toDouble()) *

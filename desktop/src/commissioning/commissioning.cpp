@@ -384,7 +384,7 @@ CalibrationReadback runCalibration(const QString& action, const Row& expected,
       result.success = differences.isEmpty();
       result.message =
           result.success
-              ? u"重启读回一致：64 个参数和两张补偿表。"_s
+              ? u"重启读回的参数和两张补偿表一致。"_s
               : u"重启读回有差异：%1"_s.arg(differences.join(u"、"_s));
       return result;
     }

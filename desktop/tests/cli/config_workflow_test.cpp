@@ -62,6 +62,7 @@ void test(const QString& exe) {
   board.config.can_node_id = 23;
   board.config.pole_pairs = 7;
   board.config.phase_resistance_ohm = .62f;
+  board.config.position_kp = .9f;
   board.config.encoder_correction[255] = -17;
   board.config.cogging[0] = -27000;
   board.config.current_gain_a_per_count[0] = -.008f;
@@ -76,7 +77,10 @@ void test(const QString& exe) {
   for (auto v : params) {
     count += v.toObject().size();
   }
-  require(count == 64 && snap["motor"] == "M1" && snap["tables"]["cogging"][0] == -27000, "backup metadata");
+  require(snap["config_version"] == 3 && count == 68 && snap["motor"] == "M1" &&
+              snap["tables"]["cogging"][0] == -27000 &&
+              params.value("assembly")["outer_loop_mode"] == 1,
+          "v3 backup preserves the default cascade and metadata");
   // 替换值同时改动电机、板级、编码器表和齿槽表，后续断言据此区分哪些字段允许被写入。
   auto replacement = snap;
   auto motor = params["motor"].toObject();
@@ -88,6 +92,12 @@ void test(const QString& exe) {
   auto brd = params["board"].toObject();
   brd["can_node_id"] = 25;
   params["board"] = brd;
+  auto assembly = params["assembly"].toObject();
+  assembly["outer_loop_mode"] = 0;
+  assembly["cascade_position_kp"] = 2;
+  assembly["velocity_kp"] = .04;
+  assembly["velocity_ki"] = .1;
+  params["assembly"] = assembly;
   replacement["parameters"] = params;
   auto tables = snap["tables"].toObject();
   auto enc = tables["encoder_correction"].toArray();
@@ -125,10 +135,17 @@ void test(const QString& exe) {
   board.rejectChunk = false;
   runConfig(a, board);
   // 电流增益表未在快照中改动，写入后应保持原值；其余字段按快照更新。
-  require(board.config.pole_pairs == 11 && board.config.can_node_id == 25 &&
-              board.config.encoder_correction[255] == 120 && board.config.cogging[0] == -11000 &&
-              std::abs(board.config.current_gain_a_per_count[0] + .008) < 1e-8,
-          "firmware codec round trip");
+  require(
+      board.config.pole_pairs == 11 && board.config.can_node_id == 25 &&
+          board.config.encoder_correction[255] == 120 &&
+          board.config.cogging[0] == -11000 &&
+          std::abs(board.config.current_gain_a_per_count[0] + .008) < 1e-8 &&
+          board.config.outer_loop_mode == 0 &&
+          board.config.cascade_position_kp == 2 &&
+          std::abs(board.config.velocity_kp - .04f) < 1e-7f &&
+          std::abs(board.config.velocity_ki - .1f) < 1e-7f &&
+          std::abs(board.config.position_kp - .9f) < 1e-7f,
+      "firmware codec round trip");
   // 清掉上一轮命令，只在本轮 cfg apply 成功后破坏回读，保留正常的写入前快照。
   board.calls.clear();
   board.corruptReadback = true;
@@ -213,6 +230,40 @@ void test(const QString& exe) {
               board.calls.contains("cfg apply") &&
               board.config.pole_pairs == 9 && board.config.can_node_id == 25,
           "CAN restore --apply with matching node failed");
+
+  // V2 文件经 V3 设备的完整上传使用新布局，同时保留已调好的单外环增益。
+  auto v2 = snap;
+  auto legacyParams = v2["parameters"].toObject();
+  auto legacyAssembly = legacyParams["assembly"].toObject();
+  for (const auto* key : {"outer_loop_mode", "cascade_position_kp",
+                          "velocity_kp", "velocity_ki"}) {
+    legacyAssembly.remove(key);
+  }
+  legacyParams["assembly"] = legacyAssembly;
+  v2["parameters"] = legacyParams;
+  v2["config_version"] = 2;
+  const auto oldPath = tmp.filePath("legacy.json");
+  writeJson(oldPath, v2);
+  Arguments upgrade{
+      "config", "restore", {oldPath}, {{"port", "test"}, {"apply", ""}}};
+  require(runConfig(upgrade, board) == 0 && board.config.outer_loop_mode == 1 &&
+              board.config.velocity_kp == 0 && board.config.velocity_ki == 0 &&
+              board.config.cascade_position_kp == 0 &&
+              board.config.encoder_correction[255] == -17 &&
+              std::abs(board.config.position_kp - .9f) < 1e-7f,
+          "v2 upload defaults to cascade and preserves legacy data");
+  for (bool latestFirst : {false, true}) {
+    cli.start(exe, {"--cli", "config", "diff", latestFirst ? path : oldPath,
+                    latestFirst ? oldPath : path});
+    require(cli.waitForFinished(5000) && cli.exitCode() == 0,
+            "cross-version diff command failed");
+    const auto changes = QJsonValue::fromJson(cli.readAllStandardOutput());
+    const auto mode =
+        changes["parameters"]["assembly"]["outer_loop_mode"].toArray();
+    require(mode.size() == 2 && mode[latestFirst ? 0 : 1] == 1 &&
+                mode[latestFirst ? 1 : 0].isNull(),
+            "cross-version diff lost the added cascade field");
+  }
 }
 }  // namespace
 int main(int argc, char** argv) {

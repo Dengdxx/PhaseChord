@@ -1,5 +1,5 @@
 /** @file config_test.cpp
- *  @brief 配置主机测试：覆盖参数校验、v2 Flash 布局与 CRC、双页回退、v1 迁移、序号回绕和写入中断。
+ *  @brief 覆盖配置校验、Flash 布局和 CRC、双页回退、旧版迁移及中断写入。
  */
 
 #include "config/config.hpp"
@@ -16,12 +16,13 @@ namespace {
 using phasechord::AxisConfig;
 constexpr std::size_t kPageSize = phasechord::kConfigPageSize;
 constexpr std::size_t kMarkerOffset = kPageSize - 8;
-// 头部为 magic/版本/长度/序号/CRC 各 4 字节；v1 有 44 个标量，v2 有 64 个。
+// 头部为 magic/版本/长度/序号/CRC 各 4 字节。
 constexpr std::size_t kHeaderBytes = 20;
-constexpr std::size_t kV1Scalars = 44, kV2Scalars = 64;
+constexpr std::size_t kV1Scalars = 44, kV2Scalars = 64, kV3Scalars = 68;
 // 两张校正表按每格 1 字节编码器和 2 字节齿槽共 3 * kTableSize 字节。
-constexpr std::size_t kPayloadBytes = kV2Scalars * 4 + 3 * AxisConfig::kTableSize;
-constexpr std::size_t kEncoderOffset = kHeaderBytes + kV2Scalars * 4;
+constexpr std::size_t kPayloadBytes =
+    kV3Scalars * 4 + 3 * AxisConfig::kTableSize;
+constexpr std::size_t kEncoderOffset = kHeaderBytes + kV3Scalars * 4;
 constexpr std::size_t kCoggingOffset = kEncoderOffset + AxisConfig::kTableSize;
 using Page = std::array<std::uint8_t, kPageSize>;
 
@@ -123,6 +124,9 @@ void TestValidation() {
   assert(config.current_limit_a == 0 && config.trip_current_a == 0);
   assert(config.current_zero_valid_mask == 0);
   assert(config.current_gain_a_per_count[0] == G431_DEFAULT_AMPS_PER_COUNT);
+  assert(config.outer_loop_mode == AxisConfig::kOuterLoopCascade);
+  assert(config.cascade_position_kp == 0 && config.velocity_kp == 0 &&
+         config.velocity_ki == 0);
 
   assert(phasechord::ConfigSet(config, "pwm_hz", 40000));
   assert(!phasechord::ConfigSet(config, "pwm_hz", 25000));
@@ -136,9 +140,25 @@ void TestValidation() {
   assert(!phasechord::ConfigSet(config, "bus_voltage_v", std::numeric_limits<float>::infinity()));
   assert(!phasechord::ConfigSet(config, "electrical_offset_rad", std::numeric_limits<float>::quiet_NaN()));
   assert(!phasechord::ConfigSet(config, "unknown", 3));
+  assert(!phasechord::ConfigSet(config, "outer_loop_mode", .5f));
+  assert(!phasechord::ConfigSet(config, "outer_loop_mode", 2));
+  assert(!phasechord::ConfigSet(config, "cascade_position_kp", -1));
+  assert(!phasechord::ConfigSet(config, "velocity_kp", 100001));
+  assert(!phasechord::ConfigSet(config, "velocity_ki",
+                                std::numeric_limits<float>::infinity()));
+  assert(phasechord::ConfigSet(config, "outer_loop_mode",
+                               AxisConfig::kOuterLoopCombined));
+  assert(phasechord::ConfigSet(config, "cascade_position_kp", 4));
+  assert(phasechord::ConfigSet(config, "velocity_kp", .01f));
+  assert(phasechord::ConfigSet(config, "velocity_ki", .02f));
   assert(phasechord::ConfigValid(config));
 
   float value = 0;
+  assert(phasechord::ConfigGet(config, "outer_loop_mode", value) && value == 0);
+  assert(phasechord::ConfigGet(config, "cascade_position_kp", value) &&
+         value == 4);
+  assert(phasechord::ConfigGet(config, "velocity_kp", value) && value == .01f);
+  assert(phasechord::ConfigGet(config, "velocity_ki", value) && value == .02f);
   config.current_zero_valid_mask = 7;
   assert(!phasechord::ConfigSet(config, "current_zero_valid_mask", 0));
   assert(phasechord::ConfigSet(config, "offset_b", config.current_offset_counts[1]));
@@ -198,16 +218,25 @@ void TestLayoutAndRoundTrip() {
   config.phase_inductance_h = .001f;
   config.friction_negative_nm = .03f;
   config.following_timeout_ms = 200;
+  config.outer_loop_mode = AxisConfig::kOuterLoopCombined;
+  config.cascade_position_kp = 2.5f;
+  config.velocity_kp = .5f;
+  config.velocity_ki = .125f;
   config.encoder_correction[0] = -128;
   config.encoder_correction[255] = 127;
   config.cogging[0] = -32768;
   config.cogging[255] = 32767;
   assert(phasechord::ConfigSave(flash.io(), config));
   const Page& raw = flash.pages[0];
-  // v2 记录：20 B 头部、64 个标量、编码器/齿槽表，然后填充到页末提交标记。
+  // v3 记录在旧标量区之后追加外环结构和增益，再接两张表。
   assert(std::memcmp(raw.data(), "KCFG", 4) == 0);
-  assert(ReadWord(raw, 4) == 2 && ReadWord(raw, 8) == kPayloadBytes && ReadWord(raw, 12) == 1);
+  assert(ReadWord(raw, 4) == 3 && ReadWord(raw, 8) == kPayloadBytes &&
+         ReadWord(raw, 12) == 1);
   assert(ReadWord(raw, kHeaderBytes + 8 * 4) == 0xffffffffu);
+  assert(ReadWord(raw, kHeaderBytes + 64 * 4) == 0);
+  assert(ReadWord(raw, kHeaderBytes + 65 * 4) == 0x40200000u);
+  assert(ReadWord(raw, kHeaderBytes + 66 * 4) == 0x3f000000u);
+  assert(ReadWord(raw, kHeaderBytes + 67 * 4) == 0x3e000000u);
   // int8/int16 表按小端有符号原样编码，-128 为 0x80、-32768 为 0x8000。
   assert(raw[kEncoderOffset] == 0x80 && raw[kEncoderOffset + 255] == 0x7f);
   assert(raw[kCoggingOffset] == 0 && raw[kCoggingOffset + 1] == 0x80);
@@ -229,6 +258,10 @@ void TestLayoutAndRoundTrip() {
   assert(loaded.adc_min_counts == 32 && loaded.resistance_feedforward_enabled == 1);
   assert(loaded.friction_negative_nm == config.friction_negative_nm && loaded.following_timeout_ms == 200);
   assert(loaded.direction == config.direction && loaded.can_node_id == config.can_node_id);
+  assert(loaded.outer_loop_mode == config.outer_loop_mode);
+  assert(loaded.cascade_position_kp == config.cascade_position_kp);
+  assert(loaded.velocity_kp == config.velocity_kp &&
+         loaded.velocity_ki == config.velocity_ki);
   assert(std::memcmp(loaded.encoder_correction, config.encoder_correction,
                      sizeof(config.encoder_correction)) == 0);
   assert(std::memcmp(loaded.cogging, config.cogging, sizeof(config.cogging)) == 0);
@@ -259,7 +292,7 @@ void TestFallback() {
 
   FakeFlash unknown = saved;
   // 不支持的版本号使该页无效；两页都无效时恢复默认值。
-  WriteWord(unknown.pages[1], 4, 3);
+  WriteWord(unknown.pages[1], 4, 4);
   FixCrc(unknown.pages[1]);
   assert(phasechord::ConfigLoad(unknown.io(), config) && config.bus_voltage_v == 8);
   WriteWord(unknown.pages[0], 8, kPayloadBytes - 4);
@@ -272,42 +305,68 @@ void TestFallback() {
   assert(phasechord::ConfigLoad(invalid.io(), config) && config.bus_voltage_v == 8);
 }
 
-void TestV1Upgrade() {
+void TestLegacyUpgrade(std::uint32_t version, std::size_t fields) {
   FakeFlash flash;
   AxisConfig config;
   config.bus_voltage_v = 12;
   config.phase_resistance_ohm = 0.8f;
+  config.position_kp = .25f;
+  config.position_ki = .05f;
+  config.position_kd = .01f;
+  config.adc_min_counts = 16;
+  config.resistance_feedforward_enabled = 1;
+  config.outer_loop_mode = AxisConfig::kOuterLoopCombined;
+  config.cascade_position_kp = 3;
+  config.velocity_kp = .09f;
+  config.velocity_ki = .08f;
   config.encoder_correction[192] = -67;
   config.cogging[255] = 23456;
   assert(phasechord::ConfigSave(flash.io(), config));
-  Page& v1 = flash.pages[0];
-  // 重建原始布局：44 个标量，随后是两张打包表。
+  Page& legacy = flash.pages[0];
+  // 重建旧版布局，表始终紧跟当时的标量区。
   constexpr auto tables = 3 * AxisConfig::kTableSize;
-  constexpr auto v1_table = kHeaderBytes + 4 * kV1Scalars;
-  std::memmove(v1.data() + v1_table, v1.data() + kEncoderOffset, tables);
-  std::fill(v1.begin() + v1_table + tables, v1.begin() + kMarkerOffset, 0xff);
-  WriteWord(v1, 4, 1); WriteWord(v1, 8, v1_table - kHeaderBytes + tables);
-  FixCrc(v1);
+  const auto table_offset = kHeaderBytes + 4 * fields;
+  const auto record_size = table_offset + tables;
+  std::memmove(legacy.data() + table_offset, legacy.data() + kEncoderOffset,
+               tables);
+  std::fill(legacy.begin() + record_size, legacy.begin() + kMarkerOffset, 0xff);
+  WriteWord(legacy, 4, version);
+  WriteWord(legacy, 8, record_size - kHeaderBytes);
+  FixCrc(legacy);
   flash.unreadable_page = 0;
-  flash.unreadable_offset = v1_table + tables;  // 未使用的字不需要可读。
-  AxisConfig loaded;
-  loaded.resistance_feedforward_enabled = 1;
+  flash.unreadable_offset = record_size;  // 未使用的字不需要可读。
+  AxisConfig loaded = config;
+  assert(
+      !phasechord::ConfigDecodeRecord(legacy.data(), record_size - 1, loaded));
+  assert(loaded.outer_loop_mode == AxisConfig::kOuterLoopCombined);
+  assert(phasechord::ConfigDecodeRecord(legacy.data(), record_size, loaded));
+  assert(loaded.outer_loop_mode == AxisConfig::kOuterLoopCascade &&
+         loaded.velocity_ki == 0);
+  loaded = config;
   assert(phasechord::ConfigLoad(flash.io(), loaded));
   assert(loaded.phase_resistance_ohm == config.phase_resistance_ohm && loaded.bus_voltage_v == 12);
+  assert(loaded.position_kp == config.position_kp &&
+         loaded.position_ki == config.position_ki &&
+         loaded.position_kd == config.position_kd);
   assert(loaded.encoder_correction[192] == -67 && loaded.cogging[255] == 23456);
-  assert(loaded.adc_min_counts == 1 && loaded.adc_max_counts == 4094);
-  assert(loaded.resistance_feedforward_enabled == 0 && loaded.trajectory_accel_turns_s2 == 0);
-  const auto original = v1;
-  loaded.resistance_feedforward_enabled = 1;
+  assert(loaded.adc_min_counts == (version == 1 ? 1 : 16) &&
+         loaded.adc_max_counts == 4094);
+  assert(loaded.resistance_feedforward_enabled == (version == 1 ? 0u : 1u));
+  assert(loaded.outer_loop_mode == AxisConfig::kOuterLoopCascade);
+  assert(loaded.cascade_position_kp == 0 && loaded.velocity_kp == 0 &&
+         loaded.velocity_ki == 0);
+  const auto original = legacy;
+  loaded.velocity_kp = .03f;
   flash.operation_count = 0;
   flash.fail_at = 3;
   assert(!phasechord::ConfigSave(flash.io(), loaded));
-  assert(phasechord::ConfigLoad(flash.io(), loaded) && loaded.resistance_feedforward_enabled == 0);
+  assert(phasechord::ConfigLoad(flash.io(), loaded) && loaded.velocity_kp == 0);
   flash.fail_at = -1;
-  loaded.resistance_feedforward_enabled = 1;
+  loaded.velocity_kp = .03f;
   assert(phasechord::ConfigSave(flash.io(), loaded));
-  assert(flash.pages[0] == original && ReadWord(flash.pages[1], 4) == 2);
-  assert(phasechord::ConfigLoad(flash.io(), loaded) && loaded.resistance_feedforward_enabled == 1);
+  assert(flash.pages[0] == original && ReadWord(flash.pages[1], 4) == 3);
+  assert(phasechord::ConfigLoad(flash.io(), loaded) &&
+         loaded.velocity_kp == .03f);
   assert(loaded.encoder_correction[192] == -67 && loaded.cogging[255] == 23456);
 }
 
@@ -376,7 +435,8 @@ int main() {
   TestValidation();
   TestLayoutAndRoundTrip();
   TestFallback();
-  TestV1Upgrade();
+  TestLegacyUpgrade(1, kV1Scalars);
+  TestLegacyUpgrade(2, kV2Scalars);
   TestSequenceWrap();
   TestInterruptedSave();
 }

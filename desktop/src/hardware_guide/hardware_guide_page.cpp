@@ -837,7 +837,7 @@ struct HardwareGuidePage::Ui {
     step1_layout->setSpacing(4);
     step1_layout->addWidget(Line(u"1. 保存整份 RAM 到 Flash"_s, u"heading"_s));
     auto* step1_desc = Line(
-        u"轴处于空闲关桥时执行。save 会持久化整份 RAM（含 64 个标量及两张 256 点表，先归档全量快照）；固件返回 ok 不等于跨重启验证。"_s);
+        u"轴处于空闲关桥时执行。save 前会归档全部参数和两张 256 点表。固件应答成功后，需重启读回验证。"_s);
     step1_desc->setWordWrap(true);
     step1_layout->addWidget(step1_desc);
     save_layout->addWidget(step1_card);

@@ -10,11 +10,31 @@
 
 ## 位置外环
 
-![轨迹与参考生成输出位置、速度和加速度参考；位置 P+I 与速度误差 D 并行合成负反馈力矩，与力矩前馈相加后经限幅与除以 Kt 输出 Iq_base，再由 20 kHz 电流环和 PLL 估计器闭环返回](artifacts/position-control-loop.drawio.svg)
+默认使用串联外环。轴空闲并关桥时，发送 `set outer_loop_mode 1` 选择串联外环，或发送 `set outer_loop_mode 0` 选择单外环。配置先在 RAM 生效，需要跨掉电保留时执行 `save`。切换外环会重配轴控制器，原有机械参考随之失效。[配置字段与迁移](config-format.md#标量顺序与单位) · [重新建立机械参考](bringup.md#使用运动限位)
 
-[查看原图（SVG，可放大）](artifacts/position-control-loop.drawio.svg)
+### 串联外环
 
-外环采用单层 1 kHz 位置/速度误差 PD + 限幅积分 + 力矩前馈结构，而不是“速度环串位置环”的双闭环；`move` 与 `velocity` 命令共用同一套 `position_kp`、`position_ki`、`position_kd` 调节器，其中 `position_kd` 直接作用于速度误差 `e_ω = ω_meas − ω_ref`。位置与速度误差均按实测减目标计算，反馈与前馈合成为 `τ_cmd = τ_ff − (Kp·e_θ + I + Kd·e_ω)`，限幅至 `±torque_limit_nm` 后除以实测 `Kt` 输出 `Iq_base`。图中虚线为积分抗饱和回算路径，同时受 `±position_integral_limit_nm`、`±torque_limit_nm` 以及扣除上一拍齿槽补偿 `Iq_cog` 后的方向性 `Iq` 余量约束；跟随误差检查与方向性软限流在[轴控制器](../phasechord/src/motor/axis_controller.cpp)中执行。
+位置 P 将位置误差换算为速度修正，叠加轨迹速度后按移动限速约束速度目标。位置控制要求移动限速大于零且低于硬超速阈值。速度 PI 将速度误差换算为力矩，再叠加力矩前馈、限幅和除以 `Kt`，得到电流环的 `Iq_base`。位置 P 和速度 PI 在同一个平均 1 kHz 的外环节拍内依次计算，电流 PI 随 PWM 采样运行。[轴控制器](../phasechord/src/motor/axis_controller.cpp) · [伺服实现](../phasechord/src/motor/servo.cpp)
+
+| 参数 | 单位 | 用途 |
+| --- | --- | --- |
+| `velocity_kp` | N·m/(圈/s) | 速度比例增益。启动 `start position` 时必须大于零，且 `pll_filter_hz` 必须大于零。 |
+| `velocity_ki` | N·m/圈 | 速度积分增益。设为零时使用速度比例反馈。 |
+| `cascade_position_kp` | 1/s | 位置比例增益。`move` 和齿槽标定要求大于零。 |
+
+从旧配置迁移后，三个串联增益的初值均为零。调试时先通过速度 PI 验证定速跟随，再整定位置 P。固件入口继续使用 `start position`。缺少位置 P 或有效移动限速时，串联模式以零速启动，等待 `velocity <圈每秒>`。位置条件具备后可用 `move <圈数>` 设置相对位移。定速给定的绝对值须低于硬超速阈值，从位移切到定速时，加速度斜坡衔接上一拍速度 PI 的实际给定。
+
+串联模式分别累计位置和速度的连续跟随超限时间。包括 `velocity 0` 在内的定速指令只检查速度跟随误差，软行程制动使用实测位置。切换位移和定速时，持续超限的速度计时接续计算。[命令与就绪查询](protocol.md#串口命令)
+
+### 单外环
+
+![单外环将位置比例、位置积分和速度误差项合成为反馈力矩，再与前馈叠加并换算为 Iq 基础目标](artifacts/position-control-loop.drawio.svg)
+
+[查看单外环框图（SVG，可放大）](artifacts/position-control-loop.drawio.svg)
+
+单外环在平均 1 kHz 下用 `position_kp`、`position_ki`、`position_kd` 调节位置与速度误差。误差均取实测值减目标值，`position_kd` 乘以速度误差。反馈与前馈合成为 `τ_cmd = τ_ff − (Kp·e_θ + I + Kd·e_ω)`。接受 `velocity` 命令后按规划速度推进位置参考。
+
+两种模式的外环基础力矩受 `±torque_limit_nm` 约束，基础 Iq 叠加齿槽补偿后受方向性 Iq 限值约束。积分计算为上一拍齿槽补偿预留电流余量。串联外环用力矩上限限制速度积分，电流环 Q 轴限压且仍有同向电流误差时，速度积分暂停增加该方向的力矩，允许反向调整。单外环用 `position_integral_limit_nm` 限制位置积分。过流、硬超速、急停和电流环使用同一套实现。[轴控制器](../phasechord/src/motor/axis_controller.cpp) · [伺服实现](../phasechord/src/motor/servo.cpp)
 
 ## 调用约定
 
@@ -32,7 +52,7 @@
 
 ## 验证控制修改
 
-运行 `servo` 检查双时刻角度、限压、积分回算、补偿限流和坏样本恢复。运行 `servo_runtime` 检查死区补偿，运行 `servo_plant` 检查模型闭环响应。实板上的电流、采样窗口和提交截止时间需在台架上测量。[`servo_test.cpp`](../phasechord/tests/motor/servo_test.cpp)、[软件验证](software-validation.md)、[实板验证](hardware-validation.md)
+运行 `servo` 检查双时刻角度、限压、积分回算、补偿限流、坏样本恢复、串联位置及定速反馈。运行 `axis_controller` 检查指令切换和就绪条件，运行 `servo_runtime` 检查死区补偿，运行 `servo_plant` 检查模型闭环响应。实板上的电流、采样窗口和提交截止时间需在台架上测量。[`servo_test.cpp`](../phasechord/tests/motor/servo_test.cpp) · [软件验证](software-validation.md) · [实板验证](hardware-validation.md)
 
 ## 上游来源
 

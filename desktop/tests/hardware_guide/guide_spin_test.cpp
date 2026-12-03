@@ -14,6 +14,7 @@
 #include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QFontDatabase>
@@ -63,6 +64,7 @@ bool WaitUntil(Pred&& pred, int timeoutMs = 5000) {
 struct FakeBoardState {
   std::mutex mutex;
   int infoOpenLoop = 1;
+  int outerLoopMode = 0;
   QString state = u"idle"_s;
   int pwm = 0;
   int armed = 0;
@@ -129,6 +131,7 @@ class FakeConsole final : public bench::Console {
               {u"encoder_valid"_s, 1},
               {u"current_limited"_s, 0},
               {u"voltage_limited"_s, 0},
+              {u"outer_loop_mode"_s, state_->outerLoopMode},
               {u"iq"_s, state_->pwm ? 0.45 : 0.0},
               {u"iq_ref"_s, state_->pwm ? 0.50 : 0.0},
               {u"id"_s, 0.0},
@@ -265,6 +268,10 @@ void TestOuterZeroReadbackAndReadiness() {
   auto* start = panel.findChild<QPushButton*>(u"spinStartButton"_s);
   auto* banner = panel.findChild<QFrame*>(u"spinBanner"_s);
   auto* bannerText = panel.findChild<QLabel*>(u"spinBannerText"_s);
+  auto* outerController = panel.findChild<QComboBox*>(u"spinOuterController"_s);
+  Require(outerController && !outerController->isEnabled() &&
+              outerController->currentData().toInt() == 0,
+          "firmware without a cascade mode readback uses the combined loop");
   Require(badge->text() == u"RAM 已读回"_s && !apply->isEnabled(),
           "a zero RAM baseline must stay clean without claiming readiness");
   confirm->setChecked(true);
@@ -303,6 +310,60 @@ void TestOuterZeroReadbackAndReadiness() {
   Require(!banner->isVisible() && start->isEnabled(),
           "a fresh ready reply must remove the blocker and restore confirmed "
           "starting");
+  auto cascadeStatus = status;
+  cascadeStatus[u"outer_loop_mode"_s] = 1;
+  panel.setDeviceReadback({}, cascadeStatus,
+                          readiness(false, u"velocity_kp"_s));
+  auto* legacyGain =
+      panel.findChild<QDoubleSpinBox*>(u"spinParam-position_kp"_s);
+  auto* cascadePosition =
+      panel.findChild<QDoubleSpinBox*>(u"spinParam-cascade_position_kp"_s);
+  auto* velocityGain =
+      panel.findChild<QDoubleSpinBox*>(u"spinParam-velocity_kp"_s);
+  Require(outerController->isEnabled() &&
+              outerController->currentData().toInt() == 1 &&
+              !legacyGain->isVisibleTo(&panel) &&
+              cascadePosition->isVisibleTo(&panel) &&
+              velocityGain->isVisibleTo(&panel) && !start->isEnabled() &&
+              bannerText->text().contains(u"速度比例增益"_s),
+          "cascade shows its own gains and readiness reason");
+  panel.applyLoadedParameters({{u"cascade_position_kp"_s, 0},
+                               {u"velocity_limit_turns_s"_s, 20.0},
+                               {u"velocity_kp"_s, 0.02},
+                               {u"velocity_ki"_s, 0.01}});
+  panel.setDeviceReadback({}, cascadeStatus, readiness(true, u"ready"_s));
+  Require(!start->isEnabled() &&
+              bannerText->text().contains(u"cascade_position_kp"_s),
+          "cascade position target requires its own position gain");
+  panel.findChild<QPushButton*>(u"spinOuterVelBtn"_s)->click();
+  Require(!cascadePosition->isVisibleTo(&panel) &&
+              velocityGain->isVisibleTo(&panel) && start->isEnabled(),
+          "velocity target uses only the cascade velocity gains");
+  outerController->setCurrentIndex(outerController->findData(0));
+  Require(legacyGain->isVisibleTo(&panel) &&
+              !velocityGain->isVisibleTo(&panel) && !start->isEnabled() &&
+              apply->isEnabled() &&
+              panel.currentTarget()
+                      .parameters.value(u"outer_loop_mode"_s)
+                      .toInt() == 1,
+          "a pending controller draft changes the editors and prevents an "
+          "unintended start before writeback");
+  apply->click();
+  Require(written.value(u"outer_loop_mode"_s) == 0,
+          "mode selection uses the idle RAM write path");
+  panel.notifyParametersWritten(written, {});
+  Require(start->isEnabled() && panel.currentTarget()
+                                        .parameters.value(u"outer_loop_mode"_s)
+                                        .toInt() == 0,
+          "writeback enables motion with the applied controller");
+  panel.setDeviceReadback({}, cascadeStatus, readiness(true, u"ready"_s));
+  panel.setConnectionState(false, false, false, false);
+  panel.setConnectionState(true, false, false, false);
+  panel.setDeviceReadback({}, status, readiness(true, u"ready"_s));
+  Require(!outerController->isEnabled() &&
+              outerController->currentData().toInt() == 0 &&
+              !panel.currentTarget().parameters.contains(u"outer_loop_mode"_s),
+          "reconnecting to v2 must discard stale v3 controller support");
   panel.findChild<QPushButton*>(u"spinModeCurrent"_s)->click();
   panel.setDeviceReadback(
       {}, status,
@@ -313,11 +374,42 @@ void TestOuterZeroReadbackAndReadiness() {
           "current mode must show its own specific readiness reason");
 }
 
+void TestSimulatedCascadeReadiness() {
+  GuideSpinPanel panel;
+  panel.setConnectionState(true, true, false, false, u"模拟"_s);
+  panel.selectMode(guide::SpinMode::Outer);
+  auto* start = panel.findChild<QPushButton*>(u"spinStartButton"_s);
+  auto* banner = panel.findChild<QLabel*>(u"spinBannerText"_s);
+  panel.findChild<QCheckBox*>(u"spinConfirmCheck"_s)->setChecked(true);
+  Require(!start->isEnabled() && banner->text().contains(u"velocity_kp"_s),
+          "standalone simulation refuses an unconfigured velocity controller");
+  panel.notifyParametersWritten({{u"velocity_kp"_s, 0.02}}, {});
+  Require(
+      !start->isEnabled() && banner->text().contains(u"cascade_position_kp"_s),
+      "writing velocity gain reveals the remaining position blocker");
+  panel.findChild<QPushButton*>(u"spinOuterVelBtn"_s)->click();
+  Require(start->isEnabled(), "velocity bypasses the position gain");
+  auto* velocity = panel.findChild<QDoubleSpinBox*>(u"spinVelSpeedSpin"_s);
+  velocity->setValue(velocity->maximum());
+  Require(!start->isEnabled() && banner->text().contains(u"velocity_target"_s),
+          "cascade velocity at the hard limit is not a valid target");
+  velocity->setValue(0);
+  Require(start->isEnabled(), "zero speed is a valid cascade velocity target");
+  panel.findChild<QPushButton*>(u"spinOuterPosBtn"_s)->click();
+  panel.notifyParametersWritten({{u"cascade_position_kp"_s, 4.0}}, {});
+  Require(!start->isEnabled() &&
+              banner->text().contains(u"trajectory_velocity_turns_s"_s),
+          "cascade position needs a move cap below the hard limit");
+  panel.notifyParametersWritten({{u"trajectory_velocity_turns_s"_s, 1.0}}, {});
+  Require(start->isEnabled(), "writing a valid move cap enables position");
+}
+
 void TestParameterReadbackPreservesDraft() {
   GuideSpinPanel panel;
   panel.setConnectionState(true, true, false, false, u"模拟"_s);
   panel.findChild<QPushButton*>(u"spinModeOuter"_s)->click();
   auto parameters = panel.currentTarget().parameters;
+  parameters.insert(u"outer_loop_mode"_s, 0);
   panel.applyLoadedParameters(parameters);
   auto* kp = panel.findChild<QDoubleSpinBox*>(u"spinParam-position_kp"_s);
   auto* ki = panel.findChild<QDoubleSpinBox*>(u"spinParam-position_ki"_s);
@@ -728,6 +820,7 @@ void TestPanelSafetyAndWavePlot() {
   // 2x2，且参数输入框使用自然小数无步进箭头。
   panel.setConnectionState(true, true, false, false, u"模拟"_s);
   modeOuter->click();
+  panel.applyLoadedParameters({{u"outer_loop_mode"_s, 0}});
   QApplication::processEvents();
   auto* outerPosBtn = panel.findChild<QPushButton*>(u"spinOuterPosBtn"_s);
   Require(outerPosBtn != nullptr, "outer position button must exist");
@@ -1081,6 +1174,80 @@ void TestLostStartReplyKeepsOutputUncertain() {
   }
 }
 
+void TestCascadeMotionPreflight() {
+  using Cmd = guide::SpinOuterCmd;
+  struct Scenario {
+    Cmd command;
+    double positionGain;
+    double moveCap;
+    double speed;
+    QString reason;
+  };
+  const Scenario scenarios[]{
+      {Cmd::Position, 0, 1, 0.5, u"cascade_position_kp"_s},
+      {Cmd::Position, 4, 0, 0.5, u"trajectory_velocity_turns_s"_s},
+      {Cmd::Position, 4, 2, 0.5, u"trajectory_velocity_turns_s"_s},
+      {Cmd::Position, 4, 3, 0.5, u"trajectory_velocity_turns_s"_s},
+      {Cmd::Position, 4, 1, 0.5, {}},
+      {Cmd::Velocity, 0, 0, 2.0, u"velocity_target"_s},
+      {Cmd::Velocity, 0, 0, -3.0, u"velocity_target"_s},
+      {Cmd::Velocity, 0, 0, 1.5, {}},
+  };
+  for (const auto& scenario : scenarios) {
+    auto board = std::make_shared<FakeBoardState>();
+    board->outerLoopMode = 1;
+    board->ram[u"cascade_position_kp"_s] = scenario.positionGain;
+    board->ram[u"trajectory_velocity_turns_s"_s] = scenario.moveCap;
+    board->ram[u"velocity_limit_turns_s"_s] = 2.0;
+    guide::SpinController controller;
+    controller.setSimulatedMode(false, true);
+    QString failure;
+    QObject::connect(&controller, &guide::SpinController::operationFailed,
+                     [&](const QString& message) { failure = message; });
+    guide::SpinTarget target;
+    target.mode = guide::SpinMode::Outer;
+    target.outerCmd = scenario.command;
+    target.velSpeedRps = scenario.speed;
+    // 预检须使用本连接的硬阈值，并以实际的串联控制器发送已验证给定。
+    target.parameters.insert(u"velocity_limit_turns_s"_s, 0.5);
+    target.durationMode = guide::SpinDurationMode::Continuous;
+    controller.startSpin(
+        target, [board] { return std::make_unique<FakeConsole>(board); });
+    if (!scenario.reason.isEmpty()) {
+      Require(WaitUntil([&] { return !failure.isEmpty(); }) &&
+                  failure.contains(scenario.reason),
+              "invalid cascade motion must be refused before arming");
+      std::lock_guard<std::mutex> lock(board->mutex);
+      Require(board->commands.contains(u"get velocity_limit_turns_s"_s) &&
+                  !board->commands.contains(u"start position"_s),
+              "live hard limit check must precede start");
+    } else {
+      Require(WaitUntil([&] {
+                return controller.phase() == guide::SpinPhase::Running;
+              }),
+              "valid cascade target must start");
+      controller.stopSpin();
+      Require(WaitUntil(
+                  [&] { return controller.phase() == guide::SpinPhase::Idle; }),
+              "cascade trial must return to Idle");
+      std::lock_guard<std::mutex> lock(board->mutex);
+      if (scenario.command == Cmd::Velocity) {
+        Require(
+            !board->commands.contains(u"get cascade_position_kp"_s) &&
+                !board->commands.contains(
+                    u"get trajectory_velocity_turns_s"_s) &&
+                board->commands.contains(u"velocity 1.5"_s),
+            "valid direct velocity uses only its own target and hard limit");
+      } else {
+        Require(
+            board->commands.contains(u"get trajectory_velocity_turns_s"_s) &&
+                board->commands.contains(u"start position"_s),
+            "valid position checks the live move cap before arming");
+      }
+    }
+  }
+}
+
 void TestStopDuringPreflight() {
   for (bool emergency : {false, true}) {
     auto board = std::make_shared<FakeBoardState>();
@@ -1309,6 +1476,55 @@ void TestSimulatedVelocityReference() {
   }
 }
 
+void TestSimulatedCascadeMotionPreflight() {
+  guide::SpinController controller;
+  controller.setSimulatedMode(true, true);
+  guide::SpinTarget target;
+  target.mode = guide::SpinMode::Outer;
+  target.durationMode = guide::SpinDurationMode::Continuous;
+  target.parameters = {{u"outer_loop_mode"_s, 1},
+                       {u"pll_filter_hz"_s, 400},
+                       {u"cascade_position_kp"_s, 4.0},
+                       {u"velocity_kp"_s, 0.02},
+                       {u"velocity_limit_turns_s"_s, 2.0},
+                       {u"trajectory_velocity_turns_s"_s, 2.0}};
+  controller.setSimulatedParameters(target.parameters);
+  QString failure;
+  QObject::connect(&controller, &guide::SpinController::operationFailed,
+                   [&](const QString& message) { failure = message; });
+  controller.startSpin(target);
+  Require(controller.phase() == guide::SpinPhase::Idle &&
+              failure.contains(u"trajectory_velocity_turns_s"_s),
+          "simulation refuses a cascade move using the hard limit as its cap");
+
+  target.outerCmd = guide::SpinOuterCmd::Velocity;
+  target.velSpeedRps = 2.0;
+  controller.startSpin(target);
+  Require(controller.phase() == guide::SpinPhase::Idle &&
+              failure.contains(u"velocity_target"_s),
+          "simulation refuses a cascade velocity at the hard limit");
+
+  target.velSpeedRps = 1.0;
+  controller.startSpin(target);
+  Require(controller.phase() == guide::SpinPhase::Running,
+          "simulation accepts the valid velocity despite the invalid move cap");
+  double reference = 0.0;
+  QObject::connect(&controller, &guide::SpinController::telemetryUpdated,
+                   [&](const guide::SpinTelemetry& sample) {
+                     reference = sample.speedRefRps;
+                   });
+  target.velSpeedRps = 3.0;
+  failure.clear();
+  controller.updateTarget(target);
+  Require(failure.contains(u"velocity_target"_s) &&
+              WaitUntil([&] { return reference == 1.0; }),
+          "simulation keeps the valid reference after rejecting an update");
+  controller.stopSpin();
+  Require(
+      WaitUntil([&] { return controller.phase() == guide::SpinPhase::Idle; }),
+      "simulation stops the cascade velocity trial");
+}
+
 void TestSimulatedRunAndRunningWriteLock() {
   guide::SpinController ctrl;
   ctrl.setSimulatedMode(true, true);
@@ -1356,18 +1572,21 @@ void TestSimulatedRunAndRunningWriteLock() {
 int main(int argc, char** argv) {
   QApplication app(argc, argv);
   TestOuterZeroReadbackAndReadiness();
+  TestSimulatedCascadeReadiness();
   TestParameterReadbackPreservesDraft();
   TestFinePrecisionAndTrimmedFormatting();
   TestPanelSafetyAndWavePlot();
   TestStyledPanelLayout();
   TestControllerRealProtocols();
   TestLostStartReplyKeepsOutputUncertain();
+  TestCascadeMotionPreflight();
   TestStopDuringPreflight();
   TestCancelWhileWaitingForStartReply();
   TestStoppedFaultAndSlowRamp();
   TestPartialParameterWriteReadback();
   TestEmergencyDuringStopRamp();
   TestSimulatedVelocityReference();
+  TestSimulatedCascadeMotionPreflight();
   TestFaultClearBoundary();
   TestSimulatedRunAndRunningWriteLock();
   return 0;

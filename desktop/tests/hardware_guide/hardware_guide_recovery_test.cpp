@@ -363,8 +363,13 @@ int main(int argc, char** argv) {
     app.processEvents();
   const auto snapshot =
       QJsonDocument::fromJson(ram->toPlainText().toUtf8()).object();
+  const auto parameters = snapshot["parameters"].toObject();
   RequireRecovery(snapshot["source"] == "simulation" &&
-                      snapshot["parameters"].toObject().size() == 64 &&
+                      parameters.size() == 68 &&
+                      parameters["outer_loop_mode"] == 1 &&
+                      parameters.contains("cascade_position_kp") &&
+                      parameters.contains("velocity_kp") &&
+                      parameters.contains("velocity_ki") &&
                       snapshot["tables"]
                               .toObject()["encoder_correction"]
                               .toArray()

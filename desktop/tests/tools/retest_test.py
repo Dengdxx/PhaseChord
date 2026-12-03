@@ -355,8 +355,10 @@ def production_configuration():
     block = source.split("constexpr Field fields[]", 1)[1].split("};", 1)[0]
     fields = re.findall(r'\{\s*"([^"]+)"\s*,\s*"([^"]+)"\s*,\s*\'([Iif])\'\s*\}', block)
     record = bytes.fromhex((DESKTOP / "tests" / "cli" / "fixtures" / "config-v2.hex").read_text())
+    # V2 样本只含当前生产字段表的前缀，后面紧跟两张固定长度的表。
+    scalar_count = (len(record) - 20 - struct.calcsize("<256b256h")) // 4
     parameters, offset = {}, 20
-    for group, key, kind in fields:
+    for group, key, kind in fields[:scalar_count]:
         parameters.setdefault(group, {})[key] = struct.unpack_from("<" + kind, record, offset)[0]
         offset += 4
     encoder = list(struct.unpack_from("<256b", record, offset))

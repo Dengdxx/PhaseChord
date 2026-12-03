@@ -372,7 +372,7 @@ class Workbench : public WorkbenchFrame {
             if (task == "verify") {
               const bool matched = session_.rebootSimulatedConfiguration();
               calibration->showMessage(
-                  matched ? u"模拟重启读回一致：64 个标量、两张 256 点表。"_s
+                  matched ? u"模拟重启后，全部标量与两张 256 点表一致。"_s
                           : u"未找到模拟保存快照。"_s);
             } else {
               session_.applySimulatedAction(task, {});

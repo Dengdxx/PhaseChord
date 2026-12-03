@@ -59,6 +59,7 @@ class ModelTrace {
 
 AxisConfig MotorConfig() {
   AxisConfig config;
+  config.outer_loop_mode = AxisConfig::kOuterLoopCombined;
   config.bus_voltage_v = 12.0f;
   config.pole_pairs = 4;
   config.phase_resistance_ohm = 0.8f;
@@ -262,6 +263,59 @@ double RoundTrip(bool inertia_feedforward) {
   return tracking_error;
 }
 
+void CascadeVelocityAndMove() {
+  auto config = MotorConfig();
+  config.outer_loop_mode = AxisConfig::kOuterLoopCascade;
+  config.cascade_position_kp = 5.0f;
+  config.velocity_kp = 0.12f;
+  config.velocity_ki = 0.8f;
+  MotorFixture drive(config);
+  drive.Start(AxisRequestKind::kStartPosition);
+  for (const float velocity : {0.4f, -0.4f, 0.0f}) {
+    drive.Request(AxisRequestKind::kVelocity, velocity);
+    for (unsigned step = 0; step < 24000; ++step) {
+      drive.Tick();
+    }
+    assert(std::abs(drive.status().position.velocity_turns_s - velocity) <
+           0.02f);
+    assert(drive.status().following_position_error_turns == 0.0f);
+  }
+  const double target = drive.turns() + 0.1;
+  drive.Request(AxisRequestKind::kMove, 0.1f);
+  for (unsigned step = 0; step < 40000; ++step) {
+    drive.Tick();
+  }
+  assert(std::abs(drive.turns() - target) < 0.003);
+  assert(std::abs(drive.status().position.velocity_turns_s) < 0.01f);
+}
+
+void CascadeRecoversFromVoltageLimit() {
+  auto config = MotorConfig();
+  config.outer_loop_mode = AxisConfig::kOuterLoopCascade;
+  config.velocity_kp = 0.02f;
+  config.velocity_ki = 0.12f;
+  config.bus_voltage_v = 1.5f;
+  config.velocity_limit_turns_s = 10.0f;
+  config.trajectory_accel_turns_s2 = 0.0f;
+  MotorFixture drive(config);
+  drive.Start(AxisRequestKind::kStartPosition);
+  drive.Request(AxisRequestKind::kVelocity, 7.0f);
+  for (unsigned step = 0; step < 100000; ++step) {
+    drive.Tick();
+  }
+  assert(drive.status().position.velocity_turns_s < 2.0f);
+  assert(drive.status().current.voltage_limited);
+  const float reached_speed = drive.status().position.velocity_turns_s;
+  drive.Request(AxisRequestKind::kVelocity, reached_speed);
+  for (unsigned step = 0; step < 400; ++step) {
+    drive.Tick();
+  }
+  assert(std::abs(drive.status().position.velocity_turns_s - reached_speed) <
+         0.05f);
+  // 回到可达转速后，电流给定不应被长时间限压期间的积分拖在高位。
+  assert(std::abs(drive.status().current.iq_target_a - drive.iq_a()) < 0.2);
+}
+
 void WriteModelSample(std::ostream& csv, const char* label, unsigned index,
                       const ModelSample& sample) {
   const auto& status = sample.status;
@@ -383,4 +437,6 @@ int main(int argc, char** argv) {
   const double position_error_with_feedforward = RoundTrip(true);
   // 惯量前馈应把往返跟踪误差降到无前馈的 75% 以下。
   assert(position_error_with_feedforward < position_error_without_feedforward * 0.75);
+  CascadeVelocityAndMove();
+  CascadeRecoversFromVoltageLimit();
 }

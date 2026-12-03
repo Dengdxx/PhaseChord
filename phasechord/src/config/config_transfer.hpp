@@ -10,7 +10,7 @@
 
 namespace phasechord {
 
-// 通过 UART 分块读写 v2 配置记录。上传前须读完 snapshot 并以其 revision 执行 begin，
+// 分块读写当前版本配置记录。上传前须读完 snapshot 并以其 revision 执行 begin，
 // 再按偏移逐块 write，最后 apply。defaults 供读取默认配置。所有方法均在前台命令上下文调用。
 class ConfigTransfer {
  public:

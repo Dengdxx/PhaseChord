@@ -42,6 +42,10 @@ ServoConfig ServoSettings(const AxisConfig& c) {
   result.friction_positive_nm = c.friction_positive_nm;
   result.friction_negative_nm = c.friction_negative_nm;
   result.friction_blend_turns_s = c.friction_blend_turns_s;
+  result.use_cascade = c.outer_loop_mode == AxisConfig::kOuterLoopCascade;
+  result.cascade_position_kp = c.cascade_position_kp;
+  result.velocity_kp = c.velocity_kp;
+  result.velocity_ki = c.velocity_ki;
   return result;
 }
 // 这里只检查快照的可用标志；前台调用方在交给控制器前另行判断时间戳是否超期。
@@ -102,8 +106,9 @@ void AxisController::ResetDrive() {
   servo_.Reset();
   iq_target_ = iq_command_ = velocity_target_ = outer_elapsed_ = outer_phase_ = 0.0f;
   feedforward_torque_nm_ = 0.0f;
-  following_elapsed_ = -1.0f;
+  following_position_elapsed_ = following_velocity_elapsed_ = -1.0f;
   tracking_move_ = false;
+  direct_velocity_ = false;
   status_.reference_velocity_turns_s = status_.reference_acceleration_turns_s2 = 0.0f;
   last_alpha_v_ = previous_alpha_v_ = 0.0f;
   open_loop_voltage_v_ = open_loop_elec_hz_ = open_loop_angle_rad_ = 0.0f;
@@ -138,7 +143,30 @@ const char* AxisController::DriveBlocker(const G431_Snapshot& s, bool commutatio
     if (!(config_.torque_constant_nm_per_a > 0.0f)) { return "torque_constant"; }
     if (!(config_.torque_limit_nm > 0.0f)) { return "torque_limit"; }
     if (!(config_.velocity_limit_turns_s > 0.0f)) { return "velocity_limit"; }
-    if (!(config_.position_kp > 0.0f)) { return "position_kp"; }
+    if (config_.outer_loop_mode == AxisConfig::kOuterLoopCascade) {
+      if (!(config_.pll_filter_hz > 0.0f)) {
+        return "pll_filter_hz";
+      }
+      if (!(config_.velocity_kp > 0.0f)) {
+        return "velocity_kp";
+      }
+    } else if (!(config_.position_kp > 0.0f)) {
+      return "position_kp";
+    }
+  }
+  return nullptr;
+}
+
+const char* AxisController::CascadePositionBlocker() const {
+  if (config_.outer_loop_mode != AxisConfig::kOuterLoopCascade) {
+    return nullptr;
+  }
+  if (config_.cascade_position_kp <= 0.0f) {
+    return "cascade_position_kp";
+  }
+  const float move_speed = config_.trajectory_velocity_turns_s;
+  if (move_speed <= 0.0f || move_speed >= config_.velocity_limit_turns_s) {
+    return "trajectory_velocity_turns_s";
   }
   return nullptr;
 }
@@ -283,7 +311,9 @@ void AxisController::UpdateReference(float dt) {
   if (SoftTravelEnabled() && !finite_goal && requested_velocity != 0.0f) {
     // velocity 模式没有终点：把同方向的软限位当作刹车目标。
     const float edge = requested_velocity > 0.0f ? config_.soft_max_turns : config_.soft_min_turns;
-    remaining = edge - position_reference_value_ - target_.Difference(position_reference_);
+    remaining = direct_velocity_ ? edge - status_.referenced_position_turns
+                                 : edge - position_reference_value_ -
+                                       target_.Difference(position_reference_);
     if (remaining * requested_velocity <= 0.0f) { remaining = 0.0f; }
     finite_goal = true;
   }
@@ -316,14 +346,17 @@ void AxisController::UpdateReference(float dt) {
     delta = remaining;
     next_velocity = 0.0f;
   }
-  target_.Advance(delta);
+  if (!direct_velocity_) {
+    target_.Advance(delta);
+  }
   status_.reference_velocity_turns_s = next_velocity;
   status_.reference_acceleration_turns_s2 = accel > 0.0f ? (next_velocity - previous_velocity) / dt : 0.0f;
 }
 
 bool AxisController::FollowingError(float dt) {
   // 跟随误差取实测减规划；门限为零时跳过该项，following_timeout_ms 为零时整体关闭。
-  status_.following_position_error_turns = MeasuredPosition().Difference(target_);
+  status_.following_position_error_turns =
+      direct_velocity_ ? 0.0f : MeasuredPosition().Difference(target_);
   status_.following_velocity_error_turns_s =
     status_.position.velocity_turns_s - status_.reference_velocity_turns_s;
   if (config_.following_timeout_ms == 0) { return false; }
@@ -331,13 +364,25 @@ bool AxisController::FollowingError(float dt) {
     std::abs(status_.following_position_error_turns) > config_.following_position_turns;
   const bool velocity_exceeded = config_.following_velocity_turns_s > 0.0f &&
     std::abs(status_.following_velocity_error_turns_s) > config_.following_velocity_turns_s;
-  if (position_exceeded || velocity_exceeded) {
-    // 任一误差越限后开始累计时间；回到门限内则从头计时。
-    following_elapsed_ = following_elapsed_ < 0.0f ? 0.0f : following_elapsed_ + dt;
-    return following_elapsed_ >= config_.following_timeout_ms * 0.001f;
+  const float timeout = config_.following_timeout_ms * 0.001f;
+  const auto timed_out = [dt, timeout](bool exceeded, float& elapsed) {
+    if (!exceeded) {
+      elapsed = -1.0f;
+      return false;
+    }
+    elapsed = elapsed < 0.0f ? 0.0f : elapsed + dt;
+    return elapsed >= timeout;
+  };
+  if (config_.outer_loop_mode == AxisConfig::kOuterLoopCombined) {
+    return timed_out(position_exceeded || velocity_exceeded,
+                     following_position_elapsed_);
   }
-  following_elapsed_ = -1.0f;
-  return false;
+  // 串联模式换指令时只有位置跟随可能退出，速度越限须连续计时。
+  const bool position_timeout =
+      timed_out(position_exceeded, following_position_elapsed_);
+  const bool velocity_timeout =
+      timed_out(velocity_exceeded, following_velocity_elapsed_);
+  return position_timeout || velocity_timeout;
 }
 
 // 条件限位也融合进 SRAM 采样路径，避免跨区调用重复保存浮点寄存器。
@@ -373,6 +418,11 @@ const char* AxisController::CalibrationBlocker(CalibrationKind kind, const G431_
   if (kind == CalibrationKind::kNone) { return "unknown_action"; }
   const bool cogging = kind == CalibrationKind::kCogging;
   if (const char* blocker = DriveBlocker(sample, cogging, cogging)) { return blocker; }
+  if (cogging) {
+    if (const char* blocker = CascadePositionBlocker()) {
+      return blocker;
+    }
+  }
   if (SoftTravelEnabled()) { return "soft_travel"; }
   settings.voltage_v = config_.calibration_voltage_v;
   settings.max_current_a = std::min(config_.calibration_current_a, config_.current_limit_a);
@@ -482,6 +532,9 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       servo_ = startup_servo_;
       status_.state = r.kind == AxisRequestKind::kStartCurrent ? AxisState::kCurrent : AxisState::kPosition;
       servo_.SetMode(status_.state == AxisState::kCurrent ? ServoMode::kCurrent : ServoMode::kPosition);
+      // 只整定了速度环时，以零速启动，等待定速给定。
+      direct_velocity_ =
+          status_.state == AxisState::kPosition && CascadePositionBlocker();
       goal_ = target_ = MeasuredPosition();
       status_.following_position_error_turns = status_.following_velocity_error_turns_s = 0.0f;
       remote_ = r.remote;
@@ -518,6 +571,12 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       iq_command_ = r.value; break;
     case AxisRequestKind::kMove: {
       if (status_.state != AxisState::kPosition || std::abs(r.value) > 1000.0f) { return false; }
+      if (const char* reason = CascadePositionBlocker()) {
+        if (blocker) {
+          *blocker = reason;
+        }
+        return false;
+      }
       // move 相对实测位置。轴在软行程内时将目标限制在边界内。
       // 轴已越界时将向外的位移指令钳为零，目标仍可能在界外。
       float delta = r.value;
@@ -527,6 +586,12 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
                           std::max(0.0f, config_.soft_max_turns - current));
       }
       goal_ = MeasuredPosition();
+      if (direct_velocity_) {
+        // 定速期间没有位置参考。切回位移时从实测位置接轨，保留已规划的速度。
+        target_ = goal_;
+        direct_velocity_ = false;
+        following_position_elapsed_ = -1.0f;
+      }
       goal_.Advance(delta);
       // 有轨迹时由 UpdateReference 逐步逼近 goal_，否则直接跳到目标。
       tracking_move_ = true;
@@ -536,11 +601,32 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       velocity_target_ = 0.0f;
       break;
     }
-    case AxisRequestKind::kVelocity:
-      // 从当前规划位置切换为速度推进，避免命令切换引起位置目标跳变。
-      if (status_.state != AxisState::kPosition || std::abs(r.value) > config_.velocity_limit_turns_s) { return false; }
+    case AxisRequestKind::kVelocity: {
+      // 单外环仍推进位置参考。串联定速只更新进入速度 PI 的斜坡。
+      if (status_.state != AxisState::kPosition) {
+        return false;
+      }
+      const bool cascade =
+          config_.outer_loop_mode == AxisConfig::kOuterLoopCascade;
+      const float speed = std::abs(r.value);
+      if (speed > config_.velocity_limit_turns_s ||
+          (cascade && speed == config_.velocity_limit_turns_s)) {
+        if (blocker) {
+          *blocker = "velocity_limit";
+        }
+        return false;
+      }
       tracking_move_ = false;
-      velocity_target_ = r.value; break;
+      if (cascade && !direct_velocity_) {
+        // 从速度 PI 上一拍的实际给定接续斜坡，包含退出前的位置修正。
+        status_.reference_velocity_turns_s =
+            servo_.outer_velocity_target_turns_s();
+        direct_velocity_ = true;
+        following_position_elapsed_ = -1.0f;
+      }
+      velocity_target_ = r.value;
+      break;
+    }
     case AxisRequestKind::kFeedforwardTorque:
       if (status_.state != AxisState::kPosition || std::abs(r.value) > config_.torque_limit_nm) { return false; }
       feedforward_torque_nm_ = r.value; break;
@@ -928,10 +1014,11 @@ bool AxisController::StepPositionOuter(const G431_Snapshot& s, float dt) {
     }
 #endif
     if (!servo_.StepOuter(
-            {MeasuredPosition().Difference(target_),
+            {direct_velocity_ ? 0.0f : MeasuredPosition().Difference(target_),
              status_.position.velocity_turns_s,
              status_.reference_velocity_turns_s, feedforward_torque_nm_,
-             status_.reference_acceleration_turns_s2},
+             status_.reference_acceleration_turns_s2, !direct_velocity_,
+             config_.trajectory_velocity_turns_s},
             outer_elapsed_)) {
       Trip(AxisFault::kControl, s);
       return false;

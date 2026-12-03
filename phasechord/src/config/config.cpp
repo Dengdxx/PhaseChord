@@ -31,7 +31,7 @@ struct Field {
 #define PHASE_FIELD(key, member, index, low, high, kind) \
   {key, offsetof(AxisConfig, member) + index * sizeof(float), low, high, Kind::kind}
 
-// 字段顺序也是 v2 标量区的序列化顺序。演进格式时保留旧字段位置，并同步更新版本和读写逻辑。
+// 字段顺序也是标量区的序列化顺序。演进格式时保留旧字段位置，并同步更新版本和读写逻辑。
 constexpr Field kFields[] = {
   FIELD(pwm_hz, 20000, 40000, kRate),
   FIELD(deadtime_ns, 1, G431_PWM_MAX_DEADTIME_NS, kUnsigned),
@@ -97,6 +97,12 @@ constexpr Field kFields[] = {
   FIELD(friction_positive_nm, 0, 1000, kFloat),
   FIELD(friction_negative_nm, 0, 1000, kFloat),
   FIELD(friction_blend_turns_s, 1e-06f, 1000, kFloat),
+
+    // v3 扩展保留前 64 项的顺序。
+    FIELD(outer_loop_mode, 0, 1, kUnsigned),
+    FIELD(cascade_position_kp, 0, 100000, kFloat),
+    FIELD(velocity_kp, 0, 100000, kFloat),
+    FIELD(velocity_ki, 0, 100000, kFloat),
 };
 
 #undef PHASE_FIELD
@@ -158,8 +164,8 @@ bool FieldValid(const Field& field, float value) {
 }
 
 constexpr std::uint32_t kMagic = 0x4746434b;  // KCFG
-// v1 负载固定为 44 个标量后紧跟两张表（共 944 字节）；v2 在标量区尾部新增字段。
 constexpr std::size_t kV1FieldCount = 44;
+constexpr std::size_t kV2FieldCount = 64;
 // 提交双字最后写入；只有它落盘，记录才算完整（ASCII "KCOMMIT!"）。
 constexpr std::uint64_t kCommitMarker = 0x2154494d4d4f434b;  // KCOMMIT!
 constexpr std::size_t kDoublewordBytes = 8;
@@ -195,6 +201,30 @@ void WriteLittleEndian(std::uint8_t* dst, UInt value) {
   }
 }
 
+// 返回已知版本头部所声明的标量数，魔数、版本或负载长度错误时返回零。
+std::size_t HeaderFields(const std::uint8_t* record) {
+  if (ReadLittleEndian<std::uint32_t>(record) != kMagic) {
+    return 0;
+  }
+  std::size_t fields;
+  switch (ReadLittleEndian<std::uint32_t>(record + 4)) {
+    case 1:
+      fields = kV1FieldCount;
+      break;
+    case 2:
+      fields = kV2FieldCount;
+      break;
+    case kConfigVersion:
+      fields = kFieldCount;
+      break;
+    default:
+      return 0;
+  }
+  return ReadLittleEndian<std::uint32_t>(record + 8) == PayloadBytes(fields)
+             ? fields
+             : 0;
+}
+
 // 标量按 kFields 顺序写为 32 位小端，随后是 int8 编码器表和 int16 齿槽表。
 // 先转无符号再写，保证负数的补码表示与旧固件一致。
 void Encode(const AxisConfig& config, std::uint8_t* dst) {
@@ -211,10 +241,12 @@ void Encode(const AxisConfig& config, std::uint8_t* dst) {
   }
 }
 
-// v1 负载缺少 v2 的尾部字段，先清为默认值再覆盖旧字段，可避免读到垃圾。
-// 两张表在 v1/v2 中布局相同，均按补码还原有符号值。
+// 旧版本缺少标量区的尾部字段，先恢复默认值再覆盖已有字段。
+// 两张表在各版本中布局相同，均按补码还原有符号值。
 void Decode(AxisConfig& config, const std::uint8_t* src, std::size_t fields) {
-  if (fields == kV1FieldCount) { config = AxisConfig{}; }
+  if (fields != kFieldCount) {
+    config = AxisConfig{};
+  }
   for (std::size_t i = 0; i < fields; ++i) {
     SetAt(config, kFields[i], ReadLittleEndian<std::uint32_t>(src));
     src += 4;
@@ -261,20 +293,17 @@ Slot ReadSlot(const ConfigFlashIo& io, unsigned page, AxisConfig& config,
   std::uint8_t marker[kDoublewordBytes];
   if (!io.read(io.context, page, kMarkerOffset, marker, sizeof(marker)) ||
       ReadLittleEndian<std::uint64_t>(marker) != kCommitMarker ||
-      !io.read(io.context, page, 0, record, kHeaderBytes) ||
-      ReadLittleEndian<std::uint32_t>(record) != kMagic) {
+      !io.read(io.context, page, 0, record, kHeaderBytes)) {
     return {page, 0, false};
   }
-  const auto version = ReadLittleEndian<std::uint32_t>(record + 4);
-  const auto fields = version == 1 ? kV1FieldCount : kFieldCount;
+  const auto fields = HeaderFields(record);
   const auto size = PayloadBytes(fields);
-  if ((version != 1 && version != kConfigVersion) || ReadLittleEndian<std::uint32_t>(record + 8) != size ||
+  if (fields == 0 ||
       !io.read(io.context, page, kHeaderBytes, record + kHeaderBytes, size) ||
-      ReadLittleEndian<std::uint32_t>(record + kCrcOffset) != RecordCrc(record, size)) {
+      !ConfigDecodeRecord(record, kHeaderBytes + size, config)) {
     return {page, 0, false};
   }
-  Decode(config, record + kHeaderBytes, fields);
-  return {page, ReadLittleEndian<std::uint32_t>(record + 12), ConfigValid(config)};
+  return {page, ReadLittleEndian<std::uint32_t>(record + 12), true};
 }
 
 // 32 位序号按模差比较，差值在 1..0x7FFFFFFF 内才算更新，可跨 0xFFFFFFFF 回绕。
@@ -304,14 +333,19 @@ void ConfigEncodeRecord(const AxisConfig& config, std::uint8_t* record, std::uin
   WriteLittleEndian(record + kCrcOffset, RecordCrc(record, kPayloadBytes));
 }
 
-bool ConfigDecodeRecord(const std::uint8_t* record, AxisConfig& config) {
-  if (ReadLittleEndian<std::uint32_t>(record) != kMagic ||
-      ReadLittleEndian<std::uint32_t>(record + 4) != kConfigVersion ||
-      ReadLittleEndian<std::uint32_t>(record + 8) != kPayloadBytes ||
-      ReadLittleEndian<std::uint32_t>(record + kCrcOffset) != RecordCrc(record, kPayloadBytes)) {
+bool ConfigDecodeRecord(const std::uint8_t* record, std::size_t size,
+                        AxisConfig& config) {
+  if (size < kHeaderBytes) {
     return false;
   }
-  Decode(config, record + kHeaderBytes, kFieldCount);
+  const auto fields = HeaderFields(record);
+  const auto payload = PayloadBytes(fields);
+  if (fields == 0 || size != kHeaderBytes + payload ||
+      ReadLittleEndian<std::uint32_t>(record + kCrcOffset) !=
+          RecordCrc(record, payload)) {
+    return false;
+  }
+  Decode(config, record + kHeaderBytes, fields);
   return ConfigValid(config);
 }
 

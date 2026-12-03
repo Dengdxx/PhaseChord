@@ -1,5 +1,5 @@
 /** @file servo_test.cpp
- *  @brief 伺服单元测试：覆盖 dq 变换、电流 PI 限幅与回算、电压前馈、位置环限幅和非法输入。
+ *  @brief 验证 dq 变换、电流 PI、前馈、位置 PID、串联外环及输入校验。
  */
 
 #include "motor/servo.hpp"
@@ -18,6 +18,7 @@ using phasechord::Servo;
 using phasechord::ServoConfig;
 using phasechord::ServoCurrentInput;
 using phasechord::ServoMode;
+using phasechord::ServoPositionInput;
 
 void Check(bool condition, const char* description) {
   if (!condition) {
@@ -335,6 +336,188 @@ void TestPositionFeedforwardAndDirectionalLimits() {
   Near(servo.StepCurrent(input).iq_target_a, -0.5f, "restored limit reveals no outer windup");
 }
 
+void TestCascadePositionAndVelocity() {
+  ServoConfig config{};
+  config.max_current_a = 4.0f;
+  config.max_torque_nm = 1.0f;
+  config.torque_constant_nm_per_a = 0.5f;
+  config.use_cascade = true;
+  config.cascade_position_kp = 4.0f;
+  config.velocity_kp = 0.1f;
+  config.velocity_ki = 10.0f;
+  Servo servo(config);
+  servo.SetMode(ServoMode::kPosition);
+  auto current = CurrentInput(24.0f);
+  ServoPositionInput outer{-0.5f, 0.25f, 0.5f, 0.05f, 0.0f, true, 1.0f};
+  Check(servo.StepOuter(outer), "accept cascade position reference");
+  Near(servo.StepCurrent(current).iq_target_a, 0.265f,
+       "position plus planner velocity feeds bounded velocity PI");
+  Near(servo.outer_velocity_target_turns_s(), 1.0f,
+       "outer target reports velocity after position correction and limiting");
+
+  servo.Reset();
+  Near(servo.outer_velocity_target_turns_s(), 0.0f,
+       "reset clears the effective velocity target");
+  outer.position_error_turns = std::numeric_limits<float>::quiet_NaN();
+  outer.track_position = false;
+  outer.velocity_limit_turns_s = 0.0f;
+  Check(servo.StepOuter(outer),
+        "accept direct velocity without position input");
+  Near(servo.StepCurrent(current).iq_target_a, 0.155f,
+       "direct velocity bypasses position correction and keeps feedforward");
+  Near(servo.outer_velocity_target_turns_s(), 0.5f,
+       "direct velocity exposes the planner reference to the velocity PI");
+
+  outer.measured_velocity_turns_s = outer.desired_velocity_turns_s =
+      outer.feedforward_torque_nm = 0.0f;
+  Check(servo.StepOuter(outer), "accept a zero velocity command");
+  Near(servo.StepCurrent(current).iq_target_a, 0.005f,
+       "zero velocity preserves the previously accumulated PI term");
+  servo.SetMode(ServoMode::kCurrent);
+  servo.SetMode(ServoMode::kPosition);
+  Check(servo.StepOuter(outer), "restart the cascade after changing mode");
+  Near(servo.StepCurrent(current).iq_target_a, 0.0f,
+       "mode change clears the velocity integral");
+
+  outer.track_position = true;
+  outer.position_error_turns = -0.5f;
+  Check(!servo.StepOuter(outer), "position cascade requires a velocity limit");
+  Near(servo.StepCurrent(current).iq_target_a, 0.0f,
+       "invalid position cascade clears the held current target");
+  Near(servo.outer_velocity_target_turns_s(), 0.0f,
+       "invalid outer input clears the previous velocity target");
+}
+
+void TestCascadeAntiWindup() {
+  ServoConfig config{};
+  config.max_current_a = 8.0f;
+  config.max_torque_nm = 2.0f;
+  config.torque_constant_nm_per_a = 0.5f;
+  config.use_cascade = true;
+  config.velocity_kp = 0.4f;
+  config.velocity_ki = 1000.0f;
+  Servo servo(config);
+  servo.SetMode(ServoMode::kPosition);
+  servo.SetCurrentLimits(-3.0f, 1.0f);
+  auto current = CurrentInput(24.0f);
+  current.cogging_iq_a = 0.75f;
+  servo.StepCurrent(current);
+  ServoPositionInput outer{0.0f, 0.0f, 1.0f, 0.0f, 0.0f, false};
+  for (int i = 0; i < 10; ++i) {
+    Check(servo.StepOuter(outer), "update the current-limited velocity PI");
+    const auto output = servo.StepCurrent(current);
+    Near(output.iq_target_a, 1.0f,
+         "cogging shares the directional current limit");
+    Check(output.current_limited,
+          "preserve shared current clipping indication");
+  }
+
+  current.cogging_iq_a = 0.0f;
+  servo.StepCurrent(current);
+  outer.desired_velocity_turns_s = 0.0f;
+  Check(servo.StepOuter(outer), "release the saturated velocity command");
+  Near(servo.StepCurrent(current).iq_target_a, 0.0f,
+       "velocity integral stays frozen with no remaining current headroom");
+  outer.desired_velocity_turns_s = -0.5f;
+  Check(servo.StepOuter(outer), "reverse the velocity command");
+  Near(servo.StepCurrent(current).iq_target_a, -1.4f,
+       "current request follows the reversed velocity without windup");
+
+  servo.Reset();
+  servo.SetCurrentLimits(-8.0f, 8.0f);
+  outer.desired_velocity_turns_s = 10.0f;
+  Check(servo.StepOuter(outer), "update the torque-limited velocity PI");
+  Near(servo.StepCurrent(current).iq_target_a, 4.0f,
+       "velocity PI output obeys the separate torque limit");
+  outer.desired_velocity_turns_s = 0.0f;
+  Check(servo.StepOuter(outer), "release the torque-limited velocity command");
+  Near(servo.StepCurrent(current).iq_target_a, 0.0f,
+       "torque clipping freezes the velocity integral");
+}
+
+ServoConfig CascadeVoltageLimitConfig() {
+  ServoConfig config{};
+  config.max_current_a = 8.0f;
+  config.max_torque_nm = 2.0f;
+  config.torque_constant_nm_per_a = 0.5f;
+  config.use_cascade = true;
+  config.velocity_kp = 0.1f;
+  config.velocity_ki = 10.0f;
+  config.q_gains.kp_v_per_a = 20.0f;
+  return config;
+}
+
+void TestCascadeVoltageAntiWindup() {
+  for (const float direction : {1.0f, -1.0f}) {
+    Servo servo(CascadeVoltageLimitConfig());
+    servo.SetMode(ServoMode::kPosition);
+    auto current = CurrentInput(1.0f);
+    ServoPositionInput outer{0.0f, 0.0f, direction, 0.0f, 0.0f, false};
+    Check(servo.StepOuter(outer), "request torque before Q voltage clips");
+    const auto first = servo.StepCurrent(current);
+    Check(first.voltage_limited && !first.current_limited,
+          "the Q voltage limit binds before the Iq limit");
+    Near(first.iq_target_a, direction * 0.22f, "initial Iq request");
+
+    for (int i = 0; i < 10; ++i) {
+      Check(servo.StepOuter(outer), "run the voltage-limited outer loop");
+      const auto output = servo.StepCurrent(current);
+      Check(output.voltage_limited && !output.current_limited,
+            "current limit stays inactive while Q voltage clips");
+      Near(output.iq_target_a, first.iq_target_a,
+           "Q clipping blocks integration deeper into saturation");
+    }
+    outer.desired_velocity_turns_s = -direction * 0.5f;
+    Check(servo.StepOuter(outer), "reverse while Q voltage is limited");
+    Near(servo.StepCurrent(current).iq_target_a, -direction * 0.09f,
+         "reversal can unwind the saturated velocity integral");
+
+    servo.Reset();
+    Check(servo.StepOuter(outer), "update after resetting old Q limit");
+    Near(servo.StepCurrent(current).iq_target_a, -direction * 0.11f,
+         "reset clears voltage saturation history");
+
+    current.bus_voltage_v = 24.0f;
+    Check(!servo.StepCurrent(current).voltage_limited,
+          "the restored bus voltage releases the Q limit");
+    Check(servo.StepOuter(outer), "update after voltage headroom returns");
+    Near(servo.StepCurrent(current).iq_target_a, -direction * 0.12f,
+         "velocity integration resumes once Q stops clipping");
+  }
+}
+
+void TestCascadeIgnoresUnrelatedVoltageLimit() {
+  auto config = CascadeVoltageLimitConfig();
+  config.d_gains.kp_v_per_a = 2.0f;
+  config.q_gains = {};
+  Servo d_limited(config);
+  d_limited.SetMode(ServoMode::kPosition);
+  auto current = CurrentInput(1.0f);
+  current.phase_a_a = 0.5f;
+  current.phase_b_a = -0.25f;
+  ServoPositionInput outer{0.0f, 0.0f, 1.0f, 0.0f, 0.0f, false};
+  Check(d_limited.StepOuter(outer), "request Iq with D-only limiting");
+  const auto first_d = d_limited.StepCurrent(current);
+  Check(first_d.voltage_limited && first_d.vq_v == 0.0f,
+        "voltage clipping affects only the D request");
+  Check(d_limited.StepOuter(outer), "update under D-only clipping");
+  Near(d_limited.StepCurrent(current).iq_target_a, 0.24f,
+       "D-only clipping does not freeze the velocity integral");
+
+  config.enable_back_emf_feedforward = true;
+  config.back_emf_v_per_rad_s = 1.0f;
+  Servo following_iq(config);
+  following_iq.SetMode(ServoMode::kPosition);
+  current = CurrentInput(1.0f);
+  current.electrical_velocity_rad_s = 1.0f;
+  const auto first_q = following_iq.StepCurrent(current);
+  Check(first_q.voltage_limited && first_q.iq_a == first_q.iq_target_a,
+        "Q feedforward clips with no Iq tracking error");
+  Check(following_iq.StepOuter(outer), "new torque command after Q limiting");
+  Near(following_iq.StepCurrent(current).iq_target_a, 0.22f,
+       "Q clipping with the Iq target met does not freeze integration");
+}
+
 void TestInvalidInputs() {
   // 非法输入返回无效输出并清空积分，恢复后从零重新积分。
   ServoConfig config{};
@@ -440,5 +623,9 @@ int main() {
   TestPositionAndModeReset();
   TestPositionLimits();
   TestPositionFeedforwardAndDirectionalLimits();
+  TestCascadePositionAndVelocity();
+  TestCascadeAntiWindup();
+  TestCascadeVoltageAntiWindup();
+  TestCascadeIgnoresUnrelatedVoltageLimit();
   TestInvalidInputs();
 }

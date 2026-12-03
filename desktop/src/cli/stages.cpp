@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numeric>
+#include <optional>
 
 #include "communication/can_protocol.h"
 #include "experiment.hpp"
@@ -84,6 +85,7 @@ const QStringList servoKeys =
 const QStringList positionKeys =
     QString(
         "position_kp position_ki position_kd position_integral_limit_nm "
+        "outer_loop_mode cascade_position_kp velocity_kp velocity_ki "
         "torque_limit_nm "
         "trajectory_velocity_turns_s trajectory_accel_turns_s2 inertia_kg_m2 "
         "friction_positive_nm "
@@ -481,8 +483,36 @@ void p3(Experiment& b) {
 }
 // 在已启动的位置模式下给定机械速度（圈/s）并采集状态，hold 为采样窗口（秒）。
 Rows motion(Experiment& b, QString label, double speed, double hold) {
+  if (b.parameters["outer_loop_mode"].toInt() == 1) {
+    speed = static_cast<float>(speed);
+  }
   b.call("velocity " + decimal(speed));
   return b.capture(label, hold, .05);
+}
+
+// 用本轮的固件参数读回检查串联目标，拒绝应发生在 start 之前。
+void checkCascadeTarget(const Experiment& b, bool position,
+                        std::optional<float> speed = std::nullopt) {
+  if (b.parameters["outer_loop_mode"].toInt() != 1) return;
+  const auto hard =
+      static_cast<float>(value(b.parameters, "velocity_limit_turns_s"));
+  if (position) {
+    if (!(value(b.parameters, "cascade_position_kp") > 0.0)) {
+      fail("cascade_position_kp must be positive for position control");
+    }
+    const auto move =
+        static_cast<float>(value(b.parameters, "trajectory_velocity_turns_s"));
+    if (!(move > 0.0f && move < hard)) {
+      fail(
+          "trajectory_velocity_turns_s must be positive and below "
+          "velocity_limit_turns_s");
+    }
+  }
+  if (speed && !(std::abs(*speed) < hard)) {
+    fail(
+        "speed_turns_s must be strictly below velocity_limit_turns_s in "
+        "magnitude");
+  }
 }
 // P4：位置保持、正反定位/低速、模式切换与可选的力矩前馈。
 // 位置和速度误差取尾段；行程用 position_whole + position_turn
@@ -570,6 +600,7 @@ void p4(Experiment& b) {
   }
   double torque = b.setting("torque_ff_nm", 0, -infinity), thold = 0, bound = 0;
   b.recordParameters(servoKeys + positionKeys);
+  checkCascadeTarget(b, true, static_cast<float>(speed));
   if (torque) {
     // 力矩前馈上限取配置力矩限值与 Kt×电流限值中的较小值，超限直接拒绝。
     double limit = std::min(b.config("torque_limit_nm"),
@@ -697,6 +728,8 @@ void p5(Experiment& b) {
     speed = b.setting("comparison_speed_turns_s", required, .000001, b.config("velocity_limit_turns_s"));
     hold = b.setting("comparison_s", 8, 1, 60);
     stop = b.setting("stop_timeout_s", required, .1, 30);
+    b.recordParameters({"outer_loop_mode", "velocity_limit_turns_s"});
+    checkCascadeTarget(b, false, static_cast<float>(speed));
   }
   QMap<QString, double> timeouts;
   for (auto v : sequence) {
@@ -942,6 +975,7 @@ void runTrial(Experiment& b) {
     const double hold = b.setting("comparison_s", 2, 1, 60);
     const double stop = b.setting("stop_timeout_s", required, .1, 30);
     b.recordParameters(servoKeys + positionKeys);
+    checkCascadeTarget(b, false, static_cast<float>(speed));
     const double before = b.config(key);
     const double scale = key == "deadtime_comp_v"
                              ? before
@@ -974,6 +1008,7 @@ void runTrial(Experiment& b) {
     const double thold = b.setting("torque_ff_hold_s", .2, .1, .5);
     const double bound =
         b.setting("torque_ff_max_travel_turns", required, .000001);
+    checkCascadeTarget(b, true);
     b.start("position");
     const auto verified = torqueFeedforward(b, torque, thold, bound, hold);
     b.check("torque_ff_motion_bounds", verified["applied_bounds"].toBool());
@@ -987,6 +1022,7 @@ void runTrial(Experiment& b) {
     const double hold = b.setting("hold_s", 2, .5, 20);
     const double stop = b.setting("stop_timeout_s", required, .1, 30);
     const double maximum = b.setting("max_switch_iq_a", required, .000001);
+    checkCascadeTarget(b, true);
     b.start("position");
     b.capture("mode_switch_position", hold, .05);
     b.stop(stop);
@@ -1004,6 +1040,7 @@ void runTrial(Experiment& b) {
     }
     const double error =
         b.setting("max_velocity_error_turns_s", required, .000001);
+    checkCascadeTarget(b, false, static_cast<float>(speed));
     b.start("position");
     velocityMove(b, std::abs(speed), speed > 0 ? 1 : -1, hold, error);
     const double stopDeadline = b.seconds() + stop;
@@ -1052,6 +1089,7 @@ void runTrial(Experiment& b) {
     if (std::floor(d) != d) {
       fail("move_trace_decimation must be integral");
     }
+    checkCascadeTarget(b, true);
     b.start("position");
     positionMove(b, std::abs(distance), distance > 0 ? 1 : -1, hold, error, d);
     b.stop(stop);
@@ -1063,6 +1101,7 @@ void runTrial(Experiment& b) {
     const double error =
         b.setting("max_position_error_turns", required, .000001);
     const double stop = b.setting("stop_timeout_s", required, .1, 30);
+    checkCascadeTarget(b, true);
     b.start("position");
     positionHold(b, hold, error);
     b.stop(stop);

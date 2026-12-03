@@ -1,5 +1,5 @@
 /** @file guide_saved_configuration.hpp
- *  @brief 保存复验的完整 v2 快照形状与逐项差异，不产生硬件阈值。
+ *  @brief 检查保存复验的配置快照形状并计算逐项差异。
  */
 #pragma once
 
@@ -7,7 +7,7 @@
 #include <QStringList>
 
 namespace guide {
-/** 要求实际 v2 解码快照：64 个有限标量、两张各 256 点表及板卡 UID。 */
+/** 检查 v2 或 v3 解码快照的标量字段、两张各 256 点表和板卡 UID。 */
 bool completeConfigurationSnapshot(const QJsonObject& snapshot);
 /** 将已检查完整性的三个标量组展平，供本连接 get 读回交叉核对。 */
 QJsonObject configurationParameters(const QJsonObject& snapshot);

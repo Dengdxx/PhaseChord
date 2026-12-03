@@ -11,8 +11,9 @@
 
 namespace bench {
 namespace {
-// 此表须与固件的 v2 编码顺序逐项对应，见 docs/config-format.md 的“标量顺序与单位”。
-// kind：'I' 为 uint32，'i' 为 int32，'f' 为 float32；group/key 同时是备份 JSON 的路径。
+// 此表须与固件的编码顺序逐项对应，旧版本只读取前缀。见 docs/config-format.md。
+// kind：'I' 为 uint32，'i' 为 int32，'f' 为 float32；group/key 同时是备份 JSON
+// 的路径。
 struct Field {
   const char* group;
   const char* key;
@@ -83,11 +84,28 @@ constexpr Field fields[] = {
     {"assembly", "friction_positive_nm", 'f'},
     {"assembly", "friction_negative_nm", 'f'},
     {"assembly", "friction_blend_turns_s", 'f'},
+    {"assembly", "outer_loop_mode", 'I'},
+    {"assembly", "cascade_position_kp", 'f'},
+    {"assembly", "velocity_kp", 'f'},
+    {"assembly", "velocity_ki", 'f'},
 };
-// UART 传输 v2 记录头及负载，不含 Flash 页填充和提交双字；负载为 64 个标量及两张表。
+constexpr int kV2FieldCount = 64;
+// 传输记录由头部、标量和两张表组成，不含 Flash 页填充及提交双字。
 constexpr int tableSize = 256, headerSize = 20;
-constexpr int recordSize = headerSize + 4 * std::size(fields) + 3 * tableSize;
-// v2 记录先存 int8 编码器校正表，再存 int16 齿槽补偿表，顺序不可调换。
+int fieldCount(quint32 version) {
+  switch (version) {
+    case 2:
+      return kV2FieldCount;
+    case 3:
+      return std::size(fields);
+    default:
+      fail("Unsupported configuration version");
+  }
+}
+int recordSize(quint32 version) {
+  return headerSize + 4 * fieldCount(version) + 3 * tableSize;
+}
+// 先存 int8 编码器校正表，再存 int16 齿槽补偿表。
 const QStringList tables{"encoder_correction", "cogging"};
 // UID 是 info 报告的 96 位板卡编号，编码为 24 位小写十六进制；整包恢复须匹配本板。
 void checkUid(const QString& uid) {
@@ -127,9 +145,8 @@ qint64 integer(QJsonValue v, const QString& name, qint64 min, qint64 max) {
 // 固定宽度编码只检查字段类型和可表示范围；参数及其组合约束由固件检查。
 QByteArray encode(const Row& snap) {
   checkUid(snap["board_uid"].toString());
-  if (snap["config_version"] != 2) {
-    fail("Unsupported configuration version");
-  }
+  const auto version = quint32(snap["config_version"].toInt());
+  const int count = fieldCount(version);
   const Row params = snap["parameters"].toObject(), arrays = snap["tables"].toObject();
   QMap<QString, int> counts;
   QByteArray bytes;
@@ -137,8 +154,10 @@ QByteArray encode(const Row& snap) {
   configure(s);
   // UART 记录头里的 Flash 序号固定为 0；cfg begin 使用单独返回的 RAM revision。
   s.writeRawData("KCFG", 4);
-  s << quint32(2) << quint32(recordSize - headerSize) << quint32(0) << quint32(0);
-  for (const auto& field : fields) {
+  s << version << quint32(recordSize(version) - headerSize) << quint32(0)
+    << quint32(0);
+  for (int i = 0; i < count; ++i) {
+    const auto& field = fields[i];
     ++counts[field.group];
     const auto v = params[field.group].toObject().value(field.key);
     if (field.kind == 'I') {
@@ -177,17 +196,24 @@ QByteArray encode(const Row& snap) {
 // 校验长度、魔数、版本、负载长度和 CRC 后还原快照；motor/assembly 只是调用方附加的备注，不来自记录。
 Row decode(const QByteArray& bytes, const QString& uid, QJsonValue motor = {}, QJsonValue assembly = {}) {
   checkUid(uid);
-  if (bytes.size() != recordSize || !bytes.startsWith("KCFG") ||
-      qFromLittleEndian<quint32>(bytes.data() + 4) != 2 ||
-      qFromLittleEndian<quint32>(bytes.data() + 8) != recordSize - headerSize ||
+  if (bytes.size() < headerSize || !bytes.startsWith("KCFG")) {
+    fail("Invalid configuration record header");
+  }
+  const auto version = qFromLittleEndian<quint32>(bytes.data() + 4);
+  const int count = fieldCount(version);
+  const int size = recordSize(version);
+  if (bytes.size() != size ||
+      qFromLittleEndian<quint32>(bytes.data() + 8) !=
+          quint32(size - headerSize) ||
       qFromLittleEndian<quint32>(bytes.data() + 16) != crc(bytes)) {
-    fail("Invalid v2 configuration record length, header or CRC");
+    fail("Invalid configuration record length or CRC");
   }
   QDataStream s(bytes);
   configure(s);
   s.skipRawData(headerSize);
   QMap<QString, Row> groups;
-  for (const auto& field : fields) {
+  for (int i = 0; i < count; ++i) {
+    const auto& field = fields[i];
     double n;
     if (field.kind == 'I') {
       quint32 v;
@@ -227,13 +253,33 @@ Row decode(const QByteArray& bytes, const QString& uid, QJsonValue motor = {}, Q
     }
     t[name] = a;
   }
-  return {{"config_version", 2},  {"board_uid", uid}, {"motor", motor},
-          {"assembly", assembly}, {"parameters", p},  {"tables", t}};
+  return {
+      {"config_version", int(version)}, {"board_uid", uid}, {"motor", motor},
+      {"assembly", assembly},           {"parameters", p},  {"tables", t}};
 }
 Row loadSnapshot(const QString& file) {
   // 统一到固件的 float32 精度再比较；整型字段不接受小数，设备约束由固件在 apply 时校验。
   const auto s = loadJson(file);
   return decode(encode(s), s["board_uid"].toString(), s["motor"], s["assembly"]);
+}
+// 旧备份按固件的迁移规则补充串联参数，旧增益保持原值。
+Row restoreSnapshot(Row snapshot, int targetVersion) {
+  if (snapshot["config_version"] == targetVersion) {
+    return snapshot;
+  }
+  if (snapshot["config_version"] != 2 || targetVersion != 3) {
+    fail("A v3 backup requires firmware that supports v3 configuration");
+  }
+  auto parameters = snapshot["parameters"].toObject();
+  auto assembly = parameters["assembly"].toObject();
+  assembly["outer_loop_mode"] = 1;
+  assembly["cascade_position_kp"] = 0;
+  assembly["velocity_kp"] = 0;
+  assembly["velocity_ki"] = 0;
+  parameters["assembly"] = assembly;
+  snapshot["parameters"] = parameters;
+  snapshot["config_version"] = targetVersion;
+  return snapshot;
 }
 // 生成差异预览：标量记为 [旧值, 新值]，表项只列变化的节点，metadata 含 UID 和电机/装配备注。
 Row diff(const Row& a, const Row& b) {
@@ -243,14 +289,18 @@ Row diff(const Row& a, const Row& b) {
       metadata[k] = QJsonArray{a[k], b[k]};
     }
   }
-  for (const auto& g : a["parameters"].toObject().keys()) {
-    Row changes;
-    for (const auto& k : a["parameters"][g].toObject().keys()) {
-      if (a["parameters"][g][k] != b["parameters"][g][k]) {
-        changes[k] = QJsonArray{a["parameters"][g][k], b["parameters"][g][k]};
-      }
+  QMap<QString, Row> parameterChanges;
+  for (const auto& field : fields) {
+    auto& changes = parameterChanges[field.group];
+    const auto left = a["parameters"][field.group][field.key];
+    const auto right = b["parameters"][field.group][field.key];
+    if (left != right) {
+      changes[field.key] = QJsonArray{left, right};
     }
-    p[g] = changes;
+  }
+  for (auto it = parameterChanges.constBegin();
+       it != parameterChanges.constEnd(); ++it) {
+    p[it.key()] = it.value();
   }
   for (const auto& name : tables) {
     QJsonArray changes;
@@ -282,20 +332,25 @@ struct Record {
 // 再按偏移逐块读取，并校验每块的偏移、长度和十六进制格式；CRC 统一留给 decode()。
 Record readRecord(Console& port, QString cmd = "snapshot") {
   const auto meta = call(port, "cfg " + cmd);
-  if (meta["version"] != 2 || meta["size"] != recordSize) {
-    fail("Unsupported configuration record");
+  const auto version = quint32(meta["version"].toInt());
+  const int size = recordSize(version);
+  if (meta["size"] != size) {
+    fail("Invalid configuration record size");
   }
   Record r{
       {}, integer(meta["revision"], "revision", 0, UINT32_MAX), int(integer(meta["chunk"], "chunk", 1, 48))};
   static const QRegularExpression hex("^[0-9a-f]+$");
-  for (int i = 0; i < recordSize; i += r.chunk) {
+  for (int i = 0; i < size; i += r.chunk) {
     const auto data = call(port, "cfg read " + QString::number(i));
     const auto part = data["data"].toString();
-    if (data["offset"] != i || part.size() != 2 * std::min(r.chunk, recordSize - i) ||
+    if (data["offset"] != i || part.size() != 2 * std::min(r.chunk, size - i) ||
         !hex.match(part).hasMatch()) {
       fail("Invalid configuration chunk at " + QString::number(i));
     }
     r.bytes += QByteArray::fromHex(part.toLatin1());
+  }
+  if (qFromLittleEndian<quint32>(r.bytes.data() + 4) != version) {
+    fail("Configuration record version differs from snapshot metadata");
   }
   return r;
 }
@@ -336,7 +391,7 @@ void apply(Console& port, const Record& active, const QByteArray& bytes) {
 }  // namespace
 Row simulatedRamParameters(bool calibrated) {
   Row result;
-  for (const auto& field : fields) result[field.key] = 0;
+  for (int i = 0; i < kV2FieldCount; ++i) result[fields[i].key] = 0;
   const double gain = 3.3 / (4096 * .005 * 20);
   const Row values{{"pwm_hz", 20000},
                    {"deadtime_ns", 200},
@@ -436,6 +491,10 @@ int runConfig(const Arguments& args, Console& port) {
     writeJson(args.positional.first(), current, true);
     printJson({{"backup", args.positional.first()}, {"board_uid", uid}});
     return 0;
+  }
+  if (args.action == "restore") {
+    replacement =
+        restoreSnapshot(replacement, current["config_version"].toInt());
   }
   if (swap) {
     auto params = replacement["parameters"].toObject(), motor = params["motor"].toObject();

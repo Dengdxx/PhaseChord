@@ -94,6 +94,7 @@ QString ModeActionName(SpinMode mode) {
 }
 
 QString FormatTargetCommand(const SpinTarget& target, int stepSign,
+                            bool cascade,
                             std::optional<double> explicitMove = std::nullopt) {
   if (target.mode == SpinMode::OpenLoop) {
     const double maxV = ComputeOpenLoopMaxVoltage(target.parameters);
@@ -111,8 +112,9 @@ QString FormatTargetCommand(const SpinTarget& target, int stepSign,
     const double vLim = std::max(
         0.0, ParamOr(target.parameters, u"velocity_limit_turns_s"_s, 0.5));
     const int dir = stepSign * (target.velDir >= 0 ? 1 : -1);
-    const double v =
-        std::clamp(dir * std::abs(target.velSpeedRps), -vLim, vLim);
+    const double requested = dir * std::abs(target.velSpeedRps);
+    const double v = cascade ? static_cast<float>(requested)
+                             : std::clamp(requested, -vLim, vLim);
     return u"velocity %1"_s.arg(bench::decimal(v));
   }
   const double delta = explicitMove ? *explicitMove
@@ -162,8 +164,10 @@ SpinTelemetry TelemetryFromStatus(const bench::Row& status,
   } else if (target.mode == SpinMode::Outer && !motion.isEmpty() &&
              t.encoderValid) {
     t.speedRefRps = motion.value(u"reference_velocity_turns_s"_s).toDouble();
-    if (motion.value(u"reference_valid"_s).toInt() != 0 ||
-        motion.value(u"reference_valid"_s).toBool()) {
+    const bool directVelocity = target.outerCmd == SpinOuterCmd::Velocity &&
+                                status.value(u"outer_loop_mode"_s).toInt() == 1;
+    if (!directVelocity && (motion.value(u"reference_valid"_s).toInt() != 0 ||
+                            motion.value(u"reference_valid"_s).toBool())) {
       t.posRefTurns =
           t.posTurns - motion.value(u"position_error_turns"_s).toDouble();
       t.posGoalTurns = t.posRefTurns;
@@ -200,6 +204,30 @@ bool ConfirmStopped(bench::Console& console, int deadlineMs,
 
 }  // namespace
 
+QString cascadeMotionBlocker(SpinOuterCmd command, double targetVelocity,
+                             const QJsonObject& knownParameters) {
+  const auto hard = knownParameters.value(u"velocity_limit_turns_s"_s);
+  if (command == SpinOuterCmd::Velocity) {
+    if (hard.isDouble() && !(std::abs(static_cast<float>(targetVelocity)) <
+                             static_cast<float>(hard.toDouble()))) {
+      return u"velocity_target"_s;
+    }
+    return {};
+  }
+  const auto gain = knownParameters.value(u"cascade_position_kp"_s);
+  if (gain.isDouble() && gain.toDouble() <= 0.0)
+    return u"cascade_position_kp"_s;
+  const auto cap = knownParameters.value(u"trajectory_velocity_turns_s"_s);
+  if (cap.isDouble()) {
+    const auto speed = static_cast<float>(cap.toDouble());
+    if (!(speed > 0.0f) ||
+        (hard.isDouble() && !(speed < static_cast<float>(hard.toDouble())))) {
+      return u"trajectory_velocity_turns_s"_s;
+    }
+  }
+  return {};
+}
+
 const QStringList& spinManagedParameterKeys() {
   static const QStringList keys{
       u"bus_voltage_v"_s,
@@ -217,6 +245,10 @@ const QStringList& spinManagedParameterKeys() {
       u"position_kp"_s,
       u"position_ki"_s,
       u"position_kd"_s,
+      u"outer_loop_mode"_s,
+      u"cascade_position_kp"_s,
+      u"velocity_kp"_s,
+      u"velocity_ki"_s,
       u"trajectory_velocity_turns_s"_s,
       u"trajectory_accel_turns_s2"_s,
       u"position_integral_limit_nm"_s,
@@ -384,18 +416,26 @@ struct SpinController::Impl {
         tel.speedRefRps = targetRps;
       } else {
         tel.axisState = u"position"_s;
-        const double kp = ParamOr(p, u"position_kp"_s, 1.0);
-        const double ki = ParamOr(p, u"position_ki"_s, 0.0);
+        const bool cascade = p.value(u"outer_loop_mode"_s).toInt() == 1;
+        const double kp =
+            ParamOr(p, cascade ? u"velocity_kp"_s : u"position_kp"_s, 1.0);
+        const double ki =
+            ParamOr(p, cascade ? u"velocity_ki"_s : u"position_ki"_s, 0.0);
         const double kd = ParamOr(p, u"position_kd"_s, 0.05);
         const double trajV = ParamOr(p, u"trajectory_velocity_turns_s"_s, 0.0);
         const double trajA = ParamOr(p, u"trajectory_accel_turns_s2"_s, 0.0);
-        const double iMax =
-            std::max(0.0, ParamOr(p, u"position_integral_limit_nm"_s, 0.2));
         const double tMax =
             std::max(0.05, ParamOr(p, u"torque_limit_nm"_s, 0.6));
-        const double vMax =
-            std::max(0.2, ParamOr(p, u"velocity_limit_turns_s"_s, 20.0));
+        const double iMax =
+            cascade ? tMax
+                    : std::max(0.0, ParamOr(p, u"position_integral_limit_nm"_s,
+                                            0.2));
+        const double hard = ParamOr(p, u"velocity_limit_turns_s"_s, 20.0);
+        const double vMax = cascade ? hard : std::max(0.2, hard);
         const bool velMode = tgt.outerCmd == SpinOuterCmd::Velocity;
+        const bool directVelocity = cascade && velMode;
+        const double positionGain = ParamOr(p, u"cascade_position_kp"_s, 0.0);
+        const double positionSpeedLimit = cascade ? trajV : vMax;
         const double reqVel =
             velMode ? std::clamp(periodToggle * (tgt.velDir >= 0 ? 1 : -1) *
                                      std::abs(tgt.velSpeedRps),
@@ -414,10 +454,11 @@ struct SpinController::Impl {
               const double nextV =
                   prevV + std::clamp(reqVel - prevV, -maxDv, maxDv);
               simRefVelRps = nextV;
-              simRefPosTurns += 0.5 * (prevV + nextV) * subDt;
+              if (!directVelocity)
+                simRefPosTurns += 0.5 * (prevV + nextV) * subDt;
             } else {
               simRefVelRps = reqVel;
-              simRefPosTurns += reqVel * subDt;
+              if (!directVelocity) simRefPosTurns += reqVel * subDt;
             }
             simPosGoalTurns = simRefPosTurns;
           } else {
@@ -451,10 +492,16 @@ struct SpinController::Impl {
             }
           }
           const double posErr = simPosTurns - simRefPosTurns;
-          const double velErr = simSpeedRps - simRefVelRps;
-          const double pdNm = kp * posErr + kd * velErr;
-          const double nextInt =
-              std::clamp(simIntegralNm + posErr * ki * subDt, -iMax, iMax);
+          const double velocityTarget =
+              cascade && !velMode
+                  ? std::clamp(simRefVelRps - positionGain * posErr,
+                               -positionSpeedLimit, positionSpeedLimit)
+                  : simRefVelRps;
+          const double velErr = simSpeedRps - velocityTarget;
+          const double pdNm = cascade ? kp * velErr : kp * posErr + kd * velErr;
+          const double integralError = cascade ? velErr : posErr;
+          const double nextInt = std::clamp(
+              simIntegralNm + integralError * ki * subDt, -iMax, iMax);
           const double minT = std::max(-tMax, -curLimit * kt);
           const double maxT = std::min(tMax, curLimit * kt);
           const double prevT = -(pdNm + simIntegralNm);
@@ -480,8 +527,10 @@ struct SpinController::Impl {
         tel.torqueNm = std::abs(lastTorque);
         tel.currentLimited = saturated;
         tel.speedRefRps = simRefVelRps;
-        tel.posRefTurns = simRefPosTurns;
-        tel.posGoalTurns = simPosGoalTurns;
+        if (!directVelocity) {
+          tel.posRefTurns = simRefPosTurns;
+          tel.posGoalTurns = simPosGoalTurns;
+        }
         simVq = simSpeedRps * 0.095 + simIq * 0.42;
       }
 
@@ -628,6 +677,28 @@ struct SpinController::Impl {
         bench::fail(u"未就绪：%1"_s.arg(
             ReasonMessage(readyReply.value(u"reason"_s).toString())));
       }
+      const bool cascade = initialTarget.mode == SpinMode::Outer &&
+                           initial.value(u"outer_loop_mode"_s).toInt() == 1;
+      if (cascade) {
+        const auto read = [&](const QString& key) {
+          return bench::value(
+              console->exchange(u"get "_s + key, kIdleCommandTimeoutMs),
+              u"value"_s);
+        };
+        QJsonObject parameters;
+        parameters.insert(u"velocity_limit_turns_s"_s,
+                          read(u"velocity_limit_turns_s"_s));
+        if (initialTarget.outerCmd == SpinOuterCmd::Position) {
+          parameters.insert(u"cascade_position_kp"_s,
+                            read(u"cascade_position_kp"_s));
+          parameters.insert(u"trajectory_velocity_turns_s"_s,
+                            read(u"trajectory_velocity_turns_s"_s));
+        }
+        const auto reason = cascadeMotionBlocker(
+            initialTarget.outerCmd, initialTarget.velSpeedRps, parameters);
+        if (!reason.isEmpty())
+          bench::fail(u"未就绪：%1"_s.arg(ReasonMessage(reason)));
+      }
 
       int hbCount = 0;
       if (stopRequested.load()) {
@@ -644,7 +715,8 @@ struct SpinController::Impl {
 
         int stepSign = 1;
         if (!stopRequested.load()) {
-          const auto initCmd = FormatTargetCommand(initialTarget, stepSign);
+          const auto initCmd =
+              FormatTargetCommand(initialTarget, stepSign, cascade);
           const auto initReply =
               console->exchange(initCmd, kRunCommandTimeoutMs);
           if (!initReply.value(u"ok"_s).toBool()) {
@@ -717,7 +789,8 @@ struct SpinController::Impl {
 
           bool sentHeartbeatEquiv = false;
           if (manualMove) {
-            const auto cmd = FormatTargetCommand(currentTarget, 1, *manualMove);
+            const auto cmd =
+                FormatTargetCommand(currentTarget, 1, cascade, *manualMove);
             const auto r = console->exchange(cmd, kRunCommandTimeoutMs);
             if (!r.value(u"ok"_s).toBool()) {
               finalMessage = FormatCommandError(u"相对位移指令被拒绝"_s, r);
@@ -727,7 +800,8 @@ struct SpinController::Impl {
             }
             sentHeartbeatEquiv = true;
           } else if (sendTarget) {
-            const auto cmd = FormatTargetCommand(currentTarget, stepSign);
+            const auto cmd =
+                FormatTargetCommand(currentTarget, stepSign, cascade);
             const auto r = console->exchange(cmd, kRunCommandTimeoutMs);
             if (!r.value(u"ok"_s).toBool()) {
               finalMessage = FormatCommandError(u"目标更新被拒绝"_s, r);
@@ -943,6 +1017,20 @@ void SpinController::setSimulatedParameters(const QJsonObject& parameters) {
 }
 
 void SpinController::updateTarget(const SpinTarget& target) {
+  if (impl_->phase == SpinPhase::Running && target.mode == SpinMode::Outer) {
+    const auto& p = impl_->simulated && !impl_->simParameters.isEmpty()
+                        ? impl_->simParameters
+                        : target.parameters;
+    if (p.value(u"outer_loop_mode"_s).toInt() == 1) {
+      const auto reason =
+          cascadeMotionBlocker(target.outerCmd, target.velSpeedRps, p);
+      if (!reason.isEmpty()) {
+        emit operationFailed(
+            u"目标更新被拒绝：%1"_s.arg(ReasonMessage(reason)));
+        return;
+      }
+    }
+  }
   std::lock_guard<std::mutex> lock(impl_->mutex);
   impl_->target = target;
   if (!impl_->simulated && impl_->phase == SpinPhase::Running) {
@@ -995,6 +1083,29 @@ void SpinController::startSpin(const SpinTarget& target,
       if (!hasComm || !hasZero) {
         emit operationFailed(
             u"当前模拟电机尚未完成闭环标定，请先标定或切到开环模式。"_s);
+        return;
+      }
+    }
+    if (target.mode == SpinMode::Outer &&
+        p.value(u"outer_loop_mode"_s).toInt() == 1) {
+      QString reason;
+      if (!(p.value(u"pll_filter_hz"_s).toDouble() > 0.0))
+        reason = u"pll_filter_hz"_s;
+      else if (!(p.value(u"velocity_kp"_s).toDouble() > 0.0))
+        reason = u"velocity_kp"_s;
+      else {
+        const QJsonObject motion{
+            {u"velocity_limit_turns_s"_s,
+             p.value(u"velocity_limit_turns_s"_s).toDouble()},
+            {u"cascade_position_kp"_s,
+             p.value(u"cascade_position_kp"_s).toDouble()},
+            {u"trajectory_velocity_turns_s"_s,
+             p.value(u"trajectory_velocity_turns_s"_s).toDouble()}};
+        reason =
+            cascadeMotionBlocker(target.outerCmd, target.velSpeedRps, motion);
+      }
+      if (!reason.isEmpty()) {
+        emit operationFailed(u"未就绪：%1"_s.arg(ReasonMessage(reason)));
         return;
       }
     }
@@ -1300,6 +1411,8 @@ void SpinController::writeParameters(const ConsoleFactory& factory,
                                                         : 3)
                        : 8;
         }
+        // 先写入并核对目标控制器的增益，再切换模式。
+        if (key == u"outer_loop_mode"_s) p = 9;
         priorities.insert(key, p);
       }
       std::stable_sort(order.begin(), order.end(),

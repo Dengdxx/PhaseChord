@@ -7,6 +7,7 @@
 #include <QBoxLayout>
 #include <QButtonGroup>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDialog>
 #include <QDoubleSpinBox>
 #include <QEvent>
@@ -90,6 +91,12 @@ constexpr std::array<ParamFieldSpec, 9> kOuterSpecs{{
      0.12},
 }};
 
+constexpr std::array<ParamFieldSpec, 3> kCascadeSpecs{{
+    {"velocity_kp", u"速度 Kp", u"N·m/(rev/s)", 0.0, 50.0, 0.001, 4, 0.0},
+    {"velocity_ki", u"速度 Ki", u"N·m/rev", 0.0, 50.0, 0.001, 4, 0.0},
+    {"cascade_position_kp", u"位置 Kp", u"s⁻¹", 0.0, 50.0, 0.1, 4, 0.0},
+}};
+
 const std::array<double, 3> kStepPeriods{1.0, 2.0, 4.0};
 
 enum class SpeedUnit { Rps, Rpm, Hz };
@@ -126,6 +133,9 @@ QJsonObject DefaultSpinParameters() {
     obj.insert(QString::fromLatin1(s.key), s.defaultVal);
   for (const auto& s : kOuterSpecs)
     obj.insert(QString::fromLatin1(s.key), s.defaultVal);
+  for (const auto& s : kCascadeSpecs)
+    obj.insert(QString::fromLatin1(s.key), s.defaultVal);
+  obj.insert(u"outer_loop_mode"_s, 1);
   obj.insert(u"resistance_feedforward_enabled"_s, 0);
   obj.insert(u"inductance_feedforward_enabled"_s, 0);
   obj.insert(u"back_emf_feedforward_enabled"_s, 0);
@@ -331,18 +341,50 @@ struct GuideSpinPanel::Ui {
         mode == guide::SpinMode::Current ? u"current"_s : u"position"_s;
     const auto entry = readinessReply.value(key).toObject();
     if (!entry.isEmpty() && entry.contains(u"ready"_s)) {
-      return !entry.value(u"ready"_s).toBool();
+      return !entry.value(u"ready"_s).toBool() ||
+             !cascadeBlocker(outerCmd).isEmpty();
     }
     if (appliedParams.contains(u"commutation_calibrated"_s) &&
         appliedParams.value(u"commutation_calibrated"_s).toInt() == 0) {
       return true;
     }
-    return !encoderValid();
+    return !encoderValid() || !cascadeBlocker(outerCmd).isEmpty();
   }
 
   bool openLoopUnsupported() const {
     return mode == guide::SpinMode::OpenLoop && !infoReply.isEmpty() &&
            infoReply.value(u"open_loop"_s).toInt(0) == 0;
+  }
+
+  bool supportsCascade() const {
+    return isSimulation || readbackKeys.contains(u"outer_loop_mode"_s);
+  }
+
+  bool cascadeSelected(const QJsonObject& params) const {
+    return supportsCascade() && params.value(u"outer_loop_mode"_s).toInt() == 1;
+  }
+
+  bool outerControllerPending() const {
+    return mode == guide::SpinMode::Outer &&
+           cascadeSelected(draftParams) != cascadeSelected(appliedParams);
+  }
+
+  QString cascadeBlocker(guide::SpinOuterCmd command) const {
+    if (mode != guide::SpinMode::Outer || !cascadeSelected(appliedParams))
+      return {};
+    const auto unconfigured = [this](const QString& key) {
+      return (isSimulation || readbackKeys.contains(key)) &&
+             appliedValue(key, 0.0) <= 0.0;
+    };
+    if (unconfigured(u"velocity_kp"_s)) return u"velocity_kp"_s;
+    QJsonObject motion;
+    for (const auto& key :
+         {u"velocity_limit_turns_s"_s, u"trajectory_velocity_turns_s"_s,
+          u"cascade_position_kp"_s}) {
+      if (isSimulation || readbackKeys.contains(key))
+        motion.insert(key, appliedParams.value(key));
+    }
+    return guide::cascadeMotionBlocker(command, velSpeedRps, motion);
   }
 
   QString blockerActionTag() const { return blockerActionId; }
@@ -358,8 +400,18 @@ struct GuideSpinPanel::Ui {
            << u"back_emf_feedforward_enabled"_s;
     } else {
       for (const auto& s : kOuterSpecs) keys << QString::fromLatin1(s.key);
-      if (outerCmd == guide::SpinOuterCmd::Velocity)
+      if (supportsCascade()) keys << u"outer_loop_mode"_s;
+      if (cascadeSelected(draftParams)) {
+        keys.removeOne(u"position_kp"_s);
+        keys.removeOne(u"position_ki"_s);
+        keys.removeOne(u"position_kd"_s);
+        keys.removeOne(u"position_integral_limit_nm"_s);
+        for (const auto& s : kCascadeSpecs) keys << QString::fromLatin1(s.key);
+      }
+      if (outerCmd == guide::SpinOuterCmd::Velocity) {
         keys.removeOne(u"trajectory_velocity_turns_s"_s);
+        keys.removeOne(u"cascade_position_kp"_s);
+      }
     }
     return keys;
   }
@@ -412,6 +464,11 @@ struct GuideSpinPanel::Ui {
     t.velSpeedRps = velSpeedRps;
     t.posMoveTurns = posMoveSpin->value();
     t.parameters = appliedParams;
+    if (!supportsCascade()) {
+      t.parameters.remove(u"outer_loop_mode"_s);
+      for (const auto& s : kCascadeSpecs)
+        t.parameters.remove(QString::fromLatin1(s.key));
+    }
     return t;
   }
 
@@ -499,9 +556,9 @@ struct GuideSpinPanel::Ui {
     });
   }
 
-  void addParamCell(QGridLayout* grid, int row, int col,
-                    const ParamFieldSpec& spec,
-                    std::vector<ParamCellWidgets>& list) {
+  QWidget* addParamCell(QGridLayout* grid, int row, int col,
+                        const ParamFieldSpec& spec,
+                        std::vector<ParamCellWidgets>& list) {
     auto* cell = new QWidget;
     cell->setObjectName(u"spinParamCell"_s);
     auto* box = new QVBoxLayout(cell);
@@ -544,6 +601,7 @@ struct GuideSpinPanel::Ui {
                      });
     grid->addWidget(cell, row, col);
     list.push_back({spec, spin, ctrlFrame});
+    return cell;
   }
 
   void syncMatchingEditors(const QString& key, double val) {
@@ -960,12 +1018,18 @@ struct GuideSpinPanel::Ui {
     auto* pHead = new QHBoxLayout;
     pHead->setSpacing(6);
     paramsTitleLbl = MakeLabel(u"电流环参数"_s, u"spinZoneTitle"_s);
+    outerControllerCombo = new QComboBox;
+    outerControllerCombo->setObjectName(u"spinOuterController"_s);
+    outerControllerCombo->setAccessibleName(u"外环控制器"_s);
+    outerControllerCombo->addItem(u"三级串联"_s, 1);
+    outerControllerCombo->addItem(u"单外环"_s, 0);
     paramsSyncLbl = MakeLabel(u"未读回"_s, u"spinParamsSync"_s);
     resetParamsBtn = new QPushButton(u"重置"_s);
     resetParamsBtn->setObjectName(u"spinResetParams"_s);
     applyParamsBtn = new QPushButton(u"写入 RAM"_s);
     applyParamsBtn->setObjectName(u"spinApplyParams"_s);
     pHead->addWidget(paramsTitleLbl);
+    pHead->addWidget(outerControllerCombo);
     pHead->addWidget(paramsSyncLbl);
     pHead->addStretch();
     pHead->addWidget(resetParamsBtn);
@@ -1044,8 +1108,7 @@ struct GuideSpinPanel::Ui {
     auto* pOuterGroups = new QVBoxLayout(pOuter);
     pOuterGroups->setContentsMargins(0, 0, 0, 0);
     pOuterGroups->setSpacing(4);
-    auto addOuterGroup = [&](const QString& id, const QString& title,
-                             const std::vector<int>& indices) {
+    auto addOuterGroup = [&](const QString& id, const QString& title) {
       auto* group = new QWidget;
       group->setObjectName(u"spinParamGroup"_s);
       group->setProperty("group", id);
@@ -1058,36 +1121,36 @@ struct GuideSpinPanel::Ui {
       auto* grid = new QGridLayout;
       grid->setHorizontalSpacing(14);
       grid->setVerticalSpacing(4);
-      const bool twoByTwo = (id == u"limits"_s);
-      for (int col = 0; col < int(indices.size()); ++col) {
-        const int r = twoByTwo ? col / 2 : 0;
-        const int c = twoByTwo ? col % 2 : col;
-        addParamCell(grid, r, c, kOuterSpecs[indices[col]], paramWidgets);
-        if (twoByTwo) {
-          grid->setColumnStretch(c, 1);
-        } else if (id == u"gain"_s) {
-          // Ki 与 Kd 单位比 Kp 更宽，三栏按 9 / 11 / 11 分配列宽以免单元裁切。
-          grid->setColumnStretch(c, col == 0 ? 9 : 11);
-        } else {
-          grid->setColumnStretch(c, 1);
-        }
-      }
       groupBox->addLayout(grid, 1);
-      if (id == u"trajectory"_s) {
-        auto* moveLimit = grid->itemAtPosition(0, 0)->widget();
-        auto* acceleration = grid->itemAtPosition(0, 1)->widget();
-        QObject::connect(outerCmdGroup, &QButtonGroup::idClicked, group,
-                         [grid, moveLimit, acceleration](int command) {
-                           const bool move = command == 0;
-                           moveLimit->setVisible(move);
-                           grid->addWidget(acceleration, 0, move ? 1 : 0);
-                         });
-      }
       pOuterGroups->addWidget(group);
+      return grid;
     };
-    addOuterGroup(u"gain"_s, u"反馈增益"_s, {0, 1, 2});
-    addOuterGroup(u"trajectory"_s, u"轨迹"_s, {3, 4});
-    addOuterGroup(u"limits"_s, u"约束"_s, {5, 6, 7, 8});
+    outerGainGrid = addOuterGroup(u"gain"_s, u"反馈增益"_s);
+    for (int col = 0; col < 3; ++col) {
+      combinedGainCells[col] =
+          addParamCell(outerGainGrid, 0, col, kOuterSpecs[col], paramWidgets);
+      cascadeGainCells[col] =
+          addParamCell(outerGainGrid, 0, col, kCascadeSpecs[col], paramWidgets);
+    }
+    auto* trajectory = addOuterGroup(u"trajectory"_s, u"轨迹"_s);
+    auto* moveLimit =
+        addParamCell(trajectory, 0, 0, kOuterSpecs[3], paramWidgets);
+    auto* acceleration =
+        addParamCell(trajectory, 0, 1, kOuterSpecs[4], paramWidgets);
+    trajectory->setColumnStretch(0, 1);
+    trajectory->setColumnStretch(1, 1);
+    QObject::connect(outerCmdGroup, &QButtonGroup::idClicked, pOuter,
+                     [trajectory, moveLimit, acceleration](int command) {
+                       const bool move = command == 0;
+                       moveLimit->setVisible(move);
+                       trajectory->addWidget(acceleration, 0, move ? 1 : 0);
+                     });
+    outerLimitsGrid = addOuterGroup(u"limits"_s, u"约束"_s);
+    for (int i = 0; i < int(outerLimitCells.size()); ++i)
+      outerLimitCells[i] = addParamCell(outerLimitsGrid, i / 2, i % 2,
+                                        kOuterSpecs[5 + i], paramWidgets);
+    outerLimitsGrid->setColumnStretch(0, 1);
+    outerLimitsGrid->setColumnStretch(1, 1);
     paramsStack->addWidget(pOuter);
     paramsStack->setCurrentIndex(1);
     pLayout->addWidget(paramsStack);
@@ -1476,13 +1539,21 @@ struct GuideSpinPanel::Ui {
         draftParams.insert(k, appliedParams.value(k));
       }
       syncParamEditors();
-      refreshParamBadges();
+      refreshAll();
     });
     QObject::connect(applyParamsBtn, &QPushButton::clicked, owner, [this] {
       if (!canEditRam()) return;
       const auto diff = dirtyValues(activeParamKeys());
       if (!diff.isEmpty()) emit owner->writeParametersRequested(diff);
     });
+    QObject::connect(outerControllerCombo, &QComboBox::currentIndexChanged,
+                     owner, [this](int index) {
+                       if (!canEditRam() || !supportsCascade()) return;
+                       draftParams.insert(
+                           u"outer_loop_mode"_s,
+                           outerControllerCombo->itemData(index).toInt());
+                       refreshAll();
+                     });
     QObject::connect(openBenchBtn, &QPushButton::clicked, owner, [this] {
       if (benchDialog) benchDialog->open();
     });
@@ -1587,7 +1658,8 @@ struct GuideSpinPanel::Ui {
     olSpeedSpin->setValue(speedToUnit(olSpeedRps, olUnit));
 
     const double maxSpd = appliedValue(u"velocity_limit_turns_s"_s, 20.0);
-    const double minSpd = std::min(0.2, maxSpd);
+    const double minSpd =
+        cascadeSelected(appliedParams) ? 0.0 : std::min(0.2, maxSpd);
     if (velUnit == SpeedUnit::Rpm) {
       velSpeedSpin->setRange(minSpd * 60.0, maxSpd * 60.0);
       velSpeedSpin->setSingleStep(30.0);
@@ -1614,8 +1686,7 @@ struct GuideSpinPanel::Ui {
 
   void refreshParamBadges() {
     const auto activeKeys = activeParamKeys();
-    const auto activeDirty = dirtyValues(activeKeys);
-    const bool hasDirty = !activeDirty.isEmpty();
+    const bool hasDirty = !dirtyValues(activeKeys).isEmpty();
     paramsSyncLbl->setText(parameterReadbackLabel(activeKeys, hasDirty));
     paramsSyncLbl->setProperty("dirty", hasDirty);
     paramsSyncLbl->style()->unpolish(paramsSyncLbl);
@@ -1633,19 +1704,20 @@ struct GuideSpinPanel::Ui {
     const bool lockAllParams = !canEditRam();
     applyParamsBtn->setEnabled(!lockAllParams && hasDirty);
     resetParamsBtn->setEnabled(!lockAllParams);
-    auto syncWidgetsDisabled =
-        [lockAllParams](const std::vector<ParamCellWidgets>& list) {
-          for (const auto& w : list) {
-            w.spin->setEnabled(!lockAllParams);
-            if (w.ctrlFrame) {
-              w.ctrlFrame->setProperty("disabledCell", lockAllParams);
-              w.ctrlFrame->style()->unpolish(w.ctrlFrame);
-              w.ctrlFrame->style()->polish(w.ctrlFrame);
-            }
-          }
-        };
-    syncWidgetsDisabled(paramWidgets);
-    syncWidgetsDisabled(dialogParamWidgets);
+    outerControllerCombo->setEnabled(!lockAllParams && supportsCascade());
+    auto syncWidgetsDisabled = [](const std::vector<ParamCellWidgets>& list,
+                                  bool locked) {
+      for (const auto& w : list) {
+        w.spin->setEnabled(!locked);
+        if (w.ctrlFrame) {
+          w.ctrlFrame->setProperty("disabledCell", locked);
+          w.ctrlFrame->style()->unpolish(w.ctrlFrame);
+          w.ctrlFrame->style()->polish(w.ctrlFrame);
+        }
+      }
+    };
+    syncWidgetsDisabled(paramWidgets, lockAllParams);
+    syncWidgetsDisabled(dialogParamWidgets, lockAllParams);
     for (auto* b : ffButtons) b->setEnabled(!lockAllParams);
 
     const double vbus = appliedValue(u"bus_voltage_v"_s, 12.4);
@@ -1700,6 +1772,9 @@ struct GuideSpinPanel::Ui {
                 : phaseDetail;
       blockerActionId = u"clear-fault"_s;
       actLabel = u"清除故障"_s;
+    } else if (outerControllerPending()) {
+      tone = u"warning"_s;
+      msg = u"外环控制器待写入 RAM。"_s;
     } else if (openLoopUnsupported()) {
       tone = u"warning"_s;
       msg =
@@ -1708,8 +1783,11 @@ struct GuideSpinPanel::Ui {
       tone = u"warning"_s;
       const auto action =
           mode == guide::SpinMode::Current ? u"current"_s : u"position"_s;
+      const auto entry = readinessReply.value(action).toObject();
       const auto reason =
-          readinessReply.value(action).toObject().value(u"reason"_s).toString();
+          entry.value(u"ready"_s).isBool() && !entry.value(u"ready"_s).toBool()
+              ? entry.value(u"reason"_s).toString()
+              : cascadeBlocker(outerCmd);
       msg = reason.isEmpty()
                 ? (!encoderValid()
                        ? u"无编码器反馈：请查看设备详情，核对编码器采样状态。"_s
@@ -1781,8 +1859,13 @@ struct GuideSpinPanel::Ui {
     for (const auto& p : iqPresetBtns) p.second->setEnabled(!targetLocked);
 
     const bool outerPos = outerCmd == guide::SpinOuterCmd::Position;
-    outerPosBtn->setEnabled(!targetLocked);
-    outerVelBtn->setEnabled(!targetLocked);
+    const bool running = phase == guide::SpinPhase::Running;
+    outerPosBtn->setEnabled(
+        !targetLocked &&
+        (!running || cascadeBlocker(guide::SpinOuterCmd::Position).isEmpty()));
+    outerVelBtn->setEnabled(
+        !targetLocked &&
+        (!running || cascadeBlocker(guide::SpinOuterCmd::Velocity).isEmpty()));
     posMoveSpin->setVisible(outerPos);
     posMoveUnitLbl->setVisible(outerPos);
     sendMoveBtn->setVisible(outerPos && phase == guide::SpinPhase::Running);
@@ -1805,12 +1888,40 @@ struct GuideSpinPanel::Ui {
                          statusReply.value(u"state"_s) == u"fault"_s ||
                          TruthFlag(statusReply, u"fault"_s) ||
                          TruthFlag(statusReply, u"board_fault"_s) ||
-                         closedLoopBlocked() || openLoopUnsupported();
+                         closedLoopBlocked() || openLoopUnsupported() ||
+                         outerControllerPending();
     confirmCheck->setEnabled(!busy && !locked);
     startBtn->setEnabled(!blocked && confirmCheck->isChecked());
     stopBtn->setEnabled(phase == guide::SpinPhase::Running);
     estopBtn->setEnabled(connAvailable || phase == guide::SpinPhase::Running ||
                          phase == guide::SpinPhase::Stopping);
+  }
+
+  void refreshOuterFields() {
+    const bool cascade = cascadeSelected(draftParams);
+    const bool move = outerCmd == guide::SpinOuterCmd::Position;
+    {
+      const QSignalBlocker b(outerControllerCombo);
+      outerControllerCombo->setCurrentIndex(
+          outerControllerCombo->findData(cascade ? 1 : 0));
+    }
+    outerControllerCombo->setVisible(mode == guide::SpinMode::Outer);
+    for (int col = 0; col < 3; ++col) {
+      combinedGainCells[col]->setVisible(!cascade);
+      cascadeGainCells[col]->setVisible(cascade && (col != 2 || move));
+    }
+    // 单外环给单位较宽的 Ki、Kd 留空间。串联定速只占两栏。
+    outerGainGrid->setColumnStretch(0, cascade ? 1 : 9);
+    outerGainGrid->setColumnStretch(1, cascade ? 1 : 11);
+    outerGainGrid->setColumnStretch(2, cascade ? (move ? 1 : 0) : 11);
+
+    if (outerLimitCells[0]->isHidden() != cascade) {
+      outerLimitCells[0]->setVisible(!cascade);
+      for (int i = 1; i < 4; ++i) {
+        const int slot = cascade ? i - 1 : i;
+        outerLimitsGrid->addWidget(outerLimitCells[i], slot / 2, slot % 2);
+      }
+    }
   }
 
   void refreshAll() {
@@ -1821,11 +1932,12 @@ struct GuideSpinPanel::Ui {
 
     modeTag->setText(mode == guide::SpinMode::OpenLoop  ? u"电压矢量"_s
                      : mode == guide::SpinMode::Current ? u"电流内环"_s
+                     : cascadeSelected(appliedParams)   ? u"三级串联"_s
                                                         : u"位置外环"_s);
-    paramsTitleLbl->setText(mode == guide::SpinMode::OpenLoop ? u"台架参数"_s
-                            : mode == guide::SpinMode::Current
-                                ? u"电流环参数"_s
-                                : u"位置外环参数"_s);
+    paramsTitleLbl->setText(mode == guide::SpinMode::OpenLoop  ? u"台架参数"_s
+                            : mode == guide::SpinMode::Current ? u"电流环参数"_s
+                                                               : u"外环参数"_s);
+    refreshOuterFields();
 
     olDirBtn->setText(olDir > 0 ? u"正转"_s : u"反转"_s);
     velDirBtn->setText(velDir > 0 ? u"正转"_s : u"反转"_s);
@@ -2018,10 +2130,16 @@ struct GuideSpinPanel::Ui {
   QLabel* auxMeterVal = nullptr;
 
   QLabel* paramsTitleLbl = nullptr;
+  QComboBox* outerControllerCombo = nullptr;
   QLabel* paramsSyncLbl = nullptr;
   QPushButton* resetParamsBtn = nullptr;
   QPushButton* applyParamsBtn = nullptr;
   GuidePageStack* paramsStack = nullptr;
+  QGridLayout* outerGainGrid = nullptr;
+  QGridLayout* outerLimitsGrid = nullptr;
+  std::array<QWidget*, 3> combinedGainCells{};
+  std::array<QWidget*, 3> cascadeGainCells{};
+  std::array<QWidget*, 4> outerLimitCells{};
   std::vector<ParamCellWidgets> paramWidgets;
   std::array<QPushButton*, 3> ffButtons{};
   const std::array<QString, 3> ffKeys{
@@ -2134,7 +2252,10 @@ void GuideSpinPanel::setConnectionState(bool available, bool simulation,
     ui_->draftParams = ui_->appliedParams;
     ui_->syncParamEditors();
   }
-  if (connChanged || sourceChanged) ui_->readbackKeys.clear();
+  if (connChanged || sourceChanged) {
+    ui_->readbackKeys.clear();
+    ui_->statusReply.remove(u"outer_loop_mode"_s);
+  }
   ui_->connAvailable = available;
   ui_->isSimulation = simulation;
   ui_->extBusy = externalBusy;
@@ -2144,6 +2265,7 @@ void GuideSpinPanel::setConnectionState(bool available, bool simulation,
     const QSignalBlocker b(ui_->confirmCheck);
     ui_->confirmCheck->setChecked(false);
   }
+  if (connChanged || sourceChanged) ui_->refreshTargetBounds();
   ui_->refreshAll();
 }
 
@@ -2151,9 +2273,24 @@ void GuideSpinPanel::setDeviceReadback(const QJsonObject& info,
                                        const QJsonObject& status,
                                        const QJsonObject& readiness) {
   if (!ui_) return;
+  const bool priorCascade = ui_->cascadeSelected(ui_->appliedParams);
   ui_->infoReply = info;
   ui_->statusReply = status;
   ui_->readinessReply = readiness;
+  const auto key = u"outer_loop_mode"_s;
+  if (!ui_->isSimulation && status.value(key).isDouble()) {
+    const auto actual = status.value(key);
+    if (!ui_->readbackKeys.contains(key) ||
+        !ui_->dirtyValues({key}).contains(key)) {
+      ui_->draftParams.insert(key, actual);
+    }
+    ui_->appliedParams.insert(key, actual);
+    ui_->readbackKeys.insert(key);
+  } else if (!ui_->isSimulation && status.value(u"state"_s).isString()) {
+    ui_->readbackKeys.remove(key);
+  }
+  if (priorCascade != ui_->cascadeSelected(ui_->appliedParams))
+    ui_->refreshTargetBounds();
   if (!ui_->isBusy() && !ui_->hasRunTrace) ui_->resetIdleScopePreview();
   ui_->refreshAll();
 }
@@ -2180,6 +2317,11 @@ void GuideSpinPanel::notifyParametersWritten(const QJsonObject& parameters,
     ui_->appliedParams.insert(it.key(), it.value());
     ui_->draftParams.insert(it.key(), it.value());
     ui_->readbackKeys.insert(it.key());
+  }
+  if (parameters.contains(u"outer_loop_mode"_s) ||
+      parameters.contains(u"velocity_kp"_s) ||
+      parameters.contains(u"cascade_position_kp"_s)) {
+    ui_->readinessReply.remove(u"position"_s);
   }
   ui_->syncParamEditors();
   ui_->refreshTargetBounds();

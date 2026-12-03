@@ -5,7 +5,7 @@
 // See docs/servo-source.md for the upstream revision and changes.
 
 /** @file servo.cpp
- *  @brief 实现单轴位置外环、dq 电流快环和双角度变换。
+ *  @brief 实现单轴位置 PID 或串联外环、dq 电流快环和双角度变换。
  */
 
 #include "servo.hpp"
@@ -31,19 +31,29 @@ bool ValidConfig(const ServoConfig& config) {
          config.max_torque_nm >= 0.0f && std::isfinite(config.max_torque_nm) &&
          config.position_integral_limit_nm >= 0.0f &&
          std::isfinite(config.position_integral_limit_nm) &&
-         std::isfinite(config.d_gains.kp_v_per_a) && std::isfinite(config.d_gains.ki_v_per_a_s) &&
-         std::isfinite(config.q_gains.kp_v_per_a) && std::isfinite(config.q_gains.ki_v_per_a_s) &&
-         std::isfinite(config.position_kp) && std::isfinite(config.position_ki) &&
-         std::isfinite(config.position_kd) && std::isfinite(config.torque_constant_nm_per_a) &&
-         config.deadtime_comp_v >= 0.0f && std::isfinite(config.deadtime_comp_v) &&
-         config.deadtime_blend_a > 0.0f && std::isfinite(config.deadtime_blend_a) &&
+         std::isfinite(config.d_gains.kp_v_per_a) &&
+         std::isfinite(config.d_gains.ki_v_per_a_s) &&
+         std::isfinite(config.q_gains.kp_v_per_a) &&
+         std::isfinite(config.q_gains.ki_v_per_a_s) &&
+         std::isfinite(config.position_kp) &&
+         std::isfinite(config.position_ki) &&
+         std::isfinite(config.position_kd) &&
+         std::isfinite(config.torque_constant_nm_per_a) &&
+         config.deadtime_comp_v >= 0.0f &&
+         std::isfinite(config.deadtime_comp_v) &&
+         config.deadtime_blend_a > 0.0f &&
+         std::isfinite(config.deadtime_blend_a) &&
          NonnegativeFinite(config.phase_resistance_ohm) &&
          NonnegativeFinite(config.phase_inductance_h) &&
          NonnegativeFinite(config.back_emf_v_per_rad_s) &&
          NonnegativeFinite(config.inertia_kg_m2) &&
          NonnegativeFinite(config.friction_positive_nm) &&
          NonnegativeFinite(config.friction_negative_nm) &&
-         config.friction_blend_turns_s > 0.0f && std::isfinite(config.friction_blend_turns_s);
+         config.friction_blend_turns_s > 0.0f &&
+         std::isfinite(config.friction_blend_turns_s) &&
+         NonnegativeFinite(config.cascade_position_kp) &&
+         NonnegativeFinite(config.velocity_kp) &&
+         NonnegativeFinite(config.velocity_ki);
 }
 
 // moteus simple PI 约定：误差为实测减目标，比例项由调用方给出，
@@ -91,9 +101,11 @@ void Servo::SetMode(ServoMode mode) {
 void Servo::Reset() {
   d_integral_v_ = 0.0f;
   q_integral_v_ = 0.0f;
-  position_integral_nm_ = 0.0f;
+  outer_integral_nm_ = 0.0f;
   position_iq_a_ = 0.0f;
+  outer_velocity_target_turns_s_ = 0.0f;
   cogging_iq_a_ = 0.0f;
+  iq_voltage_limit_ = IqVoltageLimit::kNone;
 }
 
 void Servo::SetCurrentLimits(float min_a, float max_a) {
@@ -107,21 +119,46 @@ bool Servo::StepOuter(const ServoPositionInput& input, float dt_s) {
   if (!config_valid_ || mode_ != ServoMode::kPosition || !(kt > 0.0f)) {
     return false;
   }
-  if (!(dt_s > 0.0f && dt_s <= 0.1f) || !std::isfinite(input.position_error_turns) ||
+  const bool track_position = !config_.use_cascade || input.track_position;
+  if (!(dt_s > 0.0f && dt_s <= 0.1f) ||
+      (track_position && !std::isfinite(input.position_error_turns)) ||
       !std::isfinite(input.measured_velocity_turns_s) ||
       !std::isfinite(input.desired_velocity_turns_s) ||
       !std::isfinite(input.feedforward_torque_nm) ||
-      !std::isfinite(input.desired_acceleration_turns_s2)) {
+      !std::isfinite(input.desired_acceleration_turns_s2) ||
+      (config_.use_cascade && track_position &&
+       (!(input.velocity_limit_turns_s > 0.0f) ||
+        !std::isfinite(input.velocity_limit_turns_s)))) {
     Reset();
     return false;
   }
 
-  const float position_error = input.position_error_turns;
-  const float velocity_error =
-      input.measured_velocity_turns_s - input.desired_velocity_turns_s;
   // 误差统一为实测减目标；负反馈在合成力矩时取负号（见下方 torque_nm）。
-  const float pd_nm =
-      config_.position_kp * position_error + config_.position_kd * velocity_error;
+  float velocity_target = input.desired_velocity_turns_s;
+  float proportional_nm;
+  float integral_rate_nm_s;
+  float integral_limit_nm;
+  if (config_.use_cascade) {
+    if (track_position) {
+      velocity_target = std::clamp(
+          velocity_target -
+              config_.cascade_position_kp * input.position_error_turns,
+          -input.velocity_limit_turns_s, input.velocity_limit_turns_s);
+    }
+    const float velocity_error =
+        input.measured_velocity_turns_s - velocity_target;
+    proportional_nm = config_.velocity_kp * velocity_error;
+    integral_rate_nm_s = velocity_error * config_.velocity_ki;
+    integral_limit_nm = config_.max_torque_nm;
+  } else {
+    const float position_error = input.position_error_turns;
+    const float velocity_error =
+        input.measured_velocity_turns_s - input.desired_velocity_turns_s;
+    proportional_nm = config_.position_kp * position_error +
+                      config_.position_kd * velocity_error;
+    integral_rate_nm_s = position_error * config_.position_ki;
+    integral_limit_nm = config_.position_integral_limit_nm;
+  }
   // 按目标速度方向选择摩擦幅值，并在过零宽度内线性过渡。
   const float friction_blend = std::clamp(
       input.desired_velocity_turns_s / config_.friction_blend_turns_s, -1.0f, 1.0f);
@@ -130,11 +167,11 @@ bool Servo::StepOuter(const ServoPositionInput& input, float dt_s) {
   // 机械加速度乘 2π 从 turn/s² 换成 rad/s²，再乘惯量得到前馈力矩。
   const float feedforward_nm = input.feedforward_torque_nm + friction_nm +
       config_.inertia_kg_m2 * kTwoPi * input.desired_acceleration_turns_s2;
-  const float integral_limit = config_.position_integral_limit_nm;
-  const float next_integral_nm = std::clamp(
-      position_integral_nm_ + position_error * config_.position_ki * dt_s,
-      -integral_limit, integral_limit);
-  const float previous_torque_nm = feedforward_nm - (pd_nm + position_integral_nm_);
+  const float next_integral_nm =
+      std::clamp(outer_integral_nm_ + integral_rate_nm_s * dt_s,
+                 -integral_limit_nm, integral_limit_nm);
+  const float previous_torque_nm =
+      feedforward_nm - (proportional_nm + outer_integral_nm_);
   const float max_torque = config_.max_torque_nm;
   // 用上一电流拍的齿槽补偿预留电流余量，外环积分不应把加入补偿后的 Iq 推得更远。
   const float min_torque_nm = std::max(-max_torque, (min_iq_a_ - cogging_iq_a_) * kt);
@@ -142,15 +179,25 @@ bool Servo::StepOuter(const ServoPositionInput& input, float dt_s) {
 
   // 积分不能把已受限的指令推得更远；补偿本身超限时也只允许减轻削顶。
   // torque_increment_nm 是积分量的反向增量：正值表示积分减小、反馈力矩增大。
-  const float torque_increment_nm = std::clamp(
-      position_integral_nm_ - next_integral_nm,
-      std::min(0.0f, min_torque_nm - previous_torque_nm),
-      std::max(0.0f, max_torque_nm - previous_torque_nm));
-  position_integral_nm_ -= torque_increment_nm;
+  // Q 电压饱和且 Iq 未跟上时，速度积分也要停止向受限方向累积。
+  const float min_increment_nm =
+      iq_voltage_limit_ == IqVoltageLimit::kDecrease
+          ? 0.0f
+          : std::min(0.0f, min_torque_nm - previous_torque_nm);
+  const float max_increment_nm =
+      iq_voltage_limit_ == IqVoltageLimit::kIncrease
+          ? 0.0f
+          : std::max(0.0f, max_torque_nm - previous_torque_nm);
+  const float torque_increment_nm =
+      std::clamp(outer_integral_nm_ - next_integral_nm, min_increment_nm,
+                 max_increment_nm);
+  outer_integral_nm_ -= torque_increment_nm;
 
   // 力矩先在 ±max_torque 内限幅，再按 dq 电流基准的 Kt 换算为 Iq。
-  const float torque_nm = feedforward_nm - (pd_nm + position_integral_nm_);
+  const float torque_nm =
+      feedforward_nm - (proportional_nm + outer_integral_nm_);
   position_iq_a_ = std::clamp(torque_nm, -max_torque, max_torque) / kt;
+  outer_velocity_target_turns_s_ = velocity_target;
   return true;
 }
 
@@ -254,6 +301,15 @@ ServoCurrentOutput Servo::StepCurrent(const ServoCurrentInput& input,
     output.vq_v = std::clamp(requested_q_v, -max_q_v, max_q_v);
   }
   output.voltage_limited = output.vd_v != requested_d_v || output.vq_v != requested_q_v;
+  if (config_.use_cascade && mode_ == ServoMode::kPosition) {
+    if (q_error_a < 0.0f && output.vq_v < requested_q_v) {
+      iq_voltage_limit_ = IqVoltageLimit::kIncrease;
+    } else if (q_error_a > 0.0f && output.vq_v > requested_q_v) {
+      iq_voltage_limit_ = IqVoltageLimit::kDecrease;
+    } else {
+      iq_voltage_limit_ = IqVoltageLimit::kNone;
+    }
+  }
   // 这里只回算 dq 限压后的电压；后续每相补偿与最终占空比削顶不参与回算。
   TrackLimitedVoltage(requested_d_v, output.vd_v, d_p_v, d_feedforward_v, max_v, d_integral_v_);
   TrackLimitedVoltage(requested_q_v, output.vq_v, q_p_v, q_feedforward_v, max_v, q_integral_v_);

@@ -45,8 +45,7 @@ const QStringList requiredReadbackKeys{"bus_voltage_v",
                                        "torque_limit_nm",
                                        "velocity_limit_turns_s",
                                        "position_kp"};
-// GUI 允许写入 RAM 的 26 个调参键：台架/标定 10 键 + 电流环 7 键 + 位置外环 9
-// 键。 载波频率、ADC/死区底层时序与内部标定表等高风险项仍保留给 CLI。
+// GUI 可写入台架、标定和环路调参所需的 RAM 字段。
 const QStringList guiWritableParamKeys{
     "bus_voltage_v",
     "current_limit_a",
@@ -71,6 +70,10 @@ const QStringList guiWritableParamKeys{
     "position_kp",
     "position_ki",
     "position_kd",
+    "outer_loop_mode",
+    "cascade_position_kp",
+    "velocity_kp",
+    "velocity_ki",
     "position_integral_limit_nm",
     "trajectory_velocity_turns_s",
     "trajectory_accel_turns_s2",

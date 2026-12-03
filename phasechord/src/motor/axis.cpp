@@ -453,6 +453,7 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
           reply, capacity,
           "{\"ok\":true,\"state\":\"%s\",\"fault\":%u,\"board_fault\":%u,"
           "\"started\":%u,\"config_loaded\":%u,\"config_error\":%u,"
+          "\"outer_loop_mode\":%lu,"
           "\"cycle\":%lu,\"tick\":%lu,\"pwm\":%u,\"armed\":%u,\"fresh\":%u,"
           "\"pwm_hz\":%.3f,\"pwm_dt\":%.9f,"
           "\"raw\":[%u,%u,%u],\"raw_valid\":[%u,%u,%u],\"current_valid\":[%u,%"
@@ -474,10 +475,11 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
           "\"encoder_prefetched\":%u}\n",
           phasechord::AxisStateName(a.state), (unsigned)a.fault,
           (unsigned)s.fault, started, config_loaded, config_error,
-          (unsigned long)s.cycle, (unsigned long)s.current_tick, s.pwm_enabled,
-          s.pwm_armed, o.fresh, (double)s.pwm_hz, (double)s.pwm_dt,
-          s.phase[0].raw, s.phase[1].raw, s.phase[2].raw, s.phase[0].raw_valid,
-          s.phase[1].raw_valid, s.phase[2].raw_valid, s.phase[0].current_valid,
+          (unsigned long)config.outer_loop_mode, (unsigned long)s.cycle,
+          (unsigned long)s.current_tick, s.pwm_enabled, s.pwm_armed, o.fresh,
+          (double)s.pwm_hz, (double)s.pwm_dt, s.phase[0].raw, s.phase[1].raw,
+          s.phase[2].raw, s.phase[0].raw_valid, s.phase[1].raw_valid,
+          s.phase[2].raw_valid, s.phase[0].current_valid,
           s.phase[1].current_valid, s.phase[2].current_valid,
           (unsigned long)config.adc_min_counts,
           (unsigned long)config.adc_max_counts, s.phase[0].zero_valid,
@@ -568,8 +570,14 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
       break;
     case COMMAND_REFERENCE: request.kind = phasechord::AxisRequestKind::kSetPositionReference; ok=Dispatch(request); break;
     case COMMAND_FEEDFORWARD: request.kind = phasechord::AxisRequestKind::kFeedforwardTorque; ok=Dispatch(request); break;
-    case COMMAND_MOVE: request.kind = phasechord::AxisRequestKind::kMove; ok=Dispatch(request); break;
-    case COMMAND_VELOCITY: request.kind = phasechord::AxisRequestKind::kVelocity; ok=Dispatch(request); break;
+    case COMMAND_MOVE:
+      request.kind = phasechord::AxisRequestKind::kMove;
+      ok = Dispatch(request, &blocker);
+      break;
+    case COMMAND_VELOCITY:
+      request.kind = phasechord::AxisRequestKind::kVelocity;
+      ok = Dispatch(request, &blocker);
+      break;
     case COMMAND_STOP:
       G431_IO_ZeroCancel(); request.kind=phasechord::AxisRequestKind::kStop; ok=Dispatch(request); break;
     case COMMAND_ESTOP: request.kind=phasechord::AxisRequestKind::kEmergencyStop; ok=Dispatch(request); break;

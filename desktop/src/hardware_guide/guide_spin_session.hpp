@@ -85,6 +85,10 @@ struct SpinTelemetry {
  * 个只读保护键）。 */
 const QStringList& spinManagedParameterKeys();
 
+/** 校验串联外环的位移或速度目标。调用方须确认当前使用串联，未提供的参数留待实机预检。 */
+QString cascadeMotionBlocker(SpinOuterCmd command, double targetVelocity,
+                             const QJsonObject& knownParameters);
+
 /** 协调电机试转的实机线程会话与离线仿真引擎。
  *
  *  线程约定：全部公开方法须在创建该对象的 Qt

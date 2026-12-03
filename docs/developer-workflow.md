@@ -55,7 +55,7 @@ phasechord.exe --cli doctor --port COM5 --for current --json
 
 ## 备份与换机
 
-1. 在轴空闲、关桥时备份板上 RAM 的有效配置，并预览换机后的差异。备份含板卡 UID、64 个标量和两张 256 点表，也可附电机与装配备注。用新的文件名保存备份。
+1. 在轴空闲、关桥时备份板上 RAM 的有效配置，并预览换机后的差异。备份含板卡 UID、该配置版本的全部标量和两张 256 点表，也可附电机与装配备注。用新的文件名保存备份。
 
    ```powershell
    phasechord.exe --cli config backup before.json --port COM5 --motor "原电机"

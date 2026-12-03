@@ -99,6 +99,32 @@ void configRoundTrip(QString fixture, QTemporaryDir& tmp) {
   }
   require(board.applied && readbackError.contains("RAM readback mismatch"),
           "expected verification failure after applying a corrupt readback");
+
+  // V2 固件没有串联字段存储空间，恢复 V3 备份时应在上传之前拒绝。
+  auto v3 = snap;
+  auto parameters = v3["parameters"].toObject();
+  auto assembly = parameters["assembly"].toObject();
+  assembly["outer_loop_mode"] = 1;
+  assembly["cascade_position_kp"] = 2;
+  assembly["velocity_kp"] = .04;
+  assembly["velocity_ki"] = .1;
+  parameters["assembly"] = assembly;
+  v3["parameters"] = parameters;
+  v3["config_version"] = 3;
+  const auto v3Path = tmp.filePath("config-v3.json");
+  writeJson(v3Path, v3);
+  a.positional = {v3Path};
+  board.applied = false;
+  board.staging.clear();
+  QString downgradeError;
+  try {
+    runConfig(a, board);
+  } catch (const std::runtime_error& error) {
+    downgradeError = QString::fromUtf8(error.what());
+  }
+  require(!board.applied && board.staging.isEmpty() &&
+              downgradeError.contains("v3 backup"),
+          "v3 backup must not be uploaded to v2 firmware");
 }
 
 // 假串口板：20 kHz、170 MHz 时间戳；状态、限值、录波与故障由测试按键值注入。
@@ -544,6 +570,23 @@ void stageChecks(QTemporaryDir& tmp) {
   run("P4", motion, 1);
   // 前馈力矩超过限值时在起动前拒绝，既不 arm 也不触发急停。
   require(!board.calls.contains("start position") && !board.estopped, "P4 torque bound before arming");
+  const auto legacyParameters = board.parameters;
+  board.parameters["outer_loop_mode"] = 1;
+  board.parameters["cascade_position_kp"] = 2;
+  board.parameters["trajectory_velocity_turns_s"] = 0;
+  motion["torque_ff_nm"] = 0;
+  result = run("P4", motion, 1);
+  require(result["error"].toString().contains("trajectory_velocity_turns_s") &&
+              !board.calls.contains("start position") && !board.estopped,
+          "P4 cascade move cap required before arming");
+  const auto hard = board.parameters.value("velocity_limit_turns_s");
+  board.parameters["trajectory_velocity_turns_s"] = hard.toDouble() / 2;
+  motion["speed_turns_s"] = hard;
+  result = run("P4", motion, 1);
+  require(result["error"].toString().contains("speed_turns_s") &&
+              !board.calls.contains("start position") && !board.estopped,
+          "P4 cascade speed at hard limit refused before arming");
+  board.parameters = legacyParameters;
   Row cal{{"compare_compensation", false}, {"cancel_resistance_calibration", true}};
   for (QString k : {"r", "l", "commutation", "encoder", "cogging"}) {
     cal[k + "_timeout_s"] = 2;

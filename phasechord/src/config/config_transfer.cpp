@@ -58,12 +58,14 @@ void ConfigTransfer::Changed() {
 // 若回滚应用也失败，内存中的配置与硬件状态可能不一致。
 const char* ConfigTransfer::Apply(AxisConfig& config, bool (*apply)()) {
   AxisConfig candidate;
-  if (!ConfigDecodeRecord(record_.data(), candidate)) { return "invalid configuration record"; }
+  if (!ConfigDecodeRecord(record_.data(), record_.size(), candidate)) {
+    return "invalid configuration record";
+  }
   ConfigEncodeRecord(config, record_.data());
   config = candidate;
   Changed();
   if (apply()) { return nullptr; }
-  if (!ConfigDecodeRecord(record_.data(), config) || !apply()) {
+  if (!ConfigDecodeRecord(record_.data(), record_.size(), config) || !apply()) {
     return "configuration application and rollback failed";
   }
   return "configuration application failed; restored previous configuration";

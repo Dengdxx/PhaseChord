@@ -47,6 +47,7 @@ void Near(float actual, float expected, float tolerance, const char* description
 
 AxisConfig MotorConfig(unsigned hz = 20000) {
   AxisConfig config;
+  config.outer_loop_mode = AxisConfig::kOuterLoopCombined;
   config.pwm_hz = hz;
   config.bus_voltage_v = 24.0f;
   config.phase_resistance_ohm = 0.8f;
@@ -1051,6 +1052,223 @@ void TestElectricalCalibrationHardOverspeed() {
         "hard overspeed disables drive before the position range can trigger");
 }
 
+void TestCascadeSpeedAndPositionCommands() {
+  auto config = MotorConfig();
+  config.outer_loop_mode = AxisConfig::kOuterLoopCascade;
+  config.pll_filter_hz = 100.0f;
+  config.position_kp = 0.0f;
+  config.following_position_turns = 0.0001f;
+  config.following_timeout_ms = 4;
+  config.trajectory_velocity_turns_s = 0.1f;
+  AxisFixture unconfigured(config);
+  const AxisRequest start{AxisRequestKind::kStartPosition};
+  const char* reason =
+      unconfigured.axis.ReadyBlocker(start, unconfigured.sample);
+  Check(reason && std::strcmp(reason, "velocity_kp") == 0,
+        "cascade startup requires a configured velocity gain");
+
+  config.velocity_kp = 0.1f;
+  AxisFixture speed(config);
+  Check(speed.axis.Request(start, speed.sample),
+        "cascade permits speed tuning before setting position gain");
+  speed.Enable();
+  auto combined = config;
+  combined.outer_loop_mode = AxisConfig::kOuterLoopCombined;
+  Check(!speed.axis.Configure(combined),
+        "axis cannot change controller while powered");
+  const AxisRequest move{AxisRequestKind::kMove, 0.1f};
+  reason = nullptr;
+  Check(!speed.axis.Request(move, speed.sample, &reason) && reason &&
+            std::strcmp(reason, "cascade_position_kp") == 0,
+        "cascade position command needs its own proportional gain");
+  Check(speed.Request(AxisRequestKind::kVelocity, 0.3f),
+        "direct speed command has its own given speed");
+  speed.Run(200);
+  Near(speed.axis.status().reference_velocity_turns_s, 0.3f, 1e-6f,
+       "cascade speed reference ignores move speed cap");
+  Check(speed.axis.status().following_position_error_turns == 0.0f &&
+            speed.axis.status().current.iq_target_a > 0.0f,
+        "velocity PI controls torque without accumulating a position error");
+  Check(speed.Request(AxisRequestKind::kVelocity, 0.0f),
+        "zero speed is still a direct velocity command");
+  speed.Run(40);
+  Near(speed.axis.status().current.iq_target_a, 0.0f, 1e-6f,
+       "stopped shaft at zero speed does not chase position reference");
+
+  config.cascade_position_kp = 2.0f;
+  config.following_timeout_ms = 0;
+  AxisFixture position(config);
+  Check(position.axis.Request(start, position.sample),
+        "start cascade position hold");
+  position.Enable();
+  Check(position.Request(AxisRequestKind::kVelocity, 0.3f),
+        "switch cascade position hold to direct velocity");
+  position.Run(200);
+  Check(position.Request(AxisRequestKind::kMove, -0.1f),
+        "switch cascade velocity to relative move");
+  position.Run(40);
+  Check(position.axis.status().current.iq_target_a < 0.0f,
+        "position gain supplies a signed speed command after the switch");
+}
+
+AxisConfig CascadeConfig() {
+  auto config = MotorConfig();
+  config.outer_loop_mode = AxisConfig::kOuterLoopCascade;
+  config.pll_filter_hz = 100.0f;
+  config.velocity_kp = 0.2f;
+  config.cascade_position_kp = 5.0f;
+  config.trajectory_velocity_turns_s = 0.25f;
+  config.velocity_limit_turns_s = 2.0f;
+  return config;
+}
+
+void TestCascadeMotionPreparation() {
+  const AxisRequest start{AxisRequestKind::kStartPosition};
+  const AxisRequest move{AxisRequestKind::kMove, 0.1f};
+  AxisRequest cogging{AxisRequestKind::kCalibrate};
+  cogging.calibration = CalibrationKind::kCogging;
+  for (int scenario = 0; scenario < 3; ++scenario) {
+    auto config = CascadeConfig();
+    if (scenario == 0) config.cascade_position_kp = 0.0f;
+    if (scenario == 1) config.trajectory_velocity_turns_s = 0.0f;
+    if (scenario == 2) {
+      config.trajectory_velocity_turns_s = config.velocity_limit_turns_s;
+    }
+    config.following_position_turns = 0.001f;
+    config.following_timeout_ms = 5;
+    config.calibration_voltage_v = 1.0f;
+    config.calibration_current_a = 1.0f;
+    const char* blocker =
+        scenario == 0 ? "cascade_position_kp" : "trajectory_velocity_turns_s";
+    AxisFixture fixture(config);
+    const auto* reason = fixture.axis.ReadyBlocker(cogging, fixture.sample);
+    Check(reason && std::strcmp(reason, blocker) == 0,
+          "cogging needs a prepared cascade position reference");
+    Check(fixture.axis.Request(start, fixture.sample),
+          "speed loop may start before position parameters are configured");
+    fixture.Enable();
+    fixture.sample.encoder_raw = 66;
+    fixture.Run(220);
+    Check(fixture.axis.status().following_position_error_turns == 0.0f,
+          "speed-only startup skips position following before a command");
+    reason = nullptr;
+    Check(
+        !fixture.axis.Request(move, fixture.sample, &reason) && reason &&
+            std::strcmp(reason, blocker) == 0,
+        "move requires position gain and an explicit cap below hard overspeed");
+    Check(!fixture.Request(AxisRequestKind::kVelocity, 2.0f) &&
+              !fixture.Request(AxisRequestKind::kVelocity, -2.0f) &&
+              fixture.Request(AxisRequestKind::kVelocity, 1.9f),
+          "cascade velocity references stay below the hard trip threshold");
+  }
+
+  auto config = MotorConfig();
+  config.velocity_limit_turns_s = 2.0f;
+  AxisFixture combined(config);
+  Check(combined.axis.Request(start, combined.sample) &&
+            combined.Request(AxisRequestKind::kVelocity, 2.0f),
+        "combined velocity commands may still equal the hard trip threshold");
+}
+
+void TestCascadeVelocityFollowingAcrossCommands() {
+  auto config = CascadeConfig();
+  config.velocity_limit_turns_s = 10.0f;
+  config.following_velocity_turns_s = 0.5f;
+  config.following_timeout_ms = 5;
+  AxisFixture fixture(config);
+  const AxisRequest start{AxisRequestKind::kStartPosition};
+  unsigned encoder_sample = 0;
+  const auto advance_encoder = [&] {
+    fixture.sample.encoder_raw = static_cast<std::uint16_t>(
+        std::lround(2.0f * ++encoder_sample * fixture.sample.pwm_dt * kCounts));
+  };
+  // 使能前先让估计器收敛到外力拖动的 2 圈/s。
+  for (unsigned i = 0; i < 500; ++i) {
+    advance_encoder();
+    fixture.Step();
+  }
+  Check(fixture.axis.Request(start, fixture.sample),
+        "start for following test");
+  fixture.Enable();
+  for (unsigned i = 0;
+       i < 400 && fixture.axis.status().fault == AxisFault::kNone; ++i) {
+    if (i % 40 == 0) {
+      const auto command =
+          i % 80 == 0 ? AxisRequestKind::kVelocity : AxisRequestKind::kMove;
+      Check(fixture.Request(command, 0.0f),
+            "switch tracking commands every 2 ms");
+    }
+    advance_encoder();
+    fixture.Step();
+  }
+  Check(fixture.axis.status().fault == AxisFault::kFollowingError &&
+            fixture.axis.status().following_velocity_error_turns_s > 1.5f,
+        "continuous speed following error trips despite command switches");
+}
+
+void TestCascadeFollowingTimersResetIndependently() {
+  auto config = CascadeConfig();
+  config.following_position_turns = 0.001f;
+  config.following_velocity_turns_s = 0.5f;
+  config.following_timeout_ms = 15;
+  AxisFixture fixture(config);
+  Check(fixture.Request(AxisRequestKind::kStartPosition),
+        "start independent following test");
+  fixture.Enable();
+  Check(fixture.Request(AxisRequestKind::kMove, 0.1f),
+        "begin position-only tracking error on a stationary shaft");
+  fixture.Run(200);
+  Check(fixture.Request(AxisRequestKind::kVelocity, 1.0f),
+        "switch into a speed-only tracking error");
+  fixture.Run(200);
+  Check(fixture.Request(AxisRequestKind::kVelocity, 0.0f),
+        "let velocity error recover before its timeout");
+  fixture.Run(200);
+  Check(fixture.Request(AxisRequestKind::kMove, 0.1f),
+        "begin a new position tracking error");
+  fixture.Run(200);
+  for (unsigned i = 0;
+       i < 200 && fixture.axis.status().fault == AxisFault::kNone; ++i) {
+    fixture.Step();
+  }
+  Check(fixture.axis.status().fault == AxisFault::kFollowingError &&
+            std::abs(fixture.axis.status().following_position_error_turns) >
+                0.05f,
+        "position timeout starts over after direct velocity");
+}
+
+void TestCascadeVelocityHandoffStartsFromAppliedReference() {
+  auto config = CascadeConfig();
+  config.trajectory_accel_turns_s2 = 1.3f;
+  const float speed_cap = config.trajectory_velocity_turns_s;
+  for (float direction : {1.0f, -1.0f}) {
+    AxisFixture fixture(config);
+    Check(fixture.Request(AxisRequestKind::kStartPosition),
+          "start ramp handoff test");
+    fixture.Enable();
+    Check(fixture.Request(AxisRequestKind::kMove, direction * 0.1f),
+          "move with shaft held stationary");
+    fixture.Run(16000);
+    Near(fixture.axis.status().reference_velocity_turns_s, 0.0f, 1e-6f,
+         "planner has stopped at the goal");
+    Near(fixture.axis.status().current.iq_target_a,
+         direction * speed_cap * config.velocity_kp /
+             config.torque_constant_nm_per_a,
+         1e-5f, "position correction still commands the capped speed");
+    Check(fixture.Request(AxisRequestKind::kVelocity, 0.0f),
+          "switch to direct zero speed");
+    Near(fixture.axis.status().reference_velocity_turns_s,
+         direction * speed_cap, 1e-6f,
+         "ramp is seeded from the speed PI input");
+    fixture.Run(40);
+    const float ramped_speed =
+        direction * fixture.axis.status().reference_velocity_turns_s;
+    Check(ramped_speed < speed_cap && ramped_speed >= speed_cap - 0.003f &&
+              direction * fixture.axis.status().current.iq_target_a > 0.09f,
+          "applied speed and current ramp down instead of stepping to zero");
+  }
+}
+
 void TestEncoderCalibration() {
   auto config = MotorConfig(40000);
   config.calibration_settle_s = 0.005f;
@@ -1398,6 +1616,11 @@ int main() {
   TestEncoderHandoffToCalibration();
   TestVoltageCalibrationAngles();
   TestElectricalCalibrationHardOverspeed();
+  TestCascadeSpeedAndPositionCommands();
+  TestCascadeMotionPreparation();
+  TestCascadeVelocityFollowingAcrossCommands();
+  TestCascadeFollowingTimersResetIndependently();
+  TestCascadeVelocityHandoffStartsFromAppliedReference();
   TestEncoderCalibration();
   TestReadyDiagnosis();
   TestReadyPwmBeforeMotorMeasurements();

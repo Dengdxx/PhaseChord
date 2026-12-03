@@ -165,6 +165,7 @@ class AxisController {
   };
   // 非空返回首个前置条件失败原因；commutation、position 各自附加相应的参数检查。
   const char* DriveBlocker(const G431_Snapshot& sample, bool commutation, bool position) const;
+  const char* CascadePositionBlocker() const;
   const char* OpenLoopBlocker(const G431_Snapshot& sample) const;
   const char* PwmBlocker(const G431_Snapshot& sample) const;
   const char* CalibrationBlocker(CalibrationKind kind, const G431_Snapshot& sample,
@@ -196,8 +197,11 @@ class AxisController {
   Position target_{}, goal_{}, position_reference_{};
   float position_reference_value_ = 0.0f;
   bool tracking_move_ = false;  // 持续跟踪 move 的有限目标；velocity 切回速度推进。
+  bool direct_velocity_ = false;  // 串联定速绕过位置环，包括给定零速时。
   float outer_elapsed_ = 0.0f, outer_phase_ = 0.0f;  // 外环实际间隔与调度余量，单位均为秒。
-  float following_elapsed_ = -1.0f;  // 连续越限秒数；负值表示未在计时。
+  // 连续越限秒数，负值表示未计时。单外环沿用位置计时器记录两种误差的并集。
+  float following_position_elapsed_ = -1.0f;
+  float following_velocity_elapsed_ = -1.0f;
   float test_duty_[3] = {0.5f, 0.5f, 0.5f};
   // PWM 测试的起始与时长、最近一次刷新命令时限的采样时间戳，均用 TIM2 计数。
   uint32_t test_start_tick_ = 0, test_duration_ticks_ = 0, last_command_tick_ = 0;

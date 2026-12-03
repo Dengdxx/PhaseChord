@@ -12,6 +12,9 @@ namespace phasechord {
 // 单轴可持久化参数。默认值供上电初始化，进入闭环或带电校准前须配置相应参数。
 // 字段顺序与记录格式见 docs/config-format.md。
 struct AxisConfig {
+  // 外环结构编号存入配置记录。
+  static constexpr std::uint32_t kOuterLoopCombined = 0;
+  static constexpr std::uint32_t kOuterLoopCascade = 1;
   // 编码器误差表与齿槽表都是单圈 256 个节点，节点 i 位于 i / kTableSize 圈处。
   static constexpr std::size_t kTableSize = 256;
   // 3.3 V 参考、12 bit ADC、5 mΩ 采样电阻、INA240 增益 20 下的标称电流分辨率 A/count。
@@ -125,6 +128,11 @@ struct AxisConfig {
   float friction_positive_nm = 0;
   float friction_negative_nm = 0;
   float friction_blend_turns_s = 0.01f;
+  // 外环结构及串联增益。增益为零时需先配置再启动对应闭环。
+  std::uint32_t outer_loop_mode = kOuterLoopCascade;
+  float cascade_position_kp = 0;  // 位置误差到速度修正的增益，单位 s⁻¹。
+  float velocity_kp = 0;          // 速度比例增益，单位 N·m/(turn/s)。
+  float velocity_ki = 0;          // 速度积分增益，单位 N·m/turn。
 };
 
 // 校验字段范围及跨字段约束（ADC 区间、软限位、前馈依赖、PWM 时序）。
@@ -138,16 +146,20 @@ bool ConfigGet(const AxisConfig& config, const char* key, float& value);
 // 未知键、越界值、整数项收到小数或直接写入零偏有效位时返回 false，保留原配置。
 bool ConfigSet(AxisConfig& config, const char* key, float value);
 
-// 当前 Flash 记录的格式版本；v1 记录只由加载路径兼容读取。
-constexpr std::uint32_t kConfigVersion = 2;
-// v2 记录的完整字节数为 20 字节头部、64 个标量和两张 256 点表。
-constexpr std::size_t kConfigRecordSize = 20 + 4 * 64 + 3 * AxisConfig::kTableSize;
-// 编码 v2 记录（头部、负载与 CRC），不写入对齐填充和末尾提交双字。
+// 当前 Flash 和传输记录的格式版本。
+constexpr std::uint32_t kConfigVersion = 3;
+// v3 记录的完整字节数为 20 字节头部、68 个标量和两张 256 点表。
+constexpr std::size_t kConfigRecordSize =
+    20 + 4 * 68 + 3 * AxisConfig::kTableSize;
+// 编码当前版本记录（头部、负载与 CRC），不写入对齐填充和末尾提交双字。
 // record 至少 kConfigRecordSize 字节；sequence 由保存流程递增，跨页比较新旧。
 void ConfigEncodeRecord(const AxisConfig& config, std::uint8_t* record, std::uint32_t sequence = 0);
-// 解码 v2 记录到 config。record 须可读取至少 kConfigRecordSize 字节。
-// 头部或 CRC 不符时返回 false 并保留 config；若解码后的配置无效，返回 false 且 config 已被覆盖。
-bool ConfigDecodeRecord(const std::uint8_t* record, AxisConfig& config);
+// 解码 v1、v2 或 v3 记录，旧版缺失的字段取默认值。
+// size 须等于头部和负载的总长度。
+// 头部、长度或 CRC 无效时返回 false，保留 config。
+// 若记录有效但配置超出约束，返回 false 并覆盖 config。
+bool ConfigDecodeRecord(const std::uint8_t* record, std::size_t size,
+                        AxisConfig& config);
 
 // 参数区页大小与可用页数；两页轮流写入，保留上一份有效记录用于掉电恢复。
 constexpr std::size_t kConfigPageSize = 2048;
@@ -162,7 +174,7 @@ struct ConfigFlashIo {
   bool (*program)(void*, unsigned page, std::size_t offset, std::uint64_t value);
 };
 
-// 读取两页中序号最新且通过校验的 v1 或 v2 记录，须提供有效的 read 回调。
+// 读取两页中序号最新且通过校验的 v1、v2 或 v3 记录，须提供有效的 read 回调。
 // 两页都不可用时将 config 设为默认值并返回 false。
 bool ConfigLoad(const ConfigFlashIo& io, AxisConfig& config);
 // 保存配置并最后写提交双字；已有有效记录时写入另一页，保留该记录。
