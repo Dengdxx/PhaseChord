@@ -10,6 +10,7 @@
 #include <limits>
 
 #include "board/control_profile.h"
+#include "motor/tone_sequence.hpp"
 
 namespace phasechord {
 namespace {
@@ -264,6 +265,21 @@ float AxisController::ToneRippleA(float frequency_hz, float amplitude_v) const {
   return amplitude_v /
          std::sqrt(config_.phase_resistance_ohm * config_.phase_resistance_ohm +
                    reactance * reactance);
+}
+
+const char* AxisController::ToneMelodyBlocker(const ToneMelody& melody,
+                                              float volts) const {
+  for (unsigned i = 0; i < melody.count; ++i) {
+    AxisRequest request{AxisRequestKind::kTone};
+    request.tone_channel = ToneSequencer::kChannel;
+    request.tone_hz = melody.notes[i].hz;
+    request.tone_v = volts;
+    request.duration_ms =
+        melody.notes[i].ms +
+        (i + 1 == melody.count ? 0U : ToneSequencer::kOverlapMs);
+    if (const char* blocker = ToneParameterBlocker(request)) return blocker;
+  }
+  return nullptr;
 }
 
 // 闭环或已在空闲发声时可直接叠加；空闲时要求与电流模式启动相同的前提。

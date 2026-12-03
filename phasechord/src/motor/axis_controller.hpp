@@ -15,6 +15,7 @@
 #endif
 
 namespace phasechord {
+struct ToneMelody;
 
 // 轴运行状态。kIdle 保持关桥，kPwmTest 直接输出占空比，kCurrent、kPosition
 // 为闭环， kOpenLoop
@@ -33,7 +34,7 @@ enum class AxisState {
   kStopping,
   kFault,
   kOpenLoop,
-  kTone = 9
+  kTone = 9  // 保留开环的 7 和阻抗模式的 8。
 };
 // 首个故障码保留到 kClear 成功。kSample 包括采样失效与 A/B 电流换算无效；
 // kControl 包括控制计算失败，以及未被板层归类的开桥或 PWM 提交失败。
@@ -155,6 +156,11 @@ class AxisController {
    * 环路延时在带宽以上会略微放大。
    * 须已装载相电阻或相电感为正的配置，frequency_hz 须为正。 */
   float ToneRippleA(float frequency_hz, float amplitude_v) const;
+  /** 校验整段提示音的参数，返回首个阻塞原因；通过时返回 nullptr。
+   *  前台调用方须持有控制锁，保证所有音符使用同一份配置与通道状态。
+   *  不产生输出动作，状态和开桥前提由随后提交的单音请求校验。
+   */
+  const char* ToneMelodyBlocker(const ToneMelody& melody, float volts) const;
   // 推进一拍控制。固件在 ADC ISR 中用本拍快照调用；sincos 须为有效的函数指针。
   // 调用方须执行返回的板层动作。控制失败时锁存故障并返回关桥动作；板层开桥或提交失败时，
   // 调用方须调用 Trip 并立即关桥。需要推进外环时，提交成功后再调用

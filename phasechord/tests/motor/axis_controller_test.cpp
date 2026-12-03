@@ -14,6 +14,7 @@
 #include <limits>
 
 #include "board/pwm_timing.h"
+#include "motor/tone_sequence.hpp"
 
 namespace phasechord {
 struct AxisControllerTestAccess {
@@ -1678,6 +1679,33 @@ void TestToneAcceptance() {
         "position mode keeps playing");
 }
 
+void TestToneMelodyPreflight() {
+  auto config = MotorConfig();
+  config.bus_voltage_v = 12.0f;
+  config.phase_resistance_ohm = 0.8f;
+  config.phase_inductance_h = 0.0001f;
+  AxisFixture f(config);
+  const auto& alert = *FindToneMelody("alert");
+  Check(f.axis.ToneRippleA(880.0f, 0.46f) < 0.5f &&
+            f.axis.ToneRippleA(660.0f, 0.46f) > 0.5f,
+        "a later alert note can exceed the current margin when its first note "
+        "fits");
+  const auto* reason = f.axis.ToneMelodyBlocker(alert, 0.46f);
+  Check(
+      reason && std::strcmp(reason, "tone_current") == 0 && f.axis.idle() &&
+          !f.axis.status().tone_active,
+      "preflight rejects the whole melody before starting a partial sequence");
+  Check(!f.axis.ToneMelodyBlocker(alert, 0.44f),
+        "preflight accepts a melody whose every note fits the current margin");
+  Check(f.Request(AxisRequestKind::kStartCurrent),
+        "start current mode before overlaying another tone channel");
+  f.Enable();
+  Check(f.axis.Request(ToneRequest(100.0f, 0.4f, 100, 1), f.sample),
+        "another tone channel can already occupy part of the current margin");
+  Check(f.axis.ToneMelodyBlocker(alert, 0.44f),
+        "melody preflight includes the already playing channels");
+}
+
 void TestToneLifecycle() {
   auto config = MotorConfig();
   config.bus_voltage_v = 12.0f;
@@ -1941,6 +1969,7 @@ int main() {
   TestReadyPwmBeforeMotorMeasurements();
   TestOpenLoopMode();
   TestToneAcceptance();
+  TestToneMelodyPreflight();
   TestToneLifecycle();
   TestToneChannels();
   TestIdleTone();
