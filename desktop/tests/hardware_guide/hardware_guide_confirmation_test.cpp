@@ -2,28 +2,167 @@
  *  @brief 通过公开页面和外部模拟证据验证独立确认确实传入共用执行器。
  */
 #include <QApplication>
+#include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <atomic>
 #include <cstdio>
 
 #include "cli/cli.hpp"
+#include "commissioning/commissioning.hpp"
 #include "guide_configuration_fixture.hpp"
+#include "hardware_guide/guide_calibration_panel.hpp"
 #include "hardware_guide/hardware_guide_page.hpp"
 
 namespace {
 void require(bool ok, const char* text) {
   if (!ok) bench::fail(text);
 }
+// 通过正常配置传输读写夹具，覆盖实板入口；不创建验收会话或打开物理端口。
+class CalibrationBoard final : public ConfigurationBoard {
+ public:
+  bool refuse = false, loseReply = false, energized = false;
+  double progress = 1.0;
+  std::atomic_bool* cancelOnMotion = nullptr;
+  bench::Row exchange(const QString& command, int timeout) override {
+    if (command == "zero" || command.startsWith("cal ")) {
+      calls << command;
+      if (loseReply) bench::fail("link lost after sending calibration");
+      energized = command != "zero";
+      if (command == "zero") config.current_zero_valid_mask = 7;
+      if (command == "cal r") config.phase_resistance_ohm = .8f;
+      if (command == "cal l") config.phase_inductance_h = .001f;
+      if (command == "cal encoder" || command == "cal commutation") {
+        config.commutation_calibrated = 1;
+        config.encoder_correction_enabled = command == "cal encoder";
+        config.cogging_enabled = 0;
+      }
+      if (command == "cal cogging") config.cogging_enabled = 1;
+      return {{"ok", true}};
+    }
+    if (command == "stop") {
+      calls << command;
+      energized = false;
+      return {{"ok", true}};
+    }
+    auto reply = ConfigurationBoard::exchange(command, timeout);
+    if (command == "info") reply["fw"] = 4;
+    if (command.startsWith("ready ") && refuse) reply["ready"] = false;
+    if (command == "status") {
+      reply["cal_progress"] = progress;
+      reply["cal_failure"] = 0;
+      reply["zero"] = QJsonArray{1, 1, 1};
+      if (energized) {
+        reply["state"] = "calibration";
+        reply["pwm"] = 1;
+        if (cancelOnMotion)
+          cancelOnMotion->store(true);
+        else
+          energized = false;
+      }
+    }
+    return reply;
+  }
+  bool emergencyStop() override {
+    calls << "estop";
+    return true;
+  }
+};
+void checkDirectCalibration() {
+  CalibrationBoard board;
+  std::atomic_bool cancel{false};
+  auto ram = bench::readConfigurationSnapshot(board, board.uid, {});
+  HardwareGuidePage page;
+  page.setConnection(true, false);
+  page.setDeviceReadback(board.exchange("info", 500),
+                         board.exchange("status", 500),
+                         {{"r", board.exchange("ready r", 500)}});
+  page.findChild<QButtonGroup*>("guideSections")->button(4)->click();
+  auto* panel = page.calibrationPanel();
+  panel->setSnapshot(ram);
+  panel->selectTask("cal.r");
+  bool requested = false;
+  QObject::connect(panel, &GuideCalibrationPanel::actionRequested, &page,
+                   [&](const QString& task, const QString& action,
+                       const bench::Row& expected) {
+                     requested =
+                         task == "cal.r" && action == "r" && expected == ram;
+                   });
+  QTimer::singleShot(0, [] {
+    auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+    require(box && box->button(QMessageBox::Ok),
+            "real calibration confirms only the action");
+    box->button(QMessageBox::Ok)->click();
+  });
+  panel->findChild<QPushButton*>("calibrationStart")->click();
+  require(requested && !page.session() && !QApplication::activeModalWidget(),
+          "real calibration must not open session intake");
+  for (const auto& action :
+       QStringList{"zero", "r", "l", "commutation", "encoder", "cogging"}) {
+    const auto result =
+        commissioning::runCalibration(action, ram, board, cancel);
+    require(result.success && !result.output_unknown && !result.ram.isEmpty(),
+            "direct calibration without session");
+    ram = result.ram;
+  }
+  auto save = commissioning::runCalibration("save", ram, board, cancel);
+  require(save.success && save.save_sent && !save.saved.isEmpty() &&
+              board.calls.count("save") == 1,
+          "one confirmed Flash write");
+  require(commissioning::runCalibration("verify", save.saved, board, cancel)
+              .success,
+          "read-only reboot verification");
+  board.config.current_limit_a = 1.5f;
+  require(!commissioning::runCalibration("verify", save.saved, board, cancel)
+                  .success &&
+              board.calls.count("save") == 1,
+          "verify detects mismatch without writing");
+  const int sends = board.calls.count("cal r");
+  auto changed = commissioning::runCalibration("r", ram, board, cancel);
+  require(!changed.success && !changed.ram.isEmpty() &&
+              board.calls.count("cal r") == sends,
+          "changed settings require fresh confirmation");
+  auto otherBoard = changed.ram;
+  otherBoard["board_uid"] = "ffeeddccbbaa998877665544";
+  require(
+      !commissioning::runCalibration("r", otherBoard, board, cancel).success &&
+          board.calls.count("cal r") == sends,
+      "a different board cannot receive the confirmed operation");
+  board.refuse = true;
+  require(
+      !commissioning::runCalibration("r", changed.ram, board, cancel).success &&
+          board.calls.count("cal r") == sends,
+      "firmware refusal prevents motion");
+  board.refuse = false;
+  board.progress = .4;
+  require(
+      !commissioning::runCalibration("r", changed.ram, board, cancel).success,
+      "idle alone cannot mark calibration complete");
+  board.progress = 1;
+  board.cancelOnMotion = &cancel;
+  auto stopped = commissioning::runCalibration("r", changed.ram, board, cancel);
+  require(!stopped.success && !stopped.output_unknown &&
+              board.calls.contains("stop"),
+          "cancel stops and confirms bridge off");
+  cancel = false;
+  board.loseReply = true;
+  auto unknown = commissioning::runCalibration("r", changed.ram, board, cancel);
+  require(!unknown.success && unknown.output_unknown &&
+              board.calls.last() == "estop",
+          "lost start reply must attempt estop and report unknown");
+}
 }  // namespace
 int main(int argc, char** argv) {
   QApplication app(argc, argv);
   try {
+    checkDirectCalibration();
     guide::Catalog catalog;
     require(catalog.loadBuiltIn(), "confirmation catalog");
     ConfigurationBoard board;

@@ -54,6 +54,7 @@
 #include "appearance/appearance.hpp"
 #include "appearance/appearance_page.hpp"
 #include "cli/cli.hpp"
+#include "commissioning/commissioning.hpp"
 #include "device/can_transport.hpp"
 #include "device/gui_proxy.hpp"
 #include "device/serial_session.hpp"
@@ -280,13 +281,6 @@ class Workbench : public WorkbenchFrame {
     auto* board = new QPushButton(u"查看工程板图"_s);
     board->setObjectName(u"deviceBoardMap"_s);
     backup_row->addWidget(board);
-    session_settings_ = new QPushButton(u"会话 / 工况…"_s);
-    session_settings_->setObjectName(u"guideSessionButton"_s);
-    backup_row->addWidget(session_settings_);
-    connect(session_settings_, &QPushButton::clicked, this, [this] {
-      status_dialog_->close();
-      guide_->openSessionSettings();
-    });
     backup_row->addStretch();
     content_layout->addLayout(backup_row);
     ram_detail_ = new QPlainTextEdit;
@@ -358,12 +352,21 @@ class Workbench : public WorkbenchFrame {
               ReadRam({});
           });
       connect(
-          guide_, &HardwareGuidePage::calibrationDemoRequested, this,
-          [this, calibration](const QString& task) {
-            if (CurrentTarget().isReal() || worker_ || spin_active_ ||
-                session_.busy() || !session_.connected() ||
-                GuideOutputUnknown())
+          calibration, &GuideCalibrationPanel::actionRequested, this,
+          [this, calibration](const QString& task, const QString& action,
+                              const QJsonObject& expected) {
+            if (worker_ || spin_active_ || proxy_command_active_ ||
+                session_.liveTraceActive() || session_.busy() ||
+                !session_.connected() || GuideOutputUnknown() ||
+                expected["board_uid"] != info_reply_["board_uid"])
               return;
+            const auto target = CurrentTarget();
+            if (target.isReal()) {
+              if (expected["source"] != "simulation")
+                StartCalibration(target, task, action, expected);
+              return;
+            }
+            if (expected["source"] != "simulation") return;
             if (task == "verify") {
               const bool matched = session_.rebootSimulatedConfiguration();
               calibration->showMessage(
@@ -1322,6 +1325,74 @@ class Workbench : public WorkbenchFrame {
     return guide_ && guide_->session() && guide_->session()->outputUnknown();
   }
 
+  // 保存基准按实际板卡 UID 保留，重启工作台后也可直接核对 Flash。
+  QString CalibrationSaveKey(const QString& uid) const {
+    return "calibration/saved/" + uid;
+  }
+
+  void RecordCalibrationSave(const QString& uid, const QJsonObject& saved) {
+    if (saved.isEmpty())
+      settings_.remove(CalibrationSaveKey(uid));
+    else
+      settings_.setValue(CalibrationSaveKey(uid),
+                         QJsonDocument(saved).toJson(QJsonDocument::Compact));
+    guide_->calibrationPanel()->setSavedSnapshot(saved);
+  }
+
+  void StartCalibration(const ConnectionTarget& target, const QString& task,
+                        const QString& action, const QJsonObject& expected) {
+    auto* panel = guide_->calibrationPanel();
+    guide_->invalidatePreparation();
+    auto result = std::make_shared<commissioning::CalibrationReadback>();
+    auto cancel = std::make_shared<std::atomic_bool>(false);
+    cancel_ = cancel;
+    auto* worker =
+        QThread::create([this, target, action, expected, result, cancel] {
+          try {
+            bench::Console console;
+            OpenTarget(console, target);
+            *result = commissioning::runCalibration(
+                action, expected, console, *cancel,
+                [this, cancel](const QJsonObject& state) {
+                  QMetaObject::invokeMethod(
+                      this,
+                      [this, cancel, state] {
+                        if (cancel_ == cancel) guide_->updateProgress(state);
+                      },
+                      Qt::QueuedConnection);
+                });
+          } catch (const std::exception& error) {
+            result->message = QString::fromUtf8(error.what());
+          }
+        });
+    worker->setParent(this);
+    worker_ = worker;
+    panel->setExecuting(true);
+    UpdateButtons();
+    session_.close();
+    ResetDisplay();
+    connect(worker, &QThread::finished, this,
+            [this, worker, panel, task, target, expected, result] {
+              worker_ = nullptr;
+              cancel_.reset();
+              worker->deleteLater();
+              panel->setExecuting(false);
+              if (result->save_sent)
+                RecordCalibrationSave(expected["board_uid"].toString(),
+                                      result->saved);
+              const bool connected =
+                  !result->output_unknown && ReopenSession(target);
+              panel->setSnapshot(connected ? result->ram : QJsonObject{},
+                                 result->success ? task : QString{});
+              if (!result->success || task == "verify" || task == "config.save")
+                panel->showMessage(result->message);
+              if (connected) Refresh();
+              UpdateButtons();
+              ShowFeedback(result->message);
+            });
+    worker->start();
+  }
+
   void ReadRam(const QString& path) {
     if (GuideOutputUnknown() || worker_ || spin_active_ ||
         !session_.connected() || session_.busy() || session_.liveTraceActive())
@@ -1393,6 +1464,11 @@ class Workbench : public WorkbenchFrame {
       if (auto* panel = guide_->calibrationPanel()) {
         panel->setSnapshot(reopened && message->isEmpty() ? *snapshot
                                                           : QJsonObject{});
+        if (real && reopened && message->isEmpty())
+          panel->setSavedSnapshot(
+              QJsonDocument::fromJson(
+                  settings_.value(CalibrationSaveKey(uid)).toByteArray())
+                  .object());
         if (!message->isEmpty()) panel->showMessage(*message);
       }
       Refresh();
@@ -1589,11 +1665,11 @@ class Workbench : public WorkbenchFrame {
             if (!real)
               panel->setSavedSnapshot(session_.simulatedSavedSnapshot());
             else if (request.trial == "save")
-              panel->setSavedSnapshot(result->success &&
-                                              result->stop_confirmed &&
-                                              !result->output_unknown
-                                          ? result->saved_configuration
-                                          : QJsonObject{});
+              RecordCalibrationSave(request.board_uid,
+                                    result->success && result->stop_confirmed &&
+                                            !result->output_unknown
+                                        ? result->saved_configuration
+                                        : QJsonObject{});
             if (!readError->isEmpty())
               panel->showMessage(u"读取标定结果失败："_s + *readError);
           }
@@ -1698,7 +1774,6 @@ class Workbench : public WorkbenchFrame {
                                spin_ext_busy, GuideOutputUnknown(), link_label);
     }
     source_->setEnabled(!job_active);
-    session_settings_->setEnabled(!job_active);
     nav_->setEnabled(!job_active);
     const bool can_read_ram =
         connected && !job_active && !session_.busy() &&
@@ -2067,7 +2142,6 @@ class Workbench : public WorkbenchFrame {
   QDialog* status_dialog_ = nullptr;
   QLabel* device_summary_ = nullptr;
   QLabel* link_dot_ = nullptr;
-  QPushButton* session_settings_ = nullptr;
   QPushButton* read_ram_ = nullptr;
   QPushButton* backup_ = nullptr;
   QPushButton* reason_button_ = nullptr;

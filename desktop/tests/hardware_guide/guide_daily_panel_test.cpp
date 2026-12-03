@@ -96,15 +96,18 @@ int main(int argc, char** argv) {
             "clicking PCB side toggle again must switch back to front side");
     auto* display = Find<QLabel>(panel, "dailyTargetValue");
     panel.setState(nullptr, true, true, false, false, {}, {});
-    int sessionRequests = 0;
-    QObject::connect(&panel, &GuideDailyPanel::sessionRequested,
-                     [&] { ++sessionRequests; });
-    Find<QPushButton>(panel, "dailySessionLink")->click();
-    Require(sessionRequests == 1, "session link opens intake without running");
+    int spinRequests = 0;
+    QObject::connect(&panel, &GuideDailyPanel::spinRequested,
+                     [&](bool position) {
+                       if (!position) ++spinRequests;
+                     });
+    execute->click();
     Require(display->text() == u"+0.10 A" &&
-                execute->text() == u"执行正向 Iq 阶跃" &&
-                !execute->isHidden() && !execute->isEnabled(),
-            "simulation preview without session");
+                execute->text() == u"打开电流试转" && !execute->isHidden() &&
+                execute->isEnabled() && spinRequests == 1 &&
+                !panel.findChild<QPushButton*>("dailySessionLink"),
+            "ordinary tuning opens the spin panel without intake or starting "
+            "the motor");
     panel.setState(nullptr, true, false, false, false, {}, {});
     Require(display->text() == u"— A" &&
                 Find<QLineEdit>(panel, "dailyOption-amps")->text().isEmpty(),

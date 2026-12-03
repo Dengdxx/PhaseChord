@@ -102,8 +102,6 @@ class HardwareGuidePage : public QScrollArea {
   void waveRequested(const QString& baseline, const QString& candidate);
   /** 用户切换到「电机试转」子页时发出，供宿主按需触发只读参数同步。 */
   void spinSectionEntered();
-  /** 模拟来源且没有实板执行会话时，仅修改内存演练设备。 */
-  void calibrationDemoRequested(const QString& task);
 
  protected:
   void resizeEvent(QResizeEvent* event) override;

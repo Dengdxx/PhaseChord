@@ -13,6 +13,8 @@ class GuideCalibrationPanel final : public QWidget {
  public:
   explicit GuideCalibrationPanel(QWidget* parent = nullptr);
   ~GuideCalibrationPanel() override;
+  /** 若目录任务对应本页的一项标定，则选中该项；导航不执行动作。 */
+  bool selectTask(const QString& task);
   /** 让补偿曲线使用当前工作台的强调色。 */
   void setAppearance(const AppearanceTheme& theme);
   /** 接收同一设备的全量 RAM 快照。空快照使之前的数值和曲线失效。 */
@@ -20,19 +22,19 @@ class GuideCalibrationPanel final : public QWidget {
                    const QString& completedTask = {});
   /** 保存前的完整配置用于与当前 RAM 比较；传空对象清除该保存记录。 */
   void setSavedSnapshot(const QJsonObject& snapshot);
-  /** 根据当前连接、诊断和准备阶段更新按钮。此处的就绪显示不授予实板执行许可。
-   */
+  /** 设备处于健康空闲态且动作就绪时允许一次确认；不依赖验收记录。 */
   void setState(const QJsonObject& device, bool available, bool busy,
-                bool unknown, const QString& prepared, const QString& blocker,
-                bool canVerify, bool executing);
+                bool unknown);
+  /** 独占执行期间显示取消入口，终态由设备读回确认。 */
+  void setExecuting(bool executing);
   /** 在本页呈现后台读回、取消或执行失败的原因。 */
   void showMessage(const QString& message);
 
  signals:
   void readRequested();
-  void actionRequested(const QString& task);
-  void detailRequested(const QString& task);
-  void verifyRequested();
+  /** 用户已确认此单项；快照绑定当时的板卡、RAM 或待核对的 Flash。 */
+  void actionRequested(const QString& task, const QString& action,
+                       const QJsonObject& expected);
   void cancelRequested();
 
  protected:

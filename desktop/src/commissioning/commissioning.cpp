@@ -16,6 +16,7 @@
 #include <exception>
 
 #include "cli/experiment.hpp"
+#include "hardware_guide/guide_saved_configuration.hpp"
 
 using namespace Qt::StringLiterals;
 
@@ -181,21 +182,24 @@ Row VerifyParameters(Console& port, const Row& expected) {
 // 所有有副作用的命令先标记，再交给串口。未收到应答时该命令仍可能已执行。
 class JobConsole final : public Console {
  public:
-  JobConsole(Console& port, const Request& request,
-             const std::atomic_bool& cancel, const Progress& progress)
+  JobConsole(Console& port, const std::atomic_bool& cancel,
+             const Progress& progress, const Request* request = nullptr)
       : port_(port), request_(request), cancel_(cancel), progress_(progress) {}
 
   Row exchange(const QString& command, int timeout_ms = 500) override {
     CheckCanceled(cancel_);
-    if (command == u"cal r"_s) {
-      Identify(*this, request_.board_uid);
-      VerifyParameters(*this, request_.parameters);
+    if (request_ && command == u"cal r"_s) {
+      Identify(*this, request_->board_uid);
+      VerifyParameters(*this, request_->parameters);
       const auto status = Call(*this, u"status"_s);
       RequireIdle(status, true);
       RequireZero(status);
       CheckCanceled(cancel_);
     }
-    if (command == u"cal r"_s || command == u"zero"_s) {
+    const bool starts =
+        (command.startsWith(u"cal "_s) && command != u"cal status"_s) ||
+        command == u"zero"_s;
+    if (starts) {
       operation_pending_ = true;
     }
 
@@ -206,6 +210,7 @@ class JobConsole final : public Console {
       transport_lost_ = true;
       throw;
     }
+    if (starts && reply.value("ok") == false) operation_pending_ = false;
     if (command == u"status"_s) {
       if (ReportsStopped(reply)) {
         operation_pending_ = false;
@@ -250,12 +255,29 @@ class JobConsole final : public Console {
 
  private:
   Console& port_;
-  const Request& request_;
+  const Request* request_;
   const std::atomic_bool& cancel_;
   const Progress& progress_;
   bool operation_pending_ = false;
   bool transport_lost_ = false;
 };
+
+Row ZeroCurrent(JobConsole& port) {
+  Call(port, u"zero"_s);
+  QElapsedTimer clock;
+  clock.start();
+  while (true) {
+    const auto status = Call(port, u"status"_s);
+    if (ReportsFlag(status.value(u"zero_active"_s), false)) {
+      RequireIdle(status, true);
+      RequireZero(status);
+      return status;
+    }
+    if (status["state"] == "fault" || clock.elapsed() >= 5000)
+      bench::fail(u"校零期间发生轴故障或等待超时。"_s);
+    QThread::msleep(25);
+  }
+}
 
 QString EvidencePath(const Request& request, const QString& prefix) {
   return QDir(request.directory)
@@ -331,10 +353,86 @@ void MeasureResistance(const Request& request, JobConsole& port,
 
 }  // namespace
 
+CalibrationReadback runCalibration(const QString& action, const Row& expected,
+                                   Console& console,
+                                   const std::atomic_bool& cancel,
+                                   const Progress& progress) {
+  CalibrationReadback result;
+  JobConsole port(console, cancel, progress);
+  try {
+    const QStringList powered{"r", "l", "commutation", "encoder", "cogging"};
+    if (!powered.contains(action) && action != "zero" && action != "save" &&
+        action != "verify")
+      bench::fail(u"未知标定动作。"_s);
+    if (!guide::completeConfigurationSnapshot(expected))
+      bench::fail(u"请先读取设备 RAM。"_s);
+    const auto uid = expected["board_uid"].toString();
+    Identify(port, uid);
+    RequireIdle(Call(port, "status"), true);
+    const auto before = bench::readConfigurationSnapshot(port, uid, {});
+    const auto differences = guide::configurationDifferences(expected, before);
+    if (action == "verify") {
+      result.ram = before;
+      result.success = differences.isEmpty();
+      result.message =
+          result.success
+              ? u"重启读回一致：64 个参数和两张补偿表。"_s
+              : u"重启读回有差异：%1"_s.arg(differences.join(u"、"_s));
+      return result;
+    }
+    if (!differences.isEmpty()) {
+      result.ram = before;
+      bench::fail(u"设备参数已有变化，请核对最新读回后再操作。"_s);
+    }
+    RequireIdle(Call(port, "status"), true);
+    if (action == "save") {
+      CheckCanceled(cancel);
+      result.save_sent = true;
+      Call(port, "save");
+      result.saved = before;
+    } else if (action == "zero") {
+      ZeroCurrent(port);
+    } else {
+      const auto ready = bench::ready(port, action);
+      if (ready["ready"] != true)
+        bench::fail(u"设备未就绪：%1"_s.arg(ready["reason"].toString()));
+      Call(port, "cal " + action);
+      bench::Experiment trial("trial", {}, port);
+      const auto state = trial.idle("cal_" + action, 1800);
+      RequireIdle(state, true);
+      if (bench::value(state, "cal_progress") < .999 ||
+          bench::value(state, "cal_failure") != 0)
+        bench::fail(
+            u"标定未完成，失败码 %1。"_s.arg(state["cal_failure"].toInt()));
+    }
+    RequireIdle(Call(port, "status"), true);
+    result.ram = bench::readConfigurationSnapshot(port, uid, {});
+    const auto values = guide::configurationParameters(result.ram);
+    if ((action == "zero" && values["current_zero_valid_mask"] != 7) ||
+        (action == "r" && !(values["phase_resistance_ohm"].toDouble() > 0)) ||
+        (action == "l" && !(values["phase_inductance_h"].toDouble() > 0)) ||
+        ((action == "commutation" || action == "encoder") &&
+         values["commutation_calibrated"] != 1) ||
+        (action == "encoder" && values["encoder_correction_enabled"] != 1) ||
+        (action == "cogging" && values["cogging_enabled"] != 1))
+      bench::fail(u"设备已停机，但标定结果未在 RAM 中生效。"_s);
+    result.success = true;
+    result.message = action == "save"
+                         ? u"已保存到 Flash，可在人工重启后核对。"_s
+                         : u"标定完成，已读回 RAM。"_s;
+  } catch (const std::exception& error) {
+    result.message = QString::fromUtf8(error.what());
+    result.output_unknown = !port.stopAndConfirm();
+    if (result.output_unknown)
+      result.message += u" 未确认关桥，请独立断电后重新连接。"_s;
+  }
+  return result;
+}
+
 Result run(const Request& request, Console& console,
            const std::atomic_bool& cancel, const Progress& progress) {
   Result result;
-  JobConsole port(console, request, cancel, progress);
+  JobConsole port(console, cancel, progress, &request);
   try {
     ValidateRequest(request);
     const auto info = Identify(port, request.board_uid);
@@ -371,23 +469,7 @@ Result run(const Request& request, Console& console,
       case Step::Zero: {
         result.parameters = VerifyParameters(port, request.parameters);
         RequireIdle(Call(port, u"status"_s), true);
-        Call(port, u"zero"_s);
-        QElapsedTimer clock;
-        clock.start();
-        Row status;
-        do {
-          status = Call(port, u"status"_s);
-          if (ReportsFlag(status.value(u"zero_active"_s), false)) {
-            break;
-          }
-          if (status.value(u"state"_s) == u"fault"_s ||
-              clock.elapsed() >= 5000) {
-            bench::fail(u"校零期间发生轴故障或等待超时。"_s);
-          }
-          QThread::msleep(25);
-        } while (true);
-        RequireIdle(status, true);
-        RequireZero(status);
+        const auto status = ZeroCurrent(port);
         auto evidence = EvidenceHeader(request, result);
         evidence.insert(u"status"_s, status);
         result.artifact = SaveEvidence(request, u"current-zero"_s, evidence);

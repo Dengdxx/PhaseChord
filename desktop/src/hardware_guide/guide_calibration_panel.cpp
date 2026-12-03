@@ -147,9 +147,7 @@ struct GuideCalibrationPanel::Ui {
   TablePlot* plot;
   QJsonObject snapshot, saved, parameters, device;
   QHash<QString, QString> lastReadbacks;
-  QString prepared, blocker;
-  bool available = false, busy = false, unknown = false, canVerify = false,
-       executing = false;
+  bool available = false, busy = false, unknown = false, executing = false;
 
   explicit Ui(GuideCalibrationPanel* panel) : owner(panel) {
     auto* main = new QVBoxLayout(panel);
@@ -231,11 +229,9 @@ struct GuideCalibrationPanel::Ui {
     run->setObjectName("calibrationStart");
     run->setProperty("guidePrimary", true);
     cancel = new QPushButton(u"取消动作"_s);
-    auto* details = new QPushButton(u"任务详情"_s);
     ops->addWidget(run);
     ops->addWidget(cancel);
     ops->addStretch();
-    ops->addWidget(details);
     box->addLayout(ops);
     feedback = label({}, "muted");
     feedback->setWordWrap(true);
@@ -255,27 +251,36 @@ struct GuideCalibrationPanel::Ui {
     footRow->addWidget(save);
     main->addWidget(foot);
     main->addStretch();
-    QObject::connect(list, &QButtonGroup::idClicked, panel, [this](int i) {
-      index = i;
-      feedback->setText(lastReadbacks.value(items[i].task));
-      refresh();
-    });
+    QObject::connect(list, &QButtonGroup::idClicked, panel,
+                     [this](int i) { select(i); });
     QObject::connect(read, &QPushButton::clicked, panel,
                      &GuideCalibrationPanel::readRequested);
     QObject::connect(cancel, &QPushButton::clicked, panel,
                      &GuideCalibrationPanel::cancelRequested);
-    QObject::connect(details, &QPushButton::clicked, panel, [this] {
-      emit owner->detailRequested(items[index].task);
+    QObject::connect(verify, &QPushButton::clicked, panel, [this] {
+      const auto expected = saved;
+      if (QMessageBox::question(owner, u"重启读回核对"_s,
+                                expected["source"] == "simulation"
+                                    ? u"模拟重启并核对保存的配置？"_s
+                                    : u"已人工重启并重新连接这块板卡？"_s,
+                                QMessageBox::Yes | QMessageBox::Cancel,
+                                QMessageBox::Cancel) == QMessageBox::Yes)
+        emit owner->actionRequested("verify", "verify", expected);
     });
-    QObject::connect(verify, &QPushButton::clicked, panel,
-                     &GuideCalibrationPanel::verifyRequested);
     QObject::connect(run, &QPushButton::clicked, panel,
                      [this] { confirm(false); });
     QObject::connect(save, &QPushButton::clicked, panel,
                      [this] { confirm(true); });
     refresh();
   }
+  void select(int i) {
+    index = i;
+    list->button(i)->setChecked(true);
+    feedback->setText(lastReadbacks.value(items[i].task));
+    refresh();
+  }
   void confirm(bool saving) {
+    const auto expected = snapshot;
     const QString task = saving ? u"config.save"_s : items[index].task;
     const QString text =
         saving ? u"将当前 RAM 的全部参数和两张补偿表保存到 Flash。"_s
@@ -284,7 +289,8 @@ struct GuideCalibrationPanel::Ui {
                               saving ? u"保存到 Flash"_s : items[index].title,
                               text, QMessageBox::Ok | QMessageBox::Cancel,
                               QMessageBox::Cancel) == QMessageBox::Ok)
-      emit owner->actionRequested(task);
+      emit owner->actionRequested(
+          task, saving ? u"save"_s : items[index].action, expected);
   }
   void refresh() {
     const auto uid = device["info"].toObject()["board_uid"].toString();
@@ -356,10 +362,9 @@ struct GuideCalibrationPanel::Ui {
                    : deviceReady ? u"设备就绪"_s
                                  : u"未就绪 "_s + reply["reason"].toString());
     const bool enabled = !busy && !unknown;
-    const bool staged = prepared == item.task;
-    run->setText(staged ? u"确认执行标定"_s : u"开始标定"_s);
-    run->setEnabled(enabled && deviceReady && (!staged || blocker.isEmpty()));
-    run->setToolTip(staged ? blocker : ready->text());
+    run->setText(u"开始标定"_s);
+    run->setEnabled(enabled && deviceReady);
+    run->setToolTip(ready->text());
     read->setEnabled(enabled && available && !uid.isEmpty());
     for (auto* button : list->buttons()) button->setEnabled(!busy);
     cancel->setVisible(executing);
@@ -371,12 +376,9 @@ struct GuideCalibrationPanel::Ui {
                      : !lastReadbacks.isEmpty()
                          ? u"标定结果已读回 RAM，可保存整份配置。"_s
                          : u"保存整份 RAM 配置，包含两张补偿表。"_s);
-    const bool savePrepared = prepared == "config.save";
-    save->setText(savePrepared ? u"确认保存到 Flash"_s : u"保存到 Flash"_s);
-    save->setEnabled(enabled && idle && !equal &&
-                     (!savePrepared || blocker.isEmpty()));
-    verify->setVisible(canVerify || (saved["source"] == "simulation" &&
-                                     saved["board_uid"] == uid));
+    save->setText(u"保存到 Flash"_s);
+    save->setEnabled(enabled && idle && !equal);
+    verify->setVisible(!uid.isEmpty() && saved["board_uid"] == uid);
     verify->setEnabled(enabled && idle);
   }
 };
@@ -386,6 +388,14 @@ GuideCalibrationPanel::GuideCalibrationPanel(QWidget* parent)
   setObjectName("guideCalibrationPanel");
 }
 GuideCalibrationPanel::~GuideCalibrationPanel() = default;
+bool GuideCalibrationPanel::selectTask(const QString& task) {
+  for (int i = 0; i < int(items.size()); ++i) {
+    if (items[i].task != task) continue;
+    ui_->select(i);
+    return true;
+  }
+  return false;
+}
 void GuideCalibrationPanel::setAppearance(const AppearanceTheme& theme) {
   ui_->plot->lineColor = theme.semanticInk(theme.accent(), theme.surface());
   ui_->plot->update();
@@ -418,22 +428,16 @@ void GuideCalibrationPanel::setSavedSnapshot(const QJsonObject& snapshot) {
   ui_->refresh();
 }
 void GuideCalibrationPanel::setState(const QJsonObject& device, bool available,
-                                     bool busy, bool unknown,
-                                     const QString& prepared,
-                                     const QString& blocker, bool canVerify,
-                                     bool executing) {
+                                     bool busy, bool unknown) {
   ui_->device = device;
   ui_->available = available;
   ui_->busy = busy;
   ui_->unknown = unknown;
-  ui_->prepared = prepared;
-  ui_->blocker = blocker;
-  ui_->canVerify = canVerify;
+  ui_->refresh();
+}
+void GuideCalibrationPanel::setExecuting(bool executing) {
   ui_->executing = executing;
   ui_->refresh();
-  if (!blocker.isEmpty() &&
-      (prepared == items[ui_->index].task || prepared == "config.save"))
-    showMessage(blocker);
 }
 void GuideCalibrationPanel::showMessage(const QString& message) {
   ui_->feedback->setText(message);

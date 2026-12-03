@@ -25,6 +25,8 @@ class GuideSpinPanel final : public QWidget {
  public:
   explicit GuideSpinPanel(QWidget* parent = nullptr);
   ~GuideSpinPanel() override;
+  /** 仅切换到给定试转模式，不确认或启动轴。 */
+  void selectMode(guide::SpinMode mode);
 
   /** 同步工作台配色主题至波形绘图区与语义卡片。 */
   void setAppearance(const AppearanceTheme& theme);

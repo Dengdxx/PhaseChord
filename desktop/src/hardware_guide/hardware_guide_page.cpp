@@ -16,13 +16,11 @@
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QImage>
-#include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
-#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -621,7 +619,7 @@ struct HardwareGuidePage::Ui {
     history_layout->addWidget(historyList, 1);
     auto* history_open = new QPushButton(u"打开对应测项"_s);
     auto* history_actions = new QHBoxLayout;
-    auto* manage_history = new QPushButton(u"会话 / 工况…"_s);
+    auto* manage_history = new QPushButton(u"验收记录管理…"_s);
     QObject::connect(manage_history, &QPushButton::clicked, owner, &HardwareGuidePage::openSessionSettings);
     history_actions->addWidget(manage_history);
     history_actions->addStretch();
@@ -1126,26 +1124,10 @@ struct HardwareGuidePage::Ui {
                                session && session->outputUnknown());
     }
     if (workspace->currentWidget() == calibration) {
-      QString blocker;
-      if (session && !prepared_task.isEmpty()) {
-        const auto evaluation = session->evaluate(prepared_task);
-        if (!evaluation.action_permitted)
-          blocker = evaluation.blockers.join(u"；"_s);
-      }
-      calibration->setState(
-          deviceReadback, connection_available, busy || spin_busy,
-          session && session->outputUnknown(), prepared_task, blocker,
-          !lastSaveAttempt().isEmpty(), busy && !active_attempt.isEmpty());
+      calibration->setState(deviceReadback, connection_available,
+                            busy || spin_busy,
+                            session && session->outputUnknown());
     }
-  }
-
-  QString lastSaveAttempt() const {
-    if (session)
-      for (auto it = session->attempts().crbegin();
-           it != session->attempts().crend(); ++it)
-        if (it->task_id == u"config.save"_s)
-          return it->terminal && it->execution.success ? it->id : QString{};
-    return {};
   }
 
   void refreshSection() {
@@ -1173,83 +1155,26 @@ struct HardwareGuidePage::Ui {
   }
 
   void connectWorkspace() {
-    QObject::connect(calibration, &GuideCalibrationPanel::detailRequested,
-                     owner,
-                     [this](const QString& task) { openDetail(task, {}); });
     QObject::connect(calibration, &GuideCalibrationPanel::cancelRequested,
                      owner, &HardwareGuidePage::cancelRequested);
-    QObject::connect(
-        calibration, &GuideCalibrationPanel::actionRequested, owner,
-        [this](const QString& id) {
-          if (busy || spin_busy || !connection_available ||
-              (session && session->outputUnknown()))
-            return;
-          if (connection_simulation && !session) {
-            emit owner->calibrationDemoRequested(id);
-            return;
-          }
-          if (!session) {
-            owner->openSessionSettings();
-            calibration->showMessage(u"请打开本次台架会话后再执行。"_s);
-            return;
-          }
-          if (!selectNode(id, {})) return;
-          QString error;
-          if (prepared_task == id) {
-            QJsonObject options;
-            const auto* task = catalog.task(id);
-            if (task->action["trial"] == "cal")
-              options["timeout_s"] = task->action["max_duration_s"];
-            if (id == "sense.zero") {
-              bool ok = false;
-              const auto approval = session->context()
-                                        .approvals.value("sense.zero.result")
-                                        .toObject();
-              const double limit = QInputDialog::getDouble(
-                  owner, u"三相电流校零"_s,
-                  u"本次允许的零电流标准差上限（A）"_s,
-                  approval["maximum"].toDouble(), 0.0, 1000.0, 6, &ok);
-              if (!ok) return;
-              if (limit <= 0) {
-                calibration->showMessage(u"请填写台架适用的正值噪声上限。"_s);
-                return;
-              }
-              options["max_zero_noise_a"] = limit;
-            }
-            if (!owner->requestExecution(options, true, &error))
-              calibration->showMessage(error);
-          } else if (!owner->requestPreparation(true, &error))
-            calibration->showMessage(error);
-        });
-    QObject::connect(
-        calibration, &GuideCalibrationPanel::verifyRequested, owner, [this] {
-          if (busy || spin_busy || !connection_available ||
-              (session && session->outputUnknown()))
-            return;
-          if (QMessageBox::question(
-                  owner, u"重启读回核对"_s,
-                  connection_simulation
-                      ? u"模拟重启并核对保存的全部参数和两张表？"_s
-                      : u"确认已人工重启并重新连接同一设备？"_s,
-                  QMessageBox::Yes | QMessageBox::Cancel,
-                  QMessageBox::Cancel) != QMessageBox::Yes)
-            return;
-          if (connection_simulation) {
-            emit owner->calibrationDemoRequested("verify");
-            return;
-          }
-          QString error;
-          if (!owner->requestSaveVerification(lastSaveAttempt(), true, &error))
-            calibration->showMessage(error);
-        });
     QObject::connect(tabs, &QButtonGroup::idClicked, owner, [this](int index) {
       showSection(static_cast<Section>(index));
     });
     QObject::connect(daily, &GuideDailyPanel::sessionRequested, owner,
                      &HardwareGuidePage::openSessionSettings);
-    QObject::connect(
-        daily, &GuideDailyPanel::taskRequested, owner,
-        [this](const QString& id, const QString& m) { openDetail(id, m); });
+    QObject::connect(daily, &GuideDailyPanel::taskRequested, owner,
+                     [this](const QString& id, const QString& m) {
+                       if (!session && calibration->selectTask(id))
+                         showSection(Section::Calibration);
+                       else
+                         openDetail(id, m);
+                     });
+    QObject::connect(daily, &GuideDailyPanel::spinRequested, owner,
+                     [this](bool position) {
+                       showSection(Section::Spin);
+                       spin->selectMode(position ? guide::SpinMode::Outer
+                                                 : guide::SpinMode::Current);
+                     });
     QObject::connect(
         daily, &GuideDailyPanel::prepareRequested, owner,
         [this](const QString& id, const QString& m, bool confirmed) {
@@ -2796,6 +2721,11 @@ void HardwareGuidePage::setDeviceReadback(const QJsonObject& info,
 bool HardwareGuidePage::openTaskFromStatus(const QString& task_id,
                                            const QString& measurement_id) {
   if (!ui_) return false;
+  if (!ui_->busy && !ui_->spin_busy && !ui_->session &&
+      ui_->calibration->selectTask(task_id)) {
+    ui_->showSection(Ui::Section::Calibration);
+    return true;
+  }
   const bool wasDetail = ui_->workspace->currentWidget() == ui_->detailPage;
   const QString oldTask = wasDetail ? selectedTask() : QString{};
   const QString oldMeasure = wasDetail ? selectedMeasurement() : QString{};

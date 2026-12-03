@@ -39,6 +39,24 @@ struct Result {
   QJsonObject parameters;
 };
 
+struct CalibrationReadback {
+  bool success = false;
+  bool output_unknown = false;
+  bool save_sent = false;
+  QString message;
+  QJsonObject ram;
+  QJsonObject saved;
+};
+
+/** 在已独占的串口或 CAN 上执行一次已由操作者确认的标定、保存或重启读回。
+ * expected 为确认时的整份设备配置，verify 时为上次保存的快照。
+ * 设备或配置不符时拒绝写入。中断后尽力停机，无法确认关桥时返回 output_unknown。
+ */
+CalibrationReadback runCalibration(
+    const QString& action, const QJsonObject& expected, bench::Console& console,
+    const std::atomic_bool& cancel,
+    const std::function<void(const QJsonObject&)>& progress = {});
+
 /** 执行一个实板任务并返回结构化结果。
  *  调用方须独占已打开的串口，在其所属后台线程执行，并保持 cancel 有效。
  *  progress 在调用线程上报告板卡状态。拒绝、异常和取消通过结果返回。

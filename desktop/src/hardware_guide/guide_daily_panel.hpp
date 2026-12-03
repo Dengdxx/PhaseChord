@@ -29,6 +29,8 @@ class GuideDailyPanel : public QWidget {
   void showMessage(const QString& message);
 
  signals:
+  /** 打开相应的试转面板，不发送电机指令。 */
+  void spinRequested(bool position);
   /** 请求宿主选择指定测项并开始只读准备，不会启动试验。 */
   void prepareRequested(const QString& taskId, const QString& measurementId,
                         bool confirmed);

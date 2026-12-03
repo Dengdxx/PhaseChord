@@ -2086,6 +2086,9 @@ GuideSpinPanel::GuideSpinPanel(QWidget* parent)
     : QWidget(parent), ui_(std::make_unique<Ui>(this)) {}
 
 GuideSpinPanel::~GuideSpinPanel() = default;
+void GuideSpinPanel::selectMode(guide::SpinMode mode) {
+  ui_->modeGroup->button(static_cast<int>(mode))->click();
+}
 
 void GuideSpinPanel::setAppearance(const AppearanceTheme& theme) {
   if (!ui_) return;

@@ -261,7 +261,6 @@ struct GuideDailyPanel::Ui {
   QLabel* feedback;
   QPushButton* detail;
   QWidget* archive;
-  QPushButton* sessionHint;
 
   Ui(GuideDailyPanel* parent, const guide::Catalog& tasks)
       : page(parent), catalog(tasks) {
@@ -430,11 +429,6 @@ struct GuideDailyPanel::Ui {
     feedback = Label({}, u"dailyFeedback"_s);
     main->addWidget(feedback);
     feedback->hide();
-    sessionHint = Button(u"创建会话后可记录"_s, u"dailySessionLink"_s);
-    sessionHint->setFlat(true);
-    sessionHint->setCursor(Qt::PointingHandCursor);
-    QObject::connect(sessionHint, &QPushButton::clicked, page,
-                     &GuideDailyPanel::sessionRequested);
     toolsRow = new QWidget;
     auto* tools = new QHBoxLayout(toolsRow);
     tools->setContentsMargins(0, 0, 0, 0);
@@ -453,7 +447,6 @@ struct GuideDailyPanel::Ui {
     actions->addWidget(manual);
     actions->addWidget(confirm);
     actions->addStretch();
-    actions->addWidget(sessionHint);
     actions->addWidget(prepare);
     actions->addWidget(execute);
     actions->addWidget(cancel);
@@ -529,6 +522,10 @@ struct GuideDailyPanel::Ui {
                                   manual->isChecked());
     });
     QObject::connect(execute, &QPushButton::clicked, page, [this] {
+      if (!session) {
+        emit page->spinRequested(positionGoal);
+        return;
+      }
       const bool accepted = confirm->isChecked();
       confirm->setChecked(false);
       if (step == Step::Verify) {
@@ -549,8 +546,6 @@ struct GuideDailyPanel::Ui {
     QObject::connect(correct, &QPushButton::clicked, page, [this] {
       if (!issues.isEmpty())
         resolve(issues.first());
-      else if (!session)
-        emit page->sessionRequested();
     });
     QObject::connect(detail, &QPushButton::clicked, page, [this] {
       emit page->taskRequested(TaskId(step), MeasurementId(step));
@@ -965,7 +960,6 @@ struct GuideDailyPanel::Ui {
     parameters->setVisible(preview && editing);
     advanced->setVisible(preview && (session || !simulation));
     toolsRow->setVisible(editing);
-    sessionHint->setVisible(!session && !unknown && !busy);
     archive->setVisible(step == Step::Result || step == Step::Save ||
                         step == Step::Verify);
     archive->setEnabled(!busy);
@@ -995,11 +989,10 @@ struct GuideDailyPanel::Ui {
     }
     const bool showExecution = step != Step::Result && canViewAction;
     const bool verifying = step == Step::Verify;
-    manual->setVisible(showExecution && !verifying && !prepared);
+    manual->setVisible(session && showExecution && !verifying && !prepared);
     confirm->setVisible(showExecution && (verifying || prepared));
     execute->setVisible(showExecution && (!session || verifying || prepared));
     prepare->setVisible(showExecution && session && !verifying && !prepared);
-    execute->setToolTip(!session ? u"执行前需创建或打开会话。"_s : QString{});
     manual->setEnabled(available);
     prepare->setEnabled(available && manual->isChecked());
     confirm->setEnabled(permitted);
@@ -1019,6 +1012,11 @@ struct GuideDailyPanel::Ui {
                                               : u"执行负向 Iq 阶跃"_s);
     } else if (motion())
       execute->setText(u"执行"_s + StepName(step));
+    if (!session) {
+      execute->setText(positionGoal ? u"打开外环试转"_s : u"打开电流试转"_s);
+      execute->setVisible(isMotion && browse);
+      execute->setEnabled(isMotion && browse && connected);
+    }
     for (auto* chip : chips) chip->setEnabled(!busy);
     for (int i = 0; i < goals->count(); ++i)
       if (auto* widget = goals->itemAt(i)->widget()) widget->setEnabled(!busy);
