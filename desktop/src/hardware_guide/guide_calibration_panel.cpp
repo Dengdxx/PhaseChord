@@ -17,6 +17,7 @@
 #include <array>
 
 #include "appearance/appearance.hpp"
+#include "cli/cli.hpp"
 #include "guide_saved_configuration.hpp"
 
 using namespace Qt::StringLiterals;
@@ -144,6 +145,9 @@ struct GuideCalibrationPanel::Ui {
   std::array<QLabel*, 3> metricNames, metricValues;
   QLabel *title, *ready, *description, *setup, *feedback, *storage;
   QPushButton *read, *run, *save, *verify, *cancel;
+  QFrame* faultStrip;
+  QLabel* faultText;
+  QPushButton* clear;
   TablePlot* plot;
   QJsonObject snapshot, saved, parameters, device;
   QHash<QString, QString> lastReadbacks;
@@ -159,6 +163,21 @@ struct GuideCalibrationPanel::Ui {
     read->setObjectName("calibrationRead");
     head->addWidget(read);
     main->addLayout(head);
+    faultStrip = card("guideBanner");
+    faultStrip->setProperty("tone", "danger");
+    auto* faultRow = new QHBoxLayout(faultStrip);
+    faultRow->setContentsMargins(10, 5, 10, 5);
+    faultText = label({}, "calibrationFaultText");
+    faultText->setWordWrap(true);
+    faultRow->addWidget(faultText, 1);
+    clear = new QPushButton(u"清除故障"_s);
+    clear->setObjectName("calibrationClearFault");
+    faultRow->addWidget(clear);
+    main->addWidget(faultStrip);
+    QObject::connect(clear, &QPushButton::clicked, panel, [this] {
+      emit owner->clearFaultRequested(
+          device["info"].toObject()["board_uid"].toString());
+    });
     columns = new QBoxLayout(QBoxLayout::LeftToRight);
     main->addLayout(columns);
     auto* sidebar = card();
@@ -349,6 +368,19 @@ struct GuideCalibrationPanel::Ui {
     const auto off = [&](const QString& k) {
       return status[k] == 0 || status[k] == false;
     };
+    const bool latched = available && (status["state"] == "fault" ||
+                                       status["fault"].toInt() != 0 ||
+                                       status["board_fault"].toInt() != 0);
+    faultStrip->setVisible(latched);
+    if (latched) {
+      faultText->setText(u"设备故障已锁存　"_s +
+                         bench::faultDescriptions(status).join(u" · "_s));
+      clear->setEnabled(
+          !uid.isEmpty() &&
+          (status["state"] == "fault" || status["state"] == "idle") &&
+          status["ok"] == true && !busy && !unknown && off("pwm") &&
+          off("armed") && off("zero_active"));
+    }
     const bool idle = fresh && status["state"] == "idle" && off("pwm") &&
                       off("armed") && off("zero_active") && off("fault") &&
                       off("board_fault");
@@ -358,6 +390,7 @@ struct GuideCalibrationPanel::Ui {
     ready->setText(unknown       ? u"输出未知"_s
                    : !available  ? u"未连接"_s
                    : busy        ? u"设备忙"_s
+                   : latched     ? u"故障锁存"_s
                    : !fresh      ? u"等待读取 RAM"_s
                    : deviceReady ? u"设备就绪"_s
                                  : u"未就绪 "_s + reply["reason"].toString());
@@ -365,7 +398,7 @@ struct GuideCalibrationPanel::Ui {
     run->setText(u"开始标定"_s);
     run->setEnabled(enabled && deviceReady);
     run->setToolTip(ready->text());
-    read->setEnabled(enabled && available && !uid.isEmpty());
+    read->setEnabled(enabled && available && !uid.isEmpty() && !latched);
     for (auto* button : list->buttons()) button->setEnabled(!busy);
     cancel->setVisible(executing);
     const bool equal = fresh && saved["board_uid"] == uid &&

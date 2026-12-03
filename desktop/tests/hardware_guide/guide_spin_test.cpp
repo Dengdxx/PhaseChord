@@ -122,6 +122,7 @@ class FakeConsole final : public bench::Console {
               {u"state"_s, state_->state},
               {u"pwm"_s, state_->pwm},
               {u"armed"_s, state_->armed},
+              {u"zero_active"_s, 0},
               {u"fresh"_s, 1},
               {u"fault"_s, state_->fault},
               {u"board_fault"_s, state_->boardFault},
@@ -1243,6 +1244,50 @@ void TestEmergencyDuringStopRamp() {
           "estop must interrupt a long normal-stop ramp and confirm shutdown");
 }
 
+void TestFaultClearBoundary() {
+  auto board = std::make_shared<FakeBoardState>();
+  board->state = "fault";
+  board->fault = 8;
+  guide::SpinController ctrl;
+  ctrl.setSimulatedMode(false, true);
+  int finished = 0, cleared = 0, failed = 0;
+  QObject::connect(&ctrl, &guide::SpinController::activeChanged,
+                   [&](bool active) {
+                     if (!active) ++finished;
+                   });
+  QObject::connect(&ctrl, &guide::SpinController::faultCleared,
+                   [&] { ++cleared; });
+  QObject::connect(&ctrl, &guide::SpinController::operationFailed,
+                   [&] { ++failed; });
+  auto invoke = [&](const QString& uid) {
+    const int previous = finished;
+    ctrl.clearFault([board] { return std::make_unique<FakeConsole>(board); },
+                    uid);
+    Require(WaitUntil([&] { return finished > previous; }),
+            "clear must return ownership");
+  };
+  invoke("another-board");
+  Require(failed == 1 && !board->commands.contains("clear"),
+          "different board must not receive clear");
+  board->armed = 1;
+  invoke({});
+  Require(failed == 2 && !board->commands.contains("clear"),
+          "armed bridge must not receive clear");
+  board->armed = 0;
+  board->boardFault = 5;
+  invoke({});
+  Require(failed == 3 && cleared == 0 && board->commands.count("clear") == 1,
+          "clear acknowledgment alone does not clear a persistent board fault");
+  board->boardFault = 0;
+  board->fault = 8;
+  board->state = "fault";
+  board->commands.clear();
+  invoke({});
+  Require(cleared == 1 &&
+              board->commands == QStringList{"status", "clear", "status"},
+          "clear confirms idle and never restarts");
+}
+
 void TestSimulatedVelocityReference() {
   for (const double moveLimit : {0.5, 0.0}) {
     guide::SpinController ctrl;
@@ -1329,6 +1374,7 @@ int main(int argc, char** argv) {
   TestPartialParameterWriteReadback();
   TestEmergencyDuringStopRamp();
   TestSimulatedVelocityReference();
+  TestFaultClearBoundary();
   TestSimulatedRunAndRunningWriteLock();
   return 0;
 }

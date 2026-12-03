@@ -36,6 +36,8 @@ class GuideCalibrationPanel final : public QWidget {
   void actionRequested(const QString& task, const QString& action,
                        const QJsonObject& expected);
   void cancelRequested();
+  /** 人工请求清除当前板卡的锁存故障，不启动标定。 */
+  void clearFaultRequested(const QString& boardUid);
 
  protected:
   void resizeEvent(QResizeEvent* event) override;

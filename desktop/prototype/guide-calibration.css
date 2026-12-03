@@ -50,6 +50,8 @@
 .cal-footer { margin-top: 12px; padding: 10px 16px; }
 .cal-footer strong { font-size: 14px; }
 .cal-dialog-actions { justify-content: end; margin-top: 12px; }
+.cal-fault { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; padding: 8px 12px; border: 1px solid var(--danger-border); border-radius: 6px; background: var(--danger-soft); color: var(--danger); }
+.cal-fault small { margin-inline-start: 12px; }
 @media (max-height: 850px) {
   .guide-scroll:has(> .cal-page) { padding-block: 10px; }
   .cal-top { margin-bottom: 8px; }

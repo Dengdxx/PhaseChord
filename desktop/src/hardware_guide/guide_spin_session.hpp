@@ -121,8 +121,10 @@ class SpinController final : public QObject {
   /** 立即请求紧急停机（串口 estop 或 CAN
    * 急停帧）并锁存故障状态；未处于运行线程时可通过 factory 发送独立急停。 */
   void emergencyStop(const ConsoleFactory& factory = {});
-  /** 停机态下尝试清除轴与板层故障（须先排除诱因）。 */
-  void clearFault(const ConsoleFactory& factory = {});
+  /** 排除诱因后手动清障，确认空闲关桥才报告成功。指定 UID
+   * 时先核对板卡并在清障后读回完整 RAM。 */
+  void clearFault(const ConsoleFactory& factory = {},
+                  const QString& expectedUid = {});
   /** 在命令超时转入 Uncertain 后，重新打开连接只读核对状态，确认 idle
    * 且关桥才解锁。 */
   void reprobe(const ConsoleFactory& factory = {});
@@ -144,6 +146,8 @@ class SpinController final : public QObject {
   void parametersLoaded(const QJsonObject& parameters);
   void parametersWritten(const QJsonObject& values, const QString& summary);
   void operationFailed(const QString& message);
+  /** 确认关桥且轴和板层故障均已清零。指定板卡 UID 时附带同一设备的最新 RAM。 */
+  void faultCleared(const QString& message, const QJsonObject& ram);
   void eventLogged(const QString& title, const QString& detail);
 
  private:

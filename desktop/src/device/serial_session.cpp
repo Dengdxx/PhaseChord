@@ -700,6 +700,9 @@ bool SerialSession::rebootSimulatedConfiguration() {
 QJsonObject SerialSession::simulatedReply(const QString& action) const {
   return IsSimulated(source_) ? fixture(action) : QJsonObject{};
 }
+void SerialSession::setSimulatedEmergencyStop(bool latched) {
+  if (IsSimulated(source_)) simulated_estop_ = latched;
+}
 
 void SerialSession::applySimulatedParameters(const QJsonObject& values) {
   if (!IsSimulated(source_)) return;
@@ -773,7 +776,7 @@ QJsonObject SerialSession::fixture(const QString& action) const {
   const int mask = p["current_zero_valid_mask"].toInt();
   if (action == "status") {
     return {{"ok", true},
-            {"state", "idle"},
+            {"state", simulated_estop_ ? "fault" : "idle"},
             {"cycle", 64231},
             {"pwm", 0},
             {"armed", 0},
@@ -785,7 +788,7 @@ QJsonObject SerialSession::fixture(const QString& action) const {
             {"current_valid",
              QJsonArray{mask & 1, (mask >> 1) & 1, (mask >> 2) & 1}},
             {"pwm_hz", p["pwm_hz"]},
-            {"fault", 0},
+            {"fault", simulated_estop_ ? 9 : 0},
             {"board_fault", 0}};
   }
   const bool open_loop = action == "open_loop";
@@ -794,7 +797,9 @@ QJsonObject SerialSession::fixture(const QString& action) const {
   const bool closed = (!calibration && !open_loop) || action == "cogging";
   const bool position = action == "position" || action == "cogging";
   QString reason;
-  if ((mask & 3) != 3)
+  if (simulated_estop_)
+    reason = "axis_fault";
+  else if ((mask & 3) != 3)
     reason = "current_zero";
   else if (action != "pwm" && p["bus_voltage_v"].toDouble() <= 0)
     reason = "bus_voltage";

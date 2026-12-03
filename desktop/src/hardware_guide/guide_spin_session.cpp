@@ -1080,32 +1080,60 @@ void SpinController::emergencyStop(const ConsoleFactory& factory) {
   }
 }
 
-void SpinController::clearFault(const ConsoleFactory& factory) {
+void SpinController::clearFault(const ConsoleFactory& factory,
+                                const QString& expectedUid) {
   if (isBusy()) return;
   if (impl_->simulated) {
     impl_->setPhase(SpinPhase::Idle);
+    emit faultCleared(u"已清除故障，设备处于待机。"_s, {});
     emit eventLogged(u"清除故障"_s, u"已恢复待机"_s);
     return;
   }
-  impl_->startWorker([this, factory] {
+  impl_->startWorker([this, factory, expectedUid] {
     try {
       if (!factory) bench::fail(u"缺少连接句柄。"_s);
       auto console = factory();
-      const auto r = console->exchange(u"clear"_s, kIdleCommandTimeoutMs);
+      if (!expectedUid.isEmpty()) {
+        const auto info = console->exchange("info", kIdleCommandTimeoutMs);
+        if (info["ok"] != true || info["board_uid"] != expectedUid)
+          bench::fail(u"板卡身份已变化，请重新读取设备状态。"_s);
+      }
+      const auto stopped = [](const QJsonObject& st) {
+        const auto off = [&](const QString& k) {
+          return st[k] == 0 || st[k] == false;
+        };
+        return IsStoppedStatus(st) && off("pwm") && off("armed") &&
+               off("zero_active");
+      };
+      const auto before = console->exchange("status", kIdleCommandTimeoutMs);
+      if (!stopped(before)) bench::fail(u"请先确认设备已关桥且校零结束。"_s);
+      const bool fault = before["state"] == "fault" ||
+                         bench::flag(before, "fault") ||
+                         bench::flag(before, "board_fault");
+      const bool acknowledged =
+          !fault ||
+          console->exchange(u"clear"_s, kIdleCommandTimeoutMs)["ok"] == true;
       const auto st = console->exchange(u"status"_s, kIdleCommandTimeoutMs);
-      const bool cleared = r.value(u"ok"_s).toBool() && IsStoppedStatus(st) &&
-                           st.value(u"state"_s) == u"idle"_s;
+      if (!acknowledged || !stopped(st) || st["state"] != "idle" ||
+          st["fault"] != 0 || st["board_fault"] != 0)
+        bench::fail(u"未确认清除故障，请先排除故障源。 "_s +
+                    bench::faultDescriptions(st).join(u" · "_s));
+      QJsonObject ram;
+      QString message = u"故障已清除，已确认空闲关桥。"_s;
+      if (!expectedUid.isEmpty()) {
+        try {
+          ram = bench::readConfigurationSnapshot(*console, expectedUid, {});
+        } catch (const std::exception& e) {
+          message += u" RAM 读回失败："_s + QString::fromUtf8(e.what());
+        }
+      }
       console.reset();
       QMetaObject::invokeMethod(
           this,
-          [this, cleared, st] {
-            if (cleared) {
-              impl_->setPhase(SpinPhase::Idle);
-              emit eventLogged(u"清除故障"_s, u"设备已回到健康空闲态"_s);
-            } else {
-              emit operationFailed(
-                  u"清除故障被拒绝，请确认故障源（过流/样本/硬件 break）已消除。"_s);
-            }
+          [this, message, ram] {
+            impl_->setPhase(SpinPhase::Idle);
+            emit faultCleared(message, ram);
+            emit eventLogged(u"清除故障"_s, message);
           },
           Qt::QueuedConnection);
     } catch (const std::exception& error) {

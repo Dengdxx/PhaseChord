@@ -14,7 +14,7 @@
     encoder: {title:'编码器误差校正', description:'正反向扫转，测量一圈内的角度偏差，生成 256 点校正表。', setup:'核对极对数，确认转轴可低负载自由转动，正反两个方向均有足够行程。', effect:'同时更新方向与换相偏置，并停用旧齿槽补偿。'},
     cogging: {title:'齿槽标定', description:'在 256 个机械位置双向驻留，测量抵消齿槽力矩所需的电流。', setup:'确认电流环和位置保持已验证，卸除周期性外负载，并留出完整行程。'}
   };
-  let selected = 'encoder';
+  let selected = urlParams.get('calFault') === 'motion' ? 'r' : 'encoder';
   const latest = new Map();
   const fmt = (value, places = 3) => String(Number(value.toFixed(places)));
 
@@ -92,6 +92,7 @@
        <small>${summary(id,p)}</small></button>`).join('')}</div>`).join('');
     return `<section class="cal-page">
       <header class="cal-top"><h2>标定校准</h2><button type="button" data-cal-action="read" ${!guideUI.isConnected() || guideUI.isBusy() ? 'disabled' : ''}>读取 RAM</button></header>
+      ${read?.status.state === 'fault' ? `<div class="cal-fault" role="alert"><span><strong>标定失败 · 检测到轴移动</strong><small>fault=${read.status.fault} · board_fault=${read.status.board_fault} · cal_failure=${read.status.cal_failure}</small></span><button data-cal-action="clear" ${guideUI.isBusy() || guideUI.isUnknown() || read.status.pwm || read.status.armed || read.status.zero_active ? 'disabled' : ''}>清除故障</button></div>` : ''}
       <div class="cal-layout"><nav class="cal-list" aria-label="标定项目">${nav}</nav>
       <article class="cal-detail"><div class="cal-title"><h3>${a.title}</h3><span class="cal-ready" data-ready="${!reason}">${reason ? '未就绪' : '设备就绪'}</span></div>
       <p class="cal-description">${a.description}</p>
@@ -104,7 +105,7 @@
       <span role="status">${reason || (last ? last.time + ' 已读回 · ' + last.change : '')}</span></div>
       </article></div>
       <footer class="cal-footer"><div><strong>配置保存</strong><span>${!read ? '等待读取 RAM' : saved.saved ? '当前 RAM 与已保存快照一致' : runs?.size ? '标定结果已写入 RAM，尚未保存到 Flash。' : '保存整份 RAM 配置，包含两张补偿表。'}</span></div>
-      <button type="button" data-cal-action="save" ${!read || guideUI.isBusy() || guideUI.isUnknown() || saved.saved ? 'disabled' : ''}>保存到 Flash</button></footer>
+      <button type="button" data-cal-action="save" ${!read || read.status.state !== 'idle' || guideUI.isBusy() || guideUI.isUnknown() || saved.saved ? 'disabled' : ''}>保存到 Flash</button></footer>
     </section>`;
   }
 
@@ -114,6 +115,11 @@
     if (b.dataset.calSelect) { selected = b.dataset.calSelect; window.render(); return; }
     const read = DailyGuide.deviceState().readback, a = actions[selected];
     switch (b.dataset.calAction) {
+      case 'clear':
+        if (read?.status.state !== 'fault' || read.status.pwm || read.status.armed || read.status.zero_active || guideUI.isBusy() || guideUI.isUnknown()) return;
+        GuideTask.clearCalibrationFault();
+        DailyGuide.refreshDevice();
+        break;
       case 'read': DailyGuide.refreshDevice(); break;
       case 'prepare':
         if (block(read)) return;

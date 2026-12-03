@@ -348,7 +348,9 @@ class Workbench : public WorkbenchFrame {
             if (!CurrentTarget().isReal()) {
               calibration->setSnapshot(session_.simulatedSnapshot());
               calibration->setSavedSnapshot(session_.simulatedSavedSnapshot());
-            } else
+            } else if (status_reply_["state"] != "fault" &&
+                       !Truth(status_reply_["fault"]) &&
+                       !Truth(status_reply_["board_fault"]))
               ReadRam({});
           });
       connect(
@@ -416,13 +418,20 @@ class Workbench : public WorkbenchFrame {
           }
           UpdateButtons();
         });
-    connect(&spin_controller_, &guide::SpinController::phaseChanged, this,
-            [this](guide::SpinPhase phase, const QString& detail) {
-              if (auto* spin = guide_->spinPanel()) {
-                spin->setSpinPhase(phase, detail);
-              }
-              UpdateButtons();
+    connect(
+        &spin_controller_, &guide::SpinController::phaseChanged, this,
+        [this](guide::SpinPhase phase, const QString& detail) {
+          if (!CurrentTarget().isReal() && phase == guide::SpinPhase::Fault) {
+            session_.setSimulatedEmergencyStop(true);
+            QTimer::singleShot(0, this, [this] {
+              if (!CurrentTarget().isReal()) Refresh();
             });
+          }
+          if (auto* spin = guide_->spinPanel()) {
+            spin->setSpinPhase(phase, detail);
+          }
+          UpdateButtons();
+        });
     connect(&spin_controller_, &guide::SpinController::telemetryUpdated, this,
             [this](const guide::SpinTelemetry& sample) {
               if (auto* spin = guide_->spinPanel())
@@ -448,13 +457,38 @@ class Workbench : public WorkbenchFrame {
     connect(&spin_controller_, &guide::SpinController::operationFailed, this,
             [this](const QString& msg) {
               if (auto* spin = guide_->spinPanel()) spin->showMessage(msg);
+              if (auto* panel = guide_->calibrationPanel();
+                  panel && panel->isVisible())
+                panel->showMessage(msg);
               ShowFeedback(msg);
+            });
+    connect(&spin_controller_, &guide::SpinController::faultCleared, this,
+            [this](const QString& message, const QJsonObject& ram) {
+              if (!CurrentTarget().isReal()) {
+                session_.setSimulatedEmergencyStop(false);
+                Refresh();
+              }
+              if (auto* panel = guide_->calibrationPanel()) {
+                if (!ram.isEmpty()) panel->setSnapshot(ram);
+                panel->showMessage(message);
+              }
             });
 
     auto canStartSpinOp = [this](bool allowWhenUnknown = false) {
       return !worker_ && !session_.busy() && !session_.liveTraceActive() &&
              (allowWhenUnknown || !GuideOutputUnknown());
     };
+    if (auto* panel = guide_->calibrationPanel())
+      connect(panel, &GuideCalibrationPanel::clearFaultRequested, this,
+              [this, canStartSpinOp](const QString& uid) {
+                if (uid.isEmpty() || uid != info_reply_["board_uid"] ||
+                    !session_.connected() || spin_active_ || !canStartSpinOp())
+                  return;
+                spin_target_ = CurrentTarget();
+                spin_refresh_after_end_ = true;
+                spin_controller_.clearFault(
+                    MakeSpinConsoleFactory(spin_target_), uid);
+              });
     if (auto* spin = guide_->spinPanel()) {
       connect(spin, &GuideSpinPanel::startSpinRequested, this,
               [this, canStartSpinOp](const guide::SpinTarget& target) {

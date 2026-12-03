@@ -63,7 +63,8 @@
   function session() {
     const key = guideUI.sessionKey();
     if (!sessions.has(key)) sessions.set(key, {
-      drafts: new Map(), ram: initialConfiguration(key), flash: null, snapshot: null, verified: false
+      drafts: new Map(), ram: initialConfiguration(key), flash: null, snapshot: null, verified: false,
+      motionFault: guideUI.linkMode() === 'demo' && urlParams.get('calFault') === 'motion'
     });
     return sessions.get(key);
   }
@@ -125,12 +126,14 @@
     const ready = {};
     for (const action of ['current','position','r','l','commutation','encoder','cogging']) {
       const first = configurationBlockers(action)[0];
-      ready[action] = first ? {ready:false, reason:first.code, description:first.reason, id:first.id, measureId:first.measureId}
+      ready[action] = session().motionFault ? {ready:false,reason:'axis_fault',description:'设备故障已锁存',id:'link.identify',measureId:'result'}
+        : first ? {ready:false, reason:first.code, description:first.reason, id:first.id, measureId:first.measureId}
         : {ready:true, reason:'ready'};
     }
     const valid = [1,2,4].map(bit => Number((ram.scalars.current_zero_valid_mask & bit) !== 0));
     return {info:{board_uid:'002900343147501832373433',fw:4,tick_hz:170000000},
-      status:{state:'idle',pwm:0,armed:0,fault:0,board_fault:0,zero_active:0,fresh:1,
+      status:{state:session().motionFault ? 'fault' : 'idle',pwm:0,armed:0,fault:session().motionFault ? 8 : 0,
+        cal_failure:session().motionFault ? 6 : 0,board_fault:0,zero_active:0,fresh:1,
         raw_valid:[1,1,1],encoder_valid:1,position_valid:1,current_valid:valid,pwm_hz:ram.scalars.pwm_hz},
       ready, configuration:structuredClone(ram)};
   }
@@ -610,5 +613,6 @@
   });
 
   /** 渲染目录任务的指定测项，测点视图、演练及记录均绑定同一测项。 */
-  window.GuideTask = { render, deviceReadback, configurationBlockers, configurationSummary, applyCalibration, saveConfiguration, verifyConfiguration };
+  window.GuideTask = { render, deviceReadback, configurationBlockers, configurationSummary, applyCalibration, saveConfiguration, verifyConfiguration,
+    clearCalibrationFault() { session().motionFault = false; } };
 })();

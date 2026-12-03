@@ -89,6 +89,8 @@ class SerialSession : public QObject {
    * 来源返回空对象。
    */
   QJsonObject simulatedReply(const QString& action) const;
+  /** 同步模拟试转的急停锁存，使各页读取同一故障状态。仅对模拟来源生效。 */
+  void setSimulatedEmergencyStop(bool latched);
   /** 在模拟执行器成功并确认关桥后应用本项结果；硬件连接不会受到影响。 */
   void applySimulatedAction(const QString& task, const QJsonObject& options);
   /** 在停机态更新演练 RAM 参数（修改 pole_pairs
@@ -143,6 +145,7 @@ class SerialSession : public QObject {
   QHash<Source, QJsonObject> simulated_parameters_;
   QJsonObject simulated_tables_;
   QJsonObject simulated_flash_;
+  bool simulated_estop_ = false;
   QSerialPort port_;
   std::shared_ptr<device::CanTransport> can_transport_;
   device::CanEndpoint can_endpoint_;

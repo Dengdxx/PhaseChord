@@ -122,6 +122,22 @@ void CheckCalibrationPage(QApplication& app, Workbench& window,
   confirm("calibrationVerify", QMessageBox::Yes);
   RequireRecovery(saved == window.session().simulatedSnapshot(),
                   "simulated reboot restores the entire saved snapshot");
+  sections->button(1)->click();
+  window.findChild<QPushButton*>("spinEstopButton")->click();
+  AwaitWorkbenchIdle(app, window);
+  sections->button(4)->click();
+  AwaitWorkbenchIdle(app, window);
+  auto* clear = panel->findChild<QPushButton*>("calibrationClearFault");
+  RequireRecovery(clear->isVisible() && clear->isEnabled(),
+                  "same simulated fault is visible on calibration page");
+  clear->click();
+  AwaitWorkbenchIdle(app, window);
+  RequireRecovery(
+      !clear->isVisible() &&
+          panel->findChild<QPushButton*>("calibrationStart")->isEnabled() &&
+          saved == window.session().simulatedSnapshot(),
+      "calibration clear restores readiness without changing RAM or rerunning "
+      "the action");
   auto* source = window.findChild<QComboBox*>("deviceSource");
   source->setCurrentIndex(source->findData(int(SerialSession::Source::Serial)));
   RequireRecovery(

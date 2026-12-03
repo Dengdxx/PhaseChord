@@ -19,6 +19,7 @@
 #include "commissioning/commissioning.hpp"
 #include "guide_configuration_fixture.hpp"
 #include "hardware_guide/guide_calibration_panel.hpp"
+#include "hardware_guide/guide_spin_session.hpp"
 #include "hardware_guide/hardware_guide_page.hpp"
 
 namespace {
@@ -38,6 +39,11 @@ class CalibrationBoard final : public ConfigurationBoard {
       return {{"ok", true},
               {"motion", bench::Row{{"samples", 17},
                                     {"peak_abs_velocity_turns_s", .02}}}};
+    }
+    if (command == "clear") {
+      calls << command;
+      state = "idle";
+      return {{"ok", true}};
     }
     if (command == "zero" || command.startsWith("cal ")) {
       calls << command;
@@ -100,6 +106,53 @@ void checkDirectCalibration() {
                          {{"r", board.exchange("ready r", 500)}});
   page.findChild<QButtonGroup*>("guideSections")->button(4)->click();
   auto* panel = page.calibrationPanel();
+  // 故障时无法读取完整 RAM，仍须能通过实际状态和板卡 UID 恢复。
+  auto faultState = board.exchange("status", 500);
+  faultState["state"] = "fault";
+  faultState["fault"] = 8;
+  faultState["cal_failure"] = 6;
+  page.setDeviceReadback(board.exchange("info", 500), faultState, {});
+  auto* clear = panel->findChild<QPushButton*>("calibrationClearFault");
+  require(clear && clear->isVisibleTo(panel) && clear->isEnabled(),
+          "latched fault must offer clearing without a RAM snapshot");
+  auto* banner = panel->findChild<QLabel*>("calibrationFaultText");
+  require(banner && banner->text().contains("cal_failure=6") &&
+              banner->text().contains(QStringLiteral("意外移动")),
+          "calibration failure must be decoded");
+  require(!panel->findChild<QPushButton*>("calibrationStart")->isEnabled(),
+          "fault must prevent starting");
+  faultState["pwm"] = 1;
+  page.setDeviceReadback(board.exchange("info", 500), faultState, {});
+  require(!clear->isEnabled(), "do not clear until the bridge is off");
+  auto idleAfterClear = board.exchange("status", 500);
+  idleAfterClear["cal_failure"] = 6;
+  page.setDeviceReadback(board.exchange("info", 500), idleAfterClear,
+                         {{"r", board.exchange("ready r", 500)}});
+  require(!clear->isVisibleTo(panel), "clear action disappears when healthy");
+  guide::SpinController recovery;
+  recovery.setSimulatedMode(false, true);
+  QEventLoop loop;
+  QJsonObject restored;
+  QObject::connect(&recovery, &guide::SpinController::faultCleared,
+                   [&](const QString&, const QJsonObject& snapshot) {
+                     restored = snapshot;
+                   });
+  QObject::connect(&recovery, &guide::SpinController::activeChanged,
+                   [&](bool active) {
+                     if (!active) loop.quit();
+                   });
+  recovery.clearFault(
+      [] {
+        auto console = std::make_unique<CalibrationBoard>();
+        console->state = "fault";
+        return console;
+      },
+      board.uid);
+  QTimer::singleShot(3000, &loop, &QEventLoop::quit);
+  loop.exec();
+  require(restored["board_uid"] == board.uid &&
+              restored["tables"].toObject()["cogging"].toArray().size() == 256,
+          "calibration recovery reads the full RAM on the same board");
   panel->setSnapshot(ram);
   panel->selectTask("cal.r");
   bool requested = false;
