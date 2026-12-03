@@ -36,6 +36,8 @@ struct UsageError : std::runtime_error {
 void print(const QString& message);
 // 以缩进格式将 JSON 对象输出到 stdout；一个对象可占多行。
 void printJson(const Row& value);
+/** 将 status 中非零的轴、板层和标定故障码解码为中文，未知码保留数值。 */
+QStringList faultDescriptions(const Row& status);
 // 取有限数值并校验闭区间 [low, high]；缺失、类型不符、NaN/Inf 或越界时以 name 为提示 fail()。
 double number(const QJsonValue& v, const QString& name, double low = -infinity, double high = infinity);
 // 读取 row[key] 的数值；缺失或非法时以 key 为提示 fail()。

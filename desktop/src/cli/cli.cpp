@@ -278,6 +278,29 @@ DeviceTarget openDevice(const Arguments& args, Console& console,
   }
   return target;
 }
+QStringList faultDescriptions(const Row& status) {
+  // 故障码是固件枚举值，数组下标即码；未知码保留数字并标记“未知”。
+  static const QMap<QString, QStringList> faultNames{
+      {"fault",
+       {"无", "板层故障", "采样失效", "编码器失效", "过流", "超速", "命令超时",
+        "控制错误", "标定失败", "急停", "跟随误差"}},
+      {"board_fault", {"无", "ADC", "SPI", "编码器", "超期", "硬件 break"}},
+      {"cal_failure",
+       {"无", "设置无效", "已取消", "超时", "样本无效", "过流", "意外移动",
+        "响应不足"}}};
+  QStringList descriptions;
+  for (const auto* key : {"fault", "board_fault", "cal_failure"}) {
+    if (status.value(key).toInt()) {
+      const int code = status[key].toInt();
+      descriptions << QString("%1=%2 (%3)")
+                          .arg(key)
+                          .arg(code)
+                          .arg(faultNames[key].value(code, "未知"));
+    }
+  }
+  return descriptions;
+}
+
 Row ready(Console& console, const QString& action) {
   auto r = console.exchange("ready " + action);
   const auto reason = r["reason"].toString();
@@ -701,20 +724,7 @@ int runCli(QStringList args, Console& console) {
         const auto pwm = status.contains("pwm") ? (flag(status, "pwm") ? "已启用" : "关闭") : "未报告";
         print("轴状态 " + status["state"].toString() + " · PWM " + pwm +
               " · 编码器" + (status["encoder_valid"].toVariant().toBool() ? "有效" : "无有效读数"));
-        // 故障码是固件枚举值，数组下标即码；未知码保留数字并标记“未知”。
-        const QMap<QString, QStringList> faultNames{
-            {"fault",
-             {"无", "板层故障", "采样失效", "编码器失效", "过流", "超速", "命令超时", "控制错误", "标定失败",
-              "急停", "跟随误差"}},
-            {"board_fault", {"无", "ADC", "SPI", "编码器", "超期", "硬件 break"}},
-            {"cal_failure",
-             {"无", "设置无效", "已取消", "超时", "样本无效", "过流", "意外移动", "响应不足"}}};
-        for (const auto* key : {"fault", "board_fault", "cal_failure"}) {
-          if (status.value(key).toInt()) {
-            const int code = status[key].toInt();
-            print(QString("%1=%2 (%3)").arg(key).arg(code).arg(faultNames[key].value(code, "未知")));
-          }
-        }
+        for (const auto& reason : faultDescriptions(status)) print(reason);
         if (!supported) {
           print("固件不支持按动作查询");
         }

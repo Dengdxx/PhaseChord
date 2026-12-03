@@ -29,9 +29,16 @@ void require(bool ok, const char* text) {
 class CalibrationBoard final : public ConfigurationBoard {
  public:
   bool refuse = false, loseReply = false, energized = false;
+  bool motionFault = false;
   double progress = 1.0;
   std::atomic_bool* cancelOnMotion = nullptr;
   bench::Row exchange(const QString& command, int timeout) override {
+    if (command == "cal status") {
+      calls << command;
+      return {{"ok", true},
+              {"motion", bench::Row{{"samples", 17},
+                                    {"peak_abs_velocity_turns_s", .02}}}};
+    }
     if (command == "zero" || command.startsWith("cal ")) {
       calls << command;
       if (loseReply) bench::fail("link lost after sending calibration");
@@ -60,6 +67,13 @@ class CalibrationBoard final : public ConfigurationBoard {
       reply["cal_failure"] = 0;
       reply["zero"] = QJsonArray{1, 1, 1};
       if (energized) {
+        if (motionFault) {
+          energized = false;
+          reply["state"] = "fault";
+          reply["fault"] = 8;
+          reply["cal_failure"] = 6;
+          return reply;
+        }
         reply["state"] = "calibration";
         reply["pwm"] = 1;
         if (cancelOnMotion)
@@ -141,6 +155,16 @@ void checkDirectCalibration() {
           board.calls.count("cal r") == sends,
       "firmware refusal prevents motion");
   board.refuse = false;
+  board.motionFault = true;
+  const auto failed =
+      commissioning::runCalibration("r", changed.ram, board, cancel);
+  require(!failed.success && failed.message.contains("fault=8") &&
+              failed.message.contains("cal_failure=6") &&
+              failed.message.contains("0.02 rev/s") &&
+              !board.calls.contains("clear"),
+          "retain the first R/L fault reason and measured peak; never clear or "
+          "restart automatically");
+  board.motionFault = false;
   board.progress = .4;
   require(
       !commissioning::runCalibration("r", changed.ram, board, cancel).success,
