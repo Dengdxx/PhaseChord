@@ -59,7 +59,7 @@ void Console::open(const QString& name) {
   }
   // 与固件 USART1 的配置一致；数据位、校验和停止位沿用 QSerialPort 的 8N1 默认值。
   port_.setPortName(name);
-  port_.setBaudRate(115200);
+  port_.setBaudRate(921600);
   if (!port_.open(QIODevice::ReadWrite)) {
     fail(name + ": " + port_.errorString());
   }

@@ -26,7 +26,7 @@ COMP1 与 DAC3_CH1 检查 A 相，COMP3 与 DAC1_CH1 检查 B 相。A/B 的零�
 | TIM2 | 170 MHz、32 位自由计数。CC1 捕获采样时刻，CC2 维护 PWM 提交截止，CC3 用于峰值构建的开桥校验，CC4 由异步编码器独占，用于预取截止。 |
 | SPI1 | 主机、Mode 3、16 位、MSB first、软件片选，时钟为 170 MHz/32=5.3125 MHz，PC4 片选使用低速 GPIO 边沿。预取使用两路半字 DMA，启动预热及校准由同步路径读写 SPI 寄存器。 |
 | TIM7、DMA1 CH1/CH2、PendSV | 异步构建专用。TIM7 单脉冲安排 CS 间隔，并经 `TIM7_UP` 触发 DMA1 CH2 向 SPI1 写命令。DMA1 CH1 由 `SPI1_RX` 请求收取数据。DMA 的收发缓冲位于普通 SRAM。PendSV 从 ADC 中断退出后启动预取。 |
-| USART1、USART3 | 115200 baud、8N1。USART1 使用中断接收和 DMA1 Channel5 发送，生成代码保留接收 DMA 初始化。USART3 引到下载口。 |
+| USART1、USART3 | USART1 使用 921600 baud、8N1 并启用 8 字节硬件 FIFO，采用中断接收和 DMA1 Channel5 发送，生成代码保留接收 DMA 初始化；USART3 保持 115200 baud 引到下载口。 |
 | FDCAN1 | 25 MHz HSE、经典 CAN 普通模式、500 kbit/s（启用自动重传）。Prescaler=1、Seg1=39、Seg2=10、SJW=10，采样点为 80%。配置 2 组标准滤波器：Filter 0 将 `0x200 + node` 实时帧路由至 `RX_FIFO0`，Filter 1 将 `0x300 + node` ISO-TP 管理帧路由至 `RX_FIFO1`。[CAN 帧格式](protocol.md#can-协议) |
 | CORDIC | COSINE，6 个计算周期，scale 0，Q1.31，一次写入并按 cos、sin 顺序读取两次。 |
 

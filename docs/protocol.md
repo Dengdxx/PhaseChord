@@ -4,7 +4,7 @@
 
 ## 串口命令
 
-USART1 使用 115200 baud、8N1。命令为一行可打印 ASCII，最多 127 个字符，以 CR 或 LF 结束。命令区分大小写，参数用空格分隔。每条命令返回一行 JSON，`ok` 表示命令是否被接受。等待应答后再发送下一条命令。[串口收发](../phasechord/src/communication/console.c)、[命令解析](../phasechord/src/communication/command.c)
+USART1 使用 921600 baud、8N1（启用 8 字节硬件 FIFO）。命令为一行可打印 ASCII，最多 127 个字符，以 CR 或 LF 结束。命令区分大小写，参数用空格分隔。每条命令返回一行 JSON，`ok` 表示命令是否被接受。等待应答后再发送下一条命令。[串口收发](../phasechord/src/communication/console.c)、[命令解析](../phasechord/src/communication/command.c)
 
 工作台的 `--cli command` 屏蔽启动、运动、直接 PWM、带电校准和故障注入。台架带电动作通过带超时和停机流程的试验命令执行。[校准](calibration.md)、[电流阶跃](developer-workflow.md)、[实板验证](hardware-validation.md)
 

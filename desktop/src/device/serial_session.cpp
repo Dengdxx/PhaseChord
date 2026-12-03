@@ -119,8 +119,8 @@ bool SerialSession::open(const QString& port) {
   if (source_ != Source::Serial) { return false; }
   close();
   port_.setPortName(port);
-  // 与固件 USART1 的配置一致：115200 8N1，无流控。
-  port_.setBaudRate(QSerialPort::Baud115200);
+  // 与固件 USART1 的配置一致：921600 8N1，无流控。
+  port_.setBaudRate(921600);
   port_.setDataBits(QSerialPort::Data8);
   port_.setParity(QSerialPort::NoParity);
   port_.setStopBits(QSerialPort::OneStop);

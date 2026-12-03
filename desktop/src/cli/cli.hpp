@@ -78,7 +78,7 @@ bool adcValid(const Row& row, int phase, bool current = false);
 // 检查 CLI 信号处理器置位的中断标志；收到 SIGINT/SIGTERM 后抛出消息为 Interrupted 的异常。
 void checkInterrupted();
 
-// 控制台通信抽象。可打开 115200 8N1 串口或标准 ISO-TP CAN 通道；
+// 控制台通信抽象。可打开 921600 8N1 串口或标准 ISO-TP CAN 通道；
 // 测试子类重写 open/exchange 注入模拟板卡。
 class Console {
  public:

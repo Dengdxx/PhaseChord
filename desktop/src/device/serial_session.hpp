@@ -35,7 +35,7 @@ class SerialSession : public QObject {
   ~SerialSession() override;
   // 关闭现有连接后切换来源；模拟来源不需要 open，connected() 直接为 true。
   void select(Source source);
-  // 用设备名 port 以 115200
+  // 用设备名 port 以 921600
   // 8N1、无流控打开串口，替换已有连接并清空收发缓冲区。 非 Serial
   // 来源直接返回 false；尝试打开端口失败时还会发出 disconnected。
   bool open(const QString& port);
