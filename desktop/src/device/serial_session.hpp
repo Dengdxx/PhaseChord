@@ -81,6 +81,10 @@ class SerialSession : public QObject {
   bool sendEmergencyStop();
   /** 读取本来源的演练快照；串口与 CAN 来源返回空对象。快照不可用于实板恢复。 */
   QJsonObject simulatedSnapshot() const;
+  /** 读取当前演练设备保存的完整配置；尚未保存或来源为实板时返回空对象。 */
+  QJsonObject simulatedSavedSnapshot() const;
+  /** 从演练 Flash 恢复标量和两张表并核对读回；没有本来源快照时返回 false。 */
+  bool rebootSimulatedConfiguration();
   /** 从当前演练 RAM 查询一条 info、status 或动作就绪回执；串口与 CAN
    * 来源返回空对象。
    */
@@ -137,6 +141,8 @@ class SerialSession : public QObject {
 
   Source source_ = Source::Serial;
   QHash<Source, QJsonObject> simulated_parameters_;
+  QJsonObject simulated_tables_;
+  QJsonObject simulated_flash_;
   QSerialPort port_;
   std::shared_ptr<device::CanTransport> can_transport_;
   device::CanEndpoint can_endpoint_;

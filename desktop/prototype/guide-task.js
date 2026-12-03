@@ -149,7 +149,42 @@
     const arrays = Object.values(model.ram.tables);
     return { count: Object.keys(model.ram.scalars).length, tableCount: arrays.length,
       tableSize: arrays[0].length, savedCount: model.snapshot && Object.keys(model.snapshot.scalars).length,
-      verified: model.verified };
+      saved: model.flash === JSON.stringify(model.ram), verified: model.verified };
+  }
+
+  /** 将一次模拟标定的结果写入会话 RAM；调用方先核对动作就绪和台架条件。 */
+  function applyCalibration(kind) {
+    const {ram} = session();
+    const p = ram.scalars;
+    switch (kind) {
+      case 'zero':
+        Object.assign(p, {offset_a:2047.9, offset_b:2048.4, offset_c:2048.1, current_zero_valid_mask:7});
+        break;
+      case 'r': p.phase_resistance_ohm = .806; break;
+      case 'l': p.phase_inductance_h = .000982; break;
+      case 'commutation':
+      case 'encoder':
+        Object.assign(p, {direction:-1, electrical_offset_rad:-.1093, commutation_calibrated:1,
+          encoder_correction_enabled:Number(kind === 'encoder'), cogging_enabled:0});
+        if (kind === 'encoder') {
+          p.encoder_correction_scale_turns = .0006;
+          ram.tables.encoder_correction = ram.tables.encoder_correction.map((_, i) => {
+            const a = 2 * Math.PI * i / 256;
+            return Math.round(127 * (.72 * Math.sin(a) + .23 * Math.sin(2*a + .8) + .05 * Math.cos(5*a)));
+          });
+        }
+        break;
+      case 'cogging':
+        p.cogging_scale_a = .042;
+        ram.tables.cogging = ram.tables.cogging.map((_, i) => {
+          const a = 2 * Math.PI * i / 256;
+          return Math.round(32767 * (.78 * Math.sin(7*a) + .22 * Math.sin(14*a + .5)));
+        });
+        p.cogging_enabled = 1;
+        break;
+      default: return;
+    }
+    session().verified = false;
   }
 
   /** 将当前会话的完整配置保存为独立演练快照；输出未知或动作进行中返回 null。 */
@@ -441,25 +476,16 @@
       session().verified = false;
       draft.result = '本地 RAM 写入读回：' + Object.entries(values).map(([k, v]) => k + ' = ' + v).join('、');
     } else {
-      const calibration = {
-        'sense.zero': {current_zero_valid_mask:7},
-        'cal.r': {phase_resistance_ohm:.8},
-        'cal.l': {phase_inductance_h:.001},
-        'cal.commutation': {commutation_calibrated:1},
-        'cal.encoder-basic': {encoder_correction_enabled:1,commutation_calibrated:1}
-      }[task.id];
+      const calibration = task.id === 'sense.zero' ? 'zero' : task.trial === 'cal' ? task.actionKind : null;
       if (calibration) {
+        applyCalibration(calibration);
         const ram = session().ram.scalars;
-        Object.assign(ram, calibration);
-        session().verified = false;
         const readbacks = {
-          'sense.zero': '三相电流零偏有效',
-          'cal.r': `相电阻 ${ram.phase_resistance_ohm} Ω`,
-          'cal.l': `相电感 ${ram.phase_inductance_h * 1000} mH`,
-          'cal.commutation': '换相关系已标定',
-          'cal.encoder-basic': '编码器修正已启用，换相关系已标定'
+          zero: '三相电流零偏有效', r: `相电阻 ${ram.phase_resistance_ohm} Ω`,
+          l: `相电感 ${ram.phase_inductance_h * 1000} mH`, commutation: '换相关系已标定',
+          encoder: '编码器修正已启用，换相关系已标定', cogging: '齿槽补偿已启用'
         };
-        draft.result = '模拟校准读回 · ' + readbacks[task.id];
+        draft.result = '模拟校准读回 · ' + readbacks[calibration];
         guideUI.log(task.title, draft.result, '已执行');
       } else {
         const settings = { ...task.defaults, ...task.parameters, ...values };
@@ -584,5 +610,5 @@
   });
 
   /** 渲染目录任务的指定测项，测点视图、演练及记录均绑定同一测项。 */
-  window.GuideTask = { render, deviceReadback, configurationBlockers, configurationSummary, saveConfiguration, verifyConfiguration };
+  window.GuideTask = { render, deviceReadback, configurationBlockers, configurationSummary, applyCalibration, saveConfiguration, verifyConfiguration };
 })();

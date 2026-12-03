@@ -10,6 +10,7 @@
 
 class AppearanceTheme;
 class GuideSpinPanel;
+class GuideCalibrationPanel;
 
 class HardwareGuidePage : public QScrollArea {
   Q_OBJECT
@@ -69,6 +70,8 @@ class HardwareGuidePage : public QScrollArea {
   void setSpinBusy(bool active);
   /** 返回嵌入式「电机试转」面板实例（资源加载失败时为空指针）。 */
   GuideSpinPanel* spinPanel() const;
+  /** 返回共享设备读回的标定页；目录加载失败时为空。 */
+  GuideCalibrationPanel* calibrationPanel() const;
   /** 打开会话和台架工况设置；当前运行期间不允许替换会话。 */
   void openSessionSettings();
   void updateProgress(const QJsonObject& progress);
@@ -99,6 +102,8 @@ class HardwareGuidePage : public QScrollArea {
   void waveRequested(const QString& baseline, const QString& candidate);
   /** 用户切换到「电机试转」子页时发出，供宿主按需触发只读参数同步。 */
   void spinSectionEntered();
+  /** 模拟来源且没有实板执行会话时，仅修改内存演练设备。 */
+  void calibrationDemoRequested(const QString& task);
 
  protected:
   void resizeEvent(QResizeEvent* event) override;

@@ -146,6 +146,7 @@ target_link_libraries(bench_cli PUBLIC guide_data wave_data Qt6::SerialPort Qt6:
 add_library(workbench_guide STATIC
     src/hardware_guide/hardware_guide_page.cpp
     src/hardware_guide/guide_daily_panel.cpp
+    src/hardware_guide/guide_calibration_panel.cpp
     src/hardware_guide/guide_library_panel.cpp
     src/hardware_guide/guide_spin_panel.cpp
     src/hardware_guide/guide_spin_panel.hpp
@@ -407,7 +408,8 @@ if(BUILD_TESTING)
     add_wave_demo(hardware_guide_recovery_test)
     add_hardware_guide_demo(hardware_guide_recovery_test)
     add_test(NAME hardware_guide_recovery COMMAND hardware_guide_recovery_test)
-    set_tests_properties(hardware_guide_recovery PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    add_test(NAME guide_calibration COMMAND hardware_guide_recovery_test calibration)
+    set_tests_properties(hardware_guide_recovery guide_calibration PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     add_executable(workbench_layout_test tests/shell/workbench_layout_test.cpp ${recovery_workbench_sources})
     target_link_libraries(workbench_layout_test PRIVATE workbench_guide wave_plot motor_profile_ui)
     if(WIN32)
@@ -451,7 +453,7 @@ if(BUILD_TESTING)
             ENVIRONMENT_MODIFICATION "${test_dll_paths}"
             TIMEOUT 20)
         set_tests_properties(guide_daily_panel guide_spin proportional_ui spin_control_render wave_data wave_export wave_plot wave_analysis wave_xy_plot wave_page appearance workbench_cli native_bench bench_stages identify_mechanics config_workflow cli_regressions can_isotp gui_proxy commissioning task_execution guide_commands guide_commands_save guide_commands_recovery guide_workflow guide_workflow_parameters guide_workflow_raw-checks guide_workflow_fault-stop guide_workflow_save guide_workflow_trajectory guide_workflow_cal-cancel guide_workflow_comparison-duration guide_workflow_budget guide_workflow_inspection guide_workflow_status-evidence guide_workflow_firmware guide_workflow_limits guide_workflow_readonly hardware_guide hardware_guide_flow hardware_guide_confirmation hardware_guide_recovery guide_model guide_model_approval guide_model_recovery guide_model_swap guide_model_protection guide_model_acceptance
-            workbench_gui_wave workbench_gui_appearance workbench_gui_guide workbench_layout workbench_layout_performance PROPERTIES
+            guide_calibration workbench_gui_wave workbench_gui_appearance workbench_gui_guide workbench_layout workbench_layout_performance PROPERTIES
             ENVIRONMENT_MODIFICATION "${test_dll_paths}")
     endif()
 endif()

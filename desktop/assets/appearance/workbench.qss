@@ -64,6 +64,9 @@ QLabel#title { color: @titleText@; font-size: 27px; font-weight: bold; }
 QLabel#heading { color: @headingText@; font-size: 17px; font-weight: bold; }
 QLabel#muted, QLabel#waveAlignment { color: @mutedText@; }
 QFrame#card, QFrame#waveTools, QWidget#channelPanel { background: @surface@; border: 1px solid @panelLine@; border-radius: 9px; }
+QPushButton[calibrationItem="true"] { background: transparent; border: 1px solid transparent; }
+QPushButton[calibrationItem="true"]:checked { background: @subtle@; border-color: @primary@; }
+QLabel#calibrationTitle { color: @headingText@; font-size: 21px; font-weight: bold; }
 QFrame#summary { background: @summary@; border-radius: 9px; }
 QLabel#summaryValue { color: @summaryText@; font-weight: 600; font-size: 21px; }
 QLabel#summaryCount { color: @summaryCount@; font-family: "Segoe UI"; font-weight: 600; font-size: 31px; }

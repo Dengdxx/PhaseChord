@@ -62,6 +62,8 @@ struct ExecutionResult {
   QStringList artifacts;
   QJsonObject parameters;
   QJsonObject execution;
+  QJsonObject saved_configuration;  // save 前的完整 RAM
+                                    // 快照，仅在执行成功且确认关桥后展示。
 };
 
 /** 查询单项是否允许由 GUI 请求执行；不代替准备、参数白名单或实板准入。

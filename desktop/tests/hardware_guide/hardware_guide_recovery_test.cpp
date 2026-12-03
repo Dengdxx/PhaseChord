@@ -7,9 +7,11 @@
 #include <QCheckBox>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFontDatabase>
 #include <QJsonDocument>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMessageBox>
 #include <QTemporaryDir>
 #include <QThread>
 #include <cstdio>
@@ -44,6 +46,88 @@ void AwaitWorkbenchIdle(QApplication& app, Workbench& window) {
            timer.elapsed() < 2000);
   RequireRecovery(source->isEnabled() && !window.session().busy(),
                   "workbench worker and automatic diagnosis finish");
+}
+
+void CheckCalibrationPage(QApplication& app, Workbench& window,
+                          const QString& screenshot) {
+  auto* sections = window.findChild<QButtonGroup*>("guideSections");
+  sections->button(4)->click();
+  auto* panel = window.findChild<GuideCalibrationPanel*>();
+  RequireRecovery(panel && panel->isVisibleTo(&window),
+                  "calibration page opens in the workbench");
+  auto confirm = [&](const char* name,
+                     QMessageBox::StandardButton answer = QMessageBox::Ok) {
+    auto* button = panel->findChild<QPushButton*>(name);
+    RequireRecovery(button && button->isEnabled(),
+                    "calibration control must be usable");
+    QTimer::singleShot(0, [answer] {
+      auto* dialog =
+          qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+      RequireRecovery(dialog && dialog->button(answer),
+                      "confirmation must precede the operation");
+      dialog->button(answer)->click();
+    });
+    button->click();
+    AwaitWorkbenchIdle(app, window);
+  };
+  auto params = [&] {
+    return window.session().simulatedSnapshot()["parameters"].toObject();
+  };
+  const auto before = window.session().simulatedSnapshot();
+  confirm("calibrationStart", QMessageBox::Cancel);
+  RequireRecovery(window.session().simulatedSnapshot() == before,
+                  "cancel must preserve simulated RAM");
+  for (const char* action :
+       {"zero", "r", "l", "commutation", "encoder", "cogging"}) {
+    panel->findChild<QPushButton*>("calibration-" + QByteArray(action))
+        ->click();
+    confirm("calibrationStart");
+    const auto p = params();
+    if (QString(action) == "zero")
+      RequireRecovery(
+          p["offset_a"] == 2047.9 && p["current_zero_valid_mask"] == 7,
+          "zero readback");
+    if (QString(action) == "r")
+      RequireRecovery(p["phase_resistance_ohm"] == .806, "resistance readback");
+    if (QString(action) == "l")
+      RequireRecovery(p["phase_inductance_h"] == .000982,
+                      "inductance readback");
+    if (QString(action) == "commutation")
+      RequireRecovery(p["direction"] == -1 && p["commutation_calibrated"] == 1,
+                      "commutation readback");
+    if (QString(action) == "encoder" || QString(action) == "cogging") {
+      const bool encoder = QString(action) == "encoder";
+      const QString key = encoder ? "encoder_correction" : "cogging";
+      const auto table = window.session()
+                             .simulatedSnapshot()["tables"]
+                             .toObject()[key]
+                             .toArray();
+      RequireRecovery(
+          table.size() == 256 && table[12].toInt() != 0 &&
+              p[key + "_enabled"] == 1 &&
+              panel->findChild<QWidget*>("calibrationCurve")->isVisible(),
+          "enabled table uses actual readback nodes");
+      if (encoder && !screenshot.isEmpty())
+        RequireRecovery(window.grab().save(screenshot),
+                        "save native Qt screenshot");
+    }
+  }
+  confirm("calibrationSave");
+  const auto saved = window.session().simulatedSnapshot();
+  panel->findChild<QPushButton*>("calibration-commutation")->click();
+  confirm("calibrationStart");
+  RequireRecovery(params()["cogging_enabled"] == 0 &&
+                      params()["encoder_correction_enabled"] == 0,
+                  "new angle basis disables both old tables");
+  confirm("calibrationVerify", QMessageBox::Yes);
+  RequireRecovery(saved == window.session().simulatedSnapshot(),
+                  "simulated reboot restores the entire saved snapshot");
+  auto* source = window.findChild<QComboBox*>("deviceSource");
+  source->setCurrentIndex(source->findData(int(SerialSession::Source::Serial)));
+  RequireRecovery(
+      !panel->findChild<QPushButton*>("calibrationStart")->isEnabled() &&
+          !panel->findChild<QWidget*>("calibrationCurve")->isVisible(),
+      "disconnect discards calibration readbacks");
 }
 
 void CheckDailyPreparation(QApplication& app, Workbench& window,
@@ -202,6 +286,15 @@ void CheckDailyPreparation(QApplication& app, Workbench& window,
 }  // namespace
 int main(int argc, char** argv) {
   QApplication app(argc, argv);
+#ifdef Q_OS_WIN
+  if (argc >= 2 && QByteArray(argv[1]) == "calibration") {
+    for (const auto& name :
+         {"msyh.ttc", "msyhbd.ttc", "segoeui.ttf", "consola.ttf"})
+      QFontDatabase::addApplicationFont(qEnvironmentVariable("WINDIR") +
+                                        "/Fonts/" + name);
+    app.setFont(QFont(u"Microsoft YaHei UI"_s, 10));
+  }
+#endif
   QTemporaryDir root;
   QSettings settings(root.path() + "/settings.ini", QSettings::IniFormat);
   Workbench window(SerialSession::Source::Calibrated, settings);
@@ -215,6 +308,11 @@ int main(int argc, char** argv) {
   } while (window.session().busy() && timer.elapsed() < 2000);
   RequireRecovery(!window.session().busy(),
                   "initial simulated diagnosis completes");
+  if (argc >= 2 && QByteArray(argv[1]) == "calibration") {
+    CheckCalibrationPage(
+        app, window, argc == 3 ? QString::fromLocal8Bit(argv[2]) : QString{});
+    return 0;
+  }
   auto* navigation = window.findChild<QTabBar*>("pageNav");
   auto* page = window.findChild<HardwareGuidePage*>();
   auto* details = window.findChild<QDialog*>("deviceStatusDialog");

@@ -16,11 +16,13 @@
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QImage>
+#include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -41,6 +43,7 @@
 #include <utility>
 
 #include "appearance/appearance.hpp"
+#include "guide_calibration_panel.hpp"
 #include "guide_catalog.hpp"
 #include "guide_daily_panel.hpp"
 #include "guide_execution_limits.hpp"
@@ -483,6 +486,14 @@ QIcon SectionIcon(int index, const AppearanceTheme& theme) {
         path.lineTo(17, 12);
         path.lineTo(22, 12);
         break;
+      case 4:
+        p.drawLine(QPointF(3, 7), QPointF(10, 7));
+        p.drawEllipse(QPointF(13, 7), 2.5, 2.5);
+        p.drawLine(QPointF(16, 7), QPointF(21, 7));
+        p.drawLine(QPointF(3, 17), QPointF(6, 17));
+        p.drawEllipse(QPointF(9, 17), 2.5, 2.5);
+        p.drawLine(QPointF(12, 17), QPointF(21, 17));
+        break;
       default:
         path.moveTo(3, 11);
         path.cubicTo(4, -1, 23, 1, 21, 14);
@@ -531,7 +542,7 @@ using guide::FindPowerMeta;
 }  // namespace
 
 struct HardwareGuidePage::Ui {
-  enum class Section { Daily, Spin, Diagnose, History };
+  enum class Section { Daily, Spin, Diagnose, History, Calibration };
   Section section = Section::Daily;
   explicit Ui(HardwareGuidePage* page) : owner(page) {}
 
@@ -545,9 +556,11 @@ struct HardwareGuidePage::Ui {
     tabs = new QButtonGroup(owner);
     tabs->setObjectName(u"guideSections"_s);
     const QStringList names{u"当前任务"_s, u"电机试转"_s, u"故障排查"_s,
-                            u"本次记录"_s};
-    for (int i = 0; i < names.size(); ++i) {
-      if (i == 3) top_row->addStretch();
+                            u"本次记录"_s, u"标定校准"_s};
+    for (auto tab : {Section::Daily, Section::Calibration, Section::Spin,
+                     Section::Diagnose, Section::History}) {
+      const int i = static_cast<int>(tab);
+      if (tab == Section::History) top_row->addStretch();
       auto* button = new QPushButton(names[i]);
       button->setProperty("workspaceNav", true);
       button->setCheckable(true);
@@ -625,6 +638,8 @@ struct HardwareGuidePage::Ui {
     QObject::connect(historyList, &QTreeWidget::itemActivated, owner,
                      inspectHistory);
     workspace->addWidget(history_page);
+    calibration = new GuideCalibrationPanel;
+    workspace->addWidget(calibration);
     detailPage = new QWidget;
     auto* detail_layout = new QVBoxLayout(detailPage);
     detail_layout->setContentsMargins(0, 4, 0, 0);
@@ -1110,6 +1125,27 @@ struct HardwareGuidePage::Ui {
                                connection_simulation, busy,
                                session && session->outputUnknown());
     }
+    if (workspace->currentWidget() == calibration) {
+      QString blocker;
+      if (session && !prepared_task.isEmpty()) {
+        const auto evaluation = session->evaluate(prepared_task);
+        if (!evaluation.action_permitted)
+          blocker = evaluation.blockers.join(u"；"_s);
+      }
+      calibration->setState(
+          deviceReadback, connection_available, busy || spin_busy,
+          session && session->outputUnknown(), prepared_task, blocker,
+          !lastSaveAttempt().isEmpty(), busy && !active_attempt.isEmpty());
+    }
+  }
+
+  QString lastSaveAttempt() const {
+    if (session)
+      for (auto it = session->attempts().crbegin();
+           it != session->attempts().crend(); ++it)
+        if (it->task_id == u"config.save"_s)
+          return it->terminal && it->execution.success ? it->id : QString{};
+    return {};
   }
 
   void refreshSection() {
@@ -1133,9 +1169,79 @@ struct HardwareGuidePage::Ui {
     tabs->button(static_cast<int>(next))->setChecked(true);
     refreshSection();
     refreshWorkflow();
+    if (next == Section::Calibration) emit calibration->readRequested();
   }
 
   void connectWorkspace() {
+    QObject::connect(calibration, &GuideCalibrationPanel::detailRequested,
+                     owner,
+                     [this](const QString& task) { openDetail(task, {}); });
+    QObject::connect(calibration, &GuideCalibrationPanel::cancelRequested,
+                     owner, &HardwareGuidePage::cancelRequested);
+    QObject::connect(
+        calibration, &GuideCalibrationPanel::actionRequested, owner,
+        [this](const QString& id) {
+          if (busy || spin_busy || !connection_available ||
+              (session && session->outputUnknown()))
+            return;
+          if (connection_simulation && !session) {
+            emit owner->calibrationDemoRequested(id);
+            return;
+          }
+          if (!session) {
+            owner->openSessionSettings();
+            calibration->showMessage(u"请打开本次台架会话后再执行。"_s);
+            return;
+          }
+          if (!selectNode(id, {})) return;
+          QString error;
+          if (prepared_task == id) {
+            QJsonObject options;
+            const auto* task = catalog.task(id);
+            if (task->action["trial"] == "cal")
+              options["timeout_s"] = task->action["max_duration_s"];
+            if (id == "sense.zero") {
+              bool ok = false;
+              const auto approval = session->context()
+                                        .approvals.value("sense.zero.result")
+                                        .toObject();
+              const double limit = QInputDialog::getDouble(
+                  owner, u"三相电流校零"_s,
+                  u"本次允许的零电流标准差上限（A）"_s,
+                  approval["maximum"].toDouble(), 0.0, 1000.0, 6, &ok);
+              if (!ok) return;
+              if (limit <= 0) {
+                calibration->showMessage(u"请填写台架适用的正值噪声上限。"_s);
+                return;
+              }
+              options["max_zero_noise_a"] = limit;
+            }
+            if (!owner->requestExecution(options, true, &error))
+              calibration->showMessage(error);
+          } else if (!owner->requestPreparation(true, &error))
+            calibration->showMessage(error);
+        });
+    QObject::connect(
+        calibration, &GuideCalibrationPanel::verifyRequested, owner, [this] {
+          if (busy || spin_busy || !connection_available ||
+              (session && session->outputUnknown()))
+            return;
+          if (QMessageBox::question(
+                  owner, u"重启读回核对"_s,
+                  connection_simulation
+                      ? u"模拟重启并核对保存的全部参数和两张表？"_s
+                      : u"确认已人工重启并重新连接同一设备？"_s,
+                  QMessageBox::Yes | QMessageBox::Cancel,
+                  QMessageBox::Cancel) != QMessageBox::Yes)
+            return;
+          if (connection_simulation) {
+            emit owner->calibrationDemoRequested("verify");
+            return;
+          }
+          QString error;
+          if (!owner->requestSaveVerification(lastSaveAttempt(), true, &error))
+            calibration->showMessage(error);
+        });
     QObject::connect(tabs, &QButtonGroup::idClicked, owner, [this](int index) {
       showSection(static_cast<Section>(index));
     });
@@ -1606,8 +1712,11 @@ struct HardwareGuidePage::Ui {
   }
   void notify(const QString& message) {
     const bool onDaily = workspace->currentWidget() == daily;
+    const bool onCalibration = workspace->currentWidget() == calibration;
     session_status->setText(message);
-    session_status->setVisible(!onDaily && !message.isEmpty());
+    session_status->setVisible(!onDaily && !onCalibration &&
+                               !message.isEmpty());
+    if (onCalibration) calibration->showMessage(message);
     if (onDaily) daily->showMessage(message);
   }
 
@@ -2094,6 +2203,7 @@ struct HardwareGuidePage::Ui {
   QButtonGroup* tabs = nullptr;
   GuideDailyPanel* daily = nullptr;
   GuideSpinPanel* spin = nullptr;
+  GuideCalibrationPanel* calibration = nullptr;
   QWidget* detailPage = nullptr;
   QTreeWidget* historyList = nullptr;
   QLabel* historyEmpty = nullptr;
@@ -2237,6 +2347,7 @@ void HardwareGuidePage::setAnimationsEnabled(bool) {}
 void HardwareGuidePage::setAppearance(const AppearanceTheme& theme) {
   if (!ui_) return;
   ui_->appearance = theme;
+  ui_->calibration->setAppearance(theme);
   for (auto* button : ui_->tabs->buttons())
     button->setIcon(SectionIcon(ui_->tabs->id(button), theme));
   ui_->applyAppearance();
@@ -2551,6 +2662,7 @@ bool HardwareGuidePage::completeExecution(const QString& attempt_id,
   const auto* task = ui_->catalog.task(selectedTask());
   const bool attached =
       guide::attachExecution(*ui_->session, *task, attempt_id, result, error);
+  ui_->active_attempt.clear();
   if (!attached) {
     for (const auto& attempt : ui_->session->attempts()) {
       if (attempt.id != attempt_id || attempt.terminal) continue;
@@ -2612,6 +2724,11 @@ bool HardwareGuidePage::acknowledgeRecovery(QString* error) {
 }
 void HardwareGuidePage::setConnection(bool available, bool simulation) {
   if (!ui_) return;
+  if ((ui_->connection_available && !available && !ui_->busy) ||
+      simulation != ui_->connection_simulation) {
+    ui_->calibration->setSnapshot({});
+    ui_->calibration->showMessage({});
+  }
   if (simulation != ui_->connection_simulation || (!available && !ui_->busy))
     ui_->clearPreparation();
   ui_->connection_available = available;
@@ -2652,10 +2769,18 @@ void HardwareGuidePage::setSpinBusy(bool active) {
 GuideSpinPanel* HardwareGuidePage::spinPanel() const {
   return ui_ ? ui_->spin : nullptr;
 }
+GuideCalibrationPanel* HardwareGuidePage::calibrationPanel() const {
+  return ui_ ? ui_->calibration : nullptr;
+}
 void HardwareGuidePage::updateProgress(const QJsonObject& progress) {
   if (!ui_) return;
   const auto state = progress.value("state").toString();
-  if (!state.isEmpty()) ui_->notify(u"当前动作状态："_s + state);
+  if (state == "calibration" && progress["cal_progress"].isDouble()) {
+    ui_->notify(u"标定进度 %1%"_s.arg(100 * progress["cal_progress"].toDouble(),
+                                      0, 'f', 1));
+  } else if (!state.isEmpty()) {
+    ui_->notify(u"当前动作状态："_s + state);
+  }
   ui_->session_status->setToolTip(Ui::jsonText(progress));
 }
 void HardwareGuidePage::setDeviceReadback(const QJsonObject& info,

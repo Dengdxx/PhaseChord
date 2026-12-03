@@ -100,8 +100,12 @@ void SerialSession::select(Source source) {
   // 先结束旧会话，避免模拟应答或残留数据落进新的来源状态。
   close();
   source_ = source;
-  if (IsSimulated(source) && !simulated_parameters_.contains(source))
+  if (IsSimulated(source) && !simulated_parameters_.contains(source)) {
     simulated_parameters_.insert(source, bench::simulatedRamParameters(true));
+    QJsonArray nodes;
+    for (int i = 0; i < 256; ++i) nodes.append(0);
+    simulated_tables_ = {{"encoder_correction", nodes}, {"cogging", nodes}};
+  }
 }
 
 bool SerialSession::open(const QString& port) {
@@ -678,13 +682,19 @@ void SerialSession::fail(const QString& message) {
 
 QJsonObject SerialSession::simulatedSnapshot() const {
   if (!IsSimulated(source_)) return {};
-  QJsonArray nodes;
-  for (int i = 0; i < 256; ++i) nodes.append(0);
   return {{"source", "simulation"},
           {"board_uid", fixture("info")["board_uid"]},
           {"parameters", simulated_parameters_.value(source_)},
-          {"tables",
-           QJsonObject{{"encoder_correction", nodes}, {"cogging", nodes}}}};
+          {"tables", simulated_tables_}};
+}
+QJsonObject SerialSession::simulatedSavedSnapshot() const {
+  return IsSimulated(source_) ? simulated_flash_ : QJsonObject{};
+}
+bool SerialSession::rebootSimulatedConfiguration() {
+  if (!IsSimulated(source_) || simulated_flash_.isEmpty()) return false;
+  simulated_parameters_[source_] = simulated_flash_["parameters"].toObject();
+  simulated_tables_ = simulated_flash_["tables"].toObject();
+  return simulatedSnapshot() == simulated_flash_;
 }
 
 QJsonObject SerialSession::simulatedReply(const QString& action) const {
@@ -707,15 +717,44 @@ void SerialSession::applySimulatedAction(const QString& task,
   auto& ram = simulated_parameters_[source_];
   if (task == "config.bench-params" || task == "config.position-params") {
     applySimulatedParameters(options["values"].toObject());
-  } else if (task == "sense.zero")
+  } else if (task == "config.save") {
+    simulated_flash_ = simulatedSnapshot();
+  } else if (task == "sense.zero") {
     ram["current_zero_valid_mask"] = 7;
-  else if (task == "cal.r")
-    ram["phase_resistance_ohm"] = .8;
+    ram["offset_a"] = 2047.9;
+    ram["offset_b"] = 2048.4;
+    ram["offset_c"] = 2048.1;
+  } else if (task == "cal.r")
+    ram["phase_resistance_ohm"] = .806;
   else if (task == "cal.l")
-    ram["phase_inductance_h"] = .001;
-  else if (task == "cal.commutation" || task == "cal.encoder-basic") {
-    ram["commutation_calibrated"] = 1;
-    if (task == "cal.encoder-basic") ram["encoder_correction_enabled"] = 1;
+    ram["phase_inductance_h"] = .000982;
+  else if (task == "cal.commutation" || task == "cal.encoder-basic" ||
+           task == "cal.encoder" || task == "algorithm.cogging-calibration") {
+    const bool cogging = task == "algorithm.cogging-calibration";
+    const bool encoder = task == "cal.encoder-basic" || task == "cal.encoder";
+    if (!cogging) {
+      ram["commutation_calibrated"] = 1;
+      ram["direction"] = -1;
+      ram["electrical_offset_rad"] = -.1093;
+      ram["encoder_correction_enabled"] = int(encoder);
+    }
+    ram["cogging_enabled"] = int(cogging);
+    if (encoder || cogging) {
+      ram[encoder ? "encoder_correction_scale_turns" : "cogging_scale_a"] =
+          encoder ? .0006 : .042;
+      QJsonArray nodes;
+      for (int i = 0; i < 256; ++i) {
+        const double angle = 2 * std::acos(-1.0) * i / 256;
+        const double value = encoder
+                                 ? 127 * (.72 * std::sin(angle) +
+                                          .23 * std::sin(2 * angle + .8) +
+                                          .05 * std::cos(5 * angle))
+                                 : 32767 * (.78 * std::sin(7 * angle) +
+                                            .22 * std::sin(14 * angle + .5));
+        nodes.append(int(std::round(value)));
+      }
+      simulated_tables_[encoder ? "encoder_correction" : "cogging"] = nodes;
+    }
   }
 }
 

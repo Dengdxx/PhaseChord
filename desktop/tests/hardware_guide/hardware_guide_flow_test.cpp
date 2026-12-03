@@ -96,12 +96,17 @@ int main(int argc, char** argv) {
           "reboot");
   auto* tasks = Find<QTreeWidget>(page, u"guideTasks"_s);
   auto* sections = Find<QButtonGroup>(page, u"guideSections"_s);
-  Require(sections->buttons().size() == 4 && sections->checkedId() == 0 &&
+  Require(sections->buttons().size() == 5 && sections->checkedId() == 0 &&
               page.session() == nullptr &&
               page.findChild<QWidget*>(u"guideAcceptance"_s) == nullptr &&
               page.findChild<QWidget*>(u"guideSpecial"_s) == nullptr,
           "daily tasks must open without creating a session and omit removed "
           "acceptance/assembly tabs");
+  sections->button(4)->click();
+  app.processEvents();
+  Require(Find<QWidget>(page, u"guideCalibrationPanel"_s)->isVisibleTo(&page) &&
+              sections->button(4)->x() < sections->button(1)->x(),
+          "calibration must be accessible before the spin tab");
   sections->button(1)->click();
   app.processEvents();
   Require(Find<QWidget>(page, u"guideSpinPanel"_s)->isVisibleTo(&page),

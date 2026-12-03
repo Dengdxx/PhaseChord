@@ -10,7 +10,7 @@
 
   URL 预览参数：
     ?page=device|wave|motors|appearance（旧的 guide 链接也打开设备调试）
-    ?section=daily|spin|diagnose|history
+    ?section=daily|spin|calibration|diagnose|history
     ?link=serial|can|demo（数据来源；默认串口）
     ?spin=open|current|outer（电机试转的默认模式）
     ?scenario=unknown
@@ -833,6 +833,7 @@ body.capture .proto-bar { display: none; }
 <link rel="stylesheet" href="guide-shell.css">
 <link rel="stylesheet" href="guide-daily.css">
 <link rel="stylesheet" href="guide-spin.css">
+<link rel="stylesheet" href="guide-calibration.css">
 <link rel="stylesheet" href="guide-library.css">
 <link rel="stylesheet" href="readability.css">
 <link rel="stylesheet" href="guide-task.css">
@@ -2979,6 +2980,7 @@ document.addEventListener('keydown', (e) => {
 <script src="guide-task.js"></script>
 <script src="guide-daily.js"></script>
 <script src="guide-spin.js"></script>
+<script src="guide-calibration.js"></script>
 <script src="guide-device-status.js"></script>
 <script src="motor-profile.js"></script>
 <script src="guide-shell.js"></script>

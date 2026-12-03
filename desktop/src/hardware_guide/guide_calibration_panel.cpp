@@ -1,0 +1,445 @@
+/** @file guide_calibration_panel.cpp
+ *  @brief 展示标定条件、RAM 参数和固件实际读回的补偿表。
+ */
+#include "guide_calibration_panel.hpp"
+
+#include <QButtonGroup>
+#include <QFrame>
+#include <QHBoxLayout>
+#include <QJsonArray>
+#include <QLabel>
+#include <QMessageBox>
+#include <QPainter>
+#include <QPushButton>
+#include <QResizeEvent>
+#include <QTime>
+#include <QVBoxLayout>
+#include <array>
+
+#include "appearance/appearance.hpp"
+#include "guide_saved_configuration.hpp"
+
+using namespace Qt::StringLiterals;
+namespace {
+struct Item {
+  QString task, action, group, title, description, setup;
+};
+const std::array<Item, 6> items{
+    {{"sense.zero", "zero", u"电流采样"_s, u"三相电流校零"_s,
+      u"测量三相零电流时的 ADC 偏置。"_s,
+      u"保持关桥，确认三相实际电流均为零。"_s},
+     {"cal.r", "r", u"电机电气参数"_s, u"相电阻辨识"_s,
+      u"用两档电压和稳态电流辨识绕组相电阻。"_s,
+      u"固定电机轴，核对限压、限流及独立断电条件。"_s},
+     {"cal.l", "l", u"电机电气参数"_s, u"相电感辨识"_s,
+      u"用电流瞬态和已生效的相电阻估算相电感。"_s,
+      u"固定电机轴，核对相电阻和允许的脉冲电流。"_s},
+     {"cal.commutation", "commutation", u"编码器与换相"_s, u"换相标定"_s,
+      u"正反向扫转，测量编码器方向和换相偏置。"_s,
+      u"核对极对数，给转轴留出自由扫转行程。完成后停用旧编码器误差表和齿槽补偿。"_s},
+     {"cal.encoder-basic", "encoder", u"编码器与换相"_s, u"编码器误差校正"_s,
+      u"正反向扫转，测量单圈角度偏差并生成 256 点校正表。"_s,
+      u"核对极对数和双向行程。完成后同时更新方向和换相偏置，停用旧齿槽补偿。"_s},
+     {"algorithm.cogging-calibration", "cogging", u"齿槽补偿"_s, u"齿槽标定"_s,
+      u"在 256 个位置双向驻留，测量抵消齿槽力矩所需的电流。"_s,
+      u"先验证电流闭环和位置保持，卸除周期性外负载并留出完整行程。"_s}}};
+QString number(const QJsonObject& p, const QString& key, double scale = 1) {
+  return p[key].isDouble() ? QString::number(p[key].toDouble() * scale, 'g', 6)
+                           : u"—"_s;
+}
+QString summary(int i, const QJsonObject& p) {
+  if (p.isEmpty()) return u"未读回"_s;
+  switch (i) {
+    case 0:
+      return p["current_zero_valid_mask"].toInt() == 7 ? u"三相有效"_s
+                                                       : u"待校零"_s;
+    case 1:
+      return p["phase_resistance_ohm"].toDouble() > 0
+                 ? number(p, "phase_resistance_ohm") + u" Ω"_s
+                 : u"待标定"_s;
+    case 2:
+      return p["phase_inductance_h"].toDouble() > 0
+                 ? number(p, "phase_inductance_h", 1000) + u" mH"_s
+                 : u"待标定"_s;
+    case 3:
+      return p["commutation_calibrated"].toInt() ? u"换相有效"_s : u"待标定"_s;
+    case 4:
+      return p["encoder_correction_enabled"].toInt() ? u"误差表已启用"_s
+                                                     : u"误差表未启用"_s;
+    default:
+      return p["cogging_enabled"].toInt() ? u"补偿已启用"_s : u"补偿未启用"_s;
+  }
+}
+QLabel* label(const QString& text, const QString& name = {}) {
+  auto* w = new QLabel(text);
+  w->setTextFormat(Qt::PlainText);
+  w->setObjectName(name);
+  return w;
+}
+QFrame* card(const QString& name = u"card"_s) {
+  auto* frame = new QFrame;
+  frame->setObjectName(name);
+  return frame;
+}
+class TablePlot : public QWidget {
+ public:
+  TablePlot() {
+    setMinimumHeight(135);
+    setMaximumHeight(150);
+    setObjectName("calibrationCurve");
+  }
+  QJsonArray nodes;
+  QColor lineColor = AppearanceTheme{}.accent();
+  double scale = 0;
+  bool encoder = false;
+
+ protected:
+  void paintEvent(QPaintEvent*) override {
+    if (nodes.size() != 256) return;
+    QPainter p(this);
+    const QRectF area = QRectF(rect()).adjusted(58, 23, -21, -22);
+    if (area.width() <= 0) return;
+    const auto mid = area.center().y();
+    const auto amp = area.height() / 2;
+    p.setPen(palette().text().color());
+    p.drawText(2, 15, encoder ? u"角度校正量 / °"_s : u"补偿电流 / mA"_s);
+    p.drawText(QRectF(0, 0, width() - 2, 20), Qt::AlignRight | Qt::AlignVCenter,
+               u"机械角度 · 256 点"_s);
+    for (int i = -1; i <= 1; ++i) {
+      const double y = mid - i * amp;
+      p.setPen(palette().midlight().color());
+      p.drawLine(QPointF(area.left(), y), QPointF(area.right(), y));
+      p.setPen(palette().text().color());
+      p.drawText(QRectF(0, y - 10, 52, 20), Qt::AlignRight | Qt::AlignVCenter,
+                 QString::number(i * scale, 'g', 3));
+    }
+    for (int i = 0; i <= 4; ++i) {
+      const double x = area.left() + area.width() * i / 4;
+      p.setPen(palette().midlight().color());
+      p.drawLine(QPointF(x, area.top()), QPointF(x, area.bottom()));
+      p.setPen(palette().text().color());
+      p.drawText(QRectF(x - 22, area.bottom() + 2, 44, 18), Qt::AlignCenter,
+                 QString::number(i * 90) + u"°"_s);
+    }
+    QPolygonF points;
+    for (int i = 0; i <= nodes.size(); ++i)
+      points << QPointF(
+          area.left() + area.width() * i / nodes.size(),
+          mid - (scale == 0 ? 0
+                            : amp * nodes[i % nodes.size()].toInt() /
+                                  (encoder ? 127. : 32767.)));
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(QPen(lineColor, 2));
+    p.drawPolyline(points);
+  }
+};
+}  // namespace
+
+struct GuideCalibrationPanel::Ui {
+  GuideCalibrationPanel* owner;
+  int index = 4;
+  QBoxLayout* columns;
+  QButtonGroup* list;
+  std::array<QLabel*, 6> states;
+  std::array<QLabel*, 3> metricNames, metricValues;
+  QLabel *title, *ready, *description, *setup, *feedback, *storage;
+  QPushButton *read, *run, *save, *verify, *cancel;
+  TablePlot* plot;
+  QJsonObject snapshot, saved, parameters, device;
+  QHash<QString, QString> lastReadbacks;
+  QString prepared, blocker;
+  bool available = false, busy = false, unknown = false, canVerify = false,
+       executing = false;
+
+  explicit Ui(GuideCalibrationPanel* panel) : owner(panel) {
+    auto* main = new QVBoxLayout(panel);
+    main->setContentsMargins(16, 10, 16, 10);
+    auto* head = new QHBoxLayout;
+    head->addWidget(label(u"标定校准"_s, "calibrationTitle"));
+    head->addStretch();
+    read = new QPushButton(u"读取 RAM"_s);
+    read->setObjectName("calibrationRead");
+    head->addWidget(read);
+    main->addLayout(head);
+    columns = new QBoxLayout(QBoxLayout::LeftToRight);
+    main->addLayout(columns);
+    auto* sidebar = card();
+    auto* rows = new QVBoxLayout(sidebar);
+    list = new QButtonGroup(panel);
+    for (int i = 0; i < int(items.size()); ++i) {
+      const auto& item = items[i];
+      if (!i || items[i - 1].group != item.group) {
+        if (i) rows->addSpacing(6);
+        rows->addWidget(label(item.group, "muted"));
+      }
+      auto* b = new QPushButton;
+      b->setAccessibleName(item.title);
+      b->setObjectName("calibration-" + item.action);
+      b->setCheckable(true);
+      b->setMinimumHeight(34);
+      b->setProperty("calibrationItem", true);
+      auto* line = new QHBoxLayout(b);
+      line->setContentsMargins(9, 3, 9, 3);
+      line->addWidget(label(item.title));
+      line->addStretch();
+      states[i] = label({}, "muted");
+      line->addWidget(states[i]);
+      for (auto* child : b->findChildren<QLabel*>())
+        child->setAttribute(Qt::WA_TransparentForMouseEvents);
+      list->addButton(b, i);
+      rows->addWidget(b);
+    }
+    list->button(index)->setChecked(true);
+    rows->addStretch();
+    columns->addWidget(sidebar, 1);
+    auto* detail = card();
+    auto* box = new QVBoxLayout(detail);
+    box->setContentsMargins(18, 14, 18, 14);
+    auto* titles = new QHBoxLayout;
+    title = label({}, "calibrationTitle");
+    ready = label({}, "muted");
+    titles->addWidget(title);
+    titles->addStretch();
+    titles->addWidget(ready);
+    box->addLayout(titles);
+    description = label({});
+    description->setWordWrap(true);
+    box->addWidget(description);
+    box->addSpacing(4);
+    box->addWidget(label(u"当前 RAM"_s, "heading"));
+    auto* values = card("guideSubtleBox");
+    auto* cells = new QHBoxLayout(values);
+    for (int i = 0; i < 3; ++i) {
+      auto* col = new QVBoxLayout;
+      metricNames[i] = label({}, "muted");
+      metricValues[i] = label({}, "heading");
+      col->addWidget(metricNames[i]);
+      col->addWidget(metricValues[i]);
+      cells->addLayout(col, 1);
+    }
+    box->addWidget(values);
+    plot = new TablePlot;
+    box->addWidget(plot);
+    box->addSpacing(6);
+    box->addWidget(label(u"执行条件"_s, "heading"));
+    setup = label({});
+    setup->setWordWrap(true);
+    box->addWidget(setup);
+    box->addStretch();
+    auto* ops = new QHBoxLayout;
+    run = new QPushButton;
+    run->setObjectName("calibrationStart");
+    run->setProperty("guidePrimary", true);
+    cancel = new QPushButton(u"取消动作"_s);
+    auto* details = new QPushButton(u"任务详情"_s);
+    ops->addWidget(run);
+    ops->addWidget(cancel);
+    ops->addStretch();
+    ops->addWidget(details);
+    box->addLayout(ops);
+    feedback = label({}, "muted");
+    feedback->setWordWrap(true);
+    box->addWidget(feedback);
+    columns->addWidget(detail, 3);
+    auto* foot = card();
+    auto* footRow = new QHBoxLayout(foot);
+    footRow->addWidget(label(u"配置保存"_s, "heading"));
+    storage = label({}, "muted");
+    storage->setWordWrap(true);
+    footRow->addWidget(storage, 1);
+    verify = new QPushButton(u"重启读回核对"_s);
+    verify->setObjectName("calibrationVerify");
+    footRow->addWidget(verify);
+    save = new QPushButton;
+    save->setObjectName("calibrationSave");
+    footRow->addWidget(save);
+    main->addWidget(foot);
+    main->addStretch();
+    QObject::connect(list, &QButtonGroup::idClicked, panel, [this](int i) {
+      index = i;
+      feedback->setText(lastReadbacks.value(items[i].task));
+      refresh();
+    });
+    QObject::connect(read, &QPushButton::clicked, panel,
+                     &GuideCalibrationPanel::readRequested);
+    QObject::connect(cancel, &QPushButton::clicked, panel,
+                     &GuideCalibrationPanel::cancelRequested);
+    QObject::connect(details, &QPushButton::clicked, panel, [this] {
+      emit owner->detailRequested(items[index].task);
+    });
+    QObject::connect(verify, &QPushButton::clicked, panel,
+                     &GuideCalibrationPanel::verifyRequested);
+    QObject::connect(run, &QPushButton::clicked, panel,
+                     [this] { confirm(false); });
+    QObject::connect(save, &QPushButton::clicked, panel,
+                     [this] { confirm(true); });
+    refresh();
+  }
+  void confirm(bool saving) {
+    const QString task = saving ? u"config.save"_s : items[index].task;
+    const QString text =
+        saving ? u"将当前 RAM 的全部参数和两张补偿表保存到 Flash。"_s
+               : items[index].setup;
+    if (QMessageBox::question(owner,
+                              saving ? u"保存到 Flash"_s : items[index].title,
+                              text, QMessageBox::Ok | QMessageBox::Cancel,
+                              QMessageBox::Cancel) == QMessageBox::Ok)
+      emit owner->actionRequested(task);
+  }
+  void refresh() {
+    const auto uid = device["info"].toObject()["board_uid"].toString();
+    const bool fresh =
+        available && !uid.isEmpty() && snapshot["board_uid"] == uid;
+    const auto p = fresh ? parameters : QJsonObject{};
+    const auto& item = items[index];
+    title->setText(item.title);
+    description->setText(item.description);
+    setup->setText(item.setup);
+    for (int i = 0; i < int(items.size()); ++i)
+      states[i]->setText(summary(i, p));
+    auto metric = [&](int i, const QString& name, const QString& key,
+                      const QString& unit = {}, double factor = 1,
+                      bool valid = true) {
+      metricNames[i]->setText(name);
+      metricValues[i]->setText(
+          valid && p.contains(key)
+              ? (number(p, key, factor) + " " + unit).trimmed()
+              : u"—"_s);
+    };
+    const bool comm = p["commutation_calibrated"].toInt();
+    if (index == 0) {
+      for (int i = 0; i < 3; ++i)
+        metric(i, QString(QChar('A' + i)) + u" 相零偏"_s,
+               "offset_" + QString(QChar('a' + i)), "counts", 1,
+               p["current_zero_valid_mask"].toInt() & (1 << i));
+    } else if (index <= 2) {
+      metric(0, u"相电阻 R"_s, "phase_resistance_ohm", u"Ω"_s);
+      metric(1, u"相电感 L"_s, "phase_inductance_h", "mH", 1000);
+      metric(2, u"校准电流上限"_s, "calibration_current_a", "A");
+    } else if (index <= 4) {
+      metric(0, u"编码器方向"_s, "direction", {}, 1, comm);
+      metric(1, u"换相偏置"_s, "electrical_offset_rad", "rad", 1, comm);
+      if (index == 3)
+        metric(2, u"极对数"_s, "pole_pairs");
+      else
+        metric(2, u"校正满幅"_s, "encoder_correction_scale_turns", u"°"_s, 360,
+               p["encoder_correction_enabled"].toInt());
+    } else {
+      metric(0, u"补偿满幅"_s, "cogging_scale_a", "mA", 1000,
+             p["cogging_enabled"].toInt());
+      metric(1, u"运行限流"_s, "current_limit_a", "A");
+      metric(2, u"转矩常数 Kt"_s, "torque_constant_nm_per_a", u"N·m/A"_s);
+    }
+    const bool enc = index == 4;
+    const QString key = enc ? "encoder_correction" : "cogging";
+    plot->nodes = snapshot["tables"].toObject()[key].toArray();
+    plot->scale = enc ? p["encoder_correction_scale_turns"].toDouble() * 360
+                      : p["cogging_scale_a"].toDouble() * 1000;
+    plot->encoder = enc;
+    plot->setVisible((enc || index == 5) && p[key + "_enabled"].toInt() &&
+                     plot->nodes.size() == 256);
+    plot->update();
+    const auto status = device["status"].toObject();
+    const auto off = [&](const QString& k) {
+      return status[k] == 0 || status[k] == false;
+    };
+    const bool idle = fresh && status["state"] == "idle" && off("pwm") &&
+                      off("armed") && off("zero_active") && off("fault") &&
+                      off("board_fault");
+    const auto reply = device["readiness"].toObject()[item.action].toObject();
+    const bool deviceReady =
+        idle && (index == 0 || (reply["ok"] == true && reply["ready"] == true));
+    ready->setText(unknown       ? u"输出未知"_s
+                   : !available  ? u"未连接"_s
+                   : busy        ? u"设备忙"_s
+                   : !fresh      ? u"等待读取 RAM"_s
+                   : deviceReady ? u"设备就绪"_s
+                                 : u"未就绪 "_s + reply["reason"].toString());
+    const bool enabled = !busy && !unknown;
+    const bool staged = prepared == item.task;
+    run->setText(staged ? u"确认执行标定"_s : u"开始标定"_s);
+    run->setEnabled(enabled && deviceReady && (!staged || blocker.isEmpty()));
+    run->setToolTip(staged ? blocker : ready->text());
+    read->setEnabled(enabled && available && !uid.isEmpty());
+    for (auto* button : list->buttons()) button->setEnabled(!busy);
+    cancel->setVisible(executing);
+    const bool equal = fresh && saved["board_uid"] == uid &&
+                       saved["parameters"] == snapshot["parameters"] &&
+                       saved["tables"] == snapshot["tables"];
+    storage->setText(!fresh  ? u"等待读取 RAM"_s
+                     : equal ? u"当前 RAM 与保存快照一致"_s
+                     : !lastReadbacks.isEmpty()
+                         ? u"标定结果已读回 RAM，可保存整份配置。"_s
+                         : u"保存整份 RAM 配置，包含两张补偿表。"_s);
+    const bool savePrepared = prepared == "config.save";
+    save->setText(savePrepared ? u"确认保存到 Flash"_s : u"保存到 Flash"_s);
+    save->setEnabled(enabled && idle && !equal &&
+                     (!savePrepared || blocker.isEmpty()));
+    verify->setVisible(canVerify || (saved["source"] == "simulation" &&
+                                     saved["board_uid"] == uid));
+    verify->setEnabled(enabled && idle);
+  }
+};
+
+GuideCalibrationPanel::GuideCalibrationPanel(QWidget* parent)
+    : QWidget(parent), ui_(std::make_unique<Ui>(this)) {
+  setObjectName("guideCalibrationPanel");
+}
+GuideCalibrationPanel::~GuideCalibrationPanel() = default;
+void GuideCalibrationPanel::setAppearance(const AppearanceTheme& theme) {
+  ui_->plot->lineColor = theme.semanticInk(theme.accent(), theme.surface());
+  ui_->plot->update();
+}
+void GuideCalibrationPanel::setSnapshot(const QJsonObject& snapshot,
+                                        const QString& completedTask) {
+  const bool sameDevice =
+      !snapshot.isEmpty() &&
+      ui_->snapshot.value("board_uid") == snapshot.value("board_uid") &&
+      ui_->snapshot.value("source") == snapshot.value("source");
+  const auto previous = sameDevice ? ui_->parameters : QJsonObject{};
+  if (!sameDevice) ui_->lastReadbacks.clear();
+  ui_->snapshot = snapshot;
+  ui_->parameters = snapshot["source"] == "simulation"
+                        ? snapshot["parameters"].toObject()
+                        : guide::configurationParameters(snapshot);
+  for (int i = 0; i < int(items.size()); ++i) {
+    if (items[i].task != completedTask || snapshot.isEmpty()) continue;
+    auto change = summary(i, ui_->parameters);
+    if (!previous.isEmpty() && summary(i, previous) != change)
+      change = summary(i, previous) + u" → "_s + change;
+    ui_->lastReadbacks[completedTask] =
+        QTime::currentTime().toString("HH:mm:ss") + u" 已读回 · "_s + change;
+    if (i == ui_->index) showMessage(ui_->lastReadbacks[completedTask]);
+  }
+  ui_->refresh();
+}
+void GuideCalibrationPanel::setSavedSnapshot(const QJsonObject& snapshot) {
+  ui_->saved = snapshot;
+  ui_->refresh();
+}
+void GuideCalibrationPanel::setState(const QJsonObject& device, bool available,
+                                     bool busy, bool unknown,
+                                     const QString& prepared,
+                                     const QString& blocker, bool canVerify,
+                                     bool executing) {
+  ui_->device = device;
+  ui_->available = available;
+  ui_->busy = busy;
+  ui_->unknown = unknown;
+  ui_->prepared = prepared;
+  ui_->blocker = blocker;
+  ui_->canVerify = canVerify;
+  ui_->executing = executing;
+  ui_->refresh();
+  if (!blocker.isEmpty() &&
+      (prepared == items[ui_->index].task || prepared == "config.save"))
+    showMessage(blocker);
+}
+void GuideCalibrationPanel::showMessage(const QString& message) {
+  ui_->feedback->setText(message);
+}
+void GuideCalibrationPanel::resizeEvent(QResizeEvent* event) {
+  QWidget::resizeEvent(event);
+  ui_->columns->setDirection(width() < 740 ? QBoxLayout::TopToBottom
+                                           : QBoxLayout::LeftToRight);
+}

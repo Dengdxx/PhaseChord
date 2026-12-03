@@ -704,6 +704,7 @@ ExecutionResult run(const ExecutionRequest& request, Console& console,
       bench::writeJson(path, snapshot, true);
       result.artifacts << path;
       experiment->call("save");
+      result.saved_configuration = snapshot;
       experiment->pending("save_reboot_verification",
                           "人工重启后重新读回全量配置并建立必要机械参考。");
     } else {
