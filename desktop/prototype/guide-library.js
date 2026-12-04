@@ -456,30 +456,25 @@
 
   const expandedChecks = symptoms.map(() => new Set([0]));
   const view = { choice: 0, query: '' };
-  const statusText = { passed: '已通过', 'in-range': '读数在范围内', pending: '待补证', failed: '未通过', unmeasured: '未测' };
+  const routeLabels = {
+    'config.bench-params': '标定参数设置',
+    'config.position-params': '外环试转参数',
+    'config.save': '标定校准 · 保存与核对'
+  };
 
   function escape(text) {
     return String(text).replace(/[&<>"']/g, ch => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[ch]);
-  }
-
-  function resultState(task, measure) {
-    return window.guideUI?.measureStatus?.(task.id, measure?.id)
-      || (window.guideUI?.completed?.(task.id) ? 'passed' : 'unmeasured');
-  }
-
-  function status(task, measure) {
-    const state = resultState(task, measure);
-    return `<span class="gl-status gl-${state}"><i aria-hidden="true"></i>${statusText[state] || '未测'}</span>`;
   }
 
   function taskRow(id, measurement) {
     const task = byId.get(id);
     const measure = measurement && task.measurements.find(item => item.id === measurement);
     const subtitle = measure ? task.title : benches[task.bench];
+    const title = measure ? measure.title : (routeLabels[id] || task.title);
     return `<button type="button" class="gl-task" data-gl-task="${id}" ${measure ? 'data-gl-measure="' + measure.id + '"' : ''}>
-      <span class="gl-task-label"><strong>${escape(measure ? measure.title : task.title)}</strong>
+      <span class="gl-task-label"><strong>${escape(title)}</strong>
       <small>${escape(subtitle)}${!measure && task.measurements.length > 1 ? ' · ' + task.measurements.length + ' 个测项' : ''}</small></span>
-      ${status(task, measure)}<span class="gl-arrow" aria-hidden="true">›</span></button>`;
+      <span class="gl-arrow" aria-hidden="true">›</span></button>`;
   }
 
   function diagnosisPane() {
@@ -495,7 +490,8 @@
             const [id, measurement] = ref.split('/');
             const task = byId.get(id);
             const measure = measurement && task.measurements.find(item => item.id === measurement);
-            return `<button type="button" data-gl-task="${id}" ${measure ? 'data-gl-measure="' + measure.id + '"' : ''}>${escape(measure ? measure.title : task.title)} <span aria-hidden="true">›</span></button>`;
+            const label = measure ? measure.title : (routeLabels[id] || task.title);
+            return `<button type="button" data-gl-task="${id}" ${measure ? 'data-gl-measure="' + measure.id + '"' : ''}>${escape(label)} <span aria-hidden="true">›</span></button>`;
           }).join('')}</div></details></li>`).join('')}</ol>
       </section></div>`;
   }

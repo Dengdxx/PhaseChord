@@ -31,10 +31,8 @@
 }
 .gh-nav .guide-icon { width: 14px; height: 14px; }
 .gh-nav button:first-child { margin-left: -.5rem; }
-.gh-nav [data-gh-section="history"] { margin-left: auto; }
 .gh-nav button:hover { background: var(--subtle); }
 .gh-nav button[aria-current] { color: var(--accent-ink); border-bottom-color: var(--primary); font-weight: 650; }
-.gh-nav small { background: var(--selected); padding: .03rem .36rem; border-radius: .6rem; font-variant-numeric: tabular-nums; }
 .guide-scroll { flex: 1; min-height: 0; overflow: auto; padding-block: 1.25rem 1.55rem; scrollbar-gutter: stable; }
 .gh-warning {
   margin: .85rem clamp(1.2rem, 2.7%, 2.8rem) 0; display: flex; align-items: center;
@@ -44,24 +42,7 @@
 .gh-warning button { margin-left: auto; }
 .gh-heading, .gh-dialog-head { display: flex; align-items: center; justify-content: space-between; gap: .7rem; flex-wrap: wrap; }
 .gh-heading h2, .gh-dialog-head h2 { font-size: 1.3rem; }
-.gh-heading p, .gh-empty p, .gh-detail-meta { color: var(--ink-secondary); }
-.gh-heading p { margin-top: .4rem; }
-.gh-empty {
-  display: grid; justify-items: center; align-content: center; gap: .65rem;
-  min-height: 17rem; border: 1px dashed var(--line-strong); border-radius: 10px; margin-top: 1.15rem;
-}
-.gh-empty > svg { color: var(--muted); }
-.gh-empty button { margin-top: .5rem; }
-.gh-log { list-style: none; padding: 0; margin: 1.1rem 0 0; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
-.gh-log li { display: grid; grid-template-columns: 5.4rem minmax(0,1fr) auto auto; align-items: center; gap: 1rem; padding: .8rem 1rem; }
-.gh-log li + li { border-top: 1px solid var(--line-soft); }
-.gh-log time, .gh-log small { color: var(--muted); font-size: .83rem; }
-.gh-log time { font-family: Consolas, monospace; }
-.gh-log-copy { display: grid; gap: .2rem; overflow-wrap: anywhere; }
-.gh-log-copy span { color: var(--ink-secondary); }
-.gh-outcome { font-size: .84rem; color: var(--ink-secondary); }
-.gh-outcome[data-tone="passed"] { color: var(--green-ink); }
-.gh-outcome[data-tone="failed"] { color: var(--danger); }
+.gh-heading p { margin-top: .4rem; color: var(--ink-secondary); }
 #guide-dialog { border: 1px solid var(--line-strong); border-radius: 10px; width: min(31rem, 90vw); padding: 1.3rem; background: var(--surface); color: var(--ink); }
 #guide-dialog::backdrop { background: rgb(30 29 25 / .35); }
 #guide-dialog p { margin: .9rem 0; line-height: 1.65; overflow-wrap: anywhere; }
@@ -83,8 +64,4 @@
   .gh-nav button { flex: none; padding: .55rem .58rem; font-size: .9rem; }
   .gh-nav .guide-icon { display: none; }
   .gh-device-top, .gh-nav, .guide-scroll { padding-inline: .85rem; }
-  .gh-log li { grid-template-columns: minmax(0,1fr) auto; gap: .45rem .8rem; }
-  .gh-log time { grid-column: 1; }
-  .gh-log-copy { grid-row: 2; grid-column: 1 / -1; }
-  .gh-log button { grid-column: 2; grid-row: 1; }
 }

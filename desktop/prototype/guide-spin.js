@@ -244,17 +244,14 @@
 
   function getHostContext() {
     const deviceState =
-      window.DailyGuide && typeof window.DailyGuide.deviceState === 'function'
-        ? window.DailyGuide.deviceState()
+      window.GuideTask && typeof window.GuideTask.deviceState === 'function'
+        ? window.GuideTask.deviceState()
         : { disconnected: false, initialChecks: [], linkFailed: false, unknown: false };
     const linkMode =
       window.guideUI && typeof window.guideUI.linkMode === 'function'
         ? window.guideUI.linkMode()
         : 'serial';
-    const dailyBusy =
-      window.DailyGuide && typeof window.DailyGuide.running === 'function'
-        ? window.DailyGuide.running()
-        : false;
+    const dailyBusy = false;
     const isUnknown =
       (window.guideUI && typeof window.guideUI.isUnknown === 'function' && window.guideUI.isUnknown()) ||
       Boolean(deviceState.unknown);
@@ -2783,6 +2780,19 @@
           ${renderSimDialog()}
         </section>
       `;
+    },
+
+    selectMode(mode) {
+      if (isBusyPhase()) return;
+      if (['open', 'current', 'outer'].includes(mode) && mode !== uiState.mode) {
+        uiState.mode = mode;
+        resetTracePreview();
+      }
+    },
+
+    openBenchDialog() {
+      const dlg = document.getElementById('spin-bench-dialog');
+      if (dlg && typeof dlg.showModal === 'function' && !dlg.open) dlg.showModal();
     },
 
     scenario(id) {

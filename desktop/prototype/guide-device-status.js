@@ -41,7 +41,7 @@
 
   /** 渲染常驻摘要，展示本轮连接和输出状态，不发起读取。 */
   function render() {
-    const state = DailyGuide.deviceState();
+    const state = GuideTask.deviceState();
     const [link, output, fault, tone] = summary(state);
     const uid = state.readback?.info.board_uid;
     return `<div class="ds-strip" aria-label="设备状态">
@@ -70,15 +70,6 @@
     }).join('')}</div></section>`;
   }
 
-  function admissionSection(state) {
-    const goal = state.goal === 'position' ? 'position' : 'current';
-    const requirements = DailyGuide.actionBlockers(goal);
-    if (!requirements.length) return '';
-    return `<section><h3>${goal === 'position' ? '位置' : '电流'}调试待核对</h3>
-      <ul class="ds-needs">${requirements.map(item =>
-        `<li><span>${esc(item.reason)}</span>${taskLink(item.id,item.measureId,item.title)}</li>`).join('')}</ul></section>`;
-  }
-
   function configuration(readback) {
     const config = readback.configuration;
     if (!config) return '';
@@ -105,7 +96,7 @@
         ['采样与时钟', (status.fresh ? '新鲜' : '过期') + ' · PWM ' + status.pwm_hz / 1000 + ' kHz · 计数时钟 ' + info.tick_hz / 1e6 + ' MHz'],
         ['相电流 A / B / C', status.current_valid.map(validity).join(' / ')],
         ['编码器 / 位置估计', [status.encoder_valid,status.position_valid].map(validity).join(' / ')]
-      ])}</section>${actionRows(read)}${admissionSection(state)}${configuration(read)}`;
+      ])}</section>${actionRows(read)}${configuration(read)}`;
     } else {
       data = `<section><h3>当前设备</h3>${rows([['连接',link],['输出',output],['固件故障',fault]])}</section>
         ${state.initialChecks.length ? `<section><h3>连接前的准备</h3><ul class="ds-needs">${state.initialChecks.map(item =>
@@ -141,7 +132,7 @@
     const scroll = dialog.querySelector('.ds-dialog-body')?.scrollTop || 0;
     const unfolded = dialog.querySelector('[data-ds-cfg]')?.open;
     if (!wasOpen) opener = document.activeElement;
-    dialog.innerHTML = dialogContent(DailyGuide.deviceState());
+    dialog.innerHTML = dialogContent(GuideTask.deviceState());
     if (!wasOpen) dialog.showModal();
     else {
       const cfg = dialog.querySelector('[data-ds-cfg]');
@@ -154,7 +145,7 @@
   function refresh(button) {
     const dialog = document.getElementById('ds-dialog');
     const withinDialog = dialog?.open;
-    const state = DailyGuide.refreshDevice();
+    const state = GuideTask.refreshDevice();
     if (state.readback) lastRefresh.set(guideUI.sessionKey(), new Date().toLocaleTimeString('zh-CN', {hour12:false}));
     window.render();
     if (withinDialog) open();
@@ -162,7 +153,7 @@
   }
 
   function backup() {
-    const read = DailyGuide.deviceState().readback;
+    const read = GuideTask.deviceState().readback;
     if (!read?.configuration) return;
     const data = {source:'simulation', board_uid:read.info.board_uid, fw:read.info.fw, ...read.configuration};
     const url = URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
