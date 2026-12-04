@@ -3,7 +3,7 @@
   'use strict';
 
   const actionNames = {
-    current:'电流闭环', position:'位置闭环', r:'相电阻标定', l:'相电感标定',
+    current:'电流闭环', position:'位置闭环', tone:'电机音频', r:'相电阻标定', l:'相电感标定',
     commutation:'换相标定', encoder:'编码器修正', cogging:'齿槽标定'
   };
   const lastRefresh = new Map();
@@ -20,6 +20,8 @@
     if (state.disconnected) return ['未连接','输出未读','故障未读','offline'];
     const spin = window.SpinGuide?.statusSummary?.();
     if (spin) return spin;
+    const tone = window.TonePage?.statusSummary?.();
+    if (tone) return tone;
     if (state.running) return ['已连接','演练动作中','故障待读','busy'];
     if (!state.readback) return ['待连接','输出未读','故障未读','offline'];
     const {state:axis, pwm, armed, fault, board_fault:boardFault} = state.readback.status;
@@ -32,9 +34,10 @@
   function refreshButton(state) {
     if (state.unknown) return '<button type="button" class="danger" data-ds-command="recover">恢复核对</button>';
     const spinRunning = window.SpinGuide?.running?.() || false;
-    const disabled = state.disconnected || state.running || spinRunning || state.initialChecks.length > 0;
+    const toneActive = window.TonePage?.active?.() || false;
+    const disabled = state.disconnected || state.running || spinRunning || toneActive || state.initialChecks.length > 0;
     const title = state.disconnected ? '请先连接设备' :
-      (state.running || spinRunning) ? '当前动作结束后可刷新' :
+      (state.running || spinRunning || toneActive) ? '当前动作结束后可刷新' :
       state.initialChecks.length ? '请先核对首次供电条件，也可离线查看板图' : '仅刷新设备只读信息';
     return `<button type="button" class="ds-refresh" data-ds-command="refresh" ${disabled ? 'disabled' : ''} title="${esc(title)}">${state.linkFailed ? '重连并读取' : '只读刷新'}</button>`;
   }

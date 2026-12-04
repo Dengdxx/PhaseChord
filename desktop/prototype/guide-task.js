@@ -106,8 +106,9 @@
   function deviceReadback() {
     const ram = session().ram;
     const ready = {};
-    for (const action of ['current', 'position', 'r', 'l', 'commutation', 'encoder', 'cogging']) {
-      const first = configurationBlockers(action)[0];
+    for (const action of ['current', 'position', 'tone', 'r', 'l', 'commutation', 'encoder', 'cogging']) {
+      const checkMode = action === 'tone' ? 'current' : action;
+      const first = configurationBlockers(checkMode)[0];
       ready[action] = session().motionFault
         ? { ready: false, reason: 'axis_fault', description: '设备故障已锁存', id: 'link.identify', measureId: 'result' }
         : first
@@ -115,10 +116,14 @@
           : { ready: true, reason: 'ready' };
     }
     const valid = [1, 2, 4].map(bit => Number((ram.scalars.current_zero_valid_mask & bit) !== 0));
+    const toneSupported = urlParams.get('toneCap') === '0' ? 0 : 1;
+    const toneActive = Boolean(window.TonePage?.active?.());
+    const toneIdle = !session().motionFault && Boolean(window.TonePage?.idlePlaying?.());
     return {
-      info: { board_uid: '002900343147501832373433', fw: 4, tick_hz: 170000000 },
+      info: { board_uid: '002900343147501832373433', fw: 4, tick_hz: 170000000, tone: toneSupported },
       status: {
-        state: session().motionFault ? 'fault' : 'idle', pwm: 0, armed: 0,
+        state: session().motionFault ? 'fault' : toneIdle ? 'tone' : 'idle',
+        pwm: toneIdle ? 1 : 0, armed: toneIdle ? 1 : 0, tone: toneActive ? 1 : 0,
         fault: session().motionFault ? 8 : 0, cal_failure: session().motionFault ? 6 : 0,
         board_fault: 0, zero_active: 0, fresh: 1,
         raw_valid: [1, 1, 1], encoder_valid: 1, position_valid: 1,

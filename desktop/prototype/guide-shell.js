@@ -45,13 +45,19 @@ const guideUI = (() => {
     }
     url.searchParams.delete('task');
     url.searchParams.delete('measure');
-    url.searchParams.set('section', section);
+    if (state.page === 'device') {
+      url.searchParams.set('section', section);
+      for (const [key, value] of [['item', item], ['measurement', measurement]]) {
+        if (value) url.searchParams.set(key, value);
+        else url.searchParams.delete(key);
+      }
+    } else {
+      url.searchParams.delete('section');
+      url.searchParams.delete('item');
+      url.searchParams.delete('measurement');
+    }
     if (linkMode !== 'serial') url.searchParams.set('link', linkMode);
     else url.searchParams.delete('link');
-    for (const [key, value] of [['item', item], ['measurement', measurement]]) {
-      if (value) url.searchParams.set(key, value);
-      else url.searchParams.delete(key);
-    }
   }
   function navigate(replace = false) {
     state.page = 'device';
@@ -128,7 +134,9 @@ const guideUI = (() => {
   function openStatusTask(id, measure) {
     openTask(id, measure, true);
   }
-  function isBusy() { return window.SpinGuide?.running?.() || false; }
+  function isBusy() {
+    return Boolean(window.SpinGuide?.running?.() || window.TonePage?.active?.());
+  }
   function changeScenario(next) {
     if (!Object.hasOwn(scenarios, next) || state.status === 'unknown' || isBusy()) return;
     if (next !== 'unknown') session = next;
@@ -162,6 +170,11 @@ const guideUI = (() => {
     }
     return '';
   }
+  /** 渲染联机顶层页共用的设备状态摘要栏与串口/CAN 参数行。 */
+  function deviceHeaderHtml() {
+    return `<header class="gh-device-top">
+      ${DeviceStatus.render()}<label class="gh-scenario"><span>数据来源</span><select aria-label="数据来源" data-gh-link ${isBusy() ? 'disabled' : ''}>${Object.entries(linkModes).map(([k, v]) => `<option value="${k}" ${linkMode === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label></header>${linkBar()}`;
+  }
   function view() {
     const body = item
       ? GuideTask.render(item, measurement, section)
@@ -174,8 +187,7 @@ const guideUI = (() => {
     const busyBanner = spinRunning && (item || section !== 'spin')
       ? '<div class="gh-warning" role="status"><strong>电机试转正在运行</strong><button data-gh-section="spin">返回电机试转</button></div>'
       : '';
-    return `<main class="page guide-page" aria-label="设备调试">${item ? '' : '<h1 class="gh-sr-title">设备调试</h1>'}<header class="gh-device-top">
-      ${DeviceStatus.render()}<label class="gh-scenario"><span>数据来源</span><select aria-label="数据来源" data-gh-link ${isBusy() ? 'disabled' : ''}>${Object.entries(linkModes).map(([k, v]) => `<option value="${k}" ${linkMode === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label></header>${linkBar()}
+    return `<main class="page guide-page" aria-label="设备调试">${item ? '' : '<h1 class="gh-sr-title">设备调试</h1>'}${deviceHeaderHtml()}
       <nav class="gh-nav" aria-label="设备调试工作区">${Object.entries(sections).map(([key, [label, mark]]) => `<button data-gh-section="${key}" ${section === key ? 'aria-current="page"' : ''}>${icon(mark)}<span>${label}</span></button>`).join('')}</nav>
       ${busyBanner}
       <div class="guide-scroll" data-route="${escapeAttr([section, item, measurement, session].join('/'))}">${body}</div></main>`;
@@ -235,7 +247,7 @@ const guideUI = (() => {
   window.addEventListener('popstate', () => {
     const params = new URLSearchParams(location.search);
     readUrl(params);
-    state.page = ['wave', 'motors', 'appearance'].includes(params.get('page')) ? params.get('page') : 'device';
+    state.page = ['tone', 'wave', 'motors', 'appearance'].includes(params.get('page')) ? params.get('page') : 'device';
     syncUrl();
     render();
   });
@@ -254,7 +266,7 @@ const guideUI = (() => {
     }
   }
   return {
-    legacy, icon, view, writeUrl, start, log, openSection, openTask, openStatusTask, recover, back, dialog, closeDialog,
+    legacy, icon, deviceHeaderHtml, view, writeUrl, start, log, openSection, openTask, openStatusTask, recover, back, dialog, closeDialog,
     isUnknown: () => state.status === 'unknown', isBusy, linkMode: () => linkMode, isConnected: () => linkMode === 'demo' || linkConnected, sessionKey: () => session
   };
 })();
