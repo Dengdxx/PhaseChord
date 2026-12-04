@@ -43,7 +43,7 @@ COMP1 与 DAC3_CH1 检查 A 相，COMP3 与 DAC1_CH1 检查 B 相。A/B 的零�
 
 谷底装载的竖线与下方新旧 CCR 条带边界对齐，表示比较值从该更新边沿起生效。
 
-图中编码器读取的位置对应同步采集，横向箭头表示事件先后，下方条带表示实际生效的 TIM1 比较值。`current_tick` 为 ADC 触发的捕获值。异步模式把两帧 SPI 读移到两次 ADC 控制之间，并用下一采样沿作为预取截止。若 CC4 到点时仍未完成，保护中断先锁存 SPI 故障并关闭已使能或待使能的桥。SPI 或 DMA 错误可提前触发同一路径。异步预取遇到首个偶校验坏帧时丢弃并计数，原截止前预算允许则完整重读一次，仅发布重读后有效的新角度；连续失败或预算不足仍按编码器故障处理，不延长截止或复用旧角度。偶校验有效的缺磁帧立即按编码器故障处理。同步预热和校准路径保持首错失败，避免在 ADC 中增加一整包读取。[独立截止与重读实现](../phasechord/src/board/encoder_spi.c)
+图中编码器读取的位置对应同步采集，横向箭头表示事件先后，下方条带表示实际生效的 TIM1 比较值。`current_tick` 为 ADC 触发的捕获值。异步模式预取下一拍的两字结果，后置外环拍让首字硬件移位与外环计算重叠，并用下一采样沿作为预取截止。若 CC4 到点时仍未完成，保护中断先锁存 SPI 故障并关闭已使能或待使能的桥。SPI 或 DMA 错误可提前触发同一路径。异步预取遇到首个偶校验坏帧时丢弃并计数，原截止前预算允许则完整重读一次，仅发布重读后有效的新角度。重读传输超时归为 SPI 故障，重读仍坏、预算不足或校验有效的缺磁帧归为编码器故障。同步预热和校准路径保持首错失败。[异步预取时序图](architecture.md#编码器预取与后置外环)、[独立截止与重读实现](../phasechord/src/board/encoder_spi.c)
 
 同拍谷底为 `current_tick + sample`，提交截止点为 `current_tick + sample − edge_guard`，PWM 生效区间中点为 `current_tick + sample + ARR`。其中 `sample` 是 CCR4，`ARR` 是半周期计数，时差单位为 170 MHz 的 TIM2 ticks。`edge_guard` 包含配置余量和同步容差。提交前同时检查 TIM2 截止与 TIM1 剩余下计数时间，为连续写入三相 CCR 保留固定预算。[时刻推导](../phasechord/src/board/pwm_timing.h)、[提交窗口检查](../phasechord/src/board/g431_io.c)
 
@@ -55,7 +55,7 @@ ADC 中断处理、采样钩子和 PWM 提交放在 `.RamFunc`，启动时复制
 
 TIM2 截止、TIM1 启动更新和 break 的 NVIC 优先级为 0，ADC、SPI、两路编码器 DMA 和 TIM7 为 1，PendSV 为 2，通信为 3，SysTick 为 15。PendSV 须先于通信启动下一拍编码器预取，为两帧传输及服务中断保留完成时间。前台处理控制请求时用 BASEPRI 屏蔽控制中断，优先级 0 仍可抢占。ADC 统一发布电流和编码器状态，前台按对齐字复制，若采样序号变化就重读。故障、开桥、比较提交和预取传输状态使用短 PRIMASK 临界区保护。[板层实现](../phasechord/src/board/g431_io.c)、[临界区实现](../phasechord/src/board/critical.h)、[固件控制路径](architecture.md)
 
-TIM1 的死区编码初值为 34，约 200 ns。软件检查采样窗口时计入触发延迟、采样孔径和死区，也为同步 SPI 事务及寄存器提交预留时间。`max_isr_cycles` 记录从进入板层 ADC 处理到快环钩子和本拍收尾完成的最大周期数，异步服务发生在这个区间之外。确认闭环条件和 30/40 kHz 的余量时，用示波器核对完整延迟、FD6288 内部时延、实际门极死区及 INA240 建立时间。[时序预算](../phasechord/src/board/pwm_timing.h)、[实板验证](hardware-validation.md)
+TIM1 的死区编码初值为 34，约 200 ns。软件检查采样窗口时计入触发延迟、采样孔径和死区，也为同步 SPI 事务及寄存器提交预留时间。`max_isr_cycles` 记录从进入板层 ADC 处理到快环钩子和本拍收尾完成的最大周期数。提前启动首字的开销计入该值，SPI 移位可与外环重叠，后续 DMA 和 TIM7 中断服务在 ADC 返回后执行。编码器整包用时和距下一采样沿的余量须另行测量。确认闭环条件和 30/40 kHz 的余量时，用示波器核对完整延迟、FD6288 内部时延、实际门极死区及 INA240 建立时间。[编码器预算](fast-loop-experiments.md#编码器预取预算)、[实板验证](hardware-validation.md)
 
 ## 引脚对应
 
@@ -91,7 +91,7 @@ TIM1 CH1、CH2、CH3 分别对应逻辑 A、B、C，相应的原理图电机端�
 | 应用 Flash | 从 `0x08000000` 起 124 KiB。 |
 | 配置页 | 第 62 页 `0x0801F000`、第 63 页 `0x0801F800`，各 2 KiB。见[配置记录格式](config-format.md#flash-记录布局)。 |
 
-命令处理和 Flash 双页编解码的静态调用栈超过 4 KiB，链接脚本为运行和中断预留 6 KiB 栈。快环和校准使用静态内存，串口与 CAN ISO-TP 管理通道在前台轮询下共用同一块 `1536` 字节静态 JSON 应答缓存（`ReplyBuffer`）。当前固件没有录波缓存或主动波形推送。链接器报告的 RAM 用量包含最小堆和栈预留，运行时栈水位需实板测量。见[链接脚本](../phasechord/STM32G431xx_FLASH.ld)。
+命令处理和 Flash 双页编解码的静态调用栈超过 4 KiB，链接脚本为运行和中断预留 6 KiB 栈。快环和校准使用静态内存，串口与 CAN ISO-TP 管理通道在前台轮询下共用同一块 `1536` 字节静态 JSON 应答缓存（`ReplyBuffer`）。精简遥测使用独立的静态发送缓冲，前台按需组帧，固件没有录波缓存。链接器报告的 RAM 用量包含最小堆和栈预留，运行时栈水位需实板测量。见[链接脚本](../phasechord/STM32G431xx_FLASH.ld)、[串口发送缓冲](../phasechord/src/communication/console.c)。
 
 STArmClang 与 ATfE 共用 [Reset_Handler](../phasechord/startup_stm32g431xx.s)：初始化系统，复制 `.data`、`.RamFunc` 和 `.tdata`，清零 `.tbss` 与 `.bss`，以 `_set_tls(__tls_base)` 设置 Picolibc 的单线程 TLS，再调用 `__libc_init_array` 和 `main`。`errno` 依赖 TLS，不能仅调用构造函数初始化并假定运行库已建立线程指针。两套工具链均用 `-nostartfiles`，不再加入默认启动对象。
 

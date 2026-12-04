@@ -130,6 +130,21 @@ phasechord.exe --cli gain --zero build/bench/P1-zero/status.csv --known build/be
 
 另选一轮验证机械参考、软限位和跟随误差。先停机设参考，保留足够机械余量，再从两方向小步接近软件边界。检查跟随误差超限后的锁存与关桥。[参考点、软限位与跟随保护](bringup.md#使用运动限位)
 
+### 保留试转的首次故障
+
+试转保护、停机被拒或上位机失联时，先按台架流程确认输出安全。输出未知时，使用独立断电手段。在 `clear` 或重启前保存完整的 `info` 和 `status` 应答。工作台已重新取得设备连接时，可用 `phasechord.exe --cli command --via-gui status` 读回状态。记录 `state`、`pwm`、`armed`、`fault` 和 `board_fault`，以及首次轴故障的 `fault_cycle`、`fault_tick`、`fault_ia`、`fault_ib` 和 `fault_encoder`。[串口协议](protocol.md)、[首次故障锁存](../phasechord/src/motor/axis_controller.cpp)
+
+| 状态值 | 排查方向 |
+| --- | --- |
+| `fault=1`、`board_fault=2` | 板层报告编码器 SPI 传输失败或超期。检查片选、DMA 和下一采样沿前的完成余量。 |
+| `fault=1`、`board_fault=3` | SPI 事务已完成，编码器结果仍无效。对照偶校验和磁通不足计数。 |
+| `fault=6` | 远程命令超时。对照链路和工作台事件的时间顺序。 |
+| `fault=9` | 急停是当前锁存的首个轴故障。对照操作者或工作台的急停记录。 |
+
+对照同一轮试转前后的计数。`spi_errors` 统计驱动记录的传输失败，包括错过预取截止点。板层因缺帧锁存 `board_fault=2` 时，该计数可能保持原值，例如 `inject spi` 丢弃本拍结果。`parity_errors` 统计每个偶校验失败的包，重读恢复后仍保留这次计数。`magnet_errors` 统计通过校验且报告磁通不足的包。需要区分重读结果时，用与板上固件对应的 ELF 符号定位 `retry_counters`，通过只读 SWD 查询 `parity_retries`（已启动重读）、`parity_recovered`（重读有效且按时发布）和 `parity_retry_no_budget`（原截止前余量不足）。[编码器错误和重读实现](../phasechord/src/board/encoder_spi.c)、[只读内存探测](build.md#烧录和调试板卡)
+
+工作台收到 `stop` 拒绝后读取 `status`。已锁存故障且读回确认关桥时，界面保留原故障码。首次读回无法确认关桥时，工作台尝试急停并复核，仍无法确认时显示输出未知。试转保护栏识别小写 `fault` 状态及非零故障码。[试转停机确认](../desktop/src/hardware_guide/guide_spin_session.cpp)、[保护栏](../desktop/src/hardware_guide/guide_spin_panel.cpp)
+
 ### P5 校准与补偿
 
 1. 按所选校准项准备静止或可自由转动的台架，设定实测极对数和允许的激励电压、电流与速度。[单轴校准](calibration.md)

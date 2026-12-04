@@ -35,16 +35,16 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 
 ## 工作台测试
 
-修改历史固件录波兼容、离线解析或波形显示后，从仓库根目录运行相关测试。当前固件不生产串口录波；CLI 对该能力缺失的处理仍须覆盖有界动作、停机及外部示波证据待补，不能把空录波判为通过。`workbench_gui_wave` 在 Qt 离屏环境打开 **波形分析** 页并截图。[工作台测试定义](../desktop/CMakeLists.txt)
+修改试转、历史固件录波兼容、离线解析或波形显示后，从仓库根目录运行相关测试。支持精简串口推流的固件在试转时按 200 Hz 发送遥测。依赖快环波形的 CLI 试验检查仍按外测判据补充示波器证据。`workbench_gui_wave` 在 Qt 离屏环境打开 **波形分析** 页并截图。[工作台测试定义](../desktop/CMakeLists.txt)、[精简串口遥测推流](protocol.md#精简串口遥测推流)
 
 ```powershell
-ctest --test-dir desktop/build/desktop -R '^(wave_data|wave_export|wave_plot|wave_analysis|wave_xy_plot|wave_page|wave_render_fallback|wave_render_startup_budget|native_bench|workbench_gui_wave)$' --output-on-failure --no-tests=error
+ctest --test-dir desktop/build/desktop -R '^(guide_spin|wave_data|wave_export|wave_plot|wave_analysis|wave_xy_plot|wave_page|wave_render_fallback|wave_render_startup_budget|native_bench|workbench_gui_wave)$' --output-on-failure --no-tests=error
 ```
 
 | 改动范围 | CTest 名称 | 检查内容 |
 | --- | --- | --- |
 | 波形数据和界面 | `wave_data`、`wave_export`、`wave_plot`、`wave_analysis`、`wave_xy_plot`、`wave_page`、`workbench_gui_wave` | 实时帧解码、缓存回看、录波读写、时基和测量、X–Y 配对、直方计数和 FFT 频点及幅值 |
-| 波形绘制 | `wave_plot`、`wave_render_fallback`、`wave_render_startup_budget`（后两项为 Windows） | 密集曲线的峰谷、断线和虚线，慢帧触发的自动减点及缩放恢复，原生 OpenGL 画布失败后的栅格绘制和游标，以及基线子进程初始化预算 |
+| 波形绘制 | `wave_plot`、`wave_render_fallback`、`wave_render_startup_budget`（后两项为 Windows） | 实时窗刷新保留手动纵轴设置，游标与样点测量，密集曲线的峰谷、断线和虚线，慢帧触发的自动减点及缩放恢复，原生 OpenGL 失败后的栅格绘制，以及基线子进程初始化预算 |
 | 自定义配色 | `appearance`、`workbench_gui_appearance`、`wave_plot` | 外观页入口、色轮、色阶、配色保存和换色后的波形视图 |
 | 数值调节控件 | `spin_control_render` | 浅深主题下，实际箭头像素、点击增减和负数文本宽度；防止小字号步进按钮空白 |
 | CLI 和台架流程 | `workbench_cli`、`native_bench`、`bench_stages`、`bench_trial_*`、`cli_regressions` | 命令入口、模拟串口与 CAN、P0 至 P6 兼容流程、单项动作、停机和异常处理 |
@@ -57,6 +57,7 @@ ctest --test-dir desktop/build/desktop -R '^(wave_data|wave_export|wave_plot|wav
 | 目录型 CLI | `guide_commands` | 离线计划、会话创建、人工记录/重测、来源隔离、准备与批准拒绝、单项执行和恢复 |
 | 当前任务 | `guide_daily_panel` | 小电流和位置目标、双向电流基线、首个阻塞原因、逐项准备及独立确认 |
 | 试转参数与就绪 | `guide_spin`、`hardware_guide_recovery` | 未配置零值、具体固件原因、读回保留草稿、同设备查询保留参数标记；显式刷新仍作废任务准备 |
+| 试转停机与推流 | `guide_spin` | 停机被拒后的故障读回、急停回执与状态分流、输出未知保留，200 Hz 帧时间与数值、故障退出关流、小写故障状态及停机时末样点可见 |
 | 任务入口与设备状态 | `hardware_guide_flow`、`hardware_guide_confirmation`、`hardware_guide_recovery`、`workbench_gui_guide` | 页面入口、供电读数和追加重测、来源隔离、主窗口七项就绪及 RAM 读回、输出未知锁止和人工恢复 |
 | 工程板图 | `hardware_guide` | PNG 板框、透明区域、XT30 处理、144 个元件与 506 个焊盘、八个工程触点、候选区域和正反面静态投影 |
 | 配置和辨识 | `config_workflow`、`identify_mechanics` | 配置备份、恢复、应用后读回和离线辨识 |
@@ -80,6 +81,8 @@ ctest --test-dir desktop/build/desktop -R '^(wave_data|wave_export|wave_plot|wav
 1. 在 **波形分析** 中点击 **模型演示**，选择 **正向 Iq 阶跃**。基线应显示实线，候选应显示虚线。
 2. 在 **分析** 中选 **频谱**，将 **FFT 点数** 设为 32。保持整段时间窗，应看到频率轴及幅值曲线。切换到 **直方图**，调整 **分箱数**，检查计数分布是否随设置变化。
 3. 在 **横轴** 中选 **Id 电流**，保留 **Iq 电流** 作为可见通道。双击同一 X–Y 分图中的两个样点，检查 ΔX 和 ΔY，随后切回 **时间轴**，检查原时轴上的两轮波形。
+
+试转曲线保留显示窗口内收到的样点，并将轨内读数与曲线合并重绘。`guide_spin` 检查节流刷新后的末样点及推流状态，`wave_plot` 检查实时窗更新、游标和测量。[试转回归](../desktop/tests/hardware_guide/guide_spin_test.cpp)、[波形回归](../desktop/tests/wave/wave_plot_test.cpp)
 
 离屏测试和 `--screenshot` 使用栅格画布。Windows 上的 `wave_render_fallback` 先确认原生 OpenGL 能绘制，再强制使用 D3D11 合成，检查画布回退到栅格后能绘制波形和读取游标。环境无法使用原生 OpenGL 时，该测试跳过；CTest 的 `Skipped` 不代表回退路径已验证。Windows GUI 日志会写入 stderr，失败时记录画布、绘制状态、基线进程耗时和游标读数。[回退测试](../desktop/tests/wave/wave_render_test.cpp)
 

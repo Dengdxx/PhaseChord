@@ -1,6 +1,6 @@
 # UART 和 CAN 协议
 
-当前固件的 `info` 应答包含 `"fw": 4`、`"trace_stream": 0`、`"trace_adc": 0` 和 `"can_isotp": 1`。`fw` 是协议号，不是固件构建版本；能力须按对应字段判断。串口与 CAN ISO-TP 管理通道均支持命令应答、状态查询和配置传输，经典 CAN 实时帧用于轴控制和状态反馈。采样中断不再生成录波样本，固件不主动推送串口波形；电流环波形使用外部示波器测量。[连接板卡并查询固件](bringup.md)
+当前固件的 `info` 应答包含 `"fw": 4`、`"uart_stream": 1`、`"trace_stream": 0`、`"trace_adc": 0` 和 `"can_isotp": 1`。`fw` 表示协议号，构建身份由 `build_revision` 和 `build_type` 给出，能力按对应字段判断。串口与 CAN ISO-TP 管理通道均支持命令应答、状态查询和配置传输，经典 CAN 实时帧用于轴控制和状态反馈。串口精简遥测由前台组帧，在显式开启后推送。电流环高频波形使用外部示波器测量。[连接板卡并查询固件](bringup.md)
 
 ## 串口命令
 
@@ -72,10 +72,40 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 | `position_whole`、`position_turn`、`velocity` | 最近一次实际编码器观测时刻的位置整数圈数、单圈小数和机械速度（圈/s）。两项位置相加得到多圈位置。 |
 | `position_valid`、`continuity_losses` | 位置有效标志和位置连续性丢失次数。连续性中断或重新配置后，多圈位置起点重新建立。 |
 | `voltage_limited`、`current_limited` | 电压和电流限幅标志。 |
-| `fault`、`board_fault` | 轴和板层各自的故障码。 |
+| `fault`、`board_fault` | 轴和板层各自的故障码，见下文故障码表。 |
+| `fault_cycle`、`fault_tick`、`fault_ia`、`fault_ib`、`fault_encoder` | 轴首次锁存故障所用样本的拍号、TIM2 计数、A/B 相电流与编码器原始码。在 `fault` 非零时作为当前锁存现场解释。 |
 | `state` | 轴状态字符串：`"idle"`、`"current"`、`"position"`、`"calibration"`、`"fault"`、`"pwm_test"`、`"stopping"` 或 `"open_loop"`（对应 `AxisState` 枚举值 `7`）。开环态保留 A/B 电流采样检测、硬件 break、软件过流跳闸、远程超时看门狗以及编码器有效时的超速保护；不因无编码器而阻断输出。 |
 
 字段和枚举定义见[串口应答实现](../phasechord/src/motor/axis.cpp)、[轴状态与故障](../phasechord/src/motor/axis_controller.hpp)和[板层采样与故障](../phasechord/src/board/g431_io.h)。
+
+### 故障码
+
+`status.fault` 表示轴首次锁存的原因，成功清故障后归零。后续急停保留已锁存的首因。`fault=1` 时结合 `board_fault` 区分板层原因。普通 `stop` 在轴已故障时返回 `ok=false`，关桥状态通过 `status.pwm` 和 `status.armed` 核对。[请求与首因锁存](../phasechord/src/motor/axis_controller.cpp)
+
+| `fault` | 含义 |
+| --- | --- |
+| 0 | 无轴故障 |
+| 1 | 板层故障 |
+| 2 | 采样或 A/B 电流换算无效 |
+| 3 | 编码器或位置估计无效 |
+| 4 | 软件过流 |
+| 5 | 超速 |
+| 6 | 远程命令心跳超时 |
+| 7 | 控制计算失败，或未被板层分类的开桥、PWM 提交失败 |
+| 8 | 校准失败 |
+| 9 | 急停 |
+| 10 | 持续跟随误差 |
+
+| `board_fault` | 含义 |
+| --- | --- |
+| 0 | 无板层故障 |
+| 1 | A/B ADC 采样缺失、无效、越界或拍号不符 |
+| 2 | 编码器 SPI 传输失败或未在截止前完成 |
+| 3 | 编码器偶校验失败或磁通密度不足 |
+| 4 | PWM 提交超期、截止处理迟到或开桥时序错误 |
+| 5 | TIM1 硬件 break |
+
+`fault=1, board_fault=2` 可能来自传输、DMA 或预取截止中的不同路径。比较本轮 `spi_errors`、`parity_errors` 和 `continuity_losses` 的增量，再按同一 ELF 的诊断记录细分。偶校验错误计数也包含随后被重读恢复的坏包。[保留试转的首次故障](hardware-validation.md#保留试转的首次故障)
 
 ### 精简串口遥测推流
 

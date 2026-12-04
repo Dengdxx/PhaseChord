@@ -26,7 +26,15 @@
 
 默认在成功提交 PWM 后推进位置外环与轨迹，新的 Iq 目标供下一拍使用；跟随误差保护仍在提交前检查当前已发布的参考。电流模式不调用后置外环。默认采用下一峰值锁存，同拍谷底保留为可选构建；诊断分段计时另行开启。具体时刻、开关和实板对照见[快环提交余量](fast-loop-experiments.md)。
 
-采样中断保留控制所需的 ADC、编码器反馈、状态更新和保护，不再生成串口录波样本。前台收到 `status` 或 `cal status` 时读取现有状态并应答；固件没有录波缓存、触发、帧编码或主动波形推送。电流波形与保护关断时间由外部示波器测量，低频状态轮询用于核对运行状态、稳态读数和故障统计。[采样钩子](../phasechord/src/motor/axis.cpp)、[串口收发](../phasechord/src/communication/console.c)、[实板验证](hardware-validation.md#p3-电流阶跃限压与停机)
+### 编码器预取与后置外环
+
+![后置外环拍在 PWM 提交后启动下一拍首字，硬件移位与外环计算重叠，ADC 返回后中断服务推进两字读取及条件重读，结果须在下一采样沿前就绪](artifacts/encoder-prefetch-timing.drawio.svg)
+
+[查看原图（SVG，可放大）](artifacts/encoder-prefetch-timing.drawio.svg)
+
+图表示执行顺序与硬件重叠关系，条带宽度按示意绘制。首字的片选建立和 SPI 移位由 TIM7、DMA 与 SPI 硬件推进，后续同优先级服务中断在 ADC 返回后执行。普通异步拍由 PendSV 启动。一次偶校验失败会消耗完整重读时间，完成预算还需计入中断服务与仲裁。[启动位置](../phasechord/src/motor/axis.cpp)、[预取与截止](../phasechord/src/board/encoder_spi.c)、[时间预算与实测口径](fast-loop-experiments.md#编码器预取预算)
+
+采样中断负责 ADC、编码器反馈、控制状态更新和保护。前台收到 `status` 或 `cal status` 时读取现有状态并应答，`stream on` 则启用前台精简遥测。串口发送空闲时，`Console_Poll` 取得一致性快照，编码为独立的 `$` 帧并经 DMA 发送，默认 200 Hz。工作台试转用它展示电流、速度和位置。电流环高频波形与实际保护关断时间由外部示波器测量。[采样钩子](../phasechord/src/motor/axis.cpp)、[串口收发](../phasechord/src/communication/console.c)、[精简遥测协议](protocol.md#精简串口遥测推流)、[实板验证](hardware-validation.md#p3-电流阶跃限压与停机)
 
 ## 运动参考和限流
 
