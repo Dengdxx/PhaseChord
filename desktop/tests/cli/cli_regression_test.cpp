@@ -184,11 +184,9 @@ void directCommand() {
          "printable ASCII command rejected");
   expect(
       runCli({"command", "--port", "mock", "open_loop 0 0"}, board) == 0 &&
-          runCli({"command", "--port", "mock", "start current"}, board) == 1 &&
-          board.calls ==
-              QStringList{"status", "open_loop 0 0", "start current"},
-      "direct ASCII command should rely on firmware state machine rather than "
-      "host denylist");
+          runCli({"command", "--port", "mock", "start current"}, board) != 0 &&
+          board.calls == QStringList{"status", "open_loop 0 0"},
+      "direct command must leave powered operations to a bounded trial");
 
   // 控制字符和非 ASCII 字符都须在打开串口前拒绝。
   board.calls.clear();

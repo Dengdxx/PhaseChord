@@ -709,12 +709,19 @@ int runCli(QStringList args, Console& console) {
                  {"command", "gain " + phase + " " + decimal(amps / (known - zero))}});
     } else if (name == "command") {
       const auto line = a.positional.first();
-      // 原始 command 仅校验单行可打印 ASCII，由固件状态机与就绪保护决定受理。
       const bool invalid_char = std::any_of(line.cbegin(), line.cend(), [](QChar ch) {
         return ch.unicode() < u' ' || ch.unicode() > u'~';
       });
       if (line.trimmed().isEmpty() || invalid_char) {
         fail("Expected a single printable ASCII command");
+      }
+      // 这些命令需由限时试验处理人工确认与停机；保留只读的 cal status。
+      const auto words = line.simplified().split(' ');
+      if (words != QStringList{"cal", "status"} &&
+          QStringList{"start", "iq", "move", "velocity", "torque_ff", "pwm",
+                      "cal", "inject"}
+              .contains(words.first().toLower())) {
+        fail("Use a bounded run or trial for powered operations");
       }
       openDevice(a, console);
       auto reply = console.exchange(line);
