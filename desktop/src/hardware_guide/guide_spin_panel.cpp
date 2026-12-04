@@ -2606,7 +2606,13 @@ GuideSpinPanel::GuideSpinPanel(QWidget* parent)
 
 GuideSpinPanel::~GuideSpinPanel() = default;
 void GuideSpinPanel::selectMode(guide::SpinMode mode) {
-  ui_->modeGroup->button(static_cast<int>(mode))->click();
+  if (!ui_ || ui_->isBusy()) return;
+  if (auto* button = ui_->modeGroup->button(static_cast<int>(mode)))
+    button->click();
+}
+
+void GuideSpinPanel::openBenchDialog() {
+  if (ui_ && ui_->benchDialog) ui_->benchDialog->open();
 }
 
 void GuideSpinPanel::setAppearance(const AppearanceTheme& theme) {

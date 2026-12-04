@@ -16,7 +16,6 @@
 
 #include "device/can_isotp.hpp"
 #include "experiment.hpp"
-#include "guide_commands.hpp"
 #include "wave/wave_stream.hpp"
 
 namespace bench {
@@ -411,42 +410,6 @@ struct Command {
 static const QList<Command> commands = [] {
   QList<Command> table{
       {"list", "List the P0-P6 bench stages", {}, {}, {}},
-      {"task list", "List the task catalog", {}, "scope", {}},
-      {"task plan",
-       "Offline task plan; explicit port/CAN performs read-only preflight",
-       "TASK",
-       "session context port can-interface can-channel can-node options manual",
-       {}},
-      {"task create",
-       "Create a new append-only task session",
-       {},
-       "session context",
-       {}},
-      {"task summary",
-       "Evaluate session evidence and next tasks",
-       {},
-       "session context mode",
-       {}},
-      {"task record", "Append one manual measurement or imported evidence",
-       "TASK MEASUREMENT",
-       "session context attempt record source reading unit instrument probe "
-       "point reference attachment note verdict related interval-s "
-       "dropped-samples events",
-       "stop-confirmed out-of-limit"},
-      {"task run", "Run exactly one admitted task in the same session", "TASK",
-       "session context port can-interface can-channel can-node options manual "
-       "measurement",
-       "confirm simulate"},
-      {"task recover",
-       "New connection readback; explicit human acknowledgement only",
-       {},
-       "session context port can-interface can-channel can-node",
-       "acknowledge"},
-      {"task verify-save",
-       "Read-only full configuration check after human reboot",
-       {},
-       "session attempt port can-interface can-channel can-node",
-       "confirm-reboot"},
       {"ports", "List serial ports without opening them", {}, {}, {}},
       {"can-channels",
        "List Qt CAN backends and channels without opening them",
@@ -575,7 +538,7 @@ int runCli(QStringList args, Console& console) {
     Arguments a;
     a.command = args.takeFirst();
     QString name = a.command;
-    if (name == "trial" || name == "config" || name == "task") {
+    if (name == "trial" || name == "config") {
       if (args.isEmpty() || args.first() == "--help" || args.first() == "-h") {
         return help(name);
       }
@@ -664,9 +627,6 @@ int runCli(QStringList args, Console& console) {
     }
     for (const auto& key : parser.optionNames()) {
       a.options.insert(key, value_options.contains(key) ? parser.value(key) : QString());
-    }
-    if (a.command == "task") {
-      return runGuideCommand(a, console);
     }
     if (a.command == "config") {
       return runConfig(a, console);

@@ -36,6 +36,33 @@ QString labelFor(const guide::Task& task, const guide::Measurement& m) {
                                        : m.id + u" · "_s + m.description;
 }
 
+QString RouteHint(const QString& taskId) {
+  if (taskId == u"sense.zero"_s || taskId == u"cal.r"_s ||
+      taskId == u"cal.l"_s || taskId == u"cal.commutation"_s ||
+      taskId == u"cal.encoder-basic"_s || taskId == u"cal.encoder"_s ||
+      taskId == u"algorithm.cogging-calibration"_s) {
+    return u"前往标定"_s;
+  }
+  if (taskId == u"config.bench-params"_s) return u"标定参数"_s;
+  if (taskId == u"config.save"_s) return u"标定保存"_s;
+  if (taskId == u"current.step"_s || taskId == u"config.position-params"_s ||
+      taskId == u"position.hold"_s || taskId == u"position.small-move"_s) {
+    return u"前往试转"_s;
+  }
+  return u"查看指引"_s;
+}
+
+QString CheckButtonTitle(const guide::Task& task, const QString& measure) {
+  if (task.id == u"config.bench-params"_s) return u"标定参数设置"_s;
+  if (task.id == u"config.position-params"_s) return u"外环试转参数"_s;
+  if (task.id == u"config.save"_s) return u"标定校准 · 保存与核对"_s;
+  QString text = task.title;
+  for (const auto& m : task.measurements) {
+    if (m.id == measure) text = labelFor(task, m);
+  }
+  return text;
+}
+
 QTreeWidgetItem* row(QTreeWidget* tree, QTreeWidgetItem* parent,
                      const QString& text) {
   return parent ? new QTreeWidgetItem(parent, {text})
@@ -209,43 +236,6 @@ void GuideLibraryPanel::loadGroups() {
   refresh();
 }
 
-void GuideLibraryPanel::setSession(const guide::Session* session) {
-  session_ = session;
-  refresh();
-}
-
-void GuideLibraryPanel::setRecordState(QTreeWidgetItem* item, const QString& id,
-                                       const QString& measurement) const {
-  QString label = u"未测"_s;
-  if (session_) {
-    for (const auto& attempt : session_->attempts()) {
-      if (attempt.task_id == id &&
-          (measurement.isEmpty() || attempt.measurement_id.isEmpty() ||
-           attempt.measurement_id == measurement)) {
-        const auto state =
-            measurement.isEmpty()
-                ? session_->evaluate(id).state
-                : session_->evaluateMeasurement(id, measurement).state;
-        static const QMap<guide::State, QString> labels{
-            {guide::State::NeedsPreparation, u"待准备"_s},
-            {guide::State::Blocked, u"待处理"_s},
-            {guide::State::Running, u"执行中"_s},
-            {guide::State::PendingEvidence, u"待补"_s},
-            {guide::State::Pass, u"已通过"_s},
-            {guide::State::Fail, u"失败"_s},
-            {guide::State::Cancelled, u"已取消"_s},
-            {guide::State::Aborted, u"已中止"_s},
-            {guide::State::Unknown, u"输出未知"_s}};
-        label = labels.value(state);
-        item->setData(1, Qt::UserRole, state == guide::State::Pass);
-        break;
-      }
-    }
-  }
-  item->setText(1, label + u"  ›"_s);
-  item->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
-}
-
 void GuideLibraryPanel::showChecks(const QJsonArray& checks, int group) {
   auto* content = new QWidget;
   content->setObjectName(u"guideDiagnoseChecksContent"_s);
@@ -293,10 +283,8 @@ void GuideLibraryPanel::showChecks(const QJsonArray& checks, int group) {
       const auto* task = catalog_.task(parts.value(0));
       if (!task) continue;
       const auto measure = parts.value(1);
-      QString text = task->title;
-      for (const auto& m : task->measurements)
-        if (m.id == measure) text = labelFor(*task, m);
-      auto* button = new QPushButton(text + u" ›"_s);
+      auto* button =
+          new QPushButton(CheckButtonTitle(*task, measure) + u" ›"_s);
       add(button);
       connect(
           button, &QPushButton::clicked, this,
@@ -351,7 +339,8 @@ void GuideLibraryPanel::addTask(const guide::Task& task,
     leaf->setData(0, Qt::UserRole, task.id);
     leaf->setData(0, Qt::UserRole + 1, m.id);
     leaf->setToolTip(0, m.description);
-    setRecordState(leaf, task.id, m.id);
+    leaf->setText(1, RouteHint(task.id) + u"  ›"_s);
+    leaf->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
     if (!tasks_->currentItem()) tasks_->setCurrentItem(leaf);
   }
 }

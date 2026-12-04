@@ -3,7 +3,7 @@
  */
 
 #include <QApplication>
-#include <QCheckBox>
+#include <QButtonGroup>
 #include <QComboBox>
 #include <QFile>
 #include <QImage>
@@ -11,12 +11,9 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
-#include <QLineEdit>
 #include <QLineF>
 #include <QPainter>
 #include <QPushButton>
-#include <QStackedWidget>
-#include <QTemporaryDir>
 #include <QToolButton>
 #include <QVariantAnimation>
 #include <algorithm>
@@ -560,116 +557,6 @@ bool ShowsOutline(QWidget* board, const QRectF& roi, bool back = false) {
   return false;
 }
 
-void VerifyWorkflowRegressions(QApplication& app) {
-  HardwareGuidePage page;
-  page.resize(1280, 800);
-  page.show();
-  app.processEvents();
-
-  auto* record_btn = Find<QPushButton>(page, u"guideRecord"_s);
-  auto* verdict = Find<QComboBox>(page, u"guideVerdict"_s);
-  auto* stop_confirmed = Find<QCheckBox>(page, u"guideStopConfirmed"_s);
-  auto* execute_btn = Find<QPushButton>(page, u"guideExecute"_s);
-
-  Require(page.selectTask(u"pwm.complementary"_s),
-          "controlled task pwm.complementary must be selectable");
-  app.processEvents();
-  Require(record_btn->isVisible() && verdict->isVisible() &&
-              stop_confirmed->isVisible() && execute_btn->isVisible() &&
-              !record_btn->property("guidePrimary").toBool(),
-          "controlled task must retain post-execution record controls while "
-          "keeping execute as primary");
-
-  Require(page.selectTask(u"power.first-dcbus"_s) &&
-              page.selectMeasurement(u"vgs-high-a"_s),
-          "power.first-dcbus / vgs-high-a must be selectable");
-  Require(record_btn->isVisible() &&
-              record_btn->property("guidePrimary").toBool() &&
-              !execute_btn->isVisible(),
-          "manual task must restore record button as primary CTA");
-
-  QTemporaryDir root;
-  Require(root.isValid(), "temporary directory unavailable");
-  guide::Context context;
-  context.simulation = true;
-  context.board_id = u"manual-board-A"_s;
-  context.pcb_revision = u"unverified-engineering"_s;
-  context.firmware = u"manual-build"_s;
-  context.assembly = {{u"motor"_s, u"manual-motor-A"_s},
-                      {u"encoder"_s, u"manual-encoder-A"_s}};
-  context.supply = {{u"configuration"_s, u"manual, no approved range"_s}};
-  context.mechanical = {{u"fixture"_s, u"manual-fixture"_s}};
-  QString error;
-  Require(page.createSession(root.path() + u"/session"_s, context, &error),
-          "create session for sidebar regression failed");
-  Require(page.selectTask(u"power.first-dcbus"_s) &&
-              page.selectMeasurement(u"vgs-high-a"_s),
-          "reselect vgs-high-a after creating session");
-
-  auto* reading = Find<QLineEdit>(page, u"guideRecord-reading"_s);
-  auto* hint = Find<QLabel>(page, u"guideReadingRange"_s);
-  Require(page.selectMeasurement(u"vcc"_s), "open VCC reading");
-  Require(
-      reading->isVisible() && record_btn->isVisible() &&
-          !verdict->isVisible() &&
-          !Find<QCheckBox>(page, u"guideManualConfirmation"_s)->isVisible() &&
-          !Find<QPushButton>(page, u"guideInspect"_s)->isVisible() &&
-          !Find<QLabel>(page, u"guidePreparation"_s)->isVisible() &&
-          !Find<QLabel>(page, u"guideEvaluation"_s)
-               ->text()
-               .contains(u"待补："_s),
-      "quick entry must show only current measurement and its immediate "
-      "blocker");
-  reading->setText(u"3.30"_s);
-  Require(page.selectMeasurement(u"vcca"_s) && reading->text().isEmpty(),
-          "analog supply must have its own reading draft");
-  Require(page.selectMeasurement(u"vcc"_s) && reading->text() == u"3.30"_s &&
-              hint->text().contains(u"缺本测项批准范围"_s),
-          "VCC draft must survive selection changes with unapproved range");
-  record_btn->click();
-  const auto& attempts = page.session()->attempts();
-  Require(attempts.size() == 1 && attempts.last().evidence.size() == 1 &&
-              attempts.last().evidence.first().reading == 3.30 &&
-              attempts.last().evidence.first().measurement_id == u"vcc"_s &&
-              attempts.last().evidence.first().verdict == u"pending"_s,
-          "one reading archives only the selected measurement, without passing "
-          "acceptance");
-  context.approvals = {
-      {u"power.vcc"_s, QJsonObject{{"approved", true},
-                                   {"source", "fixture"},
-                                   {"version", "1"},
-                                   {"evidence", QJsonArray{"meter-01"}},
-                                   {"minimum", 3.1},
-                                   {"maximum", 3.4}}}};
-  Require(page.createSession(root.path() + u"/approved"_s, context, &error),
-          "create approved fixture session");
-  Require(page.selectTask(u"power.first-dcbus"_s) &&
-              page.selectMeasurement(u"vcc"_s),
-          "reselect VCC");
-  reading->setText(u"3.1"_s);
-  Require(hint->text().contains(u"读数在范围内"_s),
-          "lower boundary is inclusive");
-  record_btn->click();
-  Require(page.session()->attempts().last().evidence.first().verdict ==
-                  u"pending"_s &&
-              page.session()
-                      ->evaluateMeasurement(u"power.first-dcbus"_s, u"vcc"_s)
-                      .state != guide::State::Pass,
-          "in-range reading alone must not pass acceptance");
-  reading->setText(u"4"_s);
-  Require(hint->text().contains(u"越限"_s), "reading exceeds approved limit");
-  record_btn->click();
-  Require(page.session()
-                  ->evaluateMeasurement(u"power.first-dcbus"_s, u"vcc"_s)
-                  .state == guide::State::Fail,
-          "over-limit reading must fail in the model");
-  reading->setText(u"3.2"_s);
-  context.supply.insert(u"configuration"_s, u"changed bench supply"_s);
-  Require(
-      page.updateSessionContext(context, &error) && reading->text().isEmpty(),
-      "changing bench context must discard measurements drafted on the "
-      "previous setup");
-}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -718,8 +605,20 @@ int main(int argc, char** argv) {
   auto* face_front = Find<QPushButton>(page, u"guideFaceFront"_s);
   auto* face_back = Find<QPushButton>(page, u"guideFaceBack"_s);
   auto* board_tag = Find<QLabel>(page, u"guideBoardTag"_s);
-  auto* record_btn = Find<QPushButton>(page, u"guideRecord"_s);
-  auto* stack = Find<QStackedWidget>(page, u"guideStageStack"_s);
+  auto* reference_info = Find<QLabel>(page, u"guideReferenceInfo"_s);
+
+  Require(page.findChild<QButtonGroup*>(u"guideSections"_s)->buttons().size() ==
+                  3 &&
+              !page.findChild<QPushButton*>(u"guideRecord"_s) &&
+              !page.findChild<QPushButton*>(u"guideExecute"_s) &&
+              !page.findChild<QComboBox*>(u"guideVerdict"_s),
+          "streamlined guide page has 3 tabs and read-only detail view without "
+          "record/approval forms");
+  Require(face_front->isVisible() && face_back->isVisible(),
+          "board face toggle must be directly visible on the board toolbar");
+  Require(
+      !reference_info->text().isEmpty(),
+      "read-only reference info box displays task bench/instrument metadata");
 
   const auto pos = [&page](QWidget* view) {
     return view->mapTo(&page, QPoint{});
@@ -799,37 +698,10 @@ int main(int argc, char** argv) {
               ShowsContact(Render(detail), aux_view, aux_red, kRedContact),
           "switching back to target face must restore back probes");
 
-  Require(page.selectTask(u"config.bench-params"_s) && stack->currentIndex() == 1,
-          "parameter task did not activate RAM stage");
-  const auto* beta_ratio = Find<QLineEdit>(
-      page, u"guideRam-calibration_resistance_max_beta_ratio"_s);
-  Require(beta_ratio->accessibleName() == u"测阻正交电流比上限"_s,
-          "resistance calibration field must name the measured current ratio");
-  const auto* position_gain = Find<QLineEdit>(page, u"guideRam-position_kp"_s);
-  const auto position_labels =
-      position_gain->parentWidget()->findChildren<QLabel*>();
-  Require(std::any_of(position_labels.begin(), position_labels.end(),
-                      [](const QLabel* label) {
-                        return label->text() == u"N·m/rev"_s;
-                      }),
-          "position proportional gain must display its physical unit");
-  auto* bus_edit = Find<QLineEdit>(page, u"guideRam-bus_voltage_v"_s);
-  bus_edit->setText(u"12.5"_s);
-  Require(page.selectTask(u"config.save"_s) && stack->currentIndex() == 2 &&
-              !Find<QCheckBox>(page, u"guideRebootConfirmed"_s)->isChecked(),
-          "save task did not show unchecked reboot verification stage");
-  Require(page.selectTask(u"config.bench-params"_s) &&
-              bus_edit->text() == u"12.5"_s,
-          "switching tasks discarded unfinished RAM parameter draft");
-  Require(page.selectTask(u"power.first-dcbus"_s) && stack->currentIndex() == 0,
-          "power task did not return to PCB stage");
-  Require(page.selectTask(u"fw.flash"_s), "return to firmware task");
-  reference->click();
-
   page.resize(720, 650);
   app.processEvents();
-  Require(pos(record_btn).y() > pos(detail).y(),
-          "narrow layout did not stack task tree, board view, and operations");
+  Require(pos(details).y() > pos(detail).y(),
+          "narrow layout keeps probe details below board view");
   Require(page.showFinalFrame(), "could not show final frame");
   const auto back_probes = Render(detail);
   Require(ShowsContact(back_probes, aux_view, aux_black, kBlackContact) &&
@@ -849,8 +721,6 @@ int main(int argc, char** argv) {
               ShowsContact(analog_probes, analog_view,
                         fixture.point(analog_scene, u"red"_s), kRedContact),
           "ADC reference probes do not match C21 pads on the narrow layout");
-
-  VerifyWorkflowRegressions(app);
 
   page.setAnimationsEnabled(false);
   Require(page.showFinalFrame() &&

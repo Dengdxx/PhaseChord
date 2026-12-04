@@ -29,6 +29,11 @@ class GuideCalibrationPanel final : public QWidget {
   void setExecuting(bool executing);
   /** 在本页呈现后台读回、取消或执行失败的原因。 */
   void showMessage(const QString& message);
+  /** 打开标定专用 RAM 参数弹窗；非空闲关桥态仅可查看，不允许写入。 */
+  void openParametersDialog();
+  /** 写后读回成功后同步已应用基线，关闭标定参数弹窗并显示摘要。 */
+  void notifyParametersWritten(const QJsonObject& parameters,
+                               const QString& summary);
 
  signals:
   void readRequested();
@@ -38,6 +43,8 @@ class GuideCalibrationPanel final : public QWidget {
   void cancelRequested();
   /** 人工请求清除当前板卡的锁存故障，不启动标定。 */
   void clearFaultRequested(const QString& boardUid);
+  /** 请求在空闲关桥态将已修改的 calibration_* 键值写入 RAM 并读回校验。 */
+  void writeParametersRequested(const QJsonObject& values);
 
  protected:
   void resizeEvent(QResizeEvent* event) override;

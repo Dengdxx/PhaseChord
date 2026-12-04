@@ -1,12 +1,14 @@
 /** @file hardware_guide_page.hpp
- *  @brief 共用任务目录的会话、测量证据与单项请求页面。
+ *  @brief
+ * 设备调试子工作区页面，统一标定校准、电机试转、故障排查与只读工程板图指引。
  */
 #pragma once
 
+#include <QJsonObject>
 #include <QScrollArea>
 #include <memory>
 
-#include "hardware_guide/guide_workflow.hpp"
+#include "hardware_guide/guide_catalog.hpp"
 
 class AppearanceTheme;
 class GuideSpinPanel;
@@ -22,84 +24,46 @@ class HardwareGuidePage : public QScrollArea {
   bool showFinalFrame();
   /** 兼容旧工作台外观设置；工程板图始终静态显示。 */
   void setAnimationsEnabled(bool enabled);
-  /** 同步工作台配色主题，重绘语义标签与提示卡片，保持对比度可读。 */
+  /** 同步工作台配色主题，重绘导航图标、板图叠加层及标定/试转面板。 */
   void setAppearance(const AppearanceTheme& theme);
-  /** 创建/打开追加式会话；当前输出未知时须先明确恢复，不允许替换会话。
-   * 失败保留当前会话并返回原因。 */
-  bool createSession(const QString& directory, const guide::Context& context,
-                     QString* error = nullptr);
-  bool openSession(const QString& directory, QString* error = nullptr);
-  /** 更新人工身份及工况；批准仅从独立 JSON 文件载入，不能由准备勾选产生。 */
-  bool updateSessionContext(const guide::Context& context,
-                            QString* error = nullptr);
-  bool loadApprovalFile(const QString& file, QString* error = nullptr);
-  /** 公开选择稳定任务/测项 ID；不存在时返回 false，不创建历史。 */
+  /** 选择目录任务并打开只读工程板图与排查指引页；不存在或忙碌时返回 false。 */
   bool selectTask(const QString& id);
+  /** 选择当前任务的指定测项；不存在或忙碌时返回 false。 */
   bool selectMeasurement(const QString& id);
   QString selectedTask() const;
   QString selectedMeasurement() const;
   const guide::Catalog& catalog() const;
-  const guide::Session* session() const;
-  /** 追加当前测项记录或关联已执行 attempt；失败不伪造通过。 */
-  bool recordMeasurement(guide::EvidenceRecord record,
-                         QString* error = nullptr);
-  /** 本次人工确认与独占连接可用才请求只读核对；每次执行后须重新核对。 */
-  bool requestPreparation(bool manually_confirmed, QString* error = nullptr);
-  void applyPreparation(const QString& task_id,
-                        const guide::Preparation& preparation);
-  /** 先 startAttempt 持久化再发送单项请求；缺准入或未知状态零请求。 */
-  bool requestExecution(const QJsonObject& options, bool confirmed,
-                        QString* error = nullptr);
-  bool completeExecution(const QString& attempt_id,
-                         const guide::ExecutionResult& result,
-                         QString* error = nullptr);
-  /** 人工重启后只读复验已有保存 attempt；缺快照/确认或来源不符时零请求。 */
-  bool requestSaveVerification(const QString& attempt_id, bool confirm_reboot,
-                               QString* error = nullptr);
-  /** 只在 UI 线程关联完整配置读回；上下文已变或不完整时不判通过。 */
-  bool completeSaveVerification(const guide::SaveVerificationResult& result,
-                                QString* error = nullptr);
-  /** 新连接只读核对后才能人工恢复；不自动 clear/start/save。 */
-  bool acknowledgeRecovery(QString* error = nullptr);
-  /** 主窗口提供串口仲裁结果；来源不同禁止执行和只读核对。 */
+  /** 同步独占连接状态与来源类型（真实连接 / 模拟），刷新标定与试转可用性。 */
   void setConnection(bool available, bool simulation);
+  /** 标记通用后台任务占用状态，锁定导航切换与并发操作。 */
   void setBusy(bool busy);
-  /** 使上次动作准备与人工确认失效；保留试转面板的参数读回。 */
-  void invalidatePreparation();
-  /** 标记「电机试转」占用设备连接期间锁定其他页签与单项任务操作。 */
+  /** 同步试转或外部动作引发的输出未知锁止状态。 */
+  void setOutputUnknown(bool unknown);
+  /** 标记「电机试转」占用设备连接期间锁定其他页签与标定操作。 */
   void setSpinBusy(bool active);
   /** 返回嵌入式「电机试转」面板实例（资源加载失败时为空指针）。 */
   GuideSpinPanel* spinPanel() const;
   /** 返回共享设备读回的标定页；目录加载失败时为空。 */
   GuideCalibrationPanel* calibrationPanel() const;
-  /** 打开会话和台架工况设置；当前运行期间不允许替换会话。 */
-  void openSessionSettings();
+  /** 在状态消息条呈现标定或动作进度。 */
   void updateProgress(const QJsonObject& progress);
-  /** 更新当前独占连接的只读快照。空对象清除旧显示；快照不授予动作许可。 */
+  /** 更新当前独占连接的只读快照（info/status/ready），不主动触发设备动作。 */
   void setDeviceReadback(const QJsonObject& info, const QJsonObject& status,
                          const QJsonObject& readiness);
-  /** 从状态详情进入共用测项并记住返回位置。忙碌或目录无此项时返回 false。 */
+  /** 从状态详情按任务 ID 直达对应功能区或工程板图，并记住返回位置。 */
   bool openTaskFromStatus(const QString& task_id,
                           const QString& measurement_id = {});
   /** 返回固件阻塞原因对应的任务 ID，未识别的原因返回空串。 */
   static QString taskForReason(const QString& reason);
-  /** 将固件 reason 导航至同一目录任务；未知 reason 保留原文，不放行动作。 */
+  /** 将固件阻塞原因直接导航至对应页面、参数弹窗或工程板图；未知原因仅提示文本。
+   */
   void navigateReason(const QString& reason);
 
  signals:
   /** 返回打开测项前的设备状态详情。 */
   void statusDetailsRequested();
-  /** 已创建或载入持久化会话，宿主须重新读取当前输出锁止状态。 */
-  void sessionChanged();
-  /** 人工恢复成功后通知宿主刷新可用性，不表示旧执行通过。 */
-  void recoveryAcknowledged();
-  void preparationRequested(const guide::Task& task,
-                            const guide::Context& context);
-  void executionRequested(const guide::ExecutionRequest& request,
-                          const QString& attempt_id);
-  void saveVerificationRequested(const guide::SaveVerificationRequest& request);
+  /** 请求取消正在进行的标定动作。 */
   void cancelRequested();
-  void waveRequested(const QString& baseline, const QString& candidate);
   /** 用户切换到「电机试转」子页时发出，供宿主按需触发只读参数同步。 */
   void spinSectionEntered();
 

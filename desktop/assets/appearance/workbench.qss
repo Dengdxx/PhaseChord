@@ -1,7 +1,7 @@
 /* 显式基础字号随 QSS 一起换算，避免控件保留首次 polish 时继承的小字号。 */
 QLabel, QAbstractButton, QComboBox, QLineEdit, QAbstractSpinBox, QPlainTextEdit, QAbstractItemView { font-size: 16px; }
 QWidget#root, QWidget#scrollViewport, QWidget#scrollContent { background: @window@; }
-QDialog#waveRangeDialog { background: @window@; }
+QDialog#waveRangeDialog, QDialog#spinBenchDialog, QDialog#calibrationParamsDialog { background: @window@; }
 QLabel, QToolButton, QListWidget, QTableWidget, QTreeWidget, QComboBox, QPushButton, QCheckBox { color: @text@; }
 QFrame#banner { background: @banner@; border-bottom: 1px solid @bannerLine@; }
 QLabel#brand { color: @brandText@; font-family: "Segoe UI"; font-size: 18px; font-weight: 600; }
@@ -19,43 +19,19 @@ QTabBar#pageNav QToolButton:pressed { background: @controlPressed@; }
 QTabBar#pageNav QToolButton:disabled { background: @banner@; color: @disabledText@; border-color: @rowLine@; }
 QFrame#deviceStrip { background: @surface@; border: 0; border-bottom: 1px solid @rowLine@; }
 QLabel#deviceStatusSummary { color: @controlText@; font-size: 14px; }
-QPushButton#deviceRefresh, QPushButton#deviceStatusDetails, QPushButton#guideSessionButton { font-size: 14px; padding: 2px 8px; min-height: 16px; }
+QPushButton#deviceRefresh, QPushButton#deviceStatusDetails { font-size: 14px; padding: 2px 8px; min-height: 16px; }
 QFrame#guideNavBar { background: @window@; border: 0; border-bottom: 1px solid @panelLine@; }
 QPushButton[workspaceNav="true"] { color: @mutedText@; background: transparent; border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 4px 12px; min-height: 16px; font-size: 14px; }
 QPushButton[workspaceNav="true"]:checked { color: @detailText@; border-bottom-color: @primary@; font-weight: bold; }
 QPushButton[workspaceNav="true"]:hover { background: @tabHover@; }
-QFrame#dailyBody { background: @surface@; border: 1px solid @panelLine@; border-radius: 10px; }
-QFrame#dailyRail { background: @dailyRailFill@; border: 0; border-bottom: 1px solid @rowLine@; border-top-left-radius: 10px; }
-QFrame#dailyStage { background: @surface@; border: 0; border-bottom-left-radius: 10px; }
-QFrame#dailyEquipment { background: @window@; border: 0; border-left: 1px solid @panelLine@; border-top-right-radius: 10px; border-bottom-right-radius: 10px; }
-QPushButton[dailyGoal="true"] { background: @surface@; border: 1px solid @panelLine@; border-radius: 9px; padding: 0; min-height: 64px; max-height: 64px; }
-QPushButton[dailyGoal="true"]:checked { background: @dailyGoalFill@; border-color: @accentLine@; }
-QLabel#dailyGoalTitle { font-size: 15px; font-weight: 600; }
-QLabel#dailyGoalHint, QLabel#dailyFieldCaption, QLabel#guideReadingRange, QLabel#guideNotice { color: @mutedText@; font-size: 14px; }
-QLabel#dailyGoalTitle[selected="true"], QLabel#dailyGoalGlyph[selected="true"] { color: @detailText@; }
-QLabel#dailyGoalGlyph { color: @mutedText@; }
-QLabel#dailyGoalRadio { background: @surface@; border: 1px solid @controlLine@; border-radius: 7px; }
-QLabel#dailyGoalRadio[selected="true"] { border: 4px solid @primary@; }
-QPushButton#dailyStepChip { background: transparent; border: 0; padding: 0; min-height: 28px; text-align: left; }
-QPushButton#dailyStepChip::menu-indicator { image: none; width: 0; }
-QLabel#dailyStepNumber { border: 1px solid @controlLine@; border-radius: 10px; color: @mutedText@; font-size: 14px; }
-QLabel#dailyStepNumber[active="true"] { background: @primary@; color: @onPrimary@; border-color: @primary@; }
-QLabel#dailyStageTitle { color: @headingText@; font-size: 25px; font-weight: bold; }
-QLabel#dailyStageText { color: @headerText@; font-size: 14px; }
-QLabel#dailyTargetValue { color: @headingText@; font-size: 38px; font-weight: bold; }
 QFrame#dailyDivider { background: @rowLine@; border: 0; }
-QLabel#dailyBoardName { font-size: 16px; font-weight: 600; }
-QLabel#dailyGoalLegend, QLabel#dailyRailTitle { color: @headingText@; font-size: 14px; font-weight: 600; }
-QLabel#dailyBoardMeta { color: @mutedText@; font-family: Consolas; font-size: 14px; }
-QLabel#dailyRowValue { color: @controlText@; font-size: 14px; font-weight: 600; }
-QLabel#dailyStepLabel[active="true"] { color: @detailText@; font-weight: bold; }
-QPushButton#dailySessionLink { border: 0; background: transparent; color: @mutedText@; padding: 2px 4px; font-size: 14px; }
-QPushButton#dailySessionLink:hover, QPushButton#dailySessionLink:focus { color: @detailText@; text-decoration: underline; }
+QLabel#guideNotice { color: @mutedText@; font-size: 14px; }
 QLabel#guideTaskTitle { color: @headingText@; font-size: 29px; font-weight: bold; }
-QPushButton#dailyBoardSide { background: @surface@; color: @controlText@; border: 1px solid @controlLine@; border-radius: 5px; font-size: 14px; padding: 2px 10px; min-height: 20px; }
-QPushButton#dailyBoardSide:checked { background: @selection@; color: @selectionText@; border-color: @controlHoverLine@; font-weight: 600; }
+QPushButton#guideFaceFront, QPushButton#guideFaceBack { background: @surface@; color: @controlText@; border: 1px solid @controlLine@; border-radius: 5px; font-size: 14px; padding: 2px 10px; min-height: 20px; }
+QPushButton#guideFaceFront:checked, QPushButton#guideFaceBack:checked { background: @selection@; color: @selectionText@; border-color: @controlHoverLine@; font-weight: 600; }
 QFrame#guideBoardBox { background: @window@; border: 1px solid @panelLine@; border-radius: 5px; }
-QLabel#guideBoardTag, QLabel#guideReadingLabel { color: @controlText@; font-size: 14px; font-weight: 600; }
+QLabel#guideBoardTag { color: @controlText@; font-size: 14px; font-weight: 600; }
+QLabel#guideReferenceInfo { color: @mutedText@; font-size: 14px; }
 QPushButton#guideBack { border: 0; background: transparent; color: @mutedText@; padding: 3px 8px; }
 QWidget#guideDiagnose {
     background: @surface@; border: 1px solid @panelLine@; border-radius: 8px;
@@ -94,9 +70,7 @@ QPushButton#primary, QPushButton#waveRangeApply, QPushButton[guidePrimary="true"
 QPushButton#primary:hover, QPushButton#waveRangeApply:hover, QPushButton[guidePrimary="true"]:hover { background: @primaryHover@; }
 QPushButton:disabled, QToolButton:disabled, QPushButton#primary:disabled, QPushButton[guidePrimary="true"]:disabled, QComboBox:disabled {
     background: @disabledSurface@; border-color: @disabledLine@; color: @disabledText@; }
-QPushButton#dailyExecute { min-height: 24px; min-width: 114px; padding: 5px 15px; }
-QPushButton#dailyExecute:disabled { background: @dailyDisabledAction@; border-color: @dailyDisabledAction@; color: @onPrimary@; }
-QPushButton#guideZoomOut, QPushButton#guideZoomIn { padding: 0px; min-height: 24px; font-weight: 600; }
+QPushButton#guideZoomOut, QPushButton#guideZoomIn { padding: 2px 10px; min-height: 20px; font-size: 14px; font-weight: 600; }
 QToolButton#disclosure { background: transparent; border: none; padding: 4px 0; color: @disclosureText@; }
 QToolButton#disclosure:focus { background: @disclosureFocus@; }
 QTableWidget, QListWidget, QTreeWidget { background: @surface@; alternate-background-color: @alternateSurface@; border: none; selection-background-color: @selection@; selection-color: @selectionText@; outline: 0; }
@@ -117,17 +91,15 @@ QFrame#candidateStroke { border-top: 2px dashed @waveSourceLine@; }
 QWidget#wavePlotPanel, QWidget#waveXyPlot, QWidget#waveAnalysisPanel {
     background: @surface@; border: 1px solid @panelLine@; border-radius: 9px; }
 QDoubleSpinBox#waveSampleInterval, QWidget#waveAnalysisPanel QAbstractSpinBox, QDialog#waveRangeDialog QLineEdit,
-QLineEdit#commissioningAssembly, QLineEdit#commissioningDirectory, QDoubleSpinBox#commissioningTimeout,
 QSpinBox#deviceCanNode,
 QWidget#guidePage QLineEdit, QWidget#guidePage QDoubleSpinBox, QWidget#guidePage QSpinBox {
     background: @surface@; color: @controlText@; border: 1px solid @controlLine@;
     border-radius: 5px; padding: 3px 7px; min-height: 22px; }
 QDoubleSpinBox#waveSampleInterval, QWidget#waveAnalysisPanel QAbstractSpinBox,
-QDoubleSpinBox#commissioningTimeout, QSpinBox#deviceCanNode,
+QSpinBox#deviceCanNode,
 QWidget#guidePage QDoubleSpinBox, QWidget#guidePage QSpinBox { padding-right: 22px; }
 QDoubleSpinBox#waveSampleInterval:focus, QWidget#waveAnalysisPanel QAbstractSpinBox:focus,
-QDialog#waveRangeDialog QLineEdit:focus, QLineEdit#commissioningAssembly:focus,
-QLineEdit#commissioningDirectory:focus, QDoubleSpinBox#commissioningTimeout:focus,
+QDialog#waveRangeDialog QLineEdit:focus,
 QSpinBox#deviceCanNode:focus,
 QWidget#guidePage QLineEdit:focus, QWidget#guidePage QDoubleSpinBox:focus, QWidget#guidePage QSpinBox:focus { border-color: @focus@; }
 QLabel#waveHistoryRange { color: @mutedText@; }
@@ -173,13 +145,13 @@ QWidget#spinParamCell QDoubleSpinBox:focus { border-color: @focus@; }
 /* 同时接管按钮与箭头绘制，避免部分样式化后原生箭头在小字号下消失；仅匹配带步进按钮的控件，避免影响 NoButtons 输入框。 */
 QSpinBox::up-button, QDoubleSpinBox#waveSampleInterval::up-button, QDoubleSpinBox#waveHistorySpan::up-button,
 QWidget#waveAnalysisPanel QDoubleSpinBox::up-button, QMenu QDoubleSpinBox::up-button,
-QDoubleSpinBox#commissioningTimeout::up-button, QWidget#spinParamCell > QDoubleSpinBox::up-button {
+QWidget#spinParamCell > QDoubleSpinBox::up-button {
     subcontrol-origin: border; subcontrol-position: top right; width: 18px;
     background: @headerSurface@; border: 0; border-left: 1px solid @controlLine@;
     border-bottom: 1px solid @controlLine@; border-top-right-radius: 4px; }
 QSpinBox::down-button, QDoubleSpinBox#waveSampleInterval::down-button, QDoubleSpinBox#waveHistorySpan::down-button,
 QWidget#waveAnalysisPanel QDoubleSpinBox::down-button, QMenu QDoubleSpinBox::down-button,
-QDoubleSpinBox#commissioningTimeout::down-button, QWidget#spinParamCell > QDoubleSpinBox::down-button {
+QWidget#spinParamCell > QDoubleSpinBox::down-button {
     subcontrol-origin: border; subcontrol-position: bottom right; width: 18px;
     background: @headerSurface@; border: 0; border-left: 1px solid @controlLine@;
     border-bottom-right-radius: 4px; }
@@ -188,28 +160,25 @@ QDoubleSpinBox#waveSampleInterval::up-button:hover, QDoubleSpinBox#waveSampleInt
 QDoubleSpinBox#waveHistorySpan::up-button:hover, QDoubleSpinBox#waveHistorySpan::down-button:hover,
 QWidget#waveAnalysisPanel QDoubleSpinBox::up-button:hover, QWidget#waveAnalysisPanel QDoubleSpinBox::down-button:hover,
 QMenu QDoubleSpinBox::up-button:hover, QMenu QDoubleSpinBox::down-button:hover,
-QDoubleSpinBox#commissioningTimeout::up-button:hover, QDoubleSpinBox#commissioningTimeout::down-button:hover,
 QWidget#spinParamCell > QDoubleSpinBox::up-button:hover, QWidget#spinParamCell > QDoubleSpinBox::down-button:hover { background: @controlHover@; }
 QSpinBox::up-button:pressed, QSpinBox::down-button:pressed,
 QDoubleSpinBox#waveSampleInterval::up-button:pressed, QDoubleSpinBox#waveSampleInterval::down-button:pressed,
 QDoubleSpinBox#waveHistorySpan::up-button:pressed, QDoubleSpinBox#waveHistorySpan::down-button:pressed,
 QWidget#waveAnalysisPanel QDoubleSpinBox::up-button:pressed, QWidget#waveAnalysisPanel QDoubleSpinBox::down-button:pressed,
 QMenu QDoubleSpinBox::up-button:pressed, QMenu QDoubleSpinBox::down-button:pressed,
-QDoubleSpinBox#commissioningTimeout::up-button:pressed, QDoubleSpinBox#commissioningTimeout::down-button:pressed,
 QWidget#spinParamCell > QDoubleSpinBox::up-button:pressed, QWidget#spinParamCell > QDoubleSpinBox::down-button:pressed { background: @controlPressed@; }
 QSpinBox::up-button:disabled, QSpinBox::down-button:disabled,
 QDoubleSpinBox#waveSampleInterval::up-button:disabled, QDoubleSpinBox#waveSampleInterval::down-button:disabled,
 QDoubleSpinBox#waveHistorySpan::up-button:disabled, QDoubleSpinBox#waveHistorySpan::down-button:disabled,
 QWidget#waveAnalysisPanel QDoubleSpinBox::up-button:disabled, QWidget#waveAnalysisPanel QDoubleSpinBox::down-button:disabled,
 QMenu QDoubleSpinBox::up-button:disabled, QMenu QDoubleSpinBox::down-button:disabled,
-QDoubleSpinBox#commissioningTimeout::up-button:disabled, QDoubleSpinBox#commissioningTimeout::down-button:disabled,
 QWidget#spinParamCell > QDoubleSpinBox::up-button:disabled, QWidget#spinParamCell > QDoubleSpinBox::down-button:disabled { background: @disabledSurface@; }
 QSpinBox::up-arrow, QDoubleSpinBox#waveSampleInterval::up-arrow, QDoubleSpinBox#waveHistorySpan::up-arrow,
 QWidget#waveAnalysisPanel QDoubleSpinBox::up-arrow, QMenu QDoubleSpinBox::up-arrow,
-QDoubleSpinBox#commissioningTimeout::up-arrow, QWidget#spinParamCell > QDoubleSpinBox::up-arrow { image: url(@spinUpImage@); width: 10px; height: 6px; }
+QWidget#spinParamCell > QDoubleSpinBox::up-arrow { image: url(@spinUpImage@); width: 10px; height: 6px; }
 QSpinBox::down-arrow, QDoubleSpinBox#waveSampleInterval::down-arrow, QDoubleSpinBox#waveHistorySpan::down-arrow,
 QWidget#waveAnalysisPanel QDoubleSpinBox::down-arrow, QMenu QDoubleSpinBox::down-arrow,
-QDoubleSpinBox#commissioningTimeout::down-arrow, QWidget#spinParamCell > QDoubleSpinBox::down-arrow { image: url(@chevronImage@); width: 10px; height: 6px; }
+QWidget#spinParamCell > QDoubleSpinBox::down-arrow { image: url(@chevronImage@); width: 10px; height: 6px; }
 QWidget#spinParamCell QLineEdit {
     background: transparent; border: 0; padding: 0; min-height: 0; }
 QFrame#spinCellCtrl {
@@ -282,10 +251,10 @@ QPushButton#spinOpenBenchBtn {
     border: 0; background: transparent; color: @detailText@;
     padding: 2px 4px; min-height: 18px; font-size: 14px; }
 QPushButton#spinOpenBenchBtn:hover { text-decoration: underline; }
-QPushButton#spinDetailsBtn, QPushButton#spinResetParams {
+QPushButton#spinDetailsBtn, QPushButton#spinResetParams, QPushButton#calibrationParamsReset {
     border: 0; background: transparent; color: @mutedText@;
     padding: 2px 6px; min-height: 18px; font-size: 14px; }
-QPushButton#spinDetailsBtn:hover, QPushButton#spinResetParams:hover {
+QPushButton#spinDetailsBtn:hover, QPushButton#spinResetParams:hover, QPushButton#calibrationParamsReset:hover {
     color: @controlText@; text-decoration: underline; }
 QPushButton#spinEstopButton {
     background: @dangerBg@; color: @dangerInk@; border: 1px solid @dangerBorder@;

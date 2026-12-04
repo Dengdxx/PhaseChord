@@ -8,7 +8,7 @@
 #include <QSet>
 #include <QWidget>
 
-#include "hardware_guide/guide_session.hpp"
+#include "hardware_guide/guide_catalog.hpp"
 
 class QBoxLayout;
 class QLabel;
@@ -22,11 +22,9 @@ class QTreeWidgetItem;
 class GuideLibraryPanel : public QWidget {
   Q_OBJECT
  public:
-  /** 目录须在面板存续期间有效；未建会话即可搜索症状与测点。 */
+  /** 目录须在面板存续期间有效；支持按症状浏览与关键词搜索。 */
   explicit GuideLibraryPanel(const guide::Catalog& catalog,
                              QWidget* parent = nullptr);
-  /** 使用当前会话刷新可见测项的状态，空指针表示仅浏览。 */
-  void setSession(const guide::Session* session);
 
  protected:
   void resizeEvent(QResizeEvent* event) override;
@@ -41,12 +39,9 @@ class GuideLibraryPanel : public QWidget {
   void loadGroups();
   void refresh();
   void showChecks(const QJsonArray& checks, int group);
-  void setRecordState(QTreeWidgetItem* item, const QString& id,
-                      const QString& measurement) const;
   void addTask(const guide::Task& task, QTreeWidgetItem* parent,
                const QString& measurement, const QString& query);
   const guide::Catalog& catalog_;
-  const guide::Session* session_ = nullptr;
   QBoxLayout* split_ = nullptr;
   QWidget* index_ = nullptr;
   QWidget* steps_ = nullptr;

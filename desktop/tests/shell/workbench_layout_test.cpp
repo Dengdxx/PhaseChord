@@ -15,8 +15,6 @@
 #include <cstdio>
 #include <cstdlib>
 
-#include "hardware_guide/guide_daily_panel.hpp"
-
 // 主窗口尚未独立成可链接模块，复用真实实现以覆盖跨页面布局与缩放。
 #define main PhaseChordApplicationMain
 #include "../../src/main.cpp"
@@ -48,9 +46,9 @@ class RootStyleChanges final : public QObject {
 
 void CheckPerformance(Workbench& window) {
   auto* summary = window.findChild<QLabel*>(u"deviceStatusSummary"_s);
-  auto* daily = window.findChild<GuideDailyPanel*>();
+  auto* calibration = window.findChild<GuideCalibrationPanel*>();
   auto* font_probe = window.findChild<QPushButton*>(u"spinModeOpen"_s);
-  RequireLayout(summary && daily && font_probe,
+  RequireLayout(summary && calibration && font_probe,
                 "performance fixture must use the real workbench");
   SettleLayout(window);
   const int design_font = QFontInfo(font_probe->font()).pixelSize();
@@ -86,9 +84,9 @@ void CheckPerformance(Workbench& window) {
   });
   const int visibility = measure("feedback-show-hide", [&] {
     for (int i = 0; i < 3; ++i) {
-      daily->showMessage(u"模拟操作提示"_s);
+      calibration->showMessage(u"模拟操作提示"_s);
       QApplication::processEvents();
-      daily->showMessage({});
+      calibration->showMessage({});
       QApplication::processEvents();
     }
   });
@@ -177,7 +175,9 @@ int main(int argc, char** argv) {
   }
   auto* sections = window.findChild<QButtonGroup*>(u"guideSections"_s);
   auto* guide = window.findChild<HardwareGuidePage*>(u"guidePage"_s);
-  RequireLayout(sections && guide, "workbench guide must initialize");
+  RequireLayout(sections && guide && sections->buttons().size() == 3 &&
+                    sections->checkedId() == 0,
+                "workbench guide must initialize on Calibration with 3 tabs");
   auto* page_nav = window.findChild<QTabBar*>(u"pageNav"_s);
   auto* banner_connection = window.findChild<QWidget*>(u"bannerConnection"_s);
   RequireLayout(

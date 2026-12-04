@@ -5,17 +5,27 @@
 
 #include <QButtonGroup>
 #include <QCheckBox>
+#include <QDialog>
+#include <QDoubleSpinBox>
 #include <QFrame>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QJsonArray>
 #include <QLabel>
+#include <QLineEdit>
+#include <QLocale>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPushButton>
 #include <QResizeEvent>
+#include <QSignalBlocker>
+#include <QStyle>
 #include <QTime>
 #include <QVBoxLayout>
+#include <algorithm>
 #include <array>
+#include <cmath>
+#include <vector>
 
 #include "appearance/appearance.hpp"
 #include "cli/cli.hpp"
@@ -88,6 +98,125 @@ QFrame* card(const QString& name = u"card"_s) {
   frame->setObjectName(name);
   return frame;
 }
+struct CalParamSpec {
+  const char* key;
+  const char16_t* label;
+  const char16_t* unit;
+  double minVal;
+  double maxVal;
+  double step;
+  int decimals;
+  double defaultVal;
+};
+
+constexpr std::array<CalParamSpec, 6> kCalParamSpecs{{
+    {"calibration_voltage_v", u"校准电压上限", u"V", 0.0, 60.0, 0.05, 3, 0.6},
+    {"calibration_current_a", u"校准电流上限", u"A", 0.0, 30.0, 0.05, 3, 0.5},
+    {"calibration_resistance_target_a", u"测阻目标电流", u"A", 0.0, 30.0, 0.05,
+     3, 0.0},
+    {"calibration_resistance_max_beta_ratio", u"测阻正交电流比上限", u"", 0.0,
+     5.0, 0.05, 3, 0.0},
+    {"calibration_settle_s", u"校准稳定等待", u"s", 0.01, 10.0, 0.05, 3, 0.1},
+    {"calibration_speed_turns_s", u"换相扫描转速", u"rev/s", 0.01, 10.0, 0.05,
+     3, 0.2},
+}};
+
+// 去掉末尾无效零与步进箭头的数字框，视觉上与试转台架参数弹窗保持一致。
+class CleanDoubleSpinBox final : public QDoubleSpinBox {
+ public:
+  explicit CleanDoubleSpinBox(QWidget* parent = nullptr)
+      : QDoubleSpinBox(parent) {
+    setButtonSymbols(QAbstractSpinBox::NoButtons);
+    setAlignment(Qt::AlignRight);
+  }
+
+  void setCtrlFrame(QWidget* frame) { ctrlFrame_ = frame; }
+
+  QString textFromValue(double value) const override {
+    const double clean = std::abs(value) < 1e-12 ? 0.0 : value;
+    QString text = QString::number(clean, 'f', decimals());
+    if (decimals() > 0 && text.contains(QLatin1Char('.'))) {
+      while (text.endsWith(QLatin1Char('0'))) text.chop(1);
+      if (text.endsWith(QLatin1Char('.'))) text.chop(1);
+    }
+    return text == u"-0"_s ? u"0"_s : text;
+  }
+
+  double valueFromText(const QString& text) const override {
+    bool ok = false;
+    const double v = QLocale::c().toDouble(text.trimmed(), &ok);
+    return ok ? v : QDoubleSpinBox::valueFromText(text);
+  }
+
+  bool event(QEvent* event) override {
+    const bool handled = QDoubleSpinBox::event(event);
+    switch (event->type()) {
+      case QEvent::Resize:
+      case QEvent::Show:
+      case QEvent::StyleChange:
+      case QEvent::FontChange:
+      case QEvent::LayoutDirectionChange:
+      case QEvent::Polish:
+      case QEvent::LayoutRequest:
+        fitEditField();
+        break;
+      default:
+        break;
+    }
+    return handled;
+  }
+
+ protected:
+  void focusInEvent(QFocusEvent* event) override {
+    QDoubleSpinBox::focusInEvent(event);
+    updateFrameFocus(true);
+  }
+
+  void focusOutEvent(QFocusEvent* event) override {
+    QDoubleSpinBox::focusOutEvent(event);
+    updateFrameFocus(false);
+  }
+
+ private:
+  void fitEditField() {
+    if (!lineEdit()) return;
+    // Qt QStyleSheetStyle 在 NoButtons 与盒模型样式组合下会把内部编辑区裁成 1px
+    // 宽，此处直接以控件内容区铺满文本框。
+    const int padX = ctrlFrame_ ? 0 : 7;
+    const int padY = ctrlFrame_ ? 0 : 3;
+    const QRect inner = rect().adjusted(padX, padY, -padX, -padY);
+    if (inner.isValid()) lineEdit()->setGeometry(inner);
+  }
+
+  void updateFrameFocus(bool focused) {
+    if (!ctrlFrame_) return;
+    ctrlFrame_->setProperty("focused", focused);
+    ctrlFrame_->style()->unpolish(ctrlFrame_);
+    ctrlFrame_->style()->polish(ctrlFrame_);
+  }
+
+  QWidget* ctrlFrame_ = nullptr;
+};
+
+// QPushButton 默认尺寸提示不计算子布局内容，导致长状态文字在窄侧栏内被裁切。
+class CalibrationItemButton : public QPushButton {
+ public:
+  using QPushButton::QPushButton;
+
+  QSize sizeHint() const override {
+    const QSize base = QPushButton::sizeHint();
+    return layout() ? layout()->sizeHint().expandedTo(QSize(0, base.height()))
+                    : base;
+  }
+
+  QSize minimumSizeHint() const override {
+    const QSize base = QPushButton::minimumSizeHint();
+    return layout()
+               ? layout()->minimumSize().expandedTo(QSize(0, base.height()))
+               : base;
+  }
+};
+
 class TablePlot : public QWidget {
  public:
   TablePlot() {
@@ -152,7 +281,18 @@ struct GuideCalibrationPanel::Ui {
   QLabel *title, *ready, *description, *setup, *effectLabel, *feedback,
       *storage;
   QCheckBox* encoderTableCheck;
-  QPushButton *read, *run, *save, *verify, *cancel;
+  QPushButton *paramsBtn, *read, *run, *save, *verify, *cancel;
+  QDialog* paramsDialog;
+  QLabel* paramsSyncLbl;
+  QPushButton *paramsResetBtn, *paramsApplyBtn;
+  struct CalParamWidget {
+    CalParamSpec spec{};
+    CleanDoubleSpinBox* spin = nullptr;
+    QFrame* ctrlFrame = nullptr;
+  };
+  std::vector<CalParamWidget> paramWidgets;
+  QJsonObject paramBaseline, paramDraft;
+  bool updatingParams = false;
   QFrame* faultStrip;
   QLabel* faultText;
   QPushButton* clear;
@@ -167,6 +307,9 @@ struct GuideCalibrationPanel::Ui {
     auto* head = new QHBoxLayout;
     head->addWidget(label(u"标定校准"_s, "calibrationTitle"));
     head->addStretch();
+    paramsBtn = new QPushButton(u"标定参数…"_s);
+    paramsBtn->setObjectName("calibrationParams");
+    head->addWidget(paramsBtn);
     read = new QPushButton(u"读取 RAM"_s);
     read->setObjectName("calibrationRead");
     head->addWidget(read);
@@ -197,7 +340,7 @@ struct GuideCalibrationPanel::Ui {
         if (i) rows->addSpacing(6);
         rows->addWidget(label(item.group, "muted"));
       }
-      auto* b = new QPushButton;
+      auto* b = new CalibrationItemButton;
       b->setAccessibleName(item.title);
       b->setObjectName("calibration-" + item.action);
       b->setCheckable(true);
@@ -205,6 +348,7 @@ struct GuideCalibrationPanel::Ui {
       b->setProperty("calibrationItem", true);
       auto* line = new QHBoxLayout(b);
       line->setContentsMargins(9, 3, 9, 3);
+      line->setSpacing(10);
       line->addWidget(label(item.title));
       line->addStretch();
       states[i] = label({}, "muted");
@@ -286,6 +430,98 @@ struct GuideCalibrationPanel::Ui {
     footRow->addWidget(save);
     main->addWidget(foot);
     main->addStretch();
+
+    // ── 标定参数弹窗（6 项 calibration_* RAM 参数） ──
+    paramsDialog = new QDialog(panel);
+    paramsDialog->setObjectName(u"calibrationParamsDialog"_s);
+    paramsDialog->setWindowTitle(u"标定参数"_s);
+    paramsDialog->resize(500, 340);
+    auto* dlgLayout = new QVBoxLayout(paramsDialog);
+    auto* dlgNote =
+        label(u"关桥空闲时可写入 RAM 标定限值与扫转速度；不自动写入 Flash。"_s,
+              "muted");
+    dlgNote->setWordWrap(true);
+    dlgLayout->addWidget(dlgNote);
+    auto* dlgGrid = new QGridLayout;
+    dlgGrid->setHorizontalSpacing(14);
+    dlgGrid->setVerticalSpacing(10);
+    for (int i = 0; i < int(kCalParamSpecs.size()); ++i) {
+      const auto& spec = kCalParamSpecs[i];
+      const QString key = QString::fromLatin1(spec.key);
+      const QString titleText = QString::fromUtf16(spec.label);
+      const QString unitText = QString::fromUtf16(spec.unit);
+      auto* cell = new QWidget;
+      cell->setObjectName(u"spinParamCell"_s);
+      auto* cellBox = new QVBoxLayout(cell);
+      cellBox->setContentsMargins(0, 0, 0, 0);
+      cellBox->setSpacing(3);
+      cellBox->addWidget(label(titleText, u"spinCellLabel"_s));
+      auto* ctrlFrame = new QFrame;
+      ctrlFrame->setObjectName(u"spinCellCtrl"_s);
+      ctrlFrame->setProperty("focused", false);
+      ctrlFrame->setProperty("disabledCell", false);
+      auto* ctrl = new QHBoxLayout(ctrlFrame);
+      ctrl->setContentsMargins(8, 2, 8, 2);
+      ctrl->setSpacing(6);
+      auto* spin = new CleanDoubleSpinBox;
+      spin->setCtrlFrame(ctrlFrame);
+      spin->setObjectName(u"calibrationParam-"_s + key);
+      spin->setAccessibleName(titleText);
+      spin->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+      spin->setRange(spec.minVal, spec.maxVal);
+      spin->setSingleStep(spec.step);
+      spin->setDecimals(spec.decimals);
+      spin->setValue(spec.defaultVal);
+      ctrl->addWidget(spin, 1);
+      if (!unitText.isEmpty())
+        ctrl->addWidget(label(unitText, u"spinCellUnit"_s));
+      cellBox->addWidget(ctrlFrame);
+      paramBaseline.insert(key, spec.defaultVal);
+      paramDraft.insert(key, spec.defaultVal);
+      QObject::connect(spin, &QDoubleSpinBox::valueChanged, panel,
+                       [this, key](double val) {
+                         if (updatingParams) return;
+                         paramDraft.insert(key, val);
+                         syncParamsDialogUi(false);
+                       });
+      dlgGrid->addWidget(cell, i / 2, i % 2);
+      paramWidgets.push_back({spec, spin, ctrlFrame});
+    }
+    dlgGrid->setColumnStretch(0, 1);
+    dlgGrid->setColumnStretch(1, 1);
+    dlgLayout->addLayout(dlgGrid);
+    dlgLayout->addStretch();
+    auto* dlgFoot = new QHBoxLayout;
+    paramsSyncLbl = label(u"未读回"_s, u"spinParamsSync"_s);
+    paramsResetBtn = new QPushButton(u"恢复默认"_s);
+    paramsResetBtn->setObjectName(u"calibrationParamsReset"_s);
+    paramsApplyBtn = new QPushButton(u"写入 RAM"_s);
+    paramsApplyBtn->setObjectName(u"calibrationParamsApply"_s);
+    paramsApplyBtn->setProperty("guidePrimary", true);
+    auto* dlgClose = new QPushButton(u"关闭"_s);
+    dlgFoot->addWidget(paramsSyncLbl);
+    dlgFoot->addStretch();
+    dlgFoot->addWidget(paramsResetBtn);
+    dlgFoot->addWidget(paramsApplyBtn);
+    dlgFoot->addWidget(dlgClose);
+    dlgLayout->addLayout(dlgFoot);
+
+    QObject::connect(paramsBtn, &QPushButton::clicked, panel,
+                     [panel] { panel->openParametersDialog(); });
+    QObject::connect(dlgClose, &QPushButton::clicked, paramsDialog,
+                     &QDialog::accept);
+    QObject::connect(paramsResetBtn, &QPushButton::clicked, panel, [this] {
+      if (!canEditParams()) return;
+      for (const auto& s : kCalParamSpecs) {
+        paramDraft.insert(QString::fromLatin1(s.key), s.defaultVal);
+      }
+      syncParamsDialogUi(true);
+    });
+    QObject::connect(paramsApplyBtn, &QPushButton::clicked, panel, [this] {
+      if (!canEditParams()) return;
+      const auto diff = dirtyParamValues();
+      if (!diff.isEmpty()) emit owner->writeParametersRequested(diff);
+    });
     QObject::connect(list, &QButtonGroup::idClicked, panel,
                      [this](int i) { select(i); });
     QObject::connect(encoderTableCheck, &QCheckBox::toggled, panel,
@@ -338,10 +574,83 @@ struct GuideCalibrationPanel::Ui {
                               QMessageBox::Cancel) == QMessageBox::Ok)
       emit owner->actionRequested(task, action, expected);
   }
+  bool hasFreshSnapshot() const {
+    const auto uid = device["info"].toObject()["board_uid"].toString();
+    return available && !uid.isEmpty() && snapshot["board_uid"] == uid;
+  }
+
+  bool isDeviceIdle() const {
+    const auto status = device["status"].toObject();
+    const auto off = [&](const QString& k) {
+      return status[k] == 0 || status[k] == false;
+    };
+    return hasFreshSnapshot() && status["state"] == "idle" && off("pwm") &&
+           off("armed") && off("zero_active") && off("fault") &&
+           off("board_fault");
+  }
+
+  bool canEditParams() const { return !busy && !unknown && isDeviceIdle(); }
+
+  void syncBaselineFromSnapshot() {
+    const bool fresh = hasFreshSnapshot();
+    for (const auto& s : kCalParamSpecs) {
+      const QString key = QString::fromLatin1(s.key);
+      const auto v = parameters.value(key);
+      const double base = fresh && v.isDouble() && std::isfinite(v.toDouble())
+                              ? v.toDouble()
+                              : s.defaultVal;
+      paramBaseline.insert(key, base);
+      if (!paramsDialog || !paramsDialog->isVisible()) {
+        paramDraft.insert(key, base);
+      }
+    }
+  }
+
+  QJsonObject dirtyParamValues() const {
+    QJsonObject diff;
+    for (const auto& s : kCalParamSpecs) {
+      const QString key = QString::fromLatin1(s.key);
+      const double draft = paramDraft.value(key).toDouble(s.defaultVal);
+      const double base = paramBaseline.value(key).toDouble(s.defaultVal);
+      if (!bench::sameRamValue(draft, base)) diff.insert(key, draft);
+    }
+    return diff;
+  }
+
+  void syncParamsDialogUi(bool updateEditors = true) {
+    if (updateEditors) {
+      updatingParams = true;
+      for (const auto& w : paramWidgets) {
+        const QString key = QString::fromLatin1(w.spec.key);
+        const QSignalBlocker blocker(w.spin);
+        w.spin->setValue(paramDraft.value(key).toDouble(w.spec.defaultVal));
+      }
+      updatingParams = false;
+    }
+    const bool fresh = hasFreshSnapshot();
+    const bool editable = canEditParams();
+    const bool dirty = fresh && !dirtyParamValues().isEmpty();
+    for (const auto& w : paramWidgets) {
+      w.spin->setEnabled(editable);
+      if (w.ctrlFrame) {
+        w.ctrlFrame->setProperty("disabledCell", !editable);
+        w.ctrlFrame->style()->unpolish(w.ctrlFrame);
+        w.ctrlFrame->style()->polish(w.ctrlFrame);
+      }
+    }
+    paramsSyncLbl->setText(!fresh  ? u"未读回"_s
+                           : dirty ? u"待写入 RAM"_s
+                                   : u"RAM 已读回"_s);
+    paramsSyncLbl->setProperty("dirty", dirty);
+    paramsSyncLbl->style()->unpolish(paramsSyncLbl);
+    paramsSyncLbl->style()->polish(paramsSyncLbl);
+    paramsResetBtn->setEnabled(editable);
+    paramsApplyBtn->setEnabled(editable && dirty);
+  }
+
   void refresh() {
     const auto uid = device["info"].toObject()["board_uid"].toString();
-    const bool fresh =
-        available && !uid.isEmpty() && snapshot["board_uid"] == uid;
+    const bool fresh = hasFreshSnapshot();
     const auto p = fresh ? parameters : QJsonObject{};
     const auto& item = items[index];
     const bool encEnabled = encoderTableCheck->isChecked();
@@ -440,6 +749,7 @@ struct GuideCalibrationPanel::Ui {
     run->setText(u"开始标定"_s);
     run->setEnabled(enabled && deviceReady);
     run->setToolTip(ready->text());
+    paramsBtn->setEnabled(enabled && available);
     read->setEnabled(enabled && available && !uid.isEmpty() && !latched);
     for (auto* button : list->buttons()) button->setEnabled(!busy);
     cancel->setVisible(executing);
@@ -455,6 +765,8 @@ struct GuideCalibrationPanel::Ui {
     save->setEnabled(enabled && idle && !equal);
     verify->setVisible(!uid.isEmpty() && saved["board_uid"] == uid);
     verify->setEnabled(enabled && idle);
+    syncBaselineFromSnapshot();
+    syncParamsDialogUi(!paramsDialog->isVisible());
   }
 };
 
@@ -522,6 +834,36 @@ void GuideCalibrationPanel::setExecuting(bool executing) {
 }
 void GuideCalibrationPanel::showMessage(const QString& message) {
   ui_->feedback->setText(message);
+}
+void GuideCalibrationPanel::openParametersDialog() {
+  if (!ui_) return;
+  const bool fresh = ui_->hasFreshSnapshot();
+  for (const auto& s : kCalParamSpecs) {
+    const QString key = QString::fromLatin1(s.key);
+    const auto v = ui_->parameters.value(key);
+    const double base = fresh && v.isDouble() && std::isfinite(v.toDouble())
+                            ? v.toDouble()
+                            : s.defaultVal;
+    ui_->paramBaseline.insert(key, base);
+    ui_->paramDraft.insert(key, base);
+  }
+  ui_->syncParamsDialogUi(true);
+  ui_->paramsDialog->open();
+}
+void GuideCalibrationPanel::notifyParametersWritten(const QJsonObject& params,
+                                                    const QString& summary) {
+  if (!ui_) return;
+  for (auto it = params.begin(); it != params.end(); ++it) {
+    ui_->parameters.insert(it.key(), it.value());
+    ui_->paramBaseline.insert(it.key(), it.value());
+    ui_->paramDraft.insert(it.key(), it.value());
+  }
+  ui_->refresh();
+  ui_->syncParamsDialogUi(true);
+  if (ui_->paramsDialog && ui_->paramsDialog->isVisible()) {
+    ui_->paramsDialog->accept();
+  }
+  showMessage(summary);
 }
 void GuideCalibrationPanel::resizeEvent(QResizeEvent* event) {
   QWidget::resizeEvent(event);

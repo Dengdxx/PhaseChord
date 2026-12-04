@@ -28,6 +28,8 @@ class GuideSpinPanel final : public QWidget {
   ~GuideSpinPanel() override;
   /** 仅切换到给定试转模式，不确认或启动轴。 */
   void selectMode(guide::SpinMode mode);
+  /** 打开台架参数编辑弹窗（停机空闲态可写入 RAM）。 */
+  void openBenchDialog();
 
   /** 同步工作台配色主题至波形绘图区与语义卡片。 */
   void setAppearance(const AppearanceTheme& theme);
