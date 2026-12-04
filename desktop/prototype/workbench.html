@@ -9,8 +9,10 @@
   当前试转原型验证：分组参数与三轨波形在默认窗口下的可读性、操作层级和状态反馈。
 
   URL 预览参数：
-    ?page=device|wave|motors|appearance（旧的 guide 链接也打开设备调试）
+    ?page=device|tone|wave|motors|appearance（旧的 guide 链接也打开设备调试）
     ?section=calibration|spin|diagnose
+    ?toneDemo=chord|overlimit（电机音频演示状态）
+    ?toneCap=0（模拟固件未报告 info.tone 能力）
     ?calParams=1（进入标定校准时自动展开标定参数弹窗）
     ?link=serial|can|demo（数据来源；默认串口）
     ?spin=open|current|cascade|single（电机试转的默认模式，outer 映射为 cascade）
@@ -834,6 +836,7 @@ body.capture .proto-bar { display: none; }
 <link rel="stylesheet" href="readability.css">
 <link rel="stylesheet" href="guide-task.css">
 <link rel="stylesheet" href="guide-device-status.css">
+<link rel="stylesheet" href="tone-page.css">
 <link rel="stylesheet" href="motor-profile.css">
 </head>
 <body>
@@ -849,7 +852,7 @@ const rawInitMeasure = urlParams.get('measure') || 'vcc';
 const initMeasure = rawInitMeasure === 'vgs_all' ? 'vgs_low_a' : rawInitMeasure;
 
 const state = {
-  page: ['wave', 'motors', 'appearance'].includes(urlParams.get('page')) ? urlParams.get('page') : 'device',
+  page: ['tone', 'wave', 'motors', 'appearance'].includes(urlParams.get('page')) ? urlParams.get('page') : 'device',
   ratio: ['16:10', '16:9', '3:2', 'fill', 'narrow'].includes(urlParams.get('ratio')) ? urlParams.get('ratio') : '16:10',
   purpose: urlParams.get('purpose') || 'bringup',
   search: '',
@@ -1248,6 +1251,7 @@ function renderAppBar() {
       </div>
       <nav class="appnav" aria-label="主导航">
         <button class="${state.page === 'device' ? 'active' : ''}" ${state.page === 'device' ? 'aria-current="page"' : ''} data-nav="device">设备调试</button>
+        <button class="${state.page === 'tone' ? 'active' : ''}" ${state.page === 'tone' ? 'aria-current="page"' : ''} data-nav="tone">电机音频</button>
         <button class="${state.page === 'wave' ? 'active' : ''}" ${state.page === 'wave' ? 'aria-current="page"' : ''} data-nav="wave">波形分析</button>
         <button class="${state.page === 'motors' ? 'active' : ''}" ${state.page === 'motors' ? 'aria-current="page"' : ''} data-nav="motors">电机档案</button>
         <button class="${state.page === 'appearance' ? 'active' : ''}" ${state.page === 'appearance' ? 'aria-current="page"' : ''} data-nav="appearance">外观</button>
@@ -2579,6 +2583,7 @@ function renderProtoBar() {
     <div class="proto-bar">
       <select aria-label="页面" data-proto-page>
         <option value="device" ${state.page === 'device' ? 'selected' : ''}>设备调试</option>
+        <option value="tone" ${state.page === 'tone' ? 'selected' : ''}>电机音频</option>
         <option value="wave" ${state.page === 'wave' ? 'selected' : ''}>波形分析</option>
         <option value="motors" ${state.page === 'motors' ? 'selected' : ''}>电机档案</option>
         <option value="appearance" ${state.page === 'appearance' ? 'selected' : ''}>外观</option>
@@ -2599,8 +2604,8 @@ function renderProtoBar() {
           <option value="save:vcc" ${state.task === 'save' ? 'selected' : ''}>保存与重启核对</option>
         </select>
       ` : ''}
-      <span class="proto-sep" ${state.page === 'device' && !guideUI.legacy ? 'hidden' : ''}></span>
-      <select aria-label="状态" data-proto-state ${state.page === 'device' && !guideUI.legacy ? 'hidden' : ''} ${!guideUI.legacy && (state.status === 'unknown' || guideUI.isBusy()) ? 'disabled' : ''}>
+      <span class="proto-sep" ${(state.page === 'device' || state.page === 'tone') && !guideUI.legacy ? 'hidden' : ''}></span>
+      <select aria-label="状态" data-proto-state ${(state.page === 'device' || state.page === 'tone') && !guideUI.legacy ? 'hidden' : ''} ${!guideUI.legacy && (state.status === 'unknown' || guideUI.isBusy()) ? 'disabled' : ''}>
         ${states.map(([k, n]) => `<option value="${k}" ${state.status === k ? 'selected' : ''}>状态：${n}</option>`).join('')}
       </select>
     </div>
@@ -2616,7 +2621,8 @@ function render() {
   const focus = lastView?.contains(document.activeElement) ? document.activeElement : null;
   document.body.classList.toggle('capture', urlParams.get('capture') === '1');
   let body = '';
-  if (state.page === 'wave') body = renderWavePage();
+  if (state.page === 'tone') body = window.TonePage ? window.TonePage.render() : '';
+  else if (state.page === 'wave') body = renderWavePage();
   else if (state.page === 'motors') body = window.MotorProfiles ? window.MotorProfiles.render() : '';
   else if (state.page === 'appearance') body = renderAppearancePage();
   else body = guideUI.legacy ? renderGuidePage() : guideUI.view();
@@ -2967,6 +2973,7 @@ document.addEventListener('keydown', (e) => {
 <script src="guide-calibration.js"></script>
 <script src="guide-device-status.js"></script>
 <script src="motor-profile.js"></script>
+<script src="tone-page.js"></script>
 <script src="guide-shell.js"></script>
 </body>
 </html>
