@@ -83,11 +83,11 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 
 求和时，被改写的通道取新旧幅值的较大者，其余通道取各自当前的幅值。可用相电压幅值为 `((1 − 2·min_duty)·bus_voltage_v − 2·deadtime_comp_v) / √3`。12 V 母线、默认 `min_duty` 0.15、未启用死区补偿时约为 4.85 V，全部通道合计上限约 1.21 V。
 
-受理后应答 `{"ok":true,"tone":{"channel":0,"hz":1000,"v":0.5,"ms":200,"ripple_a":0.0789}}`。`ripple_a` 是本通道按开环 RL 模型算出的电流纹波幅值 `V / √(R² + (2πfL)²)`，单位 A。它是估计值，不是上界：闭环模型中，环路延时让 1 kHz 的纹波比估计高约 4%，受理时只用一半过流余量来覆盖这类偏差。实际纹波须按[实板验证](hardware-validation.md#音频注入)测量。
+受理后应答 `{"ok":true,"tone":{"channel":0,"hz":1000,"v":0.5,"ms":200,"ripple_a":0.0789}}`。`ripple_a` 是本通道按开环 RL 模型算出的电流纹波幅值 `V / √(R² + (2πf_eff·L)²)`，单位 A；其中旋转态按逆 Park 差频下边带取保守频率 `f_eff = max(0, f_tone − |f_elec|)`（静止时 `f_eff = f_tone`）。它是估计值，不是上界：闭环模型中，环路延时让 1 kHz 的纹波比估计高约 4%，受理时只用一半过流余量来覆盖这类偏差。实际纹波须按[实板验证](hardware-validation.md#音频注入)测量。
 
-`tone play <序列> <伏特>` 在通道 0 上依次播放内置序列 `startup`、`done` 或 `alert`，每个音用同一电压。开始前按同一份配置和当前通道状态检查全部音符，任一参数越限时返回该原因并保持原播放状态；未知序列返回 `tone_melody`。通过预检后，前台按时间逐个提交音符，每个音仍按上表受理，音符之间不关桥。新的 `tone`、`tone stop`，以及让音提前静音的 `stop` 或故障，都会结束序列。固件不会自行播放提示音。[序列](../phasechord/src/motor/tone_sequence.hpp)、[预检](../phasechord/src/motor/axis_controller.cpp)
+`tone play <序列> <伏特>` 在通道 0 上依次播放内置序列 `startup`、`done` 或 `alert`，每个音用同一电压。开始前基于同一份通道/电角频率快照在控制锁外检查全部音符，任一参数越限时返回该原因并保持原播放状态；未知序列返回 `tone_melody`。通过预检后，前台按时间逐个提交音符，每个音仍按上表受理，音符之间不关桥。已被受理的新 `tone`、`tone stop`，以及让音提前静音的 `stop` 或故障，都会结束序列；被拒绝的单音命令不会打断当前序列。固件不会自行播放提示音。[序列](../phasechord/src/motor/tone_sequence.hpp)、[预检](../phasechord/src/motor/axis_controller.cpp)
 
-闭环中 `stop`、急停、故障和远程命令超时都会立即静音，不走释放；`tone` 状态下 `stop` 立即关桥。`tone stop` 走释放，`tone` 状态下释放完再关桥。低于 `current_bandwidth_hz` 的音会被电流环抵消一部分，音量下降。20 kHz 下占空比每格约为母线电压的 1/4250，12 V 时约 3 mV，幅值接近这个量级的音会被量化掉。
+闭环中 `stop`、急停、故障和远程命令超时都会立即静音，不走释放；`tone` 状态下 `stop` 立即关桥，未及开桥即收到 `tone stop` 时直接退回空闲，不再请求使能。`tone stop` 对已起音通道走释放，`tone` 状态下释放完再关桥。低于 `current_bandwidth_hz` 的音会被电流环抵消一部分，音量下降。20 kHz 下占空比每格约为母线电压的 1/4250，12 V 时约 3 mV，幅值接近这个量级的音会被量化掉。
 
 ### 状态字段
 

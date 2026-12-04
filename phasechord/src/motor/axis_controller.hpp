@@ -151,14 +151,29 @@ class AxisController {
   // 无效观测或估计器拒绝更新时清除位置及机械参考并返回
   // false，由调用方处理本拍故障。
   bool ObserveEncoder(uint16_t raw, uint32_t encoder_tick, bool valid);
-  /** 估计 q 轴正弦电压注入引起的电流纹波幅值（A）：amplitude_v / |R + j2πfL|。
-   * 这是开环 RL 模型的估计，不是上界：闭环在带宽内会压低纹波，
-   * 环路延时在带宽以上会略微放大。
-   * 须已装载相电阻或相电感为正的配置，frequency_hz 须为正。 */
-  float ToneRippleA(float frequency_hz, float amplitude_v) const;
-  /** 校验整段提示音的参数，返回首个阻塞原因；通过时返回 nullptr。
-   *  前台调用方须持有控制锁，保证所有音符使用同一份配置与通道状态。
-   *  不产生输出动作，状态和开桥前提由随后提交的单音请求校验。
+  /** 锁外音符预检所需的只读状态快照（控制锁内拷贝，无浮点开方）。 */
+  struct TonePreflightSnapshot {
+    float amplitude_v[ToneGenerator::kChannels]{};
+    float frequency_hz[ToneGenerator::kChannels]{};
+    float elec_speed_hz = 0.0f;
+  };
+  /** 估计 q 轴正弦电压注入引起的电流纹波幅值（A）：amplitude_v / |R +
+   * j2πf_eff·L|。 当电机带速旋转时，q 轴音频调制到相绕组会产生 |f_tone -
+   * f_elec| 下边带， 故按 f_eff = max(0, frequency_hz - |elec_speed_hz|)
+   * 取保守上界。 这是开环 RL
+   * 模型的估计；须已装载相电阻或相电感为正的配置，frequency_hz 须为正。 */
+  float ToneRippleA(float frequency_hz, float amplitude_v,
+                    float elec_speed_hz = 0.0f) const;
+  /** 返回当前有效速度对应的电角频率绝对值（Hz）；位置无效时返回 0。
+   * 前台须在控制锁内调用，配置仅在空闲态修改。 */
+  float CurrentElecFrequencyHz() const;
+  /** 复制音频预检所需的通道状态与电角频率快照；调用方须持有控制锁。 */
+  TonePreflightSnapshot ToneSnapshot() const;
+  /** 使用已捕获的状态快照校验整段提示音的参数，可在控制锁外执行，避免耗时开方阻塞快环；
+   * 通过时返回 nullptr，否则返回首个阻塞原因。 */
+  const char* ToneMelodyBlocker(const ToneMelody& melody, float volts,
+                                const TonePreflightSnapshot& snapshot) const;
+  /** 使用当前通道与速度状态校验整段提示音（调用方须保证期间控制器状态稳定）。
    */
   const char* ToneMelodyBlocker(const ToneMelody& melody, float volts) const;
   // 推进一拍控制。固件在 ADC ISR 中用本拍快照调用；sincos 须为有效的函数指针。
@@ -213,6 +228,8 @@ class AxisController {
   const char* OpenLoopBlocker(const G431_Snapshot& sample) const;
   const char* PwmBlocker(const G431_Snapshot& sample) const;
   const char* ToneStateBlocker(const G431_Snapshot& sample) const;
+  const char* ToneParameterBlocker(const AxisRequest& request,
+                                   const TonePreflightSnapshot& snapshot) const;
   const char* ToneParameterBlocker(const AxisRequest& request) const;
   const char* CalibrationBlocker(CalibrationKind kind,
                                  const G431_Snapshot& sample,

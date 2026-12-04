@@ -134,6 +134,13 @@ void TestStopAndReset() {
   Check(tone.Step() == 0.0f, "a tone after reset restarts at zero phase");
   Near(tone.Step(), 0.5f / kEnvelopeSteps, 1e-6f,
        "a tone after reset restarts its attack");
+
+  // 尚未走出任何有效包络拍即停音时应直接失活，不拖延到释放周期。
+  ToneGenerator unstarted;
+  unstarted.Start(0, kSampleHz / 4.0f, 0.5f, 1000, kSampleHz);
+  unstarted.Stop();
+  Check(!unstarted.active() && unstarted.Step() == 0.0f,
+        "stopping before the first envelope step deactivates immediately");
 }
 
 void TestRetriggerKeepsEnvelope() {

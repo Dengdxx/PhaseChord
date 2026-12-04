@@ -433,18 +433,26 @@ extern "C" bool Axis_CanCommand(uint8_t opcode, float value,
     case CAN_VELOCITY: r.kind = phasechord::AxisRequestKind::kVelocity; break;
     case CAN_TONE:
       // 字节依次为通道、10 mV 一格的幅值、10 ms 一格的时长；
-      // 幅值为 0 表示停止全部通道。
-      melody.Cancel();
-      r.kind = args[1] ? phasechord::AxisRequestKind::kTone
-                       : phasechord::AxisRequestKind::kToneStop;
-      r.tone_channel = args[0];
-      r.tone_hz = value;
-      r.tone_v = args[1] * 0.01f;
-      r.duration_ms = args[2] * 10U;
+      // 幅值为 0
+      // 表示停止全部通道；有效单音仅在控制器受理后才取代正在进行的序列。
+      if (args[1] == 0U) {
+        melody.Cancel();
+        r.kind = phasechord::AxisRequestKind::kToneStop;
+      } else {
+        r.kind = phasechord::AxisRequestKind::kTone;
+        r.tone_channel = args[0];
+        r.tone_hz = value;
+        r.tone_v = args[1] * 0.01f;
+        r.duration_ms = args[2] * 10U;
+      }
       break;
     default: return false;
   }
-  return Dispatch(r);
+  const bool accepted = Dispatch(r);
+  if (accepted && r.kind == phasechord::AxisRequestKind::kTone) {
+    melody.Cancel();
+  }
+  return accepted;
 }
 // Iq 取状态缓存中的电流环读数；字节 2、3 留给 CAN 层填命令回执。
 extern "C" void Axis_CanFeedback(uint8_t data[8]) {
@@ -750,10 +758,9 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
       else if(!std::strcmp(c.name,"overrun")) ok=G431_IO_InjectFault(G431_INJECT_OVERRUN);
       else if(!std::strcmp(c.name,"break")) ok=G431_IO_InjectFault(G431_INJECT_BREAK);
       break;
-    case COMMAND_TONE:
+    case COMMAND_TONE: {
       // 转成整数前拒绝小数通道和毫秒；量程由控制器检查并给出拒绝原因。
       if (!Integer(c.values[0], 255) || !Integer(c.values[3], 1000000)) break;
-      melody.Cancel();
       request.kind = phasechord::AxisRequestKind::kTone;
       request.tone_channel = (unsigned)c.values[0];
       request.tone_hz = c.values[1];
@@ -761,27 +768,33 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
       request.duration_ms = (uint32_t)c.values[3];
       ok = Dispatch(request, &blocker);
       if (ok) {
-        // 配置只在空闲时由前台改写，受理后的轴不空闲，锁外读取纹波估计是一致的。
+        // 确认新单音已被控制器受理后再取消进行中的提示音序列，防止非法请求误打断序列。
+        melody.Cancel();
+        const uint32_t mask = G431_ControlLock();
+        const float elec_hz = axis.CurrentElecFrequencyHz();
+        G431_ControlUnlock(mask);
         std::snprintf(
             reply, capacity,
             "{\"ok\":true,\"tone\":{\"channel\":%u,\"hz\":%.9g,\"v\":%.9g,"
             "\"ms\":%lu,\"ripple_a\":%.6g}}\n",
             request.tone_channel, (double)request.tone_hz,
             (double)request.tone_v, (unsigned long)request.duration_ms,
-            (double)axis.ToneRippleA(request.tone_hz, request.tone_v));
+            (double)axis.ToneRippleA(request.tone_hz, request.tone_v, elec_hz));
         return;
       }
       break;
+    }
     case COMMAND_TONE_PLAY: {
       const auto* found = phasechord::FindToneMelody(c.name);
       if (!found) {
         blocker = "tone_melody";
         break;
       }
-      // 全部音符都可受理后再开始，避免应答成功却因后续音符越限而中途取消。
+      // 锁内只拷贝通道/速度快照；耗时的全部音符开方预检放到控制锁外完成。
       const uint32_t mask = G431_ControlLock();
-      blocker = axis.ToneMelodyBlocker(*found, c.values[0]);
+      const auto snap = axis.ToneSnapshot();
       G431_ControlUnlock(mask);
+      blocker = axis.ToneMelodyBlocker(*found, c.values[0], snap);
       if (blocker) break;
       melody.Start(*found, c.values[0]);
       ok = AdvanceMelody(&blocker);
