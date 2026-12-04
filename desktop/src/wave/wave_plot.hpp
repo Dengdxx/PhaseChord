@@ -68,8 +68,9 @@ class WavePlot : public QWidget {
   /** 控制是否在每个分图上方插入独立 Qwt
    * 图例。关闭时由外部合并图例与轨内标签替代。 */
   void setShowLegend(bool show);
-  /** 更新分图画布内的轨道标题与读数，按分图显示顺序对应，不重建分图结构。 */
-  void setTrackOverlays(const QVector<WavePlotTrackOverlay>& overlays);
+  /** 按分图顺序更新轨道标题与读数。随后刷新样点时可传 false，合并两次绘制。 */
+  void setTrackOverlays(const QVector<WavePlotTrackOverlay>& overlays,
+                        bool replot = true);
   /** 紧凑模式由父布局分配高度，避免 Qwt 的首选宽高比撑高整个页面。 */
   bool hasHeightForWidth() const override;
   /** 返回当前可见时间范围（秒）。 */

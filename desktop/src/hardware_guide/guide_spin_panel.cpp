@@ -614,11 +614,11 @@ struct GuideSpinPanel::Ui {
                             ? kWindowSpanSec
                             : std::max(kWindowSpanSec, scopeHistory.last().t);
     const double startS = std::max(0.0, endS - kWindowSpanSec);
+    refreshScopeOverlays(false);
     wavePlot->setLiveWindow(std::move(channels), startS, endS, running);
-    refreshScopeOverlays();
   }
 
-  void refreshScopeOverlays() {
+  void refreshScopeOverlays(bool replot = true) {
     const ScopePoint* latest =
         scopeHistory.isEmpty() ? nullptr : &scopeHistory.last();
     const bool valid = connAvailable && latest != nullptr;
@@ -631,11 +631,10 @@ struct GuideSpinPanel::Ui {
     const QString posReadout = valid && std::isfinite(latest->pos)
                                    ? u"%1 rev"_s.arg(latest->pos, 0, 'f', 2)
                                    : u"--"_s;
-    wavePlot->setTrackOverlays({
-        {u"电流 Iq / 参考 (A)"_s, iqReadout, 4},
-        {u"转速 (rev/s)"_s, spdReadout, 3},
-        {u"位置 (rev)"_s, posReadout, 6},
-    });
+    wavePlot->setTrackOverlays({{u"电流 Iq / 参考 (A)"_s, iqReadout, 4},
+                                {u"转速 (rev/s)"_s, spdReadout, 3},
+                                {u"位置 (rev)"_s, posReadout, 6}},
+                               replot);
   }
 
   QWidget* addParamCell(QGridLayout* grid, int row, int col,

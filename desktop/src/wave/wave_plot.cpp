@@ -902,17 +902,28 @@ void WavePlot::setShowLegend(bool show) {
   state_->setTimeRange(state_->view_min, state_->view_max);
 }
 
-void WavePlot::setTrackOverlays(const QVector<WavePlotTrackOverlay>& overlays) {
+void WavePlot::setTrackOverlays(const QVector<WavePlotTrackOverlay>& overlays,
+                                bool replot) {
   state_->track_overlays = overlays;
   for (qsizetype i = 0; i < state_->plots.size(); ++i) {
     const auto& plot = state_->plots[i];
     if (!plot.overlay) {
       continue;
     }
-    plot.overlay->setOverlay(i < overlays.size() ? overlays[i]
-                                                 : WavePlotTrackOverlay{});
-    state_->applyPlotAppearance(plot);
-    plot.widget->replot();
+    const auto next = overlays.value(i);
+    const auto& previous = plot.overlay->overlay();
+    const bool color_changed = previous.colorIndex != next.colorIndex;
+    if (!color_changed && previous.title == next.title &&
+        previous.readout == next.readout) {
+      continue;
+    }
+    plot.overlay->setOverlay(next);
+    if (color_changed) {
+      state_->applyPlotAppearance(plot);
+    }
+    if (replot) {
+      plot.widget->replot();
+    }
   }
 }
 
