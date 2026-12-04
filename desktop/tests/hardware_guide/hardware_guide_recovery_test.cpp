@@ -626,10 +626,11 @@ int main(int argc, char** argv) {
                   "request actual workbench preparation");
   auto* recover = page->findChild<QPushButton*>("guideRecover");
   RequireRecovery(recover, "public recovery control exists");
+  // 恢复按钮要等准备线程和随后的自动诊断都结束才可用。
   timer.restart();
   do {
     app.processEvents();
-  } while (!recover->isEnabled() && timer.elapsed() < 2000);
+  } while (!recover->isEnabled() && timer.elapsed() < 5000);
   RequireRecovery(recover->isEnabled(),
                   "actual workbench preparation completes");
   RequireRecovery(page->acknowledgeRecovery(&error),
