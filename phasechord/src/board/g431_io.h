@@ -166,6 +166,9 @@ const char* G431_IO_OutputBlockerFor(bool require_encoder);
    min_duty 限幅。 不在运行或待提交状态、拍号或捕获不符、参数无效时直接返回
    false； 其余情况下发现 break 或窗口已过时，锁存对应故障并返回 false。 */
 bool G431_IO_CommitPwm(uint32_t cycle, float a, float b, float c);
+/* 提前启动下一拍编码器预取，让首字移位与后置外环重叠。
+   仅在 ADC 采样钩子成功提交 PWM 后调用；本拍没有异步请求时直接返回。 */
+void G431_IO_StartEncoderPrefetch(void);
 /* 立即关桥，取消待处理的开桥及故障注入请求；不改变已锁存的故障。
    可从前台、控制中断或致命异常处理器调用。 */
 void G431_IO_DisableOutputs(void);

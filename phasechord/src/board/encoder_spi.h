@@ -55,11 +55,12 @@ void EncoderSpi_Init(void);
  * 区内修改外设，不等待总线。
  */
 void EncoderSpi_Cancel(void);
-/** 排入下一拍预取；从 ADC 尾部调用，实际事务在退出 ADC 后由 PendSV 启动。
- *  上一帧须已取走或取消。拒绝重复请求时记 SPI 错误并通知 OnFault，返回 false。
+/** 请求下一拍预取。start_now 为真时配置首字并立即启动定时器，否则由 PendSV
+ * 启动。 从 ADC 调用，上一帧须已取走或取消。拒绝请求时通知 OnFault 并返回
+ * false。
  *  首次偶校验失败且原截止前有余量时可完整重读一次，重读结果仍只交给原定拍号。
  */
-bool EncoderSpi_Request(uint32_t cycle, uint32_t sample_tick);
+bool EncoderSpi_Request(uint32_t cycle, uint32_t sample_tick, bool start_now);
 /** 取走一帧；从 ADC ISR 调用，即使帧过期也会丢弃，不能重复消费。
  *  只有 FrameFits 成功才填写 frame 并返回 true；传输或传感器失败由帧标志表示。
  */

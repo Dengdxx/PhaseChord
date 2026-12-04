@@ -175,6 +175,23 @@ static void FailTransport(void) {
   frame_ready = true;
   EncoderSpi_OnFault(true, encoder_frame.cycle);
 }
+
+/* 调用方已屏蔽中断。立即配置首字，片选建立和移位由 TIM7、DMA 与 SPI 完成。 */
+static bool StartRequestedFrame(void) {
+  request_pending = false;
+  encoder_frame = (EncoderSpi_Frame){.cycle = request_cycle, .tick = TIM2->CNT};
+  if (timeout_pending ||
+      !G431_TickBefore(TIM2->CNT + ENCODER_PACKET_MIN_TICKS,
+                       request_sample_tick) ||
+      (SPI1->SR & (SPI_BUSY | SPI_ERRORS)) != 0) {
+    FailTransport();
+    return false;
+  }
+  timeout_pending = false;
+  encoder_phase = ENCODER_RECEIVE_HIGH;
+  BeginFrame(0x8300, true);
+  return true;
+}
 #endif
 
 /* 初始化只在启动时执行；保留函数边界，便于独立核对 DMA/定时器的真实配置序列。
@@ -238,7 +255,7 @@ void EncoderSpi_Cancel(void) {
 #endif
 }
 
-bool EncoderSpi_Request(uint32_t cycle, uint32_t sample_tick) {
+bool EncoderSpi_Request(uint32_t cycle, uint32_t sample_tick, bool start_now) {
 #if PHASECHORD_ENCODER_ASYNC
   const uint32_t mask = Lock();
   if (request_pending || frame_ready || encoder_phase != ENCODER_IDLE ||
@@ -257,13 +274,19 @@ bool EncoderSpi_Request(uint32_t cycle, uint32_t sample_tick) {
   TIM2->CCR4 = sample_tick;
   TIM2->SR = ~TIM_SR_CC4IF;
   SET_BIT(TIM2->DIER, TIM_DIER_CC4IE);
-  request_pending = true;
-  SCB->ICSR = SCB_ICSR_PENDSVSET_Msk;
+  bool accepted = true;
+  if (start_now) {
+    accepted = StartRequestedFrame();
+  } else {
+    request_pending = true;
+    SCB->ICSR = SCB_ICSR_PENDSVSET_Msk;
+  }
   __set_PRIMASK(mask);
-  return true;
+  return accepted;
 #else
   (void)cycle;
   (void)sample_tick;
+  (void)start_now;
   return false;
 #endif
 }
@@ -343,19 +366,7 @@ void EncoderSpi_HandlePendSv(void) {
 #if PHASECHORD_ENCODER_ASYNC
   const uint32_t mask = Lock();
   if (request_pending) {
-    request_pending = false;
-    encoder_frame =
-        (EncoderSpi_Frame){.cycle = request_cycle, .tick = TIM2->CNT};
-    if (timeout_pending ||
-        !G431_TickBefore(TIM2->CNT + ENCODER_PACKET_MIN_TICKS,
-                         request_sample_tick) ||
-        (SPI1->SR & (SPI_BUSY | SPI_ERRORS)) != 0) {
-      FailTransport();
-    } else {
-      timeout_pending = false;
-      encoder_phase = ENCODER_RECEIVE_HIGH;
-      BeginFrame(0x8300, true);
-    }
+    (void)StartRequestedFrame();
   }
   __set_PRIMASK(mask);
 #endif

@@ -63,6 +63,7 @@ static uint32_t regular_start_tick; /* C 相常规转换的启动计数。 */
 #if PHASECHORD_ENCODER_ASYNC
 static bool
     encoder_pipeline; /* 上一拍已进入预取模式，缺帧时禁止以同步结果补替。 */
+static bool encoder_prefetch_pending; /* 当前 ADC 中断尚未发出下一拍请求。 */
 #endif
 static uint32_t phase_c_divider;    /* 关桥时按此拍数间隔调度 C 相诊断，约 1 kHz。 */
 static uint32_t arm_bottom_tick;    /* 预装中性值后预期置 MOE 的谷底计数。 */
@@ -906,7 +907,23 @@ static bool EncoderReady(void) {
   return trailing_neutral;
 }
 
-/* 发布电流和编码器结果后执行快环。下一拍预取排在快环钩子之后，由 PendSV 启动。
+#if PHASECHORD_ENCODER_ASYNC
+static void RequestEncoderPrefetch(bool start_now) {
+  if (encoder_prefetch_pending) {
+    encoder_prefetch_pending = false;
+    (void)EncoderSpi_Request(snapshot.cycle + 1,
+                             snapshot.current_tick + timing.period, start_now);
+  }
+}
+#endif
+
+void G431_IO_StartEncoderPrefetch(void) {
+#if PHASECHORD_ENCODER_ASYNC
+  RequestEncoderPrefetch(true);
+#endif
+}
+
+/* 发布电流和编码器结果后执行快环。未提前启动的预取在钩子返回后交给 PendSV。
    优先级 0 可随时关桥；阶段转换在短 PRIMASK 区内复查状态。保留独立 SRAM 入口，
    避免链接优化将采样路径内联回 Flash。 */
 __RAM_FUNC __attribute__((noinline)) bool G431_IO_HandleAdcIrq(void)
@@ -997,6 +1014,10 @@ __RAM_FUNC __attribute__((noinline)) bool G431_IO_HandleAdcIrq(void)
     WaitTicks(snapshot.current_tick, timing.latch_offset);
   }
 
+#if PHASECHORD_ENCODER_ASYNC
+  encoder_pipeline = prefetch;
+  encoder_prefetch_pending = prefetch && snapshot.current_tick_valid;
+#endif
   G431_IO_OnSample(&snapshot);
 #if PHASECHORD_PWM_LATCH_NEXT_PEAK
   /* CC3 不能让当前中性拍的钩子看见 MOE 已开，否则它会尝试重复提交。 */
@@ -1007,12 +1028,7 @@ __RAM_FUNC __attribute__((noinline)) bool G431_IO_HandleAdcIrq(void)
   (void)trailing_neutral;
 #endif
 #if PHASECHORD_ENCODER_ASYNC
-  encoder_pipeline = prefetch;
-  if (prefetch && snapshot.current_tick_valid) {
-    /* 拒绝排队由驱动记录；下一拍没有合格结果时仍按缺帧处理。 */
-    (void)EncoderSpi_Request(snapshot.cycle + 1,
-                             snapshot.current_tick + timing.period);
-  }
+  RequestEncoderPrefetch(false);
 #endif
   EncoderSpi_Counters encoder_counters;
   EncoderSpi_GetCounters(&encoder_counters);

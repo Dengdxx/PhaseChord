@@ -368,9 +368,11 @@ extern "C" __RAM_FUNC __attribute__((noinline)) void G431_IO_OnSample(const G431
       G431_IO_DisableOutputs();
     }
 #if PHASECHORD_DEFER_POSITION_OUTER
-    else if (output.advance_position_outer &&
-             !axis.AdvanceAfterPwmCommit(*sample, G431_IO_GetFault())) {
-      G431_IO_DisableOutputs();
+    else if (output.advance_position_outer) {
+      G431_IO_StartEncoderPrefetch();
+      if (!axis.AdvanceAfterPwmCommit(*sample, G431_IO_GetFault())) {
+        G431_IO_DisableOutputs();
+      }
     }
 #endif
   }
