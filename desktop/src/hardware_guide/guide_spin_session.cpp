@@ -246,11 +246,34 @@ bool ConfirmStopped(bench::Console& console, int deadlineMs,
     const int timeout = std::min(
         kRunCommandTimeoutMs, std::max(20, int(deadlineMs - timer.elapsed())));
     const auto status = console.exchange(u"status"_s, timeout);
-    if (onStatus) onStatus(status);
-    if (IsStoppedStatus(status)) return true;
+    // 串口急停只写命令，下一次查询可能先收到不含状态的急停回执。
+    if (status.value(u"state"_s).isString()) {
+      if (onStatus) onStatus(status);
+      if (IsStoppedStatus(status)) return true;
+    }
     QThread::msleep(20);
   }
   return false;
+}
+
+bool ConfirmAfterRejectedStop(
+    bench::Console& console,
+    const std::function<void(const bench::Row&)>& onStatus) {
+  // 轴已锁存故障时会拒绝普通停机。先核对关桥，避免遮掩首次故障。
+  try {
+    const auto status = console.exchange(u"status"_s, kRunCommandTimeoutMs);
+    if (IsStoppedStatus(status)) {
+      onStatus(status);
+      return true;
+    }
+  } catch (const std::exception&) {
+  }
+  TryEmergencyStop(&console);
+  try {
+    return ConfirmStopped(console, kStopConfirmDeadlineMs, onStatus);
+  } catch (const std::exception&) {
+    return false;
+  }
 }
 
 }  // namespace
@@ -1048,32 +1071,41 @@ struct SpinController::Impl {
             Qt::QueuedConnection);
         const auto stopReply =
             console->exchange(u"stop"_s, kRunCommandTimeoutMs);
+        const bool stopAccepted = stopReply.value(u"ok"_s).toBool();
         bench::Row stoppedStatus;
-        if (!stopReply.value(u"ok"_s).toBool()) {
-          TryEmergencyStop(console.get());
-          uncertain = true;
-          finalPhase = SpinPhase::Uncertain;
-          finalMessage = u"停机命令被拒绝，已触发急停；输出状态未知。"_s;
-        } else if (ConfirmStopped(
-                       *console, normalStopDeadlineMs,
-                       [&](const bench::Row& st) {
-                         stoppedStatus = st;
-                         publishStatus(st, {}, hbCount, 0, 1, snapshotTarget());
-                       },
-                       &estopRequested)) {
+        const auto captureStatus = [&](const bench::Row& status) {
+          stoppedStatus = status;
+          publishStatus(status, {}, hbCount, 0, 1, snapshotTarget());
+        };
+        const bool confirmed =
+            stopAccepted ? ConfirmStopped(*console, normalStopDeadlineMs,
+                                          captureStatus, &estopRequested)
+                         : ConfirmAfterRejectedStop(*console, captureStatus);
+        if (confirmed) {
           if (stoppedStatus.value(u"state"_s) == u"fault"_s ||
               bench::flag(stoppedStatus, u"fault"_s) ||
               bench::flag(stoppedStatus, u"board_fault"_s)) {
             finalPhase = SpinPhase::Fault;
-            finalMessage =
-                u"停机时设备触发保护故障，已确认关桥（fault=%1，board_fault=%2）"_s
+            if (!finalMessage.isEmpty()) finalMessage += u"。"_s;
+            finalMessage +=
+                u"设备已锁存保护故障，已确认关桥（fault=%1，board_fault=%2）"_s
                     .arg(stoppedStatus.value(u"fault"_s).toInt())
                     .arg(stoppedStatus.value(u"board_fault"_s).toInt());
           } else {
             finalPhase = SpinPhase::Idle;
-            if (finalMessage.isEmpty())
+            if (!stopAccepted) {
+              hadError = true;
+              if (!finalMessage.isEmpty()) finalMessage += u"。"_s;
+              finalMessage += u"停机命令被拒绝，已确认关桥。"_s;
+            } else if (finalMessage.isEmpty()) {
               finalMessage = u"已正常停机并确认关桥"_s;
+            }
           }
+        } else if (!stopAccepted) {
+          uncertain = true;
+          finalPhase = SpinPhase::Uncertain;
+          if (!finalMessage.isEmpty()) finalMessage += u"。"_s;
+          finalMessage += u"停机命令被拒绝，尝试急停后未能确认关桥。"_s;
         } else {
           const bool sent = TryEmergencyStop(console.get());
           if (estopRequested.load() && sent &&

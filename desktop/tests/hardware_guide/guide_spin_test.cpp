@@ -84,6 +84,10 @@ struct FakeBoardState {
   bool blockReady = false;
   bool blockStart = false;
   bool faultOnStop = false;
+  bool rejectStop = false;
+  bool omitFirstStopReadback = false;
+  bool failEmergencyStop = false;
+  bool emergencyStopAckPending = false;
   bool rejectSave = false;
   int stopDelayMs = 0;
   QElapsedTimer stopClock;
@@ -125,6 +129,14 @@ class FakeConsole final : public bench::Console {
               {u"board_uid"_s, state_->boardUid}};
     }
     if (command == u"status"_s) {
+      if (state_->emergencyStopAckPending) {
+        state_->emergencyStopAckPending = false;
+        return {{u"ok"_s, true}};
+      }
+      if (state_->omitFirstStopReadback &&
+          state_->commands.contains(u"stop"_s) &&
+          state_->emergencyStopCalls == 0)
+        return {{u"ok"_s, true}};
       if (state_->stopClock.isValid() &&
           state_->stopClock.elapsed() >= state_->stopDelayMs) {
         state_->state = u"idle"_s;
@@ -196,8 +208,9 @@ class FakeConsole final : public bench::Console {
         state_->state = u"fault"_s;
         state_->pwm = state_->armed = 0;
         state_->fault = 2;
-        return {{u"ok"_s, true}};
+        return {{u"ok"_s, !state_->rejectStop}};
       }
+      if (command == u"stop"_s && state_->rejectStop) return {{u"ok"_s, false}};
       if (command == u"stop"_s && state_->stopDelayMs > 0) {
         state_->stopClock.start();
         return {{u"ok"_s, true}};
@@ -247,11 +260,13 @@ class FakeConsole final : public bench::Console {
   bool emergencyStop() override {
     std::lock_guard<std::mutex> lock(state_->mutex);
     ++state_->emergencyStopCalls;
+    if (state_->failEmergencyStop) return false;
+    state_->emergencyStopAckPending = state_->rejectStop;
     if (!state_->throwOnStopConfirm) {
       state_->state = u"fault"_s;
       state_->pwm = 0;
       state_->armed = 0;
-      state_->fault = 1;
+      if (state_->fault == 0) state_->fault = 1;
     }
     return true;
   }
@@ -1446,6 +1461,51 @@ void TestStoppedFaultAndSlowRamp() {
   }
 }
 
+void TestRejectedStopReportsConfirmedFault() {
+  struct StopCase {
+    bool faulted;
+    bool missedFirstReadback;
+    bool failEmergencyStop;
+  };
+  for (const auto scenario :
+       {StopCase{true, false, false}, StopCase{true, true, false},
+        StopCase{true, true, true}, StopCase{false, true, true}}) {
+    auto board = std::make_shared<FakeBoardState>();
+    board->infoUartStream = 1;
+    board->faultOnStop = scenario.faulted;
+    board->rejectStop = true;
+    board->omitFirstStopReadback = scenario.missedFirstReadback;
+    board->failEmergencyStop = scenario.failEmergencyStop;
+    guide::SpinController ctrl;
+    ctrl.setSimulatedMode(false, true);
+    QString failure;
+    QObject::connect(&ctrl, &guide::SpinController::operationFailed,
+                     [&](const QString& message) { failure = message; });
+    guide::SpinTarget target;
+    target.durationMode = guide::SpinDurationMode::Continuous;
+    ctrl.startSpin(target,
+                   [board] { return std::make_unique<FakeConsole>(board); });
+    Require(WaitUntil([&] {
+              std::lock_guard<std::mutex> lock(board->mutex);
+              return board->streamEnabled;
+            }),
+            "rejected stop regression must start UART stream");
+    ctrl.stopSpin();
+    Require(WaitUntil([&] { return !ctrl.isBusy() && !failure.isEmpty(); }),
+            "rejected stop regression must finish");
+    if (scenario.faulted) {
+      Require(ctrl.phase() == guide::SpinPhase::Fault &&
+                  failure.contains(u"fault=2，board_fault=0"_s),
+              "rejected stop must report the original confirmed fault");
+    } else {
+      Require(ctrl.phase() == guide::SpinPhase::Uncertain,
+              "rejected stop without output-off proof must stay uncertain");
+    }
+    Require(board->emergencyStopCalls == (scenario.missedFirstReadback ? 1 : 0),
+            "rejected stop must attempt estop only without a confirmed fault");
+  }
+}
+
 void TestCancelWhileWaitingForStartReply() {
   for (const auto mode : {guide::SpinMode::OpenLoop, guide::SpinMode::Current,
                           guide::SpinMode::Outer}) {
@@ -1917,6 +1977,18 @@ void TestUartStreamSpin() {
           return ax.label.contains(u"(rev/s)"_s) && ax.maximum >= 14.5;
         });
     Require(flushed, "throttled panel must flush tail stream point on stop");
+
+    guide::SpinTelemetry fault;
+    fault.timeSec = 0.030;
+    fault.sampleRateHz = 200;
+    fault.axisState = u"fault"_s;
+    panel.appendTelemetry(fault);
+    const auto labels = panel.findChildren<QLabel*>();
+    Require(std::any_of(labels.cbegin(), labels.cend(),
+                        [](const auto* label) {
+                          return label->text() == u"保护 故障"_s;
+                        }),
+            "lowercase wire fault must mark protection faulty");
   }
 }
 
@@ -1936,6 +2008,7 @@ int main(int argc, char** argv) {
   TestStopDuringPreflight();
   TestCancelWhileWaitingForStartReply();
   TestStoppedFaultAndSlowRamp();
+  TestRejectedStopReportsConfirmedFault();
   TestPartialParameterWriteReadback();
   TestEmergencyDuringStopRamp();
   TestSimulatedVelocityReference();

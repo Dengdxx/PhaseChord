@@ -2332,8 +2332,9 @@ struct GuideSpinPanel::Ui {
     busIdMetaLbl->setText(
         u"母线/Id %1 V · Id %2 A"_s.arg(sample.busVoltageV, 0, 'f', 1)
             .arg(FormatSigned(sample.idA, 2)));
-    protectMetaLbl->setText(sample.axisState == u"FAULT"_s ? u"保护 故障"_s
-                                                           : u"保护 正常"_s);
+    const bool faulted = sample.axisState == u"fault"_s || sample.fault != 0 ||
+                         sample.boardFault != 0;
+    protectMetaLbl->setText(faulted ? u"保护 故障"_s : u"保护 正常"_s);
     linkMetaLbl->setText(u"链路 %1 · %2"_s.arg(
         linkText, sample.encoderValid ? u"编码有效"_s : u"无编码"_s));
   }
