@@ -25,7 +25,7 @@ phasechord.exe --cli trial pwm --pwm-duration-ms 500 --duty-a 0.5 --duty-b 0.5 -
 phasechord.exe --cli trial fault --fault adc --injection-duration-ms 1000 --dry-run
 ```
 
-`fault` 每次只选择 `adc`、`spi`、`overrun` 或 `break` 中的一项。结果不会触发下一项；软件 break 注入也不能证明实际比较器阈值。直接执行实机新单项 CLI 时，指定新结果目录 `--out` 与明确带电确认 `--power`（可选附带预检捕获的 `--uid` / `--firmware` 由执行器在启动时与板卡 `info` 核对），运行时由固件 `ready` 检查与硬件保护负责拦阻未就绪输出，任务会话目录的验收依据仍按[会话与证据格式](test-task-format.md#上下文与批准依据)记录。
+`fault` 每次只选择 `adc`、`spi`、`overrun` 或 `break` 中的一项。结果不会触发下一项；软件 break 注入也不能证明实际比较器阈值。执行实机单项 CLI 时，指定新结果目录 `--out` 与明确带电确认 `--power`（可选附带预检捕获的 `--uid` / `--firmware` 由执行器在启动时与板卡 `info` 核对），运行时由固件 `ready` 检查与硬件保护负责拦阻未就绪输出。
 
 | 目的 | 单项入口 |
 | --- | --- |
@@ -98,7 +98,7 @@ phasechord.exe --cli trial iq-step --amps -0.1 --hold-s 0.5 --timeout-s 2 --max-
 
 兼容旧固件时，还可在工作台的 **波形分析** 中打开试验目录的 `trace.csv`。`iq_rise_10_90_s` 按跨过两个阈值的样本线性插值，`iq_settled_in_capture_s` 从首样点起算且要求末尾至少三个样点保持在容差带内。未捕获对应区间时该值为 `null`。串口分频被提升或检测到丢样时，这两项均为 `null`，通过阈值的 Id 峰值检查也标为 `pending`。即使 `resolution_limited=false`，实际样点间隔或激励首末覆盖仍可能不足；不能把未观察到的尖峰记为合格。实际分频、丢样及采集记录见 `result.json` 的 `trace_actions`。
 
-目录型 `current.step` 分为 `positive` 和 `negative` 两个测项，GUI 分别选择并填写相应符号的 `amps`；CLI 用 `task run current.step --measurement positive` 或 `--measurement negative` 选择并提供本次选项及准入。原结果方向须与测项一致，只测一种符号不能完成电流模式验证。直接 `trial iq-step` 的旧参数格式不变。
+正、负方向电流阶跃使用 `trial iq-step --amps <带符号电流>`（或 `trial saturation`、`trial controlled-stop`）分别采集并归档到各自 `--out` 目录。只测一种符号不能完成电流模式验证，比较两轮同一动作时保持正负方向与测试条件一致。
 
 比较时保持方向和测试条件一致。下面以负向动作为例，正向动作用 `iq_positive`。输出的 `condition_differences`、`unrecorded` 和 `changed_parameters` 可用于核对两轮的试验条件和参数差异。
 

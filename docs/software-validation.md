@@ -49,17 +49,13 @@ ctest --test-dir desktop/build/desktop -R '^(guide_spin|wave_data|wave_export|wa
 | 数值调节控件 | `spin_control_render` | 浅深主题下，实际箭头像素、点击增减和负数文本宽度；防止小字号步进按钮空白 |
 | CLI 和台架流程 | `workbench_cli`、`native_bench`、`bench_stages`、`bench_trial_*`、`cli_regressions` | 命令入口、模拟串口与 CAN、P0 至 P6 兼容流程、单项动作、停机和异常处理 |
 | 调试单步接口 | `commissioning` | 单步接口的模拟结果、板卡 UID 与参数核对、校准取消及失联处理 |
-| 任务目录与证据 | `guide_model` | 任务/场景/PCB/网络引用校验、依赖与状态、单项重测、模拟/实测隔离、缺判据或分辨率、证据失效和恢复 |
-| 单项执行边界 | `task_execution`、`guide_workflow` | 当前 UID/参数复核、float32 写后读回、准备拒绝、流式采集委托、取消与失步、限时、停机及原始自动证据关联 |
-| 外测/软件采样分离 | `bench_external_trace_evidence` | 独立软件批准与仪表要求、实际软件执行加外测完成、软件批准撤销不放行 |
+| 任务目录与快照核对 | `guide_model` | 任务/场景/PCB/网络引用校验，以及全量配置快照比较 |
+| 单项执行边界 | `task_execution` | 当前 UID/参数复核、float32 写后读回、准备拒绝、流式采集委托、取消与失步、限时及停机证据 |
 | 录波事件覆盖 | `bench_trace_events_pwm`、`bench_trace_events_position-move` | 实际 PWM/运动覆盖、缺起始/终止观察不通过、活动输出前的空闲不是随后关断 |
-| 状态采样证据 | `guide_workflow_status-evidence` | 实际 status 窗口、设备时间戳回绕、迟到首样本、采样来源隔离，以及无录波的基础校准/故障完成 |
-| 目录型 CLI | `guide_commands` | 离线计划、会话创建、人工记录/重测、来源隔离、准备与批准拒绝、单项执行和恢复 |
-| 当前任务 | `guide_daily_panel` | 小电流和位置目标、双向电流基线、首个阻塞原因、逐项准备及独立确认 |
-| 试转参数与就绪 | `guide_spin`、`hardware_guide_recovery` | 未配置零值、具体固件原因、读回保留草稿、同设备查询保留参数标记；显式刷新仍作废任务准备 |
+| 标定与参数弹窗 | `guide_calibration`、`hardware_guide_recovery` | 四项标定、6 项 `calibration_*` 参数弹窗写回与重置、保存/重启核对、状态详情路由、CAN 控件与 `--via-gui` 拒绝 |
+| 试转参数与就绪 | `guide_spin`、`hardware_guide_recovery` | 未配置零值、具体固件原因、读回保留草稿、同设备查询保留参数标记 |
 | 试转停机与推流 | `guide_spin` | 停机被拒后的故障读回、急停回执与状态分流、输出未知保留，200 Hz 帧时间与数值、故障退出关流、小写故障状态及停机时末样点可见 |
-| 任务入口与设备状态 | `hardware_guide_flow`、`hardware_guide_confirmation`、`hardware_guide_recovery`、`workbench_gui_guide` | 页面入口、供电读数和追加重测、来源隔离、主窗口七项就绪及 RAM 读回、输出未知锁止和人工恢复 |
-| 工程板图 | `hardware_guide` | PNG 板框、透明区域、XT30 处理、144 个元件与 506 个焊盘、八个工程触点、候选区域和正反面静态投影 |
+| 工程板图 | `hardware_guide` | PNG 板框、透明区域、XT30 处理、144 个元件与 506 个焊盘、八个工程触点、候选区域、正反面静态投影与只读详情页 |
 | 配置和辨识 | `config_workflow`、`identify_mechanics` | 配置备份、恢复、应用后读回和离线辨识 |
 | 电机手册资料库 | `motor_profile` | 异构原文字段、缺项与重名、重启读取、独立导入导出、写入失败与多实例合并；不访问 MCU 或真实用户资料目录 |
 | 电机档案页 | `motor_profile_page` | 临时资料库中的编辑、保存和重新打开，原文参数及缺项保留、活动单元格提交、离开页签保存确认与子模态窗口保护；离屏验证嵌入页面布局 |
@@ -70,7 +66,7 @@ ctest --test-dir desktop/build/desktop -R '^(guide_spin|wave_data|wave_export|wa
 
 需要离线查看兼容阶段或单项动作时，运行 `--dry-run`；默认不打开传输，也不创建试验目录。[准备并运行阶段](hardware-validation.md#准备并运行阶段)
 
-`guide_model` 用真实目录和临时会话文件检验证据约束，`task_execution` 在外部 Console 替身处注入取消、迟到应答、断联和读回差异，不以私有实现作为通过依据。模拟板成功、软件自动检查通过、单板模式基本运行和板型实测通过是不同结论；主机测试不能提供后两者的实测证据。
+`guide_model` 校验共用任务目录、工程映射引用约束与完整配置快照比较，`task_execution` 在外部 Console 替身处注入取消、迟到应答、断联和读回差异，不以私有实现作为通过依据。模拟板成功、软件自动检查通过、单板模式基本运行和板型实测通过是不同结论；主机测试不能提供后两者的实测证据。
 
 修改 `Console` 虚接口或共用头文件后，确认依赖该头的目标已重编译。MSVC 的 include 前缀探测与编译使用统一 UTF-8 入口；曾漏记依赖的目录须以 `--fresh` 重新配置并完整构建。Windows CI 另外编译实际 Release CLI 对象并检查仅修改 `cli.hpp` 后的增量构建。[Windows 构建环境](build.md#构建开发版)、[Release 增量检查](build.md#构建发布版)
 

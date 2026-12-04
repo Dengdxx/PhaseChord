@@ -11,7 +11,7 @@
 
 Issue 16 的 Release/LTO 余量对照、峰值锁存首拍检查与分段计时查询按[快环提交余量](fast-loop-experiments.md#上板顺序)执行；该试验不替代下述板型及保护验收。
 
-[共用任务目录](../desktop/assets/hardware_guide/tasks.json)定义单板、板型和算法任务，任务引用独立测量场景，不在 GUI 和 CLI 各维护一套接线或判据。目录加载器检查稳定 ID、依赖、PCB 身份、元件/引脚/焊盘/网络引用和参考端限制。[目录校验](../desktop/src/hardware_guide/guide_catalog.cpp)、[会话与证据](../desktop/src/hardware_guide/guide_session.cpp)
+[共用任务目录](../desktop/assets/hardware_guide/tasks.json)定义单板、板型和算法排查任务与只读测点场景，并在 GUI **故障排查** 中统一检索与路由定位，CLI 直接通过 `run` / `trial` 与 `config` 执行试验与配置管理。[目录校验](../desktop/src/hardware_guide/guide_catalog.cpp)
 
 | 目的 | 顺序或前提 | 结论边界 |
 | --- | --- | --- |
@@ -44,7 +44,7 @@ Issue 16 的 Release/LTO 余量对照、峰值锁存首拍检查与分段计时�
 4. 使用各测项自己的参考端记录 DC 电压；GND/PGND 不随意共接。高侧 Vgs 是浮动栅源测量，使用适用的手持万用表或差分/隔离探头，核对电压及共模范围，禁用普通接地示波器地夹。接触或夹具变更前先关桥，按台架要求断电。
 5. 六路静态 Vgs、静态电流和安全结束缺任一必要证据时，整个任务不能通过。静态 Vgs 不能证明上电/复位瞬态、互补或关断延迟；相端平均电压只能粗查占空比与相序。
 
-[批准配置示例](../desktop/assets/hardware_guide/approval.example.json)故意留空并设为未批准，不从 3.3 V、5 V 或 VGS 标称值自动生成容差。缺阈值/读数为待补证据，越限为失败，不能确认关桥则中止/状态未知。板型证据不足时，只能由维护者限定研发工况，不能把单板运行结论当保护通过。
+不从 3.3 V、5 V 或 VGS 标称值自动生成电气容差。缺外部仪器实测、阈值或有效采样/保护证据时保持待补，越限为失败，不能确认关桥则视为输出未知。板型证据不足时，只能由维护者限定研发工况，不能把单板运行结论当保护通过。
 
 ## 阶段与供电边界
 
