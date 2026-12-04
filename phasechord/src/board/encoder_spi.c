@@ -216,7 +216,9 @@ __attribute__((noinline)) void EncoderSpi_Init(void) {
   HAL_NVIC_EnableIRQ(TIM7_IRQn);
   HAL_NVIC_SetPriority(DMA1_Channel1_IRQn, 1, 0);
   HAL_NVIC_SetPriority(DMA1_Channel2_IRQn, 1, 0);
-  HAL_NVIC_SetPriority(PendSV_IRQn, 15, 0);
+  /* 预取须先于优先级 3 的通信启动，避免串口收发耗尽下一采样拍前的事务窗口。
+     优先级 0 的保护和优先级 1 的采集仍可抢占启动点。 */
+  HAL_NVIC_SetPriority(PendSV_IRQn, 2, 0);
 #endif
 }
 

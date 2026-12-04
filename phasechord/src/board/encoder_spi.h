@@ -73,7 +73,7 @@ void EncoderSpi_ReadSynchronous(uint32_t cycle, EncoderSpi_Frame* frame);
 /** 在 ADC ISR 或控制锁内复制累计错误计数，counters 须非空。 */
 void EncoderSpi_GetCounters(EncoderSpi_Counters* counters);
 
-/** 从优先级 15 的 PendSV 启动排队请求；迟到请求报告传输失败，不发送。 */
+/** 从优先级 2 的 PendSV 启动排队请求；迟到请求报告传输失败，不发送。 */
 void EncoderSpi_HandlePendSv(void);
 /** 处理优先级 1 的 DMA1 CH1 接收完成、错误及超时收尾，不等待外设。 */
 void EncoderSpi_HandleRxDmaIrq(void);

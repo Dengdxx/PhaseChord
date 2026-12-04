@@ -53,7 +53,7 @@ COMP1 与 DAC3_CH1 检查 A 相，COMP3 与 DAC1_CH1 检查 B 相。A/B 的零�
 
 ADC 中断处理、采样钩子和 PWM 提交放在 `.RamFunc`，启动时复制到 SRAM。这样可减少快环取指等待，并减小提交时刻的波动。
 
-TIM2 截止、TIM1 启动更新和 break 的 NVIC 优先级为 0，ADC、SPI、两路编码器 DMA 和 TIM7 为 1，通信为 3，PendSV 和 SysTick 为 15。前台处理控制请求时用 BASEPRI 屏蔽控制中断，优先级 0 仍可抢占。ADC 统一发布电流和编码器状态，前台按对齐字复制，若采样序号变化就重读。故障、开桥、比较提交和预取传输状态使用短 PRIMASK 临界区保护。[板层实现](../phasechord/src/board/g431_io.c)、[临界区实现](../phasechord/src/board/critical.h)、[固件控制路径](architecture.md)
+TIM2 截止、TIM1 启动更新和 break 的 NVIC 优先级为 0，ADC、SPI、两路编码器 DMA 和 TIM7 为 1，PendSV 为 2，通信为 3，SysTick 为 15。PendSV 须先于通信启动下一拍编码器预取，为两帧传输及服务中断保留完成时间。前台处理控制请求时用 BASEPRI 屏蔽控制中断，优先级 0 仍可抢占。ADC 统一发布电流和编码器状态，前台按对齐字复制，若采样序号变化就重读。故障、开桥、比较提交和预取传输状态使用短 PRIMASK 临界区保护。[板层实现](../phasechord/src/board/g431_io.c)、[临界区实现](../phasechord/src/board/critical.h)、[固件控制路径](architecture.md)
 
 TIM1 的死区编码初值为 34，约 200 ns。软件检查采样窗口时计入触发延迟、采样孔径和死区，也为同步 SPI 事务及寄存器提交预留时间。`max_isr_cycles` 记录从进入板层 ADC 处理到快环钩子和本拍收尾完成的最大周期数，异步服务发生在这个区间之外。确认闭环条件和 30/40 kHz 的余量时，用示波器核对完整延迟、FD6288 内部时延、实际门极死区及 INA240 建立时间。[时序预算](../phasechord/src/board/pwm_timing.h)、[实板验证](hardware-validation.md)
 
