@@ -117,12 +117,7 @@ void AxisController::ResetDrive() {
   status_.current = {};
 }
 
-const char* AxisController::BaseStartBlocker(const G431_Snapshot& s,
-                                             bool forbid_soft_travel,
-                                             bool require_encoder) const {
-  if (s.fault != G431_FAULT_NONE) {
-    return "board_fault";
-  }
+const char* AxisController::StartStateBlocker() const {
   if (status_.state == AxisState::kFault) {
     return "axis_fault";
   }
@@ -132,15 +127,11 @@ const char* AxisController::BaseStartBlocker(const G431_Snapshot& s,
   if (calibration_pending_) {
     return "calibration_pending";
   }
-  if (!configured_) {
-    return "not_configured";
-  }
-  if (forbid_soft_travel && SoftTravelEnabled()) {
-    return "soft_travel";
-  }
-  if (!Fresh(s)) {
-    return "sample_stale";
-  }
+  return nullptr;
+}
+
+const char* AxisController::StartSampleBlocker(const G431_Snapshot& s,
+                                               bool require_encoder) const {
   if (s.zero_active) {
     return "zero_in_progress";
   }
@@ -154,10 +145,30 @@ const char* AxisController::BaseStartBlocker(const G431_Snapshot& s,
   return nullptr;
 }
 
+const char* AxisController::BaseStartBlocker(const G431_Snapshot& s,
+                                             bool open_loop) const {
+  if (s.fault != G431_FAULT_NONE) {
+    return "board_fault";
+  }
+  if (const char* blocker = StartStateBlocker()) {
+    return blocker;
+  }
+  if (!configured_) {
+    return "not_configured";
+  }
+  if (open_loop && SoftTravelEnabled()) {
+    return "soft_travel";
+  }
+  if (!Fresh(s)) {
+    return "sample_stale";
+  }
+  return StartSampleBlocker(s, !open_loop);
+}
+
 const char* AxisController::DriveBlocker(const G431_Snapshot& s,
                                          bool commutation,
                                          bool position) const {
-  if (const char* blocker = BaseStartBlocker(s, false, true)) {
+  if (const char* blocker = BaseStartBlocker(s, false)) {
     return blocker;
   }
   if (!status_.position.valid) { return "position_estimate"; }
@@ -205,7 +216,22 @@ const char* AxisController::CascadePositionBlocker() const {
 
 // 与原直接 PWM 请求共用前置条件，不附加 R/L、换相、位置估计或闭环参数要求。
 const char* AxisController::PwmBlocker(const G431_Snapshot& s) const {
-  if (const char* blocker = BaseStartBlocker(s, true, true)) {
+  if (!configured_) {
+    return "not_configured";
+  }
+  if (const char* blocker = StartStateBlocker()) {
+    return blocker;
+  }
+  if (SoftTravelEnabled()) {
+    return "soft_travel";
+  }
+  if (!Fresh(s)) {
+    return "sample_stale";
+  }
+  if (s.fault != G431_FAULT_NONE) {
+    return "board_fault";
+  }
+  if (const char* blocker = StartSampleBlocker(s, true)) {
     return blocker;
   }
   if (!(config_.trip_current_a > 0.0f)) {
@@ -217,7 +243,7 @@ const char* AxisController::PwmBlocker(const G431_Snapshot& s) const {
 // 开环允许无编码器及 R/L/换相标定启动，仍须满足母线电压、过流阈值、A/B
 // 电流与软行程关闭。
 const char* AxisController::OpenLoopBlocker(const G431_Snapshot& s) const {
-  if (const char* blocker = BaseStartBlocker(s, true, false)) {
+  if (const char* blocker = BaseStartBlocker(s, true)) {
     return blocker;
   }
   if (!(config_.bus_voltage_v > 0.0f)) {
