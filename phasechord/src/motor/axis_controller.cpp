@@ -260,15 +260,39 @@ const char* AxisController::OpenLoopBlocker(const G431_Snapshot& s) const {
   return PhasePeak(s) >= config_.trip_current_a ? "overcurrent" : nullptr;
 }
 
-float AxisController::ToneRippleA(float frequency_hz, float amplitude_v) const {
-  const float reactance = kTwoPi * frequency_hz * config_.phase_inductance_h;
+float AxisController::CurrentElecFrequencyHz() const {
+  return status_.position.valid
+             ? std::abs(status_.position.velocity_turns_s) * config_.pole_pairs
+             : 0.0f;
+}
+
+AxisController::TonePreflightSnapshot AxisController::ToneSnapshot() const {
+  TonePreflightSnapshot snap{};
+  for (unsigned i = 0; i < ToneGenerator::kChannels; ++i) {
+    snap.amplitude_v[i] = tone_.amplitude_v(i);
+    snap.frequency_hz[i] = tone_.frequency_hz(i);
+  }
+  snap.elec_speed_hz = CurrentElecFrequencyHz();
+  return snap;
+}
+
+float AxisController::ToneRippleA(float frequency_hz, float amplitude_v,
+                                  float elec_speed_hz) const {
+  // 旋转时反向逆 Park 会把 q 轴音频搬移到 f_tone - |f_elec|
+  // 下边带；低于电频率时按最坏直流电阻估。
+  const float speed_hz =
+      std::isfinite(elec_speed_hz) ? std::abs(elec_speed_hz) : 0.0f;
+  const float effective_hz =
+      frequency_hz > speed_hz ? frequency_hz - speed_hz : 0.0f;
+  const float reactance = kTwoPi * effective_hz * config_.phase_inductance_h;
   return amplitude_v /
          std::sqrt(config_.phase_resistance_ohm * config_.phase_resistance_ohm +
                    reactance * reactance);
 }
 
-const char* AxisController::ToneMelodyBlocker(const ToneMelody& melody,
-                                              float volts) const {
+const char* AxisController::ToneMelodyBlocker(
+    const ToneMelody& melody, float volts,
+    const TonePreflightSnapshot& snapshot) const {
   for (unsigned i = 0; i < melody.count; ++i) {
     AxisRequest request{AxisRequestKind::kTone};
     request.tone_channel = ToneSequencer::kChannel;
@@ -277,9 +301,16 @@ const char* AxisController::ToneMelodyBlocker(const ToneMelody& melody,
     request.duration_ms =
         melody.notes[i].ms +
         (i + 1 == melody.count ? 0U : ToneSequencer::kOverlapMs);
-    if (const char* blocker = ToneParameterBlocker(request)) return blocker;
+    if (const char* blocker = ToneParameterBlocker(request, snapshot)) {
+      return blocker;
+    }
   }
   return nullptr;
+}
+
+const char* AxisController::ToneMelodyBlocker(const ToneMelody& melody,
+                                              float volts) const {
+  return ToneMelodyBlocker(melody, volts, ToneSnapshot());
 }
 
 // 闭环或已在空闲发声时可直接叠加；空闲时要求与电流模式启动相同的前提。
@@ -301,7 +332,8 @@ const char* AxisController::ToneStateBlocker(const G431_Snapshot& s) const {
 }
 
 // 限值全部由现有配置推导。比较都写成"在范围内"的否定，NaN 参数一并拒绝。
-const char* AxisController::ToneParameterBlocker(const AxisRequest& r) const {
+const char* AxisController::ToneParameterBlocker(
+    const AxisRequest& r, const TonePreflightSnapshot& snap) const {
   if (r.tone_channel >= ToneGenerator::kChannels) {
     return "tone_channel";
   }
@@ -316,12 +348,13 @@ const char* AxisController::ToneParameterBlocker(const AxisRequest& r) const {
   float total_v = 0.0f, total_ripple_a = 0.0f;
   for (unsigned i = 0; i < ToneGenerator::kChannels; ++i) {
     const bool requested = i == r.tone_channel;
-    const float volts = requested ? std::max(r.tone_v, tone_.amplitude_v(i))
-                                  : tone_.amplitude_v(i);
+    const float volts = requested ? std::max(r.tone_v, snap.amplitude_v[i])
+                                  : snap.amplitude_v[i];
     if (volts > 0.0f) {
       total_v += volts;
       total_ripple_a +=
-          ToneRippleA(requested ? r.tone_hz : tone_.frequency_hz(i), volts);
+          ToneRippleA(requested ? r.tone_hz : snap.frequency_hz[i], volts,
+                      snap.elec_speed_hz);
     }
   }
   // 与 Servo::StepCurrent 的电压圆半径相同；只让音频占用其中四分之一。
@@ -338,6 +371,10 @@ const char* AxisController::ToneParameterBlocker(const AxisRequest& r) const {
     return "tone_current";
   }
   return nullptr;
+}
+
+const char* AxisController::ToneParameterBlocker(const AxisRequest& r) const {
+  return ToneParameterBlocker(r, ToneSnapshot());
 }
 
 const char* AxisController::ReadyBlocker(const AxisRequest& request, const G431_Snapshot& s) const {
@@ -775,6 +812,13 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
     }
     case AxisRequestKind::kToneStop:
       tone_.Stop();
+      status_.tone_active = tone_.active();
+      // 空闲发声尚未真正开桥或通道本就未起音时直接退回空闲，避免停音反而触发一次开桥。
+      if (status_.state == AxisState::kTone &&
+          (!status_.tone_active || !s.pwm_enabled)) {
+        status_.state = AxisState::kIdle;
+        ResetDrive();
+      }
       return true;
   }
   // 接受新的电流、运动或前馈设定时刷新远程命令时限。

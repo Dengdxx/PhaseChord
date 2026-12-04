@@ -39,12 +39,18 @@ class ToneGenerator {
         static_cast<float>(duration_ms) * 0.001f * sample_hz + 0.5f);
     c.active = active_ = true;
   }
-  // 提前结束全部通道：包络释放到零后变为未激活。
+  // 提前结束全部通道：已在发声的通道走释放至零，尚未输出幅值的通道直接结束。
   void Stop() {
+    bool any = false;
     for (auto& c : channels_) {
       c.target_v = 0.0f;
       c.remaining_steps = 0;
+      if (c.level_v == 0.0f) {
+        c.active = false;
+      }
+      any |= c.active;
     }
+    active_ = any;
   }
   // 立即静音，不走释放。用于关桥、故障和停机。
   void Reset() { *this = {}; }

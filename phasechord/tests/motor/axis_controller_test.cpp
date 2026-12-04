@@ -1884,6 +1884,14 @@ void TestIdleTone() {
         "the idle tone disables the bridge and returns to idle when it ends");
   f.sample.pwm_enabled = false;
 
+  // idle 下尚未完成开桥握手即收到 tone stop，须立即退回空闲且绝不能触发开桥。
+  Check(f.axis.Request(ToneRequest(1000.0f, 0.5f, 10000), f.sample) &&
+            f.axis.status().state == AxisState::kTone && !f.sample.pwm_enabled,
+        "idle tone enters kTone before PWM enables");
+  Check(f.Request(AxisRequestKind::kToneStop) && f.axis.idle() &&
+            !f.axis.status().tone_active && Off(f.Step()),
+        "stopping an unstarted idle tone returns to idle without arming PWM");
+
   // stop 立即结束并关桥，不走电流斜坡。
   Check(f.axis.Request(ToneRequest(1000.0f, 0.5f, 10000), f.sample),
         "start a long idle tone");
@@ -1931,6 +1939,64 @@ void TestIdleTone() {
   CheckToneRejected(unreferenced, ToneRequest(), "position_reference");
 }
 
+void TestToneRotatingSidebandAndPreflightSnapshot() {
+  auto config = MotorConfig();
+  config.bus_voltage_v = 12.0f;
+  config.pole_pairs = 8;
+  config.phase_resistance_ohm = 0.8f;
+  config.phase_inductance_h = 0.001f;
+  config.velocity_limit_turns_s = 40.0f;
+  config.pll_filter_hz = 400.0f;
+  AxisFixture f(config);
+  Check(f.Request(AxisRequestKind::kStartCurrent),
+        "start current mode for rotating sideband test");
+  f.Enable();
+  // 以每拍 20 码（24.414 rev/s，电频率约 195.3 Hz）推进编码器，待 PLL 收敛。
+  for (unsigned step = 0; step < 160; ++step) {
+    f.sample.encoder_raw =
+        static_cast<uint16_t>((f.sample.encoder_raw + 20U) % kCounts);
+    Check(f.Step().commit, "rotating axis commits each cycle");
+  }
+  const float elec_hz = f.axis.CurrentElecFrequencyHz();
+  Check(f.axis.status().position.valid && elec_hz > 190.0f,
+        "fixture establishes positive electrical rotor speed");
+  // 200 Hz·0.48 V 在静止时纹波约 0.32 A（低于 0.5 A）；旋转时 200-195.3 Hz
+  // 下边带仅剩 4.7 Hz，按近直流阻抗超限。
+  Check(f.axis.ToneRippleA(200.0f, 0.48f, 0.0f) < 0.5f &&
+            f.axis.ToneRippleA(200.0f, 0.48f, elec_hz) > 0.5f,
+        "rotating sideband increases estimated ripple near elec frequency");
+  CheckToneRejected(f, ToneRequest(200.0f, 0.48f, 200), "tone_current");
+  Check(f.axis.Request(ToneRequest(200.0f, 0.35f, 200), f.sample),
+        "lower amplitude within sideband ripple margin is accepted");
+  Check(f.Request(AxisRequestKind::kToneStop), "stop sideband tone");
+  f.Run(45);
+
+  // 用锁外快照验证 ToneMelodyBlocker 在高速旋转下的整段预检。
+  auto rot_melody_cfg = config;
+  rot_melody_cfg.pole_pairs = 10;
+  rot_melody_cfg.phase_inductance_h = 0.0005f;
+  AxisFixture mf(rot_melody_cfg);
+  Check(mf.Request(AxisRequestKind::kStartCurrent),
+        "start current mode for snapshot melody preflight");
+  mf.Enable();
+  for (unsigned step = 0; step < 160; ++step) {
+    mf.sample.encoder_raw =
+        static_cast<uint16_t>((mf.sample.encoder_raw + 20U) % kCounts);
+    Check(mf.Step().commit, "snapshot fixture rotates smoothly");
+  }
+  const auto snap = mf.axis.ToneSnapshot();
+  Check(snap.elec_speed_hz > 240.0f,
+        "snapshot captures current electrical speed for lock-free preflight");
+  const auto& alert = *FindToneMelody("alert");
+  // 660 Hz 静止时 0.90 V 约 0.405 A 可通过；旋转 f_elec≈244 Hz 下有效频差约 416
+  // Hz、纹波约 0.588 A，须拒绝。
+  const auto* rot_blocker = mf.axis.ToneMelodyBlocker(alert, 0.90f, snap);
+  Check(rot_blocker && std::strcmp(rot_blocker, "tone_current") == 0,
+        "snapshot melody preflight rejects sideband current over-limit");
+  Check(!mf.axis.ToneMelodyBlocker(alert, 0.70f, snap),
+        "snapshot melody preflight accepts safe rotating amplitude");
+}
+
 }  // namespace
 
 int main() {
@@ -1973,4 +2039,5 @@ int main() {
   TestToneLifecycle();
   TestToneChannels();
   TestIdleTone();
+  TestToneRotatingSidebandAndPreflightSnapshot();
 }
