@@ -306,9 +306,12 @@ void float32Readback(const QString& root) {
   const auto result = guide::run(request, board, cancel);
   require(result.success && result.stop_confirmed && !result.output_unknown,
           "float32 RAM readback was not accepted");
-  require(board.calls.count("set position_kp 0.123456789") == 1 &&
-              !board.calls.contains("save"),
+  const QString write = "set position_kp 0.123456789";
+  require(board.calls.count(write) == 1 && !board.calls.contains("save"),
           "RAM write was repeated or saved");
+  const auto afterWrite = board.calls.mid(board.calls.indexOf(write) + 1);
+  require(afterWrite.count("get position_kp") == 2,
+          "expected one immediate RAM readback and one final snapshot read");
   const auto operations = result.execution["operations"].toArray();
   require(std::any_of(operations.begin(), operations.end(),
                       [](const QJsonValue& operation) {

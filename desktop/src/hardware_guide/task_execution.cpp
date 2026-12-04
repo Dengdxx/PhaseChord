@@ -622,6 +622,9 @@ ExecutionResult run(const ExecutionRequest& request, Console& console,
     settings["action"] = request.trial;
     profile["trial"] = settings;
     experiment = std::make_unique<bench::Experiment>("trial", profile, port);
+    experiment->verifiedSetReadback = [&result](const QString& key) {
+      return bench::number(result.parameters.value(key), key);
+    };
     experiment->info = info;
     if (request.trial == "identify") {
       experiment->check("idle_pwm_off", result.stop_confirmed, initial);

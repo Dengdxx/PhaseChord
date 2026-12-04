@@ -88,7 +88,8 @@ void Experiment::set(QString key, double n) {
                  {"state", "planned"}});
   const auto reply = call("set " + key + " " + decimal(n));
   events[index]["reply"] = reply;
-  const double readback = config(key);
+  const double readback =
+      verifiedSetReadback ? verifiedSetReadback(key) : config(key);
   events[index]["readback"] = readback;
   const bool matched = sameRamValue(readback, decimal(n).toDouble());
   events[index]["state"] = matched ? "verified" : "mismatch";
