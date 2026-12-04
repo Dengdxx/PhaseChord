@@ -13,7 +13,6 @@
 #include <cmath>
 #include <cstdio>
 
-#include "../hardware_guide/guide_approval_fixture.hpp"
 #include "cli/experiment.hpp"
 #include "hardware_guide/guide_workflow.hpp"
 #include "wave/wave_data.hpp"
@@ -859,7 +858,6 @@ guide::ExecutionRequest velocityRequest(QTemporaryDir& tmp, const QString& name,
                      {"max_velocity_error_turns_s", .02}};
   request.max_duration_s = 90;
   request.confirmed = true;
-  guide_fixture::approveExecution(request);
   return request;
 }
 
@@ -1131,7 +1129,6 @@ void externalVelocityEvidence() {
       guide::inspectTask(*catalog.task("algorithm.velocity"), current, board);
   require(prepared.success, prepared.message);
   current = prepared.context;
-  guide_fixture::approveExecution(current);
   guide::Session session(catalog);
   QString error;
   require(session.create(directory.path() + "/session", current, &error),
@@ -1277,7 +1274,6 @@ void externalTraceEvidence() {
   const auto preparation = guide::inspectTask(*task, context, board);
   require(preparation.success, preparation.message);
   context = preparation.context;
-  guide_fixture::approveExecution(context);
   guide::Session session(catalog);
   QString error;
   require(session.create(directory.path() + "/session", context, &error),

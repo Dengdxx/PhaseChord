@@ -9,7 +9,6 @@
 #include <atomic>
 #include <cmath>
 
-#include "hardware_guide/guide_execution_limits.hpp"
 #include "hardware_guide/guide_workflow.hpp"
 
 namespace bench {
@@ -431,11 +430,6 @@ int runGuideCommand(const Arguments& args, Console& console) {
   auto request = guide::makeExecutionRequest(
       *task, session.context(), "validated-before-start", options,
       guide::ExecutionOrigin::Cli, measurement);
-  if (!simulation && guide::executionNeedsApproval(request)) {
-    const auto boundary_error =
-        guide::executionApprovalError(request, session.context().parameters);
-    if (!boundary_error.isEmpty()) fail("执行批准：" + boundary_error);
-  }
   const auto attempt = session.startAttempt(task->id, measurement, &error);
   if (attempt.isEmpty()) fail(error);
   request.directory = session.attemptDirectory(attempt) + "/run";

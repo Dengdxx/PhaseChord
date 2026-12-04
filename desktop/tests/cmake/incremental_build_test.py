@@ -55,7 +55,7 @@ class IncrementalBuildTest(unittest.TestCase):
 
     def run_fixture(self, broken, fail_rebuild=False, headless=False, compiler_arguments=False):
         with self.console_encoding(), tempfile.TemporaryDirectory(prefix="phasechord incremental 中文 ") as temporary:
-            directory = Path(temporary)
+            directory = Path(temporary).resolve()
             source = directory / "source"
             build = directory / "build"
             shutil.copytree(DESKTOP / "tests" / "cmake" / "incremental", source)
@@ -183,14 +183,15 @@ class IncrementalBuildTest(unittest.TestCase):
                     capture_output=True, encoding="utf-8", errors="replace", creationflags=creation_flags,
                 )
                 self.assertEqual(generated.returncode, 0, generated.stdout + generated.stderr)
-                # GCC/Clang 的依赖列表包含源文件自身，MSVC 的列表可能为空；两者都没有头文件依赖。
+                # 编译器可隐式附加系统头文件；生成源不应依赖夹具的自有头文件。
                 dependencies = [
                     Path(line.strip()).resolve()
                     for line in generated.stdout.splitlines() if line.startswith("    ")
                 ]
                 self.assertTrue(
                     all(os.path.normcase(str(path)) == os.path.normcase(str(build / "generated.cpp"))
-                        for path in dependencies),
+                        for path in dependencies
+                        if path.is_relative_to(source) or path.is_relative_to(build)),
                     generated.stdout,
                 )
 

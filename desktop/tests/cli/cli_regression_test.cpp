@@ -123,6 +123,12 @@ class Diag : public Console {
     if (s == "ready position") {
       return {{"ok", true}, {"reason", reason}, {"ready", false}};
     }
+    if (s == "open_loop 0 0") {
+      return {{"ok", true}};
+    }
+    if (s == "start current") {
+      return {{"ok", false}, {"error", "not_ready"}};
+    }
     fail("unexpected diagnostic operation: " + s);
   }
 };
@@ -176,6 +182,11 @@ void directCommand() {
   Diag board;
   expect(runCli({"command", "--port", "mock", "status"}, board) == 0 && board.calls == QStringList{"status"},
          "printable ASCII command rejected");
+  expect(
+      runCli({"command", "--port", "mock", "open_loop 0 0"}, board) == 0 &&
+          runCli({"command", "--port", "mock", "start current"}, board) != 0 &&
+          board.calls == QStringList{"status", "open_loop 0 0"},
+      "direct command must leave powered operations to a bounded trial");
 
   // 控制字符和非 ASCII 字符都须在打开串口前拒绝。
   board.calls.clear();

@@ -229,7 +229,7 @@ clang-format --dry-run --Werror phasechord/src/trace/trace_stream_wire.h
 python tools/check_format.py --base origin/main
 ```
 
-检查使用仓库的格式和排除规则，只将触及改动行的格式替换计为违规；新增文件检查全文。基线是 Git 提交或引用，待检查版本须已提交并检出。CI 固定 clang-format 23，违规返回非零；已有未改行不要求在同一 PR 整理。[改动范围检查](../tools/check_format.py)
+检查使用仓库的格式和排除规则，只将触及改动行的格式替换计为违规；新增文件检查全文。基线是 Git 提交或引用，待检查版本须已提交并检出。CI 优先使用 PR 基分支提交或推送前的提交；基线为空、未获取或不是 HEAD 祖先时，改用 `origin/main` 与 HEAD 的共同祖先。CI 固定 clang-format 23，违规返回非零；已有未改行不要求在同一 PR 整理。[改动范围检查](../tools/check_format.py)
 
 运行 `clang-tidy` 时，用 `-p` 指定该文件对应的构建目录。先配置相应工程。分析工作台代码时，先构建工作台以生成所需的 Qt 头文件。[静态分析规则](../.clang-tidy)
 

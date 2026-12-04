@@ -1413,10 +1413,12 @@ class Workbench : public WorkbenchFrame {
     auto result = std::make_shared<commissioning::CalibrationReadback>();
     auto cancel = std::make_shared<std::atomic_bool>(false);
     cancel_ = cancel;
-    auto* worker =
-        QThread::create([this, target, action, expected, result, cancel] {
+    const auto emergency = std::make_shared<bench::EmergencyStopRequest>();
+    worker_emergency_stop_ = emergency;
+    auto* worker = QThread::create(
+        [this, target, action, expected, result, cancel, emergency] {
           try {
-            bench::Console console;
+            bench::Console console(emergency);
             OpenTarget(console, target);
             *result = commissioning::runCalibration(
                 action, expected, console, *cancel,
@@ -1442,6 +1444,7 @@ class Workbench : public WorkbenchFrame {
             [this, worker, panel, task, target, expected, result] {
               worker_ = nullptr;
               cancel_.reset();
+              worker_emergency_stop_.reset();
               worker->deleteLater();
               panel->setExecuting(false);
               if (result->save_sent)
@@ -1480,10 +1483,12 @@ class Workbench : public WorkbenchFrame {
     const auto message = std::make_shared<QString>();
     const auto cancel = std::make_shared<std::atomic_bool>(false);
     cancel_ = cancel;
+    const auto emergency = std::make_shared<bench::EmergencyStopRequest>();
+    worker_emergency_stop_ = emergency;
     auto* worker = QThread::create([=] {
       try {
         if (real) {
-          bench::Console console;
+          bench::Console console(emergency);
           OpenTarget(console, target);
           const auto state = console.exchange("status");
           if (state["ok"] != true || state["state"] != "idle")
@@ -1518,6 +1523,7 @@ class Workbench : public WorkbenchFrame {
     connect(worker, &QThread::finished, this, [=] {
       worker_ = nullptr;
       cancel_.reset();
+      worker_emergency_stop_.reset();
       worker->deleteLater();
       const bool reopened = !real || ReopenSession(target);
       UpdateButtons();
@@ -1568,6 +1574,8 @@ class Workbench : public WorkbenchFrame {
     }
     const auto result = std::make_shared<guide::Preparation>();
     cancel_ = std::make_shared<std::atomic_bool>(false);
+    const auto emergency = std::make_shared<bench::EmergencyStopRequest>();
+    worker_emergency_stop_ = emergency;
     const bool observe_changes = GuideOutputUnknown();
     // 模拟读回属于 UI 线程；启动 worker 前只复制数据，避免跨线程访问连接对象。
     const auto info = session_.simulatedReply("info");
@@ -1582,7 +1590,7 @@ class Workbench : public WorkbenchFrame {
     auto* worker = QThread::create([=] {
       try {
         if (real) {
-          bench::Console console;
+          bench::Console console(emergency);
           OpenTarget(console, target);
           *result = guide::inspectTask(task, context, console, observe_changes);
         } else {
@@ -1627,6 +1635,7 @@ class Workbench : public WorkbenchFrame {
             [this, worker, task, result, real, target] {
               worker_ = nullptr;
               cancel_.reset();
+              worker_emergency_stop_.reset();
               worker->deleteLater();
               if (!real || ReopenSession(target)) Refresh();
               // 在本次借用期间应用读回；诊断刷新未完成前仲裁仍禁止动作。
@@ -1661,40 +1670,43 @@ class Workbench : public WorkbenchFrame {
         request.trial == "cal" || request.trial == "zero-noise" ||
         request.trial == "save" || request.trial == "parameters";
     cancel_ = cancel;
-    auto* worker = QThread::create([this, request, real, target, cancel, result,
-                                    snapshot, readError, calibrationReadback] {
-      const auto progress = [this, cancel](const QJsonObject& status) {
-        QMetaObject::invokeMethod(
-            this,
-            [this, cancel, status] {
-              if (cancel_ == cancel) guide_->updateProgress(status);
-            },
-            Qt::QueuedConnection);
-      };
-      bool opened = false;
-      try {
-        if (real) {
-          bench::Console console;
-          OpenTarget(console, target);
-          opened = true;
-          *result = guide::run(request, console, *cancel, progress);
-          if (calibrationReadback && result->stop_confirmed &&
-              !result->output_unknown && !cancel->load()) {
-            try {
-              *snapshot = bench::readConfigurationSnapshot(
-                  console, request.board_uid, request.assembly);
-            } catch (const std::exception& e) {
-              *readError = QString::fromUtf8(e.what());
-            }
+    const auto emergency = std::make_shared<bench::EmergencyStopRequest>();
+    worker_emergency_stop_ = emergency;
+    auto* worker =
+        QThread::create([this, request, real, target, cancel, result, snapshot,
+                         readError, calibrationReadback, emergency] {
+          const auto progress = [this, cancel](const QJsonObject& status) {
+            QMetaObject::invokeMethod(
+                this,
+                [this, cancel, status] {
+                  if (cancel_ == cancel) guide_->updateProgress(status);
+                },
+                Qt::QueuedConnection);
+          };
+          bool opened = false;
+          try {
+            if (real) {
+              bench::Console console(emergency);
+              OpenTarget(console, target);
+              opened = true;
+              *result = guide::run(request, console, *cancel, progress);
+              if (calibrationReadback && result->stop_confirmed &&
+                  !result->output_unknown && !cancel->load()) {
+                try {
+                  *snapshot = bench::readConfigurationSnapshot(
+                      console, request.board_uid, request.assembly);
+                } catch (const std::exception& e) {
+                  *readError = QString::fromUtf8(e.what());
+                }
+              }
+            } else
+              *result = guide::simulate(request, *cancel, progress);
+          } catch (const std::exception& error) {
+            result->source = request.source;
+            result->message = QString::fromUtf8(error.what());
+            result->output_unknown = opened;
           }
-        } else
-          *result = guide::simulate(request, *cancel, progress);
-      } catch (const std::exception& error) {
-        result->source = request.source;
-        result->message = QString::fromUtf8(error.what());
-        result->output_unknown = opened;
-      }
-    });
+        });
     worker->setParent(this);
     worker_ = worker;
     guide_->setBusy(true);
@@ -1707,6 +1719,7 @@ class Workbench : public WorkbenchFrame {
          readError, calibrationReadback] {
           worker_ = nullptr;
           cancel_.reset();
+          worker_emergency_stop_.reset();
           worker->deleteLater();
           QString error;
           if (!guide_->completeExecution(attempt_id, *result, &error))
@@ -1768,25 +1781,28 @@ class Workbench : public WorkbenchFrame {
     }
     const auto cancel = std::make_shared<std::atomic_bool>(false);
     cancel_ = cancel;
-    auto* worker = QThread::create([request, result, target, cancel] {
-      try {
-        if (!cancel->load()) {
-          bench::Console console;
-          OpenTarget(console, target);
-          *result = guide::verifySavedConfiguration(request, console);
-        }
-      } catch (const std::exception& failure) {
-        result->message = QString::fromUtf8(failure.what());
-      }
-      if (cancel->load()) {
-        result->success = false;
-        result->matched = false;
-        result->after_snapshot = {};
-        result->readback = {};
-        result->differences.clear();
-        result->message = u"保存读回复验已取消，未计为通过。"_s;
-      }
-    });
+    const auto emergency = std::make_shared<bench::EmergencyStopRequest>();
+    worker_emergency_stop_ = emergency;
+    auto* worker =
+        QThread::create([request, result, target, cancel, emergency] {
+          try {
+            if (!cancel->load()) {
+              bench::Console console(emergency);
+              OpenTarget(console, target);
+              *result = guide::verifySavedConfiguration(request, console);
+            }
+          } catch (const std::exception& failure) {
+            result->message = QString::fromUtf8(failure.what());
+          }
+          if (cancel->load()) {
+            result->success = false;
+            result->matched = false;
+            result->after_snapshot = {};
+            result->readback = {};
+            result->differences.clear();
+            result->message = u"保存读回复验已取消，未计为通过。"_s;
+          }
+        });
     worker->setParent(this);
     worker_ = worker;
     guide_->setBusy(true);
@@ -1797,6 +1813,7 @@ class Workbench : public WorkbenchFrame {
     connect(worker, &QThread::finished, this, [this, worker, result, target] {
       worker_ = nullptr;
       cancel_.reset();
+      worker_emergency_stop_.reset();
       worker->deleteLater();
       QString error;
       if (!guide_->completeSaveVerification(*result, &error))
@@ -2009,8 +2026,12 @@ class Workbench : public WorkbenchFrame {
       return true;
     }
     if (worker_) {
+      const bool sent =
+          worker_emergency_stop_ && worker_emergency_stop_->request();
       CancelWorker();
-      return true;
+      if (!sent && error)
+        *error = u"任务线程未确认急停写出，请立即物理断电检查。"_s;
+      return sent;
     }
     if (!session_.connected()) {
       if (error) *error = u"GUI 当前未连接实板，无法发送急停。"_s;
@@ -2214,6 +2235,7 @@ class Workbench : public WorkbenchFrame {
   QPlainTextEdit* ram_detail_ = nullptr;
   QThread* worker_ = nullptr;
   std::shared_ptr<std::atomic_bool> cancel_;
+  std::shared_ptr<bench::EmergencyStopRequest> worker_emergency_stop_;
   QTabBar* nav_;
   QStackedWidget* pages_;
   WavePage* waves_;

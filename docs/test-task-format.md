@@ -30,20 +30,13 @@ GUI 与目录型 CLI 共用[任务目录](../desktop/assets/hardware_guide/tasks
 
 `Context` 包含 `simulation`、人工 `board_id`、设备 `uid`、`pcb_revision`、`firmware`、`assembly`、`supply`、`mechanical`、`parameters` 和 `approvals`。尚未识别 UID 时先登记人工板卡标识，随后关联设备身份；固件协议号不代替构建提交与类型。
 
-预检取得的 `firmware`（构建提交及可用的 `/Debug`、`/Release` 类型）进入 `ExecutionRequest`。执行器在新连接及每次副作用前核对 `info` 的实际构建，差异或无法识别时拒绝写入/激励，只读核对新的关桥边界。严格单项 CLI 的实板执行也须传入 `--firmware`；只读准备与模拟不据此生成实板通过。`execution.json.expected_firmware` 保留预检身份，实际身份及原始 `result.json.info` 不由调用者覆写。实板自动证据缺少实际构建身份或与 attempt 不符时为待补；旧 cal/iq-step 和 P0–P6 的适配入口不改动。
+预检取得的 `firmware`（构建提交及可用的 `/Debug`、`/Release` 类型）进入 `ExecutionRequest`。执行器在新连接启动时核对 `info` 的实际构建，若显式提供了期望构建身份而发生差异或无法识别，则拒绝写入/激励并只读核对新的关桥边界；只读准备与模拟不据此生成实板通过。`execution.json.expected_firmware` 保留预检身份，实际身份及原始 `result.json.info` 不由调用者覆写。实板自动证据缺少实际构建身份或与 attempt 不符时为待补；旧 cal/iq-step 和 P0–P6 的适配入口不改动。
 
 批准配置使用[空示例](../desktop/assets/hardware_guide/approval.example.json)。每个键至少包含明确的 `approved`、`source`、`version` 和 `evidence` 引用；数值界限及采样要求来自维护者确认的依据，不由标称值生成。示例故意全部未批准，不可直接用于实板准入。
 
-`execution_limits` 独立于测量判据的 `minimum`/`maximum`，约束本次实板执行：
+带电或会改写配置的单项在执行前要求人工明确确认（界面确认或 CLI `--power`）；启动和输出使能前由固件 `ready` 与硬件/软件保护阈值决定是否放行，`ExecutionConsole` 在每条输出使能前查一次 `ready`，不再通过静态 JSON `execution_limits` 拦截或逐命令重验全部 RAM 键。`sense.static` 的静态采样会执行 `zero`，目录仍引用 `power.entry` 和 `protection.entry` 参与验收准入；GUI、目录 CLI 与执行器共用同一副作用判定。直接新单项 CLI 在实板执行时只需提供新输出目录 `--out` 与 `--power`（若显式传入 `--firmware`、`--uid`，启动时会与板卡 `info` 核对）。软件仅记录与核对数据一致性和流程边界，不能鉴定操作者或验证真实接线、夹具和仪器；实板独立保护与急停仍必需。
 
-- 板卡 UID、固件身份及装配须与批准匹配；`mechanical` 是允许的非空工况对象数组，当前人工工况须与其中一项完整匹配，`trials` 和 `calibrations` 限定动作/校准种类。不同任务可引用不同的批准工况，不用勾选制造批准。
-- `parameters` 和 `commands` 的每项范围均须有明确 `unit`、有限的 `minimum` 与 `maximum`；多个批准中的同名范围同时生效。数字参数和命令按协议的 float32 表示比较，实测供电与时间不添加隐式容差。参数单位见[标量格式](config-format.md#标量顺序与单位)，未知单位或缺边界时阻塞。
-- `Context.supply.measured_bus_voltage_v` 是本次独立仪表母线读数，`current_limit_a` 是外部电源限流设定，两者由 `execution_limits.supply` 核对；配置母线与外测值的差异须满足显式批准的 `bus_voltage_error_v`。固件未采集实时母线，不用 RAM 的 `bus_voltage_v` 冒充实测。
-- 总时限由带单位的 `max_duration_s` 限定。实际电流、位移、速度、力矩、PWM 三相占空比及 PWM/注入时长在发送前按 `commands` 核对，`inject <故障>` 不带时长，注入时长取本轮 `injection_duration_ms` 的有效整数毫秒（省略时为执行器既有的 1500 ms），在 PWM 开始前检查，而非从协议命令猜测。串口和 CAN 电流使用同一边界；拒绝不会阻断必要的安全停机收尾。
-
-识别与手转采集没有输出/配置副作用，不要求硬件执行边界，但各自测量批准仍必须有效；`sense.static` 的静态采样会执行 `zero`，因此目录须引用 `power.entry` 和 `protection.entry`，不能把执行边界复制进 `sense.static.result` 的测量判据来代替引用；GUI、目录 CLI 与执行器使用同一副作用判定。参数任务准备只核对边界结构，不以旧 RAM 的越界值阻止修正；拟写入值在创建 attempt 前及实际写入前核对，不能为修正而扩大批准范围。GUI 与目录 CLI 在创建 attempt 前核对请求边界，执行器仍在副作用前重新检查当前读回和实际命令。直接新单项 CLI 还须提供 `--approval-file`、`--supply`、`--mechanical` JSON 文件；`--approval-source` 仅记录专家声明，不能单独授权带电执行。空示例的所有执行范围仍为未批准/空值，不提供硬件默认阈值。软件仅核对数据边界，不能鉴定操作者或验证真实接线、夹具和仪器；实板独立保护与急停仍必需。
-
-保护准备证据绑定母线、目标/过流限值、三相增益/零偏、ADC 有效窗和校零有效位。相关读回变化后须重新核对保护依据；旧记录缺这些绑定字段时保持待补。实际执行过带电边界检查的单项才保存 `execution_limits_checked`，没有该原始标志的旧实板带电自动结果不能自动升级为通过。
+保护准备证据绑定母线、目标/过流限值、三相增益/零偏、ADC 有效窗和校零有效位。相关读回变化后须重新核对保护依据；旧记录缺这些绑定字段时保持待补。
 
 基础上板和电机校准保留完整台架快照，但不会仅因锁轴、松轴或保存前关桥的准备切换就丢弃基础能力证据；实际板卡、装配、固件、供电配置和相关参数变化仍按各任务绑定复验。板型和算法性能证据继续绑定测量时的机械工况，不能移用到另一夹具或负载。
 

@@ -1399,32 +1399,12 @@ void SpinController::writeParameters(const ConsoleFactory& factory,
         bench::fail(u"仅允许在停机空闲且关桥态写入 RAM 参数。"_s);
       }
 
-      // 与 task_execution.cpp
-      // 保持一致的跨字段优先级：先提高上限，再收紧下属目标或减小限制。
-      QStringList order = values.keys();
-      QMap<QString, int> priorities;
-      for (const auto& key : order) {
-        const double before = bench::value(
-            console->exchange(u"get "_s + key, kIdleCommandTimeoutMs),
-            u"value"_s);
-        const bool increase = values.value(key).toDouble() > before;
-        int p = 4;
-        if (key == u"trip_current_a"_s || key == u"bus_voltage_v"_s ||
-            key == u"current_limit_a"_s || key == u"velocity_limit_turns_s"_s) {
-          p = increase ? (key == u"trip_current_a"_s    ? 0
-                          : key == u"bus_voltage_v"_s   ? 1
-                          : key == u"current_limit_a"_s ? 2
-                                                        : 3)
-                       : 8;
-        }
-        // 先写入并核对目标控制器的增益，再切换模式。
-        if (key == u"outer_loop_mode"_s) p = 9;
-        priorities.insert(key, p);
-      }
-      std::stable_sort(order.begin(), order.end(),
-                       [&](const QString& a, const QString& b) {
-                         return priorities[a] < priorities[b];
-                       });
+      const QStringList order =
+          guide::orderParameterWrites(values, [&](const QString& key) {
+            return bench::value(
+                console->exchange(u"get "_s + key, kIdleCommandTimeoutMs),
+                u"value"_s);
+          });
 
       for (const auto& key : order) {
         const double req = values.value(key).toDouble();
