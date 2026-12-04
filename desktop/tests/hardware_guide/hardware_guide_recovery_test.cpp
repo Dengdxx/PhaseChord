@@ -109,9 +109,9 @@ void CheckProxyWorkerEmergencyStop(QApplication& app, const QString& root,
         } else if (command.startsWith("cfg ")) {
           char cfgReply[256];
           if (transfer.Handle(
-                  command.toLatin1().constData(), cfgReply, sizeof(cfgReply),
-                  cfg, [] { return true; }, [] { return true; })) {
-            reply = QJsonDocument::fromJson(cfgReply).toObject();
+                  command.constData(), cfgReply, sizeof(cfgReply), cfg,
+                  [] { return true; }, [] { return true; })) {
+            reply = QJsonDocument::fromJson(cfgReply).object();
           }
         } else if (command == "cal r") {
           active.store(true);
