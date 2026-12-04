@@ -9,7 +9,6 @@
 #include <atomic>
 #include <cstdio>
 
-#include "../hardware_guide/guide_approval_fixture.hpp"
 #include "../hardware_guide/guide_configuration_fixture.hpp"
 #include "cli/cli.hpp"
 #include "hardware_guide/guide_workflow.hpp"
@@ -104,7 +103,6 @@ guide::Context context(const guide::Catalog& catalog, const Board& board,
   pcb["pcb_uuid"] = catalog.pcb()["pcb_uuid"];
   pcb["pcb_revision"] = c.pcb_revision;
   c.approvals["pcb.verification"] = pcb;
-  guide_fixture::approveExecution(c);
   return c;
 }
 void offlineAndRejections(const guide::Catalog& catalog) {
@@ -163,13 +161,9 @@ void offlineAndRejections(const guide::Catalog& catalog) {
           "denied run creates no attempt");
   require(
       bench::runCli({"task", "run", "pwm.single-duty", "--session", sessionPath,
-                     "--approval-source", "expert", "--confirm"},
+                     "--port", "external-fixture", "--simulate", "--confirm"},
                     board) == 2,
-      "expert approval-source incompatible with directory command");
-  require(bench::runCli({"task", "run", "pwm.single-duty", "--session",
-                         sessionPath, "--simulate", "--confirm"},
-                        board) == 2,
-          "cannot simulate real session in place");
+      "cannot simulate real session in place");
   // 原始中断受控 attempt 通过公开小目录夹具持久化；CLI 用内置真目录重新加载。
   auto root = bench::loadJson(":/guide-data/tasks.json");
   auto source = root["tasks"].toArray();
@@ -261,7 +255,6 @@ void cliSavedConfiguration(const guide::Catalog& builtIn) {
   const auto preparation = guide::inspectTask(*task, c, board);
   require(preparation.success, "CLI save actual preflight");
   c = preparation.context;
-  guide_fixture::approveExecution(c);
   QTemporaryDir directory;
   guide::Session session(catalog);
   QString error;

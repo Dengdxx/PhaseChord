@@ -132,6 +132,18 @@ void Test(const char* name) {
   f.CheckReadiness(expected);
 }
 
+void TestBlockerPriority() {
+  Fixture unconfigured(false);
+  unconfigured.sample.fault = G431_FAULT_BREAK;
+  unconfigured.axis.Trip(AxisFault::kEmergencyStop, unconfigured.sample);
+  unconfigured.CheckReadiness("not_configured");
+
+  Fixture stale;
+  stale.sample.running = false;
+  stale.sample.fault = G431_FAULT_BREAK;
+  stale.CheckReadiness("sample_stale");
+}
+
 void TestParameterCompatibility() {
   // 查询没有具体参数；原请求仍须逐相检查占空比、有限值和 1..10000 ms 时长。
   for (unsigned phase = 0; phase < 3; ++phase) {
@@ -200,5 +212,6 @@ int main(int argc, char** argv) {
                            "below_trip"}) {
     Test(name);
   }
+  TestBlockerPriority();
   TestParameterCompatibility();
 }

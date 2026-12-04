@@ -10,7 +10,6 @@
 #include <cmath>
 
 #include "cli/cli.hpp"
-#include "guide_execution_limits.hpp"
 #include "guide_firmware_identity.hpp"
 #include "guide_saved_configuration.hpp"
 
@@ -267,11 +266,6 @@ Preparation inspectTask(const Task& task, const Context& context,
     auto keys = guiKeys;
     keys.append(task.parameter_keys);
     keys.append(context.parameters.keys());
-    for (const auto& approval : executionApprovals(task, context))
-      keys.append(approval.toObject()["execution_limits"]
-                      .toObject()["parameters"]
-                      .toObject()
-                      .keys());
     const bool needsTrajectory =
         strings(task.prepare["device"]).contains("trajectory-configured");
     if (needsTrajectory)
@@ -395,7 +389,6 @@ ExecutionRequest makeExecutionRequest(const Task& task, const Context& context,
         request.options["required_event_coverage"] = software["events"];
     }
   }
-  request.approval_conditions = executionApprovals(task, context);
   const auto values = request.options.value("values").toObject();
   if (request.options.contains("values") &&
       !request.options["values"].isObject())

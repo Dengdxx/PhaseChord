@@ -12,8 +12,6 @@
 #include <cstdio>
 
 #include "cli/cli.hpp"
-#include "guide_approval_fixture.hpp"
-#include "hardware_guide/guide_execution_limits.hpp"
 
 namespace {
 void require(bool condition, const char* message) {
@@ -250,10 +248,7 @@ guide::ExecutionRequest controlled(const QString& root, const QString& name,
   request.assembly = "manual-assembly";
   request.parameters = board.parameters;
   request.confirmed = true;
-  request.approval_conditions = {
-      bench::Row{{"id", "bench"}, {"approved", true}, {"source", "test-plan"}}};
   board.attempt = request.directory;
-  guide_fixture::approveExecution(request);
   return request;
 }
 
@@ -286,10 +281,7 @@ void calibrationCancel(const QString& root) {
   request.assembly = "manual-assembly";
   request.parameters = board.parameters;
   request.confirmed = true;
-  request.approval_conditions = {
-      bench::Row{{"id", "bench"}, {"approved", true}, {"source", "test-plan"}}};
   std::atomic_bool cancel{false};
-  guide_fixture::approveExecution(request);
   const auto result = guide::run(request, board, cancel);
   require(result.success && result.stop_confirmed && !result.output_unknown,
           "cal-cancel failed");
@@ -314,9 +306,12 @@ void float32Readback(const QString& root) {
   const auto result = guide::run(request, board, cancel);
   require(result.success && result.stop_confirmed && !result.output_unknown,
           "float32 RAM readback was not accepted");
-  require(board.calls.count("set position_kp 0.123456789") == 1 &&
-              !board.calls.contains("save"),
+  const QString write = "set position_kp 0.123456789";
+  require(board.calls.count(write) == 1 && !board.calls.contains("save"),
           "RAM write was repeated or saved");
+  const auto afterWrite = board.calls.mid(board.calls.indexOf(write) + 1);
+  require(afterWrite.count("get position_kp") == 2,
+          "expected one immediate RAM readback and one final snapshot read");
   const auto operations = result.execution["operations"].toArray();
   require(std::any_of(operations.begin(), operations.end(),
                       [](const QJsonValue& operation) {
@@ -450,55 +445,94 @@ void compensationCaptureBudget(const QString& root) {
           "four captures exceeding the deadline must be rejected before "
           "changing compensation");
 }
-void injectionExecutionLimits(const QString& root) {
-  Board board;
-  auto request = controlled(root, "fault-duration-boundary", board);
-  request.trial = "fault";
-  request.options = {{"fault", "adc"}, {"injection_duration_ms", 1500}};
-  auto approval = request.approval_conditions.last().toObject();
-  auto limits = approval["execution_limits"].toObject();
-  auto commands = limits["commands"].toObject();
-  commands["injection_duration_ms"] = guide_fixture::range("ms", 1000, 2000);
-  limits["commands"] = commands;
-  approval["execution_limits"] = limits;
-  request.approval_conditions[request.approval_conditions.size() - 1] =
-      approval;
-  require(
-      guide::executionApprovalError(request, request.parameters, "inject adc")
-          .isEmpty(),
-      "inject duration comes from the actual trial setting, not a nonexistent "
-      "wire token");
-  request.options.remove("injection_duration_ms");
-  require(
-      guide::executionApprovalError(request, request.parameters, "inject adc")
-          .isEmpty(),
-      "default injection duration must use the same 1500 ms setting as the "
-      "executor");
-  request.options["injection_duration_ms"] = 500;
-  require(!guide::executionApprovalError(request, request.parameters).isEmpty(),
-          "unapproved injection duration is rejected before PWM starts");
+void confirmationAndFirmwareReady(const QString& root) {
+  {
+    Board board;
+    auto request = controlled(root, "unconfirmed-cal", board);
+    request.confirmed = false;
+    std::atomic_bool cancel{false};
+    const auto result = guide::run(request, board, cancel);
+    require(!result.success && result.message.contains("确认") &&
+                board.calls.isEmpty(),
+            "unconfirmed controlled execution must fail before opening port");
+  }
+  {
+    struct NotReadyBoard : public Board {
+      bench::Row exchange(const QString& command, int timeout) override {
+        if (command == "ready r") {
+          calls << command;
+          return {{"ok", true}, {"ready", false}, {"reason", "trip_current"}};
+        }
+        return Board::exchange(command, timeout);
+      }
+    } board;
+    auto request = controlled(root, "not-ready-cal", board);
+    std::atomic_bool cancel{false};
+    const auto result = guide::run(request, board, cancel);
+    require(!result.success && result.message.contains("trip_current") &&
+                !board.calls.contains("cal r"),
+            "firmware readiness refusal must block output command");
+  }
+  {
+    Board board;
+    const auto request = controlled(root, "single-info-cal", board);
+    std::atomic_bool cancel{false};
+    const auto result = guide::run(request, board, cancel);
+    require(result.success && board.calls.count("info") == 1 &&
+                board.calls.count("ready r") == 1 &&
+                !board.calls.contains("get bus_voltage_v") &&
+                !board.calls.contains("get position_kp"),
+            "execution must query info/ready once without per-command verify");
+  }
+  {
+    StreamingBoard board;
+    auto request = controlled(root, "single-info-iq-step", board);
+    request.trial = "iq-step";
+    request.options = {{"amps", .25},
+                       {"hold_s", .2},
+                       {"timeout_s", 1},
+                       {"trace_decimation", 16},
+                       {"max_iq_error_a", .02},
+                       {"max_id_a", .02},
+                       {"required_sample_interval_s", .001}};
+    std::atomic_bool cancel{false};
+    const auto result = guide::run(request, board, cancel);
+    const int startIndex = board.calls.indexOf("start current");
+    require(result.success && board.calls.count("info") == 1 &&
+                startIndex >= 0 && board.calls.count("ready current") == 2 &&
+                !board.calls.mid(startIndex + 1).contains("ready current"),
+            "iq-step must query info once and must not resend ready/verify "
+            "before iq");
+  }
 }
-void currentExcitationLimits(const QString& root) {
-  StreamingBoard board;
-  auto request = controlled(root, "unapproved-current", board);
-  request.trial = "iq-step";
-  request.options = {{"amps", .25},           {"hold_s", .2},
-                     {"timeout_s", 1},        {"trace_decimation", 16},
-                     {"max_iq_error_a", .02}, {"max_id_a", .02}};
-  auto approval = request.approval_conditions.last().toObject();
-  auto limits = approval["execution_limits"].toObject();
-  auto commands = limits["commands"].toObject();
-  commands["iq_a"] = guide_fixture::range("A", -.1, .1);
-  limits["commands"] = commands;
-  approval["execution_limits"] = limits;
-  request.approval_conditions[request.approval_conditions.size() - 1] =
-      approval;
+void cascadeParameterOrderingAndWrite(const QString& root) {
+  Board board;
+  board.parameters["outer_loop_mode"] = 0;
+  board.parameters["cascade_position_kp"] = 0;
+  board.parameters["velocity_kp"] = 0;
+  board.parameters["velocity_ki"] = 0;
+  auto request = controlled(root, "cascade-parameter-write", board);
+  request.trial = "parameters";
+  request.parameters = board.parameters;
+  request.options["values"] =
+      bench::Row{{"trip_current_a", 6},  {"current_limit_a", 3},
+                 {"outer_loop_mode", 1}, {"cascade_position_kp", 8},
+                 {"velocity_kp", 0.05},  {"velocity_ki", 0.5}};
   std::atomic_bool cancel{false};
   const auto result = guide::run(request, board, cancel);
-  require(
-      !result.success && result.message.contains("iq_a") &&
-          !board.calls.contains("start current"),
-      "approved software limit does not authorize an out-of-range excitation");
+  require(result.success && result.stop_confirmed && !result.output_unknown,
+          "cascade outer-loop parameters must be writable without unit table "
+          "drift");
+  int trip = -1, current = -1, velKp = -1, mode = -1;
+  for (int i = 0; i < board.calls.size(); ++i) {
+    if (board.calls[i].startsWith("set trip_current_a ")) trip = i;
+    if (board.calls[i].startsWith("set current_limit_a ")) current = i;
+    if (board.calls[i].startsWith("set velocity_kp ")) velKp = i;
+    if (board.calls[i].startsWith("set outer_loop_mode ")) mode = i;
+  }
+  require(trip >= 0 && current > trip && velKp > current && mode > velKp,
+          "parameter write ordering must raise limits before gains and switch "
+          "outer_loop_mode last");
 }
 void invalidCalibration(const QString& root) {
   Board board;
@@ -596,53 +630,33 @@ void lateCleanupConfirmation(const QString& root) {
   require(board.calls.last() == "estop",
           "late cleanup did not request independent cutoff");
 }
-void expertDeclarationCli(const QString& root) {
+void boundedCliTrial(const QString& root) {
   Board board;
-  const auto parameters = QDir(root).filePath("cli-parameters.json");
-  const auto out = QDir(root).filePath("cli-expert-declaration");
-  bench::writeJson(parameters, board.parameters);
-  const auto command = QStringList{"trial",
-                                   "cal-cancel",
-                                   "--port",
-                                   "mock",
-                                   "--out",
-                                   out,
-                                   "--uid",
-                                   board.uid,
-                                   "--assembly",
-                                   "manual-assembly",
-                                   "--firmware",
-                                   "fixture-build/Debug",
-                                   "--parameters",
-                                   parameters,
-                                   "--approval-source",
-                                   "operator-plan-2026",
-                                   "--power"};
-  require(bench::runCli(command, board) != 0 && !board.calls.contains("cal r"),
-          "expert string alone must not authorize a powered action");
-  auto approved = controlled(root, "cli-approved-fixture", board);
-  const auto approvalPath = QDir(root).filePath("cli-approval.json");
-  const auto supplyPath = QDir(root).filePath("cli-supply.json");
-  const auto mechanicalPath = QDir(root).filePath("cli-mechanical.json");
-  bench::writeJson(
-      approvalPath,
-      {{"approvals", QJsonObject{{"execution-fixture",
-                                  approved.approval_conditions.last()}}}});
-  bench::writeJson(supplyPath, approved.supply);
-  bench::writeJson(mechanicalPath, approved.mechanical);
+  const auto unpoweredOut = QDir(root).filePath("cli-unconfirmed");
+  const auto unpowered = QStringList{"trial", "cal-cancel", "--port",
+                                     "mock",  "--out",      unpoweredOut};
+  require(bench::runCli(unpowered, board) != 0 &&
+              board.calls == QStringList{"open"},
+          "CLI trial without --power must reject before sending commands");
+
+  const auto out = QDir(root).filePath("cli-bounded-trial");
   board.attempt = out;
-  auto bounded = command;
-  bounded << "--approval-file" << approvalPath << "--supply" << supplyPath
-          << "--mechanical" << mechanicalPath;
-  require(bench::runCli(bounded, board) == 0,
-          "explicit execution limits allow the bounded CLI action");
-  const auto conditions = bench::loadJson(QDir(out).filePath(
-      "execution.json"))["approval_conditions"]
-                              .toArray();
-  require(conditions.size() == 2 &&
-              conditions.last()["source_kind"] == "expert-declaration" &&
-              conditions.last()["software_verified"] == false,
-          "CLI string became software-verified hardware admission");
+  const auto powered = QStringList{"trial", "cal-cancel", "--port", "mock",
+                                   "--out", out,          "--power"};
+  require(bench::runCli(powered, board) == 0 &&
+              board.calls.count("cal r") == 1 && board.calls.count("stop") == 1,
+          "CLI trial with --power executes directly without approval JSON");
+  const auto record = bench::loadJson(QDir(out).filePath("execution.json"));
+  require(!record.contains("approval_conditions"),
+          "execution record must not include removed approval_conditions");
+
+  board.calls.clear();
+  for (const auto& removed : {"--approval-source", "--approval-file"}) {
+    auto deprecated = powered;
+    deprecated << removed << "legacy";
+    require(bench::runCli(deprecated, board) == 2 && board.calls.isEmpty(),
+            "removed approval CLI option must fail option parsing");
+  }
 }
 void timedStopAndSimulation(const QString& root) {
   Board board;
@@ -735,15 +749,6 @@ void insufficientTraceEvidence(const QString& root) {
         "insufficient evidence started a subsequent action or skipped cleanup");
   }
 }
-void incompleteParameters(const QString& root) {
-  Board board;
-  auto request = controlled(root, "partial-parameters", board);
-  request.parameters = {{"current_limit_a", 2}};
-  std::atomic_bool cancel{false};
-  const auto result = guide::run(request, board, cancel);
-  require(!result.success && !board.calls.contains("cal r"),
-          "partial current parameters allowed output");
-}
 void cancelledStopRecord(const QString& root) {
   Board board;
   std::atomic_bool cancel{false};
@@ -773,21 +778,20 @@ int main(int argc, char** argv) {
     identify(root.path());
     calibrationCancel(root.path());
     cancelledStopRecord(root.path());
-    incompleteParameters(root.path());
     float32Readback(root.path());
     smallValueMismatch(root.path());
     lostAcknowledgements(root.path());
     zeroCancellation(root.path());
     permissionsAndAttempt(root.path());
     compensationCaptureBudget(root.path());
-    injectionExecutionLimits(root.path());
-    currentExcitationLimits(root.path());
+    confirmationAndFirmwareReady(root.path());
+    cascadeParameterOrderingAndWrite(root.path());
     invalidCalibration(root.path());
     lateResponseBudget(root.path());
     streamedCleanup(root.path());
     successfulAndLostStreams(root.path());
     lateCleanupConfirmation(root.path());
-    expertDeclarationCli(root.path());
+    boundedCliTrial(root.path());
     timedStopAndSimulation(root.path());
     insufficientTraceEvidence(root.path());
     return 0;

@@ -415,6 +415,7 @@ void GuiProxyClient::connectToGui(const QString& serverName,
   target_display_.clear();
 
   const QString name = ResolveName(serverName);
+  server_name_ = name;
   const int timeout = std::max(100, connectTimeoutMs);
   socket_.connectToServer(name, QIODevice::ReadWrite);
   if (!socket_.waitForConnected(timeout)) {
@@ -484,73 +485,85 @@ QJsonObject GuiProxyClient::request(
     const QString& op, const QJsonObject& payload, int timeoutMs,
     const std::function<void()>& checkInterrupt) {
   if (socket_.state() != QLocalSocket::ConnectedState) {
-    throw std::runtime_error("GUI proxy socket is not connected");
-  }
-  QJsonObject wire = payload;
-  wire.insert(QStringLiteral("v"), 1);
-  wire.insert(QStringLiteral("op"), op);
-  const QByteArray bytes =
-      QJsonDocument(wire).toJson(QJsonDocument::Compact) + '\n';
-  if (socket_.write(bytes) != bytes.size()) {
-    throw std::runtime_error(
-        ("GUI proxy write failed: " + socket_.errorString()).toStdString());
-  }
-
-  QElapsedTimer timer;
-  timer.start();
-  auto checkDeadline = [&] {
-    if (checkInterrupt) {
-      checkInterrupt();
+    if (server_name_.isEmpty()) {
+      throw std::runtime_error("GUI proxy socket is not connected");
     }
-    if (timer.elapsed() >= timeoutMs) {
-      throw std::runtime_error("GUI proxy request timed out");
-    }
-  };
-
-  while (socket_.bytesToWrite() > 0) {
-    checkDeadline();
-    const int step = std::min<int>(
-        50, std::max<int>(1, timeoutMs - static_cast<int>(timer.elapsed())));
-    socket_.waitForBytesWritten(step);
-    if (socket_.bytesToWrite() > 0 &&
-        socket_.state() != QLocalSocket::ConnectedState) {
+    connectToGui(server_name_);
+  }
+  try {
+    QJsonObject wire = payload;
+    wire.insert(QStringLiteral("v"), 1);
+    wire.insert(QStringLiteral("op"), op);
+    const QByteArray bytes =
+        QJsonDocument(wire).toJson(QJsonDocument::Compact) + '\n';
+    if (socket_.write(bytes) != bytes.size()) {
       throw std::runtime_error(
           ("GUI proxy write failed: " + socket_.errorString()).toStdString());
     }
-  }
 
-  for (;;) {
-    const qsizetype newline = rx_buffer_.indexOf('\n');
-    if (newline >= 0) {
-      if (newline > kMaxIpcLineBytes) {
+    QElapsedTimer timer;
+    timer.start();
+    auto checkDeadline = [&] {
+      if (checkInterrupt) {
+        checkInterrupt();
+      }
+      if (timer.elapsed() >= timeoutMs) {
+        throw std::runtime_error("GUI proxy request timed out");
+      }
+    };
+
+    while (socket_.bytesToWrite() > 0) {
+      checkDeadline();
+      const int step = std::min<int>(
+          50, std::max<int>(1, timeoutMs - static_cast<int>(timer.elapsed())));
+      socket_.waitForBytesWritten(step);
+      if (socket_.bytesToWrite() > 0 &&
+          socket_.state() != QLocalSocket::ConnectedState) {
+        throw std::runtime_error(
+            ("GUI proxy write failed: " + socket_.errorString()).toStdString());
+      }
+    }
+
+    for (;;) {
+      const qsizetype newline = rx_buffer_.indexOf('\n');
+      if (newline >= 0) {
+        if (newline > kMaxIpcLineBytes) {
+          throw std::runtime_error(
+              "GUI proxy reply exceeded protocol line limit");
+        }
+        const QByteArray line = rx_buffer_.left(newline).trimmed();
+        rx_buffer_.remove(0, newline + 1);
+        const QJsonDocument doc = QJsonDocument::fromJson(line);
+        if (!doc.isObject()) {
+          throw std::runtime_error("GUI proxy returned invalid JSON");
+        }
+        return doc.object();
+      }
+      if (rx_buffer_.size() > kMaxIpcLineBytes) {
         throw std::runtime_error(
             "GUI proxy reply exceeded protocol line limit");
       }
-      const QByteArray line = rx_buffer_.left(newline).trimmed();
-      rx_buffer_.remove(0, newline + 1);
-      const QJsonDocument doc = QJsonDocument::fromJson(line);
-      if (!doc.isObject()) {
-        throw std::runtime_error("GUI proxy returned invalid JSON");
+      checkDeadline();
+      if (socket_.bytesAvailable() == 0) {
+        const int step = std::min<int>(
+            50,
+            std::max<int>(1, timeoutMs - static_cast<int>(timer.elapsed())));
+        socket_.waitForReadyRead(step);
       }
-      return doc.object();
+      const QByteArray chunk = socket_.readAll();
+      if (!chunk.isEmpty()) {
+        rx_buffer_.append(chunk);
+        continue;
+      }
+      if (socket_.state() != QLocalSocket::ConnectedState) {
+        throw std::runtime_error("GUI proxy disconnected before replying");
+      }
     }
-    if (rx_buffer_.size() > kMaxIpcLineBytes) {
-      throw std::runtime_error("GUI proxy reply exceeded protocol line limit");
-    }
-    checkDeadline();
-    if (socket_.bytesAvailable() == 0) {
-      const int step = std::min<int>(
-          50, std::max<int>(1, timeoutMs - static_cast<int>(timer.elapsed())));
-      socket_.waitForReadyRead(step);
-    }
-    const QByteArray chunk = socket_.readAll();
-    if (!chunk.isEmpty()) {
-      rx_buffer_.append(chunk);
-      continue;
-    }
-    if (socket_.state() != QLocalSocket::ConnectedState) {
-      throw std::runtime_error("GUI proxy disconnected before replying");
-    }
+  } catch (...) {
+    // 无请求 ID 的流在中断后无法辨认迟到应答；清理和急停须使用新连接。
+    socket_.abort();
+    rx_buffer_.clear();
+    throw;
   }
 }
 

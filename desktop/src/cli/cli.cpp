@@ -31,6 +31,35 @@ void checkInterrupted() {
   }
 }
 
+bool EmergencyStopRequest::request() {
+  state_.store(State::Requested);
+  QElapsedTimer timer;
+  timer.start();
+  while (state_.load() == State::Requested && timer.elapsed() < 1000) {
+    QThread::msleep(1);
+  }
+  return state_.load() == State::Sent;
+}
+
+void Console::checkEmergencyStop() {
+  if (!emergencyStopRequest_) return;
+  auto& state = emergencyStopRequest_->state_;
+  if (state.load() == EmergencyStopRequest::State::Idle) return;
+  if (state.load() == EmergencyStopRequest::State::Requested) {
+    bool sent = false;
+    try {
+      sent = emergencyStop();
+    } catch (...) {
+      state.store(EmergencyStopRequest::State::Failed);
+      throw;
+    }
+    state.store(sent ? EmergencyStopRequest::State::Sent
+                     : EmergencyStopRequest::State::Failed);
+  }
+  // 急停已打断普通应答流，禁止后续动作或用残留应答确认关桥。
+  fail("任务已请求急停。");
+}
+
 bool sameRamValue(double actual, double expected) {
   return std::isfinite(actual) && std::isfinite(expected) &&
          std::isfinite(float(actual)) && std::isfinite(float(expected)) &&
@@ -119,13 +148,18 @@ std::unique_ptr<CanLink> Console::borrowCanLink(int node) {
   return std::make_unique<CanLink>(canMux_, node);
 }
 Row Console::exchange(const QString& command, int timeoutMs) {
+  checkEmergencyStop();
   if (guiProxy_) {
-    return guiProxy_->exchange(command, timeoutMs, [] { checkInterrupted(); });
+    return guiProxy_->exchange(command, timeoutMs, [this] {
+      checkEmergencyStop();
+      checkInterrupted();
+    });
   }
   if (canMux_) {
     const bool cleanup = command == "cfg abort" || command == "trace stop";
     return device::exchangeCanIsoTp(*canMux_, canEndpoint_.node, command,
-                                    timeoutMs, [cleanup] {
+                                    timeoutMs, [this, cleanup] {
+                                      checkEmergencyStop();
                                       if (!cleanup) {
                                         checkInterrupted();
                                       }
@@ -133,7 +167,7 @@ Row Console::exchange(const QString& command, int timeoutMs) {
   }
   return exchangeLine(port_, command, timeoutMs,
                       collectingTrace_ ? &traceSamples_ : nullptr,
-                      streamCallback_);
+                      streamCallback_, [this] { checkEmergencyStop(); });
 }
 
 static bool DrainReadyStreamLines(QIODevice& port,
@@ -188,9 +222,11 @@ Rows Console::takeTraceStream() {
   return std::exchange(traceSamples_, {});
 }
 Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs,
-                 Rows* samples, const StreamCallback& streamCallback) {
+                 Rows* samples, const StreamCallback& streamCallback,
+                 const std::function<void()>& checkInterrupt) {
   // 中断后仍须尝试清理板上配置暂存和录波流。
   const bool cleanup = command == "cfg abort" || command == "trace stop";
+  if (checkInterrupt) checkInterrupt();
   if (!cleanup) {
     checkInterrupted();
   }
@@ -203,11 +239,14 @@ Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs,
   }
   // 发送队列与接收共用同一计时起点，避免在两段各等一个超时周期。
   while (port.bytesToWrite() && remaining() > 0) {
-    if (!port.waitForBytesWritten(remaining())) {
+    if (checkInterrupt) checkInterrupt();
+    if (!port.waitForBytesWritten(std::min(50, remaining())) &&
+        (!port.isOpen() || remaining() == 0)) {
       fail(command + ": " + port.errorString());
     }
   }
   while (remaining() > 0) {
+    if (checkInterrupt) checkInterrupt();
     if (!cleanup) {
       checkInterrupted();
     }
@@ -243,8 +282,8 @@ Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs,
     if (port.bytesAvailable() > 4096) {
       fail(command + ": response too long");
     }
-    if (!port.waitForReadyRead(remaining())) {
-      break;
+    if (!port.waitForReadyRead(std::min(50, remaining())) && !port.isOpen()) {
+      fail(command + ": " + port.errorString());
     }
   }
   fail(command + ": timed out waiting for response");
@@ -470,8 +509,7 @@ static const QList<Command> commands = [] {
        "apply via-gui"}};
   const QString common =
       "port can-interface can-channel can-node profile out uid assembly "
-      "firmware approval-source approval-file supply mechanical max-duration-s "
-      "parameters ";
+      "firmware max-duration-s ";
   const QList<QPair<QString, QString>> trials{
       {"identify", ""},
       {"zero-noise", "noise-s max-zero-noise-a"},
@@ -555,9 +593,6 @@ int runCli(QStringList args, Console& console) {
     // 选项说明按选项名共享；values 与 flags 只决定该命令接受哪些选项。
     static const QMap<QString, QString> descriptions{
         {"port", "Serial port, e.g. COM5"},
-        {"approval-source",
-         "Expert assertion/reference; not software-verified catalog or "
-         "hardware admission"},
         {"for", "Limit diagnosis to one action"},
         {"kt", "Measured torque constant in N.m per peak dq amp"},
         {"window-ms", "Minimum integration window in ms (default 20)"},
@@ -594,9 +629,6 @@ int runCli(QStringList args, Console& console) {
         {"motor", "Motor label"},
         {"assembly", "Assembly label"},
         {"firmware", "Firmware build identity captured during preflight"},
-        {"approval-file", "JSON file with typed execution approvals"},
-        {"supply", "JSON file with current independent supply measurements"},
-        {"mechanical", "JSON file with current mechanical conditions"},
         {"previous-motor", "Previous motor label"},
         {"previous-assembly", "Previous assembly label"},
         {"motor-from", "Take pole pairs, R, L and Kt from this backup"},
@@ -724,18 +756,19 @@ int runCli(QStringList args, Console& console) {
                  {"command", "gain " + phase + " " + decimal(amps / (known - zero))}});
     } else if (name == "command") {
       const auto line = a.positional.first();
-      const auto words = line.simplified().split(' ');
-      // 原始 command 只收单行可打印 ASCII；屏蔽可能使能输出、运动或注入故障的命令，保留只读的 cal status。
       const bool invalid_char = std::any_of(line.cbegin(), line.cend(), [](QChar ch) {
         return ch.unicode() < u' ' || ch.unicode() > u'~';
       });
-      if (line.trimmed().isEmpty() || invalid_char ||
-          (words != QStringList{"cal", "status"} &&
-           QStringList{"start", "iq", "move", "velocity", "torque_ff", "pwm", "cal", "inject"}.contains(
-               words.first().toLower()))) {
-        fail(
-            "Expected a single ASCII command; use a bounded run or trial for "
-            "powered operations");
+      if (line.trimmed().isEmpty() || invalid_char) {
+        fail("Expected a single printable ASCII command");
+      }
+      // 这些命令需由限时试验处理人工确认与停机；保留只读的 cal status。
+      const auto words = line.simplified().split(' ');
+      if (words != QStringList{"cal", "status"} &&
+          QStringList{"start", "iq", "move", "velocity", "torque_ff", "pwm",
+                      "cal", "inject"}
+              .contains(words.first().toLower())) {
+        fail("Use a bounded run or trial for powered operations");
       }
       openDevice(a, console);
       auto reply = console.exchange(line);

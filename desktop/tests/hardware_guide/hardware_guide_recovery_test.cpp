@@ -17,6 +17,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#ifdef Q_OS_LINUX
+#include <fcntl.h>
+#include <poll.h>
+#include <unistd.h>
+#endif
 
 // 主窗口尚未独立成可链接模块；复用实际实现并重命名入口，不增加生产测试接口。
 #define main phasechord_application_entry
@@ -30,6 +35,120 @@ void RequireRecovery(bool value, const char* message) {
     std::exit(1);
   }
 }
+void AwaitWorkbenchIdle(QApplication& app, Workbench& window);
+#ifdef Q_OS_LINUX
+// 使用伪终端运行真实 GUI、worker 和串口协议，验证 IPC 成功对应实际 estop 写出。
+void CheckProxyWorkerEmergencyStop(QApplication& app, const QString& root,
+                                   bool stall = false) {
+  const int master = posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK);
+  RequireRecovery(master >= 0 && grantpt(master) == 0 && unlockpt(master) == 0,
+                  "create serial board pseudo-terminal");
+  const QString port = QString::fromLocal8Bit(ptsname(master));
+  std::atomic_bool running{true}, active{false}, estop{false}, stop{false};
+  std::atomic_bool waiting{false};
+  auto* board = QThread::create([&] {
+    QByteArray buffer;
+    while (running.load()) {
+      pollfd descriptor{master, POLLIN, 0};
+      if (poll(&descriptor, 1, 10) <= 0) continue;
+      char bytes[512];
+      const auto count = read(master, bytes, sizeof(bytes));
+      if (count <= 0) continue;
+      buffer.append(bytes, int(count));
+      while (buffer.contains('\n')) {
+        const auto end = buffer.indexOf('\n');
+        const auto command = buffer.left(end).trimmed();
+        buffer.remove(0, end + 1);
+        if (command.isEmpty()) continue;
+        QJsonObject reply{{"ok", true}};
+        if (command == "info") {
+          reply = {{"ok", true},
+                   {"fw", 4},
+                   {"board_uid", "00112233445566778899aabb"}};
+        } else if (command == "status") {
+          if (stall && active.load()) {
+            waiting.store(true);
+            continue;
+          }
+          reply = {{"ok", true},
+                   {"state", active.load() ? "cal_r" : "idle"},
+                   {"pwm", active.load()},
+                   {"armed", active.load()},
+                   {"zero_active", false},
+                   {"fresh", true},
+                   {"fault", 0},
+                   {"board_fault", 0},
+                   {"config_error", false}};
+        } else if (command.startsWith("ready ")) {
+          reply["ready"] = true;
+          reply["reason"] = "ready";
+        } else if (command.startsWith("get ")) {
+          reply["value"] = 1;
+        } else if (command == "cal r") {
+          active.store(true);
+        } else if (command == "stop" || command == "estop") {
+          (command == "estop" ? estop : stop).store(true);
+          active.store(false);
+        }
+        const auto packet =
+            QJsonDocument(reply).toJson(QJsonDocument::Compact) + '\n';
+        (void)write(master, packet.constData(), size_t(packet.size()));
+      }
+    }
+  });
+  board->start();
+  {
+    QSettings settings(root + "/proxy-settings.ini", QSettings::IniFormat);
+    Workbench window(SerialSession::Source::Serial, settings);
+    auto* ports = window.findChild<QWidget*>("deviceSerialControls")
+                      ->findChild<QComboBox*>();
+    ports->addItem(port, port);
+    ports->setCurrentIndex(ports->count() - 1);
+    RequireRecovery(window.session().open(port), "open GUI serial connection");
+    AwaitWorkbenchIdle(app, window);
+    const QString name = "phasechord-worker-estop-" +
+                         QString::number(QCoreApplication::applicationPid());
+    RequireRecovery(window.startGuiProxy(name), "start real workbench proxy");
+    guide::ExecutionRequest request;
+    request.task = "calibration.r";
+    request.trial = "cal";
+    request.options = {{"kind", "r"}, {"timeout_s", 10}};
+    request.directory = root + "/proxy-task";
+    request.confirmed = true;
+    window.findChild<HardwareGuidePage*>()->executionRequested(request,
+                                                               "fixture");
+    QElapsedTimer timer;
+    timer.start();
+    while ((!active.load() || (stall && !waiting.load())) &&
+           timer.elapsed() < 3000)
+      app.processEvents();
+    RequireRecovery(active.load(), "actual task worker starts calibration");
+    bool sent = false;
+    auto* client = QThread::create([&] {
+      device::GuiProxyClient proxy;
+      proxy.connectToGui(name);
+      sent = proxy.emergencyStop();
+    });
+    client->start();
+    timer.restart();
+    while (!client->isFinished() && timer.elapsed() < 3000) app.processEvents();
+    RequireRecovery(client->wait(100), "IPC emergency-stop client completes");
+    if (stall)
+      RequireRecovery(timer.elapsed() < 400,
+                      "worker must send estop before the outstanding UART "
+                      "request times out");
+    delete client;
+    AwaitWorkbenchIdle(app, window);
+    RequireRecovery(
+        sent && estop.load() && !stop.load(),
+        "IPC emergency stop reported success without sending estop to worker");
+  }
+  running.store(false);
+  board->wait();
+  delete board;
+  close(master);
+}
+#endif
 QJsonObject ResourceRecovery(const QString& name) {
   QFile file(":/guide-data/" + name);
   RequireRecovery(file.open(QIODevice::ReadOnly), "open recovery catalog");
@@ -333,6 +452,14 @@ int main(int argc, char** argv) {
   }
 #endif
   QTemporaryDir root;
+#ifdef Q_OS_LINUX
+  if (argc >= 2 && QByteArray(argv[1]) == "proxy") {
+    CheckProxyWorkerEmergencyStop(app, root.path());
+    QDir(root.path()).mkdir("stalled");
+    CheckProxyWorkerEmergencyStop(app, root.path() + "/stalled", true);
+    return 0;
+  }
+#endif
   QSettings settings(root.path() + "/settings.ini", QSettings::IniFormat);
   Workbench window(SerialSession::Source::Calibrated, settings);
   window.resize(1280, 800);
@@ -499,10 +626,11 @@ int main(int argc, char** argv) {
                   "request actual workbench preparation");
   auto* recover = page->findChild<QPushButton*>("guideRecover");
   RequireRecovery(recover, "public recovery control exists");
+  // 恢复按钮要等准备线程和随后的自动诊断都结束才可用。
   timer.restart();
   do {
     app.processEvents();
-  } while (!recover->isEnabled() && timer.elapsed() < 2000);
+  } while (!recover->isEnabled() && timer.elapsed() < 5000);
   RequireRecovery(recover->isEnabled(),
                   "actual workbench preparation completes");
   RequireRecovery(page->acknowledgeRecovery(&error),

@@ -95,6 +95,7 @@ class GuiProxyServer final : public QObject {
 
 /** 供 CLI 使用的本机 GUI 代理客户端。
  *  与 GuiProxyServer 通过换行分隔 JSON 同步通信；断线、超时或协议错误时抛异常。
+ *  通信异常后关闭失步连接，下次请求重新连接同一代理端点。
  */
 class GuiProxyClient {
  public:
@@ -128,6 +129,7 @@ class GuiProxyClient {
 
   QLocalSocket socket_;
   QByteArray rx_buffer_;
+  QString server_name_;
   bool is_can_ = false;
   int can_node_ = 0;
   QString target_display_;

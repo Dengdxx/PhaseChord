@@ -56,6 +56,8 @@ struct Experiment {
   // 可选外部 CAN 交换包装器，用于单项执行的写前记录和绝对时限；空值沿用 can
   // 链路。
   std::function<Row(int, float, double)> canExchange;
+  // 可选：返回传输包装器在 set 成功返回前已核对的读回值。未设置时由 set 读取。
+  std::function<double(const QString&)> verifiedSetReadback;
   // 单调时钟，给事件和状态行打相对时间。
   QElapsedTimer clock;
   bool powered = false;

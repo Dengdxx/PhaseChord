@@ -36,7 +36,9 @@ jobs:
           CLANG_FORMAT: clang-format-23
         run: |
           base="$FORMAT_BASE"
-          if [[ -z "$base" || "$base" =~ ^0+$ ]]; then
+          # 强推后旧提交可能未被获取或不再是祖先，改用 main 的共同祖先。
+          if [[ -z "$base" || "$base" =~ ^0+$ ]] ||
+             ! git merge-base --is-ancestor "$base" HEAD 2>/dev/null; then
             base="$(git merge-base origin/main HEAD)"
           fi
           python3 tools/check_format.py --base "$base" --clang-format "$CLANG_FORMAT"

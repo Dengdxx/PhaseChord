@@ -17,8 +17,10 @@
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTimer>
 #include <QtEndian>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <exception>
@@ -87,6 +89,8 @@ class LoopbackCanBoard final : public device::CanTransport {
   phasechord::ConfigTransfer transfer;
   bool drop_mgmt_replies = false;
   bool estop_seen = false;
+  bool reject_estop = false;
+  std::atomic_bool* management_started = nullptr;
 
   bool isOpen() const override { return open_; }
   void close() override { open_ = false; }
@@ -98,11 +102,13 @@ class LoopbackCanBoard final : public device::CanTransport {
     if (frame.id == rt_rx_id_ && frame.payload.size() == 8) {
       const auto opcode = static_cast<std::uint8_t>(frame.payload.at(0));
       if (opcode == CAN_ESTOP) {
+        if (reject_estop) return false;
         estop_seen = true;
       }
       return true;
     }
     if (frame.id == mgmt_rx_id_) {
+      if (management_started) management_started->store(true);
       if (drop_mgmt_replies) {
         return true;
       }
@@ -546,12 +552,115 @@ void TestBusyAndDisconnectedSemantics(const QString& socketName) {
           QStringLiteral("Console::emergencyStop must bypass busy lock"));
 }
 
+void TestInterruptedRequestStream(const QString& socketName, bool timeout,
+                                  bool emergency) {
+  std::atomic_bool started{false};
+  int estopCalls = 0;
+  device::GuiProxyBackend backend;
+  backend.status = [] {
+    device::GuiProxyStatus status;
+    status.connected = true;
+    status.transport = QStringLiteral("serial");
+    return status;
+  };
+  backend.exchange = [&](const QString& command, int,
+                         device::GuiProxyReplyCallback done) {
+    if (command == QStringLiteral("slow")) {
+      started.store(true);
+      QTimer::singleShot(timeout ? 2400 : 100, QCoreApplication::instance(),
+                         [done = std::move(done), command] {
+                           done(true, {{QStringLiteral("cmd"), command}}, {});
+                         });
+    } else {
+      done(true, {{QStringLiteral("cmd"), command}}, {});
+    }
+  };
+  backend.emergencyStop = [&](QString*) {
+    ++estopCalls;
+    return true;
+  };
+  device::GuiProxyServer server(std::move(backend));
+  Require(server.start(socketName), QStringLiteral("stream server start"));
+  RunWhilePumpingEvents([&] {
+    device::GuiProxyClient client;
+    client.connectToGui(socketName);
+    bool interrupted = false;
+    try {
+      client.exchange(QStringLiteral("slow"), 100, [&] {
+        if (!timeout && started.load()) {
+          throw std::runtime_error("interrupted after dispatch");
+        }
+      });
+    } catch (const std::runtime_error&) {
+      interrupted = true;
+    }
+    Require(interrupted, QStringLiteral("slow request must be interrupted"));
+    if (emergency) {
+      Require(client.emergencyStop(),
+              QStringLiteral("interrupted stream lost emergency-stop reply"));
+    } else {
+      const auto reply = client.exchange(QStringLiteral("cfg abort"));
+      Require(
+          reply[QStringLiteral("cmd")] == QStringLiteral("cfg abort"),
+          QStringLiteral("cfg abort consumed the interrupted request reply"));
+    }
+    return 0;
+  });
+  Require(estopCalls == (emergency ? 1 : 0),
+          QStringLiteral("emergency stop must reach the backend exactly once"));
+}
+
+void TestWorkerCanEmergencyStop(bool reject) {
+  const auto request = std::make_shared<bench::EmergencyStopRequest>();
+  std::atomic_bool started{false};
+  bool estopSeen = false;
+  bool interrupted = false;
+  auto* worker = QThread::create([&] {
+    auto board = std::make_shared<LoopbackCanBoard>();
+    board->drop_mgmt_replies = true;
+    board->reject_estop = reject;
+    board->management_started = &started;
+    bench::Console console(request);
+    console.openCanTransport(board, 1);
+    try {
+      console.exchange(QStringLiteral("status"), 5000);
+    } catch (const std::runtime_error& error) {
+      interrupted =
+          QString::fromUtf8(error.what()).contains(QStringLiteral("急停"));
+    }
+    estopSeen = board->estop_seen;
+  });
+  worker->start();
+  QElapsedTimer timer;
+  timer.start();
+  while (!started.load() && timer.elapsed() < 2000) {
+    QCoreApplication::processEvents();
+  }
+  Require(started.load(), QStringLiteral("worker CAN exchange must start"));
+  const bool sent = request->request();
+  Require(worker->wait(1000),
+          QStringLiteral("worker CAN request must be interrupted"));
+  delete worker;
+  Require(sent == !reject && estopSeen == !reject && interrupted,
+          QStringLiteral(
+              "worker CAN emergency-stop result must match actual write"));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   QCoreApplication app(argc, argv);
   const QString pid = QString::number(QCoreApplication::applicationPid());
   try {
+    TestWorkerCanEmergencyStop(false);
+    TestWorkerCanEmergencyStop(true);
+    TestInterruptedRequestStream(QStringLiteral("phasechord-interrupt-") + pid,
+                                 false, false);
+    TestInterruptedRequestStream(QStringLiteral("phasechord-timeout-") + pid,
+                                 true, false);
+    TestInterruptedRequestStream(QStringLiteral("phasechord-estop-") + pid,
+                                 false, true);
+    if (app.arguments().contains(QStringLiteral("--request-stream"))) return 0;
     TestCliArgumentValidation(QStringLiteral("phasechord-missing-") + pid);
     TestSerialSessionEndToEnd(QStringLiteral("phasechord-e2e-") + pid);
     TestBusyAndDisconnectedSemantics(QStringLiteral("phasechord-busy-") + pid);

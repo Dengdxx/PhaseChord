@@ -9,10 +9,12 @@
 #include <QJsonObject>
 #include <QSerialPort>
 #include <QStringList>
+#include <atomic>
 #include <functional>
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <utility>
 
 #include "communication/stream_wire.h"
 #include "device/can_transport.hpp"
@@ -80,10 +82,27 @@ bool adcValid(const Row& row, int phase, bool current = false);
 // 检查 CLI 信号处理器置位的中断标志；收到 SIGINT/SIGTERM 后抛出消息为 Interrupted 的异常。
 void checkInterrupted();
 
+/** 在 GUI 与独占设备连接的 worker 之间传递急停请求和写出结果。 */
+class EmergencyStopRequest {
+ public:
+  /** 请求 worker 写出急停并等待结果；须从设备所属线程之外调用。
+   *  发送失败或一秒内未处理时返回 false；true 仅表示已写出，不确认关桥。
+   */
+  bool request();
+
+ private:
+  friend class Console;
+  enum class State { Idle, Requested, Sent, Failed };
+  std::atomic<State> state_{State::Idle};
+};
+
 // 控制台通信抽象。可打开 921600 8N1 串口或标准 ISO-TP CAN 通道；
 // 测试子类重写 open/exchange 注入模拟板卡。
 class Console {
  public:
+  /** 可选关联跨线程急停请求；通信与实际急停写出均在设备所属线程执行。 */
+  explicit Console(std::shared_ptr<EmergencyStopRequest> emergencyStop = {})
+      : emergencyStopRequest_(std::move(emergencyStop)) {}
   virtual ~Console() = default;
   // 打开指定串口并尝试清空缓冲；打开失败时抛异常，消息含端口名与系统错误。
   virtual void open(const QString& name);
@@ -121,6 +140,9 @@ class Console {
   virtual void pumpStream(int waitMs);
 
  private:
+  void checkEmergencyStop();
+
+  std::shared_ptr<EmergencyStopRequest> emergencyStopRequest_;
   QSerialPort port_;
   std::shared_ptr<device::CanMux> canMux_;
   device::CanEndpoint canEndpoint_;
@@ -187,10 +209,13 @@ int runCli(QStringList args, Console& console);
 // 在已打开的 QIODevice 上发送一条 ASCII 命令并读取一行 JSON 对象。
 // command 不含换行，发送和接收共用 timeoutMs（毫秒）。回复按换行分帧并限长。
 // 不要在同一设备上交错请求；@ 和 $ 帧不算应答。有 samples 或 streamCallback
-// 时分别保存对应解码样本。 传输失败、超时、超长或回复类型不符时抛异常。
+// 时分别保存对应解码样本。
+// checkInterrupt 在发送及等待读取期间同步调用，可抛异常打断交换。
+// 传输失败、超时、超长或回复类型不符时抛异常。
 Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs,
                  Rows* samples = nullptr,
-                 const StreamCallback& streamCallback = {});
+                 const StreamCallback& streamCallback = {},
+                 const std::function<void()>& checkInterrupt = {});
 // 离线拟合折算至电机轴的惯量（kg·m²）和两向有效摩擦（N·m）；输出不写入板卡。
 // args 提供录波 CSV 和实测 Kt（N·m/峰值 dq A），所有 CSV 须使用同一 tick 频率；labels 为空时选正反定位录波。
 // 各方向至少需要两个有效窗口，组内加速度变化须达到阈值。参数、记录或拟合无效时抛异常。
