@@ -134,9 +134,12 @@ void CheckProxyWorkerEmergencyStop(QApplication& app, const QString& root,
     ports->addItem(port, port);
     ports->setCurrentIndex(ports->count() - 1);
     RequireRecovery(window.session().open(port), "open GUI serial connection");
+    window.session().refresh();
     AwaitWorkbenchIdle(app, window);
     auto* readRam = window.findChild<QPushButton*>("deviceReadRam");
     auto* ramText = window.findChild<QPlainTextEdit*>("deviceRamReadback");
+    RequireRecovery(readRam && ramText && readRam->isEnabled(),
+                    "read RAM enabled after initial serial refresh");
     readRam->click();
     QElapsedTimer readTimer;
     readTimer.start();
@@ -146,6 +149,8 @@ void CheckProxyWorkerEmergencyStop(QApplication& app, const QString& root,
     }
     const auto expected =
         QJsonDocument::fromJson(ramText->toPlainText().toUtf8()).object();
+    RequireRecovery(expected["board_uid"] == "00112233445566778899aabb",
+                    "RAM readback populates expected snapshot");
     const QString name = "phasechord-worker-estop-" +
                          QString::number(QCoreApplication::applicationPid());
     RequireRecovery(window.startGuiProxy(name), "start real workbench proxy");
