@@ -319,6 +319,8 @@ void TestCrudAndLayout(const QString& path, const QString& screenshot) {
           Child<QLineEdit>(reopened, u"motorProfileSourcePath"_s)->text() ==
               u"C:/手册原件/规格书.pdf"_s,
       "reopening must populate the original strings back into real controls");
+  const int wide_notes_width = table->columnWidth(3);
+  const int wide_first_row_height = table->rowHeight(0);
   reopened.resize(600, 500);
   reopened.setAppearance(theme);
   Settle();
@@ -335,9 +337,16 @@ void TestCrudAndLayout(const QString& path, const QString& screenshot) {
           QFontInfo(Child<QLineEdit>(reopened, u"motorProfileName"_s)->font())
                   .pixelSize() == 16,
       "the profile page must retain readable 16-pixel control fonts");
-  Require(table->wordWrap() &&
-              table->rowHeight(0) > table->fontMetrics().height() * 2,
-          "long handbook notes must wrap into a taller table row");
+  Require(table->wordWrap() && table->columnWidth(3) < wide_notes_width &&
+              WaitUntil(
+                  [&] { return table->rowHeight(0) > wide_first_row_height; }),
+          "long handbook notes must rewrap after the profile narrows");
+  reopened.resize(1120, 720);
+  Require(WaitUntil([&] {
+            return table->columnWidth(3) == wide_notes_width &&
+                   table->rowHeight(0) == wide_first_row_height;
+          }),
+          "the original column width must restore the original row height");
   Answer(reopened, u"motorProfileDeleteConfirmation"_s, QMessageBox::No,
          [&] { Click(reopened, u"motorProfileDelete"_s); });
   Require(Profiles(path).size() == 2,

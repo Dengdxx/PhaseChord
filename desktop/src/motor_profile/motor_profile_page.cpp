@@ -25,6 +25,7 @@
 #include <QStyle>
 #include <QStyledItemDelegate>
 #include <QTableWidget>
+#include <QTimer>
 #include <algorithm>
 #include <array>
 #include <utility>
@@ -69,15 +70,34 @@ class OriginalTextDelegate final : public QStyledItemDelegate {
 
 class OriginalFieldsTable final : public QTableWidget {
  public:
-  using QTableWidget::QTableWidget;
-  void fitColumns() {
+  explicit OriginalFieldsTable(QWidget* parent = nullptr)
+      : QTableWidget(parent) {
+    row_layout_.setSingleShot(true);
+    row_layout_.setInterval(50);
+    connect(&row_layout_, &QTimer::timeout, this,
+            &QTableWidget::resizeRowsToContents);
+  }
+
+  void fitColumns(bool contents_changed = false) {
     constexpr int kDeleteColWidth = 36;
     const int width = std::max(460, viewport()->width()) - kDeleteColWidth - 4;
     const std::array<int, 5> shares{18, 21, 11, 41, 9};
-    for (int column = 0; column < 5; ++column)
-      setColumnWidth(column, width * shares[column] / 100);
-    setColumnWidth(5, kDeleteColWidth);
-    resizeRowsToContents();
+    bool widths_changed = false;
+    for (int column = 0; column <= 5; ++column) {
+      const int target =
+          column == 5 ? kDeleteColWidth : width * shares[column] / 100;
+      const int previous = columnWidth(column);
+      if (previous == target) continue;
+      setColumnWidth(column, target);
+      widths_changed |= columnWidth(column) != previous;
+    }
+    if (contents_changed || (widths_changed && !isVisible())) {
+      row_layout_.stop();
+      resizeRowsToContents();
+    } else if (widths_changed) {
+      // 连续改变列宽时先更新列宽，等拖动停下来再按最终列宽换行。
+      row_layout_.start();
+    }
   }
 
  protected:
@@ -85,6 +105,9 @@ class OriginalFieldsTable final : public QTableWidget {
     QTableWidget::resizeEvent(event);
     fitColumns();
   }
+
+ private:
+  QTimer row_layout_;
 };
 
 QLabel* Text(const QString& text, QWidget* parent = nullptr) {
@@ -265,18 +288,26 @@ struct MotorProfilePage::Ui {
       if (resolveDraft()) showProfile({});
     });
     QObject::connect(add, &QPushButton::clicked, owner, [this] {
-      appendRow({});
+      const int row = table->rowCount();
+      {
+        const QSignalBlocker blocker(table);
+        table->insertRow(row);
+        populateRow(row, {});
+      }
+      table->resizeRowToContents(row);
+      empty->setVisible(false);
       changed();
       table->scrollToBottom();
-      table->setCurrentCell(table->rowCount() - 1, 0);
+      table->setCurrentCell(row, 0);
       table->editItem(table->currentItem());
     });
     QObject::connect(notes, &QPlainTextEdit::textChanged, owner,
                      [this] { changed(); });
-    QObject::connect(table, &QTableWidget::itemChanged, owner, [this] {
-      table->resizeRowsToContents();
-      changed();
-    });
+    QObject::connect(table, &QTableWidget::itemChanged, owner,
+                     [this](QTableWidgetItem* item) {
+                       table->resizeRowToContents(item->row());
+                       changed();
+                     });
     QObject::connect(list, &QListWidget::currentItemChanged, owner,
                      [this](QListWidgetItem* item) {
                        if (filling || !item) return;
@@ -307,7 +338,8 @@ struct MotorProfilePage::Ui {
     if (filling) return;
     dirty = true;
     export_button->setEnabled(true);
-    message(u"尚未保存的本机草稿"_s);
+    const auto draft_status = u"尚未保存的本机草稿"_s;
+    if (status_error || status->text() != draft_status) message(draft_status);
   }
 
   MotorProfile readDraft() const {
@@ -353,9 +385,7 @@ struct MotorProfilePage::Ui {
     selectListItem(id);
   }
 
-  void appendRow(const MotorProfileField& field) {
-    const int row = table->rowCount();
-    table->insertRow(row);
+  void populateRow(int row, const MotorProfileField& field) {
     const std::array<QString, 5> values{field.name, field.value, field.unit,
                                         field.notes, field.page};
     for (int column = 0; column < 5; ++column)
@@ -374,8 +404,6 @@ struct MotorProfilePage::Ui {
         break;
       }
     });
-    empty->setVisible(false);
-    table->resizeRowsToContents();
   }
 
   void showProfile(const MotorProfile& profile) {
@@ -389,9 +417,12 @@ struct MotorProfilePage::Ui {
       edits[index]->setText(values[index]);
     notes->setPlainText(profile.notes);
     table->setRowCount(0);
-    for (const auto& field : profile.fields) appendRow(field);
+    table->setRowCount(profile.fields.size());
+    for (int row = 0; row < table->rowCount(); ++row)
+      populateRow(row, profile.fields[row]);
     empty->setVisible(profile.fields.isEmpty());
-    table->fitColumns();
+    // 整表行高在所有数据就位后一次计算。
+    table->fitColumns(true);
     dirty = false;
     filling = false;
     selectListItem(profile.id);
@@ -556,7 +587,6 @@ struct MotorProfilePage::Ui {
         metadata->addWidget(cells[index], index / columns, index % columns);
       metadata_columns = columns;
     }
-    table->fitColumns();
   }
 
   MotorProfilePage* owner;
