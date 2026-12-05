@@ -181,14 +181,29 @@ function(add_wave_demo target)
         FILES assets/wave/wave-demo.csv assets/wave/wave-demo-candidate.csv)
 endfunction()
 add_wave_demo(phasechord)
+add_executable(pack_pcb_image tools/pack_pcb_image.cpp)
+target_link_libraries(pack_pcb_image PRIVATE Qt6::Gui)
+set(pcb_pack_command "$<TARGET_FILE:pack_pcb_image>")
+if(WIN32 AND NOT phasechord_static_qt)
+    set(pcb_pack_command "${CMAKE_COMMAND}" -E env
+        --modify "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>" -- ${pcb_pack_command})
+endif()
+foreach(side IN ITEMS front back)
+    set(png "${CMAKE_CURRENT_SOURCE_DIR}/assets/hardware_guide/pcb-${side}.png")
+    set(pixels "${CMAKE_CURRENT_BINARY_DIR}/pcb-${side}.argb32rle")
+    add_custom_command(OUTPUT "${pixels}"
+        COMMAND ${pcb_pack_command} "${png}" "${pixels}"
+        DEPENDS pack_pcb_image "${png}"
+        VERBATIM)
+    set_source_files_properties("${pixels}" PROPERTIES QT_RESOURCE_ALIAS "assets/pcb-${side}.png.argb32rle")
+    list(APPEND pcb_pixels "${pixels}")
+endforeach()
 function(add_hardware_guide_demo target)
-    set_source_files_properties(assets/hardware_guide/pcb-front.png PROPERTIES QT_RESOURCE_ALIAS "assets/pcb-front.png")
-    set_source_files_properties(assets/hardware_guide/pcb-back.png PROPERTIES QT_RESOURCE_ALIAS "assets/pcb-back.png")
     qt_add_resources(${target} ${target}_guide
         PREFIX "/hardware-guide"
         BASE "${CMAKE_CURRENT_SOURCE_DIR}/assets/hardware_guide"
         FILES assets/hardware_guide/guide.json assets/hardware_guide/components.json
-              assets/hardware_guide/pcb-front.png assets/hardware_guide/pcb-back.png)
+              ${pcb_pixels})
 endfunction()
 add_hardware_guide_demo(phasechord)
 include(CTest)
@@ -340,6 +355,11 @@ if(BUILD_TESTING)
     target_include_directories(hardware_guide_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(hardware_guide_test PRIVATE workbench_guide)
     add_hardware_guide_demo(hardware_guide_test)
+    set_source_files_properties(assets/hardware_guide/pcb-front.png PROPERTIES QT_RESOURCE_ALIAS "assets/pcb-front.png")
+    set_source_files_properties(assets/hardware_guide/pcb-back.png PROPERTIES QT_RESOURCE_ALIAS "assets/pcb-back.png")
+    qt_add_resources(hardware_guide_test pcb_reference
+        PREFIX "/hardware-guide"
+        FILES assets/hardware_guide/pcb-front.png assets/hardware_guide/pcb-back.png)
     add_test(NAME hardware_guide COMMAND hardware_guide_test)
     add_executable(guide_spin_test tests/hardware_guide/guide_spin_test.cpp)
     target_include_directories(guide_spin_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")

@@ -21,6 +21,7 @@
 #include <QPainterPath>
 #include <QPushButton>
 #include <QResizeEvent>
+#include <QResource>
 #include <QSignalBlocker>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -37,6 +38,7 @@
 #include "guide_measurement_labels.hpp"
 #include "guide_page_stack.hpp"
 #include "guide_spin_panel.hpp"
+#include "packed_pcb_image.hpp"
 
 using namespace Qt::StringLiterals;
 
@@ -46,8 +48,15 @@ const std::array<QString, 2> kFaceKeys{u"front"_s, u"back"_s};
 
 struct Face {
   QString label;
+  QString asset;
+  QSize size;
   QImage image;
 };
+
+QImage LoadFaceImage(const Face& face) {
+  return DecodePackedPcbImage(QResource(face.asset).uncompressedData(),
+                              face.size);
+}
 
 struct Probe {
   QPointF point;
@@ -137,13 +146,15 @@ QString LoadGuide(Guide& guide) {
     const auto config = faces.value(kFaceKeys[i]).toObject();
     auto& face = guide.faces[i];
     face.label = config.value(u"label"_s).toString();
-    const QSize size(config.value(u"width"_s).toInt(),
-                     config.value(u"height"_s).toInt());
-    if (face.label.isEmpty() ||
-        !face.image.load(kResourceRoot + config.value(u"asset"_s).toString()) ||
-        face.image.size() != size || image_size.size() != 2 ||
+    face.asset =
+        kResourceRoot + config.value(u"asset"_s).toString() + u".argb32rle"_s;
+    face.size = QSize(config.value(u"width"_s).toInt(),
+                      config.value(u"height"_s).toInt());
+    const auto size = face.size;
+    if (face.label.isEmpty() || size.isEmpty() || image_size.size() != 2 ||
         image_size[0].toInt() != size.width() ||
-        image_size[1].toInt() != size.height()) {
+        image_size[1].toInt() != size.height() ||
+        QResource(face.asset).uncompressedSize() <= kPackedPcbHeaderSize) {
       return u"%1 板图缺失或尺寸与测点配置不符。"_s.arg(kFaceKeys[i]);
     }
   }
@@ -174,7 +185,7 @@ QString LoadGuide(Guide& guide) {
         ReadProbe(probes.value(u"black"_s).toObject(), map, face),
         ReadProbe(probes.value(u"red"_s).toObject(), map, face),
         config.value(u"instructions"_s).toString()};
-    const QRectF board(QPointF{}, guide.faces[scene.face].image.size());
+    const QRectF board(0, 0, image_size[0].toInt(), image_size[1].toInt());
     if (scene.id.isEmpty() || scene.title.isEmpty() || scene.region.isEmpty() ||
         scene.roi.isEmpty() || !board.contains(scene.roi) ||
         !scene.roi.contains(scene.black.point) ||
@@ -334,19 +345,21 @@ class BoardView : public QWidget {
     row->addWidget(zoom_in_);
   }
 
-  // 板图和场景均来自页面持有的只读 Guide，在使用期间不会替换。
-  void setScene(const Face& face, const Scene* scene, bool wrong_face = false,
+  // 板面和测点由页面持有。板面像素在首次显示该面时解码，供后续翻面复用。
+  void setScene(Face& face, const Scene* scene, bool wrong_face = false,
                 const QString& tag_text = {}) {
-    image_ = face.image;
+    face_ = &face;
     scene_ = scene;
     wrong_face_ = wrong_face;
     tag_->setText(tag_text);
     tag_->setVisible(!tag_text.isEmpty());
+    if (isVisible()) loadFace();
     syncMinimap();
     update();
   }
 
   bool overview() const { return overview_; }
+  bool hasImage() const { return face_ && !face_->image.isNull(); }
 
   void setOverview(bool overview) {
     overview_ = overview;
@@ -363,20 +376,27 @@ class BoardView : public QWidget {
   }
 
  protected:
+  void showEvent(QShowEvent* event) override {
+    QWidget::showEvent(event);
+    loadFace();
+    syncMinimap();
+  }
+
   void paintEvent(QPaintEvent*) override {
-    if (image_.isNull() || size().isEmpty()) {
+    QPainter painter(this);
+    if (!hasImage()) {
+      painter.drawText(rect(), Qt::AlignCenter, u"无法读取工程板图"_s);
       return;
     }
-    const QRectF board(QPointF{}, image_.size());
+    const QRectF board(QPointF{}, face_->image.size());
     const bool local = !overview_ && scene_ && !wrong_face_;
     const QRectF view = local ? guide_.local_views.value(scene_->id) : board;
     const auto map = view.isEmpty()
                          ? BoardTransform(size(), scene_->roi, guide_.padding)
                          : BoardTransform(size(), view);
-    QPainter painter(this);
     painter.setRenderHints(QPainter::Antialiasing |
                            QPainter::SmoothPixmapTransform);
-    painter.drawImage(map.mapRect(board), image_);
+    painter.drawImage(map.mapRect(board), face_->image);
     if (!scene_ || wrong_face_) {
       return;
     }
@@ -397,11 +417,16 @@ class BoardView : public QWidget {
   }
 
  private:
+  void loadFace() {
+    if (face_ && face_->image.isNull()) face_->image = LoadFaceImage(*face_);
+  }
+
   void syncMinimap() {
     const bool located = scene_ && !wrong_face_;
-    minimap_->setVisible(located && !overview_);
+    minimap_->setVisible(located && !overview_ && hasImage());
     minimap_->setViewState(
-        image_, located ? std::optional<QRectF>(scene_->roi) : std::nullopt,
+        face_ ? face_->image : QImage{},
+        located ? std::optional<QRectF>(scene_->roi) : std::nullopt,
         located && scene_->precise);
     zoom_in_->setVisible(located && overview_);
     zoom_out_->setVisible(located && !overview_);
@@ -409,7 +434,7 @@ class BoardView : public QWidget {
   }
 
   const Guide& guide_;
-  QImage image_;
+  Face* face_ = nullptr;
   const Scene* scene_ = nullptr;
   bool overview_ = false;
   bool wrong_face_ = false;
@@ -1096,7 +1121,9 @@ HardwareGuidePage::HardwareGuidePage(QWidget* parent) : QScrollArea(parent) {
 
 HardwareGuidePage::~HardwareGuidePage() = default;
 
-bool HardwareGuidePage::showFinalFrame() { return ui_ != nullptr; }
+bool HardwareGuidePage::showFinalFrame() {
+  return ui_ && (!ui_->detail->isVisible() || ui_->detail->hasImage());
+}
 
 void HardwareGuidePage::setAnimationsEnabled(bool) {}
 

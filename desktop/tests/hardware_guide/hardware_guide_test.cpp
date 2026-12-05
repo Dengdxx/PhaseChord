@@ -14,6 +14,7 @@
 #include <QLineF>
 #include <QPainter>
 #include <QPushButton>
+#include <QResource>
 #include <QToolButton>
 #include <QVariantAnimation>
 #include <algorithm>
@@ -21,8 +22,10 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 #include "hardware_guide/hardware_guide_page.hpp"
+#include "hardware_guide/packed_pcb_image.hpp"
 
 using namespace Qt::StringLiterals;
 
@@ -562,6 +565,16 @@ bool ShowsOutline(QWidget* board, const QRectF& roi, bool back = false) {
 int main(int argc, char** argv) {
   QApplication app(argc, argv);
   app.setStyle(u"Fusion"_s);
+  for (const auto& side : {u"front"_s, u"back"_s}) {
+    const auto path = u":/hardware-guide/assets/pcb-%1.png"_s.arg(side);
+    const auto image = QImage(path).convertToFormat(QImage::Format_ARGB32);
+    const auto packed = QResource(path + u".argb32rle"_s).uncompressedData();
+    const auto decoded = DecodePackedPcbImage(packed, image.size());
+    Require(!image.isNull() && decoded.size() == image.size() &&
+                std::memcmp(decoded.constBits(), image.constBits(),
+                            image.sizeInBytes()) == 0,
+            "packed board image preserves every source channel");
+  }
   const Fixture fixture;
   VerifyMapping(fixture);
   const auto logic_scene = fixture.scene(u"logic-power"_s);
