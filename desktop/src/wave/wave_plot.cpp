@@ -275,41 +275,72 @@ class TimeCurve : public QwtPlotCurve {
   }
 };
 
-// 实时曲线常跨过丢帧或单圈位置翻转。保留同一个图元，只在绘制时按空点断开线段。
-class LiveCurve : public TimeCurve {
+// 原始样点仍由 Qwt 持有；按有限值区间绘制，避免每个断点创建一个图元。
+class TimeSeriesData : public QwtPointSeriesData {
  public:
-  using TimeCurve::TimeCurve;
+  struct Segment {
+    int start;
+    int end;
+  };
 
-  void setLiveSamples(const QVector<QPointF>& samples) {
+  explicit TimeSeriesData(const QVector<QPointF>& samples)
+      : QwtPointSeriesData(samples) {
     QPointF low(std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity());
     QPointF high(-low.x(), -low.y());
-    for (const QPointF& point : samples) {
-      if (!std::isfinite(point.y())) { continue; }
+    int start = 0;
+    for (int i = 0; i < samples.size(); ++i) {
+      const auto& point = samples[i];
+      if (!std::isfinite(point.y())) {
+        if (i > start) {
+          segments_.append({start, i});
+        }
+        start = i + 1;
+        continue;
+      }
       low = {std::min(low.x(), point.x()), std::min(low.y(), point.y())};
       high = {std::max(high.x(), point.x()), std::max(high.y(), point.y())};
     }
+    if (start < samples.size()) {
+      segments_.append({start, static_cast<int>(samples.size())});
+    }
     bounds_ = std::isfinite(low.y()) ? QRectF(low, high) : QRectF(1, 1, -2, -2);
-    setSamples(samples);
   }
 
   QRectF boundingRect() const override { return bounds_; }
+  const QVector<Segment>& segments() const { return segments_; }
+
+ private:
+  QVector<Segment> segments_;
+  QRectF bounds_;
+};
+
+class SegmentedTimeCurve : public TimeCurve {
+ public:
+  using TimeCurve::TimeCurve;
+
+  void setTimeSamples(const QVector<QPointF>& samples) {
+    setData(new TimeSeriesData(samples));
+  }
 
  protected:
   void drawCurve(QPainter* painter, int style, const QwtScaleMap& x, const QwtScaleMap& y,
                  const QRectF& canvas, int from, int to) const override {
-    while (from <= to) {
-      while (from <= to && !std::isfinite(sample(from).y())) { ++from; }
-      int end = from;
-      while (end <= to && std::isfinite(sample(end).y())) { ++end; }
-      if (end > from) {
-        QwtPlotCurve::drawCurve(painter, end - from == 1 ? Dots : style, x, y, canvas, from, end - 1);
-      }
-      from = end;
+    const auto* series = dynamic_cast<const TimeSeriesData*>(data());
+    if (!series) {
+      QwtPlotCurve::drawCurve(painter, style, x, y, canvas, from, to);
+      return;
+    }
+    const auto& segments = series->segments();
+    auto segment = std::lower_bound(
+        segments.cbegin(), segments.cend(), from,
+        [](const auto& range, int index) { return range.end <= index; });
+    for (; segment != segments.cend() && segment->start <= to; ++segment) {
+      QwtPlotCurve::drawCurve(painter,
+                              segment->end - segment->start == 1 ? Dots : style,
+                              x, y, canvas, std::max(from, segment->start),
+                              std::min(to, segment->end - 1));
     }
   }
-
- private:
-  QRectF bounds_;
 };
 
 // 紧凑示波器合并图例时，在分图画布左上和右上渲染轨道标题与实时读数，替代独立
@@ -815,7 +846,8 @@ void WavePlot::setLiveWindow(QVector<WavePlotChannel> channels, double start_s, 
   } else {
     for (const auto& plot : state.plots) {
       for (const auto& curve : plot.curves) {
-        static_cast<LiveCurve*>(curve.item)->setLiveSamples(state.channels[curve.source_index].baseline);
+        static_cast<SegmentedTimeCurve*>(curve.item)
+            ->setTimeSamples(state.channels[curve.source_index].baseline);
       }
     }
     if (follow) { state.updateReadouts(); }
@@ -1165,11 +1197,12 @@ void WavePlot::State::rebuild(WavePlot* owner) {
     const auto color_index = channel.colorIndex >= 0 ? channel.colorIndex : index;
     const QColor color = appearance.semanticInk(wavePlotChannelColor(color_index), canvas_color, 3.0);
     if (showing_live) {
-      auto* curve = new LiveCurve(PlotLabel(channel.name, annotationFont, annotation_color));
+      auto* curve = new SegmentedTimeCurve(
+          PlotLabel(channel.name, annotationFont, annotation_color));
       ConfigureCurve(curve, color,
                      channel.reference ? Qt::DashLine : Qt::SolidLine,
                      channel.discrete, line_width);
-      curve->setLiveSamples(channel.baseline);
+      curve->setTimeSamples(channel.baseline);
       curve->attach(group->widget);
       group->curves.push_back({curve, color_index, index});
       continue;
@@ -1184,36 +1217,24 @@ void WavePlot::State::rebuild(WavePlot* owner) {
       }
       minimum = std::min(minimum, samples.front().x());
       maximum = std::max(maximum, samples.back().x());
-      // 以 NaN 为界把曲线切成连续段：缺测或单圈位置翻转处断开，不用直线跨越未知区间。
-      qsizetype begin = 0;
-      while (begin < samples.size()) {
-        while (begin < samples.size() && !std::isfinite(samples[begin].y())) {
-          ++begin;
-        }
-        qsizetype end = begin;
-        while (end < samples.size() && std::isfinite(samples[end].y())) {
-          ++end;
-        }
-        if (end > begin) {
-          // 每个通道的图例项只挂在第一条曲线上，避免缺测分段后重复：
-          // 两轮都有有效样点时图例用纯通道名（第一条曲线即基线），只有一轮有样点时补“· 基线”或“· 候选”。
-          const auto name = run == Baseline && hasCandidate ? channel.name
-                                                            : channel.name + u" · "_s + RunName(run);
-          auto* curve = new TimeCurve(PlotLabel(name, annotationFont, annotation_color));
-          curve->setItemAttribute(QwtPlotItem::Legend, needsLegendEntry);
-          // 基线实线、候选虚线，与页面上来源标识的线型一致。
-          ConfigureCurve(curve, color, run == Baseline ? Qt::SolidLine : Qt::DashLine, channel.discrete, line_width);
-          if (end - begin == 1) {
-            // 单点线段没有可视线长，改画成点才能看见孤立样点。
-            curve->setStyle(QwtPlotCurve::Dots);
-          }
-          curve->setSamples(samples.mid(begin, end - begin));
-          curve->attach(group->widget);
-          group->curves.push_back({curve, color_index});
-          needsLegendEntry = false;
-        }
-        begin = end;
+      auto series = std::make_unique<TimeSeriesData>(samples);
+      if (series->segments().isEmpty()) {
+        continue;
       }
+      // 每个通道只有一个图例项。两轮都有有效样点时用纯通道名，其余情况标注来源。
+      const auto name = run == Baseline && hasCandidate
+                            ? channel.name
+                            : channel.name + u" · "_s + RunName(run);
+      auto* curve = new SegmentedTimeCurve(
+          PlotLabel(name, annotationFont, annotation_color));
+      curve->setItemAttribute(QwtPlotItem::Legend, needsLegendEntry);
+      ConfigureCurve(curve, color,
+                     run == Baseline ? Qt::SolidLine : Qt::DashLine,
+                     channel.discrete, line_width);
+      curve->setData(series.release());
+      curve->attach(group->widget);
+      group->curves.push_back({curve, color_index});
+      needsLegendEntry = false;
     }
   }
 

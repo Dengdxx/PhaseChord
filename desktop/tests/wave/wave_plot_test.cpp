@@ -564,16 +564,33 @@ int main(int argc, char** argv) {
     Check(table->item(1, 2)->toolTip().contains(u"3 s"_s),
           "Candidate cursor must report its actual sample time");
 
-    int candidate_segments = 0;
-    // 缺测把候选曲线切成两段单点，不能用直线跨越未知区间。
+    // 单个图元保留缺测标记，两侧的孤立样点仍应分别可见。
+    QList<QwtPlotCurve*> candidate_curves;
     for (QwtPlotItem* item : plots[0]->itemList(QwtPlotItem::Rtti_PlotCurve)) {
       auto* curve = static_cast<QwtPlotCurve*>(item);
       if (curve->title().text().contains(u"候选"_s)) {
-        ++candidate_segments;
-        Check(curve->dataSize() == 1, "Curve crossed a missing sample gap");
+        candidate_curves.push_back(curve);
       }
     }
-    Check(candidate_segments == 2, "Missing-data curve must split into real segments");
+    Check(candidate_curves.size() == 1,
+          "Missing data must not create additional plot items");
+    const auto* candidate_curve = candidate_curves.front();
+    Check(candidate_curve->dataSize() == current.candidate.size() &&
+              std::isnan(candidate_curve->sample(1).y()) &&
+              std::isnan(candidate_curve->sample(2).y()),
+          "The candidate curve lost sample or gap markers");
+    QwtPlotCurve first_sample;
+    QwtPlotCurve last_sample;
+    for (auto* curve : {&first_sample, &last_sample}) {
+      curve->setStyle(QwtPlotCurve::Dots);
+      curve->setPen(candidate_curve->pen());
+    }
+    first_sample.setSamples(current.candidate.first(1));
+    last_sample.setSamples(current.candidate.last(1));
+    Check(DrawCurves(candidate_curves, 0, 4) ==
+              DrawCurves({&first_sample, &last_sample}, 0, 4),
+          "Missing-data curve must draw isolated samples without connecting "
+          "them");
     // 有候选时基线图例只写通道名，不混用“基准”旧称。
     for (QwtPlotItem* item : plots[0]->itemList(QwtPlotItem::Rtti_PlotCurve)) {
       Check(!item->title().text().contains(u"基准"_s), "Plot legend must use consistent baseline terminology");
