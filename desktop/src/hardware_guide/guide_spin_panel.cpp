@@ -2655,6 +2655,10 @@ void GuideSpinPanel::setConnectionState(bool available, bool simulation,
   const bool sourceChanged =
       simulation != ui_->isSimulation ||
       (!linkLabel.isEmpty() && linkLabel != ui_->linkText);
+  if (!connChanged && !sourceChanged && externalBusy == ui_->extBusy &&
+      unknownOutput == ui_->unknownOut) {
+    return;
+  }
   if (sourceChanged) {
     ui_->draftParams = ui_->appliedParams;
     ui_->syncParamEditors();

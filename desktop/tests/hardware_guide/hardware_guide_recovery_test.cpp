@@ -14,6 +14,7 @@
 #include <QPushButton>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QToolButton>
 #include <cstdio>
 #include <cstdlib>
 #ifdef Q_OS_LINUX
@@ -47,6 +48,85 @@ void AwaitWorkbenchIdle(QApplication& app, Workbench& window) {
            timer.elapsed() < 2000);
   RequireRecovery(source->isEnabled() && !window.session().busy(),
                   "workbench worker and automatic diagnosis finish");
+}
+
+void CheckDeviceRefresh(QApplication& app, Workbench& window) {
+  auto* dialog = window.findChild<QDialog*>("deviceStatusDialog");
+  auto* disclosure = dialog->findChild<QToolButton*>("disclosure");
+  auto* sections = window.findChild<QButtonGroup*>("guideSections");
+  auto* run = window.findChild<QPushButton*>("calibrationStart");
+  auto* clear = window.findChild<QPushButton*>("calibrationClearFault");
+  auto* estop = window.findChild<QPushButton*>("spinEstopButton");
+  QPlainTextEdit* raw = nullptr;
+  for (auto* edit : dialog->findChildren<QPlainTextEdit*>()) {
+    if (edit->objectName() != "deviceRamReadback") raw = edit;
+  }
+  RequireRecovery(disclosure && sections && run && clear && estop && raw,
+                  "device refresh probes exist");
+  int rawUpdates = 0;
+  int faultReplies = 0;
+  QObject counter;
+  QObject::connect(raw, &QPlainTextEdit::textChanged, &counter,
+                   [&] { ++rawUpdates; });
+  QObject::connect(
+      &window.session(), &SerialSession::reply, &counter,
+      [&](const QString& action, const QJsonObject& reply) {
+        if (action != "status" || reply["state"] != "fault") return;
+        RequireRecovery(window.session().busy() && clear->isVisible() &&
+                            !clear->isEnabled(),
+                        "fault is visible and locked before readiness replies");
+        ++faultReplies;
+      });
+  QElapsedTimer timer;
+  timer.start();
+  for (int i = 0; i < 4; ++i) {
+    window.session().setSimulatedEmergencyStop(i % 2 == 0);
+    window.session().refresh();
+    RequireRecovery(window.session().busy() && !run->isEnabled() &&
+                        estop->isEnabled() &&
+                        !sections->checkedButton()->isEnabled(),
+                    "device refresh locks calibration and section navigation");
+    AwaitWorkbenchIdle(app, window);
+    RequireRecovery(sections->checkedButton()->isEnabled(),
+                    "device refresh restores section navigation");
+    RequireRecovery(clear->isVisible() == (i % 2 == 0),
+                    "calibration sees the current fault on refresh completion");
+  }
+  std::fprintf(stderr, "device refresh collapsed: 4 cycles, raw=%d, %lld ms\n",
+               rawUpdates, static_cast<long long>(timer.elapsed()));
+  RequireRecovery(rawUpdates == 0, "collapsed raw readback stays untouched");
+  RequireRecovery(faultReplies == 2, "refresh processes both fault replies");
+
+  window.findChild<QPushButton*>("deviceStatusDetails")->click();
+  disclosure->click();
+  const auto contents = [&] {
+    return QJsonDocument::fromJson(raw->toPlainText().toUtf8()).object();
+  };
+  RequireRecovery(
+      raw->isVisible() && contents()["ready"].toObject().size() == 7,
+      "opening raw readback exposes all seven replies");
+  rawUpdates = 0;
+  timer.restart();
+  window.session().setSimulatedEmergencyStop(true);
+  window.session().refresh();
+  AwaitWorkbenchIdle(app, window);
+  std::fprintf(stderr, "device refresh expanded: 1 cycle, raw=%d, %lld ms\n",
+               rawUpdates, static_cast<long long>(timer.elapsed()));
+  RequireRecovery(rawUpdates <= 2 &&
+                      contents()["ready"].toObject().size() == 7 &&
+                      contents()["status"].toObject()["state"] == "fault",
+                  "expanded raw readback publishes the complete refresh");
+
+  dialog->close();
+  rawUpdates = 0;
+  window.session().setSimulatedEmergencyStop(false);
+  window.session().refresh();
+  AwaitWorkbenchIdle(app, window);
+  RequireRecovery(rawUpdates == 0,
+                  "closed status dialog skips expanded raw readback");
+  window.findChild<QPushButton*>("deviceStatusDetails")->click();
+  RequireRecovery(contents()["status"].toObject()["state"] == "idle",
+                  "reopening status details displays the latest refresh");
 }
 
 #ifdef Q_OS_LINUX
@@ -397,6 +477,10 @@ int main(int argc, char** argv) {
   } while (window.session().busy() && timer.elapsed() < 2000);
   RequireRecovery(!window.session().busy(),
                   "initial simulated diagnosis completes");
+  if (argc >= 2 && QByteArray(argv[1]) == "device-refresh") {
+    CheckDeviceRefresh(app, window);
+    return 0;
+  }
   if (argc >= 2 && QByteArray(argv[1]) == "calibration") {
     CheckCalibrationPage(
         app, window, argc == 3 ? QString::fromLocal8Bit(argv[2]) : QString{});

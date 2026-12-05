@@ -35,10 +35,9 @@ class HardwareGuidePage : public QScrollArea {
   const guide::Catalog& catalog() const;
   /** 同步独占连接状态与来源类型（真实连接 / 模拟），刷新标定与试转可用性。 */
   void setConnection(bool available, bool simulation);
-  /** 标记通用后台任务占用状态，锁定导航切换与并发操作。 */
-  void setBusy(bool busy);
-  /** 同步试转或外部动作引发的输出未知锁止状态。 */
-  void setOutputUnknown(bool unknown);
+  /** 同时同步导航、标定与试转的操作锁，试转使用独立的外部占用状态。 */
+  void setDeviceState(bool available, bool simulation, bool busy, bool unknown,
+                      bool spinExternalBusy, const QString& linkLabel);
   /** 标记「电机试转」占用设备连接期间锁定其他页签与标定操作。 */
   void setSpinBusy(bool active);
   /** 返回嵌入式「电机试转」面板实例（资源加载失败时为空指针）。 */

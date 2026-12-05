@@ -632,7 +632,7 @@ struct GuideCalibrationPanel::Ui {
     const bool dirty = fresh && !dirtyParamValues().isEmpty();
     for (const auto& w : paramWidgets) {
       w.spin->setEnabled(editable);
-      if (w.ctrlFrame) {
+      if (w.ctrlFrame && w.ctrlFrame->property("disabledCell") != !editable) {
         w.ctrlFrame->setProperty("disabledCell", !editable);
         w.ctrlFrame->style()->unpolish(w.ctrlFrame);
         w.ctrlFrame->style()->polish(w.ctrlFrame);
@@ -641,9 +641,11 @@ struct GuideCalibrationPanel::Ui {
     paramsSyncLbl->setText(!fresh  ? u"未读回"_s
                            : dirty ? u"待写入 RAM"_s
                                    : u"RAM 已读回"_s);
-    paramsSyncLbl->setProperty("dirty", dirty);
-    paramsSyncLbl->style()->unpolish(paramsSyncLbl);
-    paramsSyncLbl->style()->polish(paramsSyncLbl);
+    if (paramsSyncLbl->property("dirty") != dirty) {
+      paramsSyncLbl->setProperty("dirty", dirty);
+      paramsSyncLbl->style()->unpolish(paramsSyncLbl);
+      paramsSyncLbl->style()->polish(paramsSyncLbl);
+    }
     paramsResetBtn->setEnabled(editable);
     paramsApplyBtn->setEnabled(editable && dirty);
   }
@@ -817,11 +819,16 @@ void GuideCalibrationPanel::setSnapshot(const QJsonObject& snapshot,
   ui_->refresh();
 }
 void GuideCalibrationPanel::setSavedSnapshot(const QJsonObject& snapshot) {
+  if (snapshot == ui_->saved) return;
   ui_->saved = snapshot;
   ui_->refresh();
 }
 void GuideCalibrationPanel::setState(const QJsonObject& device, bool available,
                                      bool busy, bool unknown) {
+  if (available == ui_->available && busy == ui_->busy &&
+      unknown == ui_->unknown && device == ui_->device) {
+    return;
+  }
   ui_->device = device;
   ui_->available = available;
   ui_->busy = busy;
@@ -829,6 +836,7 @@ void GuideCalibrationPanel::setState(const QJsonObject& device, bool available,
   ui_->refresh();
 }
 void GuideCalibrationPanel::setExecuting(bool executing) {
+  if (executing == ui_->executing) return;
   ui_->executing = executing;
   ui_->refresh();
 }

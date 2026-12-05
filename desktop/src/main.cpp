@@ -437,7 +437,6 @@ class Workbench : public WorkbenchFrame {
           if (auto* spin = guide_->spinPanel()) {
             spin->setSpinPhase(phase, detail);
           }
-          if (guide_) guide_->setOutputUnknown(SpinOutputUnknown());
           UpdateButtons();
         });
     connect(&spin_controller_, &guide::SpinController::telemetryUpdated, this,
@@ -730,6 +729,10 @@ class Workbench : public WorkbenchFrame {
       const bool suppress_ui = telemetry_pending_ || proxy_command_active_;
       if (busy && !suppress_ui) {
         ResetDisplay();
+      }
+      if (!busy && std::exchange(device_readback_pending_, false) &&
+          session_.connected()) {
+        PublishDeviceReadback();
       }
       UpdateButtons();
       if (busy) {
@@ -1036,8 +1039,10 @@ class Workbench : public WorkbenchFrame {
     auto* status = new QPushButton(u"状态详情"_s);
     status->setObjectName(u"deviceStatusDetails"_s);
     row->addWidget(status);
-    connect(status, &QPushButton::clicked, this,
-            [this] { status_dialog_->open(); });
+    connect(status, &QPushButton::clicked, this, [this] {
+      if (!details_->isHidden()) UpdateRawDeviceReadback();
+      status_dialog_->open();
+    });
     row->addStretch(1);
     row->addWidget(Label(u"数据来源"_s, u"muted"_s));
     source_ = new QComboBox;
@@ -1239,6 +1244,7 @@ class Workbench : public WorkbenchFrame {
     layout->addWidget(spacer, 1);
     connect(details_button, &QToolButton::toggled, this, [this, details_button, spacer](bool open) {
       details_button->setArrowType(open ? Qt::DownArrow : Qt::RightArrow);
+      if (open) UpdateRawDeviceReadback();
       details_->setVisible(open);
       spacer->setVisible(!open);
     });
@@ -1397,7 +1403,8 @@ class Workbench : public WorkbenchFrame {
     const auto dot = SpinOutputUnknown() ? appearance_.statusDangerInk()
                      : uid.isEmpty() ? appearance_.panelMuted(QColor("#76746b"))
                                      : appearance_.statusSuccessInk();
-    link_dot_->setStyleSheet(u"color:%1;"_s.arg(dot.name()));
+    const auto style = u"color:%1;"_s.arg(dot.name());
+    if (link_dot_->styleSheet() != style) link_dot_->setStyleSheet(style);
     device_summary_->setToolTip(uid + u" "_s + firmware);
   }
 
@@ -1574,25 +1581,21 @@ class Workbench : public WorkbenchFrame {
     const bool connected = session_.connected();
     const bool job_active = worker_ != nullptr || spin_active_;
     // 连接身份与临时占用分开传递，查询和同设备交接不代表板卡已断开。
-    guide_->setBusy(job_active || session_.busy() ||
-                    session_.liveTraceActive());
-    guide_->setOutputUnknown(SpinOutputUnknown());
-    guide_->setConnection(connected || spin_real_owned_, !real);
-    if (auto* spin = guide_->spinPanel()) {
-      const QString port_name = port_->currentData().toString();
-      const QString link_label =
-          can ? u"CAN #%1"_s.arg(can_node_->value())
-          : serial
-              ? (port_name.isEmpty() ? u"串口"_s : u"串口 %1"_s.arg(port_name))
-              : u"模拟"_s;
-      const bool spin_ext_busy =
-          worker_ != nullptr || session_.busy() || session_.liveTraceActive() ||
-          (spin_active_ &&
-           spin_controller_.phase() != guide::SpinPhase::Running &&
-           spin_controller_.phase() != guide::SpinPhase::Stopping);
-      spin->setConnectionState(connected || spin_real_owned_, !real,
-                               spin_ext_busy, false, link_label);
-    }
+    const bool session_busy = session_.busy() || session_.liveTraceActive();
+    const QString port_name = port_->currentData().toString();
+    const QString link_label =
+        can ? u"CAN #%1"_s.arg(can_node_->value())
+        : serial
+            ? (port_name.isEmpty() ? u"串口"_s : u"串口 %1"_s.arg(port_name))
+            : u"模拟"_s;
+    const bool spin_ext_busy =
+        worker_ != nullptr || session_busy ||
+        (spin_active_ &&
+         spin_controller_.phase() != guide::SpinPhase::Running &&
+         spin_controller_.phase() != guide::SpinPhase::Stopping);
+    guide_->setDeviceState(connected || spin_real_owned_, !real,
+                           job_active || session_busy, SpinOutputUnknown(),
+                           spin_ext_busy, link_label);
     source_->setEnabled(!job_active);
     nav_->setEnabled(!job_active);
     const bool can_read_ram =
@@ -1801,12 +1804,13 @@ class Workbench : public WorkbenchFrame {
     info_reply_ = {};
     status_reply_ = {};
     readiness_replies_ = {};
+    device_readback_pending_ = false;
     telemetry_pending_ = false;
     {
       const QSignalBlocker blocker(can_telemetry_);
       can_telemetry_->setChecked(false);
     }
-    details_->clear();
+    if (details_->isVisible()) details_->clear();
     ram_detail_->clear();
     ram_detail_->hide();
     guide_->setDeviceReadback({}, {}, {});
@@ -1863,7 +1867,8 @@ class Workbench : public WorkbenchFrame {
     values_[4]->setText(
         u"%1 · 协议 v%2"_s.arg(build.isEmpty() ? u"未返回构建身份"_s : build,
                                object.value(u"fw"_s).toVariant().toString()));
-    UpdateDetails();
+    UpdateDeviceSummary();
+    QueueDeviceReadback();
   }
 
   void ShowStatus(const QJsonObject& object) {
@@ -1894,12 +1899,18 @@ class Workbench : public WorkbenchFrame {
             ? u"板级故障"_s
             : (Truth(object.value(u"fault"_s)) ? u"轴故障"_s : u"无故障"_s));
     status_reply_ = object;
+    if (state == u"fault"_s || Truth(object.value(u"fault"_s)) ||
+        Truth(object.value(u"board_fault"_s))) {
+      // 后续就绪查询可能超时，故障状态收到后立即显示。
+      guide_->setDeviceReadback(info_reply_, status_reply_, readiness_replies_);
+    }
     {
       const QSignalBlocker blocker(can_telemetry_);
       can_telemetry_->setChecked(Truth(object.value(u"can_telemetry"_s)));
     }
     PaintFaultState();
-    UpdateDetails();
+    UpdateDeviceSummary();
+    QueueDeviceReadback();
   }
 
   void ShowCanTelemetry(const QJsonObject& object) {
@@ -1914,7 +1925,7 @@ class Workbench : public WorkbenchFrame {
     can_telemetry_->setChecked(enabled);
     if (!status_reply_.isEmpty()) {
       status_reply_.insert(u"can_telemetry"_s, enabled ? 1 : 0);
-      UpdateDetails();
+      QueueDeviceReadback();
     }
     ShowFeedback(enabled ? u"已开启 100 ms CAN 周期状态广播。"_s
                          : u"已关闭 CAN 周期状态广播。"_s);
@@ -1923,14 +1934,34 @@ class Workbench : public WorkbenchFrame {
   void PaintFaultState() {
     const bool fault = Truth(status_reply_.value(u"board_fault"_s)) || Truth(status_reply_.value(u"fault"_s));
     const auto ink = appearance_.semanticInk(QColor("#a13a32"), appearance_.summaryBackground());
-    metrics_[3]->setStyleSheet(fault ? u"color: %1;"_s.arg(ink.name()) : QString{});
+    const auto style = fault ? u"color: %1;"_s.arg(ink.name()) : QString{};
+    if (metrics_[3]->styleSheet() != style) metrics_[3]->setStyleSheet(style);
   }
 
-  void UpdateDetails() {
-    const QJsonObject data{{u"info"_s, info_reply_}, {u"status"_s, status_reply_}, {u"ready"_s, readiness_replies_}};
+  void UpdateRawDeviceReadback() {
+    if (info_reply_.isEmpty() && status_reply_.isEmpty() &&
+        readiness_replies_.isEmpty()) {
+      details_->clear();
+      return;
+    }
+    const QJsonObject data{{u"info"_s, info_reply_},
+                           {u"status"_s, status_reply_},
+                           {u"ready"_s, readiness_replies_}};
     details_->setPlainText(QString::fromUtf8(QJsonDocument(data).toJson()));
+  }
+
+  void PublishDeviceReadback() {
     guide_->setDeviceReadback(info_reply_, status_reply_, readiness_replies_);
-    UpdateDeviceSummary();
+    if (details_->isVisible()) UpdateRawDeviceReadback();
+  }
+
+  void QueueDeviceReadback() {
+    // 查询期间操作已锁定。解锁之前一次性发布快照，避免面板处理每条应答。
+    if (session_.busy()) {
+      device_readback_pending_ = true;
+    } else {
+      PublishDeviceReadback();
+    }
   }
 
   void ShowReadiness(const QString& action, const QJsonObject& object) {
@@ -1945,7 +1976,7 @@ class Workbench : public WorkbenchFrame {
         }
         metrics_[0]->setText(u"%1 / %2"_s.arg(ready).arg(kActions.size()));
       }
-      UpdateDetails();
+      QueueDeviceReadback();
       if (!object.value(u"ok"_s).toBool()) {
         // ok=false 表示固件拒绝 ready 查询，不是动作未就绪。
         SetReadiness(row, u"不支持"_s, u"固件未提供 ready 查询。"_s, ReadinessTone::Unknown);
@@ -1993,6 +2024,7 @@ class Workbench : public WorkbenchFrame {
   QJsonObject hints_;
   QJsonObject info_reply_;
   QJsonObject status_reply_;
+  bool device_readback_pending_ = false;
   QJsonObject readiness_replies_;
   QComboBox* source_;
   QComboBox* port_;

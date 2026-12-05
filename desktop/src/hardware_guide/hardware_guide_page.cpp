@@ -666,7 +666,8 @@ struct HardwareGuidePage::Ui {
     chooseTask(u"power.first-dcbus"_s);
     measurements->setCurrentIndex(measurements->findData(u"vcc"_s));
     chooseMeasurement();
-    refreshPanels();
+    refreshCalibration();
+    if (spin) spin->setConnectionState(false, false, false, false);
     showSection(Section::Calibration);
   }
 
@@ -961,15 +962,17 @@ struct HardwareGuidePage::Ui {
     if (calibration) calibration->setAppearance(appearance);
   }
 
-  void refreshPanels() {
+  void refreshCalibration() {
     if (calibration) {
       calibration->setState(deviceReadback, connection_available,
                             busy || spin_busy, output_unknown);
     }
-    if (spin) {
-      spin->setConnectionState(connection_available || spin_busy,
-                               connection_simulation, busy, false);
-    }
+  }
+
+  void refreshNavigationLock() {
+    const bool navLocked = busy || spin_busy;
+    for (auto* button : tabs->buttons()) button->setEnabled(!navLocked);
+    if (measurements) measurements->setEnabled(!navLocked);
   }
 
   void updateResponsiveLayout() {
@@ -1132,35 +1135,39 @@ const guide::Catalog& HardwareGuidePage::catalog() const {
 
 void HardwareGuidePage::setConnection(bool available, bool simulation) {
   if (!ui_) return;
-  if ((ui_->connection_available && !available && !ui_->busy) ||
+  setDeviceState(available, simulation, ui_->busy, ui_->output_unknown,
+                 ui_->busy, {});
+}
+
+void HardwareGuidePage::setDeviceState(bool available, bool simulation,
+                                       bool busy, bool unknown,
+                                       bool spinExternalBusy,
+                                       const QString& linkLabel) {
+  if (!ui_) return;
+  if ((ui_->connection_available && !available && !busy) ||
       simulation != ui_->connection_simulation) {
     ui_->calibration->setSnapshot({});
     ui_->calibration->showMessage({});
   }
   ui_->connection_available = available;
   ui_->connection_simulation = simulation;
-  ui_->refreshPanels();
-}
-
-void HardwareGuidePage::setBusy(bool busy) {
-  if (!ui_) return;
-  ui_->busy = busy;
-  const bool navLocked = ui_->busy || ui_->spin_busy;
-  for (auto* button : ui_->tabs->buttons()) button->setEnabled(!navLocked);
-  if (ui_->measurements) ui_->measurements->setEnabled(!navLocked);
-  ui_->refreshPanels();
-}
-
-void HardwareGuidePage::setOutputUnknown(bool unknown) {
-  if (!ui_) return;
   ui_->output_unknown = unknown;
-  ui_->refreshPanels();
+  if (ui_->busy != busy) {
+    ui_->busy = busy;
+    ui_->refreshNavigationLock();
+  }
+  ui_->refreshCalibration();
+  if (ui_->spin) {
+    ui_->spin->setConnectionState(available || ui_->spin_busy, simulation,
+                                  spinExternalBusy, false, linkLabel);
+  }
 }
 
 void HardwareGuidePage::setSpinBusy(bool active) {
-  if (!ui_) return;
+  if (!ui_ || ui_->spin_busy == active) return;
   ui_->spin_busy = active;
-  setBusy(ui_->busy);
+  ui_->refreshNavigationLock();
+  ui_->refreshCalibration();
 }
 
 GuideSpinPanel* HardwareGuidePage::spinPanel() const {
@@ -1190,7 +1197,7 @@ void HardwareGuidePage::setDeviceReadback(const QJsonObject& info,
   ui_->deviceReadback = {
       {u"info"_s, info}, {u"status"_s, status}, {u"readiness"_s, readiness}};
   if (ui_->spin) ui_->spin->setDeviceReadback(info, status, readiness);
-  ui_->refreshPanels();
+  ui_->refreshCalibration();
 }
 
 bool HardwareGuidePage::openTaskFromStatus(const QString& task_id,
