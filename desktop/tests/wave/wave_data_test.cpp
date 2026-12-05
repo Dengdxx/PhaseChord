@@ -98,6 +98,23 @@ int main(int argc, char** argv)
     require(run.has_value() && run->defaultTickHz && run->tickHz == 170000000, "bare CSV board timebase");
     require(run->captures[0].label == "comma, quote \" and\nnewline", "quoted CSV records");
 
+    write(csv,
+          "label,sample,tick,note,iq\r\r"
+          "\"action \"\"A\"\"\",0,3,\"note \"\"B\"\"\",\" True \"\r"
+          "\"action \"\"A\"\"\",1,13,,");
+    run = wave::load(csv, error);
+    require(
+        run && run->captures.size() == 1 &&
+            run->captures[0].label == "action \"A\"" &&
+            run->captures[0].series(wave::Signal::Iq).first().y() == 1 &&
+            std::isnan(run->captures[0].series(wave::Signal::Iq).last().y()),
+        "CR, multiple escaped cells, and an unterminated final row with an "
+        "empty cell");
+    write(csv, "label,sample,tick,iq\nx,0,0,1\nx,1,2,bad\nx,2,4,\"still open");
+    require(!wave::load(csv, error) &&
+                error == QStringLiteral("CSV 格式无效或文件为空"),
+            "CSV syntax errors take priority over earlier invalid data");
+
     write(result, R"({"info":{"tick_hz":20}})");
     write(csv, "label,sample,tick,iq\nstep,0,7,0\nstep,1,27,1\n");
     run = wave::load(csv, error);
