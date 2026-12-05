@@ -73,6 +73,36 @@ ctest --test-dir desktop/build/desktop -R '^(guide_spin|wave_data|wave_export|wa
 
 跨项目日志与格式工具用 `python -m unittest discover -s tools/tests -p '*_test.py'` 回归，CI 的格式任务直接执行。测试使用真实 Git/clang-format 与子进程，覆盖新增文件、改动行、存量/第三方排除、强制彩色 Git 输出、退出码、信号和完整日志摘要，不检查全仓存量格式。
 
+### 复测工作台交互性能
+
+从仓库根目录运行下列命令。`workbench_layout_performance` 输出窗口缩放、切页和刷新耗时。`device_refresh` 通过模拟会话执行四轮查询，每轮九条应答，检查隐藏的原始 JSON 写入次数、重新展开后的内容，以及收到故障应答时的即时提示和操作锁。
+
+```powershell
+ctest --test-dir desktop/build/desktop -V -R '^(workbench_layout_performance|device_refresh)$' --no-tests=error
+```
+
+比较两个版本时固定 Qt 版本、构建模式、窗口尺寸和绘制后端。冷启动单独开进程，记录默认设备页首次绘制、首屏稳定后的进程工作集，以及首次打开试转页、PCB 正面和背面的等待。板图在构建时由 PNG 无损打包，首次显示某一面时才还原其像素。分别记录首开、首次翻面和缓存后翻面的绘制完成时间。`hardware_guide` 将两面像素逐字节与原 PNG 对照，并核对测点叠加位置。[板图打包](../desktop/tools/pack_pcb_image.cpp)、[板图回归](../desktop/tests/hardware_guide/hardware_guide_test.cpp)
+
+| 负载 | 计量方式和数据核对 |
+| --- | --- |
+| 实时试转 | 预填 30 秒、200 Hz 的遥测，继续推流并以 40 Hz 拖动电压滑条。分别记录鼠标事件入队到目标更新、到滑条下一次绘制的中位数和 95 分位，核对样本数、停机末帧和拖动期间的急停。 |
+| 大录波 | 用同一份 20 万行、8 个信号的 CSV 在新进程中导入，记录耗时和峰值工作集。基线和候选每隔 50 点插入缺测值，单独测量时域曲线的建立耗时，检查断线、孤立点和图例。 |
+| 档案与外观 | 分别用 40 行和 250 行档案执行 60 次单元格提交及连续缩放，宽度停止变化后核对换行。外观预览分别输入不同颜色和同一 RGB 的大小写写法，核对最终预览、校验提示及已保存的设置。 |
+
+自动回归覆盖样本、状态和控件行为。比较鼠标响应时，Qt 绘制事件、屏幕实际呈现和电机响应各有独立的计时终点。[布局](../desktop/tests/shell/workbench_layout_test.cpp)、[试转](../desktop/tests/hardware_guide/guide_spin_test.cpp)、[设备读回](../desktop/tests/hardware_guide/hardware_guide_recovery_test.cpp)、[录波解析](../desktop/tests/wave/wave_data_test.cpp)、[时域绘图](../desktop/tests/wave/wave_plot_test.cpp)
+
+#### 百万点实时帧预算
+
+在配置好的 Windows Desktop Release 构建目录中编译性能工具。从仓库根目录运行以下命令，使用 Qt 离屏栅格后端。第一组使用 1100 × 720 窗口，显示一个锯齿信号和两个恒定信号。第二组使用 1920 × 1080 窗口，三个通道逐点满幅翻转。[测量程序](../desktop/tools/measure_live_frame.cpp)
+
+```powershell
+cmake --build desktop/build/release --target measure_live_frame
+./desktop/build/release/measure_live_frame.exe -platform offscreen
+./desktop/build/release/measure_live_frame.exe --switching -platform offscreen
+```
+
+两组均先填满 5 秒时窗，每通道 100 万点，随后连续测量 120 帧，每帧追加 6,666 个样本。工具核对滚动时窗已前进且 Qwt 已实际绘图，分别输出收样、刷新与绘制、收样至绘制完成的耗时。首次满窗绘制单列。首次满窗或后续任一帧的刷新与绘制超过 33 ms 时退出码为 2。使用同一机器对比中位数、95 分位和最大值。
+
 ### 用模型录波检查波形图
 
 1. 在 **波形分析** 中点击 **模型演示**，选择 **正向 Iq 阶跃**。基线应显示实线，候选应显示虚线。
