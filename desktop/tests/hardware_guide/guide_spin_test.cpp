@@ -23,9 +23,12 @@
 #include <QLineEdit>
 #include <QList>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSemaphore>
+#include <QSlider>
+#include <QStyleOptionSlider>
 #include <QThread>
 #include <QTimer>
 #include <algorithm>
@@ -622,6 +625,107 @@ void TestFinePrecisionAndTrimmedFormatting() {
   vel->setValue(1.5);
   Require(vel->text() == u"1.5"_s,
           "hero speed input must also trim trailing zeros cleanly");
+}
+
+void TestLiveVoltageDragKeepsControlLayoutStable() {
+  GuideSpinPanel panel;
+  panel.setStyleSheet(AppearanceTheme{}.styleSheet());
+  Require(!panel.styleSheet().isEmpty(), "drag test requires workbench styles");
+  panel.resize(1100, 760);
+  panel.show();
+  panel.setConnectionState(true, false, false, false, u"串口 TEST"_s);
+  auto* slider = panel.findChild<QSlider*>(u"spinOlVoltageSlider"_s);
+  auto* open = panel.findChild<QPushButton*>(u"spinModeOpen"_s);
+  auto* stop = panel.findChild<QPushButton*>(u"spinStopButton"_s);
+  auto* estop = panel.findChild<QPushButton*>(u"spinEstopButton"_s);
+  auto* card = panel.findChild<QWidget*>(u"spinControlCard"_s);
+  auto* plot =
+      dynamic_cast<WavePlot*>(panel.findChild<QWidget*>(u"spinWavePlot"_s));
+  Require(slider && open && stop && estop && card && plot,
+          "missing live voltage controls");
+  open->click();
+  panel.setSpinPhase(guide::SpinPhase::Running);
+  const auto appendSample = [&](int i) {
+    guide::SpinTelemetry sample;
+    sample.timeSec = 0.005 * i;
+    sample.elapsedSec = sample.timeSec;
+    sample.sampleRateHz = 200;
+    sample.pwmEnabled = true;
+    sample.encoderValid = true;
+    sample.iqA = std::sin(sample.timeSec);
+    sample.speedRps = 2.0 * sample.iqA;
+    sample.posTurns = sample.timeSec;
+    panel.appendTelemetry(sample);
+  };
+  for (int i = 1; i <= 6000; ++i) appendSample(i);
+  QApplication::processEvents();
+
+  class LayoutRequests : public QObject {
+   public:
+    int count = 0;
+
+   protected:
+    bool eventFilter(QObject* watched, QEvent* event) override {
+      if (event->type() == QEvent::LayoutRequest) ++count;
+      return QObject::eventFilter(watched, event);
+    }
+  } requests;
+  card->installEventFilter(&requests);
+
+  QList<double> targets;
+  QObject::connect(&panel, &GuideSpinPanel::targetUpdated,
+                   [&](const guide::SpinTarget& target) {
+                     targets.append(target.olVoltageV);
+                   });
+  int stopRequests = 0;
+  int estopRequests = 0;
+  QObject::connect(&panel, &GuideSpinPanel::stopSpinRequested,
+                   [&] { ++stopRequests; });
+  QObject::connect(&panel, &GuideSpinPanel::emergencyStopRequested,
+                   [&] { ++estopRequests; });
+  QStyleOptionSlider option;
+  option.initFrom(slider);
+  option.orientation = slider->orientation();
+  option.minimum = slider->minimum();
+  option.maximum = slider->maximum();
+  option.sliderPosition = slider->sliderPosition();
+  option.sliderValue = slider->value();
+  const QPoint handle = slider->style()
+                            ->subControlRect(QStyle::CC_Slider, &option,
+                                             QStyle::SC_SliderHandle, slider)
+                            .center();
+  const auto mouse = [&](QEvent::Type type, const QPoint& point,
+                         Qt::MouseButton button, Qt::MouseButtons buttons) {
+    QMouseEvent event(type, QPointF(point), QPointF(slider->mapToGlobal(point)),
+                      button, buttons, Qt::NoModifier);
+    QApplication::sendEvent(slider, &event);
+  };
+  mouse(QEvent::MouseButtonPress, handle, Qt::LeftButton, Qt::LeftButton);
+  int dragLayouts = 0;
+  for (int i = 1; i <= 5; ++i) {
+    appendSample(6000 + i);
+    const double latestTime = 0.005 * (6000 + i);
+    Require(WaitUntil(
+                [&] { return plot->visibleTimeRange().second >= latestTime; }),
+            "waveform must keep advancing while voltage slider is down");
+    QApplication::sendPostedEvents(card, QEvent::LayoutRequest);
+    requests.count = 0;
+    mouse(QEvent::MouseMove, handle + QPoint(12 * i, 0), Qt::NoButton,
+          Qt::LeftButton);
+    QApplication::sendPostedEvents(card, QEvent::LayoutRequest);
+    dragLayouts += requests.count;
+  }
+  stop->click();
+  estop->click();
+  mouse(QEvent::MouseButtonRelease, handle + QPoint(60, 0), Qt::LeftButton,
+        Qt::NoButton);
+  Require(targets.size() >= 3 && targets.front() < targets.back() &&
+              std::abs(targets.back() - slider->value() / 10.0) < 1e-6,
+          "live voltage drag must deliver changing targets");
+  Require(dragLayouts == 0,
+          "live voltage drag must not relayout the control card");
+  Require(stopRequests == 1 && estopRequests == 1,
+          "live voltage drag must preserve stop and emergency stop requests");
 }
 
 void TestPanelSafetyAndWavePlot() {
@@ -1992,14 +2096,58 @@ void TestUartStreamSpin() {
   }
 }
 
+void TestTelemetryRedrawFollowsVisibility() {
+  GuideSpinPanel panel;
+  panel.resize(1100, 760);
+  panel.show();
+  auto* plot =
+      dynamic_cast<WavePlot*>(panel.findChild<QWidget*>(u"spinWavePlot"_s));
+  Require(plot, "missing spin waveform");
+  panel.setSpinPhase(guide::SpinPhase::Running);
+  guide::SpinTelemetry sample;
+  sample.timeSec = 31.0;
+  sample.sampleRateHz = 200;
+  const auto initial = plot->visibleTimeRange();
+  panel.appendTelemetry(sample);
+  Require(plot->visibleTimeRange() == initial,
+          "sample delivery must leave rendering to the event loop");
+  Require(WaitUntil([&] { return plot->visibleTimeRange().second == 31.0; }),
+          "a visible run must display the newest sample");
+
+  sample.timeSec = 31.005;
+  sample.iqA = 8.0;
+  panel.appendTelemetry(sample);
+  panel.hide();
+  sample.timeSec = 31.010;
+  sample.iqA = 0.0;
+  panel.appendTelemetry(sample);
+  QEventLoop wait;
+  QTimer::singleShot(80, &wait, &QEventLoop::quit);
+  wait.exec();
+  Require(plot->visibleTimeRange().second == 31.0,
+          "a hidden plot must skip pending and new telemetry frames");
+  panel.show();
+  Require(WaitUntil([&] { return plot->visibleTimeRange().second == 31.010; }),
+          "returning to the spin page must display buffered telemetry");
+  const auto axes = plot->rangeAxes();
+  Require(std::any_of(axes.cbegin(), axes.cend(),
+                      [](const auto& axis) {
+                        return axis.label.contains(u"(A)"_s) &&
+                               axis.maximum >= 8.0;
+                      }),
+          "coalescing frames must retain peaks between screen updates");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   QApplication app(argc, argv);
+  TestTelemetryRedrawFollowsVisibility();
   TestOuterZeroReadbackAndReadiness();
   TestSimulatedCascadeReadiness();
   TestParameterReadbackPreservesDraft();
   TestFinePrecisionAndTrimmedFormatting();
+  TestLiveVoltageDragKeepsControlLayoutStable();
   TestPanelSafetyAndWavePlot();
   TestStyledPanelLayout();
   TestControllerRealProtocols();

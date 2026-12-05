@@ -9,7 +9,6 @@
 #include <QCheckBox>
 #include <QDialog>
 #include <QDoubleSpinBox>
-#include <QElapsedTimer>
 #include <QEvent>
 #include <QFile>
 #include <QFocusEvent>
@@ -315,8 +314,9 @@ struct GuideSpinPanel::Ui {
         draftParams(appliedParams) {
     redrawTimer = new QTimer(owner);
     redrawTimer->setSingleShot(true);
-    QObject::connect(redrawTimer, &QTimer::timeout, owner,
-                     [this] { flushTelemetryUi(); });
+    QObject::connect(redrawTimer, &QTimer::timeout, owner, [this] {
+      if (owner->isVisible()) flushTelemetryUi();
+    });
     build();
     syncParamEditors();
     refreshTargetBounds();
@@ -1563,7 +1563,7 @@ struct GuideSpinPanel::Ui {
       if (phase == guide::SpinPhase::Stopping) return;
       olDir = olDir > 0 ? -1 : 1;
       if (!isBusy() && !hasRunTrace) resetIdleScopePreview();
-      refreshAll();
+      refreshOpenLoopTargetLabels();
       notifyTargetChange();
     });
 
@@ -1571,7 +1571,7 @@ struct GuideSpinPanel::Ui {
       if (phase == guide::SpinPhase::Stopping) return;
       velDir = velDir > 0 ? -1 : 1;
       if (!isBusy() && !hasRunTrace) resetIdleScopePreview();
-      refreshAll();
+      refreshVelocityTargetLabels();
       notifyTargetChange();
     });
 
@@ -1581,7 +1581,7 @@ struct GuideSpinPanel::Ui {
                        syncingControls = true;
                        olVoltageSlider->setValue(int(std::lround(v * 10.0)));
                        syncingControls = false;
-                       refreshAll();
+                       if (!isBusy() && !hasRunTrace) refreshIdleStatus();
                        notifyTargetChange();
                      });
     QObject::connect(olVoltageSlider, &QSlider::valueChanged, owner,
@@ -1596,7 +1596,7 @@ struct GuideSpinPanel::Ui {
           olSpeedRps = std::clamp(speedRpsFromUnit(disp, olUnit), 0.1, 200.0);
           syncSlidersFromState();
           if (!isBusy() && !hasRunTrace) resetIdleScopePreview();
-          refreshAll();
+          refreshOpenLoopTargetLabels();
           notifyTargetChange();
         });
     QObject::connect(
@@ -1610,8 +1610,10 @@ struct GuideSpinPanel::Ui {
                      [this](double v) {
                        if (syncingControls) return;
                        syncSlidersFromState();
-                       if (!isBusy() && !hasRunTrace) resetIdleScopePreview();
-                       refreshAll();
+                       if (!isBusy() && !hasRunTrace) {
+                         resetIdleScopePreview();
+                         refreshIdleStatus();
+                       }
                        notifyTargetChange();
                      });
     QObject::connect(iqSlider, &QSlider::valueChanged, owner, [this](int v) {
@@ -1638,10 +1640,18 @@ struct GuideSpinPanel::Ui {
     QObject::connect(velSpeedSpin, &QDoubleSpinBox::valueChanged, owner,
                      [this](double disp) {
                        if (syncingControls) return;
+                       const auto previousBlocker =
+                           cascadeBlocker(guide::SpinOuterCmd::Velocity);
                        velSpeedRps = speedRpsFromUnit(disp, velUnit);
                        syncSlidersFromState();
                        if (!isBusy() && !hasRunTrace) resetIdleScopePreview();
-                       refreshAll();
+                       refreshVelocityTargetLabels();
+                       // 目标跨过超速保护阈值时，才需重新判断定速是否可用。
+                       if (cascadeBlocker(guide::SpinOuterCmd::Velocity) !=
+                           previousBlocker) {
+                         refreshBanner();
+                         refreshButtons();
+                       }
                        notifyTargetChange();
                      });
     QObject::connect(
@@ -2192,6 +2202,26 @@ struct GuideSpinPanel::Ui {
     }
   }
 
+  void refreshOpenLoopTargetLabels() {
+    olDirBtn->setText(olDir > 0 ? u"正转"_s : u"反转"_s);
+    const int pp = activePolePairs();
+    const double sRps = olDir * olSpeedRps;
+    olEquivLabel->setText(
+        u"= %1 rev/s · %2 RPM · %3 eHz（%4 pp）"_s.arg(FormatSigned(sRps, 1))
+            .arg(int(std::lround(sRps * 60.0)))
+            .arg(FormatSigned(sRps * pp, 1))
+            .arg(pp));
+  }
+
+  void refreshVelocityTargetLabels() {
+    velDirBtn->setText(velDir > 0 ? u"正转"_s : u"反转"_s);
+    velEquivLabel->setText(
+        u"= %1 rev/s · %2 RPM（超速保护阈值 %3 rev/s）"_s
+            .arg(FormatSigned(velDir * velSpeedRps, 1))
+            .arg(int(std::lround(velDir * velSpeedRps * 60.0)))
+            .arg(appliedValue(u"velocity_limit_turns_s"_s, 20.0), 0, 'f', 1));
+  }
+
   void refreshAll() {
     const int idx = static_cast<int>(mode);
     targetStack->setCurrentIndex(idx);
@@ -2206,22 +2236,8 @@ struct GuideSpinPanel::Ui {
                                 ? u"串联参数"_s
                                 : u"单环参数"_s);
     refreshOuterFields();
-
-    olDirBtn->setText(olDir > 0 ? u"正转"_s : u"反转"_s);
-    velDirBtn->setText(velDir > 0 ? u"正转"_s : u"反转"_s);
-    const int pp = activePolePairs();
-    const double sRps = olDir * olSpeedRps;
-    olEquivLabel->setText(
-        u"= %1 rev/s · %2 RPM · %3 eHz（%4 pp）"_s.arg(FormatSigned(sRps, 1))
-            .arg(int(std::lround(sRps * 60.0)))
-            .arg(FormatSigned(sRps * pp, 1))
-            .arg(pp));
-    velEquivLabel->setText(
-        u"= %1 rev/s · %2 RPM（超速保护阈值 %3 rev/s）"_s
-            .arg(FormatSigned(velDir * velSpeedRps, 1))
-            .arg(int(std::lround(velDir * velSpeedRps * 60.0)))
-            .arg(appliedValue(u"velocity_limit_turns_s"_s, 20.0), 0, 'f', 1));
-
+    refreshOpenLoopTargetLabels();
+    refreshVelocityTargetLabels();
     refreshBanner();
     refreshParamBadges();
     refreshButtons();
@@ -2341,7 +2357,6 @@ struct GuideSpinPanel::Ui {
   void flushTelemetryUi() {
     if (redrawTimer) redrawTimer->stop();
     pendingRedraw = false;
-    redrawClock.restart();
     updateWavePlot(isBusy());
     if (hasLatestTelemetry) {
       updateTelemetryWidgets(latestTelemetry);
@@ -2593,7 +2608,6 @@ struct GuideSpinPanel::Ui {
   QJsonObject statusReply;
   QJsonObject readinessReply;
   QVector<ScopePoint> scopeHistory;
-  QElapsedTimer redrawClock;
   QTimer* redrawTimer = nullptr;
   bool pendingRedraw = false;
   int activeSampleRateHz = 0;
@@ -2766,7 +2780,6 @@ void GuideSpinPanel::setSpinPhase(guide::SpinPhase phase,
   } else if (phase == guide::SpinPhase::Running) {
     if (ui_->redrawTimer) ui_->redrawTimer->stop();
     ui_->pendingRedraw = false;
-    ui_->redrawClock.invalidate();
     ui_->activeSampleRateHz = 0;
     ui_->hasLatestTelemetry = false;
     ui_->hasRunTrace = true;
@@ -2799,15 +2812,13 @@ void GuideSpinPanel::appendTelemetry(const guide::SpinTelemetry& sample) {
   ui_->latestTelemetry = sample;
   ui_->hasLatestTelemetry = true;
 
-  if (!ui_->isBusy() || !ui_->redrawClock.isValid() ||
-      ui_->redrawClock.elapsed() >= kUiRedrawIntervalMs) {
+  if (!ui_->isBusy()) {
     ui_->flushTelemetryUi();
   } else {
+    // 推流可能一次送达多拍。先完整收样，再由事件循环合并绘制一帧。
     ui_->pendingRedraw = true;
-    const int remainingMs =
-        std::max(1, kUiRedrawIntervalMs - int(ui_->redrawClock.elapsed()));
-    if (ui_->redrawTimer && !ui_->redrawTimer->isActive()) {
-      ui_->redrawTimer->start(remainingMs);
+    if (isVisible() && !ui_->redrawTimer->isActive()) {
+      ui_->redrawTimer->start(kUiRedrawIntervalMs);
     }
   }
 }
@@ -2831,4 +2842,9 @@ void GuideSpinPanel::resizeEvent(QResizeEvent* event) {
   QWidget::resizeEvent(event);
   if (ui_ && ui_->hostWidth < 0)
     ui_->updateResponsiveLayout(event->size().width());
+}
+
+void GuideSpinPanel::showEvent(QShowEvent* event) {
+  QWidget::showEvent(event);
+  if (ui_->pendingRedraw) ui_->redrawTimer->start(0);
 }
