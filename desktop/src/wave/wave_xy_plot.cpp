@@ -60,7 +60,12 @@ void SetAxisFormat(QwtPlot& chart, QwtAxisId axis, int decimals) {
 }
 
 using Samples = QVector<QPointF>;
-using SampleIterator = Samples::const_iterator;
+using SampleIterator = const QPointF*;
+
+struct PairedSamples {
+  Samples points;
+  QRectF bounds{1, 1, -2, -2};
+};
 
 struct Signal {
   QString name;
@@ -130,17 +135,32 @@ std::optional<double> ConsumeSample(SampleIterator& point, SampleIterator end,
   return value;
 }
 
-Samples PairSamples(const Samples& x, const Samples& y, double min_s,
-                    double max_s) {
+PairedSamples PairSamples(const Samples& x, const Samples& y, double min_s,
+                          double max_s) {
+  if (x.isEmpty() || y.isEmpty() || min_s > max_s) {
+    return {};
+  }
   const auto before = [](const QPointF& point, double time) {
     return point.x() < time;
   };
-  auto x_point = std::lower_bound(x.cbegin(), x.cend(), min_s, before);
-  auto y_point = std::lower_bound(y.cbegin(), y.cend(), min_s, before);
-  Samples pairs;
+  const auto after = [](double time, const QPointF& point) {
+    return time < point.x();
+  };
+  auto x_point =
+      std::lower_bound(x.constData(), x.constData() + x.size(), min_s, before);
+  auto y_point =
+      std::lower_bound(y.constData(), y.constData() + y.size(), min_s, before);
+  const auto x_end =
+      std::upper_bound(x_point, x.constData() + x.size(), max_s, after);
+  const auto y_end =
+      std::upper_bound(y_point, y.constData() + y.size(), max_s, after);
+  PairedSamples result;
   bool disconnected = false;
-  while (x_point != x.cend() && y_point != y.cend() &&
-         std::max(x_point->x(), y_point->x()) <= max_s) {
+  double min_x = std::numeric_limits<double>::infinity();
+  double max_x = -min_x;
+  double min_y = min_x;
+  double max_y = -min_y;
+  while (x_point != x_end && y_point != y_end) {
     if (x_point->x() < y_point->x()) {
       ++x_point;
       disconnected = true;
@@ -151,19 +171,27 @@ Samples PairSamples(const Samples& x, const Samples& y, double min_s,
       disconnected = true;
       continue;
     }
-    const auto x_value = ConsumeSample(x_point, x.cend(), disconnected);
-    const auto y_value = ConsumeSample(y_point, y.cend(), disconnected);
+    const auto x_value = ConsumeSample(x_point, x_end, disconnected);
+    const auto y_value = ConsumeSample(y_point, y_end, disconnected);
     if (!x_value || !y_value) {
       disconnected = true;
       continue;
     }
-    if (disconnected && !pairs.isEmpty()) {
-      pairs.append(QPointF(0, std::numeric_limits<double>::quiet_NaN()));
+    if (disconnected && !result.points.isEmpty()) {
+      result.points.append(
+          QPointF(0, std::numeric_limits<double>::quiet_NaN()));
     }
-    pairs.append(QPointF(*x_value, *y_value));
+    result.points.append(QPointF(*x_value, *y_value));
+    min_x = std::min(min_x, *x_value);
+    max_x = std::max(max_x, *x_value);
+    min_y = std::min(min_y, *y_value);
+    max_y = std::max(max_y, *y_value);
     disconnected = false;
   }
-  return pairs;
+  if (!result.points.isEmpty()) {
+    result.bounds = QRectF(QPointF(min_x, min_y), QPointF(max_x, max_y));
+  }
+  return result;
 }
 
 // Qwt 的曲线复用同一图元，绘制时把缺测标记切成独立线段，不把 NaN 送入坐标变换。
@@ -171,20 +199,9 @@ class XyCurve : public QwtPlotCurve {
  public:
   using QwtPlotCurve::QwtPlotCurve;
 
-  void replaceSamples(const Samples& samples) {
-    QPointF lower(std::numeric_limits<double>::infinity(),
-                  std::numeric_limits<double>::infinity());
-    QPointF upper(-lower.x(), -lower.y());
-    for (const QPointF& point : samples) {
-      if (std::isfinite(point.y())) {
-        lower = {std::min(lower.x(), point.x()),
-                 std::min(lower.y(), point.y())};
-        upper = {std::max(upper.x(), point.x()),
-                 std::max(upper.y(), point.y())};
-      }
-    }
-    bounds_ = samples.isEmpty() ? QRectF(1, 1, -2, -2) : QRectF(lower, upper);
-    setSamples(samples);
+  void replaceSamples(const PairedSamples& samples) {
+    bounds_ = samples.bounds;
+    setSamples(samples.points);
   }
 
   QRectF boundingRect() const override { return bounds_; }
@@ -510,7 +527,8 @@ void WaveXyPlot::setChannels(const QVector<WavePlotChannel>& x_channels,
               std::remove_if(measurements.begin(), measurements.end(),
                              [&](const State::Measurement& sample) {
                                return sample.curve == curve &&
-                                      std::none_of(pairs.cbegin(), pairs.cend(),
+                                      std::none_of(pairs.points.cbegin(),
+                                                   pairs.points.cend(),
                                                    [&](const QPointF& point) {
                                                      return SamePoint(
                                                          sample.point, point);
@@ -518,7 +536,7 @@ void WaveXyPlot::setChannels(const QVector<WavePlotChannel>& x_channels,
                              }),
               measurements.end());
         }
-        const bool valid = !pairs.isEmpty();
+        const bool valid = !pairs.points.isEmpty();
         curve->replaceSamples(pairs);
         curve->setVisible(valid);
         curve->setItemAttribute(QwtPlotItem::Legend, valid);

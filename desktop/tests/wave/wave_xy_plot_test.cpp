@@ -73,13 +73,19 @@ int main(int argc, char** argv) {
   QApplication app(argc, argv);
   try {
     const double missing = std::numeric_limits<double>::quiet_NaN();
-    WavePlotChannel x{
-        u"位置"_s,
-        u"turn"_s,
-        {{0, 4}, {1, 5}, {1.5, 211}, {2, missing}, {2, 6}, {3, 7}, {4, 8}},
-        {{1, 8}, {2, 9}},
-        false,
-        8};
+    WavePlotChannel x{u"位置"_s,
+                      u"turn"_s,
+                      {{0, 4},
+                       {1, 5},
+                       {1.5, 211},
+                       {2, missing},
+                       {2, 60},
+                       {2, 6},
+                       {3, 7},
+                       {4, 8}},
+                      {{1, 8}, {2, 9}},
+                      false,
+                      8};
     WavePlotChannel y{u"电流"_s,
                       u"A"_s,
                       {{0, 10}, {1, 20}, {2, 30}, {3, missing}, {4, 50}},
@@ -101,10 +107,14 @@ int main(int argc, char** argv) {
     auto* candidate = Curve(current, Qt::DashLine);
     Check(baseline->dataSize() == 5,
           "Window must contain three pairs and two breaks");
-    Check(baseline->sample(0) == QPointF(5, 20) &&
-              baseline->sample(2) == QPointF(6, 30) &&
-              baseline->sample(4) == QPointF(8, 50),
-          "Baseline coordinates must map the two channels at common times");
+    Check(
+        baseline->sample(0) == QPointF(5, 20) &&
+            baseline->sample(2) == QPointF(6, 30) &&
+            baseline->sample(4) == QPointF(8, 50),
+        "Baseline coordinates must use the last finite value at common times");
+    Check(baseline->boundingRect() == QRectF(QPointF(5, 20), QPointF(8, 50)),
+          "XY bounds must account only for paired points in the closed time "
+          "window");
     Check(std::isnan(baseline->sample(1).y()) &&
               std::isnan(baseline->sample(3).y()),
           "Unmatched or missing points must break the line");
