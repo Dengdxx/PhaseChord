@@ -659,7 +659,7 @@ class Workbench : public WorkbenchFrame {
           session_.connected()) {
         Refresh();
       }
-      UpdateButtons();
+      UpdateBannerConnection();
     });
     connect(read_trace_, &QPushButton::clicked, this, [this] {
       // 先选父目录再发请求；读取完成后 saveBoardTrace 会在其下新建试验目录。
@@ -1631,11 +1631,22 @@ class Workbench : public WorkbenchFrame {
     waves_->setLiveAvailable(!job_active && !SpinOutputUnknown() && serial &&
                              connected && live_supported &&
                              (!session_.busy() || session_.liveTraceActive()));
+    UpdateBannerConnection();
+  }
+
+  void UpdateBannerConnection() {
+    const auto source = static_cast<Source>(source_->currentData().toInt());
+    const bool can = source == Source::Can;
+    const bool serial = source == Source::Serial;
+    const bool connected = session_.connected();
+    const bool job_active = worker_ != nullptr || spin_active_;
     auto setBannerBadge = [this](const QString& text, const QColor& dot) {
       connection_->setText(text);
       if (connection_dot_) {
-        connection_dot_->setStyleSheet(
-            u"color:%1; font-size:11px;"_s.arg(dot.name()));
+        const auto style = u"color:%1; font-size:11px;"_s.arg(dot.name());
+        if (connection_dot_->styleSheet() != style) {
+          connection_dot_->setStyleSheet(style);
+        }
       }
     };
     const QColor ok_dot = appearance_.statusSuccessInk();

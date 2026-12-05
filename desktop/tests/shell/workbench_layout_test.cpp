@@ -10,6 +10,7 @@
 #include <QFontDatabase>
 #include <QFontInfo>
 #include <QLineEdit>
+#include <QMouseEvent>
 #include <QScrollBar>
 #include <QTemporaryDir>
 #include <cstdio>
@@ -35,7 +36,7 @@ void SettleLayout(Workbench&) {
   }
 }
 
-class RootStyleChanges final : public QObject {
+class StyleChanges final : public QObject {
  public:
   int count = 0;
   bool eventFilter(QObject*, QEvent* event) override {
@@ -43,6 +44,16 @@ class RootStyleChanges final : public QObject {
     return false;
   }
 };
+
+void ClickAt(QWidget* widget, const QPoint& pos) {
+  const QPoint global = widget->mapToGlobal(pos);
+  QMouseEvent press(QEvent::MouseButtonPress, pos, global, Qt::LeftButton,
+                    Qt::LeftButton, Qt::NoModifier);
+  QMouseEvent release(QEvent::MouseButtonRelease, pos, global, Qt::LeftButton,
+                      Qt::NoButton, Qt::NoModifier);
+  QApplication::sendEvent(widget, &press);
+  QApplication::sendEvent(widget, &release);
+}
 
 void CheckPerformance(Workbench& window) {
   auto* summary = window.findChild<QLabel*>(u"deviceStatusSummary"_s);
@@ -56,7 +67,7 @@ void CheckPerformance(Workbench& window) {
                font_probe->font().pixelSize(), design_font);
   RequireLayout(std::abs(design_font - 16) <= 1,
                 "initial button font must match the 16px design size");
-  RootStyleChanges styles;
+  StyleChanges styles;
   window.installEventFilter(&styles);
   const auto measure = [&](const char* label, auto action) {
     SettleLayout(window);
@@ -130,15 +141,41 @@ void CheckPerformance(Workbench& window) {
   QObject::disconnect(readback);
   RequireLayout(replies == 9 && !window.session().busy(),
                 "performance refresh must complete the nine simulated replies");
+  auto* nav = window.findChild<QTabBar*>(u"pageNav"_s);
+  auto* link_dot = window.findChild<QLabel*>(u"deviceLinkDot"_s);
+  auto* banner = window.findChild<QLabel*>(u"connection"_s);
+  RequireLayout(nav && link_dot && banner,
+                "navigation must use the workbench controls");
+  constexpr int wave_tab = 1;
+  constexpr int device_tab = 0;
+  ClickAt(nav, nav->tabRect(wave_tab).center());
+  SettleLayout(window);
+  ClickAt(nav, nav->tabRect(device_tab).center());
+  SettleLayout(window);
+  StyleChanges device_styles;
+  link_dot->installEventFilter(&device_styles);
+  const int navigation_styles = measure("wave-roundtrip", [&] {
+    for (int index : {wave_tab, device_tab}) {
+      ClickAt(nav, nav->tabRect(index).center());
+      SettleLayout(window);
+      RequireLayout(nav->currentIndex() == index,
+                    "tab click must select its page");
+      RequireLayout(
+          banner->text() == (index == wave_tab ? u"录波回放"_s : u"模拟"_s),
+          "tab click must update the banner connection status");
+    }
+  });
+  RequireLayout(device_styles.count == 0,
+                "switching pages must not repolish unchanged device status");
   const int rendered_font = QFontInfo(font_probe->font()).pixelSize();
   std::fprintf(stderr, "performance post-resize-font actual=%d\n",
                rendered_font);
-  RequireLayout(idle == 0 && labels == 0 && visibility == 0 &&
-                    same_height_resize == 0 && changing_resize == 0 &&
-                    fine_resize == 0 && narrow_roundtrip == 0 &&
-                    refresh_styles == 0,
-                "resizing and content updates must not trigger root QSS "
-                "repolish");
+  RequireLayout(
+      idle == 0 && labels == 0 && visibility == 0 && same_height_resize == 0 &&
+          changing_resize == 0 && fine_resize == 0 && narrow_roundtrip == 0 &&
+          refresh_styles == 0 && navigation_styles == 0,
+      "resizing, navigation and content updates must not trigger root QSS "
+      "repolish");
   RequireLayout(std::abs(rendered_font - 16) <= 1,
                 "fixed logical font size must remain 16px across resizes");
 }

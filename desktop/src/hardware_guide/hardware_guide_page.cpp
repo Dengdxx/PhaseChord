@@ -666,6 +666,7 @@ struct HardwareGuidePage::Ui {
     chooseTask(u"power.first-dcbus"_s);
     measurements->setCurrentIndex(measurements->findData(u"vcc"_s));
     chooseMeasurement();
+    refreshPanels();
     showSection(Section::Calibration);
   }
 
@@ -997,7 +998,6 @@ struct HardwareGuidePage::Ui {
     workspace->setCurrentIndex(static_cast<int>(next));
     tabs->button(static_cast<int>(next))->setChecked(true);
     updateResponsiveLayout();
-    refreshPanels();
     if (next == Section::Spin) emit owner->spinSectionEntered();
     if (next == Section::Calibration) emit calibration->readRequested();
   }
