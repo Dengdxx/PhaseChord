@@ -195,6 +195,55 @@ void DrawRasterPolyline(QPainter* painter, const QPolygonF& pixels) {
   }
 }
 
+// 同列的一连串竖直边覆盖同一个区间。合并跨相邻列的等高实色区间，
+// 横向或斜向的边仍按原样连接各列的首尾样点。
+void DrawDenseSolidRaster(QPainter* painter, const QPolygonF& pixels) {
+  const auto pen = painter->pen();
+  const auto brush = painter->brush();
+  const double width = pen.widthF();
+  const double half = width / 2;
+  QVector<QRectF> spans;
+  QVector<QLineF> joins;
+  bool previous_span = false;
+  for (qsizetype first = 0; first < pixels.size();) {
+    const QPointF start = pixels[first];
+    double top = start.y();
+    double bottom = start.y();
+    qsizetype last = first;
+    while (last + 1 < pixels.size() && pixels[last + 1].x() == start.x()) {
+      const double value = pixels[++last].y();
+      top = std::min(top, value);
+      bottom = std::max(bottom, value);
+    }
+    const QRectF span(start.x() - half, top - half, width,
+                      bottom - top + width);
+    const bool has_span = last > first;
+    const bool merge = has_span && previous_span &&
+                       spans.last().top() == span.top() &&
+                       spans.last().bottom() == span.bottom() &&
+                       spans.last().right() >= span.left();
+    if (merge) {
+      // 相邻两列已填满同一个区间，列间的线段也落在该区间内。
+      spans.last().setRight(span.right());
+    } else {
+      if (has_span) {
+        spans.append(span);
+      }
+      if (first > 0) {
+        joins.append(QLineF(pixels[first - 1], start));
+      }
+    }
+    previous_span = has_span;
+    first = last + 1;
+  }
+  painter->setPen(Qt::NoPen);
+  painter->setBrush(pen.brush());
+  painter->drawRects(spans);
+  painter->setBrush(brush);
+  painter->setPen(pen);
+  painter->drawLines(joins);
+}
+
 // 时间有序，可以只映射画布覆盖的样点。曲线数据本身仍用于完整量程和游标读数。
 class TimeCurve : public QwtPlotCurve {
  public:
@@ -314,17 +363,67 @@ class TimeSeriesData : public QwtPointSeriesData {
   QRectF bounds_;
 };
 
+int FirstSampleAt(const WaveLiveSeries& source, double time, int first,
+                  int end) {
+  while (first < end) {
+    const int middle = first + (end - first) / 2;
+    if (source.sample(middle).x() < time) {
+      first = middle + 1;
+    } else {
+      end = middle;
+    }
+  }
+  return first;
+}
+
+class LiveSeriesData final : public QwtSeriesData<QPointF> {
+ public:
+  explicit LiveSeriesData(std::shared_ptr<const WaveLiveSeries> source)
+      : source_(std::move(source)) {
+    if (source_->size() == 0) {
+      return;
+    }
+    const auto extrema = source_->extrema(0, source_->size() - 1);
+    if (extrema.minimum >= 0) {
+      const QPointF low(source_->sample(0).x(),
+                        source_->sample(extrema.minimum).y());
+      const QPointF high(source_->sample(source_->size() - 1).x(),
+                         source_->sample(extrema.maximum).y());
+      bounds_ = QRectF(low, high);
+    }
+  }
+
+  size_t size() const override { return source_->size(); }
+  QPointF sample(size_t index) const override {
+    return source_->sample(static_cast<int>(index));
+  }
+  QRectF boundingRect() const override { return bounds_; }
+  const WaveLiveSeries& source() const { return *source_; }
+
+ private:
+  std::shared_ptr<const WaveLiveSeries> source_;
+  QRectF bounds_{1, 1, -2, -2};
+};
+
 class SegmentedTimeCurve : public TimeCurve {
  public:
   using TimeCurve::TimeCurve;
 
-  void setTimeSamples(const QVector<QPointF>& samples) {
-    setData(new TimeSeriesData(samples));
+  void setTimeSamples(const WavePlotChannel& channel) {
+    if (channel.liveSeries) {
+      setData(new LiveSeriesData(channel.liveSeries));
+    } else {
+      setData(new TimeSeriesData(channel.baseline));
+    }
   }
 
  protected:
   void drawCurve(QPainter* painter, int style, const QwtScaleMap& x, const QwtScaleMap& y,
                  const QRectF& canvas, int from, int to) const override {
+    if (const auto* live = dynamic_cast<const LiveSeriesData*>(data())) {
+      drawLive(painter, style, x, y, canvas, live->source(), from, to);
+      return;
+    }
     const auto* series = dynamic_cast<const TimeSeriesData*>(data());
     if (!series) {
       QwtPlotCurve::drawCurve(painter, style, x, y, canvas, from, to);
@@ -340,6 +439,133 @@ class SegmentedTimeCurve : public TimeCurve {
                               x, y, canvas, std::max(from, segment->start),
                               std::min(to, segment->end - 1));
     }
+  }
+
+ private:
+  void drawLive(QPainter* painter, int style, const QwtScaleMap& x,
+                const QwtScaleMap& y, const QRectF& canvas,
+                const WaveLiveSeries& source, int from, int to) const {
+    if (to - from < std::max(1024.0, 4 * canvas.width())) {
+      for (int i = from; i <= to;) {
+        if (!std::isfinite(source.sample(i).y())) {
+          ++i;
+          continue;
+        }
+        const int first = i++;
+        while (i <= to && !source.breakBefore(i) &&
+               std::isfinite(source.sample(i).y())) {
+          ++i;
+        }
+        QwtPlotCurve::drawCurve(painter, i - first == 1 ? Dots : style, x, y,
+                                canvas, first, i - 1);
+      }
+      return;
+    }
+
+    const double padding = QwtPainter::effectivePenWidth(painter->pen());
+    const QRectF clip = canvas.adjusted(-padding, -padding, padding, padding);
+    const bool steps = style == Steps;
+    const bool raster = painter->paintEngine()->type() == QPaintEngine::Raster;
+    const auto pen = painter->pen();
+    const bool antialias = painter->testRenderHint(QPainter::Antialiasing);
+    QPolygonF pixels;
+    pixels.reserve(static_cast<qsizetype>(canvas.width()) * (steps ? 7 : 4));
+    auto flush = [&] {
+      if (pixels.size() == 1) {
+        painter->drawPoint(pixels.front());
+      } else if (!pixels.isEmpty()) {
+        QwtClipper::clipPolygonF(clip, pixels);
+        double vertical_travel = 0;
+        if (raster && antialias) {
+          for (qsizetype i = 1; i < pixels.size(); ++i) {
+            vertical_travel += std::abs(pixels[i].y() - pixels[i - 1].y());
+          }
+        }
+        // 密集往返的长竖边已经覆盖整列像素。跳过边缘平滑，减少栅格描边开销。
+        const bool heavy_stroke = vertical_travel > 32 * canvas.width();
+        if (heavy_stroke) {
+          painter->setRenderHint(QPainter::Antialiasing, false);
+        }
+        if (heavy_stroke && pen.style() == Qt::SolidLine &&
+            pen.brush().isOpaque() && pen.capStyle() == Qt::SquareCap) {
+          DrawDenseSolidRaster(painter, pixels);
+        } else if (raster) {
+          DrawRasterPolyline(painter, pixels);
+          painter->setPen(pen);
+        } else {
+          painter->drawPolyline(pixels);
+        }
+        if (heavy_stroke) {
+          painter->setRenderHint(QPainter::Antialiasing, antialias);
+        }
+      }
+      pixels.clear();
+    };
+    auto append = [&](const QPointF& sample) {
+      QPointF point(RoundRasterPosition(x.transform(sample.x())),
+                    RoundRasterPosition(y.transform(sample.y())));
+      if (steps && !pixels.isEmpty()) {
+        AppendRasterPoint(pixels, {point.x(), pixels.back().y()});
+      }
+      AppendRasterPoint(pixels, point);
+    };
+    const auto appendSpan = [&](int first, int last, int minimum, int maximum) {
+      std::array<int, 4> points{first, minimum, maximum, last};
+      std::sort(points.begin(), points.end());
+      for (auto it = points.begin(),
+                end = std::unique(points.begin(), points.end());
+           it != end; ++it) {
+        append(source.sample(*it));
+      }
+    };
+
+    // 每列按样点顺序连接各连续片段的首尾与极值。仅逐点检查含断点的列。
+    for (int first = from; first <= to;) {
+      const double column =
+          std::floor(x.transform(source.sample(first).x()) + 0.5);
+      const int end = FirstSampleAt(source, x.invTransform(column + 0.5),
+                                    first + 1, to + 1);
+      const auto extrema = source.extrema(first, end - 1);
+      if (extrema.minimum < 0) {
+        flush();
+      } else if (extrema.hasGap) {
+        for (int start = first; start < end;) {
+          const double start_value = source.sample(start).y();
+          if (source.breakBefore(start) || !std::isfinite(start_value)) {
+            flush();
+          }
+          if (!std::isfinite(start_value)) {
+            ++start;
+            continue;
+          }
+          int minimum = start;
+          int maximum = start;
+          double low = start_value;
+          double high = start_value;
+          int next = start + 1;
+          for (; next < end; ++next) {
+            const double value = source.sample(next).y();
+            if (!std::isfinite(value) || source.breakBefore(next)) {
+              break;
+            }
+            if (value < low) {
+              low = value;
+              minimum = next;
+            }
+            if (value > high) {
+              high = value;
+              maximum = next;
+            }
+          }
+          appendSpan(start, next - 1, minimum, maximum);
+          start = next;
+        }
+      } else {
+        appendSpan(first, end - 1, extrema.minimum, extrema.maximum);
+      }
+      first = end;
+    }
+    flush();
   }
 };
 
@@ -443,44 +669,81 @@ void ConfigureCurve(QwtPlotCurve* curve, const QColor& color, Qt::PenStyle pen_s
   }
 }
 
-// 从按 x 升序排列的样点中查找离 time 最近的点。时间均为秒，返回值借用 samples 内的元素。
-// within_range 为 true 时供游标读数使用，超出首末样点范围即返回 nullptr，缺测点交给读数逻辑处理。
-// 为 false 时供游标吸附使用，跳过缺测点。没有符合条件的样点时返回 nullptr。
-const QPointF* NearestSample(const QVector<QPointF>& samples, double time, bool within_range) {
-  if (samples.empty() || (within_range && (time < samples.front().x() || time > samples.back().x()))) {
-    return nullptr;
+class SampleView {
+ public:
+  SampleView(const WavePlotChannel& channel, Run run)
+      : samples_(run == Baseline ? channel.baseline : channel.candidate),
+        live_(run == Baseline ? channel.liveSeries.get() : nullptr) {}
+
+  int size() const {
+    return live_ ? live_->size() : static_cast<int>(samples_.size());
   }
-  auto next = std::lower_bound(samples.cbegin(), samples.cend(), time,
-                                     [](const QPointF& sample, double value) { return sample.x() < value; });
-  // 加载器会在真实样点前插入同一时刻的断点，读数和吸附都优先用真实样点。
-  while (next != samples.cend() && !std::isfinite(next->y()) && next + 1 != samples.cend() &&
-         (next + 1)->x() == next->x()) {
+  QPointF sample(int index) const {
+    return live_ ? live_->sample(index) : samples_[index];
+  }
+  bool breakBefore(int index) const {
+    return live_ && live_->breakBefore(index);
+  }
+
+  int firstAt(double time) const {
+    if (live_) {
+      return FirstSampleAt(*live_, time, 0, size());
+    }
+    return static_cast<int>(
+        std::lower_bound(samples_.cbegin(), samples_.cend(), time,
+                         [](const QPointF& point, double value) {
+                           return point.x() < value;
+                         }) -
+        samples_.cbegin());
+  }
+
+ private:
+  const QVector<QPointF>& samples_;
+  const WaveLiveSeries* live_;
+};
+
+// 时间均为秒。游标读数保留缺测点，吸附时则跳过缺测点。
+std::optional<QPointF> NearestSample(const SampleView& samples, double time,
+                                     bool within_range) {
+  const int size = samples.size();
+  if (size == 0 || (within_range && (time < samples.sample(0).x() ||
+                                     time > samples.sample(size - 1).x()))) {
+    return std::nullopt;
+  }
+  int next = samples.firstAt(time);
+  // 离线加载器可在真实样点前插入同一时刻的断点。优先选用该时刻的真实样点。
+  while (next + 1 < size && !std::isfinite(samples.sample(next).y()) &&
+         samples.sample(next + 1).x() == samples.sample(next).x()) {
     ++next;
   }
   if (!within_range) {
-    auto previous = next;
-    while (next != samples.cend() && !std::isfinite(next->y())) {
+    int previous = next;
+    while (next < size && !std::isfinite(samples.sample(next).y())) {
       ++next;
     }
-    while (previous != samples.cbegin()) {
-      --previous;
-      if (std::isfinite(previous->y())) {
-        return next == samples.cend() || time - previous->x() <= next->x() - time
-                   ? &*previous : &*next;
+    while (previous > 0) {
+      const auto point = samples.sample(--previous);
+      if (std::isfinite(point.y())) {
+        return next == size ||
+                       time - point.x() <= samples.sample(next).x() - time
+                   ? point
+                   : samples.sample(next);
       }
     }
-    return next == samples.cend() ? nullptr : &*next;
+    return next == size ? std::nullopt : std::optional{samples.sample(next)};
   }
-  if (next != samples.cend() && next->x() == time) {
-    return &*next;
+  if (next < size && (next == 0 || samples.sample(next).x() == time)) {
+    return samples.sample(next);
   }
-  if (next == samples.cbegin()) {
-    return &*next;
+  // 游标落在两段之间时显示缺测。断点时刻的真实样点已在上方处理。
+  if (next < size && samples.breakBefore(next)) {
+    return std::nullopt;
   }
-  if (next == samples.cend() || time - (next - 1)->x() <= next->x() - time) {
-    return &*(next - 1);
+  if (next == size ||
+      time - samples.sample(next - 1).x() <= samples.sample(next).x() - time) {
+    return samples.sample(next - 1);
   }
-  return &*next;
+  return samples.sample(next);
 }
 
 // 读数统一保留 8 位有效数字；带符号值（Δt、Δy）在正数前加 '+'，便于判断增减方向。
@@ -498,10 +761,6 @@ QString Format(double value, const QString& unit, bool signed_value = false) {
 // 来源显示名，图例和读数表共用；图例中的拼接规则见 rebuild。
 QString RunName(Run run) {
   return run == Baseline ? u"基线"_s : u"候选"_s;
-}
-
-const QVector<QPointF>& Samples(const WavePlotChannel& channel, Run run) {
-  return run == Baseline ? channel.baseline : channel.candidate;
 }
 
 // 读数单元格的 tooltip 默认与文本相同；放置游标时补充真实样点时间，
@@ -847,7 +1106,7 @@ void WavePlot::setLiveWindow(QVector<WavePlotChannel> channels, double start_s, 
     for (const auto& plot : state.plots) {
       for (const auto& curve : plot.curves) {
         static_cast<SegmentedTimeCurve*>(curve.item)
-            ->setTimeSamples(state.channels[curve.source_index].baseline);
+            ->setTimeSamples(state.channels[curve.source_index]);
       }
     }
     if (follow) { state.updateReadouts(); }
@@ -911,6 +1170,9 @@ std::pair<double, double> WavePlot::visibleTimeRange() const {
 }
 
 void WavePlot::setCompact(bool compact) {
+  if (state_->compact == compact) {
+    return;
+  }
   state_->compact = compact;
   state_->applyUiMetrics();
   for (const auto& plot : state_->plots) {
@@ -1143,9 +1405,7 @@ void WavePlot::State::rebuild(WavePlot* owner) {
         widget->setAxisFont(axis, annotationFont);
         widget->setAxisMaxMinor(axis, 0);
       }
-      if (compact) {
-        widget->setAxisMaxMajor(QwtPlot::yLeft, 2);
-      }
+      widget->setAxisMaxMajor(QwtPlot::yLeft, compact ? 2 : 8);
       // 离散量没有物理单位，纵轴改称“离散状态”，否则单位为空时轴标题会留白。
       // 紧凑模式下若由外部显示合并图例与轨内标签，则省去 yLeft
       // 竖排标题以留出绘图区。
@@ -1202,7 +1462,7 @@ void WavePlot::State::rebuild(WavePlot* owner) {
       ConfigureCurve(curve, color,
                      channel.reference ? Qt::DashLine : Qt::SolidLine,
                      channel.discrete, line_width);
-      curve->setTimeSamples(channel.baseline);
+      curve->setTimeSamples(channel);
       curve->attach(group->widget);
       group->curves.push_back({curve, color_index, index});
       continue;
@@ -1211,7 +1471,8 @@ void WavePlot::State::rebuild(WavePlot* owner) {
     const bool hasCandidate = std::any_of(channel.candidate.cbegin(), channel.candidate.cend(),
                                           [](const QPointF& point) { return std::isfinite(point.y()); });
     for (Run run : {Baseline, Candidate}) {
-      const auto& samples = Samples(channel, run);
+      const auto& samples =
+          run == Baseline ? channel.baseline : channel.candidate;
       if (samples.empty()) {
         continue;
       }
@@ -1288,13 +1549,13 @@ void WavePlot::State::setTimeRange(double minimum, double maximum) {
 // 只记录时间、不记录具体曲线：两轮采样网格可能不同，读数表各按自己的样点取最近值。
 // 吸附时间未变化时不重绘，避免拖动经过同一段样点时反复整图渲染。
 void WavePlot::State::placeCursor(qsizetype cursor, const Plot& plot, double time) {
-  const QPointF* nearest = nullptr;
+  std::optional<QPointF> nearest;
   for (const WavePlotChannel& channel : channels) {
     if (channel.unit != plot.unit || channel.discrete != plot.discrete) {
       continue;
     }
     for (Run run : {Baseline, Candidate}) {
-      const QPointF* point = NearestSample(Samples(channel, run), time, false);
+      const auto point = NearestSample({channel, run}, time, false);
       if (point && std::isfinite(point->y()) &&
           (!nearest || std::abs(point->x() - time) < std::abs(nearest->x() - time))) {
         nearest = point;
@@ -1372,9 +1633,9 @@ std::optional<WavePlot::State::Measurement> WavePlot::State::measurementAt(
       continue;
     }
     for (Run run : {Baseline, Candidate}) {
-      const auto& samples = Samples(channel, run);
+      const SampleView samples(channel, run);
       if (cursor) {
-        const auto* point = NearestSample(samples, *cursor_time[*cursor], true);
+        const auto point = NearestSample(samples, *cursor_time[*cursor], true);
         if (point && std::isfinite(point->y())) {
           const double distance = std::abs(y_map.transform(point->y()) - position.y());
           if (distance < nearest) {
@@ -1384,16 +1645,19 @@ std::optional<WavePlot::State::Measurement> WavePlot::State::measurementAt(
         }
         continue;
       }
-      auto point = std::lower_bound(samples.cbegin(), samples.cend(), minimum,
-                                    [](const QPointF& sample, double time) { return sample.x() < time; });
-      for (; point != samples.cend() && point->x() <= maximum; ++point) {
-        if (!std::isfinite(point->y())) {
+      for (int i = samples.firstAt(minimum); i < samples.size(); ++i) {
+        const auto point = samples.sample(i);
+        if (point.x() > maximum) {
+          break;
+        }
+        if (!std::isfinite(point.y())) {
           continue;
         }
-        const double distance = std::hypot(x_map.transform(point->x()) - position.x(),
-                                           y_map.transform(point->y()) - position.y());
+        const double distance =
+            std::hypot(x_map.transform(point.x()) - position.x(),
+                       y_map.transform(point.y()) - position.y());
         if (distance < nearest) {
-          result = Measurement{std::nullopt, index, run, *point};
+          result = Measurement{std::nullopt, index, run, point};
           nearest = distance;
         }
       }
@@ -1430,8 +1694,10 @@ void WavePlot::State::updateMeasurements() {
   for (auto& item : measurements) {
     if (item.cursor) {
       item.sample.setX(*cursor_time[*item.cursor]);
-      const auto* nearest = item.channel >= 0 ? NearestSample(Samples(channels[item.channel], item.run),
-                                                             item.sample.x(), true) : nullptr;
+      const auto nearest =
+          item.channel >= 0 ? NearestSample({channels[item.channel], item.run},
+                                            item.sample.x(), true)
+                            : std::nullopt;
       item.sample.setY(nearest ? nearest->y() : std::numeric_limits<double>::quiet_NaN());
     }
   }
@@ -1559,23 +1825,23 @@ void WavePlot::State::updateReadouts() {
 
   for (const WavePlotChannel& channel : channels) {
     for (Run run : {Baseline, Candidate}) {
-      const auto& samples = Samples(channel, run);
-      if (samples.empty()) {
+      const SampleView samples(channel, run);
+      if (samples.size() == 0) {
         continue;
       }
       const int row = readouts->rowCount();
       readouts->insertRow(row);
       SetCell(readouts, row, 0, channel.name);
       SetCell(readouts, row, 1, showing_live ? u"示波"_s : RunName(run));
-      std::array<const QPointF*, 2> points{};
+      std::array<std::optional<QPointF>, 2> points;
       for (Cursor cursor : {A, B}) {
         if (cursor_time[cursor]) {
           points[cursor] = NearestSample(samples, *cursor_time[cursor], true);
           if (points[cursor] && !std::isfinite(points[cursor]->y())) {
-            points[cursor] = nullptr;
+            points[cursor].reset();
           }
         }
-        const QPointF* point = points[cursor];
+        const auto& point = points[cursor];
         SetCell(readouts, row, 2 + cursor, point ? Format(point->y(), channel.unit) : missing,
                 point ? u"样点时间 %1"_s.arg(Format(point->x(), u"s"_s)) : QString());
       }

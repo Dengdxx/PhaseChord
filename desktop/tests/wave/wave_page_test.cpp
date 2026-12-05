@@ -289,19 +289,35 @@ int main(int argc, char** argv) {
   }
   auto* iq = IqCurve(page);
   Require(iq && iq->dataSize() == 0 && replay->isVisible() && actions->isHidden(), "live waiting view");
+  auto* time_chart = iq->plot();
+  Require(time_chart->axisMaxMajor(QwtPlot::yLeft) == 8,
+          "normal live plot major tick count");
+  // 用不同的刻度数验证刷新样点时不会再次应用主图的紧凑样式。
+  time_chart->setAxisMaxMajor(QwtPlot::yLeft, 5);
   page.appendLiveSample(LiveRow(0xfffffffaU, 0xfffffffaU, 0.25));
   page.appendLiveSample(LiveRow(4, 4, 0.5));
   page.appendLiveSample(LiveRow(24, 24, 0.75));
-  WaitForLivePaint([&] { return IqCurve(page) == iq && iq->dataSize() == 4; });
-  Require(IqCurve(page) == iq && iq->dataSize() == 4, "live repaint rebuilt the curve or lost a gap");
-  Require(iq->sample(0) == QPointF(0, 0.25) && iq->sample(1) == QPointF(0.01, 0.5) &&
-              std::isnan(iq->sample(2).y()) && iq->sample(3) == QPointF(0.03, 0.75),
+  WaitForLivePaint([&] { return IqCurve(page) == iq && iq->dataSize() == 3; });
+  Require(IqCurve(page) == iq && iq->dataSize() == 3,
+          "live repaint rebuilt the curve or lost a raw sample");
+  Require(iq->sample(0) == QPointF(0, 0.25) &&
+              iq->sample(1) == QPointF(0.01, 0.5) &&
+              iq->sample(2) == QPointF(0.03, 0.75),
           "live wraps or missing samples changed the time axis");
   Require(Detail(page, u"waveAlignment"_s).contains(u"缺失 1"_s), "missing live sample not reported");
+  Require(time_chart->axisMaxMajor(QwtPlot::yLeft) == 5,
+          "live samples reapplied unchanged view metrics");
+  show_primary->setChecked(true);
+  analysis_mode->setCurrentIndex(1);
+  Require(time_chart->axisMaxMajor(QwtPlot::yLeft) == 2,
+          "analysis did not compact the primary chart");
+  analysis_mode->setCurrentIndex(0);
+  Require(time_chart->axisMaxMajor(QwtPlot::yLeft) == 8,
+          "closing analysis did not restore the primary chart");
 
   EnterManualRange(page, u"时域纵轴"_s, false, u"-2"_s, u"2"_s);
   page.appendLiveSample(LiveRow(34, 34, 4.0));
-  WaitForLivePaint([&] { return iq->dataSize() == 5; });
+  WaitForLivePaint([&] { return iq->dataSize() == 4; });
   const auto y_range = [&]() -> const QwtScaleDiv& { return iq->plot()->axisScaleDiv(QwtPlot::yLeft); };
   Require(y_range().lowerBound() == -2 && y_range().upperBound() == 2 &&
               iq->sample(iq->dataSize() - 1).y() == 4.0,
@@ -385,6 +401,16 @@ int main(int argc, char** argv) {
   WaitForLivePaint([&] { return iq->dataSize() == 100 && iq->sample(99).y() == 100; });
   Require(iq->dataSize() == 100 && iq->sample(0) == QPointF(0, 1) && iq->sample(99) == QPointF(0, 100),
           "evicting a sample with the same tick did not update the paused window");
+  // 追加覆盖整块和尾块。下一次刷新前仍应读到此前发布的样点。
+  for (quint32 i = 101; i <= 300; ++i) {
+    page.appendLiveSample(LiveRow(100, i * 10, i));
+  }
+  Require(iq->sample(0) == QPointF(0, 1) && iq->sample(99) == QPointF(0, 100),
+          "trimming history modified the displayed snapshot before refresh");
+  WaitForLivePaint([&] { return iq->sample(99) == QPointF(0, 300); });
+  Require(iq->dataSize() == 100 && iq->sample(0) == QPointF(0, 201) &&
+              iq->sample(99) == QPointF(0, 300),
+          "trimming across cache blocks changed the live sample window");
   page.endLive({});
   page.beginLive(1000, 10, true);
   int adc_channels = 0;
@@ -401,8 +427,11 @@ int main(int argc, char** argv) {
   raw_first.insert(u"adc_a"_s, 0);
   raw_first.insert(u"adc_b"_s, 4095);
   raw_first.insert(u"adc_c"_s, 2048);
+  raw_first.insert(u"position"_s, 0.98);
+  auto raw_second = LiveRow(10, 10, 0.25);
+  raw_second.insert(u"position"_s, 0.02);
   page.appendLiveSample(raw_first);
-  page.appendLiveSample(LiveRow(10, 10, 0.25));
+  page.appendLiveSample(raw_second);
   WaitForLivePaint([&] {
     const auto* curve = IqCurve(page);
     return curve && curve->dataSize() == 2;
@@ -419,6 +448,25 @@ int main(int argc, char** argv) {
     }
   }
   Require(adc_curves == 3, "expected three plotted ADC curves");
+  // 位置只用作 X 轴，未勾选为 Y 通道；跨圈仍须在两个真实样点之间断线。
+  const int position_x = x_axis->findText(u"位置"_s);
+  Require(position_x > 0, "missing position channel for XY");
+  x_axis->setCurrentIndex(position_x);
+  bool found_live_xy = false;
+  for (const auto* chart : xy_view->findChildren<QwtPlot*>()) {
+    for (const auto* item : chart->itemList(QwtPlotItem::Rtti_PlotCurve)) {
+      const auto* curve = static_cast<const QwtPlotCurve*>(item);
+      if (curve->title().text().contains(u"Iq 电流"_s) &&
+          curve->pen().style() == Qt::SolidLine) {
+        found_live_xy = curve->dataSize() == 3 &&
+                        curve->sample(0) == QPointF(0.98, 0.25) &&
+                        std::isnan(curve->sample(1).y()) &&
+                        curve->sample(2) == QPointF(0.02, 0.25);
+      }
+    }
+  }
+  Require(found_live_xy,
+          "live XY lost an unchecked X channel or the position wrap");
   page.endLive({});
   std::puts("wave page checks passed");
 }

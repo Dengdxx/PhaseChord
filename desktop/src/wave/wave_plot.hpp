@@ -21,6 +21,27 @@ class AppearanceTheme;
 /** 返回共享通道色板中的颜色。color_index 须为非负索引。 */
 QColor wavePlotChannelColor(qsizetype color_index);
 
+/** 实时通道的不可变样点视图。横坐标为有限、非递减的秒数，非有限纵坐标表示缺测。
+ */
+class WaveLiveSeries {
+ public:
+  struct Extrema {
+    int minimum = -1;
+    int maximum = -1;
+    bool hasGap = false;
+  };
+
+  virtual ~WaveLiveSeries() = default;
+  virtual int size() const = 0;
+  /** index 须在 [0, size()) 内。 */
+  virtual QPointF sample(int index) const = 0;
+  /** 若当前有效点与前一点断开则返回 true。index 须在 [0, size()) 内。 */
+  virtual bool breakBefore(int index) const = 0;
+  /** 查询闭区间 [first, last]。须为非空有效区间。无有限值时极值索引为 -1。
+   * 区间内有缺测点或任何 breakBefore 标记时，hasGap 为 true。 */
+  virtual Extrema extrema(int first, int last) const = 0;
+};
+
 // 一条待绘制的信号：同一通道的两轮录波共用名称、单位和颜色。
 struct WavePlotChannel {
   QString name;
@@ -34,6 +55,8 @@ struct WavePlotChannel {
   int colorIndex = -1;
   // 实时示波的参考通道使用虚线；离线录波仍按基线与候选区分线型。
   bool reference = false;
+  // 实时窗口优先采用此视图。游标仍按原始样点读取。
+  std::shared_ptr<const WaveLiveSeries> liveSeries;
 };
 
 /** 紧凑分图画布左上与右上角的标题和实时读数覆盖信息。 */

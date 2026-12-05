@@ -179,17 +179,249 @@ double CaptureTimeScale(const wave::Capture* capture, double interval_ms) {
   std::nth_element(intervals.begin(), middle, intervals.end());
   return (interval_ms / 1000.0) / *middle;
 }
+
+constexpr int kLiveBlockSize = 64;
+constexpr std::size_t kLiveSignalCount =
+    static_cast<std::size_t>(wave::Signal::Count);
+constexpr auto kPositionSignal =
+    static_cast<std::size_t>(wave::Signal::Position);
+
+struct LiveSampleBlock {
+  std::array<double, kLiveBlockSize> times;
+  std::array<std::array<double, kLiveBlockSize>, kLiveSignalCount> values;
+  std::array<bool, kLiveBlockSize> gaps;
+  std::array<bool, kLiveBlockSize> position_wraps;
+  std::array<WaveLiveSeries::Extrema, kLiveSignalCount> extrema;
+
+  bool breakBefore(std::size_t signal, int index) const {
+    return gaps[index] || (signal == kPositionSignal && position_wraps[index]);
+  }
+};
+
+struct LiveSampleWindow {
+  // 完整块发布后只读。尾块追加前先分离，图表仍能读取上一帧。
+  QVector<std::shared_ptr<const LiveSampleBlock>> blocks;
+  int offset;
+  int count;
+  double scale;
+};
+
+class LivePlotSeries final : public WaveLiveSeries {
+ public:
+  LivePlotSeries(std::shared_ptr<const LiveSampleWindow> window,
+                 wave::Signal signal)
+      : window_(std::move(window)), signal_(static_cast<std::size_t>(signal)) {}
+
+  int size() const override { return window_->count; }
+
+  QPointF sample(int index) const override {
+    const int absolute = window_->offset + index;
+    const auto& block = *window_->blocks[absolute / kLiveBlockSize];
+    const int local = absolute % kLiveBlockSize;
+    return {block.times[local] * window_->scale, block.values[signal_][local]};
+  }
+
+  bool breakBefore(int index) const override {
+    const int absolute = window_->offset + index;
+    return index > 0 && window_->blocks[absolute / kLiveBlockSize]->breakBefore(
+                            signal_, absolute % kLiveBlockSize);
+  }
+
+  Extrema extrema(int first, int last) const override {
+    Extrema result;
+    double minimum = std::numeric_limits<double>::infinity();
+    double maximum = -minimum;
+    const int begin = window_->offset + first;
+    const int end = window_->offset + last + 1;
+    const auto include = [&](double value, int index) {
+      if (value < minimum) {
+        minimum = value;
+        result.minimum = index;
+      }
+      if (value > maximum) {
+        maximum = value;
+        result.maximum = index;
+      }
+    };
+    for (int at = begin; at < end;) {
+      const int base = at - at % kLiveBlockSize;
+      const int stop = std::min(base + kLiveBlockSize, end);
+      const auto& block = *window_->blocks[base / kLiveBlockSize];
+      const auto& values = block.values[signal_];
+      if (at == base && stop - base == kLiveBlockSize) {
+        const auto& bounds = block.extrema[signal_];
+        result.hasGap |= bounds.hasGap;
+        if (bounds.minimum >= 0) {
+          include(values[bounds.minimum],
+                  base + bounds.minimum - window_->offset);
+          include(values[bounds.maximum],
+                  base + bounds.maximum - window_->offset);
+        }
+      } else {
+        for (int i = at - base; i < stop - base; ++i) {
+          const double value = values[i];
+          result.hasGap |=
+              block.breakBefore(signal_, i) || !std::isfinite(value);
+          if (std::isfinite(value)) {
+            include(value, base + i - window_->offset);
+          }
+        }
+      }
+      at = stop;
+    }
+    return result;
+  }
+
+  QVector<QPointF> materialize() const {
+    QVector<QPointF> points;
+    points.reserve(size());
+    const int begin = window_->offset;
+    const int end = begin + size();
+    for (int at = begin; at < end;) {
+      const int base = at - at % kLiveBlockSize;
+      const int stop = std::min(base + kLiveBlockSize, end);
+      const auto& block = *window_->blocks[base / kLiveBlockSize];
+      const auto& values = block.values[signal_];
+      for (; at < stop; ++at) {
+        const int i = at - base;
+        const double time = block.times[i] * window_->scale;
+        if (at > begin && block.breakBefore(signal_, i)) {
+          points.append({time, std::numeric_limits<double>::quiet_NaN()});
+        }
+        points.append({time, values[i]});
+      }
+    }
+    return points;
+  }
+
+ private:
+  std::shared_ptr<const LiveSampleWindow> window_;
+  std::size_t signal_;
+};
+
+class LiveHistory {
+ public:
+  bool empty() const { return count_ == 0; }
+  int size() const { return count_; }
+
+  double time(int index) const {
+    const int absolute = offset_ + index;
+    return blocks_[absolute / kLiveBlockSize]->times[absolute % kLiveBlockSize];
+  }
+
+  int bound(double time, bool upper, int first = 0) const {
+    int last = count_;
+    while (first < last) {
+      const int middle = first + (last - first) / 2;
+      const double value = this->time(middle);
+      if (value < time || (upper && value == time)) {
+        first = middle + 1;
+      } else {
+        last = middle;
+      }
+    }
+    return first;
+  }
+
+  void append(double time, const std::array<double, kLiveSignalCount>& values,
+              bool gap) {
+    const int local = (offset_ + count_) % kLiveBlockSize;
+    const double position = values[kPositionSignal];
+    const bool wrapped = !empty() && std::abs(position - last_position_) > 0.5;
+    last_position_ = position;
+    if (local == 0) {
+      blocks_.push_back(std::make_shared<LiveSampleBlock>());
+    } else if (!blocks_.back().unique()) {
+      blocks_.back() = std::make_shared<LiveSampleBlock>(*blocks_.back());
+    }
+    auto& block = *blocks_.back();
+    block.times[local] = time;
+    block.gaps[local] = gap;
+    block.position_wraps[local] = wrapped;
+    for (std::size_t signal = 0; signal < values.size(); ++signal) {
+      const double value = values[signal];
+      auto& samples = block.values[signal];
+      samples[local] = value;
+      auto& bounds = block.extrema[signal];
+      const bool finite = std::isfinite(value);
+      bounds.hasGap |= !finite || block.breakBefore(signal, local);
+      if (!finite) {
+        continue;
+      }
+      if (bounds.minimum < 0 || value < samples[bounds.minimum]) {
+        bounds.minimum = local;
+      }
+      if (bounds.maximum < 0 || value > samples[bounds.maximum]) {
+        bounds.maximum = local;
+      }
+    }
+    ++count_;
+  }
+
+  void trim(int limit) {
+    if (count_ <= limit) {
+      return;
+    }
+    offset_ += count_ - limit;
+    count_ = limit;
+    while (offset_ >= kLiveBlockSize) {
+      blocks_.pop_front();
+      offset_ -= kLiveBlockSize;
+    }
+  }
+
+  void clear() {
+    blocks_.clear();
+    offset_ = 0;
+    count_ = 0;
+  }
+
+  std::shared_ptr<const LiveSampleWindow> window(int first, int last,
+                                                 double scale) const {
+    const int begin = offset_ + first;
+    const int end = offset_ + last;
+    auto window = std::make_shared<LiveSampleWindow>();
+    window->offset = begin % kLiveBlockSize;
+    window->count = last - first;
+    window->scale = scale;
+    if (first != last) {
+      const int first_block = begin / kLiveBlockSize;
+      const int last_block = (end - 1) / kLiveBlockSize;
+      window->blocks.reserve(last_block - first_block + 1);
+      for (int block = first_block; block <= last_block; ++block) {
+        window->blocks.append(blocks_[block]);
+      }
+    }
+    return window;
+  }
+
+ private:
+  std::deque<std::shared_ptr<LiveSampleBlock>> blocks_;
+  int offset_ = 0;
+  int count_ = 0;
+  double last_position_ = 0;
+};
+
+// X–Y
+// 和分析继续使用窗内所有原始点。时域图已持有样点视图，分析缓存只保留展开后的点。
+void MaterializeLiveChannels(QVector<WavePlotChannel>& channels) {
+  for (auto& channel : channels) {
+    if (!channel.liveSeries) {
+      continue;
+    }
+    // 页面创建的实时视图统一使用 LivePlotSeries，可按块展开各通道。
+    const auto& series =
+        static_cast<const LivePlotSeries&>(*channel.liveSeries);
+    channel.baseline = series.materialize();
+    channel.liveSeries.reset();
+  }
+}
 }
 
 // 页面状态：两轮录波、动作与通道控件，以及由勾选状态刷新波形图的逻辑。
 struct WavePage::State {
   enum class View { Playback, Live, Stopped };
   enum class LiveRefresh { Controls, Samples, ResetWindow };
-  struct LiveSample {
-    double time;
-    std::array<double, static_cast<std::size_t>(wave::Signal::Count)> values;
-    bool gap;
-  };
 
   std::optional<wave::Run> baseline;
   std::optional<wave::Run> candidate;
@@ -248,9 +480,10 @@ struct WavePage::State {
   quint64 elapsed_live_ticks = 0;
   quint64 missing_live_samples = 0;
   quint64 received_live_samples = 0;
-  std::deque<LiveSample> live_samples;
+  LiveHistory live_samples;
   // 时窗起止（秒）、时基缩放、尾后样点序号和窗内样点数。序号可区分相同 tick 的样点。
-  std::optional<std::tuple<double, double, double, quint64, qsizetype>> painted_live_window;
+  std::optional<std::tuple<double, double, double, quint64, int>>
+      painted_live_window;
   QSet<int> playback_checks;
   QVector<WavePlotChannel> plot_channels;
   QVector<WavePlotChannel> x_series;
@@ -288,9 +521,7 @@ struct WavePage::State {
     plot->restoreCursors(positions);
   }
 
-  void trimLiveCache() {
-    while (live_samples.size() > static_cast<std::size_t>(history_limit->value())) { live_samples.pop_front(); }
-  }
+  void trimLiveCache() { live_samples.trim(history_limit->value()); }
 
   WavePlotChannel playbackChannel(int index, const wave::Capture* capture, const wave::Capture* other) const {
     const auto& signal = wave::signalsInfo()[index];
@@ -340,7 +571,7 @@ struct WavePage::State {
            (extra_x.contains(index) && channels->item(index)->flags().testFlag(Qt::ItemIsEnabled)));
   }
 
-  void refreshViews() const {
+  void refreshViews() {
     const auto [minimum, maximum] = plot->visibleTimeRange();
     const bool analyze = analysis_mode->currentIndex() > 0;
     const bool primary = !analyze || show_primary->isChecked();
@@ -351,7 +582,13 @@ struct WavePage::State {
     xy_plot->setVisible(primary && xy);
     show_primary->setVisible(analyze);
     analysis->setVisible(analyze);
-    if (primary && xy) { xy_plot->setChannels(x_series, plot_channels, minimum, maximum); }
+    if (analyze || (primary && xy)) {
+      MaterializeLiveChannels(plot_channels);
+    }
+    if (primary && xy) {
+      MaterializeLiveChannels(x_series);
+      xy_plot->setChannels(x_series, plot_channels, minimum, maximum);
+    }
     if (analyze) { analysis->setChannels(plot_channels, minimum, maximum); }
     range_button->setEnabled(!plot_channels.isEmpty());
   }
@@ -365,11 +602,13 @@ struct WavePage::State {
 
   double latestEnd() const {
     const double span = rawWindowSpan();
-    return live_samples.empty() ? span : std::max(span, live_samples.back().time);
+    return live_samples.empty()
+               ? span
+               : std::max(span, live_samples.time(live_samples.size() - 1));
   }
 
   double earliestEnd() const {
-    return rawWindowSpan() + (live_samples.empty() ? 0 : live_samples.front().time);
+    return rawWindowSpan() + (live_samples.empty() ? 0 : live_samples.time(0));
   }
 
   QSet<int> checkedChannels() const {
@@ -404,10 +643,8 @@ struct WavePage::State {
     review_end = std::clamp(review_end, earliest, latest);
     const double start = review_end - rawWindowSpan();
     const double scale = liveTimeScale();
-    const auto first = std::lower_bound(live_samples.begin(), live_samples.end(), start,
-                                        [](const LiveSample& sample, double time) { return sample.time < time; });
-    const auto last = std::upper_bound(first, live_samples.end(), review_end,
-                                       [](double time, const LiveSample& sample) { return time < sample.time; });
+    const int first = live_samples.bound(start, false);
+    const int last = live_samples.bound(review_end, true, first);
     const QSignalBlocker block(history);
     const bool can_scrub = latest > earliest;
     history->setRange(0, can_scrub ? kHistorySliderSteps : 0);
@@ -424,13 +661,16 @@ struct WavePage::State {
                               .arg(state).arg(live_samples.size()).arg(missing_live_samples));
     }
     live_dirty = false;
-    const auto window = std::make_tuple(start, review_end, scale,
-        received_live_samples - static_cast<quint64>(live_samples.end() - last),
-        static_cast<qsizetype>(last - first));
+    const auto window =
+        std::make_tuple(start, review_end, scale,
+                        received_live_samples -
+                            static_cast<quint64>(live_samples.size() - last),
+                        last - first);
     // 回看时，新样点可能全在窗外。此时只更新缓存信息，保留曲线、分析结果和测量读数。
     if (reason == LiveRefresh::Samples && painted_live_window == window) { return; }
     painted_live_window = window;
 
+    const auto snapshot = live_samples.window(first, last, scale);
     QVector<WavePlotChannel> visible;
     x_series.clear();
     const auto& info = wave::signalsInfo();
@@ -441,20 +681,14 @@ struct WavePage::State {
       const auto& signal = info[i];
       WavePlotChannel channel{SignalName(signal.name), signal.unit, {}, {}, signal.discrete,
                               static_cast<int>(signal.signal)};
-      channel.baseline.reserve(last - first);
-      for (auto it = first; it != last; ++it) {
-        const auto& sample = *it;
-        const double value = sample.values[i];
-        const auto& points = channel.baseline;
-        const bool wrapped = signal.signal == wave::Signal::Position && !points.empty() &&
-                             std::abs(points.back().y() - value) > 0.5;
-        if (!points.empty() && (sample.gap || wrapped)) {
-          channel.baseline.append({sample.time * scale, std::numeric_limits<double>::quiet_NaN()});
-        }
-        channel.baseline.append({sample.time * scale, value});
+      channel.liveSeries =
+          std::make_shared<LivePlotSeries>(snapshot, signal.signal);
+      if (x) {
+        x_series.push_back(channel);
       }
-      if (x) { x_series.push_back(channel); }
-      if (checked) { visible.push_back(std::move(channel)); }
+      if (checked) {
+        visible.push_back(std::move(channel));
+      }
     }
     plot_channels = std::move(visible);
     plot->setLiveWindow(plot_channels, start * scale, review_end * scale, view == View::Live && follow_live);
@@ -1150,14 +1384,16 @@ void WavePage::appendLiveSample(const QJsonObject& row) {
   }
   s.last_live_tick = tick;
   s.last_live_cycle = cycle;
-  State::LiveSample sample{static_cast<double>(s.elapsed_live_ticks) / s.live_tick_hz, {}, gap};
-  std::size_t index = 0;
+  std::array<double, kLiveSignalCount> samples;
   for (const auto& signal : wave::signalsInfo()) {
     const auto value = row.value(signal.name);
-    sample.values[index++] = value.isBool() ? (value.toBool() ? 1.0 : 0.0)
-                                           : value.toDouble(std::numeric_limits<double>::quiet_NaN());
+    samples[static_cast<std::size_t>(signal.signal)] =
+        value.isBool()
+            ? (value.toBool() ? 1.0 : 0.0)
+            : value.toDouble(std::numeric_limits<double>::quiet_NaN());
   }
-  s.live_samples.push_back(std::move(sample));
+  s.live_samples.append(
+      static_cast<double>(s.elapsed_live_ticks) / s.live_tick_hz, samples, gap);
   ++s.received_live_samples;
   s.trimLiveCache();
   s.live_dirty = true;

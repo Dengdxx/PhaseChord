@@ -144,8 +144,9 @@ void CheckManualRanges() {
         "Automatic range did not clear the manual value range");
 }
 
-QImage DrawCurves(const QList<QwtPlotCurve*>& curves, double start, double stop) {
-  QImage image(320, 160, QImage::Format_ARGB32_Premultiplied);
+QImage DrawCurves(const QList<QwtPlotCurve*>& curves, double start, double stop,
+                  QSize size = {320, 160}) {
+  QImage image(size, QImage::Format_ARGB32_Premultiplied);
   image.fill(Qt::white);
   const QRectF canvas(image.rect());
   QwtScaleMap x;
@@ -295,6 +296,132 @@ void CheckDenseRasterRendering() {
   recovered.setSamples(QVector<QPointF>{{after_gap, 2}, {window_end, 2}});
   Check(DrawCurves({live}, 0, window_end) == DrawCurves({&reference, &recovered}, 0, window_end),
         "Dense raster rendering connected live segments across a gap");
+}
+
+class IndexedLiveSeries final : public WaveLiveSeries {
+ public:
+  explicit IndexedLiveSeries(bool switching = false) : switching_(switching) {}
+
+  int size() const override { return 900001; }
+  QPointF sample(int index) const override {
+    ++reads;
+    const double time =
+        index * 1.e-5 + (index >= 300000 ? 1. : 0.) +
+        (switching_ && index >= 150000 && index < 300000 ? 0.5 : 0.);
+    const double value = index == 123456 ? 5. : index == 123458 ? -1. : 0.;
+    if (index >= 600000 && index <= 800000) {
+      return {time,
+              index == 700000 ? 3. : std::numeric_limits<double>::quiet_NaN()};
+    }
+    if (switching_ && index < 300000) {
+      return {time,
+              index < 150000 ? (index % 2 ? 3. : 5.) : (index % 2 ? -1. : 0.)};
+    }
+    return {time, value};
+  }
+  bool breakBefore(int index) const override { return index == 300000; }
+  Extrema extrema(int first, int last) const override {
+    if (switching_) {
+      Extrema result;
+      double low = std::numeric_limits<double>::infinity();
+      double high = -low;
+      for (int i = first; i <= last; ++i) {
+        const double value = sample(i).y();
+        result.hasGap |= breakBefore(i) || !std::isfinite(value);
+        if (value < low) {
+          low = value;
+          result.minimum = i;
+        }
+        if (value > high) {
+          high = value;
+          result.maximum = i;
+        }
+      }
+      return result;
+    }
+    const auto contains = [first, last](int i) {
+      return first <= i && i <= last;
+    };
+    const int finite = first < 600000 || first > 800000 ? first
+                       : last > 800000                  ? 800001
+                       : contains(700000)               ? 700000
+                                                        : -1;
+    const int maximum = contains(123456)   ? 123456
+                        : contains(700000) ? 700000
+                                           : finite;
+    return {contains(123458) ? 123458 : finite, maximum,
+            contains(300000) || (first <= 800000 && last >= 600000)};
+  }
+
+  mutable int reads = 0;
+
+ private:
+  bool switching_;
+};
+
+bool HasInkAt(const QImage& image, double seconds, double value) {
+  const int x = qRound(seconds * image.width() / 10);
+  const int y = qRound((6 - value) * image.height() / 8);
+  for (int py = y - 2; py <= y + 2; ++py) {
+    for (int px = x - 2; px <= x + 2; ++px) {
+      if (image.pixelColor(px, py) != QColor(Qt::white)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+void CheckIndexedLiveRendering() {
+  WavePlot plot;
+  const auto series = std::make_shared<IndexedLiveSeries>();
+  WavePlotChannel channel{u"索引波形"_s, u"A"_s};
+  channel.liveSeries = series;
+  plot.setLiveWindow({channel}, 0, 10, true);
+  auto* chart = plot.findChild<QwtPlot*>();
+  auto* curve = static_cast<QwtPlotCurve*>(
+      chart->itemList(QwtPlotItem::Rtti_PlotCurve).front());
+
+  series->reads = 0;
+  const auto image = DrawCurves({curve}, 0, 10);
+  const auto inkAt = [&image](double seconds, double value) {
+    return HasInkAt(image, seconds, value);
+  };
+  Check(inkAt(1.23456, 5) && inkAt(1.23458, -1),
+        "Dense live rendering discarded an extremum");
+  Check(!inkAt(3.5, 0), "Dense live rendering bridged a marked time gap");
+  Check(!inkAt(7.5, 1.5) && inkAt(8, 3) && !inkAt(8.5, 1.5),
+        "Dense live rendering bridged missing data or discarded an isolated "
+        "point");
+  Check(series->reads < 25000,
+        "Dense drawing traversed the original live samples");
+  Check(curve->dataSize() == static_cast<size_t>(series->size()) &&
+            curve->sample(123456).y() == 5,
+        "Dense rendering replaced original Qwt samples");
+
+  plot.setLiveWindow({channel}, 0, 10, false);
+  plot.restoreCursors({series->sample(123456).x(), series->sample(123458).x()});
+  auto* table = plot.findChild<QTableWidget*>();
+  Check(
+      table && Cell(table, 0, 2) == u"5 A"_s && Cell(table, 0, 3) == u"-1 A"_s,
+      "Paused live cursors measured reduced display geometry instead of "
+      "original samples");
+  plot.restoreCursors({3.5, 4.0});
+  Check(Cell(table, 0, 2) == u"—"_s && Cell(table, 0, 3) == u"0 A"_s,
+        "Paused live cursors must report missing data between runs and the "
+        "exact value at the break time");
+
+  channel.liveSeries = std::make_shared<IndexedLiveSeries>(true);
+  plot.setLiveWindow({channel}, 0, 10, true);
+  const auto switching = DrawCurves({curve}, 0, 10, {320, 640});
+  Check(HasInkAt(switching, 0.5, 5) && HasInkAt(switching, 0.5, 3) &&
+            HasInkAt(switching, 2.5, 0) && HasInkAt(switching, 2.5, -1),
+        "Solid raster spans lost the switching envelope");
+  Check(HasInkAt(switching, 1.75, 1.5),
+        "Different solid raster spans lost their original diagonal join");
+  Check(!HasInkAt(switching, 3.75, 0) && HasInkAt(switching, 8, 3) &&
+            !HasInkAt(switching, 7.5, 1.5),
+        "Solid raster spans crossed a gap or removed an isolated sample");
 }
 
 class SlowRasterFrame : public QwtPlotItem {
@@ -711,6 +838,7 @@ int main(int argc, char** argv) {
     CheckMeasurements();
     CheckVisibleCurveRendering();
     CheckDenseRasterRendering();
+    CheckIndexedLiveRendering();
     CheckAdaptiveRasterDetail();
     std::cout << "wave_plot_test passed\n";
     return 0;
