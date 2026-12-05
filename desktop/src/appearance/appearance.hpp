@@ -60,12 +60,15 @@ class AppearanceTheme {
 
   // 用已解析的颜色展开 Qt 资源中的工作台样式表。
   QString styleSheet() const;
+  // 展开外观预览中的通用控件规则，复用工作台样式表中的对应声明。
+  QString previewStyleSheet() const;
   // 基础文字与背景不可读时返回提示，空字符串表示可应用。
   QString contrastError() const;
 
  private:
   enum class Kind;
   QColor roleColor(Kind kind, const QColor& original) const;
+  QString resolveStyleSheet(QString sheet) const;
   bool isDefault() const;
 
   AppearanceOverrides overrides_;

@@ -8,9 +8,9 @@
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSettings>
-
 #include <array>
 #include <cmath>
+#include <utility>
 
 using namespace Qt::StringLiterals;
 
@@ -387,6 +387,28 @@ QColor AppearanceTheme::frameBorderColor() const {
 QString AppearanceTheme::styleSheet() const {
   static const auto sheet = ReadStyle(u":/art/workbench.qss"_s);
   static const auto custom = ReadStyle(u":/art/workbench-custom.qss"_s);
+  auto result = sheet;
+  result.replace(u"@customRules@"_s, isDefault() ? QString{} : custom);
+  return resolveStyleSheet(std::move(result));
+}
+
+QString AppearanceTheme::previewStyleSheet() const {
+  static const auto extract = [](const QString& source) {
+    QString result;
+    const QRegularExpression rule(uR"(/\* preview \*/\s*([^{}]+\{[^{}]*\}))"_s);
+    for (const auto& match : rule.globalMatch(source)) {
+      result += match.capturedView(1);
+      result += u'\n';
+    }
+    return result;
+  };
+  static const auto sheet = extract(ReadStyle(u":/art/workbench.qss"_s));
+  static const auto custom =
+      extract(ReadStyle(u":/art/workbench-custom.qss"_s));
+  return resolveStyleSheet(isDefault() ? sheet : sheet + custom);
+}
+
+QString AppearanceTheme::resolveStyleSheet(QString result) const {
   static constexpr struct {
     const char* name;
     const char* color;
@@ -395,14 +417,14 @@ QString AppearanceTheme::styleSheet() const {
 #include "workbench-colors.inc"
   };
 
-  QString result = sheet;
   const bool use_custom = !isDefault();
-  result.replace(u"@customRules@"_s, use_custom ? custom : QString{});
   for (const auto& role : roles) {
+    const auto token = u"@%1@"_s.arg(QString::fromLatin1(role.name));
+    if (!result.contains(token)) continue;
     const auto original = QColor(role.color);
     const auto resolved = use_custom ? roleColor(role.kind, original) : original;
     const auto value = resolved == original ? QString::fromLatin1(role.color) : resolved.name(QColor::HexRgb);
-    result.replace(u"@%1@"_s.arg(QString::fromLatin1(role.name)), value);
+    result.replace(token, value);
   }
   const bool light_icons = ContrastingInk(surface()) == Qt::white;
   result.replace(u"@checkImage@"_s, !overrides_.surface.isValid() ? u":/art/check.xpm"_s :

@@ -1,7 +1,11 @@
+/* preview 标记用于外观页样例，预览只应用标记后的控件规则。 */
 /* 显式基础字号随 QSS 一起换算，避免控件保留首次 polish 时继承的小字号。 */
+/* preview */
 QLabel, QAbstractButton, QComboBox, QLineEdit, QAbstractSpinBox, QPlainTextEdit, QAbstractItemView { font-size: 16px; }
+/* preview */
 QWidget#root, QWidget#scrollViewport, QWidget#scrollContent { background: @window@; }
 QDialog#waveRangeDialog, QDialog#spinBenchDialog, QDialog#calibrationParamsDialog { background: @window@; }
+/* preview */
 QLabel, QToolButton, QListWidget, QTableWidget, QTreeWidget, QComboBox, QPushButton, QCheckBox { color: @text@; }
 QFrame#banner { background: @banner@; border-bottom: 1px solid @bannerLine@; }
 QLabel#brand { color: @brandText@; font-family: "Segoe UI"; font-size: 18px; font-weight: 600; }
@@ -44,7 +48,9 @@ QToolButton[guideCheckHeading="true"]:hover { background: @tabHover@; }
 QTreeWidget[taskBrowser="true"]::item { padding: 7px 8px; border-bottom: 1px solid @rowLine@; }
 QLabel#guideSessionStatus { padding: 3px 28px; color: @mutedText@; }
 QLabel#title { color: @titleText@; font-size: 27px; font-weight: bold; }
+/* preview */
 QLabel#heading { color: @headingText@; font-size: 17px; font-weight: bold; }
+/* preview */
 QLabel#muted, QLabel#waveAlignment { color: @mutedText@; }
 QFrame#card, QFrame#waveTools, QWidget#channelPanel { background: @surface@; border: 1px solid @panelLine@; border-radius: 9px; }
 QPushButton[calibrationItem="true"] { background: transparent; border: 1px solid transparent; }
@@ -58,24 +64,35 @@ QFrame#divider { background: @divider@; }
 QLabel#fieldValue { color: @fieldText@; font-weight: 600; }
 QFrame#nextStep { background: @detail@; border-radius: 6px; }
 QLabel#nextTitle { color: @detailText@; font-weight: bold; font-size: 16px; }
+/* preview */
 QPushButton, QToolButton, QComboBox { background: @surface@; color: @controlText@; border: 1px solid @controlLine@;
     border-radius: 5px; padding: 5px 12px; min-height: 20px; }
 QToolButton::menu-button { border-left: 1px solid @panelLine@; width: 18px; }
 /* Qt 在工具按钮的整个内容框中绘制文字，左右内边距之差应等于菜单区（含分隔线）的宽度。 */
 QToolButton#waveOpenBaseline, QToolButton#waveOpenCandidate { padding-left: 3px; padding-right: 22px; }
+/* preview */
 QPushButton:hover, QToolButton:hover, QComboBox:hover { border-color: @controlHoverLine@; background: @controlHover@; }
+/* preview */
 QPushButton:focus, QToolButton:focus, QComboBox:focus { border-color: @focus@; }
+/* preview */
 QPushButton:pressed, QToolButton:pressed { background: @controlPressed@; }
+/* preview */
 QPushButton#primary, QPushButton#waveRangeApply, QPushButton[guidePrimary="true"] { background: @primary@; border-color: @primary@; color: @onPrimary@; font-weight: bold; }
+/* preview */
 QPushButton#primary:hover, QPushButton#waveRangeApply:hover, QPushButton[guidePrimary="true"]:hover { background: @primaryHover@; }
+/* preview */
 QPushButton:disabled, QToolButton:disabled, QPushButton#primary:disabled, QPushButton[guidePrimary="true"]:disabled, QComboBox:disabled {
     background: @disabledSurface@; border-color: @disabledLine@; color: @disabledText@; }
 QPushButton#guideZoomOut, QPushButton#guideZoomIn { padding: 2px 10px; min-height: 20px; font-size: 14px; font-weight: 600; }
 QToolButton#disclosure { background: transparent; border: none; padding: 4px 0; color: @disclosureText@; }
 QToolButton#disclosure:focus { background: @disclosureFocus@; }
+/* preview */
 QTableWidget, QListWidget, QTreeWidget { background: @surface@; alternate-background-color: @alternateSurface@; border: none; selection-background-color: @selection@; selection-color: @selectionText@; outline: 0; }
+/* preview */
 QHeaderView::section { background: @headerSurface@; color: @headerText@; font-weight: normal; border: none; padding: 6px 10px; }
+/* preview */
 QTableWidget::item { padding: 3px 10px; border-bottom: 1px solid @rowLine@; }
+/* preview */
 QTableWidget::item:selected { background: @tableSelection@; color: @tableSelectionText@; }
 QListWidget::item { padding: 3px; }
 QTreeWidget#guideTasks::item { padding: 4px 6px; border-radius: 4px; }
@@ -123,6 +140,7 @@ QListWidget#waveChannels::indicator:checked { image: url(@checkImage@); }
 QListWidget#waveChannels::indicator:disabled { border-color: @disabledCheckLine@; }
 QLabel#waveAlignment, QLabel#waveGestureHint { color: @mutedText@; font-size: 14px; }
 QLabel#waveCursorTimes { color: @waveHeadingText@; font-weight: 600; }
+/* preview */
 QTableWidget:focus, QListWidget:focus, QTreeWidget:focus { border: 1px solid @itemFocus@; }
 QComboBox::down-arrow { image: url(@chevronImage@); width: 10px; height: 7px; }
 QFrame#spinControlCard, QFrame#spinKpiBar, QFrame#spinScopeCard {

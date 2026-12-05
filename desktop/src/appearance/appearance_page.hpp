@@ -4,12 +4,12 @@
 
 #pragma once
 
-#include "appearance.hpp"
-
 #include <QWidget>
-
 #include <array>
 #include <functional>
+#include <optional>
+
+#include "appearance.hpp"
 
 class AppearanceColorPicker;
 class QBoxLayout;
@@ -59,10 +59,13 @@ class AppearancePage : public QWidget {
   void UpdatePageStyle();
   void UpdateLayout();
   void RefreshPreview();
+  void UpdatePreviewTheme(const AppearanceTheme& theme);
 
   const std::function<bool(const AppearanceOverrides&)> apply_;
   AppearanceOverrides saved_;
   AppearanceOverrides draft_;
+  std::optional<AppearanceOverrides> preview_colors_;
+  QColor swatch_outline_;
   std::array<Field, 4> fields_;
   QBoxLayout* panels_;
   QFrame* editor_;

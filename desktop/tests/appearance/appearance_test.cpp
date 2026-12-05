@@ -524,6 +524,29 @@ void CheckResponsivePage() {
           "appearance layout round trip restores columns without losing draft");
 }
 
+void CheckPreviewStyles() {
+  const AppearanceTheme defaults;
+  const AppearanceTheme dark({QColor("#141a22"), QColor("#202936"),
+                              QColor("#eceff4"), QColor("#8ab8ef")});
+  for (const auto& theme : {defaults, dark}) {
+    AppearancePage page(theme.overrides(), [](const auto&) { return true; });
+    page.resize(1100, 720);
+    page.show();
+    QApplication::processEvents();
+    auto* preview = Child<QWidget>(page, u"root"_s);
+    const auto reduced = preview->styleSheet();
+    const auto shared_rules = theme.previewStyleSheet();
+    Require(reduced.startsWith(shared_rules),
+            "preview uses common workbench rules");
+    const auto reduced_image = preview->grab().toImage();
+    preview->setStyleSheet(theme.styleSheet() +
+                           reduced.sliced(shared_rules.size()));
+    QApplication::processEvents();
+    Require(reduced_image == preview->grab().toImage(),
+            "preview rule selection preserves the full stylesheet rendering");
+  }
+}
+
 void CheckSemanticContrast() {
   const AppearanceTheme defaults;
   const AppearanceTheme dark({QColor("#141a22"), QColor("#202936"), QColor("#eceff4"), QColor("#8ab8ef")});
@@ -579,4 +602,5 @@ int main(int argc, char** argv) {
   CheckPage();
   CheckSemanticContrast();
   CheckResponsivePage();
+  CheckPreviewStyles();
 }

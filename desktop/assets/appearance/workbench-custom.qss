@@ -17,7 +17,9 @@ QLineEdit {
 }
 QLineEdit, QPlainTextEdit { selection-background-color: @selection@; selection-color: @selectionText@; }
 QLineEdit:focus, QPlainTextEdit:focus { border-color: @focus@; }
+/* preview */
 QPushButton#primary:enabled { border-color: @primaryOutline@; }
+/* preview */
 QPushButton#primary:enabled:focus { border-color: @onPrimary@; }
 QTabBar#pageNav::tab:focus { border-bottom-color: @focus@; }
 

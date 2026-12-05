@@ -505,17 +505,45 @@ void AppearancePage::RefreshPreview() {
     }
   }
   const AppearanceTheme theme(draft_);
+  UpdatePreviewTheme(theme);
+
+  const bool invalid_input = !feedback.isEmpty();
+  const bool has_changes = invalid_input || !(theme.overrides() == saved_);
+  if (!invalid_input) {
+    feedback = theme.contrastError();
+  }
+  if (feedback_->text() != feedback) feedback_->setText(feedback);
+  feedback_->setVisible(!feedback.isEmpty());
+  restore_button_->setEnabled(invalid_input ||
+                              !(theme.overrides() == AppearanceOverrides{}));
+  undo_button_->setEnabled(has_changes);
+  apply_button_->setEnabled(has_changes && feedback.isEmpty());
+}
+
+void AppearancePage::UpdatePreviewTheme(const AppearanceTheme& theme) {
+  const auto swatch_outline = palette().color(QPalette::Mid);
+  const bool colors_changed =
+      !preview_colors_ || !(theme.overrides() == *preview_colors_);
+  if (!colors_changed && swatch_outline_ == swatch_outline) return;
+
+  const AppearanceTheme previous(
+      preview_colors_.value_or(AppearanceOverrides{}));
   AppearanceColorPicker::Colors colors;
   for (std::size_t index = 0; index < fields_.size(); ++index) {
     const auto& field = fields_[index];
     colors[index] = (theme.*field.color)();
-    field.swatch->setIcon(Swatch(colors[index], palette().color(QPalette::Mid)));
+    if (!preview_colors_ || swatch_outline_ != swatch_outline ||
+        colors[index] != (previous.*field.color)()) {
+      field.swatch->setIcon(Swatch(colors[index], swatch_outline));
+    }
   }
+  swatch_outline_ = swatch_outline;
+  if (!colors_changed) return;
   color_picker_->setColors(colors);
   palette_strip_->setColors(colors);
   const auto outline = theme.panelMuted(QColor(u"#e2e0d6"_s));
   const auto canvas = theme.plotCanvas();
-  const auto sheet = theme.styleSheet() +
+  const auto sheet = theme.previewStyleSheet() +
                      uR"(
     QFrame#root { border: 1px solid %1; border-radius: 6px; }
     QFrame#appearancePlotCanvas { background: %2; }
@@ -524,6 +552,12 @@ void AppearancePage::RefreshPreview() {
   if (preview_->styleSheet() != sheet) {
     preview_->setStyleSheet(sheet);
   }
+  const bool plot_changed =
+      !preview_colors_ ||
+      preview_colors_->surface != theme.overrides().surface ||
+      preview_colors_->text != theme.overrides().text;
+  preview_colors_ = theme.overrides();
+  if (!plot_changed) return;
   sample_status_->item(0, 1)->setForeground(
       theme.semanticInk(QColor(u"#86572d"_s), theme.surface()));
   sample_status_->item(1, 1)->setForeground(theme.semanticInk(QColor(u"#3e5632"_s), theme.surface()));
@@ -541,13 +575,4 @@ void AppearancePage::RefreshPreview() {
     widget->setTitle(title);
   }
   sample_plot_->replot();
-
-  const bool invalid_input = !feedback.isEmpty();
-  const bool has_changes = invalid_input || !(theme.overrides() == saved_);
-  if (!invalid_input) { feedback = theme.contrastError(); }
-  feedback_->setText(feedback);
-  feedback_->setVisible(!feedback.isEmpty());
-  restore_button_->setEnabled(invalid_input || !(theme.overrides() == AppearanceOverrides{}));
-  undo_button_->setEnabled(has_changes);
-  apply_button_->setEnabled(has_changes && feedback.isEmpty());
 }
