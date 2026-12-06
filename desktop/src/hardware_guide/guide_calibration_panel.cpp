@@ -21,6 +21,7 @@
 #include <QSignalBlocker>
 #include <QStyle>
 #include <QTime>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <array>
@@ -29,7 +30,9 @@
 
 #include "appearance/appearance.hpp"
 #include "cli/cli.hpp"
+#include "device/status_readback.hpp"
 #include "guide_saved_configuration.hpp"
+#include "shell/elided_label.hpp"
 
 using namespace Qt::StringLiterals;
 namespace {
@@ -278,12 +281,18 @@ struct GuideCalibrationPanel::Ui {
   QButtonGroup* list;
   std::array<QLabel*, 4> states;
   std::array<QLabel*, 3> metricNames, metricValues;
-  QLabel *title, *ready, *description, *setup, *effectLabel, *feedback,
-      *storage;
+  QLabel *title, *ready, *description, *setup, *effectLabel, *storage;
+  ElidedLabel* feedback;
   QCheckBox* encoderTableCheck;
   QPushButton *paramsBtn, *read, *run, *save, *verify, *cancel;
   QDialog* paramsDialog;
   QLabel* paramsSyncLbl;
+  ElidedLabel* paramsNote;
+  QTimer* writeFeedbackTimer;
+  bool writePending = false;
+  bool writeConfirmed = false;
+  bool writeUncertain = false;
+  QString writeError;
   QPushButton *paramsResetBtn, *paramsApplyBtn;
   struct CalParamWidget {
     CalParamSpec spec{};
@@ -298,8 +307,10 @@ struct GuideCalibrationPanel::Ui {
   QPushButton* clear;
   TablePlot* plot;
   QJsonObject snapshot, saved, parameters, device;
+  QJsonValue snapshotUid, snapshotSource;
   QHash<QString, QString> lastReadbacks;
   bool available = false, busy = false, unknown = false, executing = false;
+  bool quietOperation = false;
 
   explicit Ui(GuideCalibrationPanel* panel) : owner(panel) {
     auto* main = new QVBoxLayout(panel);
@@ -412,8 +423,9 @@ struct GuideCalibrationPanel::Ui {
     ops->addWidget(cancel);
     ops->addStretch();
     box->addLayout(ops);
-    feedback = label({}, "muted");
-    feedback->setWordWrap(true);
+    feedback = new ElidedLabel(Qt::ElideRight);
+    feedback->setObjectName(u"muted"_s);
+    feedback->setMinimumHeight(feedback->fontMetrics().height());
     box->addWidget(feedback);
     columns->addWidget(detail, 3);
     auto* foot = card();
@@ -437,11 +449,9 @@ struct GuideCalibrationPanel::Ui {
     paramsDialog->setWindowTitle(u"标定参数"_s);
     paramsDialog->resize(500, 340);
     auto* dlgLayout = new QVBoxLayout(paramsDialog);
-    auto* dlgNote =
-        label(u"关桥空闲时可写入 RAM 标定限值与扫转速度；不自动写入 Flash。"_s,
-              "muted");
-    dlgNote->setWordWrap(true);
-    dlgLayout->addWidget(dlgNote);
+    paramsNote = new ElidedLabel(Qt::ElideRight);
+    paramsNote->setObjectName(u"muted"_s);
+    dlgLayout->addWidget(paramsNote);
     auto* dlgGrid = new QGridLayout;
     dlgGrid->setHorizontalSpacing(14);
     dlgGrid->setVerticalSpacing(10);
@@ -481,6 +491,7 @@ struct GuideCalibrationPanel::Ui {
       QObject::connect(spin, &QDoubleSpinBox::valueChanged, panel,
                        [this, key](double val) {
                          if (updatingParams) return;
+                         clearWriteFeedback();
                          paramDraft.insert(key, val);
                          syncParamsDialogUi(false);
                        });
@@ -492,7 +503,8 @@ struct GuideCalibrationPanel::Ui {
     dlgLayout->addLayout(dlgGrid);
     dlgLayout->addStretch();
     auto* dlgFoot = new QHBoxLayout;
-    paramsSyncLbl = label(u"未读回"_s, u"spinParamsSync"_s);
+    paramsSyncLbl = label(u"已写入 RAM"_s, u"spinParamsSync"_s);
+    paramsSyncLbl->setMinimumWidth(paramsSyncLbl->sizeHint().width());
     paramsResetBtn = new QPushButton(u"恢复默认"_s);
     paramsResetBtn->setObjectName(u"calibrationParamsReset"_s);
     paramsApplyBtn = new QPushButton(u"写入 RAM"_s);
@@ -505,6 +517,10 @@ struct GuideCalibrationPanel::Ui {
     dlgFoot->addWidget(paramsApplyBtn);
     dlgFoot->addWidget(dlgClose);
     dlgLayout->addLayout(dlgFoot);
+    writeFeedbackTimer = new QTimer(panel);
+    writeFeedbackTimer->setSingleShot(true);
+    QObject::connect(writeFeedbackTimer, &QTimer::timeout, panel,
+                     [this] { syncParamsDialogUi(false); });
 
     QObject::connect(paramsBtn, &QPushButton::clicked, panel,
                      [panel] { panel->openParametersDialog(); });
@@ -512,6 +528,7 @@ struct GuideCalibrationPanel::Ui {
                      &QDialog::accept);
     QObject::connect(paramsResetBtn, &QPushButton::clicked, panel, [this] {
       if (!canEditParams()) return;
+      clearWriteFeedback();
       for (const auto& s : kCalParamSpecs) {
         paramDraft.insert(QString::fromLatin1(s.key), s.defaultVal);
       }
@@ -549,7 +566,7 @@ struct GuideCalibrationPanel::Ui {
   void select(int i) {
     index = i;
     list->button(i)->setChecked(true);
-    feedback->setText(lastReadbacks.value(items[i].task));
+    feedback->setFullText(lastReadbacks.value(items[i].task));
     refresh();
   }
   void confirm(bool saving) {
@@ -584,15 +601,32 @@ struct GuideCalibrationPanel::Ui {
     const auto off = [&](const QString& k) {
       return status[k] == 0 || status[k] == false;
     };
-    return hasFreshSnapshot() && status["state"] == "idle" && off("pwm") &&
-           off("armed") && off("zero_active") && off("fault") &&
-           off("board_fault");
+    return hasFreshSnapshot() && device::hasConfirmedProtection(status) &&
+           status["state"] == "idle" && off("pwm") && off("armed") &&
+           off("zero_active") && off("fault") && off("board_fault");
   }
 
-  bool canEditParams() const { return !busy && !unknown && isDeviceIdle(); }
+  bool canEditParams() const {
+    return !busy && !writePending && !unknown && isDeviceIdle();
+  }
+
+  bool statusFaulted() const {
+    return available && device::reportsFault(device["status"].toObject());
+  }
+
+  void clearWriteFeedback() {
+    writeFeedbackTimer->stop();
+    writePending = false;
+    writeConfirmed = false;
+    writeUncertain = false;
+    if (!writeError.isEmpty() && feedback->fullText() == writeError)
+      feedback->setFullText({});
+    writeError.clear();
+  }
 
   void syncBaselineFromSnapshot() {
     const bool fresh = hasFreshSnapshot();
+    if (!fresh && paramsDialog->isVisible()) return;
     for (const auto& s : kCalParamSpecs) {
       const QString key = QString::fromLatin1(s.key);
       const auto v = parameters.value(key);
@@ -638,11 +672,23 @@ struct GuideCalibrationPanel::Ui {
         w.ctrlFrame->style()->polish(w.ctrlFrame);
       }
     }
-    paramsSyncLbl->setText(!fresh  ? u"未读回"_s
-                           : dirty ? u"待写入 RAM"_s
-                                   : u"RAM 已读回"_s);
-    if (paramsSyncLbl->property("dirty") != dirty) {
-      paramsSyncLbl->setProperty("dirty", dirty);
+    paramsSyncLbl->setText(
+        unknown                                           ? u"输出状态未知"_s
+        : statusFaulted()                                 ? u"设备故障"_s
+        : writePending && !writeFeedbackTimer->isActive() ? u"写入中…"_s
+        : !writeError.isEmpty()
+            ? (writeUncertain ? u"读回未确认"_s : u"写入失败"_s)
+        : dirty          ? u"待写入 RAM"_s
+        : writeConfirmed ? u"已写入 RAM"_s
+        : fresh          ? u"RAM 已读回"_s
+                         : u"未读回"_s);
+    paramsNote->setFullText(
+        writeError.isEmpty()
+            ? u"关桥空闲时可写入 RAM 标定限值与扫转速度；不自动写入 Flash。"_s
+            : writeError);
+    const bool attention = dirty || !writeError.isEmpty();
+    if (paramsSyncLbl->property("dirty") != attention) {
+      paramsSyncLbl->setProperty("dirty", attention);
       paramsSyncLbl->style()->unpolish(paramsSyncLbl);
       paramsSyncLbl->style()->polish(paramsSyncLbl);
     }
@@ -651,16 +697,13 @@ struct GuideCalibrationPanel::Ui {
   }
 
   void refresh() {
-    const auto uid = device["info"].toObject()["board_uid"].toString();
-    const bool fresh = hasFreshSnapshot();
-    const auto p = fresh ? parameters : QJsonObject{};
+    const auto p = hasFreshSnapshot() ? parameters : QJsonObject{};
     const auto& item = items[index];
     const bool encEnabled = encoderTableCheck->isChecked();
     title->setText(item.title);
     description->setText(item.description);
     setup->setText(item.setup);
     encoderTableCheck->setVisible(index == 2);
-    encoderTableCheck->setEnabled(!busy);
     const QString effectText =
         index == 1 ? u"将依次执行相电阻（cal r）和相电感（cal l）。"_s
         : index == 2
@@ -713,13 +756,20 @@ struct GuideCalibrationPanel::Ui {
     plot->setVisible((enc || index == 3) && p[key + "_enabled"].toInt() &&
                      plot->nodes.size() == 256);
     plot->update();
+    refreshState();
+  }
+
+  void refreshState() {
+    const auto uid = device["info"].toObject()["board_uid"].toString();
+    const bool fresh = hasFreshSnapshot();
+    const bool encEnabled = encoderTableCheck->isChecked();
+    const auto& item = items[index];
+    encoderTableCheck->setEnabled(!busy);
     const auto status = device["status"].toObject();
     const auto off = [&](const QString& k) {
       return status[k] == 0 || status[k] == false;
     };
-    const bool latched = available && (status["state"] == "fault" ||
-                                       status["fault"].toInt() != 0 ||
-                                       status["board_fault"].toInt() != 0);
+    const bool latched = statusFaulted();
     faultStrip->setVisible(latched);
     if (latched) {
       faultText->setText(u"设备故障已锁存　"_s +
@@ -727,12 +777,10 @@ struct GuideCalibrationPanel::Ui {
       clear->setEnabled(
           !uid.isEmpty() &&
           (status["state"] == "fault" || status["state"] == "idle") &&
-          status["ok"] == true && !busy && !unknown && off("pwm") &&
-          off("armed") && off("zero_active"));
+          device::hasConfirmedProtection(status) && !busy && !unknown &&
+          off("pwm") && off("armed") && off("zero_active"));
     }
-    const bool idle = fresh && status["state"] == "idle" && off("pwm") &&
-                      off("armed") && off("zero_active") && off("fault") &&
-                      off("board_fault");
+    const bool idle = isDeviceIdle();
     const QString readyAction =
         index == 1   ? u"r"_s
         : index == 2 ? (encEnabled ? u"encoder"_s : u"commutation"_s)
@@ -740,11 +788,12 @@ struct GuideCalibrationPanel::Ui {
     const auto reply = device["readiness"].toObject()[readyAction].toObject();
     const bool deviceReady =
         idle && (index == 0 || (reply["ok"] == true && reply["ready"] == true));
-    ready->setText(unknown       ? u"输出未知"_s
-                   : !available  ? u"未连接"_s
-                   : busy        ? u"设备忙"_s
-                   : latched     ? u"故障锁存"_s
-                   : !fresh      ? u"等待读取 RAM"_s
+    ready->setText(unknown                                   ? u"输出未知"_s
+                   : !available                              ? u"未连接"_s
+                   : latched                                 ? u"故障锁存"_s
+                   : !device::hasConfirmedProtection(status) ? u"状态未知"_s
+                   : busy && !quietOperation                 ? u"设备忙"_s
+                   : !fresh                                  ? u"等待读取 RAM"_s
                    : deviceReady ? u"设备就绪"_s
                                  : u"未就绪 "_s + reply["reason"].toString());
     const bool enabled = !busy && !unknown;
@@ -797,11 +846,18 @@ void GuideCalibrationPanel::setAppearance(const AppearanceTheme& theme) {
 void GuideCalibrationPanel::setSnapshot(const QJsonObject& snapshot,
                                         const QString& completedTask) {
   const bool sameDevice =
-      !snapshot.isEmpty() &&
-      ui_->snapshot.value("board_uid") == snapshot.value("board_uid") &&
-      ui_->snapshot.value("source") == snapshot.value("source");
+      snapshot.isEmpty() || (ui_->snapshotUid == snapshot["board_uid"] &&
+                             ui_->snapshotSource == snapshot["source"]);
+  const auto pending = sameDevice ? ui_->dirtyParamValues() : QJsonObject{};
   const auto previous = sameDevice ? ui_->parameters : QJsonObject{};
-  if (!sameDevice) ui_->lastReadbacks.clear();
+  if (!sameDevice) {
+    ui_->lastReadbacks.clear();
+    ui_->clearWriteFeedback();
+  }
+  if (!snapshot.isEmpty()) {
+    ui_->snapshotUid = snapshot["board_uid"];
+    ui_->snapshotSource = snapshot["source"];
+  }
   ui_->snapshot = snapshot;
   ui_->parameters = snapshot["source"] == "simulation"
                         ? snapshot["parameters"].toObject()
@@ -817,6 +873,14 @@ void GuideCalibrationPanel::setSnapshot(const QJsonObject& snapshot,
     if (i == ui_->index) showMessage(ui_->lastReadbacks[key]);
   }
   ui_->refresh();
+  if (ui_->hasFreshSnapshot()) {
+    for (auto it = ui_->paramBaseline.begin(); it != ui_->paramBaseline.end();
+         ++it) {
+      if (!pending.contains(it.key()))
+        ui_->paramDraft.insert(it.key(), it.value());
+    }
+    ui_->syncParamsDialogUi(true);
+  }
 }
 void GuideCalibrationPanel::setSavedSnapshot(const QJsonObject& snapshot) {
   if (snapshot == ui_->saved) return;
@@ -824,24 +888,56 @@ void GuideCalibrationPanel::setSavedSnapshot(const QJsonObject& snapshot) {
   ui_->refresh();
 }
 void GuideCalibrationPanel::setState(const QJsonObject& device, bool available,
-                                     bool busy, bool unknown) {
+                                     bool busy, bool unknown,
+                                     bool statusOrLocalWrite) {
   if (available == ui_->available && busy == ui_->busy &&
-      unknown == ui_->unknown && device == ui_->device) {
+      unknown == ui_->unknown && device == ui_->device &&
+      statusOrLocalWrite == ui_->quietOperation) {
     return;
+  }
+  const bool wasFresh = ui_->hasFreshSnapshot();
+  const auto info = device["info"].toObject();
+  const auto newUid = info.value("board_uid").toString();
+  const auto oldUid =
+      ui_->snapshotUid.isString()
+          ? ui_->snapshotUid.toString()
+          : ui_->device["info"].toObject().value("board_uid").toString();
+  const bool readbackReset = info.isEmpty() &&
+                             device["status"].toObject().isEmpty() &&
+                             device["readiness"].toObject().isEmpty();
+  const bool sourceChanged =
+      ui_->available &&
+      (!available || readbackReset ||
+       (!oldUid.isEmpty() && !newUid.isEmpty() && oldUid != newUid));
+  if (sourceChanged) {
+    ui_->clearWriteFeedback();
+    ui_->lastReadbacks.clear();
+    if (ui_->snapshot["board_uid"] != newUid || !available) {
+      ui_->snapshotUid = {};
+      ui_->snapshotSource = {};
+    }
   }
   ui_->device = device;
   ui_->available = available;
   ui_->busy = busy;
   ui_->unknown = unknown;
-  ui_->refresh();
+  ui_->quietOperation = statusOrLocalWrite;
+  if (wasFresh == ui_->hasFreshSnapshot())
+    ui_->refreshState();
+  else
+    ui_->refresh();
+  if (sourceChanged) {
+    ui_->paramDraft = ui_->paramBaseline;
+    ui_->syncParamsDialogUi(true);
+  }
 }
 void GuideCalibrationPanel::setExecuting(bool executing) {
   if (executing == ui_->executing) return;
   ui_->executing = executing;
-  ui_->refresh();
+  ui_->refreshState();
 }
 void GuideCalibrationPanel::showMessage(const QString& message) {
-  ui_->feedback->setText(message);
+  ui_->feedback->setFullText(message);
 }
 void GuideCalibrationPanel::openParametersDialog() {
   if (!ui_) return;
@@ -858,6 +954,20 @@ void GuideCalibrationPanel::openParametersDialog() {
   ui_->syncParamsDialogUi(true);
   ui_->paramsDialog->open();
 }
+void GuideCalibrationPanel::setParameterWritePending() {
+  ui_->clearWriteFeedback();
+  ui_->writePending = true;
+  ui_->writeFeedbackTimer->start(250);
+  ui_->syncParamsDialogUi(false);
+}
+void GuideCalibrationPanel::notifyParameterWriteFailed(
+    const QString& summary, bool verificationUncertain) {
+  ui_->clearWriteFeedback();
+  ui_->writeError = summary;
+  ui_->writeUncertain = verificationUncertain;
+  ui_->syncParamsDialogUi(false);
+  showMessage(summary);
+}
 void GuideCalibrationPanel::notifyParametersWritten(const QJsonObject& params,
                                                     const QString& summary) {
   if (!ui_) return;
@@ -866,12 +976,12 @@ void GuideCalibrationPanel::notifyParametersWritten(const QJsonObject& params,
     ui_->paramBaseline.insert(it.key(), it.value());
     ui_->paramDraft.insert(it.key(), it.value());
   }
+  const bool confirmWrite = ui_->writePending;
+  ui_->clearWriteFeedback();
+  ui_->writeConfirmed = confirmWrite;
   ui_->refresh();
   ui_->syncParamsDialogUi(true);
-  if (ui_->paramsDialog && ui_->paramsDialog->isVisible()) {
-    ui_->paramsDialog->accept();
-  }
-  showMessage(summary);
+  ui_->paramsSyncLbl->setToolTip(summary);
 }
 void GuideCalibrationPanel::resizeEvent(QResizeEvent* event) {
   QWidget::resizeEvent(event);

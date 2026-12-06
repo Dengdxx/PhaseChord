@@ -98,6 +98,8 @@ class SerialSession : public QObject {
   void applySimulatedParameters(const QJsonObject& values);
   // 一轮查询或录波下载尚未结束，包括两次请求之间等待调度的间隙。
   bool busy() const { return busy_; }
+  /** 当前是否正在执行 info/status/ready 查询。 */
+  bool refreshing() const { return refreshing_; }
 
  signals:
   // 一条查询的应答；action 为请求动作名（ready 查询不带 ready 前缀）。
@@ -166,6 +168,7 @@ class SerialSession : public QObject {
   quint64 generation_ = 0;
   // 一轮查询或录波进行中。
   bool busy_ = false;
+  bool refreshing_ = false;
   bool downloading_trace_ = false;
   bool cached_trace_supported_ = false;
   bool live_trace_supported_ = false;

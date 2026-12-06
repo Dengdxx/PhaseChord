@@ -33,9 +33,11 @@ class GuideSpinPanel final : public QWidget {
 
   /** 同步工作台配色主题至波形绘图区与语义卡片。 */
   void setAppearance(const AppearanceTheme& theme);
-  /** 更新宿主连接可用性、模拟状态、他任务占用及未知输出锁止状态。 */
+  /** 更新宿主连接可用性、模拟状态、操作占用及未知输出锁止状态。普通查询和本页
+   * RAM 写入只锁定操作。 */
   void setConnectionState(bool available, bool simulation, bool externalBusy,
-                          bool unknownOutput, const QString& linkLabel = {});
+                          bool unknownOutput, const QString& linkLabel = {},
+                          bool statusOrLocalWrite = false);
   /** 注入板卡 info/status/ready
    * 只读快照，用于判断闭环标定、编码器及远程占用阻塞。 */
   void setDeviceReadback(const QJsonObject& info, const QJsonObject& status,
@@ -43,7 +45,12 @@ class GuideSpinPanel final : public QWidget {
   /** 更新设备或模拟快照的 RAM 基线；保留已有未写入草稿，其余编辑器随读回同步。
    */
   void applyLoadedParameters(const QJsonObject& parameters);
-  /** 写后读回成功时更新已应用基线并提示摘要。 */
+  /** 锁定 RAM 编辑器，较慢的写入在参数徽标中显示进度。 */
+  void setParameterWritePending();
+  /** 显示写入或读回校验失败的原因，保留待写草稿。 */
+  void notifyParameterWriteFailed(const QString& summary,
+                                  bool verificationUncertain = false);
+  /** 写后读回成功时同步基线并在参数徽标中确认。 */
   void notifyParametersWritten(const QJsonObject& parameters,
                                const QString& summary);
   /** 由控制器或宿主驱动试转运行阶段切换，并按安全规范刷新锁定与勾选状态。 */

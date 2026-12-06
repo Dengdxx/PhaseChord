@@ -245,6 +245,7 @@ void SerialSession::closePort(const QString& message) {
     can_transport_.reset();
   }
   can_owned_ = false;
+  refreshing_ = false;
   if (busy_) {
     busy_ = false;
     emit busyChanged(false);
@@ -320,6 +321,7 @@ void SerialSession::refresh() {
   if (!connected() || busy_) { return; }
   pending_ = {u"info"_s, u"status"_s, u"current"_s, u"position"_s,
               u"r"_s, u"l"_s, u"commutation"_s, u"encoder"_s, u"cogging"_s};
+  refreshing_ = true;
   busy_ = true;
   emit busyChanged(true);
   sendNext();
@@ -481,6 +483,7 @@ void SerialSession::sendNext() {
       emit traceDownloaded(trace_tick_hz_, rows);
       return;
     }
+    refreshing_ = false;
     busy_ = false;
     emit busyChanged(false);
     return;

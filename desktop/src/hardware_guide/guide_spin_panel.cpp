@@ -41,8 +41,10 @@
 #include <vector>
 
 #include "appearance/appearance.hpp"
+#include "device/status_readback.hpp"
 #include "hardware_guide/guide_page_stack.hpp"
 #include "hardware_guide/task_execution.hpp"
+#include "shell/elided_label.hpp"
 #include "wave/wave_plot.hpp"
 
 using namespace Qt::StringLiterals;
@@ -278,7 +280,7 @@ QString ReadinessMessage(const QString& reason) {
 }
 
 bool TruthFlag(const QJsonObject& obj, const QString& key) {
-  return obj.value(key).toBool() || obj.value(key).toInt() != 0;
+  return device::statusFlagSet(obj.value(key));
 }
 
 QIcon MakeLiveDotIcon(const QColor& color) {
@@ -322,6 +324,10 @@ struct GuideSpinPanel::Ui {
       : owner(qPtr),
         appliedParams(DefaultSpinParameters()),
         draftParams(appliedParams) {
+    writeFeedbackTimer = new QTimer(owner);
+    writeFeedbackTimer->setSingleShot(true);
+    QObject::connect(writeFeedbackTimer, &QTimer::timeout, owner,
+                     [this] { refreshParamBadges(); });
     redrawTimer = new QTimer(owner);
     redrawTimer->setSingleShot(true);
     QObject::connect(redrawTimer, &QTimer::timeout, owner, [this] {
@@ -362,14 +368,41 @@ struct GuideSpinPanel::Ui {
     return !st.isEmpty() && st != u"idle"_s && st != u"fault"_s;
   }
 
+  bool statusFaulted() const {
+    return phase == guide::SpinPhase::Fault || telemetryFaulted ||
+           device::reportsFault(statusReply);
+  }
+
+  bool statusUnknown() const {
+    return unknownOut || phase == guide::SpinPhase::Uncertain;
+  }
+
+  void refreshProtection() {
+    protectMetaLbl->setText(!connAvailable || statusUnknown() ? u"保护 未知"_s
+                            : statusFaulted()                 ? u"保护 故障"_s
+                            : device::hasConfirmedProtection(statusReply)
+                                ? u"保护 正常"_s
+                                : u"保护 未知"_s);
+  }
+
+  void clearWriteFeedback() {
+    writeFeedbackTimer->stop();
+    writePending = false;
+    if (!writeConfirmed && !writeMessage.isEmpty() &&
+        progressLbl->fullText() == writeMessage)
+      progressLbl->setFullText({});
+    writeConfirmed = false;
+    writeMessage.clear();
+    writeUncertain = false;
+  }
+
   bool canEditRam() const {
     if (phase != guide::SpinPhase::Idle || !connAvailable || extBusy ||
-        unknownOut || isRemoteActive())
+        writePending || statusUnknown() || statusFaulted() || isRemoteActive())
       return false;
     if (isSimulation && statusReply.isEmpty()) return true;
     return statusReply.value(u"state"_s) == u"idle"_s &&
-           (isSimulation || (statusReply.contains(u"pwm"_s) &&
-                             statusReply.contains(u"armed"_s))) &&
+           (isSimulation || device::hasConfirmedProtection(statusReply)) &&
            !TruthFlag(statusReply, u"pwm"_s) &&
            !TruthFlag(statusReply, u"armed"_s);
   }
@@ -513,7 +546,20 @@ struct GuideSpinPanel::Ui {
     return diff;
   }
 
-  QString parameterReadbackLabel(const QStringList& keys, bool dirty) const {
+  bool inlineWriteFeedback(const QStringList& keys) const {
+    return !writeFromBench && writeOriginKeys == keys;
+  }
+
+  QString parameterReadbackLabel(const QStringList& keys, bool dirty,
+                                 bool writeHere) const {
+    if (statusUnknown()) return u"输出状态未知"_s;
+    if (connAvailable && statusFaulted()) return u"设备故障"_s;
+    if (writeHere) {
+      if (writePending && !writeFeedbackTimer->isActive()) return u"写入中…"_s;
+      if (!writeConfirmed && !writeMessage.isEmpty())
+        return writeUncertain ? u"读回未确认"_s : u"写入失败"_s;
+      if (writeConfirmed && !dirty) return u"已写入 RAM"_s;
+    }
     if (dirty) return u"待写入 RAM"_s;
     const bool complete = std::all_of(
         keys.begin(), keys.end(),
@@ -711,6 +757,7 @@ struct GuideSpinPanel::Ui {
     QObject::connect(spin, &QDoubleSpinBox::valueChanged, owner,
                      [this, key](double val) {
                        if (updatingEditors) return;
+                       clearWriteFeedback();
                        draftParams.insert(key, val);
                        syncMatchingEditors(key, val);
                        refreshParamBadges();
@@ -1158,7 +1205,8 @@ struct GuideSpinPanel::Ui {
     auto* pHead = new QHBoxLayout;
     pHead->setSpacing(6);
     paramsTitleLbl = MakeLabel(u"电流环参数"_s, u"spinZoneTitle"_s);
-    paramsSyncLbl = MakeLabel(u"未读回"_s, u"spinParamsSync"_s);
+    paramsSyncLbl = MakeLabel(u"已写入 RAM"_s, u"spinParamsSync"_s);
+    paramsSyncLbl->setMinimumWidth(paramsSyncLbl->sizeHint().width());
     resetParamsBtn = new QPushButton(u"重置"_s);
     resetParamsBtn->setObjectName(u"spinResetParams"_s);
     applyParamsBtn = new QPushButton(u"写入 RAM"_s);
@@ -1237,6 +1285,7 @@ struct GuideSpinPanel::Ui {
       QObject::connect(btn, &QPushButton::toggled, owner,
                        [this, fk](bool checked) {
                          if (updatingEditors) return;
+                         clearWriteFeedback();
                          draftParams.insert(fk, checked ? 1 : 0);
                          refreshParamBadges();
                        });
@@ -1460,10 +1509,11 @@ struct GuideSpinPanel::Ui {
     footCol->addWidget(runProgressBar);
     auto* footRow = new QHBoxLayout;
     footRow->setSpacing(10);
-    progressLbl = MakeLabel(u"待机 · 定时 5 s"_s, u"spinSubNote"_s);
+    progressLbl = new ElidedLabel(Qt::ElideRight);
+    progressLbl->setObjectName(u"spinSubNote"_s);
+    progressLbl->setFullText(u"待机 · 定时 5 s"_s);
     limitMetaLbl = MakeLabel(u"2 A 限流 / 3 A 跳闸"_s, u"spinSubNote"_s);
-    footRow->addWidget(progressLbl);
-    footRow->addStretch();
+    footRow->addWidget(progressLbl, 1);
     footRow->addWidget(limitMetaLbl);
     footCol->addLayout(footRow);
     scopeLayout->addWidget(scopeFoot);
@@ -1476,7 +1526,7 @@ struct GuideSpinPanel::Ui {
     metaRow->setSpacing(14);
     axisMetaLbl = MakeLabel(u"状态 未连接"_s, u"spinSubNote"_s);
     busIdMetaLbl = MakeLabel(u"母线/Id --"_s, u"spinSubNote"_s);
-    protectMetaLbl = MakeLabel(u"保护 正常"_s, u"spinSubNote"_s);
+    protectMetaLbl = MakeLabel(u"保护 未知"_s, u"spinSubNote"_s);
     linkMetaLbl = MakeLabel(u"链路 串口 · 未连接"_s, u"spinSubNote"_s);
     detailsBtn = new QPushButton(u"设备详情…"_s);
     detailsBtn->setObjectName(u"spinDetailsBtn"_s);
@@ -1496,9 +1546,9 @@ struct GuideSpinPanel::Ui {
     benchDialog->setWindowTitle(u"台架参数"_s);
     benchDialog->resize(460, 310);
     auto* dlgLayout = new QVBoxLayout(benchDialog);
-    dlgLayout->addWidget(MakeLabel(
-        u"停机状态下可写入 RAM 调参；停机斜坡与看门狗为固件保护项。"_s,
-        u"muted"_s));
+    dialogNote = new ElidedLabel(Qt::ElideRight);
+    dialogNote->setObjectName(u"muted"_s);
+    dlgLayout->addWidget(dialogNote);
     auto* dlgGrid = new QGridLayout;
     for (int i = 0; i < int(kBenchSpecs.size()); ++i) {
       addParamCell(dlgGrid, i / 2, i % 2, kBenchSpecs[i], dialogParamWidgets);
@@ -1507,7 +1557,8 @@ struct GuideSpinPanel::Ui {
     dlgGrid->setColumnStretch(1, 1);
     dlgLayout->addLayout(dlgGrid);
     auto* dlgFoot = new QHBoxLayout;
-    dialogSyncLbl = MakeLabel(u"未读回"_s, u"spinParamsSync"_s);
+    dialogSyncLbl = MakeLabel(u"已写入 RAM"_s, u"spinParamsSync"_s);
+    dialogSyncLbl->setMinimumWidth(dialogSyncLbl->sizeHint().width());
     dialogApplyBtn = new QPushButton(u"写入 RAM"_s);
     dialogApplyBtn->setObjectName(u"spinDialogApplyRam"_s);
     dialogApplyBtn->setProperty("guidePrimary", true);
@@ -1708,6 +1759,7 @@ struct GuideSpinPanel::Ui {
 
     QObject::connect(resetParamsBtn, &QPushButton::clicked, owner, [this] {
       if (!canEditRam()) return;
+      clearWriteFeedback();
       for (const auto& k : activeParamKeys()) {
         draftParams.insert(k, appliedParams.value(k));
       }
@@ -1892,18 +1944,34 @@ struct GuideSpinPanel::Ui {
   void refreshParamBadges() {
     const auto activeKeys = activeParamKeys();
     const bool hasDirty = !dirtyValues(activeKeys).isEmpty();
-    paramsSyncLbl->setText(parameterReadbackLabel(activeKeys, hasDirty));
-    paramsSyncLbl->setProperty("dirty", hasDirty);
-    paramsSyncLbl->style()->unpolish(paramsSyncLbl);
-    paramsSyncLbl->style()->polish(paramsSyncLbl);
+    const bool inlineWrite = inlineWriteFeedback(activeKeys);
+    const auto refreshBadge = [this](QLabel* badge, const QStringList& keys,
+                                     bool dirty, bool writeHere) {
+      badge->setText(parameterReadbackLabel(keys, dirty, writeHere));
+      const bool attention =
+          dirty || (writeHere && !writeConfirmed && !writeMessage.isEmpty());
+      if (badge->property("dirty") != attention) {
+        badge->setProperty("dirty", attention);
+        badge->style()->unpolish(badge);
+        badge->style()->polish(badge);
+      }
+      badge->setToolTip(writeHere ? writeMessage : QString{});
+    };
+    refreshBadge(paramsSyncLbl, activeKeys, hasDirty, inlineWrite);
 
     QStringList benchKeys;
     for (const auto& s : kBenchSpecs) benchKeys << QString::fromLatin1(s.key);
     const bool benchDirty = !dirtyValues(benchKeys).isEmpty();
-    dialogSyncLbl->setText(parameterReadbackLabel(benchKeys, benchDirty));
-    dialogSyncLbl->setProperty("dirty", benchDirty);
-    dialogSyncLbl->style()->unpolish(dialogSyncLbl);
-    dialogSyncLbl->style()->polish(dialogSyncLbl);
+    refreshBadge(dialogSyncLbl, benchKeys, benchDirty, writeFromBench);
+    const auto benchError =
+        writeFromBench && !writeConfirmed ? writeMessage : QString{};
+    dialogNote->setFullText(
+        benchError.isEmpty()
+            ? u"停机状态下可写入 RAM 调参；停机斜坡与看门狗为固件保护项。"_s
+            : benchError);
+    if (!inlineWrite && !writeConfirmed && !writeMessage.isEmpty() &&
+        progressLbl->fullText() == writeMessage)
+      progressLbl->setFullText({});
     dialogApplyBtn->setEnabled(canEditRam() && benchDirty);
 
     const bool lockAllParams = !canEditRam();
@@ -1923,7 +1991,7 @@ struct GuideSpinPanel::Ui {
           (velDirect && (key == u"cascade_position_kp"_s ||
                          key == u"trajectory_velocity_turns_s"_s));
       w.spin->setEnabled(!cellLocked);
-      if (w.ctrlFrame) {
+      if (w.ctrlFrame && w.ctrlFrame->property("disabledCell") != cellLocked) {
         w.ctrlFrame->setProperty("disabledCell", cellLocked);
         w.ctrlFrame->style()->unpolish(w.ctrlFrame);
         w.ctrlFrame->style()->polish(w.ctrlFrame);
@@ -1931,7 +1999,8 @@ struct GuideSpinPanel::Ui {
     }
     for (const auto& w : dialogParamWidgets) {
       w.spin->setEnabled(!lockAllParams);
-      if (w.ctrlFrame) {
+      if (w.ctrlFrame &&
+          w.ctrlFrame->property("disabledCell") != lockAllParams) {
         w.ctrlFrame->setProperty("disabledCell", lockAllParams);
         w.ctrlFrame->style()->unpolish(w.ctrlFrame);
         w.ctrlFrame->style()->polish(w.ctrlFrame);
@@ -1974,17 +2043,12 @@ struct GuideSpinPanel::Ui {
     QString msg;
     QString actLabel;
 
-    if (!connAvailable) {
-      tone = u"warning"_s;
-      msg = u"尚未连接设备 请在上方连接串口或 CAN，或切换到「模拟」"_s;
-    } else if (unknownOut) {
+    if (unknownOut) {
       tone = u"danger"_s;
       msg = u"历史输出状态未知：请独立断电并在状态核对后人工恢复。"_s;
-    } else if (isRemoteActive()) {
-      msg = u"检测到远端正在控制输出：当前仅可监视遥测或触发急停。"_s;
-    } else if (extBusy) {
+    } else if (!connAvailable) {
       tone = u"warning"_s;
-      msg = u"其他调试任务正在占用连接，请等待当前流程结束。"_s;
+      msg = u"尚未连接设备 请在上方连接串口或 CAN，或切换到「模拟」"_s;
     } else if (phase == guide::SpinPhase::Uncertain) {
       tone = u"warning"_s;
       msg = phaseDetail.isEmpty()
@@ -1992,16 +2056,18 @@ struct GuideSpinPanel::Ui {
                 : phaseDetail;
       blockerActionId = u"reprobe"_s;
       actLabel = u"读取状态"_s;
-    } else if (phase == guide::SpinPhase::Fault ||
-               statusReply.value(u"state"_s) == u"fault"_s ||
-               TruthFlag(statusReply, u"fault"_s) ||
-               TruthFlag(statusReply, u"board_fault"_s)) {
+    } else if (statusFaulted()) {
       tone = u"danger"_s;
       msg = phaseDetail.isEmpty()
                 ? u"设备故障锁存，排查异常后可点击清除故障。"_s
                 : phaseDetail;
       blockerActionId = u"clear-fault"_s;
       actLabel = u"清除故障"_s;
+    } else if (isRemoteActive()) {
+      msg = u"检测到远端正在控制输出：当前仅可监视遥测或触发急停。"_s;
+    } else if (extBusy && !quietOperation) {
+      tone = u"warning"_s;
+      msg = u"其他调试任务正在占用连接，请等待当前流程结束。"_s;
     } else if (openLoopUnsupported()) {
       tone = u"warning"_s;
       msg =
@@ -2104,19 +2170,27 @@ struct GuideSpinPanel::Ui {
       banner->hide();
       return;
     }
-    banner->setProperty("tone", tone);
-    banner->style()->unpolish(banner);
-    banner->style()->polish(banner);
+    if (banner->property("tone") != tone) {
+      banner->setProperty("tone", tone);
+      banner->style()->unpolish(banner);
+      banner->style()->polish(banner);
+    }
     bannerText->setText(msg);
     bannerActionBtn->setVisible(!actLabel.isEmpty());
     bannerActionBtn->setText(actLabel);
+    bannerActionBtn->setEnabled(
+        blockerActionId != u"clear-fault"_s ||
+        (!isBusy() && !extBusy && !writePending && !isRemoteActive() &&
+         (isSimulation || device::hasConfirmedProtection(statusReply)) &&
+         !TruthFlag(statusReply, u"pwm"_s) &&
+         !TruthFlag(statusReply, u"armed"_s)));
     banner->show();
   }
 
   void refreshButtons() {
     const bool busy = isBusy();
-    const bool locked =
-        !connAvailable || extBusy || unknownOut || isRemoteActive();
+    const bool locked = !connAvailable || extBusy || writePending ||
+                        unknownOut || isRemoteActive();
 
     for (auto* b : modeGroup->buttons()) b->setEnabled(!busy && !locked);
     outerCascadeBtn->setEnabled(!busy && !locked && supportsCascade());
@@ -2179,13 +2253,13 @@ struct GuideSpinPanel::Ui {
     velSpeedSlider->setEnabled(!targetLocked);
     outerInputStack->setCurrentIndex(outerPos ? 0 : 1);
 
-    const bool blocked = busy || locked || phase == guide::SpinPhase::Fault ||
-                         phase == guide::SpinPhase::Uncertain ||
-                         statusReply.value(u"state"_s) == u"fault"_s ||
-                         TruthFlag(statusReply, u"fault"_s) ||
-                         TruthFlag(statusReply, u"board_fault"_s) ||
-                         closedLoopBlocked() || openLoopUnsupported() ||
-                         outerViewMismatch();
+    const bool statusBlocksStart =
+        !isSimulation && (!device::hasConfirmedProtection(statusReply) ||
+                          TruthFlag(statusReply, u"pwm"_s) ||
+                          TruthFlag(statusReply, u"armed"_s));
+    const bool blocked = busy || locked || statusUnknown() || statusFaulted() ||
+                         statusBlocksStart || closedLoopBlocked() ||
+                         openLoopUnsupported() || outerViewMismatch();
     confirmCheck->setEnabled(!busy && !locked);
     startBtn->setEnabled(!blocked && confirmCheck->isChecked());
     stopBtn->setEnabled(phase == guide::SpinPhase::Running);
@@ -2214,11 +2288,15 @@ struct GuideSpinPanel::Ui {
                                                            : QString{});
 
     const bool velDirect = cascade && outerCmd == guide::SpinOuterCmd::Velocity;
+    const bool layoutChanged = cascadeVelGroup->isHidden() == cascade ||
+                               cascadePosNote->isHidden() == velDirect;
     cascadeVelGroup->setVisible(cascade);
     cascadePosGroup->setVisible(cascade);
     singlePidGroup->setVisible(!cascade);
     sharedOuterGroup->setVisible(true);
     cascadePosNote->setVisible(velDirect);
+    if (!layoutChanged && cascadePosGroup->property("inactive") == velDirect)
+      return;
     cascadePosGroup->setProperty("inactive", velDirect);
     cascadePosGroup->style()->unpolish(cascadePosGroup);
     cascadePosGroup->style()->polish(cascadePosGroup);
@@ -2257,6 +2335,13 @@ struct GuideSpinPanel::Ui {
             .arg(appliedValue(u"velocity_limit_turns_s"_s, 20.0), 0, 'f', 1));
   }
 
+  void refreshOperationalUi() {
+    refreshBanner();
+    refreshProtection();
+    refreshParamBadges();
+    refreshButtons();
+  }
+
   void refreshAll(bool refreshOverlays = true) {
     const int idx = static_cast<int>(mode);
     targetStack->setCurrentIndex(idx);
@@ -2273,9 +2358,7 @@ struct GuideSpinPanel::Ui {
     refreshOuterFields();
     refreshOpenLoopTargetLabels();
     refreshVelocityTargetLabels();
-    refreshBanner();
-    refreshParamBadges();
-    refreshButtons();
+    refreshOperationalUi();
     if (liveDot) {
       liveDot->setProperty("live", isBusy() && connAvailable);
       liveDot->style()->unpolish(liveDot);
@@ -2382,9 +2465,7 @@ struct GuideSpinPanel::Ui {
     busIdMetaLbl->setText(
         u"母线/Id %1 V · Id %2 A"_s.arg(sample.busVoltageV, 0, 'f', 1)
             .arg(FormatSigned(sample.idA, 2)));
-    const bool faulted = sample.axisState == u"fault"_s || sample.fault != 0 ||
-                         sample.boardFault != 0;
-    protectMetaLbl->setText(faulted ? u"保护 故障"_s : u"保护 正常"_s);
+    refreshProtection();
     linkMetaLbl->setText(u"链路 %1 · %2"_s.arg(
         linkText, sample.encoderValid ? u"编码有效"_s : u"无编码"_s));
   }
@@ -2427,7 +2508,6 @@ struct GuideSpinPanel::Ui {
       kpiSubs[3]->setText(durSub);
       axisMetaLbl->setText(u"状态 未连接"_s);
       busIdMetaLbl->setText(u"母线/Id --"_s);
-      protectMetaLbl->setText(u"保护 正常"_s);
       linkMetaLbl->setText(u"链路 %1 · 未连接"_s.arg(linkText));
     } else {
       kpiVals[0]->setText(u"0.00 A"_s);
@@ -2448,20 +2528,21 @@ struct GuideSpinPanel::Ui {
           st.isEmpty() || st == u"idle"_s ? u"待机"_s : st, bridge));
       const double vbus = appliedValue(u"bus_voltage_v"_s, 12.4);
       busIdMetaLbl->setText(u"母线/Id %1 V · Id 0.00 A"_s.arg(vbus, 0, 'f', 1));
-      const bool faulted = phase == guide::SpinPhase::Fault ||
-                           TruthFlag(statusReply, u"fault"_s);
-      protectMetaLbl->setText(faulted ? u"保护 故障"_s : u"保护 正常"_s);
       linkMetaLbl->setText(u"链路 %1 · %2"_s.arg(
           linkText, encoderValid() ? u"编码有效"_s : u"无编码"_s));
     }
     if (progressLbl && !isBusy() && phase == guide::SpinPhase::Idle) {
-      progressLbl->setText(durationMode == guide::SpinDurationMode::Timed
-                               ? u"待机 · 定时 %1 s"_s.arg(QString::number(
-                                     durationSpin->value(), 'g', 4))
-                               : u"待机 · 连续运行"_s);
+      if (!writeConfirmed && !writeMessage.isEmpty() &&
+          inlineWriteFeedback(activeParamKeys())) {
+        progressLbl->setFullText(writeMessage);
+        return;
+      }
+      progressLbl->setFullText(durationMode == guide::SpinDurationMode::Timed
+                                   ? u"待机 · 定时 %1 s"_s.arg(QString::number(
+                                         durationSpin->value(), 'g', 4))
+                                   : u"待机 · 连续运行"_s);
     }
   }
-
 
   void updateResponsiveLayout(int availableWidth) {
     if (!rootLayout || !ctrlCard || !scopePane) return;
@@ -2549,6 +2630,15 @@ struct GuideSpinPanel::Ui {
 
   QLabel* paramsTitleLbl = nullptr;
   QLabel* paramsSyncLbl = nullptr;
+  ElidedLabel* dialogNote = nullptr;
+  QTimer* writeFeedbackTimer = nullptr;
+  bool writePending = false;
+  bool writeConfirmed = false;
+  bool writeUncertain = false;
+  bool quietOperation = false;
+  QString writeMessage;
+  QStringList writeOriginKeys;
+  bool writeFromBench = false;
   QPushButton* resetParamsBtn = nullptr;
   QPushButton* applyParamsBtn = nullptr;
   QPushButton* saveFlashBtn = nullptr;
@@ -2595,7 +2685,7 @@ struct GuideSpinPanel::Ui {
   std::array<LegendSwatchRef, 4> legendSwatches{};
   WavePlot* wavePlot = nullptr;
   QProgressBar* runProgressBar = nullptr;
-  QLabel* progressLbl = nullptr;
+  ElidedLabel* progressLbl = nullptr;
   QLabel* limitMetaLbl = nullptr;
   QLabel* axisMetaLbl = nullptr;
   QLabel* busIdMetaLbl = nullptr;
@@ -2639,6 +2729,7 @@ struct GuideSpinPanel::Ui {
   int activeSampleRateHz = 0;
   guide::SpinTelemetry latestTelemetry;
   bool hasLatestTelemetry = false;
+  bool telemetryFaulted = false;
 };
 
 GuideSpinPanel::GuideSpinPanel(QWidget* parent)
@@ -2674,7 +2765,8 @@ void GuideSpinPanel::setAppearance(const AppearanceTheme& theme) {
 
 void GuideSpinPanel::setConnectionState(bool available, bool simulation,
                                         bool externalBusy, bool unknownOutput,
-                                        const QString& linkLabel) {
+                                        const QString& linkLabel,
+                                        bool statusOrLocalWrite) {
   if (!ui_) return;
   const bool connChanged =
       (available != ui_->connAvailable) || (simulation != ui_->isSimulation);
@@ -2682,43 +2774,87 @@ void GuideSpinPanel::setConnectionState(bool available, bool simulation,
       simulation != ui_->isSimulation ||
       (!linkLabel.isEmpty() && linkLabel != ui_->linkText);
   if (!connChanged && !sourceChanged && externalBusy == ui_->extBusy &&
-      unknownOutput == ui_->unknownOut) {
+      unknownOutput == ui_->unknownOut &&
+      statusOrLocalWrite == ui_->quietOperation) {
     return;
   }
+  const bool unknownChanged = unknownOutput != ui_->unknownOut;
   if (sourceChanged) {
+    ui_->infoReply = {};
+    ui_->readinessReply = {};
+    ui_->appliedParams = DefaultSpinParameters();
     ui_->draftParams = ui_->appliedParams;
     ui_->syncParamEditors();
-    ui_->outerView =
-        ui_->deviceCascade() ? OuterView::Cascade : OuterView::Single;
   }
   if (connChanged || sourceChanged) {
+    ui_->clearWriteFeedback();
     ui_->readbackKeys.clear();
-    ui_->statusReply.remove(u"outer_loop_mode"_s);
+    ui_->statusReply = {};
+    ui_->hasLatestTelemetry = false;
+    ui_->telemetryFaulted = false;
     ui_->activeSampleRateHz = 0;
   }
   ui_->connAvailable = available;
   ui_->isSimulation = simulation;
+  if (sourceChanged)
+    ui_->outerView =
+        ui_->deviceCascade() ? OuterView::Cascade : OuterView::Single;
   ui_->extBusy = externalBusy;
+  ui_->quietOperation = statusOrLocalWrite;
   ui_->unknownOut = unknownOutput;
   if (!linkLabel.isEmpty()) ui_->linkText = linkLabel;
   if (connChanged) {
     const QSignalBlocker b(ui_->confirmCheck);
     ui_->confirmCheck->setChecked(false);
   }
-  if (connChanged || sourceChanged) ui_->refreshTargetBounds();
-  ui_->refreshAll();
+  if (connChanged || sourceChanged) {
+    ui_->refreshTargetBounds();
+    ui_->refreshIdleScopePreview();
+  }
+  if (connChanged || sourceChanged || unknownChanged)
+    ui_->refreshAll();
+  else
+    ui_->refreshOperationalUi();
 }
 
 void GuideSpinPanel::setDeviceReadback(const QJsonObject& info,
                                        const QJsonObject& status,
                                        const QJsonObject& readiness) {
   if (!ui_) return;
+  const bool clearTelemetryFault = ui_->telemetryFaulted && !ui_->isBusy() &&
+                                   device::hasConfirmedProtection(status);
+  const bool readbackReset =
+      info.isEmpty() && status.isEmpty() && readiness.isEmpty();
+  if (!readbackReset && !clearTelemetryFault && info == ui_->infoReply &&
+      status == ui_->statusReply && readiness == ui_->readinessReply)
+    return;
+  const auto uid = info.value(u"board_uid"_s);
+  const auto previousUid = ui_->infoReply.value(u"board_uid"_s);
+  const bool sourceChanged =
+      readbackReset ||
+      (previousUid.isString() && uid.isString() && uid != previousUid);
+  const bool priorEncoderValid = ui_->encoderValid();
+  const bool priorDeviceCascade = ui_->deviceCascade();
+  const bool priorCascadeSupport = ui_->supportsCascade();
+  const auto priorOuterView = ui_->effectiveOuterView();
+  if (sourceChanged) {
+    ui_->clearWriteFeedback();
+    ui_->readbackKeys.clear();
+    ui_->appliedParams = DefaultSpinParameters();
+    ui_->draftParams = ui_->appliedParams;
+    ui_->syncParamEditors();
+    ui_->outerView =
+        ui_->deviceCascade() ? OuterView::Cascade : OuterView::Single;
+    ui_->telemetryFaulted = false;
+    const QSignalBlocker b(ui_->confirmCheck);
+    ui_->confirmCheck->setChecked(false);
+  }
   const auto key = u"outer_loop_mode"_s;
   const bool hadOuterMode = ui_->readbackKeys.contains(key);
-  const bool priorDeviceCascade = ui_->deviceCascade();
   ui_->infoReply = info;
   ui_->statusReply = status;
   ui_->readinessReply = readiness;
+  if (clearTelemetryFault) ui_->telemetryFaulted = false;
   if (!ui_->isSimulation && status.value(key).isDouble()) {
     const auto actual = status.value(key);
     ui_->draftParams.insert(key, actual);
@@ -2732,9 +2868,19 @@ void GuideSpinPanel::setDeviceReadback(const QJsonObject& info,
     ui_->readbackKeys.remove(key);
     if (!ui_->supportsCascade()) ui_->outerView = OuterView::Single;
   }
-  if (priorDeviceCascade != ui_->deviceCascade()) ui_->refreshTargetBounds();
-  ui_->refreshIdleScopePreview();
-  ui_->refreshAll(false);
+  const bool cascadeChanged = priorDeviceCascade != ui_->deviceCascade();
+  if (sourceChanged || cascadeChanged) ui_->refreshTargetBounds();
+  if (sourceChanged || cascadeChanged ||
+      priorEncoderValid != ui_->encoderValid())
+    ui_->refreshIdleScopePreview();
+  if (sourceChanged || cascadeChanged ||
+      priorCascadeSupport != ui_->supportsCascade() ||
+      priorOuterView != ui_->effectiveOuterView()) {
+    ui_->refreshAll(false);
+  } else {
+    ui_->refreshOperationalUi();
+    if (!ui_->isBusy() && !ui_->hasRunTrace) ui_->refreshIdleStatus();
+  }
 }
 
 void GuideSpinPanel::applyLoadedParameters(const QJsonObject& parameters) {
@@ -2768,6 +2914,27 @@ void GuideSpinPanel::applyLoadedParameters(const QJsonObject& parameters) {
   ui_->refreshAll(false);
 }
 
+void GuideSpinPanel::setParameterWritePending() {
+  if (!ui_) return;
+  ui_->clearWriteFeedback();
+  ui_->writeFromBench = ui_->benchDialog->isVisible();
+  ui_->writeOriginKeys = ui_->activeParamKeys();
+  ui_->writePending = true;
+  ui_->writeFeedbackTimer->start(250);
+  ui_->refreshOperationalUi();
+}
+
+void GuideSpinPanel::notifyParameterWriteFailed(const QString& summary,
+                                                bool verificationUncertain) {
+  if (!ui_) return;
+  ui_->clearWriteFeedback();
+  ui_->writeMessage = summary;
+  ui_->writeUncertain = verificationUncertain;
+  ui_->refreshOperationalUi();
+  if (ui_->inlineWriteFeedback(ui_->activeParamKeys()))
+    ui_->progressLbl->setFullText(summary);
+}
+
 void GuideSpinPanel::notifyParametersWritten(const QJsonObject& parameters,
                                              const QString& summary) {
   if (!ui_) return;
@@ -2793,13 +2960,20 @@ void GuideSpinPanel::notifyParametersWritten(const QJsonObject& parameters,
       IsOuterParamReason(posReason)) {
     ui_->readinessReply.remove(u"position"_s);
   }
+  const bool confirmWrite = ui_->writePending;
+  ui_->clearWriteFeedback();
+  ui_->writeConfirmed = confirmWrite;
+  if (confirmWrite) ui_->writeMessage = summary;
   ui_->syncParamEditors();
   ui_->refreshTargetBounds();
   ui_->refreshIdleScopePreview();
-  ui_->refreshAll(false);
-  ui_->progressLbl->setText(summary);
-  if (ui_->benchDialog && ui_->benchDialog->isVisible())
-    ui_->benchDialog->accept();
+  if (parameters.contains(modeKey)) {
+    ui_->refreshAll(false);
+  } else {
+    ui_->refreshOpenLoopTargetLabels();
+    ui_->refreshVelocityTargetLabels();
+    ui_->refreshOperationalUi();
+  }
 }
 
 void GuideSpinPanel::setSpinPhase(guide::SpinPhase phase,
@@ -2830,7 +3004,7 @@ void GuideSpinPanel::setSpinPhase(guide::SpinPhase phase,
                            : phase == guide::SpinPhase::Uncertain
                                ? u"状态未知"_s
                                : u"待机"_s);
-  if (!detail.isEmpty()) ui_->progressLbl->setText(detail);
+  if (!detail.isEmpty()) ui_->progressLbl->setFullText(detail);
   ui_->refreshAll();
 }
 
@@ -2848,8 +3022,12 @@ void GuideSpinPanel::appendTelemetry(const guide::SpinTelemetry& sample) {
   if (sample.sampleRateHz > 0) {
     ui_->activeSampleRateHz = sample.sampleRateHz;
   }
+  const bool wasFaulted = ui_->statusFaulted();
   ui_->latestTelemetry = sample;
   ui_->hasLatestTelemetry = true;
+  ui_->telemetryFaulted = sample.axisState == u"fault"_s || sample.fault != 0 ||
+                          sample.boardFault != 0;
+  if (wasFaulted != ui_->statusFaulted()) ui_->refreshOperationalUi();
 
   if (!ui_->isBusy()) {
     ui_->flushTelemetryUi();
@@ -2864,7 +3042,7 @@ void GuideSpinPanel::appendTelemetry(const guide::SpinTelemetry& sample) {
 
 void GuideSpinPanel::showMessage(const QString& message) {
   if (!ui_ || message.isEmpty()) return;
-  ui_->progressLbl->setText(message);
+  ui_->progressLbl->setFullText(message);
 }
 
 guide::SpinTarget GuideSpinPanel::currentTarget() const {

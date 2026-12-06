@@ -39,6 +39,7 @@
   const latest = new Map();
   let paramDraft = {};
   let paramBaseline = {};
+  let writtenSession = null;
 
   const fmt = (value, places = 3) => String(Number(Number(value).toFixed(places)));
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -115,7 +116,7 @@
 
   function block(read) {
     if (!read) return '请先连接设备并读取状态。';
-    if (guideUI.isUnknown() || guideUI.isBusy() || read.status.state !== 'idle' || read.status.pwm || read.status.armed) return '等待设备空闲并确认关桥。';
+    if (!canUseStoppedDevice(read.status)) return '等待设备空闲并确认关桥。';
     const p = read.configuration.scalars;
     if (selected !== 'zero' && p.soft_min_turns < p.soft_max_turns) return '软行程已启用，无法执行带电标定。';
     return selected === 'zero' ? '' : GuideTask.configurationBlockers(fwKinds(selected)[0])[0]?.reason || '';
@@ -137,9 +138,20 @@
   }
 
   function canEditParams() {
-    const state = GuideTask.deviceState();
-    const read = state.readback;
-    return Boolean(read && !state.unknown && !guideUI.isBusy() && read.status.state === 'idle' && !read.status.pwm && !read.status.armed);
+    return canUseStoppedDevice(GuideTask.deviceState().readback?.status);
+  }
+
+  function canUseStoppedDevice(status, clearing = false) {
+    const off = value => value === 0 || value === false;
+    return !guideUI.isUnknown() && !guideUI.isBusy() &&
+      DeviceStatus.wireProtection(status) === (clearing ? 'fault' : 'normal') &&
+      (status.state === 'idle' || (clearing && status.state === 'fault')) &&
+      off(status.pwm) && off(status.armed) && off(status.zero_active);
+  }
+
+  function paramStatus(dirty) {
+    if (dirty) writtenSession = null;
+    return dirty ? '待写入 RAM' : writtenSession === guideUI.sessionKey() ? '已写入 RAM' : 'RAM 已读回';
   }
 
   function renderParamsDialogContent() {
@@ -163,7 +175,7 @@
         <p class="spin-dialog-note">关桥空闲时可写入 RAM 标定限值与扫转速度；不自动写入 Flash。</p>
         <div class="spin-ledger has-four">${cells}</div>
         <div class="spin-dialog-foot">
-          <span class="spin-sync-tag ${dirty ? 'is-dirty' : ''}" data-cal-sync><i></i><span>${dirty ? '待写入 RAM' : 'RAM 已读回'}</span></span>
+          <span class="spin-sync-tag ${dirty ? 'is-dirty' : ''}" data-cal-sync role="status"><i></i><span>${paramStatus(dirty)}</span></span>
           <div class="spin-zone-actions">
             <button type="button" class="quiet" data-cal-action="reset-params" ${editable ? '' : 'disabled'}>恢复默认</button>
             <button type="button" class="primary" data-cal-action="apply-params" ${!editable || !dirty ? 'disabled' : ''}>写入 RAM</button>
@@ -181,7 +193,7 @@
     if (tag) {
       tag.classList.toggle('is-dirty', dirty);
       const span = tag.querySelector('span');
-      if (span) span.textContent = dirty ? '待写入 RAM' : 'RAM 已读回';
+      if (span) span.textContent = paramStatus(dirty);
     }
     const applyBtn = dlg.querySelector('[data-cal-action="apply-params"]');
     if (applyBtn) applyBtn.disabled = !editable || !dirty;
@@ -233,7 +245,8 @@
       : reason || (last ? last.time + ' 已读回 · ' + last.change : '');
     const saved = GuideTask.configurationSummary();
     const hasSaved = saved.savedCount !== null;
-    const idle = Boolean(read && read.status.state === 'idle' && !read.status.pwm && !read.status.armed && !guideUI.isBusy() && !guideUI.isUnknown());
+    const idle = canUseStoppedDevice(read?.status);
+    const faulted = DeviceStatus.wireProtection(read?.status) === 'fault';
     const nav = groups.map(([group, ids]) => `<div class="cal-group"><h3>${group}</h3>${ids.map(id =>
       `<button type="button" data-cal-select="${id}" aria-pressed="${selected === id}"><strong>${actions[id].title}</strong>
        <small>${summary(id, p)}</small></button>`).join('')}</div>`).join('');
@@ -252,7 +265,7 @@
           <button type="button" data-cal-action="read" ${!guideUI.isConnected() || guideUI.isBusy() ? 'disabled' : ''}>读取 RAM</button>
         </div>
       </header>
-      ${read?.status.state === 'fault' ? `<div class="cal-fault" role="alert"><span><strong>标定失败 · 检测到轴移动</strong><small>fault=${read.status.fault} · board_fault=${read.status.board_fault} · cal_failure=${read.status.cal_failure}</small></span><button data-cal-action="clear" ${guideUI.isBusy() || guideUI.isUnknown() || read.status.pwm || read.status.armed || read.status.zero_active ? 'disabled' : ''}>清除故障</button></div>` : ''}
+      ${faulted ? `<div class="cal-fault" role="alert"><span><strong>${read.status.cal_failure === 6 ? '标定失败 · 检测到轴移动' : '设备故障已锁存'}</strong><small>fault=${esc(read.status.fault ?? '未读')} · board_fault=${esc(read.status.board_fault ?? '未读')} · cal_failure=${esc(read.status.cal_failure ?? '未读')}</small></span><button data-cal-action="clear" ${canUseStoppedDevice(read.status, true) ? '' : 'disabled'}>清除故障</button></div>` : ''}
       <div class="cal-layout"><nav class="cal-list" aria-label="标定项目">${nav}</nav>
       <article class="cal-detail"><div class="cal-title"><h3>${a.title}</h3><span class="cal-ready" data-ready="${!reason}">${reason ? '未就绪' : '设备就绪'}</span></div>
       <p class="cal-description">${a.description}</p>
@@ -296,6 +309,7 @@
         closeParams();
         return;
       case 'reset-params':
+        writtenSession = null;
         for (const [key, , , , , , decimals, fallback] of CAL_PARAM_SPECS) {
           paramDraft[key] = fallback;
           const el = document.getElementById('cal-param-' + key);
@@ -306,11 +320,12 @@
       case 'apply-params':
         if (!canEditParams()) return;
         GuideTask.updateCalibrationParams(paramDraft);
-        verifyMessage = '标定参数已写入模拟 RAM。';
-        closeParams();
-        break;
+        writtenSession = guideUI.sessionKey();
+        syncParamDraftFromReadback();
+        updateParamsFooterInPlace();
+        return;
       case 'clear':
-        if (read?.status.state !== 'fault' || read.status.pwm || read.status.armed || read.status.zero_active || guideUI.isBusy() || guideUI.isUnknown()) return;
+        if (!canUseStoppedDevice(read?.status, true)) return;
         GuideTask.clearCalibrationFault();
         GuideTask.refreshDevice();
         break;
@@ -365,6 +380,10 @@
   });
 
   document.addEventListener('change', e => {
+    if (e.target.matches('[data-gh-link], [data-gh-scenario]')) {
+      writtenSession = null;
+      return;
+    }
     const opt = e.target.closest('[data-cal-option="encoderTable"]');
     if (!opt) return;
     encoderTable = Boolean(opt.checked);

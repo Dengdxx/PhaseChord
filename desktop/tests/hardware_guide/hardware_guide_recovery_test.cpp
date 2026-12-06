@@ -57,11 +57,14 @@ void CheckDeviceRefresh(QApplication& app, Workbench& window) {
   auto* run = window.findChild<QPushButton*>("calibrationStart");
   auto* clear = window.findChild<QPushButton*>("calibrationClearFault");
   auto* estop = window.findChild<QPushButton*>("spinEstopButton");
+  const auto* summary = window.findChild<QLabel*>("deviceStatusSummary");
+  const auto* feedback = window.findChild<QLabel*>("deviceFeedback");
   QPlainTextEdit* raw = nullptr;
   for (auto* edit : dialog->findChildren<QPlainTextEdit*>()) {
     if (edit->objectName() != "deviceRamReadback") raw = edit;
   }
-  RequireRecovery(disclosure && sections && run && clear && estop && raw,
+  RequireRecovery(disclosure && sections && run && clear && estop && raw &&
+                      summary && feedback,
                   "device refresh probes exist");
   int rawUpdates = 0;
   int faultReplies = 0;
@@ -81,14 +84,25 @@ void CheckDeviceRefresh(QApplication& app, Workbench& window) {
   timer.start();
   for (int i = 0; i < 4; ++i) {
     window.session().setSimulatedEmergencyStop(i % 2 == 0);
+    const auto previous_summary = summary->text();
     window.session().refresh();
     RequireRecovery(window.session().busy() && !run->isEnabled() &&
                         estop->isEnabled() &&
                         !sections->checkedButton()->isEnabled(),
                     "device refresh locks calibration and section navigation");
+    RequireRecovery(
+        feedback->isHidden() && summary->text() == previous_summary,
+        "device read keeps routine progress out of the footer and identity");
+    if (i % 2 == 1) {
+      RequireRecovery(clear->isVisible() && !clear->isEnabled() &&
+                          summary->text().contains(u"故障"_s) &&
+                          !summary->text().contains(u"故障未读"_s),
+                      "same-device refresh retains and locks confirmed fault");
+    }
     AwaitWorkbenchIdle(app, window);
-    RequireRecovery(sections->checkedButton()->isEnabled(),
-                    "device refresh restores section navigation");
+    RequireRecovery(
+        sections->checkedButton()->isEnabled() && feedback->isHidden(),
+        "device refresh restores section navigation");
     RequireRecovery(clear->isVisible() == (i % 2 == 0),
                     "calibration sees the current fault on refresh completion");
   }
@@ -127,6 +141,51 @@ void CheckDeviceRefresh(QApplication& app, Workbench& window) {
   window.findChild<QPushButton*>("deviceStatusDetails")->click();
   RequireRecovery(contents()["status"].toObject()["state"] == "idle",
                   "reopening status details displays the latest refresh");
+  dialog->close();
+  auto& session = window.session();
+  const auto healthy = session.simulatedReply("status");
+  auto fault = healthy;
+  fault["board_fault"] = 4;
+  auto partial = healthy;
+  partial.remove("board_fault");
+  auto no_state = healthy;
+  no_state["state"] = "";
+  auto unknown_state = healthy;
+  unknown_state["state"] = "unrecognized";
+  auto no_ok = healthy;
+  no_ok.remove("ok");
+  auto invalid_ok = healthy;
+  invalid_ok["ok"] = 1;
+  auto partial_bridge = healthy;
+  partial_bridge.remove("armed");
+  // 注入截断状态和新 UID，只验证主窗口的快照处理，无需真实串口。
+  emit session.reply("status", fault);
+  for (const auto& incomplete :
+       {partial, no_state, unknown_state, no_ok, invalid_ok, partial_bridge}) {
+    emit session.reply("status", incomplete);
+    RequireRecovery(summary->text().contains(u"板级故障"_s) &&
+                        summary->text().contains(u"桥状态未读"_s) &&
+                        clear->isVisible() && !run->isEnabled(),
+                    "incomplete reply retains fault and blocks actions");
+  }
+  emit session.reply("status", healthy);
+  RequireRecovery(
+      !clear->isVisible() && summary->text().contains(u"无固件故障"_s),
+      "complete healthy status clears the confirmed fault");
+
+  emit session.reply("status", fault);
+  auto replacement = session.simulatedReply("info");
+  auto no_uid = replacement;
+  no_uid.remove("board_uid");
+  emit session.reply("info", no_uid);
+  RequireRecovery(summary->text().contains(u"板级故障"_s),
+                  "partial identity cannot discard confirmed fault");
+  replacement["board_uid"] = "aabbccdd0011223344556677";
+  emit session.reply("info", replacement);
+  RequireRecovery(!clear->isVisible() && !run->isEnabled() &&
+                      summary->text().contains("556677") &&
+                      !summary->text().contains(u"板级故障"_s),
+                  "new UID clears old fault, snapshot and readiness");
 }
 
 void CheckParameterHandoffIdentity(QApplication& app) {
@@ -188,6 +247,10 @@ void CheckProxyWorkerEmergencyStop(QApplication& app, const QString& root,
   const QString port = QString::fromLocal8Bit(ptsname(master));
   std::atomic_bool running{true}, active{false}, estop{false}, stop{false};
   std::atomic_bool waiting{false};
+  std::atomic_bool test_fault{false};
+  std::atomic_bool partial_status{false};
+  std::atomic_bool replacement{false};
+  std::atomic_bool reject_config{false};
   phasechord::AxisConfig cfg;
   cfg.bus_voltage_v = 24;
   cfg.current_limit_a = 2;
@@ -212,9 +275,12 @@ void CheckProxyWorkerEmergencyStop(QApplication& app, const QString& root,
         if (command.isEmpty()) continue;
         QJsonObject reply{{"ok", true}};
         if (command == "info") {
-          reply = {{"ok", true},
-                   {"fw", 4},
-                   {"board_uid", "00112233445566778899aabb"}};
+          reply = {
+              {"ok", true},
+              {"device_id", 1},
+              {"fw", 4},
+              {"board_uid", replacement.load() ? "aabbccdd0011223344556677"
+                                               : "00112233445566778899aabb"}};
         } else if (command == "status") {
           if (stall && active.load()) {
             waiting.store(true);
@@ -222,18 +288,22 @@ void CheckProxyWorkerEmergencyStop(QApplication& app, const QString& root,
           }
           reply = {{"ok", true},
                    {"state", active.load() ? "cal_r" : "idle"},
+                   {"cycle", 1},
                    {"pwm", active.load()},
                    {"armed", active.load()},
                    {"zero_active", false},
                    {"fresh", true},
                    {"fault", 0},
-                   {"board_fault", 0},
+                   {"board_fault", test_fault.load() ? 4 : 0},
                    {"config_error", false}};
+          if (partial_status.load()) reply.remove("board_fault");
         } else if (command.startsWith("ready ")) {
           reply["ready"] = true;
           reply["reason"] = "ready";
         } else if (command.startsWith("get ")) {
           reply["value"] = 1;
+        } else if (command.startsWith("cfg ") && reject_config.load()) {
+          reply = {{"ok", false}, {"reason", "test read error"}};
         } else if (command.startsWith("cfg ")) {
           char cfgReply[256];
           if (transfer.Handle(
@@ -279,11 +349,52 @@ void CheckProxyWorkerEmergencyStop(QApplication& app, const QString& root,
         QJsonDocument::fromJson(ramText->toPlainText().toUtf8()).object();
     RequireRecovery(expected["board_uid"] == "00112233445566778899aabb",
                     "RAM readback populates expected snapshot");
+    if (!stall) {
+      const auto* summary = window.findChild<QLabel*>("deviceStatusSummary");
+      test_fault.store(true);
+      window.session().refresh();
+      AwaitWorkbenchIdle(app, window);
+      RequireRecovery(summary->text().contains(u"板级故障"_s),
+                      "serial status reports a new board fault");
+      test_fault.store(false);
+      partial_status.store(true);
+      reject_config.store(true);
+      const auto full_snapshot = ramText->toPlainText();
+      readRam->click();
+      RequireRecovery(
+          !window.session().connected() &&
+              summary->text().contains(u"已连接"_s) &&
+              summary->text().contains(u"板级故障"_s) &&
+              ramText->toPlainText().contains("00112233445566778899aabb"),
+          "exclusive RAM read retains same-device state");
+      AwaitWorkbenchIdle(app, window);
+      RequireRecovery(summary->text().contains(u"板级故障"_s) &&
+                          ramText->toPlainText().contains(full_snapshot),
+                      "failed RAM read retains the snapshot and incomplete "
+                      "status retains the confirmed board fault");
+      reject_config.store(false);
+      replacement.store(true);
+      window.session().refresh();
+      AwaitWorkbenchIdle(app, window);
+      RequireRecovery(summary->text().contains("556677") &&
+                          !summary->text().contains(u"板级故障"_s) &&
+                          ramText->toPlainText().isEmpty(),
+                      "UID change clears the previous device fault and RAM");
+      replacement.store(false);
+      partial_status.store(false);
+      window.session().refresh();
+      AwaitWorkbenchIdle(app, window);
+    }
     const QString name = "phasechord-worker-estop-" +
                          QString::number(QCoreApplication::applicationPid());
     RequireRecovery(window.startGuiProxy(name), "start real workbench proxy");
     emit window.findChild<GuideCalibrationPanel*>()->actionRequested(
         "cal.r", "r", expected);
+    RequireRecovery(!window.session().connected() &&
+                        window.findChild<QLabel*>("deviceStatusSummary")
+                            ->text()
+                            .contains("99aabb"),
+                    "calibration handoff keeps the confirmed board identity");
     QElapsedTimer timer;
     timer.start();
     while ((!active.load() || (stall && !waiting.load())) &&
@@ -347,6 +458,8 @@ void CheckCalibrationPage(QApplication& app, Workbench& window,
       "calibrationParam-calibration_speed_turns_s");
   auto* applyBtn = calDlg->findChild<QPushButton*>("calibrationParamsApply");
   auto* resetBtn = calDlg->findChild<QPushButton*>("calibrationParamsReset");
+  auto* note = calDlg->findChild<QLabel*>("muted");
+  const auto normalNote = note->toolTip();
   RequireRecovery(
       curSpin && spdSpin && applyBtn && resetBtn &&
           std::abs(curSpin->value() -
@@ -360,17 +473,30 @@ void CheckCalibrationPage(QApplication& app, Workbench& window,
   app.processEvents();
   RequireRecovery(applyBtn->isEnabled(),
                   "editing calibration params enables Write RAM button");
+  const auto actionGeometry = applyBtn->geometry();
+  auto* runBtn = panel->findChild<QPushButton*>("calibrationStart");
+  const auto runGeometry = runBtn->geometry();
+  const auto uncertain =
+      QStringLiteral("标定参数读回失败，设备可能已更新 RAM。\n").repeated(20);
+  panel->setParameterWritePending();
+  panel->notifyParameterWriteFailed(uncertain, true);
+  app.processEvents();
+  RequireRecovery(applyBtn->geometry() == actionGeometry &&
+                      runBtn->geometry() == runGeometry &&
+                      note->toolTip() == uncertain &&
+                      note->accessibleDescription() == uncertain,
+                  "long calibration feedback preserves the action row");
   applyBtn->click();
   AwaitWorkbenchIdle(app, window);
   RequireRecovery(
-      !calDlg->isVisible() &&
+      calDlg->isVisible() && note->toolTip() == normalNote &&
+          calDlg->findChild<QLabel*>("spinParamsSync")->text() ==
+              QStringLiteral("已写入 RAM") &&
           std::abs(params()["calibration_current_a"].toDouble() - 0.8) < 1e-4 &&
           std::abs(params()["calibration_speed_turns_s"].toDouble() - 0.35) <
               1e-4,
-      "writing calibration params updates simulated RAM and closes dialog");
+      "confirmed calibration RAM stays visible in the dialog");
 
-  paramsBtn->click();
-  app.processEvents();
   resetBtn->click();
   app.processEvents();
   RequireRecovery(applyBtn->isEnabled(),
@@ -382,6 +508,7 @@ void CheckCalibrationPage(QApplication& app, Workbench& window,
           std::abs(params()["calibration_speed_turns_s"].toDouble() - 0.2) <
               1e-4,
       "reset defaults apply back to simulated RAM");
+  calDlg->accept();
 
   auto confirm = [&](const char* name,
                      QMessageBox::StandardButton answer = QMessageBox::Ok) {

@@ -990,7 +990,7 @@ struct HardwareGuidePage::Ui {
   void refreshCalibration() {
     if (calibration) {
       calibration->setState(deviceReadback, connection_available,
-                            busy || spin_busy, output_unknown);
+                            busy || spin_busy, output_unknown, quietOperation);
     }
   }
 
@@ -1063,6 +1063,7 @@ struct HardwareGuidePage::Ui {
   bool busy = false;
   bool spin_busy = false;
   bool output_unknown = false;
+  bool quietOperation = false;
   std::optional<Scene> candidate;
   size_t display_face = 0;
   QComboBox* measurements = nullptr;
@@ -1169,7 +1170,9 @@ void HardwareGuidePage::setConnection(bool available, bool simulation) {
 void HardwareGuidePage::setDeviceState(bool available, bool simulation,
                                        bool busy, bool unknown,
                                        bool spinExternalBusy,
-                                       const QString& linkLabel) {
+                                       const QString& linkLabel,
+                                       bool statusOrLocalWrite,
+                                       bool spinExternalUnknown) {
   if (!ui_) return;
   if ((ui_->connection_available && !available && !busy) ||
       simulation != ui_->connection_simulation) {
@@ -1179,6 +1182,7 @@ void HardwareGuidePage::setDeviceState(bool available, bool simulation,
   ui_->connection_available = available;
   ui_->connection_simulation = simulation;
   ui_->output_unknown = unknown;
+  ui_->quietOperation = statusOrLocalWrite;
   if (ui_->busy != busy) {
     ui_->busy = busy;
     ui_->refreshNavigationLock();
@@ -1186,7 +1190,8 @@ void HardwareGuidePage::setDeviceState(bool available, bool simulation,
   ui_->refreshCalibration();
   if (ui_->spin) {
     ui_->spin->setConnectionState(available || ui_->spin_busy, simulation,
-                                  spinExternalBusy, false, linkLabel);
+                                  spinExternalBusy, spinExternalUnknown,
+                                  linkLabel, statusOrLocalWrite);
   }
 }
 

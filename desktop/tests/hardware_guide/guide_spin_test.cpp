@@ -15,6 +15,7 @@
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDialog>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QFontDatabase>
@@ -307,9 +308,9 @@ void TestOuterZeroReadbackAndReadiness() {
   panel.resize(1100, 760);
   panel.show();
   panel.setConnectionState(true, false, false, false, u"串口 TEST"_s);
-  const QJsonObject status{{u"state"_s, u"idle"_s},
-                           {u"pwm"_s, 0},
-                           {u"armed"_s, 0},
+  const QJsonObject status{{u"ok"_s, true},        {u"state"_s, u"idle"_s},
+                           {u"pwm"_s, 0},          {u"armed"_s, 0},
+                           {u"fault"_s, 0},        {u"board_fault"_s, 0},
                            {u"encoder_valid"_s, 1}};
   const auto readiness = [](bool ready, const QString& reason) {
     return QJsonObject{{u"position"_s, QJsonObject{{u"ready"_s, ready},
@@ -376,9 +377,13 @@ void TestOuterZeroReadbackAndReadiness() {
   Require(written.size() == 1 &&
               written.value(u"torque_constant_nm_per_a"_s).toDouble() == 0.01,
           "applying bench parameters requests the actual Kt write");
+  panel.setParameterWritePending();
   panel.notifyParametersWritten(written, {});
-  Require(!benchDialog->isVisible(),
-          "confirmed Kt write closes the bench dialog");
+  Require(benchDialog->isVisible() &&
+              benchDialog->findChild<QLabel*>(u"spinParamsSync"_s)->text() ==
+                  u"已写入 RAM"_s,
+          "confirmed Kt write remains visible in the bench dialog");
+  benchDialog->accept();
 
   int detailRequests = 0;
   QObject::connect(&panel, &GuideSpinPanel::statusDetailsRequested,
@@ -572,6 +577,165 @@ void TestParameterReadbackPreservesDraft() {
           "old source's pending draft");
 }
 
+void TestRamFeedbackAndProtection() {
+  GuideSpinPanel panel;
+  panel.setStyleSheet(AppearanceTheme{}.styleSheet());
+  panel.resize(900, 760);
+  panel.show();
+  panel.setConnectionState(true, false, false, false, u"串口 TEST"_s);
+  const auto protectionShows = [&](const QString& text) {
+    const auto labels = panel.findChildren<QLabel*>(u"spinSubNote"_s);
+    return std::any_of(labels.begin(), labels.end(), [&](const QLabel* label) {
+      return label->text() == text;
+    });
+  };
+  Require(protectionShows(u"保护 未知"_s),
+          "connected transport alone must not report healthy protection");
+
+  const QJsonObject info{{u"board_uid"_s, u"board-a"_s}};
+  QJsonObject status{
+      {u"ok"_s, true}, {u"state"_s, u"idle"_s}, {u"pwm"_s, 0}, {u"armed"_s, 0}};
+  panel.setDeviceReadback(info, status, {});
+  Require(
+      protectionShows(u"保护 未知"_s),
+      "partial status must not imply that unreported fault flags are clear");
+  status.insert(u"fault"_s, 0);
+  status.insert(u"board_fault"_s, 0);
+  panel.setDeviceReadback(info, status, {});
+  Require(protectionShows(u"保护 正常"_s),
+          "valid idle status reports healthy protection");
+
+  panel.openBenchDialog();
+  auto* dialog = panel.findChild<QDialog*>(u"spinBenchDialog"_s);
+  auto* badge = dialog->findChild<QLabel*>(u"spinParamsSync"_s);
+  auto* note = dialog->findChild<QLabel*>(u"muted"_s);
+  const auto normalNote = note->toolTip();
+  auto* edit =
+      dialog->findChild<QDoubleSpinBox*>(u"spinParam-current_limit_a"_s);
+  auto* apply = dialog->findChild<QPushButton*>(u"spinDialogApplyRam"_s);
+  auto* banner = panel.findChild<QLabel*>(u"spinBannerText"_s);
+  auto* estop = panel.findChild<QPushButton*>(u"spinEstopButton"_s);
+  edit->setValue(2.5);
+  QApplication::processEvents();
+  const auto actionGeometry = apply->geometry();
+  panel.setParameterWritePending();
+  panel.setConnectionState(true, false, true, false, u"串口 TEST"_s, true);
+  Require(
+      !apply->isEnabled() && !edit->isEnabled() && estop->isEnabled() &&
+          !banner->text().contains(u"其他调试任务"_s),
+      "own write must retain operation locks with no unrelated busy banner");
+  Require(WaitUntil([&] { return badge->text() == u"写入中…"_s; }),
+          "a slow write shows progress in the same dialog");
+  Require(apply->geometry() == actionGeometry,
+          "pending feedback must keep the dialog action row stable");
+
+  const auto assertFailure = [&](const QString& message, bool uncertain,
+                                 const QString& badgeText) {
+    panel.notifyParameterWriteFailed(message, uncertain);
+    panel.setConnectionState(true, false, false, false, u"串口 TEST"_s);
+    QApplication::processEvents();
+    Require(dialog->isVisible() && note->isVisible() &&
+                note->toolTip() == message &&
+                note->accessibleDescription() == message &&
+                badge->text() == badgeText && apply->isEnabled() &&
+                edit->value() == 2.5,
+            "failed writes preserve the draft and expose the full reason");
+    Require(apply->geometry() == actionGeometry,
+            "failure notes must keep the dialog action row stable");
+  };
+  assertFailure(u"RAM 写入失败：设备拒绝写入"_s, false, u"写入失败"_s);
+  panel.setParameterWritePending();
+  assertFailure(u"RAM 读回失败：设备未返回参数值\n"_s.repeated(20), true,
+                u"读回未确认"_s);
+
+  panel.setParameterWritePending();
+  panel.notifyParametersWritten({{u"current_limit_a"_s, 2.5}}, {});
+  panel.setConnectionState(true, false, true, false, u"串口 TEST"_s, true);
+  status.insert(u"bus_voltage_v"_s, 24.0);
+  panel.setDeviceReadback(info, status, {});
+  panel.setConnectionState(true, false, false, false, u"串口 TEST"_s);
+  Require(dialog->isVisible() && note->toolTip() == normalNote &&
+              badge->text() == u"已写入 RAM"_s,
+          "ordinary status reads must retain confirmed RAM feedback");
+
+  panel.setConnectionState(true, false, true, false, u"串口 TEST"_s, true);
+  status.insert(u"board_fault"_s, 1);
+  panel.setDeviceReadback(info, status, {});
+  Require(banner->text().contains(u"故障"_s) &&
+              protectionShows(u"保护 故障"_s) &&
+              badge->text() == u"设备故障"_s && !edit->isEnabled(),
+          "board-only fault must appear in both protection and the banner "
+          "during reads");
+  panel.setConnectionState(true, false, false, true, u"串口 TEST"_s);
+  Require(banner->text().contains(u"输出状态未知"_s) &&
+              protectionShows(u"保护 未知"_s) && estop->isEnabled(),
+          "unknown output takes precedence and preserves emergency stop");
+
+  status.insert(u"board_fault"_s, 0);
+  panel.setDeviceReadback(info, status, {});
+  panel.setConnectionState(true, false, false, false, u"串口 TEST"_s);
+  edit->setValue(2.6);
+  Require(badge->text() == u"待写入 RAM"_s,
+          "the next edit clears confirmation");
+  panel.setParameterWritePending();
+  panel.notifyParametersWritten({{u"current_limit_a"_s, 2.6}}, {});
+  auto* confirm = panel.findChild<QCheckBox*>(u"spinConfirmCheck"_s);
+  confirm->setChecked(true);
+  panel.setDeviceReadback({{u"ok"_s, false}}, status, {});
+  Require(badge->text() == u"已写入 RAM"_s,
+          "temporarily missing identity does not discard a confirmation");
+  panel.setDeviceReadback({}, {}, {});
+  panel.setDeviceReadback({{u"board_uid"_s, u"board-b"_s}}, status, {});
+  Require(badge->text() == u"未读回"_s && !confirm->isChecked() &&
+              edit->value() == 2.0 &&
+              panel.currentTarget().parameters[u"current_limit_a"_s] == 2.0,
+          "reset before a board handoff on the same link clears its prior "
+          "confirmation, readback and draft");
+  panel.applyLoadedParameters({{u"current_limit_a"_s, 1.8}});
+  Require(edit->value() == 1.8 && !apply->isEnabled(),
+          "the new board's readback replaces the old draft");
+}
+
+void TestRamFeedbackStaysInOriginatingGroup() {
+  GuideSpinPanel panel;
+  panel.show();
+  panel.setConnectionState(true, true, false, false, u"模拟"_s);
+  auto* inlineBadge = panel.findChild<QLabel*>(u"spinParamsSync"_s);
+  auto* dialog = panel.findChild<QDialog*>(u"spinBenchDialog"_s);
+  auto* benchBadge = dialog->findChild<QLabel*>(u"spinParamsSync"_s);
+  auto* benchNote = dialog->findChild<QLabel*>(u"muted"_s);
+  const auto normalNote = benchNote->toolTip();
+  auto* openMode = panel.findChild<QPushButton*>(u"spinModeOpen"_s);
+  auto* currentMode = panel.findChild<QPushButton*>(u"spinModeCurrent"_s);
+  panel.setParameterWritePending();
+  panel.notifyParametersWritten({{u"current_bandwidth_hz"_s, 250.0}},
+                                u"电流带宽已读回"_s);
+  Require(inlineBadge->text() == u"已写入 RAM"_s &&
+              !inlineBadge->toolTip().isEmpty(),
+          "write confirmation belongs to the active current parameter group");
+  openMode->click();
+  Require(
+      inlineBadge->text() == u"未读回"_s && inlineBadge->toolTip().isEmpty(),
+      "changing modes must show the destination group's ordinary readback");
+  panel.openBenchDialog();
+  Require(benchBadge->text() == u"未读回"_s && benchBadge->toolTip().isEmpty(),
+          "an unrelated bench dialog must not report an inline write");
+  dialog->accept();
+  currentMode->click();
+  Require(inlineBadge->text() == u"已写入 RAM"_s,
+          "returning to the initiating group restores confirmation");
+
+  const auto failure = u"电流带宽读回不一致"_s;
+  panel.setParameterWritePending();
+  panel.notifyParameterWriteFailed(failure, true);
+  Require(inlineBadge->text() == u"读回未确认"_s &&
+              inlineBadge->toolTip() == failure,
+          "the initiating group keeps the specific failure reason");
+  panel.openBenchDialog();
+  Require(benchBadge->toolTip().isEmpty() && benchNote->toolTip() == normalNote,
+          "inline write failure must not leak into the bench dialog");
+}
+
 void TestIdlePreviewRefresh() {
   GuideSpinPanel panel;
   panel.setConnectionState(true, true, false, false, u"模拟"_s);
@@ -601,6 +765,7 @@ void TestIdlePreviewRefresh() {
   panel.applyLoadedParameters(params);
   Require(reference->data() == initial && draft->value() == 240.0,
           "irrelevant and repeated RAM readbacks preserve idle plot and draft");
+  panel.setParameterWritePending();
   panel.notifyParametersWritten({{u"current_limit_a"_s, 1.0}}, {});
   Require(reference->dataSize() == 1 && reference->sample(0).y() == 1.0,
           "confirmed limit writes update a clamped idle preview target");
@@ -800,6 +965,7 @@ void TestPanelSafetyAndWavePlot() {
   auto* modeOuter = panel.findChild<QPushButton*>(u"spinModeOuter"_s);
   auto* confirm = panel.findChild<QCheckBox*>(u"spinConfirmCheck"_s);
   auto* startBtn = panel.findChild<QPushButton*>(u"spinStartButton"_s);
+  auto* estopBtn = panel.findChild<QPushButton*>(u"spinEstopButton"_s);
   auto* applyBtn = panel.findChild<QPushButton*>(u"spinApplyParams"_s);
   auto* resetBtn = panel.findChild<QPushButton*>(u"spinResetParams"_s);
   auto* saveFlashBtn = panel.findChild<QPushButton*>(u"spinSaveFlash"_s);
@@ -1098,8 +1264,17 @@ void TestPanelSafetyAndWavePlot() {
   panel.setDeviceReadback(
       {}, {{u"state"_s, u"idle"_s}, {u"pwm"_s, 1}, {u"armed"_s, 1}}, {});
   Require(!resetBtn->isEnabled(), "idle state cannot prove the bridge is off");
-  panel.setDeviceReadback(
-      {}, {{u"state"_s, u"idle"_s}, {u"pwm"_s, 0}, {u"armed"_s, 0}}, {});
+  QJsonObject idleStatus{{u"ok"_s, true},
+                         {u"state"_s, u"idle"_s},
+                         {u"pwm"_s, 0},
+                         {u"armed"_s, 0},
+                         {u"fault"_s, 0}};
+  panel.setDeviceReadback({}, idleStatus, {});
+  Require(
+      !resetBtn->isEnabled() && !startBtn->isEnabled() && estopBtn->isEnabled(),
+      "missing board fault status must block normal actions but permit estop");
+  idleStatus.insert(u"board_fault"_s, 0);
+  panel.setDeviceReadback({}, idleStatus, {});
   Require(resetBtn->isEnabled(),
           "verified bridge-off idle must allow RAM editing");
 
@@ -2199,6 +2374,8 @@ int main(int argc, char** argv) {
   TestOuterZeroReadbackAndReadiness();
   TestSimulatedCascadeReadiness();
   TestParameterReadbackPreservesDraft();
+  TestRamFeedbackAndProtection();
+  TestRamFeedbackStaysInOriginatingGroup();
   TestIdlePreviewRefresh();
   TestFinePrecisionAndTrimmedFormatting();
   TestLiveVoltageDragKeepsControlLayoutStable();

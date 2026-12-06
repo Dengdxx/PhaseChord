@@ -22,16 +22,21 @@ class GuideCalibrationPanel final : public QWidget {
                    const QString& completedTask = {});
   /** 保存前的完整配置用于与当前 RAM 比较；传空对象清除该保存记录。 */
   void setSavedSnapshot(const QJsonObject& snapshot);
-  /** 设备处于健康空闲态且动作就绪时允许一次确认；不依赖验收记录。 */
+  /** 更新设备可用性和操作锁。普通查询和 RAM 写入只锁定操作。 */
   void setState(const QJsonObject& device, bool available, bool busy,
-                bool unknown);
+                bool unknown, bool statusOrLocalWrite = false);
   /** 独占执行期间显示取消入口，终态由设备读回确认。 */
   void setExecuting(bool executing);
   /** 在本页呈现后台读回、取消或执行失败的原因。 */
   void showMessage(const QString& message);
   /** 打开标定专用 RAM 参数弹窗；非空闲关桥态仅可查看，不允许写入。 */
   void openParametersDialog();
-  /** 写后读回成功后同步已应用基线，关闭标定参数弹窗并显示摘要。 */
+  /** 锁定 RAM 编辑器，较慢的写入在参数徽标中显示进度。 */
+  void setParameterWritePending();
+  /** 显示写入或读回校验失败的原因，保留待写草稿。 */
+  void notifyParameterWriteFailed(const QString& summary,
+                                  bool verificationUncertain = false);
+  /** 写后读回成功时同步基线并在参数徽标中确认。 */
   void notifyParametersWritten(const QJsonObject& parameters,
                                const QString& summary);
 

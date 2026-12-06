@@ -58,6 +58,8 @@
 #include "device/can_transport.hpp"
 #include "device/gui_proxy.hpp"
 #include "device/serial_session.hpp"
+#include "device/status_readback.hpp"
+#include "device/trace_support.hpp"
 #include "hardware_guide/guide_calibration_panel.hpp"
 #include "hardware_guide/guide_firmware_identity.hpp"
 #include "hardware_guide/guide_saved_configuration.hpp"
@@ -88,6 +90,18 @@ struct ConnectionTarget {
   bool isReal() const {
     return source == Source::Serial || source == Source::Can;
   }
+
+  QString linkIdentity() const {
+    if (source == Source::Can) return can.displayName();
+    return source == Source::Serial ? port : QString{};
+  }
+};
+
+enum class ParameterOperation { None, Read, SpinWrite, CalibrationWrite };
+
+struct UnconfirmedCalibration {
+  ConnectionTarget target;
+  QString warning;
 };
 
 constexpr int kDeviceTab = 0;
@@ -124,22 +138,6 @@ const std::array<const char*, 7> kActionTasks{"current.step",
                                               "algorithm.cogging-calibration"};
 const std::array<const char16_t*, 5> kFieldNames{
     u"PWM 输出", u"快环样本", u"编码器与位置", u"相电流 A / B / C", u"固件版本"};
-
-// 兼容固件应答中的 JSON 布尔值和数字标志位。
-bool Truth(const QJsonValue& value) {
-  return value.toBool() || value.toInt() != 0;
-}
-
-// 将固件状态名转为界面文字。保留未知状态名，便于诊断新版固件。
-QString AxisStateName(const QString& state) {
-  static const QHash<QString, QString> names{
-      {u"idle"_s, u"空闲"_s},         {u"current"_s, u"电流闭环"_s},
-      {u"position"_s, u"位置闭环"_s}, {u"calibration"_s, u"标定中"_s},
-      {u"fault"_s, u"故障"_s},        {u"pwm_test"_s, u"PWM 测试"_s},
-      {u"stopping"_s, u"正在停止"_s}, {u"open_loop"_s, u"开环运行"_s},
-      {u"tone"_s, u"提示音"_s}};
-  return names.value(state, state);
-}
 
 // 按命令字判定是否为只读查询；其余均视为可能改写设备状态。
 bool IsReadOnlyProxyCommand(const QString& command) {
@@ -302,6 +300,7 @@ class Workbench : public WorkbenchFrame {
     scroll->setWidget(content);
     dialog_layout->addWidget(scroll);
     footer_ = Label({}, u"muted"_s);
+    footer_->setObjectName(u"deviceFeedback"_s);
     footer_->setContentsMargins(24, 3, 24, 6);
     footer_->hide();
     footer_->setWordWrap(true);
@@ -311,7 +310,7 @@ class Workbench : public WorkbenchFrame {
     waves_->setAppearance(appearance_);
     waves_->setLiveControls(
         [this] {
-          if (!worker_ && !spin_active_ && !SpinOutputUnknown())
+          if (!worker_ && !spin_active_ && !OutputUnknown())
             session_.startLiveTrace();
         },
         [this] { session_.stopLiveTrace(); });
@@ -330,7 +329,7 @@ class Workbench : public WorkbenchFrame {
     pages_->addWidget(appearance_slot_);
     auto canStartSpinOp = [this](bool allowWhenUnknown = false) {
       return !worker_ && !session_.busy() && !session_.liveTraceActive() &&
-             (allowWhenUnknown || !SpinOutputUnknown());
+             (allowWhenUnknown || !OutputUnknown());
     };
     connect(guide_, &HardwareGuidePage::statusDetailsRequested, status_dialog_,
             &QDialog::open);
@@ -344,23 +343,13 @@ class Workbench : public WorkbenchFrame {
               calibration->setSnapshot(session_.simulatedSnapshot());
               calibration->setSavedSnapshot(session_.simulatedSavedSnapshot());
             } else if (status_reply_["state"] != "fault" &&
-                       !Truth(status_reply_["fault"]) &&
-                       !Truth(status_reply_["board_fault"]))
+                       !device::statusFlagSet(status_reply_["fault"]) &&
+                       !device::statusFlagSet(status_reply_["board_fault"]))
               ReadRam({});
           });
       connect(calibration, &GuideCalibrationPanel::writeParametersRequested,
-              this, [this, canStartSpinOp](const QJsonObject& values) {
-                if (!session_.connected() || spin_active_ || !canStartSpinOp())
-                  return;
-                cal_param_write_pending_ = true;
-                spin_target_ = CurrentTarget();
-                spin_refresh_after_end_ = true;
-                spin_controller_.setSimulatedMode(
-                    !spin_target_.isReal(),
-                    spin_target_.source == Source::Calibrated);
-                spin_controller_.writeParameters(
-                    MakeSpinConsoleFactory(spin_target_), values,
-                    info_reply_.value(u"board_uid"_s).toString());
+              this, [this](const QJsonObject& values) {
+                WriteParameters(values, ParameterOperation::CalibrationWrite);
               });
       connect(
           calibration, &GuideCalibrationPanel::actionRequested, this,
@@ -368,7 +357,7 @@ class Workbench : public WorkbenchFrame {
                               const QJsonObject& expected) {
             if (worker_ || spin_active_ || proxy_command_active_ ||
                 session_.liveTraceActive() || session_.busy() ||
-                !session_.connected() || SpinOutputUnknown() ||
+                !session_.connected() || OutputUnknown() ||
                 expected["board_uid"] != info_reply_["board_uid"])
               return;
             const auto target = CurrentTarget();
@@ -410,10 +399,8 @@ class Workbench : public WorkbenchFrame {
           }
           spin_active_ = false;
           const bool owned = spin_real_owned_;
-          const bool do_refresh = spin_refresh_after_end_;
           const bool read_ram = std::exchange(spin_read_ram_after_end_, false);
-          cal_param_write_pending_ = false;
-          spin_refresh_after_end_ = true;
+          parameter_operation_ = ParameterOperation::None;
           const bool reopened =
               owned && !closing_ && ReopenSession(spin_target_);
           spin_real_owned_ = false;
@@ -421,7 +408,7 @@ class Workbench : public WorkbenchFrame {
           if (reopened && read_ram &&
               !info_reply_.value(u"board_uid"_s).toString().isEmpty()) {
             ReadRam({});
-          } else if (reopened && do_refresh) {
+          } else if (reopened) {
             Refresh();
           }
           UpdateButtons();
@@ -451,39 +438,41 @@ class Workbench : public WorkbenchFrame {
                 spin->applyLoadedParameters(params);
             });
     connect(&spin_controller_, &guide::SpinController::parameterDeviceChanged,
-            this, [this] {
-              spin_ram_synced_ = false;
-              spin_refresh_after_end_ = true;
-              ResetDisplay();
-            });
+            this, [this] { ResetDisplay(); });
     connect(&spin_controller_, &guide::SpinController::parametersWritten, this,
             [this](const QJsonObject& values, const QString& summary) {
-              const bool fromCal =
-                  std::exchange(cal_param_write_pending_, false);
+              const bool from_calibration =
+                  parameter_operation_ == ParameterOperation::CalibrationWrite;
               if (!CurrentTarget().isReal()) {
                 session_.applySimulatedParameters(values);
-                if (auto* panel = guide_->calibrationPanel()) {
-                  panel->setSnapshot(session_.simulatedSnapshot());
-                  panel->notifyParametersWritten(values, summary);
-                }
-                Refresh();
+                guide_->calibrationPanel()->setSnapshot(
+                    session_.simulatedSnapshot());
               } else {
-                if (auto* panel = guide_->calibrationPanel()) {
-                  if (fromCal) {
-                    spin_read_ram_after_end_ = true;
-                    panel->notifyParametersWritten(values, summary);
-                  }
-                  panel->setSnapshot({});
-                }
+                spin_read_ram_after_end_ = from_calibration;
+                guide_->calibrationPanel()->setSnapshot({});
               }
-              if (auto* spin = guide_->spinPanel()) {
-                spin->notifyParametersWritten(values, summary);
+              if (from_calibration) {
+                guide_->calibrationPanel()->notifyParametersWritten(values,
+                                                                    summary);
+                guide_->spinPanel()->applyLoadedParameters(values);
+              } else {
+                guide_->spinPanel()->notifyParametersWritten(values, summary);
               }
-              ShowFeedback(summary);
+              if (!CurrentTarget().isReal()) Refresh();
+            });
+    connect(&spin_controller_, &guide::SpinController::parameterWriteFailed,
+            this, [this](const QString& message, bool uncertain) {
+              if (uncertain) guide_->calibrationPanel()->setSnapshot({});
+              if (parameter_operation_ == ParameterOperation::CalibrationWrite)
+                guide_->calibrationPanel()->notifyParameterWriteFailed(
+                    message, uncertain);
+              else
+                guide_->spinPanel()->notifyParameterWriteFailed(message,
+                                                                uncertain);
             });
     connect(&spin_controller_, &guide::SpinController::operationFailed, this,
             [this](const QString& msg) {
-              cal_param_write_pending_ = false;
+              if (ParameterWriteActive()) return;
               spin_read_ram_after_end_ = false;
               if (auto* spin = guide_->spinPanel()) spin->showMessage(msg);
               if (auto* panel = guide_->calibrationPanel()) {
@@ -521,7 +510,6 @@ class Workbench : public WorkbenchFrame {
                   panel->setSnapshot(saved);
               }
               if (auto* spin = guide_->spinPanel()) spin->showMessage(message);
-              ShowFeedback(message);
             });
 
     if (auto* panel = guide_->calibrationPanel())
@@ -531,7 +519,6 @@ class Workbench : public WorkbenchFrame {
                     !session_.connected() || spin_active_ || !canStartSpinOp())
                   return;
                 spin_target_ = CurrentTarget();
-                spin_refresh_after_end_ = true;
                 spin_controller_.clearFault(
                     MakeSpinConsoleFactory(spin_target_), uid);
               });
@@ -540,7 +527,6 @@ class Workbench : public WorkbenchFrame {
               [this, canStartSpinOp](const guide::SpinTarget& target) {
                 if (!session_.connected() || !canStartSpinOp()) return;
                 spin_target_ = CurrentTarget();
-                spin_refresh_after_end_ = true;
                 spin_controller_.setSimulatedMode(
                     !spin_target_.isReal(),
                     spin_target_.source == Source::Calibrated);
@@ -564,7 +550,6 @@ class Workbench : public WorkbenchFrame {
         if (worker_ || (!session_.connected() && CurrentTarget().isReal()))
           return;
         spin_target_ = CurrentTarget();
-        spin_refresh_after_end_ = true;
         spin_controller_.setSimulatedMode(
             !spin_target_.isReal(), spin_target_.source == Source::Calibrated);
         spin_controller_.emergencyStop(MakeSpinConsoleFactory(spin_target_));
@@ -574,40 +559,27 @@ class Workbench : public WorkbenchFrame {
           [this, canStartSpinOp] {
             if (!session_.connected() || !canStartSpinOp(true)) return;
             spin_target_ = CurrentTarget();
-            spin_refresh_after_end_ = true;
             spin_controller_.clearFault(MakeSpinConsoleFactory(spin_target_));
           });
       connect(spin, &GuideSpinPanel::reprobeRequested, this,
               [this, canStartSpinOp] {
                 if (!session_.connected() || !canStartSpinOp(true)) return;
                 spin_target_ = CurrentTarget();
-                spin_refresh_after_end_ = true;
                 spin_controller_.reprobe(MakeSpinConsoleFactory(spin_target_));
               });
       connect(spin, &GuideSpinPanel::readParametersRequested, this,
               [this, canStartSpinOp] {
                 if (!session_.connected() || !canStartSpinOp()) return;
-                spin_target_ = CurrentTarget();
-                spin_refresh_after_end_ = false;
-                spin_controller_.readParameters(
-                    MakeSpinConsoleFactory(spin_target_),
-                    guide::spinManagedParameterKeys(),
-                    info_reply_.value(u"board_uid"_s).toString());
+                ReadSpinParameters();
               });
       connect(spin, &GuideSpinPanel::writeParametersRequested, this,
-              [this, canStartSpinOp](const QJsonObject& values) {
-                if (!session_.connected() || !canStartSpinOp()) return;
-                spin_target_ = CurrentTarget();
-                spin_refresh_after_end_ = true;
-                spin_controller_.writeParameters(
-                    MakeSpinConsoleFactory(spin_target_), values,
-                    info_reply_.value(u"board_uid"_s).toString());
+              [this](const QJsonObject& values) {
+                WriteParameters(values, ParameterOperation::SpinWrite);
               });
       connect(spin, &GuideSpinPanel::saveToFlashRequested, this,
               [this, canStartSpinOp] {
                 if (!session_.connected() || !canStartSpinOp()) return;
                 spin_target_ = CurrentTarget();
-                spin_refresh_after_end_ = true;
                 spin_controller_.setSimulatedMode(
                     !spin_target_.isReal(),
                     spin_target_.source == Source::Calibrated);
@@ -630,12 +602,7 @@ class Workbench : public WorkbenchFrame {
           } else if (session_.connected() && canStartSpinOp() &&
                      !spin_active_ && !spin_ram_synced_) {
             spin_ram_synced_ = true;
-            spin_target_ = CurrentTarget();
-            spin_refresh_after_end_ = false;
-            spin_controller_.readParameters(
-                MakeSpinConsoleFactory(spin_target_),
-                guide::spinManagedParameterKeys(),
-                info_reply_.value(u"board_uid"_s).toString());
+            ReadSpinParameters();
           }
         });
     connect(&session_, &SerialSession::liveTraceStarted, this, [this](double tick_hz, unsigned decimation, bool include_adc) {
@@ -693,6 +660,7 @@ class Workbench : public WorkbenchFrame {
         ShowFeedback(error);
         return;
       }
+      ShowFeedback({});
       showWaves(dir, {});
     });
 
@@ -737,25 +705,33 @@ class Workbench : public WorkbenchFrame {
                 proxy_refresh_timer_.start(300);
               }
             });
+    read_progress_timer_.setSingleShot(true);
+    connect(&read_progress_timer_, &QTimer::timeout, this, [this] {
+      auto* button = ram_read_active_ ? read_ram_ : refresh_;
+      button->setMinimumWidth(button->sizeHint().width());
+      const auto message =
+          ram_read_active_ ? u"正在读取 RAM 参数…"_s : u"正在查询板卡状态…"_s;
+      button->setText(ram_read_active_ ? u"读取中…"_s : u"刷新中…"_s);
+      button->setToolTip(message);
+      button->setAccessibleDescription(message);
+    });
     connect(&session_, &SerialSession::busyChanged, this, [this](bool busy) {
-      const bool suppress_ui = telemetry_pending_ || proxy_command_active_;
-      if (busy && !suppress_ui) {
-        ResetDisplay();
-      }
-      if (!busy && std::exchange(device_readback_pending_, false) &&
-          session_.connected()) {
-        PublishDeviceReadback();
-      }
-      UpdateButtons();
       if (busy) {
-        if (!suppress_ui) {
-          ShowFeedback(u"正在查询板卡、采样与各动作的就绪条件…"_s);
-        }
+        status_refresh_active_ = session_.refreshing();
+        if (status_refresh_active_) read_progress_timer_.start(250);
       } else {
-        const bool was_telemetry = telemetry_pending_;
-        telemetry_pending_ = false;
-        if (!was_telemetry && !proxy_command_active_ && session_.connected()) {
-          ShowFeedback({});
+        const bool refreshed = std::exchange(status_refresh_active_, false);
+        if (std::exchange(device_readback_pending_, false) &&
+            session_.connected()) {
+          PublishDeviceReadback();
+        }
+        if (refreshed) {
+          read_progress_timer_.stop();
+          refresh_->setText(u"只读刷新"_s);
+          refresh_->setAccessibleDescription({});
+          refresh_->setToolTip({});
+        }
+        if (refreshed && session_.connected()) {
           refresh_->setToolTip(u"状态更新于 %1"_s.arg(
               QTime::currentTime().toString(u"HH:mm:ss"_s)));
           if (!CurrentTarget().isReal()) {
@@ -771,16 +747,14 @@ class Workbench : public WorkbenchFrame {
           }
         }
       }
+      UpdateButtons();
     });
     connect(&session_, &SerialSession::disconnected, this,
             [this](const QString& reason) {
-              spin_ram_synced_ = false;
-              if (auto* panel = guide_->calibrationPanel()) {
-                panel->setSnapshot({});
-                panel->showMessage(reason);
-              }
               ResetDisplay();
               UpdateButtons();
+              if (auto* panel = guide_->calibrationPanel())
+                panel->showMessage(reason);
               ShowFeedback(reason);
             });
     connect(source_, &QComboBox::currentIndexChanged, this, [this] { SelectSource(); });
@@ -792,11 +766,12 @@ class Workbench : public WorkbenchFrame {
       if (session_.connected()) {
         session_.close();
         ResetDisplay();
-        ShowFeedback(u"串口已断开。"_s);
+        ShowFeedback({});
       } else {
         ResetDisplay();
         // 连接成功后立即查询一次；失败时 open 已通过 disconnected 上报原因。
         if (session_.open(port_->currentData().toString())) {
+          ShowFeedback({});
           Refresh();
         }
       }
@@ -813,10 +788,11 @@ class Workbench : public WorkbenchFrame {
       if (session_.connected()) {
         session_.close();
         ResetDisplay();
-        ShowFeedback(u"CAN 已断开。"_s);
+        ShowFeedback({});
       } else {
         ResetDisplay();
         if (session_.openCan(CurrentCanEndpoint())) {
+          ShowFeedback({});
           Refresh();
         }
       }
@@ -825,7 +801,6 @@ class Workbench : public WorkbenchFrame {
     connect(can_telemetry_, &QCheckBox::toggled, this, [this](bool checked) {
       if (!worker_ && !spin_active_ && session_.connected() &&
           !session_.busy()) {
-        telemetry_pending_ = true;
         session_.setCanTelemetry(checked);
       }
     });
@@ -846,6 +821,8 @@ class Workbench : public WorkbenchFrame {
       cancel_->store(true);
       worker_->wait();
     }
+    // 会话关闭可能发出 busyChanged，先停止回调以免读取已销毁的界面状态。
+    QObject::disconnect(&session_, nullptr, this, nullptr);
   }
 
   // 借出会话供截图逻辑等待查询结束。引用随 Workbench 销毁而失效。
@@ -1207,7 +1184,7 @@ class Workbench : public WorkbenchFrame {
     reason_button_->setObjectName(u"guideReasonNavigation"_s);
     detail_layout->addWidget(reason_button_);
     connect(reason_button_, &QPushButton::clicked, this, [this] {
-      if (worker_ || !guide_) return;
+      if (worker_ || spin_active_ || session_.busy() || !guide_) return;
       const int row = readiness_->currentRow();
       if (row < 0) return;
       const auto reply =
@@ -1358,11 +1335,6 @@ class Workbench : public WorkbenchFrame {
   }
 
   void SelectSource() {
-    if (auto* panel = guide_->calibrationPanel()) {
-      panel->setSnapshot({});
-      panel->setSavedSnapshot({});
-      panel->showMessage({});
-    }
     const auto source = static_cast<Source>(source_->currentData().toInt());
     spin_ram_synced_ = false;
     spin_controller_.setSimulatedMode(source == Source::Calibrated, true);
@@ -1386,33 +1358,99 @@ class Workbench : public WorkbenchFrame {
     session_.refresh();
   }
 
+  bool ParameterWriteActive() const {
+    return parameter_operation_ == ParameterOperation::SpinWrite ||
+           parameter_operation_ == ParameterOperation::CalibrationWrite;
+  }
+
+  void ReadSpinParameters() {
+    spin_target_ = CurrentTarget();
+    if (spin_target_.isReal() && device_uid_.isEmpty()) {
+      spin_ram_synced_ = false;
+      guide_->spinPanel()->showMessage(
+          u"请先刷新设备状态，核对板卡 UID 后再读取 RAM。"_s);
+      return;
+    }
+    parameter_operation_ = ParameterOperation::Read;
+    spin_controller_.readParameters(MakeSpinConsoleFactory(spin_target_),
+                                    guide::spinManagedParameterKeys(),
+                                    device_uid_);
+    if (!spin_active_) parameter_operation_ = ParameterOperation::None;
+  }
+
+  void WriteParameters(const QJsonObject& values, ParameterOperation origin) {
+    if (values.isEmpty() || !session_.connected() || worker_ || spin_active_ ||
+        session_.busy() || session_.liveTraceActive() || OutputUnknown())
+      return;
+    parameter_operation_ = origin;
+    if (origin == ParameterOperation::CalibrationWrite)
+      guide_->calibrationPanel()->setParameterWritePending();
+    else
+      guide_->spinPanel()->setParameterWritePending();
+    spin_target_ = CurrentTarget();
+    if (spin_target_.isReal() && device_uid_.isEmpty()) {
+      const auto message = u"请先刷新设备状态，核对板卡 UID 后再写入 RAM。"_s;
+      if (origin == ParameterOperation::CalibrationWrite)
+        guide_->calibrationPanel()->notifyParameterWriteFailed(message, false);
+      else
+        guide_->spinPanel()->notifyParameterWriteFailed(message, false);
+    } else {
+      spin_controller_.writeParameters(MakeSpinConsoleFactory(spin_target_),
+                                       values, device_uid_);
+    }
+    if (!spin_active_) parameter_operation_ = ParameterOperation::None;
+  }
+
+  bool LinkAvailable() const {
+    return session_.connected() || spin_real_owned_ || worker_owns_link_;
+  }
+
+  bool SpinRunning() const {
+    const auto phase = spin_controller_.phase();
+    return spin_active_ && (phase == guide::SpinPhase::Running ||
+                            phase == guide::SpinPhase::Stopping);
+  }
+
   void ShowFeedback(const QString& message) {
-    footer_->setText(message);
-    footer_->setVisible(!message.isEmpty());
+    feedback_message_ = message;
+    UpdateFeedback();
+  }
+
+  void UpdateFeedback() {
+    QStringList messages;
+    for (const auto& entry : unconfirmed_calibrations_)
+      messages << entry.warning;
+    messages.sort();
+    if (!feedback_message_.isEmpty()) messages << feedback_message_;
+    footer_->setText(messages.join(u"\n"_s));
+    footer_->setVisible(!messages.isEmpty());
   }
 
   void UpdateDeviceSummary() {
     const auto uid = info_reply_.value(u"board_uid"_s).toString();
     const auto firmware = guide::firmwareIdentity(info_reply_);
     QStringList fields;
-    fields << (session_.connected() ? u"已连接"_s : u"未连接"_s)
+    fields << (LinkAvailable() ? u"已连接"_s : u"未连接"_s)
            << (uid.isEmpty() ? u"板卡未识别"_s
                              : u"G431 · %1"_s.arg(uid.right(6)));
-    if (SpinOutputUnknown())
+    if (OutputUnknown())
       fields << u"输出未知 · 待人工恢复"_s;
-    else if (worker_ || spin_active_)
-      fields << (spin_active_ ? u"试转进行中"_s : u"任务进行中"_s);
+    else if (SpinRunning())
+      fields << u"试转进行中"_s;
     else if (!status_reply_.isEmpty())
-      fields << AxisStateName(status_reply_.value(u"state"_s).toString())
+      fields << device::axisStateNames().value(
+                    status_reply_.value(u"state"_s).toString(),
+                    status_reply_.value(u"state"_s).toString())
              << (status_reply_.value(u"pwm"_s).toInt(-1) == 0 &&
                          status_reply_.value(u"armed"_s).toInt(-1) == 0
-                     ? u"已关桥"_s : values_[0]->text());
+                     ? u"已关桥"_s
+                     : values_[0]->text());
     else
       fields << u"输出未读"_s;
     fields << (status_reply_.isEmpty() ? u"故障未读"_s :
                metrics_[3]->text() == u"无故障"_s ? u"无固件故障"_s : metrics_[3]->text());
     device_summary_->setText(fields.join(u"　"_s));
-    const auto dot = SpinOutputUnknown() ? appearance_.statusDangerInk()
+    const auto dot = OutputUnknown() ? appearance_.statusDangerInk()
                      : uid.isEmpty() ? appearance_.panelMuted(QColor("#76746b"))
                                      : appearance_.statusSuccessInk();
     const auto style = u"color:%1;"_s.arg(dot.name());
@@ -1420,8 +1458,24 @@ class Workbench : public WorkbenchFrame {
     device_summary_->setToolTip(uid + u" "_s + firmware);
   }
 
-  bool SpinOutputUnknown() const {
-    return spin_controller_.phase() == guide::SpinPhase::Uncertain;
+  bool CalibrationOutputUnknown() const {
+    if (unconfirmed_calibrations_.isEmpty()) return false;
+    const auto target = CurrentTarget();
+    if (!target.isReal()) return false;
+    if (!device_uid_.isEmpty())
+      return unconfirmed_calibrations_.contains(device_uid_);
+    for (const auto& entry : unconfirmed_calibrations_) {
+      if (target.source == entry.target.source &&
+          target.linkIdentity() == entry.target.linkIdentity()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool OutputUnknown() const {
+    return CalibrationOutputUnknown() ||
+           spin_controller_.phase() == guide::SpinPhase::Uncertain;
   }
 
   // 保存基准按实际板卡 UID 保留，重启工作台后也可直接核对 Flash。
@@ -1467,36 +1521,47 @@ class Workbench : public WorkbenchFrame {
         });
     worker->setParent(this);
     worker_ = worker;
+    worker_owns_link_ = true;
     panel->setExecuting(true);
     UpdateButtons();
     session_.close();
-    ResetDisplay();
     connect(worker, &QThread::finished, this,
             [this, worker, panel, task, target, expected, result] {
-              worker_ = nullptr;
               cancel_.reset();
               worker_emergency_stop_.reset();
               worker->deleteLater();
-              panel->setExecuting(false);
               if (result->save_sent)
                 RecordCalibrationSave(expected["board_uid"].toString(),
                                       result->saved);
               const bool connected =
                   !result->output_unknown && ReopenSession(target);
-              panel->setSnapshot(connected ? result->ram : QJsonObject{},
-                                 result->success ? task : QString{});
+              if (!connected || result->ram_may_have_changed ||
+                  !result->ram.isEmpty()) {
+                panel->setSnapshot(connected ? result->ram : QJsonObject{},
+                                   result->success ? task : QString{});
+              }
+              if (!connected) ResetDisplay();
+              if (result->output_unknown) {
+                const auto uid = expected["board_uid"].toString();
+                unconfirmed_calibrations_.insert(
+                    uid, {target, u"板卡 %1 · %2"_s.arg(uid.right(6),
+                                                        result->message)});
+                UpdateFeedback();
+              }
               if (!result->success || task == "verify" || task == "config.save")
                 panel->showMessage(result->message);
+              worker_owns_link_ = false;
+              worker_ = nullptr;
+              panel->setExecuting(false);
               if (connected) Refresh();
               UpdateButtons();
-              ShowFeedback(result->message);
             });
     worker->start();
   }
 
   void ReadRam(const QString& path) {
-    if (SpinOutputUnknown() || worker_ || spin_active_ ||
-        !session_.connected() || session_.busy() || session_.liveTraceActive())
+    if (OutputUnknown() || worker_ || spin_active_ || !session_.connected() ||
+        session_.busy() || session_.liveTraceActive())
       return;
     const QString uid = info_reply_.value(u"board_uid"_s).toString();
     if (uid.isEmpty()) return;
@@ -1540,18 +1605,18 @@ class Workbench : public WorkbenchFrame {
     });
     worker->setParent(this);
     worker_ = worker;
+    worker_owns_link_ = real;
+    ram_read_active_ = true;
+    read_progress_timer_.start(250);
     UpdateButtons();
     if (real) session_.close();
-    ResetDisplay();
-    UpdateButtons();
     connect(worker, &QThread::finished, this, [=] {
-      worker_ = nullptr;
       cancel_.reset();
       worker_emergency_stop_.reset();
       worker->deleteLater();
       const bool reopened = !real || ReopenSession(target);
-      UpdateButtons();
-      if (reopened && message->isEmpty()) {
+      if (!reopened) ResetDisplay();
+      if (reopened && !snapshot->isEmpty()) {
         const auto parameters =
             real ? guide::configurationParameters(*snapshot)
                  : snapshot->value(u"parameters"_s).toObject();
@@ -1559,22 +1624,36 @@ class Workbench : public WorkbenchFrame {
           spin->applyLoadedParameters(parameters);
       }
       if (auto* panel = guide_->calibrationPanel()) {
-        panel->setSnapshot(reopened && message->isEmpty() ? *snapshot
-                                                          : QJsonObject{});
-        if (real && reopened && message->isEmpty())
-          panel->setSavedSnapshot(
-              QJsonDocument::fromJson(
-                  settings_.value(CalibrationSaveKey(uid)).toByteArray())
-                  .object());
+        if (reopened && !snapshot->isEmpty()) {
+          panel->setSnapshot(*snapshot);
+          if (real) {
+            panel->setSavedSnapshot(
+                QJsonDocument::fromJson(
+                    settings_.value(CalibrationSaveKey(uid)).toByteArray())
+                    .object());
+          }
+        }
         if (!message->isEmpty()) panel->showMessage(*message);
       }
+      worker_owns_link_ = false;
+      read_progress_timer_.stop();
+      read_ram_->setText(u"读取 RAM 参数"_s);
+      read_ram_->setToolTip({});
+      read_ram_->setAccessibleDescription({});
+      ram_read_active_ = false;
+      worker_ = nullptr;
       Refresh();
-      ram_detail_->setPlainText(
-          message->isEmpty()
-              ? QString::fromUtf8(QJsonDocument(*snapshot).toJson())
-              : *message);
-      ram_detail_->show();
       UpdateButtons();
+      if (!snapshot->isEmpty() && reopened)
+        ram_detail_snapshot_ =
+            QString::fromUtf8(QJsonDocument(*snapshot).toJson());
+      if (!message->isEmpty() || !ram_detail_snapshot_.isEmpty()) {
+        QString text = ram_detail_snapshot_;
+        if (!message->isEmpty())
+          text = text.isEmpty() ? *message : *message + u"\n\n"_s + text;
+        ram_detail_->setPlainText(text);
+        ram_detail_->show();
+      }
     });
     worker->start();
   }
@@ -1605,14 +1684,17 @@ class Workbench : public WorkbenchFrame {
         (spin_active_ &&
          spin_controller_.phase() != guide::SpinPhase::Running &&
          spin_controller_.phase() != guide::SpinPhase::Stopping);
-    guide_->setDeviceState(connected || spin_real_owned_, !real,
-                           job_active || session_busy, SpinOutputUnknown(),
-                           spin_ext_busy, link_label);
+    const bool routine_read_or_write =
+        status_refresh_active_ || ram_read_active_ ||
+        parameter_operation_ != ParameterOperation::None;
+    guide_->setDeviceState(LinkAvailable(), !real, job_active || session_busy,
+                           OutputUnknown(), spin_ext_busy, link_label,
+                           routine_read_or_write, CalibrationOutputUnknown());
     source_->setEnabled(!job_active);
     nav_->setEnabled(!job_active);
     const bool can_read_ram =
         connected && !job_active && !session_.busy() &&
-        !session_.liveTraceActive() && !SpinOutputUnknown() &&
+        !session_.liveTraceActive() && !OutputUnknown() &&
         !info_reply_.value(u"board_uid"_s).toString().isEmpty();
     read_ram_->setEnabled(can_read_ram);
     backup_->setEnabled(can_read_ram);
@@ -1621,21 +1703,24 @@ class Workbench : public WorkbenchFrame {
     port_->setEnabled(!job_active && !connected);
     scan_ports_->setEnabled(!job_active && !connected);
     connect_->setEnabled(!job_active && (connected || !port_->currentData().toString().isEmpty()));
-    connect_->setText(connected ? u"断开"_s : u"连接"_s);
+    connect_->setText(LinkAvailable() ? u"断开"_s : u"连接"_s);
     can_controls_->setVisible(can);
     can_backend_->setEnabled(!job_active && !connected);
     can_channel_->setEnabled(!job_active && !connected);
     can_node_->setEnabled(!job_active && !connected);
     scan_can_->setEnabled(!job_active && !connected);
     can_connect_->setEnabled(!job_active && (connected || HasCanTarget()));
-    can_connect_->setText(connected ? u"断开"_s : u"连接"_s);
+    can_connect_->setText(LinkAvailable() ? u"断开"_s : u"连接"_s);
     can_telemetry_->setEnabled(!job_active && can && connected &&
                                !session_.busy());
     refresh_->setEnabled(!job_active && connected && !session_.busy());
+    ShowSelectedAction();
     const bool live_supported = session_.supportsLiveTrace();
     const bool cached_supported = session_.supportsCachedTrace();
-    read_trace_->setVisible(serial && connected && !live_supported &&
-                            cached_supported);
+    // 借出串口时保留该板卡的按钮位置，命令能否发送仍由当前会话决定。
+    read_trace_->setVisible(
+        serial && LinkAvailable() && info_reply_.value(u"ok"_s) == true &&
+        device::traceMode(info_reply_) == device::TraceMode::Cached);
     read_trace_->setEnabled(!job_active && serial && connected &&
                             !session_.busy() && cached_supported);
     read_trace_->setToolTip(
@@ -1643,7 +1728,7 @@ class Workbench : public WorkbenchFrame {
                 !cached_supported
             ? u"当前固件不提供板上录波。请用外部示波器测量瞬态。"_s
             : u"读取已完成的 64 点记录，保存并打开波形。"_s);
-    waves_->setLiveAvailable(!job_active && !SpinOutputUnknown() && serial &&
+    waves_->setLiveAvailable(!job_active && !OutputUnknown() && serial &&
                              connected && live_supported &&
                              (!session_.busy() || session_.liveTraceActive()));
     UpdateBannerConnection();
@@ -1653,8 +1738,10 @@ class Workbench : public WorkbenchFrame {
     const auto source = static_cast<Source>(source_->currentData().toInt());
     const bool can = source == Source::Can;
     const bool serial = source == Source::Serial;
-    const bool connected = session_.connected();
-    const bool job_active = worker_ != nullptr || spin_active_;
+    const bool connected = LinkAvailable();
+    const bool job_active =
+        (worker_ && !ram_read_active_) ||
+        (spin_active_ && parameter_operation_ == ParameterOperation::None);
     auto setBannerBadge = [this](const QString& text, const QColor& dot) {
       connection_->setText(text);
       if (connection_dot_) {
@@ -1667,12 +1754,12 @@ class Workbench : public WorkbenchFrame {
     const QColor ok_dot = appearance_.statusSuccessInk();
     const QColor muted_dot = appearance_.panelMuted(QColor("#76746b"));
     if (job_active) {
-      setBannerBadge(spin_active_ ? (can      ? u"试转占用 CAN"_s
-                                     : serial ? u"试转占用串口"_s
-                                              : u"模拟试转"_s)
-                                  : (can      ? u"调试任务占用 CAN"_s
-                                     : serial ? u"调试任务占用串口"_s
-                                              : u"模拟调试"_s),
+      setBannerBadge(SpinRunning() ? (can      ? u"试转占用 CAN"_s
+                                      : serial ? u"试转占用串口"_s
+                                               : u"模拟试转"_s)
+                                   : (can      ? u"调试任务占用 CAN"_s
+                                      : serial ? u"调试任务占用串口"_s
+                                               : u"模拟调试"_s),
                      ok_dot);
       return;
     }
@@ -1810,19 +1897,27 @@ class Workbench : public WorkbenchFrame {
   }
 
   void ResetDisplay() {
+    if (auto* panel = guide_->calibrationPanel()) {
+      panel->setSnapshot({});
+      panel->setSavedSnapshot({});
+      panel->showMessage({});
+    }
+    spin_ram_synced_ = false;
+    device_uid_.clear();
     proxy_refresh_timer_.stop();
     proxy_state_dirty_ = false;
-    // 清空上一块板卡或上一次查询的缓存，避免新旧应答混在同一屏。
+    // 连接身份失效时才清空已确认的设备数据。
     info_reply_ = {};
     status_reply_ = {};
+    status_raw_reply_ = {};
     readiness_replies_ = {};
     device_readback_pending_ = false;
-    telemetry_pending_ = false;
     {
       const QSignalBlocker blocker(can_telemetry_);
       can_telemetry_->setChecked(false);
     }
     if (details_->isVisible()) details_->clear();
+    ram_detail_snapshot_.clear();
     ram_detail_->clear();
     ram_detail_->hide();
     guide_->setDeviceReadback({}, {}, {});
@@ -1870,11 +1965,20 @@ class Workbench : public WorkbenchFrame {
     next_text_->setText(reasons_[row].isEmpty() ? u"等待就绪查询。"_s : reasons_[row]);
     const auto reply =
         readiness_replies_.value(QString::fromLatin1(kActions[row])).toObject();
-    reason_button_->setEnabled(reply[u"ok"_s].toBool());
+    reason_button_->setEnabled(!worker_ && !spin_active_ && !session_.busy() &&
+                               reply[u"ok"_s].toBool());
   }
 
   void ShowInfo(const QJsonObject& object) {
+    const auto uid = object.value(u"board_uid"_s).toString();
+    const bool identified = object.value(u"ok"_s).toBool() && !uid.isEmpty();
+    if (identified) {
+      if (!device_uid_.isEmpty() && uid != device_uid_) ResetDisplay();
+      device_uid_ = uid;
+    }
+    readiness_replies_ = {};
     info_reply_ = object;
+    if (!identified) info_reply_.remove(u"board_uid"_s);
     const auto build = guide::firmwareIdentity(object);
     values_[4]->setText(
         u"%1 · 协议 v%2"_s.arg(build.isEmpty() ? u"未返回构建身份"_s : build,
@@ -1883,42 +1987,78 @@ class Workbench : public WorkbenchFrame {
     QueueDeviceReadback();
   }
 
-  void ShowStatus(const QJsonObject& object) {
+  void ShowStatus(const QJsonObject& reply) {
+    auto object = reply;
+    const auto reported_state = reply.value(u"state"_s).toString();
+    const bool hasFaultReadback = device::hasConfirmedProtection(reply);
+    const auto off = [&](const QString& key) {
+      return reply.value(key) == 0 || reply.value(key) == false;
+    };
+    if (CurrentTarget().isReal() && hasFaultReadback &&
+        (reported_state == u"idle"_s || reported_state == u"fault"_s) &&
+        off(u"pwm"_s) && off(u"armed"_s) && off(u"zero_active"_s) &&
+        unconfirmed_calibrations_.remove(
+            info_reply_.value(u"board_uid"_s).toString())) {
+      UpdateFeedback();
+    }
+    // 字段不全时仍发布新故障，并保留尚未完整核实的上一笔故障。
+    if (!hasFaultReadback) {
+      for (const auto& key : {u"board_fault"_s, u"fault"_s}) {
+        if (!device::statusFlagSet(reply.value(key)) &&
+            device::statusFlagSet(status_reply_.value(key)))
+          object.insert(key, status_reply_.value(key));
+      }
+      if (status_reply_.value(u"state"_s) == u"fault"_s)
+        object.insert(u"state"_s, u"fault"_s);
+      // 不完整的状态仍可提供故障证据，但不能据此解锁停机操作。
+      object.remove(u"pwm"_s);
+      object.remove(u"armed"_s);
+    }
     const auto state = object.value(u"state"_s).toString();
-    const auto pwm = !object.contains(u"pwm"_s) || !object.contains(u"armed"_s)
-                         ? u"桥状态未读"_s
-                     : Truth(object.value(u"pwm"_s))
-                         ? u"PWM 已启用"_s
-                         : (Truth(object.value(u"armed"_s)) ? u"PWM 待启用"_s
-                                                            : u"PWM 关闭"_s);
+    const auto pwm =
+        !object.contains(u"pwm"_s) || !object.contains(u"armed"_s)
+            ? u"桥状态未读"_s
+        : device::statusFlagSet(object.value(u"pwm"_s))
+            ? u"PWM 已启用"_s
+            : (device::statusFlagSet(object.value(u"armed"_s)) ? u"PWM 待启用"_s
+                                                               : u"PWM 关闭"_s);
     values_[0]->setText(pwm);
-    values_[1]->setText(Truth(object.value(u"fresh"_s)) ? u"采样有效"_s : u"样本过期"_s);
-    values_[2]->setText(u"%1 / %2"_s.arg(Truth(object.value(u"encoder_valid"_s)) ? u"编码器有效"_s : u"编码器异常"_s,
-                                        Truth(object.value(u"position_valid"_s)) ? u"位置有效"_s : u"位置无效"_s));
+    values_[1]->setText(device::statusFlagSet(object.value(u"fresh"_s))
+                            ? u"采样有效"_s
+                            : u"样本过期"_s);
+    values_[2]->setText(u"%1 / %2"_s.arg(
+        device::statusFlagSet(object.value(u"encoder_valid"_s))
+            ? u"编码器有效"_s
+            : u"编码器异常"_s,
+        device::statusFlagSet(object.value(u"position_valid"_s))
+            ? u"位置有效"_s
+            : u"位置无效"_s));
     const auto currents = object.value(u"current_valid"_s).toArray();
     QStringList phases;
-    for (const auto& current : currents) { phases.append(Truth(current) ? u"有效"_s : u"无效"_s); }
+    for (const auto& current : currents) {
+      phases.append(device::statusFlagSet(current) ? u"有效"_s : u"无效"_s);
+    }
     // 旧固件不返回逐相有效位，不能据此判定三相电流异常。
     values_[3]->setText(phases.isEmpty() ? u"旧固件未提供"_s : phases.join(u" / "_s));
-    metrics_[1]->setText(AxisStateName(state));
+    metrics_[1]->setText(device::axisStateNames().value(state, state));
     const auto hz = object.value(u"pwm_hz"_s);
     metrics_[2]->setText(hz.isDouble() ? u"%1 kHz"_s.arg(hz.toDouble() / 1000, 0, 'g', 6) : u"—"_s);
     // 板级故障优先于轴故障显示。
     metrics_[3]->setText(
-        !object.contains(u"board_fault"_s) || !object.contains(u"fault"_s)
-            ? u"故障未读"_s
-        : Truth(object.value(u"board_fault"_s))
-            ? u"板级故障"_s
-            : (Truth(object.value(u"fault"_s)) ? u"轴故障"_s : u"无故障"_s));
+        device::statusFlagSet(object.value(u"board_fault"_s)) ? u"板级故障"_s
+        : state == u"fault"_s || device::statusFlagSet(object.value(u"fault"_s))
+            ? u"轴故障"_s
+            : (hasFaultReadback ? u"无故障"_s : u"故障未读"_s));
     status_reply_ = object;
-    if (state == u"fault"_s || Truth(object.value(u"fault"_s)) ||
-        Truth(object.value(u"board_fault"_s))) {
+    status_raw_reply_ = reply;
+    if (device::reportsFault(object)) {
       // 后续就绪查询可能超时，故障状态收到后立即显示。
       guide_->setDeviceReadback(info_reply_, status_reply_, readiness_replies_);
     }
     {
       const QSignalBlocker blocker(can_telemetry_);
-      can_telemetry_->setChecked(Truth(object.value(u"can_telemetry"_s)));
+      can_telemetry_->setChecked(
+          device::statusFlagSet(object.value(u"can_telemetry"_s)));
     }
     PaintFaultState();
     UpdateDeviceSummary();
@@ -1929,22 +2069,21 @@ class Workbench : public WorkbenchFrame {
     const QSignalBlocker blocker(can_telemetry_);
     if (!object.value(u"ok"_s).toBool()) {
       can_telemetry_->setChecked(
-          Truth(status_reply_.value(u"can_telemetry"_s)));
+          device::statusFlagSet(status_reply_.value(u"can_telemetry"_s)));
       ShowFeedback(u"当前固件不支持 CAN 周期状态开关。"_s);
       return;
     }
-    const bool enabled = Truth(object.value(u"can_periodic"_s));
+    const bool enabled = device::statusFlagSet(object.value(u"can_periodic"_s));
     can_telemetry_->setChecked(enabled);
     if (!status_reply_.isEmpty()) {
       status_reply_.insert(u"can_telemetry"_s, enabled ? 1 : 0);
+      status_raw_reply_.insert(u"can_telemetry"_s, enabled ? 1 : 0);
       QueueDeviceReadback();
     }
-    ShowFeedback(enabled ? u"已开启 100 ms CAN 周期状态广播。"_s
-                         : u"已关闭 CAN 周期状态广播。"_s);
   }
 
   void PaintFaultState() {
-    const bool fault = Truth(status_reply_.value(u"board_fault"_s)) || Truth(status_reply_.value(u"fault"_s));
+    const bool fault = device::reportsFault(status_reply_);
     const auto ink = appearance_.semanticInk(QColor("#a13a32"), appearance_.summaryBackground());
     const auto style = fault ? u"color: %1;"_s.arg(ink.name()) : QString{};
     if (metrics_[3]->styleSheet() != style) metrics_[3]->setStyleSheet(style);
@@ -1957,7 +2096,7 @@ class Workbench : public WorkbenchFrame {
       return;
     }
     const QJsonObject data{{u"info"_s, info_reply_},
-                           {u"status"_s, status_reply_},
+                           {u"status"_s, status_raw_reply_},
                            {u"ready"_s, readiness_replies_}};
     details_->setPlainText(QString::fromUtf8(QJsonDocument(data).toJson()));
   }
@@ -2022,6 +2161,8 @@ class Workbench : public WorkbenchFrame {
   QPushButton* backup_ = nullptr;
   QPushButton* reason_button_ = nullptr;
   QPlainTextEdit* ram_detail_ = nullptr;
+  QString ram_detail_snapshot_;
+  QTimer read_progress_timer_;
   QThread* worker_ = nullptr;
   std::shared_ptr<std::atomic_bool> cancel_;
   std::shared_ptr<bench::EmergencyStopRequest> worker_emergency_stop_;
@@ -2036,6 +2177,9 @@ class Workbench : public WorkbenchFrame {
   QJsonObject hints_;
   QJsonObject info_reply_;
   QJsonObject status_reply_;
+  QJsonObject status_raw_reply_;
+  QString device_uid_;
+  bool status_refresh_active_ = false;
   bool device_readback_pending_ = false;
   QJsonObject readiness_replies_;
   QComboBox* source_;
@@ -2048,11 +2192,12 @@ class Workbench : public WorkbenchFrame {
   QPushButton* scan_can_;
   QPushButton* can_connect_;
   QCheckBox* can_telemetry_;
-  bool telemetry_pending_ = false;
   QWidget* banner_connection_ = nullptr;
   QLabel* connection_dot_ = nullptr;
   QLabel* connection_ = nullptr;
   QLabel* footer_;
+  QString feedback_message_;
+  QHash<QString, UnconfirmedCalibration> unconfirmed_calibrations_;
   QPushButton* connect_;
   QPushButton* refresh_;
   QPushButton* scan_ports_;
@@ -2067,9 +2212,10 @@ class Workbench : public WorkbenchFrame {
   guide::SpinController spin_controller_;
   bool spin_active_ = false;
   bool spin_real_owned_ = false;
-  bool spin_refresh_after_end_ = true;
   bool spin_read_ram_after_end_ = false;
-  bool cal_param_write_pending_ = false;
+  ParameterOperation parameter_operation_ = ParameterOperation::None;
+  bool worker_owns_link_ = false;
+  bool ram_read_active_ = false;
   bool spin_ram_synced_ = false;
   bool closing_ = false;
   ConnectionTarget spin_target_;

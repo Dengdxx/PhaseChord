@@ -1573,24 +1573,27 @@ void SpinController::readParameters(const ConsoleFactory& factory,
 void SpinController::writeParameters(const ConsoleFactory& factory,
                                      const QJsonObject& values,
                                      const QString& expectedUid) {
+  const auto reject = [this](const QString& message) {
+    emit parameterWriteFailed(message, false);
+    emit operationFailed(message);
+  };
   if (impl_->phase != SpinPhase::Idle) {
-    emit operationFailed(u"仅允许在停机空闲状态修改 RAM 参数。"_s);
+    reject(u"仅允许在停机空闲状态修改 RAM 参数。"_s);
     return;
   }
   if (impl_->worker != nullptr) {
-    emit operationFailed(u"工作线程正忙，请稍后再试。"_s);
+    reject(u"工作线程正忙，请稍后再试。"_s);
     return;
   }
   if (values.isEmpty()) return;
 
   for (auto it = values.begin(); it != values.end(); ++it) {
     if (!guiAllowsParameter(it.key())) {
-      emit operationFailed(
-          u"此参数不在 GUI 停机调参白名单内：%1"_s.arg(it.key()));
+      reject(u"此参数不在 GUI 停机调参白名单内：%1"_s.arg(it.key()));
       return;
     }
     if (!it.value().isDouble() || !std::isfinite(it.value().toDouble())) {
-      emit operationFailed(u"参数数值无效：%1"_s.arg(it.key()));
+      reject(u"参数数值无效：%1"_s.arg(it.key()));
       return;
     }
   }
@@ -1671,7 +1674,7 @@ void SpinController::writeParameters(const ConsoleFactory& factory,
         msg += u"；部分参数可能已生效，请重新读取 RAM 核对。"_s;
       QMetaObject::invokeMethod(
           this,
-          [this, msg, readbacks] {
+          [this, msg, readbacks, attemptedWrite] {
             if (!readbacks.isEmpty()) {
               QJsonObject merged = impl_->simParameters;
               for (auto it = readbacks.begin(); it != readbacks.end(); ++it)
@@ -1679,6 +1682,7 @@ void SpinController::writeParameters(const ConsoleFactory& factory,
               setSimulatedParameters(merged);
               emit parametersLoaded(readbacks);
             }
+            emit parameterWriteFailed(msg, attemptedWrite);
             emit operationFailed(msg);
           },
           Qt::QueuedConnection);

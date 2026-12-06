@@ -37,7 +37,9 @@ class HardwareGuidePage : public QScrollArea {
   void setConnection(bool available, bool simulation);
   /** 同时同步导航、标定与试转的操作锁，试转使用独立的外部占用状态。 */
   void setDeviceState(bool available, bool simulation, bool busy, bool unknown,
-                      bool spinExternalBusy, const QString& linkLabel);
+                      bool spinExternalBusy, const QString& linkLabel,
+                      bool statusOrLocalWrite = false,
+                      bool spinExternalUnknown = false);
   /** 标记「电机试转」占用设备连接期间锁定其他页签与标定操作。 */
   void setSpinBusy(bool active);
   /** 返回嵌入式「电机试转」面板实例（资源加载失败时为空指针）。 */

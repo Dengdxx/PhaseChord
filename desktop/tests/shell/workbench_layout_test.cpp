@@ -55,6 +55,53 @@ void ClickAt(QWidget* widget, const QPoint& pos) {
   QApplication::sendEvent(widget, &release);
 }
 
+void CheckRamFeedbackLayout(Workbench& window) {
+  auto* sections = window.findChild<QButtonGroup*>(u"guideSections"_s);
+  auto* guide = window.findChild<HardwareGuidePage*>(u"guidePage"_s);
+  auto* refresh = window.findChild<QPushButton*>(u"deviceRefresh"_s);
+  auto* footer = window.findChild<QLabel*>(u"deviceFeedback"_s);
+  auto* mode = window.findChild<QPushButton*>(u"spinModeCurrent"_s);
+  auto* edit =
+      window.findChild<QDoubleSpinBox*>(u"spinParam-current_bandwidth_hz"_s);
+  auto* apply = window.findChild<QPushButton*>(u"spinApplyParams"_s);
+  auto* start = window.findChild<QPushButton*>(u"spinStartButton"_s);
+  auto* plot = window.findChild<QWidget*>(u"spinWavePlot"_s);
+  RequireLayout(sections && guide && refresh && footer && mode && edit &&
+                    apply && start && plot,
+                "missing workbench RAM feedback controls");
+  sections->button(1)->click();
+  mode->click();
+  for (int width : {1280, 800}) {
+    window.resize(width, 800);
+    SettleLayout(window);
+    const auto bounds = [&](QWidget* w) {
+      return QRect(w->mapTo(&window, QPoint()), w->size());
+    };
+    const auto geometry = [&] {
+      return std::array<QRect, 4>{bounds(guide), bounds(apply), bounds(start),
+                                  bounds(plot)};
+    };
+    for (auto* action : {refresh, apply}) {
+      if (action == apply) edit->stepUp();
+      SettleLayout(window);
+      RequireLayout(action->isEnabled(), "feedback action must be available");
+      const auto before = geometry();
+      action->click();
+      QElapsedTimer timeout;
+      timeout.start();
+      do {
+        QApplication::processEvents(QEventLoop::AllEvents, 5);
+        RequireLayout(
+            !footer->isVisible() && geometry() == before,
+            "ordinary refresh and RAM write must preserve device geometry");
+      } while (window.session().busy() && timeout.elapsed() < 5000);
+      SettleLayout(window);
+      RequireLayout(!window.session().busy() && geometry() == before,
+                    "completed readback must preserve device geometry");
+    }
+  }
+}
+
 void CheckPerformance(Workbench& window) {
   auto* summary = window.findChild<QLabel*>(u"deviceStatusSummary"_s);
   auto* calibration = window.findChild<GuideCalibrationPanel*>();
@@ -208,6 +255,7 @@ int main(int argc, char** argv) {
                 "simulated initial readback must finish");
   if (argc > 1 && QString::fromLocal8Bit(argv[1]) == u"--performance"_s) {
     CheckPerformance(window);
+    CheckRamFeedbackLayout(window);
     return 0;
   }
   auto* sections = window.findChild<QButtonGroup*>(u"guideSections"_s);

@@ -400,6 +400,7 @@ CalibrationReadback runCalibration(const QString& action, const Row& expected,
       Call(port, "save");
       result.saved = before;
     } else if (action == "zero") {
+      result.ram_may_have_changed = true;
       ZeroCurrent(port);
     } else {
       const auto runSingleCal = [&](const QString& stepAction) {
@@ -407,6 +408,7 @@ CalibrationReadback runCalibration(const QString& action, const Row& expected,
         const auto ready = bench::ready(port, stepAction);
         if (ready["ready"] != true)
           bench::fail(u"设备未就绪：%1"_s.arg(ready["reason"].toString()));
+        result.ram_may_have_changed = true;
         Call(port, "cal " + stepAction);
         bench::Experiment trial("trial", {}, port);
         const auto state = trial.idle("cal_" + stepAction, 1800);

@@ -460,6 +460,8 @@
 }
 
 .spin-sync-tag {
+  white-space: nowrap;
+  min-width: 6.5em;
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;

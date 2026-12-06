@@ -263,6 +263,7 @@
     const needsCalibration = deviceState.initialChecks.length > 0 || hasSwapBlocker;
     const disconnected = Boolean(deviceState.disconnected);
     const linkDown = Boolean(deviceState.linkFailed) || uiState.simFlags.linkLost;
+    const wireStatus = deviceState.readback?.status;
 
     return {
       linkMode,
@@ -270,6 +271,8 @@
       linkDown,
       offline: disconnected || linkDown,
       unknown: isUnknown,
+      wireStatus,
+      protection: window.DeviceStatus?.wireProtection(wireStatus) ?? 'unknown',
       dailyBusy,
       needsCalibration,
       hasSwapBlocker,
@@ -285,10 +288,12 @@
     return uiState.phase === 'running' || uiState.phase === 'stopping';
   }
 
-  function canEditRam() {
-    const ctx = getHostContext();
+  function canEditRam(ctx = getHostContext()) {
+    const off = value => value === 0 || value === false;
     return uiState.phase === 'idle' && !ctx.offline && !ctx.unknown &&
-      !ctx.dailyBusy && !uiState.simFlags.remoteActive;
+      !ctx.dailyBusy && !uiState.simFlags.remoteActive && ctx.protection === 'normal' &&
+      ctx.wireStatus.state === 'idle' && off(ctx.wireStatus.pwm) &&
+      off(ctx.wireStatus.armed) && off(ctx.wireStatus.zero_active);
   }
 
   function isBenchDirty() {
@@ -442,12 +447,12 @@
         action: { id: 'reprobe-state', label: '读取状态' },
       };
     }
-    if (uiState.phase === 'fault') {
+    if (uiState.phase === 'fault' || ctx.protection === 'fault') {
       return {
         tone: 'danger',
         title: '故障锁存',
         detail: uiState.faultReason || '排查异常后清除故障',
-        action: { id: 'clear-fault', label: '清除故障' },
+        action: uiState.phase === 'fault' ? { id: 'clear-fault', label: '清除故障' } : null,
       };
     }
     if (uiState.mode !== 'open' && ctx.needsCalibration) {
@@ -490,7 +495,7 @@
   function canStartSpin() {
     const ctx = getHostContext();
     if (isBusyPhase() || uiState.phase === 'fault' || uiState.phase === 'uncertain') return false;
-    if (ctx.offline || ctx.unknown || ctx.dailyBusy || uiState.simFlags.remoteActive) return false;
+    if (!canEditRam(ctx)) return false;
     if (!uiState.confirmed) return false;
     if (uiState.mode !== 'open' && (ctx.needsCalibration || !ctx.encoderValid)) return false;
     if (getOuterParameterBlocker()) return false;
@@ -1016,24 +1021,75 @@
     if (typeof window.render === 'function') window.render();
   }
 
-  function applyBenchRam(closeDialog) {
+  let writtenInlineMode = '';
+  let writtenBench = false;
+
+  function inlineParameterMode() {
+    return uiState.mode === 'outer' ? uiState.outerView : uiState.mode;
+  }
+
+  function voltageLimit() {
+    return clamp(Number((uiState.benchApplied.bus_voltage_v * 0.55).toFixed(1)), 3.0, 12.0);
+  }
+
+  function targetPresets(voltage, limit, locked) {
+    const presets = voltage ? [0.8, 1.5, 2.5, 4.0] : [-1.0, -0.5, 0.3, 0.5, 1.0, 1.5];
+    const target = voltage ? uiState.olVoltageV : uiState.iqTarget;
+    return presets.filter(v => Math.abs(v) <= limit + 1e-4).map(v => {
+      const active = Math.abs(target - v) < (voltage ? 0.08 : 0.025) ? 'is-active' : '';
+      const text = voltage ? `${v.toFixed(1)}V` : `${v > 0 ? '+' : ''}${v.toFixed(1)} A`;
+      return `<button type="button" class="spin-chip-btn ${active}" data-spin-preset="${voltage ? 'olVoltage' : 'iq'}" data-spin-val="${v}"${locked ? ' disabled' : ''}>${text}</button>`;
+    }).join('');
+  }
+
+  function patchAfterRamWrite() {
+    const voltage = uiState.mode === 'open';
+    if (voltage || uiState.mode === 'current') {
+      const key = voltage ? 'olVoltage' : 'iqTarget';
+      const limit = voltage ? voltageLimit() : Math.max(0.2, uiState.benchApplied.current_limit_a);
+      const min = voltage ? 0.2 : -limit;
+      const value = voltage ? uiState.olVoltageV : uiState.iqTarget;
+      for (const field of document.querySelectorAll(`[data-spin-input="${key}"], [data-spin-slider="${key}"]`)) {
+        field.min = min;
+        field.max = limit;
+        field.value = formatNumber(value);
+      }
+      const presets = document.querySelector('[data-spin-target-presets]');
+      const markup = targetPresets(voltage, limit, false);
+      if (presets && presets.innerHTML !== markup) presets.innerHTML = markup;
+      setLiveText('iqScaleMin', `-${formatNumber(limit)} A`);
+      setLiveText('iqScaleMax', `+${formatNumber(limit)} A`);
+    }
+    for (const field of document.querySelectorAll('[data-spin-ram], [data-spin-inner], [data-spin-outer]')) {
+      const {spinRam, spinInner, spinOuter} = field.dataset;
+      const draft = spinRam ? uiState.benchDraft : spinInner ? uiState.innerDraft : uiState.outerDraft;
+      field.value = formatNumber(draft[spinRam || spinInner || spinOuter]);
+    }
+    const alert = document.querySelector('[data-spin-alert]');
+    const markup = renderAlert().trim();
+    if (alert && alert.innerHTML.trim() !== markup) alert.innerHTML = markup;
+    setLiveText('velocityLimit', `超速保护阈值 ${formatNumber(uiState.outerApplied.velocity_limit_turns_s)} rev/s`);
+    syncIdleRefPreview();
+    patchLiveDom();
+  }
+
+  function applyBenchRam(fromDialog = false) {
     if (!canEditRam() || !isBenchDirty()) return;
     if (uiState.benchDraft.trip_current_a < uiState.benchDraft.current_limit_a) {
       uiState.benchDraft.trip_current_a = uiState.benchDraft.current_limit_a;
     }
     uiState.benchApplied = { ...uiState.benchDraft };
     uiState.iqTarget = clamp(uiState.iqTarget, -uiState.benchApplied.current_limit_a, uiState.benchApplied.current_limit_a);
+    uiState.olVoltageV = clamp(uiState.olVoltageV, 0.2, voltageLimit());
     uiState.busVoltageRead = uiState.benchApplied.bus_voltage_v;
     logEvent(
       '写入台架参数',
       `母线 ${formatNumber(uiState.benchApplied.bus_voltage_v)} V · 限流 ${formatNumber(uiState.benchApplied.current_limit_a)} A · 跳闸 ${formatNumber(uiState.benchApplied.trip_current_a)} A · ${formatNumber(uiState.benchApplied.pole_pairs, { integer: true })} pp · Kt ${formatNumber(uiState.benchApplied.torque_constant_nm_per_a)} N·m/A`,
       'ok',
     );
-    if (closeDialog) {
-      const dlg = document.getElementById('spin-bench-dialog');
-      if (dlg && dlg.open) dlg.close();
-    }
-    if (typeof window.render === 'function') window.render();
+    writtenInlineMode = fromDialog ? '' : 'open';
+    writtenBench = fromDialog;
+    patchAfterRamWrite();
   }
 
   function applyInnerRam() {
@@ -1055,7 +1111,8 @@
       `带宽 ${formatNumber(uiState.innerApplied.current_bandwidth_hz)} Hz · 斜率 ${formatNumber(uiState.innerApplied.iq_slew_a_s)} A/s · 限流 ${formatNumber(uiState.benchApplied.current_limit_a)} A${ffTags.length ? ` · 前馈(${ffTags.join('/')})` : ''}`,
       'ok',
     );
-    if (typeof window.render === 'function') window.render();
+    writtenInlineMode = 'current';
+    patchAfterRamWrite();
   }
 
   function applyOuterRam() {
@@ -1071,7 +1128,8 @@
       ? `速度 Kp=${formatNumber(o.velocity_kp)}，速度 Ki=${formatNumber(o.velocity_ki)}，积分限幅=${formatNumber(o.velocity_integral_limit_nm)}，位置 Kp=${formatNumber(o.cascade_position_kp)}`
       : `Kp=${formatNumber(o.position_kp)}，Ki=${formatNumber(o.position_ki)}，Kd=${formatNumber(o.position_kd)}，积分上限=${formatNumber(o.position_integral_limit_nm)}`;
     logEvent(title, summary, 'ok');
-    if (typeof window.render === 'function') window.render();
+    writtenInlineMode = inlineParameterMode();
+    patchAfterRamWrite();
   }
 
   // ── SVG 三轨同步示波器计算（电流 + 转速 + 位置同时绘制） ──────────────────
@@ -1340,7 +1398,9 @@
       : `${uiState.busVoltageRead.toFixed(1)} V · Id ${formatSigned(uiState.currentId, 2)} A`;
 
     const faultLimitText =
-      uiState.phase === 'fault' ? '故障锁存' : uiState.limitActive ? '限流中' : '正常';
+      ctx.offline || ctx.unknown || uiState.phase === 'uncertain' ? '未知' :
+        uiState.phase === 'fault' || ctx.protection === 'fault' ? '故障锁存' :
+          ctx.protection === 'unknown' ? '未知' : uiState.limitActive ? '限流中' : '正常';
 
     const linkTextMap = { can: 'CAN', serial: '串口', demo: '模拟' };
     const linkEncText = ctx.disconnected
@@ -1395,20 +1455,13 @@
   }
 
   function getParamsBadgeInfo() {
-    if (uiState.mode === 'open') {
-      const dirty = isBenchDirty();
-      return { text: dirty ? '待写入 RAM' : 'RAM 已读回', cls: dirty ? 'is-dirty' : '' };
-    }
-    if (uiState.mode === 'current') {
-      const dirty = isInnerDirty();
-      return { text: dirty ? '待写入 RAM' : 'RAM 已读回', cls: dirty ? 'is-dirty' : '' };
-    }
-    const dirty = isOuterDirty();
-    return { text: dirty ? '待写入 RAM' : 'RAM 已读回', cls: dirty ? 'is-dirty' : '' };
+    const dirty = isCurrentModeDirty();
+    const mode = inlineParameterMode();
+    if (dirty && writtenInlineMode === mode) writtenInlineMode = '';
+    return { text: dirty ? '待写入 RAM' : writtenInlineMode === mode ? '已写入 RAM' : 'RAM 已读回', cls: dirty ? 'is-dirty' : '' };
   }
 
   function patchLiveDom() {
-    const ctx = getHostContext();
     const snap = buildStatusSnapshot();
     const geom = computeChartGeometry();
 
@@ -1474,6 +1527,7 @@
 
     const saveFlashBtn = document.querySelector('[data-spin-action="save-flash"]');
     const benchDirty = isBenchDirty();
+    if (benchDirty) writtenBench = false;
     if (saveFlashBtn) {
       const anyDirty = currentDirty || benchDirty;
       saveFlashBtn.disabled = !canEditRam() || anyDirty;
@@ -1484,7 +1538,7 @@
     const dlgBadge = document.querySelector('[data-spin-live="ramStatus"]');
     if (dlgBadge) {
       dlgBadge.className = `spin-sync-tag ${benchDirty ? 'is-dirty' : ''}`.trim();
-      dlgBadge.innerHTML = `<i></i><span>${benchDirty ? '待写入 RAM' : 'RAM 已读回'}</span>`;
+      dlgBadge.innerHTML = `<i></i><span>${benchDirty ? '待写入 RAM' : writtenBench ? '已写入 RAM' : 'RAM 已读回'}</span>`;
     }
     const applyRamBtn = document.querySelector('[data-spin-action="apply-ram"]');
     if (applyRamBtn) {
@@ -1630,14 +1684,7 @@
     let controlsHtml = '';
 
     if (uiState.mode === 'open') {
-      const vMax = clamp(Number((uiState.benchApplied.bus_voltage_v * 0.55).toFixed(1)), 3.0, 12.0);
-      const vPresets = [0.8, 1.5, 2.5, 4.0].filter((v) => v <= vMax + 1e-4);
-      const vPresetHtml = vPresets
-        .map((v) => {
-          const active = Math.abs(uiState.olVoltageV - v) < 0.08 ? 'is-active' : '';
-          return `<button type="button" class="spin-chip-btn ${active}" data-spin-preset="olVoltage" data-spin-val="${v}" ${targetLocked ? 'disabled' : ''}>${v.toFixed(1)}V</button>`;
-        })
-        .join('');
+      const vMax = voltageLimit();
       const uMeta = getSpeedBounds(uiState.olUnit, true);
       const dispSpd = formatSpeedValue(uiState.olSpeedRps, uiState.olUnit);
       const dirLabel = uiState.olDir > 0 ? '正转' : '反转';
@@ -1645,7 +1692,7 @@
       controlsHtml = `
         <div class="spin-row-between">
           <span class="spin-zone-title">电压</span>
-          <div class="spin-presets">${vPresetHtml}</div>
+          <div class="spin-presets" data-spin-target-presets>${targetPresets(true, vMax, targetLocked)}</div>
           <div class="spin-inline">
             <input type="number" class="spin-hero-input" data-spin-input="olVoltage" min="0.2" max="${formatNumber(vMax)}" step="any" value="${formatNumber(uiState.olVoltageV)}" aria-label="开环电压幅值" ${targetLocked ? 'disabled' : ''} />
             <span class="spin-unit">V</span>
@@ -1717,7 +1764,7 @@
             <input type="range" class="spin-slider" data-spin-slider="velSpeed" min="${uMeta.min}" max="${uMeta.max}" step="${uMeta.step}" value="${escAttr(dispSpd)}" aria-label="速度滑条" ${targetLocked ? 'disabled' : ''} />
             <div class="spin-sub-note">
               <span data-spin-live="velEquiv">= ${formatSigned(uiState.velDir * uiState.velSpeedRps, 1)} rev/s · ${uiState.velDir * Math.round(uiState.velSpeedRps * 60)} RPM</span>
-              <span>超速保护阈值 ${formatNumber(uiState.outerApplied.velocity_limit_turns_s)} rev/s</span>
+              <span data-spin-live="velocityLimit">超速保护阈值 ${formatNumber(uiState.outerApplied.velocity_limit_turns_s)} rev/s</span>
             </div>
           </div>
           ${renderDurationBar()}
@@ -1738,13 +1785,6 @@
       }
     } else {
       const limit = Math.max(0.2, uiState.benchApplied.current_limit_a);
-      const presets = [-1.0, -0.5, 0.3, 0.5, 1.0, 1.5].filter((v) => Math.abs(v) <= limit + 1e-4);
-      const presetHtml = presets
-        .map((v) => {
-          const active = Math.abs(uiState.iqTarget - v) < 0.025 ? 'is-active' : '';
-          return `<button type="button" class="spin-chip-btn ${active}" data-spin-preset="iq" data-spin-val="${v}" ${targetLocked ? 'disabled' : ''}>${v > 0 ? `+${v.toFixed(1)}` : v.toFixed(1)} A</button>`;
-        })
-        .join('');
 
       controlsHtml = `
         <div class="spin-row-between">
@@ -1754,13 +1794,13 @@
             <span class="spin-unit">A</span>
           </div>
         </div>
-        <div class="spin-presets">${presetHtml}</div>
+        <div class="spin-presets" data-spin-target-presets>${targetPresets(false, limit, targetLocked)}</div>
         <div>
           <input type="range" class="spin-slider" data-spin-slider="iqTarget" min="${(-limit).toFixed(2)}" max="${limit.toFixed(2)}" step="0.05" value="${clamp(uiState.iqTarget, -limit, limit).toFixed(2)}" aria-label="目标电流滑条" ${targetLocked ? 'disabled' : ''} />
           <div class="spin-slider-scale">
-            <span>-${formatNumber(limit)} A</span>
+            <span data-spin-live="iqScaleMin">-${formatNumber(limit)} A</span>
             <span>0 A</span>
-            <span>+${formatNumber(limit)} A</span>
+            <span data-spin-live="iqScaleMax">+${formatNumber(limit)} A</span>
           </div>
         </div>
         ${renderDurationBar()}
@@ -2193,7 +2233,7 @@
             </div>
           </div>
           <div class="spin-dialog-foot">
-            <span class="spin-sync-tag ${dirty ? 'is-dirty' : ''}" data-spin-live="ramStatus"><i></i><span>${dirty ? '待写入 RAM' : 'RAM 已读回'}</span></span>
+            <span class="spin-sync-tag ${dirty ? 'is-dirty' : ''}" data-spin-live="ramStatus" role="status"><i></i><span>${dirty ? '待写入 RAM' : writtenBench ? '已写入 RAM' : 'RAM 已读回'}</span></span>
             <div class="spin-zone-actions">
               <button type="button" class="quiet" data-spin-action="reset-ram" ${busy ? 'disabled' : ''}>恢复默认</button>
               <button type="button" class="primary" data-spin-action="apply-ram" ${busy || !dirty ? 'disabled' : ''}>写入 RAM</button>
@@ -2458,7 +2498,7 @@
         if (typeof window.render === 'function') window.render();
       }
     } else if (action === 'apply-params') {
-      if (uiState.mode === 'open') applyBenchRam(false);
+      if (uiState.mode === 'open') applyBenchRam();
       else if (uiState.mode === 'current') applyInnerRam();
       else applyOuterRam();
     } else if (action === 'save-flash') {
@@ -2481,6 +2521,7 @@
       if (typeof window.render === 'function') window.render();
     } else if (action === 'reset-ram') {
       if (isBusyPhase() || uiState.simFlags.remoteActive) return;
+      writtenBench = false;
       uiState.benchDraft = { ...DEFAULT_BENCH };
       if (typeof window.render === 'function') window.render();
       const dlg = document.getElementById('spin-bench-dialog');
@@ -2579,7 +2620,7 @@
         if (valid) uiState.iqTarget = clamp(v, -lim, lim);
         numIn.value = formatNumber(uiState.iqTarget);
       } else if (key === 'olVoltage') {
-        const vMax = clamp(uiState.benchApplied.bus_voltage_v * 0.55, 3.0, 12.0);
+        const vMax = voltageLimit();
         if (valid) uiState.olVoltageV = clamp(v, 0.2, vMax);
         numIn.value = formatNumber(uiState.olVoltageV);
       } else if (key === 'olSpeed') {
@@ -2695,7 +2736,7 @@
         uiState.iqTarget = clamp(v, -lim, lim);
         if (sliderEl) sliderEl.value = String(uiState.iqTarget);
       } else if (key === 'olVoltage') {
-        const vMax = clamp(uiState.benchApplied.bus_voltage_v * 0.55, 3.0, 12.0);
+        const vMax = voltageLimit();
         uiState.olVoltageV = clamp(v, 0.2, vMax);
         if (sliderEl) sliderEl.value = String(uiState.olVoltageV);
       } else if (key === 'olSpeed') {
@@ -2768,7 +2809,7 @@
           <div class="spin-shell">
             <div class="spin-pane-ctrl">
               ${renderModeBar()}
-              ${renderAlert()}
+              <div data-spin-alert style="display: contents">${renderAlert().trim()}</div>
               ${renderHeroBand()}
               ${renderMetersBand()}
               ${renderParamsZone()}
@@ -2796,6 +2837,8 @@
     },
 
     scenario(id) {
+      writtenInlineMode = '';
+      writtenBench = false;
       clearTimers();
       uiState.scenarioId = id || 'verified';
       uiState.phase = 'idle';

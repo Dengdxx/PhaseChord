@@ -43,6 +43,7 @@ struct CalibrationReadback {
   bool success = false;
   bool output_unknown = false;
   bool save_sent = false;
+  bool ram_may_have_changed = false;
   QString message;
   QJsonObject ram;
   QJsonObject saved;

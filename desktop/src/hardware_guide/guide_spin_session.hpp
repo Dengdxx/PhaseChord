@@ -159,6 +159,8 @@ class SpinController final : public QObject {
   void telemetryUpdated(const guide::SpinTelemetry& sample);
   void parametersLoaded(const QJsonObject& parameters);
   void parametersWritten(const QJsonObject& values, const QString& summary);
+  /** 写入失败；uncertain 表示设备 RAM 可能已有未核对的修改。 */
+  void parameterWriteFailed(const QString& message, bool uncertain);
   /** 参数操作确认连接目标换成了另一块板卡，调用方须作废旧设备快照。 */
   void parameterDeviceChanged();
   void flashSaved(const QString& message, const QJsonObject& saved);

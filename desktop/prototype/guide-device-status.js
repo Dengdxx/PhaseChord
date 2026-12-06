@@ -14,6 +14,15 @@
       ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'})[char]);
   }
 
+  function wireProtection(status) {
+    const flag = value => typeof value === 'boolean' || typeof value === 'number';
+    if (!status) return 'unknown';
+    if (status.state === 'fault' || (flag(status.fault) && status.fault) ||
+        (flag(status.board_fault) && status.board_fault)) return 'fault';
+    return status.ok !== false && status.state && flag(status.fault) && flag(status.board_fault)
+      ? 'normal' : 'unknown';
+  }
+
   function summary(state) {
     if (state.unknown) return ['连接待核对','输出未知','故障未读','danger'];
     if (state.linkFailed) return ['连接异常','输出未读','故障未读','danger'];
@@ -26,9 +35,11 @@
     if (!state.readback) return ['待连接','输出未读','故障未读','offline'];
     const {state:axis, pwm, armed, fault, board_fault:boardFault} = state.readback.status;
     const stopped = axis === 'idle' && pwm === 0 && armed === 0;
+    const protection = wireProtection(state.readback.status);
     return ['已连接', stopped ? '空闲 · 已关桥' : axis + ' · PWM ' + pwm,
-      fault === 0 && boardFault === 0 ? '无固件故障' : '故障 ' + fault + ' / ' + boardFault,
-      fault || boardFault ? 'danger' : 'connected'];
+      protection === 'fault' ? '故障 ' + (fault ?? '未读') + ' / ' + (boardFault ?? '未读') :
+        protection === 'normal' ? '无固件故障' : '故障未读',
+      protection === 'fault' ? 'danger' : 'connected'];
   }
 
   function refreshButton(state) {
@@ -184,5 +195,5 @@
         break;
     }
   });
-  window.DeviceStatus = {render, open};
+  window.DeviceStatus = {render, open, wireProtection};
 })();
