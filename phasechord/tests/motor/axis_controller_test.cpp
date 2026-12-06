@@ -1979,6 +1979,29 @@ void TestIdleTone() {
   CheckToneRejected(unreferenced, ToneRequest(), "position_reference");
 }
 
+void TestIdleToneAfterReconfigure() {
+  auto config = MotorConfig();
+  AxisFixture f(config);
+
+  config.phase_resistance_ohm = 1.2f;
+  config.phase_inductance_h = 0.0015f;
+  Check(f.axis.Configure(config) && Off(f.Step()),
+        "reconfigure the idle axis before tone startup");
+  Check(f.axis.Request(ToneRequest(), f.sample),
+        "start an idle tone after reconfiguration");
+
+  constexpr float kMeasuredId = 0.25f;
+  f.SetCurrent(kMeasuredId, -0.5f * kMeasuredId);
+  f.Enable();
+  // 单音只叠加 q 轴电压，用首拍 d 轴输出检查新电流环参数。
+  const float omega = kTwoPi * config.current_bandwidth_hz;
+  const float expected_vd = -kMeasuredId * omega *
+                            (config.phase_inductance_h +
+                             config.phase_resistance_ohm * f.sample.pwm_dt);
+  Near(f.axis.status().current.vd_v, expected_vd, 1e-5f,
+       "first idle tone commit uses the reconfigured current loop gains");
+}
+
 void TestToneRotatingSidebandAndPreflightSnapshot() {
   auto config = MotorConfig();
   config.bus_voltage_v = 12.0f;
@@ -2556,6 +2579,7 @@ int main() {
   TestToneLifecycle();
   TestToneChannels();
   TestIdleTone();
+  TestIdleToneAfterReconfigure();
   TestToneRotatingSidebandAndPreflightSnapshot();
   TestImpedanceReadinessAndStartup();
   TestImpedanceTargetReplacementAndUnits();

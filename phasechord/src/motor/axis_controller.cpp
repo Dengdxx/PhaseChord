@@ -909,7 +909,7 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
         // 空闲发声：零 Iq 目标的本地电流环，不受远程命令时限约束，
         // 音播完自动关桥。
         ResetDrive();
-        servo_ = Servo(ServoSettings(config_));
+        servo_ = startup_servo_;
         status_.state = AxisState::kTone;
         servo_.SetMode(ServoMode::kCurrent);
       }
