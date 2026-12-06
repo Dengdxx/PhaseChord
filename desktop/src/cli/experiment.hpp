@@ -8,7 +8,6 @@
 
 #include "cli.hpp"
 #include "device/can_transport.hpp"
-#include "device/trace_support.hpp"
 
 namespace bench {
 // 严格单项已完成输出但缺少采样证据；调用方须安全收尾并保留 pending
@@ -114,23 +113,11 @@ struct Experiment {
   void stop(double timeout);
   // 从反馈有效的 IDLE 进入指定闭环模式并启动 UART 心跳；启动被拒或未确认 PWM 启用时抛异常。
   void start(QString mode);
-  // 根据 info 判断无录波、旧版板上缓存或串口实时录波。
-  device::TraceMode traceMode() const { return device::traceMode(info); }
-  bool streamsTrace() const { return traceMode() == device::TraceMode::Stream; }
-  // 等待下一条运动或输出命令触发录波。流式固件协商采样分频，无录波时不发送命令。
-  void armTrace(const QString& label, int decimation);
-  // 结束流式采集或读取旧固件的 64 点缓存，再记录指标和动作信息。
-  // 支持录波时须先触发采集，info 须包含 tick_hz。超时或无法计算指标时抛异常。
-  // 无录波时记录待补外部示波证据并返回空样本。
+  // 记录当前固件不提供板上录波，提示使用外部示波器采集瞬态证据，返回空样本。
   Rows trace(QString label, Row action = {});
   // 在已创建的 path 中写出记录；error 非空或有失败项时返回 1，pass/pending 返回 0。
   // 文件写入失败时抛异常，各文件分别提交，目录可能只留下部分记录。
   int save(QString path, QString error);
-
- private:
-  QString streamLabel_;
-  int streamDecimation_ = 0;
-  int requestedDecimation_ = 0;
 };
 // 判断状态是否为 IDLE、PWM 关闭且未 armed。若状态为 IDLE 但所需标志无效，可抛异常。
 bool isIdle(const Row& r);

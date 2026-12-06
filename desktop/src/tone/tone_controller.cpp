@@ -171,15 +171,13 @@ ToneController::Snapshot ToneController::snapshot() const {
   snap.connected = session_->connected();
   snap.can = session_->source() == SerialSession::Source::Can;
   snap.simulated = session_->source() == SerialSession::Source::Calibrated;
-  snap.supported = flag(info_["tone"_L1]);
+  snap.supported = info_["fw"_L1].toInt() >= 5;
   snap.melodySupported = snap.supported;
   snap.canStop = snap.connected && session_->supportsTone() &&
-                 !session_->liveTraceActive() && pending_ != Request::Stop &&
-                 !stopQueued_;
-  snap.busy = externallyBlocked_ || session_->liveTraceActive() ||
-              session_->busy() || pending_ != Request::None ||
-              !queuedNotes_.isEmpty() || stopQueued_ || verifyQueued_ ||
-              verifying_;
+                 pending_ != Request::Stop && !stopQueued_;
+  snap.busy = externallyBlocked_ || session_->busy() ||
+              pending_ != Request::None || !queuedNotes_.isEmpty() ||
+              stopQueued_ || verifyQueued_ || verifying_;
   const bool unknownCurrent =
       unidentifiedOutput_ || unknownBoards_.contains(currentBoardKey());
   snap.unknown = unknownCurrent ||
@@ -476,7 +474,7 @@ void ToneController::stop() {
 
 void ToneController::reconcile() {
   deviceChanged();
-  if (!session_->connected() || session_->liveTraceActive()) return;
+  if (!session_->connected()) return;
   verifyQueued_ = true;
   nextPoll_ = clock_.elapsed();
   advance();
@@ -631,7 +629,7 @@ void ToneController::readStatus(const QJsonObject& object) {
       tone.isBool() || tone == QJsonValue(0) || tone == QJsonValue(1);
   // 旧固件没有音频字段；同轮身份与空闲关桥读回足以核对这块板。
   const bool legacyIdle = verified && !currentBoardKey().isEmpty() &&
-                          !flag(info_["tone"_L1]) && tone.isUndefined() &&
+                          info_["fw"_L1].toInt() < 5 && tone.isUndefined() &&
                           state == "idle"_L1 && zeroFlag(object["pwm"_L1]) &&
                           zeroFlag(object["armed"_L1]);
   if (!object["ok"_L1].toBool() || (!validTone && !legacyIdle) ||
@@ -707,7 +705,7 @@ void ToneController::advance() {
   }
   const auto snap = snapshot();
   if ((verifyQueued_ || snap.activeVolts > 0 || snap.reportedActive) &&
-      !session_->liveTraceActive() && now >= nextPoll_) {
+      now >= nextPoll_) {
     nextPoll_ = now + kPollMs;
     const bool discarded = std::exchange(discardStatusUntilQuery_, false);
     verifying_ = session_->refreshToneStatus(

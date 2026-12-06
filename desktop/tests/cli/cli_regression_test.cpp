@@ -66,17 +66,7 @@ void protocol() {
   Wire wire;
   wire.chunks = {"{\"ok\"", ":true}\r\n"};
   expect(exchangeLine(wire, "ping", 50)["ok"] == true && wire.request == "ping\n", "fragmented UART reply");
-  Rows samples;
-  // 有效帧的 tick=123、cycle=456，交错在 status 应答前。
-  wire.chunks = {
-      "@malformed\r\n@"
-      "ewAAAMgBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-      "AAAAAAAAAAAAAM+s\n",
-      "{\"ok\":true}\n"};
-  expect(exchangeLine(wire, "status", 50, &samples)["ok"] == true && samples.size() == 1 &&
-             samples.front()["tick"] == 123 && samples.front()["cycle"] == 456,
-         "stream frames were not separated from the command reply");
-  // 精简推流帧（$）与损坏流帧同样须与 JSON 命令应答隔离，无论是否注册回调。
+  // 精简推流帧（$）与损坏流帧须与 JSON 命令应答隔离，无论是否注册回调。
   StreamSample wireSample{};
   wireSample.tick = 987654U;
   wireSample.state = 3U;
@@ -91,7 +81,7 @@ void protocol() {
                      QByteArray(encodedStream, STREAM_LINE_SIZE),
                  "{\"ok\":true,\"state\":\"position\"}\n"};
   const auto statusReply =
-      exchangeLine(wire, "status", 50, nullptr,
+      exchangeLine(wire, "status", 50,
                    [&](const StreamSample& s) { streamFrames.append(s); });
   expect(statusReply["ok"] == true && statusReply["state"] == "position" &&
              streamFrames.size() == 1 && streamFrames.front().tick == 987654U &&

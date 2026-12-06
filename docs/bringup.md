@@ -17,8 +17,8 @@
    phasechord.exe --cli command --port COM5 "ready current"
    ```
 
-3. `info` 返回板卡 UID、协议号、构建身份和时钟。当前固件返回 `"fw": 4`、`"trace_stream": 0` 和 `"trace_adc": 0`，并用 `build_revision`、`build_type` 记录构建来源。快环已移除串口录波，电流波形用外部示波器测量。`ready_pwm:1` 表示支持 PWM 只读就绪诊断；不能仅凭协议号假定新能力存在。正常空闲时，`status` 显示 `"state": "idle"`、`"pwm": 0` 和 `"armed": 0`。采样持续运行时，`fresh` 为 `1`。用 `current_valid` 和 `encoder_valid` 分别核对电流和编码器数据。[能力与状态回复实现](../phasechord/src/motor/axis.cpp)
-4. 读取 `ready current` 的 `ready` 和 `reason`。查询只检查当次前置条件，不使能 PWM，也不代替台架验收。如果 `ready` 为 `false`，`reason` 给出首个阻塞原因。用 `phasechord.exe --cli doctor --port COM5 --for current` 可同时查看板卡状态和处理提示。支持 `ready_pwm` 的固件可用同样方式查询 `ready pwm`，但此查询不检查具体占空比/时长，也不批准台架或接线安全。设置新电机或首次调电流环时，按换机流程完成配置和验证。见[从更换电机到第一次电流阶跃](developer-workflow.md)。
+3. `info` 返回板卡 UID、协议号、构建身份和时钟。当前固件返回 `"fw": 5`（默认包含 PWM/开环/音频/阻抗就绪查询、CAN ISO-TP 与串口 `$` 推流），并用 `build_revision`、`build_type` 记录构建来源。快环已移除串口录波，电流波形用外部示波器测量。正常空闲时，`status` 显示 `"state": "idle"`、`"pwm": 0` 和 `"armed": 0`。采样持续运行时，`fresh` 为 `1`。用 `current_valid` 和 `encoder_valid` 分别核对电流和编码器数据。[能力与状态回复实现](../phasechord/src/motor/axis.cpp)
+4. 读取 `ready current` 的 `ready` 和 `reason`。查询只检查当次前置条件，不使能 PWM，也不代替台架验收。如果 `ready` 为 `false`，`reason` 给出首个阻塞原因。用 `phasechord.exe --cli doctor --port COM5 --for current` 可同时查看板卡状态和处理提示。`ready pwm` 也可同样查询，但此查询不检查具体占空比/时长，也不批准台架或接线安全。设置新电机或首次调电流环时，按换机流程完成配置和验证。见[从更换电机到第一次电流阶跃](developer-workflow.md)。
 
 ## 排查连接和故障
 

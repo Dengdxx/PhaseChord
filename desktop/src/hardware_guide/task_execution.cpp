@@ -238,34 +238,6 @@ class ExecutionConsole final : public Console {
       bench::fail("采集时长不适合当前剩余预算，未开始采集。");
   }
   Row exchange(const QString& command, int timeoutMs = 500) override {
-    if (traceCleanup_) {
-      if (command != "trace stop" || lost_) {
-        bench::fail("失步或非录波收尾请求，禁止继续交换。");
-      }
-      operations_.append(
-          Row{{"command", command}, {"state", "cleanup-planned"}});
-      const int index = operations_.size() - 1;
-      persist();
-      QElapsedTimer clock;
-      clock.start();
-      Row reply;
-      try {
-        reply = port_.exchange(command, 100);
-        if (clock.nsecsElapsed() / 1e6 > 100 || reply["ok"] != true ||
-            reply["trace"] != "stop") {
-          bench::fail("录波结束应答无效或超时。");
-        }
-      } catch (...) {
-        lost_ = true;
-        throw;
-      }
-      auto operation = operations_[index].toObject();
-      operation["state"] = "acknowledged";
-      operation["reply"] = reply;
-      operations_[index] = operation;
-      persist();
-      return reply;
-    }
     boundary();
     const auto action = output(command) ? readiness(command) : QString{};
     if (!action.isEmpty()) {
@@ -400,13 +372,10 @@ class ExecutionConsole final : public Console {
     boundary();
     return reply;
   }
-  void beginTraceCleanup() { traceCleanup_ = true; }
   bool isCan() const override { return port_.isCan(); }
   std::unique_ptr<bench::CanLink> borrowCanLink(int node) override {
     return port_.borrowCanLink(node);
   }
-  void beginTraceStream() override { port_.beginTraceStream(); }
-  bench::Rows takeTraceStream() override { return port_.takeTraceStream(); }
   bool emergencyStop() override { return port_.emergencyStop(); }
 
   void verifyFirmware(const Row& info) {
@@ -493,7 +462,7 @@ class ExecutionConsole final : public Console {
   Row lastValue_;
   QJsonArray operations_;
   QElapsedTimer clock_;
-  bool pending_ = false, lost_ = false, traceCleanup_ = false;
+  bool pending_ = false, lost_ = false;
 };
 
 Row plan(const ExecutionRequest& request, const QString& source) {
@@ -710,10 +679,7 @@ ExecutionResult run(const ExecutionRequest& request, Console& console,
   }
   port.stopAndConfirm();
   if (experiment) {
-    // 关桥收尾由严格包装器负责；复用 abort 的流式产物转移，不再经 estop
-    // 破坏健康链路同步。
     experiment->powered = false;
-    port.beginTraceCleanup();
     try {
       experiment->abort();
     } catch (const std::exception& failure) {

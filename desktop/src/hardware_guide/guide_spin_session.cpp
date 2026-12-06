@@ -84,9 +84,7 @@ bool IsStoppedStatus(const bench::Row& row) {
 
 QString FormatCommandError(const QString& prefix, const bench::Row& reply) {
   const auto err = reply.value(u"error"_s).toString();
-  const auto reason = reply.value(u"reason"_s).toString();
-  const auto key = !reason.isEmpty() ? reason : err;
-  return key.isEmpty() ? prefix : u"%1（%2）"_s.arg(prefix, ReasonMessage(key));
+  return err.isEmpty() ? prefix : u"%1（%2）"_s.arg(prefix, ReasonMessage(err));
 }
 
 QString ModeActionName(const SpinTarget& target) {
@@ -126,10 +124,8 @@ SpinImpedanceFeedback ParseImpedanceReply(const bench::Row& reply,
   fb.watchdogRemainMs = std::max(0, commandTimeoutMs - elapsedSinceRenewMs);
   fb.commandTorqueNm = fallbackIqRef * kt;
   if (!fb.accepted) {
-    const auto reason = reply.value(u"reason"_s).toString();
     const auto err = reply.value(u"error"_s).toString();
-    const auto key = !reason.isEmpty() ? reason : err;
-    fb.lastError = key.isEmpty() ? u"rejected"_s : ReasonMessage(key);
+    fb.lastError = err.isEmpty() ? u"rejected"_s : ReasonMessage(err);
   }
   return fb;
 }
@@ -1023,8 +1019,8 @@ struct SpinController::Impl {
       if (!info.value(u"ok"_s).toBool()) {
         bench::fail(FormatCommandError(u"读取固件信息失败"_s, info));
       }
-      const bool canStream =
-          !console->isCan() && info.value(u"uart_stream"_s).toInt(0) == 1;
+      const bool v5 = info.value(u"fw"_s).toInt(0) >= 5;
+      const bool canStream = !console->isCan() && v5;
       const double rawTickHz = info.value(u"tick_hz"_s).toDouble(170000000.0);
       const double tickHz = (std::isfinite(rawTickHz) && rawTickHz > 0.0)
                                 ? rawTickHz
@@ -1036,18 +1032,17 @@ struct SpinController::Impl {
           (!isImpedance && initialTarget.mode == SpinMode::Outer)
               ? curveKindFromExcitation(initialTarget.excitation)
               : std::nullopt;
-      if (initialTarget.mode == SpinMode::OpenLoop &&
-          info.value(u"open_loop"_s).toInt(0) == 0) {
+      if (initialTarget.mode == SpinMode::OpenLoop && !v5) {
         bench::fail(
-            u"当前固件不支持开环模式（未声明 open_loop），请升级固件或切换闭环模式。"_s);
+            u"当前固件不支持开环模式（需要固件协议 fw≥5），请升级固件或切换闭环模式。"_s);
       }
-      if (isImpedance && info.value(u"serial_impedance"_s).toInt(0) == 0) {
+      if (isImpedance && !v5) {
         bench::fail(
-            u"当前固件未声明串口阻抗支持（info.serial_impedance≠1），请升级固件。"_s);
+            u"当前固件不支持串口阻抗控制（需要固件协议 fw≥5），请升级固件。"_s);
       }
-      if (curveKind && info.value(u"ref_curve"_s).toInt(0) == 0) {
+      if (curveKind && !v5) {
         bench::fail(
-            u"当前固件未声明参考曲线支持（info.ref_curve≠1），请刷写新固件或切回恒定/往复。"_s);
+            u"当前固件不支持板载参考曲线（需要固件协议 fw≥5），请升级固件或切回恒定/往复。"_s);
       }
       const auto initial =
           console->exchange(u"status"_s, kIdleCommandTimeoutMs);

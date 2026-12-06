@@ -590,7 +590,7 @@ struct GuideSpinPanel::Ui {
 
   bool curveUnsupported() const {
     return isCurveModeActive() && !isSimulation && !infoReply.isEmpty() &&
-           infoReply.value(u"ref_curve"_s).toInt(0) == 0;
+           infoReply.value(u"fw"_s).toInt(0) < 5;
   }
 
   guide::RefCurveValidation currentCurveValidation() const {
@@ -636,7 +636,7 @@ struct GuideSpinPanel::Ui {
 
   bool impedanceUnsupported() const {
     return isImpedanceView() && !isSimulation && !infoReply.isEmpty() &&
-           infoReply.value(u"serial_impedance"_s).toInt(0) == 0;
+           infoReply.value(u"fw"_s).toInt(0) < 5;
   }
 
   guide::SpinImpedanceTarget impTargetDraft() const {
@@ -768,7 +768,7 @@ struct GuideSpinPanel::Ui {
 
   bool openLoopUnsupported() const {
     return mode == guide::SpinMode::OpenLoop && !infoReply.isEmpty() &&
-           infoReply.value(u"open_loop"_s).toInt(0) == 0;
+           infoReply.value(u"fw"_s).toInt(0) < 5;
   }
 
   QString cascadeBlocker(guide::SpinOuterCmd command) const {
@@ -3210,15 +3210,15 @@ struct GuideSpinPanel::Ui {
     } else if (openLoopUnsupported()) {
       tone = u"warning"_s;
       msg =
-          u"当前固件未声明开环支持（info.open_loop=0），请升级固件或切换闭环模式。"_s;
+          u"当前固件不支持开环模式（需要固件协议 fw≥5），请升级固件或切换闭环模式。"_s;
     } else if (impedanceUnsupported()) {
       tone = u"warning"_s;
       msg =
-          u"当前固件未声明串口阻抗支持（info.serial_impedance≠1），请升级固件或切换控制模式。"_s;
+          u"当前固件不支持串口阻抗控制（需要固件协议 fw≥5），请升级固件或切换控制模式。"_s;
     } else if (curveUnsupported()) {
       tone = u"warning"_s;
       msg =
-          u"当前固件未声明板载参考曲线支持（info.ref_curve≠1），请升级固件或切回恒定/往复。"_s;
+          u"当前固件不支持板载参考曲线（需要固件协议 fw≥5），请升级固件或切回恒定/往复。"_s;
     } else if (mode != guide::SpinMode::OpenLoop && closedLoopBlocked()) {
       tone = u"warning"_s;
       const auto action = isImpedanceView() ? u"impedance"_s

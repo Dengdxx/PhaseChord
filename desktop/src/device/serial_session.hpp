@@ -44,25 +44,13 @@ class SerialSession : public QObject {
   // 注入已打开的 CAN 传输后端（供异步环回测试使用）；非 Can 来源返回 false。
   bool openCanTransport(std::shared_ptr<device::CanTransport> transport,
                         int node, const device::CanEndpoint& endpoint = {});
-  // 关闭端口并取消未完成的查询或录波下载。可重复调用，取消下载时发出 traceDownloadFailed。
+  // 关闭端口并取消未完成的查询。可重复调用。
   void close();
   // 排队 info、status 和七项 ready 查询。仅在会话已连接且空闲时受理。
   void refresh();
   // 开关 CAN 100 ms 周期状态广播（telemetry on/off）。仅在 CAN
   // 来源已连接且空闲时受理。
   void setCanTelemetry(bool enabled);
-  // 从已连接且空闲的串口读取板上已完成的 64 点录波。
-  // 先查询 info/status，再按采样顺序读取缓存。完整读回时发出 traceDownloaded；
-  // 前提不满足、应答无效或传输中断时发出 traceDownloadFailed。
-  void downloadTrace();
-  // 开始实时示波。仅在支持流式录波的串口已连接且空闲时受理。
-  // 板卡确认后发出 liveTraceStarted，随后逐条上报有效样本。
-  void startLiveTrace();
-  // 停止示波。若有查询在途，则在该应答后优先发停止命令。
-  void stopLiveTrace();
-  bool supportsLiveTrace() const { return live_trace_supported_; }
-  bool supportsCachedTrace() const { return cached_trace_supported_; }
-  bool liveTraceActive() const { return live_trace_active_; }
   // 硬件来源取决于端口或总线是否打开；模拟来源始终视为已连接。
   bool connected() const;
   Source source() const { return source_; }
@@ -72,7 +60,7 @@ class SerialSession : public QObject {
   int canNode() const {
     return source_ == Source::Can ? can_endpoint_.node : 0;
   }
-  /** 仅在真实硬件已连接且空闲（非实时示波中）时发送一条原始 ASCII 命令。
+  /** 仅在真实硬件已连接且空闲时发送一条原始 ASCII 命令。
    *  command 须为 1..127 字节无换行可打印 ASCII；timeoutMs 限幅到 [100,
    * 10000]。 受理时返回 true，并在完成后严格触发一次 rawCommandFinished 信号。
    */
@@ -112,7 +100,7 @@ class SerialSession : public QObject {
   /** 设置演练机械参考是否已建立（如串口 impedance
    * 就绪检查）；非模拟来源无动作。 */
   void setSimulatedPositionReferenceValid(bool valid);
-  // 一轮查询或录波下载尚未结束，包括两次请求之间等待调度的间隙。
+  // 一轮查询尚未结束，包括两次请求之间等待调度的间隙。
   bool busy() const { return busy_; }
   /** 当前是否正在执行 info/status/ready 查询。 */
   bool refreshing() const { return refreshing_; }
@@ -120,20 +108,10 @@ class SerialSession : public QObject {
  signals:
   // 一条查询的应答；action 为请求动作名（ready 查询不带 ready 前缀）。
   void reply(const QString& action, const QJsonObject& object);
-  // 一轮查询或录波的开始/结束，界面据此禁用发起新请求的控件。
+  // 一轮查询的开始/结束，界面据此禁用发起新请求的控件。
   void busyChanged(bool busy);
   // 打开串口或 CAN 失败，以及通信故障导致会话关闭时报告原因。
   void disconnected(const QString& message);
-  // 录波下载完成。tick_hz 为板上 TIM2 计数频率（Hz），rows 按采样顺序排列，sample 从 0 开始。
-  void traceDownloaded(double tick_hz, const QJsonArray& rows);
-  // 本次录波未完成；message 为原因，界面直接显示。
-  void traceDownloadFailed(const QString& message);
-  // tick_hz 为板端计时频率，decimation 为实际采样分频，include_adc 表示样本含原始码。
-  void liveTraceStarted(double tick_hz, unsigned decimation, bool include_adc);
-  // 串口校验成功的一点实时录波。cycle 可用于发现中间缺失的帧。
-  void liveTraceSample(const QJsonObject& row);
-  // 主动停止时 reason 为空；未开始或通信中断时提供界面提示。
-  void liveTraceEnded(const QString& reason);
   // sendRawCommand() 完成后触发；ok 为真时携带固件返回的 JSON 对象，否则携带
   // error。
   void rawCommandFinished(bool ok, const QJsonObject& reply,
@@ -151,19 +129,13 @@ class SerialSession : public QObject {
   void finishCommand(bool ok, const QJsonObject& reply, const QString& error);
   QJsonObject simulatedToneCommand(const QString& command);
   bool simulatedToneActive() const;
-  // 取 pending_ 队首发送；队列空时结束 busy 状态，录波则发出完成信号。
+  // 取 pending_ 队首发送；队列空时结束 busy 状态。
   void sendNext();
-  // 按 '\n' 拆分并匹配当前请求。录波下载也接收 ok=false 的拒绝应答。
+  // 按 '\n' 拆分并匹配当前请求。
   void receive(const QByteArray& bytes);
-  // 终止当前会话：取消录波、关闭串口并上报 disconnected。
+  // 终止当前会话：关闭串口并上报 disconnected。
   void fail(const QString& message);
   void closePort(const QString& message);
-  void stopTraceOnClose();
-  void liveTraceReply(const QString& action, const QJsonObject& object);
-  // 处理录波应答。请求被拒或必需字段无效时丢弃整轮记录。
-  void traceReply(const QString& action, const QJsonObject& object);
-  // 作废进行中的录波并上报原因；未在录波时无动作。
-  void abortTrace(const QString& message);
   // CAN ISO-TP 异步收发推进与错误处理。
   void pumpCanTx();
   void receiveCanFrames();
@@ -194,20 +166,15 @@ class SerialSession : public QObject {
   QTimer timeout_;
   // 尚未发送的请求队列。
   QStringList pending_;
-  // 当前等待应答的单条请求。判断整轮查询或录波是否结束用 busy()。
+  // 当前等待应答的单条请求。判断整轮查询是否结束用 busy()。
   QString awaiting_;
   // 尚未成行的接收数据。
   QByteArray buffer_;
   // close 时递增，用于作废已排入事件循环的延迟回调。
   quint64 generation_ = 0;
-  // 一轮查询或录波进行中。
+  // 一轮查询进行中。
   bool busy_ = false;
   bool refreshing_ = false;
-  bool downloading_trace_ = false;
-  bool cached_trace_supported_ = false;
-  bool live_trace_supported_ = false;
-  bool live_adc_supported_ = false;
-  bool live_trace_active_ = false;
   bool uart_stream_cleared_ = false;
   bool tone_supported_ = false;
   bool tone_interrupted_ = false;
@@ -216,7 +183,4 @@ class SerialSession : public QObject {
   QJsonObject tone_parameters_;
   Command command_ = Command::None;
   int command_timeout_ms_ = 750;
-  // 来自 info 的 TIM2 计时频率。
-  double trace_tick_hz_ = 0;
-  QJsonArray trace_rows_;
 };

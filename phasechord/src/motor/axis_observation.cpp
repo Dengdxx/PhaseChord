@@ -75,12 +75,9 @@ bool FormatImpedanceCommandReply(const CanImpedanceFeedback& feedback,
                 static_cast<unsigned>(iq_valid))
           : std::snprintf(
                 reply, capacity,
-                "{\"ok\":false,\"error\":\"%s\",\"reason\":\"%s\","
+                "{\"ok\":false,\"error\":\"%s\","
                 "\"state\":\"%s\",\"fault\":%u,"
                 "\"q\":%.6g,\"omega\":%.6g,\"iq\":%.6g,\"valid\":[%u,%u,%u]}\n",
-                blocker ? blocker
-                        : "invalid command, state, sample or parameter; "
-                          "inspect status",
                 blocker ? blocker
                         : "invalid command, state, sample or parameter; "
                           "inspect status",
@@ -94,17 +91,14 @@ bool FormatAxisInfoReply(const AxisInfo& info, char* reply,
                          std::size_t capacity) {
   const int length = std::snprintf(
       reply, capacity,
-      "{\"ok\":true,\"fw\":4,\"trace_stream\":0,\"trace_adc\":0,"
+      "{\"ok\":true,\"fw\":5,"
       "\"device_id\":%lu,\"sysclk_hz\":%lu,\"tick_hz\":%lu,"
       "\"board_uid\":\"%08lx%08lx%08lx\",\"build_revision\":\"%"
       "s\",\"build_type\":\"%s\",\"pwm_latch_mode\":\"%s\","
       "\"pwm_latch_offset_ticks\":%lu,\"pwm_cutoff_offset_ticks\":%lu,"
       "\"defer_position_outer\":%s,\"cache_modulation\":%s,"
       "\"cordic_blocking_read\":%s,\"cordic_precision_cycles\":%lu,"
-      "\"control_profile\":%s,\"encoder_async\":%s,\"ready_pwm\":1,"
-      "\"can_isotp\":1,\"open_loop\":1,\"uart_stream\":1,\"tone\":1,"
-      "\"can_impedance\":1,\"can_impedance_version\":1,"
-      "\"serial_impedance\":1,\"ref_curve\":1}\n",
+      "\"control_profile\":%s,\"encoder_async\":%s}\n",
       static_cast<unsigned long>(info.device_id),
       static_cast<unsigned long>(info.sysclk_hz),
       static_cast<unsigned long>(info.tick_hz),

@@ -222,7 +222,7 @@ VS Code 允许 clangd 查询 STArmClang 和 ATfE 驱动，以取得目标与运�
 将 LLVM 21 或更新版本的 `clang-format` 和 `clang-tidy` 加入 `PATH`。从仓库根目录检查单个文件，`--dry-run --Werror` 会报告格式差异并在有差异时返回非零状态。要应用格式，将这两个选项换为 `-i`。[格式规则](../.clang-format)、[格式化排除路径](../.clang-format-ignore)
 
 ```powershell
-clang-format --dry-run --Werror phasechord/src/trace/trace_stream_wire.h
+clang-format --dry-run --Werror phasechord/src/communication/stream_wire.h
 ```
 
 检查当前提交相对基线的新增文件与改动行时，运行：

@@ -279,7 +279,7 @@ void CheckProxyWorkerEmergencyStop(QApplication& app, const QString& root,
           reply = {
               {"ok", true},
               {"device_id", 1},
-              {"fw", 4},
+              {"fw", 5},
               {"board_uid", replacement.load() ? "aabbccdd0011223344556677"
                                                : "00112233445566778899aabb"}};
         } else if (command == "status") {
@@ -304,7 +304,7 @@ void CheckProxyWorkerEmergencyStop(QApplication& app, const QString& root,
         } else if (command.startsWith("get ")) {
           reply["value"] = 1;
         } else if (command.startsWith("cfg ") && reject_config.load()) {
-          reply = {{"ok", false}, {"reason", "test read error"}};
+          reply = {{"ok", false}, {"error", "test read error"}};
         } else if (command.startsWith("cfg ")) {
           char cfgReply[256];
           if (transfer.Handle(

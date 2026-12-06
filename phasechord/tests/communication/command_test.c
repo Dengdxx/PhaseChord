@@ -25,7 +25,10 @@ int main(void) {
   assert(Command_Parse(" status \r\n").kind == COMMAND_STATUS);
   assert(Command_Parse("zero").kind == COMMAND_ZERO);
   assert(Command_Parse("stop").kind == COMMAND_STOP);
-  assert(Command_Parse("gain a 0.00805664").kind == COMMAND_GAIN);
+  assert(Command_Parse("gain a 0.00805664").kind == COMMAND_INVALID);
+  assert(Command_Parse("gain c -0.0081").kind == COMMAND_INVALID);
+  assert(Command_Parse("table encoder 0").kind == COMMAND_INVALID);
+  assert(Command_Parse("table cogging 255").kind == COMMAND_INVALID);
   assert(Command_Parse("reference -2.5").kind == COMMAND_REFERENCE);
   assert(Command_Parse("torque_ff nan").kind == COMMAND_INVALID);
   assert(Command_Parse("torque_ff -0.1").kind == COMMAND_FEEDFORWARD);
@@ -98,25 +101,21 @@ int main(void) {
   assert(Command_Parse("tone play startup x").kind == COMMAND_INVALID);
   assert(Command_Parse("tone play startup inf").kind == COMMAND_INVALID);
   assert(Command_Parse("tone 0 1000 nan 200").kind == COMMAND_INVALID);
-  Command c = Command_Parse("gain c -0.0081");
-  assert(c.phase == 2 && fabsf(c.gain_a_per_count + 0.0081f) < 1e-8f);
-  /* 非法类别：未知/空命令、缺参、多参、非法相序、零/非有限/溢出数值和尾随字符。 */
+  /* 非法类别：未知/空命令、缺参、多参、非有限/溢出数值和尾随字符。 */
   const char* invalid[] = {"",
                            "start",
                            "ready",
                            "ready current extra",
                            "zero extra",
-                           "gain",
-                           "gain a",
-                           "gain d 1",
-                           "gain a 0",
-                           "gain a nan",
-                           "gain b inf",
-                           "gain a 1e40",
-                           "gain a 1 x",
-                           "gain aa 1",
-                           "gain a 0.1x",
-                           "gain a 1e-99",
+                           "set",
+                           "set gain_a",
+                           "set gain_a nan",
+                           "set gain_b inf",
+                           "set gain_a 1e40",
+                           "set gain_a 1 x",
+                           "set gain_a 0.1x",
+                           "table encoder 0",
+                           "gain a 0.0081",
                            "open_loop",
                            "open_loop 1.5",
                            "open_loop 1.5 10 20",

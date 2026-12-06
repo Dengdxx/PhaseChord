@@ -61,7 +61,7 @@ class TestBoard : public bench::Console {
       bench::fail("test cable disconnected");
     }
     if (command == "info") {
-      return {{"ok", true},           {"fw", 4},
+      return {{"ok", true},           {"fw", 5},
               {"board_uid", uid},     {"device_id", 0x468},
               {"tick_hz", 170000000}, {"sysclk_hz", 170000000}};
     }

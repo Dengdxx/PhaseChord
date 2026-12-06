@@ -197,9 +197,8 @@ QByteArray encode(const Row& snap) {
   qToLittleEndian(crc(bytes), bytes.data() + 16);
   return bytes;
 }
-// 校验长度、魔数、版本、负载长度和 CRC 后还原快照；motor/assembly 只是调用方附加的备注，不来自记录。
-Row decode(const QByteArray& bytes, const QString& uid, QJsonValue motor = {}, QJsonValue assembly = {}) {
-  checkUid(uid);
+// 校验长度、魔数、版本、负载长度和 CRC 后还原参数与补偿表；不含 UID 校验。
+Row decodeRecord(const QByteArray& bytes) {
   if (bytes.size() < headerSize || !bytes.startsWith("KCFG")) {
     fail("Invalid configuration record header");
   }
@@ -257,9 +256,17 @@ Row decode(const QByteArray& bytes, const QString& uid, QJsonValue motor = {}, Q
     }
     t[name] = a;
   }
-  return {
-      {"config_version", int(version)}, {"board_uid", uid}, {"motor", motor},
-      {"assembly", assembly},           {"parameters", p},  {"tables", t}};
+  return {{"config_version", int(version)}, {"parameters", p}, {"tables", t}};
+}
+// 在记录解析结果上附加 UID 和可选备注。
+Row decode(const QByteArray& bytes, const QString& uid, QJsonValue motor = {},
+           QJsonValue assembly = {}) {
+  checkUid(uid);
+  auto decoded = decodeRecord(bytes);
+  decoded["board_uid"] = uid;
+  decoded["motor"] = motor;
+  decoded["assembly"] = assembly;
+  return decoded;
 }
 Row loadSnapshot(const QString& file) {
   // 统一到固件的 float32 精度再比较；整型字段不接受小数，设备约束由固件在 apply 时校验。
@@ -453,6 +460,10 @@ Row readConfigurationSnapshot(Console& port, const QString& expected_uid,
     fail(QStringLiteral("板卡 UID 已变化，请重新识别设备。"));
   }
   return decode(readRecord(port).bytes, uid, QJsonValue::Null, assembly);
+}
+
+Row readConfigurationTables(Console& port) {
+  return decodeRecord(readRecord(port).bytes);
 }
 
 // 写入前核对 restore 的板卡 UID；UID 不验证电机型号、编码器或机械装配。

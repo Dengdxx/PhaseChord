@@ -14,6 +14,7 @@
 #include <cstdio>
 
 #include "cli/experiment.hpp"
+#include "config/config.hpp"
 #include "hardware_guide/task_execution.hpp"
 #include "wave/wave_data.hpp"
 
@@ -225,58 +226,7 @@ class MotorBoard : public Console {
   }
 };
 
-class NoTraceMotorBoard : public MotorBoard {
- public:
-  Row exchange(const QString& cmd, int timeout) override {
-    require(!cmd.startsWith("trace "),
-            "board without trace received a trace command: " + cmd);
-    auto reply = MotorBoard::exchange(cmd, timeout);
-    if (cmd == "info") {
-      reply["fw"] = 4;
-      reply["trace_stream"] = 0;
-      reply["trace_adc"] = 0;
-    } else if (cmd == "status") {
-      reply.remove("trace_ready");
-      reply.remove("trace_count");
-    }
-    return reply;
-  }
-};
-
-// 模拟新固件，以主机已收流式样本代替固定长度缓存。
-class StreamingMotorBoard : public MotorBoard {
- public:
-  bool ended = false;
-  QList<int> traceCycles{0, 400, 1200, 1600, 2000};
-  Row exchange(const QString& cmd, int timeout) override {
-    if (cmd == "info") {
-      auto reply = MotorBoard::exchange(cmd, timeout);
-      reply["trace_stream"] = 1;
-      return reply;
-    }
-    if (cmd.startsWith("trace arm ")) {
-      return {{"ok", true}, {"trace", "arm"}, {"decimation", 400}, {"tick_hz", 170000000}};
-    }
-    if (cmd == "trace stop") {
-      ended = true;
-      return {{"ok", true}, {"trace", "stop"}};
-    }
-    require(!cmd.startsWith("trace get "), "streaming board was queried for cached samples");
-    return MotorBoard::exchange(cmd, timeout);
-  }
-  Rows takeTraceStream() override {
-    require(ended, "host consumed trace before stopping the stream");
-    Rows rows;
-    // 800 周期样点丢失。停机点用明显不同的电流，防止混入阶跃指标。
-    for (int cycle : traceCycles) {
-      rows.append({{"cycle", cycle}, {"tick", cycle * 8500}, {"state", cycle == 2000 ? 5 : 2},
-                   {"iq", cycle == 2000 ? 99. : cycle ? target : 0.}, {"iq_ref", target},
-                   {"id", 0}, {"da", .4}, {"db", .5}, {"dc", .6}});
-    }
-    return rows;
-  }
-};
-// 完整轴状态机替身：维护模式、位置、速度、故障与录波触发，只响应台架实际会发送的命令。
+// 替身板卡仅暴露当前 fw 5 协议命令集，供无录波路径与台架阶段测试复用。
 class StageBoard : public MotorBoard {
  public:
   QStringList calls;
@@ -296,34 +246,27 @@ class StageBoard : public MotorBoard {
                  {"encoder_correction_scale_turns", .001},
                  {"cogging_scale_a", .02},
                  {"deadtime_comp_v", .01}};
-  bool invalidC = false, armedTrace = false, rejectFirstBreakClear = false;
-  bool hideMotionBegin = false, hideMotionEnd = false, leadingIdlePwm = false;
-  int polls = 0, fw = 3, fault = 0;
+  bool invalidC = false, rejectFirstBreakClear = false;
+  int polls = 0, fw = 5, fault = 0;
   double position = 0, velocity = 0, escaped = 0, zeroBias = 0;
   QJsonArray duty{.5, .5, .5};
-  Row recorded;
+  QByteArray cfgRecord;
   QElapsedTimer clock, canHeartbeat;
   StageBoard() { clock.start(); }
-  void trigger(double move = 0) {
-    if (!armedTrace) {
-      return;
-    }
-    // 在受控停止或新目标写入时锁存一行录波模板，模拟固件在动作提交点冻结波形。
-    armedTrace = false;
-    recorded = {{"state", mode == "pwm_test"   ? 1
-                          : mode == "position" ? 3
-                          : mode == "current"  ? 2
-                                               : 0},
-                {"iq", target},
-                {"iq_ref", target},
-                {"id", 0},
-                {"da", duty[0]},
-                {"db", duty[1]},
-                {"dc", duty[2]},
-                {"voltage_limited", target > .3},
-                {"velocity_ref", move},
-                {"acceleration_ref", 2 * move},
-                {"position_error", -move / 2}};
+  QByteArray encodeSnapshot() {
+    phasechord::AxisConfig cfg;
+    cfg.encoder_correction_scale_turns = static_cast<float>(
+        parameters["encoder_correction_scale_turns"].toDouble());
+    cfg.cogging_scale_a =
+        static_cast<float>(parameters["cogging_scale_a"].toDouble());
+    cfg.encoder_correction[0] = -3;
+    cfg.encoder_correction[255] = -3;
+    cfg.cogging[0] = -3;
+    cfg.cogging[255] = -3;
+    std::array<std::uint8_t, phasechord::kConfigRecordSize> bytes{};
+    phasechord::ConfigEncodeRecord(cfg, bytes.data());
+    return QByteArray(reinterpret_cast<const char*>(bytes.data()),
+                      static_cast<int>(bytes.size()));
   }
   Row exchange(const QString& cmd, int timeout) override {
     const Row ok{{"ok", true}};
@@ -345,6 +288,20 @@ class StageBoard : public MotorBoard {
     }
     if (op == "ready") {
       return readiness;
+    }
+    if (cmd == "cfg snapshot") {
+      cfgRecord = encodeSnapshot();
+      return {{"ok", true},
+              {"version", int(phasechord::kConfigVersion)},
+              {"size", cfgRecord.size()},
+              {"chunk", 48},
+              {"revision", 1}};
+    }
+    if (cmd.startsWith("cfg read ")) {
+      const int offset = parts[2].toInt();
+      return {{"ok", true},
+              {"offset", offset},
+              {"data", QString::fromLatin1(cfgRecord.mid(offset, 48).toHex())}};
     }
     if (cmd == "status") {
       if ((mode == "calibration" || mode == "pwm_test") && polls++ > 0) {
@@ -396,7 +353,6 @@ class StageBoard : public MotorBoard {
       }
     }
     if (cmd == "stop") {
-      trigger();
       mode = "idle";
       velocity = 0;
     }
@@ -405,11 +361,9 @@ class StageBoard : public MotorBoard {
     }
     if (op == "iq") {
       target = n;
-      trigger();
     }
     if (op == "move") {
       position += n;
-      trigger(n);
       return ok;
     }
     if (op == "velocity") {
@@ -429,7 +383,6 @@ class StageBoard : public MotorBoard {
       mode = "pwm_test";
       polls = 0;
       duty = {n, parts[2].toDouble(), parts[3].toDouble()};
-      trigger();
       return ok;
     }
     if (op == "inject") {
@@ -454,35 +407,8 @@ class StageBoard : public MotorBoard {
       polls = 0;
       return ok;
     }
-    if (op == "table") {
-      return {{"ok", true}, {"value", -3}, {"scale", .01}};
-    }
     if (op == "zero") {
       return ok;
-    }
-    if (cmd.startsWith("trace arm")) {
-      armedTrace = true;
-    }
-    if (cmd.startsWith("trace get") && !recorded.isEmpty()) {
-      Row row = recorded;
-      row["tick"] = parts.last().toInt() * 8500;
-      row["cycle"] = parts.last().toInt();
-      if (recorded["state"] == 3 && hideMotionBegin) {
-        row["velocity_ref"] = 0;
-        row["acceleration_ref"] = 0;
-      }
-      if (recorded["state"] == 1 && leadingIdlePwm &&
-          parts.last().toInt() == 0) {
-        row["state"] = 0;
-        row["da"] = row["db"] = row["dc"] = 0;
-      }
-      if (recorded["state"] == 3 && !hideMotionEnd &&
-          parts.last().toInt() == 63) {
-        row["velocity_ref"] = 0;
-        row["acceleration_ref"] = 0;
-        row["position_error"] = 0;
-      }
-      return row;
     }
     return MotorBoard::exchange(cmd, timeout);
   }
@@ -513,15 +439,16 @@ void stageChecks(QTemporaryDir& tmp) {
   Row pwm{{"duties", QJsonArray{QJsonArray{.5, .5, .5}, QJsonArray{.45, .5, .55}, QJsonArray{.55, .5, .45}}}};
   board.rejectFirstBreakClear = true;
   result = run("P2", pwm);
-  // 三组占空比各读取一次 64 点录波，并通过注入 break 验证关桥响应。
-  require(board.calls.count("trace get 63") == 3 && board.calls.contains("inject break") && !board.estopped,
-          "P2 traces/fault injection");
+  // PWM 占空比外示波待补记 pending，注入 break 验证关桥与清故障恢复。
+  require(result["result"] == "pending" &&
+              board.calls.contains("inject break") && !board.estopped,
+          "P2 fault injection");
   // 已关桥且采样恢复时，固件仍可能暂时拒绝清除 break；本轮应在超时内继续检查。
   require(board.calls.count("clear") == 5 && board.mode == "idle", "P2 recovered from transient clear rejection");
   board.failure = "inject spi";
   result = run("P2", pwm, 1);
-  // 注入 SPI 故障导致传输中断时仍须急停，并保留已经采集的 trace.csv。
-  require(board.estopped && QFile::exists(dir + "/trace.csv"), "P2 lost partial trace/estop");
+  // 注入 SPI 故障导致传输中断时仍须急停。
+  require(board.estopped, "P2 lost estop");
   board.estopped = false;
   board.failure.clear();
   board.mode = "idle";
@@ -535,8 +462,9 @@ void stageChecks(QTemporaryDir& tmp) {
   // 正负两个方向的 Iq 阶跃；运行时参数记录母线电压，动作记录写入实际命令。
   require(result.value("runtime_parameters")["bus_voltage_v"] == 12 &&
               result.value("trace_actions")["iq_negative"]["command"] == "iq -0.1" &&
-              result.value("metrics")["iq_negative"]["iq_peak_a"] == .1 && board.calls.contains("ping") &&
-              board.mode == "idle",
+              result.value("trace_actions")["iq_negative"]["source"] ==
+                  "unavailable" &&
+              board.calls.contains("ping") && board.mode == "idle",
           "P3 results");
   Row motion{{"move_turns", .02},
              {"speed_turns_s", .03},
@@ -546,17 +474,17 @@ void stageChecks(QTemporaryDir& tmp) {
              {"max_velocity_error_turns_s", .002},
              {"max_switch_iq_a", .01}};
   run("P4", motion);
-  // 默认不启用录波分频，反向动作使用负的命令幅值。
-  require(board.calls.contains("move -0.02") && board.calls.contains("velocity -0.03") &&
-              !board.calls.contains("trace arm 16"),
+  // 反向动作使用负的命令幅值。
+  require(board.calls.contains("move -0.02") &&
+              board.calls.contains("velocity -0.03"),
           "P4 default motion");
   motion["torque_ff_nm"] = -.004;
   motion["torque_ff_max_travel_turns"] = .005;
   motion["move_trace_decimation"] = 16;
   result = run("P4", motion);
-  // 带前馈的往返：录波记录带符号命令，动作结束后发送 torque_ff 0。
-  require(result.value("metrics")["position_forward"]["acceleration_ref_max_turns_s2"] == .04 &&
-              result.value("trace_actions")["position_reverse"]["command"] == "move -0.02" &&
+  // 带前馈的往返：动作记录写入带符号命令，动作结束后发送 torque_ff 0。
+  require(result.value("trace_actions")["position_reverse"]["command"] ==
+                  "move -0.02" &&
               board.calls.contains("torque_ff 0"),
           "P4 signed traces and torque clear");
   board.escaped = .02;
@@ -591,10 +519,12 @@ void stageChecks(QTemporaryDir& tmp) {
     cal[k + "_timeout_s"] = 2;
   }
   result = run("P5", cal);
-  // 先启动再取消一次电阻标定，随后执行正常标定。通过 table 读取补偿表，流程不执行 save。
+  // 先启动再取消一次电阻标定，随后执行正常标定。通过 cfg snapshot/read
+  // 导出补偿表，流程不执行 save。
+  const auto tables = loadCsv(dir + "/tables.csv");
   require(result.value("metrics")["r_windows"]["high"]["beta_a"] == .021 &&
               board.calls.indexOf("stop") < board.calls.indexOf("cal l") &&
-              board.calls.contains("table encoder 255") && board.calls.contains("table cogging 255") &&
+              board.calls.contains("cfg snapshot") && tables.size() == 512 &&
               !board.calls.contains("save"),
           "P5 tables and cancellation");
   auto trial = [&](QString action, QStringList args, int expected) {
@@ -711,40 +641,9 @@ void canExchange() {
   }
   require(rejected, "negative CAN acknowledgement accepted");
 }
-void actualSamplingEvidence() {
-  StreamingMotorBoard board;
-  board.traceCycles = {0, 400, 800, 1200, 1600};
-  Experiment b("trial",
-               {{"trial", Row{{"action", "iq-step"},
-                              {"amps", -.25},
-                              {"hold_s", .2},
-                              {"timeout_s", 1},
-                              {"trace_decimation", 400},
-                              {"max_iq_error_a", .02},
-                              {"max_id_a", .02},
-                              {"required_sample_interval_s", .001}}}},
-               board);
-  b.info = board.exchange("info", 500);
-  runTrial(b);
-  const auto evidence = b.actions["iq_negative"].toObject();
-  require(
-      evidence["resolution_limited"] == false && evidence["sample_gaps"] == 0 &&
-          std::abs(evidence["max_sample_interval_s"].toDouble() - .02) < 1e-9 &&
-          evidence["evidence_sufficient"] == false,
-      "actual interval was not checked");
-  require(std::any_of(b.checks.begin(), b.checks.end(),
-                      [](const Row& check) {
-                        return check["name"] == "iq_negative_id_peak" &&
-                               check["status"] == "pending";
-                      }),
-          "undersampled Id peak passed without resolution_limited");
-  require(b.metrics["iq_negative"].toObject()["iq_rise_10_90_s"].isNull(),
-          "undersampled rise time reported");
-}
-
 void noTraceCurrentSteps(QTemporaryDir& tmp) {
   for (const bool positive : {true, false}) {
-    NoTraceMotorBoard board;
+    MotorBoard board;
     const QString label = positive ? "iq_positive" : "iq_negative";
     const auto out = tmp.filePath("no-trace-" + label);
     Arguments trial{"trial",
@@ -938,7 +837,8 @@ void boundedVelocityStops(QTemporaryDir& tmp) {
 
 void benchRuns(QTemporaryDir& tmp) {
   MotorBoard board;
-  // 有界 Iq 阶跃：只启动/停止一次、发送心跳、不触发急停，结果写入 64 点记录。
+  // 有界 Iq 阶跃：只启动/停止一次、发送心跳、不触发急停；无板上录波时记为
+  // pending。
   Arguments trial{"trial",
                   "iq-step",
                   {},
@@ -954,42 +854,15 @@ void benchRuns(QTemporaryDir& tmp) {
               !board.estopped,
           "bounded step");
   const auto result = loadJson(tmp.filePath("trial/result.json"));
-  require(result["result"] == "pass" && result["metrics"]["iq_negative"]["samples"] == 64, "trial metrics");
-  QString error;
-  auto trace = wave::load(tmp.filePath("trial"), error);
-  // 同一目录的 result.json 与 trace.csv 必须能被 GUI 波形读取。
-  require(trace && trace->captures.size() == 1 && trace->captures.first().times.size() == 64,
-          "GUI cannot read native recording: " + error);
-  const auto comparison =
-      compareRuns(tmp.filePath("trial"), tmp.filePath("trial/result.json"), "iq_negative");
-  // compare 接受目录或 result.json 两种写法，同一次试验的差值为 0。
-  require(comparison["stage"] == "trial" && comparison["metrics"]["iq_peak_a"]["delta"] == 0,
-          "cannot compare native trial artifacts");
+  require(result["result"] == "pending" &&
+              result["trace_actions"]["iq_negative"]["source"] == "unavailable",
+          "trial pending trace metadata");
   board.loseStartReply = true;
   trial.options["out"] = tmp.filePath("lost");
   // 上电启动的应答丢失时无法确认输出状态，必须急停并记录失败。
   require(runExperiment(trial, board) == 1 && board.estopped && !board.current,
           "lost powered acknowledgement did not estop");
   require(loadJson(tmp.filePath("lost/result.json"))["result"] == "fail", "aborted result");
-  StreamingMotorBoard stream;
-  const auto streamDir = tmp.filePath("stream-trial");
-  trial.options["out"] = streamDir;
-  require(runExperiment(trial, stream) == 0 && stream.ended && !stream.estopped, "UART stream trial");
-  const auto streamed = loadJson(QDir(streamDir).filePath("result.json"));
-  const auto info = streamed["trace_actions"]["iq_negative"].toObject();
-  const auto streamedStats = streamed["metrics"]["iq_negative"].toObject();
-  require(streamed["result"] == "pending" && info["source"] == "uart_stream" && info["decimation"] == 400 &&
-              info["requested_decimation"] == 16 && info["sample_gaps"] == 1 &&
-              streamedStats["samples"] == 4 && streamedStats["iq_peak_a"] == .25 &&
-              streamedStats["iq_rise_10_90_s"].isNull(),
-          "stream trial lost resolution metadata or included stop data");
-  const auto streamRows = loadCsv(QDir(streamDir).filePath("trace.csv"));
-  require(streamRows.size() == 4 && streamRows.back()["sample"] == 4, "CSV dropped the stream discontinuity");
-  const auto streamedRun = wave::load(streamDir, error);
-  require(streamedRun && streamedRun->captures.size() == 1, "cannot import streamed wave: " + error);
-  const auto iq = streamedRun->captures.front().series(wave::Signal::Iq);
-  require(iq.size() == 5 && std::isnan(iq[2].y()),
-          "wave import lost the stream gap: " + error);
   MotorBoard uart;
   QString profile = tmp.filePath("bench.json");
   writeJson(profile,
@@ -1117,54 +990,13 @@ void singleLeaf(const QString& action, bool events = false) {
   if (events) {
     const auto label = action == "pwm" ? "pwm_0" : "position_forward";
     const auto trace = b.actions[label].toObject();
-    require(trace["event_coverage"].toObject()["begin"] == true &&
-                trace["event_coverage"].toObject()["end"] == true &&
-                trace["evidence_sufficient"] == true,
-            "actual PWM/motion traces must provide requested event coverage");
-    require(
-        std::all_of(b.checks.begin(), b.checks.end(),
-                    [](const Row& check) { return check["status"] == "pass"; }),
-        "covered PWM/motion traces leave no pending automatic checks");
-    if (action == "position-move") {
-      for (const bool missingBegin : {true, false}) {
-        StageBoard incomplete;
-        incomplete.hideMotionBegin = missingBegin;
-        incomplete.hideMotionEnd = !missingBegin;
-        Experiment partial("trial", {{"trial", settings}}, incomplete);
-        partial.info = incomplete.exchange("info", 500);
-        runTrial(partial);
-        const auto observed = partial.actions[label].toObject();
-        require(
-            observed["event_coverage"]
-                        .toObject()[missingBegin ? "begin" : "end"] == false &&
-                observed["evidence_sufficient"] == false,
-            "missing motion start/end remains pending, never fabricated");
-        require(
-            std::any_of(
-                partial.checks.begin(), partial.checks.end(),
+    require(trace["source"] == "unavailable" &&
+                trace["evidence_sufficient"] == false,
+            "absent board trace must remain pending");
+    require(std::any_of(
+                b.checks.begin(), b.checks.end(),
                 [](const Row& check) { return check["status"] == "pending"; }),
-            "incomplete motion evidence remains an explicit pending result");
-      }
-    } else {
-      StageBoard incomplete;
-      incomplete.leadingIdlePwm = true;
-      Experiment partial("trial", {{"trial", settings}}, incomplete);
-      partial.info = incomplete.exchange("info", 500);
-      partial.armTrace("pwm_0", 1);
-      partial.power("pwm 0.5 0.5 0.5 700");
-      partial.trace("pwm_0", {{"command", "pwm 0.5 0.5 0.5 700"}});
-      const auto observed = partial.actions["pwm_0"].toObject();
-      require(observed["event_coverage"].toObject()["begin"] == true &&
-                  observed["event_coverage"].toObject()["end"] == false &&
-                  observed["evidence_sufficient"] == false,
-              "idle before PWM is not shutdown after the active output");
-      require(std::any_of(partial.checks.begin(), partial.checks.end(),
-                          [](const Row& check) {
-                            return check["status"] == "pending";
-                          }),
-              "unconfirmed PWM off remains an explicit pending result");
-      partial.stop(1);
-    }
+            "absent board trace leaves pending transient check");
   }
   if (action == "torque-ff") {
     require(!b.checks.isEmpty() &&
@@ -1233,7 +1065,6 @@ int main(int argc, char** argv) {
     configRoundTrip(QString::fromLocal8Bit(argv[1]), tmp);
     canExchange();
     benchRuns(tmp);
-    actualSamplingEvidence();
     noTraceCurrentSteps(tmp);
     boundedVelocityStops(tmp);
     return 0;

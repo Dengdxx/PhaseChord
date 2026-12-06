@@ -82,7 +82,7 @@ int main(void) {
   Console_Poll();
 
   /* 错误在前台消费命令期间到达，而不是在 Poll 之前。 */
-  feed("gain a 0.0081\n");
+  feed("set gain_a 0.0081\n");
   interrupt_after = 4;
   Console_Poll();
   assert(commands == 1 && Console_RxErrors() == 1);

@@ -144,7 +144,6 @@ Command Command_Parse(const char *line) {
       {"defaults", COMMAND_DEFAULTS, 0, 0},
       {"get", COMMAND_GET, 1, 0},
       {"set", COMMAND_SET, 1, 1},
-      {"gain", COMMAND_GAIN, 1, 1},
       {"start", COMMAND_START, 1, 0},
       {"ready", COMMAND_READY, 1, 0},
       {"iq", COMMAND_IQ, 0, 1},
@@ -156,7 +155,6 @@ Command Command_Parse(const char *line) {
       {"pwm", COMMAND_PWM, 0, 4},
       {"cal", COMMAND_CALIBRATE, 1, 0},
       {"inject", COMMAND_INJECT, 1, 0},
-      {"table", COMMAND_TABLE, 1, 1},
       {"timing", COMMAND_TIMING, 1, 0},
       {"telemetry", COMMAND_TELEMETRY, 1, 0},
       {"open_loop", COMMAND_OPEN_LOOP, 0, 2},
@@ -176,14 +174,6 @@ Command Command_Parse(const char *line) {
       if (!number(tokens[1 + e->names + j], &c.values[j])) {
         return (Command){0};
       }
-    }
-    if (e->kind == COMMAND_GAIN) {
-      /* 非零有符号增益保留电流方向并保证电流与 ADC 码之间的换算可逆。 */
-      if (c.name[1] || c.name[0] < 'a' || c.name[0] > 'c' || c.values[0] == 0.0f) {
-        return (Command){0};
-      }
-      c.phase = (unsigned)(c.name[0] - 'a');
-      c.gain_a_per_count = c.values[0];
     }
     if (e->kind == COMMAND_TIMING && strcmp(c.name, "status") &&
         strcmp(c.name, "reset")) {

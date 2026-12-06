@@ -1,5 +1,5 @@
 /** @file serial_session.cpp
- *  @brief 工作台串口查询、实时示波和旧录波读取。
+ *  @brief 工作台串口和 CAN 管理通道会话。
  */
 
 #include "serial_session.hpp"
@@ -12,9 +12,7 @@
 
 #include "cli/cli.hpp"
 #include "communication/can_protocol.h"
-#include "device/trace_support.hpp"
 #include "motor/tone_sequence.hpp"
-#include "wave/wave_stream.hpp"
 
 using namespace Qt::StringLiterals;
 
@@ -23,17 +21,12 @@ namespace {
 constexpr qsizetype kMaxReplyBytes = 4096;
 // 单条请求的等待上限，超时按断线处理并关闭会话。
 constexpr int kWireTimeoutMs = 750;
-const auto kLiveStart = u"trace start 400"_s;
-const auto kLiveStartAdc = u"trace start_adc 400"_s;
-const auto kLiveStop = u"trace stop"_s;
 const QStringList kToneParameters{
     u"bus_voltage_v"_s,       u"min_duty"_s,
     u"deadtime_comp_v"_s,     u"phase_resistance_ohm"_s,
     u"phase_inductance_h"_s,  u"trip_current_a"_s,
     u"current_limit_a"_s,     u"pole_pairs"_s,
     u"current_bandwidth_hz"_s};
-
-bool IsLiveStart(const QString& action) { return action == kLiveStart || action == kLiveStartAdc; }
 
 bool IsValidRawCommand(const QString& command) {
   if (command.isEmpty() || command.trimmed().isEmpty() ||
@@ -57,16 +50,8 @@ bool Matches(const QString& action, const QJsonObject& object) {
   if (action == u"status"_s) {
     return object.value(u"state"_s).isString() && object.value(u"cycle"_s).isDouble();
   }
-  if (action.startsWith(u"trace get "_s)) {
-    return object.value(u"tick"_s).isDouble() && object.value(u"cycle"_s).isDouble()
-        && object.value(u"state"_s).isDouble();
-  }
-  if (IsLiveStart(action) || action == kLiveStop ||
-      action.startsWith(u"telemetry "_s) || action == u"stream off"_s) {
-    return object.value(u"ok"_s).isBool() &&
-           (!object.value(u"ok"_s).toBool() ||
-            action.startsWith(u"telemetry "_s) || action == u"stream off"_s ||
-            object.value(u"trace"_s).toString() == action.section(u' ', 1, 1));
+  if (action.startsWith(u"telemetry "_s) || action == u"stream off"_s) {
+    return object.value(u"ok"_s).isBool();
   }
   if (action.startsWith(u"get "_s)) {
     return object.value(u"ok"_s) == false ||
@@ -107,7 +92,7 @@ SerialSession::SerialSession(QObject* parent) : QObject(parent) {
   });
 }
 
-SerialSession::~SerialSession() { stopTraceOnClose(); }
+SerialSession::~SerialSession() = default;
 
 void SerialSession::select(Source source) {
   // 先结束旧会话，避免模拟应答或残留数据落进新的来源状态。
@@ -225,16 +210,7 @@ void SerialSession::close() {
   closePort(source_ == Source::Can ? u"CAN 已关闭。"_s : u"串口已关闭。"_s);
 }
 
-void SerialSession::stopTraceOnClose() {
-  if ((live_trace_active_ || IsLiveStart(awaiting_)) && port_.isOpen()) {
-    // 用户关闭工作台或断开端口时尽力停止发送；板卡重连后也会清理旧的流。
-    port_.write("trace stop\n");
-    port_.flush();
-  }
-}
-
 void SerialSession::closePort(const QString& message) {
-  const bool ending_live = live_trace_active_ || IsLiveStart(awaiting_);
   const auto ending_command = std::exchange(command_, Command::None);
   // 递增 generation_ 使已排入事件循环的延迟回调失效，随后清空在途状态。
   ++generation_;
@@ -243,7 +219,6 @@ void SerialSession::closePort(const QString& message) {
   reading_tone_parameters_ = false;
   tone_parameters_ = {};
   simulated_tones_ = {};
-  stopTraceOnClose();
   can_pump_.stop();
   timeout_.stop();
   pending_.clear();
@@ -251,11 +226,7 @@ void SerialSession::closePort(const QString& message) {
   buffer_.clear();
   IsoTp_Reset(&can_isotp_);
   can_tx_payload_.clear();
-  live_trace_active_ = false;
   uart_stream_cleared_ = false;
-  cached_trace_supported_ = false;
-  live_trace_supported_ = false;
-  live_adc_supported_ = false;
   port_.close();
   if (can_transport_) {
     disconnect(can_transport_.get(), nullptr, this, nullptr);
@@ -270,8 +241,6 @@ void SerialSession::closePort(const QString& message) {
     busy_ = false;
     emit busyChanged(false);
   }
-  abortTrace(u"录波读取已取消，连接已关闭。"_s);
-  if (ending_live) { emit liveTraceEnded(message); }
   if (ending_command == Command::Raw) {
     emit rawCommandFinished(false, {}, message);
   } else if (ending_command == Command::Tone) {
@@ -314,8 +283,7 @@ bool SerialSession::supportsTone() const {
 bool SerialSession::refreshToneStatus(bool includeParameters,
                                       bool includeIdentity) {
   const bool readInfo = includeIdentity || includeParameters;
-  if (!connected() || busy_ || live_trace_active_ ||
-      (!readInfo && !supportsTone())) {
+  if (!connected() || busy_ || (!readInfo && !supportsTone())) {
     return false;
   }
   checking_tone_identity_ = readInfo;
@@ -346,8 +314,7 @@ bool SerialSession::sendToneCommand(const QString& command) {
 
 bool SerialSession::startCommand(Command kind, const QString& command,
                                  int timeoutMs) {
-  if (!connected() || busy_ || live_trace_active_ ||
-      !IsValidRawCommand(command)) {
+  if (!connected() || busy_ || !IsValidRawCommand(command)) {
     return false;
   }
   command_ = kind;
@@ -441,152 +408,8 @@ void SerialSession::setCanTelemetry(bool enabled) {
   sendNext();
 }
 
-void SerialSession::downloadTrace() {
-  if (source_ != Source::Serial || !port_.isOpen() || busy_) {
-    emit traceDownloadFailed(source_ != Source::Serial
-                                 ? u"请选择串口以读取板上录波。"_s
-                             : busy_ ? u"当前查询尚未完成，请稍后读取录波。"_s
-                                     : u"请先连接板卡串口。"_s);
-    return;
-  }
-  if (live_trace_supported_) {
-    emit traceDownloadFailed(u"当前固件采用实时示波，请打开波形分析开始采集。"_s);
-    return;
-  }
-  if (!cached_trace_supported_) {
-    emit traceDownloadFailed(
-        u"当前固件不提供板上录波。请用外部示波器测量瞬态。"_s);
-    return;
-  }
-  downloading_trace_ = true;
-  trace_tick_hz_ = 0;
-  trace_rows_ = {};
-  pending_ = {u"info"_s, u"status"_s};
-  busy_ = true;
-  emit busyChanged(true);
-  sendNext();
-}
-
-void SerialSession::startLiveTrace() {
-  if (!live_trace_supported_ || !port_.isOpen()) {
-    emit liveTraceEnded(u"请连接支持实时示波的板卡。"_s);
-    return;
-  }
-  if (live_trace_active_ || IsLiveStart(awaiting_)) { return; }
-  if (busy_) {
-    emit liveTraceEnded(u"板卡查询尚未完成。"_s);
-    return;
-  }
-  pending_.append(live_adc_supported_ ? kLiveStartAdc : kLiveStart);
-  busy_ = true;
-  emit busyChanged(true);
-  sendNext();
-}
-
-void SerialSession::stopLiveTrace() {
-  if (!live_trace_active_ || awaiting_ == kLiveStop || pending_.contains(kLiveStop)) { return; }
-  pending_.prepend(kLiveStop);
-  if (!busy_) {
-    busy_ = true;
-    emit busyChanged(true);
-    sendNext();
-  }
-}
-
-void SerialSession::liveTraceReply(const QString& action, const QJsonObject& object) {
-  if (!object.value(u"ok"_s).toBool()) {
-    if (IsLiveStart(action)) {
-      emit liveTraceEnded(u"板卡拒绝开始示波：%1"_s.arg(object.value(u"error"_s).toString()));
-    } else {
-      fail(u"板卡未能停止实时示波。"_s);
-    }
-    return;
-  }
-  if (action == kLiveStop) {
-    if (live_trace_active_) {
-      live_trace_active_ = false;
-      emit liveTraceEnded({});
-    }
-    return;
-  }
-  const double tick_hz = object.value(u"tick_hz"_s).toDouble();
-  const int decimation = object.value(u"decimation"_s).toInt();
-  // 确认时序无效时仍需停止板上的流，避免继续接收无法绘图的数据。
-  live_trace_active_ = true;
-  if (!std::isfinite(tick_hz) || tick_hz <= 0 || decimation <= 0 || decimation > 10000) {
-    fail(u"板卡返回的示波时基无效。"_s);
-    return;
-  }
-  emit liveTraceStarted(tick_hz, static_cast<unsigned>(decimation), action == kLiveStartAdc);
-}
-
-void SerialSession::abortTrace(const QString& message) {
-  if (!downloading_trace_) { return; }
-  // 失败原因只上报一次，半轮数据全部丢弃，不把中断的采集当成成功结果。
-  downloading_trace_ = false;
-  trace_rows_ = {};
-  pending_.clear();
-  awaiting_.clear();
-  timeout_.stop();
-  if (busy_) {
-    busy_ = false;
-    emit busyChanged(false);
-  }
-  emit traceDownloadFailed(message);
-}
-
-void SerialSession::traceReply(const QString& action, const QJsonObject& object) {
-  // 录波应答不经过 reply 信号，而是累积到 trace_rows_；任何一条无效都整轮作废。
-  if (object.value(u"ok"_s).isBool() && !object.value(u"ok"_s).toBool()) {
-    abortTrace(u"板卡拒绝 %1 · %2"_s.arg(action, object.value(u"error"_s).toString()));
-    return;
-  }
-  if (action == u"info"_s) {
-    if (!cached_trace_supported_) {
-      abortTrace(u"当前固件不提供缓存录波。请用外部示波器测量瞬态。"_s);
-      return;
-    }
-    // tick_hz 是板上 TIM2 的计数频率，用于把 tick 还原成时间；缺失时无法建立时间轴。
-    trace_tick_hz_ = object.value(u"tick_hz"_s).toDouble();
-    if (!std::isfinite(trace_tick_hz_) || trace_tick_hz_ <= 0) {
-      abortTrace(u"板卡未返回有效 tick_hz，无法确定录波时间轴。"_s);
-    }
-  } else if (action == u"status"_s) {
-    // 只读取已完成的 64 点缓存；未完成时不等待，直接放弃本轮。
-    const auto ready = object.value(u"trace_ready"_s);
-    if (!(ready.toBool() || ready.toInt() == 1) || object.value(u"trace_count"_s).toDouble() != 64) {
-      abortTrace(u"板上录波尚未完成，需要 trace_ready=1 且 trace_count=64。"_s);
-      return;
-    }
-    for (int i = 0; i < 64; ++i) { pending_.append(u"trace get %1"_s.arg(i)); }
-  } else {
-    // 16 个数值字段缺一即视为传输或固件异常，不把半行数据写进记录。
-    for (const auto* key : {"tick", "cycle", "ia", "ib", "id", "iq", "iq_ref", "da", "db", "dc",
-                            "position", "velocity", "state", "fault", "voltage_limited", "current_limited"}) {
-      const auto value = object.value(QString::fromLatin1(key));
-      if (!value.isDouble() || !std::isfinite(value.toDouble())) {
-        abortTrace(u"%1 返回的 %2 无效，整轮录波未导入。"_s.arg(action, QString::fromLatin1(key)));
-        return;
-      }
-    }
-    auto row = object;
-    row.remove(u"ok"_s);
-    row.insert(u"sample"_s, trace_rows_.size());
-    trace_rows_.append(row);
-  }
-}
-
 void SerialSession::sendNext() {
   if (pending_.isEmpty()) {
-    if (downloading_trace_) {
-      downloading_trace_ = false;
-      const auto rows = trace_rows_;
-      trace_rows_ = {};
-      busy_ = false;
-      emit busyChanged(false);
-      emit traceDownloaded(trace_tick_hz_, rows);
-      return;
-    }
     refreshing_ = false;
     checking_tone_identity_ = false;
     const auto generation = generation_;
@@ -601,22 +424,21 @@ void SerialSession::sendNext() {
     return;
   }
   awaiting_ = pending_.takeFirst();
-  // 单条原始命令及 info/status、trace、telemetry、get
+  // 单条原始命令及 info/status、telemetry、stream、get
   // 均按原样发送；其余动作加 ready 前缀。
   const QString command = command_ != Command::None || awaiting_ == u"info"_s ||
                                   awaiting_ == u"status"_s ||
                                   awaiting_.startsWith(u"get "_s) ||
-                                  awaiting_.startsWith(u"trace "_s) ||
                                   awaiting_.startsWith(u"telemetry "_s) ||
                                   awaiting_.startsWith(u"stream "_s)
                               ? awaiting_
                               : u"ready "_s + awaiting_;
-  if (!live_trace_active_) { buffer_.clear(); }
+  buffer_.clear();
   timeout_.start(command_ != Command::None ? command_timeout_ms_
                                            : kWireTimeoutMs);
   if (source_ == Source::Serial) {
-    // 普通查询丢弃旧应答。示波时应保留积压字节及未成行的样本。
-    if (!live_trace_active_) { port_.readAll(); }
+    // 普通查询丢弃旧应答，避免残留行错位。
+    port_.readAll();
     const QByteArray frame = command.toUtf8() + '\n';
     if (port_.write(frame) != frame.size()) { fail(u"串口写入失败。"_s); }
     return;
@@ -650,24 +472,15 @@ void SerialSession::sendNext() {
 }
 
 void SerialSession::receive(const QByteArray& bytes) {
-  if (awaiting_.isEmpty() && !live_trace_active_) { return; }
+  if (awaiting_.isEmpty()) {
+    return;
+  }
   buffer_ += bytes;
   qsizetype end = buffer_.indexOf('\n');
   while (end >= 0) {
     if (end > kMaxReplyBytes) { fail(u"串口返回超过协议长度。"_s); return; }
     const auto line = buffer_.left(end).trimmed();
     buffer_.remove(0, end + 1);
-    if (line.startsWith('@')) {
-      if (live_trace_active_) {
-        if (const auto sample = wave::decodeTraceStream(line)) {
-          const auto generation = generation_;
-          emit liveTraceSample(*sample);
-          if (generation != generation_) { return; }
-        }
-      }
-      end = buffer_.indexOf('\n');
-      continue;
-    }
     if (line.startsWith('$')) {
       end = buffer_.indexOf('\n');
       continue;
@@ -691,17 +504,15 @@ void SerialSession::receive(const QByteArray& bytes) {
       return;
     }
     const auto document = QJsonDocument::fromJson(line);
-    // 拒绝录波请求的应答可能缺少 Matches 所需字段，单独接收以便报告固件给出的原因。
-    const bool rejected = downloading_trace_ && document.isObject()
-        && document.object().value(u"ok"_s).isBool() && !document.object().value(u"ok"_s).toBool();
-    if (document.isObject() && (Matches(awaiting_, document.object()) || rejected)) {
+    if (document.isObject() && Matches(awaiting_, document.object())) {
       timeout_.stop();
       const auto action = awaiting_;
       awaiting_.clear();
       const auto generation = generation_;
       const auto object = document.object();
       if (action == u"info"_s && object.value(u"ok"_s).toBool()) {
-        tone_supported_ = object.value(u"tone"_s).toInt() == 1;
+        const bool v5 = object.value(u"fw"_s).toInt() >= 5;
+        tone_supported_ = v5;
         if ((refreshing_ || checking_tone_identity_) && supportsTone()) {
           pending_.append(u"tone"_s);
           if (reading_tone_parameters_) {
@@ -710,36 +521,17 @@ void SerialSession::receive(const QByteArray& bytes) {
             }
           }
         }
-        if (refreshing_ &&
-            (object.value(u"serial_impedance"_s).toInt() == 1 ||
-             object.value(u"can_impedance"_s).toInt() == 1) &&
-            !pending_.contains(u"impedance"_s)) {
+        if (refreshing_ && v5 && !pending_.contains(u"impedance"_s)) {
           pending_.append(u"impedance"_s);
         }
-        if (source_ == Source::Serial && !checking_tone_identity_) {
-          const auto mode = device::traceMode(object);
-          const bool was_live_supported = live_trace_supported_;
-          cached_trace_supported_ = mode == device::TraceMode::Cached;
-          live_trace_supported_ = mode == device::TraceMode::Stream;
-          live_adc_supported_ = live_trace_supported_ &&
-                                object.value(u"trace_adc"_s).toInt() == 1;
-          if (live_trace_supported_ && !was_live_supported) {
-            // 上次物理断线可能来不及发停止命令，首次识别流式板卡后清理旧流。
-            pending_.prepend(kLiveStop);
-          }
-          if (object.value(u"uart_stream"_s).toInt() == 1 &&
-              !uart_stream_cleared_) {
-            // 若此前试转异常断连未能关流，首次识别支持推流的板卡后清理残留流。
-            uart_stream_cleared_ = true;
-            pending_.prepend(u"stream off"_s);
-          }
+        if (source_ == Source::Serial && !checking_tone_identity_ && v5 &&
+            !uart_stream_cleared_) {
+          // 若此前试转异常断连未能关流，首次识别 fw>=5 板卡后清理残留流。
+          uart_stream_cleared_ = true;
+          pending_.prepend(u"stream off"_s);
         }
       }
-      if (IsLiveStart(action) || action == kLiveStop) {
-        liveTraceReply(action, object);
-      } else if (downloading_trace_) {
-        traceReply(action, object);
-      } else if (reading_tone_parameters_ && action.startsWith(u"get "_s)) {
+      if (reading_tone_parameters_ && action.startsWith(u"get "_s)) {
         if (object.value(u"ok"_s) == true) {
           tone_parameters_.insert(action.mid(4), object.value(u"value"_s));
         }
@@ -830,7 +622,6 @@ void SerialSession::receiveCanFrames() {
 }
 
 void SerialSession::fail(const QString& message) {
-  abortTrace(message);
   closePort(message);  // 应答不带请求 ID，超时后必须重开才能继续。
   emit disconnected(message);
 }
@@ -952,8 +743,7 @@ QJsonObject SerialSession::simulatedToneCommand(const QString& command) {
     return {{u"ok"_s, true}};
   }
   const auto reject = [](const QString& reason) {
-    return QJsonObject{
-        {u"ok"_s, false}, {u"reason"_s, reason}, {u"error"_s, reason}};
+    return QJsonObject{{u"ok"_s, false}, {u"error"_s, reason}};
   };
   const auto ready = fixture(u"tone"_s);
   if (!ready.value(u"ready"_s).toBool()) {
@@ -1051,14 +841,10 @@ QJsonObject SerialSession::fixture(const QString& action) const {
   const auto& p = simulated_parameters_.value(source_);
   if (action == "info") {
     return {{"ok", true},
-            {"fw", 4},
+            {"fw", 5},
             {"device_id", 0x10000468},
             {"build_revision", "simulation-only"},
             {"board_uid", "002900343147501832373433"},
-            {"open_loop", 1},
-            {"serial_impedance", 1},
-            {"can_impedance", 1},
-            {"tone", 1},
             {"tick_hz", 170000000}};
   }
   const int mask = p["current_zero_valid_mask"].toInt();

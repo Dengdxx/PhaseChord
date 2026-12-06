@@ -259,13 +259,12 @@ void timedPwm(Experiment& b) {
     }
     QString label = "pwm_" + QString::number(i);
     const auto command = "pwm " + values.join(' ') + " " + QString::number(duration);
-    b.armTrace(label, 1);
     b.power(command);
     b.wait(label, [](const Row& s) { return s["state"] == "pwm_test" && flag(s, "pwm"); }, duration / 1000.);
     // pwm 命令自带持续时间，到时固件自行回到 idle；等待该状态确认输出已关。
     b.idle(label + "_auto_off", duration / 1000. + 1);
     const auto action =
-        b.streamsTrace() || b.settings["strict_execution"].toBool()
+        b.settings["strict_execution"].toBool()
             ? Row{{"command", command}, {"hold_s", duration / 1000.}}
             : Row{};
     const auto rows = b.trace(label, action);
@@ -349,8 +348,6 @@ StepData currentStep(Experiment& b, QString label, Step s, double tolerance = -1
         },
         1);
   }
-  // trace arm 等固件接受下一条会改变运动或输出的命令；本轮由 iq 命令触发。
-  b.armTrace(label, s.decimation);
   auto cmd = "iq " + decimal(s.amps);
   b.call(cmd);
   auto rows = b.capture(label, s.hold, .05);
@@ -389,7 +386,6 @@ void saturation(Experiment& b, Step s) {
   // 参考值仍在电流限值内；是否确实进入限压，以采样中的 voltage_limited 为准。
   auto cmd = "iq " + decimal(sat), recover = "iq " + decimal(s.amps);
   b.start("current");
-  b.armTrace("saturation", s.decimation);
   b.call(cmd);
   auto saturated = b.capture("saturation", seconds, .05);
   b.call(recover);
@@ -407,8 +403,7 @@ void saturation(Experiment& b, Step s) {
                           .toObject()
                           .value("evidence_sufficient")
                           .toBool(true);
-  const bool needsTransientEvidence = b.settings["strict_execution"].toBool() ||
-                                      b.traceMode() == device::TraceMode::None;
+  const bool needsTransientEvidence = true;
   if (!observed && !enough && needsTransientEvidence) {
     b.pending("voltage_limit_observed",
               "Actual sampling did not cover the voltage-limit event");
@@ -431,7 +426,6 @@ void controlledStop(Experiment& b, Step s) {
   b.start("current");
   b.call(recover);
   b.capture("stop_initial_current", s.hold, .05);
-  b.armTrace("controlled_stop", s.decimation);
   b.stop(s.stop);
   auto stopped = b.trace("controlled_stop", {{"command", "stop"},
                                              {"decimation", s.decimation},
@@ -531,9 +525,6 @@ void positionMove(Experiment& b, double distance, int sign, double hold,
   QString label = sign > 0 ? "position_forward" : "position_reverse";
   auto start = b.status(label + "_initial");
   auto cmd = "move " + decimal(sign * distance);
-  if (d) {
-    b.armTrace(label, int(d));
-  }
   b.call(cmd);
   auto rows = b.capture(label, hold, .05);
   double err =
@@ -660,15 +651,31 @@ void calibrate(Experiment& b, QString kind, double timeout) {
   if (kind == "r" || kind == "l") {
     b.check(label + "_positive", value(result, calibrations[kind].first()) > 0, result);
   }
-  // 导出 256 个表节点：mechanical_turn 是索引对应的机械圈位置；
+  // 从 cfg snapshot 导出 256 个表节点：mechanical_turn 是索引对应的机械圈位置；
   // decoded 按固件量化口径还原：int8 编码器表为 value·scale/127，int16 齿槽表为 /32767。
   if (kind == "encoder" || kind == "cogging") {
-    for (int i = 0; i < 256; ++i) {
-      auto r = b.call("table " + kind + " " + QString::number(i));
-      r["label"] = label;
-      r["mechanical_turn"] = i / 256.;
-      r["decoded"] = value(r, "value") * value(r, "scale") / (kind == "encoder" ? 127 : 32767);
-      b.tableRows << r;
+    const auto snap = readConfigurationTables(b.port);
+    const auto tableKey =
+        kind == "encoder" ? QStringLiteral("encoder_correction") : kind;
+    const auto scaleKey = kind == "encoder"
+                              ? QStringLiteral("encoder_correction_scale_turns")
+                              : QStringLiteral("cogging_scale_a");
+    const auto values = snap["tables"].toObject().value(tableKey).toArray();
+    const double scale = snap["parameters"]
+                             .toObject()["assembly"]
+                             .toObject()
+                             .value(scaleKey)
+                             .toDouble();
+    const double fullScale = kind == "encoder" ? 127.0 : 32767.0;
+    for (int i = 0; i < values.size(); ++i) {
+      const double raw = values[i].toDouble();
+      b.tableRows << Row{{"table", kind},
+                         {"index", i},
+                         {"value", raw},
+                         {"scale", scale},
+                         {"label", label},
+                         {"mechanical_turn", i / 256.},
+                         {"decoded", raw * scale / fullScale}};
     }
   }
 }
@@ -1198,12 +1205,6 @@ void runTrial(Experiment& b) {
          int(b.setting("trace_decimation"))};
   if (std::abs(s.amps) > b.config("current_limit_a")) {
     fail("Step exceeds current limit");
-  }
-  // 旧固件的 64 点窗口须全部落在 hold 内；实时录波由主机按 hold 截取。
-  const auto before = b.status("iq_step_before_start");
-  if (b.traceMode() == device::TraceMode::Cached &&
-      63 * s.decimation * value(before, "pwm_dt") > s.hold) {
-    fail("Step hold shorter than trace");
   }
   double tolerance = b.setting("max_iq_error_a"), id = b.setting("max_id_a");
   QString label = s.amps > 0 ? "iq_positive" : "iq_negative";

@@ -214,7 +214,7 @@ void identityChangeInvalidatesDeviceReadback() {
   require(controller.snapshot().parametersKnown,
           "test needs original board budget");
   session.reply(u"info"_s,
-                {{"ok", true}, {"board_uid", "replacement"}, {"tone", 1}});
+                {{"ok", true}, {"board_uid", "replacement"}, {"fw", 5}});
   require(!controller.snapshot().ready, "changed board retained old ready");
   require(!controller.snapshot().parametersKnown,
           "changed board retained old budget");
@@ -247,7 +247,7 @@ void verifiesUnknownOutputOnlyForItsBoard() {
     controller.deviceChanged();
   };
   const auto identify = [&](const QString& uid) {
-    session.reply(u"info"_s, {{"ok", true}, {"board_uid", uid}, {"tone", 1}});
+    session.reply(u"info"_s, {{"ok", true}, {"board_uid", uid}, {"fw", 5}});
   };
   const auto silent = [&] {
     session.reply(u"status"_s, {{"ok", true},
@@ -314,7 +314,8 @@ void verifiesUnknownOutputOnlyForItsBoard() {
   session.reply(u"status"_s, {{"ok", true}, {"state", "tone"}, {"tone", 1}});
   disconnect();
   attach(u"legacy-endpoint"_s);
-  session.reply(u"info"_s, {{"ok", true}, {"board_uid", "legacy-board"}});
+  session.reply(u"info"_s,
+                {{"ok", true}, {"board_uid", "legacy-board"}, {"fw", 4}});
   session.reply(u"status"_s,
                 {{"ok", true}, {"state", "idle"}, {"pwm", 0}, {"armed", 0}});
   require(!controller.snapshot().outputLocked,

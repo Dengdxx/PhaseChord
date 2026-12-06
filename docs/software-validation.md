@@ -17,7 +17,7 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 | 音频注入 | `tone`、`tone_sequence`、`axis_controller`、`servo_plant`、`command`、`can_protocol` | 发生器的频率、幅值、包络、到期、清零和多通道求和；提示音序列的到点、回绕和取消；拒绝原因、按通道求和的电压与纹波上限、各状态下的受理、空闲发声的开桥与自动关桥、停机与故障静音、播放不刷新远程时限；闭环模型中的电流纹波与估计值相符；命令和 CAN 帧解析 |
 | 校准 | `calibration` | R/L、换相、编码器、齿槽及失败退出。R/L 覆盖锁轴时一码抖动、跨零、驻留及换档期间移轴。齿槽预计算插值在边界和跨零节点与原计算逐位比较 |
 | 轴状态与运动 | `axis_controller`、`axis_pwm_ready` | 启动、超时、故障锁存、停机、轨迹、软限位、Iq 斜坡、PWM 请求边界、提交后外环和失败关桥，以及高带宽 PLL 校准切换和重配后齿槽系数更新 |
-| 外环参考曲线 | `reference_curve`、`servo`、`axis_controller`、`command`、`axis_observation` | 正弦/梯形速度三角/末频连续保持扫频及 0.4 s C² 汉宁软起振，运行期在线开关前馈，峰值速度与软行程阻塞、`move`/`velocity`/`stop` 状态重置、命令解析及 `info.ref_curve` 上报；未验证实板跟踪延迟与闭环带宽 |
+| 外环参考曲线 | `reference_curve`、`servo`、`axis_controller`、`command`、`axis_observation` | 正弦/梯形速度三角/末频连续保持扫频及 0.4 s C² 汉宁软起振，运行期在线开关前馈，峰值速度与软行程阻塞、`move`/`velocity`/`stop` 状态重置及命令解析；未验证实板跟踪延迟与闭环带宽 |
 | 阻抗控制 | `can_impedance`、`can_transport`、`command`、`stream_wire`、`axis_observation`、`axis_controller`、`servo` | SI 定点/串口浮点五字段、量化/端点/精确零、串口回执与拒因、`stream` 状态 `"impedance"`、反馈单位与有效性、整帧替换、纯弹簧/阻尼/前馈、限流限矩及超时停止；未验证实板时序与通信往返延迟 |
 | 测量与时序 | `measurement`、`pwm_timing` | 电流线性窗、编码器解析、PWM 频率、死区、采样窗口、同谷底/下一峰值预算及预测时刻 |
 | 编码器预取 | `encoder_pipeline`、`encoder_schedule`、`encoder_spi` | 拍号、首帧和完成时间的接收边界；ADC 本拍取帧、校准切换、开桥故障与下拍请求顺序；寄存器模型中的中断优先级、截止、传输错误和有界重读 |

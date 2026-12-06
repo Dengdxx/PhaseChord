@@ -121,9 +121,15 @@ void TestInfo() {
   char reply[kConsoleReplyCapacity];
   Check(FormatAxisInfoReply(MaxInfo(), reply, sizeof(reply)));
   const std::string json(reply);
-  // 协议号仍为 4，旧上位机可以显式识别本固件未提供录波能力。
-  Check(json.find(
-            "{\"ok\":true,\"fw\":4,\"trace_stream\":0,\"trace_adc\":0,") == 0);
+  // fw=5 将基线能力合入协议版本，去掉固定常量能力开关。
+  Check(json.find("{\"ok\":true,\"fw\":5,\"device_id\":4294967295,") == 0);
+  for (const char* removed :
+       {"\"trace_stream\":", "\"trace_adc\":", "\"ready_pwm\":",
+        "\"can_isotp\":", "\"open_loop\":", "\"uart_stream\":", "\"tone\":",
+        "\"can_impedance\":", "\"can_impedance_version\":",
+        "\"serial_impedance\":", "\"ref_curve\":"}) {
+    Check(json.find(removed) == std::string::npos);
+  }
   Check(json.find("\"device_id\":4294967295,\"sysclk_hz\":4294967295,\"tick_"
                   "hz\":4294967295,") != std::string::npos);
   Check(json.find("\"board_uid\":\"ffffffffffffffffffffffff\"") !=
@@ -136,11 +142,7 @@ void TestInfo() {
   Check(json.find(
             "\"pwm_latch_mode\":\"same_valley\",\"pwm_latch_offset_ticks\":0,"
             "\"pwm_cutoff_offset_ticks\":0,") != std::string::npos);
-  Check(json.find("\"encoder_async\":false,\"ready_pwm\":1,"
-                  "\"can_isotp\":1,\"open_loop\":1,\"uart_stream\":1,"
-                  "\"tone\":1,\"can_impedance\":1,"
-                  "\"can_impedance_version\":1,\"serial_impedance\":1,"
-                  "\"ref_curve\":1}\n") != std::string::npos);
+  Check(json.find("\"encoder_async\":false}\n") != std::string::npos);
   Check(static_cast<unsigned>(AxisState::kOpenLoop) == 7 &&
         static_cast<unsigned>(AxisState::kImpedance) == 8 &&
         static_cast<unsigned>(AxisState::kTone) == 9);
@@ -178,7 +180,7 @@ void TestInfo() {
             reply,
             "\"defer_position_outer\":true,\"cache_modulation\":false,"
             "\"cordic_blocking_read\":true,\"cordic_precision_cycles\":5,"
-            "\"control_profile\":true,\"encoder_async\":true,") != nullptr);
+            "\"control_profile\":true,\"encoder_async\":true}\n") != nullptr);
   std::printf("info max reply bytes=%zu (including newline, excluding NUL)\n",
               json.size());
 }
@@ -318,7 +320,7 @@ void TestImpedanceCommandReply() {
   Check(FormatImpedanceCommandReply(rejected, "torque_limit", reply,
                                     sizeof(reply)));
   Check(std::string(reply) ==
-        "{\"ok\":false,\"error\":\"torque_limit\",\"reason\":\"torque_limit\","
+        "{\"ok\":false,\"error\":\"torque_limit\","
         "\"state\":\"impedance\",\"fault\":4,"
         "\"q\":0.5,\"omega\":-1.25,\"iq\":0.25,\"valid\":[1,1,1]}\n");
 

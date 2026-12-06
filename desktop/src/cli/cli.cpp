@@ -16,7 +16,6 @@
 
 #include "device/can_isotp.hpp"
 #include "experiment.hpp"
-#include "wave/wave_stream.hpp"
 
 namespace bench {
 // 信号处理器只能置位；std::signal 上下文里不能做 I/O 或加锁。
@@ -155,7 +154,7 @@ Row Console::exchange(const QString& command, int timeoutMs) {
     });
   }
   if (canMux_) {
-    const bool cleanup = command == "cfg abort" || command == "trace stop";
+    const bool cleanup = command == "cfg abort";
     return device::exchangeCanIsoTp(*canMux_, canEndpoint_.node, command,
                                     timeoutMs, [this, cleanup] {
                                       checkEmergencyStop();
@@ -164,9 +163,8 @@ Row Console::exchange(const QString& command, int timeoutMs) {
                                       }
                                     });
   }
-  return exchangeLine(port_, command, timeoutMs,
-                      collectingTrace_ ? &traceSamples_ : nullptr,
-                      streamCallback_, [this] { checkEmergencyStop(); });
+  return exchangeLine(port_, command, timeoutMs, streamCallback_,
+                      [this] { checkEmergencyStop(); });
 }
 
 static bool DrainReadyStreamLines(QIODevice& port,
@@ -204,27 +202,11 @@ void Console::pumpStream(int waitMs) {
   }
 }
 
-void Console::beginTraceStream() {
-  if (guiProxy_) {
-    fail(
-        "GUI proxy does not support UART trace streaming; disconnect GUI and "
-        "use --port");
-  }
-  if (canMux_) {
-    fail("CAN transport does not support UART trace streaming");
-  }
-  traceSamples_.clear();
-  collectingTrace_ = true;
-}
-Rows Console::takeTraceStream() {
-  collectingTrace_ = false;
-  return std::exchange(traceSamples_, {});
-}
 Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs,
-                 Rows* samples, const StreamCallback& streamCallback,
+                 const StreamCallback& streamCallback,
                  const std::function<void()>& checkInterrupt) {
-  // 中断后仍须尝试清理板上配置暂存和录波流。
-  const bool cleanup = command == "cfg abort" || command == "trace stop";
+  // 中断后仍须尝试清理板上配置暂存。
+  const bool cleanup = command == "cfg abort";
   if (checkInterrupt) checkInterrupt();
   if (!cleanup) {
     checkInterrupted();
@@ -254,12 +236,6 @@ Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs,
       const auto line = port.readLine(4097);
       if (!line.endsWith('\n')) {
         fail(command + ": response too long");
-      }
-      if (line.startsWith('@')) {
-        if (samples) {
-          if (auto sample = wave::decodeTraceStream(line)) { samples->append(*sample); }
-        }
-        continue;
       }
       if (line.startsWith(STREAM_FRAME_PREFIX)) {
         if (streamCallback) {
@@ -713,7 +689,8 @@ int runCli(QStringList args, Console& console) {
                  {"zero_counts", zero},
                  {"known_counts", known},
                  {"gain_a_per_count", amps / (known - zero)},
-                 {"command", "gain " + phase + " " + decimal(amps / (known - zero))}});
+                 {"command",
+                  "set gain_" + phase + " " + decimal(amps / (known - zero))}});
     } else if (name == "command") {
       const auto line = a.positional.first();
       const bool invalid_char = std::any_of(line.cbegin(), line.cend(), [](QChar ch) {

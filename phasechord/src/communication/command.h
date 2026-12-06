@@ -16,7 +16,6 @@ typedef enum {
   COMMAND_HELP,
   COMMAND_STATUS,
   COMMAND_ZERO,
-  COMMAND_GAIN,
   COMMAND_STOP,
   COMMAND_ESTOP,
   COMMAND_CLEAR,
@@ -34,7 +33,6 @@ typedef enum {
   COMMAND_PWM,
   COMMAND_CALIBRATE,
   COMMAND_INJECT,
-  COMMAND_TABLE,
   COMMAND_REFERENCE,
   COMMAND_FEEDFORWARD,
   COMMAND_MOTION,
@@ -61,14 +59,11 @@ enum {
 };
 
 /* Command_Parse 的输出。COMMAND_INVALID 表示解析失败，其余字段均为零；
- * phase/gain_a_per_count 仅用于 COMMAND_GAIN（phase 0–2 对应 A/B/C 相）；
  * name 为命令的名称参数（如 get 的键、cal 的动作），无名称参数时为空串；
  * values 按命令顺序保存数值参数，单位随命令而定，未使用的项为零；
  * ref_kind/ref_mode/ref_ff 仅用于 COMMAND_REF / COMMAND_REF_FF。 */
 typedef struct {
   CommandKind kind;
-  unsigned phase;
-  float gain_a_per_count;
   char name[40];
   float values[5];
   uint8_t ref_kind;
@@ -78,7 +73,7 @@ typedef struct {
 
 /* 解析一行 ASCII 命令。由前台传入以 NUL 结尾的 line，返回值自带名称和参数。
  * 行内以空白分隔、大小写敏感，CR/LF 可作行尾；参数个数和数值格式必须完全匹配。
- * gain 只接受 a/b/c 相和非零增益。tone 带通道、Hz、V、毫秒四个数值，
+ * tone 带通道、Hz、V、毫秒四个数值，
  * tone stop 单独识别为 COMMAND_TONE_STOP；
  * tone play <序列名> <V> 识别为 COMMAND_TONE_PLAY，name 为序列名，
  * values[0] 为电压；

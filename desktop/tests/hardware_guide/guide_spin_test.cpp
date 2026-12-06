@@ -74,10 +74,8 @@ bool WaitUntil(Pred&& pred, int timeoutMs = 5000) {
 struct FakeBoardState {
   std::mutex mutex;
   QString boardUid = u"TEST-BOARD"_s;
-  int infoOpenLoop = 1;
-  int infoUartStream = 0;
-  int infoSerialImpedance = 1;
-  int infoRefCurve = 1;
+  int infoFw = 5;
+  bool isCan = true;
   bool streamEnabled = false;
   bool impedanceNeedReference = false;
   bool rejectNextImpedanceUpdate = false;
@@ -127,6 +125,7 @@ class FakeConsole final : public bench::Console {
 
   void open(const QString&) override {}
   void openCan(const device::CanEndpoint&) override {}
+  bool isCan() const override { return state_->isCan; }
 
   bench::Row exchange(const QString& command, int) override {
     std::lock_guard<std::mutex> lock(state_->mutex);
@@ -138,13 +137,8 @@ class FakeConsole final : public bench::Console {
     }
     if (command == u"info"_s) {
       return {{u"ok"_s, true},
-              {u"open_loop"_s, state_->infoOpenLoop},
-              {u"uart_stream"_s, state_->infoUartStream},
-              {u"serial_impedance"_s, state_->infoSerialImpedance},
-              {u"can_impedance"_s, state_->infoSerialImpedance},
-              {u"ref_curve"_s, state_->infoRefCurve},
               {u"tick_hz"_s, 170000000.0},
-              {u"fw"_s, 4},
+              {u"fw"_s, state_->infoFw},
               {u"board_uid"_s, state_->boardUid}};
     }
     if (command == u"status"_s) {
@@ -245,7 +239,6 @@ class FakeConsole final : public bench::Console {
         state_->rejectNextImpedanceUpdate = false;
         return {{u"ok"_s, false},
                 {u"error"_s, u"soft_travel"_s},
-                {u"reason"_s, u"soft_travel"_s},
                 {u"state"_s, state_->state},
                 {u"fault"_s, state_->fault},
                 {u"q"_s, state_->impFeedbackPosRad},
@@ -286,9 +279,7 @@ class FakeConsole final : public bench::Console {
     }
     if (command.startsWith(u"ref "_s)) {
       if (state_->rejectRefCurve) {
-        return {{u"ok"_s, false},
-                {u"error"_s, u"ref_amp"_s},
-                {u"reason"_s, u"ref_amp"_s}};
+        return {{u"ok"_s, false}, {u"error"_s, u"ref_amp"_s}};
       }
       return {{u"ok"_s, true}};
     }
@@ -304,7 +295,7 @@ class FakeConsole final : public bench::Console {
     }
     if (command == u"save"_s) {
       if (state_->rejectSave)
-        return {{u"ok"_s, false}, {u"reason"_s, u"busy"_s}};
+        return {{u"ok"_s, false}, {u"error"_s, u"busy"_s}};
       return {{u"ok"_s, true}};
     }
     if (command.startsWith(u"get "_s)) {
@@ -1166,7 +1157,7 @@ void TestPanelSafetyAndWavePlot() {
   // 未完成闭环标定时阻塞闭环并可一键切到开环。
   modeCur->click();
   panel.setDeviceReadback(
-      {{u"open_loop"_s, 1}}, {{u"state"_s, u"idle"_s}, {u"encoder_valid"_s, 1}},
+      {{u"fw"_s, 5}}, {{u"state"_s, u"idle"_s}, {u"encoder_valid"_s, 1}},
       {{u"current"_s,
         QJsonObject{{u"ready"_s, false}, {u"reason"_s, u"commutation"_s}}},
        {u"position"_s,
@@ -1180,21 +1171,18 @@ void TestPanelSafetyAndWavePlot() {
   Require(modeOpen->isChecked() && !confirm->isChecked(),
           "switching to open loop must reset confirmation");
   confirm->setChecked(true);
-  Require(startBtn->isEnabled(),
-          "open loop should be startable when open_loop=1");
+  Require(startBtn->isEnabled(), "open loop should be startable when fw>=5");
 
-  // info.open_loop=0 时阻塞开环模式并给出告警条。
-  panel.setDeviceReadback({{u"open_loop"_s, 0}},
-                          {{u"state"_s, u"idle"_s}, {u"encoder_valid"_s, 1}},
-                          {});
+  // fw<5 时阻塞开环模式并给出告警条。
+  panel.setDeviceReadback(
+      {{u"fw"_s, 4}}, {{u"state"_s, u"idle"_s}, {u"encoder_valid"_s, 1}}, {});
   Require(banner->isVisible() && banner->property("tone") == u"warning"_s &&
               !startBtn->isEnabled(),
-          "open_loop=0 must warn and block open-loop start");
+          "fw<5 must warn and block open-loop start");
 
   // 三轨示波器接收遥测后，停机复查 refresh 不得清空已采集波形。
-  panel.setDeviceReadback({{u"open_loop"_s, 1}},
-                          {{u"state"_s, u"idle"_s}, {u"encoder_valid"_s, 1}},
-                          {});
+  panel.setDeviceReadback(
+      {{u"fw"_s, 5}}, {{u"state"_s, u"idle"_s}, {u"encoder_valid"_s, 1}}, {});
   panel.setSpinPhase(guide::SpinPhase::Running);
   for (int i = 0; i < 4; ++i) {
     guide::SpinTelemetry sample;
@@ -1298,9 +1286,8 @@ void TestPanelSafetyAndWavePlot() {
   verifySharedTimeAxis(false);
   wavePlot->setCompact(true);
   verifySharedTimeAxis(true);
-  panel.setDeviceReadback({{u"open_loop"_s, 1}},
-                          {{u"state"_s, u"idle"_s}, {u"encoder_valid"_s, 1}},
-                          {});
+  panel.setDeviceReadback(
+      {{u"fw"_s, 5}}, {{u"state"_s, u"idle"_s}, {u"encoder_valid"_s, 1}}, {});
   Require(verifyScopeAxes(),
           "post-stop setDeviceReadback must preserve captured spin trace");
   panel.applyLoadedParameters({{u"bus_voltage_v"_s, 12.4},
@@ -1474,10 +1461,10 @@ void TestStyledPanelLayout() {
 }
 
 void TestControllerRealProtocols() {
-  // 1. 固件不支持开环时拒绝启动。
+  // 1. fw<5 不支持开环时拒绝启动。
   {
     auto board = std::make_shared<FakeBoardState>();
-    board->infoOpenLoop = 0;
+    board->infoFw = 4;
     guide::SpinController ctrl;
     ctrl.setSimulatedMode(false, true);
     int failCount = 0;
@@ -1492,9 +1479,9 @@ void TestControllerRealProtocols() {
                    [board] { return std::make_unique<FakeConsole>(board); });
     Require(
         WaitUntil([&] { return activeEvents.size() == 2 && failCount >= 1; }),
-        "open_loop=0 check did not finish");
+        "fw<5 open_loop check did not finish");
     Require(failCount >= 1 && !board->commands.contains(u"start open_loop"_s),
-            "controller must refuse start open_loop when info.open_loop == 0");
+            "controller must refuse start open_loop when fw < 5");
   }
 
   // 2. 开环正常启停序列。
@@ -1758,6 +1745,7 @@ void TestCascadeMotionPreflight() {
   };
   for (const auto& scenario : scenarios) {
     auto board = std::make_shared<FakeBoardState>();
+    board->isCan = false;
     board->outerLoopMode = 1;
     board->ram[u"cascade_position_kp"_s] = scenario.positionGain;
     board->ram[u"trajectory_velocity_turns_s"_s] = scenario.moveCap;
@@ -1885,7 +1873,7 @@ void TestRejectedStopReportsConfirmedFault() {
        {StopCase{true, false, false}, StopCase{true, true, false},
         StopCase{true, true, true}, StopCase{false, true, true}}) {
     auto board = std::make_shared<FakeBoardState>();
-    board->infoUartStream = 1;
+    board->isCan = false;
     board->faultOnStop = scenario.faulted;
     board->rejectStop = true;
     board->omitFirstStopReadback = scenario.missedFirstReadback;
@@ -2244,7 +2232,7 @@ void TestUartStreamSpin() {
   // 展开时间。
   {
     auto board = std::make_shared<FakeBoardState>();
-    board->infoUartStream = 1;
+    board->isCan = false;
     board->outerLoopMode = 1;
     board->ram.insert(u"cascade_position_kp"_s, 4.0);
     board->ram.insert(u"trajectory_velocity_turns_s"_s, 2.0);
@@ -2324,7 +2312,7 @@ void TestUartStreamSpin() {
   // 2. 推流帧报告故障时须立即切入 Fault 并尽力发 stream off。
   {
     auto board = std::make_shared<FakeBoardState>();
-    board->infoUartStream = 1;
+    board->isCan = false;
     StreamSample faultFrame{};
     faultFrame.tick = 2000000U;
     faultFrame.state = STREAM_STATE_FAULT;
@@ -2488,16 +2476,15 @@ void TestImpedancePanelAndIsolation() {
               !velKp->isVisibleTo(&panel) && !singleKp->isVisibleTo(&panel),
           "impedance view isolates its UI from cascade and single PIDs");
 
-  // 1. 固件不支持 serial_impedance 时阻断启动。
-  panel.setDeviceReadback({{u"serial_impedance"_s, 0}}, status,
-                          readyImp(true, u"ready"_s));
+  // 1. fw<5 不支持串口阻抗时阻断启动。
+  panel.setDeviceReadback({{u"fw"_s, 4}}, status, readyImp(true, u"ready"_s));
   confirm->setChecked(true);
   Require(!start->isEnabled() && banner->isVisible() &&
-              bannerText->text().contains(u"info.serial_impedance"_s),
-          "missing serial_impedance capability must block impedance start");
+              bannerText->text().contains(u"fw≥5"_s),
+          "fw<5 must block impedance start");
 
   // 2. position_reference 未建立时提供“当前位置设 0 rad”动作并触发参考设置。
-  panel.setDeviceReadback({{u"serial_impedance"_s, 1}}, status,
+  panel.setDeviceReadback({{u"fw"_s, 5}}, status,
                           readyImp(false, u"position_reference"_s));
   Require(impBtn->isChecked(),
           "outer_loop_mode readback must not override Impedance view");
@@ -2520,8 +2507,7 @@ void TestImpedancePanelAndIsolation() {
   params.insert(u"torque_limit_nm"_s, 0.6);
   params.insert(u"velocity_limit_turns_s"_s, 20.0);
   panel.applyLoadedParameters(params);
-  panel.setDeviceReadback({{u"serial_impedance"_s, 1}}, status,
-                          readyImp(true, u"ready"_s));
+  panel.setDeviceReadback({{u"fw"_s, 5}}, status, readyImp(true, u"ready"_s));
   Require(!banner->isVisible() && start->isEnabled(),
           "zero cascade/single gains must not block ready impedance");
 
@@ -2588,10 +2574,10 @@ void TestImpedancePanelAndIsolation() {
 }
 
 void TestImpedanceRealProtocolAndStream() {
-  // 1. info.serial_impedance == 0 拒绝启动且不发 start impedance。
+  // 1. fw<5 拒绝启动且不发 start impedance。
   {
     auto board = std::make_shared<FakeBoardState>();
-    board->infoSerialImpedance = 0;
+    board->infoFw = 4;
     guide::SpinController ctrl;
     ctrl.setSimulatedMode(false, true);
     int failed = 0;
@@ -2608,7 +2594,7 @@ void TestImpedanceRealProtocolAndStream() {
     Require(WaitUntil([&] { return activeEvents.size() == 2 && failed >= 1; }),
             "unsupported serial impedance did not fail cleanly");
     Require(!board->commands.contains(u"start impedance"_s),
-            "must not start impedance without serial_impedance capability");
+            "must not start impedance when fw < 5");
   }
 
   // 2. setPositionReference 发送 reference 0 并发出 positionReferenceSet。
@@ -2636,7 +2622,7 @@ void TestImpedanceRealProtocolAndStream() {
   // ping。
   {
     auto board = std::make_shared<FakeBoardState>();
-    board->infoUartStream = 1;
+    board->isCan = false;
     board->ram.insert(u"torque_constant_nm_per_a"_s, 0.12);
     board->ram.insert(u"torque_limit_nm"_s, 0.6);
     board->ram.insert(u"velocity_limit_turns_s"_s, 20.0);
@@ -2720,10 +2706,10 @@ void TestImpedanceRealProtocolAndStream() {
         "stream impedance sample must reconstruct referenced position");
   }
 
-  // 4. 无推流链路（如 CAN ISO-TP）应直接从 impedance JSON 应答发布遥测。
+  // 4. CAN 链路（无串口推流）下直接从 impedance JSON 应答发布遥测。
   {
     auto board = std::make_shared<FakeBoardState>();
-    board->infoUartStream = 0;
+    board->isCan = true;
     board->ram.insert(u"torque_limit_nm"_s, 0.6);
     board->ram.insert(u"velocity_limit_turns_s"_s, 20.0);
     guide::SpinController ctrl;
@@ -2917,7 +2903,7 @@ void TestRefCurvePanelAndErrorTrack() {
   params.insert(u"torque_limit_nm"_s, 0.6);
   params.insert(u"velocity_limit_turns_s"_s, 20.0);
   panel.applyLoadedParameters(params);
-  panel.setDeviceReadback({{u"ref_curve"_s, 1}}, status, ready);
+  panel.setDeviceReadback({{u"fw"_s, 5}}, status, ready);
 
   panel.findChild<QPushButton*>(u"spinModeOuter"_s)->click();
   panel.findChild<QPushButton*>(u"spinOuterExciteSine"_s)->click();
@@ -2980,19 +2966,19 @@ void TestRefCurvePanelAndErrorTrack() {
   Require(start->isEnabled() && !banner->isVisible(),
           "preset button must restore valid curve configuration");
 
-  panel.setDeviceReadback({{u"ref_curve"_s, 0}}, status, ready);
+  panel.setDeviceReadback({{u"fw"_s, 4}}, status, ready);
   QApplication::processEvents();
   Require(!start->isEnabled() && banner->isVisible() &&
-              bannerText->text().contains(u"info.ref_curve"_s),
-          "info.ref_curve=0 must warn and disable start");
+              bannerText->text().contains(u"fw≥5"_s),
+          "fw=4 must warn and disable curve start");
 }
 
 void TestRefCurveRealProtocolAndLiveFf() {
-  // 1. info.ref_curve == 0 拒绝启动参考曲线。
+  // 1. fw < 5 拒绝启动参考曲线。
   {
     auto board = std::make_shared<FakeBoardState>();
     board->outerLoopMode = 1;
-    board->infoRefCurve = 0;
+    board->infoFw = 4;
     guide::SpinController ctrl;
     ctrl.setSimulatedMode(false, true);
     int failed = 0;
@@ -3019,16 +3005,15 @@ void TestRefCurveRealProtocolAndLiveFf() {
     Require(WaitUntil([&] { return activeEvents.size() == 2 && failed >= 1; }),
             "unsupported ref_curve did not fail cleanly");
     Require(!board->commands.contains(u"start position"_s),
-            "must not start position when info.ref_curve == 0");
+            "must not start position when fw < 5");
   }
 
   // 2. 运行 Sine 曲线：即使 STREAM_FLAG_REFERENCE_VALID==0 也能反推出
   // posRefTurns，且支持在线 ref ff 0 切换。
   {
     auto board = std::make_shared<FakeBoardState>();
+    board->isCan = false;
     board->outerLoopMode = 1;
-    board->infoUartStream = 1;
-    board->infoRefCurve = 1;
     board->ram.insert(u"velocity_kp"_s, 0.6);
     board->ram.insert(u"cascade_position_kp"_s, 18.0);
     board->ram.insert(u"trajectory_velocity_turns_s"_s, 15.0);

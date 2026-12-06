@@ -517,7 +517,7 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
     case COMMAND_HELP:
       std::snprintf(
           reply, capacity,
-          "{\"ok\":true,\"commands\":\"info status zero gain get set save load "
+          "{\"ok\":true,\"commands\":\"info status zero get set save load "
           "defaults start current|position|open_loop|impedance ready "
           "current|position|open_loop|impedance|pwm|tone|r|l|commutation|"
           "encoder|cogging "
@@ -526,7 +526,7 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
           "stop estop clear ping "
           "pwm a b c ms cal status|r|l|commutation|encoder|cogging inject "
           "adc|spi|overrun|break "
-          "table encoder|cogging n timing status|reset telemetry "
+          "timing status|reset telemetry "
           "status|on|off stream status|on|off "
           "tone ch Hz V ms|stop|play startup|done|alert V\"}\n");
       return;
@@ -710,14 +710,11 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
       }
       break;
     }
-    case COMMAND_SET:
-    case COMMAND_GAIN: {
+    case COMMAND_SET: {
       // 配置校验或应用失败时尝试恢复旧配置；后续 CAN 初始化失败不回滚。
       if (!axis.idle() || axis.calibration_pending() || zero_requested) { break; }
       const auto previous = config;
-      char gain_key[] = "gain_a";
-      if (c.kind == COMMAND_GAIN) { gain_key[5] = static_cast<char>('a' + c.phase); }
-      ok = phasechord::ConfigSet(config,c.kind == COMMAND_GAIN ? gain_key : c.name,c.values[0]) && ApplyConfig();
+      ok = phasechord::ConfigSet(config, c.name, c.values[0]) && ApplyConfig();
       if (!ok) { config = previous; (void)ApplyConfig(); }
       else if (!std::strcmp(c.name,"can_node_id")) { ok = Can_Init(config.can_node_id); }
       break;
@@ -898,18 +895,11 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
       request.kind = phasechord::AxisRequestKind::kToneStop;
       ok = Dispatch(request);
       break;
-    case COMMAND_TABLE: {
-      if(!Integer(c.values[0],255)) break;
-      const unsigned n=(unsigned)c.values[0]; int value; float scale;
-      if(!std::strcmp(c.name,"encoder")) {value=config.encoder_correction[n];scale=config.encoder_correction_scale_turns;}
-      else if(!std::strcmp(c.name,"cogging")) {value=config.cogging[n];scale=config.cogging_scale_a;}
-      else break;
-      std::snprintf(reply,capacity,"{\"ok\":true,\"table\":\"%s\",\"index\":%u,\"value\":%d,\"scale\":%.9g}\n",c.name,n,value,(double)scale);return;
-    }
     default: break;
   }
   if (!ok && blocker) {
-    std::snprintf(reply, capacity, "{\"ok\":false,\"error\":\"%s\",\"reason\":\"%s\"}\n", blocker, blocker);
+    std::snprintf(reply, capacity, "{\"ok\":false,\"error\":\"%s\"}\n",
+                  blocker);
   } else {
     Ack(reply,capacity,ok);
   }

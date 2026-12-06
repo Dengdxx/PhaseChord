@@ -65,7 +65,7 @@ class Board : public bench::Console {
     if (command == "info") {
       return {{"ok", true},
               {"board_uid", uid},
-              {"fw", 4},
+              {"fw", 5},
               {"build_revision", "fixture-build"},
               {"build_type", "Debug"},
               {"tick_hz", 170000000}};
@@ -75,11 +75,19 @@ class Board : public bench::Console {
         cancelOnActive->store(true);
       }
       return {{"ok", true},
-              {"state", active ? "calibration" : "idle"},
-              {"pwm", active},
-              {"armed", active},
+              {"state", active    ? "calibration"
+                        : current ? "current"
+                                  : "idle"},
+              {"pwm", active || current},
+              {"armed", active || current},
               {"zero_active", zeroActive},
               {"fresh", true},
+              {"encoder_valid", true},
+              {"position_valid", true},
+              {"iq", current ? target : 0},
+              {"iq_ref", current ? target : 0},
+              {"id", 0},
+              {"deadline_margin", 10},
               {"fault", 0},
               {"board_fault", 0},
               {"zero", QJsonArray{!zeroActive, !zeroActive, !zeroActive}},
@@ -96,7 +104,7 @@ class Board : public bench::Console {
                                    : parameters[key].toDouble()}}
                  : bench::Row{{"ok", false}, {"error", "unsupported"}};
     }
-    if (command == "ready r") {
+    if (command == "ready r" || command == "ready current") {
       return {{"ok", true}, {"ready", true}, {"reason", "ready"}};
     }
     if (command.startsWith("set ")) {
@@ -131,6 +139,7 @@ class Board : public bench::Console {
     if (command == "stop") {
       if (active) calibrationFailure = 2;
       active = false;
+      current = false;
       zeroActive = false;
       if (lateCleanupStatus) {
         delayMs = 300;
@@ -139,70 +148,6 @@ class Board : public bench::Console {
         bench::fail("stop reply lost");
       }
       return {{"ok", !rejectStop}};
-    }
-    bench::fail("unexpected command: " + command);
-  }
-  bool emergencyStop() override {
-    calls << "estop";
-    return true;
-  }
-};
-
-// 外部流式板卡实现 begin/take，执行器不能把录波留在包装器自身的 Console 中。
-class StreamingBoard : public Board {
- public:
-  int begins = 0, takes = 0, sampleCount = 8;
-  bool collecting = false, current = false;
-  double target = 0;
-  std::atomic_bool* cancelOnArm = nullptr;
-
-  void beginTraceStream() override {
-    ++begins;
-    collecting = true;
-  }
-  bench::Rows takeTraceStream() override {
-    ++takes;
-    collecting = false;
-    bench::Rows rows;
-    for (int i = 0; i < sampleCount; ++i) {
-      rows.append({{"tick", i * 136000},
-                   {"cycle", i * 16},
-                   {"state", 2},
-                   {"iq", i ? target : 0},
-                   {"iq_ref", target},
-                   {"id", 0},
-                   {"da", .5},
-                   {"db", .5},
-                   {"dc", .5}});
-    }
-    return rows;
-  }
-  bench::Row exchange(const QString& command, int timeout) override {
-    if (command == "info") {
-      auto info = Board::exchange(command, timeout);
-      info["trace_stream"] = 1;
-      return info;
-    }
-    if (command == "status") {
-      auto row = Board::exchange(command, timeout);
-      row["state"] = current ? "current" : "idle";
-      row["pwm"] = current;
-      row["encoder_valid"] = true;
-      row["position_valid"] = true;
-      row["iq"] = current ? target : 0;
-      row["iq_ref"] = current ? target : 0;
-      row["id"] = 0;
-      row["deadline_margin"] = 10;
-      return row;
-    }
-    if (command == "stop") {
-      current = false;
-      return Board::exchange(command, timeout);
-    }
-    calls << command;
-    timeouts << timeout;
-    if (command == "ready current") {
-      return {{"ok", true}, {"ready", true}, {"reason", "ready"}};
     }
     if (command == "start current") {
       current = true;
@@ -219,22 +164,14 @@ class StreamingBoard : public Board {
       }
       return {{"ok", true}};
     }
-    if (command.startsWith("trace arm ")) {
-      if (cancelOnArm) {
-        cancelOnArm->store(true);
-      }
-      return {{"ok", true},
-              {"trace", "arm"},
-              {"decimation", 16},
-              {"tick_hz", 170000000}};
-    }
-    if (command == "trace stop") {
-      return {{"ok", true}, {"trace", "stop"}};
-    }
-    calls.removeLast();
-    timeouts.removeLast();
-    return Board::exchange(command, timeout);
+    bench::fail("unexpected command: " + command);
   }
+  bool emergencyStop() override {
+    calls << "estop";
+    return true;
+  }
+  bool current = false;
+  double target = 0;
 };
 
 guide::ExecutionRequest controlled(const QString& root, const QString& name,
@@ -485,7 +422,7 @@ void confirmationAndFirmwareReady(const QString& root) {
             "execution must query info/ready once without per-command verify");
   }
   {
-    StreamingBoard board;
+    Board board;
     auto request = controlled(root, "single-info-iq-step", board);
     request.trial = "iq-step";
     request.options = {{"amps", .25},
@@ -560,63 +497,25 @@ void lateResponseBudget(const QString& root) {
           "budget expiry sent a subsequent request or exceeded the transport "
           "timeout");
 }
-void streamedCleanup(const QString& root) {
-  StreamingBoard board;
-  std::atomic_bool cancel{false};
-  board.cancelOnArm = &cancel;
-  auto request = controlled(root, "stream-cancel", board);
-  request.trial = "iq-step";
-  request.options = {{"amps", .25},
-                     {"hold_s", .2},
-                     {"timeout_s", 1},
-                     {"trace_decimation", 16},
-                     {"max_iq_error_a", .02},
-                     {"max_id_a", .02},
-                     {"required_sample_interval_s", .001}};
-  const auto result = guide::run(request, board, cancel);
-  require(result.cancelled && result.stop_confirmed && !result.output_unknown &&
-              !board.current,
-          "stream cancellation was not stopped safely");
-  require(board.begins == 1 && board.takes == 1 && !board.collecting &&
-              board.calls.count("trace stop") == 1,
-          "cancelled stream was not delegated and cleaned up");
-  require(!board.calls.mid(board.calls.indexOf("stop") + 1).contains("ping"),
-          "cleanup resumed heartbeats");
-}
-void successfulAndLostStreams(const QString& root) {
-  StreamingBoard board;
-  auto request = controlled(root, "stream-success", board);
-  request.trial = "iq-step";
-  request.options = {{"amps", .25},
-                     {"hold_s", .2},
-                     {"timeout_s", 1},
-                     {"trace_decimation", 16},
-                     {"max_iq_error_a", .02},
-                     {"max_id_a", .02},
-                     {"required_sample_interval_s", .001}};
-  std::atomic_bool cancel{false};
-  const auto result = guide::run(request, board, cancel);
-  require(result.success && result.stop_confirmed && !result.output_unknown &&
-              board.begins == 1 && board.takes == 1 && !board.collecting &&
-              board.calls.count("trace stop") == 1,
-          "successful stream did not delegate begin/take exactly once");
-  require(
-      bench::loadCsv(QDir(request.directory).filePath("trace.csv")).size() == 8,
-      "stream samples were not saved");
-
-  StreamingBoard lostBoard;
+void lostStepCommandStopsSafely(const QString& root) {
+  Board lostBoard;
   lostBoard.lose = "iq 0.25";
-  request.directory = QDir(root).filePath("stream-lost");
-  lostBoard.attempt = request.directory;
+  auto request = controlled(root, "step-lost", lostBoard);
+  request.trial = "iq-step";
+  request.options = {{"amps", .25},
+                     {"hold_s", .2},
+                     {"timeout_s", 1},
+                     {"trace_decimation", 16},
+                     {"max_iq_error_a", .02},
+                     {"max_id_a", .02},
+                     {"required_sample_interval_s", .001}};
+  std::atomic_bool cancel{false};
   const auto lost = guide::run(request, lostBoard, cancel);
-  require(!lost.success && lost.output_unknown && !lost.stop_confirmed &&
-              lostBoard.begins == 1 && lostBoard.takes == 1 &&
-              lostBoard.calls.count("trace stop") == 0,
-          "lost stream queried a desynchronized transport or did not transfer "
-          "samples");
+  require(!lost.success && lost.output_unknown && !lost.stop_confirmed,
+          "lost step command did not report uncertain output");
   require(lostBoard.calls.mid(lostBoard.calls.indexOf("iq 0.25") + 1) ==
               QStringList{"estop"},
-          "lost stream sent subsequent commands");
+          "lost step command sent subsequent commands");
 }
 void lateCleanupConfirmation(const QString& root) {
   Board board;
@@ -721,33 +620,27 @@ void timedStopAndSimulation(const QString& root) {
               board.calls.size() == count,
           "simulation source executed against hardware transport");
 }
-void insufficientTraceEvidence(const QString& root) {
-  for (int count : {0, 1}) {
-    StreamingBoard board;
-    board.sampleCount = count;
-    auto request =
-        controlled(root, "insufficient-trace-" + QString::number(count), board);
-    request.trial = "iq-step";
-    request.options = {{"amps", .25},
-                       {"hold_s", .2},
-                       {"timeout_s", 1},
-                       {"trace_decimation", 16},
-                       {"max_iq_error_a", .02},
-                       {"max_id_a", .02},
-                       {"required_sample_interval_s", .001}};
-    std::atomic_bool cancel{false};
-    const auto result = guide::run(request, board, cancel);
-    const auto raw =
-        bench::loadJson(QDir(request.directory).filePath("result.json"));
-    require(result.success && result.stop_confirmed && !result.output_unknown &&
-                raw["result"] == "pending",
-            "insufficient samples were hardware fail/pass instead of pending "
-            "evidence");
-    require(
-        board.calls.count("start current") == 1 &&
-            board.calls.count("stop") == 1 && board.takes == 1,
-        "insufficient evidence started a subsequent action or skipped cleanup");
-  }
+void pendingTraceEvidence(const QString& root) {
+  Board board;
+  auto request = controlled(root, "pending-trace", board);
+  request.trial = "iq-step";
+  request.options = {{"amps", .25},
+                     {"hold_s", .2},
+                     {"timeout_s", 1},
+                     {"trace_decimation", 16},
+                     {"max_iq_error_a", .02},
+                     {"max_id_a", .02},
+                     {"required_sample_interval_s", .001}};
+  std::atomic_bool cancel{false};
+  const auto result = guide::run(request, board, cancel);
+  const auto raw =
+      bench::loadJson(QDir(request.directory).filePath("result.json"));
+  require(result.success && result.stop_confirmed && !result.output_unknown &&
+              raw["result"] == "pending",
+          "missing board trace must yield pending evidence");
+  require(
+      board.calls.count("start current") == 1 && board.calls.count("stop") == 1,
+      "pending evidence skipped cleanup or started extra action");
 }
 void cancelledStopRecord(const QString& root) {
   Board board;
@@ -788,12 +681,11 @@ int main(int argc, char** argv) {
     cascadeParameterOrderingAndWrite(root.path());
     invalidCalibration(root.path());
     lateResponseBudget(root.path());
-    streamedCleanup(root.path());
-    successfulAndLostStreams(root.path());
+    lostStepCommandStopsSafely(root.path());
     lateCleanupConfirmation(root.path());
     boundedCliTrial(root.path());
     timedStopAndSimulation(root.path());
-    insufficientTraceEvidence(root.path());
+    pendingTraceEvidence(root.path());
     return 0;
   } catch (const std::exception& error) {
     std::fprintf(stderr, "%s\n", error.what());

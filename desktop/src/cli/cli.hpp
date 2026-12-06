@@ -129,10 +129,6 @@ class Console {
   // 尽力写出 estop（串口发 \nestop\n，CAN 发 0x200+node 急停帧）。
   // 返回 true 仅表示命令已写出，关桥状态须另行确认。
   virtual bool emergencyStop();
-  // 从下一次命令交换开始收集串口录波样本。调用前须结束上一轮采集。
-  virtual void beginTraceStream();
-  // 停止收集并转移此前命令交换读到的样本。调用方负责先停板端流。
-  virtual Rows takeTraceStream();
   // 注册或清空串口精简流（$ 帧）回调。仅影响串口路径，不影响 CAN/代理。
   virtual void setStreamCallback(StreamCallback callback);
   // 消费串口缓冲区中的完整推流帧并在未立即收到数据时最多等待 waitMs 毫秒。
@@ -147,8 +143,6 @@ class Console {
   std::shared_ptr<device::CanMux> canMux_;
   device::CanEndpoint canEndpoint_;
   std::unique_ptr<device::GuiProxyClient> guiProxy_;
-  Rows traceSamples_;
-  bool collectingTrace_ = false;
   StreamCallback streamCallback_;
 };
 
@@ -208,12 +202,11 @@ int runCli(QStringList args);
 int runCli(QStringList args, Console& console);
 // 在已打开的 QIODevice 上发送一条 ASCII 命令并读取一行 JSON 对象。
 // command 不含换行，发送和接收共用 timeoutMs（毫秒）。回复按换行分帧并限长。
-// 不要在同一设备上交错请求；@ 和 $ 帧不算应答。有 samples 或 streamCallback
-// 时分别保存对应解码样本。
-// checkInterrupt 在发送及等待读取期间同步调用，可抛异常打断交换。
+// 不要在同一设备上交错请求；$ 帧不算应答。有 streamCallback
+// 时传递解码后的推流样本。// checkInterrupt
+// 在发送及等待读取期间同步调用，可抛异常打断交换。
 // 传输失败、超时、超长或回复类型不符时抛异常。
 Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs,
-                 Rows* samples = nullptr,
                  const StreamCallback& streamCallback = {},
                  const std::function<void()>& checkInterrupt = {});
 // 离线拟合折算至电机轴的惯量（kg·m²）和两向有效摩擦（N·m）；输出不写入板卡。
@@ -229,6 +222,8 @@ int runConfig(const Arguments& args, Console& port);
  */
 Row readConfigurationSnapshot(Console& port, const QString& expected_uid,
                               const QString& assembly);
+/** 从已连接的控制台通过 cfg snapshot/read 读回完整配置与补偿表，不校验 UID。 */
+Row readConfigurationTables(Console& port);
 /** 从配置字段清单构造本地演练的初始 RAM 数值，无需连接设备。 */
 Row simulatedRamParameters(bool calibrated);
 // 执行 run/trial/capture；实机 P2–P6 和 trial 需要 --power，非 trial 须从关桥的 IDLE 开始。

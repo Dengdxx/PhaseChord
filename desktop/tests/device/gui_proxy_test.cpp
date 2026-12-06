@@ -192,11 +192,10 @@ class LoopbackCanBoard final : public device::CanTransport {
     if (qline == QStringLiteral("info")) {
       const QJsonObject obj{
           {QStringLiteral("ok"), true},
-          {QStringLiteral("fw"), 4},
+          {QStringLiteral("fw"), 5},
           {QStringLiteral("device_id"), 0x10000468},
           {QStringLiteral("board_uid"),
            QStringLiteral("00112233445566778899aabb")},
-          {QStringLiteral("can_isotp"), 1},
           {QStringLiteral("git"), QStringLiteral("gui-proxy-test")},
           {QStringLiteral("profile"), QStringLiteral("sim")},
       };
@@ -350,7 +349,7 @@ void TestSerialSessionEndToEnd(const QString& socketName) {
     st.transport = st.is_can ? QStringLiteral("can") : QStringLiteral("serial");
     st.target = session.targetDisplayName();
     st.can_node = session.canNode();
-    st.busy = session.busy() || session.liveTraceActive();
+    st.busy = session.busy();
     if (!st.connected) {
       st.busy_reason = QStringLiteral("GUI 当前未连接实板。");
     } else if (st.busy) {
@@ -416,15 +415,15 @@ void TestSerialSessionEndToEnd(const QString& socketName) {
   Require(session.connected(),
           QStringLiteral("GUI session dropped after doctor"));
 
-  // CAN 下修改 can_node_id 和 trace start 必须被显式拒绝。
+  // CAN 下修改 can_node_id 和 stream on 必须被显式拒绝。
   Require(runViaCli({QStringLiteral("command"), QStringLiteral("--via-gui"),
                      QStringLiteral("set can_node_id 2")}) == 1,
           QStringLiteral("set can_node_id should be rejected over CAN proxy"));
   Require(board->config.can_node_id == 1,
           QStringLiteral("rejected set can_node_id unexpectedly modified RAM"));
   Require(runViaCli({QStringLiteral("command"), QStringLiteral("--via-gui"),
-                     QStringLiteral("trace start 400")}) == 1,
-          QStringLiteral("trace start should be rejected over GUI proxy"));
+                     QStringLiteral("stream on 200")}) == 1,
+          QStringLiteral("stream on should be rejected over GUI proxy"));
 
   // config backup + restore --apply 全程不断开 GUI 会话。
   QTemporaryDir tempDir;

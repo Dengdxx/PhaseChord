@@ -1,6 +1,6 @@
 # UART 和 CAN 协议
 
-当前固件的 `info` 应答包含 `"fw": 4`、`"uart_stream": 1`、`"trace_stream": 0`、`"trace_adc": 0` 和 `"can_isotp": 1`。`fw` 表示协议号，构建身份由 `build_revision` 和 `build_type` 给出，能力按对应字段判断。串口与 CAN ISO-TP 管理通道均支持命令应答、状态查询和配置传输，经典 CAN 实时帧用于轴控制和状态反馈。串口精简遥测由前台组帧，在显式开启后推送。电流环高频波形使用外部示波器测量。[连接板卡并查询固件](bringup.md)
+当前固件的 `info` 应答包含 `"fw": 5`。`fw` 表示协议号，构建身份由 `build_revision` 和 `build_type` 给出。串口与 CAN ISO-TP 管理通道均支持命令应答、状态查询和配置传输，经典 CAN 实时帧用于轴控制和状态反馈。串口精简遥测由前台组帧，在显式开启后推送。固件不再提供板上或串口实时录波，电流环高频波形使用外部示波器测量。[连接板卡并查询固件](bringup.md)
 
 ## 串口命令
 
@@ -14,17 +14,16 @@ USART1 使用 921600 baud、8N1（启用 8 字节硬件 FIFO）。命令为一�
 | --- | --- |
 | `help`、`info`、`status` | 查看命令、固件信息或运行状态，含锁存的首个故障现场。 |
 | `timing status`、`timing reset` | 只读查询诊断分段 DWT 最大值，或在 IDLE、关桥且未 armed 时清零统计。关闭分段计时的构建查询返回 `enabled=false`，复位返回 `timing_disabled`。详见[计时口径](fast-loop-experiments.md#分段计时)。 |
-| `ready <动作>` | 查询 `open_loop`、`current`、`position`、`impedance`、`r`、`l`、\`commutation\`、\`encoder\` 或 `cogging` 等的就绪状态，返回 `ready` 和首个阻塞原因 `reason`。闭环与校准动作自协议 v3 起支持；`info.ready_pwm` 为 `1` 时支持 `ready pwm`；`info.open_loop` 为 `1` 时支持 `ready open_loop`（不要求编码器及 R/L/换相标定，仅要求停机空闲、电压模式采样与门极故障正常）；`info.tone` 为 `1` 时还支持 `ready tone`。 |
+| `ready <动作>` | 查询 `open_loop`、`current`、`position`、`impedance`、`pwm`、`tone`、`r`、`l`、`commutation`、`encoder` 或 `cogging` 的就绪状态，返回 `ready` 和首个阻塞原因 `reason`。`ready open_loop` 不要求编码器及 R/L/换相标定，仅要求停机空闲、电压模式采样与门极故障正常。 |
 | `zero` | 在 IDLE 且实际零电流时启动三相零偏采集。每相取 128 个连续有效点，C 相在无无效样本时约需 128 ms。 |
-| `gain <相> <增益>` | 写入带符号的增益，单位为 A/count。相名为 `a`、`b` 或 `c`。 |
-| `get <键>`、`set <键> <值>` | 读取或更新标量。写入限 IDLE，成功后应用到 RAM。见[参数键和单位](config-format.md#标量顺序与单位)。 |
+| `get <键>`、`set <键> <值>` | 读取或更新标量（含相电流增益 `gain_a`、`gain_b`、`gain_c`，单位 A/count）。写入限 IDLE，成功后应用到 RAM。见[参数键和单位](config-format.md#标量顺序与单位)。 |
 | `save`、`load`、`defaults` | 在 IDLE 保存 RAM 到 Flash、从 Flash 加载到 RAM 或把 RAM 恢复为默认参数。无有效页时 `load` 应用默认值并返回失败。 |
 | `cfg <操作>` | 分块传输当前或默认的完整配置。见[串口配置传输](config-format.md#串口配置传输)。 |
 | `start open_loop`、`open_loop <电压> <电频率Hz>` | 在满足 `ready open_loop` 前提后启动连续开环旋转电压矢量（`open_loop` 态，初始电压和电频率为 0，不强制编码器有效），再设置 q 轴开环电压幅值（`>= 0`，受母线电压与 `min_duty` 约束）和带符号电频率 `elec_hz`。 |
 | `start current`、`iq <安培>` | 启动零 Iq 目标的电流模式，再设置目标。 |
 | `start position` | 启动配置选定的外环，速度参考取零。从当前位置建立位置目标。串联外环缺少有效位置增益或移动限速时，以零速直控启动。 |
 | `start impedance` | 在机械参考与闭环前提满足后，显式进入零初始增益/前馈的阻抗模式；设定可通过串口 `impedance` 或经典 CAN `0x100 + node` 更新。 |
-| `impedance <q> <omega> <kp> <kd> <tau_ff>` | 在 `impedance` 态下以 SI 浮点原子替换五字段目标并刷新看门狗；返回 JSON 回执（含 `ok`、状态、故障、`q`/`omega`/`iq` 与 `valid` 数组，拒收时附原因）。详见[阻抗协议](impedance-control.md)。 |
+| `impedance <q> <omega> <kp> <kd> <tau_ff>` | 在 `impedance` 态下以 SI 浮点原子替换五字段目标并刷新看门狗；返回 JSON 回执（含 `ok`、状态、故障、`q`/`omega`/`iq` 与 `valid` 数组，拒收时由 `error` 给出原因）。详见[阻抗协议](impedance-control.md)。 |
 | `move <圈数>`、`velocity <圈每秒>` | `move` 相对实测位置移动。串联位移要求移动限速大于零且低于硬超速阈值。串联定速直接给速度环设定目标，给定绝对值须低于硬超速阈值。单外环按规划速度推进位置参考，定速绝对值超过硬超速阈值时拒绝。两者共用轨迹加速度，单位以电机轴为准。[外环选择与增益](servo-source.md#位置外环) |
 | `ref <sine\|tri\|chirp> <pos\|vel> ... [ff=0\|1]`、`ref ff <0\|1>`、`ref stop` | 在 `position` 运行态下启动或更新外环 1 kHz 参考曲线（正弦、梯形速度三角或末频连续保持的线性扫频；均含 0.4 s C² 汉宁软起振并校验峰值速度与软行程）。`ref ff` 在线开关速度、摩擦与惯量前馈，`ref stop` 保持位置闭环并停止参考推进。 |
 | `reference <圈数>`、`motion` | 在 IDLE、关桥且编码器有效时，把当前实测位置赋为给定机械坐标。用 `motion` 读取机械参考、规划速度和加速度、跟随误差。 |
@@ -36,7 +35,6 @@ USART1 使用 921600 baud、8N1（启用 8 字节硬件 FIFO）。命令为一�
 | `cal <动作>`、`cal status` | 启动有时限的带电校准，或读取最近一次 R 的低、高两档窗口与本轮 R/L 测量阶段的运动诊断。标定动作见[单轴校准](calibration.md#执行单项校准)。 |
 | `inject <故障>` | 输出运行时注入一次缺采样（`adc`）、缺编码器读数（`spi`）、计算超期（`overrun`）或软件 break（`break`）。 |
 | `tone <通道> <赫兹> <伏特> <毫秒>`、`tone play <序列> <伏特>`、`tone stop` | 沿 q 轴叠加定时长正弦电压，让电机发声；空闲时会开桥。`tone play` 播放内置提示音，`tone stop` 让全部通道提前释放。见[音频注入](#音频注入)。 |
-| `table <表名> <索引>` | 读取 `encoder` 或 `cogging` 表中 0 至 255 号量化节点及尺度。 |
 | `telemetry <status\|on\|off>` | 查询或开关 CAN `100 ms` 周期状态广播（`0x280 + node`，上电默认关闭；`status.can_telemetry` 同步报告当前状态）。 |
 | `stream <status\|on [Hz]\|off>` | 查询或开关 USART1 前台精简遥测推流（`on` 默认 200 Hz，范围 1 至 500 整数 Hz），开启后在前台空闲时推送 66 字节 `$` 帧，不占用快环中断；状态枚举同步识别 `"impedance"` 与 `"tone"`。 |
 
@@ -44,19 +42,13 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 
 ### 固件信息与就绪
 
-`info` 保留原有字段，并追加以下构建身份与能力信息：
+`info` 保留设备/时钟标识，并给出以下协议版本与构建配置字段（`fw: 5` 固定包含 `ready pwm/open_loop/tone`、CAN ISO-TP、串口 `$` 推流、音频注入与 CAN/串口阻抗 v1，且不提供板上/串口实时录波，因此不再单独输出常量能力标志；失败命令应答统一只返回 `"error"`，仅 `ready` 查询返回 `"reason"`）：
 
 | 字段 | 含义 |
 | --- | --- |
+| `fw` | 协议版本号，当前为 `5`。 |
 | `build_revision` | 每次构建查询 HEAD 得到的 12 位提交号；无法取得 Git 信息时为 `unknown`。未提交改动不会改变这个值。 |
 | `build_type` | 构建类型，如 `Debug`、`Release` 或带分段计时的 `Release-diagnostic`。 |
-| `ready_pwm` | 数值 `1` 表示支持 PWM 就绪查询。不能仅凭 `fw=4` 假定该能力存在。 |
-| `can_impedance`、`can_impedance_version`、`serial_impedance` | `1` / `1` / `1` 表示支持经典 CAN 阻抗 v1、921600 串口 `impedance` 命令、`ready impedance` 与 `start impedance`。报文精度与串口 JSON 格式见[阻抗协议](impedance-control.md)。 |
-| `open_loop` | 数值 `1` 表示支持连续开环模式（`ready open_loop`、`start open_loop`、`open_loop` 及 `status.state = "open_loop"`）。 |
-| `uart_stream` | 数值 `1` 表示支持串口开关式精简遥测推流（`stream status\|on [Hz]\|off`）。 |
-| `tone` | 数值 `1` 表示支持 `tone` 各命令、`ready tone`、`status.tone` 字段、`tone` 轴状态和 CAN 操作码 12。 |
-| `ref_curve` | 数值 `1` 表示支持外环 1 kHz 参考曲线命令 `ref`、`ref ff` 与 `ref stop`。 |
-| `trace_stream`、`trace_adc` | 当前均为 `0`，不支持串口实时录波及 ADC 扩展。旧固件返回 `1` 时才适用下文的历史录波协议。 |
 | `pwm_latch_mode` | `same_valley` 或 `next_peak`，表示本构建的 CCR 锁存边沿。 |
 | `pwm_latch_offset_ticks`、`pwm_cutoff_offset_ticks` | 采样捕获到锁存、提交截止点的 TIM2 ticks；未成功配置时为 0。 |
 | `defer_position_outer`、`cache_modulation`、`cordic_blocking_read`、`control_profile` | 本构建的外环后置、调制系数缓存、CORDIC 直接阻塞读和分段计时开关，布尔值。 |
@@ -75,7 +67,7 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 
 电流模式和位置模式下，音频叠加在正常控制上。轴空闲时收到 `tone`，固件按 `start current` 的全部前提开桥，进入 `tone` 状态，以 Iq = 0 的电流环发声，不加齿槽补偿；最后一个通道释放完后自动关桥回到空闲。`tone` 状态不接受 `iq`、`move` 等运动命令，也不受远程命令时限约束，时长上限 10 s 就是它的时限。`ready tone` 查询状态和空闲发声的开桥前提，不检查通道、频率、幅值和时长。
 
-参数依次为通道、频率（Hz）、q 轴电压幅值（V）和时长（ms），通道和时长须为整数。固件按下表顺序检查，拒绝时 `error` 和 `reason` 给出首个不满足的条件。限值全部由已装载的配置推导。
+参数依次为通道、频率（Hz）、q 轴电压幅值（V）和时长（ms），通道和时长须为整数。固件按下表顺序检查，拒绝时 `error` 给出首个不满足的条件。限值全部由已装载的配置推导。
 
 | 条件 | 拒绝原因 |
 | --- | --- |
@@ -143,7 +135,7 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 
 ### 精简串口遥测推流
 
-发送 `stream on`（或 `stream on <Hz>`，整数 1 至 500，默认 200 Hz）后，固件在前台 `Console_Poll` 读取到串口 RX 环空闲、无待发命令回复且 UART TX DMA 空闲时，按 `TIM2` 硬件节拍采样 `Observe()` 无锁快照并推送一行 66 字节精简帧，不触碰 20 kHz 快环中断也不占用串口/CAN 共用 `ReplyBuffer`。发送 `stream off` 即停止推流；与 `@` 历史录波帧不同，`$` 帧由串口收发层自动分流，不影响同步 JSON 命令交互。
+发送 `stream on`（或 `stream on <Hz>`，整数 1 至 500，默认 200 Hz）后，固件在前台 `Console_Poll` 读取到串口 RX 环空闲、无待发命令回复且 UART TX DMA 空闲时，按 `TIM2` 硬件节拍采样 `Observe()` 无锁快照并推送一行 66 字节精简帧，不触碰 20 kHz 快环中断也不占用串口/CAN 共用 `ReplyBuffer`。发送 `stream off` 即停止推流；`$` 帧由串口收发层自动分流，不影响同步 JSON 命令交互。
 
 每行由 `$`、64 个无填充标准 Base64 字符和 LF 组成（共 66 字节），解码后的 48 字节按小端布局，前 46 字节为载荷，末 2 字节为 CRC-16/CCITT-FALSE：
 
@@ -159,41 +151,9 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 
 详见[帧定义](../phasechord/src/communication/stream_wire.h)。
 
-### 实时录波
+### 实时录波与瞬态测量
 
-本节仅供读取旧固件和历史记录。当前固件已删除录波缓存、触发、编码及串口推流路径，`trace` 命令不再受理。`status` 仍可读取最近一次控制结果和故障统计；轮询数据不能证明电流上升沿、高频峰值或实际关断延迟。
-
-旧固件的 `info` 返回 `"trace_stream": 1` 时，`trace start <分频>` 从下一拍开始发送。`trace arm <分频>` 等待固件接受 `iq`、`move`、`velocity`、`torque_ff`、`stop`、`estop`、`pwm` 或带电 `cal` 请求，再从下一拍开始。CAN 上对应的轴请求也会触发录波。分频取 1 至 10000 的整数，小于 400 时固件上调至 400。成功应答中的 `trace` 为 `"start"` 或 `"arm"`，`decimation` 为实际分频，`tick_hz` 为时间戳频率（Hz）。默认 20 kHz PWM 下，分频 400 对应 50 个样本/s。
-
-![旧固件的采样中断只保留最新待发样本，UART DMA 在传帧发完后优先应答，工作台分流并完整缓存已收到的样点](artifacts/data-live-trace.drawio.svg)
-
-[查看原图（SVG，可放大）](artifacts/data-live-trace.drawio.svg)
-
-旧固件的采样中断按分频发布到一个最新单样本槽，新样本会覆盖尚未取走的旧样本。前台取样后在控制锁外计算 CRC 并编码 Base64。UART DMA 空闲时优先处理命令应答，再取录波帧；已开始发送的帧会发完。
-
-发送 `trace stop` 停止录波采集、取消等待触发并清空待发样本，应答中的 `trace` 为 `"stop"`。该命令可重复调用。
-
-每个样本行由 `@`、88 个标准 Base64 字符和 LF 组成，共 90 字节。解码后的 66 字节按下表排列，多字节字段使用小端序，浮点值使用 IEEE 754 binary32。
-
-| 字节偏移 | 类型 | 字段与单位 |
-| --- | --- | --- |
-| 0、4 | `uint32` | `tick` 为 ADC 触发的 TIM2 捕获值，`cycle` 为 PWM 周期计数。 |
-| 8、12、16、20、24 | `float32` | `ia`、`ib`、`id`、`iq`、`iq_ref`，电流和 Iq 目标，单位 A。 |
-| 28、32、36 | `float32` | `da`、`db`、`dc`，轴状态缓存中的三相占空比指令。正常提交后，比较值在谷底生效，晚于本拍电流采样。 |
-| 40 | `float32` | `position`，单圈机械位置的小数部分，单位为圈。 |
-| 44、48、52、56 | `float32` | `velocity` 和 `velocity_ref` 为实测与规划速度（圈/s），`acceleration_ref` 为规划加速度（圈/s²），`position_error` 为实测减规划的位置误差（圈）。 |
-| 60、61、62、63 | `uint8` | `state`、`fault`、`voltage_limited`、`current_limited`，分别为轴状态、轴故障和两个限幅标志。 |
-| 64 | `uint16` | 前 64 字节的 CRC-16/CCITT-FALSE。 |
-
-当 `info` 也返回 `"trace_adc": 1` 时，可用 `trace start_adc <分频>` 开始录波，应答中的 `trace` 为 `"start_adc"`。扩展帧保留上表的前 64 字节，在偏移 64、66、68 处追加 A、B、C 相的 `uint16` ADC 原始码，再在偏移 70 处写入前 70 字节的 CRC。整行由 `@`、96 个 Base64 字符和 LF 组成，共 98 字节。原始码范围为 0–4095，`0xffff` 表示没有有效转换。C 相只在关桥期间更新，开桥或待开桥时在录波中标为缺测。`trace start`、`trace arm` 仍使用 90 字节帧，两种格式均用 `trace stop` 停止。
-
-主机按 32 位无符号差值计算相邻 `tick` 的间隔，再除以 `tick_hz` 得到秒。工作台将相邻 `cycle` 的无符号差与 `decimation` 比较，差值不等时在图中断开。[帧格式与 CRC](../phasechord/src/trace/trace_stream_wire.h)、[历史帧解码](../desktop/src/wave/wave_stream.cpp)
-
-工作台在本机缓存通过校验的样本；完整缓存指已收到的样点，不会补回板上覆盖或链路丢失的点。暂停跟随、移动时窗和清除缓存都由工作台处理，采样会继续；缓存满时淘汰最旧的样点。显示减点只改变绘制坐标，游标与窗口内分析仍使用完整样点。[工作台实时示波](../desktop/README.md#实时示波)、[帧校验](../desktop/src/wave/wave_stream.cpp)、[缓存与时轴](../desktop/src/wave/wave_page.cpp)、[绘制与游标](../desktop/src/wave/wave_plot.cpp)
-
-### 旧版板上录波
-
-协议 v3 的板上缓存保存 64 点，采满即停。它用 `trace arm <分频>` 或 `trace start <分频>` 启动采集，实际分频等于请求值。等待 `status` 返回 `"trace_ready": 1` 和 `"trace_count": 64` 后，用 `trace get <索引>` 查询 0 至 63 号样本，每个样本返回一行 JSON。部分旧版 v4 固件支持上述实时录波；当前 v4 固件两种方式均不支持。[在工作台下载旧版录波](../desktop/README.md#读取旧固件的板上录波)
+当前固件（`fw: 5`）不提供板上录波缓存或串口 `@` 实时录波，`trace` 命令不受理。`status` 仍可读取最近一次控制结果和故障统计；电流上升沿、纹波峰值与实际关断延迟须用外部示波器测量。[工作台波形分析](../desktop/README.md#查看并对照波形)
 
 ## CAN 协议
 
@@ -236,4 +196,4 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 - **互斥应答缓存**：串口与 CAN 管理通道共用同一块静态 `1536` 字节 JSON 应答缓存（`ReplyBuffer`）。串口正在发送应答时，收齐的 CAN 命令延后分派；CAN 命令执行或 ISO-TP 多帧应答发送期间，延后串口待处理命令与错误报告。
 - **错误与溢出应答**：ISO-TP 接收到的命令行语法无效、非可打印 ASCII 或为空时返回 `{"ok":false,"error":"invalid command"}`；单条应答超过 `1536` 字节时返回 `{"ok":false,"error":"reply overflow"}`。
 - **延迟切换节点地址**：通过 CAN 修改 `can_node_id` 时，固件先发送完当前节点下的配置应答并等待发送 FIFO 排空（或最长 `100 ms` 保护等待），随后再把 Filter 0/1 切换为新 `can_node_id`。
-- **能力探测**：固件在 `info` 中返回 `"can_isotp": 1` 表示支持该管理通道。`FDCAN1` 启用自动重传并配置 2 组标准滤波器；发生 Bus-Off 时会同步复位 CAN ISO-TP 收发状态。
+- **能力探测**：`info` 返回 `"fw": 5` 即表示支持该管理通道。`FDCAN1` 启用自动重传并配置 2 组标准滤波器；发生 Bus-Off 时会同步复位 CAN ISO-TP 收发状态。

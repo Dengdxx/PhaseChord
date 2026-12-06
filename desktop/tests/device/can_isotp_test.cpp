@@ -65,8 +65,7 @@ class LoopbackCanTransport final : public device::CanTransport {
   bool emit_async_signals = false;
   bool estop_seen = false;
   bool periodic_telemetry = false;
-  bool advertise_serial_impedance = false;
-  bool advertise_tone = false;
+  int fw_version = 4;
   bool tone_active = false;
   QList<int> realtime_opcodes;
   int mgmt_commands_handled = 0;
@@ -230,25 +229,15 @@ class LoopbackCanTransport final : public device::CanTransport {
     const QString qline = QString::fromStdString(line).trimmed();
     QByteArray replyBytes;
     if (qline == QStringLiteral("info")) {
-      QJsonObject obj{
+      const QJsonObject obj{
           {QStringLiteral("ok"), true},
-          {QStringLiteral("fw"), 4},
+          {QStringLiteral("fw"), fw_version},
           {QStringLiteral("device_id"), 0x10000468},
           {QStringLiteral("board_uid"),
            QStringLiteral("00112233445566778899aabb")},
-          {QStringLiteral("trace_stream"), 0},
-          {QStringLiteral("trace_adc"), 0},
-          {QStringLiteral("can_isotp"), 1},
           {QStringLiteral("git"), QStringLiteral("isotp-test")},
           {QStringLiteral("profile"), QStringLiteral("sim")},
       };
-      if (advertise_serial_impedance) {
-        obj.insert(QStringLiteral("serial_impedance"), 1);
-        obj.insert(QStringLiteral("can_impedance"), 1);
-      }
-      if (advertise_tone) {
-        obj.insert(QStringLiteral("tone"), 1);
-      }
       replyBytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
     } else if (qline == QStringLiteral("status")) {
       const QJsonObject obj{
@@ -290,7 +279,7 @@ class LoopbackCanTransport final : public device::CanTransport {
       replyBytes = QByteArrayLiteral("{\"ok\":true}");
     } else if (qline.startsWith(QStringLiteral("tone "))) {
       replyBytes =
-          QByteArrayLiteral("{\"ok\":false,\"reason\":\"tone_voltage\"}");
+          QByteArrayLiteral("{\"ok\":false,\"error\":\"tone_voltage\"}");
     } else if (qline == QStringLiteral("ping") ||
                qline == QStringLiteral("estop")) {
       replyBytes = QByteArrayLiteral("{\"ok\":true}");
@@ -403,7 +392,7 @@ void TestConsoleAndCanMux() {
   // 单帧往返。
   const auto info = console.exchange(QStringLiteral("info"), 500);
   Require(info.value(QStringLiteral("ok")).toBool() &&
-              info.value(QStringLiteral("can_isotp")).toInt() == 1,
+              info.value(QStringLiteral("fw")).toInt() == 4,
           QStringLiteral("ISO-TP info reply mismatch"));
 
   // 超过 1000 字节的长应答，覆盖多次流控与连续帧序号回绕。
@@ -581,7 +570,6 @@ void TestSerialSessionAsyncCan() {
   QStringList actions;
   bool lastPeriodic = false;
   QString disconnectMessage;
-  QString traceFailure;
   bool busySeen = false;
   QObject::connect(&session, &SerialSession::reply, &session,
                    [&](const QString& action, const QJsonObject& obj) {
@@ -602,8 +590,6 @@ void TestSerialSessionAsyncCan() {
   QObject::connect(
       &session, &SerialSession::disconnected, &session,
       [&](const QString& message) { disconnectMessage = message; });
-  QObject::connect(&session, &SerialSession::traceDownloadFailed, &session,
-                   [&](const QString& message) { traceFailure = message; });
 
   Require(session.openCanTransport(
               board, 1,
@@ -611,11 +597,6 @@ void TestSerialSessionAsyncCan() {
           QStringLiteral("SerialSession::openCanTransport failed"));
   Require(session.connected(),
           QStringLiteral("SerialSession should be connected"));
-
-  // CAN 模式明确拒绝读取串口旧版板上录波。
-  session.downloadTrace();
-  Require(!traceFailure.isEmpty(),
-          QStringLiteral("CAN SerialSession must reject downloadTrace"));
 
   session.refresh();
   QElapsedTimer timer;
@@ -660,11 +641,11 @@ void TestSerialSessionAsyncCan() {
   }
   Require(!session.connected() && !disconnectMessage.isEmpty(),
           QStringLiteral("transport error did not disconnect SerialSession"));
-  // 4. info 声明 serial_impedance 时 refresh() 自动追加 impedance 就绪查询。
+  // 4. fw >= 5 时 refresh() 自动追加 impedance 就绪查询，fw < 5 时不追加。
   {
     auto impBoard = std::make_shared<LoopbackCanTransport>(1);
     impBoard->emit_async_signals = true;
-    impBoard->advertise_serial_impedance = true;
+    impBoard->fw_version = 5;
     SerialSession impSession;
     QStringList impActions;
     QObject::connect(&impSession, &SerialSession::reply,
@@ -681,8 +662,7 @@ void TestSerialSessionAsyncCan() {
     }
     Require(
         !impSession.busy() && impActions.contains(QStringLiteral("impedance")),
-        QStringLiteral("serial_impedance capability did not append "
-                       "ready impedance"));
+        QStringLiteral("fw>=5 refresh did not append ready impedance"));
   }
 }
 
@@ -716,7 +696,7 @@ void TestToneSession() {
                    });
   auto board = std::make_shared<LoopbackCanTransport>(1);
   board->emit_async_signals = true;
-  board->advertise_tone = true;
+  board->fw_version = 5;
   session.select(SerialSession::Source::Can);
   Require(session.openCanTransport(board, 1),
           u"tone loopback failed to open"_s);
@@ -744,8 +724,8 @@ void TestToneSession() {
           u"CAN tone rejection test did not reach firmware"_s);
   wait();
   Require(command_ok && command_reply[u"ok"_s] == false &&
-              command_reply[u"reason"_s] == u"tone_voltage"_s,
-          u"CAN tone rejection lost firmware reason"_s);
+              command_reply[u"error"_s] == u"tone_voltage"_s,
+          u"CAN tone rejection lost firmware error"_s);
   session.close();
   Require(!session.supportsTone(), u"CAN tone capability survived closing"_s);
 

@@ -59,7 +59,6 @@
 #include "device/gui_proxy.hpp"
 #include "device/serial_session.hpp"
 #include "device/status_readback.hpp"
-#include "device/trace_support.hpp"
 #include "hardware_guide/guide_calibration_panel.hpp"
 #include "hardware_guide/guide_firmware_identity.hpp"
 #include "hardware_guide/guide_saved_configuration.hpp"
@@ -316,13 +315,6 @@ class Workbench : public WorkbenchFrame {
     pages_->addWidget(tone_slot_);
     waves_ = new WavePage(nullptr, &settings_);
     waves_->setAppearance(appearance_);
-    waves_->setLiveControls(
-        [this] {
-          if (!worker_ && !spin_active_ && !tone_output_locked_ &&
-              !OutputUnknown())
-            session_.startLiveTrace();
-        },
-        [this] { session_.stopLiveTrace(); });
     pages_->addWidget(waves_);
     motors_slot_ = new QWidget;
     motors_slot_->setObjectName(u"motorProfileSlot"_s);
@@ -338,7 +330,6 @@ class Workbench : public WorkbenchFrame {
     pages_->addWidget(appearance_slot_);
     auto canStartSpinOp = [this](bool allowWhenUnknown = false) {
       return !worker_ && !tone_output_locked_ && !session_.busy() &&
-             !session_.liveTraceActive() &&
              (allowWhenUnknown || !OutputUnknown());
     };
     connect(guide_, &HardwareGuidePage::statusDetailsRequested, status_dialog_,
@@ -366,8 +357,8 @@ class Workbench : public WorkbenchFrame {
           [this, calibration](const QString& task, const QString& action,
                               const QJsonObject& expected) {
             if (worker_ || spin_active_ || tone_output_locked_ ||
-                proxy_command_active_ || session_.liveTraceActive() ||
-                session_.busy() || !session_.connected() || OutputUnknown() ||
+                proxy_command_active_ || session_.busy() ||
+                !session_.connected() || OutputUnknown() ||
                 expected["board_uid"] != info_reply_["board_uid"])
               return;
             const auto target = CurrentTarget();
@@ -638,16 +629,6 @@ class Workbench : public WorkbenchFrame {
             ReadSpinParameters();
           }
         });
-    connect(&session_, &SerialSession::liveTraceStarted, this, [this](double tick_hz, unsigned decimation, bool include_adc) {
-      waves_loaded_ = true;
-      waves_->beginLive(tick_hz, decimation, include_adc);
-      UpdateButtons();
-    });
-    connect(&session_, &SerialSession::liveTraceSample, waves_, &WavePage::appendLiveSample);
-    connect(&session_, &SerialSession::liveTraceEnded, this, [this](const QString& reason) {
-      waves_->endLive(reason);
-      UpdateButtons();
-    });
     connect(nav_, &QTabBar::currentChanged, this, [this](int index) {
       if (current_tab_ == kMotorsTab && index != kMotorsTab &&
           motor_profiles_ && !motor_profiles_->confirmLeave()) {
@@ -675,30 +656,6 @@ class Workbench : public WorkbenchFrame {
       if (index == kToneTab) RefreshToneParameters();
       UpdateBannerConnection();
     });
-    connect(read_trace_, &QPushButton::clicked, this, [this] {
-      // 先选父目录再发请求；读取完成后 saveBoardTrace 会在其下新建试验目录。
-      trace_parent_ = QFileDialog::getExistingDirectory(
-          this, u"选择录波保存位置（将新建试验目录）"_s,
-          QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation));
-      if (!trace_parent_.isEmpty()) {
-        session_.downloadTrace();
-        if (session_.busy()) {
-          ShowFeedback(u"正在读取板上已完成的录波…"_s);
-        }
-      }
-    });
-    connect(&session_, &SerialSession::traceDownloadFailed, this,
-            [this](const QString& reason) { ShowFeedback(reason); });
-    connect(&session_, &SerialSession::traceDownloaded, this, [this](double tick_hz, const QJsonArray& rows) {
-      QString error;
-      const auto dir = wave::saveBoardTrace(trace_parent_, tick_hz, rows, error);
-      if (dir.isEmpty()) {
-        ShowFeedback(error);
-        return;
-      }
-      ShowFeedback({});
-      showWaves(dir, {});
-    });
 
     connect(&session_, &SerialSession::reply, this,
             [this](const QString& action, const QJsonObject& reply) {
@@ -716,8 +673,7 @@ class Workbench : public WorkbenchFrame {
     proxy_refresh_timer_.setInterval(300);
     connect(&proxy_refresh_timer_, &QTimer::timeout, this, [this] {
       if (!proxy_state_dirty_ || worker_ || spin_active_ ||
-          proxy_command_active_ || !session_.connected() || session_.busy() ||
-          session_.liveTraceActive()) {
+          proxy_command_active_ || !session_.connected() || session_.busy()) {
         return;
       }
       proxy_state_dirty_ = false;
@@ -1017,8 +973,7 @@ class Workbench : public WorkbenchFrame {
 
   void RefreshToneParameters() {
     if (current_tab_ != kToneTab || !tone_controller_ ||
-        !session_.connected() || tone_output_locked_ || worker_ ||
-        spin_active_ || session_.liveTraceActive())
+        !session_.connected() || tone_output_locked_ || worker_ || spin_active_)
       return;
     if (session_.source() == Source::Calibrated) {
       tone_parameters_pending_ = false;
@@ -1181,8 +1136,6 @@ class Workbench : public WorkbenchFrame {
     connect_ = new QPushButton(u"连接"_s);
     connect_->setObjectName(u"primary"_s);
     port_row->addWidget(connect_);
-    read_trace_ = new QPushButton(u"读取板上录波"_s);
-    port_row->addWidget(read_trace_);
     layout->addWidget(port_controls_);
 
     can_controls_ = new QWidget;
@@ -1504,8 +1457,7 @@ class Workbench : public WorkbenchFrame {
 
   void WriteParameters(const QJsonObject& values, ParameterOperation origin) {
     if (values.isEmpty() || !session_.connected() || worker_ || spin_active_ ||
-        tone_output_locked_ || session_.busy() || session_.liveTraceActive() ||
-        OutputUnknown())
+        tone_output_locked_ || session_.busy() || OutputUnknown())
       return;
     parameter_operation_ = origin;
     if (origin == ParameterOperation::CalibrationWrite)
@@ -1686,7 +1638,7 @@ class Workbench : public WorkbenchFrame {
 
   void ReadRam(const QString& path) {
     if (OutputUnknown() || tone_output_locked_ || worker_ || spin_active_ ||
-        !session_.connected() || session_.busy() || session_.liveTraceActive())
+        !session_.connected() || session_.busy())
       return;
     const QString uid = info_reply_.value(u"board_uid"_s).toString();
     if (uid.isEmpty()) return;
@@ -1798,11 +1750,10 @@ class Workbench : public WorkbenchFrame {
     const bool job_active = worker_ != nullptr || spin_active_;
     if (tone_controller_)
       tone_controller_->setExternalBlocked(
-          job_active || proxy_command_active_ || session_.liveTraceActive() ||
-          OutputUnknown());
+          job_active || proxy_command_active_ || OutputUnknown());
     const bool tone_owns_link = tone_output_locked_ && connected;
     // 连接身份与临时占用分开传递，查询和同设备交接不代表板卡已断开。
-    const bool session_busy = session_.busy() || session_.liveTraceActive();
+    const bool session_busy = session_.busy();
     const QString port_name = port_->currentData().toString();
     const QString link_label =
         can ? u"CAN #%1"_s.arg(can_node_->value())
@@ -1825,7 +1776,7 @@ class Workbench : public WorkbenchFrame {
     nav_->setEnabled(!job_active);
     const bool can_read_ram =
         connected && !job_active && !tone_owns_link && !session_.busy() &&
-        !session_.liveTraceActive() && !OutputUnknown() &&
+        !OutputUnknown() &&
         !info_reply_.value(u"board_uid"_s).toString().isEmpty();
     read_ram_->setEnabled(can_read_ram);
     backup_->setEnabled(can_read_ram);
@@ -1849,23 +1800,7 @@ class Workbench : public WorkbenchFrame {
                                connected && !session_.busy());
     refresh_->setEnabled(!job_active && connected && !session_.busy());
     ShowSelectedAction();
-    const bool live_supported = session_.supportsLiveTrace();
-    const bool cached_supported = session_.supportsCachedTrace();
-    // 借出串口时保留该板卡的按钮位置，命令能否发送仍由当前会话决定。
-    read_trace_->setVisible(
-        serial && LinkAvailable() && info_reply_.value(u"ok"_s) == true &&
-        device::traceMode(info_reply_) == device::TraceMode::Cached);
-    read_trace_->setEnabled(!job_active && !tone_owns_link && serial &&
-                            connected && !session_.busy() && cached_supported);
-    read_trace_->setToolTip(
-        serial && connected && !session_.busy() && !live_supported &&
-                !cached_supported
-            ? u"当前固件不提供板上录波。请用外部示波器测量瞬态。"_s
-            : u"读取已完成的 64 点记录，保存并打开波形。"_s);
-    waves_->setLiveAvailable(!job_active && !tone_owns_link &&
-                             !OutputUnknown() && serial && connected &&
-                             live_supported &&
-                             (!session_.busy() || session_.liveTraceActive()));
+    waves_->setLiveAvailable(false);
     UpdateBannerConnection();
   }
 
@@ -1899,8 +1834,7 @@ class Workbench : public WorkbenchFrame {
       return;
     }
     if (nav_->currentIndex() == kWaveTab) {
-      setBannerBadge(session_.liveTraceActive() ? u"实时示波"_s : u"录波回放"_s,
-                     session_.liveTraceActive() ? ok_dot : muted_dot);
+      setBannerBadge(u"录波回放"_s, muted_dot);
       return;
     }
     if (can) {
@@ -1964,15 +1898,12 @@ class Workbench : public WorkbenchFrame {
     if (tone_output_locked_) {
       st.busy = true;
       st.busy_reason = u"电机音频正在输出或等待静音核对。"_s;
-    } else if (session_.liveTraceActive()) {
-      st.busy = true;
-      st.busy_reason = u"GUI 正在进行实时示波，请先停止示波再执行 CLI 命令。"_s;
     } else if (proxy_command_active_) {
       st.busy = true;
       st.busy_reason = u"GUI 代理正在处理上一条命令。"_s;
     } else if (session_.busy()) {
       st.busy = true;
-      st.busy_reason = u"GUI 正在刷新设备状态或读取录波。"_s;
+      st.busy_reason = u"GUI 正在刷新设备状态。"_s;
     }
     return st;
   }
@@ -2336,8 +2267,6 @@ class Workbench : public WorkbenchFrame {
   WavePage* waves_;
   HardwareGuidePage* guide_ = nullptr;
   bool waves_loaded_ = false;
-  QPushButton* read_trace_;
-  QString trace_parent_;
   std::array<QLabel*, 4> metrics_{};
   QJsonObject hints_;
   QJsonObject info_reply_;
