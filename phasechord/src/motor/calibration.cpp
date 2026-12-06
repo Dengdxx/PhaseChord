@@ -18,6 +18,34 @@ constexpr float kTwoPi = 6.28318530717958647692f;
 constexpr float kLeadTurns = 1.0f / 16.0f;
 constexpr float kSweepTurns = 1.0f + 2.0f * kLeadTurns;
 
+// 高斯空间核查找表：exp(-0.5 * z²)，z 均匀分布于 [0, 3]（共 64 段、65 点）。
+constexpr std::array<float, 65> kGaussianLut = {
+    1.0f,          0.99890197f,   0.995615111f,  0.990161027f,  0.982575469f,
+    0.972907936f,  0.961221141f,  0.947590333f,  0.932102492f,  0.914855401f,
+    0.895956621f,  0.875522375f,  0.853676361f,  0.830548506f,  0.806273688f,
+    0.78099043f,   0.754839602f,  0.727963126f,  0.700502719f,  0.672598678f,
+    0.644388725f,  0.616006927f,  0.587582697f,  0.559239889f,  0.531095991f,
+    0.503261427f,  0.47583897f,   0.448923259f,  0.422600443f,  0.396947918f,
+    0.372034186f,  0.347918809f,  0.324652467f,  0.3022771f,    0.280826137f,
+    0.2603248f,    0.240790474f,  0.222233128f,  0.204655791f,  0.188055056f,
+    0.172421624f,  0.157740854f,  0.143993333f,  0.131155443f,  0.119199928f,
+    0.108096445f,  0.0978120957f, 0.0883119468f, 0.0795595087f, 0.071517194f,
+    0.0641467385f, 0.0574095883f, 0.0512672504f, 0.0456816054f, 0.0406151844f,
+    0.0360314087f, 0.0318947934f, 0.0281711181f, 0.0248275643f, 0.0218328225f,
+    0.0191571718f, 0.0167725326f, 0.0146524968f, 0.0127723368f, 0.0111089965f,
+};
+
+inline float GaussianWeight(float z) {
+  if (!(z >= 0.0f && z < 3.0f)) {
+    return 0.0f;
+  }
+  const float scaled = z * (64.0f / 3.0f);
+  const auto index = std::min(63U, static_cast<unsigned int>(scaled));
+  const float fraction = scaled - static_cast<float>(index);
+  return kGaussianLut[index] +
+         fraction * (kGaussianLut[index + 1U] - kGaussianLut[index]);
+}
+
 bool Positive(float value) { return std::isfinite(value) && value > 0.0f; }
 
 }  // namespace
@@ -63,10 +91,23 @@ const char* Calibration::SettingsBlocker(CalibrationKind kind, const Calibration
       if (!Positive(settings.voltage_v)) { return "calibration_voltage"; }
       return Positive(settings.sweep_electrical_turns_s) ? nullptr : "calibration_speed";
     case CalibrationKind::kCogging:
-      // 保持容差须小于半个分度，否则相邻节点的采集窗口会重叠。
-      return Positive(settings.average_s) && Positive(settings.position_tolerance_turns) &&
-             settings.position_tolerance_turns < 0.5f / kCoggingTableSize &&
-             Positive(settings.velocity_tolerance_turns_s) ? nullptr : "calibration_timing";
+      if (!Positive(settings.cogging_current_limit_a) ||
+          settings.cogging_current_limit_a > settings.max_current_a) {
+        return "calibration_current";
+      }
+      if (!Positive(settings.cogging_speed_turns_s) ||
+          !Positive(settings.cogging_start_speed_turns_s) ||
+          settings.cogging_start_speed_turns_s <
+              settings.cogging_speed_turns_s) {
+        return "calibration_speed";
+      }
+      return Positive(settings.cogging_ramp_s) &&
+                     std::isfinite(settings.cogging_coarse_s) &&
+                     settings.cogging_coarse_s >= 0.0f &&
+                     Positive(settings.cogging_fine_s) &&
+                     Positive(settings.cogging_min_turns)
+                 ? nullptr
+                 : "calibration_timing";
     default:
       return "unknown_action";
   }
@@ -126,6 +167,16 @@ bool Calibration::Start(CalibrationKind kind, const CalibrationSettings& setting
   direction_ = 0;
   table_mean_ = 0.0f;
   table_scale_ = 0.0f;
+  cogging_reverse_ = false;
+  cogging_velocity_ref_ = 0.0f;
+  cogging_forward_scale_ = 0.0f;
+  cogging_target_frac_ = 0.0f;
+  cogging_target_roundoff_ = 0.0f;
+  cogging_travel_origin_whole_ = 0;
+  cogging_travel_origin_frac_ = 0.0f;
+  cogging_last_frac_ = 0.0f;
+  cogging_last_frac_valid_ = false;
+  cogging_fine_turns_ = 0.0f;
   ChangeStage(Stage::kBegin);
   return true;
 }
@@ -182,7 +233,8 @@ CalibrationAction Calibration::Step(const CalibrationInput& input,
   if (current_squared > settings_.max_current_a * settings_.max_current_a) {
     return Fail(CalibrationFailure::kOvercurrent);
   }
-  if (stage_ == Stage::kReduce || stage_ == Stage::kQuantize) {
+  if (stage_ == Stage::kCombine || stage_ == Stage::kReduce ||
+      stage_ == Stage::kQuantize) {
     return StepTable();
   }
   switch (kind_) {
@@ -535,91 +587,281 @@ CalibrationAction Calibration::StepInductance(const CalibrationInput& input) {
   return SweepVoltage(sincos);
 }
 
-CalibrationAction Calibration::CoggingPosition() const {
-  // 从起点前一格正向接近；到达最后一格后再走一格作为反向接近的准备点。
-  // 正反向都在同一组展开坐标上采集，避免把跨零误当成一整圈的位置误差。
-  int grid = cogging_start_grid_;
-  switch (stage_) {
-    case Stage::kSettle: --grid; break;
-    case Stage::kSweep: grid += point_; break;
-    case Stage::kReverseSettle: grid += kCoggingTableSize; break;
-    case Stage::kReverseSweep: grid += kCoggingTableSize - 1 - point_; break;
-    default: break;
+float Calibration::InterpolateWorkingTable(float fractional_turns) const {
+  // 与 CoggingCurrentFromCounts 一致的单圈线性插值；对截断下标取模以防贴近 1
+  // 处舍入到 256。
+  const float index = fractional_turns * kCoggingTableSize;
+  const auto raw_left = static_cast<unsigned int>(index);
+  const float fraction = index - static_cast<float>(raw_left);
+  const auto left = raw_left % kCoggingTableSize;
+  const auto right = (left + 1U) % kCoggingTableSize;
+  return table_[left] * (1.0f - fraction) + table_[right] * fraction;
+}
+
+void Calibration::AdvanceCoggingTarget(float delta_turns) {
+  // 整数圈与分数圈分离推进并补偿浮点舍入，确保低速恒速斜坡长期无偏。
+  const float step = delta_turns + cogging_target_roundoff_;
+  const float value = cogging_target_frac_ + step;
+  float integer = std::floor(value);
+  cogging_target_roundoff_ = step - (value - cogging_target_frac_);
+  cogging_target_frac_ = value - integer;
+  if (cogging_target_frac_ >= 1.0f) {
+    integer += 1.0f;
+    cogging_target_frac_ -= 1.0f;
+  } else if (cogging_target_frac_ < 0.0f) {
+    integer -= 1.0f;
+    cogging_target_frac_ += 1.0f;
   }
-  // 目标拆成整数圈和小数圈；grid−index 补回跨零借位，避免大圈数下丢失单圈精度。
-  const int index = WrapIndex(grid, kCoggingTableSize);
-  return {CalibrationDrive::kPosition, 0.0f, 0.0f,
-          position_origin_turns_ + (grid - index) / kCoggingTableSize,
-          static_cast<float>(index) / kCoggingTableSize};
+  position_origin_turns_ += static_cast<std::int64_t>(integer);
+  cogging_target_roundoff_ += value - (cogging_target_frac_ + integer);
+}
+
+CalibrationAction Calibration::CoggingAction(float velocity_turns_s,
+                                             bool inject_feedforward,
+                                             float fractional_turns) const {
+  return {
+      CalibrationDrive::kPosition,
+      0.0f,
+      0.0f,
+      position_origin_turns_,
+      cogging_target_frac_,
+      velocity_turns_s,
+      inject_feedforward ? InterpolateWorkingTable(fractional_turns) : 0.0f};
 }
 
 CalibrationAction Calibration::StepCogging(const CalibrationInput& input) {
   if (!std::isfinite(input.iq_a)) {
     return Fail(CalibrationFailure::kInvalidSample);
   }
-  if (stage_ == Stage::kBegin) {
-    // 记录标定起点的多圈坐标和起始网格；首个目标退一格，使正向从下方接近节点，反向从上方返回。
-    position_origin_turns_ = input.position.whole_turns;
-    cogging_start_grid_ = static_cast<int>(std::round(input.position.fractional_turns * kCoggingTableSize));
-    ChangeStage(Stage::kSettle);
-    return CoggingPosition();
-  }
+  const float dir = cogging_reverse_ ? -1.0f : 1.0f;
+  switch (stage_) {
+    case Stage::kBegin:
+      position_origin_turns_ = input.position.whole_turns;
+      cogging_target_frac_ = input.position.fractional_turns;
+      cogging_target_roundoff_ = 0.0f;
+      cogging_reverse_ = false;
+      cogging_velocity_ref_ = 0.0f;
+      cogging_forward_scale_ = 0.0f;
+      point_ = 0;
+      ChangeStage(Stage::kClear);
+      return CoggingAction(0.0f, false, input.position.fractional_turns);
 
-  const auto target = CoggingPosition();
-  const float error = static_cast<float>(input.position.whole_turns - target.position_whole_turns) +
-                      (input.position.fractional_turns - target.position_fractional_turns);
-  // 偏离容差或仍在动就重新等待当前点；ChangeStage(stage_) 清空该点的计时与均值。
-  if (std::abs(error) > settings_.position_tolerance_turns ||
-      std::abs(input.position.velocity_turns_s) > settings_.velocity_tolerance_turns_s) {
-    ChangeStage(stage_);
-    return target;
-  }
-  if (stage_s_ < settings_.settle_s) {
-    stage_s_ += input.dt_s;
-    return target;
-  }
-  if (stage_ == Stage::kSettle || stage_ == Stage::kReverseSettle) {
-    ChangeStage(stage_ == Stage::kSettle ? Stage::kSweep : Stage::kReverseSweep);
-    return CoggingPosition();
-  }
+    case Stage::kClear:
+      // 在开桥保持零速下分拍清零工作表，避免在控制锁内批量写内存。
+      table_[point_] = 0.0f;
+      ++point_;
+      cogging_velocity_ref_ = 0.0f;
+      if (point_ >= kCoggingTableSize) {
+        point_ = 0;
+        ChangeStage(Stage::kRampUp);
+      }
+      return CoggingAction(0.0f, false, input.position.fractional_turns);
 
-  // 位置和速度都稳定后才累计保持电流；移动与等待过程不计入均值。
-  sum_ += input.iq_a * input.dt_s;
-  measurement_s_ += input.dt_s;
-  if (measurement_s_ < settings_.average_s) {
-    return target;
-  }
+    case Stage::kRampUp: {
+      stage_s_ += input.dt_s;
+      const float ramp_u =
+          std::clamp(stage_s_ / settings_.cogging_ramp_s, 0.0f, 1.0f);
+      const float v_ref = dir * settings_.cogging_start_speed_turns_s * ramp_u;
+      AdvanceCoggingTarget(v_ref * input.dt_s);
+      cogging_velocity_ref_ = v_ref;
+      if (stage_s_ >= settings_.cogging_ramp_s + settings_.settle_s) {
+        cogging_travel_origin_whole_ = input.position.whole_turns;
+        cogging_travel_origin_frac_ = input.position.fractional_turns;
+        cogging_last_frac_ = input.position.fractional_turns;
+        cogging_last_frac_valid_ = true;
+        cogging_fine_turns_ = 0.0f;
+        ChangeStage(settings_.cogging_coarse_s > 0.0f ? Stage::kCoarse
+                                                      : Stage::kFine);
+      }
+      return CoggingAction(v_ref, false, input.position.fractional_turns);
+    }
 
-  const bool reverse = stage_ == Stage::kReverseSweep;
-  const int index = static_cast<int>(target.position_fractional_turns * kCoggingTableSize);
-  const float mean_current = sum_ / measurement_s_;
-  if (reverse) {
-    // 正反向同节点取均值，抵消随方向反号的摩擦；恒定负载留给整圈均值扣除。
-    table_[index] = 0.5f * (table_[index] + mean_current);
-    table_mean_ += table_[index];
-  } else {
-    table_[index] = mean_current;
+    case Stage::kCoarse: {
+      stage_s_ += input.dt_s;
+      const float u =
+          settings_.cogging_coarse_s > 0.0f
+              ? std::clamp(stage_s_ / settings_.cogging_coarse_s, 0.0f, 1.0f)
+              : 1.0f;
+      const float s = u * u * (3.0f - 2.0f * u);
+      const float speed = settings_.cogging_start_speed_turns_s +
+                          (settings_.cogging_speed_turns_s -
+                           settings_.cogging_start_speed_turns_s) *
+                              s;
+      const float v_ref = dir * speed;
+      AdvanceCoggingTarget(v_ref * input.dt_s);
+      cogging_velocity_ref_ = v_ref;
+      if (stage_s_ >= settings_.cogging_coarse_s) {
+        cogging_fine_turns_ = 0.0f;
+        ChangeStage(Stage::kFine);
+      }
+      return CoggingAction(v_ref, true, input.position.fractional_turns);
+    }
+
+    case Stage::kFine: {
+      stage_s_ += input.dt_s;
+      const float v_ref = dir * settings_.cogging_speed_turns_s;
+      AdvanceCoggingTarget(v_ref * input.dt_s);
+      cogging_velocity_ref_ = v_ref;
+      if (stage_s_ >= settings_.cogging_fine_s) {
+        const float travel =
+            dir *
+            (static_cast<float>(input.position.whole_turns -
+                                cogging_travel_origin_whole_) +
+             (input.position.fractional_turns - cogging_travel_origin_frac_));
+        if (!(travel >= settings_.cogging_min_turns)) {
+          return Fail(CalibrationFailure::kMotion);
+        }
+        cogging_velocity_ref_ = 0.0f;
+        cogging_last_frac_valid_ = false;
+        point_ = 0;
+        if (!cogging_reverse_) {
+          cogging_forward_scale_ = 0.0f;
+          ChangeStage(Stage::kForwardScale);
+          return CoggingAction(0.0f, false, input.position.fractional_turns);
+        }
+        table_mean_ = 0.0f;
+        ChangeStage(Stage::kCombine);
+        return {};
+      }
+      return CoggingAction(v_ref, true, input.position.fractional_turns);
+    }
+
+    case Stage::kForwardScale:
+      cogging_velocity_ref_ = 0.0f;
+      cogging_forward_scale_ =
+          std::max(cogging_forward_scale_, std::abs(table_[point_]));
+      ++point_;
+      if (point_ >= kCoggingTableSize) {
+        point_ = 0;
+        ChangeStage(Stage::kForwardPack);
+      }
+      return CoggingAction(0.0f, false, input.position.fractional_turns);
+
+    case Stage::kForwardPack: {
+      // 借用尚未启用的 result_.cogging_table 暂存正向结果，省去额外的 1 KB
+      // 浮点缓存。
+      cogging_velocity_ref_ = 0.0f;
+      const float normalized =
+          cogging_forward_scale_ > 0.0f
+              ? std::clamp(table_[point_] / cogging_forward_scale_, -1.0f, 1.0f)
+              : 0.0f;
+      result_.cogging_table[point_] =
+          static_cast<std::int16_t>(std::round(normalized * 32767.0f));
+      table_[point_] = 0.0f;
+      ++point_;
+      if (point_ >= kCoggingTableSize) {
+        point_ = 0;
+        ChangeStage(Stage::kReverseSettle);
+      }
+      return CoggingAction(0.0f, false, input.position.fractional_turns);
+    }
+
+    case Stage::kReverseSettle:
+      stage_s_ += input.dt_s;
+      cogging_velocity_ref_ = 0.0f;
+      if (stage_s_ >= settings_.settle_s) {
+        position_origin_turns_ = input.position.whole_turns;
+        cogging_target_frac_ = input.position.fractional_turns;
+        cogging_target_roundoff_ = 0.0f;
+        cogging_reverse_ = true;
+        ChangeStage(Stage::kRampUp);
+      }
+      return CoggingAction(0.0f, false, input.position.fractional_turns);
+
+    default:
+      return {};
   }
-  ++point_;
-  if (point_ < kCoggingTableSize) {
-    ChangeStage(stage_);
-    return CoggingPosition();
+}
+
+void Calibration::StepCoggingLearning(float fractional_turns,
+                                      float measured_velocity_turns_s,
+                                      float outer_iq_a, float dt_s) {
+  if (state_ != CalibrationState::kRunning ||
+      kind_ != CalibrationKind::kCogging ||
+      (stage_ != Stage::kCoarse && stage_ != Stage::kFine) ||
+      !(dt_s > 0.0f && std::isfinite(dt_s)) ||
+      !std::isfinite(measured_velocity_turns_s) || !std::isfinite(outer_iq_a) ||
+      !(fractional_turns >= 0.0f && fractional_turns < 1.0f)) {
+    return;
   }
-  point_ = 0;
-  if (!reverse) {
-    ChangeStage(Stage::kReverseSettle);
-    return CoggingPosition();
+  const float abs_vel = std::abs(cogging_velocity_ref_);
+  if (!(abs_vel > 0.0f)) {
+    return;
   }
-  // 整圈均值包含恒定负载等与位置无关的分量，StepTable 会先减去它再求齿槽幅值。
-  table_mean_ /= kCoggingTableSize;
-  ChangeStage(Stage::kReduce);
-  return {};
+  if (!cogging_last_frac_valid_) {
+    cogging_last_frac_ = fractional_turns;
+    cogging_last_frac_valid_ = true;
+    return;
+  }
+  float delta_turns = fractional_turns - cogging_last_frac_;
+  if (delta_turns > 0.5f) {
+    delta_turns -= 1.0f;
+  } else if (delta_turns < -0.5f) {
+    delta_turns += 1.0f;
+  }
+  cogging_last_frac_ = fractional_turns;
+  const float dir = cogging_reverse_ ? -1.0f : 1.0f;
+  const float forward_bins = dir * delta_turns * kCoggingTableSize;
+  const float forward_vel = dir * measured_velocity_turns_s;
+  // 按真实正向位移加权，并在堵转、反转或超调回弹时冻结更新，避免原地堆出虚拟刚度墙。
+  if (!(forward_bins > 0.0f) ||
+      !(forward_vel >= 0.25f * abs_vel && forward_vel <= 4.0f * abs_vel)) {
+    return;
+  }
+  const float clamped_bins = std::min(forward_bins, 4.0f);
+  if (stage_ == Stage::kFine) {
+    cogging_fine_turns_ += clamped_bins * (1.0f / kCoggingTableSize);
+  }
+  // 无量纲单圈学习率：精调段随实际学得圈数按 Robbins-Monro
+  // 衰减，抑噪而不丢失低频跟踪。
+  constexpr float kBaseRho = 0.75f;
+  constexpr float kFineDecayTurns = 3.0f;
+  constexpr float kSqrtTwoPi = 2.5066282746f;
+  const float rho =
+      stage_ == Stage::kFine
+          ? kBaseRho / (1.0f + cogging_fine_turns_ / kFineDecayTurns)
+          : kBaseRho;
+  const float sigma_bins =
+      std::max(0.512f, abs_vel * 0.01f * kCoggingTableSize);
+  const float scale =
+      rho * outer_iq_a * clamped_bins / (kSqrtTwoPi * sigma_bins);
+  const float center = fractional_turns * kCoggingTableSize;
+  const int center_bin = static_cast<int>(std::floor(center + 0.5f));
+  const int half_width =
+      std::min(32, static_cast<int>(std::ceil(3.0f * sigma_bins)));
+  const float inv_sigma = 1.0f / sigma_bins;
+  const float limit = settings_.cogging_current_limit_a;
+  for (int offset = -half_width; offset <= half_width; ++offset) {
+    const int bin = center_bin + offset;
+    const float z = std::abs(static_cast<float>(bin) - center) * inv_sigma;
+    if (z >= 3.0f) {
+      continue;
+    }
+    const int idx = WrapIndex(bin, kCoggingTableSize);
+    table_[idx] =
+        std::clamp(table_[idx] + scale * GaussianWeight(z), -limit, limit);
+  }
 }
 
 CalibrationAction Calibration::StepTable() {
-  // 每拍只处理一个表项，256 项经 kReduce 与 kQuantize 共需 512 拍，期间轴保持关输出。
+  // 每拍只处理一个表项，256 项经 kCombine/kReduce/kQuantize
+  // 分拍执行，期间轴保持关输出。
   const bool cogging = kind_ == CalibrationKind::kCogging;
   const int size = cogging ? kCoggingTableSize : kEncoderBins;
+  if (stage_ == Stage::kCombine) {
+    // 正反向同位置取均值抵消方向摩擦与环路相位滞后，同时累计整圈直流偏置。
+    const float forward = static_cast<float>(result_.cogging_table[point_]) *
+                          (cogging_forward_scale_ / 32767.0f);
+    table_[point_] = 0.5f * (forward + table_[point_]);
+    table_mean_ += table_[point_];
+    ++point_;
+    if (point_ >= size) {
+      table_mean_ /= size;
+      point_ = 0;
+      ChangeStage(Stage::kReduce);
+    }
+    return {};
+  }
   // 先减去整圈均值：编码器表去掉换相偏置，齿槽表去掉恒定负载，只保留随位置变化的分量。
   const float centered = table_[point_] - table_mean_;
   if (stage_ == Stage::kReduce) {
@@ -662,13 +904,60 @@ float Calibration::progress() const {
   }
   // 各阶段按固定权重拼接，仅用于界面显示；同一阶段内随扫转或表项推进。
   const bool cogging = kind_ == CalibrationKind::kCogging;
-  const float point_fraction = static_cast<float>(point_) / (cogging ? kCoggingTableSize : kEncoderBins);
+  const float point_fraction =
+      static_cast<float>(point_) / (cogging ? kCoggingTableSize : kEncoderBins);
+  if (cogging) {
+    const float base = cogging_reverse_ ? 0.45f : 0.0f;
+    const float ramp_total = settings_.cogging_ramp_s + settings_.settle_s;
+    const bool has_coarse = settings_.cogging_coarse_s > 0.0f;
+    switch (stage_) {
+      case Stage::kBegin:
+      case Stage::kClear:
+        return 0.0f;
+      case Stage::kRampUp:
+        return base +
+               0.03f * (ramp_total > 0.0f
+                            ? std::clamp(stage_s_ / ramp_total, 0.0f, 1.0f)
+                            : 1.0f);
+      case Stage::kCoarse:
+        return base + 0.03f +
+               0.19f * std::clamp(stage_s_ / settings_.cogging_coarse_s, 0.0f,
+                                  1.0f);
+      case Stage::kFine: {
+        const float start = has_coarse ? 0.22f : 0.03f;
+        const float span = has_coarse ? 0.22f : 0.41f;
+        return base + start +
+               span *
+                   std::clamp(stage_s_ / settings_.cogging_fine_s, 0.0f, 1.0f);
+      }
+      case Stage::kForwardScale:
+        return 0.44f + 0.002f * point_fraction;
+      case Stage::kForwardPack:
+        return 0.442f + 0.003f * point_fraction;
+      case Stage::kReverseSettle:
+        return 0.445f +
+               0.005f * std::clamp(stage_s_ / settings_.settle_s, 0.0f, 1.0f);
+      case Stage::kCombine:
+        return 0.89f + 0.01f * point_fraction;
+      case Stage::kReduce:
+        return 0.90f + 0.05f * point_fraction;
+      case Stage::kQuantize:
+        return 0.95f + 0.05f * point_fraction;
+      default:
+        return 0.0f;
+    }
+  }
   switch (stage_) {
-    case Stage::kReduce: return 0.9f + 0.05f * point_fraction;
-    case Stage::kQuantize: return 0.95f + 0.05f * point_fraction;
-    case Stage::kSweep: return 0.45f * (cogging ? point_fraction : sweep_turns_ / kSweepTurns);
-    case Stage::kReverseSettle: return 0.45f;
-    case Stage::kReverseSweep: return 0.45f + 0.45f * (cogging ? point_fraction : 1.0f - sweep_turns_ / kSweepTurns);
+    case Stage::kReduce:
+      return 0.9f + 0.05f * point_fraction;
+    case Stage::kQuantize:
+      return 0.95f + 0.05f * point_fraction;
+    case Stage::kSweep:
+      return 0.45f * (sweep_turns_ / kSweepTurns);
+    case Stage::kReverseSettle:
+      return 0.45f;
+    case Stage::kReverseSweep:
+      return 0.45f + 0.45f * (1.0f - sweep_turns_ / kSweepTurns);
     case Stage::kMeasure:
       // R 有两个平台，各占测量阶段的一半；L 只有一段连续测量。
       return kind_ == CalibrationKind::kResistance

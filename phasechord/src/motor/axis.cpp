@@ -382,7 +382,7 @@ extern "C" bool G431_IO_OnEncoderObservation(uint16_t raw,
 }
 
 extern "C" bool G431_IO_EncoderNeedsSync(void) {
-  return axis.status().state == phasechord::AxisState::kCalibration;
+  return axis.calibration_needs_sync_encoder();
 }
 
 extern "C" bool G431_IO_RequireEncoder(void) {

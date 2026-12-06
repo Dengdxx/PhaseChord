@@ -4,6 +4,7 @@
 
 #include "motor/calibration.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -42,8 +43,13 @@ CalibrationSettings Settings() {
   settings.pulse_s = 0.0015f;
   settings.sweep_electrical_turns_s = 7.0f;
   settings.pole_pairs = 7;
-  settings.position_tolerance_turns = 0.0005f;
-  settings.velocity_tolerance_turns_s = 0.001f;
+  settings.cogging_speed_turns_s = 0.2f;
+  settings.cogging_start_speed_turns_s = 0.8f;
+  settings.cogging_current_limit_a = 1.5f;
+  settings.cogging_ramp_s = 0.1f;
+  settings.cogging_coarse_s = 1.5f;
+  settings.cogging_fine_s = 5.5f;
+  settings.cogging_min_turns = 1.0f;
   return settings;
 }
 
@@ -92,8 +98,28 @@ void TestElectrical(CalibrationKind kind) {
 
 void TestElectricalMotionDiagnostics(CalibrationKind kind, unsigned window) {
   Calibration calibration;
+  auto invalid_cogging = Settings();
+  invalid_cogging.cogging_speed_turns_s = 0.0f;
+  Check(std::strcmp(Calibration::SettingsBlocker(CalibrationKind::kCogging,
+                                                 invalid_cogging),
+                    "calibration_speed") == 0,
+        "cogging requires positive sweep speed");
+  invalid_cogging = Settings();
+  invalid_cogging.cogging_start_speed_turns_s =
+      0.5f * invalid_cogging.cogging_speed_turns_s;
+  Check(std::strcmp(Calibration::SettingsBlocker(CalibrationKind::kCogging,
+                                                 invalid_cogging),
+                    "calibration_speed") == 0,
+        "cogging start speed cannot fall below end speed");
+  invalid_cogging = Settings();
+  invalid_cogging.cogging_current_limit_a =
+      invalid_cogging.max_current_a + 0.1f;
+  Check(std::strcmp(Calibration::SettingsBlocker(CalibrationKind::kCogging,
+                                                 invalid_cogging),
+                    "calibration_current") == 0,
+        "cogging working current limit cannot exceed trip threshold");
+
   auto settings = Settings();
-  settings.velocity_tolerance_turns_s = 0.0f;
   settings.electrical_motion_window_samples = window;
   Check(calibration.Start(kind, settings), "start motion diagnostics test");
 
@@ -161,9 +187,29 @@ void TestElectricalMotionDiagnostics(CalibrationKind kind, unsigned window) {
 
 void TestElectricalIgnoresEncoderQuantization(CalibrationKind kind) {
   Calibration calibration;
+  auto invalid_cogging = Settings();
+  invalid_cogging.cogging_speed_turns_s = 0.0f;
+  Check(std::strcmp(Calibration::SettingsBlocker(CalibrationKind::kCogging,
+                                                 invalid_cogging),
+                    "calibration_speed") == 0,
+        "cogging requires positive sweep speed");
+  invalid_cogging = Settings();
+  invalid_cogging.cogging_start_speed_turns_s =
+      0.5f * invalid_cogging.cogging_speed_turns_s;
+  Check(std::strcmp(Calibration::SettingsBlocker(CalibrationKind::kCogging,
+                                                 invalid_cogging),
+                    "calibration_speed") == 0,
+        "cogging start speed cannot fall below end speed");
+  invalid_cogging = Settings();
+  invalid_cogging.cogging_current_limit_a =
+      invalid_cogging.max_current_a + 0.1f;
+  Check(std::strcmp(Calibration::SettingsBlocker(CalibrationKind::kCogging,
+                                                 invalid_cogging),
+                    "calibration_current") == 0,
+        "cogging working current limit cannot exceed trip threshold");
+
   auto settings = Settings();
   settings.settle_s = 0.004f;
-  settings.velocity_tolerance_turns_s = 0.01f;
   Check(calibration.Start(kind, settings), "start locked-axis calibration");
 
   auto input = Input(0.00005f);
@@ -181,6 +227,27 @@ void TestElectricalIgnoresEncoderQuantization(CalibrationKind kind) {
 }
 
 void TestResistanceTracksMotionAcrossVoltageLevels() {
+  auto invalid_cogging = Settings();
+  invalid_cogging.cogging_speed_turns_s = 0.0f;
+  Check(std::strcmp(Calibration::SettingsBlocker(CalibrationKind::kCogging,
+                                                 invalid_cogging),
+                    "calibration_speed") == 0,
+        "cogging requires positive sweep speed");
+  invalid_cogging = Settings();
+  invalid_cogging.cogging_start_speed_turns_s =
+      0.5f * invalid_cogging.cogging_speed_turns_s;
+  Check(std::strcmp(Calibration::SettingsBlocker(CalibrationKind::kCogging,
+                                                 invalid_cogging),
+                    "calibration_speed") == 0,
+        "cogging start speed cannot fall below end speed");
+  invalid_cogging = Settings();
+  invalid_cogging.cogging_current_limit_a =
+      invalid_cogging.max_current_a + 0.1f;
+  Check(std::strcmp(Calibration::SettingsBlocker(CalibrationKind::kCogging,
+                                                 invalid_cogging),
+                    "calibration_current") == 0,
+        "cogging working current limit cannot exceed trip threshold");
+
   auto settings = Settings();
   settings.settle_s = 0.004f;
   settings.average_s = 0.005f;
@@ -237,6 +304,27 @@ void RunResistance(Calibration& calibration, const CalibrationSettings& settings
 
 void TestResistanceOptions() {
   Calibration calibration;
+  auto invalid_cogging = Settings();
+  invalid_cogging.cogging_speed_turns_s = 0.0f;
+  Check(std::strcmp(Calibration::SettingsBlocker(CalibrationKind::kCogging,
+                                                 invalid_cogging),
+                    "calibration_speed") == 0,
+        "cogging requires positive sweep speed");
+  invalid_cogging = Settings();
+  invalid_cogging.cogging_start_speed_turns_s =
+      0.5f * invalid_cogging.cogging_speed_turns_s;
+  Check(std::strcmp(Calibration::SettingsBlocker(CalibrationKind::kCogging,
+                                                 invalid_cogging),
+                    "calibration_speed") == 0,
+        "cogging start speed cannot fall below end speed");
+  invalid_cogging = Settings();
+  invalid_cogging.cogging_current_limit_a =
+      invalid_cogging.max_current_a + 0.1f;
+  Check(std::strcmp(Calibration::SettingsBlocker(CalibrationKind::kCogging,
+                                                 invalid_cogging),
+                    "calibration_current") == 0,
+        "cogging working current limit cannot exceed trip threshold");
+
   auto settings = Settings();
   // β 轴注入正交电流，用于检验稳态响应是否真正沿 α 轴。
   RunResistance(calibration, settings, 0.8, 0.3f, -0.3f);
@@ -447,6 +535,27 @@ ServoSinCos RecordSweepSinCos(float radians) {
 }
 
 void TestEncoderSweepSinCosProvider() {
+  auto invalid_cogging = Settings();
+  invalid_cogging.cogging_speed_turns_s = 0.0f;
+  Check(std::strcmp(Calibration::SettingsBlocker(CalibrationKind::kCogging,
+                                                 invalid_cogging),
+                    "calibration_speed") == 0,
+        "cogging requires positive sweep speed");
+  invalid_cogging = Settings();
+  invalid_cogging.cogging_start_speed_turns_s =
+      0.5f * invalid_cogging.cogging_speed_turns_s;
+  Check(std::strcmp(Calibration::SettingsBlocker(CalibrationKind::kCogging,
+                                                 invalid_cogging),
+                    "calibration_speed") == 0,
+        "cogging start speed cannot fall below end speed");
+  invalid_cogging = Settings();
+  invalid_cogging.cogging_current_limit_a =
+      invalid_cogging.max_current_a + 0.1f;
+  Check(std::strcmp(Calibration::SettingsBlocker(CalibrationKind::kCogging,
+                                                 invalid_cogging),
+                    "calibration_current") == 0,
+        "cogging working current limit cannot exceed trip threshold");
+
   auto settings = Settings();
   settings.settle_s = 0.001f;
   settings.voltage_v = 1.5f;
@@ -505,53 +614,232 @@ void TestEncoderSweepSinCosProvider() {
 }
 
 void TestCogging() {
-  // 从整圈坐标原点出发、从 0.998 圈开始，正向扫描会跨过 whole_turns 进位。
+  // 从大整圈坐标原点（0.998 圈）出发，验证空间迭代学习算法能跨零稳定收敛，
+  // 并同时抵消多谐波齿槽、方向性库仑/粘滞摩擦、直流偏置负载及测速滞后。
   constexpr std::int64_t origin = std::int64_t{1} << 40;
   Calibration calibration;
+  auto invalid_cogging = Settings();
+  invalid_cogging.cogging_speed_turns_s = 0.0f;
+  Check(std::strcmp(Calibration::SettingsBlocker(CalibrationKind::kCogging,
+                                                 invalid_cogging),
+                    "calibration_speed") == 0,
+        "cogging requires positive sweep speed");
+  invalid_cogging = Settings();
+  invalid_cogging.cogging_start_speed_turns_s =
+      0.5f * invalid_cogging.cogging_speed_turns_s;
+  Check(std::strcmp(Calibration::SettingsBlocker(CalibrationKind::kCogging,
+                                                 invalid_cogging),
+                    "calibration_speed") == 0,
+        "cogging start speed cannot fall below end speed");
+  invalid_cogging = Settings();
+  invalid_cogging.cogging_current_limit_a =
+      invalid_cogging.max_current_a + 0.1f;
+  Check(std::strcmp(Calibration::SettingsBlocker(CalibrationKind::kCogging,
+                                                 invalid_cogging),
+                    "calibration_current") == 0,
+        "cogging working current limit cannot exceed trip threshold");
+
   auto settings = Settings();
-  settings.average_s = 0.001f;
-  settings.settle_s = 0.001f;
-  Check(calibration.Start(CalibrationKind::kCogging, settings), "start cogging calibration");
-  auto input = Input(0.001f);
-  input.position.whole_turns = origin;
-  input.position.fractional_turns = 0.998f;
-  double friction_a = 0.0;
+  settings.settle_s = 0.05f;
+  settings.cogging_speed_turns_s = 0.15f;
+  settings.cogging_start_speed_turns_s = 0.75f;
+  settings.cogging_current_limit_a = 1.2f;
+  settings.cogging_ramp_s = 0.2f;
+  settings.cogging_coarse_s = 3.5f;
+  settings.cogging_fine_s = 13.5f;
+  settings.cogging_min_turns = 1.0f;
+  settings.timeout_s = 50.0f;
+  Check(calibration.Start(CalibrationKind::kCogging, settings),
+        "start cogging calibration");
+
+  auto cogging_true = [](double turns) {
+    return 0.08 * std::cos(kTwoPi * turns) +
+           0.10 * std::sin(kTwoPi * 7.0 * turns) +
+           0.05 * std::cos(kTwoPi * 14.0 * turns) +
+           0.03 * std::cos(kTwoPi * 28.0 * turns);
+  };
+
+  constexpr double kKt = 0.04;
+  constexpr double kInertia = 2.0e-5;
+  constexpr double kVelKp = 0.08;  // N·m / (turn/s)，对应等效带宽约 100 Hz。
+  constexpr float kFastDt =
+      0.0005f;  // 2 kHz 快环、1 kHz 外环更新，覆盖多圈累计进度。
+  double rotor_turns = 0.998;
+  double rotor_vel = 0.0;
+  double measured_vel = 0.0;
   float last_progress = 0.0f;
   bool saw_wrap = false;
-  for (int i = 0; i < 5000 && calibration.state() == CalibrationState::kRunning; ++i) {
-    const double position = input.position.whole_turns - origin + input.position.fractional_turns;
-    input.iq_a = static_cast<float>(0.6 + 0.25 * std::cos(kTwoPi * position) + friction_a);
-    input.phase_a_a = input.iq_a;
-    input.phase_b_a = -0.5f * input.iq_a;
+  double outer_iq = 0.0;
+  int outer_div = 0;
+
+  auto input = Input(kFastDt);
+  for (int i = 0;
+       i < 120000 && calibration.state() == CalibrationState::kRunning; ++i) {
+    const double whole = std::floor(rotor_turns);
+    const double frac = rotor_turns - whole;
+    input.position.whole_turns = origin + static_cast<std::int64_t>(whole);
+    input.position.fractional_turns = static_cast<float>(frac);
+    input.position.velocity_turns_s = static_cast<float>(measured_vel);
     const auto action = calibration.Step(input);
     Check(calibration.progress() >= last_progress, "cogging progress is monotonic");
     last_progress = calibration.progress();
     if (action.drive == CalibrationDrive::kPosition) {
-      const double target = action.position_whole_turns - origin + action.position_fractional_turns;
-      if (target != position) {
-        Check(std::abs(target - position) <= 1.5 / kCoggingTableSize, "moves to adjacent hold positions in split coordinates");
-        // 注入与移动同向的 0.08 A 摩擦补偿电流，验证正反向取平均能抵消该分量。
-        friction_a = std::copysign(0.08, target - position);
+      saw_wrap = saw_wrap || action.position_whole_turns != origin;
+      ++outer_div;
+      if (outer_div >= 2) {
+        outer_div = 0;
+        outer_iq =
+            std::clamp(kVelKp * (action.velocity_turns_s - measured_vel) / kKt,
+                       -static_cast<double>(settings.cogging_current_limit_a),
+                       static_cast<double>(settings.cogging_current_limit_a));
+        calibration.StepCoggingLearning(input.position.fractional_turns,
+                                        input.position.velocity_turns_s,
+                                        static_cast<float>(outer_iq), 0.001f);
       }
-      saw_wrap = saw_wrap || action.position_whole_turns != input.position.whole_turns;
-      input.position.whole_turns = action.position_whole_turns;
-      input.position.fractional_turns = action.position_fractional_turns;
+      const double iq_cmd =
+          std::clamp(outer_iq + static_cast<double>(action.cogging_iq_a),
+                     -static_cast<double>(settings.cogging_current_limit_a),
+                     static_cast<double>(settings.cogging_current_limit_a));
+      const double friction =
+          0.07 * std::tanh(rotor_vel / 0.02) + 0.04 * rotor_vel;
+      const double accel_turns_s2 =
+          (iq_cmd - cogging_true(rotor_turns) - friction - 0.15) * kKt /
+          (kInertia * kTwoPi);
+      rotor_vel += accel_turns_s2 * kFastDt;
+      rotor_turns += rotor_vel * kFastDt;
+      // 注入等效于 200 Hz PLL 的一阶测速滞后。
+      measured_vel +=
+          (rotor_vel - measured_vel) * (kFastDt / (kFastDt + 0.0016));
+      input.iq_a = static_cast<float>(iq_cmd);
+      input.phase_a_a = input.iq_a;
+      input.phase_b_a = -0.5f * input.iq_a;
     }
   }
   const auto* result = calibration.result();
   Check(result && saw_wrap, "cogging completes across a multi-turn boundary");
-  Near(result->cogging_scale_a, 0.25, 2e-6, "cogging scale excludes DC load and directional friction");
+  Check(result->cogging_scale_a > 0.10f && result->cogging_scale_a < 0.30f,
+        "cogging scale excludes DC load and directional friction");
   double mean = 0.0;
+  double err_sq = 0.0;
+  double sig_sq = 0.0;
   for (int index = 0; index < kCoggingTableSize; ++index) {
     const float fraction = static_cast<float>(index) / kCoggingTableSize;
-    const float current = CoggingCurrent(result->cogging_table, result->cogging_scale_a, fraction);
-    Near(current, 0.25 * std::cos(kTwoPi * fraction), 5e-6, "cogging current at a quantized bin");
+    const double current = CoggingCurrent(result->cogging_table,
+                                          result->cogging_scale_a, fraction);
+    const double truth = cogging_true(fraction);
+    const double diff = current - truth;
     mean += current / kCoggingTableSize;
+    err_sq += diff * diff / kCoggingTableSize;
+    sig_sq += truth * truth / kCoggingTableSize;
   }
-  Near(mean, 0.0, 2e-6, "cogging table mean is removed");
-  Near(CoggingCurrent(result->cogging_table, result->cogging_scale_a, 1.0f - 0.5f / kCoggingTableSize),
-       result->cogging_scale_a / 32767.0f * (result->cogging_table.front() + result->cogging_table.back()) * 0.5f,
+  const double rms_error = std::sqrt(err_sq);
+  const double rms_truth = std::sqrt(sig_sq);
+  Near(mean, 0.0, 2e-5, "cogging table mean is removed");
+  Check(rms_error < 0.015 && rms_error < 0.15 * rms_truth,
+        "spatial ILC recovers multi-harmonic cogging waveform");
+  Near(CoggingCurrent(result->cogging_table, result->cogging_scale_a,
+                      1.0f - 0.5f / kCoggingTableSize),
+       result->cogging_scale_a / 32767.0f *
+           (result->cogging_table.front() + result->cogging_table.back()) *
+           0.5f,
        1e-7, "cogging interpolates across encoder zero");
+
+  // 堵转（实际行程不足 min_turns）必须以 kMotion 失败并输出 nullptr 结果。
+  auto stall = Settings();
+  stall.cogging_ramp_s = 0.01f;
+  stall.settle_s = 0.01f;
+  stall.cogging_coarse_s = 0.02f;
+  stall.cogging_fine_s = 0.05f;
+  stall.cogging_min_turns = 0.5f;
+  stall.timeout_s = 2.0f;
+  Check(calibration.Start(CalibrationKind::kCogging, stall),
+        "start cogging stall test");
+  auto stalled_input = Input(0.001f);
+  for (int i = 0; i < 600 && calibration.state() == CalibrationState::kRunning;
+       ++i) {
+    calibration.Step(stalled_input);
+  }
+  Check(calibration.failure() == CalibrationFailure::kMotion &&
+            !calibration.result(),
+        "stalled cogging sweep fails with kMotion");
+
+  // 验证堵转、反转与超调区间冻结学习：在无真实齿槽的电机上短暂硬卡滞时不得堆出虚拟刚度墙。
+  auto stall_guard = Settings();
+  stall_guard.settle_s = 0.01f;
+  stall_guard.cogging_speed_turns_s = 0.2f;
+  stall_guard.cogging_start_speed_turns_s = 0.2f;
+  stall_guard.cogging_current_limit_a = 0.5f;
+  stall_guard.cogging_ramp_s = 0.01f;
+  stall_guard.cogging_coarse_s = 0.0f;
+  stall_guard.cogging_fine_s = 6.0f;
+  stall_guard.cogging_min_turns = 0.5f;
+  stall_guard.timeout_s = 25.0f;
+  Check(calibration.Start(CalibrationKind::kCogging, stall_guard),
+        "start cogging stall-guard test");
+  auto guard_in = Input(0.001f);
+  double guard_turns = 0.1;
+  bool reverse_seen = false;
+  for (int i = 0;
+       i < 30000 && calibration.state() == CalibrationState::kRunning; ++i) {
+    const bool reverse = i > 7000;
+    const float dir = reverse ? -1.0f : 1.0f;
+    reverse_seen = reverse_seen || reverse;
+    // 在正向与反向精调中期各注入 0.5 s 堵转和一次短暂反转回弹。
+    const bool frozen = (i >= 1500 && i < 2000) || (i >= 9000 && i < 9500);
+    const bool bounced = (i >= 2200 && i < 2250) || (i >= 9700 && i < 9750);
+    const double vel = frozen ? 0.0 : (bounced ? -dir * 0.08 : dir * 0.2);
+    guard_turns += vel * guard_in.dt_s;
+    const double whole = std::floor(guard_turns);
+    guard_in.position.whole_turns = static_cast<std::int64_t>(whole);
+    guard_in.position.fractional_turns =
+        static_cast<float>(guard_turns - whole);
+    guard_in.position.velocity_turns_s = static_cast<float>(vel);
+    const auto act = calibration.Step(guard_in);
+    if (act.drive == CalibrationDrive::kPosition) {
+      // 卡滞期间外环积分推满标定限幅，正常匀速转动时无额外外力（outer_iq =
+      // 0）。
+      const float outer_iq = (frozen || bounced) ? dir * 0.5f : 0.0f;
+      calibration.StepCoggingLearning(guard_in.position.fractional_turns,
+                                      guard_in.position.velocity_turns_s,
+                                      outer_iq, guard_in.dt_s);
+      Near(act.cogging_iq_a, 0.0f, 1e-6f,
+           "frozen stall and bounce never build fake feedforward");
+    }
+  }
+  const auto* guard_res = calibration.result();
+  Check(reverse_seen && guard_res && guard_res->cogging_scale_a == 0.0f,
+        "stall-gated ILC leaves table flat across frozen stalls and bounces");
+
+  // 验证反向跨越 0.0f（触发 subnormal
+  // 下溢对齐 1.0）后下一拍目标不产生整圈跳变。
+  auto wrap_settings = Settings();
+  wrap_settings.settle_s = 0.001f;
+  wrap_settings.cogging_speed_turns_s = 0.001f;
+  wrap_settings.cogging_start_speed_turns_s = 0.001f;
+  wrap_settings.cogging_ramp_s = 0.001f;
+  wrap_settings.cogging_coarse_s = 0.002f;
+  wrap_settings.cogging_fine_s = 0.004f;
+  wrap_settings.cogging_min_turns = 0.0001f;
+  wrap_settings.timeout_s = 5.0f;
+  Check(calibration.Start(CalibrationKind::kCogging, wrap_settings),
+        "start zero-wrap check");
+  auto wrap_in = Input(0.001f);
+  wrap_in.position.whole_turns = 10;
+  wrap_in.position.fractional_turns = 0.0f;
+  double prev_target = 10.0;
+  for (int i = 0; i < 600 && calibration.state() == CalibrationState::kRunning;
+       ++i) {
+    const auto act = calibration.Step(wrap_in);
+    if (act.drive == CalibrationDrive::kPosition) {
+      const double target = static_cast<double>(act.position_whole_turns) +
+                            static_cast<double>(act.position_fractional_turns);
+      Check(std::abs(target - prev_target) < 0.01,
+            "cogging target never jumps by a whole turn on boundary wrap");
+      prev_target = target;
+      wrap_in.position.whole_turns = act.position_whole_turns;
+      wrap_in.position.fractional_turns = act.position_fractional_turns;
+    }
+  }
 }
 
 void TestPreparedCogging() {
@@ -609,7 +897,29 @@ void TestFailures() {
   Check(calibration.Start(CalibrationKind::kResistance, Settings()), "start invalid sensor check");
   input.encoder_valid = false;
   Check(calibration.Step(input).drive == CalibrationDrive::kOff &&
-        calibration.failure() == CalibrationFailure::kInvalidSample, "invalid sensor cancels drive");
+            calibration.failure() == CalibrationFailure::kInvalidSample,
+        "invalid sensor cancels drive");
+
+  auto invalid_cogging = Settings();
+  invalid_cogging.cogging_speed_turns_s = 0.0f;
+  Check(std::strcmp(Calibration::SettingsBlocker(CalibrationKind::kCogging,
+                                                 invalid_cogging),
+                    "calibration_speed") == 0,
+        "cogging requires positive sweep speed");
+  invalid_cogging = Settings();
+  invalid_cogging.cogging_start_speed_turns_s =
+      0.5f * invalid_cogging.cogging_speed_turns_s;
+  Check(std::strcmp(Calibration::SettingsBlocker(CalibrationKind::kCogging,
+                                                 invalid_cogging),
+                    "calibration_speed") == 0,
+        "cogging start speed cannot fall below end speed");
+  invalid_cogging = Settings();
+  invalid_cogging.cogging_current_limit_a =
+      invalid_cogging.max_current_a + 0.1f;
+  Check(std::strcmp(Calibration::SettingsBlocker(CalibrationKind::kCogging,
+                                                 invalid_cogging),
+                    "calibration_current") == 0,
+        "cogging working current limit cannot exceed trip threshold");
 
   auto settings = Settings();
   settings.timeout_s = 0.005f;

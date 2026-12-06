@@ -126,6 +126,7 @@ void AxisController::ResetDrive() {
   direct_velocity_ = false;
   status_.reference_velocity_turns_s = status_.reference_acceleration_turns_s2 = 0.0f;
   last_alpha_v_ = previous_alpha_v_ = 0.0f;
+  calibration_cogging_iq_ = 0.0f;
   open_loop_voltage_v_ = open_loop_elec_hz_ = open_loop_angle_rad_ = 0.0f;
   remote_ = false;
   status_.current = {};
@@ -607,9 +608,21 @@ const char* AxisController::CalibrationBlocker(CalibrationKind kind, const G431_
       return blocker;
     }
   }
-  if (SoftTravelEnabled()) { return "soft_travel"; }
+  if (SoftTravelEnabled()) {
+    return "soft_travel";
+  }
+  if (cogging &&
+      (!(config_.calibration_speed_turns_s > 0.0f) ||
+       config_.calibration_speed_turns_s >= config_.velocity_limit_turns_s)) {
+    return "calibration_speed";
+  }
   settings.voltage_v = config_.calibration_voltage_v;
-  settings.max_current_a = std::min(config_.calibration_current_a, config_.current_limit_a);
+  const float current_limit =
+      std::min(config_.calibration_current_a, config_.current_limit_a);
+  settings.cogging_current_limit_a = current_limit;
+  // 齿槽闭环推力可能触及 calibration_current_a 限幅，硬过流中止改用
+  // trip_current_a 留出采样余量。
+  settings.max_current_a = cogging ? config_.trip_current_a : current_limit;
   settings.min_current_a = settings.max_current_a * 0.1f;
   settings.phase_resistance_ohm = config_.phase_resistance_ohm;
   settings.resistance_max_beta_ratio = config_.calibration_resistance_max_beta_ratio;
@@ -621,12 +634,28 @@ const char* AxisController::CalibrationBlocker(CalibrationKind kind, const G431_
   settings.electrical_motion_window_samples = config_.pwm_hz / 1000;
   settings.sweep_electrical_turns_s = config_.calibration_speed_turns_s * config_.pole_pairs;
   settings.pole_pairs = static_cast<uint16_t>(config_.pole_pairs);
-  settings.position_tolerance_turns = 1.0f / 2048.0f;
-  settings.velocity_tolerance_turns_s = std::max(0.001f, config_.calibration_speed_turns_s * 0.1f);
-  // 总时限按扫描格数/圈数和逐点等待估算，另加固定余量覆盖收敛与收尾。
-  settings.timeout_s = kind == CalibrationKind::kCogging ?
-    512.0f * (2.0f * settings.settle_s + 0.2f) + 30.0f :
-    4.0f / std::max(0.01f, config_.calibration_speed_turns_s) + 8.0f * settings.settle_s + 10.0f;
+  if (cogging) {
+    const float v_end = config_.calibration_speed_turns_s;
+    const float v_start = std::max(
+        v_end,
+        std::min({5.0f * v_end, 1.0f, 0.5f * config_.velocity_limit_turns_s}));
+    settings.cogging_speed_turns_s = v_end;
+    settings.cogging_start_speed_turns_s = v_start;
+    settings.cogging_ramp_s = std::max(0.5f, settings.settle_s);
+    settings.cogging_coarse_s =
+        std::clamp(1.5f / (0.5f * (v_start + v_end)), 2.0f, 12.0f);
+    settings.cogging_fine_s = std::clamp(2.0f / v_end, 2.0f, 30.0f);
+    settings.cogging_min_turns = 1.0f;
+    settings.timeout_s =
+        2.0f * (settings.cogging_ramp_s + settings.settle_s +
+                settings.cogging_coarse_s + settings.cogging_fine_s) +
+        15.0f;
+  } else {
+    // 扫转按 2 圈电气/机械行程加建立与换向余量估算总时限。
+    settings.timeout_s =
+        4.0f / std::max(0.01f, config_.calibration_speed_turns_s) +
+        8.0f * settings.settle_s + 10.0f;
+  }
   // 对称占空比上下限内可合成的 alpha-beta 电压幅值上限。
   const float available = (1.0f - 2.0f * config_.min_duty) * kInvSqrt3 * config_.bus_voltage_v;
   if (settings.voltage_v > available) { return "calibration_voltage_headroom"; }
@@ -648,11 +677,12 @@ bool AxisController::StartCalibration(CalibrationKind kind, const G431_Snapshot&
   calibration_output_off_ = false;
   status_.state = AxisState::kCalibration;
   if (kind == CalibrationKind::kCogging) {
-    // 齿槽标定需要在每格位置保持，改用电流受限的位置伺服。
-    auto servo_config = ServoSettings(config_);
-    servo_config.max_current_a = settings.max_current_a;
-    servo_ = Servo(servo_config);
+    // 复用预构造伺服模板，避免在轴锁内重算带宽增益；保留外环积分并按标定限流、禁用摩擦与惯量前馈。
+    servo_ = startup_servo_;
+    servo_.ConfigureForCoggingCalibration(settings.cogging_current_limit_a);
     servo_.SetMode(ServoMode::kPosition);
+    direct_velocity_ = config_.outer_loop_mode == AxisConfig::kOuterLoopCascade;
+    target_ = MeasuredPosition();
   }
   return true;
 }
@@ -1113,7 +1143,10 @@ void AxisController::Trip(AxisFault fault, const G431_Snapshot& s) {
   status_.fault_ia = s.phase[0].amps;
   status_.fault_ib = s.phase[1].amps;
   status_.fault_encoder = s.encoder_raw;
-  if (calibration_.state() == CalibrationState::kRunning) { calibration_.Cancel(); }
+  if (calibration_.state() == CalibrationState::kRunning) {
+    calibration_.Cancel();
+    status_.calibration_failure = calibration_.failure();
+  }
   status_.state = AxisState::kFault;
   ResetDrive();
 }
@@ -1307,12 +1340,14 @@ AxisOutput AxisController::StepCalibration(const G431_Snapshot& s,
   const auto action = calibration_.Step(input, sincos);
   status_.calibration_failure = calibration_.failure();
   if (calibration_.state() == CalibrationState::kFailed) {
+    calibration_cogging_iq_ = 0.0f;
     Trip(AxisFault::kCalibration, s);
     out.disable = true;
     return out;
   }
   if (calibration_.state() == CalibrationState::kComplete) {
     // 结果留待前台 ConsumeCalibration 写回；先回空闲并关桥。
+    calibration_cogging_iq_ = 0.0f;
     status_.state = AxisState::kIdle;
     calibration_pending_ = true;
     ResetDrive();
@@ -1321,12 +1356,14 @@ AxisOutput AxisController::StepCalibration(const G431_Snapshot& s,
   }
   if (action.drive == CalibrationDrive::kOff) {
     // 校准要求关桥时清零已施加电压，避免下一步沿用旧值。
+    calibration_cogging_iq_ = 0.0f;
     calibration_output_off_ = true;
     out.disable = true;
     last_alpha_v_ = previous_alpha_v_ = 0.0f;
     return out;
   }
   if (action.drive == CalibrationDrive::kVoltage) {
+    calibration_cogging_iq_ = 0.0f;
     out = Voltage(action.alpha_v, action.beta_v);
     status_.current.duty_a = out.duty_a;
     status_.current.duty_b = out.duty_b;
@@ -1339,8 +1376,10 @@ AxisOutput AxisController::StepCalibration(const G431_Snapshot& s,
     }
     return out;
   }
-  // 齿槽校准给出本拍的保持目标，由位置伺服继续计算输出。
+  // 齿槽校准给出本拍的位置斜坡、速度参考与实时前馈，由伺服继续计算输出。
   target_ = {action.position_whole_turns, action.position_fractional_turns};
+  status_.reference_velocity_turns_s = action.velocity_turns_s;
+  calibration_cogging_iq_ = action.cogging_iq_a;
   return {};
 }
 
@@ -1401,11 +1440,11 @@ AxisOutput AxisController::StepCalibration(const G431_Snapshot& s,
     return out;
   }
 #endif
-  // 旧闭环驱动叠加齿槽补偿；阻抗、校准、停机与空闲发声期间不叠加。
+  // 正常闭环叠加静态齿槽表；齿槽学习期间叠加在线迭代前馈；阻抗、停机与空闲发声不叠加。
   // 按原比例判零以保持旧接口的 +0；换算系数下溢不能改变非零比例的运算。
   const float cogging =
-      config_.cogging_enabled && config_.cogging_scale_a != 0.0f &&
-              status_.state != AxisState::kCalibration &&
+      status_.state == AxisState::kCalibration ? calibration_cogging_iq_
+      : config_.cogging_enabled && config_.cogging_scale_a != 0.0f &&
               status_.state != AxisState::kStopping &&
               status_.state != AxisState::kImpedance &&
               status_.state != AxisState::kTone
@@ -1536,6 +1575,12 @@ bool AxisController::StepPositionOuter(const G431_Snapshot& s, float dt) {
     if (!accepted) {
       Trip(AxisFault::kControl, s);
       return false;
+    }
+    if (status_.state == AxisState::kCalibration &&
+        calibration_.kind() == CalibrationKind::kCogging) {
+      calibration_.StepCoggingLearning(status_.position.fractional_turns,
+                                       status_.position.velocity_turns_s,
+                                       servo_.outer_iq_a(), outer_elapsed_);
     }
     // 外环用实际间隔积分，调度相位保留余数以维持平均 1 kHz。
     outer_elapsed_ = 0.0f;

@@ -968,8 +968,12 @@ QJsonObject SerialSession::fixture(const QString& action) const {
   else if (calibration && action != "cogging" &&
            p["calibration_voltage_v"].toDouble() <= 0)
     reason = "calibration_voltage";
-  else if ((action == "commutation" || action == "encoder") &&
+  else if ((action == "commutation" || action == "encoder" ||
+            action == "cogging") &&
            p["calibration_speed_turns_s"].toDouble() <= 0)
+    reason = "calibration_speed";
+  else if (action == "cogging" && p["calibration_speed_turns_s"].toDouble() >=
+                                      p["velocity_limit_turns_s"].toDouble())
     reason = "calibration_speed";
   else
     reason = "ready";

@@ -98,8 +98,11 @@
       requireValue(p.calibration_current_a > 0, 'calibration_current', calParams, '校准电流上限须大于零');
       requireValue(p.calibration_settle_s > 0, 'calibration_settle', calParams, '校准稳定时间须大于零');
       if (mode !== 'cogging') requireValue(p.calibration_voltage_v > 0, 'calibration_voltage', calParams, '校准电压须大于零');
-      if (mode === 'commutation' || mode === 'encoder')
+      if (mode === 'commutation' || mode === 'encoder' || mode === 'cogging') {
         requireValue(p.calibration_speed_turns_s > 0, 'calibration_speed', calParams, '校准扫转速度须大于零');
+        if (mode === 'cogging')
+          requireValue(p.calibration_speed_turns_s < p.velocity_limit_turns_s, 'calibration_speed', calParams, '校准扫转速度须低于速度上限');
+      }
     }
     return result;
   }

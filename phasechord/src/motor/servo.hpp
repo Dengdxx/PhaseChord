@@ -7,6 +7,8 @@
 
 #pragma once
 
+#include <cmath>
+
 #ifndef PHASECHORD_CACHE_MODULATION
 #define PHASECHORD_CACHE_MODULATION 1
 #endif
@@ -139,6 +141,22 @@ class Servo {
   // 清空积分、外环参考、齿槽缓存和限压状态，保留模式及 Iq 限值。
   void Reset();
 
+  // 将预构造的伺服实例调整为齿槽校准所需的限流和纯反馈外环配置：
+  // 启用专用电流限幅并清零摩擦/惯量前馈；仅当配置有效且 max_current_a
+  // 为有限正值时生效。
+  void ConfigureForCoggingCalibration(float max_current_a) {
+    if (!config_valid_ || !(max_current_a > 0.0f) ||
+        !std::isfinite(max_current_a)) {
+      return;
+    }
+    config_.max_current_a = max_current_a;
+    config_.friction_positive_nm = 0.0f;
+    config_.friction_negative_nm = 0.0f;
+    config_.inertia_kg_m2 = 0.0f;
+    min_iq_a_ = -max_current_a;
+    max_iq_a_ = max_current_a;
+  }
+
   // 设置齿槽补偿后的 Iq 限值。传入有限的 min_a 和 max_a，单位 A。
   // 下限夹到 [-max_current_a, 0]，上限夹到 [0, max_current_a]；配置无效时忽略。
   void SetCurrentLimits(float min_a, float max_a);
@@ -155,6 +173,10 @@ class Servo {
   float outer_velocity_target_turns_s() const {
     return outer_velocity_target_turns_s_;
   }
+
+  // 返回最近一次外环更新计算出的反馈 Iq 指令（不含齿槽前馈），单位 A。
+  // Reset 后返回零。
+  float outer_iq_a() const { return position_iq_a_; }
 
   /** 更新纯阻抗律的 Iq 保持目标；调用方按外环节拍提供同一份 SI 输入。
    *  模式不符、配置无效或 Kt 非正时返回 false；非有限输入或负增益会清状态并返回

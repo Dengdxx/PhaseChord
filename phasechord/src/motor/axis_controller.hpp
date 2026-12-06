@@ -237,7 +237,16 @@ class AxisController {
     return calibration_.motion_diagnostics();
   }
   bool idle() const { return status_.state == AxisState::kIdle; }
-  bool calibration_pending() const { return calibration_pending_; }  // 结果已出但尚未写回配置。
+  bool calibration_pending() const {
+    return calibration_pending_;
+  }  // 结果已出但尚未写回配置。
+  // 电压式校准读取同拍原始编码器计数，须切到同步读取；
+  // 闭环齿槽校准走 PositionEstimator 与 kPosition 相同，保持异步预取即可。
+  bool calibration_needs_sync_encoder() const {
+    return status_.state == AxisState::kCalibration &&
+           calibration_.kind() != CalibrationKind::kCogging;
+  }
+
  private:
   friend struct AxisControllerTestAccess;
   // 多圈位置。整圈与分数圈分开保存，并累计 float 加法的舍入，
@@ -311,7 +320,9 @@ class AxisController {
   uint32_t test_start_tick_ = 0, test_duration_ticks_ = 0, last_command_tick_ = 0;
   // 由前后两组计算占空比推算的 α 轴电压（V），用于校准的采样间隔加权。
   float last_alpha_v_ = 0.0f, previous_alpha_v_ = 0.0f;
-  bool remote_ = false, configured_ = false, calibration_pending_ = false, calibration_output_off_ = false;
+  float calibration_cogging_iq_ = 0.0f;  // 齿槽学习阶段本拍注入的前馈电流，A。
+  bool remote_ = false, configured_ = false, calibration_pending_ = false,
+       calibration_output_off_ = false;
   AxisConfig config_{};
   Calibration calibration_{};
   CoggingTable cogging_{};

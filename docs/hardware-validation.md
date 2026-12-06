@@ -153,7 +153,7 @@ phasechord.exe --cli gain --zero build/bench/P1-zero/status.csv --known build/be
 4. 在独立限流下，以相同绕组、母线和温度复测固定电压、目标电流两种电阻校准。`result.json` 的 `metrics.r_windows` 保存最近一次电阻校准的两档电流和电压。对照 `cal status`，检查响应不足或正交电流异常时的退出和结果保留。[测阻参数与诊断](calibration-source.md#相电阻)
 5. 每个成功校准先在 RAM 生效；某项失败不会回滚之前已成功的项目。P5 不会自动执行 `save`。复核后，在 IDLE 下手动保存，重启并读回关键参数、使能位和表节点，检查 PWM 保持关闭。[结果生效与保存边界](calibration.md#复核并保存结果)
 
-预取构建进入校准时，确认同拍同步读取且 `encoder_prefetched=0`，编码器和位置在模式切换时保持有效。校准结束并完成预热后，确认重新采用预取。应用校准结果时可能暂停采集并重建位置参考，结合采样状态判断连续性变化。[校准切换](architecture.md#从电流指令到-pwm)
+预取构建进入电压式校准（`r`、`l`、`commutation`、`encoder`）时，确认同拍同步读取且 `encoder_prefetched=0`，编码器和位置在模式切换时保持有效；结束并完成预热后，确认重新采用预取。闭环齿槽校准（`cogging`）全程维持异步预取（`encoder_prefetched=1`）。应用校准结果时可能暂停采集并重建位置参考，结合采样状态判断连续性变化。[校准切换](architecture.md#从电流指令到-pwm)
 
 ### P6 CAN 超时、扫频与掉电恢复
 

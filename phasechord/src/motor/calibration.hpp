@@ -46,8 +46,16 @@ struct CalibrationSettings {
   float pulse_s = 0.0f;  // L 激励的半周期；测量期间采样间隔不得超过它。
   float sweep_electrical_turns_s = 0.0f;  // 扫转的电气转速，电气圈/s；除以极对数得到机械转速。
   std::uint16_t pole_pairs = 0;  // 机械角到电角度的换算系数；扫转要求非零。
-  float position_tolerance_turns = 0.0f;  // 齿槽保持的机械位置容差，须小于半个表分度。
-  float velocity_tolerance_turns_s = 0.0f;  // 齿槽采集期间允许的机械轴速。
+  float cogging_speed_turns_s = 0.0f;  // 齿槽精调终速，turn/s。
+  float cogging_start_speed_turns_s =
+      0.0f;  // 齿槽粗调初速，须 >= cogging_speed_turns_s，turn/s。
+  float cogging_current_limit_a =
+      0.0f;  // 齿槽工作表与标定伺服电流限幅，A；须 <= max_current_a。
+  float cogging_ramp_s = 0.5f;    // 齿槽斜坡起转时长，s。
+  float cogging_coarse_s = 6.0f;  // 齿槽粗调降速扫转时长，s。
+  float cogging_fine_s = 12.0f;   // 齿槽精调恒速扫转时长，s。
+  float cogging_min_turns =
+      1.0f;  // 单向粗精调合计要求的最少有效转动圈数，turns。
   // R/L 滑动均值窗口，取约 1 ms 内的 PWM 采样数。
   unsigned electrical_motion_window_samples = 20;
 };
@@ -68,14 +76,16 @@ struct CalibrationInput {
   bool encoder_valid = false;
 };
 
-// 本拍动作。kVoltage 使用 alpha_v/beta_v；kPosition 使用拆分后的多圈位置，
-// 避免大圈数下浮点丢失单圈小数。
+// 本拍动作。kVoltage 使用 alpha_v/beta_v；kPosition 使用拆分后的多圈位置、
+// 速度参考及齿槽学习中的实时前馈，避免大圈数下浮点丢失单圈小数。
 struct CalibrationAction {
   CalibrationDrive drive = CalibrationDrive::kOff;
   float alpha_v = 0.0f;  // αβ 电压，V。
   float beta_v = 0.0f;
   std::int64_t position_whole_turns = 0;  // 估算器多圈坐标的整数圈。
   float position_fractional_turns = 0.0f;  // 单圈内位置，[0, 1)。
+  float velocity_turns_s = 0.0f;           // 齿槽扫转的目标机械速度，turn/s。
+  float cogging_iq_a = 0.0f;  // 齿槽学习阶段注入的实时前馈电流，A。
 };
 
 // 单项标定的结果；只读取本次标定类型对应的字段。
@@ -161,6 +171,12 @@ class Calibration {
   // kOff，正常完成或空闲时也返回 kOff。
   CalibrationAction Step(const CalibrationInput& input,
                          SinCosFunction sincos = SoftwareSinCos);
+  // 在齿槽标定外环节拍（约 1 kHz，PWM 提交之后）更新空间迭代学习表。
+  // 按相邻外环节拍的真实正向位移加权，并在堵转、反转或超调倍速区间冻结更新；
+  // 非粗调/精调阶段、或输入非有限/步长非正时直接忽略。
+  void StepCoggingLearning(float fractional_turns,
+                           float measured_velocity_turns_s, float outer_iq_a,
+                           float dt_s);
   // 取消正在运行的标定，置 kFailed/kCancelled。调用方负责关桥；其他状态不变。
   void Cancel();
   CalibrationState state() const { return state_; }
@@ -178,8 +194,25 @@ class Calibration {
   }
 
  private:
-  // 共用阶段。编码器和齿槽扫描结束后，关输出，用 kReduce 与 kQuantize 分拍生成结果表。
-  enum class Stage { kBegin, kSettle, kMeasure, kSweep, kReverseSettle, kReverseSweep, kReduce, kQuantize };
+  // 共用阶段。编码器和齿槽扫描结束后，关输出，用 kCombine/kReduce/kQuantize
+  // 分拍生成结果表。
+  enum class Stage {
+    kBegin,
+    kClear,
+    kSettle,
+    kMeasure,
+    kRampUp,
+    kCoarse,
+    kFine,
+    kForwardScale,
+    kForwardPack,
+    kSweep,
+    kReverseSettle,
+    kReverseSweep,
+    kCombine,
+    kReduce,
+    kQuantize
+  };
 
   // 记录失败原因并返回关输出；State 转入 kFailed。
   CalibrationAction Fail(CalibrationFailure failure);
@@ -189,13 +222,18 @@ class Calibration {
   CalibrationAction StepEncoder(const CalibrationInput& input,
                                 SinCosFunction sincos);
   CalibrationAction StepCogging(const CalibrationInput& input);
-  // 每拍处理一个表项；kReduce 找满幅比例，kQuantize 归一化并量化。
+  // 每拍处理一个表项；kCombine 合并正反向，kReduce 找满幅比例，kQuantize
+  // 归一化并量化。
   CalibrationAction StepTable();
   // 重置当前阶段的计时与累加器；传入当前阶段即重新开始该点的采集。
   void ChangeStage(Stage stage);
   CalibrationAction Voltage(float alpha_v, float beta_v = 0.0f) const;
   CalibrationAction SweepVoltage(SinCosFunction sincos);
-  CalibrationAction CoggingPosition() const;
+  float InterpolateWorkingTable(float fractional_turns) const;
+  void AdvanceCoggingTarget(float delta_turns);
+  CalibrationAction CoggingAction(float velocity_turns_s,
+                                  bool inject_feedforward,
+                                  float fractional_turns) const;
 
   CalibrationSettings settings_{};
   CalibrationResult result_{};
@@ -234,7 +272,16 @@ class Calibration {
   bool high_voltage_ = false;
   bool capturing_encoder_ = false;
   std::int64_t position_origin_turns_ = 0;
-  int cogging_start_grid_ = 0;
+  bool cogging_reverse_ = false;
+  float cogging_velocity_ref_ = 0.0f;
+  float cogging_forward_scale_ = 0.0f;
+  float cogging_target_frac_ = 0.0f;
+  float cogging_target_roundoff_ = 0.0f;
+  std::int64_t cogging_travel_origin_whole_ = 0;
+  float cogging_travel_origin_frac_ = 0.0f;
+  float cogging_last_frac_ = 0.0f;
+  bool cogging_last_frac_valid_ = false;
+  float cogging_fine_turns_ = 0.0f;
   float sweep_turns_ = 0.0f;
   float previous_sweep_turns_ = 0.0f;
   float sweep_raw_start_turns_ = 0.0f;

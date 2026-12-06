@@ -233,7 +233,7 @@ void TestStartup() {
 void TestCurrentStartAfterCoggingStop() {
   auto config = MotorConfig();
   config.calibration_current_a = 0.25f;
-  // 保持转子静止，使第一格的保持误差足以触及标定限流。
+  // 保持转子静止，使斜坡起转后的跟踪误差足以触及标定限流。
   config.position_kp = 100.0f;
   AxisFixture f(config);
   AxisRequest calibrate{AxisRequestKind::kCalibrate};
@@ -241,10 +241,16 @@ void TestCurrentStartAfterCoggingStop() {
   Check(f.axis.Request(calibrate, f.sample),
         "start current-limited cogging calibration");
   f.Enable();
-  f.Run(24);
+  // 先越过 256
+  // 拍工作表清零进入斜坡起转阶段，再核对限流及高于校准限流时的过流余量。
+  f.Run(256 + 2000);
   Near(std::abs(f.axis.status().current.iq_target_a),
        config.calibration_current_a, 1e-6f,
        "cogging uses the lower calibration current limit");
+  f.SetCurrent(0.30f, -0.15f);
+  Check(f.Step().commit,
+        "measured current slightly above calibration_current_a stays below "
+        "trip threshold");
 
   Check(
       f.Request(AxisRequestKind::kStop) && f.axis.idle() && Off(f.Step()) &&
@@ -383,8 +389,10 @@ void TestMissingCallbackAndUncalibratedClear() {
   uncalibrated.sample.zero_active = true;
   Check(!uncalibrated.Request(AxisRequestKind::kClear), "clear waits while zero acquisition is running");
   uncalibrated.sample.zero_active = false;
-  Check(uncalibrated.Request(AxisRequestKind::kClear) && Off(uncalibrated.Step()),
-        "fresh raw measurements can clear an idle emergency stop before current zeroing");
+  Check(
+      uncalibrated.Request(AxisRequestKind::kClear) && Off(uncalibrated.Step()),
+      "fresh raw measurements can clear an idle emergency stop before current "
+      "zeroing");
 }
 
 void TestRemoteTimeoutAcrossWrap() {
@@ -736,7 +744,9 @@ void TestSoftTravelAndFeedforward() {
         !f.Request(AxisRequestKind::kStartCurrent), "fault clear requires a new travel reference before start");
 
   Check(f.Request(AxisRequestKind::kSetPositionReference, 0.5f) &&
-        f.Request(AxisRequestKind::kStartCurrent), "soft travel permits a restart outside the positive bound after referencing");
+            f.Request(AxisRequestKind::kStartCurrent),
+        "soft travel permits a restart outside the positive bound after "
+        "referencing");
   f.Enable();
   Check(f.Request(AxisRequestKind::kCurrentTarget, 3.0f), "request directly commanded outward current");
   f.Run(1);
@@ -821,8 +831,9 @@ void TestLoopTiming() {
       if (target != previous) {
         const uint32_t elapsed = f.sample.current_tick - last_update;
         Check(elapsed >= G431_TIM2_HZ / 1000 - f.timing.period &&
-              elapsed <= G431_TIM2_HZ / 1000 + f.timing.period,
-              "each outer update stays within one PWM cycle of the 1 kHz interval");
+                  elapsed <= G431_TIM2_HZ / 1000 + f.timing.period,
+              "each outer update stays within one PWM cycle of the 1 kHz "
+              "interval");
         ++updates;
         last_update = f.sample.current_tick;
         previous = target;
@@ -1358,8 +1369,10 @@ void TestEncoderCalibration() {
         "synthetic encoder sweep completes and returns to idle");
   Check(off_samples >= AxisConfig::kTableSize, "PWM stays off across incremental table reduction and quantization");
   Check(!f.Request(AxisRequestKind::kStartCurrent),
-        "pending calibration blocks a start with the previous commutation parameters");
-  Check(!f.axis.Request(calibrate, f.sample), "a new calibration cannot discard a pending result");
+        "pending calibration blocks a start with the previous commutation "
+        "parameters");
+  Check(!f.axis.Request(calibrate, f.sample),
+        "a new calibration cannot discard a pending result");
   AxisRequest pwm{AxisRequestKind::kPwmTest};
   pwm.duration_ms = 1;
   const auto pending_before = f.axis.status();
@@ -1371,11 +1384,16 @@ void TestEncoderCalibration() {
                     sizeof(pending_before)) == 0 &&
             f.axis.calibration_pending(),
         "PWM query cannot consume or change calibration results");
-  Check(f.axis.ConsumeCalibration(config) && !f.axis.ConsumeCalibration(config), "adopt the calibration result once");
-  Check(config.encoder_correction_enabled && config.commutation_calibrated && !config.cogging_enabled,
-        "encoder fit enables the new correction and invalidates the old cogging table");
-  Near(config.encoder_correction_scale_turns, 0.001f, 0.00008f, "correction scale matches synthetic encoder distortion");
-  Near(config.electrical_offset_rad, -kTwoPi * rotor_offset_turns * config.pole_pairs, 0.004f,
+  Check(f.axis.ConsumeCalibration(config) && !f.axis.ConsumeCalibration(config),
+        "adopt the calibration result once");
+  Check(config.encoder_correction_enabled && config.commutation_calibrated &&
+            !config.cogging_enabled,
+        "encoder fit enables the new correction and invalidates the old "
+        "cogging table");
+  Near(config.encoder_correction_scale_turns, 0.001f, 0.00008f,
+       "correction scale matches synthetic encoder distortion");
+  Near(config.electrical_offset_rad,
+       -kTwoPi * rotor_offset_turns * config.pole_pairs, 0.004f,
        "calibration publishes the fitted electrical offset");
   Check(f.axis.Configure(config), "adopted calibration config can replace the idle controller parameters");
   Check(Off(f.Step()) && f.Request(AxisRequestKind::kStartCurrent), "adopted commutation permits a fresh explicit start");
@@ -2757,6 +2775,419 @@ void TestReferenceCurveCommandsAndScheduling() {
           "smooth ref stop keeps position state active");
   }
 }
+
+void TestCoggingClosedLoopSimulation() {
+  // 在真实 AxisController + 14 位量化编码器 + 200 Hz PLL + 刚体动力学闭环中，
+  // 分别验证串联外环（含非零 velocity_ki）与单外环（含非零
+  // position_ki）下的齿槽收敛与纹波抑制。
+  auto cogging_true = [](double turns) {
+    return 0.07 * std::cos(kTwoPi * turns) +
+           0.11 * std::sin(kTwoPi * 7.0 * turns) +
+           0.05 * std::cos(kTwoPi * 14.0 * turns) +
+           0.03 * std::cos(kTwoPi * 28.0 * turns);
+  };
+
+  for (std::uint32_t loop_mode :
+       {AxisConfig::kOuterLoopCascade, AxisConfig::kOuterLoopCombined}) {
+    AxisConfig config = MotorConfig(20000);
+    config.outer_loop_mode = loop_mode;
+    config.bus_voltage_v = 12.4f;
+    config.phase_resistance_ohm = 3.0f;
+    config.phase_inductance_h = 0.00043f;
+    config.pole_pairs = 7;
+    config.torque_constant_nm_per_a = 0.04f;
+    config.current_limit_a = 1.5f;
+    config.trip_current_a = 2.5f;
+    config.torque_limit_nm = 0.1f;
+    config.velocity_limit_turns_s = 10.0f;
+    config.pll_filter_hz = 200.0f;
+    config.calibration_current_a = 0.6f;
+    config.calibration_speed_turns_s = 0.1f;
+    config.calibration_settle_s = 0.1f;
+    config.velocity_kp = 0.08f;
+    config.velocity_ki = 0.5f;
+    config.cascade_position_kp = 20.0f;
+    config.trajectory_velocity_turns_s = 2.0f;
+    config.position_kp = 0.8f;
+    config.position_kd = 0.015f;
+    config.position_ki = 0.5f;
+    config.position_integral_limit_nm = 0.05f;
+    config.velocity_integral_limit_nm = 0.05f;
+
+    // 低速稳态纹波对比在零外部摩擦/偏置负载下进行，单独隔离齿槽补偿收益；
+    // 标定过程本身注入库仑摩擦、粘滞阻尼与恒定直流负载。
+    auto measure_speed_ripple_rms = [&](AxisConfig& run_cfg) {
+      AxisFixture f(run_cfg);
+      Check(f.Request(AxisRequestKind::kStartPosition), "start ripple probe");
+      f.Enable();
+      Check(f.Request(AxisRequestKind::kVelocity, 0.1f), "command 0.1 rev/s");
+      double rotor_turns = 0.0;
+      double rotor_vel = 0.0;
+      double iq_actual = 0.0;
+      double sq_sum = 0.0;
+      unsigned count = 0;
+      const double dt = f.sample.pwm_dt;
+      for (unsigned step = 0; step < 60000; ++step) {
+        const double elec_rad = rotor_turns * run_cfg.pole_pairs * kTwoPi;
+        const double i_alpha = -iq_actual * std::sin(elec_rad);
+        const double i_beta = iq_actual * std::cos(elec_rad);
+        f.SetCurrent(
+            static_cast<float>(i_alpha),
+            static_cast<float>(0.5 * (std::sqrt(3.0) * i_beta - i_alpha)));
+        f.sample.encoder_raw =
+            static_cast<uint16_t>(std::lround(rotor_turns * kCounts)) &
+            (kCounts - 1);
+        const auto out = f.Step();
+        Check(out.commit, "ripple probe keeps driving");
+        iq_actual = f.axis.status().current.iq_target_a;
+        const double accel = (iq_actual - cogging_true(rotor_turns)) *
+                             run_cfg.torque_constant_nm_per_a /
+                             (2.0e-5 * kTwoPi);
+        rotor_vel += accel * dt;
+        rotor_turns += rotor_vel * dt;
+        // 丢弃前 1 s 起步暂态，统计后 2 s（1 圈以上）转速纹波 RMS。
+        if (step >= 20000) {
+          const double err = rotor_vel - 0.1;
+          sq_sum += err * err;
+          ++count;
+        }
+      }
+      return std::sqrt(sq_sum / count);
+    };
+
+    const double baseline_ripple = measure_speed_ripple_rms(config);
+
+    // 启动齿槽标定并执行完整双向 20 kHz 闭环仿真（注入方向性摩擦与 0.12 A
+    // 负载）。
+    AxisFixture cal(config);
+    AxisRequest calibrate{AxisRequestKind::kCalibrate};
+    calibrate.calibration = CalibrationKind::kCogging;
+    const char* blocker = nullptr;
+    Check(cal.axis.ReadyBlocker(calibrate, cal.sample) == nullptr,
+          "cogging readiness passes");
+    Check(cal.axis.Request(calibrate, cal.sample, &blocker),
+          "start closed-loop cogging calibration");
+    double rotor_turns = 0.0;
+    double rotor_vel = 0.0;
+    double iq_actual = 0.0;
+    const double dt = cal.sample.pwm_dt;
+    unsigned off_steps = 0;
+    for (unsigned step = 0;
+         step < 1400000 && cal.axis.status().state == AxisState::kCalibration;
+         ++step) {
+      const double elec_rad = rotor_turns * config.pole_pairs * kTwoPi;
+      const double i_alpha = -iq_actual * std::sin(elec_rad);
+      const double i_beta = iq_actual * std::cos(elec_rad);
+      cal.SetCurrent(
+          static_cast<float>(i_alpha),
+          static_cast<float>(0.5 * (std::sqrt(3.0) * i_beta - i_alpha)));
+      cal.sample.encoder_raw =
+          static_cast<uint16_t>(std::lround(rotor_turns * kCounts)) &
+          (kCounts - 1);
+      const auto out = cal.Step();
+      if (out.enable) {
+        cal.sample.pwm_armed = true;
+      } else if (Off(out)) {
+        cal.sample.pwm_enabled = false;
+        iq_actual = 0.0;
+        ++off_steps;
+      } else if (cal.sample.pwm_armed) {
+        cal.sample.pwm_armed = false;
+        cal.sample.pwm_enabled = true;
+      } else if (out.commit) {
+        iq_actual = cal.axis.status().current.iq_target_a;
+        const double friction =
+            0.07 * std::tanh(rotor_vel / 0.02) + 0.04 * rotor_vel;
+        const double accel =
+            (iq_actual - cogging_true(rotor_turns) - friction - 0.12) *
+            config.torque_constant_nm_per_a / (2.0e-5 * kTwoPi);
+        rotor_vel += accel * dt;
+        rotor_turns += rotor_vel * dt;
+      }
+    }
+    Check(
+        cal.axis.idle() && cal.axis.status().calibration_progress == 1.0f &&
+            cal.axis.status().calibration_failure == CalibrationFailure::kNone,
+        "closed-loop cogging calibration completes cleanly");
+    Check(off_steps >= AxisConfig::kTableSize * 3U,
+          "table combine, reduce and quantize run with bridge off");
+    Check(cal.axis.ConsumeCalibration(config) && config.cogging_enabled == 1,
+          "consume calibrated cogging table");
+
+    CoggingTable cog_table{};
+    std::copy(std::begin(config.cogging), std::end(config.cogging),
+              cog_table.begin());
+    double err_sq = 0.0;
+    for (int i = 0; i < kCoggingTableSize; ++i) {
+      const float frac = static_cast<float>(i) / kCoggingTableSize;
+      const double est =
+          CoggingCurrent(cog_table, config.cogging_scale_a, frac);
+      const double diff = est - cogging_true(frac);
+      err_sq += diff * diff / kCoggingTableSize;
+    }
+    const double table_rms_err = std::sqrt(err_sq);
+    const double compensated_ripple = measure_speed_ripple_rms(config);
+    Check(table_rms_err < 0.025,
+          "closed-loop calibration recovers true cogging waveform despite "
+          "friction and load");
+    Check(compensated_ripple < 0.35 * baseline_ripple,
+          "calibrated cogging table reduces 0.1 rev/s velocity ripple by >65%");
+  }
+
+  // 压力测试：低带宽串联速度环（~19 Hz，velocity_kp = 0.015）+ 7 极对 12N14P 的
+  // 84x 高频齿槽 + 重摩擦负载。
+  {
+    auto stress_cogging = [](double turns) {
+      return 0.06 * std::sin(kTwoPi * 7.0 * turns) +
+             0.05 * std::cos(kTwoPi * 14.0 * turns) +
+             0.05 * std::cos(kTwoPi * 84.0 * turns);
+    };
+    AxisConfig config = MotorConfig(20000);
+    config.outer_loop_mode = AxisConfig::kOuterLoopCascade;
+    config.bus_voltage_v = 12.4f;
+    config.phase_resistance_ohm = 3.0f;
+    config.phase_inductance_h = 0.00043f;
+    config.pole_pairs = 7;
+    config.torque_constant_nm_per_a = 0.04f;
+    config.current_limit_a = 1.5f;
+    config.trip_current_a = 2.5f;
+    config.torque_limit_nm = 0.1f;
+    config.velocity_limit_turns_s = 10.0f;
+    config.pll_filter_hz = 200.0f;
+    config.calibration_current_a = 0.6f;
+    config.calibration_speed_turns_s = 0.1f;
+    config.calibration_settle_s = 0.1f;
+    config.velocity_kp = 0.015f;
+    config.velocity_ki = 0.15f;
+    config.cascade_position_kp = 10.0f;
+    config.trajectory_velocity_turns_s = 2.0f;
+    config.velocity_integral_limit_nm = 0.05f;
+
+    auto measure_stress_ripple = [&](AxisConfig& run_cfg) {
+      AxisFixture f(run_cfg);
+      Check(f.Request(AxisRequestKind::kStartPosition),
+            "start stress ripple probe");
+      f.Enable();
+      Check(f.Request(AxisRequestKind::kVelocity, 0.1f),
+            "command 0.1 rev/s stress");
+      double rotor_turns = 0.0;
+      double rotor_vel = 0.0;
+      double iq_actual = 0.0;
+      double sq_sum = 0.0;
+      unsigned count = 0;
+      const double dt = f.sample.pwm_dt;
+      for (unsigned step = 0; step < 60000; ++step) {
+        const double elec_rad = rotor_turns * run_cfg.pole_pairs * kTwoPi;
+        const double i_alpha = -iq_actual * std::sin(elec_rad);
+        const double i_beta = iq_actual * std::cos(elec_rad);
+        f.SetCurrent(
+            static_cast<float>(i_alpha),
+            static_cast<float>(0.5 * (std::sqrt(3.0) * i_beta - i_alpha)));
+        f.sample.encoder_raw =
+            static_cast<uint16_t>(std::lround(rotor_turns * kCounts)) &
+            (kCounts - 1);
+        Check(f.Step().commit, "stress ripple probe keeps driving");
+        iq_actual = f.axis.status().current.iq_target_a;
+        const double accel = (iq_actual - stress_cogging(rotor_turns)) *
+                             run_cfg.torque_constant_nm_per_a /
+                             (2.0e-5 * kTwoPi);
+        rotor_vel += accel * dt;
+        rotor_turns += rotor_vel * dt;
+        if (step >= 20000) {
+          const double err = rotor_vel - 0.1;
+          sq_sum += err * err;
+          ++count;
+        }
+      }
+      return std::sqrt(sq_sum / count);
+    };
+
+    const double baseline = measure_stress_ripple(config);
+    AxisFixture cal(config);
+    AxisRequest calibrate{AxisRequestKind::kCalibrate};
+    calibrate.calibration = CalibrationKind::kCogging;
+    Check(cal.axis.Request(calibrate, cal.sample),
+          "start 84x weak-loop cogging cal");
+    double rotor_turns = 0.0;
+    double rotor_vel = 0.0;
+    double iq_actual = 0.0;
+    const double dt = cal.sample.pwm_dt;
+    for (unsigned step = 0;
+         step < 1400000 && cal.axis.status().state == AxisState::kCalibration;
+         ++step) {
+      const double elec_rad = rotor_turns * config.pole_pairs * kTwoPi;
+      const double i_alpha = -iq_actual * std::sin(elec_rad);
+      const double i_beta = iq_actual * std::cos(elec_rad);
+      cal.SetCurrent(
+          static_cast<float>(i_alpha),
+          static_cast<float>(0.5 * (std::sqrt(3.0) * i_beta - i_alpha)));
+      cal.sample.encoder_raw =
+          static_cast<uint16_t>(std::lround(rotor_turns * kCounts)) &
+          (kCounts - 1);
+      const auto out = cal.Step();
+      if (out.enable) {
+        cal.sample.pwm_armed = true;
+      } else if (Off(out)) {
+        cal.sample.pwm_enabled = false;
+        iq_actual = 0.0;
+      } else if (cal.sample.pwm_armed) {
+        cal.sample.pwm_armed = false;
+        cal.sample.pwm_enabled = true;
+      } else if (out.commit) {
+        iq_actual = cal.axis.status().current.iq_target_a;
+        const double friction =
+            0.12 * std::tanh(rotor_vel / 0.02) + 0.04 * rotor_vel;
+        const double accel =
+            (iq_actual - stress_cogging(rotor_turns) - friction - 0.15) *
+            config.torque_constant_nm_per_a / (2.0e-5 * kTwoPi);
+        rotor_vel += accel * dt;
+        rotor_turns += rotor_vel * dt;
+      }
+    }
+    Check(
+        cal.axis.idle() && cal.axis.status().calibration_progress == 1.0f &&
+            cal.axis.status().calibration_failure == CalibrationFailure::kNone,
+        "84x weak-loop cogging completes cleanly");
+    Check(cal.axis.ConsumeCalibration(config) && config.cogging_enabled == 1,
+          "consume 84x weak-loop cogging table");
+    CoggingTable cog_table{};
+    std::copy(std::begin(config.cogging), std::end(config.cogging),
+              cog_table.begin());
+    double err_sq = 0.0;
+    for (int i = 0; i < kCoggingTableSize; ++i) {
+      const float frac = static_cast<float>(i) / kCoggingTableSize;
+      const double diff =
+          CoggingCurrent(cog_table, config.cogging_scale_a, frac) -
+          stress_cogging(frac);
+      err_sq += diff * diff / kCoggingTableSize;
+    }
+    const double rms_err = std::sqrt(err_sq);
+    const double compensated = measure_stress_ripple(config);
+    Check(rms_err < 0.03,
+          "84x weak-loop calibration recovers cogging table within tolerance");
+    Check(compensated < 0.5 * baseline,
+          "84x weak-loop cogging calibration cuts 0.1 rev/s ripple by >=50%");
+  }
+}
+
+void TestCoggingStartupAsyncAndStallGuard() {
+  auto config = MotorConfig();
+  config.outer_loop_mode = AxisConfig::kOuterLoopCascade;
+  config.pll_filter_hz = 200.0f;
+  config.velocity_kp = 0.01f;
+  config.velocity_ki = 0.3f;
+  config.velocity_integral_limit_nm = 0.1f;
+  config.cascade_position_kp = 20.0f;
+  config.trajectory_velocity_turns_s = 100.0f;
+  config.velocity_limit_turns_s = 200.0f;
+  config.soft_velocity_turns_s = 150.0f;
+  config.current_limit_a = 1.2f;
+  config.trip_current_a = 1.5f;
+  config.torque_constant_nm_per_a = 0.04f;
+  config.calibration_voltage_v = 1.0f;
+  config.calibration_current_a = 0.5f;
+  config.calibration_speed_turns_s = 0.1f;
+  config.friction_positive_nm = 0.05f;
+  config.friction_negative_nm = 0.05f;
+  config.inertia_kg_m2 = 1.0e-4f;
+
+  // 1.
+  // 验证空闲、电压校准与齿槽校准的编码器同步切换标志，以及软速启用时的标定限流。
+  {
+    AxisFixture f(config);
+    Check(!f.axis.calibration_needs_sync_encoder(),
+          "idle axis keeps async encoder prefetch");
+    AxisRequest r_cal{AxisRequestKind::kCalibrate};
+    r_cal.calibration = CalibrationKind::kResistance;
+    Check(f.axis.Request(r_cal, f.sample) &&
+              f.axis.calibration_needs_sync_encoder(),
+          "resistance calibration switches to synchronous encoder reads");
+    f.axis.Trip(AxisFault::kBoard, f.sample);
+    Check(
+        f.axis.status().calibration_failure == CalibrationFailure::kCancelled &&
+            !f.axis.calibration_needs_sync_encoder(),
+        "tripping during calibration propagates kCancelled and drops sync "
+        "flag");
+  }
+
+  {
+    AxisFixture f(config);
+    AxisRequest cogging{AxisRequestKind::kCalibrate};
+    cogging.calibration = CalibrationKind::kCogging;
+    Check(f.axis.Request(cogging, f.sample) &&
+              !f.axis.calibration_needs_sync_encoder(),
+          "closed-loop cogging keeps async encoder prefetch");
+    f.Enable();
+    f.Run(256 + 2000);
+    Check(std::abs(f.axis.status().current.iq_target_a) <=
+              config.calibration_current_a + 1e-6f,
+          "reused startup_servo_ enforces cogging_current_limit_a with soft "
+          "velocity enabled");
+  }
+
+  // 2. 在 0.1 rev/s 弱串联环中注入 0.4 s 硬卡滞，确认不堆出 0.5 A
+  // 虚拟刚度墙并仍能平顺收敛。
+  AxisFixture cal(config);
+  AxisRequest cogging{AxisRequestKind::kCalibrate};
+  cogging.calibration = CalibrationKind::kCogging;
+  Check(cal.axis.Request(cogging, cal.sample),
+        "start cascade cogging with injected mid-run stall");
+  auto cogging_true = [](double turns) {
+    return 0.015 * std::sin(kTwoPi * 14.0 * turns) +
+           0.008 * std::cos(kTwoPi * 7.0 * turns);
+  };
+  double rotor_turns = 0.13;
+  double rotor_vel = 0.0;
+  double iq_actual = 0.0;
+  const double dt = cal.sample.pwm_dt;
+  bool stall_done = false;
+  for (unsigned step = 0;
+       step < 1400000 && cal.axis.status().state == AxisState::kCalibration;
+       ++step) {
+    const double elec_rad = rotor_turns * config.pole_pairs * kTwoPi;
+    const double i_alpha = -iq_actual * std::sin(elec_rad);
+    const double i_beta = iq_actual * std::cos(elec_rad);
+    cal.SetCurrent(
+        static_cast<float>(i_alpha),
+        static_cast<float>(0.5 * (std::sqrt(3.0) * i_beta - i_alpha)));
+    cal.sample.encoder_raw =
+        static_cast<uint16_t>(std::lround(rotor_turns * kCounts)) &
+        (kCounts - 1);
+    const auto out = cal.Step();
+    if (out.enable) {
+      cal.sample.pwm_armed = true;
+    } else if (Off(out)) {
+      cal.sample.pwm_enabled = false;
+      iq_actual = 0.0;
+    } else if (cal.sample.pwm_armed) {
+      cal.sample.pwm_armed = false;
+      cal.sample.pwm_enabled = true;
+    } else if (out.commit) {
+      iq_actual = cal.axis.status().current.iq_target_a;
+      // 在精调阶段注入 0.4 s 机械卡死，复现高积分推力堆滞工况。
+      if (step >= 200000 && step < 208000) {
+        rotor_vel = 0.0;
+        stall_done = true;
+      } else {
+        const double friction =
+            0.005 * std::tanh(rotor_vel / 0.02) + 0.002 * rotor_vel;
+        const double accel =
+            (iq_actual - cogging_true(rotor_turns) - friction) *
+            config.torque_constant_nm_per_a / (2.0e-5 * kTwoPi);
+        rotor_vel += accel * dt;
+        rotor_turns += rotor_vel * dt;
+      }
+    }
+  }
+  Check(stall_done && cal.axis.idle() &&
+            cal.axis.status().calibration_progress == 1.0f &&
+            cal.axis.status().calibration_failure == CalibrationFailure::kNone,
+        "cogging with mid-run stall completes cleanly");
+  Check(cal.axis.ConsumeCalibration(config) && config.cogging_enabled == 1,
+        "consume cogging table after mid-run stall");
+  Check(config.cogging_scale_a > 0.005f && config.cogging_scale_a < 0.08f,
+        "stall guard prevents saturation walls after hard stall");
+}
 }  // namespace
 
 int main() {
@@ -2812,4 +3243,6 @@ int main() {
   TestImpedanceOuterAfterPwmCommit();
 #endif
   TestReferenceCurveCommandsAndScheduling();
+  TestCoggingClosedLoopSimulation();
+  TestCoggingStartupAsyncAndStallGuard();
 }
