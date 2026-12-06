@@ -120,14 +120,18 @@ QString FormatCompact(double value, int maxDecimals = 3) {
   return text;
 }
 
-bool Solve3x3(const std::array<std::array<double, 3>, 3>& a,
-              const std::array<double, 3>& b, std::array<double, 3>& out) {
-  std::array<std::array<double, 4>, 3> m{};
+bool Solve3x3Pair(const std::array<std::array<double, 3>, 3>& a,
+                  const std::array<double, 3>& bRef,
+                  const std::array<double, 3>& bVal,
+                  std::array<double, 3>& outRef,
+                  std::array<double, 3>& outVal) {
+  std::array<std::array<double, 5>, 3> m{};
   for (int r = 0; r < 3; ++r) {
     for (int c = 0; c < 3; ++c) {
       m[r][c] = a[r][c];
     }
-    m[r][3] = b[r];
+    m[r][3] = bRef[r];
+    m[r][4] = bVal[r];
   }
   for (int col = 0; col < 3; ++col) {
     int piv = col;
@@ -143,7 +147,7 @@ bool Solve3x3(const std::array<std::array<double, 3>, 3>& a,
       std::swap(m[col], m[piv]);
     }
     const double div = m[col][col];
-    for (int j = col; j < 4; ++j) {
+    for (int j = col; j < 5; ++j) {
       m[col][j] /= div;
     }
     for (int r = 0; r < 3; ++r) {
@@ -151,12 +155,13 @@ bool Solve3x3(const std::array<std::array<double, 3>, 3>& a,
         continue;
       }
       const double factor = m[r][col];
-      for (int j = col; j < 4; ++j) {
+      for (int j = col; j < 5; ++j) {
         m[r][j] -= factor * m[col][j];
       }
     }
   }
-  out = {m[0][3], m[1][3], m[2][3]};
+  outRef = {m[0][3], m[1][3], m[2][3]};
+  outVal = {m[0][4], m[1][4], m[2][4]};
   return true;
 }
 
@@ -166,16 +171,20 @@ struct HarmonicCoeffs {
   double cos = 0.0;
 };
 
-template <typename Reader>
-std::optional<HarmonicCoeffs> FitHarmonic(
-    const std::vector<const RefCurveSample*>& samples, double omega,
-    Reader readFn) {
+struct HarmonicPair {
+  HarmonicCoeffs ref;
+  HarmonicCoeffs val;
+};
+
+// 单遍累加正余弦基底并同步解出参考与实测基频分量，避免重复计算三角函数。
+std::optional<HarmonicPair> FitHarmonicPair(
+    const std::vector<const RefCurveSample*>& samples, double omega) {
   double n = 0.0;
   double s1 = 0.0, s2 = 0.0, c1 = 0.0, c2 = 0.0, sc = 0.0;
-  double b0 = 0.0, b1 = 0.0, b2 = 0.0;
+  double r0 = 0.0, r1 = 0.0, r2 = 0.0;
+  double v0 = 0.0, v1 = 0.0, v2 = 0.0;
   for (const auto* pt : samples) {
-    const double y = readFn(*pt);
-    if (!std::isfinite(y)) {
+    if (!std::isfinite(pt->ref) || !std::isfinite(pt->val)) {
       continue;
     }
     const double th = omega * pt->t;
@@ -187,19 +196,24 @@ std::optional<HarmonicCoeffs> FitHarmonic(
     s2 += sn * sn;
     c2 += cs * cs;
     sc += sn * cs;
-    b0 += y;
-    b1 += y * sn;
-    b2 += y * cs;
+    r0 += pt->ref;
+    r1 += pt->ref * sn;
+    r2 += pt->ref * cs;
+    v0 += pt->val;
+    v1 += pt->val * sn;
+    v2 += pt->val * cs;
   }
   if (n < 6.0) {
     return std::nullopt;
   }
-  std::array<double, 3> coeffs{};
-  if (!Solve3x3({{{{n, s1, c1}}, {{s1, s2, sc}}, {{c1, sc, c2}}}}, {b0, b1, b2},
-                coeffs)) {
+  std::array<double, 3> refCoeffs{};
+  std::array<double, 3> valCoeffs{};
+  if (!Solve3x3Pair({{{{n, s1, c1}}, {{s1, s2, sc}}, {{c1, sc, c2}}}},
+                    {r0, r1, r2}, {v0, v1, v2}, refCoeffs, valCoeffs)) {
     return std::nullopt;
   }
-  return HarmonicCoeffs{coeffs[0], coeffs[1], coeffs[2]};
+  return HarmonicPair{{refCoeffs[0], refCoeffs[1], refCoeffs[2]},
+                      {valCoeffs[0], valCoeffs[1], valCoeffs[2]}};
 }
 
 }  // namespace
@@ -507,18 +521,14 @@ RefCurveMetrics computeRefCurveMetrics(const QVector<RefCurveSample>& samples,
   if (kind == RefCurveKind::Sine && steady.size() >= 10 &&
       steadySpan >= 0.75 / freq) {
     const double omega = kTwoPi * freq;
-    const auto fitRef = FitHarmonic(
-        steady, omega, [](const RefCurveSample& p) { return p.ref; });
-    const auto fitVal = FitHarmonic(
-        steady, omega, [](const RefCurveSample& p) { return p.val; });
-    if (fitRef && fitVal) {
-      const double refAmp = std::hypot(fitRef->sin, fitRef->cos);
-      const double valAmp = std::hypot(fitVal->sin, fitVal->cos);
+    if (const auto fit = FitHarmonicPair(steady, omega)) {
+      const double refAmp = std::hypot(fit->ref.sin, fit->ref.cos);
+      const double valAmp = std::hypot(fit->val.sin, fit->val.cos);
       if (refAmp > 1e-6) {
         m.hasHarmonic = true;
         m.ampRatioPct = (valAmp / refAmp) * 100.0;
-        const double phiRef = std::atan2(-fitRef->cos, fitRef->sin);
-        const double phiVal = std::atan2(-fitVal->cos, fitVal->sin);
+        const double phiRef = std::atan2(-fit->ref.cos, fit->ref.sin);
+        const double phiVal = std::atan2(-fit->val.cos, fit->val.sin);
         double lagRad = phiVal - phiRef;
         while (lagRad <= -kPi) {
           lagRad += kTwoPi;

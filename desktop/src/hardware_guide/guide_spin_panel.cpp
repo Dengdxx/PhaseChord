@@ -9,6 +9,7 @@
 #include <QCheckBox>
 #include <QDialog>
 #include <QDoubleSpinBox>
+#include <QElapsedTimer>
 #include <QEvent>
 #include <QFile>
 #include <QFocusEvent>
@@ -1058,7 +1059,14 @@ struct GuideSpinPanel::Ui {
                             : std::max(winSpan, scopeHistory.last().t);
     const double startS = std::max(0.0, endS - winSpan);
     refreshScopeOverlays(false);
-    refreshCurveMetrics();
+    // 运行中将基频解调与误差指标刷新节流到 10 Hz，避免 30 Hz
+    // 重绘下重复扫描长缓冲。
+    constexpr qint64 kLiveMetricsIntervalMs = 100;
+    if (!running || !curveMetricsTimer.isValid() ||
+        curveMetricsTimer.elapsed() >= kLiveMetricsIntervalMs) {
+      refreshCurveMetrics();
+      curveMetricsTimer.start();
+    }
     wavePlot->setLiveWindow(std::move(channels), startS, endS, running);
   }
 
@@ -2520,6 +2528,7 @@ struct GuideSpinPanel::Ui {
         runMetricsStartSec =
             scopeHistory.isEmpty() ? 0.0 : (scopeHistory.last().t + 1e-6);
       }
+      curveMetricsTimer.invalidate();
       syncRefCurveUi();
       refreshCurveMetrics();
       notifyTargetChange();
@@ -2608,6 +2617,7 @@ struct GuideSpinPanel::Ui {
                      [this](int sec) {
                        if (sec != 5 && sec != 10 && sec != 30) return;
                        scopeWindowSec = double(sec);
+                       curveMetricsTimer.invalidate();
                        refreshScopeSampleText();
                        if (!isBusy() && !hasRunTrace && isCurveModeActive()) {
                          resetIdleScopePreview();
@@ -4520,6 +4530,7 @@ struct GuideSpinPanel::Ui {
   double runCurveFreqHz = 0.5;
   bool runCurveFeedforward = true;
   double runMetricsStartSec = 0.0;
+  QElapsedTimer curveMetricsTimer;
 
   QJsonObject appliedParams;
   QJsonObject draftParams;
@@ -4825,6 +4836,7 @@ void GuideSpinPanel::setSpinPhase(guide::SpinPhase phase,
     ui_->runCurveFreqHz = ui_->refCurve.freqHz;
     ui_->runCurveFeedforward = ui_->refCurve.feedforward;
     ui_->runMetricsStartSec = 0.0;
+    ui_->curveMetricsTimer.invalidate();
     ui_->scopeHistory.clear();
   }
   ui_->kpiVals[3]->setText(phase == guide::SpinPhase::Running    ? u"输出中"_s
