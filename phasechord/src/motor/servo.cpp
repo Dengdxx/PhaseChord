@@ -135,16 +135,18 @@ bool Servo::StepOuter(const ServoPositionInput& input, float dt_s) {
   }
 
   // 误差统一为实测减目标；负反馈在合成力矩时取负号（见下方 torque_nm）。
+  const float ff_velocity =
+      input.enable_feedforward ? input.desired_velocity_turns_s : 0.0f;
   float velocity_target = input.desired_velocity_turns_s;
   float proportional_nm;
   float integral_rate_nm_s;
   float integral_limit_nm;
   if (config_.use_cascade) {
     if (track_position) {
-      velocity_target = std::clamp(
-          velocity_target -
-              config_.cascade_position_kp * input.position_error_turns,
-          -input.velocity_limit_turns_s, input.velocity_limit_turns_s);
+      velocity_target = std::clamp(ff_velocity - config_.cascade_position_kp *
+                                                     input.position_error_turns,
+                                   -input.velocity_limit_turns_s,
+                                   input.velocity_limit_turns_s);
     }
     const float velocity_error =
         input.measured_velocity_turns_s - velocity_target;
@@ -155,22 +157,33 @@ bool Servo::StepOuter(const ServoPositionInput& input, float dt_s) {
                                        config_.max_torque_nm)
                             : config_.max_torque_nm;
   } else {
+    const float desired_vel =
+        (input.track_position && !input.enable_feedforward)
+            ? 0.0f
+            : input.desired_velocity_turns_s;
     const float position_error = input.position_error_turns;
-    const float velocity_error =
-        input.measured_velocity_turns_s - input.desired_velocity_turns_s;
+    const float velocity_error = input.measured_velocity_turns_s - desired_vel;
     proportional_nm = config_.position_kp * position_error +
                       config_.position_kd * velocity_error;
     integral_rate_nm_s = position_error * config_.position_ki;
     integral_limit_nm = config_.position_integral_limit_nm;
   }
-  // 按目标速度方向选择摩擦幅值，并在过零宽度内线性过渡。
-  const float friction_blend = std::clamp(
-      input.desired_velocity_turns_s / config_.friction_blend_turns_s, -1.0f, 1.0f);
-  const float friction_nm = friction_blend *
-      (friction_blend >= 0.0f ? config_.friction_positive_nm : config_.friction_negative_nm);
-  // 机械加速度乘 2π 从 turn/s² 换成 rad/s²，再乘惯量得到前馈力矩。
-  const float feedforward_nm = input.feedforward_torque_nm + friction_nm +
-      config_.inertia_kg_m2 * kTwoPi * input.desired_acceleration_turns_s2;
+  // 按目标速度方向选择摩擦幅值，并在过零宽度内线性过渡；关闭前馈时省略摩擦与惯量前馈。
+  float friction_nm = 0.0f;
+  float inertia_nm = 0.0f;
+  if (input.enable_feedforward) {
+    const float friction_blend = std::clamp(
+        input.desired_velocity_turns_s / config_.friction_blend_turns_s, -1.0f,
+        1.0f);
+    friction_nm = friction_blend * (friction_blend >= 0.0f
+                                        ? config_.friction_positive_nm
+                                        : config_.friction_negative_nm);
+    // 机械加速度乘 2π 从 turn/s² 换成 rad/s²，再乘惯量得到前馈力矩。
+    inertia_nm =
+        config_.inertia_kg_m2 * kTwoPi * input.desired_acceleration_turns_s2;
+  }
+  const float feedforward_nm =
+      input.feedforward_torque_nm + friction_nm + inertia_nm;
   const float next_integral_nm =
       std::clamp(outer_integral_nm_ + integral_rate_nm_s * dt_s,
                  -integral_limit_nm, integral_limit_nm);

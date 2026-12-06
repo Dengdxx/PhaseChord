@@ -139,8 +139,8 @@ void TestInfo() {
   Check(json.find("\"encoder_async\":false,\"ready_pwm\":1,"
                   "\"can_isotp\":1,\"open_loop\":1,\"uart_stream\":1,"
                   "\"tone\":1,\"can_impedance\":1,"
-                  "\"can_impedance_version\":1,\"serial_impedance\":1}\n") !=
-        std::string::npos);
+                  "\"can_impedance_version\":1,\"serial_impedance\":1,"
+                  "\"ref_curve\":1}\n") != std::string::npos);
   Check(static_cast<unsigned>(AxisState::kOpenLoop) == 7 &&
         static_cast<unsigned>(AxisState::kImpedance) == 8 &&
         static_cast<unsigned>(AxisState::kTone) == 9);

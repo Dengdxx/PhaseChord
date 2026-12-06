@@ -5,6 +5,8 @@
 #ifndef PHASECHORD_COMMAND_H
 #define PHASECHORD_COMMAND_H
 
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -44,19 +46,34 @@ typedef enum {
   COMMAND_TONE,
   COMMAND_TONE_STOP,
   COMMAND_TONE_PLAY,
-  COMMAND_IMPEDANCE
+  COMMAND_IMPEDANCE,
+  COMMAND_REF,
+  COMMAND_REF_FF,
+  COMMAND_REF_STOP
 } CommandKind;
+
+enum {
+  COMMAND_REF_KIND_SINE = 1,
+  COMMAND_REF_KIND_TRIANGLE = 2,
+  COMMAND_REF_KIND_CHIRP = 3,
+  COMMAND_REF_MODE_POS = 0,
+  COMMAND_REF_MODE_VEL = 1
+};
 
 /* Command_Parse 的输出。COMMAND_INVALID 表示解析失败，其余字段均为零；
  * phase/gain_a_per_count 仅用于 COMMAND_GAIN（phase 0–2 对应 A/B/C 相）；
  * name 为命令的名称参数（如 get 的键、cal 的动作），无名称参数时为空串；
- * values 按命令顺序保存数值参数，单位随命令而定，未使用的项为零。 */
+ * values 按命令顺序保存数值参数，单位随命令而定，未使用的项为零；
+ * ref_kind/ref_mode/ref_ff 仅用于 COMMAND_REF / COMMAND_REF_FF。 */
 typedef struct {
   CommandKind kind;
   unsigned phase;
   float gain_a_per_count;
   char name[40];
   float values[5];
+  uint8_t ref_kind;
+  uint8_t ref_mode;
+  uint8_t ref_ff;
 } Command;
 
 /* 解析一行 ASCII 命令。由前台传入以 NUL 结尾的 line，返回值自带名称和参数。
@@ -65,9 +82,11 @@ typedef struct {
  * tone stop 单独识别为 COMMAND_TONE_STOP；
  * tone play <序列名> <V> 识别为 COMMAND_TONE_PLAY，name 为序列名，
  * values[0] 为电压；
- * impedance <q> <omega> <kp> <kd> <tau_ff> 带五个 SI 浮点数值。
- * 空行、未知命令、参数不匹配、词长超过 39 个字符、超过 6 个词，
- * 或数字含无效后缀或非有限值时，返回零初始化的 COMMAND_INVALID。
+ * impedance <q> <omega> <kp> <kd> <tau_ff> 带五个 SI 浮点数值；
+ * ref sine|tri pos|vel ... / ref chirp pos|vel ... 识别为 COMMAND_REF，
+ * ref ff <0|1|ff=0|ff=1> 识别为 COMMAND_REF_FF，ref stop 识别为
+ * COMMAND_REF_STOP。 空行、未知命令、参数不匹配、词长超过 39 个字符、超过 9
+ * 个词， 或数字含无效后缀或非有限值时，返回零初始化的 COMMAND_INVALID。
  * 轴状态和参数量程由调用方检查。 */
 Command Command_Parse(const char *line);
 

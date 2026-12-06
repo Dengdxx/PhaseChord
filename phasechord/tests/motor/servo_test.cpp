@@ -879,6 +879,89 @@ void TestInvalidImpedanceInput() {
         "impedance requires a positive torque constant");
 }
 
+void TestFeedforwardDisableOnReferenceCurve() {
+  // 串联模式关闭前馈：位置跟踪忽略
+  // desired_velocity/friction/inertia；定速跟踪保留速度目标并关闭
+  // friction/inertia。
+  {
+    ServoConfig cascade{};
+    cascade.max_current_a = 10.0f;
+    cascade.max_torque_nm = 5.0f;
+    cascade.torque_constant_nm_per_a = 0.5f;
+    cascade.use_cascade = true;
+    cascade.cascade_position_kp = 0.0f;
+    cascade.velocity_kp = 1.0f;
+    cascade.inertia_kg_m2 = 0.01f;
+    cascade.friction_positive_nm = 0.2f;
+    cascade.friction_negative_nm = 0.2f;
+    cascade.friction_blend_turns_s = 0.1f;
+
+    Servo servo(cascade);
+    servo.SetMode(ServoMode::kPosition);
+    const auto cur = CurrentInput(24.0f);
+
+    ServoPositionInput pos_ff{0.0f, 0.0f, 2.0f, 0.0f, 5.0f, true, 10.0f, true};
+    Check(servo.StepOuter(pos_ff), "cascade position curve with feedforward");
+    Near(servo.outer_velocity_target_turns_s(), 2.0f,
+         "position curve feedforward adds desired velocity");
+    const float expected_torque = 2.0f + 0.2f + 0.01f * 6.2831853072f * 5.0f;
+    Near(servo.StepCurrent(cur).iq_target_a, expected_torque / 0.5f,
+         "position curve feedforward adds velocity, friction and inertia");
+
+    ServoPositionInput pos_no_ff = pos_ff;
+    pos_no_ff.enable_feedforward = false;
+    Check(servo.StepOuter(pos_no_ff),
+          "cascade position curve without feedforward");
+    Near(servo.outer_velocity_target_turns_s(), 0.0f,
+         "disabling feedforward drops cascade velocity feedforward");
+    Near(servo.StepCurrent(cur).iq_target_a, 0.0f,
+         "disabling feedforward drops friction and inertia in position mode");
+
+    ServoPositionInput vel_no_ff{0.0f, 0.0f,  2.0f,  0.0f,
+                                 5.0f, false, 10.0f, false};
+    Check(servo.StepOuter(vel_no_ff),
+          "cascade velocity curve without feedforward");
+    Near(servo.outer_velocity_target_turns_s(), 2.0f,
+         "velocity curve keeps speed target when feedforward is disabled");
+    Near(servo.StepCurrent(cur).iq_target_a, 2.0f / 0.5f,
+         "velocity curve without feedforward keeps only feedback torque");
+  }
+
+  // 单环模式关闭前馈：位置曲线将期望阻尼速度参考与摩擦/惯量归零；速度曲线保留期望速度，仅关摩擦/惯量。
+  {
+    ServoConfig single{};
+    single.max_current_a = 10.0f;
+    single.max_torque_nm = 5.0f;
+    single.torque_constant_nm_per_a = 0.5f;
+    single.use_cascade = false;
+    single.position_kp = 0.0f;
+    single.position_kd = 1.0f;
+    single.inertia_kg_m2 = 0.01f;
+    single.friction_positive_nm = 0.2f;
+    single.friction_negative_nm = 0.2f;
+    single.friction_blend_turns_s = 0.1f;
+
+    Servo servo(single);
+    servo.SetMode(ServoMode::kPosition);
+    const auto cur = CurrentInput(24.0f);
+
+    ServoPositionInput single_pos_no_ff{0.0f, 1.0f, 2.0f, 0.0f,
+                                        5.0f, true, 0.0f, false};
+    Check(servo.StepOuter(single_pos_no_ff),
+          "single-loop position curve without feedforward");
+    Near(servo.StepCurrent(cur).iq_target_a, -1.0f / 0.5f,
+         "single-loop position curve without ff damps toward zero velocity");
+
+    ServoPositionInput single_vel_no_ff{0.0f, 1.0f,  2.0f, 0.0f,
+                                        5.0f, false, 0.0f, false};
+    Check(servo.StepOuter(single_vel_no_ff),
+          "single-loop velocity curve without feedforward");
+    Near(servo.StepCurrent(cur).iq_target_a, 1.0f / 0.5f,
+         "single-loop velocity curve keeps velocity tracking without "
+         "friction/inertia");
+  }
+}
+
 }  // namespace
 
 void TestChangingBusModulation() {
@@ -940,4 +1023,5 @@ int main() {
   TestImpedanceExcludesMechanicalCompensation();
   TestImpedanceModesAndReset();
   TestInvalidImpedanceInput();
+  TestFeedforwardDisableOnReferenceCurve();
 }

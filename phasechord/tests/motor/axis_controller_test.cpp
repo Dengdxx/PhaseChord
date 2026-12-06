@@ -2536,6 +2536,148 @@ void TestImpedanceOuterAfterPwmCommit() {
         "a late board fault also closes the impedance bridge");
 }
 #endif
+
+void TestReferenceCurveCommandsAndScheduling() {
+  // 1. 串联参数边界校验（无 trajectory_accel 仍按 1 kHz 推进）。
+  {
+    auto config = CascadeConfig();
+    config.trajectory_accel_turns_s2 = 0.0f;
+    config.trajectory_velocity_turns_s = 1.5f;
+    config.velocity_limit_turns_s = 4.0f;
+    config.following_timeout_ms = 0;
+    AxisFixture f(config);
+
+    // 未启动到 position 状态前拒绝曲线请求。
+    AxisRequest bad_state{AxisRequestKind::kReferenceCurve};
+    bad_state.ref_curve.config = {ReferenceCurveKind::kSine,
+                                  ReferenceCurveMode::kPosition, 0.25f, 0.5f};
+    const char* blocker = nullptr;
+    Check(!f.axis.Request(bad_state, f.sample, &blocker) && blocker &&
+              std::strcmp(blocker, "position_state") == 0,
+          "reference curve requires active position state");
+
+    Check(f.Request(AxisRequestKind::kStartPosition), "start cascade position");
+    f.Enable();
+
+    // 位置正弦 v_pk = 2π * 0.5 * 1.0 = 3.14 >= trajectory_velocity(1.5) ->
+    // 拒绝。
+    AxisRequest over_traj{AxisRequestKind::kReferenceCurve};
+    over_traj.ref_curve.config = {ReferenceCurveKind::kSine,
+                                  ReferenceCurveMode::kPosition, 0.5f, 1.0f};
+    blocker = nullptr;
+    Check(!f.axis.Request(over_traj, f.sample, &blocker) && blocker &&
+              std::strcmp(blocker, "trajectory_velocity_turns_s") == 0,
+          "cascade position curve enforces trajectory_velocity_turns_s");
+
+    // 定速正弦 v_pk = |2.0| + 2.5 = 4.5 >= velocity_limit(4.0) -> 拒绝。
+    AxisRequest over_vel{AxisRequestKind::kReferenceCurve};
+    over_vel.ref_curve.config = {ReferenceCurveKind::kSine,
+                                 ReferenceCurveMode::kVelocity, 2.5f, 0.5f};
+    over_vel.ref_curve.config.bias = 2.0f;
+    blocker = nullptr;
+    Check(!f.axis.Request(over_vel, f.sample, &blocker) && blocker &&
+              std::strcmp(blocker, "velocity_limit") == 0,
+          "velocity curve enforces velocity_limit_turns_s");
+
+    // 合法位置正弦启动后在 1 kHz 节拍上推进参考速度（不依赖
+    // trajectory_accel）。
+    AxisRequest valid_pos{AxisRequestKind::kReferenceCurve};
+    valid_pos.ref_curve.config = {ReferenceCurveKind::kSine,
+                                  ReferenceCurveMode::kPosition, 0.2f, 0.5f};
+    valid_pos.ref_curve.feedforward = true;
+    Check(f.axis.Request(valid_pos, f.sample, &blocker),
+          "accept valid cascade position curve");
+    // 跑满 1.0 s（1000 次 1 kHz 外环 = 20000 次 20 kHz 快环；0.5 Hz
+    // 正弦在此过零并达峰值速度）。
+    f.Run(20000);
+    const float ref_v_before = f.axis.status().reference_velocity_turns_s;
+    Check(std::abs(ref_v_before) > 0.5f,
+          "1 kHz reference curve advances reference velocity");
+
+    // 在线切换 v/a 前馈关闭，不得清零当前相位或参考速度；随后在 1
+    // 个外环拍内可见效果。
+    AxisRequest toggle_ff{AxisRequestKind::kReferenceFeedforward};
+    toggle_ff.ref_curve.feedforward = false;
+    Check(f.axis.Request(toggle_ff, f.sample, &blocker),
+          "toggle feedforward live while curve running");
+    Near(f.axis.status().reference_velocity_turns_s, ref_v_before, 1e-6f,
+         "live feedforward toggle preserves curve phase");
+    f.Run(20);
+    Check(f.axis.status().reference_velocity_turns_s != ref_v_before,
+          "curve keeps running smoothly after feedforward toggle");
+
+    // stop / move / velocity 会退出参考曲线。
+    Check(f.Request(AxisRequestKind::kReferenceStop),
+          "stop active reference curve back to position hold");
+    Near(f.axis.status().reference_velocity_turns_s, 0.0f, 1e-6f,
+         "ref stop zeroes reference velocity");
+    AxisRequest bad_ff{AxisRequestKind::kReferenceFeedforward};
+    blocker = nullptr;
+    Check(!f.axis.Request(bad_ff, f.sample, &blocker) && blocker &&
+              std::strcmp(blocker, "ref_inactive") == 0,
+          "live feedforward toggle requires an active curve");
+  }
+
+  // 2. 缺失 cascade_position_kp 时：位置曲线阻断，但定速曲线允许执行。
+  {
+    auto config = CascadeConfig();
+    config.cascade_position_kp = 0.0f;
+    config.following_timeout_ms = 0;
+    AxisFixture f(config);
+    Check(f.Request(AxisRequestKind::kStartPosition),
+          "start speed-only cascade");
+    f.Enable();
+
+    AxisRequest pos_curve{AxisRequestKind::kReferenceCurve};
+    pos_curve.ref_curve.config = {ReferenceCurveKind::kSine,
+                                  ReferenceCurveMode::kPosition, 0.1f, 0.2f};
+    const char* blocker = nullptr;
+    Check(!f.axis.Request(pos_curve, f.sample, &blocker) && blocker &&
+              std::strcmp(blocker, "cascade_position_kp") == 0,
+          "position curve requires cascade_position_kp");
+
+    AxisRequest vel_curve{AxisRequestKind::kReferenceCurve};
+    vel_curve.ref_curve.config = {ReferenceCurveKind::kTriangle,
+                                  ReferenceCurveMode::kVelocity, 1.0f, 0.5f};
+    vel_curve.ref_curve.config.bias = 0.5f;
+    Check(f.axis.Request(vel_curve, f.sample, &blocker),
+          "velocity curve succeeds without cascade_position_kp");
+    f.Run(10000);
+    Check(std::abs(f.axis.status().reference_velocity_turns_s) > 0.1f,
+          "cascade velocity curve advances velocity reference");
+    Check(f.axis.status().following_position_error_turns == 0.0f,
+          "cascade velocity curve skips position following error");
+  }
+
+  // 3. 软行程保护：位置曲线越出软行程时阻断启动，定速曲线开启软行程时阻断。
+  {
+    auto config = MotorConfig();
+    config.soft_min_turns = -0.2f;
+    config.soft_max_turns = 0.2f;
+    config.following_timeout_ms = 0;
+    AxisFixture f(config);
+    Check(f.Request(AxisRequestKind::kSetPositionReference, 0.0f),
+          "establish reference at 0");
+    Check(f.Request(AxisRequestKind::kStartPosition), "start with soft travel");
+    f.Enable();
+
+    AxisRequest too_wide{AxisRequestKind::kReferenceCurve};
+    too_wide.ref_curve.config = {ReferenceCurveKind::kSine,
+                                 ReferenceCurveMode::kPosition, 0.3f, 0.2f};
+    const char* blocker = nullptr;
+    Check(!f.axis.Request(too_wide, f.sample, &blocker) && blocker &&
+              std::strcmp(blocker, "soft_travel") == 0,
+          "position curve exceeding soft travel is blocked");
+
+    AxisRequest vel_blocked{AxisRequestKind::kReferenceCurve};
+    vel_blocked.ref_curve.config = {ReferenceCurveKind::kSine,
+                                    ReferenceCurveMode::kVelocity, 0.5f, 0.5f};
+    blocker = nullptr;
+    Check(!f.axis.Request(vel_blocked, f.sample, &blocker) && blocker &&
+              std::strcmp(blocker, "soft_travel") == 0,
+          "velocity curve is blocked when soft travel is enabled");
+  }
+}
 }  // namespace
 
 int main() {
@@ -2590,4 +2732,5 @@ int main() {
 #if PHASECHORD_DEFER_POSITION_OUTER
   TestImpedanceOuterAfterPwmCommit();
 #endif
+  TestReferenceCurveCommandsAndScheduling();
 }

@@ -23,7 +23,7 @@ if(phasechord_pwsh)
     "${CMAKE_CURRENT_SOURCE_DIR}/tools/ocd_test.ps1")
 endif()
 add_subdirectory(../src src)
-foreach(name position_estimator servo calibration servo_runtime tone tone_sequence)
+foreach(name position_estimator servo calibration servo_runtime tone tone_sequence reference_curve)
   add_executable(${name}_test motor/${name}_test.cpp)
   target_link_libraries(${name}_test PRIVATE phasechord_control)
   add_test(NAME ${name} COMMAND ${name}_test)
@@ -109,7 +109,7 @@ add_test(NAME toolchain_selection COMMAND ${CMAKE_COMMAND}
   "-DTOOLCHAINS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../cmake/toolchains"
   -P "${CMAKE_CURRENT_SOURCE_DIR}/toolchains/toolchain_cases.cmake")
 # 基于 assert 的测试在所有构建配置中都必须执行断言。
-foreach(name position_estimator servo calibration servo_runtime tone tone_sequence config config_transfer axis_controller axis_pwm_ready axis_observation servo_plant command console stream_wire isotp measurement pwm_timing encoder_pipeline encoder_schedule encoder_spi can_protocol can_impedance can_transport toolchain)
+foreach(name position_estimator servo calibration servo_runtime tone tone_sequence reference_curve config config_transfer axis_controller axis_pwm_ready axis_observation servo_plant command console stream_wire isotp measurement pwm_timing encoder_pipeline encoder_schedule encoder_spi can_protocol can_impedance can_transport toolchain)
   if(MSVC)
     target_compile_options(${name}_test PRIVATE /UNDEBUG)
   else()

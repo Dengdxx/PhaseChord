@@ -7,6 +7,7 @@
 #include "board/g431_io.h"
 #include "config/config.hpp"
 #include "motor/calibration.hpp"
+#include "motor/reference_curve.hpp"
 #include "motor/servo.hpp"
 #include "motor/tone.hpp"
 
@@ -73,7 +74,16 @@ enum class AxisRequestKind {
   kTone,
   kToneStop,
   kStartImpedance,
-  kImpedanceTarget
+  kImpedanceTarget,
+  kReferenceCurve,
+  kReferenceFeedforward,
+  kReferenceStop
+};
+
+/** 外环参考曲线启动请求：包含曲线配置与是否启用速度/摩擦/惯量前馈。 */
+struct ReferenceCurveRequest {
+  ReferenceCurveConfig config{};
+  bool feedforward = true;
 };
 
 /** 电机轴阻抗目标，位置/速度单位为 rad、rad/s，增益单位为
@@ -110,6 +120,8 @@ struct AxisRequest {
   CalibrationKind calibration = CalibrationKind::kNone;  // kCalibrate 的目标校准。
   // 仅 kImpedanceTarget 读取，完整五字段一次生效。
   ImpedanceTarget impedance{};
+  // kReferenceCurve 与 kReferenceFeedforward 使用。
+  ReferenceCurveRequest ref_curve{};
 };
 // Step 返回的板层动作，至多一项置位：enable 请求预装中性占空比、在谷底使能 MOE；
 // disable 请求立即关桥；commit 请求在截止前提交本拍的三相占空比。全为 false 时保持现状。
@@ -291,6 +303,9 @@ class AxisController {
   float following_velocity_elapsed_ = -1.0f;
   float test_duty_[3] = {0.5f, 0.5f, 0.5f};
   ToneGenerator tone_{};
+  ReferenceCurveGenerator ref_curve_{};
+  Position ref_curve_origin_{};
+  bool ref_curve_feedforward_ = true;
   // PWM 测试的起始与时长、最近一次刷新命令时限的采样时间戳，均用 TIM2 计数。
   uint32_t test_start_tick_ = 0, test_duration_ticks_ = 0, last_command_tick_ = 0;
   // 由前后两组计算占空比推算的 α 轴电压（V），用于校准的采样间隔加权。

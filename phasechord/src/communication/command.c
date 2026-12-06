@@ -32,19 +32,87 @@ static bool number(const char* text, float* value) {
   return end != text && !*end && isfinite(*value);
 }
 
+static bool parse_ref_ff(const char* text, uint8_t* out) {
+  if (!strcmp(text, "ff=1") || !strcmp(text, "1")) {
+    *out = 1U;
+    return true;
+  }
+  if (!strcmp(text, "ff=0") || !strcmp(text, "0")) {
+    *out = 0U;
+    return true;
+  }
+  return false;
+}
+
+static Command parse_ref(const char tokens[][40], unsigned count) {
+  Command empty = {0};
+  Command c = {0};
+  if (count == 2U && !strcmp(tokens[1], "stop")) {
+    c.kind = COMMAND_REF_STOP;
+    return c;
+  }
+  if (count == 3U && !strcmp(tokens[1], "ff")) {
+    if (!parse_ref_ff(tokens[2], &c.ref_ff)) {
+      return empty;
+    }
+    c.kind = COMMAND_REF_FF;
+    return c;
+  }
+  if (count < 5U) {
+    return empty;
+  }
+  if (!strcmp(tokens[1], "sine")) {
+    c.ref_kind = COMMAND_REF_KIND_SINE;
+  } else if (!strcmp(tokens[1], "tri")) {
+    c.ref_kind = COMMAND_REF_KIND_TRIANGLE;
+  } else if (!strcmp(tokens[1], "chirp")) {
+    c.ref_kind = COMMAND_REF_KIND_CHIRP;
+  } else {
+    return empty;
+  }
+  if (!strcmp(tokens[2], "pos")) {
+    c.ref_mode = COMMAND_REF_MODE_POS;
+  } else if (!strcmp(tokens[2], "vel")) {
+    c.ref_mode = COMMAND_REF_MODE_VEL;
+  } else {
+    return empty;
+  }
+  const unsigned numbers = (c.ref_kind == COMMAND_REF_KIND_CHIRP ? 4U : 2U) +
+                           (c.ref_mode == COMMAND_REF_MODE_VEL ? 1U : 0U);
+  if (count != 3U + numbers && count != 4U + numbers) {
+    return empty;
+  }
+  for (unsigned j = 0; j < numbers; ++j) {
+    if (!number(tokens[3U + j], &c.values[j])) {
+      return empty;
+    }
+  }
+  c.ref_ff = 1U;
+  if (count == 4U + numbers && !parse_ref_ff(tokens[3U + numbers], &c.ref_ff)) {
+    return empty;
+  }
+  c.kind = COMMAND_REF;
+  return c;
+}
+
 Command Command_Parse(const char *line) {
   Command c = {0};
-  /* 固定 6 个词、每词最多 39 字符：限制前台解析的栈占用，超限按无效命令处理。 */
-  char tokens[6][40];
+  /* 固定 9 个词、每词最多 39 字符：兼容 ref 扫频命令，限制前台解析的栈占用。 */
+  char tokens[9][40];
   unsigned count = 0;
   for (;;) {
     char token[40];
     const int n = word(&line, token, sizeof(token));
-    if (n < 0 || (n && count == 6)) { return c; }
+    if (n < 0 || (n && count == 9)) {
+      return c;
+    }
     if (!n) { break; }
     memcpy(tokens[count++], token, (size_t)n + 1U);
   }
   if (!count) { return c; }
+  if (!strcmp(tokens[0], "ref")) {
+    return parse_ref(tokens, count);
+  }
   /* tone 的常规形式是四个数值，stop 和 play 两种名称形式命令表表达不了，
    * 单独识别。*/
   if (count == 2 && !strcmp(tokens[0], "tone") && !strcmp(tokens[1], "stop")) {

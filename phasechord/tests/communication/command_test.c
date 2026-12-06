@@ -140,9 +140,59 @@ int main(void) {
                            "stream on 200.5",
                            "stream on nan",
                            "stream on inf",
-                           "stream on 10x"};
+                           "stream on 10x",
+                           "ref",
+                           "ref stop extra",
+                           "ref ff",
+                           "ref ff 2",
+                           "ref ff ff=2",
+                           "ref step pos 0.5 0.5 ff=1",
+                           "ref sine torque 0.5 0.5 ff=1",
+                           "ref sine pos 0.5",
+                           "ref sine pos 0.5 0.5 ff=1 extra",
+                           "ref sine vel 2 0.5",
+                           "ref sine vel 2 0.5 1 ff=2",
+                           "ref chirp pos 0.2 0.2 3",
+                           "ref chirp vel 2 0.2 3 10 0 1 extra"};
   for (unsigned i = 0; i < sizeof(invalid)/sizeof(invalid[0]); ++i) {
     assert(Command_Parse(invalid[i]).kind == COMMAND_INVALID);
   }
+  const Command ref_sine_pos = Command_Parse("ref sine pos 0.5 0.25 ff=1");
+  assert(ref_sine_pos.kind == COMMAND_REF &&
+         ref_sine_pos.ref_kind == COMMAND_REF_KIND_SINE &&
+         ref_sine_pos.ref_mode == COMMAND_REF_MODE_POS &&
+         fabsf(ref_sine_pos.values[0] - 0.5f) < 1e-6f &&
+         fabsf(ref_sine_pos.values[1] - 0.25f) < 1e-6f &&
+         ref_sine_pos.ref_ff == 1U);
+  const Command ref_tri_vel = Command_Parse("ref tri vel 3 0.8 -1.5 ff=0");
+  assert(ref_tri_vel.kind == COMMAND_REF &&
+         ref_tri_vel.ref_kind == COMMAND_REF_KIND_TRIANGLE &&
+         ref_tri_vel.ref_mode == COMMAND_REF_MODE_VEL &&
+         fabsf(ref_tri_vel.values[0] - 3.0f) < 1e-6f &&
+         fabsf(ref_tri_vel.values[1] - 0.8f) < 1e-6f &&
+         fabsf(ref_tri_vel.values[2] + 1.5f) < 1e-6f &&
+         ref_tri_vel.ref_ff == 0U);
+  const Command ref_chirp_vel =
+      Command_Parse("ref chirp vel 2.5 0.2 3 10 1.2 ff=1");
+  assert(ref_chirp_vel.kind == COMMAND_REF &&
+         ref_chirp_vel.ref_kind == COMMAND_REF_KIND_CHIRP &&
+         ref_chirp_vel.ref_mode == COMMAND_REF_MODE_VEL &&
+         fabsf(ref_chirp_vel.values[0] - 2.5f) < 1e-6f &&
+         fabsf(ref_chirp_vel.values[1] - 0.2f) < 1e-6f &&
+         fabsf(ref_chirp_vel.values[2] - 3.0f) < 1e-6f &&
+         fabsf(ref_chirp_vel.values[3] - 10.0f) < 1e-6f &&
+         fabsf(ref_chirp_vel.values[4] - 1.2f) < 1e-6f &&
+         ref_chirp_vel.ref_ff == 1U);
+  const Command ref_chirp_pos_default_ff =
+      Command_Parse("ref chirp pos 0.12 0.2 3 10");
+  assert(ref_chirp_pos_default_ff.kind == COMMAND_REF &&
+         ref_chirp_pos_default_ff.ref_kind == COMMAND_REF_KIND_CHIRP &&
+         ref_chirp_pos_default_ff.ref_mode == COMMAND_REF_MODE_POS &&
+         ref_chirp_pos_default_ff.ref_ff == 1U);
+  const Command ref_ff0 = Command_Parse("ref ff 0");
+  const Command ref_ff1 = Command_Parse("ref ff ff=1");
+  assert(ref_ff0.kind == COMMAND_REF_FF && ref_ff0.ref_ff == 0U);
+  assert(ref_ff1.kind == COMMAND_REF_FF && ref_ff1.ref_ff == 1U);
+  assert(Command_Parse("ref stop").kind == COMMAND_REF_STOP);
   return 0;
 }

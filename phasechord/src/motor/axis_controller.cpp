@@ -131,6 +131,9 @@ void AxisController::ResetDrive() {
   status_.current = {};
   tone_.Reset();
   status_.tone_active = false;
+  ref_curve_.Reset();
+  ref_curve_origin_ = {};
+  ref_curve_feedforward_ = true;
 }
 
 const char* AxisController::StartStateBlocker() const {
@@ -464,6 +467,19 @@ bool AxisController::TrajectoryEnabled() const {
 }
 
 void AxisController::UpdateReference(float dt) {
+  if (ref_curve_.active()) {
+    const float previous_velocity = status_.reference_velocity_turns_s;
+    const auto point = ref_curve_.Step(dt);
+    if (ref_curve_.config().mode == ReferenceCurveMode::kPosition) {
+      target_ = ref_curve_origin_;
+      target_.Advance(point.position_turns);
+    } else if (!direct_velocity_) {
+      target_.Advance(0.5f * (previous_velocity + point.velocity_turns_s) * dt);
+    }
+    status_.reference_velocity_turns_s = point.velocity_turns_s;
+    status_.reference_acceleration_turns_s2 = point.acceleration_turns_s2;
+    return;
+  }
   float requested_velocity = velocity_target_;
   const float accel = TrajectoryEnabled() ? config_.trajectory_accel_turns_s2 : 0.0f;
   const float previous_velocity = status_.reference_velocity_turns_s;
@@ -693,6 +709,8 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
         remote_ = false;
         tone_.Reset();
         status_.tone_active = false;
+        ref_curve_.Reset();
+        ref_curve_feedforward_ = true;
       } else {
         // 校准中停机立即取消校准并记录失败原因。
         if (status_.state == AxisState::kCalibration) {
@@ -817,6 +835,8 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
         }
         return false;
       }
+      ref_curve_.Reset();
+      ref_curve_feedforward_ = true;
       // move 相对实测位置。轴在软行程内时将目标限制在边界内。
       // 轴已越界时将向外的位移指令钳为零，目标仍可能在界外。
       float delta = r.value;
@@ -856,6 +876,8 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
         }
         return false;
       }
+      ref_curve_.Reset();
+      ref_curve_feedforward_ = true;
       tracking_move_ = false;
       if (cascade && !direct_velocity_) {
         // 从速度 PI 上一拍的实际给定接续斜坡，包含退出前的位置修正。
@@ -928,6 +950,122 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
         ResetDrive();
       }
       return true;
+    case AxisRequestKind::kReferenceCurve: {
+      if (status_.state != AxisState::kPosition) {
+        if (blocker) {
+          *blocker = "position_state";
+        }
+        return false;
+      }
+      const auto& cfg = r.ref_curve.config;
+      if (const char* reason = ReferenceCurveGenerator::ConfigBlocker(cfg)) {
+        if (blocker) {
+          *blocker = reason;
+        }
+        return false;
+      }
+      const bool cascade =
+          config_.outer_loop_mode == AxisConfig::kOuterLoopCascade;
+      const float v_pk = ReferenceCurveGenerator::PeakVelocity(cfg);
+      if (cfg.mode == ReferenceCurveMode::kPosition) {
+        if (const char* reason = CascadePositionBlocker()) {
+          if (blocker) {
+            *blocker = reason;
+          }
+          return false;
+        }
+        if (cascade) {
+          if (config_.trajectory_velocity_turns_s > 0.0f &&
+              !(v_pk < config_.trajectory_velocity_turns_s)) {
+            if (blocker) {
+              *blocker = "trajectory_velocity_turns_s";
+            }
+            return false;
+          }
+          if (config_.velocity_limit_turns_s > 0.0f &&
+              !(v_pk < config_.velocity_limit_turns_s)) {
+            if (blocker) {
+              *blocker = "velocity_limit";
+            }
+            return false;
+          }
+        } else if (config_.velocity_limit_turns_s > 0.0f &&
+                   v_pk > config_.velocity_limit_turns_s) {
+          if (blocker) {
+            *blocker = "velocity_limit";
+          }
+          return false;
+        }
+        if (SoftTravelEnabled()) {
+          if (!status_.position_reference_valid) {
+            if (blocker) {
+              *blocker = "position_reference";
+            }
+            return false;
+          }
+          const float cur = status_.referenced_position_turns;
+          if (cur - cfg.amplitude < config_.soft_min_turns ||
+              cur + cfg.amplitude > config_.soft_max_turns) {
+            if (blocker) {
+              *blocker = "soft_travel";
+            }
+            return false;
+          }
+        }
+      } else {
+        if (config_.velocity_limit_turns_s > 0.0f &&
+            (cascade ? !(v_pk < config_.velocity_limit_turns_s)
+                     : v_pk > config_.velocity_limit_turns_s)) {
+          if (blocker) {
+            *blocker = "velocity_limit";
+          }
+          return false;
+        }
+        if (SoftTravelEnabled()) {
+          if (blocker) {
+            *blocker = "soft_travel";
+          }
+          return false;
+        }
+      }
+      ref_curve_origin_ = MeasuredPosition();
+      ref_curve_.Start(cfg);
+      ref_curve_feedforward_ = r.ref_curve.feedforward;
+      tracking_move_ = false;
+      velocity_target_ = 0.0f;
+      direct_velocity_ = cascade && cfg.mode == ReferenceCurveMode::kVelocity;
+      target_ = goal_ = ref_curve_origin_;
+      status_.reference_velocity_turns_s = 0.0f;
+      status_.reference_acceleration_turns_s2 = 0.0f;
+      following_position_elapsed_ = -1.0f;
+      following_velocity_elapsed_ = -1.0f;
+      break;
+    }
+    case AxisRequestKind::kReferenceFeedforward:
+      if (status_.state != AxisState::kPosition || !ref_curve_.active()) {
+        if (blocker) {
+          *blocker = "ref_inactive";
+        }
+        return false;
+      }
+      ref_curve_feedforward_ = r.ref_curve.feedforward;
+      break;
+    case AxisRequestKind::kReferenceStop:
+      if (status_.state != AxisState::kPosition) {
+        if (blocker) {
+          *blocker = "position_state";
+        }
+        return false;
+      }
+      ref_curve_.Reset();
+      ref_curve_feedforward_ = true;
+      tracking_move_ = false;
+      velocity_target_ = 0.0f;
+      direct_velocity_ = CascadePositionBlocker() != nullptr;
+      goal_ = target_ = MeasuredPosition();
+      status_.reference_velocity_turns_s = 0.0f;
+      status_.reference_acceleration_turns_s2 = 0.0f;
+      break;
   }
   // 接受新的电流、运动或前馈设定时刷新远程命令时限。
   last_command_tick_ = s.current_tick;
@@ -1311,14 +1449,15 @@ __attribute__((noinline))
 bool AxisController::StepPositionOuter(const G431_Snapshot& s, float dt) {
   const bool position = status_.state == AxisState::kPosition;
   const bool impedance = status_.state == AxisState::kImpedance;
-  // 无轨迹时每拍推进规划；有轨迹时在外环节拍上推进，保持与 1 kHz 外环一致。
-  if (position && !TrajectoryEnabled()) {
+  // 无轨迹且无参考曲线时每拍推进规划；有轨迹或参考曲线时在 1 kHz
+  // 外环节拍上推进。
+  if (position && !TrajectoryEnabled() && !ref_curve_.active()) {
     UpdateReference(dt);
   }
   outer_elapsed_ += dt;
   outer_phase_ += dt;
   if (outer_phase_ >= Servo::kPositionPeriodS) {
-    if (position && TrajectoryEnabled()) {
+    if (position && (TrajectoryEnabled() || ref_curve_.active())) {
       UpdateReference(outer_elapsed_);
     }
 #if !PHASECHORD_DEFER_POSITION_OUTER
@@ -1337,12 +1476,18 @@ bool AxisController::StepPositionOuter(const G431_Snapshot& s, float dt) {
            target.stiffness_nm_per_rad, target.damping_nm_s_per_rad,
            target.feedforward_torque_nm});
     } else {
+      const bool track_position =
+          ref_curve_.active()
+              ? ref_curve_.config().mode == ReferenceCurveMode::kPosition
+              : !direct_velocity_;
+      const bool enable_feedforward =
+          !ref_curve_.active() || ref_curve_feedforward_;
       accepted = servo_.StepOuter(
           {direct_velocity_ ? 0.0f : MeasuredPosition().Difference(target_),
            status_.position.velocity_turns_s,
            status_.reference_velocity_turns_s, feedforward_torque_nm_,
-           status_.reference_acceleration_turns_s2, !direct_velocity_,
-           config_.trajectory_velocity_turns_s},
+           status_.reference_acceleration_turns_s2, track_position,
+           config_.trajectory_velocity_turns_s, enable_feedforward},
           outer_elapsed_);
     }
     if (!accepted) {

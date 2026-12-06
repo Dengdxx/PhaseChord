@@ -522,7 +522,8 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
           "current|position|open_loop|impedance|pwm|tone|r|l|commutation|"
           "encoder|cogging "
           "reference turns motion torque_ff Nm iq open_loop V Hz impedance q w "
-          "Kp Kd ff move velocity stop estop clear ping "
+          "Kp Kd ff move velocity ref sine|tri|chirp pos|vel ...|ff 0|1|stop "
+          "stop estop clear ping "
           "pwm a b c ms cal status|r|l|commutation|encoder|cogging inject "
           "adc|spi|overrun|break "
           "table encoder|cogging n timing status|reset telemetry "
@@ -781,6 +782,38 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
       break;
     case COMMAND_VELOCITY:
       request.kind = phasechord::AxisRequestKind::kVelocity;
+      ok = Dispatch(request, &blocker);
+      break;
+    case COMMAND_REF: {
+      request.kind = phasechord::AxisRequestKind::kReferenceCurve;
+      auto& cfg = request.ref_curve.config;
+      cfg.kind = static_cast<phasechord::ReferenceCurveKind>(c.ref_kind);
+      cfg.mode = static_cast<phasechord::ReferenceCurveMode>(c.ref_mode);
+      cfg.amplitude = c.values[0];
+      if (cfg.kind == phasechord::ReferenceCurveKind::kChirp) {
+        cfg.start_hz = c.values[1];
+        cfg.end_hz = c.values[2];
+        cfg.duration_s = c.values[3];
+        cfg.bias = (cfg.mode == phasechord::ReferenceCurveMode::kVelocity)
+                       ? c.values[4]
+                       : 0.0f;
+      } else {
+        cfg.freq_hz = c.values[1];
+        cfg.bias = (cfg.mode == phasechord::ReferenceCurveMode::kVelocity)
+                       ? c.values[2]
+                       : 0.0f;
+      }
+      request.ref_curve.feedforward = c.ref_ff != 0U;
+      ok = Dispatch(request, &blocker);
+      break;
+    }
+    case COMMAND_REF_FF:
+      request.kind = phasechord::AxisRequestKind::kReferenceFeedforward;
+      request.ref_curve.feedforward = c.ref_ff != 0U;
+      ok = Dispatch(request, &blocker);
+      break;
+    case COMMAND_REF_STOP:
+      request.kind = phasechord::AxisRequestKind::kReferenceStop;
       ok = Dispatch(request, &blocker);
       break;
     case COMMAND_STOP:

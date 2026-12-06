@@ -104,7 +104,7 @@ bool FormatAxisInfoReply(const AxisInfo& info, char* reply,
       "\"control_profile\":%s,\"encoder_async\":%s,\"ready_pwm\":1,"
       "\"can_isotp\":1,\"open_loop\":1,\"uart_stream\":1,\"tone\":1,"
       "\"can_impedance\":1,\"can_impedance_version\":1,"
-      "\"serial_impedance\":1}\n",
+      "\"serial_impedance\":1,\"ref_curve\":1}\n",
       static_cast<unsigned long>(info.device_id),
       static_cast<unsigned long>(info.sysclk_hz),
       static_cast<unsigned long>(info.tick_hz),
