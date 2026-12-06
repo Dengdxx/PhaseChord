@@ -1,4 +1,4 @@
-# 经典 CAN 单轴阻抗控制 v1
+# 单轴阻抗控制 v1（CAN 与 921600 串口）
 
 阻抗模式在每次外环更新中计算电机轴力矩：
 
@@ -17,15 +17,23 @@ Iq  = limited(tau) / Kt
 
 1. 通过现有管理通道完成 R/L、换相、相电流峰值口径的 `torque_constant_nm_per_a`、正的力矩/速度/电流限值及适用保护配置。原 `position_kp` 可以为零，新模式增益来自每帧设定。
 2. 在空闲关桥、编码器与位置有效时，用已有 `reference <圈数>` 或 CAN 操作码 `10` 建立已知机械坐标。这里的既有接口仍使用圈；所有配置重配完成后再建立参考，重配会使机械参考失效。
-3. 查询 `info`，确认 `can_impedance=1`、`can_impedance_version=1`，再查询 `ready impedance`。查询不启动、不清故障、不刷新控制时限。
-4. 通过 `start impedance` 或旧实时 ID 的新操作码 `13` 显式启动。初始位置取当前机械参考位置，Kp、Kd、速度与前馈均为零，先保持零力矩。随后发送五字段控制帧。
+3. 查询 `info`，确认 `can_impedance=1`、`can_impedance_version=1` 或 `serial_impedance=1`，再查询 `ready impedance`。查询不启动、不清故障、不刷新控制时限。
+4. 通过 `start impedance` 或旧实时 ID 的新操作码 `13` 显式启动。初始位置取当前机械参考位置，Kp、Kd、速度与前馈均为零，先保持零力矩。随后通过经典 CAN 五字段帧（`0x100 + node`）或串口 `impedance <q> <omega> <kp> <kd> <tau_ff>` 下发设定。
 5. 正常停止用原 `stop`／操作码 `1`，按 `stop_ramp_a_s` 从实际限幅后的 Iq 降到零再关桥；急停沿用 `estop`／操作码 `2`。
 
-阻抗模式始终受 `command_timeout_ms` 控制时限约束，配置仍为原来的 1–10000 ms。只有受理的完整五字段设定刷新该时限；查询、拒绝帧及旧 `ping`／心跳不保活。模式内拒绝旧 `iq`、`move`、`velocity` 和 `torque_ff`；切换控制模式须先停止回到空闲，再显式启动。
+阻抗模式始终受 `command_timeout_ms` 控制时限约束，配置仍为原来的 1–10000 ms。只有受理的完整五字段设定（CAN 帧或串口 `impedance`）刷新该时限；查询、拒绝输入及旧 `ping`／心跳不保活。模式内拒绝旧 `iq`、`move`、`velocity` 和 `torque_ff`；切换控制模式须先停止回到空闲，再显式启动。
 
-超时或故障锁存后不会因收到设定或总线恢复而重新启动；须排除原因，再显式清故障、启动。仅收到五字段帧也不会从空闲开桥。Bus-Off 沿用现有恢复策略，本身不立即锁存轴故障；短于命令时限的通信中断期间保持最后设定，若在期限内恢复合法更新可继续原动作。
+超时或故障锁存后不会因收到设定或通信恢复而重新启动；须排除原因，再显式清故障、启动。仅收到五字段设定也不会从空闲开桥。Bus-Off 沿用现有恢复策略，本身不立即锁存轴故障；短于命令时限的通信中断期间保持最后设定，若在期限内恢复合法更新可继续原动作。
 
-旧 `start` 在通用上位机命令入口中已受屏蔽，本版不新增独立的串口带电设定命令。上位机和 GUI 不在本次改动范围。
+## 串口文本命令与遥测推流（921600 baud）
+
+单轴通过 USART1（921600 baud，8N1）控制时，不需要问答绑定的高频二进制帧：
+
+- **下行命令**：`impedance <q_ref> <omega_ref> <Kp> <Kd> <tau_ff>`，单位依次为 `rad`、`rad/s`、`N·m/rad`、`N·m·s/rad`、`N·m`。参数按 SI 浮点解析，直接受板上 `torque_limit_nm`、`velocity_limit_turns_s` 与软行程约束（不受经典 CAN 8 字节打包量程天花板限制）。
+- **命令回执**：串口返回一行 JSON，含受理结果、`state`、`fault` 及当拍 `q`、`omega`、`iq` 与有效性标记 `valid:[q,omega,iq]`；被拒时附带原因字段（`impedance_state`、`impedance_parameter`、`velocity_limit`、`torque_limit`、`soft_travel`）。
+- **解耦高速观测**：配合已有 `stream on [Hz]`（最高 500 Hz），串口推流中的状态名正确报告 `"impedance"`，可实现低频按需调参或定时续期保活与高频状态回传分离。
+
+Qt 上位机实机链路尚未接通，界面改造待原型确认后再同步。
 
 ## CAN 地址和兼容性
 
@@ -97,6 +105,6 @@ Kd=291/131072, tau_ff=-1110/32768
 
 ## 验证范围
 
-主机测试覆盖独立编码向量、零值/正负/端点/量化误差、非有限与越界、反馈有效性/溢出、单位换算、纯弹簧/阻尼/前馈、五字段替换、限矩限流、软行程、跟随/超速/超时、模式切换和停止恢复。CAN 传输测试使用假的轴回调，验证真实收发层的地址、格式、FIFO、拒绝反馈与旧协议兼容；反馈字段、有效位和 SI 转换另由实际反馈拼装接口测试，未验证控制锁下的并发快照一致性。[codec 测试](../phasechord/tests/communication/can_impedance_test.c)、[控制器测试](../phasechord/tests/motor/axis_controller_test.cpp)、[反馈拼装测试](../phasechord/tests/communication/axis_observation_test.cpp)
+主机测试覆盖独立编码向量、零值/正负/端点/量化误差、非有限与越界、串口 `impedance` 解析与 JSON 回执/拒因/`stream` `"impedance"` 状态名、反馈有效性/溢出、单位换算、纯弹簧/阻尼/前馈、五字段替换、限矩限流、软行程、跟随/超速/超时、模式切换和停止恢复。CAN 传输测试使用假的轴回调，验证真实收发层的地址、格式、FIFO、拒绝反馈与旧协议兼容；反馈字段、有效位和 SI 转换另由实际反馈拼装接口测试，未验证控制锁下的并发快照一致性。[codec 测试](../phasechord/tests/communication/can_impedance_test.c)、[命令测试](../phasechord/tests/communication/command_test.c)、[推流测试](../phasechord/tests/communication/stream_wire_test.c)、[控制器测试](../phasechord/tests/motor/axis_controller_test.cpp)、[反馈拼装测试](../phasechord/tests/communication/axis_observation_test.cpp)
 
 主机测试与 Release 链接检查不能证明实际 ISR 时间、控制锁持续时间、CAN 往返延迟、负载响应或硬件关断。实板验收由用户按[硬件验证](hardware-validation.md#阻抗控制)执行；验收前不把这份固件视为已验证的关节驱动。

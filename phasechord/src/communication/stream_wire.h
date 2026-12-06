@@ -74,8 +74,8 @@ static inline uint16_t StreamWire_Crc16(const uint8_t* data, size_t size) {
 /** 将 AxisState 枚举值映射为协议状态字符串；越界时返回 "unknown"。 */
 static inline const char* StreamWire_StateName(uint8_t state) {
   static const char* const kNames[] = {
-      "idle",        "pwm_test", "current", "position",
-      "calibration", "stopping", "fault",   "open_loop",
+      "idle",     "pwm_test", "current",   "position",  "calibration",
+      "stopping", "fault",    "open_loop", "impedance", "tone",
   };
   if (state < sizeof(kNames) / sizeof(kNames[0])) {
     return kNames[state];

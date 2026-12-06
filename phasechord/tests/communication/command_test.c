@@ -11,7 +11,16 @@
 int main(void) {
   assert(Command_Parse("start impedance").kind == COMMAND_START);
   assert(Command_Parse("ready impedance").kind == COMMAND_READY);
-  assert(Command_Parse("impedance 0 0 0 0 0").kind == COMMAND_INVALID);
+  const Command imp_zero = Command_Parse("impedance 0 0 0 0 0");
+  assert(imp_zero.kind == COMMAND_IMPEDANCE && imp_zero.values[0] == 0.0f &&
+         imp_zero.values[1] == 0.0f && imp_zero.values[2] == 0.0f &&
+         imp_zero.values[3] == 0.0f && imp_zero.values[4] == 0.0f);
+  const Command imp = Command_Parse("impedance -1.5 12.25 0.65 0.012 -0.04");
+  assert(imp.kind == COMMAND_IMPEDANCE && fabsf(imp.values[0] + 1.5f) < 1e-6f &&
+         fabsf(imp.values[1] - 12.25f) < 1e-6f &&
+         fabsf(imp.values[2] - 0.65f) < 1e-6f &&
+         fabsf(imp.values[3] - 0.012f) < 1e-6f &&
+         fabsf(imp.values[4] + 0.04f) < 1e-6f);
   /* 前后空白与行尾 CRLF 不参与分词。 */
   assert(Command_Parse(" status \r\n").kind == COMMAND_STATUS);
   assert(Command_Parse("zero").kind == COMMAND_ZERO);
@@ -114,6 +123,12 @@ int main(void) {
                            "open_loop nan 10",
                            "open_loop 1.5 inf",
                            "open_loop 1.5 10x",
+                           "impedance",
+                           "impedance 0 0 0 0",
+                           "impedance 0 0 0 0 0 0",
+                           "impedance nan 0 0 0 0",
+                           "impedance 0 inf 0 0 0",
+                           "impedance 0 0 0 0 1x",
                            "stream",
                            "stream pause",
                            "stream status extra",

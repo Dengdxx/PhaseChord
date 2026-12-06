@@ -513,8 +513,8 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
           "defaults start current|position|open_loop|impedance ready "
           "current|position|open_loop|impedance|pwm|tone|r|l|commutation|"
           "encoder|cogging "
-          "reference turns motion torque_ff Nm iq open_loop V Hz move velocity "
-          "stop estop clear ping "
+          "reference turns motion torque_ff Nm iq open_loop V Hz impedance q w "
+          "Kp Kd ff move velocity stop estop clear ping "
           "pwm a b c ms cal status|r|l|commutation|encoder|cogging inject "
           "adc|spi|overrun|break "
           "table encoder|cogging n timing status|reset telemetry "
@@ -744,6 +744,27 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
       request.elec_hz = c.values[1];
       ok = Dispatch(request);
       break;
+    case COMMAND_IMPEDANCE: {
+      request.kind = phasechord::AxisRequestKind::kImpedanceTarget;
+      request.impedance = {c.values[0], c.values[1], c.values[2], c.values[3],
+                           c.values[4]};
+      const uint32_t mask = G431_ControlLock();
+      G431_Snapshot sample;
+      GetRequestSample(sample);
+      const bool accepted = axis.Request(request, sample, &blocker);
+      const auto& status = axis.status();
+      if (axis.idle() || status.state == phasechord::AxisState::kFault) {
+        G431_IO_DisableOutputs();
+      }
+      const auto feedback =
+          phasechord::MakeCanImpedanceFeedback(status, sample, accepted);
+      G431_ControlUnlock(mask);
+      if (!phasechord::FormatImpedanceCommandReply(feedback, blocker, reply,
+                                                   capacity)) {
+        Ack(reply, capacity, accepted);
+      }
+      return;
+    }
     case COMMAND_REFERENCE: request.kind = phasechord::AxisRequestKind::kSetPositionReference; ok=Dispatch(request); break;
     case COMMAND_FEEDFORWARD: request.kind = phasechord::AxisRequestKind::kFeedforwardTorque; ok=Dispatch(request); break;
     case COMMAND_MOVE:

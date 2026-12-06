@@ -23,7 +23,8 @@ USART1 使用 921600 baud、8N1（启用 8 字节硬件 FIFO）。命令为一�
 | `start open_loop`、`open_loop <电压> <电频率Hz>` | 在满足 `ready open_loop` 前提后启动连续开环旋转电压矢量（`open_loop` 态，初始电压和电频率为 0，不强制编码器有效），再设置 q 轴开环电压幅值（`>= 0`，受母线电压与 `min_duty` 约束）和带符号电频率 `elec_hz`。 |
 | `start current`、`iq <安培>` | 启动零 Iq 目标的电流模式，再设置目标。 |
 | `start position` | 启动配置选定的外环，速度参考取零。从当前位置建立位置目标。串联外环缺少有效位置增益或移动限速时，以零速直控启动。 |
-| `start impedance` | 在机械参考与闭环前提满足后，显式进入零初始增益/前馈的阻抗模式；设定由独立五字段 CAN 帧更新。 |
+| `start impedance` | 在机械参考与闭环前提满足后，显式进入零初始增益/前馈的阻抗模式；设定可通过串口 `impedance` 或经典 CAN `0x100 + node` 更新。 |
+| `impedance <q> <omega> <kp> <kd> <tau_ff>` | 在 `impedance` 态下以 SI 浮点原子替换五字段目标并刷新看门狗；返回 JSON 回执（含 `ok`、状态、故障、`q`/`omega`/`iq` 与 `valid` 数组，拒收时附原因）。详见[阻抗协议](impedance-control.md)。 |
 | `move <圈数>`、`velocity <圈每秒>` | `move` 相对实测位置移动。串联位移要求移动限速大于零且低于硬超速阈值。串联定速直接给速度环设定目标，给定绝对值须低于硬超速阈值。单外环按规划速度推进位置参考，定速绝对值超过硬超速阈值时拒绝。两者共用轨迹加速度，单位以电机轴为准。[外环选择与增益](servo-source.md#位置外环) |
 | `reference <圈数>`、`motion` | 在 IDLE、关桥且编码器有效时，把当前实测位置赋为给定机械坐标。用 `motion` 读取机械参考、规划速度和加速度、跟随误差。 |
 | `torque_ff <牛米>` | 写入位置模式的外部力矩前馈，受配置力矩上限和最终 Iq 限值约束。输入零取消。 |
@@ -36,7 +37,7 @@ USART1 使用 921600 baud、8N1（启用 8 字节硬件 FIFO）。命令为一�
 | `tone <通道> <赫兹> <伏特> <毫秒>`、`tone play <序列> <伏特>`、`tone stop` | 沿 q 轴叠加定时长正弦电压，让电机发声；空闲时会开桥。`tone play` 播放内置提示音，`tone stop` 让全部通道提前释放。见[音频注入](#音频注入)。 |
 | `table <表名> <索引>` | 读取 `encoder` 或 `cogging` 表中 0 至 255 号量化节点及尺度。 |
 | `telemetry <status\|on\|off>` | 查询或开关 CAN `100 ms` 周期状态广播（`0x280 + node`，上电默认关闭；`status.can_telemetry` 同步报告当前状态）。 |
-| `stream <status\|on [Hz]\|off>` | 查询或开关 USART1 前台精简遥测推流（`on` 默认 200 Hz，范围 1 至 500 整数 Hz），开启后在前台空闲时推送 66 字节 `$` 帧，不占用快环中断。 |
+| `stream <status\|on [Hz]\|off>` | 查询或开关 USART1 前台精简遥测推流（`on` 默认 200 Hz，范围 1 至 500 整数 Hz），开启后在前台空闲时推送 66 字节 `$` 帧，不占用快环中断；状态枚举同步识别 `"impedance"` 与 `"tone"`。 |
 
 UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、运动和力矩设定，以及心跳，会刷新时限。查询状态期间时限照常递减。`tone` 和 `tone stop` 不刷新时限，播放期间仍须按时发送心跳。校准和直接 PWM 测试分别使用校准总时限和指定时长。校零或校准结果应用完成后，轴才接受下一次启动。[轴请求实现](../phasechord/src/motor/axis.cpp)、[轴状态机](../phasechord/src/motor/axis_controller.cpp)
 
@@ -49,7 +50,7 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 | `build_revision` | 每次构建查询 HEAD 得到的 12 位提交号；无法取得 Git 信息时为 `unknown`。未提交改动不会改变这个值。 |
 | `build_type` | 构建类型，如 `Debug`、`Release` 或带分段计时的 `Release-diagnostic`。 |
 | `ready_pwm` | 数值 `1` 表示支持 PWM 就绪查询。不能仅凭 `fw=4` 假定该能力存在。 |
-| `can_impedance`、`can_impedance_version` | `1` / `1` 表示支持经典 CAN 阻抗 v1、`ready impedance` 与 `start impedance`。报文精度和增益单位见[阻抗协议](impedance-control.md)。 |
+| `can_impedance`、`can_impedance_version`、`serial_impedance` | `1` / `1` / `1` 表示支持经典 CAN 阻抗 v1、921600 串口 `impedance` 命令、`ready impedance` 与 `start impedance`。报文精度与串口 JSON 格式见[阻抗协议](impedance-control.md)。 |
 | `open_loop` | 数值 `1` 表示支持连续开环模式（`ready open_loop`、`start open_loop`、`open_loop` 及 `status.state = "open_loop"`）。 |
 | `uart_stream` | 数值 `1` 表示支持串口开关式精简遥测推流（`stream status\|on [Hz]\|off`）。 |
 | `tone` | 数值 `1` 表示支持 `tone` 各命令、`ready tone`、`status.tone` 字段、`tone` 轴状态和 CAN 操作码 12。 |

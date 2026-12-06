@@ -737,20 +737,43 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       return true;
     case AxisRequestKind::kImpedanceTarget: {
       const auto& target = r.impedance;
-      if (status_.state != AxisState::kImpedance ||
-          !std::isfinite(target.position_rad) ||
+      if (status_.state != AxisState::kImpedance) {
+        if (blocker) {
+          *blocker = "impedance_state";
+        }
+        return false;
+      }
+      if (!std::isfinite(target.position_rad) ||
           !std::isfinite(target.velocity_rad_s) ||
           !std::isfinite(target.stiffness_nm_per_rad) ||
           target.stiffness_nm_per_rad < 0.0f ||
           !std::isfinite(target.damping_nm_s_per_rad) ||
           target.damping_nm_s_per_rad < 0.0f ||
-          !std::isfinite(target.feedforward_torque_nm) ||
-          std::abs(target.velocity_rad_s) >
-              config_.velocity_limit_turns_s * kTwoPi ||
-          std::abs(target.feedforward_torque_nm) > config_.torque_limit_nm ||
-          (SoftTravelEnabled() &&
-           (target.position_rad < config_.soft_min_turns * kTwoPi ||
-            target.position_rad > config_.soft_max_turns * kTwoPi))) {
+          !std::isfinite(target.feedforward_torque_nm)) {
+        if (blocker) {
+          *blocker = "impedance_parameter";
+        }
+        return false;
+      }
+      if (std::abs(target.velocity_rad_s) >
+          config_.velocity_limit_turns_s * kTwoPi) {
+        if (blocker) {
+          *blocker = "velocity_limit";
+        }
+        return false;
+      }
+      if (std::abs(target.feedforward_torque_nm) > config_.torque_limit_nm) {
+        if (blocker) {
+          *blocker = "torque_limit";
+        }
+        return false;
+      }
+      if (SoftTravelEnabled() &&
+          (target.position_rad < config_.soft_min_turns * kTwoPi ||
+           target.position_rad > config_.soft_max_turns * kTwoPi)) {
+        if (blocker) {
+          *blocker = "soft_travel";
+        }
         return false;
       }
       impedance_target_ = target;

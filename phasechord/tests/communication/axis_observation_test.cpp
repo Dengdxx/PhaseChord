@@ -139,7 +139,8 @@ void TestInfo() {
   Check(json.find("\"encoder_async\":false,\"ready_pwm\":1,"
                   "\"can_isotp\":1,\"open_loop\":1,\"uart_stream\":1,"
                   "\"tone\":1,\"can_impedance\":1,"
-                  "\"can_impedance_version\":1}\n") != std::string::npos);
+                  "\"can_impedance_version\":1,\"serial_impedance\":1}\n") !=
+        std::string::npos);
   Check(static_cast<unsigned>(AxisState::kOpenLoop) == 7 &&
         static_cast<unsigned>(AxisState::kImpedance) == 8 &&
         static_cast<unsigned>(AxisState::kTone) == 9);
@@ -285,6 +286,59 @@ void TestTimingStatus() {
   Check(FormatTimingStatusReply(&stats, reply, json.size() + 1));
   Check(std::string(reply) == json);
 }
+
+void TestImpedanceCommandReply() {
+  char reply[kConsoleReplyCapacity];
+  CanImpedanceFeedback fb{};
+  fb.state = static_cast<std::uint8_t>(AxisState::kImpedance);
+  fb.fault = 0;
+  fb.accepted = true;
+  fb.position_valid = fb.velocity_valid = fb.iq_valid = true;
+  fb.position_rad = 0.5f;
+  fb.velocity_rad_s = -1.25f;
+  fb.iq_a = 0.25f;
+  Check(FormatImpedanceCommandReply(fb, nullptr, reply, sizeof(reply)));
+  Check(std::string(reply) ==
+        "{\"ok\":true,\"state\":\"impedance\",\"fault\":0,"
+        "\"q\":0.5,\"omega\":-1.25,\"iq\":0.25,\"valid\":[1,1,1]}\n");
+
+  CanImpedanceFeedback masked = fb;
+  masked.position_rad = std::numeric_limits<float>::quiet_NaN();
+  masked.velocity_valid = false;
+  masked.velocity_rad_s = 3.5f;
+  masked.iq_a = std::numeric_limits<float>::infinity();
+  Check(FormatImpedanceCommandReply(masked, nullptr, reply, sizeof(reply)));
+  Check(std::string(reply) ==
+        "{\"ok\":true,\"state\":\"impedance\",\"fault\":0,"
+        "\"q\":0,\"omega\":0,\"iq\":0,\"valid\":[0,0,0]}\n");
+
+  CanImpedanceFeedback rejected = fb;
+  rejected.accepted = false;
+  rejected.fault = static_cast<std::uint8_t>(AxisFault::kOvercurrent);
+  Check(FormatImpedanceCommandReply(rejected, "torque_limit", reply,
+                                    sizeof(reply)));
+  Check(std::string(reply) ==
+        "{\"ok\":false,\"error\":\"torque_limit\",\"reason\":\"torque_limit\","
+        "\"state\":\"impedance\",\"fault\":4,"
+        "\"q\":0.5,\"omega\":-1.25,\"iq\":0.25,\"valid\":[1,1,1]}\n");
+
+  rejected.state = 99;
+  Check(FormatImpedanceCommandReply(rejected, nullptr, reply, sizeof(reply)));
+  const std::string fallback(reply);
+  Check(fallback.find("{\"ok\":false,\"error\":\"invalid command, state, "
+                      "sample or parameter; inspect status\",") == 0);
+  Check(fallback.find("\"state\":\"unknown\",\"fault\":4,") !=
+        std::string::npos);
+
+  const auto length = std::strlen(reply);
+  char guarded[kConsoleReplyCapacity + 2];
+  std::memset(guarded, '#', sizeof(guarded));
+  Check(!FormatImpedanceCommandReply(rejected, nullptr, guarded + 1, length));
+  Check(guarded[0] == '#' && guarded[1] == '\0' && guarded[length + 1] == '#');
+  Check(
+      FormatImpedanceCommandReply(rejected, nullptr, guarded + 1, length + 1));
+  Check(std::strcmp(guarded + 1, fallback.c_str()) == 0);
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -296,6 +350,7 @@ int main(int argc, char** argv) {
     }
     TestInfo();
     TestCanImpedanceObservation();
+    TestImpedanceCommandReply();
     TestCapacity();
     TestCalibrationStatus();
     TestTimingStatus();

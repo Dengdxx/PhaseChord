@@ -100,13 +100,13 @@ static void CheckRejectsModifiedPayload(void) {
 
 static void CheckStatesFlagsAndBounds(void) {
   const char* const expected_states[] = {
-      "idle",        "pwm_test", "current", "position",
-      "calibration", "stopping", "fault",   "open_loop",
+      "idle",     "pwm_test", "current",   "position",  "calibration",
+      "stopping", "fault",    "open_loop", "impedance", "tone",
   };
-  for (uint8_t s = 0; s < 8; ++s) {
+  for (uint8_t s = 0; s < 10; ++s) {
     assert(strcmp(StreamWire_StateName(s), expected_states[s]) == 0);
   }
-  assert(strcmp(StreamWire_StateName(8), "unknown") == 0);
+  assert(strcmp(StreamWire_StateName(10), "unknown") == 0);
   assert(strcmp(StreamWire_StateName(255), "unknown") == 0);
 
   for (unsigned bit = 0; bit < 8U; ++bit) {

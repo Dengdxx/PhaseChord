@@ -95,6 +95,7 @@ Command Command_Parse(const char *line) {
       {"stream", COMMAND_STREAM, 1, 0},
       {"stream", COMMAND_STREAM, 1, 1},
       {"tone", COMMAND_TONE, 0, 4},
+      {"impedance", COMMAND_IMPEDANCE, 0, 5},
   };
   for (unsigned i = 0; i < sizeof(entries)/sizeof(entries[0]); ++i) {
     const struct Entry *e = &entries[i];

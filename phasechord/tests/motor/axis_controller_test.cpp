@@ -2007,10 +2007,11 @@ AxisConfig ImpedanceAxisConfig() {
   return config;
 }
 
-bool ImpedanceRequest(AxisFixture& fixture, const ImpedanceTarget& target) {
+bool ImpedanceRequest(AxisFixture& fixture, const ImpedanceTarget& target,
+                      const char** blocker = nullptr) {
   AxisRequest request{AxisRequestKind::kImpedanceTarget};
   request.impedance = target;
-  return fixture.axis.Request(request, fixture.sample);
+  return fixture.axis.Request(request, fixture.sample, blocker);
 }
 
 void StartImpedance(AxisFixture& fixture, float reference = 0.0f,
@@ -2136,6 +2137,12 @@ void TestImpedanceTargetReplacementAndUnits() {
 }
 
 void TestImpedanceValidationAndWatchdog() {
+  AxisFixture idle(ImpedanceAxisConfig());
+  const char* blocker = nullptr;
+  Check(!ImpedanceRequest(idle, {}, &blocker) && blocker &&
+            !std::strcmp(blocker, "impedance_state"),
+        "impedance target outside impedance state reports impedance_state");
+
   AxisFixture f(ImpedanceAxisConfig());
   StartImpedance(f);
   const ImpedanceTarget valid{0, 0, 0, 0, 0.1f};
@@ -2152,7 +2159,10 @@ void TestImpedanceValidationAndWatchdog() {
                             -std::numeric_limits<float>::infinity()}) {
       auto invalid = valid;
       invalid.*field = bad;
-      Check(ImpedanceRequest(f, valid) && !ImpedanceRequest(f, invalid),
+      blocker = nullptr;
+      Check(ImpedanceRequest(f, valid) &&
+                !ImpedanceRequest(f, invalid, &blocker) && blocker &&
+                !std::strcmp(blocker, "impedance_parameter"),
             "axis rejects every nonfinite target field without replacing the "
             "accepted frame");
       f.Run(24);
@@ -2164,17 +2174,23 @@ void TestImpedanceValidationAndWatchdog() {
                           &ImpedanceTarget::damping_nm_s_per_rad}) {
     auto invalid = valid;
     invalid.*gain = -0.001f;
-    Check(!ImpedanceRequest(f, invalid),
+    blocker = nullptr;
+    Check(!ImpedanceRequest(f, invalid, &blocker) && blocker &&
+              !std::strcmp(blocker, "impedance_parameter"),
           "axis rejects negative stiffness and damping");
   }
   for (const float sign : {-1.0f, 1.0f}) {
     auto invalid = valid;
     invalid.velocity_rad_s = sign * (30.0f * kTwoPi + 0.01f);
-    Check(!ImpedanceRequest(f, invalid),
+    blocker = nullptr;
+    Check(!ImpedanceRequest(f, invalid, &blocker) && blocker &&
+              !std::strcmp(blocker, "velocity_limit"),
           "target speed must respect the configured angular-speed limit");
     invalid = valid;
     invalid.feedforward_torque_nm = sign * 2.001f;
-    Check(!ImpedanceRequest(f, invalid),
+    blocker = nullptr;
+    Check(!ImpedanceRequest(f, invalid, &blocker) && blocker &&
+              !std::strcmp(blocker, "torque_limit"),
           "target feedforward must respect the configured torque limit");
   }
   const AxisRequestKind legacy[] = {
@@ -2271,7 +2287,9 @@ void TestImpedanceCompensationAndDirectionalLimits() {
   ImpedanceTarget target{0.25f * kTwoPi, 0, 0, 0, 0.5f};
   auto outside = target;
   outside.position_rad += 0.01f;
-  Check(!ImpedanceRequest(travel, outside),
+  const char* travel_blocker = nullptr;
+  Check(!ImpedanceRequest(travel, outside, &travel_blocker) && travel_blocker &&
+            !std::strcmp(travel_blocker, "soft_travel"),
         "impedance refuses rather than clips targets beyond soft travel");
   outside.position_rad = -0.25f * kTwoPi - 0.01f;
   Check(!ImpedanceRequest(travel, outside),

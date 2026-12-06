@@ -4,6 +4,7 @@
 
 #include "motor/axis_observation.hpp"
 
+#include <cmath>
 #include <cstdio>
 
 #include "motor/axis_controller.hpp"
@@ -48,6 +49,47 @@ CanImpedanceFeedback MakeCanImpedanceFeedback(const AxisStatus& status,
   return feedback;
 }
 
+bool FormatImpedanceCommandReply(const CanImpedanceFeedback& feedback,
+                                 const char* blocker, char* reply,
+                                 std::size_t capacity) {
+  const auto state =
+      feedback.state <= static_cast<std::uint8_t>(AxisState::kTone)
+          ? AxisStateName(static_cast<AxisState>(feedback.state))
+          : "unknown";
+  const bool q_valid =
+      feedback.position_valid && std::isfinite(feedback.position_rad);
+  const bool w_valid =
+      feedback.velocity_valid && std::isfinite(feedback.velocity_rad_s);
+  const bool iq_valid = feedback.iq_valid && std::isfinite(feedback.iq_a);
+  const double q = q_valid ? static_cast<double>(feedback.position_rad) : 0.0;
+  const double w = w_valid ? static_cast<double>(feedback.velocity_rad_s) : 0.0;
+  const double iq = iq_valid ? static_cast<double>(feedback.iq_a) : 0.0;
+  const int length =
+      feedback.accepted
+          ? std::snprintf(
+                reply, capacity,
+                "{\"ok\":true,\"state\":\"%s\",\"fault\":%u,"
+                "\"q\":%.6g,\"omega\":%.6g,\"iq\":%.6g,\"valid\":[%u,%u,%u]}\n",
+                state, static_cast<unsigned>(feedback.fault), q, w, iq,
+                static_cast<unsigned>(q_valid), static_cast<unsigned>(w_valid),
+                static_cast<unsigned>(iq_valid))
+          : std::snprintf(
+                reply, capacity,
+                "{\"ok\":false,\"error\":\"%s\",\"reason\":\"%s\","
+                "\"state\":\"%s\",\"fault\":%u,"
+                "\"q\":%.6g,\"omega\":%.6g,\"iq\":%.6g,\"valid\":[%u,%u,%u]}\n",
+                blocker ? blocker
+                        : "invalid command, state, sample or parameter; "
+                          "inspect status",
+                blocker ? blocker
+                        : "invalid command, state, sample or parameter; "
+                          "inspect status",
+                state, static_cast<unsigned>(feedback.fault), q, w, iq,
+                static_cast<unsigned>(q_valid), static_cast<unsigned>(w_valid),
+                static_cast<unsigned>(iq_valid));
+  return CompleteReply(length, reply, capacity);
+}
+
 bool FormatAxisInfoReply(const AxisInfo& info, char* reply,
                          std::size_t capacity) {
   const int length = std::snprintf(
@@ -61,7 +103,8 @@ bool FormatAxisInfoReply(const AxisInfo& info, char* reply,
       "\"cordic_blocking_read\":%s,\"cordic_precision_cycles\":%lu,"
       "\"control_profile\":%s,\"encoder_async\":%s,\"ready_pwm\":1,"
       "\"can_isotp\":1,\"open_loop\":1,\"uart_stream\":1,\"tone\":1,"
-      "\"can_impedance\":1,\"can_impedance_version\":1}\n",
+      "\"can_impedance\":1,\"can_impedance_version\":1,"
+      "\"serial_impedance\":1}\n",
       static_cast<unsigned long>(info.device_id),
       static_cast<unsigned long>(info.sysclk_hz),
       static_cast<unsigned long>(info.tick_hz),
