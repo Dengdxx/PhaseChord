@@ -359,7 +359,10 @@ if(BUILD_TESTING)
     add_executable(task_execution_test tests/hardware_guide/task_execution_test.cpp)
     target_link_libraries(task_execution_test PRIVATE bench_cli)
     add_test(NAME task_execution COMMAND task_execution_test)
-    add_executable(commissioning_test tests/commissioning/commissioning_test.cpp)
+    add_executable(commissioning_test tests/commissioning/commissioning_test.cpp
+        "${mcu_source_dir}/config/config.cpp"
+        "${mcu_source_dir}/config/config_transfer.cpp")
+    target_include_directories(commissioning_test PRIVATE "${mcu_source_dir}")
     target_link_libraries(commissioning_test PRIVATE bench_cli)
     add_test(NAME commissioning COMMAND commissioning_test)
     add_executable(guide_model_test tests/hardware_guide/guide_model_test.cpp)

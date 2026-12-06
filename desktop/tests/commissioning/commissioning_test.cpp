@@ -14,6 +14,7 @@
 #include <cstdio>
 
 #include "cli/cli.hpp"
+#include "config/config_transfer.hpp"
 
 namespace {
 using bench::Row;
@@ -327,6 +328,111 @@ void rejectsFailedApply(const QString& directory) {
             "hardware configuration failure was marked as completed");
   }
 }
+void calibrationCancelPreservesRam() {
+  class CalibrationBoard final : public bench::Console {
+   public:
+    const QString uid = "00200059534b500920323932";
+    phasechord::AxisConfig config;
+    phasechord::ConfigTransfer transfer;
+    QStringList calls;
+    std::atomic_bool* cancelWhenActive = nullptr;
+    bool failTransport = false;
+    bool calibrationActive = false;
+
+    CalibrationBoard() {
+      config.pole_pairs = 7;
+      config.phase_resistance_ohm = 3.06f;
+      config.phase_inductance_h = 0.00043f;
+      config.commutation_calibrated = 1;
+      config.encoder_correction_enabled = 1;
+      config.cogging_enabled = 0;
+    }
+
+    void open(const QString&) override {}
+    Row exchange(const QString& command, int) override {
+      calls.append(command);
+      if (command == "info") {
+        return {{"ok", true},           {"fw", 5},
+                {"board_uid", uid},     {"device_id", 0x468},
+                {"tick_hz", 170000000}, {"sysclk_hz", 170000000}};
+      }
+      if (command == "status") {
+        const bool moving = calibrationActive;
+        if (moving && cancelWhenActive) {
+          cancelWhenActive->store(true);
+        }
+        return {{"ok", true},
+                {"state", moving ? "calibration" : "idle"},
+                {"pwm", moving ? 1 : 0},
+                {"armed", moving ? 1 : 0},
+                {"config_error", 0},
+                {"fault", 0},
+                {"board_fault", 0},
+                {"cal_progress", 0.0},
+                {"cal_failure", 0},
+                {"zero_active", 0},
+                {"zero", QJsonArray{1, 1, 1}},
+                {"fresh", 1},
+                {"current_valid", QJsonArray{1, 1, 1}},
+                {"encoder_valid", 1},
+                {"position_valid", 1}};
+      }
+      if (command == "ready cogging") {
+        return {{"ok", true}, {"ready", true}, {"reason", "ready"}};
+      }
+      if (command == "cal cogging") {
+        if (failTransport) {
+          bench::fail("serial link dropped");
+        }
+        calibrationActive = true;
+        return {{"ok", true}};
+      }
+      if (command == "stop") {
+        calibrationActive = false;
+        return {{"ok", true}};
+      }
+      char reply[256];
+      if (transfer.Handle(
+              command.toLatin1().constData(), reply, sizeof(reply), config,
+              [] { return true; }, [] { return true; })) {
+        return QJsonValue::fromJson(reply).toObject();
+      }
+      bench::fail("unexpected calibration command: " + command);
+    }
+
+    bool emergencyStop() override {
+      calls.append("estop");
+      return !failTransport;
+    }
+  };
+
+  CalibrationBoard board;
+  const auto expected = bench::readConfigurationSnapshot(board, board.uid, {});
+  board.calls.clear();
+
+  // 用例 1：取消运行中的齿槽标定后停机并自动重读 RAM，保留既有标定快照。
+  std::atomic_bool cancel{false};
+  board.cancelWhenActive = &cancel;
+  const auto cancelled = commissioning::runCalibration(
+      QStringLiteral("cogging"), expected, board, cancel);
+  const int stopIdx = board.calls.indexOf("stop");
+  const int snapshotIdx = board.calls.lastIndexOf("cfg snapshot");
+  require(cancel.load() && !cancelled.success && !cancelled.output_unknown &&
+              cancelled.ram_may_have_changed && cancelled.ram == expected &&
+              stopIdx > board.calls.indexOf("cal cogging") &&
+              snapshotIdx > stopIdx,
+          "cancelled calibration must stop safely and re-read RAM");
+
+  // 用例 2：通信中断时保持输出未知且不伪造保留旧快照。
+  CalibrationBoard dropped;
+  dropped.failTransport = true;
+  std::atomic_bool notCancelled{false};
+  const auto lost = commissioning::runCalibration(
+      QStringLiteral("cogging"), expected, dropped, notCancelled);
+  require(!lost.success && lost.output_unknown && lost.ram.isEmpty() &&
+              dropped.calls.contains("estop"),
+          "transport drop during calibration must keep RAM empty");
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -339,6 +445,7 @@ int main(int argc, char** argv) {
     verifiesZero(directory.path());
     resistanceOutcomes(directory.path());
     rejectsFailedApply(directory.path());
+    calibrationCancelPreservesRam();
     return 0;
   } catch (const std::exception& error) {
     std::fprintf(stderr, "%s\n", error.what());

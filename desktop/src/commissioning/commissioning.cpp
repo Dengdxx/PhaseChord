@@ -223,6 +223,7 @@ class JobConsole final : public Console {
   }
 
   bool emergencyStop() override { return port_.emergencyStop(); }
+  bool transportLost() const { return transport_lost_; }
 
   // 通信失步时不能把迟到的应答当成停机证明。急停只负责尽力写出。
   bool stopAndConfirm() {
@@ -471,6 +472,19 @@ CalibrationReadback runCalibration(const QString& action, const Row& expected,
         }
       } catch (const std::exception&) {
         // 部分旧固件缺少运动诊断；保留首次故障读回。
+      }
+    }
+    // 已确认安全停机且通信未中断时，顺手重读
+    // RAM，避免取消或失败后清空标定页已有读回状态。
+    if (!result.output_unknown && result.ram_may_have_changed &&
+        result.ram.isEmpty() && !port.transportLost()) {
+      const auto uid = expected["board_uid"].toString();
+      if (!uid.isEmpty()) {
+        try {
+          result.ram = bench::readConfigurationSnapshot(console, uid, {});
+        } catch (const std::exception&) {
+          // 重读失败时保留空快照，由界面清空旧读回并提示重新读取。
+        }
       }
     }
     if (result.output_unknown)

@@ -1629,6 +1629,12 @@ class Workbench : public WorkbenchFrame {
                 panel->setSnapshot(connected ? result->ram : QJsonObject{},
                                    result->success ? task : QString{});
               }
+              if (connected && !result->ram.isEmpty()) {
+                if (auto* spin = guide_->spinPanel()) {
+                  spin->applyLoadedParameters(
+                      guide::configurationParameters(result->ram));
+                }
+              }
               if (!connected) ResetDisplay();
               if (result->output_unknown) {
                 const auto uid = expected["board_uid"].toString();
