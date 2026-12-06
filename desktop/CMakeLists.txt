@@ -153,6 +153,8 @@ qt_add_executable(phasechord
     src/appearance/appearance_page.cpp
     src/device/serial_session.cpp
     src/device/serial_session.hpp
+    src/tone/tone_controller.cpp
+    src/tone/tone_page.cpp
     src/wave/wave_page.cpp
     src/shell/window_controls.cpp
     src/shell/workbench_frame.cpp
@@ -248,6 +250,15 @@ if(PHASECHORD_RELEASE AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 if(BUILD_TESTING)
+    add_executable(tone_controller_test tests/tone/tone_controller_test.cpp
+        src/tone/tone_controller.cpp src/device/serial_session.cpp)
+    target_link_libraries(tone_controller_test PRIVATE bench_cli)
+    add_test(NAME tone_controller COMMAND tone_controller_test)
+    add_executable(tone_page_test tests/tone/tone_page_test.cpp
+        src/tone/tone_page.cpp src/tone/tone_controller.cpp src/device/serial_session.cpp)
+    target_link_libraries(tone_page_test PRIVATE bench_cli workbench_appearance Qt6::Widgets)
+    add_test(NAME tone_page COMMAND tone_page_test)
+    set_tests_properties(tone_page PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     add_executable(motor_profile_page_test tests/motor_profile/motor_profile_page_test.cpp)
     target_link_libraries(motor_profile_page_test PRIVATE motor_profile_ui)
@@ -410,14 +421,23 @@ if(BUILD_TESTING)
              "${CMAKE_CURRENT_BINARY_DIR}/wave-entry.png")
     add_test(NAME workbench_gui_appearance COMMAND phasechord --gui appearance --screenshot
              "${CMAKE_CURRENT_BINARY_DIR}/appearance-entry.png")
+    add_test(NAME workbench_gui_tone COMMAND phasechord --gui tone --demo calibrated --screenshot
+             "${CMAKE_CURRENT_BINARY_DIR}/tone-entry.png")
     add_test(NAME workbench_gui_guide COMMAND phasechord --gui guide --screenshot
              "${CMAKE_CURRENT_BINARY_DIR}/guide-entry.png")
     set_tests_properties(wave_plot wave_analysis wave_xy_plot wave_page appearance hardware_guide
-        workbench_gui_wave workbench_gui_appearance workbench_gui_guide PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+        workbench_gui_wave workbench_gui_appearance workbench_gui_tone workbench_gui_guide PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     if(WIN32)
         if(NOT phasechord_static_qt)
             get_filename_component(qwt_bin "${QWT_DLL}" DIRECTORY)
             set(test_dll_paths "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${qwt_bin}")
+        else()
+            # 静态 Release 的离屏测试需要把平台插件直接链接进启动 GUI 的程序。
+            foreach(gui_target phasechord tone_page_test workbench_layout_test hardware_guide_recovery_test
+                    motor_profile_page_test appearance_test hardware_guide_test guide_spin_test spin_control_render_test
+                    wave_plot_test wave_analysis_test wave_xy_plot_test wave_page_test)
+                qt_import_plugins(${gui_target} INCLUDE Qt6::QOffscreenIntegrationPlugin)
+            endforeach()
         endif()
         set_tests_properties(firmware_retest PROPERTIES ENVIRONMENT_MODIFICATION "${test_dll_paths}")
         add_executable(wave_render_test tests/wave/wave_render_test.cpp)
@@ -436,7 +456,7 @@ if(BUILD_TESTING)
             ENVIRONMENT_MODIFICATION "${test_dll_paths}"
             TIMEOUT 20)
         set_tests_properties(guide_spin spin_control_render wave_data wave_export wave_plot wave_analysis wave_xy_plot wave_page appearance workbench_cli native_bench bench_stages identify_mechanics config_workflow cli_regressions can_isotp gui_proxy commissioning task_execution hardware_guide hardware_guide_recovery guide_model
-            guide_calibration device_refresh workbench_gui_wave workbench_gui_appearance workbench_gui_guide workbench_layout workbench_layout_performance PROPERTIES
+            guide_calibration device_refresh tone_controller tone_page workbench_gui_wave workbench_gui_appearance workbench_gui_tone workbench_gui_guide workbench_layout workbench_layout_performance PROPERTIES
             ENVIRONMENT_MODIFICATION "${test_dll_paths}")
     endif()
 endif()

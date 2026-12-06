@@ -66,6 +66,8 @@ class LoopbackCanTransport final : public device::CanTransport {
   bool estop_seen = false;
   bool periodic_telemetry = false;
   bool advertise_serial_impedance = false;
+  bool advertise_tone = false;
+  bool tone_active = false;
   QList<int> realtime_opcodes;
   int mgmt_commands_handled = 0;
 
@@ -244,11 +246,16 @@ class LoopbackCanTransport final : public device::CanTransport {
         obj.insert(QStringLiteral("serial_impedance"), 1);
         obj.insert(QStringLiteral("can_impedance"), 1);
       }
+      if (advertise_tone) {
+        obj.insert(QStringLiteral("tone"), 1);
+      }
       replyBytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
     } else if (qline == QStringLiteral("status")) {
       const QJsonObject obj{
           {QStringLiteral("ok"), true},
-          {QStringLiteral("state"), QStringLiteral("IDLE")},
+          {QStringLiteral("state"),
+           tone_active ? QStringLiteral("tone") : QStringLiteral("IDLE")},
+          {QStringLiteral("tone"), int(tone_active)},
           {QStringLiteral("cycle"), 64231},
           {QStringLiteral("fault"), 0},
           {QStringLiteral("faults"), QStringLiteral("none")},
@@ -273,6 +280,17 @@ class LoopbackCanTransport final : public device::CanTransport {
           {QStringLiteral("reason"), QStringLiteral("ready")},
       };
       replyBytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+    } else if (qline == QStringLiteral("tone 0 1000 0.125 777")) {
+      tone_active = true;
+      replyBytes = QByteArrayLiteral(
+          "{\"ok\":true,\"tone\":{\"channel\":0,\"hz\":1000,\"v\":0.125,"
+          "\"ms\":777,\"ripple_a\":0.02}}");
+    } else if (qline == QStringLiteral("tone stop")) {
+      tone_active = false;
+      replyBytes = QByteArrayLiteral("{\"ok\":true}");
+    } else if (qline.startsWith(QStringLiteral("tone "))) {
+      replyBytes =
+          QByteArrayLiteral("{\"ok\":false,\"reason\":\"tone_voltage\"}");
     } else if (qline == QStringLiteral("ping") ||
                qline == QStringLiteral("estop")) {
       replyBytes = QByteArrayLiteral("{\"ok\":true}");
@@ -668,6 +686,86 @@ void TestSerialSessionAsyncCan() {
   }
 }
 
+void TestToneSession() {
+  using namespace Qt::StringLiterals;
+  SerialSession session;
+  const auto wait = [&] {
+    QElapsedTimer timer;
+    timer.start();
+    while (session.busy() && timer.elapsed() < 3000) {
+      QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    }
+    Require(!session.busy(), u"tone session still busy"_s);
+  };
+  QJsonObject status;
+  QJsonObject ready;
+  QJsonObject parameters;
+  QJsonObject command_reply;
+  bool command_ok = false;
+  QObject::connect(&session, &SerialSession::reply, &session,
+                   [&](const QString& action, const QJsonObject& reply) {
+                     if (action == u"status"_s) status = reply;
+                     if (action == u"tone"_s) ready = reply;
+                   });
+  QObject::connect(&session, &SerialSession::toneParametersRead, &session,
+                   [&](const QJsonObject& values) { parameters = values; });
+  QObject::connect(&session, &SerialSession::toneCommandFinished, &session,
+                   [&](bool ok, const QJsonObject& reply, const QString&) {
+                     command_ok = ok;
+                     command_reply = reply;
+                   });
+  auto board = std::make_shared<LoopbackCanTransport>(1);
+  board->emit_async_signals = true;
+  board->advertise_tone = true;
+  session.select(SerialSession::Source::Can);
+  Require(session.openCanTransport(board, 1),
+          u"tone loopback failed to open"_s);
+  Require(!session.supportsTone() &&
+              !session.sendToneCommand(u"tone 0 1000 0.125 777"_s),
+          u"tone command accepted before CAN capability detection"_s);
+  Require(session.refreshToneStatus(true), u"tone capability query refused"_s);
+  wait();
+  Require(session.supportsTone() && ready[u"ready"_s] == true &&
+              parameters.contains(u"phase_inductance_h"_s),
+          u"CAN tone readiness or parameter readback missing"_s);
+  Require(!session.sendRawCommand(u"  tone stop"_s) &&
+              session.sendToneCommand(u"tone 0 1000 0.125 777"_s),
+          u"tone command routing failed"_s);
+  wait();
+  const auto tone = command_reply[u"tone"_s].toObject();
+  Require(command_ok && command_reply[u"ok"_s] == true &&
+              tone[u"v"_s].toDouble() == 0.125 && tone[u"ms"_s].toInt() == 777,
+          u"CAN tone ACK lost precision or response fields"_s);
+  Require(session.refreshToneStatus(), u"CAN tone status request refused"_s);
+  wait();
+  Require(status[u"state"_s] == u"tone"_s && status[u"tone"_s].toInt() == 1,
+          u"CAN tone status does not match actual loopback state"_s);
+  Require(session.sendToneCommand(u"tone 0 1000 100 777"_s),
+          u"CAN tone rejection test did not reach firmware"_s);
+  wait();
+  Require(command_ok && command_reply[u"ok"_s] == false &&
+              command_reply[u"reason"_s] == u"tone_voltage"_s,
+          u"CAN tone rejection lost firmware reason"_s);
+  session.close();
+  Require(!session.supportsTone(), u"CAN tone capability survived closing"_s);
+
+  session.select(SerialSession::Source::Calibrated);
+  Require(session.sendToneCommand(u"tone play startup 0.125"_s),
+          u"simulation tone sequence refused"_s);
+  wait();
+  Require(command_ok && command_reply[u"ok"_s] == true &&
+              session.simulatedReply(u"status"_s)[u"tone"_s].toInt() == 1,
+          u"simulation did not expose tone state"_s);
+  Require(session.sendToneCommand(u"tone 0 1000 0.125 777"_s) &&
+              session.sendEmergencyStop(),
+          u"simulation could not interrupt tone via emergency stop"_s);
+  wait();
+  status = session.simulatedReply(u"status"_s);
+  Require(!command_ok && status[u"state"_s] == u"fault"_s &&
+              status[u"tone"_s].toInt() == 0 && status[u"pwm"_s].toInt() == 0,
+          u"simulation emergency stop did not interrupt tone"_s);
+}
+
 void TestCanMuxQueueBoundsAndFiltering() {
   auto board = std::make_shared<LoopbackCanTransport>(1);
 
@@ -739,6 +837,7 @@ int main(int argc, char** argv) {
     TestConsoleAndCanMux();
     TestCliOverCan();
     TestSerialSessionAsyncCan();
+    TestToneSession();
     TestCanMuxQueueBoundsAndFiltering();
     return 0;
   } catch (const std::exception& error) {

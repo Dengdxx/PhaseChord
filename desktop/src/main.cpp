@@ -69,6 +69,8 @@
 #include "motor_profile/motor_profile_page.hpp"
 #include "shell/window_controls.hpp"
 #include "shell/workbench_frame.hpp"
+#include "tone/tone_controller.hpp"
+#include "tone/tone_page.hpp"
 #include "wave/wave_export.hpp"
 #include "wave/wave_page.hpp"
 #include "wave/wave_plot.hpp"
@@ -105,9 +107,10 @@ struct UnconfirmedCalibration {
 };
 
 constexpr int kDeviceTab = 0;
-constexpr int kWaveTab = 1;
-constexpr int kMotorsTab = 2;
-constexpr int kAppearanceTab = 3;
+constexpr int kToneTab = 1;
+constexpr int kWaveTab = 2;
+constexpr int kMotorsTab = 3;
+constexpr int kAppearanceTab = 4;
 
 enum class ReadinessTone { Unknown, Ready, Pending };
 
@@ -238,13 +241,14 @@ class Workbench : public WorkbenchFrame {
     layout->setSizeConstraint(QLayout::SetNoConstraint);
     setMinimumSize(640, 480);
     layout->addWidget(BuildBanner());
+    device_strip_ = BuildConnection();
+    layout->addWidget(device_strip_);
     pages_ = new QStackedWidget;
     layout->addWidget(pages_, 1);
     auto* device = new QWidget;
     auto* device_layout = new QVBoxLayout(device);
     device_layout->setContentsMargins(0, 0, 0, 0);
     device_layout->setSpacing(0);
-    device_layout->addWidget(BuildConnection());
     guide_ = new HardwareGuidePage;
     guide_->setAppearance(appearance_);
     device_layout->addWidget(guide_, 1);
@@ -295,7 +299,7 @@ class Workbench : public WorkbenchFrame {
     });
     connect(board, &QPushButton::clicked, this, [this] {
       if (guide_->openTaskFromStatus(u"power.first-dcbus"_s, u"vcc"_s))
-        status_dialog_->close();
+        ShowGuideFromDetails();
     });
     scroll->setWidget(content);
     dialog_layout->addWidget(scroll);
@@ -306,11 +310,16 @@ class Workbench : public WorkbenchFrame {
     footer_->setWordWrap(true);
     device_layout->addWidget(footer_);
     pages_->addWidget(device);
+    tone_slot_ = new QWidget;
+    auto* tone_layout = new QVBoxLayout(tone_slot_);
+    tone_layout->setContentsMargins(0, 0, 0, 0);
+    pages_->addWidget(tone_slot_);
     waves_ = new WavePage(nullptr, &settings_);
     waves_->setAppearance(appearance_);
     waves_->setLiveControls(
         [this] {
-          if (!worker_ && !spin_active_ && !OutputUnknown())
+          if (!worker_ && !spin_active_ && !tone_output_locked_ &&
+              !OutputUnknown())
             session_.startLiveTrace();
         },
         [this] { session_.stopLiveTrace(); });
@@ -328,7 +337,8 @@ class Workbench : public WorkbenchFrame {
     appearance_slot_layout->setSpacing(0);
     pages_->addWidget(appearance_slot_);
     auto canStartSpinOp = [this](bool allowWhenUnknown = false) {
-      return !worker_ && !session_.busy() && !session_.liveTraceActive() &&
+      return !worker_ && !tone_output_locked_ && !session_.busy() &&
+             !session_.liveTraceActive() &&
              (allowWhenUnknown || !OutputUnknown());
     };
     connect(guide_, &HardwareGuidePage::statusDetailsRequested, status_dialog_,
@@ -355,9 +365,9 @@ class Workbench : public WorkbenchFrame {
           calibration, &GuideCalibrationPanel::actionRequested, this,
           [this, calibration](const QString& task, const QString& action,
                               const QJsonObject& expected) {
-            if (worker_ || spin_active_ || proxy_command_active_ ||
-                session_.liveTraceActive() || session_.busy() ||
-                !session_.connected() || OutputUnknown() ||
+            if (worker_ || spin_active_ || tone_output_locked_ ||
+                proxy_command_active_ || session_.liveTraceActive() ||
+                session_.busy() || !session_.connected() || OutputUnknown() ||
                 expected["board_uid"] != info_reply_["board_uid"])
               return;
             const auto target = CurrentTarget();
@@ -653,6 +663,8 @@ class Workbench : public WorkbenchFrame {
         AddAppearancePage();
       }
       current_tab_ = index;
+      if (index == kToneTab && !tone_page_) AddTonePage();
+      device_strip_->setVisible(index == kDeviceTab || index == kToneTab);
       pages_->setCurrentIndex(index);
       // 首次进入波形页才加载内置演示；showWaves 已打开记录时 waves_loaded_ 为 true，不会覆盖。
       if (index == kWaveTab && !waves_loaded_) { waves_loaded_ = waves_->openDemo(); }
@@ -660,6 +672,7 @@ class Workbench : public WorkbenchFrame {
           session_.connected()) {
         Refresh();
       }
+      if (index == kToneTab) RefreshToneParameters();
       UpdateBannerConnection();
     });
     connect(read_trace_, &QPushButton::clicked, this, [this] {
@@ -768,7 +781,10 @@ class Workbench : public WorkbenchFrame {
             if (auto* spin = guide_->spinPanel())
               spin->applyLoadedParameters(p);
           }
+          if (current_tab_ == kToneTab) tone_parameters_pending_ = true;
         }
+        if (tone_parameters_pending_ && current_tab_ == kToneTab)
+          QTimer::singleShot(0, this, &Workbench::RefreshToneParameters);
       }
       UpdateButtons();
     });
@@ -781,7 +797,17 @@ class Workbench : public WorkbenchFrame {
               ShowFeedback(reason);
             });
     connect(source_, &QComboBox::currentIndexChanged, this, [this] { SelectSource(); });
-    connect(refresh_, &QPushButton::clicked, this, [this] { Refresh(); });
+    connect(refresh_, &QPushButton::clicked, this, [this] {
+      if (current_tab_ == kToneTab && CurrentTarget().isReal() &&
+          session_.supportsTone()) {
+        if (tone_output_locked_)
+          tone_controller_->reconcile();
+        else
+          RefreshToneParameters();
+      } else {
+        Refresh();
+      }
+    });
     connect(scan_ports_, &QPushButton::clicked, this, [this] { ScanPorts(); });
     connect(port_, &QComboBox::currentIndexChanged, this, [this] { UpdateButtons(); });
     connect(connect_, &QPushButton::clicked, this, [this] {
@@ -832,6 +858,25 @@ class Workbench : public WorkbenchFrame {
       const QSignalBlocker blocker(source_);
       source_->setCurrentIndex(source_->findData(static_cast<int>(initial)));
     }
+    // 音频状态随会话监听，即使没有打开音频页，也能识别板卡已有的输出。
+    tone_controller_ = new ToneController(&session_, this);
+    connect(tone_controller_, &ToneController::changed, this, [this] {
+      const auto audio = tone_controller_->snapshot();
+      const bool hold_link = audio.localOutputLocked && !audio.unknown;
+      if (tone_output_locked_ == audio.outputLocked &&
+          tone_holds_link_ == hold_link)
+        return;
+      tone_output_locked_ = audio.outputLocked;
+      tone_holds_link_ = hold_link;
+      UpdateButtons();
+      if (!tone_output_locked_ && close_after_tone_ && session_.connected()) {
+        QTimer::singleShot(0, this, [this] {
+          if (std::exchange(close_after_tone_, false) && !tone_output_locked_ &&
+              session_.connected())
+            close();
+        });
+      }
+    });
     SelectSource();
     UpdateResponsiveLayout(width());
   }
@@ -846,6 +891,9 @@ class Workbench : public WorkbenchFrame {
     }
     // 会话关闭可能发出 busyChanged，先停止回调以免读取已销毁的界面状态。
     QObject::disconnect(&session_, nullptr, this, nullptr);
+    // 控制器监听会话；先释放页面和控制器，再让成员会话随窗口析构。
+    delete tone_page_;
+    delete tone_controller_;
   }
 
   // 借出会话供截图逻辑等待查询结束。引用随 Workbench 销毁而失效。
@@ -903,6 +951,8 @@ class Workbench : public WorkbenchFrame {
   // 切换到外观页，首次进入时创建配色编辑器。
   void showAppearance() { nav_->setCurrentIndex(kAppearanceTab); }
 
+  void showTone() { nav_->setCurrentIndex(kToneTab); }
+
  protected:
   void closeEvent(QCloseEvent* event) override {
     if (worker_ || spin_active_) {
@@ -923,6 +973,16 @@ class Workbench : public WorkbenchFrame {
       event->ignore();
       return;
     }
+    if (tone_output_locked_ && session_.connected()) {
+      event->ignore();
+      close_after_tone_ = true;
+      if (tone_controller_->snapshot().canStop) {
+        tone_controller_->stop();
+      } else {
+        tone_controller_->reconcile();
+      }
+      return;
+    }
     closing_ = true;
     WorkbenchFrame::closeEvent(event);
   }
@@ -933,6 +993,45 @@ class Workbench : public WorkbenchFrame {
   }
 
  private:
+  void ShowGuideFromDetails() {
+    nav_->setCurrentIndex(kDeviceTab);
+    status_dialog_->close();
+  }
+
+  void AddTonePage() {
+    tone_page_ = new TonePage(tone_controller_, tone_slot_);
+    tone_page_->setAppearance(appearance_);
+    tone_slot_->layout()->addWidget(tone_page_);
+    connect(tone_page_, &TonePage::recoveryRequested, this, [this] {
+      if (OutputUnknown()) {
+        nav_->setCurrentIndex(kDeviceTab);
+        Refresh();
+      } else {
+        tone_controller_->reconcile();
+      }
+    });
+    connect(tone_page_, &TonePage::emergencyStopRequested, tone_controller_,
+            &ToneController::emergencyStop);
+    UpdateButtons();
+  }
+
+  void RefreshToneParameters() {
+    if (current_tab_ != kToneTab || !tone_controller_ ||
+        !session_.connected() || tone_output_locked_ || worker_ ||
+        spin_active_ || session_.liveTraceActive())
+      return;
+    if (session_.source() == Source::Calibrated) {
+      tone_parameters_pending_ = false;
+      tone_controller_->updateDevice(
+          {}, {}, {},
+          session_.simulatedSnapshot().value(u"parameters"_s).toObject());
+      return;
+    }
+    tone_parameters_pending_ = session_.busy();
+    if (!tone_parameters_pending_ && session_.supportsTone())
+      session_.refreshToneStatus(true);
+  }
+
   void UpdateResponsiveLayout(int window_width) {
     device_summary_->setWordWrap(window_width < 900);
     panels_->setDirection(window_width < 760 ? QBoxLayout::TopToBottom
@@ -970,6 +1069,7 @@ class Workbench : public WorkbenchFrame {
           UpdateChromeColors();
           waves_->setAppearance(appearance_);
           guide_->setAppearance(appearance_);
+          if (tone_page_) tone_page_->setAppearance(appearance_);
           if (motor_profiles_) motor_profiles_->setAppearance(appearance_);
           for (int row = 0; row < readiness_->rowCount(); ++row) {
             PaintReadiness(row);
@@ -999,6 +1099,7 @@ class Workbench : public WorkbenchFrame {
     nav_->setObjectName(u"pageNav"_s);
     nav_->setDrawBase(false);
     nav_->addTab(u"设备调试"_s);
+    nav_->addTab(u"电机音频"_s);
     nav_->addTab(u"波形分析"_s);
     nav_->addTab(u"电机档案"_s);
     nav_->addTab(u"外观"_s);
@@ -1215,10 +1316,10 @@ class Workbench : public WorkbenchFrame {
               .toObject();
       if (reply[u"ready"_s].toBool()) {
         if (guide_->openTaskFromStatus(QString::fromLatin1(kActionTasks[row])))
-          status_dialog_->close();
+          ShowGuideFromDetails();
       } else {
         guide_->navigateReason(reply[u"reason"_s].toString());
-        status_dialog_->close();
+        ShowGuideFromDetails();
       }
     });
     layout->addWidget(next_step);
@@ -1403,7 +1504,8 @@ class Workbench : public WorkbenchFrame {
 
   void WriteParameters(const QJsonObject& values, ParameterOperation origin) {
     if (values.isEmpty() || !session_.connected() || worker_ || spin_active_ ||
-        session_.busy() || session_.liveTraceActive() || OutputUnknown())
+        tone_output_locked_ || session_.busy() || session_.liveTraceActive() ||
+        OutputUnknown())
       return;
     parameter_operation_ = origin;
     if (origin == ParameterOperation::CalibrationWrite)
@@ -1583,8 +1685,8 @@ class Workbench : public WorkbenchFrame {
   }
 
   void ReadRam(const QString& path) {
-    if (OutputUnknown() || worker_ || spin_active_ || !session_.connected() ||
-        session_.busy() || session_.liveTraceActive())
+    if (OutputUnknown() || tone_output_locked_ || worker_ || spin_active_ ||
+        !session_.connected() || session_.busy() || session_.liveTraceActive())
       return;
     const QString uid = info_reply_.value(u"board_uid"_s).toString();
     if (uid.isEmpty()) return;
@@ -1694,6 +1796,11 @@ class Workbench : public WorkbenchFrame {
     const bool real = serial || can;
     const bool connected = session_.connected();
     const bool job_active = worker_ != nullptr || spin_active_;
+    if (tone_controller_)
+      tone_controller_->setExternalBlocked(
+          job_active || proxy_command_active_ || session_.liveTraceActive() ||
+          OutputUnknown());
+    const bool tone_owns_link = tone_output_locked_ && connected;
     // 连接身份与临时占用分开传递，查询和同设备交接不代表板卡已断开。
     const bool session_busy = session_.busy() || session_.liveTraceActive();
     const QString port_name = port_->currentData().toString();
@@ -1710,13 +1817,14 @@ class Workbench : public WorkbenchFrame {
     const bool routine_read_or_write =
         status_refresh_active_ || ram_read_active_ ||
         parameter_operation_ != ParameterOperation::None;
-    guide_->setDeviceState(LinkAvailable(), !real, job_active || session_busy,
-                           OutputUnknown(), spin_ext_busy, link_label,
-                           routine_read_or_write, CalibrationOutputUnknown());
-    source_->setEnabled(!job_active);
+    guide_->setDeviceState(
+        LinkAvailable(), !real, job_active || session_busy || tone_owns_link,
+        OutputUnknown(), spin_ext_busy || tone_owns_link, link_label,
+        routine_read_or_write, CalibrationOutputUnknown());
+    source_->setEnabled(!job_active && !tone_holds_link_);
     nav_->setEnabled(!job_active);
     const bool can_read_ram =
-        connected && !job_active && !session_.busy() &&
+        connected && !job_active && !tone_owns_link && !session_.busy() &&
         !session_.liveTraceActive() && !OutputUnknown() &&
         !info_reply_.value(u"board_uid"_s).toString().isEmpty();
     read_ram_->setEnabled(can_read_ram);
@@ -1725,17 +1833,20 @@ class Workbench : public WorkbenchFrame {
     port_controls_->setVisible(serial);
     port_->setEnabled(!job_active && !connected);
     scan_ports_->setEnabled(!job_active && !connected);
-    connect_->setEnabled(!job_active && (connected || !port_->currentData().toString().isEmpty()));
+    connect_->setEnabled(
+        !job_active && !tone_holds_link_ &&
+        (connected || !port_->currentData().toString().isEmpty()));
     connect_->setText(LinkAvailable() ? u"断开"_s : u"连接"_s);
     can_controls_->setVisible(can);
     can_backend_->setEnabled(!job_active && !connected);
     can_channel_->setEnabled(!job_active && !connected);
     can_node_->setEnabled(!job_active && !connected);
     scan_can_->setEnabled(!job_active && !connected);
-    can_connect_->setEnabled(!job_active && (connected || HasCanTarget()));
+    can_connect_->setEnabled(!job_active && !tone_holds_link_ &&
+                             (connected || HasCanTarget()));
     can_connect_->setText(LinkAvailable() ? u"断开"_s : u"连接"_s);
-    can_telemetry_->setEnabled(!job_active && can && connected &&
-                               !session_.busy());
+    can_telemetry_->setEnabled(!job_active && !tone_owns_link && can &&
+                               connected && !session_.busy());
     refresh_->setEnabled(!job_active && connected && !session_.busy());
     ShowSelectedAction();
     const bool live_supported = session_.supportsLiveTrace();
@@ -1744,15 +1855,16 @@ class Workbench : public WorkbenchFrame {
     read_trace_->setVisible(
         serial && LinkAvailable() && info_reply_.value(u"ok"_s) == true &&
         device::traceMode(info_reply_) == device::TraceMode::Cached);
-    read_trace_->setEnabled(!job_active && serial && connected &&
-                            !session_.busy() && cached_supported);
+    read_trace_->setEnabled(!job_active && !tone_owns_link && serial &&
+                            connected && !session_.busy() && cached_supported);
     read_trace_->setToolTip(
         serial && connected && !session_.busy() && !live_supported &&
                 !cached_supported
             ? u"当前固件不提供板上录波。请用外部示波器测量瞬态。"_s
             : u"读取已完成的 64 点记录，保存并打开波形。"_s);
-    waves_->setLiveAvailable(!job_active && !OutputUnknown() && serial &&
-                             connected && live_supported &&
+    waves_->setLiveAvailable(!job_active && !tone_owns_link &&
+                             !OutputUnknown() && serial && connected &&
+                             live_supported &&
                              (!session_.busy() || session_.liveTraceActive()));
     UpdateBannerConnection();
   }
@@ -1849,7 +1961,10 @@ class Workbench : public WorkbenchFrame {
     st.transport = is_can ? u"can"_s : u"serial"_s;
     st.target = session_.targetDisplayName();
     st.can_node = session_.canNode();
-    if (session_.liveTraceActive()) {
+    if (tone_output_locked_) {
+      st.busy = true;
+      st.busy_reason = u"电机音频正在输出或等待静音核对。"_s;
+    } else if (session_.liveTraceActive()) {
       st.busy = true;
       st.busy_reason = u"GUI 正在进行实时示波，请先停止示波再执行 CLI 命令。"_s;
     } else if (proxy_command_active_) {
@@ -1909,6 +2024,8 @@ class Workbench : public WorkbenchFrame {
       if (error) *error = u"GUI 当前未连接实板，无法发送急停。"_s;
       return false;
     }
+    if (tone_controller_ && tone_output_locked_)
+      tone_controller_->externalStop();
     if (!session_.sendEmergencyStop()) {
       if (error) *error = u"急停命令发送失败，请立即物理断电检查。"_s;
       return false;
@@ -1920,6 +2037,9 @@ class Workbench : public WorkbenchFrame {
   }
 
   void ResetDisplay() {
+    close_after_tone_ = false;
+    if (tone_controller_) tone_controller_->deviceChanged();
+    tone_parameters_pending_ = false;
     if (auto* panel = guide_->calibrationPanel()) {
       panel->setSnapshot({});
       panel->setSavedSnapshot({});
@@ -1999,7 +2119,7 @@ class Workbench : public WorkbenchFrame {
       if (!device_uid_.isEmpty() && uid != device_uid_) ResetDisplay();
       device_uid_ = uid;
     }
-    readiness_replies_ = {};
+    if (session_.refreshing()) readiness_replies_ = {};
     info_reply_ = object;
     if (!identified) info_reply_.remove(u"board_uid"_s);
     const auto build = guide::firmwareIdentity(object);
@@ -2139,7 +2259,7 @@ class Workbench : public WorkbenchFrame {
   }
 
   void ShowReadiness(const QString& action, const QJsonObject& object) {
-    if (action == u"impedance"_s) {
+    if (action == u"impedance"_s || action == u"tone"_s) {
       readiness_replies_.insert(action, object);
       QueueDeviceReadback();
       return;
@@ -2185,6 +2305,14 @@ class Workbench : public WorkbenchFrame {
   AppearanceTheme appearance_;
   QString motor_profiles_path_;
   int current_tab_ = kDeviceTab;
+  QWidget* device_strip_ = nullptr;
+  QWidget* tone_slot_ = nullptr;
+  ToneController* tone_controller_ = nullptr;
+  TonePage* tone_page_ = nullptr;
+  bool tone_output_locked_ = false;
+  bool tone_holds_link_ = false;
+  bool tone_parameters_pending_ = false;
+  bool close_after_tone_ = false;
   QWidget* motors_slot_ = nullptr;
   QWidget* appearance_slot_ = nullptr;
   motor_profile::MotorProfilePage* motor_profiles_ = nullptr;
@@ -2298,10 +2426,10 @@ int main(int argc, char** argv) {
   parser.addHelpOption();
   const QCommandLineOption gui(
       u"gui"_s,
-      u"Open device (default), wave, motors, or appearance. The guide alias opens device."_s);
+      u"Open device (default), tone, wave, motors, or appearance. The guide alias opens device."_s);
   parser.addOption(gui);
   parser.addPositionalArgument(u"page"_s, u"Page to open with --gui."_s,
-                               u"[device|wave|motors|guide|appearance]"_s);
+                               u"[device|tone|wave|motors|guide|appearance]"_s);
   const QCommandLineOption demo(
       u"demo"_s, u"Start in simulated mode: calibrated or sim."_s, u"scene"_s,
       u"calibrated"_s);
@@ -2318,14 +2446,16 @@ int main(int argc, char** argv) {
   const bool open_appearance = page == u"appearance"_s;
   const bool open_motors = page == u"motors"_s;
   const bool open_guide = page == u"guide"_s;
+  const bool open_tone = page == u"tone"_s;
   // 位置参数只允许与 --gui 搭配，且只能取已知页面名。
   if (pages.size() > 1 ||
       (!pages.isEmpty() &&
        (!parser.isSet(gui) ||
         (page != u"device"_s && page != u"wave"_s && !open_motors &&
-         !open_appearance && !open_guide)))) {
+         !open_appearance && !open_guide && !open_tone)))) {
     std::fputs(
-        "Usage: --gui [device|wave|motors|guide|appearance] or --cli [command "
+        "Usage: --gui [device|tone|wave|motors|guide|appearance] or --cli "
+        "[command "
         "...]\n",
         stderr);
     return 2;
@@ -2346,7 +2476,8 @@ int main(int argc, char** argv) {
   if (parser.isSet(candidate) && !parser.isSet(baseline)) { parser.showHelp(2); }
   // 打开波形的选项与其他页面互斥，避免参数被静默忽略。
   const bool open_wave = page == u"wave"_s || parser.isSet(wave) || parser.isSet(baseline);
-  if ((page == u"device"_s || open_motors || open_appearance || open_guide) &&
+  if ((page == u"device"_s || open_motors || open_appearance || open_guide ||
+       open_tone) &&
       open_wave) {
     std::fputs("Waveform options require the wave page.\n", stderr);
     return 2;
@@ -2358,6 +2489,9 @@ int main(int argc, char** argv) {
     window.showMotorProfiles();
   }
   if (open_appearance) { window.showAppearance(); }
+  if (open_tone) {
+    window.showTone();
+  }
   if (open_guide && !window.showHardwareGuide(parser.isSet(screenshot))) { return 2; }
   QSize size(1280, 800);
   if (const auto* screen = window.screen()) {

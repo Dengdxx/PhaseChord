@@ -117,8 +117,9 @@ void CheckDeviceRefresh(QApplication& app, Workbench& window) {
     return QJsonDocument::fromJson(raw->toPlainText().toUtf8()).object();
   };
   RequireRecovery(
-      raw->isVisible() && contents()["ready"].toObject().size() == 8,
-      "opening raw readback exposes all eight readiness replies");
+      raw->isVisible() && contents()["ready"].toObject().size() == 9 &&
+          contents()["ready"].toObject().contains("tone"),
+      "opening raw readback exposes all nine readiness replies including tone");
   rawUpdates = 0;
   timer.restart();
   window.session().setSimulatedEmergencyStop(true);
@@ -127,7 +128,7 @@ void CheckDeviceRefresh(QApplication& app, Workbench& window) {
   std::fprintf(stderr, "device refresh expanded: 1 cycle, raw=%d, %lld ms\n",
                rawUpdates, static_cast<long long>(timer.elapsed()));
   RequireRecovery(rawUpdates <= 2 &&
-                      contents()["ready"].toObject().size() == 8 &&
+                      contents()["ready"].toObject().size() == 9 &&
                       contents()["status"].toObject()["state"] == "fault",
                   "expanded raw readback publishes the complete refresh");
 
@@ -670,9 +671,10 @@ int main(int argc, char** argv) {
   auto* start = window.findChild<QPushButton*>("deviceReadRam");
   const auto* summary = window.findChild<QLabel*>("deviceStatusSummary");
   RequireRecovery(
-      navigation && navigation->count() == 4 &&
+      navigation && navigation->count() == 5 &&
           navigation->tabText(0) == u"设备调试"_s &&
-          navigation->tabText(2) == u"电机档案"_s && sections &&
+          navigation->tabText(kToneTab) == u"电机音频"_s &&
+          navigation->tabText(kMotorsTab) == u"电机档案"_s && sections &&
           sections->buttons().size() == 3 && sections->checkedId() == 0 &&
           window.findChild<QPushButton*>("deviceSource") == nullptr && page &&
           details && start && start->isEnabled() &&

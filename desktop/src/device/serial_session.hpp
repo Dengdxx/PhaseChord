@@ -77,7 +77,20 @@ class SerialSession : public QObject {
    * 10000]。 受理时返回 true，并在完成后严格触发一次 rawCommandFinished 信号。
    */
   bool sendRawCommand(const QString& command, int timeoutMs = 750);
-  /** 尽力向已连接的串口或 CAN 节点发出急停指令（不受 busy() 状态限制）。 */
+  /** 返回当前连接是否已确认支持音频注入。 */
+  bool supportsTone() const;
+  /** 空闲时读取 status 和 ready tone。
+   *  includeParameters 为真时先读取 info 以重新确认板卡 UID 和音频能力，
+   *  并在查询完成后一次报告音频参数。includeIdentity 只增加 info。
+   *  仅在已连接时受理。
+   */
+  bool refreshToneStatus(bool includeParameters = false,
+                         bool includeIdentity = false);
+  /** 发送工作台音频命令。仅接受单音、内置序列或停止，链路不支持或占用时返回
+   * false。 受理后由 toneCommandFinished 区分链路失败与固件回执。
+   */
+  bool sendToneCommand(const QString& command);
+  /** 尽力向已连接的板卡发出急停指令，或在演练中锁存急停；不受 busy() 限制。 */
   bool sendEmergencyStop();
   /** 读取本来源的演练快照；串口与 CAN 来源返回空对象。快照不可用于实板恢复。 */
   QJsonObject simulatedSnapshot() const;
@@ -126,7 +139,18 @@ class SerialSession : public QObject {
   void rawCommandFinished(bool ok, const QJsonObject& reply,
                           const QString& error);
 
+  /** 完成同一连接的音频参数读取；未读到的参数不出现在对象中。 */
+  void toneParametersRead(const QJsonObject& parameters);
+  /** 音频命令完成。ok 表示收到有效应答，reply.ok 表示固件是否受理。 */
+  void toneCommandFinished(bool ok, const QJsonObject& reply,
+                           const QString& error);
+
  private:
+  enum class Command { None, Raw, Tone };
+  bool startCommand(Command kind, const QString& command, int timeoutMs);
+  void finishCommand(bool ok, const QJsonObject& reply, const QString& error);
+  QJsonObject simulatedToneCommand(const QString& command);
+  bool simulatedToneActive() const;
   // 取 pending_ 队首发送；队列空时结束 busy 状态，录波则发出完成信号。
   void sendNext();
   // 按 '\n' 拆分并匹配当前请求。录波下载也接收 ok=false 的拒绝应答。
@@ -152,6 +176,12 @@ class SerialSession : public QObject {
   QJsonObject simulated_flash_;
   bool simulated_estop_ = false;
   bool simulated_reference_valid_ = true;
+  struct SimulatedTone {
+    double hz = 0;
+    double volts = 0;
+    qint64 ends_at = 0;
+  };
+  std::array<SimulatedTone, 4> simulated_tones_{};
   QSerialPort port_;
   std::shared_ptr<device::CanTransport> can_transport_;
   device::CanEndpoint can_endpoint_;
@@ -179,8 +209,13 @@ class SerialSession : public QObject {
   bool live_adc_supported_ = false;
   bool live_trace_active_ = false;
   bool uart_stream_cleared_ = false;
-  bool raw_command_active_ = false;
-  int raw_timeout_ms_ = 750;
+  bool tone_supported_ = false;
+  bool tone_interrupted_ = false;
+  bool checking_tone_identity_ = false;
+  bool reading_tone_parameters_ = false;
+  QJsonObject tone_parameters_;
+  Command command_ = Command::None;
+  int command_timeout_ms_ = 750;
   // 来自 info 的 TIM2 计时频率。
   double trace_tick_hz_ = 0;
   QJsonArray trace_rows_;

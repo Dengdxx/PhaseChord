@@ -1,0 +1,105 @@
+/** @file tone_page.hpp
+ *  @brief 工作台电机音频页。
+ */
+
+#pragma once
+
+#include <QList>
+#include <QWidget>
+#include <array>
+
+class AppearanceTheme;
+class QBoxLayout;
+class QComboBox;
+class QFrame;
+class QGridLayout;
+class QLabel;
+class QLineEdit;
+class QProgressBar;
+class QPushButton;
+class QResizeEvent;
+class ToneController;
+
+class TonePage final : public QWidget {
+  Q_OBJECT
+
+ public:
+  // 控制器由工作台持有，生命周期须覆盖页面。
+  explicit TonePage(ToneController* controller, QWidget* parent = nullptr);
+
+  void setAppearance(const AppearanceTheme& theme);
+
+ signals:
+  void emergencyStopRequested();
+  void recoveryRequested();
+
+ protected:
+  void showEvent(QShowEvent* event) override;
+  void resizeEvent(QResizeEvent* event) override;
+
+ private:
+  struct Budget {
+    QLabel* context;
+    QLabel* value;
+    QLabel* hint = nullptr;
+    QProgressBar* meter = nullptr;
+  };
+  struct Channel {
+    QFrame* frame;
+    QLabel* id;
+    QLabel* frequency;
+    QLabel* detail;
+    QProgressBar* remaining;
+    QLabel* seconds;
+    QPushButton* replay;
+  };
+  struct Melody {
+    QPushButton* button;
+    QGridLayout* note_grid;
+    QList<QLabel*> notes;
+    bool notes_wrap = false;
+    QLabel* check;
+  };
+
+  QWidget* buildHeader();
+  QWidget* buildBudgets();
+  QWidget* buildToneControls();
+  QWidget* buildMelodies();
+  void refresh();
+  int selectedChannel() const;
+  void playFrequency(double hz);
+
+  ToneController* controller_;
+  QWidget* content_ = nullptr;
+  QBoxLayout* panels_ = nullptr;
+  QBoxLayout* budget_layout_ = nullptr;
+  QBoxLayout* presets_layout_ = nullptr;
+  QGridLayout* keys_layout_ = nullptr;
+  QGridLayout* channels_layout_ = nullptr;
+  int key_columns_ = 8;
+  int channel_columns_ = 2;
+  QLabel* capability_ = nullptr;
+  QLabel* readiness_ = nullptr;
+  QPushButton* stop_ = nullptr;
+  QPushButton* emergency_ = nullptr;
+  QFrame* banner_ = nullptr;
+  QLabel* banner_message_ = nullptr;
+  QPushButton* recover_ = nullptr;
+  std::array<Budget, 3> budgets_{};
+  QComboBox* channel_ = nullptr;
+  QLineEdit* frequency_ = nullptr;
+  QLineEdit* amplitude_ = nullptr;
+  QLineEdit* duration_ = nullptr;
+  QPushButton* play_ = nullptr;
+  QLabel* validation_ = nullptr;
+  QLabel* preview_ = nullptr;
+  std::array<QPushButton*, 12> quick_{};
+  std::array<QPushButton*, 3> chords_{};
+  QLabel* channel_count_ = nullptr;
+  std::array<Channel, 4> channels_{};
+  QLineEdit* melody_amplitude_ = nullptr;
+  std::array<Melody, 3> melodies_{};
+  QLabel* axis_state_ = nullptr;
+  QLabel* last_command_ = nullptr;
+  QLabel* feedback_ = nullptr;
+};

@@ -186,14 +186,15 @@ void CheckPerformance(Workbench& window) {
       QApplication::processEvents();
   });
   QObject::disconnect(readback);
-  RequireLayout(replies == 10 && !window.session().busy(),
-                "performance refresh must complete the ten simulated replies");
+  RequireLayout(replies == 11 && !window.session().busy(),
+                "performance refresh must complete all simulated replies "
+                "including ready tone");
   auto* nav = window.findChild<QTabBar*>(u"pageNav"_s);
   auto* link_dot = window.findChild<QLabel*>(u"deviceLinkDot"_s);
   auto* banner = window.findChild<QLabel*>(u"connection"_s);
   RequireLayout(nav && link_dot && banner,
                 "navigation must use the workbench controls");
-  constexpr int wave_tab = 1;
+  constexpr int wave_tab = kWaveTab;
   constexpr int device_tab = 0;
   ClickAt(nav, nav->tabRect(wave_tab).center());
   SettleLayout(window);
@@ -267,9 +268,12 @@ int main(int argc, char** argv) {
   auto* banner_connection = window.findChild<QWidget*>(u"bannerConnection"_s);
   RequireLayout(
       window.findChild<QPushButton*>(u"motorProfileButton"_s) == nullptr &&
-          page_nav && banner_connection && page_nav->count() == 4 &&
-          page_nav->tabText(2) == u"电机档案"_s,
-      "motor profiles must live in its top-level tab beside the three pages");
+          page_nav && banner_connection && page_nav->count() == 5 &&
+          page_nav->tabText(kToneTab) == u"电机音频"_s &&
+          page_nav->tabText(kMotorsTab) == u"电机档案"_s &&
+          !window.findChild<TonePage*>(),
+      "audio and motor profiles must have dedicated tabs without building the "
+      "hidden audio page");
   const auto verifyBannerTabsFit = [&](bool expect_connection_visible) {
     SettleLayout(window);
     RequireLayout(
@@ -291,6 +295,49 @@ int main(int argc, char** argv) {
                     "top-level navigation must not show tab scroll buttons");
   };
   verifyBannerTabsFit(true);
+  auto quiet = window.session().simulatedReply(u"status"_s);
+  auto active = quiet;
+  active.insert(u"tone"_s, 1);
+  active.insert(u"state"_s, u"tone"_s);
+  active.insert(u"pwm"_s, 1);
+  window.session().reply(u"status"_s, active);
+  auto* read_ram = window.findChild<QPushButton*>(u"deviceReadRam"_s);
+  RequireLayout(
+      !window.findChild<TonePage*>() && read_ram && !read_ram->isEnabled(),
+      "device actions must respect board audio before the audio page exists");
+  window.session().reply(u"status"_s, quiet);
+  RequireLayout(read_ram->isEnabled(),
+                "confirmed silence must restore device actions");
+  window.showTone();
+  auto* tone = window.findChild<TonePage*>();
+  auto* device_strip = window.findChild<QWidget*>(u"deviceStrip"_s);
+  auto* play = window.findChild<QPushButton*>(u"tonePlay"_s);
+  auto* stop = window.findChild<QPushButton*>(u"toneStop"_s);
+  auto* source = window.findChild<QComboBox*>(u"deviceSource"_s);
+  RequireLayout(tone && tone->isVisible() && device_strip &&
+                    device_strip->isVisible() && play && stop && source,
+                "audio page must share the active device strip");
+  auto waitEnabled = [](QWidget* control) {
+    QElapsedTimer clock;
+    clock.start();
+    while (!control->isEnabled() && clock.elapsed() < 2000)
+      QApplication::processEvents(QEventLoop::AllEvents, 10);
+    return control->isEnabled();
+  };
+  RequireLayout(waitEnabled(play),
+                "simulated device must enable audio after readback");
+  play->click();
+  RequireLayout(!source->isEnabled() && waitEnabled(stop),
+                "audio must keep its device connection while a note is active");
+  stop->click();
+  RequireLayout(waitEnabled(source),
+                "confirmed silence must release the device connection");
+  RequireLayout(waitEnabled(window.findChild<QPushButton*>(u"deviceRefresh"_s)),
+                "audio status and readiness queries must finish before the "
+                "next operation");
+  page_nav->setCurrentIndex(kDeviceTab);
+  RequireLayout(device_strip->isVisible(),
+                "the same device strip must remain on the device page");
   window.resize(640, 480);
   verifyBannerTabsFit(false);
   sections->button(1)->click();
@@ -506,7 +553,7 @@ int main(int argc, char** argv) {
             index->mapTo(diagnose, index->rect().bottomLeft()).y(),
         "narrow diagnostic page must stack steps below symptom index");
   }
-  page_nav->setCurrentIndex(2);
+  page_nav->setCurrentIndex(kMotorsTab);
   window.resize(1280, 800);
   SettleLayout(window);
   auto* mp_page = window.findChild<QWidget*>(u"motorProfilePage"_s);
@@ -538,7 +585,7 @@ int main(int argc, char** argv) {
   SettleLayout(window);
   RequireLayout(window.size() == QSize(640, 480),
                 "workbench must shrink to 640x480 during wave analysis");
-  page_nav->setCurrentIndex(2);
+  page_nav->setCurrentIndex(kMotorsTab);
   SettleLayout(window);
   RequireLayout(!window.hasHeightForWidth() && window.size() == QSize(640, 480),
                 "workbench must keep 640x480 when switching to motors tab");

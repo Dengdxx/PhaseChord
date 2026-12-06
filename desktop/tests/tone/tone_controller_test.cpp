@@ -1,0 +1,377 @@
+/** @file tone_controller_test.cpp
+ *  @brief 离线验证音频预检、逐音受理以及状态丢失后的核对。
+ */
+
+#include "tone/tone_controller.hpp"
+
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QThread>
+#include <cmath>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+
+#include "device/serial_session.hpp"
+
+using namespace Qt::StringLiterals;
+
+namespace {
+
+void require(bool condition, const char* message) {
+  if (!condition) throw std::runtime_error(message);
+}
+
+template <typename Predicate>
+bool waitUntil(Predicate predicate) {
+  QElapsedTimer clock;
+  clock.start();
+  while (!predicate() && clock.elapsed() < 1500) {
+    QCoreApplication::processEvents();
+    QThread::msleep(2);
+  }
+  return predicate();
+}
+
+void preflightUsesReadback() {
+  SerialSession session;
+  session.select(SerialSession::Source::Calibrated);
+  ToneController controller(&session);
+  const QJsonObject parameters{{"min_duty", 0.15},
+                               {"bus_voltage_v", 12},
+                               {"deadtime_comp_v", 0},
+                               {"current_limit_a", 2},
+                               {"trip_current_a", 4},
+                               {"pole_pairs", 7},
+                               {"phase_resistance_ohm", 0.2},
+                               {"phase_inductance_h", 0.001},
+                               {"current_bandwidth_hz", 200}};
+  const QJsonObject status{{"ok", true},          {"state", "current"},
+                           {"tone", 0},           {"pwm_hz", 20000},
+                           {"position_valid", 1}, {"velocity", -100}};
+  controller.updateDevice({}, status, {{"ready", true}}, parameters);
+  const auto snap = controller.snapshot();
+  require(snap.parametersKnown, "snap.parametersKnown");
+  require(snap.maxHz == 5000.0, "snap.maxHz == 5000.0");
+  require(snap.electricalHz == 700.0, "snap.electricalHz == 700.0");
+  require(std::abs(snap.maxVolts - 12 * 0.7 / (4 * std::sqrt(3.0))) < 1e-12,
+          "std::abs(snap.maxVolts - 12 * 0.7 / (4 * std::sqrt(3.0))) < 1e-12");
+
+  require(
+      controller.checkTone({0, 600, 0.3, 100}).code == u"tone_current"_s,
+      "controller.checkTone({0, 600, 0.3, 100}).code == u\"tone_current\"_s");
+  const auto rotated = controller.checkTone({0, 1000, 0.3, 100});
+  require(rotated.ok, "rotated.ok");
+  require(
+      std::abs(rotated.totalRippleA -
+               0.3 / std::hypot(0.2, 2 * std::acos(-1.0) * 300 * 0.001)) <
+          1e-12,
+      "std::abs(rotated.totalRippleA -                    0.3 / "
+      "std::hypot(0.2, 2 * std::acos(-1.0) * 300 * 0.001)) <           1e-12");
+
+  require(controller.checkTone({0, 5001, 0.3, 100}).code == u"tone_frequency"_s,
+          "controller.checkTone({0, 5001, 0.3, 100}).code == "
+          "u\"tone_frequency\"_s");
+  require(
+      controller.checkTone({4, 1000, 0.3, 100}).code == u"tone_channel"_s,
+      "controller.checkTone({4, 1000, 0.3, 100}).code == u\"tone_channel\"_s");
+  require(
+      controller.checkChord({{0, 1000, 0.7, 100}, {1, 1200, 0.7, 100}}).code ==
+          u"tone_voltage"_s,
+      "controller.checkChord({{0, 1000, 0.7, 100}, {1, 1200, 0.7, 100}}).code "
+      "== u\"tone_voltage\"_s");
+
+  require(
+      controller.checkChord({{0, 1000, 0.3, 100}, {0, 1200, 0.3, 100}}).code ==
+          u"tone_channel"_s,
+      "controller.checkChord({{0, 1000, 0.3, 100}, {0, 1200, 0.3, 100}}).code "
+      "== u\"tone_channel\"_s");
+
+  const auto melody = controller.checkMelody(u"startup"_s, 0.3);
+  require(melody.ok, "melody.ok");
+  const auto first = controller.checkTone({0, 1047, 0.3, 90});
+  require(melody.worstRippleA == first.totalRippleA,
+          "melody.worstRippleA == first.totalRippleA");
+  require(
+      controller.checkMelody(u"custom"_s, 0.3).code == u"tone_melody"_s,
+      "controller.checkMelody(u\"custom\"_s, 0.3).code == u\"tone_melody\"_s");
+
+  controller.updateDevice({},
+                          {{"ok", true},
+                           {"state", "impedance"},
+                           {"tone", 0},
+                           {"pwm_hz", 20000},
+                           {"pwm", 0},
+                           {"armed", 0}},
+                          {});
+  require(
+      controller.checkTone({0, 1000, 0.3, 100}).code == u"tone_state"_s,
+      "controller.checkTone({0, 1000, 0.3, 100}).code == u\"tone_state\"_s");
+}
+
+void chordWaitsForEachAcceptance() {
+  SerialSession session;
+  session.select(SerialSession::Source::Calibrated);
+  ToneController controller(&session);
+  const QList<ToneController::Note> chord{
+      {0, 1000, 0.2, 1000}, {1, 1100, 0.2, 1000}, {2, 1200, 0.2, 1000}};
+  require(controller.checkChord(chord).ok, "controller.checkChord(chord).ok");
+
+  // 在首音受理后改小模拟母线预算，证明每个后续音仍须收到板端受理。
+  QObject::connect(&controller, &ToneController::changed, &session, [&] {
+    if (controller.snapshot().channels[0].hasNote) {
+      session.applySimulatedParameters({{"bus_voltage_v", 2}});
+    }
+  });
+  controller.playChord(chord);
+  require(controller.snapshot().outputLocked,
+          "controller.snapshot().outputLocked");
+  require(!controller.snapshot().channels[0].hasNote,
+          "!controller.snapshot().channels[0].hasNote");
+  require(!controller.snapshot().channels[1].hasNote,
+          "!controller.snapshot().channels[1].hasNote");
+  require(waitUntil([&] {
+            return controller.snapshot().message.contains(u"1 / 3"_s) &&
+                   controller.snapshot().message.contains(u"拒绝"_s);
+          }),
+          "controller.snapshot().message.contains(u\"1 / 3\"_s) &&             "
+          "  controller.snapshot().message.contains(u\"拒绝\"_s)");
+
+  require(controller.snapshot().channels[0].hasNote,
+          "controller.snapshot().channels[0].hasNote");
+  require(!controller.snapshot().channels[1].hasNote,
+          "!controller.snapshot().channels[1].hasNote");
+  require(!controller.snapshot().channels[2].hasNote,
+          "!controller.snapshot().channels[2].hasNote");
+  require(controller.snapshot().lastCommand.startsWith(u"tone 1 "_s),
+          "controller.snapshot().lastCommand.startsWith(u\"tone 1 \"_s)");
+  controller.stop();
+  require(waitUntil([&] { return !controller.snapshot().outputLocked; }),
+          "!controller.snapshot().outputLocked");
+}
+
+void interruptedReplyLocksUntilStatus() {
+  SerialSession session;
+  session.select(SerialSession::Source::Calibrated);
+  ToneController controller(&session);
+  controller.playTone({0, 1000, 0.2, 500});
+  require(controller.snapshot().busy, "controller.snapshot().busy");
+  require(!controller.snapshot().channels[0].hasNote,
+          "!controller.snapshot().channels[0].hasNote");
+  session.close();
+  require(controller.snapshot().unknown, "controller.snapshot().unknown");
+  require(!controller.snapshot().channels[0].hasNote,
+          "!controller.snapshot().channels[0].hasNote");
+  require(controller.checkTone({0, 1000, 0.2, 100}).code == u"unknown"_s,
+          "controller.checkTone({0, 1000, 0.2, 100}).code == u\"unknown\"_s");
+
+  session.reply(
+      u"status"_s,
+      {{"ok", true}, {"state", "idle"}, {"tone", 0}, {"pwm", 1}, {"armed", 0}});
+  require(controller.snapshot().unknown,
+          "idle axis with PWM enabled must stay locked");
+  controller.reconcile();
+  require(waitUntil([&] { return !controller.snapshot().busy; }),
+          "!controller.snapshot().busy");
+  require(!controller.snapshot().unknown, "!controller.snapshot().unknown");
+  require(!controller.snapshot().outputLocked,
+          "!controller.snapshot().outputLocked");
+  require(controller.checkTone({0, 1000, 0.2, 100}).ok,
+          "controller.checkTone({0, 1000, 0.2, 100}).ok");
+}
+
+void melodyAndStopFollowAcknowledgements() {
+  SerialSession session;
+  session.select(SerialSession::Source::Calibrated);
+  ToneController controller(&session);
+  const auto notes = ToneController::melodyNotes(u"alert"_s);
+  require(notes.size() == 4, "notes.size() == 4");
+  require(notes.first().hz == 880.0, "notes.first().hz == 880.0");
+  controller.playMelody(u"alert"_s, 0.2);
+  require(controller.snapshot().melodyId.isEmpty(),
+          "controller.snapshot().melodyId.isEmpty()");
+  require(
+      waitUntil([&] { return controller.snapshot().melodyId == u"alert"_s; }),
+      "controller.snapshot().melodyId == u\"alert\"_s");
+  require(controller.snapshot().channels[0].active,
+          "controller.snapshot().channels[0].active");
+  controller.stop();
+  require(controller.snapshot().outputLocked,
+          "controller.snapshot().outputLocked");
+  require(waitUntil([&] { return !controller.snapshot().outputLocked; }),
+          "!controller.snapshot().outputLocked");
+  require(controller.snapshot().melodyId.isEmpty(),
+          "controller.snapshot().melodyId.isEmpty()");
+  require(controller.snapshot().lastCommand == u"tone stop"_s,
+          "controller.snapshot().lastCommand == u\"tone stop\"_s");
+}
+
+void identityChangeInvalidatesDeviceReadback() {
+  SerialSession session;
+  session.select(SerialSession::Source::Calibrated);
+  ToneController controller(&session);
+  require(controller.snapshot().ready, "test needs original board readiness");
+  require(controller.snapshot().parametersKnown,
+          "test needs original board budget");
+  session.reply(u"info"_s,
+                {{"ok", true}, {"board_uid", "replacement"}, {"tone", 1}});
+  require(!controller.snapshot().ready, "changed board retained old ready");
+  require(!controller.snapshot().parametersKnown,
+          "changed board retained old budget");
+  session.reply(u"info"_s, {{"ok", false}});
+  require(!controller.snapshot().supported,
+          "invalid identity retained old capability");
+}
+
+// 连接仅提供逻辑端点，测试直接驱动已经解码的会话回执。
+class OfflineCanEndpoint final : public device::CanTransport {
+ public:
+  bool isOpen() const override { return true; }
+  void close() override {}
+  bool writeFrame(const device::CanFrame&) override { return true; }
+  bool waitForFramesWritten(int) override { return true; }
+  qint64 framesAvailable() const override { return 0; }
+  bool readFrame(device::CanFrame&) override { return false; }
+  bool waitForFramesReceived(int) override { return false; }
+  QString errorString() const override { return {}; }
+};
+
+void verifiesUnknownOutputOnlyForItsBoard() {
+  SerialSession session;
+  session.select(SerialSession::Source::Can);
+  ToneController controller(&session);
+  const auto attach = [&](const QString& channel) {
+    require(session.openCanTransport(std::make_shared<OfflineCanEndpoint>(), 1,
+                                     {u"offline"_s, channel, 1}),
+            "offline CAN endpoint did not open");
+    controller.deviceChanged();
+  };
+  const auto identify = [&](const QString& uid) {
+    session.reply(u"info"_s, {{"ok", true}, {"board_uid", uid}, {"tone", 1}});
+  };
+  const auto silent = [&] {
+    session.reply(u"status"_s, {{"ok", true},
+                                {"state", "idle"},
+                                {"tone", 0},
+                                {"pwm", 0},
+                                {"armed", 0}});
+  };
+  const auto disconnect = [&] {
+    session.close();
+    controller.deviceChanged();
+  };
+
+  attach(u"original"_s);
+  identify(u"board-A"_s);
+  session.reply(
+      u"status"_s,
+      {{"ok", true}, {"state", "tone"}, {"tone", 1}, {"pwm", 1}, {"armed", 1}});
+  require(controller.snapshot().localOutputLocked,
+          "untracked active A must lock");
+
+  silent();
+  require(controller.snapshot().unknown, "status alone cleared board A");
+  identify(u"board-B"_s);
+  require(controller.snapshot().outputLocked &&
+              !controller.snapshot().localOutputLocked,
+          "replacement board has not completed quiet readback");
+  silent();
+  require(!controller.snapshot().outputLocked,
+          "verified quiet replacement board should be usable");
+
+  disconnect();
+  require(controller.snapshot().unknown,
+          "replacement board erased A on disconnect");
+  attach(u"different-endpoint"_s);
+  silent();
+  require(controller.snapshot().unknown, "unidentified replacement erased A");
+  identify(u"board-A"_s);
+  require(controller.snapshot().localOutputLocked, "A did not regain its lock");
+  silent();
+  require(!controller.snapshot().outputLocked,
+          "A could not verify on new endpoint");
+
+  session.reply(
+      u"status"_s,
+      {{"ok", true}, {"state", "tone"}, {"tone", 1}, {"pwm", 1}, {"armed", 1}});
+  disconnect();
+  require(controller.snapshot().unknown, "disconnect erased the active UID");
+  attach(u"different-endpoint"_s);
+  identify(u"board-B"_s);
+  silent();
+  require(!controller.snapshot().outputLocked,
+          "B could not verify after A disconnected");
+  disconnect();
+  require(controller.snapshot().unknown, "B wrongly resolved disconnected A");
+  attach(u"original"_s);
+  identify(u"board-A"_s);
+  silent();
+  require(!controller.snapshot().outputLocked,
+          "A's original endpoint could not verify");
+
+  disconnect();
+  attach(u"unknown-endpoint"_s);
+  session.reply(u"status"_s, {{"ok", true}, {"state", "tone"}, {"tone", 1}});
+  disconnect();
+  attach(u"legacy-endpoint"_s);
+  session.reply(u"info"_s, {{"ok", true}, {"board_uid", "legacy-board"}});
+  session.reply(u"status"_s,
+                {{"ok", true}, {"state", "idle"}, {"pwm", 0}, {"armed", 0}});
+  require(!controller.snapshot().outputLocked,
+          "a verified idle legacy device must not inherit another board's "
+          "unknown output");
+}
+
+void emergencyStopDiscardsInFlightStatus() {
+  SerialSession session;
+  session.select(SerialSession::Source::Calibrated);
+  ToneController controller(&session);
+  controller.playTone({0, 1000, 0.2, 500});
+  require(controller.emergencyStop(), "emergency stop submission failed");
+  session.reply(
+      u"status"_s,
+      {{"ok", true}, {"state", "idle"}, {"tone", 0}, {"pwm", 0}, {"armed", 0}});
+  require(controller.snapshot().unknown,
+          "stale status cleared emergency stop lock");
+  require(waitUntil([&] { return !controller.snapshot().outputLocked; }),
+          "emergency stop did not recover after fresh readback");
+  require(!controller.snapshot().channels[0].hasNote,
+          "interrupted ACK was treated as a successful note");
+  require(controller.snapshot().axisState == u"fault"_s,
+          "fresh emergency-stop readback must report fault");
+}
+
+void shortNoteReturnsToIdle() {
+  SerialSession session;
+  session.select(SerialSession::Source::Calibrated);
+  ToneController controller(&session);
+  controller.playTone({0, 1000, 0.2, 1});
+  require(controller.snapshot().outputLocked,
+          "short tone must wait for acknowledgement");
+  require(waitUntil([&] { return !controller.snapshot().outputLocked; }),
+          "short tone must receive an idle readback");
+  require(controller.snapshot().channels[0].hasNote,
+          "short tone must retain acknowledgement");
+  require(controller.snapshot().axisState == u"idle"_s,
+          "short tone must report idle");
+}
+
+}  // namespace
+
+int main(int argc, char* argv[]) {
+  QCoreApplication app(argc, argv);
+  try {
+    preflightUsesReadback();
+    chordWaitsForEachAcceptance();
+    interruptedReplyLocksUntilStatus();
+    melodyAndStopFollowAcknowledgements();
+    shortNoteReturnsToIdle();
+    identityChangeInvalidatesDeviceReadback();
+    emergencyStopDiscardsInFlightStatus();
+    verifiesUnknownOutputOnlyForItsBoard();
+    return 0;
+  } catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+  }
+}
