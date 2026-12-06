@@ -141,7 +141,7 @@ phasechord.exe --cli gain --zero build/bench/P1-zero/status.csv --known build/be
 | `fault=6` | 远程命令超时。对照链路和工作台事件的时间顺序。 |
 | `fault=9` | 急停是当前锁存的首个轴故障。对照操作者或工作台的急停记录。 |
 
-对照同一轮试转前后的计数。`spi_errors` 统计驱动记录的传输失败，包括错过预取截止点。板层因缺帧锁存 `board_fault=2` 时，该计数可能保持原值，例如 `inject spi` 丢弃本拍结果。`parity_errors` 统计每个偶校验失败的包，重读恢复后仍保留这次计数。`magnet_errors` 统计通过校验且报告磁通不足的包。需要区分重读结果时，用与板上固件对应的 ELF 符号定位 `retry_counters`，通过只读 SWD 查询 `parity_retries`（已启动重读）、`parity_recovered`（重读有效且按时发布）和 `parity_retry_no_budget`（原截止前余量不足）。[编码器错误和重读实现](../phasechord/src/board/encoder_spi.c)、[只读内存探测](build.md#烧录和调试板卡)
+对照同一轮试转前后的计数。`spi_errors` 统计驱动记录的传输失败，包括错过预取截止点。板层因缺帧锁存 `board_fault=2` 时，该计数可能保持原值，例如 `inject spi` 丢弃本拍结果。`parity_errors` 统计每个偶校验失败的包，重读恢复后仍保留这次计数。`magnet_errors` 统计通过校验且报告磁通不足的包。异步构建会在 RAM 的 `encoder_spi_first_prefetch_fault` 保存驱动初始化以来首个预取失败的原因、拍号、起点、原截止、失败时刻和驱动阶段。用烧录的 ELF 定位该符号，只读获取并与板层首故障拍号核对；关桥时更早的失败也可能占用这条记录。需要区分重读结果时，用与板上固件对应的 ELF 符号定位 `retry_counters`，通过只读 SWD 查询 `parity_retries`（已启动重读）、`parity_recovered`（重读有效且按时发布）和 `parity_retry_no_budget`（原截止前余量不足）。[编码器错误和重读实现](../phasechord/src/board/encoder_spi.c)、[只读内存探测](build.md#烧录和调试板卡)
 
 工作台收到 `stop` 拒绝后读取 `status`。已锁存故障且读回确认关桥时，界面保留原故障码。首次读回无法确认关桥时，工作台尝试急停并复核，仍无法确认时显示输出未知。试转保护栏识别小写 `fault` 状态及非零故障码。[试转停机确认](../desktop/src/hardware_guide/guide_spin_session.cpp)、[保护栏](../desktop/src/hardware_guide/guide_spin_panel.cpp)
 

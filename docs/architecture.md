@@ -14,25 +14,26 @@
 
 1. 上电后，`main` 初始化外设并调用 `Axis_Init`，再在主循环中调用 `Axis_Poll`。串口接收器组装出完整的一行后，调用 `Axis_Command` 解析命令。CAN 路径经 `Axis_CanCommand` 进入同一个轴控制器。[`main.c`](../phasechord/Core/Src/main.c)、[`console.c`](../phasechord/src/communication/console.c)、[`command.c`](../phasechord/src/communication/command.c)、[`can.c`](../phasechord/src/communication/can.c)
 2. 串口命令 `iq` 转为 `kCurrentTarget` 请求。`Dispatch` 在控制锁内取得板层快照，再调用 `AxisController::Request`。轴需已进入电流模式，目标绝对值不得超过 `current_limit_a`。启动电流模式由轴和板层共同检查。[`axis.cpp`](../phasechord/src/motor/axis.cpp)、[`axis_controller.cpp`](../phasechord/src/motor/axis_controller.cpp)
-3. TIM1 触发 A、B 相电流采样，TIM2 捕获采样时刻。ADC 中断取上一拍预取且分配给本拍的完整编码器结果，将电流和编码器一起发布到板层快照，再调用 `G431_IO_OnSample`。编码器时间戳为预取首帧的实际 CS 时刻。[`g431_io.c`](../phasechord/src/board/g431_io.c)、[采样与 PWM 时序](hardware-reference.md#采样与-pwm-时序)
+3. TIM1 触发 A、B 相电流采样，TIM2 捕获采样时刻。ADC 中断取上一拍预取且分配给本拍的完整编码器结果，更新板层快照，经过 `EncoderReady` 的样本与开桥检查后，统一启动下一拍预取，再调用 `G431_IO_OnSample` 执行快环。编码器时间戳为所用包首帧的实际 CS 时刻。[板层采样](../phasechord/src/board/g431_io.c)、[采样与 PWM 时序](hardware-reference.md#采样与-pwm-时序)
 4. `AxisController::Step` 更新最近一次编码器观测时刻的位置估计，检查采样和故障，再按 `iq_slew_a_s` 推进电流目标并计算方向性电流限值。`Servo::StepCurrent` 使用分别外推到电流采样时刻和 PWM 生效区间中点的电角度做 Park 变换和逆变换，得到占空比。[位置估计器](position-estimator-source.md)、[伺服模块](servo-source.md)
 5. `G431_IO_OnSample` 请求板层使能、提交 PWM 或关桥。如果板层拒绝使能或提交，轴控制器锁存故障并关桥。TIM2 的截止检查独立于下一次采样，硬件 break 可直接关断 PWM。[`axis.cpp`](../phasechord/src/motor/axis.cpp)、[`g431_io.c`](../phasechord/src/board/g431_io.c)
 6. 连续开环电压矢量模式（`AxisState::kOpenLoop`，`start open_loop` / `open_loop <volts> <elec_hz>`）允许在无编码器或未完成闭环标定时按开环电频率积分电角度并用逆 Park 调制输出三相电压，同时保留 A/B 相采样检查、硬件 break、软件过流跳闸与远程命令超时关桥；收到 `stop` 后直接关桥返回空闲。
-7. 板层为每个 ADC 中断准备一次下一拍预取请求。成功提交 CCR 且需要后置外环时，钩子先启动首字的定时发送，让 SPI 移位与外环计算重叠。其余拍在钩子返回后排队，由 PendSV 启动。DMA 与 TIM7 推进两次独立片选。ADC 对每个结果只取一次，要求拍号匹配、首帧时间距本拍采样少于一个周期，且结果在本拍采样沿前就绪。首次偶校验失败的包丢弃并计数，原截止前预算允许时完整重读一次，只有通过校验的新包才交给 ADC，时间戳取重读首帧的实际 CS。桥已使能或正在等待使能时，传输超时、错误或缺帧会锁存 SPI 故障；重读仍坏、预算不足或校验有效的缺磁帧锁存编码器故障。重读不延长原截止，同步读取仍首错失败。[`encoder_spi.c`](../phasechord/src/board/encoder_spi.c)
+
+异步采样有有效触发时间戳时，每拍只请求一次预取。DMA 与 TIM7 推进两次独立片选。ADC 对每个结果只取一次，要求拍号匹配、首帧时间距本拍采样少于一个周期，且结果在本拍采样沿前就绪。首次偶校验失败的包丢弃并计数，原截止前预算允许时完整重读一次，通过校验的新包才交给 ADC，时间戳取重读首帧的实际 CS。桥已使能或正在等待使能时，传输超时、错误或缺帧会锁存 SPI 故障；重读仍坏、预算不足或校验有效的缺磁帧锁存编码器故障。重读沿用原截止，同步读取仍首错失败。[编码器驱动](../phasechord/src/board/encoder_spi.c)
 
 首次启动、恢复采集和结束校准后，先同步读取一拍再排入预取。校准期间使用同拍同步读取。由预取切到同步时，先向位置估计器补交上一拍未消费的有效观测，避免两次更新间隔接近两个 PWM 周期。以 20 kHz、`pll_filter_hz=3000` 为例，这个间隔可能触发 PLL 的 `dt × kp ≥ 1` 失效条件。桥接观测缺失、无效或被估计器拒绝时，本拍按无效位置处理。[`axis.cpp`](../phasechord/src/motor/axis.cpp)、[PLL 连续性条件](position-estimator-source.md#从编码器读数估计机械位置)
 
-轴配置时预构造禁用态的 `startup_servo_`，包含当前 R/L、PI 增益和全局电流限值。电流或位置模式启动时，在控制锁内复位驱动状态、复制模板并切换模式，位置目标仍从实测位置起步，减少屏蔽控制中断期间的构造计算。齿槽校准使用专用限流；取消后再次启动闭环会恢复模板中的全局限值，重新配置则刷新模板。[启动与重配实现](../phasechord/src/motor/axis_controller.cpp)、[启动回归](../phasechord/tests/motor/axis_controller_test.cpp)
+轴配置时预构造禁用态的 `startup_servo_`，包含当前 R/L、PI 增益和全局电流限值。电流、位置、阻抗或空闲发声启动时，在轴锁内复位驱动状态、复制模板并切换模式，位置目标仍从实测位置起步，减少屏蔽 ADC 期间的构造计算。齿槽校准使用专用限流；取消后再次启动闭环会恢复模板中的全局限值，重新配置则刷新模板。[启动与重配实现](../phasechord/src/motor/axis_controller.cpp)、[启动回归](../phasechord/tests/motor/axis_controller_test.cpp)
 
 默认在成功提交 PWM 后推进位置外环与轨迹，新的 Iq 目标供下一拍使用；跟随误差保护仍在提交前检查当前已发布的参考。电流模式不调用后置外环。默认采用下一峰值锁存，同拍谷底保留为可选构建；诊断分段计时另行开启。具体时刻、开关和实板对照见[快环提交余量](fast-loop-experiments.md)。
 
 ### 编码器预取与后置外环
 
-![后置外环拍在 PWM 提交后启动下一拍首字，硬件移位与外环计算重叠，ADC 返回后中断服务推进两字读取及条件重读，结果须在下一采样沿前就绪](artifacts/encoder-prefetch-timing.drawio.svg)
+![ADC 取本拍帧并检查后启动下拍预取，SPI、DMA 与 TIM7 可在 FOC 和可选后置外环期间推进，下一采样沿为完成截止点](artifacts/encoder-prefetch-timing.drawio.svg)
 
 [查看原图（SVG，可放大）](artifacts/encoder-prefetch-timing.drawio.svg)
 
-图表示执行顺序与硬件重叠关系，条带宽度按示意绘制。首字的片选建立和 SPI 移位由 TIM7、DMA 与 SPI 硬件推进，后续同优先级服务中断在 ADC 返回后执行。普通异步拍由 PendSV 启动。一次偶校验失败会消耗完整重读时间，完成预算还需计入中断服务与仲裁。[启动位置](../phasechord/src/motor/axis.cpp)、[预取与截止](../phasechord/src/board/encoder_spi.c)、[时间预算与实测口径](fast-loop-experiments.md#编码器预取预算)
+图表示执行顺序与重叠关系，条带宽度按示意绘制。异步构建中，优先级 1 的 SPI、DMA 和 TIM7 服务可抢占优先级 2 的 ADC，推进两帧和有预算的重读。TIM2 截止和硬件 break 的中断优先级维持为 0。判断是否满足截止还需计入传输仲裁和中断服务时间。[启动位置](../phasechord/src/board/g431_io.c)、[预取与截止](../phasechord/src/board/encoder_spi.c)、[时间预算与实测口径](fast-loop-experiments.md#编码器预取预算)
 
 轴首次进入故障时记录采样现场、取消运行中的校准并重置驱动。已锁存的故障保留首个原因，ADC 继续更新编码器观测。前台仅在发现新板层故障、失样需要作废位置或零偏采集结束时复制板层快照。若故障态随后失样，仍作废位置估计和机械参考；清障后再次触发会保存新的现场。[轴故障处理](../phasechord/src/motor/axis_controller.cpp)、[前台轮询](../phasechord/src/motor/axis.cpp)
 

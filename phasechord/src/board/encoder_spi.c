@@ -71,11 +71,10 @@ typedef enum {
   ENCODER_RETRY_GAP,
 } EncoderPhase;
 
-/* ADC、DMA、SPI、TIM7 同为优先级 1，不互相抢占；PendSV 启动点受 PRIMASK 保护。
-   优先级 0 只置 timeout_pending 并关桥，随后由 DMA IRQ
-   收尾，不在保护中断等待外设。 */
+/* 优先级 1 的 DMA、SPI、TIM7 可以抢占 ADC，但彼此串行。
+   优先级 0 的截止中断仅置 timeout_pending 并按需关桥，由 DMA IRQ 收尾。 */
 static volatile EncoderPhase encoder_phase;
-static volatile bool request_pending, frame_ready, timeout_pending;
+static volatile bool frame_ready, timeout_pending;
 static bool parity_retried;
 /* 供 SWD 读回的重读统计，避免在每拍的测量快照中复制。 */
 static volatile struct {
@@ -83,10 +82,11 @@ static volatile struct {
   uint32_t parity_recovered;       /* 重读有效且按时发布。 */
   uint32_t parity_retry_no_budget; /* 原截止前不足以再次读取。 */
 } retry_counters __attribute__((used));
-static uint32_t request_cycle, request_sample_tick;
-static uint32_t packet_deadline;
+static uint32_t packet_start_tick, packet_deadline;
 static EncoderSpi_Frame encoder_frame;
 static uint16_t high_reply;
+volatile EncoderSpi_PrefetchFault encoder_spi_first_prefetch_fault
+    __attribute__((used));
 /* DMA 缓冲必须留在可由 DMA 访问的普通 SRAM，不能随热代码迁入原生 CCM。 */
 static volatile uint16_t dma_command, dma_reply;
 
@@ -146,23 +146,44 @@ static bool RetryFits(uint32_t delay) {
                          packet_deadline);
 }
 
+/* 调用方须独占传输状态；只在故障路径写入，保留第一次通知关联的包。 */
+static void RecordFirstFault(EncoderSpi_PrefetchFaultReason reason,
+                             uint32_t failure_tick, EncoderPhase phase) {
+  if (encoder_spi_first_prefetch_fault.reason != ENCODER_PREFETCH_FAULT_NONE) {
+    return;
+  }
+  encoder_spi_first_prefetch_fault.cycle = encoder_frame.cycle;
+  encoder_spi_first_prefetch_fault.start_tick = packet_start_tick;
+  encoder_spi_first_prefetch_fault.deadline_tick = packet_deadline;
+  encoder_spi_first_prefetch_fault.failure_tick = failure_tick;
+  encoder_spi_first_prefetch_fault.phase = phase;
+  encoder_spi_first_prefetch_fault.reason = reason;
+}
+
 /* 已确认帧未超期；只有最终结果对 ADC 可见。 */
 static void PublishFrame(void) {
+  const bool valid = encoder_frame.valid;
+  const EncoderPhase phase = valid ? ENCODER_IDLE : encoder_phase;
+  const uint32_t failure_tick = valid ? 0 : TIM2->CNT;
   StopTransport();
   encoder_phase = ENCODER_IDLE;
   frame_ready = true;
-  if (!encoder_frame.valid) {
+  if (!valid) {
     EncoderSpi_OnFault(false, encoder_frame.cycle);
+    RecordFirstFault(encoder_frame.parity_ok ? ENCODER_PREFETCH_FAULT_MAGNET
+                                             : ENCODER_PREFETCH_FAULT_PARITY,
+                     failure_tick, phase);
   } else if (parity_retried) {
     ++retry_counters.parity_recovered;
   }
 }
 
 /* 调用方已屏蔽中断。错误包只发布一次，后续采样可诊断并重新预取，不自动开桥。 */
-static void FailTransport(void) {
+static void FailTransport(EncoderSpi_PrefetchFaultReason reason) {
+  const uint32_t failure_tick = TIM2->CNT;
+  const EncoderPhase phase = encoder_phase;
   StopTransport();
   ResetSpi();
-  request_pending = false;
   timeout_pending = false;
   encoder_phase = ENCODER_IDLE;
   encoder_frame.complete_tick = TIM2->CNT;
@@ -174,24 +195,9 @@ static void FailTransport(void) {
   ++counters.spi_errors;
   frame_ready = true;
   EncoderSpi_OnFault(true, encoder_frame.cycle);
+  RecordFirstFault(reason, failure_tick, phase);
 }
 
-/* 调用方已屏蔽中断。立即配置首字，片选建立和移位由 TIM7、DMA 与 SPI 完成。 */
-static bool StartRequestedFrame(void) {
-  request_pending = false;
-  encoder_frame = (EncoderSpi_Frame){.cycle = request_cycle, .tick = TIM2->CNT};
-  if (timeout_pending ||
-      !G431_TickBefore(TIM2->CNT + ENCODER_PACKET_MIN_TICKS,
-                       request_sample_tick) ||
-      (SPI1->SR & (SPI_BUSY | SPI_ERRORS)) != 0) {
-    FailTransport();
-    return false;
-  }
-  timeout_pending = false;
-  encoder_phase = ENCODER_RECEIVE_HIGH;
-  BeginFrame(0x8300, true);
-  return true;
-}
 #endif
 
 /* 初始化只在启动时执行；保留函数边界，便于独立核对 DMA/定时器的真实配置序列。
@@ -213,6 +219,7 @@ __attribute__((noinline)) void EncoderSpi_Init(void) {
   SPI1->CR2 = spi_cr2;
   SPI1->CR1 = spi_cr1 | SPI_CR1_SPE;
 #if PHASECHORD_ENCODER_ASYNC
+  encoder_spi_first_prefetch_fault = (EncoderSpi_PrefetchFault){0};
   __HAL_RCC_TIM7_CLK_ENABLE();
   TIM7->CR1 = TIM_CR1_URS | TIM_CR1_OPM;
   TIM7->PSC = 0;
@@ -229,13 +236,13 @@ __attribute__((noinline)) void EncoderSpi_Init(void) {
   DMA1_Channel2->CPAR = (uint32_t)(uintptr_t)&SPI1->DR;
   DMA1_Channel1->CMAR = (uint32_t)(uintptr_t)&dma_reply;
   DMA1_Channel2->CMAR = (uint32_t)(uintptr_t)&dma_command;
-  HAL_NVIC_SetPriority(TIM7_IRQn, 1, 0);
+  HAL_NVIC_SetPriority(TIM7_IRQn, G431_ENCODER_IRQ_PRIORITY, 0);
   HAL_NVIC_EnableIRQ(TIM7_IRQn);
-  HAL_NVIC_SetPriority(DMA1_Channel1_IRQn, 1, 0);
-  HAL_NVIC_SetPriority(DMA1_Channel2_IRQn, 1, 0);
-  /* 预取须先于优先级 3 的通信启动，避免串口收发耗尽下一采样拍前的事务窗口。
-     优先级 0 的保护和优先级 1 的采集仍可抢占启动点。 */
-  HAL_NVIC_SetPriority(PendSV_IRQn, 2, 0);
+  HAL_NVIC_SetPriority(DMA1_Channel1_IRQn, G431_ENCODER_IRQ_PRIORITY, 0);
+  HAL_NVIC_SetPriority(DMA1_Channel2_IRQn, G431_ENCODER_IRQ_PRIORITY, 0);
+  /* 与同步构建共用 CubeMX 的 ADC
+   * 初始化；只在异步构建中让两字传输可抢占控制计算。 */
+  HAL_NVIC_SetPriority(ADC1_2_IRQn, G431_ADC_IRQ_PRIORITY, 0);
 #endif
 }
 
@@ -244,9 +251,8 @@ void EncoderSpi_Cancel(void) {
   const uint32_t mask = Lock();
   const bool active = encoder_phase != ENCODER_IDLE;
   StopTransport();
-  request_pending = frame_ready = timeout_pending = false;
+  frame_ready = timeout_pending = false;
   encoder_phase = ENCODER_IDLE;
-  SCB->ICSR = SCB_ICSR_PENDSVCLR_Msk;
   if (active) {
     ResetSpi();
   }
@@ -255,38 +261,44 @@ void EncoderSpi_Cancel(void) {
 #endif
 }
 
-bool EncoderSpi_Request(uint32_t cycle, uint32_t sample_tick, bool start_now) {
+bool EncoderSpi_Request(uint32_t cycle, uint32_t sample_tick) {
 #if PHASECHORD_ENCODER_ASYNC
   const uint32_t mask = Lock();
-  if (request_pending || frame_ready || encoder_phase != ENCODER_IDLE ||
-      !G431_TickBefore(TIM2->CNT + ENCODER_PACKET_MIN_TICKS, sample_tick)) {
-    encoder_frame.cycle = cycle;
-    FailTransport();
+  const uint32_t now = TIM2->CNT;
+  encoder_frame =
+      (EncoderSpi_Frame){.cycle = cycle, .tick = now, .raw = last_raw};
+  packet_deadline = sample_tick;
+  EncoderSpi_PrefetchFaultReason reason = ENCODER_PREFETCH_FAULT_NONE;
+  if (frame_ready || encoder_phase != ENCODER_IDLE) {
+    reason = ENCODER_PREFETCH_FAULT_REQUEST_BUSY;
+  } else if (!G431_TickBefore(now + ENCODER_PACKET_MIN_TICKS, sample_tick)) {
+    reason = ENCODER_PREFETCH_FAULT_REQUEST_BUDGET;
+  } else {
+    const uint32_t flags = SPI1->SR;
+    if ((flags & SPI_ERRORS) != 0) {
+      reason = ENCODER_PREFETCH_FAULT_SPI;
+    } else if ((flags & SPI_BUSY) != 0) {
+      reason = ENCODER_PREFETCH_FAULT_SPI_BUSY;
+    }
+  }
+  if (reason != ENCODER_PREFETCH_FAULT_NONE) {
+    packet_start_tick = now;
+    FailTransport(reason);
     __set_PRIMASK(mask);
     return false;
   }
-  request_cycle = cycle;
-  request_sample_tick = sample_tick;
   parity_retried = false;
-  encoder_frame = (EncoderSpi_Frame){.cycle = cycle, .raw = last_raw};
-  /* 从排队起即覆盖 PendSV 饥饿；同步轮询的 4 µs 不作为整包中断服务预算。 */
-  packet_deadline = sample_tick;
   TIM2->CCR4 = sample_tick;
   TIM2->SR = ~TIM_SR_CC4IF;
   SET_BIT(TIM2->DIER, TIM_DIER_CC4IE);
-  bool accepted = true;
-  if (start_now) {
-    accepted = StartRequestedFrame();
-  } else {
-    request_pending = true;
-    SCB->ICSR = SCB_ICSR_PENDSVSET_Msk;
-  }
+  encoder_phase = ENCODER_RECEIVE_HIGH;
+  BeginFrame(0x8300, true);
+  packet_start_tick = encoder_frame.tick;
   __set_PRIMASK(mask);
-  return accepted;
+  return true;
 #else
   (void)cycle;
   (void)sample_tick;
-  (void)start_now;
   return false;
 #endif
 }
@@ -362,23 +374,14 @@ void EncoderSpi_ReadSynchronous(uint32_t cycle, EncoderSpi_Frame* frame) {
 
 void EncoderSpi_GetCounters(EncoderSpi_Counters* result) { *result = counters; }
 
-void EncoderSpi_HandlePendSv(void) {
-#if PHASECHORD_ENCODER_ASYNC
-  const uint32_t mask = Lock();
-  if (request_pending) {
-    (void)StartRequestedFrame();
-  }
-  __set_PRIMASK(mask);
-#endif
-}
-
 void EncoderSpi_HandleRxDmaIrq(void) {
 #if PHASECHORD_ENCODER_ASYNC
   const uint32_t mask = Lock();
   const uint32_t flags = DMA1->ISR;
   if (timeout_pending || ((flags & (DMA_ISR_TEIF1 | DMA_ISR_TEIF2)) != 0 &&
                           encoder_phase != ENCODER_IDLE)) {
-    FailTransport();
+    FailTransport(timeout_pending ? ENCODER_PREFETCH_FAULT_CC4
+                                  : ENCODER_PREFETCH_FAULT_DMA);
   } else if ((flags & DMA_ISR_TCIF1) != 0) {
     CLEAR_BIT(DMA1_Channel1->CCR, DMA_CCR_EN);
     CLEAR_BIT(DMA1_Channel2->CCR, DMA_CCR_EN);
@@ -386,7 +389,7 @@ void EncoderSpi_HandleRxDmaIrq(void) {
     if (encoder_phase == ENCODER_RECEIVE_HIGH ||
         encoder_phase == ENCODER_RECEIVE_LOW) {
       if ((SPI1->SR & SPI_ERRORS) != 0) {
-        FailTransport();
+        FailTransport(ENCODER_PREFETCH_FAULT_SPI);
       } else {
         if (encoder_phase == ENCODER_RECEIVE_HIGH) {
           high_reply = dma_reply;
@@ -409,7 +412,7 @@ void EncoderSpi_HandleTxDmaIrq(void) {
   const uint32_t mask = Lock();
   const uint32_t flags = DMA1->ISR;
   if ((flags & DMA_ISR_TEIF2) != 0 && encoder_phase != ENCODER_IDLE) {
-    FailTransport();
+    FailTransport(ENCODER_PREFETCH_FAULT_DMA);
   } else {
     DMA1->IFCR = flags & TX_FLAGS;
   }
@@ -424,7 +427,8 @@ void EncoderSpi_HandleTimerIrq(void) {
     TIM7->DIER = 0;
     TIM7->SR = ~TIM_SR_UIF;
     if (timeout_pending || !G431_TickBefore(TIM2->CNT, packet_deadline)) {
-      FailTransport();
+      FailTransport(timeout_pending ? ENCODER_PREFETCH_FAULT_CC4
+                                    : ENCODER_PREFETCH_FAULT_LATE);
     } else if (encoder_phase == ENCODER_GAP) {
       encoder_phase = ENCODER_RECEIVE_LOW;
       BeginFrame(0x8400, false);
@@ -442,8 +446,11 @@ void EncoderSpi_HandleTimerIrq(void) {
                encoder_phase == ENCODER_HOLD_LOW) {
       /* RX DMA 完成不等于移位器空闲。保持时间过去后只检查一次，绝不在中断轮询。
        */
-      if ((SPI1->SR & (SPI_BUSY | SPI_ERRORS)) != 0) {
-        FailTransport();
+      const uint32_t flags = SPI1->SR;
+      if ((flags & (SPI_BUSY | SPI_ERRORS)) != 0) {
+        FailTransport((flags & SPI_ERRORS) != 0
+                          ? ENCODER_PREFETCH_FAULT_SPI
+                          : ENCODER_PREFETCH_FAULT_SPI_BUSY);
       } else {
         ENCODER_CS_GPIO_Port->BSRR = ENCODER_CS_Pin;
         if (encoder_phase == ENCODER_HOLD_HIGH) {
@@ -453,7 +460,7 @@ void EncoderSpi_HandleTimerIrq(void) {
           Decode(&encoder_frame, high_reply, dma_reply);
           encoder_frame.complete_tick = TIM2->CNT;
           if (!G431_TickBefore(encoder_frame.complete_tick, packet_deadline)) {
-            FailTransport();
+            FailTransport(ENCODER_PREFETCH_FAULT_LATE);
           } else if (!encoder_frame.parity_ok && !parity_retried &&
                      RetryFits(G431_ENCODER_CS_HIGH_TICKS)) {
             /* 坏字中的弱磁位也未通过校验。重读沿用原拍号和 CC4 截止。 */
@@ -477,7 +484,7 @@ void EncoderSpi_HandleSpiIrq(void) {
 #if PHASECHORD_ENCODER_ASYNC
   const uint32_t mask = Lock();
   if (encoder_phase != ENCODER_IDLE && (SPI1->SR & SPI_ERRORS) != 0) {
-    FailTransport();
+    FailTransport(ENCODER_PREFETCH_FAULT_SPI);
   }
   __set_PRIMASK(mask);
 #endif
@@ -488,10 +495,12 @@ void EncoderSpi_HandleDeadlineIrq(void) {
   if ((TIM2->DIER & TIM_DIER_CC4IE) != 0 && (TIM2->SR & TIM_SR_CC4IF) != 0) {
     CLEAR_BIT(TIM2->DIER, TIM_DIER_CC4IE);
     TIM2->SR = ~TIM_SR_CC4IF;
-    if (request_pending || encoder_phase != ENCODER_IDLE) {
+    if (encoder_phase != ENCODER_IDLE) {
+      const uint32_t failure_tick = TIM2->CNT;
       timeout_pending = true;
       EncoderSpi_OnFault(true, encoder_frame.cycle);
       HAL_NVIC_SetPendingIRQ(DMA1_Channel1_IRQn);
+      RecordFirstFault(ENCODER_PREFETCH_FAULT_CC4, failure_tick, encoder_phase);
     }
   }
 #endif

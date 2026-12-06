@@ -73,7 +73,7 @@ typedef enum {
   /* 代号从 1 起，0 表示没有待处理的注入请求。 */
   G431_INJECT_MISSING_ADC = 1, /* 本轮不发布 ADC 结果，等截止点检出。 */
   G431_INJECT_MISSING_SPI,     /* 本轮不发布编码器结果，等截止点检出。 */
-  G431_INJECT_OVERRUN,         /* 在优先级 1 的 ISR 内拖过优先级 0 截止点。 */
+  G431_INJECT_OVERRUN,         /* 在 ADC ISR 内拖过优先级 0 截止点。 */
   G431_INJECT_BREAK,           /* 用 TIM1 BG 模拟比较器 break。 */
 } G431_FaultInjection;
 
@@ -172,9 +172,6 @@ const char* G431_IO_OutputBlockerFor(bool require_encoder);
    min_duty 限幅。 不在运行或待提交状态、拍号或捕获不符、参数无效时直接返回
    false； 其余情况下发现 break 或窗口已过时，锁存对应故障并返回 false。 */
 bool G431_IO_CommitPwm(uint32_t cycle, float a, float b, float c);
-/* 提前启动下一拍编码器预取，让首字移位与后置外环重叠。
-   仅在 ADC 采样钩子成功提交 PWM 后调用；本拍没有异步请求时直接返回。 */
-void G431_IO_StartEncoderPrefetch(void);
 /* 立即关桥，取消待处理的开桥及故障注入请求；不改变已锁存的故障。
    可从前台、控制中断或致命异常处理器调用。 */
 void G431_IO_DisableOutputs(void);
@@ -218,8 +215,9 @@ bool G431_IO_CalibrateCurrentGain(unsigned phase, float known_amps, uint16_t raw
    [0,4095] 内，valid 为真时排除端点；增益须有限且非零。条件不符时返回 false。 */
 bool G431_IO_SetCurrentCalibration(unsigned phase, float offset_counts, float gain, bool valid);
 
-/* 处理双 ADC 注入采样。由 ADC1_2_IRQHandler 在优先级 1 调用。
-   返回 true 表示板层已处理；未启动、已暂停或 ADC1 无 JEOS 时返回 false，交回 HAL。 */
+/* 处理双 ADC 注入采样。ADC1_2_IRQHandler 在异步构建中为优先级 2，同步构建为 1。
+   返回 true 表示板层已处理；未启动、已暂停或 ADC1 无 JEOS 时返回 false，交回
+   HAL。 */
 bool G431_IO_HandleAdcIrq(void);
 /* 检查本拍是否按时提交。由 TIM2_IRQHandler 在优先级 0 调用；只处理已使能的 CC2 事件。 */
 void G431_IO_HandleDeadlineIrq(void);
@@ -235,15 +233,16 @@ void G431_IO_HandleArmCompareIrq(void);
 #endif
 
 /* 在 ADC ISR 内调用的快环钩子，默认弱实现为空；样本可能无效。
-   sample 为借用的板层快照，不得在返回后保留；优先级 0 中断仍可关桥并更新故障。
+   sample
+   为借用的板层快照，不得在返回后保留；保护和异步编码器错误仍可关桥并更新故障。
    实现须检查测量有效位，且在本拍截止前完成所需的 PWM 提交。 */
 void G431_IO_OnSample(const G431_Snapshot *sample);
 
 /* 在 ADC ISR 内查询本拍是否需要同拍编码器测量。默认允许使用上一拍的预取结果。
  */
 bool G431_IO_EncoderNeedsSync(void);
-/* 在开桥与 SPI 完成检查前查询当前运行模式是否要求编码器有效。默认返回 true；
-   仅允许无编码器开环状态返回 false。 */
+/* 开桥时查询本次输出是否要求编码器有效，板层沿用该条件直至关桥。
+   默认返回 true；仅允许无编码器开环状态返回 false。 */
 bool G431_IO_RequireEncoder(void);
 /* 切换至同拍采集时，先向估计器补交尚未消费的预取结果，不推进伺服或校准。
    调用方提供实际首帧片选时刻和有效位；返回 false

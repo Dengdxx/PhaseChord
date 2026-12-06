@@ -200,9 +200,7 @@ void DebugMon_Handler(void)
 void PendSV_Handler(void)
 {
   /* USER CODE BEGIN PendSV_IRQn 0 */
-#if PHASECHORD_ENCODER_ASYNC
-  EncoderSpi_HandlePendSv();
-#endif
+
   /* USER CODE END PendSV_IRQn 0 */
   /* USER CODE BEGIN PendSV_IRQn 1 */
 

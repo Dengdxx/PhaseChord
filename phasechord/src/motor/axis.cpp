@@ -234,7 +234,7 @@ bool Dispatch(const phasechord::AxisRequest& request, const char** blocker = nul
   }
   // 急停先直接关输出，再走状态机锁存故障。
   if (request.kind == phasechord::AxisRequestKind::kEmergencyStop) { G431_IO_DisableOutputs(); }
-  const uint32_t mask = G431_ControlLock();
+  const uint32_t mask = G431_AxisLock();
   G431_Snapshot s;
   GetRequestSample(s);
   if (request.kind == phasechord::AxisRequestKind::kClear) {
@@ -268,7 +268,7 @@ phasechord::AxisReadyObservation QueryReady(
   if (o.config_blocker) {
     return o;
   }
-  const uint32_t mask = G431_ControlLock();
+  const uint32_t mask = G431_AxisLock();
   G431_Snapshot s;
   GetRequestSample(s);
   o.controller_blocker = axis.ReadyBlocker(request, s);
@@ -304,7 +304,7 @@ phasechord::CalibrationKind CalibrationName(const char* name) {
 // 没有到点的音时返回 true。
 bool AdvanceMelody(const char** blocker = nullptr) {
   phasechord::ToneSequencer::Request note;
-  const uint32_t mask = G431_ControlLock();
+  const uint32_t mask = G431_AxisLock();
   const bool tone_active = axis.status().tone_active;
   G431_ControlUnlock(mask);
   if (!melody.Poll(TIM2->CNT, G431_TIM2_HZ, tone_active, note)) {
@@ -413,7 +413,6 @@ extern "C" __RAM_FUNC __attribute__((noinline)) void G431_IO_OnSample(const G431
     }
 #if PHASECHORD_DEFER_POSITION_OUTER
     else if (output.advance_position_outer) {
-      G431_IO_StartEncoderPrefetch();
       if (!axis.AdvanceAfterPwmCommit(*sample, G431_IO_GetFault())) {
         G431_IO_DisableOutputs();
       }
@@ -479,7 +478,7 @@ extern "C" bool Axis_CanImpedanceCommand(const CanImpedanceCommand* command,
                        command->damping_nm_s_per_rad,
                        command->feedforward_torque_nm};
   request.remote = true;
-  const uint32_t mask = G431_ControlLock();
+  const uint32_t mask = G431_AxisLock();
   G431_Snapshot sample;
   GetRequestSample(sample);
   const bool accepted = axis.Request(request, sample);
@@ -556,7 +555,7 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
       if (!std::strcmp(c.name, "status")) {
 #if PHASECHORD_CONTROL_PROFILE
         ControlProfile_Snapshot stats;
-        const uint32_t mask = G431_ControlLock();
+        const uint32_t mask = G431_AxisLock();
         ControlProfile_GetSnapshot(&stats);
         G431_ControlUnlock(mask);
         (void)phasechord::FormatTimingStatusReply(&stats, reply, capacity);
@@ -567,7 +566,7 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
       }
 #if PHASECHORD_CONTROL_PROFILE
       {
-        const uint32_t mask = G431_ControlLock();
+        const uint32_t mask = G431_AxisLock();
         if (axis.idle()) {
           G431_Snapshot sample;
           G431_IO_GetSnapshot(&sample);
@@ -757,7 +756,7 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
       request.kind = phasechord::AxisRequestKind::kImpedanceTarget;
       request.impedance = {c.values[0], c.values[1], c.values[2], c.values[3],
                            c.values[4]};
-      const uint32_t mask = G431_ControlLock();
+      const uint32_t mask = G431_AxisLock();
       G431_Snapshot sample;
       GetRequestSample(sample);
       const bool accepted = axis.Request(request, sample, &blocker);
@@ -801,7 +800,7 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
         phasechord::CalibrationMotionDiagnostics motion;
         static_assert(sizeof(motion) % sizeof(uint32_t) == 0);
         // 在控制锁内拷贝，避免与快环并发读写。
-        const uint32_t mask = G431_ControlLock();
+        const uint32_t mask = G431_AxisLock();
         G431_CopyAligned(&d, &axis.resistance_diagnostics(), sizeof(d));
         G431_CopyAligned(&motion, &axis.calibration_motion_diagnostics(),
                          sizeof(motion));
@@ -831,7 +830,7 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
       if (ok) {
         // 确认新单音已被控制器受理后再取消进行中的提示音序列，防止非法请求误打断序列。
         melody.Cancel();
-        const uint32_t mask = G431_ControlLock();
+        const uint32_t mask = G431_AxisLock();
         const float elec_hz = axis.CurrentElecFrequencyHz();
         G431_ControlUnlock(mask);
         std::snprintf(
@@ -852,7 +851,7 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
         break;
       }
       // 锁内只拷贝通道/速度快照；耗时的全部音符开方预检放到控制锁外完成。
-      const uint32_t mask = G431_ControlLock();
+      const uint32_t mask = G431_AxisLock();
       const auto snap = axis.ToneSnapshot();
       G431_ControlUnlock(mask);
       blocker = axis.ToneMelodyBlocker(*found, c.values[0], snap);

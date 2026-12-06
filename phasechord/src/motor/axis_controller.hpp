@@ -143,7 +143,7 @@ struct AxisStatus {
   float following_position_error_turns = 0.0f;    // 机械圈。
   float following_velocity_error_turns_s = 0.0f;  // 机械圈/s。
 };
-// 单轴控制逻辑，不直接访问硬件。调用方须串行化访问；固件前台用 G431_ControlLock
+// 单轴控制逻辑，不直接访问硬件。调用方须串行化访问；固件前台用 G431_AxisLock
 // 与 ADC ISR 中的 Step 互斥，重配估计器时由板层暂停采集。
 class AxisController {
  public:

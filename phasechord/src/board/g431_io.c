@@ -48,8 +48,8 @@ typedef enum {
   COMMITTED,    /* 本拍已写 CCR；下一拍由截止中断推进。 */
 } CycleStage;
 
-/* 采样由优先级 1 的 ADC ISR 发布，前台通过采样序号检查拷贝是否与中断重叠。
-   优先级 0 的截止、break 与更新中断仍可抢占，故障和开桥状态在拷贝末尾补读。 */
+/* 采样由 ADC ISR 发布，前台通过采样序号检查拷贝是否与中断重叠。
+   故障和开桥状态可由保护及编码器中断更新，在拷贝末尾补读。 */
 static G431_Snapshot snapshot;
 static G431_PwmTiming timing;  /* 启动时设定；此后只在暂停时替换。 */
 static G431_CurrentAdcRange current_adc_range = {
@@ -63,7 +63,8 @@ static uint32_t regular_start_tick; /* C 相常规转换的启动计数。 */
 #if PHASECHORD_ENCODER_ASYNC
 static bool
     encoder_pipeline; /* 上一拍已进入预取模式，缺帧时禁止以同步结果补替。 */
-static bool encoder_prefetch_pending; /* 当前 ADC 中断尚未发出下一拍请求。 */
+/* 关桥时下一拍预取可能先于本拍开桥请求失败；受理开桥时在同一临界区复核。 */
+static volatile G431_Fault prefetch_fault;
 #endif
 static uint32_t phase_c_divider;    /* 关桥时按此拍数间隔调度 C 相诊断，约 1 kHz。 */
 static uint32_t arm_bottom_tick;    /* 预装中性值后预期置 MOE 的谷底计数。 */
@@ -76,6 +77,8 @@ static volatile uint32_t deadline_capture; /* 截止状态机预期的捕获时�
 static volatile uint32_t deadline_cycle;
 static volatile CycleStage stage;   /* 本拍采集/提交阶段，跨中断共享。 */
 static volatile PwmState pwm_state;
+/* 从受理开桥到实际关桥，编码器保护按这次开桥的模式判定。 */
+static volatile bool pwm_requires_encoder;
 static volatile G431_Fault first_fault; /* 首个故障；只在空值时写入，保留现场。 */
 static volatile G431_FaultInjection injection; /* 前台写入、ADC ISR 消费的一次性请求。 */
 static bool break_configuring;      /* 比较器重配期间阻止开桥和重复配置。 */
@@ -140,8 +143,12 @@ static void LatchFault(G431_Fault fault, uint32_t cycle)
 void EncoderSpi_OnFault(bool transport, uint32_t cycle) {
   const uint32_t primask = __get_PRIMASK();
   __disable_irq();
-  if (pwm_state != PWM_OFF && G431_IO_RequireEncoder()) {
-    LatchFault(transport ? G431_FAULT_SPI : G431_FAULT_ENCODER, cycle);
+  const G431_Fault fault = transport ? G431_FAULT_SPI : G431_FAULT_ENCODER;
+#if PHASECHORD_ENCODER_ASYNC
+  prefetch_fault = fault;
+#endif
+  if (pwm_state != PWM_OFF && pwm_requires_encoder) {
+    LatchFault(fault, cycle);
   }
   __set_PRIMASK(primask);
 }
@@ -392,14 +399,22 @@ bool G431_IO_EnableOutputs(void)
   const uint32_t primask = __get_PRIMASK();
   __disable_irq();
   /* 本拍样本已过去太久就不再用它开桥；等下一拍新鲜样本再请求。 */
-  const bool ready = OutputBlocker(G431_IO_RequireEncoder()) == NULL &&
-                     TIM2->CNT - snapshot.current_tick < timing.period;
+  const bool require_encoder = G431_IO_RequireEncoder();
+  bool ready = OutputBlocker(require_encoder) == NULL &&
+               TIM2->CNT - snapshot.current_tick < timing.period;
+#if PHASECHORD_ENCODER_ASYNC
+  if (ready && require_encoder && prefetch_fault != G431_FAULT_NONE) {
+    LatchFault(prefetch_fault, snapshot.cycle + 1);
+    ready = false;
+  }
+#endif
   if (ready)
   {
     /* 当前拍已经采样完毕，首个完整控制周期从下一拍开始。 */
     deadline_capture = snapshot.current_tick + timing.period;
     deadline_cycle = snapshot.cycle + 1;
     stage = WAIT_ADC;
+    pwm_requires_encoder = require_encoder;
     pwm_state = PWM_ARMED;
     snapshot.pwm_armed = true;
     TIM2->CCR2 = deadline_capture + timing.cutoff_offset;
@@ -859,7 +874,7 @@ static bool EncoderReady(void) {
   __disable_irq();
   if (pwm_state != PWM_OFF && stage == WAIT_SPI)
   {
-    if (!snapshot.encoder_valid && G431_IO_RequireEncoder()) {
+    if (!snapshot.encoder_valid && pwm_requires_encoder) {
       /* SPI 事务成功但角度无效，和 SPI 事务本身失败分开报告。 */
       const G431_Fault fault = snapshot.encoder_spi_ok ? G431_FAULT_ENCODER : G431_FAULT_SPI;
       LatchFault(fault, deadline_cycle);
@@ -907,23 +922,7 @@ static bool EncoderReady(void) {
   return trailing_neutral;
 }
 
-#if PHASECHORD_ENCODER_ASYNC
-static void RequestEncoderPrefetch(bool start_now) {
-  if (encoder_prefetch_pending) {
-    encoder_prefetch_pending = false;
-    (void)EncoderSpi_Request(snapshot.cycle + 1,
-                             snapshot.current_tick + timing.period, start_now);
-  }
-}
-#endif
-
-void G431_IO_StartEncoderPrefetch(void) {
-#if PHASECHORD_ENCODER_ASYNC
-  RequestEncoderPrefetch(true);
-#endif
-}
-
-/* 发布电流和编码器结果后执行快环。未提前启动的预取在钩子返回后交给 PendSV。
+/* 发布电流和本拍编码器结果，在进入快环前启动下一拍预取。
    优先级 0 可随时关桥；阶段转换在短 PRIMASK 区内复查状态。保留独立 SRAM 入口，
    避免链接优化将采样路径内联回 Flash。 */
 __RAM_FUNC __attribute__((noinline)) bool G431_IO_HandleAdcIrq(void)
@@ -1005,19 +1004,30 @@ __RAM_FUNC __attribute__((noinline)) bool G431_IO_HandleAdcIrq(void)
   /* 连续性要求：两次触发相隔 3 拍或更久，即使编码器应答正常也不使用角度。 */
   snapshot.encoder_valid = snapshot.encoder_valid && elapsed < 3 * timing.period;
   latest_usable = fresh_pair && snapshot.encoder_valid;
+  /* 当前包已结束，下一包尚未启动，此时能取得属于同一时刻的累计计数。 */
+  EncoderSpi_Counters encoder_counters;
+  EncoderSpi_GetCounters(&encoder_counters);
+  snapshot.spi_errors = encoder_counters.spi_errors;
+  snapshot.parity_errors = encoder_counters.parity_errors;
+  snapshot.magnet_errors = encoder_counters.magnet_errors;
   CONTROL_PROFILE_MARK(CONTROL_PROFILE_SPI_READY);
   const bool trailing_neutral = EncoderReady();
 
+#if PHASECHORD_ENCODER_ASYNC
+  /* 上一包已消费或取消，本拍样本及保护检查已完成。下一包从此处与轴计算并行。 */
+  encoder_pipeline = prefetch;
+  prefetch_fault = G431_FAULT_NONE;
+  if (prefetch && snapshot.current_tick_valid) {
+    (void)EncoderSpi_Request(snapshot.cycle + 1,
+                             snapshot.current_tick + timing.period);
+  }
+#endif
   if (request == G431_INJECT_OVERRUN)
   {
     /* 拖到本拍锁存边沿，使独立的优先级 0 截止中断抢占并锁存 OVERRUN。 */
     WaitTicks(snapshot.current_tick, timing.latch_offset);
   }
 
-#if PHASECHORD_ENCODER_ASYNC
-  encoder_pipeline = prefetch;
-  encoder_prefetch_pending = prefetch && snapshot.current_tick_valid;
-#endif
   G431_IO_OnSample(&snapshot);
 #if PHASECHORD_PWM_LATCH_NEXT_PEAK
   /* CC3 不能让当前中性拍的钩子看见 MOE 已开，否则它会尝试重复提交。 */
@@ -1027,14 +1037,6 @@ __RAM_FUNC __attribute__((noinline)) bool G431_IO_HandleAdcIrq(void)
 #else
   (void)trailing_neutral;
 #endif
-#if PHASECHORD_ENCODER_ASYNC
-  RequestEncoderPrefetch(false);
-#endif
-  EncoderSpi_Counters encoder_counters;
-  EncoderSpi_GetCounters(&encoder_counters);
-  snapshot.spi_errors = encoder_counters.spi_errors;
-  snapshot.parity_errors = encoder_counters.parity_errors;
-  snapshot.magnet_errors = encoder_counters.magnet_errors;
   CONTROL_PROFILE_FINISH();
   snapshot.isr_cycles = DWT->CYCCNT - start_cycles;
   if (snapshot.isr_cycles > snapshot.max_isr_cycles)

@@ -7,6 +7,7 @@
 
 #include <stddef.h>
 
+#include "control_priorities.h"
 #include "stm32g4xx.h"
 
 /* 允许 G431_CopyAligned 通过同一种字类型访问不同结构体的对象表示。 */
@@ -25,18 +26,26 @@ __STATIC_FORCEINLINE void G431_CopyAligned(void *destination, const void *source
   }
 }
 
-/* 屏蔽优先级数值 ≥1 的中断（控制 ISR、ADC/SPI、通信），保留优先级 0 的 TIM2
-   截止检查与 TIM1 更新/break 处理器。返回进入前的 BASEPRI，供
-   G431_ControlUnlock 恢复；必须与 Unlock 按嵌套顺序成对调用。 */
-static inline uint32_t G431_ControlLock(void)
-{
+static inline uint32_t G431_LockFromPriority(uint32_t priority) {
   const uint32_t previous = __get_BASEPRI();
-  __set_BASEPRI_MAX(1U << (8U - __NVIC_PRIO_BITS));
+  __set_BASEPRI_MAX(priority << (8U - __NVIC_PRIO_BITS));
   __ISB();
   return previous;
 }
 
-/* 恢复到 Lock 返回的屏蔽值。 */
+/* 板层更新采集管线时同时屏蔽编码器和 ADC，允许优先级 0 的保护中断抢占。 */
+static inline uint32_t G431_ControlLock(void) {
+  return G431_LockFromPriority(G431_ENCODER_IRQ_PRIORITY);
+}
+
+/* 前台访问轴控制器时屏蔽 ADC，异步编码器仍可按原截止完成当前包。
+   板层状态须用其快照或独立保护的接口读取；修改采集管线须使用 G431_ControlLock。
+ */
+static inline uint32_t G431_AxisLock(void) {
+  return G431_LockFromPriority(G431_ADC_IRQ_PRIORITY);
+}
+
+/* 恢复到本层锁返回的 BASEPRI，嵌套锁须按进入的逆序解除。 */
 static inline void G431_ControlUnlock(uint32_t previous)
 {
   __set_BASEPRI(previous);
