@@ -2514,6 +2514,12 @@ struct GuideSpinPanel::Ui {
     QObject::connect(refFfBtn, &QPushButton::toggled, owner, [this](bool on) {
       if (syncingControls) return;
       refCurve.feedforward = on;
+      if (isBusy() && runWasCurve) {
+        runCurveFeedforward = on;
+        // 从当前末尾之后重新统计指标，保留切换前的波形但排除切换前样本。
+        runMetricsStartSec =
+            scopeHistory.isEmpty() ? 0.0 : (scopeHistory.last().t + 1e-6);
+      }
       syncRefCurveUi();
       refreshCurveMetrics();
       notifyTargetChange();
@@ -3928,7 +3934,8 @@ struct GuideSpinPanel::Ui {
     const QString typeName = kind == guide::RefCurveKind::Triangle ? u"三角"_s
                              : kind == guide::RefCurveKind::Chirp  ? u"扫频"_s
                                                                    : u"正弦"_s;
-    const QString ffTag = refCurve.feedforward ? u"前馈开"_s : u"纯反馈"_s;
+    const bool ffOn = useRun ? runCurveFeedforward : refCurve.feedforward;
+    const QString ffTag = ffOn ? u"前馈开"_s : u"纯反馈"_s;
     refTagLbl->setText(u"%1 · %2"_s.arg(typeName, ffTag));
 
     guide::RefCurveMetrics m;
@@ -3936,15 +3943,19 @@ struct GuideSpinPanel::Ui {
       const double winSpan = activeWindowSpanSec();
       const double endS = std::max(winSpan, scopeHistory.last().t);
       const double startS = std::max(0.0, endS - winSpan);
+      const double sampleFloor = std::max(startS, runMetricsStartSec);
+      constexpr double kFfToggleSettleSec = 0.25;
+      const double steadyFloor = runMetricsStartSec > 0.0
+                                     ? (runMetricsStartSec + kFfToggleSettleSec)
+                                     : refCurve.rampSec;
       QVector<guide::RefCurveSample> samples;
       samples.reserve(scopeHistory.size());
       for (const auto& pt : scopeHistory) {
-        if (pt.t < startS - 1e-9) continue;
+        if (pt.t < sampleFloor - 1e-9) continue;
         samples.push_back({pt.t, isVel ? pt.spd : pt.pos,
                            isVel ? pt.spdRef : pt.posRef, pt.limited});
       }
-      m = guide::computeRefCurveMetrics(samples, kind, freqHz,
-                                        refCurve.rampSec);
+      m = guide::computeRefCurveMetrics(samples, kind, freqHz, steadyFloor);
     }
 
     const QString unit = isVel ? u"rev/s"_s : u"rev"_s;
@@ -4507,6 +4518,8 @@ struct GuideSpinPanel::Ui {
   guide::RefCurveKind runCurveKind = guide::RefCurveKind::Sine;
   bool runOuterCmdVel = false;
   double runCurveFreqHz = 0.5;
+  bool runCurveFeedforward = true;
+  double runMetricsStartSec = 0.0;
 
   QJsonObject appliedParams;
   QJsonObject draftParams;
@@ -4810,6 +4823,8 @@ void GuideSpinPanel::setSpinPhase(guide::SpinPhase phase,
                             .value_or(guide::RefCurveKind::Sine);
     ui_->runOuterCmdVel = ui_->outerCmd == guide::SpinOuterCmd::Velocity;
     ui_->runCurveFreqHz = ui_->refCurve.freqHz;
+    ui_->runCurveFeedforward = ui_->refCurve.feedforward;
+    ui_->runMetricsStartSec = 0.0;
     ui_->scopeHistory.clear();
   }
   ui_->kpiVals[3]->setText(phase == guide::SpinPhase::Running    ? u"输出中"_s

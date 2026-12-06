@@ -3163,6 +3163,123 @@ void TestRefCurveSimulatedPhysics() {
           "simulated feedforward must reduce steady-state sine tracking error");
 }
 
+void TestRefCurveMetricsResetOnLiveFfToggle() {
+  GuideSpinPanel panel;
+  panel.resize(1200, 760);
+  panel.show();
+  panel.setConnectionState(true, false, false, false, u"串口 COM9"_s);
+  const QJsonObject status{{u"ok"_s, true},         {u"state"_s, u"idle"_s},
+                           {u"pwm"_s, 0},           {u"armed"_s, 0},
+                           {u"fault"_s, 0},         {u"board_fault"_s, 0},
+                           {u"encoder_valid"_s, 1}, {u"outer_loop_mode"_s, 1}};
+  const QJsonObject ready{
+      {u"position"_s,
+       QJsonObject{{u"ready"_s, true}, {u"reason"_s, u"ready"_s}}}};
+  auto params = panel.currentTarget().parameters;
+  params.insert(u"outer_loop_mode"_s, 1);
+  params.insert(u"velocity_kp"_s, 0.6);
+  params.insert(u"cascade_position_kp"_s, 18.0);
+  params.insert(u"trajectory_velocity_turns_s"_s, 15.0);
+  params.insert(u"torque_constant_nm_per_a"_s, 0.12);
+  params.insert(u"torque_limit_nm"_s, 0.6);
+  params.insert(u"velocity_limit_turns_s"_s, 20.0);
+  panel.applyLoadedParameters(params);
+  panel.setDeviceReadback({{u"fw"_s, 5}}, status, ready);
+  panel.findChild<QPushButton*>(u"spinModeOuter"_s)->click();
+  panel.findChild<QPushButton*>(u"spinOuterExciteSine"_s)->click();
+  panel.findChild<QDoubleSpinBox*>(u"spinRefFreq"_s)->setValue(1.0);
+  panel.findChild<QDoubleSpinBox*>(u"spinRefAmp"_s)->setValue(0.5);
+  QApplication::processEvents();
+
+  auto* ffBtn = panel.findChild<QPushButton*>(u"spinRefFfBtn"_s);
+  auto* tagLbl = panel.findChild<QLabel*>(u"spinRefTag"_s);
+  QList<QLabel*> metricPills =
+      panel.findChildren<QLabel*>(u"spinRefMetricPill"_s);
+  QLabel* satPill = nullptr;
+  for (auto* lbl : panel.findChildren<QLabel*>(u"spinImpFbPill"_s)) {
+    if (lbl->text().contains(u"触及限幅"_s)) {
+      satPill = lbl;
+      break;
+    }
+  }
+  Require(ffBtn && tagLbl && satPill && metricPills.size() >= 4,
+          "metrics reset test widgets missing");
+  auto* peakLbl = metricPills[0];
+  auto* lagLbl = metricPills[2];
+  const auto positionPointCount = [&]() -> size_t {
+    for (const auto* plot : panel.findChildren<QwtPlot*>()) {
+      for (const auto* item : plot->itemList(QwtPlotItem::Rtti_PlotCurve)) {
+        if (item->title().text() == u"实测位置"_s) {
+          return static_cast<const QwtPlotCurve*>(item)->dataSize();
+        }
+      }
+    }
+    return 0;
+  };
+
+  // 启动运行并注入含饱和的前半段（前馈开，大误差 + 限幅）。
+  panel.setSpinPhase(guide::SpinPhase::Running, u"运行中"_s);
+  constexpr double kPi = 3.14159265358979323846;
+  constexpr double kOmega = 2.0 * kPi * 1.0;
+  for (int i = 0; i <= 80; ++i) {
+    const double t = 0.025 * i;  // 0 .. 2.0 s
+    guide::SpinTelemetry pt;
+    pt.timeSec = t;
+    pt.encoderValid = true;
+    pt.posRefTurns = 0.5 * std::sin(kOmega * t);
+    pt.posTurns = 0.25 * std::sin(kOmega * t - 0.5);
+    pt.speedRefRps = 0.5 * kOmega * std::cos(kOmega * t);
+    pt.speedRps = 0.25 * kOmega * std::cos(kOmega * t - 0.5);
+    pt.currentLimited = (i == 70 || i == 80);
+    panel.appendTelemetry(pt);
+  }
+  Require(WaitUntil([&] {
+            return tagLbl->text() == u"正弦 · 前馈开"_s &&
+                   satPill->isVisibleTo(&panel) && positionPointCount() >= 81;
+          }),
+          "pre-toggle metrics must reflect feedforward on and saturation");
+
+  // 运行中关闭前馈：保留已有波形点，重置指标与饱和锁存。
+  const size_t preTogglePoints = positionPointCount();
+  ffBtn->click();
+  QApplication::processEvents();
+  Require(tagLbl->text() == u"正弦 · 纯反馈"_s && !satPill->isVisibleTo(&panel),
+          "live toggle must switch tag and clear pre-toggle saturation");
+  Require(positionPointCount() >= preTogglePoints,
+          "live toggle must preserve existing waveform trace");
+
+  // 注入切换后 0.25 s 过渡 + 2.0 s 稳态干净纯反馈数据（零误差、无饱和）。
+  for (int i = 81; i <= 170; ++i) {
+    const double t = 0.025 * i;  // 2.025 .. 4.25 s
+    guide::SpinTelemetry pt;
+    pt.timeSec = t;
+    pt.encoderValid = true;
+    pt.posRefTurns = 0.5 * std::sin(kOmega * t);
+    pt.posTurns = (i <= 90) ? 0.0 : pt.posRefTurns;
+    pt.speedRefRps = 0.5 * kOmega * std::cos(kOmega * t);
+    pt.speedRps = (i <= 90) ? 0.0 : pt.speedRefRps;
+    pt.currentLimited = false;
+    panel.appendTelemetry(pt);
+  }
+  Require(
+      WaitUntil([&] {
+        return peakLbl->text() == u"Peak ±0.000 rev"_s &&
+               lagLbl->text().contains(u"+0.0°"_s) &&
+               !satPill->isVisibleTo(&panel) && positionPointCount() >= 171;
+      }),
+      "post-toggle steady metrics must exclude pre-toggle and settle error");
+
+  // 停机后再切换前馈按钮，不得篡改已完成试转的标签和指标。
+  panel.setSpinPhase(guide::SpinPhase::Idle, u"待机"_s);
+  QApplication::processEvents();
+  const QString finishedPeak = peakLbl->text();
+  ffBtn->click();
+  QApplication::processEvents();
+  Require(
+      tagLbl->text() == u"正弦 · 纯反馈"_s && peakLbl->text() == finishedPeak,
+      "idle ff toggle must not overwrite finished run tag or metrics");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -3200,5 +3317,6 @@ int main(int argc, char** argv) {
   TestRefCurvePanelAndErrorTrack();
   TestRefCurveRealProtocolAndLiveFf();
   TestRefCurveSimulatedPhysics();
+  TestRefCurveMetricsResetOnLiveFfToggle();
   return 0;
 }
