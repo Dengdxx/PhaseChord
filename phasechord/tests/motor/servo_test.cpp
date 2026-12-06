@@ -900,7 +900,7 @@ void TestFeedforwardDisableOnReferenceCurve() {
     servo.SetMode(ServoMode::kPosition);
     const auto cur = CurrentInput(24.0f);
 
-    ServoPositionInput pos_ff{0.0f, 0.0f, 2.0f, 0.0f, 5.0f, true, 10.0f, true};
+    ServoPositionInput pos_ff{0.0f, 0.0f, 2.0f, 0.0f, 5.0f, true, 10.0f, 1.0f};
     Check(servo.StepOuter(pos_ff), "cascade position curve with feedforward");
     Near(servo.outer_velocity_target_turns_s(), 2.0f,
          "position curve feedforward adds desired velocity");
@@ -908,8 +908,17 @@ void TestFeedforwardDisableOnReferenceCurve() {
     Near(servo.StepCurrent(cur).iq_target_a, expected_torque / 0.5f,
          "position curve feedforward adds velocity, friction and inertia");
 
+    ServoPositionInput pos_half_ff = pos_ff;
+    pos_half_ff.feedforward_scale = 0.5f;
+    Check(servo.StepOuter(pos_half_ff),
+          "cascade position curve with half feedforward");
+    Near(servo.outer_velocity_target_turns_s(), 1.0f,
+         "half feedforward scales cascade velocity feedforward");
+    Near(servo.StepCurrent(cur).iq_target_a, (0.5f * expected_torque) / 0.5f,
+         "half feedforward scales velocity, friction and inertia");
+
     ServoPositionInput pos_no_ff = pos_ff;
-    pos_no_ff.enable_feedforward = false;
+    pos_no_ff.feedforward_scale = 0.0f;
     Check(servo.StepOuter(pos_no_ff),
           "cascade position curve without feedforward");
     Near(servo.outer_velocity_target_turns_s(), 0.0f,
@@ -918,13 +927,22 @@ void TestFeedforwardDisableOnReferenceCurve() {
          "disabling feedforward drops friction and inertia in position mode");
 
     ServoPositionInput vel_no_ff{0.0f, 0.0f,  2.0f,  0.0f,
-                                 5.0f, false, 10.0f, false};
+                                 5.0f, false, 10.0f, 0.0f};
     Check(servo.StepOuter(vel_no_ff),
           "cascade velocity curve without feedforward");
     Near(servo.outer_velocity_target_turns_s(), 2.0f,
          "velocity curve keeps speed target when feedforward is disabled");
     Near(servo.StepCurrent(cur).iq_target_a, 2.0f / 0.5f,
          "velocity curve without feedforward keeps only feedback torque");
+
+    for (const float invalid_scale :
+         {-0.1f, 1.1f, std::numeric_limits<float>::quiet_NaN()}) {
+      ServoPositionInput bad_ff = pos_ff;
+      bad_ff.feedforward_scale = invalid_scale;
+      Check(!servo.StepOuter(bad_ff),
+            "invalid feedforward_scale must be rejected");
+      servo.SetMode(ServoMode::kPosition);
+    }
   }
 
   // 单环模式关闭前馈：位置曲线将期望阻尼速度参考与摩擦/惯量归零；速度曲线保留期望速度，仅关摩擦/惯量。
@@ -946,14 +964,14 @@ void TestFeedforwardDisableOnReferenceCurve() {
     const auto cur = CurrentInput(24.0f);
 
     ServoPositionInput single_pos_no_ff{0.0f, 1.0f, 2.0f, 0.0f,
-                                        5.0f, true, 0.0f, false};
+                                        5.0f, true, 0.0f, 0.0f};
     Check(servo.StepOuter(single_pos_no_ff),
           "single-loop position curve without feedforward");
     Near(servo.StepCurrent(cur).iq_target_a, -1.0f / 0.5f,
          "single-loop position curve without ff damps toward zero velocity");
 
     ServoPositionInput single_vel_no_ff{0.0f, 1.0f,  2.0f, 0.0f,
-                                        5.0f, false, 0.0f, false};
+                                        5.0f, false, 0.0f, 0.0f};
     Check(servo.StepOuter(single_vel_no_ff),
           "single-loop velocity curve without feedforward");
     Near(servo.StepCurrent(cur).iq_target_a, 1.0f / 0.5f,

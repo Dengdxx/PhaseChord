@@ -2594,8 +2594,10 @@ void TestReferenceCurveCommandsAndScheduling() {
     Check(std::abs(ref_v_before) > 0.5f,
           "1 kHz reference curve advances reference velocity");
 
-    // 在线切换 v/a 前馈关闭，不得清零当前相位或参考速度；随后在 1
-    // 个外环拍内可见效果。
+    // 在线切换 v/a 前馈关闭，不得清零当前相位或参考速度；经 80 ms
+    // 斜坡平滑过渡， 1 ms 时仍保留大部分前馈力矩，40 ms 处于中间值，>= 80 ms
+    // 完全收敛到纯反馈。
+    const float iq_before = f.axis.status().current.iq_target_a;
     AxisRequest toggle_ff{AxisRequestKind::kReferenceFeedforward};
     toggle_ff.ref_curve.feedforward = false;
     Check(f.axis.Request(toggle_ff, f.sample, &blocker),
@@ -2605,6 +2607,32 @@ void TestReferenceCurveCommandsAndScheduling() {
     f.Run(20);
     Check(f.axis.status().reference_velocity_turns_s != ref_v_before,
           "curve keeps running smoothly after feedforward toggle");
+    const float iq_after_1ms = f.axis.status().current.iq_target_a;
+    Check(std::abs(iq_after_1ms - iq_before) < 0.02f,
+          "live feedforward toggle ramps smoothly without 1 ms step spike");
+
+    f.Run(780);  // 累计 40 ms（半斜坡）
+    const auto& st_mid = f.axis.status();
+    const float iq_pure_fb_mid =
+        (-config.velocity_kp * config.cascade_position_kp *
+         st_mid.following_position_error_turns) /
+        config.torque_constant_nm_per_a;
+    const float iq_full_ff_mid =
+        iq_pure_fb_mid +
+        (config.velocity_kp * st_mid.reference_velocity_turns_s) /
+            config.torque_constant_nm_per_a;
+    const float iq_expected_mid = 0.5f * (iq_pure_fb_mid + iq_full_ff_mid);
+    Near(st_mid.current.iq_target_a, iq_expected_mid, 0.02f,
+         "feedforward ramp reaches midpoint near 40 ms");
+
+    f.Run(1000);  // 累计 90 ms（>= 80 ms，完全进入纯反馈）
+    const auto& st_done = f.axis.status();
+    const float iq_pure_fb_done =
+        (-config.velocity_kp * config.cascade_position_kp *
+         st_done.following_position_error_turns) /
+        config.torque_constant_nm_per_a;
+    Near(st_done.current.iq_target_a, iq_pure_fb_done, 0.01f,
+         "feedforward ramp settles to pure feedback after 80 ms");
 
     // stop / move / velocity 会退出参考曲线。
     Check(f.Request(AxisRequestKind::kReferenceStop),

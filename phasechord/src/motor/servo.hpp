@@ -96,9 +96,9 @@ struct ServoPositionInput {
   bool track_position = true;
   // 串联位置跟踪时须为有限正值，限制叠加位置修正后的速度目标，turn/s。
   float velocity_limit_turns_s = 0.0f;
-  // 参考曲线试验开关；false
-  // 时位置跟踪省略速度/摩擦/惯量前馈，定速省略摩擦/惯量前馈。
-  bool enable_feedforward = true;
+  // 参考曲线试验前馈比例因子，有效范围 [0, 1]：0 关闭速度/摩擦/惯量前馈，
+  // 1 全幅启用，中间值用于在线平滑切换；定速模式始终保留期望速度给定。
+  float feedforward_scale = 1.0f;
 };
 
 /** 电机轴 SI 阻抗输入；误差采用实测减目标，不使用位置积分或机械补偿。 */

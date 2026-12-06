@@ -306,6 +306,7 @@ class AxisController {
   ReferenceCurveGenerator ref_curve_{};
   Position ref_curve_origin_{};
   bool ref_curve_feedforward_ = true;
+  float ref_curve_ff_scale_ = 1.0f;
   // PWM 测试的起始与时长、最近一次刷新命令时限的采样时间戳，均用 TIM2 计数。
   uint32_t test_start_tick_ = 0, test_duration_ticks_ = 0, last_command_tick_ = 0;
   // 由前后两组计算占空比推算的 α 轴电压（V），用于校准的采样间隔加权。

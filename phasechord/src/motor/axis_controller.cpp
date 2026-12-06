@@ -134,6 +134,7 @@ void AxisController::ResetDrive() {
   ref_curve_.Reset();
   ref_curve_origin_ = {};
   ref_curve_feedforward_ = true;
+  ref_curve_ff_scale_ = 1.0f;
 }
 
 const char* AxisController::StartStateBlocker() const {
@@ -711,6 +712,7 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
         status_.tone_active = false;
         ref_curve_.Reset();
         ref_curve_feedforward_ = true;
+        ref_curve_ff_scale_ = 1.0f;
       } else {
         // 校准中停机立即取消校准并记录失败原因。
         if (status_.state == AxisState::kCalibration) {
@@ -837,6 +839,7 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       }
       ref_curve_.Reset();
       ref_curve_feedforward_ = true;
+      ref_curve_ff_scale_ = 1.0f;
       // move 相对实测位置。轴在软行程内时将目标限制在边界内。
       // 轴已越界时将向外的位移指令钳为零，目标仍可能在界外。
       float delta = r.value;
@@ -878,6 +881,7 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       }
       ref_curve_.Reset();
       ref_curve_feedforward_ = true;
+      ref_curve_ff_scale_ = 1.0f;
       tracking_move_ = false;
       if (cascade && !direct_velocity_) {
         // 从速度 PI 上一拍的实际给定接续斜坡，包含退出前的位置修正。
@@ -1031,6 +1035,7 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       ref_curve_origin_ = MeasuredPosition();
       ref_curve_.Start(cfg);
       ref_curve_feedforward_ = r.ref_curve.feedforward;
+      ref_curve_ff_scale_ = r.ref_curve.feedforward ? 1.0f : 0.0f;
       tracking_move_ = false;
       velocity_target_ = 0.0f;
       direct_velocity_ = cascade && cfg.mode == ReferenceCurveMode::kVelocity;
@@ -1059,6 +1064,7 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       }
       ref_curve_.Reset();
       ref_curve_feedforward_ = true;
+      ref_curve_ff_scale_ = 1.0f;
       tracking_move_ = false;
       velocity_target_ = 0.0f;
       direct_velocity_ = CascadePositionBlocker() != nullptr;
@@ -1480,14 +1486,26 @@ bool AxisController::StepPositionOuter(const G431_Snapshot& s, float dt) {
           ref_curve_.active()
               ? ref_curve_.config().mode == ReferenceCurveMode::kPosition
               : !direct_velocity_;
-      const bool enable_feedforward =
-          !ref_curve_.active() || ref_curve_feedforward_;
+      // 在线切换 ref ff 时经 80 ms
+      // 线性斜坡过渡前馈比例，避免速度/力矩阶跃冲击电流环。
+      float ff_scale = 1.0f;
+      if (ref_curve_.active()) {
+        constexpr float kFeedforwardRampS = 0.08f;
+        const float target_ff = ref_curve_feedforward_ ? 1.0f : 0.0f;
+        const float step = outer_elapsed_ / kFeedforwardRampS;
+        if (ref_curve_ff_scale_ < target_ff) {
+          ref_curve_ff_scale_ = std::min(target_ff, ref_curve_ff_scale_ + step);
+        } else if (ref_curve_ff_scale_ > target_ff) {
+          ref_curve_ff_scale_ = std::max(target_ff, ref_curve_ff_scale_ - step);
+        }
+        ff_scale = ref_curve_ff_scale_;
+      }
       accepted = servo_.StepOuter(
           {direct_velocity_ ? 0.0f : MeasuredPosition().Difference(target_),
            status_.position.velocity_turns_s,
            status_.reference_velocity_turns_s, feedforward_torque_nm_,
            status_.reference_acceleration_turns_s2, track_position,
-           config_.trajectory_velocity_turns_s, enable_feedforward},
+           config_.trajectory_velocity_turns_s, ff_scale},
           outer_elapsed_);
     }
     if (!accepted) {
