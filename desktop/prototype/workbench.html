@@ -18,6 +18,7 @@
     ?link=serial|can|demo（数据来源；默认串口）
     ?spin=open|current|cascade|single|impedance（电机试转的默认模式，outer 映射为 cascade；impedance 位于外环下）
     ?impDemo=running|overlimit|noref|overflow（阻抗演示状态，默认按串口链路展示）
+    ?refDemo=pos-sine|vel-sine|tri|chirp|overlimit（外环参考曲线演示状态：位置正弦 / 速度正弦过零 / 三角往返 / 扫频 / 超限拦截）
     ?impCap=0（模拟固件未报告 info.serial_impedance / info.can_impedance 能力）
     ?scenario=unknown
     ?item=current.step&measurement=positive
@@ -2613,6 +2614,17 @@ function renderProtoBar() {
           <option value="save:vcc" ${state.task === 'save' ? 'selected' : ''}>保存与重启核对</option>
         </select>
       ` : ''}
+      ${state.page === 'device' && !guideUI.legacy ? `
+        <span class="proto-sep"></span>
+        <select aria-label="曲线演练" data-proto-ref>
+          <option value="" ${!window.SpinGuide?.activeRefDemo?.() ? 'selected' : ''}>曲线演练…</option>
+          <option value="pos-sine" ${window.SpinGuide?.activeRefDemo?.() === 'pos-sine' ? 'selected' : ''}>曲线：位置正弦（前馈切换）</option>
+          <option value="vel-sine" ${window.SpinGuide?.activeRefDemo?.() === 'vel-sine' ? 'selected' : ''}>曲线：速度正弦过零</option>
+          <option value="tri" ${window.SpinGuide?.activeRefDemo?.() === 'tri' ? 'selected' : ''}>曲线：三角往返（±1 rev）</option>
+          <option value="chirp" ${window.SpinGuide?.activeRefDemo?.() === 'chirp' ? 'selected' : ''}>曲线：扫频 Chirp</option>
+          <option value="overlimit" ${window.SpinGuide?.activeRefDemo?.() === 'overlimit' ? 'selected' : ''}>曲线：超限预检拦截</option>
+        </select>
+      ` : ''}
       <span class="proto-sep" ${(state.page === 'device' || state.page === 'tone') && !guideUI.legacy ? 'hidden' : ''}></span>
       <select aria-label="状态" data-proto-state ${(state.page === 'device' || state.page === 'tone') && !guideUI.legacy ? 'hidden' : ''} ${!guideUI.legacy && (state.status === 'unknown' || guideUI.isBusy()) ? 'disabled' : ''}>
         ${states.map(([k, n]) => `<option value="${k}" ${state.status === k ? 'selected' : ''}>状态：${n}</option>`).join('')}
@@ -2871,7 +2883,17 @@ document.addEventListener('change', (e) => {
   else if (t.hasAttribute('data-proto-page')) updateState({ page: t.value });
   else if (t.hasAttribute('data-proto-ratio')) updateState({ ratio: t.value });
   else if (t.hasAttribute('data-proto-state')) updateState({ status: t.value });
-  else if (t.hasAttribute('data-proto-task')) {
+  else if (t.hasAttribute('data-proto-ref')) {
+    if (t.value) {
+      if (guideUI.linkMode() !== 'demo') {
+        if (guideUI.isBusy()) window.SpinGuide?.scenario?.('verified');
+        guideUI.setLinkMode('demo', true);
+      }
+      guideUI.openSection('spin');
+      window.SpinGuide?.applyRefDemo?.(t.value);
+      render();
+    }
+  } else if (t.hasAttribute('data-proto-task')) {
     const [task, measure] = t.value.split(':');
     updateState({ task, measure: measure || 'vcc', overview: false });
   } else if (t.hasAttribute('data-app-harmony')) {
@@ -2983,6 +3005,7 @@ document.addEventListener('keydown', (e) => {
 <script src="guide-library.js"></script>
 <script src="guide-task.js"></script>
 <script src="guide-impedance.js"></script>
+<script src="guide-ref-curve.js"></script>
 <script src="guide-spin.js"></script>
 <script src="guide-calibration.js"></script>
 <script src="guide-device-status.js"></script>

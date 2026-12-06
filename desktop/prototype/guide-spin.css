@@ -1622,8 +1622,245 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* 外环参考曲线激励样式 */
+.ref-excite-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.ref-ff-toggle {
+  padding: 2px 8px;
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+/* 外环全激励（恒定/往复/正弦/三角/扫频）统一密度与高度，切换无跳变 */
+.spin-pane-ctrl:has(.ref-excite-row) .spin-mode-bar {
+  padding: 6px 16px;
+}
+
+.spin-pane-ctrl:has(.ref-excite-row) .spin-params-zone {
+  padding: 5px 16px;
+  gap: 5px;
+}
+
+.spin-pane-ctrl:has(.ref-excite-row) .spin-param-group {
+  grid-template-columns: 42px minmax(0, 1fr);
+  gap: 6px;
+}
+
+.spin-pane-ctrl:has(.ref-excite-row) [aria-label="共用"] .spin-ledger.has-four {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.spin-pane-ctrl:has(.ref-excite-row) [aria-label="共用"] .spin-ledger.has-four .spin-cell-head label {
+  font-size: 11.5px;
+}
+
+.spin-pane-ctrl:has(.ref-excite-row) [aria-label="共用"] .spin-ledger.has-four .spin-cell-ctrl {
+  padding: 0 4px;
+  gap: 2px;
+}
+
+.spin-pane-ctrl:has(.ref-excite-row) [aria-label="共用"] .spin-ledger.has-four .spin-cell-ctrl small {
+  font-size: 10.5px;
+}
+
+.spin-pane-ctrl:has(.ref-excite-row) .spin-cell-ctrl {
+  min-height: 26px;
+}
+
+.spin-workspace .spin-pane-ctrl:has(.ref-excite-row) .spin-cell-ctrl input[type="number"] {
+  min-height: 22px;
+}
+
+.spin-pane-ctrl:has(.ref-excite-row) .spin-dock {
+  padding: 5px 16px;
+  gap: 5px;
+}
+
+.ref-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ref-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.ref-grid.has-four {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.ref-field {
+  padding: 3px 7px 2px;
+  gap: 1px;
+}
+
+.spin-workspace .ref-field .imp-field-ctrl input[type="number"] {
+  min-height: 22px;
+  height: 22px;
+  line-height: 22px;
+  padding: 0;
+  font-size: 13.5px;
+}
+
+.ref-field .imp-slider {
+  height: 13px;
+}
+
+.ref-summary {
+  padding: 3px 7px;
+}
+
+[data-ref-presets] .spin-chip-btn {
+  min-height: 23px;
+  padding: 1px 6px;
+  font-size: 11.5px;
+}
+
+.ref-wire-bar {
+  flex-wrap: nowrap;
+  padding: 3px 8px;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.ref-wire-peaks {
+  flex: none;
+  white-space: nowrap;
+  font-family: Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.imp-wire-pill.is-warn {
+  background: var(--amber-soft, #fef3c7);
+  border-color: var(--amber, #d97706);
+  color: var(--amber, #b45309);
+  font-weight: 600;
+}
+
+/* 右栏示波与误差指标栏在曲线模式下单行收紧 */
+.spin-shell:has(.ref-hero) .spin-scope-head {
+  padding: 5px 10px;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.ref-metrics-bar {
+  padding: 4px 10px;
+  gap: 6px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  font-size: 11px;
+}
+
+.ref-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--ink-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ref-metric-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ref-metric-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-family: Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ref-scope-tools {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ref-scope-tools .spin-compact-seg button {
+  min-height: 20px;
+  padding: 1px 6px;
+  font-size: 11px;
+}
+
+.ref-scope-tools .spin-ff-btn {
+  min-height: 20px;
+  padding: 1px 6px;
+  font-size: 11px;
+}
+
+.spin-tracks.has-error-track {
+  grid-template-rows: repeat(4, minmax(0, 1fr));
+}
+
+.spin-tracks.has-error-track .spin-track-axis {
+  padding: 4px 6px;
+  font-size: 10.5px;
+  line-height: 14px;
+}
+
+.spin-tracks.has-error-track .spin-track-tag,
+.spin-tracks.has-error-track .spin-track-readout {
+  top: 4px;
+  font-size: 11px;
+}
+
+.spin-swatch.is-err {
+  background: #9E3B56;
+}
+
+.spin-line-err {
+  fill: none;
+  stroke: #9E3B56;
+  stroke-width: 1.75;
+  vector-effect: non-scaling-stroke;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.spin-track-readout.is-err {
+  color: #9E3B56;
+}
+
 @container workbench (max-width: 740px) {
-  .imp-grid {
+  .imp-grid,
+  .ref-grid,
+  .ref-grid.has-four,
+  .spin-pane-ctrl:has(.ref-excite-row) [aria-label="共用"] .spin-ledger.has-four {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ref-metrics-bar,
+  .spin-shell:has(.ref-hero) .spin-scope-head {
+    flex-wrap: wrap;
   }
 }

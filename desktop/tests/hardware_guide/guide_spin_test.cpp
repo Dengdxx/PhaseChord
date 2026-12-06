@@ -44,6 +44,7 @@
 #include "appearance/appearance.hpp"
 #include "cli/cli.hpp"
 #include "communication/stream_wire.h"
+#include "hardware_guide/guide_ref_curve.hpp"
 #include "hardware_guide/guide_spin_panel.hpp"
 #include "hardware_guide/guide_spin_session.hpp"
 #include "hardware_guide/hardware_guide_page.hpp"
@@ -76,10 +77,12 @@ struct FakeBoardState {
   int infoOpenLoop = 1;
   int infoUartStream = 0;
   int infoSerialImpedance = 1;
+  int infoRefCurve = 1;
   bool streamEnabled = false;
   bool impedanceNeedReference = false;
   bool rejectNextImpedanceUpdate = false;
   bool rejectInitialImpedance = false;
+  bool rejectRefCurve = false;
   double impFeedbackPosRad = 0.25;
   double impFeedbackVelRadS = 1.5;
   double impFeedbackIqA = 0.35;
@@ -139,6 +142,7 @@ class FakeConsole final : public bench::Console {
               {u"uart_stream"_s, state_->infoUartStream},
               {u"serial_impedance"_s, state_->infoSerialImpedance},
               {u"can_impedance"_s, state_->infoSerialImpedance},
+              {u"ref_curve"_s, state_->infoRefCurve},
               {u"tick_hz"_s, 170000000.0},
               {u"fw"_s, 4},
               {u"board_uid"_s, state_->boardUid}};
@@ -278,6 +282,14 @@ class FakeConsole final : public bench::Console {
     if (command.startsWith(u"open_loop "_s) || command.startsWith(u"iq "_s) ||
         command.startsWith(u"move "_s) || command.startsWith(u"velocity "_s) ||
         command == u"ping"_s) {
+      return {{u"ok"_s, true}};
+    }
+    if (command.startsWith(u"ref "_s)) {
+      if (state_->rejectRefCurve) {
+        return {{u"ok"_s, false},
+                {u"error"_s, u"ref_amp"_s},
+                {u"reason"_s, u"ref_amp"_s}};
+      }
       return {{u"ok"_s, true}};
     }
     if (command.startsWith(u"stream "_s)) {
@@ -1373,13 +1385,20 @@ void TestPanelSafetyAndWavePlot() {
           "spin param inputs must sit inside full-bordered spinCellCtrl");
   for (auto* g : panel.findChildren<QWidget*>(u"spinParamGroup"_s)) {
     const auto group = g->property("group").toString();
-    if (group == u"shared"_s || group == u"single-pid"_s) {
+    if (group == u"single-pid"_s) {
       auto cells = g->findChildren<QWidget*>(u"spinParamCell"_s);
       Require(cells.size() == 4 && cells[0]->y() == cells[1]->y() &&
                   cells[2]->y() == cells[3]->y() &&
                   cells[2]->y() > cells[0]->y(),
-              "single PID and shared parameter groups must wrap into 2x2 "
-              "grids");
+              "single PID parameter group must wrap into 2x2 grid");
+    } else if (group == u"shared"_s) {
+      auto cells = g->findChildren<QWidget*>(u"spinParamCell"_s);
+      Require(
+          cells.size() == 4 && cells[0]->y() == cells[1]->y() &&
+              cells[0]->y() == cells[2]->y() &&
+              cells[0]->y() == cells[3]->y() && cells[0]->x() < cells[1]->x() &&
+              cells[1]->x() < cells[2]->x() && cells[2]->x() < cells[3]->x(),
+          "shared outer parameter group must lay out in 1x4 single row");
     }
   }
 }
@@ -1433,8 +1452,19 @@ void TestStyledPanelLayout() {
     if (mode == u"Outer"_s) {
       panel->findChild<QPushButton*>(u"spinOuterViewCascade"_s)->click();
       checkVisible(u"Outer-Cascade"_s);
+      panel->findChild<QPushButton*>(u"spinOuterExciteSine"_s)->click();
+      checkVisible(u"Outer-Cascade-Sine"_s);
+      panel->findChild<QPushButton*>(u"spinOuterExciteChirp"_s)->click();
+      checkVisible(u"Outer-Cascade-Chirp"_s);
+      panel->findChild<QPushButton*>(u"spinOuterVelBtn"_s)->click();
+      checkVisible(u"Outer-Cascade-Vel-Chirp"_s);
+      panel->findChild<QPushButton*>(u"spinOuterPosBtn"_s)->click();
+      panel->findChild<QPushButton*>(u"spinOuterExciteConst"_s)->click();
       panel->findChild<QPushButton*>(u"spinOuterViewSingle"_s)->click();
       checkVisible(u"Outer-Single"_s);
+      panel->findChild<QPushButton*>(u"spinOuterExciteSine"_s)->click();
+      checkVisible(u"Outer-Single-Sine"_s);
+      panel->findChild<QPushButton*>(u"spinOuterExciteConst"_s)->click();
       panel->findChild<QPushButton*>(u"spinOuterViewImpedance"_s)->click();
       checkVisible(u"Outer-Impedance"_s);
     } else {
@@ -2756,6 +2786,398 @@ void TestImpedanceSimulatedPhysicsAndPoke() {
           "simulated impedance did not stop cleanly");
 }
 
+void TestRefCurveMathAndMetrics() {
+  guide::SpinRefCurveConfig cfg;
+  cfg.posAmpTurns = 0.5;
+  cfg.velAmpRps = 3.0;
+  cfg.velBiasRps = -1.0;
+  cfg.freqHz = 0.5;
+  cfg.chirpStartHz = 0.2;
+  cfg.chirpEndHz = 3.0;
+  cfg.feedforward = true;
+  cfg.rampSec = 0.4;
+
+  // 1. Sine Soft-start + steady value.
+  const auto p0 =
+      guide::evaluateRefCurve(guide::RefCurveKind::Sine, false, 0.0, 8.0, cfg);
+  Require(p0.posTurns.has_value() && std::abs(*p0.posTurns) < 1e-12 &&
+              std::abs(p0.velRps) < 1e-12 && !p0.inSteady,
+          "sine curve t=0 must start with zero pos and vel in soft-start");
+  const auto pSteady =
+      guide::evaluateRefCurve(guide::RefCurveKind::Sine, false, 0.5, 8.0, cfg);
+  Require(pSteady.posTurns.has_value() && pSteady.inSteady &&
+              std::abs(*pSteady.posTurns - 0.5) < 1e-6,
+          "sine curve steady peak mismatch");
+
+  // 2. Trapezoid triangle reaches smooth peak at quarter period.
+  const auto triQuarter = guide::evaluateRefCurve(guide::RefCurveKind::Triangle,
+                                                  false, 0.5, 8.0, cfg);
+  Require(triQuarter.posTurns.has_value() &&
+              std::abs(*triQuarter.posTurns - 0.5) < 1e-5 &&
+              std::abs(triQuarter.velRps) < 1e-5,
+          "triangle curve peak and zero-slope apex mismatch");
+
+  // 3. Chirp holds chirpEndHz past durationSec continuously without jump.
+  const auto cBefore = guide::evaluateRefCurve(guide::RefCurveKind::Chirp,
+                                               false, 9.999, 10.0, cfg);
+  const auto cAt = guide::evaluateRefCurve(guide::RefCurveKind::Chirp, false,
+                                           10.0, 10.0, cfg);
+  const auto cAfter = guide::evaluateRefCurve(guide::RefCurveKind::Chirp, false,
+                                              10.001, 10.0, cfg);
+  Require(cBefore.posTurns.has_value() && cAt.posTurns.has_value() &&
+              cAfter.posTurns.has_value() &&
+              std::abs(*cAt.posTurns - *cBefore.posTurns) < 0.02 &&
+              std::abs(*cAfter.posTurns - *cAt.posTurns) < 0.02 &&
+              std::abs(cAfter.instHz - 3.0) < 1e-6,
+          "chirp must hold chirpEndHz continuously past durationSec");
+
+  // 4. Wire command formatting.
+  Require(guide::formatRefCurveCommand(guide::RefCurveKind::Sine, false, 8.0,
+                                       cfg) == u"ref sine pos 0.5 0.5 ff=1"_s,
+          "sine pos wire format mismatch");
+  auto velCfg = cfg;
+  velCfg.feedforward = false;
+  Require(
+      guide::formatRefCurveCommand(guide::RefCurveKind::Triangle, true, 8.0,
+                                   velCfg) == u"ref tri vel 3 0.5 -1 ff=0"_s,
+      "tri vel wire format mismatch");
+  auto chirpCfg = cfg;
+  chirpCfg.posAmpTurns = 0.12;
+  Require(guide::formatRefCurveCommand(guide::RefCurveKind::Chirp, false, 10.0,
+                                       chirpCfg) ==
+              u"ref chirp pos 0.12 0.2 3 10 ff=1"_s,
+          "chirp pos wire format mismatch");
+  Require(guide::formatRefCurveFeedforwardCommand(false) == u"ref ff 0"_s &&
+              guide::formatRefCurveFeedforwardCommand(true) == u"ref ff 1"_s,
+          "feedforward wire command mismatch");
+
+  // 5. Preflight validation blockers and accel warning.
+  const QJsonObject params{{u"cascade_position_kp"_s, 18.0},
+                           {u"trajectory_velocity_turns_s"_s, 20.0},
+                           {u"trajectory_accel_turns_s2"_s, 40.0},
+                           {u"velocity_limit_turns_s"_s, 20.0}};
+  auto fastCfg = cfg;
+  fastCfg.freqHz = 8.0;
+  const auto fastVal = guide::validateRefCurve(guide::RefCurveKind::Sine, false,
+                                               params, true, 8.0, fastCfg);
+  Require(!fastVal.ok && fastVal.code == u"trajectory_velocity_turns_s"_s,
+          "high-speed sine curve must trip trajectory_velocity_turns_s");
+  auto badOrderCfg = cfg;
+  badOrderCfg.chirpStartHz = 3.0;
+  badOrderCfg.chirpEndHz = 2.0;
+  const auto orderVal = guide::validateRefCurve(
+      guide::RefCurveKind::Chirp, false, params, true, 10.0, badOrderCfg);
+  Require(!orderVal.ok && orderVal.code == u"ref_chirp_order"_s,
+          "inverted chirp frequencies must fail with ref_chirp_order");
+  const auto warnVal = guide::validateRefCurve(
+      guide::RefCurveKind::Chirp, false, params, true, 10.0, chirpCfg);
+  Require(warnVal.ok && !warnVal.warning.isEmpty(),
+          "chirp with a_pk > 1.05 * trajAcc should pass with warning");
+
+  // 6. Harmonic least-squares demodulation recovers amplitude ratio and lag.
+  QVector<guide::RefCurveSample> samples;
+  constexpr double kPi = 3.14159265358979323846;
+  constexpr double kOmega = 2.0 * kPi * 1.0;
+  constexpr double kLag = 0.2;
+  for (int i = 0; i <= 200; ++i) {
+    const double t = 0.025 * i;
+    const double ref = 0.5 * std::sin(kOmega * t);
+    const double val = 0.45 * std::sin(kOmega * t - kLag);
+    samples.push_back({t, val, ref, false});
+  }
+  const auto metrics = guide::computeRefCurveMetrics(
+      samples, guide::RefCurveKind::Sine, 1.0, 0.4);
+  Require(metrics.hasData && metrics.inSteady && metrics.hasHarmonic &&
+              metrics.ampRatioPct.has_value() &&
+              metrics.phaseLagDeg.has_value() &&
+              std::abs(*metrics.ampRatioPct - 90.0) < 0.2 &&
+              std::abs(*metrics.phaseLagDeg - (kLag * 180.0 / kPi)) < 0.2,
+          "sine harmonic demodulation amplitude or phase lag mismatch");
+}
+
+void TestRefCurvePanelAndErrorTrack() {
+  GuideSpinPanel panel;
+  panel.resize(1200, 760);
+  panel.show();
+  panel.setConnectionState(true, false, false, false, u"串口 COM9"_s);
+  const QJsonObject status{{u"ok"_s, true},         {u"state"_s, u"idle"_s},
+                           {u"pwm"_s, 0},           {u"armed"_s, 0},
+                           {u"fault"_s, 0},         {u"board_fault"_s, 0},
+                           {u"encoder_valid"_s, 1}, {u"outer_loop_mode"_s, 1}};
+  const QJsonObject ready{
+      {u"position"_s,
+       QJsonObject{{u"ready"_s, true}, {u"reason"_s, u"ready"_s}}}};
+  auto params = panel.currentTarget().parameters;
+  params.insert(u"outer_loop_mode"_s, 1);
+  params.insert(u"velocity_kp"_s, 0.6);
+  params.insert(u"cascade_position_kp"_s, 18.0);
+  params.insert(u"trajectory_velocity_turns_s"_s, 15.0);
+  params.insert(u"trajectory_accel_turns_s2"_s, 40.0);
+  params.insert(u"torque_constant_nm_per_a"_s, 0.12);
+  params.insert(u"torque_limit_nm"_s, 0.6);
+  params.insert(u"velocity_limit_turns_s"_s, 20.0);
+  panel.applyLoadedParameters(params);
+  panel.setDeviceReadback({{u"ref_curve"_s, 1}}, status, ready);
+
+  panel.findChild<QPushButton*>(u"spinModeOuter"_s)->click();
+  panel.findChild<QPushButton*>(u"spinOuterExciteSine"_s)->click();
+  QApplication::processEvents();
+
+  auto* metricsBar = panel.findChild<QFrame*>(u"spinRefMetricsBar"_s);
+  auto* errBtn = panel.findChild<QPushButton*>(u"spinScopeErrBtn"_s);
+  auto* win5Btn = panel.findChild<QPushButton*>(u"spinRefWin5"_s);
+  auto* win30Btn = panel.findChild<QPushButton*>(u"spinRefWin30"_s);
+  auto* scopeSample = panel.findChild<QLabel*>(u"spinScopeSample"_s);
+  auto* legendBox = panel.findChild<QWidget*>(u"spinScopeLegend"_s);
+  auto* confirm = panel.findChild<QCheckBox*>(u"spinConfirmCheck"_s);
+  auto* start = panel.findChild<QPushButton*>(u"spinStartButton"_s);
+  auto* banner = panel.findChild<QFrame*>(u"spinBanner"_s);
+  auto* bannerText = panel.findChild<QLabel*>(u"spinBannerText"_s);
+  auto* wavePlot =
+      dynamic_cast<WavePlot*>(panel.findChild<QWidget*>(u"spinWavePlot"_s));
+  Require(metricsBar && errBtn && win5Btn && win30Btn && scopeSample &&
+              legendBox && confirm && start && banner && bannerText && wavePlot,
+          "ref curve panel widgets missing");
+  confirm->setChecked(true);
+  Require(metricsBar->isVisibleTo(&panel),
+          "sine panel metricsBar must be visible");
+  Require(start->isEnabled(), "sine panel startBtn must be enabled");
+  Require(legendBox->findChildren<QLabel*>(u"spinLegendText"_s).size() == 4,
+          "sine panel must preserve 4 spinLegendText labels");
+  Require(wavePlot->rangeAxes().size() == 4,
+          "sine panel must default to time axis + 3 WavePlot value axes");
+
+  errBtn->click();
+  QApplication::processEvents();
+  const auto axesWithErr = wavePlot->rangeAxes();
+  const bool hasErrAxis =
+      std::any_of(axesWithErr.cbegin(), axesWithErr.cend(),
+                  [](const auto& ax) { return ax.label.contains(u"误差"_s); });
+  Require(axesWithErr.size() == 5 && hasErrAxis &&
+              legendBox->findChildren<QLabel*>(u"spinLegendText"_s).size() == 4,
+          "toggling error track must show 4th WavePlot track without changing "
+          "base spinLegendText count");
+
+  win5Btn->click();
+  Require(scopeSample->text().contains(u"5 s"_s),
+          "5s scope window did not update scopeSample label");
+  win30Btn->click();
+  Require(scopeSample->text().contains(u"30 s"_s),
+          "30s scope window did not update scopeSample label");
+
+  auto* ampSpin = panel.findChild<QDoubleSpinBox*>(u"spinRefAmp"_s);
+  auto* wirePill = panel.findChild<QLabel*>(u"spinRefWirePill"_s);
+  Require(ampSpin && wirePill, "spinRefAmp or spinRefWirePill missing");
+  ampSpin->setValue(0.0);
+  QApplication::processEvents();
+  Require(!start->isEnabled() && banner->isVisible() &&
+              banner->property("tone").toString() == u"danger"_s &&
+              wirePill->property("tone").toString() == u"danger"_s,
+          "zero curve amplitude must trip danger blocker");
+
+  panel.findChild<QPushButton*>(u"spinRefPreset-1"_s)->click();
+  QApplication::processEvents();
+  Require(start->isEnabled() && !banner->isVisible(),
+          "preset button must restore valid curve configuration");
+
+  panel.setDeviceReadback({{u"ref_curve"_s, 0}}, status, ready);
+  QApplication::processEvents();
+  Require(!start->isEnabled() && banner->isVisible() &&
+              bannerText->text().contains(u"info.ref_curve"_s),
+          "info.ref_curve=0 must warn and disable start");
+}
+
+void TestRefCurveRealProtocolAndLiveFf() {
+  // 1. info.ref_curve == 0 拒绝启动参考曲线。
+  {
+    auto board = std::make_shared<FakeBoardState>();
+    board->outerLoopMode = 1;
+    board->infoRefCurve = 0;
+    guide::SpinController ctrl;
+    ctrl.setSimulatedMode(false, true);
+    int failed = 0;
+    QList<bool> activeEvents;
+    QObject::connect(&ctrl, &guide::SpinController::operationFailed,
+                     [&] { ++failed; });
+    QObject::connect(&ctrl, &guide::SpinController::activeChanged,
+                     [&](bool a) { activeEvents.append(a); });
+    guide::SpinTarget target;
+    target.mode = guide::SpinMode::Outer;
+    target.outerLoop = guide::SpinOuterLoop::Position;
+    target.outerCmd = guide::SpinOuterCmd::Position;
+    target.excitation = guide::SpinExcitation::Sine;
+    target.durationSec = 8.0;
+    target.parameters = {{u"outer_loop_mode"_s, 1},
+                         {u"velocity_kp"_s, 0.6},
+                         {u"cascade_position_kp"_s, 18.0},
+                         {u"trajectory_velocity_turns_s"_s, 15.0},
+                         {u"velocity_limit_turns_s"_s, 20.0},
+                         {u"torque_limit_nm"_s, 0.6},
+                         {u"torque_constant_nm_per_a"_s, 0.12}};
+    ctrl.startSpin(target,
+                   [board] { return std::make_unique<FakeConsole>(board); });
+    Require(WaitUntil([&] { return activeEvents.size() == 2 && failed >= 1; }),
+            "unsupported ref_curve did not fail cleanly");
+    Require(!board->commands.contains(u"start position"_s),
+            "must not start position when info.ref_curve == 0");
+  }
+
+  // 2. 运行 Sine 曲线：即使 STREAM_FLAG_REFERENCE_VALID==0 也能反推出
+  // posRefTurns，且支持在线 ref ff 0 切换。
+  {
+    auto board = std::make_shared<FakeBoardState>();
+    board->outerLoopMode = 1;
+    board->infoUartStream = 1;
+    board->infoRefCurve = 1;
+    board->ram.insert(u"velocity_kp"_s, 0.6);
+    board->ram.insert(u"cascade_position_kp"_s, 18.0);
+    board->ram.insert(u"trajectory_velocity_turns_s"_s, 15.0);
+    board->ram.insert(u"trajectory_accel_turns_s2"_s, 40.0);
+    board->ram.insert(u"torque_constant_nm_per_a"_s, 0.12);
+    board->ram.insert(u"torque_limit_nm"_s, 0.6);
+
+    StreamSample s{};
+    s.tick = 2000000U;
+    s.state = 3U;  // StreamWire "position" state
+    s.flags = STREAM_FLAG_PWM | STREAM_FLAG_FRESH | STREAM_FLAG_ENCODER_VALID;
+    s.position_whole = 1;
+    s.position_turn = 0.25f;
+    s.position_error = -0.10f;
+    s.velocity = 1.2f;
+    s.iq = 0.25f;
+    s.iq_ref = 0.27f;
+    board->queuedStreamLines.append(EncodeTestStreamFrame(s));
+
+    guide::SpinController ctrl;
+    ctrl.setSimulatedMode(false, true);
+    QList<bool> activeEvents;
+    QList<guide::SpinTelemetry> samples;
+    QObject::connect(&ctrl, &guide::SpinController::activeChanged,
+                     [&](bool a) { activeEvents.append(a); });
+    QObject::connect(
+        &ctrl, &guide::SpinController::telemetryUpdated,
+        [&](const guide::SpinTelemetry& tel) { samples.append(tel); });
+
+    guide::SpinTarget target;
+    target.mode = guide::SpinMode::Outer;
+    target.outerLoop = guide::SpinOuterLoop::Position;
+    target.outerCmd = guide::SpinOuterCmd::Position;
+    target.excitation = guide::SpinExcitation::Sine;
+    target.durationMode = guide::SpinDurationMode::Continuous;
+    target.durationSec = 8.0;
+    target.refCurve.posAmpTurns = 0.5;
+    target.refCurve.freqHz = 0.5;
+    target.refCurve.feedforward = true;
+    target.parameters = {{u"outer_loop_mode"_s, 1},
+                         {u"velocity_kp"_s, 0.6},
+                         {u"cascade_position_kp"_s, 18.0},
+                         {u"trajectory_velocity_turns_s"_s, 15.0},
+                         {u"velocity_limit_turns_s"_s, 20.0},
+                         {u"torque_limit_nm"_s, 0.6},
+                         {u"torque_constant_nm_per_a"_s, 0.12}};
+    ctrl.startSpin(target,
+                   [board] { return std::make_unique<FakeConsole>(board); });
+    Require(WaitUntil([&] {
+              return ctrl.phase() == guide::SpinPhase::Running &&
+                     samples.size() >= 1;
+            }),
+            "real ref curve stream run did not start");
+    Require(std::abs(samples[0].posRefTurns - 1.35) < 1e-4,
+            "outer stream sample must reconstruct posRefTurns when "
+            "REFERENCE_VALID bit is 0");
+
+    auto noFfTarget = target;
+    noFfTarget.refCurve.feedforward = false;
+    ctrl.updateTarget(noFfTarget);
+    Require(WaitUntil([&] {
+              std::lock_guard<std::mutex> lock(board->mutex);
+              return board->commands.contains(u"ref ff 0"_s);
+            }),
+            "live feedforward toggle did not emit ref ff 0 command");
+    Require(ctrl.phase() == guide::SpinPhase::Running,
+            "live ref ff toggle must keep run active");
+
+    ctrl.stopSpin();
+    Require(WaitUntil([&] {
+              return activeEvents.size() == 2 &&
+                     ctrl.phase() == guide::SpinPhase::Idle;
+            }),
+            "ref curve stop did not return to Idle");
+    std::lock_guard<std::mutex> lock(board->mutex);
+    Require(board->commands.contains(u"start position"_s) &&
+                board->commands.contains(u"ref sine pos 0.5 0.5 ff=1"_s) &&
+                board->commands.contains(u"stream on 200"_s) &&
+                board->commands.contains(u"stream off"_s),
+            "ref curve real protocol command sequence mismatch");
+  }
+}
+
+void TestRefCurveSimulatedPhysics() {
+  const auto runOnce = [](bool ffEnabled) {
+    guide::SpinController ctrl;
+    ctrl.setSimulatedMode(true, true);
+    guide::SpinTarget target;
+    target.mode = guide::SpinMode::Outer;
+    target.outerLoop = guide::SpinOuterLoop::Position;
+    target.outerCmd = guide::SpinOuterCmd::Position;
+    target.excitation = guide::SpinExcitation::Sine;
+    target.durationMode = guide::SpinDurationMode::Continuous;
+    target.durationSec = 8.0;
+    target.refCurve.posAmpTurns = 0.2;
+    target.refCurve.freqHz = 1.0;
+    target.refCurve.rampSec = 0.2;
+    target.refCurve.feedforward = ffEnabled;
+    target.parameters = {{u"outer_loop_mode"_s, 1},
+                         {u"velocity_kp"_s, 0.5},
+                         {u"cascade_position_kp"_s, 10.0},
+                         {u"trajectory_velocity_turns_s"_s, 15.0},
+                         {u"trajectory_accel_turns_s2"_s, 80.0},
+                         {u"pll_filter_hz"_s, 400.0},
+                         {u"torque_constant_nm_per_a"_s, 0.12},
+                         {u"torque_limit_nm"_s, 0.6},
+                         {u"velocity_limit_turns_s"_s, 20.0},
+                         {u"current_limit_a"_s, 2.0}};
+    ctrl.setSimulatedParameters(target.parameters);
+
+    QVector<guide::RefCurveSample> trace;
+    QObject::connect(&ctrl, &guide::SpinController::telemetryUpdated,
+                     [&](const guide::SpinTelemetry& tel) {
+                       trace.push_back({tel.timeSec, tel.posTurns,
+                                        tel.posRefTurns, tel.currentLimited});
+                     });
+    ctrl.startSpin(target);
+    Require(
+        ctrl.phase() == guide::SpinPhase::Running &&
+            WaitUntil(
+                [&] { return trace.size() >= 60 && trace.last().t >= 1.25; },
+                8000),
+        "simulated sine ref curve did not advance cleanly");
+    ctrl.stopSpin();
+    Require(WaitUntil([&] { return ctrl.phase() == guide::SpinPhase::Idle; }),
+            "simulated sine ref curve did not stop cleanly");
+    return guide::computeRefCurveMetrics(trace, guide::RefCurveKind::Sine, 1.0,
+                                         0.2);
+  };
+
+  const auto withFf = runOnce(true);
+  const auto noFf = runOnce(false);
+  if (!(withFf.hasData && withFf.inSteady && withFf.hasHarmonic &&
+        noFf.hasData && noFf.inSteady && noFf.hasHarmonic &&
+        withFf.rmsErr < noFf.rmsErr)) {
+    std::fprintf(stderr,
+                 "sim ff check failed: ffOn(rms=%.5f lag=%.2f amp=%.1f) "
+                 "ffOff(rms=%.5f lag=%.2f amp=%.1f)\n",
+                 withFf.rmsErr, withFf.phaseLagDeg.value_or(0.0),
+                 withFf.ampRatioPct.value_or(0.0), noFf.rmsErr,
+                 noFf.phaseLagDeg.value_or(0.0),
+                 noFf.ampRatioPct.value_or(0.0));
+  }
+  Require(withFf.hasData && withFf.inSteady && withFf.hasHarmonic &&
+              noFf.hasData && noFf.inSteady && noFf.hasHarmonic &&
+              withFf.rmsErr < noFf.rmsErr,
+          "simulated feedforward must reduce steady-state sine tracking error");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -2789,5 +3211,9 @@ int main(int argc, char** argv) {
   TestImpedancePanelAndIsolation();
   TestImpedanceRealProtocolAndStream();
   TestImpedanceSimulatedPhysicsAndPoke();
+  TestRefCurveMathAndMetrics();
+  TestRefCurvePanelAndErrorTrack();
+  TestRefCurveRealProtocolAndLiveFf();
+  TestRefCurveSimulatedPhysics();
   return 0;
 }

@@ -142,6 +142,8 @@ add_library(workbench_guide STATIC
     src/hardware_guide/hardware_guide_page.cpp
     src/hardware_guide/guide_calibration_panel.cpp
     src/hardware_guide/guide_library_panel.cpp
+    src/hardware_guide/guide_ref_curve.cpp
+    src/hardware_guide/guide_ref_curve.hpp
     src/hardware_guide/guide_spin_panel.cpp
     src/hardware_guide/guide_spin_panel.hpp
     src/hardware_guide/guide_spin_session.cpp

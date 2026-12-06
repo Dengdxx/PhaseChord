@@ -46,5 +46,12 @@
   "board_sample": "本拍电流或编码器未达到使能条件，核对 raw_valid、encoder_valid、timing_errors。",
   "impedance_state": "轴未处于 impedance 运行态，无法受理阻抗目标指令。",
   "impedance_parameter": "阻抗五字段须为有限数，且刚度 Kp 与阻尼 Kd 须大于等于 0。",
+  "ref_curve": "当前固件未声明板载参考曲线能力（info.ref_curve≠1），请刷写新固件或切回恒定/往复。",
+  "ref_amp": "参考曲线幅值须为有限正数。",
+  "ref_bias": "参考曲线直流偏置须为有限数。",
+  "ref_freq": "参考曲线频率须在 0.05 ~ 15 Hz 范围内。",
+  "ref_chirp_order": "线性扫频的终止频率须高于起始频率。",
+  "ref_duration": "线性扫频时长须在 1 ~ 60 s 范围内。",
+  "ref_inactive": "当前未处于参考曲线跟踪运行中，无法切换在线前馈。",
   "unknown_action": "该固件不识别此动作名。"
 }

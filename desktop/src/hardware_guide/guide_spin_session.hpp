@@ -14,6 +14,8 @@
 #include <memory>
 #include <mutex>
 
+#include "hardware_guide/guide_ref_curve.hpp"
+
 namespace bench {
 class Console;
 }
@@ -30,7 +32,29 @@ enum class SpinOuterCmd { Position, Velocity };
 enum class SpinOuterLoop { Position, Impedance };
 
 /** 试转期间的目标激励方式。 */
-enum class SpinExcitation { Constant, Step };
+enum class SpinExcitation { Constant, Step, Sine, Triangle, Chirp };
+
+/** 判断激励方式是否属于 1 kHz 外环参考曲线（正弦 / 三角 / 扫频）。 */
+inline bool isCurveExcitation(SpinExcitation excitation) {
+  return excitation == SpinExcitation::Sine ||
+         excitation == SpinExcitation::Triangle ||
+         excitation == SpinExcitation::Chirp;
+}
+
+/** 将外环参考曲线激励枚举映射到 RefCurveKind；恒定/往复返回空。 */
+inline std::optional<RefCurveKind> curveKindFromExcitation(
+    SpinExcitation excitation) {
+  switch (excitation) {
+    case SpinExcitation::Sine:
+      return RefCurveKind::Sine;
+    case SpinExcitation::Triangle:
+      return RefCurveKind::Triangle;
+    case SpinExcitation::Chirp:
+      return RefCurveKind::Chirp;
+    default:
+      return std::nullopt;
+  }
+}
 
 /** 试转时长约束方式。 */
 enum class SpinDurationMode { Timed, Continuous };
@@ -90,6 +114,7 @@ struct SpinTarget {
   double velSpeedRps = 6.0;
   int velDir = 1;
   double posMoveTurns = 1.0;
+  SpinRefCurveConfig refCurve;
   SpinImpedanceTarget impedance;
   QJsonObject parameters;
 };

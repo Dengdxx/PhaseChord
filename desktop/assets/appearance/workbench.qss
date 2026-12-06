@@ -349,6 +349,30 @@ QLabel#spinImpFbTransport, QLabel#spinImpFbTorque { color: @mutedText@; font-fam
 QLabel#spinImpFbPill { background: @successBg@; color: @successInk@; border: 1px solid @panelLine@; border-radius: 4px; padding: 1px 6px; font-size: 12px; font-weight: 600; }
 QLabel#spinImpFbPill[tone="warn"] { background: @warningBg@; color: @warningInk@; border-color: @warningBorder@; }
 QLabel#spinImpFbPill[tone="danger"] { background: @dangerBg@; color: @dangerInk@; border-color: @dangerBorder@; }
+QFrame#spinRefCell { background: @insetSurface@; border: 1px solid @panelLine@; border-radius: 6px; }
+QFrame#spinRefCell[invalid="true"] { background: @dangerBg@; border-color: @dangerBorder@; }
+QWidget#guidePage QFrame#spinRefCell QFrame#spinCellCtrl QDoubleSpinBox {
+    background: transparent; color: @controlText@; border: 0; border-radius: 0;
+    padding: 0px; min-height: 18px; font-family: Consolas; font-size: 14px; }
+QWidget#guidePage QFrame#spinRefCell QLineEdit { background: transparent; border: 0; padding: 0px; min-height: 0px; font-family: Consolas; font-size: 14px; }
+QFrame#spinRefSummaryCard { background: @detail@; border: 1px solid @panelLine@; border-radius: 6px; }
+QFrame#spinRefWireBar { background: @insetSurface@; border: 1px solid @panelLine@; border-radius: 6px; }
+QLabel#spinRefWireProto { background: @subtle@; color: @headingText@; border: 1px solid @panelLine@; border-radius: 4px; padding: 1px 6px; font-family: Consolas; font-size: 12px; font-weight: 600; }
+QLabel#spinRefWireText { color: @controlText@; font-family: Consolas; font-size: 12px; }
+QLabel#spinRefWirePeaks { color: @mutedText@; font-family: Consolas; font-size: 12px; }
+QLabel#spinRefWirePill { background: @successBg@; color: @successInk@; border: 1px solid @panelLine@; border-radius: 4px; padding: 1px 6px; font-size: 12px; font-weight: 600; }
+QLabel#spinRefWirePill[tone="warn"] { background: @warningBg@; color: @warningInk@; border-color: @warningBorder@; }
+QLabel#spinRefWirePill[tone="danger"] { background: @dangerBg@; color: @dangerInk@; border-color: @dangerBorder@; }
+QFrame#spinRefMetricsBar { background: @insetSurface@; border: 0; border-bottom: 1px solid @rowLine@; }
+QLabel#spinRefTag { background: @subtle@; color: @headingText@; border: 1px solid @panelLine@; border-radius: 4px; padding: 1px 6px; font-size: 12px; font-weight: 600; }
+QLabel#spinRefMetricPill { color: @controlText@; font-family: Consolas; font-size: 12px; }
+QPushButton#spinRefFfBtn, QPushButton#spinScopeErrBtn {
+    background: @surface@; color: @controlText@; border: 1px solid @controlLine@;
+    border-radius: 5px; padding: 2px 8px; min-height: 18px; font-size: 13px; }
+QPushButton#spinRefFfBtn:checked, QPushButton#spinScopeErrBtn:checked {
+    background: @selection@; color: @selectionText@; border-color: @controlHoverLine@; font-weight: 600; }
+QPushButton#spinRefFfBtn:hover, QPushButton#spinScopeErrBtn:hover {
+    background: @controlHover@; border-color: @controlHoverLine@; }
 
 QWidget#motorProfilePage, QWidget#motorProfileSlot { background: @window@; }
 QFrame#motorProfileShell { background: @surface@; border: 1px solid @panelLine@; border-radius: 10px; }

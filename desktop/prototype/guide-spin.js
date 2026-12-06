@@ -93,11 +93,22 @@
   });
 
   const SAMPLE_PERIOD_MS = 200;
+  const CURVE_SAMPLE_DT_SEC = 0.02;
+  const CURVE_TICK_MS = 40;
+  const CURVE_SUBSTEPS = 20;
   const MAX_HISTORY_SAMPLES = 150;
   const HEARTBEAT_INTERVAL_MS = 75;
   const WATCHDOG_TIMEOUT_MS = 500;
   const STOP_RAMP_RATE_AS = 1.0;
   const STEP_PERIODS = [1.0, 2.0, 4.0];
+  const CASCADE_EXAMPLE_GAINS = Object.freeze({
+    velocity_kp: 0.08,
+    velocity_ki: 0.35,
+    velocity_integral_limit_nm: 0,
+    cascade_position_kp: 6.0,
+    trajectory_velocity_turns_s: 12.0,
+    trajectory_accel_turns_s2: 60.0,
+  });
 
   function getActiveKt() {
     return Math.max(0.01, uiState.benchApplied.torque_constant_nm_per_a || 0.12);
@@ -153,16 +164,19 @@
     return n > 0.0005 ? `+${absText}` : n < -0.0005 ? `-${absText}` : '0.' + '0'.repeat(digits);
   };
 
-  function createEmptyHistory(iqRef = 0.5, speedRef = null, posRef = null, encoderValid = true) {
+  function createEmptyHistory(iqRef = 0.5, speedRef = null, posRef = null, encoderValid = true, count = MAX_HISTORY_SAMPLES, windowSec = 30) {
     const arr = [];
-    for (let i = 0; i < MAX_HISTORY_SAMPLES; i += 1) {
+    for (let i = 0; i < count; i += 1) {
+      const t = count > 1 ? (i / (count - 1)) * windowSec : 0;
       arr.push({
+        t,
         iq: 0,
         ref: iqRef,
         speedRps: encoderValid ? 0 : null,
         speedRef: encoderValid ? speedRef : null,
         posTurns: encoderValid ? 0 : null,
         posRef: encoderValid ? posRef : null,
+        err: null,
       });
     }
     return arr;
@@ -171,10 +185,11 @@
   const urlSearch = new URLSearchParams(location.search);
   const previewParam = urlSearch.get('spin');
   const outerParam = urlSearch.get('outer');
-  const wantsImp = urlSearch.has('impDemo') || previewParam === 'impedance' || outerParam === 'impedance';
+  const refDemoParam = urlSearch.get('refDemo') || '';
+  const wantsImp = !refDemoParam && (urlSearch.has('impDemo') || previewParam === 'impedance' || outerParam === 'impedance');
   const initialMode = previewParam === 'open' || previewParam === 'current'
     ? previewParam
-    : wantsImp || previewParam === 'outer' || previewParam === 'cascade' || previewParam === 'single'
+    : refDemoParam || wantsImp || previewParam === 'outer' || previewParam === 'cascade' || previewParam === 'single'
       ? 'outer'
       : 'current';
   const initialOuterView = wantsImp
@@ -185,11 +200,17 @@
   const uiState = {
     scenarioId: 'verified',
     mode: initialMode,
-    outerView: initialOuterView, // 'cascade' | 'single'
+    outerView: initialOuterView, // 'cascade' | 'single' | 'impedance'
     outerLoopMode: 1, // 设备 RAM 中生效的控制器：1 = 串联，0 = 单环
     outerCmd: 'pos', // 'pos' | 'vel'
-    excitation: 'const', // 'const' | 'step'
+    excitation: 'const', // 'const' | 'step' | 'sine' | 'triangle' | 'chirp'
     stepPeriodSec: 2.0,
+    scopeWindowSec: 30,
+    showErrorTrack: true,
+    runSamples: [],
+    lastMetrics: null,
+    refDemoKind: refDemoParam,
+    refDemoSeeded: false,
 
     iqTarget: 0.5,
     olVoltageV: 1.5,
@@ -244,6 +265,7 @@
 
     history: createEmptyHistory(0.5, null, null, true),
     tickTimer: null,
+    tickIntervalMs: SAMPLE_PERIOD_MS,
     stopTimer: null,
   };
 
@@ -318,6 +340,14 @@
     return innerChanged || curLimChanged;
   }
 
+  function isCurveExcitation(ex = uiState.excitation) {
+    return Boolean(window.RefCurveGuide?.isCurveExcitation?.(ex));
+  }
+
+  function isOuterCurveSelected() {
+    return uiState.mode === 'outer' && !isImpSelected() && isCurveExcitation(uiState.excitation);
+  }
+
   function isImpSelected() {
     return uiState.mode === 'outer' && uiState.outerView === 'impedance';
   }
@@ -377,15 +407,21 @@
     }
 
     if (missingLabels.length > 0) {
+      const canSeedCascade = uiState.outerView === 'cascade' && !missingKt;
       return {
         tone: 'warn',
         title: `未就绪：缺 ${missingLabels.length} 项`,
         detail: `需配置 ${missingLabels.join('、')}，再写入 RAM。`,
-        action: missingKt ? { id: 'open-bench', label: '台架参数…' } : null,
+        action: missingKt
+          ? { id: 'open-bench', label: '台架参数…' }
+          : canSeedCascade
+            ? { id: 'seed-cascade-gains', label: '填入示例增益' }
+            : null,
       };
     }
 
     const applied = uiState.outerApplied;
+    const isCurve = isCurveExcitation(uiState.excitation);
     if (uiState.outerView === 'cascade') {
       if (command === 'pos' &&
           !validCascadeMoveLimit(applied.trajectory_velocity_turns_s, applied.velocity_limit_turns_s)) {
@@ -393,15 +429,32 @@
           tone: 'warn',
           title: '未就绪：移动限速',
           detail: '串联位移的移动限速须大于 0，且低于超速保护阈值。',
-          action: null,
+          action: { id: 'seed-cascade-gains', label: '填入示例增益' },
         };
       }
-      if (command === 'vel' &&
+      if (!isCurve && command === 'vel' &&
           !validCascadeVelocity(uiState.velSpeedRps, applied.velocity_limit_turns_s)) {
         return {
           tone: 'warn',
           title: '定速目标超出范围',
           detail: '串联定速的目标速度绝对值须低于超速保护阈值。',
+          action: null,
+        };
+      }
+    }
+    if (isCurve && window.RefCurveGuide) {
+      const check = window.RefCurveGuide.validate(
+        uiState.excitation,
+        command,
+        applied,
+        uiState.outerLoopMode,
+        uiState.durationSec,
+      );
+      if (!check.ok) {
+        return {
+          tone: 'danger',
+          title: '参考曲线超出边界',
+          detail: check.message,
           action: null,
         };
       }
@@ -606,6 +659,14 @@
       };
     }
     if (uiState.mode === 'outer') {
+      if (isCurveExcitation(uiState.excitation) && window.RefCurveGuide) {
+        const ref0 = window.RefCurveGuide.evaluate(uiState.excitation, uiState.outerCmd, 0, uiState.durationSec);
+        return {
+          iqRef: 0,
+          speedRef: ref0.vel,
+          posRef: ref0.pos,
+        };
+      }
       return {
         iqRef: 0,
         speedRef: uiState.outerCmd === 'vel' ? uiState.velDir * uiState.velSpeedRps : 0,
@@ -628,9 +689,11 @@
     }
   }
 
-  function pushSample(iq, ref, speedRps, speedRef, posTurns = null, posRef = null) {
-    uiState.history.push({ iq, ref, speedRps, speedRef, posTurns, posRef });
-    if (uiState.history.length > MAX_HISTORY_SAMPLES) {
+  function pushSample(iq, ref, speedRps, speedRef, posTurns = null, posRef = null, err = null, t = uiState.elapsedSec) {
+    const runningCurve = (uiState.activeMode === 'outer' && isCurveExcitation(uiState.excitation)) || isOuterCurveSelected();
+    const maxSamples = runningCurve ? Math.max(100, Math.round(uiState.scopeWindowSec / CURVE_SAMPLE_DT_SEC)) : MAX_HISTORY_SAMPLES;
+    uiState.history.push({ t, iq, ref, speedRps, speedRef, posTurns, posRef, err });
+    while (uiState.history.length > maxSamples) {
       uiState.history.shift();
     }
   }
@@ -638,12 +701,156 @@
   function syncIdleRefPreview() {
     if (uiState.phase !== 'idle' || uiState.simFlags.remoteActive) return;
     const ctx = getHostContext();
+    if (isOuterCurveSelected() && window.RefCurveGuide) {
+      if (!uiState.hasRunTrace) {
+        const count = 200;
+        const win = Math.max(5, uiState.scopeWindowSec || 10);
+        const kt = getActiveKt();
+        const curLim = Math.max(0.2, uiState.benchApplied.current_limit_a);
+        const ffOn = window.RefCurveGuide.state.feedforward;
+        const arr = [];
+        for (let i = 0; i < count; i += 1) {
+          const t = count > 1 ? (i / (count - 1)) * win : 0;
+          const ref = window.RefCurveGuide.evaluate(uiState.excitation, uiState.outerCmd, t, uiState.durationSec);
+          const fBlend = Math.abs(ref.vel) < 1e-4 ? 0 : ref.vel / (Math.abs(ref.vel) + 0.05);
+          const estTorque = ffOn ? 0.00075 * Math.PI * 2 * ref.acc + 0.006 * fBlend : 0;
+          const estIq = clamp(estTorque / kt, -curLim, curLim);
+          arr.push({
+            t,
+            iq: 0,
+            ref: estIq,
+            speedRps: ctx.encoderValid ? 0 : null,
+            speedRef: ctx.encoderValid ? ref.vel : null,
+            posTurns: ctx.encoderValid ? 0 : null,
+            posRef: ctx.encoderValid ? ref.pos : null,
+            err: null,
+          });
+        }
+        uiState.history = arr;
+        uiState.currentIqRef = arr[0]?.ref || 0;
+        uiState.lastMetrics = null;
+      }
+      return;
+    }
     const targets = getIdleTargets();
     uiState.currentIqRef = targets.iqRef;
     if (!uiState.hasRunTrace) {
       uiState.history = createEmptyHistory(targets.iqRef, targets.speedRef, targets.posRef, ctx.encoderValid);
       return;
     }
+  }
+
+  function stepOuterCurveSample(dtSampleSec, ctx) {
+    const o = uiState.outerApplied;
+    const kt = getActiveKt();
+    const curLimit = Math.max(0.2, uiState.benchApplied.current_limit_a);
+    const cascade = uiState.outerLoopMode === 1;
+    const maxSpd = cascade ? o.velocity_limit_turns_s : Math.max(1, o.velocity_limit_turns_s);
+    const iMax = Math.max(
+      0,
+      cascade
+        ? (o.velocity_integral_limit_nm > 0
+            ? Math.min(o.velocity_integral_limit_nm, o.torque_limit_nm)
+            : o.torque_limit_nm)
+        : o.position_integral_limit_nm,
+    );
+    const isVelCmd = uiState.outerCmd === 'vel';
+    const subSteps = Math.max(1, Math.round(dtSampleSec * 1000));
+    const subDt = dtSampleSec / subSteps;
+    const bwHz = clamp(uiState.innerApplied.current_bandwidth_hz || 200, 20, 2000);
+    const alphaI = 1 - Math.exp(-Math.PI * 2 * bwHz * subDt);
+    const ffOn = window.RefCurveGuide.state.feedforward;
+    const moveLimit = cascade ? (o.trajectory_velocity_turns_s > 0 ? o.trajectory_velocity_turns_s : maxSpd) : maxSpd;
+
+    let clampedIqRef = 0;
+    let lastTorque = 0;
+    let saturated = false;
+    let lastRef = null;
+
+    for (let step = 0; step < subSteps; step += 1) {
+      const simT = uiState.elapsedSec + step * subDt;
+      const ref = window.RefCurveGuide.evaluate(uiState.excitation, uiState.outerCmd, simT, uiState.durationSec);
+      lastRef = ref;
+      const posErr = isVelCmd ? 0 : uiState.simPosTurns - ref.pos;
+      const desiredVel = ffOn ? ref.vel : 0;
+      const desiredAcc = ffOn ? ref.acc : 0;
+      const speedRef = isVelCmd
+        ? ref.vel
+        : cascade
+          ? clamp(desiredVel - o.cascade_position_kp * posErr, -moveLimit, moveLimit)
+          : ref.vel;
+      const velErr = uiState.currentSpeedRps - speedRef;
+      const pdNm = cascade ? o.velocity_kp * velErr : o.position_kp * posErr + o.position_kd * velErr;
+      const integralRate = cascade ? velErr * o.velocity_ki : posErr * o.position_ki;
+      const nextInt = clamp(uiState.simIntegralNm + integralRate * subDt, -iMax, iMax);
+
+      const jFf = ffOn ? 0.00075 * Math.PI * 2 * desiredAcc : 0;
+      const fBlend = Math.abs(speedRef) < 1e-4 ? 0 : speedRef / (Math.abs(speedRef) + 0.05);
+      const fFf = ffOn ? 0.006 * fBlend : 0;
+      const ffNm = jFf + fFf;
+
+      const minT = Math.max(-o.torque_limit_nm, -curLimit * kt);
+      const maxT = Math.min(o.torque_limit_nm, curLimit * kt);
+      const prevTorque = ffNm - (pdNm + uiState.simIntegralNm);
+      const dT = clamp(
+        uiState.simIntegralNm - nextInt,
+        Math.min(0, minT - prevTorque),
+        Math.max(0, maxT - prevTorque),
+      );
+      uiState.simIntegralNm -= dT;
+      const rawTorque = ffNm - (pdNm + uiState.simIntegralNm);
+      const cmdTorque = clamp(rawTorque, -o.torque_limit_nm, o.torque_limit_nm);
+      lastTorque = cmdTorque;
+      const rawIqRef = cmdTorque / kt;
+      clampedIqRef = clamp(rawIqRef, -curLimit, curLimit);
+      if (Math.abs(rawTorque) > o.torque_limit_nm + 1e-4 || Math.abs(rawIqRef) > curLimit + 1e-4) {
+        saturated = true;
+      }
+
+      uiState.currentIq += (clampedIqRef - uiState.currentIq) * alphaI;
+      const wRad = uiState.currentSpeedRps * Math.PI * 2;
+      const fric = 0.008 * (uiState.currentSpeedRps / (Math.abs(uiState.currentSpeedRps) + 0.05));
+      const netTorque = uiState.currentIq * kt - 0.00025 * wRad - fric;
+      uiState.currentSpeedRps = clamp(
+        uiState.currentSpeedRps + ((netTorque / 0.0008) * subDt) / (Math.PI * 2),
+        -maxSpd,
+        maxSpd,
+      );
+      uiState.simPosTurns += uiState.currentSpeedRps * subDt;
+    }
+
+    const tEnd = uiState.elapsedSec + dtSampleSec;
+    uiState.elapsedSec = tEnd;
+    const refEnd = window.RefCurveGuide.evaluate(uiState.excitation, uiState.outerCmd, tEnd, uiState.durationSec);
+    uiState.simRefVelRps = refEnd.vel;
+    uiState.simRefPosTurns = isVelCmd ? uiState.simPosTurns : refEnd.pos;
+    uiState.simPosGoalTurns = uiState.simRefPosTurns;
+    uiState.currentIqRef = clampedIqRef;
+    uiState.currentTorqueNm = Math.abs(lastTorque);
+    uiState.limitActive = saturated;
+    uiState.currentId = Math.sin(tEnd * 4.0) * 0.015;
+    uiState.currentVq = uiState.currentSpeedRps * 0.095 + uiState.currentIq * 0.42;
+    uiState.busVoltageRead = uiState.benchApplied.bus_voltage_v - Math.abs(uiState.currentIq) * 0.1;
+
+    const valNow = isVelCmd ? uiState.currentSpeedRps : uiState.simPosTurns;
+    const refNow = isVelCmd ? refEnd.vel : refEnd.pos;
+    const errVal = valNow - refNow;
+    uiState.runSamples.push({ t: tEnd, val: valNow, ref: refNow, limited: saturated });
+    if (uiState.runSamples.length > 1500) {
+      uiState.runSamples.shift();
+    }
+    uiState.lastMetrics = window.RefCurveGuide.computeMetrics(uiState.runSamples, uiState.excitation, uiState.outerCmd);
+
+    pushSample(
+      uiState.currentIq,
+      clampedIqRef,
+      ctx.encoderValid ? uiState.currentSpeedRps : null,
+      ctx.encoderValid ? refEnd.vel : null,
+      ctx.encoderValid ? uiState.simPosTurns : null,
+      ctx.encoderValid && !isVelCmd ? refEnd.pos : null,
+      ctx.encoderValid ? errVal : null,
+      tEnd,
+    );
   }
 
   function recordTelemetrySample() {
@@ -700,10 +907,28 @@
       return;
     }
 
-    const dtSec = SAMPLE_PERIOD_MS / 1000;
+    const curveActive = runningMode === 'outer' && isCurveExcitation(uiState.excitation) && window.RefCurveGuide;
+    const dtSec = curveActive ? CURVE_SAMPLE_DT_SEC : SAMPLE_PERIOD_MS / 1000;
     const curLimit = uiState.benchApplied.current_limit_a;
 
     if (uiState.phase === 'running') {
+      if (curveActive) {
+        if (uiState.simFlags.driveFault && uiState.elapsedSec > 1.2) {
+          triggerFaultLatch('过流跳闸');
+          return;
+        }
+        const stepsPerTick = Math.max(1, Math.round(CURVE_TICK_MS / (CURVE_SAMPLE_DT_SEC * 1000)));
+        for (let s = 0; s < stepsPerTick; s += 1) {
+          stepOuterCurveSample(CURVE_SAMPLE_DT_SEC, ctx);
+        }
+        uiState.heartbeatCount = Math.max(1, Math.floor(uiState.elapsedSec / (HEARTBEAT_INTERVAL_MS / 1000)));
+        uiState.lastHeartbeatAgoMs = Math.round((uiState.elapsedSec * 1000) % HEARTBEAT_INTERVAL_MS) + 6;
+        if (uiState.durationMode === 'timed' && uiState.elapsedSec >= uiState.durationSec) {
+          beginRampStop('定时时间到');
+        }
+        return;
+      }
+
       uiState.elapsedSec = (Date.now() - uiState.runStartMs) / 1000;
       uiState.heartbeatCount += Math.round(SAMPLE_PERIOD_MS / HEARTBEAT_INTERVAL_MS);
       uiState.lastHeartbeatAgoMs = ((Date.now() - uiState.runStartMs) % HEARTBEAT_INTERVAL_MS) + 12;
@@ -907,37 +1132,51 @@
     }
 
     if (uiState.phase === 'stopping') {
-      const stepDown = STOP_RAMP_RATE_AS * dtSec;
-      uiState.currentIqRef = 0;
-      if (Math.abs(uiState.currentIq) <= stepDown) {
-        uiState.currentIq = 0;
-      } else {
-        uiState.currentIq -= Math.sign(uiState.currentIq) * stepDown;
+      const steps = curveActive ? Math.max(1, Math.round(CURVE_TICK_MS / (CURVE_SAMPLE_DT_SEC * 1000))) : 1;
+      const stepDt = curveActive ? CURVE_SAMPLE_DT_SEC : dtSec;
+      const stepDown = STOP_RAMP_RATE_AS * stepDt;
+      const dampFactor = curveActive ? 0.95 : 0.78;
+      for (let s = 0; s < steps; s += 1) {
+        uiState.elapsedSec += stepDt;
+        uiState.currentIqRef = 0;
+        if (Math.abs(uiState.currentIq) <= stepDown) {
+          uiState.currentIq = 0;
+        } else {
+          uiState.currentIq -= Math.sign(uiState.currentIq) * stepDown;
+        }
+        uiState.currentVq *= curveActive ? 0.92 : 0.65;
+        uiState.currentTorqueNm = Math.abs(uiState.currentIq) * getActiveKt();
+        uiState.currentSpeedRps *= dampFactor;
+        if (Math.abs(uiState.currentSpeedRps) < 0.05) uiState.currentSpeedRps = 0;
+        uiState.simPosTurns += uiState.currentSpeedRps * stepDt;
+        pushSample(
+          uiState.currentIq,
+          0,
+          ctx.encoderValid ? uiState.currentSpeedRps : null,
+          ctx.encoderValid ? 0 : null,
+          ctx.encoderValid ? uiState.simPosTurns : null,
+          ctx.encoderValid && (runningMode === 'outer' || runningMode === 'impedance') ? uiState.simRefPosTurns : null,
+          null,
+          uiState.elapsedSec,
+        );
       }
-      uiState.currentVq *= 0.65;
-      uiState.currentTorqueNm = Math.abs(uiState.currentIq) * getActiveKt();
-      uiState.currentSpeedRps *= 0.78;
-      if (Math.abs(uiState.currentSpeedRps) < 0.05) uiState.currentSpeedRps = 0;
-      uiState.simPosTurns += uiState.currentSpeedRps * dtSec;
-      pushSample(
-        uiState.currentIq,
-        0,
-        ctx.encoderValid ? uiState.currentSpeedRps : null,
-        ctx.encoderValid ? 0 : null,
-        ctx.encoderValid ? uiState.simPosTurns : null,
-        ctx.encoderValid && (runningMode === 'outer' || runningMode === 'impedance') ? uiState.simRefPosTurns : null,
-      );
     }
   }
 
   function ensureTickerRunning() {
-    if (uiState.tickTimer) return;
+    const intervalMs = (uiState.activeMode === 'outer' && isCurveExcitation(uiState.excitation)) ? CURVE_TICK_MS : SAMPLE_PERIOD_MS;
+    if (uiState.tickTimer && uiState.tickIntervalMs === intervalMs) return;
+    if (uiState.tickTimer) {
+      clearInterval(uiState.tickTimer);
+      uiState.tickTimer = null;
+    }
+    uiState.tickIntervalMs = intervalMs;
     uiState.tickTimer = setInterval(() => {
       recordTelemetrySample();
       if (document.querySelector('.spin-workspace')) {
         patchLiveDom();
       }
-    }, SAMPLE_PERIOD_MS);
+    }, intervalMs);
   }
 
   function stopTickerIfIdle() {
@@ -994,7 +1233,12 @@
     uiState.simPosTurns = 0;
     uiState.simRefPosTurns = 0;
     uiState.simPosGoalTurns =
-      !impSelected && uiState.mode === 'outer' && uiState.outerCmd === 'pos' ? uiState.posMoveTurns : 0;
+      !impSelected && uiState.mode === 'outer' && uiState.outerCmd === 'pos' && !isCurveExcitation(uiState.excitation) ? uiState.posMoveTurns : 0;
+    uiState.runSamples = [];
+    uiState.lastMetrics = null;
+    if (!impSelected && uiState.mode === 'outer' && isCurveExcitation(uiState.excitation)) {
+      uiState.history = [];
+    }
 
     let targetDesc = '';
     if (impSelected && window.ImpedanceGuide) {
@@ -1014,13 +1258,22 @@
       targetDesc = `开环 ${formatNumber(uiState.olDir * uiState.olVoltageV)} V @ ${formatSpeedValue(uiState.olSpeedRps, uiState.olUnit)} ${getSpeedBounds(uiState.olUnit, true).label}`;
     } else if (uiState.outerCmd === 'vel') {
       const outerName = uiState.outerLoopMode === 1 ? '串联' : '单环';
-      targetDesc = `${outerName}定速 ${formatSigned(uiState.velDir * uiState.velSpeedRps, 1)} rev/s`;
+      targetDesc = isCurveExcitation(uiState.excitation)
+        ? `${outerName}定速参考曲线`
+        : `${outerName}定速 ${formatSigned(uiState.velDir * uiState.velSpeedRps, 1)} rev/s`;
     } else {
       const outerName = uiState.outerLoopMode === 1 ? '串联' : '单环';
-      targetDesc = `${outerName}位移 ${formatSigned(uiState.posMoveTurns, 2)} rev`;
+      targetDesc = isCurveExcitation(uiState.excitation)
+        ? `${outerName}位置参考曲线`
+        : `${outerName}位移 ${formatSigned(uiState.posMoveTurns, 2)} rev`;
     }
 
-    const exciteLabel = uiState.excitation === 'step' ? `，往复 ${uiState.stepPeriodSec} s` : '';
+    const curveExciteNames = { sine: '正弦', triangle: '三角', chirp: '扫频' };
+    const exciteLabel = uiState.excitation === 'step'
+      ? `，往复 ${uiState.stepPeriodSec} s`
+      : curveExciteNames[uiState.excitation]
+        ? `，${curveExciteNames[uiState.excitation]}（${window.RefCurveGuide?.state?.feedforward ? '前馈开' : '纯反馈'}）`
+        : '';
     const cadenceDesc = impSelected && window.ImpedanceGuide
       ? (ctx.linkMode === 'can'
           ? `CAN ${window.ImpedanceGuide.state.txHz} Hz 连续续期`
@@ -1214,6 +1467,8 @@
     const activeMode = uiState.activeMode || (isImpSelected() ? 'impedance' : uiState.mode);
     const isOpenView = activeMode === 'open';
     const isImpView = activeMode === 'impedance';
+    const isCurve = activeMode === 'outer' && isCurveExcitation(uiState.excitation) && Boolean(window.RefCurveGuide);
+    const hasErrTrack = isCurve && uiState.showErrorTrack;
     const twoPi = Math.PI * 2;
     const spdScale = isImpView ? twoPi : 1;
     const posScale = isImpView ? twoPi : 1;
@@ -1222,15 +1477,21 @@
     let spdMax =
       activeMode === 'open'
         ? Math.max(uiState.olSpeedRps * 1.25, 10)
-        : activeMode === 'outer' && uiState.outerCmd === 'vel'
-          ? Math.max(uiState.velSpeedRps * 1.25, 10)
-          : isImpView
-            ? 4
-            : 15;
+        : isCurve
+          ? Math.max(window.RefCurveGuide.validate(uiState.excitation, uiState.outerCmd, uiState.outerApplied, uiState.outerLoopMode, uiState.durationSec).peakVel * 1.25, 2)
+          : activeMode === 'outer' && uiState.outerCmd === 'vel'
+            ? Math.max(uiState.velSpeedRps * 1.25, 10)
+            : isImpView
+              ? 4
+              : 15;
 
     let minPos = 0;
     let maxPos = 0;
-    if (activeMode === 'outer' && uiState.outerCmd === 'pos') {
+    if (isCurve && uiState.outerCmd === 'pos') {
+      const amp = Math.max(0.05, Number(window.RefCurveGuide.state.posAmpTurns) || 0.5);
+      minPos = -amp;
+      maxPos = amp;
+    } else if (activeMode === 'outer' && uiState.outerCmd === 'pos') {
       minPos = Math.min(0, uiState.posMoveTurns, uiState.simPosGoalTurns);
       maxPos = Math.max(0, uiState.posMoveTurns, uiState.simPosGoalTurns);
     } else if (isImpView && window.ImpedanceGuide) {
@@ -1239,6 +1500,7 @@
       maxPos = Math.max(0, qRef);
     }
 
+    let errMaxRaw = uiState.outerCmd === 'vel' ? 0.15 : 0.04;
     for (let i = 0; i < uiState.history.length; i += 1) {
       const it = uiState.history[i];
       if (Math.abs(it.iq) * 1.15 > iqMax) iqMax = Math.abs(it.iq) * 1.15;
@@ -1259,19 +1521,28 @@
         if (prv < minPos) minPos = prv;
         if (prv > maxPos) maxPos = prv;
       }
+      if (it.err !== null && Number.isFinite(it.err) && Math.abs(it.err) * 1.25 > errMaxRaw) {
+        errMaxRaw = Math.abs(it.err) * 1.25;
+      }
     }
 
     const iqRounded = Math.ceil(iqMax * 2) / 2;
-    const spdRounded = isImpView ? Math.max(2, Math.ceil(spdMax / 2) * 2) : Math.ceil(spdMax / 5) * 5;
+    const spdRounded = isImpView
+      ? Math.max(2, Math.ceil(spdMax / 2) * 2)
+      : isCurve
+        ? (spdMax <= 2.5 ? Math.ceil(spdMax * 2) / 2 : spdMax <= 10 ? Math.ceil(spdMax) : Math.ceil(spdMax / 5) * 5)
+        : Math.ceil(spdMax / 5) * 5;
+    const errSteps = [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0];
+    const errRounded = errSteps.find((s) => s >= errMaxRaw) || Math.ceil(errMaxRaw);
 
     let posLo = -1.0;
     let posHi = 1.0;
     if (Math.abs(minPos) > 0.05 || Math.abs(maxPos) > 0.05) {
-      const span = Math.max(0.5, maxPos - minPos);
+      const span = Math.max(0.2, maxPos - minPos);
       const rawLo = minPos - 0.15 * span;
       const rawHi = maxPos + 0.15 * span;
-      const rawSpan = Math.max(0.5, rawHi - rawLo);
-      const step = rawSpan <= 2.5 ? 0.5 : rawSpan <= 10 ? 1 : rawSpan <= 30 ? 5 : 10;
+      const rawSpan = Math.max(0.2, rawHi - rawLo);
+      const step = rawSpan <= 0.6 ? 0.1 : rawSpan <= 1.2 ? 0.2 : rawSpan <= 2.5 ? 0.5 : rawSpan <= 10 ? 1 : rawSpan <= 30 ? 5 : 10;
       posLo = Math.floor(rawLo / step) * step;
       posHi = Math.ceil(rawHi / step) * step;
       if (posHi - posLo < step) posHi = posLo + step;
@@ -1287,6 +1558,7 @@
     const toYIq = (v) => clamp(midY - (v / iqRounded) * spanY, padY, h - padY);
     const toYSpd = (v) => clamp(midY - (v / spdRounded) * spanY, padY, h - padY);
     const toYPos = (v) => clamp(h - padY - ((v - posLo) / Math.max(0.1, posHi - posLo)) * (h - 2 * padY), padY, h - padY);
+    const toYErr = (v) => clamp(midY - (v / errRounded) * spanY, padY, h - padY);
 
     const iqPts = [];
     const refPts = [];
@@ -1294,6 +1566,7 @@
     const spdRefPts = [];
     const posPts = [];
     const posRefPts = [];
+    const errPts = [];
     const n = uiState.history.length;
 
     for (let i = 0; i < n; i += 1) {
@@ -1305,30 +1578,39 @@
       if (item.speedRef !== null) spdRefPts.push(`${x},${toYSpd(item.speedRef * spdScale).toFixed(1)}`);
       if (item.posTurns !== null) posPts.push(`${x},${toYPos(item.posTurns * posScale).toFixed(1)}`);
       if (item.posRef !== null) posRefPts.push(`${x},${toYPos(item.posRef * posScale).toFixed(1)}`);
+      if (hasErrTrack && item.err !== null && Number.isFinite(item.err)) {
+        errPts.push(`${x},${toYErr(item.err).toFixed(1)}`);
+      }
     }
 
     const posZeroY = clamp(toYPos(0), padY, h - padY);
+    const winSec = isCurve ? uiState.scopeWindowSec : 30;
+    const fmtWin = (sec) => (Math.abs(sec - Math.round(sec)) < 0.05 ? `${Math.round(sec)}s` : `${sec.toFixed(1)}s`);
+    const xLabels = [`-${fmtWin(winSec)}`, `-${fmtWin((winSec * 2) / 3)}`, `-${fmtWin(winSec / 3)}`, '现在'];
 
     return {
       isOpenView,
       isImpView,
+      isCurve,
+      hasErrTrack,
       spdUnit: isImpView ? 'rad/s' : 'rev/s',
       posUnit: isImpView ? 'rad' : 'rev',
+      errUnit: uiState.outerCmd === 'vel' ? 'rev/s' : 'rev',
       iqMax: iqRounded,
       spdMax: spdRounded,
       posLo,
       posMid,
       posHi,
       posZeroY,
+      errMax: errRounded,
+      xLabels,
       iqPoints: iqPts.join(' '),
-
       refPoints: refPts.join(' '),
       spdPoints: spdPts.join(' '),
-
       spdRefPoints: spdRefPts.join(' '),
       posPoints: posPts.join(' '),
-
       posRefPoints: posRefPts.join(' '),
+      errPoints: errPts.join(' '),
     };
   }
 
@@ -1377,12 +1659,24 @@
         kpiPos = `${formatSigned(posRad, 2)} rad`;
         kpiPosSub = `q_ref ${formatSigned(g.state.draft.q_ref, 2)} rad`;
       } else {
+        const lastPt = uiState.history.length ? uiState.history[uiState.history.length - 1] : null;
+        const hasErr = lastPt && Number.isFinite(lastPt.err);
         kpiSpeed = `${formatSigned(uiState.currentSpeedRps, 1)} rev/s`;
-        kpiSpeedSub = `${Math.round(uiState.currentSpeedRps * 60)} RPM`;
+        if (runningMode === 'outer' && uiState.outerCmd === 'vel' && isCurveExcitation(uiState.excitation) && hasErr && uiState.phase === 'running') {
+          kpiSpeedSub = `误差 ${formatSigned(lastPt.err, 2)} rev/s`;
+        } else {
+          kpiSpeedSub = `${Math.round(uiState.currentSpeedRps * 60)} RPM`;
+        }
         kpiPos = `${formatSigned(uiState.simPosTurns, 2)} rev`;
         if (runningMode === 'outer' && uiState.outerCmd === 'pos') {
-          const goalShown = uiState.phase === 'running' ? uiState.simPosGoalTurns : uiState.posMoveTurns;
-          kpiPosSub = `目标 ${formatSigned(goalShown, 2)} rev`;
+          if (isCurveExcitation(uiState.excitation) && hasErr && uiState.phase === 'running') {
+            kpiPosSub = `误差 ${formatSigned(lastPt.err, 3)} rev`;
+          } else if (isCurveExcitation(uiState.excitation)) {
+            kpiPosSub = `幅值 ±${formatNumber(window.RefCurveGuide?.state?.posAmpTurns || 0.5)} rev`;
+          } else {
+            const goalShown = uiState.phase === 'running' ? uiState.simPosGoalTurns : uiState.posMoveTurns;
+            kpiPosSub = `目标 ${formatSigned(goalShown, 2)} rev`;
+          }
         } else {
           kpiPosSub = uiState.phase === 'running' ? '累计多圈行程' : '起始参考 0';
         }
@@ -1548,6 +1842,12 @@
       : ctx.encoderValid
         ? isImp ? `${formatSigned(uiState.simPosTurns * twoPi, 2)} rad` : `${formatSigned(uiState.simPosTurns, 2)} rev`
         : '无反馈';
+    const lastHist = uiState.history.length ? uiState.history[uiState.history.length - 1] : null;
+    const trackErrVal = ctx.offline || !ctx.encoderValid || !lastHist || !Number.isFinite(lastHist.err)
+      ? '--'
+      : uiState.outerCmd === 'vel'
+        ? `${formatSigned(lastHist.err, 2)} rev/s`
+        : `${formatSigned(lastHist.err, 3)} rev`;
 
     return {
       scopeTitle: ctx.linkDown ? '连接断开 · 保留记录' : ctx.disconnected ? '未连接' : ctx.unknown || uiState.phase === 'uncertain' ? '输出未知 · 保留记录' : isBusyPhase() ? '运行记录' : uiState.hasRunTrace ? '上次运行' : '待机预览',
@@ -1579,6 +1879,7 @@
       trackIqVal,
       trackSpdVal,
       trackPosVal,
+      trackErrVal,
     };
   }
 
@@ -1605,6 +1906,7 @@
     setLiveText('trackIqVal', snap.trackIqVal);
     setLiveText('trackSpdVal', snap.trackSpdVal);
     setLiveText('trackPosVal', snap.trackPosVal);
+    setLiveText('trackErrVal', snap.trackErrVal);
     setLiveText('iqMeterVal', snap.iqMeterVal);
     setLiveText('auxMeterLabel', snap.auxLabel);
     setLiveText('auxMeterVal', snap.auxVal);
@@ -1695,8 +1997,15 @@
     setLiveText('axisPosTop', `${geom.posHi.toFixed(1)} ${geom.posUnit}`);
     setLiveText('axisPosMid', `${geom.posMid.toFixed(1)}`);
     setLiveText('axisPosBot', `${geom.posLo.toFixed(1)}`);
+    setLiveText('axisErrTop', `+${geom.errMax} ${geom.errUnit}`);
+    setLiveText('axisErrBot', `-${geom.errMax}`);
+    setLiveText('xAxis0', geom.xLabels[0]);
+    setLiveText('xAxis1', geom.xLabels[1]);
+    setLiveText('xAxis2', geom.xLabels[2]);
+    setLiveText('xAxis3', geom.xLabels[3]);
     setLiveText('trackSpdTag', `转速 (${geom.spdUnit})`);
     setLiveText('trackPosTag', geom.isImpView ? '位置 / q_ref (rad)' : `位置 (${geom.posUnit})`);
+    setLiveText('trackErrTag', uiState.outerCmd === 'vel' ? '速度误差 e_vel (rev/s)' : '位置误差 e_pos (rev)');
 
     if (isImpSelected() && window.ImpedanceGuide) {
       window.ImpedanceGuide.patchLiveDom({
@@ -1712,6 +2021,23 @@
         benchApplied: uiState.benchApplied,
         outerApplied: uiState.outerApplied,
       });
+    } else if (geom.isCurve && window.RefCurveGuide) {
+      window.RefCurveGuide.patchLiveDom({
+        excitation: uiState.excitation,
+        outerCmd: uiState.outerCmd,
+        outerApplied: uiState.outerApplied,
+        outerLoopMode: uiState.outerLoopMode,
+        durationSec: uiState.durationSec,
+        scopeWindowSec: uiState.scopeWindowSec,
+        showErrorTrack: uiState.showErrorTrack,
+        metrics: uiState.lastMetrics,
+      });
+    }
+
+    const alertNode = document.querySelector('[data-spin-alert]');
+    if (alertNode) {
+      const nextAlert = renderAlert().trim();
+      if (alertNode.innerHTML.trim() !== nextAlert) alertNode.innerHTML = nextAlert;
     }
 
     const iqLine = document.querySelector('[data-spin-svg="iq"]');
@@ -1724,6 +2050,7 @@
 
     const posRefLine = document.querySelector('[data-spin-svg="posRef"]');
     const posZero = document.querySelector('[data-spin-svg="posZero"]');
+    const errLine = document.querySelector('[data-spin-svg="err"]');
 
     if (iqLine) iqLine.setAttribute('points', geom.iqPoints);
 
@@ -1740,6 +2067,7 @@
       posZero.setAttribute('y1', geom.posZeroY.toFixed(1));
       posZero.setAttribute('y2', geom.posZeroY.toFixed(1));
     }
+    if (errLine) errLine.setAttribute('points', geom.errPoints);
 
     const startBtn = document.querySelector('[data-spin-action="start"]');
     if (startBtn) {
@@ -1793,9 +2121,28 @@
     `;
   }
 
-  function renderDurationBar() {
+  function renderDurationBar(hideExcite = false) {
     const busy = isBusyPhase() || uiState.simFlags.remoteActive;
     const stepOn = uiState.excitation === 'step';
+    const isCurve = isCurveExcitation(uiState.excitation);
+    const rightBlock = hideExcite
+      ? (isCurve
+          ? '<span class="spin-sub-note">软起振 0.4 s · C² 无冲击</span>'
+          : '')
+      : `
+        <div class="spin-inline">
+          <span class="spin-zone-title">激励</span>
+          <div class="segmented spin-compact-seg" role="group" aria-label="激励方式">
+            <button type="button" class="${!stepOn ? 'active' : ''}" data-spin-excite="const" ${busy ? 'disabled' : ''}>恒定</button>
+            <button type="button" class="${stepOn ? 'active' : ''}" data-spin-excite="step" ${busy ? 'disabled' : ''}>往复</button>
+          </div>
+          ${
+            stepOn
+              ? `<button type="button" class="spin-chip-btn is-active" data-spin-action="cycle-step-period" title="点击切换半周期" ${busy ? 'disabled' : ''}>${uiState.stepPeriodSec.toFixed(0)}s</button>`
+              : ''
+          }
+        </div>
+      `;
     return `
       <div class="spin-duration-bar">
         <div class="spin-inline">
@@ -1810,18 +2157,42 @@
               : `<span class="spin-duration-chip">心跳 ${HEARTBEAT_INTERVAL_MS}ms</span>`
           }
         </div>
+        ${rightBlock}
+      </div>
+    `;
+  }
+
+  function renderOuterExciteRow(targetLocked) {
+    const busy = isBusyPhase() || uiState.simFlags.remoteActive;
+    const isCurve = isCurveExcitation(uiState.excitation);
+    const ffOn = Boolean(window.RefCurveGuide?.state?.feedforward);
+    const ffDisabled = uiState.phase === 'stopping' || uiState.simFlags.remoteActive || targetLocked;
+    const stepOn = uiState.excitation === 'step';
+    const items = [
+      ['const', '恒定'],
+      ['step', '往复'],
+      ['sine', '正弦'],
+      ['triangle', '三角'],
+      ['chirp', '扫频'],
+    ];
+    const btns = items
+      .map(
+        ([key, label]) =>
+          `<button type="button" class="${uiState.excitation === key ? 'active' : ''}" data-spin-excite="${key}" ${busy ? 'disabled' : ''}>${label}</button>`,
+      )
+      .join('');
+    const rightSlot = isCurve
+      ? `<button type="button" class="spin-ff-btn ref-ff-toggle ${ffOn ? 'is-on' : ''}" data-ref-action="toggle-ff" title="开启后向外环注入解析速度与惯量/摩擦前馈，可运行中实时切换对比" ${ffDisabled ? 'disabled' : ''}>v/a 前馈</button>`
+      : stepOn
+        ? `<button type="button" class="spin-chip-btn is-active" data-spin-action="cycle-step-period" title="点击切换半周期" ${busy ? 'disabled' : ''}>半周期 ${uiState.stepPeriodSec.toFixed(0)}s</button>`
+        : '';
+    return `
+      <div class="spin-row-between ref-excite-row">
         <div class="spin-inline">
           <span class="spin-zone-title">激励</span>
-          <div class="segmented spin-compact-seg" role="group" aria-label="激励方式">
-            <button type="button" class="${!stepOn ? 'active' : ''}" data-spin-excite="const" ${busy ? 'disabled' : ''}>恒定</button>
-            <button type="button" class="${stepOn ? 'active' : ''}" data-spin-excite="step" ${busy ? 'disabled' : ''}>往复</button>
-          </div>
-          ${
-            stepOn
-              ? `<button type="button" class="spin-chip-btn is-active" data-spin-action="cycle-step-period" title="点击切换半周期" ${busy ? 'disabled' : ''}>${uiState.stepPeriodSec.toFixed(0)}s</button>`
-              : ''
-          }
+          <div class="segmented spin-compact-seg" role="group" aria-label="外环激励方式">${btns}</div>
         </div>
+        ${rightSlot}
       </div>
     `;
   }
@@ -1884,16 +2255,19 @@
         ${renderDurationBar()}
       `;
     } else if (uiState.mode === 'outer') {
+      const isCurve = isCurveExcitation(uiState.excitation) && Boolean(window.RefCurveGuide);
+      const curveLocked = targetLocked || isBusyPhase();
+      const cmdLocked = targetLocked || (isCurve && isBusyPhase());
       const cmdHeader = `
         <div class="spin-row-between">
           <div class="spin-inline">
             <span class="spin-zone-title">给定</span>
             <div class="segmented spin-compact-seg" role="group" aria-label="外环给定方式">
-              <button type="button" class="${uiState.outerCmd === 'pos' ? 'active' : ''}" data-spin-outer-cmd="pos" ${targetLocked ? 'disabled' : ''}>位移</button>
-              <button type="button" class="${uiState.outerCmd === 'vel' ? 'active' : ''}" data-spin-outer-cmd="vel" ${targetLocked ? 'disabled' : ''}>定速</button>
+              <button type="button" class="${uiState.outerCmd === 'pos' ? 'active' : ''}" data-spin-outer-cmd="pos" ${cmdLocked ? 'disabled' : ''}>位移</button>
+              <button type="button" class="${uiState.outerCmd === 'vel' ? 'active' : ''}" data-spin-outer-cmd="vel" ${cmdLocked ? 'disabled' : ''}>定速</button>
             </div>
             ${
-              uiState.outerCmd === 'vel'
+              !isCurve && uiState.outerCmd === 'vel'
                 ? `<div class="segmented spin-compact-seg" role="group" aria-label="速度单位">
                      <button type="button" class="${uiState.velUnit === 'rps' ? 'active' : ''}" data-spin-unit="vel:rps">rev/s</button>
                      <button type="button" class="${uiState.velUnit === 'rpm' ? 'active' : ''}" data-spin-unit="vel:rpm">RPM</button>
@@ -1902,27 +2276,44 @@
             }
           </div>
           ${
-            uiState.outerCmd === 'vel'
-              ? `<div class="spin-inline">
-                   <button type="button" class="spin-dir-btn" data-spin-action="toggle-vel-dir" ${targetLocked ? 'disabled' : ''}>${uiState.velDir > 0 ? '正转' : '反转'}</button>
-                   <input type="number" class="spin-hero-input" data-spin-input="velSpeed" min="${getSpeedBounds(uiState.velUnit, false).min}" max="${getSpeedBounds(uiState.velUnit, false).max}" step="any" value="${escAttr(formatSpeedValue(uiState.velSpeedRps, uiState.velUnit))}" aria-label="目标速度" ${targetLocked ? 'disabled' : ''} />
-                   <span class="spin-unit">${esc(getSpeedBounds(uiState.velUnit, false).label)}</span>
-                 </div>`
-              : `<div class="spin-inline">
-                   <input type="number" class="spin-hero-input" data-spin-input="posMove" min="-5.0" max="5.0" step="any" value="${formatNumber(uiState.posMoveTurns)}" aria-label="相对位移" ${targetLocked ? 'disabled' : ''} />
-                   <span class="spin-unit">rev</span>
-                   ${uiState.phase === 'running' ? '<button type="button" class="spin-step-btn" data-spin-action="send-move">发送</button>' : ''}
-                 </div>`
+            isCurve
+              ? `<div class="spin-presets" data-ref-presets>${window.RefCurveGuide.renderPresetButtons(uiState.excitation, uiState.outerCmd, curveLocked)}</div>`
+              : uiState.outerCmd === 'vel'
+                ? `<div class="spin-inline">
+                     <button type="button" class="spin-dir-btn" data-spin-action="toggle-vel-dir" ${targetLocked ? 'disabled' : ''}>${uiState.velDir > 0 ? '正转' : '反转'}</button>
+                     <input type="number" class="spin-hero-input" data-spin-input="velSpeed" min="${getSpeedBounds(uiState.velUnit, false).min}" max="${getSpeedBounds(uiState.velUnit, false).max}" step="any" value="${escAttr(formatSpeedValue(uiState.velSpeedRps, uiState.velUnit))}" aria-label="目标速度" ${targetLocked ? 'disabled' : ''} />
+                     <span class="spin-unit">${esc(getSpeedBounds(uiState.velUnit, false).label)}</span>
+                   </div>`
+                : `<div class="spin-inline">
+                     <input type="number" class="spin-hero-input" data-spin-input="posMove" min="-5.0" max="5.0" step="any" value="${formatNumber(uiState.posMoveTurns)}" aria-label="相对位移" ${targetLocked ? 'disabled' : ''} />
+                     <span class="spin-unit">rev</span>
+                     ${uiState.phase === 'running' ? '<button type="button" class="spin-step-btn" data-spin-action="send-move">发送</button>' : ''}
+                   </div>`
           }
         </div>
       `;
 
-      if (uiState.outerCmd === 'vel') {
+      if (isCurve) {
+        controlsHtml = `
+          ${cmdHeader}
+          ${renderOuterExciteRow(targetLocked)}
+          ${window.RefCurveGuide.renderCurveHero({
+            excitation: uiState.excitation,
+            outerCmd: uiState.outerCmd,
+            outerApplied: uiState.outerApplied,
+            outerLoopMode: uiState.outerLoopMode,
+            durationSec: uiState.durationSec,
+            locked: curveLocked,
+          })}
+          ${renderDurationBar(true)}
+        `;
+      } else if (uiState.outerCmd === 'vel') {
         const uMeta = getSpeedBounds(uiState.velUnit, false);
         const dispSpd = formatSpeedValue(uiState.velSpeedRps, uiState.velUnit);
 
         controlsHtml = `
           ${cmdHeader}
+          ${renderOuterExciteRow(targetLocked)}
           <div>
             <input type="range" class="spin-slider" data-spin-slider="velSpeed" min="${uMeta.min}" max="${uMeta.max}" step="${uMeta.step}" value="${escAttr(dispSpd)}" aria-label="速度滑条" ${targetLocked ? 'disabled' : ''} />
             <div class="spin-sub-note">
@@ -1930,11 +2321,12 @@
               <span data-spin-live="velocityLimit">超速保护阈值 ${formatNumber(uiState.outerApplied.velocity_limit_turns_s)} rev/s</span>
             </div>
           </div>
-          ${renderDurationBar()}
+          ${renderDurationBar(true)}
         `;
       } else {
         controlsHtml = `
           ${cmdHeader}
+          ${renderOuterExciteRow(targetLocked)}
           <div>
             <input type="range" class="spin-slider" data-spin-slider="posMove" min="-5.0" max="5.0" step="0.1" value="${clamp(uiState.posMoveTurns, -5.0, 5.0).toFixed(2)}" aria-label="相对位移滑条" ${targetLocked ? 'disabled' : ''} />
             <div class="spin-slider-scale">
@@ -1943,7 +2335,7 @@
               <span>+5 rev</span>
             </div>
           </div>
-          ${renderDurationBar()}
+          ${renderDurationBar(true)}
         `;
       }
     } else {
@@ -2261,12 +2653,13 @@
             <div class="spin-scope-title">
               <i class="spin-live-dot ${isRunning ? 'is-running' : ''}"></i>
               <span data-spin-live="scopeTitle">${esc(snap.scopeTitle)}</span>
-              <span class="spin-scope-sample">30 s · 5 Hz 演练状态</span>
+              <span class="spin-scope-sample">${geom.isCurve ? `${uiState.scopeWindowSec}s · 1 kHz 外环` : '30 s · 5 Hz 演练状态'}</span>
             </div>
             <div class="spin-legend">
               <span class="spin-legend-item"><i class="spin-swatch is-iq"></i>电流</span>
               <span class="spin-legend-item"><i class="spin-swatch is-speed"></i>转速</span>
               <span class="spin-legend-item"><i class="spin-swatch is-pos"></i>位置</span>
+              ${geom.hasErrTrack ? '<span class="spin-legend-item"><i class="spin-swatch is-err"></i>误差</span>' : ''}
               <span class="spin-legend-item"><i class="spin-swatch is-target"></i>参考（虚线）</span>
             </div>
           </div>
@@ -2279,10 +2672,18 @@
                   iq: uiState.currentIq,
                   torqueNm: uiState.currentTorqueNm,
                 })
-              : ''
+              : geom.isCurve && window.RefCurveGuide
+                ? window.RefCurveGuide.renderMetricsBar({
+                    excitation: uiState.excitation,
+                    outerCmd: uiState.outerCmd,
+                    scopeWindowSec: uiState.scopeWindowSec,
+                    showErrorTrack: uiState.showErrorTrack,
+                    metrics: uiState.lastMetrics,
+                  })
+                : ''
           }
 
-          <div class="spin-tracks">
+          <div class="spin-tracks ${geom.hasErrTrack ? 'has-error-track' : ''}">
             <div class="spin-track">
               <div class="spin-track-axis">
                 <span data-spin-live="axisIqTop">+${geom.iqMax.toFixed(1)} ${iqUnit}</span>
@@ -2349,14 +2750,37 @@
                 </svg>
               </div>
             </div>
+            ${
+              geom.hasErrTrack
+                ? `<div class="spin-track">
+                     <div class="spin-track-axis is-err">
+                       <span data-spin-live="axisErrTop">+${geom.errMax} ${geom.errUnit}</span>
+                       <span>0</span>
+                       <span data-spin-live="axisErrBot">-${geom.errMax}</span>
+                     </div>
+                     <div class="spin-track-canvas">
+                       <span class="spin-track-tag" data-spin-live="trackErrTag">${uiState.outerCmd === 'vel' ? '速度误差 e_vel (rev/s)' : '位置误差 e_pos (rev)'}</span>
+                       <span class="spin-track-readout is-err" data-spin-live="trackErrVal">${esc(snap.trackErrVal)}</span>
+                       <svg class="spin-svg" viewBox="0 0 600 84" preserveAspectRatio="none" aria-label="跟随误差波形">
+                         <line class="spin-grid-line" x1="0" y1="6" x2="600" y2="6" />
+                         <line class="spin-zero-line" x1="0" y1="42" x2="600" y2="42" />
+                         <line class="spin-grid-line" x1="0" y1="78" x2="600" y2="78" />
+                         <line class="spin-grid-line" x1="200" y1="0" x2="200" y2="84" />
+                         <line class="spin-grid-line" x1="400" y1="0" x2="400" y2="84" />
+                         <polyline data-spin-svg="err" class="spin-line-err" points="${escAttr(geom.errPoints)}" />
+                       </svg>
+                     </div>
+                   </div>`
+                : ''
+            }
           </div>
 
           <div class="spin-scope-foot">
             <div class="spin-x-axis">
-              <span>-30s</span>
-              <span>-20s</span>
-              <span>-10s</span>
-              <span>现在</span>
+              <span data-spin-live="xAxis0">${esc(geom.xLabels[0])}</span>
+              <span data-spin-live="xAxis1">${esc(geom.xLabels[1])}</span>
+              <span data-spin-live="xAxis2">${esc(geom.xLabels[2])}</span>
+              <span data-spin-live="xAxis3">${esc(geom.xLabels[3])}</span>
             </div>
             <div class="spin-progress-track">
               <div data-spin-live="progressBar" class="spin-progress-fill ${isContRun ? 'is-continuous' : ''}" style="width: ${isContRun ? 100 : snap.progressPct.toFixed(1)}%"></div>
@@ -2498,9 +2922,113 @@
     uiState.simRefPosTurns = 0;
     uiState.simPosGoalTurns = 0;
     uiState.simRefVelRps = 0;
+    uiState.runSamples = [];
+    uiState.lastMetrics = null;
     uiState.hasRunTrace = false;
     uiState.confirmed = false;
     syncIdleRefPreview();
+  }
+
+  function applyRefDemo(kind) {
+    if (!window.RefCurveGuide || !['pos-sine', 'vel-sine', 'tri', 'chirp', 'overlimit'].includes(kind)) {
+      return false;
+    }
+    clearTimers();
+    uiState.mode = 'outer';
+    uiState.outerView = 'cascade';
+    uiState.outerLoopMode = 1;
+    Object.assign(uiState.outerDraft, CASCADE_EXAMPLE_GAINS);
+    Object.assign(uiState.outerApplied, CASCADE_EXAMPLE_GAINS);
+    uiState.simFlags = {
+      remoteActive: false,
+      encoderInvalid: false,
+      cmdTimeout: false,
+      linkLost: false,
+      driveFault: false,
+    };
+    uiState.faultReason = '';
+    uiState.uncertainReason = '';
+    uiState.simPosTurns = 0;
+    uiState.simRefPosTurns = 0;
+    uiState.simPosGoalTurns = 0;
+    uiState.simRefVelRps = 0;
+    uiState.currentIq = 0;
+    uiState.currentIqRef = 0;
+    uiState.currentSpeedRps = 0;
+    uiState.simIntegralNm = 0;
+    uiState.elapsedSec = 0;
+    uiState.runSamples = [];
+    uiState.lastMetrics = null;
+    uiState.durationMode = 'timed';
+    uiState.scopeWindowSec = 10;
+    uiState.showErrorTrack = true;
+    uiState.refDemoKind = kind;
+
+    const cs = window.RefCurveGuide.state;
+    cs.feedforward = true;
+    cs.rampSec = 0.4;
+    if (kind === 'pos-sine') {
+      uiState.outerCmd = 'pos';
+      uiState.excitation = 'sine';
+      cs.posAmpTurns = 0.5;
+      cs.freqHz = 0.5;
+      cs.presetId = 'std';
+      uiState.durationSec = 8;
+    } else if (kind === 'vel-sine') {
+      uiState.outerCmd = 'vel';
+      uiState.excitation = 'sine';
+      cs.velAmpRps = 3.0;
+      cs.velBiasRps = 0.0;
+      cs.freqHz = 0.5;
+      cs.presetId = 'zero';
+      uiState.durationSec = 8;
+    } else if (kind === 'tri') {
+      uiState.outerCmd = 'pos';
+      uiState.excitation = 'triangle';
+      cs.posAmpTurns = 1.0;
+      cs.freqHz = 0.4;
+      cs.presetId = '';
+      uiState.durationSec = 8;
+    } else if (kind === 'chirp') {
+      uiState.outerCmd = 'pos';
+      uiState.excitation = 'chirp';
+      cs.posAmpTurns = 0.12;
+      cs.chirpStartHz = 0.2;
+      cs.chirpEndHz = 3.0;
+      cs.presetId = 'std';
+      uiState.durationSec = 10;
+    } else {
+      uiState.outerCmd = 'pos';
+      uiState.excitation = 'sine';
+      cs.posAmpTurns = 1.5;
+      cs.freqHz = 3.0;
+      cs.presetId = '';
+      uiState.durationSec = 8;
+    }
+
+    if (kind === 'overlimit') {
+      uiState.phase = 'idle';
+      uiState.activeMode = null;
+      uiState.hasRunTrace = false;
+      uiState.confirmed = false;
+      syncIdleRefPreview();
+      return true;
+    }
+
+    uiState.phase = 'running';
+    uiState.activeMode = 'outer';
+    uiState.hasRunTrace = true;
+    uiState.confirmed = true;
+    uiState.history = [];
+    const seedCount = 200;
+    for (let s = 0; s < seedCount; s += 1) {
+      stepOuterCurveSample(CURVE_SAMPLE_DT_SEC, { encoderValid: true });
+    }
+    uiState.heartbeatCount = Math.max(1, Math.floor(uiState.elapsedSec / (HEARTBEAT_INTERVAL_MS / 1000)));
+    uiState.lastHeartbeatAgoMs = 12;
+    uiState.runStartMs = Date.now() - Math.round(uiState.elapsedSec * 1000);
+    ensureTickerRunning();
+    return true;
   }
 
   function triggerRelativeMove(turns) {
@@ -2521,6 +3049,10 @@
       const next = modeBtn.getAttribute('data-spin-mode');
       if (next && next !== uiState.mode) {
         uiState.mode = next;
+        if (next !== 'outer' && isCurveExcitation(uiState.excitation)) {
+          uiState.excitation = 'const';
+          uiState.scopeWindowSec = 30;
+        }
         resetTracePreview();
         if (typeof window.render === 'function') window.render();
       }
@@ -2533,6 +3065,10 @@
       const next = outerViewBtn.getAttribute('data-spin-outer-view');
       if ((next === 'cascade' || next === 'single' || next === 'impedance') && next !== uiState.outerView) {
         uiState.outerView = next;
+        if (next === 'impedance' && isCurveExcitation(uiState.excitation)) {
+          uiState.excitation = 'const';
+          uiState.scopeWindowSec = 30;
+        }
         resetTracePreview();
         if (typeof window.render === 'function') window.render();
       }
@@ -2551,6 +3087,8 @@
           uiState.simRefPosTurns = uiState.simPosTurns;
           uiState.simPosGoalTurns = uiState.simPosTurns;
           uiState.simRefVelRps = uiState.currentSpeedRps;
+          uiState.runSamples = [];
+          uiState.lastMetrics = null;
         }
         syncIdleRefPreview();
         if (typeof window.render === 'function') window.render();
@@ -2563,7 +3101,70 @@
       if (isBusyPhase() || uiState.simFlags.remoteActive) return;
       const next = exciteBtn.getAttribute('data-spin-excite');
       if (next && next !== uiState.excitation) {
+        const wasCurve = isCurveExcitation(uiState.excitation);
+        const willCurve = isCurveExcitation(next);
         uiState.excitation = next;
+        if (!wasCurve && willCurve) {
+          uiState.scopeWindowSec = 10;
+          if (uiState.durationSec < 8) uiState.durationSec = next === 'chirp' ? 10 : 8;
+        } else if (wasCurve && !willCurve) {
+          uiState.scopeWindowSec = 30;
+        } else if (next === 'chirp' && uiState.durationSec < 8) {
+          uiState.durationSec = 10;
+        }
+        resetTracePreview();
+        if (typeof window.render === 'function') window.render();
+      }
+      return;
+    }
+
+    const refPresetBtn = e.target.closest('[data-ref-preset]');
+    if (refPresetBtn && window.RefCurveGuide) {
+      const ctx = getHostContext();
+      if (isBusyPhase() || uiState.simFlags.remoteActive || ctx.offline) return;
+      window.RefCurveGuide.selectPreset(
+        refPresetBtn.getAttribute('data-ref-preset'),
+        uiState.excitation,
+        uiState.outerCmd,
+      );
+      syncIdleRefPreview();
+      if (typeof window.render === 'function') window.render();
+      return;
+    }
+
+    const refWinBtn = e.target.closest('[data-ref-window]');
+    if (refWinBtn) {
+      const sec = Number(refWinBtn.getAttribute('data-ref-window'));
+      if ([5, 10, 30].includes(sec) && sec !== uiState.scopeWindowSec) {
+        uiState.scopeWindowSec = sec;
+        const maxSamples = Math.max(100, Math.round(sec / CURVE_SAMPLE_DT_SEC));
+        if (uiState.hasRunTrace && uiState.history.length > maxSamples) {
+          uiState.history = uiState.history.slice(uiState.history.length - maxSamples);
+        } else if (!uiState.hasRunTrace) {
+          syncIdleRefPreview();
+        }
+        if (typeof window.render === 'function') window.render();
+      }
+      return;
+    }
+
+    const refActBtn = e.target.closest('[data-ref-action]');
+    if (refActBtn && window.RefCurveGuide) {
+      const act = refActBtn.getAttribute('data-ref-action');
+      if (act === 'toggle-ff') {
+        const ctx = getHostContext();
+        if (uiState.phase === 'stopping' || uiState.simFlags.remoteActive || ctx.offline) return;
+        window.RefCurveGuide.state.feedforward = !window.RefCurveGuide.state.feedforward;
+        if (uiState.phase === 'running') {
+          uiState.runSamples = [];
+          uiState.lastMetrics = null;
+          logEvent('切换前馈', window.RefCurveGuide.state.feedforward ? '已开启解析 v/a + 摩擦前馈' : '已关闭前馈（纯反馈对比）', 'ok');
+        } else {
+          syncIdleRefPreview();
+        }
+        if (typeof window.render === 'function') window.render();
+      } else if (act === 'toggle-error-track') {
+        uiState.showErrorTrack = !uiState.showErrorTrack;
         if (typeof window.render === 'function') window.render();
       }
       return;
@@ -2704,6 +3305,17 @@
           uiState.outerDraft[k] = DEFAULT_OUTER[k];
         }
       }
+      if (typeof window.render === 'function') window.render();
+    } else if (action === 'seed-cascade-gains') {
+      if (!canEditRam()) return;
+      Object.assign(uiState.outerDraft, CASCADE_EXAMPLE_GAINS);
+      Object.assign(uiState.outerApplied, CASCADE_EXAMPLE_GAINS);
+      writtenInlineMode = 'cascade';
+      logEvent(
+        '填入示例增益',
+        `速度 Kp=${CASCADE_EXAMPLE_GAINS.velocity_kp} · Ki=${CASCADE_EXAMPLE_GAINS.velocity_ki} · 位置 Kp=${CASCADE_EXAMPLE_GAINS.cascade_position_kp} · 限速 ${CASCADE_EXAMPLE_GAINS.trajectory_velocity_turns_s} rev/s`,
+        'ok',
+      );
       if (typeof window.render === 'function') window.render();
     } else if (action === 'switch-controller') {
       if (!canEditRam()) return;
@@ -2879,6 +3491,25 @@
       return;
     }
 
+    const refBox = e.target.closest('[data-ref-input]');
+    if (refBox && window.RefCurveGuide) {
+      const key = refBox.getAttribute('data-ref-input');
+      const meta = window.RefCurveGuide.FIELD_META[key];
+      const raw = refBox.value.trim();
+      const v = Number(raw);
+      if (meta) {
+        if (raw !== '' && Number.isFinite(v)) {
+          window.RefCurveGuide.setFieldValue(key, clamp(v, meta.min, meta.max));
+        }
+        refBox.value = String(window.RefCurveGuide.state[key]);
+        const sl = document.querySelector(`[data-ref-slider="${key}"]`);
+        if (sl) sl.value = String(clamp(window.RefCurveGuide.state[key], Number(sl.min), Number(sl.max)));
+        syncIdleRefPreview();
+        patchLiveDom();
+      }
+      return;
+    }
+
     const innerIn = e.target.closest('[data-spin-inner]');
     if (innerIn) {
       const key = innerIn.getAttribute('data-spin-inner');
@@ -2957,6 +3588,35 @@
       return;
     }
 
+    const refSlider = e.target.closest('[data-ref-slider]');
+    if (refSlider && window.RefCurveGuide) {
+      const key = refSlider.getAttribute('data-ref-slider');
+      const v = Number(refSlider.value);
+      window.RefCurveGuide.setFieldValue(key, v);
+      const box = document.querySelector(`[data-ref-input="${key}"]`);
+      if (box) box.value = String(Number(v.toFixed(3)));
+      syncIdleRefPreview();
+      patchLiveDom();
+      return;
+    }
+
+    const refIn = e.target.closest('[data-ref-input]');
+    if (refIn && window.RefCurveGuide) {
+      const key = refIn.getAttribute('data-ref-input');
+      const meta = window.RefCurveGuide.FIELD_META[key];
+      const raw = refIn.value.trim();
+      const v = Number(raw);
+      if (meta && raw !== '' && Number.isFinite(v)) {
+        const clamped = clamp(v, meta.min, meta.max);
+        window.RefCurveGuide.setFieldValue(key, clamped);
+        const sl = document.querySelector(`[data-ref-slider="${key}"]`);
+        if (sl) sl.value = String(clamp(clamped, Number(sl.min), Number(sl.max)));
+        syncIdleRefPreview();
+        patchLiveDom();
+      }
+      return;
+    }
+
     const slider = e.target.closest('[data-spin-slider]');
     if (slider) {
       const key = slider.getAttribute('data-spin-slider');
@@ -3015,6 +3675,25 @@
       }
       syncIdleRefPreview();
       patchLiveDom();
+      return;
+    }
+
+    const refBox = e.target.closest('[data-ref-input]');
+    if (refBox && window.RefCurveGuide) {
+      const key = refBox.getAttribute('data-ref-input');
+      const meta = window.RefCurveGuide.FIELD_META[key];
+      const raw = refBox.value.trim();
+      const v = Number(raw);
+      if (meta) {
+        if (raw !== '' && Number.isFinite(v)) {
+          window.RefCurveGuide.setFieldValue(key, clamp(v, meta.min, meta.max));
+        }
+        refBox.value = String(window.RefCurveGuide.state[key]);
+        const sl = document.querySelector(`[data-ref-slider="${key}"]`);
+        if (sl) sl.value = String(clamp(window.RefCurveGuide.state[key], Number(sl.min), Number(sl.max)));
+        syncIdleRefPreview();
+        patchLiveDom();
+      }
       return;
     }
 
@@ -3103,14 +3782,30 @@
         if (uiState.mode !== 'outer' || uiState.outerView !== 'impedance') {
           uiState.mode = 'outer';
           uiState.outerView = 'impedance';
+          if (isCurveExcitation(uiState.excitation)) {
+            uiState.excitation = 'const';
+            uiState.scopeWindowSec = 30;
+          }
           resetTracePreview();
         }
         return;
       }
       if (['open', 'current', 'outer'].includes(mode) && mode !== uiState.mode) {
         uiState.mode = mode;
+        if (mode !== 'outer' && isCurveExcitation(uiState.excitation)) {
+          uiState.excitation = 'const';
+          uiState.scopeWindowSec = 30;
+        }
         resetTracePreview();
       }
+    },
+
+    applyRefDemo(kind) {
+      return applyRefDemo(kind);
+    },
+
+    activeRefDemo() {
+      return isOuterCurveSelected() ? uiState.refDemoKind : '';
     },
 
     openBenchDialog() {
@@ -3147,6 +3842,25 @@
         driveFault: false,
       };
       uiState.hasRunTrace = false;
+      if (!uiState.refDemoSeeded && refDemoParam && window.RefCurveGuide) {
+        uiState.refDemoSeeded = true;
+        const needSwitch = urlSearch.get('section') !== 'spin' || urlSearch.get('link') !== 'demo';
+        if (needSwitch) {
+          if (['pos-sine', 'vel-sine', 'tri', 'chirp', 'overlimit'].includes(refDemoParam)) {
+            setTimeout(() => {
+              if (window.guideUI && !window.guideUI.legacy) {
+                window.guideUI.setLinkMode('demo', true);
+                window.guideUI.openSection('spin');
+              }
+              applyRefDemo(refDemoParam);
+              if (typeof window.render === 'function') window.render();
+            }, 0);
+            return;
+          }
+        } else if (applyRefDemo(refDemoParam)) {
+          return;
+        }
+      }
       if (!uiState.impDemoSeeded && urlSearch.has('impDemo') && window.ImpedanceGuide) {
         uiState.impDemoSeeded = true;
         const ctx = getHostContext();
