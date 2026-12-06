@@ -823,8 +823,19 @@ struct SpinController::Impl {
             }
           }
           const double posErr = simPosTurns - simRefPosTurns;
-          const bool curveFf = !curveKind || tgt.refCurve.feedforward;
-          const double ffVel = curveFf ? simRefVelRps : 0.0;
+          double ffScale = 1.0;
+          if (curveKind) {
+            constexpr double kFeedforwardRampS = 0.08;
+            const double targetFf = tgt.refCurve.feedforward ? 1.0 : 0.0;
+            const double step = subDt / kFeedforwardRampS;
+            if (simCurveFfScale < targetFf) {
+              simCurveFfScale = std::min(targetFf, simCurveFfScale + step);
+            } else if (simCurveFfScale > targetFf) {
+              simCurveFfScale = std::max(targetFf, simCurveFfScale - step);
+            }
+            ffScale = simCurveFfScale;
+          }
+          const double ffVel = ffScale * simRefVelRps;
           const double velocityTarget =
               cascade && !velMode
                   ? std::clamp(ffVel - positionGain * posErr,
@@ -832,18 +843,17 @@ struct SpinController::Impl {
                   : simRefVelRps;
           lastSpeedRef = velocityTarget;
           const double desiredVel =
-              (!cascade && !velMode && curveKind && !curveFf) ? 0.0
-                                                              : velocityTarget;
+              (!cascade && !velMode && curveKind) ? ffVel : velocityTarget;
           const double velErr = simSpeedRps - desiredVel;
           const double pdNm = cascade ? kp * velErr : kp * posErr + kd * velErr;
           const double integralError = cascade ? velErr : posErr;
           double ffNm = 0.0;
-          if (curveFf) {
+          if (ffScale > 0.0) {
             const double blend =
                 std::clamp(simRefVelRps / frictionBlend, -1.0, 1.0);
             const double fric =
-                blend * (blend >= 0.0 ? frictionPos : frictionNeg);
-            ffNm = fric + inertiaKgM2 * kTwoPi * curveAccRps2;
+                ffScale * blend * (blend >= 0.0 ? frictionPos : frictionNeg);
+            ffNm = fric + ffScale * inertiaKgM2 * kTwoPi * curveAccRps2;
           }
           const double nextInt = std::clamp(
               simIntegralNm + integralError * ki * subDt, -iMax, iMax);
@@ -1717,6 +1727,7 @@ struct SpinController::Impl {
   double simPosTurns = 0.0;
   double simRefOriginTurns = 0.0;
   double simRefPosTurns = 0.0;
+  double simCurveFfScale = 1.0;
   double simPosGoalTurns = 0.0;
   double simIntegralNm = 0.0;
   double simDisturbNm = 0.0;
@@ -1752,6 +1763,7 @@ void SpinController::setSimulatedMode(bool simulated, bool calibrated) {
   impl_->simSpeedRps = impl_->simRefVelRps = 0.0;
   impl_->simPosTurns = impl_->simRefOriginTurns = impl_->simRefPosTurns =
       impl_->simPosGoalTurns = 0.0;
+  impl_->simCurveFfScale = 1.0;
   impl_->simIntegralNm = 0.0;
   impl_->simDisturbNm = 0.0;
   impl_->simDisturbTicks = 0;
@@ -1996,6 +2008,7 @@ void SpinController::startSpin(const SpinTarget& target,
     impl_->simIq = impl_->simIqRef = impl_->simVq = 0.0;
     impl_->simSpeedRps = impl_->simRefVelRps = 0.0;
     impl_->simPosTurns = impl_->simRefOriginTurns = impl_->simRefPosTurns = 0.0;
+    impl_->simCurveFfScale = target.refCurve.feedforward ? 1.0 : 0.0;
     impl_->simIntegralNm = 0.0;
     impl_->simDisturbNm = 0.0;
     impl_->simDisturbTicks = 0;
