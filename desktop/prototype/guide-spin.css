@@ -1312,3 +1312,318 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ── 阻抗控制模式（第 4 档，SI 五字段 + 0x100/0x180 位域监控） ─────────────── */
+.spin-mode-tag.is-imp {
+  color: var(--accent-ink);
+}
+
+.imp-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.spin-shell:has(.imp-hero) .spin-metric-val {
+  font-size: clamp(14px, 1.35vw, 17px);
+  line-height: 28px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.spin-pane-ctrl:has(.imp-hero) .spin-mode-head {
+  padding-block: 6px;
+}
+
+.spin-pane-ctrl:has(.imp-hero) .spin-hero-band {
+  padding-block: 6px;
+}
+
+.spin-pane-ctrl:has(.imp-hero) .spin-params-zone {
+  padding-block: 5px;
+  gap: 3px;
+}
+
+.spin-pane-ctrl:has(.imp-hero) .spin-bench-line {
+  margin-top: 2px;
+  padding-top: 4px;
+}
+
+.spin-pane-ctrl:has(.imp-hero) .spin-dock {
+  padding-block: 6px;
+  gap: 4px;
+}
+
+.imp-preset-row .spin-chip-btn {
+  padding: 2px 6px;
+  font-size: 11px;
+}
+
+.imp-preset-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.imp-quick-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.imp-quick-actions .spin-chip-btn {
+  border-color: var(--line);
+  background: var(--page);
+}
+
+.imp-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px 7px;
+}
+
+.imp-field {
+  min-width: 0;
+  padding: 3px 6px 2px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--page) 55%, var(--surface));
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.imp-field:focus-within {
+  border-color: var(--accent);
+  background: var(--surface);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.imp-field.is-invalid {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.imp-field.is-summary {
+  background: var(--subtle);
+  justify-content: space-between;
+}
+
+.imp-field-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 11px;
+  line-height: 1.2;
+}
+
+.imp-field-head label,
+.imp-field-head > span {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.imp-field-head small {
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.imp-field-ctrl {
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+  min-width: 0;
+}
+
+.imp-field-ctrl input[type="number"] {
+  flex: 1 1 0;
+  min-width: 0;
+  width: 100%;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  font-family: Consolas, monospace;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.imp-field-ctrl input[type="number"]:focus {
+  outline: none;
+}
+
+.imp-field-ctrl input[type="number"]::-webkit-outer-spin-button,
+.imp-field-ctrl input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.imp-quant {
+  flex: none;
+  font-family: Consolas, monospace;
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.imp-field.is-invalid .imp-quant {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.imp-slider {
+  height: 12px;
+}
+
+.imp-slider::-webkit-slider-thumb {
+  width: 10px;
+  height: 10px;
+  margin-top: -3px;
+}
+
+.imp-summary-val {
+  font-family: Consolas, monospace;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  line-height: 1.25;
+}
+
+.imp-summary-sub {
+  font-size: 10.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.imp-wire-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: var(--page);
+  font-size: 11.5px;
+  min-width: 0;
+}
+
+.imp-wire-id {
+  flex: none;
+  font-family: Consolas, monospace;
+  font-weight: 600;
+  color: var(--accent-ink);
+}
+
+.imp-wire-hex {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+}
+
+.imp-wire-pill {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.imp-wire-pill.is-ok {
+  background: var(--passed-soft);
+  color: var(--green-ink);
+}
+
+.imp-wire-pill.is-bad {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.imp-cadence-bar {
+  padding-top: 5px;
+}
+
+.imp-iso-note {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+
+/* 右栏 0x180+node 反馈位域状态行 */
+.imp-fb-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  background: color-mix(in srgb, var(--page) 72%, var(--surface));
+  font-size: 11.5px;
+}
+
+.imp-fb-id {
+  font-family: Consolas, monospace;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.imp-fb-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.imp-fb-pill {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-family: Consolas, monospace;
+  font-size: 11px;
+  border: 1px solid var(--line);
+}
+
+.imp-fb-pill.is-ok {
+  background: var(--passed-soft);
+  border-color: color-mix(in srgb, var(--green) 35%, var(--line));
+  color: var(--green-ink);
+}
+
+.imp-fb-pill.is-warn {
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+  color: var(--amber);
+  font-weight: 600;
+}
+
+.imp-fb-pill.is-danger {
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.imp-fb-torque {
+  font-family: Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+@container workbench (max-width: 740px) {
+  .imp-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

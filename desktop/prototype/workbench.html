@@ -16,7 +16,9 @@
     ?calParams=1（进入标定校准时自动展开标定参数弹窗）
     ?page=wave&waveError=1（导入错误与正常录波状态共用一行）
     ?link=serial|can|demo（数据来源；默认串口）
-    ?spin=open|current|cascade|single（电机试转的默认模式，outer 映射为 cascade）
+    ?spin=open|current|cascade|single|impedance（电机试转的默认模式，outer 映射为 cascade；impedance 位于外环下）
+    ?impDemo=running|overlimit|noref|overflow（阻抗演示状态，默认按串口链路展示）
+    ?impCap=0（模拟固件未报告 info.serial_impedance / info.can_impedance 能力）
     ?scenario=unknown
     ?item=current.step&measurement=positive
     ?preview=layout 保留旧布局的对照入口
@@ -2980,6 +2982,7 @@ document.addEventListener('keydown', (e) => {
 </script>
 <script src="guide-library.js"></script>
 <script src="guide-task.js"></script>
+<script src="guide-impedance.js"></script>
 <script src="guide-spin.js"></script>
 <script src="guide-calibration.js"></script>
 <script src="guide-device-status.js"></script>

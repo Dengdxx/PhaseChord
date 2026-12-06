@@ -3,7 +3,7 @@
   'use strict';
 
   const actionNames = {
-    current:'电流闭环', position:'位置闭环', tone:'电机音频', r:'相电阻标定', l:'相电感标定',
+    current:'电流闭环', position:'位置闭环', impedance:'阻抗控制', tone:'电机音频', r:'相电阻标定', l:'相电感标定',
     commutation:'换相标定', encoder:'编码器修正', cogging:'齿槽标定'
   };
   const lastRefresh = new Map();

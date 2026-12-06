@@ -60,6 +60,7 @@
     'torque_limit_nm',
     'velocity_limit_turns_s',
   ]);
+  const IMP_KEYS = Object.freeze(['torque_limit_nm', 'velocity_limit_turns_s']);
 
   const DEFAULT_OUTER = Object.freeze({
     cascade_position_kp: 0,
@@ -167,14 +168,20 @@
     return arr;
   }
 
-  const previewParam = new URLSearchParams(location.search).get('spin');
-  const initialMode =
-    previewParam === 'open' || previewParam === 'current'
-      ? previewParam
-      : previewParam === 'outer' || previewParam === 'cascade' || previewParam === 'single'
-        ? 'outer'
-        : 'current';
-  const initialOuterView = previewParam === 'single' ? 'single' : 'cascade';
+  const urlSearch = new URLSearchParams(location.search);
+  const previewParam = urlSearch.get('spin');
+  const outerParam = urlSearch.get('outer');
+  const wantsImp = urlSearch.has('impDemo') || previewParam === 'impedance' || outerParam === 'impedance';
+  const initialMode = previewParam === 'open' || previewParam === 'current'
+    ? previewParam
+    : wantsImp || previewParam === 'outer' || previewParam === 'cascade' || previewParam === 'single'
+      ? 'outer'
+      : 'current';
+  const initialOuterView = wantsImp
+    ? 'impedance'
+    : previewParam === 'single' || outerParam === 'single'
+      ? 'single'
+      : 'cascade';
   const uiState = {
     scenarioId: 'verified',
     mode: initialMode,
@@ -281,7 +288,7 @@
   }
 
   function isLocked() {
-    return getHostContext().offline;
+    return (window.guideUI && !window.guideUI.isConnected()) || Boolean(uiState.simFlags.linkLost);
   }
 
   function isBusyPhase() {
@@ -311,7 +318,12 @@
     return innerChanged || curLimChanged;
   }
 
+  function isImpSelected() {
+    return uiState.mode === 'outer' && uiState.outerView === 'impedance';
+  }
+
   function ownOuterKeys(view = uiState.outerView) {
+    if (view === 'impedance') return IMP_KEYS;
     return (view === 'cascade' ? CASCADE_KEYS : SINGLE_KEYS).concat(SHARED_KEYS);
   }
 
@@ -336,7 +348,7 @@
   }
 
   function getOuterParameterBlocker(command = uiState.outerCmd) {
-    if (uiState.mode !== 'outer') return null;
+    if (uiState.mode !== 'outer' || isImpSelected()) return null;
     const viewMode = uiState.outerView === 'cascade' ? 1 : 0;
     if (viewMode !== uiState.outerLoopMode) {
       const currentLabel = uiState.outerLoopMode === 1 ? '串联' : '单环';
@@ -455,6 +467,27 @@
         action: uiState.phase === 'fault' ? { id: 'clear-fault', label: '清除故障' } : null,
       };
     }
+    if (isImpSelected()) {
+      const impPre = window.ImpedanceGuide?.getBlocker?.(ctx, uiState.benchApplied, uiState.outerApplied);
+      if (impPre && urlSearch.get('impCap') === '0') return impPre;
+      if (ctx.needsCalibration) {
+        return {
+          tone: 'warn',
+          title: ctx.hasSwapBlocker ? '需重做换相标定' : '未完成闭环标定',
+          detail: '闭环需先标定，开环可直接运行',
+          action: { id: 'switch-open', label: '切到开环' },
+        };
+      }
+      if (!ctx.encoderValid) {
+        return {
+          tone: 'warn',
+          title: '无编码器反馈',
+          detail: '闭环需要编码器，可切到开环',
+          action: { id: 'switch-open', label: '切到开环' },
+        };
+      }
+      if (impPre) return impPre;
+    }
     if (uiState.mode !== 'open' && ctx.needsCalibration) {
       return {
         tone: 'warn',
@@ -497,6 +530,10 @@
     if (isBusyPhase() || uiState.phase === 'fault' || uiState.phase === 'uncertain') return false;
     if (!canEditRam(ctx)) return false;
     if (!uiState.confirmed) return false;
+    if (isImpSelected()) {
+      if (ctx.needsCalibration || !ctx.encoderValid) return false;
+      return window.ImpedanceGuide?.canStart?.(ctx, uiState.benchApplied, uiState.outerApplied) !== false;
+    }
     if (uiState.mode !== 'open' && (ctx.needsCalibration || !ctx.encoderValid)) return false;
     if (getOuterParameterBlocker()) return false;
     return true;
@@ -551,6 +588,16 @@
   }
 
   function getIdleTargets() {
+    if (isImpSelected() && window.ImpedanceGuide) {
+      const g = window.ImpedanceGuide;
+      const linkMode = window.guideUI?.linkMode?.() || 'serial';
+      const check = g.validate(g.state.draft, uiState.benchApplied, uiState.outerApplied, uiState.simPosTurns * g.TWO_PI, uiState.currentSpeedRps * g.TWO_PI, linkMode);
+      return {
+        iqRef: check.ok ? check.predictedIqA : 0,
+        speedRef: g.state.draft.omega_ref / g.TWO_PI,
+        posRef: g.state.draft.q_ref / g.TWO_PI,
+      };
+    }
     if (uiState.mode === 'open') {
       return {
         iqRef: uiState.olDir * uiState.olVoltageV,
@@ -601,7 +648,7 @@
 
   function recordTelemetrySample() {
     const ctx = getHostContext();
-    const runningMode = uiState.activeMode || uiState.mode;
+    const runningMode = uiState.activeMode || (isImpSelected() ? 'impedance' : uiState.mode);
     const targets = getIdleTargets();
 
     if (uiState.phase === 'idle' || uiState.phase === 'fault') {
@@ -724,6 +771,16 @@
           ctx.encoderValid ? uiState.simPosTurns : null,
           null,
         );
+      } else if (runningMode === 'impedance' && window.ImpedanceGuide) {
+        const pt = window.ImpedanceGuide.stepPhysics(
+          uiState,
+          dtSec,
+          uiState.benchApplied,
+          uiState.outerApplied,
+          stepSign,
+          ctx,
+        );
+        pushSample(pt.iq, pt.ref, pt.speedRps, pt.speedRef, pt.posTurns, pt.posRef);
       } else {
         const o = uiState.outerApplied;
         const kt = getActiveKt();
@@ -843,7 +900,7 @@
         );
       }
 
-      if (uiState.durationMode === 'timed' && uiState.elapsedSec >= uiState.durationSec) {
+      if (runningMode !== 'impedance' && uiState.durationMode === 'timed' && uiState.elapsedSec >= uiState.durationSec) {
         beginRampStop('定时时间到');
       }
       return;
@@ -868,7 +925,7 @@
         ctx.encoderValid ? uiState.currentSpeedRps : null,
         ctx.encoderValid ? 0 : null,
         ctx.encoderValid ? uiState.simPosTurns : null,
-        ctx.encoderValid && runningMode === 'outer' ? uiState.simRefPosTurns : null,
+        ctx.encoderValid && (runningMode === 'outer' || runningMode === 'impedance') ? uiState.simRefPosTurns : null,
       );
     }
   }
@@ -921,8 +978,10 @@
     }
 
     clearTimers();
+    const ctx = getHostContext();
+    const impSelected = isImpSelected();
     uiState.hasRunTrace = true;
-    uiState.activeMode = uiState.mode;
+    uiState.activeMode = impSelected ? 'impedance' : uiState.mode;
     uiState.phase = 'running';
     uiState.faultReason = '';
     uiState.uncertainReason = '';
@@ -935,10 +994,20 @@
     uiState.simPosTurns = 0;
     uiState.simRefPosTurns = 0;
     uiState.simPosGoalTurns =
-      uiState.mode === 'outer' && uiState.outerCmd === 'pos' ? uiState.posMoveTurns : 0;
+      !impSelected && uiState.mode === 'outer' && uiState.outerCmd === 'pos' ? uiState.posMoveTurns : 0;
 
     let targetDesc = '';
-    if (uiState.mode === 'current') {
+    if (impSelected && window.ImpedanceGuide) {
+      const g = window.ImpedanceGuide;
+      const check = g.validate(g.state.draft, uiState.benchApplied, uiState.outerApplied, 0, 0, ctx.linkMode);
+      if (check.ok) {
+        g.state.applied = { ...check.effective };
+        g.state.feedback.accepted = true;
+      }
+      targetDesc = ctx.linkMode === 'can'
+        ? `CAN 阻抗 Kp ${g.state.applied.kp} · Kd ${g.state.applied.kd}`
+        : `串口阻抗 Kp ${g.state.applied.kp} · Kd ${g.state.applied.kd}`;
+    } else if (uiState.mode === 'current') {
       targetDesc = `电流 Iq ${formatSigned(uiState.iqTarget, 2)} A`;
       uiState.currentIqRef = 0;
     } else if (uiState.mode === 'open') {
@@ -952,9 +1021,14 @@
     }
 
     const exciteLabel = uiState.excitation === 'step' ? `，往复 ${uiState.stepPeriodSec} s` : '';
+    const cadenceDesc = impSelected && window.ImpedanceGuide
+      ? (ctx.linkMode === 'can'
+          ? `CAN ${window.ImpedanceGuide.state.txHz} Hz 连续续期`
+          : `串口 921600 ${window.ImpedanceGuide.state.txHz} Hz 续期 + 200 Hz 推流`)
+      : uiState.durationMode === 'timed' ? `${formatNumber(uiState.durationSec)} s 定时` : '连续运行（75 ms 心跳）';
     logEvent(
-      '开始试转',
-      `${targetDesc}${exciteLabel}，${uiState.durationMode === 'timed' ? `${formatNumber(uiState.durationSec)} s 定时` : '连续运行（75 ms 心跳）'}`,
+      impSelected ? '启动阻抗控制' : '开始试转',
+      `${targetDesc}${exciteLabel}，${cadenceDesc}`,
       'ok',
     );
     ensureTickerRunning();
@@ -1123,8 +1197,10 @@
       uiState.outerApplied[k] = uiState.outerDraft[k];
     }
     const o = uiState.outerApplied;
-    const title = uiState.outerView === 'cascade' ? '写入串联参数' : '写入单环参数';
-    const summary = uiState.outerView === 'cascade'
+    const title = isImpSelected() ? '写入阻抗边界' : uiState.outerView === 'cascade' ? '写入串联参数' : '写入单环参数';
+    const summary = isImpSelected()
+      ? `力矩上限 ${formatNumber(o.torque_limit_nm)} N·m · 超速保护 ${formatNumber(o.velocity_limit_turns_s)} rev/s`
+      : uiState.outerView === 'cascade'
       ? `速度 Kp=${formatNumber(o.velocity_kp)}，速度 Ki=${formatNumber(o.velocity_ki)}，积分限幅=${formatNumber(o.velocity_integral_limit_nm)}，位置 Kp=${formatNumber(o.cascade_position_kp)}`
       : `Kp=${formatNumber(o.position_kp)}，Ki=${formatNumber(o.position_ki)}，Kd=${formatNumber(o.position_kd)}，积分上限=${formatNumber(o.position_integral_limit_nm)}`;
     logEvent(title, summary, 'ok');
@@ -1135,8 +1211,12 @@
   // ── SVG 三轨同步示波器计算（电流 + 转速 + 位置同时绘制） ──────────────────
 
   function computeChartGeometry() {
-    const activeMode = uiState.activeMode || uiState.mode;
+    const activeMode = uiState.activeMode || (isImpSelected() ? 'impedance' : uiState.mode);
     const isOpenView = activeMode === 'open';
+    const isImpView = activeMode === 'impedance';
+    const twoPi = Math.PI * 2;
+    const spdScale = isImpView ? twoPi : 1;
+    const posScale = isImpView ? twoPi : 1;
     const limit = Math.max(0.5, uiState.benchApplied.current_limit_a, Math.abs(uiState.iqTarget) * 1.15);
     let iqMax = Math.max(limit, 1.5);
     let spdMax =
@@ -1144,37 +1224,45 @@
         ? Math.max(uiState.olSpeedRps * 1.25, 10)
         : activeMode === 'outer' && uiState.outerCmd === 'vel'
           ? Math.max(uiState.velSpeedRps * 1.25, 10)
-          : 15;
+          : isImpView
+            ? 4
+            : 15;
 
     let minPos = 0;
     let maxPos = 0;
     if (activeMode === 'outer' && uiState.outerCmd === 'pos') {
       minPos = Math.min(0, uiState.posMoveTurns, uiState.simPosGoalTurns);
       maxPos = Math.max(0, uiState.posMoveTurns, uiState.simPosGoalTurns);
+    } else if (isImpView && window.ImpedanceGuide) {
+      const qRef = window.ImpedanceGuide.state.draft.q_ref;
+      minPos = Math.min(0, qRef);
+      maxPos = Math.max(0, qRef);
     }
 
     for (let i = 0; i < uiState.history.length; i += 1) {
       const it = uiState.history[i];
       if (Math.abs(it.iq) * 1.15 > iqMax) iqMax = Math.abs(it.iq) * 1.15;
       if (!isOpenView && Math.abs(it.ref) * 1.1 > iqMax) iqMax = Math.abs(it.ref) * 1.1;
-      if (it.speedRps !== null && Math.abs(it.speedRps) * 1.15 > spdMax) {
-        spdMax = Math.abs(it.speedRps) * 1.15;
+      if (it.speedRps !== null && Math.abs(it.speedRps * spdScale) * 1.15 > spdMax) {
+        spdMax = Math.abs(it.speedRps * spdScale) * 1.15;
       }
-      if (it.speedRef !== null && Math.abs(it.speedRef) * 1.15 > spdMax) {
-        spdMax = Math.abs(it.speedRef) * 1.15;
+      if (it.speedRef !== null && Math.abs(it.speedRef * spdScale) * 1.15 > spdMax) {
+        spdMax = Math.abs(it.speedRef * spdScale) * 1.15;
       }
       if (it.posTurns !== null) {
-        if (it.posTurns < minPos) minPos = it.posTurns;
-        if (it.posTurns > maxPos) maxPos = it.posTurns;
+        const pv = it.posTurns * posScale;
+        if (pv < minPos) minPos = pv;
+        if (pv > maxPos) maxPos = pv;
       }
       if (it.posRef !== null) {
-        if (it.posRef < minPos) minPos = it.posRef;
-        if (it.posRef > maxPos) maxPos = it.posRef;
+        const prv = it.posRef * posScale;
+        if (prv < minPos) minPos = prv;
+        if (prv > maxPos) maxPos = prv;
       }
     }
 
     const iqRounded = Math.ceil(iqMax * 2) / 2;
-    const spdRounded = Math.ceil(spdMax / 5) * 5;
+    const spdRounded = isImpView ? Math.max(2, Math.ceil(spdMax / 2) * 2) : Math.ceil(spdMax / 5) * 5;
 
     let posLo = -1.0;
     let posHi = 1.0;
@@ -1213,16 +1301,19 @@
       const item = uiState.history[i];
       iqPts.push(`${x},${toYIq(item.iq).toFixed(1)}`);
       if (!isOpenView) refPts.push(`${x},${toYIq(item.ref).toFixed(1)}`);
-      if (item.speedRps !== null) spdPts.push(`${x},${toYSpd(item.speedRps).toFixed(1)}`);
-      if (item.speedRef !== null) spdRefPts.push(`${x},${toYSpd(item.speedRef).toFixed(1)}`);
-      if (item.posTurns !== null) posPts.push(`${x},${toYPos(item.posTurns).toFixed(1)}`);
-      if (item.posRef !== null) posRefPts.push(`${x},${toYPos(item.posRef).toFixed(1)}`);
+      if (item.speedRps !== null) spdPts.push(`${x},${toYSpd(item.speedRps * spdScale).toFixed(1)}`);
+      if (item.speedRef !== null) spdRefPts.push(`${x},${toYSpd(item.speedRef * spdScale).toFixed(1)}`);
+      if (item.posTurns !== null) posPts.push(`${x},${toYPos(item.posTurns * posScale).toFixed(1)}`);
+      if (item.posRef !== null) posRefPts.push(`${x},${toYPos(item.posRef * posScale).toFixed(1)}`);
     }
 
     const posZeroY = clamp(toYPos(0), padY, h - padY);
 
     return {
       isOpenView,
+      isImpView,
+      spdUnit: isImpView ? 'rad/s' : 'rev/s',
+      posUnit: isImpView ? 'rad' : 'rev',
       iqMax: iqRounded,
       spdMax: spdRounded,
       posLo,
@@ -1252,17 +1343,21 @@
 
   function buildStatusSnapshot() {
     const ctx = getHostContext();
-    const runningMode = uiState.activeMode || uiState.mode;
+    const runningMode = uiState.activeMode || (isImpSelected() ? 'impedance' : uiState.mode);
     const kpiIq = ctx.offline ? '--' : `${formatSigned(uiState.currentIq, 2)} A`;
     let kpiIqSub = '';
     if (runningMode === 'open') {
       kpiIqSub = `电压目标 ${formatSigned(uiState.olDir * uiState.olVoltageV, 1)} V`;
     } else if (runningMode === 'current') {
       kpiIqSub = `目标 ${formatSigned(uiState.iqTarget, 2)} A`;
+    } else if (runningMode === 'impedance') {
+      kpiIqSub = `目标 Iq ${formatSigned(uiState.currentIqRef, 2)} A`;
     } else {
       kpiIqSub = `外环参考 ${formatSigned(uiState.currentIqRef, 2)} A`;
     }
 
+    const isImp = runningMode === 'impedance';
+    const twoPi = Math.PI * 2;
     let kpiSpeed = '--';
     let kpiSpeedSub = '待机';
     let kpiPos = '--';
@@ -1273,6 +1368,14 @@
         kpiSpeedSub = uiState.phase === 'running' ? '开环无转速反馈' : '无反馈';
         kpiPos = '无编码器';
         kpiPosSub = '无反馈';
+      } else if (isImp && window.ImpedanceGuide) {
+        const g = window.ImpedanceGuide;
+        const velRad = uiState.currentSpeedRps * twoPi;
+        const posRad = uiState.simPosTurns * twoPi;
+        kpiSpeed = `${formatSigned(velRad, Math.abs(velRad) >= 10 ? 1 : 2)} rad/s`;
+        kpiSpeedSub = `ω_ref ${formatSigned(g.state.draft.omega_ref, 2)} rad/s`;
+        kpiPos = `${formatSigned(posRad, 2)} rad`;
+        kpiPosSub = `q_ref ${formatSigned(g.state.draft.q_ref, 2)} rad`;
       } else {
         kpiSpeed = `${formatSigned(uiState.currentSpeedRps, 1)} rev/s`;
         kpiSpeedSub = `${Math.round(uiState.currentSpeedRps * 60)} RPM`;
@@ -1309,10 +1412,13 @@
 
     let kpiBridgeSub = uiState.durationMode === 'timed' ? `${formatNumber(uiState.durationSec)} s 定时` : '连续模式';
     if (uiState.phase === 'running') {
-      kpiBridgeSub =
-        uiState.durationMode === 'timed'
+      kpiBridgeSub = isImp && window.ImpedanceGuide
+        ? `${window.ImpedanceGuide.state.txHz} Hz · 余 ${window.ImpedanceGuide.state.watchdogRemainMs} ms`
+        : uiState.durationMode === 'timed'
           ? `${uiState.elapsedSec.toFixed(1)} / ${formatNumber(uiState.durationSec)} s`
           : `${uiState.elapsedSec.toFixed(1)} s · 心跳 ${uiState.heartbeatCount}`;
+    } else if (isImp && window.ImpedanceGuide) {
+      kpiBridgeSub = `${window.ImpedanceGuide.state.txHz} Hz / ${window.ImpedanceGuide.WATCHDOG_MS} ms`;
     } else if (uiState.phase === 'stopping') {
       kpiBridgeSub = `降流 ${STOP_RAMP_RATE_AS.toFixed(1)} A/s`;
     } else if (uiState.simFlags.remoteActive) {
@@ -1332,11 +1438,11 @@
     let auxPct = 0;
     let auxVal = '0% · 0.0 V';
     let auxCls = 'is-aux';
-    if (runningMode === 'outer') {
+    if (runningMode === 'outer' || runningMode === 'impedance') {
       auxLabel = '力矩占比';
       const tMax = Math.max(0.05, uiState.outerApplied.torque_limit_nm);
       auxPct = clamp((uiState.currentTorqueNm / tMax) * 100, 0, 100);
-      auxVal = `${uiState.currentTorqueNm.toFixed(2)} / ${formatNumber(tMax)} N·m`;
+      auxVal = `${uiState.currentTorqueNm.toFixed(3)} / ${formatNumber(tMax)} N·m`;
       if (auxPct >= 90) auxCls = 'is-warn';
     } else {
       const bus = Math.max(6, uiState.busVoltageRead);
@@ -1346,13 +1452,24 @@
       if (auxPct >= 85) auxCls = 'is-warn';
     }
 
+    const impG = isImp && window.ImpedanceGuide ? window.ImpedanceGuide : null;
     const progressPct =
-      uiState.phase === 'running' && uiState.durationMode === 'timed'
+      !impG && uiState.phase === 'running' && uiState.durationMode === 'timed'
         ? clamp((uiState.elapsedSec / Math.max(0.5, uiState.durationSec)) * 100, 0, 100)
         : 0;
 
-    const progressLeft =
-      uiState.phase === 'running'
+    const isCanImp = ctx.linkMode === 'can';
+    const progressLeft = impG
+      ? uiState.phase === 'running'
+        ? (isCanImp
+            ? `运行中 · CAN ${impG.state.txHz} Hz 续期（余 ${impG.state.watchdogRemainMs} ms）`
+            : `运行中 · 串口 ${impG.state.txHz} Hz 续期 + 200 Hz 推流`)
+        : uiState.phase === 'stopping'
+          ? '降流停机中'
+          : (isCanImp
+              ? `待机 · CAN ${impG.state.txHz} Hz 续期（${impG.WATCHDOG_MS} ms 超时）`
+              : `待机 · 串口 ${impG.state.txHz} Hz 续期 + 200 Hz 推流`)
+      : uiState.phase === 'running'
         ? uiState.durationMode === 'timed'
           ? `运行中 · ${Math.round(progressPct)}%`
           : `运行中 · 心跳间隔 ${uiState.lastHeartbeatAgoMs} ms`
@@ -1362,8 +1479,9 @@
             ? `待机 · 定时 ${formatNumber(uiState.durationSec)} s`
             : '待机 · 连续模式';
 
-    const progressRight =
-      uiState.phase === 'running' && uiState.durationMode === 'timed'
+    const progressRight = impG
+      ? `${formatNumber(uiState.benchApplied.current_limit_a)} A 限流 / ${formatNumber(uiState.outerApplied.torque_limit_nm)} N·m 限矩`
+      : uiState.phase === 'running' && uiState.durationMode === 'timed'
         ? `剩余 ${Math.max(0, uiState.durationSec - uiState.elapsedSec).toFixed(1)} s`
         : `${formatNumber(uiState.benchApplied.current_limit_a)} A 限流 / ${formatNumber(uiState.benchApplied.trip_current_a)} A 跳闸`;
 
@@ -1372,9 +1490,11 @@
         ? '开环'
         : runningMode === 'current'
           ? '电流'
-          : uiState.outerLoopMode === 1
-            ? '串联'
-            : '单环';
+          : runningMode === 'impedance'
+            ? '阻抗'
+            : uiState.outerLoopMode === 1
+              ? '串联'
+              : '单环';
 
     const axisText =
       ctx.linkDown
@@ -1418,8 +1538,16 @@
       : runningMode === 'open'
         ? `${formatSigned(uiState.currentIq, 2)} A · Vq ${formatSigned(uiState.currentVq, 1)} V`
         : `${formatSigned(uiState.currentIq, 2)} A`;
-    const trackSpdVal = ctx.offline ? '--' : ctx.encoderValid ? `${formatSigned(uiState.currentSpeedRps, 1)} rev/s` : '无反馈';
-    const trackPosVal = ctx.offline ? '--' : ctx.encoderValid ? `${formatSigned(uiState.simPosTurns, 2)} rev` : '无反馈';
+    const trackSpdVal = ctx.offline
+      ? '--'
+      : ctx.encoderValid
+        ? isImp ? `${formatSigned(uiState.currentSpeedRps * twoPi, 1)} rad/s` : `${formatSigned(uiState.currentSpeedRps, 1)} rev/s`
+        : '无反馈';
+    const trackPosVal = ctx.offline
+      ? '--'
+      : ctx.encoderValid
+        ? isImp ? `${formatSigned(uiState.simPosTurns * twoPi, 2)} rad` : `${formatSigned(uiState.simPosTurns, 2)} rev`
+        : '无反馈';
 
     return {
       scopeTitle: ctx.linkDown ? '连接断开 · 保留记录' : ctx.disconnected ? '未连接' : ctx.unknown || uiState.phase === 'uncertain' ? '输出未知 · 保留记录' : isBusyPhase() ? '运行记录' : uiState.hasRunTrace ? '上次运行' : '待机预览',
@@ -1547,7 +1675,8 @@
 
     const bar = document.querySelector('[data-spin-live="progressBar"]');
     if (bar) {
-      if (uiState.phase === 'running' && uiState.durationMode === 'continuous') {
+      const runningMode = uiState.activeMode || (isImpSelected() ? 'impedance' : uiState.mode);
+      if (uiState.phase === 'running' && (uiState.durationMode === 'continuous' || runningMode === 'impedance')) {
         bar.className = 'spin-progress-fill is-continuous';
         bar.style.width = '100%';
       } else {
@@ -1560,12 +1689,30 @@
     setLiveText('axisIqTop', `+${geom.iqMax.toFixed(1)} ${iqUnit}`);
     setLiveText('axisIqMid', '0');
     setLiveText('axisIqBot', `-${geom.iqMax.toFixed(1)}`);
-    setLiveText('axisSpdTop', `+${geom.spdMax} rev/s`);
+    setLiveText('axisSpdTop', `+${geom.spdMax} ${geom.spdUnit}`);
     setLiveText('axisSpdMid', '0');
     setLiveText('axisSpdBot', `-${geom.spdMax}`);
-    setLiveText('axisPosTop', `${geom.posHi.toFixed(1)} rev`);
+    setLiveText('axisPosTop', `${geom.posHi.toFixed(1)} ${geom.posUnit}`);
     setLiveText('axisPosMid', `${geom.posMid.toFixed(1)}`);
     setLiveText('axisPosBot', `${geom.posLo.toFixed(1)}`);
+    setLiveText('trackSpdTag', `转速 (${geom.spdUnit})`);
+    setLiveText('trackPosTag', geom.isImpView ? '位置 / q_ref (rad)' : `位置 (${geom.posUnit})`);
+
+    if (isImpSelected() && window.ImpedanceGuide) {
+      window.ImpedanceGuide.patchLiveDom({
+        phase: uiState.phase,
+        remoteActive: uiState.simFlags.remoteActive,
+        offline: ctx.offline,
+        linkMode: ctx.linkMode,
+        excitation: uiState.excitation,
+        posTurns: uiState.simPosTurns,
+        speedRps: uiState.currentSpeedRps,
+        iq: uiState.currentIq,
+        torqueNm: uiState.currentTorqueNm,
+        benchApplied: uiState.benchApplied,
+        outerApplied: uiState.outerApplied,
+      });
+    }
 
     const iqLine = document.querySelector('[data-spin-svg="iq"]');
 
@@ -1609,9 +1756,10 @@
     const singleDot = outerLive === 0 ? '<i class="spin-impl-live" title="设备当前生效"></i>' : '';
     const rightSlot =
       uiState.mode === 'outer'
-        ? `<div class="segmented spin-compact-seg spin-outer-impl" role="group" aria-label="外环实现">
+        ? `<div class="segmented spin-compact-seg spin-outer-impl" role="group" aria-label="外环形态">
              <button type="button" class="${uiState.outerView === 'cascade' ? 'active' : ''}" data-spin-outer-view="cascade" ${busy ? 'disabled' : ''}>串联${cascadeDot}</button>
              <button type="button" class="${uiState.outerView === 'single' ? 'active' : ''}" data-spin-outer-view="single" ${busy ? 'disabled' : ''}>单环${singleDot}</button>
+             <button type="button" class="${uiState.outerView === 'impedance' ? 'active' : ''}" data-spin-outer-view="impedance" title="独立启动模式（start impedance），不改写板端 outer_loop_mode" ${busy ? 'disabled' : ''}>阻抗</button>
            </div>`
         : uiState.mode === 'open'
           ? '<span class="spin-mode-tag is-open"><span>电压矢量</span></span>'
@@ -1683,7 +1831,22 @@
     const targetLocked = uiState.phase === 'stopping' || uiState.simFlags.remoteActive || ctx.offline;
     let controlsHtml = '';
 
-    if (uiState.mode === 'open') {
+    if (isImpSelected() && window.ImpedanceGuide) {
+      controlsHtml = window.ImpedanceGuide.renderHero({
+        phase: uiState.phase,
+        isBusy: isBusyPhase(),
+        remoteActive: uiState.simFlags.remoteActive,
+        offline: ctx.offline,
+        linkMode: ctx.linkMode,
+        excitation: uiState.excitation,
+        posTurns: uiState.simPosTurns,
+        speedRps: uiState.currentSpeedRps,
+        iq: uiState.currentIq,
+        torqueNm: uiState.currentTorqueNm,
+        benchApplied: uiState.benchApplied,
+        outerApplied: uiState.outerApplied,
+      });
+    } else if (uiState.mode === 'open') {
       const vMax = voltageLimit();
       const uMeta = getSpeedBounds(uiState.olUnit, true);
       const dispSpd = formatSpeedValue(uiState.olSpeedRps, uiState.olUnit);
@@ -1864,6 +2027,18 @@
   function renderParamsZone() {
     const pInfo = getParamsBadgeInfo();
 
+    if (isImpSelected() && window.ImpedanceGuide) {
+      return window.ImpedanceGuide.renderParams({
+        canEditRam: canEditRam(),
+        linkMode: getHostContext().linkMode,
+        isOuterDirty: isOuterDirty(),
+        isBenchDirty: isBenchDirty(),
+        pInfo,
+        outerDraft: uiState.outerDraft,
+        benchApplied: uiState.benchApplied,
+      });
+    }
+
     if (uiState.mode === 'open') {
       const busy = !canEditRam();
       const dirty = isBenchDirty();
@@ -2039,7 +2214,7 @@
         </label>
         <div class="spin-actions">
           <div class="spin-actions-main">
-            <button type="button" class="primary" data-spin-action="start" ${canStartSpin() ? '' : 'disabled'}>开始试转</button>
+            <button type="button" class="primary" data-spin-action="start" ${canStartSpin() ? '' : 'disabled'}>${isImpSelected() ? '开始阻抗' : '开始试转'}</button>
             <button type="button" class="quiet" data-spin-action="stop" ${canStop ? '' : 'disabled'}>停止</button>
           </div>
           <button type="button" class="danger" data-spin-action="estop" ${estopDisabled ? 'disabled' : ''}>急停</button>
@@ -2052,8 +2227,9 @@
     const snap = buildStatusSnapshot();
     const geom = computeChartGeometry();
     const iqUnit = 'A';
+    const runningMode = uiState.activeMode || (isImpSelected() ? 'impedance' : uiState.mode);
     const isRunning = uiState.phase === 'running' || uiState.simFlags.remoteActive;
-    const isContRun = uiState.phase === 'running' && uiState.durationMode === 'continuous';
+    const isContRun = uiState.phase === 'running' && (uiState.durationMode === 'continuous' || runningMode === 'impedance');
 
     return `
       <div class="spin-pane-scope">
@@ -2095,6 +2271,17 @@
             </div>
           </div>
 
+          ${
+            geom.isImpView && window.ImpedanceGuide
+              ? window.ImpedanceGuide.renderFeedbackBar({
+                  linkMode: getHostContext().linkMode,
+                  benchApplied: uiState.benchApplied,
+                  iq: uiState.currentIq,
+                  torqueNm: uiState.currentTorqueNm,
+                })
+              : ''
+          }
+
           <div class="spin-tracks">
             <div class="spin-track">
               <div class="spin-track-axis">
@@ -2120,12 +2307,12 @@
 
             <div class="spin-track">
               <div class="spin-track-axis is-speed">
-                <span data-spin-live="axisSpdTop">+${geom.spdMax} rev/s</span>
+                <span data-spin-live="axisSpdTop">+${geom.spdMax} ${geom.spdUnit}</span>
                 <span data-spin-live="axisSpdMid">0</span>
                 <span data-spin-live="axisSpdBot">-${geom.spdMax}</span>
               </div>
               <div class="spin-track-canvas">
-                <span class="spin-track-tag">转速 (rev/s)</span>
+                <span class="spin-track-tag" data-spin-live="trackSpdTag">转速 (${geom.spdUnit})</span>
                 <span class="spin-track-readout is-speed" data-spin-live="trackSpdVal">${esc(snap.trackSpdVal)}</span>
                 <svg class="spin-svg" viewBox="0 0 600 84" preserveAspectRatio="none" aria-label="转速波形">
                   <line class="spin-grid-line" x1="0" y1="6" x2="600" y2="6" />
@@ -2142,12 +2329,12 @@
 
             <div class="spin-track">
               <div class="spin-track-axis is-pos">
-                <span data-spin-live="axisPosTop">${geom.posHi.toFixed(1)} rev</span>
+                <span data-spin-live="axisPosTop">${geom.posHi.toFixed(1)} ${geom.posUnit}</span>
                 <span data-spin-live="axisPosMid">${geom.posMid.toFixed(1)}</span>
                 <span data-spin-live="axisPosBot">${geom.posLo.toFixed(1)}</span>
               </div>
               <div class="spin-track-canvas">
-                <span class="spin-track-tag">位置 (rev)</span>
+                <span class="spin-track-tag" data-spin-live="trackPosTag">${geom.isImpView ? '位置 / q_ref (rad)' : `位置 (${geom.posUnit})`}</span>
                 <span class="spin-track-readout is-pos" data-spin-live="trackPosVal">${esc(snap.trackPosVal)}</span>
                 <svg class="spin-svg" viewBox="0 0 600 84" preserveAspectRatio="none" aria-label="位置波形">
                   <line class="spin-grid-line" x1="0" y1="6" x2="600" y2="6" />
@@ -2344,7 +2531,7 @@
     if (outerViewBtn) {
       if (isBusyPhase()) return;
       const next = outerViewBtn.getAttribute('data-spin-outer-view');
-      if ((next === 'cascade' || next === 'single') && next !== uiState.outerView) {
+      if ((next === 'cascade' || next === 'single' || next === 'impedance') && next !== uiState.outerView) {
         uiState.outerView = next;
         resetTracePreview();
         if (typeof window.render === 'function') window.render();
@@ -2431,6 +2618,42 @@
       }
       syncIdleRefPreview();
       if (typeof window.render === 'function') window.render();
+      return;
+    }
+
+    const impPreset = e.target.closest('[data-imp-preset]');
+    if (impPreset && window.ImpedanceGuide) {
+      const ctx = getHostContext();
+      if (uiState.phase === 'stopping' || uiState.simFlags.remoteActive || ctx.offline) return;
+      const p = window.ImpedanceGuide.selectPreset(impPreset.getAttribute('data-imp-preset'));
+      if (p && !isBusyPhase()) uiState.excitation = p.excitation;
+      syncIdleRefPreview();
+      if (typeof window.render === 'function') window.render();
+      return;
+    }
+
+    const impHzBtn = e.target.closest('[data-imp-hz]');
+    if (impHzBtn && window.ImpedanceGuide) {
+      const hz = Number(impHzBtn.getAttribute('data-imp-hz'));
+      if ([20, 50, 100].includes(hz)) {
+        window.ImpedanceGuide.state.txHz = hz;
+        if (typeof window.render === 'function') window.render();
+      }
+      return;
+    }
+
+    const impAct = e.target.closest('[data-imp-action]');
+    if (impAct && window.ImpedanceGuide) {
+      const act = impAct.getAttribute('data-imp-action');
+      if (act === 'align-q') {
+        window.ImpedanceGuide.alignPosition(uiState.simPosTurns);
+        syncIdleRefPreview();
+        if (typeof window.render === 'function') window.render();
+      } else if (act === 'poke' && uiState.phase === 'running') {
+        window.ImpedanceGuide.triggerDisturbance(0.09);
+        logEvent('拨动转轴', '施加短时外部扰动力矩 +0.09 N·m', 'ok');
+        patchLiveDom();
+      }
       return;
     }
 
@@ -2556,6 +2779,17 @@
       syncIdleRefPreview();
       logEvent('读取设备状态', '设备处于待机，PWM 已关断', 'ok');
       if (typeof window.render === 'function') window.render();
+    } else if (action === 'switch-can') {
+      if (!isBusyPhase() && window.guideUI?.setLinkMode) {
+        window.guideUI.setLinkMode('can', true);
+      }
+    } else if (action === 'imp-set-ref') {
+      if (!isBusyPhase() && window.ImpedanceGuide) {
+        window.ImpedanceGuide.state.referenceValid = true;
+        uiState.simPosTurns = 0;
+        logEvent('建立机械参考', '已把当前电机位置设为 0 rad（reference 0）', 'ok');
+        if (typeof window.render === 'function') window.render();
+      }
     } else if (action === 'switch-open') {
       if (!isBusyPhase()) {
         uiState.mode = 'open';
@@ -2697,6 +2931,32 @@
   });
 
   document.addEventListener('input', (e) => {
+    const impSlider = e.target.closest('[data-imp-slider]');
+    if (impSlider && window.ImpedanceGuide) {
+      const key = impSlider.getAttribute('data-imp-slider');
+      const v = Number(impSlider.value);
+      window.ImpedanceGuide.setFieldValue(key, v);
+      const box = document.querySelector(`[data-imp-input="${key}"]`);
+      if (box) box.value = String(v);
+      syncIdleRefPreview();
+      patchLiveDom();
+      return;
+    }
+
+    const impBox = e.target.closest('[data-imp-input]');
+    if (impBox && window.ImpedanceGuide) {
+      const key = impBox.getAttribute('data-imp-input');
+      const raw = impBox.value.trim();
+      const v = raw === '' ? NaN : Number(raw);
+      window.ImpedanceGuide.setFieldValue(key, v);
+      const sl = document.querySelector(`[data-imp-slider="${key}"]`);
+      const m = window.ImpedanceGuide.getFieldBounds?.(key, getHostContext().linkMode, uiState.outerApplied) || window.ImpedanceGuide.FIELD_META[key];
+      if (sl && m && Number.isFinite(v)) sl.value = String(clamp(v, m.sliderMin, m.sliderMax));
+      syncIdleRefPreview();
+      patchLiveDom();
+      return;
+    }
+
     const slider = e.target.closest('[data-spin-slider]');
     if (slider) {
       const key = slider.getAttribute('data-spin-slider');
@@ -2786,6 +3046,20 @@
       return;
     }
 
+    const impIn = e.target.closest('[data-imp-input]');
+    if (impIn && window.ImpedanceGuide) {
+      const key = impIn.getAttribute('data-imp-input');
+      const raw = impIn.value.trim();
+      const v = raw === '' ? NaN : Number(raw);
+      window.ImpedanceGuide.setFieldValue(key, v);
+      const sl = document.querySelector(`[data-imp-slider="${key}"]`);
+      const m = window.ImpedanceGuide.getFieldBounds?.(key, getHostContext().linkMode, uiState.outerApplied) || window.ImpedanceGuide.FIELD_META[key];
+      if (sl && m && Number.isFinite(v)) sl.value = String(clamp(v, m.sliderMin, m.sliderMax));
+      syncIdleRefPreview();
+      if (typeof window.render === 'function') window.render();
+      return;
+    }
+
     const ramIn = e.target.closest('[data-spin-ram]');
     if (ramIn) {
       const key = ramIn.getAttribute('data-spin-ram');
@@ -2825,6 +3099,14 @@
 
     selectMode(mode) {
       if (isBusyPhase()) return;
+      if (mode === 'impedance') {
+        if (uiState.mode !== 'outer' || uiState.outerView !== 'impedance') {
+          uiState.mode = 'outer';
+          uiState.outerView = 'impedance';
+          resetTracePreview();
+        }
+        return;
+      }
       if (['open', 'current', 'outer'].includes(mode) && mode !== uiState.mode) {
         uiState.mode = mode;
         resetTracePreview();
@@ -2865,6 +3147,27 @@
         driveFault: false,
       };
       uiState.hasRunTrace = false;
+      if (!uiState.impDemoSeeded && urlSearch.has('impDemo') && window.ImpedanceGuide) {
+        uiState.impDemoSeeded = true;
+        const ctx = getHostContext();
+        const seedRun = window.ImpedanceGuide.applyDemoFlag(uiState, ctx.linkMode);
+        if (seedRun) {
+          uiState.simPosTurns = 0;
+          uiState.currentSpeedRps = 0;
+          uiState.currentIq = 0;
+          uiState.history = [];
+          for (let s = 0; s < MAX_HISTORY_SAMPLES; s += 1) {
+            uiState.elapsedSec = s * (SAMPLE_PERIOD_MS / 1000);
+            if (s === 95) window.ImpedanceGuide.triggerDisturbance(0.09);
+            const sign = uiState.excitation === 'step' && Math.floor(uiState.elapsedSec / uiState.stepPeriodSec) % 2 === 1 ? -1 : 1;
+            const pt = window.ImpedanceGuide.stepPhysics(uiState, SAMPLE_PERIOD_MS / 1000, uiState.benchApplied, uiState.outerApplied, sign, ctx);
+            pushSample(pt.iq, pt.ref, pt.speedRps, pt.speedRef, pt.posTurns, pt.posRef);
+          }
+          uiState.runStartMs = Date.now() - Math.round(uiState.elapsedSec * 1000);
+          ensureTickerRunning();
+          return;
+        }
+      }
       syncIdleRefPreview();
       ['spin-sim-dialog', 'spin-bench-dialog'].forEach((dlgId) => {
         const dlg = document.getElementById(dlgId);
@@ -2902,13 +3205,18 @@
       const modeNames = {
         open: '开环运行中',
         current: '电流试转中',
+        impedance: ctx.linkMode === 'can' ? 'CAN 阻抗控制中' : '阻抗控制中',
         outer: uiState.outerCmd === 'vel' ? `${outerName}定速中` : `${outerName}位移中`,
       };
       const modeName = modeNames[uiState.activeMode] || '试转中';
       const detail =
-        uiState.durationMode === 'timed'
-          ? `${uiState.elapsedSec.toFixed(1)} / ${formatNumber(uiState.durationSec)} s`
-          : `连续 · ${HEARTBEAT_INTERVAL_MS} ms 心跳`;
+        uiState.activeMode === 'impedance' && window.ImpedanceGuide
+          ? (ctx.linkMode === 'can'
+              ? `${window.ImpedanceGuide.state.txHz} Hz 续期 · 余 ${window.ImpedanceGuide.state.watchdogRemainMs} ms`
+              : `${window.ImpedanceGuide.state.txHz} Hz 续期 · 200 Hz 推流`)
+          : uiState.durationMode === 'timed'
+            ? `${uiState.elapsedSec.toFixed(1)} / ${formatNumber(uiState.durationSec)} s`
+            : `连续 · ${HEARTBEAT_INTERVAL_MS} ms 心跳`;
       return [linkText, modeName, detail, 'busy'];
     },
   };

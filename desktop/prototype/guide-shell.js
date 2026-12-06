@@ -265,8 +265,17 @@ const guideUI = (() => {
       window.CalibrationGuide?.openParams?.();
     }
   }
+  function setLinkMode(nextMode, connect = false) {
+    if (!Object.hasOwn(linkModes, nextMode) || isBusy()) return;
+    linkMode = nextMode;
+    linkConnected = nextMode === 'demo' ? true : Boolean(connect);
+    session = 'verified';
+    state.status = 'normal';
+    syncUrl();
+    render();
+  }
   return {
-    legacy, icon, deviceHeaderHtml, view, writeUrl, start, log, openSection, openTask, openStatusTask, recover, back, dialog, closeDialog,
+    legacy, icon, deviceHeaderHtml, view, writeUrl, start, log, openSection, openTask, openStatusTask, recover, back, dialog, closeDialog, setLinkMode,
     isUnknown: () => state.status === 'unknown', isBusy, linkMode: () => linkMode, isConnected: () => linkMode === 'demo' || linkConnected, sessionKey: () => session
   };
 })();

@@ -73,7 +73,7 @@
       }
     }
     const calParams = 'config.bench-params';
-    const closedLoop = ['current', 'position', 'cogging'].includes(mode);
+    const closedLoop = ['current', 'position', 'impedance', 'cogging'].includes(mode);
     requireValue((p.current_zero_valid_mask & 3) === 3, 'current_zero', 'sense.zero', '相电流零偏尚未校准');
     requireValue(p.bus_voltage_v > 0, 'bus_voltage', 'spin.bench', 'RAM 母线电压须大于零');
     requireValue(p.current_limit_a > 0, 'current_limit', 'spin.bench', 'RAM 电流上限须大于零');
@@ -86,13 +86,15 @@
       requireValue(p.phase_inductance_h > 0, 'phase_inductance', 'cal.l', '相电感尚未标定');
       requireValue(p.commutation_calibrated === 1, 'commutation', 'cal.commutation', '换相关系待标定');
     }
-    if (mode === 'position' || mode === 'cogging') {
+    if (mode === 'position' || mode === 'impedance' || mode === 'cogging') {
       requireValue(p.torque_constant_nm_per_a > 0, 'torque_constant', 'spin.outer', 'RAM 力矩常数须大于零');
       requireValue(p.torque_limit_nm > 0, 'torque_limit', 'spin.outer', 'RAM 力矩上限须大于零');
       requireValue(p.velocity_limit_turns_s > 0, 'velocity_limit', 'spin.outer', 'RAM 速度上限须大于零');
-      requireValue(p.position_kp > 0, 'position_kp', 'spin.outer', 'RAM 位置比例增益须大于零');
+      if (mode === 'position' || mode === 'cogging') {
+        requireValue(p.position_kp > 0, 'position_kp', 'spin.outer', 'RAM 位置比例增益须大于零');
+      }
     }
-    if (mode !== 'current' && mode !== 'position') {
+    if (mode !== 'current' && mode !== 'position' && mode !== 'impedance') {
       requireValue(p.calibration_current_a > 0, 'calibration_current', calParams, '校准电流上限须大于零');
       requireValue(p.calibration_settle_s > 0, 'calibration_settle', calParams, '校准稳定时间须大于零');
       if (mode !== 'cogging') requireValue(p.calibration_voltage_v > 0, 'calibration_voltage', calParams, '校准电压须大于零');
@@ -106,7 +108,7 @@
   function deviceReadback() {
     const ram = session().ram;
     const ready = {};
-    for (const action of ['current', 'position', 'tone', 'r', 'l', 'commutation', 'encoder', 'cogging']) {
+    for (const action of ['current', 'position', 'impedance', 'tone', 'r', 'l', 'commutation', 'encoder', 'cogging']) {
       const checkMode = action === 'tone' ? 'current' : action;
       const first = configurationBlockers(checkMode)[0];
       ready[action] = session().motionFault
@@ -119,8 +121,9 @@
     const toneSupported = urlParams.get('toneCap') === '0' ? 0 : 1;
     const toneActive = Boolean(window.TonePage?.active?.());
     const toneIdle = !session().motionFault && Boolean(window.TonePage?.idlePlaying?.());
+    const impSupported = urlParams.get('impCap') === '0' ? 0 : 1;
     return {
-      info: { board_uid: '002900343147501832373433', fw: 4, tick_hz: 170000000, tone: toneSupported },
+      info: { board_uid: '002900343147501832373433', fw: 4, tick_hz: 170000000, tone: toneSupported, can_impedance: impSupported, can_impedance_version: 1, serial_impedance: impSupported },
       status: {
         state: session().motionFault ? 'fault' : toneIdle ? 'tone' : 'idle',
         pwm: toneIdle ? 1 : 0, armed: toneIdle ? 1 : 0, tone: toneActive ? 1 : 0,
