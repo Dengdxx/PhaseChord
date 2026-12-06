@@ -17,6 +17,7 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 | 音频注入 | `tone`、`tone_sequence`、`axis_controller`、`servo_plant`、`command`、`can_protocol` | 发生器的频率、幅值、包络、到期、清零和多通道求和；提示音序列的到点、回绕和取消；拒绝原因、按通道求和的电压与纹波上限、各状态下的受理、空闲发声的开桥与自动关桥、停机与故障静音、播放不刷新远程时限；闭环模型中的电流纹波与估计值相符；命令和 CAN 帧解析 |
 | 校准 | `calibration` | R/L、换相、编码器、齿槽及失败退出。R/L 覆盖锁轴时一码抖动、跨零、驻留及换档期间移轴。齿槽预计算插值在边界和跨零节点与原计算逐位比较 |
 | 轴状态与运动 | `axis_controller`、`axis_pwm_ready` | 启动、超时、故障锁存、停机、轨迹、软限位、Iq 斜坡、PWM 请求边界、提交后外环和失败关桥，以及高带宽 PLL 校准切换和重配后齿槽系数更新 |
+| 外环参考曲线 | `reference_curve`、`servo`、`axis_controller`、`command`、`axis_observation` | 正弦/梯形速度三角/末频连续保持扫频及 0.4 s C² 汉宁软起振，运行期在线开关前馈，峰值速度与软行程阻塞、`move`/`velocity`/`stop` 状态重置、命令解析及 `info.ref_curve` 上报；未验证实板跟踪延迟与闭环带宽 |
 | 阻抗控制 | `can_impedance`、`can_transport`、`command`、`stream_wire`、`axis_observation`、`axis_controller`、`servo` | SI 定点/串口浮点五字段、量化/端点/精确零、串口回执与拒因、`stream` 状态 `"impedance"`、反馈单位与有效性、整帧替换、纯弹簧/阻尼/前馈、限流限矩及超时停止；未验证实板时序与通信往返延迟 |
 | 测量与时序 | `measurement`、`pwm_timing` | 电流线性窗、编码器解析、PWM 频率、死区、采样窗口、同谷底/下一峰值预算及预测时刻 |
 | 编码器预取 | `encoder_pipeline`、`encoder_schedule`、`encoder_spi` | 拍号、首帧和完成时间的接收边界；ADC 本拍取帧、校准切换、开桥故障与下拍请求顺序；寄存器模型中的中断优先级、截止、传输错误和有界重读 |
@@ -46,7 +47,7 @@ ctest --test-dir desktop/build/desktop -R '^(guide_spin|wave_data|wave_export|wa
 | 改动范围 | CTest 名称 | 检查内容 |
 | --- | --- | --- |
 | 波形数据和界面 | `wave_data`、`wave_export`、`wave_plot`、`wave_analysis`、`wave_xy_plot`、`wave_page`、`workbench_gui_wave` | 实时帧解码、缓存回看、录波读写、时基和测量、X–Y 配对、直方计数和 FFT 频点及幅值 |
-| 波形绘制 | `wave_plot`、`wave_render_fallback`、`wave_render_startup_budget`（后两项为 Windows） | 实时窗刷新保留手动纵轴设置，游标与样点测量，密集曲线的峰谷、断线和虚线，慢帧触发的自动减点及缩放恢复，原生 OpenGL 失败后的栅格绘制，以及基线子进程初始化预算 |
+| 波形绘制 | `wave_plot`、`wave_render_fallback`、`wave_render_startup_budget`（后两项为 Windows） | 实时窗刷新保留手动纵轴设置，按单位及自定义分组键（`trackGroup`）分轨显示，游标与样点测量，密集曲线的峰谷、断线和虚线，慢帧触发的自动减点及缩放恢复，原生 OpenGL 失败后的栅格绘制，以及基线子进程初始化预算 |
 | 自定义配色 | `appearance`、`workbench_gui_appearance`、`wave_plot` | 外观页入口、色轮、色阶、配色保存和换色后的波形视图 |
 | 数值调节控件 | `spin_control_render` | 浅深主题下，实际箭头像素、点击增减和负数文本宽度；防止小字号步进按钮空白 |
 | CLI 和台架流程 | `workbench_cli`、`native_bench`、`bench_stages`、`bench_trial_*`、`cli_regressions` | 命令入口、模拟串口与 CAN、P0 至 P6 兼容流程、单项动作、停机和异常处理 |
@@ -57,6 +58,7 @@ ctest --test-dir desktop/build/desktop -R '^(guide_spin|wave_data|wave_export|wa
 | 标定与参数弹窗 | `guide_calibration`、`hardware_guide_recovery` | 四项标定、6 项 `calibration_*` 参数弹窗写回与重置、保存/重启核对、状态详情路由、CAN 控件与 `--via-gui` 拒绝 |
 | 试转参数与就绪 | `guide_spin`、`hardware_guide_recovery` | 未配置零值、具体固件原因、读回保留草稿、同设备查询保留参数标记 |
 | 试转停机与推流 | `guide_spin` | 停机被拒后的故障读回、急停回执与状态分流、输出未知保留，200 Hz 帧时间与数值、故障退出关流、小写故障状态及停机时末样点可见 |
+| 试转参考曲线 | `guide_spin` | 曲线计算与正弦 3×3 最小二乘滞后/幅比解调、1280×694 下 1×4 共用参数行与曲线控件零溢出、独立误差第 4 轨、`REFERENCE_VALID=0` 时外环推流参考还原、在线 `ref ff 0` 切换与前馈对照仿真；未验证实板在线带电跟踪效果 |
 | 工程板图 | `hardware_guide` | PNG 板框、透明区域、XT30 处理、144 个元件与 506 个焊盘、八个工程触点、候选区域、正反面静态投影与只读详情页 |
 | 配置和辨识 | `config_workflow`、`identify_mechanics` | 配置备份、恢复、应用后读回和离线辨识 |
 | 电机手册资料库 | `motor_profile` | 异构原文字段、缺项与重名、重启读取、独立导入导出、写入失败与多实例合并；不访问 MCU 或真实用户资料目录 |

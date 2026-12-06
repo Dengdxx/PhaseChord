@@ -26,6 +26,7 @@ USART1 使用 921600 baud、8N1（启用 8 字节硬件 FIFO）。命令为一�
 | `start impedance` | 在机械参考与闭环前提满足后，显式进入零初始增益/前馈的阻抗模式；设定可通过串口 `impedance` 或经典 CAN `0x100 + node` 更新。 |
 | `impedance <q> <omega> <kp> <kd> <tau_ff>` | 在 `impedance` 态下以 SI 浮点原子替换五字段目标并刷新看门狗；返回 JSON 回执（含 `ok`、状态、故障、`q`/`omega`/`iq` 与 `valid` 数组，拒收时附原因）。详见[阻抗协议](impedance-control.md)。 |
 | `move <圈数>`、`velocity <圈每秒>` | `move` 相对实测位置移动。串联位移要求移动限速大于零且低于硬超速阈值。串联定速直接给速度环设定目标，给定绝对值须低于硬超速阈值。单外环按规划速度推进位置参考，定速绝对值超过硬超速阈值时拒绝。两者共用轨迹加速度，单位以电机轴为准。[外环选择与增益](servo-source.md#位置外环) |
+| `ref <sine\|tri\|chirp> <pos\|vel> ... [ff=0\|1]`、`ref ff <0\|1>`、`ref stop` | 在 `position` 运行态下启动或更新外环 1 kHz 参考曲线（正弦、梯形速度三角或末频连续保持的线性扫频；均含 0.4 s C² 汉宁软起振并校验峰值速度与软行程）。`ref ff` 在线开关速度、摩擦与惯量前馈，`ref stop` 保持位置闭环并停止参考推进。 |
 | `reference <圈数>`、`motion` | 在 IDLE、关桥且编码器有效时，把当前实测位置赋为给定机械坐标。用 `motion` 读取机械参考、规划速度和加速度、跟随误差。 |
 | `torque_ff <牛米>` | 写入位置模式的外部力矩前馈，受配置力矩上限和最终 Iq 限值约束。输入零取消。 |
 | `ping` | 刷新远程电流、位置或开环命令时限，默认 500 ms。 |
@@ -54,6 +55,7 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 | `open_loop` | 数值 `1` 表示支持连续开环模式（`ready open_loop`、`start open_loop`、`open_loop` 及 `status.state = "open_loop"`）。 |
 | `uart_stream` | 数值 `1` 表示支持串口开关式精简遥测推流（`stream status\|on [Hz]\|off`）。 |
 | `tone` | 数值 `1` 表示支持 `tone` 各命令、`ready tone`、`status.tone` 字段、`tone` 轴状态和 CAN 操作码 12。 |
+| `ref_curve` | 数值 `1` 表示支持外环 1 kHz 参考曲线命令 `ref`、`ref ff` 与 `ref stop`。 |
 | `trace_stream`、`trace_adc` | 当前均为 `0`，不支持串口实时录波及 ADC 扩展。旧固件返回 `1` 时才适用下文的历史录波协议。 |
 | `pwm_latch_mode` | `same_valley` 或 `next_peak`，表示本构建的 CCR 锁存边沿。 |
 | `pwm_latch_offset_ticks`、`pwm_cutoff_offset_ticks` | 采样捕获到锁存、提交截止点的 TIM2 ticks；未成功配置时为 0。 |
