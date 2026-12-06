@@ -216,7 +216,17 @@ class ReferenceCurveGenerator {
     }
 
     phase_cycles_ += dphase;
-    phase_cycles_ -= std::floor(phase_cycles_);
+    // 在 1 kHz 延迟外环 ISR 内避免调用 Flash 中的 libm floorf。
+    if (phase_cycles_ >= 1.0f) {
+      if (phase_cycles_ < 2.0f) {
+        phase_cycles_ -= 1.0f;
+      } else if (phase_cycles_ < 16777216.0f) {
+        phase_cycles_ -=
+            static_cast<float>(static_cast<std::uint32_t>(phase_cycles_));
+      } else {
+        phase_cycles_ = 0.0f;
+      }
+    }
 
     const float clamp_elapsed =
         std::max(config_.ramp_s, config_.kind == ReferenceCurveKind::kChirp
@@ -243,10 +253,11 @@ class ReferenceCurveGenerator {
               inst_hz, env.in_steady};
     }
 
-    // kSine 与 kChirp 共用正弦相位评估与乘积求导。
-    const float phi = kTwoPi * phase_cycles_;
-    const float sin_p = std::sin(phi);
-    const float cos_p = std::cos(phi);
+    // kSine 与 kChirp 共用内联象限正余弦评估与乘积求导，避免 ISR 内调用 Flash
+    // libm。
+    const SinCos trig = FastSinCosTurns(phase_cycles_);
+    const float sin_p = trig.s;
+    const float cos_p = trig.c;
     const float phid = kTwoPi * inst_hz;
     if (is_vel) {
       const float vb = config_.bias + amp * sin_p;
@@ -264,6 +275,10 @@ class ReferenceCurveGenerator {
   }
 
  private:
+  struct SinCos {
+    float s;
+    float c;
+  };
   struct Hann {
     float w;
     float wd;
@@ -280,6 +295,31 @@ class ReferenceCurveGenerator {
     float yd;
   };
 
+  // 使用纯单精度象限归约与泰勒多项式计算 u∈[0, 1) 圈的正余弦，避免在 1 kHz
+  // 外环中断路径中触发 Flash 中的软件 sinf/cosf。
+  static SinCos FastSinCosTurns(float u) {
+    const int q = static_cast<int>(u * 4.0f + 0.5f);
+    const float x = (u - static_cast<float>(q) * 0.25f) * kTwoPi;
+    const float x2 = x * x;
+    const float s =
+        x * (1.0f + x2 * (-0.16666667f +
+                          x2 * (0.0083333338f +
+                                x2 * (-0.00019841270f + 2.7557319e-6f * x2))));
+    const float c =
+        1.0f + x2 * (-0.5f + x2 * (0.041666668f + x2 * (-0.0013888889f +
+                                                        0.000024801587f * x2)));
+    switch (q & 3) {
+      case 0:
+        return {s, c};
+      case 1:
+        return {c, -s};
+      case 2:
+        return {-s, -c};
+      default:
+        return {-c, s};
+    }
+  }
+
   static Hann EvalHann(float t_s, float ramp_s) {
     if (!(ramp_s > 0.0f) || t_s >= ramp_s) {
       return {1.0f, 0.0f, 0.0f, true};
@@ -289,9 +329,9 @@ class ReferenceCurveGenerator {
       return {0.0f, 0.0f, 0.5f * k * k, false};
     }
     const float k = kPi / ramp_s;
-    const float angle = k * t_s;
-    return {0.5f * (1.0f - std::cos(angle)), 0.5f * k * std::sin(angle),
-            0.5f * k * k * std::cos(angle), false};
+    const SinCos trig = FastSinCosTurns(0.5f * (t_s / ramp_s));
+    return {0.5f * (1.0f - trig.c), 0.5f * k * trig.s, 0.5f * k * k * trig.c,
+            false};
   }
 
   static TriPos EvalTriPos(float u, float amp, float freq_hz) {

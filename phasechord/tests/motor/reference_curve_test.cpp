@@ -232,6 +232,59 @@ void TestChirpContinuityAndWrap() {
        "long run keeps phase accuracy without float time drift");
 }
 
+void TestInlineTrigMatchesLibmAndLargeDtWrap() {
+  ReferenceCurveGenerator gen;
+  ReferenceCurveConfig cfg;
+  cfg.kind = ReferenceCurveKind::kSine;
+  cfg.mode = ReferenceCurveMode::kPosition;
+  cfg.amplitude = 0.75f;
+  cfg.freq_hz = 2.5f;
+  cfg.ramp_s = 0.4f;
+  gen.Start(cfg);
+
+  constexpr float kDt = 0.001f;
+  float t = 0.0f;
+  float u = 0.0f;
+  for (int i = 1; i <= 1000; ++i) {
+    const auto pt = gen.Step(kDt);
+    t += kDt;
+    u += cfg.freq_hz * kDt;
+    if (u >= 1.0f) {
+      u -= 1.0f;
+    }
+    const float omega = ReferenceCurveGenerator::kTwoPi * cfg.freq_hz;
+    const float phi = ReferenceCurveGenerator::kTwoPi * u;
+    const float s = std::sin(phi);
+    const float c = std::cos(phi);
+    const float g = cfg.amplitude * s;
+    const float gd = cfg.amplitude * omega * c;
+    const float gdd = -cfg.amplitude * omega * omega * s;
+    float w = 1.0f;
+    float wd = 0.0f;
+    float wdd = 0.0f;
+    if (t < cfg.ramp_s) {
+      const float k = ReferenceCurveGenerator::kPi / cfg.ramp_s;
+      w = 0.5f * (1.0f - std::cos(k * t));
+      wd = 0.5f * k * std::sin(k * t);
+      wdd = 0.5f * k * k * std::cos(k * t);
+    }
+    Near(pt.position_turns, w * g, 1e-6f,
+         "inline trig sine position matches std::sin/cos");
+    Near(pt.velocity_turns_s, wd * g + w * gd, 2e-5f,
+         "inline trig sine velocity matches std::sin/cos");
+    Near(pt.acceleration_turns_s2, wdd * g + 2.0f * wd * gd + w * gdd, 5e-4f,
+         "inline trig sine acceleration matches std::sin/cos");
+  }
+
+  // 验证单步跨越多周期（dphase >= 2.0）时相位回绕仍落回期望解析相位。
+  cfg.ramp_s = 0.0f;
+  cfg.freq_hz = 10.0f;
+  gen.Start(cfg);
+  const auto jump = gen.Step(0.225f);  // 2.25 个周期 -> 相位 0.25 -> sin = +1
+  Near(jump.position_turns, cfg.amplitude, 1e-5f,
+       "multi-cycle dt step wraps phase accurately");
+}
+
 }  // namespace
 
 int main() {
@@ -239,5 +292,6 @@ int main() {
   TestSinePositionSoftStartAndDerivatives();
   TestTrianglePositionSmoothCorners();
   TestChirpContinuityAndWrap();
+  TestInlineTrigMatchesLibmAndLargeDtWrap();
   return 0;
 }
