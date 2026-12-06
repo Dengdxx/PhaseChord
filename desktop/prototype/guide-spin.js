@@ -703,8 +703,13 @@
     const ctx = getHostContext();
     if (isOuterCurveSelected() && window.RefCurveGuide) {
       if (!uiState.hasRunTrace) {
-        const count = 200;
         const win = Math.max(5, uiState.scopeWindowSec || 10);
+        const refState = window.RefCurveGuide.state;
+        const peakHz =
+          uiState.excitation === 'chirp'
+            ? Math.max(0.05, refState.chirpStartHz || 0.2, refState.chirpEndHz || 2.0)
+            : Math.max(0.05, refState.freqHz || 0.5);
+        const count = clamp(Math.ceil(win * peakHz * 32) + 1, 240, 2400);
         const kt = getActiveKt();
         const curLim = Math.max(0.2, uiState.benchApplied.current_limit_a);
         const ffOn = window.RefCurveGuide.state.feedforward;

@@ -934,7 +934,6 @@ struct GuideSpinPanel::Ui {
   }
 
   QVector<ScopePoint> buildIdleCurveHistory() const {
-    const int kCount = 120;
     const double span = activeWindowSpanSec();
     const double qNan = std::numeric_limits<double>::quiet_NaN();
     const auto kind = guide::curveKindFromExcitation(excitation)
@@ -942,10 +941,17 @@ struct GuideSpinPanel::Ui {
     const bool isVel = outerCmd == guide::SpinOuterCmd::Velocity;
     const bool enc = encoderValid();
     const double dur = durationSpin->value();
+    const double peakHz =
+        kind == guide::RefCurveKind::Chirp
+            ? std::max({0.05, refCurve.chirpStartHz, refCurve.chirpEndHz})
+            : std::max(0.05, refCurve.freqHz);
+    // 按最高频率每周期至少 32 点生成待机预览，防止高频正弦折线欠采样拍频。
+    const int count = std::clamp(int(std::ceil(span * peakHz * 32.0)) + 1, 240,
+                                 kMaxScopeSamples);
     QVector<ScopePoint> pts;
-    pts.reserve(kCount);
-    for (int i = 0; i < kCount; ++i) {
-      const double t = (span * i) / (kCount - 1);
+    pts.reserve(count);
+    for (int i = 0; i < count; ++i) {
+      const double t = (span * i) / (count - 1);
       const auto ref = guide::evaluateRefCurve(kind, isVel, t, dur, refCurve);
       pts.push_back({t, 0.0, qNan, enc ? 0.0 : qNan, enc ? ref.velRps : qNan,
                      enc ? 0.0 : qNan,

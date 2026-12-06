@@ -3052,6 +3052,44 @@ void TestRefCurvePanelAndErrorTrack() {
   Require(start->isEnabled() && !banner->isVisible(),
           "preset button must restore valid curve configuration");
 
+  // 验证 3.5 Hz / 10 s 窗下待机预览按每周期至少 32 点采样，避免欠采样拍频。
+  panel.findChild<QPushButton*>(u"spinRefWin10"_s)->click();
+  auto* freqSpin = panel.findChild<QDoubleSpinBox*>(u"spinRefFreq"_s);
+  Require(freqSpin != nullptr, "spinRefFreq missing");
+  ampSpin->setValue(0.25);
+  freqSpin->setValue(3.5);
+  QApplication::processEvents();
+  const QwtPlotCurve* refPosCurve = nullptr;
+  for (const auto* plot : panel.findChildren<QwtPlot*>()) {
+    for (const auto* item : plot->itemList(QwtPlotItem::Rtti_PlotCurve)) {
+      if (item->title().text() == u"参考位置"_s) {
+        refPosCurve = static_cast<const QwtPlotCurve*>(item);
+        break;
+      }
+    }
+    if (refPosCurve) break;
+  }
+  Require(
+      refPosCurve && refPosCurve->dataSize() >= 1120,
+      "high-frequency idle sine preview must oversample at least 32 pts/cycle");
+  double maxSteady = -1.0;
+  double minSteady = 1.0;
+  double maxDt = 0.0;
+  for (size_t i = 0; i < refPosCurve->dataSize(); ++i) {
+    const QPointF pt = refPosCurve->sample(i);
+    if (i > 0) {
+      maxDt = std::max(maxDt, pt.x() - refPosCurve->sample(i - 1).x());
+    }
+    if (pt.x() >= 0.5) {
+      maxSteady = std::max(maxSteady, pt.y());
+      minSteady = std::min(minSteady, pt.y());
+    }
+  }
+  Require(
+      maxDt <= 1.0 / (3.5 * 30.0) && maxSteady >= 0.248 && minSteady <= -0.248,
+      "high-frequency idle sine preview must retain full amplitude without "
+      "aliasing");
+
   panel.setDeviceReadback({{u"fw"_s, 4}}, status, ready);
   QApplication::processEvents();
   Require(!start->isEnabled() && banner->isVisible() &&
