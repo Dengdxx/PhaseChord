@@ -601,17 +601,34 @@ void CheckCalibrationPage(QApplication& app, Workbench& window,
   AwaitWorkbenchIdle(app, window);
   sections->button(0)->click();
   AwaitWorkbenchIdle(app, window);
+  auto* feedback = window.findChild<QLabel*>("deviceFeedback");
+  auto* spin = window.findChild<GuideSpinPanel*>();
   auto* clear = panel->findChild<QPushButton*>("calibrationClearFault");
-  RequireRecovery(clear->isVisible() && clear->isEnabled(),
+  RequireRecovery(feedback && spin && clear->isVisible() && clear->isEnabled(),
                   "same simulated fault is visible on calibration page");
+  emit spin->setPositionReferenceRequested(qQNaN());
+  QApplication::processEvents();
+  RequireRecovery(
+      feedback->isVisible() && feedback->text().contains(u"机械参考值无效"_s),
+      "operation failure shows in deviceFeedback footer");
   clear->click();
   AwaitWorkbenchIdle(app, window);
   RequireRecovery(
-      !clear->isVisible() &&
+      !clear->isVisible() && feedback->isHidden() &&
+          feedback->text().isEmpty() &&
           panel->findChild<QPushButton*>("calibrationStart")->isEnabled() &&
           saved == window.session().simulatedSnapshot(),
-      "calibration clear restores readiness without changing RAM or rerunning "
-      "the action");
+      "calibration clear restores readiness, clears footer, without changing "
+      "RAM or rerunning the action");
+  emit spin->setPositionReferenceRequested(qQNaN());
+  QApplication::processEvents();
+  RequireRecovery(
+      feedback->isVisible() && feedback->text().contains(u"机械参考值无效"_s),
+      "idle operation failure shows in deviceFeedback footer");
+  window.findChild<QPushButton*>("deviceRefresh")->click();
+  AwaitWorkbenchIdle(app, window);
+  RequireRecovery(feedback->isHidden() && feedback->text().isEmpty(),
+                  "manual refresh clears stale deviceFeedback footer error");
   auto* source = window.findChild<QComboBox*>("deviceSource");
   source->setCurrentIndex(source->findData(int(SerialSession::Source::Serial)));
   RequireRecovery(

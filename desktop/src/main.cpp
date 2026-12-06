@@ -460,6 +460,7 @@ class Workbench : public WorkbenchFrame {
                 guide_->spinPanel()->notifyParametersWritten(values, summary);
               }
               if (!CurrentTarget().isReal()) Refresh();
+              ShowFeedback({});
             });
     connect(&spin_controller_, &guide::SpinController::parameterWriteFailed,
             this, [this](const QString& message, bool uncertain) {
@@ -494,7 +495,10 @@ class Workbench : public WorkbenchFrame {
                 if (!ram.isEmpty()) panel->setSnapshot(ram);
                 panel->showMessage(message);
               }
+              ShowFeedback({});
             });
+    connect(&spin_controller_, &guide::SpinController::eventLogged, this,
+            [this] { ShowFeedback({}); });
     connect(&spin_controller_, &guide::SpinController::positionReferenceSet,
             this, [this](const QString& message) {
               if (!CurrentTarget().isReal()) {
@@ -520,6 +524,7 @@ class Workbench : public WorkbenchFrame {
                   panel->setSnapshot(saved);
               }
               if (auto* spin = guide_->spinPanel()) spin->showMessage(message);
+              ShowFeedback({});
             });
 
     if (auto* panel = guide_->calibrationPanel())
@@ -528,6 +533,7 @@ class Workbench : public WorkbenchFrame {
                 if (uid.isEmpty() || uid != info_reply_["board_uid"] ||
                     !session_.connected() || spin_active_ || !canStartSpinOp())
                   return;
+                ShowFeedback({});
                 spin_target_ = CurrentTarget();
                 spin_controller_.clearFault(
                     MakeSpinConsoleFactory(spin_target_), uid);
@@ -536,6 +542,7 @@ class Workbench : public WorkbenchFrame {
       connect(spin, &GuideSpinPanel::startSpinRequested, this,
               [this, canStartSpinOp](const guide::SpinTarget& target) {
                 if (!session_.connected() || !canStartSpinOp()) return;
+                ShowFeedback({});
                 spin_target_ = CurrentTarget();
                 spin_controller_.setSimulatedMode(
                     !spin_target_.isReal(),
@@ -553,6 +560,7 @@ class Workbench : public WorkbenchFrame {
       connect(spin, &GuideSpinPanel::setPositionReferenceRequested, this,
               [this, canStartSpinOp](double turns) {
                 if (!session_.connected() || !canStartSpinOp()) return;
+                ShowFeedback({});
                 spin_target_ = CurrentTarget();
                 spin_controller_.setSimulatedMode(
                     !spin_target_.isReal(),
@@ -582,12 +590,14 @@ class Workbench : public WorkbenchFrame {
           spin, &GuideSpinPanel::clearFaultRequested, this,
           [this, canStartSpinOp] {
             if (!session_.connected() || !canStartSpinOp(true)) return;
+            ShowFeedback({});
             spin_target_ = CurrentTarget();
             spin_controller_.clearFault(MakeSpinConsoleFactory(spin_target_));
           });
       connect(spin, &GuideSpinPanel::reprobeRequested, this,
               [this, canStartSpinOp] {
                 if (!session_.connected() || !canStartSpinOp(true)) return;
+                ShowFeedback({});
                 spin_target_ = CurrentTarget();
                 spin_controller_.reprobe(MakeSpinConsoleFactory(spin_target_));
               });
@@ -603,6 +613,7 @@ class Workbench : public WorkbenchFrame {
       connect(spin, &GuideSpinPanel::saveToFlashRequested, this,
               [this, canStartSpinOp] {
                 if (!session_.connected() || !canStartSpinOp()) return;
+                ShowFeedback({});
                 spin_target_ = CurrentTarget();
                 spin_controller_.setSimulatedMode(
                     !spin_target_.isReal(),
@@ -754,6 +765,7 @@ class Workbench : public WorkbenchFrame {
             });
     connect(source_, &QComboBox::currentIndexChanged, this, [this] { SelectSource(); });
     connect(refresh_, &QPushButton::clicked, this, [this] {
+      ShowFeedback({});
       if (current_tab_ == kToneTab && CurrentTarget().isReal() &&
           session_.supportsTone()) {
         if (tone_output_locked_)
