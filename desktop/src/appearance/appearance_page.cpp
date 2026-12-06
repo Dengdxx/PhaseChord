@@ -40,6 +40,7 @@
 #include <utility>
 
 #include "appearance_color_picker.hpp"
+#include "shell/elided_label.hpp"
 #include "wave/wave_data.hpp"
 
 using namespace Qt::StringLiterals;
@@ -295,11 +296,11 @@ QFrame* AppearancePage::BuildForm() {
     RefreshPreview();
   });
 
-  feedback_ = new QLabel(form);
+  feedback_ = new ElidedLabel(Qt::ElideRight, form);
   feedback_->setObjectName(u"appearanceFeedback"_s);
-  feedback_->setTextFormat(Qt::PlainText);
-  feedback_->setWordWrap(true);
-  feedback_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+  auto feedback_policy = feedback_->sizePolicy();
+  feedback_policy.setRetainSizeWhenHidden(true);
+  feedback_->setSizePolicy(feedback_policy);
   layout->addWidget(feedback_);
 
   palette_strip_ = new PaletteStrip(form);
@@ -321,7 +322,8 @@ QFrame* AppearancePage::BuildForm() {
   apply_button_->setProperty("appearanceApply", true);
   connect(apply_button_, &QPushButton::clicked, this, [this] {
     if (!apply_(draft_)) {
-      feedback_->setText(u"无法保存配色。请检查本机设置的写入权限后重试。"_s);
+      feedback_->setFullText(
+          u"无法保存配色。请检查本机设置的写入权限后重试。"_s);
       feedback_->show();
       return;
     }
@@ -512,7 +514,7 @@ void AppearancePage::RefreshPreview() {
   if (!invalid_input) {
     feedback = theme.contrastError();
   }
-  if (feedback_->text() != feedback) feedback_->setText(feedback);
+  feedback_->setFullText(feedback);
   feedback_->setVisible(!feedback.isEmpty());
   restore_button_->setEnabled(invalid_input ||
                               !(theme.overrides() == AppearanceOverrides{}));

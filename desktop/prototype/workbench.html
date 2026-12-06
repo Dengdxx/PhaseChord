@@ -708,7 +708,8 @@ details.more pre {
   align-items: stretch;
 }
 .appearance-controls { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; padding: clamp(0.75rem, 1.1%, 1rem) clamp(0.85rem, 1.25%, 1.1rem); }
-.wave-feedback { flex: none; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; height: 1.5em; line-height: 1.5; }
+#app-feedback, .wave-feedback { flex: none; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; height: 1.5em; line-height: 1.5; }
+#app-feedback { margin-top: 0.45rem; color: var(--danger); }
 .appearance-actions { flex: none; padding-top: 0.5rem; }
 .swatch-row { display: grid; grid-template-columns: minmax(0, 1fr) 2.75rem minmax(5.6rem, 32%); gap: 0.5rem; align-items: center; font-size: 0.92rem; }
 .swatch-btn { width: 2.75rem; min-height: 1.85rem; padding: 0.2rem 0.25rem; border-radius: 5px; border: 1px solid var(--line-strong); background: var(--surface); }
@@ -2307,7 +2308,7 @@ function renderAppearancePage() {
               style="background:linear-gradient(to right, #000000, ${fullValHex})">
           </div>
 
-          <div id="app-feedback" class="status-note danger" style="margin:0.45rem 0 0${feedback ? '' : ';display:none'}">${feedback}</div>
+          <div id="app-feedback" class="small" role="status" title="${feedback}">${feedback}</div>
 
           <div id="app-palette-strip" class="palette-strip">
             ${state.appDraft.map(c => `<span style="background:${c}"></span>`).join('')}
@@ -2361,7 +2362,7 @@ function updateAppearanceInPlace() {
   const fbEl = document.getElementById('app-feedback');
   if (fbEl) {
     fbEl.textContent = feedback;
-    fbEl.style.display = feedback ? '' : 'none';
+    fbEl.title = feedback;
   }
 
   const strip = document.getElementById('app-palette-strip');

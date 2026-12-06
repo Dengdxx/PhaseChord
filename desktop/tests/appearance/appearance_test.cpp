@@ -422,7 +422,18 @@ void CheckPage() {
   Require(accent->text() == u"#2863CC"_s && !apply->isEnabled() && !undo->isEnabled() && writes == 0,
           "undo restores the last applied palette without writing");
 
+  const auto action_positions = [&] {
+    return std::array{undo->mapTo(&page, QPoint{}),
+                      apply->mapTo(&page, QPoint{})};
+  };
+  const auto before_validation = action_positions();
   accent->setText(u"#bad"_s);
+  QApplication::processEvents();
+  Require(action_positions() == before_validation && feedback->isVisible() &&
+              feedback->toolTip().contains(u"#RRGGBB"_s) &&
+              feedback->accessibleDescription() == feedback->toolTip(),
+          "invalid hex keeps theme actions fixed and provides the full "
+          "validation text");
   Require(!apply->isEnabled() && undo->isEnabled(), "invalid hex cannot be applied and can be reverted");
   accent->setText(u"#3B7750"_s);
   background->setText(u"#141413"_s);

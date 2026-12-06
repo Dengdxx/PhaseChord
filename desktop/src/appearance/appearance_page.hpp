@@ -12,11 +12,11 @@
 #include "appearance.hpp"
 
 class AppearanceColorPicker;
+class ElidedLabel;
 class QBoxLayout;
 class QComboBox;
 class QFrame;
 class QKeyEvent;
-class QLabel;
 class QLineEdit;
 class QPushButton;
 class QResizeEvent;
@@ -78,7 +78,7 @@ class AppearancePage : public QWidget {
   QwtPlot* sample_plot_;
   QwtPlotGrid* sample_grid_;
   QwtPlotCurve* sample_curve_;
-  QLabel* feedback_;
+  ElidedLabel* feedback_;
   QPushButton* restore_button_;
   QPushButton* undo_button_;
   QPushButton* apply_button_;
