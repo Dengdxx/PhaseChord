@@ -308,6 +308,16 @@ struct GuideSpinPanel::Ui {
     QFrame* ctrlFrame = nullptr;
   };
 
+  struct ScopePoint {
+    double t = 0.0;
+    double iq = 0.0;
+    double iqRef = 0.0;
+    double spd = 0.0;
+    double spdRef = 0.0;
+    double pos = 0.0;
+    double posRef = 0.0;
+  };
+
   explicit Ui(GuideSpinPanel* qPtr)
       : owner(qPtr),
         appliedParams(DefaultSpinParameters()),
@@ -564,8 +574,7 @@ struct GuideSpinPanel::Ui {
     }
   }
 
-  void resetIdleScopePreview() {
-    scopeHistory.clear();
+  ScopePoint idleScopePoint() const {
     const double qNan = std::numeric_limits<double>::quiet_NaN();
     const double iqRef =
         mode == guide::SpinMode::Current ? iqSpin->value() : qNan;
@@ -581,8 +590,34 @@ struct GuideSpinPanel::Ui {
                               ? posMoveSpin->value()
                               : qNan;
     const bool enc = encoderValid();
-    appendScopePoint(0.0, 0.0, iqRef, enc ? 0.0 : qNan, enc ? spdRef : qNan,
-                     enc ? 0.0 : qNan, enc ? posRef : qNan);
+    return {0.0,
+            0.0,
+            iqRef,
+            enc ? 0.0 : qNan,
+            enc ? spdRef : qNan,
+            enc ? 0.0 : qNan,
+            enc ? posRef : qNan};
+  }
+
+  void resetIdleScopePreview() {
+    scopeHistory = {idleScopePoint()};
+    updateWavePlot(false);
+  }
+
+  void refreshIdleScopePreview() {
+    if (isBusy() || hasRunTrace) return;
+    const auto next = idleScopePoint();
+    if (scopeHistory.size() == 1) {
+      const auto same = [](double a, double b) {
+        return a == b || (std::isnan(a) && std::isnan(b));
+      };
+      const auto& old = scopeHistory.front();
+      if (old.t == next.t && old.iq == next.iq && same(old.iqRef, next.iqRef) &&
+          same(old.spd, next.spd) && same(old.spdRef, next.spdRef) &&
+          same(old.pos, next.pos) && same(old.posRef, next.posRef))
+        return;
+    }
+    scopeHistory = {next};
     updateWavePlot(false);
   }
 
@@ -2222,7 +2257,7 @@ struct GuideSpinPanel::Ui {
             .arg(appliedValue(u"velocity_limit_turns_s"_s, 20.0), 0, 'f', 1));
   }
 
-  void refreshAll() {
+  void refreshAll(bool refreshOverlays = true) {
     const int idx = static_cast<int>(mode);
     targetStack->setCurrentIndex(idx);
     paramsStack->setCurrentIndex(idx);
@@ -2257,7 +2292,7 @@ struct GuideSpinPanel::Ui {
     if (!isBusy() && !hasRunTrace) {
       refreshIdleStatus();
     }
-    refreshScopeOverlays();
+    if (refreshOverlays) refreshScopeOverlays();
   }
 
   void refreshScopeSampleText() {
@@ -2427,15 +2462,6 @@ struct GuideSpinPanel::Ui {
     }
   }
 
-  struct ScopePoint {
-    double t = 0.0;
-    double iq = 0.0;
-    double iqRef = 0.0;
-    double spd = 0.0;
-    double spdRef = 0.0;
-    double pos = 0.0;
-    double posRef = 0.0;
-  };
 
   void updateResponsiveLayout(int availableWidth) {
     if (!rootLayout || !ctrlCard || !scopePane) return;
@@ -2707,8 +2733,8 @@ void GuideSpinPanel::setDeviceReadback(const QJsonObject& info,
     if (!ui_->supportsCascade()) ui_->outerView = OuterView::Single;
   }
   if (priorDeviceCascade != ui_->deviceCascade()) ui_->refreshTargetBounds();
-  if (!ui_->isBusy() && !ui_->hasRunTrace) ui_->resetIdleScopePreview();
-  ui_->refreshAll();
+  ui_->refreshIdleScopePreview();
+  ui_->refreshAll(false);
 }
 
 void GuideSpinPanel::applyLoadedParameters(const QJsonObject& parameters) {
@@ -2717,12 +2743,20 @@ void GuideSpinPanel::applyLoadedParameters(const QJsonObject& parameters) {
   const bool hadOuterMode = ui_->readbackKeys.contains(modeKey);
   const bool priorDeviceCascade = ui_->deviceCascade();
   const auto pending = ui_->dirtyValues(parameters.keys());
+  bool changed = false;
   for (auto it = parameters.begin(); it != parameters.end(); ++it) {
+    const bool followReadback =
+        it.key() == modeKey || !pending.contains(it.key());
+    if (ui_->readbackKeys.contains(it.key()) &&
+        ui_->appliedParams.value(it.key()) == it.value() &&
+        (!followReadback || ui_->draftParams.value(it.key()) == it.value()))
+      continue;
+    changed = true;
     ui_->appliedParams.insert(it.key(), it.value());
-    if (it.key() == modeKey || !pending.contains(it.key()))
-      ui_->draftParams.insert(it.key(), it.value());
+    if (followReadback) ui_->draftParams.insert(it.key(), it.value());
     ui_->readbackKeys.insert(it.key());
   }
+  if (!changed) return;
   if (parameters.contains(modeKey) &&
       (!hadOuterMode || priorDeviceCascade != ui_->deviceCascade())) {
     ui_->outerView =
@@ -2730,8 +2764,8 @@ void GuideSpinPanel::applyLoadedParameters(const QJsonObject& parameters) {
   }
   ui_->syncParamEditors();
   ui_->refreshTargetBounds();
-  if (!ui_->isBusy() && !ui_->hasRunTrace) ui_->resetIdleScopePreview();
-  ui_->refreshAll();
+  ui_->refreshIdleScopePreview();
+  ui_->refreshAll(false);
 }
 
 void GuideSpinPanel::notifyParametersWritten(const QJsonObject& parameters,
@@ -2761,7 +2795,8 @@ void GuideSpinPanel::notifyParametersWritten(const QJsonObject& parameters,
   }
   ui_->syncParamEditors();
   ui_->refreshTargetBounds();
-  ui_->refreshAll();
+  ui_->refreshIdleScopePreview();
+  ui_->refreshAll(false);
   ui_->progressLbl->setText(summary);
   if (ui_->benchDialog && ui_->benchDialog->isVisible())
     ui_->benchDialog->accept();

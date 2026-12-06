@@ -572,6 +572,59 @@ void TestParameterReadbackPreservesDraft() {
           "old source's pending draft");
 }
 
+void TestIdlePreviewRefresh() {
+  GuideSpinPanel panel;
+  panel.setConnectionState(true, true, false, false, u"模拟"_s);
+  const auto curveNamed = [&](const QString& title) -> const QwtPlotCurve* {
+    for (const auto* plot : panel.findChildren<QwtPlot*>()) {
+      for (const auto* item : plot->itemList(QwtPlotItem::Rtti_PlotCurve)) {
+        if (item->title().text() == title)
+          return static_cast<const QwtPlotCurve*>(item);
+      }
+    }
+    return nullptr;
+  };
+  auto* reference = curveNamed(u"电流参考"_s);
+  auto* speed = curveNamed(u"实测转速"_s);
+  Require(reference && speed,
+          "idle scope must expose reference and encoder curves");
+  auto* target = panel.findChild<QDoubleSpinBox*>(u"spinIqSpin"_s);
+  target->setValue(1.5);
+  QJsonObject params{{u"current_limit_a"_s, 2.0}};
+  panel.applyLoadedParameters(params);
+  const auto* initial = reference->data();
+  auto* draft =
+      panel.findChild<QDoubleSpinBox*>(u"spinParam-current_bandwidth_hz"_s);
+  draft->setValue(240.0);
+  params.insert(u"current_bandwidth_hz"_s, 200.0);
+  panel.applyLoadedParameters(params);
+  panel.applyLoadedParameters(params);
+  Require(reference->data() == initial && draft->value() == 240.0,
+          "irrelevant and repeated RAM readbacks preserve idle plot and draft");
+  panel.notifyParametersWritten({{u"current_limit_a"_s, 1.0}}, {});
+  Require(reference->dataSize() == 1 && reference->sample(0).y() == 1.0,
+          "confirmed limit writes update a clamped idle preview target");
+
+  QJsonObject status{{u"ok"_s, true}, {u"state"_s, u"idle"_s}};
+  const auto* speedBefore = speed->data();
+  status.insert(u"encoder_valid"_s, 0);
+  panel.setDeviceReadback({}, status, {});
+  Require(speed->data() != speedBefore &&
+              (speed->dataSize() == 0 || !std::isfinite(speed->sample(0).y())),
+          "loss of encoder validity invalidates the idle speed preview");
+
+  panel.setSpinPhase(guide::SpinPhase::Running);
+  guide::SpinTelemetry sample;
+  sample.timeSec = 1.0;
+  sample.iqRefA = 0.7;
+  panel.appendTelemetry(sample);
+  panel.setSpinPhase(guide::SpinPhase::Idle);
+  const auto* lastRun = reference->data();
+  panel.applyLoadedParameters({{u"current_limit_a"_s, 0.9}});
+  Require(reference->data() == lastRun && reference->sample(0).y() == 0.7,
+          "new readback keeps the previous run's samples intact");
+}
+
 void TestFinePrecisionAndTrimmedFormatting() {
   GuideSpinPanel panel;
   panel.setConnectionState(true, true, false, false, u"模拟"_s);
@@ -2146,6 +2199,7 @@ int main(int argc, char** argv) {
   TestOuterZeroReadbackAndReadiness();
   TestSimulatedCascadeReadiness();
   TestParameterReadbackPreservesDraft();
+  TestIdlePreviewRefresh();
   TestFinePrecisionAndTrimmedFormatting();
   TestLiveVoltageDragKeepsControlLayoutStable();
   TestPanelSafetyAndWavePlot();
