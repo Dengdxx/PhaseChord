@@ -14,7 +14,7 @@ Windows 上构建工作台或固件主机测试时，使用 Visual Studio 的 x6
 
 构建、测试的完整日志落盘，默认只返回失败片段、测试摘要和产物路径。[日志入口](tools/run_logged.py)、[CI 工作流](.github/workflows/ci.yml)
 
-实板动作由用户执行。固件准备、只读 OpenOCD 诊断和参数化复测分别见[烧录和调试](docs/build.md#烧录和调试板卡)、[实板验证](docs/hardware-validation.md)及[开发流程](docs/developer-workflow.md)。
+功率级动作由用户完成，除非用户坚持。固件准备、只读 OpenOCD 诊断和参数化复测分别见[烧录和调试](docs/build.md#烧录和调试板卡)、[实板验证](docs/hardware-validation.md)及[开发流程](docs/developer-workflow.md)。
 
 ## 代码风格与命名
 
