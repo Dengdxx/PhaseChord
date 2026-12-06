@@ -2705,6 +2705,57 @@ void TestReferenceCurveCommandsAndScheduling() {
               std::strcmp(blocker, "soft_travel") == 0,
           "velocity curve is blocked when soft travel is enabled");
   }
+
+  // 4. 配置了 trajectory_accel_turns_s2 时，kReferenceStop
+  // 从实测速度平滑减速到零，并遵守软限位。
+  {
+    auto config = CascadeConfig();
+    config.trajectory_accel_turns_s2 = 20.0f;
+    config.trajectory_velocity_turns_s = 1.5f;
+    config.velocity_limit_turns_s = 4.0f;
+    config.soft_min_turns = -0.2f;
+    config.soft_max_turns = 0.2f;
+    config.following_timeout_ms = 0;
+    AxisFixture f(config);
+    Check(f.Request(AxisRequestKind::kSetPositionReference, 0.0f),
+          "establish reference for smooth ref stop");
+    Check(f.Request(AxisRequestKind::kStartPosition),
+          "start cascade position for smooth ref stop");
+    f.Enable();
+
+    AxisRequest pos_curve{AxisRequestKind::kReferenceCurve};
+    pos_curve.ref_curve.config = {ReferenceCurveKind::kSine,
+                                  ReferenceCurveMode::kPosition, 0.1f, 0.5f};
+    const char* blocker = nullptr;
+    Check(f.axis.Request(pos_curve, f.sample, &blocker),
+          "start curve before smooth ref stop");
+
+    // 让编码器以 1.0 rev/s 稳定旋转 120 ms（到达 0.12 rev），随后退出曲线。
+    for (unsigned j = 1; j <= 2400; ++j) {
+      f.sample.encoder_raw = static_cast<uint16_t>(std::lround(
+                                 j * 1.0f * f.sample.pwm_dt * kCounts)) &
+                             (kCounts - 1);
+      Check(f.Step().commit, "run forward before smooth ref stop");
+    }
+    const float v_exit = f.axis.status().position.velocity_turns_s;
+    Check(v_exit > 0.8f, "measured velocity settled before ref stop");
+
+    Check(f.Request(AxisRequestKind::kReferenceStop),
+          "smooth ref stop accepted");
+    Near(f.axis.status().reference_velocity_turns_s, v_exit, 1e-4f,
+         "smooth ref stop seeds reference velocity from measured velocity");
+
+    // 1 ms 后仍在平滑减速，100 ms 后完全停稳到 0。
+    f.Run(20);
+    Check(f.axis.status().reference_velocity_turns_s > 0.7f &&
+              f.axis.status().reference_velocity_turns_s < v_exit,
+          "smooth ref stop decelerates gradually instead of hard zero");
+    f.Run(2000);
+    Near(f.axis.status().reference_velocity_turns_s, 0.0f, 1e-4f,
+         "smooth ref stop settles reference velocity to zero");
+    Check(f.axis.status().state == AxisState::kPosition,
+          "smooth ref stop keeps position state active");
+  }
 }
 }  // namespace
 

@@ -1065,12 +1065,37 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       ref_curve_.Reset();
       ref_curve_feedforward_ = true;
       ref_curve_ff_scale_ = 1.0f;
-      tracking_move_ = false;
       velocity_target_ = 0.0f;
       direct_velocity_ = CascadePositionBlocker() != nullptr;
-      goal_ = target_ = MeasuredPosition();
-      status_.reference_velocity_turns_s = 0.0f;
+      target_ = MeasuredPosition();
       status_.reference_acceleration_turns_s2 = 0.0f;
+      if (TrajectoryEnabled()) {
+        // 已配置轨迹加速度时从当前实测速度平滑减速到零，避免高速退出曲线时硬归零冲击。
+        const float v0 = std::clamp(status_.position.velocity_turns_s,
+                                    -config_.velocity_limit_turns_s,
+                                    config_.velocity_limit_turns_s);
+        status_.reference_velocity_turns_s = v0;
+        if (!direct_velocity_) {
+          float delta =
+              (v0 * std::abs(v0)) / (2.0f * config_.trajectory_accel_turns_s2);
+          if (SoftTravelEnabled()) {
+            const float current = status_.referenced_position_turns;
+            delta = std::clamp(
+                delta, std::min(0.0f, config_.soft_min_turns - current),
+                std::max(0.0f, config_.soft_max_turns - current));
+          }
+          goal_ = target_;
+          goal_.Advance(delta);
+          tracking_move_ = true;
+        } else {
+          goal_ = target_;
+          tracking_move_ = false;
+        }
+      } else {
+        goal_ = target_;
+        tracking_move_ = false;
+        status_.reference_velocity_turns_s = 0.0f;
+      }
       break;
   }
   // 接受新的电流、运动或前馈设定时刷新远程命令时限。
