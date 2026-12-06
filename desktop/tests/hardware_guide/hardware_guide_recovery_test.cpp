@@ -129,6 +129,54 @@ void CheckDeviceRefresh(QApplication& app, Workbench& window) {
                   "reopening status details displays the latest refresh");
 }
 
+void CheckParameterHandoffIdentity(QApplication& app) {
+  class ParameterConsole final : public bench::Console {
+   public:
+    explicit ParameterConsole(QStringList& commands) : commands_(commands) {}
+
+    QJsonObject exchange(const QString& command, int) override {
+      commands_ << command;
+      return {{"ok", true}, {"board_uid", "aabbccdd0011223344556677"}};
+    }
+
+   private:
+    QStringList& commands_;
+  };
+
+  guide::SpinController controller;
+  controller.setSimulatedMode(false, false);
+  QStringList commands;
+  const auto factory = [&] {
+    return std::make_unique<ParameterConsole>(commands);
+  };
+  int identity_changes = 0;
+  int failures = 0;
+  int loads = 0;
+  QObject::connect(&controller, &guide::SpinController::parameterDeviceChanged,
+                   [&] { ++identity_changes; });
+  QObject::connect(&controller, &guide::SpinController::operationFailed,
+                   [&](const QString&) { ++failures; });
+  QObject::connect(&controller, &guide::SpinController::parametersLoaded,
+                   [&](const QJsonObject&) { ++loads; });
+  const auto await = [&] {
+    QElapsedTimer timer;
+    timer.start();
+    while (controller.isBusy() && timer.elapsed() < 2000) app.processEvents();
+    RequireRecovery(!controller.isBusy(),
+                    "parameter handoff identity check completes");
+  };
+
+  const auto expected = u"00112233445566778899aabb"_s;
+  controller.readParameters(factory, {u"position_kp"_s}, expected);
+  await();
+  controller.writeParameters(factory, {{u"position_kp"_s, 1.5}}, expected);
+  await();
+  RequireRecovery(
+      commands == QStringList{u"info"_s, u"info"_s} && identity_changes == 2 &&
+          failures == 2 && loads == 0,
+      "a replacement board rejects both parameter operations before get/set");
+}
+
 #ifdef Q_OS_LINUX
 // 使用伪终端运行真实 GUI、标定 worker 和串口协议，验证 IPC 成功对应实际 estop
 // 写出。
@@ -479,6 +527,7 @@ int main(int argc, char** argv) {
                   "initial simulated diagnosis completes");
   if (argc >= 2 && QByteArray(argv[1]) == "device-refresh") {
     CheckDeviceRefresh(app, window);
+    CheckParameterHandoffIdentity(app);
     return 0;
   }
   if (argc >= 2 && QByteArray(argv[1]) == "calibration") {

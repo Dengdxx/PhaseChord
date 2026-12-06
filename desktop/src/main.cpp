@@ -359,7 +359,8 @@ class Workbench : public WorkbenchFrame {
                     !spin_target_.isReal(),
                     spin_target_.source == Source::Calibrated);
                 spin_controller_.writeParameters(
-                    MakeSpinConsoleFactory(spin_target_), values);
+                    MakeSpinConsoleFactory(spin_target_), values,
+                    info_reply_.value(u"board_uid"_s).toString());
               });
       connect(
           calibration, &GuideCalibrationPanel::actionRequested, this,
@@ -448,6 +449,12 @@ class Workbench : public WorkbenchFrame {
             [this](const QJsonObject& params) {
               if (auto* spin = guide_->spinPanel())
                 spin->applyLoadedParameters(params);
+            });
+    connect(&spin_controller_, &guide::SpinController::parameterDeviceChanged,
+            this, [this] {
+              spin_ram_synced_ = false;
+              spin_refresh_after_end_ = true;
+              ResetDisplay();
             });
     connect(&spin_controller_, &guide::SpinController::parametersWritten, this,
             [this](const QJsonObject& values, const QString& summary) {
@@ -583,7 +590,9 @@ class Workbench : public WorkbenchFrame {
                 spin_target_ = CurrentTarget();
                 spin_refresh_after_end_ = false;
                 spin_controller_.readParameters(
-                    MakeSpinConsoleFactory(spin_target_));
+                    MakeSpinConsoleFactory(spin_target_),
+                    guide::spinManagedParameterKeys(),
+                    info_reply_.value(u"board_uid"_s).toString());
               });
       connect(spin, &GuideSpinPanel::writeParametersRequested, this,
               [this, canStartSpinOp](const QJsonObject& values) {
@@ -591,7 +600,8 @@ class Workbench : public WorkbenchFrame {
                 spin_target_ = CurrentTarget();
                 spin_refresh_after_end_ = true;
                 spin_controller_.writeParameters(
-                    MakeSpinConsoleFactory(spin_target_), values);
+                    MakeSpinConsoleFactory(spin_target_), values,
+                    info_reply_.value(u"board_uid"_s).toString());
               });
       connect(spin, &GuideSpinPanel::saveToFlashRequested, this,
               [this, canStartSpinOp] {
@@ -623,7 +633,9 @@ class Workbench : public WorkbenchFrame {
             spin_target_ = CurrentTarget();
             spin_refresh_after_end_ = false;
             spin_controller_.readParameters(
-                MakeSpinConsoleFactory(spin_target_));
+                MakeSpinConsoleFactory(spin_target_),
+                guide::spinManagedParameterKeys(),
+                info_reply_.value(u"board_uid"_s).toString());
           }
         });
     connect(&session_, &SerialSession::liveTraceStarted, this, [this](double tick_hz, unsigned decimation, bool include_adc) {

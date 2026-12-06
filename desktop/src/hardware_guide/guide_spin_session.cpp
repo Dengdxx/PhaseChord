@@ -400,6 +400,21 @@ struct SpinController::Impl {
     return true;
   }
 
+  void verifyParameterDevice(bench::Console& console,
+                             const QString& expectedUid) {
+    if (expectedUid.isEmpty()) return;
+    const auto info = console.exchange(u"info"_s, kIdleCommandTimeoutMs);
+    const auto uid = info.value(u"board_uid"_s).toString();
+    if (!info.value(u"ok"_s).toBool() || uid.isEmpty())
+      bench::fail(u"无法核对板卡 UID，请重新读取设备状态。"_s);
+    if (uid != expectedUid) {
+      QMetaObject::invokeMethod(
+          q, [controller = q] { emit controller->parameterDeviceChanged(); },
+          Qt::QueuedConnection);
+      bench::fail(u"板卡 UID 已变化，请重新读取设备状态。"_s);
+    }
+  }
+
   void stepSimulation() {
     if (!simulated) {
       simTimer.stop();
@@ -1510,7 +1525,8 @@ void SpinController::reprobe(const ConsoleFactory& factory) {
 }
 
 void SpinController::readParameters(const ConsoleFactory& factory,
-                                    const QStringList& keys) {
+                                    const QStringList& keys,
+                                    const QString& expectedUid) {
   if (isBusy()) {
     emit operationFailed(u"试转运行期间不读取参数或变更配置。"_s);
     return;
@@ -1524,10 +1540,11 @@ void SpinController::readParameters(const ConsoleFactory& factory,
     emit parametersLoaded(subset);
     return;
   }
-  impl_->startWorker([this, factory, keys] {
+  impl_->startWorker([this, factory, keys, expectedUid] {
     try {
       if (!factory) bench::fail(u"缺少连接句柄。"_s);
       auto console = factory();
+      impl_->verifyParameterDevice(*console, expectedUid);
       QJsonObject loaded;
       for (const auto& key : keys) {
         const auto reply =
@@ -1554,7 +1571,8 @@ void SpinController::readParameters(const ConsoleFactory& factory,
 }
 
 void SpinController::writeParameters(const ConsoleFactory& factory,
-                                     const QJsonObject& values) {
+                                     const QJsonObject& values,
+                                     const QString& expectedUid) {
   if (impl_->phase != SpinPhase::Idle) {
     emit operationFailed(u"仅允许在停机空闲状态修改 RAM 参数。"_s);
     return;
@@ -1594,12 +1612,13 @@ void SpinController::writeParameters(const ConsoleFactory& factory,
     return;
   }
 
-  impl_->startWorker([this, factory, values] {
+  impl_->startWorker([this, factory, values, expectedUid] {
     QJsonObject readbacks;
     bool attemptedWrite = false;
     try {
       if (!factory) bench::fail(u"缺少连接句柄。"_s);
       auto console = factory();
+      impl_->verifyParameterDevice(*console, expectedUid);
       const auto status = console->exchange(u"status"_s, kIdleCommandTimeoutMs);
       if (!IsStoppedStatus(status) || status.value(u"state"_s) != u"idle"_s) {
         bench::fail(u"仅允许在停机空闲且关桥态写入 RAM 参数。"_s);
