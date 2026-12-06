@@ -1414,6 +1414,29 @@ void TestStyledPanelLayout() {
   auto* panel = page.spinPanel();
   panel->setConnectionState(true, true, false, false);
   page.show();
+  auto checkRightEdge = [&](const QString& label) {
+    auto* vp = page.viewport();
+    Require(vp != nullptr, "guide page viewport must exist");
+    if (page.horizontalScrollBar()->maximum() != 0) {
+      std::fprintf(stderr, "horizontal overflow in %s: max=%d\n",
+                   label.toUtf8().constData(),
+                   page.horizontalScrollBar()->maximum());
+    }
+    Require(page.horizontalScrollBar()->maximum() == 0,
+            "spin panel must not overflow horizontally");
+    for (const auto& name : {u"spinDetailsBtn"_s, u"spinScopeErrBtn"_s}) {
+      auto* btn = panel->findChild<QPushButton*>(name);
+      if (!btn || !btn->isVisibleTo(&page)) continue;
+      const int right = btn->mapTo(vp, QPoint(btn->width(), 0)).x();
+      if (right > vp->width()) {
+        std::fprintf(stderr, "%s right=%d > viewport=%d in %s\n",
+                     qPrintable(name), right, vp->width(),
+                     label.toUtf8().constData());
+      }
+      Require(right <= vp->width(),
+              "right-pane action buttons must fit inside viewport width");
+    }
+  };
   auto checkVisible = [&](const QString& label) {
     QApplication::processEvents();
     for (auto* spin : panel->findChildren<QDoubleSpinBox*>()) {
@@ -1433,6 +1456,7 @@ void TestStyledPanelLayout() {
     Require(
         page.verticalScrollBar()->maximum() == 0,
         "spin controls and three waveform tracks must fit the default window");
+    checkRightEdge(label);
   };
   for (const auto& mode : {u"Open"_s, u"Current"_s, u"Outer"_s}) {
     panel->findChild<QPushButton*>(u"spinMode"_s + mode)->click();
@@ -1458,6 +1482,68 @@ void TestStyledPanelLayout() {
       checkVisible(mode);
     }
   }
+
+  // 验证实板在线正弦曲线弹出“触及限幅”与完整指标数值时不撑宽右栏。
+  panel->setConnectionState(true, false, false, false,
+                            u"串口 COM6 · USB-Enhanced-SERIAL CH343"_s);
+  const QJsonObject status{{u"ok"_s, true},         {u"state"_s, u"idle"_s},
+                           {u"pwm"_s, 0},           {u"armed"_s, 0},
+                           {u"fault"_s, 0},         {u"board_fault"_s, 0},
+                           {u"encoder_valid"_s, 1}, {u"outer_loop_mode"_s, 1}};
+  const QJsonObject ready{
+      {u"position"_s,
+       QJsonObject{{u"ready"_s, true}, {u"reason"_s, u"ready"_s}}}};
+  auto params = panel->currentTarget().parameters;
+  params.insert(u"outer_loop_mode"_s, 1);
+  params.insert(u"velocity_kp"_s, 0.008);
+  params.insert(u"cascade_position_kp"_s, 10.0);
+  params.insert(u"trajectory_velocity_turns_s"_s, 100.0);
+  params.insert(u"torque_constant_nm_per_a"_s, 0.04);
+  params.insert(u"torque_limit_nm"_s, 0.2);
+  params.insert(u"velocity_limit_turns_s"_s, 200.0);
+  panel->applyLoadedParameters(params);
+  panel->setDeviceReadback({{u"fw"_s, 5}}, status, ready);
+  panel->findChild<QPushButton*>(u"spinModeOuter"_s)->click();
+  panel->findChild<QPushButton*>(u"spinOuterViewCascade"_s)->click();
+  panel->findChild<QPushButton*>(u"spinOuterExciteSine"_s)->click();
+  panel->findChild<QDoubleSpinBox*>(u"spinRefAmp"_s)->setValue(1.26);
+  panel->findChild<QDoubleSpinBox*>(u"spinRefFreq"_s)->setValue(2.45);
+  panel->setSpinPhase(guide::SpinPhase::Running, u"输出中"_s);
+  constexpr double kPi = 3.14159265358979323846;
+  constexpr double kOmega = 2.0 * kPi * 2.45;
+  for (int i = 0; i <= 100; ++i) {
+    const double t = 0.025 * i;
+    guide::SpinTelemetry pt;
+    pt.timeSec = t;
+    pt.encoderValid = true;
+    pt.posRefTurns = 1.26 * std::sin(kOmega * t);
+    pt.posTurns = 0.68 * std::sin(kOmega * t - 1.0);
+    pt.speedRefRps = 1.26 * kOmega * std::cos(kOmega * t);
+    pt.speedRps = 0.68 * kOmega * std::cos(kOmega * t - 1.0);
+    pt.currentLimited = (i >= 40);
+    panel->appendTelemetry(pt);
+  }
+  QLabel* satPill = nullptr;
+  for (auto* lbl : panel->findChildren<QLabel*>(u"spinImpFbPill"_s)) {
+    if (lbl->text().contains(u"触及限幅"_s)) {
+      satPill = lbl;
+      break;
+    }
+  }
+  const auto metrics = panel->findChildren<QLabel*>(u"spinRefMetricPill"_s);
+  Require(satPill && metrics.size() >= 4,
+          "saturated sine layout test widgets missing");
+  Require(WaitUntil([&] {
+            return satPill->isVisibleTo(&page) &&
+                   metrics[0]->text().contains(u"rev") &&
+                   metrics[2]->text().contains(u"ms");
+          }),
+          "saturated sine metrics did not populate");
+  checkVisible(u"Outer-Cascade-Sine-Saturated-1280"_s);
+  page.resize(1080, 694);
+  QApplication::processEvents();
+  checkRightEdge(u"Outer-Cascade-Sine-Saturated-1080"_s);
+  panel->setSpinPhase(guide::SpinPhase::Idle, u"待机"_s);
 }
 
 void TestControllerRealProtocols() {

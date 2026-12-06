@@ -1757,11 +1757,26 @@
 
 .ref-metrics-bar {
   padding: 4px 10px;
-  gap: 6px;
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  scrollbar-width: none;
+  gap: 3px;
+  flex-direction: column;
+  align-items: stretch;
+  overflow-x: visible;
   font-size: 11px;
+}
+
+.ref-metrics-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ref-metrics-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 
 .ref-tag {
@@ -1779,7 +1794,7 @@
 .ref-metric-pills {
   display: flex;
   align-items: center;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 4px;
   min-width: 0;
 }

@@ -666,7 +666,16 @@
     const errActive = ctx.showErrorTrack ? 'is-on' : '';
 
     return `
-      <span class="ref-tag">${esc(typeName)} · ${esc(ffTag)}</span>
+      <div class="ref-metrics-top">
+        <div class="ref-metrics-head">
+          <span class="ref-tag">${esc(typeName)} · ${esc(ffTag)}</span>
+          ${m.saturated ? '<span class="imp-fb-pill is-warn">触及限幅</span>' : ''}
+        </div>
+        <div class="ref-scope-tools">
+          <div class="segmented spin-compact-seg" role="group" aria-label="时间窗长度">${winBtns}</div>
+          <button type="button" class="spin-ff-btn ${errActive}" data-ref-action="toggle-error-track" title="在底部叠加第 4 轨实时跟随误差放大图">误差轨</button>
+        </div>
+      </div>
       <div class="ref-metric-pills">
         <span class="ref-metric-pill" title="稳态段绝对跟随误差峰值">Peak <strong>${esc(peakText)}</strong></span>
         <span class="ref-metric-pill" title="稳态段跟随误差均方根">RMS <strong>${esc(rmsText)}</strong></span>
@@ -676,11 +685,6 @@
                <span class="ref-metric-pill" title="实测相对参考的基频幅值比">幅比 <strong>${esc(ampText)}</strong></span>`
             : ''
         }
-        ${m.saturated ? '<span class="imp-fb-pill is-warn">触及限幅</span>' : ''}
-      </div>
-      <div class="ref-scope-tools">
-        <div class="segmented spin-compact-seg" role="group" aria-label="时间窗长度">${winBtns}</div>
-        <button type="button" class="spin-ff-btn ${errActive}" data-ref-action="toggle-error-track" title="在底部叠加第 4 轨实时跟随误差放大图">误差轨</button>
       </div>
     `;
   }

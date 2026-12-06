@@ -2224,7 +2224,7 @@ struct GuideSpinPanel::Ui {
     legendBox->setObjectName(u"spinScopeLegend"_s);
     auto* legendRow = new QHBoxLayout(legendBox);
     legendRow->setContentsMargins(0, 0, 0, 0);
-    legendRow->setSpacing(12);
+    legendRow->setSpacing(8);
     struct LegendSpec {
       const char16_t* text;
       int colorIndex;
@@ -2295,9 +2295,15 @@ struct GuideSpinPanel::Ui {
 
     refMetricsBar = new QFrame;
     refMetricsBar->setObjectName(u"spinRefMetricsBar"_s);
-    auto* refMetRow = new QHBoxLayout(refMetricsBar);
-    refMetRow->setContentsMargins(12, 3, 12, 3);
-    refMetRow->setSpacing(8);
+    auto* refMetCol = new QVBoxLayout(refMetricsBar);
+    refMetCol->setContentsMargins(12, 2, 12, 2);
+    refMetCol->setSpacing(2);
+    auto* refMetTopRow = new QHBoxLayout;
+    refMetTopRow->setContentsMargins(0, 0, 0, 0);
+    refMetTopRow->setSpacing(6);
+    auto* refMetValRow = new QHBoxLayout;
+    refMetValRow->setContentsMargins(0, 0, 0, 0);
+    refMetValRow->setSpacing(10);
     refTagLbl = MakeLabel(u"正弦 · 前馈开"_s, u"spinRefTag"_s);
     refPeakLbl = MakeLabel(u"Peak --"_s, u"spinRefMetricPill"_s);
     refPeakLbl->setToolTip(u"稳态段绝对跟随误差峰值"_s);
@@ -2310,13 +2316,9 @@ struct GuideSpinPanel::Ui {
     refSatPill = MakeLabel(u"触及限幅"_s, u"spinImpFbPill"_s);
     refSatPill->setProperty("tone", u"warn"_s);
     refSatPill->hide();
-    refMetRow->addWidget(refTagLbl);
-    refMetRow->addWidget(refPeakLbl);
-    refMetRow->addWidget(refRmsLbl);
-    refMetRow->addWidget(refLagLbl);
-    refMetRow->addWidget(refAmpLbl);
-    refMetRow->addWidget(refSatPill);
-    refMetRow->addStretch();
+    refMetTopRow->addWidget(refTagLbl);
+    refMetTopRow->addWidget(refSatPill);
+    refMetTopRow->addStretch();
 
     refWinGroup = new QButtonGroup(owner);
     for (int i = 0; i < 3; ++i) {
@@ -2328,14 +2330,22 @@ struct GuideSpinPanel::Ui {
       wb->setChecked(sec == 10);
       refWinGroup->addButton(wb, sec);
       refWinBtns[i] = wb;
-      refMetRow->addWidget(wb);
+      refMetTopRow->addWidget(wb);
     }
     errTrackToggleBtn = new QPushButton(u"误差轨"_s);
     errTrackToggleBtn->setObjectName(u"spinScopeErrBtn"_s);
     errTrackToggleBtn->setCheckable(true);
     errTrackToggleBtn->setChecked(false);
     errTrackToggleBtn->setToolTip(u"在底部叠加第 4 轨实时跟随误差放大图"_s);
-    refMetRow->addWidget(errTrackToggleBtn);
+    refMetTopRow->addWidget(errTrackToggleBtn);
+
+    refMetValRow->addWidget(refPeakLbl);
+    refMetValRow->addWidget(refRmsLbl);
+    refMetValRow->addWidget(refLagLbl);
+    refMetValRow->addWidget(refAmpLbl);
+    refMetValRow->addStretch();
+    refMetCol->addLayout(refMetTopRow);
+    refMetCol->addLayout(refMetValRow);
     refMetricsBar->hide();
     scopeLayout->addWidget(refMetricsBar);
 
@@ -2373,11 +2383,13 @@ struct GuideSpinPanel::Ui {
     metaCard->setObjectName(u"spinMetaBar"_s);
     auto* metaRow = new QHBoxLayout(metaCard);
     metaRow->setContentsMargins(4, 2, 4, 2);
-    metaRow->setSpacing(14);
+    metaRow->setSpacing(10);
     axisMetaLbl = MakeLabel(u"状态 未连接"_s, u"spinSubNote"_s);
     busIdMetaLbl = MakeLabel(u"母线/Id --"_s, u"spinSubNote"_s);
     protectMetaLbl = MakeLabel(u"保护 未知"_s, u"spinSubNote"_s);
-    linkMetaLbl = MakeLabel(u"链路 串口 · 未连接"_s, u"spinSubNote"_s);
+    linkMetaLbl = new ElidedLabel(Qt::ElideRight);
+    linkMetaLbl->setObjectName(u"spinSubNote"_s);
+    linkMetaLbl->setFullText(u"链路 串口 · 未连接"_s);
     detailsBtn = new QPushButton(u"设备详情…"_s);
     detailsBtn->setObjectName(u"spinDetailsBtn"_s);
     metaRow->addWidget(axisMetaLbl);
@@ -4182,7 +4194,7 @@ struct GuideSpinPanel::Ui {
         u"母线/Id %1 V · Id %2 A"_s.arg(sample.busVoltageV, 0, 'f', 1)
             .arg(FormatSigned(sample.idA, 2)));
     refreshProtection();
-    linkMetaLbl->setText(u"链路 %1 · %2"_s.arg(
+    linkMetaLbl->setFullText(u"链路 %1 · %2"_s.arg(
         linkText, sample.encoderValid ? u"编码有效"_s : u"无编码"_s));
   }
 
@@ -4228,7 +4240,7 @@ struct GuideSpinPanel::Ui {
       kpiSubs[3]->setText(durSub);
       axisMetaLbl->setText(u"状态 未连接"_s);
       busIdMetaLbl->setText(u"母线/Id --"_s);
-      linkMetaLbl->setText(u"链路 %1 · 未连接"_s.arg(linkText));
+      linkMetaLbl->setFullText(u"链路 %1 · 未连接"_s.arg(linkText));
     } else {
       kpiVals[0]->setText(u"0.00 A"_s);
       kpiSubs[0]->setText(iqRefSub);
@@ -4258,7 +4270,7 @@ struct GuideSpinPanel::Ui {
           st.isEmpty() || st == u"idle"_s ? u"待机"_s : st, bridge));
       const double vbus = appliedValue(u"bus_voltage_v"_s, 12.4);
       busIdMetaLbl->setText(u"母线/Id %1 V · Id 0.00 A"_s.arg(vbus, 0, 'f', 1));
-      linkMetaLbl->setText(u"链路 %1 · %2"_s.arg(
+      linkMetaLbl->setFullText(u"链路 %1 · %2"_s.arg(
           linkText, encoderValid() ? u"编码有效"_s : u"无编码"_s));
     }
     if (progressLbl && !isBusy() && phase == guide::SpinPhase::Idle) {
@@ -4490,7 +4502,7 @@ struct GuideSpinPanel::Ui {
   QLabel* axisMetaLbl = nullptr;
   QLabel* busIdMetaLbl = nullptr;
   QLabel* protectMetaLbl = nullptr;
-  QLabel* linkMetaLbl = nullptr;
+  ElidedLabel* linkMetaLbl = nullptr;
   QPushButton* detailsBtn = nullptr;
 
   guide::SpinMode mode = guide::SpinMode::Current;
