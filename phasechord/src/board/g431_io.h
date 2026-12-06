@@ -124,13 +124,19 @@ typedef struct {
                            */
 } G431_Snapshot;
 
+typedef struct {
+  G431_Fault fault;
+  bool stale;
+  bool zero_active;
+} G431_PollStatus;
+
 /* 启动板层采集，保持六路 PWM 输出为低。
    在 CubeMX 外设初始化完成后从前台调用；已启动时直接返回 true。
    时序无效或 ADC 校准、启动失败时返回 false，采集仍视为未启动。 */
 bool G431_IO_Start(void);
-/* 前台检查采集停摆与零偏超时；3 个 PWM 周期未处理注入结果时作废测量。
-   有故障、采样过期或待处理的零偏结束时返回 true，调用方可再取一致性快照。 */
-bool G431_IO_Poll(bool zero_requested);
+/* 维护采集与校零超时，返回当前板层状态。前台须持有控制锁；
+   3 个 PWM 周期未处理注入结果时作废测量。需要现场详情时在同一锁内取快照。 */
+G431_PollStatus G431_IO_Poll(void);
 /* 从前台读取最近一拍的采样序号，用于判断复制多个对象时是否经过了采样中断。 */
 uint32_t G431_IO_SampleCycle(void);
 /* 从前台复制板层快照。sample 须指向可写、4 字节对齐的 G431_Snapshot。

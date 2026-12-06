@@ -328,6 +328,42 @@ void TestFaultLatch(AxisFault fault) {
   f.Enable();
 }
 
+void TestFaultThenAcquisitionOutage() {
+  AxisFixture f(MotorConfig());
+  Check(f.Request(AxisRequestKind::kSetPositionReference, 0.25f),
+        "establish a position reference before a board fault");
+  f.sample.fault = G431_FAULT_BREAK;
+  Check(Off(f.Step()) && f.axis.status().fault == AxisFault::kBoard &&
+            f.axis.status().position_reference_valid,
+        "a board fault disables the bridge while preserving valid position");
+  const uint32_t fault_tick = f.axis.status().fault_tick;
+  const uint32_t fault_cycle = f.axis.status().fault_cycle;
+  Check(Off(f.Step()) && f.axis.status().fault_tick == fault_tick &&
+            f.axis.status().fault_cycle == fault_cycle,
+        "another sample with the board fault keeps the original evidence");
+
+  f.axis.InvalidateSample(f.sample);
+  f.axis.InvalidateSample(f.sample);
+  Check(!f.axis.status().position.valid &&
+            !f.axis.status().position_reference_valid &&
+            f.axis.status().continuity_losses == 1 &&
+            f.axis.status().fault == AxisFault::kBoard &&
+            f.axis.status().fault_tick == fault_tick &&
+            f.axis.status().fault_cycle == fault_cycle,
+        "subsequent acquisition loss clears position and retains the first "
+        "fault");
+
+  f.sample.fault = G431_FAULT_NONE;
+  f.Step();
+  Check(f.Request(AxisRequestKind::kClear), "clear after acquisition recovers");
+  f.sample.fault = G431_FAULT_BREAK;
+  Check(
+      Off(f.Step()) && f.axis.status().fault == AxisFault::kBoard &&
+          f.axis.status().fault_tick == f.sample.current_tick &&
+          f.axis.status().fault_cycle == f.sample.cycle,
+      "a board fault after clear disables the bridge and records new evidence");
+}
+
 void TestMissingCallbackAndUncalibratedClear() {
   AxisFixture f(MotorConfig());
   Check(f.Request(AxisRequestKind::kStartCurrent), "start before simulating an acquisition outage");
@@ -2487,6 +2523,7 @@ int main() {
   TestFaultLatch(AxisFault::kEncoder);
   TestFaultLatch(AxisFault::kOvercurrent);
   TestFaultLatch(AxisFault::kBoard);
+  TestFaultThenAcquisitionOutage();
   TestMissingCallbackAndUncalibratedClear();
   TestRemoteTimeoutAcrossWrap();
   TestStops();

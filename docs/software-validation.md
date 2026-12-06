@@ -33,6 +33,8 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 
 `axis_controller` 还覆盖取消齿槽校准后启动恢复全局限流，以及重新配置后首拍使用新的 R/L 增益、限流和零积分状态。主机回归检查启动行为；控制锁持续时间及首次提交余量仍需实板测量。[启动回归](../phasechord/tests/motor/axis_controller_test.cpp)
 
+轴测试还核对故障期间失样会作废位置、保留首次故障，清障后再次触发会记录新现场。
+
 预取单元测试覆盖采样端接受结果的条件。DMA 请求、片选间隔、优先级抢占、有界重读的实际预算、提交余量和超时关断延迟按实板步骤测量。[预取测试](../phasechord/tests/board/encoder_pipeline_test.c)、[快环实板对照](fast-loop-experiments.md#上板顺序)
 
 ## 工作台测试

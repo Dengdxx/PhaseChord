@@ -34,6 +34,8 @@
 
 图表示执行顺序与硬件重叠关系，条带宽度按示意绘制。首字的片选建立和 SPI 移位由 TIM7、DMA 与 SPI 硬件推进，后续同优先级服务中断在 ADC 返回后执行。普通异步拍由 PendSV 启动。一次偶校验失败会消耗完整重读时间，完成预算还需计入中断服务与仲裁。[启动位置](../phasechord/src/motor/axis.cpp)、[预取与截止](../phasechord/src/board/encoder_spi.c)、[时间预算与实测口径](fast-loop-experiments.md#编码器预取预算)
 
+轴首次进入故障时记录采样现场、取消运行中的校准并重置驱动。已锁存的故障保留首个原因，ADC 继续更新编码器观测。前台仅在发现新板层故障、失样需要作废位置或零偏采集结束时复制板层快照。若故障态随后失样，仍作废位置估计和机械参考；清障后再次触发会保存新的现场。[轴故障处理](../phasechord/src/motor/axis_controller.cpp)、[前台轮询](../phasechord/src/motor/axis.cpp)
+
 采样中断负责 ADC、编码器反馈、控制状态更新和保护。前台收到 `status` 或 `cal status` 时读取现有状态并应答，`stream on` 则启用前台精简遥测。串口发送空闲时，`Console_Poll` 取得一致性快照，编码为独立的 `$` 帧并经 DMA 发送，默认 200 Hz。工作台试转用它展示电流、速度和位置。电流环高频波形与实际保护关断时间由外部示波器测量。[采样钩子](../phasechord/src/motor/axis.cpp)、[串口收发](../phasechord/src/communication/console.c)、[精简遥测协议](protocol.md#精简串口遥测推流)、[实板验证](hardware-validation.md#p3-电流阶跃限压与停机)
 
 ## 运动参考和限流

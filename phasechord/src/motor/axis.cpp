@@ -342,22 +342,31 @@ extern "C" void Axis_Init(void) {
 }
 
 extern "C" void Axis_Poll(void) {
-  if (G431_IO_Poll(zero_requested)) {
-    // 轮询返回后采样可能已恢复，取快照后再决定是否锁存故障或作废位置。
-    const uint32_t mask = G431_ControlLock();
-    G431_Snapshot current;
+  const uint32_t mask = G431_ControlLock();
+  const auto board = G431_IO_Poll();
+  const bool faulted = axis.status().state == phasechord::AxisState::kFault;
+  const bool lost_sample = board.stale && (axis.status().position.valid ||
+                                           (!axis.idle() && !faulted));
+  const bool zero_finished = zero_requested && !board.zero_active;
+  G431_Snapshot current;
+  if ((!faulted && board.fault != G431_FAULT_NONE) || lost_sample ||
+      zero_finished) {
     G431_IO_GetSnapshot(&current);
-    const bool stale = !current.running || !current.current_tick_valid ||
-      TIM2->CNT - current.current_tick >= 3U * current.pwm_period_ticks;
-    if (current.fault != G431_FAULT_NONE) { axis.Trip(phasechord::AxisFault::kBoard,current); }
-    if (stale) { axis.InvalidateSample(current); }
-    if (axis.status().state == phasechord::AxisState::kFault) { G431_IO_DisableOutputs(); }
-    G431_ControlUnlock(mask);
-    if (zero_requested && !current.zero_active) {
-      CopyOffsets(current);
-      config_error = !ConfigureBreak();
-      zero_requested = false;
+    if (!faulted && current.fault != G431_FAULT_NONE) {
+      axis.Trip(phasechord::AxisFault::kBoard, current);
     }
+    if (lost_sample) {
+      axis.InvalidateSample(current);
+    }
+    if (!faulted && axis.status().state == phasechord::AxisState::kFault) {
+      G431_IO_DisableOutputs();
+    }
+  }
+  G431_ControlUnlock(mask);
+  if (zero_finished) {
+    CopyOffsets(current);
+    config_error = !ConfigureBreak();
+    zero_requested = false;
   }
   // 校准完成且空闲时应用结果并重配板层。
   if (axis.idle() && axis.ConsumeCalibration(config)) { config_error = !ApplyConfig(); }

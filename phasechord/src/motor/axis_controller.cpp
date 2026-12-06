@@ -935,14 +935,15 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
 }
 
 void AxisController::Trip(AxisFault fault, const G431_Snapshot& s) {
-  if (status_.fault == AxisFault::kNone) {
-    status_.fault = fault;
-    status_.fault_cycle = s.cycle;
-    status_.fault_tick = s.current_tick;
-    status_.fault_ia = s.phase[0].amps;
-    status_.fault_ib = s.phase[1].amps;
-    status_.fault_encoder = s.encoder_raw;
+  if (status_.state == AxisState::kFault) {
+    return;
   }
+  status_.fault = fault;
+  status_.fault_cycle = s.cycle;
+  status_.fault_tick = s.current_tick;
+  status_.fault_ia = s.phase[0].amps;
+  status_.fault_ib = s.phase[1].amps;
+  status_.fault_encoder = s.encoder_raw;
   if (calibration_.state() == CalibrationState::kRunning) { calibration_.Cancel(); }
   status_.state = AxisState::kFault;
   ResetDrive();
@@ -1044,8 +1045,19 @@ AxisOutput AxisController::Step(const G431_Snapshot& s, SinCosFunction sincos) {
   AxisOutput out;
   ObserveEncoder(s.encoder_raw, s.encoder_tick, s.encoder_valid && Fresh(s));
   CONTROL_PROFILE_MARK(CONTROL_PROFILE_ESTIMATOR_DONE);
-  if (s.fault != G431_FAULT_NONE) { Trip(AxisFault::kBoard, s); }
-  if (idle() || status_.state == AxisState::kFault) { out.disable = true; return out; }
+  if (status_.state == AxisState::kFault) {
+    out.disable = true;
+    return out;
+  }
+  if (s.fault != G431_FAULT_NONE) {
+    Trip(AxisFault::kBoard, s);
+    out.disable = true;
+    return out;
+  }
+  if (idle()) {
+    out.disable = true;
+    return out;
+  }
   if (!Fresh(s)) { Trip(AxisFault::kSample, s); out.disable = true; return out; }
   {
     // 保护检查按固定优先级锁存一个原因：电流换算、位置、过流、超速（开环允许无编码器）。

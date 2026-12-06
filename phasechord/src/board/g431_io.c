@@ -1167,32 +1167,27 @@ uint32_t G431_IO_GetPwmLatchOffsetTicks(void) { return timing.latch_offset; }
 
 uint32_t G431_IO_GetPwmCutoffOffsetTicks(void) { return timing.cutoff_offset; }
 
-bool G431_IO_Poll(bool zero_requested)
-{
-  if (!started || paused)
-  {
-    return true;
-  }
-  const uint32_t previous = G431_ControlLock();
+G431_PollStatus G431_IO_Poll(void) {
   const uint32_t now = TIM2->CNT;
   /* 只有持续三个周期未处理注入结果才作废测量，运行中的提交截止由 TIM2 独立检查。 */
-  if (snapshot.running && now - last_irq_tick >= 3 * timing.period)
-  {
+  if (started && !paused && snapshot.running &&
+      now - last_irq_tick >= 3 * timing.period) {
     InvalidateMeasurements();
     have_capture = false;
     discard_injected = true;
     ++snapshot.timing_errors;
   }
-  if (snapshot.zero_active && now - zero_start_tick >= ZERO_TIMEOUT_TICKS)
-  {
+  if (started && !paused && snapshot.zero_active &&
+      now - zero_start_tick >= ZERO_TIMEOUT_TICKS) {
     snapshot.zero_active = false;
   }
   /* 正常轮询只读这些标量，避免复制完整板层和轴快照时推迟 ADC 中断。 */
-  const bool needs_snapshot = snapshot.fault != G431_FAULT_NONE || !snapshot.running ||
-    !snapshot.current_tick_valid || now - snapshot.current_tick >= 3U * timing.period ||
-    (zero_requested && !snapshot.zero_active);
-  G431_ControlUnlock(previous);
-  return needs_snapshot;
+  return (G431_PollStatus){
+      .fault = G431_IO_GetFault(),
+      .stale = !snapshot.running || !snapshot.current_tick_valid ||
+               now - snapshot.current_tick >= 3U * timing.period,
+      .zero_active = snapshot.zero_active,
+  };
 }
 
 uint32_t G431_IO_SampleCycle(void)

@@ -208,7 +208,7 @@ class AxisController {
                              G431_Fault board_fault);
   // 在执行本拍输出动作后更新校准显示进度，避免统计占用 PWM 提交窗口。
   void UpdateCalibrationProgress();
-  // 进入 kFault，保留首个故障码及其采样现场，并取消运行中的校准。
+  // 首次进入 kFault 时记录故障码及采样现场，取消校准并重置驱动。
   // fault 须为非 kNone，sample 用于记录现场；调用方负责关桥。
   void Trip(AxisFault fault, const G431_Snapshot& sample);
   // 作废位置估计及机械参考。用于采集中断或主动暂停时；运行中会锁存采样故障，调用方须关桥。
