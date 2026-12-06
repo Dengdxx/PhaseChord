@@ -96,6 +96,9 @@ class SerialSession : public QObject {
   /** 在停机态更新演练 RAM 参数（修改 pole_pairs
    * 会清除换相标定有效位）；硬件连接无动作。 */
   void applySimulatedParameters(const QJsonObject& values);
+  /** 设置演练机械参考是否已建立（如串口 impedance
+   * 就绪检查）；非模拟来源无动作。 */
+  void setSimulatedPositionReferenceValid(bool valid);
   // 一轮查询或录波下载尚未结束，包括两次请求之间等待调度的间隙。
   bool busy() const { return busy_; }
   /** 当前是否正在执行 info/status/ready 查询。 */
@@ -148,6 +151,7 @@ class SerialSession : public QObject {
   QJsonObject simulated_tables_;
   QJsonObject simulated_flash_;
   bool simulated_estop_ = false;
+  bool simulated_reference_valid_ = true;
   QSerialPort port_;
   std::shared_ptr<device::CanTransport> can_transport_;
   device::CanEndpoint can_endpoint_;

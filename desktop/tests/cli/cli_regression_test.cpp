@@ -219,7 +219,8 @@ void directCommand() {
   // tone stop 同样被挡下。
   board.calls.clear();
   for (const QString& line :
-       QStringList{"tone 0 1000 0.5 200", "tone stop", "pwm 0.5 0.5 0.5 100"}) {
+       QStringList{"tone 0 1000 0.5 200", "tone stop", "pwm 0.5 0.5 0.5 100",
+                   "impedance 0 0 0.1 0.005 0"}) {
     expect(runCli({"command", "--port", "mock", line}, board) != 0 &&
                board.calls.isEmpty(),
            "powered direct command reached firmware");

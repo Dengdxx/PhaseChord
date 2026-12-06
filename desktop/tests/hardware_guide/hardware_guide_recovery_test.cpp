@@ -117,8 +117,8 @@ void CheckDeviceRefresh(QApplication& app, Workbench& window) {
     return QJsonDocument::fromJson(raw->toPlainText().toUtf8()).object();
   };
   RequireRecovery(
-      raw->isVisible() && contents()["ready"].toObject().size() == 7,
-      "opening raw readback exposes all seven replies");
+      raw->isVisible() && contents()["ready"].toObject().size() == 8,
+      "opening raw readback exposes all eight readiness replies");
   rawUpdates = 0;
   timer.restart();
   window.session().setSimulatedEmergencyStop(true);
@@ -127,7 +127,7 @@ void CheckDeviceRefresh(QApplication& app, Workbench& window) {
   std::fprintf(stderr, "device refresh expanded: 1 cycle, raw=%d, %lld ms\n",
                rawUpdates, static_cast<long long>(timer.elapsed()));
   RequireRecovery(rawUpdates <= 2 &&
-                      contents()["ready"].toObject().size() == 7 &&
+                      contents()["ready"].toObject().size() == 8 &&
                       contents()["status"].toObject()["state"] == "fault",
                   "expanded raw readback publishes the complete refresh");
 

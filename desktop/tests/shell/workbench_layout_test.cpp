@@ -186,8 +186,8 @@ void CheckPerformance(Workbench& window) {
       QApplication::processEvents();
   });
   QObject::disconnect(readback);
-  RequireLayout(replies == 9 && !window.session().busy(),
-                "performance refresh must complete the nine simulated replies");
+  RequireLayout(replies == 10 && !window.session().busy(),
+                "performance refresh must complete the ten simulated replies");
   auto* nav = window.findChild<QTabBar*>(u"pageNav"_s);
   auto* link_dot = window.findChild<QLabel*>(u"deviceLinkDot"_s);
   auto* banner = window.findChild<QLabel*>(u"connection"_s);
@@ -319,6 +319,50 @@ int main(int argc, char** argv) {
           panel->findChild<QDoubleSpinBox*>(u"spinPosMoveSpin"_s)
               ->setValue(-0.01);
         SettleLayout(window);
+        if (mode == u"Outer"_s) {
+          auto* impViewBtn =
+              panel->findChild<QPushButton*>(u"spinOuterViewImpedance"_s);
+          auto* cascadeViewBtn =
+              panel->findChild<QPushButton*>(u"spinOuterViewCascade"_s);
+          RequireLayout(impViewBtn && cascadeViewBtn,
+                        "outer view sub-buttons must exist");
+          impViewBtn->click();
+          SettleLayout(window);
+          auto* control = panel->findChild<QWidget*>(u"spinControlCard"_s);
+          auto* scope = panel->findChild<QWidget*>(u"spinScopePane"_s);
+          auto* start = panel->findChild<QPushButton*>(u"spinStartButton"_s);
+          auto* stop = panel->findChild<QPushButton*>(u"spinEstopButton"_s);
+          RequireLayout(control && scope && start && stop,
+                        "impedance layout widgets must exist");
+          const auto bottomImp = [panel](QWidget* child) {
+            return child->mapTo(panel, child->rect().bottomLeft()).y();
+          };
+          if (wide && tall &&
+              (guide->verticalScrollBar()->maximum() ||
+               std::abs(bottomImp(control) - bottomImp(scope)) > 2)) {
+            std::fprintf(stderr,
+                         "imp layout %dx%d serial=%d: scroll=%d control=%d "
+                         "scope=%d\n",
+                         size.width(), size.height(), with_serial_controls,
+                         guide->verticalScrollBar()->maximum(),
+                         bottomImp(control), bottomImp(scope));
+            RequireLayout(
+                false, "wide impedance page must fit and align both columns");
+          }
+          for (auto* input : panel->findChildren<QDoubleSpinBox*>()) {
+            if (!input->isVisibleTo(panel)) continue;
+            auto* text = input->findChild<QLineEdit*>();
+            const auto margins = text->textMargins();
+            const int available = text->contentsRect().width() -
+                                  margins.left() - margins.right() - 4;
+            const int required =
+                text->fontMetrics().horizontalAdvance(text->displayText());
+            RequireLayout(available >= required,
+                          "impedance spin box text must not clip");
+          }
+          cascadeViewBtn->click();
+          SettleLayout(window);
+        }
         auto* control = panel->findChild<QWidget*>(u"spinControlCard"_s);
         auto* scope = panel->findChild<QWidget*>(u"spinScopePane"_s);
         auto* start = panel->findChild<QPushButton*>(u"spinStartButton"_s);

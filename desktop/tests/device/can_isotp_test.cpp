@@ -65,6 +65,7 @@ class LoopbackCanTransport final : public device::CanTransport {
   bool emit_async_signals = false;
   bool estop_seen = false;
   bool periodic_telemetry = false;
+  bool advertise_serial_impedance = false;
   QList<int> realtime_opcodes;
   int mgmt_commands_handled = 0;
 
@@ -227,7 +228,7 @@ class LoopbackCanTransport final : public device::CanTransport {
     const QString qline = QString::fromStdString(line).trimmed();
     QByteArray replyBytes;
     if (qline == QStringLiteral("info")) {
-      const QJsonObject obj{
+      QJsonObject obj{
           {QStringLiteral("ok"), true},
           {QStringLiteral("fw"), 4},
           {QStringLiteral("device_id"), 0x10000468},
@@ -239,6 +240,10 @@ class LoopbackCanTransport final : public device::CanTransport {
           {QStringLiteral("git"), QStringLiteral("isotp-test")},
           {QStringLiteral("profile"), QStringLiteral("sim")},
       };
+      if (advertise_serial_impedance) {
+        obj.insert(QStringLiteral("serial_impedance"), 1);
+        obj.insert(QStringLiteral("can_impedance"), 1);
+      }
       replyBytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
     } else if (qline == QStringLiteral("status")) {
       const QJsonObject obj{
@@ -637,6 +642,30 @@ void TestSerialSessionAsyncCan() {
   }
   Require(!session.connected() && !disconnectMessage.isEmpty(),
           QStringLiteral("transport error did not disconnect SerialSession"));
+  // 4. info 声明 serial_impedance 时 refresh() 自动追加 impedance 就绪查询。
+  {
+    auto impBoard = std::make_shared<LoopbackCanTransport>(1);
+    impBoard->emit_async_signals = true;
+    impBoard->advertise_serial_impedance = true;
+    SerialSession impSession;
+    QStringList impActions;
+    QObject::connect(&impSession, &SerialSession::reply,
+                     [&](const QString& act, const QJsonObject&) {
+                       impActions.append(act);
+                     });
+    impSession.select(SerialSession::Source::Can);
+    Require(impSession.openCanTransport(impBoard, 1),
+            QStringLiteral("openCanTransport failed for impedance refresh"));
+    impSession.refresh();
+    timer.restart();
+    while (impSession.busy() && timer.elapsed() < 3000) {
+      QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    }
+    Require(
+        !impSession.busy() && impActions.contains(QStringLiteral("impedance")),
+        QStringLiteral("serial_impedance capability did not append "
+                       "ready impedance"));
+  }
 }
 
 void TestCanMuxQueueBoundsAndFiltering() {

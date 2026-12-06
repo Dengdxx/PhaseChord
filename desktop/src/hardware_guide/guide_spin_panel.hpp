@@ -82,6 +82,8 @@ class GuideSpinPanel final : public QWidget {
   void writeParametersRequested(const QJsonObject& values);
   void saveToFlashRequested();
   void statusDetailsRequested();
+  void setPositionReferenceRequested(double turns);
+  void simulationDisturbanceRequested(double torqueNm);
 
  private:
   struct Ui;

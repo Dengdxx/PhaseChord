@@ -726,7 +726,7 @@ int runCli(QStringList args, Console& console) {
       const auto words = line.simplified().split(' ');
       if (words != QStringList{"cal", "status"} &&
           QStringList{"start", "iq", "move", "velocity", "torque_ff", "pwm",
-                      "cal", "inject", "tone"}
+                      "cal", "inject", "tone", "impedance"}
               .contains(words.first().toLower())) {
         fail("Use a bounded run or trial for powered operations");
       }
@@ -739,7 +739,9 @@ int runCli(QStringList args, Console& console) {
       // doctor：先读 info/status；固件协议 v3 起才支持逐动作 ready 查询，旧固件只报告基本状态。
       QStringList actions{"current", "position", "r", "l", "commutation", "encoder", "cogging"};
       if (a.has("for")) {
-        if (!actions.contains(a.get("for"))) {
+        QStringList allowed = actions;
+        allowed.append("impedance");
+        if (!allowed.contains(a.get("for"))) {
           throw UsageError("Unknown readiness action");
         }
         actions = {a.get("for")};

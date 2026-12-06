@@ -262,6 +262,8 @@ QPushButton[spinPreset="true"] {
     border-radius: 5px; padding: 2px 7px; min-height: 18px; font-size: 14px; }
 QPushButton[spinPreset="true"]:hover, QPushButton[spinMiniSeg="true"]:hover {
     background: @controlHover@; border-color: @controlHoverLine@; }
+QPushButton[spinPreset="true"][impActive="true"] {
+    background: @selection@; color: @selectionText@; border-color: @controlHoverLine@; font-weight: 600; }
 QPushButton#spinSendMoveBtn, QPushButton#spinBannerAction, QPushButton#spinApplyParams,
 QPushButton#spinSaveFlash, QPushButton#spinOlDirBtn, QPushButton#spinVelDirBtn {
     padding: 3px 9px; min-height: 19px; font-size: 14px; }
@@ -323,6 +325,30 @@ QCheckBox#spinConfirmCheck, QPushButton#spinStartButton,
 QPushButton#spinStopButton, QPushButton#spinEstopButton { font-size: 16px; }
 QWidget#guidePage QDoubleSpinBox#spinDurationSpin { font-size: 16px; min-height: 22px; padding: 2px 6px; }
 QWidget#guidePage QDoubleSpinBox#spinDurationSpin QLineEdit { background: transparent; font-size: 16px; border: 0; padding: 0px; min-height: 0px; }
+
+QFrame#spinImpCell { background: @insetSurface@; border: 1px solid @panelLine@; border-radius: 6px; }
+QFrame#spinImpCell[invalid="true"] { background: @dangerBg@; border-color: @dangerBorder@; }
+QLabel#spinImpSymbol { color: @headingText@; font-size: 13px; font-weight: 600; }
+QLabel#spinImpQuant { color: @dangerInk@; font-size: 12px; font-weight: 600; }
+QWidget#guidePage QFrame#spinImpCell QFrame#spinCellCtrl QDoubleSpinBox {
+    background: transparent; color: @controlText@; border: 0; border-radius: 0;
+    padding: 0px; min-height: 18px; font-family: Consolas; font-size: 14px; }
+QWidget#guidePage QFrame#spinImpCell QLineEdit { background: transparent; border: 0; padding: 0px; min-height: 0px; font-family: Consolas; font-size: 14px; }
+QFrame#spinImpSummaryCard { background: @detail@; border: 1px solid @panelLine@; border-radius: 6px; }
+QLabel#spinImpPredTorque { color: @headingText@; font-family: Consolas; font-size: 15px; font-weight: 600; }
+QFrame#spinImpWireBar { background: @insetSurface@; border: 1px solid @panelLine@; border-radius: 6px; }
+QLabel#spinImpWireProto { background: @subtle@; color: @headingText@; border: 1px solid @panelLine@; border-radius: 4px; padding: 1px 6px; font-family: Consolas; font-size: 12px; font-weight: 600; }
+QLabel#spinImpWireText { color: @controlText@; font-family: Consolas; font-size: 12px; }
+QLabel#spinImpWirePill { background: @successBg@; color: @successInk@; border: 1px solid @panelLine@; border-radius: 4px; padding: 1px 6px; font-size: 12px; font-weight: 600; }
+QLabel#spinImpWirePill[tone="warn"] { background: @warningBg@; color: @warningInk@; border-color: @warningBorder@; }
+QLabel#spinImpWirePill[tone="danger"] { background: @dangerBg@; color: @dangerInk@; border-color: @dangerBorder@; }
+QLabel#spinImpWatchdog { background: @subtle@; color: @mutedText@; border: 1px solid @panelLine@; border-radius: 4px; padding: 1px 6px; font-family: Consolas; font-size: 12px; }
+QLabel#spinImpIsoNote { color: @mutedText@; font-size: 12px; }
+QFrame#spinImpFeedbackBar { background: @insetSurface@; border: 0; border-bottom: 1px solid @rowLine@; }
+QLabel#spinImpFbTransport, QLabel#spinImpFbTorque { color: @mutedText@; font-family: Consolas; font-size: 12px; }
+QLabel#spinImpFbPill { background: @successBg@; color: @successInk@; border: 1px solid @panelLine@; border-radius: 4px; padding: 1px 6px; font-size: 12px; font-weight: 600; }
+QLabel#spinImpFbPill[tone="warn"] { background: @warningBg@; color: @warningInk@; border-color: @warningBorder@; }
+QLabel#spinImpFbPill[tone="danger"] { background: @dangerBg@; color: @dangerInk@; border-color: @dangerBorder@; }
 
 QWidget#motorProfilePage, QWidget#motorProfileSlot { background: @window@; }
 QFrame#motorProfileShell { background: @surface@; border: 1px solid @panelLine@; border-radius: 10px; }

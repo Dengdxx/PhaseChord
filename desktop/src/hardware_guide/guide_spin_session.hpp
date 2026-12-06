@@ -26,6 +26,9 @@ enum class SpinMode { OpenLoop, Current, Outer };
 /** 位置外环模式的指令形式。 */
 enum class SpinOuterCmd { Position, Velocity };
 
+/** 外环标签页下互斥的子控制模式（位移/速度外环 vs 单轴阻抗）。 */
+enum class SpinOuterLoop { Position, Impedance };
+
 /** 试转期间的目标激励方式。 */
 enum class SpinExcitation { Constant, Step };
 
@@ -35,9 +38,44 @@ enum class SpinDurationMode { Timed, Continuous };
 /** 试转控制状态机的对外阶段。 */
 enum class SpinPhase { Idle, Running, Stopping, Fault, Uncertain };
 
+/** 单轴阻抗目标（SI 单位，弧度制与牛米制）。 */
+struct SpinImpedanceTarget {
+  double qRefRad = 0.5;
+  double omegaRefRadS = 0.0;
+  double kpNmPerRad = 0.25;
+  double kdNmSPerRad = 0.006;
+  double tauFfNm = 0.0;
+  int renewHz = 50;
+};
+
+/** 阻抗指令回执与三项反馈有效位。 */
+struct SpinImpedanceFeedback {
+  bool hasReply = false;
+  bool accepted = true;
+  bool qValid = true;
+  bool omegaValid = true;
+  bool iqValid = true;
+  double commandTorqueNm = 0.0;
+  int watchdogRemainMs = 500;
+  QString lastError;
+};
+
+/** 阻抗目标预检结果。 */
+struct ImpedanceValidation {
+  bool ok = false;
+  QString code;
+  QString field;
+  QString message;
+  QString wireText;
+  double predictedTorqueNm = 0.0;
+  double predictedIqA = 0.0;
+  bool torqueClamped = false;
+};
+
 /** 下发给试转控制器的目标与有效 RAM 参数快照。 */
 struct SpinTarget {
   SpinMode mode = SpinMode::Current;
+  SpinOuterLoop outerLoop = SpinOuterLoop::Position;
   SpinOuterCmd outerCmd = SpinOuterCmd::Position;
   SpinExcitation excitation = SpinExcitation::Constant;
   double stepPeriodSec = 2.0;
@@ -52,6 +90,7 @@ struct SpinTarget {
   double velSpeedRps = 6.0;
   int velDir = 1;
   double posMoveTurns = 1.0;
+  SpinImpedanceTarget impedance;
   QJsonObject parameters;
 };
 
@@ -81,6 +120,8 @@ struct SpinTelemetry {
   QString axisState = QStringLiteral("idle");
   int fault = 0;
   int boardFault = 0;
+  bool isImpedance = false;
+  SpinImpedanceFeedback impedance;
 };
 
 /** 返回电机试转界面读取/管理的 RAM 参数键清单（含 20 个可写调参键及 3
@@ -90,6 +131,14 @@ const QStringList& spinManagedParameterKeys();
 /** 校验串联外环的位移或速度目标。调用方须确认当前使用串联，未提供的参数留待实机预检。 */
 QString cascadeMotionBlocker(SpinOuterCmd command, double targetVelocity,
                              const QJsonObject& knownParameters);
+
+/** 按板端限值（SI 单位：rad, rad/s, N·m/rad, N·m·s/rad, N·m）预检单轴阻抗指令。
+ *  调用方须传入目标与当前已知参数；任一字段非有限或超限时 ok=false 并填写
+ * field/code/message。 */
+ImpedanceValidation validateImpedanceTarget(const SpinImpedanceTarget& cmd,
+                                            const QJsonObject& parameters,
+                                            double posRad = 0.0,
+                                            double velRadS = 0.0);
 
 /** 协调电机试转的实机线程会话与离线仿真引擎。
  *
@@ -119,6 +168,11 @@ class SpinController final : public QObject {
   void updateTarget(const SpinTarget& target);
   /** 位置外环运行期手动追加一次相对位移；非运行或非位置位移模式时无动作。 */
   void sendRelativeMove(double turns);
+  /** 停机空闲且关桥态下设置机械参考（reference）；指定 UID 时先核对身份。 */
+  void setPositionReference(const ConsoleFactory& factory, double turns = 0.0,
+                            const QString& expectedUid = {});
+  /** 离线阻抗仿真期间施加短时外力扰动（约 0.4 s），便于观察柔顺回中。 */
+  void triggerSimulationDisturbance(double torqueNm = 0.08);
 
   /** 按当前模式检查前置并启动试转；busy 或已失步时拒绝启动并报告原因。 */
   void startSpin(const SpinTarget& target, const ConsoleFactory& factory = {});
@@ -167,6 +221,7 @@ class SpinController final : public QObject {
   void operationFailed(const QString& message);
   /** 确认关桥且轴和板层故障均已清零。指定板卡 UID 时附带同一设备的最新 RAM。 */
   void faultCleared(const QString& message, const QJsonObject& ram);
+  void positionReferenceSet(const QString& message);
   void eventLogged(const QString& title, const QString& detail);
 
  private:

@@ -100,6 +100,9 @@ void SerialSession::select(Source source) {
   // 先结束旧会话，避免模拟应答或残留数据落进新的来源状态。
   close();
   source_ = source;
+  if (IsSimulated(source)) {
+    simulated_reference_valid_ = true;
+  }
   if (IsSimulated(source) && !simulated_parameters_.contains(source)) {
     auto parameters = bench::simulatedRamParameters(true);
     parameters["outer_loop_mode"] = 1;
@@ -592,23 +595,30 @@ void SerialSession::receive(const QByteArray& bytes) {
       awaiting_.clear();
       const auto generation = generation_;
       const auto object = document.object();
-      if (source_ == Source::Serial && action == u"info"_s &&
-          object.value(u"ok"_s).toBool()) {
-        const auto mode = device::traceMode(object);
-        const bool was_live_supported = live_trace_supported_;
-        cached_trace_supported_ = mode == device::TraceMode::Cached;
-        live_trace_supported_ = mode == device::TraceMode::Stream;
-        live_adc_supported_ =
-            live_trace_supported_ && object.value(u"trace_adc"_s).toInt() == 1;
-        if (live_trace_supported_ && !was_live_supported) {
-          // 上次物理断线可能来不及发停止命令，首次识别流式板卡后清理旧流。
-          pending_.prepend(kLiveStop);
+      if (action == u"info"_s && object.value(u"ok"_s).toBool()) {
+        if (!downloading_trace_ &&
+            (object.value(u"serial_impedance"_s).toInt() == 1 ||
+             object.value(u"can_impedance"_s).toInt() == 1) &&
+            !pending_.contains(u"impedance"_s)) {
+          pending_.append(u"impedance"_s);
         }
-        if (object.value(u"uart_stream"_s).toInt() == 1 &&
-            !uart_stream_cleared_) {
-          // 若此前试转异常断连未能关流，首次识别支持推流的板卡后清理残留流。
-          uart_stream_cleared_ = true;
-          pending_.prepend(u"stream off"_s);
+        if (source_ == Source::Serial) {
+          const auto mode = device::traceMode(object);
+          const bool was_live_supported = live_trace_supported_;
+          cached_trace_supported_ = mode == device::TraceMode::Cached;
+          live_trace_supported_ = mode == device::TraceMode::Stream;
+          live_adc_supported_ = live_trace_supported_ &&
+                                object.value(u"trace_adc"_s).toInt() == 1;
+          if (live_trace_supported_ && !was_live_supported) {
+            // 上次物理断线可能来不及发停止命令，首次识别流式板卡后清理旧流。
+            pending_.prepend(kLiveStop);
+          }
+          if (object.value(u"uart_stream"_s).toInt() == 1 &&
+              !uart_stream_cleared_) {
+            // 若此前试转异常断连未能关流，首次识别支持推流的板卡后清理残留流。
+            uart_stream_cleared_ = true;
+            pending_.prepend(u"stream off"_s);
+          }
         }
       }
       if (IsLiveStart(action) || action == kLiveStop) {
@@ -731,12 +741,22 @@ void SerialSession::setSimulatedEmergencyStop(bool latched) {
   if (IsSimulated(source_)) simulated_estop_ = latched;
 }
 
+void SerialSession::setSimulatedPositionReferenceValid(bool valid) {
+  if (IsSimulated(source_)) simulated_reference_valid_ = valid;
+}
+
 void SerialSession::applySimulatedParameters(const QJsonObject& values) {
   if (!IsSimulated(source_)) return;
   auto& ram = simulated_parameters_[source_];
   if (values.contains("pole_pairs") &&
-      values["pole_pairs"] != ram["pole_pairs"])
+      values["pole_pairs"] != ram["pole_pairs"]) {
     ram["commutation_calibrated"] = 0;
+    simulated_reference_valid_ = false;
+  }
+  if (values.contains("outer_loop_mode") &&
+      values["outer_loop_mode"] != ram["outer_loop_mode"]) {
+    simulated_reference_valid_ = false;
+  }
   for (auto it = values.begin(); it != values.end(); ++it)
     ram[it.key()] = it.value();
 }
@@ -801,6 +821,8 @@ QJsonObject SerialSession::fixture(const QString& action) const {
             {"build_revision", "simulation-only"},
             {"board_uid", "002900343147501832373433"},
             {"open_loop", 1},
+            {"serial_impedance", 1},
+            {"can_impedance", 1},
             {"tick_hz", 170000000}};
   }
   const int mask = p["current_zero_valid_mask"].toInt();
@@ -823,8 +845,9 @@ QJsonObject SerialSession::fixture(const QString& action) const {
             {"board_fault", 0}};
   }
   const bool open_loop = action == "open_loop";
+  const bool impedance = action == "impedance";
   const bool calibration = action != "current" && action != "position" &&
-                           action != "pwm" && !open_loop;
+                           action != "pwm" && !open_loop && !impedance;
   const bool closed = (!calibration && !open_loop) || action == "cogging";
   const bool position = action == "position" || action == "cogging";
   QString reason;
@@ -853,12 +876,18 @@ QJsonObject SerialSession::fixture(const QString& action) const {
     reason = "phase_inductance";
   else if (closed && !p["commutation_calibrated"].toInt())
     reason = "commutation";
-  else if (position && p["torque_constant_nm_per_a"].toDouble() <= 0)
+  else if ((position || impedance) &&
+           p["torque_constant_nm_per_a"].toDouble() <= 0)
     reason = "torque_constant";
-  else if (position && p["torque_limit_nm"].toDouble() <= 0)
+  else if ((position || impedance) && p["torque_limit_nm"].toDouble() <= 0)
     reason = "torque_limit";
-  else if (position && p["velocity_limit_turns_s"].toDouble() <= 0)
+  else if ((position || impedance) &&
+           p["velocity_limit_turns_s"].toDouble() <= 0)
     reason = "velocity_limit";
+  else if (impedance && p["pll_filter_hz"].toDouble() <= 0)
+    reason = "pll_filter_hz";
+  else if (impedance && !simulated_reference_valid_)
+    reason = "position_reference";
   else if (position && p["outer_loop_mode"].toInt() == 1 &&
            p["pll_filter_hz"].toDouble() <= 0)
     reason = "pll_filter_hz";

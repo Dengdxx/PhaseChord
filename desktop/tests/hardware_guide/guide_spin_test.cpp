@@ -20,6 +20,7 @@
 #include <QElapsedTimer>
 #include <QFontDatabase>
 #include <QFrame>
+#include <QJsonArray>
 #include <QLabel>
 #include <QLineEdit>
 #include <QList>
@@ -74,7 +75,15 @@ struct FakeBoardState {
   QString boardUid = u"TEST-BOARD"_s;
   int infoOpenLoop = 1;
   int infoUartStream = 0;
+  int infoSerialImpedance = 1;
   bool streamEnabled = false;
+  bool impedanceNeedReference = false;
+  bool rejectNextImpedanceUpdate = false;
+  bool rejectInitialImpedance = false;
+  double impFeedbackPosRad = 0.25;
+  double impFeedbackVelRadS = 1.5;
+  double impFeedbackIqA = 0.35;
+  QList<int> impValid{1, 1, 1};
   QByteArrayList queuedStreamLines;
   int outerLoopMode = 0;
   QString state = u"idle"_s;
@@ -128,6 +137,8 @@ class FakeConsole final : public bench::Console {
       return {{u"ok"_s, true},
               {u"open_loop"_s, state_->infoOpenLoop},
               {u"uart_stream"_s, state_->infoUartStream},
+              {u"serial_impedance"_s, state_->infoSerialImpedance},
+              {u"can_impedance"_s, state_->infoSerialImpedance},
               {u"tick_hz"_s, 170000000.0},
               {u"fw"_s, 4},
               {u"board_uid"_s, state_->boardUid}};
@@ -178,6 +189,11 @@ class FakeConsole final : public bench::Console {
         state_->blockedCommandEntered.release();
         state_->blockedCommandResume.acquire();
       }
+      if (command == u"ready impedance"_s && state_->impedanceNeedReference) {
+        return {{u"ok"_s, true},
+                {u"ready"_s, false},
+                {u"reason"_s, u"position_reference"_s}};
+      }
       return {{u"ok"_s, true}, {u"ready"_s, true}, {u"reason"_s, u"ready"_s}};
     }
     if (state_->loseStartReply && command.startsWith(u"start "_s)) {
@@ -206,6 +222,40 @@ class FakeConsole final : public bench::Console {
       state_->pwm = 1;
       state_->armed = 1;
       return {{u"ok"_s, true}};
+    }
+    if (command == u"start impedance"_s) {
+      state_->state = u"impedance"_s;
+      state_->pwm = 1;
+      state_->armed = 1;
+      return {{u"ok"_s, true}};
+    }
+    if (command.startsWith(u"reference "_s)) {
+      state_->impedanceNeedReference = false;
+      return {{u"ok"_s, true}};
+    }
+    if (command.startsWith(u"impedance "_s)) {
+      const QJsonArray validArr{state_->impValid.value(0, 1),
+                                state_->impValid.value(1, 1),
+                                state_->impValid.value(2, 1)};
+      if (state_->rejectInitialImpedance || state_->rejectNextImpedanceUpdate) {
+        state_->rejectNextImpedanceUpdate = false;
+        return {{u"ok"_s, false},
+                {u"error"_s, u"soft_travel"_s},
+                {u"reason"_s, u"soft_travel"_s},
+                {u"state"_s, state_->state},
+                {u"fault"_s, state_->fault},
+                {u"q"_s, state_->impFeedbackPosRad},
+                {u"omega"_s, state_->impFeedbackVelRadS},
+                {u"iq"_s, state_->impFeedbackIqA},
+                {u"valid"_s, validArr}};
+      }
+      return {{u"ok"_s, true},
+              {u"state"_s, state_->state},
+              {u"fault"_s, state_->fault},
+              {u"q"_s, state_->impFeedbackPosRad},
+              {u"omega"_s, state_->impFeedbackVelRadS},
+              {u"iq"_s, state_->impFeedbackIqA},
+              {u"valid"_s, validArr}};
     }
     if (command == u"stop"_s || command == u"clear"_s) {
       if (command == u"stop"_s && state_->faultOnStop) {
@@ -1385,6 +1435,8 @@ void TestStyledPanelLayout() {
       checkVisible(u"Outer-Cascade"_s);
       panel->findChild<QPushButton*>(u"spinOuterViewSingle"_s)->click();
       checkVisible(u"Outer-Single"_s);
+      panel->findChild<QPushButton*>(u"spinOuterViewImpedance"_s)->click();
+      checkVisible(u"Outer-Impedance"_s);
     } else {
       checkVisible(mode);
     }
@@ -2366,6 +2418,344 @@ void TestTelemetryRedrawFollowsVisibility() {
           "coalescing frames must retain peaks between screen updates");
 }
 
+void TestImpedancePanelAndIsolation() {
+  GuideSpinPanel panel;
+  panel.resize(1100, 760);
+  panel.show();
+  panel.setConnectionState(true, false, false, false, u"串口 COM9"_s);
+
+  const QJsonObject status{{u"ok"_s, true},         {u"state"_s, u"idle"_s},
+                           {u"pwm"_s, 0},           {u"armed"_s, 0},
+                           {u"fault"_s, 0},         {u"board_fault"_s, 0},
+                           {u"encoder_valid"_s, 1}, {u"outer_loop_mode"_s, 1}};
+  const auto readyImp = [](bool ok, const QString& reason) {
+    return QJsonObject{
+        {u"position"_s,
+         QJsonObject{{u"ready"_s, false}, {u"reason"_s, u"velocity_kp"_s}}},
+        {u"impedance"_s, QJsonObject{{u"ready"_s, ok}, {u"reason"_s, reason}}}};
+  };
+
+  panel.findChild<QPushButton*>(u"spinModeOuter"_s)->click();
+  auto* impBtn = panel.findChild<QPushButton*>(u"spinOuterViewImpedance"_s);
+  auto* confirm = panel.findChild<QCheckBox*>(u"spinConfirmCheck"_s);
+  auto* start = panel.findChild<QPushButton*>(u"spinStartButton"_s);
+  auto* banner = panel.findChild<QFrame*>(u"spinBanner"_s);
+  auto* bannerText = panel.findChild<QLabel*>(u"spinBannerText"_s);
+  auto* bannerAction = panel.findChild<QPushButton*>(u"spinBannerAction"_s);
+  auto* velKp = panel.findChild<QDoubleSpinBox*>(u"spinParam-velocity_kp"_s);
+  auto* singleKp = panel.findChild<QDoubleSpinBox*>(u"spinParam-position_kp"_s);
+  auto* impTorqueLim =
+      panel.findChild<QDoubleSpinBox*>(u"spinImpParam-torque_limit_nm"_s);
+  auto* impFbBar = panel.findChild<QFrame*>(u"spinImpFeedbackBar"_s);
+  Require(impBtn && confirm && start && banner && bannerText && bannerAction &&
+              velKp && singleKp && impTorqueLim && impFbBar,
+          "impedance panel widgets must exist");
+
+  impBtn->click();
+  QApplication::processEvents();
+  Require(impBtn->isChecked() && impFbBar->isVisibleTo(&panel) &&
+              impTorqueLim->isVisibleTo(&panel) &&
+              !velKp->isVisibleTo(&panel) && !singleKp->isVisibleTo(&panel),
+          "impedance view isolates its UI from cascade and single PIDs");
+
+  // 1. 固件不支持 serial_impedance 时阻断启动。
+  panel.setDeviceReadback({{u"serial_impedance"_s, 0}}, status,
+                          readyImp(true, u"ready"_s));
+  confirm->setChecked(true);
+  Require(!start->isEnabled() && banner->isVisible() &&
+              bannerText->text().contains(u"info.serial_impedance"_s),
+          "missing serial_impedance capability must block impedance start");
+
+  // 2. position_reference 未建立时提供“当前位置设 0 rad”动作并触发参考设置。
+  panel.setDeviceReadback({{u"serial_impedance"_s, 1}}, status,
+                          readyImp(false, u"position_reference"_s));
+  Require(impBtn->isChecked(),
+          "outer_loop_mode readback must not override Impedance view");
+  Require(!start->isEnabled() && bannerAction->isVisible() &&
+              bannerAction->text() == u"当前位置设 0 rad"_s,
+          "position_reference blocker must expose 0 rad reference button");
+  double refTurns = -99.0;
+  QObject::connect(&panel, &GuideSpinPanel::setPositionReferenceRequested,
+                   [&](double turns) { refTurns = turns; });
+  bannerAction->click();
+  Require(std::abs(refTurns) < 1e-9,
+          "clicking 0 rad action must emit setPositionReferenceRequested(0)");
+
+  // 3. 位置/速度 PID 为 0 不阻断阻抗；仅缺力矩上限/超速阈值/Kt 时提示缺失项。
+  auto params = panel.currentTarget().parameters;
+  params.insert(u"position_kp"_s, 0.0);
+  params.insert(u"velocity_kp"_s, 0.0);
+  params.insert(u"cascade_position_kp"_s, 0.0);
+  params.insert(u"torque_constant_nm_per_a"_s, 0.12);
+  params.insert(u"torque_limit_nm"_s, 0.6);
+  params.insert(u"velocity_limit_turns_s"_s, 20.0);
+  panel.applyLoadedParameters(params);
+  panel.setDeviceReadback({{u"serial_impedance"_s, 1}}, status,
+                          readyImp(true, u"ready"_s));
+  Require(!banner->isVisible() && start->isEnabled(),
+          "zero cascade/single gains must not block ready impedance");
+
+  // 4. 目标预检超限时拦截至危险提示并禁止启动；改回合法后恢复。
+  auto* ffSpin = panel.findChild<QDoubleSpinBox*>(u"spinImp-tau_ff"_s);
+  auto* wireText = panel.findChild<QLabel*>(u"spinImpWireText"_s);
+  Require(ffSpin && wireText,
+          "impedance tau_ff input and wire preview missing");
+  ffSpin->setValue(1.2);
+  Require(!start->isEnabled() && banner->isVisible() &&
+              banner->property("tone").toString() == u"danger"_s &&
+              bannerText->text().contains(u"力矩上限"_s),
+          "over-limit tau_ff must trip danger preflight banner");
+  panel.findChild<QPushButton*>(u"spinImpPreset-zero"_s)->click();
+  Require(start->isEnabled() && wireText->text() == u"impedance 0 0 0 0 0"_s,
+          "zero preset must clear preflight error and render wire preview");
+
+  // 5. 运行遥测须以 rad / rad/s 显示在 KPI 与三轨示波器，且反馈徽标更新有效位。
+  WavePlot* wavePlot = nullptr;
+  for (auto* w : panel.findChildren<QWidget*>()) {
+    if (auto* candidate = dynamic_cast<WavePlot*>(w)) {
+      wavePlot = candidate;
+      break;
+    }
+  }
+  Require(wavePlot != nullptr, "wavePlot missing");
+  panel.setSpinPhase(guide::SpinPhase::Running);
+  guide::SpinTelemetry tel;
+  tel.sampleRateHz = 200;
+  tel.timeSec = 0.05;
+  tel.elapsedSec = 0.05;
+  tel.iqA = 0.4;
+  tel.iqRefA = 0.42;
+  tel.speedRps = 1.0;
+  tel.posTurns = 0.5;
+  tel.encoderValid = true;
+  tel.pwmEnabled = true;
+  tel.axisState = u"impedance"_s;
+  tel.isImpedance = true;
+  tel.impedance.hasReply = true;
+  tel.impedance.accepted = true;
+  tel.impedance.qValid = true;
+  tel.impedance.omegaValid = false;
+  tel.impedance.iqValid = true;
+  tel.impedance.commandTorqueNm = 0.05;
+  tel.impedance.watchdogRemainMs = 460;
+  panel.appendTelemetry(tel);
+  const auto refreshed = [&] {
+    const auto axes = wavePlot->rangeAxes();
+    const bool hasRadAxis = std::any_of(
+        axes.cbegin(), axes.cend(),
+        [](const auto& ax) { return ax.label.contains(u"(rad)"_s); });
+    const bool hasRadSecAxis = std::any_of(
+        axes.cbegin(), axes.cend(),
+        [](const auto& ax) { return ax.label.contains(u"(rad/s)"_s); });
+    const auto allLabels = panel.findChildren<QLabel*>();
+    const bool hasInvalidW =
+        std::any_of(allLabels.cbegin(), allLabels.cend(),
+                    [](const auto* l) { return l->text() == u"ω 无效"_s; });
+    return hasRadAxis && hasRadSecAxis && hasInvalidW;
+  };
+  Require(WaitUntil(refreshed),
+          "impedance scope must use SI rad/rad/s axes and display valid pills");
+}
+
+void TestImpedanceRealProtocolAndStream() {
+  // 1. info.serial_impedance == 0 拒绝启动且不发 start impedance。
+  {
+    auto board = std::make_shared<FakeBoardState>();
+    board->infoSerialImpedance = 0;
+    guide::SpinController ctrl;
+    ctrl.setSimulatedMode(false, true);
+    int failed = 0;
+    QList<bool> activeEvents;
+    QObject::connect(&ctrl, &guide::SpinController::operationFailed,
+                     [&] { ++failed; });
+    QObject::connect(&ctrl, &guide::SpinController::activeChanged,
+                     [&](bool a) { activeEvents.append(a); });
+    guide::SpinTarget target;
+    target.mode = guide::SpinMode::Outer;
+    target.outerLoop = guide::SpinOuterLoop::Impedance;
+    ctrl.startSpin(target,
+                   [board] { return std::make_unique<FakeConsole>(board); });
+    Require(WaitUntil([&] { return activeEvents.size() == 2 && failed >= 1; }),
+            "unsupported serial impedance did not fail cleanly");
+    Require(!board->commands.contains(u"start impedance"_s),
+            "must not start impedance without serial_impedance capability");
+  }
+
+  // 2. setPositionReference 发送 reference 0 并发出 positionReferenceSet。
+  {
+    auto board = std::make_shared<FakeBoardState>();
+    board->impedanceNeedReference = true;
+    guide::SpinController ctrl;
+    ctrl.setSimulatedMode(false, true);
+    int refSet = 0;
+    QList<bool> activeEvents;
+    QObject::connect(&ctrl, &guide::SpinController::positionReferenceSet,
+                     [&] { ++refSet; });
+    QObject::connect(&ctrl, &guide::SpinController::activeChanged,
+                     [&](bool a) { activeEvents.append(a); });
+    ctrl.setPositionReference(
+        [board] { return std::make_unique<FakeConsole>(board); }, 0.0);
+    Require(WaitUntil([&] { return activeEvents.size() == 2 && refSet == 1; }),
+            "setPositionReference did not emit positionReferenceSet");
+    Require(board->commands == QStringList{u"status"_s, u"reference 0"_s} &&
+                !board->impedanceNeedReference,
+            "setPositionReference command sequence mismatch");
+  }
+
+  // 3. 真实串口推流下运行阻抗：发 ready/start/impedance/stream on 200，绝不发
+  // ping。
+  {
+    auto board = std::make_shared<FakeBoardState>();
+    board->infoUartStream = 1;
+    board->ram.insert(u"torque_constant_nm_per_a"_s, 0.12);
+    board->ram.insert(u"torque_limit_nm"_s, 0.6);
+    board->ram.insert(u"velocity_limit_turns_s"_s, 20.0);
+    board->ram.insert(u"command_timeout_ms"_s, 500.0);
+
+    StreamSample s{};
+    s.tick = 1000000U;
+    s.state = 8U;  // AxisState::kImpedance
+    s.flags = STREAM_FLAG_PWM | STREAM_FLAG_FRESH | STREAM_FLAG_ENCODER_VALID |
+              STREAM_FLAG_REFERENCE_VALID | STREAM_FLAG_POSITION_VALID;
+    s.position_whole = 10;
+    s.position_turn = 0.0f;
+    s.position_error = -0.025f;
+    s.velocity = 1.5f;
+    s.iq = 0.30f;
+    s.iq_ref = 0.32f;
+    board->queuedStreamLines.append(EncodeTestStreamFrame(s));
+
+    guide::SpinController ctrl;
+    ctrl.setSimulatedMode(false, true);
+    QList<bool> activeEvents;
+    QList<guide::SpinTelemetry> samples;
+    QObject::connect(&ctrl, &guide::SpinController::activeChanged,
+                     [&](bool a) { activeEvents.append(a); });
+    QObject::connect(
+        &ctrl, &guide::SpinController::telemetryUpdated,
+        [&](const guide::SpinTelemetry& tel) { samples.append(tel); });
+
+    guide::SpinTarget target;
+    target.mode = guide::SpinMode::Outer;
+    target.outerLoop = guide::SpinOuterLoop::Impedance;
+    target.durationMode = guide::SpinDurationMode::Continuous;
+    target.impedance = {0.62831853, 0.0, 0.25, 0.006, 0.0, 50};
+    target.parameters = {{u"torque_limit_nm"_s, 0.6},
+                         {u"velocity_limit_turns_s"_s, 20.0},
+                         {u"torque_constant_nm_per_a"_s, 0.12},
+                         {u"command_timeout_ms"_s, 500.0}};
+    ctrl.startSpin(target,
+                   [board] { return std::make_unique<FakeConsole>(board); });
+    Require(WaitUntil([&] {
+              return ctrl.phase() == guide::SpinPhase::Running &&
+                     samples.size() >= 1;
+            }),
+            "real impedance stream run did not start");
+    Require(WaitUntil([&] {
+              std::lock_guard<std::mutex> lock(board->mutex);
+              int impCount = 0;
+              for (const auto& c : board->commands) {
+                if (c.startsWith(u"impedance "_s)) ++impCount;
+              }
+              return impCount >= 3;
+            }),
+            "impedance loop must periodically renew with impedance command");
+
+    // 运行期注入超限更新应拒绝但保持运行；随后停止并关闭推流。
+    guide::SpinTarget bad = target;
+    bad.impedance.tauFfNm = 5.0;
+    int warns = 0;
+    QObject::connect(&ctrl, &guide::SpinController::operationFailed,
+                     [&] { ++warns; });
+    ctrl.updateTarget(bad);
+    Require(warns >= 1 && ctrl.phase() == guide::SpinPhase::Running,
+            "invalid live impedance update must warn without stopping");
+
+    ctrl.stopSpin();
+    Require(WaitUntil([&] {
+              return activeEvents.size() == 2 &&
+                     ctrl.phase() == guide::SpinPhase::Idle;
+            }),
+            "impedance stop did not return to Idle");
+    std::lock_guard<std::mutex> lock(board->mutex);
+    Require(
+        board->commands.contains(u"ready impedance"_s) &&
+            board->commands.contains(u"start impedance"_s) &&
+            board->commands.contains(u"stream on 200"_s) &&
+            board->commands.contains(u"stream off"_s) &&
+            !board->commands.contains(u"ping"_s),
+        "impedance real protocol sequence invalid or unexpectedly sent ping");
+    Require(
+        samples[0].isImpedance && std::abs(samples[0].posTurns - 0.075) < 1e-4,
+        "stream impedance sample must reconstruct referenced position");
+  }
+
+  // 4. 无推流链路（如 CAN ISO-TP）应直接从 impedance JSON 应答发布遥测。
+  {
+    auto board = std::make_shared<FakeBoardState>();
+    board->infoUartStream = 0;
+    board->ram.insert(u"torque_limit_nm"_s, 0.6);
+    board->ram.insert(u"velocity_limit_turns_s"_s, 20.0);
+    guide::SpinController ctrl;
+    ctrl.setSimulatedMode(false, true);
+    QList<guide::SpinTelemetry> samples;
+    QObject::connect(
+        &ctrl, &guide::SpinController::telemetryUpdated,
+        [&](const guide::SpinTelemetry& tel) { samples.append(tel); });
+    guide::SpinTarget target;
+    target.mode = guide::SpinMode::Outer;
+    target.outerLoop = guide::SpinOuterLoop::Impedance;
+    target.durationMode = guide::SpinDurationMode::Continuous;
+    target.impedance = {0.5, 0.0, 0.25, 0.006, 0.0, 50};
+    ctrl.startSpin(target,
+                   [board] { return std::make_unique<FakeConsole>(board); });
+    Require(WaitUntil([&] { return samples.size() >= 2; }),
+            "non-stream impedance must publish telemetry from JSON replies");
+    Require(samples[0].isImpedance && samples[0].axisState == u"impedance"_s &&
+                std::abs(samples[0].posTurns -
+                         0.25 / (2.0 * 3.14159265358979)) < 1e-3,
+            "non-stream impedance reply values mismatch");
+    ctrl.stopSpin();
+    Require(WaitUntil([&] { return ctrl.phase() == guide::SpinPhase::Idle; }),
+            "non-stream impedance stop failed");
+  }
+}
+
+void TestImpedanceSimulatedPhysicsAndPoke() {
+  guide::SpinController ctrl;
+  ctrl.setSimulatedMode(true, true);
+  guide::SpinTarget target;
+  target.mode = guide::SpinMode::Outer;
+  target.outerLoop = guide::SpinOuterLoop::Impedance;
+  target.durationMode = guide::SpinDurationMode::Continuous;
+  target.impedance = {0.5, 0.0, 0.3, 0.01, 0.0, 50};
+  target.parameters = {{u"outer_loop_mode"_s, 1},
+                       {u"velocity_kp"_s, 0.0},
+                       {u"position_kp"_s, 0.0},
+                       {u"pll_filter_hz"_s, 400.0},
+                       {u"torque_constant_nm_per_a"_s, 0.12},
+                       {u"torque_limit_nm"_s, 0.6},
+                       {u"velocity_limit_turns_s"_s, 20.0},
+                       {u"current_limit_a"_s, 2.0}};
+  ctrl.setSimulatedParameters(target.parameters);
+
+  QList<guide::SpinTelemetry> samples;
+  QObject::connect(
+      &ctrl, &guide::SpinController::telemetryUpdated,
+      [&](const guide::SpinTelemetry& tel) { samples.append(tel); });
+  ctrl.startSpin(target);
+  Require(ctrl.phase() == guide::SpinPhase::Running &&
+              WaitUntil([&] { return samples.size() >= 3; }),
+          "simulated impedance must start and emit telemetry with zero PIDs");
+  ctrl.triggerSimulationDisturbance(0.08);
+  const int beforePoke = samples.size();
+  Require(WaitUntil([&] { return samples.size() >= beforePoke + 2; }),
+          "simulated impedance did not advance after disturbance");
+  ctrl.stopSpin();
+  Require(WaitUntil([&] { return ctrl.phase() == guide::SpinPhase::Idle; }),
+          "simulated impedance did not stop cleanly");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -2396,5 +2786,8 @@ int main(int argc, char** argv) {
   TestSimulatedRunAndRunningWriteLock();
   TestSaveToFlashBoundary();
   TestUartStreamSpin();
+  TestImpedancePanelAndIsolation();
+  TestImpedanceRealProtocolAndStream();
+  TestImpedanceSimulatedPhysicsAndPoke();
   return 0;
 }

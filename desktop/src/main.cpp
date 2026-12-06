@@ -494,6 +494,15 @@ class Workbench : public WorkbenchFrame {
                 panel->showMessage(message);
               }
             });
+    connect(&spin_controller_, &guide::SpinController::positionReferenceSet,
+            this, [this](const QString& message) {
+              if (!CurrentTarget().isReal()) {
+                session_.setSimulatedPositionReferenceValid(true);
+                Refresh();
+              }
+              if (auto* spin = guide_->spinPanel()) spin->showMessage(message);
+              ShowFeedback(message);
+            });
     connect(&spin_controller_, &guide::SpinController::flashSaved, this,
             [this](const QString& message, const QJsonObject& saved) {
               if (!CurrentTarget().isReal()) {
@@ -540,6 +549,20 @@ class Workbench : public WorkbenchFrame {
       connect(
           spin, &GuideSpinPanel::relativeMoveRequested, this,
           [this](double turns) { spin_controller_.sendRelativeMove(turns); });
+      connect(spin, &GuideSpinPanel::setPositionReferenceRequested, this,
+              [this, canStartSpinOp](double turns) {
+                if (!session_.connected() || !canStartSpinOp()) return;
+                spin_target_ = CurrentTarget();
+                spin_controller_.setSimulatedMode(
+                    !spin_target_.isReal(),
+                    spin_target_.source == Source::Calibrated);
+                spin_controller_.setPositionReference(
+                    MakeSpinConsoleFactory(spin_target_), turns, device_uid_);
+              });
+      connect(spin, &GuideSpinPanel::simulationDisturbanceRequested, this,
+              [this](double torqueNm) {
+                spin_controller_.triggerSimulationDisturbance(torqueNm);
+              });
       connect(spin, &GuideSpinPanel::stopSpinRequested, this,
               [this] { spin_controller_.stopSpin(); });
       connect(spin, &GuideSpinPanel::emergencyStopRequested, this, [this] {
@@ -2116,14 +2139,28 @@ class Workbench : public WorkbenchFrame {
   }
 
   void ShowReadiness(const QString& action, const QJsonObject& object) {
+    if (action == u"impedance"_s) {
+      readiness_replies_.insert(action, object);
+      QueueDeviceReadback();
+      return;
+    }
     for (int row = 0; row < static_cast<int>(kActions.size()); ++row) {
       if (action != QString::fromLatin1(kActions[row])) { continue; }
       readiness_replies_.insert(action, object);
       // 七个动作都到齐后再统计，避免刷新过程中显示半截计数。
-      if (readiness_replies_.size() == static_cast<qsizetype>(kActions.size())) {
+      const bool allSevenPresent = std::all_of(
+          kActions.begin(), kActions.end(), [this](const char* key) {
+            return readiness_replies_.contains(QString::fromLatin1(key));
+          });
+      if (allSevenPresent) {
         int ready = 0;
-        for (const auto& reply : readiness_replies_) {
-          if (reply.toObject().value(u"ready"_s).toBool()) { ++ready; }
+        for (const char* key : kActions) {
+          if (readiness_replies_.value(QString::fromLatin1(key))
+                  .toObject()
+                  .value(u"ready"_s)
+                  .toBool()) {
+            ++ready;
+          }
         }
         metrics_[0]->setText(u"%1 / %2"_s.arg(ready).arg(kActions.size()));
       }

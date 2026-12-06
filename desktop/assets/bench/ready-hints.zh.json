@@ -29,8 +29,8 @@
   "cascade_position_kp": "串联位移控制需要设置正的位置比例增益 cascade_position_kp。",
   "trajectory_velocity_turns_s": "串联位移的移动限速须大于 0，且低于超速保护阈值。",
   "velocity_target": "串联定速的目标速度绝对值须低于超速保护阈值。",
-  "pll_filter_hz": "串联速度控制需要有效的速度估算，请设置正的 pll_filter_hz。",
-  "position_reference": "软行程已启用。将轴置于已知位置，在待机下用 reference 录入该点的机械圈数。",
+  "pll_filter_hz": "串联控制与阻抗控制需要有效的速度估算，请设置正的 pll_filter_hz。",
+  "position_reference": "机械参考未建立（阻抗控制或软行程需要）。请在待机下点击「当前位置设 0 rad」或执行 reference 录入当前机械圈数。",
   "soft_travel": "带电标定与软行程限制不兼容；先确认机构允许该标定所需运动。",
   "calibration_voltage_headroom": "校准电压超过该母线和最小占空比可提供的电压，检查供电与 calibration_voltage_v。",
   "calibration_current": "核对 calibration_current_a 和 current_limit_a；两者共同决定校准电流上限。",
@@ -44,5 +44,7 @@
   "break_not_configured": "核对 A/B 零偏、增益和 trip_current_a，检查硬件关断门限能否配置。",
   "break_active": "硬件 break 输入仍有效。检查比较器输入和实际电流后再清故障。",
   "board_sample": "本拍电流或编码器未达到使能条件，核对 raw_valid、encoder_valid、timing_errors。",
+  "impedance_state": "轴未处于 impedance 运行态，无法受理阻抗目标指令。",
+  "impedance_parameter": "阻抗五字段须为有限数，且刚度 Kp 与阻尼 Kd 须大于等于 0。",
   "unknown_action": "该固件不识别此动作名。"
 }
