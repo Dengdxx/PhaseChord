@@ -4,13 +4,6 @@
 
 #include "wave_page.hpp"
 
-#include "appearance/appearance.hpp"
-#include "wave_analysis.hpp"
-#include "wave_data.hpp"
-#include "wave_plot.hpp"
-#include "wave_range_editor.hpp"
-#include "wave_xy_plot.hpp"
-
 #include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
@@ -20,18 +13,17 @@
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QJsonObject>
-#include <QLabel>
 #include <QKeySequence>
+#include <QLabel>
 #include <QListWidget>
 #include <QMap>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
-#include <QResizeEvent>
-#include <QShortcut>
-#include <QSettings>
 #include <QSet>
+#include <QSettings>
+#include <QShortcut>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
@@ -41,7 +33,6 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidgetAction>
-
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -49,6 +40,14 @@
 #include <limits>
 #include <optional>
 #include <tuple>
+
+#include "appearance/appearance.hpp"
+#include "shell/elided_label.hpp"
+#include "wave_analysis.hpp"
+#include "wave_data.hpp"
+#include "wave_plot.hpp"
+#include "wave_range_editor.hpp"
+#include "wave_xy_plot.hpp"
 
 using namespace Qt::StringLiterals;
 
@@ -96,31 +95,6 @@ class ChannelDelegate : public QStyledItemDelegate {
  private:
   QColor unit_color_ = kChannelUnitColor;
   QColor selected_unit_color_ = kChannelUnitColor;
-};
-
-// 单行标签：按当前宽度省略文字，完整内容放进 tooltip；窗口缩放时重新计算，
-// 避免长文件路径把布局撑宽。
-class ElidedLabel : public QLabel {
- public:
-  explicit ElidedLabel(Qt::TextElideMode mode = Qt::ElideMiddle) : mode_(mode) {
-    setTextFormat(Qt::PlainText);
-    setMinimumWidth(0);
-    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-  }
-  void setFullText(const QString& text) {
-    full_text_ = text;
-    setToolTip(text);
-    updateText();
-  }
- protected:
-  void resizeEvent(QResizeEvent* event) override {
-    QLabel::resizeEvent(event);
-    updateText();
-  }
- private:
-  void updateText() { setText(fontMetrics().elidedText(full_text_, mode_, width())); }
-  Qt::TextElideMode mode_;
-  QString full_text_;
 };
 
 QLabel* Text(const QString& text, QWidget* parent = nullptr) {
@@ -453,7 +427,8 @@ struct WavePage::State {
   ElidedLabel* baseline_text;
   ElidedLabel* candidate_text;
   ElidedLabel* status;
-  QLabel* error;
+  QString normal_status;
+  bool status_error = false;
   QLabel* action_label;
   QFrame* sources;
   QAction* clear;
@@ -635,6 +610,24 @@ struct WavePage::State {
     live_button->setToolTip(live_available ? QString{} : u"连接板卡并等待当前查询结束后使用示波"_s);
   }
 
+  void setStatus(const QString& text) {
+    normal_status = text;
+    if (!status_error) {
+      status->setFullText(text);
+    }
+  }
+
+  void setError(const QString& error) {
+    const bool show_error = !error.isEmpty();
+    if (status_error != show_error) {
+      status_error = show_error;
+      status->setProperty("statusError", status_error);
+      status->style()->unpolish(status);
+      status->style()->polish(status);
+    }
+    status->setFullText(show_error ? error : normal_status);
+  }
+
   // 采样只追加到上位机缓冲。按显示节奏取最近窗口，当中缺测或位置翻转时断线。
   void refreshLivePlot(LiveRefresh reason = LiveRefresh::Controls) {
     const double latest = latestEnd();
@@ -655,10 +648,11 @@ struct WavePage::State {
 
     const QString state = view == View::Live ? u"正在示波"_s : u"示波已停止"_s;
     if (live_samples.empty()) {
-      status->setFullText(view == View::Live ? u"等待首个样点"_s : u"未收到样点"_s);
+      setStatus(view == View::Live ? u"等待首个样点"_s : u"未收到样点"_s);
     } else {
-      status->setFullText(u"%1 · 缓存 %2 点 · 缺失 %3"_s
-                              .arg(state).arg(live_samples.size()).arg(missing_live_samples));
+      setStatus(u"%1 · 缓存 %2 点 · 缺失 %3"_s.arg(state)
+                    .arg(live_samples.size())
+                    .arg(missing_live_samples));
     }
     live_dirty = false;
     const auto window =
@@ -702,7 +696,7 @@ struct WavePage::State {
     live_samples.clear();
     view = View::Playback;
     if (running && stop_live) { stop_live(); }
-    error->hide();
+    setError({});
     updateControls();
     rebuildChannels(false, &playback_checks);
   }
@@ -769,9 +763,9 @@ struct WavePage::State {
         detail += u" · 候选时钟缺省 %1 MHz"_s.arg(candidate->tickHz / 1e6);
       }
       if (sample_interval->value() > 0) { detail += u" · 手动 Δt %1 ms"_s.arg(sample_interval->value()); }
-      status->setFullText(detail);
+      setStatus(detail);
     } else {
-      status->setFullText(u"打开 CLI 试验目录或 trace CSV，或加载电机模型演示。"_s);
+      setStatus(u"打开 CLI 试验目录或 trace CSV，或加载电机模型演示。"_s);
     }
     plot->setChannels(plot_channels, reset_view);
     if (reset_view) { restoreCursors(capture); }
@@ -819,18 +813,16 @@ struct WavePage::State {
     refreshPlot(!preserve);
   }
 
-  // 候选必须建立在基线之上；加载失败时只更新错误条，不破坏已加载的录波。
+  // 候选必须建立在基线之上；加载失败时保留已加载的录波。
   bool open(const QString& path, bool as_candidate) {
     if (as_candidate && !baseline) {
-      error->setText(u"请先打开基线，再叠加候选录波。"_s);
-      error->show();
+      setError(u"请先打开基线，再叠加候选录波。"_s);
       return false;
     }
     QString problem;
     auto run = wave::load(path, problem);
     if (!run) {
-      error->setText(u"打开失败 · %1"_s.arg(problem));
-      error->show();
+      setError(u"打开失败 · %1"_s.arg(problem));
       return false;
     }
     applyRun(std::move(*run), as_candidate);
@@ -839,7 +831,7 @@ struct WavePage::State {
 
   void applyRun(wave::Run run, bool as_candidate) {
     returnToPlayback();
-    error->hide();
+    setError({});
     if (as_candidate) {
       candidate = std::move(run);
       candidate_text->setFullText(RunTitle(*candidate));
@@ -933,10 +925,10 @@ WavePage::WavePage(QWidget* parent, QSettings* settings) : QWidget(parent), stat
   s.demo_button = new QPushButton(u"模型演示"_s);
   toolbar->addWidget(s.demo_button);
   layout->addWidget(s.title_controls);
-  s.baseline_text = new ElidedLabel;
+  s.baseline_text = new ElidedLabel(Qt::ElideMiddle);
   s.baseline_text->setObjectName(u"waveBaselineSource"_s);
   s.baseline_text->setFullText(u"尚未加载"_s);
-  s.candidate_text = new ElidedLabel;
+  s.candidate_text = new ElidedLabel(Qt::ElideMiddle);
   s.candidate_text->setObjectName(u"waveCandidateSource"_s);
   s.candidate_text->setFullText(u"尚未叠加"_s);
   auto* files = new QFrame;
@@ -958,10 +950,9 @@ WavePage::WavePage(QWidget* parent, QSettings* settings) : QWidget(parent), stat
     sources->addWidget(source, 1);
   }
   layout->addWidget(files);
-  s.error = Text({});
-  s.error->setObjectName(u"waveError"_s);
-  s.error->hide();
-  layout->addWidget(s.error);
+  s.status = new ElidedLabel(Qt::ElideRight);
+  s.status->setObjectName(u"waveAlignment"_s);
+  layout->addWidget(s.status);
   s.action_controls = new QWidget;
   auto* controls = new QHBoxLayout(s.action_controls);
   controls->setContentsMargins(0, 0, 0, 0);
@@ -974,10 +965,7 @@ WavePage::WavePage(QWidget* parent, QSettings* settings) : QWidget(parent), stat
   s.actions->setMaximumWidth(300);
   s.actions->setEnabled(false);
   controls->addWidget(s.actions);
-  controls->addSpacing(8);
-  s.status = new ElidedLabel(Qt::ElideRight);
-  s.status->setObjectName(u"waveAlignment"_s);
-  controls->addWidget(s.status, 1);
+  controls->addStretch();
   s.interval_controls = new QWidget;
   auto* interval = new QHBoxLayout(s.interval_controls);
   interval->setContentsMargins(0, 0, 0, 0);
@@ -1322,9 +1310,10 @@ void WavePage::hideEvent(QHideEvent* event) {
 
 void WavePage::setAppearance(const AppearanceTheme& theme) {
   auto& s = *state_;
-  const QColor background = theme.statusDangerBg();
-  const QColor ink = theme.statusDangerInk();
-  s.error->setStyleSheet(u"color: %1; background: %2; padding: 8px;"_s.arg(ink.name(), background.name()));
+  const QColor ink =
+      theme.semanticInk(theme.statusDangerInk(), theme.background());
+  s.status->setStyleSheet(
+      u"QLabel[statusError=\"true\"] { color: %1; }"_s.arg(ink.name()));
   s.channel_delegate->setAppearance(theme);
   s.channels->viewport()->update();
   s.plot->setAppearance(theme);
@@ -1361,7 +1350,7 @@ void WavePage::beginLive(double tick_hz, unsigned decimation, bool include_adc) 
   s.missing_live_samples = 0;
   s.received_live_samples = 0;
   s.live_samples.clear();
-  s.error->hide();
+  s.setError({});
   s.updateControls();
   s.rebuildChannels(!from_playback);
   s.live_timer->start();
@@ -1408,8 +1397,7 @@ void WavePage::endLive(const QString& reason) {
     s.refreshLivePlot();
   }
   if (!reason.isEmpty()) {
-    s.error->setText(reason);
-    s.error->show();
+    s.setError(reason);
   }
 }
 
@@ -1422,8 +1410,7 @@ bool WavePage::openDemo() {
   auto baseline = wave::load(u":/wave-demo.csv"_s, problem);
   auto candidate = baseline ? wave::load(u":/wave-demo-candidate.csv"_s, problem) : std::nullopt;
   if (!baseline || !candidate) {
-    state_->error->setText(u"演示加载失败 · %1"_s.arg(problem));
-    state_->error->show();
+    state_->setError(u"演示加载失败 · %1"_s.arg(problem));
     return false;
   }
   state_->applyRun(std::move(*baseline), false);

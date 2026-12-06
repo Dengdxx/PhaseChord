@@ -200,8 +200,20 @@ int main(int argc, char** argv) {
   Require(Snapshot(page) == before_toggle, "channel visibility discarded loaded samples");
 
   const auto source = Detail(page, u"waveBaselineSource"_s);
+  page.resize(1100, 720);
+  page.show();
+  QApplication::processEvents();
+  const auto* chart = Curves(page).front()->plot();
+  const auto before_import = chart->geometry();
   Require(!page.openBaseline(directory.filePath(u"missing.csv"_s)), "missing file accepted");
   Require(!page.openCandidate(directory.path()), "invalid experiment accepted");
+  QApplication::processEvents();
+  auto* feedback = page.findChild<QLabel*>(u"waveAlignment"_s);
+  Require(feedback && feedback->isVisible() &&
+              feedback->toolTip().startsWith(u"打开失败"_s) &&
+              feedback->accessibleDescription() == feedback->toolTip() &&
+              chart->geometry() == before_import,
+          "failed import must report the full error without moving the plot");
   // 导入失败时现有波形和来源标题保持不变。
   Require(Snapshot(page) == before_toggle && Detail(page, u"waveBaselineSource"_s) == source,
           "failed import changed existing plot");
@@ -216,6 +228,8 @@ int main(int argc, char** argv) {
   actions->setCurrentIndex(actions->findData(u"iq_positive/1"_s));
   // 候选文件没有匹配动作时只显示基线，不能叠到别的动作上。
   Require(page.openCandidate(other) && CandidateCount(page) == 0, "unmatched action overlaid");
+  Require(Detail(page, u"waveAlignment"_s).contains(u"候选缺少匹配动作"_s),
+          "successful import must restore alignment feedback");
   Require(page.openCandidate(candidate_dir), "restore matching candidate");
   clear->trigger();
   Require(CandidateCount(page) == 0 && !clear->isEnabled(), "clear candidate retained samples");
@@ -269,7 +283,7 @@ int main(int argc, char** argv) {
   time_plot->restoreCursors({0, 0.1, 0.05});
   auto* live = page.findChild<QPushButton*>(u"waveLive"_s);
   auto* replay = page.findChild<QPushButton*>(u"waveReplay"_s);
-  auto* error = page.findChild<QLabel*>(u"waveError"_s);
+  auto* error = page.findChild<QLabel*>(u"waveAlignment"_s);
   Require(live && replay && error && !live->isEnabled() && replay->isHidden(), "live controls before connection");
   int starts = 0;
   int stops = 0;
@@ -277,10 +291,17 @@ int main(int argc, char** argv) {
   page.setLiveAvailable(true);
   live->click();
   Require(starts == 1 && Snapshot(page) == saved_playback, "live request changed playback before acknowledgement");
-  page.endLive(u"板卡拒绝示波请求"_s);
-  Require(!error->isHidden() && Snapshot(page) == saved_playback, "live start failure was swallowed");
-  page.resize(1100, 720);
-  page.show();
+  QApplication::processEvents();
+  const auto* live_error_chart = Curves(page).front()->plot();
+  const auto before_live_error = live_error_chart->geometry();
+  const auto live_error = u"板卡拒绝示波请求\n"_s + QString(160, u'错');
+  page.endLive(live_error);
+  QApplication::processEvents();
+  Require(!error->isHidden() && error->toolTip() == live_error &&
+              error->text().endsWith(u'…') &&
+              live_error_chart->geometry() == before_live_error &&
+              Snapshot(page) == saved_playback,
+          "live start failure was swallowed");
   page.beginLive(1000, 10);
   for (int i = 0; i < channels->count(); ++i) {
     if (channels->item(i)->toolTip().startsWith(u"adc_"_s)) {

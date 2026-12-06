@@ -14,6 +14,7 @@
     ?toneDemo=chord|overlimit（电机音频演示状态）
     ?toneCap=0（模拟固件未报告 info.tone 能力）
     ?calParams=1（进入标定校准时自动展开标定参数弹窗）
+    ?page=wave&waveError=1（导入错误与正常录波状态共用一行）
     ?link=serial|can|demo（数据来源；默认串口）
     ?spin=open|current|cascade|single（电机试转的默认模式，outer 映射为 cascade）
     ?scenario=unknown
@@ -707,6 +708,7 @@ details.more pre {
   align-items: stretch;
 }
 .appearance-controls { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; padding: clamp(0.75rem, 1.1%, 1rem) clamp(0.85rem, 1.25%, 1.1rem); }
+.wave-feedback { flex: none; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; height: 1.5em; line-height: 1.5; }
 .appearance-actions { flex: none; padding-top: 0.5rem; }
 .swatch-row { display: grid; grid-template-columns: minmax(0, 1fr) 2.75rem minmax(5.6rem, 32%); gap: 0.5rem; align-items: center; font-size: 0.92rem; }
 .swatch-btn { width: 2.75rem; min-height: 1.85rem; padding: 0.2rem 0.25rem; border-radius: 5px; border: 1px solid var(--line-strong); background: var(--surface); }
@@ -875,6 +877,7 @@ const state = {
   waveAction: 'iq_pos',
   waveFft: false,
   waveLive: false,
+  waveError: urlParams.get('waveError') === '1',
   reasonHint: '',
   itemAttempts: {
     'board.unpowered': [{ seq: 1, status: 'pending', reading: '', unit: '', verdict: 'pending', criterion: 'board.unpowered.result', source: 'simulation', reason: '已记录，缺批准配置与附件' }],
@@ -1284,7 +1287,7 @@ function renderWavePage() {
           <button class="${state.waveLive && !isUnknown ? 'primary' : ''}" data-wave-live="${state.waveLive ? '0' : '1'}" ${isUnknown ? 'disabled' : ''}>${state.waveLive && !isUnknown ? '停止模拟示波' : '模拟实时示波'}</button>
           <button data-action="toast" data-msg="选择 CSV 或试验目录">打开基线 ▾</button>
           <button data-action="toast" data-msg="叠加候选录波">叠加候选 ▾</button>
-          <button data-action="toast" data-msg="已重新加载内置模型录波">模型演示</button>
+          <button data-wave-demo>模型演示</button>
         </div>
       </div>
 
@@ -1299,6 +1302,9 @@ function renderWavePage() {
         <span class="row"><span class="line-solid"></span><strong>基线（模拟演示数据）</strong> 电机模型演示 · 前馈关闭</span>
         <span class="row"><span class="line-dash"></span><strong>候选（模拟演示数据）</strong> 同一电机模型 · 前馈开启</span>
       </div>
+
+      <div class="small wave-feedback" role="status" style="color:var(--${state.waveError ? 'danger' : 'muted'})"
+        title="${state.waveError ? '打开失败 · 录波文件不存在' : ''}">${state.waveError ? '打开失败 · 录波文件不存在' : state.waveLive ? '正在模拟示波' : '模型录波 · 首个样点为 0 s · 基线与候选按动作对齐'}</div>
 
       <div class="row between wrap" style="margin-bottom:0.6rem;flex:none">
         <div class="row wrap">
@@ -2668,9 +2674,13 @@ document.addEventListener('click', (e) => {
   if (btn.disabled) return;
 
   if (btn.dataset.nav) { updateState({ page: btn.dataset.nav }); return; }
+  if (btn.hasAttribute('data-wave-demo')) {
+    updateState({ waveError: false, waveLive: false });
+    return;
+  }
   if (btn.dataset.waveLive !== undefined) {
     if (state.status === 'unknown') return;
-    updateState({ waveLive: btn.dataset.waveLive === '1' });
+    updateState({ waveError: false, waveLive: btn.dataset.waveLive === '1' });
     return;
   }
   if (btn.dataset.guideTask) { updateState({ task: btn.dataset.guideTask, overview: false }); return; }
