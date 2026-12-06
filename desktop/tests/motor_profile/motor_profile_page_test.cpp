@@ -469,17 +469,30 @@ void TestFailedSavePreservesDraft(const QString& path) {
   list->setCurrentRow(0);
   auto* name = Child<QLineEdit>(page, u"motorProfileName"_s);
   auto* status = Child<QLabel>(page, u"motorProfileStatus"_s);
+  auto* save = Child<QAbstractButton>(page, u"motorProfileSave"_s);
+  page.resize(600, 500);
+  Settle();
   const QString draft = u"保存失败也不能丢失的草稿"_s;
   name->setText(draft);
   const auto previous_status = status->text();
+  Settle();
+  const auto before_save = save->mapTo(&page, QPoint{});
+  const auto before_footer = status->parentWidget()->height();
   const QByteArray broken("{broken");
   Write(path, broken);
   Click(page, u"motorProfileSave"_s);
+  Settle();
   Require(name->text() == draft && !status->text().isEmpty() &&
               status->text() != previous_status &&
               status->property("statusError").toBool() && Read(path) == broken,
           "core failure must report an error and preserve both the draft and "
           "damaged file");
+  Require(save->mapTo(&page, QPoint{}) == before_save &&
+              status->parentWidget()->height() == before_footer &&
+              !status->toolTip().isEmpty() &&
+              status->accessibleDescription() == status->toolTip(),
+          "failed save must keep the narrow footer fixed and provide the full "
+          "error");
   Answer(page, u"motorProfileUnsaved"_s, QMessageBox::Discard,
          [&] { Require(page.confirmLeave(), "discard leaves damaged state"); });
 }

@@ -52,7 +52,7 @@
 .mp-add { align-self: start; flex: none; }
 .mp-empty { padding: 32px 12px; color: var(--muted); }
 .mp-foot { border-top: 1px solid var(--line); }
-.mp-foot > span { flex: 1; font-size: 13px; color: var(--muted); }
+.mp-foot > span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; color: var(--muted); }
 .mp-foot > span[data-error] { color: var(--danger); }
 .workbench-frame[data-ratio="narrow"] .mp-page { flex: none; overflow: visible; padding: 10px 12px; }
 .workbench-frame[data-ratio="narrow"] .mp-layout { grid-template-columns: minmax(0, 1fr); }

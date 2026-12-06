@@ -32,6 +32,7 @@
 
 #include "appearance/appearance.hpp"
 #include "motor_profile.hpp"
+#include "shell/elided_label.hpp"
 
 using namespace Qt::StringLiterals;
 
@@ -270,11 +271,9 @@ struct MotorProfilePage::Ui {
     auto* bottom = new QHBoxLayout(footer);
     bottom->setContentsMargins(18, 10, 18, 10);
     bottom->setSpacing(10);
-    status = Text({});
+    status = new ElidedLabel(Qt::ElideRight);
     status->setObjectName(u"motorProfileStatus"_s);
     status->setProperty("statusError", false);
-    status->setWordWrap(true);
-    status->setMinimumWidth(0);
     bottom->addWidget(status, 1);
     auto* save = button(u"保存档案"_s, "motorProfileSave", bottom);
     save->setProperty("guidePrimary", true);
@@ -328,7 +327,7 @@ struct MotorProfilePage::Ui {
 
   void message(const QString& text, bool error = false) {
     status_error = error;
-    status->setText(text);
+    status->setFullText(text);
     status->setProperty("statusError", error);
     status->style()->unpolish(status);
     status->style()->polish(status);
@@ -339,7 +338,8 @@ struct MotorProfilePage::Ui {
     dirty = true;
     export_button->setEnabled(true);
     const auto draft_status = u"尚未保存的本机草稿"_s;
-    if (status_error || status->text() != draft_status) message(draft_status);
+    if (status_error || status->fullText() != draft_status)
+      message(draft_status);
   }
 
   MotorProfile readDraft() const {
@@ -605,7 +605,7 @@ struct MotorProfilePage::Ui {
   OriginalFieldsTable* table = nullptr;
   OriginalTextDelegate* delegate = nullptr;
   QLabel* empty = nullptr;
-  QLabel* status = nullptr;
+  ElidedLabel* status = nullptr;
   QPushButton* delete_button = nullptr;
   QPushButton* export_button = nullptr;
 };
@@ -643,7 +643,7 @@ MotorProfilePage::~MotorProfilePage() = default;
 
 void MotorProfilePage::setAppearance(const AppearanceTheme& appearance) {
   ui_->appearance = appearance;
-  ui_->message(ui_->status->text(), ui_->status_error);
+  ui_->message(ui_->status->fullText(), ui_->status_error);
 }
 
 bool MotorProfilePage::hasModalOperation() const {

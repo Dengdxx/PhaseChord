@@ -82,7 +82,7 @@
   function esc(value) { return String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]); }
   function status(error=false) {
     const el=document.getElementById('mp-status'); if (!el) return;
-    el.textContent=dirty?'尚未保存的本机草稿':message; el.toggleAttribute('data-error',error);
+    el.textContent=dirty?'尚未保存的本机草稿':message; el.title=el.textContent; el.toggleAttribute('data-error',error);
   }
   function metadata(key,label,wide=false) {
     return `<label class="${wide?'mp-wide':''}">${label}<input data-mp-meta="${key}" value="${esc(draft[key])}"></label>`;
