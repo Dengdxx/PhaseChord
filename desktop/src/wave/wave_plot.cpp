@@ -790,6 +790,7 @@ struct WavePlot::State {
   // 网格、游标、曲线都由所属的 QwtPlot 销毁。
   struct Plot {
     QString unit;
+    QString group;
     bool discrete;
     QwtPlot* widget;
     QwtPlotGrid* grid;
@@ -826,6 +827,10 @@ struct WavePlot::State {
   void selectMeasurement(const std::optional<Measurement>& pick);
   void updateMeasurements();
   void showCursorMenu(const Plot& plot, qsizetype cursor, const QPoint& global_position);
+
+  static QString ChannelGroupKey(const WavePlotChannel& channel) {
+    return channel.trackGroup.isEmpty() ? channel.unit : channel.trackGroup;
+  }
 
   WavePlot* owner;
   QVBoxLayout* plot_layout;
@@ -1085,7 +1090,8 @@ void WavePlot::setLiveWindow(QVector<WavePlotChannel> channels, double start_s, 
             return first.colorIndex == second.colorIndex &&
                    first.name == second.name && first.unit == second.unit &&
                    first.discrete == second.discrete &&
-                   first.reference == second.reference;
+                   first.reference == second.reference &&
+                   first.trackGroup == second.trackGroup;
           });
   const bool follow = running || state.live_running || !state.showing_live;
   if (follow) { state.manual_time_range = false; }
@@ -1147,15 +1153,31 @@ QVector<WaveRangeAxis> WavePlot::rangeAxes() {
   }
   for (const auto& plot : state_->plots) {
     const auto& range = plot.widget->axisScaleDiv(QwtPlot::yLeft);
-    const QString unit = plot.discrete ? u"离散状态"_s : plot.unit.isEmpty() ? u"无量纲"_s : plot.unit;
-    axes.append(WaveRangeAxis{u"时域纵轴 (%1)"_s.arg(unit), range.lowerBound(), range.upperBound(),
-        [owner, key = std::make_pair(plot.unit, plot.discrete)](double minimum, double maximum) {
-          if (!owner || !ValidAxisRange(minimum, maximum)) { return false; }
+    const QString rawUnit = plot.discrete         ? u"离散状态"_s
+                            : plot.unit.isEmpty() ? u"无量纲"_s
+                                                  : plot.unit;
+    const QString labelUnit =
+        (!plot.discrete && !plot.group.isEmpty() && plot.group != plot.unit)
+            ? u"误差 %1"_s.arg(rawUnit)
+            : rawUnit;
+    axes.append(WaveRangeAxis{
+        u"时域纵轴 (%1)"_s.arg(labelUnit), range.lowerBound(),
+        range.upperBound(),
+        [owner, key = std::make_pair(plot.group, plot.discrete)](
+            double minimum, double maximum) {
+          if (!owner || !ValidAxisRange(minimum, maximum)) {
+            return false;
+          }
           auto& state = *owner->state_;
-          const auto selected = std::find_if(state.plots.cbegin(), state.plots.cend(), [&](const State::Plot& current) {
-            return current.unit == key.first && current.discrete == key.second;
-          });
-          if (selected == state.plots.cend()) { return false; }
+          const auto selected =
+              std::find_if(state.plots.cbegin(), state.plots.cend(),
+                           [&](const State::Plot& current) {
+                             return current.group == key.first &&
+                                    current.discrete == key.second;
+                           });
+          if (selected == state.plots.cend()) {
+            return false;
+          }
           state.manual_y_ranges.insert(key, {minimum, maximum});
           selected->widget->setAxisScale(QwtPlot::yLeft, minimum, maximum);
           selected->widget->replot();
@@ -1392,9 +1414,11 @@ void WavePlot::State::rebuild(WavePlot* owner) {
     if (!showing_live && channel.baseline.empty() && channel.candidate.empty()) {
       continue;
     }
-    auto group = std::find_if(plots.begin(), plots.end(), [&channel](const Plot& plot) {
-      return plot.unit == channel.unit && plot.discrete == channel.discrete;
-    });
+    const QString groupKey = ChannelGroupKey(channel);
+    auto group = std::find_if(
+        plots.begin(), plots.end(), [&channel, &groupKey](const Plot& plot) {
+          return plot.group == groupKey && plot.discrete == channel.discrete;
+        });
     if (group == plots.end()) {
       auto* widget = new QwtPlot(owner);
       widget->setAutoFillBackground(true);
@@ -1416,7 +1440,8 @@ void WavePlot::State::rebuild(WavePlot* owner) {
                       annotationFont, annotation_color));
       }
       SetValueScaleDraw(*widget, y_decimals);
-      const auto manual_range = manual_y_ranges.constFind({channel.unit, channel.discrete});
+      const auto manual_range =
+          manual_y_ranges.constFind({groupKey, channel.discrete});
       if (manual_range != manual_y_ranges.constEnd()) {
         widget->setAxisScale(QwtPlot::yLeft, manual_range->first, manual_range->second);
       }
@@ -1437,7 +1462,8 @@ void WavePlot::State::rebuild(WavePlot* owner) {
       }
       overlay->attach(widget);
 
-      Plot plot{channel.unit, channel.discrete, widget, grid, overlay};
+      Plot plot{channel.unit, groupKey, channel.discrete,
+                widget,       grid,     overlay};
       for (qsizetype i = 0; i < static_cast<qsizetype>(plot.measurement_markers.size()); ++i) {
         auto* marker = new QwtPlotMarker;
         marker->setItemAttribute(QwtPlotItem::AutoScale, false);
@@ -1551,7 +1577,8 @@ void WavePlot::State::setTimeRange(double minimum, double maximum) {
 void WavePlot::State::placeCursor(qsizetype cursor, const Plot& plot, double time) {
   std::optional<QPointF> nearest;
   for (const WavePlotChannel& channel : channels) {
-    if (channel.unit != plot.unit || channel.discrete != plot.discrete) {
+    if (ChannelGroupKey(channel) != plot.group ||
+        channel.discrete != plot.discrete) {
       continue;
     }
     for (Run run : {Baseline, Candidate}) {
@@ -1629,7 +1656,8 @@ std::optional<WavePlot::State::Measurement> WavePlot::State::measurementAt(
   }
   for (qsizetype index = 0; index < channels.size(); ++index) {
     const auto& channel = channels[index];
-    if (channel.unit != plot.unit || channel.discrete != plot.discrete) {
+    if (ChannelGroupKey(channel) != plot.group ||
+        channel.discrete != plot.discrete) {
       continue;
     }
     for (Run run : {Baseline, Candidate}) {
@@ -1722,7 +1750,8 @@ void WavePlot::State::updateMeasurements() {
       }
       const auto& item = measurements[i];
       const auto& channel = channels[item.channel];
-      if (channel.unit == plot.unit && channel.discrete == plot.discrete) {
+      if (ChannelGroupKey(channel) == plot.group &&
+          channel.discrete == plot.discrete) {
         marker->setValue(item.sample);
         marker->show();
       }
@@ -1884,7 +1913,8 @@ bool WavePlot::eventFilter(QObject* watched, QEvent* event) {
       const double maximum = anchor + (range.upperBound() - anchor) * factor;
       if (ValidAxisRange(minimum, maximum)) {
         chart->setAxisScale(QwtPlot::yLeft, minimum, maximum);
-        const auto manual_range = state.manual_y_ranges.find({plot->unit, plot->discrete});
+        const auto manual_range =
+            state.manual_y_ranges.find({plot->group, plot->discrete});
         if (manual_range != state.manual_y_ranges.end()) { *manual_range = {minimum, maximum}; }
       }
     }

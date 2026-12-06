@@ -840,6 +840,41 @@ int main(int argc, char** argv) {
     CheckDenseRasterRendering();
     CheckIndexedLiveRendering();
     CheckAdaptiveRasterDetail();
+
+    // trackGroup
+    // 允许相同物理单位的误差通道独立分图、保持各自纵轴量程且共享时间轴。
+    {
+      WavePlot groupedPlot;
+      WavePlotChannel posCh{
+          u"实测位置"_s, u"rev"_s, {{0, 0}, {1, 2}, {2, 4}}, {}};
+      WavePlotChannel errCh{u"位置误差"_s,
+                            u"rev"_s,
+                            {{0, 0}, {1, -0.05}, {2, 0.04}},
+                            {},
+                            false,
+                            5,
+                            false,
+                            {},
+                            u"error"_s};
+      groupedPlot.setLiveWindow({posCh, errCh}, 0, 2, false);
+      const auto groupPlots = groupedPlot.findChildren<QwtPlot*>();
+      const auto groupAxes = groupedPlot.rangeAxes();
+      Check(groupPlots.size() == 2,
+            "Distinct trackGroup must create separate subplots for identical "
+            "units");
+      CheckSharedRange(groupPlots);
+      Check(groupAxes.size() == 3 &&
+                groupAxes[1].label == u"时域纵轴 (rev)"_s &&
+                groupAxes[2].label == u"时域纵轴 (误差 rev)"_s,
+            "Distinct trackGroup axes must retain distinct range entries");
+      Check(groupAxes[1].apply(-1.0, 5.0) && groupAxes[2].apply(-0.1, 0.1),
+            "Setting independent y ranges for same-unit trackGroups must "
+            "succeed");
+      Check(groupPlots[0]->axisScaleDiv(QwtPlot::yLeft).upperBound() == 5.0 &&
+                groupPlots[1]->axisScaleDiv(QwtPlot::yLeft).upperBound() == 0.1,
+            "Independent trackGroups must preserve distinct vertical scales");
+    }
+
     std::cout << "wave_plot_test passed\n";
     return 0;
   } catch (const std::exception& error) {

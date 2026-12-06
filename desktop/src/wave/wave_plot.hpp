@@ -57,6 +57,9 @@ struct WavePlotChannel {
   bool reference = false;
   // 实时窗口优先采用此视图。游标仍按原始样点读取。
   std::shared_ptr<const WaveLiveSeries> liveSeries;
+  // 可选分图分组键；为空时回退到
+  // unit，设值后可用于分离同单位但量纲含义不同的轨（如误差轨）。
+  QString trackGroup;
 };
 
 /** 紧凑分图画布左上与右上角的标题和实时读数覆盖信息。 */
