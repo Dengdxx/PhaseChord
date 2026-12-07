@@ -199,7 +199,20 @@ class XyCurve : public QwtPlotCurve {
  public:
   using QwtPlotCurve::QwtPlotCurve;
 
-  void replaceSamples(const PairedSamples& samples) {
+  bool hasSameSources(const Samples& x, const Samples& y, double min_s,
+                      double max_s) const {
+    return min_s_ == min_s && max_s_ == max_s &&
+           x_.constData() == x.constData() && x_.size() == x.size() &&
+           y_.constData() == y.constData() && y_.size() == y.size();
+  }
+
+  void replaceSamples(const PairedSamples& samples, const Samples& x,
+                      const Samples& y, double min_s, double max_s) {
+    // 保留共享源，使调用方修改 QVector 时分离存储，源身份随内容变化。
+    x_ = x;
+    y_ = y;
+    min_s_ = min_s;
+    max_s_ = max_s;
     bounds_ = samples.bounds;
     setSamples(samples.points);
   }
@@ -226,6 +239,10 @@ class XyCurve : public QwtPlotCurve {
   }
 
  private:
+  Samples x_;
+  Samples y_;
+  double min_s_ = std::numeric_limits<double>::quiet_NaN();
+  double max_s_ = std::numeric_limits<double>::quiet_NaN();
   QRectF bounds_;
 };
 
@@ -511,15 +528,22 @@ void WaveXyPlot::setChannels(const QVector<WavePlotChannel>& x_channels,
   bool has_pairs = false;
   for (const auto& plot : state.plots) {
     bool plot_has_pairs = false;
+    bool plot_changed = false;
     const auto measured_before = state.measurements.size();
     for (const auto& curves : plot.series) {
       const auto& x = x_channels[curves.x_index];
       const auto& y = y_channels[curves.y_index];
       for (int run = 0; run < 2; ++run) {
         auto* curve = curves.sources[run];
+        const auto& x_points = run == 0 ? x.baseline : x.candidate;
+        const auto& y_points = run == 0 ? y.baseline : y.candidate;
+        if (curve->hasSameSources(x_points, y_points, min_s, max_s)) {
+          plot_has_pairs |= curve->dataSize() != 0;
+          continue;
+        }
+        plot_changed = true;
         const auto pairs =
-            PairSamples(run == 0 ? x.baseline : x.candidate,
-                        run == 0 ? y.baseline : y.candidate, min_s, max_s);
+            PairSamples(x_points, y_points, min_s, max_s);
         if (plot.chart == state.measurement_chart) {
           // 随时间窗淘汰样点，保留的测量值始终对应同一条源曲线上的原坐标。
           auto& measurements = state.measurements;
@@ -537,7 +561,7 @@ void WaveXyPlot::setChannels(const QVector<WavePlotChannel>& x_channels,
               measurements.end());
         }
         const bool valid = !pairs.points.isEmpty();
-        curve->replaceSamples(pairs);
+        curve->replaceSamples(pairs, x_points, y_points, min_s, max_s);
         curve->setVisible(valid);
         curve->setItemAttribute(QwtPlotItem::Legend, valid);
         plot_has_pairs |= valid;
@@ -548,7 +572,9 @@ void WaveXyPlot::setChannels(const QVector<WavePlotChannel>& x_channels,
     }
     plot.chart->setVisible(plot_has_pairs);
     if (plot_has_pairs) {
-      plot.chart->replot();
+      if (plot_changed) {
+        plot.chart->replot();
+      }
       has_pairs = true;
     }
   }
