@@ -80,6 +80,11 @@ class ToneController : public QObject {
 
   explicit ToneController(SerialSession* session, QObject* parent = nullptr);
 
+  struct Preview {
+    Snapshot state;
+    Check readiness;
+  };
+
   /** 更新当前设备的读回值，空对象表示该项本次没有读回。 */
   void updateDevice(const QJsonObject& info, const QJsonObject& status,
                     const QJsonObject& ready,
@@ -95,10 +100,19 @@ class ToneController : public QObject {
 
   /** 读取本地估算、活动标志和当前连接可用的命令。 */
   Snapshot snapshot() const;
+  /** 为一次界面刷新计算快照和公共预检；下次刷新须重新读取以更新倒计时和预算。
+   */
+  Preview preview() const;
   /** 使用同一设备快照计算请求受理前提，设备会在执行时再次检查。 */
   Check checkTone(Note note) const;
   Check checkChord(const QList<Note>& notes) const;
   Check checkMelody(const QString& id, double volts) const;
+  /** 使用本次 preview 复用公共预算；仅供显示，发送命令时仍重新预检。
+   * 不满足受理前提时返回带拒绝原因的 Check。
+   */
+  Check checkTone(Note note, const Preview& preview) const;
+  Check checkMelody(const QString& id, double volts,
+                    const Preview& preview) const;
   /** 返回内置音符用于显示，未知序列返回空列表。 */
   static QList<Note> melodyNotes(const QString& id);
 

@@ -24,6 +24,13 @@
 using namespace Qt::StringLiterals;
 
 namespace {
+int SelectedChannel(const ToneController::Snapshot& state, int preferred) {
+  if (preferred >= 0) return preferred;
+  for (int i = 0; i < static_cast<int>(state.channels.size()); ++i) {
+    if (!state.channels[i].active && !state.channels[i].releasing) return i;
+  }
+  return 0;
+}
 
 struct Frequency {
   const char* note;
@@ -619,12 +626,8 @@ void TonePage::resizeEvent(QResizeEvent* event) {
 
 int TonePage::selectedChannel() const {
   const int selected = channel_->currentData().toInt();
-  if (selected >= 0) return selected;
-  const auto state = controller_->snapshot();
-  for (int i = 0; i < static_cast<int>(state.channels.size()); ++i) {
-    if (!state.channels[i].active && !state.channels[i].releasing) return i;
-  }
-  return 0;
+  return selected >= 0 ? selected
+                       : SelectedChannel(controller_->snapshot(), selected);
 }
 
 void TonePage::playFrequency(double hz) {
@@ -633,13 +636,15 @@ void TonePage::playFrequency(double hz) {
 }
 
 void TonePage::refresh() {
-  const auto state = controller_->snapshot();
+  const auto preview = controller_->preview();
+  const auto& state = preview.state;
+  const int selected = SelectedChannel(state, channel_->currentData().toInt());
   const auto active_count =
       std::count_if(state.channels.begin(), state.channels.end(),
                     [](const auto& channel) { return channel.active; });
-  const auto custom =
-      controller_->checkTone({selectedChannel(), Number(frequency_),
-                              Number(amplitude_), Duration(duration_)});
+  const auto custom = controller_->checkTone(
+      {selected, Number(frequency_), Number(amplitude_), Duration(duration_)},
+      preview);
   const bool can_attempt =
       state.connected && state.supported && !state.unknown && !state.busy;
 
@@ -717,9 +722,9 @@ void TonePage::refresh() {
            custom.code == u"tone_voltage" || custom.code == u"tone_current");
   SetState(duration_->parentWidget(), "invalid",
            custom.code == u"tone_duration");
-  SetText(preview_, u"tone %1 %2 %3 %4"_s.arg(selectedChannel())
-                        .arg(FieldText(frequency_), FieldText(amplitude_),
-                             FieldText(duration_)));
+  SetText(preview_, u"tone %1 %2 %3 %4"_s.arg(selected).arg(
+                        FieldText(frequency_), FieldText(amplitude_),
+                        FieldText(duration_)));
 
   for (std::size_t i = 0; i < kFrequencies.size(); ++i) {
     quick_[i]->setEnabled(can_attempt);
@@ -771,7 +776,8 @@ void TonePage::refresh() {
 
   for (std::size_t i = 0; i < melodies_.size(); ++i) {
     const auto id = QString::fromUtf16(kMelodies[i].id);
-    const auto check = controller_->checkMelody(id, Number(melody_amplitude_));
+    const auto check =
+        controller_->checkMelody(id, Number(melody_amplitude_), preview);
     auto& view = melodies_[i];
     const bool playing = !state.unknown && state.melodyId == id;
     view.button->setEnabled(can_attempt && state.melodySupported);
