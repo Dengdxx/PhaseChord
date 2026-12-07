@@ -303,6 +303,9 @@ phasechord::CalibrationKind CalibrationName(const char* name) {
 // 到点时提交序列的下一个音；被拒即取消序列并返回 false。
 // 没有到点的音时返回 true。
 bool AdvanceMelody(const char** blocker = nullptr) {
+  if (!melody.playing()) {
+    return true;
+  }
   phasechord::ToneSequencer::Request note;
   const uint32_t mask = G431_AxisLock();
   const bool tone_active = axis.status().tone_active;

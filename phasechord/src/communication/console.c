@@ -69,6 +69,10 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *uart) {
 /* 在同一临界区里取字节并读取重同步状态。否则中断可能在两者之间报告丢字符，
  * 让 Poll 继续用已不完整的缓冲拼命令。无字节返回 -1，需重同步返回 -2。 */
 static int ReadByte(void) {
+  /* 空轮询可延至下一次 Poll；真正消费字节时仍在锁内复核重同步状态。 */
+  if (!rx_resync && rx_tail == rx_head) {
+    return -1;
+  }
   /* 保存并恢复原 PRIMASK，不假设调用上下文一定开着中断。 */
   const uint32_t mask = __get_PRIMASK();
   __disable_irq();
