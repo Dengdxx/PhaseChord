@@ -102,10 +102,14 @@ class CheckFormatTest(unittest.TestCase):
                       'line\nbreak.c', '[glob]*.c', ':magic.c']
         for name in names:
             (self.root / name).write_text('int value() { return 1; }\n', encoding='utf-8')
+        (self.root / '00-not-source.md').write_text('before\n', encoding='utf-8')
+        (self.root / 'zz-not-source.txt').write_text('before\n', encoding='utf-8')
         self.commit()
         base = self.git('rev-parse', 'HEAD').strip()
         for name in names:
             (self.root / name).write_text('int value() { return    2; }\n', encoding='utf-8')
+        (self.root / '00-not-source.md').write_text('after\n', encoding='utf-8')
+        (self.root / 'zz-not-source.txt').write_text('after\n', encoding='utf-8')
         (self.root / 'added.c').write_text('int added( ){return 0;}\n', encoding='utf-8')
         self.commit()
         spec = importlib.util.spec_from_file_location('check_format', TOOL)

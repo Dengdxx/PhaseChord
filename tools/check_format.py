@@ -30,18 +30,18 @@ def changed_sources(root, base, head):
         root, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
         "--name-status", "-z", "--diff-filter=AM", base, head, "--",
     ).split(b"\0")
-    sources = [(status, Path(os.fsdecode(name)))
-               for status, name in zip(entries[::2], entries[1::2])
-               if Path(os.fsdecode(name)).suffix.lower() in SOURCE_SUFFIXES]
-    modified = [relative for status, relative in sources if status == b"M"]
+    records = [(status, Path(os.fsdecode(name)))
+               for status, name in zip(entries[::2], entries[1::2])]
+    sources = [(status, relative) for status, relative in records
+               if relative.suffix.lower() in SOURCE_SUFFIXES]
+    modified = [relative for status, relative in records if status == b"M"]
     ranges_by_file = {}
-    if modified:
+    if any(status == b"M" for status, _ in sources):
         patch = git(
             root, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
-            "--unified=0", base, head, "--",
-            *(f":(literal){relative}" for relative in modified),
+            "--unified=0", "--diff-filter=M", base, head, "--",
         )
-        # 两次查询沿用 Git 的文件顺序，按 patch 边界匹配，避免解析带引号或换行的路径。
+        # 读取全部 M 补丁，避免大批路径超过 Windows 命令行上限；按 Git 顺序匹配文件边界。
         files = iter(modified)
         for line in patch.splitlines():
             if line.startswith(b"diff --git "):
