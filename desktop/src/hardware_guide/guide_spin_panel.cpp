@@ -476,7 +476,20 @@ struct GuideSpinPanel::Ui {
     QObject::connect(redrawTimer, &QTimer::timeout, owner, [this] {
       if (owner->isVisible()) flushTelemetryUi();
     });
+    idlePreviewTimer = new QTimer(owner);
+    idlePreviewTimer->setSingleShot(true);
+    QObject::connect(idlePreviewTimer, &QTimer::timeout, owner,
+                     [this] { flushIdleScopePreview(); });
     build();
+    for (const auto& field : refFields)
+      watchIdlePreviewEditor(field.spin, field.slider);
+    for (size_t i = 0; i < impSpins.size(); ++i)
+      watchIdlePreviewEditor(impSpins[i], impSliders[i]);
+    watchIdlePreviewEditor(olSpeedSpin, olSpeedSlider);
+    watchIdlePreviewEditor(iqSpin, iqSlider);
+    watchIdlePreviewEditor(posMoveSpin, posMoveSlider);
+    watchIdlePreviewEditor(velSpeedSpin, velSpeedSlider);
+    watchIdlePreviewEditor(durationSpin, nullptr);
     syncParamEditors();
     refreshTargetBounds();
     refreshAll();
@@ -961,7 +974,36 @@ struct GuideSpinPanel::Ui {
     return pts;
   }
 
+  void watchIdlePreviewEditor(QDoubleSpinBox* spin, QSlider* slider) {
+    QObject::connect(spin, &QDoubleSpinBox::editingFinished, owner,
+                     [this] { flushIdleScopePreview(); });
+    if (slider)
+      QObject::connect(slider, &QSlider::sliderReleased, owner,
+                       [this] { flushIdleScopePreview(); });
+  }
+
+  void requestIdleScopePreview(QDoubleSpinBox* spin, QSlider* slider) {
+    if (isBusy() || hasRunTrace) return;
+    if ((slider && slider->isSliderDown()) || spin->hasFocus()) {
+      // 目标与预检已即时更新，仅把连续编辑产生的预览合并到显示节奏。
+      pendingIdlePreview = true;
+      if (!idlePreviewTimer->isActive())
+        idlePreviewTimer->start(kUiRedrawIntervalMs);
+    } else {
+      resetIdleScopePreview();
+    }
+  }
+
+  void flushIdleScopePreview() {
+    if (!pendingIdlePreview) return;
+    idlePreviewTimer->stop();
+    pendingIdlePreview = false;
+    if (!isBusy() && !hasRunTrace) resetIdleScopePreview();
+  }
+
   void resetIdleScopePreview() {
+    idlePreviewTimer->stop();
+    pendingIdlePreview = false;
     if (isCurveModeActive()) {
       scopeHistory = buildIdleCurveHistory();
     } else {
@@ -2572,42 +2614,43 @@ struct GuideSpinPanel::Ui {
     }
 
     for (int i = 0; i < 4; ++i) {
-      QObject::connect(refFields[i].spin, &QDoubleSpinBox::valueChanged, owner,
-                       [this, i](double val) {
-                         if (syncingControls) return;
-                         switch (refFields[i].role) {
-                           case RefFieldRole::PosAmp:
-                             refCurve.posAmpTurns = val;
-                             break;
-                           case RefFieldRole::VelAmp:
-                             refCurve.velAmpRps = val;
-                             break;
-                           case RefFieldRole::Freq:
-                             refCurve.freqHz = val;
-                             break;
-                           case RefFieldRole::ChirpStart:
-                             refCurve.chirpStartHz = val;
-                             break;
-                           case RefFieldRole::ChirpEnd:
-                             refCurve.chirpEndHz = val;
-                             break;
-                           case RefFieldRole::VelBias:
-                             refCurve.velBiasRps = val;
-                             break;
-                           case RefFieldRole::None:
-                             return;
-                         }
-                         refPresetId.clear();
-                         syncingControls = true;
-                         const auto& rf = refFields[i];
-                         rf.slider->setValue(std::clamp(
-                             int(std::lround(val * rf.sliderScale)),
-                             rf.slider->minimum(), rf.slider->maximum()));
-                         syncingControls = false;
-                         syncRefCurveUi();
-                         if (!isBusy() && !hasRunTrace) resetIdleScopePreview();
-                         refreshOperationalUi();
-                       });
+      QObject::connect(
+          refFields[i].spin, &QDoubleSpinBox::valueChanged, owner,
+          [this, i](double val) {
+            if (syncingControls) return;
+            switch (refFields[i].role) {
+              case RefFieldRole::PosAmp:
+                refCurve.posAmpTurns = val;
+                break;
+              case RefFieldRole::VelAmp:
+                refCurve.velAmpRps = val;
+                break;
+              case RefFieldRole::Freq:
+                refCurve.freqHz = val;
+                break;
+              case RefFieldRole::ChirpStart:
+                refCurve.chirpStartHz = val;
+                break;
+              case RefFieldRole::ChirpEnd:
+                refCurve.chirpEndHz = val;
+                break;
+              case RefFieldRole::VelBias:
+                refCurve.velBiasRps = val;
+                break;
+              case RefFieldRole::None:
+                return;
+            }
+            refPresetId.clear();
+            syncingControls = true;
+            const auto& rf = refFields[i];
+            rf.slider->setValue(
+                std::clamp(int(std::lround(val * rf.sliderScale)),
+                           rf.slider->minimum(), rf.slider->maximum()));
+            syncingControls = false;
+            syncRefCurveUi();
+            requestIdleScopePreview(refFields[i].spin, refFields[i].slider);
+            refreshOperationalUi();
+          });
       QObject::connect(
           refFields[i].slider, &QSlider::valueChanged, owner,
           [this, i](int tick) {
@@ -2624,7 +2667,7 @@ struct GuideSpinPanel::Ui {
                        if (syncingControls) return;
                        if (isCurveModeActive()) {
                          syncRefCurveUi();
-                         if (!isBusy() && !hasRunTrace) resetIdleScopePreview();
+                         requestIdleScopePreview(durationSpin, nullptr);
                          refreshOperationalUi();
                        } else if (!isBusy() && !hasRunTrace) {
                          refreshIdleStatus();
@@ -2728,7 +2771,7 @@ struct GuideSpinPanel::Ui {
           if (syncingControls) return;
           olSpeedRps = std::clamp(speedRpsFromUnit(disp, olUnit), 0.1, 200.0);
           syncSlidersFromState();
-          if (!isBusy() && !hasRunTrace) resetIdleScopePreview();
+          requestIdleScopePreview(olSpeedSpin, olSpeedSlider);
           refreshOpenLoopTargetLabels();
           notifyTargetChange();
         });
@@ -2744,7 +2787,7 @@ struct GuideSpinPanel::Ui {
                        if (syncingControls) return;
                        syncSlidersFromState();
                        if (!isBusy() && !hasRunTrace) {
-                         resetIdleScopePreview();
+                         requestIdleScopePreview(iqSpin, iqSlider);
                          refreshIdleStatus();
                        }
                        notifyTargetChange();
@@ -2758,7 +2801,7 @@ struct GuideSpinPanel::Ui {
                      [this](double) {
                        if (syncingControls) return;
                        syncSlidersFromState();
-                       if (!isBusy() && !hasRunTrace) resetIdleScopePreview();
+                       requestIdleScopePreview(posMoveSpin, posMoveSlider);
                      });
     QObject::connect(posMoveSlider, &QSlider::valueChanged, owner,
                      [this](int v) {
@@ -2777,7 +2820,7 @@ struct GuideSpinPanel::Ui {
                            cascadeBlocker(guide::SpinOuterCmd::Velocity);
                        velSpeedRps = speedRpsFromUnit(disp, velUnit);
                        syncSlidersFromState();
-                       if (!isBusy() && !hasRunTrace) resetIdleScopePreview();
+                       requestIdleScopePreview(velSpeedSpin, velSpeedSlider);
                        refreshVelocityTargetLabels();
                        // 目标跨过超速保护阈值时，才需重新判断定速是否可用。
                        if (cascadeBlocker(guide::SpinOuterCmd::Velocity) !=
@@ -2896,7 +2939,7 @@ struct GuideSpinPanel::Ui {
                                         impSliders[i]->maximum());
                          impSliders[i]->setValue(sVal);
                          syncingControls = false;
-                         if (!isBusy() && !hasRunTrace) resetIdleScopePreview();
+                         requestIdleScopePreview(impSpins[i], impSliders[i]);
                          refreshAll();
                          notifyTargetChange();
                        });
@@ -4559,6 +4602,8 @@ struct GuideSpinPanel::Ui {
   QVector<ScopePoint> scopeHistory;
   QTimer* redrawTimer = nullptr;
   bool pendingRedraw = false;
+  QTimer* idlePreviewTimer = nullptr;
+  bool pendingIdlePreview = false;
   int activeSampleRateHz = 0;
   guide::SpinTelemetry latestTelemetry;
   bool hasLatestTelemetry = false;
