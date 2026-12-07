@@ -194,8 +194,8 @@ class Calibration {
   }
 
  private:
-  // 共用阶段。编码器和齿槽扫描结束后，关输出，用 kCombine/kReduce/kQuantize
-  // 分拍生成结果表。
+  // 共用阶段。编码器和齿槽扫描结束后，关输出，经谐波滤波（编码器）、合并、
+  // 归约与量化分拍生成结果表。
   enum class Stage {
     kBegin,
     kClear,
@@ -210,6 +210,8 @@ class Calibration {
     kReverseSettle,
     kReverseSweep,
     kCombine,
+    kHarmonicProject,
+    kHarmonicReconstruct,
     kReduce,
     kQuantize
   };
@@ -222,9 +224,9 @@ class Calibration {
   CalibrationAction StepEncoder(const CalibrationInput& input,
                                 SinCosFunction sincos);
   CalibrationAction StepCogging(const CalibrationInput& input);
-  // 每拍处理一个表项；kCombine 合并正反向，kReduce 找满幅比例，kQuantize
-  // 归一化并量化。
-  CalibrationAction StepTable();
+  // 每拍处理一个表项；kCombine 合并正反向，kHarmonicProject/Reconstruct
+  // 提取并重构低阶编码器谐波，kReduce 找满幅比例，kQuantize 归一化并量化。
+  CalibrationAction StepTable(SinCosFunction sincos);
   // 重置当前阶段的计时与累加器；传入当前阶段即重新开始该点的采集。
   void ChangeStage(Stage stage);
   CalibrationAction Voltage(float alpha_v, float beta_v = 0.0f) const;
@@ -293,6 +295,9 @@ class Calibration {
   std::uint16_t captured_ = 0;
   float table_mean_ = 0.0f;
   float table_scale_ = 0.0f;
+  static constexpr unsigned kMaxEncoderHarmonics = 4;
+  std::array<float, kMaxEncoderHarmonics> encoder_harmonic_cos_{};
+  std::array<float, kMaxEncoderHarmonics> encoder_harmonic_sin_{};
   std::array<float, PositionEstimatorConfig::correction_size> table_{};
 };
 

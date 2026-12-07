@@ -881,6 +881,195 @@ void TestPreparedCogging() {
         "zero cogging scale keeps positive zero at a negative table entry");
 }
 
+void TestEncoderHarmonicFilter() {
+  // 1) 7 极对电机：真实低阶磁偏心（H1/H2/H4，含接近实板的 4°
+  // 二次项）叠加开环齿槽高阶扰动
+  // （H8/H12/H14/H26/H28/H30），滤波后应只还原低阶磁非线性并大幅压低表内局部斜率。
+  const auto true_low_order = [](double x) {
+    return 0.0004 * std::sin(kTwoPi * x - 0.3) +
+           0.0112 * std::cos(2.0 * kTwoPi * x + 0.5) +
+           0.0003 * std::sin(4.0 * kTwoPi * x + 0.8);
+  };
+  const auto cogging_ripple = [](double x) {
+    return 0.0008 * std::sin(8.0 * kTwoPi * x + 0.2) +
+           0.0006 * std::cos(12.0 * kTwoPi * x - 0.4) +
+           0.0007 * std::sin(14.0 * kTwoPi * x + 1.1) +
+           0.0006 * std::cos(26.0 * kTwoPi * x + 0.6) +
+           0.0005 * std::sin(28.0 * kTwoPi * x - 0.9) +
+           0.0007 * std::cos(30.0 * kTwoPi * x + 0.3);
+  };
+
+  auto run_custom_sweep = [&](Calibration& calibration,
+                              const CalibrationSettings& settings,
+                              int direction, double raw_datum, auto error_fn,
+                              float stop_progress = 1.0f,
+                              SinCosFunction sincos = SoftwareSinCos) {
+    auto input = Input(0.0005f);
+    double last_angle = 0.0;
+    double electrical_angle = 0.0;
+    double hysteresis = 0.0;
+    float last_progress = 0.0f;
+    for (int i = 0;
+         i < 12000 && calibration.state() == CalibrationState::kRunning &&
+         last_progress < stop_progress;
+         ++i) {
+      const double target = electrical_angle / (kTwoPi * settings.pole_pairs) +
+                            raw_datum + hysteresis;
+      double directed_raw_turns = target;
+      for (int iter = 0; iter < 5; ++iter) {
+        directed_raw_turns = target - error_fn(directed_raw_turns);
+      }
+      constexpr auto counts = PositionEstimatorConfig::counts_per_turn;
+      input.encoder_raw = static_cast<std::uint16_t>(std::lround(
+                              direction * directed_raw_turns * counts)) &
+                          (counts - 1);
+      const auto action = calibration.Step(input, sincos);
+      Check(calibration.progress() >= last_progress,
+            "filtered sweep progress stays monotonic");
+      last_progress = calibration.progress();
+      if (action.drive == CalibrationDrive::kVoltage) {
+        const double next_angle = std::atan2(action.beta_v, action.alpha_v);
+        const double change = std::remainder(next_angle - last_angle, kTwoPi);
+        electrical_angle += change;
+        last_angle = next_angle;
+        hysteresis =
+            std::abs(change) < 1e-7 ? 0.0 : std::copysign(0.0006, change);
+      }
+    }
+  };
+
+  const auto combined_7pp = [&](double x) {
+    return true_low_order(x) + cogging_ripple(x);
+  };
+  Calibration cal;
+  const auto settings = Settings();
+  constexpr double kDatum = 0.972;
+  Check(cal.Start(CalibrationKind::kEncoderCorrection, settings),
+        "start 7pp harmonic filter test");
+  run_custom_sweep(cal, settings, -1, kDatum, combined_7pp);
+  const auto* result = cal.result();
+  Check(result && result->direction == -1,
+        "7pp filtered encoder calibration completes");
+  Near(std::remainder(result->electrical_offset_rad +
+                          kDatum * kTwoPi * settings.pole_pairs,
+                      kTwoPi),
+       0.0, 0.002, "harmonic filter keeps electrical offset unchanged");
+
+  double max_slope = 0.0;
+  double table_mean = 0.0;
+  for (int i = 0; i < PositionEstimatorConfig::correction_size; ++i) {
+    const double x =
+        static_cast<double>(i) / PositionEstimatorConfig::correction_size;
+    const double decoded =
+        result->encoder_table[i] * result->encoder_scale_turns / 127.0;
+    Near(decoded, true_low_order(x), 1.5e-4,
+         "7pp filter strips cogging ripples and preserves H1-H4");
+    const int next = (i + 1) % PositionEstimatorConfig::correction_size;
+    const double next_decoded =
+        result->encoder_table[next] * result->encoder_scale_turns / 127.0;
+    max_slope =
+        std::max(max_slope, std::abs((next_decoded - decoded) *
+                                     PositionEstimatorConfig::correction_size));
+    table_mean += decoded;
+  }
+  Check(max_slope < 0.22,
+        "filtered encoder table keeps local slope bounded below high-order "
+        "spikes");
+  Near(table_mean / PositionEstimatorConfig::correction_size, 0.0, 5e-6,
+       "filtered encoder table keeps zero DC mean");
+
+  PositionEstimator estimator;
+  PositionEstimatorConfig pos_cfg;
+  pos_cfg.tick_hz = 1000000;
+  pos_cfg.direction = result->direction;
+  pos_cfg.pole_pairs = settings.pole_pairs;
+  pos_cfg.electrical_offset_rad = result->electrical_offset_rad;
+  pos_cfg.correction_scale_turns = result->encoder_scale_turns;
+  pos_cfg.correction_table = result->encoder_table;
+  Check(estimator.configure(pos_cfg),
+        "estimator accepts harmonic-filtered encoder table");
+  for (std::uint32_t raw : {0u, 2008u, 8192u, 16381u}) {
+    estimator.invalidate();
+    Check(estimator.update(static_cast<std::uint16_t>(raw), 10, true),
+          "estimator updates with filtered encoder table");
+    const double directed =
+        -static_cast<double>(raw) / PositionEstimatorConfig::counts_per_turn;
+    const double expected = kTwoPi * settings.pole_pairs *
+                            (directed + true_low_order(directed) - kDatum);
+    Near(std::remainder(estimator.predict(10, 10).current_rad - expected,
+                        kTwoPi),
+         0.0, 0.008,
+         "estimator predicts true electrical angle after high-order filtering");
+  }
+
+  // 2) 低极对数电机（pole_pairs = 4）：自适应上限收缩到 H1–H2，剔除 4
+  // 极对阶次干扰。
+  const auto low_order_2 = [](double x) {
+    return 0.0005 * std::sin(kTwoPi * x + 0.4) +
+           0.0060 * std::cos(2.0 * kTwoPi * x - 0.2);
+  };
+  const auto pp4_disturbance = [&](double x) {
+    return low_order_2(x) + 0.0012 * std::sin(4.0 * kTwoPi * x + 0.7);
+  };
+  auto pp4_settings = settings;
+  pp4_settings.pole_pairs = 4;
+  pp4_settings.sweep_electrical_turns_s = 4.0f;
+  Calibration pp4_cal;
+  Check(pp4_cal.Start(CalibrationKind::kEncoderCorrection, pp4_settings),
+        "start 4pp adaptive harmonic cap test");
+  run_custom_sweep(pp4_cal, pp4_settings, 1, 0.35, pp4_disturbance);
+  const auto* pp4_result = pp4_cal.result();
+  Check(pp4_result && pp4_result->direction == 1,
+        "4pp encoder calibration completes");
+  for (int i = 0; i < PositionEstimatorConfig::correction_size; ++i) {
+    const double x =
+        static_cast<double>(i) / PositionEstimatorConfig::correction_size;
+    const double decoded =
+        pp4_result->encoder_table[i] * pp4_result->encoder_scale_turns / 127.0;
+    Near(decoded, low_order_2(x), 1.5e-4,
+         "4pp cap preserves H1-H2 while rejecting 4th-order pole disturbance");
+  }
+
+  // 3) 谐波投影/重构阶段收到非有限 sincos
+  // 回调应关输出失败；中途取消后重跑应完全确定性。
+  Calibration fail_cal;
+  Check(fail_cal.Start(CalibrationKind::kEncoderCorrection, settings),
+        "start harmonic sincos failure test");
+  run_custom_sweep(fail_cal, settings, 1, kDatum, combined_7pp, 0.91f);
+  Check(fail_cal.state() == CalibrationState::kRunning &&
+            fail_cal.progress() >= 0.91f,
+        "paused inside harmonic filtering stage");
+  const auto nan_sincos = [](float) -> ServoSinCos { return {NAN, 1.0f}; };
+  Check(fail_cal.Step(Input(0.0005f), nan_sincos).drive ==
+                CalibrationDrive::kOff &&
+            fail_cal.failure() == CalibrationFailure::kInvalidSample &&
+            !fail_cal.result(),
+        "non-finite sincos during harmonic stage fails with outputs off");
+
+  Calibration cancel_cal;
+  Check(cancel_cal.Start(CalibrationKind::kEncoderCorrection, settings),
+        "start harmonic stage cancel test");
+  run_custom_sweep(cancel_cal, settings, 1, kDatum, combined_7pp, 0.925f);
+  cancel_cal.Cancel();
+  Check(cancel_cal.failure() == CalibrationFailure::kCancelled &&
+            !cancel_cal.result(),
+        "cancelling during harmonic stage publishes no result");
+  Check(cancel_cal.Start(CalibrationKind::kEncoderCorrection, settings),
+        "restart after harmonic stage cancel");
+  run_custom_sweep(cancel_cal, settings, 1, kDatum, combined_7pp);
+  Calibration fresh_cal;
+  Check(fresh_cal.Start(CalibrationKind::kEncoderCorrection, settings),
+        "start fresh encoder calibration for determinism check");
+  run_custom_sweep(fresh_cal, settings, 1, kDatum, combined_7pp);
+  const auto* reused = cancel_cal.result();
+  const auto* fresh = fresh_cal.result();
+  Check(reused && fresh &&
+            reused->electrical_offset_rad == fresh->electrical_offset_rad &&
+            reused->encoder_scale_turns == fresh->encoder_scale_turns &&
+            reused->encoder_table == fresh->encoder_table,
+        "rerun after harmonic stage cancel matches fresh instance identically");
+}
+
 void TestFailures() {
   Calibration calibration;
   Check(!calibration.Start(CalibrationKind::kResistance, {}), "empty settings cannot energize");
@@ -972,6 +1161,7 @@ int main() {
   TestEncoder(CalibrationKind::kEncoderCorrection, -1);
   TestRepeatedEncoderCalibration();
   TestEncoderSweepSinCosProvider();
+  TestEncoderHarmonicFilter();
   TestCogging();
   TestPreparedCogging();
   TestFailures();

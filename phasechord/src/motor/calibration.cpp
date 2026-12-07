@@ -121,6 +121,12 @@ int WrapIndex(int grid, int size) {
   return index < 0 ? index + size : index;
 }
 
+// 按极对数自适应选取编码器校正保留阶数：至少覆盖 H1–H2（偏心与倾斜），
+// 极对数充足时扩展至 H1–H4（吸收逆映射交叉项）并严格低于 pole_pairs - 1。
+unsigned EncoderHarmonicOrder(std::uint16_t pole_pairs) {
+  return pole_pairs <= 4 ? 2U : std::min<unsigned>(4U, pole_pairs - 2U);
+}
+
 }  // namespace
 
 float CoggingCurrent(const CoggingTable& table, float scale_a, float fractional_turns) {
@@ -167,6 +173,8 @@ bool Calibration::Start(CalibrationKind kind, const CalibrationSettings& setting
   direction_ = 0;
   table_mean_ = 0.0f;
   table_scale_ = 0.0f;
+  encoder_harmonic_cos_.fill(0.0f);
+  encoder_harmonic_sin_.fill(0.0f);
   cogging_reverse_ = false;
   cogging_velocity_ref_ = 0.0f;
   cogging_forward_scale_ = 0.0f;
@@ -233,9 +241,10 @@ CalibrationAction Calibration::Step(const CalibrationInput& input,
   if (current_squared > settings_.max_current_a * settings_.max_current_a) {
     return Fail(CalibrationFailure::kOvercurrent);
   }
-  if (stage_ == Stage::kCombine || stage_ == Stage::kReduce ||
+  if (stage_ == Stage::kCombine || stage_ == Stage::kHarmonicProject ||
+      stage_ == Stage::kHarmonicReconstruct || stage_ == Stage::kReduce ||
       stage_ == Stage::kQuantize) {
-    return StepTable();
+    return StepTable(sincos);
   }
   switch (kind_) {
     case CalibrationKind::kResistance:
@@ -571,7 +580,7 @@ CalibrationAction Calibration::StepInductance(const CalibrationInput& input) {
       if (kind_ == CalibrationKind::kCommutation) {
         state_ = CalibrationState::kComplete;
       } else {
-        ChangeStage(Stage::kReduce);
+        ChangeStage(Stage::kHarmonicProject);
       }
       return {};
     }
@@ -843,8 +852,9 @@ void Calibration::StepCoggingLearning(float fractional_turns,
   }
 }
 
-CalibrationAction Calibration::StepTable() {
-  // 每拍只处理一个表项，256 项经 kCombine/kReduce/kQuantize
+CalibrationAction Calibration::StepTable(SinCosFunction sincos) {
+  // 每拍只处理一个表项，256 项经
+  // kCombine/kHarmonicProject/kHarmonicReconstruct/ kReduce/kQuantize
   // 分拍执行，期间轴保持关输出。
   const bool cogging = kind_ == CalibrationKind::kCogging;
   const int size = cogging ? kCoggingTableSize : kEncoderBins;
@@ -857,6 +867,55 @@ CalibrationAction Calibration::StepTable() {
     ++point_;
     if (point_ >= size) {
       table_mean_ /= size;
+      point_ = 0;
+      ChangeStage(Stage::kReduce);
+    }
+    return {};
+  }
+  if (stage_ == Stage::kHarmonicProject) {
+    const unsigned order = EncoderHarmonicOrder(settings_.pole_pairs);
+    const float centered = table_[point_] - table_mean_;
+    for (unsigned k = 1; k <= order; ++k) {
+      const unsigned phase_index =
+          (static_cast<unsigned>(point_) * k) & (kEncoderBins - 1U);
+      const auto phase =
+          sincos(kTwoPi * (static_cast<float>(phase_index) / kEncoderBins));
+      if (!std::isfinite(phase.sin_theta) || !std::isfinite(phase.cos_theta)) {
+        return Fail(CalibrationFailure::kInvalidSample);
+      }
+      encoder_harmonic_cos_[k - 1U] += centered * phase.cos_theta;
+      encoder_harmonic_sin_[k - 1U] += centered * phase.sin_theta;
+    }
+    if (++point_ == size) {
+      constexpr float norm = 2.0f / static_cast<float>(kEncoderBins);
+      for (unsigned k = 0; k < order; ++k) {
+        encoder_harmonic_cos_[k] *= norm;
+        encoder_harmonic_sin_[k] *= norm;
+      }
+      point_ = 0;
+      // 重构表由纯交流谐波合成，精确均值为零；清零以免 kReduce/kQuantize
+      // 重复扣均值。
+      table_mean_ = 0.0f;
+      ChangeStage(Stage::kHarmonicReconstruct);
+    }
+    return {};
+  }
+  if (stage_ == Stage::kHarmonicReconstruct) {
+    const unsigned order = EncoderHarmonicOrder(settings_.pole_pairs);
+    float smoothed = 0.0f;
+    for (unsigned k = 1; k <= order; ++k) {
+      const unsigned phase_index =
+          (static_cast<unsigned>(point_) * k) & (kEncoderBins - 1U);
+      const auto phase =
+          sincos(kTwoPi * (static_cast<float>(phase_index) / kEncoderBins));
+      if (!std::isfinite(phase.sin_theta) || !std::isfinite(phase.cos_theta)) {
+        return Fail(CalibrationFailure::kInvalidSample);
+      }
+      smoothed += encoder_harmonic_cos_[k - 1U] * phase.cos_theta +
+                  encoder_harmonic_sin_[k - 1U] * phase.sin_theta;
+    }
+    table_[point_] = smoothed;
+    if (++point_ == size) {
       point_ = 0;
       ChangeStage(Stage::kReduce);
     }
@@ -948,10 +1007,14 @@ float Calibration::progress() const {
     }
   }
   switch (stage_) {
+    case Stage::kHarmonicProject:
+      return 0.90f + 0.02f * point_fraction;
+    case Stage::kHarmonicReconstruct:
+      return 0.92f + 0.02f * point_fraction;
     case Stage::kReduce:
-      return 0.9f + 0.05f * point_fraction;
+      return 0.94f + 0.02f * point_fraction;
     case Stage::kQuantize:
-      return 0.95f + 0.05f * point_fraction;
+      return 0.96f + 0.04f * point_fraction;
     case Stage::kSweep:
       return 0.45f * (sweep_turns_ / kSweepTurns);
     case Stage::kReverseSettle:
