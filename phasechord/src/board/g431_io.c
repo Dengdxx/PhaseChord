@@ -835,7 +835,10 @@ static uint32_t ReadTriggerTick(void)
     {
       /* 用相邻捕获差四舍五入到实际经过的 PWM 周期数：错过触发时 cycle 仍与时间一致。 */
       elapsed = tick - last_capture_tick;
-      periods = elapsed / timing.period + (elapsed % timing.period >= timing.period / 2);
+      if (elapsed != timing.period) {
+        periods = elapsed / timing.period +
+                  (elapsed % timing.period >= timing.period / 2);
+      }
     }
     last_capture_tick = tick;
   }
