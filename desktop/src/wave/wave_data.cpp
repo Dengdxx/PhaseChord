@@ -3,6 +3,7 @@
  */
 
 #include "wave_data.hpp"
+#include "csv_reader.hpp"
 
 #include <QDir>
 #include <QFile>
@@ -42,82 +43,6 @@ double Capture::duration() const
 }
 
 namespace {
-// 同一条记录的普通字段借用原文，带转义的字段借用本行解码缓冲。下次读取前须用完这些视图。
-class CsvReader {
- public:
-  explicit CsvReader(QStringView text) : text_(text) {
-    if (text_.startsWith(QChar(0xfeff))) text_.slice(1);
-  }
-
-  bool next(QVector<QStringView>& row) {
-    while (offset_ < text_.size()) {
-      row.clear();
-      decoded_.clear();
-      QChar separator;
-      do {
-        QStringView value;
-        if (!field(value)) {
-          valid_ = false;
-          return false;
-        }
-        row.append(value);
-        if (offset_ == text_.size()) return true;
-        separator = text_[offset_++];
-      } while (separator == ',');
-
-      if (separator == '\r' && offset_ < text_.size() && text_[offset_] == '\n')
-        ++offset_;
-      // 只有单个空单元格且以换行结束的记录按空行丢弃。
-      if (row.size() != 1 || !row.first().isEmpty()) return true;
-    }
-    return false;
-  }
-
-  bool valid() const { return valid_; }
-
- private:
-  static bool delimiter(QChar c) { return c == ',' || c == '\r' || c == '\n'; }
-
-  bool field(QStringView& value) {
-    if (offset_ == text_.size() || text_[offset_] != '"') {
-      const auto start = offset_;
-      while (offset_ < text_.size() && !delimiter(text_[offset_])) {
-        if (text_[offset_] == '"') return false;
-        ++offset_;
-      }
-      value = text_.sliced(start, offset_ - start);
-      return true;
-    }
-
-    auto start = ++offset_;
-    QString decoded;
-    while ((offset_ = text_.indexOf('"', start)) >= 0) {
-      const auto part = text_.sliced(start, offset_ - start);
-      ++offset_;
-      if (offset_ < text_.size() && text_[offset_] == '"') {
-        decoded += part;
-        decoded += '"';
-        start = ++offset_;
-        continue;
-      }
-      if (offset_ < text_.size() && !delimiter(text_[offset_])) return false;
-      if (decoded.isEmpty()) {
-        value = part;
-      } else {
-        decoded += part;
-        decoded_.append(std::move(decoded));
-        value = decoded_.last();
-      }
-      return true;
-    }
-    return false;
-  }
-
-  QStringView text_;
-  qsizetype offset_ = 0;
-  bool valid_ = true;
-  QVector<QString> decoded_;
-};
 
 QStringList ownRow(const QVector<QStringView>& row) {
   QStringList result;

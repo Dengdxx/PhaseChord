@@ -69,6 +69,63 @@ class ConfigBoard : public Console {
   }
 };
 
+void csvCompatibility(QTemporaryDir& tmp) {
+  const QList<QPair<QString, QJsonValue>> cells{
+      {"0.1", .1}, {"1e-3", .001}, {"+12", 12}, {"01", 1}, {".5", .5},
+      {"true", true}, {"TrUe", true}, {"false", false}, {"FALSE", false},
+      {" true ", true}, {" True ", " True "}, {"false ", false},
+      {"", ""}, {"null", QJsonValue(QJsonValue::Null)},
+      {" null ", QJsonValue(QJsonValue::Null)}, {"NULL", "NULL"},
+      {"nan", "nan"}, {"inf", "inf"}, {"1e309", "1e309"},
+      {"9007199254740993", QJsonValue(qint64(9007199254740993LL))},
+      {"9223372036854775807", QJsonValue(qint64(9223372036854775807LL))},
+      {"-9223372036854775808", QJsonValue(qint64(-9223372036854775807LL - 1))},
+      {"[1,true,null]", QJsonArray{1, true, QJsonValue(QJsonValue::Null)}},
+      {"{\"a\":2}", Row{{"a", 2}}}, {"\"42\"", "42"},
+      {"\"a, \\\"b\\\"\\nnext\"", "a, \"b\"\nnext"},
+      {"逗号, 引号\"与\n换行", "逗号, 引号\"与\n换行"}};
+  const auto path = tmp.filePath("csv-types.csv");
+  QFile file(path);
+  require(file.open(QIODevice::WriteOnly), "open CSV compatibility fixture");
+  file.write("\xef\xbb\xbflabel,value\r\n\r\n");
+  for (const auto& cell : cells) {
+    auto quoted = cell.first.toUtf8();
+    quoted.replace("\"", "\"\"");
+    file.write("123,\"" + quoted + "\"\r\n");
+  }
+  file.close();
+  const auto rows = loadCsv(path, {"label", "value"});
+  require(rows.size() == cells.size(), "CSV compatibility row count");
+  for (int i = 0; i < rows.size(); ++i) {
+    require(rows[i]["label"] == "123" && rows[i]["value"] == cells[i].second,
+            "CSV value changed: " + cells[i].first);
+  }
+  require(rows[19]["value"].toInteger() == 9007199254740993LL,
+          "CSV JSON int64 must not lose precision");
+  const auto invalid = [&](const QByteArray& csv, const QStringList& required,
+                           const QString& expected) {
+    require(file.open(QIODevice::WriteOnly), "open invalid CSV fixture");
+    file.write(csv);
+    file.close();
+    QString actual;
+    try {
+      loadCsv(path, required);
+    } catch (const std::runtime_error& error) {
+      actual = QString::fromUtf8(error.what());
+    }
+    require(actual == expected + path, "CSV error priority: " + actual);
+  };
+  invalid("other\nx\n\"open", {"required"}, "Invalid CSV: ");
+  invalid("label,value\nx\n\"open", {}, "Invalid CSV: ");
+  invalid("label,value\nx\n", {}, "Wrong CSV column count: ");
+  invalid("", {}, "Invalid CSV: ");
+  require(file.open(QIODevice::WriteOnly), "open duplicate CSV fixture");
+  file.write("label,value,value\nx,1,2\r");
+  file.close();
+  require(loadCsv(path, {"label"}).first()["value"] == 2,
+          "non-required duplicate CSV columns retain last value");
+}
+
 void configRoundTrip(QString fixture, QTemporaryDir& tmp) {
   QFile f(fixture);
   require(f.open(QIODevice::ReadOnly), "cannot read firmware record");
@@ -1062,6 +1119,7 @@ int main(int argc, char** argv) {
       watchdogCheck(tmp);
       return 0;
     }
+    csvCompatibility(tmp);
     configRoundTrip(QString::fromLocal8Bit(argv[1]), tmp);
     canExchange();
     benchRuns(tmp);

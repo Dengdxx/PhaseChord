@@ -14,7 +14,7 @@
 #include <qt_windows.h>
 #endif
 
-#include "wave/wave_data.hpp"
+#include "wave/csv_reader.hpp"
 #include "cli.hpp"
 
 namespace bench {
@@ -97,43 +97,55 @@ void writeJson(const QString& path, const Row& object, bool exclusive) {
   }
 }
 Rows loadCsv(const QString& path, const QStringList& requiredColumns) {
-  QVector<QStringList> records;
-  if (!wave::csvRecords(QString::fromUtf8(readFile(path)), records) || records.isEmpty()) {
-    fail("Invalid CSV: " + path);
-  }
-  const auto header = records.takeFirst();
-  for (const auto& column : requiredColumns)
-    if (header.count(column) != 1) fail(path + ": expected one column named " + column);
-  Rows rows;
-  for (const auto& record : records) {
-    if (record.size() != header.size()) {
-      fail("Wrong CSV column count: " + path);
+  const QString text = QString::fromUtf8(readFile(path));
+  wave::CsvReader reader(text);
+  QVector<QStringView> record;
+  const auto invalid = "Invalid CSV: " + path;
+  // 旧版先解析整份 CSV；行处理失败时仍扫描剩余语法，保留原错误优先级。
+  const auto reject = [&](const QString& detail) {
+    while (reader.next(record)) {
     }
+    fail(reader.valid() ? detail : invalid);
+  };
+  if (!reader.next(record)) fail(invalid);
+  QStringList header;
+  header.reserve(record.size());
+  for (auto cell : record) header.append(cell.toString());
+  for (const auto& column : requiredColumns)
+    if (header.count(column) != 1) reject(path + ": expected one column named " + column);
+  Rows rows;
+  while (reader.next(record)) {
+    if (record.size() != header.size()) reject("Wrong CSV column count: " + path);
     Row row;
     for (int i = 0; i < header.size(); ++i) {
-      const auto& cell = record[i];
+      const auto cell = record[i];
       if (header[i] == "label") {
-        row.insert(header[i], cell);
+        row.insert(header[i], cell.toString());
         continue;
       }
-      auto parsed = QJsonValue::fromJson(cell.toUtf8());
-      if (parsed.isUndefined()) {
-        bool numeric;
-        const double n = cell.toDouble(&numeric);
-        if (numeric && std::isfinite(n)) {
-          parsed = n;
-        } else if (cell.compare("true", Qt::CaseInsensitive) == 0) {
-          parsed = true;
-        } else if (cell.compare("false", Qt::CaseInsensitive) == 0) {
-          parsed = false;
-        } else {
-          parsed = cell;
+      bool numeric = false;
+      const double n = cell.toDouble(&numeric);
+      QJsonValue parsed;
+      // JSON 能无损保存 int64；超出 double 精确整数范围时仍由 JSON 解析决定数值表示。
+      if (numeric && std::isfinite(n) && std::abs(n) <= 9007199254740991.) {
+        parsed = n;
+      } else if (cell.compare(u"true", Qt::CaseInsensitive) == 0) {
+        parsed = true;
+      } else if (cell.compare(u"false", Qt::CaseInsensitive) == 0) {
+        parsed = false;
+      } else if (cell == u"null") {
+        parsed = QJsonValue(QJsonValue::Null);
+      } else {
+        parsed = QJsonValue::fromJson(cell.toUtf8());
+        if (parsed.isUndefined()) {
+          parsed = numeric && std::isfinite(n) ? QJsonValue(n) : QJsonValue(cell.toString());
         }
       }
       row.insert(header[i], parsed);
     }
     rows.append(row);
   }
+  if (!reader.valid()) fail(invalid);
   return rows;
 }
 // 含逗号、引号或换行的单元格整体加引号，内部引号翻倍；空值输出空单元格。
