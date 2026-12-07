@@ -96,7 +96,10 @@ class CheckFormatTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
 
     def test_modified_sources_share_one_patch_with_special_names(self):
-        names = ['plain.c', '空 格.c', 'tab\tname.c', 'quote"name.c', 'slash\\name.c']
+        names = ['plain.c', '空 格.c', '-dash.c']
+        if os.name != 'nt':
+            names += ['tab\tname.c', 'quote"name.c', 'slash\\name.c',
+                      'line\nbreak.c', '[glob]*.c', ':magic.c']
         for name in names:
             (self.root / name).write_text('int value() { return 1; }\n', encoding='utf-8')
         self.commit()
