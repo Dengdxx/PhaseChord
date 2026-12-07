@@ -767,9 +767,13 @@ QString RunName(Run run) {
 // 因为吸附后的样点时间可能与点击位置不同。
 void SetCell(QTableWidget* table, int row, int column, const QString& value,
              const QString& tooltip = {}) {
-  auto* item = new QTableWidgetItem(value);
+  auto* item = table->item(row, column);
+  if (!item) {
+    item = new QTableWidgetItem;
+    table->setItem(row, column, item);
+  }
+  item->setText(value);
   item->setToolTip(tooltip.isEmpty() ? value : tooltip);
-  table->setItem(row, column, item);
 }
 }  // namespace
 
@@ -1840,8 +1844,8 @@ void WavePlot::State::updateReadouts() {
   cursor_times->setVisible(!plots.empty() && has_pair_cursor);
   clear_cursors->setVisible(!plots.empty() && has_cursor);
   clear_cursors->setEnabled(has_cursor);
-  readouts->setRowCount(0);
   if (!has_pair_cursor) {
+    readouts->setRowCount(0);
     cursor_times->clear();
     return;
   }
@@ -1852,14 +1856,16 @@ void WavePlot::State::updateReadouts() {
                             ? Format(*cursor_time[B] - *cursor_time[A], u"s"_s, true) : missing;
   cursor_times->setText(u"A  %1     B  %2     Δt (B − A)  %3"_s.arg(time_a, time_b, delta));
 
+  int row = 0;
   for (const WavePlotChannel& channel : channels) {
     for (Run run : {Baseline, Candidate}) {
       const SampleView samples(channel, run);
       if (samples.size() == 0) {
         continue;
       }
-      const int row = readouts->rowCount();
-      readouts->insertRow(row);
+      if (row == readouts->rowCount()) {
+        readouts->insertRow(row);
+      }
       SetCell(readouts, row, 0, channel.name);
       SetCell(readouts, row, 1, showing_live ? u"示波"_s : RunName(run));
       std::array<std::optional<QPointF>, 2> points;
@@ -1876,8 +1882,10 @@ void WavePlot::State::updateReadouts() {
       }
       SetCell(readouts, row, 4, points[A] && points[B]
                                     ? Format(points[B]->y() - points[A]->y(), channel.unit, true) : missing);
+      ++row;
     }
   }
+  readouts->setRowCount(row);
   // 表格最多展开 4 行后改为内部滚动，避免通道多时挤占波形高度。
   const int shown_rows = std::clamp(readouts->rowCount(), 1, 4);
   readouts->setFixedHeight(
