@@ -2,12 +2,14 @@
 """用真实 Git 与 clang-format 检查新增文件、改动行及第三方排除。"""
 
 import os
+import importlib.util
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 TOOL = Path(__file__).resolve().parents[1] / "check_format.py"
@@ -92,6 +94,34 @@ class CheckFormatTest(unittest.TestCase):
     def test_invalid_base_is_a_failure(self):
         result = self.check("missing-ref")
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+
+    def test_modified_sources_share_one_patch_with_special_names(self):
+        names = ['plain.c', '空 格.c', 'tab\tname.c', 'quote"name.c', 'slash\\name.c']
+        for name in names:
+            (self.root / name).write_text('int value() { return 1; }\n', encoding='utf-8')
+        self.commit()
+        base = self.git('rev-parse', 'HEAD').strip()
+        for name in names:
+            (self.root / name).write_text('int value() { return    2; }\n', encoding='utf-8')
+        (self.root / 'added.c').write_text('int added( ){return 0;}\n', encoding='utf-8')
+        self.commit()
+        spec = importlib.util.spec_from_file_location('check_format', TOOL)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with patch.object(module, 'git', wraps=module.git) as calls:
+            sources = dict(module.changed_sources(self.root, base, 'HEAD'))
+        self.assertEqual(sources[Path('added.c')], [])
+        for name in names:
+            self.assertEqual(sources[Path(name)], [(1, 1)])
+        diffs = [call for call in calls.call_args_list if call.args[1] == 'diff']
+        self.assertEqual(len(diffs), 2, 'Modified files launched separate Git patches')
+
+    def test_renamed_source_is_checked_in_full(self):
+        self.git('mv', 'legacy.c', 'renamed.c')
+        self.commit()
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('renamed.c', result.stdout)
 
 
 if __name__ == "__main__":

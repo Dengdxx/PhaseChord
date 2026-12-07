@@ -30,28 +30,33 @@ def changed_sources(root, base, head):
         root, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
         "--name-status", "-z", "--diff-filter=AM", base, head, "--",
     ).split(b"\0")
-    for index in range(0, len(entries) - 1, 2):
-        status, name = entries[index:index + 2]
-        relative = Path(os.fsdecode(name))
-        if relative.suffix.lower() not in SOURCE_SUFFIXES:
-            continue
-        if status == b"A":
-            yield relative, []
-            continue
+    sources = [(status, Path(os.fsdecode(name)))
+               for status, name in zip(entries[::2], entries[1::2])
+               if Path(os.fsdecode(name)).suffix.lower() in SOURCE_SUFFIXES]
+    modified = [relative for status, relative in sources if status == b"M"]
+    ranges_by_file = {}
+    if modified:
         patch = git(
             root, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
-            "--unified=0", base, head, "--", str(relative),
+            "--unified=0", base, head, "--",
+            *(f":(literal){relative}" for relative in modified),
         )
-        ranges = []
+        # 两次查询沿用 Git 的文件顺序，按 patch 边界匹配，避免解析带引号或换行的路径。
+        files = iter(modified)
         for line in patch.splitlines():
+            if line.startswith(b"diff --git "):
+                ranges = ranges_by_file[next(files)] = []
             match = HUNK.match(line)
             if match:
                 start = int(match[1])
                 count = int(match[2]) if match[2] is not None else 1
                 if count:
                     ranges.append((start, start + count - 1))
-        if ranges:
-            yield relative, ranges
+    for status, relative in sources:
+        if status == b"A":
+            yield relative, []
+        elif ranges_by_file.get(relative):
+            yield relative, ranges_by_file[relative]
 
 
 def check(root, base, head, formatter):
