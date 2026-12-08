@@ -16,7 +16,7 @@
 | `PHASECHORD_CORDIC_BLOCKING_READ` | `OFF` | 实验：直接读两次 CORDIC 结果，省去 `RRDY` 轮询。总线读取会等待结果，没有软件超时，并可能延迟保护中断。 |
 | `PHASECHORD_CORDIC_PRECISION_CYCLES` | `6` | 支持 `5`、`6`；精度和耗时需单独对照，不能只依据程序输出正常就接受 5 周期。 |
 
-默认数值路径还将原始编码器方向归一化改为整数掩码、内联 MT6816 解码，并在位置整圈差能用 32 位表达时避免 64 位转浮点。超出该范围仍走原来的 64 位转换。Flash 预取沿用已启用的配置。
+默认数值路径还将原始编码器方向归一化改为整数掩码、内联 MT6816 解码，并在位置整圈差能用 32 位表达时避免 64 位转浮点（超出该范围仍走原来的 64 位转换）；外环 1 kHz 参考曲线生成器内联了单精度象限归约多项式正余弦与条件减法取整，避免后置外环在 ISR 中触发软件 `sinf`/`cosf`/`floorf`。Flash 预取沿用已启用的配置。
 
 轴配置时计算 `cogging_scale_a / 32767.0f` 并与齿槽表一起更新。已启用齿槽补偿的闭环拍直接用缓存系数和归一到 `[0, 1)` 的位置插值，跨零仍连接首末节点。兼容的 `CoggingCurrent` 仍接收 `[0, 1)` 的位置，零比例返回 `+0`。准备好的插值和软行程、软速度条件路径里的 `UpdateCurrentLimits` 均在 Release 强制内联，沿用原运算和限值公式。[轴控制](../phasechord/src/motor/axis_controller.cpp)、[齿槽插值](../phasechord/src/motor/calibration.hpp)
 

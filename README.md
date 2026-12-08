@@ -1,6 +1,6 @@
 # PhaseChord FOC
 
-PhaseChord FOC 是运行在 STM32G431CBU6 上的单轴电机控制固件，支持电流、位置和速度控制，通过 UART 或 CAN 通信。PhaseChord 工作台用于设备诊断及模型、历史录波回放，并兼容旧固件的实时示波。当前固件的电流环波形使用外部示波器测量。工作台的命令行入口提供配置、校准和台架试验工具。
+PhaseChord FOC 是运行在 STM32G431CBU6 上的单轴电机控制固件，支持电流、位置、速度和纯阻抗控制，通过 UART 或 CAN 通信。PhaseChord 工作台用于设备诊断及模型、历史录波回放，并兼容旧固件的实时示波。当前固件的电流环波形使用外部示波器测量。工作台的命令行入口提供配置、校准和台架试验工具。
 
 ![工作台通过 UART 访问板上固件，外部控制端通过 CAN 通信，固件在板上完成电流采样和三相控制](docs/artifacts/system-overview.drawio.svg)
 

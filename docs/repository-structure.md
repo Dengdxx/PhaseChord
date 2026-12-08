@@ -49,8 +49,10 @@
 | `device/` | GUI 的串口诊断与实时会话 | 无独立测试目录 |
 | `commissioning/` | 校零与测阻任务及向导面板 | `tests/commissioning/` |
 | `hardware_guide/` | 任务目录、只读板图引导页、标定校准/试转/排查面板及执行桥接 | `tests/hardware_guide/` |
+| `motor_profile/` | 电机手册档案库的数据模型、导入导出与独立窗口 | `tests/motor_profile/` |
+| `tone/` | 电机音频注入控制器与界面页 | `tests/tone/` |
 | `cli/` | 命令入口、配置工作流、台架阶段和机械辨识 | `tests/cli/` |
-| `shell/` | 窗口框架和窗口按钮 | 现有 GUI 入口检查 |
+| `shell/` | 窗口框架、自适应标签和窗口按钮 | 现有 GUI 入口检查 |
 
 配置记录样本只服务 CLI 测试，放在 `tests/cli/fixtures/`。测试仍在 [`desktop/CMakeLists.txt`](../desktop/CMakeLists.txt) 注册。
 
@@ -60,6 +62,7 @@
 - `assets/wave/`：程序内置的模型录波 CSV。
 - `assets/hardware_guide/`：任务目录、症状导航配置、原测点配置、元件对应表和板图 PNG。
 - `assets/bench/`：程序内置的中文诊断提示。
+- `assets/motor_profiles/`：内置电机手册原始档案 JSON。
 - `examples/`：可复制修改的台架配置示例；程序也嵌入同一份示例。
 - `prototype/workbench.html`：独立可运行的工作台交互与响应式原型，复用 `assets/hardware_guide/` 板图，不参与构建或打包。
 
