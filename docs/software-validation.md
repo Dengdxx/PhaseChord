@@ -23,7 +23,7 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 | 编码器预取 | `encoder_pipeline`、`encoder_schedule`、`encoder_spi` | 拍号、首帧和完成时间的接收边界；ADC 本拍取帧、校准切换、开桥故障与下拍请求顺序；寄存器模型中的中断优先级、截止、传输错误和有界重读 |
 | 分段计时 | `control_profile_enabled`、`control_profile_disabled` | 完整/缺段帧、可选外环、DWT 回绕、复位，以及关闭宏无参数求值、打点或读计数副作用 |
 | 参数 | `config`、`config_transfer` | 配置格式、旧版迁移和模拟擦写中断 |
-| 通信 | `command`、`console`、`can_protocol`、`can_transport`、`axis_observation` | 命令解析、串口及 CAN 协议和传输，CAN 满 FIFO 丢帧、过期反馈取消及 Bus-Off 恢复，info/ready 只读回复、构建身份和输出容量；当前固件拒绝 trace 命令且空闲时不主动发送录波 |
+| 通信 | `command`、`console`、`isotp`、`can_protocol`、`can_transport`、`axis_observation` | 命令解析、串口与 CAN 协议/传输、ISO 15765-2 分片流控及 `N_Bs`/`N_Cr` 超时回绕，CAN 满 FIFO 丢帧、过期反馈取消及 Bus-Off 恢复，info/ready 只读回复、构建身份和输出容量；当前固件拒绝 trace 命令且空闲时不主动发送录波 |
 | 构建身份 | `build_revision`（安装 Git 时） | 独立 Git 夹具中提交后仅增量构建，核对 info 身份更新；覆盖打包引用，不修改当前仓库 HEAD |
 | Release 链接形态 | `fast_loop_artifacts`（Python 3；实际 ARM 反例需要 Clang 和 objdump） | ADC 向量与 SRAM 入口、采集到提交调用链、Flash 远跳 thunk、热函数内联（含软限值和齿槽插值）、诊断身份及反汇编归档 |
 | OpenOCD 入口 | `openocd_tools`（安装 PowerShell 7 时） | 模拟默认 Release/显式 ELF、Tcl 路径、非零退出码、只读命令和 SRAM/CCM 范围；不连接板卡 |
@@ -48,9 +48,10 @@ ctest --test-dir desktop/build/desktop -R '^(guide_spin|wave_data|wave_export|wa
 | --- | --- | --- |
 | 波形数据和界面 | `wave_data`、`wave_export`、`wave_plot`、`wave_analysis`、`wave_xy_plot`、`wave_page`、`workbench_gui_wave` | 实时帧解码、缓存回看、录波读写、时基和测量、X–Y 配对、直方计数和 FFT 频点及幅值 |
 | 波形绘制 | `wave_plot`、`wave_render_fallback`、`wave_render_startup_budget`（后两项为 Windows） | 实时窗刷新保留手动纵轴设置，按单位及自定义分组键（`trackGroup`）分轨显示，游标与样点测量，密集曲线的峰谷、断线和虚线，慢帧触发的自动减点及缩放恢复，原生 OpenGL 失败后的栅格绘制，以及基线子进程初始化预算 |
-| 自定义配色 | `appearance`、`workbench_gui_appearance`、`wave_plot` | 外观页入口、色轮、色阶、配色保存和换色后的波形视图 |
-| 数值调节控件 | `spin_control_render` | 浅深主题下，实际箭头像素、点击增减和负数文本宽度；防止小字号步进按钮空白 |
-| CLI 和台架流程 | `workbench_cli`、`native_bench`、`bench_stages`、`bench_trial_*`、`cli_regressions` | 命令入口、模拟串口与 CAN、P0 至 P6 兼容流程、单项动作、停机和异常处理 |
+| 自定义配色与页面入口 | `appearance`、`workbench_gui_appearance`、`workbench_gui_tone`、`workbench_gui_guide`、`wave_plot` | 外观页入口、色轮、色阶、配色保存、音频页与设备调试页离屏截图入口及换色后的波形视图 |
+| 窗口布局与响应式 | `workbench_layout`、`spin_control_render`、`workbench_layout_performance` | 主窗口自适应断点与页面布局切换、浅深主题数值步进按钮像素及交互缩放耗时预算 |
+| CLI 和台架流程 | `workbench_cli`、`native_bench`、`bench_stages`、`bench_trial_*`、`cli_regressions`、`can_isotp`、`gui_proxy` | 命令入口、模拟串口与 CAN、ISO-TP 管理通道、GUI 本机 IPC 代理（`--via-gui`）、P0 至 P6 兼容流程、单项动作、停机和异常处理 |
+| 电机音频 | `tone_controller`、`tone_page` | 音频预算与预检、逐音受理、状态丢失恢复、宽窄布局及演练设备应答 |
 | 调试单步接口 | `commissioning` | 单步接口的模拟结果、板卡 UID 与参数核对、校准取消及失联处理 |
 | 任务目录与快照核对 | `guide_model` | 任务/场景/PCB/网络引用校验，以及全量配置快照比较 |
 | 单项执行边界 | `task_execution` | 当前 UID/参数复核、float32 写后读回、准备拒绝、流式采集委托、取消与失步、限时及停机证据 |

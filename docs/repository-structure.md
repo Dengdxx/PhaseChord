@@ -46,13 +46,13 @@
 | --- | --- | --- |
 | `appearance/` | 配色、颜色选择器和外观页；颜色定义片段贴近实现 | `tests/appearance/` |
 | `wave/` | 录波数据、实时帧解析、导出、绘制与分析页 | `tests/wave/` |
-| `device/` | GUI 的串口诊断与实时会话 | 无独立测试目录 |
+| `device/` | GUI 的串口 / CAN 会话、ISO-TP 与本机代理服务器 | `tests/device/` |
 | `commissioning/` | 校零与测阻任务及向导面板 | `tests/commissioning/` |
 | `hardware_guide/` | 任务目录、只读板图引导页、标定校准/试转/排查面板及执行桥接 | `tests/hardware_guide/` |
-| `motor_profile/` | 电机手册档案库的数据模型、导入导出与独立窗口 | `tests/motor_profile/` |
+| `motor_profile/` | 电机手册档案库的数据模型、导入导出与主导航页签 | `tests/motor_profile/` |
 | `tone/` | 电机音频注入控制器与界面页 | `tests/tone/` |
 | `cli/` | 命令入口、配置工作流、台架阶段和机械辨识 | `tests/cli/` |
-| `shell/` | 窗口框架、自适应标签和窗口按钮 | 现有 GUI 入口检查 |
+| `shell/` | 窗口框架、自适应标签、数值控件与布局测试 | `tests/shell/` |
 
 配置记录样本只服务 CLI 测试，放在 `tests/cli/fixtures/`。测试仍在 [`desktop/CMakeLists.txt`](../desktop/CMakeLists.txt) 注册。
 

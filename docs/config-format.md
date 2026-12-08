@@ -33,7 +33,7 @@
 | 56 | `iq_slew_a_s` | 电流模式指令变化率（A/s），为零时直接阶跃。`stop_ramp_a_s` 单独控制停机。 |
 | 57–59 | `resistance_feedforward_enabled`、`inductance_feedforward_enabled`、`back_emf_feedforward_enabled`（uint32） | 三项 dq 电压前馈的独立开关，0 或 1。反电势前馈要求有效 Kt 和极对数。 |
 | 60–63 | `inertia_kg_m2`、`friction_positive_nm`、`friction_negative_nm`、`friction_blend_turns_s` | 折算至电机轴的惯量、正反向摩擦力矩幅值、摩擦平滑过零速度。前三项默认零，过零宽度默认 0.01 圈/s。 |
-| 64–67 | `outer_loop_mode` (`uint32`)、`cascade_position_kp`、`velocity_kp`、`velocity_ki` | 外环模式 0 为单外环，1 为三级串联且是默认值。后三项分别为位置比例增益 s⁻¹、速度比例增益 N·m/(rev/s)、速度积分增益 N·m/rev，默认均为 0。 |
+| 64–67 | `outer_loop_mode` (`uint32`)、`cascade_position_kp`、`velocity_kp`、`velocity_ki` | 外环模式 `0` 为单外环，`1` 为串联外环且是默认值。后三项分别为位置比例增益 s⁻¹、速度比例增益 N·m/(rev/s)、速度积分增益 N·m/rev，默认均为 0。 |
 | 68 | `velocity_integral_limit_nm` | 串联速度积分上限（N·m），默认 0。设为 0 时沿用力矩上限，大于 0 时取它与力矩上限中较小者（v4 新增）。 |
 
 轨迹、跟随误差、软限位和前馈默认关闭。应用配置会重建估计器，原有机械参考随之失效。[设置软限位与机械参考](bringup.md#使用运动限位)

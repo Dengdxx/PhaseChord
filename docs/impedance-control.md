@@ -11,6 +11,10 @@ Iq  = limited(tau) / Kt
 
 五个设定在控制锁内一次替换，约 1 kHz 外环使用同一份设定，默认在本拍 PWM 成功提交后生成下一拍 Iq。两次外环之间收到多帧时采用最后一份完整设定；不混合不同帧的字段。原 20 kHz 电流环、力矩限幅、方向性 Iq 限幅、电压限幅、软行程、超速与跟随误差保护继续生效。[轴控制器](../phasechord/src/motor/axis_controller.cpp)、[伺服](../phasechord/src/motor/servo.cpp)
 
+![1 kHz 单轴阻抗模式在控制锁内替换五字段 SI 目标，纯 PD 刚度/阻尼与直接前馈经力矩限幅后换算 Iq_base](artifacts/impedance-control-loop.drawio.svg)
+
+[查看原图（SVG，可放大）](artifacts/impedance-control-loop.drawio.svg)
+
 阻抗律不使用原位置 PID 的积分、轨迹规划、惯量、摩擦或齿槽补偿。电流环的 R/L 与反电势电压前馈仍按配置工作。`omega_ref` 只参与阻尼项，不会自动积分推进 `q_ref`；连续轨迹须由主机同时给出位置与速度。`Kp=Kd=0` 合法，用于纯前馈；全部为零时目标力矩精确为零。
 
 ## 启动与退出
@@ -29,11 +33,11 @@ Iq  = limited(tau) / Kt
 
 单轴通过 USART1（921600 baud，8N1）控制时，不需要问答绑定的高频二进制帧：
 
-- **下行命令**：`impedance <q_ref> <omega_ref> <Kp> <Kd> <tau_ff>`，单位依次为 `rad`、`rad/s`、`N·m/rad`、`N·m·s/rad`、`N·m`。参数按 SI 浮点解析，直接受板上 `torque_limit_nm`、`velocity_limit_turns_s` 与软行程约束（不受经典 CAN 8 字节打包量程天花板限制）。
-- **命令回执**：串口返回一行 JSON，含受理结果、`state`、`fault` 及当拍 `q`、`omega`、`iq` 与有效性标记 `valid:[q,omega,iq]`；被拒时附带原因字段（`impedance_state`、`impedance_parameter`、`velocity_limit`、`torque_limit`、`soft_travel`）。
-- **解耦高速观测**：配合已有 `stream on [Hz]`（最高 500 Hz），串口推流中的状态名正确报告 `"impedance"`，可实现低频按需调参或定时续期保活与高频状态回传分离。
+- 下行命令：`impedance <q_ref> <omega_ref> <Kp> <Kd> <tau_ff>`，单位依次为 `rad`、`rad/s`、`N·m/rad`、`N·m·s/rad`、`N·m`。参数按 SI 浮点解析，直接受板上 `torque_limit_nm`、`velocity_limit_turns_s` 与软行程约束（不受经典 CAN 8 字节打包量程天花板限制）。
+- 命令回执：串口返回一行 JSON，含受理结果、`state`、`fault` 及当拍 `q`、`omega`、`iq` 与有效性标记 `valid:[q,omega,iq]`；被拒时附带原因字段（`impedance_state`、`impedance_parameter`、`velocity_limit`、`torque_limit`、`soft_travel`）。
+- 解耦高速观测：配合已有 `stream on [Hz]`（最高 500 Hz），串口推流中的状态名正确报告 `"impedance"`，可实现低频按需调参或定时续期保活与高频状态回传分离。
 
-Qt 上位机实机链路尚未接通，界面改造待原型确认后再同步。
+Qt 工作台在 **设备调试 → 电机试转 → 外环 → 阻抗** 子模式下已接入串口（`impedance` + `stream` 200 Hz 推流）、CAN（`0x100 + node` 与 `0x200 + node` 实机帧）及模拟模式，支持 SI 单位目标、回执状态与边界预检；实际功率级验收仍按[实板验证](hardware-validation.md#阻抗控制)执行。
 
 ## CAN 地址和兼容性
 

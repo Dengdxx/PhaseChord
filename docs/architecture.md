@@ -6,11 +6,11 @@
 
 ## 从电流指令到 PWM
 
-![前台在控制锁内受理轴请求，采样中断完成位置估计和伺服计算，板层检查并提交输出，独立保护路径可直接关桥](artifacts/firmware-control-path.drawio.svg)
+![前台在控制锁内受理轴请求，采样中断完成位置估计与电流环并提交输出，提交后按需推进 1 kHz 外环，独立保护路径可直接关桥](artifacts/firmware-control-path.drawio.svg)
 
 [查看原图（SVG，可放大）](artifacts/firmware-control-path.drawio.svg)
 
-图按执行上下文分组，箭头表示调用或数据交付，双向箭头表示观测与估计结果的交换。虚线为独立保护路径。TIM2 检查 PWM 提交和编码器预取的截止点，硬件 break 无需等待中断即可清除 MOE。直接 PWM 测试和电压式校准绕过图中的伺服计算，开桥、关桥和三相提交仍由板层检查。[采样钩子](../phasechord/src/motor/axis.cpp)、[板层时序与保护](../phasechord/src/board/g431_io.c)
+图按执行上下文分组，箭头表示调用或数据交付，双向箭头表示观测与估计结果的交换。虚线为独立保护路径。默认异步构建中 ADC 采样中断优先级为 2，可被优先级 1 的 SPI/DMA/TIM7 编码器预取服务抢占；TIM2 截止检查和硬件 break 维持优先级 0，无需等待下拍即可清除 MOE。直接 PWM 测试和电压式校准绕过图中的伺服计算，开桥、关桥和三相提交仍由板层检查。[采样钩子](../phasechord/src/motor/axis.cpp)、[板层时序与保护](../phasechord/src/board/g431_io.c)
 
 1. 上电后，`main` 初始化外设并调用 `Axis_Init`，再在主循环中调用 `Axis_Poll`。串口接收器组装出完整的一行后，调用 `Axis_Command` 解析命令。CAN 路径经 `Axis_CanCommand` 进入同一个轴控制器。[`main.c`](../phasechord/Core/Src/main.c)、[`console.c`](../phasechord/src/communication/console.c)、[`command.c`](../phasechord/src/communication/command.c)、[`can.c`](../phasechord/src/communication/can.c)
 2. 串口命令 `iq` 转为 `kCurrentTarget` 请求。`Dispatch` 在控制锁内取得板层快照，再调用 `AxisController::Request`。轴需已进入电流模式，目标绝对值不得超过 `current_limit_a`。启动电流模式由轴和板层共同检查。[`axis.cpp`](../phasechord/src/motor/axis.cpp)、[`axis_controller.cpp`](../phasechord/src/motor/axis_controller.cpp)
@@ -25,7 +25,7 @@
 
 轴配置时预构造禁用态的 `startup_servo_`，包含当前 R/L、PI 增益和全局电流限值。电流、位置、阻抗或空闲发声启动时，在轴锁内复位驱动状态、复制模板并切换模式，位置目标仍从实测位置起步，减少屏蔽 ADC 期间的构造计算。齿槽校准使用专用限流；取消后再次启动闭环会恢复模板中的全局限值，重新配置则刷新模板。[启动与重配实现](../phasechord/src/motor/axis_controller.cpp)、[启动回归](../phasechord/tests/motor/axis_controller_test.cpp)
 
-默认在成功提交 PWM 后推进位置外环与轨迹，新的 Iq 目标供下一拍使用；跟随误差保护仍在提交前检查当前已发布的参考。电流模式不调用后置外环。默认采用下一峰值锁存，同拍谷底保留为可选构建；诊断分段计时另行开启。具体时刻、开关和实板对照见[快环提交余量](fast-loop-experiments.md)。
+默认在成功提交 PWM 后推进 1 kHz 外环（`StepOuter` 或纯阻抗 `StepImpedance`）与参考生成，新的 `Iq` 目标供下一拍使用；跟随误差保护仍在提交前检查当前已发布的参考。电流和开环模式不调用后置外环。默认采用下一峰值锁存，同拍谷底保留为可选构建；诊断分段计时另行开启。具体时刻、开关和实板对照见[快环提交余量](fast-loop-experiments.md)。
 
 ### 编码器预取与后置外环
 

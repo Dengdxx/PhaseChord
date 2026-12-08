@@ -10,19 +10,20 @@ PhaseChord 是使用 C++、Qt Widgets 和 Qwt 的桌面工作台。台架调试�
 
 日常调试从连接设备直接开始。新功能不得要求用户先建会话、选择记录目录或导入批准 JSON。标定、试转和保存只确认与本次操作有关的条件，设备身份和参数由工作台读回。
 
-- **设备调试** 统一提供设备状态详情、**标定校准**（默认页签，含 **标定参数…** 弹窗、四项标定及保存/重启核对）、**电机试转**（开环/电流/外环目标控制、停机态 RAM 调参、急停及 `WavePlot` 三轨同步示波）和 **故障排查**（症状分组检索与只读工程板图定位）。设备状态详情可按动作就绪或阻塞原因直接跳转至对应功能区或工程板图。[标定校准](src/hardware_guide/guide_calibration_panel.cpp)、[电机试转面板](src/hardware_guide/guide_spin_panel.cpp)、[故障排查面板](src/hardware_guide/guide_library_panel.cpp)、[任务目录](assets/hardware_guide/tasks.json)
-- **波形分析** 用于回放和对照模型、历史录波，并兼容旧固件的串口实时样点与上位机缓存。当前固件已移除快环串口录波，电流波形使用外部示波器测量。基线和候选按动作对齐。可以测量样点与游标间的差值，也可以用 X–Y 图、条形图、直方图和频谱分析所选时间窗。
-- **电机档案** 保存厂家手册中的固有资料。每款电机独立增删原文字段，接受缺项、同名不同条件、文本范围和空单位；保留原始精度与单位，不补齐或推导控制参数。档案库保存在电脑上，通过独立窗口查看、编辑和 JSON 导入导出；选择档案不修改 MCU、装配标定或运行参数。[格式与边界](../docs/motor-profile-format.md)
+- **设备调试**（默认页签）包含 **标定校准**（含 **标定参数…** 弹窗、四项标定及保存/重启核对）、**电机试转**（开环、电流内环、串联/单环外环与 1 kHz 参考曲线、单轴阻抗控制、停机态 RAM 调参、急停及 `WavePlot` 多轨实时示波）与 **故障排查**（症状分组检索与只读工程板图定位）。顶栏的 **状态详情** 弹窗汇总固件就绪与阻塞原因，并可跳转到对应功能区或工程板图。[标定校准](src/hardware_guide/guide_calibration_panel.cpp)、[电机试转面板](src/hardware_guide/guide_spin_panel.cpp)、[故障排查面板](src/hardware_guide/guide_library_panel.cpp)、[任务目录](assets/hardware_guide/tasks.json)
+- **电机音频** 与设备共用串口、CAN ISO-TP 或模拟连接，展示允许频段、可用相压（25%）与过流纹波预算（50%），支持 4 通道即时单音、和弦与内置提示音测试，试转期间自动让出通道。当前在电流或位置闭环可叠加发声，纯阻抗模式按固件约束拒绝。[电机音频页](src/tone/tone_page.cpp)、[音频控制器](src/tone/tone_controller.hpp)
+- **波形分析** 用于回放和对照模型、历史录波，并兼容旧固件（`fw < 5`）的串口实时样点与上位机缓存。当前固件已移除快环串口录波，电流波形使用外部示波器测量。基线和候选按动作对齐，可测量样点与游标差值，并用 X–Y 图、条形图、直方图和频谱分析选定时窗。[波形页](src/wave/wave_page.cpp)
+- **电机档案** 作为主导航页签保存厂家手册的固有资料。每款电机可独立增删原文字段，保留原始精度与单位，不补齐或推导控制参数；支持 JSON 导入导出。选择或修改档案不会改写 MCU 或运行参数。[电机档案页](src/motor_profile/motor_profile_page.cpp)、[格式与边界](../docs/motor-profile-format.md)
 
 ## 操作边界
 
-![状态详情只查询；任务页逐项确认后复用 CLI 执行器，允许白名单 RAM 与独立保存；波形页只控制旧固件录波起停，完整配置和其他参数走 CLI](../docs/artifacts/data-workbench-boundaries.drawio.svg)
+![状态详情只查询，设备调试经确认写 31 键 RAM 与独立保存，电机音频受预算限制，波形分析与电机档案本地处理，完整配置走 CLI](../docs/artifacts/data-workbench-boundaries.drawio.svg)
 
 [查看原图（SVG，可放大）](../docs/artifacts/data-workbench-boundaries.drawio.svg)
 
-**状态详情** 查询板卡身份、采样、保护和七种动作的就绪原因，可读取当前 RAM 或导出备份。**故障排查** 与工程板图详情仅提供只读排查引导与触点定位，不提交审批表单；所有受控写 RAM、标定、试转和保存到 Flash 均直接面向设备状态确认执行。**波形分析** 可控制旧固件串口录波的起停。[测点配置](assets/hardware_guide/guide.json)、[板图与引导页](src/hardware_guide/hardware_guide_page.cpp)
+**状态详情** 查询板卡身份、采样、保护和七项核心动作的就绪原因（连接刷新时一并核对 `impedance` 与 `tone` 就绪状态），可读取当前 RAM 或导出备份。**故障排查** 与工程板图详情仅提供只读排查引导与触点定位，不提交审批表单；所有受控写 RAM、标定、试转、音频测试和保存到 Flash 均直接面向设备状态执行。**波形分析** 保留对旧固件（`fw < 5`）串口录波起停的兼容。[测点配置](assets/hardware_guide/guide.json)、[板图与引导页](src/hardware_guide/hardware_guide_page.cpp)
 
-GUI RAM 可在关桥空闲态编辑标定参数（`calibration_*` 6 项）、台架、电流环及外环调参字段，逐键 `set` 后立即 `get` 比对读回。配置保存另行确认执行。`pwm_hz`、`stop_ramp_a_s`、`command_timeout_ms` 等保护类参数及完整配置的备份/差异/恢复/换机走 CLI `config`；各类单向/对照 CLI 试验走 `run` / `trial`。
+GUI RAM 可在关桥空闲态编辑 31 个白名单键（`calibration_*` 6 项与试转 25 项，另有 `min_duty`、`stop_ramp_a_s`、`command_timeout_ms` 3 项只读保护键随读回展示），逐键 `set` 后立即 `get` 比对读回。配置保存另行确认执行。`pwm_hz`、`stop_ramp_a_s`、`command_timeout_ms` 等保护参数写入及完整配置的备份/差异/恢复/换机走 CLI `config`；各类单向/对照 CLI 试验走 `run` / `trial`。
 
 RAM 批量写入失败不回滚：已完成读回的键同步到界面，尚未确认的写入须重新读取 RAM 核对。试转启动预检期间停止或关闭窗口会取消后续启动；闭环正常停止的等待期依据设备限流和 `stop_ramp_a_s` 计算，期间仍可急停，停机触发的固件故障继续锁存显示。
 
