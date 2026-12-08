@@ -51,8 +51,8 @@ const std::array<Item, 4> items{
       u"正反向扫转，确定编码器方向和换相电角度偏置；勾选误差表时，同一次扫转还会生成 256 点角度校正表。"_s,
       u"核对极对数，卸除外载，确认转轴可低负载自由转动，正反两个方向均有整圈以上行程。"_s},
      {"algorithm.cogging-calibration", "cogging", u"齿槽补偿"_s, u"齿槽标定"_s,
-      u"在 256 个机械位置双向驻留，测量抵消齿槽力矩所需的电流。"_s,
-      u"先验证电流闭环和位置保持，卸除周期性外负载并留出完整行程。"_s}}};
+      u"正反向变速闭环扫转，在 256 个机械位置学习抵消齿槽力矩所需的电流。"_s,
+      u"先验证电流闭环和位置保持，卸除周期性外负载并留出双向多圈转动行程。"_s}}};
 int taskIndex(const QString& task) {
   if (task == "sense.zero") return 0;
   if (task == "cal.r" || task == "cal.l" || task == "cal.rl") return 1;
@@ -120,7 +120,7 @@ constexpr std::array<CalParamSpec, 6> kCalParamSpecs{{
     {"calibration_resistance_max_beta_ratio", u"测阻正交电流比上限", u"", 0.0,
      5.0, 0.05, 3, 0.0},
     {"calibration_settle_s", u"校准稳定等待", u"s", 0.01, 10.0, 0.05, 3, 0.1},
-    {"calibration_speed_turns_s", u"换相扫描转速", u"rev/s", 0.01, 10.0, 0.05,
+    {"calibration_speed_turns_s", u"校准扫转转速", u"rev/s", 0.01, 10.0, 0.05,
      3, 0.2},
 }};
 

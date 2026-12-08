@@ -20,7 +20,7 @@
 | 24–25 | `command_timeout_ms`、`commutation_calibrated` (`uint32`) | 远程命令超时范围为 1 至 10000 ms，默认 500 ms。换相有效状态为 0 或 1，默认 0。 |
 | 26–31 | `offset_a`、`offset_b`、`offset_c`、`gain_a`、`gain_b`、`gain_c` (`float32`) | A/B/C 相零偏 counts 和带符号增益 A/count |
 | 32 | `current_zero_valid_mask` (`uint32`) | 位 0、1、2 对应 A、B、C 相零偏有效，默认全清。该字段对 `set` 只读，校零会更新有效位，改动某相零偏会清除该相有效位。 |
-| 33–36 | `calibration_voltage_v`、`calibration_current_a`、`calibration_speed_turns_s`、`calibration_settle_s` (`float32`) | 校准电压 V、电流 A、机械速度 turn/s、稳定等待 s |
+| 33–36 | `calibration_voltage_v`、`calibration_current_a`、`calibration_speed_turns_s`、`calibration_settle_s` (`float32`) | 校准电压 V、电流 A（含齿槽标定伺服限流）、扫转及齿槽精调机械速度 turn/s、稳定等待 s |
 | 37–38 | `deadtime_comp_v`、`deadtime_blend_a` (`float32`) | 死区补偿幅值 V、过零过渡宽度 A |
 | 39–40 | `encoder_correction_enabled`、`cogging_enabled` (`uint32`) | 编码器校正与齿槽补偿的使能位，取 `0` 或 `1` |
 | 41–42 | `encoder_correction_scale_turns`、`cogging_scale_a` (`float32`) | 编码器校正表与齿槽补偿表的满幅比例，单位分别为 turns 和 A |

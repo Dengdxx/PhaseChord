@@ -20,8 +20,8 @@
     },
     cogging: {
       title: '齿槽标定',
-      description: '在 256 个机械位置双向驻留，测量抵消齿槽力矩所需的电流。',
-      setup: '确认电流环和位置保持已验证，卸除周期性外负载，并留出完整行程。'
+      description: '正反向变速闭环扫转，在 256 个机械位置学习抵消齿槽力矩所需的电流。',
+      setup: '确认电流环和位置保持已验证，卸除周期性外负载，并留出双向多圈转动行程。'
     }
   };
   const CAL_PARAM_SPECS = [
@@ -30,7 +30,7 @@
     ['calibration_resistance_target_a', '测阻目标电流', 'A', 0, 30, 0.05, 2, 0],
     ['calibration_resistance_max_beta_ratio', '测阻正交电流比上限', '', 0, 5, 0.05, 2, 0],
     ['calibration_settle_s', '校准稳定等待', 's', 0.01, 10, 0.05, 2, 0.1],
-    ['calibration_speed_turns_s', '换相扫描转速', 'rev/s', 0.01, 10, 0.05, 2, 0.2]
+    ['calibration_speed_turns_s', '校准扫转转速', 'rev/s', 0.01, 10, 0.05, 2, 0.2]
   ];
 
   let selected = urlParams.get('calFault') === 'motion' ? 'rl' : 'sweep';
