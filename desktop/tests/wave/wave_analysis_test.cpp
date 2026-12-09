@@ -77,6 +77,68 @@ void checkSpectrumPointCounts() {
   }
 }
 
+QVector<QVector<QPointF>> seriesSamples(const QwtPlot& plot) {
+  QVector<QVector<QPointF>> result;
+  for (const auto* item : plot.itemList(QwtPlotItem::Rtti_PlotCurve)) {
+    const auto* curve = static_cast<const QwtPlotCurve*>(item);
+    QVector<QPointF> points;
+    for (size_t i = 0; i < curve->dataSize(); ++i) {
+      points.append(curve->sample(i));
+    }
+    result.append(points);
+  }
+  return result;
+}
+
+void checkHistogramCacheSemantics() {
+  WaveAnalysis analysis;
+  analysis.setMode(WaveAnalysis::Mode::Histogram);
+  auto* plot = analysis.findChild<QwtPlot*>("waveAnalysisPlot");
+  auto* bins = analysis.findChild<QSpinBox*>("waveHistogramBins");
+  auto* automatic = analysis.findChild<QCheckBox*>();
+  check(plot && bins && automatic, "Histogram controls missing");
+  const double missing = std::numeric_limits<double>::quiet_NaN();
+  WavePlotChannel first{
+      "a", "A", {{0, 0}, {1, 1}, {2, 2}, {3, missing}}, {{0, 10}, {1, 11}}};
+  WavePlotChannel second{"b", "A", {{0, 5}, {1, 5.5}}, {}};
+  const QVector<WavePlotChannel> data{first, second};
+  analysis.setChannels(data, 0, 3);
+  const auto cached = seriesSamples(*plot);
+  check(cached.size() == 3, "Each run of both channels must keep a histogram");
+  analysis.setChannels(data, 0, 3);
+  check(seriesSamples(*plot) == cached,
+        "Reusing the same histogram source must keep identical counts");
+
+  automatic->setChecked(false);
+  QCoreApplication::processEvents();
+  auto* lower = analysis.findChild<QDoubleSpinBox*>("waveHistogramLower");
+  auto* upper = analysis.findChild<QDoubleSpinBox*>("waveHistogramUpper");
+  check(lower && upper, "Manual histogram range controls missing");
+  lower->setValue(0);
+  upper->setValue(12);
+  bins->setValue(6);
+  const auto manual = seriesSamples(*plot);
+  analysis.setChannels(data, 0, 3);
+  check(seriesSamples(*plot) == manual,
+        "Manual bins and range must survive a cached refresh");
+  const auto range = analysis.rangeAxes();
+  check(range.size() == 2 && range.at(0).apply(-1.0, 4.0),
+        "Histogram manual x range must still apply");
+  analysis.setChannels(data, 0, 3);
+  check(plot->axisScaleDiv(QwtPlot::xBottom).lowerBound() == -1.0 &&
+            plot->axisScaleDiv(QwtPlot::xBottom).upperBound() == 4.0,
+        "Cached histogram refresh must keep the manual range");
+  analysis.resetView();
+  check(plot->axisAutoScale(QwtPlot::xBottom) &&
+            plot->axisAutoScale(QwtPlot::yLeft),
+        "Reset must unlock both axes while reusing cached histogram values");
+
+  first.baseline[1].setY(30);
+  analysis.setChannels({first, second}, 0, 3);
+  check(seriesSamples(*plot) != manual,
+        "Changed source identities must invalidate old histogram results");
+}
+
 void mouse(QWidget* target, QEvent::Type type, const QPoint& point,
            Qt::MouseButton button, Qt::MouseButtons buttons) {
   QMouseEvent event(type, point, target->mapToGlobal(point), button, buttons,
@@ -99,6 +161,7 @@ int main(int argc, char** argv) {
   QApplication app(argc, argv);
   try {
     checkSpectrumPointCounts();
+    checkHistogramCacheSemantics();
     WaveAnalysis analysis;
     auto* plot = analysis.findChild<QwtPlot*>("waveAnalysisPlot");
     check(plot, "Analysis chart missing");

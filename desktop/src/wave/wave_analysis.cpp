@@ -231,6 +231,70 @@ QString sourceName(const WavePlotChannel& channel, bool compare,
   }
   return channel.name + (candidate ? u" · 候选"_s : u" · 基线"_s);
 }
+
+// 直方图缓存以不可变样点缓冲身份定位。调用方重新导入会换成新缓冲，
+// 从而自然失效；窗口、分箱范围和分箱数计入同一键。
+struct HistogramSource {
+  const void* data = nullptr;
+  qsizetype size = 0;
+
+  bool operator==(const HistogramSource& other) const {
+    return data == other.data && size == other.size;
+  }
+};
+
+struct HistogramKey {
+  HistogramSource source;
+  double min_s = 0.0;
+  double max_s = 0.0;
+  double minimum = 0.0;
+  double maximum = 0.0;
+  int bins = 0;
+
+  bool operator==(const HistogramKey& other) const {
+    return source == other.source && min_s == other.min_s &&
+           max_s == other.max_s && minimum == other.minimum &&
+           maximum == other.maximum && bins == other.bins;
+  }
+};
+
+struct HistogramCacheEntry {
+  HistogramKey key;
+  QVector<QPointF> points;
+};
+
+// 自动分箱范围由同单位全部通道共同决定，单次扫描后按这些源缓冲和窗口复用。
+struct AutoBinsKey {
+  QString unit;
+  double min_s = 0.0;
+  double max_s = 0.0;
+  QVector<HistogramSource> sources;
+
+  bool operator==(const AutoBinsKey& other) const {
+    return unit == other.unit && min_s == other.min_s && max_s == other.max_s &&
+           sources == other.sources;
+  }
+};
+
+// 只有两轮样点缓冲仍是同一批数据时才允许命中旧缓存。来源更换后必须清空，
+// 不能依赖可能被释放并复用的裸指针地址。
+bool SameSources(const QVector<WavePlotChannel>& first,
+                 const QVector<WavePlotChannel>& second) {
+  if (first.size() != second.size()) {
+    return false;
+  }
+  for (qsizetype i = 0; i < first.size(); ++i) {
+    const auto& a = first[i];
+    const auto& b = second[i];
+    if (a.baseline.constData() != b.baseline.constData() ||
+        a.baseline.size() != b.baseline.size() ||
+        a.candidate.constData() != b.candidate.constData() ||
+        a.candidate.size() != b.candidate.size()) {
+      return false;
+    }
+  }
+  return true;
+}
 }  // namespace
 
 struct WaveAnalysis::State {
@@ -280,6 +344,10 @@ struct WaveAnalysis::State {
   QVector<QwtPlotCurve*> curves;
   QVector<QwtPlotMarker*> latest_labels;
   QVector<qsizetype> colors;
+  std::optional<AutoBinsKey> auto_bins_key;
+  double auto_bins_minimum = 0.0;
+  double auto_bins_maximum = 0.0;
+  QVector<HistogramCacheEntry> histogram_cache;
   bool auto_x = true;
   bool auto_y = true;
   bool drag_middle = false;
@@ -485,27 +553,46 @@ void WaveAnalysis::State::refresh() {
   double minimum = lower->value();
   double maximum = upper->value();
   if (mode == Mode::Histogram && automatic_bins->isChecked()) {
-    minimum = std::numeric_limits<double>::infinity();
-    maximum = -minimum;
+    AutoBinsKey key;
+    key.unit = selected_unit;
+    key.min_s = min_s;
+    key.max_s = max_s;
     for (const auto& channel : channels) {
       if (channel.unit != selected_unit) {
         continue;
       }
       for (const auto* points : {&channel.baseline, &channel.candidate}) {
-        const auto samples = inTimeRange(*points, min_s, max_s);
-        for (auto p = samples.begin; p != samples.end; ++p) {
-          if (std::isfinite(p->y())) {
-            minimum = std::min(minimum, p->y());
-            maximum = std::max(maximum, p->y());
+        key.sources.append({points->constData(), points->size()});
+      }
+    }
+    if (!auto_bins_key || !(*auto_bins_key == key)) {
+      minimum = std::numeric_limits<double>::infinity();
+      maximum = -minimum;
+      for (const auto& channel : channels) {
+        if (channel.unit != selected_unit) {
+          continue;
+        }
+        for (const auto* points : {&channel.baseline, &channel.candidate}) {
+          const auto samples = inTimeRange(*points, min_s, max_s);
+          for (auto p = samples.begin; p != samples.end; ++p) {
+            if (std::isfinite(p->y())) {
+              minimum = std::min(minimum, p->y());
+              maximum = std::max(maximum, p->y());
+            }
           }
         }
       }
+      if (minimum == maximum) {
+        const double padding = std::max(0.000001, std::abs(minimum) * 0.05);
+        minimum -= padding;
+        maximum += padding;
+      }
+      auto_bins_key = std::move(key);
+      auto_bins_minimum = minimum;
+      auto_bins_maximum = maximum;
     }
-    if (minimum == maximum) {
-      const double padding = std::max(0.000001, std::abs(minimum) * 0.05);
-      minimum -= padding;
-      maximum += padding;
-    }
+    minimum = auto_bins_minimum;
+    maximum = auto_bins_maximum;
   }
 
   QVector<AnalysisSeries> result;
@@ -531,9 +618,31 @@ void WaveAnalysis::State::refresh() {
           }
           ++latest_slots;
           break;
-        case Mode::Histogram:
-          data = histogram(samples, minimum, maximum, bins->value());
+        case Mode::Histogram: {
+          const HistogramKey key{{points.constData(), points.size()},
+                                 min_s,
+                                 max_s,
+                                 minimum,
+                                 maximum,
+                                 bins->value()};
+          const auto cached =
+              std::find_if(histogram_cache.begin(), histogram_cache.end(),
+                           [&key](const HistogramCacheEntry& entry) {
+                             return entry.key == key;
+                           });
+          if (cached != histogram_cache.end()) {
+            data = cached->points;
+          } else {
+            data = histogram(samples, minimum, maximum, bins->value());
+            // 只保留最近若干组，避免换窗口或参数时逐组累积分箱结果。
+            constexpr qsizetype kHistogramCacheLimit = 8;
+            if (histogram_cache.size() >= kHistogramCacheLimit) {
+              histogram_cache.removeFirst();
+            }
+            histogram_cache.append({key, data});
+          }
           break;
+        }
         case Mode::Spectrum:
           data = spectrum(samples, fft_count);
           break;
@@ -840,6 +949,10 @@ void WaveAnalysis::setMode(Mode mode) {
 void WaveAnalysis::setChannels(const QVector<WavePlotChannel>& channels,
                                double min_s, double max_s) {
   auto& s = *state_;
+  if (!SameSources(s.channels, channels)) {
+    s.histogram_cache.clear();
+    s.auto_bins_key.reset();
+  }
   s.channels = channels;
   s.min_s = min_s;
   s.max_s = max_s;
