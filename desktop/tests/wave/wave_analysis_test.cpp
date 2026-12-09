@@ -11,6 +11,7 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QContextMenuEvent>
 #include <QDoubleSpinBox>
 #include <QLabel>
@@ -39,6 +40,43 @@ const QwtPlotCurve& onlyCurve(const QwtPlot& plot) {
   return *static_cast<const QwtPlotCurve*>(curves.front());
 }
 
+void checkSpectrumPointCounts() {
+  WaveAnalysis analysis;
+  analysis.setMode(WaveAnalysis::Mode::Spectrum);
+  auto* plot = analysis.findChild<QwtPlot*>("waveAnalysisPlot");
+  auto* fft = analysis.findChild<QComboBox*>("waveFftCount");
+  const double missing = std::numeric_limits<double>::quiet_NaN();
+  constexpr double pi = 3.14159265358979323846;
+  for (int count : {32, 64, 512, 4096, 32}) {
+    fft->setCurrentIndex(fft->findData(count));
+    WavePlotChannel channel{"spectrum", "A", {}, {}};
+    const int bin = count / 8;
+    for (int block = 0; block < 2; ++block) {
+      for (int i = 0; i < count; ++i) {
+        const double value =
+            0.3 +
+            (block == 0 ? 9.0 : 2.0) * std::sin(2 * pi * bin * i / count) +
+            0.2 * (i % 2 ? -1 : 1);
+        channel.baseline.append({(block * (count + 1) + i) / 8192.0, value});
+      }
+      if (block == 0) channel.baseline.append({count / 8192.0, missing});
+    }
+    channel.baseline.append({3.0, 100});
+    for (int repeat = 0; repeat < 2; ++repeat) {
+      analysis.setChannels({channel}, 0, 3);
+      const auto& curve = onlyCurve(*plot);
+      check(curve.dataSize() == static_cast<size_t>(count / 2 + 1),
+            "Changing FFT count must preserve all one-sided bins");
+      check(curve.sample(bin).x() == bin * 8192.0 / count &&
+                std::abs(curve.sample(bin).y() - 2.0) < 1e-9,
+            "FFT must use the latest complete continuous block at every count");
+      check(std::abs(curve.sample(0).y() - 0.3) < 1e-9 &&
+                std::abs(curve.sample(count / 2).y() - 0.2) < 1e-9,
+            "Hann gain and single-sided DC/Nyquist amplitudes must persist");
+    }
+  }
+}
+
 void mouse(QWidget* target, QEvent::Type type, const QPoint& point,
            Qt::MouseButton button, Qt::MouseButtons buttons) {
   QMouseEvent event(type, point, target->mapToGlobal(point), button, buttons,
@@ -60,6 +98,7 @@ QMenu* cursorMenu(WaveAnalysis& analysis, QwtPlot* plot, double value) {
 int main(int argc, char** argv) {
   QApplication app(argc, argv);
   try {
+    checkSpectrumPointCounts();
     WaveAnalysis analysis;
     auto* plot = analysis.findChild<QwtPlot*>("waveAnalysisPlot");
     check(plot, "Analysis chart missing");

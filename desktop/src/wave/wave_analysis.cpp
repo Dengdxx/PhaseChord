@@ -106,6 +106,35 @@ QVector<QPointF> histogram(VisibleSamples samples, double minimum,
   return result;
 }
 
+// 复用当前点数的 Hann 窗和各级旋转因子。FFT 本身仍按 O(N log N)
+// 执行，这里只避免每次频谱分析重新求三角函数。
+struct SpectrumTables {
+  int count = 0;
+  QVector<double> hann;
+  QVector<std::complex<double>> twiddles;
+};
+
+const SpectrumTables& spectrumTables(int count) {
+  thread_local SpectrumTables cached;
+  if (cached.count == count) {
+    return cached;
+  }
+  cached.count = count;
+  cached.hann.resize(count);
+  for (int i = 0; i < count; ++i) {
+    cached.hann[i] = 0.5 - 0.5 * std::cos(2.0 * kPi * i / count);
+  }
+  cached.twiddles.clear();
+  cached.twiddles.reserve(count - 1);
+  // 各级因子按 width 递增连续存放，FFT 循环只需累加本级的 width/2。
+  for (int width = 2; width <= count; width *= 2) {
+    for (int i = 0; i < width / 2; ++i) {
+      cached.twiddles.append(std::polar(1.0, -2.0 * kPi * i / width));
+    }
+  }
+  return cached;
+}
+
 // 从可见窗尾部寻找最新一段连续且等间隔的样点。NaN
 // 断点及缺包后的较长周期均截断这段数据。
 QVector<QPointF> spectrum(VisibleSamples samples, int count) {
@@ -138,10 +167,10 @@ QVector<QPointF> spectrum(VisibleSamples samples, int count) {
     return {};
   }
 
+  const auto& tables = spectrumTables(count);
   QVector<std::complex<double>> values(count);
   for (int i = 0, index = 0; i < count; ++i) {
-    const double window = 0.5 - 0.5 * std::cos(2.0 * kPi * i / count);
-    values[index] = first[i].y() * window;
+    values[index] = first[i].y() * tables.hann[i];
     int bit = count / 2;
     while (bit && (index & bit)) {
       index ^= bit;
@@ -149,9 +178,10 @@ QVector<QPointF> spectrum(VisibleSamples samples, int count) {
     }
     index ^= bit;
   }
+  int twiddle_offset = 0;
   for (int width = 2; width <= count; width *= 2) {
     for (int i = 0; i < width / 2; ++i) {
-      const auto factor = std::polar(1.0, -2.0 * kPi * i / width);
+      const auto factor = tables.twiddles[twiddle_offset + i];
       for (int start = 0; start < count; start += width) {
         const int a = start + i;
         const int b = a + width / 2;
@@ -160,6 +190,7 @@ QVector<QPointF> spectrum(VisibleSamples samples, int count) {
         values[a] += other;
       }
     }
+    twiddle_offset += width / 2;
   }
 
   const double span_s = first[count - 1].x() - first->x();
