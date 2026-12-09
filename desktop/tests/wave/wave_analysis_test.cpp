@@ -6,6 +6,7 @@
 
 #include <qwt_plot.h>
 #include <qwt_plot_curve.h>
+#include <qwt_plot_marker.h>
 #include <qwt_scale_draw.h>
 #include <qwt_scale_widget.h>
 
@@ -25,6 +26,7 @@
 #include <limits>
 #include <stdexcept>
 
+#include "appearance/appearance.hpp"
 #include "wave/wave_plot.hpp"
 
 namespace {
@@ -139,6 +141,72 @@ void checkHistogramCacheSemantics() {
         "Changed source identities must invalidate old histogram results");
 }
 
+void checkAnalysisAppearanceUpdates() {
+  WaveAnalysis analysis;
+  auto* plot = analysis.findChild<QwtPlot*>("waveAnalysisPlot");
+  check(plot, "Analysis chart missing");
+  WavePlotChannel first{"a", "A", {{0, 0}, {1, 1}, {2, 2}}, {}};
+  analysis.setChannels({first}, 0, 2);
+  AppearanceOverrides colors;
+  colors.surface = QColor("#282f3a");
+  colors.text = QColor("#eef0f2");
+  const AppearanceTheme dark(colors);
+  analysis.setAppearance(dark);
+  const auto dark_ink = dark.panelMuted(QColor("#65584a"));
+  auto penColors = [&] {
+    QVector<QColor> result;
+    for (const auto* item : plot->itemList(QwtPlotItem::Rtti_PlotCurve)) {
+      result.append(static_cast<const QwtPlotCurve*>(item)->pen().color());
+    }
+    return result;
+  };
+  const auto themed = penColors();
+  check(themed.size() == 1 && themed.front() != QColor(Qt::black) &&
+            plot->axisTitle(QwtPlot::yLeft).color() == dark_ink,
+        "Theme must color the existing curve and axis title");
+  QwtPlotMarker* latest_label = nullptr;
+  for (auto* item : plot->itemList(QwtPlotItem::Rtti_PlotMarker)) {
+    auto* marker = static_cast<QwtPlotMarker*>(item);
+    if (marker->label().text() == QStringLiteral("2")) {
+      latest_label = marker;
+    }
+  }
+  check(latest_label && latest_label->label().color() == dark_ink &&
+            latest_label->label().font().pointSizeF() == 9,
+        "Theme must color and size the latest value label");
+  const QFont label_font = latest_label->label().font();
+  analysis.setAppearance(dark);
+  check(penColors() == themed &&
+            plot->axisTitle(QwtPlot::yLeft).color() == dark_ink,
+        "Repeating the same theme must keep existing appearance");
+  analysis.setChannels({first}, 0, 2);
+  check(penColors() == themed &&
+            plot->axisTitle(QwtPlot::yLeft).color() == dark_ink,
+        "Cached series refresh must not reset pen or title colors");
+  check(latest_label->label().color() == dark_ink &&
+            latest_label->label().font() == label_font,
+        "Cached series refresh must preserve latest label color and font");
+  first.baseline[2].setY(3);
+  analysis.setChannels({first}, 0, 2);
+  check(latest_label->label().text() == QStringLiteral("3") &&
+            latest_label->label().color() == dark_ink &&
+            latest_label->label().font() == label_font,
+        "Updating the latest value must preserve its label appearance");
+  WavePlotChannel second{"b", "A", {{0, 4}, {1, 5}}, {}};
+  analysis.setChannels({first, second}, 0, 2);
+  const auto both = penColors();
+  check(both.size() == 2 && both.at(1) != QColor(Qt::black),
+        "A new curve must receive the current theme color");
+  analysis.setMode(WaveAnalysis::Mode::Histogram);
+  check(
+      plot->axisTitle(QwtPlot::xBottom)
+              .text()
+              .startsWith(QStringLiteral("数值")) &&
+          plot->axisTitle(QwtPlot::xBottom).color() == dark_ink &&
+          penColors() == both,
+      "A mode change must refresh the axis title without losing theme colors");
+}
+
 void mouse(QWidget* target, QEvent::Type type, const QPoint& point,
            Qt::MouseButton button, Qt::MouseButtons buttons) {
   QMouseEvent event(type, point, target->mapToGlobal(point), button, buttons,
@@ -162,6 +230,7 @@ int main(int argc, char** argv) {
   try {
     checkSpectrumPointCounts();
     checkHistogramCacheSemantics();
+    checkAnalysisAppearanceUpdates();
     WaveAnalysis analysis;
     auto* plot = analysis.findChild<QwtPlot*>("waveAnalysisPlot");
     check(plot, "Analysis chart missing");

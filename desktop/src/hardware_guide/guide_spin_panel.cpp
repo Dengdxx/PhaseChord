@@ -193,7 +193,7 @@ enum class RefFieldRole {
 constexpr std::array<int, 3> kScopeWindowsSec{{5, 10, 30}};
 
 void PolishProp(QWidget* w, const char* name, const QVariant& value) {
-  if (!w) return;
+  if (!w || w->property(name) == value) return;
   w->setProperty(name, value);
   w->style()->unpolish(w);
   w->style()->polish(w);

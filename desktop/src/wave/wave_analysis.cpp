@@ -205,6 +205,18 @@ QVector<QPointF> spectrum(VisibleSamples samples, int count) {
   return result;
 }
 
+// 只记录影响曲线外观的元数据，避免为判断样式是否变化复制样点。
+struct SeriesStyle {
+  QString name;
+  qsizetype color_index = 0;
+  bool candidate = false;
+
+  bool operator==(const SeriesStyle& other) const {
+    return name == other.name && color_index == other.color_index &&
+           candidate == other.candidate;
+  }
+};
+
 QDoubleSpinBox* valueBox(QWidget* parent, const QString& name, double value) {
   auto* box = new QDoubleSpinBox(parent);
   box->setObjectName(name);
@@ -323,6 +335,11 @@ struct WaveAnalysis::State {
   double line_width = 1.6;
   int x_decimals = -1;
   int y_decimals = -1;
+  // 主题、模式、单位和曲线定义共同决定外观；相同输入不重复计算颜色。
+  bool appearance_dirty = true;
+  Mode applied_mode = Mode::Latest;
+  QString applied_unit;
+  QVector<SeriesStyle> applied_series;
   QComboBox* unit;
   QWidget* baseline_controls;
   QWidget* histogram_controls;
@@ -675,6 +692,26 @@ void WaveAnalysis::State::refresh() {
     return;
   }
 
+  const bool style_changed =
+      appearance_dirty || mode != applied_mode ||
+      selected_unit != applied_unit || result.size() != applied_series.size() ||
+      !std::equal(result.cbegin(), result.cend(), applied_series.cbegin(),
+                  [](const AnalysisSeries& series, const SeriesStyle& style) {
+                    return SeriesStyle{series.name, series.color_index,
+                                       series.candidate} == style;
+                  });
+  if (style_changed) {
+    applied_mode = mode;
+    applied_unit = selected_unit;
+    applied_series.clear();
+    applied_series.reserve(result.size());
+    for (const auto& series : result) {
+      applied_series.append(
+          {series.name, series.color_index, series.candidate});
+    }
+    appearance_dirty = false;
+  }
+
   while (curves.size() > result.size()) {
     delete curves.takeLast();
   }
@@ -706,22 +743,26 @@ void WaveAnalysis::State::refresh() {
     }
     curve->setStyle(mode == Mode::Latest ? QwtPlotCurve::Sticks
                                          : QwtPlotCurve::Lines);
-    QPen pen(Qt::black, mode == Mode::Latest ? 9 : line_width,
-             series.candidate ? Qt::DashLine : Qt::SolidLine);
-    if (mode == Mode::Latest) {
-      pen.setCapStyle(Qt::FlatCap);
-      if (series.candidate) {
-        pen.setDashPattern({0.8, 0.55});
+    if (style_changed) {
+      QPen pen(Qt::black, mode == Mode::Latest ? 9 : line_width,
+               series.candidate ? Qt::DashLine : Qt::SolidLine);
+      if (mode == Mode::Latest) {
+        pen.setCapStyle(Qt::FlatCap);
+        if (series.candidate) {
+          pen.setDashPattern({0.8, 0.55});
+        }
       }
+      curve->setPen(pen);
     }
-    curve->setPen(pen);
     curve->setBaseline(baseline->value());
     curve->setSamples(series.points);
     if (mode == Mode::Latest) {
       const auto p = series.points.front();
       auto* label = latest_labels[i];
       label->setValue(p);
-      label->setLabel(QwtText(number(p.y()), QwtText::PlainText));
+      QwtText text = label->label();
+      text.setText(number(p.y()), QwtText::PlainText);
+      label->setLabel(text);
       label->setLabelAlignment(p.y() >= baseline->value() ? Qt::AlignTop
                                                           : Qt::AlignBottom);
     }
@@ -729,13 +770,19 @@ void WaveAnalysis::State::refresh() {
   const QString suffix =
       selected_unit.isEmpty() ? QString{} : u" (%1)"_s.arg(selected_unit);
   plot->setAxisVisible(QwtPlot::xBottom, mode != Mode::Latest);
-  plot->setAxisTitle(QwtPlot::xBottom, mode == Mode::Histogram
-                                           ? u"数值"_s + suffix
-                                           : u"频率 (Hz)"_s);
-  plot->setAxisTitle(QwtPlot::yLeft, mode == Mode::Histogram ? u"样点数"_s
-                                     : mode == Mode::Spectrum
-                                         ? u"幅值"_s + suffix
-                                         : u"最新值"_s + suffix);
+  const auto setTitleIfChanged = [this](int axis, const QString& text) {
+    // 文本未变时保留现有 QwtText 的字体和颜色，避免刷新重置外观。
+    if (plot->axisTitle(axis).text() != text) {
+      plot->setAxisTitle(axis, text);
+    }
+  };
+  setTitleIfChanged(QwtPlot::xBottom, mode == Mode::Histogram
+                                          ? u"数值"_s + suffix
+                                          : u"频率 (Hz)"_s);
+  setTitleIfChanged(QwtPlot::yLeft, mode == Mode::Histogram ? u"样点数"_s
+                                    : mode == Mode::Spectrum
+                                        ? u"幅值"_s + suffix
+                                        : u"最新值"_s + suffix);
   grid->enableX(mode != Mode::Latest);
   zero_marker->setVisible(mode == Mode::Latest);
   zero_marker->setYValue(baseline->value());
@@ -745,7 +792,9 @@ void WaveAnalysis::State::refresh() {
     limit->setVisible(mode == Mode::Histogram && !automatic_bins->isChecked());
   }
   rangeToData(result, latest_slots);
-  applyAppearance();
+  if (style_changed) {
+    applyAppearance();
+  }
   updateCursors();
   plot->replot();
 }
@@ -1056,10 +1105,18 @@ void WaveAnalysis::setPlotFormat(double line_width, int x_decimals,
 }
 
 void WaveAnalysis::setAppearance(const AppearanceTheme& theme) {
-  state_->appearance = theme;
-  state_->applyAppearance();
-  state_->updateCursors();
-  state_->plot->replot();
+  auto& s = *state_;
+  // 同主题重复设置不触发抛光或重绘；颜色角色由 AppearanceTheme
+  // 的覆盖项唯一决定。
+  if (s.appearance.overrides() == theme.overrides()) {
+    return;
+  }
+  s.appearance = theme;
+  s.applyAppearance();
+  s.updateCursors();
+  s.plot->replot();
+  // 当前曲线已经按新主题着色，后续同定义刷新无需再计算外观。
+  s.appearance_dirty = false;
 }
 
 bool WaveAnalysis::eventFilter(QObject* watched, QEvent* event) {
