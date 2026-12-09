@@ -542,8 +542,7 @@ void WaveXyPlot::setChannels(const QVector<WavePlotChannel>& x_channels,
           continue;
         }
         plot_changed = true;
-        const auto pairs =
-            PairSamples(x_points, y_points, min_s, max_s);
+        const auto pairs = PairSamples(x_points, y_points, min_s, max_s);
         if (plot.chart == state.measurement_chart) {
           // 随时间窗淘汰样点，保留的测量值始终对应同一条源曲线上的原坐标。
           auto& measurements = state.measurements;

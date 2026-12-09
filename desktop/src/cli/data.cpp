@@ -14,8 +14,8 @@
 #include <qt_windows.h>
 #endif
 
-#include "wave/csv_reader.hpp"
 #include "cli.hpp"
+#include "wave/csv_reader.hpp"
 
 namespace bench {
 void fail(const QString& message) {
@@ -112,10 +112,12 @@ Rows loadCsv(const QString& path, const QStringList& requiredColumns) {
   header.reserve(record.size());
   for (auto cell : record) header.append(cell.toString());
   for (const auto& column : requiredColumns)
-    if (header.count(column) != 1) reject(path + ": expected one column named " + column);
+    if (header.count(column) != 1)
+      reject(path + ": expected one column named " + column);
   Rows rows;
   while (reader.next(record)) {
-    if (record.size() != header.size()) reject("Wrong CSV column count: " + path);
+    if (record.size() != header.size())
+      reject("Wrong CSV column count: " + path);
     Row row;
     for (int i = 0; i < header.size(); ++i) {
       const auto cell = record[i];
@@ -126,7 +128,8 @@ Rows loadCsv(const QString& path, const QStringList& requiredColumns) {
       bool numeric = false;
       const double n = cell.toDouble(&numeric);
       QJsonValue parsed;
-      // JSON 能无损保存 int64；超出 double 精确整数范围时仍由 JSON 解析决定数值表示。
+      // JSON 能无损保存 int64；超出 double 精确整数范围时仍由 JSON
+      // 解析决定数值表示。
       if (numeric && std::isfinite(n) && std::abs(n) <= 9007199254740991.) {
         parsed = n;
       } else if (cell.compare(u"true", Qt::CaseInsensitive) == 0) {
@@ -138,7 +141,8 @@ Rows loadCsv(const QString& path, const QStringList& requiredColumns) {
       } else {
         parsed = QJsonValue::fromJson(cell.toUtf8());
         if (parsed.isUndefined()) {
-          parsed = numeric && std::isfinite(n) ? QJsonValue(n) : QJsonValue(cell.toString());
+          parsed = numeric && std::isfinite(n) ? QJsonValue(n)
+                                               : QJsonValue(cell.toString());
         }
       }
       row.insert(header[i], parsed);

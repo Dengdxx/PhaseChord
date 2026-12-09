@@ -11,8 +11,10 @@
 
 namespace wave {
 /** 按 CSV 规则逐行读取字段视图，跳过空行。
- *  调用方须保持原文有效，并在下次 next 前用完本行视图；转义字段借用行内解码缓冲。
- *  支持 BOM、CRLF/CR/LF、引号内换行及双引号转义；语法错误使 next 返回 false，valid 返回 false。
+ * 调用方须保持原文有效，并在下次 next 前用完本行视图。
+ * 转义字段借用行内解码缓冲。
+ * 支持 BOM、CRLF/CR/LF、引号内换行及双引号转义。
+ * 语法错误使 next 和 valid 均返回 false。
  */
 class CsvReader {
  public:

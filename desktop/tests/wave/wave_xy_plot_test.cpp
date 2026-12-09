@@ -236,16 +236,17 @@ int main(int argc, char** argv) {
           "Manual XY bounds must stay exact on refresh and affect one chart");
     const auto* manually_scaled_data = baseline->data();
     const AppearanceTheme dark_theme({QColor("#202020"), QColor("#303030"),
-                                       QColor("#efefef"), QColor("#d08040")});
+                                      QColor("#efefef"), QColor("#d08040")});
     xy.setAppearance(dark_theme);
     xy.setChannels(x, {y, second_y}, 1.0, 4.0);
-    Check(baseline->data() == manually_scaled_data &&
-              current->canvasBackground().color() == dark_theme.plotCanvas() &&
-              current->axisScaleDiv(QwtPlot::xBottom).lowerBound() == -2.5 &&
-              current->axisScaleDiv(QwtPlot::xBottom).upperBound() == 10.25 &&
-              current->axisScaleDiv(QwtPlot::yLeft).lowerBound() == 4.5 &&
-              current->axisScaleDiv(QwtPlot::yLeft).upperBound() == 105.25,
-          "An appearance update and cached refresh must preserve manual bounds");
+    Check(
+        baseline->data() == manually_scaled_data &&
+            current->canvasBackground().color() == dark_theme.plotCanvas() &&
+            current->axisScaleDiv(QwtPlot::xBottom).lowerBound() == -2.5 &&
+            current->axisScaleDiv(QwtPlot::xBottom).upperBound() == 10.25 &&
+            current->axisScaleDiv(QwtPlot::yLeft).lowerBound() == 4.5 &&
+            current->axisScaleDiv(QwtPlot::yLeft).upperBound() == 105.25,
+        "An appearance update and cached refresh must preserve manual bounds");
     xy.setAppearance(AppearanceTheme{});
     xy.resetView();
     Check(current->axisAutoScale(QwtPlot::xBottom) &&

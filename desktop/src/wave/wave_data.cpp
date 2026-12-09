@@ -3,7 +3,6 @@
  */
 
 #include "wave_data.hpp"
-#include "csv_reader.hpp"
 
 #include <QDir>
 #include <QFile>
@@ -14,6 +13,8 @@
 #include <cmath>
 #include <limits>
 #include <utility>
+
+#include "csv_reader.hpp"
 
 namespace wave {
 const QVector<SignalInfo>& signalsInfo()
