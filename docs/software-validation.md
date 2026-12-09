@@ -78,6 +78,8 @@ ctest --test-dir desktop/build/desktop -R '^(guide_spin|wave_data|wave_export|wa
 
 ### 复测工作台交互性能
 
+Issue 24 各切片的输入、同条件对照及未完成验收见[性能优化与验证](performance-optimization.md)。
+
 从仓库根目录运行下列命令。`workbench_layout_performance` 输出窗口缩放、切页和刷新耗时。`device_refresh` 通过模拟会话执行四轮查询，每轮十一条应答（含阻抗与音频就绪查询），检查隐藏的原始 JSON 写入次数、重新展开后的内容，以及收到故障应答时的即时提示和操作锁。
 
 同一组回归还会在 1280 和 800 像素宽的窗口内刷新设备、写入试转参数，在查询期间核对按钮和波形的位置。核对故障提示时，先锁存板级故障，再分别发送缺字段、未确认和完整的健康应答，并验证更换板卡 UID 会清空旧状态。Linux 的 `workbench_proxy_estop` 使用伪终端覆盖真实串口会话交接、读取失败和急停写出。[工作台布局测试](../desktop/tests/shell/workbench_layout_test.cpp)、[设备读回与恢复测试](../desktop/tests/hardware_guide/hardware_guide_recovery_test.cpp)
