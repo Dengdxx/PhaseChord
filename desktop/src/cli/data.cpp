@@ -232,33 +232,59 @@ Row traceMetrics(const Rows& rows, double hz) {
              {"duty_min", low},
              {"duty_max", high}};
   if (!periods.isEmpty()) {
-    std::sort(periods.begin(), periods.end());
-    result["sample_period_s"] = (periods[(periods.size() - 1) / 2] + periods[periods.size() / 2]) / 2;
-  }
-  for (QString key :
-       {"position_error", "velocity_ref", "acceleration_ref", "voltage_limited", "current_limited"}) {
-    if (!std::all_of(rows.begin(), rows.end(),
-                     [&](const Row& r) { return r[key].isDouble() || r[key].isBool(); })) {
-      continue;
+    // 只需中位数：偶数个取中间两值的平均，奇数个取正中值。
+    const auto mid = periods.size() / 2;
+    std::nth_element(periods.begin(), periods.begin() + mid, periods.end());
+    double middle = periods[mid];
+    if (periods.size() % 2 == 0) {
+      middle =
+          (*std::max_element(periods.begin(), periods.begin() + mid) + middle) /
+          2;
     }
+    result["sample_period_s"] = middle;
+  }
+  // 五个可选指标共用一趟行扫描；任一行类型无效时该指标不发布，其余不受影响。
+  struct OptionalMetric {
+    QString key;
     double min = infinity, max = -infinity, squares = 0;
     int count = 0;
-    for (const auto& row : rows) {
-      double n = row[key].isBool() ? row[key].toBool() : value(row, key);
-      min = std::min(min, n);
-      max = std::max(max, n);
-      squares += n * n;
-      count += n != 0;
+    bool valid = true;
+  };
+  OptionalMetric optional[] = {{"position_error"},
+                               {"velocity_ref"},
+                               {"acceleration_ref"},
+                               {"voltage_limited"},
+                               {"current_limited"}};
+  for (const auto& row : rows) {
+    for (auto& metric : optional) {
+      const auto v = row[metric.key];
+      if (!v.isDouble() && !v.isBool()) {
+        metric.valid = false;
+        continue;
+      }
+      const double n = v.isBool() ? double(v.toBool()) : value(row, metric.key);
+      metric.min = std::min(metric.min, n);
+      metric.max = std::max(metric.max, n);
+      metric.squares += n * n;
+      metric.count += n != 0;
     }
+  }
+  for (const auto& metric : optional) {
+    if (!metric.valid) {
+      continue;
+    }
+    const QString& key = metric.key;
     if (key == "position_error") {
-      result["position_error_rms_turns"] = std::sqrt(squares / rows.size());
-      result["position_error_peak_turns"] = std::max(std::abs(min), std::abs(max));
+      result["position_error_rms_turns"] =
+          std::sqrt(metric.squares / rows.size());
+      result["position_error_peak_turns"] =
+          std::max(std::abs(metric.min), std::abs(metric.max));
     } else if (key.endsWith("_limited")) {
-      result[key + "_samples"] = count;
+      result[key + "_samples"] = metric.count;
     } else {
       QString unit = key == "velocity_ref" ? "turns_s" : "turns_s2";
-      result[key + "_min_" + unit] = min;
-      result[key + "_max_" + unit] = max;
+      result[key + "_min_" + unit] = metric.min;
+      result[key + "_max_" + unit] = metric.max;
     }
   }
   return result;

@@ -4,6 +4,7 @@
 
 // 覆盖原生 CLI 的串口分行解析、诊断命令顺序、零偏增益与配置比较；全部使用假串口和临时文件。
 #include <QCoreApplication>
+#include <QFile>
 #include <QTemporaryDir>
 #include <cmath>
 #include <cstring>
@@ -279,6 +280,65 @@ void offline(QTemporaryDir& tmp) {
   writeJson(second, b);
   expect(rejects([&] { compareRuns(first, second, "step"); }), "cross-stage comparison accepted");
 }
+void metricsAndExport(QTemporaryDir& tmp) {
+  // 四个间隔为 1/2/3/4 ms，偶数中位数应取中间两值的平均 2.5 ms。
+  Rows rows;
+  quint32 tick = 0;
+  const double periods[] = {1, 2, 3, 4};
+  const double iq[] = {.1, -.2, .3, -.4, .5};
+  const double position_error[] = {.1, -.3, .2, -.4, .6};
+  const double velocity_ref[] = {0, 1, 2, 3, 4};
+  const double acceleration_ref[] = {0, -1, -2, -3, -4};
+  for (int i = 0; i < 5; ++i) {
+    if (i) {
+      tick += quint32(periods[i - 1] * 1000);
+    }
+    rows.append({{"tick", qint64(tick)},
+                 {"iq", iq[i]},
+                 {"iq_ref", .2},
+                 {"id", 0.},
+                 {"da", .3},
+                 {"db", .3},
+                 {"dc", .3},
+                 {"position_error", position_error[i]},
+                 {"velocity_ref", velocity_ref[i]},
+                 {"acceleration_ref", acceleration_ref[i]},
+                 {"voltage_limited", i % 2 == 0},
+                 {"current_limited", i == 4}});
+  }
+  auto metrics = traceMetrics(rows, 1000000);
+  expect(metrics["sample_period_s"].toDouble() == .0025,
+         "even sample period median");
+  double squares = 0;
+  for (int i = 0; i < 5; ++i) {
+    squares += position_error[i] * position_error[i];
+  }
+  expect(std::abs(metrics["position_error_rms_turns"].toDouble() -
+                  std::sqrt(squares / 5)) < 1e-12 &&
+             metrics["position_error_peak_turns"].toDouble() == .6 &&
+             metrics["velocity_ref_max_turns_s"].toDouble() == 4 &&
+             metrics["acceleration_ref_min_turns_s2"].toDouble() == -4 &&
+             metrics["voltage_limited_samples"].toInt() == 3 &&
+             metrics["current_limited_samples"].toInt() == 1,
+         "optional trace metrics");
+  // 某一行的类型无效时只跳过该指标，其余指标仍发布。
+  rows[2]["velocity_ref"] = "bad";
+  rows[1].remove("acceleration_ref");
+  metrics = traceMetrics(rows, 1000000);
+  expect(!metrics.contains("velocity_ref_min_turns_s") &&
+             !metrics.contains("velocity_ref_max_turns_s") &&
+             !metrics.contains("acceleration_ref_min_turns_s2") &&
+             metrics.contains("position_error_rms_turns") &&
+             metrics["current_limited_samples"].toInt() == 1,
+         "invalid row drops only its own optional metric");
+  // 导出列按首次出现顺序排列：首行内按行键顺序，之后追加新列。
+  const auto path = tmp.filePath("order.csv");
+  writeCsv(path, Rows{{{"zeta", 1.}, {"alpha", 2.}}, {{"mid", 3.}}});
+  QFile file(path);
+  expect(file.open(QIODevice::ReadOnly), "read exported csv");
+  expect(QString::fromUtf8(file.readAll()) == "alpha,zeta,mid\n2,1,\n,,3\n",
+         "export column order");
+}
 }  // namespace
 int main(int argc, char** argv) {
   QCoreApplication app(argc, argv);
@@ -290,6 +350,7 @@ int main(int argc, char** argv) {
     singleTrialParsing();
     directCommand();
     offline(tmp);
+    metricsAndExport(tmp);
     return 0;
   } catch (const std::exception& e) {
     std::fprintf(stderr, "%s\n", e.what());
