@@ -243,12 +243,13 @@ Row traceMetrics(const Rows& rows, double hz) {
     }
     result["sample_period_s"] = middle;
   }
-  // 五个可选指标共用一趟行扫描；任一行类型无效时该指标不发布，其余不受影响。
+  // 五个可选指标共用一趟行扫描；类型无效时整项跳过，非有限值延后按指标顺序报错。
   struct OptionalMetric {
     QString key;
     double min = infinity, max = -infinity, squares = 0;
     int count = 0;
     bool valid = true;
+    bool finite = true;
   };
   OptionalMetric optional[] = {{"position_error"},
                                {"velocity_ref"},
@@ -262,7 +263,11 @@ Row traceMetrics(const Rows& rows, double hz) {
         metric.valid = false;
         continue;
       }
-      const double n = v.isBool() ? double(v.toBool()) : value(row, metric.key);
+      const double n = v.isBool() ? double(v.toBool()) : v.toDouble();
+      if (!std::isfinite(n)) {
+        metric.finite = false;
+        continue;
+      }
       metric.min = std::min(metric.min, n);
       metric.max = std::max(metric.max, n);
       metric.squares += n * n;
@@ -274,6 +279,9 @@ Row traceMetrics(const Rows& rows, double hz) {
       continue;
     }
     const QString& key = metric.key;
+    if (!metric.finite) {
+      fail("Invalid or missing numeric value: " + key);
+    }
     if (key == "position_error") {
       result["position_error_rms_turns"] =
           std::sqrt(metric.squares / rows.size());

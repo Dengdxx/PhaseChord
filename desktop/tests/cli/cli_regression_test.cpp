@@ -339,6 +339,39 @@ void metricsAndExport(QTemporaryDir& tmp) {
   expect(QString::fromUtf8(file.readAll()) == "alpha,zeta,mid\n2,1,\n,,3\n",
          "export column order");
 }
+
+void optionalMetricErrorPriority() {
+  const Row sample{
+      {"tick", 0},         {"iq", .1}, {"iq_ref", .1}, {"id", 0.},
+      {"da", .3},          {"db", .3}, {"dc", .3},     {"position_error", .1},
+      {"velocity_ref", .2}};
+  // 类型无效时整项跳过，即使另一行是保留为 Double 的 Inf。
+  for (int badRow : {0, 1}) {
+    Rows rows{sample, sample};
+    rows[badRow]["velocity_ref"] = "bad";
+    rows[1 - badRow]["velocity_ref"] = infinity;
+    expect(rows[1 - badRow]["velocity_ref"].isDouble(),
+           "optional metric Inf remains a numeric JSON value");
+    const auto metrics = traceMetrics(rows, 1000000);
+    expect(!metrics.contains("velocity_ref_min_turns_s") &&
+               !metrics.contains("velocity_ref_max_turns_s") &&
+               metrics.contains("position_error_rms_turns"),
+           "invalid optional metric type suppresses its nonfinite value");
+  }
+
+  // 指标的错误顺序保持 position_error 在前，与非有限值所在行的顺序无关。
+  Rows rows{sample, sample};
+  rows[0]["velocity_ref"] = infinity;
+  rows[1]["position_error"] = infinity;
+  QString error;
+  try {
+    traceMetrics(rows, 1000000);
+  } catch (const std::runtime_error& e) {
+    error = QString::fromUtf8(e.what());
+  }
+  expect(error == "Invalid or missing numeric value: position_error",
+         "optional metric errors follow metric order instead of row order");
+}
 }  // namespace
 int main(int argc, char** argv) {
   QCoreApplication app(argc, argv);
@@ -351,6 +384,7 @@ int main(int argc, char** argv) {
     directCommand();
     offline(tmp);
     metricsAndExport(tmp);
+    optionalMetricErrorPriority();
     return 0;
   } catch (const std::exception& e) {
     std::fprintf(stderr, "%s\n", e.what());
