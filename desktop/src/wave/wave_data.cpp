@@ -126,6 +126,13 @@ std::optional<Run> load(const QString& path, QString& error)
     const int cycleColumn = header.indexOf("cycle");
     const auto actions = metadata.value("trace_actions").toObject();
     quint32 decimation = 0;
+    struct ColumnAccess {
+      int column;
+      Signal signal;
+      QVector<QPointF>* points;
+    };
+    ColumnAccess access[static_cast<int>(Signal::Count)];
+    int accessCount = 0;
     qsizetype rowNumber = 1;
     while (reader.next(row)) {
       ++rowNumber;
@@ -168,6 +175,11 @@ std::optional<Run> load(const QString& path, QString& error)
                          ? static_cast<quint32>(parsed)
                          : 0;
         run.captures.append(std::move(capture));
+        // captures 可能重新分配，故每轮采集重建列访问。
+        accessCount = 0;
+        auto& values = run.captures.last().values;
+        for (auto it = columns.cbegin(); it != columns.cend(); ++it)
+          access[accessCount++] = {it.value(), it.key(), &values[it.key()]};
         elapsed = 0;
       } else
         elapsed += static_cast<quint32>(static_cast<quint32>(tick) - lastTick);
@@ -183,8 +195,9 @@ std::optional<Run> load(const QString& path, QString& error)
       // elapsed 累加按 32 位回绕求得的 tick 差值，再用该轮记录的时基换算成秒。
       const double time = static_cast<double>(elapsed) / run.tickHz;
       capture.times.append(time);
-      for (auto it = columns.cbegin(); it != columns.cend(); ++it) {
-        const auto value = row[it.value()].trimmed();
+      for (int i = 0; i < accessCount; ++i) {
+        const auto& column = access[i];
+        const auto value = row[column.column].trimmed();
         double number = std::numeric_limits<double>::quiet_NaN();
         bool ok = value.isEmpty();
         if (value.compare(u"true", Qt::CaseInsensitive) == 0) {
@@ -197,9 +210,9 @@ std::optional<Run> load(const QString& path, QString& error)
           number = value.toDouble(&ok);
         }
         if (!ok || std::isinf(number)) return invalid();
-        auto& points = capture.values[it.key()];
+        auto& points = *column.points;
         // 保留两侧真实边界样点，只断线：未知区间插入 NaN，单圈位置翻转同理。
-        const bool positionWrap = it.key() == Signal::Position &&
+        const bool positionWrap = column.signal == Signal::Position &&
                                   !points.isEmpty() &&
                                   std::abs(points.last().y() - number) > 0.5;
         if (gap || positionWrap)
