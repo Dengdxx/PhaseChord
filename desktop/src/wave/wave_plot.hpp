@@ -4,17 +4,17 @@
 
 #pragma once
 
-#include "wave_range_editor.hpp"
-
 #include <QColor>
 #include <QPointF>
 #include <QString>
 #include <QVector>
 #include <QWidget>
-
 #include <functional>
 #include <memory>
+#include <optional>
 #include <utility>
+
+#include "wave_range_editor.hpp"
 
 class AppearanceTheme;
 
@@ -60,6 +60,9 @@ struct WavePlotChannel {
   // 可选分图分组键；为空时回退到
   // unit，设值后可用于分离同单位但量纲含义不同的轨（如误差轨）。
   QString trackGroup;
+  // 可选完整历史纵轴范围（最小值, 最大值）。运行窗口只传入裁剪后的样点时，
+  // 用它保持自动纵轴量程与完整回看一致；停机或离线绘制应留空。
+  std::optional<std::pair<double, double>> liveBounds;
 };
 
 /** 紧凑分图画布左上与右上角的标题和实时读数覆盖信息。 */
@@ -101,6 +104,10 @@ class WavePlot : public QWidget {
   bool hasHeightForWidth() const override;
   /** 返回当前可见时间范围（秒）。 */
   std::pair<double, double> visibleTimeRange() const;
+  /** 返回当前画布和线宽所需的运行窗口数据起点（秒）。
+   * 起止时间须有限且递增；调用方仍须保留该起点前的邻点，并在布局或窗口变化后重新查询。
+   */
+  double liveDataStart(double start_s, double end_s) const;
   /** 注册手动量程、滚轮或平移改变时间视窗后的通知。传入空函数可取消。 */
   void setTimeRangeChanged(std::function<void()> on_change);
   // 更新现有分图及后续绘图的颜色，保留录波、视图范围和游标。

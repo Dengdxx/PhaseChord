@@ -37,8 +37,10 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 
 #include "appearance/appearance.hpp"
@@ -3097,6 +3099,105 @@ void TestRefCurvePanelAndErrorTrack() {
           "fw=4 must warn and disable curve start");
 }
 
+void TestLiveScopeUsesWindowAndRetainsHistory() {
+  GuideSpinPanel panel;
+  panel.resize(1200, 760);
+  panel.show();
+  panel.setConnectionState(true, true, false, false);
+  panel.selectMode(guide::SpinMode::Outer);
+  panel.findChild<QPushButton*>(u"spinOuterExciteSine"_s)->click();
+  auto* win5 = panel.findChild<QPushButton*>(u"spinRefWin5"_s);
+  auto* win10 = panel.findChild<QPushButton*>(u"spinRefWin10"_s);
+  auto* win30 = panel.findChild<QPushButton*>(u"spinRefWin30"_s);
+  auto* wave =
+      dynamic_cast<WavePlot*>(panel.findChild<QWidget*>(u"spinWavePlot"_s));
+  Require(win5 && win10 && win30 && wave, "missing live window controls");
+  win5->click();
+  panel.setSpinPhase(guide::SpinPhase::Running);
+  guide::SpinTelemetry sample;
+  sample.sampleRateHz = 200;
+  sample.encoderValid = true;
+  sample.axisState = u"position"_s;
+  for (int i = 0; i <= 6101; ++i) {
+    sample.timeSec = i * 0.005;
+    sample.iqA = i == 5200 ? std::numeric_limits<double>::quiet_NaN() : 0.2;
+    sample.posTurns = sample.timeSec * 0.5;
+    sample.posRefTurns = sample.timeSec;
+    panel.appendTelemetry(sample);
+  }
+  Require(WaitUntil([&] {
+            return wave->visibleTimeRange().second == sample.timeSec;
+          }),
+          "live scope must display the latest sample");
+  const auto curve = [&](const QString& title) -> const QwtPlotCurve* {
+    for (const auto* plot : panel.findChildren<QwtPlot*>()) {
+      for (const auto* item : plot->itemList(QwtPlotItem::Rtti_PlotCurve)) {
+        if (item->title().text() == title)
+          return static_cast<const QwtPlotCurve*>(item);
+      }
+    }
+    return nullptr;
+  };
+  const auto yBounds = [](const QwtPlotCurve* item) {
+    const auto& range = item->plot()->axisScaleDiv(QwtPlot::yLeft);
+    return std::pair<double, double>{range.lowerBound(), range.upperBound()};
+  };
+  std::optional<std::pair<double, double>> liveY;
+  const auto checkWindow = [&](double span) {
+    const auto* ref = curve(u"参考位置"_s);
+    const double left =
+        wave->liveDataStart(sample.timeSec - span, sample.timeSec);
+    Require(
+        ref && ref->dataSize() <=
+                   static_cast<size_t>((sample.timeSec - left) * 200.0 + 3.0),
+        "running scope must avoid expanding history outside the selected "
+        "window");
+    Require(ref->dataSize() > 1 && ref->sample(0).x() < left &&
+                ref->sample(1).x() >= left &&
+                ref->sample(ref->dataSize() - 1).x() == sample.timeSec,
+            "live window must retain its left neighbor and newest sample");
+    Require(ref->pen().style() == Qt::DashLine,
+            "windowed reference channel must keep its dashed phase");
+    const auto bounds = yBounds(ref);
+    Require(bounds.first <= 0.0 && bounds.second >= sample.timeSec,
+            "running auto-y must cover the complete retained history");
+    if (liveY) {
+      Require(std::abs(bounds.first - liveY->first) < 1e-9 &&
+                  std::abs(bounds.second - liveY->second) < 1e-9,
+              "switching live windows must not change the auto-y range");
+    } else {
+      liveY = bounds;
+    }
+  };
+  checkWindow(5.0);
+  const auto* iq = curve(u"电流 Iq"_s);
+  bool hasGap = false;
+  for (size_t i = 0; iq && i < iq->dataSize(); ++i)
+    hasGap = hasGap || !std::isfinite(iq->sample(i).y());
+  Require(hasGap, "windowed channel generation must retain missing samples");
+  win10->click();
+  checkWindow(10.0);
+  win30->click();
+  checkWindow(30.0);
+  win5->click();
+  panel.setSpinPhase(guide::SpinPhase::Idle);
+  const auto* stopped = curve(u"参考位置"_s);
+  Require(
+      stopped && stopped->dataSize() > 6000 && stopped->sample(0).x() < 0.02,
+      "stopping must restore the complete retained recording");
+  const auto stoppedY = yBounds(stopped);
+  Require(liveY && std::abs(stoppedY.first - liveY->first) < 1e-9 &&
+              std::abs(stoppedY.second - liveY->second) < 1e-9,
+          "stopping must keep the same auto-y range as the live window");
+  win10->click();
+  win30->click();
+  win5->click();
+  stopped = curve(u"参考位置"_s);
+  Require(
+      stopped && stopped->dataSize() > 6000 && stopped->sample(0).x() < 0.02,
+      "stopped window switching must preserve complete history for review");
+}
+
 void TestIdlePreviewCoalescesEditing() {
   GuideSpinPanel panel;
   panel.resize(1200, 760);
@@ -3520,7 +3621,12 @@ int main(int argc, char** argv) {
     TestIdlePreviewCoalescesEditing();
     return 0;
   }
+  if (app.arguments().contains(u"--live-window"_s)) {
+    TestLiveScopeUsesWindowAndRetainsHistory();
+    return 0;
+  }
   TestIdlePreviewCoalescesEditing();
+  TestLiveScopeUsesWindowAndRetainsHistory();
   TestTelemetryRedrawFollowsVisibility();
   TestOuterZeroReadbackAndReadiness();
   TestSimulatedCascadeReadiness();

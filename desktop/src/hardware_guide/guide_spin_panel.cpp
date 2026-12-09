@@ -39,6 +39,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <vector>
 
 #include "appearance/appearance.hpp"
@@ -1056,30 +1057,77 @@ struct GuideSpinPanel::Ui {
     const bool errVel = (isBusy() || hasRunTrace)
                             ? runOuterCmdVel
                             : (outerCmd == guide::SpinOuterCmd::Velocity);
+    const double winSpan = activeWindowSpanSec();
+    const double endS = scopeHistory.isEmpty()
+                            ? winSpan
+                            : std::max(winSpan, scopeHistory.last().t);
+    const double startS = std::max(0.0, endS - winSpan);
+    auto first = scopeHistory.cbegin();
+    if (running) {
+      first = std::lower_bound(
+          first, scopeHistory.cend(), wavePlot->liveDataStart(startS, endS),
+          [](const ScopePoint& pt, double time) { return pt.t < time; });
+      // 按画布线宽保留裁剪边界及前邻点；停机仍展开完整历史供回看。
+      if (first != scopeHistory.cbegin()) --first;
+    }
+    const auto count = std::distance(first, scopeHistory.cend());
     QVector<QPointF> iqPts, iqRefPts, spdPts, spdRefPts, posPts, posRefPts,
         errPts;
-    iqPts.reserve(scopeHistory.size());
-    iqRefPts.reserve(scopeHistory.size());
-    spdPts.reserve(scopeHistory.size());
-    spdRefPts.reserve(scopeHistory.size());
-    posPts.reserve(scopeHistory.size());
-    posRefPts.reserve(scopeHistory.size());
-    if (showErr) errPts.reserve(scopeHistory.size());
+    iqPts.reserve(count);
+    iqRefPts.reserve(count);
+    spdPts.reserve(count);
+    spdRefPts.reserve(count);
+    posPts.reserve(count);
+    posRefPts.reserve(count);
+    if (showErr) errPts.reserve(count);
+    // 运行中裁剪通道样点，但仍需完整历史纵轴范围，避免自动量程随窗口跳动。
+    // 六条主通道（打开误差轨时再加误差轨）在同一次遍历中累计极值。
+    std::array<double, 7> liveMin;
+    std::array<double, 7> liveMax;
+    liveMin.fill(std::numeric_limits<double>::infinity());
+    liveMax.fill(-std::numeric_limits<double>::infinity());
+    const auto addLive = [&](int index, double value) {
+      if (std::isfinite(value)) {
+        liveMin[index] = std::min(liveMin[index], value);
+        liveMax[index] = std::max(liveMax[index], value);
+      }
+    };
+    const auto liveBounds =
+        [&](int index) -> std::optional<std::pair<double, double>> {
+      if (!running || liveMin[index] > liveMax[index]) return std::nullopt;
+      return std::pair<double, double>{liveMin[index], liveMax[index]};
+    };
+    const qsizetype firstIndex = std::distance(scopeHistory.cbegin(), first);
     const double qNan = std::numeric_limits<double>::quiet_NaN();
-    for (const auto& pt : scopeHistory) {
-      iqPts.append({pt.t, pt.iq});
-      iqRefPts.append({pt.t, pt.iqRef});
-      spdPts.append({pt.t, pt.spd * spdScale});
-      spdRefPts.append({pt.t, pt.spdRef * spdScale});
-      posPts.append({pt.t, pt.pos * posScale});
-      posRefPts.append({pt.t, pt.posRef * posScale});
+    for (qsizetype index = 0; index < scopeHistory.size(); ++index) {
+      const auto& pt = scopeHistory[index];
+      const double spd = pt.spd * spdScale;
+      const double spdRef = pt.spdRef * spdScale;
+      const double pos = pt.pos * posScale;
+      const double posRef = pt.posRef * posScale;
+      if (running) {
+        addLive(0, pt.iq);
+        addLive(1, pt.iqRef);
+        addLive(2, spd);
+        addLive(3, spdRef);
+        addLive(4, pos);
+        addLive(5, posRef);
+      }
+      double err = qNan;
       if (showErr) {
         const double val = errVel ? pt.spd : pt.pos;
         const double ref = errVel ? pt.spdRef : pt.posRef;
-        errPts.append({pt.t, (std::isfinite(val) && std::isfinite(ref))
-                                 ? (val - ref)
-                                 : qNan});
+        err = (std::isfinite(val) && std::isfinite(ref)) ? (val - ref) : qNan;
+        if (running) addLive(6, err);
       }
+      if (index < firstIndex) continue;
+      iqPts.append({pt.t, pt.iq});
+      iqRefPts.append({pt.t, pt.iqRef});
+      spdPts.append({pt.t, spd});
+      spdRefPts.append({pt.t, spdRef});
+      posPts.append({pt.t, pos});
+      posRefPts.append({pt.t, posRef});
+      if (showErr) errPts.append({pt.t, err});
     }
     QVector<WavePlotChannel> channels{
         {u"电流 Iq"_s, u"A"_s, iqPts, {}, false, 4},
@@ -1089,6 +1137,9 @@ struct GuideSpinPanel::Ui {
         {u"实测位置"_s, posUnit, posPts, {}, false, 6},
         {u"参考位置"_s, posUnit, posRefPts, {}, false, 6, true},
     };
+    for (int i = 0; i < 6; ++i) {
+      channels[i].liveBounds = liveBounds(i);
+    }
     if (showErr) {
       channels.append({errVel ? u"速度误差"_s : u"位置误差"_s,
                        errVel ? spdUnit : posUnit,
@@ -1099,13 +1150,9 @@ struct GuideSpinPanel::Ui {
                        false,
                        {},
                        u"error"_s});
+      channels.last().liveBounds = liveBounds(6);
     }
     if (errLegendWidget) errLegendWidget->setVisible(showErr);
-    const double winSpan = activeWindowSpanSec();
-    const double endS = scopeHistory.isEmpty()
-                            ? winSpan
-                            : std::max(winSpan, scopeHistory.last().t);
-    const double startS = std::max(0.0, endS - winSpan);
     refreshScopeOverlays(false);
     // 运行中将基频解调与误差指标刷新节流到 10 Hz，避免 30 Hz
     // 重绘下重复扫描长缓冲。
