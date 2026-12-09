@@ -167,6 +167,10 @@ class ReferenceCurveGenerator {
     phase_cycles_ = 0.0f;
     elapsed_s_ = 0.0f;
     active_ = ConfigBlocker(cfg) == nullptr;
+    derived_ = Derived{};
+    if (active_) {
+      PrepareDerived();
+    }
   }
 
   /** 关闭参考曲线并清空内部状态。 */
@@ -187,8 +191,8 @@ class ReferenceCurveGenerator {
     float freq_dot = 0.0f;
     float dphase = 0.0f;
     if (config_.kind == ReferenceCurveKind::kChirp) {
-      const float dur = std::max(kMinChirpDurationS, config_.duration_s);
-      const float sweep_rate = (config_.end_hz - config_.start_hz) / dur;
+      const float dur = derived_.chirp_duration_s;
+      const float sweep_rate = derived_.chirp_sweep_rate;
       const float t0 = elapsed_s_;
       const float t1 = t0 + dt;
       if (t1 <= dur) {
@@ -228,26 +232,22 @@ class ReferenceCurveGenerator {
       }
     }
 
-    const float clamp_elapsed =
-        std::max(config_.ramp_s, config_.kind == ReferenceCurveKind::kChirp
-                                     ? config_.duration_s
-                                     : 0.0f) +
-        1.0f;
+    const float clamp_elapsed = derived_.elapsed_limit_s;
     elapsed_s_ = std::min(clamp_elapsed, elapsed_s_ + dt);
 
-    const Hann env = EvalHann(elapsed_s_, config_.ramp_s);
+    const Hann env = EvalHann(derived_, elapsed_s_);
     const bool is_vel = config_.mode == ReferenceCurveMode::kVelocity;
     const float amp = config_.amplitude;
 
     if (config_.kind == ReferenceCurveKind::kTriangle) {
       if (is_vel) {
-        const TriVel wave = EvalTriVel(phase_cycles_, config_.freq_hz);
+        const TriVel wave = EvalTriVel(derived_, phase_cycles_);
         const float vb = config_.bias + amp * wave.y;
         const float vbd = amp * wave.yd;
         return {0.0f, env.w * vb, env.wd * vb + env.w * vbd, inst_hz,
                 env.in_steady};
       }
-      const TriPos wave = EvalTriPos(phase_cycles_, amp, config_.freq_hz);
+      const TriPos wave = EvalTriPos(derived_, phase_cycles_);
       return {env.w * wave.g, env.wd * wave.g + env.w * wave.gd,
               env.wdd * wave.g + 2.0f * env.wd * wave.gd + env.w * wave.gdd,
               inst_hz, env.in_steady};
@@ -275,6 +275,28 @@ class ReferenceCurveGenerator {
   }
 
  private:
+  // 只依赖配置的派生值：Start() 时一次算好，Step() 内不再重复求值。
+  struct Derived {
+    // 软起振时长（s），0 表示关闭。
+    float ramp_s = 0.0f;
+    // 起振包络复用的 0.5 * pi / ramp_s 与 0.5 * (pi / ramp_s)^2。
+    float hann_half_k = 0.0f;
+    float hann_half_k_sq = 0.0f;
+    // 实际生效的扫频时长（s）与频率斜率（Hz/s）。
+    float chirp_duration_s = 0.0f;
+    float chirp_sweep_rate = 0.0f;
+    // 起振与扫频都结束后仍按每拍推进的时长上限（s）。
+    float elapsed_limit_s = 0.0f;
+    // 三角波周期（s）与四个圆角分界时刻（s）。
+    float triangle_period = 0.0f;
+    float triangle_q1 = 0.0f, triangle_q2 = 0.0f, triangle_q3 = 0.0f,
+          triangle_q4 = 0.0f;
+    // 速度模式匀速段幅值（turn/s），未乘 amp。
+    float triangle_velocity = 0.0f;
+    // 位置模式匀速段速度（turn/s）与圆角段加速度（turn/s²），已含 amp。
+    float triangle_corner_vel = 0.0f;
+    float triangle_corner_acc = 0.0f;
+  };
   struct SinCos {
     float s;
     float c;
@@ -294,6 +316,43 @@ class ReferenceCurveGenerator {
     float y;
     float yd;
   };
+
+  void PrepareDerived() {
+    derived_.ramp_s = config_.ramp_s;
+    if (config_.ramp_s > 0.0f) {
+      const float k = kPi / config_.ramp_s;
+      derived_.hann_half_k = 0.5f * k;
+      derived_.hann_half_k_sq = 0.5f * k * k;
+    }
+    if (config_.kind == ReferenceCurveKind::kChirp) {
+      derived_.chirp_duration_s =
+          std::max(kMinChirpDurationS, config_.duration_s);
+      derived_.chirp_sweep_rate =
+          (config_.end_hz - config_.start_hz) / derived_.chirp_duration_s;
+    }
+    if (config_.kind == ReferenceCurveKind::kTriangle) {
+      if (config_.mode == ReferenceCurveMode::kVelocity) {
+        derived_.triangle_velocity = 4.0f * config_.freq_hz;
+      } else {
+        const float period = 1.0f / config_.freq_hz;
+        const float edge_s = (kTriEdgeRatio * period) * 0.25f;
+        derived_.triangle_period = period;
+        derived_.triangle_corner_vel =
+            (4.0f * config_.freq_hz * config_.amplitude) /
+            (1.0f - 0.5f * kTriEdgeRatio);
+        derived_.triangle_corner_acc = derived_.triangle_corner_vel / edge_s;
+        derived_.triangle_q1 = 0.25f * period - edge_s;
+        derived_.triangle_q2 = 0.25f * period + edge_s;
+        derived_.triangle_q3 = 0.75f * period - edge_s;
+        derived_.triangle_q4 = 0.75f * period + edge_s;
+      }
+    }
+    derived_.elapsed_limit_s =
+        std::max(config_.ramp_s, config_.kind == ReferenceCurveKind::kChirp
+                                     ? config_.duration_s
+                                     : 0.0f) +
+        1.0f;
+  }
 
   // 使用纯单精度象限归约与泰勒多项式计算 u∈[0, 1) 圈的正余弦，避免在 1 kHz
   // 外环中断路径中触发 Flash 中的软件 sinf/cosf。
@@ -320,60 +379,61 @@ class ReferenceCurveGenerator {
     }
   }
 
-  static Hann EvalHann(float t_s, float ramp_s) {
-    if (!(ramp_s > 0.0f) || t_s >= ramp_s) {
+  static Hann EvalHann(const Derived& d, float t_s) {
+    if (!(d.ramp_s > 0.0f) || t_s >= d.ramp_s) {
       return {1.0f, 0.0f, 0.0f, true};
     }
     if (t_s <= 0.0f) {
-      const float k = kPi / ramp_s;
-      return {0.0f, 0.0f, 0.5f * k * k, false};
+      return {0.0f, 0.0f, d.hann_half_k_sq, false};
     }
-    const float k = kPi / ramp_s;
-    const SinCos trig = FastSinCosTurns(0.5f * (t_s / ramp_s));
-    return {0.5f * (1.0f - trig.c), 0.5f * k * trig.s, 0.5f * k * k * trig.c,
-            false};
+    const SinCos trig = FastSinCosTurns(0.5f * (t_s / d.ramp_s));
+    return {0.5f * (1.0f - trig.c), d.hann_half_k * trig.s,
+            d.hann_half_k_sq * trig.c, false};
   }
 
-  static TriPos EvalTriPos(float u, float amp, float freq_hz) {
-    const float period = 1.0f / freq_hz;
-    const float tau = u * period;
-    const float te = (kTriEdgeRatio * period) * 0.25f;
-    const float vc = (4.0f * freq_hz * amp) / (1.0f - 0.5f * kTriEdgeRatio);
-    const float ac = vc / te;
-    const float q1 = 0.25f * period - te;
-    const float q2 = 0.25f * period + te;
-    const float q3 = 0.75f * period - te;
-    const float q4 = 0.75f * period + te;
-    if (tau < q1) {
-      return {vc * tau, vc, 0.0f};
+  static TriPos EvalTriPos(const Derived& d, float u) {
+    const float tau = u * d.triangle_period;
+    if (tau < d.triangle_q1) {
+      return {d.triangle_corner_vel * tau, d.triangle_corner_vel, 0.0f};
     }
-    if (tau < q2) {
-      const float d = tau - q1;
-      return {vc * q1 + vc * d - 0.5f * ac * d * d, vc - ac * d, -ac};
+    if (tau < d.triangle_q2) {
+      const float x = tau - d.triangle_q1;
+      return {d.triangle_corner_vel * d.triangle_q1 +
+                  d.triangle_corner_vel * x -
+                  0.5f * d.triangle_corner_acc * x * x,
+              d.triangle_corner_vel - d.triangle_corner_acc * x,
+              -d.triangle_corner_acc};
     }
-    if (tau < q3) {
-      const float d = tau - q2;
-      return {vc * q1 - vc * d, -vc, 0.0f};
+    if (tau < d.triangle_q3) {
+      const float x = tau - d.triangle_q2;
+      return {d.triangle_corner_vel * d.triangle_q1 - d.triangle_corner_vel * x,
+              -d.triangle_corner_vel, 0.0f};
     }
-    if (tau < q4) {
-      const float d = tau - q3;
-      return {-vc * q1 - vc * d + 0.5f * ac * d * d, -vc + ac * d, ac};
+    if (tau < d.triangle_q4) {
+      const float x = tau - d.triangle_q3;
+      return {-d.triangle_corner_vel * d.triangle_q1 -
+                  d.triangle_corner_vel * x +
+                  0.5f * d.triangle_corner_acc * x * x,
+              -d.triangle_corner_vel + d.triangle_corner_acc * x,
+              d.triangle_corner_acc};
     }
-    const float d = tau - q4;
-    return {-vc * q1 + vc * d, vc, 0.0f};
+    const float x = tau - d.triangle_q4;
+    return {-d.triangle_corner_vel * d.triangle_q1 + d.triangle_corner_vel * x,
+            d.triangle_corner_vel, 0.0f};
   }
 
-  static TriVel EvalTriVel(float u, float freq_hz) {
+  static TriVel EvalTriVel(const Derived& d, float u) {
     if (u < 0.25f) {
-      return {4.0f * u, 4.0f * freq_hz};
+      return {4.0f * u, d.triangle_velocity};
     }
     if (u < 0.75f) {
-      return {2.0f - 4.0f * u, -4.0f * freq_hz};
+      return {2.0f - 4.0f * u, -d.triangle_velocity};
     }
-    return {4.0f * u - 4.0f, 4.0f * freq_hz};
+    return {4.0f * u - 4.0f, d.triangle_velocity};
   }
 
   ReferenceCurveConfig config_{};
+  Derived derived_{};
   float phase_cycles_ = 0.0f;
   float elapsed_s_ = 0.0f;
   bool active_ = false;
