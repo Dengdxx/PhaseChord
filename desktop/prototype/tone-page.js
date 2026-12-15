@@ -43,9 +43,6 @@
   const defaultStreamState = () => ({
     file: '',
     fileDurationS: 0,
-    decodedMeta: null,
-    decoding: false,
-    decodeError: '',
     sampleHz: '16000',
     codec: 'adpcm',
     axis: 'q',
@@ -81,7 +78,6 @@
     lastNote: '空闲就绪；点击音阶、提示音或长音频流可零 Iq 自动开桥发声。',
     demoInited: false,
     activeDemo: '',
-    pickToken: 0,
     tickTimer: null,
   };
 
@@ -259,8 +255,6 @@
       return { ok: false, code: snap.readyReply.reason, message: blockerLabel(snap.readyReply.reason, snap, snap.readyReply), ...base };
     }
     if (ui.stream.playing) return { ok: false, code: 'busy', message: '已有实时音频流正在播放，请先停止。', ...base };
-    if (ui.stream.decoding) return { ok: false, code: 'audio_decoding', message: '正在解析本地音频文件…', ...base };
-    if (ui.stream.decodeError) return { ok: false, code: 'audio_decode', message: ui.stream.decodeError, ...base };
     if (!ui.stream.file.trim()) return { ok: false, code: 'audio_file', message: blockerLabel('audio_file', snap), ...base };
     if (!(sampleHz >= 4000 && sampleHz <= snap.pwmHz)) {
       return { ok: false, code: 'audio_sample_rate', message: blockerLabel('audio_sample_rate', snap), ...base };
@@ -287,7 +281,6 @@
 
   function applyToneDemo(demo) {
     stopChannelsQuietly();
-    ui.pickToken++;
     ui.stream = defaultStreamState();
     ui.activeDemo = demo || '';
     const now = Date.now();
@@ -373,12 +366,6 @@
     st.activeRippleA = 0;
   }
 
-  function decodedRmsAt(meta, elapsedS) {
-    if (!meta || !meta.rmsBins || !meta.rmsBins.length) return 1;
-    const idx = Math.min(meta.rmsBins.length - 1, Math.max(0, Math.floor(elapsedS / meta.binStepS)));
-    return meta.rmsBins[idx];
-  }
-
   function advanceStream(now) {
     const st = ui.stream;
     if (!st.playing) return false;
@@ -416,8 +403,7 @@
       const wave = Math.round(14 * Math.sin(now / 260));
       st.buffered = Math.max(240, Math.min(390, 366 + wave));
     }
-    const rmsNorm = decodedRmsAt(st.decodedMeta, st.elapsedS);
-    const effectiveRipple = snap.streamRippleA * rmsNorm;
+    const effectiveRipple = snap.streamRippleA;
     const targetThermal = effectiveRipple > snap.continuousLimitA
       ? Math.max(25, Math.round((100 * snap.continuousLimitA) / effectiveRipple))
       : 100;
@@ -627,162 +613,9 @@
     st.totalS = st.fileDurationS > 0 ? st.fileDurationS : 12.0;
     const perFrame = st.activeCodec === 'pcm8' ? 62 : 125;
     const totalFrames = Math.ceil((st.totalS * sampleHz) / perFrame);
-    ui.lastNote = st.decodedMeta
-      ? `正在向仿真电机推流（${st.activeAxis} 轴 · ${sampleHz} Hz · ${totalFrames} 帧 · ${st.file}）。`
-      : `已受理实时音频流演练（${st.activeAxis} 轴 · ${sampleHz} Hz · ${st.file}）。`;
+    ui.lastNote = `已受理实时音频流演练（${st.activeAxis} 轴 · ${sampleHz} Hz · ${totalFrames} 帧 · ${st.file}）。`;
     ensureTickLoop();
     window.render();
-  }
-
-  function parseWavAudio(buffer) {
-    if (!buffer || buffer.byteLength < 44) return null;
-    const view = new DataView(buffer);
-    const tag = (off) => String.fromCharCode(
-      view.getUint8(off), view.getUint8(off + 1), view.getUint8(off + 2), view.getUint8(off + 3));
-    if (tag(0) !== 'RIFF' || tag(8) !== 'WAVE') return null;
-    let formatTag = 0;
-    let channels = 0;
-    let sampleRate = 0;
-    let bitsPerSample = 0;
-    let dataOffset = 0;
-    let dataSize = 0;
-    let pos = 12;
-    while (pos + 8 <= buffer.byteLength) {
-      const size = view.getUint32(pos + 4, true);
-      const body = pos + 8;
-      if (body + size > buffer.byteLength) break;
-      const id = tag(pos);
-      if (id === 'fmt ' && size >= 16) {
-        formatTag = view.getUint16(body, true);
-        channels = view.getUint16(body + 2, true);
-        sampleRate = view.getUint32(body + 4, true);
-        bitsPerSample = view.getUint16(body + 14, true);
-        if (formatTag === 0xfffe && size >= 40) {
-          formatTag = view.getUint16(body + 24, true);
-        }
-      } else if (id === 'data' && !dataSize) {
-        dataOffset = body;
-        dataSize = size;
-      }
-      pos = body + size + (size & 1);
-    }
-    const validPcm = formatTag === 1 && (bitsPerSample === 8 || bitsPerSample === 16 || bitsPerSample === 24 || bitsPerSample === 32);
-    const validFloat = formatTag === 3 && bitsPerSample === 32;
-    if ((!validPcm && !validFloat) || !channels || !sampleRate || !dataSize) return null;
-
-    const bytesPerSample = bitsPerSample >> 3;
-    const frameBytes = bytesPerSample * channels;
-    const frames = Math.floor(dataSize / frameBytes);
-    if (!frames) return null;
-
-    const mono = new Float32Array(frames);
-    const invCh = 1 / channels;
-    for (let f = 0; f < frames; f++) {
-      let sum = 0;
-      for (let ch = 0; ch < channels; ch++) {
-        const off = dataOffset + (f * channels + ch) * bytesPerSample;
-        let v = 0;
-        if (formatTag === 3) {
-          const fv = view.getFloat32(off, true);
-          v = Number.isFinite(fv) ? Math.max(-1, Math.min(1, fv)) : 0;
-        } else if (bitsPerSample === 8) {
-          v = (view.getUint8(off) - 128) / 128;
-        } else if (bitsPerSample === 16) {
-          v = view.getInt16(off, true) / 32768;
-        } else if (bitsPerSample === 24) {
-          const raw = view.getUint8(off) | (view.getUint8(off + 1) << 8) | (view.getUint8(off + 2) << 16);
-          const s24 = (raw & 0x800000) ? (raw | ~0xffffff) : raw;
-          v = s24 / 8388608;
-        } else {
-          v = view.getInt32(off, true) / 2147483648;
-        }
-        sum += v;
-      }
-      mono[f] = Math.max(-1, Math.min(1, sum * invCh));
-    }
-    return { sampleRateHz: sampleRate, mono };
-  }
-
-  function downmixAudioBuffer(audioBuf) {
-    const chCount = audioBuf.numberOfChannels;
-    const len = audioBuf.length;
-    if (!chCount || !len) return null;
-    const mono = new Float32Array(len);
-    const invCh = 1 / chCount;
-    for (let c = 0; c < chCount; c++) {
-      const data = audioBuf.getChannelData(c);
-      for (let i = 0; i < len; i++) mono[i] += data[i] * invCh;
-    }
-    return { sampleRateHz: audioBuf.sampleRate, mono };
-  }
-
-  function summarizeMonoSamples(sampleRateHz, mono) {
-    const durationS = mono.length / sampleRateHz;
-    const binStepS = 0.05;
-    const binLen = Math.max(1, Math.round(sampleRateHz * binStepS));
-    const binCount = Math.max(1, Math.ceil(mono.length / binLen));
-    const rmsBins = new Float32Array(binCount);
-    let peak = 0;
-    for (let b = 0; b < binCount; b++) {
-      const start = b * binLen;
-      const end = Math.min(mono.length, start + binLen);
-      let sq = 0;
-      for (let i = start; i < end; i++) {
-        const v = mono[i];
-        sq += v * v;
-        const av = Math.abs(v);
-        if (av > peak) peak = av;
-      }
-      rmsBins[b] = Math.min(1, Math.sqrt(sq / Math.max(1, end - start)));
-    }
-    return { sampleRateHz, durationS, sampleCount: mono.length, peakNorm: peak, binStepS, rmsBins };
-  }
-
-  async function decodeLocalAudioBytes(buf) {
-    const wav = parseWavAudio(buf);
-    if (wav) return summarizeMonoSamples(wav.sampleRateHz, wav.mono);
-    const OfflineCtor = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-    if (!OfflineCtor) throw new Error('浏览器不支持离线音频解码');
-    // 仅借用离线上下文在内存中解码压缩格式，不创建也不连接电脑音频输出设备。
-    const offline = new OfflineCtor(1, 1, 44100);
-    const audioBuf = await offline.decodeAudioData(buf.slice(0));
-    const mixed = downmixAudioBuffer(audioBuf);
-    if (!mixed) throw new Error('音频文件不包含有效采样帧');
-    return summarizeMonoSamples(mixed.sampleRateHz, mixed.mono);
-  }
-
-  function loadPickedAudioFile(file) {
-    if (!file) return;
-    const token = ++ui.pickToken;
-    const st = ui.stream;
-    st.file = file.name;
-    st.fileDurationS = 0;
-    st.decodedMeta = null;
-    st.decoding = true;
-    st.decodeError = '';
-    ui.activeDemo = '';
-    window.render();
-
-    file.arrayBuffer()
-      .then(buf => decodeLocalAudioBytes(buf))
-      .then(meta => {
-        if (token !== ui.pickToken) return;
-        st.decodedMeta = meta;
-        st.fileDurationS = meta.durationS;
-        st.decoding = false;
-        st.decodeError = '';
-        ui.lastNote = `已解析本地音频 ${file.name}（${(meta.sampleRateHz / 1000).toFixed(1)} kHz · ${meta.durationS.toFixed(1)} s），等待下发到电机。`;
-        window.render();
-      })
-      .catch(() => {
-        if (token !== ui.pickToken) return;
-        st.decodedMeta = null;
-        st.fileDurationS = 0;
-        st.decoding = false;
-        st.decodeError = `无法解码 ${file.name}（格式不受支持或文件已损坏）`;
-        ui.lastNote = st.decodeError;
-        window.render();
-      });
   }
 
   function stopAll(immediate = false) {
@@ -815,16 +648,12 @@
 
   function streamStatusView(snap, check) {
     const st = ui.stream;
-    const showError = !st.playing && !check.ok && (Boolean(st.decodeError) || Boolean(st.file.trim()) || !snap.audioStreamSupported || snap.ds.unknown || snap.ds.disconnected || !snap.supported);
+    const showError = !st.playing && !check.ok && (Boolean(st.file.trim()) || !snap.audioStreamSupported || snap.ds.unknown || snap.ds.disconnected || !snap.supported);
     let text;
     if (st.playing) {
       text = `实时流 · ${st.activeSampleHz} Hz · ${st.activeCodec === 'pcm8' ? 'PCM8' : 'ADPCM'} · 纹波 ${(snap.streamRippleA * 1000).toFixed(0)} mA`;
     } else if (!check.ok) {
       text = check.message;
-    } else if (st.decodedMeta) {
-      const rate = parseFinite(st.sampleHz);
-      const frames = Math.ceil((st.decodedMeta.durationS * rate) / (st.codec === 'pcm8' ? 62 : 125));
-      text = `已解析 ${(st.decodedMeta.sampleRateHz / 1000).toFixed(1)} kHz · ${st.decodedMeta.durationS.toFixed(1)} s · ${frames} 帧`;
     } else {
       text = `流预检通过 · 估算纹波 ${(check.ripple * 1000).toFixed(0)} mA`;
     }
@@ -923,7 +752,7 @@
       streamBtn.disabled = st.playing ? (snap.ds.disconnected || st.phase === 'releasing') : !streamCheck.ok;
     }
     const fileBox = document.querySelector('[data-tone-stream-box="file"]');
-    if (fileBox) fileBox.dataset.invalid = String(!st.playing && (streamCheck.code === 'audio_decode' || (streamCheck.code === 'audio_file' && Boolean(st.file.trim()))));
+    if (fileBox) fileBox.dataset.invalid = String(!st.playing && streamCheck.code === 'audio_file' && Boolean(st.file.trim()));
     const svBox = document.querySelector('[data-tone-stream-box="volts"]');
     if (svBox) svBox.dataset.invalid = String(!st.playing && (streamCheck.code === 'tone_voltage' || streamCheck.code === 'tone_current'));
     const sfBox = document.querySelector('[data-tone-stream-box="minHz"]');
@@ -1165,11 +994,11 @@
                   <span>! ADPCM / PCM8 · q/d 轴</span>
                 </div>
                 <div class="tone-stream-file-row">
-                  <span class="tone-input-box tone-stream-file-box" data-tone-stream-box="file" data-invalid="${!st.playing && (streamCheck.code === 'audio_decode' || (streamCheck.code === 'audio_file' && Boolean(st.file.trim())))}">
-                    <input type="text" placeholder="选择 WAV / 解码音频文件..." aria-label="音频文件路径" data-tone-stream="file" value="${esc(st.file)}" ${st.playing ? 'disabled' : ''}>
+                  <span class="tone-input-box tone-stream-file-box" data-tone-stream-box="file" data-invalid="${!st.playing && streamCheck.code === 'audio_file' && Boolean(st.file.trim())}">
+                    <input type="text" placeholder="选择 WAV / M4A / 音频文件..." aria-label="音频文件路径" data-tone-stream="file" value="${esc(st.file)}" ${st.playing ? 'disabled' : ''}>
                   </span>
-                  <input type="file" hidden accept=".wav,.mp3,.flac,.ogg,.m4a,audio/*" data-tone-stream-picker>
-                  <button type="button" class="tone-chip" data-tone-action="browse-stream" ${st.playing || st.decoding ? 'disabled' : ''}>选择</button>
+                  <input type="file" hidden accept=".wav,.m4a,.mp3,.flac,.ogg,audio/*" data-tone-stream-picker>
+                  <button type="button" class="tone-chip" data-tone-action="browse-stream" ${st.playing ? 'disabled' : ''}>选择</button>
                 </div>
                 <div class="tone-stream-grid">
                   <label class="tone-field"><span>采样率</span><select aria-label="音频流采样率" data-tone-stream="sampleHz" ${st.playing ? 'disabled' : ''}>${STREAM_RATES.map(hz => `<option value="${hz}" ${String(st.sampleHz) === String(hz) ? 'selected' : ''}>${hz / 1000} kHz</option>`).join('')}</select></label>
@@ -1218,11 +1047,7 @@
     if (streamField) {
       ui.stream[streamField] = e.target.value;
       if (streamField === 'file') {
-        ui.pickToken++;
-        ui.stream.fileDurationS = 0;
-        ui.stream.decodedMeta = null;
-        ui.stream.decoding = false;
-        ui.stream.decodeError = '';
+        ui.stream.fileDurationS = e.target.value.trim() ? 18.0 : 0;
       }
       patchLiveValidationDom();
       return;
@@ -1241,7 +1066,14 @@
       return;
     }
     if (e.target.hasAttribute('data-tone-stream-picker')) {
-      loadPickedAudioFile(e.target.files?.[0]);
+      const file = e.target.files?.[0];
+      if (file) {
+        ui.stream.file = file.name;
+        ui.stream.fileDurationS = 18.0;
+        ui.activeDemo = '';
+        ui.lastNote = `已选择示例文件 ${file.name}，可调整参数后点击播放查看流式状态预览。`;
+        window.render();
+      }
       e.target.value = '';
       return;
     }
