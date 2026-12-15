@@ -4,7 +4,7 @@
 
 ## 串口命令
 
-USART1 使用 921600 baud、8N1（启用 8 字节硬件 FIFO，配合 256 字节循环 DMA 接收缓冲）。命令为一行可打印 ASCII，最多 127 个字符，以 CR 或 LF 结束。命令区分大小写，参数用空格分隔。每条命令返回一行 JSON，`ok` 表示命令是否被接受。普通命令应答期间等待回复后再发下一条命令；`!` 开头的音频流帧通过独立行缓冲绕过应答等待直接送入音频解码路径，开启 `stream on` 后固件在前台空闲时连续推送 `$` 开头的精简遥测帧，音频流激活期间另以 40 Hz 推送 `@` 水位反馈帧。[串口收发](../phasechord/src/communication/console.c)、[命令解析](../phasechord/src/communication/command.c)
+USART1 使用 921600 baud、8N1（启用 8 字节硬件 FIFO，配合 512 字节循环 DMA 接收缓冲）；由 [串口收发](../phasechord/src/communication/console.c) 直接读写 USART1 与 DMA1 通道 4/5 寄存器驱动，发送完成由前台轮询 DMA 完成标志释放缓冲，不产生发送中断。命令为一行可打印 ASCII，最多 127 个字符，以 CR 或 LF 结束。命令区分大小写，参数用空格分隔。每条命令返回一行 JSON，`ok` 表示命令是否被接受。普通命令应答期间等待回复后再发下一条命令；`!` 开头的音频流帧通过独立行缓冲绕过应答等待直接送入音频解码路径，开启 `stream on` 后固件在前台空闲时连续推送 `$` 开头的精简遥测帧，音频流激活期间另以 40 Hz 推送 `@` 水位反馈帧。[串口收发](../phasechord/src/communication/console.c)、[命令解析](../phasechord/src/communication/command.c)
 
 工作台的 `--cli command` 屏蔽启动、运动、直接 PWM、带电校准、故障注入和音频注入。台架带电动作通过带超时和停机流程的试验命令执行。[校准](calibration.md)、[电流阶跃](developer-workflow.md)、[实板验证](hardware-validation.md)
 

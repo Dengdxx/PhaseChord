@@ -45,6 +45,12 @@ static inline uint32_t G431_AxisLock(void) {
   return G431_LockFromPriority(G431_ADC_IRQ_PRIORITY);
 }
 
+/* 前台与通信中断共享状态时仅屏蔽优先级 >= 3
+   的通信中断，不阻塞保护、编码器与快环 ADC。 */
+static inline uint32_t G431_CommLock(void) {
+  return G431_LockFromPriority(G431_COMM_IRQ_PRIORITY);
+}
+
 /* 恢复到本层锁返回的 BASEPRI，嵌套锁须按进入的逆序解除。 */
 static inline void G431_ControlUnlock(uint32_t previous)
 {

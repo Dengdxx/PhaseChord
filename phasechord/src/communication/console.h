@@ -13,16 +13,27 @@
 extern "C" {
 #endif
 
-/* 启动 USART1 的循环接收 DMA；须在 HAL 串口初始化之后调用一次。
- * 后续接收由 DMA 环形缓冲、错误恢复和 Console_Poll 推进。 */
+/* 直接接管 USART1 与 DMA1_Channel4/5 寄存器（921600 baud、8 字节硬件 FIFO、
+ * 512 字节循环接收 DMA 与零中断轮询发送 DMA）；须在 CubeMX 开启时钟与
+ * PB6/PB7 引脚复用之后调用一次。 */
 void Console_Init(void);
-/* 从前台周期调用，组装已接收字节并尝试发送一条命令回复。
- * 上一条回复 DMA 发完后才消费新命令，音频数据帧（! 开头）可在 TX 忙时直通投递。
- */
+/* 从前台周期调用，批量扫描循环 DMA 接收环、组装并分发命令或旁路 ! 音频帧，
+ * 并在空闲时轮询 TX DMA 完成标志及发起 $ / @ 推流。内部使用优先级 3 的
+ * BASEPRI 锁，绝不阻塞快环控制或保护中断。 */
 void Console_Poll(void);
-/* 返回累计的 UART 错误数，包括接收环溢出、HAL 错误回调和 DMA 发送启动失败。
- * 超长或含非法字符的行通过错误 JSON 报告。 */
+/* 返回累计的 UART/DMA 异常计数，包含接收环覆盖、UART 硬件错误、DMA 传输错误
+ * 及发送启动失败；超长或含非法字符的行通过错误 JSON 报告。 */
 uint32_t Console_RxErrors(void);
+/* 在 DMA1_Channel4_IRQHandler 中调用（优先级 3）：吸收半环/满环与传输错误标志。
+ */
+void Console_HandleRxDmaIrq(void);
+/* 在 DMA1_Channel5_IRQHandler
+ * 中调用：正常发送已禁用该通道中断，仅防御性清标志。
+ */
+void Console_HandleTxDmaIrq(void);
+/* 在 USART1_IRQHandler 中调用（优先级 3）：清除 UART 接收错误标志并请求重同步，
+ * 不断开循环接收 DMA。 */
+void Console_HandleUartIrq(void);
 /* 由应用实现，接收以 NUL 结尾且已去掉 CR/LF 的命令，向 reply 写入一行 JSON。
  * 调用方提供足以容纳整条回复、换行和 NUL 的 capacity（字节数）。实现只能在
  * 该容量内写入，且不得保留两个缓冲区的指针或重入 Console。命令无效时回复 ok=false。

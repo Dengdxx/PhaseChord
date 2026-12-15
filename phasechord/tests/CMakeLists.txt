@@ -47,7 +47,8 @@ add_executable(command_test communication/command_test.c ../src/communication/co
 target_include_directories(command_test PRIVATE ../src)
 add_test(NAME command COMMAND command_test)
 add_executable(console_test communication/console_test.c ../src/communication/console.c ../src/communication/audio_stream_wire.c ../src/communication/reply_buffer.c)
-target_include_directories(console_test PRIVATE stubs ../src)
+target_include_directories(console_test PRIVATE stubs ../src
+  ../Drivers/CMSIS/Device/ST/STM32G4xx/Include ../Drivers/CMSIS/Include)
 add_test(NAME console COMMAND console_test)
 add_executable(audio_stream_test motor/audio_stream_test.cpp ../src/communication/audio_stream_wire.c)
 target_include_directories(audio_stream_test PRIVATE ../src)

@@ -69,30 +69,8 @@ void MX_USART1_UART_Init(void)
     Error_Handler();
   }
   /* USER CODE BEGIN USART1_Init 2 */
-  /* 将 USART1 提速到 921600 baud 并启用 8 字节硬件 FIFO，降低快环抢占期间的 RX 溢出风险。 */
-  huart1.Init.BaudRate = 921600;
-  if (HAL_UART_Init(&huart1) != HAL_OK)
-  {
-    Error_Handler();
-  }
-  if (HAL_UARTEx_SetTxFifoThreshold(&huart1, UART_TXFIFO_THRESHOLD_1_8) != HAL_OK)
-  {
-    Error_Handler();
-  }
-  if (HAL_UARTEx_SetRxFifoThreshold(&huart1, UART_RXFIFO_THRESHOLD_1_8) != HAL_OK)
-  {
-    Error_Handler();
-  }
-  if (HAL_UARTEx_EnableFifoMode(&huart1) != HAL_OK)
-  {
-    Error_Handler();
-  }
-  /* 启用循环接收 DMA（DMA1_Channel4），消除音频流或高速命令下的单字节 RX 中断开销。 */
-  hdma_usart1_rx.Init.Mode = DMA_CIRCULAR;
-  if (HAL_DMA_Init(&hdma_usart1_rx) != HAL_OK)
-  {
-    Error_Handler();
-  }
+  /* Axis_Init 阶段的 Console_Init() 会直接接管 USART1（921600 baud、8 字节 FIFO）
+     及 DMA1_Channel4/5 寄存器，此处仅保留 CubeMX 初始外设与时钟使能。 */
   /* USER CODE END USART1_Init 2 */
 
 }
@@ -215,7 +193,9 @@ void HAL_UART_MspInit(UART_HandleTypeDef* uartHandle)
     HAL_NVIC_SetPriority(USART1_IRQn, 3, 0);
     HAL_NVIC_EnableIRQ(USART1_IRQn);
   /* USER CODE BEGIN USART1_MspInit 1 */
-
+    /* 921600 baud 下将 PB6/PB7 输出速度提升至 MEDIUM（5-25 MHz），改善高速波形边沿。 */
+    MODIFY_REG(GPIOB->OSPEEDR, GPIO_OSPEEDR_OSPEED6 | GPIO_OSPEEDR_OSPEED7,
+               GPIO_OSPEEDR_OSPEED6_0 | GPIO_OSPEEDR_OSPEED7_0);
   /* USER CODE END USART1_MspInit 1 */
   }
   else if(uartHandle->Instance==USART3)
