@@ -686,6 +686,23 @@ void TestVoltageInjection() {
   limit_input.injection_q_v = 0.0f;
   Near(saturated.StepCurrent(limit_input).vq_v, 0.0f,
        "a rejected injection clears the integral");
+
+  // d 轴注入叠加到 vd_v，不干扰 q 轴基准。
+  Servo d_plain(config), d_injected(config);
+  d_plain.SetMode(ServoMode::kCurrent);
+  d_injected.SetMode(ServoMode::kCurrent);
+  auto d_input = input;
+  d_input.injection_d_v = 0.6f;
+  const auto d_ref = d_plain.StepCurrent(input);
+  const auto d_out = d_injected.StepCurrent(d_input);
+  Check(!d_out.voltage_limited, "small d-axis injection fits voltage circle");
+  Near(d_out.vd_v - d_ref.vd_v, 0.6f, "d injection adds directly to Vd");
+  Near(d_out.vq_v, d_ref.vq_v, "d injection leaves Vq untouched");
+
+  auto d_nan = d_input;
+  d_nan.injection_d_v = std::numeric_limits<float>::infinity();
+  Check(!d_injected.StepCurrent(d_nan).valid,
+        "reject nonfinite d-axis injection");
 }
 
 ServoConfig ImpedanceConfig() {

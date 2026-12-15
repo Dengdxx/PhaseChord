@@ -128,13 +128,16 @@ target_include_directories(wave_plot PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(wave_plot PUBLIC workbench_appearance Qt6::Widgets Qwt::Qwt PRIVATE Qt6::OpenGLWidgets)
 set(mcu_source_dir "${CMAKE_CURRENT_SOURCE_DIR}/../phasechord/src")
 set_source_files_properties("${mcu_source_dir}/communication/isotp.c" PROPERTIES LANGUAGE CXX)
+set_source_files_properties("${mcu_source_dir}/communication/audio_stream_wire.c" PROPERTIES LANGUAGE CXX)
 add_library(bench_cli STATIC
     src/cli/cli.cpp src/cli/data.cpp src/cli/mechanics.cpp
     src/cli/config.cpp src/cli/experiment.cpp src/cli/stages.cpp src/cli/can_link.cpp
+    src/audio/audio_processor.hpp src/audio/audio_processor.cpp
     src/device/can_transport.hpp src/device/can_transport.cpp
     src/device/can_isotp.hpp src/device/can_isotp.cpp
     src/device/gui_proxy.hpp src/device/gui_proxy.cpp
     "${mcu_source_dir}/communication/isotp.c"
+    "${mcu_source_dir}/communication/audio_stream_wire.c"
     src/commissioning/commissioning.cpp src/hardware_guide/task_execution.cpp)
 target_include_directories(bench_cli PUBLIC "${mcu_source_dir}")
 target_link_libraries(bench_cli PUBLIC guide_data wave_data Qt6::SerialPort Qt6::SerialBus Qt6::Network)
@@ -252,6 +255,9 @@ if(PHASECHORD_RELEASE AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 if(BUILD_TESTING)
+    add_executable(audio_processor_test tests/audio/audio_processor_test.cpp)
+    target_link_libraries(audio_processor_test PRIVATE bench_cli)
+    add_test(NAME audio_processor COMMAND audio_processor_test)
     add_executable(tone_controller_test tests/tone/tone_controller_test.cpp
         src/tone/tone_controller.cpp src/device/serial_session.cpp)
     target_link_libraries(tone_controller_test PRIVATE bench_cli)
@@ -461,7 +467,7 @@ if(BUILD_TESTING)
             ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1"
             ENVIRONMENT_MODIFICATION "${test_dll_paths}"
             TIMEOUT 20)
-        set_tests_properties(guide_spin spin_control_render wave_data wave_export wave_plot wave_analysis wave_xy_plot wave_page appearance workbench_cli native_bench bench_stages identify_mechanics config_workflow cli_regressions can_isotp gui_proxy commissioning task_execution hardware_guide hardware_guide_recovery guide_model
+        set_tests_properties(guide_spin spin_control_render audio_processor wave_data wave_export wave_plot wave_analysis wave_xy_plot wave_page appearance workbench_cli native_bench bench_stages identify_mechanics config_workflow cli_regressions can_isotp gui_proxy commissioning task_execution hardware_guide hardware_guide_recovery guide_model
             guide_calibration device_refresh tone_controller tone_page workbench_gui_wave workbench_gui_appearance workbench_gui_tone workbench_gui_guide workbench_layout workbench_layout_performance PROPERTIES
             ENVIRONMENT_MODIFICATION "${test_dll_paths}")
     endif()

@@ -95,6 +95,38 @@ static Command parse_ref(const char tokens[][40], unsigned count) {
   return c;
 }
 
+static Command parse_audio(const char tokens[][40], unsigned count) {
+  Command c = {0};
+  if (count == 2U && !strcmp(tokens[1], "stop")) {
+    c.kind = COMMAND_AUDIO_STOP;
+    return c;
+  }
+  if (count == 2U && !strcmp(tokens[1], "status")) {
+    c.kind = COMMAND_AUDIO_STATUS;
+    return c;
+  }
+  if (count >= 4U && count <= 6U && !strcmp(tokens[1], "start")) {
+    if (!number(tokens[2], &c.values[0]) || !number(tokens[3], &c.values[1])) {
+      return (Command){0};
+    }
+    c.name[0] = 'q';
+    c.name[1] = '\0';
+    c.values[2] = 150.0f;
+    if (count >= 5U) {
+      if (strcmp(tokens[4], "q") != 0 && strcmp(tokens[4], "d") != 0) {
+        return (Command){0};
+      }
+      c.name[0] = tokens[4][0];
+    }
+    if (count == 6U && !number(tokens[5], &c.values[2])) {
+      return (Command){0};
+    }
+    c.kind = COMMAND_AUDIO_START;
+    return c;
+  }
+  return c;
+}
+
 Command Command_Parse(const char *line) {
   Command c = {0};
   /* 固定 9 个词、每词最多 39 字符：兼容 ref 扫频命令，限制前台解析的栈占用。 */
@@ -112,6 +144,9 @@ Command Command_Parse(const char *line) {
   if (!count) { return c; }
   if (!strcmp(tokens[0], "ref")) {
     return parse_ref(tokens, count);
+  }
+  if (!strcmp(tokens[0], "audio")) {
+    return parse_audio(tokens, count);
   }
   /* tone 的常规形式是四个数值，stop 和 play 两种名称形式命令表表达不了，
    * 单独识别。*/

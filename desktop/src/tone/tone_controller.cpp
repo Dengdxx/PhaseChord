@@ -4,6 +4,7 @@
 
 #include "tone/tone_controller.hpp"
 
+#include <QFileInfo>
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -51,6 +52,11 @@ ToneController::ToneController(SerialSession* session, QObject* parent)
   clock_.start();
   timer_.setInterval(25);
   connect(&timer_, &QTimer::timeout, this, &ToneController::advance);
+  audioPumpTimer_.setInterval(10);
+  connect(&audioPumpTimer_, &QTimer::timeout, this,
+          &ToneController::pumpAudioFrames);
+  connect(session_, &SerialSession::audioFeedbackReceived, this,
+          &ToneController::onAudioFeedback);
   connect(session_, &SerialSession::reply, this, &ToneController::readReply);
   connect(session_, &SerialSession::toneCommandFinished, this,
           &ToneController::finished);
@@ -96,7 +102,8 @@ void ToneController::deviceChanged() {
   pending_ = Request::None;
   queuedNotes_.clear();
   stopQueued_ = verifyQueued_ = verifying_ = superseded_ = confirmingStop_ =
-      false;
+      streamStopQueued_ = false;
+  stopLocalAudioStream();
   clearPlayback();
   awaitingPlaybackStatus_ = false;
   discardStatusUntilQuery_ = false;
@@ -137,6 +144,8 @@ void ToneController::externalStop() {
   if (!snapshot().localOutputLocked) return;
   queuedNotes_.clear();
   stopQueued_ = false;
+  streamStopQueued_ = false;
+  stopLocalAudioStream();
   superseded_ = pending_ != Request::None;
   discardStatusUntilQuery_ = true;
   markUnknown(u"收到外部停机请求，等待读回音频状态。"_s);
@@ -172,6 +181,8 @@ ToneController::Snapshot ToneController::snapshot() const {
   snap.can = session_->source() == SerialSession::Source::Can;
   snap.simulated = session_->source() == SerialSession::Source::Calibrated;
   snap.supported = info_["fw"_L1].toInt() >= 5;
+  snap.audioStreamSupported =
+      snap.supported && session_->source() != SerialSession::Source::Can;
   snap.melodySupported = snap.supported;
   snap.canStop = snap.connected && session_->supportsTone() &&
                  pending_ != Request::Stop && !stopQueued_;
@@ -264,10 +275,55 @@ ToneController::Snapshot ToneController::snapshot() const {
       elapsed -= note.durationMs;
     }
   }
-  snap.localOutputLocked = unknownCurrent || snap.reportedActive ||
-                           snap.activeVolts > 0 || pending_ != Request::None ||
-                           !queuedNotes_.isEmpty() || stopQueued_ ||
-                           confirmingStop_ || awaitingPlaybackStatus_;
+  if (streamActive_) {
+    const double streamRipple =
+        estimate(streamConfig_.minHz, streamConfig_.volts, snap.electricalHz);
+    snap.activeVolts += streamConfig_.volts;
+    snap.activeRippleA += streamRipple;
+    auto& st = snap.stream;
+    st.active = true;
+    st.priming =
+        streamHasFeedback_ && streamFeedback_.state == AUDIO_STREAM_PRIMING;
+    st.playing =
+        streamHasFeedback_ && streamFeedback_.state == AUDIO_STREAM_PLAYING;
+    st.releasing =
+        streamHasFeedback_ && streamFeedback_.state == AUDIO_STREAM_RELEASING;
+    st.draining = !streamSending_;
+    st.dAxis = streamConfig_.dAxis;
+    st.thermalLimited =
+        streamHasFeedback_ &&
+        (streamFeedback_.flags & AUDIO_FB_FLAG_THERMAL_LIMITED) != 0U;
+    st.voltageLimited =
+        streamHasFeedback_ &&
+        (streamFeedback_.flags & AUDIO_FB_FLAG_VOLTAGE_LIMITED) != 0U;
+    st.fileName = QFileInfo(streamConfig_.filePath).fileName();
+    st.totalDurationS = streamPacketizer_.durationS();
+    st.elapsedS = streamConfig_.sampleRateHz > 0
+                      ? static_cast<double>(streamAckedSamples_) /
+                            static_cast<double>(streamConfig_.sampleRateHz)
+                      : 0.0;
+    st.sampleRateHz = streamConfig_.sampleRateHz;
+    st.codec = streamConfig_.codec;
+    st.streamVolts = streamConfig_.volts;
+    st.minHz = streamConfig_.minHz;
+    st.rippleA = streamRipple;
+    st.thermalScale =
+        streamHasFeedback_
+            ? static_cast<double>(streamFeedback_.rms_gain_q12) / 4096.0
+            : 1.0;
+    st.bufferedSamples = streamFeedback_.buffered_samples;
+    st.capacitySamples = streamFeedback_.capacity_samples > 0
+                             ? streamFeedback_.capacity_samples
+                             : 512;
+    st.rxPackets = streamFeedback_.rx_packets;
+    st.underruns = streamFeedback_.underruns;
+    st.drops = streamFeedback_.drops;
+  }
+  snap.localOutputLocked =
+      unknownCurrent || snap.reportedActive || snap.activeVolts > 0 ||
+      streamActive_ || pending_ != Request::None || !queuedNotes_.isEmpty() ||
+      stopQueued_ || streamStopQueued_ || confirmingStop_ ||
+      awaitingPlaybackStatus_;
   snap.outputLocked = snap.localOutputLocked || snap.unknown;
   return snap;
 }
@@ -409,6 +465,103 @@ ToneController::Check ToneController::checkMelody(const QString& id,
   return result;
 }
 
+ToneController::Check ToneController::checkAudioStream(
+    const AudioStreamConfig& config) const {
+  const auto snap = snapshot();
+  auto check = preflight(snap);
+  if (!check.ok) return check;
+  if (!snap.audioStreamSupported) {
+    return rejected(u"audio_can"_s,
+                    u"经典 CAN 带宽不支持实时音频流，请通过 USB 串口连接。"_s);
+  }
+  if (streamActive_) {
+    return rejected(u"busy"_s, u"已有实时音频流正在播放，请先停止。"_s);
+  }
+  if (config.filePath.trimmed().isEmpty()) {
+    return rejected(u"audio_file"_s, u"请先选择要播放的 WAV 音频文件。"_s);
+  }
+  const double pwmHz = status_["pwm_hz"_L1].toDouble();
+  if (!(config.sampleRateHz >= 4000 && config.sampleRateHz <= pwmHz)) {
+    return rejected(u"audio_sample_rate"_s,
+                    u"流采样率须在 4000 Hz 至 PWM 频率范围内。"_s);
+  }
+  if (!(config.minHz >= 100.0 && config.minHz <= snap.maxHz)) {
+    return rejected(u"audio_frequency"_s,
+                    u"高通与纹波估算下限须在 100 Hz 至 PWM/4 范围内。"_s);
+  }
+  const double ripple = estimate(config.minHz, config.volts, snap.electricalHz);
+  const double totalVolts = snap.activeVolts + config.volts;
+  const double totalRipple = snap.activeRippleA + ripple;
+  Check result{true, {}, {}, totalVolts, totalRipple, ripple};
+  if (!(config.volts > 0.0 && totalVolts <= snap.maxVolts)) {
+    result = rejected(u"tone_voltage"_s, u"音频电压超出相压预算。"_s);
+  } else if (!(totalRipple <= snap.rippleLimitA)) {
+    result = rejected(u"tone_current"_s, u"估算纹波超过过流余量预算。"_s);
+  }
+  result.totalVolts = totalVolts;
+  result.totalRippleA = totalRipple;
+  result.worstRippleA = ripple;
+  return result;
+}
+
+bool ToneController::startAudioStream(const AudioStreamConfig& config) {
+  const auto check = checkAudioStream(config);
+  if (!check.ok) {
+    showCheck(check);
+    return false;
+  }
+  const auto decoded = phasechord::audio::LoadAudioFile(config.filePath);
+  if (!decoded.ok) {
+    message_ = decoded.error;
+    emit changed();
+    return false;
+  }
+  phasechord::audio::AudioDspOptions dsp;
+  dsp.targetSampleHz = config.sampleRateHz;
+  dsp.pwmHz = status_["pwm_hz"_L1].toDouble();
+  dsp.highPassHz = config.minHz;
+  dsp.rlPreEmphasis = config.rlPreEmphasis;
+  dsp.phaseResistanceOhm = parameters_["phase_resistance_ohm"_L1].toDouble();
+  dsp.phaseInductanceH = parameters_["phase_inductance_h"_L1].toDouble();
+  const auto processed = phasechord::audio::ProcessAudio(decoded.buffer, dsp);
+  phasechord::audio::AudioStreamPacketizer packetizer(
+      processed.pcm16, processed.sampleRateHz, config.codec);
+  if (packetizer.empty()) {
+    message_ = u"音频解码后没有可播放样本。"_s;
+    emit changed();
+    return false;
+  }
+  streamConfig_ = config;
+  streamPacketizer_ = std::move(packetizer);
+  streamNextFrame_ = 0;
+  streamAckedFrame_ = 0;
+  streamAckedSamples_ = 0;
+  streamFeedback_ = {};
+  streamHasFeedback_ = false;
+  streamDrainDeadlineMs_ = 0;
+  submit(Request::AudioStart,
+         u"audio start %1 %2 %3 %4"_s.arg(config.sampleRateHz)
+             .arg(number(config.volts))
+             .arg(config.dAxis ? u"d"_s : u"q"_s)
+             .arg(number(config.minHz)));
+  return true;
+}
+
+void ToneController::stopAudioStream() {
+  audioPumpTimer_.stop();
+  streamSending_ = false;
+  if (session_->audioStreamingActive()) {
+    session_->setAudioStreamingActive(false);
+  }
+  if (!snapshot().canStop) {
+    streamActive_ = false;
+    streamHasFeedback_ = false;
+    return;
+  }
+  streamStopQueued_ = true;
+  advance();
+}
+
 void ToneController::showCheck(const Check& result) {
   message_ = result.message + u"（%1）"_s.arg(result.code);
   emit changed();
@@ -459,7 +612,9 @@ void ToneController::submit(Request request, const QString& command) {
     lastCommand_ = previous;
     queuedNotes_.clear();
     message_ = u"会话未能提交音频命令。"_s;
-    if (request == Request::Stop) markUnknown(message_);
+    if (request == Request::Stop || request == Request::AudioStop) {
+      markUnknown(message_);
+    }
   }
   timer_.start();
   emit changed();
@@ -467,8 +622,20 @@ void ToneController::submit(Request request, const QString& command) {
 
 void ToneController::stop() {
   if (!snapshot().canStop) return;
+  const bool hadTone =
+      !melody_.isEmpty() || !queuedNotes_.isEmpty() ||
+      std::any_of(tracks_.begin(), tracks_.end(),
+                  [](const TrackedChannel& t) { return t.endsAt > 0; });
   queuedNotes_.clear();
-  stopQueued_ = true;
+  if (streamActive_ || pending_ == Request::AudioStart) {
+    audioPumpTimer_.stop();
+    streamSending_ = false;
+    session_->setAudioStreamingActive(false);
+    streamStopQueued_ = true;
+  }
+  if (hadTone || !streamStopQueued_) {
+    stopQueued_ = true;
+  }
   advance();
 }
 
@@ -492,9 +659,11 @@ void ToneController::finished(bool received, const QJsonObject& result,
   const auto now = clock_.elapsed();
   if (!received || !result["ok"_L1].isBool()) {
     queuedNotes_.clear();
+    if (request == Request::AudioStart) streamStopQueued_ = false;
     markUnknown(u"音频指令无有效回执，输出待核对。%1"_s.arg(error));
   } else if (!result["ok"_L1].toBool()) {
     queuedNotes_.clear();
+    if (request == Request::AudioStart) streamStopQueued_ = false;
     const QString reason = reasonFor(result);
     if (request == Request::Note && groupSize_ > 1) {
       message_ = u"设备拒绝和弦中的下一音，已受理 %1 / %2。%3"_s.arg(accepted_)
@@ -503,7 +672,9 @@ void ToneController::finished(bool received, const QJsonObject& result,
     } else {
       message_ = u"设备拒绝音频指令。%1"_s.arg(reason);
     }
-    if (request == Request::Stop) markUnknown(message_);
+    if (request == Request::Stop || request == Request::AudioStop) {
+      markUnknown(message_);
+    }
   } else if (request == Request::Note) {
     const auto response = result["tone"_L1].toObject();
     const auto hz = response["hz"_L1].toDouble();
@@ -559,6 +730,26 @@ void ToneController::finished(bool received, const QJsonObject& result,
     nextPoll_ = now + 30;
     verifyQueued_ = awaitingPlaybackStatus_ = true;
     message_ = u"设备已受理提示音序列。"_s;
+  } else if (request == Request::AudioStart) {
+    streamActive_ = true;
+    streamLastFeedbackMs_ = now;
+    if (streamStopQueued_) {
+      streamSending_ = false;
+      message_ = u"音频流已请求停止，等待关闭。"_s;
+    } else {
+      streamSending_ = true;
+      session_->setAudioStreamingActive(true);
+      message_ = u"正在实时流式播放音频：%1"_s.arg(
+          QFileInfo(streamConfig_.filePath).fileName());
+      audioPumpTimer_.start();
+      pumpAudioFrames();
+    }
+  } else if (request == Request::AudioStop) {
+    stopLocalAudioStream();
+    nextPoll_ = now + kReleaseMs;
+    verifyQueued_ = true;
+    confirmingStop_ = true;
+    message_ = u"设备已受理音频流停止，等待状态核对。"_s;
   } else {
     for (auto& track : tracks_) {
       if (track.endsAt > now) track.endsAt = now + kReleaseMs;
@@ -682,6 +873,124 @@ void ToneController::clearPlayback() {
   melody_.clear();
 }
 
+void ToneController::stopLocalAudioStream() {
+  audioPumpTimer_.stop();
+  streamSending_ = false;
+  streamActive_ = false;
+  streamHasFeedback_ = false;
+  if (session_->audioStreamingActive()) {
+    session_->setAudioStreamingActive(false);
+  }
+}
+
+void ToneController::onAudioFeedback(const AudioFeedback& feedback) {
+  if (!streamActive_) return;
+  streamFeedback_ = feedback;
+  streamHasFeedback_ = true;
+  streamLastFeedbackMs_ = clock_.elapsed();
+
+  // 将 16-bit
+  // 帧序号无符号前推对齐到本地已发送游标，得到真实的在途待确认样本数。
+  while (streamAckedFrame_ < streamNextFrame_) {
+    const auto frameSeq = streamPacketizer_.frameAt(streamAckedFrame_).seq;
+    if (frameSeq == feedback.last_seq) {
+      ++streamAckedFrame_;
+      streamAckedSamples_ =
+          streamPacketizer_.sampleOffsetAtFrame(streamAckedFrame_);
+      break;
+    }
+    const std::uint16_t delta =
+        static_cast<std::uint16_t>(feedback.last_seq - frameSeq);
+    if (delta == 0U || delta > 1024U) {
+      break;
+    }
+    ++streamAckedFrame_;
+    streamAckedSamples_ =
+        streamPacketizer_.sampleOffsetAtFrame(streamAckedFrame_);
+  }
+
+  if (!streamSending_ && feedback.buffered_samples <= 8U) {
+    if (pending_ != Request::AudioStop && !streamStopQueued_) {
+      streamDrainDeadlineMs_ = 0;
+      stopAudioStream();
+    }
+    return;
+  }
+  pumpAudioFrames();
+  emit changed();
+}
+
+void ToneController::pumpAudioFrames() {
+  if (!streamActive_) {
+    audioPumpTimer_.stop();
+    return;
+  }
+  const auto now = clock_.elapsed();
+  if (!streamSending_) {
+    if (streamDrainDeadlineMs_ > 0 && now >= streamDrainDeadlineMs_) {
+      streamDrainDeadlineMs_ = 0;
+      if (pending_ != Request::AudioStop && !streamStopQueued_) {
+        stopAudioStream();
+      }
+    }
+    return;
+  }
+  if (!session_->connected() || !session_->audioStreamingActive()) {
+    stopLocalAudioStream();
+    markUnknown(u"音频流连接已中断，等待状态核对。"_s);
+    emit changed();
+    return;
+  }
+
+  const auto sentSamples =
+      streamPacketizer_.sampleOffsetAtFrame(streamNextFrame_);
+  const double inFlight =
+      sentSamples > streamAckedSamples_
+          ? static_cast<double>(sentSamples - streamAckedSamples_)
+          : 0.0;
+  double estimatedConsumed = 0.0;
+  if (streamHasFeedback_ && streamFeedback_.state == AUDIO_STREAM_PLAYING) {
+    const double elapsedMs =
+        static_cast<double>(std::max<qint64>(0, now - streamLastFeedbackMs_));
+    estimatedConsumed =
+        elapsedMs * static_cast<double>(streamConfig_.sampleRateHz) / 1000.0;
+  }
+  const double baseFill =
+      streamHasFeedback_ ? static_cast<double>(streamFeedback_.buffered_samples)
+                         : 0.0;
+  double estimatedFill = std::max(0.0, baseFill + inFlight - estimatedConsumed);
+
+  // 目标保持在约 60..75% 环形深度（380/512），兼顾抗串口抖动与零溢出。
+  constexpr double kTargetFill = 380.0;
+  bool pushed = false;
+  while (streamNextFrame_ < streamPacketizer_.totalFrames()) {
+    const double nextCount =
+        static_cast<double>(streamPacketizer_.frameAt(streamNextFrame_).count);
+    if (estimatedFill + nextCount > kTargetFill) {
+      break;
+    }
+    if (!session_->sendAudioFrame(
+            streamPacketizer_.encodedLineAt(streamNextFrame_))) {
+      break;
+    }
+    estimatedFill += nextCount;
+    ++streamNextFrame_;
+    pushed = true;
+  }
+
+  if (streamNextFrame_ >= streamPacketizer_.totalFrames()) {
+    streamSending_ = false;
+    const auto drainMs = static_cast<qint64>(std::ceil(
+                             estimatedFill * 1000.0 /
+                             std::max(4000, streamConfig_.sampleRateHz))) +
+                         120;
+    streamDrainDeadlineMs_ = now + drainMs;
+  }
+  if (pushed) {
+    emit changed();
+  }
+}
+
 void ToneController::advance() {
   if (!session_->connected()) {
     deviceChanged();
@@ -694,6 +1003,11 @@ void ToneController::advance() {
     return;
   }
   verifying_ = false;
+  if (streamStopQueued_) {
+    streamStopQueued_ = false;
+    submit(Request::AudioStop, u"audio stop"_s);
+    return;
+  }
   if (stopQueued_) {
     stopQueued_ = false;
     submit(Request::Stop, u"tone stop"_s);
@@ -704,7 +1018,8 @@ void ToneController::advance() {
     return;
   }
   const auto snap = snapshot();
-  if ((verifyQueued_ || snap.activeVolts > 0 || snap.reportedActive) &&
+  if (!streamActive_ && !streamStopQueued_ &&
+      (verifyQueued_ || snap.activeVolts > 0 || snap.reportedActive) &&
       now >= nextPoll_) {
     nextPoll_ = now + kPollMs;
     const bool discarded = std::exchange(discardStatusUntilQuery_, false);
@@ -714,7 +1029,7 @@ void ToneController::advance() {
     if (verifying_) verifyQueued_ = false;
   }
   if (!snap.activeVolts && !snap.reportedActive && !verifyQueued_ &&
-      !verifying_) {
+      !verifying_ && !streamActive_) {
     timer_.stop();
   } else if (!timer_.isActive()) {
     timer_.start();

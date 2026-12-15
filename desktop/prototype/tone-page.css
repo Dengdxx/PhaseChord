@@ -12,7 +12,7 @@
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 
 .tone-top-left {
@@ -95,7 +95,7 @@
 .tone-budget {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  margin: 0 0 12px;
+  margin: 0 0 10px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -174,7 +174,7 @@
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 8px;
-  padding: 14px 16px;
+  padding: 11px 14px;
 }
 
 .tone-sec-head {
@@ -183,7 +183,7 @@
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 
 .tone-sec-head h3 {
@@ -531,16 +531,16 @@
 .tone-melody-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 5px;
 }
 
 .tone-melody-btn {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 6px;
+  gap: 3px;
   width: 100%;
-  padding: 9px 11px;
+  padding: 5px 9px;
   text-align: left;
   background: var(--page);
   border: 1px solid var(--line);
@@ -565,7 +565,7 @@
 }
 
 .tone-melody-top strong {
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 650;
   color: var(--ink);
 }
@@ -608,12 +608,121 @@
 
 .tone-side-foot {
   margin-top: auto;
-  padding-top: 12px;
+  padding-top: 7px;
   border-top: 1px solid var(--line-soft);
   display: flex;
   flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+}
+
+.tone-stream-card {
+  margin-top: 7px;
+  padding-top: 7px;
+  border-top: 1px solid var(--line-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.tone-stream-card .tone-sec-head {
+  margin-bottom: 0;
+}
+
+.tone-stream-file-row {
+  display: flex;
   gap: 6px;
-  font-size: 12px;
+  align-items: center;
+}
+
+.tone-stream-file-box {
+  flex: 1;
+  min-width: 0;
+  min-height: 27px;
+}
+
+.tone-stream-file-box input {
+  text-align: left;
+  font: 500 12px/1.2 Consolas, monospace;
+  min-height: 21px;
+}
+
+.tone-stream-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px 6px;
+  align-items: end;
+}
+
+.tone-stream-grid .tone-field {
+  gap: 2px;
+}
+
+.tone-stream-grid .tone-field > span {
+  font-size: 11px;
+  line-height: 1.15;
+}
+
+.tone-stream-grid .tone-input-box,
+.tone-stream-grid .tone-field select,
+.tone-stream-play {
+  min-height: 27px;
+}
+
+.tone-stream-grid .tone-input-box input {
+  min-height: 21px;
+  font-size: 13px;
+}
+
+.tone-stream-play {
+  width: 100%;
+  padding-inline: 10px;
+  white-space: nowrap;
+}
+
+.tone-stream-msg {
+  margin: 0;
+  min-height: 18px;
+}
+
+.tone-stream-meters {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.tone-stream-meter-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tone-stream-meter-row .tone-meter {
+  flex: 1;
+  min-width: 48px;
+  margin-top: 0;
+}
+
+.tone-stream-time,
+.tone-stream-stat {
+  flex: none;
+  text-align: right;
+  font: 500 11px/1.2 Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+
+.tone-stream-time {
+  min-width: 74px;
+}
+
+.tone-stream-card input:disabled,
+.tone-stream-card select:disabled {
+  color: var(--muted);
+  cursor: default;
 }
 
 .tone-foot-row {

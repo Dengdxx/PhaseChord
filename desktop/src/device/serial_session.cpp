@@ -72,6 +72,9 @@ SerialSession::SerialSession(QObject* parent) : QObject(parent) {
   can_clock_.start();
   can_pump_.setInterval(1);
   connect(&can_pump_, &QTimer::timeout, this, [this] { pumpCanTx(); });
+  simulated_audio_timer_.setInterval(25);
+  connect(&simulated_audio_timer_, &QTimer::timeout, this,
+          [this] { stepSimulatedAudio(); });
   // 每条请求单独计时；应答到达即停止，超时后由 fail 关闭会话。
   timeout_.setSingleShot(true);
   connect(&timeout_, &QTimer::timeout, this, [this] {
@@ -218,6 +221,9 @@ void SerialSession::closePort(const QString& message) {
   checking_tone_identity_ = false;
   reading_tone_parameters_ = false;
   tone_parameters_ = {};
+  audio_streaming_active_ = false;
+  simulated_audio_ = {};
+  simulated_audio_timer_.stop();
   simulated_tones_ = {};
   can_pump_.stop();
   timeout_.stop();
@@ -269,8 +275,8 @@ QString SerialSession::targetDisplayName() const {
 }
 
 bool SerialSession::sendRawCommand(const QString& command, int timeoutMs) {
-  if (IsSimulated(source_) ||
-      command.trimmed().section(u' ', 0, 0) == u"tone"_s) {
+  const auto head = command.trimmed().section(u' ', 0, 0);
+  if (IsSimulated(source_) || head == u"tone"_s || head == u"audio"_s) {
     return false;
   }
   return startCommand(Command::Raw, command, timeoutMs);
@@ -278,6 +284,47 @@ bool SerialSession::sendRawCommand(const QString& command, int timeoutMs) {
 
 bool SerialSession::supportsTone() const {
   return connected() && (IsSimulated(source_) || tone_supported_);
+}
+
+bool SerialSession::supportsAudioStream() const {
+  return supportsTone() && source_ != Source::Can;
+}
+
+void SerialSession::setAudioStreamingActive(bool active) {
+  audio_streaming_active_ = active;
+  if (!active && !simulated_audio_.active) {
+    simulated_audio_timer_.stop();
+  }
+}
+
+bool SerialSession::sendAudioFrame(const QByteArray& frame) {
+  if (!connected() || !audio_streaming_active_ || source_ == Source::Can ||
+      frame.size() != AUDIO_FRAME_LINE_SIZE ||
+      frame.at(0) != static_cast<char>(AUDIO_FRAME_PREFIX)) {
+    return false;
+  }
+  if (source_ == Source::Serial) {
+    return port_.write(frame) == frame.size();
+  }
+  AudioStreamFrame decoded{};
+  if (!AudioFrame_Decode(frame.constData(), static_cast<size_t>(frame.size()),
+                         &decoded) ||
+      !simulated_audio_.active) {
+    return false;
+  }
+  if (simulated_audio_.buffered + decoded.count <= 512.0) {
+    simulated_audio_.buffered += decoded.count;
+    ++simulated_audio_.rx_packets;
+    simulated_audio_.last_seq = decoded.seq;
+    simulated_audio_.in_underrun = false;
+  } else {
+    ++simulated_audio_.drops;
+  }
+  if (!simulated_audio_timer_.isActive()) {
+    simulated_audio_.last_tick_ms = can_clock_.elapsed();
+    simulated_audio_timer_.start();
+  }
+  return true;
 }
 
 bool SerialSession::refreshToneStatus(bool includeParameters,
@@ -302,11 +349,17 @@ bool SerialSession::refreshToneStatus(bool includeParameters,
 
 bool SerialSession::sendToneCommand(const QString& command) {
   const auto parts = command.trimmed().split(u' ', Qt::SkipEmptyParts);
-  if (!supportsTone() || parts.value(0) != u"tone"_s ||
-      !((parts.size() == 2 && parts[1] == u"stop"_s) ||
-        (parts.size() == 4 && parts[1] == u"play"_s) ||
-        (parts.size() == 5 && parts[1] != u"stop"_s &&
-         parts[1] != u"play"_s))) {
+  const bool validTone =
+      parts.value(0) == u"tone"_s &&
+      ((parts.size() == 2 && parts[1] == u"stop"_s) ||
+       (parts.size() == 4 && parts[1] == u"play"_s) ||
+       (parts.size() == 5 && parts[1] != u"stop"_s && parts[1] != u"play"_s));
+  const bool validAudio = parts.value(0) == u"audio"_s &&
+                          ((parts.size() == 2 && (parts[1] == u"stop"_s ||
+                                                  parts[1] == u"status"_s)) ||
+                           (parts.size() >= 4 && parts.size() <= 6 &&
+                            parts[1] == u"start"_s && source_ != Source::Can));
+  if (!supportsTone() || (!validTone && !validAudio)) {
     return false;
   }
   return startCommand(Command::Tone, command, kWireTimeoutMs);
@@ -337,7 +390,9 @@ void SerialSession::finishCommand(bool ok, const QJsonObject& reply,
   const auto generation = generation_;
   timeout_.stop();
   awaiting_.clear();
-  buffer_.clear();
+  if (!audio_streaming_active_) {
+    buffer_.clear();
+  }
   busy_ = false;
   emit busyChanged(false);
   if (kind == Command::Tone) {
@@ -433,7 +488,9 @@ void SerialSession::sendNext() {
                                   awaiting_.startsWith(u"stream "_s)
                               ? awaiting_
                               : u"ready "_s + awaiting_;
-  buffer_.clear();
+  if (!audio_streaming_active_) {
+    buffer_.clear();
+  }
   timeout_.start(command_ != Command::None ? command_timeout_ms_
                                            : kWireTimeoutMs);
   if (source_ == Source::Serial) {
@@ -472,7 +529,7 @@ void SerialSession::sendNext() {
 }
 
 void SerialSession::receive(const QByteArray& bytes) {
-  if (awaiting_.isEmpty()) {
+  if (awaiting_.isEmpty() && !audio_streaming_active_) {
     return;
   }
   buffer_ += bytes;
@@ -481,6 +538,15 @@ void SerialSession::receive(const QByteArray& bytes) {
     if (end > kMaxReplyBytes) { fail(u"串口返回超过协议长度。"_s); return; }
     const auto line = buffer_.left(end).trimmed();
     buffer_.remove(0, end + 1);
+    if (line.startsWith(static_cast<char>(AUDIO_FEEDBACK_PREFIX))) {
+      AudioFeedback fb{};
+      if (AudioFeedback_Decode(line.constData(),
+                               static_cast<size_t>(line.size()), &fb)) {
+        emit audioFeedbackReceived(fb);
+      }
+      end = buffer_.indexOf('\n');
+      continue;
+    }
     if (line.startsWith('$')) {
       end = buffer_.indexOf('\n');
       continue;
@@ -651,6 +717,8 @@ void SerialSession::setSimulatedEmergencyStop(bool latched) {
     simulated_estop_ = latched;
     if (latched) {
       simulated_tones_ = {};
+      simulated_audio_.active = false;
+      simulated_audio_timer_.stop();
     }
   }
 }
@@ -726,25 +794,147 @@ void SerialSession::applySimulatedAction(const QString& task,
 }
 
 bool SerialSession::simulatedToneActive() const {
+  if (simulated_audio_.active) {
+    return true;
+  }
   const auto now = can_clock_.elapsed();
   return std::any_of(
       simulated_tones_.begin(), simulated_tones_.end(),
       [now](const SimulatedTone& tone) { return tone.ends_at > now; });
 }
 
+void SerialSession::stepSimulatedAudio() {
+  if (!simulated_audio_.active) {
+    simulated_audio_timer_.stop();
+    return;
+  }
+  const auto now = can_clock_.elapsed();
+  const auto elapsedMs =
+      std::max<qint64>(0, now - simulated_audio_.last_tick_ms);
+  simulated_audio_.last_tick_ms = now;
+  if (simulated_audio_.buffered >= 128.0) {
+    simulated_audio_.started_playing = true;
+  }
+  if (simulated_audio_.started_playing) {
+    const double consumed =
+        simulated_audio_.sample_hz * (static_cast<double>(elapsedMs) / 1000.0);
+    if (simulated_audio_.buffered > consumed) {
+      simulated_audio_.buffered -= consumed;
+      simulated_audio_.in_underrun = false;
+    } else {
+      if (!simulated_audio_.in_underrun && simulated_audio_.buffered > 0.0) {
+        ++simulated_audio_.underruns;
+        simulated_audio_.in_underrun = true;
+      }
+      simulated_audio_.buffered = 0.0;
+    }
+  }
+  AudioFeedback fb{};
+  fb.buffered_samples = static_cast<std::uint16_t>(
+      std::clamp(std::lround(simulated_audio_.buffered), 0L, 512L));
+  fb.capacity_samples = 512U;
+  fb.last_seq = simulated_audio_.last_seq;
+  fb.rx_packets = simulated_audio_.rx_packets;
+  fb.underruns = simulated_audio_.underruns;
+  fb.drops = simulated_audio_.drops;
+  fb.state = simulated_audio_.started_playing ? AUDIO_STREAM_PLAYING
+                                              : AUDIO_STREAM_PRIMING;
+  fb.flags = AUDIO_FB_FLAG_ACTIVE |
+             (simulated_audio_.d_axis ? AUDIO_FB_FLAG_D_AXIS : 0U);
+  fb.rms_gain_q12 = 4096U;
+  emit audioFeedbackReceived(fb);
+}
+
 QJsonObject SerialSession::simulatedToneCommand(const QString& command) {
   const auto args = command.trimmed().split(u' ', Qt::SkipEmptyParts);
   const auto now = can_clock_.elapsed();
   constexpr int release_ms = 2;
+  const auto reject = [](const QString& reason) {
+    return QJsonObject{{u"ok"_s, false}, {u"error"_s, reason}};
+  };
+  if (args[0] == u"audio"_s) {
+    if (args[1] == u"stop"_s) {
+      simulated_audio_.active = false;
+      simulated_audio_.buffered = 0.0;
+      simulated_audio_timer_.stop();
+      return {{u"ok"_s, true}};
+    }
+    if (args[1] == u"status"_s) {
+      return {{u"ok"_s, true},
+              {u"active"_s, simulated_audio_.active ? 1 : 0},
+              {u"state"_s, simulated_audio_.active ? u"playing"_s : u"idle"_s},
+              {u"axis"_s, simulated_audio_.d_axis ? u"d"_s : u"q"_s},
+              {u"buffered"_s, static_cast<int>(simulated_audio_.buffered)},
+              {u"capacity"_s, 512},
+              {u"last_seq"_s, static_cast<int>(simulated_audio_.last_seq)},
+              {u"rx_packets"_s, static_cast<int>(simulated_audio_.rx_packets)},
+              {u"underruns"_s, static_cast<int>(simulated_audio_.underruns)},
+              {u"drops"_s, static_cast<int>(simulated_audio_.drops)}};
+    }
+    const auto ready = fixture(u"tone"_s);
+    if (!ready.value(u"ready"_s).toBool()) {
+      return reject(ready.value(u"reason"_s).toString());
+    }
+    const auto p = simulated_parameters_.value(source_);
+    const double pwmHz = p.value(u"pwm_hz"_s).toDouble();
+    const double sampleHz = args[2].toDouble();
+    const double volts = args[3].toDouble();
+    const bool dAxis = args.size() >= 5 && args[4] == u"d"_s;
+    const double minHz = args.size() >= 6 ? args[5].toDouble() : 150.0;
+    if (!(sampleHz >= 4000.0 && sampleHz <= pwmHz)) {
+      return reject(u"audio_sample_rate"_s);
+    }
+    if (!(minHz >= 100.0 && minHz <= pwmHz / 4.0)) {
+      return reject(u"audio_frequency"_s);
+    }
+    const double resistance = p.value(u"phase_resistance_ohm"_s).toDouble();
+    const double inductance = p.value(u"phase_inductance_h"_s).toDouble();
+    const double available_v = ((1 - 2 * p.value(u"min_duty"_s).toDouble()) *
+                                    p.value(u"bus_voltage_v"_s).toDouble() -
+                                2 * p.value(u"deadtime_comp_v"_s).toDouble()) /
+                               std::sqrt(3.0);
+    const double available_a = (p.value(u"trip_current_a"_s).toDouble() -
+                                p.value(u"current_limit_a"_s).toDouble()) /
+                               2.0;
+    const auto ripple = [resistance, inductance](double hz, double v) {
+      return v / std::hypot(resistance, 2 * std::acos(-1.0) * hz * inductance);
+    };
+    double total_v = volts;
+    double total_a = ripple(minHz, volts);
+    for (const auto& tone : simulated_tones_) {
+      if (tone.ends_at > now) {
+        total_v += tone.volts;
+        total_a += ripple(tone.hz, tone.volts);
+      }
+    }
+    if (!(volts > 0.0 && total_v <= available_v / 4.0)) {
+      return reject(u"tone_voltage"_s);
+    }
+    if (!(total_a <= available_a)) {
+      return reject(u"tone_current"_s);
+    }
+    simulated_audio_ = {};
+    simulated_audio_.active = true;
+    simulated_audio_.d_axis = dAxis;
+    simulated_audio_.sample_hz = sampleHz;
+    simulated_audio_.volts = volts;
+    simulated_audio_.min_hz = minHz;
+    simulated_audio_.last_tick_ms = now;
+    return {{u"ok"_s, true},
+            {u"audio"_s, QJsonObject{{u"sample_hz"_s, sampleHz},
+                                     {u"v"_s, volts},
+                                     {u"axis"_s, dAxis ? u"d"_s : u"q"_s},
+                                     {u"min_hz"_s, minHz},
+                                     {u"capacity"_s, 512},
+                                     {u"prime"_s, 128},
+                                     {u"ripple_a"_s, ripple(minHz, volts)}}}};
+  }
   if (args[1] == u"stop"_s) {
     for (auto& tone : simulated_tones_) {
       tone.ends_at = std::min(tone.ends_at, now + release_ms);
     }
     return {{u"ok"_s, true}};
   }
-  const auto reject = [](const QString& reason) {
-    return QJsonObject{{u"ok"_s, false}, {u"error"_s, reason}};
-  };
   const auto ready = fixture(u"tone"_s);
   if (!ready.value(u"ready"_s).toBool()) {
     return reject(ready.value(u"reason"_s).toString());

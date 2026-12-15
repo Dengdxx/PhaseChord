@@ -14,7 +14,7 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 | --- | --- | --- |
 | 位置估计 | `position_estimator` | 跨圈、方向、编码器校正、无效输入、PLL 和双时刻预测 |
 | 伺服数值 | `servo`、`servo_runtime` | 电流环、单外环、串联外环及定速旁路，限幅、积分恢复、前馈、实际周期、死区补偿和变化母线输入下的缓存更新；q 轴电压注入的限压与积分回算 |
-| 音频注入 | `tone`、`tone_sequence`、`axis_controller`、`servo_plant`、`command`、`can_protocol` | 发生器的频率、幅值、包络、到期、清零和多通道求和；提示音序列的到点、回绕和取消；拒绝原因、按通道求和的电压与纹波上限、各状态下的受理、空闲发声的开桥与自动关桥、停机与故障静音、播放不刷新远程时限；闭环模型中的电流纹波与估计值相符；命令和 CAN 帧解析 |
+| 音频注入 | `tone`、`tone_sequence`、`audio_stream`、`axis_controller`、`servo_plant`、`command`、`console`、`can_protocol` | 发生器的频率、幅值、包络、到期、清零和多通道求和；提示音序列的到点、回绕和取消；实时音频流的 512 采样环形缓冲与 128 采样预填充、Q16 重采样、2 ms 包络与连续 RMS² 热限制、500 ms 超时停播、`!` / `@` 线协议编解码与 CRC-16、q/d 轴共享电压与纹波预算、拒绝原因、各状态下的受理、空闲发声的开桥与自动关桥、停机与故障静音、播放不刷新远程时限；闭环模型中的电流纹波与估计值相符；命令、串口直通与 CAN 帧解析 |
 | 校准 | `calibration` | R/L、换相、编码器、齿槽及失败退出。R/L 覆盖锁轴时一码抖动、跨零、驻留及换档期间移轴。齿槽预计算插值在边界和跨零节点与原计算逐位比较 |
 | 轴状态与运动 | `axis_controller`、`axis_pwm_ready` | 启动、超时、故障锁存、停机、轨迹、软限位、Iq 斜坡、PWM 请求边界、提交后外环和失败关桥，以及高带宽 PLL 校准切换和重配后齿槽系数更新 |
 | 外环参考曲线 | `reference_curve`、`servo`、`axis_controller`、`command`、`axis_observation` | 正弦/梯形速度三角/末频连续保持扫频及 0.4 s C² 汉宁软起振，运行期在线开关前馈，峰值速度与软行程阻塞、`move`/`velocity`/`stop` 状态重置及命令解析；未验证实板跟踪延迟与闭环带宽 |
@@ -23,7 +23,7 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 | 编码器预取 | `encoder_pipeline`、`encoder_schedule`、`encoder_spi` | 拍号、首帧和完成时间的接收边界；ADC 本拍取帧、校准切换、开桥故障与下拍请求顺序；寄存器模型中的中断优先级、截止、传输错误和有界重读 |
 | 分段计时 | `control_profile_enabled`、`control_profile_disabled` | 完整/缺段帧、可选外环、DWT 回绕、复位，以及关闭宏无参数求值、打点或读计数副作用 |
 | 参数 | `config`、`config_transfer` | 配置格式、旧版迁移和模拟擦写中断 |
-| 通信 | `command`、`console`、`can_protocol`、`can_transport`、`axis_observation` | 命令解析、串口及 CAN 协议和传输，CAN 满 FIFO 丢帧、过期反馈取消及 Bus-Off 恢复，info/ready 只读回复、构建身份和输出容量；当前固件拒绝 trace 命令且空闲时不主动发送录波 |
+| 通信 | `command`、`console`、`audio_stream`、`can_protocol`、`can_transport`、`axis_observation` | 命令解析、串口循环 DMA 接收与 `!` / `@` 音频流帧收发及 CAN 协议和传输，CAN 满 FIFO 丢帧、过期反馈取消及 Bus-Off 恢复，info/ready 只读回复、构建身份和输出容量；当前固件拒绝 trace 命令，仅在 `stream on` 或音频流激活期间发送对应推流/反馈帧 |
 | 构建身份 | `build_revision`（安装 Git 时） | 独立 Git 夹具中提交后仅增量构建，核对 info 身份更新；覆盖打包引用，不修改当前仓库 HEAD |
 | Release 链接形态 | `fast_loop_artifacts`（Python 3；实际 ARM 反例需要 Clang 和 objdump） | ADC 向量与 SRAM 入口、采集到提交调用链、Flash 远跳 thunk、热函数内联（含软限值和齿槽插值）、诊断身份及反汇编归档 |
 | OpenOCD 入口 | `openocd_tools`（安装 PowerShell 7 时） | 模拟默认 Release/显式 ELF、Tcl 路径、非零退出码、只读命令和 SRAM/CCM 范围；不连接板卡 |
@@ -50,7 +50,8 @@ ctest --test-dir desktop/build/desktop -R '^(guide_spin|wave_data|wave_export|wa
 | 波形绘制 | `wave_plot`、`wave_render_fallback`、`wave_render_startup_budget`（后两项为 Windows） | 实时窗刷新保留手动纵轴设置，按单位及自定义分组键（`trackGroup`）分轨显示，游标与样点测量，密集曲线的峰谷、断线和虚线，慢帧触发的自动减点及缩放恢复，原生 OpenGL 失败后的栅格绘制，以及基线子进程初始化预算 |
 | 自定义配色 | `appearance`、`workbench_gui_appearance`、`wave_plot` | 外观页入口、色轮、色阶、配色保存和换色后的波形视图 |
 | 数值调节控件 | `spin_control_render` | 浅深主题下，实际箭头像素、点击增减和负数文本宽度；防止小字号步进按钮空白 |
-| CLI 和台架流程 | `workbench_cli`、`native_bench`、`bench_stages`、`bench_trial_*`、`cli_regressions` | 命令入口、模拟串口与 CAN、P0 至 P6 兼容流程、单项动作、停机和异常处理 |
+| 音频处理与发声页面 | `audio_processor`、`tone_controller`、`tone_page`、`workbench_gui_tone` | WAV 解码（单声道化、Catmull-Rom 重采样、HPF/RL 预加重/LPF、峰值与动态限幅）、IMA-ADPCM/PCM8 分包与 `@` 水位限流、预检和逐通道预算共享、流式播放起停及掉线锁未知、页面控件锁定、CAN 禁用提示与离屏截图布局 |
+| CLI 和台架流程 | `workbench_cli`、`native_bench`、`bench_stages`、`bench_trial_*`、`cli_regressions` | 命令入口、模拟串口与 CAN、P0 至 P6 兼容流程、单项动作、`audio-stream`（`--dry-run`、CAN 拒绝、串口 `!` / `@` 推流回环与 `doctor --for audio`）、停机和异常处理 |
 | 调试单步接口 | `commissioning` | 单步接口的模拟结果、板卡 UID 与参数核对、校准取消及失联处理 |
 | 任务目录与快照核对 | `guide_model` | 任务/场景/PCB/网络引用校验，以及全量配置快照比较 |
 | 单项执行边界 | `task_execution` | 当前 UID/参数复核、float32 写后读回、准备拒绝、流式采集委托、取消与失步、限时及停机证据 |

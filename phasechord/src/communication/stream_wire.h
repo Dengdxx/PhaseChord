@@ -128,13 +128,57 @@ static inline int StreamWire_Base64Value(unsigned char ch) {
   return -1;
 }
 
+/** 将长度是 3 的倍数的二进制块编码为无填充标准 Base64 写入 out（不含结尾
+ * NUL）。 */
+static inline size_t StreamWire_EncodeBase64(const uint8_t* bin, size_t bin_len,
+                                             char* out) {
+  static const char kAlphabet[] =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  if (!bin || !out || (bin_len % 3U) != 0U) {
+    return 0;
+  }
+  char* dst = out;
+  for (size_t i = 0; i < bin_len; i += 3U) {
+    const uint32_t triple = ((uint32_t)bin[i] << 16U) |
+                            ((uint32_t)bin[i + 1U] << 8U) |
+                            (uint32_t)bin[i + 2U];
+    *dst++ = kAlphabet[(triple >> 18U) & 0x3fU];
+    *dst++ = kAlphabet[(triple >> 12U) & 0x3fU];
+    *dst++ = kAlphabet[(triple >> 6U) & 0x3fU];
+    *dst++ = kAlphabet[triple & 0x3fU];
+  }
+  return (size_t)(dst - out);
+}
+
+/** 将长度是 4 的倍数的无填充标准 Base64 解码为二进制写入 bin。 */
+static inline bool StreamWire_DecodeBase64(const char* src, size_t enc_len,
+                                           uint8_t* bin, size_t bin_len) {
+  if (!src || !bin || (enc_len % 4U) != 0U || (enc_len / 4U) * 3U != bin_len) {
+    return false;
+  }
+  for (size_t i = 0; i < bin_len; i += 3U) {
+    const int v0 = StreamWire_Base64Value((unsigned char)src[0]);
+    const int v1 = StreamWire_Base64Value((unsigned char)src[1]);
+    const int v2 = StreamWire_Base64Value((unsigned char)src[2]);
+    const int v3 = StreamWire_Base64Value((unsigned char)src[3]);
+    if (v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0) {
+      return false;
+    }
+    const uint32_t triple = ((uint32_t)v0 << 18U) | ((uint32_t)v1 << 12U) |
+                            ((uint32_t)v2 << 6U) | (uint32_t)v3;
+    bin[i] = (uint8_t)((triple >> 16U) & 0xffU);
+    bin[i + 1U] = (uint8_t)((triple >> 8U) & 0xffU);
+    bin[i + 2U] = (uint8_t)(triple & 0xffU);
+    src += 4;
+  }
+  return true;
+}
+
 /** 将样本打包、附加 CRC-16 并编码为 66 字节推流行写入 out。
  * sample 和 out 均须非空，且 out 至少容纳 STREAM_LINE_SIZE + 1 字节。
  * 返回写入的字符数（不含结尾 NUL）；参数为空时返回 0。 */
 static inline size_t StreamWire_Encode(const StreamSample* sample,
                                        char out[STREAM_LINE_SIZE + 1]) {
-  static const char kAlphabet[] =
-      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   if (!sample || !out) {
     return 0;
   }
@@ -162,16 +206,7 @@ static inline size_t StreamWire_Encode(const StreamSample* sample,
                     StreamWire_Crc16(bin, STREAM_PAYLOAD_SIZE));
 
   out[0] = (char)STREAM_FRAME_PREFIX;
-  char* dst = out + 1;
-  for (size_t i = 0; i < STREAM_BINARY_SIZE; i += 3U) {
-    const uint32_t triple = ((uint32_t)bin[i] << 16U) |
-                            ((uint32_t)bin[i + 1U] << 8U) |
-                            (uint32_t)bin[i + 2U];
-    *dst++ = kAlphabet[(triple >> 18U) & 0x3fU];
-    *dst++ = kAlphabet[(triple >> 12U) & 0x3fU];
-    *dst++ = kAlphabet[(triple >> 6U) & 0x3fU];
-    *dst++ = kAlphabet[triple & 0x3fU];
-  }
+  (void)StreamWire_EncodeBase64(bin, STREAM_BINARY_SIZE, out + 1);
   out[1U + STREAM_ENCODED_SIZE] = '\n';
   out[STREAM_LINE_SIZE] = '\0';
   return STREAM_LINE_SIZE;
@@ -195,21 +230,9 @@ static inline bool StreamWire_Decode(const char* line, size_t length,
   }
 
   uint8_t bin[STREAM_BINARY_SIZE];
-  const char* src = line + 1;
-  for (size_t i = 0; i < STREAM_BINARY_SIZE; i += 3U) {
-    const int v0 = StreamWire_Base64Value((unsigned char)src[0]);
-    const int v1 = StreamWire_Base64Value((unsigned char)src[1]);
-    const int v2 = StreamWire_Base64Value((unsigned char)src[2]);
-    const int v3 = StreamWire_Base64Value((unsigned char)src[3]);
-    if (v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0) {
-      return false;
-    }
-    const uint32_t triple = ((uint32_t)v0 << 18U) | ((uint32_t)v1 << 12U) |
-                            ((uint32_t)v2 << 6U) | (uint32_t)v3;
-    bin[i] = (uint8_t)((triple >> 16U) & 0xffU);
-    bin[i + 1U] = (uint8_t)((triple >> 8U) & 0xffU);
-    bin[i + 2U] = (uint8_t)(triple & 0xffU);
-    src += 4;
+  if (!StreamWire_DecodeBase64(line + 1, STREAM_ENCODED_SIZE, bin,
+                               STREAM_BINARY_SIZE)) {
+    return false;
   }
 
   if (StreamWire_GetU16(bin + STREAM_PAYLOAD_SIZE) !=

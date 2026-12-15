@@ -5,10 +5,12 @@
 // 覆盖原生 CLI 的串口分行解析、诊断命令顺序、零偏增益与配置比较；全部使用假串口和临时文件。
 #include <QCoreApplication>
 #include <QTemporaryDir>
+#include <QTemporaryFile>
 #include <cmath>
 #include <cstring>
 
 #include "cli/experiment.hpp"
+#include "communication/audio_stream_wire.h"
 #include "communication/stream_wire.h"
 
 using namespace bench;
@@ -92,6 +94,21 @@ void protocol() {
                  "{\"ok\":true}\n"};
   expect(exchangeLine(wire, "ping", 50)["ok"] == true,
          "unsubscribed compact stream frame must still be skipped");
+  // @ 音频水位帧在同步命令行等待 JSON 应答时同样须被安全跳过。
+  AudioFeedback fbSample{};
+  fbSample.buffered_samples = 180U;
+  fbSample.capacity_samples = 512U;
+  fbSample.last_seq = 3U;
+  fbSample.state = AUDIO_STREAM_PLAYING;
+  fbSample.flags = AUDIO_FB_FLAG_ACTIVE;
+  fbSample.rms_gain_q12 = 4096U;
+  char encodedFb[AUDIO_FEEDBACK_LINE_SIZE + 1]{};
+  expect(AudioFeedback_Encode(&fbSample, encodedFb) == AUDIO_FEEDBACK_LINE_SIZE,
+         "failed to encode audio feedback test frame");
+  wire.chunks = {QByteArray(encodedFb, AUDIO_FEEDBACK_LINE_SIZE),
+                 "{\"ok\":true,\"active\":1}\n"};
+  expect(exchangeLine(wire, "audio status", 50)["active"] == 1,
+         "audio feedback frame must not break synchronous JSON reply");
   expect(rejects([&] { exchangeLine(wire, "status", 10); }), "missing UART reply accepted");
   Rows rows;
   // 170 MHz 计数按 uint32 回绕；85 000 000 计数为 0.5 s，64 点首末相距 31.5 s。
@@ -195,6 +212,78 @@ void diagnostics() {
   expect(runCli({"doctor", "--port", "COM5"}, d) == 0 && d.calls == QStringList{"info", "status"},
          "legacy firmware queried for readiness");
 }
+class AudioStreamBoard : public Console {
+ public:
+  bool simulatedCan = false;
+  QStringList calls;
+  int rawFrames = 0;
+  int buffered = 0;
+  std::uint16_t lastSeq = 0;
+  std::uint16_t rxPackets = 0;
+  AudioFeedbackCallback fbCb;
+
+  void open(const QString&) override {}
+  void openCan(const device::CanEndpoint&) override { simulatedCan = true; }
+  bool isCan() const override { return simulatedCan; }
+  void setAudioFeedbackCallback(AudioFeedbackCallback cb) override {
+    fbCb = std::move(cb);
+  }
+  Row exchange(const QString& s, int) override {
+    calls << s;
+    if (s == "info") return {{"ok", true}, {"fw", 5}};
+    if (s == "status")
+      return {{"ok", true}, {"state", "idle"}, {"pwm_hz", 20000.0}};
+    if (s == "ready audio") {
+      return {{"ok", true},
+              {"action", "audio"},
+              {"ready", true},
+              {"reason", "none"}};
+    }
+    if (s == "get phase_resistance_ohm") return {{"ok", true}, {"value", 0.8}};
+    if (s == "get phase_inductance_h") return {{"ok", true}, {"value", 0.0005}};
+    if (s.startsWith("audio start ")) return {{"ok", true}};
+    if (s == "audio stop") return {{"ok", true}};
+    if (s == "audio status") {
+      return {{"ok", true},
+              {"rx_packets", rxPackets},
+              {"underruns", 0},
+              {"drops", 0},
+              {"thermal_scale", 1.0}};
+    }
+    fail("unexpected audio-stream command: " + s);
+  }
+  bool writeRawFrame(const QByteArray& frame) override {
+    AudioStreamFrame decoded{};
+    if (!AudioFrame_Decode(frame.constData(), static_cast<size_t>(frame.size()),
+                           &decoded)) {
+      return false;
+    }
+    std::int16_t samples[AUDIO_ADPCM_MAX_SAMPLES]{};
+    if (AudioFrame_DecodeSamples(&decoded, samples, AUDIO_ADPCM_MAX_SAMPLES) !=
+        decoded.count) {
+      return false;
+    }
+    ++rawFrames;
+    ++rxPackets;
+    lastSeq = decoded.seq;
+    buffered += decoded.count;
+    return true;
+  }
+  void pumpAudioFeedback(int) override {
+    if (!fbCb || rxPackets == 0U) return;
+    buffered = std::max(0, buffered - 200);
+    AudioFeedback fb{};
+    fb.buffered_samples = static_cast<std::uint16_t>(buffered);
+    fb.capacity_samples = 512U;
+    fb.last_seq = lastSeq;
+    fb.rx_packets = rxPackets;
+    fb.state = buffered > 0 ? AUDIO_STREAM_PLAYING : AUDIO_STREAM_IDLE;
+    fb.flags = AUDIO_FB_FLAG_ACTIVE | AUDIO_FB_FLAG_D_AXIS;
+    fb.rms_gain_q12 = 4096U;
+    fbCb(fb);
+  }
+};
+
 void directCommand() {
   Diag board;
   expect(runCli({"command", "--port", "mock", "status"}, board) == 0 && board.calls == QStringList{"status"},
@@ -206,15 +295,87 @@ void directCommand() {
       "direct command must leave powered operations to a bounded trial");
 
   // 音频注入会向绕组加电压，与直接 PWM 一样不走原始命令入口；
-  // tone stop 同样被挡下。
+  // tone stop / audio start / audio stop 同样被挡下（只保留只读 audio
+  // status）。
   board.calls.clear();
-  for (const QString& line :
-       QStringList{"tone 0 1000 0.5 200", "tone stop", "pwm 0.5 0.5 0.5 100",
-                   "impedance 0 0 0.1 0.005 0"}) {
+  for (const QString& line : QStringList{
+           "tone 0 1000 0.5 200", "tone stop", "audio start 16000 0.3",
+           "audio stop", "pwm 0.5 0.5 0.5 100", "impedance 0 0 0.1 0.005 0"}) {
     expect(runCli({"command", "--port", "mock", line}, board) != 0 &&
                board.calls.isEmpty(),
            "powered direct command reached firmware");
   }
+  expect(runCli({"audio-stream", "missing.wav"}, board) != 0 &&
+             board.calls.isEmpty(),
+         "audio-stream rejects nonexistent file before opening transport");
+  expect(
+      runCli({"audio-stream", "--port", "COM5", "missing.wav"}, board) != 0 &&
+          board.calls.isEmpty(),
+      "audio-stream rejects live run without --power");
+
+  // 写入临时 WAV 验证 audio-stream --dry-run
+  // 不打开设备即可完成重采样与分包预检。
+  QTemporaryFile wavFile;
+  wavFile.setFileTemplate(QStringLiteral("XXXXXX.wav"));
+  expect(wavFile.open(), "open temp wav for cli dry-run");
+  QByteArray wav;
+  auto put16 = [&](std::uint16_t v) {
+    wav.append(static_cast<char>(v & 0xffU));
+    wav.append(static_cast<char>((v >> 8U) & 0xffU));
+  };
+  auto put32 = [&](std::uint32_t v) {
+    wav.append(static_cast<char>(v & 0xffU));
+    wav.append(static_cast<char>((v >> 8U) & 0xffU));
+    wav.append(static_cast<char>((v >> 16U) & 0xffU));
+    wav.append(static_cast<char>((v >> 24U) & 0xffU));
+  };
+  wav.append("RIFF", 4);
+  put32(36U + 3200U * 2U);
+  wav.append("WAVE", 4);
+  wav.append("fmt ", 4);
+  put32(16U);
+  put16(1U);
+  put16(1U);
+  put32(16000U);
+  put32(32000U);
+  put16(2U);
+  put16(16U);
+  wav.append("data", 4);
+  put32(3200U * 2U);
+  for (int i = 0; i < 3200; ++i) {
+    put16(static_cast<std::uint16_t>(static_cast<std::int16_t>(std::lround(
+        12000.0 * std::sin(2.0 * 3.1415926535 * 500.0 * i / 16000.0)))));
+  }
+  wavFile.write(wav);
+  wavFile.flush();
+  expect(
+      runCli({"audio-stream", "--dry-run", "--codec", "adpcm", "--axis", "d",
+              wavFile.fileName()},
+             board) == 0 &&
+          board.calls.isEmpty(),
+      "audio-stream --dry-run decodes and packetizes without opening device");
+
+  // CAN 链路必须被 audio-stream 拒绝；串口加 --power 须走完握手、! 喂帧与 @
+  // 反馈闭环。
+  AudioStreamBoard canBoard;
+  expect(runCli({"audio-stream", "--can-interface", "peakcan", "--power",
+                 wavFile.fileName()},
+                canBoard) != 0 &&
+             canBoard.calls.isEmpty(),
+         "audio-stream rejects classic CAN transport");
+
+  AudioStreamBoard streamBoard;
+  expect(runCli({"audio-stream", "--port", "COM5", "--power", "--codec",
+                 "adpcm", "--axis", "d", wavFile.fileName()},
+                streamBoard) == 0,
+         "audio-stream live playback succeeds on mock serial console");
+  expect(streamBoard.calls.contains("ready audio") &&
+             streamBoard.calls.contains("audio start 16000 0.25 d 180") &&
+             streamBoard.calls.contains("audio stop") &&
+             streamBoard.calls.contains("audio status") &&
+             streamBoard.rawFrames ==
+                 (3200 + AUDIO_ADPCM_MAX_SAMPLES - 1) / AUDIO_ADPCM_MAX_SAMPLES,
+         "audio-stream sent every ADPCM packet and closed cleanly");
 
   // 控制字符和非 ASCII 字符都须在打开串口前拒绝。
   board.calls.clear();

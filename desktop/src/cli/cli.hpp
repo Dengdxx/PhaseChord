@@ -16,6 +16,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "communication/audio_stream_wire.h"
 #include "communication/stream_wire.h"
 #include "device/can_transport.hpp"
 #include "device/gui_proxy.hpp"
@@ -27,6 +28,7 @@ using Row = QJsonObject;
 using Rows = QList<Row>;
 using Predicate = std::function<bool(const Row&)>;
 using StreamCallback = std::function<void(const StreamSample&)>;
+using AudioFeedbackCallback = std::function<void(const AudioFeedback&)>;
 // 传给 number()/Arguments::numeric() 表示该侧不设界限。
 constexpr double infinity = std::numeric_limits<double>::infinity();
 
@@ -134,6 +136,12 @@ class Console {
   // 消费串口缓冲区中的完整推流帧并在未立即收到数据时最多等待 waitMs 毫秒。
   // 非串口连接或测试桩默认路径按 waitMs 短暂休眠；绝不丢弃未成行字节。
   virtual void pumpStream(int waitMs);
+  /** 直接写入一行无需即时回执的串口旁路帧（! 音频数据帧）。 */
+  virtual bool writeRawFrame(const QByteArray& frame);
+  /** 注册或清空固件 @ 音频水位反馈回调。 */
+  virtual void setAudioFeedbackCallback(AudioFeedbackCallback callback);
+  /** 消费并等待最多 waitMs 毫秒以接收 @ 音频水位帧。 */
+  virtual void pumpAudioFeedback(int waitMs);
 
  private:
   void checkEmergencyStop();
@@ -144,6 +152,7 @@ class Console {
   device::CanEndpoint canEndpoint_;
   std::unique_ptr<device::GuiProxyClient> guiProxy_;
   StreamCallback streamCallback_;
+  AudioFeedbackCallback audioFeedbackCallback_;
 };
 
 // 已解析的命令连接目标：串口、CAN 节点或 GUI IPC 代理。

@@ -3188,6 +3188,97 @@ void TestCoggingStartupAsyncAndStallGuard() {
   Check(config.cogging_scale_a > 0.005f && config.cogging_scale_a < 0.08f,
         "stall guard prevents saturation walls after hard stall");
 }
+void TestAudioStreamLifecycleAndBudget() {
+  auto config = MotorConfig();
+  config.bus_voltage_v = 12.0f;
+  config.phase_resistance_ohm = 0.8f;
+  config.phase_inductance_h = 0.0001f;
+  AxisFixture f(config);
+
+  AxisRequest ready_q{AxisRequestKind::kAudioStart};
+  Check(!f.axis.ReadyBlocker(ready_q, f.sample),
+        "idle healthy axis reports ready for audio stream");
+
+  auto make_audio = [](float sample_hz, float volts, bool d_axis = false,
+                       float min_hz = 150.0f) {
+    AxisRequest r{AxisRequestKind::kAudioStart};
+    r.audio_sample_hz = sample_hz;
+    r.tone_v = volts;
+    r.audio_d_axis = d_axis;
+    r.tone_hz = min_hz;
+    return r;
+  };
+  const char* blocker = nullptr;
+  Check(!f.axis.Request(make_audio(2000.0f, 0.4f), f.sample, &blocker) &&
+            blocker && std::strcmp(blocker, "audio_sample_rate") == 0,
+        "reject audio sample rate below 4 kHz");
+  Check(!f.axis.Request(make_audio(16000.0f, 0.4f, false, 80.0f), f.sample,
+                        &blocker) &&
+            blocker && std::strcmp(blocker, "audio_frequency") == 0,
+        "reject min_hz below 100 Hz");
+  Check(!f.axis.Request(make_audio(16000.0f, 1.0f, false, 100.0f), f.sample,
+                        &blocker) &&
+            blocker && std::strcmp(blocker, "tone_current") == 0,
+        "reject audio stream exceeding ripple budget at min_hz");
+
+  // 从空闲状态启动 q 轴音频流，开桥后进入 kTone 并按样本驱动 Vq。
+  Check(f.axis.Request(make_audio(16000.0f, 0.38f, false, 200.0f), f.sample,
+                       &blocker) &&
+            f.axis.status().state == AxisState::kTone &&
+            f.axis.status().audio_active,
+        "idle audio start enters kTone and marks audio_active");
+  Check(f.axis.AudioSnapshot().active &&
+            f.axis.AudioSnapshot().capacity_samples ==
+                AudioStreamPlayer::kCapacity,
+        "audio snapshot exposes active capacity");
+
+  // 与已启动的音频流叠加单音时，单音预算须计入流占用。
+  Check(!f.axis.Request(ToneRequest(500.0f, 0.25f), f.sample, &blocker) &&
+            blocker && std::strcmp(blocker, "tone_current") == 0,
+        "tone preflight shares current ripple budget with active audio stream");
+
+  f.Enable();
+  std::array<std::int16_t, 128> dc_half{};
+  dc_half.fill(32767);
+  Check(f.axis.PushAudioSamples(dc_half.data(), dc_half.size(), 1),
+        "push full prime block");
+  f.Run(50);
+  Check(f.axis.status().audio_active &&
+            std::abs(f.axis.status().current.vq_v) > 0.2f &&
+            std::abs(f.axis.status().current.vd_v) < 0.05f,
+        "q-axis stream drives Vq after priming and attack");
+
+  // kAudioStop 释放后自动关桥回 IDLE。
+  Check(f.Request(AxisRequestKind::kAudioStop), "request audio stop");
+  bool off = false;
+  for (int i = 0; i < 60 && !off; ++i) {
+    off = Off(f.Step());
+  }
+  Check(off && f.axis.idle() && !f.axis.status().audio_active,
+        "audio stop fades out and disables bridge");
+  f.sample.pwm_enabled = false;
+
+  // 电流模式下测试 d 轴注入与 Fault 自动静音。
+  AxisFixture d_axis(config);
+  Check(d_axis.Request(AxisRequestKind::kStartCurrent), "start current mode");
+  d_axis.Enable();
+  d_axis.Run(4);
+  const float quiet_vd = d_axis.axis.status().current.vd_v;
+  const float quiet_vq = d_axis.axis.status().current.vq_v;
+  Check(d_axis.axis.Request(make_audio(16000.0f, 0.35f, true, 300.0f),
+                            d_axis.sample, &blocker) &&
+            d_axis.axis.AudioSnapshot().d_axis,
+        "accept d-axis audio stream in current mode");
+  Check(d_axis.axis.PushAudioSamples(dc_half.data(), dc_half.size(), 1),
+        "push samples to d-axis audio");
+  d_axis.Run(50);
+  Check(std::abs(d_axis.axis.status().current.vd_v - quiet_vd) > 0.2f &&
+            std::abs(d_axis.axis.status().current.vq_v - quiet_vq) < 0.05f,
+        "d-axis audio stream drives Vd without disturbing Vq");
+  Check(d_axis.Request(AxisRequestKind::kStop) &&
+            !d_axis.axis.status().audio_active,
+        "axis stop immediately silences active audio stream");
+}
 }  // namespace
 
 int main() {
@@ -3245,4 +3336,5 @@ int main() {
   TestReferenceCurveCommandsAndScheduling();
   TestCoggingClosedLoopSimulation();
   TestCoggingStartupAsyncAndStallGuard();
+  TestAudioStreamLifecycleAndBudget();
 }

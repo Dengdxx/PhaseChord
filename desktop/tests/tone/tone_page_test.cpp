@@ -8,9 +8,12 @@
 #include <QElapsedTimer>
 #include <QLabel>
 #include <QLineEdit>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QTemporaryFile>
 #include <QThread>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
@@ -145,6 +148,65 @@ void CheckActions(TonePage& page, ToneController& controller) {
   Control<QPushButton>(page, u"toneEmergencyStop"_s)->click();
   Require(emergency_requested, "emergency button did not signal the workbench");
   stopAndWait();
+
+  // 长音频实时流控件预检与演练推流停止验证。
+  QTemporaryFile wavFile;
+  wavFile.setFileTemplate(QStringLiteral("XXXXXX.wav"));
+  Require(wavFile.open(), "open temp wav in tone_page_test");
+  QByteArray wav;
+  auto put16 = [&](std::uint16_t v) {
+    wav.append(static_cast<char>(v & 0xffU));
+    wav.append(static_cast<char>((v >> 8U) & 0xffU));
+  };
+  auto put32 = [&](std::uint32_t v) {
+    wav.append(static_cast<char>(v & 0xffU));
+    wav.append(static_cast<char>((v >> 8U) & 0xffU));
+    wav.append(static_cast<char>((v >> 16U) & 0xffU));
+    wav.append(static_cast<char>((v >> 24U) & 0xffU));
+  };
+  wav.append("RIFF", 4);
+  put32(36U + 4000U * 2U);
+  wav.append("WAVE", 4);
+  wav.append("fmt ", 4);
+  put32(16U);
+  put16(1U);
+  put16(1U);
+  put32(16000U);
+  put32(32000U);
+  put16(2U);
+  put16(16U);
+  wav.append("data", 4);
+  put32(4000U * 2U);
+  for (int i = 0; i < 4000; ++i) {
+    put16(static_cast<std::uint16_t>(static_cast<std::int16_t>(std::lround(
+        12000.0 * std::sin(2.0 * 3.1415926535 * 500.0 * i / 16000.0)))));
+  }
+  wavFile.write(wav);
+  wavFile.flush();
+
+  auto* audio_file = Control<QLineEdit>(page, u"toneAudioFile"_s);
+  auto* audio_volts = Control<QLineEdit>(page, u"toneAudioVolts"_s);
+  auto* audio_min_hz = Control<QLineEdit>(page, u"toneAudioMinHz"_s);
+  auto* audio_play = Control<QPushButton>(page, u"toneAudioPlay"_s);
+  audio_file->setText(wavFile.fileName());
+  Require(audio_play->isEnabled(),
+          "toneAudioPlay should enable when valid WAV and params set");
+  audio_play->click();
+  WaitFor([&] { return controller.snapshot().stream.active; },
+          "toneAudioPlay did not activate real-time stream");
+  Require(!audio_file->isEnabled() && !audio_volts->isEnabled() &&
+              !audio_min_hz->isEnabled(),
+          "audio stream inputs must lock while streaming");
+  audio_play->click();
+  WaitFor(
+      [&] {
+        const auto s = controller.snapshot();
+        return !s.stream.active && !s.outputLocked && !s.busy;
+      },
+      "clicking stop audio did not return to unlocked idle");
+  Require(audio_file->isEnabled() && audio_volts->isEnabled() &&
+              audio_min_hz->isEnabled(),
+          "audio stream inputs must re-enable after stop");
 }
 
 }  // namespace

@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <memory>
 
+#include "communication/audio_stream_wire.h"
 #include "communication/isotp.h"
 #include "device/can_transport.hpp"
 
@@ -67,6 +68,14 @@ class SerialSession : public QObject {
   bool sendRawCommand(const QString& command, int timeoutMs = 750);
   /** 返回当前连接是否已确认支持音频注入。 */
   bool supportsTone() const;
+  /** 返回当前连接是否支持实时音频流注入（经典 CAN 因带宽不足不支持）。 */
+  bool supportsAudioStream() const;
+  /** 返回当前是否处于高吞吐音频流推送态。 */
+  bool audioStreamingActive() const { return audio_streaming_active_; }
+  /** 启用或关闭实时音频流的 ! 数据帧直通与 @ 水位异步接收。 */
+  void setAudioStreamingActive(bool active);
+  /** 写入一帧编码好的 ! 音频流帧，不占用命令队列与 busy 状态。 */
+  bool sendAudioFrame(const QByteArray& frame);
   /** 空闲时读取 status 和 ready tone。
    *  includeParameters 为真时先读取 info 以重新确认板卡 UID 和音频能力，
    *  并在查询完成后一次报告音频参数。includeIdentity 只增加 info。
@@ -122,6 +131,8 @@ class SerialSession : public QObject {
   /** 音频命令完成。ok 表示收到有效应答，reply.ok 表示固件是否受理。 */
   void toneCommandFinished(bool ok, const QJsonObject& reply,
                            const QString& error);
+  /** 收到固件 @ 音频水位反馈帧。 */
+  void audioFeedbackReceived(const AudioFeedback& feedback);
 
  private:
   enum class Command { None, Raw, Tone };
@@ -129,6 +140,7 @@ class SerialSession : public QObject {
   void finishCommand(bool ok, const QJsonObject& reply, const QString& error);
   QJsonObject simulatedToneCommand(const QString& command);
   bool simulatedToneActive() const;
+  void stepSimulatedAudio();
   // 取 pending_ 队首发送；队列空时结束 busy 状态。
   void sendNext();
   // 按 '\n' 拆分并匹配当前请求。
@@ -154,6 +166,23 @@ class SerialSession : public QObject {
     qint64 ends_at = 0;
   };
   std::array<SimulatedTone, 4> simulated_tones_{};
+  struct SimulatedAudio {
+    bool active = false;
+    bool d_axis = false;
+    double sample_hz = 16000;
+    double volts = 0;
+    double min_hz = 150;
+    double buffered = 0;
+    qint64 last_tick_ms = 0;
+    std::uint16_t last_seq = 0;
+    std::uint16_t rx_packets = 0;
+    std::uint16_t underruns = 0;
+    std::uint16_t drops = 0;
+    bool started_playing = false;
+    bool in_underrun = false;
+  } simulated_audio_{};
+  QTimer simulated_audio_timer_;
+  bool audio_streaming_active_ = false;
   QSerialPort port_;
   std::shared_ptr<device::CanTransport> can_transport_;
   device::CanEndpoint can_endpoint_;

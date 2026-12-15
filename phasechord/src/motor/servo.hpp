@@ -86,6 +86,8 @@ struct ServoCurrentInput {
   // 叠加到 q 轴电压前馈的注入电压，V；必须有限。
   // 与前馈一样经过电压圆限幅和积分回算，并计入输出的 vq_v。
   float injection_q_v = 0.0f;
+  // 叠加到 d 轴电压前馈的注入电压，V；必须有限。
+  float injection_d_v = 0.0f;
 };
 
 struct ServoPositionInput {

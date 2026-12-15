@@ -6,6 +6,7 @@
 
 #include <QBoxLayout>
 #include <QComboBox>
+#include <QFileDialog>
 #include <QFrame>
 #include <QGridLayout>
 #include <QLabel>
@@ -242,8 +243,11 @@ TonePage::TonePage(ToneController* controller, QWidget* parent)
     if (isVisible()) refresh();
   });
   connect(channel_, &QComboBox::currentIndexChanged, this, &TonePage::refresh);
-  for (auto* editor : {frequency_, amplitude_, duration_, melody_amplitude_})
+  for (auto* editor : {frequency_, amplitude_, duration_, melody_amplitude_,
+                       audio_file_, audio_volts_, audio_min_hz_})
     connect(editor, &QLineEdit::textChanged, this, &TonePage::refresh);
+  for (auto* box : {audio_rate_, audio_codec_, audio_axis_})
+    connect(box, &QComboBox::currentIndexChanged, this, &TonePage::refresh);
   setAppearance(AppearanceTheme());
   refresh();
 }
@@ -515,6 +519,95 @@ QWidget* TonePage::buildMelodies() {
     });
   }
   column->addStretch();
+  auto* stream_divider = Frame("divider");
+  stream_divider->setFixedHeight(1);
+  column->addWidget(stream_divider);
+
+  auto* stream_head = CompactRow(6);
+  stream_head->addWidget(Label(u"实时长音频流"_s, "heading"), 1);
+  stream_head->addWidget(Label(u"! ADPCM / PCM8"_s, "muted"));
+  column->addLayout(stream_head);
+
+  auto* file_row = CompactRow(6);
+  auto* file_field = Frame("field");
+  auto* file_layout = new QHBoxLayout(file_field);
+  file_layout->setContentsMargins(6, 0, 6, 0);
+  audio_file_ = new QLineEdit;
+  audio_file_->setObjectName(u"toneAudioFile"_s);
+  audio_file_->setAccessibleName(u"音频文件路径"_s);
+  audio_file_->setPlaceholderText(u"选择 WAV / 音频文件..."_s);
+  audio_file_->setAlignment(Qt::AlignLeft);
+  audio_file_->setMinimumWidth(40);
+  file_layout->addWidget(audio_file_);
+  file_row->addWidget(file_field, 1);
+  audio_browse_ = Button(u"选择"_s, u"toneAudioBrowse"_s);
+  audio_browse_->setProperty("toneRole", u"chip"_s);
+  file_row->addWidget(audio_browse_);
+  column->addLayout(file_row);
+  connect(audio_browse_, &QPushButton::clicked, this,
+          &TonePage::browseAudioFile);
+
+  auto* stream_grid = new QGridLayout;
+  stream_grid->setHorizontalSpacing(6);
+  stream_grid->setVerticalSpacing(3);
+  audio_rate_ = new QComboBox;
+  audio_rate_->setObjectName(u"toneAudioRate"_s);
+  for (int hz : {16000, 12000, 10000, 8000})
+    audio_rate_->addItem(u"%1 Hz"_s.arg(hz), hz);
+  audio_codec_ = new QComboBox;
+  audio_codec_->setObjectName(u"toneAudioCodec"_s);
+  audio_codec_->addItem(u"IMA-ADPCM"_s, AUDIO_CODEC_IMA_ADPCM);
+  audio_codec_->addItem(u"PCM-8"_s, AUDIO_CODEC_PCM8);
+  audio_axis_ = new QComboBox;
+  audio_axis_->setObjectName(u"toneAudioAxis"_s);
+  audio_axis_->addItem(u"q 轴"_s, false);
+  audio_axis_->addItem(u"d 轴"_s, true);
+  stream_grid->addWidget(Label(u"采样率"_s, "muted"), 0, 0);
+  stream_grid->addWidget(Label(u"编码"_s, "muted"), 0, 1);
+  stream_grid->addWidget(Label(u"轴"_s, "muted"), 0, 2);
+  stream_grid->addWidget(audio_rate_, 1, 0);
+  stream_grid->addWidget(audio_codec_, 1, 1);
+  stream_grid->addWidget(audio_axis_, 1, 2);
+  stream_grid->addWidget(Label(u"幅值"_s, "muted"), 2, 0);
+  stream_grid->addWidget(Label(u"最低频"_s, "muted"), 2, 1);
+  stream_grid->addWidget(NumberField(audio_volts_, u"0.25"_s, u"V"_s,
+                                     u"音频流幅值"_s, u"toneAudioVolts"_s),
+                         3, 0);
+  stream_grid->addWidget(
+      NumberField(audio_min_hz_, u"180"_s, u"Hz"_s, u"音频流最低估计频率"_s,
+                  u"toneAudioMinHz"_s),
+      3, 1);
+  audio_volts_->setMinimumWidth(28);
+  audio_min_hz_->setMinimumWidth(28);
+  audio_play_ = Button(u"播放音频"_s, u"toneAudioPlay"_s);
+  audio_play_->setProperty("guidePrimary", true);
+  stream_grid->addWidget(audio_play_, 3, 2);
+  for (int c = 0; c < 3; ++c) stream_grid->setColumnStretch(c, 1);
+  column->addLayout(stream_grid);
+  connect(audio_play_, &QPushButton::clicked, this,
+          &TonePage::toggleAudioStream);
+
+  audio_validation_ = Message();
+  audio_validation_->setObjectName(u"toneAudioValidation"_s);
+  column->addWidget(audio_validation_);
+
+  auto* prog_row = CompactRow(6);
+  audio_progress_ = Meter("channelMeter");
+  audio_progress_->setObjectName(u"toneAudioProgress"_s);
+  audio_time_ = Label(u"0.0 / 0.0 s"_s, "codeMuted");
+  prog_row->addWidget(audio_progress_, 1);
+  prog_row->addWidget(audio_time_);
+  column->addLayout(prog_row);
+
+  auto* buf_row = CompactRow(6);
+  audio_buffer_ = Meter("budgetMeter");
+  audio_buffer_->setObjectName(u"toneAudioBuffer"_s);
+  audio_telemetry_ = Label(u"缓冲 0/512 · 欠载 0 · 丢包 0"_s, "codeMuted");
+  audio_telemetry_->setObjectName(u"toneAudioTelemetry"_s);
+  buf_row->addWidget(audio_buffer_, 1);
+  buf_row->addWidget(audio_telemetry_);
+  column->addLayout(buf_row);
+
   auto* divider = Frame("divider");
   divider->setFixedHeight(1);
   column->addWidget(divider);
@@ -632,6 +725,30 @@ void TonePage::playFrequency(double hz) {
       {selectedChannel(), hz, Number(amplitude_), Duration(duration_)});
 }
 
+void TonePage::browseAudioFile() {
+  const auto path = QFileDialog::getOpenFileName(
+      this, u"选择音频文件"_s, {},
+      u"音频文件 (*.wav *.mp3 *.flac *.ogg *.m4a);;所有文件 (*)"_s);
+  if (!path.isEmpty()) {
+    audio_file_->setText(path);
+  }
+}
+
+void TonePage::toggleAudioStream() {
+  if (controller_->snapshot().stream.active) {
+    controller_->stopAudioStream();
+    return;
+  }
+  ToneController::AudioStreamConfig cfg;
+  cfg.filePath = audio_file_->text().trimmed();
+  cfg.sampleRateHz = audio_rate_->currentData().toInt();
+  cfg.codec = static_cast<AudioCodec>(audio_codec_->currentData().toInt());
+  cfg.dAxis = audio_axis_->currentData().toBool();
+  cfg.volts = Number(audio_volts_);
+  cfg.minHz = Number(audio_min_hz_);
+  controller_->startAudioStream(cfg);
+}
+
 void TonePage::refresh() {
   const auto state = controller_->snapshot();
   const auto active_count =
@@ -643,15 +760,21 @@ void TonePage::refresh() {
   const bool can_attempt =
       state.connected && state.supported && !state.unknown && !state.busy;
 
-  SetText(capability_, state.connected && !state.supported
-                           ? u"音频能力不可用"_s
-                           : u"4 通道 · q 轴注入"_s);
+  SetText(capability_,
+          state.stream.active ? (state.stream.dAxis ? u"实时流 · d 轴注入"_s
+                                                    : u"实时流 · q 轴注入"_s)
+          : state.connected && !state.supported ? u"音频能力不可用"_s
+                                                : u"4 通道 · q 轴注入"_s);
   if (state.unknown)
     SetText(readiness_, u"输出状态未知"_s);
   else if (!state.connected)
     SetText(readiness_, u"未连接"_s);
   else if (state.busy)
     SetText(readiness_, u"指令处理中"_s);
+  else if (state.stream.active)
+    SetText(readiness_, state.stream.releasing ? u"音频流释放中"_s
+                        : state.stream.priming ? u"音频流缓冲中"_s
+                                               : u"实时播放中"_s);
   else if (active_count > 0)
     SetText(readiness_, u"发声中 · %1 通道"_s.arg(active_count));
   else if (state.reportedActive)
@@ -690,9 +813,10 @@ void TonePage::refresh() {
                                 ? u"PWM 量化底限约 %1 mV"_s.arg(
                                       state.quantFloorV * 1000, 0, 'f', 1)
                                 : u"等待读取设备参数"_s);
-  const double volts = active_count > 0 ? state.activeVolts : custom.totalVolts;
+  const bool active_output = active_count > 0 || state.stream.active;
+  const double volts = active_output ? state.activeVolts : custom.totalVolts;
   const double milliamps =
-      1000 * (active_count > 0 ? state.activeRippleA : custom.totalRippleA);
+      1000 * (active_output ? state.activeRippleA : custom.totalRippleA);
   const double ripple_limit = 1000 * state.rippleLimitA;
   SetText(
       budgets_[1].value,
@@ -786,6 +910,56 @@ void TonePage::refresh() {
                                  : check.message);
     SetState(view.check, "invalid", !check.ok && can_attempt);
   }
+
+  ToneController::AudioStreamConfig stream_cfg;
+  stream_cfg.filePath = audio_file_->text().trimmed();
+  stream_cfg.sampleRateHz = audio_rate_->currentData().toInt();
+  stream_cfg.codec =
+      static_cast<AudioCodec>(audio_codec_->currentData().toInt());
+  stream_cfg.dAxis = audio_axis_->currentData().toBool();
+  stream_cfg.volts = Number(audio_volts_);
+  stream_cfg.minHz = Number(audio_min_hz_);
+  const auto stream_check = controller_->checkAudioStream(stream_cfg);
+  const auto& st = state.stream;
+  audio_browse_->setEnabled(!st.active);
+  audio_file_->setEnabled(!st.active);
+  audio_rate_->setEnabled(!st.active);
+  audio_codec_->setEnabled(!st.active);
+  audio_axis_->setEnabled(!st.active);
+  audio_volts_->setEnabled(!st.active);
+  audio_min_hz_->setEnabled(!st.active);
+  audio_play_->setText(st.active ? u"停止音频"_s : u"播放音频"_s);
+  audio_play_->setEnabled(st.active ? state.canStop : stream_check.ok);
+  SetText(audio_validation_,
+          st.active
+              ? u"实时流 · %1 Hz · %2 · 纹波 %3 mA"_s.arg(st.sampleRateHz)
+                    .arg(st.codec == AUDIO_CODEC_PCM8 ? u"PCM8"_s : u"ADPCM"_s)
+                    .arg(st.rippleA * 1000.0, 0, 'f', 0)
+          : stream_check.ok ? u"流预检通过 · 估算纹波 %1 mA"_s.arg(
+                                  stream_check.worstRippleA * 1000.0, 0, 'f', 0)
+                            : stream_check.message);
+  SetState(audio_validation_, "invalid",
+           !st.active && !stream_check.ok &&
+               ((can_attempt && !stream_cfg.filePath.isEmpty()) ||
+                stream_check.code == u"audio_can"_s));
+  audio_progress_->setValue(
+      st.active && st.totalDurationS > 0.0
+          ? std::clamp(qRound(100.0 * st.elapsedS / st.totalDurationS), 0, 100)
+          : 0);
+  SetText(audio_time_, st.active ? u"%1 / %2 s"_s.arg(st.elapsedS, 0, 'f', 1)
+                                       .arg(st.totalDurationS, 0, 'f', 1)
+                                 : u"0.0 / 0.0 s"_s);
+  SetRatio(audio_buffer_, st.active ? st.bufferedSamples : 0.0,
+           std::max(1, st.capacitySamples));
+  SetText(audio_telemetry_,
+          st.active ? u"缓冲 %1/%2 · 欠载 %3 · 丢包 %4 · 热限 %5%"_s
+                          .arg(st.bufferedSamples)
+                          .arg(st.capacitySamples)
+                          .arg(st.underruns)
+                          .arg(st.drops)
+                          .arg(qRound(st.thermalScale * 100.0))
+                    : u"缓冲 0/512 · 欠载 0 · 丢包 0 · 热限 100%"_s);
+
   const auto axis = state.axisState.isEmpty() ? u"—"_s : state.axisState;
   const auto link = !state.connected  ? u"未连接"_s
                     : state.simulated ? u"模拟"_s

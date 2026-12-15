@@ -12,6 +12,12 @@
 #include "board/control_profile.h"
 #include "motor/tone_sequence.hpp"
 
+#if defined(__arm__) && defined(__clang__)
+#define PHASECHORD_COLD_CTRL __attribute__((minsize))
+#else
+#define PHASECHORD_COLD_CTRL
+#endif
+
 namespace phasechord {
 namespace {
 constexpr float kInvSqrt3 = 0.5773502692f;
@@ -132,6 +138,9 @@ void AxisController::ResetDrive() {
   status_.current = {};
   tone_.Reset();
   status_.tone_active = false;
+  audio_.Reset();
+  status_.audio_active = false;
+  audio_min_hz_ = 150.0f;
   ref_curve_.Reset();
   ref_curve_origin_ = {};
   ref_curve_feedforward_ = true;
@@ -282,13 +291,33 @@ float AxisController::CurrentElecFrequencyHz() const {
              : 0.0f;
 }
 
+PHASECHORD_COLD_CTRL
 AxisController::TonePreflightSnapshot AxisController::ToneSnapshot() const {
   TonePreflightSnapshot snap{};
   for (unsigned i = 0; i < ToneGenerator::kChannels; ++i) {
     snap.amplitude_v[i] = tone_.amplitude_v(i);
     snap.frequency_hz[i] = tone_.frequency_hz(i);
   }
+  snap.audio_v = audio_.amplitude_v();
+  snap.audio_min_hz = audio_min_hz_;
   snap.elec_speed_hz = CurrentElecFrequencyHz();
+  return snap;
+}
+
+PHASECHORD_COLD_CTRL
+AxisController::AudioStatusSnapshot AxisController::AudioSnapshot() const {
+  AudioStatusSnapshot snap{};
+  snap.active = audio_.active();
+  snap.state = audio_.state();
+  snap.buffered_samples = static_cast<std::uint16_t>(audio_.buffered_samples());
+  snap.last_seq = audio_.last_seq();
+  snap.rx_packets = audio_.rx_packets();
+  snap.underruns = audio_.underruns();
+  snap.drops = audio_.drops();
+  snap.d_axis = audio_.d_axis();
+  snap.thermal_limited = audio_.thermal_limited();
+  snap.voltage_limited = status_.current.voltage_limited;
+  snap.thermal_scale = audio_.thermal_scale();
   return snap;
 }
 
@@ -347,7 +376,34 @@ const char* AxisController::ToneStateBlocker(const G431_Snapshot& s) const {
              : nullptr;
 }
 
-// 限值全部由现有配置推导。比较都写成"在范围内"的否定，NaN 参数一并拒绝。
+PHASECHORD_COLD_CTRL
+const char* AxisController::AudioBudgetBlocker(
+    float extra_v, float extra_ripple_a,
+    const TonePreflightSnapshot& snap) const {
+  float total_v = extra_v;
+  float total_ripple_a = extra_ripple_a;
+  for (unsigned i = 0; i < ToneGenerator::kChannels; ++i) {
+    if (snap.amplitude_v[i] > 0.0f) {
+      total_v += snap.amplitude_v[i];
+      total_ripple_a += ToneRippleA(snap.frequency_hz[i], snap.amplitude_v[i],
+                                    snap.elec_speed_hz);
+    }
+  }
+  const float available_v =
+      ((1.0f - 2.0f * config_.min_duty) * config_.bus_voltage_v -
+       2.0f * config_.deadtime_comp_v) *
+      kInvSqrt3;
+  if (!(total_v <= 0.25f * available_v)) {
+    return "tone_voltage";
+  }
+  if (!(total_ripple_a <=
+        0.5f * (config_.trip_current_a - config_.current_limit_a))) {
+    return "tone_current";
+  }
+  return nullptr;
+}
+
+PHASECHORD_COLD_CTRL
 const char* AxisController::ToneParameterBlocker(
     const AxisRequest& r, const TonePreflightSnapshot& snap) const {
   if (r.tone_channel >= ToneGenerator::kChannels) {
@@ -359,40 +415,43 @@ const char* AxisController::ToneParameterBlocker(
   if (r.duration_ms == 0 || r.duration_ms > 10000) {
     return "tone_duration";
   }
-  // 各通道峰值可能同时出现，电压和纹波都按幅值直接相加。
-  // 被改写的通道在包络过渡期间取新旧幅值的较大者。
-  float total_v = 0.0f, total_ripple_a = 0.0f;
-  for (unsigned i = 0; i < ToneGenerator::kChannels; ++i) {
-    const bool requested = i == r.tone_channel;
-    const float volts = requested ? std::max(r.tone_v, snap.amplitude_v[i])
-                                  : snap.amplitude_v[i];
-    if (volts > 0.0f) {
-      total_v += volts;
-      total_ripple_a +=
-          ToneRippleA(requested ? r.tone_hz : snap.frequency_hz[i], volts,
-                      snap.elec_speed_hz);
-    }
-  }
-  // 与 Servo::StepCurrent 的电压圆半径相同；只让音频占用其中四分之一。
-  const float available_v =
-      ((1.0f - 2.0f * config_.min_duty) * config_.bus_voltage_v -
-       2.0f * config_.deadtime_comp_v) *
-      kInvSqrt3;
-  if (!(r.tone_v > 0.0f && total_v <= 0.25f * available_v)) {
+  if (!(r.tone_v > 0.0f)) {
     return "tone_voltage";
   }
-  // 纹波估计未计入延时和参数误差在带宽附近的放大，只用过流余量的一半。
-  if (!(total_ripple_a <=
-        0.5f * (config_.trip_current_a - config_.current_limit_a))) {
-    return "tone_current";
-  }
-  return nullptr;
+  TonePreflightSnapshot merged = snap;
+  merged.amplitude_v[r.tone_channel] =
+      std::max(r.tone_v, snap.amplitude_v[r.tone_channel]);
+  merged.frequency_hz[r.tone_channel] = r.tone_hz;
+  const float audio_ripple =
+      snap.audio_v > 0.0f
+          ? ToneRippleA(snap.audio_min_hz, snap.audio_v, snap.elec_speed_hz)
+          : 0.0f;
+  return AudioBudgetBlocker(snap.audio_v, audio_ripple, merged);
 }
 
+PHASECHORD_COLD_CTRL
 const char* AxisController::ToneParameterBlocker(const AxisRequest& r) const {
   return ToneParameterBlocker(r, ToneSnapshot());
 }
 
+PHASECHORD_COLD_CTRL
+const char* AxisController::AudioParameterBlocker(const AxisRequest& r) const {
+  if (!(r.audio_sample_hz >= 4000.0f &&
+        r.audio_sample_hz <= static_cast<float>(config_.pwm_hz))) {
+    return "audio_sample_rate";
+  }
+  if (!(r.tone_hz >= 100.0f && r.tone_hz <= config_.pwm_hz * 0.25f)) {
+    return "audio_frequency";
+  }
+  if (!(r.tone_v > 0.0f)) {
+    return "tone_voltage";
+  }
+  const auto snap = ToneSnapshot();
+  return AudioBudgetBlocker(
+      r.tone_v, ToneRippleA(r.tone_hz, r.tone_v, snap.elec_speed_hz), snap);
+}
+
+PHASECHORD_COLD_CTRL
 const char* AxisController::ReadyBlocker(const AxisRequest& request,
                                          const G431_Snapshot& s) const {
   if (request.kind == AxisRequestKind::kPwmTest) {
@@ -401,7 +460,8 @@ const char* AxisController::ReadyBlocker(const AxisRequest& request,
   if (request.kind == AxisRequestKind::kStartOpenLoop) {
     return OpenLoopBlocker(s);
   }
-  if (request.kind == AxisRequestKind::kTone) {
+  if (request.kind == AxisRequestKind::kTone ||
+      request.kind == AxisRequestKind::kAudioStart) {
     return ToneStateBlocker(s);
   }
   if (request.kind == AxisRequestKind::kCalibrate) {
@@ -687,6 +747,7 @@ bool AxisController::StartCalibration(CalibrationKind kind, const G431_Snapshot&
   return true;
 }
 
+PHASECHORD_COLD_CTRL
 bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const char** blocker) {
   // 拒绝非有限值，防止 NaN 穿过后续比较。
   if (!std::isfinite(r.value) || !std::isfinite(r.elec_hz)) {
@@ -740,6 +801,8 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
         remote_ = false;
         tone_.Reset();
         status_.tone_active = false;
+        audio_.Reset();
+        status_.audio_active = false;
         ref_curve_.Reset();
         ref_curve_feedforward_ = true;
         ref_curve_ff_scale_ = 1.0f;
@@ -979,7 +1042,52 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       status_.tone_active = tone_.active();
       // 空闲发声尚未真正开桥或通道本就未起音时直接退回空闲，避免停音反而触发一次开桥。
       if (status_.state == AxisState::kTone &&
-          (!status_.tone_active || !s.pwm_enabled)) {
+          ((!status_.tone_active && !status_.audio_active) || !s.pwm_enabled)) {
+        audio_.Reset();
+        status_.audio_active = false;
+        status_.state = AxisState::kIdle;
+        ResetDrive();
+      }
+      return true;
+    case AxisRequestKind::kAudioStart: {
+      const char* reason = ToneStateBlocker(s);
+      if (!reason) {
+        reason = AudioParameterBlocker(r);
+      }
+      if (reason) {
+        if (blocker) {
+          *blocker = reason;
+        }
+        return false;
+      }
+      if (idle()) {
+        ResetDrive();
+        servo_ = startup_servo_;
+        status_.state = AxisState::kTone;
+        servo_.SetMode(ServoMode::kCurrent);
+      }
+      const float elec_hz = CurrentElecFrequencyHz();
+      const float peak_ripple_a = ToneRippleA(r.tone_hz, r.tone_v, elec_hz);
+      const float continuous_ripple_a =
+          std::max(0.05f, 0.5f * config_.current_limit_a);
+      const float ratio = peak_ripple_a > continuous_ripple_a
+                              ? (continuous_ripple_a / peak_ripple_a)
+                              : 1.0f;
+      const float target_rms2 = std::clamp(ratio * ratio, 0.04f, 1.0f);
+      audio_min_hz_ = r.tone_hz;
+      audio_.Start(r.audio_sample_hz, r.tone_v,
+                   static_cast<float>(config_.pwm_hz), r.audio_d_axis,
+                   target_rms2);
+      status_.audio_active = true;
+      return true;
+    }
+    case AxisRequestKind::kAudioStop:
+      audio_.Stop();
+      status_.audio_active = audio_.active();
+      if (status_.state == AxisState::kTone &&
+          ((!status_.tone_active && !status_.audio_active) || !s.pwm_enabled)) {
+        tone_.Reset();
+        status_.tone_active = false;
         status_.state = AxisState::kIdle;
         ResetDrive();
       }
@@ -1452,24 +1560,29 @@ AxisOutput AxisController::StepCalibration(const G431_Snapshot& s,
                                      status_.position.fractional_turns)
           : 0.0f;
   // 音频只在闭环和空闲发声状态下推进；进入其他状态的路径都已清掉发生器。
-  const float tone_v = status_.state == AxisState::kCurrent ||
-                               status_.state == AxisState::kPosition ||
-                               status_.state == AxisState::kTone
-                           ? tone_.Step()
-                           : 0.0f;
+  const bool audio_allowed = status_.state == AxisState::kCurrent ||
+                             status_.state == AxisState::kPosition ||
+                             status_.state == AxisState::kTone;
+  const float tone_v = audio_allowed ? tone_.Step() : 0.0f;
+  const float stream_v = audio_allowed ? audio_.Step() : 0.0f;
   status_.tone_active = tone_.active();
-  if (status_.state == AxisState::kTone && !status_.tone_active) {
-    // 空闲发声的最后一个通道已释放完，本拍输出为零，直接关桥。
+  status_.audio_active = audio_.active();
+  if (status_.state == AxisState::kTone && !status_.tone_active &&
+      !status_.audio_active) {
+    // 空闲发声的最后一个通道和流通道均已释放完，本拍输出为零，直接关桥。
     status_.state = AxisState::kIdle;
     ResetDrive();
     out.disable = true;
     return out;
   }
+  const float inj_q_v = tone_v + (audio_.d_axis() ? 0.0f : stream_v);
+  const float inj_d_v = audio_.d_axis() ? stream_v : 0.0f;
   // 电压前馈用 PLL 积分速度，避开相位校正带来的比例项波动。
   status_.current = servo_.StepCurrent(
       {s.phase[0].amps, s.phase[1].amps, sample_angle, pwm_angle,
        config_.bus_voltage_v, iq_target_, cogging,
-       status_.position.velocity_turns_s * config_.pole_pairs * kTwoPi, tone_v},
+       status_.position.velocity_turns_s * config_.pole_pairs * kTwoPi, inj_q_v,
+       inj_d_v},
       dt);
   CONTROL_PROFILE_MARK(CONTROL_PROFILE_CURRENT_DONE);
   if (!status_.current.valid) {

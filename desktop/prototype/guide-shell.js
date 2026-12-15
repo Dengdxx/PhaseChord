@@ -32,7 +32,7 @@ const guideUI = (() => {
     const requested = params.get('measurement') || ({ vgs: 'vgs-supply', 'vgs-all': 'vgs-low-a' }[oldMeasure] || oldMeasure);
     measurement = task?.measurements.find(m => m.id === requested)?.id || task?.measurements[0]?.id || '';
     if (!params.has('section') && item) section = 'diagnose';
-    linkMode = Object.hasOwn(linkModes, params.get('link')) ? params.get('link') : 'serial';
+    linkMode = Object.hasOwn(linkModes, params.get('link')) ? params.get('link') : (params.has('toneDemo') ? 'demo' : 'serial');
     linkConnected = linkMode === 'demo' || params.get('connected') === '1';
   }
   function writeUrl(url) {

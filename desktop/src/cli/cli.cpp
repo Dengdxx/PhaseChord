@@ -14,6 +14,7 @@
 #include <csignal>
 #include <utility>
 
+#include "audio/audio_processor.hpp"
 #include "device/can_isotp.hpp"
 #include "experiment.hpp"
 
@@ -167,8 +168,9 @@ Row Console::exchange(const QString& command, int timeoutMs) {
                       [this] { checkEmergencyStop(); });
 }
 
-static bool DrainReadyStreamLines(QIODevice& port,
-                                  const StreamCallback& callback) {
+static bool DrainReadyStreamLines(
+    QIODevice& port, const StreamCallback& callback,
+    const AudioFeedbackCallback& audioCallback = {}) {
   bool consumed = false;
   while (port.canReadLine()) {
     const auto line = port.readLine(4097);
@@ -179,6 +181,13 @@ static bool DrainReadyStreamLines(QIODevice& port,
                             &sample)) {
         callback(sample);
       }
+    } else if (audioCallback && line.startsWith(AUDIO_FEEDBACK_PREFIX)) {
+      AudioFeedback fb{};
+      const auto trimmed = line.trimmed();
+      if (AudioFeedback_Decode(trimmed.constData(),
+                               static_cast<size_t>(trimmed.size()), &fb)) {
+        audioCallback(fb);
+      }
     }
   }
   return consumed;
@@ -188,6 +197,23 @@ void Console::setStreamCallback(StreamCallback callback) {
   streamCallback_ = std::move(callback);
 }
 
+void Console::setAudioFeedbackCallback(AudioFeedbackCallback callback) {
+  audioFeedbackCallback_ = std::move(callback);
+}
+
+bool Console::writeRawFrame(const QByteArray& frame) {
+  if (guiProxy_ || canMux_ || !port_.isOpen() || frame.isEmpty()) {
+    return false;
+  }
+  if (port_.write(frame) != frame.size()) {
+    return false;
+  }
+  if (port_.bytesToWrite() > 0) {
+    port_.waitForBytesWritten(20);
+  }
+  return true;
+}
+
 void Console::pumpStream(int waitMs) {
   if (guiProxy_ || canMux_ || !port_.isOpen()) {
     if (waitMs > 0) {
@@ -195,12 +221,15 @@ void Console::pumpStream(int waitMs) {
     }
     return;
   }
-  if (!DrainReadyStreamLines(port_, streamCallback_) && waitMs > 0) {
+  if (!DrainReadyStreamLines(port_, streamCallback_, audioFeedbackCallback_) &&
+      waitMs > 0) {
     if (port_.waitForReadyRead(waitMs)) {
-      DrainReadyStreamLines(port_, streamCallback_);
+      DrainReadyStreamLines(port_, streamCallback_, audioFeedbackCallback_);
     }
   }
 }
+
+void Console::pumpAudioFeedback(int waitMs) { pumpStream(waitMs); }
 
 Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs,
                  const StreamCallback& streamCallback,
@@ -237,8 +266,9 @@ Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs,
       if (!line.endsWith('\n')) {
         fail(command + ": response too long");
       }
-      if (line.startsWith(STREAM_FRAME_PREFIX)) {
-        if (streamCallback) {
+      if (line.startsWith(STREAM_FRAME_PREFIX) ||
+          line.startsWith(AUDIO_FEEDBACK_PREFIX)) {
+        if (streamCallback && line.startsWith(STREAM_FRAME_PREFIX)) {
           StreamSample sample{};
           if (StreamWire_Decode(line.constData(),
                                 static_cast<size_t>(line.size()), &sample)) {
@@ -445,7 +475,11 @@ static const QList<Command> commands = [] {
        {},
        "port can-interface can-channel can-node motor assembly previous-motor "
        "previous-assembly pole-pairs motor-from backup",
-       "apply via-gui"}};
+       "apply via-gui"},
+      {"audio-stream",
+       "Stream a WAV or decoded audio file through motor windings", "FILE",
+       "port volts sample-hz axis codec min-hz max-seconds",
+       "dry-run power no-rl-eq"}};
   const QString common =
       "port can-interface can-channel can-node profile out uid assembly "
       "firmware max-duration-s ";
@@ -573,7 +607,15 @@ int runCli(QStringList args, Console& console) {
         {"motor-from", "Take pole pairs, R, L and Kt from this backup"},
         {"pole-pairs", "Motor pole pairs (1 to 256)"},
         {"backup", "New backup of the previous configuration"},
-        {"apply", "Apply to RAM and verify by readback"}};
+        {"apply", "Apply to RAM and verify by readback"},
+        {"volts", "Peak audio injection phase voltage, V (default 0.25)"},
+        {"sample-hz", "Target stream sample rate Hz (default 16000)"},
+        {"axis", "Injection axis: q (default) or d (zero torque)"},
+        {"codec", "Wire codec: adpcm (default) or pcm8"},
+        {"min-hz",
+         "High-pass and ripple-budget floor frequency Hz (default 180)"},
+        {"max-seconds", "Bounded playback ceiling in seconds (default 600)"},
+        {"no-rl-eq", "Disable motor RL impedance inverse pre-emphasis"}};
     const auto value_options = cmd->values.split(' ', Qt::SkipEmptyParts);
     for (const auto& key : value_options) {
       parser.addOption({key, descriptions.value(key), key});
@@ -702,8 +744,9 @@ int runCli(QStringList args, Console& console) {
       // 这些命令需由限时试验处理人工确认与停机；保留只读的 cal status。
       const auto words = line.simplified().split(' ');
       if (words != QStringList{"cal", "status"} &&
+          words != QStringList{"audio", "status"} &&
           QStringList{"start", "iq", "move", "velocity", "torque_ff", "pwm",
-                      "cal", "inject", "tone", "impedance"}
+                      "cal", "inject", "tone", "audio", "impedance"}
               .contains(words.first().toLower())) {
         fail("Use a bounded run or trial for powered operations");
       }
@@ -712,12 +755,198 @@ int runCli(QStringList args, Console& console) {
       printJson(reply);
       // 固件拒绝时以退出码 1 结束，回复本身照常打印供排查。
       return reply.value("ok") == false;
+    } else if (name == "audio-stream") {
+      const QString file = a.positional.first();
+      const double volts =
+          a.has("volts") ? a.numeric("volts", 0.001, 50.0) : 0.25;
+      const int sampleHz = a.has("sample-hz")
+                               ? static_cast<int>(std::llround(
+                                     a.numeric("sample-hz", 4000, 40000)))
+                               : 16000;
+      const QString axisName = a.get("axis", "q").toLower();
+      if (axisName != "q" && axisName != "d") {
+        throw UsageError("Expected --axis q or d");
+      }
+      const QString codecName = a.get("codec", "adpcm").toLower();
+      if (codecName != "adpcm" && codecName != "pcm8") {
+        throw UsageError("Expected --codec adpcm or pcm8");
+      }
+      const AudioCodec codec =
+          codecName == "pcm8" ? AUDIO_CODEC_PCM8 : AUDIO_CODEC_IMA_ADPCM;
+      const double minHz =
+          a.has("min-hz") ? a.numeric("min-hz", 100.0, 10000.0) : 180.0;
+      const double maxSeconds =
+          a.has("max-seconds") ? a.numeric("max-seconds", 0.1, 3600.0) : 600.0;
+      const bool rlEq = !a.has("no-rl-eq");
+
+      const auto decoded = phasechord::audio::LoadAudioFile(file);
+      if (!decoded.ok) {
+        fail(decoded.error);
+      }
+
+      const auto target = resolveDeviceTarget(a);
+      double pwmHz = 20000.0;
+      double resistance = 2.55;
+      double inductance = 0.00086;
+      const bool live = !a.has("dry-run") && target.isSet();
+      if (live) {
+        if (!a.has("power")) {
+          throw UsageError("Live audio streaming requires --power");
+        }
+        openDevice(a, console);
+        if (console.isCan()) {
+          fail(
+              "Classic CAN bandwidth cannot sustain real-time PCM audio "
+              "streaming; use --port");
+        }
+        const auto info = console.exchange("info");
+        if (value(info, "fw") < 5) {
+          fail("Firmware protocol v5+ is required for audio streaming");
+        }
+        const auto status = console.exchange("status");
+        if (status["pwm_hz"].toDouble() > 0.0) {
+          pwmHz = status["pwm_hz"].toDouble();
+        }
+        const auto rd = ready(console, "audio");
+        if (!rd["ready"].toBool()) {
+          fail("Device not ready for audio: " + rd["reason"].toString());
+        }
+        const auto rReply = console.exchange("get phase_resistance_ohm");
+        const auto lReply = console.exchange("get phase_inductance_h");
+        if (rReply["ok"].toBool()) resistance = rReply["value"].toDouble();
+        if (lReply["ok"].toBool()) inductance = lReply["value"].toDouble();
+      }
+
+      phasechord::audio::AudioDspOptions dsp;
+      dsp.targetSampleHz = sampleHz;
+      dsp.pwmHz = pwmHz;
+      dsp.highPassHz = minHz;
+      dsp.rlPreEmphasis = rlEq;
+      dsp.phaseResistanceOhm = resistance;
+      dsp.phaseInductanceH = inductance;
+      const auto processed =
+          phasechord::audio::ProcessAudio(decoded.buffer, dsp);
+      phasechord::audio::AudioStreamPacketizer packetizer(
+          processed.pcm16, processed.sampleRateHz, codec);
+      if (packetizer.empty()) {
+        fail("Audio contains no playable samples");
+      }
+      if (!live) {
+        printJson({{"dry_run", true},
+                   {"file", file},
+                   {"sample_hz", processed.sampleRateHz},
+                   {"codec", codecName},
+                   {"axis", axisName},
+                   {"volts", volts},
+                   {"min_hz", minHz},
+                   {"rl_eq", rlEq},
+                   {"duration_s", packetizer.durationS()},
+                   {"frames", static_cast<qint64>(packetizer.totalFrames())},
+                   {"peak_norm", processed.peakNorm},
+                   {"rms_norm", processed.rmsNorm}});
+        return 0;
+      }
+
+      AudioFeedback latestFb{};
+      bool haveFb = false;
+      std::size_t ackedFrame = 0;
+      std::size_t ackedSamples = 0;
+      std::size_t nextFrame = 0;
+      QElapsedTimer wall;
+      qint64 lastFbMs = 0;
+      console.setAudioFeedbackCallback([&](const AudioFeedback& fb) {
+        latestFb = fb;
+        haveFb = true;
+        lastFbMs = wall.elapsed();
+        while (ackedFrame < nextFrame) {
+          const auto seq = packetizer.frameAt(ackedFrame).seq;
+          if (seq == fb.last_seq) {
+            ++ackedFrame;
+            ackedSamples = packetizer.sampleOffsetAtFrame(ackedFrame);
+            break;
+          }
+          const std::uint16_t delta =
+              static_cast<std::uint16_t>(fb.last_seq - seq);
+          if (delta == 0U || delta > 1024U) break;
+          ++ackedFrame;
+          ackedSamples = packetizer.sampleOffsetAtFrame(ackedFrame);
+        }
+      });
+
+      const auto startCmd = QString("audio start %1 %2 %3 %4")
+                                .arg(processed.sampleRateHz)
+                                .arg(decimal(volts), axisName, decimal(minHz));
+      const auto started = console.exchange(startCmd);
+      if (!started["ok"].toBool()) {
+        console.setAudioFeedbackCallback({});
+        fail("Firmware rejected audio start: " + started["error"].toString());
+      }
+
+      wall.start();
+      const qint64 maxMs =
+          static_cast<qint64>(std::llround(maxSeconds * 1000.0));
+      bool interrupted = false;
+      try {
+        while (wall.elapsed() < maxMs) {
+          checkInterrupted();
+          console.pumpAudioFeedback(0);
+          const auto sentSamples = packetizer.sampleOffsetAtFrame(nextFrame);
+          const double inFlight =
+              sentSamples > ackedSamples
+                  ? static_cast<double>(sentSamples - ackedSamples)
+                  : 0.0;
+          double consumed = 0.0;
+          if (haveFb && latestFb.state == AUDIO_STREAM_PLAYING) {
+            consumed = static_cast<double>(
+                           std::max<qint64>(0, wall.elapsed() - lastFbMs)) *
+                       processed.sampleRateHz / 1000.0;
+          }
+          double estFill =
+              std::max(0.0, (haveFb ? latestFb.buffered_samples : 0.0) +
+                                inFlight - consumed);
+          while (nextFrame < packetizer.totalFrames() &&
+                 estFill + packetizer.frameAt(nextFrame).count <= 380.0) {
+            if (!console.writeRawFrame(packetizer.encodedLineAt(nextFrame))) {
+              fail("Failed while writing audio frame to serial port");
+            }
+            estFill += packetizer.frameAt(nextFrame).count;
+            ++nextFrame;
+          }
+          if (nextFrame >= packetizer.totalFrames() &&
+              (!haveFb || latestFb.buffered_samples <= 8U)) {
+            break;
+          }
+          console.pumpAudioFeedback(8);
+        }
+      } catch (const std::runtime_error&) {
+        interrupted = true;
+      }
+
+      console.setAudioFeedbackCallback({});
+      if (interrupted) {
+        (void)console.emergencyStop();
+        fail("Audio stream interrupted; emergencyStop sent");
+      }
+      (void)console.exchange("audio stop");
+      const auto finalStatus = console.exchange("audio status");
+      printJson(
+          {{"ok", true},
+           {"file", file},
+           {"frames_sent", static_cast<qint64>(nextFrame)},
+           {"frames_total", static_cast<qint64>(packetizer.totalFrames())},
+           {"elapsed_s", wall.elapsed() / 1000.0},
+           {"rx_packets", finalStatus["rx_packets"]},
+           {"underruns", finalStatus["underruns"]},
+           {"drops", finalStatus["drops"]},
+           {"thermal_scale", finalStatus["thermal_scale"]}});
+      return 0;
     } else {
       // doctor：先读 info/status；固件协议 v3 起才支持逐动作 ready 查询，旧固件只报告基本状态。
       QStringList actions{"current", "position", "r", "l", "commutation", "encoder", "cogging"};
       if (a.has("for")) {
         QStringList allowed = actions;
         allowed.append("impedance");
+        allowed.append("audio");
         if (!allowed.contains(a.get("for"))) {
           throw UsageError("Unknown readiness action");
         }

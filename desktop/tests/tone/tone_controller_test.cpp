@@ -6,6 +6,7 @@
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QTemporaryFile>
 #include <QThread>
 #include <cmath>
 #include <iostream>
@@ -357,6 +358,117 @@ void shortNoteReturnsToIdle() {
           "short tone must report idle");
 }
 
+QByteArray makeTestWav(int sampleRate, double seconds) {
+  const int count = static_cast<int>(sampleRate * seconds);
+  const std::uint32_t dataBytes = static_cast<std::uint32_t>(count * 2);
+  auto put16 = [](QByteArray& out, std::uint16_t v) {
+    out.append(static_cast<char>(v & 0xffU));
+    out.append(static_cast<char>((v >> 8U) & 0xffU));
+  };
+  auto put32 = [](QByteArray& out, std::uint32_t v) {
+    out.append(static_cast<char>(v & 0xffU));
+    out.append(static_cast<char>((v >> 8U) & 0xffU));
+    out.append(static_cast<char>((v >> 16U) & 0xffU));
+    out.append(static_cast<char>((v >> 24U) & 0xffU));
+  };
+  QByteArray wav;
+  wav.append("RIFF", 4);
+  put32(wav, 36U + dataBytes);
+  wav.append("WAVE", 4);
+  wav.append("fmt ", 4);
+  put32(wav, 16U);
+  put16(wav, 1U);
+  put16(wav, 1U);
+  put32(wav, static_cast<std::uint32_t>(sampleRate));
+  put32(wav, static_cast<std::uint32_t>(sampleRate * 2));
+  put16(wav, 2U);
+  put16(wav, 16U);
+  wav.append("data", 4);
+  put32(wav, dataBytes);
+  for (int i = 0; i < count; ++i) {
+    const double s = std::sin(2.0 * std::acos(-1.0) * 600.0 *
+                              static_cast<double>(i) / sampleRate);
+    put16(wav, static_cast<std::uint16_t>(
+                   static_cast<std::int16_t>(std::lround(14000.0 * s))));
+  }
+  return wav;
+}
+
+void audioStreamStartsPacesAndStops() {
+  QTemporaryFile wavFile;
+  wavFile.setFileTemplate(QStringLiteral("XXXXXX.wav"));
+  require(wavFile.open(), "open temp stream WAV");
+  wavFile.write(makeTestWav(16000, 0.25));
+  wavFile.flush();
+
+  SerialSession session;
+  session.select(SerialSession::Source::Calibrated);
+  ToneController controller(&session);
+
+  ToneController::AudioStreamConfig cfg;
+  cfg.filePath = wavFile.fileName();
+  cfg.sampleRateHz = 16000;
+  cfg.volts = 0.25;
+  cfg.dAxis = false;
+  cfg.minHz = 180.0;
+
+  auto badRate = cfg;
+  badRate.sampleRateHz = 2000;
+  require(controller.checkAudioStream(badRate).code == u"audio_sample_rate"_s,
+          "reject sample rate below 4 kHz");
+
+  auto badVolts = cfg;
+  badVolts.volts = 2.5;
+  require(controller.checkAudioStream(badVolts).code == u"tone_voltage"_s,
+          "reject oversized stream voltage");
+
+  require(controller.startAudioStream(cfg), "start audio stream");
+  require(waitUntil([&] {
+            const auto snap = controller.snapshot();
+            return snap.stream.active && snap.stream.rxPackets > 0;
+          }),
+          "stream activates and pumps packets with @ feedback");
+
+  const auto runningSnap = controller.snapshot();
+  require(runningSnap.stream.drops == 0, "watermark pacing avoids drops");
+  require(runningSnap.activeVolts >= cfg.volts,
+          "active stream accounts for shared voltage budget");
+  // 自动播放完毕后或主动停机后均回到未锁定的空闲状态。
+  require(waitUntil([&] {
+            const auto snap = controller.snapshot();
+            return !snap.stream.active && !snap.outputLocked && !snap.busy &&
+                   snap.axisState == u"idle"_s;
+          }),
+          "completed stream automatically stops and unlocks axis");
+
+  // 再次启动并用 emergencyStop 立即中断。
+  require(controller.startAudioStream(cfg), "restart audio stream for estop");
+  require(waitUntil([&] { return controller.snapshot().stream.active; }),
+          "second stream becomes active");
+  require(controller.emergencyStop(), "estop succeeds during audio stream");
+  require(waitUntil([&] {
+            const auto snap = controller.snapshot();
+            return !snap.stream.active && !snap.outputLocked &&
+                   snap.axisState == u"fault"_s;
+          }),
+          "estop silences stream and verifies fault state");
+
+  // 音频流进行中切换离开设备（模拟掉线）时，控制器进入 unknown
+  // 并清除本地流发送态。
+  SerialSession dropSession;
+  dropSession.select(SerialSession::Source::Calibrated);
+  ToneController dropController(&dropSession);
+  require(dropController.startAudioStream(cfg), "start stream before drop");
+  require(waitUntil([&] { return dropController.snapshot().stream.active; }),
+          "drop test stream active");
+  dropSession.select(SerialSession::Source::Serial);
+  dropController.deviceChanged();
+  require(dropController.snapshot().unknown &&
+              dropController.snapshot().outputLocked &&
+              !dropController.snapshot().stream.active,
+          "disconnect during active stream locks output unknown");
+}
+
 }  // namespace
 
 int main(int argc, char* argv[]) {
@@ -370,6 +482,7 @@ int main(int argc, char* argv[]) {
     identityChangeInvalidatesDeviceReadback();
     emergencyStopDiscardsInFlightStatus();
     verifiesUnknownOutputOnlyForItsBoard();
+    audioStreamStartsPacesAndStops();
     return 0;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

@@ -47,7 +47,10 @@ typedef enum {
   COMMAND_IMPEDANCE,
   COMMAND_REF,
   COMMAND_REF_FF,
-  COMMAND_REF_STOP
+  COMMAND_REF_STOP,
+  COMMAND_AUDIO_START,
+  COMMAND_AUDIO_STOP,
+  COMMAND_AUDIO_STATUS
 } CommandKind;
 
 enum {
@@ -80,7 +83,10 @@ typedef struct {
  * impedance <q> <omega> <kp> <kd> <tau_ff> 带五个 SI 浮点数值；
  * ref sine|tri pos|vel ... / ref chirp pos|vel ... 识别为 COMMAND_REF，
  * ref ff <0|1|ff=0|ff=1> 识别为 COMMAND_REF_FF，ref stop 识别为
- * COMMAND_REF_STOP。 空行、未知命令、参数不匹配、词长超过 39 个字符、超过 9
+ * COMMAND_REF_STOP。
+ * audio start <sample_hz> <volts> [q|d] [min_hz] 识别为 COMMAND_AUDIO_START，
+ * audio stop / audio status 分别识别为 COMMAND_AUDIO_STOP /
+ * COMMAND_AUDIO_STATUS。 空行、未知命令、参数不匹配、词长超过 39 个字符、超过 9
  * 个词， 或数字含无效后缀或非有限值时，返回零初始化的 COMMAND_INVALID。
  * 轴状态和参数量程由调用方检查。 */
 Command Command_Parse(const char *line);

@@ -38,6 +38,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     src/config/config_flash.c
     src/motor/axis.cpp
     src/communication/console.c
+    src/communication/audio_stream_wire.c
     src/communication/command.c
     src/communication/can.c
     src/communication/can_protocol.c

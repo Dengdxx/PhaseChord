@@ -447,9 +447,9 @@ static inline uint32_t PeakSlack(void) {
 }
 #endif
 
-/* TIM2 截止点和 TIM1 锁存边沿均须留足三次 CCR 写入，避免跨边沿而分拍生效。 */
-static bool CommitWindowOpen(void)
-{
+/* TIM2 截止点和 TIM1 锁存边沿均须留足三次 CCR
+ * 写入，避免跨边沿而分拍生效；强制内联以保持在 SRAM 执行。 */
+static inline __attribute__((always_inline)) bool CommitWindowOpen(void) {
   return G431_TickBefore(TIM2->CNT + G431_PWM_WRITE_GUARD_TICKS, TIM2->CCR2) &&
 #if PHASECHORD_PWM_LATCH_NEXT_PEAK
          PeakSlack() > timing.edge_guard + G431_PWM_WRITE_GUARD_TICKS;

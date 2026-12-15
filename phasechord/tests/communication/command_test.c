@@ -193,5 +193,29 @@ int main(void) {
   assert(ref_ff0.kind == COMMAND_REF_FF && ref_ff0.ref_ff == 0U);
   assert(ref_ff1.kind == COMMAND_REF_FF && ref_ff1.ref_ff == 1U);
   assert(Command_Parse("ref stop").kind == COMMAND_REF_STOP);
+
+  /* audio start|stop|status 与 ready audio 命令解析。 */
+  assert(strcmp(Command_Parse("ready audio").name, "audio") == 0);
+  assert(Command_Parse("audio stop").kind == COMMAND_AUDIO_STOP);
+  assert(Command_Parse("audio status").kind == COMMAND_AUDIO_STATUS);
+  const Command a1 = Command_Parse("audio start 16000 0.45");
+  assert(a1.kind == COMMAND_AUDIO_START && a1.values[0] == 16000.0f &&
+         fabsf(a1.values[1] - 0.45f) < 1e-6f && strcmp(a1.name, "q") == 0 &&
+         a1.values[2] == 150.0f);
+  const Command a2 = Command_Parse("audio start 12000 0.6 d 220");
+  assert(a2.kind == COMMAND_AUDIO_START && a2.values[0] == 12000.0f &&
+         fabsf(a2.values[1] - 0.6f) < 1e-6f && strcmp(a2.name, "d") == 0 &&
+         a2.values[2] == 220.0f);
+  const char* bad_audio[] = {"audio",
+                             "audio pause",
+                             "audio stop 1",
+                             "audio status extra",
+                             "audio start 16000",
+                             "audio start 16000 0.5 x",
+                             "audio start 16000 0.5 q nan",
+                             "audio start 16000 0.5 d 200 extra"};
+  for (unsigned i = 0; i < sizeof(bad_audio) / sizeof(bad_audio[0]); ++i) {
+    assert(Command_Parse(bad_audio[i]).kind == COMMAND_INVALID);
+  }
   return 0;
 }

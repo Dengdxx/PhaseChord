@@ -11,6 +11,7 @@
 
 #include "board/control_profile.h"
 #include "board/critical.h"
+#include "communication/audio_stream_wire.h"
 #include "communication/can.h"
 #include "communication/can_protocol.h"
 #include "communication/command.h"
@@ -31,6 +32,12 @@
 #define PHASECHORD_CORDIC_PRECISION_CYCLES 6
 #endif
 
+#if defined(__arm__) && defined(__clang__)
+#define PHASECHORD_FG_OPT __attribute__((minsize, noinline))
+#else
+#define PHASECHORD_FG_OPT [[gnu::noinline]]
+#endif
+
 namespace {
 phasechord::AxisConfig config;
 phasechord::ConfigTransfer config_transfer;
@@ -40,6 +47,10 @@ bool started, config_loaded, config_error, zero_requested;
 bool stream_enabled, stream_has_sent;
 uint32_t stream_hz, stream_period_ticks, stream_last_tick;
 uint16_t stream_seq;
+bool audio_feedback_active;
+uint32_t audio_last_packet_tick, audio_feedback_last_tick;
+constexpr uint32_t kAudioStreamTimeoutTicks = 500U * (G431_TIM2_HZ / 1000U);
+constexpr uint32_t kAudioFeedbackPeriodTicks = G431_TIM2_HZ / 40U;
 const phasechord::ConfigFlashIo flash{nullptr, ConfigFlash_Read, ConfigFlash_Erase, ConfigFlash_Program};
 
 // CORDIC 接收 angle/π 的 Q1.31 编码，先读 cos 再读 sin。
@@ -224,9 +235,10 @@ void GetRequestSample(G431_Snapshot& s) {
 // 前台命令入口，在控制锁内读取快照并提交请求。启动或校准时优先报告控制器的拒绝原因。
 bool Dispatch(const phasechord::AxisRequest& request, const char** blocker = nullptr) {
   const bool drive_start = IsDriveStart(request);
-  // 单音在空闲时会开桥，运行中则配置必然已生效，统一检查不会误拒。
+  // 单音与流音频在空闲时会开桥，运行中则配置必然已生效，统一检查不会误拒。
   if (drive_start || request.kind == phasechord::AxisRequestKind::kPwmTest ||
-      request.kind == phasechord::AxisRequestKind::kTone) {
+      request.kind == phasechord::AxisRequestKind::kTone ||
+      request.kind == phasechord::AxisRequestKind::kAudioStart) {
     if (const char* reason = DriveConfigBlocker()) {
       if (blocker) { *blocker = reason; }
       return false;
@@ -245,11 +257,12 @@ bool Dispatch(const phasechord::AxisRequest& request, const char** blocker = nul
   }
   const bool require_encoder =
       request.kind != phasechord::AxisRequestKind::kStartOpenLoop;
-  const char* board_blocker =
-      (drive_start ||
-       (request.kind == phasechord::AxisRequestKind::kTone && axis.idle()))
-          ? G431_IO_OutputBlockerFor(require_encoder)
-          : nullptr;
+  const bool tone_or_audio =
+      request.kind == phasechord::AxisRequestKind::kTone ||
+      request.kind == phasechord::AxisRequestKind::kAudioStart;
+  const char* board_blocker = (drive_start || (tone_or_audio && axis.idle()))
+                                  ? G431_IO_OutputBlockerFor(require_encoder)
+                                  : nullptr;
   if (board_blocker && blocker) {
     *blocker = axis.ReadyBlocker(request, s);
     if (!*blocker) { *blocker = board_blocker; }
@@ -272,9 +285,11 @@ phasechord::AxisReadyObservation QueryReady(
   G431_Snapshot s;
   GetRequestSample(s);
   o.controller_blocker = axis.ReadyBlocker(request, s);
-  // 运行中叠加单音不再开桥，此时板层的 outputs_active 不是阻塞。
+  // 运行中叠加单音或音频流不再开桥，此时板层的 outputs_active 不是阻塞。
   const bool overlay =
-      request.kind == phasechord::AxisRequestKind::kTone && !axis.idle();
+      (request.kind == phasechord::AxisRequestKind::kTone ||
+       request.kind == phasechord::AxisRequestKind::kAudioStart) &&
+      !axis.idle();
   if (!o.controller_blocker && !overlay) {
     const bool require_encoder =
         request.kind != phasechord::AxisRequestKind::kStartOpenLoop;
@@ -333,7 +348,7 @@ bool StartName(const char* name, phasechord::AxisRequest& request) {
 }
 }  // namespace
 
-extern "C" void Axis_Init(void) {
+extern "C" PHASECHORD_FG_OPT void Axis_Init(void) {
   config_loaded = phasechord::ConfigLoad(flash, config);
   started = G431_IO_Start();
   if (started) { config_error = !ApplyConfig(); }
@@ -341,7 +356,7 @@ extern "C" void Axis_Init(void) {
   Console_Init();
 }
 
-extern "C" void Axis_Poll(void) {
+extern "C" PHASECHORD_FG_OPT void Axis_Poll(void) {
   const uint32_t mask = G431_ControlLock();
   const auto board = G431_IO_Poll();
   const bool faulted = axis.status().state == phasechord::AxisState::kFault;
@@ -370,6 +385,11 @@ extern "C" void Axis_Poll(void) {
   }
   // 校准完成且空闲时应用结果并重配板层。
   if (axis.idle() && axis.ConsumeCalibration(config)) { config_error = !ApplyConfig(); }
+  if (axis.audio_active() &&
+      TIM2->CNT - audio_last_packet_tick >= kAudioStreamTimeoutTicks) {
+    phasechord::AxisRequest stop_audio{phasechord::AxisRequestKind::kAudioStop};
+    (void)Dispatch(stop_audio);
+  }
   (void)AdvanceMelody();
   Can_Poll();
   Console_Poll();
@@ -504,7 +524,8 @@ extern "C" void Axis_CanFeedback(uint8_t data[8]) {
   for (unsigned i = 0; i < 4; ++i) { data[i+4] = static_cast<uint8_t>(bits >> (8*i)); }
 }
 
-extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
+extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
+                                               size_t capacity) {
   // 先交给配置传输通道；它不处理时才按普通命令解析。
   if (config_transfer.Handle(line, reply, capacity, config, ConfigTransferReady, ApplyTransferredConfig)) { return; }
   const Command c = Command_Parse(line);
@@ -528,7 +549,8 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
           "adc|spi|overrun|break "
           "timing status|reset telemetry "
           "status|on|off stream status|on|off "
-          "tone ch Hz V ms|stop|play startup|done|alert V\"}\n");
+          "tone ch Hz V ms|stop|play startup|done|alert V "
+          "audio start sample_hz V [q|d] [min_hz]|stop|status\"}\n");
       return;
     case COMMAND_INFO: {
       const auto* uid = reinterpret_cast<volatile const uint32_t*>(UID_BASE);
@@ -623,6 +645,8 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
         request.kind = phasechord::AxisRequestKind::kPwmTest;
       } else if (!std::strcmp(c.name, "tone")) {
         request.kind = phasechord::AxisRequestKind::kTone;
+      } else if (!std::strcmp(c.name, "audio")) {
+        request.kind = phasechord::AxisRequestKind::kAudioStart;
       } else if (!StartName(c.name, request)) {
         request.kind = phasechord::AxisRequestKind::kCalibrate;
         request.calibration = CalibrationName(c.name);
@@ -688,7 +712,7 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
           (unsigned long)a.continuity_losses, (unsigned long)a.fault_cycle,
           (unsigned long)a.fault_tick, (double)a.fault_ia, (double)a.fault_ib,
           a.fault_encoder, static_cast<unsigned>(s.encoder_prefetched),
-          a.tone_active);
+          (a.tone_active || a.audio_active) ? 1U : 0U);
       return;
     }
     case COMMAND_MOTION: {
@@ -895,6 +919,62 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
       request.kind = phasechord::AxisRequestKind::kToneStop;
       ok = Dispatch(request);
       break;
+    case COMMAND_AUDIO_START: {
+      request.kind = phasechord::AxisRequestKind::kAudioStart;
+      request.audio_sample_hz = c.values[0];
+      request.tone_v = c.values[1];
+      request.audio_d_axis = (c.name[0] == 'd');
+      request.tone_hz = c.values[2];
+      ok = Dispatch(request, &blocker);
+      if (ok) {
+        audio_last_packet_tick = TIM2->CNT;
+        audio_feedback_last_tick = audio_last_packet_tick;
+        audio_feedback_active = true;
+        const uint32_t mask = G431_AxisLock();
+        const float elec_hz = axis.CurrentElecFrequencyHz();
+        G431_ControlUnlock(mask);
+        std::snprintf(
+            reply, capacity,
+            "{\"ok\":true,\"audio\":{\"sample_hz\":%.9g,\"v\":%.9g,"
+            "\"axis\":\"%s\",\"min_hz\":%.9g,\"capacity\":%u,\"prime\":%u,"
+            "\"ripple_a\":%.6g}}\n",
+            (double)request.audio_sample_hz, (double)request.tone_v,
+            request.audio_d_axis ? "d" : "q", (double)request.tone_hz,
+            (unsigned)phasechord::AudioStreamPlayer::kCapacity,
+            (unsigned)phasechord::AudioStreamPlayer::kPrimeSamples,
+            (double)axis.ToneRippleA(request.tone_hz, request.tone_v, elec_hz));
+        return;
+      }
+      break;
+    }
+    case COMMAND_AUDIO_STOP:
+      request.kind = phasechord::AxisRequestKind::kAudioStop;
+      ok = Dispatch(request, &blocker);
+      break;
+    case COMMAND_AUDIO_STATUS: {
+      const uint32_t mask = G431_AxisLock();
+      const auto audio = axis.AudioSnapshot();
+      G431_ControlUnlock(mask);
+      const char* state_name =
+          audio.state == phasechord::AudioStreamPlayer::State::kPriming
+              ? "priming"
+          : audio.state == phasechord::AudioStreamPlayer::State::kPlaying
+              ? "playing"
+          : audio.state == phasechord::AudioStreamPlayer::State::kReleasing
+              ? "releasing"
+              : "idle";
+      std::snprintf(
+          reply, capacity,
+          "{\"ok\":true,\"active\":%u,\"state\":\"%s\",\"axis\":\"%s\","
+          "\"buffered\":%u,\"capacity\":%u,\"last_seq\":%u,\"rx_packets\":%u,"
+          "\"underruns\":%u,\"drops\":%u,\"thermal_scale\":%.4f}\n",
+          audio.active ? 1U : 0U, state_name, audio.d_axis ? "d" : "q",
+          (unsigned)audio.buffered_samples, (unsigned)audio.capacity_samples,
+          (unsigned)audio.last_seq, (unsigned)audio.rx_packets,
+          (unsigned)audio.underruns, (unsigned)audio.drops,
+          (double)audio.thermal_scale);
+      return;
+    }
     default: break;
   }
   if (!ok && blocker) {
@@ -905,7 +985,70 @@ extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
   }
 }
 
-extern "C" size_t Axis_PollStreamFrame(char* frame, size_t capacity) {
+extern "C" PHASECHORD_FG_OPT void Axis_AudioFrame(const char* line,
+                                                  size_t length) {
+  AudioStreamFrame frame;
+  if (!AudioFrame_Decode(line, length, &frame)) {
+    if (axis.audio_active()) {
+      axis.RecordAudioDrop();
+    }
+    return;
+  }
+  int16_t decoded[AUDIO_ADPCM_MAX_SAMPLES];
+  const size_t count =
+      AudioFrame_DecodeSamples(&frame, decoded, AUDIO_ADPCM_MAX_SAMPLES);
+  if (count == 0U) {
+    if (axis.audio_active()) {
+      axis.RecordAudioDrop();
+    }
+    return;
+  }
+  if (axis.PushAudioSamples(decoded, count, frame.seq)) {
+    audio_last_packet_tick = TIM2->CNT;
+  }
+}
+
+extern "C" PHASECHORD_FG_OPT size_t
+Axis_PollAudioFeedbackFrame(char* frame, size_t capacity) {
+  if (!frame || capacity <= AUDIO_FEEDBACK_LINE_SIZE) {
+    return 0;
+  }
+  const bool active = axis.audio_active();
+  if (!active && !audio_feedback_active) {
+    return 0;
+  }
+  const uint32_t now = TIM2->CNT;
+  if (active && now - audio_feedback_last_tick < kAudioFeedbackPeriodTicks) {
+    return 0;
+  }
+  audio_feedback_last_tick = now;
+  const uint32_t mask = G431_AxisLock();
+  const auto snap = axis.AudioSnapshot();
+  G431_ControlUnlock(mask);
+  if (!snap.active) {
+    audio_feedback_active = false;
+  }
+  AudioFeedback fb{};
+  fb.buffered_samples = snap.buffered_samples;
+  fb.capacity_samples = snap.capacity_samples;
+  fb.last_seq = snap.last_seq;
+  fb.rx_packets = snap.rx_packets;
+  fb.underruns = snap.underruns;
+  fb.drops = snap.drops;
+  fb.state = static_cast<uint8_t>(snap.state);
+  fb.flags = (snap.active ? AUDIO_FB_FLAG_ACTIVE : 0U) |
+             (snap.d_axis ? AUDIO_FB_FLAG_D_AXIS : 0U) |
+             (snap.thermal_limited ? AUDIO_FB_FLAG_THERMAL_LIMITED : 0U) |
+             (snap.voltage_limited ? AUDIO_FB_FLAG_VOLTAGE_LIMITED : 0U);
+  const float scaled_q12 = snap.thermal_scale * 4096.0f + 0.5f;
+  fb.rms_gain_q12 = static_cast<uint16_t>(
+      scaled_q12 >= 4096.0f ? 4096.0f
+                            : (scaled_q12 < 0.0f ? 0.0f : scaled_q12));
+  return AudioFeedback_Encode(&fb, frame);
+}
+
+extern "C" PHASECHORD_FG_OPT size_t Axis_PollStreamFrame(char* frame,
+                                                         size_t capacity) {
   if (!stream_enabled || !frame || capacity <= STREAM_LINE_SIZE ||
       stream_period_ticks == 0U) {
     return 0;

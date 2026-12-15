@@ -6,6 +6,7 @@
 
 #include "board/g431_io.h"
 #include "config/config.hpp"
+#include "motor/audio_stream.hpp"
 #include "motor/calibration.hpp"
 #include "motor/reference_curve.hpp"
 #include "motor/servo.hpp"
@@ -77,7 +78,9 @@ enum class AxisRequestKind {
   kImpedanceTarget,
   kReferenceCurve,
   kReferenceFeedforward,
-  kReferenceStop
+  kReferenceStop,
+  kAudioStart,
+  kAudioStop
 };
 
 /** 外环参考曲线启动请求：包含曲线配置与是否启用速度/摩擦/惯量前馈。 */
@@ -114,6 +117,8 @@ struct AxisRequest {
   // 各通道估计电流纹波之和不超过过流余量的一半。
   unsigned tone_channel = 0;
   float tone_hz = 0.0f, tone_v = 0.0f;
+  float audio_sample_hz = 0.0f;  // kAudioStart 的输入音频流采样率（Hz）。
+  bool audio_d_axis = false;     // kAudioStart 是否沿 d 轴注入音频。
   // 旧模式远程启动须置 true；阻抗启动忽略此值，始终启用命令时限。
   // Configure 已保证时限为 1..10000 ms；阻抗仅接受合法五字段帧续期。
   bool remote = false;
@@ -147,6 +152,7 @@ struct AxisStatus {
   CalibrationFailure calibration_failure = CalibrationFailure::kNone;
   bool position_reference_valid = false;  // 机械参考已建立，且位置连续性未丢失、控制器未重配。
   bool tone_active = false;               // 任一音频通道正在发声或释放。
+  bool audio_active = false;              // 实时音频流正在预缓冲、播放或释放。
   float referenced_position_turns = 0.0f;  // 参考坐标系中的机械位置（圈）；无效时为 0。
   float reference_velocity_turns_s = 0.0f;  // 规划或阻抗目标机械速度（圈/s）。
   float reference_acceleration_turns_s2 = 0.0f;  // 规划机械加速度（圈/s²）。
@@ -188,8 +194,32 @@ class AxisController {
   struct TonePreflightSnapshot {
     float amplitude_v[ToneGenerator::kChannels]{};
     float frequency_hz[ToneGenerator::kChannels]{};
+    float audio_v = 0.0f;
+    float audio_min_hz = 150.0f;
     float elec_speed_hz = 0.0f;
   };
+  /** 实时音频流状态只读快照，供前台水位上报与 audio status 查询使用。 */
+  struct AudioStatusSnapshot {
+    std::uint16_t buffered_samples = 0;
+    std::uint16_t capacity_samples = AudioStreamPlayer::kCapacity;
+    std::uint16_t last_seq = 0;
+    std::uint16_t rx_packets = 0;
+    std::uint16_t underruns = 0;
+    std::uint16_t drops = 0;
+    AudioStreamPlayer::State state = AudioStreamPlayer::State::kIdle;
+    bool active = false;
+    bool d_axis = false;
+    bool thermal_limited = false;
+    bool voltage_limited = false;
+    float thermal_scale = 1.0f;
+  };
+  bool audio_active() const { return audio_.active(); }
+  bool PushAudioSamples(const std::int16_t* data, std::size_t count,
+                        std::uint16_t seq) {
+    return audio_.PushSamples(data, count, seq);
+  }
+  void RecordAudioDrop() { audio_.RecordDrop(); }
+  AudioStatusSnapshot AudioSnapshot() const;
   /** 估计 q 轴正弦电压注入引起的电流纹波幅值（A）：amplitude_v / |R +
    * j2πf_eff·L|。 当电机带速旋转时，q 轴音频调制到相绕组会产生 |f_tone -
    * f_elec| 下边带， 故按 f_eff = max(0, frequency_hz - |elec_speed_hz|)
@@ -269,10 +299,13 @@ class AxisController {
   const char* CascadePositionBlocker() const;
   const char* OpenLoopBlocker(const G431_Snapshot& sample) const;
   const char* PwmBlocker(const G431_Snapshot& sample) const;
+  const char* AudioBudgetBlocker(float extra_v, float extra_ripple_a,
+                                 const TonePreflightSnapshot& snap) const;
   const char* ToneStateBlocker(const G431_Snapshot& sample) const;
   const char* ToneParameterBlocker(const AxisRequest& request,
                                    const TonePreflightSnapshot& snapshot) const;
   const char* ToneParameterBlocker(const AxisRequest& request) const;
+  const char* AudioParameterBlocker(const AxisRequest& request) const;
   const char* CalibrationBlocker(CalibrationKind kind,
                                  const G431_Snapshot& sample,
                                  CalibrationSettings& settings) const;
@@ -334,6 +367,9 @@ class AxisController {
   float open_loop_voltage_v_ = 0.0f;  // 开环电压矢量幅值（相峰值 V）。
   float open_loop_elec_hz_ = 0.0f;    // 开环有符号电频率（Hz）。
   float open_loop_angle_rad_ = 0.0f;  // 开环累加电角度（rad），范围 [0, 2π)。
+  float audio_min_hz_ = 150.0f;       // 音频流最坏纹波估算频率下限（Hz）。
+  // 放置在末尾以保留快环高频访问成员（status_/servo_/estimator_）的低偏移。
+  AudioStreamPlayer audio_{};
 };
 // 返回用于 JSON 状态回报的静态状态名；未知枚举返回 "unknown"。
 const char* AxisStateName(AxisState state);

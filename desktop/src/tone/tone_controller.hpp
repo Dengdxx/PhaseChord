@@ -12,6 +12,8 @@
 #include <QTimer>
 #include <array>
 
+#include "audio/audio_processor.hpp"
+
 class SerialSession;
 
 /** 在 SerialSession 所在线程管理音频请求，session 必须在控制器析构前保持有效。
@@ -47,9 +49,45 @@ class ToneController : public QObject {
     bool hasNote = false;
   };
 
+  struct AudioStreamConfig {
+    QString filePath;
+    double volts = 0.25;
+    int sampleRateHz = 16000;
+    bool dAxis = false;
+    double minHz = 180.0;
+    AudioCodec codec = AUDIO_CODEC_IMA_ADPCM;
+    bool rlPreEmphasis = true;
+  };
+
+  struct AudioStreamSnapshot {
+    bool active = false;
+    bool priming = false;
+    bool playing = false;
+    bool releasing = false;
+    bool draining = false;
+    bool dAxis = false;
+    bool thermalLimited = false;
+    bool voltageLimited = false;
+    QString fileName;
+    double totalDurationS = 0.0;
+    double elapsedS = 0.0;
+    int sampleRateHz = 16000;
+    AudioCodec codec = AUDIO_CODEC_IMA_ADPCM;
+    double streamVolts = 0.0;
+    double minHz = 150.0;
+    double rippleA = 0.0;
+    double thermalScale = 1.0;
+    int bufferedSamples = 0;
+    int capacitySamples = 512;
+    int rxPackets = 0;
+    int underruns = 0;
+    int drops = 0;
+  };
+
   struct Snapshot {
     bool connected = false;
     bool supported = false;
+    bool audioStreamSupported = false;
     bool ready = false;
     bool busy = false;
     bool unknown = false;
@@ -76,6 +114,7 @@ class ToneController : public QObject {
     std::array<Channel, 4> channels;
     double activeVolts = 0;
     double activeRippleA = 0;
+    AudioStreamSnapshot stream;
   };
 
   explicit ToneController(SerialSession* session, QObject* parent = nullptr);
@@ -99,6 +138,8 @@ class ToneController : public QObject {
   Check checkTone(Note note) const;
   Check checkChord(const QList<Note>& notes) const;
   Check checkMelody(const QString& id, double volts) const;
+  /** 校验长音频流解码与发送的控制器预算和参数边界。 */
+  Check checkAudioStream(const AudioStreamConfig& config) const;
   /** 返回内置音符用于显示，未知序列返回空列表。 */
   static QList<Note> melodyNotes(const QString& id);
 
@@ -108,6 +149,10 @@ class ToneController : public QObject {
   void playChord(const QList<Note>& notes);
   /** 预检每个音符后请求固件播放内置序列。 */
   void playMelody(const QString& id, double volts);
+  /** 预处理音频文件并发送 audio start，受理后按 @ 水位闭环喂帧。 */
+  bool startAudioStream(const AudioStreamConfig& config);
+  /** 平滑停止当前实时音频流。 */
+  void stopAudioStream();
   /** 取消剩余和弦并请求所有通道释放，随后查询状态。 */
   void stop();
   /** 查询音频状态与就绪条件，静音读回可解除当前目标的未知锁。 */
@@ -117,7 +162,7 @@ class ToneController : public QObject {
   void changed();
 
  private:
-  enum class Request { None, Note, Melody, Stop };
+  enum class Request { None, Note, Melody, Stop, AudioStart, AudioStop };
   struct TrackedChannel {
     Channel channel;
     qint64 endsAt = 0;
@@ -140,6 +185,9 @@ class ToneController : public QObject {
   void clearPlayback();
   void advance();
   void showCheck(const Check& result);
+  void onAudioFeedback(const AudioFeedback& feedback);
+  void pumpAudioFrames();
+  void stopLocalAudioStream();
 
   SerialSession* session_;
   QElapsedTimer clock_;
@@ -175,4 +223,17 @@ class ToneController : public QObject {
   qint64 melodyStart_ = 0;
   QString message_;
   QString lastCommand_;
+  QTimer audioPumpTimer_;
+  bool streamActive_ = false;
+  bool streamSending_ = false;
+  bool streamStopQueued_ = false;
+  AudioStreamConfig streamConfig_{};
+  phasechord::audio::AudioStreamPacketizer streamPacketizer_{};
+  std::size_t streamNextFrame_ = 0;
+  std::size_t streamAckedFrame_ = 0;
+  std::size_t streamAckedSamples_ = 0;
+  qint64 streamLastFeedbackMs_ = 0;
+  qint64 streamDrainDeadlineMs_ = 0;
+  AudioFeedback streamFeedback_{};
+  bool streamHasFeedback_ = false;
 };

@@ -87,6 +87,12 @@ void MX_USART1_UART_Init(void)
   {
     Error_Handler();
   }
+  /* 启用循环接收 DMA（DMA1_Channel4），消除音频流或高速命令下的单字节 RX 中断开销。 */
+  hdma_usart1_rx.Init.Mode = DMA_CIRCULAR;
+  if (HAL_DMA_Init(&hdma_usart1_rx) != HAL_OK)
+  {
+    Error_Handler();
+  }
   /* USER CODE END USART1_Init 2 */
 
 }

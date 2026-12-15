@@ -68,6 +68,8 @@ class TonePage final : public QWidget {
   void refresh();
   int selectedChannel() const;
   void playFrequency(double hz);
+  void browseAudioFile();
+  void toggleAudioStream();
 
   ToneController* controller_;
   QWidget* content_ = nullptr;
@@ -99,6 +101,19 @@ class TonePage final : public QWidget {
   std::array<Channel, 4> channels_{};
   QLineEdit* melody_amplitude_ = nullptr;
   std::array<Melody, 3> melodies_{};
+  QLineEdit* audio_file_ = nullptr;
+  QPushButton* audio_browse_ = nullptr;
+  QComboBox* audio_rate_ = nullptr;
+  QComboBox* audio_codec_ = nullptr;
+  QComboBox* audio_axis_ = nullptr;
+  QLineEdit* audio_volts_ = nullptr;
+  QLineEdit* audio_min_hz_ = nullptr;
+  QPushButton* audio_play_ = nullptr;
+  QLabel* audio_validation_ = nullptr;
+  QProgressBar* audio_progress_ = nullptr;
+  QLabel* audio_time_ = nullptr;
+  QProgressBar* audio_buffer_ = nullptr;
+  QLabel* audio_telemetry_ = nullptr;
   QLabel* axis_state_ = nullptr;
   QLabel* last_command_ = nullptr;
   QLabel* feedback_ = nullptr;
