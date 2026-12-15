@@ -4,6 +4,7 @@
 
 #include "audio/audio_processor.hpp"
 
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QProcess>
@@ -11,6 +12,30 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <mfapi.h>
+#include <mferror.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
+#include <objbase.h>
+#include <windows.h>
+#endif
+
+#ifdef PHASECHORD_HAVE_LIBAV
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/samplefmt.h>
+#include <libavutil/version.h>
+}
+#endif
 
 using namespace Qt::StringLiterals;
 
@@ -160,6 +185,406 @@ std::vector<float> ResampleCatmullRom(const std::vector<float>& input,
   return out;
 }
 
+void AppendInterleavedSamples(const uchar* raw, std::size_t byteCount,
+                              std::uint16_t channels,
+                              std::uint16_t bitsPerSample, bool isFloat,
+                              std::vector<float>& mono) {
+  if (raw == nullptr || channels == 0U || (bitsPerSample % 8U) != 0U) {
+    return;
+  }
+  const std::size_t bytesPerSample = bitsPerSample / 8U;
+  const std::size_t frameBytes = bytesPerSample * channels;
+  const std::size_t frames = frameBytes > 0U ? (byteCount / frameBytes) : 0U;
+  if (frames == 0U) {
+    return;
+  }
+  const double invChannels = 1.0 / static_cast<double>(channels);
+  const std::size_t base = mono.size();
+  mono.resize(base + frames);
+  for (std::size_t f = 0U; f < frames; ++f) {
+    double sum = 0.0;
+    for (std::uint16_t ch = 0U; ch < channels; ++ch) {
+      const uchar* sp = raw + (f * channels + ch) * bytesPerSample;
+      double val = 0.0;
+      if (isFloat && bitsPerSample == 32U) {
+        float fv = 0.0f;
+        std::memcpy(&fv, sp, sizeof(fv));
+        val = std::isfinite(fv) ? std::clamp(static_cast<double>(fv), -1.0, 1.0)
+                                : 0.0;
+      } else if (bitsPerSample == 8U) {
+        val = (static_cast<double>(sp[0]) - 128.0) / 128.0;
+      } else if (bitsPerSample == 16U) {
+        const auto s16 = static_cast<std::int16_t>(ReadU16Le(sp));
+        val = static_cast<double>(s16) / 32768.0;
+      } else if (bitsPerSample == 24U) {
+        val = static_cast<double>(ReadS24Le(sp)) / 8388608.0;
+      } else if (bitsPerSample == 32U) {
+        const auto s32 = static_cast<std::int32_t>(ReadU32Le(sp));
+        val = static_cast<double>(s32) / 2147483648.0;
+      }
+      sum += val;
+    }
+    mono[base + f] =
+        static_cast<float>(std::clamp(sum * invChannels, -1.0, 1.0));
+  }
+}
+
+#ifdef _WIN32
+template <typename T>
+struct MfPtr {
+  T* ptr = nullptr;
+  MfPtr() = default;
+  MfPtr(const MfPtr&) = delete;
+  MfPtr& operator=(const MfPtr&) = delete;
+  ~MfPtr() { reset(); }
+  void reset(T* next = nullptr) {
+    if (ptr != nullptr) {
+      ptr->Release();
+    }
+    ptr = next;
+  }
+  T** put() {
+    reset();
+    return &ptr;
+  }
+  T* operator->() const { return ptr; }
+  explicit operator bool() const { return ptr != nullptr; }
+};
+
+DecodeResult DecodeWithMediaFoundation(const QString& path) {
+  DecodeResult res;
+  const HRESULT coHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  if (FAILED(coHr) && coHr != RPC_E_CHANGED_MODE) {
+    res.error = u"初始化 Windows COM 音频环境失败。"_s;
+    return res;
+  }
+  struct ComGuard {
+    bool active = false;
+    ~ComGuard() {
+      if (active) CoUninitialize();
+    }
+  } comGuard{coHr == S_OK || coHr == S_FALSE};
+
+  const HRESULT mfHr = MFStartup(MF_VERSION, MFSTARTUP_LITE);
+  if (FAILED(mfHr)) {
+    res.error = u"初始化 Windows Media Foundation 解码器失败。"_s;
+    return res;
+  }
+  struct MfGuard {
+    ~MfGuard() { MFShutdown(); }
+  } mfGuard;
+
+  MfPtr<IMFSourceReader> reader;
+  const std::wstring widePath = QDir::toNativeSeparators(path).toStdWString();
+  if (FAILED(MFCreateSourceReaderFromURL(widePath.c_str(), nullptr,
+                                         reader.put()))) {
+    res.error = u"Windows 音频解码器无法打开或识别该文件。"_s;
+    return res;
+  }
+  const DWORD streamIdx =
+      static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM);
+  (void)reader->SetStreamSelection(
+      static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
+  if (FAILED(reader->SetStreamSelection(streamIdx, TRUE))) {
+    res.error = u"未在文件中找到可解码的音频流。"_s;
+    return res;
+  }
+
+  auto configureOutput = [&](const GUID& subtype, UINT32 bits) -> HRESULT {
+    MfPtr<IMFMediaType> partial;
+    HRESULT hr = MFCreateMediaType(partial.put());
+    if (FAILED(hr)) return hr;
+    hr = partial->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+    if (SUCCEEDED(hr)) hr = partial->SetGUID(MF_MT_SUBTYPE, subtype);
+    if (SUCCEEDED(hr) && bits > 0U) {
+      hr = partial->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, bits);
+    }
+    if (SUCCEEDED(hr)) {
+      hr = reader->SetCurrentMediaType(streamIdx, nullptr, partial.ptr);
+    }
+    return hr;
+  };
+  if (FAILED(configureOutput(MFAudioFormat_Float, 32U)) &&
+      FAILED(configureOutput(MFAudioFormat_PCM, 16U))) {
+    res.error = u"Windows Media Foundation 不支持解码该音频编码。"_s;
+    return res;
+  }
+
+  UINT32 sampleRate = 0U;
+  UINT32 channels = 0U;
+  UINT32 bits = 0U;
+  bool isFloat = false;
+  auto readFormat = [&]() -> bool {
+    MfPtr<IMFMediaType> actual;
+    if (FAILED(reader->GetCurrentMediaType(streamIdx, actual.put()))) {
+      return false;
+    }
+    GUID subtype{};
+    if (FAILED(actual->GetGUID(MF_MT_SUBTYPE, &subtype))) {
+      return false;
+    }
+    isFloat = IsEqualGUID(subtype, MFAudioFormat_Float) != 0;
+    const bool validSubtype =
+        isFloat || IsEqualGUID(subtype, MFAudioFormat_PCM) != 0;
+    if (!validSubtype ||
+        FAILED(
+            actual->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &sampleRate)) ||
+        FAILED(actual->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &channels)) ||
+        FAILED(actual->GetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, &bits))) {
+      return false;
+    }
+    return sampleRate > 0U && channels > 0U &&
+           (isFloat
+                ? bits == 32U
+                : (bits == 8U || bits == 16U || bits == 24U || bits == 32U));
+  };
+  if (!readFormat()) {
+    res.error = u"无法读取解码输出 PCM 参数。"_s;
+    return res;
+  }
+
+  res.buffer.sampleRateHz = static_cast<int>(sampleRate);
+  for (;;) {
+    DWORD flags = 0U;
+    MfPtr<IMFSample> sample;
+    const HRESULT readHr = reader->ReadSample(streamIdx, 0U, nullptr, &flags,
+                                              nullptr, sample.put());
+    if (FAILED(readHr) || (flags & MF_SOURCE_READERF_ERROR) != 0U) {
+      res.error = u"Windows Media Foundation 解码过程中读取失败。"_s;
+      res.buffer.mono.clear();
+      return res;
+    }
+    if ((flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) != 0U &&
+        !readFormat()) {
+      res.error = u"音频流输出格式变更且不受支持。"_s;
+      res.buffer.mono.clear();
+      return res;
+    }
+    if (sample) {
+      MfPtr<IMFMediaBuffer> buf;
+      if (SUCCEEDED(sample->ConvertToContiguousBuffer(buf.put()))) {
+        BYTE* raw = nullptr;
+        DWORD len = 0U;
+        if (SUCCEEDED(buf->Lock(&raw, nullptr, &len)) && len > 0U) {
+          AppendInterleavedSamples(reinterpret_cast<const uchar*>(raw), len,
+                                   static_cast<std::uint16_t>(channels),
+                                   static_cast<std::uint16_t>(bits), isFloat,
+                                   res.buffer.mono);
+          buf->Unlock();
+        }
+      }
+    }
+    if ((flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0U) {
+      break;
+    }
+  }
+
+  if (res.buffer.mono.empty()) {
+    res.error = u"音频文件不包含有效采样帧。"_s;
+    return res;
+  }
+  res.ok = true;
+  return res;
+}
+#endif
+
+#ifdef PHASECHORD_HAVE_LIBAV
+bool AppendAvFrame(const AVFrame* frame, std::vector<float>& mono) {
+#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(57, 28, 100)
+  const int channels = frame->ch_layout.nb_channels;
+#else
+  const int channels = frame->channels;
+#endif
+  if (channels <= 0 || frame->nb_samples <= 0) {
+    return channels > 0;
+  }
+  const auto fmt = static_cast<AVSampleFormat>(frame->format);
+  const AVSampleFormat packedFmt = av_get_packed_sample_fmt(fmt);
+  if (packedFmt != AV_SAMPLE_FMT_U8 && packedFmt != AV_SAMPLE_FMT_S16 &&
+      packedFmt != AV_SAMPLE_FMT_S32 && packedFmt != AV_SAMPLE_FMT_FLT &&
+      packedFmt != AV_SAMPLE_FMT_DBL) {
+    return false;
+  }
+  const bool planar = av_sample_fmt_is_planar(fmt) != 0;
+  const int sampleBytes = av_get_bytes_per_sample(packedFmt);
+  if (sampleBytes <= 0 || (!planar && frame->data[0] == nullptr)) {
+    return false;
+  }
+  if (planar) {
+    for (int ch = 0; ch < channels; ++ch) {
+      if (frame->extended_data == nullptr ||
+          frame->extended_data[ch] == nullptr) {
+        return false;
+      }
+    }
+  }
+
+  const auto nSamples = static_cast<std::size_t>(frame->nb_samples);
+  const double invChannels = 1.0 / static_cast<double>(channels);
+  const std::size_t base = mono.size();
+  mono.resize(base + nSamples);
+  for (std::size_t s = 0U; s < nSamples; ++s) {
+    double sum = 0.0;
+    for (int ch = 0; ch < channels; ++ch) {
+      const std::size_t idx = planar ? s
+                                     : s * static_cast<std::size_t>(channels) +
+                                           static_cast<std::size_t>(ch);
+      const std::uint8_t* ptr =
+          (planar ? frame->extended_data[ch] : frame->data[0]) +
+          idx * static_cast<std::size_t>(sampleBytes);
+      double v = 0.0;
+      switch (packedFmt) {
+        case AV_SAMPLE_FMT_U8:
+          v = (static_cast<double>(ptr[0]) - 128.0) / 128.0;
+          break;
+        case AV_SAMPLE_FMT_S16: {
+          std::int16_t sv = 0;
+          std::memcpy(&sv, ptr, sizeof(sv));
+          v = static_cast<double>(sv) / 32768.0;
+          break;
+        }
+        case AV_SAMPLE_FMT_S32: {
+          std::int32_t sv = 0;
+          std::memcpy(&sv, ptr, sizeof(sv));
+          v = static_cast<double>(sv) / 2147483648.0;
+          break;
+        }
+        case AV_SAMPLE_FMT_FLT: {
+          float fv = 0.0f;
+          std::memcpy(&fv, ptr, sizeof(fv));
+          v = std::isfinite(fv) ? std::clamp(static_cast<double>(fv), -1.0, 1.0)
+                                : 0.0;
+          break;
+        }
+        case AV_SAMPLE_FMT_DBL: {
+          double dv = 0.0;
+          std::memcpy(&dv, ptr, sizeof(dv));
+          v = std::isfinite(dv) ? std::clamp(dv, -1.0, 1.0) : 0.0;
+          break;
+        }
+        default:
+          break;
+      }
+      sum += v;
+    }
+    mono[base + s] =
+        static_cast<float>(std::clamp(sum * invChannels, -1.0, 1.0));
+  }
+  return true;
+}
+
+DecodeResult DecodeWithLibav(const QString& path) {
+  DecodeResult res;
+  struct FmtGuard {
+    AVFormatContext* ptr = nullptr;
+    ~FmtGuard() {
+      if (ptr != nullptr) avformat_close_input(&ptr);
+    }
+  } fmt;
+  const QByteArray encodedPath = QFile::encodeName(path);
+  if (avformat_open_input(&fmt.ptr, encodedPath.constData(), nullptr, nullptr) <
+      0) {
+    res.error = u"libav 无法打开音频文件或容器无效。"_s;
+    return res;
+  }
+  if (avformat_find_stream_info(fmt.ptr, nullptr) < 0) {
+    res.error = u"无法探测音频流格式信息。"_s;
+    return res;
+  }
+  const int streamIdx =
+      av_find_best_stream(fmt.ptr, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+  if (streamIdx < 0) {
+    res.error = u"未在文件中找到可解码的音频流。"_s;
+    return res;
+  }
+  AVStream* stream = fmt.ptr->streams[streamIdx];
+  const AVCodec* decoder = avcodec_find_decoder(stream->codecpar->codec_id);
+  if (decoder == nullptr) {
+    res.error = u"找不到对应音频编码的解码器。"_s;
+    return res;
+  }
+
+  struct CodecGuard {
+    AVCodecContext* ptr = nullptr;
+    ~CodecGuard() {
+      if (ptr != nullptr) avcodec_free_context(&ptr);
+    }
+  } codec{avcodec_alloc_context3(decoder)};
+  if (codec.ptr == nullptr ||
+      avcodec_parameters_to_context(codec.ptr, stream->codecpar) < 0 ||
+      avcodec_open2(codec.ptr, decoder, nullptr) < 0) {
+    res.error = u"无法初始化音频解码器上下文。"_s;
+    return res;
+  }
+  if (codec.ptr->sample_rate <= 0) {
+    res.error = u"音频流采样率无效。"_s;
+    return res;
+  }
+  res.buffer.sampleRateHz = codec.ptr->sample_rate;
+
+  struct PacketGuard {
+    AVPacket* ptr = av_packet_alloc();
+    ~PacketGuard() {
+      if (ptr != nullptr) av_packet_free(&ptr);
+    }
+  } pkt;
+  struct FrameGuard {
+    AVFrame* ptr = av_frame_alloc();
+    ~FrameGuard() {
+      if (ptr != nullptr) av_frame_free(&ptr);
+    }
+  } frame;
+  if (pkt.ptr == nullptr || frame.ptr == nullptr) {
+    res.error = u"分配音频解码帧内存失败。"_s;
+    return res;
+  }
+
+  bool decodeFailed = false;
+  auto drainFrames = [&]() -> bool {
+    for (;;) {
+      const int recv = avcodec_receive_frame(codec.ptr, frame.ptr);
+      if (recv == AVERROR(EAGAIN) || recv == AVERROR_EOF) {
+        return true;
+      }
+      if (recv < 0) {
+        return false;
+      }
+      const bool appended = AppendAvFrame(frame.ptr, res.buffer.mono);
+      av_frame_unref(frame.ptr);
+      if (!appended) {
+        return false;
+      }
+    }
+  };
+
+  while (av_read_frame(fmt.ptr, pkt.ptr) >= 0) {
+    if (pkt.ptr->stream_index == streamIdx) {
+      const int sent = avcodec_send_packet(codec.ptr, pkt.ptr);
+      if ((sent < 0 && sent != AVERROR(EAGAIN) && sent != AVERROR_EOF) ||
+          !drainFrames()) {
+        decodeFailed = true;
+        av_packet_unref(pkt.ptr);
+        break;
+      }
+    }
+    av_packet_unref(pkt.ptr);
+  }
+  if (!decodeFailed) {
+    (void)avcodec_send_packet(codec.ptr, nullptr);
+    if (!drainFrames()) {
+      decodeFailed = true;
+    }
+  }
+  if (decodeFailed || res.buffer.mono.empty()) {
+    res.buffer.mono.clear();
+    res.error = u"音频解码失败或文件不含有效采样帧。"_s;
+    return res;
+  }
+  res.ok = true;
+  return res;
+}
+#endif
+
 }  // namespace
 
 DecodeResult ParseWavBytes(const QByteArray& bytes) {
@@ -189,24 +614,35 @@ DecodeResult ParseWavBytes(const QByteArray& bytes) {
   while (pos + 8U <= total) {
     const std::uint32_t chunkSize = ReadU32Le(raw + pos + 4U);
     const std::size_t body = pos + 8U;
-    if (body + chunkSize > total) {
-      break;
-    }
-    if (std::memcmp(raw + pos, "fmt ", 4) == 0 && chunkSize >= 16U) {
-      formatTag = ReadU16Le(raw + body + 0U);
-      channels = ReadU16Le(raw + body + 2U);
-      sampleRate = ReadU32Le(raw + body + 4U);
-      bitsPerSample = ReadU16Le(raw + body + 14U);
-      if (formatTag == 0xfffeU && chunkSize >= 40U) {
-        formatTag = ReadU16Le(raw + body + 24U);
-      }
-      haveFmt = true;
-    } else if (std::memcmp(raw + pos, "data", 4) == 0 && !haveData) {
+    const std::size_t remaining = total - body;
+    if (std::memcmp(raw + pos, "data", 4) == 0 && !haveData) {
       dataOffset = static_cast<std::uint32_t>(body);
+      if (chunkSize == 0xffffffffU || chunkSize > remaining) {
+        dataSize = static_cast<std::uint32_t>(remaining);
+        haveData = true;
+        break;
+      }
       dataSize = chunkSize;
       haveData = true;
+    } else {
+      if (chunkSize > remaining) {
+        break;
+      }
+      if (std::memcmp(raw + pos, "fmt ", 4) == 0 && chunkSize >= 16U) {
+        formatTag = ReadU16Le(raw + body + 0U);
+        channels = ReadU16Le(raw + body + 2U);
+        sampleRate = ReadU32Le(raw + body + 4U);
+        bitsPerSample = ReadU16Le(raw + body + 14U);
+        if (formatTag == 0xfffeU && chunkSize >= 40U) {
+          formatTag = ReadU16Le(raw + body + 24U);
+        }
+        haveFmt = true;
+      }
     }
-    pos = body + chunkSize + (chunkSize & 1U);
+    pos = body + chunkSize;
+    if ((chunkSize & 1U) != 0U && remaining > chunkSize) {
+      ++pos;
+    }
   }
 
   if (!haveFmt || !haveData) {
@@ -222,44 +658,12 @@ DecodeResult ParseWavBytes(const QByteArray& bytes) {
     return res;
   }
 
-  const std::size_t bytesPerSample = bitsPerSample / 8U;
-  const std::size_t frameBytes = bytesPerSample * channels;
-  const std::size_t frames = frameBytes > 0U ? (dataSize / frameBytes) : 0U;
-  if (frames == 0U) {
+  res.buffer.sampleRateHz = static_cast<int>(sampleRate);
+  AppendInterleavedSamples(raw + dataOffset, dataSize, channels, bitsPerSample,
+                           formatTag == 3U, res.buffer.mono);
+  if (res.buffer.mono.empty()) {
     res.error = u"WAV 数据区不包含有效采样帧。"_s;
     return res;
-  }
-
-  res.buffer.sampleRateHz = static_cast<int>(sampleRate);
-  res.buffer.mono.resize(frames);
-  const double invChannels = 1.0 / static_cast<double>(channels);
-  const uchar* ptr = raw + dataOffset;
-
-  for (std::size_t f = 0U; f < frames; ++f) {
-    double sum = 0.0;
-    for (std::uint16_t ch = 0U; ch < channels; ++ch) {
-      const uchar* sp = ptr + (f * channels + ch) * bytesPerSample;
-      double val = 0.0;
-      if (formatTag == 3U) {
-        float fv = 0.0f;
-        std::memcpy(&fv, sp, sizeof(fv));
-        val = std::isfinite(fv) ? std::clamp(static_cast<double>(fv), -1.0, 1.0)
-                                : 0.0;
-      } else if (bitsPerSample == 8U) {
-        val = (static_cast<double>(sp[0]) - 128.0) / 128.0;
-      } else if (bitsPerSample == 16U) {
-        const auto s16 = static_cast<std::int16_t>(ReadU16Le(sp));
-        val = static_cast<double>(s16) / 32768.0;
-      } else if (bitsPerSample == 24U) {
-        val = static_cast<double>(ReadS24Le(sp)) / 8388608.0;
-      } else {
-        const auto s32 = static_cast<std::int32_t>(ReadU32Le(sp));
-        val = static_cast<double>(s32) / 2147483648.0;
-      }
-      sum += val;
-    }
-    res.buffer.mono[f] =
-        static_cast<float>(std::clamp(sum * invChannels, -1.0, 1.0));
   }
 
   res.ok = true;
@@ -283,21 +687,44 @@ DecodeResult LoadAudioFile(const QString& path) {
     res.error = u"无法打开音频文件：%1"_s.arg(file.errorString());
     return res;
   }
-  const QByteArray bytes = file.readAll();
-  if (bytes.size() >= 12 && std::memcmp(bytes.constData(), "RIFF", 4) == 0 &&
-      std::memcmp(bytes.constData() + 8, "WAVE", 4) == 0) {
-    auto wav = ParseWavBytes(bytes);
-    if (wav.ok) {
-      return wav;
+  const QByteArray header = file.read(12);
+  if (header.size() == 12 && std::memcmp(header.constData(), "RIFF", 4) == 0 &&
+      std::memcmp(header.constData() + 8, "WAVE", 4) == 0) {
+    if (file.seek(0)) {
+      auto wav = ParseWavBytes(file.readAll());
+      if (wav.ok) {
+        return wav;
+      }
     }
-    // 标准 PCM WAV 解析失败时若非压缩格式，仅当存在 ffmpeg 才尝试转码。
   }
+  file.close();
+
+  QString nativeError;
+#ifdef _WIN32
+  {
+    auto mf = DecodeWithMediaFoundation(path);
+    if (mf.ok) {
+      return mf;
+    }
+    nativeError = mf.error;
+  }
+#elif defined(PHASECHORD_HAVE_LIBAV)
+  {
+    auto av = DecodeWithLibav(path);
+    if (av.ok) {
+      return av;
+    }
+    nativeError = av.error;
+  }
+#endif
 
   const QString ffmpeg = QStandardPaths::findExecutable(u"ffmpeg"_s);
   if (ffmpeg.isEmpty()) {
     res.error =
-        u"未找到 ffmpeg，无法解码 %1（请使用标准 PCM WAV 或安装 ffmpeg）。"_s
-            .arg(info.fileName());
+        nativeError.isEmpty()
+            ? u"未找到可用解码器，无法解码 %1（请使用标准 PCM WAV 或安装 ffmpeg）。"_s
+                  .arg(info.fileName())
+            : nativeError;
     return res;
   }
 

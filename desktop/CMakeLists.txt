@@ -141,6 +141,18 @@ add_library(bench_cli STATIC
     src/commissioning/commissioning.cpp src/hardware_guide/task_execution.cpp)
 target_include_directories(bench_cli PUBLIC "${mcu_source_dir}")
 target_link_libraries(bench_cli PUBLIC guide_data wave_data Qt6::SerialPort Qt6::SerialBus Qt6::Network)
+if(WIN32)
+    target_link_libraries(bench_cli PRIVATE mfplat mfreadwrite mfuuid ole32)
+elseif(NOT PHASECHORD_RELEASE)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(PHASECHORD_LIBAV QUIET IMPORTED_TARGET libavformat libavcodec libavutil)
+        if(PHASECHORD_LIBAV_FOUND)
+            target_link_libraries(bench_cli PRIVATE PkgConfig::PHASECHORD_LIBAV)
+            target_compile_definitions(bench_cli PRIVATE PHASECHORD_HAVE_LIBAV=1)
+        endif()
+    endif()
+endif()
 add_library(workbench_guide STATIC
     src/hardware_guide/hardware_guide_page.cpp
     src/hardware_guide/guide_calibration_panel.cpp

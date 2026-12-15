@@ -535,7 +535,7 @@ QWidget* TonePage::buildMelodies() {
   audio_file_ = new QLineEdit;
   audio_file_->setObjectName(u"toneAudioFile"_s);
   audio_file_->setAccessibleName(u"音频文件路径"_s);
-  audio_file_->setPlaceholderText(u"选择 WAV / 音频文件..."_s);
+  audio_file_->setPlaceholderText(u"选择 WAV / M4A / 音频文件..."_s);
   audio_file_->setAlignment(Qt::AlignLeft);
   audio_file_->setMinimumWidth(40);
   file_layout->addWidget(audio_file_);
@@ -728,7 +728,7 @@ void TonePage::playFrequency(double hz) {
 void TonePage::browseAudioFile() {
   const auto path = QFileDialog::getOpenFileName(
       this, u"选择音频文件"_s, {},
-      u"音频文件 (*.wav *.mp3 *.flac *.ogg *.m4a);;所有文件 (*)"_s);
+      u"音频文件 (*.wav *.m4a *.mp3 *.flac *.ogg);;所有文件 (*)"_s);
   if (!path.isEmpty()) {
     audio_file_->setText(path);
   }

@@ -50,7 +50,7 @@ ctest --test-dir desktop/build/desktop -R '^(guide_spin|wave_data|wave_export|wa
 | 波形绘制 | `wave_plot`、`wave_render_fallback`、`wave_render_startup_budget`（后两项为 Windows） | 实时窗刷新保留手动纵轴设置，按单位及自定义分组键（`trackGroup`）分轨显示，游标与样点测量，密集曲线的峰谷、断线和虚线，慢帧触发的自动减点及缩放恢复，原生 OpenGL 失败后的栅格绘制，以及基线子进程初始化预算 |
 | 自定义配色 | `appearance`、`workbench_gui_appearance`、`wave_plot` | 外观页入口、色轮、色阶、配色保存和换色后的波形视图 |
 | 数值调节控件 | `spin_control_render` | 浅深主题下，实际箭头像素、点击增减和负数文本宽度；防止小字号步进按钮空白 |
-| 音频处理与发声页面 | `audio_processor`、`tone_controller`、`tone_page`、`workbench_gui_tone` | WAV 解码（单声道化、Catmull-Rom 重采样、HPF/RL 预加重/LPF、峰值与动态限幅）、IMA-ADPCM/PCM8 分包与 `@` 水位限流、预检和逐通道预算共享、流式播放起停及掉线锁未知、页面控件锁定、CAN 禁用提示与离屏截图布局 |
+| 音频处理与发声页面 | `audio_processor`、`tone_controller`、`tone_page`、`workbench_gui_tone` | WAV 及流式 `0xFFFFFFFF` 管道头解析、`.m4a`（Windows Media Foundation / Linux `libav` / `ffmpeg` 回退）解码及损坏 `.m4a` 拒绝、单声道化与 Catmull-Rom 重采样、HPF/RL 预加重/LPF、峰值与动态限幅、IMA-ADPCM/PCM8 分包与 `@` 水位限流、预检和逐通道预算共享、流式播放起停及掉线锁未知、页面控件锁定、CAN 禁用提示与离屏截图布局 |
 | CLI 和台架流程 | `workbench_cli`、`native_bench`、`bench_stages`、`bench_trial_*`、`cli_regressions` | 命令入口、模拟串口与 CAN、P0 至 P6 兼容流程、单项动作、`audio-stream`（`--dry-run`、CAN 拒绝、串口 `!` / `@` 推流回环与 `doctor --for audio`）、停机和异常处理 |
 | 调试单步接口 | `commissioning` | 单步接口的模拟结果、板卡 UID 与参数核对、校准取消及失联处理 |
 | 任务目录与快照核对 | `guide_model` | 任务/场景/PCB/网络引用校验，以及全量配置快照比较 |
