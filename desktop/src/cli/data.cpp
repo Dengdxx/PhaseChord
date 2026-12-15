@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <type_traits>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
@@ -170,11 +171,23 @@ void writeCsv(const QString& path, const Rows& rows) {
   if (rows.isEmpty()) {
     return;
   }
-  QStringList keys;
+  QStringList keys, sortedKeys;
   for (const auto& row : rows) {
-    for (const auto& key : row.keys()) {
-      if (!keys.contains(key)) {
-        keys << key;
+    for (auto it = row.constBegin(), end = row.constEnd(); it != end; ++it) {
+      const auto key = it.keyView();
+      const auto where = key.visit([&](auto view) {
+        // UTF-8 视图的排序与 QString 不同，须统一为 UTF-16 才能二分查找。
+        if constexpr (std::is_same_v<decltype(view), QUtf8StringView>) {
+          return std::lower_bound(sortedKeys.cbegin(), sortedKeys.cend(),
+                                  view.toString());
+        } else {
+          return std::lower_bound(sortedKeys.cbegin(), sortedKeys.cend(), view);
+        }
+      });
+      if (where == sortedKeys.cend() || *where != key) {
+        const auto name = key.toString();
+        sortedKeys.insert(where, name);
+        keys << name;
       }
     }
   }

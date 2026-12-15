@@ -5,6 +5,7 @@
 // 覆盖原生 CLI 的串口分行解析、诊断命令顺序、零偏增益与配置比较；全部使用假串口和临时文件。
 #include <QCoreApplication>
 #include <QFile>
+#include <QJsonDocument>
 #include <QTemporaryDir>
 #include <cmath>
 #include <cstring>
@@ -372,6 +373,56 @@ void optionalMetricErrorPriority() {
   expect(error == "Invalid or missing numeric value: position_error",
          "optional metric errors follow metric order instead of row order");
 }
+
+void csvExportEdges(QTemporaryDir& tmp) {
+  const auto path = tmp.filePath("types.csv");
+  writeCsv(path,
+           Rows{{{"", "empty"},
+                 {"alpha", false},
+                 {"zeta", QJsonValue(QJsonValue::Null)},
+                 {"中文", "逗号,引号\"换行\n回车\r🍊"}},
+                {{"alpha", QJsonArray{1, true, QJsonValue(QJsonValue::Null)}},
+                 {"mid", Row{{"x", 1}}},
+                 {"zeta", ""},
+                 {"é", qint64(9007199254740993LL)}},
+                {},
+                {{"alpha", true},
+                 {"mid", QJsonValue(QJsonValue::Null)},
+                 {"é", -1.25},
+                 {"中文", false}}});
+  QFile file(path);
+  expect(file.open(QIODevice::ReadOnly), "read typed CSV export");
+  const auto expected =
+      QStringLiteral(
+          ",alpha,zeta,中文,mid,é\n"
+          "empty,false,,\"逗号,引号\"\"换行\n回车\r🍊\",,\n"
+          ",\"[1,true,null]\",,,\"{\"\"x\"\":1}\",9007199254740993\n"
+          ",,,,,\n"
+          ",true,,false,,-1.25\n")
+          .toUtf8();
+  expect(file.readAll() == expected,
+         "CSV Unicode keys, JSON types and empty row");
+  file.close();
+  writeCsv(path, {});
+  expect(file.open(QIODevice::ReadOnly) && file.readAll() == expected,
+         "empty export changed an existing file");
+  const auto missing = tmp.filePath("missing/empty.csv");
+  writeCsv(missing, {});
+  expect(!QFile::exists(missing), "empty export created a file");
+  expect(rejects([&] { writeCsv(tmp.path(), Rows{{}}); }),
+         "CSV export accepted a directory target");
+  // JSON 解析得到的 UTF-8 键与直接构造的 UTF-16 键可在同表混用。
+  const auto parsed = QJsonDocument::fromJson(
+                          QStringLiteral("{\"\ue000\":1,\"🍊\":1}").toUtf8())
+                          .object();
+  const auto mixed = tmp.filePath("mixed-keys.csv");
+  writeCsv(mixed, Rows{parsed, Row{{QStringLiteral("\ue000"), 1}}});
+  QFile mixedFile(mixed);
+  expect(mixedFile.open(QIODevice::ReadOnly) &&
+             mixedFile.readAll() ==
+                 QStringLiteral("\ue000,🍊\n1,1\n1,\n").toUtf8(),
+         "mixed UTF-8 and UTF-16 keys duplicated a column");
+}
 }  // namespace
 int main(int argc, char** argv) {
   QCoreApplication app(argc, argv);
@@ -385,6 +436,7 @@ int main(int argc, char** argv) {
     offline(tmp);
     metricsAndExport(tmp);
     optionalMetricErrorPriority();
+    csvExportEdges(tmp);
     return 0;
   } catch (const std::exception& e) {
     std::fprintf(stderr, "%s\n", e.what());
