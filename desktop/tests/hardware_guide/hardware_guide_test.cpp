@@ -687,13 +687,20 @@ void VerifyHighDpiFaceFlip(qreal expected_dpr) {
   Require(
       !ShowsContact(wrong, view, fixture.point(scene, u"red"_s), kRedContact),
       "high dpi flip must hide back probes on the front face");
-  RequireBoardLayerMatches(detail, GuideFaceImage(u"front"_s), detail->size());
   // 父布局的逻辑偏移在非整数 DPR 下会成为分数物理像素，不能再次采样底图。
-  for (const auto offset : {QPoint(1, 1), QPoint(2, 3), QPoint(3, 2)}) {
-    page.move(offset);
+  for (const auto viewport : {QSize(1280, 800), QSize(720, 650)}) {
+    page.resize(viewport);
     QApplication::processEvents();
-    RequireBoardLayerMatches(&parent, GuideFaceImage(u"front"_s),
-                             detail->size(), detail->mapTo(&parent, QPoint{}));
+    RequireBoardLayerMatches(detail, GuideFaceImage(u"front"_s),
+                             detail->size());
+    for (const auto offset :
+         {QPoint(0, 0), QPoint(1, 1), QPoint(2, 3), QPoint(3, 2)}) {
+      page.move(offset);
+      QApplication::processEvents();
+      RequireBoardLayerMatches(&parent, GuideFaceImage(u"front"_s),
+                               detail->size(),
+                               detail->mapTo(&parent, QPoint{}));
+    }
   }
 }
 
@@ -892,7 +899,7 @@ int main(int argc, char** argv) {
           "legacy capture API must preserve static contacts");
 
   // 控件缩放比例只能在启动前设定；非整数 DPR 还会圆整物理图像尺寸。
-  for (qreal dpr : {1.25, 1.5, 2.0}) {
+  for (qreal dpr : {1.25, 1.5, 1.75, 2.0}) {
     QProcess high_dpi;
     auto environment = QProcessEnvironment::systemEnvironment();
     const auto scale = QString::number(dpr);
