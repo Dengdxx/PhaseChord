@@ -4,7 +4,6 @@
 
 #include "motor/axis.h"
 
-#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -21,6 +20,7 @@
 #include "cordic.h"
 #include "motor/axis_controller.hpp"
 #include "motor/axis_observation.hpp"
+#include "motor/axis_stream.hpp"
 #include "motor/tone_sequence.hpp"
 #include "tim.h"
 
@@ -87,66 +87,6 @@ Observation Observe() {
   // 采集中断后旧位置不能作为前台判断依据。
   if (!o.fresh) { o.axis.position.valid = false; }
   return o;
-}
-
-int32_t ClampWholeTurns(int64_t whole) {
-  if (whole > INT32_MAX) {
-    return INT32_MAX;
-  }
-  if (whole < INT32_MIN) {
-    return INT32_MIN;
-  }
-  return static_cast<int32_t>(whole);
-}
-
-StreamSample BuildStreamSample(const Observation& o,
-                               const phasechord::AxisConfig& cfg,
-                               uint16_t seq) {
-  const auto& s = o.sample;
-  const auto& a = o.axis;
-  uint8_t flags = 0;
-  if (s.pwm_enabled) {
-    flags |= STREAM_FLAG_PWM;
-  }
-  if (o.fresh) {
-    flags |= STREAM_FLAG_FRESH;
-  }
-  if (s.encoder_valid && o.fresh) {
-    flags |= STREAM_FLAG_ENCODER_VALID;
-  }
-  if (a.current.current_limited) {
-    flags |= STREAM_FLAG_CURRENT_LIMITED;
-  }
-  if (a.current.voltage_limited) {
-    flags |= STREAM_FLAG_VOLTAGE_LIMITED;
-  }
-  if (cfg.outer_loop_mode == 1U) {
-    flags |= STREAM_FLAG_OUTER_CASCADE;
-  }
-  if (a.position_reference_valid && o.fresh) {
-    flags |= STREAM_FLAG_REFERENCE_VALID;
-  }
-  if (a.position.valid) {
-    flags |= STREAM_FLAG_POSITION_VALID;
-  }
-
-  StreamSample sample{};
-  sample.tick = (o.fresh && s.current_tick_valid) ? s.current_tick : TIM2->CNT;
-  sample.state = static_cast<uint8_t>(a.state);
-  sample.fault = static_cast<uint8_t>(a.fault);
-  sample.board_fault = static_cast<uint8_t>(s.fault);
-  sample.flags = flags;
-  sample.position_whole = ClampWholeTurns(a.position.whole_turns);
-  sample.position_turn = a.position.fractional_turns;
-  sample.velocity = a.position.velocity_turns_s;
-  sample.reference_velocity = a.reference_velocity_turns_s;
-  sample.position_error = a.following_position_error_turns;
-  sample.iq = a.current.iq_a;
-  sample.iq_ref = a.current.iq_target_a;
-  sample.id = a.current.id_a;
-  sample.vq = a.current.vq_v;
-  sample.seq = seq;
-  return sample;
 }
 
 // 按 ADC 码上升方向设置 A/B 比较器阈值；负增益时对应负电流侧。
@@ -928,7 +868,7 @@ extern "C" size_t Axis_PollStreamFrame(char* frame, size_t capacity) {
     stream_last_tick = now;
     stream_has_sent = true;
   }
-  const auto o = Observe();
-  const StreamSample sample = BuildStreamSample(o, config, stream_seq++);
+  const StreamSample sample =
+      phasechord::ObserveStream(axis.status(), config, stream_seq++);
   return StreamWire_Encode(&sample, frame);
 }

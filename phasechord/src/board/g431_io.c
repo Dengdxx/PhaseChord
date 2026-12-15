@@ -1228,6 +1228,26 @@ void G431_IO_GetSnapshot(G431_Snapshot *sample)
   } while (cycle != G431_IO_SampleCycle());
 }
 
+void G431_IO_GetStreamSnapshot(G431_StreamSnapshot* sample) {
+  const volatile G431_Snapshot* current = &snapshot;
+  uint32_t cycle;
+  do {
+    cycle = G431_IO_SampleCycle();
+    sample->current_tick = current->current_tick;
+    sample->pwm_period_ticks = current->pwm_period_ticks;
+    sample->current_tick_valid = current->current_tick_valid;
+    sample->encoder_valid = current->encoder_valid;
+    sample->running = current->running;
+
+    /* 优先级 0 可在同一拍内关桥；故障和真实输出状态仍须一起补读。 */
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    sample->fault = snapshot.fault;
+    sample->pwm_enabled = (TIM1->BDTR & TIM_BDTR_MOE) != 0;
+    __set_PRIMASK(primask);
+  } while (cycle != G431_IO_SampleCycle());
+}
+
 bool G431_IO_RequestZero(void)
 {
   const uint32_t previous = G431_ControlLock();
