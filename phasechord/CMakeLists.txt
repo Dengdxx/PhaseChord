@@ -38,7 +38,6 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     src/config/config_flash.c
     src/motor/axis.cpp
     src/communication/console.c
-    src/communication/audio_stream_wire.c
     src/communication/command.c
     src/communication/can.c
     src/communication/can_protocol.c
@@ -48,6 +47,10 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 )
 
 add_subdirectory(src)
+
+if(PHASECHORD_AUDIO)
+    target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/communication/audio_stream_wire.c)
+endif()
 
 # Debug 和 Release 共用 PWM 提交截止窗口，采集、提交和轴控制均优先优化执行时间。
 set_source_files_properties(src/board/g431_io.c src/board/measurement.c src/board/encoder_spi.c PROPERTIES

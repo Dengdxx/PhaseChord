@@ -803,6 +803,12 @@ int runCli(QStringList args, Console& console) {
         if (value(info, "fw") < 5) {
           fail("Firmware protocol v5+ is required for audio streaming");
         }
+        if (info.contains("audio") && info["audio"].isBool() &&
+            !info["audio"].toBool()) {
+          fail(
+              "Firmware was built with PHASECHORD_AUDIO=OFF "
+              "(info.audio=false)");
+        }
         const auto status = console.exchange("status");
         if (status["pwm_hz"].toDouble() > 0.0) {
           pwmHz = status["pwm_hz"].toDouble();

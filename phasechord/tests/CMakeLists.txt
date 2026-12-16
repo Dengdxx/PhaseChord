@@ -34,6 +34,31 @@ foreach(test config/config config/config_transfer motor/axis_controller motor/ax
   target_link_libraries(${name}_test PRIVATE phasechord_axis)
   add_test(NAME ${name} COMMAND ${name}_test)
 endforeach()
+# 不链接 phasechord_axis/phasechord_control，避免继承 PUBLIC PHASECHORD_AUDIO=1。
+add_executable(axis_no_audio_test
+  motor/axis_no_audio_test.cpp
+  ../src/motor/axis_controller.cpp
+  ../src/motor/axis_observation.cpp
+  ../src/motor/position_estimator.cpp
+  ../src/motor/servo.cpp
+  ../src/motor/calibration.cpp
+  ../src/board/control_profile.c
+  ../src/config/config.cpp
+  ../src/config/config_transfer.cpp)
+add_dependencies(axis_no_audio_test phasechord_build_revision)
+target_include_directories(axis_no_audio_test PRIVATE
+  ../src "${CMAKE_CURRENT_BINARY_DIR}/src/generated")
+target_compile_definitions(axis_no_audio_test PRIVATE
+  PHASECHORD_AUDIO=0
+  PHASECHORD_ENCODER_ASYNC=1
+  PHASECHORD_PWM_LATCH_NEXT_PEAK=1
+  PHASECHORD_CONTROL_PROFILE=0
+  PHASECHORD_DEFER_POSITION_OUTER=1
+  PHASECHORD_CACHE_MODULATION=1
+  PHASECHORD_CORDIC_BLOCKING_READ=0
+  PHASECHORD_CORDIC_PRECISION_CYCLES=6
+  PHASECHORD_BUILD_TYPE="HostNoAudio")
+add_test(NAME axis_no_audio COMMAND axis_no_audio_test)
 if(GIT_EXECUTABLE)
   add_test(NAME build_revision COMMAND "${CMAKE_COMMAND}"
     "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/.."
@@ -50,6 +75,11 @@ add_executable(console_test communication/console_test.c ../src/communication/co
 target_include_directories(console_test PRIVATE stubs ../src
   ../Drivers/CMSIS/Device/ST/STM32G4xx/Include ../Drivers/CMSIS/Include)
 add_test(NAME console COMMAND console_test)
+add_executable(console_no_audio_test communication/console_no_audio_test.c ../src/communication/console.c ../src/communication/reply_buffer.c)
+target_include_directories(console_no_audio_test PRIVATE stubs ../src
+  ../Drivers/CMSIS/Device/ST/STM32G4xx/Include ../Drivers/CMSIS/Include)
+target_compile_definitions(console_no_audio_test PRIVATE PHASECHORD_AUDIO=0)
+add_test(NAME console_no_audio COMMAND console_no_audio_test)
 add_executable(audio_stream_test motor/audio_stream_test.cpp ../src/communication/audio_stream_wire.c)
 target_include_directories(audio_stream_test PRIVATE ../src)
 add_test(NAME audio_stream COMMAND audio_stream_test)
@@ -121,7 +151,7 @@ add_test(NAME toolchain_selection COMMAND ${CMAKE_COMMAND}
   "-DTOOLCHAINS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../cmake/toolchains"
   -P "${CMAKE_CURRENT_SOURCE_DIR}/toolchains/toolchain_cases.cmake")
 # 基于 assert 的测试在所有构建配置中都必须执行断言。
-foreach(name position_estimator servo calibration servo_runtime tone tone_sequence audio_stream reference_curve config config_transfer axis_controller axis_pwm_ready axis_observation servo_plant command console stream_wire isotp measurement pwm_timing encoder_pipeline encoder_schedule axis_stream encoder_spi can_protocol can_impedance can_transport toolchain)
+foreach(name position_estimator servo calibration servo_runtime tone tone_sequence audio_stream reference_curve config config_transfer axis_controller axis_no_audio axis_pwm_ready axis_observation servo_plant command console console_no_audio stream_wire isotp measurement pwm_timing encoder_pipeline encoder_schedule axis_stream encoder_spi can_protocol can_impedance can_transport toolchain)
   if(MSVC)
     target_compile_options(${name}_test PRIVATE /UNDEBUG)
   else()
@@ -130,6 +160,7 @@ foreach(name position_estimator servo calibration servo_runtime tone tone_sequen
 endforeach()
 if(UNIX)
   target_link_libraries(phasechord_control PUBLIC m)
+  target_link_libraries(axis_no_audio_test PRIVATE m)
   target_link_libraries(command_test PRIVATE m)
   target_link_libraries(measurement_test PRIVATE m)
   target_link_libraries(encoder_schedule_test PRIVATE m)

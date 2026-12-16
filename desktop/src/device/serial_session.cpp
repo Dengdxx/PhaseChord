@@ -578,7 +578,8 @@ void SerialSession::receive(const QByteArray& bytes) {
       const auto object = document.object();
       if (action == u"info"_s && object.value(u"ok"_s).toBool()) {
         const bool v5 = object.value(u"fw"_s).toInt() >= 5;
-        tone_supported_ = v5;
+        const auto audioFlag = object.value(u"audio"_s);
+        tone_supported_ = v5 && (!audioFlag.isBool() || audioFlag.toBool());
         if ((refreshing_ || checking_tone_identity_) && supportsTone()) {
           pending_.append(u"tone"_s);
           if (reading_tone_parameters_) {
@@ -1036,7 +1037,8 @@ QJsonObject SerialSession::fixture(const QString& action) const {
             {"device_id", 0x10000468},
             {"build_revision", "simulation-only"},
             {"board_uid", "002900343147501832373433"},
-            {"tick_hz", 170000000}};
+            {"tick_hz", 170000000},
+            {"audio", true}};
   }
   const int mask = p["current_zero_valid_mask"].toInt();
   if (action.startsWith(u"get "_s)) {

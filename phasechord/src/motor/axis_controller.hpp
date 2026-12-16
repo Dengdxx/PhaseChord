@@ -6,18 +6,25 @@
 
 #include "board/g431_io.h"
 #include "config/config.hpp"
-#include "motor/audio_stream.hpp"
 #include "motor/calibration.hpp"
 #include "motor/reference_curve.hpp"
 #include "motor/servo.hpp"
-#include "motor/tone.hpp"
 
 #ifndef PHASECHORD_DEFER_POSITION_OUTER
 #define PHASECHORD_DEFER_POSITION_OUTER 1
 #endif
+#ifndef PHASECHORD_AUDIO
+#define PHASECHORD_AUDIO 1
+#endif
+#if PHASECHORD_AUDIO
+#include "motor/audio_stream.hpp"
+#include "motor/tone.hpp"
+#endif
 
 namespace phasechord {
+#if PHASECHORD_AUDIO
 struct ToneMelody;
+#endif
 
 // 轴运行状态。kIdle 保持关桥，kPwmTest 直接输出占空比，kCurrent、kPosition
 // 及 kImpedance 为闭环， kOpenLoop
@@ -190,6 +197,7 @@ class AxisController {
   // 无效观测或估计器拒绝更新时清除位置及机械参考并返回
   // false，由调用方处理本拍故障。
   bool ObserveEncoder(uint16_t raw, uint32_t encoder_tick, bool valid);
+#if PHASECHORD_AUDIO
   /** 锁外音符预检所需的只读状态快照（控制锁内拷贝，无浮点开方）。 */
   struct TonePreflightSnapshot {
     float amplitude_v[ToneGenerator::kChannels]{};
@@ -239,6 +247,7 @@ class AxisController {
   /** 使用当前通道与速度状态校验整段提示音（调用方须保证期间控制器状态稳定）。
    */
   const char* ToneMelodyBlocker(const ToneMelody& melody, float volts) const;
+#endif
   // 推进一拍控制。固件在 ADC ISR 中用本拍快照调用；sincos 须为有效的函数指针。
   // 调用方须执行返回的板层动作。控制失败时锁存故障并返回关桥动作；板层开桥或提交失败时，
   // 调用方须调用 Trip 并立即关桥。需要推进外环时，提交成功后再调用
@@ -299,6 +308,7 @@ class AxisController {
   const char* CascadePositionBlocker() const;
   const char* OpenLoopBlocker(const G431_Snapshot& sample) const;
   const char* PwmBlocker(const G431_Snapshot& sample) const;
+#if PHASECHORD_AUDIO
   const char* AudioBudgetBlocker(float extra_v, float extra_ripple_a,
                                  const TonePreflightSnapshot& snap,
                                  bool idle_stream = false) const;
@@ -307,6 +317,7 @@ class AxisController {
                                    const TonePreflightSnapshot& snapshot) const;
   const char* ToneParameterBlocker(const AxisRequest& request) const;
   const char* AudioParameterBlocker(const AxisRequest& request) const;
+#endif
   const char* CalibrationBlocker(CalibrationKind kind,
                                  const G431_Snapshot& sample,
                                  CalibrationSettings& settings) const;
@@ -345,7 +356,9 @@ class AxisController {
   float following_position_elapsed_ = -1.0f;
   float following_velocity_elapsed_ = -1.0f;
   float test_duty_[3] = {0.5f, 0.5f, 0.5f};
+#if PHASECHORD_AUDIO
   ToneGenerator tone_{};
+#endif
   ReferenceCurveGenerator ref_curve_{};
   Position ref_curve_origin_{};
   bool ref_curve_feedforward_ = true;
@@ -368,9 +381,11 @@ class AxisController {
   float open_loop_voltage_v_ = 0.0f;  // 开环电压矢量幅值（相峰值 V）。
   float open_loop_elec_hz_ = 0.0f;    // 开环有符号电频率（Hz）。
   float open_loop_angle_rad_ = 0.0f;  // 开环累加电角度（rad），范围 [0, 2π)。
-  float audio_min_hz_ = 150.0f;       // 音频流最坏纹波估算频率下限（Hz）。
+#if PHASECHORD_AUDIO
+  float audio_min_hz_ = 150.0f;  // 音频流最坏纹波估算频率下限（Hz）。
   // 放置在末尾以保留快环高频访问成员（status_/servo_/estimator_）的低偏移。
   AudioStreamPlayer audio_{};
+#endif
 };
 // 返回用于 JSON 状态回报的静态状态名；未知枚举返回 "unknown"。
 const char* AxisStateName(AxisState state);

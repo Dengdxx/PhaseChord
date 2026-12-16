@@ -98,7 +98,7 @@ bool FormatAxisInfoReply(const AxisInfo& info, char* reply,
       "\"pwm_latch_offset_ticks\":%lu,\"pwm_cutoff_offset_ticks\":%lu,"
       "\"defer_position_outer\":%s,\"cache_modulation\":%s,"
       "\"cordic_blocking_read\":%s,\"cordic_precision_cycles\":%lu,"
-      "\"control_profile\":%s,\"encoder_async\":%s}\n",
+      "\"control_profile\":%s,\"encoder_async\":%s,\"audio\":%s}\n",
       static_cast<unsigned long>(info.device_id),
       static_cast<unsigned long>(info.sysclk_hz),
       static_cast<unsigned long>(info.tick_hz),
@@ -112,7 +112,8 @@ bool FormatAxisInfoReply(const AxisInfo& info, char* reply,
       JsonBool(info.defer_position_outer), JsonBool(info.cache_modulation),
       JsonBool(info.cordic_blocking_read),
       static_cast<unsigned long>(info.cordic_precision_cycles),
-      JsonBool(info.control_profile), JsonBool(info.encoder_async));
+      JsonBool(info.control_profile), JsonBool(info.encoder_async),
+      JsonBool(info.audio));
   return CompleteReply(length, reply, capacity);
 }
 

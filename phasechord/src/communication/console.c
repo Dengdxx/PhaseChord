@@ -11,7 +11,9 @@
 
 #include "board/critical.h"
 #include "board/pwm_timing.h"
+#if PHASECHORD_AUDIO
 #include "communication/audio_stream_wire.h"
+#endif
 #include "communication/reply_buffer.h"
 #include "communication/stream_wire.h"
 #include "usart.h"
@@ -29,12 +31,14 @@ enum {
   RX_MASK = RX_CAPACITY - 1U,
   RX_HALF_MASK = RX_HALF - 1U,
   RX_HALF_SHIFT = 8U,
-  LINE_CAPACITY = 128U,
-  AUDIO_LINE_CAPACITY = 104U
+  LINE_CAPACITY = 128U
 };
 
 enum { PENDING_NONE = 0, PENDING_COMMAND = 1, PENDING_ERROR = 2 };
-enum { LINE_KIND_IDLE = 0, LINE_KIND_COMMAND = 1, LINE_KIND_AUDIO = 2 };
+enum { LINE_KIND_IDLE = 0, LINE_KIND_COMMAND = 1 };
+#if PHASECHORD_AUDIO
+enum { AUDIO_LINE_CAPACITY = 104U, LINE_KIND_AUDIO = 2 };
+#endif
 
 #define RX_DMA_STATUS_FLAGS (DMA_ISR_TCIF4 | DMA_ISR_HTIF4 | DMA_ISR_TEIF4)
 #define RX_DMA_CLEAR_FLAGS (DMA_IFCR_CTCIF4 | DMA_IFCR_CHTIF4 | DMA_IFCR_CTEIF4)
@@ -73,9 +77,11 @@ static volatile uint8_t rx_resync;
 static char line[LINE_CAPACITY];
 static size_t line_length;
 static uint8_t discard_line; /* 当前行超长或含非法字符，行尾只回错误。 */
+#if PHASECHORD_AUDIO
 static char audio_line[AUDIO_LINE_CAPACITY];
 static size_t audio_length;
 static uint8_t audio_discard;
+#endif
 static uint8_t line_kind;
 
 static char* tx_buffer; /* 借用共用前台回复缓冲，tx_busy 期间不可释放或改写。 */
@@ -169,8 +175,10 @@ void Console_Init(void) {
   rx_resync = 0U;
   line_length = 0U;
   discard_line = 0U;
+#if PHASECHORD_AUDIO
   audio_length = 0U;
   audio_discard = 0U;
+#endif
   line_kind = LINE_KIND_IDLE;
   tx_buffer = NULL;
   pending_reply = PENDING_NONE;
@@ -305,10 +313,13 @@ static bool DispatchPendingReply(void) {
 }
 
 static void HandleRxResync(void) {
+#if PHASECHORD_AUDIO
   if (line_kind == LINE_KIND_AUDIO) {
     audio_length = 0U;
     audio_discard = 1U;
-  } else {
+  } else
+#endif
+  {
     line_length = 0U;
     discard_line = 1U;
     line_kind = LINE_KIND_COMMAND;
@@ -385,10 +396,12 @@ void Console_Poll(void) {
     if (write_pos == start_pos) {
       if (tx_busy == 0U && pending_reply == PENDING_NONE) {
         size_t stream_size = Axis_PollStreamFrame(stream_tx, sizeof(stream_tx));
+#if PHASECHORD_AUDIO
         if (stream_size == 0U) {
           stream_size =
               Axis_PollAudioFeedbackFrame(stream_tx, sizeof(stream_tx));
         }
+#endif
         if (stream_size > 0U && stream_size < sizeof(stream_tx)) {
           TransmitStream(stream_size);
         }
@@ -408,7 +421,10 @@ void Console_Poll(void) {
        * 但允许 ! 开头的音频数据帧继续从 DMA 环旁路直通。 */
       if (line_kind == LINE_KIND_IDLE &&
           (tx_busy != 0U || pending_reply != PENDING_NONE) &&
-          ch != AUDIO_FRAME_PREFIX && ch != '\r' && ch != '\n') {
+#if PHASECHORD_AUDIO
+          ch != AUDIO_FRAME_PREFIX &&
+#endif
+          ch != '\r' && ch != '\n') {
         if (!CommitRx(commit_start, pos)) {
           HandleRxResync();
           resynced = true;
@@ -424,6 +440,7 @@ void Console_Poll(void) {
           break;
         }
         commit_start = pos + 1U;
+#if PHASECHORD_AUDIO
         if (line_kind == LINE_KIND_AUDIO) {
           if (!audio_discard && audio_length > 0U) {
             audio_line[audio_length] = '\0';
@@ -434,6 +451,7 @@ void Console_Poll(void) {
           line_kind = LINE_KIND_IDLE;
           continue;
         }
+#endif
         if (discard_line) {
           discard_line = 0U;
           line_length = 0U;
@@ -454,6 +472,7 @@ void Console_Poll(void) {
       }
 
       if (line_kind == LINE_KIND_IDLE) {
+#if PHASECHORD_AUDIO
         if (ch == AUDIO_FRAME_PREFIX) {
           line_kind = LINE_KIND_AUDIO;
           audio_length = 1U;
@@ -461,9 +480,11 @@ void Console_Poll(void) {
           audio_discard = 0U;
           continue;
         }
+#endif
         line_kind = LINE_KIND_COMMAND;
       }
 
+#if PHASECHORD_AUDIO
       if (line_kind == LINE_KIND_AUDIO) {
         if (audio_discard) {
           continue;
@@ -475,6 +496,7 @@ void Console_Poll(void) {
         }
         continue;
       }
+#endif
 
       if (discard_line) {
         continue;

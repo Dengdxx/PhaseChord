@@ -181,7 +181,9 @@ ToneController::Snapshot ToneController::snapshot() const {
   snap.connected = session_->connected();
   snap.can = session_->source() == SerialSession::Source::Can;
   snap.simulated = session_->source() == SerialSession::Source::Calibrated;
-  snap.supported = info_["fw"_L1].toInt() >= 5;
+  const auto audioFlag = info_["audio"_L1];
+  snap.supported = info_["fw"_L1].toInt() >= 5 &&
+                   (!audioFlag.isBool() || audioFlag.toBool());
   snap.audioStreamSupported =
       snap.supported && session_->source() != SerialSession::Source::Can;
   snap.melodySupported = snap.supported;

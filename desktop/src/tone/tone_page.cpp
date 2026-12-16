@@ -793,7 +793,7 @@ void TonePage::refresh() {
   if (state.unknown) {
     notice = u"已禁止发送音频，请先独立断电并只读核对。"_s;
   } else if (state.connected && !state.supported) {
-    notice = u"当前固件未报告音频能力（info.tone）。"_s;
+    notice = u"当前固件未启用音频功能（fw < 5 或 info.audio=false）。"_s;
   } else if (state.connected && !state.ready && !state.busy) {
     notice = state.reason.isEmpty() ? u"设备尚未就绪。"_s
                                     : u"设备尚未就绪（%1）"_s.arg(state.reason);
@@ -820,17 +820,17 @@ void TonePage::refresh() {
                                 : u"等待读取设备参数"_s);
   const bool active_output = active_count > 0 || state.stream.active;
   const bool stream_budget = state.stream.active && active_count == 0;
-  const double max_volts = stream_budget ? state.streamMaxVolts : state.maxVolts;
+  const double max_volts =
+      stream_budget ? state.streamMaxVolts : state.maxVolts;
   const double volts = active_output ? state.activeVolts : custom.totalVolts;
   const double milliamps =
       1000 * (active_output ? state.activeRippleA : custom.totalRippleA);
   const double ripple_limit =
       1000 * (stream_budget ? state.streamRippleLimitA : state.rippleLimitA);
-  SetText(
-      budgets_[1].value,
-      has_budget
-          ? u"%1 / %2 V"_s.arg(volts, 0, 'f', 2).arg(max_volts, 0, 'f', 2)
-          : u"— V"_s);
+  SetText(budgets_[1].value,
+          has_budget
+              ? u"%1 / %2 V"_s.arg(volts, 0, 'f', 2).arg(max_volts, 0, 'f', 2)
+              : u"— V"_s);
   SetText(budgets_[2].value, has_budget
                                  ? u"%1 / %2 mA"_s.arg(milliamps, 0, 'f', 0)
                                        .arg(ripple_limit, 0, 'f', 0)

@@ -53,5 +53,6 @@
   "ref_chirp_order": "线性扫频的终止频率须高于起始频率。",
   "ref_duration": "线性扫频时长须在 1 ~ 60 s 范围内。",
   "ref_inactive": "当前未处于参考曲线跟踪运行中，无法切换在线前馈。",
+  "audio_disabled": "当前固件构建关闭了音频功能（PHASECHORD_AUDIO=OFF）。如需发声，请启用该选项重新构建并烧录固件。",
   "unknown_action": "该固件不识别此动作名。"
 }

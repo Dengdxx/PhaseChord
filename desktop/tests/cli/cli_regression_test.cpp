@@ -156,7 +156,7 @@ class Diag : public Console {
     if (s == "status") {
       return {{"state", fw < 3 ? "fault" : "idle"}, {"fault", fw < 3 ? 6 : 0}};
     }
-    if (s == "ready position") {
+    if (s == "ready position" || s == "ready audio") {
       return {{"ok", true}, {"reason", reason}, {"ready", false}};
     }
     if (s == "open_loop 0 0") {
@@ -208,6 +208,9 @@ void diagnostics() {
   // 已知原因映射为含参数名的详细建议；未知原因原样返回，避免吞掉新固件的信息。
   d.reason = "future_sensor";
   expect(ready(d, "position")["hint"] == "future_sensor", "unknown reason was suppressed");
+  d.reason = "audio_disabled";
+  expect(ready(d, "audio")["hint"].toString().contains("PHASECHORD_AUDIO=OFF"),
+         "audio_disabled maps to PHASECHORD_AUDIO=OFF hint");
   d.fw = 2;
   d.calls.clear();
   // fw < 3 的固件不支持 ready 查询，只做 info/status 检查。
@@ -217,6 +220,7 @@ void diagnostics() {
 class AudioStreamBoard : public Console {
  public:
   bool simulatedCan = false;
+  bool audioEnabled = true;
   QStringList calls;
   int rawFrames = 0;
   int buffered = 0;
@@ -233,7 +237,7 @@ class AudioStreamBoard : public Console {
   }
   Row exchange(const QString& s, int) override {
     calls << s;
-    if (s == "info") return {{"ok", true}, {"fw", 5}};
+    if (s == "info") return {{"ok", true}, {"fw", 5}, {"audio", audioEnabled}};
     if (s == "status")
       return {{"ok", true}, {"state", "idle"}, {"pwm_hz", 20000.0}};
     if (s == "ready audio") {
@@ -380,11 +384,18 @@ void directCommand() {
              streamBoard.calls.contains("audio start 16000 0.25 d 180") &&
              streamBoard.calls.contains("audio stop") &&
              streamBoard.calls.contains("audio status") &&
-             streamBoard.maxBuffered > 380 &&
-             streamBoard.maxBuffered <= 1024 &&
+             streamBoard.maxBuffered > 380 && streamBoard.maxBuffered <= 1024 &&
              streamBoard.rawFrames ==
                  (3200 + AUDIO_ADPCM_MAX_SAMPLES - 1) / AUDIO_ADPCM_MAX_SAMPLES,
          "audio-stream sent every ADPCM packet and closed cleanly");
+
+  AudioStreamBoard noAudioBoard;
+  noAudioBoard.audioEnabled = false;
+  expect(
+      runCli({"audio-stream", "--port", "COM5", "--power", wavFile.fileName()},
+             noAudioBoard) != 0 &&
+          noAudioBoard.calls == QStringList{"info"},
+      "audio-stream rejects firmware built with PHASECHORD_AUDIO=OFF");
 
   // 控制字符和非 ASCII 字符都须在打开串口前拒绝。
   board.calls.clear();

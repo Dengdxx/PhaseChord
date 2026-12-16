@@ -10,7 +10,6 @@
 
 #include "board/control_profile.h"
 #include "board/critical.h"
-#include "communication/audio_stream_wire.h"
 #include "communication/can.h"
 #include "communication/can_protocol.h"
 #include "communication/command.h"
@@ -22,7 +21,10 @@
 #include "motor/axis_controller.hpp"
 #include "motor/axis_observation.hpp"
 #include "motor/axis_stream.hpp"
+#if PHASECHORD_AUDIO
+#include "communication/audio_stream_wire.h"
 #include "motor/tone_sequence.hpp"
+#endif
 #include "tim.h"
 
 #ifndef PHASECHORD_CORDIC_BLOCKING_READ
@@ -43,15 +45,19 @@ namespace {
 phasechord::AxisConfig config;
 phasechord::ConfigTransfer config_transfer;
 phasechord::AxisController axis;
+#if PHASECHORD_AUDIO
 phasechord::ToneSequencer melody;
+#endif
 bool started, config_loaded, config_error, zero_requested;
 bool stream_enabled, stream_has_sent;
 uint32_t stream_hz, stream_period_ticks, stream_last_tick;
 uint16_t stream_seq;
+#if PHASECHORD_AUDIO
 bool audio_feedback_active;
 uint32_t audio_last_packet_tick, audio_feedback_last_tick;
 constexpr uint32_t kAudioStreamTimeoutTicks = 500U * (G431_TIM2_HZ / 1000U);
 constexpr uint32_t kAudioFeedbackPeriodTicks = G431_TIM2_HZ / 100U;
+#endif
 const phasechord::ConfigFlashIo flash{nullptr, ConfigFlash_Read, ConfigFlash_Erase, ConfigFlash_Program};
 
 // CORDIC 接收 angle/π 的 Q1.31 编码，先读 cos 再读 sin。
@@ -256,6 +262,7 @@ phasechord::CalibrationKind CalibrationName(const char* name) {
   if (!std::strcmp(name,"cogging")) return phasechord::CalibrationKind::kCogging;
   return phasechord::CalibrationKind::kNone;
 }
+#if PHASECHORD_AUDIO
 // 到点时提交序列的下一个音；被拒即取消序列并返回 false。
 // 没有到点的音时返回 true。
 bool AdvanceMelody(const char** blocker = nullptr) {
@@ -280,6 +287,7 @@ bool AdvanceMelody(const char** blocker = nullptr) {
   melody.Cancel();
   return false;
 }
+#endif
 bool StartName(const char* name, phasechord::AxisRequest& request) {
   if (!std::strcmp(name,"current")) request.kind = phasechord::AxisRequestKind::kStartCurrent;
   else if (!std::strcmp(name,"position")) request.kind = phasechord::AxisRequestKind::kStartPosition;
@@ -329,12 +337,14 @@ extern "C" PHASECHORD_FG_OPT void Axis_Poll(void) {
   }
   // 校准完成且空闲时应用结果并重配板层。
   if (axis.idle() && axis.ConsumeCalibration(config)) { config_error = !ApplyConfig(); }
+#if PHASECHORD_AUDIO
   if (axis.audio_active() &&
       TIM2->CNT - audio_last_packet_tick >= kAudioStreamTimeoutTicks) {
     phasechord::AxisRequest stop_audio{phasechord::AxisRequestKind::kAudioStop};
     (void)Dispatch(stop_audio);
   }
   (void)AdvanceMelody();
+#endif
   Can_Poll();
   Console_Poll();
 }
@@ -411,6 +421,7 @@ extern "C" bool Axis_CanCommand(uint8_t opcode, float value,
     case CAN_TORQUE_FF: r.kind = phasechord::AxisRequestKind::kFeedforwardTorque; break;
     case CAN_VELOCITY: r.kind = phasechord::AxisRequestKind::kVelocity; break;
     case CAN_TONE:
+#if PHASECHORD_AUDIO
       // 字节依次为通道、10 mV 一格的幅值、10 ms 一格的时长；
       // 幅值为 0
       // 表示停止全部通道；有效单音仅在控制器受理后才取代正在进行的序列。
@@ -425,12 +436,17 @@ extern "C" bool Axis_CanCommand(uint8_t opcode, float value,
         r.duration_ms = args[2] * 10U;
       }
       break;
+#else
+      return false;
+#endif
     default: return false;
   }
   const bool accepted = Dispatch(r);
+#if PHASECHORD_AUDIO
   if (accepted && r.kind == phasechord::AxisRequestKind::kTone) {
     melody.Cancel();
   }
+#endif
   return accepted;
 }
 // 五字段更新与反馈采样在同一控制锁内，编码放到锁外，避免阻塞采样中断。
@@ -481,11 +497,12 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
   const char* blocker = nullptr;
   switch (c.kind) {
     case COMMAND_HELP:
+#if PHASECHORD_AUDIO
       std::snprintf(
           reply, capacity,
           "{\"ok\":true,\"commands\":\"info status zero get set save load "
           "defaults start current|position|open_loop|impedance ready "
-          "current|position|open_loop|impedance|pwm|tone|r|l|commutation|"
+          "current|position|open_loop|impedance|pwm|tone|audio|r|l|commutation|"
           "encoder|cogging "
           "reference turns motion torque_ff Nm iq open_loop V Hz impedance q w "
           "Kp Kd ff move velocity ref sine|tri|chirp pos|vel ...|ff 0|1|stop "
@@ -496,6 +513,21 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
           "status|on|off stream status|on|off "
           "tone ch Hz V ms|stop|play startup|done|alert V "
           "audio start sample_hz V [q|d] [min_hz]|stop|status\"}\n");
+#else
+      std::snprintf(
+          reply, capacity,
+          "{\"ok\":true,\"commands\":\"info status zero get set save load "
+          "defaults start current|position|open_loop|impedance ready "
+          "current|position|open_loop|impedance|pwm|r|l|commutation|"
+          "encoder|cogging "
+          "reference turns motion torque_ff Nm iq open_loop V Hz impedance q w "
+          "Kp Kd ff move velocity ref sine|tri|chirp pos|vel ...|ff 0|1|stop "
+          "stop estop clear ping "
+          "pwm a b c ms cal status|r|l|commutation|encoder|cogging inject "
+          "adc|spi|overrun|break "
+          "timing status|reset telemetry "
+          "status|on|off stream status|on|off\"}\n");
+#endif
       return;
     case COMMAND_INFO: {
       const auto* uid = reinterpret_cast<volatile const uint32_t*>(UID_BASE);
@@ -511,6 +543,7 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
       info.cordic_precision_cycles = PHASECHORD_CORDIC_PRECISION_CYCLES;
       info.control_profile = PHASECHORD_CONTROL_PROFILE;
       info.encoder_async = PHASECHORD_ENCODER_ASYNC;
+      info.audio = PHASECHORD_AUDIO != 0;
       // 应用配置失败时不把 RAM 中待应用的参数当作运行时序。
       if (started && !config_error) {
         info.pwm_latch_offset_ticks = G431_IO_GetPwmLatchOffsetTicks();
@@ -817,6 +850,7 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
       else if(!std::strcmp(c.name,"overrun")) ok=G431_IO_InjectFault(G431_INJECT_OVERRUN);
       else if(!std::strcmp(c.name,"break")) ok=G431_IO_InjectFault(G431_INJECT_BREAK);
       break;
+#if PHASECHORD_AUDIO
     case COMMAND_TONE: {
       // 转成整数前拒绝小数通道和毫秒；量程由控制器检查并给出拒绝原因。
       if (!Integer(c.values[0], 255) || !Integer(c.values[3], 1000000)) break;
@@ -920,6 +954,16 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
           (double)audio.thermal_scale);
       return;
     }
+#else
+    case COMMAND_TONE:
+    case COMMAND_TONE_PLAY:
+    case COMMAND_TONE_STOP:
+    case COMMAND_AUDIO_START:
+    case COMMAND_AUDIO_STOP:
+    case COMMAND_AUDIO_STATUS:
+      blocker = "audio_disabled";
+      break;
+#endif
     default: break;
   }
   if (!ok && blocker) {
@@ -930,6 +974,7 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
   }
 }
 
+#if PHASECHORD_AUDIO
 extern "C" PHASECHORD_FG_OPT void Axis_AudioFrame(const char* line,
                                                   size_t length) {
   AudioStreamFrame frame;
@@ -991,6 +1036,7 @@ Axis_PollAudioFeedbackFrame(char* frame, size_t capacity) {
                             : (scaled_q12 < 0.0f ? 0.0f : scaled_q12));
   return AudioFeedback_Encode(&fb, frame);
 }
+#endif
 
 extern "C" PHASECHORD_FG_OPT size_t Axis_PollStreamFrame(char* frame,
                                                          size_t capacity) {

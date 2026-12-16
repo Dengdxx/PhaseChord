@@ -10,7 +10,9 @@
 #include <limits>
 
 #include "board/control_profile.h"
+#if PHASECHORD_AUDIO
 #include "motor/tone_sequence.hpp"
+#endif
 
 #if defined(__arm__) && defined(__clang__)
 #define PHASECHORD_COLD_CTRL __attribute__((minsize))
@@ -136,11 +138,13 @@ void AxisController::ResetDrive() {
   open_loop_voltage_v_ = open_loop_elec_hz_ = open_loop_angle_rad_ = 0.0f;
   remote_ = false;
   status_.current = {};
+#if PHASECHORD_AUDIO
   tone_.Reset();
-  status_.tone_active = false;
   audio_.Reset();
-  status_.audio_active = false;
   audio_min_hz_ = 150.0f;
+#endif
+  status_.tone_active = false;
+  status_.audio_active = false;
   ref_curve_.Reset();
   ref_curve_origin_ = {};
   ref_curve_feedforward_ = true;
@@ -285,6 +289,7 @@ const char* AxisController::OpenLoopBlocker(const G431_Snapshot& s) const {
   return PhasePeak(s) >= config_.trip_current_a ? "overcurrent" : nullptr;
 }
 
+#if PHASECHORD_AUDIO
 float AxisController::CurrentElecFrequencyHz() const {
   return status_.position.valid
              ? std::abs(status_.position.velocity_turns_s) * config_.pole_pairs
@@ -459,6 +464,7 @@ const char* AxisController::AudioParameterBlocker(const AxisRequest& r) const {
       r.tone_v, ToneRippleA(r.tone_hz, r.tone_v, snap.elec_speed_hz), snap,
       idle_stream);
 }
+#endif
 
 PHASECHORD_COLD_CTRL
 const char* AxisController::ReadyBlocker(const AxisRequest& request,
@@ -471,7 +477,11 @@ const char* AxisController::ReadyBlocker(const AxisRequest& request,
   }
   if (request.kind == AxisRequestKind::kTone ||
       request.kind == AxisRequestKind::kAudioStart) {
+#if PHASECHORD_AUDIO
     return ToneStateBlocker(s);
+#else
+    return "audio_disabled";
+#endif
   }
   if (request.kind == AxisRequestKind::kCalibrate) {
     CalibrationSettings settings;
@@ -827,9 +837,11 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
         servo_.SetMode(ServoMode::kCurrent);
         status_.state = AxisState::kStopping;
         remote_ = false;
+#if PHASECHORD_AUDIO
         tone_.Reset();
-        status_.tone_active = false;
         audio_.Reset();
+#endif
+        status_.tone_active = false;
         status_.audio_active = false;
         ref_curve_.Reset();
         ref_curve_feedforward_ = true;
@@ -1041,6 +1053,7 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       return true;
     case AxisRequestKind::kCalibrate:
       return StartCalibration(r.calibration, s, blocker);
+#if PHASECHORD_AUDIO
     case AxisRequestKind::kTone: {
       const char* reason = ToneStateBlocker(s);
       if (!reason) {
@@ -1120,6 +1133,16 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
         ResetDrive();
       }
       return true;
+#else
+    case AxisRequestKind::kTone:
+    case AxisRequestKind::kToneStop:
+    case AxisRequestKind::kAudioStart:
+    case AxisRequestKind::kAudioStop:
+      if (blocker) {
+        *blocker = "audio_disabled";
+      }
+      return false;
+#endif
     case AxisRequestKind::kReferenceCurve: {
       if (status_.state != AxisState::kPosition) {
         if (blocker) {
@@ -1582,11 +1605,14 @@ AxisOutput AxisController::StepCalibration(const G431_Snapshot& s,
       status_.state == AxisState::kCalibration ? calibration_cogging_iq_
       : config_.cogging_enabled && config_.cogging_scale_a != 0.0f &&
               status_.state != AxisState::kStopping &&
-              status_.state != AxisState::kImpedance &&
-              status_.state != AxisState::kTone
+              status_.state != AxisState::kImpedance
+#if PHASECHORD_AUDIO
+              && status_.state != AxisState::kTone
+#endif
           ? CoggingCurrentFromCounts(cogging_, cogging_amps_per_count_,
                                      status_.position.fractional_turns)
           : 0.0f;
+#if PHASECHORD_AUDIO
   // 音频只在闭环和空闲发声状态下推进；进入其他状态的路径都已清掉发生器。
   const bool audio_allowed = status_.state == AxisState::kCurrent ||
                              status_.state == AxisState::kPosition ||
@@ -1605,6 +1631,10 @@ AxisOutput AxisController::StepCalibration(const G431_Snapshot& s,
   }
   const float inj_q_v = tone_v + (audio_.d_axis() ? 0.0f : stream_v);
   const float inj_d_v = audio_.d_axis() ? stream_v : 0.0f;
+#else
+  constexpr float inj_q_v = 0.0f;
+  constexpr float inj_d_v = 0.0f;
+#endif
   // 电压前馈用 PLL 积分速度，避开相位校正带来的比例项波动。
   status_.current = servo_.StepCurrent(
       {s.phase[0].amps, s.phase[1].amps, sample_angle, pwm_angle,

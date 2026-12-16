@@ -9,6 +9,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifndef PHASECHORD_AUDIO
+#define PHASECHORD_AUDIO 1
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -40,16 +44,20 @@ void Console_HandleUartIrq(void);
  * 请求按远程命令处理：闭环启动后受 command_timeout_ms 约束，ping 刷新时限，
  * status 等查询只读取状态。 */
 void Axis_Command(const char *line, char *reply, size_t capacity);
+#if PHASECHORD_AUDIO
 /* 由应用实现，处理以 ! 开头的音频流数据帧（不含 CR/LF），不占用 ReplyBuffer。
  */
 void Axis_AudioFrame(const char* line, size_t length);
+#endif
 /* 由应用实现，在串口与 DMA 均空闲时按需生成一条精简推流帧写入 frame。
  * capacity 至少应能容纳完整帧与 NUL；无待发帧时返回 0，否则返回写入长度
  * （小于 capacity 且不含 NUL），不得重入 Console。 */
 size_t Axis_PollStreamFrame(char* frame, size_t capacity);
+#if PHASECHORD_AUDIO
 /* 由应用实现，在串口与 DMA 均空闲且无遥测帧待发时，生成一条 @ 音频水位帧写入
  * frame。 */
 size_t Axis_PollAudioFeedbackFrame(char* frame, size_t capacity);
+#endif
 
 #ifdef __cplusplus
 }

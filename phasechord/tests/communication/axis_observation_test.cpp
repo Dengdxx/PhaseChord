@@ -142,7 +142,8 @@ void TestInfo() {
   Check(json.find(
             "\"pwm_latch_mode\":\"same_valley\",\"pwm_latch_offset_ticks\":0,"
             "\"pwm_cutoff_offset_ticks\":0,") != std::string::npos);
-  Check(json.find("\"encoder_async\":false}\n") != std::string::npos);
+  Check(json.find("\"encoder_async\":false,\"audio\":false}\n") !=
+        std::string::npos);
   Check(static_cast<unsigned>(AxisState::kOpenLoop) == 7 &&
         static_cast<unsigned>(AxisState::kImpedance) == 8 &&
         static_cast<unsigned>(AxisState::kTone) == 9);
@@ -169,6 +170,7 @@ void TestInfo() {
   distinct.cordic_precision_cycles = 5;
   distinct.control_profile = true;
   distinct.encoder_async = true;
+  distinct.audio = true;
   Check(FormatAxisInfoReply(distinct, reply, sizeof(reply)));
   Check(std::strstr(reply, "\"board_uid\":\"0123456789abcdef00000001\"") !=
         nullptr);
@@ -180,7 +182,8 @@ void TestInfo() {
             reply,
             "\"defer_position_outer\":true,\"cache_modulation\":false,"
             "\"cordic_blocking_read\":true,\"cordic_precision_cycles\":5,"
-            "\"control_profile\":true,\"encoder_async\":true}\n") != nullptr);
+            "\"control_profile\":true,\"encoder_async\":true,\"audio\":true}"
+            "\n") != nullptr);
   std::printf("info max reply bytes=%zu (including newline, excluding NUL)\n",
               json.size());
 }

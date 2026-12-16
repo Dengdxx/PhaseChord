@@ -54,6 +54,7 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 | `pwm_latch_offset_ticks`、`pwm_cutoff_offset_ticks` | 采样捕获到锁存、提交截止点的 TIM2 ticks；未成功配置时为 0。 |
 | `defer_position_outer`、`cache_modulation`、`cordic_blocking_read`、`control_profile` | 本构建的外环后置、调制系数缓存、CORDIC 直接阻塞读和分段计时开关，布尔值。 |
 | `encoder_async` | 本构建的编码器预取开关，布尔值，默认 `true`。本拍实际使用的采集方式见 `status.encoder_prefetched`。 |
+| `audio` | 本构建的音频功能总开关（对应 `PHASECHORD_AUDIO`），布尔值，默认 `true`；为 `false` 时单音、提示音序列、`CAN_TONE` 与实时音频流全部编译裁剪。旧版 `fw: 5` 固件省略该字段时上位机按 `true` 处理。 |
 | `cordic_precision_cycles` | CORDIC 精度周期数，5 或 6。 |
 
 提交或切换源码版本后，增量构建会自动刷新提交身份，不需要仅为此重新运行 CMake 配置。身份未变化时不改写私有生成头。记录固件时同时保留协议号、构建提交与类型；`unknown` 不能当作可识别的版本，需补充实际烧录来源。[身份生成](../phasechord/cmake/build_revision.cmake)、[info 应答实现](../phasechord/src/motor/axis_observation.cpp)
@@ -93,6 +94,8 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 | --- | --- | --- | --- | --- |
 | `!` 音频数据帧 | 98 字节（`!` + 96 字符无填充 Base64 + `\n`，解码 72 字节 + CRC-16） | 上位机 -> 固件（连续推流） | 8 字节帧头（`codec`、`sample_count`、`seq`、ADPCM 初始状态）+ 62 字节载荷（IMA-ADPCM 最多 125 采样，PCM8 最多 62 字节采样）；通过独立行缓冲接收，不等待指令应答 | [音频流线协议](../phasechord/src/communication/audio_stream_wire.h) |
 | `@` 音频水位反馈 | 26 字节（`@` + 24 字符无填充 Base64 + `\n`，解码 18 字节，含 CRC-16） | 固件 -> 上位机（100 Hz，停播后补发收尾帧） | `buffered_samples`、`capacity_samples`（1024）、`last_seq`、`rx_packets`、`underruns`、`drops`、`state`、`flags`（激活/d轴/热限制/限压）与 `rms_gain_q12`；仅在串口应答与 `$` 帧空闲时发送 | [音频流线协议](../phasechord/src/communication/audio_stream_wire.h) |
+
+使用 `-DPHASECHORD_AUDIO=OFF` 构建无音频固件时，上述单音、内置提示音序列、`CAN_TONE` 与 `!`/`@` 实时音频流及对应 SRAM 缓冲全部裁剪；此时 `info.audio` 返回 `false`，`ready tone`/`ready audio` 返回 `ready=false` 与 `reason="audio_disabled"`，串口 `tone`/`audio` 命令返回 `{"ok":false,"error":"audio_disabled"}`，`CAN_TONE` 拒绝受理。
 
 ### 状态字段
 

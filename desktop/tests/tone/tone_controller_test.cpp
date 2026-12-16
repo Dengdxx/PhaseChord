@@ -480,6 +480,40 @@ void audioStreamStartsPacesAndStops() {
           "disconnect during active stream locks output unknown");
 }
 
+void infoAudioCapabilityFlag() {
+  SerialSession session;
+  session.select(SerialSession::Source::Calibrated);
+  ToneController controller(&session);
+  const QString uid = u"002900343147501832373433"_s;
+
+  // fw=5 且显式声明 audio=false 时应整页禁用单音、提示音序列和实时音频流。
+  controller.updateDevice(
+      {{"ok", true}, {"fw", 5}, {"board_uid", uid}, {"audio", false}},
+      {{"ok", true}, {"state", "idle"}, {"tone", 0}},
+      {{"ready", false}, {"reason", "audio_disabled"}});
+  const auto disabledSnap = controller.snapshot();
+  require(!disabledSnap.supported && !disabledSnap.audioStreamSupported &&
+              !disabledSnap.melodySupported,
+          "info.audio=false disables tone and audio stream support");
+
+  // 旧版 fw=5 未携带 audio 字段或携带 audio=true 时仍兼容启用。
+  controller.updateDevice({{"ok", true}, {"fw", 5}, {"board_uid", uid}},
+                          {{"ok", true}, {"state", "idle"}, {"tone", 0}},
+                          {{"ready", true}});
+  const auto legacySnap = controller.snapshot();
+  require(legacySnap.supported && legacySnap.audioStreamSupported &&
+              legacySnap.melodySupported,
+          "legacy fw=5 info without audio key keeps audio enabled");
+
+  controller.updateDevice(
+      {{"ok", true}, {"fw", 5}, {"board_uid", uid}, {"audio", true}},
+      {{"ok", true}, {"state", "idle"}, {"tone", 0}}, {{"ready", true}});
+  const auto enabledSnap = controller.snapshot();
+  require(enabledSnap.supported && enabledSnap.audioStreamSupported &&
+              enabledSnap.melodySupported,
+          "info.audio=true enables audio support");
+}
+
 }  // namespace
 
 int main(int argc, char* argv[]) {
@@ -494,6 +528,7 @@ int main(int argc, char* argv[]) {
     emergencyStopDiscardsInFlightStatus();
     verifiesUnknownOutputOnlyForItsBoard();
     audioStreamStartsPacesAndStops();
+    infoAudioCapabilityFlag();
     return 0;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
