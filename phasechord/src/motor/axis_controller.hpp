@@ -120,8 +120,9 @@ struct AxisRequest {
   // kTone 的通道号、频率（Hz）和 q 轴电压幅值（V）。
   // 通道号须小于 ToneGenerator::kChannels，
   // 频率须在 100 Hz 至四分之一 pwm_hz 之间，幅值须为正。
-  // 各通道幅值之和不超过可用相电压幅值的 25%，
-  // 各通道估计电流纹波之和不超过过流余量的一半。
+  // 各通道与音频流之和按轴状态共享同一预算：空闲独占时取可用相压 75% 与
+  // 0.75 * min(current_limit_a, trip_current_a)，闭环叠加时取 25% 相压与
+  // 过流余量的一半。
   unsigned tone_channel = 0;
   float tone_hz = 0.0f, tone_v = 0.0f;
   float audio_sample_hz = 0.0f;  // kAudioStart 的输入音频流采样率（Hz）。
@@ -205,6 +206,7 @@ class AxisController {
     float audio_v = 0.0f;
     float audio_min_hz = 150.0f;
     float elec_speed_hz = 0.0f;
+    bool idle_exclusive = false;
   };
   /** 实时音频流状态只读快照，供前台水位上报与 audio status 查询使用。 */
   struct AudioStatusSnapshot {
@@ -310,8 +312,7 @@ class AxisController {
   const char* PwmBlocker(const G431_Snapshot& sample) const;
 #if PHASECHORD_AUDIO
   const char* AudioBudgetBlocker(float extra_v, float extra_ripple_a,
-                                 const TonePreflightSnapshot& snap,
-                                 bool idle_stream = false) const;
+                                 const TonePreflightSnapshot& snap) const;
   const char* ToneStateBlocker(const G431_Snapshot& sample) const;
   const char* ToneParameterBlocker(const AxisRequest& request,
                                    const TonePreflightSnapshot& snapshot) const;

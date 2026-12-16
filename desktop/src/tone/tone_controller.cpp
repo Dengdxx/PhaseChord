@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "device/serial_session.hpp"
+#include "motor/audio_budget.hpp"
 #include "motor/tone_sequence.hpp"
 
 using namespace Qt::StringLiterals;
@@ -18,8 +19,6 @@ namespace {
 
 constexpr int kReleaseMs = 2;
 constexpr int kPollMs = 250;
-constexpr double kTwoPi = 6.283185307179586;
-constexpr double kInvSqrt3 = 0.5773502691896258;
 
 bool flag(QJsonValue value) { return value.toBool() || value.toInt() == 1; }
 
@@ -226,16 +225,13 @@ ToneController::Snapshot ToneController::snapshot() const {
                          (!positionValid || status_["velocity"_L1].isDouble());
   snap.maxHz = pwm * 0.25;
   snap.bandwidthHz = parameters_["current_bandwidth_hz"_L1].toDouble();
-  const double availableV = std::max(
-      0., ((1. - 2. * minDuty) * vbus - 2. * compensation) * kInvSqrt3);
-  snap.maxVolts = availableV * 0.25;
-  snap.rippleLimitA = std::max(0., (tripCurrent - currentLimit) * 0.5);
-  const bool idleStream =
+  const bool idleExclusive =
       snap.axisState == "idle"_L1 || snap.axisState == "tone"_L1;
-  snap.streamMaxVolts = idleStream ? availableV * 0.75 : snap.maxVolts;
-  snap.streamRippleLimitA =
-      idleStream ? std::max(0., std::min(currentLimit, tripCurrent) * 0.75)
-                 : snap.rippleLimitA;
+  const auto budget = phasechord::ComputeAudioBudget<double>(
+      {vbus, minDuty, compensation, currentLimit, tripCurrent}, idleExclusive);
+  snap.idleBudget = budget.idle_exclusive;
+  snap.maxVolts = budget.max_volts;
+  snap.rippleLimitA = budget.max_ripple_a;
   snap.quantFloorV = pwm > 0 ? vbus / (4250. * 20000. / pwm) : 0;
   snap.electricalHz =
       positionValid ? std::abs(status_["velocity"_L1].toDouble()) * polePairs
@@ -365,11 +361,9 @@ int ToneController::resolveChannel(const Snapshot& snap, int preferred) {
 
 double ToneController::estimate(double hz, double volts,
                                 double electricalHz) const {
-  const double r = parameters_["phase_resistance_ohm"_L1].toDouble();
-  const double l = parameters_["phase_inductance_h"_L1].toDouble();
-  const double effective = std::max(0., hz - electricalHz);
-  const double impedance = std::hypot(r, kTwoPi * effective * l);
-  return impedance > 0 ? volts / impedance : 0;
+  return phasechord::EstimateAudioRippleA<double>(
+      hz, volts, parameters_["phase_resistance_ohm"_L1].toDouble(),
+      parameters_["phase_inductance_h"_L1].toDouble(), electricalHz);
 }
 
 ToneController::Check ToneController::evaluate(const Snapshot& snap,
@@ -387,8 +381,8 @@ ToneController::Check ToneController::evaluate(const Snapshot& snap,
     return rejected(u"tone_duration"_s, u"时长须为 1 至 10000 ms。"_s);
   }
 
-  double volts = 0;
-  double ripple = 0;
+  double volts = snap.stream.active ? snap.stream.streamVolts : 0.0;
+  double ripple = snap.stream.active ? snap.stream.rippleA : 0.0;
   for (size_t i = 0; i < snap.channels.size(); ++i) {
     const auto& channel = snap.channels[i];
     double amplitude = channel.active ? channel.budgetVolts : 0;
@@ -405,7 +399,7 @@ ToneController::Check ToneController::evaluate(const Snapshot& snap,
   if (!(note.volts > 0 && volts <= snap.maxVolts)) {
     result = rejected(u"tone_voltage"_s, u"音频电压超出相压预算。"_s);
   } else if (!(ripple <= snap.rippleLimitA)) {
-    result = rejected(u"tone_current"_s, u"估算纹波超过过流余量预算。"_s);
+    result = rejected(u"tone_current"_s, u"估算纹波超出电流预算。"_s);
   }
   result.totalVolts = volts;
   result.totalRippleA = ripple;
@@ -518,10 +512,10 @@ ToneController::Check ToneController::checkAudioStream(
   const double totalVolts = snap.activeVolts + config.volts;
   const double totalRipple = snap.activeRippleA + ripple;
   Check result{true, {}, {}, totalVolts, totalRipple, ripple};
-  if (!(config.volts > 0.0 && totalVolts <= snap.streamMaxVolts)) {
+  if (!(config.volts > 0.0 && totalVolts <= snap.maxVolts)) {
     result = rejected(u"tone_voltage"_s, u"音频电压超出相压预算。"_s);
-  } else if (!(totalRipple <= snap.streamRippleLimitA)) {
-    result = rejected(u"tone_current"_s, u"估算纹波超过过流余量预算。"_s);
+  } else if (!(totalRipple <= snap.rippleLimitA)) {
+    result = rejected(u"tone_current"_s, u"估算纹波超出电流预算。"_s);
   }
   result.totalVolts = totalVolts;
   result.totalRippleA = totalRipple;

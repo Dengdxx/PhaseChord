@@ -11,6 +11,7 @@
 
 #include "board/control_profile.h"
 #if PHASECHORD_AUDIO
+#include "motor/audio_budget.hpp"
 #include "motor/tone_sequence.hpp"
 #endif
 
@@ -306,6 +307,8 @@ AxisController::TonePreflightSnapshot AxisController::ToneSnapshot() const {
   snap.audio_v = audio_.amplitude_v();
   snap.audio_min_hz = audio_min_hz_;
   snap.elec_speed_hz = CurrentElecFrequencyHz();
+  snap.idle_exclusive =
+      status_.state == AxisState::kIdle || status_.state == AxisState::kTone;
   return snap;
 }
 
@@ -328,16 +331,9 @@ AxisController::AudioStatusSnapshot AxisController::AudioSnapshot() const {
 
 float AxisController::ToneRippleA(float frequency_hz, float amplitude_v,
                                   float elec_speed_hz) const {
-  // 旋转时反向逆 Park 会把 q 轴音频搬移到 f_tone - |f_elec|
-  // 下边带；低于电频率时按最坏直流电阻估。
-  const float speed_hz =
-      std::isfinite(elec_speed_hz) ? std::abs(elec_speed_hz) : 0.0f;
-  const float effective_hz =
-      frequency_hz > speed_hz ? frequency_hz - speed_hz : 0.0f;
-  const float reactance = kTwoPi * effective_hz * config_.phase_inductance_h;
-  return amplitude_v /
-         std::sqrt(config_.phase_resistance_ohm * config_.phase_resistance_ohm +
-                   reactance * reactance);
+  return EstimateAudioRippleA<float>(frequency_hz, amplitude_v,
+                                     config_.phase_resistance_ohm,
+                                     config_.phase_inductance_h, elec_speed_hz);
 }
 
 const char* AxisController::ToneMelodyBlocker(
@@ -383,8 +379,8 @@ const char* AxisController::ToneStateBlocker(const G431_Snapshot& s) const {
 
 PHASECHORD_COLD_CTRL
 const char* AxisController::AudioBudgetBlocker(
-    float extra_v, float extra_ripple_a, const TonePreflightSnapshot& snap,
-    bool idle_stream) const {
+    float extra_v, float extra_ripple_a,
+    const TonePreflightSnapshot& snap) const {
   float total_v = extra_v;
   float total_ripple_a = extra_ripple_a;
   for (unsigned i = 0; i < ToneGenerator::kChannels; ++i) {
@@ -394,21 +390,14 @@ const char* AxisController::AudioBudgetBlocker(
                                     snap.elec_speed_hz);
     }
   }
-  const float available_v =
-      ((1.0f - 2.0f * config_.min_duty) * config_.bus_voltage_v -
-       2.0f * config_.deadtime_comp_v) *
-      kInvSqrt3;
-  // 空闲纯发声（Iq=0）独占绕组，相压放宽至 75%、纹波放宽至 0.75 *
-  // min(current_limit_a, trip_current_a)； 闭环叠加与单音/和弦沿用保守余量。
-  const float max_v = idle_stream ? 0.75f * available_v : 0.25f * available_v;
-  const float max_ripple_a =
-      idle_stream
-          ? 0.75f * std::min(config_.current_limit_a, config_.trip_current_a)
-          : 0.5f * (config_.trip_current_a - config_.current_limit_a);
-  if (!(total_v <= max_v)) {
+  const auto budget = ComputeAudioBudget<float>(
+      {config_.bus_voltage_v, config_.min_duty, config_.deadtime_comp_v,
+       config_.current_limit_a, config_.trip_current_a},
+      snap.idle_exclusive);
+  if (!(total_v <= budget.max_volts)) {
     return "tone_voltage";
   }
-  if (!(total_ripple_a <= max_ripple_a)) {
+  if (!(total_ripple_a <= budget.max_ripple_a)) {
     return "tone_current";
   }
   return nullptr;
@@ -458,11 +447,8 @@ const char* AxisController::AudioParameterBlocker(const AxisRequest& r) const {
     return "tone_voltage";
   }
   const auto snap = ToneSnapshot();
-  const bool idle_stream =
-      status_.state == AxisState::kIdle || status_.state == AxisState::kTone;
   return AudioBudgetBlocker(
-      r.tone_v, ToneRippleA(r.tone_hz, r.tone_v, snap.elec_speed_hz), snap,
-      idle_stream);
+      r.tone_v, ToneRippleA(r.tone_hz, r.tone_v, snap.elec_speed_hz), snap);
 }
 #endif
 

@@ -12,6 +12,7 @@
 
 #include "cli/cli.hpp"
 #include "communication/can_protocol.h"
+#include "motor/audio_budget.hpp"
 #include "motor/tone_sequence.hpp"
 
 using namespace Qt::StringLiterals;
@@ -872,11 +873,55 @@ QJsonObject SerialSession::simulatedToneCommand(const QString& command) {
               {u"underruns"_s, static_cast<int>(simulated_audio_.underruns)},
               {u"drops"_s, static_cast<int>(simulated_audio_.drops)}};
     }
-    const auto ready = fixture(u"tone"_s);
-    if (!ready.value(u"ready"_s).toBool()) {
-      return reject(ready.value(u"reason"_s).toString());
+  }
+  if (args[0] == u"tone"_s && args[1] == u"stop"_s) {
+    for (auto& tone : simulated_tones_) {
+      tone.ends_at = std::min(tone.ends_at, now + release_ms);
     }
-    const auto p = simulated_parameters_.value(source_);
+    return {{u"ok"_s, true}};
+  }
+  const auto ready = fixture(u"tone"_s);
+  if (!ready.value(u"ready"_s).toBool()) {
+    return reject(ready.value(u"reason"_s).toString());
+  }
+
+  const auto p = simulated_parameters_.value(source_);
+  const double resistance = p.value(u"phase_resistance_ohm"_s).toDouble();
+  const double inductance = p.value(u"phase_inductance_h"_s).toDouble();
+  const auto budget = phasechord::ComputeAudioBudget<double>(
+      {p.value(u"bus_voltage_v"_s).toDouble(),
+       p.value(u"min_duty"_s).toDouble(),
+       p.value(u"deadtime_comp_v"_s).toDouble(),
+       p.value(u"current_limit_a"_s).toDouble(),
+       p.value(u"trip_current_a"_s).toDouble()},
+      true);
+  const auto ripple = [resistance, inductance](double hz, double v) {
+    return phasechord::EstimateAudioRippleA<double>(hz, v, resistance,
+                                                    inductance);
+  };
+  const auto checkBudget = [&](double extra_v, double extra_a,
+                               int skip_channel) -> QString {
+    double total_v = extra_v;
+    double total_a = extra_a;
+    if (simulated_audio_.active) {
+      total_v += simulated_audio_.volts;
+      total_a += ripple(simulated_audio_.min_hz, simulated_audio_.volts);
+    }
+    for (int index = 0; index < static_cast<int>(simulated_tones_.size());
+         ++index) {
+      const auto& tone = simulated_tones_[index];
+      if (index != skip_channel && tone.ends_at > now) {
+        total_v += tone.volts;
+        total_a += ripple(tone.hz, tone.volts);
+      }
+    }
+    if (!(total_v <= budget.max_volts)) {
+      return u"tone_voltage"_s;
+    }
+    return total_a <= budget.max_ripple_a ? QString{} : u"tone_current"_s;
+  };
+
+  if (args[0] == u"audio"_s) {
     const double pwmHz = p.value(u"pwm_hz"_s).toDouble();
     const double sampleHz = args[2].toDouble();
     const double volts = args[3].toDouble();
@@ -888,32 +933,12 @@ QJsonObject SerialSession::simulatedToneCommand(const QString& command) {
     if (!(minHz >= 100.0 && minHz <= pwmHz / 4.0)) {
       return reject(u"audio_frequency"_s);
     }
-    const double resistance = p.value(u"phase_resistance_ohm"_s).toDouble();
-    const double inductance = p.value(u"phase_inductance_h"_s).toDouble();
-    const double available_v = ((1 - 2 * p.value(u"min_duty"_s).toDouble()) *
-                                    p.value(u"bus_voltage_v"_s).toDouble() -
-                                2 * p.value(u"deadtime_comp_v"_s).toDouble()) /
-                               std::sqrt(3.0);
-    const double available_a =
-        std::min(p.value(u"current_limit_a"_s).toDouble(),
-                 p.value(u"trip_current_a"_s).toDouble()) *
-        0.75;
-    const auto ripple = [resistance, inductance](double hz, double v) {
-      return v / std::hypot(resistance, 2 * std::acos(-1.0) * hz * inductance);
-    };
-    double total_v = volts;
-    double total_a = ripple(minHz, volts);
-    for (const auto& tone : simulated_tones_) {
-      if (tone.ends_at > now) {
-        total_v += tone.volts;
-        total_a += ripple(tone.hz, tone.volts);
-      }
-    }
-    if (!(volts > 0.0 && total_v <= available_v * 0.75)) {
+    if (!(volts > 0.0)) {
       return reject(u"tone_voltage"_s);
     }
-    if (!(total_a <= available_a)) {
-      return reject(u"tone_current"_s);
+    if (const auto reason = checkBudget(volts, ripple(minHz, volts), -1);
+        !reason.isEmpty()) {
+      return reject(reason);
     }
     simulated_audio_ = {};
     simulated_audio_.active = true;
@@ -931,31 +956,6 @@ QJsonObject SerialSession::simulatedToneCommand(const QString& command) {
                                      {u"prime"_s, 256},
                                      {u"ripple_a"_s, ripple(minHz, volts)}}}};
   }
-  if (args[1] == u"stop"_s) {
-    for (auto& tone : simulated_tones_) {
-      tone.ends_at = std::min(tone.ends_at, now + release_ms);
-    }
-    return {{u"ok"_s, true}};
-  }
-  const auto ready = fixture(u"tone"_s);
-  if (!ready.value(u"ready"_s).toBool()) {
-    return reject(ready.value(u"reason"_s).toString());
-  }
-
-  const auto p = simulated_parameters_.value(source_);
-  const double resistance = p.value(u"phase_resistance_ohm"_s).toDouble();
-  const double inductance = p.value(u"phase_inductance_h"_s).toDouble();
-  const double available_v = ((1 - 2 * p.value(u"min_duty"_s).toDouble()) *
-                                  p.value(u"bus_voltage_v"_s).toDouble() -
-                              2 * p.value(u"deadtime_comp_v"_s).toDouble()) /
-                             std::sqrt(3.0);
-  const double available_a = (p.value(u"trip_current_a"_s).toDouble() -
-                              p.value(u"current_limit_a"_s).toDouble()) /
-                             2;
-  const auto ripple = [resistance, inductance](double hz, double volts) {
-    return volts /
-           std::hypot(resistance, 2 * std::acos(-1.0) * hz * inductance);
-  };
 
   const bool melody = args[1] == u"play"_s;
   bool valid_channel = true;
@@ -972,23 +972,13 @@ QJsonObject SerialSession::simulatedToneCommand(const QString& command) {
     if (duration < 1 || duration > 10000) {
       return u"tone_duration"_s;
     }
+    if (!(volts > 0.0)) {
+      return u"tone_voltage"_s;
+    }
     const auto& current = simulated_tones_[channel];
     const auto peak =
         current.ends_at > now ? std::max(volts, current.volts) : volts;
-    double total_v = peak;
-    double total_a = ripple(hz, peak);
-    for (int index = 0; index < static_cast<int>(simulated_tones_.size());
-         ++index) {
-      const auto& tone = simulated_tones_[index];
-      if (index != channel && tone.ends_at > now) {
-        total_v += tone.volts;
-        total_a += ripple(tone.hz, tone.volts);
-      }
-    }
-    if (!(volts > 0 && total_v <= available_v / 4)) {
-      return u"tone_voltage"_s;
-    }
-    return total_a <= available_a ? QString{} : u"tone_current"_s;
+    return checkBudget(peak, ripple(hz, peak), channel);
   };
 
   if (melody) {

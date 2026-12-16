@@ -121,7 +121,7 @@ void chordWaitsForEachAcceptance() {
   // 在首音受理后改小模拟母线预算，证明每个后续音仍须收到板端受理。
   QObject::connect(&controller, &ToneController::changed, &session, [&] {
     if (controller.snapshot().channels[0].hasNote) {
-      session.applySimulatedParameters({{"bus_voltage_v", 2}});
+      session.applySimulatedParameters({{"bus_voltage_v", 1}});
     }
   });
   controller.playChord(chord);
@@ -412,8 +412,10 @@ void audioStreamStartsPacesAndStops() {
   cfg.dAxis = false;
   cfg.minHz = 180.0;
 
-  require(controller.snapshot().streamMaxVolts > controller.snapshot().maxVolts,
-          "idle audio stream exposes enlarged voltage headroom");
+  const auto idleSnap = controller.snapshot();
+  require(idleSnap.idleBudget && controller.checkTone({0, 1000, 2.0, 200}).ok &&
+              controller.checkAudioStream(cfg).ok,
+          "idle tone and audio stream share enlarged 75% budget");
 
   auto badRate = cfg;
   badRate.sampleRateHz = 2000;
@@ -438,6 +440,8 @@ void audioStreamStartsPacesAndStops() {
           "stream activates and pumps packets with @ feedback");
 
   const auto runningSnap = controller.snapshot();
+  require(controller.checkTone({0, 500, 0.80, 200}).code == u"tone_current"_s,
+          "active stream ripples count toward shared tone budget");
   require(runningSnap.stream.capacitySamples == 1024,
           "running stream exposes 1024-sample capacity");
   require(runningSnap.stream.drops == 0 && runningSnap.stream.underruns == 0,
@@ -478,6 +482,25 @@ void audioStreamStartsPacesAndStops() {
               dropController.snapshot().outputLocked &&
               !dropController.snapshot().stream.active,
           "disconnect during active stream locks output unknown");
+
+  // 闭环运行时（state=current）自动回落至 25% 相压 / 50% 过流余量。
+  SerialSession closedSession;
+  closedSession.select(SerialSession::Source::Calibrated);
+  ToneController closedCtrl(&closedSession);
+  closedCtrl.updateDevice(
+      {{"ok", true}, {"fw", 5}, {"board_uid", u"002900343147501832373433"_s}},
+      {{"ok", true},
+       {"state", "current"},
+       {"tone", 0},
+       {"pwm_hz", 20000},
+       {"position_valid", 0}},
+      {{"ready", true}},
+      closedSession.simulatedSnapshot()["parameters"_L1].toObject());
+  const auto closedSnap = closedCtrl.snapshot();
+  require(
+      !closedSnap.idleBudget &&
+          closedCtrl.checkTone({0, 1000, 1.5, 200}).code == u"tone_voltage"_s,
+      "closed-loop state reverts to strict 25% voltage budget");
 }
 
 void infoAudioCapabilityFlag() {

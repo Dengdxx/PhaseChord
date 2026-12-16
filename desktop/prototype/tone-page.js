@@ -118,10 +118,15 @@
     const tripA = Number(scalars.trip_current_a || 0);
     const bwHz = Number(scalars.current_bandwidth_hz || 200);
 
+    const axisState = readback?.status?.state || 'idle';
+    const idleBudget = axisState === 'idle' || axisState === 'tone';
     const maxHz = Math.max(100, pwmHz * 0.25);
-    const availableV = ((1 - 2 * minDuty) * busV - 2 * deadCompV) * SQRT3_INV;
-    const maxVolts = Math.max(0, 0.25 * availableV);
-    const rippleLimitA = Math.max(0, 0.5 * (tripA - limitA));
+    const availableV = Math.max(0, ((1 - 2 * minDuty) * busV - 2 * deadCompV) * SQRT3_INV);
+    const maxVolts = Math.max(0, (idleBudget ? 0.75 : 0.25) * availableV);
+    const rippleLimitA = Math.max(
+      0,
+      idleBudget ? 0.75 * Math.min(limitA, tripA) : 0.5 * (tripA - limitA)
+    );
     const quantFloorV = Math.max(0, busV / 4250);
     const continuousLimitA = Math.max(0.05, 0.5 * limitA);
 
@@ -148,7 +153,7 @@
     const linkMode = window.guideUI?.linkMode?.() || 'serial';
     const supported = !readback || readback.info?.tone !== 0;
     return {
-      ds, readback, scalars, pwmHz, bwHz, maxHz, maxVolts, rippleLimitA, quantFloorV, continuousLimitA,
+      ds, readback, scalars, pwmHz, bwHz, maxHz, idleBudget, maxVolts, rippleLimitA, quantFloorV, continuousLimitA,
       activeCount, activeVolts, activeRippleA, streamActive, streamRippleA, linkMode,
       spinRunning: Boolean(window.SpinGuide?.running?.()),
       supported,
@@ -169,8 +174,8 @@
       case 'tone_channel': return '通道须为 0 至 3（tone_channel）';
       case 'tone_frequency': return `频率须在 100–${Math.round(snap.maxHz)} Hz（tone_frequency）`;
       case 'tone_duration': return '时长须为 1–10000 ms（tone_duration）';
-      case 'tone_voltage': return `总幅值超过相压 25%（上限 ${snap.maxVolts.toFixed(2)} V · tone_voltage）`;
-      case 'tone_current': return `估算纹波超过过流余量 50%（上限 ${(snap.rippleLimitA * 1000).toFixed(0)} mA · tone_current）`;
+      case 'tone_voltage': return `总幅值超出相压预算（上限 ${snap.maxVolts.toFixed(2)} V · tone_voltage）`;
+      case 'tone_current': return `估算纹波超出电流预算（上限 ${(snap.rippleLimitA * 1000).toFixed(0)} mA · tone_current）`;
       case 'tone_melody': return '未知内置序列（tone_melody）';
       case 'tone_unsupported': return '当前固件未启用音频能力（info.tone = 0）';
       case 'tone_state': return '当前轴状态禁止音频注入（tone_state）';
@@ -848,12 +853,12 @@
               <div class="tone-budget-hint">PWM 量化底限约 ${(snap.quantFloorV * 1000).toFixed(1)} mV</div>
             </div>
             <div class="tone-budget-cell">
-              <div class="tone-budget-head"><span>总注入电压</span><span>可用相压 25%</span></div>
+              <div class="tone-budget-head"><span>总注入电压</span><span>${snap.idleBudget ? '空闲相压 75%' : '闭环相压 25%'}</span></div>
               <div class="tone-budget-val">${meterVolts.toFixed(2)} / ${snap.maxVolts.toFixed(2)} <small>V</small></div>
               <div class="tone-meter" data-level="${levelTag(vRatio)}"><i style="width:${Math.min(100, vRatio * 100).toFixed(0)}%"></i></div>
             </div>
             <div class="tone-budget-cell">
-              <div class="tone-budget-head"><span>估算电流纹波</span><span>过流余量 50%</span></div>
+              <div class="tone-budget-head"><span>估算电流纹波</span><span>${snap.idleBudget ? '空闲限流 75%' : '过流余量 50%'}</span></div>
               <div class="tone-budget-val">${(meterRipple * 1000).toFixed(0)} / ${(snap.rippleLimitA * 1000).toFixed(0)} <small>mA</small></div>
               <div class="tone-meter" data-level="${levelTag(iRatio)}"><i style="width:${Math.min(100, iRatio * 100).toFixed(0)}%"></i></div>
             </div>

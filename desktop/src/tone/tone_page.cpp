@@ -313,8 +313,8 @@ QWidget* TonePage::buildBudgets() {
     }
     row->addWidget(cell, 1);
   }
-  budgets_[1].context->setText(u"可用相压 25%"_s);
-  budgets_[2].context->setText(u"过流余量 50%"_s);
+  budgets_[1].context->setText(u"相压预算"_s);
+  budgets_[2].context->setText(u"电流纹波预算"_s);
   return frame;
 }
 
@@ -819,14 +819,19 @@ void TonePage::refresh() {
                                       state.quantFloorV * 1000, 0, 'f', 1)
                                 : u"等待读取设备参数"_s);
   const bool active_output = active_count > 0 || state.stream.active;
-  const bool stream_budget = state.stream.active && active_count == 0;
-  const double max_volts =
-      stream_budget ? state.streamMaxVolts : state.maxVolts;
+  const double max_volts = state.maxVolts;
   const double volts = active_output ? state.activeVolts : custom.totalVolts;
   const double milliamps =
       1000 * (active_output ? state.activeRippleA : custom.totalRippleA);
-  const double ripple_limit =
-      1000 * (stream_budget ? state.streamRippleLimitA : state.rippleLimitA);
+  const double ripple_limit = 1000 * state.rippleLimitA;
+  SetText(budgets_[1].context,
+          has_budget
+              ? (state.idleBudget ? u"空闲相压 75%"_s : u"闭环相压 25%"_s)
+              : u"相压预算"_s);
+  SetText(budgets_[2].context,
+          has_budget
+              ? (state.idleBudget ? u"空闲限流 75%"_s : u"过流余量 50%"_s)
+              : u"电流纹波预算"_s);
   SetText(budgets_[1].value,
           has_budget
               ? u"%1 / %2 V"_s.arg(volts, 0, 'f', 2).arg(max_volts, 0, 'f', 2)
@@ -947,8 +952,8 @@ void TonePage::refresh() {
           : stream_check.ok
               ? u"流预检通过 · 估算纹波 %1 / %2 mA · 相压上限 %3 V"_s
                     .arg(stream_check.worstRippleA * 1000.0, 0, 'f', 0)
-                    .arg(state.streamRippleLimitA * 1000.0, 0, 'f', 0)
-                    .arg(state.streamMaxVolts, 0, 'f', 2)
+                    .arg(state.rippleLimitA * 1000.0, 0, 'f', 0)
+                    .arg(state.maxVolts, 0, 'f', 2)
               : stream_check.message);
   SetState(audio_validation_, "invalid",
            !st.active && !stream_check.ok &&

@@ -1898,20 +1898,31 @@ void TestToneMelodyPreflight() {
   config.phase_inductance_h = 0.0001f;
   AxisFixture f(config);
   const auto& alert = *FindToneMelody("alert");
+  // 空闲独占发声使用放宽预算（0.75 * available_v，0.75 * current_limit_a =
+  // 3.0 A）：2.5 V 全程通过，2.8 V 首音 880 Hz 通过但后续 660 Hz 超 3.0 A。
+  Check(!f.axis.ToneMelodyBlocker(alert, 2.5f),
+        "idle melody preflight uses enlarged 75% budget");
+  const auto* idle_reason = f.axis.ToneMelodyBlocker(alert, 2.8f);
+  Check(idle_reason && std::strcmp(idle_reason, "tone_current") == 0 &&
+            f.axis.idle() && !f.axis.status().tone_active,
+        "idle melody preflight rejects notes exceeding 0.75 * limit");
+
+  // 进入闭环后切回严格的 1/4 相压与 1/2 过流余量（0.5 A）。
+  Check(f.Request(AxisRequestKind::kStartCurrent),
+        "start current mode for strict melody preflight");
+  f.Enable();
   Check(f.axis.ToneRippleA(880.0f, 0.46f) < 0.5f &&
             f.axis.ToneRippleA(660.0f, 0.46f) > 0.5f,
         "a later alert note can exceed the current margin when its first note "
         "fits");
   const auto* reason = f.axis.ToneMelodyBlocker(alert, 0.46f);
   Check(
-      reason && std::strcmp(reason, "tone_current") == 0 && f.axis.idle() &&
+      reason && std::strcmp(reason, "tone_current") == 0 &&
+          f.axis.status().state == AxisState::kCurrent &&
           !f.axis.status().tone_active,
       "preflight rejects the whole melody before starting a partial sequence");
   Check(!f.axis.ToneMelodyBlocker(alert, 0.44f),
         "preflight accepts a melody whose every note fits the current margin");
-  Check(f.Request(AxisRequestKind::kStartCurrent),
-        "start current mode before overlaying another tone channel");
-  f.Enable();
   Check(f.axis.Request(ToneRequest(100.0f, 0.4f, 100, 1), f.sample),
         "another tone channel can already occupy part of the current margin");
   Check(f.axis.ToneMelodyBlocker(alert, 0.44f),
@@ -2097,9 +2108,12 @@ void TestIdleTone() {
   f.sample.pwm_enabled = false;
 
   // idle 下尚未完成开桥握手即收到 tone stop，须立即退回空闲且绝不能触发开桥。
-  Check(f.axis.Request(ToneRequest(1000.0f, 0.5f, 10000), f.sample) &&
+  // 同时验证空闲单音与实时流共用放宽的 75% 相压 / 限流预算（可受理 2.0 V）。
+  CheckToneRejected(f, ToneRequest(5000.0f, 3.7f, 100), "tone_voltage");
+  CheckToneRejected(f, ToneRequest(100.0f, 3.2f, 100), "tone_current");
+  Check(f.axis.Request(ToneRequest(1000.0f, 2.0f, 10000), f.sample) &&
             f.axis.status().state == AxisState::kTone && !f.sample.pwm_enabled,
-        "idle tone enters kTone before PWM enables");
+        "idle tone enters kTone at enlarged 2.0 V headroom before PWM enables");
   Check(f.Request(AxisRequestKind::kToneStop) && f.axis.idle() &&
             !f.axis.status().tone_active && Off(f.Step()),
         "stopping an unstarted idle tone returns to idle without arming PWM");
@@ -3397,12 +3411,24 @@ void TestAudioStreamLifecycleAndBudget() {
                 AudioStreamPlayer::kCapacity,
         "audio snapshot exposes active capacity");
 
-  // 与已启动的音频流叠加单音时，单音预算须计入流占用。
-  Check(!f.axis.Request(ToneRequest(500.0f, 0.25f), f.sample, &blocker) &&
+  // 与已启动的音频流叠加单音时，单音与实时流共用同一放宽后的空闲预算。
+  Check(!f.axis.Request(ToneRequest(500.0f, 2.3f), f.sample, &blocker) &&
             blocker && std::strcmp(blocker, "tone_current") == 0,
-        "tone preflight shares current ripple budget with active audio stream");
+        "tone preflight shares idle ripple budget with active audio stream");
+  Check(!f.axis.Request(ToneRequest(2000.0f, 3.3f), f.sample, &blocker) &&
+            blocker && std::strcmp(blocker, "tone_voltage") == 0,
+        "tone preflight shares idle voltage budget with active audio stream");
 
   f.Enable();
+  Check(f.axis.Request(ToneRequest(500.0f, 0.25f), f.sample, &blocker) &&
+            f.axis.status().tone_active && f.axis.status().audio_active,
+        "idle tone within shared 75% headroom coexists with audio stream");
+  Check(f.Request(AxisRequestKind::kToneStop),
+        "stop overlay tone before checking dc stream output");
+  f.Run(50);
+  Check(!f.axis.status().tone_active && f.axis.status().audio_active &&
+            f.axis.status().state == AxisState::kTone,
+        "overlay tone release keeps active audio stream in kTone");
   std::array<std::int16_t, AudioStreamPlayer::kPrimeSamples> dc_half{};
   dc_half.fill(32767);
   Check(f.axis.PushAudioSamples(dc_half.data(), dc_half.size(), 1),

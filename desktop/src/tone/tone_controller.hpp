@@ -107,10 +107,9 @@ class ToneController : public QObject {
     int melodyStep = -1;
     double maxHz = 0;
     double bandwidthHz = 0;
+    bool idleBudget = false;
     double maxVolts = 0;
     double rippleLimitA = 0;
-    double streamMaxVolts = 0;
-    double streamRippleLimitA = 0;
     double quantFloorV = 0;
     double electricalHz = 0;
     std::array<Channel, 4> channels;
