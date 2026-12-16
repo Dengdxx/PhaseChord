@@ -54,7 +54,8 @@ switch ($Command) {
             throw 'probe 范围须四字节对齐，且完整位于 STM32G431 的 SRAM 或 CCM 内。'
         }
         $hex = '0x{0:x8}' -f $value
-        & $openocd @cfg -c "init; mdw $hex $Words; shutdown"
+        # OpenOCD 0.12.0 在 -c 批处理下执行 mdw 仅返回文本而不打印，须经 echo 输出。
+        & $openocd @cfg -c "init; echo [mdw $hex $Words]; shutdown"
     }
     'help' {
         Write-Host '用法：.\ocd.ps1 flash [ELF 路径] | erase | probe -Address 地址 [-Words 数量]'
