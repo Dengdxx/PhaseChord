@@ -52,7 +52,8 @@ ToneController::ToneController(SerialSession* session, QObject* parent)
   clock_.start();
   timer_.setInterval(25);
   connect(&timer_, &QTimer::timeout, this, &ToneController::advance);
-  audioPumpTimer_.setInterval(10);
+  audioPumpTimer_.setTimerType(Qt::PreciseTimer);
+  audioPumpTimer_.setInterval(5);
   connect(&audioPumpTimer_, &QTimer::timeout, this,
           &ToneController::pumpAudioFrames);
   connect(session_, &SerialSession::audioFeedbackReceived, this,
@@ -223,9 +224,16 @@ ToneController::Snapshot ToneController::snapshot() const {
                          (!positionValid || status_["velocity"_L1].isDouble());
   snap.maxHz = pwm * 0.25;
   snap.bandwidthHz = parameters_["current_bandwidth_hz"_L1].toDouble();
-  snap.maxVolts = std::max(
-      0., ((1. - 2. * minDuty) * vbus - 2. * compensation) * kInvSqrt3 * 0.25);
+  const double availableV = std::max(
+      0., ((1. - 2. * minDuty) * vbus - 2. * compensation) * kInvSqrt3);
+  snap.maxVolts = availableV * 0.25;
   snap.rippleLimitA = std::max(0., (tripCurrent - currentLimit) * 0.5);
+  const bool idleStream =
+      snap.axisState == "idle"_L1 || snap.axisState == "tone"_L1;
+  snap.streamMaxVolts = idleStream ? availableV * 0.75 : snap.maxVolts;
+  snap.streamRippleLimitA =
+      idleStream ? std::max(0., std::min(currentLimit, tripCurrent) * 0.75)
+                 : snap.rippleLimitA;
   snap.quantFloorV = pwm > 0 ? vbus / (4250. * 20000. / pwm) : 0;
   snap.electricalHz =
       positionValid ? std::abs(status_["velocity"_L1].toDouble()) * polePairs
@@ -314,7 +322,7 @@ ToneController::Snapshot ToneController::snapshot() const {
     st.bufferedSamples = streamFeedback_.buffered_samples;
     st.capacitySamples = streamFeedback_.capacity_samples > 0
                              ? streamFeedback_.capacity_samples
-                             : 512;
+                             : streamCapacitySamples_;
     st.rxPackets = streamFeedback_.rx_packets;
     st.underruns = streamFeedback_.underruns;
     st.drops = streamFeedback_.drops;
@@ -508,9 +516,9 @@ ToneController::Check ToneController::checkAudioStream(
   const double totalVolts = snap.activeVolts + config.volts;
   const double totalRipple = snap.activeRippleA + ripple;
   Check result{true, {}, {}, totalVolts, totalRipple, ripple};
-  if (!(config.volts > 0.0 && totalVolts <= snap.maxVolts)) {
+  if (!(config.volts > 0.0 && totalVolts <= snap.streamMaxVolts)) {
     result = rejected(u"tone_voltage"_s, u"音频电压超出相压预算。"_s);
-  } else if (!(totalRipple <= snap.rippleLimitA)) {
+  } else if (!(totalRipple <= snap.streamRippleLimitA)) {
     result = rejected(u"tone_current"_s, u"估算纹波超过过流余量预算。"_s);
   }
   result.totalVolts = totalVolts;
@@ -552,8 +560,10 @@ bool ToneController::startAudioStream(const AudioStreamConfig& config) {
   streamAckedFrame_ = 0;
   streamAckedSamples_ = 0;
   streamFeedback_ = {};
+  streamCapacitySamples_ = 1024;
   streamHasFeedback_ = false;
   streamDrainDeadlineMs_ = 0;
+  streamLastUiEmitMs_ = 0;
   submit(Request::AudioStart,
          u"audio start %1 %2 %3 %4"_s.arg(config.sampleRateHz)
              .arg(number(config.volts))
@@ -748,6 +758,10 @@ void ToneController::finished(bool received, const QJsonObject& result,
   } else if (request == Request::AudioStart) {
     streamActive_ = true;
     streamLastFeedbackMs_ = now;
+    streamLastUiEmitMs_ = now;
+    const int reportedCap =
+        result["audio"_L1].toObject()["capacity"_L1].toInt(0);
+    streamCapacitySamples_ = reportedCap > 0 ? reportedCap : 512;
     if (streamStopQueued_) {
       streamSending_ = false;
       message_ = u"音频流已请求停止，等待关闭。"_s;
@@ -900,7 +914,16 @@ void ToneController::stopLocalAudioStream() {
 
 void ToneController::onAudioFeedback(const AudioFeedback& feedback) {
   if (!streamActive_) return;
+  const bool firstFeedback = !streamHasFeedback_;
+  const bool stateOrErrorChanged =
+      firstFeedback || streamFeedback_.state != feedback.state ||
+      streamFeedback_.flags != feedback.flags ||
+      streamFeedback_.underruns != feedback.underruns ||
+      streamFeedback_.drops != feedback.drops;
   streamFeedback_ = feedback;
+  if (feedback.capacity_samples > 0U) {
+    streamCapacitySamples_ = static_cast<int>(feedback.capacity_samples);
+  }
   streamHasFeedback_ = true;
   streamLastFeedbackMs_ = clock_.elapsed();
 
@@ -931,8 +954,14 @@ void ToneController::onAudioFeedback(const AudioFeedback& feedback) {
     }
     return;
   }
+  const qint64 prevEmitMs = streamLastUiEmitMs_;
   pumpAudioFrames();
-  emit changed();
+  const qint64 now = clock_.elapsed();
+  if (streamLastUiEmitMs_ == prevEmitMs &&
+      (stateOrErrorChanged || now - streamLastUiEmitMs_ >= 40)) {
+    streamLastUiEmitMs_ = now;
+    emit changed();
+  }
 }
 
 void ToneController::pumpAudioFrames() {
@@ -975,13 +1004,22 @@ void ToneController::pumpAudioFrames() {
                          : 0.0;
   double estimatedFill = std::max(0.0, baseFill + inFlight - estimatedConsumed);
 
-  // 目标保持在约 60..75% 环形深度（380/512），兼顾抗串口抖动与零溢出。
-  constexpr double kTargetFill = 380.0;
+  // 按固件环容量的 75%（如 768/1024）作为目标水位，并限制单次突发不超 RX
+  // DMA 环余量。
+  const double capacity = static_cast<double>(
+      streamHasFeedback_ && streamFeedback_.capacity_samples > 0U
+          ? streamFeedback_.capacity_samples
+          : streamCapacitySamples_);
+  const double targetFill = std::clamp(std::floor(capacity * 0.75), 256.0,
+                                       std::max(256.0, capacity - 128.0));
+  constexpr int kMaxFramesPerPump = 4;
+  int sent = 0;
   bool pushed = false;
-  while (streamNextFrame_ < streamPacketizer_.totalFrames()) {
+  while (sent < kMaxFramesPerPump &&
+         streamNextFrame_ < streamPacketizer_.totalFrames()) {
     const double nextCount =
         static_cast<double>(streamPacketizer_.frameAt(streamNextFrame_).count);
-    if (estimatedFill + nextCount > kTargetFill) {
+    if (estimatedFill + nextCount > targetFill) {
       break;
     }
     if (!session_->sendAudioFrame(
@@ -990,18 +1028,22 @@ void ToneController::pumpAudioFrames() {
     }
     estimatedFill += nextCount;
     ++streamNextFrame_;
+    ++sent;
     pushed = true;
   }
 
+  bool finishedSending = false;
   if (streamNextFrame_ >= streamPacketizer_.totalFrames()) {
     streamSending_ = false;
+    finishedSending = true;
     const auto drainMs = static_cast<qint64>(std::ceil(
                              estimatedFill * 1000.0 /
                              std::max(4000, streamConfig_.sampleRateHz))) +
                          120;
     streamDrainDeadlineMs_ = now + drainMs;
   }
-  if (pushed) {
+  if (finishedSending || (pushed && now - streamLastUiEmitMs_ >= 40)) {
+    streamLastUiEmitMs_ = now;
     emit changed();
   }
 }

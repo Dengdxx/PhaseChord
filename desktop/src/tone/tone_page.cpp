@@ -577,7 +577,7 @@ QWidget* TonePage::buildMelodies() {
   stream_grid->addWidget(audio_axis_, 1, 2);
   stream_grid->addWidget(Label(u"幅值"_s, "muted"), 2, 0);
   stream_grid->addWidget(Label(u"最低频"_s, "muted"), 2, 1);
-  stream_grid->addWidget(NumberField(audio_volts_, u"0.25"_s, u"V"_s,
+  stream_grid->addWidget(NumberField(audio_volts_, u"0.80"_s, u"V"_s,
                                      u"音频流幅值"_s, u"toneAudioVolts"_s),
                          3, 0);
   stream_grid->addWidget(
@@ -609,7 +609,7 @@ QWidget* TonePage::buildMelodies() {
   auto* buf_row = CompactRow(6);
   audio_buffer_ = Meter("budgetMeter");
   audio_buffer_->setObjectName(u"toneAudioBuffer"_s);
-  audio_telemetry_ = Label(u"缓冲 0/512 · 欠载 0 · 丢包 0"_s, "codeMuted");
+  audio_telemetry_ = Label(u"缓冲 0/1024 · 欠载 0 · 丢包 0"_s, "codeMuted");
   audio_telemetry_->setObjectName(u"toneAudioTelemetry"_s);
   buf_row->addWidget(audio_buffer_, 1);
   buf_row->addWidget(audio_telemetry_);
@@ -819,20 +819,23 @@ void TonePage::refresh() {
                                       state.quantFloorV * 1000, 0, 'f', 1)
                                 : u"等待读取设备参数"_s);
   const bool active_output = active_count > 0 || state.stream.active;
+  const bool stream_budget = state.stream.active && active_count == 0;
+  const double max_volts = stream_budget ? state.streamMaxVolts : state.maxVolts;
   const double volts = active_output ? state.activeVolts : custom.totalVolts;
   const double milliamps =
       1000 * (active_output ? state.activeRippleA : custom.totalRippleA);
-  const double ripple_limit = 1000 * state.rippleLimitA;
+  const double ripple_limit =
+      1000 * (stream_budget ? state.streamRippleLimitA : state.rippleLimitA);
   SetText(
       budgets_[1].value,
       has_budget
-          ? u"%1 / %2 V"_s.arg(volts, 0, 'f', 2).arg(state.maxVolts, 0, 'f', 2)
+          ? u"%1 / %2 V"_s.arg(volts, 0, 'f', 2).arg(max_volts, 0, 'f', 2)
           : u"— V"_s);
   SetText(budgets_[2].value, has_budget
                                  ? u"%1 / %2 mA"_s.arg(milliamps, 0, 'f', 0)
                                        .arg(ripple_limit, 0, 'f', 0)
                                  : u"— mA"_s);
-  SetRatio(budgets_[1].meter, has_budget ? volts : 0.0, state.maxVolts);
+  SetRatio(budgets_[1].meter, has_budget ? volts : 0.0, max_volts);
   SetRatio(budgets_[2].meter, has_budget ? milliamps : 0.0, ripple_limit);
 
   play_->setEnabled(custom.ok);
@@ -941,9 +944,12 @@ void TonePage::refresh() {
               ? u"实时流 · %1 Hz · %2 · 纹波 %3 mA"_s.arg(st.sampleRateHz)
                     .arg(st.codec == AUDIO_CODEC_PCM8 ? u"PCM8"_s : u"ADPCM"_s)
                     .arg(st.rippleA * 1000.0, 0, 'f', 0)
-          : stream_check.ok ? u"流预检通过 · 估算纹波 %1 mA"_s.arg(
-                                  stream_check.worstRippleA * 1000.0, 0, 'f', 0)
-                            : stream_check.message);
+          : stream_check.ok
+              ? u"流预检通过 · 估算纹波 %1 / %2 mA · 相压上限 %3 V"_s
+                    .arg(stream_check.worstRippleA * 1000.0, 0, 'f', 0)
+                    .arg(state.streamRippleLimitA * 1000.0, 0, 'f', 0)
+                    .arg(state.streamMaxVolts, 0, 'f', 2)
+              : stream_check.message);
   SetState(audio_validation_, "invalid",
            !st.active && !stream_check.ok &&
                ((can_attempt && !stream_cfg.filePath.isEmpty()) ||
@@ -964,7 +970,7 @@ void TonePage::refresh() {
                           .arg(st.underruns)
                           .arg(st.drops)
                           .arg(qRound(st.thermalScale * 100.0))
-                    : u"缓冲 0/512 · 欠载 0 · 丢包 0 · 热限 100%"_s);
+                    : u"缓冲 0/1024 · 欠载 0 · 丢包 0 · 热限 100%"_s);
 
   const auto axis = state.axisState.isEmpty() ? u"—"_s : state.axisState;
   const auto link = !state.connected  ? u"未连接"_s

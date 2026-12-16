@@ -3370,10 +3370,21 @@ void TestAudioStreamLifecycleAndBudget() {
                         &blocker) &&
             blocker && std::strcmp(blocker, "audio_frequency") == 0,
         "reject min_hz below 100 Hz");
-  Check(!f.axis.Request(make_audio(16000.0f, 1.0f, false, 100.0f), f.sample,
+  // 空闲态实时音频流可使用独立放宽预算（0.75 * available_v，0.75 *
+  // min(current_limit_a, trip_current_a)）。
+  Check(f.axis.Request(make_audio(16000.0f, 1.0f, false, 100.0f), f.sample,
+                       &blocker) &&
+            f.Request(AxisRequestKind::kAudioStop) && f.axis.idle(),
+        "idle audio stream accepts high-headroom 1.0 V playback and cancels "
+        "cleanly");
+  Check(!f.axis.Request(make_audio(16000.0f, 3.2f, false, 100.0f), f.sample,
                         &blocker) &&
             blocker && std::strcmp(blocker, "tone_current") == 0,
-        "reject audio stream exceeding ripple budget at min_hz");
+        "reject idle audio stream exceeding 0.75 * current_limit_a ripple");
+  Check(!f.axis.Request(make_audio(16000.0f, 3.8f, false, 1000.0f), f.sample,
+                        &blocker) &&
+            blocker && std::strcmp(blocker, "tone_voltage") == 0,
+        "reject idle audio stream exceeding 0.75 * available_v voltage");
 
   // 从空闲状态启动 q 轴音频流，开桥后进入 kTone 并按样本驱动 Vq。
   Check(f.axis.Request(make_audio(16000.0f, 0.38f, false, 200.0f), f.sample,
@@ -3392,7 +3403,7 @@ void TestAudioStreamLifecycleAndBudget() {
         "tone preflight shares current ripple budget with active audio stream");
 
   f.Enable();
-  std::array<std::int16_t, 128> dc_half{};
+  std::array<std::int16_t, AudioStreamPlayer::kPrimeSamples> dc_half{};
   dc_half.fill(32767);
   Check(f.axis.PushAudioSamples(dc_half.data(), dc_half.size(), 1),
         "push full prime block");
@@ -3419,6 +3430,15 @@ void TestAudioStreamLifecycleAndBudget() {
   d_axis.Run(4);
   const float quiet_vd = d_axis.axis.status().current.vd_v;
   const float quiet_vq = d_axis.axis.status().current.vq_v;
+  // 闭环运行时叠加音频流仍严格受 1/4 相压与 1/2 过流余量限制。
+  Check(!d_axis.axis.Request(make_audio(16000.0f, 1.0f, true, 100.0f),
+                             d_axis.sample, &blocker) &&
+            blocker && std::strcmp(blocker, "tone_current") == 0,
+        "closed-loop audio stream keeps strict ripple budget");
+  Check(!d_axis.axis.Request(make_audio(16000.0f, 1.3f, true, 1000.0f),
+                             d_axis.sample, &blocker) &&
+            blocker && std::strcmp(blocker, "tone_voltage") == 0,
+        "closed-loop audio stream keeps strict quarter-bus voltage limit");
   Check(d_axis.axis.Request(make_audio(16000.0f, 0.35f, true, 300.0f),
                             d_axis.sample, &blocker) &&
             d_axis.axis.AudioSnapshot().d_axis,

@@ -186,6 +186,21 @@ void TestDspAndPacketizer() {
                                   AUDIO_PCM8_MAX_SAMPLES &&
             pcm8.encodedLineAt(0U).size() == AUDIO_FRAME_LINE_SIZE,
         "PCM8 packetizer frame count and wire size exact");
+
+  // 含孤立满幅尖峰的大动态曲目不应被单点峰值压低整体 RMS 响度。
+  AudioBuffer spiky;
+  spiky.sampleRateHz = 16000;
+  spiky.mono.resize(16000);
+  for (std::size_t i = 0; i < spiky.mono.size(); ++i) {
+    spiky.mono[i] = static_cast<float>(
+        0.12 * std::sin(kTwoPi * 880.0 * static_cast<double>(i) / 16000.0));
+  }
+  spiky.mono[4000] = 1.0f;
+  opts.normalizePeak = true;
+  const auto boosted = phasechord::audio::ProcessAudio(spiky, opts);
+  Check(boosted.rmsNorm > 0.35 && boosted.peakNorm <= 0.9801,
+        "RMS-aware loudness preserves body despite an isolated full-scale "
+        "transient");
 }
 
 // 44.1 kHz 单声道 1 kHz 正弦 AAC-LC 合规 M4A 夹具（2637 字节，含 esds 头）。

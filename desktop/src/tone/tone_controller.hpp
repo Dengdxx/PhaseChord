@@ -78,7 +78,7 @@ class ToneController : public QObject {
     double rippleA = 0.0;
     double thermalScale = 1.0;
     int bufferedSamples = 0;
-    int capacitySamples = 512;
+    int capacitySamples = 1024;
     int rxPackets = 0;
     int underruns = 0;
     int drops = 0;
@@ -109,6 +109,8 @@ class ToneController : public QObject {
     double bandwidthHz = 0;
     double maxVolts = 0;
     double rippleLimitA = 0;
+    double streamMaxVolts = 0;
+    double streamRippleLimitA = 0;
     double quantFloorV = 0;
     double electricalHz = 0;
     std::array<Channel, 4> channels;
@@ -248,6 +250,8 @@ class ToneController : public QObject {
   std::size_t streamAckedSamples_ = 0;
   qint64 streamLastFeedbackMs_ = 0;
   qint64 streamDrainDeadlineMs_ = 0;
+  qint64 streamLastUiEmitMs_ = 0;
+  int streamCapacitySamples_ = 1024;
   AudioFeedback streamFeedback_{};
   bool streamHasFeedback_ = false;
 };

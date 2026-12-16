@@ -793,14 +793,25 @@ ProcessedAudio ProcessAudio(const AudioBuffer& input,
   auto lpf = MakeButterworthLpf(lpCutoff, targetHz);
   lpf.process(work);
 
-  // 4. 峰值归一（上限 +18 dB）+ 软削峰动态压缩，提升清晰度且永不越界。
+  // 4. 峰值+RMS 混合响度归一 + 软削峰动态压缩，提升清晰度且永不越界。
   double maxAbs = 0.0;
+  double rawSumSq = 0.0;
   for (float v : work) {
-    maxAbs = std::max(maxAbs, static_cast<double>(std::abs(v)));
+    const double absSample = std::abs(static_cast<double>(v));
+    maxAbs = std::max(maxAbs, absSample);
+    rawSumSq += absSample * absSample;
   }
-  const double normGain = (options.normalizePeak && maxAbs > 1e-4)
-                              ? std::min(8.0, 0.90 / maxAbs)
-                              : 1.0;
+  const double inputRms =
+      work.empty() ? 0.0
+                   : std::sqrt(rawSumSq / static_cast<double>(work.size()));
+  double normGain = 1.0;
+  if (options.normalizePeak && maxAbs > 1e-4) {
+    const double peakNormGain = 0.90 / maxAbs;
+    const double rmsTargetGain = inputRms > 1e-4
+                                     ? std::min(0.42 / inputRms, 3.5 / maxAbs)
+                                     : peakNormGain;
+    normGain = std::min(16.0, std::max(peakNormGain, rmsTargetGain));
+  }
   const double drive = std::clamp(options.limiterDrive, 0.25, 4.0);
   const double atkAlpha = 1.0 - std::exp(-1.0 / (0.002 * targetHz));
   const double relAlpha = 1.0 - std::exp(-1.0 / (0.060 * targetHz));
@@ -814,13 +825,13 @@ ProcessedAudio ProcessAudio(const AudioBuffer& input,
     const double absVal = std::abs(driven);
     const double alpha = absVal > env ? atkAlpha : relAlpha;
     env += alpha * (absVal - env);
-    constexpr double kThreshold = 0.75;
+    constexpr double kThreshold = 0.65;
     const double gain =
         env > kThreshold
-            ? (kThreshold + 0.25 * std::tanh((env - kThreshold) / 0.25)) / env
+            ? (kThreshold + 0.35 * std::tanh((env - kThreshold) / 0.35)) / env
             : 1.0;
     const double limited = std::clamp(
-        std::tanh(driven * gain * 1.05) / std::tanh(1.05), -0.98, 0.98);
+        std::tanh(driven * gain * 1.10) / std::tanh(1.10), -0.98, 0.98);
     peakOut = std::max(peakOut, std::abs(limited));
     sumSq += limited * limited;
     out.pcm16[i] = static_cast<std::int16_t>(

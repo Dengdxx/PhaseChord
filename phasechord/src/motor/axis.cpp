@@ -51,7 +51,7 @@ uint16_t stream_seq;
 bool audio_feedback_active;
 uint32_t audio_last_packet_tick, audio_feedback_last_tick;
 constexpr uint32_t kAudioStreamTimeoutTicks = 500U * (G431_TIM2_HZ / 1000U);
-constexpr uint32_t kAudioFeedbackPeriodTicks = G431_TIM2_HZ / 40U;
+constexpr uint32_t kAudioFeedbackPeriodTicks = G431_TIM2_HZ / 100U;
 const phasechord::ConfigFlashIo flash{nullptr, ConfigFlash_Read, ConfigFlash_Erase, ConfigFlash_Program};
 
 // CORDIC 接收 angle/π 的 Q1.31 编码，先读 cos 再读 sin。

@@ -849,6 +849,7 @@ int runCli(QStringList args, Console& console) {
 
       AudioFeedback latestFb{};
       bool haveFb = false;
+      int ringCapacity = 512;
       std::size_t ackedFrame = 0;
       std::size_t ackedSamples = 0;
       std::size_t nextFrame = 0;
@@ -857,6 +858,9 @@ int runCli(QStringList args, Console& console) {
       console.setAudioFeedbackCallback([&](const AudioFeedback& fb) {
         latestFb = fb;
         haveFb = true;
+        if (fb.capacity_samples > 0U) {
+          ringCapacity = static_cast<int>(fb.capacity_samples);
+        }
         lastFbMs = wall.elapsed();
         while (ackedFrame < nextFrame) {
           const auto seq = packetizer.frameAt(ackedFrame).seq;
@@ -881,6 +885,11 @@ int runCli(QStringList args, Console& console) {
         console.setAudioFeedbackCallback({});
         fail("Firmware rejected audio start: " + started["error"].toString());
       }
+      const int startedCapacity =
+          started["audio"].toObject()["capacity"].toInt(0);
+      if (startedCapacity > 0) {
+        ringCapacity = startedCapacity;
+      }
 
       wall.start();
       const qint64 maxMs =
@@ -904,19 +913,24 @@ int runCli(QStringList args, Console& console) {
           double estFill =
               std::max(0.0, (haveFb ? latestFb.buffered_samples : 0.0) +
                                 inFlight - consumed);
-          while (nextFrame < packetizer.totalFrames() &&
-                 estFill + packetizer.frameAt(nextFrame).count <= 380.0) {
+          const double targetFill =
+              std::clamp(std::floor(static_cast<double>(ringCapacity) * 0.75),
+                         256.0, std::max(256.0, ringCapacity - 128.0));
+          int sentThisPass = 0;
+          while (sentThisPass < 4 && nextFrame < packetizer.totalFrames() &&
+                 estFill + packetizer.frameAt(nextFrame).count <= targetFill) {
             if (!console.writeRawFrame(packetizer.encodedLineAt(nextFrame))) {
               fail("Failed while writing audio frame to serial port");
             }
             estFill += packetizer.frameAt(nextFrame).count;
             ++nextFrame;
+            ++sentThisPass;
           }
           if (nextFrame >= packetizer.totalFrames() &&
               (!haveFb || latestFb.buffered_samples <= 8U)) {
             break;
           }
-          console.pumpAudioFeedback(8);
+          console.pumpAudioFeedback(4);
         }
       } catch (const std::runtime_error&) {
         interrupted = true;

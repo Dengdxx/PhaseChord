@@ -72,7 +72,7 @@ SerialSession::SerialSession(QObject* parent) : QObject(parent) {
   can_clock_.start();
   can_pump_.setInterval(1);
   connect(&can_pump_, &QTimer::timeout, this, [this] { pumpCanTx(); });
-  simulated_audio_timer_.setInterval(25);
+  simulated_audio_timer_.setInterval(10);
   connect(&simulated_audio_timer_, &QTimer::timeout, this,
           [this] { stepSimulatedAudio(); });
   // 每条请求单独计时；应答到达即停止，超时后由 fail 关闭会话。
@@ -312,7 +312,7 @@ bool SerialSession::sendAudioFrame(const QByteArray& frame) {
       !simulated_audio_.active) {
     return false;
   }
-  if (simulated_audio_.buffered + decoded.count <= 512.0) {
+  if (simulated_audio_.buffered + decoded.count <= 1024.0) {
     simulated_audio_.buffered += decoded.count;
     ++simulated_audio_.rx_packets;
     simulated_audio_.last_seq = decoded.seq;
@@ -812,7 +812,7 @@ void SerialSession::stepSimulatedAudio() {
   const auto elapsedMs =
       std::max<qint64>(0, now - simulated_audio_.last_tick_ms);
   simulated_audio_.last_tick_ms = now;
-  if (simulated_audio_.buffered >= 128.0) {
+  if (simulated_audio_.buffered >= 256.0) {
     simulated_audio_.started_playing = true;
   }
   if (simulated_audio_.started_playing) {
@@ -831,8 +831,8 @@ void SerialSession::stepSimulatedAudio() {
   }
   AudioFeedback fb{};
   fb.buffered_samples = static_cast<std::uint16_t>(
-      std::clamp(std::lround(simulated_audio_.buffered), 0L, 512L));
-  fb.capacity_samples = 512U;
+      std::clamp(std::lround(simulated_audio_.buffered), 0L, 1024L));
+  fb.capacity_samples = 1024U;
   fb.last_seq = simulated_audio_.last_seq;
   fb.rx_packets = simulated_audio_.rx_packets;
   fb.underruns = simulated_audio_.underruns;
@@ -865,7 +865,7 @@ QJsonObject SerialSession::simulatedToneCommand(const QString& command) {
               {u"state"_s, simulated_audio_.active ? u"playing"_s : u"idle"_s},
               {u"axis"_s, simulated_audio_.d_axis ? u"d"_s : u"q"_s},
               {u"buffered"_s, static_cast<int>(simulated_audio_.buffered)},
-              {u"capacity"_s, 512},
+              {u"capacity"_s, 1024},
               {u"last_seq"_s, static_cast<int>(simulated_audio_.last_seq)},
               {u"rx_packets"_s, static_cast<int>(simulated_audio_.rx_packets)},
               {u"underruns"_s, static_cast<int>(simulated_audio_.underruns)},
@@ -893,9 +893,10 @@ QJsonObject SerialSession::simulatedToneCommand(const QString& command) {
                                     p.value(u"bus_voltage_v"_s).toDouble() -
                                 2 * p.value(u"deadtime_comp_v"_s).toDouble()) /
                                std::sqrt(3.0);
-    const double available_a = (p.value(u"trip_current_a"_s).toDouble() -
-                                p.value(u"current_limit_a"_s).toDouble()) /
-                               2.0;
+    const double available_a =
+        std::min(p.value(u"current_limit_a"_s).toDouble(),
+                 p.value(u"trip_current_a"_s).toDouble()) *
+        0.75;
     const auto ripple = [resistance, inductance](double hz, double v) {
       return v / std::hypot(resistance, 2 * std::acos(-1.0) * hz * inductance);
     };
@@ -907,7 +908,7 @@ QJsonObject SerialSession::simulatedToneCommand(const QString& command) {
         total_a += ripple(tone.hz, tone.volts);
       }
     }
-    if (!(volts > 0.0 && total_v <= available_v / 4.0)) {
+    if (!(volts > 0.0 && total_v <= available_v * 0.75)) {
       return reject(u"tone_voltage"_s);
     }
     if (!(total_a <= available_a)) {
@@ -925,8 +926,8 @@ QJsonObject SerialSession::simulatedToneCommand(const QString& command) {
                                      {u"v"_s, volts},
                                      {u"axis"_s, dAxis ? u"d"_s : u"q"_s},
                                      {u"min_hz"_s, minHz},
-                                     {u"capacity"_s, 512},
-                                     {u"prime"_s, 128},
+                                     {u"capacity"_s, 1024},
+                                     {u"prime"_s, 256},
                                      {u"ripple_a"_s, ripple(minHz, volts)}}}};
   }
   if (args[1] == u"stop"_s) {

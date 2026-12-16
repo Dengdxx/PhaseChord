@@ -378,8 +378,8 @@ const char* AxisController::ToneStateBlocker(const G431_Snapshot& s) const {
 
 PHASECHORD_COLD_CTRL
 const char* AxisController::AudioBudgetBlocker(
-    float extra_v, float extra_ripple_a,
-    const TonePreflightSnapshot& snap) const {
+    float extra_v, float extra_ripple_a, const TonePreflightSnapshot& snap,
+    bool idle_stream) const {
   float total_v = extra_v;
   float total_ripple_a = extra_ripple_a;
   for (unsigned i = 0; i < ToneGenerator::kChannels; ++i) {
@@ -393,11 +393,17 @@ const char* AxisController::AudioBudgetBlocker(
       ((1.0f - 2.0f * config_.min_duty) * config_.bus_voltage_v -
        2.0f * config_.deadtime_comp_v) *
       kInvSqrt3;
-  if (!(total_v <= 0.25f * available_v)) {
+  // 空闲纯发声（Iq=0）独占绕组，相压放宽至 75%、纹波放宽至 0.75 *
+  // min(current_limit_a, trip_current_a)； 闭环叠加与单音/和弦沿用保守余量。
+  const float max_v = idle_stream ? 0.75f * available_v : 0.25f * available_v;
+  const float max_ripple_a =
+      idle_stream
+          ? 0.75f * std::min(config_.current_limit_a, config_.trip_current_a)
+          : 0.5f * (config_.trip_current_a - config_.current_limit_a);
+  if (!(total_v <= max_v)) {
     return "tone_voltage";
   }
-  if (!(total_ripple_a <=
-        0.5f * (config_.trip_current_a - config_.current_limit_a))) {
+  if (!(total_ripple_a <= max_ripple_a)) {
     return "tone_current";
   }
   return nullptr;
@@ -447,8 +453,11 @@ const char* AxisController::AudioParameterBlocker(const AxisRequest& r) const {
     return "tone_voltage";
   }
   const auto snap = ToneSnapshot();
+  const bool idle_stream =
+      status_.state == AxisState::kIdle || status_.state == AxisState::kTone;
   return AudioBudgetBlocker(
-      r.tone_v, ToneRippleA(r.tone_hz, r.tone_v, snap.elec_speed_hz), snap);
+      r.tone_v, ToneRippleA(r.tone_hz, r.tone_v, snap.elec_speed_hz), snap,
+      idle_stream);
 }
 
 PHASECHORD_COLD_CTRL

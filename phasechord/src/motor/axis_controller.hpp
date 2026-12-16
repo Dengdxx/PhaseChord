@@ -300,7 +300,8 @@ class AxisController {
   const char* OpenLoopBlocker(const G431_Snapshot& sample) const;
   const char* PwmBlocker(const G431_Snapshot& sample) const;
   const char* AudioBudgetBlocker(float extra_v, float extra_ripple_a,
-                                 const TonePreflightSnapshot& snap) const;
+                                 const TonePreflightSnapshot& snap,
+                                 bool idle_stream = false) const;
   const char* ToneStateBlocker(const G431_Snapshot& sample) const;
   const char* ToneParameterBlocker(const AxisRequest& request,
                                    const TonePreflightSnapshot& snapshot) const;

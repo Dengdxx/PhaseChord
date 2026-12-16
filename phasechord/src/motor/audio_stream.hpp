@@ -19,9 +19,9 @@ namespace phasechord {
  */
 class AudioStreamPlayer {
  public:
-  static constexpr std::size_t kCapacity = 512;
+  static constexpr std::size_t kCapacity = 1024;
   static constexpr std::size_t kMask = kCapacity - 1U;
-  static constexpr std::size_t kPrimeSamples = 128;
+  static constexpr std::size_t kPrimeSamples = 256;
   static constexpr float kEnvelopeS = 0.002f;
 
   AudioStreamPlayer() = default;

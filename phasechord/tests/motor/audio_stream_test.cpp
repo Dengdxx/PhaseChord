@@ -134,29 +134,32 @@ void TestWireFramesAndCodecs() {
 }
 
 void TestStreamPlayerLifecycleAndResampling() {
+  Check(phasechord::AudioStreamPlayer::kCapacity == 1024U &&
+            phasechord::AudioStreamPlayer::kPrimeSamples == 256U,
+        "stream ring provides 1024-sample capacity and 256-sample prime");
   phasechord::AudioStreamPlayer player;
   player.Start(10000.0f, 1.0f, 20000.0f, false, 1.0f, 0.25f);
   Check(player.active() &&
             player.state() == phasechord::AudioStreamPlayer::State::kPriming,
         "player starts in priming state");
 
-  // 未达预缓冲阈值 kPrimeSamples(128) 前保持静音且不消费样本。
-  int16_t half_prime[100];
+  // 未达预缓冲阈值 kPrimeSamples(256) 前保持静音且不消费样本。
+  int16_t half_prime[200];
   std::fill(std::begin(half_prime), std::end(half_prime), int16_t{16384});
-  Check(player.PushSamples(half_prime, 100, 1), "push partial prime block");
+  Check(player.PushSamples(half_prime, 200, 1), "push partial prime block");
   Near(player.Step(), 0.0f, 0.0f,
        "priming outputs zero before prime threshold");
-  Check(player.buffered_samples() == 100U && player.underruns() == 0U,
+  Check(player.buffered_samples() == 200U && player.underruns() == 0U,
         "priming preserves samples without counting underrun");
 
   // 补齐并超容溢出。
-  int16_t rest[64];
+  int16_t rest[100];
   std::fill(std::begin(rest), std::end(rest), int16_t{16384});
-  Check(player.PushSamples(rest, 64, 2) && player.buffered_samples() == 164U,
+  Check(player.PushSamples(rest, 100, 2) && player.buffered_samples() == 300U,
         "reaching threshold retains queued samples");
 
-  int16_t huge[400]{};
-  Check(!player.PushSamples(huge, 400, 3) && player.drops() == 1U,
+  int16_t huge[800]{};
+  Check(!player.PushSamples(huge, 800, 3) && player.drops() == 1U,
         "overflow drops whole packet cleanly");
 
   // 开始播放：经 2 ms (40 拍 @ 20 kHz) 平滑起音到目标幅值 0.5 V。
@@ -168,7 +171,7 @@ void TestStreamPlayerLifecycleAndResampling() {
   Near(player.Step(), 0.5f, 0.01f, "attack finishes at full 0.5 V amplitude");
 
   // 停喂直到耗尽，检查欠载计数与包络淡出。
-  for (int i = 0; i < 350; ++i) {
+  for (int i = 0; i < 650; ++i) {
     (void)player.Step();
   }
   Check(player.underruns() == 1U, "empty ring triggers single underrun count");
@@ -176,11 +179,11 @@ void TestStreamPlayerLifecycleAndResampling() {
 
   // 重新喂入 16k 线性渐变测试重采样：2 个 PWM 拍推进 1 个源样本 (10k -> 20k)。
   player.Start(10000.0f, 1.0f, 20000.0f, true, 1.0f, 0.25f);
-  int16_t ramp[160];
-  for (size_t i = 0; i < 160; ++i) {
-    ramp[i] = static_cast<int16_t>(i * 200);
+  int16_t ramp[300];
+  for (size_t i = 0; i < 300; ++i) {
+    ramp[i] = static_cast<int16_t>(i * 100);
   }
-  Check(player.PushSamples(ramp, 160, 1) && player.d_axis(), "push ramp");
+  Check(player.PushSamples(ramp, 300, 1) && player.d_axis(), "push ramp");
   for (int i = 0; i < 40; ++i) {
     (void)player.Step();  // 越过 2 ms 包络起音。
   }
@@ -208,7 +211,7 @@ void TestContinuousThermalLimiter() {
   int16_t loud[128];
   std::fill(std::begin(loud), std::end(loud), int16_t{32767});
   for (int tick = 0; tick < 20000; ++tick) {
-    if (player.buffered_samples() <= 384U) {
+    if (player.buffered_samples() <= 768U) {
       player.PushSamples(loud, 128, static_cast<uint16_t>(tick));
     }
     (void)player.Step();
@@ -221,7 +224,7 @@ void TestContinuousThermalLimiter() {
   const float lowered = player.thermal_scale();
   int16_t quiet[128]{};
   for (int tick = 0; tick < 20000; ++tick) {
-    if (player.buffered_samples() <= 384U) {
+    if (player.buffered_samples() <= 768U) {
       player.PushSamples(quiet, 128, static_cast<uint16_t>(tick));
     }
     (void)player.Step();
@@ -230,11 +233,39 @@ void TestContinuousThermalLimiter() {
         "thermal scale recovers once signal power drops");
 }
 
+void TestSustainedWindowsJitterRefill() {
+  phasechord::AudioStreamPlayer player;
+  player.Start(16000.0f, 0.25f, 20000.0f, false, 1.0f, 0.25f);
+  int16_t frame[AUDIO_ADPCM_MAX_SAMPLES];
+  for (size_t i = 0; i < AUDIO_ADPCM_MAX_SAMPLES; ++i) {
+    frame[i] = static_cast<int16_t>(12000 * (i & 1U ? 1 : -1));
+  }
+  uint16_t seq = 1;
+  int next_refill_tick = 0;
+  for (int tick = 0; tick < 20000; ++tick) {
+    if (tick == next_refill_tick) {
+      int pushed = 0;
+      while (pushed < 4 &&
+             player.buffered_samples() + AUDIO_ADPCM_MAX_SAMPLES <= 768U) {
+        Check(player.PushSamples(frame, AUDIO_ADPCM_MAX_SAMPLES, seq++),
+              "jittered refill pushes within 1024-sample ring");
+        ++pushed;
+      }
+      // 模拟 Windows 16 ms 常规抖动，并在中段插入一次 24 ms 偶发卡顿。
+      next_refill_tick = tick + (tick == 9920 ? 480 : 320);
+    }
+    (void)player.Step();
+  }
+  Check(player.underruns() == 0U && player.drops() == 0U,
+        "1024-sample ring absorbs Windows refill jitter with zero underruns");
+}
+
 }  // namespace
 
 int main() {
   TestWireFramesAndCodecs();
   TestStreamPlayerLifecycleAndResampling();
   TestContinuousThermalLimiter();
+  TestSustainedWindowsJitterRefill();
   return 0;
 }

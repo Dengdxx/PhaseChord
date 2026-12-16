@@ -4,7 +4,7 @@
 
 ## 串口命令
 
-USART1 使用 921600 baud、8N1（启用 8 字节硬件 FIFO，配合 512 字节循环 DMA 接收缓冲）；由 [串口收发](../phasechord/src/communication/console.c) 直接读写 USART1 与 DMA1 通道 4/5 寄存器驱动，发送完成由前台轮询 DMA 完成标志释放缓冲，不产生发送中断。命令为一行可打印 ASCII，最多 127 个字符，以 CR 或 LF 结束。命令区分大小写，参数用空格分隔。每条命令返回一行 JSON，`ok` 表示命令是否被接受。普通命令应答期间等待回复后再发下一条命令；`!` 开头的音频流帧通过独立行缓冲绕过应答等待直接送入音频解码路径，开启 `stream on` 后固件在前台空闲时连续推送 `$` 开头的精简遥测帧，音频流激活期间另以 40 Hz 推送 `@` 水位反馈帧。[串口收发](../phasechord/src/communication/console.c)、[命令解析](../phasechord/src/communication/command.c)
+USART1 使用 921600 baud、8N1（启用 8 字节硬件 FIFO，配合 512 字节循环 DMA 接收缓冲）；由 [串口收发](../phasechord/src/communication/console.c) 直接读写 USART1 与 DMA1 通道 4/5 寄存器驱动，发送完成由前台轮询 DMA 完成标志释放缓冲，不产生发送中断。命令为一行可打印 ASCII，最多 127 个字符，以 CR 或 LF 结束。命令区分大小写，参数用空格分隔。每条命令返回一行 JSON，`ok` 表示命令是否被接受。普通命令应答期间等待回复后再发下一条命令；`!` 开头的音频流帧通过独立行缓冲绕过应答等待直接送入音频解码路径，开启 `stream on` 后固件在前台空闲时连续推送 `$` 开头的精简遥测帧，实时音频流激活期间另以 100 Hz 推送 `@` 水位反馈帧。[串口收发](../phasechord/src/communication/console.c)、[命令解析](../phasechord/src/communication/command.c)
 
 工作台的 `--cli command` 屏蔽启动、运动、直接 PWM、带电校准、故障注入和音频注入。台架带电动作通过带超时和停机流程的试验命令执行。[校准](calibration.md)、[电流阶跃](developer-workflow.md)、[实板验证](hardware-validation.md)
 
@@ -87,12 +87,12 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 
 闭环中 `stop`、急停、故障和远程命令超时都会立即静音，不走释放；`tone` 状态下 `stop` 立即关桥，未及开桥即收到 `tone stop` 时直接退回空闲，不再请求使能。`tone stop` 对已起音通道走释放，`tone` 状态下释放完再关桥。低于 `current_bandwidth_hz` 的音会被电流环抵消一部分，音量下降。20 kHz 下占空比每格约为母线电压的 1/4250，12 V 时约 3 mV，幅值接近这个量级的音会被量化掉。
 
-实时音频流（`audio start` / `audio stop` / `audio status`）仅通过 USART1 受理，与 `tone` 共享 `1/4` 相电压圆与 `1/2` 电流裕量预算，支持 `q`（默认）或 `d` 轴注入；输入采样率范围为 `4000..pwm_hz` Hz，高通估算频率 `min_hz` 范围为 `100..pwm_hz/4` Hz。SRAM 内置 512 采样环形缓冲与 Q16 重采样器（128 采样预填充后起音，2 ms 起止包络，500 ms 无 `!` 帧看门狗自动停播），并按连续纹波热限制动态缩放输出增益（最低 `0.25` 倍）。[实时音频播放](../phasechord/src/motor/audio_stream.hpp)
+实时音频流（`audio start` / `audio stop` / `audio status`）仅通过 USART1 受理，支持 `q`（默认）或 `d` 轴注入；空闲发声态（`idle`/`tone`，`Iq = 0`）使用独立放宽预算（`75%` 相压圆与 `0.75 × min(current_limit_a, trip_current_a)` 纹波上限，并叠加 `0.5 × current_limit_a` 持续 RMS 热限幅），闭环叠加（`current`/`position`）仍与 `tone` 共享 `1/4` 相压圆与 `1/2` 电流裕量预算；输入采样率范围为 `4000..pwm_hz` Hz，高通估算频率 `min_hz` 范围为 `100..pwm_hz/4` Hz。SRAM 内置 1024 采样环形缓冲与 Q16 重采样器（256 采样预填充后起音，2 ms 起止包络，500 ms 无 `!` 帧看门狗自动停播），并按连续纹波热限制动态缩放输出增益（最低 `0.25` 倍）。[实时音频播放](../phasechord/src/motor/audio_stream.hpp)
 
 | 串口二进制帧 | 长度与封装 | 方向与频率 | 主要载荷 | 定义文件 |
 | --- | --- | --- | --- | --- |
 | `!` 音频数据帧 | 98 字节（`!` + 96 字符无填充 Base64 + `\n`，解码 72 字节 + CRC-16） | 上位机 -> 固件（连续推流） | 8 字节帧头（`codec`、`sample_count`、`seq`、ADPCM 初始状态）+ 62 字节载荷（IMA-ADPCM 最多 125 采样，PCM8 最多 62 字节采样）；通过独立行缓冲接收，不等待指令应答 | [音频流线协议](../phasechord/src/communication/audio_stream_wire.h) |
-| `@` 音频水位反馈 | 26 字节（`@` + 24 字符无填充 Base64 + `\n`，解码 18 字节，含 CRC-16） | 固件 -> 上位机（40 Hz，停播后补发收尾帧） | `buffered_samples`、`capacity_samples`（512）、`last_seq`、`rx_packets`、`underruns`、`drops`、`state`、`flags`（激活/d轴/热限制/限压）与 `rms_gain_q12`；仅在串口应答与 `$` 帧空闲时发送 | [音频流线协议](../phasechord/src/communication/audio_stream_wire.h) |
+| `@` 音频水位反馈 | 26 字节（`@` + 24 字符无填充 Base64 + `\n`，解码 18 字节，含 CRC-16） | 固件 -> 上位机（100 Hz，停播后补发收尾帧） | `buffered_samples`、`capacity_samples`（1024）、`last_seq`、`rx_packets`、`underruns`、`drops`、`state`、`flags`（激活/d轴/热限制/限压）与 `rms_gain_q12`；仅在串口应答与 `$` 帧空闲时发送 | [音频流线协议](../phasechord/src/communication/audio_stream_wire.h) |
 
 ### 状态字段
 

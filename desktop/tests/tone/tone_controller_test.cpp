@@ -408,9 +408,12 @@ void audioStreamStartsPacesAndStops() {
   ToneController::AudioStreamConfig cfg;
   cfg.filePath = wavFile.fileName();
   cfg.sampleRateHz = 16000;
-  cfg.volts = 0.25;
+  cfg.volts = 0.80;
   cfg.dAxis = false;
   cfg.minHz = 180.0;
+
+  require(controller.snapshot().streamMaxVolts > controller.snapshot().maxVolts,
+          "idle audio stream exposes enlarged voltage headroom");
 
   auto badRate = cfg;
   badRate.sampleRateHz = 2000;
@@ -418,9 +421,14 @@ void audioStreamStartsPacesAndStops() {
           "reject sample rate below 4 kHz");
 
   auto badVolts = cfg;
-  badVolts.volts = 2.5;
+  badVolts.volts = 4.0;
   require(controller.checkAudioStream(badVolts).code == u"tone_voltage"_s,
-          "reject oversized stream voltage");
+          "reject oversized idle stream voltage");
+
+  auto badCurrent = cfg;
+  badCurrent.volts = 1.2;
+  require(controller.checkAudioStream(badCurrent).code == u"tone_current"_s,
+          "reject idle stream exceeding 0.75 * current_limit_a ripple");
 
   require(controller.startAudioStream(cfg), "start audio stream");
   require(waitUntil([&] {
@@ -430,7 +438,10 @@ void audioStreamStartsPacesAndStops() {
           "stream activates and pumps packets with @ feedback");
 
   const auto runningSnap = controller.snapshot();
-  require(runningSnap.stream.drops == 0, "watermark pacing avoids drops");
+  require(runningSnap.stream.capacitySamples == 1024,
+          "running stream exposes 1024-sample capacity");
+  require(runningSnap.stream.drops == 0 && runningSnap.stream.underruns == 0,
+          "watermark pacing avoids drops and underruns");
   require(runningSnap.activeVolts >= cfg.volts,
           "active stream accounts for shared voltage budget");
   // 自动播放完毕后或主动停机后均回到未锁定的空闲状态。

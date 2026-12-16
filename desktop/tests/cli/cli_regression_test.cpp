@@ -220,6 +220,7 @@ class AudioStreamBoard : public Console {
   QStringList calls;
   int rawFrames = 0;
   int buffered = 0;
+  int maxBuffered = 0;
   std::uint16_t lastSeq = 0;
   std::uint16_t rxPackets = 0;
   AudioFeedbackCallback fbCb;
@@ -243,7 +244,10 @@ class AudioStreamBoard : public Console {
     }
     if (s == "get phase_resistance_ohm") return {{"ok", true}, {"value", 0.8}};
     if (s == "get phase_inductance_h") return {{"ok", true}, {"value", 0.0005}};
-    if (s.startsWith("audio start ")) return {{"ok", true}};
+    if (s.startsWith("audio start ")) {
+      return {{"ok", true},
+              {"audio", QJsonObject{{"capacity", 1024}, {"prime", 256}}}};
+    }
     if (s == "audio stop") return {{"ok", true}};
     if (s == "audio status") {
       return {{"ok", true},
@@ -269,6 +273,7 @@ class AudioStreamBoard : public Console {
     ++rxPackets;
     lastSeq = decoded.seq;
     buffered += decoded.count;
+    maxBuffered = std::max(maxBuffered, buffered);
     return true;
   }
   void pumpAudioFeedback(int) override {
@@ -276,7 +281,7 @@ class AudioStreamBoard : public Console {
     buffered = std::max(0, buffered - 200);
     AudioFeedback fb{};
     fb.buffered_samples = static_cast<std::uint16_t>(buffered);
-    fb.capacity_samples = 512U;
+    fb.capacity_samples = 1024U;
     fb.last_seq = lastSeq;
     fb.rx_packets = rxPackets;
     fb.state = buffered > 0 ? AUDIO_STREAM_PLAYING : AUDIO_STREAM_IDLE;
@@ -375,6 +380,8 @@ void directCommand() {
              streamBoard.calls.contains("audio start 16000 0.25 d 180") &&
              streamBoard.calls.contains("audio stop") &&
              streamBoard.calls.contains("audio status") &&
+             streamBoard.maxBuffered > 380 &&
+             streamBoard.maxBuffered <= 1024 &&
              streamBoard.rawFrames ==
                  (3200 + AUDIO_ADPCM_MAX_SAMPLES - 1) / AUDIO_ADPCM_MAX_SAMPLES,
          "audio-stream sent every ADPCM packet and closed cleanly");
