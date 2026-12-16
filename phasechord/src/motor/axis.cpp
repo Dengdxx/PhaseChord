@@ -31,6 +31,13 @@
 #define PHASECHORD_CORDIC_PRECISION_CYCLES 6
 #endif
 
+// 仅用于非快环前台入口：axis.cpp 为快环启用了 -O2，用 minsize 避免冷路径膨胀。
+#if defined(__clang__) && defined(__arm__)
+#define PHASECHORD_FG_OPT __attribute__((minsize, noinline))
+#else
+#define PHASECHORD_FG_OPT
+#endif
+
 namespace {
 phasechord::AxisConfig config;
 phasechord::ConfigTransfer config_transfer;
@@ -276,7 +283,7 @@ bool StartName(const char* name, phasechord::AxisRequest& request) {
 }
 }  // namespace
 
-extern "C" void Axis_Init(void) {
+extern "C" PHASECHORD_FG_OPT void Axis_Init(void) {
   config_loaded = phasechord::ConfigLoad(flash, config);
   started = G431_IO_Start();
   if (started) { config_error = !ApplyConfig(); }
@@ -447,7 +454,8 @@ extern "C" void Axis_CanFeedback(uint8_t data[8]) {
   for (unsigned i = 0; i < 4; ++i) { data[i+4] = static_cast<uint8_t>(bits >> (8*i)); }
 }
 
-extern "C" void Axis_Command(const char* line, char* reply, size_t capacity) {
+extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
+                                               size_t capacity) {
   // 先交给配置传输通道；它不处理时才按普通命令解析。
   if (config_transfer.Handle(line, reply, capacity, config, ConfigTransferReady, ApplyTransferredConfig)) { return; }
   const Command c = Command_Parse(line);
