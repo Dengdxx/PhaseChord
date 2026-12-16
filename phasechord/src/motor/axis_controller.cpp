@@ -1611,7 +1611,7 @@ bool AxisController::StepPositionOuter(const G431_Snapshot& s, float dt) {
   return true;
 }
 
-void AxisController::UpdateCalibrationProgress() {
+PHASECHORD_COLD_FLASH void AxisController::UpdateCalibrationProgress() {
   status_.calibration_progress = calibration_.progress();
 }
 

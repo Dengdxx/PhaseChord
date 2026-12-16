@@ -8,6 +8,14 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* 非运行态冷路径显式留在 Flash，避免被 LTO
+ * 展开进快环可执行区；主机测试不设属性。 */
+#if defined(__arm__) && (defined(__clang__) || defined(__GNUC__))
+#define PHASECHORD_COLD_FLASH __attribute__((noinline))
+#else
+#define PHASECHORD_COLD_FLASH
+#endif
+
 #ifndef PHASECHORD_PWM_LATCH_NEXT_PEAK
 #define PHASECHORD_PWM_LATCH_NEXT_PEAK 1
 #endif
