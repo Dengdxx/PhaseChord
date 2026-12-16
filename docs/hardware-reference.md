@@ -51,7 +51,7 @@ COMP1 与 DAC3_CH1 检查 A 相，COMP3 与 DAC1_CH1 检查 B 相。A/B 的零�
 
 实际 PWM 周期由整数 ARR 决定，控制器与 `status.pwm_hz`、`status.pwm_dt` 使用同一周期。位置/速度外环平均每 1 ms 运行一次，使用实际执行间隔。
 
-ADC 中断处理、采样钩子和 PWM 提交放在 `.RamFunc`，启动时复制到 SRAM。这样可减少快环取指等待，并减小提交时刻的波动。
+ADC 中断处理、采样钩子和 PWM 提交放在 `.ccmfunc`，启动时复制到原生 CCM SRAM（`0x10000000`）经 I-Bus 零等待取指，避免与 DMA 争抢总线；非运行态冷路径留在 Flash，Flash ECC 隔离读函数 `ReadWord` 保留在 `.data` SRAM。这样可消除快环取指与总线竞争，并减小提交时刻的波动。
 
 TIM2 截止、TIM1 启动更新和 break 的 NVIC 优先级为 0，异步构建中 SPI、两路编码器 DMA 和 TIM7 为 1，可抢占优先级 2 的 ADC，通信为 3，SysTick 为 15。同步构建沿用生成代码的 ADC 优先级 1。前台访问轴状态时用 BASEPRI 屏蔽 ADC，异步编码器仍可推进传输。更新板层采集管线时同时屏蔽 ADC 和编码器服务，优先级 0 的保护仍可抢占。ADC 统一发布电流和编码器状态，前台按对齐字复制，若采样序号变化就重读。故障、开桥、比较提交和预取传输状态使用短 PRIMASK 临界区保护。[板层实现](../phasechord/src/board/g431_io.c)、[临界区实现](../phasechord/src/board/critical.h)、[固件控制路径](architecture.md)
 
@@ -87,13 +87,14 @@ TIM1 CH1、CH2、CH3 分别对应逻辑 A、B、C，相应的原理图电机端�
 
 | 区域 | 地址与容量 |
 | --- | --- |
-| RAM | 从 `0x20000000` 起 32 KiB，其中 10 KiB 对应 CCM 别名。 |
+| SRAM（DMA 可达） | 从 `0x20000000` 起 22 KiB（`.data`/`.RamFunc`/`.bss` 与运行堆/栈，全部位于 DMA 可达区）。 |
+| 原生 CCM SRAM | 从 `0x10000000` 起 10 KiB（`.ccmfunc` 快环代码，零等待取指，DMA 不可达）。 |
 | 应用 Flash | 从 `0x08000000` 起 124 KiB。 |
 | 配置页 | 第 62 页 `0x0801F000`、第 63 页 `0x0801F800`，各 2 KiB。见[配置记录格式](config-format.md#flash-记录布局)。 |
 
-命令处理和 Flash 双页编解码的静态调用栈超过 4 KiB，链接脚本为运行和中断预留 6 KiB 栈。快环和校准使用静态内存，串口与 CAN ISO-TP 管理通道在前台轮询下共用同一块 `1536` 字节静态 JSON 应答缓存（`ReplyBuffer`）。精简遥测使用独立的静态发送缓冲，前台按需组帧，固件没有录波缓存。链接器报告的 RAM 用量包含最小堆和栈预留，运行时栈水位需实板测量。见[链接脚本](../phasechord/STM32G431xx_FLASH.ld)、[串口发送缓冲](../phasechord/src/communication/console.c)。
+命令处理和 Flash 双页编解码的静态调用栈超过 4 KiB，链接脚本为运行和中断在 22 KiB DMA-SRAM 顶部预留 6 KiB 栈（`_estack = 0x20005800`）。快环和校准使用静态内存，串口与 CAN ISO-TP 管理通道在前台轮询下共用同一块 `1536` 字节静态 JSON 应答缓存（`ReplyBuffer`）。精简遥测使用独立的静态发送缓冲，前台按需组帧，固件没有录波缓存。链接器报告的 RAM 用量包含最小堆和栈预留，运行时栈水位与启动 CCM 复制仍需实板测量。见[链接脚本](../phasechord/STM32G431xx_FLASH.ld)、[串口发送缓冲](../phasechord/src/communication/console.c)。
 
-STArmClang 与 ATfE 共用 [Reset_Handler](../phasechord/startup_stm32g431xx.s)：初始化系统，复制 `.data`、`.RamFunc` 和 `.tdata`，清零 `.tbss` 与 `.bss`，以 `_set_tls(__tls_base)` 设置 Picolibc 的单线程 TLS，再调用 `__libc_init_array` 和 `main`。`errno` 依赖 TLS，不能仅调用构造函数初始化并假定运行库已建立线程指针。两套工具链均用 `-nostartfiles`，不再加入默认启动对象。
+STArmClang 与 ATfE 共用 [Reset_Handler](../phasechord/startup_stm32g431xx.s)：初始化系统，复制 `.data`、`.RamFunc` 和 `.tdata` 至普通 SRAM，复制 `.ccmfunc` 至原生 CCM SRAM 并执行 `DSB`/`ISB`，清零 `.tbss` 与 `.bss`，以 `_set_tls(__tls_base)` 设置 Picolibc 的单线程 TLS，再调用 `__libc_init_array` 和 `main`。`errno` 依赖 TLS，不能仅调用构造函数初始化并假定运行库已建立线程指针。两套工具链均用 `-nostartfiles`，不再加入默认启动对象。
 
 链接脚本同时保留传统的初始化数组边界和新版 Picolibc 使用的 `__bothinit_array_start/end`，后者覆盖连续的 `.preinit_array` 与 `.init_array`。这些区段仍位于 FLASH；不使用上游 LLD 不接受的 `READONLY` 扩展。[共用工具链设置](../phasechord/cmake/toolchains/llvm-arm.cmake)
 
