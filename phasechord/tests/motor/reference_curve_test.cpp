@@ -5,6 +5,7 @@
 
 #include "motor/reference_curve.hpp"
 
+#include <cfenv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -285,6 +286,124 @@ void TestInlineTrigMatchesLibmAndLargeDtWrap() {
        "multi-cycle dt step wraps phase accurately");
 }
 
+bool Same(const phasechord::ReferenceCurvePoint& x,
+          const phasechord::ReferenceCurvePoint& y) {
+  // 逐字段精确比较：派生值若在 Start() 时算错，后续每拍都会偏离。
+  return x.position_turns == y.position_turns &&
+         x.velocity_turns_s == y.velocity_turns_s &&
+         x.acceleration_turns_s2 == y.acceleration_turns_s2 &&
+         x.instant_hz == y.instant_hz && x.in_steady == y.in_steady;
+}
+
+void TestZeroRampKeepsFloatingEnvironmentClean() {
+  for (const auto kind :
+       {ReferenceCurveKind::kSine, ReferenceCurveKind::kTriangle,
+        ReferenceCurveKind::kChirp}) {
+    for (const auto mode :
+         {ReferenceCurveMode::kPosition, ReferenceCurveMode::kVelocity}) {
+      ReferenceCurveConfig cfg;
+      cfg.kind = kind;
+      cfg.mode = mode;
+      cfg.amplitude = 0.5f;
+      cfg.ramp_s = 0.0f;
+      Check(ReferenceCurveGenerator::ConfigBlocker(cfg) == nullptr,
+            "zero ramp is a valid config");
+
+      ReferenceCurveGenerator gen;
+      Check(std::feclearexcept(FE_ALL_EXCEPT) == 0,
+            "clear floating exceptions before zero-ramp Start");
+      gen.Start(cfg);
+      Check(gen.active(), "zero-ramp config becomes active");
+      // 未使用的派生值也不能除零；仅检查采样点会漏掉 Start() 的异常。
+      Check(std::fetestexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW) == 0,
+            "zero-ramp Start avoids floating exceptions");
+      const auto pt = gen.Step(0.0f);
+      Check(pt.in_steady && std::isfinite(pt.position_turns) &&
+                std::isfinite(pt.velocity_turns_s) &&
+                std::isfinite(pt.acceleration_turns_s2),
+            "zero ramp starts with finite steady output");
+      Check(std::fetestexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW) == 0,
+            "zero-ramp Step avoids floating exceptions");
+    }
+  }
+}
+
+void TestTriangleVelocitySkipsPositionDerived() {
+  ReferenceCurveConfig cfg;
+  cfg.kind = ReferenceCurveKind::kTriangle;
+  cfg.mode = ReferenceCurveMode::kVelocity;
+  cfg.amplitude = std::numeric_limits<float>::max() / 8.0f;
+  cfg.freq_hz = 1.0f;
+  Check(ReferenceCurveGenerator::ConfigBlocker(cfg) == nullptr,
+        "large triangle velocity amplitude is valid");
+
+  ReferenceCurveGenerator gen;
+  Check(std::feclearexcept(FE_ALL_EXCEPT) == 0,
+        "clear floating exceptions before triangle velocity Start");
+  gen.Start(cfg);
+  // 该幅值的速度参考与导数有限，未使用的位置圆角加速度却会溢出。
+  Check(std::fetestexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW) == 0,
+        "triangle velocity Start skips unused overflowing position values");
+  const auto pt = gen.Step(1.0f);
+  Check(pt.in_steady && pt.position_turns == 0.0f &&
+            std::isfinite(pt.velocity_turns_s) &&
+            std::isfinite(pt.acceleration_turns_s2),
+        "large triangle velocity amplitude has finite steady output");
+  Check(std::fetestexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW) == 0,
+        "large triangle velocity Step avoids floating exceptions");
+}
+
+void TestDerivedRefreshOnStart() {
+  ReferenceCurveConfig chirp;
+  chirp.kind = ReferenceCurveKind::kChirp;
+  chirp.mode = ReferenceCurveMode::kPosition;
+  chirp.amplitude = 0.12f;
+  chirp.start_hz = 0.2f;
+  chirp.end_hz = 3.0f;
+  chirp.duration_s = 1.0f;
+  chirp.ramp_s = 0.2f;
+  ReferenceCurveConfig tri;
+  tri.kind = ReferenceCurveKind::kTriangle;
+  tri.mode = ReferenceCurveMode::kVelocity;
+  tri.amplitude = 0.4f;
+  tri.freq_hz = 0.5f;
+  tri.bias = 0.3f;
+  tri.ramp_s = 0.2f;
+
+  ReferenceCurveGenerator reused, fresh;
+  // 先跑另一条曲线，再启动扫频：缓存须按新配置重建，而不是沿用三角波的分界值。
+  reused.Start(tri);
+  for (int i = 0; i < 700; ++i) reused.Step(0.001f);
+  reused.Start(chirp);
+  fresh.Start(chirp);
+  for (int i = 0; i < 3000; ++i) {
+    Check(Same(reused.Step(0.001f), fresh.Step(0.001f)),
+          "chirp derived values refresh on Start");
+  }
+
+  // 切回三角波，覆盖周期、四个圆角分界和匀速段速度（位置与速度两种模式）。
+  for (const auto mode :
+       {ReferenceCurveMode::kPosition, ReferenceCurveMode::kVelocity}) {
+    chirp.mode = mode;
+    tri.mode = mode;
+    reused.Start(chirp);
+    for (int i = 0; i < 900; ++i) reused.Step(0.001f);
+    reused.Start(tri);
+    fresh.Start(tri);
+    for (int i = 0; i < 2000; ++i) {
+      Check(Same(reused.Step(0.001f), fresh.Step(0.001f)),
+            "triangle derived values refresh on Start");
+    }
+  }
+  // 非法配置不激活，也不使用可能残留的派生值。
+  chirp.start_hz = 3.0f;
+  reused.Start(chirp);
+  const auto zero = reused.Step(0.001f);
+  Check(!reused.active() && zero.position_turns == 0.0f &&
+            zero.velocity_turns_s == 0.0f &&
+            zero.acceleration_turns_s2 == 0.0f && !zero.in_steady,
+        "rejected config stays inactive");
+}
 }  // namespace
 
 int main() {
@@ -293,5 +412,8 @@ int main() {
   TestTrianglePositionSmoothCorners();
   TestChirpContinuityAndWrap();
   TestInlineTrigMatchesLibmAndLargeDtWrap();
+  TestZeroRampKeepsFloatingEnvironmentClean();
+  TestTriangleVelocitySkipsPositionDerived();
+  TestDerivedRefreshOnStart();
   return 0;
 }

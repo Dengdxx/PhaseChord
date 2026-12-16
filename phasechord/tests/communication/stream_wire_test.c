@@ -8,6 +8,30 @@
 #include <math.h>
 #include <string.h>
 
+static uint16_t ReferenceCrc(const uint8_t* data, size_t size) {
+  uint16_t crc = 0xffffU;
+  for (size_t i = 0; i < size; ++i) {
+    crc ^= (uint16_t)((uint16_t)data[i] << 8U);
+    for (unsigned bit = 0; bit < 8; ++bit) {
+      crc = (uint16_t)((crc << 1U) ^ ((crc & 0x8000U) ? 0x1021U : 0U));
+    }
+  }
+  return crc;
+}
+
+static void CheckCrcCompatibility(void) {
+  uint8_t bytes[257];
+  for (unsigned seed = 0; seed < 256; ++seed) {
+    for (size_t i = 0; i < sizeof(bytes); ++i) {
+      bytes[i] = (uint8_t)(seed + i * 73);
+    }
+    for (size_t length = 0; length <= sizeof(bytes); ++length) {
+      assert(StreamWire_Crc16(bytes, length) == ReferenceCrc(bytes, length));
+    }
+  }
+  assert(StreamWire_Crc16((const uint8_t*)"123456789", 9) == 0x29b1U);
+}
+
 static StreamSample DecodeOrDie(const char* line) {
   StreamSample out;
   memset(&out, 0, sizeof(out));
@@ -171,6 +195,7 @@ static void CheckRejectsNonFiniteFloats(void) {
 }
 
 int main(void) {
+  CheckCrcCompatibility();
   CheckRejectsModifiedPayload();
   CheckStatesFlagsAndBounds();
   CheckRejectsNonFiniteFloats();

@@ -37,8 +37,10 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 
 #include "appearance/appearance.hpp"
@@ -3097,6 +3099,213 @@ void TestRefCurvePanelAndErrorTrack() {
           "fw=4 must warn and disable curve start");
 }
 
+void TestLiveScopeUsesWindowAndRetainsHistory() {
+  GuideSpinPanel panel;
+  panel.resize(1200, 760);
+  panel.show();
+  panel.setConnectionState(true, true, false, false);
+  panel.selectMode(guide::SpinMode::Outer);
+  panel.findChild<QPushButton*>(u"spinOuterExciteSine"_s)->click();
+  auto* win5 = panel.findChild<QPushButton*>(u"spinRefWin5"_s);
+  auto* win10 = panel.findChild<QPushButton*>(u"spinRefWin10"_s);
+  auto* win30 = panel.findChild<QPushButton*>(u"spinRefWin30"_s);
+  auto* wave =
+      dynamic_cast<WavePlot*>(panel.findChild<QWidget*>(u"spinWavePlot"_s));
+  Require(win5 && win10 && win30 && wave, "missing live window controls");
+  win5->click();
+  panel.setSpinPhase(guide::SpinPhase::Running);
+  guide::SpinTelemetry sample;
+  sample.sampleRateHz = 200;
+  sample.encoderValid = true;
+  sample.axisState = u"position"_s;
+  for (int i = 0; i <= 6101; ++i) {
+    sample.timeSec = i * 0.005;
+    sample.iqA = i == 5200 ? std::numeric_limits<double>::quiet_NaN() : 0.2;
+    sample.posTurns = sample.timeSec * 0.5;
+    sample.posRefTurns = sample.timeSec;
+    panel.appendTelemetry(sample);
+  }
+  Require(WaitUntil([&] {
+            return wave->visibleTimeRange().second == sample.timeSec;
+          }),
+          "live scope must display the latest sample");
+  const auto curve = [&](const QString& title) -> const QwtPlotCurve* {
+    for (const auto* plot : panel.findChildren<QwtPlot*>()) {
+      for (const auto* item : plot->itemList(QwtPlotItem::Rtti_PlotCurve)) {
+        if (item->title().text() == title)
+          return static_cast<const QwtPlotCurve*>(item);
+      }
+    }
+    return nullptr;
+  };
+  const auto yBounds = [](const QwtPlotCurve* item) {
+    const auto& range = item->plot()->axisScaleDiv(QwtPlot::yLeft);
+    return std::pair<double, double>{range.lowerBound(), range.upperBound()};
+  };
+  std::optional<std::pair<double, double>> liveY;
+  const auto checkWindow = [&](double span) {
+    const auto* ref = curve(u"参考位置"_s);
+    const double left =
+        wave->liveDataStart(sample.timeSec - span, sample.timeSec);
+    Require(
+        ref && ref->dataSize() <=
+                   static_cast<size_t>((sample.timeSec - left) * 200.0 + 3.0),
+        "running scope must avoid expanding history outside the selected "
+        "window");
+    Require(ref->dataSize() > 1 && ref->sample(0).x() < left &&
+                ref->sample(1).x() >= left &&
+                ref->sample(ref->dataSize() - 1).x() == sample.timeSec,
+            "live window must retain its left neighbor and newest sample");
+    Require(ref->pen().style() == Qt::DashLine,
+            "windowed reference channel must keep its dashed phase");
+    const auto bounds = yBounds(ref);
+    Require(bounds.first <= 0.0 && bounds.second >= sample.timeSec,
+            "running auto-y must cover the complete retained history");
+    if (liveY) {
+      Require(std::abs(bounds.first - liveY->first) < 1e-9 &&
+                  std::abs(bounds.second - liveY->second) < 1e-9,
+              "switching live windows must not change the auto-y range");
+    } else {
+      liveY = bounds;
+    }
+  };
+  checkWindow(5.0);
+  const auto* iq = curve(u"电流 Iq"_s);
+  bool hasGap = false;
+  for (size_t i = 0; iq && i < iq->dataSize(); ++i)
+    hasGap = hasGap || !std::isfinite(iq->sample(i).y());
+  Require(hasGap, "windowed channel generation must retain missing samples");
+  win10->click();
+  checkWindow(10.0);
+  win30->click();
+  checkWindow(30.0);
+  win5->click();
+  panel.setSpinPhase(guide::SpinPhase::Idle);
+  const auto* stopped = curve(u"参考位置"_s);
+  Require(
+      stopped && stopped->dataSize() > 6000 && stopped->sample(0).x() < 0.02,
+      "stopping must restore the complete retained recording");
+  const auto stoppedY = yBounds(stopped);
+  Require(liveY && std::abs(stoppedY.first - liveY->first) < 1e-9 &&
+              std::abs(stoppedY.second - liveY->second) < 1e-9,
+          "stopping must keep the same auto-y range as the live window");
+  win10->click();
+  win30->click();
+  win5->click();
+  stopped = curve(u"参考位置"_s);
+  Require(
+      stopped && stopped->dataSize() > 6000 && stopped->sample(0).x() < 0.02,
+      "stopped window switching must preserve complete history for review");
+}
+
+void TestIdlePreviewCoalescesEditing() {
+  GuideSpinPanel panel;
+  panel.resize(1200, 760);
+  panel.show();
+  panel.setConnectionState(true, true, false, false);
+  auto params = panel.currentTarget().parameters;
+  params.insert(u"outer_loop_mode"_s, 1);
+  params.insert(u"velocity_kp"_s, 0.6);
+  params.insert(u"cascade_position_kp"_s, 18.0);
+  params.insert(u"trajectory_velocity_turns_s"_s, 15.0);
+  params.insert(u"trajectory_accel_turns_s2"_s, 40.0);
+  params.insert(u"torque_constant_nm_per_a"_s, 0.12);
+  params.insert(u"torque_limit_nm"_s, 0.6);
+  params.insert(u"velocity_limit_turns_s"_s, 20.0);
+  panel.applyLoadedParameters(params);
+  panel.findChild<QPushButton*>(u"spinModeOuter"_s)->click();
+  panel.findChild<QPushButton*>(u"spinOuterExciteSine"_s)->click();
+  QApplication::processEvents();
+  auto* spin = panel.findChild<QDoubleSpinBox*>(u"spinRefAmp"_s);
+  auto* slider = panel.findChild<QSlider*>(u"spinRefSlider-0"_s);
+  auto* start = panel.findChild<QPushButton*>(u"spinStartButton"_s);
+  auto* confirm = panel.findChild<QCheckBox*>(u"spinConfirmCheck"_s);
+  auto* wire = panel.findChild<QLabel*>(u"spinRefWirePill"_s);
+  Require(spin && slider && start && confirm && wire,
+          "missing preview editing widgets");
+  const auto peak = [&] {
+    double value = 0.0;
+    for (const auto* plot : panel.findChildren<QwtPlot*>()) {
+      for (const auto* item : plot->itemList(QwtPlotItem::Rtti_PlotCurve)) {
+        if (item->title().text() != u"参考位置"_s) continue;
+        const auto* curve = static_cast<const QwtPlotCurve*>(item);
+        for (size_t i = 0; i < curve->dataSize(); ++i)
+          value = std::max(value, std::abs(curve->sample(i).y()));
+      }
+    }
+    return value;
+  };
+  spin->setValue(0.2);
+  const double initialPeak = peak();
+  Require(initialPeak > 0.19, "missing initial sine preview");
+
+  slider->setSliderDown(true);
+  for (int tick = 10; tick < 30; ++tick) slider->setValue(tick);
+  Require(std::abs(panel.currentTarget().refCurve.posAmpTurns - 0.29) < 1e-9,
+          "dragging must update the target immediately");
+  Require(peak() == initialPeak,
+          "dragging must coalesce preview generation before the next frame");
+  Require(WaitUntil([&] { return std::abs(peak() - 0.29) < 0.002; }),
+          "dragging must display the newest target on the next frame");
+
+  slider->setValue(40);
+  Require(std::abs(peak() - 0.29) < 0.002,
+          "a new drag value must wait for the next preview frame");
+  slider->setSliderDown(false);
+  Require(std::abs(peak() - 0.4) < 0.002,
+          "releasing the slider must synchronously display the final value");
+
+  spin->setFocus();
+  spin->setValue(0.3);
+  spin->setValue(0.35);
+  Require(std::abs(peak() - 0.4) < 0.002,
+          "focused numeric edits must coalesce preview generation");
+  QMetaObject::invokeMethod(spin, "editingFinished", Qt::DirectConnection);
+  Require(
+      std::abs(peak() - 0.35) < 0.002,
+      "finishing a numeric edit must synchronously display the final value");
+  spin->clearFocus();
+
+  confirm->setChecked(true);
+  slider->setSliderDown(true);
+  spin->setValue(0.0);
+  Require(
+      !start->isEnabled() && wire->property("tone").toString() == u"danger"_s,
+      "invalid targets must block start before deferred preview rendering");
+  slider->setValue(20);
+  panel.setSpinPhase(guide::SpinPhase::Running);
+  guide::SpinTelemetry sample;
+  sample.timeSec = 0.1;
+  sample.posRefTurns = 0.8;
+  sample.posTurns = 0.7;
+  sample.encoderValid = true;
+  sample.axisState = u"position"_s;
+  panel.appendTelemetry(sample);
+  panel.setSpinPhase(guide::SpinPhase::Idle);
+  const double recordedPeak = peak();
+  slider->setSliderDown(false);
+  QEventLoop wait;
+  QTimer::singleShot(60, &wait, &QEventLoop::quit);
+  wait.exec();
+  Require(recordedPeak == 0.8 && peak() == recordedPeak,
+          "a pending preview must not replace a retained run recording");
+
+  GuideSpinPanel currentPanel;
+  currentPanel.show();
+  currentPanel.selectMode(guide::SpinMode::Current);
+  currentPanel.setSpinPhase(guide::SpinPhase::Running);
+  int updates = 0;
+  QObject::connect(&currentPanel, &GuideSpinPanel::targetUpdated,
+                   [&](const guide::SpinTarget&) { ++updates; });
+  auto* iqSlider = currentPanel.findChild<QSlider*>(u"spinIqSlider"_s);
+  Require(iqSlider, "missing current slider");
+  iqSlider->setSliderDown(true);
+  iqSlider->setValue(40);
+  Require(updates == 1 && currentPanel.currentTarget().iqTargetA == 0.4,
+          "running target updates must not wait for idle preview rendering");
+  iqSlider->setSliderDown(false);
+}
+
 void TestRefCurveRealProtocolAndLiveFf() {
   // 1. fw < 5 拒绝启动参考曲线。
   {
@@ -3408,6 +3617,16 @@ void TestRefCurveMetricsResetOnLiveFfToggle() {
 
 int main(int argc, char** argv) {
   QApplication app(argc, argv);
+  if (app.arguments().contains(u"--idle-preview"_s)) {
+    TestIdlePreviewCoalescesEditing();
+    return 0;
+  }
+  if (app.arguments().contains(u"--live-window"_s)) {
+    TestLiveScopeUsesWindowAndRetainsHistory();
+    return 0;
+  }
+  TestIdlePreviewCoalescesEditing();
+  TestLiveScopeUsesWindowAndRetainsHistory();
   TestTelemetryRedrawFollowsVisibility();
   TestOuterZeroReadbackAndReadiness();
   TestSimulatedCascadeReadiness();

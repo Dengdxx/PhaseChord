@@ -13,6 +13,8 @@
 #include <QLabel>
 #include <QLineF>
 #include <QPainter>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QPushButton>
 #include <QResource>
 #include <QToolButton>
@@ -489,14 +491,26 @@ T* Find(const HardwareGuidePage& page, const QString& name) {
   return child;
 }
 
+const QImage& GuideFaceImage(const QString& side) {
+  static const QImage front = QImage(u":/hardware-guide/assets/pcb-front.png"_s)
+                                  .convertToFormat(QImage::Format_ARGB32);
+  static const QImage back = QImage(u":/hardware-guide/assets/pcb-back.png"_s)
+                                 .convertToFormat(QImage::Format_ARGB32);
+  return side == u"front"_s ? front : back;
+}
+
 QImage Render(QWidget* view) {
-  QImage image(view->size(), QImage::Format_ARGB32_Premultiplied);
+  const qreal dpr = view->devicePixelRatioF();
+  QImage image(QSize(qRound(view->width() * dpr), qRound(view->height() * dpr)),
+               QImage::Format_ARGB32_Premultiplied);
+  image.setDevicePixelRatio(dpr);
   image.fill(Qt::transparent);
   view->render(&image);
   return image;
 }
 
-QPointF Project(const QSize& view, const QRectF& source, const QPointF& point) {
+QPointF Project(const QSizeF& view, const QRectF& source,
+                const QPointF& point) {
   const double s =
       std::min(view.width() / source.width(), view.height() / source.height());
   return QPointF(view.width() / 2.0, view.height() / 2.0) +
@@ -522,6 +536,72 @@ bool HasColorNear(const QImage& image, const QPointF& point,
 bool ShowsContact(const QImage& image, const QRectF& view, const QPointF& pad,
                   const QColor& color) {
   return HasColorNear(image, Project(image.size(), view, pad), color);
+}
+
+/** 通过 QWidget 重定向和系统裁剪复现板图原有的直接绘制。 */
+class DirectBoardReference : public QWidget {
+ public:
+  DirectBoardReference(const QImage& source, QWidget* parent)
+      : QWidget(parent), source_(source) {
+    setAttribute(Qt::WA_NoSystemBackground);
+  }
+
+ protected:
+  void paintEvent(QPaintEvent*) override {
+    QPainter painter(this);
+    painter.setRenderHints(QPainter::Antialiasing |
+                           QPainter::SmoothPixmapTransform);
+    const QSizeF view(size());
+    const QRectF area(QPointF{}, source_.size());
+    const double scale =
+        std::min(view.width() / area.width(), view.height() / area.height());
+    const QTransform map =
+        QTransform::fromTranslate(view.width() / 2.0, view.height() / 2.0)
+            .scale(scale, scale)
+            .translate(-area.center().x(), -area.center().y());
+    painter.drawImage(map.mapRect(area), source_);
+  }
+
+ private:
+  const QImage& source_;
+};
+
+/**
+ * 逐像素核对板图底图与同变换直接绘制一致。
+ *
+ * 只比较底图完全不透明的像素：非目标板面状态不绘制区域框和测点，底图因此
+ * 可直接与直接 drawImage 结果对比；尺寸、板面或视图不刷新都会在此暴露。
+ * 参考控件保持相同逻辑尺寸与父页位置，复现 QWidget 的重定向和系统裁剪；
+ * 非整数 DPR 下直接平移图像画布会改变光栅扫描线的舍入结果。
+ */
+void RequireBoardLayerMatches(QWidget* target, const QImage& source,
+                              const QSize& view, const QPoint& origin = {}) {
+  const auto actual = Render(target);
+  const qreal dpr = actual.devicePixelRatio();
+  QImage reference(actual.size(), QImage::Format_ARGB32_Premultiplied);
+  reference.setDevicePixelRatio(dpr);
+  reference.fill(Qt::transparent);
+  QWidget reference_parent;
+  reference_parent.setAttribute(Qt::WA_NoSystemBackground);
+  reference_parent.resize(target->size());
+  DirectBoardReference reference_board(source, &reference_parent);
+  reference_board.setGeometry(QRect(origin, view));
+  reference_parent.render(&reference);
+  int compared = 0;
+  for (int y = 0; y < actual.height(); ++y) {
+    const auto* want =
+        reinterpret_cast<const QRgb*>(reference.constScanLine(y));
+    const auto* got = reinterpret_cast<const QRgb*>(actual.constScanLine(y));
+    for (int x = 0; x < actual.width(); ++x) {
+      if (qAlpha(want[x]) != 255) continue;
+      ++compared;
+      Require(want[x] == got[x],
+              "cached board layer must match direct drawing pixel for pixel");
+    }
+  }
+  Require(
+      compared > qRound(view.width() * dpr) * qRound(view.height() * dpr) / 10,
+      "board layer comparison covered too few pixels");
 }
 
 bool ShowsOutline(QWidget* board, const QRectF& roi, bool back = false) {
@@ -560,11 +640,80 @@ bool ShowsOutline(QWidget* board, const QRectF& roi, bool back = false) {
   return false;
 }
 
+/**
+ * 高 DPI 子进程：在指定 QT_SCALE_FACTOR 下重新校验翻面定位与底图像素。
+ *
+ * 控件缩放比例只能在 QApplication 创建前设定，
+ * 主进程因此在末尾以环境变量重跑本程序。
+ * 这里核对背面测点仍落在 U12 焊盘上，
+ * 并且翻到非目标板面后的底图与同变换直接绘制逐像素一致。
+ */
+void VerifyHighDpiFaceFlip(qreal expected_dpr) {
+  const Fixture fixture;
+  const auto scene = fixture.scene(u"aux-power"_s);
+  const auto boxes = ReadJson(u"guide.json"_s)[u"board"_s]
+                         .toObject()[u"local_view_px"_s]
+                         .toObject()[u"aux-power"_s]
+                         .toArray();
+  Require(boxes.size() == 4, "missing static viewport");
+  const QRectF view(boxes[0].toDouble(), boxes[1].toDouble(),
+                    boxes[2].toDouble(), boxes[3].toDouble());
+  QWidget parent;
+  parent.resize(1400, 900);
+  HardwareGuidePage page(&parent);
+  page.resize(1280, 800);
+  parent.show();
+  QApplication::processEvents();
+  Require(qFuzzyCompare(page.devicePixelRatioF(), expected_dpr),
+          "high dpi scaling did not take effect for this run");
+  Require(page.selectTask(u"fw.flash"_s), "cannot open firmware task");
+  auto* reference = Find<QToolButton>(page, u"guideReferenceToggle"_s);
+  auto* face_front = Find<QPushButton>(page, u"guideFaceFront"_s);
+  reference->click();
+  Require(page.showFinalFrame(), "cannot show final frame");
+  QApplication::processEvents();
+  auto* detail = Find<QWidget>(page, u"guideDetail"_s);
+  const auto back = Render(detail);
+  Require(
+      qFuzzyCompare(back.devicePixelRatio(), expected_dpr) &&
+          back.width() == qRound(detail->width() * expected_dpr) &&
+          ShowsContact(back, view, fixture.point(scene, u"black"_s),
+                       kBlackContact) &&
+          ShowsContact(back, view, fixture.point(scene, u"red"_s), kRedContact),
+      "high dpi back probes must land on both U12 pads");
+  face_front->click();
+  QApplication::processEvents();
+  const auto wrong = Render(detail);
+  Require(
+      !ShowsContact(wrong, view, fixture.point(scene, u"red"_s), kRedContact),
+      "high dpi flip must hide back probes on the front face");
+  // 父布局的逻辑偏移在非整数 DPR 下会成为分数物理像素，不能再次采样底图。
+  for (const auto viewport : {QSize(1280, 800), QSize(720, 650)}) {
+    page.resize(viewport);
+    QApplication::processEvents();
+    RequireBoardLayerMatches(detail, GuideFaceImage(u"front"_s),
+                             detail->size());
+    for (const auto offset :
+         {QPoint(0, 0), QPoint(1, 1), QPoint(2, 3), QPoint(3, 2)}) {
+      page.move(offset);
+      QApplication::processEvents();
+      RequireBoardLayerMatches(&parent, GuideFaceImage(u"front"_s),
+                               detail->size(),
+                               detail->mapTo(&parent, QPoint{}));
+    }
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   QApplication app(argc, argv);
   app.setStyle(u"Fusion"_s);
+  if (qEnvironmentVariableIsSet("PHASECHORD_GUIDE_DPR")) {
+    VerifyHighDpiFaceFlip(
+        qEnvironmentVariable("PHASECHORD_GUIDE_DPR").toDouble());
+    return 0;
+  }
   for (const auto& side : {u"front"_s, u"back"_s}) {
     const auto path = u":/hardware-guide/assets/pcb-%1.png"_s.arg(side);
     const auto image = QImage(path).convertToFormat(QImage::Format_ARGB32);
@@ -706,6 +855,8 @@ int main(int argc, char** argv) {
               board_tag->text().contains(u"背面"_s) &&
               !ShowsContact(Render(detail), aux_view, aux_red, kRedContact),
           "flipping to opposite face manually must warn and hide back probes");
+  // 非目标板面只绘制底图，整帧应与同变换直接绘制一致。
+  RequireBoardLayerMatches(detail, GuideFaceImage(u"front"_s), detail->size());
   face_back->click();
   Require(active_face->text().contains(u"背面（翻板视角）"_s) &&
               ShowsContact(Render(detail), aux_view, aux_red, kRedContact),
@@ -720,6 +871,12 @@ int main(int argc, char** argv) {
   Require(ShowsContact(back_probes, aux_view, aux_black, kBlackContact) &&
               ShowsContact(back_probes, aux_view, aux_red, kRedContact),
           "back probes do not match the pads after resizing");
+  // 尺寸变化后底图缓存必须按新视口重建，不能重整旧尺寸的图像。
+  face_front->click();
+  QApplication::processEvents();
+  RequireBoardLayerMatches(detail, GuideFaceImage(u"front"_s), detail->size());
+  face_back->click();
+  QApplication::processEvents();
 
   Require(page.selectTask(u"power.first-dcbus"_s) &&
               page.selectMeasurement(u"vcca"_s),
@@ -740,4 +897,20 @@ int main(int argc, char** argv) {
               ShowsContact(Render(detail), analog_view,
                         fixture.point(analog_scene, u"red"_s), kRedContact),
           "legacy capture API must preserve static contacts");
+
+  // 控件缩放比例只能在启动前设定；非整数 DPR 还会圆整物理图像尺寸。
+  for (qreal dpr : {1.25, 1.5, 1.75, 2.0}) {
+    QProcess high_dpi;
+    auto environment = QProcessEnvironment::systemEnvironment();
+    const auto scale = QString::number(dpr);
+    environment.insert(u"QT_SCALE_FACTOR"_s, scale);
+    environment.insert(u"PHASECHORD_GUIDE_DPR"_s, scale);
+    high_dpi.setProcessEnvironment(environment);
+    high_dpi.start(QCoreApplication::applicationFilePath(), QStringList{});
+    Require(high_dpi.waitForFinished(180000),
+            "high dpi face-flip check did not finish");
+    Require(high_dpi.exitStatus() == QProcess::NormalExit &&
+                high_dpi.exitCode() == 0,
+            "high dpi face-flip check failed");
+  }
 }

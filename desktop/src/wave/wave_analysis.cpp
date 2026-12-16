@@ -106,6 +106,35 @@ QVector<QPointF> histogram(VisibleSamples samples, double minimum,
   return result;
 }
 
+// 复用当前点数的 Hann 窗和各级旋转因子。FFT 本身仍按 O(N log N)
+// 执行，这里只避免每次频谱分析重新求三角函数。
+struct SpectrumTables {
+  int count = 0;
+  QVector<double> hann;
+  QVector<std::complex<double>> twiddles;
+};
+
+const SpectrumTables& spectrumTables(int count) {
+  thread_local SpectrumTables cached;
+  if (cached.count == count) {
+    return cached;
+  }
+  cached.count = count;
+  cached.hann.resize(count);
+  for (int i = 0; i < count; ++i) {
+    cached.hann[i] = 0.5 - 0.5 * std::cos(2.0 * kPi * i / count);
+  }
+  cached.twiddles.clear();
+  cached.twiddles.reserve(count - 1);
+  // 各级因子按 width 递增连续存放，FFT 循环只需累加本级的 width/2。
+  for (int width = 2; width <= count; width *= 2) {
+    for (int i = 0; i < width / 2; ++i) {
+      cached.twiddles.append(std::polar(1.0, -2.0 * kPi * i / width));
+    }
+  }
+  return cached;
+}
+
 // 从可见窗尾部寻找最新一段连续且等间隔的样点。NaN
 // 断点及缺包后的较长周期均截断这段数据。
 QVector<QPointF> spectrum(VisibleSamples samples, int count) {
@@ -138,10 +167,10 @@ QVector<QPointF> spectrum(VisibleSamples samples, int count) {
     return {};
   }
 
+  const auto& tables = spectrumTables(count);
   QVector<std::complex<double>> values(count);
   for (int i = 0, index = 0; i < count; ++i) {
-    const double window = 0.5 - 0.5 * std::cos(2.0 * kPi * i / count);
-    values[index] = first[i].y() * window;
+    values[index] = first[i].y() * tables.hann[i];
     int bit = count / 2;
     while (bit && (index & bit)) {
       index ^= bit;
@@ -149,9 +178,10 @@ QVector<QPointF> spectrum(VisibleSamples samples, int count) {
     }
     index ^= bit;
   }
+  int twiddle_offset = 0;
   for (int width = 2; width <= count; width *= 2) {
     for (int i = 0; i < width / 2; ++i) {
-      const auto factor = std::polar(1.0, -2.0 * kPi * i / width);
+      const auto factor = tables.twiddles[twiddle_offset + i];
       for (int start = 0; start < count; start += width) {
         const int a = start + i;
         const int b = a + width / 2;
@@ -160,6 +190,7 @@ QVector<QPointF> spectrum(VisibleSamples samples, int count) {
         values[a] += other;
       }
     }
+    twiddle_offset += width / 2;
   }
 
   const double span_s = first[count - 1].x() - first->x();
@@ -173,6 +204,18 @@ QVector<QPointF> spectrum(VisibleSamples samples, int count) {
   }
   return result;
 }
+
+// 只记录影响曲线外观的元数据，避免为判断样式是否变化复制样点。
+struct SeriesStyle {
+  QString name;
+  qsizetype color_index = 0;
+  bool candidate = false;
+
+  bool operator==(const SeriesStyle& other) const {
+    return name == other.name && color_index == other.color_index &&
+           candidate == other.candidate;
+  }
+};
 
 QDoubleSpinBox* valueBox(QWidget* parent, const QString& name, double value) {
   auto* box = new QDoubleSpinBox(parent);
@@ -199,6 +242,70 @@ QString sourceName(const WavePlotChannel& channel, bool compare,
     return channel.name;
   }
   return channel.name + (candidate ? u" · 候选"_s : u" · 基线"_s);
+}
+
+// 直方图缓存以不可变样点缓冲身份定位。调用方重新导入会换成新缓冲，
+// 从而自然失效；窗口、分箱范围和分箱数计入同一键。
+struct HistogramSource {
+  const void* data = nullptr;
+  qsizetype size = 0;
+
+  bool operator==(const HistogramSource& other) const {
+    return data == other.data && size == other.size;
+  }
+};
+
+struct HistogramKey {
+  HistogramSource source;
+  double min_s = 0.0;
+  double max_s = 0.0;
+  double minimum = 0.0;
+  double maximum = 0.0;
+  int bins = 0;
+
+  bool operator==(const HistogramKey& other) const {
+    return source == other.source && min_s == other.min_s &&
+           max_s == other.max_s && minimum == other.minimum &&
+           maximum == other.maximum && bins == other.bins;
+  }
+};
+
+struct HistogramCacheEntry {
+  HistogramKey key;
+  QVector<QPointF> points;
+};
+
+// 自动分箱范围由同单位全部通道共同决定，单次扫描后按这些源缓冲和窗口复用。
+struct AutoBinsKey {
+  QString unit;
+  double min_s = 0.0;
+  double max_s = 0.0;
+  QVector<HistogramSource> sources;
+
+  bool operator==(const AutoBinsKey& other) const {
+    return unit == other.unit && min_s == other.min_s && max_s == other.max_s &&
+           sources == other.sources;
+  }
+};
+
+// 只有两轮样点缓冲仍是同一批数据时才允许命中旧缓存。来源更换后必须清空，
+// 不能依赖可能被释放并复用的裸指针地址。
+bool SameSources(const QVector<WavePlotChannel>& first,
+                 const QVector<WavePlotChannel>& second) {
+  if (first.size() != second.size()) {
+    return false;
+  }
+  for (qsizetype i = 0; i < first.size(); ++i) {
+    const auto& a = first[i];
+    const auto& b = second[i];
+    if (a.baseline.constData() != b.baseline.constData() ||
+        a.baseline.size() != b.baseline.size() ||
+        a.candidate.constData() != b.candidate.constData() ||
+        a.candidate.size() != b.candidate.size()) {
+      return false;
+    }
+  }
+  return true;
 }
 }  // namespace
 
@@ -228,6 +335,11 @@ struct WaveAnalysis::State {
   double line_width = 1.6;
   int x_decimals = -1;
   int y_decimals = -1;
+  // 主题、模式、单位和曲线定义共同决定外观；相同输入不重复计算颜色。
+  bool appearance_dirty = true;
+  Mode applied_mode = Mode::Latest;
+  QString applied_unit;
+  QVector<SeriesStyle> applied_series;
   QComboBox* unit;
   QWidget* baseline_controls;
   QWidget* histogram_controls;
@@ -249,6 +361,10 @@ struct WaveAnalysis::State {
   QVector<QwtPlotCurve*> curves;
   QVector<QwtPlotMarker*> latest_labels;
   QVector<qsizetype> colors;
+  std::optional<AutoBinsKey> auto_bins_key;
+  double auto_bins_minimum = 0.0;
+  double auto_bins_maximum = 0.0;
+  QVector<HistogramCacheEntry> histogram_cache;
   bool auto_x = true;
   bool auto_y = true;
   bool drag_middle = false;
@@ -454,27 +570,46 @@ void WaveAnalysis::State::refresh() {
   double minimum = lower->value();
   double maximum = upper->value();
   if (mode == Mode::Histogram && automatic_bins->isChecked()) {
-    minimum = std::numeric_limits<double>::infinity();
-    maximum = -minimum;
+    AutoBinsKey key;
+    key.unit = selected_unit;
+    key.min_s = min_s;
+    key.max_s = max_s;
     for (const auto& channel : channels) {
       if (channel.unit != selected_unit) {
         continue;
       }
       for (const auto* points : {&channel.baseline, &channel.candidate}) {
-        const auto samples = inTimeRange(*points, min_s, max_s);
-        for (auto p = samples.begin; p != samples.end; ++p) {
-          if (std::isfinite(p->y())) {
-            minimum = std::min(minimum, p->y());
-            maximum = std::max(maximum, p->y());
+        key.sources.append({points->constData(), points->size()});
+      }
+    }
+    if (!auto_bins_key || !(*auto_bins_key == key)) {
+      minimum = std::numeric_limits<double>::infinity();
+      maximum = -minimum;
+      for (const auto& channel : channels) {
+        if (channel.unit != selected_unit) {
+          continue;
+        }
+        for (const auto* points : {&channel.baseline, &channel.candidate}) {
+          const auto samples = inTimeRange(*points, min_s, max_s);
+          for (auto p = samples.begin; p != samples.end; ++p) {
+            if (std::isfinite(p->y())) {
+              minimum = std::min(minimum, p->y());
+              maximum = std::max(maximum, p->y());
+            }
           }
         }
       }
+      if (minimum == maximum) {
+        const double padding = std::max(0.000001, std::abs(minimum) * 0.05);
+        minimum -= padding;
+        maximum += padding;
+      }
+      auto_bins_key = std::move(key);
+      auto_bins_minimum = minimum;
+      auto_bins_maximum = maximum;
     }
-    if (minimum == maximum) {
-      const double padding = std::max(0.000001, std::abs(minimum) * 0.05);
-      minimum -= padding;
-      maximum += padding;
-    }
+    minimum = auto_bins_minimum;
+    maximum = auto_bins_maximum;
   }
 
   QVector<AnalysisSeries> result;
@@ -500,9 +635,31 @@ void WaveAnalysis::State::refresh() {
           }
           ++latest_slots;
           break;
-        case Mode::Histogram:
-          data = histogram(samples, minimum, maximum, bins->value());
+        case Mode::Histogram: {
+          const HistogramKey key{{points.constData(), points.size()},
+                                 min_s,
+                                 max_s,
+                                 minimum,
+                                 maximum,
+                                 bins->value()};
+          const auto cached =
+              std::find_if(histogram_cache.begin(), histogram_cache.end(),
+                           [&key](const HistogramCacheEntry& entry) {
+                             return entry.key == key;
+                           });
+          if (cached != histogram_cache.end()) {
+            data = cached->points;
+          } else {
+            data = histogram(samples, minimum, maximum, bins->value());
+            // 只保留最近若干组，避免换窗口或参数时逐组累积分箱结果。
+            constexpr qsizetype kHistogramCacheLimit = 8;
+            if (histogram_cache.size() >= kHistogramCacheLimit) {
+              histogram_cache.removeFirst();
+            }
+            histogram_cache.append({key, data});
+          }
           break;
+        }
         case Mode::Spectrum:
           data = spectrum(samples, fft_count);
           break;
@@ -533,6 +690,26 @@ void WaveAnalysis::State::refresh() {
       empty->setText(u"当前范围内没有可分析的样点"_s);
     }
     return;
+  }
+
+  const bool style_changed =
+      appearance_dirty || mode != applied_mode ||
+      selected_unit != applied_unit || result.size() != applied_series.size() ||
+      !std::equal(result.cbegin(), result.cend(), applied_series.cbegin(),
+                  [](const AnalysisSeries& series, const SeriesStyle& style) {
+                    return SeriesStyle{series.name, series.color_index,
+                                       series.candidate} == style;
+                  });
+  if (style_changed) {
+    applied_mode = mode;
+    applied_unit = selected_unit;
+    applied_series.clear();
+    applied_series.reserve(result.size());
+    for (const auto& series : result) {
+      applied_series.append(
+          {series.name, series.color_index, series.candidate});
+    }
+    appearance_dirty = false;
   }
 
   while (curves.size() > result.size()) {
@@ -566,22 +743,26 @@ void WaveAnalysis::State::refresh() {
     }
     curve->setStyle(mode == Mode::Latest ? QwtPlotCurve::Sticks
                                          : QwtPlotCurve::Lines);
-    QPen pen(Qt::black, mode == Mode::Latest ? 9 : line_width,
-             series.candidate ? Qt::DashLine : Qt::SolidLine);
-    if (mode == Mode::Latest) {
-      pen.setCapStyle(Qt::FlatCap);
-      if (series.candidate) {
-        pen.setDashPattern({0.8, 0.55});
+    if (style_changed) {
+      QPen pen(Qt::black, mode == Mode::Latest ? 9 : line_width,
+               series.candidate ? Qt::DashLine : Qt::SolidLine);
+      if (mode == Mode::Latest) {
+        pen.setCapStyle(Qt::FlatCap);
+        if (series.candidate) {
+          pen.setDashPattern({0.8, 0.55});
+        }
       }
+      curve->setPen(pen);
     }
-    curve->setPen(pen);
     curve->setBaseline(baseline->value());
     curve->setSamples(series.points);
     if (mode == Mode::Latest) {
       const auto p = series.points.front();
       auto* label = latest_labels[i];
       label->setValue(p);
-      label->setLabel(QwtText(number(p.y()), QwtText::PlainText));
+      QwtText text = label->label();
+      text.setText(number(p.y()), QwtText::PlainText);
+      label->setLabel(text);
       label->setLabelAlignment(p.y() >= baseline->value() ? Qt::AlignTop
                                                           : Qt::AlignBottom);
     }
@@ -589,13 +770,19 @@ void WaveAnalysis::State::refresh() {
   const QString suffix =
       selected_unit.isEmpty() ? QString{} : u" (%1)"_s.arg(selected_unit);
   plot->setAxisVisible(QwtPlot::xBottom, mode != Mode::Latest);
-  plot->setAxisTitle(QwtPlot::xBottom, mode == Mode::Histogram
-                                           ? u"数值"_s + suffix
-                                           : u"频率 (Hz)"_s);
-  plot->setAxisTitle(QwtPlot::yLeft, mode == Mode::Histogram ? u"样点数"_s
-                                     : mode == Mode::Spectrum
-                                         ? u"幅值"_s + suffix
-                                         : u"最新值"_s + suffix);
+  const auto setTitleIfChanged = [this](int axis, const QString& text) {
+    // 文本未变时保留现有 QwtText 的字体和颜色，避免刷新重置外观。
+    if (plot->axisTitle(axis).text() != text) {
+      plot->setAxisTitle(axis, text);
+    }
+  };
+  setTitleIfChanged(QwtPlot::xBottom, mode == Mode::Histogram
+                                          ? u"数值"_s + suffix
+                                          : u"频率 (Hz)"_s);
+  setTitleIfChanged(QwtPlot::yLeft, mode == Mode::Histogram ? u"样点数"_s
+                                    : mode == Mode::Spectrum
+                                        ? u"幅值"_s + suffix
+                                        : u"最新值"_s + suffix);
   grid->enableX(mode != Mode::Latest);
   zero_marker->setVisible(mode == Mode::Latest);
   zero_marker->setYValue(baseline->value());
@@ -605,7 +792,9 @@ void WaveAnalysis::State::refresh() {
     limit->setVisible(mode == Mode::Histogram && !automatic_bins->isChecked());
   }
   rangeToData(result, latest_slots);
-  applyAppearance();
+  if (style_changed) {
+    applyAppearance();
+  }
   updateCursors();
   plot->replot();
 }
@@ -809,6 +998,10 @@ void WaveAnalysis::setMode(Mode mode) {
 void WaveAnalysis::setChannels(const QVector<WavePlotChannel>& channels,
                                double min_s, double max_s) {
   auto& s = *state_;
+  if (!SameSources(s.channels, channels)) {
+    s.histogram_cache.clear();
+    s.auto_bins_key.reset();
+  }
   s.channels = channels;
   s.min_s = min_s;
   s.max_s = max_s;
@@ -912,10 +1105,18 @@ void WaveAnalysis::setPlotFormat(double line_width, int x_decimals,
 }
 
 void WaveAnalysis::setAppearance(const AppearanceTheme& theme) {
-  state_->appearance = theme;
-  state_->applyAppearance();
-  state_->updateCursors();
-  state_->plot->replot();
+  auto& s = *state_;
+  // 同主题重复设置不触发抛光或重绘；颜色角色由 AppearanceTheme
+  // 的覆盖项唯一决定。
+  if (s.appearance.overrides() == theme.overrides()) {
+    return;
+  }
+  s.appearance = theme;
+  s.applyAppearance();
+  s.updateCursors();
+  s.plot->replot();
+  // 当前曲线已经按新主题着色，后续同定义刷新无需再计算外观。
+  s.appearance_dirty = false;
 }
 
 bool WaveAnalysis::eventFilter(QObject* watched, QEvent* event) {

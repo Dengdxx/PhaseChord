@@ -498,8 +498,27 @@ void AxisController::Position::Advance(float turns) {
   // 累计小于分数圈 float 间隔的增量，避免慢速时被舍入吞掉。
   const float step = turns + roundoff;
   const float value = fraction + step;
-  const float integer = std::floor(value);
   roundoff = step - (value - fraction);
+  // 常规小步大多停留在 [0, 1) 或只跨一圈，绕过 Flash 中的 floorf 与
+  // float->int64。
+  if (value >= 0.0f && value < 1.0f) {
+    // 与 value - floor(value) 一致地消除负零，且不读写 64 位整圈数。
+    fraction = value + 0.0f;
+    return;
+  }
+  if (value >= 1.0f && value < 2.0f) {
+    ++whole;
+    fraction = value - 1.0f;
+    return;
+  }
+  if (value < 0.0f && value >= -1.0f) {
+    --whole;
+    fraction = value + 1.0f;
+    // 极小负值加 1 可能舍入为 1.0，保留原实现向 roundoff 补偿的负余量。
+    roundoff += value - (fraction - 1.0f);
+    return;
+  }
+  const float integer = std::floor(value);
   whole += static_cast<int64_t>(integer);
   fraction = value - integer;
   roundoff += value - (fraction + integer);
@@ -1705,7 +1724,7 @@ bool AxisController::StepPositionOuter(const G431_Snapshot& s, float dt) {
   return true;
 }
 
-void AxisController::UpdateCalibrationProgress() {
+PHASECHORD_COLD_FLASH void AxisController::UpdateCalibrationProgress() {
   status_.calibration_progress = calibration_.progress();
 }
 

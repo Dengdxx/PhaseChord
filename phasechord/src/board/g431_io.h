@@ -8,6 +8,16 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* 非运行态冷路径显式留在 Flash，避免被 LTO 展开进快环可执行区；
+   快环根入口迁入原生 0x10000000 CCM SRAM（.ccmfunc）；主机测试均不设属性。 */
+#if defined(__arm__) && (defined(__clang__) || defined(__GNUC__))
+#define PHASECHORD_COLD_FLASH __attribute__((noinline))
+#define PHASECHORD_FAST_LOOP_FUNC __attribute__((section(".ccmfunc"), noinline))
+#else
+#define PHASECHORD_COLD_FLASH
+#define PHASECHORD_FAST_LOOP_FUNC
+#endif
+
 #ifndef PHASECHORD_PWM_LATCH_NEXT_PEAK
 #define PHASECHORD_PWM_LATCH_NEXT_PEAK 1
 #endif
@@ -124,6 +134,17 @@ typedef struct {
                            */
 } G431_Snapshot;
 
+/* 推流投影；时刻和周期均为 TIM2 ticks，有效性规则与 G431_Snapshot 相同。 */
+typedef struct {
+  uint32_t current_tick;
+  uint32_t pwm_period_ticks;
+  G431_Fault fault;
+  bool current_tick_valid;
+  bool encoder_valid;
+  bool running;
+  bool pwm_enabled;
+} G431_StreamSnapshot;
+
 typedef struct {
   G431_Fault fault;
   bool stale;
@@ -142,6 +163,10 @@ uint32_t G431_IO_SampleCycle(void);
 /* 从前台复制板层快照。sample 须指向可写、4 字节对齐的 G431_Snapshot。
    测量取自最近一次已处理的采集，故障和开桥状态在拷贝末尾补读；使用测量前须检查相应有效位和时间戳。 */
 void G431_IO_GetSnapshot(G431_Snapshot *sample);
+/* 从前台读取推流所用的板层字段；sample 须指向可写的 G431_StreamSnapshot。
+   采样跨拍时重读，故障和真实 MOE 在末尾的短临界区内补读；与轴状态一起使用时，
+   调用方仍须用 G431_IO_SampleCycle 排除两次读取之间的采样中断。 */
+void G431_IO_GetStreamSnapshot(G431_StreamSnapshot* sample);
 /* 重配载波、采样点与死区。已暂停时保持暂停，否则自动恢复采集。
    从前台调用，config 须非空，且板层已启动、输出关闭、未采集零偏；状态或时序不满足时返回 false。 */
 bool G431_IO_ConfigurePwm(const G431_PwmConfig *config);

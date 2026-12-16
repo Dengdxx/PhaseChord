@@ -26,8 +26,9 @@ MT6816_Reading MT6816_Decode(uint16_t high_reply, uint16_t low_reply) {
   };
 }
 
-void G431_AccumulateZero(G431_PhaseSample *phase, uint32_t *sum, G431_CurrentAdcRange range)
-{
+PHASECHORD_COLD_FLASH void G431_AccumulateZero(G431_PhaseSample* phase,
+                                               uint32_t* sum,
+                                               G431_CurrentAdcRange range) {
   if (phase->zero_valid)
   {
     return;

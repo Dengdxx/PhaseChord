@@ -10,9 +10,13 @@
 
 ## 位置外环
 
-默认使用串联外环。轴空闲并关桥时，发送 `set outer_loop_mode 1` 选择串联外环，或发送 `set outer_loop_mode 0` 选择单外环。配置先在 RAM 生效，需要跨掉电保留时执行 `save`。切换外环会重配轴控制器，原有机械参考随之失效。[配置字段与迁移](config-format.md#标量顺序与单位) · [重新建立机械参考](bringup.md#使用运动限位)
+默认使用串联外环（`outer_loop_mode = 1`）。轴空闲并关桥时，发送 `set outer_loop_mode 1` 选择串联外环，或发送 `set outer_loop_mode 0` 选择单外环。配置先在 RAM 生效，需要跨掉电保留时执行 `save`。切换外环会重配轴控制器，原有机械参考随之失效。若需纯 PD 刚度/阻尼控制（无位置积分），可在建好参考后以独立状态进入单轴阻抗模式（`StepImpedance`，`start impedance`）。[配置字段与迁移](config-format.md#标量顺序与单位) · [重新建立机械参考](bringup.md#使用运动限位) · [单轴阻抗控制 v1](impedance-control.md)
 
 ### 串联外环
+
+![串联外环（outer_loop_mode = 1）依次计算位置 P 限速和速度 PI，叠加力矩前馈后限幅并除以 Kt 生成 Iq_base，受限或 Q 轴限压时暂停速度积分](artifacts/cascade-position-control-loop.drawio.svg)
+
+[查看原图（SVG，可放大）](artifacts/cascade-position-control-loop.drawio.svg)
 
 位置 P 将位置误差换算为速度修正，叠加轨迹速度后按移动限速约束速度目标。位置控制要求移动限速大于零且低于硬超速阈值。速度 PI 将速度误差换算为力矩，再叠加力矩前馈、限幅和除以 `Kt`，得到电流环的 `Iq_base`。位置 P 和速度 PI 在同一个平均 1 kHz 的外环节拍内依次计算，电流 PI 随 PWM 采样运行。[轴控制器](../phasechord/src/motor/axis_controller.cpp) · [伺服实现](../phasechord/src/motor/servo.cpp)
 
@@ -29,9 +33,9 @@
 
 ### 单外环
 
-![单外环将位置比例、位置积分和速度误差项合成为反馈力矩，再与前馈叠加并换算为 Iq 基础目标](artifacts/position-control-loop.drawio.svg)
+![单外环（outer_loop_mode = 0）将位置比例、位置积分和速度误差项合成为反馈力矩，再与前馈叠加并换算为 Iq 基础目标](artifacts/position-control-loop.drawio.svg)
 
-[查看单外环框图（SVG，可放大）](artifacts/position-control-loop.drawio.svg)
+[查看原图（SVG，可放大）](artifacts/position-control-loop.drawio.svg)
 
 单外环在平均 1 kHz 下用 `position_kp`、`position_ki`、`position_kd` 调节位置与速度误差。误差均取实测值减目标值，`position_kd` 乘以速度误差。反馈与前馈合成为 `τ_cmd = τ_ff − (Kp·e_θ + I + Kd·e_ω)`。接受 `velocity` 命令后按规划速度推进位置参考。
 
@@ -47,7 +51,7 @@
 
 电压前馈默认关闭。D 轴前馈为 `−ωe L Iq_meas`，Q 轴合并 `R Iq_target + ωe L Id_meas + Ke ωe`。`ωe` 为有符号电角速度（rad/s）。使用正弦永磁电机与幅值不变的 dq 变换时，若 `Kt` 以相电流峰值计，可用 `Ke = 2 Kt / (3 × 极对数)` 换算为每电角 rad/s 的相电压峰值系数。
 
-位置外环将外部力矩、惯量前馈 `J × 2π × α_target` 和双向摩擦前馈相加，再与反馈力矩一并限幅。`α_target` 以机械圈/s² 输入。正、反向摩擦幅值独立配置，从零速到配置的过零宽度按目标速度线性增大。惯量与摩擦默认取零。
+位置外环将外部力矩、惯量前馈 `J × 2π × α_target` 和双向摩擦前馈相加，再与反馈力矩一并限幅。`α_target` 以机械圈/s² 输入。正、反向摩擦幅值独立配置，从零速到配置的过零宽度按目标速度线性增大；惯量与摩擦默认取零。运行参考曲线时，前馈比例因子 `feedforward_scale`（`[0, 1]`）经 80 ms 线性斜坡同步缩放速度、摩擦与惯量前馈；齿槽标定期间自动清零摩擦与惯量前馈，仅保留纯反馈外环。
 
 死区补偿默认关闭。实测后配置电压幅值，以 `Vcomp × I/(|I|+Iblend)` 在各相过零附近平滑施加，按真实母线电压转换到占空比。停止斜坡从已补偿的 Iq 目标开始，并关闭齿槽前馈，避免重复相加。
 

@@ -55,7 +55,8 @@ ENTRY(Reset_Handler)
 /* Specify the memory areas */
 MEMORY
 {
-RAM (xrw)      : ORIGIN = 0x20000000, LENGTH = 32K
+RAM (xrw)      : ORIGIN = 0x20000000, LENGTH = 22K
+CCMRAM (xrw)   : ORIGIN = 0x10000000, LENGTH = 10K
 FLASH (rx)      : ORIGIN = 0x8000000, LENGTH = 124K
 /* 末尾两个 2 KiB 页用于交替写入持久配置。分区边界须与 src/config/config_flash.c 一致。 */
 CONFIG (r)     : ORIGIN = 0x801F000, LENGTH = 4K
@@ -154,11 +155,27 @@ SECTIONS
     . = ALIGN(4);
   } >FLASH
 
+  /* 快环代码位于原生 0x10000000 CCM SRAM（I-Bus 零等待且不与 DMA 争总线），
+     加载镜像存于 FLASH，启动时由 Reset_Handler 复制并执行 DSB/ISB。 */
+  .ccmfunc : ALIGN(4)
+  {
+    . = ALIGN(4);
+    *(.ccmfunc)
+    *(.ccmfunc*)
+    . = ALIGN(4);
+  } >CCMRAM AT> FLASH
+
+  _siccmfunc = LOADADDR(.ccmfunc);
+  _sccmfunc = ADDR(.ccmfunc);
+  _eccmfunc = ADDR(.ccmfunc) + SIZEOF(.ccmfunc);
+  ASSERT((_siccmfunc % 4) == 0, "_siccmfunc 须按 4 字节对齐以便启动逐字复制")
+  ASSERT(((_eccmfunc - _sccmfunc) % 4) == 0, ".ccmfunc 长度须按 4 字节对齐以便启动逐字复制")
+
   /* used by the startup to initialize data */
   _sidata = LOADADDR(.data);
 
   /* Initialized data sections goes into RAM, load LMA copy after code */
-  .data :
+  .data : ALIGN(4)
   {
     . = ALIGN(4);
     _sdata = .;        /* create a global symbol at data start */
@@ -169,6 +186,7 @@ SECTIONS
 
     . = ALIGN(4);
   } >RAM AT> FLASH
+  ASSERT((_sidata % 4) == 0, "_sidata 须按 4 字节对齐以便启动逐字复制")
 
  /* Initialized TLS data section */
   .tdata : ALIGN(4)

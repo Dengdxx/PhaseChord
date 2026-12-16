@@ -20,6 +20,7 @@
 #include <limits>
 #include <stdexcept>
 
+#include "appearance/appearance.hpp"
 #include "wave/wave_plot.hpp"
 
 using namespace Qt::StringLiterals;
@@ -123,6 +124,35 @@ int main(int argc, char** argv) {
               candidate->sample(1) == QPointF(9, 100),
           "Candidate values must pair independently from the baseline");
 
+    const auto* baseline_data = baseline->data();
+    const auto* candidate_data = candidate->data();
+    xy.setChannels(x, {y, second_y}, 0.5, 4.0);
+    Check(baseline->data() == baseline_data &&
+              candidate->data() == candidate_data,
+          "An unchanged source and window must retain the paired series");
+    {
+      auto updated_x = x;
+      updated_x.baseline[1].setY(55);
+      xy.setChannels(updated_x, {y, second_y}, 0.5, 4.0);
+      Check(baseline->sample(0) == QPointF(55, 20) &&
+                candidate->data() == candidate_data,
+            "A detached baseline must refresh only its own paired series");
+      auto updated_y = y;
+      updated_y.candidate[1].setY(990);
+      xy.setChannels(updated_x, {updated_y, second_y}, 0.5, 4.0);
+      Check(candidate->sample(0) == QPointF(8, 990) &&
+                baseline->sample(0) == QPointF(55, 20),
+            "A detached Y source must invalidate the candidate pairing");
+      updated_x.baseline[1].setY(56);
+      xy.setChannels(updated_x, {updated_y, second_y}, 0.5, 4.0);
+      Check(baseline->sample(0) == QPointF(56, 20),
+            "Editing a previously supplied source must invalidate its pairing");
+    }
+    xy.setChannels(x, {y, second_y}, 0.5, 4.0);
+    Check(baseline->sample(0) == QPointF(5, 20) &&
+              candidate->sample(0) == QPointF(8, 90),
+          "Returning to the original source must restore both paired series");
+
     auto* measurement = xy.findChild<QLabel*>(u"waveGestureHint"_s);
     Check(measurement != nullptr, "Missing X–Y measurement readout");
     const QPointF first_point(5, 20);
@@ -204,6 +234,20 @@ int main(int argc, char** argv) {
               current->axisScaleDiv(QwtPlot::yLeft).upperBound() == 105.25 &&
               plots.back()->axisAutoScale(QwtPlot::yLeft),
           "Manual XY bounds must stay exact on refresh and affect one chart");
+    const auto* manually_scaled_data = baseline->data();
+    const AppearanceTheme dark_theme({QColor("#202020"), QColor("#303030"),
+                                      QColor("#efefef"), QColor("#d08040")});
+    xy.setAppearance(dark_theme);
+    xy.setChannels(x, {y, second_y}, 1.0, 4.0);
+    Check(
+        baseline->data() == manually_scaled_data &&
+            current->canvasBackground().color() == dark_theme.plotCanvas() &&
+            current->axisScaleDiv(QwtPlot::xBottom).lowerBound() == -2.5 &&
+            current->axisScaleDiv(QwtPlot::xBottom).upperBound() == 10.25 &&
+            current->axisScaleDiv(QwtPlot::yLeft).lowerBound() == 4.5 &&
+            current->axisScaleDiv(QwtPlot::yLeft).upperBound() == 105.25,
+        "An appearance update and cached refresh must preserve manual bounds");
+    xy.setAppearance(AppearanceTheme{});
     xy.resetView();
     Check(current->axisAutoScale(QwtPlot::xBottom) &&
               current->axisAutoScale(QwtPlot::yLeft),

@@ -25,7 +25,7 @@ COMP1 与 DAC3_CH1 检查 A 相，COMP3 与 DAC1_CH1 检查 B 相。A/B 的零�
 | ADC1、ADC2 | 12 位，PLLP=340 MHz/8=42.5 MHz，异步分频 1，采样时间 12.5 个 ADC 时钟周期。 |
 | TIM2 | 170 MHz、32 位自由计数。CC1 捕获采样时刻，CC2 维护 PWM 提交截止，CC3 用于峰值构建的开桥校验，CC4 由异步编码器独占，用于预取截止。 |
 | SPI1 | 主机、Mode 3、16 位、MSB first、软件片选，时钟为 170 MHz/32=5.3125 MHz，PC4 片选使用低速 GPIO 边沿。预取使用两路半字 DMA，启动预热及校准由同步路径读写 SPI 寄存器。 |
-| TIM7、DMA1 CH1/CH2 | 异步构建专用。TIM7 单脉冲安排 CS 间隔，并经 `TIM7_UP` 触发 DMA1 CH2 向 SPI1 写命令。DMA1 CH1 由 `SPI1_RX` 请求收取数据。DMA 的收发缓冲位于普通 SRAM。ADC 在消费本拍帧并检查采样和开桥状态后启动下一拍首字，与后续控制计算重叠。 |
+| TIM3、DMA1 CH1、DMA2 CH1..CH5 | 异步构建专用。`TIM3` 单脉冲（170 MHz）按 `CCR1..CCR4` 与更新事件依次驱动 `DMA2 CH1..CH5` 自动拉低/拉高片选并写 `SPI1` 命令，`DMA1 CH1` 自动收取两帧，`DMA1 CH2` 禁用；常态仅在末帧片选拉高后由 `DMA2 CH5` 触发一次完成中断，重读间隔仍用 `TIM3` 更新中断。DMA 收发命令/片选及接收缓冲均驻留 22 KiB 普通 SRAM。ADC 在消费本拍帧并检查采样与开桥状态后启动下一拍预取，与后续控制计算重叠。 |
 | USART1、USART3 | USART1 使用 921600 baud、8N1 并启用 8 字节硬件 FIFO，采用中断接收和 DMA1 Channel5 发送，生成代码保留接收 DMA 初始化；USART3 保持 115200 baud 引到下载口。 |
 | FDCAN1 | 25 MHz HSE、经典 CAN 普通模式、500 kbit/s（启用自动重传）。Prescaler=1、Seg1=39、Seg2=10、SJW=10，采样点为 80%。配置 2 组标准滤波器：Filter 0 将 `0x200 + node` 实时帧路由至 `RX_FIFO0`，Filter 1 将 `0x300 + node` ISO-TP 管理帧路由至 `RX_FIFO1`。[CAN 帧格式](protocol.md#can-协议) |
 | CORDIC | COSINE，6 个计算周期，scale 0，Q1.31，一次写入并按 cos、sin 顺序读取两次。 |
@@ -34,7 +34,7 @@ COMP1 与 DAC3_CH1 检查 A 相，COMP3 与 DAC1_CH1 检查 B 相。A/B 的零�
 
 1. TIM1 的 OC4REF 上升沿经 TRGO2 触发 A/B 两相同步注入转换。同一边沿经 TRGO、ITR0/TRC 由 TIM2 CC1 捕获，捕获值作为样本时间戳。ADC 校准或恢复采集后丢弃首轮注入结果。见 [ES0431 Rev 10 §2.5.9 至 §2.5.11](https://www.st.com/resource/en/errata_sheet/es0431-stm32g431xx441xx-device-errata-stmicroelectronics.pdf)及 [RM0440 Rev 9 表 291](https://www.st.com/resource/en/reference_manual/dm00355726.pdf#page=1292)。
 2. 关桥时，ADC1 在注入结束后另行安排 C 相常规转换，约 1 kHz，用于诊断和逐相校零。控制和软件过流检查用同步的 A/B 重建 C 相。
-3. 正常采样从上一拍的预取中取得编码器反馈。SPI1 用两次独立的 16 位事务发送 `0x8300`、`0x8400`，分别控制 CS。ADC 在 FOC 前启动下一拍事务，TIM7 在片选建立时间结束后触发发送 DMA。两次接收完成、两次保持结束及一次帧间高电平结束共需五次服务中断。保持时间结束时检查移位器和 FIFO 空闲，再拉高 CS。编码器时间戳取第一帧 CS 实际下降沿，`angle_delay_us` 从该时刻向前补偿传感器延迟。[MT6816 Rev 2.1 §8.6](https://www.magntek.com.cn/upload/pdf/202312/MT6816_Rev.2.1_%E4%B8%AD%E6%96%87%E7%89%88.pdf)、[采集驱动](../phasechord/src/board/encoder_spi.c)
+3. 正常采样从上一拍的预取中取得编码器反馈。SPI1 用两次独立的 16 位事务发送 `0x8300`、`0x8400`，分别控制 CS。ADC 在 FOC 前启动下一拍事务，由 `TIM3` 硬件比较与更新事件经 `DMA2 CH1..CH5` 自动完成片选建立、双字发送与帧间保持，仅在末帧片选拉高后由 `DMA2 CH5` 触发单次完成中断（偶校验无错时不产生中间 `TIM3`/`DMA` 中断）。完成中断在核对 SPI 空闲无错与 `DMA1 CH1` 两字收满后解码并发布帧；偶校验失败且预算允许时再用 `TIM3` 安排重读。编码器时间戳取第一帧 CS 实际下降沿，`angle_delay_us` 从该时刻向前补偿传感器延迟。[MT6816 Rev 2.1 §8.6](https://www.magntek.com.cn/upload/pdf/202312/MT6816_Rev.2.1_%E4%B8%AD%E6%96%87%E7%89%88.pdf)、[采集驱动](../phasechord/src/board/encoder_spi.c)
 4. 采样完整后执行位置估计、采样与 PWM 生效两个时刻的 CORDIC 换算、控制运算和三相 CCR 预装载提交。开桥时先写入中性比较值，默认等待峰值锁存确认及后续中性拍，再在谷底置位 MOE。TIM2 CC2 的截止点按绝对周期递推，缺少完整样本或整个触发流中断时仍能关桥。
 
 ![同步采集、同拍谷底锁存的对照构建在采样后读取编码器并提交三相 CCR。pwm_tick 指向随后生效区间的中点](artifacts/sample-pwm-timing.drawio.svg)
@@ -51,11 +51,11 @@ COMP1 与 DAC3_CH1 检查 A 相，COMP3 与 DAC1_CH1 检查 B 相。A/B 的零�
 
 实际 PWM 周期由整数 ARR 决定，控制器与 `status.pwm_hz`、`status.pwm_dt` 使用同一周期。位置/速度外环平均每 1 ms 运行一次，使用实际执行间隔。
 
-ADC 中断处理、采样钩子和 PWM 提交放在 `.RamFunc`，启动时复制到 SRAM。这样可减少快环取指等待，并减小提交时刻的波动。
+ADC 中断处理、采样钩子、PWM 提交以及编码器单次完成中断（`DMA2_Channel5_IRQHandler` 与 `EncoderSpi_HandleChainIrq`）放在 `.ccmfunc`，启动时复制到原生 CCM SRAM（`0x10000000`）经 I-Bus 零等待取指，避免与 DMA 争抢总线；非运行态冷路径与异常恢复留在 Flash，Flash ECC 隔离读函数 `ReadWord` 保留在 `.data` SRAM。这样可消除快环与编码器完成中断取指时的 Flash 等待及总线竞争，并减小提交时刻的波动。
 
-TIM2 截止、TIM1 启动更新和 break 的 NVIC 优先级为 0，异步构建中 SPI、两路编码器 DMA 和 TIM7 为 1，可抢占优先级 2 的 ADC，通信为 3，SysTick 为 15。同步构建沿用生成代码的 ADC 优先级 1。前台访问轴状态时用 BASEPRI 屏蔽 ADC，异步编码器仍可推进传输。更新板层采集管线时同时屏蔽 ADC 和编码器服务，优先级 0 的保护仍可抢占。ADC 统一发布电流和编码器状态，前台按对齐字复制，若采样序号变化就重读。故障、开桥、比较提交和预取传输状态使用短 PRIMASK 临界区保护。[板层实现](../phasechord/src/board/g431_io.c)、[临界区实现](../phasechord/src/board/critical.h)、[固件控制路径](architecture.md)
+TIM2 截止、TIM1 启动更新和 break 的 NVIC 优先级为 0，异步构建中 `SPI1`、`DMA1 CH1`、`DMA2 CH1..CH5` 和 `TIM3` 为 1，可抢占优先级 2 的 ADC，通信为 3，SysTick 为 15。同步构建沿用生成代码的 ADC 优先级 1。前台访问轴状态时用 BASEPRI 屏蔽 ADC，异步编码器仍可推进传输。更新板层采集管线时同时屏蔽 ADC 和编码器服务，优先级 0 的保护仍可抢占。ADC 统一发布电流和编码器状态，前台按对齐字复制，若采样序号变化就重读。故障、开桥、比较提交和预取传输状态使用短 PRIMASK 临界区保护。[板层实现](../phasechord/src/board/g431_io.c)、[临界区实现](../phasechord/src/board/critical.h)、[固件控制路径](architecture.md)
 
-TIM1 的死区编码初值为 34，约 200 ns。软件检查采样窗口时计入触发延迟、采样孔径和死区，也为同步 SPI 事务及寄存器提交预留时间。`max_isr_cycles` 记录从进入板层 ADC 处理到快环钩子和本拍收尾完成的最大周期数。启动预取和抢占本拍 ADC 的 SPI、DMA、TIM7 服务均计入该值。编码器整包用时和距下一采样沿的余量须另行测量。确认闭环条件和 30/40 kHz 的余量时，用示波器核对完整延迟、FD6288 内部时延、实际门极死区及 INA240 建立时间。[编码器预算](fast-loop-experiments.md#编码器预取预算)、[实板验证](hardware-validation.md)
+TIM1 的死区编码初值为 34，约 200 ns。软件检查采样窗口时计入触发延迟、采样孔径和死区，也为同步 SPI 事务及寄存器提交预留时间。`max_isr_cycles` 记录从进入板层 ADC 处理到快环钩子和本拍收尾完成的最大周期数。启动预取和抢占本拍 ADC 的 SPI、DMA、TIM3 服务均计入该值。编码器整包用时和距下一采样沿的余量须另行测量。确认闭环条件和 30/40 kHz 的余量时，用示波器核对完整延迟、FD6288 内部时延、实际门极死区及 INA240 建立时间。[编码器预算](fast-loop-experiments.md#编码器预取预算)、[实板验证](hardware-validation.md)
 
 ## 引脚对应
 
@@ -87,13 +87,14 @@ TIM1 CH1、CH2、CH3 分别对应逻辑 A、B、C，相应的原理图电机端�
 
 | 区域 | 地址与容量 |
 | --- | --- |
-| RAM | 从 `0x20000000` 起 32 KiB，其中 10 KiB 对应 CCM 别名。 |
+| SRAM（DMA 可达） | 从 `0x20000000` 起 22 KiB（`.data`/`.RamFunc`/`.bss` 与运行堆/栈，全部位于 DMA 可达区）。 |
+| 原生 CCM SRAM | 从 `0x10000000` 起 10 KiB（`.ccmfunc` 快环代码，零等待取指，DMA 不可达）。 |
 | 应用 Flash | 从 `0x08000000` 起 124 KiB。 |
 | 配置页 | 第 62 页 `0x0801F000`、第 63 页 `0x0801F800`，各 2 KiB。见[配置记录格式](config-format.md#flash-记录布局)。 |
 
-命令处理和 Flash 双页编解码的静态调用栈超过 4 KiB，链接脚本为运行和中断预留 6 KiB 栈。快环和校准使用静态内存，串口与 CAN ISO-TP 管理通道在前台轮询下共用同一块 `1536` 字节静态 JSON 应答缓存（`ReplyBuffer`）。精简遥测使用独立的静态发送缓冲，前台按需组帧，固件没有录波缓存。链接器报告的 RAM 用量包含最小堆和栈预留，运行时栈水位需实板测量。见[链接脚本](../phasechord/STM32G431xx_FLASH.ld)、[串口发送缓冲](../phasechord/src/communication/console.c)。
+命令处理和 Flash 双页编解码的静态调用栈超过 4 KiB，链接脚本为运行和中断在 22 KiB DMA-SRAM 顶部预留 6 KiB 栈（`_estack = 0x20005800`）。快环和校准使用静态内存，串口与 CAN ISO-TP 管理通道在前台轮询下共用同一块 `1536` 字节静态 JSON 应答缓存（`ReplyBuffer`）。精简遥测使用独立的静态发送缓冲，前台按需组帧，固件没有录波缓存。链接器报告的 RAM 用量包含最小堆和栈预留，运行时栈水位与启动 CCM 复制仍需实板测量。见[链接脚本](../phasechord/STM32G431xx_FLASH.ld)、[串口发送缓冲](../phasechord/src/communication/console.c)。
 
-STArmClang 与 ATfE 共用 [Reset_Handler](../phasechord/startup_stm32g431xx.s)：初始化系统，复制 `.data`、`.RamFunc` 和 `.tdata`，清零 `.tbss` 与 `.bss`，以 `_set_tls(__tls_base)` 设置 Picolibc 的单线程 TLS，再调用 `__libc_init_array` 和 `main`。`errno` 依赖 TLS，不能仅调用构造函数初始化并假定运行库已建立线程指针。两套工具链均用 `-nostartfiles`，不再加入默认启动对象。
+STArmClang 与 ATfE 共用 [Reset_Handler](../phasechord/startup_stm32g431xx.s)：初始化系统，复制 `.data`、`.RamFunc` 和 `.tdata` 至普通 SRAM，复制 `.ccmfunc` 至原生 CCM SRAM 并执行 `DSB`/`ISB`，清零 `.tbss` 与 `.bss`，以 `_set_tls(__tls_base)` 设置 Picolibc 的单线程 TLS，再调用 `__libc_init_array` 和 `main`。`errno` 依赖 TLS，不能仅调用构造函数初始化并假定运行库已建立线程指针。两套工具链均用 `-nostartfiles`，不再加入默认启动对象。
 
 链接脚本同时保留传统的初始化数组边界和新版 Picolibc 使用的 `__bothinit_array_start/end`，后者覆盖连续的 `.preinit_array` 与 `.init_array`。这些区段仍位于 FLASH；不使用上游 LLD 不接受的 `READONLY` 扩展。[共用工具链设置](../phasechord/cmake/toolchains/llvm-arm.cmake)
 

@@ -27,8 +27,8 @@
 #include "config/config_flash.h"
 #include "board/g431_io.h"
 
-/* 向量表直接进入 SRAM，采样入口不经过 Flash 远跳。 */
-__RAM_FUNC void ADC1_2_IRQHandler(void);
+/* 向量表直接进入原生 CCM SRAM，采样入口不经过 Flash 远跳，也不与 DMA 争总线。 */
+PHASECHORD_FAST_LOOP_FUNC void ADC1_2_IRQHandler(void);
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -252,7 +252,6 @@ void DMA1_Channel2_IRQHandler(void)
 {
   /* USER CODE BEGIN DMA1_Channel2_IRQn 0 */
 #if PHASECHORD_ENCODER_ASYNC
-  EncoderSpi_HandleTxDmaIrq();
   return;
 #endif
   /* USER CODE END DMA1_Channel2_IRQn 0 */
@@ -451,9 +450,34 @@ void USART3_IRQHandler(void)
 
 /* USER CODE BEGIN 1 */
 #if PHASECHORD_ENCODER_ASYNC
-void TIM7_IRQHandler(void)
+void TIM3_IRQHandler(void)
 {
   EncoderSpi_HandleTimerIrq();
+}
+
+void DMA2_Channel1_IRQHandler(void)
+{
+  EncoderSpi_HandleChainIrq();
+}
+
+void DMA2_Channel2_IRQHandler(void)
+{
+  EncoderSpi_HandleChainIrq();
+}
+
+void DMA2_Channel3_IRQHandler(void)
+{
+  EncoderSpi_HandleChainIrq();
+}
+
+void DMA2_Channel4_IRQHandler(void)
+{
+  EncoderSpi_HandleChainIrq();
+}
+
+PHASECHORD_FAST_LOOP_FUNC void DMA2_Channel5_IRQHandler(void)
+{
+  EncoderSpi_HandleChainIrq();
 }
 #endif
 /* USER CODE END 1 */

@@ -4,7 +4,6 @@
 
 #include "motor/axis.h"
 
-#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -22,6 +21,7 @@
 #include "cordic.h"
 #include "motor/axis_controller.hpp"
 #include "motor/axis_observation.hpp"
+#include "motor/axis_stream.hpp"
 #include "motor/tone_sequence.hpp"
 #include "tim.h"
 
@@ -32,10 +32,11 @@
 #define PHASECHORD_CORDIC_PRECISION_CYCLES 6
 #endif
 
-#if defined(__arm__) && defined(__clang__)
+// 仅用于非快环前台入口：axis.cpp 为快环启用了 -O2，用 minsize 避免冷路径膨胀。
+#if defined(__clang__) && defined(__arm__)
 #define PHASECHORD_FG_OPT __attribute__((minsize, noinline))
 #else
-#define PHASECHORD_FG_OPT [[gnu::noinline]]
+#define PHASECHORD_FG_OPT
 #endif
 
 namespace {
@@ -98,66 +99,6 @@ Observation Observe() {
   // 采集中断后旧位置不能作为前台判断依据。
   if (!o.fresh) { o.axis.position.valid = false; }
   return o;
-}
-
-int32_t ClampWholeTurns(int64_t whole) {
-  if (whole > INT32_MAX) {
-    return INT32_MAX;
-  }
-  if (whole < INT32_MIN) {
-    return INT32_MIN;
-  }
-  return static_cast<int32_t>(whole);
-}
-
-StreamSample BuildStreamSample(const Observation& o,
-                               const phasechord::AxisConfig& cfg,
-                               uint16_t seq) {
-  const auto& s = o.sample;
-  const auto& a = o.axis;
-  uint8_t flags = 0;
-  if (s.pwm_enabled) {
-    flags |= STREAM_FLAG_PWM;
-  }
-  if (o.fresh) {
-    flags |= STREAM_FLAG_FRESH;
-  }
-  if (s.encoder_valid && o.fresh) {
-    flags |= STREAM_FLAG_ENCODER_VALID;
-  }
-  if (a.current.current_limited) {
-    flags |= STREAM_FLAG_CURRENT_LIMITED;
-  }
-  if (a.current.voltage_limited) {
-    flags |= STREAM_FLAG_VOLTAGE_LIMITED;
-  }
-  if (cfg.outer_loop_mode == 1U) {
-    flags |= STREAM_FLAG_OUTER_CASCADE;
-  }
-  if (a.position_reference_valid && o.fresh) {
-    flags |= STREAM_FLAG_REFERENCE_VALID;
-  }
-  if (a.position.valid) {
-    flags |= STREAM_FLAG_POSITION_VALID;
-  }
-
-  StreamSample sample{};
-  sample.tick = (o.fresh && s.current_tick_valid) ? s.current_tick : TIM2->CNT;
-  sample.state = static_cast<uint8_t>(a.state);
-  sample.fault = static_cast<uint8_t>(a.fault);
-  sample.board_fault = static_cast<uint8_t>(s.fault);
-  sample.flags = flags;
-  sample.position_whole = ClampWholeTurns(a.position.whole_turns);
-  sample.position_turn = a.position.fractional_turns;
-  sample.velocity = a.position.velocity_turns_s;
-  sample.reference_velocity = a.reference_velocity_turns_s;
-  sample.position_error = a.following_position_error_turns;
-  sample.iq = a.current.iq_a;
-  sample.iq_ref = a.current.iq_target_a;
-  sample.id = a.current.id_a;
-  sample.vq = a.current.vq_v;
-  sample.seq = seq;
-  return sample;
 }
 
 // 按 ADC 码上升方向设置 A/B 比较器阈值；负增益时对应负电流侧。
@@ -318,6 +259,9 @@ phasechord::CalibrationKind CalibrationName(const char* name) {
 // 到点时提交序列的下一个音；被拒即取消序列并返回 false。
 // 没有到点的音时返回 true。
 bool AdvanceMelody(const char** blocker = nullptr) {
+  if (!melody.playing()) {
+    return true;
+  }
   phasechord::ToneSequencer::Request note;
   const uint32_t mask = G431_AxisLock();
   const bool tone_active = axis.status().tone_active;
@@ -409,10 +353,11 @@ extern "C" bool G431_IO_RequireEncoder(void) {
   return axis.status().state != phasechord::AxisState::kOpenLoop;
 }
 
-// 采样钩子在 SRAM
+// 采样钩子在原生 CCM SRAM
 // 推进估计、控制与保护。前台按需查询状态，波形由外部示波器测量。
 // 板层保护拒绝开桥或提交时，锁存故障并关桥。
-extern "C" __RAM_FUNC __attribute__((noinline)) void G431_IO_OnSample(const G431_Snapshot* sample) {
+extern "C" PHASECHORD_FAST_LOOP_FUNC void G431_IO_OnSample(
+    const G431_Snapshot* sample) {
   const bool calibrating =
       axis.status().state == phasechord::AxisState::kCalibration;
   const auto output = axis.Step(*sample, HardwareSinCos);
@@ -1068,7 +1013,7 @@ extern "C" PHASECHORD_FG_OPT size_t Axis_PollStreamFrame(char* frame,
     stream_last_tick = now;
     stream_has_sent = true;
   }
-  const auto o = Observe();
-  const StreamSample sample = BuildStreamSample(o, config, stream_seq++);
+  const StreamSample sample =
+      phasechord::ObserveStream(axis.status(), config, stream_seq++);
   return StreamWire_Encode(&sample, frame);
 }

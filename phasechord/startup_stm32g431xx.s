@@ -45,6 +45,10 @@ defined in linker script */
 .word	_sbss
 /* end address for the .bss section. defined in linker script */
 .word	_ebss
+/* 原生 CCM SRAM 中快环代码段的加载地址与起止边界，由链接脚本提供。 */
+.word	_siccmfunc
+.word	_sccmfunc
+.word	_eccmfunc
 
 .equ  BootRAM,        0xF1E0F85F
 /**
@@ -82,6 +86,25 @@ LoopCopyDataInit:
   adds r4, r0, r3
   cmp r4, r1
   bcc CopyDataInit
+
+/* 复制原生 CCM SRAM 中的快环代码段，完成后刷新流水线再允许后续调用或中断。 */
+  ldr r0, =_sccmfunc
+  ldr r1, =_eccmfunc
+  ldr r2, =_siccmfunc
+  movs r3, #0
+  b	LoopCopyCcmInit
+
+CopyCcmInit:
+  ldr r4, [r2, r3]
+  str r4, [r0, r3]
+  adds r3, r3, #4
+
+LoopCopyCcmInit:
+  adds r4, r0, r3
+  cmp r4, r1
+  bcc CopyCcmInit
+  dsb
+  isb
   
 /* Zero fill the bss segment. */
   ldr r2, =_sbss

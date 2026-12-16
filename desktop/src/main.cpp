@@ -2053,7 +2053,10 @@ class Workbench : public WorkbenchFrame {
     if (row < 0) { return; }
     next_title_->setText(QString::fromUtf16(kActionNames[row]));
     const auto color = appearance_.semanticInk(ColorsFor(readiness_tones_[row]).ink, appearance_.detailBackground());
-    next_title_->setStyleSheet(u"color: %1;"_s.arg(color.name()));
+    const auto style = u"color: %1;"_s.arg(color.name());
+    if (next_title_->styleSheet() != style) {
+      next_title_->setStyleSheet(style);
+    }
     next_text_->setText(reasons_[row].isEmpty() ? u"等待就绪查询。"_s : reasons_[row]);
     const auto reply =
         readiness_replies_.value(QString::fromLatin1(kActions[row])).toObject();

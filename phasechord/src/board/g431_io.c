@@ -113,8 +113,7 @@ static void StopOutputs(void)
 }
 
 /* 用 PRIMASK 把清 MOE 和取消开桥放在一起，防止更新中断在两者之间重新置 MOE。 */
-void G431_IO_DisableOutputs(void)
-{
+PHASECHORD_COLD_FLASH void G431_IO_DisableOutputs(void) {
   const uint32_t primask = __get_PRIMASK();
   __disable_irq();
   StopOutputs();
@@ -394,8 +393,7 @@ const char* G431_IO_OutputBlocker(void) {
   return G431_IO_OutputBlockerFor(true);
 }
 
-bool G431_IO_EnableOutputs(void)
-{
+PHASECHORD_COLD_FLASH bool G431_IO_EnableOutputs(void) {
   const uint32_t primask = __get_PRIMASK();
   __disable_irq();
   /* 本拍样本已过去太久就不再用它开桥；等下一拍新鲜样本再请求。 */
@@ -447,9 +445,14 @@ static inline uint32_t PeakSlack(void) {
 }
 #endif
 
-/* TIM2 截止点和 TIM1 锁存边沿均须留足三次 CCR
- * 写入，避免跨边沿而分拍生效；强制内联以保持在 SRAM 执行。 */
-static inline __attribute__((always_inline)) bool CommitWindowOpen(void) {
+/* TIM2 截止点和 TIM1 锁存边沿均须留足三次 CCR 写入，避免跨边沿而分拍生效；
+   内联进提交临界区以消除每拍 Flash 远跳并缩短关中断窗口。 */
+#if defined(__clang__) || defined(__GNUC__)
+static inline __attribute__((always_inline)) bool CommitWindowOpen(void)
+#else
+static inline bool CommitWindowOpen(void)
+#endif
+{
   return G431_TickBefore(TIM2->CNT + G431_PWM_WRITE_GUARD_TICKS, TIM2->CCR2) &&
 #if PHASECHORD_PWM_LATCH_NEXT_PEAK
          PeakSlack() > timing.edge_guard + G431_PWM_WRITE_GUARD_TICKS;
@@ -459,9 +462,9 @@ static inline __attribute__((always_inline)) bool CommitWindowOpen(void) {
 #endif
 }
 
-/* 提交与采样中断同在 SRAM 执行，降低 Flash 取指造成的截止抖动。 */
-__RAM_FUNC __attribute__((noinline)) bool G431_IO_CommitPwm(uint32_t cycle, float a, float b, float c)
-{
+/* 提交与采样中断同在原生 CCM SRAM 执行，消除取指等待并与 DMA 隔离总线。 */
+PHASECHORD_FAST_LOOP_FUNC bool G431_IO_CommitPwm(uint32_t cycle, float a,
+                                                 float b, float c) {
   if (!(a >= 0.0f && a <= 1.0f && b >= 0.0f && b <= 1.0f && c >= 0.0f && c <= 1.0f))
   {
     return false;
@@ -780,8 +783,7 @@ static void PublishPhase(unsigned phase, uint16_t raw, bool valid)
 }
 
 /* 无待取结果时检查旧值是否过期；已启动转换却未读到 EOC 或遇到 OVR 时发布无效值。 */
-static void ReadPhaseC(uint32_t adc_flags)
-{
+static PHASECHORD_COLD_FLASH void ReadPhaseC(uint32_t adc_flags) {
   if (!regular_pending)
   {
     G431_PhaseSample *phase_c = &snapshot.phase[G431_PHASE_C];
@@ -803,8 +805,7 @@ static void ReadPhaseC(uint32_t adc_flags)
   regular_pending = false;
 }
 
-static void StartPhaseC(void)
-{
+static PHASECHORD_COLD_FLASH void StartPhaseC(void) {
   /* ES0431 §2.5.10：常规转换须避开下次注入触发；只在关桥且距本拍触发未满半周期时调度。 */
   if (pwm_state == PWM_OFF && snapshot.cycle % phase_c_divider == 0 && snapshot.current_tick_valid &&
       TIM2->CNT - snapshot.current_tick < timing.period / 2 &&
@@ -835,7 +836,10 @@ static uint32_t ReadTriggerTick(void)
     {
       /* 用相邻捕获差四舍五入到实际经过的 PWM 周期数：错过触发时 cycle 仍与时间一致。 */
       elapsed = tick - last_capture_tick;
-      periods = elapsed / timing.period + (elapsed % timing.period >= timing.period / 2);
+      if (elapsed != timing.period) {
+        periods = elapsed / timing.period +
+                  (elapsed % timing.period >= timing.period / 2);
+      }
     }
     last_capture_tick = tick;
   }
@@ -866,6 +870,39 @@ static void AdcReady(bool pair_valid)
   __set_PRIMASK(primask);
 }
 
+/* 开桥等待期间的中性预装载仅执行一次至两拍，留在 Flash 以减小快环热区体积。
+   调用方须已在 PRIMASK 临界区内且确认处于开桥等待阶段。 */
+static PHASECHORD_COLD_FLASH bool PreloadArmNeutral(void) {
+  bool trailing_neutral = false;
+  if (CommitWindowOpen()) {
+    const uint32_t neutral = timing.arr / 2;
+    WriteCompares(neutral, neutral, neutral);
+    stage = COMMITTED;
+#if PHASECHORD_PWM_LATCH_NEXT_PEAK
+    if (pwm_state == PWM_ARMED) {
+      arm_bottom_tick = G431_PwmMidpoint(&timing, snapshot.current_tick);
+      arm_neutral_ready = false;
+      pwm_state = PWM_WAIT_PEAK;
+      TIM2->CCR3 = arm_bottom_tick + G431_PWM_SYNC_GUARD_TICKS;
+      TIM2->SR = ~TIM_SR_CC3IF;
+      SET_BIT(TIM2->DIER, TIM_DIER_CC3IE);
+      TIM1->SR = ~TIM_SR_UIF;
+      SET_BIT(TIM1->DIER, TIM_DIER_UIE);
+    } else {
+      trailing_neutral = true;
+    }
+#else
+    arm_bottom_tick = snapshot.current_tick + timing.sample;
+    pwm_state = PWM_WAIT_BOTTOM;
+    TIM1->SR = ~TIM_SR_UIF;
+    SET_BIT(TIM1->DIER, TIM_DIER_UIE);
+#endif
+  } else {
+    LatchFault(G431_FAULT_OVERRUN, deadline_cycle);
+  }
+  return trailing_neutral;
+}
+
 /* 编码器完成后推进状态机：开桥等待期间预装中性值，运行期进入 WAIT_COMMIT。
    预装同样受提交窗口约束，写不完就按 OVERRUN 关桥。 */
 static bool EncoderReady(void) {
@@ -885,35 +922,7 @@ static bool EncoderReady(void) {
     else if (pwm_state == PWM_ARMED)
 #endif
     {
-      if (CommitWindowOpen())
-      {
-        const uint32_t neutral = timing.arr / 2;
-        WriteCompares(neutral, neutral, neutral);
-        stage = COMMITTED;
-#if PHASECHORD_PWM_LATCH_NEXT_PEAK
-        if (pwm_state == PWM_ARMED) {
-          arm_bottom_tick = G431_PwmMidpoint(&timing, snapshot.current_tick);
-          arm_neutral_ready = false;
-          pwm_state = PWM_WAIT_PEAK;
-          TIM2->CCR3 = arm_bottom_tick + G431_PWM_SYNC_GUARD_TICKS;
-          TIM2->SR = ~TIM_SR_CC3IF;
-          SET_BIT(TIM2->DIER, TIM_DIER_CC3IE);
-          TIM1->SR = ~TIM_SR_UIF;
-          SET_BIT(TIM1->DIER, TIM_DIER_UIE);
-        } else {
-          trailing_neutral = true;
-        }
-#else
-        arm_bottom_tick = snapshot.current_tick + timing.sample;
-        pwm_state = PWM_WAIT_BOTTOM;
-        TIM1->SR = ~TIM_SR_UIF;
-        SET_BIT(TIM1->DIER, TIM_DIER_UIE);
-#endif
-      }
-      else
-      {
-        LatchFault(G431_FAULT_OVERRUN, deadline_cycle);
-      }
+      trailing_neutral = PreloadArmNeutral();
     } else {
       stage = WAIT_COMMIT;
     }
@@ -923,10 +932,9 @@ static bool EncoderReady(void) {
 }
 
 /* 发布电流和本拍编码器结果，在进入快环前启动下一拍预取。
-   优先级 0 可随时关桥；阶段转换在短 PRIMASK 区内复查状态。保留独立 SRAM 入口，
-   避免链接优化将采样路径内联回 Flash。 */
-__RAM_FUNC __attribute__((noinline)) bool G431_IO_HandleAdcIrq(void)
-{
+   优先级 0 可随时关桥；阶段转换在短 PRIMASK 区内复查状态。保留独立原生 CCM
+   入口， 避免链接优化将采样路径内联回 Flash。 */
+PHASECHORD_FAST_LOOP_FUNC bool G431_IO_HandleAdcIrq(void) {
   const uint32_t start_cycles = DWT->CYCCNT;
   const uint32_t flags_a = ADC1->ISR;
   /* 非 JEOS 来源交回 HAL；已暂停时也不能推进状态机。 */
@@ -970,8 +978,14 @@ __RAM_FUNC __attribute__((noinline)) bool G431_IO_HandleAdcIrq(void)
   PublishPhase(G431_PHASE_A, raw_a, pair_valid);
   PublishPhase(G431_PHASE_B, raw_b, pair_valid);
   AdcReady(fresh_pair);
-  ReadPhaseC(flags_a);
-  StartPhaseC();
+  /* 稳态 PWM_ON 且旧 C 相过期后无需跳转 Flash 读 C
+   * 相；关桥时才调度低频常规采样。 */
+  if (regular_pending || snapshot.phase[G431_PHASE_C].raw_valid) {
+    ReadPhaseC(flags_a);
+  }
+  if (pwm_state == PWM_OFF) {
+    StartPhaseC();
+  }
   /* 三相零偏进度不同，A/B/C 都完成后才结束采集。 */
   if (snapshot.zero_active && snapshot.phase[G431_PHASE_A].zero_valid &&
       snapshot.phase[G431_PHASE_B].zero_valid &&
@@ -1220,6 +1234,26 @@ void G431_IO_GetSnapshot(G431_Snapshot *sample)
     sample->fault_encoder_raw = snapshot.fault_encoder_raw;
     sample->pwm_armed = snapshot.pwm_armed;
     /* MOE 是输出的真实状态，直接读寄存器，不依赖软件记账。 */
+    sample->pwm_enabled = (TIM1->BDTR & TIM_BDTR_MOE) != 0;
+    __set_PRIMASK(primask);
+  } while (cycle != G431_IO_SampleCycle());
+}
+
+void G431_IO_GetStreamSnapshot(G431_StreamSnapshot* sample) {
+  const volatile G431_Snapshot* current = &snapshot;
+  uint32_t cycle;
+  do {
+    cycle = G431_IO_SampleCycle();
+    sample->current_tick = current->current_tick;
+    sample->pwm_period_ticks = current->pwm_period_ticks;
+    sample->current_tick_valid = current->current_tick_valid;
+    sample->encoder_valid = current->encoder_valid;
+    sample->running = current->running;
+
+    /* 优先级 0 可在同一拍内关桥；故障和真实输出状态仍须一起补读。 */
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    sample->fault = snapshot.fault;
     sample->pwm_enabled = (TIM1->BDTR & TIM_BDTR_MOE) != 0;
     __set_PRIMASK(primask);
   } while (cycle != G431_IO_SampleCycle());

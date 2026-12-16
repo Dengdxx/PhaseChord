@@ -51,11 +51,27 @@ extern struct BoardCoreDebug {
 #define __RAM_FUNC
 #define __weak __attribute__((weak))
 #define __STATIC_FORCEINLINE static inline
+#if PHASECHORD_SNAPSHOT_TEST
+/* 在快照的中断屏蔽入口模拟一次抢占，沿用实际板层状态更新路径。 */
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint32_t BoardSnapshotPrimask(void);
+void BoardSnapshotDisableIrq(void);
+void BoardSnapshotRestoreIrq(uint32_t mask);
+#ifdef __cplusplus
+}
+#endif
+#define __get_PRIMASK() BoardSnapshotPrimask()
+#define __disable_irq() BoardSnapshotDisableIrq()
+#define __set_PRIMASK(mask) BoardSnapshotRestoreIrq(mask)
+#else
 #define __get_PRIMASK() 0u
-extern uint32_t board_basepri;
-#define __get_BASEPRI() board_basepri
 #define __disable_irq() ((void)0)
 #define __set_PRIMASK(mask) ((void)(mask))
+#endif
+extern uint32_t board_basepri;
+#define __get_BASEPRI() board_basepri
 #define __set_BASEPRI(mask) (board_basepri = (mask))
 static inline void __set_BASEPRI_MAX(uint32_t mask) {
   if (mask && (!board_basepri || mask < board_basepri)) board_basepri = mask;

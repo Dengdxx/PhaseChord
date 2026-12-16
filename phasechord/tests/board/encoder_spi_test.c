@@ -1,5 +1,6 @@
 /** @file encoder_spi_test.c
- *  @brief 用寄存器事件驱动真实编码器传输，核对片选、发布、重读和截止保护。
+ *  @brief 用寄存器事件驱动 TIM3+DMA2
+ * 硬件自动化编码器链，核对配置、单中断发布、完整性校验、重读与截止保护。
  */
 
 #include "board/encoder_spi.h"
@@ -14,10 +15,11 @@
 SPI_TypeDef board_spi1;
 uint32_t board_basepri;
 SPI_HandleTypeDef hspi1;
-TIM_TypeDef board_tim2, board_tim7;
-DMA_TypeDef board_dma1;
+TIM_TypeDef board_tim2, board_tim3;
+DMA_TypeDef board_dma1, board_dma2;
 DMA_Channel_TypeDef board_dma_rx, board_dma_tx;
-DMAMUX_Channel_TypeDef board_mux_rx, board_mux_tx;
+DMA_Channel_TypeDef board_dma2_ch[5];
+DMAMUX_Channel_TypeDef board_mux_rx, board_mux_chain[5];
 GPIO_TypeDef board_encoder_cs;
 unsigned board_irq_priorities[FMAC_IRQn + 1];
 IRQn_Type board_pending_irq;
@@ -26,7 +28,18 @@ static unsigned faults;
 static bool last_fault_transport;
 static uint32_t last_fault_cycle;
 
-enum { CYCLE = 42, START = 100, SAMPLE = 8500, PERIOD = 8500 };
+enum {
+  CYCLE = 42,
+  START = 100,
+  SAMPLE = 8500,
+  PERIOD = 8500,
+  EXPECTED_CCR1 = 26,
+  EXPECTED_CCR2 = 630,
+  EXPECTED_CCR3 = 666,
+  EXPECTED_CCR4 = 692,
+  EXPECTED_ARR = 1295,
+  EXPECTED_CS_HIGH_DELAY = 36,
+};
 
 void EncoderSpi_OnFault(bool transport, uint32_t cycle) {
   ++faults;
@@ -34,64 +47,128 @@ void EncoderSpi_OnFault(bool transport, uint32_t cycle) {
   last_fault_cycle = cycle;
 }
 
-static volatile uint16_t* DmaBuffer(uint32_t address) {
-  /* DMA 寄存器只存低 32 位；两个缓冲与替身寄存器均位于同一可执行映像。 */
-  const uintptr_t anchor = (uintptr_t)&board_spi1;
-  return (volatile uint16_t*)((anchor & ~(uintptr_t)UINT32_MAX) | address);
+static uintptr_t AnchorHigh(void) {
+  return (uintptr_t)&board_spi1 & ~(uintptr_t)UINT32_MAX;
 }
 
-static void ExpectStart(uint16_t command) {
+static volatile uint16_t* DmaBuffer16(uint32_t address) {
+  return (volatile uint16_t*)(AnchorHigh() | address);
+}
+
+static volatile uint32_t* DmaBuffer32(uint32_t address) {
+  return (volatile uint32_t*)(AnchorHigh() | address);
+}
+
+static void ExpectInitRegisters(void) {
+  assert(DMAMUX1_Channel0->CCR == DMA_REQUEST_SPI1_RX);
+  assert(DMAMUX1_Channel6->CCR == DMA_REQUEST_TIM3_CH1);
+  assert(DMAMUX1_Channel7->CCR == DMA_REQUEST_TIM3_CH2);
+  assert(DMAMUX1_Channel8->CCR == DMA_REQUEST_TIM3_CH3);
+  assert(DMAMUX1_Channel9->CCR == DMA_REQUEST_TIM3_CH4);
+  assert(DMAMUX1_Channel10->CCR == DMA_REQUEST_TIM3_UP);
+
+  assert(DMA1_Channel2->CCR == 0);
+  assert((DMA1_Channel1->CCR &
+          (DMA_CCR_MINC | DMA_CCR_PSIZE_Msk | DMA_CCR_MSIZE_Msk | DMA_CCR_TEIE |
+           DMA_CCR_TCIE)) ==
+         (DMA_CCR_MINC | DMA_CCR_PSIZE_0 | DMA_CCR_MSIZE_0 | DMA_CCR_TEIE));
+  assert(DMA1_Channel1->CPAR == (uint32_t)(uintptr_t)&SPI1->DR);
+
+  assert((DMA2_Channel1->CCR & (DMA_CCR_DIR | DMA_CCR_PSIZE_Msk |
+                                DMA_CCR_MSIZE_Msk | DMA_CCR_TCIE)) ==
+         (DMA_CCR_DIR | DMA_CCR_PSIZE_0 | DMA_CCR_MSIZE_0));
+  assert(DMA2_Channel1->CPAR == (uint32_t)(uintptr_t)&SPI1->DR);
+  assert(*DmaBuffer16(DMA2_Channel1->CMAR) == 0x8300u);
+
+  assert((DMA2_Channel2->CCR & (DMA_CCR_DIR | DMA_CCR_PSIZE_Msk |
+                                DMA_CCR_MSIZE_Msk | DMA_CCR_TCIE)) ==
+         (DMA_CCR_DIR | DMA_CCR_PSIZE_1 | DMA_CCR_MSIZE_1));
+  assert(DMA2_Channel2->CPAR ==
+         (uint32_t)(uintptr_t)&ENCODER_CS_GPIO_Port->BSRR);
+  assert(*DmaBuffer32(DMA2_Channel2->CMAR) == ENCODER_CS_Pin);
+
+  assert((DMA2_Channel3->CCR & (DMA_CCR_DIR | DMA_CCR_PSIZE_Msk |
+                                DMA_CCR_MSIZE_Msk | DMA_CCR_TCIE)) ==
+         (DMA_CCR_DIR | DMA_CCR_PSIZE_1 | DMA_CCR_MSIZE_1));
+  assert(DMA2_Channel3->CPAR ==
+         (uint32_t)(uintptr_t)&ENCODER_CS_GPIO_Port->BSRR);
+  assert(*DmaBuffer32(DMA2_Channel3->CMAR) == ((uint32_t)ENCODER_CS_Pin << 16));
+
+  assert((DMA2_Channel4->CCR & (DMA_CCR_DIR | DMA_CCR_PSIZE_Msk |
+                                DMA_CCR_MSIZE_Msk | DMA_CCR_TCIE)) ==
+         (DMA_CCR_DIR | DMA_CCR_PSIZE_0 | DMA_CCR_MSIZE_0));
+  assert(DMA2_Channel4->CPAR == (uint32_t)(uintptr_t)&SPI1->DR);
+  assert(*DmaBuffer16(DMA2_Channel4->CMAR) == 0x8400u);
+
+  assert((DMA2_Channel5->CCR & (DMA_CCR_DIR | DMA_CCR_PSIZE_Msk |
+                                DMA_CCR_MSIZE_Msk | DMA_CCR_TCIE)) ==
+         (DMA_CCR_DIR | DMA_CCR_PSIZE_1 | DMA_CCR_MSIZE_1 | DMA_CCR_TCIE));
+  assert(DMA2_Channel5->CPAR ==
+         (uint32_t)(uintptr_t)&ENCODER_CS_GPIO_Port->BSRR);
+  assert(*DmaBuffer32(DMA2_Channel5->CMAR) == ENCODER_CS_Pin);
+}
+
+static void ExpectSequenceStart(void) {
   assert(board_encoder_cs.BSRR == ((uint32_t)ENCODER_CS_Pin << 16));
-  assert(TIM7->DIER == TIM_DIER_UDE);
-  assert(TIM7->ARR + 1 == G431_ENCODER_CS_SETUP_TICKS);
-  assert(DMA1_Channel1->CNDTR == 1 && DMA1_Channel2->CNDTR == 1);
+  assert(TIM3->CCR1 == EXPECTED_CCR1);
+  assert(TIM3->CCR2 == EXPECTED_CCR2);
+  assert(TIM3->CCR3 == EXPECTED_CCR3);
+  assert(TIM3->CCR4 == EXPECTED_CCR4);
+  assert(TIM3->ARR == EXPECTED_ARR);
+  assert(TIM3->DIER == (TIM_DIER_CC1DE | TIM_DIER_CC2DE | TIM_DIER_CC3DE |
+                        TIM_DIER_CC4DE | TIM_DIER_UDE));
+  assert((TIM3->CR1 & (TIM_CR1_URS | TIM_CR1_OPM | TIM_CR1_CEN)) ==
+         (TIM_CR1_URS | TIM_CR1_OPM | TIM_CR1_CEN));
+  assert(DMA1_Channel1->CNDTR == 2);
   assert((DMA1_Channel1->CCR & DMA_CCR_EN) != 0);
-  assert((DMA1_Channel2->CCR & DMA_CCR_EN) != 0);
-  assert(*DmaBuffer(DMA1_Channel2->CMAR) == command);
+  for (unsigned i = 0; i < 5; ++i) {
+    assert(board_dma2_ch[i].CNDTR == 1);
+    assert((board_dma2_ch[i].CCR & DMA_CCR_EN) != 0);
+  }
+  assert((SPI1->CR2 & (SPI_CR2_RXDMAEN | SPI_CR2_ERRIE | SPI_CR2_TXDMAEN)) ==
+         (SPI_CR2_RXDMAEN | SPI_CR2_ERRIE));
 }
 
 static void Start(uint32_t sample) {
   assert(EncoderSpi_Request(CYCLE, sample));
   assert(TIM2->CCR4 == sample);
   assert((TIM2->DIER & TIM_DIER_CC4IE) != 0);
-  ExpectStart(0x8300);
+  ExpectSequenceStart();
 }
 
-static void RxDone(uint16_t reply) {
-  *DmaBuffer(DMA1_Channel1->CMAR) = reply;
+static void HardwareCompleteChain(uint16_t high, uint16_t low) {
+  volatile uint16_t* rx = DmaBuffer16(DMA1_Channel1->CMAR);
+  rx[0] = high;
+  rx[1] = low;
+  DMA1_Channel1->CNDTR = 0;
   DMA1->ISR = DMA_ISR_TCIF1;
-  TIM2->CNT += G431_ENCODER_CS_SETUP_TICKS + G431_ENCODER_FRAME_TICKS;
-  EncoderSpi_HandleRxDmaIrq();
-  DMA1->ISR = 0;
-  assert(TIM7->DIER == TIM_DIER_UIE);
-  assert(TIM7->ARR + 1 == G431_ENCODER_CS_HOLD_TICKS);
+  for (unsigned i = 0; i < 5; ++i) {
+    board_dma2_ch[i].CNDTR = 0;
+  }
+  board_encoder_cs.BSRR = ENCODER_CS_Pin;
+  CLEAR_BIT(TIM3->CR1, TIM_CR1_CEN);
+  TIM3->SR =
+      TIM_SR_CC1IF | TIM_SR_CC2IF | TIM_SR_CC3IF | TIM_SR_CC4IF | TIM_SR_UIF;
+  DMA2->ISR = DMA_ISR_TCIF1 | DMA_ISR_TCIF2 | DMA_ISR_TCIF3 | DMA_ISR_TCIF4 |
+              DMA_ISR_TCIF5;
 }
 
-static void TimerExpires(void) {
-  TIM2->CNT += TIM7->ARR + 1;
-  TIM7->SR = TIM_SR_UIF;
+static void RetryTimerExpires(void) {
+  assert(TIM3->ARR + 1 == EXPECTED_CS_HIGH_DELAY);
+  assert(TIM3->DIER == TIM_DIER_UIE);
+  TIM2->CNT += EXPECTED_CS_HIGH_DELAY;
+  TIM3->SR = TIM_SR_UIF;
   EncoderSpi_HandleTimerIrq();
-}
-
-static void ReadWords(uint16_t high, uint16_t low) {
-  EncoderSpi_Frame frame;
-  RxDone(high);
-  assert(!EncoderSpi_Take(CYCLE, SAMPLE, PERIOD, &frame));
-  TimerExpires();
-  assert(board_encoder_cs.BSRR == ENCODER_CS_Pin);
-  assert(TIM7->ARR + 1 == G431_ENCODER_CS_HIGH_TICKS);
-  TimerExpires();
-  ExpectStart(0x8400);
-  RxDone(low);
-  assert(!EncoderSpi_Take(CYCLE, SAMPLE, PERIOD, &frame));
 }
 
 static void Reset(void) {
   EncoderSpi_Cancel();
   EncoderSpi_Init();
+  ExpectInitRegisters();
   TIM2->CNT = START;
   TIM2->SR = 0;
   DMA1->ISR = 0;
+  DMA2->ISR = 0;
   SPI1->SR = 0;
   faults = 0;
   board_pending_irq = NonMaskableInt_IRQn;
@@ -113,9 +190,9 @@ static void CheckFrameBeforeDeadline(void) {
   EncoderSpi_Frame frame;
   Reset();
   Start(SAMPLE);
-  ReadWords(0x01, 0x04);
-  TIM2->CNT = SAMPLE - G431_ENCODER_CS_HOLD_TICKS - 1;
-  TimerExpires();
+  HardwareCompleteChain(0x01, 0x04);
+  TIM2->CNT = SAMPLE - 1;
+  EncoderSpi_HandleChainIrq();
   assert(EncoderSpi_Take(CYCLE, SAMPLE, PERIOD, &frame));
   assert(frame.valid && frame.raw == 65);
   assert(frame.tick == START && frame.complete_tick == SAMPLE - 1);
@@ -130,15 +207,40 @@ static void CheckLateFrame(uint32_t late_by) {
   EncoderSpi_Frame frame;
   Reset();
   Start(SAMPLE);
-  ReadWords(0x01, 0x04);
-  TIM2->CNT = SAMPLE - G431_ENCODER_CS_HOLD_TICKS + late_by;
-  TimerExpires();
+  HardwareCompleteChain(0x01, 0x04);
+  TIM2->CNT = SAMPLE + late_by;
+  EncoderSpi_HandleChainIrq();
   assert(faults == 1 && last_fault_transport && last_fault_cycle == CYCLE);
   CheckFirstFault(ENCODER_PREFETCH_FAULT_LATE, START, SAMPLE, SAMPLE + late_by);
   assert(!EncoderSpi_Take(CYCLE, SAMPLE, PERIOD, &frame) || !frame.valid);
   assert(!EncoderSpi_Take(CYCLE, SAMPLE, PERIOD, &frame));
   assert((TIM2->DIER & TIM_DIER_CC4IE) == 0);
   assert(board_encoder_cs.BSRR == ENCODER_CS_Pin);
+}
+
+static void CheckIncompleteRx(void) {
+  EncoderSpi_Frame frame;
+  Reset();
+  Start(SAMPLE);
+  HardwareCompleteChain(0x01, 0x04);
+  DMA1_Channel1->CNDTR = 1;
+  TIM2->CNT = START + EXPECTED_ARR + 1;
+  EncoderSpi_HandleChainIrq();
+  assert(faults == 1 && last_fault_transport && last_fault_cycle == CYCLE);
+  CheckFirstFault(ENCODER_PREFETCH_FAULT_SPI_BUSY, START, SAMPLE,
+                  START + EXPECTED_ARR + 1);
+  assert(EncoderSpi_Take(CYCLE, SAMPLE, PERIOD, &frame) && !frame.spi_ok);
+  assert(!EncoderSpi_Take(CYCLE, SAMPLE, PERIOD, &frame));
+
+  Reset();
+  Start(SAMPLE);
+  HardwareCompleteChain(0x01, 0x04);
+  SPI1->SR = SPI_SR_BSY;
+  TIM2->CNT = START + EXPECTED_ARR + 1;
+  EncoderSpi_HandleChainIrq();
+  CheckFirstFault(ENCODER_PREFETCH_FAULT_SPI_BUSY, START, SAMPLE,
+                  START + EXPECTED_ARR + 1);
+  assert(EncoderSpi_Take(CYCLE, SAMPLE, PERIOD, &frame) && !frame.spi_ok);
 }
 
 static void CheckIndependentDeadline(void) {
@@ -167,20 +269,23 @@ static void CheckIndependentDeadline(void) {
   assert(encoder_spi_first_prefetch_fault.phase == phase);
 }
 
-static void CheckHardError(bool spi_error) {
+static void CheckHardError(unsigned kind) {
   EncoderSpi_Frame frame;
   Reset();
   Start(SAMPLE);
-  if (spi_error) {
+  if (kind == 0) {
     SPI1->SR = SPI_SR_OVR;
     EncoderSpi_HandleSpiIrq();
+  } else if (kind == 1) {
+    DMA1->ISR = DMA_ISR_TEIF1;
+    EncoderSpi_HandleRxDmaIrq();
   } else {
-    DMA1->ISR = DMA_ISR_TEIF2;
-    EncoderSpi_HandleTxDmaIrq();
+    DMA2->ISR = DMA_ISR_TEIF2;
+    EncoderSpi_HandleChainIrq();
   }
   assert(faults == 1 && last_fault_transport && last_fault_cycle == CYCLE);
   CheckFirstFault(
-      spi_error ? ENCODER_PREFETCH_FAULT_SPI : ENCODER_PREFETCH_FAULT_DMA,
+      kind == 0 ? ENCODER_PREFETCH_FAULT_SPI : ENCODER_PREFETCH_FAULT_DMA,
       START, SAMPLE, START);
   assert(board_pending_irq == NonMaskableInt_IRQn);
   assert((TIM2->DIER & TIM_DIER_CC4IE) == 0);
@@ -193,15 +298,18 @@ static void CheckParityRetry(void) {
   EncoderSpi_Frame frame;
   Reset();
   Start(SAMPLE);
-  ReadWords(0x01, 0x05);
-  TimerExpires();
+  HardwareCompleteChain(0x01, 0x05);
+  TIM2->CNT += EXPECTED_ARR + 1;
+  EncoderSpi_HandleChainIrq();
   assert(!EncoderSpi_Take(CYCLE, SAMPLE, PERIOD, &frame));
   assert(TIM2->CCR4 == SAMPLE);
-  TimerExpires();
+  assert((TIM2->DIER & TIM_DIER_CC4IE) != 0);
+  RetryTimerExpires();
   const uint32_t retry_tick = TIM2->CNT;
-  ExpectStart(0x8300);
-  ReadWords(0x01, 0x04);
-  TimerExpires();
+  ExpectSequenceStart();
+  HardwareCompleteChain(0x01, 0x04);
+  TIM2->CNT += EXPECTED_ARR + 1;
+  EncoderSpi_HandleChainIrq();
   assert(EncoderSpi_Take(CYCLE, SAMPLE, PERIOD, &frame));
   assert(frame.valid && frame.tick == retry_tick && faults == 0);
   assert(encoder_spi_first_prefetch_fault.reason ==
@@ -213,9 +321,9 @@ static void CheckParityRetryWithoutBudget(void) {
   EncoderSpi_Frame frame;
   Reset();
   Start(SAMPLE);
-  ReadWords(0x01, 0x05);
-  TIM2->CNT = SAMPLE - G431_ENCODER_CS_HOLD_TICKS - 1;
-  TimerExpires();
+  HardwareCompleteChain(0x01, 0x05);
+  TIM2->CNT = SAMPLE - 1;
+  EncoderSpi_HandleChainIrq();
   assert(faults == 1 && !last_fault_transport && last_fault_cycle == CYCLE);
   CheckFirstFault(ENCODER_PREFETCH_FAULT_PARITY, START, SAMPLE, SAMPLE - 1);
   assert(EncoderSpi_Take(CYCLE, SAMPLE, PERIOD, &frame));
@@ -254,20 +362,30 @@ int main(void) {
   G431_ControlUnlock(axis_mask);
   assert(board_basepri == 0);
   board_irq_priorities[ADC1_2_IRQn] = UINT_MAX;
-  board_irq_priorities[TIM7_IRQn] = UINT_MAX;
+  board_irq_priorities[TIM3_IRQn] = UINT_MAX;
   board_irq_priorities[DMA1_Channel1_IRQn] = UINT_MAX;
-  board_irq_priorities[DMA1_Channel2_IRQn] = UINT_MAX;
+  board_irq_priorities[DMA2_Channel1_IRQn] = UINT_MAX;
+  board_irq_priorities[DMA2_Channel2_IRQn] = UINT_MAX;
+  board_irq_priorities[DMA2_Channel3_IRQn] = UINT_MAX;
+  board_irq_priorities[DMA2_Channel4_IRQn] = UINT_MAX;
+  board_irq_priorities[DMA2_Channel5_IRQn] = UINT_MAX;
   EncoderSpi_Init();
   assert(board_irq_priorities[ADC1_2_IRQn] == 2);
-  assert(board_irq_priorities[TIM7_IRQn] == 1);
+  assert(board_irq_priorities[TIM3_IRQn] == 1);
   assert(board_irq_priorities[DMA1_Channel1_IRQn] == 1);
-  assert(board_irq_priorities[DMA1_Channel2_IRQn] == 1);
+  assert(board_irq_priorities[DMA2_Channel1_IRQn] == 1);
+  assert(board_irq_priorities[DMA2_Channel2_IRQn] == 1);
+  assert(board_irq_priorities[DMA2_Channel3_IRQn] == 1);
+  assert(board_irq_priorities[DMA2_Channel4_IRQn] == 1);
+  assert(board_irq_priorities[DMA2_Channel5_IRQn] == 1);
   CheckFrameBeforeDeadline();
   CheckLateFrame(0);
   CheckLateFrame(1);
+  CheckIncompleteRx();
   CheckIndependentDeadline();
-  CheckHardError(false);
-  CheckHardError(true);
+  CheckHardError(0);
+  CheckHardError(1);
+  CheckHardError(2);
   CheckParityRetry();
   CheckParityRetryWithoutBudget();
   CheckRequestRejections();

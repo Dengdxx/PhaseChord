@@ -62,8 +62,10 @@ Row loadJson(const QString& path);
 // 将对象写入 JSON 文件；默认以 QSaveFile 原子替换，exclusive 为真时仅允许新建。
 // 写入失败时抛异常；独占写入失败会尝试删除不完整文件。
 void writeJson(const QString& path, const Row& object, bool exclusive = false);
-// 读取带表头的 UTF-8 CSV。label 保留原字符串，其他列依次尝试解析为 JSON 值、数值或布尔值。
-// 文件无法读取、格式无效、行宽与表头不符，或 requiredColumns 中任一列未在表头恰好出现一次时抛异常。
+// 逐行读取带表头的 UTF-8 CSV；label 保留原字符串。
+// 其他列按 JSON、数值和布尔值约定解释。
+// 文件无法读取、格式无效或行宽与表头不符时抛异常。
+// requiredColumns 中任一列未在表头恰好出现一次时抛异常。
 Rows loadCsv(const QString& path, const QStringList& requiredColumns = {});
 // 原子写出 CSV，列取各行键的并集；rows 为空时不写，无法创建或提交文件时抛异常。
 void writeCsv(const QString& path, const Rows& rows);

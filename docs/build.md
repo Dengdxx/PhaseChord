@@ -73,13 +73,13 @@ python3 phasechord/tools/check_fast_loop.py phasechord/build/atfe/Release/phasec
 
 使用自动 `Release` 预设时，将 ELF 和分析目录改到 `phasechord/build/Release/`，按配置日志或缓存中的编译器路径选择同发行包的 objdump。
 
-检查要求 `ADC1_2_IRQHandler`、`G431_IO_HandleAdcIrq`、`G431_IO_OnSample` 和 `G431_IO_CommitPwm` 的完整函数位于可执行 SRAM 段。Flash 向量表的 ADC 项必须精确指向 `ADC1_2_IRQHandler` 的 Thumb 入口。检查从该入口到板层采集的 SRAM 路径，以及后续采样和提交调用链。回退到 HAL 的分支仍可调用 Flash。[检查实现](../phasechord/tools/check_fast_loop.py)、[ADC 中断入口](../phasechord/Core/Src/stm32g4xx_it.c)
+检查要求 `ADC1_2_IRQHandler`、`G431_IO_HandleAdcIrq`、`G431_IO_OnSample` 和 `G431_IO_CommitPwm` 的完整函数位于可执行原生 CCM SRAM 段（`0x10000000..0x10002800`），且链接符号 `_sccmfunc`、`_eccmfunc`、`_siccmfunc` 满足 4 字节对齐、覆盖完整热段与 Flash 加载边界，同时核对 22 KiB DMA-SRAM 区（`0x20000000..0x20005800`）与 `_estack` 未越界进入 CCM 别名区。编码器单次完成中断 `DMA2_Channel5_IRQHandler` 与 `EncoderSpi_HandleChainIrq` 也驻留 `.ccmfunc` 并由同一 `_sccmfunc.._eccmfunc` 启动复制段覆盖，`check_fast_loop.py` 强制门禁校验的根函数仍为上述 4 个 ADC/快环入口与完整复制/SRAM 边界。Flash 向量表的 ADC 项必须精确指向 `ADC1_2_IRQHandler` 的 Thumb 入口。检查从该入口到板层采集的纯 CCM 路径，以及后续采样和提交调用链。回退到 HAL 与非运行态冷路径仍可调用 Flash。[检查实现](../phasechord/tools/check_fast_loop.py)、[ADC 中断入口](../phasechord/Core/Src/stm32g4xx_it.c)
 
 单音发生器 `ToneGenerator::Step` 同样不得留下独立热调用；带条件调用及链接器远跳目标均纳入检查。
 
-检查还会查找轴采样调度、电角预测、电流 PI、硬件 sin/cos、条件软限值更新和齿槽预计算插值留下的独立热调用。遇到链接器远跳 thunk 时，沿跳转继续检查实际目标。位置外环保留独立调用边界。[Release 编译约束](../phasechord/src/CMakeLists.txt)、[快环默认行为](fast-loop-experiments.md#默认行为与实验开关)
+检查还会查找轴采样调度、位置更新、电角预测、电流 PI、硬件 sin/cos、提交窗口检查、条件软限值更新和齿槽预计算插值留下的独立热调用。遇到链接器远跳 thunk 时，沿跳转继续检查实际目标。位置外环保留独立调用边界。[Release 编译约束](../phasechord/src/CMakeLists.txt)、[快环默认行为](fast-loop-experiments.md#默认行为与实验开关)
 
-输出 `fast-loop.json`（ELF SHA256、驻留、调用约束与结论）、`fast-loop.disassembly.txt`（关键函数相对偏移）和 `firmware.disassembly.txt`（完整反汇编）。其中 `adc_irq` 记录 ADC 入口地址、函数范围、向量值及匹配结果。CI 在 Release 构建后执行，并在失败时也归档分析目录。实际 ARM 链接反例覆盖错误的 ADC 向量或入口驻留、Flash 远跳、未内联热函数、调用链缺失和不可执行段。[产物回归](../phasechord/tests/tools/fast_loop_test.py)
+输出 `fast-loop.json`（ELF SHA256、原生 CCM 驻留与复制边界、调用约束与结论）、`fast-loop.disassembly.txt`（关键函数相对偏移）和 `firmware.disassembly.txt`（完整反汇编）。其中 `adc_irq` 记录 ADC 入口地址、函数范围、向量值及匹配结果，`ccm_copy` 记录 Flash 源地址与 CCM 复制边界。CI 在 Release 构建后执行，并在失败时也归档分析目录。实际 ARM 链接反例覆盖错误的 ADC 向量、误驻留普通 SRAM 或 Flash、启动复制截断、SRAM 越界进入 CCM 别名区、Flash 远跳、未内联热函数、调用链缺失和不可执行段。[产物回归](../phasechord/tests/tools/fast_loop_test.py)
 
 使用内置分段计时时，在独立的 Release 构建目录设置 `-DPHASECHORD_CONTROL_PROFILE=ON`。手工加入计时探针的构建使用 `-DPHASECHORD_DIAGNOSTIC_BUILD=ON` 标记身份。两者均报告 `Release-diagnostic`，保留 Release 优化。检查这类定位产物时显式加 `--allow-diagnostic`，正式 CI 检查常规 Release 身份和约定的探针符号。[分段计时](fast-loop-experiments.md#分段计时)
 

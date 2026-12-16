@@ -31,3 +31,9 @@ Windows 上构建工作台或固件主机测试时，使用 Visual Studio 的 x6
 构建工作台及固件主机测试后，用 CTest 运行两组回归。完整命令见[构建与部署](docs/build.md)，改动与测试的对应关系见[软件验证](docs/software-validation.md)。构建改动还须验证仅修改自有头文件的增量重编译；固件 Release 须检查最终 ELF 的快环链接约束。
 
 测试文件按 `*_test.c`、`*_test.cpp` 命名；工具测试按语言使用 `*_test.py` 或 `*_test.ps1`。固件测试放在 `phasechord/tests/`，工作台测试放在 `desktop/tests/`，分别在对应 CMake 入口注册；跨项目工具的回归放在 `tools/tests/`。CI 要求测试通过，未设覆盖率门槛。改动时序或保护逻辑时，还须按[实板验证](docs/hardware-validation.md)测量，静态检查和主机测试不能证明实际执行时间或板卡验收通过。
+
+## Agent 技能配置
+
+- **Issue 追踪**：使用 `Dengdxx/PhaseChord` 的 GitHub Issues，通过 `gh` CLI 操作；不将外部 PR 纳入 triage 队列。详见 [issue-tracker.md](docs/agents/issue-tracker.md)。
+- **Triage 标签**：沿用默认 5 个状态标签（`needs-triage`、`needs-info`、`ready-for-agent`、`ready-for-human`、`wontfix`）。详见 [triage-labels.md](docs/agents/triage-labels.md)。
+- **领域文档**：单上下文布局，术语表 `GLOSSARY.md` 与架构决策记录 `docs/adr/` 放在仓库根目录，按需创建。详见 [domain.md](docs/agents/domain.md)。

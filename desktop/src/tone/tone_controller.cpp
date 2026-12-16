@@ -403,9 +403,19 @@ ToneController::Check ToneController::evaluate(const Snapshot& snap,
 }
 
 ToneController::Check ToneController::checkTone(Note note) const {
-  const auto snap = snapshot();
-  const auto check = preflight(snap);
-  return check.ok ? evaluate(snap, note) : check;
+  return checkTone(note, preview());
+}
+
+ToneController::Preview ToneController::preview() const {
+  auto snap = snapshot();
+  auto check = preflight(snap);
+  return {std::move(snap), std::move(check)};
+}
+
+ToneController::Check ToneController::checkTone(Note note,
+                                                const Preview& preview) const {
+  return preview.readiness.ok ? evaluate(preview.state, note)
+                              : preview.readiness;
 }
 
 ToneController::Check ToneController::checkChord(
@@ -448,8 +458,13 @@ QList<ToneController::Note> ToneController::melodyNotes(const QString& id) {
 
 ToneController::Check ToneController::checkMelody(const QString& id,
                                                   double volts) const {
-  const auto snap = snapshot();
-  auto result = preflight(snap);
+  return checkMelody(id, volts, preview());
+}
+
+ToneController::Check ToneController::checkMelody(
+    const QString& id, double volts, const Preview& preview) const {
+  const auto& snap = preview.state;
+  auto result = preview.readiness;
   if (!result.ok) return result;
   const auto notes = melodyNotes(id);
   if (notes.isEmpty()) return rejected(u"tone_melody"_s, u"未知内置序列。"_s);

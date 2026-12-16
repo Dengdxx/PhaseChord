@@ -30,28 +30,33 @@ def changed_sources(root, base, head):
         root, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
         "--name-status", "-z", "--diff-filter=AM", base, head, "--",
     ).split(b"\0")
-    for index in range(0, len(entries) - 1, 2):
-        status, name = entries[index:index + 2]
-        relative = Path(os.fsdecode(name))
-        if relative.suffix.lower() not in SOURCE_SUFFIXES:
-            continue
-        if status == b"A":
-            yield relative, []
-            continue
+    records = [(status, Path(os.fsdecode(name)))
+               for status, name in zip(entries[::2], entries[1::2])]
+    sources = [(status, relative) for status, relative in records
+               if relative.suffix.lower() in SOURCE_SUFFIXES]
+    modified = [relative for status, relative in records if status == b"M"]
+    ranges_by_file = {}
+    if any(status == b"M" for status, _ in sources):
         patch = git(
             root, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
-            "--unified=0", base, head, "--", str(relative),
+            "--unified=0", "--diff-filter=M", base, head, "--",
         )
-        ranges = []
+        # 读取全部 M 补丁，避免大批路径超过 Windows 命令行上限；按 Git 顺序匹配文件边界。
+        files = iter(modified)
         for line in patch.splitlines():
+            if line.startswith(b"diff --git "):
+                ranges = ranges_by_file[next(files)] = []
             match = HUNK.match(line)
             if match:
                 start = int(match[1])
                 count = int(match[2]) if match[2] is not None else 1
                 if count:
                     ranges.append((start, start + count - 1))
-        if ranges:
-            yield relative, ranges
+    for status, relative in sources:
+        if status == b"A":
+            yield relative, []
+        elif ranges_by_file.get(relative):
+            yield relative, ranges_by_file[relative]
 
 
 def check(root, base, head, formatter):

@@ -139,9 +139,22 @@ QString SignalName(const QString& key) {
 }
 
 // 录波可用输入间隔重新标定时基；按相邻有效时刻差的中位数标定，保留缺测和时钟抖动。
-double CaptureTimeScale(const wave::Capture* capture, double interval_ms) {
+struct CaptureClock {
+  QVector<double> times;
+  double median_s = 0;
+};
+
+double CaptureTimeScale(const wave::Capture* capture, double interval_ms,
+                        CaptureClock& clock) {
   if (!capture || interval_ms == 0 || capture->times.size() < 2) { return 1; }
   const auto& times = capture->times;
+  if (clock.times.constData() == times.constData() &&
+      clock.times.size() == times.size()) {
+    return clock.median_s > 0 ? (interval_ms / 1000.0) / clock.median_s : 1;
+  }
+  // 保留共享时基，源修改会触发 COW，避免缓存身份被新录波复用。
+  clock.times = times;
+  clock.median_s = 0;
   QVector<double> intervals;
   intervals.reserve(times.size() - 1);
   for (qsizetype i = 1; i < times.size(); ++i) {
@@ -151,7 +164,8 @@ double CaptureTimeScale(const wave::Capture* capture, double interval_ms) {
   if (intervals.isEmpty()) { return 1; }
   const auto middle = intervals.begin() + intervals.size() / 2;
   std::nth_element(intervals.begin(), middle, intervals.end());
-  return (interval_ms / 1000.0) / *middle;
+  clock.median_s = *middle;
+  return (interval_ms / 1000.0) / clock.median_s;
 }
 
 constexpr int kLiveBlockSize = 64;
@@ -399,6 +413,7 @@ struct WavePage::State {
 
   std::optional<wave::Run> baseline;
   std::optional<wave::Run> candidate;
+  std::array<CaptureClock, 2> capture_clocks;
   QComboBox* actions;
   QListWidget* channels;
   ChannelDelegate* channel_delegate;
@@ -731,8 +746,10 @@ struct WavePage::State {
     const auto* capture = selected();
     const auto* other = matched();
     if (capture) {
-      baseline_scale = CaptureTimeScale(capture, sample_interval->value());
-      candidate_scale = CaptureTimeScale(other, sample_interval->value());
+      baseline_scale = CaptureTimeScale(capture, sample_interval->value(),
+                                        capture_clocks[0]);
+      candidate_scale =
+          CaptureTimeScale(other, sample_interval->value(), capture_clocks[1]);
       for (int i = 0; i < channels->count(); ++i) {
         const bool checked = channels->item(i)->checkState() == Qt::Checked;
         const bool x = isXChannel(i);
@@ -830,6 +847,7 @@ struct WavePage::State {
   }
 
   void applyRun(wave::Run run, bool as_candidate) {
+    capture_clocks = {};
     returnToPlayback();
     setError({});
     if (as_candidate) {
@@ -1264,6 +1282,7 @@ WavePage::WavePage(QWidget* parent, QSettings* settings) : QWidget(parent), stat
   // 清除候选时保留基线仍有样点的已勾选通道。
   connect(s.clear, &QAction::triggered, this, [this] {
     state_->candidate.reset();
+    state_->capture_clocks = {};
     state_->candidate_text->setFullText(u"尚未叠加"_s);
     state_->clear->setEnabled(false);
     state_->rebuildChannels(true);
