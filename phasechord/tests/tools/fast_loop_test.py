@@ -338,6 +338,51 @@ class ParserRegressionTest(unittest.TestCase):
             with self.subTest(data=data[:8]), self.assertRaises(CHECK.CheckError):
                 CHECK.read_elf(data)
 
+    def test_inter_function_padding_after_symbol_size_is_ignored(self):
+        ram = CHECK.Section(".data", 7, CHECK.RAM_START, 0, 0x100)
+        flash = CHECK.Section(".text", 6, 0x08000000, 0, 0x100)
+        symbols = [
+            CHECK.Symbol(name, CHECK.RAM_START + index * 0x10, 8, 2, ram)
+            for index, name in enumerate(CHECK.ROOTS)
+        ]
+        symbols += [
+            CHECK.Symbol(CHECK.ADC_IRQ_ENTRY, 0x20000030, 4, 2, ram),
+            CHECK.Symbol("PrevFunc", 0x08000000, 0x1C, 2, flash),
+            CHECK.Symbol("CommitWindowOpen", 0x08000040, 6, 2, flash),
+        ]
+        text = """
+20000030 <ADC1_2_IRQHandler>:
+20000030: b.w 20000000 <G431_IO_HandleAdcIrq>
+20000000 <G431_IO_HandleAdcIrq>:
+20000000: bl 20000010 <G431_IO_OnSample>
+20000004: bx lr
+20000010 <G431_IO_OnSample>:
+20000010: bl 20000020 <G431_IO_CommitPwm>
+20000014: bx lr
+20000020 <G431_IO_CommitPwm>:
+20000020: bl 08000040 <CommitWindowOpen>
+20000024: bx lr
+08000000 <PrevFunc>:
+08000000: bx lr
+08000040 <CommitWindowOpen>:
+08000040: cmp r0, #0
+08000044: bx lr
+08000046: bmi 0800001c <PrevFunc+0x1c>
+"""
+        report = CHECK.analyze(symbols, ["Release"], text, adc_vector=0x20000031)[0]
+        self.assertEqual(report["result"], "pass", report["violations"])
+        self.assertEqual(report["violations"], [])
+
+        inside_symbol = text.replace(
+            "08000046: bmi 0800001c <PrevFunc+0x1c>",
+            "08000042: bmi 0800001c <PrevFunc+0x1c>",
+        )
+        fail_report = CHECK.analyze(
+            symbols, ["Release"], inside_symbol, adc_vector=0x20000031
+        )[0]
+        self.assertEqual(fail_report["result"], "fail")
+        self.assertTrue(any("未解析调用" in item for item in fail_report["violations"]))
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

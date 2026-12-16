@@ -327,7 +327,11 @@ def analyze(symbols, build_types, disassembly, *, adc_vector, allow_diagnostic=F
             ]
             continue
         outgoing = []
+        end = extent_end(symbol)
         for instruction in functions.get(symbol.address, []):
+            # llvm-objdump 会把符号末尾到下一函数间的对齐填充（如 LLD 的 0xd4d4）归入前一个标签，须按 ELF 边界截断。
+            if instruction.address < symbol.address or instruction.address >= end:
+                continue
             if not BRANCH.match(instruction.mnemonic):
                 continue
             target = re.search(
