@@ -75,7 +75,7 @@ python3 phasechord/tools/check_fast_loop.py phasechord/build/atfe/Release/phasec
 
 检查要求 `ADC1_2_IRQHandler`、`G431_IO_HandleAdcIrq`、`G431_IO_OnSample` 和 `G431_IO_CommitPwm` 的完整函数位于可执行原生 CCM SRAM 段（`0x10000000..0x10002800`），且链接符号 `_sccmfunc`、`_eccmfunc`、`_siccmfunc` 满足 4 字节对齐、覆盖完整热段与 Flash 加载边界，同时核对 22 KiB DMA-SRAM 区（`0x20000000..0x20005800`）与 `_estack` 未越界进入 CCM 别名区。编码器单次完成中断 `DMA2_Channel5_IRQHandler` 与 `EncoderSpi_HandleChainIrq` 也驻留 `.ccmfunc` 并由同一 `_sccmfunc.._eccmfunc` 启动复制段覆盖，`check_fast_loop.py` 强制门禁校验的根函数仍为上述 4 个 ADC/快环入口与完整复制/SRAM 边界。Flash 向量表的 ADC 项必须精确指向 `ADC1_2_IRQHandler` 的 Thumb 入口。检查从该入口到板层采集的纯 CCM 路径，以及后续采样和提交调用链。回退到 HAL 与非运行态冷路径仍可调用 Flash。[检查实现](../phasechord/tools/check_fast_loop.py)、[ADC 中断入口](../phasechord/Core/Src/stm32g4xx_it.c)
 
-单音发生器 `ToneGenerator::Step` 同样不得留下独立热调用；带条件调用及链接器远跳目标均纳入检查。
+单音发生器 `ToneGenerator::Step` 与音频流播放器 `AudioStreamPlayer::Step` 的静音守卫同样须内联在 CCM 快环内（未播放时零 Flash 访问），实际发声路径 `StepActive()` 留在 Flash 不占 CCMRAM；带条件调用及链接器远跳目标均纳入检查。
 
 检查还会查找轴采样调度、位置更新、电角预测、电流 PI、硬件 sin/cos、提交窗口检查、条件软限值更新和齿槽预计算插值留下的独立热调用。遇到链接器远跳 thunk 时，沿跳转继续检查实际目标。位置外环保留独立调用边界。[Release 编译约束](../phasechord/src/CMakeLists.txt)、[快环默认行为](fast-loop-experiments.md#默认行为与实验开关)
 

@@ -39,6 +39,8 @@ void Control(void) __asm__("_ZN10phasechord13ToneGenerator4StepEv");
 void Control(void) __asm__("_ZN10phasechord17PositionEstimator6updateEtjb");
 #elif OUTLINED == 9
 void Control(void) __asm__("CommitWindowOpen");
+#elif OUTLINED == 10
+void Control(void) __asm__("_ZN10phasechord17AudioStreamPlayer4StepEv");
 #else
 void Control(void) __asm__("_ZNK10phasechord17PositionEstimator7predictEjj");
 #endif

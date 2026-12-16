@@ -13,8 +13,9 @@ namespace phasechord {
 
 /** 单生产者（前台）/ 单消费者（快环）连续音频流播放器，纯逻辑，不访问硬件。
  *
- * 样本缓冲和状态全部驻留 SRAM；Step() 在 Release 下内联进 SRAM 采样钩子，
- * 不含 Flash 查表、浮点开方或整数除法，以 2 ms 平滑包络起音、释放和欠载淡出。
+ * 样本缓冲和状态驻留 SRAM；Step() 仅将静音检查内联进 CCMRAM 采样钩子（未播放时
+ * 零 Flash 访问），重采样与热限幅主体 StepActive() 留在 Flash 以节省黄金
+ * CCMRAM， 不含浮点开方或整数除法，以 2 ms 平滑包络起音、释放和欠载淡出。
  */
 class AudioStreamPlayer {
  public:
@@ -189,7 +190,7 @@ class AudioStreamPlayer {
   float thermal_scale() const { return thermal_scale_; }
   bool thermal_limited() const { return thermal_scale_ < 0.999f; }
 
-  /** 快环每拍步进：线性重采样、包络平滑与连续 RMS 热限幅。 */
+  /** 快环每拍步进：仅内联静音检查；激活时调用 Flash 中的 StepActive()。 */
 #if defined(__arm__)
   [[gnu::always_inline]]
 #endif
@@ -197,6 +198,15 @@ class AudioStreamPlayer {
     if (!active_.load(std::memory_order_acquire)) {
       return 0.0f;
     }
+    return StepActive();
+  }
+
+ private:
+  /** 音频流激活期间的预缓冲、Q16 重采样、包络与热限幅，留在 Flash 执行。 */
+#if defined(__arm__)
+  [[gnu::noinline]]
+#endif
+  float StepActive() {
     const std::uint32_t w = write_idx_.load(std::memory_order_acquire);
     const std::uint32_t r = read_idx_.load(std::memory_order_relaxed);
     const std::uint32_t avail = w - r;
@@ -270,7 +280,6 @@ class AudioStreamPlayer {
     return instant * amplitude_v_;
   }
 
- private:
   std::int16_t samples_[kCapacity]{};
   std::atomic<std::uint32_t> write_idx_{0};
   std::atomic<std::uint32_t> read_idx_{0};

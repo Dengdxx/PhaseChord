@@ -34,6 +34,7 @@ OUTLINED_FAMILIES = (
     "ToneGenerator::Step",
     "PositionEstimator::update",
     "CommitWindowOpen",
+    "AudioStreamPlayer::Step",
 )
 
 
