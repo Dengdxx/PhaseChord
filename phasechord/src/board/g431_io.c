@@ -457,9 +457,9 @@ static bool CommitWindowOpen(void)
 #endif
 }
 
-/* 提交与采样中断同在 SRAM 执行，降低 Flash 取指造成的截止抖动。 */
-__RAM_FUNC __attribute__((noinline)) bool G431_IO_CommitPwm(uint32_t cycle, float a, float b, float c)
-{
+/* 提交与采样中断同在原生 CCM SRAM 执行，消除取指等待并与 DMA 隔离总线。 */
+PHASECHORD_FAST_LOOP_FUNC bool G431_IO_CommitPwm(uint32_t cycle, float a,
+                                                 float b, float c) {
   if (!(a >= 0.0f && a <= 1.0f && b >= 0.0f && b <= 1.0f && c >= 0.0f && c <= 1.0f))
   {
     return false;
@@ -927,10 +927,9 @@ static bool EncoderReady(void) {
 }
 
 /* 发布电流和本拍编码器结果，在进入快环前启动下一拍预取。
-   优先级 0 可随时关桥；阶段转换在短 PRIMASK 区内复查状态。保留独立 SRAM 入口，
-   避免链接优化将采样路径内联回 Flash。 */
-__RAM_FUNC __attribute__((noinline)) bool G431_IO_HandleAdcIrq(void)
-{
+   优先级 0 可随时关桥；阶段转换在短 PRIMASK 区内复查状态。保留独立原生 CCM
+   入口， 避免链接优化将采样路径内联回 Flash。 */
+PHASECHORD_FAST_LOOP_FUNC bool G431_IO_HandleAdcIrq(void) {
   const uint32_t start_cycles = DWT->CYCCNT;
   const uint32_t flags_a = ADC1->ISR;
   /* 非 JEOS 来源交回 HAL；已暂停时也不能推进状态机。 */

@@ -339,10 +339,11 @@ extern "C" bool G431_IO_RequireEncoder(void) {
   return axis.status().state != phasechord::AxisState::kOpenLoop;
 }
 
-// 采样钩子在 SRAM
+// 采样钩子在原生 CCM SRAM
 // 推进估计、控制与保护。前台按需查询状态，波形由外部示波器测量。
 // 板层保护拒绝开桥或提交时，锁存故障并关桥。
-extern "C" __RAM_FUNC __attribute__((noinline)) void G431_IO_OnSample(const G431_Snapshot* sample) {
+extern "C" PHASECHORD_FAST_LOOP_FUNC void G431_IO_OnSample(
+    const G431_Snapshot* sample) {
   const bool calibrating =
       axis.status().state == phasechord::AxisState::kCalibration;
   const auto output = axis.Step(*sample, HardwareSinCos);

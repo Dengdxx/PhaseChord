@@ -124,24 +124,25 @@ class ArmElfTest(unittest.TestCase):
     def test_release_with_inlined_control_passes(self):
         report = self.report()
         self.assertEqual(report["result"], "pass", report["violations"])
-        self.assertTrue(all(root["sram_executable"] for root in report["roots"]))
+        self.assertTrue(all(root["ccm_executable"] for root in report["roots"]))
         self.assertTrue(all(edge["present"] for edge in report["required_edges"]))
+        self.assertTrue(report["ccm_copy"]["valid"])
         irq = report["adc_irq"]
-        self.assertTrue(irq["sram_executable"])
+        self.assertTrue(irq["ccm_executable"])
         self.assertTrue(irq["vector_matches"])
         self.assertEqual(int(irq["vector_entry"], 16), int(irq["address"], 16) | 1)
 
     def test_adc_entry_body_in_flash_fails(self):
         report = self.report("ADC_IN_FLASH")
         self.assertEqual(report["result"], "fail")
-        self.assertFalse(report["adc_irq"]["sram_executable"])
+        self.assertFalse(report["adc_irq"]["ccm_executable"])
         self.assertTrue(report["adc_irq"]["vector_matches"])
-        self.assertTrue(all(root["sram_executable"] for root in report["roots"]))
+        self.assertTrue(all(root["ccm_executable"] for root in report["roots"]))
 
     def test_vector_bypassing_sram_adc_entry_fails(self):
         report = self.report("ADC_VECTOR_BYPASS")
         self.assertEqual(report["result"], "fail")
-        self.assertTrue(report["adc_irq"]["sram_executable"])
+        self.assertTrue(report["adc_irq"]["ccm_executable"])
         self.assertFalse(report["adc_irq"]["vector_matches"])
 
     def test_adc_entry_without_sram_path_to_handler_fails(self):
@@ -152,7 +153,7 @@ class ArmElfTest(unittest.TestCase):
                 self.assertTrue(report["adc_irq"]["vector_matches"])
                 adc_path = report["required_edges"][-1]
                 self.assertEqual(adc_path["from"], CHECK.ADC_IRQ_ENTRY)
-                self.assertTrue(adc_path["sram_only"])
+                self.assertTrue(adc_path["ccm_only"])
                 self.assertFalse(adc_path["present"])
 
     def test_flash_outline_and_linker_thunk_fail_for_each_hot_family(self):
@@ -163,8 +164,8 @@ class ArmElfTest(unittest.TestCase):
                 self.assertIn(
                     family, [item["family"] for item in report["outlined_hot_functions"]]
                 )
-                # 只确认采样钩子在 SRAM 会漏掉这个实际生成的远跳反例。
-                self.assertTrue(all(root["sram_executable"] for root in report["roots"]))
+                # 只确认采样钩子在 CCM 会漏掉这个实际生成的远跳反例。
+                self.assertTrue(all(root["ccm_executable"] for root in report["roots"]))
 
     def test_conditional_calls_count_as_branches(self):
         # 编译器会把 if 保护的调用生成为 bleq 这类带条件的 bl，漏认会放过独立热调用。
@@ -185,7 +186,12 @@ class ArmElfTest(unittest.TestCase):
     def test_sample_in_flash_fails(self):
         report = self.report("SAMPLE_IN_FLASH")
         self.assertEqual(report["result"], "fail")
-        self.assertFalse(report["roots"][1]["sram_executable"])
+        self.assertFalse(report["roots"][1]["ccm_executable"])
+
+    def test_sample_in_sram_instead_of_ccm_fails(self):
+        report = self.report("SAMPLE_IN_SRAM")
+        self.assertEqual(report["result"], "fail")
+        self.assertFalse(report["roots"][1]["ccm_executable"])
 
     def test_detached_commit_symbol_cannot_pass(self):
         report = self.report("MISSING_EDGE")
@@ -211,19 +217,39 @@ class ArmElfTest(unittest.TestCase):
         ]
         report = CHECK.analyze(symbols, types, text, adc_vector=adc_vector)[0]
         self.assertEqual(report["result"], "fail")
-        self.assertFalse(any(root["sram_executable"] for root in report["roots"]))
+        self.assertFalse(any(root["ccm_executable"] for root in report["roots"]))
 
     def test_root_function_must_fit_entirely_inside_sram(self):
         _, symbols, types, text, adc_vector = self.fixture()
         symbols = [
-            replace(symbol, size=CHECK.RAM_END - symbol.address + 2)
+            replace(symbol, size=CHECK.CCM_END - symbol.address + 2)
             if symbol.name == "G431_IO_OnSample"
             else symbol
             for symbol in symbols
         ]
         report = CHECK.analyze(symbols, types, text, adc_vector=adc_vector)[0]
         self.assertEqual(report["result"], "fail")
-        self.assertFalse(report["roots"][1]["sram_executable"])
+        self.assertFalse(report["roots"][1]["ccm_executable"])
+
+    def test_truncated_ccm_copy_bounds_fails(self):
+        _, symbols, types, text, adc_vector = self.fixture()
+        symbols = [
+            replace(symbol, address=symbol.address - 4)
+            if symbol.name == "_eccmfunc"
+            else symbol
+            for symbol in symbols
+        ]
+        report = CHECK.analyze(symbols, types, text, adc_vector=adc_vector)[0]
+        self.assertEqual(report["result"], "fail")
+        self.assertFalse(report["ccm_copy"]["valid"])
+
+    def test_sram_overflowing_into_ccm_alias_fails(self):
+        _, symbols, types, text, adc_vector = self.fixture()
+        overflow_section = CHECK.Section(".bss", 3, CHECK.RAM_START, 0, 23 * 1024)
+        symbols = [*symbols, CHECK.Symbol("overflow_var", CHECK.RAM_START, 4, 1, overflow_section)]
+        report = CHECK.analyze(symbols, types, text, adc_vector=adc_vector)[0]
+        self.assertEqual(report["result"], "fail")
+        self.assertTrue(any("CCM 别名区" in item for item in report["violations"]))
 
     def test_zero_sized_project_root_is_rejected(self):
         _, symbols, types, text, adc_vector = self.fixture()
@@ -274,36 +300,41 @@ class ArmElfTest(unittest.TestCase):
                 self.assertIn("<ADC1_2_IRQHandler>", normalized)
                 self.assertIn("<G431_IO_OnSample>", normalized)
                 self.assertIn("+0x", normalized)
+                self.assertNotRegex(normalized, r"(?m)^\s*1000[0-9a-f]{4}:")
                 self.assertNotRegex(normalized, r"(?m)^\s*2000[0-9a-f]{4}:")
                 self.assertTrue((output / "firmware.disassembly.txt").stat().st_size)
 
 
 class ParserRegressionTest(unittest.TestCase):
     def test_duplicate_local_runtime_functions_and_zero_sized_aliases_are_valid(self):
-        ram = CHECK.Section(".data", 7, CHECK.RAM_START, 0, 0x100)
+        ccm = CHECK.Section(".ccmfunc", 7, CHECK.CCM_START, 0, 0x100)
+        abs_sec = CHECK.Section("*ABS*", 0, 0, 0, 0)
         flash = CHECK.Section(".text", 6, 0x08000000, 0, 0x100)
         symbols = [
-            CHECK.Symbol(name, CHECK.RAM_START + index * 0x10, 8, 2, ram)
+            CHECK.Symbol(name, CHECK.CCM_START + index * 0x10, 8, 2, ccm)
             for index, name in enumerate(CHECK.ROOTS)
         ]
         symbols += [
             CHECK.Symbol("OUTLINED_FUNCTION_0", 0x08000000, 4, 2, flash),
             CHECK.Symbol("OUTLINED_FUNCTION_0", 0x08000010, 4, 2, flash),
             CHECK.Symbol("assembly_alias", 0x08000020, 0, 2, flash),
-            CHECK.Symbol(CHECK.ADC_IRQ_ENTRY, 0x20000030, 4, 2, ram),
+            CHECK.Symbol(CHECK.ADC_IRQ_ENTRY, 0x10000030, 4, 2, ccm),
+            CHECK.Symbol("_sccmfunc", CHECK.CCM_START, 0, 0, ccm),
+            CHECK.Symbol("_eccmfunc", CHECK.CCM_START + 0x100, 0, 0, ccm),
+            CHECK.Symbol("_siccmfunc", 0x08001000, 0, 0, abs_sec),
         ]
         text = """
-20000030 <ADC1_2_IRQHandler>:
-20000030: b.w 20000000 <G431_IO_HandleAdcIrq>
-20000000 <G431_IO_HandleAdcIrq>:
-20000000: bl 20000010 <G431_IO_OnSample>
-20000004: bx lr
-20000010 <G431_IO_OnSample>:
-20000010: bl 20000020 <G431_IO_CommitPwm>
-20000014: bx lr
-20000020 <G431_IO_CommitPwm>:
-20000020: bl 08000000 <OUTLINED_FUNCTION_0>
-20000024: bx lr
+10000030 <ADC1_2_IRQHandler>:
+10000030: b.w 10000000 <G431_IO_HandleAdcIrq>
+10000000 <G431_IO_HandleAdcIrq>:
+10000000: bl 10000010 <G431_IO_OnSample>
+10000004: bx lr
+10000010 <G431_IO_OnSample>:
+10000010: bl 10000020 <G431_IO_CommitPwm>
+10000014: bx lr
+10000020 <G431_IO_CommitPwm>:
+10000020: bl 08000000 <OUTLINED_FUNCTION_0>
+10000024: bx lr
 08000000 <OUTLINED_FUNCTION_0>:
 08000000: b.w 08000010 <OUTLINED_FUNCTION_0>
 08000010 <OUTLINED_FUNCTION_0>:
@@ -312,15 +343,15 @@ class ParserRegressionTest(unittest.TestCase):
 08000020: bne 08000022 <assembly_alias+0x2>
 08000022: bx lr
 """
-        report = CHECK.analyze(symbols, ["Release"], text, adc_vector=0x20000031)[0]
+        report = CHECK.analyze(symbols, ["Release"], text, adc_vector=0x10000031)[0]
         self.assertEqual(report["result"], "pass", report["violations"])
         # 跳到采样函数内部不能代替从该函数入口调用。
         skips_entry = text.replace(
-            "b.w 20000000 <G431_IO_HandleAdcIrq>",
-            "b.w 20000002 <G431_IO_HandleAdcIrq+0x2>",
+            "b.w 10000000 <G431_IO_HandleAdcIrq>",
+            "b.w 10000002 <G431_IO_HandleAdcIrq+0x2>",
         )
         report = CHECK.analyze(
-            symbols, ["Release"], skips_entry, adc_vector=0x20000031
+            symbols, ["Release"], skips_entry, adc_vector=0x10000031
         )[0]
         self.assertFalse(report["required_edges"][-1]["present"])
 
@@ -339,29 +370,33 @@ class ParserRegressionTest(unittest.TestCase):
                 CHECK.read_elf(data)
 
     def test_inter_function_padding_after_symbol_size_is_ignored(self):
-        ram = CHECK.Section(".data", 7, CHECK.RAM_START, 0, 0x100)
+        ccm = CHECK.Section(".ccmfunc", 7, CHECK.CCM_START, 0, 0x100)
+        abs_sec = CHECK.Section("*ABS*", 0, 0, 0, 0)
         flash = CHECK.Section(".text", 6, 0x08000000, 0, 0x100)
         symbols = [
-            CHECK.Symbol(name, CHECK.RAM_START + index * 0x10, 8, 2, ram)
+            CHECK.Symbol(name, CHECK.CCM_START + index * 0x10, 8, 2, ccm)
             for index, name in enumerate(CHECK.ROOTS)
         ]
         symbols += [
-            CHECK.Symbol(CHECK.ADC_IRQ_ENTRY, 0x20000030, 4, 2, ram),
+            CHECK.Symbol(CHECK.ADC_IRQ_ENTRY, 0x10000030, 4, 2, ccm),
+            CHECK.Symbol("_sccmfunc", CHECK.CCM_START, 0, 0, ccm),
+            CHECK.Symbol("_eccmfunc", CHECK.CCM_START + 0x100, 0, 0, ccm),
+            CHECK.Symbol("_siccmfunc", 0x08001000, 0, 0, abs_sec),
             CHECK.Symbol("PrevFunc", 0x08000000, 0x1C, 2, flash),
             CHECK.Symbol("CommitWindowOpen", 0x08000040, 6, 2, flash),
         ]
         text = """
-20000030 <ADC1_2_IRQHandler>:
-20000030: b.w 20000000 <G431_IO_HandleAdcIrq>
-20000000 <G431_IO_HandleAdcIrq>:
-20000000: bl 20000010 <G431_IO_OnSample>
-20000004: bx lr
-20000010 <G431_IO_OnSample>:
-20000010: bl 20000020 <G431_IO_CommitPwm>
-20000014: bx lr
-20000020 <G431_IO_CommitPwm>:
-20000020: bl 08000040 <CommitWindowOpen>
-20000024: bx lr
+10000030 <ADC1_2_IRQHandler>:
+10000030: b.w 10000000 <G431_IO_HandleAdcIrq>
+10000000 <G431_IO_HandleAdcIrq>:
+10000000: bl 10000010 <G431_IO_OnSample>
+10000004: bx lr
+10000010 <G431_IO_OnSample>:
+10000010: bl 10000020 <G431_IO_CommitPwm>
+10000014: bx lr
+10000020 <G431_IO_CommitPwm>:
+10000020: bl 08000040 <CommitWindowOpen>
+10000024: bx lr
 08000000 <PrevFunc>:
 08000000: bx lr
 08000040 <CommitWindowOpen>:
@@ -369,7 +404,7 @@ class ParserRegressionTest(unittest.TestCase):
 08000044: bx lr
 08000046: bmi 0800001c <PrevFunc+0x1c>
 """
-        report = CHECK.analyze(symbols, ["Release"], text, adc_vector=0x20000031)[0]
+        report = CHECK.analyze(symbols, ["Release"], text, adc_vector=0x10000031)[0]
         self.assertEqual(report["result"], "pass", report["violations"])
         self.assertEqual(report["violations"], [])
 
@@ -378,7 +413,7 @@ class ParserRegressionTest(unittest.TestCase):
             "08000042: bmi 0800001c <PrevFunc+0x1c>",
         )
         fail_report = CHECK.analyze(
-            symbols, ["Release"], inside_symbol, adc_vector=0x20000031
+            symbols, ["Release"], inside_symbol, adc_vector=0x10000031
         )[0]
         self.assertEqual(fail_report["result"], "fail")
         self.assertTrue(any("未解析调用" in item for item in fail_report["violations"]))
