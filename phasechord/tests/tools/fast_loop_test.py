@@ -32,6 +32,8 @@ OUTLINED_FAMILIES = (
     "AxisController::UpdateCurrentLimits",
     "CoggingCurrentFromCounts",
     "ToneGenerator::Step",
+    "PositionEstimator::update",
+    "CommitWindowOpen",
 )
 
 
@@ -383,7 +385,7 @@ class ParserRegressionTest(unittest.TestCase):
             CHECK.Symbol("_eccmfunc", CHECK.CCM_START + 0x100, 0, 0, ccm),
             CHECK.Symbol("_siccmfunc", 0x08001000, 0, 0, abs_sec),
             CHECK.Symbol("PrevFunc", 0x08000000, 0x1C, 2, flash),
-            CHECK.Symbol("CommitWindowOpen", 0x08000040, 6, 2, flash),
+            CHECK.Symbol("LatchFault", 0x08000040, 6, 2, flash),
         ]
         text = """
 10000030 <ADC1_2_IRQHandler>:
@@ -395,11 +397,11 @@ class ParserRegressionTest(unittest.TestCase):
 10000010: bl 10000020 <G431_IO_CommitPwm>
 10000014: bx lr
 10000020 <G431_IO_CommitPwm>:
-10000020: bl 08000040 <CommitWindowOpen>
+10000020: bl 08000040 <LatchFault>
 10000024: bx lr
 08000000 <PrevFunc>:
 08000000: bx lr
-08000040 <CommitWindowOpen>:
+08000040 <LatchFault>:
 08000040: cmp r0, #0
 08000044: bx lr
 08000046: bmi 0800001c <PrevFunc+0x1c>

@@ -30,10 +30,15 @@ ADC_VECTOR_OFFSET = 4 * ADC_VECTOR_INDEX
 # 同时识别原符号、LTO 克隆和 thunk 中保留的 mangled 名称。
 INLINE_FAMILIES = {
     "AxisController::Step": ("AxisController4StepE", "AxisController::Step("),
+    "PositionEstimator::update": (
+        "PositionEstimator6updateE",
+        "PositionEstimator::update(",
+    ),
     "PositionEstimator::predict": (
         "PositionEstimator7predictE",
         "PositionEstimator::predict(",
     ),
+    "CommitWindowOpen": ("CommitWindowOpen",),
     "Servo::StepCurrent": ("Servo11StepCurrentE", "Servo::StepCurrent("),
     "HardwareSinCos": ("HardwareSinCos",),
     "AxisController::UpdateCurrentLimits": (

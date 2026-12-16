@@ -445,8 +445,13 @@ static inline uint32_t PeakSlack(void) {
 }
 #endif
 
-/* TIM2 截止点和 TIM1 锁存边沿均须留足三次 CCR 写入，避免跨边沿而分拍生效。 */
-static bool CommitWindowOpen(void)
+/* TIM2 截止点和 TIM1 锁存边沿均须留足三次 CCR 写入，避免跨边沿而分拍生效；
+   内联进提交临界区以消除每拍 Flash 远跳并缩短关中断窗口。 */
+#if defined(__clang__) || defined(__GNUC__)
+static inline __attribute__((always_inline)) bool CommitWindowOpen(void)
+#else
+static inline bool CommitWindowOpen(void)
+#endif
 {
   return G431_TickBefore(TIM2->CNT + G431_PWM_WRITE_GUARD_TICKS, TIM2->CCR2) &&
 #if PHASECHORD_PWM_LATCH_NEXT_PEAK
