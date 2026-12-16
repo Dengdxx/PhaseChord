@@ -8,107 +8,25 @@
 #include <cmath>
 
 #include "cli.hpp"
+#include "cli/config_schema_generated.hpp"
 
 namespace bench {
 namespace {
-// 此表须与固件的编码顺序逐项对应，旧版本只读取前缀。见 docs/config-format.md。
-// kind：'I' 为 uint32，'i' 为 int32，'f' 为 float32；group/key 同时是备份 JSON
-// 的路径。
-struct Field {
-  const char* group;
-  const char* key;
-  char kind;
-};
-constexpr Field fields[] = {
-    {"board", "pwm_hz", 'I'},
-    {"board", "deadtime_ns", 'I'},
-    {"board", "deadline_margin_ns", 'I'},
-    {"board", "sample_fraction", 'f'},
-    {"board", "min_duty", 'f'},
-    {"assembly", "pll_filter_hz", 'f'},
-    {"assembly", "angle_delay_us", 'f'},
-    {"motor", "pole_pairs", 'I'},
-    {"assembly", "direction", 'i'},
-    {"assembly", "electrical_offset_rad", 'f'},
-    {"motor", "phase_resistance_ohm", 'f'},
-    {"motor", "phase_inductance_h", 'f'},
-    {"motor", "current_bandwidth_hz", 'f'},
-    {"motor", "torque_constant_nm_per_a", 'f'},
-    {"motor", "current_limit_a", 'f'},
-    {"motor", "trip_current_a", 'f'},
-    {"board", "bus_voltage_v", 'f'},
-    {"assembly", "position_kp", 'f'},
-    {"assembly", "position_ki", 'f'},
-    {"assembly", "position_kd", 'f'},
-    {"assembly", "position_integral_limit_nm", 'f'},
-    {"assembly", "torque_limit_nm", 'f'},
-    {"assembly", "velocity_limit_turns_s", 'f'},
-    {"motor", "stop_ramp_a_s", 'f'},
-    {"board", "command_timeout_ms", 'I'},
-    {"assembly", "commutation_calibrated", 'I'},
-    {"board", "offset_a", 'f'},
-    {"board", "offset_b", 'f'},
-    {"board", "offset_c", 'f'},
-    {"board", "gain_a", 'f'},
-    {"board", "gain_b", 'f'},
-    {"board", "gain_c", 'f'},
-    {"board", "current_zero_valid_mask", 'I'},
-    {"motor", "calibration_voltage_v", 'f'},
-    {"motor", "calibration_current_a", 'f'},
-    {"assembly", "calibration_speed_turns_s", 'f'},
-    {"assembly", "calibration_settle_s", 'f'},
-    {"board", "deadtime_comp_v", 'f'},
-    {"board", "deadtime_blend_a", 'f'},
-    {"assembly", "encoder_correction_enabled", 'I'},
-    {"assembly", "cogging_enabled", 'I'},
-    {"assembly", "encoder_correction_scale_turns", 'f'},
-    {"assembly", "cogging_scale_a", 'f'},
-    {"board", "can_node_id", 'I'},
-    {"board", "adc_min_counts", 'I'},
-    {"board", "adc_max_counts", 'I'},
-    {"motor", "calibration_resistance_max_beta_ratio", 'f'},
-    {"motor", "calibration_resistance_target_a", 'f'},
-    {"assembly", "trajectory_velocity_turns_s", 'f'},
-    {"assembly", "trajectory_accel_turns_s2", 'f'},
-    {"assembly", "following_position_turns", 'f'},
-    {"assembly", "following_velocity_turns_s", 'f'},
-    {"assembly", "following_timeout_ms", 'I'},
-    {"assembly", "soft_min_turns", 'f'},
-    {"assembly", "soft_max_turns", 'f'},
-    {"assembly", "soft_velocity_turns_s", 'f'},
-    {"motor", "iq_slew_a_s", 'f'},
-    {"motor", "resistance_feedforward_enabled", 'I'},
-    {"motor", "inductance_feedforward_enabled", 'I'},
-    {"motor", "back_emf_feedforward_enabled", 'I'},
-    {"assembly", "inertia_kg_m2", 'f'},
-    {"assembly", "friction_positive_nm", 'f'},
-    {"assembly", "friction_negative_nm", 'f'},
-    {"assembly", "friction_blend_turns_s", 'f'},
-    {"assembly", "outer_loop_mode", 'I'},
-    {"assembly", "cascade_position_kp", 'f'},
-    {"assembly", "velocity_kp", 'f'},
-    {"assembly", "velocity_ki", 'f'},
-    {"assembly", "velocity_integral_limit_nm", 'f'},
-    {"board", "can_fd", 'I'},
-};
-constexpr int kV2FieldCount = 64;
-constexpr int kV3FieldCount = 68;
-constexpr int kV4FieldCount = 69;
+// 编码表由 tools/generate_config_tables.py 从 config_schema.json 生成，
+// 旧版本只读取前缀。见 docs/config-format.md。
+using config_schema::kFields;
 // 传输记录由头部、标量和两张表组成，不含 Flash 页填充及提交双字。
-constexpr int tableSize = 256, headerSize = 20;
+constexpr int tableSize = config_schema::kTableSize;
+constexpr int headerSize = config_schema::kHeaderBytes;
 int fieldCount(quint32 version) {
-  switch (version) {
-    case 2:
-      return kV2FieldCount;
-    case 3:
-      return kV3FieldCount;
-    case 4:
-      return kV4FieldCount;
-    case 5:
-      return std::size(fields);
-    default:
-      fail("Unsupported configuration version");
+  if (version < 2) {
+    fail("Unsupported configuration version");
   }
+  const int count = config_schema::VersionFieldCount(version);
+  if (count == 0) {
+    fail("Unsupported configuration version");
+  }
+  return count;
 }
 int recordSize(quint32 version) {
   return headerSize + 4 * fieldCount(version) + 3 * tableSize;
@@ -165,7 +83,7 @@ QByteArray encode(const Row& snap) {
   s << version << quint32(recordSize(version) - headerSize) << quint32(0)
     << quint32(0);
   for (int i = 0; i < count; ++i) {
-    const auto& field = fields[i];
+    const auto& field = kFields[i];
     ++counts[field.group];
     const auto v = params[field.group].toObject().value(field.key);
     if (field.kind == 'I') {
@@ -220,7 +138,7 @@ Row decodeRecord(const QByteArray& bytes) {
   s.skipRawData(headerSize);
   QMap<QString, Row> groups;
   for (int i = 0; i < count; ++i) {
-    const auto& field = fields[i];
+    const auto& field = kFields[i];
     double n;
     if (field.kind == 'I') {
       quint32 v;
@@ -277,32 +195,28 @@ Row loadSnapshot(const QString& file) {
   const auto s = loadJson(file);
   return decode(encode(s), s["board_uid"].toString(), s["motor"], s["assembly"]);
 }
-// 旧备份按固件的迁移规则补充串联参数与 CAN 模式，旧增益保持原值。
+// 旧备份按固件的迁移规则按 schema 补充新增字段默认值，旧增益保持原值。
 Row restoreSnapshot(Row snapshot, int targetVersion) {
   const int sourceVersion = snapshot["config_version"].toInt();
   if (sourceVersion == targetVersion) {
     return snapshot;
   }
-  if (sourceVersion < 2 || sourceVersion > 4 || targetVersion != 5) {
-    fail(
-        QString("A v%1 backup requires firmware that supports v5 configuration")
-            .arg(sourceVersion));
+  if (sourceVersion < 2 || targetVersion != int(config_schema::kVersion) ||
+      sourceVersion > targetVersion) {
+    fail(QString(
+             "A v%1 backup requires firmware that supports v%2 configuration")
+             .arg(sourceVersion)
+             .arg(config_schema::kVersion));
   }
+  const int sourceCount = fieldCount(quint32(sourceVersion));
+  const int targetCount = fieldCount(quint32(targetVersion));
   auto parameters = snapshot["parameters"].toObject();
-  auto assembly = parameters["assembly"].toObject();
-  auto board = parameters["board"].toObject();
-  if (sourceVersion == 2) {
-    assembly["outer_loop_mode"] = 1;
-    assembly["cascade_position_kp"] = 0;
-    assembly["velocity_kp"] = 0;
-    assembly["velocity_ki"] = 0;
+  for (int i = sourceCount; i < targetCount; ++i) {
+    const auto& field = kFields[i];
+    auto group = parameters[field.group].toObject();
+    group[field.key] = field.default_value;
+    parameters[field.group] = group;
   }
-  if (sourceVersion <= 3) {
-    assembly["velocity_integral_limit_nm"] = 0;
-  }
-  board["can_fd"] = 1;
-  parameters["assembly"] = assembly;
-  parameters["board"] = board;
   snapshot["parameters"] = parameters;
   snapshot["config_version"] = targetVersion;
   return snapshot;
@@ -316,7 +230,7 @@ Row diff(const Row& a, const Row& b) {
     }
   }
   QMap<QString, Row> parameterChanges;
-  for (const auto& field : fields) {
+  for (const auto& field : kFields) {
     auto& changes = parameterChanges[field.group];
     const auto left = a["parameters"][field.group][field.key];
     const auto right = b["parameters"][field.group][field.key];
@@ -417,7 +331,8 @@ void apply(Console& port, const Record& active, const QByteArray& bytes) {
 }  // namespace
 Row simulatedRamParameters(bool calibrated) {
   Row result;
-  for (int i = 0; i < kV2FieldCount; ++i) result[fields[i].key] = 0;
+  const int v2Count = config_schema::VersionFieldCount(2);
+  for (int i = 0; i < v2Count; ++i) result[kFields[i].key] = 0;
   const double gain = 3.3 / (4096 * .005 * 20);
   const Row values{{"pwm_hz", 20000},
                    {"deadtime_ns", 200},

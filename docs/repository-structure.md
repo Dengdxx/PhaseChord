@@ -12,7 +12,7 @@
 | [`docs/`](./) | 跨子项目的操作、实现参考、构建与验证文档 |
 | [`docs/artifacts/`](artifacts/) | 文档配图；`schematics/` 保存原理图 PDF 和 PNG 阅读版 |
 | `context/` | 本地设计草稿和实验记录，已在 `.gitignore` 中排除 |
-| [`tools/`](../tools/) | 跨子项目的改动行格式检查与日志入口；`tests/` 保存对应工具回归 |
+| [`tools/`](../tools/) | 跨子项目的改动行格式检查、配置编码表生成与日志入口；`tests/` 保存对应工具回归 |
 | `build/`、各子项目的 `build/` | 本地构建产物、依赖下载和试验输出，不提交 Git |
 
 仓库级配置留在根目录。工作台的 `README.md`、`PRODUCT.md`、`DESIGN.md` 和 `.impeccable/` 保留现有入口约定；固件与工作台不合并到根目录的 `src/`。

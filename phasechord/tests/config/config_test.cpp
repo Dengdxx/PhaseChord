@@ -3,13 +3,16 @@
  */
 
 #include "config/config.hpp"
-#include "board/measurement.h"
 
 #include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstring>
 #include <limits>
+
+#include "board/measurement.h"
+#include "board/pwm_timing.h"
+#include "config/config_firmware_fields_generated.hpp"
 
 namespace {
 
@@ -309,7 +312,7 @@ void TestFallback() {
 
   FakeFlash unknown = saved;
   // 不支持的版本号使该页无效；两页都无效时恢复默认值。
-  WriteWord(unknown.pages[1], 4, 6);
+  WriteWord(unknown.pages[1], 4, phasechord::kConfigVersion + 1);
   FixCrc(unknown.pages[1]);
   assert(phasechord::ConfigLoad(unknown.io(), config) && config.bus_voltage_v == 8);
   WriteWord(unknown.pages[0], 8, kPayloadBytes - 4);
@@ -473,9 +476,218 @@ void TestInterruptedSave() {
   assert(!phasechord::ConfigLoad(empty.io(), config) && config.bus_voltage_v == 0);
 }
 
+void TestSchemaBaseline() {
+  static constexpr const char* kOriginalKeys[70] = {
+      "pwm_hz",
+      "deadtime_ns",
+      "deadline_margin_ns",
+      "sample_fraction",
+      "min_duty",
+      "pll_filter_hz",
+      "angle_delay_us",
+      "pole_pairs",
+      "direction",
+      "electrical_offset_rad",
+      "phase_resistance_ohm",
+      "phase_inductance_h",
+      "current_bandwidth_hz",
+      "torque_constant_nm_per_a",
+      "current_limit_a",
+      "trip_current_a",
+      "bus_voltage_v",
+      "position_kp",
+      "position_ki",
+      "position_kd",
+      "position_integral_limit_nm",
+      "torque_limit_nm",
+      "velocity_limit_turns_s",
+      "stop_ramp_a_s",
+      "command_timeout_ms",
+      "commutation_calibrated",
+      "offset_a",
+      "offset_b",
+      "offset_c",
+      "gain_a",
+      "gain_b",
+      "gain_c",
+      "current_zero_valid_mask",
+      "calibration_voltage_v",
+      "calibration_current_a",
+      "calibration_speed_turns_s",
+      "calibration_settle_s",
+      "deadtime_comp_v",
+      "deadtime_blend_a",
+      "encoder_correction_enabled",
+      "cogging_enabled",
+      "encoder_correction_scale_turns",
+      "cogging_scale_a",
+      "can_node_id",
+      "adc_min_counts",
+      "adc_max_counts",
+      "calibration_resistance_max_beta_ratio",
+      "calibration_resistance_target_a",
+      "trajectory_velocity_turns_s",
+      "trajectory_accel_turns_s2",
+      "following_position_turns",
+      "following_velocity_turns_s",
+      "following_timeout_ms",
+      "soft_min_turns",
+      "soft_max_turns",
+      "soft_velocity_turns_s",
+      "iq_slew_a_s",
+      "resistance_feedforward_enabled",
+      "inductance_feedforward_enabled",
+      "back_emf_feedforward_enabled",
+      "inertia_kg_m2",
+      "friction_positive_nm",
+      "friction_negative_nm",
+      "friction_blend_turns_s",
+      "outer_loop_mode",
+      "cascade_position_kp",
+      "velocity_kp",
+      "velocity_ki",
+      "velocity_integral_limit_nm",
+      "can_fd",
+  };
+  static_assert(phasechord::config_schema::kFieldCount == 70);
+  assert(phasechord::config_schema::VersionFieldCount(0) == 0);
+  assert(phasechord::config_schema::VersionFieldCount(1) == 44);
+  assert(phasechord::config_schema::VersionFieldCount(2) == 64);
+  assert(phasechord::config_schema::VersionFieldCount(3) == 68);
+  assert(phasechord::config_schema::VersionFieldCount(4) == 69);
+  assert(phasechord::config_schema::VersionFieldCount(5) == 70);
+  assert(phasechord::config_schema::VersionFieldCount(6) == 0);
+
+  AxisConfig defaults_cfg;
+  for (std::size_t i = 0; i < phasechord::config_schema::kFieldCount; ++i) {
+    assert(std::strcmp(phasechord::config_schema::kFields[i].key,
+                       kOriginalKeys[i]) == 0);
+    float value = 0;
+    assert(phasechord::ConfigGet(defaults_cfg, kOriginalKeys[i], value));
+  }
+
+  // 冻结基线 A：默认 v4 配置与 sequence=0 的线格式魔数、版本、长度与 CRC-32。
+  std::array<std::uint8_t, phasechord::kConfigRecordSize> rec_a{};
+  phasechord::ConfigEncodeRecord(defaults_cfg, rec_a.data(), 0);
+  assert(std::memcmp(rec_a.data(), "KCFG", 4) == 0);
+  assert(ReadWord(Page{}, 0) == 0);  // 保持未使用 helper 告警静默。
+  auto read_le32 = [](const std::uint8_t* ptr) {
+    return static_cast<std::uint32_t>(ptr[0]) |
+           (static_cast<std::uint32_t>(ptr[1]) << 8) |
+           (static_cast<std::uint32_t>(ptr[2]) << 16) |
+           (static_cast<std::uint32_t>(ptr[3]) << 24);
+  };
+  auto write_le32 = [](std::uint8_t* ptr, std::uint32_t val) {
+    for (unsigned b = 0; b < 4; ++b) {
+      ptr[b] = static_cast<std::uint8_t>(val >> (8 * b));
+    }
+  };
+  assert(read_le32(rec_a.data() + 4) == 5u);
+  assert(read_le32(rec_a.data() + 8) == kPayloadBytes);
+  assert(read_le32(rec_a.data() + 12) == 0u);
+  {
+    Page page_a_v4{};
+    page_a_v4.fill(0xff);
+    std::memcpy(page_a_v4.data(), rec_a.data(), kHeaderBytes + 4 * kV4Scalars);
+    const std::size_t tables = 3 * AxisConfig::kTableSize;
+    std::memcpy(page_a_v4.data() + kHeaderBytes + 4 * kV4Scalars,
+                rec_a.data() + kEncoderOffset, tables);
+    write_le32(page_a_v4.data() + 4, 4u);
+    write_le32(page_a_v4.data() + 8,
+               static_cast<std::uint32_t>(4 * kV4Scalars + tables));
+    FixCrc(page_a_v4);
+    assert(ReadWord(page_a_v4, 16) == 0x30da2823u);
+  }
+
+  // 冻结基线 B：覆盖 v1/v2/v3/v4 边界字段与 v5 can_fd 字段，
+  // 核对旧版线格式字节与冻结 CRC-32 不变。
+  AxisConfig baseline_b;
+  baseline_b.direction = -1;
+  baseline_b.current_gain_a_per_count[0] = -0.008f;
+  baseline_b.can_node_id = 23;
+  baseline_b.adc_min_counts = 16;
+  baseline_b.friction_blend_turns_s = 0.02f;
+  baseline_b.outer_loop_mode = AxisConfig::kOuterLoopCombined;
+  baseline_b.cascade_position_kp = 2.5f;
+  baseline_b.velocity_kp = 0.5f;
+  baseline_b.velocity_ki = 0.125f;
+  baseline_b.velocity_integral_limit_nm = 0.25f;
+  baseline_b.can_fd = 0;
+  baseline_b.encoder_correction[0] = -128;
+  baseline_b.encoder_correction[255] = 127;
+  baseline_b.cogging[0] = -32768;
+  baseline_b.cogging[255] = 32767;
+
+  std::array<std::uint8_t, phasechord::kConfigRecordSize> rec_b{};
+  phasechord::ConfigEncodeRecord(baseline_b, rec_b.data(), 0);
+  assert(read_le32(rec_b.data() + kHeaderBytes + 0 * 4) == 0x00004e20u);
+  assert(read_le32(rec_b.data() + kHeaderBytes + 8 * 4) == 0xffffffffu);
+  assert(read_le32(rec_b.data() + kHeaderBytes + 29 * 4) == 0xbc03126fu);
+  assert(read_le32(rec_b.data() + kHeaderBytes + 30 * 4) == 0x3c040000u);
+  assert(read_le32(rec_b.data() + kHeaderBytes + 43 * 4) == 0x00000017u);
+  assert(read_le32(rec_b.data() + kHeaderBytes + 44 * 4) == 0x00000010u);
+  assert(read_le32(rec_b.data() + kHeaderBytes + 63 * 4) == 0x3ca3d70au);
+  assert(read_le32(rec_b.data() + kHeaderBytes + 64 * 4) == 0x00000000u);
+  assert(read_le32(rec_b.data() + kHeaderBytes + 68 * 4) == 0x3e800000u);
+  assert(read_le32(rec_b.data() + kHeaderBytes + 69 * 4) == 0x00000000u);
+  AxisConfig decoded_b{};
+  assert(phasechord::ConfigDecodeRecord(rec_b.data(), rec_b.size(), decoded_b));
+  assert(decoded_b.can_fd == 0);
+
+  struct LegacyCase {
+    std::uint32_t version;
+    std::size_t scalars;
+    std::uint32_t expected_crc;
+  };
+  static constexpr LegacyCase kLegacyCases[] = {
+      {1u, kV1Scalars, 0x8ce48e8du},
+      {2u, kV2Scalars, 0x64f23ae6u},
+      {3u, kV3Scalars, 0xf89eb75du},
+      {4u, kV4Scalars, 0xe0537348u},
+  };
+  for (const auto& entry : kLegacyCases) {
+    Page page{};
+    page.fill(0xff);
+    std::memcpy(page.data(), rec_b.data(), kHeaderBytes + 4 * entry.scalars);
+    const std::size_t tables = 3 * AxisConfig::kTableSize;
+    std::memcpy(page.data() + kHeaderBytes + 4 * entry.scalars,
+                rec_b.data() + kEncoderOffset, tables);
+    const std::size_t payload = 4 * entry.scalars + tables;
+    write_le32(page.data() + 4, entry.version);
+    write_le32(page.data() + 8, static_cast<std::uint32_t>(payload));
+    FixCrc(page);
+    assert(ReadWord(page, 16) == entry.expected_crc);
+    AxisConfig decoded{};
+    assert(phasechord::ConfigDecodeRecord(page.data(), kHeaderBytes + payload,
+                                          decoded));
+    assert(decoded.direction == -1 && decoded.can_node_id == 23);
+    assert(decoded.encoder_correction[0] == -128 &&
+           decoded.encoder_correction[255] == 127);
+    assert(decoded.cogging[0] == -32768 && decoded.cogging[255] == 32767);
+    if (entry.version >= 2) {
+      assert(decoded.adc_min_counts == 16 &&
+             decoded.friction_blend_turns_s == 0.02f);
+    } else {
+      assert(decoded.adc_min_counts == 1 &&
+             decoded.friction_blend_turns_s == 0.01f);
+    }
+    if (entry.version >= 3) {
+      assert(decoded.outer_loop_mode == AxisConfig::kOuterLoopCombined &&
+             decoded.cascade_position_kp == 2.5f &&
+             decoded.velocity_integral_limit_nm ==
+                 (entry.version >= 4 ? 0.25f : 0.0f));
+    } else {
+      assert(decoded.outer_loop_mode == AxisConfig::kOuterLoopCascade &&
+             decoded.cascade_position_kp == 0.0f);
+    }
+    assert(decoded.can_fd == 1);
+  }
+}
+
 }  // namespace
 
 int main() {
+  TestSchemaBaseline();
   TestValidation();
   TestLayoutAndRoundTrip();
   TestFallback();

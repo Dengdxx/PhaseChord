@@ -1,0 +1,732 @@
+{
+  "version": 5,
+  "table_size": 256,
+  "header_bytes": 20,
+  "versions": [
+    { "version": 1, "scalar_count": 44 },
+    { "version": 2, "scalar_count": 64 },
+    { "version": 3, "scalar_count": 68 },
+    { "version": 4, "scalar_count": 69 },
+    { "version": 5, "scalar_count": 70 }
+  ],
+  "fields": [
+    {
+      "key": "pwm_hz",
+      "group": "board",
+      "type": "uint32",
+      "rule": "rate",
+      "unit": "Hz",
+      "min": 20000,
+      "max": 40000,
+      "default": 20000,
+      "since_version": 1
+    },
+    {
+      "key": "deadtime_ns",
+      "group": "board",
+      "type": "uint32",
+      "unit": "ns",
+      "min": 1,
+      "max": 5929,
+      "default": 200,
+      "since_version": 1
+    },
+    {
+      "key": "deadline_margin_ns",
+      "group": "board",
+      "type": "uint32",
+      "unit": "ns",
+      "min": 500,
+      "max": 24999,
+      "default": 2000,
+      "since_version": 1
+    },
+    {
+      "key": "sample_fraction",
+      "group": "board",
+      "type": "float32",
+      "unit": "ratio",
+      "min": 0.5,
+      "max": 0.99,
+      "default": 0.9,
+      "since_version": 1
+    },
+    {
+      "key": "min_duty",
+      "group": "board",
+      "type": "float32",
+      "unit": "ratio",
+      "min": 0.0001,
+      "max": 0.4999,
+      "default": 0.15,
+      "since_version": 1
+    },
+    {
+      "key": "pll_filter_hz",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "Hz",
+      "min": 0,
+      "max": 3000,
+      "default": 400.0,
+      "since_version": 1
+    },
+    {
+      "key": "angle_delay_us",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "µs",
+      "min": 0,
+      "max": 25,
+      "default": 0.0,
+      "since_version": 1
+    },
+    {
+      "key": "pole_pairs",
+      "group": "motor",
+      "type": "uint32",
+      "unit": "1",
+      "min": 0,
+      "max": 256,
+      "default": 0,
+      "since_version": 1
+    },
+    {
+      "key": "direction",
+      "group": "assembly",
+      "type": "int32",
+      "rule": "direction",
+      "unit": "sign",
+      "min": -1,
+      "max": 1,
+      "default": 1,
+      "since_version": 1
+    },
+    {
+      "key": "electrical_offset_rad",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "rad",
+      "min": -6.2831855,
+      "max": 6.2831855,
+      "default": 0.0,
+      "since_version": 1
+    },
+    {
+      "key": "phase_resistance_ohm",
+      "group": "motor",
+      "type": "float32",
+      "unit": "Ω",
+      "min": 0,
+      "max": 10000,
+      "default": 0.0,
+      "since_version": 1
+    },
+    {
+      "key": "phase_inductance_h",
+      "group": "motor",
+      "type": "float32",
+      "unit": "H",
+      "min": 0,
+      "max": 10,
+      "default": 0.0,
+      "since_version": 1
+    },
+    {
+      "key": "current_bandwidth_hz",
+      "group": "motor",
+      "type": "float32",
+      "unit": "Hz",
+      "min": 1,
+      "max": 5000,
+      "default": 200.0,
+      "since_version": 1
+    },
+    {
+      "key": "torque_constant_nm_per_a",
+      "group": "motor",
+      "type": "float32",
+      "unit": "N·m/A",
+      "min": 0,
+      "max": 100,
+      "default": 0.0,
+      "since_version": 1
+    },
+    {
+      "key": "current_limit_a",
+      "group": "motor",
+      "type": "float32",
+      "unit": "A",
+      "min": 0,
+      "max": 100,
+      "default": 0.0,
+      "since_version": 1
+    },
+    {
+      "key": "trip_current_a",
+      "group": "motor",
+      "type": "float32",
+      "unit": "A",
+      "min": 0,
+      "max": 100,
+      "default": 0.0,
+      "since_version": 1
+    },
+    {
+      "key": "bus_voltage_v",
+      "group": "board",
+      "type": "float32",
+      "unit": "V",
+      "min": 0,
+      "max": 100,
+      "default": 0.0,
+      "since_version": 1
+    },
+    {
+      "key": "position_kp",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "N·m/turn",
+      "min": 0,
+      "max": 100000,
+      "default": 0.0,
+      "since_version": 1
+    },
+    {
+      "key": "position_ki",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "N·m/(turn·s)",
+      "min": 0,
+      "max": 100000,
+      "default": 0.0,
+      "since_version": 1
+    },
+    {
+      "key": "position_kd",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "N·m/(turn/s)",
+      "min": 0,
+      "max": 100000,
+      "default": 0.0,
+      "since_version": 1
+    },
+    {
+      "key": "position_integral_limit_nm",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "N·m",
+      "min": 0,
+      "max": 1000,
+      "default": 0.0,
+      "since_version": 1
+    },
+    {
+      "key": "torque_limit_nm",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "N·m",
+      "min": 0,
+      "max": 1000,
+      "default": 0.0,
+      "since_version": 1
+    },
+    {
+      "key": "velocity_limit_turns_s",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "turn/s",
+      "min": 0,
+      "max": 1000,
+      "default": 0.0,
+      "since_version": 1
+    },
+    {
+      "key": "stop_ramp_a_s",
+      "group": "motor",
+      "type": "float32",
+      "unit": "A/s",
+      "min": 0.001,
+      "max": 10000,
+      "default": 1.0,
+      "since_version": 1
+    },
+    {
+      "key": "command_timeout_ms",
+      "group": "board",
+      "type": "uint32",
+      "unit": "ms",
+      "min": 1,
+      "max": 10000,
+      "default": 500,
+      "since_version": 1
+    },
+    {
+      "key": "commutation_calibrated",
+      "group": "assembly",
+      "type": "uint32",
+      "unit": "bool",
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "since_version": 1
+    },
+    {
+      "key": "offset_a",
+      "member": "current_offset_counts",
+      "index": 0,
+      "group": "board",
+      "type": "float32",
+      "unit": "counts",
+      "min": 1,
+      "max": 4094,
+      "default": 2048.0,
+      "since_version": 1
+    },
+    {
+      "key": "offset_b",
+      "member": "current_offset_counts",
+      "index": 1,
+      "group": "board",
+      "type": "float32",
+      "unit": "counts",
+      "min": 1,
+      "max": 4094,
+      "default": 2048.0,
+      "since_version": 1
+    },
+    {
+      "key": "offset_c",
+      "member": "current_offset_counts",
+      "index": 2,
+      "group": "board",
+      "type": "float32",
+      "unit": "counts",
+      "min": 1,
+      "max": 4094,
+      "default": 2048.0,
+      "since_version": 1
+    },
+    {
+      "key": "gain_a",
+      "member": "current_gain_a_per_count",
+      "index": 0,
+      "group": "board",
+      "type": "float32",
+      "rule": "gain",
+      "unit": "A/count",
+      "min": -0.1,
+      "max": 0.1,
+      "default": "nominal_current_gain",
+      "since_version": 1
+    },
+    {
+      "key": "gain_b",
+      "member": "current_gain_a_per_count",
+      "index": 1,
+      "group": "board",
+      "type": "float32",
+      "rule": "gain",
+      "unit": "A/count",
+      "min": -0.1,
+      "max": 0.1,
+      "default": "nominal_current_gain",
+      "since_version": 1
+    },
+    {
+      "key": "gain_c",
+      "member": "current_gain_a_per_count",
+      "index": 2,
+      "group": "board",
+      "type": "float32",
+      "rule": "gain",
+      "unit": "A/count",
+      "min": -0.1,
+      "max": 0.1,
+      "default": "nominal_current_gain",
+      "since_version": 1
+    },
+    {
+      "key": "current_zero_valid_mask",
+      "group": "board",
+      "type": "uint32",
+      "rule": "zero_mask",
+      "unit": "mask",
+      "min": 0,
+      "max": 7,
+      "default": 0,
+      "since_version": 1
+    },
+    {
+      "key": "calibration_voltage_v",
+      "group": "motor",
+      "type": "float32",
+      "unit": "V",
+      "min": 0,
+      "max": 100,
+      "default": 0.0,
+      "since_version": 1
+    },
+    {
+      "key": "calibration_current_a",
+      "group": "motor",
+      "type": "float32",
+      "unit": "A",
+      "min": 0,
+      "max": 100,
+      "default": 0.0,
+      "since_version": 1
+    },
+    {
+      "key": "calibration_speed_turns_s",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "turn/s",
+      "min": 0,
+      "max": 100,
+      "default": 0.1,
+      "since_version": 1
+    },
+    {
+      "key": "calibration_settle_s",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "s",
+      "min": 0,
+      "max": 60,
+      "default": 0.2,
+      "since_version": 1
+    },
+    {
+      "key": "deadtime_comp_v",
+      "group": "board",
+      "type": "float32",
+      "unit": "V",
+      "min": 0,
+      "max": 100,
+      "default": 0.0,
+      "since_version": 1
+    },
+    {
+      "key": "deadtime_blend_a",
+      "group": "board",
+      "type": "float32",
+      "unit": "A",
+      "min": 0.0001,
+      "max": 100,
+      "default": 0.1,
+      "since_version": 1
+    },
+    {
+      "key": "encoder_correction_enabled",
+      "group": "assembly",
+      "type": "uint32",
+      "unit": "bool",
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "since_version": 1
+    },
+    {
+      "key": "cogging_enabled",
+      "group": "assembly",
+      "type": "uint32",
+      "unit": "bool",
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "since_version": 1
+    },
+    {
+      "key": "encoder_correction_scale_turns",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "turn",
+      "min": 0,
+      "max": 0.25,
+      "default": 0.0,
+      "since_version": 1
+    },
+    {
+      "key": "cogging_scale_a",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "A",
+      "min": 0,
+      "max": 100,
+      "default": 0.0,
+      "since_version": 1
+    },
+    {
+      "key": "can_node_id",
+      "group": "board",
+      "type": "uint32",
+      "unit": "1",
+      "min": 1,
+      "max": 127,
+      "default": 1,
+      "since_version": 1
+    },
+    {
+      "key": "adc_min_counts",
+      "group": "board",
+      "type": "uint32",
+      "unit": "counts",
+      "min": 1,
+      "max": 4094,
+      "default": 1,
+      "since_version": 2
+    },
+    {
+      "key": "adc_max_counts",
+      "group": "board",
+      "type": "uint32",
+      "unit": "counts",
+      "min": 1,
+      "max": 4094,
+      "default": 4094,
+      "since_version": 2
+    },
+    {
+      "key": "calibration_resistance_max_beta_ratio",
+      "group": "motor",
+      "type": "float32",
+      "unit": "ratio",
+      "min": 0,
+      "max": 10,
+      "default": 0.0,
+      "since_version": 2
+    },
+    {
+      "key": "calibration_resistance_target_a",
+      "group": "motor",
+      "type": "float32",
+      "unit": "A",
+      "min": 0,
+      "max": 100,
+      "default": 0.0,
+      "since_version": 2
+    },
+    {
+      "key": "trajectory_velocity_turns_s",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "turn/s",
+      "min": 0,
+      "max": 1000,
+      "default": 0.0,
+      "since_version": 2
+    },
+    {
+      "key": "trajectory_accel_turns_s2",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "turn/s²",
+      "min": 0,
+      "max": 100000,
+      "default": 0.0,
+      "since_version": 2
+    },
+    {
+      "key": "following_position_turns",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "turn",
+      "min": 0,
+      "max": 1000,
+      "default": 0.0,
+      "since_version": 2
+    },
+    {
+      "key": "following_velocity_turns_s",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "turn/s",
+      "min": 0,
+      "max": 1000,
+      "default": 0.0,
+      "since_version": 2
+    },
+    {
+      "key": "following_timeout_ms",
+      "group": "assembly",
+      "type": "uint32",
+      "unit": "ms",
+      "min": 0,
+      "max": 10000,
+      "default": 0,
+      "since_version": 2
+    },
+    {
+      "key": "soft_min_turns",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "turn",
+      "min": -1000,
+      "max": 1000,
+      "default": 0.0,
+      "since_version": 2
+    },
+    {
+      "key": "soft_max_turns",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "turn",
+      "min": -1000,
+      "max": 1000,
+      "default": 0.0,
+      "since_version": 2
+    },
+    {
+      "key": "soft_velocity_turns_s",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "turn/s",
+      "min": 0,
+      "max": 1000,
+      "default": 0.0,
+      "since_version": 2
+    },
+    {
+      "key": "iq_slew_a_s",
+      "group": "motor",
+      "type": "float32",
+      "unit": "A/s",
+      "min": 0,
+      "max": 10000,
+      "default": 0.0,
+      "since_version": 2
+    },
+    {
+      "key": "resistance_feedforward_enabled",
+      "group": "motor",
+      "type": "uint32",
+      "unit": "bool",
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "since_version": 2
+    },
+    {
+      "key": "inductance_feedforward_enabled",
+      "group": "motor",
+      "type": "uint32",
+      "unit": "bool",
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "since_version": 2
+    },
+    {
+      "key": "back_emf_feedforward_enabled",
+      "group": "motor",
+      "type": "uint32",
+      "unit": "bool",
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "since_version": 2
+    },
+    {
+      "key": "inertia_kg_m2",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "kg·m²",
+      "min": 0,
+      "max": 1000,
+      "default": 0.0,
+      "since_version": 2
+    },
+    {
+      "key": "friction_positive_nm",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "N·m",
+      "min": 0,
+      "max": 1000,
+      "default": 0.0,
+      "since_version": 2
+    },
+    {
+      "key": "friction_negative_nm",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "N·m",
+      "min": 0,
+      "max": 1000,
+      "default": 0.0,
+      "since_version": 2
+    },
+    {
+      "key": "friction_blend_turns_s",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "turn/s",
+      "min": 1e-06,
+      "max": 1000,
+      "default": 0.01,
+      "since_version": 2
+    },
+    {
+      "key": "outer_loop_mode",
+      "group": "assembly",
+      "type": "uint32",
+      "unit": "enum",
+      "min": 0,
+      "max": 1,
+      "default": 1,
+      "since_version": 3
+    },
+    {
+      "key": "cascade_position_kp",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "s⁻¹",
+      "min": 0,
+      "max": 100000,
+      "default": 0.0,
+      "since_version": 3
+    },
+    {
+      "key": "velocity_kp",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "N·m/(turn/s)",
+      "min": 0,
+      "max": 100000,
+      "default": 0.0,
+      "since_version": 3
+    },
+    {
+      "key": "velocity_ki",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "N·m/turn",
+      "min": 0,
+      "max": 100000,
+      "default": 0.0,
+      "since_version": 3
+    },
+    {
+      "key": "velocity_integral_limit_nm",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "N·m",
+      "min": 0,
+      "max": 1000,
+      "default": 0.0,
+      "since_version": 4
+    },
+    {
+      "key": "can_fd",
+      "group": "board",
+      "type": "uint32",
+      "unit": "bool",
+      "min": 0,
+      "max": 1,
+      "default": 1,
+      "since_version": 5
+    }
+  ]
+}

@@ -8,25 +8,24 @@
 #include <QSet>
 #include <cmath>
 
+#include "cli/config_schema_generated.hpp"
+
 namespace guide {
 bool completeConfigurationSnapshot(const QJsonObject& snapshot) {
   const int version = snapshot["config_version"].toInt();
-  if (version < 2 || version > 5 ||
-      !QRegularExpression("^[0-9a-f]{24}$")
-           .match(snapshot["board_uid"].toString())
-           .hasMatch())
+  const int expectedCount =
+      version >= 2 ? bench::config_schema::VersionFieldCount(quint32(version))
+                   : 0;
+  if (expectedCount == 0 || !QRegularExpression("^[0-9a-f]{24}$")
+                                 .match(snapshot["board_uid"].toString())
+                                 .hasMatch())
     return false;
   const auto parameters = snapshot["parameters"].toObject();
   if (parameters.size() != 3) return false;
-  if (version >= 3) {
-    const auto assembly = parameters["assembly"].toObject();
-    for (const auto* key : {"outer_loop_mode", "cascade_position_kp",
-                            "velocity_kp", "velocity_ki"})
-      if (!assembly.contains(key)) return false;
-    if (version >= 4 && !assembly.contains("velocity_integral_limit_nm"))
-      return false;
-    if (version >= 5 && !parameters["board"].toObject().contains("can_fd"))
-      return false;
+  const int v2Count = bench::config_schema::VersionFieldCount(2);
+  for (int i = v2Count; i < expectedCount; ++i) {
+    const auto& field = bench::config_schema::kFields[i];
+    if (!parameters[field.group].toObject().contains(field.key)) return false;
   }
   int count = 0;
   for (const auto* group : {"board", "motor", "assembly"}) {
@@ -36,10 +35,6 @@ bool completeConfigurationSnapshot(const QJsonObject& snapshot) {
       ++count;
     }
   }
-  const int expectedCount = version == 5   ? 70
-                            : version == 4 ? 69
-                            : version == 3 ? 68
-                                           : 64;
   if (count != expectedCount) return false;
   const auto tables = snapshot["tables"].toObject();
   if (tables.size() != 2) return false;

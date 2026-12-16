@@ -3,12 +3,15 @@
  */
 
 #include <QCoreApplication>
+#include <QFile>
 #include <QProcess>
 #include <QTemporaryDir>
 #include <cmath>
+#include <cstring>
 
-#include "config/config_transfer.hpp"
 #include "cli/cli.hpp"
+#include "cli/config_schema_generated.hpp"
+#include "config/config_transfer.hpp"
 
 using namespace bench;
 namespace {
@@ -54,6 +57,65 @@ bool rejects(const std::function<void()>& f) {
     return false;
   } catch (const std::runtime_error&) {
     return true;
+  }
+}
+
+void testSchemaParity(const QString& v2HexPath) {
+  using fw = phasechord::AxisConfig;
+  namespace fw_schema = phasechord::config_schema;
+  namespace cli_schema = bench::config_schema;
+
+  require(cli_schema::kVersion == phasechord::kConfigVersion,
+          "schema version mismatch");
+  require(cli_schema::kFieldCount == int(fw_schema::kFieldCount),
+          "schema field count mismatch");
+  require(cli_schema::kTableSize == int(fw::kTableSize),
+          "schema table size mismatch");
+  require(cli_schema::kHeaderBytes == int(fw_schema::kHeaderBytes),
+          "schema header size mismatch");
+  for (std::uint32_t v = 0; v <= phasechord::kConfigVersion + 1; ++v) {
+    require(cli_schema::VersionFieldCount(v) ==
+                int(fw_schema::VersionFieldCount(v)),
+            "schema version prefix mismatch");
+  }
+
+  const fw defaults_cfg{};
+  for (int i = 0; i < cli_schema::kFieldCount; ++i) {
+    const auto& field = cli_schema::kFields[i];
+    require(field.key && field.key[0] != '\0', "schema key empty");
+    require(field.unit && field.unit[0] != '\0', "schema unit empty");
+    require(std::strcmp(field.group, "board") == 0 ||
+                std::strcmp(field.group, "motor") == 0 ||
+                std::strcmp(field.group, "assembly") == 0,
+            "schema group invalid");
+    require(field.minimum <= field.maximum, "schema range invalid");
+    require(
+        field.since_version >= 1 && field.since_version <= cli_schema::kVersion,
+        "schema since_version invalid");
+    float fw_default = 0.0f;
+    require(phasechord::ConfigGet(defaults_cfg, field.key, fw_default),
+            "firmware ConfigGet missing schema key");
+    require(fw_default == static_cast<float>(field.default_value),
+            "schema default value mismatch");
+  }
+
+  if (!v2HexPath.isEmpty()) {
+    QFile fixture(v2HexPath);
+    require(fixture.open(QIODevice::ReadOnly), "open config-v2.hex");
+    const QByteArray raw = QByteArray::fromHex(fixture.readAll());
+    require(raw.size() == 1044, "unexpected config-v2.hex size");
+    fw decoded{};
+    require(phasechord::ConfigDecodeRecord(
+                reinterpret_cast<const std::uint8_t*>(raw.constData()),
+                static_cast<std::size_t>(raw.size()), decoded),
+            "firmware decode config-v2.hex failed");
+    require(decoded.pole_pairs == 7 && decoded.can_node_id == 23 &&
+                decoded.encoder_correction[255] == -17 &&
+                decoded.cogging[0] == -27000 &&
+                decoded.outer_loop_mode == fw::kOuterLoopCascade &&
+                decoded.velocity_integral_limit_nm == 0.0f &&
+                decoded.can_fd == 1,
+            "config-v2.hex decoded fields mismatch");
   }
 }
 void test(const QString& exe) {
@@ -348,6 +410,7 @@ void test(const QString& exe) {
 int main(int argc, char** argv) {
   QCoreApplication app(argc, argv);
   try {
+    testSchemaParity(argc > 2 ? app.arguments().at(2) : QString());
     test(app.arguments().at(1));
     return 0;
   } catch (const std::exception& e) {

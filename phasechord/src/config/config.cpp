@@ -3,127 +3,26 @@
  */
 
 #include "config/config.hpp"
-#include "board/pwm_timing.h"
 
 #include <cmath>
 #include <cstring>
 #include <limits>
 
+#include "board/pwm_timing.h"
+#include "config/config_firmware_fields_generated.hpp"
+
 namespace phasechord {
 namespace {
 
-// 键值的磁盘/传输类型决定读取时的解释方式与额外的取值约束。
-enum class Kind : std::uint8_t {
-  kFloat,
-  kUnsigned,
-  kDirection,
-  kRate,
-  kGain,
-  kZeroMask
-};
+using Kind = config_schema::FieldKind;
+using Field = config_schema::FirmwareField;
+using config_schema::kFields;
 
-// 一个可按名访问的标量：offset 从 AxisConfig 起始处按字节计。
-// minimum/maximum 是字段的通用取值范围，Kind 再附加整数、符号或枚举约束。
-struct Field {
-  const char* key;
-  float minimum;
-  float maximum;
-  std::uint16_t offset;
-  Kind kind;
-};
 static_assert(sizeof(AxisConfig) <= std::numeric_limits<std::uint16_t>::max(),
               "AxisConfig offset must fit in uint16_t");
-
-// 键名即成员名；PHASE_FIELD 用于数组元素，键名与成员名不同。
-#define FIELD(member, low, high, kind) \
-  {#member, low, high,                 \
-   static_cast<std::uint16_t>(offsetof(AxisConfig, member)), Kind::kind}
-#define PHASE_FIELD(key, member, index, low, high, kind)     \
-  {key, low, high,                                           \
-   static_cast<std::uint16_t>(offsetof(AxisConfig, member) + \
-                              index * sizeof(float)),        \
-   Kind::kind}
-
-// 字段顺序也是标量区的序列化顺序。演进格式时保留旧字段位置，并同步更新版本和读写逻辑。
-constexpr Field kFields[] = {
-    FIELD(pwm_hz, 20000, 40000, kRate),
-    FIELD(deadtime_ns, 1, G431_PWM_MAX_DEADTIME_NS, kUnsigned),
-    FIELD(deadline_margin_ns, G431_PWM_MIN_MARGIN_NS, 24999, kUnsigned),
-    FIELD(sample_fraction, .5f, .99f, kFloat),
-    FIELD(min_duty, .0001f, .4999f, kFloat),
-    FIELD(pll_filter_hz, 0, 3000, kFloat),
-    FIELD(angle_delay_us, 0, 25, kFloat),
-    FIELD(pole_pairs, 0, 256, kUnsigned),
-    FIELD(direction, -1, 1, kDirection),
-    FIELD(electrical_offset_rad, -6.2831855f, 6.2831855f, kFloat),
-    FIELD(phase_resistance_ohm, 0, 10000, kFloat),
-    FIELD(phase_inductance_h, 0, 10, kFloat),
-    FIELD(current_bandwidth_hz, 1, 5000, kFloat),
-    FIELD(torque_constant_nm_per_a, 0, 100, kFloat),
-    FIELD(current_limit_a, 0, 100, kFloat),
-    FIELD(trip_current_a, 0, 100, kFloat),
-    FIELD(bus_voltage_v, 0, 100, kFloat),
-    FIELD(position_kp, 0, 100000, kFloat),
-    FIELD(position_ki, 0, 100000, kFloat),
-    FIELD(position_kd, 0, 100000, kFloat),
-    FIELD(position_integral_limit_nm, 0, 1000, kFloat),
-    FIELD(torque_limit_nm, 0, 1000, kFloat),
-    FIELD(velocity_limit_turns_s, 0, 1000, kFloat),
-    FIELD(stop_ramp_a_s, .001f, 10000, kFloat),
-    FIELD(command_timeout_ms, 1, 10000, kUnsigned),
-    FIELD(commutation_calibrated, 0, 1, kUnsigned),
-    PHASE_FIELD("offset_a", current_offset_counts, 0, 1, 4094, kFloat),
-    PHASE_FIELD("offset_b", current_offset_counts, 1, 1, 4094, kFloat),
-    PHASE_FIELD("offset_c", current_offset_counts, 2, 1, 4094, kFloat),
-    PHASE_FIELD("gain_a", current_gain_a_per_count, 0, -.1f, .1f, kGain),
-    PHASE_FIELD("gain_b", current_gain_a_per_count, 1, -.1f, .1f, kGain),
-    PHASE_FIELD("gain_c", current_gain_a_per_count, 2, -.1f, .1f, kGain),
-    FIELD(current_zero_valid_mask, 0, 7, kZeroMask),
-    FIELD(calibration_voltage_v, 0, 100, kFloat),
-    FIELD(calibration_current_a, 0, 100, kFloat),
-    FIELD(calibration_speed_turns_s, 0, 100, kFloat),
-    FIELD(calibration_settle_s, 0, 60, kFloat),
-    FIELD(deadtime_comp_v, 0, 100, kFloat),
-    FIELD(deadtime_blend_a, .0001f, 100, kFloat),
-    FIELD(encoder_correction_enabled, 0, 1, kUnsigned),
-    FIELD(cogging_enabled, 0, 1, kUnsigned),
-    FIELD(encoder_correction_scale_turns, 0, .25f, kFloat),
-    FIELD(cogging_scale_a, 0, 100, kFloat),
-    FIELD(can_node_id, 1, 127, kUnsigned),
-    FIELD(adc_min_counts, 1, 4094, kUnsigned),
-    FIELD(adc_max_counts, 1, 4094, kUnsigned),
-    FIELD(calibration_resistance_max_beta_ratio, 0, 10, kFloat),
-    FIELD(calibration_resistance_target_a, 0, 100, kFloat),
-    FIELD(trajectory_velocity_turns_s, 0, 1000, kFloat),
-    FIELD(trajectory_accel_turns_s2, 0, 100000, kFloat),
-    FIELD(following_position_turns, 0, 1000, kFloat),
-    FIELD(following_velocity_turns_s, 0, 1000, kFloat),
-    FIELD(following_timeout_ms, 0, 10000, kUnsigned),
-    FIELD(soft_min_turns, -1000, 1000, kFloat),
-    FIELD(soft_max_turns, -1000, 1000, kFloat),
-    FIELD(soft_velocity_turns_s, 0, 1000, kFloat),
-    FIELD(iq_slew_a_s, 0, 10000, kFloat),
-    FIELD(resistance_feedforward_enabled, 0, 1, kUnsigned),
-    FIELD(inductance_feedforward_enabled, 0, 1, kUnsigned),
-    FIELD(back_emf_feedforward_enabled, 0, 1, kUnsigned),
-    FIELD(inertia_kg_m2, 0, 1000, kFloat),
-    FIELD(friction_positive_nm, 0, 1000, kFloat),
-    FIELD(friction_negative_nm, 0, 1000, kFloat),
-    FIELD(friction_blend_turns_s, 1e-06f, 1000, kFloat),
-
-    // v3 扩展保留前 64 项的顺序。
-    FIELD(outer_loop_mode, 0, 1, kUnsigned),
-    FIELD(cascade_position_kp, 0, 100000, kFloat),
-    FIELD(velocity_kp, 0, 100000, kFloat),
-    FIELD(velocity_ki, 0, 100000, kFloat),
-    // v4 扩展保留前 68 项的顺序。
-    FIELD(velocity_integral_limit_nm, 0, 1000, kFloat),
-    // v5 扩展保留前 69 项的顺序。
-    FIELD(can_fd, 0, 1, kUnsigned),
-};
-
-#undef PHASE_FIELD
-#undef FIELD
+static_assert(AxisConfig::kOuterLoopCascade ==
+                  config_schema::defaults::kOuterLoopMode,
+              "outer_loop_mode default mismatch");
 
 const Field* FindField(const char* key) {
   for (const auto& field : kFields) {
@@ -181,10 +80,6 @@ bool FieldValid(const Field& field, float value) {
 }
 
 constexpr std::uint32_t kMagic = 0x4746434b;  // KCFG
-constexpr std::size_t kV1FieldCount = 44;
-constexpr std::size_t kV2FieldCount = 64;
-constexpr std::size_t kV3FieldCount = 68;
-constexpr std::size_t kV4FieldCount = 69;
 // 提交双字最后写入；只有它落盘，记录才算完整（ASCII "KCOMMIT!"）。
 constexpr std::uint64_t kCommitMarker = 0x2154494d4d4f434b;  // KCOMMIT!
 constexpr std::size_t kDoublewordBytes = 8;
@@ -192,8 +87,8 @@ constexpr std::size_t kDoublewordBytes = 8;
 constexpr std::size_t kMarkerOffset = kConfigPageSize - kDoublewordBytes;
 // 头部依次为魔数、版本、负载长度、序号与 CRC；CRC 覆盖 [0,16) 和负载区。
 constexpr std::size_t kCrcOffset = 16;
-constexpr std::size_t kHeaderBytes = 20;
-constexpr std::size_t kFieldCount = sizeof(kFields) / sizeof(kFields[0]);
+constexpr std::size_t kHeaderBytes = config_schema::kHeaderBytes;
+constexpr std::size_t kFieldCount = config_schema::kFieldCount;
 constexpr std::size_t PayloadBytes(std::size_t fields) {
   return 4 * fields + 3 * AxisConfig::kTableSize;
 }
@@ -225,25 +120,10 @@ std::size_t HeaderFields(const std::uint8_t* record) {
   if (ReadLittleEndian<std::uint32_t>(record) != kMagic) {
     return 0;
   }
-  std::size_t fields;
-  switch (ReadLittleEndian<std::uint32_t>(record + 4)) {
-    case 1:
-      fields = kV1FieldCount;
-      break;
-    case 2:
-      fields = kV2FieldCount;
-      break;
-    case 3:
-      fields = kV3FieldCount;
-      break;
-    case 4:
-      fields = kV4FieldCount;
-      break;
-    case kConfigVersion:
-      fields = kFieldCount;
-      break;
-    default:
-      return 0;
+  const auto fields = config_schema::VersionFieldCount(
+      ReadLittleEndian<std::uint32_t>(record + 4));
+  if (fields == 0) {
+    return 0;
   }
   return ReadLittleEndian<std::uint32_t>(record + 8) == PayloadBytes(fields)
              ? fields

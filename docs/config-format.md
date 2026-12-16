@@ -4,7 +4,7 @@
 
 ## 标量顺序与单位
 
-键名除三相偏置和增益外与 `AxisConfig` 成员名一致。表中未标明类型的键为 `float32`，整数参数要求输入整数值。配置通过范围和组合约束检查后，仍需用 `ready` 查询本次动作的运行条件。[默认值](../phasechord/src/config/config.hpp)、[字段范围与约束](../phasechord/src/config/config.cpp)
+键名除三相偏置和增益外与 `AxisConfig` 成员名一致。所有标量的名称、类型、单位、范围、默认值与编码顺序由单一描述文件[配置字段描述](../phasechord/src/config/config_schema.json)维护，并通过[配置表生成脚本](../tools/generate_config_tables.py)同步生成固件和 CLI 的编码表。表中未标明类型的键为 `float32`，整数参数要求输入整数值。配置通过范围和组合约束检查后，仍需用 `ready` 查询本次动作的运行条件。[默认值](../phasechord/src/config/config.hpp)、[字段范围与约束](../phasechord/src/config/config.cpp)
 
 修改方向、极对数或换相偏置会清除换相有效位并关闭齿槽补偿，避免继续使用旧相位标定。修改方向时，原坐标下的编码器误差表也会关闭。手工填写实测换相参数时，最后设置 `commutation_calibrated=1`。写入相同值时保留有效状态。
 
