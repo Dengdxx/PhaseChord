@@ -77,7 +77,7 @@ python3 phasechord/tools/check_fast_loop.py phasechord/build/atfe/Release/phasec
 
 单音发生器 `ToneGenerator::Step` 同样不得留下独立热调用；带条件调用及链接器远跳目标均纳入检查。
 
-检查还会查找轴采样调度、电角预测、电流 PI、硬件 sin/cos、条件软限值更新和齿槽预计算插值留下的独立热调用。遇到链接器远跳 thunk 时，沿跳转继续检查实际目标。位置外环保留独立调用边界。[Release 编译约束](../phasechord/src/CMakeLists.txt)、[快环默认行为](fast-loop-experiments.md#默认行为与实验开关)
+检查还会查找轴采样调度、位置更新、电角预测、电流 PI、硬件 sin/cos、提交窗口检查、条件软限值更新和齿槽预计算插值留下的独立热调用。遇到链接器远跳 thunk 时，沿跳转继续检查实际目标。位置外环保留独立调用边界。[Release 编译约束](../phasechord/src/CMakeLists.txt)、[快环默认行为](fast-loop-experiments.md#默认行为与实验开关)
 
 输出 `fast-loop.json`（ELF SHA256、原生 CCM 驻留与复制边界、调用约束与结论）、`fast-loop.disassembly.txt`（关键函数相对偏移）和 `firmware.disassembly.txt`（完整反汇编）。其中 `adc_irq` 记录 ADC 入口地址、函数范围、向量值及匹配结果，`ccm_copy` 记录 Flash 源地址与 CCM 复制边界。CI 在 Release 构建后执行，并在失败时也归档分析目录。实际 ARM 链接反例覆盖错误的 ADC 向量、误驻留普通 SRAM 或 Flash、启动复制截断、SRAM 越界进入 CCM 别名区、Flash 远跳、未内联热函数、调用链缺失和不可执行段。[产物回归](../phasechord/tests/tools/fast_loop_test.py)
 
