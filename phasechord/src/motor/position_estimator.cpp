@@ -87,6 +87,10 @@ void PositionEstimator::invalidate() {
     propagation_velocity_turns_s_ = 0.0f;
 }
 
+// Release 将每拍位置与速度更新融合进快环，避免经 Flash 长跳转。
+#if defined(PHASECHORD_RELEASE_FAST_LOOP) && defined(__clang__)
+[[gnu::always_inline]]
+#endif
 bool PositionEstimator::update(std::uint16_t raw_count, std::uint32_t angle_tick, bool sample_valid) {
     // 单圈传感器无法补回失效期间漏掉的整圈，轴层须另外重建机械参考。
     if (!configured_ || !sample_valid || raw_count >= PositionEstimatorConfig::counts_per_turn) {

@@ -35,6 +35,10 @@ void Control(void) __asm__(
     "_ZN10phasechord24CoggingCurrentFromCountsERKSt5arrayIsLm256EEff");
 #elif OUTLINED == 7
 void Control(void) __asm__("_ZN10phasechord13ToneGenerator4StepEv");
+#elif OUTLINED == 8
+void Control(void) __asm__("_ZN10phasechord17PositionEstimator6updateEtjb");
+#elif OUTLINED == 9
+void Control(void) __asm__("CommitWindowOpen");
 #else
 void Control(void) __asm__("_ZNK10phasechord17PositionEstimator7predictEjj");
 #endif
