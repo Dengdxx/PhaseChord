@@ -65,10 +65,10 @@ $global:LASTEXITCODE = [int]$env:OCD_TEST_EXIT
     Invoke-Test @('probe', '-Address', '0x20000000', '-OpenOcd', $mock) | Out-Null
     $env:OPENOCD = $mock
     $arguments = Invoke-Test @('probe', '-Address', '0x20000000', '-Words', '64')
-    Assert-True ($arguments[-1] -eq 'init; mdw 0x20000000 64; shutdown') 'probe 未按只读命令连接。'
+    Assert-True ($arguments[-1] -eq 'init; echo [mdw 0x20000000 64]; shutdown') 'probe 未按只读命令连接。'
     Assert-True ($arguments[-1] -notmatch 'halt|reset|resume|clear|flash') 'probe 改变了现场。'
     $arguments = Invoke-Test @('probe', '-Address', '0x10000000')
-    Assert-True ($arguments[-1] -eq 'init; mdw 0x10000000 1; shutdown') 'CCM 地址未被接受。'
+    Assert-True ($arguments[-1] -eq 'init; echo [mdw 0x10000000 1]; shutdown') 'CCM 地址未被接受。'
     foreach ($address in @('0x20000001', '0x08000000', '0x20008000', '0x20000000;reset')) {
         $arguments = Invoke-Test @('probe', '-Address', $address) 1
         Assert-True ($arguments.Count -eq 0) "非法 probe 地址仍调用了 OpenOCD：$address"
