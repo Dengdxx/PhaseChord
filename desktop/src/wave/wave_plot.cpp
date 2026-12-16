@@ -332,7 +332,9 @@ class TimeSeriesData : public QwtPointSeriesData {
     int end;
   };
 
-  explicit TimeSeriesData(const QVector<QPointF>& samples)
+  explicit TimeSeriesData(
+      const QVector<QPointF>& samples,
+      std::optional<std::pair<double, double>> live_bounds = std::nullopt)
       : QwtPointSeriesData(samples) {
     QPointF low(std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity());
     QPointF high(-low.x(), -low.y());
@@ -353,6 +355,14 @@ class TimeSeriesData : public QwtPointSeriesData {
       segments_.append({start, static_cast<int>(samples.size())});
     }
     bounds_ = std::isfinite(low.y()) ? QRectF(low, high) : QRectF(1, 1, -2, -2);
+    // 运行窗口只保留裁剪后的样点，但自动纵轴仍按完整历史范围确定。
+    // 横轴由 setTimeRange 显式设置，这里只改写纵轴边界。
+    if (live_bounds && std::isfinite(live_bounds->first) &&
+        std::isfinite(live_bounds->second) &&
+        live_bounds->first <= live_bounds->second && !samples.isEmpty()) {
+      bounds_ = QRectF(QPointF(samples.first().x(), live_bounds->first),
+                       QPointF(samples.last().x(), live_bounds->second));
+    }
   }
 
   QRectF boundingRect() const override { return bounds_; }
@@ -413,7 +423,7 @@ class SegmentedTimeCurve : public TimeCurve {
     if (channel.liveSeries) {
       setData(new LiveSeriesData(channel.liveSeries));
     } else {
-      setData(new TimeSeriesData(channel.baseline));
+      setData(new TimeSeriesData(channel.baseline, channel.liveBounds));
     }
   }
 
@@ -767,9 +777,13 @@ QString RunName(Run run) {
 // 因为吸附后的样点时间可能与点击位置不同。
 void SetCell(QTableWidget* table, int row, int column, const QString& value,
              const QString& tooltip = {}) {
-  auto* item = new QTableWidgetItem(value);
+  auto* item = table->item(row, column);
+  if (!item) {
+    item = new QTableWidgetItem;
+    table->setItem(row, column, item);
+  }
+  item->setText(value);
   item->setToolTip(tooltip.isEmpty() ? value : tooltip);
-  table->setItem(row, column, item);
 }
 }  // namespace
 
@@ -1245,6 +1259,19 @@ void WavePlot::setTrackOverlays(const QVector<WavePlotTrackOverlay>& overlays,
 
 bool WavePlot::hasHeightForWidth() const {
   return !state_->compact && QWidget::hasHeightForWidth();
+}
+
+double WavePlot::liveDataStart(double start_s, double end_s) const {
+  double first = start_s;
+  const double padding = std::max(1.0, state_->line_width) + 1.0;
+  for (const auto& plot : state_->plots) {
+    auto map = plot.widget->canvasMap(QwtPlot::xBottom);
+    map.setScaleInterval(start_s, end_s);
+    first = std::min(
+        first, map.invTransform(plot.widget->canvas()->contentsRect().left() -
+                                padding));
+  }
+  return first;
 }
 
 void WavePlot::setTimeRangeChanged(std::function<void()> on_change) {
@@ -1840,8 +1867,8 @@ void WavePlot::State::updateReadouts() {
   cursor_times->setVisible(!plots.empty() && has_pair_cursor);
   clear_cursors->setVisible(!plots.empty() && has_cursor);
   clear_cursors->setEnabled(has_cursor);
-  readouts->setRowCount(0);
   if (!has_pair_cursor) {
+    readouts->setRowCount(0);
     cursor_times->clear();
     return;
   }
@@ -1852,14 +1879,16 @@ void WavePlot::State::updateReadouts() {
                             ? Format(*cursor_time[B] - *cursor_time[A], u"s"_s, true) : missing;
   cursor_times->setText(u"A  %1     B  %2     Δt (B − A)  %3"_s.arg(time_a, time_b, delta));
 
+  int row = 0;
   for (const WavePlotChannel& channel : channels) {
     for (Run run : {Baseline, Candidate}) {
       const SampleView samples(channel, run);
       if (samples.size() == 0) {
         continue;
       }
-      const int row = readouts->rowCount();
-      readouts->insertRow(row);
+      if (row == readouts->rowCount()) {
+        readouts->insertRow(row);
+      }
       SetCell(readouts, row, 0, channel.name);
       SetCell(readouts, row, 1, showing_live ? u"示波"_s : RunName(run));
       std::array<std::optional<QPointF>, 2> points;
@@ -1876,8 +1905,10 @@ void WavePlot::State::updateReadouts() {
       }
       SetCell(readouts, row, 4, points[A] && points[B]
                                     ? Format(points[B]->y() - points[A]->y(), channel.unit, true) : missing);
+      ++row;
     }
   }
+  readouts->setRowCount(row);
   // 表格最多展开 4 行后改为内部滚动，避免通道多时挤占波形高度。
   const int shown_rows = std::clamp(readouts->rowCount(), 1, 4);
   readouts->setFixedHeight(

@@ -10,12 +10,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <type_traits>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
 
-#include "wave/wave_data.hpp"
 #include "cli.hpp"
+#include "wave/csv_reader.hpp"
 
 namespace bench {
 void fail(const QString& message) {
@@ -97,43 +98,59 @@ void writeJson(const QString& path, const Row& object, bool exclusive) {
   }
 }
 Rows loadCsv(const QString& path, const QStringList& requiredColumns) {
-  QVector<QStringList> records;
-  if (!wave::csvRecords(QString::fromUtf8(readFile(path)), records) || records.isEmpty()) {
-    fail("Invalid CSV: " + path);
-  }
-  const auto header = records.takeFirst();
-  for (const auto& column : requiredColumns)
-    if (header.count(column) != 1) fail(path + ": expected one column named " + column);
-  Rows rows;
-  for (const auto& record : records) {
-    if (record.size() != header.size()) {
-      fail("Wrong CSV column count: " + path);
+  const QString text = QString::fromUtf8(readFile(path));
+  wave::CsvReader reader(text);
+  QVector<QStringView> record;
+  const auto invalid = "Invalid CSV: " + path;
+  // 旧版先解析整份 CSV；行处理失败时仍扫描剩余语法，保留原错误优先级。
+  const auto reject = [&](const QString& detail) {
+    while (reader.next(record)) {
     }
+    fail(reader.valid() ? detail : invalid);
+  };
+  if (!reader.next(record)) fail(invalid);
+  QStringList header;
+  header.reserve(record.size());
+  for (auto cell : record) header.append(cell.toString());
+  for (const auto& column : requiredColumns)
+    if (header.count(column) != 1)
+      reject(path + ": expected one column named " + column);
+  Rows rows;
+  while (reader.next(record)) {
+    if (record.size() != header.size())
+      reject("Wrong CSV column count: " + path);
     Row row;
     for (int i = 0; i < header.size(); ++i) {
-      const auto& cell = record[i];
+      const auto cell = record[i];
       if (header[i] == "label") {
-        row.insert(header[i], cell);
+        row.insert(header[i], cell.toString());
         continue;
       }
-      auto parsed = QJsonValue::fromJson(cell.toUtf8());
-      if (parsed.isUndefined()) {
-        bool numeric;
-        const double n = cell.toDouble(&numeric);
-        if (numeric && std::isfinite(n)) {
-          parsed = n;
-        } else if (cell.compare("true", Qt::CaseInsensitive) == 0) {
-          parsed = true;
-        } else if (cell.compare("false", Qt::CaseInsensitive) == 0) {
-          parsed = false;
-        } else {
-          parsed = cell;
+      bool numeric = false;
+      const double n = cell.toDouble(&numeric);
+      QJsonValue parsed;
+      // JSON 能无损保存 int64；超出 double 精确整数范围时仍由 JSON
+      // 解析决定数值表示。
+      if (numeric && std::isfinite(n) && std::abs(n) <= 9007199254740991.) {
+        parsed = n;
+      } else if (cell.compare(u"true", Qt::CaseInsensitive) == 0) {
+        parsed = true;
+      } else if (cell.compare(u"false", Qt::CaseInsensitive) == 0) {
+        parsed = false;
+      } else if (cell == u"null") {
+        parsed = QJsonValue(QJsonValue::Null);
+      } else {
+        parsed = QJsonValue::fromJson(cell.toUtf8());
+        if (parsed.isUndefined()) {
+          parsed = numeric && std::isfinite(n) ? QJsonValue(n)
+                                               : QJsonValue(cell.toString());
         }
       }
       row.insert(header[i], parsed);
     }
     rows.append(row);
   }
+  if (!reader.valid()) fail(invalid);
   return rows;
 }
 // 含逗号、引号或换行的单元格整体加引号，内部引号翻倍；空值输出空单元格。
@@ -154,11 +171,23 @@ void writeCsv(const QString& path, const Rows& rows) {
   if (rows.isEmpty()) {
     return;
   }
-  QStringList keys;
+  QStringList keys, sortedKeys;
   for (const auto& row : rows) {
-    for (const auto& key : row.keys()) {
-      if (!keys.contains(key)) {
-        keys << key;
+    for (auto it = row.constBegin(), end = row.constEnd(); it != end; ++it) {
+      const auto key = it.keyView();
+      const auto where = key.visit([&](auto view) {
+        // UTF-8 视图的排序与 QString 不同，须统一为 UTF-16 才能二分查找。
+        if constexpr (std::is_same_v<decltype(view), QUtf8StringView>) {
+          return std::lower_bound(sortedKeys.cbegin(), sortedKeys.cend(),
+                                  view.toString());
+        } else {
+          return std::lower_bound(sortedKeys.cbegin(), sortedKeys.cend(), view);
+        }
+      });
+      if (where == sortedKeys.cend() || *where != key) {
+        const auto name = key.toString();
+        sortedKeys.insert(where, name);
+        keys << name;
       }
     }
   }
@@ -220,33 +249,67 @@ Row traceMetrics(const Rows& rows, double hz) {
              {"duty_min", low},
              {"duty_max", high}};
   if (!periods.isEmpty()) {
-    std::sort(periods.begin(), periods.end());
-    result["sample_period_s"] = (periods[(periods.size() - 1) / 2] + periods[periods.size() / 2]) / 2;
-  }
-  for (QString key :
-       {"position_error", "velocity_ref", "acceleration_ref", "voltage_limited", "current_limited"}) {
-    if (!std::all_of(rows.begin(), rows.end(),
-                     [&](const Row& r) { return r[key].isDouble() || r[key].isBool(); })) {
-      continue;
+    // 只需中位数：偶数个取中间两值的平均，奇数个取正中值。
+    const auto mid = periods.size() / 2;
+    std::nth_element(periods.begin(), periods.begin() + mid, periods.end());
+    double middle = periods[mid];
+    if (periods.size() % 2 == 0) {
+      middle =
+          (*std::max_element(periods.begin(), periods.begin() + mid) + middle) /
+          2;
     }
+    result["sample_period_s"] = middle;
+  }
+  // 五个可选指标共用一趟行扫描；类型无效时整项跳过，非有限值延后按指标顺序报错。
+  struct OptionalMetric {
+    QString key;
     double min = infinity, max = -infinity, squares = 0;
     int count = 0;
-    for (const auto& row : rows) {
-      double n = row[key].isBool() ? row[key].toBool() : value(row, key);
-      min = std::min(min, n);
-      max = std::max(max, n);
-      squares += n * n;
-      count += n != 0;
+    bool valid = true;
+    bool finite = true;
+  };
+  OptionalMetric optional[] = {{"position_error"},
+                               {"velocity_ref"},
+                               {"acceleration_ref"},
+                               {"voltage_limited"},
+                               {"current_limited"}};
+  for (const auto& row : rows) {
+    for (auto& metric : optional) {
+      const auto v = row[metric.key];
+      if (!v.isDouble() && !v.isBool()) {
+        metric.valid = false;
+        continue;
+      }
+      const double n = v.isBool() ? double(v.toBool()) : v.toDouble();
+      if (!std::isfinite(n)) {
+        metric.finite = false;
+        continue;
+      }
+      metric.min = std::min(metric.min, n);
+      metric.max = std::max(metric.max, n);
+      metric.squares += n * n;
+      metric.count += n != 0;
+    }
+  }
+  for (const auto& metric : optional) {
+    if (!metric.valid) {
+      continue;
+    }
+    const QString& key = metric.key;
+    if (!metric.finite) {
+      fail("Invalid or missing numeric value: " + key);
     }
     if (key == "position_error") {
-      result["position_error_rms_turns"] = std::sqrt(squares / rows.size());
-      result["position_error_peak_turns"] = std::max(std::abs(min), std::abs(max));
+      result["position_error_rms_turns"] =
+          std::sqrt(metric.squares / rows.size());
+      result["position_error_peak_turns"] =
+          std::max(std::abs(metric.min), std::abs(metric.max));
     } else if (key.endsWith("_limited")) {
-      result[key + "_samples"] = count;
+      result[key + "_samples"] = metric.count;
     } else {
       QString unit = key == "velocity_ref" ? "turns_s" : "turns_s2";
-      result[key + "_min_" + unit] = min;
-      result[key + "_max_" + unit] = max;
+      result[key + "_min_" + unit] = metric.min;
+      result[key + "_max_" + unit] = metric.max;
     }
   }
   return result;

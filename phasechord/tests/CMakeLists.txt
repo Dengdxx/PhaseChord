@@ -88,6 +88,14 @@ target_include_directories(encoder_schedule_test PRIVATE board/stubs ../src
 target_compile_definitions(encoder_schedule_test PRIVATE
   "PHASECHORD_PWM_LATCH_NEXT_PEAK=$<BOOL:${PHASECHORD_PWM_LATCH_NEXT_PEAK}>")
 add_test(NAME encoder_schedule COMMAND encoder_schedule_test)
+add_executable(axis_stream_test communication/axis_stream_test.cpp
+  ../src/board/g431_io.c ../src/board/measurement.c)
+target_include_directories(axis_stream_test PRIVATE communication/stubs board/stubs ../src
+  ../Drivers/CMSIS/Device/ST/STM32G4xx/Include ../Drivers/CMSIS/Include)
+target_compile_definitions(axis_stream_test PRIVATE PHASECHORD_SNAPSHOT_TEST=1
+  "PHASECHORD_ENCODER_ASYNC=$<BOOL:${PHASECHORD_ENCODER_ASYNC}>"
+  "PHASECHORD_PWM_LATCH_NEXT_PEAK=$<BOOL:${PHASECHORD_PWM_LATCH_NEXT_PEAK}>")
+add_test(NAME axis_stream COMMAND axis_stream_test)
 add_executable(encoder_spi_test board/encoder_spi_test.c
   ../src/board/encoder_spi.c ../src/board/measurement.c)
 target_include_directories(encoder_spi_test PRIVATE board/stubs ../src
@@ -109,7 +117,7 @@ add_test(NAME toolchain_selection COMMAND ${CMAKE_COMMAND}
   "-DTOOLCHAINS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../cmake/toolchains"
   -P "${CMAKE_CURRENT_SOURCE_DIR}/toolchains/toolchain_cases.cmake")
 # 基于 assert 的测试在所有构建配置中都必须执行断言。
-foreach(name position_estimator servo calibration servo_runtime tone tone_sequence reference_curve config config_transfer axis_controller axis_pwm_ready axis_observation servo_plant command console stream_wire isotp measurement pwm_timing encoder_pipeline encoder_schedule encoder_spi can_protocol can_impedance can_transport toolchain)
+foreach(name position_estimator servo calibration servo_runtime tone tone_sequence reference_curve config config_transfer axis_controller axis_pwm_ready axis_observation servo_plant command console stream_wire isotp measurement pwm_timing encoder_pipeline encoder_schedule axis_stream encoder_spi can_protocol can_impedance can_transport toolchain)
   if(MSVC)
     target_compile_options(${name}_test PRIVATE /UNDEBUG)
   else()
@@ -121,6 +129,7 @@ if(UNIX)
   target_link_libraries(command_test PRIVATE m)
   target_link_libraries(measurement_test PRIVATE m)
   target_link_libraries(encoder_schedule_test PRIVATE m)
+  target_link_libraries(axis_stream_test PRIVATE m)
   target_link_libraries(encoder_spi_test PRIVATE m)
   target_link_libraries(can_impedance_test PRIVATE m)
   target_link_libraries(can_transport_test PRIVATE m)

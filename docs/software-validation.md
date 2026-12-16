@@ -23,7 +23,7 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 | 编码器预取 | `encoder_pipeline`、`encoder_schedule`、`encoder_spi` | 拍号、首帧和完成时间的接收边界；ADC 本拍取帧、校准切换、开桥故障与下拍请求顺序；寄存器模型中的中断优先级、截止、传输错误和有界重读 |
 | 分段计时 | `control_profile_enabled`、`control_profile_disabled` | 完整/缺段帧、可选外环、DWT 回绕、复位，以及关闭宏无参数求值、打点或读计数副作用 |
 | 参数 | `config`、`config_transfer` | 配置格式、旧版迁移和模拟擦写中断 |
-| 通信 | `command`、`console`、`isotp`、`can_protocol`、`can_transport`、`axis_observation` | 命令解析、串口与 CAN 协议/传输、ISO 15765-2 分片流控及 `N_Bs`/`N_Cr` 超时回绕，CAN 满 FIFO 丢帧、过期反馈取消及 Bus-Off 恢复，info/ready 只读回复、构建身份和输出容量；当前固件拒绝 trace 命令且空闲时不主动发送录波 |
+| 通信 | `command`、`console`、`isotp`、`can_protocol`、`can_transport`、`axis_observation`、`axis_stream` | 命令解析、串口与 CAN 协议/传输、ISO 15765-2 分片流控及 `N_Bs`/`N_Cr` 超时回绕，精简推流投影快照与优先级补读，CAN 满 FIFO 丢帧、过期反馈取消及 Bus-Off 恢复，info/ready 只读回复、构建身份和输出容量；当前固件拒绝 trace 命令且空闲时不主动发送录波 |
 | 构建身份 | `build_revision`（安装 Git 时） | 独立 Git 夹具中提交后仅增量构建，核对 info 身份更新；覆盖打包引用，不修改当前仓库 HEAD |
 | Release 链接形态 | `fast_loop_artifacts`（Python 3；实际 ARM 反例需要 Clang 和 objdump） | ADC 向量与 SRAM 入口、采集到提交调用链、Flash 远跳 thunk、热函数内联（含软限值和齿槽插值）、诊断身份及反汇编归档 |
 | OpenOCD 入口 | `openocd_tools`（安装 PowerShell 7 时） | 模拟默认 Release/显式 ELF、Tcl 路径、非零退出码、只读命令和 SRAM/CCM 范围；不连接板卡 |
@@ -78,6 +78,8 @@ ctest --test-dir desktop/build/desktop -R '^(guide_spin|wave_data|wave_export|wa
 跨项目日志与格式工具用 `python -m unittest discover -s tools/tests -p '*_test.py'` 回归，CI 的格式任务直接执行。测试使用真实 Git/clang-format 与子进程，覆盖新增文件、改动行、存量/第三方排除、强制彩色 Git 输出、退出码、信号和完整日志摘要，不检查全仓存量格式。
 
 ### 复测工作台交互性能
+
+Issue 24 各切片的输入、同条件对照及未完成验收见[性能优化与验证](performance-optimization.md)。
 
 从仓库根目录运行下列命令。`workbench_layout_performance` 输出窗口缩放、切页和刷新耗时。`device_refresh` 通过模拟会话执行四轮查询，每轮十一条应答（含阻抗与音频就绪查询），检查隐藏的原始 JSON 写入次数、重新展开后的内容，以及收到故障应答时的即时提示和操作锁。
 

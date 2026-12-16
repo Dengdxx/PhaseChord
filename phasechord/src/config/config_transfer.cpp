@@ -47,6 +47,16 @@ int HexDigit(char ch) {
   return -1;
 }
 
+// 在独立栈帧构造并编码默认配置，避免 1044 B 含全零表的常量常驻 Flash .rodata，
+// 且与 Apply() 分支互斥，不增加峰值栈深。
+#if defined(__clang__) || defined(__GNUC__)
+__attribute__((noinline))
+#endif
+void EncodeDefaultRecord(std::uint8_t* record) {
+  const AxisConfig defaults;
+  ConfigEncodeRecord(defaults, record);
+}
+
 }  // namespace
 
 void ConfigTransfer::Changed() {
@@ -93,9 +103,12 @@ bool ConfigTransfer::Handle(const char* request, char* reply, std::size_t capaci
   if ((operation == "snapshot" || operation == "defaults") && argument.empty()) {
     // 上传态下即使数据已收齐也拒绝读取快照或默认值，避免覆盖待应用的记录。
     if (mode_ == Mode::kUpload) { return tell("configuration upload in progress; use cfg abort if abandoned"); }
-    static constexpr AxisConfig defaults;
     const bool live = operation == "snapshot";
-    ConfigEncodeRecord(live ? config : defaults, record_.data());
+    if (live) {
+      ConfigEncodeRecord(config, record_.data());
+    } else {
+      EncodeDefaultRecord(record_.data());
+    }
     mode_ = live ? Mode::kSnapshot : Mode::kDefaults;
     cursor_ = 0;
     // revision 供客户端在 begin 时回传，确保上传基于未被其他写入改动的预览。

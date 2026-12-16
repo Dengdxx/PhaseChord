@@ -18,8 +18,24 @@
 
 namespace phasechord {
 struct AxisControllerTestAccess {
+  struct PositionState {
+    std::int64_t whole = 0;
+    float fraction = 0.0f;
+    float roundoff = 0.0f;
+  };
+
   static ImpedanceTarget Impedance(const AxisController& axis) {
     return axis.impedance_target_;
+  }
+
+  static PositionState TargetPosition(const AxisController& axis) {
+    return {axis.target_.whole, axis.target_.fraction, axis.target_.roundoff};
+  }
+
+  static void AdvancePosition(PositionState& state, float turns) {
+    AxisController::Position pos{state.whole, state.fraction, state.roundoff};
+    pos.Advance(turns);
+    state = {pos.whole, pos.fraction, pos.roundoff};
   }
 
   static float PositionDifference(std::int64_t whole, float fraction,
@@ -631,6 +647,144 @@ void TestPositionDifferenceAcrossInt32Range() {
   Near(difference(-origin - wide, 0.75f, -origin, 0.25f),
        static_cast<float>(-wide), 0.0f,
        "negative differences outside int32 still use the wide conversion");
+}
+
+void TestPositionAdvanceFastPath() {
+  using State = AxisControllerTestAccess::PositionState;
+  const auto reference_advance = [](State& state, float turns) {
+    const float step = turns + state.roundoff;
+    const float value = state.fraction + step;
+    const float integer = std::floor(value);
+    state.roundoff = step - (value - state.fraction);
+    state.whole += static_cast<std::int64_t>(integer);
+    state.fraction = value - integer;
+    state.roundoff += value - (state.fraction + integer);
+  };
+  const auto check_step = [&](State& expected, State& actual, float turns,
+                              const char* label) {
+    reference_advance(expected, turns);
+    AxisControllerTestAccess::AdvancePosition(actual, turns);
+    Check(
+        actual.whole == expected.whole &&
+            !std::memcmp(&actual.fraction, &expected.fraction, sizeof(float)) &&
+            !std::memcmp(&actual.roundoff, &expected.roundoff, sizeof(float)),
+        label);
+  };
+
+  // [0, 1)、[1, 2)、[-1, 0) 与宽输入路径逐位对齐 std::floor + int64_t 原实现。
+  const float denorm = std::numeric_limits<float>::denorm_min();
+  const float below_one = std::nextafter(1.0f, 0.0f);
+  const float below_two = std::nextafter(2.0f, 0.0f);
+  struct Case {
+    State initial;
+    float turns;
+  };
+  const Case cases[] = {
+      {{0, 0.0f, 0.0f}, 0.0f},
+      {{0, 0.0f, 0.0f}, -0.0f},
+      {{0, -0.0f, 0.0f}, -0.0f},
+      {{0, -0.0f, -0.0f}, -0.0f},
+      {{0, 0.0f, 0.0f}, denorm},
+      {{0, 0.0f, 0.0f}, 1e-9f},
+      {{0, 0.25f, 0.0f}, 0.25f},
+      {{0, 0.0f, 0.0f}, below_one},
+      {{0, 0.0f, 0.0f}, 1.0f},
+      {{0, 0.75f, 0.0f}, 0.5f},
+      {{0, 0.0f, 0.0f}, below_two},
+      {{0, 0.0f, 0.0f}, -1.0f},
+      {{0, 0.0f, 0.0f}, -0.5f},
+      {{0, 0.25f, 0.0f}, -0.5f},
+      {{0, 0.0f, 0.0f}, -1e-10f},
+      {{0, 0.0f, 0.0f}, -denorm},
+      {{0, 0.0f, 0.0f}, -below_one},
+      {{0, 0.5f, 0.0f}, 2.0f},
+      {{0, 0.5f, 0.0f}, -2.0f},
+      {{std::int64_t{1} << 40, 0.25f, 0.0f}, 123.75f},
+      {{-(std::int64_t{1} << 40), 0.75f, 0.0f}, -123.75f},
+      {{10, 0.25f, 0.0f}, 1e6f},
+      {{-10, 0.75f, 0.0f}, -1e6f},
+      {{0, 0.5f, 0.0f}, 1e9f},
+      {{0, 0.5f, 0.0f}, -1e9f},
+  };
+  for (const auto& entry : cases) {
+    State expected = entry.initial;
+    State actual = entry.initial;
+    check_step(expected, actual, entry.turns,
+               "Position::Advance matches reference across all branches");
+  }
+
+  // 极小负值加 1 舍入为 1.0 时，roundoff 必须保留 -1e-10f 供后续步骤恢复。
+  State tiny_neg_expected{5, 0.0f, 0.0f};
+  State tiny_neg_actual{5, 0.0f, 0.0f};
+  check_step(tiny_neg_expected, tiny_neg_actual, -1e-10f,
+             "tiny negative cross-zero preserves roundoff");
+  Check(tiny_neg_actual.whole == 4 && tiny_neg_actual.fraction == 1.0f &&
+            tiny_neg_actual.roundoff == -1e-10f,
+        "tiny negative step stores exact negative residual in roundoff");
+  check_step(tiny_neg_expected, tiny_neg_actual, 1e-10f,
+             "subsequent positive step cancels tiny negative residual");
+  Check(tiny_neg_actual.whole == 5 && tiny_neg_actual.fraction == 0.0f,
+        "tiny negative residual cancels cleanly back to whole=5");
+
+  // 慢速小增量累计（20 万次 ±1e-9）不被 float 精度吞掉。
+  for (const float delta : {1e-9f, -1e-9f}) {
+    for (const float start_fraction : {0.0f, 0.75f}) {
+      State expected{100, start_fraction, 0.0f};
+      State actual{100, start_fraction, 0.0f};
+      for (unsigned i = 0; i < 200000; ++i) {
+        check_step(expected, actual, delta,
+                   "slow sub-ulp accumulation matches reference");
+      }
+      const double total = static_cast<double>(actual.whole - 100) +
+                           static_cast<double>(actual.fraction) +
+                           static_cast<double>(actual.roundoff) -
+                           static_cast<double>(start_fraction);
+      Near(static_cast<float>(total), 200000.0f * delta, 1e-6f,
+           "slow accumulation preserves total sub-ulp displacement");
+    }
+  }
+
+  // 正负交错、跨零及宽跳变混合序列。
+  State mixed_expected{0, 0.0f, 0.0f};
+  State mixed_actual{0, 0.0f, 0.0f};
+  const float sequence[] = {1e-8f, -3e-8f, 0.9999f, 0.0002f, -0.0003f,
+                            -1.0f, 3.5f,   -7.25f,  1e-9f};
+  for (unsigned round = 0; round < 50; ++round) {
+    for (const float delta : sequence) {
+      check_step(mixed_expected, mixed_actual, delta,
+                 "mixed cross-zero and wide sequence matches reference");
+    }
+  }
+
+  // 无轨迹且无参考曲线时，仍须在每拍（而非仅 1 kHz 外环拍）推进规划位置。
+  auto per_tick_config = MotorConfig();
+  per_tick_config.trajectory_accel_turns_s2 = 0.0f;
+  per_tick_config.trajectory_velocity_turns_s = 0.0f;
+  AxisFixture f(per_tick_config);
+  Check(f.Request(AxisRequestKind::kStartPosition),
+        "start non-trajectory position mode");
+  f.Enable();
+  const auto before = AxisControllerTestAccess::TargetPosition(f.axis);
+  Check(f.Request(AxisRequestKind::kVelocity, 2.0f),
+        "set velocity without trajectory");
+#if PHASECHORD_DEFER_POSITION_OUTER
+  const auto pre_commit = f.Step(SoftwareSinCos, false);
+  Check(pre_commit.commit && pre_commit.advance_position_outer,
+        "non-trajectory position step requests outer update on commit");
+  const auto before_commit = AxisControllerTestAccess::TargetPosition(f.axis);
+  Check(before_commit.whole == before.whole &&
+            before_commit.fraction == before.fraction,
+        "deferred outer does not advance target before PWM commit");
+  Check(f.AfterPwmCommit(), "commit advances per-tick non-trajectory outer");
+#else
+  Check(f.Step().commit, "non-trajectory position step commits");
+#endif
+  const auto after = AxisControllerTestAccess::TargetPosition(f.axis);
+  const float delta_turns = AxisControllerTestAccess::PositionDifference(
+      after.whole, after.fraction, before.whole, before.fraction);
+  Near(
+      delta_turns, 2.0f * f.sample.pwm_dt, 1e-7f,
+      "non-trajectory velocity still advances target on the first 20 kHz tick");
 }
 
 #if PHASECHORD_DEFER_POSITION_OUTER
@@ -3205,6 +3359,7 @@ int main() {
   TestCoggingConfigurationRefresh();
   TestPositionCommands();
   TestPositionDifferenceAcrossInt32Range();
+  TestPositionAdvanceFastPath();
 #if PHASECHORD_DEFER_POSITION_OUTER
   TestPositionOuterAfterPwmCommit();
 #endif

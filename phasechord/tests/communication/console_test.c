@@ -19,6 +19,7 @@ static unsigned commands;
 static unsigned transmissions;
 static unsigned interrupt_after;
 static uint32_t primask;
+static unsigned irq_disables;
 static char executed[80];
 static char transmitted[768];
 static char pending_stream[STREAM_LINE_SIZE + 1U];
@@ -39,7 +40,10 @@ unsigned HAL_UART_Transmit_DMA(UART_HandleTypeDef *uart, uint8_t *data, uint16_t
   return HAL_OK;
 }
 uint32_t __get_PRIMASK(void) { return primask; }
-void __disable_irq(void) { primask = 1; }
+void __disable_irq(void) {
+  ++irq_disables;
+  primask = 1;
+}
 /* 恢复中断时按计数注入一次接收错误，模拟前台处理命令期间的异步 UART 事件。 */
 void __set_PRIMASK(uint32_t value) {
   primask = value;
@@ -75,6 +79,7 @@ int main(void) {
   Console_Init();
   Console_Poll();
   assert(commands == 0 && transmissions == 0);
+  assert(irq_disables == 0);
   feed("status\r\n");
   Console_Poll();
   assert(commands == 1 && strcmp(executed, "status") == 0);

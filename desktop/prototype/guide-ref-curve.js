@@ -436,14 +436,14 @@
     return [m[0][3], m[1][3], m[2][3]];
   }
 
-  function fitHarmonic(samples, omega, readFn) {
+  // samples 已由 computeMetrics 筛为参考、实测和时间均有限的稳态样点。
+  function fitHarmonicPair(samples, omega) {
     let n = 0;
     let s1 = 0, s2 = 0, c1 = 0, c2 = 0, sc = 0;
-    let b0 = 0, b1 = 0, b2 = 0;
+    const ref = [0, 0, 0];
+    const val = [0, 0, 0];
     for (let i = 0; i < samples.length; i += 1) {
       const pt = samples[i];
-      const y = readFn(pt);
-      if (!Number.isFinite(y)) continue;
       const th = omega * pt.t;
       const sn = Math.sin(th);
       const cs = Math.cos(th);
@@ -453,21 +453,24 @@
       s2 += sn * sn;
       c2 += cs * cs;
       sc += sn * cs;
-      b0 += y;
-      b1 += y * sn;
-      b2 += y * cs;
+      ref[0] += pt.ref;
+      ref[1] += pt.ref * sn;
+      ref[2] += pt.ref * cs;
+      val[0] += pt.val;
+      val[1] += pt.val * sn;
+      val[2] += pt.val * cs;
     }
     if (n < 6) return null;
-    const coeffs = solve3x3(
-      [
-        [n, s1, c1],
-        [s1, s2, sc],
-        [c1, sc, c2],
-      ],
-      [b0, b1, b2],
-    );
-    if (!coeffs) return null;
-    return { dc: coeffs[0], sin: coeffs[1], cos: coeffs[2] };
+    const matrix = [
+      [n, s1, c1],
+      [s1, s2, sc],
+      [c1, sc, c2],
+    ];
+    const reference = solve3x3(matrix, ref);
+    const measured = solve3x3(matrix, val);
+    if (!reference || !measured) return null;
+    const fit = (coeffs) => ({ dc: coeffs[0], sin: coeffs[1], cos: coeffs[2] });
+    return { ref: fit(reference), val: fit(measured) };
   }
 
   /** 统计本轮运行稳态段跟随误差（Peak / RMS / 正弦幅值比与相位滞后）。 */
@@ -517,9 +520,10 @@
 
     if (excitation === 'sine' && steady.length >= 10 && steadySpan >= 0.75 / freq) {
       const omega = TWO_PI * freq;
-      const fitRef = fitHarmonic(steady, omega, (p) => p.ref);
-      const fitVal = fitHarmonic(steady, omega, (p) => p.val);
-      if (fitRef && fitVal) {
+      const fits = fitHarmonicPair(steady, omega);
+      if (fits) {
+        const fitRef = fits.ref;
+        const fitVal = fits.val;
         const refAmp = Math.hypot(fitRef.sin, fitRef.cos);
         const valAmp = Math.hypot(fitVal.sin, fitVal.cos);
         if (refAmp > 1e-6) {

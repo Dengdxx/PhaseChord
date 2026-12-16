@@ -4,8 +4,15 @@
 
 #include "wave/wave_plot.hpp"
 
-#include "appearance/appearance.hpp"
-#include "wave/wave_render.hpp"
+#include <qwt_painter.h>
+#include <qwt_plot.h>
+#include <qwt_plot_canvas.h>
+#include <qwt_plot_curve.h>
+#include <qwt_scale_div.h>
+#include <qwt_scale_draw.h>
+#include <qwt_scale_map.h>
+#include <qwt_scale_widget.h>
+#include <qwt_text.h>
 
 #include <QAction>
 #include <QApplication>
@@ -17,6 +24,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPen>
+#include <QPersistentModelIndex>
 #include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
@@ -24,22 +32,14 @@
 #include <QTableWidget>
 #include <QThread>
 #include <QWheelEvent>
-
-#include <qwt_painter.h>
-#include <qwt_plot.h>
-#include <qwt_plot_canvas.h>
-#include <qwt_plot_curve.h>
-#include <qwt_scale_div.h>
-#include <qwt_scale_draw.h>
-#include <qwt_scale_map.h>
-#include <qwt_scale_widget.h>
-#include <qwt_text.h>
-
 #include <array>
 #include <cmath>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+
+#include "appearance/appearance.hpp"
+#include "wave/wave_render.hpp"
 
 using namespace Qt::StringLiterals;
 
@@ -142,6 +142,34 @@ void CheckManualRanges() {
   Check(current_chart->axisAutoScale(QwtPlot::yLeft) &&
             current_chart->axisScaleDiv(QwtPlot::yLeft).upperBound() >= 40,
         "Automatic range did not clear the manual value range");
+}
+
+void CheckReadoutReuse() {
+  WavePlot plot;
+  WavePlotChannel channel{
+      u"电流"_s, u"A"_s, {{0, 1}, {1, 2}, {2, 3}}, {{0, 4}, {1, 5}, {2, 6}}};
+  plot.setChannels({channel});
+  plot.restoreCursors({0, 1});
+  auto* table = plot.findChild<QTableWidget*>();
+  const QPersistentModelIndex baseline(table->model()->index(0, 2));
+  const QPersistentModelIndex candidate(table->model()->index(1, 3));
+  auto* item = table->item(0, 2);
+  plot.restoreCursors({1, 2});
+  Check(baseline.isValid() && candidate.isValid() && table->item(0, 2) == item,
+        "Moving cursors rebuilt the readout rows or cells");
+  Check(Cell(table, 0, 2) == u"2 A"_s && Cell(table, 1, 3) == u"6 A"_s &&
+            table->item(0, 2)->toolTip().contains(u"1 s"_s),
+        "Reused readout cells retained old values or sample times");
+  channel.candidate.clear();
+  channel.name = u"新通道"_s;
+  plot.setChannels({channel}, false);
+  Check(table->rowCount() == 1 && Cell(table, 0, 0) == u"新通道"_s &&
+            Cell(table, 0, 4) == u"+1 A"_s,
+        "Changing the channel/run definition retained stale readout rows");
+  plot.restoreCursors({-1, 1});
+  Check(Cell(table, 0, 2) == u"—"_s && Cell(table, 0, 4) == u"—"_s &&
+            table->item(0, 2)->toolTip() == u"—"_s,
+        "A missing reused readout retained a value or tooltip");
 }
 
 QImage DrawCurves(const QList<QwtPlotCurve*>& curves, double start, double stop,
@@ -619,6 +647,7 @@ void CheckMeasurements() {
 int main(int argc, char** argv) {
   QApplication app(argc, argv);
   try {
+    CheckReadoutReuse();
     const double missing = std::numeric_limits<double>::quiet_NaN();
     WavePlot plot;
     plot.resize(1000, 900);

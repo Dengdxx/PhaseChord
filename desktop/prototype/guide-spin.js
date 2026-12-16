@@ -844,8 +844,6 @@
     if (uiState.runSamples.length > 1500) {
       uiState.runSamples.shift();
     }
-    uiState.lastMetrics = window.RefCurveGuide.computeMetrics(uiState.runSamples, uiState.excitation, uiState.outerCmd);
-
     pushSample(
       uiState.currentIq,
       clampedIqRef,
@@ -926,6 +924,7 @@
         for (let s = 0; s < stepsPerTick; s += 1) {
           stepOuterCurveSample(CURVE_SAMPLE_DT_SEC, ctx);
         }
+        uiState.lastMetrics = window.RefCurveGuide.computeMetrics(uiState.runSamples, uiState.excitation, uiState.outerCmd);
         uiState.heartbeatCount = Math.max(1, Math.floor(uiState.elapsedSec / (HEARTBEAT_INTERVAL_MS / 1000)));
         uiState.lastHeartbeatAgoMs = Math.round((uiState.elapsedSec * 1000) % HEARTBEAT_INTERVAL_MS) + 6;
         if (uiState.durationMode === 'timed' && uiState.elapsedSec >= uiState.durationSec) {

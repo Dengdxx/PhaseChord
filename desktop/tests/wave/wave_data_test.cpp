@@ -62,6 +62,20 @@ int main(int argc, char** argv)
     require(first.duration() == 3, "capture duration");
 
     QFile::remove(result);
+    write(csv,
+          "iq_ref,tick,label,id,sample,iq\n"
+          "1,0,a,,0,2\n1,10,a,,1,3\n"
+          "4,20,a,5,0,6\n7,30,b,8,0,9\n");
+    run = wave::load(csv, error);
+    require(
+        run && run->captures.size() == 3 &&
+            run->captures[0].series(wave::Signal::Id).isEmpty() &&
+            run->captures[0].series(wave::Signal::Iq).last().y() == 3 &&
+            run->captures[1].series(wave::Signal::Id).first().y() == 5 &&
+            run->captures[2].series(wave::Signal::IqRef).first().y() == 7,
+        "reordered columns rebuild access for repeated and renamed captures");
+
+    QFile::remove(result);
     write(csv, "label,sample,tick,iq\n\"comma, quote \"\" and\nnewline\",0,3,1\n");
     run = wave::load(csv, error);
     // 裸 CSV 无元数据时按 G431 的 170 MHz 解释；引号标签内的逗号、双引号和换行必须还原。

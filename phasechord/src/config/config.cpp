@@ -13,23 +13,36 @@ namespace phasechord {
 namespace {
 
 // 键值的磁盘/传输类型决定读取时的解释方式与额外的取值约束。
-enum class Kind { kFloat, kUnsigned, kDirection, kRate, kGain, kZeroMask };
+enum class Kind : std::uint8_t {
+  kFloat,
+  kUnsigned,
+  kDirection,
+  kRate,
+  kGain,
+  kZeroMask
+};
 
 // 一个可按名访问的标量：offset 从 AxisConfig 起始处按字节计。
 // minimum/maximum 是字段的通用取值范围，Kind 再附加整数、符号或枚举约束。
 struct Field {
   const char* key;
-  std::size_t offset;
   float minimum;
   float maximum;
+  std::uint16_t offset;
   Kind kind;
 };
+static_assert(sizeof(AxisConfig) <= std::numeric_limits<std::uint16_t>::max(),
+              "AxisConfig offset must fit in uint16_t");
 
 // 键名即成员名；PHASE_FIELD 用于数组元素，键名与成员名不同。
 #define FIELD(member, low, high, kind) \
-  {#member, offsetof(AxisConfig, member), low, high, Kind::kind}
-#define PHASE_FIELD(key, member, index, low, high, kind) \
-  {key, offsetof(AxisConfig, member) + index * sizeof(float), low, high, Kind::kind}
+  {#member, low, high,                 \
+   static_cast<std::uint16_t>(offsetof(AxisConfig, member)), Kind::kind}
+#define PHASE_FIELD(key, member, index, low, high, kind)     \
+  {key, low, high,                                           \
+   static_cast<std::uint16_t>(offsetof(AxisConfig, member) + \
+                              index * sizeof(float)),        \
+   Kind::kind}
 
 // 字段顺序也是标量区的序列化顺序。演进格式时保留旧字段位置，并同步更新版本和读写逻辑。
 constexpr Field kFields[] = {

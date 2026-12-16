@@ -6,11 +6,13 @@
 
 #include <qwt_plot.h>
 #include <qwt_plot_curve.h>
+#include <qwt_plot_marker.h>
 #include <qwt_scale_draw.h>
 #include <qwt_scale_widget.h>
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QContextMenuEvent>
 #include <QDoubleSpinBox>
 #include <QLabel>
@@ -24,6 +26,7 @@
 #include <limits>
 #include <stdexcept>
 
+#include "appearance/appearance.hpp"
 #include "wave/wave_plot.hpp"
 
 namespace {
@@ -37,6 +40,171 @@ const QwtPlotCurve& onlyCurve(const QwtPlot& plot) {
   const auto curves = plot.itemList(QwtPlotItem::Rtti_PlotCurve);
   check(curves.size() == 1, "Expected one analysis series");
   return *static_cast<const QwtPlotCurve*>(curves.front());
+}
+
+void checkSpectrumPointCounts() {
+  WaveAnalysis analysis;
+  analysis.setMode(WaveAnalysis::Mode::Spectrum);
+  auto* plot = analysis.findChild<QwtPlot*>("waveAnalysisPlot");
+  auto* fft = analysis.findChild<QComboBox*>("waveFftCount");
+  const double missing = std::numeric_limits<double>::quiet_NaN();
+  constexpr double pi = 3.14159265358979323846;
+  for (int count : {32, 64, 512, 4096, 32}) {
+    fft->setCurrentIndex(fft->findData(count));
+    WavePlotChannel channel{"spectrum", "A", {}, {}};
+    const int bin = count / 8;
+    for (int block = 0; block < 2; ++block) {
+      for (int i = 0; i < count; ++i) {
+        const double value =
+            0.3 +
+            (block == 0 ? 9.0 : 2.0) * std::sin(2 * pi * bin * i / count) +
+            0.2 * (i % 2 ? -1 : 1);
+        channel.baseline.append({(block * (count + 1) + i) / 8192.0, value});
+      }
+      if (block == 0) channel.baseline.append({count / 8192.0, missing});
+    }
+    channel.baseline.append({3.0, 100});
+    for (int repeat = 0; repeat < 2; ++repeat) {
+      analysis.setChannels({channel}, 0, 3);
+      const auto& curve = onlyCurve(*plot);
+      check(curve.dataSize() == static_cast<size_t>(count / 2 + 1),
+            "Changing FFT count must preserve all one-sided bins");
+      check(curve.sample(bin).x() == bin * 8192.0 / count &&
+                std::abs(curve.sample(bin).y() - 2.0) < 1e-9,
+            "FFT must use the latest complete continuous block at every count");
+      check(std::abs(curve.sample(0).y() - 0.3) < 1e-9 &&
+                std::abs(curve.sample(count / 2).y() - 0.2) < 1e-9,
+            "Hann gain and single-sided DC/Nyquist amplitudes must persist");
+    }
+  }
+}
+
+QVector<QVector<QPointF>> seriesSamples(const QwtPlot& plot) {
+  QVector<QVector<QPointF>> result;
+  for (const auto* item : plot.itemList(QwtPlotItem::Rtti_PlotCurve)) {
+    const auto* curve = static_cast<const QwtPlotCurve*>(item);
+    QVector<QPointF> points;
+    for (size_t i = 0; i < curve->dataSize(); ++i) {
+      points.append(curve->sample(i));
+    }
+    result.append(points);
+  }
+  return result;
+}
+
+void checkHistogramCacheSemantics() {
+  WaveAnalysis analysis;
+  analysis.setMode(WaveAnalysis::Mode::Histogram);
+  auto* plot = analysis.findChild<QwtPlot*>("waveAnalysisPlot");
+  auto* bins = analysis.findChild<QSpinBox*>("waveHistogramBins");
+  auto* automatic = analysis.findChild<QCheckBox*>();
+  check(plot && bins && automatic, "Histogram controls missing");
+  const double missing = std::numeric_limits<double>::quiet_NaN();
+  WavePlotChannel first{
+      "a", "A", {{0, 0}, {1, 1}, {2, 2}, {3, missing}}, {{0, 10}, {1, 11}}};
+  WavePlotChannel second{"b", "A", {{0, 5}, {1, 5.5}}, {}};
+  const QVector<WavePlotChannel> data{first, second};
+  analysis.setChannels(data, 0, 3);
+  const auto cached = seriesSamples(*plot);
+  check(cached.size() == 3, "Each run of both channels must keep a histogram");
+  analysis.setChannels(data, 0, 3);
+  check(seriesSamples(*plot) == cached,
+        "Reusing the same histogram source must keep identical counts");
+
+  automatic->setChecked(false);
+  QCoreApplication::processEvents();
+  auto* lower = analysis.findChild<QDoubleSpinBox*>("waveHistogramLower");
+  auto* upper = analysis.findChild<QDoubleSpinBox*>("waveHistogramUpper");
+  check(lower && upper, "Manual histogram range controls missing");
+  lower->setValue(0);
+  upper->setValue(12);
+  bins->setValue(6);
+  const auto manual = seriesSamples(*plot);
+  analysis.setChannels(data, 0, 3);
+  check(seriesSamples(*plot) == manual,
+        "Manual bins and range must survive a cached refresh");
+  const auto range = analysis.rangeAxes();
+  check(range.size() == 2 && range.at(0).apply(-1.0, 4.0),
+        "Histogram manual x range must still apply");
+  analysis.setChannels(data, 0, 3);
+  check(plot->axisScaleDiv(QwtPlot::xBottom).lowerBound() == -1.0 &&
+            plot->axisScaleDiv(QwtPlot::xBottom).upperBound() == 4.0,
+        "Cached histogram refresh must keep the manual range");
+  analysis.resetView();
+  check(plot->axisAutoScale(QwtPlot::xBottom) &&
+            plot->axisAutoScale(QwtPlot::yLeft),
+        "Reset must unlock both axes while reusing cached histogram values");
+
+  first.baseline[1].setY(30);
+  analysis.setChannels({first, second}, 0, 3);
+  check(seriesSamples(*plot) != manual,
+        "Changed source identities must invalidate old histogram results");
+}
+
+void checkAnalysisAppearanceUpdates() {
+  WaveAnalysis analysis;
+  auto* plot = analysis.findChild<QwtPlot*>("waveAnalysisPlot");
+  check(plot, "Analysis chart missing");
+  WavePlotChannel first{"a", "A", {{0, 0}, {1, 1}, {2, 2}}, {}};
+  analysis.setChannels({first}, 0, 2);
+  AppearanceOverrides colors;
+  colors.surface = QColor("#282f3a");
+  colors.text = QColor("#eef0f2");
+  const AppearanceTheme dark(colors);
+  analysis.setAppearance(dark);
+  const auto dark_ink = dark.panelMuted(QColor("#65584a"));
+  auto penColors = [&] {
+    QVector<QColor> result;
+    for (const auto* item : plot->itemList(QwtPlotItem::Rtti_PlotCurve)) {
+      result.append(static_cast<const QwtPlotCurve*>(item)->pen().color());
+    }
+    return result;
+  };
+  const auto themed = penColors();
+  check(themed.size() == 1 && themed.front() != QColor(Qt::black) &&
+            plot->axisTitle(QwtPlot::yLeft).color() == dark_ink,
+        "Theme must color the existing curve and axis title");
+  QwtPlotMarker* latest_label = nullptr;
+  for (auto* item : plot->itemList(QwtPlotItem::Rtti_PlotMarker)) {
+    auto* marker = static_cast<QwtPlotMarker*>(item);
+    if (marker->label().text() == QStringLiteral("2")) {
+      latest_label = marker;
+    }
+  }
+  check(latest_label && latest_label->label().color() == dark_ink &&
+            latest_label->label().font().pointSizeF() == 9,
+        "Theme must color and size the latest value label");
+  const QFont label_font = latest_label->label().font();
+  analysis.setAppearance(dark);
+  check(penColors() == themed &&
+            plot->axisTitle(QwtPlot::yLeft).color() == dark_ink,
+        "Repeating the same theme must keep existing appearance");
+  analysis.setChannels({first}, 0, 2);
+  check(penColors() == themed &&
+            plot->axisTitle(QwtPlot::yLeft).color() == dark_ink,
+        "Cached series refresh must not reset pen or title colors");
+  check(latest_label->label().color() == dark_ink &&
+            latest_label->label().font() == label_font,
+        "Cached series refresh must preserve latest label color and font");
+  first.baseline[2].setY(3);
+  analysis.setChannels({first}, 0, 2);
+  check(latest_label->label().text() == QStringLiteral("3") &&
+            latest_label->label().color() == dark_ink &&
+            latest_label->label().font() == label_font,
+        "Updating the latest value must preserve its label appearance");
+  WavePlotChannel second{"b", "A", {{0, 4}, {1, 5}}, {}};
+  analysis.setChannels({first, second}, 0, 2);
+  const auto both = penColors();
+  check(both.size() == 2 && both.at(1) != QColor(Qt::black),
+        "A new curve must receive the current theme color");
+  analysis.setMode(WaveAnalysis::Mode::Histogram);
+  check(
+      plot->axisTitle(QwtPlot::xBottom)
+              .text()
+              .startsWith(QStringLiteral("数值")) &&
+          plot->axisTitle(QwtPlot::xBottom).color() == dark_ink &&
+          penColors() == both,
+      "A mode change must refresh the axis title without losing theme colors");
 }
 
 void mouse(QWidget* target, QEvent::Type type, const QPoint& point,
@@ -60,6 +228,9 @@ QMenu* cursorMenu(WaveAnalysis& analysis, QwtPlot* plot, double value) {
 int main(int argc, char** argv) {
   QApplication app(argc, argv);
   try {
+    checkSpectrumPointCounts();
+    checkHistogramCacheSemantics();
+    checkAnalysisAppearanceUpdates();
     WaveAnalysis analysis;
     auto* plot = analysis.findChild<QwtPlot*>("waveAnalysisPlot");
     check(plot, "Analysis chart missing");

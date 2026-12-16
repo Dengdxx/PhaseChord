@@ -248,6 +248,50 @@ void DrawProbe(QPainter& painter, const QSize& view, const QPointF& point,
   painter.restore();
 }
 
+/**
+ * 缓存整数 DPR 下当前视角的板图底图。
+ *
+ * 缓存按绘制目标的物理像素生成。绘制变换和平滑设置与该帧直接绘制一致，
+ * 区域框和测点叠加因此仍落在原来的像素上。缓存只覆盖当前视口，
+ * 不复制整张板图。源图 cacheKey、逻辑尺寸、DPR 或变换任一变化都会重建，
+ * 连续尺寸变化仍需要重建。
+ *
+ * 调用前提：source 为原分辨率 ARGB32 板图，本帧 painter 未施加额外变换。
+ * 结果以 drawImage(QPointF{}, image) 贴回，图像带相同设备像素比。
+ */
+class BoardBackgroundCache {
+ public:
+  const QImage& Ensure(const QImage& source, const QTransform& map,
+                       const QSizeF& viewport, qreal dpr) {
+    if (!source.isNull() && source.cacheKey() == source_key_ && map == map_ &&
+        viewport == viewport_ && dpr == dpr_) {
+      return image_;
+    }
+    source_key_ = source.isNull() ? 0 : source.cacheKey();
+    map_ = map;
+    viewport_ = viewport;
+    dpr_ = dpr;
+    image_ = QImage(
+        QSize(qRound(viewport.width() * dpr), qRound(viewport.height() * dpr)),
+        QImage::Format_ARGB32_Premultiplied);
+    image_.setDevicePixelRatio(dpr);
+    image_.fill(Qt::transparent);
+    if (source.isNull() || image_.isNull()) return image_;
+    QPainter painter(&image_);
+    painter.setRenderHints(QPainter::Antialiasing |
+                           QPainter::SmoothPixmapTransform);
+    painter.drawImage(map.mapRect(QRectF(QPointF{}, source.size())), source);
+    return image_;
+  }
+
+ private:
+  QImage image_;
+  qint64 source_key_ = 0;
+  QTransform map_;
+  QSizeF viewport_;
+  qreal dpr_ = 1;
+};
+
 class MinimapOverlay : public QWidget {
  public:
   explicit MinimapOverlay(std::function<void()> on_toggle, QWidget* parent)
@@ -283,7 +327,14 @@ class MinimapOverlay : public QWidget {
     if (!image_.isNull()) {
       const QRectF board(QPointF{}, image_.size());
       const auto map = BoardTransform(size(), board);
-      painter.drawImage(map.mapRect(board), image_);
+      const qreal dpr = painter.device()->devicePixelRatioF();
+      // 非整数 DPR 下父布局偏移会造成二次采样，沿用原图直接绘制。
+      if (dpr != std::round(dpr)) {
+        painter.drawImage(map.mapRect(board), image_);
+      } else {
+        painter.drawImage(QPointF{},
+                          background_.Ensure(image_, map, size(), dpr));
+      }
       if (roi_) DrawRegion(painter, map.mapRect(*roi_), precise_);
     }
     painter.setBrush(Qt::NoBrush);
@@ -304,6 +355,7 @@ class MinimapOverlay : public QWidget {
  private:
   std::function<void()> on_toggle_;
   QImage image_;
+  BoardBackgroundCache background_;
   std::optional<QRectF> roi_;
   bool precise_ = false;
   QColor border_{"#c9c6b9"};
@@ -396,7 +448,14 @@ class BoardView : public QWidget {
                          : BoardTransform(size(), view);
     painter.setRenderHints(QPainter::Antialiasing |
                            QPainter::SmoothPixmapTransform);
-    painter.drawImage(map.mapRect(board), face_->image);
+    const qreal dpr = painter.device()->devicePixelRatioF();
+    // 非整数 DPR 下父布局偏移会造成二次采样，沿用原图直接绘制。
+    if (dpr != std::round(dpr)) {
+      painter.drawImage(map.mapRect(board), face_->image);
+    } else {
+      painter.drawImage(QPointF{},
+                        background_.Ensure(face_->image, map, size(), dpr));
+    }
     if (!scene_ || wrong_face_) {
       return;
     }
@@ -434,6 +493,7 @@ class BoardView : public QWidget {
   }
 
   const Guide& guide_;
+  BoardBackgroundCache background_;
   Face* face_ = nullptr;
   const Scene* scene_ = nullptr;
   bool overview_ = false;

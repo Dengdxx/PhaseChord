@@ -4,6 +4,8 @@
 
 // 覆盖原生 CLI 的串口分行解析、诊断命令顺序、零偏增益与配置比较；全部使用假串口和临时文件。
 #include <QCoreApplication>
+#include <QFile>
+#include <QJsonDocument>
 #include <QTemporaryDir>
 #include <cmath>
 #include <cstring>
@@ -279,6 +281,148 @@ void offline(QTemporaryDir& tmp) {
   writeJson(second, b);
   expect(rejects([&] { compareRuns(first, second, "step"); }), "cross-stage comparison accepted");
 }
+void metricsAndExport(QTemporaryDir& tmp) {
+  // 四个间隔为 1/2/3/4 ms，偶数中位数应取中间两值的平均 2.5 ms。
+  Rows rows;
+  quint32 tick = 0;
+  const double periods[] = {1, 2, 3, 4};
+  const double iq[] = {.1, -.2, .3, -.4, .5};
+  const double position_error[] = {.1, -.3, .2, -.4, .6};
+  const double velocity_ref[] = {0, 1, 2, 3, 4};
+  const double acceleration_ref[] = {0, -1, -2, -3, -4};
+  for (int i = 0; i < 5; ++i) {
+    if (i) {
+      tick += quint32(periods[i - 1] * 1000);
+    }
+    rows.append({{"tick", qint64(tick)},
+                 {"iq", iq[i]},
+                 {"iq_ref", .2},
+                 {"id", 0.},
+                 {"da", .3},
+                 {"db", .3},
+                 {"dc", .3},
+                 {"position_error", position_error[i]},
+                 {"velocity_ref", velocity_ref[i]},
+                 {"acceleration_ref", acceleration_ref[i]},
+                 {"voltage_limited", i % 2 == 0},
+                 {"current_limited", i == 4}});
+  }
+  auto metrics = traceMetrics(rows, 1000000);
+  expect(metrics["sample_period_s"].toDouble() == .0025,
+         "even sample period median");
+  double squares = 0;
+  for (int i = 0; i < 5; ++i) {
+    squares += position_error[i] * position_error[i];
+  }
+  expect(std::abs(metrics["position_error_rms_turns"].toDouble() -
+                  std::sqrt(squares / 5)) < 1e-12 &&
+             metrics["position_error_peak_turns"].toDouble() == .6 &&
+             metrics["velocity_ref_max_turns_s"].toDouble() == 4 &&
+             metrics["acceleration_ref_min_turns_s2"].toDouble() == -4 &&
+             metrics["voltage_limited_samples"].toInt() == 3 &&
+             metrics["current_limited_samples"].toInt() == 1,
+         "optional trace metrics");
+  // 某一行的类型无效时只跳过该指标，其余指标仍发布。
+  rows[2]["velocity_ref"] = "bad";
+  rows[1].remove("acceleration_ref");
+  metrics = traceMetrics(rows, 1000000);
+  expect(!metrics.contains("velocity_ref_min_turns_s") &&
+             !metrics.contains("velocity_ref_max_turns_s") &&
+             !metrics.contains("acceleration_ref_min_turns_s2") &&
+             metrics.contains("position_error_rms_turns") &&
+             metrics["current_limited_samples"].toInt() == 1,
+         "invalid row drops only its own optional metric");
+  // 导出列按首次出现顺序排列：首行内按行键顺序，之后追加新列。
+  const auto path = tmp.filePath("order.csv");
+  writeCsv(path, Rows{{{"zeta", 1.}, {"alpha", 2.}}, {{"mid", 3.}}});
+  QFile file(path);
+  expect(file.open(QIODevice::ReadOnly), "read exported csv");
+  expect(QString::fromUtf8(file.readAll()) == "alpha,zeta,mid\n2,1,\n,,3\n",
+         "export column order");
+}
+
+void optionalMetricErrorPriority() {
+  const Row sample{
+      {"tick", 0},         {"iq", .1}, {"iq_ref", .1}, {"id", 0.},
+      {"da", .3},          {"db", .3}, {"dc", .3},     {"position_error", .1},
+      {"velocity_ref", .2}};
+  // 类型无效时整项跳过，即使另一行是保留为 Double 的 Inf。
+  for (int badRow : {0, 1}) {
+    Rows rows{sample, sample};
+    rows[badRow]["velocity_ref"] = "bad";
+    rows[1 - badRow]["velocity_ref"] = infinity;
+    expect(rows[1 - badRow]["velocity_ref"].isDouble(),
+           "optional metric Inf remains a numeric JSON value");
+    const auto metrics = traceMetrics(rows, 1000000);
+    expect(!metrics.contains("velocity_ref_min_turns_s") &&
+               !metrics.contains("velocity_ref_max_turns_s") &&
+               metrics.contains("position_error_rms_turns"),
+           "invalid optional metric type suppresses its nonfinite value");
+  }
+
+  // 指标的错误顺序保持 position_error 在前，与非有限值所在行的顺序无关。
+  Rows rows{sample, sample};
+  rows[0]["velocity_ref"] = infinity;
+  rows[1]["position_error"] = infinity;
+  QString error;
+  try {
+    traceMetrics(rows, 1000000);
+  } catch (const std::runtime_error& e) {
+    error = QString::fromUtf8(e.what());
+  }
+  expect(error == "Invalid or missing numeric value: position_error",
+         "optional metric errors follow metric order instead of row order");
+}
+
+void csvExportEdges(QTemporaryDir& tmp) {
+  const auto path = tmp.filePath("types.csv");
+  writeCsv(path,
+           Rows{{{"", "empty"},
+                 {"alpha", false},
+                 {"zeta", QJsonValue(QJsonValue::Null)},
+                 {"中文", "逗号,引号\"换行\n回车\r🍊"}},
+                {{"alpha", QJsonArray{1, true, QJsonValue(QJsonValue::Null)}},
+                 {"mid", Row{{"x", 1}}},
+                 {"zeta", ""},
+                 {"é", qint64(9007199254740993LL)}},
+                {},
+                {{"alpha", true},
+                 {"mid", QJsonValue(QJsonValue::Null)},
+                 {"é", -1.25},
+                 {"中文", false}}});
+  QFile file(path);
+  expect(file.open(QIODevice::ReadOnly), "read typed CSV export");
+  const auto expected =
+      QStringLiteral(
+          ",alpha,zeta,中文,mid,é\n"
+          "empty,false,,\"逗号,引号\"\"换行\n回车\r🍊\",,\n"
+          ",\"[1,true,null]\",,,\"{\"\"x\"\":1}\",9007199254740993\n"
+          ",,,,,\n"
+          ",true,,false,,-1.25\n")
+          .toUtf8();
+  expect(file.readAll() == expected,
+         "CSV Unicode keys, JSON types and empty row");
+  file.close();
+  writeCsv(path, {});
+  expect(file.open(QIODevice::ReadOnly) && file.readAll() == expected,
+         "empty export changed an existing file");
+  const auto missing = tmp.filePath("missing/empty.csv");
+  writeCsv(missing, {});
+  expect(!QFile::exists(missing), "empty export created a file");
+  expect(rejects([&] { writeCsv(tmp.path(), Rows{{}}); }),
+         "CSV export accepted a directory target");
+  // JSON 解析得到的 UTF-8 键与直接构造的 UTF-16 键可在同表混用。
+  const auto parsed = QJsonDocument::fromJson(
+                          QStringLiteral("{\"\ue000\":1,\"🍊\":1}").toUtf8())
+                          .object();
+  const auto mixed = tmp.filePath("mixed-keys.csv");
+  writeCsv(mixed, Rows{parsed, Row{{QStringLiteral("\ue000"), 1}}});
+  QFile mixedFile(mixed);
+  expect(mixedFile.open(QIODevice::ReadOnly) &&
+             mixedFile.readAll() ==
+                 QStringLiteral("\ue000,🍊\n1,1\n1,\n").toUtf8(),
+         "mixed UTF-8 and UTF-16 keys duplicated a column");
+}
 }  // namespace
 int main(int argc, char** argv) {
   QCoreApplication app(argc, argv);
@@ -290,6 +434,9 @@ int main(int argc, char** argv) {
     singleTrialParsing();
     directCommand();
     offline(tmp);
+    metricsAndExport(tmp);
+    optionalMetricErrorPriority();
+    csvExportEdges(tmp);
     return 0;
   } catch (const std::exception& e) {
     std::fprintf(stderr, "%s\n", e.what());

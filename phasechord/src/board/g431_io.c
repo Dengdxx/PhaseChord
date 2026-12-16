@@ -835,7 +835,10 @@ static uint32_t ReadTriggerTick(void)
     {
       /* 用相邻捕获差四舍五入到实际经过的 PWM 周期数：错过触发时 cycle 仍与时间一致。 */
       elapsed = tick - last_capture_tick;
-      periods = elapsed / timing.period + (elapsed % timing.period >= timing.period / 2);
+      if (elapsed != timing.period) {
+        periods = elapsed / timing.period +
+                  (elapsed % timing.period >= timing.period / 2);
+      }
     }
     last_capture_tick = tick;
   }
@@ -1220,6 +1223,26 @@ void G431_IO_GetSnapshot(G431_Snapshot *sample)
     sample->fault_encoder_raw = snapshot.fault_encoder_raw;
     sample->pwm_armed = snapshot.pwm_armed;
     /* MOE 是输出的真实状态，直接读寄存器，不依赖软件记账。 */
+    sample->pwm_enabled = (TIM1->BDTR & TIM_BDTR_MOE) != 0;
+    __set_PRIMASK(primask);
+  } while (cycle != G431_IO_SampleCycle());
+}
+
+void G431_IO_GetStreamSnapshot(G431_StreamSnapshot* sample) {
+  const volatile G431_Snapshot* current = &snapshot;
+  uint32_t cycle;
+  do {
+    cycle = G431_IO_SampleCycle();
+    sample->current_tick = current->current_tick;
+    sample->pwm_period_ticks = current->pwm_period_ticks;
+    sample->current_tick_valid = current->current_tick_valid;
+    sample->encoder_valid = current->encoder_valid;
+    sample->running = current->running;
+
+    /* 优先级 0 可在同一拍内关桥；故障和真实输出状态仍须一起补读。 */
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    sample->fault = snapshot.fault;
     sample->pwm_enabled = (TIM1->BDTR & TIM_BDTR_MOE) != 0;
     __set_PRIMASK(primask);
   } while (cycle != G431_IO_SampleCycle());
