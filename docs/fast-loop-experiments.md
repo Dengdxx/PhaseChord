@@ -20,11 +20,11 @@
 
 轴配置时计算 `cogging_scale_a / 32767.0f` 并与齿槽表一起更新。已启用齿槽补偿的闭环拍直接用缓存系数和归一到 `[0, 1)` 的位置插值，跨零仍连接首末节点。兼容的 `CoggingCurrent` 仍接收 `[0, 1)` 的位置，零比例返回 `+0`。准备好的插值和软行程、软速度条件路径里的 `UpdateCurrentLimits` 均在 Release 强制内联，沿用原运算和限值公式。[轴控制](../phasechord/src/motor/axis_controller.cpp)、[齿槽插值](../phasechord/src/motor/calibration.hpp)
 
-`ADC1_2_IRQHandler` 整个函数位于普通 SRAM。Flash 中的向量直接指向该入口，正常快环从此处直接调用 SRAM 中的 `G431_IO_HandleAdcIrq`。板层未接管的中断仍由 HAL 处理。[中断入口](../phasechord/Core/Src/stm32g4xx_it.c)、[链接证据](build.md#检查-release-快环产物)
+`ADC1_2_IRQHandler` 整个函数位于原生 CCM SRAM（`0x10000000`，`.ccmfunc`）。Flash 中的向量直接指向该入口，正常快环从此处直接调用原生 CCM 中的 `G431_IO_HandleAdcIrq`。非运行态冷路径及板层未接管的中断留在 Flash 或交由 HAL 处理。[中断入口](../phasechord/Core/Src/stm32g4xx_it.c)、[链接证据](build.md#检查-release-快环产物)
 
 跟随误差保护仍在提交前的外环节拍检查当前已发布的参考；电流有效性、过流、超速和命令超时也在提交前。后置外环失败或观察到板层故障时立即要求关桥。外环后置增加一拍 Iq 生效延迟，20 kHz 时为 50 µs，30 kHz 时约 33.3 µs。
 
-提交超期仍锁存关桥。CCM 迁移和 40 kHz 多速率方案另行验证。
+提交超期仍锁存关桥。40 kHz 多速率方案另行验证；原生 CCM 启动复制、DMA 隔离及实板时序余量仍待台架实测确认。
 
 ## 构建对照
 
@@ -144,7 +144,7 @@ phasechord.exe --cli command 'timing status' --port COM6
 | --- | --- |
 | 死区和齿槽校准 | 死区补偿的除法分母随电流变化。齿槽校准先算测量 Iq，随后电流环再次做 Clarke/Park。分别测量对应分支的开销，再评估动态除法和复用变换结果的方案。 |
 | MT6816 单片选连续读取 | 当前使用两个独立片选。已查的 Rev 2.1 手册未给出可依赖的 burst 或跨较长间隔的高低字节一致性约定；单片选合并事务尚未实现，须先取得协议依据并做实板复核。 |
-| 原生 CCM 与中断向量迁移 | 本轮只静态核对 CCM 容量。生产构建沿用普通 SRAM 中的快环代码、位于 Flash 的向量表、现有栈布局和启动复制。若迁移，核对实际取指路径、启动复制和 DMA 缓冲可达性。 |
+| 原生 CCM 与中断向量迁移 | 已完成快环入口（`.ccmfunc`）向原生 CCM SRAM（`0x10000000`，10 KiB）迁移、22 KiB DMA-SRAM 隔离、启动复制与 ELF 静态检查；向量表仍留在 Flash，尚未执行全向量表迁移。启动复制、OpenOCD `probe` 与 20 kHz 满载提交余量仍待实板验收。 |
 | 40 kHz 多速率控制 | 频率参数已有 40 kHz，尚未实现 PWM、电流环和编码器采集的独立分频调度，也未完成 40 kHz 性能验收。 |
 | 控制计算分层 | 预取由板层 ADC 处理启动。提交后的外环仍属于 ADC 调用链。将控制计算拆到更低优先级上下文的方案尚未实现。 |
 
