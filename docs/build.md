@@ -17,7 +17,7 @@ cmake --build --preset Release
 Pop-Location
 ```
 
-需要调试构建时，将上述预设改为 `Debug`。两个预设分别在 `phasechord/build/Debug/` 和 `phasechord/build/Release/` 生成 `phasechord.elf`、`phasechord.bin`、`phasechord.map` 和 `compile_commands.json`。Debug 构建还会生成 `.su` 栈用量报告。Release 使用 Full LTO，默认优化级别为 `-Oz`。两种构建的板层采集、编码器解码、轴控制、位置估计和校准状态机使用 `-O2`，Release 的伺服数值模块也使用 `-O2`。[固件构建配置](../phasechord/CMakeLists.txt)、[自动选择入口](../phasechord/cmake/toolchains/auto.cmake)
+需要调试构建时，将上述预设改为 `Debug`。两个预设分别在 `phasechord/build/Debug/` 和 `phasechord/build/Release/` 生成 `phasechord.elf`、`phasechord.bin`、`phasechord.map` 和 `compile_commands.json`。Debug 默认使用 `-Oz -g3`（无 LTO）以在 124 KiB Flash 内保留调试符号与 `.su` 栈用量报告。Release 使用 Full LTO，默认优化级别为 `-Oz`。两种构建的板层采集、编码器解码、轴控制和位置估计使用 `-O2`，Release 的伺服数值模块与校准状态机也使用 `-O2`。[固件构建配置](../phasechord/CMakeLists.txt)、[自动选择入口](../phasechord/cmake/toolchains/auto.cmake)
 
 选择依据是整套工具和 ARM 运行库是否存在，以及编译器能否在本机执行 `--version`，不只看文件名或主机架构。找到但无法运行的 x86-64 STArmClang 会被跳过，普通系统 Clang 不会被当作 ATfE。配置日志记录选择结果和跳过原因。请提前安装工具链。
 
