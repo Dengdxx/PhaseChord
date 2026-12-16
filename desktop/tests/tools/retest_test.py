@@ -6,7 +6,6 @@ import hashlib
 import importlib.util
 import json
 import os
-import re
 import struct
 import subprocess
 import sys
@@ -350,10 +349,17 @@ class RetestTest(unittest.TestCase):
 
 
 def production_configuration():
-    """从已有 v2 二进制样本和生产字段定义生成完整 JSON，不维护另一份类型表。"""
-    source = (DESKTOP / "src" / "cli" / "config.cpp").read_text(encoding="utf-8")
-    block = source.split("constexpr Field fields[]", 1)[1].split("};", 1)[0]
-    fields = re.findall(r'\{\s*"([^"]+)"\s*,\s*"([^"]+)"\s*,\s*\'([Iif])\'\s*\}', block)
+    """从已有 v2 二进制样本和统一配置 schema 生成完整 JSON，不维护另一份类型表。"""
+    schema = json.loads(
+        (DESKTOP.parent / "phasechord" / "src" / "config" / "config_schema.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    kind_map = {"uint32": "I", "int32": "i", "float32": "f"}
+    fields = [
+        (entry["group"], entry["key"], kind_map[entry["type"]])
+        for entry in schema["fields"]
+    ]
     record = bytes.fromhex((DESKTOP / "tests" / "cli" / "fixtures" / "config-v2.hex").read_text())
     # V2 样本只含当前生产字段表的前缀，后面紧跟两张固定长度的表。
     scalar_count = (len(record) - 20 - struct.calcsize("<256b256h")) // 4
