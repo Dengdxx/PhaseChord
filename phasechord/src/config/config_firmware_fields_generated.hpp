@@ -530,6 +530,13 @@ inline constexpr FirmwareField kFields[kFieldCount] = {
         static_cast<std::uint16_t>(offsetof(AxisConfig, can_fd)),
         FieldKind::kUnsigned,
     },
+    {
+        "position_filter_hz",
+        0.0f,
+        200.0f,
+        static_cast<std::uint16_t>(offsetof(AxisConfig, position_filter_hz)),
+        FieldKind::kFloat,
+    },
 };
 
 }  // namespace phasechord::config_schema

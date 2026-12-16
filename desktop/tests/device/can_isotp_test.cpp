@@ -549,9 +549,12 @@ void TestCliOverCan() {
                     cliConsole) == 0,
       QStringLiteral("CLI config backup over CAN failed"));
   const auto backupJson = bench::loadJson(backupPath);
-  Require(backupJson.value(QStringLiteral("config_version")).toInt() == 5 &&
+  Require(backupJson.value(QStringLiteral("config_version")).toInt() ==
+                  static_cast<int>(phasechord::kConfigVersion) &&
               backupJson["parameters"]["board"]["can_fd"] == 1 &&
               backupJson["parameters"]["assembly"]["outer_loop_mode"] == 1 &&
+              backupJson["parameters"]["assembly"].toObject().contains(
+                  QStringLiteral("position_filter_hz")) &&
               backupJson.value(QStringLiteral("assembly")).toString() ==
                   QStringLiteral("bench-can"),
           QStringLiteral("CAN config backup JSON incomplete"));

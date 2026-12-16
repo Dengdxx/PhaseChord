@@ -10,6 +10,7 @@
 #include <limits>
 
 #include "board/control_profile.h"
+#include "motor/position_filter.hpp"
 #if PHASECHORD_AUDIO
 #include "motor/audio_budget.hpp"
 #include "motor/tone_sequence.hpp"
@@ -623,6 +624,13 @@ bool AxisController::TrajectoryEnabled() const {
          (!tracking_move_ || config_.trajectory_velocity_turns_s > 0.0f);
 }
 
+// move 位置跟踪启用正带宽二阶滤波时优先按二阶参考滤波推进；velocity 与
+// ref stop 仍沿用轨迹加速度。
+bool AxisController::PositionFilterEnabled() const {
+  return tracking_move_ && !direct_velocity_ &&
+         config_.position_filter_hz > 0.0f;
+}
+
 void AxisController::UpdateReference(float dt) {
   if (ref_curve_.active()) {
     const float previous_velocity = status_.reference_velocity_turns_s;
@@ -635,6 +643,15 @@ void AxisController::UpdateReference(float dt) {
     }
     status_.reference_velocity_turns_s = point.velocity_turns_s;
     status_.reference_acceleration_turns_s2 = point.acceleration_turns_s2;
+    return;
+  }
+  if (PositionFilterEnabled()) {
+    const auto filtered = PositionInputFilter::Step(
+        goal_.Difference(target_), status_.reference_velocity_turns_s,
+        config_.position_filter_hz, dt);
+    target_.Advance(filtered.delta_turns);
+    status_.reference_velocity_turns_s = filtered.velocity_turns_s;
+    status_.reference_acceleration_turns_s2 = filtered.acceleration_turns_s2;
     return;
   }
   float requested_velocity = velocity_target_;
@@ -1047,9 +1064,10 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
         following_position_elapsed_ = -1.0f;
       }
       goal_.Advance(delta);
-      // 有轨迹时由 UpdateReference 逐步逼近 goal_，否则直接跳到目标。
+      // 有轨迹或二阶位置输入滤波时由 UpdateReference 逐步逼近
+      // goal_，否则直接跳到目标。
       tracking_move_ = true;
-      if (!TrajectoryEnabled()) {
+      if (!TrajectoryEnabled() && !PositionFilterEnabled()) {
         target_ = goal_;
       }
       velocity_target_ = 0.0f;
@@ -1286,6 +1304,22 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
           goal_ = target_;
           tracking_move_ = false;
         }
+      } else if (config_.position_filter_hz > 0.0f && !direct_velocity_) {
+        const float v0 = std::clamp(status_.position.velocity_turns_s,
+                                    -config_.velocity_limit_turns_s,
+                                    config_.velocity_limit_turns_s);
+        status_.reference_velocity_turns_s = v0;
+        float delta =
+            v0 / (PositionInputFilter::kTwoPi * config_.position_filter_hz);
+        if (SoftTravelEnabled()) {
+          const float current = status_.referenced_position_turns;
+          delta = std::clamp(delta,
+                             std::min(0.0f, config_.soft_min_turns - current),
+                             std::max(0.0f, config_.soft_max_turns - current));
+        }
+        goal_ = target_;
+        goal_.Advance(delta);
+        tracking_move_ = true;
       } else {
         goal_ = target_;
         tracking_move_ = false;
@@ -1696,15 +1730,16 @@ __attribute__((noinline))
 bool AxisController::StepPositionOuter(const G431_Snapshot& s, float dt) {
   const bool position = status_.state == AxisState::kPosition;
   const bool impedance = status_.state == AxisState::kImpedance;
-  // 无轨迹且无参考曲线时每拍推进规划；有轨迹或参考曲线时在 1 kHz
-  // 外环节拍上推进。
-  if (position && !TrajectoryEnabled() && !ref_curve_.active()) {
+  // 无轨迹、二阶滤波与参考曲线时每拍推进规划；否则在 1 kHz 外环节拍上推进。
+  const bool shaped_reference =
+      TrajectoryEnabled() || PositionFilterEnabled() || ref_curve_.active();
+  if (position && !shaped_reference) {
     UpdateReference(dt);
   }
   outer_elapsed_ += dt;
   outer_phase_ += dt;
   if (outer_phase_ >= Servo::kPositionPeriodS) {
-    if (position && (TrajectoryEnabled() || ref_curve_.active())) {
+    if (position && shaped_reference) {
       UpdateReference(outer_elapsed_);
     }
 #if !PHASECHORD_DEFER_POSITION_OUTER

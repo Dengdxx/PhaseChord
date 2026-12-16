@@ -114,7 +114,7 @@ void testSchemaParity(const QString& v2HexPath) {
                 decoded.cogging[0] == -27000 &&
                 decoded.outer_loop_mode == fw::kOuterLoopCascade &&
                 decoded.velocity_integral_limit_nm == 0.0f &&
-                decoded.can_fd == 1,
+                decoded.can_fd == 1 && decoded.position_filter_hz == 0.0f,
             "config-v2.hex decoded fields mismatch");
   }
 }
@@ -139,12 +139,13 @@ void test(const QString& exe) {
   for (auto v : params) {
     count += v.toObject().size();
   }
-  require(snap["config_version"] == 5 && count == 70 && snap["motor"] == "M1" &&
+  require(snap["config_version"] == 6 && count == 71 && snap["motor"] == "M1" &&
               snap["tables"]["cogging"][0] == -27000 &&
               params.value("board")["can_fd"] == 1 &&
               params.value("assembly")["outer_loop_mode"] == 1 &&
-              params.value("assembly")["velocity_integral_limit_nm"] == 0,
-          "v5 backup preserves the default can_fd, cascade and metadata");
+              params.value("assembly")["velocity_integral_limit_nm"] == 0 &&
+              params.value("assembly")["position_filter_hz"] == 0,
+          "v6 backup preserves the default can_fd, cascade and metadata");
   // 替换值同时改动电机、板级、编码器表和齿槽表，后续断言据此区分哪些字段允许被写入。
   auto replacement = snap;
   auto motor = params["motor"].toObject();
@@ -163,6 +164,7 @@ void test(const QString& exe) {
   assembly["velocity_kp"] = .04;
   assembly["velocity_ki"] = .1;
   assembly["velocity_integral_limit_nm"] = .25;
+  assembly["position_filter_hz"] = 15;
   params["assembly"] = assembly;
   replacement["parameters"] = params;
   auto tables = snap["tables"].toObject();
@@ -212,6 +214,7 @@ void test(const QString& exe) {
           std::abs(board.config.velocity_kp - .04f) < 1e-7f &&
           std::abs(board.config.velocity_ki - .1f) < 1e-7f &&
           std::abs(board.config.velocity_integral_limit_nm - .25f) < 1e-7f &&
+          std::abs(board.config.position_filter_hz - 15.0f) < 1e-6f &&
           std::abs(board.config.position_kp - .9f) < 1e-7f,
       "firmware codec round trip");
   // 清掉上一轮命令，只在本轮 cfg apply 成功后破坏回读，保留正常的写入前快照。
@@ -317,8 +320,8 @@ void test(const QString& exe) {
               board.config.can_fd == 0,
           "CAN restore --apply with matching node and mode failed");
 
-  // V2、V3 和 V4 文件经 V5 设备的完整上传使用新布局，同时保留已有参数并补齐
-  // can_fd=1。
+  // V2–V5 文件经 V6 设备的完整上传使用新布局，同时保留已有参数并补齐
+  // can_fd=1 与 position_filter_hz=0。
   auto v2 = snap;
   auto legacyParams = v2["parameters"].toObject();
   auto legacyBoard = legacyParams["board"].toObject();
@@ -327,7 +330,7 @@ void test(const QString& exe) {
   auto legacyAssembly = legacyParams["assembly"].toObject();
   for (const auto* key :
        {"outer_loop_mode", "cascade_position_kp", "velocity_kp", "velocity_ki",
-        "velocity_integral_limit_nm"}) {
+        "velocity_integral_limit_nm", "position_filter_hz"}) {
     legacyAssembly.remove(key);
   }
   legacyParams["assembly"] = legacyAssembly;
@@ -340,6 +343,7 @@ void test(const QString& exe) {
   require(runConfig(upgrade, board) == 0 && board.config.outer_loop_mode == 1 &&
               board.config.velocity_kp == 0 && board.config.velocity_ki == 0 &&
               board.config.velocity_integral_limit_nm == 0 &&
+              board.config.position_filter_hz == 0 &&
               board.config.cascade_position_kp == 0 &&
               board.config.can_fd == 1 &&
               board.config.encoder_correction[255] == -17 &&
@@ -357,6 +361,7 @@ void test(const QString& exe) {
   v3Assembly["velocity_kp"] = .05;
   v3Assembly["velocity_ki"] = .12;
   v3Assembly.remove("velocity_integral_limit_nm");
+  v3Assembly.remove("position_filter_hz");
   v3Params["assembly"] = v3Assembly;
   v3["parameters"] = v3Params;
   v3["config_version"] = 3;
@@ -370,10 +375,12 @@ void test(const QString& exe) {
               std::abs(board.config.velocity_kp - .05f) < 1e-7f &&
               std::abs(board.config.velocity_ki - .12f) < 1e-7f &&
               board.config.velocity_integral_limit_nm == 0 &&
-              board.config.can_fd == 1,
-          "v3 upload preserves existing cascade fields and zeroes new limit");
+              board.config.can_fd == 1 &&
+              board.config.position_filter_hz == 0,
+          "v3 upload preserves existing cascade fields and zeroes new limits");
 
   board.config.can_fd = 0;
+  board.config.position_filter_hz = 12.0f;
   auto v4 = snap;
   auto v4Params = v4["parameters"].toObject();
   auto v4Board = v4Params["board"].toObject();
@@ -381,6 +388,7 @@ void test(const QString& exe) {
   v4Params["board"] = v4Board;
   auto v4Assembly = v4Params["assembly"].toObject();
   v4Assembly["velocity_integral_limit_nm"] = .35;
+  v4Assembly.remove("position_filter_hz");
   v4Params["assembly"] = v4Assembly;
   v4["parameters"] = v4Params;
   v4["config_version"] = 4;
@@ -391,8 +399,27 @@ void test(const QString& exe) {
   require(
       runConfig(upgradeV4, board) == 0 &&
           std::abs(board.config.velocity_integral_limit_nm - .35f) < 1e-7f &&
-          board.config.can_fd == 1,
-      "v4 upload preserves limit and defaults can_fd to 1");
+          board.config.can_fd == 1 && board.config.position_filter_hz == 0,
+      "v4 upload preserves v4 fields and defaults can_fd/position_filter_hz");
+
+  board.config.position_filter_hz = 12.0f;
+  auto v5 = snap;
+  auto v5Params = v5["parameters"].toObject();
+  auto v5Board = v5Params["board"].toObject();
+  v5Board["can_fd"] = 0;
+  v5Params["board"] = v5Board;
+  auto v5Assembly = v5Params["assembly"].toObject();
+  v5Assembly.remove("position_filter_hz");
+  v5Params["assembly"] = v5Assembly;
+  v5["parameters"] = v5Params;
+  v5["config_version"] = 5;
+  const auto v5Path = tmp.filePath("legacy-v5.json");
+  writeJson(v5Path, v5);
+  Arguments upgradeV5{
+      "config", "restore", {v5Path}, {{"port", "test"}, {"apply", ""}}};
+  require(runConfig(upgradeV5, board) == 0 && board.config.can_fd == 0 &&
+              board.config.position_filter_hz == 0,
+          "v5 upload preserves can_fd and zeroes position_filter_hz");
   for (bool latestFirst : {false, true}) {
     cli.start(exe, {"--cli", "config", "diff", latestFirst ? path : oldPath,
                     latestFirst ? oldPath : path});

@@ -1,5 +1,5 @@
 {
-  "version": 5,
+  "version": 6,
   "table_size": 256,
   "header_bytes": 20,
   "versions": [
@@ -7,7 +7,8 @@
     { "version": 2, "scalar_count": 64 },
     { "version": 3, "scalar_count": 68 },
     { "version": 4, "scalar_count": 69 },
-    { "version": 5, "scalar_count": 70 }
+    { "version": 5, "scalar_count": 70 },
+    { "version": 6, "scalar_count": 71 }
   ],
   "fields": [
     {
@@ -727,6 +728,16 @@
       "max": 1,
       "default": 1,
       "since_version": 5
+    },
+    {
+      "key": "position_filter_hz",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "Hz",
+      "min": 0,
+      "max": 200,
+      "default": 0.0,
+      "since_version": 6
     }
   ]
 }

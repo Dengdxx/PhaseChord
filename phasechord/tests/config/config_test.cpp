@@ -22,11 +22,11 @@ constexpr std::size_t kMarkerOffset = kPageSize - 8;
 // 头部为 magic/版本/长度/序号/CRC 各 4 字节。
 constexpr std::size_t kHeaderBytes = 20;
 constexpr std::size_t kV1Scalars = 44, kV2Scalars = 64, kV3Scalars = 68,
-                      kV4Scalars = 69, kV5Scalars = 70;
+                      kV4Scalars = 69, kV5Scalars = 70, kV6Scalars = 71;
 // 两张校正表按每格 1 字节编码器和 2 字节齿槽共 3 * kTableSize 字节。
 constexpr std::size_t kPayloadBytes =
-    kV5Scalars * 4 + 3 * AxisConfig::kTableSize;
-constexpr std::size_t kEncoderOffset = kHeaderBytes + kV5Scalars * 4;
+    kV6Scalars * 4 + 3 * AxisConfig::kTableSize;
+constexpr std::size_t kEncoderOffset = kHeaderBytes + kV6Scalars * 4;
 constexpr std::size_t kCoggingOffset = kEncoderOffset + AxisConfig::kTableSize;
 using Page = std::array<std::uint8_t, kPageSize>;
 
@@ -131,7 +131,7 @@ void TestValidation() {
   assert(config.outer_loop_mode == AxisConfig::kOuterLoopCascade);
   assert(config.cascade_position_kp == 0 && config.velocity_kp == 0 &&
          config.velocity_ki == 0 && config.velocity_integral_limit_nm == 0 &&
-         config.can_fd == 1);
+         config.can_fd == 1 && config.position_filter_hz == 0);
 
   assert(phasechord::ConfigSet(config, "pwm_hz", 40000));
   assert(!phasechord::ConfigSet(config, "pwm_hz", 25000));
@@ -155,12 +155,18 @@ void TestValidation() {
   assert(!phasechord::ConfigSet(config, "can_fd", 2));
   assert(!phasechord::ConfigSet(config, "can_fd", .5f));
   assert(phasechord::ConfigSet(config, "can_fd", 0));
+  assert(!phasechord::ConfigSet(config, "position_filter_hz", -0.1f));
+  assert(!phasechord::ConfigSet(config, "position_filter_hz", 200.1f));
+  assert(!phasechord::ConfigSet(config, "position_filter_hz",
+                                std::numeric_limits<float>::quiet_NaN()));
   assert(phasechord::ConfigSet(config, "outer_loop_mode",
                                AxisConfig::kOuterLoopCombined));
   assert(phasechord::ConfigSet(config, "cascade_position_kp", 4));
   assert(phasechord::ConfigSet(config, "velocity_kp", .01f));
   assert(phasechord::ConfigSet(config, "velocity_ki", .02f));
   assert(phasechord::ConfigSet(config, "velocity_integral_limit_nm", .35f));
+  assert(phasechord::ConfigSet(config, "position_filter_hz", 0.0f));
+  assert(phasechord::ConfigSet(config, "position_filter_hz", 200.0f));
   assert(phasechord::ConfigValid(config));
 
   float value = 0;
@@ -172,6 +178,8 @@ void TestValidation() {
   assert(phasechord::ConfigGet(config, "velocity_integral_limit_nm", value) &&
          value == .35f);
   assert(phasechord::ConfigGet(config, "can_fd", value) && value == 0);
+  assert(phasechord::ConfigGet(config, "position_filter_hz", value) &&
+         value == 200.0f);
   config.current_zero_valid_mask = 7;
   assert(!phasechord::ConfigSet(config, "current_zero_valid_mask", 0));
   assert(phasechord::ConfigSet(config, "offset_b", config.current_offset_counts[1]));
@@ -237,15 +245,16 @@ void TestLayoutAndRoundTrip() {
   config.velocity_ki = .125f;
   config.velocity_integral_limit_nm = .25f;
   config.can_fd = 0;
+  config.position_filter_hz = 12.5f;
   config.encoder_correction[0] = -128;
   config.encoder_correction[255] = 127;
   config.cogging[0] = -32768;
   config.cogging[255] = 32767;
   assert(phasechord::ConfigSave(flash.io(), config));
   const Page& raw = flash.pages[0];
-  // v5 记录在旧标量区之后追加 CAN 模式开关，再接两张表。
+  // v6 记录在标量区末尾追加位置输入滤波带宽，再接两张表。
   assert(std::memcmp(raw.data(), "KCFG", 4) == 0);
-  assert(ReadWord(raw, 4) == 5 && ReadWord(raw, 8) == kPayloadBytes &&
+  assert(ReadWord(raw, 4) == 6 && ReadWord(raw, 8) == kPayloadBytes &&
          ReadWord(raw, 12) == 1);
   assert(ReadWord(raw, kHeaderBytes + 8 * 4) == 0xffffffffu);
   assert(ReadWord(raw, kHeaderBytes + 64 * 4) == 0);
@@ -254,6 +263,7 @@ void TestLayoutAndRoundTrip() {
   assert(ReadWord(raw, kHeaderBytes + 67 * 4) == 0x3e000000u);
   assert(ReadWord(raw, kHeaderBytes + 68 * 4) == 0x3e800000u);
   assert(ReadWord(raw, kHeaderBytes + 69 * 4) == 0);
+  assert(ReadWord(raw, kHeaderBytes + 70 * 4) == 0x41480000u);
   // int8/int16 表按小端有符号原样编码，-128 为 0x80、-32768 为 0x8000。
   assert(raw[kEncoderOffset] == 0x80 && raw[kEncoderOffset + 255] == 0x7f);
   assert(raw[kCoggingOffset] == 0 && raw[kCoggingOffset + 1] == 0x80);
@@ -281,7 +291,8 @@ void TestLayoutAndRoundTrip() {
          loaded.velocity_ki == config.velocity_ki &&
          loaded.velocity_integral_limit_nm ==
              config.velocity_integral_limit_nm &&
-         loaded.can_fd == config.can_fd);
+         loaded.can_fd == config.can_fd &&
+         loaded.position_filter_hz == config.position_filter_hz);
   assert(std::memcmp(loaded.encoder_correction, config.encoder_correction,
                      sizeof(config.encoder_correction)) == 0);
   assert(std::memcmp(loaded.cogging, config.cogging, sizeof(config.cogging)) == 0);
@@ -341,6 +352,7 @@ void TestLegacyUpgrade(std::uint32_t version, std::size_t fields) {
   config.velocity_ki = .08f;
   config.velocity_integral_limit_nm = .4f;
   config.can_fd = 0;
+  config.position_filter_hz = 12.0f;
   config.encoder_correction[192] = -67;
   config.cogging[255] = 23456;
   assert(phasechord::ConfigSave(flash.io(), config));
@@ -365,14 +377,16 @@ void TestLegacyUpgrade(std::uint32_t version, std::size_t fields) {
   assert(phasechord::ConfigDecodeRecord(legacy.data(), record_size, loaded));
   if (version < 3) {
     assert(loaded.outer_loop_mode == AxisConfig::kOuterLoopCascade &&
-           loaded.velocity_ki == 0 && loaded.velocity_integral_limit_nm == 0);
+           loaded.velocity_ki == 0 && loaded.velocity_integral_limit_nm == 0 &&
+           loaded.position_filter_hz == 0);
   } else {
     assert(loaded.outer_loop_mode == AxisConfig::kOuterLoopCombined &&
            loaded.cascade_position_kp == 3 && loaded.velocity_kp == .09f &&
            loaded.velocity_ki == .08f &&
-           loaded.velocity_integral_limit_nm == (version < 4 ? 0.0f : .4f));
+           loaded.velocity_integral_limit_nm == (version >= 4 ? .4f : 0) &&
+           loaded.position_filter_hz == 0);
   }
-  assert(loaded.can_fd == 1);
+  assert(loaded.can_fd == (version >= 5 ? 0u : 1u));
   loaded = config;
   assert(phasechord::ConfigLoad(flash.io(), loaded));
   assert(loaded.phase_resistance_ohm == config.phase_resistance_ohm && loaded.bus_voltage_v == 12);
@@ -386,34 +400,42 @@ void TestLegacyUpgrade(std::uint32_t version, std::size_t fields) {
   if (version < 3) {
     assert(loaded.outer_loop_mode == AxisConfig::kOuterLoopCascade);
     assert(loaded.cascade_position_kp == 0 && loaded.velocity_kp == 0 &&
-           loaded.velocity_ki == 0 && loaded.velocity_integral_limit_nm == 0);
+           loaded.velocity_ki == 0 && loaded.velocity_integral_limit_nm == 0 &&
+           loaded.position_filter_hz == 0);
   } else {
     assert(loaded.outer_loop_mode == AxisConfig::kOuterLoopCombined);
     assert(loaded.cascade_position_kp == 3 && loaded.velocity_kp == .09f &&
            loaded.velocity_ki == .08f &&
-           loaded.velocity_integral_limit_nm == (version < 4 ? 0.0f : .4f));
+           loaded.velocity_integral_limit_nm == (version >= 4 ? .4f : 0) &&
+           loaded.position_filter_hz == 0);
   }
-  assert(loaded.can_fd == 1);
+  assert(loaded.can_fd == (version >= 5 ? 0u : 1u));
   const auto original = legacy;
   loaded.velocity_kp = .03f;
   loaded.velocity_integral_limit_nm = .2f;
   loaded.can_fd = 0;
+  loaded.position_filter_hz = 15.0f;
   flash.operation_count = 0;
   flash.fail_at = 3;
   assert(!phasechord::ConfigSave(flash.io(), loaded));
   assert(phasechord::ConfigLoad(flash.io(), loaded) &&
          loaded.velocity_kp == (version < 3 ? 0.0f : .09f) &&
-         loaded.velocity_integral_limit_nm == (version < 4 ? 0.0f : .4f) &&
-         loaded.can_fd == 1);
+         loaded.velocity_integral_limit_nm == (version >= 4 ? .4f : 0) &&
+         loaded.can_fd == (version >= 5 ? 0u : 1u) &&
+         loaded.position_filter_hz == 0);
   flash.fail_at = -1;
   loaded.velocity_kp = .03f;
   loaded.velocity_integral_limit_nm = .2f;
   loaded.can_fd = 0;
+  loaded.position_filter_hz = 15.0f;
   assert(phasechord::ConfigSave(flash.io(), loaded));
-  assert(flash.pages[0] == original && ReadWord(flash.pages[1], 4) == 5);
+  assert(flash.pages[0] == original &&
+         ReadWord(flash.pages[1], 4) == phasechord::kConfigVersion);
   assert(phasechord::ConfigLoad(flash.io(), loaded) &&
          loaded.velocity_kp == .03f &&
-         loaded.velocity_integral_limit_nm == .2f && loaded.can_fd == 0);
+         loaded.velocity_integral_limit_nm == .2f &&
+         loaded.can_fd == 0 &&
+         loaded.position_filter_hz == 15.0f);
   assert(loaded.encoder_correction[192] == -67 && loaded.cogging[255] == 23456);
 }
 
@@ -477,7 +499,7 @@ void TestInterruptedSave() {
 }
 
 void TestSchemaBaseline() {
-  static constexpr const char* kOriginalKeys[70] = {
+  static constexpr const char* kOriginalKeys[71] = {
       "pwm_hz",
       "deadtime_ns",
       "deadline_margin_ns",
@@ -548,15 +570,17 @@ void TestSchemaBaseline() {
       "velocity_ki",
       "velocity_integral_limit_nm",
       "can_fd",
+      "position_filter_hz",
   };
-  static_assert(phasechord::config_schema::kFieldCount == 70);
+  static_assert(phasechord::config_schema::kFieldCount == 71);
   assert(phasechord::config_schema::VersionFieldCount(0) == 0);
   assert(phasechord::config_schema::VersionFieldCount(1) == 44);
   assert(phasechord::config_schema::VersionFieldCount(2) == 64);
   assert(phasechord::config_schema::VersionFieldCount(3) == 68);
   assert(phasechord::config_schema::VersionFieldCount(4) == 69);
   assert(phasechord::config_schema::VersionFieldCount(5) == 70);
-  assert(phasechord::config_schema::VersionFieldCount(6) == 0);
+  assert(phasechord::config_schema::VersionFieldCount(6) == 71);
+  assert(phasechord::config_schema::VersionFieldCount(7) == 0);
 
   AxisConfig defaults_cfg;
   for (std::size_t i = 0; i < phasechord::config_schema::kFieldCount; ++i) {
@@ -582,7 +606,7 @@ void TestSchemaBaseline() {
       ptr[b] = static_cast<std::uint8_t>(val >> (8 * b));
     }
   };
-  assert(read_le32(rec_a.data() + 4) == 5u);
+  assert(read_le32(rec_a.data() + 4) == 6u);
   assert(read_le32(rec_a.data() + 8) == kPayloadBytes);
   assert(read_le32(rec_a.data() + 12) == 0u);
   {
@@ -599,7 +623,7 @@ void TestSchemaBaseline() {
     assert(ReadWord(page_a_v4, 16) == 0x30da2823u);
   }
 
-  // 冻结基线 B：覆盖 v1/v2/v3/v4 边界字段与 v5 can_fd 字段，
+  // 冻结基线 B：覆盖 v1/v2/v3/v4 边界字段与 v5/v6 新字段，
   // 核对旧版线格式字节与冻结 CRC-32 不变。
   AxisConfig baseline_b;
   baseline_b.direction = -1;
@@ -613,6 +637,7 @@ void TestSchemaBaseline() {
   baseline_b.velocity_ki = 0.125f;
   baseline_b.velocity_integral_limit_nm = 0.25f;
   baseline_b.can_fd = 0;
+  baseline_b.position_filter_hz = 12.5f;
   baseline_b.encoder_correction[0] = -128;
   baseline_b.encoder_correction[255] = 127;
   baseline_b.cogging[0] = -32768;
@@ -630,9 +655,10 @@ void TestSchemaBaseline() {
   assert(read_le32(rec_b.data() + kHeaderBytes + 64 * 4) == 0x00000000u);
   assert(read_le32(rec_b.data() + kHeaderBytes + 68 * 4) == 0x3e800000u);
   assert(read_le32(rec_b.data() + kHeaderBytes + 69 * 4) == 0x00000000u);
+  assert(read_le32(rec_b.data() + kHeaderBytes + 70 * 4) == 0x41480000u);
   AxisConfig decoded_b{};
   assert(phasechord::ConfigDecodeRecord(rec_b.data(), rec_b.size(), decoded_b));
-  assert(decoded_b.can_fd == 0);
+  assert(decoded_b.can_fd == 0 && decoded_b.position_filter_hz == 12.5f);
 
   struct LegacyCase {
     std::uint32_t version;
@@ -680,7 +706,23 @@ void TestSchemaBaseline() {
       assert(decoded.outer_loop_mode == AxisConfig::kOuterLoopCascade &&
              decoded.cascade_position_kp == 0.0f);
     }
-    assert(decoded.can_fd == 1);
+    assert(decoded.can_fd == 1 && decoded.position_filter_hz == 0.0f);
+  }
+  {
+    Page page_v5{};
+    page_v5.fill(0xff);
+    std::memcpy(page_v5.data(), rec_b.data(), kHeaderBytes + 4 * kV5Scalars);
+    const std::size_t tables = 3 * AxisConfig::kTableSize;
+    std::memcpy(page_v5.data() + kHeaderBytes + 4 * kV5Scalars,
+                rec_b.data() + kEncoderOffset, tables);
+    const std::size_t payload = 4 * kV5Scalars + tables;
+    write_le32(page_v5.data() + 4, 5u);
+    write_le32(page_v5.data() + 8, static_cast<std::uint32_t>(payload));
+    FixCrc(page_v5);
+    AxisConfig decoded{};
+    assert(phasechord::ConfigDecodeRecord(page_v5.data(),
+                                          kHeaderBytes + payload, decoded));
+    assert(decoded.can_fd == 0 && decoded.position_filter_hz == 0.0f);
   }
 }
 
@@ -695,6 +737,7 @@ int main() {
   TestLegacyUpgrade(2, kV2Scalars);
   TestLegacyUpgrade(3, kV3Scalars);
   TestLegacyUpgrade(4, kV4Scalars);
+  TestLegacyUpgrade(5, kV5Scalars);
   TestSequenceWrap();
   TestInterruptedSave();
 }

@@ -3536,6 +3536,332 @@ void TestToneRetriggerAndStartupServoRestore() {
   Near(f.axis.status().current.iq_target_a, 1.0f, 1e-6f,
        "startup servo limits remain intact after cogging -> tone -> current");
 }
+
+void TestPositionInputFilterClosedLoopAndHandoffs() {
+  // 1. 验证闭环刚体模型下，启用 position_filter_hz 相对无滤波阶跃显著降低
+  // 峰值 |Iq| 与峰值跟随误差，且无超调并按二阶动态延迟平滑收敛。
+  struct StepMetrics {
+    float peak_abs_iq = 0.0f;
+    float peak_pos_err = 0.0f;
+    float final_turns = 0.0f;
+    float max_turns = 0.0f;
+    float min_turns = 0.0f;
+    float ref_at_32ms = 0.0f;
+  };
+  auto run_closed_loop_step = [&](std::uint32_t outer_mode, float filter_hz) {
+    AxisConfig cfg = MotorConfig();
+    cfg.outer_loop_mode = outer_mode;
+    cfg.bus_voltage_v = 24.0f;
+    cfg.pole_pairs = 2;
+    cfg.torque_constant_nm_per_a = 0.5f;
+    cfg.current_limit_a = 10.0f;
+    cfg.trip_current_a = 12.0f;
+    cfg.torque_limit_nm = 3.0f;
+    cfg.pll_filter_hz = 250.0f;
+    cfg.velocity_limit_turns_s = 30.0f;
+    cfg.trajectory_accel_turns_s2 = 0.0f;
+    cfg.position_filter_hz = filter_hz;
+    cfg.inertia_kg_m2 = 2.0e-4f;
+    cfg.following_position_turns = 0.5f;
+    cfg.following_timeout_ms = 200u;
+    if (outer_mode == AxisConfig::kOuterLoopCombined) {
+      cfg.position_kp = 10.0f;
+      cfg.position_kd = 0.25f;
+    } else {
+      cfg.cascade_position_kp = 20.0f;
+      cfg.velocity_kp = 0.12f;
+      cfg.velocity_ki = 0.8f;
+      cfg.trajectory_velocity_turns_s = 25.0f;
+    }
+
+    AxisFixture f(cfg);
+    // 注册位置参考前先让估计器稳定数拍，检查 kStartPosition 零冲击。
+    for (int i = 0; i < 20; ++i) {
+      Check(Off(f.Step()), "idle warmup keeps bridge off");
+    }
+    Check(f.Request(AxisRequestKind::kSetPositionReference, 0.0f),
+          "set zero position reference");
+    Check(f.Request(AxisRequestKind::kStartPosition),
+          "start position with filter");
+    f.Enable();
+    f.Run(20);
+    Near(f.axis.status().reference_velocity_turns_s, 0.0f, 1e-6f,
+         "start position holds zero ref velocity");
+    Near(f.axis.status().reference_acceleration_turns_s2, 0.0f, 1e-6f,
+         "start position holds zero ref accel");
+
+    Check(f.Request(AxisRequestKind::kMove, 0.2f), "command 0.2 turn move");
+    if (filter_hz > 0.0f) {
+      // 刚发出 move 时参考不瞬跳，延迟到外环按 dt 推进。
+      const auto target_now = AxisControllerTestAccess::TargetPosition(f.axis);
+      Near(AxisControllerTestAccess::PositionDifference(
+               target_now.whole, target_now.fraction, 0, 0.0f),
+           0.0f, 1e-4f, "filtered move does not jump target on Request");
+    }
+
+    StepMetrics m{};
+    double rotor_turns = 0.0;
+    double rotor_vel = 0.0;
+    double iq_actual = 0.0;
+    const double dt = f.sample.pwm_dt;
+    for (unsigned step = 1; step <= 6000; ++step) {
+      const double elec_rad = rotor_turns * cfg.pole_pairs * kTwoPi;
+      const double i_alpha = -iq_actual * std::sin(elec_rad);
+      const double i_beta = iq_actual * std::cos(elec_rad);
+      f.SetCurrent(
+          static_cast<float>(i_alpha),
+          static_cast<float>(0.5 * (std::sqrt(3.0) * i_beta - i_alpha)));
+      f.sample.encoder_raw =
+          static_cast<uint16_t>(std::lround(rotor_turns * kCounts)) &
+          (kCounts - 1);
+      Check(f.Step().commit, "closed-loop step commits");
+      Check(f.axis.status().fault == AxisFault::kNone,
+            "closed-loop step stays fault-free");
+      const auto& st = f.axis.status();
+      m.peak_abs_iq = std::max(m.peak_abs_iq, std::abs(st.current.iq_a));
+      m.peak_pos_err =
+          std::max(m.peak_pos_err, std::abs(st.following_position_error_turns));
+      iq_actual = st.current.iq_target_a;
+      const double torque = iq_actual * cfg.torque_constant_nm_per_a -
+                            0.001 * (rotor_vel * kTwoPi);
+      const double accel = torque / (cfg.inertia_kg_m2 * kTwoPi);
+      rotor_vel += accel * dt;
+      rotor_turns += rotor_vel * dt;
+      m.max_turns = std::max(m.max_turns, static_cast<float>(rotor_turns));
+      m.min_turns = std::min(m.min_turns, static_cast<float>(rotor_turns));
+      if (step == 640) {
+        const auto target_32ms =
+            AxisControllerTestAccess::TargetPosition(f.axis);
+        m.ref_at_32ms = AxisControllerTestAccess::PositionDifference(
+            target_32ms.whole, target_32ms.fraction, 0, 0.0f);
+      }
+    }
+    m.final_turns = static_cast<float>(rotor_turns);
+    return m;
+  };
+
+  for (const auto mode :
+       {AxisConfig::kOuterLoopCombined, AxisConfig::kOuterLoopCascade}) {
+    const auto raw = run_closed_loop_step(mode, 0.0f);
+    const auto filtered = run_closed_loop_step(mode, 5.0f);
+    Check(filtered.peak_abs_iq < 0.6f * raw.peak_abs_iq,
+          "2nd-order filter cuts peak |Iq| cleanly");
+    Check(filtered.peak_pos_err < 0.25f * raw.peak_pos_err,
+          "2nd-order filter cuts peak position following error cleanly");
+    Check(filtered.max_turns <= 0.205f && filtered.min_turns >= -0.002f,
+          "2nd-order filter has negligible overshoot");
+    Near(filtered.final_turns, 0.2f, 0.005f, "filtered step settles to goal");
+    // 5 Hz 时 t = 1/(2π·5) ≈ 31.8 ms，临界阻尼位置参考应推进约 0.2·(1-2/e) ≈
+    // 0.053 turns。
+    Check(filtered.ref_at_32ms > 0.04f && filtered.ref_at_32ms < 0.07f,
+          "filtered reference exhibits expected 2nd-order phase lag");
+  }
+
+  // 2. 验证相对 move 语义、软限位钳制、不均匀更新与掉帧后平滑收敛。
+  AxisConfig cfg = MotorConfig();
+  cfg.outer_loop_mode = AxisConfig::kOuterLoopCascade;
+  cfg.pll_filter_hz = 120.0f;
+  cfg.cascade_position_kp = 18.0f;
+  cfg.velocity_kp = 0.4f;
+  cfg.velocity_ki = 1.0f;
+  cfg.trajectory_velocity_turns_s = 25.0f;
+  cfg.trajectory_accel_turns_s2 = 0.0f;
+  cfg.position_filter_hz = 10.0f;
+  cfg.soft_min_turns = -0.25f;
+  cfg.soft_max_turns = 0.35f;
+  cfg.following_position_turns = 0.5f;
+  cfg.following_timeout_ms = 200u;
+
+  AxisFixture f(cfg);
+  for (int i = 0; i < 20; ++i) {
+    Check(Off(f.Step()), "soft-travel idle warmup keeps bridge off");
+  }
+  Check(f.Request(AxisRequestKind::kSetPositionReference, 0.0f),
+        "set soft-travel reference");
+  Check(f.Request(AxisRequestKind::kStartPosition),
+        "start cascade position with soft travel");
+  f.Enable();
+
+  // 不均匀更新 + 18 ms
+  // 掉帧空窗期间，用近似刚体位置跟随确保不超跟随门限且参考连续。
+  const unsigned gaps_ms[] = {3u, 11u, 2u, 18u, 4u};
+  double sim_turns = 0.0;
+  float prev_ref = 0.0f;
+  for (unsigned idx = 0; idx < 5; ++idx) {
+    // 末次给出大 delta 测试软限位上限 0.35 钳制，前几次递增相对目标。
+    const float cmd_delta = (idx == 4u) ? 1.0f : 0.06f;
+    Check(f.Request(AxisRequestKind::kMove, cmd_delta),
+          "irregular/dropout move update accepted");
+    for (unsigned step = 0; step < gaps_ms[idx] * 20u; ++step) {
+      f.sample.encoder_raw =
+          static_cast<uint16_t>(std::lround(sim_turns * kCounts)) &
+          (kCounts - 1);
+      Check(f.Step().commit, "irregular move keeps committing");
+      const auto& st = f.axis.status();
+      Check(st.fault == AxisFault::kNone,
+            "no following fault across uneven update intervals");
+      sim_turns += st.reference_velocity_turns_s * f.sample.pwm_dt;
+      const auto t_pos = AxisControllerTestAccess::TargetPosition(f.axis);
+      const float cur_ref = AxisControllerTestAccess::PositionDifference(
+          t_pos.whole, t_pos.fraction, 0, 0.0f);
+      Check(std::abs(cur_ref - prev_ref) < 0.02f,
+            "target stays continuous across dropped command updates");
+      Check(cur_ref <= cfg.soft_max_turns + 1e-4f,
+            "filtered reference obeys clamped soft_max_turns");
+      prev_ref = cur_ref;
+    }
+  }
+  for (unsigned step = 0; step < 4000; ++step) {
+    f.sample.encoder_raw =
+        static_cast<uint16_t>(std::lround(sim_turns * kCounts)) & (kCounts - 1);
+    Check(f.Step().commit, "settle after irregular updates");
+    sim_turns += f.axis.status().reference_velocity_turns_s * f.sample.pwm_dt;
+  }
+  Near(prev_ref, 0.0f, 1.0f, "keeps compiler happy on loop read");
+  Near(f.axis.status().referenced_position_turns, cfg.soft_max_turns, 0.01f,
+       "clamped move settles at soft_max_turns");
+  Near(f.axis.status().reference_velocity_turns_s, 0.0f, 1e-3f,
+       "settled move zeros ref velocity");
+
+  // 3. 启停与切换衔接：反向 move、kVelocity -> kMove（双外环）、kReferenceStop
+  // 无反冲停稳、kStop 重启。 反向 move：先启动负向移动，运行 15 ms
+  // 取得负向速度后再下发反向 move。
+  Check(f.Request(AxisRequestKind::kMove, -0.5f), "reverse move from 0.35");
+  for (unsigned step = 0; step < 300; ++step) {
+    f.sample.encoder_raw =
+        static_cast<uint16_t>(std::lround(sim_turns * kCounts)) & (kCounts - 1);
+    Check(f.Step().commit, "reverse phase commits");
+    sim_turns += f.axis.status().reference_velocity_turns_s * f.sample.pwm_dt;
+  }
+  const float vel_before_retarget = f.axis.status().reference_velocity_turns_s;
+  const auto target_before_retarget =
+      AxisControllerTestAccess::TargetPosition(f.axis);
+  Check(vel_before_retarget < -0.5f, "moving in negative direction");
+  Check(f.Request(AxisRequestKind::kMove, 0.35f),
+        "retarget opposite direction mid-flight");
+  const auto target_after_retarget =
+      AxisControllerTestAccess::TargetPosition(f.axis);
+  Near(AxisControllerTestAccess::PositionDifference(
+           target_after_retarget.whole, target_after_retarget.fraction,
+           target_before_retarget.whole, target_before_retarget.fraction),
+       0.0f, 1e-6f, "retarget preserves target position continuously");
+  Near(f.axis.status().reference_velocity_turns_s, vel_before_retarget, 1e-6f,
+       "retarget preserves reference velocity continuously");
+  // 次外环节拍上位置仍靠负初速延续一拍后再平滑减速并回转（无速度阶跃）。
+  for (unsigned step = 0; step < 20; ++step) {
+    f.sample.encoder_raw =
+        static_cast<uint16_t>(std::lround(sim_turns * kCounts)) & (kCounts - 1);
+    Check(f.Step().commit, "first outer tick after reversal");
+    sim_turns += f.axis.status().reference_velocity_turns_s * f.sample.pwm_dt;
+  }
+  const float vel_after_first_tick = f.axis.status().reference_velocity_turns_s;
+  const auto target_after_first_tick =
+      AxisControllerTestAccess::TargetPosition(f.axis);
+  const float delta_first_tick = AxisControllerTestAccess::PositionDifference(
+      target_after_first_tick.whole, target_after_first_tick.fraction,
+      target_before_retarget.whole, target_before_retarget.fraction);
+  Check(delta_first_tick < 0.0f && vel_after_first_tick < 0.0f &&
+            vel_after_first_tick > vel_before_retarget,
+        "first outer tick decelerates smoothly without instant sign reversal");
+  Check(std::abs(vel_after_first_tick - vel_before_retarget) < 3.0f,
+        "reference velocity evolves continuously without step jump");
+
+  // kVelocity -> kMove 平滑接续（串联与单外环）及 kReferenceCurve ->
+  // kReferenceStop 无反冲停稳。
+  for (const auto mode :
+       {AxisConfig::kOuterLoopCascade, AxisConfig::kOuterLoopCombined}) {
+    AxisConfig handoff_cfg = MotorConfig();
+    handoff_cfg.outer_loop_mode = mode;
+    handoff_cfg.pll_filter_hz = 120.0f;
+    handoff_cfg.position_filter_hz = 10.0f;
+    handoff_cfg.trajectory_accel_turns_s2 = 0.0f;
+    handoff_cfg.velocity_limit_turns_s = 30.0f;
+    if (mode == AxisConfig::kOuterLoopCascade) {
+      handoff_cfg.cascade_position_kp = 10.0f;
+      handoff_cfg.velocity_kp = 0.5f;
+      handoff_cfg.trajectory_velocity_turns_s = 20.0f;
+    } else {
+      handoff_cfg.position_kp = 8.0f;
+      handoff_cfg.position_kd = 0.2f;
+    }
+    AxisFixture h(handoff_cfg);
+    for (int i = 0; i < 20; ++i) {
+      Check(Off(h.Step()), "handoff idle warmup keeps bridge off");
+    }
+    Check(h.Request(AxisRequestKind::kStartPosition), "start handoff test");
+    h.Enable();
+    double turns = 0.0;
+    Check(h.Request(AxisRequestKind::kVelocity, 2.0f),
+          "command steady velocity");
+    for (unsigned step = 0; step < 600; ++step) {
+      h.sample.encoder_raw =
+          static_cast<uint16_t>(std::lround(turns * kCounts)) & (kCounts - 1);
+      Check(h.Step().commit, "velocity run");
+      turns += 2.0 * h.sample.pwm_dt;
+    }
+    Check(h.Request(AxisRequestKind::kMove, 0.3f), "velocity to move handoff");
+    Check(h.axis.status().reference_velocity_turns_s > 0.5f,
+          "velocity -> move retains non-zero velocity state");
+    for (unsigned step = 0; step < 200; ++step) {
+      h.sample.encoder_raw =
+          static_cast<uint16_t>(std::lround(turns * kCounts)) & (kCounts - 1);
+      Check(h.Step().commit, "filtered move after velocity");
+      Check(h.axis.status().reference_velocity_turns_s > 0.0f,
+            "smooth handoff stays forward without negative spike");
+      turns += h.axis.status().reference_velocity_turns_s * h.sample.pwm_dt;
+    }
+
+    // 验证仅启用 position_filter_hz（无 trajectory_accel）时的 kReferenceStop
+    // 单调减速停稳。
+    if (mode == AxisConfig::kOuterLoopCombined) {
+      AxisRequest ref_req{AxisRequestKind::kReferenceCurve};
+      ref_req.ref_curve.config = {ReferenceCurveKind::kSine,
+                                  ReferenceCurveMode::kPosition, 0.1f, 2.0f};
+      ref_req.ref_curve.config.ramp_s = 0.0f;
+      Check(h.axis.Request(ref_req, h.sample), "start sine ref curve");
+      const double curve_base = turns;
+      for (unsigned step = 0; step < 500; ++step) {
+        // 连续推进机械位置至正向高速区后再触发 ref stop。
+        h.sample.encoder_raw =
+            static_cast<uint16_t>(std::lround(turns * kCounts)) & (kCounts - 1);
+        Check(h.Step().commit, "sine curve runs");
+        turns = curve_base +
+                0.1 * std::sin(kTwoPi * 2.0 * (step + 1) * h.sample.pwm_dt);
+      }
+      const float stop_v0 = h.axis.status().position.velocity_turns_s;
+      Check(stop_v0 > 0.3f, "ref curve has positive velocity before ref stop");
+      Check(h.Request(AxisRequestKind::kReferenceStop), "ref stop with filter");
+      float prev_v = h.axis.status().reference_velocity_turns_s;
+      Check(prev_v > 0.3f, "ref stop initializes filter velocity from v0");
+      for (unsigned step = 0; step < 3000; ++step) {
+        h.sample.encoder_raw =
+            static_cast<uint16_t>(std::lround(turns * kCounts)) & (kCounts - 1);
+        Check(h.Step().commit, "ref stop settles smoothly");
+        const float v = h.axis.status().reference_velocity_turns_s;
+        Check(v >= -1e-5f && v <= prev_v + 1e-4f,
+              "filter-assisted ref stop decelerates monotonically");
+        prev_v = v;
+        turns += v * h.sample.pwm_dt;
+      }
+      Near(h.axis.status().reference_velocity_turns_s, 0.0f, 1e-3f,
+           "filter-assisted ref stop settles to rest");
+
+      // kStop 关桥后再次启动保持零初速、无残留状态。
+      Check(h.Request(AxisRequestKind::kStop), "request stop");
+      bool stopped = false;
+      for (int k = 0; k < 40 && !stopped; ++k) {
+        stopped = Off(h.Step());
+      }
+      Check(stopped && h.axis.idle(), "axis stops cleanly to idle");
+      h.sample.pwm_enabled = false;
+      Check(h.Request(AxisRequestKind::kStartPosition),
+            "restart position after filtered stop");
+      h.Enable();
+      Near(h.axis.status().reference_velocity_turns_s, 0.0f, 1e-6f,
+           "restarted axis has clean zero ref velocity");
+    }
+  }
+}
 }  // namespace
 
 int main() {
@@ -3596,4 +3922,5 @@ int main() {
   TestCoggingStartupAsyncAndStallGuard();
   TestAudioStreamLifecycleAndBudget();
   TestToneRetriggerAndStartupServoRestore();
+  TestPositionInputFilterClosedLoopAndHandoffs();
 }

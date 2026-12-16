@@ -77,6 +77,7 @@ const QStringList guiWritableParamKeys{
     "position_integral_limit_nm",
     "trajectory_velocity_turns_s",
     "trajectory_accel_turns_s2",
+    "position_filter_hz",
 };
 
 bool validUid(const QString& uid) {

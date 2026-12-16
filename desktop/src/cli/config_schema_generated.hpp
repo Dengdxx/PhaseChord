@@ -8,10 +8,10 @@
 
 namespace bench::config_schema {
 
-inline constexpr std::uint32_t kVersion = 5u;
+inline constexpr std::uint32_t kVersion = 6u;
 inline constexpr int kTableSize = 256;
 inline constexpr int kHeaderBytes = 20;
-inline constexpr int kFieldCount = 70;
+inline constexpr int kFieldCount = 71;
 
 struct VersionPrefix {
   std::uint32_t version;
@@ -19,7 +19,7 @@ struct VersionPrefix {
 };
 
 inline constexpr VersionPrefix kVersionPrefixes[] = {
-    {1u, 44}, {2u, 64}, {3u, 68}, {4u, 69}, {5u, 70},
+    {1u, 44}, {2u, 64}, {3u, 68}, {4u, 69}, {5u, 70}, {6u, 71},
 };
 
 inline constexpr int VersionFieldCount(std::uint32_t version) {
@@ -742,6 +742,16 @@ inline constexpr Field kFields[kFieldCount] = {
         1.0,
         1.0,
         5u,
+    },
+    {
+        "assembly",
+        "position_filter_hz",
+        'f',
+        "Hz",
+        0.0,
+        200.0,
+        0.0,
+        6u,
     },
 };
 
