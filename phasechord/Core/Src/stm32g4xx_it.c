@@ -251,7 +251,6 @@ void DMA1_Channel2_IRQHandler(void)
 {
   /* USER CODE BEGIN DMA1_Channel2_IRQn 0 */
 #if PHASECHORD_ENCODER_ASYNC
-  EncoderSpi_HandleTxDmaIrq();
   return;
 #endif
   /* USER CODE END DMA1_Channel2_IRQn 0 */
@@ -447,9 +446,34 @@ void USART3_IRQHandler(void)
 
 /* USER CODE BEGIN 1 */
 #if PHASECHORD_ENCODER_ASYNC
-void TIM7_IRQHandler(void)
+void TIM3_IRQHandler(void)
 {
   EncoderSpi_HandleTimerIrq();
+}
+
+void DMA2_Channel1_IRQHandler(void)
+{
+  EncoderSpi_HandleChainIrq();
+}
+
+void DMA2_Channel2_IRQHandler(void)
+{
+  EncoderSpi_HandleChainIrq();
+}
+
+void DMA2_Channel3_IRQHandler(void)
+{
+  EncoderSpi_HandleChainIrq();
+}
+
+void DMA2_Channel4_IRQHandler(void)
+{
+  EncoderSpi_HandleChainIrq();
+}
+
+PHASECHORD_FAST_LOOP_FUNC void DMA2_Channel5_IRQHandler(void)
+{
+  EncoderSpi_HandleChainIrq();
 }
 #endif
 /* USER CODE END 1 */
