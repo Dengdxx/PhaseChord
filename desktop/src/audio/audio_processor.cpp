@@ -275,7 +275,9 @@ DecodeResult DecodeWithMediaFoundation(const QString& path) {
   } mfGuard;
 
   MfPtr<IMFSourceReader> reader;
-  const std::wstring widePath = QDir::toNativeSeparators(path).toStdWString();
+  const std::wstring widePath =
+      QDir::toNativeSeparators(QFileInfo(path).absoluteFilePath())
+          .toStdWString();
   if (FAILED(MFCreateSourceReaderFromURL(widePath.c_str(), nullptr,
                                          reader.put()))) {
     res.error = u"Windows 音频解码器无法打开或识别该文件。"_s;
