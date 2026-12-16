@@ -92,6 +92,9 @@ add_test(NAME isotp COMMAND isotp_test)
 add_executable(measurement_test board/measurement_test.c ../src/board/measurement.c)
 target_include_directories(measurement_test PRIVATE ../src)
 add_test(NAME measurement COMMAND measurement_test)
+add_executable(crash_record_test board/crash_record_test.c ../src/board/crash_record.c)
+target_include_directories(crash_record_test PRIVATE ../src)
+add_test(NAME crash_record COMMAND crash_record_test)
 foreach(profile_mode enabled disabled)
   add_executable(control_profile_${profile_mode}_test board/control_profile_test.c ../src/board/control_profile.c)
   target_include_directories(control_profile_${profile_mode}_test PRIVATE ../src)
@@ -151,7 +154,7 @@ add_test(NAME toolchain_selection COMMAND ${CMAKE_COMMAND}
   "-DTOOLCHAINS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../cmake/toolchains"
   -P "${CMAKE_CURRENT_SOURCE_DIR}/toolchains/toolchain_cases.cmake")
 # 基于 assert 的测试在所有构建配置中都必须执行断言。
-foreach(name position_estimator servo calibration servo_runtime tone tone_sequence audio_stream reference_curve config config_transfer axis_controller axis_no_audio axis_pwm_ready axis_observation servo_plant command console console_no_audio stream_wire isotp measurement pwm_timing encoder_pipeline encoder_schedule axis_stream encoder_spi can_protocol can_impedance can_transport toolchain)
+foreach(name position_estimator servo calibration servo_runtime tone tone_sequence audio_stream reference_curve config config_transfer axis_controller axis_no_audio axis_pwm_ready axis_observation servo_plant command console console_no_audio stream_wire isotp measurement crash_record pwm_timing encoder_pipeline encoder_schedule axis_stream encoder_spi can_protocol can_impedance can_transport toolchain)
   if(MSVC)
     target_compile_options(${name}_test PRIVATE /UNDEBUG)
   else()

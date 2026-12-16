@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include "board/control_profile.h"
+#include "board/crash_record.h"
 #include "board/critical.h"
 #include "communication/can.h"
 #include "communication/can_protocol.h"
@@ -512,6 +513,7 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
           "adc|spi|overrun|break "
           "timing status|reset telemetry "
           "status|on|off stream status|on|off "
+          "crash status|clear "
           "tone ch Hz V ms|stop|play startup|done|alert V "
           "audio start sample_hz V [q|d] [min_hz]|stop|status\"}\n");
 #else
@@ -527,7 +529,8 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
           "pwm a b c ms cal status|r|l|commutation|encoder|cogging inject "
           "adc|spi|overrun|break "
           "timing status|reset telemetry "
-          "status|on|off stream status|on|off\"}\n");
+          "status|on|off stream status|on|off "
+          "crash status|clear\"}\n");
 #endif
       return;
     case COMMAND_INFO: {
@@ -553,6 +556,16 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
       (void)phasechord::FormatAxisInfoReply(info, reply, capacity);
       return;
     }
+    case COMMAND_CRASH:
+      if (!std::strcmp(c.name, "status")) {
+        CrashSnapshot crash;
+        CrashRecord_GetSnapshot(&crash);
+        (void)phasechord::FormatCrashStatusReply(crash, reply, capacity);
+        return;
+      }
+      CrashRecord_ClearSaved();
+      ok = true;
+      break;
     case COMMAND_TIMING:
       if (!std::strcmp(c.name, "status")) {
 #if PHASECHORD_CONTROL_PROFILE

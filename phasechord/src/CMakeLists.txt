@@ -11,7 +11,7 @@ if(NOT PHASECHORD_CORDIC_PRECISION_CYCLES MATCHES "^[56]$")
   message(FATAL_ERROR "PHASECHORD_CORDIC_PRECISION_CYCLES 只支持 5 或 6")
 endif()
 
-add_library(phasechord_control STATIC motor/position_estimator.cpp motor/servo.cpp motor/calibration.cpp board/control_profile.c)
+add_library(phasechord_control STATIC motor/position_estimator.cpp motor/servo.cpp motor/calibration.cpp board/control_profile.c board/crash_record.c)
 target_include_directories(phasechord_control PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(phasechord_control PUBLIC cxx_std_17)
 target_compile_definitions(phasechord_control PUBLIC

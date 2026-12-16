@@ -87,7 +87,7 @@ TIM1 CH1、CH2、CH3 分别对应逻辑 A、B、C，相应的原理图电机端�
 
 | 区域 | 地址与容量 |
 | --- | --- |
-| SRAM（DMA 可达） | 从 `0x20000000` 起 22 KiB（`.data`/`.RamFunc`/`.bss` 与运行堆/栈，全部位于 DMA 可达区）。 |
+| SRAM（DMA 可达） | 从 `0x20000000` 起 22 KiB（`.data`/`.RamFunc`/`.bss`/`.noinit` 与运行堆/栈，全部位于 DMA 可达区；`.noinit` 用于保存跨非断电复位的异常现场）。 |
 | 原生 CCM SRAM | 从 `0x10000000` 起 10 KiB（`.ccmfunc` 快环代码，零等待取指，DMA 不可达）。 |
 | 应用 Flash | 从 `0x08000000` 起 124 KiB。 |
 | 配置页 | 第 62 页 `0x0801F000`、第 63 页 `0x0801F800`，各 2 KiB。见[配置记录格式](config-format.md#flash-记录布局)。 |

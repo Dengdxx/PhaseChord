@@ -30,6 +30,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "motor/axis.h"
+#include "board/crash_record.h"
 #include "board/g431_io.h"
 /* USER CODE END Includes */
 
@@ -82,6 +83,7 @@ int main(void)
   HAL_Init();
 
   /* USER CODE BEGIN Init */
+  CrashRecord_TargetBootInit();
   /* USER CODE END Init */
 
   /* Configure the system clock */
@@ -184,9 +186,13 @@ void Error_Handler(void)
   /* USER CODE BEGIN Error_Handler_Debug */
   /* 外设初始化可能早于 Axis_Init 失败，直接清 MOE/AOE 后关中断停机。
      若尚未打开 TIM1 时钟，MOE 仍是复位值 0。 */
+  const uint32_t bdtr_before = CrashRecord_DisableTim1Raw();
   G431_IO_DisableOutputs();
   /* User can add his own implementation to report the HAL error return state */
   __disable_irq();
+  CrashRecord_OnSoftwareFault(
+      CRASH_KIND_ERROR_HANDLER,
+      (uint32_t)(uintptr_t)__builtin_return_address(0), bdtr_before);
   while (1)
   {
   }

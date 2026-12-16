@@ -199,4 +199,59 @@ bool FormatTimingStatusReply(const ControlProfile_Snapshot* stats, char* reply,
       static_cast<unsigned long>(stats->max_irq_cycles));
   return CompleteReply(length, reply, capacity);
 }
+
+bool FormatCrashStatusReply(const CrashSnapshot& snapshot, char* reply,
+                            std::size_t capacity) {
+  const char* reset_reason =
+      CrashRecord_PrimaryResetName(snapshot.boot_reset_flags);
+  if (!snapshot.valid) {
+    const int length = std::snprintf(
+        reply, capacity,
+        "{\"ok\":true,\"valid\":false,\"reset_reason\":\"%s\","
+        "\"reset_flags\":%lu,\"ram_preserved\":%s,\"ram_only\":true}\n",
+        reset_reason, static_cast<unsigned long>(snapshot.boot_reset_flags),
+        JsonBool(snapshot.ram_preserved));
+    return CompleteReply(length, reply, capacity);
+  }
+  const auto& rec = snapshot.record;
+  const int length = std::snprintf(
+      reply, capacity,
+      "{\"ok\":true,\"valid\":true,\"reset_reason\":\"%s\","
+      "\"reset_flags\":%lu,\"ram_preserved\":%s,\"ram_only\":true,"
+      "\"kind\":\"%s\",\"frame_valid\":%s,"
+      "\"pc\":\"0x%08lx\",\"lr\":\"0x%08lx\",\"xpsr\":\"0x%08lx\","
+      "\"sp\":\"0x%08lx\",\"exc_return\":\"0x%08lx\","
+      "\"cfsr\":\"0x%08lx\",\"hfsr\":\"0x%08lx\",\"dfsr\":\"0x%08lx\","
+      "\"mmfar\":\"0x%08lx\",\"bfar\":\"0x%08lx\",\"afsr\":\"0x%08lx\","
+      "\"shcsr\":\"0x%08lx\",\"outputs_disabled\":%s,"
+      "\"bdtr_before\":\"0x%08lx\",\"bdtr_after\":\"0x%08lx\","
+      "\"crash_reset_flags\":%lu,\"build_revision\":\"%s\","
+      "\"build_type\":\"%s\"}\n",
+      reset_reason, static_cast<unsigned long>(snapshot.boot_reset_flags),
+      JsonBool(snapshot.ram_preserved),
+      CrashRecord_KindName(static_cast<CrashKind>(rec.kind)),
+      JsonBool(rec.frame_valid != 0u), static_cast<unsigned long>(rec.pc),
+      static_cast<unsigned long>(rec.lr), static_cast<unsigned long>(rec.xpsr),
+      static_cast<unsigned long>(rec.sp),
+      static_cast<unsigned long>(rec.exc_return),
+      static_cast<unsigned long>(rec.regs.cfsr),
+      static_cast<unsigned long>(rec.regs.hfsr),
+      static_cast<unsigned long>(rec.regs.dfsr),
+      static_cast<unsigned long>(rec.regs.mmfar),
+      static_cast<unsigned long>(rec.regs.bfar),
+      static_cast<unsigned long>(rec.regs.afsr),
+      static_cast<unsigned long>(rec.regs.shcsr),
+      JsonBool(rec.outputs_disabled != 0u),
+      static_cast<unsigned long>(rec.bdtr_before),
+      static_cast<unsigned long>(rec.bdtr_after),
+      static_cast<unsigned long>(rec.reset_flags_at_crash), rec.build_revision,
+      rec.build_type);
+  return CompleteReply(length, reply, capacity);
+}
 }  // namespace phasechord
+
+extern "C" const char* Axis_BuildRevision(void) {
+  return PHASECHORD_BUILD_REVISION;
+}
+
+extern "C" const char* Axis_BuildType(void) { return PHASECHORD_BUILD_TYPE; }

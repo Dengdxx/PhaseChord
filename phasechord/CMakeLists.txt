@@ -35,6 +35,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     src/board/g431_io.c
     src/board/measurement.c
     src/board/encoder_spi.c
+    src/board/crash_record_g431.c
     src/config/config_flash.c
     src/motor/axis.cpp
     src/communication/console.c

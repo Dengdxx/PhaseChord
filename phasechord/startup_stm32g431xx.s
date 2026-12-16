@@ -140,6 +140,93 @@ LoopForever:
  * @param  None
  * @retval : None
 */
+/**
+ * @brief 致命异常入口：零栈优先清 TIM1 MOE/AOE，修复越界 MSP 后交由 C 侧保存现场。
+ */
+    .section	.text.CrashTrampoline,"ax",%progbits
+	.global	CrashTrampoline_Nmi
+	.thumb_func
+	.type	CrashTrampoline_Nmi, %function
+CrashTrampoline_Nmi:
+	push	{r4, lr}
+	bl	ConfigFlash_HandleNmi
+	cbz	r0, 1f
+	pop	{r4, pc}
+1:
+	pop	{r4, lr}
+	movs	r0, #1
+	b	CrashTrampoline_Common
+	.size	CrashTrampoline_Nmi, .-CrashTrampoline_Nmi
+
+	.global	CrashTrampoline_HardFault
+	.thumb_func
+	.type	CrashTrampoline_HardFault, %function
+CrashTrampoline_HardFault:
+	movs	r0, #2
+	b	CrashTrampoline_Common
+	.size	CrashTrampoline_HardFault, .-CrashTrampoline_HardFault
+
+	.global	CrashTrampoline_MemManage
+	.thumb_func
+	.type	CrashTrampoline_MemManage, %function
+CrashTrampoline_MemManage:
+	movs	r0, #3
+	b	CrashTrampoline_Common
+	.size	CrashTrampoline_MemManage, .-CrashTrampoline_MemManage
+
+	.global	CrashTrampoline_BusFault
+	.thumb_func
+	.type	CrashTrampoline_BusFault, %function
+CrashTrampoline_BusFault:
+	movs	r0, #4
+	b	CrashTrampoline_Common
+	.size	CrashTrampoline_BusFault, .-CrashTrampoline_BusFault
+
+	.global	CrashTrampoline_UsageFault
+	.thumb_func
+	.type	CrashTrampoline_UsageFault, %function
+CrashTrampoline_UsageFault:
+	movs	r0, #5
+	b	CrashTrampoline_Common
+	.size	CrashTrampoline_UsageFault, .-CrashTrampoline_UsageFault
+
+	.thumb_func
+	.type	CrashTrampoline_Common, %function
+CrashTrampoline_Common:
+	cpsid	i
+	movs	r3, #0
+	ldr	r1, =0x40021060
+	ldr	r2, [r1]
+	tst	r2, #0x800
+	beq	1f
+	ldr	r1, =0x40012c44
+	ldr	r3, [r1]
+	bic	r2, r3, #0xc000
+	str	r2, [r1]
+	dsb
+1:
+	tst	lr, #4
+	ite	eq
+	mrseq	r1, msp
+	mrsne	r1, psp
+	mov	r2, lr
+	mrs	r12, msp
+	ldr	lr, =_sstack
+	add	lr, lr, #512
+	cmp	r12, lr
+	blo	2f
+	ldr	lr, =_estack
+	cmp	r12, lr
+	bls	3f
+2:
+	ldr	lr, =_estack
+	msr	msp, lr
+	dsb
+	isb
+3:
+	b	CrashRecord_OnCpuFault
+	.size	CrashTrampoline_Common, .-CrashTrampoline_Common
+
     .section	.text.Default_Handler,"ax",%progbits
 Default_Handler:
 Infinite_Loop:
@@ -159,11 +246,11 @@ Infinite_Loop:
 g_pfnVectors:
 	.word	_estack
 	.word	Reset_Handler
-	.word	NMI_Handler
-	.word	HardFault_Handler
-	.word	MemManage_Handler
-	.word	BusFault_Handler
-	.word	UsageFault_Handler
+	.word	CrashTrampoline_Nmi
+	.word	CrashTrampoline_HardFault
+	.word	CrashTrampoline_MemManage
+	.word	CrashTrampoline_BusFault
+	.word	CrashTrampoline_UsageFault
 	.word	0
 	.word	0
 	.word	0

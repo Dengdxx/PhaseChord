@@ -8,6 +8,7 @@
 #include <cstdint>
 
 #include "board/control_profile.h"
+#include "board/crash_record.h"
 #include "board/g431_io.h"
 #include "communication/can_impedance.h"
 
@@ -71,4 +72,16 @@ bool FormatCalibrationStatusReply(const ResistanceDiagnostics& diagnostics,
  * FormatAxisInfoReply。 */
 bool FormatTimingStatusReply(const ControlProfile_Snapshot* stats, char* reply,
                              std::size_t capacity);
+/** 拼装 crash status 的跨复位异常快照；ram_only 始终为 true。
+ * snapshot 须来自已拷贝的快照；reply 的前提和失败行为同 FormatAxisInfoReply。
+ */
+bool FormatCrashStatusReply(const CrashSnapshot& snapshot, char* reply,
+                            std::size_t capacity);
 }  // namespace phasechord
+
+extern "C" {
+/** 返回当前固件的构建提交身份字符串，供板层异常记录复用。 */
+const char* Axis_BuildRevision(void);
+/** 返回当前固件的构建类型字符串，供板层异常记录复用。 */
+const char* Axis_BuildType(void);
+}

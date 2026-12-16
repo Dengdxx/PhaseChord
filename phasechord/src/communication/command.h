@@ -50,7 +50,8 @@ typedef enum {
   COMMAND_REF_STOP,
   COMMAND_AUDIO_START,
   COMMAND_AUDIO_STOP,
-  COMMAND_AUDIO_STATUS
+  COMMAND_AUDIO_STATUS,
+  COMMAND_CRASH
 } CommandKind;
 
 enum {
@@ -86,7 +87,8 @@ typedef struct {
  * COMMAND_REF_STOP。
  * audio start <sample_hz> <volts> [q|d] [min_hz] 识别为 COMMAND_AUDIO_START，
  * audio stop / audio status 分别识别为 COMMAND_AUDIO_STOP /
- * COMMAND_AUDIO_STATUS。 空行、未知命令、参数不匹配、词长超过 39 个字符、超过 9
+ * COMMAND_AUDIO_STATUS；crash status / crash clear 识别为 COMMAND_CRASH。
+ * 空行、未知命令、参数不匹配、词长超过 39 个字符、超过 9
  * 个词， 或数字含无效后缀或非有限值时，返回零初始化的 COMMAND_INVALID。
  * 轴状态和参数量程由调用方检查。 */
 Command Command_Parse(const char *line);

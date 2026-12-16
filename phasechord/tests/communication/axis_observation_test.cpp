@@ -344,6 +344,56 @@ void TestImpedanceCommandReply() {
       FormatImpedanceCommandReply(rejected, nullptr, guarded + 1, length + 1));
   Check(std::strcmp(guarded + 1, fallback.c_str()) == 0);
 }
+
+void TestCrashStatus() {
+  char reply[kConsoleReplyCapacity];
+  CrashSnapshot empty{};
+  empty.boot_reset_flags = CRASH_RESET_BOR | CRASH_RESET_PIN;
+  empty.ram_preserved = false;
+  empty.valid = false;
+  Check(FormatCrashStatusReply(empty, reply, sizeof(reply)));
+  Check(std::string(reply) ==
+        "{\"ok\":true,\"valid\":false,\"reset_reason\":\"bor\","
+        "\"reset_flags\":6,\"ram_preserved\":false,\"ram_only\":true}\n");
+
+  CrashSnapshot snapshot{};
+  snapshot.boot_reset_flags = CRASH_RESET_SOFT | CRASH_RESET_PIN;
+  snapshot.ram_preserved = true;
+  snapshot.valid = true;
+  const uint32_t frame[8] = {1u, 2u,          3u,          4u,
+                             5u, 0x08001235u, 0x08004568u, 0x61000000u};
+  const CrashFaultRegs regs = {0x00020000u, 0x40000000u, 0x00000001u,
+                               0x20007f00u, 0xe000ed38u, 0x00000008u,
+                               0x00070008u};
+  CrashRecord_Store(&snapshot.record, CRASH_KIND_HARD_FAULT, frame, 0x20005700u,
+                    0xfffffff9u, 0u, &regs, CRASH_RESET_PIN, 0x0000c222u,
+                    0x00000222u, true, "abcdef012345", "Release");
+  Check(FormatCrashStatusReply(snapshot, reply, sizeof(reply)));
+  const std::string json(reply);
+  Check(
+      json ==
+      "{\"ok\":true,\"valid\":true,\"reset_reason\":\"soft\","
+      "\"reset_flags\":10,\"ram_preserved\":true,\"ram_only\":true,"
+      "\"kind\":\"hard_fault\",\"frame_valid\":true,"
+      "\"pc\":\"0x08004568\",\"lr\":\"0x08001235\",\"xpsr\":\"0x61000000\","
+      "\"sp\":\"0x20005700\",\"exc_return\":\"0xfffffff9\","
+      "\"cfsr\":\"0x00020000\",\"hfsr\":\"0x40000000\",\"dfsr\":\"0x00000001\","
+      "\"mmfar\":\"0x20007f00\",\"bfar\":\"0xe000ed38\",\"afsr\":"
+      "\"0x00000008\","
+      "\"shcsr\":\"0x00070008\",\"outputs_disabled\":true,"
+      "\"bdtr_before\":\"0x0000c222\",\"bdtr_after\":\"0x00000222\","
+      "\"crash_reset_flags\":2,\"build_revision\":\"abcdef012345\","
+      "\"build_type\":\"Release\"}\n");
+
+  std::memset(reply, '#', sizeof(reply));
+  Check(!FormatCrashStatusReply(snapshot, reply, json.size()));
+  Check(reply[0] == '\0' && reply[json.size()] == '#');
+  Check(FormatCrashStatusReply(snapshot, reply, json.size() + 1));
+  Check(std::string(reply) == json);
+
+  Check(Axis_BuildRevision() != nullptr && Axis_BuildRevision()[0] != '\0');
+  Check(Axis_BuildType() != nullptr && Axis_BuildType()[0] != '\0');
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -359,6 +409,7 @@ int main(int argc, char** argv) {
     TestCapacity();
     TestCalibrationStatus();
     TestTimingStatus();
+    TestCrashStatus();
   } else if (!std::strcmp(name, "info")) {
     TestInfo();
   } else if (!std::strcmp(name, "capacity")) {

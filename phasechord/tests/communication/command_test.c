@@ -217,5 +217,16 @@ int main(void) {
   for (unsigned i = 0; i < sizeof(bad_audio) / sizeof(bad_audio[0]); ++i) {
     assert(Command_Parse(bad_audio[i]).kind == COMMAND_INVALID);
   }
+
+  /* crash status|clear 命令解析。 */
+  const Command crash_status = Command_Parse("crash status");
+  assert(crash_status.kind == COMMAND_CRASH &&
+         strcmp(crash_status.name, "status") == 0);
+  const Command crash_clear = Command_Parse(" crash clear \r\n");
+  assert(crash_clear.kind == COMMAND_CRASH &&
+         strcmp(crash_clear.name, "clear") == 0);
+  assert(Command_Parse("crash").kind == COMMAND_INVALID);
+  assert(Command_Parse("crash reset").kind == COMMAND_INVALID);
+  assert(Command_Parse("crash status 1").kind == COMMAND_INVALID);
   return 0;
 }
