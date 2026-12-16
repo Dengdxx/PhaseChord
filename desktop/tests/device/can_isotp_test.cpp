@@ -535,7 +535,7 @@ void TestCliOverCan() {
               !board->periodic_telemetry,
           QStringLiteral("CLI telemetry off failed"));
 
-  // 完整 v5 配置跨 CAN 管理通道读取。
+  // 完整 v6 配置跨 CAN 管理通道读取。
   QTemporaryDir tmpDir;
   Require(tmpDir.isValid(), QStringLiteral("temporary dir unavailable"));
   const QString backupPath =
@@ -549,12 +549,14 @@ void TestCliOverCan() {
                     cliConsole) == 0,
       QStringLiteral("CLI config backup over CAN failed"));
   const auto backupJson = bench::loadJson(backupPath);
+  const auto backupAssembly = backupJson["parameters"]["assembly"].toObject();
   Require(backupJson.value(QStringLiteral("config_version")).toInt() ==
                   static_cast<int>(phasechord::kConfigVersion) &&
               backupJson["parameters"]["board"]["can_fd"] == 1 &&
-              backupJson["parameters"]["assembly"]["outer_loop_mode"] == 1 &&
-              backupJson["parameters"]["assembly"].toObject().contains(
-                  QStringLiteral("position_filter_hz")) &&
+              backupAssembly[QStringLiteral("outer_loop_mode")] == 1 &&
+              backupAssembly.contains(QStringLiteral("position_filter_hz")) &&
+              backupAssembly.contains(
+                  QStringLiteral("trajectory_decel_turns_s2")) &&
               backupJson.value(QStringLiteral("assembly")).toString() ==
                   QStringLiteral("bench-can"),
           QStringLiteral("CAN config backup JSON incomplete"));

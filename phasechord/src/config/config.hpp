@@ -168,6 +168,9 @@ struct AxisConfig {
   // 二阶位置输入滤波带宽 Hz；0 关闭，正值时对 move
   // 启用临界阻尼二阶参考滤波（不承诺 jerk 有界）。
   float position_filter_hz = config_schema::defaults::kPositionFilterHz;
+  // 独立轨迹减速度（圈/s²）；0 表示沿用 trajectory_accel_turns_s2。
+  float trajectory_decel_turns_s2 =
+      config_schema::defaults::kTrajectoryDecelTurnsS2;
 };
 
 // 校验字段范围及跨字段约束（ADC 区间、软限位、前馈依赖、PWM 时序）。
@@ -188,7 +191,7 @@ constexpr std::size_t kConfigRecordSize = config_schema::kRecordSize;
 // 编码当前版本记录（头部、负载与 CRC），不写入对齐填充和末尾提交双字。
 // record 至少 kConfigRecordSize 字节；sequence 由保存流程递增，跨页比较新旧。
 void ConfigEncodeRecord(const AxisConfig& config, std::uint8_t* record, std::uint32_t sequence = 0);
-// 解码 v1–v6 记录，旧版缺失的字段取默认值。
+// 解码 v1–v7 记录，旧版缺失的字段取默认值。
 // size 须等于头部和负载的总长度。
 // 头部、长度或 CRC 无效时返回 false，保留 config。
 // 若记录有效但配置超出约束，返回 false 并覆盖 config。
@@ -208,7 +211,7 @@ struct ConfigFlashIo {
   bool (*program)(void*, unsigned page, std::size_t offset, std::uint64_t value);
 };
 
-// 读取两页中序号最新且通过校验的 v1–v6 记录，须提供有效的 read 回调。
+// 读取两页中序号最新且通过校验的 v1–v7 记录，须提供有效的 read 回调。
 // 两页都不可用时将 config 设为默认值并返回 false。
 bool ConfigLoad(const ConfigFlashIo& io, AxisConfig& config);
 // 保存配置并最后写提交双字；已有有效记录时写入另一页，保留该记录。

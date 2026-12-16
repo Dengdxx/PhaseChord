@@ -69,6 +69,32 @@ float PhasePeak(const G431_Snapshot& s) {
   return std::max({std::abs(s.phase[0].amps), std::abs(s.phase[1].amps),
                    std::abs(s.phase[0].amps + s.phase[1].amps)});
 }
+// 按独立加/减速度约束单拍速度变化：远离零用 accel，趋近零用 decel；
+// 单拍跨零时先按 decel 消耗归零时间，余下时间按 accel 反向加速。
+float StepBoundedVelocity(float previous, float requested, float accel,
+                          float decel, float dt) {
+  const float max_acc = accel * dt;
+  const float max_dec = decel * dt;
+  if (previous > 0.0f) {
+    if (requested >= previous) {
+      return std::min(requested, previous + max_acc);
+    }
+    if (requested >= 0.0f || previous >= max_dec) {
+      return std::max(requested, previous - max_dec);
+    }
+    return std::max(requested, -accel * (dt - previous / decel));
+  }
+  if (previous < 0.0f) {
+    if (requested <= previous) {
+      return std::max(requested, previous - max_acc);
+    }
+    if (requested <= 0.0f || -previous >= max_dec) {
+      return std::min(requested, previous + max_dec);
+    }
+    return std::min(requested, accel * (dt + previous / decel));
+  }
+  return std::clamp(requested, -max_acc, max_acc);
+}
 }  // namespace
 
 const char* AxisStateName(AxisState state) {
@@ -624,6 +650,13 @@ bool AxisController::TrajectoryEnabled() const {
          (!tracking_move_ || config_.trajectory_velocity_turns_s > 0.0f);
 }
 
+// 未单独配置减速度时沿用轨迹加速度，保证旧配置升级行为不变。
+float AxisController::TrajectoryDecel() const {
+  return config_.trajectory_decel_turns_s2 > 0.0f
+             ? config_.trajectory_decel_turns_s2
+             : config_.trajectory_accel_turns_s2;
+}
+
 // move 位置跟踪启用正带宽二阶滤波时优先按二阶参考滤波推进；velocity 与
 // ref stop 仍沿用轨迹加速度。
 bool AxisController::PositionFilterEnabled() const {
@@ -655,39 +688,67 @@ void AxisController::UpdateReference(float dt) {
     return;
   }
   float requested_velocity = velocity_target_;
-  const float accel = TrajectoryEnabled() ? config_.trajectory_accel_turns_s2 : 0.0f;
+  const float accel =
+      TrajectoryEnabled() ? config_.trajectory_accel_turns_s2 : 0.0f;
+  const float decel = accel > 0.0f ? TrajectoryDecel() : 0.0f;
   const float previous_velocity = status_.reference_velocity_turns_s;
   float remaining = goal_.Difference(target_);
   bool finite_goal = tracking_move_;
   if (SoftTravelEnabled() && !finite_goal && requested_velocity != 0.0f) {
     // velocity 模式没有终点：把同方向的软限位当作刹车目标。
-    const float edge = requested_velocity > 0.0f ? config_.soft_max_turns : config_.soft_min_turns;
+    const float edge = requested_velocity > 0.0f ? config_.soft_max_turns
+                                                 : config_.soft_min_turns;
     remaining = direct_velocity_ ? edge - status_.referenced_position_turns
                                  : edge - position_reference_value_ -
                                        target_.Difference(position_reference_);
-    if (remaining * requested_velocity <= 0.0f) { remaining = 0.0f; }
+    if (remaining * requested_velocity <= 0.0f) {
+      remaining = 0.0f;
+    }
     finite_goal = true;
   }
   if (accel > 0.0f && finite_goal) {
-    const float speed = tracking_move_ ? config_.trajectory_velocity_turns_s
-                                       : std::abs(requested_velocity);
-    // 预留下一拍位移与刹车距离；radicand 由 v² = 2as 反解可用速度。
-    const float signed_previous = remaining < 0.0f ? -previous_velocity : previous_velocity;
-    const float half_step = 0.5f * accel * dt;
-    const float radicand = half_step * half_step +
-      2.0f * accel * std::abs(remaining) - accel * dt * signed_previous;
-    const float braking_speed = std::max(0.0f, std::sqrt(std::max(0.0f, radicand)) - half_step);
-    requested_velocity = std::copysign(std::min(speed, braking_speed), remaining);
+    if (remaining == 0.0f) {
+      requested_velocity = 0.0f;
+    } else {
+      const float speed = tracking_move_ ? config_.trajectory_velocity_turns_s
+                                         : std::abs(requested_velocity);
+      // 预留下一拍位移与刹车距离；radicand 由 v² = 2ds 反解可用速度。
+      const float signed_previous =
+          remaining < 0.0f ? -previous_velocity : previous_velocity;
+      const float half_step = 0.5f * decel * dt;
+      const float radicand = half_step * half_step +
+                             2.0f * decel * std::abs(remaining) -
+                             decel * dt * signed_previous;
+      const float braking_speed =
+          std::max(0.0f, std::sqrt(std::max(0.0f, radicand)) - half_step);
+      requested_velocity =
+          std::copysign(std::min(speed, braking_speed), remaining);
+    }
   }
   float next_velocity = requested_velocity;
   float delta = next_velocity * dt;
   if (accel > 0.0f) {
-    // 限制每拍速度增量，并按前后速度的梯形均值推进位置。
-    next_velocity = previous_velocity +
-      std::clamp(requested_velocity - previous_velocity, -accel * dt, accel * dt);
-    delta = 0.5f * (previous_velocity + next_velocity) * dt;
-    if (finite_goal && std::abs(previous_velocity) <= accel * dt &&
-        std::abs(remaining) <= 0.5f * accel * dt * dt) {
+    // 按独立加/减速度限制每拍速度增量，再对单调段梯形积分、跨零段分两段积分。
+    next_velocity = StepBoundedVelocity(previous_velocity, requested_velocity,
+                                        accel, decel, dt);
+    if ((previous_velocity > 0.0f && next_velocity < 0.0f) ||
+        (previous_velocity < 0.0f && next_velocity > 0.0f)) {
+      // 跨零拍按前段 decel 归零、后段 accel 反向加速计算精确位移。
+      const float t_dec = std::abs(previous_velocity) / decel;
+      const float t_rem = std::max(0.0f, dt - t_dec);
+      const float t_acc = std::min(t_rem, std::abs(next_velocity) / accel);
+      delta = 0.5f * previous_velocity * t_dec +
+              next_velocity * (t_rem - 0.5f * t_acc);
+    } else {
+      delta = 0.5f * (previous_velocity + next_velocity) * dt;
+    }
+    const float snap_min = 0.5f * std::min(accel, decel) * dt * dt;
+    const float snap_limit =
+        (previous_velocity * remaining >= 0.0f)
+            ? std::max(snap_min, 0.5f * std::abs(previous_velocity) * dt)
+            : snap_min;
+    if (finite_goal && std::abs(previous_velocity) <= decel * dt &&
+        std::abs(remaining) <= snap_limit) {
       // 低速且足够接近目标时直接对齐，并把规划速度置零，避免来回修正。
       delta = remaining;
       next_velocity = 0.0f;
@@ -1289,8 +1350,7 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
                                     config_.velocity_limit_turns_s);
         status_.reference_velocity_turns_s = v0;
         if (!direct_velocity_) {
-          float delta =
-              (v0 * std::abs(v0)) / (2.0f * config_.trajectory_accel_turns_s2);
+          float delta = (v0 * std::abs(v0)) / (2.0f * TrajectoryDecel());
           if (SoftTravelEnabled()) {
             const float current = status_.referenced_position_turns;
             delta = std::clamp(

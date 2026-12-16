@@ -113,6 +113,7 @@ void SerialSession::select(Source source) {
     parameters["velocity_ki"] = 0.1;
     parameters["velocity_integral_limit_nm"] = 0;
     parameters["position_filter_hz"] = 0;
+    parameters["trajectory_decel_turns_s2"] = 0;
     parameters["trajectory_velocity_turns_s"] = 0.25;
     simulated_parameters_.insert(source, parameters);
     QJsonArray nodes;

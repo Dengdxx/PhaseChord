@@ -3862,6 +3862,422 @@ void TestPositionInputFilterClosedLoopAndHandoffs() {
     }
   }
 }
+
+void TestAsymmetricTrajectoryDeceleration() {
+  struct Stats {
+    float max_accel_seen = 0.0f;
+    float max_decel_seen = 0.0f;
+    float peak_speed = 0.0f;
+    float min_target = 0.0f;
+    float max_target = 0.0f;
+    unsigned accel_ticks = 0;
+    unsigned decel_ticks = 0;
+    unsigned zero_crossings = 0;
+  };
+
+  auto check_and_step = [](AxisFixture& f, float origin_turns, float accel,
+                           float decel, unsigned fast_steps, bool track_ref,
+                           double& enc_turns, Stats& stats) {
+    // 用 1.05 ms 作为外环节拍间隔上界，吸收 float32 累加到 kPositionPeriodS
+    // 的微漂移。
+    constexpr float kMaxOuterDt = 0.00105f;
+    const auto t0 = AxisControllerTestAccess::TargetPosition(f.axis);
+    float prev_target = AxisControllerTestAccess::PositionDifference(
+                            t0.whole, t0.fraction, 0, 0.0f) -
+                        origin_turns;
+    float prev_v = f.axis.status().reference_velocity_turns_s;
+    stats.min_target = std::min(stats.min_target, prev_target);
+    stats.max_target = std::max(stats.max_target, prev_target);
+
+    for (unsigned i = 0; i < fast_steps; ++i) {
+      f.sample.encoder_raw =
+          static_cast<uint16_t>(std::lround(enc_turns * kCounts)) &
+          (kCounts - 1);
+      Check(f.Step().commit, "asymmetric trajectory step commits");
+      const auto& st = f.axis.status();
+      Check(st.fault == AxisFault::kNone,
+            "asymmetric trajectory stays fault-free");
+      const auto tn = AxisControllerTestAccess::TargetPosition(f.axis);
+      const float cur_target = AxisControllerTestAccess::PositionDifference(
+                                   tn.whole, tn.fraction, 0, 0.0f) -
+                               origin_turns;
+      if (track_ref) {
+        enc_turns = cur_target + origin_turns;
+      }
+      const float cur_v = st.reference_velocity_turns_s;
+      const float dv = cur_v - prev_v;
+      const float dp = cur_target - prev_target;
+      stats.peak_speed = std::max(stats.peak_speed, std::abs(cur_v));
+      stats.min_target = std::min(stats.min_target, cur_target);
+      stats.max_target = std::max(stats.max_target, cur_target);
+
+      const bool updated = std::abs(dv) > 1e-7f || std::abs(dp) > 1e-7f;
+      if (updated) {
+        Check(
+            std::abs(dp) <=
+                std::max(std::abs(prev_v), std::abs(cur_v)) * kMaxOuterDt +
+                    0.5f * std::min(accel, decel) * kMaxOuterDt * kMaxOuterDt +
+                    1e-5f,
+            "target position step obeys velocity bound");
+        if (prev_v * cur_v < -1e-10f) {
+          ++stats.zero_crossings;
+          const float t_rem = kMaxOuterDt - std::abs(prev_v) / decel;
+          Check(t_rem > 0.0f && std::abs(cur_v) <= accel * t_rem + 2e-3f,
+                "zero-crossing velocity splits decel then accel cleanly");
+          Check(std::abs(st.reference_acceleration_turns_s2) <=
+                    std::max(accel, decel) + 0.1f,
+                "zero-crossing acceleration stays within bounds");
+        } else if (std::abs(dv) > 1e-6f) {
+          const bool accelerating =
+              (prev_v == 0.0f && cur_v != 0.0f) ||
+              (cur_v != 0.0f && std::abs(cur_v) > std::abs(prev_v));
+          const float limit = accelerating ? accel : decel;
+          Check(std::abs(dv) <= limit * kMaxOuterDt + 1e-3f,
+                accelerating ? "per-tick delta v obeys accel limit"
+                             : "per-tick delta v obeys decel limit");
+          const float mag_a = std::abs(st.reference_acceleration_turns_s2);
+          Check(mag_a <= limit + 0.1f,
+                accelerating ? "reported acceleration obeys accel limit"
+                             : "reported acceleration obeys decel limit");
+          if (accelerating) {
+            ++stats.accel_ticks;
+            stats.max_accel_seen = std::max(stats.max_accel_seen, mag_a);
+          } else {
+            ++stats.decel_ticks;
+            stats.max_decel_seen = std::max(stats.max_decel_seen, mag_a);
+          }
+        }
+      }
+      prev_v = cur_v;
+      prev_target = cur_target;
+    }
+  };
+
+  auto run_move_case = [&](float accel, float decel, float vmax, float move,
+                           unsigned fast_steps) {
+    auto cfg = MotorConfig();
+    cfg.trajectory_accel_turns_s2 = accel;
+    cfg.trajectory_decel_turns_s2 = decel;
+    cfg.trajectory_velocity_turns_s = vmax;
+    AxisFixture f(cfg);
+    Check(f.Request(AxisRequestKind::kStartPosition), "start position");
+    f.Enable();
+    double enc_turns = 0.0;
+    Stats stats{};
+    const float eff_decel = decel > 0.0f ? decel : accel;
+    Check(f.Request(AxisRequestKind::kMove, move), "issue test move");
+    check_and_step(f, 0.0f, accel, eff_decel, fast_steps, true, enc_turns,
+                   stats);
+    const auto tend = AxisControllerTestAccess::TargetPosition(f.axis);
+    const float final_target = AxisControllerTestAccess::PositionDifference(
+        tend.whole, tend.fraction, 0, 0.0f);
+    Near(final_target, move, 2e-4f, "move reaches destination");
+    Near(f.axis.status().reference_velocity_turns_s, 0.0f, 1e-6f,
+         "move settles with zero velocity");
+    Near(f.axis.status().reference_acceleration_turns_s2, 0.0f, 1e-6f,
+         "move settles with zero acceleration");
+    return stats;
+  };
+
+  // 1. 默认减速度为 0 时沿用 trajectory_accel_turns_s2 对称加减速。
+  {
+    const auto s = run_move_case(20.0f, 0.0f, 2.0f, 0.5f, 10000);
+    Check(s.max_accel_seen > 19.5f && s.max_decel_seen > 19.5f,
+          "decel=0 falls back to symmetric accel/decel");
+    Check(s.min_target >= -1e-5f && s.max_target <= 0.5f + 1e-5f,
+          "default symmetric move has zero overshoot");
+  }
+
+  // 2. 长距离梯形运动：校验正反不对称加减速斜率与加减速时长比。
+  {
+    const auto slow_brake = run_move_case(40.0f, 10.0f, 4.0f, 2.0f, 20000);
+    Near(slow_brake.peak_speed, 4.0f, 1e-4f, "slow brake hits cruise speed");
+    Check(
+        slow_brake.max_accel_seen > 39.0f && slow_brake.max_decel_seen <= 10.1f,
+        "slow brake accelerates fast and brakes slowly");
+    Check(slow_brake.decel_ticks > 3u * slow_brake.accel_ticks,
+          "slow brake takes ~4x longer to decelerate than accelerate");
+    Check(slow_brake.min_target >= -1e-5f &&
+              slow_brake.max_target <= 2.0f + 1e-5f,
+          "slow brake trapezoidal move has zero overshoot");
+
+    const auto fast_brake = run_move_case(10.0f, 40.0f, 4.0f, 2.0f, 20000);
+    Near(fast_brake.peak_speed, 4.0f, 1e-4f, "fast brake hits cruise speed");
+    Check(
+        fast_brake.max_accel_seen <= 10.1f && fast_brake.max_decel_seen > 39.0f,
+        "fast brake accelerates slowly and brakes hard");
+    Check(fast_brake.accel_ticks > 3u * fast_brake.decel_ticks,
+          "fast brake takes ~4x longer to accelerate than decelerate");
+    Check(fast_brake.min_target >= -1e-5f &&
+              fast_brake.max_target <= 2.0f + 1e-5f,
+          "fast brake trapezoidal move has zero overshoot");
+  }
+
+  // 3. 短距与微距三角轨迹：检验峰值速度 sqrt(2*a*d*R/(a+d)) 与零超调停稳。
+  for (const auto pair : std::array<std::pair<float, float>, 2>{{
+           {80.0f, 5.0f},
+           {5.0f, 80.0f},
+       }}) {
+    const float a = pair.first;
+    const float d = pair.second;
+    const auto tri = run_move_case(a, d, 10.0f, 0.05f, 8000);
+    const float expected_peak = std::sqrt(2.0f * a * d * 0.05f / (a + d));
+    Near(tri.peak_speed, expected_peak, 0.06f,
+         "triangular move matches asymmetric peak velocity");
+    Check(tri.min_target >= -1e-5f && tri.max_target <= 0.05f + 1e-5f,
+          "triangular move stays monotonic without overshoot");
+
+    const auto tiny = run_move_case(a, d, 10.0f, 0.0005f, 4000);
+    Check(tiny.min_target >= -1e-5f && tiny.max_target <= 0.0005f + 1e-5f,
+          "tiny asymmetric move settles cleanly without chatter");
+  }
+
+  // 4 & 5. 非零初速同向长/短位移与反向重定目标。
+  for (const auto pair : std::array<std::pair<float, float>, 2>{{
+           {50.0f, 8.0f},
+           {8.0f, 50.0f},
+       }}) {
+    const float a = pair.first;
+    const float d = pair.second;
+    auto cfg = MotorConfig();
+    cfg.trajectory_accel_turns_s2 = a;
+    cfg.trajectory_decel_turns_s2 = d;
+    cfg.trajectory_velocity_turns_s = 4.0f;
+    AxisFixture f(cfg);
+    Check(f.Request(AxisRequestKind::kStartPosition), "start nonzero vel");
+    f.Enable();
+    double enc_turns = 0.0;
+    Stats s{};
+    Check(f.Request(AxisRequestKind::kVelocity, 3.0f), "spin to +3.0 turns/s");
+    check_and_step(f, 0.0f, a, d, 10000, true, enc_turns, s);
+    Near(f.axis.status().reference_velocity_turns_s, 3.0f, 1e-5f,
+         "velocity reaches +3.0 before move handoff");
+
+    // 反向 move (-0.5 turns)：先按 d 减速过零，再按 a 反向加速，再按 d
+    // 制动停稳。
+    const auto t_before = AxisControllerTestAccess::TargetPosition(f.axis);
+    const auto meas_rev = f.axis.status().position;
+    const float p0 = AxisControllerTestAccess::PositionDifference(
+        meas_rev.whole_turns, meas_rev.fractional_turns, 0, 0.0f);
+    Check(f.Request(AxisRequestKind::kMove, -0.5f), "reverse move from +3.0");
+    Near(f.axis.status().reference_velocity_turns_s, 3.0f, 1e-6f,
+         "reverse move retains initial velocity without jump");
+    const auto t_req = AxisControllerTestAccess::TargetPosition(f.axis);
+    Near(AxisControllerTestAccess::PositionDifference(
+             t_req.whole, t_req.fraction, t_before.whole, t_before.fraction),
+         0.0f, 1e-6f, "reverse move retains target position on Request");
+    Stats rev_stats{};
+    check_and_step(f, p0, a, d, 30000, true, enc_turns, rev_stats);
+    Check(rev_stats.zero_crossings >= 1u,
+          "reverse move crosses zero smoothly in-flight");
+    Near(AxisControllerTestAccess::PositionDifference(
+             AxisControllerTestAccess::TargetPosition(f.axis).whole,
+             AxisControllerTestAccess::TargetPosition(f.axis).fraction,
+             meas_rev.whole_turns, meas_rev.fractional_turns),
+         -0.5f, 2e-4f, "reverse move lands on relative -0.5 target");
+    Near(f.axis.status().reference_velocity_turns_s, 0.0f, 1e-6f,
+         "reverse move settles at rest");
+  }
+
+  // 非零初速同向远目标 (move +1.5) 与制动距离内短目标 (move +0.1)。
+  {
+    auto cfg = MotorConfig();
+    cfg.trajectory_accel_turns_s2 = 40.0f;
+    cfg.trajectory_decel_turns_s2 = 8.0f;
+    cfg.trajectory_velocity_turns_s = 4.0f;
+    AxisFixture f(cfg);
+    Check(f.Request(AxisRequestKind::kStartPosition), "start forward handoff");
+    f.Enable();
+    double enc_turns = 0.0;
+    Stats s{};
+    Check(f.Request(AxisRequestKind::kVelocity, 3.0f), "ramp to +3.0");
+    check_and_step(f, 0.0f, 40.0f, 8.0f, 4000, true, enc_turns, s);
+    const float base_far = AxisControllerTestAccess::PositionDifference(
+        f.axis.status().position.whole_turns,
+        f.axis.status().position.fractional_turns, 0, 0.0f);
+    Check(f.Request(AxisRequestKind::kMove, 1.5f), "forward move +1.5");
+    Stats far_stats{};
+    check_and_step(f, base_far, 40.0f, 8.0f, 20000, true, enc_turns, far_stats);
+    Check(far_stats.max_target <= 1.5f + 1e-4f,
+          "nonzero vel long move hits goal without overshoot");
+    Near(AxisControllerTestAccess::PositionDifference(
+             AxisControllerTestAccess::TargetPosition(f.axis).whole,
+             AxisControllerTestAccess::TargetPosition(f.axis).fraction, 0,
+             0.0f) -
+             base_far,
+         1.5f, 2e-4f, "nonzero vel long move settles cleanly");
+
+    // 制动距离 9/(2*8)=0.5625 > 0.1：立即减速越过目标、平滑反向并折返停稳在
+    // +0.1。
+    Check(f.Request(AxisRequestKind::kVelocity, 3.0f), "ramp again to +3.0");
+    check_and_step(f, 0.0f, 40.0f, 8.0f, 4000, true, enc_turns, s);
+    const float base_short = AxisControllerTestAccess::PositionDifference(
+        f.axis.status().position.whole_turns,
+        f.axis.status().position.fractional_turns, 0, 0.0f);
+    Check(f.Request(AxisRequestKind::kMove, 0.1f),
+          "short move inside braking distance");
+    Stats short_stats{};
+    check_and_step(f, base_short, 40.0f, 8.0f, 30000, true, enc_turns,
+                   short_stats);
+    Check(short_stats.max_target > 0.5f && short_stats.zero_crossings >= 1u,
+          "move inside braking distance decelerates and reverses cleanly");
+    Near(AxisControllerTestAccess::PositionDifference(
+             AxisControllerTestAccess::TargetPosition(f.axis).whole,
+             AxisControllerTestAccess::TargetPosition(f.axis).fraction, 0,
+             0.0f) -
+             base_short,
+         0.1f, 2e-4f, "short move returns smoothly to +0.1");
+    Near(f.axis.status().reference_velocity_turns_s, 0.0f, 1e-6f,
+         "short move stops at zero velocity");
+  }
+
+  // 6. 运动中延长及缩短重定目标：全程 p/v 连续且遵循各自加/减速约束。
+  {
+    auto cfg = MotorConfig();
+    cfg.trajectory_accel_turns_s2 = 40.0f;
+    cfg.trajectory_decel_turns_s2 = 8.0f;
+    cfg.trajectory_velocity_turns_s = 4.0f;
+    AxisFixture f(cfg);
+    Check(f.Request(AxisRequestKind::kStartPosition), "start retarget test");
+    f.Enable();
+    double enc_turns = 0.0;
+    Stats s{};
+    Check(f.Request(AxisRequestKind::kMove, 1.0f), "initial +1.0 move");
+    check_and_step(f, 0.0f, 40.0f, 8.0f, 2000, true, enc_turns, s);
+    Check(f.Request(AxisRequestKind::kMove, 1.5f), "extend mid-flight");
+    check_and_step(f, 0.0f, 40.0f, 8.0f, 1500, true, enc_turns, s);
+    const float p_shorten = AxisControllerTestAccess::PositionDifference(
+        f.axis.status().position.whole_turns,
+        f.axis.status().position.fractional_turns, 0, 0.0f);
+    Check(f.Request(AxisRequestKind::kMove, 0.05f),
+          "shorten inside braking distance mid-flight");
+    Stats shorten_stats{};
+    check_and_step(f, p_shorten, 40.0f, 8.0f, 30000, true, enc_turns,
+                   shorten_stats);
+    Check(shorten_stats.zero_crossings >= 1u,
+          "mid-flight shorten reverses continuously without step");
+    Near(AxisControllerTestAccess::PositionDifference(
+             AxisControllerTestAccess::TargetPosition(f.axis).whole,
+             AxisControllerTestAccess::TargetPosition(f.axis).fraction, 0,
+             0.0f) -
+             p_shorten,
+         0.05f, 2e-4f, "mid-flight shorten converges to final target");
+    Near(f.axis.status().reference_velocity_turns_s, 0.0f, 1e-6f,
+         "mid-flight shorten settles at rest");
+  }
+
+  // 7. 软限位制动（含负边界与 kVelocity 降速/换向）及 kReferenceStop 单调制动。
+  {
+    auto cfg = MotorConfig();
+    cfg.soft_min_turns = -1.0f;
+    cfg.soft_max_turns = 1.0f;
+    cfg.trajectory_accel_turns_s2 = 40.0f;
+    cfg.trajectory_decel_turns_s2 = 6.0f;
+    cfg.pll_filter_hz = 150.0f;
+    AxisFixture f(cfg);
+    for (int i = 0; i < 20; ++i) {
+      Check(Off(f.Step()), "warmup before soft-travel braking");
+    }
+    Check(f.Request(AxisRequestKind::kSetPositionReference, 0.0f),
+          "set soft-travel zero");
+    Check(f.Request(AxisRequestKind::kStartPosition), "start soft braking");
+    f.Enable();
+    double enc_turns = 0.0;
+    Stats pos_brake{};
+    Check(f.Request(AxisRequestKind::kVelocity, 2.0f), "cruise toward +soft");
+    check_and_step(f, 0.0f, 40.0f, 6.0f, 20000, true, enc_turns, pos_brake);
+    Check(pos_brake.max_target <= 1.0f + 1e-4f,
+          "positive soft-limit brakes with decel=6 without overshoot");
+    Near(f.axis.status().referenced_position_turns, 1.0f, 2e-4f,
+         "settles on soft_max");
+    Near(f.axis.status().reference_velocity_turns_s, 0.0f, 1e-6f,
+         "zeros ref velocity at soft_max");
+
+    Stats neg_brake{};
+    Check(f.Request(AxisRequestKind::kVelocity, -2.0f), "cruise toward -soft");
+    check_and_step(f, 0.0f, 40.0f, 6.0f, 40000, true, enc_turns, neg_brake);
+    Check(neg_brake.min_target >= -1.0f - 1e-4f &&
+              neg_brake.max_target <= 1.0f + 1e-4f,
+          "negative soft-limit brakes cleanly without overshoot or bounce");
+    Near(f.axis.status().referenced_position_turns, -1.0f, 2e-4f,
+         "settles cleanly on soft_min");
+    Near(f.axis.status().reference_velocity_turns_s, 0.0f, 1e-6f,
+         "zeros ref velocity at soft_min without oscillation");
+    // 静止贴靠负极限后再给同向速度仍保持静止无反弹。
+    check_and_step(f, 0.0f, 40.0f, 6.0f, 1000, true, enc_turns, neg_brake);
+    Near(f.axis.status().reference_velocity_turns_s, 0.0f, 1e-6f,
+         "holding negative velocity against soft_min keeps v=0");
+  }
+
+  {
+    auto cfg = MotorConfig();
+    cfg.trajectory_accel_turns_s2 = 40.0f;
+    cfg.trajectory_decel_turns_s2 = 8.0f;
+    cfg.pll_filter_hz = 150.0f;
+    AxisFixture f(cfg);
+    for (int i = 0; i < 20; ++i) {
+      Check(Off(f.Step()), "warmup before velocity changes & ref stop");
+    }
+    Check(f.Request(AxisRequestKind::kStartPosition), "start velocity ramps");
+    f.Enable();
+    double enc_turns = 0.0;
+    Stats s{};
+    Check(f.Request(AxisRequestKind::kVelocity, 3.0f), "ramp to +3.0");
+    check_and_step(f, 0.0f, 40.0f, 8.0f, 4000, true, enc_turns, s);
+    Stats ramp_down{};
+    Check(f.Request(AxisRequestKind::kVelocity, 1.0f), "slow down +3 -> +1");
+    check_and_step(f, 0.0f, 40.0f, 8.0f, 8000, true, enc_turns, ramp_down);
+    Check(ramp_down.max_accel_seen == 0.0f && ramp_down.max_decel_seen <= 8.1f,
+          "velocity speed reduction uses decel constraint");
+    Near(f.axis.status().reference_velocity_turns_s, 1.0f, 1e-5f,
+         "reaches reduced speed +1.0");
+
+    Stats flip{};
+    Check(f.Request(AxisRequestKind::kVelocity, -3.0f), "flip +1 -> -3");
+    check_and_step(f, 0.0f, 40.0f, 8.0f, 8000, true, enc_turns, flip);
+    Check(flip.zero_crossings >= 1u && flip.max_decel_seen <= 8.1f &&
+              flip.max_accel_seen <= 40.1f,
+          "velocity sign reversal switches decel then accel cleanly");
+    Near(f.axis.status().reference_velocity_turns_s, -3.0f, 1e-5f,
+         "reaches -3.0 after clean reversal");
+
+    // kReferenceCurve -> kReferenceStop 仅用 decel=6 单调减速停稳。
+    auto ref_cfg = cfg;
+    ref_cfg.trajectory_velocity_turns_s = 10.0f;
+    ref_cfg.trajectory_decel_turns_s2 = 6.0f;
+    AxisFixture ref(ref_cfg);
+    for (int i = 0; i < 20; ++i) {
+      Check(Off(ref.Step()), "warmup before ref stop decel");
+    }
+    Check(ref.Request(AxisRequestKind::kStartPosition), "start ref curve axis");
+    ref.Enable();
+    AxisRequest req{AxisRequestKind::kReferenceCurve};
+    req.ref_curve.config = {ReferenceCurveKind::kSine,
+                            ReferenceCurveMode::kPosition, 0.15f, 3.0f};
+    req.ref_curve.config.ramp_s = 0.0f;
+    Check(ref.axis.Request(req, ref.sample), "start sine ref curve");
+    double ref_enc = 0.0;
+    for (unsigned step = 0; step < 500; ++step) {
+      ref_enc = 0.15 * std::sin(kTwoPi * 3.0 * (step + 1) * ref.sample.pwm_dt);
+      ref.sample.encoder_raw =
+          static_cast<uint16_t>(std::lround(ref_enc * kCounts)) & (kCounts - 1);
+      Check(ref.Step().commit, "sine ref runs before stop");
+    }
+    Check(ref.axis.status().position.velocity_turns_s > 0.5f,
+          "ref curve reaches positive velocity");
+    Check(ref.Request(AxisRequestKind::kReferenceStop), "trigger ref stop");
+    const float v0 = ref.axis.status().reference_velocity_turns_s;
+    Check(v0 > 0.5f, "ref stop initializes reference velocity");
+    Stats stop_stats{};
+    check_and_step(ref, ref_enc, 40.0f, 6.0f, 12000, true, ref_enc, stop_stats);
+    Check(stop_stats.max_decel_seen > 5.5f &&
+              stop_stats.max_decel_seen <= 6.1f &&
+              stop_stats.accel_ticks == 0u && stop_stats.zero_crossings == 0u,
+          "ref stop brakes monotonically at configured decel");
+    Near(ref.axis.status().reference_velocity_turns_s, 0.0f, 1e-6f,
+         "ref stop reaches full rest");
+  }
+}
 }  // namespace
 
 int main() {
@@ -3923,4 +4339,5 @@ int main() {
   TestAudioStreamLifecycleAndBudget();
   TestToneRetriggerAndStartupServoRestore();
   TestPositionInputFilterClosedLoopAndHandoffs();
+  TestAsymmetricTrajectoryDeceleration();
 }

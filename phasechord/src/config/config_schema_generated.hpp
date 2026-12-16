@@ -9,10 +9,10 @@
 
 namespace phasechord::config_schema {
 
-inline constexpr std::uint32_t kVersion = 6;
+inline constexpr std::uint32_t kVersion = 7;
 inline constexpr std::size_t kTableSize = 256;
 inline constexpr std::size_t kHeaderBytes = 20;
-inline constexpr std::size_t kFieldCount = 71;
+inline constexpr std::size_t kFieldCount = 72;
 inline constexpr std::size_t kRecordSize =
     kHeaderBytes + 4 * kFieldCount + 3 * kTableSize;
 inline constexpr float kNominalCurrentGain = 3.3f / (4096.0f * 0.005f * 20.0f);
@@ -23,7 +23,7 @@ struct VersionPrefix {
 };
 
 inline constexpr VersionPrefix kVersionPrefixes[] = {
-    {1u, 44u}, {2u, 64u}, {3u, 68u}, {4u, 69u}, {5u, 70u}, {6u, 71u},
+    {1u, 44u}, {2u, 64u}, {3u, 68u}, {4u, 69u}, {5u, 70u}, {6u, 71u}, {7u, 72u},
 };
 
 inline constexpr std::size_t VersionFieldCount(std::uint32_t version) {
@@ -124,6 +124,7 @@ inline constexpr float kVelocityKi = 0.0f;
 inline constexpr float kVelocityIntegralLimitNm = 0.0f;
 inline constexpr std::uint32_t kCanFd = 1u;
 inline constexpr float kPositionFilterHz = 0.0f;
+inline constexpr float kTrajectoryDecelTurnsS2 = 0.0f;
 }  // namespace defaults
 
 }  // namespace phasechord::config_schema

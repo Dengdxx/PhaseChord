@@ -89,7 +89,7 @@ const QStringList positionKeys =
         "velocity_integral_limit_nm "
         "torque_limit_nm "
         "trajectory_velocity_turns_s trajectory_accel_turns_s2 "
-        "position_filter_hz inertia_kg_m2 "
+        "trajectory_decel_turns_s2 position_filter_hz inertia_kg_m2 "
         "friction_positive_nm "
         "friction_negative_nm "
         "friction_blend_turns_s following_position_turns "

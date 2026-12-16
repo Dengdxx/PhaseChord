@@ -853,13 +853,14 @@ int main(int argc, char** argv) {
         QJsonDocument::fromJson(workbench.ramDetailText().toUtf8()).object();
     const auto parameters = snapshot["parameters"].toObject();
     RequireRecovery(ram->isVisible() && snapshot["source"] == "simulation" &&
-                        parameters.size() == 71 && parameters["can_fd"] == 1 &&
+                        parameters.size() == 72 && parameters["can_fd"] == 1 &&
                         parameters["outer_loop_mode"] == 1 &&
                         parameters.contains("cascade_position_kp") &&
                         parameters.contains("velocity_kp") &&
                         parameters.contains("velocity_ki") &&
                         parameters.contains("velocity_integral_limit_nm") &&
                         parameters.contains("position_filter_hz") &&
+                        parameters.contains("trajectory_decel_turns_s2") &&
                         snapshot["tables"]
                                 .toObject()["encoder_correction"]
                                 .toArray()

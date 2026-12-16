@@ -1,5 +1,5 @@
 {
-  "version": 6,
+  "version": 7,
   "table_size": 256,
   "header_bytes": 20,
   "versions": [
@@ -8,7 +8,8 @@
     { "version": 3, "scalar_count": 68 },
     { "version": 4, "scalar_count": 69 },
     { "version": 5, "scalar_count": 70 },
-    { "version": 6, "scalar_count": 71 }
+    { "version": 6, "scalar_count": 71 },
+    { "version": 7, "scalar_count": 72 }
   ],
   "fields": [
     {
@@ -738,6 +739,16 @@
       "max": 200,
       "default": 0.0,
       "since_version": 6
+    },
+    {
+      "key": "trajectory_decel_turns_s2",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "turn/s²",
+      "min": 0,
+      "max": 100000,
+      "default": 0.0,
+      "since_version": 7
     }
   ]
 }

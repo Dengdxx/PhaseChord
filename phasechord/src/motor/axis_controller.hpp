@@ -331,6 +331,7 @@ class AxisController {
   Position MeasuredPosition() const;
   bool SoftTravelEnabled() const;
   bool TrajectoryEnabled() const;
+  float TrajectoryDecel() const;
   bool PositionFilterEnabled() const;
   void UpdateReference(float dt);
   bool FollowingError(float dt);

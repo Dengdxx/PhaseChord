@@ -537,6 +537,14 @@ inline constexpr FirmwareField kFields[kFieldCount] = {
         static_cast<std::uint16_t>(offsetof(AxisConfig, position_filter_hz)),
         FieldKind::kFloat,
     },
+    {
+        "trajectory_decel_turns_s2",
+        0.0f,
+        100000.0f,
+        static_cast<std::uint16_t>(
+            offsetof(AxisConfig, trajectory_decel_turns_s2)),
+        FieldKind::kFloat,
+    },
 };
 
 }  // namespace phasechord::config_schema
