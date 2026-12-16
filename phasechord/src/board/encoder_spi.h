@@ -75,7 +75,7 @@ static inline bool EncoderSpi_FrameFits(const EncoderSpi_Frame* frame,
 }
 
 /** 初始化专用 SPI1 采集资源；须在 CubeMX SPI/DMA 初始化和 TIM2 启动后调用。
- *  异步构建独占 DMA1 CH1/CH2、TIM7 和 TIM2 CC4。保持 CS
+ *  异步构建独占 DMA1 CH1（禁用 CH2）、DMA2 CH1..CH5、TIM3 和 TIM2 CC4。保持 CS
  * 高，不启动事务。
  */
 void EncoderSpi_Init(void);
@@ -102,11 +102,12 @@ void EncoderSpi_ReadSynchronous(uint32_t cycle, EncoderSpi_Frame* frame);
 /** 在 ADC ISR 或控制锁内复制累计错误计数，counters 须非空。 */
 void EncoderSpi_GetCounters(EncoderSpi_Counters* counters);
 
-/** 处理优先级 1 的 DMA1 CH1 接收完成、错误及超时收尾，不等待外设。 */
+/** 处理优先级 1 的 DMA1 CH1 接收错误及 TIM2 CC4 超时挂起收尾，不等待外设。 */
 void EncoderSpi_HandleRxDmaIrq(void);
-/** 处理优先级 1 的 DMA1 CH2 发送错误；正常发送不启用 TC 中断。 */
-void EncoderSpi_HandleTxDmaIrq(void);
-/** 在优先级 1 的 TIM7 中推进片选保持和帧间间隔；每次只处理一个事件。 */
+/** 处理优先级 1 的 DMA2
+ * 硬件链完成及传输错误；完成时解码并按需启动重读，不等待外设。 */
+void EncoderSpi_HandleChainIrq(void);
+/** 在优先级 1 的 TIM3 中推进偶校验重读前的片选空闲间隔。 */
 void EncoderSpi_HandleTimerIrq(void);
 /** 在优先级 1 的 SPI1 中处理总线错误，不通过 HAL 运行另一个传输状态机。 */
 void EncoderSpi_HandleSpiIrq(void);

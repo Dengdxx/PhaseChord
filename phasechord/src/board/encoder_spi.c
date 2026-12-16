@@ -1,6 +1,6 @@
 /** @file encoder_spi.c
- *  @brief 用 TIM7 建立片选时间、DMA 搬运两帧 MT6816
- * 数据，并发布下一采样拍的结果。
+ *  @brief 用 TIM3 定时事件驱动 DMA2/DMA1 自动完成两帧 MT6816 片选与 SPI
+ * 传输，并以单次中断发布下一采样拍结果。
  */
 
 #include "encoder_spi.h"
@@ -11,10 +11,21 @@
 
 enum {
   SPI_TIMEOUT_TICKS = 4 * (G431_TIM2_HZ / 1000000),
-  ENCODER_PACKET_MIN_TICKS = 2 *
-          (G431_ENCODER_CS_SETUP_TICKS + G431_ENCODER_FRAME_TICKS +
-           G431_ENCODER_CS_HOLD_TICKS) +
-      G431_ENCODER_CS_HIGH_TICKS,
+  CHAIN_CS_SETUP_TICKS = G431_ENCODER_CS_SETUP_TICKS,
+  /* 覆盖 DMA 总线仲裁与 /32 分频器自由运行相位（0..32 ticks）后的完整移位余量。
+   */
+  CHAIN_SPI_GUARD_TICKS = 72,
+  CHAIN_CS_HOLD_TICKS = G431_ENCODER_CS_HOLD_TICKS,
+  /* 兼顾 PC4 低速输出上升时间与 MT6816 帧间片选高电平要求。 */
+  CHAIN_CS_HIGH_TICKS = 36,
+  CHAIN_FRAME_HOLD_SPAN = G431_ENCODER_FRAME_TICKS + CHAIN_SPI_GUARD_TICKS +
+      CHAIN_CS_HOLD_TICKS,
+  CHAIN_CCR1_TICKS = CHAIN_CS_SETUP_TICKS,
+  CHAIN_CCR2_TICKS = CHAIN_CCR1_TICKS + CHAIN_FRAME_HOLD_SPAN,
+  CHAIN_CCR3_TICKS = CHAIN_CCR2_TICKS + CHAIN_CS_HIGH_TICKS,
+  CHAIN_CCR4_TICKS = CHAIN_CCR3_TICKS + CHAIN_CS_SETUP_TICKS,
+  CHAIN_ARR_TICKS = CHAIN_CCR4_TICKS + CHAIN_FRAME_HOLD_SPAN - 1,
+  ENCODER_PACKET_MIN_TICKS = CHAIN_ARR_TICKS + 1,
 };
 
 #define SPI_ERRORS (SPI_SR_OVR | SPI_SR_MODF | SPI_SR_FRE)
@@ -24,6 +35,24 @@ enum {
    SPI_CR2_ERRIE)
 #define RX_FLAGS (DMA_IFCR_CTCIF1 | DMA_IFCR_CHTIF1 | DMA_IFCR_CTEIF1)
 #define TX_FLAGS (DMA_IFCR_CTCIF2 | DMA_IFCR_CHTIF2 | DMA_IFCR_CTEIF2)
+#define CHAIN_DMA_FLAGS                                                    \
+  (DMA_IFCR_CTCIF1 | DMA_IFCR_CHTIF1 | DMA_IFCR_CTEIF1 | DMA_IFCR_CTCIF2 | \
+   DMA_IFCR_CHTIF2 | DMA_IFCR_CTEIF2 | DMA_IFCR_CTCIF3 | DMA_IFCR_CHTIF3 | \
+   DMA_IFCR_CTEIF3 | DMA_IFCR_CTCIF4 | DMA_IFCR_CHTIF4 | DMA_IFCR_CTEIF4 | \
+   DMA_IFCR_CTCIF5 | DMA_IFCR_CHTIF5 | DMA_IFCR_CTEIF5)
+#define CHAIN_DMA_TE_FLAGS                                         \
+  (DMA_ISR_TEIF1 | DMA_ISR_TEIF2 | DMA_ISR_TEIF3 | DMA_ISR_TEIF4 | \
+   DMA_ISR_TEIF5)
+#define CHAIN_TIM3_DIER                                                \
+  (TIM_DIER_CC1DE | TIM_DIER_CC2DE | TIM_DIER_CC3DE | TIM_DIER_CC4DE | \
+   TIM_DIER_UDE)
+#define RX_DMA_IDLE_CCR \
+  (DMA_CCR_MINC | DMA_CCR_PSIZE_0 | DMA_CCR_MSIZE_0 | DMA_CCR_PL | DMA_CCR_TEIE)
+#define CHAIN_SPI_TX_IDLE_CCR \
+  (DMA_CCR_DIR | DMA_CCR_PSIZE_0 | DMA_CCR_MSIZE_0 | DMA_CCR_PL | DMA_CCR_TEIE)
+#define CHAIN_BSRR_TX_IDLE_CCR \
+  (DMA_CCR_DIR | DMA_CCR_PSIZE_1 | DMA_CCR_MSIZE_1 | DMA_CCR_PL | DMA_CCR_TEIE)
+#define CHAIN_FINAL_BSRR_IDLE_CCR (CHAIN_BSRR_TX_IDLE_CCR | DMA_CCR_TCIE)
 
 _Static_assert(G431_ENCODER_SPI_DIVISOR ==
                    (2u << (SPI_BAUDRATEPRESCALER_32 >> SPI_CR1_BR_Pos)),
@@ -49,7 +78,11 @@ static void ResetSpi(void) {
   SPI1->CR1 = spi_cr1 | SPI_CR1_SPE;
 }
 
-static void Decode(EncoderSpi_Frame* frame, uint16_t high, uint16_t low) {
+#if defined(__clang__) || defined(__GNUC__)
+__attribute__((always_inline))
+#endif
+static inline void Decode(EncoderSpi_Frame* frame, uint16_t high,
+                          uint16_t low) {
   const MT6816_Reading reading = MT6816_Decode(high, low);
   frame->raw = last_raw = reading.counts;
   frame->spi_ok = true;
@@ -63,16 +96,13 @@ static void Decode(EncoderSpi_Frame* frame, uint16_t high, uint16_t low) {
 #if PHASECHORD_ENCODER_ASYNC
 typedef enum {
   ENCODER_IDLE,
-  ENCODER_RECEIVE_HIGH,
-  ENCODER_HOLD_HIGH,
-  ENCODER_GAP,
-  ENCODER_RECEIVE_LOW,
-  ENCODER_HOLD_LOW,
+  ENCODER_SEQUENCE,
   ENCODER_RETRY_GAP,
 } EncoderPhase;
 
-/* 优先级 1 的 DMA、SPI、TIM7 可以抢占 ADC，但彼此串行。
-   优先级 0 的截止中断仅置 timeout_pending 并按需关桥，由 DMA IRQ 收尾。 */
+/* 优先级 1 的 DMA1 CH1、DMA2、SPI1 与 TIM3 可抢占 ADC，但彼此串行。
+   优先级 0 的截止中断仅置 timeout_pending 并按需关桥，由 DMA1_Channel1 收尾。
+ */
 static volatile EncoderPhase encoder_phase;
 static volatile bool frame_ready, timeout_pending;
 static bool parity_retried;
@@ -84,63 +114,102 @@ static volatile struct {
 } retry_counters __attribute__((used));
 static uint32_t packet_start_tick, packet_deadline;
 static EncoderSpi_Frame encoder_frame;
-static uint16_t high_reply;
 volatile EncoderSpi_PrefetchFault encoder_spi_first_prefetch_fault
     __attribute__((used));
-/* DMA 缓冲必须留在可由 DMA 访问的普通 SRAM，不能随热代码迁入原生 CCM。 */
-static volatile uint16_t dma_command, dma_reply;
+/* DMA 源/目的缓冲必须留在 22 KiB 普通 DMA-SRAM，禁止加 const 或迁入 CCM。 */
+static volatile uint16_t dma_cmd_high, dma_cmd_low;
+static volatile uint32_t dma_cs_low, dma_cs_high;
+static volatile uint16_t dma_rx_words[2];
 
-/* 调用方已屏蔽中断；只清本模块的请求与各通道独立标志，不清活动 DMA 的 GIF。 */
+#if defined(__clang__) || defined(__GNUC__)
+__attribute__((always_inline))
+#endif
+static inline void DisableChainChannels(void) {
+  DMA1_Channel1->CCR = RX_DMA_IDLE_CCR;
+  DMA2_Channel1->CCR = CHAIN_SPI_TX_IDLE_CCR;
+  DMA2_Channel2->CCR = CHAIN_BSRR_TX_IDLE_CCR;
+  DMA2_Channel3->CCR = CHAIN_BSRR_TX_IDLE_CCR;
+  DMA2_Channel4->CCR = CHAIN_SPI_TX_IDLE_CCR;
+  DMA2_Channel5->CCR = CHAIN_FINAL_BSRR_IDLE_CCR;
+}
+
+/* 调用方已屏蔽中断；只清各通道自身标志，不清 GIF。 */
 static void StopTransport(void) {
-  TIM7->DIER = 0;
-  CLEAR_BIT(TIM7->CR1, TIM_CR1_CEN);
-  TIM7->SR = ~TIM_SR_UIF;
+  TIM3->DIER = 0;
+  CLEAR_BIT(TIM3->CR1, TIM_CR1_CEN);
+  TIM3->SR = 0;
   CLEAR_BIT(SPI1->CR2, SPI_REQUESTS);
-  CLEAR_BIT(DMA1_Channel1->CCR, DMA_CCR_EN);
+  DisableChainChannels();
   CLEAR_BIT(DMA1_Channel2->CCR, DMA_CCR_EN);
   DMA1->IFCR = RX_FLAGS | TX_FLAGS;
+  DMA2->IFCR = CHAIN_DMA_FLAGS;
   CLEAR_BIT(TIM2->DIER, TIM_DIER_CC4IE);
   TIM2->SR = ~TIM_SR_CC4IF;
-  HAL_NVIC_ClearPendingIRQ(TIM7_IRQn);
+  HAL_NVIC_ClearPendingIRQ(TIM3_IRQn);
   HAL_NVIC_ClearPendingIRQ(DMA1_Channel1_IRQn);
   HAL_NVIC_ClearPendingIRQ(DMA1_Channel2_IRQn);
+  HAL_NVIC_ClearPendingIRQ(DMA2_Channel1_IRQn);
+  HAL_NVIC_ClearPendingIRQ(DMA2_Channel2_IRQn);
+  HAL_NVIC_ClearPendingIRQ(DMA2_Channel3_IRQn);
+  HAL_NVIC_ClearPendingIRQ(DMA2_Channel4_IRQn);
+  HAL_NVIC_ClearPendingIRQ(DMA2_Channel5_IRQn);
   HAL_NVIC_ClearPendingIRQ(SPI1_IRQn);
 }
 
-/* TIM7 每次从静止计数开始。UDE 在 UG 时关闭，URS 阻止软件重装产生请求；
-   清旧 UIF 后才开放中断，CEN 最后置位，最短延时也不会在编程期间错过。 */
-static void ArmTimer(uint32_t delay, bool transmit) {
-  TIM7->DIER = 0;
-  TIM7->CR1 = TIM_CR1_URS | TIM_CR1_OPM;
-  TIM7->ARR = delay - 1;
-  TIM7->CNT = 0;
-  TIM7->EGR = TIM_EGR_UG;
-  TIM7->SR = ~TIM_SR_UIF;
-  TIM7->DIER = transmit ? TIM_DIER_UDE : TIM_DIER_UIE;
-  SET_BIT(TIM7->CR1, TIM_CR1_CEN);
+/* 仅用于偶校验失败后的重试片选高电平间隔，沿用当前 CC4 截止保护。 */
+static void ArmRetryTimer(uint32_t delay) {
+  TIM3->DIER = 0;
+  CLEAR_BIT(TIM3->CR1, TIM_CR1_CEN);
+  TIM3->CR1 = TIM_CR1_URS | TIM_CR1_OPM;
+  TIM3->ARR = delay - 1;
+  TIM3->CNT = 0;
+  TIM3->EGR = TIM_EGR_UG;
+  TIM3->SR = 0;
+  TIM3->DIER = TIM_DIER_UIE;
+  SET_BIT(TIM3->CR1, TIM_CR1_CEN);
 }
 
-/* 在短临界区内配置一帧；TX 请求来自 TIM7_UP，不启用 SPI TXDMAEN。
-   TIM7 在 CS 建立时间满足后直接触发 DMA，CPU 不必等待或处理 setup 中断。 */
-static void BeginFrame(uint16_t command, bool first) {
-  CLEAR_BIT(DMA1_Channel1->CCR, DMA_CCR_EN);
-  CLEAR_BIT(DMA1_Channel2->CCR, DMA_CCR_EN);
+/* 在短临界区内启动一次完整两帧硬件自动化序列：
+   CPU 拉低首帧 CS 后，TIM3 CCR1..CCR4 与 UEV 依次驱动 DMA2 写命令与 BSRR，
+   DMA1_Channel1 收满两字后由 DMA2_Channel5 TC 触发唯一一次完成中断。 */
+static void BeginSequence(bool first) {
+  TIM3->DIER = 0;
+  CLEAR_BIT(TIM3->CR1, TIM_CR1_CEN);
+  DisableChainChannels();
   DMA1->IFCR = RX_FLAGS | TX_FLAGS;
-  dma_command = command;
-  DMA1_Channel1->CNDTR = 1;
-  DMA1_Channel2->CNDTR = 1;
+  DMA2->IFCR = CHAIN_DMA_FLAGS;
+  DMA1_Channel1->CNDTR = 2;
+  DMA2_Channel1->CNDTR = 1;
+  DMA2_Channel2->CNDTR = 1;
+  DMA2_Channel3->CNDTR = 1;
+  DMA2_Channel4->CNDTR = 1;
+  DMA2_Channel5->CNDTR = 1;
+  TIM3->CR1 = TIM_CR1_URS | TIM_CR1_OPM;
+  TIM3->ARR = CHAIN_ARR_TICKS;
+  TIM3->CCR1 = CHAIN_CCR1_TICKS;
+  TIM3->CCR2 = CHAIN_CCR2_TICKS;
+  TIM3->CCR3 = CHAIN_CCR3_TICKS;
+  TIM3->CCR4 = CHAIN_CCR4_TICKS;
+  TIM3->CNT = 0;
+  TIM3->EGR = TIM_EGR_UG;
+  TIM3->SR = 0;
   __DMB();
-  SET_BIT(DMA1_Channel1->CCR, DMA_CCR_EN);
-  SET_BIT(DMA1_Channel2->CCR, DMA_CCR_EN);
+  DMA1_Channel1->CCR = RX_DMA_IDLE_CCR | DMA_CCR_EN;
+  DMA2_Channel1->CCR = CHAIN_SPI_TX_IDLE_CCR | DMA_CCR_EN;
+  DMA2_Channel2->CCR = CHAIN_BSRR_TX_IDLE_CCR | DMA_CCR_EN;
+  DMA2_Channel3->CCR = CHAIN_BSRR_TX_IDLE_CCR | DMA_CCR_EN;
+  DMA2_Channel4->CCR = CHAIN_SPI_TX_IDLE_CCR | DMA_CCR_EN;
+  DMA2_Channel5->CCR = CHAIN_FINAL_BSRR_IDLE_CCR | DMA_CCR_EN;
   MODIFY_REG(SPI1->CR2, SPI_REQUESTS, SPI_CR2_RXDMAEN | SPI_CR2_ERRIE);
   ENCODER_CS_GPIO_Port->BSRR = (uint32_t)ENCODER_CS_Pin << 16;
   if (first) {
     encoder_frame.tick = TIM2->CNT;
   }
-  ArmTimer(G431_ENCODER_CS_SETUP_TICKS, true);
+  TIM3->DIER = CHAIN_TIM3_DIER;
+  SET_BIT(TIM3->CR1, TIM_CR1_CEN);
 }
 
-/* 启动重读所需的最短窗口包含重新片选与两个完整 SPI 事务。 */
+/* 启动重读所需的最短窗口包含间隔与完整硬件自动化两帧序列。 */
 static bool RetryFits(uint32_t delay) {
   return G431_TickBefore(TIM2->CNT + delay + ENCODER_PACKET_MIN_TICKS,
                          packet_deadline);
@@ -160,8 +229,8 @@ static void RecordFirstFault(EncoderSpi_PrefetchFaultReason reason,
   encoder_spi_first_prefetch_fault.reason = reason;
 }
 
-/* 已确认帧未超期；只有最终结果对 ADC 可见。 */
-static void PublishFrame(void) {
+/* 已确认帧未超期；冷异常或无预算回退留 Flash 统一清理与上告故障。 */
+PHASECHORD_COLD_FLASH static void PublishFrame(void) {
   const bool valid = encoder_frame.valid;
   const EncoderPhase phase = valid ? ENCODER_IDLE : encoder_phase;
   const uint32_t failure_tick = valid ? 0 : TIM2->CNT;
@@ -178,8 +247,26 @@ static void PublishFrame(void) {
   }
 }
 
-/* 调用方已屏蔽中断。错误包只发布一次，后续采样可诊断并重新预取，不自动开桥。 */
-static void FailTransport(EncoderSpi_PrefetchFaultReason reason) {
+/* 无效帧重读与故障上告保持在 Flash，使 CCM 完成中断热路径零远跳。 */
+PHASECHORD_COLD_FLASH static void EncoderChain_HandleInvalidFrame(void) {
+  if (!encoder_frame.parity_ok && !parity_retried &&
+      RetryFits(CHAIN_CS_HIGH_TICKS)) {
+    /* 坏字中的弱磁位也未通过校验。重读沿用原拍号和 CC4 截止，不能清除 CC4IE。
+     */
+    CLEAR_BIT(SPI1->CR2, SPI_REQUESTS);
+    encoder_phase = ENCODER_RETRY_GAP;
+    ArmRetryTimer(CHAIN_CS_HIGH_TICKS);
+    return;
+  }
+  if (!encoder_frame.parity_ok && !parity_retried) {
+    ++retry_counters.parity_retry_no_budget;
+  }
+  PublishFrame();
+}
+
+/* 故障清理保持留在 Flash，避免被内联进 CCM 快环入口挤占可执行区。 */
+PHASECHORD_COLD_FLASH static void FailTransport(
+    EncoderSpi_PrefetchFaultReason reason) {
   const uint32_t failure_tick = TIM2->CNT;
   const EncoderPhase phase = encoder_phase;
   StopTransport();
@@ -220,26 +307,90 @@ __attribute__((noinline)) void EncoderSpi_Init(void) {
   SPI1->CR1 = spi_cr1 | SPI_CR1_SPE;
 #if PHASECHORD_ENCODER_ASYNC
   encoder_spi_first_prefetch_fault = (EncoderSpi_PrefetchFault){0};
-  __HAL_RCC_TIM7_CLK_ENABLE();
-  TIM7->CR1 = TIM_CR1_URS | TIM_CR1_OPM;
-  TIM7->PSC = 0;
-  TIM7->DIER = 0;
-  TIM7->EGR = TIM_EGR_UG;
-  TIM7->SR = 0;
+  dma_cmd_high = 0x8300u;
+  dma_cmd_low = 0x8400u;
+  dma_cs_high = (uint32_t)ENCODER_CS_Pin;
+  dma_cs_low = (uint32_t)ENCODER_CS_Pin << 16;
+  dma_rx_words[0] = 0u;
+  dma_rx_words[1] = 0u;
+
+  __HAL_RCC_TIM3_CLK_ENABLE();
+  __HAL_RCC_DMA2_CLK_ENABLE();
+  TIM3->CR1 = TIM_CR1_URS | TIM_CR1_OPM;
+  TIM3->CR2 = 0;
+  TIM3->SMCR = 0;
+  TIM3->CCMR1 = 0;
+  TIM3->CCMR2 = 0;
+  TIM3->CCER = 0;
+  TIM3->PSC = 0;
+  TIM3->ARR = CHAIN_ARR_TICKS;
+  TIM3->CCR1 = CHAIN_CCR1_TICKS;
+  TIM3->CCR2 = CHAIN_CCR2_TICKS;
+  TIM3->CCR3 = CHAIN_CCR3_TICKS;
+  TIM3->CCR4 = CHAIN_CCR4_TICKS;
+  TIM3->DIER = 0;
+  TIM3->EGR = TIM_EGR_UG;
+  TIM3->SR = 0;
+
+  CLEAR_BIT(DMA1_Channel1->CCR, DMA_CCR_EN);
+  CLEAR_BIT(DMA1_Channel2->CCR, DMA_CCR_EN);
+  DMA1_Channel2->CCR = 0;
+  DMA1->IFCR = RX_FLAGS | TX_FLAGS;
+  HAL_NVIC_DisableIRQ(DMA1_Channel2_IRQn);
+  HAL_NVIC_ClearPendingIRQ(DMA1_Channel2_IRQn);
+
   DMAMUX1_Channel0->CCR = DMA_REQUEST_SPI1_RX;
-  DMAMUX1_Channel1->CCR = DMA_REQUEST_TIM7_UP;
-  DMA1_Channel1->CCR = DMA_CCR_PSIZE_0 | DMA_CCR_MSIZE_0 | DMA_CCR_PL_0 |
-                       DMA_CCR_TCIE | DMA_CCR_TEIE;
-  DMA1_Channel2->CCR = DMA_CCR_DIR | DMA_CCR_PSIZE_0 | DMA_CCR_MSIZE_0 |
-                       DMA_CCR_PL_0 | DMA_CCR_TEIE;
+  DMA1_Channel1->CCR = RX_DMA_IDLE_CCR;
   DMA1_Channel1->CPAR = (uint32_t)(uintptr_t)&SPI1->DR;
-  DMA1_Channel2->CPAR = (uint32_t)(uintptr_t)&SPI1->DR;
-  DMA1_Channel1->CMAR = (uint32_t)(uintptr_t)&dma_reply;
-  DMA1_Channel2->CMAR = (uint32_t)(uintptr_t)&dma_command;
-  HAL_NVIC_SetPriority(TIM7_IRQn, G431_ENCODER_IRQ_PRIORITY, 0);
-  HAL_NVIC_EnableIRQ(TIM7_IRQn);
+  DMA1_Channel1->CMAR = (uint32_t)(uintptr_t)dma_rx_words;
+
+  CLEAR_BIT(DMA2_Channel1->CCR, DMA_CCR_EN);
+  CLEAR_BIT(DMA2_Channel2->CCR, DMA_CCR_EN);
+  CLEAR_BIT(DMA2_Channel3->CCR, DMA_CCR_EN);
+  CLEAR_BIT(DMA2_Channel4->CCR, DMA_CCR_EN);
+  CLEAR_BIT(DMA2_Channel5->CCR, DMA_CCR_EN);
+  DMA2->IFCR = CHAIN_DMA_FLAGS;
+
+  DMAMUX1_Channel6->CCR = DMA_REQUEST_TIM3_CH1;
+  DMAMUX1_Channel7->CCR = DMA_REQUEST_TIM3_CH2;
+  DMAMUX1_Channel8->CCR = DMA_REQUEST_TIM3_CH3;
+  DMAMUX1_Channel9->CCR = DMA_REQUEST_TIM3_CH4;
+  DMAMUX1_Channel10->CCR = DMA_REQUEST_TIM3_UP;
+
+  DMA2_Channel1->CCR = CHAIN_SPI_TX_IDLE_CCR;
+  DMA2_Channel1->CPAR = (uint32_t)(uintptr_t)&SPI1->DR;
+  DMA2_Channel1->CMAR = (uint32_t)(uintptr_t)&dma_cmd_high;
+
+  DMA2_Channel2->CCR = CHAIN_BSRR_TX_IDLE_CCR;
+  DMA2_Channel2->CPAR = (uint32_t)(uintptr_t)&ENCODER_CS_GPIO_Port->BSRR;
+  DMA2_Channel2->CMAR = (uint32_t)(uintptr_t)&dma_cs_high;
+
+  DMA2_Channel3->CCR = CHAIN_BSRR_TX_IDLE_CCR;
+  DMA2_Channel3->CPAR = (uint32_t)(uintptr_t)&ENCODER_CS_GPIO_Port->BSRR;
+  DMA2_Channel3->CMAR = (uint32_t)(uintptr_t)&dma_cs_low;
+
+  DMA2_Channel4->CCR = CHAIN_SPI_TX_IDLE_CCR;
+  DMA2_Channel4->CPAR = (uint32_t)(uintptr_t)&SPI1->DR;
+  DMA2_Channel4->CMAR = (uint32_t)(uintptr_t)&dma_cmd_low;
+
+  DMA2_Channel5->CCR = CHAIN_FINAL_BSRR_IDLE_CCR;
+  DMA2_Channel5->CPAR = (uint32_t)(uintptr_t)&ENCODER_CS_GPIO_Port->BSRR;
+  DMA2_Channel5->CMAR = (uint32_t)(uintptr_t)&dma_cs_high;
+
+  HAL_NVIC_SetPriority(TIM3_IRQn, G431_ENCODER_IRQ_PRIORITY, 0);
+  HAL_NVIC_EnableIRQ(TIM3_IRQn);
   HAL_NVIC_SetPriority(DMA1_Channel1_IRQn, G431_ENCODER_IRQ_PRIORITY, 0);
-  HAL_NVIC_SetPriority(DMA1_Channel2_IRQn, G431_ENCODER_IRQ_PRIORITY, 0);
+  HAL_NVIC_EnableIRQ(DMA1_Channel1_IRQn);
+  HAL_NVIC_SetPriority(DMA2_Channel1_IRQn, G431_ENCODER_IRQ_PRIORITY, 0);
+  HAL_NVIC_EnableIRQ(DMA2_Channel1_IRQn);
+  HAL_NVIC_SetPriority(DMA2_Channel2_IRQn, G431_ENCODER_IRQ_PRIORITY, 0);
+  HAL_NVIC_EnableIRQ(DMA2_Channel2_IRQn);
+  HAL_NVIC_SetPriority(DMA2_Channel3_IRQn, G431_ENCODER_IRQ_PRIORITY, 0);
+  HAL_NVIC_EnableIRQ(DMA2_Channel3_IRQn);
+  HAL_NVIC_SetPriority(DMA2_Channel4_IRQn, G431_ENCODER_IRQ_PRIORITY, 0);
+  HAL_NVIC_EnableIRQ(DMA2_Channel4_IRQn);
+  HAL_NVIC_SetPriority(DMA2_Channel5_IRQn, G431_ENCODER_IRQ_PRIORITY, 0);
+  HAL_NVIC_EnableIRQ(DMA2_Channel5_IRQn);
   /* 与同步构建共用 CubeMX 的 ADC
    * 初始化；只在异步构建中让两字传输可抢占控制计算。 */
   HAL_NVIC_SetPriority(ADC1_2_IRQn, G431_ADC_IRQ_PRIORITY, 0);
@@ -291,8 +442,8 @@ bool EncoderSpi_Request(uint32_t cycle, uint32_t sample_tick) {
   TIM2->CCR4 = sample_tick;
   TIM2->SR = ~TIM_SR_CC4IF;
   SET_BIT(TIM2->DIER, TIM_DIER_CC4IE);
-  encoder_phase = ENCODER_RECEIVE_HIGH;
-  BeginFrame(0x8300, true);
+  encoder_phase = ENCODER_SEQUENCE;
+  BeginSequence(true);
   packet_start_tick = encoder_frame.tick;
   __set_PRIMASK(mask);
   return true;
@@ -382,24 +533,6 @@ void EncoderSpi_HandleRxDmaIrq(void) {
                           encoder_phase != ENCODER_IDLE)) {
     FailTransport(timeout_pending ? ENCODER_PREFETCH_FAULT_CC4
                                   : ENCODER_PREFETCH_FAULT_DMA);
-  } else if ((flags & DMA_ISR_TCIF1) != 0) {
-    CLEAR_BIT(DMA1_Channel1->CCR, DMA_CCR_EN);
-    CLEAR_BIT(DMA1_Channel2->CCR, DMA_CCR_EN);
-    DMA1->IFCR = RX_FLAGS | TX_FLAGS;
-    if (encoder_phase == ENCODER_RECEIVE_HIGH ||
-        encoder_phase == ENCODER_RECEIVE_LOW) {
-      if ((SPI1->SR & SPI_ERRORS) != 0) {
-        FailTransport(ENCODER_PREFETCH_FAULT_SPI);
-      } else {
-        if (encoder_phase == ENCODER_RECEIVE_HIGH) {
-          high_reply = dma_reply;
-          encoder_phase = ENCODER_HOLD_HIGH;
-        } else {
-          encoder_phase = ENCODER_HOLD_LOW;
-        }
-        ArmTimer(G431_ENCODER_CS_HOLD_TICKS, false);
-      }
-    }
   } else {
     DMA1->IFCR = flags & RX_FLAGS;
   }
@@ -407,14 +540,54 @@ void EncoderSpi_HandleRxDmaIrq(void) {
 #endif
 }
 
-void EncoderSpi_HandleTxDmaIrq(void) {
+PHASECHORD_FAST_LOOP_FUNC void EncoderSpi_HandleChainIrq(void) {
 #if PHASECHORD_ENCODER_ASYNC
   const uint32_t mask = Lock();
-  const uint32_t flags = DMA1->ISR;
-  if ((flags & DMA_ISR_TEIF2) != 0 && encoder_phase != ENCODER_IDLE) {
-    FailTransport(ENCODER_PREFETCH_FAULT_DMA);
+  const uint32_t dma1_flags = DMA1->ISR;
+  const uint32_t dma2_flags = DMA2->ISR;
+  const uint32_t spi_flags = SPI1->SR;
+  if (timeout_pending ||
+      (((dma1_flags & (DMA_ISR_TEIF1 | DMA_ISR_TEIF2)) != 0 ||
+        (dma2_flags & CHAIN_DMA_TE_FLAGS) != 0) &&
+       encoder_phase != ENCODER_IDLE)) {
+    FailTransport(timeout_pending ? ENCODER_PREFETCH_FAULT_CC4
+                                  : ENCODER_PREFETCH_FAULT_DMA);
+  } else if ((dma2_flags & DMA_ISR_TCIF5) != 0) {
+    DMA2->IFCR = CHAIN_DMA_FLAGS;
+    DMA1->IFCR = RX_FLAGS | TX_FLAGS;
+    if (encoder_phase == ENCODER_SEQUENCE) {
+      if ((spi_flags & SPI_ERRORS) != 0) {
+        FailTransport(ENCODER_PREFETCH_FAULT_SPI);
+      } else if ((spi_flags & SPI_BUSY) != 0 || DMA1_Channel1->CNDTR != 0 ||
+                 (dma1_flags & DMA_ISR_TCIF1) == 0) {
+        FailTransport(ENCODER_PREFETCH_FAULT_SPI_BUSY);
+      } else {
+        DisableChainChannels();
+        Decode(&encoder_frame, dma_rx_words[0], dma_rx_words[1]);
+        encoder_frame.complete_tick = TIM2->CNT;
+        if (!G431_TickBefore(encoder_frame.complete_tick, packet_deadline)) {
+          FailTransport(ENCODER_PREFETCH_FAULT_LATE);
+        } else if (encoder_frame.valid) {
+          /* 常态有效帧直接在 CCM 完成收尾并发布，不回跳 Flash 调
+           * StopTransport。 */
+          TIM3->DIER = 0;
+          TIM3->CR1 = TIM_CR1_URS | TIM_CR1_OPM;
+          TIM3->SR = 0;
+          SPI1->CR2 = spi_cr2;
+          CLEAR_BIT(TIM2->DIER, TIM_DIER_CC4IE);
+          TIM2->SR = ~TIM_SR_CC4IF;
+          encoder_phase = ENCODER_IDLE;
+          frame_ready = true;
+          if (parity_retried) {
+            ++retry_counters.parity_recovered;
+          }
+        } else {
+          EncoderChain_HandleInvalidFrame();
+        }
+      }
+    }
   } else {
-    DMA1->IFCR = flags & TX_FLAGS;
+    DMA2->IFCR = dma2_flags & CHAIN_DMA_FLAGS;
   }
   __set_PRIMASK(mask);
 #endif
@@ -423,56 +596,22 @@ void EncoderSpi_HandleTxDmaIrq(void) {
 void EncoderSpi_HandleTimerIrq(void) {
 #if PHASECHORD_ENCODER_ASYNC
   const uint32_t mask = Lock();
-  if ((TIM7->DIER & TIM_DIER_UIE) != 0 && (TIM7->SR & TIM_SR_UIF) != 0) {
-    TIM7->DIER = 0;
-    TIM7->SR = ~TIM_SR_UIF;
+  if ((TIM3->DIER & TIM_DIER_UIE) != 0 && (TIM3->SR & TIM_SR_UIF) != 0) {
+    TIM3->DIER = 0;
+    CLEAR_BIT(TIM3->CR1, TIM_CR1_CEN);
+    TIM3->SR = ~TIM_SR_UIF;
     if (timeout_pending || !G431_TickBefore(TIM2->CNT, packet_deadline)) {
       FailTransport(timeout_pending ? ENCODER_PREFETCH_FAULT_CC4
                                     : ENCODER_PREFETCH_FAULT_LATE);
-    } else if (encoder_phase == ENCODER_GAP) {
-      encoder_phase = ENCODER_RECEIVE_LOW;
-      BeginFrame(0x8400, false);
     } else if (encoder_phase == ENCODER_RETRY_GAP) {
       if (RetryFits(0)) {
         ++retry_counters.parity_retries;
         parity_retried = true;
-        encoder_phase = ENCODER_RECEIVE_HIGH;
-        BeginFrame(0x8300, true);
+        encoder_phase = ENCODER_SEQUENCE;
+        BeginSequence(true);
       } else {
         ++retry_counters.parity_retry_no_budget;
         PublishFrame();
-      }
-    } else if (encoder_phase == ENCODER_HOLD_HIGH ||
-               encoder_phase == ENCODER_HOLD_LOW) {
-      /* RX DMA 完成不等于移位器空闲。保持时间过去后只检查一次，绝不在中断轮询。
-       */
-      const uint32_t flags = SPI1->SR;
-      if ((flags & (SPI_BUSY | SPI_ERRORS)) != 0) {
-        FailTransport((flags & SPI_ERRORS) != 0
-                          ? ENCODER_PREFETCH_FAULT_SPI
-                          : ENCODER_PREFETCH_FAULT_SPI_BUSY);
-      } else {
-        ENCODER_CS_GPIO_Port->BSRR = ENCODER_CS_Pin;
-        if (encoder_phase == ENCODER_HOLD_HIGH) {
-          encoder_phase = ENCODER_GAP;
-          ArmTimer(G431_ENCODER_CS_HIGH_TICKS, false);
-        } else {
-          Decode(&encoder_frame, high_reply, dma_reply);
-          encoder_frame.complete_tick = TIM2->CNT;
-          if (!G431_TickBefore(encoder_frame.complete_tick, packet_deadline)) {
-            FailTransport(ENCODER_PREFETCH_FAULT_LATE);
-          } else if (!encoder_frame.parity_ok && !parity_retried &&
-                     RetryFits(G431_ENCODER_CS_HIGH_TICKS)) {
-            /* 坏字中的弱磁位也未通过校验。重读沿用原拍号和 CC4 截止。 */
-            encoder_phase = ENCODER_RETRY_GAP;
-            ArmTimer(G431_ENCODER_CS_HIGH_TICKS, false);
-          } else {
-            if (!encoder_frame.parity_ok && !parity_retried) {
-              ++retry_counters.parity_retry_no_budget;
-            }
-            PublishFrame();
-          }
-        }
       }
     }
   }
