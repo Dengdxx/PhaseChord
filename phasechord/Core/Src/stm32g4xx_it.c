@@ -26,8 +26,8 @@
 #include "config/config_flash.h"
 #include "board/g431_io.h"
 
-/* 向量表直接进入 SRAM，采样入口不经过 Flash 远跳。 */
-__RAM_FUNC void ADC1_2_IRQHandler(void);
+/* 向量表直接进入原生 CCM SRAM，采样入口不经过 Flash 远跳，也不与 DMA 争总线。 */
+PHASECHORD_FAST_LOOP_FUNC void ADC1_2_IRQHandler(void);
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/

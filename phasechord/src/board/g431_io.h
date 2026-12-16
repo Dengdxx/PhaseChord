@@ -8,12 +8,14 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* 非运行态冷路径显式留在 Flash，避免被 LTO
- * 展开进快环可执行区；主机测试不设属性。 */
+/* 非运行态冷路径显式留在 Flash，避免被 LTO 展开进快环可执行区；
+   快环根入口迁入原生 0x10000000 CCM SRAM（.ccmfunc）；主机测试均不设属性。 */
 #if defined(__arm__) && (defined(__clang__) || defined(__GNUC__))
 #define PHASECHORD_COLD_FLASH __attribute__((noinline))
+#define PHASECHORD_FAST_LOOP_FUNC __attribute__((section(".ccmfunc"), noinline))
 #else
 #define PHASECHORD_COLD_FLASH
+#define PHASECHORD_FAST_LOOP_FUNC
 #endif
 
 #ifndef PHASECHORD_PWM_LATCH_NEXT_PEAK

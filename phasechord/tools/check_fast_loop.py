@@ -15,7 +15,13 @@ import sys
 
 
 RAM_START = 0x20000000
-RAM_END = RAM_START + 32 * 1024
+RAM_END = RAM_START + 22 * 1024
+CCM_ALIAS_END = 0x20008000
+CCM_START = 0x10000000
+CCM_END = CCM_START + 10 * 1024
+FLASH_START = 0x08000000
+FLASH_END = FLASH_START + 124 * 1024
+SHN_ABS = 0xFFF1
 ROOTS = ("G431_IO_HandleAdcIrq", "G431_IO_OnSample", "G431_IO_CommitPwm")
 ADC_IRQ_ENTRY = "ADC1_2_IRQHandler"
 # STM32G431 的 ADC1_2_IRQn 为 18，外部 IRQ 向量排在头 16 个内核向量之后。
@@ -137,11 +143,18 @@ def read_elf(data):
         if raw[9] != 16 or raw[5] % 16 or raw[6] >= section_count:
             raise CheckError("ELF symbol table 无效")
         strings = contents(raw_sections[raw[6]])
+        abs_section = Section("*ABS*", 0, 0, 0, 0)
         for offset in range(0, len(body), 16):
             name, value, size, info, _, section_index = struct.unpack_from(
                 "<IIIBBH", body, offset
             )
-            if not name or section_index == 0 or section_index >= section_count:
+            if not name or section_index == 0:
+                continue
+            if section_index == SHN_ABS:
+                section = abs_section
+            elif section_index < section_count:
+                section = sections[section_index]
+            else:
                 continue
             kind = info & 15
             symbols.append(
@@ -150,7 +163,7 @@ def read_elf(data):
                     value & ~1 if kind == 2 else value,
                     size,
                     kind,
-                    sections[section_index],
+                    section,
                 )
             )
     if not symbols:
@@ -256,38 +269,38 @@ def analyze(symbols, build_types, disassembly, *, adc_vector, allow_diagnostic=F
             for candidate in candidates
             if candidate.address <= address < extent_end(candidate)
         ] or None
-    def in_executable_sram(symbol):
+    def in_executable_ccm(symbol):
         return (
             symbol is not None
             and symbol.size > 0
             and symbol.section.flags & 6 == 6
-            and RAM_START <= symbol.section.address
-            and symbol.section.address + symbol.section.size <= RAM_END
+            and CCM_START <= symbol.section.address
+            and symbol.section.address + symbol.section.size <= CCM_END
             and symbol.section.address <= symbol.address
             and symbol.address + symbol.size
             <= symbol.section.address + symbol.section.size
-            and RAM_START <= symbol.address
-            and symbol.address + symbol.size <= RAM_END
+            and CCM_START <= symbol.address
+            and symbol.address + symbol.size <= CCM_END
             and symbol.address in functions
         )
     violations = []
 
-    def describe_sram_function(name):
+    def describe_ccm_function(name):
         symbol = by_name.get(name)
-        valid = in_executable_sram(symbol)
+        valid = in_executable_ccm(symbol)
         if not valid:
-            violations.append(f"{name} 缺失、无反汇编，或完整函数不在可执行 SRAM section")
+            violations.append(f"{name} 缺失、无反汇编，或完整函数不在可执行原生 CCM section")
         return {
             "name": name,
-            "sram_executable": bool(valid),
+            "ccm_executable": bool(valid),
             "address": f"0x{symbol.address:08x}" if symbol else None,
             "size": symbol.size if symbol else None,
             "section": symbol.section.name if symbol else None,
             "section_flags": symbol.section.flags if symbol else None,
         }
 
-    roots = [describe_sram_function(name) for name in ROOTS]
-    adc_irq = describe_sram_function(ADC_IRQ_ENTRY)
+    roots = [describe_ccm_function(name) for name in ROOTS]
+    adc_irq = describe_ccm_function(ADC_IRQ_ENTRY)
     irq_symbol = by_name.get(ADC_IRQ_ENTRY)
     vector_matches = irq_symbol is not None and adc_vector == (irq_symbol.address | 1)
     adc_irq.update(
@@ -365,20 +378,20 @@ def analyze(symbols, build_types, disassembly, *, adc_vector, allow_diagnostic=F
                 )
         edges[key] = outgoing
 
-    def reachable(start, sram_only=False):
+    def reachable(start, ccm_only=False):
         pending = [start]
         seen = set()
         while pending:
             current = pending.pop()
             if current in seen:
                 continue
-            if sram_only and not in_executable_sram(by_name.get(current)):
+            if ccm_only and not in_executable_ccm(by_name.get(current)):
                 continue
             seen.add(current)
             pending.extend(
                 edge["target"]
                 for edge in edges.get(current, [])
-                if not sram_only or not edge.get("target_offset")
+                if not ccm_only or not edge.get("target_offset")
             )
         return seen
 
@@ -389,12 +402,78 @@ def analyze(symbols, build_types, disassembly, *, adc_vector, allow_diagnostic=F
         if not present:
             violations.append(f"快环调用链缺失：{source} -> {target}")
     # 只约束进入快环的分支。未处理的 ADC 中断仍可调用 Flash 中的 HAL。
-    adc_sram_path = ROOTS[0] in reachable(ADC_IRQ_ENTRY, sram_only=True)
+    adc_ccm_path = ROOTS[0] in reachable(ADC_IRQ_ENTRY, ccm_only=True)
     required_edges.append(
-        {"from": ADC_IRQ_ENTRY, "to": ROOTS[0], "present": adc_sram_path, "sram_only": True}
+        {"from": ADC_IRQ_ENTRY, "to": ROOTS[0], "present": adc_ccm_path, "ccm_only": True}
     )
-    if not adc_sram_path:
-        violations.append(f"ADC 入口缺少纯 SRAM 调用链：{ADC_IRQ_ENTRY} -> {ROOTS[0]}")
+    if not adc_ccm_path:
+        violations.append(f"ADC 入口缺少纯原生 CCM 调用链：{ADC_IRQ_ENTRY} -> {ROOTS[0]}")
+
+    linker_groups = {}
+    for symbol in symbols:
+        if symbol.kind != 2:
+            linker_groups.setdefault(symbol.name, []).append(symbol)
+
+    def unique_linker(name):
+        matches = linker_groups.get(name, [])
+        return matches[0] if len(matches) == 1 else None
+
+    sccm = unique_linker("_sccmfunc")
+    eccm = unique_linker("_eccmfunc")
+    siccm = unique_linker("_siccmfunc")
+    copy_errors = []
+    if sccm is None or eccm is None or siccm is None:
+        copy_errors.append("缺少原生 CCM 启动复制边界符号（_sccmfunc/_eccmfunc/_siccmfunc）")
+    else:
+        copy_size = eccm.address - sccm.address
+        if not (CCM_START <= sccm.address < eccm.address <= CCM_END):
+            copy_errors.append(
+                f"CCM 复制目标区间无效：0x{sccm.address:08x}..0x{eccm.address:08x}"
+            )
+        if (sccm.address % 4) or (eccm.address % 4) or (siccm.address % 4):
+            copy_errors.append("CCM 启动复制地址和长度必须 4 字节对齐")
+        if not (FLASH_START <= siccm.address and siccm.address + copy_size <= FLASH_END):
+            copy_errors.append(
+                f"CCM Flash 加载镜像越界：0x{siccm.address:08x} + 0x{copy_size:x}"
+            )
+        for name in (*ROOTS, ADC_IRQ_ENTRY):
+            sym = by_name.get(name)
+            if in_executable_ccm(sym) and not (
+                sccm.address <= sym.section.address
+                and sym.section.address + sym.section.size <= eccm.address
+            ):
+                copy_errors.append(
+                    f"快环根函数 {name} 所在段 {sym.section.name} 超出启动复制范围 "
+                    f"[0x{sccm.address:08x}, 0x{eccm.address:08x})"
+                )
+    violations.extend(copy_errors)
+    ccm_copy = {
+        "valid": not copy_errors,
+        "source": f"0x{siccm.address:08x}" if siccm else None,
+        "start": f"0x{sccm.address:08x}" if sccm else None,
+        "end": f"0x{eccm.address:08x}" if eccm else None,
+        "size": (eccm.address - sccm.address) if (sccm and eccm) else None,
+    }
+
+    seen_sections = {}
+    for symbol in symbols:
+        sec = symbol.section
+        if (sec.flags & 2) and sec.name != "*ABS*":
+            seen_sections[(sec.name, sec.address, sec.size)] = sec
+    for sec in seen_sections.values():
+        sec_end = sec.address + sec.size
+        if (RAM_START <= sec.address < CCM_ALIAS_END) or (
+            sec.address < RAM_START and sec_end > RAM_START
+        ):
+            if sec.address < RAM_START or sec_end > RAM_END:
+                violations.append(
+                    f"SRAM 段 {sec.name} (0x{sec.address:08x}..0x{sec_end:08x}) 越界进入 0x{RAM_END:08x} 起的 CCM 别名区"
+                )
+    estack = unique_linker("_estack")
+    if estack is not None and not (RAM_START < estack.address <= RAM_END):
+        violations.append(
+            f"栈顶 _estack (0x{estack.address:08x}) 超出 22 KiB DMA-SRAM 区间 (0x{RAM_START:08x}, 0x{RAM_END:08x}]"
+        )
     hot_reachable = set().union(*(reachable(root) for root in ROOTS))
     outlined = []
     for name in sorted(hot_reachable):
@@ -413,6 +492,8 @@ def analyze(symbols, build_types, disassembly, *, adc_vector, allow_diagnostic=F
         "build_type": build_types[0] if len(build_types) == 1 else "unknown",
         "build_kind": "diagnostic" if diagnostic else "production",
         "ram": {"start": f"0x{RAM_START:08x}", "end": f"0x{RAM_END:08x}"},
+        "ccm": {"start": f"0x{CCM_START:08x}", "end": f"0x{CCM_END:08x}"},
+        "ccm_copy": ccm_copy,
         "roots": roots,
         "adc_irq": adc_irq,
         "required_edges": required_edges,
@@ -422,8 +503,8 @@ def analyze(symbols, build_types, disassembly, *, adc_vector, allow_diagnostic=F
         "root_calls": {root: edges.get(root, []) for root in (*ROOTS, ADC_IRQ_ENTRY)},
         "violations": violations,
         "proof_scope": (
-            "证明链接向量直达 ADC 的 SRAM 入口、快环调用链存在且指定热函数没有可达独立调用；"
-            "不证明路径 WCET、首次 PWM 提交、最小余量或超期计数。"
+            "证明链接向量直达 ADC 的原生 CCM 入口、启动复制边界完整、快环调用链存在且指定热函数没有可达独立调用，"
+            "并确认 22 KiB DMA-SRAM 未越界进入 CCM 别名区；不证明路径 WCET、首次 PWM 提交、最小余量或超期计数。"
             "这些仍须用同一 ELF SHA、配置和板卡实测。"
         ),
     }, functions, readable_names

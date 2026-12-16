@@ -1,9 +1,10 @@
 /** @file fast_loop_fixture.c
- *  @brief 用小型 ARM ELF 复现快环 SRAM、独立热调用和诊断探针的链接形态。
+ *  @brief 用小型 ARM ELF 复现快环原生 CCM、独立热调用和诊断探针的链接形态。
  */
 
 #include <stdbool.h>
 
+#define CCM_CODE __attribute__((section(".ccmfunc"), noinline, used))
 #define RAM_CODE __attribute__((section(".RamFunc"), noinline, used))
 
 volatile unsigned fixture_counter;
@@ -38,7 +39,7 @@ void Control(void) __asm__("_ZN10phasechord13ToneGenerator4StepEv");
 void Control(void) __asm__("_ZNK10phasechord17PositionEstimator7predictEjj");
 #endif
 #ifdef OUTLINED_IN_RAM
-RAM_CODE
+CCM_CODE
 #else
 __attribute__((noinline, used))
 #endif
@@ -49,15 +50,17 @@ void Control(void) { ++fixture_counter; }
 void (*volatile fixture_callback)(void) = Control;
 #endif
 
-RAM_CODE bool G431_IO_CommitPwm(unsigned value) {
+CCM_CODE bool G431_IO_CommitPwm(unsigned value) {
   fixture_counter = value + 1;
   return true;
 }
 
 #ifdef SAMPLE_IN_FLASH
 __attribute__((noinline, used))
-#else
+#elif defined(SAMPLE_IN_SRAM)
 RAM_CODE
+#else
+CCM_CODE
 #endif
 void G431_IO_OnSample(void) {
 #ifdef OUTLINED
@@ -73,7 +76,7 @@ void G431_IO_OnSample(void) {
 #endif
 }
 
-RAM_CODE void G431_IO_HandleAdcIrq(void) { G431_IO_OnSample(); }
+CCM_CODE void G431_IO_HandleAdcIrq(void) { G431_IO_OnSample(); }
 
 #if defined(ADC_VIA_FLASH) || defined(ADC_VECTOR_BYPASS)
 __attribute__((noinline, used)) void FixtureFlashBridge(void) {
@@ -84,7 +87,7 @@ __attribute__((noinline, used)) void FixtureFlashBridge(void) {
 #ifdef ADC_IN_FLASH
 __attribute__((noinline, used))
 #else
-RAM_CODE
+CCM_CODE
 #endif
 void ADC1_2_IRQHandler(void) {
 #if defined(MISSING_ADC_EDGE)
