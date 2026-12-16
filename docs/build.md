@@ -73,7 +73,7 @@ python3 phasechord/tools/check_fast_loop.py phasechord/build/atfe/Release/phasec
 
 使用自动 `Release` 预设时，将 ELF 和分析目录改到 `phasechord/build/Release/`，按配置日志或缓存中的编译器路径选择同发行包的 objdump。
 
-检查要求 `ADC1_2_IRQHandler`、`G431_IO_HandleAdcIrq`、`G431_IO_OnSample` 和 `G431_IO_CommitPwm` 的完整函数位于可执行原生 CCM SRAM 段（`0x10000000..0x10002800`），且链接符号 `_sccmfunc`、`_eccmfunc`、`_siccmfunc` 满足 4 字节对齐、覆盖完整热段与 Flash 加载边界，同时核对 22 KiB DMA-SRAM 区（`0x20000000..0x20005800`）与 `_estack` 未越界进入 CCM 别名区。Flash 向量表的 ADC 项必须精确指向 `ADC1_2_IRQHandler` 的 Thumb 入口。检查从该入口到板层采集的纯 CCM 路径，以及后续采样和提交调用链。回退到 HAL 与非运行态冷路径仍可调用 Flash。[检查实现](../phasechord/tools/check_fast_loop.py)、[ADC 中断入口](../phasechord/Core/Src/stm32g4xx_it.c)
+检查要求 `ADC1_2_IRQHandler`、`G431_IO_HandleAdcIrq`、`G431_IO_OnSample` 和 `G431_IO_CommitPwm` 的完整函数位于可执行原生 CCM SRAM 段（`0x10000000..0x10002800`），且链接符号 `_sccmfunc`、`_eccmfunc`、`_siccmfunc` 满足 4 字节对齐、覆盖完整热段与 Flash 加载边界，同时核对 22 KiB DMA-SRAM 区（`0x20000000..0x20005800`）与 `_estack` 未越界进入 CCM 别名区。编码器单次完成中断 `DMA2_Channel5_IRQHandler` 与 `EncoderSpi_HandleChainIrq` 也驻留 `.ccmfunc` 并由同一 `_sccmfunc.._eccmfunc` 启动复制段覆盖，`check_fast_loop.py` 强制门禁校验的根函数仍为上述 4 个 ADC/快环入口与完整复制/SRAM 边界。Flash 向量表的 ADC 项必须精确指向 `ADC1_2_IRQHandler` 的 Thumb 入口。检查从该入口到板层采集的纯 CCM 路径，以及后续采样和提交调用链。回退到 HAL 与非运行态冷路径仍可调用 Flash。[检查实现](../phasechord/tools/check_fast_loop.py)、[ADC 中断入口](../phasechord/Core/Src/stm32g4xx_it.c)
 
 单音发生器 `ToneGenerator::Step` 同样不得留下独立热调用；带条件调用及链接器远跳目标均纳入检查。
 
