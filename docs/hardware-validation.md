@@ -99,7 +99,7 @@ phasechord.exe --cli gain --zero build/bench/P1-zero/status.csv --known build/be
 
 `gain` 返回 `gain_a_per_count` 和可用 `command` 发送给板卡的命令。工具要求两段样本的 ADC 码均有效。写入后用独立电流点核对换算值。
 
-当前固件通过 `status.raw`、`raw_valid` 和 `current_valid` 核对 ADC 码及换算有效性，增益计算使用上例的 `status.csv`。C 相只在关桥时独立更新；原始码可读不代表电流换算有效。返回 `trace_adc=1` 的旧固件仍可使用工作台[实时示波](../desktop/README.md#实时示波)，当前固件已移除该数据通道。[电流线性窗测试](../phasechord/tests/board/measurement_test.c)
+当前固件通过 `status.raw`、`raw_valid` 和 `current_valid` 核对 ADC 码及换算有效性，增益计算使用上例的 `status.csv`。C 相只在关桥时独立更新；原始码可读不代表电流换算有效。返回 `trace_adc=1` 的旧固件仍可使用工作台[瞬态示波与历史 CSV](../desktop/README.md#瞬态示波与历史-csv)，当前固件已移除该数据通道。[电流线性窗测试](../phasechord/tests/board/measurement_test.c)
 
 ### P2 PWM 时序与故障关桥
 
@@ -172,7 +172,7 @@ phasechord.exe --cli gain --zero build/bench/P1-zero/status.csv --known build/be
 
 `tone` 在 PWM 提交之前增加每拍计算，属于时序改动；主机测试和 Release 链接检查不能证明实际执行时间、电流纹波或音量。以下各项尚无实板数据。命令和受理条件见[音频注入协议](protocol.md#音频注入)。
 
-前提与 P3 相同：XT30 供 12 V，锁轴，实测 R/L、换相和限流已配置，采样和保护已验收。`--cli command` 屏蔽 `tone`，用串口终端直接发送。
+前提与 P3 相同：XT30 供 12 V，锁轴，实测 R/L、换相和限流已配置，采样和保护已验收。`--cli command` 屏蔽 `tone`，可用串口终端或 CAN ISO-TP 直接发送，或在工作台 **电机音频** 页按安全预算执行单项发声测试。
 
 1. 记录基线。启动 `start current` 并保持 Iq 为 0，持续发送 `ping`，读取 `status` 的 `max_isr_cycles`、`min_deadline_margin` 和 `overruns`。分段计时构建另记 `timing status`。
 2. 从小幅值开始，例如 `tone 0 1000 0.1 500`。12 V、默认 `min_duty` 时电压上限约 1.21 V。记录应答里的 `ripple_a`，确认播放期间 `status.tone` 为 1、结束后回到 0，轴仍在电流模式。
@@ -258,4 +258,4 @@ CSV 有对应数据时才生成。当前固件的试验记录保留低频状态�
 4. **模式与停止。** 在受控短动作中验证正常降流、急停、故障及旧命令拒绝；中止后继续发零设定也不能隐式启动。只读查询和旧心跳（`ping` / CAN 心跳）均不能让停止更新的阻抗设定续命；停发合法设定后，按配置超时确认故障、PWM 关闭与 armed 清零。
 5. **总线与反馈。** 覆盖串口推流或 CAN 总线拥塞、断线及 Bus-Off 恢复，记录实际发送/接收频率、丢帧和往返时延。已超时锁存的轴在恢复通信后仍须显式清故障和启动。反馈有效位只描述打包时的采样；没有时间戳，FIFO 延迟或溢出不得被当成完整的 1 kHz 同步响应证据。
 
-按动作保存原始报文/指令、配置快照、命令频率、测量分辨率、异常计数与用户结论。缺独立基准、批准阈值或数据分辨率时保留待测，不以受理回执、GUI 曲线或主机模型代替实板验收。Qt 实机上位机待原型确认后同步。
+按动作保存原始报文/指令、配置快照、命令频率、测量分辨率、异常计数与用户结论。缺独立基准、批准阈值或数据分辨率时保留待测，不以受理回执、工作台 GUI 曲线（含已接入的阻抗试转面板）或主机模型代替实板验收。
