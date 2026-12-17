@@ -338,6 +338,17 @@ static void CheckRequestRejections(void) {
   CheckFirstFault(ENCODER_PREFETCH_FAULT_REQUEST_BUDGET, START, START, START);
 
   Reset();
+  // 剩余窗口只够硬件序列（1296 tick）但不足软件装填与完成中断裕量（+256
+  // tick）时须提前拒绝，且不能拉低 CS。
+  assert(!EncoderSpi_Request(CYCLE, START + EXPECTED_ARR + 1 + 16));
+  CheckFirstFault(ENCODER_PREFETCH_FAULT_REQUEST_BUDGET, START,
+                  START + EXPECTED_ARR + 1 + 16, START);
+  assert(board_encoder_cs.BSRR == ENCODER_CS_Pin);
+
+  Reset();
+  assert(EncoderSpi_Request(CYCLE, START + EXPECTED_ARR + 1 + 256 + 1));
+
+  Reset();
   assert(EncoderSpi_Request(CYCLE - 1, SAMPLE));
   ++TIM2->CNT;
   assert(!EncoderSpi_Request(CYCLE, SAMPLE + PERIOD));

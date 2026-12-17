@@ -116,6 +116,7 @@ bool AxisController::Configure(const AxisConfig& config) {
   cogging_amps_per_count_ = config.cogging_scale_a / 32767.0f;
   startup_servo_ = Servo(ServoSettings(config));
   servo_ = startup_servo_;
+  servo_config_dirty_ = false;
   status_.position = {};
   status_.position_reference_valid = false;
   status_.referenced_position_turns = 0.0f;
@@ -150,6 +151,15 @@ void AxisController::ResetDrive() {
   ref_curve_origin_ = {};
   ref_curve_feedforward_ = true;
   ref_curve_ff_scale_ = 1.0f;
+}
+
+void AxisController::RestoreStartupServo() {
+  if (servo_config_dirty_) {
+    servo_ = startup_servo_;
+    servo_config_dirty_ = false;
+    return;
+  }
+  servo_.RestoreCurrentLimits();
 }
 
 const char* AxisController::StartStateBlocker() const {
@@ -297,9 +307,9 @@ float AxisController::CurrentElecFrequencyHz() const {
              : 0.0f;
 }
 
-PHASECHORD_COLD_CTRL
 AxisController::TonePreflightSnapshot AxisController::ToneSnapshot() const {
-  TonePreflightSnapshot snap{};
+  // 逐字段赋值，避免聚合清零生成逐字节 bzero 拉长控制锁持有时间。
+  TonePreflightSnapshot snap;
   for (unsigned i = 0; i < ToneGenerator::kChannels; ++i) {
     snap.amplitude_v[i] = tone_.amplitude_v(i);
     snap.frequency_hz[i] = tone_.frequency_hz(i);
@@ -377,7 +387,6 @@ const char* AxisController::ToneStateBlocker(const G431_Snapshot& s) const {
              : nullptr;
 }
 
-PHASECHORD_COLD_CTRL
 const char* AxisController::AudioBudgetBlocker(
     float extra_v, float extra_ripple_a,
     const TonePreflightSnapshot& snap) const {
@@ -403,7 +412,6 @@ const char* AxisController::AudioBudgetBlocker(
   return nullptr;
 }
 
-PHASECHORD_COLD_CTRL
 const char* AxisController::ToneParameterBlocker(
     const AxisRequest& r, const TonePreflightSnapshot& snap) const {
   if (r.tone_channel >= ToneGenerator::kChannels) {
@@ -429,12 +437,10 @@ const char* AxisController::ToneParameterBlocker(
   return AudioBudgetBlocker(snap.audio_v, audio_ripple, merged);
 }
 
-PHASECHORD_COLD_CTRL
 const char* AxisController::ToneParameterBlocker(const AxisRequest& r) const {
   return ToneParameterBlocker(r, ToneSnapshot());
 }
 
-PHASECHORD_COLD_CTRL
 const char* AxisController::AudioParameterBlocker(const AxisRequest& r) const {
   if (!(r.audio_sample_hz >= 4000.0f &&
         r.audio_sample_hz <= static_cast<float>(config_.pwm_hz))) {
@@ -449,6 +455,71 @@ const char* AxisController::AudioParameterBlocker(const AxisRequest& r) const {
   const auto snap = ToneSnapshot();
   return AudioBudgetBlocker(
       r.tone_v, ToneRippleA(r.tone_hz, r.tone_v, snap.elec_speed_hz), snap);
+}
+
+#if defined(__arm__)
+[[gnu::noinline]]
+#endif
+bool AxisController::StartTone(const AxisRequest& r, const G431_Snapshot& s,
+                               const char** blocker) {
+  const char* reason = ToneStateBlocker(s);
+  if (!reason) {
+    reason = ToneParameterBlocker(r);
+  }
+  if (reason) {
+    if (blocker) {
+      *blocker = reason;
+    }
+    return false;
+  }
+  if (idle()) {
+    // 空闲发声：零 Iq 目标的本地电流环，不受远程命令时限约束，
+    // 音播完自动关桥。
+    ResetDrive();
+    RestoreStartupServo();
+    status_.state = AxisState::kTone;
+    servo_.SetMode(ServoMode::kCurrent);
+  }
+  tone_.Start(r.tone_channel, r.tone_hz, r.tone_v, r.duration_ms,
+              static_cast<float>(config_.pwm_hz));
+  status_.tone_active = true;
+  return true;
+}
+
+#if defined(__arm__)
+[[gnu::noinline]]
+#endif
+bool AxisController::StartAudio(const AxisRequest& r, const G431_Snapshot& s,
+                                const char** blocker) {
+  const char* reason = ToneStateBlocker(s);
+  if (!reason) {
+    reason = AudioParameterBlocker(r);
+  }
+  if (reason) {
+    if (blocker) {
+      *blocker = reason;
+    }
+    return false;
+  }
+  if (idle()) {
+    ResetDrive();
+    RestoreStartupServo();
+    status_.state = AxisState::kTone;
+    servo_.SetMode(ServoMode::kCurrent);
+  }
+  const float elec_hz = CurrentElecFrequencyHz();
+  const float peak_ripple_a = ToneRippleA(r.tone_hz, r.tone_v, elec_hz);
+  const float continuous_ripple_a =
+      std::max(0.05f, 0.5f * config_.current_limit_a);
+  const float ratio = peak_ripple_a > continuous_ripple_a
+                          ? (continuous_ripple_a / peak_ripple_a)
+                          : 1.0f;
+  const float target_rms2 = std::clamp(ratio * ratio, 0.04f, 1.0f);
+  audio_min_hz_ = r.tone_hz;
+  audio_.Start(r.audio_sample_hz, r.tone_v, static_cast<float>(config_.pwm_hz),
+               r.audio_d_axis, target_rms2);
+  status_.audio_active = true;
+  return true;
 }
 #endif
 
@@ -762,8 +833,9 @@ bool AxisController::StartCalibration(CalibrationKind kind, const G431_Snapshot&
   status_.state = AxisState::kCalibration;
   if (kind == CalibrationKind::kCogging) {
     // 复用预构造伺服模板，避免在轴锁内重算带宽增益；保留外环积分并按标定限流、禁用摩擦与惯量前馈。
-    servo_ = startup_servo_;
+    RestoreStartupServo();
     servo_.ConfigureForCoggingCalibration(settings.cogging_current_limit_a);
+    servo_config_dirty_ = true;
     servo_.SetMode(ServoMode::kPosition);
     direct_velocity_ = config_.outer_loop_mode == AxisConfig::kOuterLoopCascade;
     target_ = MeasuredPosition();
@@ -853,7 +925,7 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       }
       // 恢复配置时准备的伺服与全局限值，位置目标从实测位置起步，避免使能时突然移动。
       ResetDrive();
-      servo_ = startup_servo_;
+      RestoreStartupServo();
       status_.state =
           r.kind == AxisRequestKind::kStartCurrent    ? AxisState::kCurrent
           : r.kind == AxisRequestKind::kStartPosition ? AxisState::kPosition
@@ -1040,30 +1112,8 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
     case AxisRequestKind::kCalibrate:
       return StartCalibration(r.calibration, s, blocker);
 #if PHASECHORD_AUDIO
-    case AxisRequestKind::kTone: {
-      const char* reason = ToneStateBlocker(s);
-      if (!reason) {
-        reason = ToneParameterBlocker(r);
-      }
-      if (reason) {
-        if (blocker) {
-          *blocker = reason;
-        }
-        return false;
-      }
-      if (idle()) {
-        // 空闲发声：零 Iq 目标的本地电流环，不受远程命令时限约束，
-        // 音播完自动关桥。
-        ResetDrive();
-        servo_ = startup_servo_;
-        status_.state = AxisState::kTone;
-        servo_.SetMode(ServoMode::kCurrent);
-      }
-      tone_.Start(r.tone_channel, r.tone_hz, r.tone_v, r.duration_ms,
-                  static_cast<float>(config_.pwm_hz));
-      status_.tone_active = true;
-      return true;
-    }
+    case AxisRequestKind::kTone:
+      return StartTone(r, s, blocker);
     case AxisRequestKind::kToneStop:
       tone_.Stop();
       status_.tone_active = tone_.active();
@@ -1076,38 +1126,8 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
         ResetDrive();
       }
       return true;
-    case AxisRequestKind::kAudioStart: {
-      const char* reason = ToneStateBlocker(s);
-      if (!reason) {
-        reason = AudioParameterBlocker(r);
-      }
-      if (reason) {
-        if (blocker) {
-          *blocker = reason;
-        }
-        return false;
-      }
-      if (idle()) {
-        ResetDrive();
-        servo_ = startup_servo_;
-        status_.state = AxisState::kTone;
-        servo_.SetMode(ServoMode::kCurrent);
-      }
-      const float elec_hz = CurrentElecFrequencyHz();
-      const float peak_ripple_a = ToneRippleA(r.tone_hz, r.tone_v, elec_hz);
-      const float continuous_ripple_a =
-          std::max(0.05f, 0.5f * config_.current_limit_a);
-      const float ratio = peak_ripple_a > continuous_ripple_a
-                              ? (continuous_ripple_a / peak_ripple_a)
-                              : 1.0f;
-      const float target_rms2 = std::clamp(ratio * ratio, 0.04f, 1.0f);
-      audio_min_hz_ = r.tone_hz;
-      audio_.Start(r.audio_sample_hz, r.tone_v,
-                   static_cast<float>(config_.pwm_hz), r.audio_d_axis,
-                   target_rms2);
-      status_.audio_active = true;
-      return true;
-    }
+    case AxisRequestKind::kAudioStart:
+      return StartAudio(r, s, blocker);
     case AxisRequestKind::kAudioStop:
       audio_.Stop();
       status_.audio_active = audio_.active();

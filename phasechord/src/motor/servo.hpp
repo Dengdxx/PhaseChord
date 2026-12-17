@@ -163,6 +163,17 @@ class Servo {
   // 下限夹到 [-max_current_a, 0]，上限夹到 [0, max_current_a]；配置无效时忽略。
   void SetCurrentLimits(float min_a, float max_a);
 
+  // 恢复本对象配置对应的对称 Iq 限值，避免在轴锁内整块拷贝伺服模板。
+  void RestoreCurrentLimits() {
+    if (!config_valid_) {
+      min_iq_a_ = 0.0f;
+      max_iq_a_ = 0.0f;
+      return;
+    }
+    min_iq_a_ = -config_.max_current_a;
+    max_iq_a_ = config_.max_current_a;
+  }
+
   // 更新外环参考与 Iq 保持目标。生效拍由轴调度决定，平均 1 kHz 调用。
   // dt_s 须在 (0, 0.1]。串联定速忽略位置误差和速度限值；串联位置跟踪
   // 要求速度限值为有限正值；单外环忽略速度限值。参与运算的字段须为有限值。

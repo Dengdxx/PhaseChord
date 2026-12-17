@@ -174,7 +174,18 @@ class ReferenceCurveGenerator {
   }
 
   /** 关闭参考曲线并清空内部状态。 */
-  void Reset() { *this = {}; }
+  void Reset() {
+    // 空闲时已处于零状态，跳过无谓清零；避免 *this = {}
+    // 对派生缓存做大块字节清零。
+    if (!active_ && elapsed_s_ == 0.0f &&
+        config_.kind == ReferenceCurveKind::kNone) {
+      return;
+    }
+    active_ = false;
+    phase_cycles_ = 0.0f;
+    elapsed_s_ = 0.0f;
+    config_ = {};
+  }
 
   bool active() const { return active_; }
   const ReferenceCurveConfig& config() const { return config_; }

@@ -26,6 +26,9 @@ enum {
   CHAIN_CCR4_TICKS = CHAIN_CCR3_TICKS + CHAIN_CS_SETUP_TICKS,
   CHAIN_ARR_TICKS = CHAIN_CCR4_TICKS + CHAIN_FRAME_HOLD_SPAN - 1,
   ENCODER_PACKET_MIN_TICKS = CHAIN_ARR_TICKS + 1,
+  // BeginSequence 配寄存器与 DMA 完成中断退出的软件裕量（约 1.5 µs @ 170
+  // MHz）。
+  ENCODER_REQUEST_OVERHEAD_TICKS = 256,
 };
 
 #define SPI_ERRORS (SPI_SR_OVR | SPI_SR_MODF | SPI_SR_FRE)
@@ -209,9 +212,10 @@ static void BeginSequence(bool first) {
   SET_BIT(TIM3->CR1, TIM_CR1_CEN);
 }
 
-/* 启动重读所需的最短窗口包含间隔与完整硬件自动化两帧序列。 */
+/* 启动重读所需的最短窗口包含间隔、软件进出序列开销与完整硬件自动化两帧序列。 */
 static bool RetryFits(uint32_t delay) {
-  return G431_TickBefore(TIM2->CNT + delay + ENCODER_PACKET_MIN_TICKS,
+  return G431_TickBefore(TIM2->CNT + delay + ENCODER_PACKET_MIN_TICKS +
+                             ENCODER_REQUEST_OVERHEAD_TICKS,
                          packet_deadline);
 }
 
@@ -422,7 +426,9 @@ bool EncoderSpi_Request(uint32_t cycle, uint32_t sample_tick) {
   EncoderSpi_PrefetchFaultReason reason = ENCODER_PREFETCH_FAULT_NONE;
   if (frame_ready || encoder_phase != ENCODER_IDLE) {
     reason = ENCODER_PREFETCH_FAULT_REQUEST_BUSY;
-  } else if (!G431_TickBefore(now + ENCODER_PACKET_MIN_TICKS, sample_tick)) {
+  } else if (!G431_TickBefore(now + ENCODER_PACKET_MIN_TICKS +
+                                  ENCODER_REQUEST_OVERHEAD_TICKS,
+                              sample_tick)) {
     reason = ENCODER_PREFETCH_FAULT_REQUEST_BUDGET;
   } else {
     const uint32_t flags = SPI1->SR;

@@ -318,6 +318,10 @@ class AxisController {
                                    const TonePreflightSnapshot& snapshot) const;
   const char* ToneParameterBlocker(const AxisRequest& request) const;
   const char* AudioParameterBlocker(const AxisRequest& request) const;
+  bool StartTone(const AxisRequest& request, const G431_Snapshot& sample,
+                 const char** blocker);
+  bool StartAudio(const AxisRequest& request, const G431_Snapshot& sample,
+                  const char** blocker);
 #endif
   const char* CalibrationBlocker(CalibrationKind kind,
                                  const G431_Snapshot& sample,
@@ -340,6 +344,8 @@ class AxisController {
   AxisOutput Voltage(float alpha, float beta) const;
   void
   ResetDrive();  // 清伺服、运行指令和单音，保留估计器、机械参考与校准结果。
+  // 尽量仅恢复 Iq 限值；仅当齿槽标定改写过伺服配置时才整块恢复 startup_servo_。
+  void RestoreStartupServo();
   std::uint32_t angle_delay_ticks_ = 0;  // 采样链路延迟，单位为 TIM2 tick。
   // 快环状态靠近对象起始地址，减少浮点访存的大偏移地址计算。
   AxisStatus status_{};
@@ -370,7 +376,7 @@ class AxisController {
   float last_alpha_v_ = 0.0f, previous_alpha_v_ = 0.0f;
   float calibration_cogging_iq_ = 0.0f;  // 齿槽学习阶段本拍注入的前馈电流，A。
   bool remote_ = false, configured_ = false, calibration_pending_ = false,
-       calibration_output_off_ = false;
+       calibration_output_off_ = false, servo_config_dirty_ = false;
   AxisConfig config_{};
   Calibration calibration_{};
   CoggingTable cogging_{};

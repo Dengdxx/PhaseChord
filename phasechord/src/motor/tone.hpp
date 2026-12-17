@@ -53,7 +53,19 @@ class ToneGenerator {
     active_ = any;
   }
   // 立即静音，不走释放。用于关桥、故障和停机。
-  void Reset() { *this = {}; }
+  void Reset() {
+    if (!active_) {
+      return;
+    }
+    // 仅清激活与包络字段，避免 *this = {} 触发整块字节清零拖长临界区与 ISR。
+    active_ = false;
+    for (auto& c : channels_) {
+      c.active = false;
+      c.remaining_steps = 0;
+      c.level_v = 0.0f;
+      c.target_v = 0.0f;
+    }
+  }
   // 任一通道在发声或释放。
   bool active() const { return active_; }
   // 通道此刻起可能输出的最大幅值（V）：当前包络与目标的较大者，未激活时为 0。

@@ -3479,6 +3479,63 @@ void TestAudioStreamLifecycleAndBudget() {
             !d_axis.axis.status().audio_active,
         "axis stop immediately silences active audio stream");
 }
+
+void TestToneRetriggerAndStartupServoRestore() {
+  auto config = MotorConfig();
+  config.calibration_current_a = 0.25f;
+  config.position_kp = 100.0f;
+  AxisFixture f(config);
+
+  // 先执行一次齿槽校准，使 servo_
+  // 处于改写过的校准限流与前馈配置（servo_config_dirty_）。
+  AxisRequest calibrate{AxisRequestKind::kCalibrate};
+  calibrate.calibration = CalibrationKind::kCogging;
+  Check(f.axis.Request(calibrate, f.sample),
+        "start cogging calibration before tone retrigger test");
+  f.Enable();
+  f.Run(10);
+  Check(f.Request(AxisRequestKind::kStop) && f.axis.idle() && Off(f.Step()),
+        "stop cogging calibration back to idle");
+  f.sample.pwm_enabled = false;
+
+  // 连续多轮从空闲触发提示音，并在 kTone 态内切音，验证不会卡死且保持无故障。
+  for (unsigned cycle = 0; cycle < 4; ++cycle) {
+    Check(f.axis.Request(ToneRequest(880.0f + 110.0f * cycle, 0.8f, 6, 0),
+                         f.sample) &&
+              f.axis.status().state == AxisState::kTone &&
+              f.axis.status().tone_active,
+          "idle tone triggers cleanly on repeated playback");
+    f.Enable();
+    f.Run(20);
+    Check(f.axis.Request(ToneRequest(1320.0f + 55.0f * cycle, 0.6f, 6, 0),
+                         f.sample) &&
+              f.axis.status().state == AxisState::kTone,
+          "melody note retrigger inside kTone succeeds");
+    f.Run(20);
+    if (cycle % 2 == 0) {
+      Check(f.Request(AxisRequestKind::kToneStop),
+            "tone stop starts release back to idle");
+    }
+    bool off = false;
+    for (unsigned step = 0; step < 200 && !off; ++step) {
+      off = Off(f.Step());
+    }
+    Check(off && f.axis.idle() && !f.axis.status().tone_active &&
+              f.axis.status().fault == AxisFault::kNone,
+          "tone returns cleanly to idle between repeated clicks");
+    f.sample.pwm_enabled = false;
+  }
+
+  // 进入 kTone 时应已将 startup_servo_ 的完整电流限幅恢复并清脏标志；
+  // 随后切到 kCurrent 即使走仅恢复限幅的快路径，也应保留完整的 4 A 限幅而非
+  // 0.25 A。
+  Check(f.Request(AxisRequestKind::kStartCurrent) &&
+            f.Request(AxisRequestKind::kCurrentTarget, 1.0f),
+        "start current mode above calibration current limit after tones");
+  f.Enable();
+  Near(f.axis.status().current.iq_target_a, 1.0f, 1e-6f,
+       "startup servo limits remain intact after cogging -> tone -> current");
+}
 }  // namespace
 
 int main() {
@@ -3538,4 +3595,5 @@ int main() {
   TestCoggingClosedLoopSimulation();
   TestCoggingStartupAsyncAndStallGuard();
   TestAudioStreamLifecycleAndBudget();
+  TestToneRetriggerAndStartupServoRestore();
 }
