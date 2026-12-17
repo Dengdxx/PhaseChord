@@ -90,11 +90,11 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 
 闭环中 `stop`、急停、故障和远程命令超时都会立即静音，不走释放；`tone` 状态下 `stop` 立即关桥，未及开桥即收到 `tone stop` 时直接退回空闲，不再请求使能。`tone stop` 对已起音通道走释放，`tone` 状态下释放完再关桥。低于 `current_bandwidth_hz` 的音会被电流环抵消一部分，音量下降。20 kHz 下占空比每格约为母线电压的 1/4250，12 V 时约 3 mV，幅值接近这个量级的音会被量化掉。
 
-实时音频流（`audio start` / `audio stop` / `audio status`）仅通过 USART1 受理，支持 `q`（默认）或 `d` 轴注入，与 `tone` 共用上述按状态切换的安全预算，并额外叠加 `0.5 × current_limit_a` 持续 RMS 热限幅动态缩放增益（最低 `0.25` 倍）；输入采样率范围为 `4000..pwm_hz` Hz，高通估算频率 `min_hz` 范围为 `100..pwm_hz/4` Hz。SRAM 内置 1024 采样环形缓冲与 Q16 重采样器（256 采样预填充后起音，2 ms 起止包络，500 ms 无 `!` 帧看门狗自动停播）。[实时音频播放](../phasechord/src/motor/audio_stream.hpp)
+实时音频流（`audio start` / `audio stop` / `audio status`）仅通过 USART1 受理，支持 `q`（默认）或 `d` 轴注入，与 `tone` 共用上述按状态切换的安全预算，并额外叠加 `0.5 × current_limit_a` 持续 RMS 热限幅动态缩放增益（最低 `0.25` 倍）；输入采样率范围为 `4000..pwm_hz` Hz（当 `sample_hz == pwm_hz` 时走 1:1 零插值直出，上位机默认跟随当前 `pwm_hz`），高通估算频率 `min_hz` 范围为 `100..pwm_hz/4` Hz。SRAM 内置 1024 采样环形缓冲与 Q16 重采样器（256 采样预填充后起音，2 ms 起止包络，500 ms 无 `!` 帧看门狗自动停播）。921600 baud 串口安全带宽预检上限为线速的 85%（例如 20 kHz 下 PCM16 约占 68.6%，40 kHz 下仅支持 ADPCM/PCM8）。[实时音频播放](../phasechord/src/motor/audio_stream.hpp)
 
 | 串口二进制帧 | 长度与封装 | 方向与频率 | 主要载荷 | 定义文件 |
 | --- | --- | --- | --- | --- |
-| `!` 音频数据帧 | 98 字节（`!` + 96 字符无填充 Base64 + `\n`，解码 72 字节 + CRC-16） | 上位机 -> 固件（连续推流） | 8 字节帧头（`codec`、`sample_count`、`seq`、ADPCM 初始状态）+ 62 字节载荷（IMA-ADPCM 最多 125 采样，PCM8 最多 62 字节采样）；通过独立行缓冲接收，不等待指令应答 | [音频流线协议](../phasechord/src/communication/audio_stream_wire.h) |
+| `!` 音频数据帧 | 98 字节（`!` + 96 字符无填充 Base64 + `\n`，解码 72 字节 + CRC-16） | 上位机 -> 固件（连续推流） | 8 字节帧头（`codec`：`0=ADPCM`、`1=PCM8`、`2=PCM16`，`sample_count`、`seq`、ADPCM 初始状态）+ 62 字节载荷（IMA-ADPCM 最多 125 采样，PCM8 最多 62 字节采样，PCM16 最多 31 个小端 `int16` 采样）；通过独立行缓冲接收，不等待指令应答 | [音频流线协议](../phasechord/src/communication/audio_stream_wire.h) |
 | `@` 音频水位反馈 | 26 字节（`@` + 24 字符无填充 Base64 + `\n`，解码 18 字节，含 CRC-16） | 固件 -> 上位机（100 Hz，停播后补发收尾帧） | `buffered_samples`、`capacity_samples`（1024）、`last_seq`、`rx_packets`、`underruns`、`drops`、`state`、`flags`（激活/d轴/热限制/限压）与 `rms_gain_q12`；仅在串口应答与 `$` 帧空闲时发送 | [音频流线协议](../phasechord/src/communication/audio_stream_wire.h) |
 
 使用 `-DPHASECHORD_AUDIO=OFF` 构建无音频固件时，上述单音、内置提示音序列、`CAN_TONE` 与 `!`/`@` 实时音频流及对应 SRAM 缓冲全部裁剪；此时 `info.audio` 返回 `false`，`ready tone`/`ready audio` 返回 `ready=false` 与 `reason="audio_disabled"`，串口 `tone`/`audio` 命令返回 `{"ok":false,"error":"audio_disabled"}`，`CAN_TONE` 拒绝受理。
