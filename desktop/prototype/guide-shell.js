@@ -7,6 +7,7 @@ const guideUI = (() => {
   };
   const scenarios = { verified: '已验证装配', new: '新板首次上电', swap: '已验收板换机', 'link-fault': '连接异常', unknown: '输出未知' };
   const linkModes = { serial: '串口', can: 'CAN', demo: '模拟' };
+  const canModes = { fd: 'CAN FD 1M/5M', classic: 'CAN 2.0 1M' };
   const marks = {
     spin: '<path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/><circle cx="12" cy="12" r="2.2"/>',
     pulse: '<path d="M2 12h5l3-8 4 16 3-8h5"/>',
@@ -15,7 +16,7 @@ const guideUI = (() => {
   const taskTrail = [];
   const aliases = { power: 'power.first-dcbus', params: 'config.bench-params', sense: 'sense.static', aux: 'fw.flash', pwm: 'pwm.single-duty', cal_r: 'cal.r', save: 'config.save' };
   const legacy = urlParams.get('preview') === 'layout' || urlParams.has('anim_t');
-  let section = 'calibration', item = '', measurement = '', session = 'verified', linkMode = 'serial', linkConnected = false;
+  let section = 'calibration', item = '', measurement = '', session = 'verified', linkMode = 'serial', canMode = 'fd', linkConnected = false;
   let recoveryStage = 0;
   let dialogOpener = null;
 
@@ -33,6 +34,7 @@ const guideUI = (() => {
     measurement = task?.measurements.find(m => m.id === requested)?.id || task?.measurements[0]?.id || '';
     if (!params.has('section') && item) section = 'diagnose';
     linkMode = Object.hasOwn(linkModes, params.get('link')) ? params.get('link') : (params.has('toneDemo') ? 'demo' : 'serial');
+    canMode = Object.hasOwn(canModes, params.get('canMode')) ? params.get('canMode') : 'fd';
     linkConnected = linkMode === 'demo' || params.get('connected') === '1';
   }
   function writeUrl(url) {
@@ -58,6 +60,8 @@ const guideUI = (() => {
     }
     if (linkMode !== 'serial') url.searchParams.set('link', linkMode);
     else url.searchParams.delete('link');
+    if (linkMode === 'can' && canMode !== 'fd') url.searchParams.set('canMode', canMode);
+    else url.searchParams.delete('canMode');
   }
   function navigate(replace = false) {
     state.page = 'device';
@@ -163,6 +167,7 @@ const guideUI = (() => {
         <label><span>后端</span><select aria-label="CAN 后端" ${lockedLink ? 'disabled' : ''}><option>peakcan</option></select></label>
         <label><span>通道</span><input type="text" aria-label="CAN 通道" value="PCAN_USBBUS1" ${lockedLink ? 'disabled' : ''}></label>
         <label><span>节点</span><input type="number" min="1" max="127" aria-label="CAN 节点" value="1" ${lockedLink ? 'disabled' : ''}></label>
+        <label><span>模式</span><select aria-label="CAN 模式" data-gh-can-mode ${lockedLink ? 'disabled' : ''}>${Object.entries(canModes).map(([k, v]) => `<option value="${k}" ${canMode === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
         <button type="button" ${lockedLink ? 'disabled' : ''}>重扫通道</button>
         <button type="button" class="${linkConnected ? '' : 'primary'}" data-gh-toggle-connect ${isBusy() ? 'disabled' : ''}>${linkConnected ? '断开' : '连接'}</button>
         <label class="gh-check"><input type="checkbox" aria-label="CAN 周期状态" ${lockedLink ? 'disabled' : ''}> 周期状态</label>
@@ -241,6 +246,13 @@ const guideUI = (() => {
       syncUrl();
       render();
     }
+    else if (e.target.matches('[data-gh-can-mode]')) {
+      if (Object.hasOwn(canModes, e.target.value)) {
+        canMode = e.target.value;
+        syncUrl();
+        render();
+      }
+    }
     else if (e.target.matches('[data-gh-scenario]')) changeScenario(e.target.value);
     else if (e.target.matches('[data-gh-off]')) document.querySelector('[data-gh-read-recovery]').disabled = !e.target.checked;
   });
@@ -276,7 +288,7 @@ const guideUI = (() => {
   }
   return {
     legacy, icon, deviceHeaderHtml, view, writeUrl, start, log, openSection, openTask, openStatusTask, recover, back, dialog, closeDialog, setLinkMode,
-    isUnknown: () => state.status === 'unknown', isBusy, linkMode: () => linkMode, isConnected: () => linkMode === 'demo' || linkConnected, sessionKey: () => session
+    isUnknown: () => state.status === 'unknown', isBusy, linkMode: () => linkMode, canMode: () => canMode, isConnected: () => linkMode === 'demo' || linkConnected, sessionKey: () => session
   };
 })();
 window.guideUI = guideUI;

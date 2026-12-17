@@ -16,6 +16,7 @@
     ?calParams=1（进入标定校准时自动展开标定参数弹窗）
     ?page=wave&waveError=1（导入错误与正常录波状态共用一行）
     ?link=serial|can|demo（数据来源；默认串口）
+    ?canMode=fd|classic（CAN 链路模式：fd=CAN FD 1M/5M，classic=CAN 2.0 1M）
     ?spin=open|current|cascade|single|impedance（电机试转的默认模式，outer 映射为 cascade；impedance 位于外环下）
     ?impDemo=running|overlimit|noref|overflow（阻抗演示状态，默认按串口链路展示）
     ?refDemo=pos-sine|vel-sine|tri|chirp|overlimit（外环参考曲线演示状态：位置正弦 / 速度正弦过零 / 三角往返 / 扫频 / 超限拦截）
@@ -1244,11 +1245,12 @@ function updateState(patch) {
 function renderAppBar() {
   const isUnknown = state.status === 'unknown';
   const mode = window.guideUI?.linkMode?.() || 'serial';
+  const canModeLabel = window.guideUI?.canMode?.() === 'classic' ? 'CAN 2.0' : 'CAN FD';
   const connected = Boolean(window.guideUI?.isConnected?.());
   const statusPill = mode === 'demo'
     ? '<span class="conn-status"><span class="dot green"></span>模拟</span>'
     : mode === 'can'
-    ? `<span class="conn-status"><span class="dot${connected ? ' green' : ''}"></span>${connected ? 'CAN 已连接' : 'CAN 未连接'}</span>`
+    ? `<span class="conn-status"><span class="dot${connected ? ' green' : ''}"></span>${connected ? `${canModeLabel} 已连接` : 'CAN 未连接'}</span>`
     : `<span class="conn-status"><span class="dot${connected ? ' green' : ''}"></span>${connected ? '串口已连接' : '串口未连接'}</span>`;
   return `
     <header class="appbar">

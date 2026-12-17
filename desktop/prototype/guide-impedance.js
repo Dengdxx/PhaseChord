@@ -510,6 +510,14 @@
   function getBlocker(ctx, benchApplied, outerApplied) {
     const capDisabled = urlQuery && urlQuery.get('impCap') === '0';
     const isCan = ctx.linkMode === 'can';
+    if (isCan && window.guideUI?.canMode?.() === 'classic') {
+      return {
+        tone: 'warn',
+        title: 'CAN 2.0 模式不支持阻抗控制',
+        detail: '20B/16B 原生 float32 阻抗帧仅支持 CAN FD（can_fd=1）；经典 CAN 2.0 仅支持 ISO-TP 管理通道与 8B 实时控制。',
+        action: null,
+      };
+    }
     if (capDisabled) {
       return {
         tone: 'warn',
@@ -780,7 +788,9 @@
     const benchSummary = `台架 ${b.bus_voltage_v} V · 限流 ${b.current_limit_a} A · 跳闸 ${b.trip_current_a} A · Kt ${b.torque_constant_nm_per_a} N·m/A${benchDirty ? '（待写入）' : ''}`;
     const saveTitle = anyDirty ? '存在待写入 RAM 的修改，请先写入 RAM 后再保存到 Flash' : '将当前 RAM 全部参数与补偿表保存到模拟 Flash';
     const isoNote = isCan
-      ? '独立于串联/单环参数 · 关闭齿槽补偿与积分 · 仅合法五字段帧续期（心跳不续期）'
+      ? (window.guideUI?.canMode?.() === 'classic'
+          ? 'CAN 2.0 模式未开放 0x100+node 阻抗帧（须切回 CAN FD 且设置 can_fd=1）'
+          : '独立于串联/单环参数 · 关闭齿槽补偿与积分 · 仅合法五字段帧续期（心跳不续期）')
       : '独立于串联/单环 · 关齿槽与积分 · 浮点按板端限值校验 · 合法指令续期';
 
     return `

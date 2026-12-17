@@ -1,6 +1,6 @@
 # UART 和 CAN 协议
 
-当前固件的 `info` 应答包含 `"fw": 6`。`fw` 表示协议号，构建身份由 `build_revision` 和 `build_type` 给出。串口与 CAN FD ISO-TP 管理通道均支持命令应答、状态查询和配置传输，CAN FD 实时帧用于轴控制、阻抗控制和状态反馈（不再兼容经典 CAN 2.0）。串口精简遥测由前台组帧，在显式开启后推送。固件不再提供板上或串口实时录波，电流环高频波形使用外部示波器测量。[连接板卡并查询固件](bringup.md)
+当前固件的 `info` 应答包含 `"fw": 6`。`fw` 表示协议号，构建身份由 `build_revision` 和 `build_type` 给出。串口与 CAN ISO-TP 管理通道均支持命令应答、状态查询和配置传输；CAN 总线由持久参数 `can_fd` 选择轻量双模式——默认 CAN FD（`can_fd=1`）支持实时控制、原生 float32 阻抗控制与 64B ISO-TP，经典 CAN 2.0（`can_fd=0`）支持 8B 实时控制与 8B ISO-TP（不开放阻抗控制）。串口精简遥测由前台组帧，在显式开启后推送。固件不再提供板上或串口实时录波，电流环高频波形使用外部示波器测量。[连接板卡并查询固件](bringup.md)
 
 ## 串口命令
 
@@ -43,7 +43,7 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 
 ### 固件信息与就绪
 
-`info` 保留设备/时钟标识，并给出以下协议版本与构建配置字段（`fw: 6` 在 `fw: 5` 基线之上将全链路 CAN 协议切换为 CAN FD + BRS：1 Mbit/s 仲裁 / 5 Mbit/s 数据、64 字节 ISO-TP 与 20/16 字节原生 float32 阻抗帧，不保留经典 CAN 2.0 兼容；失败命令应答统一只返回 `"error"`，仅 `ready` 查询返回 `"reason"`）：
+`info` 保留设备/时钟标识，并给出以下协议版本与构建配置字段（`fw: 6` 在 `fw: 5` 基线之上升级为轻量 CAN FD / CAN 2.0 双模式，由 `can_fd` 控制：默认 `1` 为 CAN FD + BRS 1M/5M、64B ISO-TP 与 20B/16B 原生 float32 阻抗帧；`0` 为经典 CAN 2.0 1M、8B ISO-TP 与 8B 实时控制帧，不含阻抗帧；失败命令应答统一只返回 `"error"`，仅 `ready` 查询返回 `"reason"`）：
 
 | 字段 | 含义 |
 | --- | --- |
@@ -170,9 +170,13 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 
 ## CAN 协议
 
-阻抗扩展使用 `0x100 + node`（20 字节原生 float32 五字段）与 `0x180 + node`（16 字节状态与三路测量反馈），实时命令与状态帧地址（`0x200 + node` / `0x280 + node`）和语义保留，全部采用 CAN FD + BRS 传输。[CAN FD 单轴阻抗控制](impedance-control.md)
+阻抗扩展使用 `0x100 + node`（20 字节原生 float32 五字段）与 `0x180 + node`（16 字节状态与三路测量反馈），仅在 `can_fd = 1`（CAN FD + BRS）模式下启用；实时命令与状态帧地址（`0x200 + node` / `0x280 + node`）和语义在 FD 与经典 2.0 两种模式下均可用。[CAN FD 单轴阻抗控制](impedance-control.md)
 
-板卡使用 ISO CAN FD（`FDCAN_FRAME_FD_BRS`），仲裁段速率为 **1 Mbit/s**、数据段速率为 **5 Mbit/s**（启用 BRS 与硬件 TDC），节点号取 `can_node_id`，默认 `1`，范围为 1 至 127。协议只接收本节点的 11 位标准 ID CAN FD 数据帧，拒绝经典 CAN 2.0 帧、扩展帧和远程帧。总线需要终端匹配。
+板卡通过配置项 `can_fd`（默认 `1`，Flash 配置 v5）切换两种互斥总线模式（同一总线上不可混用 2.0 与 FD 帧）：
+- **CAN FD 模式（`can_fd = 1`，默认）**：ISO CAN FD（`FDCAN_FRAME_FD_BRS`），仲裁段 **1 Mbit/s**、数据段 **5 Mbit/s**（启用 BRS 与硬件 TDC），接收 `0x100+node` / `0x200+node` / `0x300+node` 标准 CAN FD 数据帧并拒绝经典 CAN 2.0 帧。
+- **经典 CAN 2.0 模式（`can_fd = 0`）**：标准 CAN 2.0A（`FDCAN_FRAME_CLASSIC`），固定 **1 Mbit/s**（关闭 BRS 与 TDC），Filter 0 仅匹配 `0x200+node` 8B 实时帧并硬件过滤 `0x100+node` 阻抗帧，拒绝所有 FD 帧与大于 8B 的帧。
+
+节点号取 `can_node_id`，默认 `1`，范围为 1 至 127。协议只接收本节点的 11 位标准 ID 数据帧，拒绝扩展帧、远程帧及与当前 `can_fd` 模式不匹配的帧。总线需要终端匹配。
 
 | 方向 | 标准 ID | 字节 0–3 | 字节 4–7 |
 | --- | --- | --- | --- |
@@ -199,14 +203,13 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 
 ### CAN 管理通道（ISO-TP）
 
-CAN FD 在同一总线上另设 ISO 15765-2:2016 CAN FD ISO-TP（Normal Addressing，最大 64 字节标准 FD 帧，带 BRS，长度按规范向上取整至合法 DLC 且填充字节填 `0x00`）管理通道，承载与串口相同的 ASCII 命令与 JSON 应答。实时控制通道优先使用 `RX_FIFO0`（Filter 0 精确接收 `0x200 + node` 与 `0x100 + node`），管理通道使用 `RX_FIFO1`（Filter 1 仅收 `0x300 + node`），前台每轮优先处理最多三帧实时命令，再服务管理通道。
+总线在同一物理通道上另设 ISO 15765-2:2016 ISO-TP（Normal Addressing，填充字节填 `0x00`）管理通道，承载与串口相同的 ASCII 命令与 JSON 应答：FD 模式下为最大 64 字节标准 FD 帧（带 BRS，长度按规范向上取整至合法 DLC），经典 2.0 模式下为固定 8 字节经典帧。实时控制通道优先使用 `RX_FIFO0`（FD 下 Filter 0 接收 `0x200 + node` 与 `0x100 + node`；2.0 下仅收 `0x200 + node`），管理通道使用 `RX_FIFO1`（Filter 1 仅收 `0x300 + node`），前台每轮优先处理最多三帧实时命令，再服务管理通道。
 
 | 方向 | 标准 ID | 流控 / 容量约束 |
 | --- | --- | --- |
-| 主机到板卡 | `0x300 + node` | 单条 ASCII 命令不含换行，最长 127 字节（<= 62 字节走单帧 SF，63..127 字节走 64B FF + CF）；板卡接收配置 `BS = 2`、`STmin = 0 ms`，`N_Cr` 超时 `250 ms`。 |
-| 板卡到主机 | `0x380 + node` | 返回单条不含换行的 JSON 应答（缓存上限 `1536` 字节），支持 <= 62 字节单帧 `SF` 及 64B 多帧 `FF/CF` 传输，`N_Bs` 流控超时 `250 ms`。 |
+| 主机到板卡 | `0x300 + node` | 单条 ASCII 命令不含换行，最长 127 字节（FD 下 `<= 62B` 走单帧 SF、`> 62B` 走 64B FF+CF；2.0 下 `<= 7B` 走单帧 SF、`> 7B` 走 8B FF+CF）；板卡接收配置 `BS = 2`、`STmin = 0 ms`，`N_Cr` 超时 `250 ms`。 |
+| 板卡到主机 | `0x380 + node` | 返回单条不含换行的 JSON 应答（缓存上限 `1536` 字节），支持单帧 `SF` 及多帧 `FF/CF`（FD 64B / 2.0 8B）传输，`N_Bs` 流控超时 `250 ms`。 |
 
 - 互斥应答缓存：串口与 CAN 管理通道共用同一块静态 `1536` 字节 JSON 应答缓存（`ReplyBuffer`）。串口正在发送应答时，收齐的 CAN 命令延后分派；CAN 命令执行或 ISO-TP 多帧应答发送期间，延后串口待处理命令与错误报告。
-- 错误与溢出应答：ISO-TP 接收到的命令行语法无效、非可打印 ASCII 或为空时返回 `{"ok":false,"error":"invalid command"}`；单条应答超过 `1536` 字节时返回 `{"ok":false,"error":"reply overflow"}`。
-- 延迟切换节点地址：通过 CAN 修改 `can_node_id` 时，固件先发送完当前节点下的配置应答并等待发送 FIFO 排空（或最长 `100 ms` 保护等待），随后再把 Filter 0/1 切换为新 `can_node_id`。
-- 能力探测：`info` 返回 `"fw": 6` 即表示支持本 CAN FD 协议与管理通道。`FDCAN1` 启用自动重传并配置 2 组标准滤波器；发生 Bus-Off 时会同步复位 CAN ISO-TP 收发状态。
+- 延迟切换节点地址与模式：通过 CAN 修改 `can_node_id` 或 `can_fd` 时，固件先按原节点与原帧格式发送完当前配置应答并等待发送 FIFO 排空（或最长 `100 ms` 保护等待），随后再切换 Filter 0/1 与 `FDCAN1` 帧格式；GUI 代理与 CAN `config --apply` 禁止在线改这两个传输参数以防链路失联。
+- 能力探测：`info` 返回 `"fw": 6` 即表示支持本轻量 CAN FD / CAN 2.0 双模式与管理通道。`FDCAN1` 启用自动重传并配置 2 组标准滤波器；发生 Bus-Off 时会同步复位 CAN ISO-TP 收发状态。

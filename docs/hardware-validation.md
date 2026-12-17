@@ -157,7 +157,7 @@ phasechord.exe --cli gain --zero build/bench/P1-zero/status.csv --known build/be
 
 ### P6 CAN 超时、扫频与掉电恢复
 
-1. 用适合预期力矩的夹具锁住电机轴。按试验限流填写 `p6.step_a`、`p6.hold_s` 和 `p6.stop_timeout_s`。如测 CAN，连接已终端匹配的 CAN FD（1 Mbit/s 仲裁 / 5 Mbit/s 数据）总线和适配器，检查配置中的 `can_node_id`，按期望负载和命令超时填写 `p6.can_load_hz`。例如，已安装 PCAN 驱动且使用第一条 USB 通道时运行以下命令。
+1. 用适合预期力矩的夹具锁住电机轴。按试验限流填写 `p6.step_a`、`p6.hold_s` 和 `p6.stop_timeout_s`。如测 CAN，连接已终端匹配的 CAN FD（默认 `can_fd=1`，1 Mbit/s 仲裁 / 5 Mbit/s 数据）或经典 CAN 2.0（`can_fd=0`，1 Mbit/s，加 `--can-mode classic`）总线和适配器，检查配置中的 `can_node_id` 与 `can_fd`，按期望负载和命令超时填写 `p6.can_load_hz`。例如，已安装 PCAN 驱动且使用第一条 USB 通道时运行以下命令。
 
    ```powershell
    phasechord.exe --cli run P6 --port COM5 --profile build/bench-profile.json --out build/bench/P6-001 --power --can-interface pcan --can-channel PCAN_USBBUS1
