@@ -228,7 +228,7 @@ class AudioStreamPlayer {
       const std::int16_t s0_raw = samples_[r & kMask];
       const float s0 = static_cast<float>(s0_raw);
       float interp = s0;
-      if (avail >= 2U) {
+      if (phase_q16_ != 0U && avail >= 2U) {
         const float s1 = static_cast<float>(samples_[(r + 1U) & kMask]);
         const float frac =
             static_cast<float>(phase_q16_ & 0xffffU) * (1.0f / 65536.0f);

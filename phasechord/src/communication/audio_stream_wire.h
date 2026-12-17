@@ -1,5 +1,6 @@
 /** @file audio_stream_wire.h
- *  @brief 音频流帧协议（! 数据帧与 @ 水位帧）及 IMA-ADPCM 编解码接口。
+ *  @brief 音频流帧协议（! 数据帧与 @ 水位帧）及 IMA-ADPCM/PCM8/PCM16
+ * 编解码接口。
  */
 
 #ifndef PHASECHORD_AUDIO_STREAM_WIRE_H
@@ -28,6 +29,7 @@ enum {
   AUDIO_FRAME_LINE_SIZE = 98,
   AUDIO_ADPCM_MAX_SAMPLES = 125,
   AUDIO_PCM8_MAX_SAMPLES = 62,
+  AUDIO_PCM16_MAX_SAMPLES = 31,
 
   AUDIO_FEEDBACK_PREFIX = '@',
   AUDIO_FEEDBACK_PAYLOAD_SIZE = 16,
@@ -39,6 +41,7 @@ enum {
 typedef enum {
   AUDIO_CODEC_IMA_ADPCM = 0,
   AUDIO_CODEC_PCM8 = 1,
+  AUDIO_CODEC_PCM16 = 2,
 } AudioCodec;
 
 typedef enum {

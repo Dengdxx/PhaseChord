@@ -143,6 +143,15 @@ AUDIO_CODEC_OPT size_t AudioFrame_DecodeSamples(const AudioStreamFrame* frame,
     }
     return frame->count;
   }
+  if (frame->codec == AUDIO_CODEC_PCM16) {
+    if (frame->count > AUDIO_PCM16_MAX_SAMPLES || capacity < frame->count) {
+      return 0;
+    }
+    for (size_t i = 0U; i < frame->count; ++i) {
+      out_samples[i] = (int16_t)StreamWire_GetU16(frame->payload + i * 2U);
+    }
+    return frame->count;
+  }
   return 0;
 }
 
@@ -209,6 +218,10 @@ AUDIO_CODEC_OPT bool AudioFrame_Decode(const char* line, size_t length,
     }
   } else if (decoded.codec == AUDIO_CODEC_PCM8) {
     if (decoded.count > AUDIO_PCM8_MAX_SAMPLES) {
+      return false;
+    }
+  } else if (decoded.codec == AUDIO_CODEC_PCM16) {
+    if (decoded.count > AUDIO_PCM16_MAX_SAMPLES) {
       return false;
     }
   } else {

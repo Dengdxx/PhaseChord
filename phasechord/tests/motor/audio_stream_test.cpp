@@ -1,5 +1,5 @@
 /** @file audio_stream_test.cpp
- *  @brief 音频流帧编解码、IMA-ADPCM/PCM8 往返、重采样与热限幅测试。
+ *  @brief 音频流帧编解码、IMA-ADPCM/PCM8/PCM16 往返、重采样与热限幅测试。
  */
 
 #include "motor/audio_stream.hpp"
@@ -108,6 +108,53 @@ void TestWireFramesAndCodecs() {
             pcm_out[1] == 16384 && pcm_out[2] == -16384 && pcm_out[3] == 32512,
         "PCM8 decode scales signed bytes cleanly");
 
+  // PCM16 帧编解码与逐样本无损往返测试。
+  const int16_t pcm16_src[AUDIO_PCM16_MAX_SAMPLES] = {
+      0,      1,     -1,     1234,  -1234,  16384, -16384, 32767,
+      -32768, 20000, -20000, 42,    -42,    9999,  -9999,  512,
+      -512,   777,   -777,   31000, -31000, 8192,  -8192,  4096,
+      -4096,  2048,  -2048,  1024,  -1024,  256,   -256};
+  AudioStreamFrame pcm16{};
+  pcm16.seq = 88;
+  pcm16.codec = AUDIO_CODEC_PCM16;
+  pcm16.count = AUDIO_PCM16_MAX_SAMPLES;
+  for (size_t i = 0; i < AUDIO_PCM16_MAX_SAMPLES; ++i) {
+    StreamWire_PutU16(pcm16.payload + i * 2U,
+                      static_cast<uint16_t>(pcm16_src[i]));
+  }
+  char pcm16_line[AUDIO_FRAME_LINE_SIZE + 1]{};
+  Check(AudioFrame_Encode(&pcm16, pcm16_line) == AUDIO_FRAME_LINE_SIZE,
+        "encode PCM16 wire line");
+  AudioStreamFrame pcm16_parsed{};
+  Check(AudioFrame_Decode(pcm16_line, AUDIO_FRAME_LINE_SIZE, &pcm16_parsed) &&
+            pcm16_parsed.seq == 88 && pcm16_parsed.codec == AUDIO_CODEC_PCM16 &&
+            pcm16_parsed.count == AUDIO_PCM16_MAX_SAMPLES,
+        "decode PCM16 wire frame metadata");
+  int16_t pcm16_out[AUDIO_PCM16_MAX_SAMPLES]{};
+  Check(AudioFrame_DecodeSamples(&pcm16_parsed, pcm16_out,
+                                 AUDIO_PCM16_MAX_SAMPLES) ==
+                AUDIO_PCM16_MAX_SAMPLES &&
+            std::memcmp(pcm16_out, pcm16_src, sizeof(pcm16_src)) == 0,
+        "PCM16 roundtrips every int16 sample bit-exactly");
+
+  AudioStreamFrame bad_pcm16 = pcm16;
+  bad_pcm16.count = AUDIO_PCM16_MAX_SAMPLES + 1U;
+  char bad_pcm16_line[AUDIO_FRAME_LINE_SIZE + 1]{};
+  Check(
+      AudioFrame_Encode(&bad_pcm16, bad_pcm16_line) == AUDIO_FRAME_LINE_SIZE &&
+          !AudioFrame_Decode(bad_pcm16_line, AUDIO_FRAME_LINE_SIZE,
+                             &pcm16_parsed),
+      "reject PCM16 frame exceeding 31 samples");
+  bad_pcm16.count = 0;
+  Check(
+      AudioFrame_Encode(&bad_pcm16, bad_pcm16_line) == AUDIO_FRAME_LINE_SIZE &&
+          !AudioFrame_Decode(bad_pcm16_line, AUDIO_FRAME_LINE_SIZE,
+                             &pcm16_parsed),
+      "reject zero-sample PCM16 frame");
+  pcm16_line[10] = (pcm16_line[10] == 'A') ? 'B' : 'A';
+  Check(!AudioFrame_Decode(pcm16_line, AUDIO_FRAME_LINE_SIZE, &pcm16_parsed),
+        "reject corrupted PCM16 CRC");
+
   // @ 水位反馈帧往返。
   AudioFeedback fb{};
   fb.buffered_samples = 240;
@@ -192,6 +239,23 @@ void TestStreamPlayerLifecycleAndResampling() {
   const float c = player.Step();
   Check(a < b && b < c, "linear resampler monotonically interpolates ramp");
 
+  // 20 kHz 对齐 PWM 直出（1:1）：越过 2 ms 起音包络后应逐样本零误差输出。
+  player.Start(20000.0f, 1.0f, 20000.0f, false, 1.0f, 0.25f);
+  int16_t direct[360];
+  for (size_t i = 0; i < 360; ++i) {
+    direct[i] = static_cast<int16_t>(
+        std::lround(20000.0 * std::sin(2.0 * 3.14159265358979323846 * 4000.0 *
+                                       static_cast<double>(i) / 20000.0)));
+  }
+  Check(player.PushSamples(direct, 360, 1), "push 20 kHz direct samples");
+  for (int i = 0; i < 40; ++i) {
+    (void)player.Step();
+  }
+  for (size_t i = 40; i < 320; ++i) {
+    Near(player.Step(), static_cast<float>(direct[i]) * (1.0f / 32768.0f),
+         1e-5f, "20->20 kHz direct playback bypasses interpolation cleanly");
+  }
+
   // Stop 触发 2 ms 释放至失活。
   player.Stop();
   Check(player.state() == phasechord::AudioStreamPlayer::State::kReleasing,
@@ -258,6 +322,30 @@ void TestSustainedWindowsJitterRefill() {
   }
   Check(player.underruns() == 0U && player.drops() == 0U,
         "1024-sample ring absorbs Windows refill jitter with zero underruns");
+
+  // 20 kHz PCM16（每帧 31 样本）在 3..5 ms 喂帧及中段 12 ms 抖动下保持零欠载。
+  player.Start(20000.0f, 0.25f, 20000.0f, false, 1.0f, 0.25f);
+  int16_t pcm16_frame[AUDIO_PCM16_MAX_SAMPLES];
+  for (size_t i = 0; i < AUDIO_PCM16_MAX_SAMPLES; ++i) {
+    pcm16_frame[i] = static_cast<int16_t>(10000 * (i & 1U ? 1 : -1));
+  }
+  seq = 1;
+  next_refill_tick = 0;
+  for (int tick = 0; tick < 20000; ++tick) {
+    if (tick == next_refill_tick) {
+      int pushed = 0;
+      while (pushed < 4 &&
+             player.buffered_samples() + AUDIO_PCM16_MAX_SAMPLES <= 768U) {
+        Check(player.PushSamples(pcm16_frame, AUDIO_PCM16_MAX_SAMPLES, seq++),
+              "20 kHz PCM16 refill pushes within 1024-sample ring");
+        ++pushed;
+      }
+      next_refill_tick = tick + (tick == 10000 ? 240 : 60);
+    }
+    (void)player.Step();
+  }
+  Check(player.underruns() == 0U && player.drops() == 0U,
+        "20 kHz PCM16 stream sustains 3 ms pacing without underruns");
 }
 
 }  // namespace
