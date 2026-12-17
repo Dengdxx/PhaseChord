@@ -446,10 +446,6 @@ struct MotorProfilePage::Ui {
     delegate->commitEditor();
     auto profile = readDraft();
     QString error;
-    if (!library.reload(&error)) {
-      message(error, true);
-      return false;
-    }
     const auto id = library.save(profile, &error);
     if (id.isEmpty()) {
       message(error, true);
