@@ -15,6 +15,8 @@ class GuideCalibrationPanel final : public QWidget {
   ~GuideCalibrationPanel() override;
   /** 若目录任务对应本页的一项标定，则选中该项；导航不执行动作。 */
   bool selectTask(const QString& task);
+  /** 当前是否已持有与已连接设备 UID 一致的新鲜 RAM 快照。 */
+  bool hasFreshSnapshot() const;
   /** 让补偿曲线使用当前工作台的强调色。 */
   void setAppearance(const AppearanceTheme& theme);
   /** 接收同一设备的全量 RAM 快照。空快照使之前的数值和曲线失效。 */

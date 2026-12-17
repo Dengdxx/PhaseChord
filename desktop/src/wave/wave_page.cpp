@@ -890,8 +890,8 @@ WavePage::WavePage(QWidget* parent, QSettings* settings) : QWidget(parent), stat
   auto& s = *state_;
   s.settings = settings;
   auto* layout = new QVBoxLayout(this);
-  layout->setContentsMargins(24, 12, 24, 12);
-  layout->setSpacing(10);
+  layout->setContentsMargins(20, 10, 20, 10);
+  layout->setSpacing(8);
   s.title_controls = new QWidget;
   auto* toolbar = new QHBoxLayout(s.title_controls);
   toolbar->setContentsMargins(0, 0, 0, 0);
@@ -953,7 +953,7 @@ WavePage::WavePage(QWidget* parent, QSettings* settings) : QWidget(parent), stat
   s.sources = files;
   files->setObjectName(u"waveTools"_s);
   auto* sources = new QHBoxLayout(files);
-  sources->setContentsMargins(16, 10, 16, 10);
+  sources->setContentsMargins(14, 7, 14, 7);
   sources->setSpacing(8);
   for (auto* source : {s.baseline_text, s.candidate_text}) {
     const bool baseline = source == s.baseline_text;
@@ -1432,9 +1432,18 @@ bool WavePage::openDemo() {
     state_->setError(u"演示加载失败 · %1"_s.arg(problem));
     return false;
   }
+  state_->returnToPlayback();
+  {
+    const QSignalBlocker block(state_->actions);
+    state_->actions->clear();
+  }
+  state_->candidate = std::move(*candidate);
+  state_->candidate_text->setFullText(RunTitle(*state_->candidate));
+  state_->clear->setEnabled(true);
   state_->applyRun(std::move(*baseline), false);
-  state_->applyRun(std::move(*candidate), true);
   const int index = state_->actions->findData(u"iq_positive/1"_s);
-  state_->actions->setCurrentIndex(index >= 0 ? index : 0);
+  if (index >= 0 && state_->actions->currentIndex() != index) {
+    state_->actions->setCurrentIndex(index);
+  }
   return true;
 }

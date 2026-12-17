@@ -310,11 +310,12 @@ class NaturalDoubleSpinBox final : public QDoubleSpinBox {
     const int padX = ctrlFrame_ ? 0 : 7;
     const int padY = ctrlFrame_ ? 0 : 3;
     const QRect inner = rect().adjusted(padX, padY, -padX, -padY);
-    if (inner.isValid()) lineEdit()->setGeometry(inner);
+    if (inner.isValid() && lineEdit()->geometry() != inner)
+      lineEdit()->setGeometry(inner);
   }
 
   void updateFrameFocus(bool focused) {
-    if (!ctrlFrame_) return;
+    if (!ctrlFrame_ || ctrlFrame_->property("focused") == focused) return;
     ctrlFrame_->setProperty("focused", focused);
     ctrlFrame_->style()->unpolish(ctrlFrame_);
     ctrlFrame_->style()->polish(ctrlFrame_);
@@ -493,8 +494,8 @@ struct GuideSpinPanel::Ui {
     watchIdlePreviewEditor(durationSpin, nullptr);
     syncParamEditors();
     refreshTargetBounds();
-    refreshAll();
     updateWavePlot(false);
+    refreshAll(false);
   }
 
   double appliedValue(const QString& key, double fallback) const {
@@ -2612,9 +2613,8 @@ struct GuideSpinPanel::Ui {
               refCurve.feedforward = keepFf;
             }
           }
-          syncRefCurveUi();
           resetIdleScopePreview();
-          refreshAll();
+          refreshAll(false);
         });
 
     QObject::connect(outerStepPeriodBtn, &QPushButton::clicked, owner, [this] {
@@ -2657,9 +2657,8 @@ struct GuideSpinPanel::Ui {
             const bool keepFf = refCurve.feedforward;
             refCurve = presets[i].values;
             refCurve.feedforward = keepFf;
-            syncRefCurveUi();
             if (!hasRunTrace) resetIdleScopePreview();
-            refreshAll();
+            refreshAll(hasRunTrace);
           });
     }
 
@@ -2953,7 +2952,7 @@ struct GuideSpinPanel::Ui {
           } else {
             updateWavePlot(false);
           }
-          refreshAll();
+          refreshAll(false);
         });
 
     for (int i = 0; i < int(kImpPresets.size()); ++i) {
@@ -2990,7 +2989,9 @@ struct GuideSpinPanel::Ui {
                          impSliders[i]->setValue(sVal);
                          syncingControls = false;
                          requestIdleScopePreview(impSpins[i], impSliders[i]);
-                         refreshAll();
+                         refreshImpedanceUi();
+                         refreshOperationalUi();
+                         if (!isBusy() && !hasRunTrace) refreshIdleStatus();
                          notifyTargetChange();
                        });
       QObject::connect(impSliders[i], &QSlider::valueChanged, owner,
@@ -3050,7 +3051,7 @@ struct GuideSpinPanel::Ui {
             confirmCheck->setChecked(false);
           }
           resetIdleScopePreview();
-          refreshAll();
+          refreshAll(false);
         }
       } else if (act == u"switch-controller"_s) {
         if (!canEditRam() || !supportsCascade()) return;
@@ -3105,8 +3106,9 @@ struct GuideSpinPanel::Ui {
     }
     applyingImpPreset = false;
     syncSlidersFromState();
-    if (!isBusy() && !hasRunTrace) resetIdleScopePreview();
-    refreshAll();
+    const bool plotUpdated = !isBusy() && !hasRunTrace;
+    if (plotUpdated) resetIdleScopePreview();
+    refreshAll(!plotUpdated);
     notifyTargetChange();
   }
 
@@ -3701,23 +3703,28 @@ struct GuideSpinPanel::Ui {
     outerSingleBtn->setToolTip(showLiveDot && !liveCascade ? u"设备当前生效"_s
                                                            : QString{});
 
+    const bool single = view == OuterView::Single;
+    const bool shared = !imp;
     const bool velDirect = cascade && outerCmd == guide::SpinOuterCmd::Velocity;
     const bool layoutChanged = cascadeVelGroup->isHidden() == cascade ||
+                               singlePidGroup->isHidden() == single ||
+                               sharedOuterGroup->isHidden() == shared ||
                                cascadePosNote->isHidden() == velDirect;
     cascadeVelGroup->setVisible(cascade);
     cascadePosGroup->setVisible(cascade);
-    singlePidGroup->setVisible(view == OuterView::Single);
-    sharedOuterGroup->setVisible(!imp);
+    singlePidGroup->setVisible(single);
+    sharedOuterGroup->setVisible(shared);
     cascadePosNote->setVisible(velDirect);
-    if (!layoutChanged && cascadePosGroup->property("inactive") == velDirect)
-      return;
-    cascadePosGroup->setProperty("inactive", velDirect);
-    cascadePosGroup->style()->unpolish(cascadePosGroup);
-    cascadePosGroup->style()->polish(cascadePosGroup);
-    if (auto* title =
-            cascadePosGroup->findChild<QLabel*>(u"spinParamGroupTitle"_s)) {
-      title->style()->unpolish(title);
-      title->style()->polish(title);
+    const bool inactiveChanged =
+        cascadePosGroup->property("inactive") != velDirect;
+    if (!layoutChanged && !inactiveChanged) return;
+    if (inactiveChanged) {
+      PolishProp(cascadePosGroup, "inactive", velDirect);
+      if (auto* title =
+              cascadePosGroup->findChild<QLabel*>(u"spinParamGroupTitle"_s)) {
+        title->style()->unpolish(title);
+        title->style()->polish(title);
+      }
     }
     // 隐藏状态下切换分组可见性不会自动逐级向上失效尺寸缓存，须显式重算外环页布局。
     for (QWidget* w :
@@ -4140,14 +4147,12 @@ struct GuideSpinPanel::Ui {
     refreshOuterFields();
     refreshImpedanceUi();
     syncRefCurveUi();
-    refreshCurveMetrics();
+    if (refreshOverlays) refreshCurveMetrics();
     refreshOpenLoopTargetLabels();
     refreshVelocityTargetLabels();
     refreshOperationalUi();
     if (liveDot) {
-      liveDot->setProperty("live", isBusy() && connAvailable);
-      liveDot->style()->unpolish(liveDot);
-      liveDot->style()->polish(liveDot);
+      PolishProp(liveDot, "live", isBusy() && connAvailable);
     }
     scopeTitle->setText(
         !connAvailable ? (hasRunTrace ? u"连接断开 · 保留记录"_s : u"未连接"_s)

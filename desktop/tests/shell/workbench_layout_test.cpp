@@ -2,6 +2,8 @@
  *  @brief 验证固定逻辑字号下的响应式重排、试转控件可见性和启停栏对齐。
  */
 
+#include <qwt_plot.h>
+
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
@@ -215,13 +217,74 @@ void CheckPerformance(Workbench& window) {
   });
   RequireLayout(device_styles.count == 0,
                 "switching pages must not repolish unchanged device status");
+  auto* sections = window.findChild<QButtonGroup*>(u"guideSections"_s);
+  auto* mode_open = window.findChild<QPushButton*>(u"spinModeOpen"_s);
+  auto* mode_current = window.findChild<QPushButton*>(u"spinModeCurrent"_s);
+  auto* mode_outer = window.findChild<QPushButton*>(u"spinModeOuter"_s);
+  auto* view_cascade =
+      window.findChild<QPushButton*>(u"spinOuterViewCascade"_s);
+  auto* view_single = window.findChild<QPushButton*>(u"spinOuterViewSingle"_s);
+  auto* view_imp = window.findChild<QPushButton*>(u"spinOuterViewImpedance"_s);
+  auto* excite_sine = window.findChild<QPushButton*>(u"spinOuterExciteSine"_s);
+  auto* excite_chirp =
+      window.findChild<QPushButton*>(u"spinOuterExciteChirp"_s);
+  auto* excite_const =
+      window.findChild<QPushButton*>(u"spinOuterExciteConst"_s);
+  auto* spin_plot = window.findChild<QWidget*>(u"spinWavePlot"_s);
+  RequireLayout(sections && mode_open && mode_current && mode_outer &&
+                    view_cascade && view_single && view_imp && excite_sine &&
+                    excite_chirp && excite_const && spin_plot,
+                "spin performance probes must exist");
+  sections->button(1)->click();
+  SettleLayout(window);
+  const auto scope_plots = [&] { return spin_plot->findChildren<QwtPlot*>(); };
+  const int spin_clicks_styles = measure("spin-button-clicks", [&] {
+    mode_open->click();
+    mode_current->click();
+    mode_outer->click();
+    const auto before_imp = scope_plots();
+    view_imp->click();
+    const auto on_imp = scope_plots();
+    view_single->click();
+    view_cascade->click();
+    const auto after_cascade = scope_plots();
+    RequireLayout(before_imp.size() == 3 && on_imp == before_imp &&
+                      after_cascade == before_imp,
+                  "switching outer view units must reuse live QwtPlot tracks");
+    excite_sine->click();
+    excite_chirp->click();
+    excite_const->click();
+    mode_current->click();
+  });
+  sections->button(0)->click();
+  const int subtab_roundtrip_styles = measure("guide-subtab-roundtrip", [&] {
+    for (int i : {1, 2, 0}) {
+      sections->button(i)->click();
+      QApplication::processEvents();
+    }
+  });
+  const int first_open_tabs_styles = measure("other-tabs-first-open", [&] {
+    for (int index : {kToneTab, kMotorsTab, kAppearanceTab, device_tab}) {
+      ClickAt(nav, nav->tabRect(index).center());
+      QApplication::processEvents();
+    }
+  });
+  const int all_tabs_styles = measure("all-tabs-roundtrip", [&] {
+    for (int index :
+         {kToneTab, kWaveTab, kMotorsTab, kAppearanceTab, device_tab}) {
+      ClickAt(nav, nav->tabRect(index).center());
+      QApplication::processEvents();
+    }
+  });
   const int rendered_font = QFontInfo(font_probe->font()).pixelSize();
   std::fprintf(stderr, "performance post-resize-font actual=%d\n",
                rendered_font);
   RequireLayout(
       idle == 0 && labels == 0 && visibility == 0 && same_height_resize == 0 &&
           changing_resize == 0 && fine_resize == 0 && narrow_roundtrip == 0 &&
-          refresh_styles == 0 && navigation_styles == 0,
+          refresh_styles == 0 && navigation_styles == 0 &&
+          spin_clicks_styles == 0 && subtab_roundtrip_styles == 0 &&
+          first_open_tabs_styles == 0 && all_tabs_styles == 0,
       "resizing, navigation and content updates must not trigger root QSS "
       "repolish");
   RequireLayout(std::abs(rendered_font - 16) <= 1,

@@ -751,7 +751,7 @@ class Workbench : public WorkbenchFrame {
           if (current_tab_ == kToneTab) tone_parameters_pending_ = true;
         }
         if (tone_parameters_pending_ && current_tab_ == kToneTab)
-          QTimer::singleShot(0, this, &Workbench::RefreshToneParameters);
+          QTimer::singleShot(0, this, [this] { RefreshToneParameters(); });
       }
       UpdateButtons();
     });
@@ -771,7 +771,7 @@ class Workbench : public WorkbenchFrame {
         if (tone_output_locked_)
           tone_controller_->reconcile();
         else
-          RefreshToneParameters();
+          RefreshToneParameters(true);
       } else {
         Refresh();
       }
@@ -987,7 +987,7 @@ class Workbench : public WorkbenchFrame {
     UpdateButtons();
   }
 
-  void RefreshToneParameters() {
+  void RefreshToneParameters(bool force = false) {
     if (current_tab_ != kToneTab || !tone_controller_ ||
         !session_.connected() || tone_output_locked_ || worker_ || spin_active_)
       return;
@@ -996,6 +996,10 @@ class Workbench : public WorkbenchFrame {
       tone_controller_->updateDevice(
           {}, {}, {},
           session_.simulatedSnapshot().value(u"parameters"_s).toObject());
+      return;
+    }
+    if (!force && !tone_parameters_pending_ &&
+        tone_controller_->snapshot().parametersKnown) {
       return;
     }
     tone_parameters_pending_ = session_.busy();
@@ -1042,6 +1046,7 @@ class Workbench : public WorkbenchFrame {
           guide_->setAppearance(appearance_);
           if (tone_page_) tone_page_->setAppearance(appearance_);
           if (motor_profiles_) motor_profiles_->setAppearance(appearance_);
+          readiness_icons_.fill(QIcon{});
           for (int row = 0; row < readiness_->rowCount(); ++row) {
             PaintReadiness(row);
           }
@@ -1736,8 +1741,14 @@ class Workbench : public WorkbenchFrame {
         const auto parameters =
             real ? guide::configurationParameters(*snapshot)
                  : snapshot->value(u"parameters"_s).toObject();
+        spin_ram_synced_ = true;
         if (auto* spin = guide_->spinPanel())
           spin->applyLoadedParameters(parameters);
+        if (real && tone_controller_) {
+          tone_controller_->updateDevice(
+              info_reply_, status_reply_,
+              readiness_replies_.value(u"tone"_s).toObject(), parameters);
+        }
       }
       if (auto* panel = guide_->calibrationPanel()) {
         if (reopened && !snapshot->isEmpty()) {
@@ -2050,29 +2061,49 @@ class Workbench : public WorkbenchFrame {
   }
 
   void SetReadiness(int row, const QString& text, const QString& reason, ReadinessTone tone) {
-    readiness_->item(row, 1)->setText(text);
+    auto* item = readiness_->item(row, 1);
+    if (item->text() == text && reasons_[row] == reason &&
+        readiness_tones_[row] == tone && !item->icon().isNull()) {
+      return;
+    }
+    item->setText(text);
     reasons_[row] = reason;
+    const bool tone_changed =
+        readiness_tones_[row] != tone || item->icon().isNull();
     readiness_tones_[row] = tone;
-    PaintReadiness(row);
+    if (tone_changed) {
+      PaintReadiness(row);
+    }
     if (row == readiness_->currentRow()) { ShowSelectedAction(); }
   }
 
   void PaintReadiness(int row) {
-    const auto& colors = ColorsFor(readiness_tones_[row]);
+    const auto tone = readiness_tones_[row];
+    const auto idx = static_cast<std::size_t>(tone);
+    const auto surface = appearance_.surface();
+    if (readiness_icon_surface_ != surface) {
+      readiness_icon_surface_ = surface;
+      readiness_icons_.fill(QIcon{});
+    }
+    const auto& colors = ColorsFor(tone);
     auto* item = readiness_->item(row, 1);
-    item->setForeground(appearance_.semanticInk(colors.ink, appearance_.surface()));
-    const auto background = appearance_.semanticBackground(colors.dot, appearance_.surface());
-    QPixmap dot(24, 24);
-    dot.fill(Qt::transparent);
-    QPainter painter(&dot);
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(background);
-    painter.drawEllipse(QRectF(1, 1, 22, 22));
-    painter.setBrush(appearance_.semanticInk(colors.ink, background, 3.0));
-    painter.drawEllipse(QRectF(7, 7, 10, 10));
-    painter.end();
-    item->setIcon(QIcon(dot));
+    item->setForeground(appearance_.semanticInk(colors.ink, surface));
+    if (readiness_icons_[idx].isNull()) {
+      const auto background =
+          appearance_.semanticBackground(colors.dot, surface);
+      QPixmap dot(24, 24);
+      dot.fill(Qt::transparent);
+      QPainter painter(&dot);
+      painter.setRenderHint(QPainter::Antialiasing);
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(background);
+      painter.drawEllipse(QRectF(1, 1, 22, 22));
+      painter.setBrush(appearance_.semanticInk(colors.ink, background, 3.0));
+      painter.drawEllipse(QRectF(7, 7, 10, 10));
+      painter.end();
+      readiness_icons_[idx] = QIcon(dot);
+    }
+    item->setIcon(readiness_icons_[idx]);
   }
 
   void ShowSelectedAction() {
@@ -2352,6 +2383,8 @@ class Workbench : public WorkbenchFrame {
   std::array<QLabel*, kFieldNames.size()> values_{};
   std::array<QString, kActions.size()> reasons_{};
   std::array<ReadinessTone, kActions.size()> readiness_tones_{};
+  std::array<QIcon, 3> readiness_icons_{};
+  QColor readiness_icon_surface_;
   guide::SpinController spin_controller_;
   bool spin_active_ = false;
   bool spin_real_owned_ = false;

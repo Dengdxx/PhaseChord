@@ -1087,7 +1087,8 @@ struct HardwareGuidePage::Ui {
     tabs->button(static_cast<int>(next))->setChecked(true);
     updateResponsiveLayout();
     if (next == Section::Spin) emit owner->spinSectionEntered();
-    if (next == Section::Calibration) emit calibration->readRequested();
+    if (next == Section::Calibration && !calibration->hasFreshSnapshot())
+      emit calibration->readRequested();
   }
 
   void select(int index) {

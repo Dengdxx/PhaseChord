@@ -63,6 +63,14 @@ bool csvRecords(QString text, QVector<QStringList>& records) {
 std::optional<Run> load(const QString& path, QString& error)
 {
     error.clear();
+    const bool cached_resource = path.startsWith(QStringLiteral(":/"));
+    static QMap<QString, Run> resource_cache;
+    if (cached_resource) {
+      const auto cached = resource_cache.constFind(path);
+      if (cached != resource_cache.constEnd()) {
+        return *cached;
+      }
+    }
     Run run;
     run.csvPath = QFileInfo(path).isDir() ? QDir(path).filePath("trace.csv") : path;
     QFile file(run.csvPath);
@@ -243,6 +251,9 @@ std::optional<Run> load(const QString& path, QString& error)
             }
             if (!present) it = capture.values.erase(it); else ++it;
         }
+    }
+    if (cached_resource) {
+      resource_cache.insert(path, run);
     }
     return run;
 }

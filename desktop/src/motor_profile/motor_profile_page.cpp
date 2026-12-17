@@ -326,8 +326,9 @@ struct MotorProfilePage::Ui {
   }
 
   void message(const QString& text, bool error = false) {
-    status_error = error;
     status->setFullText(text);
+    if (status_error == error) return;
+    status_error = error;
     status->setProperty("statusError", error);
     status->style()->unpolish(status);
     status->style()->polish(status);

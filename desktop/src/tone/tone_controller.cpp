@@ -1246,15 +1246,21 @@ void ToneController::advance() {
     return;
   }
   const auto snap = snapshot();
-  if (!streamActive_ && !streamStopQueued_ &&
-      (verifyQueued_ || snap.activeVolts > 0 || snap.reportedActive) &&
-      now >= nextPoll_) {
-    nextPoll_ = now + kPollMs;
-    const bool discarded = std::exchange(discardStatusUntilQuery_, false);
-    verifying_ = session_->refreshToneStatus(
-        !snap.parametersKnown || !snap.supported, true);
-    if (!verifying_) discardStatusUntilQuery_ = discarded;
-    if (verifying_) verifyQueued_ = false;
+  const bool needPoll =
+      !streamActive_ && !streamStopQueued_ &&
+      (verifyQueued_ || snap.activeVolts > 0 || snap.reportedActive);
+  if (needPoll) {
+    if (now >= nextPoll_) {
+      nextPoll_ = now + kPollMs;
+      const bool discarded = std::exchange(discardStatusUntilQuery_, false);
+      verifying_ = session_->refreshToneStatus(
+          !snap.parametersKnown || !snap.supported, true);
+      if (!verifying_) discardStatusUntilQuery_ = discarded;
+      if (verifying_) verifyQueued_ = false;
+    } else if (nextPoll_ - now < timer_.interval()) {
+      QTimer::singleShot(std::max(1, static_cast<int>(nextPoll_ - now)),
+                         Qt::PreciseTimer, this, &ToneController::advance);
+    }
   }
   if (!snap.activeVolts && !snap.reportedActive && !verifyQueued_ &&
       !verifying_ && !streamActive_) {

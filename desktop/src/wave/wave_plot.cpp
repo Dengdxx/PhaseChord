@@ -826,7 +826,7 @@ struct WavePlot::State {
   QFont annotationFont() const;
   void applyUiMetrics();
   void applyPlotMetrics(const Plot& plot) const;
-  void alignPlotCanvases() const;
+  void alignPlotCanvases(bool replot_if_changed = true) const;
   void rebuild(WavePlot* owner);
   void applyPlotAppearance(const Plot& plot) const;
   void setTimeRange(double minimum, double maximum);
@@ -1027,7 +1027,7 @@ void WavePlot::State::applyUiMetrics() {
       tight_scope ? 4 : 10);
   owner->layout()->setSpacing(tight_scope ? 4 : 8);
   plot_layout->setContentsMargins(0, 0, 0, 0);
-  plot_layout->setSpacing(plot_spacing);
+  plot_layout->setSpacing(tight_scope ? 2 : plot_spacing);
   cursor_header->setSpacing(cursor_spacing);
   readouts->verticalHeader()->setDefaultSectionSize(32);
   for (const auto& plot : plots) {
@@ -1036,7 +1036,7 @@ void WavePlot::State::applyUiMetrics() {
   }
 }
 
-void WavePlot::State::alignPlotCanvases() const {
+void WavePlot::State::alignPlotCanvases(bool replot_if_changed) const {
   if (plots.size() < 2) return;
   QVector<double> previous;
   QVector<double> extents;
@@ -1064,7 +1064,9 @@ void WavePlot::State::alignPlotCanvases() const {
     for (const auto& plot : plots) {
       // Qwt 的最小刻度宽度不通知布局，须先重排，避免新轴宽沿用旧画布位置。
       plot.widget->updateLayout();
-      plot.widget->replot();
+      if (replot_if_changed) {
+        plot.widget->replot();
+      }
     }
   }
 }
@@ -1107,6 +1109,51 @@ void WavePlot::setLiveWindow(QVector<WavePlotChannel> channels, double start_s, 
                    first.reference == second.reference &&
                    first.trackGroup == second.trackGroup;
           });
+  QVector<std::pair<QString, bool>> next_groups;
+  QVector<QString> next_units;
+  bool same_structure = same_layout;
+  if (!same_layout && state.showing_live && !state.plots.isEmpty() &&
+      channels.size() == state.channels.size()) {
+    QVector<int> group_curve_counts;
+    same_structure = true;
+    for (qsizetype i = 0; i < channels.size(); ++i) {
+      const auto& ch = channels[i];
+      if (ch.discrete != state.channels[i].discrete ||
+          ch.reference != state.channels[i].reference) {
+        same_structure = false;
+        break;
+      }
+      const QString group_key = State::ChannelGroupKey(ch);
+      qsizetype plot_idx = -1;
+      for (qsizetype p = 0; p < next_groups.size(); ++p) {
+        if (next_groups[p].first == group_key &&
+            next_groups[p].second == ch.discrete) {
+          plot_idx = p;
+          break;
+        }
+      }
+      if (plot_idx < 0) {
+        plot_idx = next_groups.size();
+        if (plot_idx >= state.plots.size() ||
+            state.plots[plot_idx].discrete != ch.discrete) {
+          same_structure = false;
+          break;
+        }
+        next_groups.append({group_key, ch.discrete});
+        next_units.append(ch.unit);
+        group_curve_counts.append(0);
+      }
+      const int curve_idx = group_curve_counts[plot_idx]++;
+      if (curve_idx >= state.plots[plot_idx].curves.size() ||
+          state.plots[plot_idx].curves[curve_idx].source_index != i) {
+        same_structure = false;
+        break;
+      }
+    }
+    if (same_structure && next_groups.size() != state.plots.size()) {
+      same_structure = false;
+    }
+  }
   const bool follow = running || state.live_running || !state.showing_live;
   if (follow) { state.manual_time_range = false; }
   if (!state.showing_live || (running && !state.live_running)) {
@@ -1119,17 +1166,67 @@ void WavePlot::setLiveWindow(QVector<WavePlotChannel> channels, double start_s, 
   state.live_running = running;
   state.channels = std::move(channels);
   state.interaction->setText(running ? u"暂停跟随后可缩放和测量"_s : kPlotGestures);
-  if (!same_layout) {
+  if (!same_structure) {
     state.measurements.clear();
     state.rebuild(this);
   } else {
-    for (const auto& plot : state.plots) {
-      for (const auto& curve : plot.curves) {
-        static_cast<SegmentedTimeCurve*>(curve.item)
-            ->setTimeSamples(state.channels[curve.source_index]);
+    if (!same_layout) {
+      state.measurements.clear();
+      const QFont annotation_font = state.annotationFont();
+      const QColor annotation_color =
+          state.appearance.panelMuted(kAnnotationColor);
+      const QColor canvas_color = state.appearance.plotCanvas();
+      for (qsizetype p = 0; p < state.plots.size(); ++p) {
+        auto& plot = state.plots[p];
+        const bool group_changed = plot.group != next_groups[p].first;
+        const bool unit_changed = plot.unit != next_units[p];
+        plot.unit = next_units[p];
+        plot.group = next_groups[p].first;
+        if (unit_changed && !(state.compact && !state.show_legend)) {
+          plot.widget->setAxisTitle(
+              QwtPlot::yLeft,
+              PlotLabel(plot.discrete ? u"离散状态"_s : plot.unit,
+                        annotation_font, annotation_color));
+        }
+        if (group_changed) {
+          const auto manual_range =
+              state.manual_y_ranges.constFind({plot.group, plot.discrete});
+          if (manual_range != state.manual_y_ranges.constEnd()) {
+            plot.widget->setAxisScale(QwtPlot::yLeft, manual_range->first,
+                                      manual_range->second);
+          } else {
+            plot.widget->setAxisAutoScale(QwtPlot::yLeft);
+          }
+        }
+        for (auto& curve : plot.curves) {
+          const auto& ch = state.channels[curve.source_index];
+          const auto color_index =
+              ch.colorIndex >= 0 ? ch.colorIndex : curve.source_index;
+          if (curve.item->title().text() != ch.name) {
+            curve.item->setTitle(
+                PlotLabel(ch.name, annotation_font, annotation_color));
+          }
+          if (curve.color_index != color_index) {
+            curve.color_index = color_index;
+            auto pen = curve.item->pen();
+            pen.setColor(state.appearance.semanticInk(
+                wavePlotChannelColor(color_index), canvas_color, 3.0));
+            curve.item->setPen(pen);
+          }
+          static_cast<SegmentedTimeCurve*>(curve.item)->setTimeSamples(ch);
+        }
+      }
+    } else {
+      for (const auto& plot : state.plots) {
+        for (const auto& curve : plot.curves) {
+          static_cast<SegmentedTimeCurve*>(curve.item)
+              ->setTimeSamples(state.channels[curve.source_index]);
+        }
       }
     }
-    if (follow) { state.updateReadouts(); }
+    if (follow || !same_layout) {
+      state.updateReadouts();
+    }
   }
   state.full_min = start_s;
   state.full_max = end_s;
@@ -1593,9 +1690,12 @@ void WavePlot::State::setTimeRange(double minimum, double maximum) {
       applyPlotMetrics(plot);
     }
     plot.widget->setAxisScale(QwtPlot::xBottom, view_min, view_max);
+    plot.widget->updateAxes();
+  }
+  alignPlotCanvases(false);
+  for (const Plot& plot : plots) {
     plot.widget->replot();
   }
-  alignPlotCanvases();
 }
 
 // 把游标吸附到该分图（同单位、同离散性）所有通道、两轮录波中最近的有限样点。
@@ -1646,9 +1746,12 @@ void WavePlot::State::removeCursor(qsizetype cursor) {
 void WavePlot::State::refreshReadouts() {
   updateReadouts();
   for (const Plot& plot : plots) {
+    plot.widget->updateAxes();
+  }
+  alignPlotCanvases(false);
+  for (const Plot& plot : plots) {
     plot.widget->replot();
   }
-  alignPlotCanvases();
 }
 
 std::optional<qsizetype> WavePlot::State::cursorAt(const Plot& plot, double x) const {

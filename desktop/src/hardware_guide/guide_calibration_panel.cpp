@@ -188,11 +188,12 @@ class CleanDoubleSpinBox final : public QDoubleSpinBox {
     const int padX = ctrlFrame_ ? 0 : 7;
     const int padY = ctrlFrame_ ? 0 : 3;
     const QRect inner = rect().adjusted(padX, padY, -padX, -padY);
-    if (inner.isValid()) lineEdit()->setGeometry(inner);
+    if (inner.isValid() && lineEdit()->geometry() != inner)
+      lineEdit()->setGeometry(inner);
   }
 
   void updateFrameFocus(bool focused) {
-    if (!ctrlFrame_) return;
+    if (!ctrlFrame_ || ctrlFrame_->property("focused") == focused) return;
     ctrlFrame_->setProperty("focused", focused);
     ctrlFrame_->style()->unpolish(ctrlFrame_);
     ctrlFrame_->style()->polish(ctrlFrame_);
@@ -826,6 +827,9 @@ GuideCalibrationPanel::GuideCalibrationPanel(QWidget* parent)
   setObjectName("guideCalibrationPanel");
 }
 GuideCalibrationPanel::~GuideCalibrationPanel() = default;
+bool GuideCalibrationPanel::hasFreshSnapshot() const {
+  return ui_ && ui_->hasFreshSnapshot();
+}
 bool GuideCalibrationPanel::selectTask(const QString& task) {
   const int i = taskIndex(task);
   if (i < 0) return false;
@@ -872,13 +876,17 @@ void GuideCalibrationPanel::setSnapshot(const QJsonObject& snapshot,
         QTime::currentTime().toString("HH:mm:ss") + u" 已读回 · "_s + change;
     if (i == ui_->index) showMessage(ui_->lastReadbacks[key]);
   }
-  ui_->refresh();
-  if (ui_->hasFreshSnapshot()) {
+  const bool dialogOpen = ui_->paramsDialog && ui_->paramsDialog->isVisible();
+  if (dialogOpen && ui_->hasFreshSnapshot()) {
+    ui_->syncBaselineFromSnapshot();
     for (auto it = ui_->paramBaseline.begin(); it != ui_->paramBaseline.end();
          ++it) {
       if (!pending.contains(it.key()))
         ui_->paramDraft.insert(it.key(), it.value());
     }
+  }
+  ui_->refresh();
+  if (dialogOpen && ui_->hasFreshSnapshot()) {
     ui_->syncParamsDialogUi(true);
   }
 }
