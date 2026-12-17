@@ -43,7 +43,7 @@ struct AudioDspOptions {
   bool rlPreEmphasis = true;
   double phaseResistanceOhm = 2.55;
   double phaseInductanceH = 0.00086;
-  double limiterDrive = 1.6;
+  double limiterDrive = 1.0;
   bool normalizePeak = true;
 };
 
@@ -65,7 +65,9 @@ DecodeResult ParseWavBytes(const QByteArray& bytes);
  */
 DecodeResult LoadAudioFile(const QString& path);
 
-/** 按目标采样率重采样并执行高通防过流、RL 阻抗预加重、抗混叠低通与软削峰 DRC。
+/** 执行带限重采样、高通、RL 预加重、低通及保留正常电平线性的采样峰值限幅。
+ * 调用方须使 highPassHz 与固件的最低频率纹波预算一致。
+ * 空输入或重采样滤波表超过 64 MiB 时返回空 PCM；不保证重建波形的真峰值。
  */
 ProcessedAudio ProcessAudio(const AudioBuffer& input,
                             const AudioDspOptions& options);

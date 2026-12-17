@@ -1,5 +1,5 @@
 /** @file audio_processor_test.cpp
- *  @brief 上位机 WAV 解码、滤波预加重、重采样、软限幅与 ADPCM/PCM8 分包测试。
+ *  @brief 上位机 WAV 解码、滤波预加重、带限重采样、采样峰值限幅与分包测试。
  */
 
 #include "audio/audio_processor.hpp"
@@ -7,11 +7,13 @@
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <QTemporaryFile>
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -136,6 +138,255 @@ double BandRms(const std::vector<std::int16_t>& pcm, int fs, double freqHz) {
   return count > 0U ? std::sqrt((re * re + im * im)) * 2.0 / count : 0.0;
 }
 
+AudioBuffer MakeTone(int sampleRateHz, double frequencyHz, double amplitude) {
+  AudioBuffer input;
+  input.sampleRateHz = sampleRateHz;
+  input.mono.resize(static_cast<std::size_t>(sampleRateHz));
+  for (std::size_t i = 0U; i < input.mono.size(); ++i) {
+    input.mono[i] = static_cast<float>(
+        amplitude *
+        std::sin(kTwoPi * frequencyHz * static_cast<double>(i) / sampleRateHz));
+  }
+  return input;
+}
+
+double ToneAmplitude(const std::vector<std::int16_t>& pcm, int sampleRateHz,
+                     double frequencyHz, std::size_t begin, std::size_t count) {
+  Check(count > 0U && pcm.size() >= begin + count,
+        "tone measurement has a complete window");
+  double cosine = 0.0;
+  double sine = 0.0;
+  for (std::size_t i = begin; i < begin + count; ++i) {
+    const double x = static_cast<double>(pcm[i]) / 32768.0;
+    const double phase =
+        kTwoPi * frequencyHz * static_cast<double>(i) / sampleRateHz;
+    cosine += x * std::cos(phase);
+    sine += x * std::sin(phase);
+  }
+  return 2.0 * std::hypot(cosine, sine) / count;
+}
+
+double ToneResidualRatio(const std::vector<std::int16_t>& pcm, int sampleRateHz,
+                         const std::vector<double>& frequenciesHz) {
+  // 调用方使用半秒内整周期的频率；稳态窗口去除 DC 和拟合基音后统计全部残差。
+  const std::size_t begin = static_cast<std::size_t>(sampleRateHz / 4);
+  const std::size_t count = static_cast<std::size_t>(sampleRateHz / 2);
+  Check(pcm.size() >= begin + count, "THD+N measurement has a steady window");
+  double mean = 0.0;
+  std::vector<double> cosine(frequenciesHz.size());
+  std::vector<double> sine(frequenciesHz.size());
+  for (std::size_t i = begin; i < begin + count; ++i) {
+    const double x = static_cast<double>(pcm[i]) / 32768.0;
+    mean += x;
+    for (std::size_t tone = 0U; tone < frequenciesHz.size(); ++tone) {
+      const double phase =
+          kTwoPi * frequenciesHz[tone] * static_cast<double>(i) / sampleRateHz;
+      cosine[tone] += x * std::cos(phase);
+      sine[tone] += x * std::sin(phase);
+    }
+  }
+  mean /= count;
+  double fundamentalPower = 0.0;
+  for (std::size_t tone = 0U; tone < frequenciesHz.size(); ++tone) {
+    cosine[tone] *= 2.0 / count;
+    sine[tone] *= 2.0 / count;
+    fundamentalPower +=
+        0.5 * (cosine[tone] * cosine[tone] + sine[tone] * sine[tone]);
+  }
+  double residualPower = 0.0;
+  for (std::size_t i = begin; i < begin + count; ++i) {
+    double residual = static_cast<double>(pcm[i]) / 32768.0 - mean;
+    for (std::size_t tone = 0U; tone < frequenciesHz.size(); ++tone) {
+      const double phase =
+          kTwoPi * frequenciesHz[tone] * static_cast<double>(i) / sampleRateHz;
+      residual -= cosine[tone] * std::cos(phase) + sine[tone] * std::sin(phase);
+    }
+    residualPower += residual * residual;
+  }
+  Check(fundamentalPower > 1e-6,
+        "THD+N measurement has an audible fundamental");
+  return std::sqrt(residualPower / count / fundamentalPower);
+}
+
+void TestDefaultToneTransparency() {
+  for (int sampleRateHz : {16000, 48000}) {
+    for (double frequencyHz : {1000.0, 3000.0}) {
+      const auto output = phasechord::audio::ProcessAudio(
+          MakeTone(sampleRateHz, frequencyHz, 0.25), AudioDspOptions{});
+      Check(output.sampleRateHz == 16000 && output.pcm16.size() == 16000U,
+            "default tone processing preserves duration at 16 kHz");
+      const double distortion =
+          ToneResidualRatio(output.pcm16, output.sampleRateHz, {frequencyHz});
+      std::printf("default tone %d -> 16000 Hz, %.0f Hz: THD+N %.6f%%\n",
+                  sampleRateHz, frequencyHz, distortion * 100.0);
+      Check(distortion < 0.001,
+            "default normalized 1/3 kHz tones have less than 0.1% THD+N");
+    }
+  }
+}
+
+void TestDefaultIntermodulationAndDynamics() {
+  for (int sampleRateHz : {16000, 48000}) {
+    AudioBuffer twoTone = MakeTone(sampleRateHz, 1000.0, 0.12);
+    const AudioBuffer upperTone = MakeTone(sampleRateHz, 1200.0, 0.12);
+    for (std::size_t i = 0U; i < twoTone.mono.size(); ++i) {
+      twoTone.mono[i] += upperTone.mono[i];
+    }
+    const auto output =
+        phasechord::audio::ProcessAudio(twoTone, AudioDspOptions{});
+    const double residual =
+        ToneResidualRatio(output.pcm16, 16000, {1000.0, 1200.0});
+    std::printf("default two-tone %d -> 16000 Hz: residual %.6f%%\n",
+                sampleRateHz, residual * 100.0);
+    Check(residual < 0.001,
+          "default normalized 1/1.2 kHz mix has less than 0.1% IMD+noise");
+
+    AudioBuffer dynamics;
+    dynamics.sampleRateHz = sampleRateHz;
+    dynamics.mono.resize(static_cast<std::size_t>(sampleRateHz) * 3U);
+    for (std::size_t i = 0U; i < dynamics.mono.size(); ++i) {
+      const double amplitude =
+          i / static_cast<std::size_t>(sampleRateHz) == 1U ? 0.025 : 0.25;
+      dynamics.mono[i] = static_cast<float>(
+          amplitude *
+          std::sin(kTwoPi * 1000.0 * static_cast<double>(i) / sampleRateHz));
+    }
+    const auto dynamicOutput =
+        phasechord::audio::ProcessAudio(dynamics, AudioDspOptions{});
+    const double loud =
+        ToneAmplitude(dynamicOutput.pcm16, 16000, 1000.0, 4000U, 8000U);
+    const double quiet =
+        ToneAmplitude(dynamicOutput.pcm16, 16000, 1000.0, 20000U, 8000U);
+    const double recovered =
+        ToneAmplitude(dynamicOutput.pcm16, 16000, 1000.0, 36000U, 8000U);
+    const double differenceDb = 20.0 * std::log10(loud / quiet);
+    std::printf("default dynamics %d -> 16000 Hz: %.6f dB\n", sampleRateHz,
+                differenceDb);
+    Check(std::abs(differenceDb - 20.0) < 0.1 &&
+              std::abs(recovered / loud - 1.0) < 0.001,
+          "one track keeps a 20 dB steady level difference and recovered "
+          "amplitude");
+  }
+}
+
+void TestResampleFrequencyBands() {
+  AudioDspOptions options;
+  options.rlPreEmphasis = false;
+  options.normalizePeak = false;
+  options.limiterDrive = 0.25;
+  for (int sampleRateHz : {44100, 48000, 48001}) {
+    for (double frequencyHz : {6000.0, 6720.0}) {
+      const auto reference = phasechord::audio::ProcessAudio(
+          MakeTone(16000, frequencyHz, 0.25), options);
+      const auto output = phasechord::audio::ProcessAudio(
+          MakeTone(sampleRateHz, frequencyHz, 0.25), options);
+      // 相同输出率使用相同 HP/LP，比较时抵消电机声学滤波的幅频响应。
+      const double referenceAmplitude =
+          ToneAmplitude(reference.pcm16, 16000, frequencyHz, 4000U, 8000U);
+      const double amplitude =
+          ToneAmplitude(output.pcm16, 16000, frequencyHz, 4000U, 8000U);
+      Check(referenceAmplitude > 0.001,
+            "passband measurement retains an audible reference");
+      const double differenceDb =
+          20.0 * std::log10(amplitude / referenceAmplitude);
+      std::printf("passband %d -> 16000 Hz, %.0f Hz: %.6f dB\n", sampleRateHz,
+                  frequencyHz, differenceDb);
+      Check(std::abs(differenceDb) < 0.1,
+            "6/6.72 kHz passband levels match equal-rate processing within 0.1 "
+            "dB");
+    }
+    for (double stopbandHz : {9000.0, 10000.0, 12000.0}) {
+      AudioBuffer input = MakeTone(sampleRateHz, 1000.0, 0.25);
+      const AudioBuffer stopband = MakeTone(sampleRateHz, stopbandHz, 0.25);
+      for (std::size_t i = 0U; i < input.mono.size(); ++i) {
+        input.mono[i] += stopband.mono[i];
+      }
+      const auto output = phasechord::audio::ProcessAudio(input, options);
+      Check(output.pcm16.size() == 16000U,
+            "stopband rejection preserves the requested output duration");
+      const double fundamental =
+          ToneAmplitude(output.pcm16, 16000, 1000.0, 4000U, 8000U);
+      const double alias = ToneAmplitude(output.pcm16, 16000,
+                                         16000.0 - stopbandHz, 4000U, 8000U);
+      Check(fundamental > 0.01, "stopband test retains its in-band reference");
+      const double aliasDb = 20.0 * std::log10(alias / fundamental);
+      std::printf("stopband %d -> 16000 Hz, %.0f Hz: alias %.6f dBc\n",
+                  sampleRateHz, stopbandHz, aliasDb);
+      Check(alias / fundamental < 0.001,
+            "9/10/12 kHz stopband folds remain below -60 dBc");
+    }
+  }
+}
+
+void CheckPeakBound(const phasechord::audio::ProcessedAudio& output) {
+  Check(std::isfinite(output.rmsNorm) && std::isfinite(output.peakNorm) &&
+            output.peakNorm <= 0.9800001,
+        "output level statistics remain finite and within the 0.98 ceiling");
+  for (std::int16_t sample : output.pcm16) {
+    // 0.98 × 32767 四舍五入为 32112，允许 PCM16 的半 LSB 量化误差。
+    Check(std::abs(static_cast<int>(sample)) <= 32112,
+          "every PCM16 sample remains within the 0.98 ceiling");
+  }
+}
+
+void TestResampleBoundaries() {
+  for (int sampleRateHz : {8000, 16000, 44100, 48000, 48001}) {
+    const auto tone = phasechord::audio::ProcessAudio(
+        MakeTone(sampleRateHz, 1000.0, 0.25), AudioDspOptions{});
+    Check(tone.pcm16.size() == 16000U &&
+              std::abs(tone.inputDurationS - 1.0) < 1e-12 &&
+              std::abs(tone.outputDurationS - 1.0) < 1e-12,
+          "up/down/equal-rate processing preserves a full second");
+    Check(ToneResidualRatio(tone.pcm16, 16000, {1000.0}) < 0.001,
+          "up/down/equal-rate processing preserves a clean 1 kHz tone");
+    CheckPeakBound(tone);
+
+    for (std::size_t count : {1U, 2U, 7U, 31U, 257U}) {
+      AudioBuffer shortInput;
+      shortInput.sampleRateHz = sampleRateHz;
+      shortInput.mono.assign(count, 0.0f);
+      shortInput.mono.front() = 1.0f;
+      shortInput.mono.back() = -1.0f;
+      const auto output =
+          phasechord::audio::ProcessAudio(shortInput, AudioDspOptions{});
+      const auto expectedCount = static_cast<std::size_t>(std::max(
+          1.0,
+          std::floor(static_cast<double>(count) * 16000.0 / sampleRateHz)));
+      Check(output.pcm16.size() == expectedCount &&
+                std::abs(output.outputDurationS -
+                         static_cast<double>(expectedCount) / 16000.0) < 1e-12,
+            "single samples and short edge impulses keep exact output length");
+      CheckPeakBound(output);
+      if (count == 1U) {
+        Check(output.peakNorm > 0.01 &&
+                  std::any_of(output.pcm16.begin(), output.pcm16.end(),
+                              [](std::int16_t sample) { return sample != 0; }),
+              "a single nonzero input sample survives resampling");
+      }
+    }
+  }
+
+  AudioDspOptions driven;
+  driven.normalizePeak = false;
+  driven.limiterDrive = 4.0;
+  const auto limited =
+      phasechord::audio::ProcessAudio(MakeTone(48000, 1000.0, 1.0), driven);
+  CheckPeakBound(limited);
+  Check(limited.peakNorm > 0.9,
+        "overload limiting still uses available headroom");
+  Check(phasechord::audio::ProcessAudio(AudioBuffer{}, AudioDspOptions{})
+            .pcm16.empty(),
+        "empty input yields no PCM samples");
+
+  AudioBuffer unsupportedRate;
+  unsupportedRate.sampleRateHz = std::numeric_limits<int>::max();
+  unsupportedRate.mono = {0.5f, 0.1f};
+  Check(
+      phasechord::audio::ProcessAudio(unsupportedRate, AudioDspOptions{})
+          .pcm16.empty(),
+      "an impractical resampling rate returns no PCM instead of a huge kernel");
+}
+
 void TestDspAndPacketizer() {
   // 测试 DC/50 Hz 强衰减、44.1 kHz -> 16 kHz 重采样及 1 kHz 音调保真。
   AudioBuffer input;
@@ -187,7 +438,7 @@ void TestDspAndPacketizer() {
             pcm8.encodedLineAt(0U).size() == AUDIO_FRAME_LINE_SIZE,
         "PCM8 packetizer frame count and wire size exact");
 
-  // 含孤立满幅尖峰的大动态曲目不应被单点峰值压低整体 RMS 响度。
+  // 孤立满幅尖峰不应取消主体的响度提升，峰后应恢复相同稳态幅值。
   AudioBuffer spiky;
   spiky.sampleRateHz = 16000;
   spiky.mono.resize(16000);
@@ -198,9 +449,24 @@ void TestDspAndPacketizer() {
   spiky.mono[4000] = 1.0f;
   opts.normalizePeak = true;
   const auto boosted = phasechord::audio::ProcessAudio(spiky, opts);
-  Check(boosted.rmsNorm > 0.35 && boosted.peakNorm <= 0.9801,
-        "RMS-aware loudness preserves body despite an isolated full-scale "
-        "transient");
+  const double bodyBefore =
+      ToneAmplitude(boosted.pcm16, 16000, 880.0, 2000U, 1000U);
+  const double bodyAfter =
+      ToneAmplitude(boosted.pcm16, 16000, 880.0, 8000U, 1000U);
+  auto unnormalizedOptions = opts;
+  unnormalizedOptions.normalizePeak = false;
+  const auto unnormalized =
+      phasechord::audio::ProcessAudio(spiky, unnormalizedOptions);
+  const double bodyUnnormalized =
+      ToneAmplitude(unnormalized.pcm16, 16000, 880.0, 2000U, 1000U);
+  // 用主体相对增益衡量响度，避免把波形失真带来的 RMS 增量当作保真度。
+  const double bodyGainDb = 20.0 * std::log10(bodyBefore / bodyUnnormalized);
+  std::printf("isolated peak: body gain %.6f dB, recovered amplitude %.6f%%\n",
+              bodyGainDb, 100.0 * bodyAfter / bodyBefore);
+  Check(bodyGainDb >= 2.9 && std::abs(bodyAfter / bodyBefore - 1.0) < 0.001,
+        "an isolated peak retains about 3 dB of body boost and recovered "
+        "amplitude");
+  CheckPeakBound(boosted);
 }
 
 // 44.1 kHz 单声道 1 kHz 正弦 AAC-LC 合规 M4A 夹具（2637 字节，含 esds 头）。
@@ -521,6 +787,10 @@ void TestStreamingWavAndM4a() {
 
 int main() {
   TestWavParsingAndDownmix();
+  TestDefaultToneTransparency();
+  TestDefaultIntermodulationAndDynamics();
+  TestResampleFrequencyBands();
+  TestResampleBoundaries();
   TestDspAndPacketizer();
   TestStreamingWavAndM4a();
   return 0;

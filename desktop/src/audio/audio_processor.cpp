@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <numeric>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -78,8 +79,10 @@ struct Biquad {
   }
 
   void process(std::vector<float>& samples) {
-    for (float& sample : samples) {
-      sample = static_cast<float>(step(static_cast<double>(sample)));
+    float* ptr = samples.data();
+    const std::size_t count = samples.size();
+    for (std::size_t i = 0U; i < count; ++i) {
+      ptr[i] = static_cast<float>(step(static_cast<double>(ptr[i])));
     }
   }
 };
@@ -136,8 +139,67 @@ Biquad MakeRlShelf(double zeroHz, double poleHz, double sampleRateHz) {
   return bq;
 }
 
-std::vector<float> ResampleCatmullRom(const std::vector<float>& input,
-                                      int inRateHz, int outRateHz) {
+double BesselI0(double x) {
+  double sum = 1.0;
+  double term = 1.0;
+  const double quarterSq = 0.25 * x * x;
+  for (int k = 1; k <= 32; ++k) {
+    term *= quarterSq / (static_cast<double>(k) * static_cast<double>(k));
+    sum += term;
+    if (term <= 1e-16 * sum) {
+      break;
+    }
+  }
+  return sum;
+}
+
+float DotProduct(const float* src, const float* kernel, int count) {
+  double sum0 = 0.0;
+  double sum1 = 0.0;
+  double sum2 = 0.0;
+  double sum3 = 0.0;
+  int tap = 0;
+  for (; tap + 3 < count; tap += 4) {
+    sum0 += static_cast<double>(src[tap]) * kernel[tap];
+    sum1 += static_cast<double>(src[tap + 1]) * kernel[tap + 1];
+    sum2 += static_cast<double>(src[tap + 2]) * kernel[tap + 2];
+    sum3 += static_cast<double>(src[tap + 3]) * kernel[tap + 3];
+  }
+  double total = (sum0 + sum1) + (sum2 + sum3);
+  for (; tap < count; ++tap) {
+    total += static_cast<double>(src[tap]) * kernel[tap];
+  }
+  return static_cast<float>(total);
+}
+
+float DotProductBlend(const float* src, const float* kernel, const float* next,
+                      int count, float blend) {
+  const double w = static_cast<double>(blend);
+  double sum0 = 0.0;
+  double sum1 = 0.0;
+  double sum2 = 0.0;
+  double sum3 = 0.0;
+  int tap = 0;
+  for (; tap + 3 < count; tap += 4) {
+    const double k0 = kernel[tap] + (next[tap] - kernel[tap]) * w;
+    const double k1 = kernel[tap + 1] + (next[tap + 1] - kernel[tap + 1]) * w;
+    const double k2 = kernel[tap + 2] + (next[tap + 2] - kernel[tap + 2]) * w;
+    const double k3 = kernel[tap + 3] + (next[tap + 3] - kernel[tap + 3]) * w;
+    sum0 += static_cast<double>(src[tap]) * k0;
+    sum1 += static_cast<double>(src[tap + 1]) * k1;
+    sum2 += static_cast<double>(src[tap + 2]) * k2;
+    sum3 += static_cast<double>(src[tap + 3]) * k3;
+  }
+  double total = (sum0 + sum1) + (sum2 + sum3);
+  for (; tap < count; ++tap) {
+    const double k = kernel[tap] + (next[tap] - kernel[tap]) * w;
+    total += static_cast<double>(src[tap]) * k;
+  }
+  return static_cast<float>(total);
+}
+
+std::vector<float> ResampleBandLimited(const std::vector<float>& input,
+                                       int inRateHz, int outRateHz) {
   if (input.empty() || inRateHz <= 0 || outRateHz <= 0) {
     return {};
   }
@@ -145,42 +207,96 @@ std::vector<float> ResampleCatmullRom(const std::vector<float>& input,
     return input;
   }
 
-  // 降采样前先滤除目标奈奎斯特以上的频谱，抑制高频折叠刺耳感。
-  std::vector<float> filtered = input;
-  if (outRateHz < inRateHz) {
-    const double antiAliasHz = 0.42 * static_cast<double>(outRateHz);
-    auto stage1 = MakeButterworthLpf(antiAliasHz, inRateHz);
-    auto stage2 = MakeButterworthLpf(antiAliasHz, inRateHz);
-    stage1.process(filtered);
-    stage2.process(filtered);
-  }
-
   const double ratio =
       static_cast<double>(inRateHz) / static_cast<double>(outRateHz);
   const auto outCount = static_cast<std::size_t>(std::max<double>(
-      1.0, std::floor(static_cast<double>(filtered.size()) / ratio)));
-  std::vector<float> out(outCount);
-  const std::size_t maxIdx = filtered.size() - 1U;
-  auto sampleAt = [&](std::ptrdiff_t idx) -> double {
-    if (idx <= 0) return filtered[0];
-    if (static_cast<std::size_t>(idx) >= maxIdx) return filtered[maxIdx];
-    return filtered[static_cast<std::size_t>(idx)];
-  };
+      1.0, std::floor(static_cast<double>(input.size()) / ratio)));
+  const double scale = std::min(1.0, 1.0 / ratio);
+  const double cutoff = 0.46 * scale;
+  // Kaiser(beta=9.0, 基准半宽 40) 在较低采样率 0.42..0.50 倍频段提供 >92 dB
+  // 阻带抑制，抽头数减半以降低主机预处理耗时。
+  constexpr double kKaiserBeta = 9.0;
+  const double invI0Beta = 1.0 / BesselI0(kKaiserBeta);
+  const double radiusReal = std::ceil(40.0 / scale);
+  if (!(radiusReal >= 1.0) || radiusReal > 4000000.0) {
+    return {};
+  }
+  const int radius = static_cast<int>(radiusReal);
+  const int taps = 2 * radius + 1;
+  const int common = std::gcd(inRateHz, outRateHz);
+  const int stepNum = inRateHz / common;
+  const int stepDen = outRateHz / common;
+  const bool exactPhases = stepDen <= 512;
+  const int phases = exactPhases ? stepDen : 512;
+  const int phaseRows = exactPhases ? phases : phases + 1;
+  const auto kernelSize =
+      static_cast<std::size_t>(phaseRows) * static_cast<std::size_t>(taps);
+  // WAV 采样率来自文件元数据，异常倍率不能触发数十 GB 的滤波表分配。
+  constexpr std::size_t kMaxKernelBytes = 64U * 1024U * 1024U;
+  if (kernelSize > kMaxKernelBytes / sizeof(float)) {
+    return {};
+  }
+  std::vector<float> kernels(kernelSize);
+  for (int phase = 0; phase < phaseRows; ++phase) {
+    const double fraction = static_cast<double>(phase) / phases;
+    double sum = 0.0;
+    float* kernel = kernels.data() + static_cast<std::size_t>(phase) * taps;
+    for (int tap = 0; tap < taps; ++tap) {
+      const double x = tap - radius - fraction;
+      const double norm = x / radius;
+      const double window =
+          std::abs(norm) <= 1.0
+              ? BesselI0(kKaiserBeta *
+                         std::sqrt(std::max(0.0, 1.0 - norm * norm))) *
+                    invI0Beta
+              : 0.0;
+      const double sinc = x == 0.0
+                              ? 2.0 * cutoff
+                              : std::sin(2.0 * kPi * cutoff * x) / (kPi * x);
+      kernel[tap] = static_cast<float>(sinc * window);
+      sum += kernel[tap];
+    }
+    for (int tap = 0; tap < taps; ++tap) {
+      kernel[tap] = static_cast<float>(kernel[tap] / sum);
+    }
+  }
 
-  for (std::size_t i = 0U; i < outCount; ++i) {
-    const double srcPos = static_cast<double>(i) * ratio;
-    const auto idx = static_cast<std::ptrdiff_t>(std::floor(srcPos));
-    const double t = srcPos - static_cast<double>(idx);
-    const double y0 = sampleAt(idx - 1);
-    const double y1 = sampleAt(idx);
-    const double y2 = sampleAt(idx + 1);
-    const double y3 = sampleAt(idx + 2);
-    const double a0 = -0.5 * y0 + 1.5 * y1 - 1.5 * y2 + 0.5 * y3;
-    const double a1 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
-    const double a2 = -0.5 * y0 + 0.5 * y2;
-    const double a3 = y1;
-    const double interp = ((a0 * t + a1) * t + a2) * t + a3;
-    out[i] = static_cast<float>(std::clamp(interp, -1.0, 1.0));
+  // 预先在首尾做端点延拓，消除内层卷积循环中的逐抽头边界夹紧判断。
+  std::vector<float> padded(input.size() +
+                            static_cast<std::size_t>(2 * radius));
+  std::fill_n(padded.data(), radius, input.front());
+  std::copy(input.begin(), input.end(), padded.data() + radius);
+  std::fill_n(padded.data() + radius + input.size(), radius, input.back());
+
+  std::vector<float> out(outCount);
+  const float* paddedData = padded.data();
+  const float* kernelData = kernels.data();
+  float* outData = out.data();
+  const std::size_t maxIdx = input.size() - 1U;
+  if (exactPhases) {
+    const auto num = static_cast<std::uint64_t>(stepNum);
+    const auto den = static_cast<std::uint64_t>(stepDen);
+    for (std::size_t i = 0U; i < outCount; ++i) {
+      const std::uint64_t pos = static_cast<std::uint64_t>(i) * num;
+      const std::size_t idx =
+          std::min(static_cast<std::size_t>(pos / den), maxIdx);
+      const std::size_t phase = static_cast<std::size_t>(pos % den);
+      outData[i] =
+          DotProduct(paddedData + idx, kernelData + phase * taps, taps);
+    }
+  } else {
+    for (std::size_t i = 0U; i < outCount; ++i) {
+      const double srcPos = static_cast<double>(i) * ratio;
+      const std::size_t idx =
+          std::min(static_cast<std::size_t>(std::floor(srcPos)), maxIdx);
+      const double phasePos = (srcPos - static_cast<double>(idx)) * phases;
+      const int phase = std::clamp(static_cast<int>(phasePos), 0, phases - 1);
+      const float blend =
+          std::clamp(static_cast<float>(phasePos - phase), 0.0f, 1.0f);
+      const float* kernel = kernelData + static_cast<std::size_t>(phase) * taps;
+      outData[i] =
+          DotProductBlend(paddedData + idx, kernel, kernel + taps, taps, blend);
+    }
   }
   return out;
 }
@@ -201,6 +317,7 @@ void AppendInterleavedSamples(const uchar* raw, std::size_t byteCount,
   const double invChannels = 1.0 / static_cast<double>(channels);
   const std::size_t base = mono.size();
   mono.resize(base + frames);
+  float* dst = mono.data() + base;
   for (std::size_t f = 0U; f < frames; ++f) {
     double sum = 0.0;
     for (std::uint16_t ch = 0U; ch < channels; ++ch) {
@@ -224,8 +341,7 @@ void AppendInterleavedSamples(const uchar* raw, std::size_t byteCount,
       }
       sum += val;
     }
-    mono[base + f] =
-        static_cast<float>(std::clamp(sum * invChannels, -1.0, 1.0));
+    dst[f] = static_cast<float>(std::clamp(sum * invChannels, -1.0, 1.0));
   }
 }
 
@@ -762,7 +878,7 @@ ProcessedAudio ProcessAudio(const AudioBuffer& input,
   out.inputDurationS = input.durationS();
 
   std::vector<float> work =
-      ResampleCatmullRom(input.mono, input.sampleRateHz, targetHz);
+      ResampleBandLimited(input.mono, input.sampleRateHz, targetHz);
   if (work.empty()) {
     return out;
   }
@@ -793,17 +909,20 @@ ProcessedAudio ProcessAudio(const AudioBuffer& input,
   auto lpf = MakeButterworthLpf(lpCutoff, targetHz);
   lpf.process(work);
 
-  // 4. 峰值+RMS 混合响度归一 + 软削峰动态压缩，提升清晰度且永不越界。
+  // 4. 全曲统一增益保留动态；仅对超出归一化采样上限的峰值做预视限幅。
+  const std::size_t sampleCount = work.size();
+  const float* workPtr = work.data();
   double maxAbs = 0.0;
   double rawSumSq = 0.0;
-  for (float v : work) {
-    const double absSample = std::abs(static_cast<double>(v));
+  for (std::size_t i = 0U; i < sampleCount; ++i) {
+    const double absSample = std::abs(static_cast<double>(workPtr[i]));
     maxAbs = std::max(maxAbs, absSample);
     rawSumSq += absSample * absSample;
   }
   const double inputRms =
-      work.empty() ? 0.0
-                   : std::sqrt(rawSumSq / static_cast<double>(work.size()));
+      sampleCount == 0U
+          ? 0.0
+          : std::sqrt(rawSumSq / static_cast<double>(sampleCount));
   double normGain = 1.0;
   if (options.normalizePeak && maxAbs > 1e-4) {
     const double peakNormGain = 0.90 / maxAbs;
@@ -813,28 +932,33 @@ ProcessedAudio ProcessAudio(const AudioBuffer& input,
     normGain = std::min(16.0, std::max(peakNormGain, rmsTargetGain));
   }
   const double drive = std::clamp(options.limiterDrive, 0.25, 4.0);
-  const double atkAlpha = 1.0 - std::exp(-1.0 / (0.002 * targetHz));
-  const double relAlpha = 1.0 - std::exp(-1.0 / (0.060 * targetHz));
+  const double attackDecay = std::exp(-1.0 / (0.002 * targetHz));
+  const double releaseDecay = std::exp(-1.0 / (0.060 * targetHz));
+  std::vector<float> peaks(sampleCount);
+  float* peaksPtr = peaks.data();
+  double futurePeak = 0.0;
+  // 素材已完整解码，可反向预视峰值，避免因检测延迟而削掉瞬态。
+  for (std::size_t i = sampleCount; i-- > 0U;) {
+    futurePeak =
+        std::max(std::abs(static_cast<double>(workPtr[i]) * normGain * drive),
+                 futurePeak * attackDecay);
+    peaksPtr[i] = static_cast<float>(futurePeak);
+  }
   double env = 0.0;
   double peakOut = 0.0;
   double sumSq = 0.0;
-  out.pcm16.resize(work.size());
+  out.pcm16.resize(sampleCount);
+  std::int16_t* pcmPtr = out.pcm16.data();
 
-  for (std::size_t i = 0U; i < work.size(); ++i) {
-    const double driven = static_cast<double>(work[i]) * normGain * drive;
-    const double absVal = std::abs(driven);
-    const double alpha = absVal > env ? atkAlpha : relAlpha;
-    env += alpha * (absVal - env);
-    constexpr double kThreshold = 0.65;
-    const double gain =
-        env > kThreshold
-            ? (kThreshold + 0.35 * std::tanh((env - kThreshold) / 0.35)) / env
-            : 1.0;
-    const double limited = std::clamp(
-        std::tanh(driven * gain * 1.10) / std::tanh(1.10), -0.98, 0.98);
+  for (std::size_t i = 0U; i < sampleCount; ++i) {
+    const double driven = static_cast<double>(workPtr[i]) * normGain * drive;
+    env = std::max(static_cast<double>(peaksPtr[i]), env * releaseDecay);
+    constexpr double kLimit = 0.98;
+    const double gain = env > kLimit ? kLimit / env : 1.0;
+    const double limited = std::clamp(driven * gain, -kLimit, kLimit);
     peakOut = std::max(peakOut, std::abs(limited));
     sumSq += limited * limited;
-    out.pcm16[i] = static_cast<std::int16_t>(
+    pcmPtr[i] = static_cast<std::int16_t>(
         std::clamp(std::llround(limited * 32767.0), -32768LL, 32767LL));
   }
 
