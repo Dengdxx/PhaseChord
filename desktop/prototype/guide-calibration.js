@@ -73,6 +73,21 @@
     }
   }
 
+  function summaryTone(kind, p) {
+    if (!p) return 'idle';
+    switch (kind) {
+      case 'zero': return [1, 2, 4].every(bit => p.current_zero_valid_mask & bit) ? 'done' : 'idle';
+      case 'rl':
+        if (p.phase_resistance_ohm > 0 && p.phase_inductance_h > 0) return 'done';
+        return p.phase_resistance_ohm > 0 ? 'partial' : 'idle';
+      case 'sweep':
+        if (!p.commutation_calibrated) return 'idle';
+        return p.encoder_correction_enabled ? 'done' : 'partial';
+      case 'cogging': return p.cogging_enabled ? 'done' : 'idle';
+      default: return 'idle';
+    }
+  }
+
   function metrics(kind, p) {
     const value = (key, scale = 1, places = 3) => p ? fmt(p[key] * scale, places) : '—';
     const dir = !p?.commutation_calibrated ? '—' : p.direction > 0 ? '+1' : '−1';
@@ -94,24 +109,33 @@
   function tablePlot(kind, config) {
     const encoder = kind === 'sweep';
     const key = encoder ? 'encoder_correction' : 'cogging';
-    if (!config?.scalars[key + '_enabled']) return '';
-    const values = config.tables[key];
+    const label = encoder ? '角度校正量' : '补偿电流';
     const unit = encoder ? '°' : 'mA';
+    if (!config?.scalars[key + '_enabled']) {
+      return `<figure class="cal-plot is-empty"><figcaption><strong>${label} <small>/ ${unit}</small></strong><span>机械角度 · 256 点</span></figcaption>
+        <div class="cal-plot-empty">256 点表尚未启用或读回 · 执行标定或读取 RAM 后显示曲线</div></figure>`;
+    }
+    const values = config.tables[key];
     const scale = encoder ? config.scalars.encoder_correction_scale_turns * 360 : config.scalars.cogging_scale_a * 1000;
     const maxCode = encoder ? 127 : 32767;
     const left = 62, right = 683, mid = 70, amp = 44;
-    const points = [...values, values[0]].map((v, i) =>
+    const wrapped = [...values, values[0]];
+    const points = wrapped.map((v, i) =>
       (left + (right - left) * i / values.length).toFixed(2) + ',' + (mid - amp * v / maxCode).toFixed(2)).join(' ');
-    const horizontal = [1, 0, -1].map(n => `<line x1="${left}" x2="${right}" y1="${mid - n * amp}" y2="${mid - n * amp}"/>
+    const fillPoints = `${left},${mid} ${points} ${right},${mid}`;
+    const horizontal = [1, 0, -1].map(n => `<line class="${n === 0 ? 'cal-zero-line' : ''}" x1="${left}" x2="${right}" y1="${mid - n * amp}" y2="${mid - n * amp}"/>
       <text x="${left - 10}" y="${mid - n * amp + 4}" text-anchor="end">${fmt(n * scale)}</text>`).join('');
     const vertical = [0, 90, 180, 270, 360].map((d, i) => {
       const x = left + (right - left) * i / 4;
       return `<line x1="${x}" x2="${x}" y1="26" y2="114"/><text x="${x}" y="138" text-anchor="middle">${d}°</text>`;
     }).join('');
-    const label = encoder ? '角度校正量' : '补偿电流';
-    return `<figure class="cal-plot"><figcaption><strong>${label} <small>/ ${unit}</small></strong><span>机械角度 · ${values.length} 点</span></figcaption>
-      <svg role="img" aria-label="${label}随单圈机械角度的变化" viewBox="0 0 710 148">${horizontal}${vertical}
-      <polyline points="${points}" /></svg></figure>`;
+    return `<figure class="cal-plot"><figcaption><strong>${label} <small>/ ${unit}</small></strong><span data-cal-readout>机械角度 · ${values.length} 点（悬停读数）</span></figcaption>
+      <svg role="img" data-cal-plot="${key}" aria-label="${label}随单圈机械角度的变化" viewBox="0 0 710 148">${horizontal}${vertical}
+      <polygon class="cal-plot-fill" points="${fillPoints}" />
+      <polyline points="${points}" />
+      <line class="cal-cursor-line" x1="0" x2="0" y1="26" y2="114" hidden />
+      <circle class="cal-cursor-dot" cx="0" cy="0" r="3.5" hidden />
+      </svg></figure>`;
   }
 
   function block(read) {
@@ -173,7 +197,7 @@
       </div>
       <div class="spin-dialog-body">
         <p class="spin-dialog-note">关桥空闲时可写入 RAM 标定限值与扫转速度；不自动写入 Flash。</p>
-        <div class="spin-ledger has-four">${cells}</div>
+        <div class="spin-ledger cal-params-grid">${cells}</div>
         <div class="spin-dialog-foot">
           <span class="spin-sync-tag ${dirty ? 'is-dirty' : ''}" data-cal-sync role="status"><i></i><span>${paramStatus(dirty)}</span></span>
           <div class="spin-zone-actions">
@@ -248,7 +272,7 @@
     const idle = canUseStoppedDevice(read?.status);
     const faulted = DeviceStatus.wireProtection(read?.status) === 'fault';
     const nav = groups.map(([group, ids]) => `<div class="cal-group"><h3>${group}</h3>${ids.map(id =>
-      `<button type="button" data-cal-select="${id}" aria-pressed="${selected === id}"><strong>${actions[id].title}</strong>
+      `<button type="button" data-cal-select="${id}" aria-pressed="${selected === id}"><span class="cal-nav-title"><i class="cal-dot" data-tone="${summaryTone(id, p)}" aria-hidden="true"></i><strong>${actions[id].title}</strong></span>
        <small>${summary(id, p)}</small></button>`).join('')}</div>`).join('');
     const saveText = verifyMessage || (!read
       ? '等待读取 RAM'
@@ -388,6 +412,57 @@
     if (!opt) return;
     encoderTable = Boolean(opt.checked);
     window.render();
+  });
+
+  // 256 点表悬停十字游标：按真实样本下标计算机械角度与补偿物理量
+  document.addEventListener('pointermove', e => {
+    const svg = e.target.closest?.('svg[data-cal-plot]');
+    if (!svg) return;
+    const key = svg.dataset.calPlot;
+    const config = GuideTask.deviceState().readback?.configuration;
+    const values = config?.tables?.[key];
+    if (!values?.length) return;
+    const rect = svg.getBoundingClientRect();
+    const svgX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 710;
+    const left = 62, right = 683, mid = 70, amp = 44;
+    const frac = Math.min(1, Math.max(0, (svgX - left) / (right - left)));
+    const idx = Math.min(values.length - 1, Math.round(frac * values.length));
+    const cx = left + (right - left) * (frac * values.length >= values.length - 0.5 ? 1 : idx / values.length);
+    const vRaw = values[idx];
+    const encoder = key === 'encoder_correction';
+    const scale = encoder ? config.scalars.encoder_correction_scale_turns * 360 : config.scalars.cogging_scale_a * 1000;
+    const maxCode = encoder ? 127 : 32767;
+    const cy = mid - (amp * vRaw) / maxCode;
+    const physVal = (vRaw / maxCode) * scale;
+    const deg = (idx / values.length) * 360;
+    const unit = encoder ? '°' : 'mA';
+    const lineEl = svg.querySelector('.cal-cursor-line');
+    const dotEl = svg.querySelector('.cal-cursor-dot');
+    if (lineEl) {
+      lineEl.setAttribute('x1', cx.toFixed(1));
+      lineEl.setAttribute('x2', cx.toFixed(1));
+      lineEl.hidden = false;
+    }
+    if (dotEl) {
+      dotEl.setAttribute('cx', cx.toFixed(1));
+      dotEl.setAttribute('cy', cy.toFixed(1));
+      dotEl.hidden = false;
+    }
+    const readout = svg.closest('.cal-plot')?.querySelector('[data-cal-readout]');
+    if (readout) {
+      readout.textContent = `θ = ${deg.toFixed(1)}° (#${idx}) · ${physVal >= 0 ? '+' : ''}${fmt(physVal)} ${unit}`;
+    }
+  });
+
+  document.addEventListener('pointerout', e => {
+    const svg = e.target.closest?.('svg[data-cal-plot]');
+    if (!svg || (e.relatedTarget && svg.contains(e.relatedTarget))) return;
+    const lineEl = svg.querySelector('.cal-cursor-line');
+    const dotEl = svg.querySelector('.cal-cursor-dot');
+    if (lineEl) lineEl.hidden = true;
+    if (dotEl) dotEl.hidden = true;
+    const readout = svg.closest('.cal-plot')?.querySelector('[data-cal-readout]');
+    if (readout) readout.textContent = '机械角度 · 256 点（悬停读数）';
   });
 
   window.CalibrationGuide = { render: renderPage, selectTask, openParams };

@@ -1,18 +1,24 @@
 /* 电机音频顶层页样式：一体化顶栏与安全预算 + 均衡双栏（合成监视 / 长流 + 2x2 提示音）。 */
 
 .tone-page {
-  max-width: 1320px;
-  margin: 0 auto;
+  width: 100%;
+  max-width: none;
+  margin: 0;
   color: var(--ink);
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
 }
 
 /* 一体化顶部操作栏与实时安全预算带 */
 .tone-header-band {
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 8px;
-  margin-bottom: 10px;
+  border-radius: var(--radius-md);
+  box-shadow: var(--card-shadow);
+  margin-bottom: 12px;
   overflow: hidden;
+  flex: none;
 }
 
 .tone-top {
@@ -21,7 +27,7 @@
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding: 8px 14px;
+  padding: 10px 16px;
   border-bottom: 1px solid var(--line-soft);
 }
 
@@ -36,18 +42,19 @@
   margin: 0;
   font-size: 20px;
   font-weight: 650;
-  letter-spacing: -.03em;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
 }
 
 .tone-cap-tag {
   display: inline-flex;
   align-items: center;
-  padding: 2px 9px;
+  padding: 3px 10px;
   border-radius: 999px;
   background: var(--subtle);
   border: 1px solid var(--line);
   color: var(--ink-secondary);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 550;
 }
 
@@ -67,7 +74,7 @@
 .tone-budget {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  background: color-mix(in srgb, var(--page) 55%, var(--surface));
+  background: var(--strip-bg);
 }
 
 .tone-budget-cell {
@@ -76,7 +83,7 @@
   flex-direction: column;
   justify-content: space-between;
   gap: 5px;
-  padding: 7px 14px;
+  padding: 8px 16px;
 }
 
 .tone-budget-cell + .tone-budget-cell {
@@ -98,32 +105,40 @@
 }
 
 .tone-budget-label {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--muted);
   white-space: nowrap;
 }
 
 .tone-budget-val {
-  font: 600 15px/1.2 Consolas, monospace;
+  font: 600 18px/1.25 Consolas, monospace;
   font-variant-numeric: tabular-nums;
   color: var(--ink);
   white-space: nowrap;
 }
 
 .tone-budget-val small {
-  font: 400 12px "Microsoft YaHei UI", sans-serif;
+  font: 400 13px "Microsoft YaHei UI", sans-serif;
   color: var(--muted);
 }
 
 .tone-budget-badge {
-  font-size: 11px;
+  font-size: 12.5px;
   color: var(--muted);
   white-space: nowrap;
 }
+.tone-budget-badge[data-level="warn"] {
+  color: var(--amber);
+  font-weight: 600;
+}
+.tone-budget-badge[data-level="over"] {
+  color: var(--danger);
+  font-weight: 600;
+}
 
 .tone-budget-hint {
-  font-size: 11px;
-  line-height: 1.25;
+  font-size: 12.5px;
+  line-height: 1.3;
   color: var(--muted);
 }
 
@@ -184,9 +199,10 @@
 
 /* 均衡双栏主区 */
 .tone-layout {
+  flex: 1 1 auto;
   display: grid;
   grid-template-columns: minmax(0, 1.08fr) minmax(380px, 0.92fr);
-  gap: 12px;
+  gap: var(--panel-gap);
   align-items: stretch;
 }
 
@@ -196,8 +212,9 @@
   min-width: 0;
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  box-shadow: var(--card-shadow);
+  padding: 12px 16px;
 }
 
 .tone-synth-card {
@@ -206,7 +223,7 @@
 }
 
 .tone-zone {
-  padding: 10px 14px;
+  padding: 11px 16px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -223,7 +240,7 @@
 .tone-side-stack {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--panel-gap);
   min-width: 0;
 }
 
@@ -237,32 +254,32 @@
 
 .tone-sec-head h3 {
   margin: 0;
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 650;
 }
 
 .tone-sec-head > span {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--muted);
 }
 
 /* 统一单行触发栏 */
 .tone-custom-row {
   display: grid;
-  grid-template-columns: 78px repeat(3, minmax(0, 1fr)) auto;
-  gap: 7px;
+  grid-template-columns: 84px repeat(3, minmax(0, 1fr)) auto;
+  gap: 8px;
   align-items: end;
 }
 
 .tone-field {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   min-width: 0;
 }
 
 .tone-field > span {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ink-secondary);
 }
 
@@ -270,11 +287,11 @@
   display: flex;
   align-items: center;
   gap: 5px;
-  min-height: 30px;
-  padding: 2px 8px;
+  min-height: 32px;
+  padding: 2px 9px;
   background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
 }
 
 .tone-input-box:focus-within {
@@ -294,10 +311,10 @@
   border: 0;
   background: transparent;
   padding: 0;
-  font: 500 13px/1.2 Consolas, monospace;
+  font: 500 14px/1.25 Consolas, monospace;
   font-variant-numeric: tabular-nums;
   color: var(--ink);
-  min-height: 24px;
+  min-height: 26px;
 }
 
 .tone-input-box input {
@@ -320,23 +337,24 @@
 .tone-input-box > em {
   flex: none;
   font-style: normal;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--muted);
 }
 
 .tone-field select {
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  padding: 2px 6px;
-  min-height: 30px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  padding: 2px 8px;
+  min-height: 32px;
   background: var(--surface);
   font-family: "Microsoft YaHei UI", sans-serif;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .tone-custom-play {
-  min-height: 30px;
-  padding-inline: 14px;
+  min-height: 32px;
+  padding-inline: 16px;
+  font-size: 14px;
   white-space: nowrap;
 }
 
@@ -346,12 +364,12 @@
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
-  min-height: 26px;
-  padding: 4px 9px;
-  border-radius: 5px;
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
   background: var(--page);
   border: 1px solid var(--line-soft);
-  font-size: 12px;
+  font-size: 13px;
   color: var(--muted);
 }
 
@@ -364,7 +382,7 @@
 
 .tone-inline-msg code {
   font-family: Consolas, monospace;
-  font-size: 12px;
+  font-size: 12.5px;
   padding: 1px 6px;
   border-radius: 4px;
   background: var(--surface);
@@ -385,12 +403,12 @@
   align-items: center;
   justify-content: center;
   gap: 2px;
-  min-height: 44px;
+  min-height: 46px;
   padding: 4px;
   background: var(--page);
   border: 1px solid var(--line);
   border-bottom: 2px solid var(--line-strong);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 
 .tone-key:hover:not(:disabled) {
@@ -405,8 +423,8 @@
   color: var(--accent-ink);
 }
 
-.tone-key strong { font: 650 13px/1.1 "Segoe UI", sans-serif; }
-.tone-key small { font: 400 11px/1.1 Consolas, monospace; color: var(--muted); }
+.tone-key strong { font: 650 14px/1.15 "Segoe UI", sans-serif; }
+.tone-key small { font: 400 12px/1.15 Consolas, monospace; color: var(--muted); }
 
 .tone-presets-row {
   display: flex;
@@ -424,15 +442,15 @@
 }
 
 .tone-chip-label {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--muted);
   margin-right: 2px;
 }
 
 .tone-chip {
-  min-height: 26px;
-  padding: 2px 9px;
-  font-size: 12px;
+  min-height: 28px;
+  padding: 2px 10px;
+  font-size: 13px;
   background: var(--surface);
 }
 
@@ -447,17 +465,17 @@
 .tone-channels {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 7px;
+  gap: 8px;
 }
 
 .tone-ch-card {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  padding: 7px 10px;
+  padding: 8px 11px;
   background: var(--page);
   border: 1px solid var(--line-soft);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 
 .tone-ch-card[data-active="true"] {
@@ -483,7 +501,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font: 600 12px Consolas, monospace;
+  font: 600 13px Consolas, monospace;
   color: var(--ink-secondary);
 }
 
@@ -499,7 +517,7 @@
 }
 
 .tone-ch-freq {
-  font: 600 13px Consolas, monospace;
+  font: 600 14px Consolas, monospace;
   color: var(--ink);
   white-space: nowrap;
 }
@@ -516,16 +534,16 @@
 }
 
 .tone-ch-ops button {
-  min-height: 23px;
-  padding: 1px 8px;
-  font-size: 12px;
+  min-height: 28px;
+  padding: 2px 10px;
+  font-size: 13px;
 }
 
 .tone-ch-bottom {
   display: flex;
   align-items: center;
   gap: 8px;
-  font: 400 12px Consolas, monospace;
+  font: 400 12.5px Consolas, monospace;
   color: var(--muted);
 }
 
@@ -548,14 +566,14 @@
 }
 
 .tone-ch-time {
-  width: 40px;
+  width: 44px;
   text-align: right;
   white-space: nowrap;
 }
 
 /* 右上独立主卡：实时长音频流 */
 .tone-stream-card {
-  gap: 7px;
+  gap: 8px;
 }
 
 .tone-stream-file-row {
@@ -567,45 +585,46 @@
 .tone-stream-file-box {
   flex: 1;
   min-width: 0;
-  min-height: 28px;
+  min-height: 32px;
 }
 
 .tone-stream-file-box input {
   text-align: left;
-  font: 500 12px/1.2 Consolas, monospace;
-  min-height: 22px;
+  font: 500 13px/1.25 Consolas, monospace;
+  min-height: 24px;
 }
 
 .tone-stream-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.24fr) minmax(0, 0.96fr) minmax(0, 0.8fr);
-  gap: 6px 7px;
+  gap: 7px 8px;
   align-items: end;
 }
 
 .tone-stream-grid .tone-field {
-  gap: 2px;
+  gap: 3px;
 }
 
 .tone-stream-grid .tone-field > span {
-  font-size: 11px;
-  line-height: 1.15;
+  font-size: 13px;
+  line-height: 1.2;
 }
 
 .tone-stream-grid .tone-input-box,
 .tone-stream-grid .tone-field select,
 .tone-stream-play {
-  min-height: 28px;
+  min-height: 32px;
 }
 
 .tone-stream-grid .tone-input-box input {
-  min-height: 22px;
-  font-size: 13px;
+  min-height: 24px;
+  font-size: 14px;
 }
 
 .tone-stream-play {
   width: 100%;
-  padding-inline: 10px;
+  padding-inline: 12px;
+  font-size: 14px;
   white-space: nowrap;
 }
 
@@ -613,17 +632,17 @@
   display: flex;
   flex-direction: column;
   gap: 5px;
-  padding: 7px 10px;
+  padding: 8px 11px;
   background: var(--page);
   border: 1px solid var(--line-soft);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 
 .tone-stream-msg {
   padding: 0;
   border: 0;
   background: transparent;
-  min-height: 18px;
+  min-height: 20px;
 }
 
 .tone-stream-msg[data-error="true"] {
@@ -635,7 +654,7 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 11px;
+  font-size: 12.5px;
   color: var(--muted);
 }
 
@@ -654,14 +673,14 @@
 .tone-stream-stat {
   flex: none;
   text-align: right;
-  font: 500 11px/1.2 Consolas, monospace;
+  font: 500 12.5px/1.25 Consolas, monospace;
   font-variant-numeric: tabular-nums;
   color: var(--ink-secondary);
   white-space: nowrap;
 }
 
 .tone-stream-time {
-  min-width: 74px;
+  min-width: 78px;
 }
 
 .tone-stream-card input:disabled,
@@ -670,16 +689,16 @@
   cursor: default;
 }
 
-/* 右下副卡：3 列提示音序列 + 单行协议栏 */
+/* 右下副卡：3 列提示音序列 + 结构化协议状态框 */
 .tone-melody-card {
   flex: 1;
-  gap: 8px;
+  gap: 10px;
 }
 
 .tone-melody-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 7px;
+  gap: 8px;
 }
 
 .tone-melody-btn {
@@ -687,13 +706,14 @@
   flex-direction: column;
   justify-content: space-between;
   align-items: stretch;
-  gap: 4px;
+  gap: 6px;
   min-width: 0;
-  padding: 7px 9px;
+  min-height: 92px;
+  padding: 9px 10px;
   text-align: left;
   background: var(--page);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 
 .tone-melody-btn:hover:not(:disabled) {
@@ -714,14 +734,14 @@
 }
 
 .tone-melody-top strong {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 650;
   color: var(--ink);
   white-space: nowrap;
 }
 
 .tone-melody-top code {
-  font: 400 11px Consolas, monospace;
+  font: 400 12px Consolas, monospace;
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
@@ -736,11 +756,11 @@
 }
 
 .tone-note-pill {
-  padding: 1px 5px;
+  padding: 1px 6px;
   border-radius: 4px;
   background: var(--surface);
   border: 1px solid var(--line-soft);
-  font: 400 11px Consolas, monospace;
+  font: 400 12px Consolas, monospace;
   color: var(--ink-secondary);
 }
 
@@ -751,7 +771,7 @@
 }
 
 .tone-melody-meta {
-  font-size: 11px;
+  font-size: 12.5px;
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
@@ -764,12 +784,14 @@
 
 .tone-side-foot {
   margin-top: auto;
-  padding-top: 8px;
-  border-top: 1px solid var(--line-soft);
+  padding: 9px 11px;
+  background: var(--page);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  font-size: 11px;
+  gap: 5px;
+  font-size: 12.5px;
 }
 
 .tone-foot-strip {
@@ -793,7 +815,7 @@
 }
 
 .tone-foot-row code {
-  font: 500 11px Consolas, monospace;
+  font: 500 12.5px Consolas, monospace;
   color: var(--ink);
   word-break: break-all;
 }
@@ -805,7 +827,17 @@
 }
 
 @media (max-height: 850px) {
-  .guide-scroll:has(> .tone-page) { padding-block: 10px 12px; }
+  .tone-header-band { margin-bottom: 8px; }
+  .tone-top { padding: 7px 14px; }
+  .tone-budget-cell { padding: 5px 14px; gap: 3px; }
+  .tone-zone { padding: 8px 14px; gap: 6px; }
+  .tone-card { padding: 9px 14px; }
+  .tone-key { min-height: 38px; }
+  .tone-ch-card { padding: 6px 10px; gap: 3px; }
+  .tone-stream-card { gap: 6px; }
+  .tone-melody-card { gap: 7px; }
+  .tone-melody-btn { min-height: 76px; padding: 7px 9px; gap: 4px; }
+  .tone-side-foot { padding: 7px 10px; gap: 3px; }
 }
 
 @container workbench (max-width: 980px) {

@@ -51,7 +51,7 @@
   --hover: #F0EEE6;
   --ink: #141413;
   --ink-secondary: #4D4C46;
-  --muted: #76746B;
+  --muted: #66645C;
   --quiet: #B0AEA5;
   --line: #E2E0D6;
   --line-soft: #ECEAE1;
@@ -75,8 +75,20 @@
   --danger-soft: #F9EAE6;
   --danger-border: #E3BBB2;
 
-  --radius-sm: 5px;
-  --radius-md: 8px;
+  --plot-bg: #FCFBF7;
+  --plot-grid: #E6E4DB;
+  --strip-bg: #F5F3EC;
+  --selected-tint: color-mix(in srgb, var(--accent) 11%, var(--surface));
+  --selected-border: color-mix(in srgb, var(--accent) 34%, var(--line));
+  --card-shadow: 0 1px 2px rgba(20, 20, 19, 0.035);
+  --page-pad-x: 20px;
+  --page-pad-y: 12px;
+  --panel-gap: 14px;
+
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 9px;
+  --radius-lg: 10px;
 }
 
 * { box-sizing: border-box; }
@@ -99,7 +111,6 @@ body {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
 }
 body.capture {
   --stage-pad-top: 10px;
@@ -110,9 +121,13 @@ body.capture {
 }
 #app {
   width: 100%;
+  margin: auto 0;
   display: flex;
   flex-direction: column;
   align-items: center;
+}
+button, input, select, textarea, summary {
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
 }
 button, input, select { font: inherit; color: inherit; }
 button, select { cursor: pointer; }
@@ -124,6 +139,13 @@ h3 { font-size: 0.96rem; font-weight: 650; }
 .muted { color: var(--muted); }
 .secondary { color: var(--ink-secondary); }
 .small { font-size: 0.86rem; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
 
 /* 控件 */
 button {
@@ -140,7 +162,7 @@ button {
 }
 button:hover:not(:disabled) { background: var(--hover); border-color: var(--muted); }
 button:disabled { opacity: 0.45; cursor: default; }
-button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible {
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -151,11 +173,19 @@ button.primary {
   font-weight: 600;
 }
 button.primary:hover:not(:disabled) { background: var(--primary-hover); border-color: var(--primary-hover); }
+button.primary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 button.danger {
   color: var(--danger);
   border-color: var(--danger-border);
   background: var(--danger-soft);
   font-weight: 600;
+}
+button.danger:focus-visible {
+  outline: 2px solid var(--danger);
+  outline-offset: 2px;
 }
 button.quiet {
   border-color: transparent;
@@ -199,18 +229,19 @@ input[type="checkbox"] {
 }
 .segmented button {
   min-height: 1.7rem;
-  border: 0;
+  border: 1px solid transparent;
   background: transparent;
   padding: 0.14rem 0.7rem;
   font-size: 0.86rem;
   color: var(--ink-secondary);
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
 }
 .segmented button.active {
   background: var(--surface);
+  border-color: var(--line);
   color: var(--ink);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(20, 20, 19, 0.06);
+  box-shadow: 0 1px 2px rgba(20, 20, 19, 0.08);
 }
 
 /* 外容器（按视口内接与选定纵横比计算，不依赖固定像素分辨率） */
@@ -254,11 +285,11 @@ input[type="checkbox"] {
 }
 
 .appbar {
-  flex: 0 0 32px;
-  height: 32px;
+  flex: 0 0 36px;
+  height: 36px;
   display: flex;
   align-items: center;
-  padding: 0 16px;
+  padding: 0 var(--page-pad-x);
   gap: 16px;
   border-bottom: 1px solid var(--line);
   background: var(--surface);
@@ -269,20 +300,21 @@ input[type="checkbox"] {
   gap: 0.5rem;
   font-family: "Segoe UI", sans-serif;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: 650;
   flex: none;
 }
 .brand-mark {
-  width: 20px;
-  height: 20px;
+  width: 21px;
+  height: 21px;
   border-radius: 5px;
-  background: #E8C3A5;
-  color: #4A3020;
+  background: var(--accent);
+  color: #FFFEFB;
   display: flex;
   align-items: center;
   justify-content: center;
   font-weight: 800;
   font-size: 13px;
+  box-shadow: inset 0 -1px 0 rgba(20, 20, 19, 0.12);
 }
 .appnav { display: flex; align-self: stretch; gap: 0.15rem; }
 .appnav button {
@@ -290,13 +322,13 @@ input[type="checkbox"] {
   border-bottom: 2px solid transparent;
   border-radius: 0;
   background: transparent;
-  padding: 0 12px;
-  font-size: 13px;
+  padding: 0 13px;
+  font-size: 14px;
   color: var(--muted);
   min-height: 0;
 }
 .appnav button:hover { background: var(--hover); color: var(--ink); }
-.appnav button.active { color: var(--ink); font-weight: 650; border-bottom-color: var(--accent); }
+.appnav button.active { color: var(--accent-ink); font-weight: 650; border-bottom-color: var(--accent); }
 .chrome-right { margin-left: auto; display: flex; align-items: center; gap: 0.9rem; font-size: 0.86rem; color: var(--muted); }
 .conn-status {
   display: inline-flex;
@@ -322,24 +354,25 @@ input[type="checkbox"] {
   min-height: 0;
   width: 100%;
   margin: 0;
-  padding: clamp(0.65rem, 1.15%, 1.15rem) clamp(0.9rem, 1.6%, 1.5rem);
+  padding: var(--page-pad-y) var(--page-pad-x);
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
-.topbar, .alert-strip, .wave-source-bar { flex: none; }
+.topbar, .alert-strip, .wave-source-bar, .wave-toolbar { flex: none; }
 .topbar {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 1rem;
-  margin-bottom: 0.75rem;
+  margin-bottom: 10px;
   flex-wrap: wrap;
 }
+.topbar h1 { font-size: 20px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.3; }
 .row { display: flex; align-items: center; gap: 0.5rem; }
 .between { justify-content: space-between; }
 .wrap { flex-wrap: wrap; }
-.panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-md); min-width: 0; }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-md); box-shadow: var(--card-shadow); min-width: 0; }
 .pad { padding: clamp(0.85rem, 1.25%, 1.15rem) clamp(0.95rem, 1.4%, 1.25rem); }
 .divider { height: 1px; background: var(--line-soft); margin: 0.75rem 0; }
 
@@ -671,65 +704,241 @@ details.more pre {
 .clean-table tr.selected td { background: var(--selected); font-weight: 600; }
 
 /* ==================== 页面 2：波形分析（18 : 82，主图/频谱 72 : 28） ==================== */
+.wave-toolbar {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  box-shadow: var(--card-shadow);
+  margin-bottom: 10px;
+  overflow: hidden;
+}
 .wave-source-bar {
   display: flex;
   align-items: center;
-  gap: 1.3rem;
-  padding: 0.45rem 0.9rem;
-  margin-bottom: 0.65rem;
-  background: var(--subtle);
-  border-radius: 6px;
-  font-size: 0.89rem;
+  justify-content: space-between;
+  gap: 0.75rem 1.25rem;
+  padding: 6px 14px;
+  background: var(--strip-bg);
+  border-bottom: 1px solid var(--line-soft);
+  font-size: 13.5px;
   flex-wrap: wrap;
 }
-.line-solid { width: 1.5rem; border-top: 2px solid var(--accent); display: inline-block; }
-.line-dash { width: 1.5rem; border-top: 2px dashed var(--green); display: inline-block; }
+.wave-sources {
+  display: flex;
+  align-items: center;
+  gap: 1.15rem;
+  flex-wrap: wrap;
+}
+.wave-source-item.is-off {
+  opacity: 0.48;
+  text-decoration: line-through;
+}
+.wave-controls-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 6px 14px;
+  flex-wrap: wrap;
+  font-size: 13.5px;
+}
+.wave-controls-bar select,
+.wave-controls-bar button {
+  min-height: 29px;
+  font-size: 13.5px;
+  padding: 2px 10px;
+}
+.wave-feedback {
+  font-size: 13px;
+  color: var(--muted);
+}
+.line-solid { width: 1.4rem; border-top: 2px solid var(--accent); display: inline-block; }
+.line-dash { width: 1.4rem; border-top: 2px dashed var(--green); display: inline-block; }
 .wave-cols {
   flex: 1 1 0;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(11rem, 18fr) minmax(0, 82fr);
-  gap: clamp(0.75rem, 1.2%, 1.1rem);
+  grid-template-columns: minmax(12rem, 18fr) minmax(0, 82fr);
+  gap: var(--panel-gap);
   align-items: stretch;
 }
-.wave-cols > aside { min-height: 0; overflow-y: auto; }
-.wave-plots { display: flex; flex-direction: column; gap: 0.75rem; min-width: 0; min-height: 0; }
-.wave-main-panel { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
-.wave-main-svg { flex: 1 1 0; min-height: 7.5rem; width: 100%; height: 100%; display: block; }
-.wave-fft-panel { flex: 0 0 28%; min-height: 6.5rem; display: flex; flex-direction: column; }
-.wave-fft-svg { flex: 1 1 0; min-height: 0; width: 100%; height: 100%; display: block; }
-.ch-row { display: flex; align-items: center; gap: 0.5rem; padding: 0.3rem 0.4rem; border-radius: 4px; font-size: 0.89rem; cursor: pointer; }
+.wave-cols > aside {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 10px 12px;
+  overflow: hidden;
+}
+.wave-ch-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.wave-ch-presets {
+  flex: none;
+  display: flex;
+  gap: 4px;
+  margin-bottom: 6px;
+  flex-wrap: wrap;
+}
+.wave-ch-presets button {
+  min-height: 24px;
+  padding: 1px 7px;
+  font-size: 12px;
+  background: var(--page);
+}
+.wave-ch-list {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.wave-plots { display: flex; flex-direction: column; gap: var(--panel-gap); min-width: 0; min-height: 0; }
+.wave-main-panel { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: 6px; padding: 10px 14px; }
+.wave-plot-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.wave-plot-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.wave-ch-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--page);
+  border: 1px solid var(--line-soft);
+  color: var(--ink-secondary);
+  font-size: 12px;
+}
+.wave-main-svg {
+  flex: 1 1 0;
+  min-height: 8rem;
+  width: 100%;
+  height: 100%;
+  display: block;
+  background: var(--plot-bg);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+.wave-main-svg.is-panning { cursor: grabbing; }
+.wave-main-svg.is-drag-cursor { cursor: ew-resize; }
+.wave-fft-panel { flex: 0 0 24%; min-height: 6rem; display: flex; flex-direction: column; padding: 8px 14px; }
+.wave-fft-svg {
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  background: var(--plot-bg);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+}
+.wave-plots.has-fft .wave-table-wrap {
+  max-height: 92px;
+}
+.wave-cursor-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--muted);
+  flex: none;
+}
+.wave-cursor-btn {
+  min-height: 22px;
+  padding: 1px 7px;
+  font-size: 12px;
+}
+.wave-table-wrap {
+  border-top: 1px solid var(--line-soft);
+  padding-top: 2px;
+  flex: none;
+  max-height: 132px;
+  overflow-y: auto;
+}
+.wave-table-wrap .clean-table th,
+.wave-table-wrap .clean-table td {
+  padding: 4px 8px;
+  font-size: 13px;
+}
+.wave-table-wrap .clean-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.ch-row { display: flex; align-items: center; gap: 0.45rem; padding: 0.3rem 0.45rem; border-radius: var(--radius-xs); border: 1px solid transparent; font-size: 13.5px; cursor: pointer; }
 .ch-row:hover { background: var(--hover); }
-.ch-row .u { margin-left: auto; font-size: 0.82rem; color: var(--muted); }
+.ch-row.is-checked { background: var(--selected-tint); border-color: var(--selected-border); font-weight: 550; }
+.ch-row .u { margin-left: auto; font-size: 12px; color: var(--muted); }
 
 /* ==================== 页面 4：外观（30 : 70，色轮与七档色阶随可用空间等比计算） ==================== */
 .appearance-grid {
   flex: 1 1 0;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(18rem, 30fr) minmax(0, 70fr);
-  gap: clamp(0.75rem, 1.2%, 1.15rem);
+  grid-template-columns: minmax(19rem, 30fr) minmax(0, 70fr);
+  gap: var(--panel-gap);
   align-items: stretch;
 }
-.appearance-controls { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; padding: clamp(0.75rem, 1.1%, 1rem) clamp(0.85rem, 1.25%, 1.1rem); }
-#app-feedback, .wave-feedback { flex: none; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; height: 1.5em; line-height: 1.5; }
-#app-feedback { margin-top: 0.45rem; color: var(--danger); }
-.appearance-actions { flex: none; padding-top: 0.5rem; }
-.swatch-row { display: grid; grid-template-columns: minmax(0, 1fr) 2.75rem minmax(5.6rem, 32%); gap: 0.5rem; align-items: center; font-size: 0.92rem; }
+.appearance-controls { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; padding: 12px 16px; }
+#app-feedback, .wave-feedback { flex: none; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; height: 1.4em; line-height: 1.4; }
+#app-feedback { margin-top: 0.35rem; color: var(--danger); font-weight: 600; }
+#app-feedback[data-ok="true"] { color: var(--green-ink); font-weight: 550; }
+.appearance-actions { flex: none; padding-top: 0.4rem; }
+.swatch-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) 2.75rem minmax(5.8rem, 34%);
+  gap: 0.45rem; align-items: center; font-size: 14px;
+  padding: 2px 6px; border-radius: var(--radius-sm);
+  border: 1px solid transparent; transition: background-color 120ms ease, border-color 120ms ease;
+}
+.swatch-row.active {
+  background: var(--selected-tint);
+  border-color: var(--selected-border);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.swatch-name-btn {
+  border: 0; background: transparent; padding: 0; min-height: 1.8rem;
+  justify-content: flex-start; text-align: left; font-size: 14px; color: var(--ink);
+}
+.swatch-name-btn:hover:not(:disabled) { background: transparent; color: var(--accent-ink); }
+.swatch-row.active .swatch-name-btn { font-weight: 600; }
 .swatch-btn { width: 2.75rem; min-height: 1.85rem; padding: 0.2rem 0.25rem; border-radius: 5px; border: 1px solid var(--line-strong); background: var(--surface); }
-.swatch-btn.active { background: var(--selected); border-color: var(--accent); }
+.swatch-btn.active { border-color: var(--accent); }
 .swatch-inner { width: 1.45rem; height: 0.92rem; border-radius: 3px; border: 1px solid rgba(20, 20, 19, 0.2); display: block; }
-.check-toggle.active { background: var(--selected); border-color: var(--accent); font-weight: 600; }
-.picker-spectrum { flex: 1 1 0; min-height: 9.5rem; display: flex; align-items: center; justify-content: center; gap: 0.55rem; margin: 0.25rem 0; }
+.check-toggle.active { background: var(--selected-tint); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.picker-spectrum { flex: 1 1 0; min-height: 9rem; display: flex; align-items: center; justify-content: center; gap: 0.55rem; margin: 0.2rem 0; }
 .tone-strip { display: flex; flex-direction: column; gap: 2px; width: 2.1rem; flex: none; }
 .tone-btn { width: 2.1rem; height: 2rem; min-height: 0; padding: 0; border-radius: 4px; border: 1px solid var(--line-strong); font-size: 0.86rem; font-weight: 700; }
-.wheel-canvas { width: 15.5rem; height: 15.5rem; display: block; cursor: crosshair; touch-action: none; user-select: none; }
-.value-row { flex: none; display: flex; align-items: center; gap: 0.65rem; font-size: 0.89rem; margin-top: 0.25rem; }
+.wheel-canvas { width: 14.5rem; height: 14.5rem; display: block; cursor: crosshair; touch-action: none; user-select: none; }
+.value-row { flex: none; display: flex; align-items: center; gap: 0.65rem; font-size: 14px; margin-top: 0.2rem; }
 .value-slider { flex: 1; -webkit-appearance: none; appearance: none; height: 7px; border-radius: 99px; border: 1px solid var(--line-strong); outline: none; cursor: pointer; }
 .value-slider::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 14px; height: 14px; border-radius: 50%; background: #FFF; border: 1.5px solid #292622; cursor: grab; }
-.palette-strip { height: 1.85rem; border-radius: 6px; border: 1px solid var(--line-strong); overflow: hidden; display: grid; grid-template-columns: repeat(4, 1fr); margin-top: 0.5rem; flex: none; }
-.live-preview-root { min-height: 0; overflow: hidden; border-radius: var(--radius-md); border: 1px solid var(--line); padding: clamp(0.8rem, 1.2%, 1.15rem) clamp(0.95rem, 1.4%, 1.25rem); display: flex; flex-direction: column; gap: 0.65rem; }
-.live-preview-canvas { flex: 1 1 0; min-height: 0; border-radius: 6px; padding: 0.65rem 0.9rem; display: flex; align-items: center; }
+.palette-strip { height: 1.75rem; border-radius: var(--radius-sm); border: 1px solid var(--line-strong); overflow: hidden; display: grid; grid-template-columns: repeat(4, 1fr); margin-top: 0.35rem; flex: none; }
+.live-preview-root { min-height: 0; overflow: hidden; border-radius: var(--radius-md); border: 1px solid var(--line); box-shadow: var(--card-shadow); padding: 12px 16px; display: flex; flex-direction: column; gap: 0.55rem; }
+.live-preview-canvas { flex: 1 1 0; min-height: 0; border-radius: var(--radius-sm); padding: 0.6rem 0.85rem; display: flex; align-items: center; }
 
 /* 弹窗与原型底栏 */
 .modal-backdrop { position: absolute; inset: 0; background: rgba(20, 20, 19, 0.34); z-index: 40; display: flex; align-items: center; justify-content: center; padding: 1.2rem; }
@@ -775,13 +984,26 @@ body.capture .proto-bar { display: none; }
 .workbench-frame[data-ratio="narrow"] .clean-param-table,
 .workbench-frame[data-ratio="narrow"] .probe-strip,
 .workbench-frame[data-ratio="narrow"] .form-grid { grid-template-columns: minmax(0, 1fr); }
-.workbench-frame[data-ratio="narrow"] .guide-grid { flex: none; }
+.workbench-frame[data-ratio="narrow"] .guide-grid,
+.workbench-frame[data-ratio="narrow"] .appearance-grid,
+.workbench-frame[data-ratio="narrow"] .wave-cols,
+.workbench-frame[data-ratio="narrow"] .wave-cols > aside,
+.workbench-frame[data-ratio="narrow"] .wave-ch-list,
+.workbench-frame[data-ratio="narrow"] .wave-plots,
+.workbench-frame[data-ratio="narrow"] .wave-main-panel,
+.workbench-frame[data-ratio="narrow"] .appearance-controls,
+.workbench-frame[data-ratio="narrow"] .picker-spectrum,
+.workbench-frame[data-ratio="narrow"] .live-preview-root,
+.workbench-frame[data-ratio="narrow"] .live-preview-canvas { flex: none; overflow: visible; }
+.workbench-frame[data-ratio="narrow"] .wave-ch-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px 8px; }
+.workbench-frame[data-ratio="narrow"] .live-preview-canvas svg { height: 12.5rem; }
 .workbench-frame[data-ratio="narrow"] .guide-grid > .sidebar,
 .workbench-frame[data-ratio="narrow"] .guide-grid > .op-panel { grid-row: auto; grid-column: auto; }
 .workbench-frame[data-ratio="narrow"] .pcb-canvas { flex: none; }
 .workbench-frame[data-ratio="narrow"] .pcb-canvas svg { height: 21rem; }
-.workbench-frame[data-ratio="narrow"] .wave-main-svg { height: 16rem; }
-.workbench-frame[data-ratio="narrow"] .wave-fft-panel { flex: none; height: 10rem; }
+.workbench-frame[data-ratio="narrow"] .wave-main-svg { flex: none; height: 13.5rem; }
+.workbench-frame[data-ratio="narrow"] .wave-fft-panel { flex: none; height: auto; }
+.workbench-frame[data-ratio="narrow"] .wave-fft-svg { flex: none; height: 7rem; }
 .workbench-frame[data-ratio="narrow"] .algo-svg { height: 15rem; }
 .workbench-frame[data-ratio="narrow"] .mobile-nav { flex: none; overflow: visible; }
 .workbench-frame[data-ratio="narrow"] .mobile-nav > summary {
@@ -802,7 +1024,10 @@ body.capture .proto-bar { display: none; }
   .guide-grid { grid-template-columns: minmax(11rem, 26fr) minmax(0, 74fr); }
   .guide-grid > .sidebar { grid-row: 1 / 3; }
   .guide-grid > .op-panel { grid-column: 2; }
-  .appearance-grid { grid-template-columns: 1fr; }
+  .page:has(> .appearance-grid) { overflow-y: auto; }
+  .appearance-grid { grid-template-columns: 1fr; flex: none; }
+  .appearance-controls, .picker-spectrum, .live-preview-root, .live-preview-canvas { flex: none; overflow: visible; }
+  .live-preview-canvas svg { height: 14rem; }
   .pcb-canvas { flex: none; }
   .pcb-canvas svg { height: 24rem; }
   .wave-main-svg { height: 17rem; }
@@ -816,9 +1041,13 @@ body.capture .proto-bar { display: none; }
   .appnav button { padding: 0.5rem 0.65rem; font-size: 0.9rem; }
   .page { padding: 0.9rem 0.9rem 1.5rem; }
   .guide-grid, .wave-cols, .clean-param-table, .probe-strip, .form-grid { grid-template-columns: minmax(0, 1fr); }
+  .wave-cols, .wave-cols > aside, .wave-ch-list, .wave-plots, .wave-main-panel { flex: none; overflow: visible; }
+  .wave-ch-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px 8px; }
   .guide-grid > .sidebar, .guide-grid > .op-panel { grid-row: auto; grid-column: auto; }
   .pcb-canvas svg { height: 21rem; }
-  .wave-main-svg { height: 16rem; }
+  .wave-main-svg { flex: none; height: 13.5rem; }
+  .wave-fft-panel { flex: none; height: auto; }
+  .wave-fft-svg { flex: none; height: 7rem; }
   .algo-svg { height: 15rem; }
   .mobile-nav { flex: none; overflow: visible; }
   .mobile-nav > summary {
@@ -840,11 +1069,11 @@ body.capture .proto-bar { display: none; }
 <link rel="stylesheet" href="guide-spin.css">
 <link rel="stylesheet" href="guide-calibration.css">
 <link rel="stylesheet" href="guide-library.css">
-<link rel="stylesheet" href="readability.css">
 <link rel="stylesheet" href="guide-task.css">
 <link rel="stylesheet" href="guide-device-status.css">
 <link rel="stylesheet" href="tone-page.css">
 <link rel="stylesheet" href="motor-profile.css">
+<link rel="stylesheet" href="readability.css">
 </head>
 <body>
 <div id="app"></div>
@@ -1273,17 +1502,488 @@ function renderAppBar() {
   `;
 }
 
-// ==================== 页面 2：波形分析 ====================
+// ==================== 页面 2：波形分析（真实多通道合成、可拖放游标、缩放平移与 Hann FFT） ====================
+const WAVE_CHANNELS = [
+  { id: 'ia', name: 'A 相电流', unit: 'A', color: '#6A9BCC', decimals: 3 },
+  { id: 'ib', name: 'B 相电流', unit: 'A', color: '#8A63A8', decimals: 3 },
+  { id: 'id', name: 'Id 电流', unit: 'A', color: '#4A7C89', decimals: 3 },
+  { id: 'iq', name: 'Iq 电流', unit: 'A', color: '#D97757', decimals: 3 },
+  { id: 'iq_ref', name: 'Iq 参考', unit: 'A', color: '#76746B', decimals: 3, isRef: true },
+  { id: 'duty_a', name: 'A 相占空比', unit: '%', color: '#788C5D', decimals: 1 },
+  { id: 'pos', name: '位置', unit: 'turn', color: '#B8843B', decimals: 4 },
+  { id: 'vel', name: '速度', unit: 'turn/s', color: '#9E5B40', decimals: 2 },
+  { id: 'err', name: '跟随误差', unit: 'turn', color: '#5C6F84', decimals: 4 },
+  { id: 'axis_state', name: '轴状态', unit: '', color: '#4D4C46', decimals: 0 },
+  { id: 'fault_code', name: '故障码', unit: '', color: '#A13A32', decimals: 0 }
+];
+const WAVE_BASELINES = {
+  model: { label: '基线（模型演示）', desc: '电机模型演示 · 前馈关闭', ripple: 0.004, damping: 0.28, faultPeak: 0 },
+  bench: { label: '基线（台架阶跃）', desc: '台架实测样本 · 轻阻尼负载扰动', ripple: 0.012, damping: 0.20, faultPeak: 0 },
+  trip: { label: '基线（过流故障录波）', desc: '台架过流保护演练 · 触发故障码', ripple: 0.016, damping: 0.16, faultPeak: 8 }
+};
+const WAVE_PLOT = { l: 68, r: 856, t: 18, b: 226, w: 880, h: 258 };
+const WAVE_T_MAX = 60;
+const WAVE_N = 241;
+const waveUi = {
+  visible: new Set(['id', 'iq', 'iq_ref']),
+  baselineKey: 'model',
+  showCandidate: true,
+  xAxis: 'time',
+  viewStartMs: 0,
+  viewEndMs: WAVE_T_MAX,
+  manualYMin: null,
+  manualYMax: null,
+  lineWidth: 2.2,
+  decimalsMode: 'auto',
+  cursorAMs: 12.40,
+  cursorBMs: 24.80,
+  nextCursor: 'A',
+  hoverMs: null,
+  livePhaseMs: 0,
+  liveTimer: null,
+  drag: null
+};
+
+function waveClamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
+
+function waveSynthAt(seriesKind, action, baselineKey, tMs, phaseMs) {
+  const baseMeta = WAVE_BASELINES[baselineKey] || WAVE_BASELINES.model;
+  const isCand = seriesKind === 'cand';
+  const sign = action === 'iq_neg' ? -1 : 1;
+  const isPosStep = action === 'pos_step';
+  const tEff = phaseMs > 0 ? ((tMs + phaseMs) % WAVE_T_MAX) : tMs;
+  const tStep = 10;
+  const u = Math.max(0, tEff - tStep);
+  const active = tEff >= tStep ? 1 : 0;
+
+  // 电流环二阶阶跃与候选前馈对比，保证 Id/Iq/位置/速度/误差/占空比物理自洽
+  let iqRef = 0;
+  let iq = 0;
+  let id = 0;
+  if (isPosStep) {
+    const posTarget = 0.25;
+    iqRef = active ? 0.22 * Math.exp(-u / 14) * Math.cos(u * 0.08) : 0;
+    iq = active
+      ? (isCand
+          ? iqRef * (1 - Math.exp(-u / 1.4))
+          : 0.24 * Math.exp(-u / 15) * (1 - Math.exp(-u / 1.9)) * Math.cos(u * 0.095))
+      : 0;
+    void posTarget;
+  } else {
+    iqRef = active ? sign * 0.20 : 0;
+    if (active) {
+      if (isCand) {
+        const tau = 2.0;
+        const ov = 0.025 * Math.exp(-u / 4.0) * Math.sin(u * 0.35);
+        iq = sign * 0.20 * (1 - Math.exp(-u / tau) * (1 + u / tau) * 0.92 + ov);
+      } else {
+        const zetaW = 0.145 * (baseMeta.damping / 0.28);
+        const wd = 0.44;
+        const env = Math.exp(-zetaW * u);
+        iq = sign * 0.20 * (1 - env * (Math.cos(wd * u) - 0.58 * Math.sin(wd * u)));
+        if (baseMeta.ripple > 0.005) {
+          iq += baseMeta.ripple * Math.sin(u * 1.15);
+        }
+      }
+      const idCoupling = isCand ? 0.008 : 0.026;
+      id = -sign * idCoupling * Math.exp(-u / 5.5) * Math.sin(u * 0.42);
+    }
+  }
+
+  // 运动学积分近似：仅受活跃转矩电流与时间推进驱动
+  const accel = iq * 18.0;
+  const vel = active
+    ? (isPosStep
+        ? sign * 0.42 * (u / 10) * Math.exp(1 - u / 10)
+        : accel * (1 - Math.exp(-u / 28)) * 0.16)
+    : 0;
+  const pos = active
+    ? (isPosStep
+        ? sign * 0.25 * (1 - Math.exp(-u / 9.5) * (1 + u / 9.5))
+        : (u * vel) / 2000)
+    : 0;
+  const posIdeal = isPosStep && active ? sign * 0.25 * (1 - Math.exp(-u / 7.5)) : 0;
+  const err = isPosStep ? (posIdeal - pos) : (iqRef - iq) * 0.02;
+
+  const elecAngle = 7 * Math.PI * 2 * pos + tEff * 0.055 + 0.35;
+  const cosT = Math.cos(elecAngle);
+  const sinT = Math.sin(elecAngle);
+  const cosT2 = Math.cos(elecAngle - (2 * Math.PI) / 3);
+  const sinT2 = Math.sin(elecAngle - (2 * Math.PI) / 3);
+  const ia = id * cosT - iq * sinT;
+  const ib = id * cosT2 - iq * sinT2;
+  const dutyA = 50 + ia * 24 + iq * 8;
+  const tripped = baseMeta.faultPeak > 0 && tEff >= 28;
+  const axisState = tripped ? 4 : (tEff >= 2 ? 3 : 0);
+  const faultCode = tripped ? baseMeta.faultPeak : 0;
+
+  return { ia, ib, id, iq, iq_ref: iqRef, duty_a: dutyA, pos, vel, err, axis_state: axisState, fault_code: faultCode };
+}
+
+function buildWaveDataset() {
+  const times = [];
+  const baseRows = [];
+  const candRows = [];
+  const phase = state.waveLive && state.status !== 'unknown' ? waveUi.livePhaseMs : 0;
+  for (let i = 0; i < WAVE_N; i++) {
+    const tMs = (WAVE_T_MAX * i) / (WAVE_N - 1);
+    times.push(tMs);
+    baseRows.push(waveSynthAt('base', state.waveAction, waveUi.baselineKey, tMs, phase));
+    candRows.push(waveSynthAt('cand', state.waveAction, waveUi.baselineKey, tMs, phase));
+  }
+  return { times, baseRows, candRows };
+}
+
+function evalChannelAtMs(rows, chId, tMs) {
+  const fIdx = waveClamp((tMs / WAVE_T_MAX) * (WAVE_N - 1), 0, WAVE_N - 1);
+  const i0 = Math.floor(fIdx);
+  const i1 = Math.min(WAVE_N - 1, i0 + 1);
+  const alpha = fIdx - i0;
+  const v0 = rows[i0][chId];
+  const v1 = rows[i1][chId];
+  return v0 + (v1 - v0) * alpha;
+}
+
+function formatWaveValue(ch, val) {
+  if (!Number.isFinite(val)) return '—';
+  const dec = waveUi.decimalsMode === 'auto' ? ch.decimals : Number(waveUi.decimalsMode);
+  return val.toFixed(dec);
+}
+
+function niceBounds(lo, hi, minSpan = 0.05) {
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) return [-1, 1];
+  if (hi - lo < minSpan) {
+    const mid = (lo + hi) / 2;
+    lo = mid - minSpan / 2;
+    hi = mid + minSpan / 2;
+  }
+  const span = hi - lo;
+  const step = Math.pow(10, Math.floor(Math.log10(span / 4)));
+  const niceStep = [1, 2, 2.5, 5, 10].map(m => m * step).find(s => span / s <= 5) || step * 10;
+  return [Math.floor(lo / niceStep) * niceStep - 0.15 * niceStep, Math.ceil(hi / niceStep) * niceStep + 0.15 * niceStep];
+}
+
+function computeHannSpectrum(values, maxFreqHz = 1000) {
+  const N = values.length;
+  let mean = 0;
+  for (let i = 0; i < N; i++) mean += values[i];
+  mean /= N;
+  const windowed = new Array(N);
+  let winSum = 0;
+  for (let n = 0; n < N; n++) {
+    const w = 0.5 * (1 - Math.cos((2 * Math.PI * n) / (N - 1)));
+    windowed[n] = (values[n] - mean) * w;
+    winSum += w;
+  }
+  const fs = 1000 / (WAVE_T_MAX / (N - 1)); // 4000 Hz
+  const bins = 65;
+  const out = [];
+  for (let b = 0; b < bins; b++) {
+    const hz = (maxFreqHz * b) / (bins - 1);
+    const omega = (2 * Math.PI * hz) / fs;
+    let re = 0, im = 0;
+    for (let n = 0; n < N; n++) {
+      const ang = omega * n;
+      re += windowed[n] * Math.cos(ang);
+      im -= windowed[n] * Math.sin(ang);
+    }
+    const amp = b === 0 ? 0 : (2 * Math.hypot(re, im)) / Math.max(1e-6, winSum);
+    out.push({ hz, amp });
+  }
+  return out;
+}
+
+function renderWaveMainSvg(dataset) {
+  const { times, baseRows, candRows } = dataset;
+  const activeChs = WAVE_CHANNELS.filter(c => waveUi.visible.has(c.id));
+  const P = WAVE_PLOT;
+  const plotW = P.r - P.l;
+  const plotH = P.b - P.t;
+
+  if (!activeChs.length) {
+    return `<svg id="wave-main-svg" class="wave-main-svg" viewBox="0 0 ${P.w} ${P.h}" role="img" aria-label="波形分析主图">
+      <text x="${P.w / 2}" y="${P.h / 2}" text-anchor="middle" font-size="13" fill="var(--muted)">请在左侧勾选至少 1 个可见通道</text>
+    </svg>`;
+  }
+
+  const primaryCh = activeChs.find(c => c.id === 'iq') || activeChs[0];
+  const primaryUnit = primaryCh.unit;
+  const multiUnit = activeChs.some(c => c.unit !== primaryUnit);
+  const t0 = waveUi.viewStartMs;
+  const t1 = waveUi.viewEndMs;
+  const tSpan = Math.max(0.5, t1 - t0);
+
+  // 为所有主单位同量纲通道计算共享 Y 轴；异量纲通道独立归一叠放
+  const chanRange = new Map();
+  let priLo = Infinity, priHi = -Infinity;
+  for (const ch of activeChs) {
+    let lo = Infinity, hi = -Infinity;
+    for (let i = 0; i < WAVE_N; i++) {
+      const tm = times[i];
+      if (waveUi.xAxis === 'time' && (tm < t0 - 0.5 || tm > t1 + 0.5)) continue;
+      const vb = baseRows[i][ch.id];
+      if (vb < lo) lo = vb;
+      if (vb > hi) hi = vb;
+      if (waveUi.showCandidate && !ch.isRef) {
+        const vc = candRows[i][ch.id];
+        if (vc < lo) lo = vc;
+        if (vc > hi) hi = vc;
+      }
+    }
+    if (ch.unit === primaryUnit) {
+      if (lo < priLo) priLo = lo;
+      if (hi > priHi) priHi = hi;
+    } else {
+      chanRange.set(ch.id, niceBounds(lo, hi, ch.id === 'duty_a' ? 5 : ch.unit === '' ? 2 : 0.02));
+    }
+  }
+  let priBounds = (Number.isFinite(waveUi.manualYMin) && Number.isFinite(waveUi.manualYMax) && waveUi.manualYMax > waveUi.manualYMin)
+    ? [waveUi.manualYMin, waveUi.manualYMax]
+    : niceBounds(priLo, priHi, primaryUnit === '%' ? 5 : primaryUnit === '' ? 2 : 0.05);
+  for (const ch of activeChs) {
+    if (ch.unit === primaryUnit) chanRange.set(ch.id, priBounds);
+  }
+
+  let xLo = t0, xHi = t1;
+  if (waveUi.xAxis === 'xy') {
+    let pxLo = Infinity, pxHi = -Infinity;
+    for (let i = 0; i < WAVE_N; i++) {
+      const p0 = baseRows[i].pos, p1 = waveUi.showCandidate ? candRows[i].pos : p0;
+      pxLo = Math.min(pxLo, p0, p1);
+      pxHi = Math.max(pxHi, p0, p1);
+    }
+    [xLo, xHi] = niceBounds(pxLo, pxHi, 0.05);
+  }
+  const xSpan = Math.max(1e-4, xHi - xLo);
+  const toX = xv => P.l + ((xv - xLo) / xSpan) * plotW;
+  const toY = (chId, v) => {
+    const [ylo, yhi] = chanRange.get(chId);
+    const ratio = (v - ylo) / Math.max(1e-6, yhi - ylo);
+    return waveClamp(P.b - ratio * plotH, P.t, P.b);
+  };
+
+  // 网格线与刻度
+  const yGrid = [];
+  for (let k = 0; k <= 4; k++) {
+    const y = P.t + (plotH * k) / 4;
+    const val = priBounds[1] - ((priBounds[1] - priBounds[0]) * k) / 4;
+    const dec = Math.abs(priBounds[1] - priBounds[0]) < 0.2 ? 3 : 2;
+    const txt = `${val >= 0 && priBounds[0] < -1e-6 ? '+' : ''}${val.toFixed(dec)}${primaryUnit ? ' ' + primaryUnit : ''}`;
+    yGrid.push(`<line x1="${P.l}" y1="${y.toFixed(1)}" x2="${P.r}" y2="${y.toFixed(1)}" stroke="var(--plot-grid)"/>`);
+    yGrid.push(`<text x="${P.l - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="var(--muted)">${escapeHtml(txt)}</text>`);
+  }
+  const xGrid = [];
+  const xTicks = 6;
+  for (let k = 0; k <= xTicks; k++) {
+    const x = P.l + (plotW * k) / xTicks;
+    const xv = xLo + (xSpan * k) / xTicks;
+    const label = waveUi.xAxis === 'xy'
+      ? (k === xTicks ? `${xv.toFixed(2)} turn` : xv.toFixed(2))
+      : (k === xTicks ? `${xv.toFixed(tSpan < 15 ? 1 : 0)} ms` : xv.toFixed(tSpan < 15 ? 1 : 0));
+    xGrid.push(`<line x1="${x.toFixed(1)}" y1="${P.t}" x2="${x.toFixed(1)}" y2="${P.b}" stroke="var(--plot-grid)"/>`);
+    xGrid.push(`<text x="${x.toFixed(1)}" y="${P.b + 18}" text-anchor="${k === xTicks ? 'end' : k === 0 ? 'start' : 'middle'}" font-size="11" fill="var(--muted)">${label}</text>`);
+  }
+
+  // 0 轴参考虚线
+  let zeroLine = '';
+  if (priBounds[0] < -1e-6 && priBounds[1] > 1e-6) {
+    const zy = P.b - ((0 - priBounds[0]) / (priBounds[1] - priBounds[0])) * plotH;
+    zeroLine = `<line x1="${P.l}" y1="${zy.toFixed(1)}" x2="${P.r}" y2="${zy.toFixed(1)}" stroke="var(--line-strong)" stroke-dasharray="4 3"/>`;
+  }
+
+  // 波形折线（裁剪至绘图区）
+  const paths = [];
+  for (const ch of activeChs) {
+    const ptsBase = [];
+    const ptsCand = [];
+    for (let i = 0; i < WAVE_N; i++) {
+      const tMs = times[i];
+      if (waveUi.xAxis === 'time' && (tMs < t0 - 0.5 || tMs > t1 + 0.5)) continue;
+      const xb = toX(waveUi.xAxis === 'xy' ? baseRows[i].pos : tMs);
+      const yb = toY(ch.id, baseRows[i][ch.id]);
+      ptsBase.push(`${xb.toFixed(1)},${yb.toFixed(1)}`);
+      if (waveUi.showCandidate && !ch.isRef) {
+        const xc = toX(waveUi.xAxis === 'xy' ? candRows[i].pos : tMs);
+        const yc = toY(ch.id, candRows[i][ch.id]);
+        ptsCand.push(`${xc.toFixed(1)},${yc.toFixed(1)}`);
+      }
+    }
+    if (ch.isRef) {
+      paths.push(`<polyline points="${ptsBase.join(' ')}" fill="none" stroke="${ch.color}" stroke-width="1.4" stroke-dasharray="4 4"/>`);
+    } else {
+      paths.push(`<polyline points="${ptsBase.join(' ')}" fill="none" stroke="${ch.color}" stroke-width="${waveUi.lineWidth}" stroke-linejoin="round"/>`);
+      if (waveUi.showCandidate && ptsCand.length) {
+        paths.push(`<polyline points="${ptsCand.join(' ')}" fill="none" stroke="#6E8254" stroke-width="${Math.max(1.6, waveUi.lineWidth - 0.2)}" stroke-dasharray="7 4" stroke-linejoin="round"/>`);
+      }
+    }
+  }
+
+  // 游标 A / B 与悬停预览线（时间轴模式）
+  let cursorMarkup = '';
+  if (waveUi.xAxis === 'time') {
+    const drawCursor = (tVal, tag, color) => {
+      if (tVal < t0 || tVal > t1) return '';
+      const cx = toX(tVal);
+      return `<line x1="${cx.toFixed(1)}" y1="${P.t}" x2="${cx.toFixed(1)}" y2="${P.b}" stroke="${color}" stroke-width="1.5" stroke-dasharray="3 3"/>
+        <rect x="${(cx + 3).toFixed(1)}" y="${P.t + 2}" width="16" height="16" rx="3" fill="${color}"/>
+        <text x="${(cx + 11).toFixed(1)}" y="${P.t + 13.5}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#FFFFFF">${tag}</text>`;
+    };
+    cursorMarkup += drawCursor(waveUi.cursorAMs, 'A', '#8A4128');
+    cursorMarkup += drawCursor(waveUi.cursorBMs, 'B', '#3E5632');
+    const hLine = Number.isFinite(waveUi.hoverMs) && waveUi.hoverMs >= t0 && waveUi.hoverMs <= t1
+      ? `<line id="wave-hover-line" x1="${toX(waveUi.hoverMs).toFixed(1)}" y1="${P.t}" x2="${toX(waveUi.hoverMs).toFixed(1)}" y2="${P.b}" stroke="var(--muted)" stroke-opacity="0.45" stroke-width="1"/>`
+      : `<line id="wave-hover-line" x1="0" y1="${P.t}" x2="0" y2="${P.b}" stroke="var(--muted)" stroke-opacity="0.45" stroke-width="1" display="none"/>`;
+    cursorMarkup += hLine;
+  }
+
+  return `<svg id="wave-main-svg" class="wave-main-svg" viewBox="0 0 ${P.w} ${P.h}" role="img" aria-label="波形分析主图">
+    <defs><clipPath id="wave-clip"><rect x="${P.l}" y="${P.t}" width="${plotW}" height="${plotH}"/></clipPath></defs>
+    ${yGrid.join('')}${xGrid.join('')}${zeroLine}
+    <g clip-path="url(#wave-clip)">${paths.join('')}${cursorMarkup}</g>
+    <rect x="${P.l}" y="${P.t}" width="${plotW}" height="${plotH}" fill="none" stroke="var(--line)"/>
+  </svg>`;
+}
+
+function renderWaveFftSvg(dataset) {
+  const { baseRows, candRows } = dataset;
+  const activeChs = WAVE_CHANNELS.filter(c => waveUi.visible.has(c.id));
+  const targetCh = activeChs.find(c => c.id === 'iq') || activeChs[0] || WAVE_CHANNELS[3];
+  const baseVals = baseRows.map(r => r[targetCh.id]);
+  const candVals = candRows.map(r => r[targetCh.id]);
+  const maxHz = 1000;
+  const baseSpec = computeHannSpectrum(baseVals, maxHz);
+  const candSpec = waveUi.showCandidate && !targetCh.isRef ? computeHannSpectrum(candVals, maxHz) : [];
+  let maxAmp = 0.01;
+  let peakBin = baseSpec[0];
+  for (const b of baseSpec) {
+    if (b.amp > maxAmp) { maxAmp = b.amp; peakBin = b; }
+  }
+  for (const c of candSpec) {
+    if (c.amp > maxAmp) maxAmp = c.amp;
+  }
+  const topAmp = Math.ceil(maxAmp * 1.15 * 1000) / 1000;
+  const L = 68, R = 856, T = 14, B = 94, W = R - L, H = B - T;
+  const toFX = hz => L + (hz / maxHz) * W;
+  const toFY = amp => B - waveClamp(amp / topAmp, 0, 1) * H;
+  const bPts = baseSpec.map(p => `${toFX(p.hz).toFixed(1)},${toFY(p.amp).toFixed(1)}`).join(' ');
+  const cPts = candSpec.map(p => `${toFX(p.hz).toFixed(1)},${toFY(p.amp).toFixed(1)}`).join(' ');
+  const freqTicks = [0, 200, 400, 600, 800, 1000].map((hz, idx, arr) => {
+    const x = toFX(hz);
+    return `<line x1="${x.toFixed(1)}" y1="${T}" x2="${x.toFixed(1)}" y2="${B}" stroke="var(--plot-grid)"/>
+      <text x="${x.toFixed(1)}" y="110" text-anchor="${idx === arr.length - 1 ? 'end' : idx === 0 ? 'start' : 'middle'}" font-size="11" fill="var(--muted)">${idx === arr.length - 1 ? `${hz} Hz` : hz}</text>`;
+  }).join('');
+  return `<section class="panel pad wave-fft-panel">
+    <div class="row between small muted" style="margin-bottom:0.3rem;flex:none">
+      <strong style="color:var(--ink)">单边幅度谱（Hann 窗 · ${WAVE_N} 点 · 去直流）</strong>
+      <span>对象：${escapeHtml(targetCh.name)} · 基线主峰 ${peakBin.hz.toFixed(0)} Hz (${peakBin.amp.toFixed(4)} ${escapeHtml(targetCh.unit)})</span>
+    </div>
+    <svg class="wave-fft-svg" viewBox="0 0 880 116">
+      <line x1="${L}" y1="${T}" x2="${R}" y2="${T}" stroke="var(--plot-grid)"/>
+      <line x1="${L}" y1="${(T + B) / 2}" x2="${R}" y2="${(T + B) / 2}" stroke="var(--plot-grid)"/>
+      <line x1="${L}" y1="${B}" x2="${R}" y2="${B}" stroke="var(--line)"/>
+      ${freqTicks}
+      <text x="${L - 6}" y="${T + 4}" text-anchor="end" font-size="11" fill="var(--muted)">${topAmp.toFixed(3)}${targetCh.unit ? ' ' + escapeHtml(targetCh.unit) : ''}</text>
+      <text x="${L - 6}" y="${B + 3}" text-anchor="end" font-size="11" fill="var(--muted)">0</text>
+      <polyline points="${bPts}" fill="none" stroke="${targetCh.color}" stroke-width="2" stroke-linejoin="round"/>
+      ${cPts ? `<polyline points="${cPts}" fill="none" stroke="#6E8254" stroke-width="2" stroke-dasharray="6 4" stroke-linejoin="round"/>` : ''}
+    </svg>
+  </section>`;
+}
+
+function renderWavePlotInner(dataset) {
+  const { baseRows, candRows } = dataset;
+  const activeChs = WAVE_CHANNELS.filter(c => waveUi.visible.has(c.id));
+  const dt = waveUi.cursorBMs - waveUi.cursorAMs;
+  const primaryCh = activeChs.find(c => c.id === 'iq') || activeChs[0];
+  const multiUnit = Boolean(primaryCh && activeChs.some(c => c.unit !== primaryCh.unit));
+  const hoverLabel = Number.isFinite(waveUi.hoverMs) ? `悬停 ${waveUi.hoverMs.toFixed(2)} ms` : `窗口 [${waveUi.viewStartMs.toFixed(1)}, ${waveUi.viewEndMs.toFixed(1)}] ms`;
+  const rowsHtml = [];
+  for (const ch of activeChs) {
+    const uTag = ch.unit ? ` (${escapeHtml(ch.unit)})` : '';
+    const vA = evalChannelAtMs(baseRows, ch.id, waveUi.cursorAMs);
+    const vB = evalChannelAtMs(baseRows, ch.id, waveUi.cursorBMs);
+    rowsHtml.push(`<tr>
+      <td><span class="dot" style="background:${ch.color};margin-right:6px"></span>${escapeHtml(ch.name)}${uTag}</td>
+      <td>基线</td>
+      <td>${formatWaveValue(ch, vA)}</td>
+      <td>${formatWaveValue(ch, vB)}</td>
+      <td>${(vB - vA) >= 0 ? '+' : ''}${formatWaveValue(ch, vB - vA)}</td>
+    </tr>`);
+    if (waveUi.showCandidate && !ch.isRef) {
+      const cA = evalChannelAtMs(candRows, ch.id, waveUi.cursorAMs);
+      const cB = evalChannelAtMs(candRows, ch.id, waveUi.cursorBMs);
+      rowsHtml.push(`<tr>
+        <td><span class="dot" style="background:#6E8254;margin-right:6px"></span>${escapeHtml(ch.name)}${uTag}</td>
+        <td>候选</td>
+        <td>${formatWaveValue(ch, cA)}</td>
+        <td>${formatWaveValue(ch, cB)}</td>
+        <td>${(cB - cA) >= 0 ? '+' : ''}${formatWaveValue(ch, cB - cA)}</td>
+      </tr>`);
+    }
+  }
+
+  return `
+    <section class="panel wave-main-panel">
+      <div class="wave-plot-head">
+        <div class="wave-plot-pills">
+          ${activeChs.map(ch => `<span class="wave-ch-pill"><span class="dot" style="background:${ch.color}"></span>${escapeHtml(ch.name)}${ch.unit ? ' · ' + escapeHtml(ch.unit) : ''}</span>`).join('')}
+          ${multiUnit ? '<span class="small muted">异单位按各量程叠放</span>' : ''}
+        </div>
+        <span class="mono" id="wave-hover-readout">${escapeHtml(hoverLabel)}</span>
+      </div>
+      ${renderWaveMainSvg(dataset)}
+      <div class="wave-cursor-bar">
+        <span class="mono" id="wave-cursor-readout" style="color:var(--ink)">A = ${waveUi.cursorAMs.toFixed(2)} ms · B = ${waveUi.cursorBMs.toFixed(2)} ms · Δt = ${dt >= 0 ? '+' : ''}${dt.toFixed(2)} ms</span>
+        <div class="row" style="gap:6px">
+          <button type="button" class="wave-cursor-btn ${waveUi.nextCursor === 'A' ? 'check-toggle active' : ''}" data-wave-target="A">下一次放游标 A</button>
+          <button type="button" class="wave-cursor-btn ${waveUi.nextCursor === 'B' ? 'check-toggle active' : ''}" data-wave-target="B">下一次放游标 B</button>
+          <span>${waveUi.xAxis === 'xy' ? 'X–Y 位置相图视图' : '单击放置/拖动游标 · 滚轮缩放 · 中键/Shift 平移'}</span>
+        </div>
+      </div>
+      <div class="wave-table-wrap">
+        <table class="clean-table mono">
+          <thead><tr><th>通道</th><th>轮次</th><th>A</th><th>B</th><th>B − A</th></tr></thead>
+          <tbody>${rowsHtml.join('') || '<tr><td colspan="5" class="muted">未选择可见通道</td></tr>'}</tbody>
+        </table>
+      </div>
+    </section>
+    ${state.waveFft ? renderWaveFftSvg(dataset) : ''}
+  `;
+}
+
+function patchWaveDynamicDom() {
+  const host = document.getElementById('wave-plots-host');
+  if (!host || state.page !== 'wave') return;
+  host.innerHTML = renderWavePlotInner(buildWaveDataset());
+}
+
+function stopWaveLiveTimer() {
+  if (waveUi.liveTimer) {
+    clearInterval(waveUi.liveTimer);
+    waveUi.liveTimer = null;
+  }
+}
+
+function ensureWaveLiveTimer() {
+  if (!state.waveLive || state.status === 'unknown' || state.page !== 'wave') {
+    stopWaveLiveTimer();
+    return;
+  }
+  if (waveUi.liveTimer) return;
+  waveUi.liveTimer = setInterval(() => {
+    if (!state.waveLive || state.status === 'unknown' || state.page !== 'wave') {
+      stopWaveLiveTimer();
+      return;
+    }
+    waveUi.livePhaseMs = (waveUi.livePhaseMs + 1.5) % WAVE_T_MAX;
+    patchWaveDynamicDom();
+  }, 80);
+}
+
 function renderWavePage() {
   const isUnknown = state.status === 'unknown';
-  const neg = state.waveAction === 'iq_neg';
-  const basePath = neg
-    ? 'M56 48 H160 C174 48 184 264 216 248 S250 178 282 194 S328 210 378 204 H692'
-    : 'M56 264 H160 C174 264 184 48 216 64 S250 134 282 118 S328 102 378 108 H692';
-  const candPath = neg
-    ? 'M56 48 H160 C176 48 190 210 224 206 S262 202 308 204 H692'
-    : 'M56 264 H160 C176 264 190 102 224 106 S262 110 308 108 H692';
-  const refPath = neg ? 'M56 48 H160 V204 H692' : 'M56 264 H160 V108 H692';
+  const baseMeta = WAVE_BASELINES[waveUi.baselineKey] || WAVE_BASELINES.model;
+  const dataset = buildWaveDataset();
 
   return `
     <div class="page">
@@ -1291,8 +1991,8 @@ function renderWavePage() {
         <h1>波形分析</h1>
         <div class="row wrap">
           <button class="${state.waveLive && !isUnknown ? 'primary' : ''}" data-wave-live="${state.waveLive ? '0' : '1'}" ${isUnknown ? 'disabled' : ''}>${state.waveLive && !isUnknown ? '停止模拟示波' : '模拟实时示波'}</button>
-          <button data-action="toast" data-msg="选择 CSV 或试验目录">打开基线 ▾</button>
-          <button data-action="toast" data-msg="叠加候选录波">叠加候选 ▾</button>
+          <button data-wave-action="baseline">切换基线 ▾</button>
+          <button class="${waveUi.showCandidate ? 'check-toggle active' : ''}" data-wave-action="toggle-cand" aria-pressed="${waveUi.showCandidate}">叠加候选</button>
           <button data-wave-demo>模型演示</button>
         </div>
       </div>
@@ -1304,114 +2004,69 @@ function renderWavePage() {
         </div>
       ` : ''}
 
-      <div class="wave-source-bar">
-        <span class="row"><span class="line-solid"></span><strong>基线（模拟演示数据）</strong> 电机模型演示 · 前馈关闭</span>
-        <span class="row"><span class="line-dash"></span><strong>候选（模拟演示数据）</strong> 同一电机模型 · 前馈开启</span>
-      </div>
-
-      <div class="small wave-feedback" role="status" style="color:var(--${state.waveError ? 'danger' : 'muted'})"
-        title="${state.waveError ? '打开失败 · 录波文件不存在' : ''}">${state.waveError ? '打开失败 · 录波文件不存在' : state.waveLive ? '正在模拟示波' : '模型录波 · 首个样点为 0 s · 基线与候选按动作对齐'}</div>
-
-      <div class="row between wrap" style="margin-bottom:0.6rem;flex:none">
-        <div class="row wrap">
-          <span class="small muted">动作</span>
-          <select aria-label="动作" data-wave-action>
-            <option value="iq_pos" ${!neg ? 'selected' : ''}>正向 Iq 阶跃</option>
-            <option value="iq_neg" ${neg ? 'selected' : ''}>反向 Iq 阶跃</option>
-          </select>
-          <span class="small muted">横轴</span>
-          <select aria-label="横轴"><option>时间</option><option>位置 (X–Y)</option></select>
-          <span class="small muted">分析</span>
-          <select aria-label="分析" data-wave-fft>
-            <option value="0" ${!state.waveFft ? 'selected' : ''}>无</option>
-            <option value="1" ${state.waveFft ? 'selected' : ''}>频谱 (FFT)</option>
-          </select>
+      <div class="wave-toolbar">
+        <div class="wave-source-bar">
+          <div class="wave-sources">
+            <span class="row"><span class="line-solid"></span><strong>${escapeHtml(baseMeta.label)}</strong> ${escapeHtml(baseMeta.desc)}</span>
+            <span class="row wave-source-item ${waveUi.showCandidate ? '' : 'is-off'}"><span class="line-dash"></span><strong>候选（前馈开启）</strong> 同一电机模型 · 前馈开启</span>
+          </div>
+          <div class="wave-feedback" role="status" style="color:var(--${state.waveError ? 'danger' : 'muted'})"
+            title="${state.waveError ? '打开失败 · 录波文件不存在' : ''}">${state.waveError ? '打开失败 · 录波文件不存在' : state.waveLive ? '正在模拟实时示波（80 ms 刷新）' : '首个样点为 0 ms · 基线与候选按动作对齐'}</div>
         </div>
-        <div class="row">
-          <button data-action="toast" data-msg="设置线宽、小数位与缓存上限">绘图设置</button>
-          <button data-action="toast" data-msg="手动设置坐标轴量程">手动量程…</button>
-          <button data-action="toast" data-msg="已恢复自动量程">自动量程</button>
+
+        <div class="wave-controls-bar">
+          <div class="row wrap">
+            <span class="small muted">动作</span>
+            <select aria-label="动作" data-wave-action-sel>
+              <option value="iq_pos" ${state.waveAction === 'iq_pos' ? 'selected' : ''}>正向 Iq 阶跃</option>
+              <option value="iq_neg" ${state.waveAction === 'iq_neg' ? 'selected' : ''}>反向 Iq 阶跃</option>
+              <option value="pos_step" ${state.waveAction === 'pos_step' ? 'selected' : ''}>位置阶跃 (0.25 turn)</option>
+            </select>
+            <span class="small muted">横轴</span>
+            <select aria-label="横轴" data-wave-xaxis>
+              <option value="time" ${waveUi.xAxis === 'time' ? 'selected' : ''}>时间</option>
+              <option value="xy" ${waveUi.xAxis === 'xy' ? 'selected' : ''}>位置 (X–Y)</option>
+            </select>
+            <span class="small muted">分析</span>
+            <select aria-label="分析" data-wave-fft>
+              <option value="0" ${!state.waveFft ? 'selected' : ''}>无</option>
+              <option value="1" ${state.waveFft ? 'selected' : ''}>频谱 (FFT)</option>
+            </select>
+          </div>
+          <div class="row">
+            <button data-wave-action="plot-settings">绘图设置…</button>
+            <button data-wave-action="manual-range">手动量程…</button>
+            <button data-wave-action="auto-range">自动量程</button>
+          </div>
         </div>
       </div>
 
       <div class="wave-cols">
-        <aside class="panel pad">
-          <h3 style="margin-bottom:0.5rem">可见通道</h3>
-          ${[
-            ['A 相电流', 'A', false, '#6A9BCC'],
-            ['B 相电流', 'A', false, '#8A63A8'],
-            ['Id 电流', 'A', true, '#4A7C89'],
-            ['Iq 电流', 'A', true, '#D97757'],
-            ['Iq 参考', 'A', true, '#76746B'],
-            ['A 相占空比', '', false, '#788C5D'],
-            ['位置', 'turn', false, '#B8843B'],
-            ['速度', 'turn/s', false, '#9E5B40'],
-            ['跟随误差', 'turn', false, '#5C6F84'],
-            ['轴状态', '', false, '#4D4C46'],
-            ['故障码', '', false, '#A13A32']
-          ].map(([name, unit, checked, col]) => `
-            <label class="ch-row">
-              <input type="checkbox" ${checked ? 'checked' : ''}>
-              <span class="dot" style="background:${col}"></span>
-              <span>${name}</span>
-              <span class="u mono">${unit}</span>
-            </label>
-          `).join('')}
+        <aside class="panel">
+          <div class="wave-ch-head">
+            <h3>可见通道</h3>
+            <span class="small mono muted">${waveUi.visible.size} / ${WAVE_CHANNELS.length}</span>
+          </div>
+          <div class="wave-ch-presets">
+            <button type="button" data-wave-ch-preset="current">电流环</button>
+            <button type="button" data-wave-ch-preset="motion">运动误差</button>
+            <button type="button" data-wave-ch-preset="all">全选</button>
+          </div>
+          <div class="wave-ch-list">
+            ${WAVE_CHANNELS.map(ch => {
+              const checked = waveUi.visible.has(ch.id);
+              return `<label class="ch-row ${checked ? 'is-checked' : ''}">
+                <input type="checkbox" data-wave-ch="${ch.id}" ${checked ? 'checked' : ''}>
+                <span class="dot" style="background:${ch.color}"></span>
+                <span>${escapeHtml(ch.name)}</span>
+                <span class="u mono">${escapeHtml(ch.unit)}</span>
+              </label>`;
+            }).join('')}
+          </div>
         </aside>
 
-        <div class="wave-plots">
-          <section class="panel pad wave-main-panel">
-            <svg class="wave-main-svg" viewBox="0 0 720 300" role="img" aria-label="电流阶跃波形">
-              <g stroke="var(--line-soft)">
-                <path d="${neg ? 'M56 48H692M56 126H692M56 204H692M56 264H692' : 'M56 48H692M56 108H692M56 186H692M56 264H692'}"/>
-                <path d="M56 26V276M162 26V276M268 26V276M374 26V276M480 26V276M586 26V276M692 26V276"/>
-              </g>
-              <g fill="var(--muted)" font-size="11" font-family="Segoe UI,sans-serif">
-                <text x="12" y="52">${neg ? '0.00' : '+0.25'} A</text>
-                <text x="12" y="${neg ? 130 : 112}">${neg ? '-0.10' : '+0.20'} A</text>
-                <text x="12" y="${neg ? 208 : 190}">${neg ? '-0.20' : '+0.10'} A</text>
-                <text x="12" y="268">${neg ? '-0.25' : '0.00'} A</text>
-                <text x="52" y="294">0</text><text x="154" y="294">10</text><text x="260" y="294">20</text>
-                <text x="366" y="294">30</text><text x="472" y="294">40</text><text x="578" y="294">50</text><text x="666" y="294">60 ms</text>
-              </g>
-              <path d="${refPath}" stroke="#9C9A8E" stroke-width="1.4" stroke-dasharray="4 4" fill="none"/>
-              <path d="${basePath}" stroke="#D97757" stroke-width="2.4" fill="none"/>
-              <path d="${candPath}" stroke="#788C5D" stroke-width="2.4" stroke-dasharray="8 5" fill="none"/>
-              <line x1="216" y1="26" x2="216" y2="276" stroke="#8A4128" stroke-dasharray="3 3"/>
-              <text x="220" y="38" font-size="11" font-weight="600" fill="#8A4128">A</text>
-              <line x1="346" y1="26" x2="346" y2="276" stroke="#3E5632" stroke-dasharray="3 3"/>
-              <text x="350" y="38" font-size="11" font-weight="600" fill="#3E5632">B</text>
-            </svg>
-
-            <div class="row between small muted" style="margin:0.5rem 0 0.4rem;flex:none">
-              <span class="mono" style="color:var(--ink)">A = 12.40 ms　B = 24.80 ms　Δt = 12.40 ms</span>
-              <span>单击放置游标 · 滚轮缩放 · 中键平移</span>
-            </div>
-
-            <table class="clean-table mono" style="font-size:0.86rem;flex:none">
-              <thead><tr><th>通道</th><th>轮次</th><th>A</th><th>B</th><th>B − A</th></tr></thead>
-              <tbody>
-                <tr><td>Iq 电流 (A)</td><td>基线</td><td>${neg ? '-0.246' : '0.248'}</td><td>${neg ? '-0.201' : '0.201'}</td><td>${neg ? '+0.045' : '-0.047'}</td></tr>
-                <tr><td>Iq 电流 (A)</td><td>候选</td><td>${neg ? '-0.203' : '0.204'}</td><td>${neg ? '-0.200' : '0.200'}</td><td>${neg ? '+0.003' : '-0.004'}</td></tr>
-              </tbody>
-            </table>
-          </section>
-
-          ${state.waveFft ? `
-            <section class="panel pad wave-fft-panel">
-              <div class="row between small muted" style="margin-bottom:0.4rem;flex:none">
-                <strong style="color:var(--ink)">单边幅度谱（Hann 窗 · 256 点）</strong>
-                <span>Iq 电流</span>
-              </div>
-              <svg class="wave-fft-svg" viewBox="0 0 720 120">
-                <path d="M56 20H692M56 96H692" stroke="var(--line-soft)"/>
-                <path d="M56 96 L94 28 L130 72 L176 90 L242 82 L310 94 L692 95" fill="none" stroke="#D97757" stroke-width="2"/>
-                <path d="M56 96 L94 48 L130 88 L176 94 L692 95" fill="none" stroke="#788C5D" stroke-width="2" stroke-dasharray="6 4"/>
-                <text x="12" y="24" font-size="10" fill="var(--muted)">0.08 A</text>
-                <text x="646" y="113" font-size="10" fill="var(--muted)">频率 (Hz)</text>
-              </svg>
-            </section>
-          ` : ''}
+        <div class="wave-plots ${state.waveFft ? 'has-fft' : ''}" id="wave-plots-host">
+          ${renderWavePlotInner(dataset)}
         </div>
       </div>
     </div>
@@ -2168,13 +2823,27 @@ function applySavedAppearanceToRoot() {
   root.setProperty('--danger-soft', dangerSoft);
   root.setProperty('--danger-border', dark ? mixHex(surf, '#C84B42', 0.48) : '#E3BBB2');
   root.setProperty('--danger', readableInk('#A13A32', [dangerSoft, surf, bg, subtle], 4.5));
+  root.setProperty('--plot-bg', mixHex(surf, txt, 0.025));
+  root.setProperty('--plot-grid', mixHex(surf, txt, 0.11));
+  root.setProperty('--strip-bg', mixHex(bg, surf, 0.45));
+  root.setProperty('--selected-tint', dark ? mixHex(surf, acc, 0.20) : mixHex(surf, acc, 0.11));
+  root.setProperty('--selected-border', dark ? mixHex(surf, acc, 0.42) : mixHex(surf, acc, 0.34));
+}
+
+function evaluateAppearanceContrast() {
+  const [dBg, dSurf, dTxt] = state.appDraft;
+  const ratioBg = contrastRatio(dTxt, dBg);
+  const ratioSurf = contrastRatio(dTxt, dSurf);
+  const ok = ratioBg >= 4.5 && ratioSurf >= 4.5;
+  const message = ok
+    ? `对比度通过 · 窗口 ${ratioBg.toFixed(1)}:1 · 面板 ${ratioSurf.toFixed(1)}:1 (≥4.5:1)`
+    : `对比度不足 4.5:1 · 窗口 ${ratioBg.toFixed(1)}:1 · 面板 ${ratioSurf.toFixed(1)}:1`;
+  return { ok, ratioBg, ratioSurf, message };
 }
 
 function getAppearanceFeedback() {
-  const [dBg, dSurf, dTxt] = state.appDraft;
-  return (contrastRatio(dTxt, dBg) < 4.5 || contrastRatio(dTxt, dSurf) < 4.5)
-    ? '文字与背景对比度不足 4.5:1，请调整后再应用。'
-    : '';
+  const c = evaluateAppearanceContrast();
+  return c.ok ? '' : c.message;
 }
 
 function renderToneStripItems(ramp) {
@@ -2195,13 +2864,14 @@ function renderAppearanceLivePreview() {
   const [dBg, dSurf, dTxt, dAcc] = state.appDraft;
   const pLine = mixHex(dSurf, dTxt, 0.14);
   const pHeader = mixHex(dSurf, dTxt, 0.05);
-  const pSel = mixHex(dSurf, dAcc, 0.18);
+  const pSel = mixHex(dSurf, dAcc, 0.12);
+  const pPlotBg = mixHex(dSurf, dTxt, 0.025);
   const pMuted = readableInk(mixHex(dTxt, dSurf, 0.44), [dSurf, dBg], 4.5);
   const pPrimary = readableInk(dAcc, '#FFFFFF', 4.5);
   const pPendingInk = readableInk('#D97757', dSurf, 4.5);
   const pReadyInk = readableInk('#788C5D', dSurf, 4.5);
-  const pCurveInk = readableInk('#26725E', dSurf, 3.0);
-  const pGrid = mixHex(dSurf, dTxt, 0.09);
+  const pCurveInk = readableInk('#26725E', pPlotBg, 3.0);
+  const pGrid = mixHex(dSurf, dTxt, 0.11);
 
   return `
         <section id="app-live-preview" class="live-preview-root" style="background:${dBg};color:${dTxt};border-color:${pLine}">
@@ -2219,7 +2889,7 @@ function renderAppearanceLivePreview() {
                 </tr>
               </thead>
               <tbody>
-                <tr style="background:${pSel}">
+                <tr style="background:${pSel};box-shadow:inset 3px 0 0 ${pPrimary}">
                   <td style="padding:0.56rem 0.8rem;border-bottom:1px solid ${pGrid};font-weight:600">电流闭环</td>
                   <td style="padding:0.56rem 0.8rem;border-bottom:1px solid ${pGrid};color:${pPendingInk}">待处理</td>
                 </tr>
@@ -2233,7 +2903,7 @@ function renderAppearanceLivePreview() {
 
           <div class="small" style="color:${pMuted};flex:none">Iq 电流 · 模型演示</div>
 
-          <div class="live-preview-canvas" style="background:${dSurf};border:1px solid ${pLine}">
+          <div class="live-preview-canvas" style="background:${pPlotBg};border:1px solid ${pLine}">
             <svg viewBox="0 0 680 310" style="width:100%;height:100%;display:block">
               <g stroke="${pGrid}" stroke-width="1">
                 <path d="M66 28H652M66 80H652M66 132H652M66 184H652M66 236H652M66 272H652"/>
@@ -2257,6 +2927,8 @@ function renderAppearanceLivePreview() {
   `;
 }
 
+const APPEARANCE_SHORT_LABELS = ['窗口背景', '面板背景', '文字颜色', '强调色'];
+
 function renderAppearancePage() {
   const labels = ['1  窗口背景', '2  面板背景', '3  文字颜色', '4  强调色'];
   const activeIdx = state.appActive;
@@ -2264,13 +2936,17 @@ function renderAppearancePage() {
   const fullValHex = hsvToHex(activeHsv.h, activeHsv.s, 1);
   const valInt = Math.round(activeHsv.v * 255);
   const ramp = state.appTones[activeIdx];
-  const feedback = getAppearanceFeedback();
+  const contrast = evaluateAppearanceContrast();
 
   const hasChanges = state.appDraft.some((c, i) => c !== state.appSaved[i]);
   const notDefault = state.appDraft.some((c, i) => c !== DEFAULT_APPEARANCE[i]);
 
   return `
     <div class="page">
+      <div class="topbar">
+        <h1>外观</h1>
+        <span class="small muted">调整窗口、面板、文字与强调色 · 自动校验 ≥ 4.5:1 对比度</span>
+      </div>
       <div class="appearance-grid">
         <section class="panel appearance-controls">
           <div class="row between" style="margin-bottom:0.45rem">
@@ -2288,10 +2964,10 @@ function renderAppearancePage() {
             </select>
           </div>
 
-          <div style="display:grid;gap:0.32rem;margin-bottom:0.45rem">
+          <div style="display:grid;gap:0.25rem;margin-bottom:0.45rem">
             ${labels.map((lbl, idx) => `
-              <div class="swatch-row">
-                <span>${lbl}</span>
+              <div class="swatch-row ${idx === activeIdx ? 'active' : ''}" data-app-row="${idx}">
+                <button type="button" class="swatch-name-btn" data-app-select="${idx}">${lbl}</button>
                 <button class="swatch-btn ${idx === activeIdx ? 'active' : ''}" data-app-select="${idx}" aria-label="选择${lbl}">
                   <span class="swatch-inner" style="background:${state.appDraft[idx]}"></span>
                 </button>
@@ -2308,12 +2984,12 @@ function renderAppearancePage() {
           </div>
 
           <div class="value-row">
-            <label for="app-value-slider">明度</label>
+            <label id="app-value-label" for="app-value-slider">明度 · ${APPEARANCE_SHORT_LABELS[activeIdx]}</label>
             <input id="app-value-slider" class="value-slider" type="range" min="0" max="255" value="${valInt}" data-app-value
               style="background:linear-gradient(to right, #000000, ${fullValHex})">
           </div>
 
-          <div id="app-feedback" class="small" role="status" title="${feedback}">${feedback}</div>
+          <div id="app-feedback" class="small" data-ok="${contrast.ok}" role="status" title="${contrast.message}">${contrast.message}</div>
 
           <div id="app-palette-strip" class="palette-strip">
             ${state.appDraft.map(c => `<span style="background:${c}"></span>`).join('')}
@@ -2323,7 +2999,7 @@ function renderAppearancePage() {
             <button data-app-reset ${notDefault ? '' : 'disabled'}>恢复默认</button>
             <span style="flex:1"></span>
             <button data-app-undo ${hasChanges ? '' : 'disabled'}>撤销更改</button>
-            <button class="primary" data-app-apply ${hasChanges && !feedback ? '' : 'disabled'}>应用</button>
+            <button class="primary" data-app-apply ${hasChanges && contrast.ok ? '' : 'disabled'}>应用</button>
           </div>
         </section>
 
@@ -2338,7 +3014,7 @@ function updateAppearanceInPlace() {
   const activeIdx = state.appActive;
   const activeHsv = state.appHsv[activeIdx];
   const fullValHex = hsvToHex(activeHsv.h, activeHsv.s, 1);
-  const feedback = getAppearanceFeedback();
+  const contrast = evaluateAppearanceContrast();
   const hasChanges = state.appDraft.some((c, i) => c !== state.appSaved[i]);
   const notDefault = state.appDraft.some((c, i) => c !== DEFAULT_APPEARANCE[i]);
 
@@ -2352,11 +3028,18 @@ function updateAppearanceInPlace() {
   }
 
   for (let i = 0; i < 4; i++) {
+    const rowEl = document.querySelector(`[data-app-row="${i}"]`);
+    if (rowEl) rowEl.classList.toggle('active', i === activeIdx);
+    const swBtn = document.querySelector(`.swatch-btn[data-app-select="${i}"]`);
+    if (swBtn) swBtn.classList.toggle('active', i === activeIdx);
     const swatch = document.querySelector(`[data-app-select="${i}"] .swatch-inner`);
     if (swatch) swatch.style.background = state.appDraft[i];
     const hexInput = document.querySelector(`[data-app-hex="${i}"]`);
     if (hexInput && document.activeElement !== hexInput) hexInput.value = state.appDraft[i];
   }
+
+  const valLbl = document.getElementById('app-value-label');
+  if (valLbl) valLbl.textContent = `明度 · ${APPEARANCE_SHORT_LABELS[activeIdx]}`;
 
   const toneStrip = document.getElementById('app-tone-strip');
   if (toneStrip) toneStrip.innerHTML = renderToneStripItems(state.appTones[activeIdx]);
@@ -2366,8 +3049,9 @@ function updateAppearanceInPlace() {
 
   const fbEl = document.getElementById('app-feedback');
   if (fbEl) {
-    fbEl.textContent = feedback;
-    fbEl.title = feedback;
+    fbEl.dataset.ok = String(contrast.ok);
+    fbEl.textContent = contrast.message;
+    fbEl.title = contrast.message;
   }
 
   const strip = document.getElementById('app-palette-strip');
@@ -2381,7 +3065,7 @@ function updateAppearanceInPlace() {
   const undoBtn = document.querySelector('[data-app-undo]');
   if (undoBtn) undoBtn.disabled = !hasChanges;
   const applyBtn = document.querySelector('[data-app-apply]');
-  if (applyBtn) applyBtn.disabled = !(hasChanges && !feedback);
+  if (applyBtn) applyBtn.disabled = !(hasChanges && contrast.ok);
 
   const preview = document.getElementById('app-live-preview');
   if (preview) preview.outerHTML = renderAppearanceLivePreview();
@@ -2575,6 +3259,71 @@ function openModal(kind) {
         </section>
       </div>
     `;
+  } else if (kind === 'wave-baseline') {
+    modal.innerHTML = `
+      <div class="modal-backdrop" data-close-backdrop>
+        <section class="modal-card" role="dialog" aria-modal="true">
+          <div class="row between"><h2>选择基线录波</h2><button class="quiet" data-close-modal>×</button></div>
+          <p class="small secondary" style="margin:0.55rem 0 0.8rem">切换不同工况基线，与候选前馈策略按触发点 t = 10 ms 对齐对比。</p>
+          <div style="display:grid;gap:0.5rem;margin-bottom:0.9rem">
+            ${Object.entries(WAVE_BASELINES).map(([k, item]) => `
+              <button type="button" class="${waveUi.baselineKey === k ? 'check-toggle active' : ''}" data-wave-set-baseline="${k}" style="justify-content:space-between;padding:0.55rem 0.8rem">
+                <strong>${escapeHtml(item.label)}</strong>
+                <span class="small muted">${escapeHtml(item.desc)}</span>
+              </button>
+            `).join('')}
+          </div>
+          <div class="row" style="justify-content:flex-end"><button data-close-modal>关闭</button></div>
+        </section>
+      </div>
+    `;
+  } else if (kind === 'wave-plot-settings') {
+    modal.innerHTML = `
+      <div class="modal-backdrop" data-close-backdrop>
+        <section class="modal-card" role="dialog" aria-modal="true">
+          <div class="row between"><h2>绘图设置</h2><button class="quiet" data-close-modal>×</button></div>
+          <div class="form-grid">
+            <label>曲线线宽
+              <select id="wave-cfg-lw">
+                <option value="1.5" ${waveUi.lineWidth === 1.5 ? 'selected' : ''}>细 (1.5 px)</option>
+                <option value="2.2" ${waveUi.lineWidth === 2.2 ? 'selected' : ''}>标准 (2.2 px)</option>
+                <option value="3.0" ${waveUi.lineWidth === 3.0 ? 'selected' : ''}>加粗 (3.0 px)</option>
+              </select>
+            </label>
+            <label>游标读数精度
+              <select id="wave-cfg-dec">
+                <option value="auto" ${waveUi.decimalsMode === 'auto' ? 'selected' : ''}>按通道量纲自动</option>
+                <option value="2" ${waveUi.decimalsMode === '2' ? 'selected' : ''}>固定 2 位小数</option>
+                <option value="3" ${waveUi.decimalsMode === '3' ? 'selected' : ''}>固定 3 位小数</option>
+                <option value="4" ${waveUi.decimalsMode === '4' ? 'selected' : ''}>固定 4 位小数</option>
+              </select>
+            </label>
+          </div>
+          <div class="row between">
+            <button type="button" data-wave-action="reset-cursors">重置游标 A/B</button>
+            <div class="row"><button data-close-modal>取消</button><button class="primary" data-wave-action="apply-settings">应用</button></div>
+          </div>
+        </section>
+      </div>
+    `;
+  } else if (kind === 'wave-manual-range') {
+    modal.innerHTML = `
+      <div class="modal-backdrop" data-close-backdrop>
+        <section class="modal-card" role="dialog" aria-modal="true">
+          <div class="row between"><h2>手动设置量程</h2><button class="quiet" data-close-modal>×</button></div>
+          <div class="form-grid">
+            <label>时间起点 (ms)<input id="wave-rng-t0" type="number" step="0.5" min="0" max="56" value="${waveUi.viewStartMs.toFixed(1)}"></label>
+            <label>时间终点 (ms)<input id="wave-rng-t1" type="number" step="0.5" min="4" max="60" value="${waveUi.viewEndMs.toFixed(1)}"></label>
+            <label>主 Y 轴下限（留空自动）<input id="wave-rng-y0" type="number" step="any" value="${Number.isFinite(waveUi.manualYMin) ? waveUi.manualYMin : ''}" placeholder="自动"></label>
+            <label>主 Y 轴上限（留空自动）<input id="wave-rng-y1" type="number" step="any" value="${Number.isFinite(waveUi.manualYMax) ? waveUi.manualYMax : ''}" placeholder="自动"></label>
+          </div>
+          <div class="row between">
+            <button type="button" data-wave-action="auto-range">恢复自动量程</button>
+            <div class="row"><button data-close-modal>取消</button><button class="primary" data-wave-action="apply-range">应用</button></div>
+          </div>
+        </section>
+      </div>
+    `;
   }
 }
 
@@ -2685,6 +3434,8 @@ function render() {
     frameObserver.observe(frame);
   }
   syncLayoutMetrics();
+  if (state.page === 'wave') ensureWaveLiveTimer();
+  else stopWaveLiveTimer();
   if (state.page === 'appearance') drawAppearanceWheel();
   if (state.page === 'motors') window.MotorProfiles?.refreshStatus?.();
   requestAnimationFrame(syncLayoutMetrics);
@@ -2702,12 +3453,93 @@ document.addEventListener('click', (e) => {
 
   if (btn.dataset.nav) { updateState({ page: btn.dataset.nav }); return; }
   if (btn.hasAttribute('data-wave-demo')) {
-    updateState({ waveError: false, waveLive: false });
+    waveUi.baselineKey = 'model';
+    waveUi.showCandidate = true;
+    waveUi.xAxis = 'time';
+    waveUi.viewStartMs = 0;
+    waveUi.viewEndMs = WAVE_T_MAX;
+    waveUi.manualYMin = null;
+    waveUi.manualYMax = null;
+    waveUi.visible = new Set(['id', 'iq', 'iq_ref']);
+    waveUi.cursorAMs = 12.40;
+    waveUi.cursorBMs = 24.80;
+    updateState({ waveError: false, waveLive: false, waveAction: 'iq_pos' });
     return;
   }
   if (btn.dataset.waveLive !== undefined) {
     if (state.status === 'unknown') return;
     updateState({ waveError: false, waveLive: btn.dataset.waveLive === '1' });
+    return;
+  }
+  if (btn.dataset.waveChPreset) {
+    const preset = btn.dataset.waveChPreset;
+    if (preset === 'current') waveUi.visible = new Set(['ia', 'ib', 'id', 'iq', 'iq_ref']);
+    else if (preset === 'motion') waveUi.visible = new Set(['pos', 'vel', 'err']);
+    else if (preset === 'all') waveUi.visible = new Set(WAVE_CHANNELS.map(c => c.id));
+    render();
+    return;
+  }
+  if (btn.dataset.waveTarget) {
+    waveUi.nextCursor = btn.dataset.waveTarget === 'B' ? 'B' : 'A';
+    patchWaveDynamicDom();
+    return;
+  }
+  if (btn.dataset.waveSetBaseline) {
+    waveUi.baselineKey = btn.dataset.waveSetBaseline;
+    state.waveError = false;
+    document.getElementById('modal').innerHTML = '';
+    render();
+    return;
+  }
+  if (btn.dataset.waveAction) {
+    const act = btn.dataset.waveAction;
+    if (act === 'baseline') openModal('wave-baseline');
+    else if (act === 'toggle-cand') {
+      waveUi.showCandidate = !waveUi.showCandidate;
+      render();
+    } else if (act === 'plot-settings') openModal('wave-plot-settings');
+    else if (act === 'manual-range') openModal('wave-manual-range');
+    else if (act === 'auto-range') {
+      waveUi.viewStartMs = 0;
+      waveUi.viewEndMs = WAVE_T_MAX;
+      waveUi.manualYMin = null;
+      waveUi.manualYMax = null;
+      document.getElementById('modal').innerHTML = '';
+      patchWaveDynamicDom();
+      showToast('已恢复自动量程');
+    } else if (act === 'reset-cursors') {
+      waveUi.cursorAMs = 12.40;
+      waveUi.cursorBMs = 24.80;
+      document.getElementById('modal').innerHTML = '';
+      patchWaveDynamicDom();
+    } else if (act === 'apply-settings') {
+      const lw = Number(document.getElementById('wave-cfg-lw')?.value);
+      const dec = document.getElementById('wave-cfg-dec')?.value;
+      if (Number.isFinite(lw) && lw > 0) waveUi.lineWidth = lw;
+      if (dec) waveUi.decimalsMode = dec;
+      document.getElementById('modal').innerHTML = '';
+      patchWaveDynamicDom();
+    } else if (act === 'apply-range') {
+      const t0 = Number(document.getElementById('wave-rng-t0')?.value);
+      const t1 = Number(document.getElementById('wave-rng-t1')?.value);
+      const y0Raw = document.getElementById('wave-rng-y0')?.value?.trim();
+      const y1Raw = document.getElementById('wave-rng-y1')?.value?.trim();
+      if (Number.isFinite(t0) && Number.isFinite(t1) && t1 - t0 >= 2) {
+        waveUi.viewStartMs = waveClamp(t0, 0, WAVE_T_MAX - 2);
+        waveUi.viewEndMs = waveClamp(t1, waveUi.viewStartMs + 2, WAVE_T_MAX);
+      }
+      const y0 = y0Raw === '' ? null : Number(y0Raw);
+      const y1 = y1Raw === '' ? null : Number(y1Raw);
+      if (y0 !== null && y1 !== null && Number.isFinite(y0) && Number.isFinite(y1) && y1 > y0) {
+        waveUi.manualYMin = y0;
+        waveUi.manualYMax = y1;
+      } else {
+        waveUi.manualYMin = null;
+        waveUi.manualYMax = null;
+      }
+      document.getElementById('modal').innerHTML = '';
+      patchWaveDynamicDom();
+    }
     return;
   }
   if (btn.dataset.guideTask) { updateState({ task: btn.dataset.guideTask, overview: false }); return; }
@@ -2881,8 +3713,25 @@ document.addEventListener('click', (e) => {
 
 document.addEventListener('change', (e) => {
   const t = e.target;
-  if (t.hasAttribute('data-wave-action')) updateState({ waveAction: t.value });
-  else if (t.hasAttribute('data-wave-fft')) updateState({ waveFft: t.value === '1' });
+  if (t.hasAttribute('data-wave-action-sel') || t.hasAttribute('data-wave-action')) updateState({ waveAction: t.value });
+  else if (t.hasAttribute('data-wave-xaxis')) {
+    waveUi.xAxis = t.value === 'xy' ? 'xy' : 'time';
+    patchWaveDynamicDom();
+  }
+  else if (t.hasAttribute('data-wave-ch')) {
+    const id = t.dataset.waveCh;
+    if (t.checked) waveUi.visible.add(id);
+    else waveUi.visible.delete(id);
+    t.closest('.ch-row')?.classList.toggle('is-checked', t.checked);
+    const cnt = document.querySelector('.wave-ch-head span');
+    if (cnt) cnt.textContent = `${waveUi.visible.size} / ${WAVE_CHANNELS.length}`;
+    patchWaveDynamicDom();
+  }
+  else if (t.hasAttribute('data-wave-fft')) {
+    const on = t.value === '1';
+    document.getElementById('wave-plots-host')?.classList.toggle('has-fft', on);
+    updateState({ waveFft: on });
+  }
   else if (t.hasAttribute('data-guide-purpose')) updateState({ purpose: t.value });
   else if (t.hasAttribute('data-guide-verdict')) updateState({ verdict: t.value });
   else if (t.hasAttribute('data-prep-check')) {
@@ -2959,6 +3808,27 @@ document.addEventListener('input', (e) => {
   }
 });
 
+function waveSvgClientToX(svg, clientX) {
+  const ctm = svg.getScreenCTM?.();
+  if (ctm && svg.createSVGPoint) {
+    const pt = svg.createSVGPoint();
+    pt.x = clientX;
+    pt.y = 0;
+    return pt.matrixTransform(ctm.inverse()).x;
+  }
+  const r = svg.getBoundingClientRect();
+  return ((clientX - r.left) / Math.max(1, r.width)) * WAVE_PLOT.w;
+}
+function waveXToMs(svgX) {
+  const plotW = WAVE_PLOT.r - WAVE_PLOT.l;
+  const frac = waveClamp((svgX - WAVE_PLOT.l) / plotW, 0, 1);
+  return waveUi.viewStartMs + frac * (waveUi.viewEndMs - waveUi.viewStartMs);
+}
+function waveMsToSvgX(tMs) {
+  const plotW = WAVE_PLOT.r - WAVE_PLOT.l;
+  return WAVE_PLOT.l + ((tMs - waveUi.viewStartMs) / Math.max(0.5, waveUi.viewEndMs - waveUi.viewStartMs)) * plotW;
+}
+
 let wheelDrag = null;
 function wheelCoords(e, canvas) {
   const rect = canvas.getBoundingClientRect();
@@ -2990,6 +3860,42 @@ function applyWheelPoint(pt, size, radius, center, mode) {
 }
 
 document.addEventListener('pointerdown', (e) => {
+  const waveSvg = e.target.closest('#wave-main-svg');
+  if (waveSvg && waveUi.xAxis === 'time') {
+    const svgX = waveSvgClientToX(waveSvg, e.clientX);
+    if (svgX < WAVE_PLOT.l - 10 || svgX > WAVE_PLOT.r + 10) return;
+    if (e.button === 1 || (e.button === 0 && e.shiftKey)) {
+      waveUi.drag = {
+        kind: 'pan',
+        startSvgX: svgX,
+        origStartMs: waveUi.viewStartMs,
+        origEndMs: waveUi.viewEndMs
+      };
+      waveSvg.classList.add('is-panning');
+      e.preventDefault();
+      return;
+    }
+    if (e.button !== 0) return;
+    const xA = waveMsToSvgX(waveUi.cursorAMs);
+    const xB = waveMsToSvgX(waveUi.cursorBMs);
+    const dA = Math.abs(svgX - xA);
+    const dB = Math.abs(svgX - xB);
+    let target;
+    if (Math.min(dA, dB) <= 12) {
+      target = dA <= dB ? 'A' : 'B';
+    } else {
+      target = waveUi.nextCursor;
+      waveUi.nextCursor = target === 'A' ? 'B' : 'A';
+    }
+    const tClick = waveXToMs(svgX);
+    if (target === 'A') waveUi.cursorAMs = tClick;
+    else waveUi.cursorBMs = tClick;
+    waveUi.drag = { kind: target };
+    patchWaveDynamicDom();
+    e.preventDefault();
+    return;
+  }
+
   const canvas = e.target.closest('#appearance-wheel');
   if (!canvas || e.button !== 0) return;
   const size = canvas.width, center = size / 2, radius = size / 2 - 26;
@@ -3009,6 +3915,50 @@ document.addEventListener('pointerdown', (e) => {
   e.preventDefault();
 });
 window.addEventListener('pointermove', (e) => {
+  if (waveUi.drag) {
+    const waveSvg = document.getElementById('wave-main-svg');
+    if (!waveSvg) return;
+    const svgX = waveSvgClientToX(waveSvg, e.clientX);
+    if (waveUi.drag.kind === 'pan') {
+      const span = waveUi.drag.origEndMs - waveUi.drag.origStartMs;
+      const plotW = WAVE_PLOT.r - WAVE_PLOT.l;
+      const deltaMs = -((svgX - waveUi.drag.startSvgX) / plotW) * span;
+      const clampedStart = waveClamp(waveUi.drag.origStartMs + deltaMs, 0, WAVE_T_MAX - span);
+      waveUi.viewStartMs = clampedStart;
+      waveUi.viewEndMs = clampedStart + span;
+    } else {
+      const tCur = waveXToMs(svgX);
+      if (waveUi.drag.kind === 'A') waveUi.cursorAMs = tCur;
+      else waveUi.cursorBMs = tCur;
+    }
+    patchWaveDynamicDom();
+    return;
+  }
+  if (state.page === 'wave' && waveUi.xAxis === 'time') {
+    const waveSvg = document.getElementById('wave-main-svg');
+    const readout = document.getElementById('wave-hover-readout');
+    const hLine = document.getElementById('wave-hover-line');
+    if (waveSvg && e.target.closest?.('#wave-main-svg') === waveSvg) {
+      const svgX = waveSvgClientToX(waveSvg, e.clientX);
+      if (svgX >= WAVE_PLOT.l && svgX <= WAVE_PLOT.r) {
+        const tHover = waveXToMs(svgX);
+        waveUi.hoverMs = tHover;
+        if (readout) readout.textContent = `悬停 ${tHover.toFixed(2)} ms · [${waveUi.viewStartMs.toFixed(1)}, ${waveUi.viewEndMs.toFixed(1)}] ms`;
+        if (hLine) {
+          const hx = waveMsToSvgX(tHover).toFixed(1);
+          hLine.setAttribute('x1', hx);
+          hLine.setAttribute('x2', hx);
+          hLine.setAttribute('display', 'inline');
+        }
+      } else if (hLine) {
+        hLine.setAttribute('display', 'none');
+      }
+    } else if (waveUi.hoverMs !== null) {
+      waveUi.hoverMs = null;
+      if (readout) readout.textContent = `窗口 [${waveUi.viewStartMs.toFixed(1)}, ${waveUi.viewEndMs.toFixed(1)}] ms`;
+      if (hLine) hLine.setAttribute('display', 'none');
+    }
+  }
   if (!wheelDrag) return;
   const canvas = document.getElementById('appearance-wheel');
   if (!canvas) return;
@@ -3016,7 +3966,29 @@ window.addEventListener('pointermove', (e) => {
   const pt = wheelCoords(e, canvas);
   applyWheelPoint({ x: pt.x - wheelDrag.offsetX, y: pt.y - wheelDrag.offsetY }, size, radius, center, wheelDrag.mode);
 });
-window.addEventListener('pointerup', () => { wheelDrag = null; });
+window.addEventListener('pointerup', () => {
+  if (waveUi.drag) {
+    waveUi.drag = null;
+    document.getElementById('wave-main-svg')?.classList.remove('is-panning');
+  }
+  wheelDrag = null;
+});
+document.addEventListener('wheel', (e) => {
+  const waveSvg = e.target.closest?.('#wave-main-svg');
+  if (!waveSvg || waveUi.xAxis !== 'time') return;
+  e.preventDefault();
+  const svgX = waveSvgClientToX(waveSvg, e.clientX);
+  const anchorMs = waveXToMs(svgX);
+  const oldSpan = waveUi.viewEndMs - waveUi.viewStartMs;
+  const factor = e.deltaY > 0 ? 1.25 : 0.8;
+  const nextSpan = waveClamp(oldSpan * factor, 4, WAVE_T_MAX);
+  const frac = (anchorMs - waveUi.viewStartMs) / Math.max(0.5, oldSpan);
+  let nextStart = anchorMs - frac * nextSpan;
+  nextStart = waveClamp(nextStart, 0, WAVE_T_MAX - nextSpan);
+  waveUi.viewStartMs = nextStart;
+  waveUi.viewEndMs = nextStart + nextSpan;
+  patchWaveDynamicDom();
+}, { passive: false });
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') document.getElementById('modal').innerHTML = '';

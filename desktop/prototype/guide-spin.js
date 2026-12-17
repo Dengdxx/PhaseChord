@@ -159,9 +159,32 @@
   };
 
   const formatSigned = (val, digits = 2) => {
-    const n = Number(val) || 0;
+    const n = Number(val);
+    if (!Number.isFinite(n)) return '0.' + '0'.repeat(digits);
     const absText = Math.abs(n).toFixed(digits);
     return n > 0.0005 ? `+${absText}` : n < -0.0005 ? `-${absText}` : '0.' + '0'.repeat(digits);
+  };
+
+  const SCOPE_WINDOWS = Object.freeze([5, 10, 30]);
+
+  /** 统一坐标轴刻度格式：零值去尾零去符号，非零显式带 + / - 号（单位收纳至左栏通道信息）。 */
+  const formatAxisTick = (val, decimals = 1) => {
+    const n = Number(val);
+    if (!Number.isFinite(n) || Math.abs(n) < 1e-6) return '0';
+    const fixed = Math.abs(n).toFixed(decimals);
+    if (Number(fixed) === 0) return '0';
+    return `${n > 0 ? '+' : '-'}${fixed}`;
+  };
+
+  // 纯示波器视图交互状态，独立于模型状态 uiState 以便性能探针保持严格结构兼容。
+  const scopeUi = {
+    nonCurveWindowSec: 10, // 非曲线模式默认 10 s 视窗，适配默认 5 s 定时试转瞬态与停机斜坡
+    frozen: false,
+    frozenHistory: null,
+    showRef: true,
+    mutedTracks: { iq: false, speed: false, pos: false, err: false },
+    hoverRatio: null, // 鼠标在画布内的相对横坐标 [0, 1]
+    lockedRatio: null, // 点击锁定的游标相对横坐标 [0, 1]
   };
 
   function createEmptyHistory(iqRef = 0.5, speedRef = null, posRef = null, encoderValid = true, count = MAX_HISTORY_SAMPLES, windowSec = 30) {
@@ -689,6 +712,24 @@
     }
   }
 
+  function isCurveModeNow() {
+    const activeMode = uiState.activeMode || (isImpSelected() ? 'impedance' : uiState.mode);
+    return activeMode === 'outer' && isCurveExcitation(uiState.excitation) && Boolean(window.RefCurveGuide);
+  }
+
+  function getActiveScopeWindowSec(isCurve = isCurveModeNow()) {
+    return isCurve ? (uiState.scopeWindowSec || 10) : (scopeUi.nonCurveWindowSec || 10);
+  }
+
+  function clearScopeInspect(resetFrozen = true) {
+    if (resetFrozen) {
+      scopeUi.frozen = false;
+      scopeUi.frozenHistory = null;
+    }
+    scopeUi.lockedRatio = null;
+    scopeUi.hoverRatio = null;
+  }
+
   function pushSample(iq, ref, speedRps, speedRef, posTurns = null, posRef = null, err = null, t = uiState.elapsedSec) {
     const runningCurve = (uiState.activeMode === 'outer' && isCurveExcitation(uiState.excitation)) || isOuterCurveSelected();
     const maxSamples = runningCurve ? Math.max(100, Math.round(uiState.scopeWindowSec / CURVE_SAMPLE_DT_SEC)) : MAX_HISTORY_SAMPLES;
@@ -703,7 +744,7 @@
     const ctx = getHostContext();
     if (isOuterCurveSelected() && window.RefCurveGuide) {
       if (!uiState.hasRunTrace) {
-        const win = Math.max(5, uiState.scopeWindowSec || 10);
+        const win = Math.max(5, getActiveScopeWindowSec(true));
         const refState = window.RefCurveGuide.state;
         const peakHz =
           uiState.excitation === 'chirp'
@@ -722,12 +763,12 @@
           const estIq = clamp(estTorque / kt, -curLim, curLim);
           arr.push({
             t,
-            iq: 0,
+            iq: null,
             ref: estIq,
-            speedRps: ctx.encoderValid ? 0 : null,
+            speedRps: null,
             speedRef: ctx.encoderValid ? ref.vel : null,
-            posTurns: ctx.encoderValid ? 0 : null,
-            posRef: ctx.encoderValid ? ref.pos : null,
+            posTurns: null,
+            posRef: ctx.encoderValid && uiState.outerCmd === 'pos' ? ref.pos : null,
             err: null,
           });
         }
@@ -740,8 +781,7 @@
     const targets = getIdleTargets();
     uiState.currentIqRef = targets.iqRef;
     if (!uiState.hasRunTrace) {
-      uiState.history = createEmptyHistory(targets.iqRef, targets.speedRef, targets.posRef, ctx.encoderValid);
-      return;
+      uiState.history = [];
     }
   }
 
@@ -863,7 +903,8 @@
 
     if (uiState.phase === 'idle' || uiState.phase === 'fault') {
       if (uiState.simFlags.remoteActive && uiState.phase !== 'fault') {
-        const ripple = Math.sin(Date.now() / 320) * 0.03;
+        uiState.elapsedSec += SAMPLE_PERIOD_MS / 1000;
+        const ripple = Math.sin(uiState.elapsedSec * 2.1) * 0.03;
         uiState.currentIq = 0.6 + ripple;
         uiState.currentIqRef = 0.6;
         uiState.currentVq = 1.65;
@@ -1221,6 +1262,7 @@
     }
 
     clearTimers();
+    clearScopeInspect(true);
     const ctx = getHostContext();
     const impSelected = isImpSelected();
     uiState.hasRunTrace = true;
@@ -1240,9 +1282,8 @@
       !impSelected && uiState.mode === 'outer' && uiState.outerCmd === 'pos' && !isCurveExcitation(uiState.excitation) ? uiState.posMoveTurns : 0;
     uiState.runSamples = [];
     uiState.lastMetrics = null;
-    if (!impSelected && uiState.mode === 'outer' && isCurveExcitation(uiState.excitation)) {
-      uiState.history = [];
-    }
+    uiState.history = [];
+    const startTargets = getIdleTargets();
 
     let targetDesc = '';
     if (impSelected && window.ImpedanceGuide) {
@@ -1271,6 +1312,47 @@
         ? `${outerName}位置参考曲线`
         : `${outerName}位移 ${formatSigned(uiState.posMoveTurns, 2)} rev`;
     }
+
+    // 立即在 t = 0 锚入首帧，确保任何模式都从时间轴左端 0s 起笔绘制。
+    const initCurLim = Math.max(0.2, uiState.benchApplied.current_limit_a);
+    const isOuterCurve = !impSelected && uiState.mode === 'outer' && isCurveExcitation(uiState.excitation);
+    const initIqRef = impSelected
+      ? startTargets.iqRef
+      : uiState.mode === 'current'
+        ? (uiState.innerApplied.iq_slew_a_s > 0 ? 0 : clamp(uiState.iqTarget, -initCurLim, initCurLim))
+        : uiState.mode === 'open'
+          ? uiState.olDir * uiState.olVoltageV
+          : isOuterCurve
+            ? startTargets.iqRef
+            : 0;
+    const initSpdRef = !ctx.encoderValid
+      ? null
+      : impSelected || uiState.mode === 'open' || isOuterCurve
+        ? startTargets.speedRef
+        : uiState.mode === 'outer' && uiState.outerCmd === 'vel'
+          ? (uiState.outerApplied.trajectory_accel_turns_s2 > 0
+              ? 0
+              : clamp(uiState.velDir * uiState.velSpeedRps, -uiState.outerApplied.velocity_limit_turns_s, uiState.outerApplied.velocity_limit_turns_s))
+          : null;
+    const initPosRef = !ctx.encoderValid
+      ? null
+      : impSelected
+        ? startTargets.posRef
+        : isOuterCurve
+          ? (uiState.outerCmd === 'pos' ? startTargets.posRef : null)
+          : uiState.mode === 'outer' && uiState.outerCmd === 'pos'
+            ? 0
+            : null;
+    pushSample(
+      uiState.currentIq,
+      initIqRef,
+      ctx.encoderValid ? 0 : null,
+      initSpdRef,
+      ctx.encoderValid ? 0 : null,
+      initPosRef,
+      isOuterCurve && ctx.encoderValid ? 0 : null,
+      0,
+    );
 
     const curveExciteNames = { sine: '正弦', triangle: '三角', chirp: '扫频' };
     const exciteLabel = uiState.excitation === 'step'
@@ -1468,6 +1550,7 @@
   // ── SVG 三轨同步示波器计算（电流 + 转速 + 位置同时绘制） ──────────────────
 
   function computeChartGeometry() {
+    const ctx = getHostContext();
     const activeMode = uiState.activeMode || (isImpSelected() ? 'impedance' : uiState.mode);
     const isOpenView = activeMode === 'open';
     const isImpView = activeMode === 'impedance';
@@ -1476,6 +1559,144 @@
     const twoPi = Math.PI * 2;
     const spdScale = isImpView ? twoPi : 1;
     const posScale = isImpView ? twoPi : 1;
+    const winSec = getActiveScopeWindowSec(isCurve);
+    const muted = scopeUi.mutedTracks;
+
+    let scopeMode = 'preview';
+    if (scopeUi.frozen && Array.isArray(scopeUi.frozenHistory)) {
+      scopeMode = 'frozen';
+    } else if (isBusyPhase() || uiState.simFlags.remoteActive || uiState.hasRunTrace) {
+      scopeMode = 'trace';
+    } else if (ctx.offline) {
+      scopeMode = 'offline';
+    }
+
+    const evalNonCurvePreview = (t) => {
+      const period = Math.max(0.2, uiState.stepPeriodSec);
+      const sign = uiState.excitation === 'step' && Math.floor(t / period) % 2 === 1 ? -1 : 1;
+      const curLim = Math.max(0.2, uiState.benchApplied.current_limit_a);
+      if (activeMode === 'open') {
+        return {
+          t,
+          iq: null,
+          ref: null,
+          speedRps: null,
+          speedRef: ctx.encoderValid ? sign * uiState.olDir * uiState.olSpeedRps : null,
+          posTurns: null,
+          posRef: null,
+          err: null,
+        };
+      }
+      if (activeMode === 'current') {
+        return {
+          t,
+          iq: null,
+          ref: clamp(sign * uiState.iqTarget, -curLim, curLim),
+          speedRps: null,
+          speedRef: null,
+          posTurns: null,
+          posRef: null,
+          err: null,
+        };
+      }
+      if (isImpView && window.ImpedanceGuide) {
+        const g = window.ImpedanceGuide;
+        const baseQ = g.state.draft.q_ref / twoPi;
+        const effQ = sign * baseQ;
+        const kt = getActiveKt();
+        const tMax = Math.max(0.01, Number(uiState.outerApplied.torque_limit_nm) || 0.6);
+        const tauCmd = clamp(
+          -g.state.draft.kp * (0 - effQ * twoPi) + g.state.draft.kd * g.state.draft.omega_ref + g.state.draft.tau_ff,
+          -tMax,
+          tMax,
+        );
+        return {
+          t,
+          iq: null,
+          ref: clamp(tauCmd / kt, -curLim, curLim),
+          speedRps: null,
+          speedRef: ctx.encoderValid ? g.state.draft.omega_ref / twoPi : null,
+          posTurns: null,
+          posRef: ctx.encoderValid ? effQ : null,
+          err: null,
+        };
+      }
+      if (uiState.outerCmd === 'vel') {
+        const maxSpd = Math.max(1, uiState.outerApplied.velocity_limit_turns_s || 20);
+        return {
+          t,
+          iq: null,
+          ref: null,
+          speedRps: null,
+          speedRef: ctx.encoderValid ? clamp(sign * uiState.velDir * uiState.velSpeedRps, -maxSpd, maxSpd) : null,
+          posTurns: null,
+          posRef: null,
+          err: null,
+        };
+      }
+      return {
+        t,
+        iq: null,
+        ref: null,
+        speedRps: null,
+        speedRef: null,
+        posTurns: null,
+        posRef: ctx.encoderValid ? (uiState.excitation === 'step' ? (sign > 0 ? uiState.posMoveTurns : 0) : uiState.posMoveTurns) : null,
+        err: null,
+      };
+    };
+
+    let samples = [];
+    let startS = 0;
+    let endS = winSec;
+    let firstSampleT = 0;
+    let lastSampleT = 0;
+
+    if (scopeMode === 'frozen' || scopeMode === 'trace') {
+      samples = scopeMode === 'frozen' ? scopeUi.frozenHistory : uiState.history;
+      firstSampleT = samples.length ? Number(samples[0].t) || 0 : 0;
+      lastSampleT = samples.length ? Number(samples[samples.length - 1].t) || 0 : 0;
+      endS = Math.max(winSec, lastSampleT);
+      startS = endS - winSec;
+    } else if (scopeMode === 'preview') {
+      if (isCurve) {
+        samples = uiState.history;
+      } else if (uiState.excitation === 'step') {
+        const period = Math.max(0.2, uiState.stepPeriodSec);
+        samples.push(evalNonCurvePreview(0));
+        for (let edge = period; edge < winSec - 1e-6; edge += period) {
+          samples.push({ ...evalNonCurvePreview(edge - 1e-4), t: edge });
+          samples.push({ ...evalNonCurvePreview(edge + 1e-4), t: edge });
+        }
+        samples.push({ ...evalNonCurvePreview(Math.max(0, winSec - 1e-4)), t: winSec });
+      } else {
+        samples.push(evalNonCurvePreview(0));
+        samples.push(evalNonCurvePreview(winSec));
+      }
+      firstSampleT = 0;
+      lastSampleT = winSec;
+    }
+
+    const evalPreviewAt = (tSec) => {
+      if (!isCurve) return evalNonCurvePreview(tSec);
+      const ref = window.RefCurveGuide.evaluate(uiState.excitation, uiState.outerCmd, tSec, uiState.durationSec);
+      const kt = getActiveKt();
+      const curLim = Math.max(0.2, uiState.benchApplied.current_limit_a);
+      const ffOn = window.RefCurveGuide.state.feedforward;
+      const fBlend = Math.abs(ref.vel) < 1e-4 ? 0 : ref.vel / (Math.abs(ref.vel) + 0.05);
+      const estTorque = ffOn ? 0.00075 * twoPi * ref.acc + 0.006 * fBlend : 0;
+      return {
+        t: tSec,
+        iq: null,
+        ref: clamp(estTorque / kt, -curLim, curLim),
+        speedRps: null,
+        speedRef: ctx.encoderValid ? ref.vel : null,
+        posTurns: null,
+        posRef: ctx.encoderValid && uiState.outerCmd === 'pos' ? ref.pos : null,
+        err: null,
+      };
+    };
+
     const limit = Math.max(0.5, uiState.benchApplied.current_limit_a, Math.abs(uiState.iqTarget) * 1.15);
     let iqMax = Math.max(limit, 1.5);
     let spdMax =
@@ -1491,36 +1712,42 @@
 
     let minPos = 0;
     let maxPos = 0;
-    if (isCurve && uiState.outerCmd === 'pos') {
-      const amp = Math.max(0.05, Number(window.RefCurveGuide.state.posAmpTurns) || 0.5);
-      minPos = -amp;
-      maxPos = amp;
-    } else if (activeMode === 'outer' && uiState.outerCmd === 'pos') {
-      minPos = Math.min(0, uiState.posMoveTurns, uiState.simPosGoalTurns);
-      maxPos = Math.max(0, uiState.posMoveTurns, uiState.simPosGoalTurns);
-    } else if (isImpView && window.ImpedanceGuide) {
-      const qRef = window.ImpedanceGuide.state.draft.q_ref;
-      minPos = Math.min(0, qRef);
-      maxPos = Math.max(0, qRef);
+    if (scopeMode !== 'offline') {
+      if (isCurve && uiState.outerCmd === 'pos') {
+        const amp = Math.max(0.05, Number(window.RefCurveGuide.state.posAmpTurns) || 0.5);
+        minPos = -amp;
+        maxPos = amp;
+      } else if (activeMode === 'outer' && uiState.outerCmd === 'pos') {
+        minPos = Math.min(0, uiState.posMoveTurns, uiState.simPosGoalTurns);
+        maxPos = Math.max(0, uiState.posMoveTurns, uiState.simPosGoalTurns);
+      } else if (isImpView && window.ImpedanceGuide) {
+        const qRef = window.ImpedanceGuide.state.draft.q_ref;
+        minPos = uiState.excitation === 'step' ? Math.min(0, -Math.abs(qRef)) : Math.min(0, qRef);
+        maxPos = uiState.excitation === 'step' ? Math.max(0, Math.abs(qRef)) : Math.max(0, qRef);
+      }
     }
 
     let errMaxRaw = uiState.outerCmd === 'vel' ? 0.15 : 0.04;
-    for (let i = 0; i < uiState.history.length; i += 1) {
-      const it = uiState.history[i];
-      if (Math.abs(it.iq) * 1.15 > iqMax) iqMax = Math.abs(it.iq) * 1.15;
-      if (!isOpenView && Math.abs(it.ref) * 1.1 > iqMax) iqMax = Math.abs(it.ref) * 1.1;
-      if (it.speedRps !== null && Math.abs(it.speedRps * spdScale) * 1.15 > spdMax) {
+    for (let i = 0; i < samples.length; i += 1) {
+      const it = samples[i];
+      if (it.iq !== null && Number.isFinite(it.iq) && Math.abs(it.iq) * 1.15 > iqMax) {
+        iqMax = Math.abs(it.iq) * 1.15;
+      }
+      if (!isOpenView && it.ref !== null && Number.isFinite(it.ref) && Math.abs(it.ref) * 1.1 > iqMax) {
+        iqMax = Math.abs(it.ref) * 1.1;
+      }
+      if (it.speedRps !== null && Number.isFinite(it.speedRps) && Math.abs(it.speedRps * spdScale) * 1.15 > spdMax) {
         spdMax = Math.abs(it.speedRps * spdScale) * 1.15;
       }
-      if (it.speedRef !== null && Math.abs(it.speedRef * spdScale) * 1.15 > spdMax) {
+      if (it.speedRef !== null && Number.isFinite(it.speedRef) && Math.abs(it.speedRef * spdScale) * 1.15 > spdMax) {
         spdMax = Math.abs(it.speedRef * spdScale) * 1.15;
       }
-      if (it.posTurns !== null) {
+      if (it.posTurns !== null && Number.isFinite(it.posTurns)) {
         const pv = it.posTurns * posScale;
         if (pv < minPos) minPos = pv;
         if (pv > maxPos) maxPos = pv;
       }
-      if (it.posRef !== null) {
+      if (it.posRef !== null && Number.isFinite(it.posRef)) {
         const prv = it.posRef * posScale;
         if (prv < minPos) minPos = prv;
         if (prv > maxPos) maxPos = prv;
@@ -1555,7 +1782,7 @@
 
     const w = 600;
     const h = 84;
-    const padY = 6;
+    const padY = 7;
     const midY = h / 2;
     const spanY = midY - padY;
 
@@ -1564,57 +1791,125 @@
     const toYPos = (v) => clamp(h - padY - ((v - posLo) / Math.max(0.1, posHi - posLo)) * (h - 2 * padY), padY, h - padY);
     const toYErr = (v) => clamp(midY - (v / errRounded) * spanY, padY, h - padY);
 
-    const iqPts = [];
-    const refPts = [];
-    const spdPts = [];
-    const spdRefPts = [];
-    const posPts = [];
-    const posRefPts = [];
-    const errPts = [];
-    const n = uiState.history.length;
-
-    for (let i = 0; i < n; i += 1) {
-      const x = ((i / Math.max(1, n - 1)) * w).toFixed(1);
-      const item = uiState.history[i];
-      iqPts.push(`${x},${toYIq(item.iq).toFixed(1)}`);
-      if (!isOpenView) refPts.push(`${x},${toYIq(item.ref).toFixed(1)}`);
-      if (item.speedRps !== null) spdPts.push(`${x},${toYSpd(item.speedRps * spdScale).toFixed(1)}`);
-      if (item.speedRef !== null) spdRefPts.push(`${x},${toYSpd(item.speedRef * spdScale).toFixed(1)}`);
-      if (item.posTurns !== null) posPts.push(`${x},${toYPos(item.posTurns * posScale).toFixed(1)}`);
-      if (item.posRef !== null) posRefPts.push(`${x},${toYPos(item.posRef * posScale).toFixed(1)}`);
-      if (hasErrTrack && item.err !== null && Number.isFinite(item.err)) {
-        errPts.push(`${x},${toYErr(item.err).toFixed(1)}`);
+    const buildSeries = (getter, toY, enabled = true) => {
+      if (!enabled || !samples.length) return { points: '', last: null };
+      const pts = [];
+      let prevValid = null;
+      let insertedLeftEdge = false;
+      let last = null;
+      for (let i = 0; i < samples.length; i += 1) {
+        const item = samples[i];
+        const v = getter(item);
+        if (v === null || v === undefined || !Number.isFinite(v)) continue;
+        const t = Number(item.t);
+        if (!Number.isFinite(t)) continue;
+        if (t < startS - 1e-9) {
+          prevValid = { t, v };
+          continue;
+        }
+        if (!insertedLeftEdge && prevValid !== null && t > startS + 1e-9 && t > prevValid.t + 1e-9) {
+          const alpha = clamp((startS - prevValid.t) / (t - prevValid.t), 0, 1);
+          const v0 = prevValid.v + (v - prevValid.v) * alpha;
+          pts.push(`0.0,${toY(v0).toFixed(1)}`);
+        }
+        insertedLeftEdge = true;
+        const x = clamp(((t - startS) / winSec) * w, 0, w);
+        const y = toY(v);
+        pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+        last = {
+          xPct: (x / w) * 100,
+          yPct: (y / h) * 100,
+          t,
+          v,
+        };
       }
+      return { points: pts.join(' '), last };
+    };
+
+    const drawLive = scopeMode === 'trace' || scopeMode === 'frozen';
+    const drawRef = scopeMode !== 'offline' && scopeUi.showRef;
+    const iqSeries = buildSeries((it) => it.iq, toYIq, drawLive && !muted.iq);
+    const refSeries = buildSeries((it) => it.ref, toYIq, drawRef && !isOpenView && !muted.iq);
+    const spdSeries = buildSeries((it) => (it.speedRps !== null ? it.speedRps * spdScale : null), toYSpd, drawLive && !muted.speed);
+    const spdRefSeries = buildSeries((it) => (it.speedRef !== null ? it.speedRef * spdScale : null), toYSpd, drawRef && !muted.speed);
+    const posSeries = buildSeries((it) => (it.posTurns !== null ? it.posTurns * posScale : null), toYPos, drawLive && !muted.pos);
+    const posRefSeries = buildSeries((it) => (it.posRef !== null ? it.posRef * posScale : null), toYPos, drawRef && !muted.pos);
+    const errSeries = buildSeries((it) => it.err, toYErr, hasErrTrack && drawLive && !muted.err);
+
+    const isZeroBased = Math.abs(startS) < 1e-4;
+    const xLabels = [];
+    for (let k = 0; k <= 5; k += 1) {
+      const tk = startS + (winSec * k) / 5;
+      xLabels.push(isZeroBased && Math.abs(tk - Math.round(tk)) < 0.05 ? `${Math.round(tk)}s` : `${tk.toFixed(1)}s`);
     }
 
+    const spdDec = spdRounded < 3 && !Number.isInteger(spdRounded) ? 1 : 0;
+    const errDec = errRounded < 0.1 ? 2 : errRounded < 1 ? 1 : 0;
+    const showPosZero = posLo <= 1e-6 && posHi >= -1e-6;
     const posZeroY = clamp(toYPos(0), padY, h - padY);
-    const winSec = isCurve ? uiState.scopeWindowSec : 30;
-    const fmtWin = (sec) => (Math.abs(sec - Math.round(sec)) < 0.05 ? `${Math.round(sec)}s` : `${sec.toFixed(1)}s`);
-    const xLabels = [`-${fmtWin(winSec)}`, `-${fmtWin((winSec * 2) / 3)}`, `-${fmtWin(winSec / 3)}`, '现在'];
+    const isLiveSweep = scopeMode === 'trace' && (isBusyPhase() || uiState.simFlags.remoteActive);
 
     return {
+      scopeMode,
       isOpenView,
       isImpView,
       isCurve,
       hasErrTrack,
+      encoderValid: ctx.encoderValid,
+      spdScale,
+      posScale,
       spdUnit: isImpView ? 'rad/s' : 'rev/s',
       posUnit: isImpView ? 'rad' : 'rev',
       errUnit: uiState.outerCmd === 'vel' ? 'rev/s' : 'rev',
+      winSec,
+      startS,
+      endS,
+      firstSampleT,
+      lastSampleT,
+      samples,
+      evalPreviewAt,
       iqMax: iqRounded,
       spdMax: spdRounded,
       posLo,
       posMid,
       posHi,
+      showPosZero,
       posZeroY,
       errMax: errRounded,
+      axisIqTop: formatAxisTick(iqRounded, 1),
+      axisIqMid: '0',
+      axisIqBot: formatAxisTick(-iqRounded, 1),
+      axisSpdTop: formatAxisTick(spdRounded, spdDec),
+      axisSpdMid: '0',
+      axisSpdBot: formatAxisTick(-spdRounded, spdDec),
+      axisPosTop: formatAxisTick(posHi, 1),
+      axisPosMid: formatAxisTick(posMid, 1),
+      axisPosBot: formatAxisTick(posLo, 1),
+      axisErrTop: formatAxisTick(errRounded, errDec),
+      axisErrBot: formatAxisTick(-errRounded, errDec),
+      toYIq,
+      toYSpd,
+      toYPos,
+      toYErr,
+      h,
       xLabels,
-      iqPoints: iqPts.join(' '),
-      refPoints: refPts.join(' '),
-      spdPoints: spdPts.join(' '),
-      spdRefPoints: spdRefPts.join(' '),
-      posPoints: posPts.join(' '),
-      posRefPoints: posRefPts.join(' '),
-      errPoints: errPts.join(' '),
+      iqPoints: iqSeries.points,
+      refPoints: refSeries.points,
+      spdPoints: spdSeries.points,
+      spdRefPoints: spdRefSeries.points,
+      posPoints: posSeries.points,
+      posRefPoints: posRefSeries.points,
+      errPoints: errSeries.points,
+      liveHeads: isLiveSweep
+        ? {
+            iq: iqSeries.last,
+            speed: spdSeries.last,
+            pos: posSeries.last,
+            err: errSeries.last,
+          }
+        : { iq: null, speed: null, pos: null, err: null },
+      emptyTitle: ctx.linkDown ? '通信已断开' : '未连接设备',
+      emptyDesc: ctx.linkDown ? '请恢复链路后继续观测波形' : '连接串口 / CAN，或将上方数据来源切换为「模拟」',
     };
   }
 
@@ -1757,25 +2052,28 @@
         : 0;
 
     const isCanImp = ctx.linkMode === 'can';
-    const progressLeft = impG
-      ? uiState.phase === 'running'
-        ? (isCanImp
-            ? `运行中 · CAN ${impG.state.txHz} Hz 续期（余 ${impG.state.watchdogRemainMs} ms）`
-            : `运行中 · 串口 ${impG.state.txHz} Hz 续期 + 200 Hz 推流`)
-        : uiState.phase === 'stopping'
-          ? '降流停机中'
-          : (isCanImp
-              ? `待机 · CAN ${impG.state.txHz} Hz 续期（${impG.WATCHDOG_MS} ms 超时）`
-              : `待机 · 串口 ${impG.state.txHz} Hz 续期 + 200 Hz 推流`)
-      : uiState.phase === 'running'
-        ? uiState.durationMode === 'timed'
-          ? `运行中 · ${Math.round(progressPct)}%`
-          : `运行中 · 心跳间隔 ${uiState.lastHeartbeatAgoMs} ms`
-        : uiState.phase === 'stopping'
-          ? '降流停机中'
-          : uiState.durationMode === 'timed'
-            ? `待机 · 定时 ${formatNumber(uiState.durationSec)} s`
-            : '待机 · 连续模式';
+    const presetDurDesc = uiState.durationMode === 'timed' ? `定时 ${formatNumber(uiState.durationSec)} s` : '连续模式';
+    const progressLeft = ctx.linkDown
+      ? '通信已断开 · 请恢复链路'
+      : ctx.disconnected
+        ? `未连接 · 预设${presetDurDesc}`
+        : impG
+          ? uiState.phase === 'running'
+            ? (isCanImp
+                ? `运行中 · CAN ${impG.state.txHz} Hz 续期（余 ${impG.state.watchdogRemainMs} ms）`
+                : `运行中 · 串口 ${impG.state.txHz} Hz 续期 + 200 Hz 推流`)
+            : uiState.phase === 'stopping'
+              ? '降流停机中'
+              : (isCanImp
+                  ? `待机 · CAN ${impG.state.txHz} Hz 续期（${impG.WATCHDOG_MS} ms 超时）`
+                  : `待机 · 串口 ${impG.state.txHz} Hz 续期 + 200 Hz 推流`)
+          : uiState.phase === 'running'
+            ? uiState.durationMode === 'timed'
+              ? `运行中 · ${Math.round(progressPct)}%`
+              : `运行中 · 心跳间隔 ${uiState.lastHeartbeatAgoMs} ms`
+            : uiState.phase === 'stopping'
+              ? '降流停机中'
+              : `待机 · ${presetDurDesc}`;
 
     const progressRight = impG
       ? `${formatNumber(uiState.benchApplied.current_limit_a)} A 限流 / ${formatNumber(uiState.outerApplied.torque_limit_nm)} N·m 限矩`
@@ -1831,30 +2129,46 @@
         ? `台架 ${formatNumber(uiState.benchApplied.bus_voltage_v)} V · 跳闸 ${formatNumber(uiState.benchApplied.trip_current_a)} A · ${formatNumber(uiState.benchApplied.pole_pairs, { integer: true })} pp${benchSuffix}`
         : `台架 ${formatNumber(uiState.benchApplied.bus_voltage_v)} V · 限流 ${formatNumber(uiState.benchApplied.current_limit_a)} A · 跳闸 ${formatNumber(uiState.benchApplied.trip_current_a)} A · ${formatNumber(uiState.benchApplied.pole_pairs, { integer: true })} pp · Kt ${formatNumber(uiState.benchApplied.torque_constant_nm_per_a)} N·m/A${benchSuffix}`;
 
-    const trackIqVal = ctx.offline
-      ? '--'
-      : runningMode === 'open'
-        ? `${formatSigned(uiState.currentIq, 2)} A · Vq ${formatSigned(uiState.currentVq, 1)} V`
-        : `${formatSigned(uiState.currentIq, 2)} A`;
-    const trackSpdVal = ctx.offline
-      ? '--'
-      : ctx.encoderValid
-        ? isImp ? `${formatSigned(uiState.currentSpeedRps * twoPi, 1)} rad/s` : `${formatSigned(uiState.currentSpeedRps, 1)} rev/s`
-        : '无反馈';
-    const trackPosVal = ctx.offline
-      ? '--'
-      : ctx.encoderValid
-        ? isImp ? `${formatSigned(uiState.simPosTurns * twoPi, 2)} rad` : `${formatSigned(uiState.simPosTurns, 2)} rev`
-        : '无反馈';
-    const lastHist = uiState.history.length ? uiState.history[uiState.history.length - 1] : null;
-    const trackErrVal = ctx.offline || !ctx.encoderValid || !lastHist || !Number.isFinite(lastHist.err)
-      ? '--'
-      : uiState.outerCmd === 'vel'
-        ? `${formatSigned(lastHist.err, 2)} rev/s`
-        : `${formatSigned(lastHist.err, 3)} rev`;
+    const activeCurve = runningMode === 'outer' && isCurveExcitation(uiState.excitation) && Boolean(window.RefCurveGuide);
+    const impTxHz = window.ImpedanceGuide?.state?.txHz || 50;
+    const scopeSample = ctx.linkDown
+      ? `${linkTextMap[ctx.linkMode] || '串口'}已断开`
+      : ctx.disconnected
+        ? `${linkTextMap[ctx.linkMode] || '串口'}未连接`
+        : activeCurve
+          ? (ctx.linkMode === 'demo' ? '50 Hz 演练 · 1 kHz 外环' : '1 kHz 板载外环')
+          : isImp
+            ? (ctx.linkMode === 'demo' ? '5 Hz 演练' : ctx.linkMode === 'can' ? `CAN ${impTxHz} Hz` : '串口 200 Hz 推流')
+            : (ctx.linkMode === 'demo' ? '5 Hz 演练' : ctx.linkMode === 'can' ? 'CAN 遥测' : '串口遥测');
+
+    const scopeTitle = ctx.linkDown
+      ? (uiState.hasRunTrace ? '连接断开 · 保留波形' : '连接断开')
+      : ctx.disconnected
+        ? '未连接'
+        : scopeUi.frozen
+          ? '已定格'
+          : ctx.unknown || uiState.phase === 'uncertain'
+            ? '状态未知 · 保留波形'
+            : isBusyPhase() || uiState.simFlags.remoteActive
+              ? '采集中'
+              : uiState.hasRunTrace
+                ? '上次运行'
+                : '待机 · 目标预览';
+
+    const scopeDotState = ctx.linkDown || uiState.phase === 'fault'
+      ? 'is-fault'
+      : scopeUi.frozen
+        ? 'is-frozen'
+        : isBusyPhase() || uiState.simFlags.remoteActive
+          ? 'is-running'
+          : !ctx.disconnected && !ctx.unknown && uiState.phase === 'idle' && !uiState.hasRunTrace
+            ? 'is-preview'
+            : '';
 
     return {
-      scopeTitle: ctx.linkDown ? '连接断开 · 保留记录' : ctx.disconnected ? '未连接' : ctx.unknown || uiState.phase === 'uncertain' ? '输出未知 · 保留记录' : isBusyPhase() ? '运行记录' : uiState.hasRunTrace ? '上次运行' : '待机预览',
+      scopeTitle,
+      scopeSample,
+      scopeDotState,
       kpiIq,
       kpiIqSub,
       kpiSpeed,
@@ -1880,11 +2194,184 @@
       faultLimitText,
       linkEncText,
       benchSummary,
-      trackIqVal,
-      trackSpdVal,
-      trackPosVal,
-      trackErrVal,
     };
+  }
+
+  /** 根据悬停或锁定比例刷新三轨同步游标、采样圆点与不遮挡读数徽章。 */
+  function updateScopeCursorDom(geomArg, snapArg) {
+    const scopeEl = document.querySelector('.spin-scope');
+    if (!scopeEl) return;
+    const geom = geomArg || computeChartGeometry();
+    const snap = snapArg || buildStatusSnapshot();
+    const rawRatio = scopeUi.lockedRatio !== null ? scopeUi.lockedRatio : scopeUi.hoverRatio;
+    const cursorActive = geom.scopeMode !== 'offline' && rawRatio !== null && Number.isFinite(rawRatio);
+
+    const footNormal = scopeEl.querySelector('[data-spin-live="progressLeft"]');
+    const footCursor = scopeEl.querySelector('[data-scope-cursor-status]');
+    const hairNodes = scopeEl.querySelectorAll('[data-scope-hair]');
+    const dotNodes = scopeEl.querySelectorAll('[data-scope-dot]');
+    const badgeNodes = scopeEl.querySelectorAll('[data-scope-badge]');
+
+    if (!cursorActive) {
+      if (footNormal) {
+        footNormal.hidden = false;
+        if (footNormal.textContent !== snap.progressLeft) footNormal.textContent = snap.progressLeft;
+      }
+      if (footCursor) footCursor.hidden = true;
+      for (let i = 0; i < hairNodes.length; i += 1) hairNodes[i].hidden = true;
+      for (let i = 0; i < dotNodes.length; i += 1) dotNodes[i].hidden = true;
+      for (let i = 0; i < badgeNodes.length; i += 1) badgeNodes[i].hidden = true;
+      return;
+    }
+
+    const ratio = clamp(rawRatio, 0, 1);
+    const tCursor = geom.startS + ratio * geom.winSec;
+    let xPct = ratio * 100;
+    let tDisplay = tCursor;
+    let pt = null;
+    let sampled = false;
+
+    if (geom.scopeMode === 'preview') {
+      pt = geom.evalPreviewAt(tCursor);
+      sampled = true;
+    } else if (geom.samples.length > 0) {
+      const tol = Math.max(0.18, geom.winSec * 0.025);
+      if (tCursor >= geom.firstSampleT - tol && tCursor <= geom.lastSampleT + tol) {
+        // 样点按时间戳单调排列，二分查找最接近指针时刻的采样点。
+        const arr = geom.samples;
+        let lo = 0;
+        let hi = arr.length - 1;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (arr[mid].t < tCursor) lo = mid + 1;
+          else hi = mid;
+        }
+        let bestIdx = lo;
+        if (lo > 0 && Math.abs(arr[lo - 1].t - tCursor) < Math.abs(arr[lo].t - tCursor)) {
+          bestIdx = lo - 1;
+        }
+        pt = arr[bestIdx];
+        tDisplay = Number(pt.t) || 0;
+        xPct = clamp(((tDisplay - geom.startS) / geom.winSec) * 100, 0, 100);
+        sampled = true;
+      }
+    }
+
+    const isLocked = scopeUi.lockedRatio !== null;
+    const isFlipLeft = xPct > 60;
+    const xPctText = `${xPct.toFixed(3)}%`;
+
+    if (footNormal) footNormal.hidden = true;
+    if (footCursor) {
+      footCursor.hidden = false;
+      footCursor.className = `spin-cursor-chip${isLocked ? ' is-locked' : ''}`;
+      const suffix = geom.scopeMode === 'preview'
+        ? '目标预览'
+        : sampled
+          ? (isLocked ? '点击解锁 (Esc)' : '点击画布锁定')
+          : '待采样';
+      footCursor.textContent = `${isLocked ? '锁定' : '游标'} t = ${tDisplay.toFixed(2)} s · ${suffix}`;
+    }
+
+    const tracks = [
+      {
+        key: 'iq',
+        muted: Boolean(scopeUi.mutedTracks.iq),
+        encOk: true,
+        meas: pt && pt.iq !== null && Number.isFinite(pt.iq) ? pt.iq : null,
+        ref: !geom.isOpenView && scopeUi.showRef && pt && pt.ref !== null && Number.isFinite(pt.ref) ? pt.ref : null,
+        vq: geom.isOpenView && pt && pt.ref !== null && Number.isFinite(pt.ref) ? pt.ref : null,
+        toY: geom.toYIq,
+        digits: 2,
+        refDigits: 2,
+        unit: 'A',
+      },
+      {
+        key: 'speed',
+        muted: Boolean(scopeUi.mutedTracks.speed),
+        encOk: geom.encoderValid,
+        meas: pt && pt.speedRps !== null && Number.isFinite(pt.speedRps) ? pt.speedRps * geom.spdScale : null,
+        ref: scopeUi.showRef && pt && pt.speedRef !== null && Number.isFinite(pt.speedRef) ? pt.speedRef * geom.spdScale : null,
+        toY: geom.toYSpd,
+        digits: 1,
+        refDigits: 1,
+        unit: geom.spdUnit,
+      },
+      {
+        key: 'pos',
+        muted: Boolean(scopeUi.mutedTracks.pos),
+        encOk: geom.encoderValid,
+        meas: pt && pt.posTurns !== null && Number.isFinite(pt.posTurns) ? pt.posTurns * geom.posScale : null,
+        ref: scopeUi.showRef && pt && pt.posRef !== null && Number.isFinite(pt.posRef) ? pt.posRef * geom.posScale : null,
+        toY: geom.toYPos,
+        digits: 2,
+        refDigits: 2,
+        unit: geom.posUnit,
+      },
+      {
+        key: 'err',
+        muted: Boolean(scopeUi.mutedTracks.err),
+        encOk: geom.encoderValid,
+        meas: pt && pt.err !== null && Number.isFinite(pt.err) ? pt.err : null,
+        ref: null,
+        toY: geom.toYErr,
+        digits: uiState.outerCmd === 'vel' ? 2 : 3,
+        refDigits: 2,
+        unit: geom.errUnit,
+      },
+    ];
+
+    for (let i = 0; i < tracks.length; i += 1) {
+      const tr = tracks[i];
+      const canvas = scopeEl.querySelector(`[data-scope-canvas="${tr.key}"]`);
+      if (!canvas) continue;
+      const hair = canvas.querySelector('[data-scope-hair]');
+      const dot = canvas.querySelector(`[data-scope-dot="${tr.key}"]`);
+      const badge = canvas.querySelector(`[data-scope-badge="${tr.key}"]`);
+
+      if (hair) {
+        hair.hidden = tr.muted;
+        hair.classList.toggle('is-locked', isLocked);
+        hair.style.left = xPctText;
+      }
+
+      const dotVal = !tr.muted && sampled ? (tr.meas !== null ? tr.meas : tr.ref) : null;
+      if (dot) {
+        if (dotVal !== null && Number.isFinite(dotVal)) {
+          dot.hidden = false;
+          dot.classList.toggle('is-ref', tr.meas === null);
+          dot.style.left = xPctText;
+          dot.style.top = `${((tr.toY(dotVal) / geom.h) * 100).toFixed(3)}%`;
+        } else {
+          dot.hidden = true;
+        }
+      }
+
+      if (badge) {
+        badge.hidden = tr.muted;
+        badge.classList.toggle('is-left', isFlipLeft);
+        if (isFlipLeft) {
+          badge.style.left = '';
+          badge.style.right = `calc(100% - ${xPctText} + 8px)`;
+        } else {
+          badge.style.right = '';
+          badge.style.left = `calc(${xPctText} + 8px)`;
+        }
+        let text = '--';
+        if (!tr.encOk) {
+          text = '无编码器';
+        } else if (!sampled) {
+          text = '待采样';
+        } else if (tr.meas !== null) {
+          text = `${formatSigned(tr.meas, tr.digits)} ${tr.unit}`;
+          if (tr.ref !== null) text += ` · 目标 ${formatSigned(tr.ref, tr.refDigits)}`;
+          else if (tr.vq !== null && Number.isFinite(tr.vq)) text += ` · Vq ${formatSigned(tr.vq, 1)} V`;
+        } else if (tr.ref !== null) {
+          text = `目标预览 ${formatSigned(tr.ref, tr.refDigits)} ${tr.unit}`;
+        }
+        if (badge.textContent !== text) badge.textContent = text;
+      }
+    }
   }
 
   function getParamsBadgeInfo() {
@@ -1897,8 +2384,12 @@
   function patchLiveDom() {
     const snap = buildStatusSnapshot();
     const geom = computeChartGeometry();
+    const liveActive = isBusyPhase() || uiState.simFlags.remoteActive;
+    const runningMode = uiState.activeMode || (isImpSelected() ? 'impedance' : uiState.mode);
+    const showKpiProg = uiState.durationMode === 'timed' && runningMode !== 'impedance';
 
     setLiveText('scopeTitle', snap.scopeTitle);
+    setLiveText('scopeSample', snap.scopeSample);
     setLiveText('kpiIq', snap.kpiIq);
     setLiveText('kpiIqSub', snap.kpiIqSub);
     setLiveText('kpiSpeed', snap.kpiSpeed);
@@ -1907,10 +2398,6 @@
     setLiveText('kpiPosSub', snap.kpiPosSub);
     setLiveText('kpiBridge', snap.kpiBridge);
     setLiveText('kpiBridgeSub', snap.kpiBridgeSub);
-    setLiveText('trackIqVal', snap.trackIqVal);
-    setLiveText('trackSpdVal', snap.trackSpdVal);
-    setLiveText('trackPosVal', snap.trackPosVal);
-    setLiveText('trackErrVal', snap.trackErrVal);
     setLiveText('iqMeterVal', snap.iqMeterVal);
     setLiveText('auxMeterLabel', snap.auxLabel);
     setLiveText('auxMeterVal', snap.auxVal);
@@ -1930,6 +2417,40 @@
     const bridgeNode = document.querySelector('[data-spin-live="kpiBridge"]');
     if (bridgeNode) {
       bridgeNode.className = `spin-metric-val ${snap.kpiBridgeTone}`.trim();
+    }
+
+    const kpiProg = document.querySelector('[data-spin-live="kpiProgress"]');
+    const kpiProgFill = document.querySelector('[data-spin-live="kpiProgressFill"]');
+    if (kpiProg) kpiProg.hidden = !showKpiProg;
+    if (kpiProgFill) kpiProgFill.style.width = `${snap.progressPct.toFixed(1)}%`;
+
+    const scopeDot = document.querySelector('[data-spin-live="scopeDot"]');
+    if (scopeDot) {
+      scopeDot.className = `spin-live-dot ${snap.scopeDotState}`.trim();
+    }
+
+    const refBtn = document.querySelector('[data-scope-action="toggle-ref"]');
+    if (refBtn) {
+      refBtn.classList.toggle('is-on', scopeUi.showRef);
+      refBtn.setAttribute('aria-pressed', String(scopeUi.showRef));
+    }
+
+    const freezeBtn = document.querySelector('[data-scope-action="toggle-freeze"]');
+    if (freezeBtn) {
+      freezeBtn.disabled = !(liveActive || scopeUi.frozen);
+      freezeBtn.classList.toggle('is-frozen', scopeUi.frozen);
+      freezeBtn.textContent = scopeUi.frozen ? '继续' : '定格';
+    }
+
+    const clearBtn = document.querySelector('[data-scope-action="clear-trace"]');
+    if (clearBtn) {
+      clearBtn.disabled = !(uiState.hasRunTrace || scopeUi.frozen || scopeUi.lockedRatio !== null);
+    }
+
+    const winBtns = document.querySelectorAll('[data-scope-window]');
+    for (let i = 0; i < winBtns.length; i += 1) {
+      const sec = Number(winBtns[i].getAttribute('data-scope-window'));
+      winBtns[i].classList.toggle('active', sec === geom.winSec);
     }
 
     // 裕量仪条更新
@@ -1979,38 +2500,60 @@
       applyRamBtn.disabled = !canEditRam() || !benchDirty;
     }
 
-    const bar = document.querySelector('[data-spin-live="progressBar"]');
-    if (bar) {
-      const runningMode = uiState.activeMode || (isImpSelected() ? 'impedance' : uiState.mode);
-      if (uiState.phase === 'running' && (uiState.durationMode === 'continuous' || runningMode === 'impedance')) {
-        bar.className = 'spin-progress-fill is-continuous';
-        bar.style.width = '100%';
-      } else {
-        bar.className = 'spin-progress-fill';
-        bar.style.width = `${snap.progressPct.toFixed(1)}%`;
+    setLiveText('axisIqTop', geom.axisIqTop);
+    setLiveText('axisIqMid', geom.axisIqMid);
+    setLiveText('axisIqBot', geom.axisIqBot);
+    setLiveText('axisSpdTop', geom.axisSpdTop);
+    setLiveText('axisSpdMid', geom.axisSpdMid);
+    setLiveText('axisSpdBot', geom.axisSpdBot);
+    setLiveText('axisSpdUnit', geom.spdUnit);
+    setLiveText('axisPosTop', geom.axisPosTop);
+    setLiveText('axisPosMid', geom.axisPosMid);
+    setLiveText('axisPosBot', geom.axisPosBot);
+    setLiveText('axisPosUnit', geom.posUnit);
+    setLiveText('axisErrTop', geom.axisErrTop);
+    setLiveText('axisErrBot', geom.axisErrBot);
+    setLiveText('axisErrUnit', geom.errUnit);
+    for (let i = 0; i < 6; i += 1) {
+      setLiveText(`xAxis${i}`, geom.xLabels[i] ?? '');
+    }
+
+    const trackKeys = ['iq', 'speed', 'pos', 'err'];
+    for (let i = 0; i < trackKeys.length; i += 1) {
+      const tk = trackKeys[i];
+      const muted = Boolean(scopeUi.mutedTracks[tk]);
+      const row = document.querySelector(`[data-scope-track="${tk}"]`);
+      if (row) row.classList.toggle('is-muted', muted);
+      const muteBtn = document.querySelector(`[data-scope-mute="${tk}"]`);
+      if (muteBtn) {
+        muteBtn.classList.toggle('is-muted', muted);
+        muteBtn.setAttribute('aria-pressed', String(!muted));
+      }
+      const headDot = document.querySelector(`[data-scope-head="${tk}"]`);
+      const pt = geom.liveHeads[tk];
+      if (headDot) {
+        if (pt && !muted) {
+          headDot.hidden = false;
+          headDot.style.left = `${clamp(pt.xPct, 0.7, 99.3).toFixed(3)}%`;
+          headDot.style.top = `${pt.yPct.toFixed(3)}%`;
+        } else {
+          headDot.hidden = true;
+        }
       }
     }
 
-    const iqUnit = 'A';
-    setLiveText('axisIqTop', `+${geom.iqMax.toFixed(1)} ${iqUnit}`);
-    setLiveText('axisIqMid', '0');
-    setLiveText('axisIqBot', `-${geom.iqMax.toFixed(1)}`);
-    setLiveText('axisSpdTop', `+${geom.spdMax} ${geom.spdUnit}`);
-    setLiveText('axisSpdMid', '0');
-    setLiveText('axisSpdBot', `-${geom.spdMax}`);
-    setLiveText('axisPosTop', `${geom.posHi.toFixed(1)} ${geom.posUnit}`);
-    setLiveText('axisPosMid', `${geom.posMid.toFixed(1)}`);
-    setLiveText('axisPosBot', `${geom.posLo.toFixed(1)}`);
-    setLiveText('axisErrTop', `+${geom.errMax} ${geom.errUnit}`);
-    setLiveText('axisErrBot', `-${geom.errMax}`);
-    setLiveText('xAxis0', geom.xLabels[0]);
-    setLiveText('xAxis1', geom.xLabels[1]);
-    setLiveText('xAxis2', geom.xLabels[2]);
-    setLiveText('xAxis3', geom.xLabels[3]);
-    setLiveText('trackSpdTag', `转速 (${geom.spdUnit})`);
-    setLiveText('trackPosTag', geom.isImpView ? '位置 / q_ref (rad)' : `位置 (${geom.posUnit})`);
-    setLiveText('trackErrTag', uiState.outerCmd === 'vel' ? '速度误差 e_vel (rev/s)' : '位置误差 e_pos (rev)');
+    const noEncSpd = document.querySelector('[data-scope-noenc="speed"]');
+    const noEncPos = document.querySelector('[data-scope-noenc="pos"]');
+    const showNoEnc = geom.scopeMode !== 'offline' && !geom.encoderValid;
+    if (noEncSpd) noEncSpd.hidden = !showNoEnc;
+    if (noEncPos) noEncPos.hidden = !showNoEnc;
 
+    const emptyBox = document.querySelector('[data-scope-empty]');
+    if (emptyBox) emptyBox.hidden = geom.scopeMode !== 'offline';
+    setLiveText('emptyTitle', geom.emptyTitle);
+    setLiveText('emptyDesc', geom.emptyDesc);
+
+    const ctx = getHostContext();
     if (isImpSelected() && window.ImpedanceGuide) {
       window.ImpedanceGuide.patchLiveDom({
         phase: uiState.phase,
@@ -2045,33 +2588,28 @@
     }
 
     const iqLine = document.querySelector('[data-spin-svg="iq"]');
-
     const refLine = document.querySelector('[data-spin-svg="ref"]');
     const spdLine = document.querySelector('[data-spin-svg="speed"]');
-
     const spdRefLine = document.querySelector('[data-spin-svg="speedRef"]');
     const posLine = document.querySelector('[data-spin-svg="pos"]');
-
     const posRefLine = document.querySelector('[data-spin-svg="posRef"]');
     const posZero = document.querySelector('[data-spin-svg="posZero"]');
     const errLine = document.querySelector('[data-spin-svg="err"]');
 
     if (iqLine) iqLine.setAttribute('points', geom.iqPoints);
-
-    if (refLine) {
-      refLine.setAttribute('points', geom.refPoints);
-    }
+    if (refLine) refLine.setAttribute('points', geom.refPoints);
     if (spdLine) spdLine.setAttribute('points', geom.spdPoints);
-
     if (spdRefLine) spdRefLine.setAttribute('points', geom.spdRefPoints);
     if (posLine) posLine.setAttribute('points', geom.posPoints);
-
     if (posRefLine) posRefLine.setAttribute('points', geom.posRefPoints);
     if (posZero) {
+      posZero.style.display = geom.showPosZero ? '' : 'none';
       posZero.setAttribute('y1', geom.posZeroY.toFixed(1));
       posZero.setAttribute('y2', geom.posZeroY.toFixed(1));
     }
     if (errLine) errLine.setAttribute('points', geom.errPoints);
+
+    updateScopeCursorDom(geom, snap);
 
     const startBtn = document.querySelector('[data-spin-action="start"]');
     if (startBtn) {
@@ -2622,12 +3160,160 @@
   function renderScopePane() {
     const snap = buildStatusSnapshot();
     const geom = computeChartGeometry();
-    const iqUnit = 'A';
     const runningMode = uiState.activeMode || (isImpSelected() ? 'impedance' : uiState.mode);
-    const isRunning = uiState.phase === 'running' || uiState.simFlags.remoteActive;
-    const isContRun = uiState.phase === 'running' && (uiState.durationMode === 'continuous' || runningMode === 'impedance');
+    const liveActive = isBusyPhase() || uiState.simFlags.remoteActive;
+    const showKpiProg = uiState.durationMode === 'timed' && runningMode !== 'impedance';
+    const canFreeze = liveActive || scopeUi.frozen;
+    const canClear = uiState.hasRunTrace || scopeUi.frozen || scopeUi.lockedRatio !== null;
+    const showNoEnc = geom.scopeMode !== 'offline' && !geom.encoderValid;
 
-    return `
+    const winButtonsHtml = SCOPE_WINDOWS.map(
+      (sec) =>
+        `<button type="button" class="${geom.winSec === sec ? 'active' : ''}" data-scope-window="${sec}">${sec}s</button>`,
+    ).join('');
+
+    const renderTrackHtml = (opts) => {
+      const muted = Boolean(scopeUi.mutedTracks[opts.key]);
+      const head = opts.head;
+      const headHidden = !head || muted ? ' hidden' : '';
+      const headStyle = head && !muted ? ` style="left:${clamp(head.xPct, 0.7, 99.3).toFixed(3)}%;top:${head.yPct.toFixed(3)}%"` : '';
+      const extraNoEnc = opts.noEncTag
+        ? `<span class="spin-track-hint" data-scope-noenc="${opts.key}"${showNoEnc ? '' : ' hidden'}>无编码器反馈</span>`
+        : '';
+      return `
+        <div class="spin-track${muted ? ' is-muted' : ''}" data-scope-track="${opts.key}">
+          <div class="spin-track-axis is-${opts.key}">
+            <button type="button" class="spin-axis-meta${muted ? ' is-muted' : ''}" data-scope-mute="${opts.key}" aria-pressed="${!muted}" title="点击隐藏或恢复「${escAttr(opts.label)}」通道">
+              <strong>${esc(opts.label)}</strong>
+              <small data-spin-live="${opts.unitKey}">${esc(opts.unit)}</small>
+            </button>
+            <div class="spin-axis-ticks">
+              <span data-spin-live="${opts.topKey}">${esc(opts.topVal)}</span>
+              <span data-spin-live="${opts.midKey}">${esc(opts.midVal)}</span>
+              <span data-spin-live="${opts.botKey}">${esc(opts.botVal)}</span>
+            </div>
+          </div>
+          <div class="spin-track-canvas" data-scope-canvas="${opts.key}">
+            <svg class="spin-svg" viewBox="0 0 600 84" preserveAspectRatio="none" aria-label="${escAttr(opts.ariaLabel)}">
+              <line class="spin-grid-line" x1="0" y1="7" x2="600" y2="7" />
+              ${
+                opts.customZero
+                  ? `<line class="spin-grid-line" x1="0" y1="42" x2="600" y2="42" />
+                     <line data-spin-svg="posZero" class="spin-zero-line" x1="0" y1="${geom.posZeroY.toFixed(1)}" x2="600" y2="${geom.posZeroY.toFixed(1)}" style="${geom.showPosZero ? '' : 'display:none'}" />`
+                  : '<line class="spin-zero-line" x1="0" y1="42" x2="600" y2="42" />'
+              }
+              <line class="spin-grid-line" x1="0" y1="77" x2="600" y2="77" />
+              <line class="spin-grid-line" x1="120" y1="0" x2="120" y2="84" />
+              <line class="spin-grid-line" x1="240" y1="0" x2="240" y2="84" />
+              <line class="spin-grid-line" x1="360" y1="0" x2="360" y2="84" />
+              <line class="spin-grid-line" x1="480" y1="0" x2="480" y2="84" />
+              ${opts.refSvg ? `<polyline data-spin-svg="${opts.refSvg}" class="${opts.refCls}" points="${escAttr(opts.refPoints)}" />` : ''}
+              <polyline data-spin-svg="${opts.svg}" class="${opts.lineCls}" points="${escAttr(opts.points)}" />
+            </svg>
+            ${extraNoEnc}
+            <i class="spin-head-dot is-${opts.key}" data-scope-head="${opts.key}"${headHidden}${headStyle}></i>
+            <div class="spin-cursor-hair" data-scope-hair hidden></div>
+            <i class="spin-cursor-dot is-${opts.key}" data-scope-dot="${opts.key}" hidden></i>
+            <div class="spin-cursor-badge is-${opts.key}" data-scope-badge="${opts.key}" hidden></div>
+          </div>
+        </div>
+      `;
+    };
+
+    const tracksHtml = [
+      renderTrackHtml({
+        key: 'iq',
+        label: '电流 Iq',
+        unit: 'A',
+        unitKey: 'axisIqUnit',
+        topKey: 'axisIqTop',
+        midKey: 'axisIqMid',
+        botKey: 'axisIqBot',
+        topVal: geom.axisIqTop,
+        midVal: geom.axisIqMid,
+        botVal: geom.axisIqBot,
+        ariaLabel: '电流波形',
+        svg: 'iq',
+        lineCls: 'spin-line-iq',
+        points: geom.iqPoints,
+        refSvg: 'ref',
+        refCls: 'spin-line-ref',
+        refPoints: geom.refPoints,
+        head: geom.liveHeads.iq,
+        customZero: false,
+        noEncTag: false,
+      }),
+      renderTrackHtml({
+        key: 'speed',
+        label: '转速',
+        unit: geom.spdUnit,
+        unitKey: 'axisSpdUnit',
+        topKey: 'axisSpdTop',
+        midKey: 'axisSpdMid',
+        botKey: 'axisSpdBot',
+        topVal: geom.axisSpdTop,
+        midVal: geom.axisSpdMid,
+        botVal: geom.axisSpdBot,
+        ariaLabel: '转速波形',
+        svg: 'speed',
+        lineCls: 'spin-line-speed',
+        points: geom.spdPoints,
+        refSvg: 'speedRef',
+        refCls: 'spin-line-speed-ref',
+        refPoints: geom.spdRefPoints,
+        head: geom.liveHeads.speed,
+        customZero: false,
+        noEncTag: true,
+      }),
+      renderTrackHtml({
+        key: 'pos',
+        label: geom.isImpView ? '位置 q' : '位置',
+        unit: geom.posUnit,
+        unitKey: 'axisPosUnit',
+        topKey: 'axisPosTop',
+        midKey: 'axisPosMid',
+        botKey: 'axisPosBot',
+        topVal: geom.axisPosTop,
+        midVal: geom.axisPosMid,
+        botVal: geom.axisPosBot,
+        ariaLabel: '位置波形',
+        svg: 'pos',
+        lineCls: 'spin-line-pos',
+        points: geom.posPoints,
+        refSvg: 'posRef',
+        refCls: 'spin-line-pos-ref',
+        refPoints: geom.posRefPoints,
+        head: geom.liveHeads.pos,
+        customZero: true,
+        noEncTag: true,
+      }),
+      geom.hasErrTrack
+        ? renderTrackHtml({
+            key: 'err',
+            label: uiState.outerCmd === 'vel' ? '速度误差' : '位置误差',
+            unit: geom.errUnit,
+            unitKey: 'axisErrUnit',
+            topKey: 'axisErrTop',
+            midKey: 'axisErrMid',
+            botKey: 'axisErrBot',
+            topVal: geom.axisErrTop,
+            midVal: '0',
+            botVal: geom.axisErrBot,
+            ariaLabel: '跟随误差波形',
+            svg: 'err',
+            lineCls: 'spin-line-err',
+            points: geom.errPoints,
+            refSvg: '',
+            refCls: '',
+            refPoints: '',
+            head: geom.liveHeads.err,
+            customZero: false,
+            noEncTag: false,
+          })
+        : '',
+    ].join('');
+
+    const scopeHtml = `
       <div class="spin-pane-scope">
         <div class="spin-readout-bar">
           <div class="spin-metric">
@@ -2645,26 +3331,31 @@
             <div class="spin-metric-val" data-spin-live="kpiPos">${esc(snap.kpiPos)}</div>
             <div class="spin-metric-sub" data-spin-live="kpiPosSub">${esc(snap.kpiPosSub)}</div>
           </div>
-          <div class="spin-metric">
+          <div class="spin-metric is-bridge">
             <div class="spin-metric-label"><span>输出与计时</span></div>
             <div class="spin-metric-val ${escAttr(snap.kpiBridgeTone)}" data-spin-live="kpiBridge">${esc(snap.kpiBridge)}</div>
             <div class="spin-metric-sub" data-spin-live="kpiBridgeSub">${esc(snap.kpiBridgeSub)}</div>
+            <div class="spin-kpi-progress" data-spin-live="kpiProgress"${showKpiProg ? '' : ' hidden'}>
+              <div class="spin-kpi-progress-fill" data-spin-live="kpiProgressFill" style="width:${snap.progressPct.toFixed(1)}%"></div>
+            </div>
           </div>
         </div>
 
         <div class="spin-scope">
           <div class="spin-scope-head">
             <div class="spin-scope-title">
-              <i class="spin-live-dot ${isRunning ? 'is-running' : ''}"></i>
+              <i class="spin-live-dot ${escAttr(snap.scopeDotState)}" data-spin-live="scopeDot"></i>
               <span data-spin-live="scopeTitle">${esc(snap.scopeTitle)}</span>
-              <span class="spin-scope-sample">${geom.isCurve ? `${uiState.scopeWindowSec}s · 1 kHz 外环` : '30 s · 5 Hz 演练状态'}</span>
+              <span class="spin-scope-sample" data-spin-live="scopeSample">${esc(snap.scopeSample)}</span>
             </div>
-            <div class="spin-legend">
-              <span class="spin-legend-item"><i class="spin-swatch is-iq"></i>电流</span>
-              <span class="spin-legend-item"><i class="spin-swatch is-speed"></i>转速</span>
-              <span class="spin-legend-item"><i class="spin-swatch is-pos"></i>位置</span>
-              ${geom.hasErrTrack ? '<span class="spin-legend-item"><i class="spin-swatch is-err"></i>误差</span>' : ''}
-              <span class="spin-legend-item"><i class="spin-swatch is-target"></i>参考（虚线）</span>
+            <div class="spin-scope-tools">
+              <button type="button" class="spin-scope-btn${scopeUi.showRef ? ' is-on' : ''}" data-scope-action="toggle-ref" aria-pressed="${scopeUi.showRef}" title="显示或隐藏各轨目标参考虚线">
+                <i class="spin-swatch is-target"></i>
+                <span>参考线</span>
+              </button>
+              <div class="segmented spin-scope-seg" role="group" aria-label="时间窗长度">${winButtonsHtml}</div>
+              <button type="button" class="spin-scope-btn${scopeUi.frozen ? ' is-frozen' : ''}" data-scope-action="toggle-freeze" ${canFreeze ? '' : 'disabled'} title="冻结当前采集画面，不中断电机运行">${scopeUi.frozen ? '继续' : '定格'}</button>
+              <button type="button" class="spin-scope-btn" data-scope-action="clear-trace" ${canClear ? '' : 'disabled'} title="清除当前保留的波形记录">清空</button>
             </div>
           </div>
 
@@ -2688,111 +3379,31 @@
           }
 
           <div class="spin-tracks ${geom.hasErrTrack ? 'has-error-track' : ''}">
-            <div class="spin-track">
-              <div class="spin-track-axis">
-                <span data-spin-live="axisIqTop">+${geom.iqMax.toFixed(1)} ${iqUnit}</span>
-                <span data-spin-live="axisIqMid">0</span>
-                <span data-spin-live="axisIqBot">-${geom.iqMax.toFixed(1)}</span>
-              </div>
-              <div class="spin-track-canvas">
-                <span class="spin-track-tag">${geom.isOpenView ? '电流 Iq (A)' : '电流 Iq / 参考 (A)'}</span>
-                <span class="spin-track-readout is-iq" data-spin-live="trackIqVal">${esc(snap.trackIqVal)}</span>
-                <svg class="spin-svg" viewBox="0 0 600 84" preserveAspectRatio="none" aria-label="电流波形">
-                  <line class="spin-grid-line" x1="0" y1="6" x2="600" y2="6" />
-                  <line class="spin-zero-line" x1="0" y1="42" x2="600" y2="42" />
-                  <line class="spin-grid-line" x1="0" y1="78" x2="600" y2="78" />
-                  <line class="spin-grid-line" x1="200" y1="0" x2="200" y2="84" />
-                  <line class="spin-grid-line" x1="400" y1="0" x2="400" y2="84" />
-
-                  <polyline data-spin-svg="ref" class="spin-line-ref" points="${escAttr(geom.refPoints)}" />
-                  <polyline data-spin-svg="iq" class="spin-line-iq" points="${escAttr(geom.iqPoints)}" />
-                </svg>
-              </div>
+            ${tracksHtml}
+            <div class="spin-scope-empty" data-scope-empty${geom.scopeMode === 'offline' ? '' : ' hidden'}>
+              <strong data-spin-live="emptyTitle">${esc(geom.emptyTitle)}</strong>
+              <span data-spin-live="emptyDesc">${esc(geom.emptyDesc)}</span>
             </div>
+          </div>
 
-            <div class="spin-track">
-              <div class="spin-track-axis is-speed">
-                <span data-spin-live="axisSpdTop">+${geom.spdMax} ${geom.spdUnit}</span>
-                <span data-spin-live="axisSpdMid">0</span>
-                <span data-spin-live="axisSpdBot">-${geom.spdMax}</span>
-              </div>
-              <div class="spin-track-canvas">
-                <span class="spin-track-tag" data-spin-live="trackSpdTag">转速 (${geom.spdUnit})</span>
-                <span class="spin-track-readout is-speed" data-spin-live="trackSpdVal">${esc(snap.trackSpdVal)}</span>
-                <svg class="spin-svg" viewBox="0 0 600 84" preserveAspectRatio="none" aria-label="转速波形">
-                  <line class="spin-grid-line" x1="0" y1="6" x2="600" y2="6" />
-                  <line class="spin-zero-line" x1="0" y1="42" x2="600" y2="42" />
-                  <line class="spin-grid-line" x1="0" y1="78" x2="600" y2="78" />
-                  <line class="spin-grid-line" x1="200" y1="0" x2="200" y2="84" />
-                  <line class="spin-grid-line" x1="400" y1="0" x2="400" y2="84" />
-
-                  <polyline data-spin-svg="speedRef" class="spin-line-speed-ref" points="${escAttr(geom.spdRefPoints)}" />
-                  <polyline data-spin-svg="speed" class="spin-line-speed" points="${escAttr(geom.spdPoints)}" />
-                </svg>
-              </div>
+          <div class="spin-x-row">
+            <span class="spin-x-label">时间 (s)</span>
+            <div class="spin-x-ticks">
+              <span class="spin-x-tick is-start" data-spin-live="xAxis0">${esc(geom.xLabels[0])}</span>
+              <span class="spin-x-tick is-mid" style="left:20%" data-spin-live="xAxis1">${esc(geom.xLabels[1])}</span>
+              <span class="spin-x-tick is-mid" style="left:40%" data-spin-live="xAxis2">${esc(geom.xLabels[2])}</span>
+              <span class="spin-x-tick is-mid" style="left:60%" data-spin-live="xAxis3">${esc(geom.xLabels[3])}</span>
+              <span class="spin-x-tick is-mid" style="left:80%" data-spin-live="xAxis4">${esc(geom.xLabels[4])}</span>
+              <span class="spin-x-tick is-end" data-spin-live="xAxis5">${esc(geom.xLabels[5])}</span>
             </div>
-
-            <div class="spin-track">
-              <div class="spin-track-axis is-pos">
-                <span data-spin-live="axisPosTop">${geom.posHi.toFixed(1)} ${geom.posUnit}</span>
-                <span data-spin-live="axisPosMid">${geom.posMid.toFixed(1)}</span>
-                <span data-spin-live="axisPosBot">${geom.posLo.toFixed(1)}</span>
-              </div>
-              <div class="spin-track-canvas">
-                <span class="spin-track-tag" data-spin-live="trackPosTag">${geom.isImpView ? '位置 / q_ref (rad)' : `位置 (${geom.posUnit})`}</span>
-                <span class="spin-track-readout is-pos" data-spin-live="trackPosVal">${esc(snap.trackPosVal)}</span>
-                <svg class="spin-svg" viewBox="0 0 600 84" preserveAspectRatio="none" aria-label="位置波形">
-                  <line class="spin-grid-line" x1="0" y1="6" x2="600" y2="6" />
-                  <line class="spin-grid-line" x1="0" y1="42" x2="600" y2="42" />
-                  <line data-spin-svg="posZero" class="spin-zero-line" x1="0" y1="${geom.posZeroY.toFixed(1)}" x2="600" y2="${geom.posZeroY.toFixed(1)}" />
-                  <line class="spin-grid-line" x1="0" y1="78" x2="600" y2="78" />
-                  <line class="spin-grid-line" x1="200" y1="0" x2="200" y2="84" />
-                  <line class="spin-grid-line" x1="400" y1="0" x2="400" y2="84" />
-
-                  <polyline data-spin-svg="posRef" class="spin-line-pos-ref" points="${escAttr(geom.posRefPoints)}" />
-                  <polyline data-spin-svg="pos" class="spin-line-pos" points="${escAttr(geom.posPoints)}" />
-                </svg>
-              </div>
-            </div>
-            ${
-              geom.hasErrTrack
-                ? `<div class="spin-track">
-                     <div class="spin-track-axis is-err">
-                       <span data-spin-live="axisErrTop">+${geom.errMax} ${geom.errUnit}</span>
-                       <span>0</span>
-                       <span data-spin-live="axisErrBot">-${geom.errMax}</span>
-                     </div>
-                     <div class="spin-track-canvas">
-                       <span class="spin-track-tag" data-spin-live="trackErrTag">${uiState.outerCmd === 'vel' ? '速度误差 e_vel (rev/s)' : '位置误差 e_pos (rev)'}</span>
-                       <span class="spin-track-readout is-err" data-spin-live="trackErrVal">${esc(snap.trackErrVal)}</span>
-                       <svg class="spin-svg" viewBox="0 0 600 84" preserveAspectRatio="none" aria-label="跟随误差波形">
-                         <line class="spin-grid-line" x1="0" y1="6" x2="600" y2="6" />
-                         <line class="spin-zero-line" x1="0" y1="42" x2="600" y2="42" />
-                         <line class="spin-grid-line" x1="0" y1="78" x2="600" y2="78" />
-                         <line class="spin-grid-line" x1="200" y1="0" x2="200" y2="84" />
-                         <line class="spin-grid-line" x1="400" y1="0" x2="400" y2="84" />
-                         <polyline data-spin-svg="err" class="spin-line-err" points="${escAttr(geom.errPoints)}" />
-                       </svg>
-                     </div>
-                   </div>`
-                : ''
-            }
           </div>
 
           <div class="spin-scope-foot">
-            <div class="spin-x-axis">
-              <span data-spin-live="xAxis0">${esc(geom.xLabels[0])}</span>
-              <span data-spin-live="xAxis1">${esc(geom.xLabels[1])}</span>
-              <span data-spin-live="xAxis2">${esc(geom.xLabels[2])}</span>
-              <span data-spin-live="xAxis3">${esc(geom.xLabels[3])}</span>
-            </div>
-            <div class="spin-progress-track">
-              <div data-spin-live="progressBar" class="spin-progress-fill ${isContRun ? 'is-continuous' : ''}" style="width: ${isContRun ? 100 : snap.progressPct.toFixed(1)}%"></div>
-            </div>
-            <div class="spin-progress-meta">
+            <div class="spin-scope-foot-left">
               <span data-spin-live="progressLeft">${esc(snap.progressLeft)}</span>
-              <span data-spin-live="progressRight">${esc(snap.progressRight)}</span>
+              <button type="button" class="spin-cursor-chip" data-scope-action="unlock-cursor" data-scope-cursor-status hidden></button>
             </div>
+            <span class="spin-scope-foot-right" data-spin-live="progressRight">${esc(snap.progressRight)}</span>
           </div>
         </div>
 
@@ -2807,6 +3418,8 @@
         </div>
       </div>
     `;
+    queueMicrotask(() => updateScopeCursorDom(geom, snap));
+    return scopeHtml;
   }
 
   function renderBenchDialog() {
@@ -2887,6 +3500,7 @@
 
   function applySimPreset(preset) {
     clearTimers();
+    clearScopeInspect(true);
     uiState.simFlags = {
       remoteActive: preset === 'remote',
       encoderInvalid: preset === 'no-encoder',
@@ -2897,6 +3511,8 @@
     uiState.phase = 'idle';
     uiState.activeMode = null;
     uiState.hasRunTrace = false;
+    uiState.elapsedSec = 0;
+    uiState.history = [];
     uiState.simPosTurns = 0;
     uiState.simRefPosTurns = 0;
     uiState.simPosGoalTurns = 0;
@@ -2922,6 +3538,7 @@
   }
 
   function resetTracePreview() {
+    clearScopeInspect(true);
     uiState.simPosTurns = 0;
     uiState.simRefPosTurns = 0;
     uiState.simPosGoalTurns = 0;
@@ -2929,6 +3546,7 @@
     uiState.runSamples = [];
     uiState.lastMetrics = null;
     uiState.hasRunTrace = false;
+    uiState.history = [];
     uiState.confirmed = false;
     syncIdleRefPreview();
   }
@@ -2938,6 +3556,7 @@
       return false;
     }
     clearTimers();
+    clearScopeInspect(true);
     uiState.mode = 'outer';
     uiState.outerView = 'cascade';
     uiState.outerLoopMode = 1;
@@ -3136,15 +3755,101 @@
       return;
     }
 
+    const scopeWinBtn = e.target.closest('[data-scope-window]');
+    if (scopeWinBtn) {
+      const sec = Number(scopeWinBtn.getAttribute('data-scope-window'));
+      if (SCOPE_WINDOWS.includes(sec)) {
+        if (isCurveModeNow()) {
+          if (sec !== uiState.scopeWindowSec) {
+            uiState.scopeWindowSec = sec;
+            if (!uiState.hasRunTrace && !scopeUi.frozen) syncIdleRefPreview();
+            if (typeof window.render === 'function') window.render();
+          }
+        } else if (sec !== scopeUi.nonCurveWindowSec) {
+          scopeUi.nonCurveWindowSec = sec;
+          if (typeof window.render === 'function') window.render();
+        }
+      }
+      return;
+    }
+
+    const muteBtn = e.target.closest('[data-scope-mute]');
+    if (muteBtn) {
+      const key = muteBtn.getAttribute('data-scope-mute');
+      if (key && Object.hasOwn(scopeUi.mutedTracks, key)) {
+        scopeUi.mutedTracks[key] = !scopeUi.mutedTracks[key];
+        patchLiveDom();
+      }
+      return;
+    }
+
+    const scopeActBtn = e.target.closest('[data-scope-action]');
+    if (scopeActBtn) {
+      const act = scopeActBtn.getAttribute('data-scope-action');
+      if (act === 'toggle-ref') {
+        scopeUi.showRef = !scopeUi.showRef;
+        patchLiveDom();
+      } else if (act === 'toggle-freeze') {
+        const liveActive = isBusyPhase() || uiState.simFlags.remoteActive;
+        if (scopeUi.frozen) {
+          scopeUi.frozen = false;
+          scopeUi.frozenHistory = null;
+          patchLiveDom();
+        } else if (liveActive) {
+          scopeUi.frozen = true;
+          scopeUi.frozenHistory = uiState.history.map((pt) => ({ ...pt }));
+          patchLiveDom();
+        }
+      } else if (act === 'clear-trace') {
+        const liveActive = isBusyPhase() || uiState.simFlags.remoteActive;
+        if (liveActive) {
+          uiState.history = [];
+          uiState.runSamples = [];
+          uiState.lastMetrics = null;
+          clearScopeInspect(true);
+          patchLiveDom();
+        } else {
+          uiState.simPosTurns = 0;
+          uiState.simRefPosTurns = 0;
+          uiState.simPosGoalTurns = 0;
+          uiState.simRefVelRps = 0;
+          uiState.runSamples = [];
+          uiState.lastMetrics = null;
+          uiState.hasRunTrace = false;
+          uiState.history = [];
+          clearScopeInspect(true);
+          syncIdleRefPreview();
+          if (typeof window.render === 'function') window.render();
+        }
+      } else if (act === 'unlock-cursor') {
+        scopeUi.lockedRatio = null;
+        patchLiveDom();
+      }
+      return;
+    }
+
+    const scopeCanvas = e.target.closest('[data-scope-canvas]');
+    if (scopeCanvas) {
+      const geomNow = computeChartGeometry();
+      if (geomNow.scopeMode === 'offline') return;
+      const rect = scopeCanvas.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const ratio = clamp((e.clientX - rect.left) / rect.width, 0, 1);
+      if (scopeUi.lockedRatio !== null && Math.abs(ratio - scopeUi.lockedRatio) * rect.width <= 10) {
+        scopeUi.lockedRatio = null;
+      } else {
+        scopeUi.lockedRatio = ratio;
+      }
+      patchLiveDom();
+      return;
+    }
+
     const refWinBtn = e.target.closest('[data-ref-window]');
     if (refWinBtn) {
       const sec = Number(refWinBtn.getAttribute('data-ref-window'));
-      if ([5, 10, 30].includes(sec) && sec !== uiState.scopeWindowSec) {
+      if (SCOPE_WINDOWS.includes(sec) && sec !== uiState.scopeWindowSec) {
         uiState.scopeWindowSec = sec;
-        const maxSamples = Math.max(100, Math.round(sec / CURVE_SAMPLE_DT_SEC));
-        if (uiState.hasRunTrace && uiState.history.length > maxSamples) {
-          uiState.history = uiState.history.slice(uiState.history.length - maxSamples);
-        } else if (!uiState.hasRunTrace) {
+        if (!uiState.hasRunTrace && !scopeUi.frozen) {
           syncIdleRefPreview();
         }
         if (typeof window.render === 'function') window.render();
@@ -3440,7 +4145,39 @@
     }
   });
 
+  document.addEventListener('pointermove', (e) => {
+    const canvas = e.target && e.target.closest ? e.target.closest('[data-scope-canvas]') : null;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const nextRatio = clamp((e.clientX - rect.left) / rect.width, 0, 1);
+    if (scopeUi.hoverRatio === null || Math.abs(nextRatio - scopeUi.hoverRatio) > 0.0005) {
+      scopeUi.hoverRatio = nextRatio;
+      if (scopeUi.lockedRatio === null) {
+        updateScopeCursorDom();
+      }
+    }
+  });
+
+  document.addEventListener('pointerout', (e) => {
+    const tracks = e.target && e.target.closest ? e.target.closest('.spin-tracks') : null;
+    if (!tracks) return;
+    if (!e.relatedTarget || !e.relatedTarget.closest || !e.relatedTarget.closest('.spin-tracks')) {
+      if (scopeUi.hoverRatio !== null) {
+        scopeUi.hoverRatio = null;
+        if (scopeUi.lockedRatio === null) {
+          updateScopeCursorDom();
+        }
+      }
+    }
+  });
+
   document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && scopeUi.lockedRatio !== null && !e.target?.closest?.('dialog[open]')) {
+      scopeUi.lockedRatio = null;
+      patchLiveDom();
+      return;
+    }
     if (e.key !== 'Enter' || !e.target || !e.target.closest) return;
     if (e.target.closest('[data-spin-outer]') && canEditRam()) {
       e.preventDefault();
@@ -3821,6 +4558,7 @@
       writtenInlineMode = '';
       writtenBench = false;
       clearTimers();
+      clearScopeInspect(true);
       uiState.scenarioId = id || 'verified';
       uiState.phase = 'idle';
       uiState.activeMode = null;
@@ -3846,6 +4584,7 @@
         driveFault: false,
       };
       uiState.hasRunTrace = false;
+      uiState.history = [];
       if (!uiState.refDemoSeeded && refDemoParam && window.RefCurveGuide) {
         uiState.refDemoSeeded = true;
         const needSwitch = urlSearch.get('section') !== 'spin' || urlSearch.get('link') !== 'demo';
@@ -3870,6 +4609,7 @@
         const ctx = getHostContext();
         const seedRun = window.ImpedanceGuide.applyDemoFlag(uiState, ctx.linkMode);
         if (seedRun) {
+          scopeUi.nonCurveWindowSec = 30;
           uiState.simPosTurns = 0;
           uiState.currentSpeedRps = 0;
           uiState.currentIq = 0;

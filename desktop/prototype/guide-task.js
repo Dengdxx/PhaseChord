@@ -351,24 +351,28 @@
     const multi = task.measurements.length > 1;
     const title = point?.title || measureName(task, measure);
     const details = measure.description || '';
-    const selection = multi ? `<label class="gt-select">测项
+    const selection = multi ? `<label class="gt-select"><span>测项</span>
       <select data-gt-select>${task.measurements.map(m => {
         const label = powerPoint(task, m)?.title || measureName(task, m);
         return `<option value="${esc(m.id)}" ${m.id === measure.id ? 'selected' : ''}>${esc(label)}</option>`;
       }).join('')}</select></label>` : '';
+    const pointsHtml = point ? `<div class="gt-points">
+      <div class="gt-point-item"><span class="gt-point-swatch"></span><div><strong>${point.roi || point.group ? '测量端' : '观察'}</strong><div>${esc(point.redDesc)}</div></div></div>
+      <div class="gt-point-item"><span class="gt-point-swatch is-black"></span><div><strong>${point.roi || point.group ? '参考端' : '复核'}</strong><div>${esc(point.blackDesc)}</div></div></div>
+    </div>` : '';
     return `<article class="gt-page" data-gt-task="${esc(id)}" data-gt-measure="${esc(measure.id)}">
       <header class="gt-head">
-        <button type="button" class="quiet" data-gt-command="back">← 返回</button>
-        <div><div class="gt-meta">${esc(parentTitle(task, measure))}</div><h1>${esc(title)}</h1></div>
+        <button type="button" data-gt-command="back">← 返回</button>
+        <div class="gt-head-title"><div class="gt-meta">${esc(parentTitle(task, measure))}</div><h1>${esc(title)}</h1></div>
+        ${selection}
       </header>
       <section class="gt-pane gt-method">
         <h3>${point?.roi ? 'PCB 触点定位与接线指引' : '排查条件与接线说明'}</h3>
-        ${selection}
         <div class="gt-group">
           ${task.setup ? `<p><strong>台架</strong>　${esc(task.setup)}</p>` : ''}
           ${details && details !== title ? `<p>${esc(details)}</p>` : ''}
           ${point ? boardPanel(point, viewState, false) : ''}
-          ${point ? `<dl class="gt-points"><dt>${point.roi || point.group ? '测量端' : '观察'}</dt><dd>${esc(point.redDesc)}</dd><dt>${point.roi || point.group ? '参考端' : '复核'}</dt><dd>${esc(point.blackDesc)}</dd></dl>` : ''}
+          ${pointsHtml}
           ${referencePanel(task, viewState)}
         </div>
         <footer class="gt-task-foot"><span>${esc(task.title)}</span><code class="gt-id">${esc(id)} / ${esc(measure.id)}</code></footer>

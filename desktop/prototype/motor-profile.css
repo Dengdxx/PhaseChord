@@ -1,6 +1,6 @@
 /* 电机手册档案页原型：保留厂家原始字段，不与运行配置混合。 */
 .mp-page {
-  padding: 12px 20px;
+  padding: var(--page-pad-y) var(--page-pad-x);
 }
 .mp-shell {
   flex: 1 1 0;
@@ -9,26 +9,41 @@
   flex-direction: column;
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
+  box-shadow: var(--card-shadow);
   overflow: hidden;
   color: var(--ink);
   font: 15px/1.45 "Microsoft YaHei UI", sans-serif;
 }
 .mp-head, .mp-foot { display: flex; align-items: center; gap: 14px; padding: 12px 18px; flex: none; }
 .mp-head { border-bottom: 1px solid var(--line); }
-.mp-head h1 { font-size: 20px; font-weight: 600; letter-spacing: 0; }
-.mp-head p { color: var(--muted); font-size: 13px; margin-top: 2px; }
-.mp-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); flex: 1 1 0; min-height: 0; }
-.mp-list { overflow: auto; padding: 12px; border-right: 1px solid var(--line); background: var(--page); }
-.mp-list button { display: block; width: 100%; padding: 9px 12px; text-align: left; border: 0; border-radius: var(--radius-sm); background: transparent; }
+.mp-head h1 { font-size: 20px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.3; }
+.mp-head p { color: var(--muted); font-size: 13.5px; margin-top: 2px; }
+.mp-layout { display: grid; grid-template-columns: 230px minmax(0, 1fr); flex: 1 1 0; min-height: 0; }
+.mp-list { overflow: auto; padding: 12px; border-right: 1px solid var(--line); background: var(--strip-bg); }
+.mp-list button {
+  display: block; width: 100%; padding: 9px 12px; text-align: left;
+  border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent;
+}
 .mp-list button + button { margin-top: 5px; }
 .mp-list button:hover { background: var(--hover); }
-.mp-list button[aria-current] { background: var(--selected); }
-.mp-list strong { display: block; font-size: 15px; font-weight: 600; }
-.mp-list small { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; }
+.mp-list button[aria-current] {
+  background: var(--selected-tint);
+  border-color: var(--selected-border);
+  box-shadow: inset 3px 0 0 var(--primary);
+  color: var(--ink);
+}
+.mp-list strong { display: block; font-size: 14.5px; font-weight: 600; }
+.mp-list small { display: block; margin-top: 3px; color: var(--muted); font-size: 12.5px; }
 .mp-editor { min-height: 0; min-width: 0; display: flex; flex-direction: column; gap: 10px; padding: 14px 18px; }
-.mp-tools { display: flex; gap: 8px; flex-wrap: wrap; flex: none; }
-.mp-tools button, .mp-add, .mp-foot button { font-size: 14px; padding: 4px 12px; min-height: 30px; }
+.mp-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: none; }
+.mp-tools button, .mp-add, .mp-foot button { font-size: 13.5px; padding: 4px 12px; min-height: 30px; }
+.mp-tools-spacer { flex: 1 1 8px; }
+.mp-page .mp-filter-input { width: 13.5rem; min-height: 30px; font-size: 13px; padding: 2px 9px; }
+.mp-count { font-size: 12.5px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.mp-delete-btn { color: var(--danger); border-color: var(--danger-border); }
+.mp-delete-btn:hover:not(:disabled) { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); }
+.mp-empty[hidden] { display: none; }
 .mp-metadata { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 14px; flex: none; }
 .mp-metadata label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--ink-secondary); }
 .mp-metadata .mp-wide { grid-column: 1 / -1; }
@@ -46,6 +61,7 @@
 .mp-table th:nth-child(5) { width: 9%; }
 .mp-table th:nth-child(6) { width: 34px; }
 .mp-page .mp-table textarea { border-color: transparent; background: transparent; resize: none; }
+.mp-page .mp-table textarea:hover:not(:focus) { border-color: var(--line); background: color-mix(in srgb, var(--surface) 75%, var(--page)); }
 .mp-page .mp-table textarea:focus { border-color: var(--accent); background: var(--surface); outline: none; }
 .mp-table td > button { min-height: 28px; padding: 0; width: 28px; border: 0; background: transparent; color: var(--muted); }
 .mp-table td > button:hover { color: var(--danger); background: var(--hover); }

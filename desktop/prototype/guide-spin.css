@@ -7,7 +7,6 @@
     display: flex;
     flex-direction: column;
     overflow: auto;
-    padding-block: 8px;
   }
 }
 
@@ -24,7 +23,7 @@
   min-height: 0;
   display: grid;
   grid-template-columns: minmax(440px, 43fr) minmax(0, 57fr);
-  gap: 16px;
+  gap: var(--panel-gap);
   align-items: stretch;
 }
 
@@ -38,7 +37,8 @@
   flex-direction: column;
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
+  box-shadow: var(--card-shadow);
   overflow-y: auto;
 }
 
@@ -709,7 +709,7 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--panel-gap);
   overflow: hidden;
 }
 
@@ -720,14 +720,33 @@
   grid-template-columns: repeat(4, minmax(0, 1fr));
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 10px;
-  box-shadow: 0 1px 3px rgba(20, 20, 19, 0.03);
+  border-radius: var(--radius-md);
+  box-shadow: var(--card-shadow);
   overflow: hidden;
 }
 
 .spin-metric {
+  position: relative;
   min-width: 0;
   padding: 6px 12px;
+}
+
+.spin-kpi-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: var(--line-soft);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.spin-kpi-progress-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--primary);
+  transition: width 120ms linear;
 }
 
 .spin-metric + .spin-metric {
@@ -778,14 +797,15 @@
 
 /* 三轨同步示波器框（对应 WavePlot 三通道按单位叠放） */
 .spin-scope {
+  --scope-axis-w: 112px;
   flex: 1 1 0;
-  min-height: 14rem;
+  min-height: 15rem;
   display: flex;
   flex-direction: column;
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 10px;
-  box-shadow: 0 1px 3px rgba(20, 20, 19, 0.03);
+  border-radius: var(--radius-md);
+  box-shadow: var(--card-shadow);
   overflow: hidden;
 }
 
@@ -794,52 +814,114 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.5rem;
+  gap: 8px;
   flex-wrap: wrap;
-  padding: 0.36rem 0.72rem;
-  background: color-mix(in srgb, var(--subtle) 40%, var(--surface));
+  padding: 5px 12px;
+  background: var(--strip-bg);
   border-bottom: 1px solid var(--line-soft);
 }
 
 .spin-scope-title {
   display: inline-flex;
   align-items: center;
-  gap: 0.4rem;
+  gap: 7px;
   font-size: 13px;
   font-weight: 600;
-  color: var(--ink-secondary);
+  color: var(--ink);
+  min-width: 0;
 }
 
 .spin-live-dot {
+  flex: none;
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: var(--quiet);
 }
 
+.spin-live-dot.is-preview {
+  background: transparent;
+  border: 1.5px solid var(--accent-ink);
+}
+
 .spin-live-dot.is-running {
   background: var(--green-ink);
+}
+
+.spin-live-dot.is-frozen {
+  background: var(--amber);
+}
+
+.spin-live-dot.is-fault {
+  background: var(--danger);
 }
 
 .spin-scope-sample {
   font-size: 12px;
   font-weight: 400;
   color: var(--muted);
+  white-space: nowrap;
 }
 
-.spin-legend {
+.spin-scope-tools {
   display: inline-flex;
   align-items: center;
-  gap: 0.65rem;
-  font-size: 12px;
-  color: var(--ink-secondary);
+  gap: 6px;
   flex-wrap: wrap;
 }
 
-.spin-legend-item {
+.spin-scope-seg {
+  padding: 2px;
+}
+
+.spin-scope-seg button {
+  min-height: 22px;
+  padding: 1px 8px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.spin-scope-btn {
   display: inline-flex;
   align-items: center;
-  gap: 0.28rem;
+  gap: 5px;
+  min-height: 26px;
+  padding: 2px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.spin-scope-btn:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.spin-scope-btn.is-on {
+  border-color: color-mix(in srgb, var(--ink-secondary) 32%, var(--line));
+  color: var(--ink);
+}
+
+.spin-scope-btn:not(.is-on) .spin-swatch.is-target {
+  opacity: 0.35;
+}
+
+.spin-scope-btn.is-frozen {
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+  color: var(--amber);
+  font-weight: 600;
+}
+
+.spin-scope-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .spin-swatch {
@@ -849,24 +931,13 @@
   display: inline-block;
 }
 
-.spin-swatch.is-iq {
-  background: #D97757;
-}
-
-.spin-swatch.is-speed {
-  background: #3E5632;
-}
-
-.spin-swatch.is-pos {
-  background: #3B6284;
-}
-
 .spin-swatch.is-target {
-  border-top: 2px dashed var(--muted);
+  border-top: 2px dashed #6E665C;
   height: 0;
 }
 
 .spin-tracks {
+  position: relative;
   flex: 1 1 0;
   min-height: 0;
   display: grid;
@@ -876,79 +947,113 @@
 .spin-track {
   min-height: 0;
   display: grid;
-  grid-template-columns: 78px minmax(0, 1fr);
+  grid-template-columns: var(--scope-axis-w) minmax(0, 1fr);
   border-bottom: 1px solid var(--line-soft);
 }
 
-.spin-track:last-child {
+.spin-track:last-of-type {
   border-bottom: 0;
+}
+
+.spin-track.is-muted .spin-track-canvas {
+  background: color-mix(in srgb, var(--subtle) 55%, var(--plot-bg));
 }
 
 .spin-track-axis {
   background: var(--surface);
   border-right: 1px solid var(--line-soft);
-  padding: 8px;
+  border-left: 3px solid #D97757;
+  padding: 5px 7px 5px 7px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: stretch;
+  gap: 4px;
+  min-width: 0;
+}
+
+.spin-track-axis.is-speed {
+  border-left-color: #3E5632;
+}
+
+.spin-track-axis.is-pos {
+  border-left-color: #3B6284;
+}
+
+.spin-track-axis.is-err {
+  border-left-color: #9E3B56;
+}
+
+.spin-axis-meta {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  border-radius: var(--radius-xs);
+  padding: 2px 3px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 2px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.spin-axis-meta:hover {
+  background: var(--hover);
+}
+
+.spin-axis-meta:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 26%, transparent);
+}
+
+.spin-axis-meta strong {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.spin-axis-meta small {
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.15;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.spin-axis-meta.is-muted {
+  opacity: 0.48;
+}
+
+.spin-axis-meta.is-muted strong {
+  text-decoration: line-through;
+}
+
+.spin-axis-ticks {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   text-align: right;
   font-family: Consolas, monospace;
   font-size: 11px;
-  line-height: 16px;
+  line-height: 1.15;
   font-variant-numeric: tabular-nums;
   color: var(--muted);
-}
-
-.spin-track-axis.is-speed {
-  color: var(--muted);
-}
-
-.spin-track-axis.is-pos {
-  color: var(--muted);
+  white-space: nowrap;
+  padding-block: 1px;
 }
 
 .spin-track-canvas {
   position: relative;
   min-height: 0;
-  background: var(--surface);
+  background: var(--plot-bg);
   overflow: hidden;
-}
-
-.spin-track-tag {
-  position: absolute;
-  top: 8px;
-  left: 8px;
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--ink-secondary);
-  background: var(--surface);
-  padding: 0 4px;
-  pointer-events: none;
-}
-
-.spin-track-readout {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  font-family: Consolas, monospace;
-  font-size: 12px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  background: var(--surface);
-  padding: 0 4px;
-  pointer-events: none;
-}
-
-.spin-track-readout.is-iq {
-  color: var(--accent-ink);
-}
-
-.spin-track-readout.is-speed {
-  color: var(--green-ink);
-}
-
-.spin-track-readout.is-pos {
-  color: #3B6284;
+  cursor: crosshair;
+  user-select: none;
 }
 
 .spin-svg {
@@ -958,7 +1063,7 @@
 }
 
 .spin-grid-line {
-  stroke: var(--line-soft);
+  stroke: var(--plot-grid);
   stroke-width: 1;
   vector-effect: non-scaling-stroke;
 }
@@ -972,104 +1077,293 @@
 .spin-line-iq {
   fill: none;
   stroke: #D97757;
-  stroke-width: 1.85;
+  stroke-width: 1.9;
   vector-effect: non-scaling-stroke;
   stroke-linejoin: round;
   stroke-linecap: round;
-}
-
-.spin-line-ref {
-  fill: none;
-  stroke: var(--muted);
-  stroke-width: 1.4;
-  stroke-dasharray: 5 4;
-  vector-effect: non-scaling-stroke;
 }
 
 .spin-line-speed {
   fill: none;
   stroke: #3E5632;
-  stroke-width: 1.85;
+  stroke-width: 1.9;
   vector-effect: non-scaling-stroke;
   stroke-linejoin: round;
   stroke-linecap: round;
-}
-
-.spin-line-speed-ref {
-  fill: none;
-  stroke: #3E5632;
-  stroke-width: 1.35;
-  stroke-dasharray: 5 4;
-  opacity: 0.65;
-  vector-effect: non-scaling-stroke;
 }
 
 .spin-line-pos {
   fill: none;
   stroke: #3B6284;
-  stroke-width: 1.85;
+  stroke-width: 1.9;
   vector-effect: non-scaling-stroke;
   stroke-linejoin: round;
   stroke-linecap: round;
 }
 
+/* 三轨参考虚线统一采用高辨识暖石墨虚线，与顶栏参考线图例保持一致。 */
+.spin-line-ref,
+.spin-line-speed-ref,
 .spin-line-pos-ref {
   fill: none;
-  stroke: #3B6284;
+  stroke: #6E665C;
   stroke-width: 1.35;
   stroke-dasharray: 5 4;
-  opacity: 0.68;
   vector-effect: non-scaling-stroke;
 }
 
-.spin-scope-foot {
-  flex: none;
-  background: color-mix(in srgb, var(--page) 78%, var(--surface));
-  border-top: 1px solid var(--line-soft);
-  padding: 0.22rem 0.72rem 0.34rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.24rem;
+.spin-head-dot,
+.spin-cursor-dot {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
 }
 
-.spin-x-axis {
-  padding-left: 70px;
+.spin-head-dot {
+  background: currentColor;
+  border: 1.5px solid var(--surface);
+  box-shadow: 0 0 0 1px color-mix(in srgb, currentColor 35%, transparent);
+}
+
+.spin-cursor-dot {
+  width: 8px;
+  height: 8px;
+  background: currentColor;
+  border: 1.5px solid var(--surface);
+  box-shadow: 0 1px 3px rgba(20, 20, 19, 0.24);
+  z-index: 3;
+}
+
+.spin-cursor-dot.is-ref {
+  background: var(--surface);
+  border: 2px solid #6E665C;
+  box-shadow: 0 1px 2px rgba(20, 20, 19, 0.16);
+}
+
+.spin-head-dot.is-iq,
+.spin-cursor-dot.is-iq {
+  color: #D97757;
+}
+
+.spin-head-dot.is-speed,
+.spin-cursor-dot.is-speed {
+  color: #3E5632;
+}
+
+.spin-head-dot.is-pos,
+.spin-cursor-dot.is-pos {
+  color: #3B6284;
+}
+
+.spin-head-dot.is-err,
+.spin-cursor-dot.is-err {
+  color: #9E3B56;
+}
+
+.spin-cursor-hair {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: color-mix(in srgb, var(--ink-secondary) 55%, transparent);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.spin-cursor-hair.is-locked {
+  background: var(--accent-ink);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.spin-cursor-badge {
+  position: absolute;
+  top: 5px;
+  max-width: calc(100% - 16px);
+  padding: 2px 7px;
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--surface) 95%, transparent);
+  border: 1px solid var(--line-strong);
+  border-left: 3px solid #D97757;
+  box-shadow: 0 1px 4px rgba(20, 20, 19, 0.09);
+  font-family: Consolas, monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+  color: var(--ink);
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.spin-cursor-badge.is-speed {
+  border-left-color: #3E5632;
+}
+
+.spin-cursor-badge.is-pos {
+  border-left-color: #3B6284;
+}
+
+.spin-cursor-badge.is-err {
+  border-left-color: #9E3B56;
+}
+
+.spin-track-hint {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  padding: 2px 9px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--line-soft);
+  background: color-mix(in srgb, var(--surface) 90%, transparent);
+  font-size: 11.5px;
+  color: var(--muted);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.spin-scope-empty {
+  position: absolute;
+  top: 50%;
+  left: calc(var(--scope-axis-w) + (100% - var(--scope-axis-w)) / 2);
+  transform: translate(-50%, -50%);
+  width: max-content;
+  max-width: calc(100% - var(--scope-axis-w) - 24px);
   display: flex;
-  justify-content: space-between;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  box-shadow: var(--card-shadow);
+  text-align: center;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.spin-scope-empty strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.spin-scope-empty span {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.spin-x-row {
+  flex: none;
+  display: grid;
+  grid-template-columns: var(--scope-axis-w) minmax(0, 1fr);
+  align-items: center;
+  height: 22px;
+  background: color-mix(in srgb, var(--page) 78%, var(--surface));
+  border-top: 1px solid var(--line-soft);
+}
+
+.spin-x-label {
+  padding: 0 7px 0 10px;
+  border-right: 1px solid var(--line-soft);
+  font-size: 11px;
+  line-height: 22px;
+  color: var(--muted);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.spin-x-ticks {
+  position: relative;
+  height: 100%;
   font-family: Consolas, monospace;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   color: var(--muted);
-}
-
-.spin-progress-track {
-  height: 3px;
-  border-radius: 999px;
-  background: var(--line-soft);
   overflow: hidden;
 }
 
-.spin-progress-fill {
-  height: 100%;
-  width: 0%;
-  border-radius: 999px;
-  background: var(--primary);
-  transition: background-color 120ms ease;
+.spin-x-tick {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  line-height: 1;
+  white-space: nowrap;
 }
 
-.spin-progress-fill.is-continuous {
-  width: 100%;
-  background: var(--primary);
+.spin-x-tick.is-start {
+  left: 4px;
+  transform: translate(0, -50%);
 }
 
-.spin-progress-meta {
+.spin-x-tick.is-end {
+  right: 4px;
+  transform: translate(0, -50%);
+}
+
+.spin-scope-foot {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.5rem;
+  gap: 8px;
+  min-height: 26px;
+  padding: 3px 10px;
+  background: var(--strip-bg);
+  border-top: 1px solid var(--line-soft);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--muted);
+}
+
+.spin-scope-foot-left {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.spin-scope-foot-right {
+  flex: none;
+  white-space: nowrap;
+}
+
+.spin-cursor-chip {
+  border: 0;
+  background: transparent;
+  padding: 1px 6px;
+  margin-left: -6px;
+  border-radius: var(--radius-xs);
+  font-family: Consolas, "Segoe UI", sans-serif;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-secondary);
+  cursor: default;
+  white-space: nowrap;
+}
+
+.spin-cursor-chip.is-locked {
+  background: var(--selected-tint);
+  border: 1px solid var(--selected-border);
+  color: var(--accent-ink);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+[data-scope-empty][hidden],
+.spin-kpi-progress[hidden],
+.spin-head-dot[hidden],
+.spin-cursor-hair[hidden],
+.spin-cursor-dot[hidden],
+.spin-cursor-badge[hidden],
+.spin-track-hint[hidden],
+.spin-cursor-chip[hidden],
+[data-spin-live="progressLeft"][hidden] {
+  display: none !important;
 }
 
 /* 底行轻量遥测条 + 工况入口 */
@@ -1222,17 +1516,13 @@
 .spin-cell input:focus-visible {
   outline: none;
 }
-.spin-mode-bar .segmented .active {
-  background: var(--selected);
-  color: var(--ink);
-  font-weight: 600;
-}
 .spin-duration-bar .segmented {
   background: transparent;
   border-color: transparent;
 }
 .spin-duration-bar .segmented .active {
   background: var(--subtle);
+  border-color: var(--line);
   color: var(--ink);
   box-shadow: none;
 }
@@ -1325,18 +1615,18 @@
 }
 
 .spin-shell:has(.imp-hero) .spin-metric-val {
-  font-size: clamp(14px, 1.35vw, 17px);
+  font-size: clamp(18px, 1.45vw, 20px);
   line-height: 28px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .spin-pane-ctrl:has(.imp-hero) .spin-mode-head {
-  padding-block: 6px;
+  padding-block: 5px;
 }
 
 .spin-pane-ctrl:has(.imp-hero) .spin-hero-band {
-  padding-block: 6px;
+  padding-block: 5px;
 }
 
 .spin-pane-ctrl:has(.imp-hero) .spin-params-zone {
@@ -1350,13 +1640,14 @@
 }
 
 .spin-pane-ctrl:has(.imp-hero) .spin-dock {
-  padding-block: 6px;
+  padding-block: 5px;
   gap: 4px;
 }
 
 .imp-preset-row .spin-chip-btn {
-  padding: 2px 6px;
-  font-size: 11px;
+  min-height: 26px;
+  padding: 2px 8px;
+  font-size: 12.5px;
 }
 
 .imp-preset-row {
@@ -1370,7 +1661,7 @@
 .imp-quick-actions {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
 }
 
 .imp-quick-actions .spin-chip-btn {
@@ -1381,14 +1672,14 @@
 .imp-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 5px 7px;
+  gap: 6px 8px;
 }
 
 .imp-field {
   min-width: 0;
-  padding: 3px 6px 2px;
+  padding: 4px 8px 3px;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--page) 55%, var(--surface));
   display: flex;
   flex-direction: column;
@@ -1416,19 +1707,21 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 4px;
-  font-size: 11px;
-  line-height: 1.2;
+  font-size: 12.5px;
+  line-height: 1.25;
 }
 
 .imp-field-head label,
 .imp-field-head > span {
   font-weight: 600;
   color: var(--ink);
+  white-space: nowrap;
 }
 
 .imp-field-head small {
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11.5px;
+  white-space: nowrap;
 }
 
 .imp-field-ctrl {
@@ -1446,7 +1739,7 @@
   padding: 0;
   background: transparent;
   font-family: Consolas, monospace;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--ink);
@@ -1465,7 +1758,7 @@
 .imp-quant {
   flex: none;
   font-family: Consolas, monospace;
-  font-size: 10px;
+  font-size: 11.5px;
   color: var(--muted);
   white-space: nowrap;
 }
@@ -1487,7 +1780,7 @@
 
 .imp-summary-val {
   font-family: Consolas, monospace;
-  font-size: 12px;
+  font-size: 13.5px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--ink);
@@ -1495,7 +1788,7 @@
 }
 
 .imp-summary-sub {
-  font-size: 10.5px;
+  font-size: 12px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
@@ -1504,11 +1797,11 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 8px;
-  border: 1px solid var(--line-soft);
-  border-radius: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
   background: var(--page);
-  font-size: 11.5px;
+  font-size: 12.5px;
   min-width: 0;
 }
 
@@ -1526,15 +1819,15 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: Consolas, monospace;
-  font-size: 11.5px;
+  font-size: 12.5px;
   color: var(--ink-secondary);
 }
 
 .imp-wire-pill {
   flex: none;
-  padding: 1px 6px;
-  border-radius: 4px;
-  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: var(--radius-xs);
+  font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -1550,12 +1843,12 @@
 }
 
 .imp-cadence-bar {
-  padding-top: 5px;
+  padding-top: 4px;
 }
 
 .imp-iso-note {
   margin-top: 4px;
-  font-size: 11px;
+  font-size: 12.5px;
   color: var(--muted);
   line-height: 1.35;
 }
@@ -1568,10 +1861,10 @@
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
-  padding: 5px 12px;
+  padding: 6px 12px;
   border-bottom: 1px solid var(--line-soft);
-  background: color-mix(in srgb, var(--page) 72%, var(--surface));
-  font-size: 11.5px;
+  background: var(--strip-bg);
+  font-size: 12.5px;
 }
 
 .imp-fb-id {
@@ -1588,10 +1881,10 @@
 }
 
 .imp-fb-pill {
-  padding: 1px 6px;
-  border-radius: 4px;
+  padding: 2px 7px;
+  border-radius: var(--radius-xs);
   font-family: Consolas, monospace;
-  font-size: 11px;
+  font-size: 12px;
   border: 1px solid var(--line);
 }
 
@@ -1617,7 +1910,7 @@
 
 .imp-fb-torque {
   font-family: Consolas, monospace;
-  font-size: 11.5px;
+  font-size: 12.5px;
   color: var(--ink-secondary);
   font-variant-numeric: tabular-nums;
 }
@@ -1631,24 +1924,34 @@
 }
 
 .ref-ff-toggle {
-  padding: 2px 8px;
-  font-size: 11px;
+  min-height: 26px;
+  padding: 2px 10px;
+  font-size: 12.5px;
   line-height: 1.35;
 }
 
-/* 外环全激励（恒定/往复/正弦/三角/扫频）统一密度与高度，切换无跳变 */
+/* 外环全激励（恒定/往复/正弦/三角/扫频）统一密度与高度，确保 1280x800 首屏底栏完整不裁剪。 */
 .spin-pane-ctrl:has(.ref-excite-row) .spin-mode-bar {
-  padding: 6px 16px;
+  padding: 4px 16px;
+}
+
+.spin-pane-ctrl:has(.ref-excite-row) .spin-hero-band {
+  padding: 4px 16px;
+  gap: 2px;
+}
+
+.spin-pane-ctrl:has(.ref-excite-row) .spin-meters-band {
+  padding: 3px 16px;
 }
 
 .spin-pane-ctrl:has(.ref-excite-row) .spin-params-zone {
-  padding: 5px 16px;
-  gap: 5px;
+  padding: 4px 16px;
+  gap: 2px;
 }
 
 .spin-pane-ctrl:has(.ref-excite-row) .spin-param-group {
-  grid-template-columns: 42px minmax(0, 1fr);
-  gap: 6px;
+  grid-template-columns: 50px minmax(0, 1fr);
+  gap: 8px;
 }
 
 .spin-pane-ctrl:has(.ref-excite-row) [aria-label="共用"] .spin-ledger.has-four {
@@ -1657,20 +1960,20 @@
 }
 
 .spin-pane-ctrl:has(.ref-excite-row) [aria-label="共用"] .spin-ledger.has-four .spin-cell-head label {
-  font-size: 11.5px;
+  font-size: 12.5px;
 }
 
 .spin-pane-ctrl:has(.ref-excite-row) [aria-label="共用"] .spin-ledger.has-four .spin-cell-ctrl {
-  padding: 0 4px;
-  gap: 2px;
+  padding: 0 5px;
+  gap: 3px;
 }
 
 .spin-pane-ctrl:has(.ref-excite-row) [aria-label="共用"] .spin-ledger.has-four .spin-cell-ctrl small {
-  font-size: 10.5px;
+  font-size: 11.5px;
 }
 
 .spin-pane-ctrl:has(.ref-excite-row) .spin-cell-ctrl {
-  min-height: 26px;
+  min-height: 25px;
 }
 
 .spin-workspace .spin-pane-ctrl:has(.ref-excite-row) .spin-cell-ctrl input[type="number"] {
@@ -1678,8 +1981,13 @@
 }
 
 .spin-pane-ctrl:has(.ref-excite-row) .spin-dock {
-  padding: 5px 16px;
-  gap: 5px;
+  padding: 4px 16px;
+  gap: 3px;
+}
+
+.spin-pane-ctrl:has(.ref-excite-row) .spin-actions button {
+  min-height: 30px;
+  padding: 3px 14px;
 }
 
 .ref-hero {
@@ -1699,7 +2007,7 @@
 }
 
 .ref-field {
-  padding: 3px 7px 2px;
+  padding: 4px 8px 3px;
   gap: 1px;
 }
 
@@ -1708,7 +2016,7 @@
   height: 22px;
   line-height: 22px;
   padding: 0;
-  font-size: 13.5px;
+  font-size: 14px;
 }
 
 .ref-field .imp-slider {
@@ -1716,27 +2024,27 @@
 }
 
 .ref-summary {
-  padding: 3px 7px;
+  padding: 4px 8px;
 }
 
 [data-ref-presets] .spin-chip-btn {
-  min-height: 23px;
-  padding: 1px 6px;
-  font-size: 11.5px;
+  min-height: 26px;
+  padding: 2px 8px;
+  font-size: 12.5px;
 }
 
 .ref-wire-bar {
   flex-wrap: nowrap;
-  padding: 3px 8px;
+  padding: 4px 10px;
   gap: 6px;
-  font-size: 11.5px;
+  font-size: 12.5px;
 }
 
 .ref-wire-peaks {
   flex: none;
   white-space: nowrap;
   font-family: Consolas, monospace;
-  font-size: 10.5px;
+  font-size: 12px;
   color: var(--ink-secondary);
   font-variant-numeric: tabular-nums;
 }
@@ -1750,43 +2058,45 @@
 
 /* 右栏示波与误差指标栏在曲线模式下单行收紧 */
 .spin-shell:has(.ref-hero) .spin-scope-head {
-  padding: 5px 10px;
+  padding: 5px 12px;
   gap: 6px;
-  flex-wrap: nowrap;
 }
 
 .ref-metrics-bar {
   padding: 4px 10px;
-  gap: 3px;
-  flex-direction: column;
-  align-items: stretch;
-  overflow-x: visible;
-  font-size: 11px;
-}
-
-.ref-metrics-top {
-  display: flex;
+  gap: 6px;
+  flex-direction: row;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
   flex-wrap: wrap;
+  overflow-x: visible;
+  font-size: 12px;
+}
+
+.ref-metrics-main {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  min-width: 0;
 }
 
 .ref-metrics-head {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
 }
 
 .ref-tag {
   display: inline-flex;
   align-items: center;
-  padding: 1px 6px;
+  padding: 2px 6px;
   border-radius: 999px;
-  background: rgba(15, 23, 42, 0.06);
+  background: var(--surface);
+  border: 1px solid var(--line);
   color: var(--ink-secondary);
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -1803,12 +2113,12 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 1px 5px;
-  border-radius: 4px;
+  padding: 2px 5px;
+  border-radius: var(--radius-xs);
   background: var(--surface);
   border: 1px solid var(--line);
   font-family: Consolas, monospace;
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--ink-secondary);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -1821,16 +2131,10 @@
   gap: 4px;
 }
 
-.ref-scope-tools .spin-compact-seg button {
-  min-height: 20px;
-  padding: 1px 6px;
-  font-size: 11px;
-}
-
 .ref-scope-tools .spin-ff-btn {
-  min-height: 20px;
-  padding: 1px 6px;
-  font-size: 11px;
+  min-height: 23px;
+  padding: 1px 7px;
+  font-size: 11.5px;
 }
 
 .spin-tracks.has-error-track {
@@ -1838,19 +2142,12 @@
 }
 
 .spin-tracks.has-error-track .spin-track-axis {
-  padding: 4px 6px;
+  padding: 3px 7px 3px 7px;
+}
+
+.spin-tracks.has-error-track .spin-axis-ticks {
   font-size: 10.5px;
-  line-height: 14px;
-}
-
-.spin-tracks.has-error-track .spin-track-tag,
-.spin-tracks.has-error-track .spin-track-readout {
-  top: 4px;
-  font-size: 11px;
-}
-
-.spin-swatch.is-err {
-  background: #9E3B56;
+  line-height: 1.1;
 }
 
 .spin-line-err {
@@ -1862,10 +2159,6 @@
   stroke-linecap: round;
 }
 
-.spin-track-readout.is-err {
-  color: #9E3B56;
-}
-
 @container workbench (max-width: 740px) {
   .imp-grid,
   .ref-grid,
@@ -1875,7 +2168,7 @@
   }
 
   .ref-metrics-bar,
-  .spin-shell:has(.ref-hero) .spin-scope-head {
+  .spin-scope-head {
     flex-wrap: wrap;
   }
 }

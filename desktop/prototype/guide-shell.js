@@ -121,7 +121,6 @@ const guideUI = (() => {
     if (!task) return;
     const sameTask = item === task.id;
     if (fromStatus || (item && !sameTask)) taskTrail.push({ section, item, measurement, fromStatus });
-    if (fromStatus) section = 'diagnose';
     item = task.id;
     measurement = task.measurements.find(m => m.id === measure)?.id || task.measurements[0]?.id || '';
     navigate(sameTask);

@@ -937,7 +937,7 @@
                     <span class="tone-budget-label">总注入电压</span>
                     <strong class="tone-budget-val">${meterVolts.toFixed(2)} / ${snap.maxVolts.toFixed(2)} <small>V</small></strong>
                   </div>
-                  <span class="tone-budget-badge">${snap.idleBudget ? '空闲相压 75%' : '闭环相压 25%'}</span>
+                  <span class="tone-budget-badge" data-level="${levelTag(vRatio)}">${snap.idleBudget ? '空闲相压 75%' : '闭环相压 25%'}${levelTag(vRatio) === 'over' ? ' · 超限' : levelTag(vRatio) === 'warn' ? ' · 接近上限' : ''}</span>
                 </div>
                 <div class="tone-meter" data-level="${levelTag(vRatio)}"><i style="width:${Math.min(100, vRatio * 100).toFixed(0)}%"></i></div>
               </div>
@@ -947,7 +947,7 @@
                     <span class="tone-budget-label">估算电流纹波</span>
                     <strong class="tone-budget-val">${(meterRipple * 1000).toFixed(0)} / ${(snap.rippleLimitA * 1000).toFixed(0)} <small>mA</small></strong>
                   </div>
-                  <span class="tone-budget-badge">${snap.idleBudget ? '空闲限流 75%' : '过流余量 50%'}</span>
+                  <span class="tone-budget-badge" data-level="${levelTag(iRatio)}">${snap.idleBudget ? '空闲限流 75%' : '过流余量 50%'}${levelTag(iRatio) === 'over' ? ' · 超限' : levelTag(iRatio) === 'warn' ? ' · 接近上限' : ''}</span>
                 </div>
                 <div class="tone-meter" data-level="${levelTag(iRatio)}"><i style="width:${Math.min(100, iRatio * 100).toFixed(0)}%"></i></div>
               </div>
@@ -1022,9 +1022,13 @@
                   </div>
                   <div class="tone-chip-cluster">
                     <span class="tone-chip-label">多音和弦</span>
-                    ${CHORDS.map(c =>
-                      `<button type="button" class="tone-chip" data-tone-chord="${c.id}" ${snap.ds.disconnected || snap.ds.unknown || !snap.supported ? 'disabled' : ''}>${c.label}</button>`
-                    ).join('')}
+                    ${CHORDS.map(c => {
+                      const chordPlaying = c.notes.every(([idx, hz]) => {
+                        const ch = ui.channels[idx];
+                        return ch?.active && ch.endsAt > now && Math.abs(ch.hz - hz) < 2;
+                      });
+                      return `<button type="button" class="tone-chip ${chordPlaying ? 'playing' : ''}" data-tone-chord="${c.id}" ${snap.ds.disconnected || snap.ds.unknown || !snap.supported ? 'disabled' : ''}>${c.label}</button>`;
+                    }).join('')}
                   </div>
                 </div>
               </div>
@@ -1064,13 +1068,14 @@
               <section class="tone-card tone-stream-card" aria-label="实时长音频流">
                 <div class="tone-sec-head">
                   <h3>实时长音频流</h3>
-                  <span>! ADPCM / PCM8 / PCM16 · q/d 轴</span>
+                  <span>IMA-ADPCM · PCM8/16 · q/d 轴</span>
                 </div>
                 <div class="tone-stream-file-row">
                   <span class="tone-input-box tone-stream-file-box" data-tone-stream-box="file">
-                    <input type="text" placeholder="选择 WAV / M4A / 音频文件..." aria-label="音频文件路径" data-tone-stream="file" value="${esc(st.file)}" ${st.playing ? 'disabled' : ''}>
+                    <input type="text" placeholder="选择 WAV / M4A 或点击示例..." aria-label="音频文件路径" data-tone-stream="file" value="${esc(st.file)}" ${st.playing ? 'disabled' : ''}>
                   </span>
                   <input type="file" hidden accept=".wav,.m4a,.mp3,.flac,.ogg,audio/*" data-tone-stream-picker>
+                  <button type="button" class="tone-chip" data-tone-action="load-demo-wav" title="载入内置演练示例 WAV" ${st.playing ? 'disabled' : ''}>示例</button>
                   <button type="button" class="tone-chip" data-tone-action="browse-stream" ${st.playing ? 'disabled' : ''}>选择</button>
                 </div>
                 <div class="tone-stream-grid">
@@ -1124,10 +1129,10 @@
 
                 <footer class="tone-side-foot">
                   <div class="tone-foot-strip">
-                    <div class="tone-foot-row"><span>轴映射</span><code>${esc(axisState)}${axisState === 'tone' ? ' (9)' : ''} · ${st.playing ? '!/@ UART' : 'opcode 12'}</code></div>
+                    <div class="tone-foot-row"><span>轴映射</span><code>${esc(axisState)}${axisState === 'tone' ? ' (9)' : ''} · ${st.playing ? 'UART 二进制流' : 'opcode 12'}</code></div>
                     <div class="tone-foot-row"><span>最近指令</span><code>${esc(ui.lastCommand)}</code></div>
                   </div>
-                  <p class="tone-foot-note"${ui.lastNote ? '' : ' hidden'}>${esc(ui.lastNote)}</p>
+                  <p class="tone-foot-note">${esc(ui.lastNote || '空闲待命 · 触发单音、和弦、提示音或长流后在此回显协议状态。')}</p>
                 </footer>
               </section>
             </div>
@@ -1222,6 +1227,18 @@
       triggerSingle(
         resolveChannel(ui.custom.channel), parseFinite(ui.custom.hzText),
         parseFinite(ui.custom.voltsText), parseFinite(ui.custom.msText));
+    } else if (action === 'load-demo-wav') {
+      const demos = [
+        ['demo-chime-20k.wav', 12.0],
+        ['demo-scale-16k.wav', 18.0],
+      ];
+      const nextIdx = demos.findIndex(([name]) => name === ui.stream.file) === 0 ? 1 : 0;
+      const [name, dur] = demos[nextIdx];
+      ui.stream.file = name;
+      ui.stream.fileDurationS = dur;
+      ui.activeDemo = '';
+      ui.lastNote = `已载入示例 ${name}（${dur.toFixed(1)} s），可点击「播放音频」。`;
+      window.render();
     } else if (action === 'browse-stream') {
       document.querySelector('[data-tone-stream-picker]')?.click();
     } else if (action === 'toggle-stream') {
