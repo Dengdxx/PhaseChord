@@ -48,7 +48,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 12px;
-  padding: 8px 16px;
+  padding: 6px 16px;
   background: var(--surface);
   border-bottom: 1px solid var(--line-soft);
 }
@@ -93,7 +93,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.6rem;
-  padding: 0.38rem 1rem;
+  padding: 0.3rem 1rem;
   border-bottom: 1px solid var(--line-soft);
   border-left: 3px solid var(--line-strong);
   background: var(--subtle);
@@ -142,8 +142,8 @@
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 6px 16px;
+  gap: 3px;
+  padding: 5px 16px;
   border-bottom: 1px solid var(--line-soft);
 }
 
@@ -374,7 +374,7 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.85rem;
-  padding: 6px 15px;
+  padding: 4px 16px;
   background: color-mix(in srgb, var(--page) 68%, var(--surface));
   border-bottom: 1px solid var(--line-soft);
 }
@@ -447,8 +447,8 @@
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 6px 16px;
+  gap: 3px;
+  padding: 5px 16px;
 }
 
 .spin-zone-head {
@@ -667,10 +667,10 @@
   flex: none;
   background: var(--surface);
   border-top: 1px solid var(--line);
-  padding: 6px 16px;
+  padding: 5px 16px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .spin-confirm {
@@ -727,7 +727,7 @@
 
 .spin-metric {
   min-width: 0;
-  padding: 8px 12px;
+  padding: 6px 12px;
 }
 
 .spin-metric + .spin-metric {

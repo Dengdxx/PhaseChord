@@ -58,9 +58,10 @@
     const state = GuideTask.deviceState();
     const [link, output, fault, tone] = summary(state);
     const uid = state.readback?.info.board_uid;
+    const fw = state.readback?.info.fw;
     return `<div class="ds-strip" aria-label="设备状态">
       <span class="ds-link" data-tone="${tone}"><i aria-hidden="true"></i>${link}</span>
-      <span class="ds-board" title="${uid ? '板卡 UID ' + esc(uid) : '板卡身份尚未读回'}">${uid ? 'G431 · ' + esc(uid.slice(-6)) : '板卡未识别'}</span>
+      <span class="ds-board" title="${uid ? 'UID: ' + esc(uid) + ' · 固件: v' + esc(fw) : '尚未读取板卡 UID 与固件版本'}">${uid ? 'G431 · ' + esc(uid.slice(-6)) : '板卡未识别'}</span>
       <span class="ds-output">${esc(output)}</span><span class="ds-fault">${esc(fault)}</span>
       <div class="ds-tools">${refreshButton(state)}<button type="button" data-ds-command="open" aria-haspopup="dialog">状态详情</button></div>
     </div>`;

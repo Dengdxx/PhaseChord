@@ -482,7 +482,7 @@
     const symptom = symptoms[choice];
     return `<div class="gl-columns"><nav class="gl-index" aria-label="按症状选择">
       ${symptoms.map((item, i) => `<button type="button" data-gl-choice="${i}" class="gl-choice" aria-pressed="${choice === i}"><span>${item.title}</span><span class="gl-arrow" aria-hidden="true">›</span></button>`).join('')}</nav>
-      <section class="gl-group"><header class="gl-group-head"><h3>${symptom.title}</h3></header>
+      <section class="gl-group"><header class="gl-group-head"><h3>${symptom.title}</h3><span>${symptom.checks.length} 步排查</span></header>
         <ol class="gl-checks">${symptom.checks.map(([name, hint, ids], step) =>
           `<li><details data-gl-symptom="${choice}" data-gl-step="${step}" ${expandedChecks[choice].has(step) ? 'open' : ''}>
           <summary>${name}</summary><p>${hint}</p><div class="gl-check-tasks">

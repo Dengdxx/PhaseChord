@@ -1109,6 +1109,7 @@ class Workbench : public WorkbenchFrame {
     frame->setMinimumHeight(34);
     auto* layout = new QVBoxLayout(frame);
     layout->setContentsMargins(16, 4, 16, 4);
+    layout->setSpacing(4);
     auto* row = new QHBoxLayout;
     row->setSpacing(10);
     device_summary_ = Label({}, u"deviceStatusSummary"_s);
@@ -1562,7 +1563,9 @@ class Workbench : public WorkbenchFrame {
                                      : appearance_.statusSuccessInk();
     const auto style = u"color:%1;"_s.arg(dot.name());
     if (link_dot_->styleSheet() != style) link_dot_->setStyleSheet(style);
-    device_summary_->setToolTip(uid + u" "_s + firmware);
+    device_summary_->setToolTip(
+        uid.isEmpty() ? u"尚未读取板卡 UID 与固件版本"_s
+                      : u"UID: %1 · 固件: %2"_s.arg(uid, firmware));
   }
 
   bool CalibrationOutputUnknown() const {

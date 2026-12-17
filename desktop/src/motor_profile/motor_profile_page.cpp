@@ -585,6 +585,8 @@ struct MotorProfilePage::Ui {
       while (auto* item = metadata->takeAt(0)) delete item;
       for (int index = 0; index < cells.size(); ++index)
         metadata->addWidget(cells[index], index / columns, index % columns);
+      for (int col = 0; col < 3; ++col)
+        metadata->setColumnStretch(col, col < columns ? 1 : 0);
       metadata_columns = columns;
     }
   }

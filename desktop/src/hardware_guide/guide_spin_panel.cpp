@@ -1218,7 +1218,7 @@ struct GuideSpinPanel::Ui {
     cell->setObjectName(u"spinParamCell"_s);
     auto* box = new QVBoxLayout(cell);
     box->setContentsMargins(0, 0, 0, 0);
-    box->setSpacing(2);
+    box->setSpacing(1);
     auto* nameLbl =
         MakeLabel(QString::fromUtf16(spec.label), u"spinCellLabel"_s);
     const QString unitText = QString::fromUtf16(spec.unit);
@@ -1239,7 +1239,7 @@ struct GuideSpinPanel::Ui {
     ctrlFrame->setProperty("focused", false);
     ctrlFrame->setProperty("disabledCell", false);
     auto* ctrl = new QHBoxLayout(ctrlFrame);
-    ctrl->setContentsMargins(unitInHeader ? 6 : 8, 2, unitInHeader ? 6 : 8, 2);
+    ctrl->setContentsMargins(unitInHeader ? 6 : 8, 1, unitInHeader ? 6 : 8, 1);
     ctrl->setSpacing(unitInHeader ? 4 : 6);
     auto* spin = new NaturalDoubleSpinBox;
     spin->setCtrlFrame(ctrlFrame);
@@ -1321,7 +1321,7 @@ struct GuideSpinPanel::Ui {
     auto* modeBar = new QFrame;
     modeBar->setObjectName(u"spinModeBar"_s);
     auto* modeRow = new QHBoxLayout(modeBar);
-    modeRow->setContentsMargins(16, 5, 16, 5);
+    modeRow->setContentsMargins(16, 4, 16, 4);
     modeRow->setSpacing(8);
     auto* modeTrack = new QFrame;
     modeTrack->setObjectName(u"spinModeTrack"_s);
@@ -1384,7 +1384,7 @@ struct GuideSpinPanel::Ui {
     banner->setObjectName(u"spinBanner"_s);
     banner->setProperty("tone", u"info"_s);
     auto* bannerRow = new QHBoxLayout(banner);
-    bannerRow->setContentsMargins(14, 7, 14, 7);
+    bannerRow->setContentsMargins(14, 5, 14, 5);
     bannerRow->setSpacing(8);
     bannerText = MakeLabel({}, u"spinBannerText"_s);
     bannerText->setWordWrap(true);
@@ -1399,8 +1399,8 @@ struct GuideSpinPanel::Ui {
     auto* heroBand = new QWidget;
     heroBand->setObjectName(u"spinHeroBand"_s);
     auto* heroLayout = new QVBoxLayout(heroBand);
-    heroLayout->setContentsMargins(16, 5, 16, 5);
-    heroLayout->setSpacing(3);
+    heroLayout->setContentsMargins(16, 4, 16, 4);
+    heroLayout->setSpacing(2);
     targetStack = new GuidePageStack;
     targetStack->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
 
@@ -1525,7 +1525,7 @@ struct GuideSpinPanel::Ui {
     auto* outerPage = new QWidget;
     auto* outerCol = new QVBoxLayout(outerPage);
     outerCol->setContentsMargins(0, 0, 0, 0);
-    outerCol->setSpacing(3);
+    outerCol->setSpacing(2);
 
     refExciteRowWidget = new QWidget;
     refExciteRowWidget->setObjectName(u"spinRefExciteRow"_s);
@@ -1682,7 +1682,7 @@ struct GuideSpinPanel::Ui {
     refCurveBody = new QWidget;
     auto* refBodyLayout = new QVBoxLayout(refCurveBody);
     refBodyLayout->setContentsMargins(0, 0, 0, 0);
-    refBodyLayout->setSpacing(3);
+    refBodyLayout->setSpacing(2);
     refCardsRow = new QHBoxLayout;
     refCardsRow->setContentsMargins(0, 0, 0, 0);
     refCardsRow->setSpacing(6);
@@ -1724,6 +1724,7 @@ struct GuideSpinPanel::Ui {
 
       rf.slider = new QSlider(Qt::Horizontal);
       rf.slider->setObjectName(u"spinRefSlider-%1"_s.arg(i));
+      rf.slider->setFixedHeight(14);
       cellBox->addWidget(rf.slider);
       refCardsRow->addWidget(rf.cell, 1);
     }
@@ -1999,7 +2000,7 @@ struct GuideSpinPanel::Ui {
     auto* metersBand = new QFrame;
     metersBand->setObjectName(u"spinMetersBand"_s);
     auto* mGrid = new QGridLayout(metersBand);
-    mGrid->setContentsMargins(16, 5, 16, 5);
+    mGrid->setContentsMargins(16, 4, 16, 4);
     mGrid->setHorizontalSpacing(14);
     mGrid->setVerticalSpacing(2);
     iqMeterVal = MakeLabel(u"0.00 / 2.0 A"_s, u"spinMeterVal"_s);
@@ -2028,8 +2029,8 @@ struct GuideSpinPanel::Ui {
     auto* paramsZone = new QFrame;
     paramsZone->setObjectName(u"spinParamsZone"_s);
     auto* pLayout = new QVBoxLayout(paramsZone);
-    pLayout->setContentsMargins(16, 5, 16, 5);
-    pLayout->setSpacing(4);
+    pLayout->setContentsMargins(16, 4, 16, 4);
+    pLayout->setSpacing(3);
     auto* pHead = new QHBoxLayout;
     pHead->setSpacing(6);
     paramsTitleLbl = MakeLabel(u"电流环参数"_s, u"spinZoneTitle"_s);
@@ -2127,7 +2128,7 @@ struct GuideSpinPanel::Ui {
     auto* pOuter = outerParamPage;
     auto* pOuterGroups = new QVBoxLayout(pOuter);
     pOuterGroups->setContentsMargins(0, 0, 0, 0);
-    pOuterGroups->setSpacing(4);
+    pOuterGroups->setSpacing(3);
     auto addOuterGroup = [&](const QString& id, const QString& title,
                              const QString& tip = {}) {
       auto* group = new QWidget;
@@ -2241,8 +2242,8 @@ struct GuideSpinPanel::Ui {
     auto* dock = new QFrame;
     dock->setObjectName(u"spinDock"_s);
     auto* dockCol = new QVBoxLayout(dock);
-    dockCol->setContentsMargins(16, 6, 16, 6);
-    dockCol->setSpacing(5);
+    dockCol->setContentsMargins(16, 5, 16, 5);
+    dockCol->setSpacing(4);
     confirmCheck = new QCheckBox(u"转轴无卡阻，可随时断电"_s);
     confirmCheck->setObjectName(u"spinConfirmCheck"_s);
     confirmCheck->setChecked(false);
@@ -2275,13 +2276,14 @@ struct GuideSpinPanel::Ui {
     scopePane->setObjectName(u"spinScopePane"_s);
     auto* scopeCol = new QVBoxLayout(scopePane);
     scopeCol->setContentsMargins(0, 0, 0, 0);
-    scopeCol->setSpacing(10);
+    scopeCol->setSpacing(8);
 
     auto* kpiCard = new QFrame;
     kpiCard->setObjectName(u"spinKpiBar"_s);
     auto* kpiGrid = new QGridLayout(kpiCard);
-    kpiGrid->setContentsMargins(14, 8, 14, 8);
+    kpiGrid->setContentsMargins(14, 6, 14, 6);
     kpiGrid->setHorizontalSpacing(14);
+    kpiGrid->setVerticalSpacing(2);
     const std::array<const char16_t*, 4> kpiNames{u"电流 Iq", u"转速", u"位置",
                                                   u"输出与计时"};
     for (int i = 0; i < 4; ++i) {
@@ -2302,7 +2304,7 @@ struct GuideSpinPanel::Ui {
     auto* scopeHead = new QFrame;
     scopeHead->setObjectName(u"spinScopeHead"_s);
     auto* scopeHeadRow = new QHBoxLayout(scopeHead);
-    scopeHeadRow->setContentsMargins(12, 8, 12, 6);
+    scopeHeadRow->setContentsMargins(12, 6, 12, 5);
     scopeHeadRow->setSpacing(8);
     liveDot = new QFrame;
     liveDot->setObjectName(u"spinLiveDot"_s);
@@ -2448,14 +2450,14 @@ struct GuideSpinPanel::Ui {
     wavePlot->setObjectName(u"spinWavePlot"_s);
     wavePlot->setCompact(true);
     wavePlot->setShowLegend(false);
-    wavePlot->setMinimumHeight(350);
+    wavePlot->setMinimumHeight(328);
     scopeLayout->addWidget(wavePlot, 1);
 
     auto* scopeFoot = new QFrame;
     scopeFoot->setObjectName(u"spinScopeFoot"_s);
     auto* footCol = new QVBoxLayout(scopeFoot);
-    footCol->setContentsMargins(12, 4, 12, 8);
-    footCol->setSpacing(5);
+    footCol->setContentsMargins(12, 4, 12, 6);
+    footCol->setSpacing(4);
     runProgressBar = new QProgressBar;
     runProgressBar->setObjectName(u"spinProgressBar"_s);
     runProgressBar->setTextVisible(false);
@@ -2554,7 +2556,7 @@ struct GuideSpinPanel::Ui {
                          confirmCheck->setChecked(false);
                        }
                        resetIdleScopePreview();
-                       refreshAll();
+                       refreshAll(false);
                      });
 
     QObject::connect(outerCmdGroup, &QButtonGroup::idClicked, owner,
@@ -2562,8 +2564,9 @@ struct GuideSpinPanel::Ui {
                        if (isBusy() && isCurveModeActive()) return;
                        outerCmd = id == 0 ? guide::SpinOuterCmd::Position
                                           : guide::SpinOuterCmd::Velocity;
-                       if (!isBusy() && !hasRunTrace) resetIdleScopePreview();
-                       refreshAll();
+                       const bool plotUpdated = !isBusy() && !hasRunTrace;
+                       if (plotUpdated) resetIdleScopePreview();
+                       refreshAll(!plotUpdated);
                        notifyTargetChange();
                      });
 

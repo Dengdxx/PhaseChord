@@ -367,11 +367,13 @@ void GuideLibraryPanel::refresh() {
       match->setData(0, Qt::UserRole + 2, i);
       match->setText(1, u"查看排查步骤  ›"_s);
     }
-    hint_->setText(tasks_->topLevelItemCount() ? u"搜索结果"_s
-                                               : u"没有匹配的任务或测项"_s);
+    const int hits = tasks_->topLevelItemCount();
+    hint_->setText(hits ? u"搜索结果"_s : u"没有匹配的任务或测项"_s);
+    if (hits > 0) count_->setText(u"%1 项"_s.arg(hits));
   } else {
     const auto checks = group.toObject().value(u"checks"_s).toArray();
     hint_->setText(group.toObject()[u"title"_s].toString());
+    count_->setText(u"%1 步排查"_s.arg(checks.size()));
     showChecks(checks, selected);
   }
 }

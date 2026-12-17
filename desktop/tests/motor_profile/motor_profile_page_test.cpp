@@ -16,6 +16,7 @@
 #include <QFontDatabase>
 #include <QFontInfo>
 #include <QFontMetrics>
+#include <QGridLayout>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
@@ -326,6 +327,25 @@ void TestCrudAndLayout(const QString& path, const QString& screenshot) {
   Settle();
   auto* footer = Child<QWidget>(reopened, u"motorProfileFooter"_s);
   auto* save = Child<QAbstractButton>(reopened, u"motorProfileSave"_s);
+  auto* edit_name = Child<QLineEdit>(reopened, u"motorProfileName"_s);
+  auto* edit_mfg = Child<QLineEdit>(reopened, u"motorProfileManufacturer"_s);
+  auto* edit_model = Child<QLineEdit>(reopened, u"motorProfileModel"_s);
+  auto* editor_widget = Child<QWidget>(reopened, u"motorProfileEditor"_s);
+  QGridLayout* meta_grid = nullptr;
+  for (auto* grid : editor_widget->findChildren<QGridLayout*>()) {
+    if (grid->rowCount() >= 3 && grid->columnCount() >= 2) {
+      meta_grid = grid;
+      break;
+    }
+  }
+  Require(meta_grid != nullptr && meta_grid->columnStretch(0) == 1 &&
+              meta_grid->columnStretch(1) == 1 &&
+              meta_grid->columnStretch(2) == 0 &&
+              std::abs(edit_name->width() - edit_mfg->width()) <= 2 &&
+              edit_model->mapTo(&reopened, QPoint{}).y() >
+                  edit_name->mapTo(&reopened, QPoint{}).y(),
+          "narrow metadata grid must balance two columns with zero third "
+          "column stretch");
   Require(reopened.size() == QSize(600, 500) && footer->isVisible() &&
               reopened.rect().contains(
                   footer->mapTo(&reopened, footer->rect().bottomRight())) &&

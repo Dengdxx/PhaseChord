@@ -1546,6 +1546,22 @@ void TestStyledPanelLayout() {
   QApplication::processEvents();
   checkRightEdge(u"Outer-Cascade-Sine-Saturated-1080"_s);
   panel->setSpinPhase(guide::SpinPhase::Idle, u"待机"_s);
+
+  // 验证回退字体度量下（非 Microsoft YaHei
+  // UI）宽窗正弦与阻抗页同样无纵向滚动溢出。
+  QFont fallbackFont(u"PhaseChordFallbackSans"_s);
+  fallbackFont.setStyleHint(QFont::SansSerif);
+  fallbackFont.setPixelSize(14);
+  page.setFont(fallbackFont);
+  page.resize(1280, 694);
+  panel->findChild<QPushButton*>(u"spinOuterViewCascade"_s)->click();
+  panel->findChild<QPushButton*>(u"spinOuterExciteSine"_s)->click();
+  checkVisible(u"FallbackFont-Outer-Cascade-Sine-1280"_s);
+  panel->findChild<QPushButton*>(u"spinOuterViewImpedance"_s)->click();
+  checkVisible(u"FallbackFont-Outer-Impedance-1280"_s);
+  panel->findChild<QPushButton*>(u"spinOuterViewCascade"_s)->click();
+  panel->findChild<QPushButton*>(u"spinOuterExciteConst"_s)->click();
+  page.setFont(font);
 }
 
 void TestControllerRealProtocols() {
