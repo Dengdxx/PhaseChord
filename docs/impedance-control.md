@@ -1,4 +1,4 @@
-# 单轴阻抗控制 v1（CAN 与 921600 串口）
+# 单轴阻抗控制（CAN FD 与 921600 串口）
 
 阻抗模式在每次外环更新中计算电机轴力矩：
 
@@ -21,8 +21,8 @@ Iq  = limited(tau) / Kt
 
 1. 通过现有管理通道完成 R/L、换相、相电流峰值口径的 `torque_constant_nm_per_a`、正的力矩/速度/电流限值及适用保护配置。原 `position_kp` 可以为零，新模式增益来自每帧设定。
 2. 在空闲关桥、编码器与位置有效时，用已有 `reference <圈数>` 或 CAN 操作码 `10` 建立已知机械坐标。这里的既有接口仍使用圈；所有配置重配完成后再建立参考，重配会使机械参考失效。
-3. 查询 `info`，确认协议版本为 `fw >= 5`，再查询 `ready impedance`。查询不启动、不清故障、不刷新控制时限。
-4. 通过 `start impedance` 或旧实时 ID 的新操作码 `13` 显式启动。初始位置取当前机械参考位置，Kp、Kd、速度与前馈均为零，先保持零力矩。随后通过经典 CAN 五字段帧（`0x100 + node`）或串口 `impedance <q> <omega> <kp> <kd> <tau_ff>` 下发设定。
+3. 查询 `info`，确认协议版本为 `fw >= 6`（CAN FD 原生 float32 帧），再查询 `ready impedance`。查询不启动、不清故障、不刷新控制时限。
+4. 通过 `start impedance` 或实时 ID 的操作码 `13` 显式启动。初始位置取当前机械参考位置，Kp、Kd、速度与前馈均为零，先保持零力矩。随后通过 CAN FD 五字段帧（`0x100 + node`，20 字节）或串口 `impedance <q> <omega> <kp> <kd> <tau_ff>` 下发设定。
 5. 正常停止用原 `stop`／操作码 `1`，按 `stop_ramp_a_s` 从实际限幅后的 Iq 降到零再关桥；急停沿用 `estop`／操作码 `2`。
 
 阻抗模式始终受 `command_timeout_ms` 控制时限约束，配置仍为原来的 1–10000 ms。只有受理的完整五字段设定（CAN 帧或串口 `impedance`）刷新该时限；查询、拒绝输入及旧 `ping`／心跳不保活。模式内拒绝旧 `iq`、`move`、`velocity` 和 `torque_ff`；切换控制模式须先停止回到空闲，再显式启动。
@@ -33,82 +33,77 @@ Iq  = limited(tau) / Kt
 
 单轴通过 USART1（921600 baud，8N1）控制时，不需要问答绑定的高频二进制帧：
 
-- 下行命令：`impedance <q_ref> <omega_ref> <Kp> <Kd> <tau_ff>`，单位依次为 `rad`、`rad/s`、`N·m/rad`、`N·m·s/rad`、`N·m`。参数按 SI 浮点解析，直接受板上 `torque_limit_nm`、`velocity_limit_turns_s` 与软行程约束（不受经典 CAN 8 字节打包量程天花板限制）。
+- 下行命令：`impedance <q_ref> <omega_ref> <Kp> <Kd> <tau_ff>`，单位依次为 `rad`、`rad/s`、`N·m/rad`、`N·m·s/rad`、`N·m`。参数按 SI 浮点解析，直接受板上 `torque_limit_nm`、`velocity_limit_turns_s` 与软行程约束。
 - 命令回执：串口返回一行 JSON，含受理结果、`state`、`fault` 及当拍 `q`、`omega`、`iq` 与有效性标记 `valid:[q,omega,iq]`；被拒时附带原因字段（`impedance_state`、`impedance_parameter`、`velocity_limit`、`torque_limit`、`soft_travel`）。
 - 解耦高速观测：配合已有 `stream on [Hz]`（最高 500 Hz），串口推流中的状态名正确报告 `"impedance"`，可实现低频按需调参或定时续期保活与高频状态回传分离。
 
 Qt 工作台在 **设备调试 → 电机试转 → 外环 → 阻抗** 子模式下已接入串口（`impedance` + `stream` 200 Hz 推流）、CAN（`0x100 + node` 与 `0x200 + node` 实机帧）及模拟模式，支持 SI 单位目标、回执状态与边界预检；实际功率级验收仍按[实板验证](hardware-validation.md#阻抗控制)执行。
 
-## CAN 地址和兼容性
+## CAN FD 地址与帧定义
 
-经典 CAN、500 kbit/s、标准 11 位 ID、数据帧、8B，节点范围仍为 1–127：
+CAN FD + BRS（仲裁段 1 Mbit/s，数据段 5 Mbit/s）、标准 11 位 ID、数据帧，节点范围仍为 1–127（不再接收经典 CAN 2.0 帧）：
 
 | 消息 | ID | 负载 |
 | --- | --- | --- |
-| 新阻抗设定 | `0x100 + node` | 下文五字段定点帧 |
-| 新阻抗反馈 | `0x180 + node` | 本次受理标志、轴状态/故障及实际 q、omega、Iq |
-| 原实时命令 | `0x200 + node` | 原格式；追加操作码 `13` 启动阻抗，参数填零 |
-| 原实时反馈 | `0x280 + node` | 原格式；操作码 `13` 的启动回执仍在这里 |
-| 原 ISO-TP 管理 | `0x300/0x380 + node` | 原 ASCII/JSON 协议 |
+| 阻抗设定 | `0x100 + node` | 20 字节，五个小端 IEEE 754 `float32` |
+| 阻抗反馈 | `0x180 + node` | 16 字节，受理/状态/故障与实际 `q`、`omega`、`Iq`（小端 `float32`） |
+| 实时命令 | `0x200 + node` | 8 字节 FD 帧；操作码 `13` 启动阻抗，参数填零 |
+| 实时反馈 | `0x280 + node` | 8 字节 FD 帧；操作码 `13` 的启动回执仍在这里 |
+| ISO-TP 管理 | `0x300/0x380 + node` | 64 字节 CAN FD ISO-TP ASCII/JSON 协议 |
 
-原操作码 0–12 不变（12 为音频注入），13 为启动阻抗。原轴状态 0–7 与 9（音频）不变，追加 `impedance=8`。协议自 `fw=5` 起将其作为基线能力提供，无须额外能力开关。此格式不兼容达妙/MIT 打包，不能仅复用其单位量程。
+原操作码 0–12 不变（12 为音频注入），13 为启动阻抗。轴状态 `impedance=8`、`tone=9`。协议自 `fw=6` 起切换为 CAN FD 原生浮点载荷，彻底去除旧 8B 定点压缩及量程天花板。
 
-标准过滤器 0 使用 DUAL ID 匹配旧实时命令与新阻抗设定，均进入 FIFO0；过滤器 1 和 FIFO1 管理通道保留。前台每轮最多处理三帧 FIFO0，再处理管理帧，避免无界循环。[传输层](../phasechord/src/communication/can.c)
+标准过滤器 0 使用 DUAL ID 匹配实时命令与阻抗设定，均进入 FIFO0；过滤器 1 和 FIFO1 管理通道保留。前台每轮最多处理三帧 FIFO0，再处理管理帧，避免无界循环。[传输层](../phasechord/src/communication/can.c)
 
-## 五字段负载
+## 五字段负载（20 字节）
 
-位序为 `q16 | omega12 | Kp12 | Kd12 | tau_ff12`，高位字节先发送。q、omega、tau_ff 为二补码，增益无符号；所有零值编码为零。量程按小力矩电机选择，不随板上配置自动缩放。
+按 `q_ref | omega_ref | Kp | Kd | tau_ff` 顺序排列，每字段占 4 字节小端 IEEE 754 单精度浮点（`-0.0f` 编码时规范化为 `+0.0f`），所有零值编码为 20 个 `00`：
 
-| 字段 | 单位 | 最小值 | 最大值 | 1 LSB |
-| --- | --- | --- | --- | --- |
-| q_ref | rad | −4 | `32767/8192` | `1/8192` |
-| omega_ref | rad/s | −32 | `2047/64` | `1/64` |
-| Kp | N·m/rad | 0 | `4095/4096` | `1/4096` |
-| Kd | N·m·s/rad | 0 | `4095/131072` | `1/131072` |
-| tau_ff | N·m | −0.0625 | `2047/32768` | `1/32768` |
+| 字节偏移 | 字段 | 单位 | 约束 |
+| --- | --- | --- | --- |
+| 0–3 | `q_ref` | rad | 有限 `float32` |
+| 4–7 | `omega_ref` | rad/s | 有限 `float32` |
+| 8–11 | `Kp` | N·m/rad | 有限非负 `float32` |
+| 12–15 | `Kd` | N·m·s/rad | 有限非负 `float32` |
+| 16–19 | `tau_ff` | N·m | 有限 `float32` |
 
-例如，力矩前馈每格约 30.52 µN·m。原位置 PID 的增益单位以圈为基准，不能把其数值原样当作本帧按 rad 定义的增益。
-
-| 字节 | 位段 |
-| --- | --- |
-| 0–1 | q 的高、低字节 |
-| 2 | omega[11:4] |
-| 3 | 高四位 omega[3:0]，低四位 Kp[11:8] |
-| 4 | Kp[7:0] |
-| 5 | Kd[11:4] |
-| 6 | 高四位 Kd[3:0]，低四位 tau_ff[11:8] |
-| 7 | tau_ff[7:0] |
-
-主机参考编码器拒绝非有限或超出上述闭区间的值，不静默钳位；在范围内按最近整数编码，半 LSB 离零舍入。零帧为八个 `00`。独立测试向量：
+编码器与解码器拒绝任何 `NaN`/`Inf`（及编码侧负 `Kp`/`Kd`）。独立测试向量：
 
 ```text
-q=-12345/8192, omega=789/64, Kp=2651/4096,
-Kd=291/131072, tau_ff=-1110/32768
-=> CF C7 31 5A 5B 12 3B AA
+q=12.5, omega=-35.25, Kp=4.75, Kd=0.125, tau_ff=-1.25
+=> 00 00 48 41 00 00 0D C2 00 00 98 40 00 00 00 3E 00 00 A0 BF
 ```
 
-接收后还要按本板配置检查：速度参考不得超过全局速度上限，前馈不得超过力矩上限，启用软行程时位置参考必须在行程内。检查的是解码后的值，主机须为量化留出边界。拒绝整帧，保留上一份设定且不刷新时限；实际控制力矩再与全局力矩和方向性电流限值取交集。
+接收后还要按本板配置检查：速度参考不得超过全局速度上限，前馈不得超过力矩上限，启用软行程时位置参考必须在行程内。拒绝整帧时保留上一份设定且不刷新时限；实际控制力矩再与全局力矩和方向性电流限值取交集。
 
 启用跟随误差保护时，误差比较对象也是本帧位置和速度参考，即使对应增益为零；主机应为纯阻尼、纯前馈试验提供一致参考。[可移植 C 编解码与公开常量](../phasechord/src/communication/can_impedance.h)
 
-## 反馈负载
+## 反馈负载（16 字节）
 
-每个格式正确的新设定帧都尝试发送一次反馈，包括模式或参数拒绝；非法类型、长度、节点帧计错且不分派。`accepted` 只表示本次命令受理，不证明 PWM 已提交或实际运动已验收。
+每个格式正确的新设定帧（20 字节且全部字段有限）都尝试发送一次 16 字节反馈，包括模式或参数拒绝；非法类型、长度（非 20B）、节点或含 `NaN`/`Inf` 帧计错且不分派。`accepted` 只表示本次命令受理，不证明 PWM 已提交或实际运动已验收。
 
-| 字节 | 内容 |
+| 字节偏移 | 内容 |
 | --- | --- |
-| 0 | 低四位轴状态；bit4 位置有效、bit5 速度有效、bit6 Iq 有效；bit7 保留 0 |
-| 1 | 低四位轴故障；bit4 本次受理、bit5 位置溢出、bit6 速度溢出、bit7 Iq 溢出 |
-| 2–3 | 机械参考位置，二补码 int16，rad，除以 8192 |
-| 4–5 | 实测机械速度，二补码 int16，rad/s，除以 256 |
-| 6–7 | 实测 Iq，二补码 int16，A，除以 4096 |
+| 0 | `state`（`uint8`，轴状态枚举） |
+| 1 | `fault`（`uint8`，轴故障码） |
+| 2 | `flags`（bit0 `accepted`、bit1 `position_valid`、bit2 `velocity_valid`、bit3 `iq_valid`；bit4–7 保留 0） |
+| 3 | 保留 `0` |
+| 4–7 | 机械参考位置 `q`（小端 `float32`，rad） |
+| 8–11 | 实测机械速度 `omega`（小端 `float32`，rad/s） |
+| 12–15 | 实测 `Iq`（小端 `float32`，A） |
 
-三个测量均高位字节先发，范围分别约为 ±4 rad、±128 rad/s、±8 A。无效或非有限测量的有效位清零，线上值编码为零；超量程测量饱和并置独立溢出位。主机用于误差计算前须同时检查有效位和溢出位，不能把饱和值当作实际值。
+独立反馈向量（`state=8, fault=5, accepted=true, valid=[1,1,1], q=12.5, omega=100.0, iq=-9.75`）：
+
+```text
+=> 08 05 0F 00 00 00 48 41 00 00 C8 42 00 00 1C C1
+```
+
+无效或非有限测量的对应有效位清零，线上值编码为 `0.0f`；接收端若发现保留位非零或任一测量为 `NaN`/`Inf` 时拒收该帧。
 
 反馈反映受理时的一致性采样，位置还要求机械参考有效，Iq 要求电流和换相观测有效。发送 FIFO 满时仍处理设定，但丢反馈并计错；沿用实时回执 100 ms 过期取消机制。没有报文时间戳，接收时间不能代替精确采样时间，须实测往返时延、负载和拥塞条件后确定可用主机频率。
 
 ## 验证范围
 
-主机测试覆盖独立编码向量、零值/正负/端点/量化误差、非有限与越界、串口 `impedance` 解析与 JSON 回执/拒因/`stream` `"impedance"` 状态名、反馈有效性/溢出、单位换算、纯弹簧/阻尼/前馈、五字段替换、限矩限流、软行程、跟随/超速/超时、模式切换和停止恢复。CAN 传输测试使用假的轴回调，验证真实收发层的地址、格式、FIFO、拒绝反馈与旧协议兼容；反馈字段、有效位和 SI 转换另由实际反馈拼装接口测试，未验证控制锁下的并发快照一致性。[codec 测试](../phasechord/tests/communication/can_impedance_test.c)、[命令测试](../phasechord/tests/communication/command_test.c)、[推流测试](../phasechord/tests/communication/stream_wire_test.c)、[控制器测试](../phasechord/tests/motor/axis_controller_test.cpp)、[反馈拼装测试](../phasechord/tests/communication/axis_observation_test.cpp)
+主机测试覆盖 20B/16B 独立小端编码向量、`-0.0f` 规范化、大动态范围无损往返、非有限与负增益拒绝、保留位/非有限反馈拒收、串口 `impedance` 解析与 JSON 回执/拒因/`stream` `"impedance"` 状态名、单位换算、纯弹簧/阻尼/前馈、五字段替换、限矩限流、软行程、跟随/超速/超时、模式切换和停止恢复。CAN FD 传输测试使用假的轴回调，验证真实收发层的地址、FD+BRS 格式、FIFO、拒绝经典 2.0 帧与拒绝反馈。[codec 测试](../phasechord/tests/communication/can_impedance_test.c)、[命令测试](../phasechord/tests/communication/command_test.c)、[推流测试](../phasechord/tests/communication/stream_wire_test.c)、[控制器测试](../phasechord/tests/motor/axis_controller_test.cpp)、[反馈拼装测试](../phasechord/tests/communication/axis_observation_test.cpp)
 
 主机测试与 Release 链接检查不能证明实际 ISR 时间、控制锁持续时间、CAN 往返延迟、负载响应或硬件关断。实板验收由用户按[硬件验证](hardware-validation.md#阻抗控制)执行；验收前不把这份固件视为已验证的关节驱动。

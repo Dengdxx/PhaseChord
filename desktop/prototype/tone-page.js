@@ -179,7 +179,7 @@
       case 'tone_melody': return '未知内置序列（tone_melody）';
       case 'tone_unsupported': return '当前固件未启用音频能力（info.tone = 0）';
       case 'tone_state': return '当前轴状态禁止音频注入（tone_state）';
-      case 'audio_can': return '经典 CAN 带宽不支持实时音频流，请切换串口或模拟连接（audio_can）';
+      case 'audio_can': return '实时音频流当前仅支持 USB 串口连接（CAN FD 暂未接入音频流，audio_can）';
       case 'audio_file': return '请先选择要播放的 WAV / 音频文件（audio_file）';
       case 'audio_sample_rate': return `流采样率须在 4000–${Math.round(snap.pwmHz)} Hz（audio_sample_rate）`;
       case 'audio_frequency': return `高通与纹波估算下限须在 100–${Math.round(snap.maxHz)} Hz（audio_frequency）`;

@@ -27,7 +27,7 @@ COMP1 与 DAC3_CH1 检查 A 相，COMP3 与 DAC1_CH1 检查 B 相。A/B 的零�
 | SPI1 | 主机、Mode 3、16 位、MSB first、软件片选，时钟为 170 MHz/32=5.3125 MHz，PC4 片选使用低速 GPIO 边沿。预取使用两路半字 DMA，启动预热及校准由同步路径读写 SPI 寄存器。 |
 | TIM3、DMA1 CH1、DMA2 CH1..CH5 | 异步构建专用。`TIM3` 单脉冲（170 MHz）按 `CCR1..CCR4` 与更新事件依次驱动 `DMA2 CH1..CH5` 自动拉低/拉高片选并写 `SPI1` 命令，`DMA1 CH1` 自动收取两帧，`DMA1 CH2` 禁用；常态仅在末帧片选拉高后由 `DMA2 CH5` 触发一次完成中断，重读间隔仍用 `TIM3` 更新中断。DMA 收发命令/片选及接收缓冲均驻留 22 KiB 普通 SRAM。ADC 在消费本拍帧并检查采样与开桥状态后启动下一拍预取，与后续控制计算重叠。 |
 | USART1、USART3 | USART1 使用 921600 baud、8N1 并启用 8 字节硬件 FIFO，采用中断接收和 DMA1 Channel5 发送，生成代码保留接收 DMA 初始化；USART3 保持 115200 baud 引到下载口。 |
-| FDCAN1 | 25 MHz HSE、经典 CAN 普通模式、500 kbit/s（启用自动重传）。Prescaler=1、Seg1=39、Seg2=10、SJW=10，采样点为 80%。配置 2 组标准滤波器：Filter 0 将 `0x200 + node` 实时帧路由至 `RX_FIFO0`，Filter 1 将 `0x300 + node` ISO-TP 管理帧路由至 `RX_FIFO1`。[CAN 帧格式](protocol.md#can-协议) |
+| FDCAN1 | PLLQ 170 MHz、CAN FD + BRS（`FDCAN_FRAME_FD_BRS`，启用自动重传与硬件 TDC，PA11/PA12 HIGH 速度）。仲裁段 Prescaler=1、Seg1=135、Seg2=34、SJW=34（1 Mbit/s，采样点 80.0%）；数据段 Prescaler=1、Seg1=25、Seg2=8、SJW=8（5 Mbit/s，采样点 76.47%，TDCO=25、TDCF=0）。配置 2 组标准滤波器：Filter 0 将 `0x200 + node` 与 `0x100 + node` 实时帧路由至 `RX_FIFO0`，Filter 1 将 `0x300 + node` 64B ISO-TP 管理帧路由至 `RX_FIFO1`。[CAN 帧格式](protocol.md#can-协议) |
 | CORDIC | COSINE，6 个计算周期，scale 0，Q1.31，一次写入并按 cos、sin 顺序读取两次。 |
 
 ## 采样与 PWM 时序

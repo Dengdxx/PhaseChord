@@ -1,6 +1,6 @@
 # UART 和 CAN 协议
 
-当前固件的 `info` 应答包含 `"fw": 5`。`fw` 表示协议号，构建身份由 `build_revision` 和 `build_type` 给出。串口与 CAN ISO-TP 管理通道均支持命令应答、状态查询和配置传输，经典 CAN 实时帧用于轴控制和状态反馈。串口精简遥测由前台组帧，在显式开启后推送。固件不再提供板上或串口实时录波，电流环高频波形使用外部示波器测量。[连接板卡并查询固件](bringup.md)
+当前固件的 `info` 应答包含 `"fw": 6`。`fw` 表示协议号，构建身份由 `build_revision` 和 `build_type` 给出。串口与 CAN FD ISO-TP 管理通道均支持命令应答、状态查询和配置传输，CAN FD 实时帧用于轴控制、阻抗控制和状态反馈（不再兼容经典 CAN 2.0）。串口精简遥测由前台组帧，在显式开启后推送。固件不再提供板上或串口实时录波，电流环高频波形使用外部示波器测量。[连接板卡并查询固件](bringup.md)
 
 ## 串口命令
 
@@ -22,7 +22,7 @@ USART1 使用 921600 baud、8N1（启用 8 字节硬件 FIFO，配合 512 字节
 | `start open_loop`、`open_loop <电压> <电频率Hz>` | 在满足 `ready open_loop` 前提后启动连续开环旋转电压矢量（`open_loop` 态，初始电压和电频率为 0，不强制编码器有效），再设置 q 轴开环电压幅值（`>= 0`，受母线电压与 `min_duty` 约束）和带符号电频率 `elec_hz`。 |
 | `start current`、`iq <安培>` | 启动零 Iq 目标的电流模式，再设置目标。 |
 | `start position` | 启动配置选定的外环，速度参考取零。从当前位置建立位置目标。串联外环缺少有效位置增益或移动限速时，以零速直控启动。 |
-| `start impedance` | 在机械参考与闭环前提满足后，显式进入零初始增益/前馈的阻抗模式；设定可通过串口 `impedance` 或经典 CAN `0x100 + node` 更新。 |
+| `start impedance` | 在机械参考与闭环前提满足后，显式进入零初始增益/前馈的阻抗模式；设定可通过串口 `impedance` 或 CAN FD `0x100 + node`（20 字节原生 float32）更新。 |
 | `impedance <q> <omega> <kp> <kd> <tau_ff>` | 在 `impedance` 态下以 SI 浮点原子替换五字段目标并刷新看门狗；返回 JSON 回执（含 `ok`、状态、故障、`q`/`omega`/`iq` 与 `valid` 数组，拒收时由 `error` 给出原因）。详见[阻抗协议](impedance-control.md)。 |
 | `move <圈数>`、`velocity <圈每秒>` | `move` 相对实测位置移动。串联位移要求移动限速大于零且低于硬超速阈值。串联定速直接给速度环设定目标，给定绝对值须低于硬超速阈值。单外环按规划速度推进位置参考，定速绝对值超过硬超速阈值时拒绝。两者共用轨迹加速度，单位以电机轴为准。[外环选择与增益](servo-source.md#位置外环) |
 | `ref <sine\|tri> <pos\|vel> <amp> <freq_hz> [bias] [ff=0\|1]`、`ref chirp <pos\|vel> <amp> <start_hz> <end_hz> <duration_s> [bias] [ff=0\|1]`、`ref ff <0\|1>`、`ref stop` | 在 `position` 运行态下启动或更新外环 1 kHz 参考曲线（正弦、梯形速度三角或末频连续保持的线性扫频；`bias` 仅在 `vel` 时接受，缺省 `ff` 默认 `1`；含 0.4 s C² 汉宁软起振并校验峰值速度与软行程）。`ref ff` 经 80 ms 线性斜坡在线开关速度、摩擦与惯量前馈，`ref stop` 保持位置闭环并按限值平滑减速退出。 |
@@ -43,18 +43,18 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 
 ### 固件信息与就绪
 
-`info` 保留设备/时钟标识，并给出以下协议版本与构建配置字段（`fw: 5` 固定包含 `ready pwm/open_loop/tone`、CAN ISO-TP、串口 `$` 推流、音频注入与 CAN/串口阻抗 v1，且不提供板上/串口实时录波，因此不再单独输出常量能力标志；失败命令应答统一只返回 `"error"`，仅 `ready` 查询返回 `"reason"`）：
+`info` 保留设备/时钟标识，并给出以下协议版本与构建配置字段（`fw: 6` 在 `fw: 5` 基线之上将全链路 CAN 协议切换为 CAN FD + BRS：1 Mbit/s 仲裁 / 5 Mbit/s 数据、64 字节 ISO-TP 与 20/16 字节原生 float32 阻抗帧，不保留经典 CAN 2.0 兼容；失败命令应答统一只返回 `"error"`，仅 `ready` 查询返回 `"reason"`）：
 
 | 字段 | 含义 |
 | --- | --- |
-| `fw` | 协议版本号，当前为 `5`。 |
+| `fw` | 协议版本号，当前为 `6`。 |
 | `build_revision` | 每次构建查询 HEAD 得到的 12 位提交号；无法取得 Git 信息时为 `unknown`。未提交改动不会改变这个值。 |
 | `build_type` | 构建类型，如 `Debug`、`Release` 或带分段计时的 `Release-diagnostic`。 |
 | `pwm_latch_mode` | `same_valley` 或 `next_peak`，表示本构建的 CCR 锁存边沿。 |
 | `pwm_latch_offset_ticks`、`pwm_cutoff_offset_ticks` | 采样捕获到锁存、提交截止点的 TIM2 ticks；未成功配置时为 0。 |
 | `defer_position_outer`、`cache_modulation`、`cordic_blocking_read`、`control_profile` | 本构建的外环后置、调制系数缓存、CORDIC 直接阻塞读和分段计时开关，布尔值。 |
 | `encoder_async` | 本构建的编码器预取开关，布尔值，默认 `true`。本拍实际使用的采集方式见 `status.encoder_prefetched`。 |
-| `audio` | 本构建的音频功能总开关（对应 `PHASECHORD_AUDIO`），布尔值，默认 `true`；为 `false` 时单音、提示音序列、`CAN_TONE` 与实时音频流全部编译裁剪。旧版 `fw: 5` 固件省略该字段时上位机按 `true` 处理。 |
+| `audio` | 本构建的音频功能总开关（对应 `PHASECHORD_AUDIO`），布尔值，默认 `true`；为 `false` 时单音、提示音序列、`CAN_TONE` 与实时音频流全部编译裁剪。固件未省略该字段；旧版固件省略该字段时上位机按 `true` 处理。 |
 | `cordic_precision_cycles` | CORDIC 精度周期数，5 或 6。 |
 
 提交或切换源码版本后，增量构建会自动刷新提交身份，不需要仅为此重新运行 CMake 配置。身份未变化时不改写私有生成头。记录固件时同时保留协议号、构建提交与类型；`unknown` 不能当作可识别的版本，需补充实际烧录来源。[身份生成](../phasechord/cmake/build_revision.cmake)、[info 应答实现](../phasechord/src/motor/axis_observation.cpp)
@@ -166,13 +166,13 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 
 ### 实时录波与瞬态测量
 
-当前固件（`fw: 5`）不提供板上录波缓存或串口实时示波器录波，`trace` 命令不受理；串口 `@` 帧现用于上报 `audio` 音频流的缓冲水位与增益限制遥测。`status` 仍可读取最近一次控制结果和故障统计；电流上升沿、纹波峰值与实际关断延迟须用外部示波器测量。[工作台波形分析](../desktop/README.md#查看并对照波形)
+当前固件（`fw: 6`）不提供板上录波缓存或串口实时示波器录波，`trace` 命令不受理；串口 `@` 帧现用于上报 `audio` 音频流的缓冲水位与增益限制遥测。`status` 仍可读取最近一次控制结果和故障统计；电流上升沿、纹波峰值与实际关断延迟须用外部示波器测量。[工作台波形分析](../desktop/README.md#查看并对照波形)
 
 ## CAN 协议
 
-阻抗扩展另使用 `0x100 + node` 设定五字段、`0x180 + node` 返回位置/速度/Iq，旧帧地址和语义保留；旧实时帧增加操作码 `13` 显式启动阻抗模式。固定量程、位序、受理和有效位见[经典 CAN 单轴阻抗控制 v1](impedance-control.md)。
+阻抗扩展使用 `0x100 + node`（20 字节原生 float32 五字段）与 `0x180 + node`（16 字节状态与三路测量反馈），实时命令与状态帧地址（`0x200 + node` / `0x280 + node`）和语义保留，全部采用 CAN FD + BRS 传输。[CAN FD 单轴阻抗控制](impedance-control.md)
 
-板卡使用经典 CAN，速率为 500 kbit/s，节点号取 `can_node_id`，默认 `1`，范围为 1 至 127。协议只接收本节点的 11 位标准 ID、8 字节的数据帧。总线需要终端匹配。
+板卡使用 ISO CAN FD（`FDCAN_FRAME_FD_BRS`），仲裁段速率为 **1 Mbit/s**、数据段速率为 **5 Mbit/s**（启用 BRS 与硬件 TDC），节点号取 `can_node_id`，默认 `1`，范围为 1 至 127。协议只接收本节点的 11 位标准 ID CAN FD 数据帧，拒绝经典 CAN 2.0 帧、扩展帧和远程帧。总线需要终端匹配。
 
 | 方向 | 标准 ID | 字节 0–3 | 字节 4–7 |
 | --- | --- | --- | --- |
@@ -199,14 +199,14 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 
 ### CAN 管理通道（ISO-TP）
 
-经典 CAN 在同一总线上另设标准 ISO 15765-2（ISO-TP，Normal Addressing，8 字节标准帧，不足部分填 `0x00`）管理通道，承载与串口相同的 ASCII 命令与 JSON 应答。实时控制通道优先使用 `RX_FIFO0`（Filter 0 精确接收 `0x200 + node` 与 `0x100 + node`），管理通道使用 `RX_FIFO1`（Filter 1 仅收 `0x300 + node`），前台每轮优先处理最多三帧实时命令，再服务管理通道。
+CAN FD 在同一总线上另设 ISO 15765-2:2016 CAN FD ISO-TP（Normal Addressing，最大 64 字节标准 FD 帧，带 BRS，长度按规范向上取整至合法 DLC 且填充字节填 `0x00`）管理通道，承载与串口相同的 ASCII 命令与 JSON 应答。实时控制通道优先使用 `RX_FIFO0`（Filter 0 精确接收 `0x200 + node` 与 `0x100 + node`），管理通道使用 `RX_FIFO1`（Filter 1 仅收 `0x300 + node`），前台每轮优先处理最多三帧实时命令，再服务管理通道。
 
 | 方向 | 标准 ID | 流控 / 容量约束 |
 | --- | --- | --- |
-| 主机到板卡 | `0x300 + node` | 单条 ASCII 命令不含换行，最长 127 字节；板卡接收配置 `BS = 2`、`STmin = 0 ms`，`N_Cr` 超时 `250 ms`。 |
-| 板卡到主机 | `0x380 + node` | 返回单条不含换行的 JSON 应答（缓存上限 `1536` 字节），支持 `SF` 及多帧 `FF/CF` 传输，`N_Bs` 流控超时 `250 ms`。 |
+| 主机到板卡 | `0x300 + node` | 单条 ASCII 命令不含换行，最长 127 字节（<= 62 字节走单帧 SF，63..127 字节走 64B FF + CF）；板卡接收配置 `BS = 2`、`STmin = 0 ms`，`N_Cr` 超时 `250 ms`。 |
+| 板卡到主机 | `0x380 + node` | 返回单条不含换行的 JSON 应答（缓存上限 `1536` 字节），支持 <= 62 字节单帧 `SF` 及 64B 多帧 `FF/CF` 传输，`N_Bs` 流控超时 `250 ms`。 |
 
 - 互斥应答缓存：串口与 CAN 管理通道共用同一块静态 `1536` 字节 JSON 应答缓存（`ReplyBuffer`）。串口正在发送应答时，收齐的 CAN 命令延后分派；CAN 命令执行或 ISO-TP 多帧应答发送期间，延后串口待处理命令与错误报告。
 - 错误与溢出应答：ISO-TP 接收到的命令行语法无效、非可打印 ASCII 或为空时返回 `{"ok":false,"error":"invalid command"}`；单条应答超过 `1536` 字节时返回 `{"ok":false,"error":"reply overflow"}`。
 - 延迟切换节点地址：通过 CAN 修改 `can_node_id` 时，固件先发送完当前节点下的配置应答并等待发送 FIFO 排空（或最长 `100 ms` 保护等待），随后再把 Filter 0/1 切换为新 `can_node_id`。
-- 能力探测：`info` 返回 `"fw": 5` 即表示支持该管理通道。`FDCAN1` 启用自动重传并配置 2 组标准滤波器；发生 Bus-Off 时会同步复位 CAN ISO-TP 收发状态。
+- 能力探测：`info` 返回 `"fw": 6` 即表示支持本 CAN FD 协议与管理通道。`FDCAN1` 启用自动重传并配置 2 组标准滤波器；发生 Bus-Off 时会同步复位 CAN ISO-TP 收发状态。

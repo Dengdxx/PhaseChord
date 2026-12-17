@@ -1,9 +1,9 @@
 /**
- * @file 单轴阻抗控制原型模块（独立于位置 PID 与串联外环，支持 921600 串口与经典 CAN）。
+ * @file 单轴阻抗控制原型模块（独立于位置 PID 与串联外环，支持 921600 串口与 CAN FD）。
  *
  * 对齐 phasechord/src/communication/can_impedance.h、command.c 与 docs/impedance-control.md：
  * - 串口：impedance q_ref omega_ref Kp Kd tau_ff（SI 浮点，按板端限值校验），配 stream on 最高 500 Hz 推流
- * - CAN（0x100 + node / 0x180 + node）：五字段定点帧 q_ref (int16)、omega_ref (int12)、Kp/Kd (uint12)、tau_ff (int12)
+ * - CAN FD（0x100 + node / 0x180 + node）：五字段原生 float32（20B 命令 / 16B 反馈）
  * - 纯阻抗律：τ = -Kp(q - q_ref) + Kd(ω_ref - ω) + τ_ff（限幅 ±torque_limit_nm 后除以 Kt；关闭齿槽与积分）
  */
 ((root) => {

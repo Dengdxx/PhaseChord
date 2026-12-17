@@ -4,7 +4,7 @@
 
 ## 平台与使用场景
 
-PhaseChord 是使用 C++、Qt Widgets 和 Qwt 的桌面工作台。台架调试人员通过 USB 串口或 500 kbit/s 经典 CAN（实时控制帧与 ISO-TP 管理通道）检查和调试 STM32G431 单轴驱动板，也可以用模拟设备和模型录波离线练习。
+PhaseChord 是使用 C++、Qt Widgets 和 Qwt 的桌面工作台。台架调试人员通过 USB 串口或 CAN FD（1 Mbit/s 仲裁 / 5 Mbit/s 数据，实时控制帧与 64B ISO-TP 管理通道）检查和调试 STM32G431 单轴驱动板，也可以用模拟设备和模型录波离线练习。
 
 ## 核心任务
 
