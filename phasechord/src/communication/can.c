@@ -1,5 +1,6 @@
 /** @file can.c
- *  @brief 轮询 FDCAN 实时控制通道与 ISO-TP 管理通道，发送回执并处理总线错误。
+ *  @brief 轮询 FDCAN FD 实时控制通道与 ISO-TP
+ * 管理通道，发送回执并处理总线错误。
  */
 
 #include "communication/can.h"
@@ -41,6 +42,51 @@ static uint32_t cancel_requested; /* 每个物理槽本次入队是否已申请�
 static uint8_t isotp_rx_buf[CAN_CMD_CAPACITY];
 static IsoTp isotp;
 static char* cmd_reply; /* 当前 CAN 回复持有的共用前台缓冲，非空表示占用中。 */
+
+static uint8_t DlcToLength(uint32_t dlc) {
+  static const uint8_t table[16] = {0u, 1u,  2u,  3u,  4u,  5u,  6u,  7u,
+                                    8u, 12u, 16u, 20u, 24u, 32u, 48u, 64u};
+  return dlc < 16u ? table[dlc] : 0u;
+}
+
+static uint32_t LengthToDlc(uint8_t len) {
+  switch (len) {
+    case 0u:
+      return FDCAN_DLC_BYTES_0;
+    case 1u:
+      return FDCAN_DLC_BYTES_1;
+    case 2u:
+      return FDCAN_DLC_BYTES_2;
+    case 3u:
+      return FDCAN_DLC_BYTES_3;
+    case 4u:
+      return FDCAN_DLC_BYTES_4;
+    case 5u:
+      return FDCAN_DLC_BYTES_5;
+    case 6u:
+      return FDCAN_DLC_BYTES_6;
+    case 7u:
+      return FDCAN_DLC_BYTES_7;
+    case 8u:
+      return FDCAN_DLC_BYTES_8;
+    case 12u:
+      return FDCAN_DLC_BYTES_12;
+    case 16u:
+      return FDCAN_DLC_BYTES_16;
+    case 20u:
+      return FDCAN_DLC_BYTES_20;
+    case 24u:
+      return FDCAN_DLC_BYTES_24;
+    case 32u:
+      return FDCAN_DLC_BYTES_32;
+    case 48u:
+      return FDCAN_DLC_BYTES_48;
+    case 64u:
+      return FDCAN_DLC_BYTES_64;
+    default:
+      return UINT32_MAX;
+  }
+}
 
 static void ReleaseReplyBuffer(void) {
   if (cmd_reply) {
@@ -85,7 +131,7 @@ bool Can_Init(unsigned node) {
   real_filter.FilterIndex = 0;
   real_filter.FilterType = FDCAN_FILTER_DUAL;
   real_filter.FilterConfig = FDCAN_FILTER_TO_RXFIFO0;
-  /* 双 ID 精确匹配：旧实时命令和阻抗设定均进入 FIFO0，保留管理过滤器。 */
+  /* 双 ID 精确匹配：实时命令和阻抗设定均进入 FIFO0，保留管理过滤器。 */
   real_filter.FilterID1 = 0x200U + node;
   real_filter.FilterID2 = CAN_IMPEDANCE_COMMAND_ID_BASE + node;
 
@@ -166,8 +212,9 @@ static void RecordQueuedFrame(bool feedback) {
 }
 
 /* 尝试把回执送进 Tx FIFO；队列满时放弃这一帧，避免阻塞前台。 */
-static void SendRealtimeFrame(uint32_t identifier, uint8_t data[8]) {
-  if (HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) == 0U) {
+static void SendRealtimeFrame(uint32_t identifier, uint8_t* data, uint8_t len) {
+  const uint32_t dlc = LengthToDlc(len);
+  if (dlc == UINT32_MAX || HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) == 0U) {
     ++errors;
     return;
   }
@@ -175,10 +222,10 @@ static void SendRealtimeFrame(uint32_t identifier, uint8_t data[8]) {
   header.Identifier = identifier;
   header.IdType = FDCAN_STANDARD_ID;
   header.TxFrameType = FDCAN_DATA_FRAME;
-  header.DataLength = FDCAN_DLC_BYTES_8;
+  header.DataLength = dlc;
   header.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
-  header.BitRateSwitch = FDCAN_BRS_OFF;
-  header.FDFormat = FDCAN_CLASSIC_CAN;
+  header.BitRateSwitch = FDCAN_BRS_ON;
+  header.FDFormat = FDCAN_FD_CAN;
   header.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
   if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &header, data) != HAL_OK) {
     ++errors;
@@ -192,21 +239,22 @@ static void Feedback(uint8_t opcode, bool accepted) {
   Axis_CanFeedback(data);
   data[2] = opcode;
   data[3] = accepted ? 1 : 0;
-  SendRealtimeFrame(0x280U + node_id, data);
+  SendRealtimeFrame(0x280U + node_id, data, sizeof(data));
 }
 
-static bool SendMgmtFrame(uint8_t frame[ISOTP_FRAME_SIZE]) {
-  if (HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) == 0U) {
+static bool SendMgmtFrame(uint8_t* frame, uint8_t frame_len) {
+  const uint32_t dlc = LengthToDlc(frame_len);
+  if (dlc == UINT32_MAX || HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) == 0U) {
     return false;
   }
   FDCAN_TxHeaderTypeDef header = {0};
   header.Identifier = 0x380U + node_id;
   header.IdType = FDCAN_STANDARD_ID;
   header.TxFrameType = FDCAN_DATA_FRAME;
-  header.DataLength = FDCAN_DLC_BYTES_8;
+  header.DataLength = dlc;
   header.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
-  header.BitRateSwitch = FDCAN_BRS_OFF;
-  header.FDFormat = FDCAN_CLASSIC_CAN;
+  header.BitRateSwitch = FDCAN_BRS_ON;
+  header.FDFormat = FDCAN_FD_CAN;
   header.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
   if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &header, frame) != HAL_OK) {
     return false;
@@ -279,9 +327,12 @@ void Can_Poll(void) {
     ++errors;
     return;
   }
-  /* 读取 PSR 后 LEC 变为 NO_CHANGE；只有新的协议错误才累计。 */
-  if (protocol.LastErrorCode != FDCAN_PROTOCOL_ERROR_NONE &&
-      protocol.LastErrorCode != FDCAN_PROTOCOL_ERROR_NO_CHANGE) {
+  /* 读取 PSR 后 LEC 与 DLEC 均变为 NO_CHANGE；仲裁段或 BRS
+   * 数据段新协议错误都累计。 */
+  if ((protocol.LastErrorCode != FDCAN_PROTOCOL_ERROR_NONE &&
+       protocol.LastErrorCode != FDCAN_PROTOCOL_ERROR_NO_CHANGE) ||
+      (protocol.DataLastErrorCode != FDCAN_PROTOCOL_ERROR_NONE &&
+       protocol.DataLastErrorCode != FDCAN_PROTOCOL_ERROR_NO_CHANGE)) {
     ++errors;
   }
   if (protocol.BusOff) {
@@ -313,38 +364,40 @@ void Can_Poll(void) {
   bus_off = false;
   ExpireQueuedFrame(now);
 
-  /* 1. 优先消费 RX FIFO0 的实时控制帧（每轮最多 3 帧）。 */
+  /* 1. 优先消费 RX FIFO0 的实时控制帧（每轮最多 3 帧，仅接受 CAN FD 数据帧）。
+   */
   for (unsigned i = 0;
        i < TX_SLOTS && HAL_FDCAN_GetRxFifoFillLevel(&hfdcan1, FDCAN_RX_FIFO0);
        ++i) {
     FDCAN_RxHeaderTypeDef header;
-    /* HAL 先按帧头长度拷贝负载，FD 帧最多 64 字节；类型和长度在拷贝后才校验。
-     */
-    uint8_t data[64];
+    uint8_t data[ISOTP_MAX_FRAME_SIZE];
     if (HAL_FDCAN_GetRxMessage(&hfdcan1, FDCAN_RX_FIFO0, &header, data) !=
         HAL_OK) {
       ++errors;
       break;
     }
-    /* 只接受本节点的标准、经典、8 字节数据帧；FD/远程帧和畸形负载计错后继续。
-     */
     if (header.IdType != FDCAN_STANDARD_ID ||
         header.RxFrameType != FDCAN_DATA_FRAME ||
-        header.FDFormat != FDCAN_CLASSIC_CAN ||
-        header.DataLength != FDCAN_DLC_BYTES_8) {
+        header.FDFormat != FDCAN_FD_CAN) {
       ++errors;
       continue;
     }
+    const uint8_t len = DlcToLength(header.DataLength);
     if (header.Identifier == CAN_IMPEDANCE_COMMAND_ID_BASE + node_id) {
       CanImpedanceCommand command;
-      uint8_t reply[8];
-      CanImpedance_DecodeCommand(data, &command);
+      uint8_t reply[CAN_IMPEDANCE_FEEDBACK_SIZE];
+      if (len != CAN_IMPEDANCE_COMMAND_SIZE ||
+          !CanImpedance_DecodeCommand(data, &command)) {
+        ++errors;
+        continue;
+      }
       (void)Axis_CanImpedanceCommand(&command, reply);
-      SendRealtimeFrame(CAN_IMPEDANCE_FEEDBACK_ID_BASE + node_id, reply);
+      SendRealtimeFrame(CAN_IMPEDANCE_FEEDBACK_ID_BASE + node_id, reply,
+                        sizeof(reply));
     } else {
       uint8_t opcode;
       float value;
-      if (header.Identifier != 0x200U + node_id ||
+      if (header.Identifier != 0x200U + node_id || len != 8U ||
           !Can_Decode(data, &opcode, &value)) {
         ++errors;
         continue;
@@ -369,21 +422,21 @@ void Can_Poll(void) {
                          HAL_FDCAN_GetRxFifoFillLevel(&hfdcan1, FDCAN_RX_FIFO1);
          ++i) {
       FDCAN_RxHeaderTypeDef header;
-      uint8_t data[64];
+      uint8_t data[ISOTP_MAX_FRAME_SIZE];
       if (HAL_FDCAN_GetRxMessage(&hfdcan1, FDCAN_RX_FIFO1, &header, data) !=
           HAL_OK) {
         ++errors;
         break;
       }
+      const uint8_t len = DlcToLength(header.DataLength);
       if (header.IdType != FDCAN_STANDARD_ID ||
           header.RxFrameType != FDCAN_DATA_FRAME ||
-          header.FDFormat != FDCAN_CLASSIC_CAN || header.DataLength == 0U ||
-          header.DataLength > FDCAN_DLC_BYTES_8) {
+          header.FDFormat != FDCAN_FD_CAN || len == 0U ||
+          len > ISOTP_MAX_FRAME_SIZE) {
         ++errors;
         continue;
       }
-      const uint32_t events =
-          IsoTp_OnFrame(&isotp, data, (uint8_t)header.DataLength, now);
+      const uint32_t events = IsoTp_OnFrame(&isotp, data, len, now);
       if (events & ISOTP_EVENT_RX_ERROR) {
         ++errors;
       }
@@ -398,11 +451,12 @@ void Can_Poll(void) {
   /* 4. 推发 ISO-TP 回复或流控帧（每轮最多 3 帧）。 */
   for (unsigned i = 0;
        i < TX_SLOTS && HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) > 0U; ++i) {
-    uint8_t tx_frame[ISOTP_FRAME_SIZE];
-    if (!IsoTp_NextTxFrame(&isotp, now, tx_frame)) {
+    uint8_t tx_frame[ISOTP_MAX_FRAME_SIZE];
+    uint8_t tx_len = 0U;
+    if (!IsoTp_NextTxFrame(&isotp, now, tx_frame, &tx_len)) {
       break;
     }
-    if (!SendMgmtFrame(tx_frame)) {
+    if (!SendMgmtFrame(tx_frame, tx_len)) {
       ++errors;
       if (IsoTp_TxBusy(&isotp)) {
         IsoTp_ResetTx(&isotp);

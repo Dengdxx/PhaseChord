@@ -1,8 +1,9 @@
 /** @file can_transport_test.c
- *  @brief 验证 CAN 双通道、回执寿命、共用缓冲互斥及节点号延迟切换。
+ *  @brief 验证 CAN FD 双通道、回执寿命、共用缓冲互斥及节点号延迟切换。
  */
 
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,18 +19,18 @@ enum { QUEUE_CAP = 32, kTxSlots = 3 };
 
 struct MockFrame {
   uint32_t id;
-  uint8_t dlc;
-  uint8_t data[64];
+  uint8_t len;
+  uint8_t data[ISOTP_MAX_FRAME_SIZE];
   bool fd;
+  bool brs;
 };
 
-/* HAL 桩记录双过滤器、Tx 队列及两路 Rx FIFO
- * 状态，兼容原实时用例与管理通道测试。 */
+/* HAL 桩记录双过滤器、Tx 队列及两路 Rx FIFO 状态。 */
 static FDCAN_GlobalTypeDef registers;
 FDCAN_HandleTypeDef hfdcan1 = {.Instance = &registers};
 static uint32_t now;
-static unsigned received, commands, starts, stops, fd_frame, off, last_error,
-    tx_free = 1;
+static unsigned received, commands, starts, stops, classic_frame, off,
+    last_error, data_last_error, tx_free = 1;
 static uint32_t filter_id, mgmt_filter_id, impedance_filter_id,
     realtime_filter_type;
 static uint32_t filter_config[2];
@@ -53,6 +54,59 @@ static unsigned impedance_commands;
 static bool impedance_accepted = true;
 static CanImpedanceCommand last_impedance;
 
+static uint8_t StubDlcToBytes(uint32_t dlc) {
+  static const uint8_t table[16] = {0u, 1u,  2u,  3u,  4u,  5u,  6u,  7u,
+                                    8u, 12u, 16u, 20u, 24u, 32u, 48u, 64u};
+  assert(dlc < 16u);
+  return table[dlc];
+}
+
+static uint32_t StubBytesToDlc(uint8_t len) {
+  switch (len) {
+    case 0u:
+      return FDCAN_DLC_BYTES_0;
+    case 1u:
+      return FDCAN_DLC_BYTES_1;
+    case 2u:
+      return FDCAN_DLC_BYTES_2;
+    case 3u:
+      return FDCAN_DLC_BYTES_3;
+    case 4u:
+      return FDCAN_DLC_BYTES_4;
+    case 5u:
+      return FDCAN_DLC_BYTES_5;
+    case 6u:
+      return FDCAN_DLC_BYTES_6;
+    case 7u:
+      return FDCAN_DLC_BYTES_7;
+    case 8u:
+      return FDCAN_DLC_BYTES_8;
+    case 12u:
+      return FDCAN_DLC_BYTES_12;
+    case 16u:
+      return FDCAN_DLC_BYTES_16;
+    case 20u:
+      return FDCAN_DLC_BYTES_20;
+    case 24u:
+      return FDCAN_DLC_BYTES_24;
+    case 32u:
+      return FDCAN_DLC_BYTES_32;
+    case 48u:
+      return FDCAN_DLC_BYTES_48;
+    case 64u:
+      return FDCAN_DLC_BYTES_64;
+    default:
+      assert(!"invalid CAN FD frame byte length");
+      return FDCAN_DLC_BYTES_0;
+  }
+}
+
+static void SetLongReply(void) {
+  memset(next_axis_reply, 'x', 92);
+  memcpy(next_axis_reply, "{\"ok\":true,\"pad\":\"", 18);
+  memcpy(next_axis_reply + 92, "\"}\n", 4);
+}
+
 static void ResetMock(void) {
   Can_SetPeriodicFeedback(false);
   use_hardware_tx_fifo = false;
@@ -65,7 +119,8 @@ static void ResetMock(void) {
   memset(&registers, 0, sizeof(registers));
   hfdcan1.LatestTxFifoQRequest = 0;
   now = 0;
-  received = commands = starts = stops = fd_frame = off = last_error = 0;
+  received = commands = starts = stops = classic_frame = off = last_error =
+      data_last_error = 0;
   tx_free = 3;
   filter_id = mgmt_filter_id = 0;
   impedance_filter_id = realtime_filter_type = impedance_commands = 0;
@@ -81,14 +136,21 @@ static void ResetMock(void) {
   memcpy(next_axis_reply, ok_reply, sizeof(ok_reply));
 }
 
-static void PushRx(struct MockFrame* q, unsigned* tail, uint32_t id,
-                   const uint8_t* data, uint8_t dlc) {
+static void PushRxFormat(struct MockFrame* q, unsigned* tail, uint32_t id,
+                         const uint8_t* data, uint8_t len, bool fd) {
   struct MockFrame f = {0};
   f.id = id;
-  f.dlc = dlc;
-  memcpy(f.data, data, dlc);
+  f.len = len;
+  f.fd = fd;
+  f.brs = fd;
+  memcpy(f.data, data, len);
   q[*tail % QUEUE_CAP] = f;
   ++(*tail);
+}
+
+static void PushRx(struct MockFrame* q, unsigned* tail, uint32_t id,
+                   const uint8_t* data, uint8_t len) {
+  PushRxFormat(q, tail, id, data, len, true);
 }
 
 static void UpdateTxStatus(void) {
@@ -117,13 +179,18 @@ static void FinishHeadCancellation(void) {
   FinishHeadTransmission();
 }
 
-static bool PopTx(uint32_t* id, uint8_t out[8]) {
+static bool PopTx(uint32_t* id, uint8_t out[ISOTP_MAX_FRAME_SIZE],
+                  uint8_t* out_len) {
   if (tx_head == tx_tail) {
     return false;
   }
   const struct MockFrame* f = &tx_q[tx_head % QUEUE_CAP];
+  assert(f->fd && f->brs);
   *id = f->id;
-  memcpy(out, f->data, 8);
+  if (out_len) {
+    *out_len = f->len;
+  }
+  memcpy(out, f->data, f->len);
   ++tx_head;
   if (use_hardware_tx_fifo) {
     FinishHeadTransmission();
@@ -185,13 +252,16 @@ unsigned HAL_FDCAN_GetTxFifoFreeLevel(const FDCAN_HandleTypeDef* h) {
 }
 unsigned HAL_FDCAN_AddMessageToTxFifoQ(FDCAN_HandleTypeDef* h,
                                        FDCAN_TxHeaderTypeDef* t, uint8_t* d) {
-  assert(t->DataLength == 8);
+  assert(t->FDFormat == FDCAN_FD_CAN && t->BitRateSwitch == FDCAN_BRS_ON);
+  const uint8_t len = StubDlcToBytes(t->DataLength);
+  assert(len >= 8u && len <= ISOTP_MAX_FRAME_SIZE);
   if (use_hardware_tx_fifo) {
     if (hw_tx_count == kTxSlots) {
       return HAL_ERROR;
     }
     assert(t->Identifier == filter_id + 0x80 ||
-           t->Identifier == mgmt_filter_id + 0x80);
+           t->Identifier == mgmt_filter_id + 0x80 ||
+           t->Identifier == impedance_filter_id + 0x80);
     const uint32_t slot = 1u << hw_tx_put;
     assert(!(registers.TXBRP & slot));
     tx_opcode[hw_tx_put] = d[2];
@@ -203,7 +273,7 @@ unsigned HAL_FDCAN_AddMessageToTxFifoQ(FDCAN_HandleTypeDef* h,
   }
   if (!use_fifo_queues) {
     /* 原实时测试用例期待节点 127 的 0x2ff 反馈帧。 */
-    assert(t->Identifier == 0x2ff && d[0] == 7);
+    assert(t->Identifier == 0x2ff && len == 8u && d[0] == 7);
     return HAL_OK;
   }
   if (tx_free == 0) {
@@ -211,8 +281,10 @@ unsigned HAL_FDCAN_AddMessageToTxFifoQ(FDCAN_HandleTypeDef* h,
   }
   struct MockFrame f = {0};
   f.id = t->Identifier;
-  f.dlc = 8;
-  memcpy(f.data, d, 8);
+  f.len = len;
+  f.fd = true;
+  f.brs = true;
+  memcpy(f.data, d, len);
   tx_q[tx_tail % QUEUE_CAP] = f;
   ++tx_tail;
   return HAL_OK;
@@ -248,11 +320,14 @@ unsigned HAL_FDCAN_GetRxMessage(FDCAN_HandleTypeDef* h, unsigned fifo,
   if (!use_fifo_queues) {
     assert(fifo == FDCAN_RX_FIFO0);
     --received;
-    *r = (FDCAN_RxHeaderTypeDef){FDCAN_STANDARD_ID, FDCAN_DATA_FRAME,
-                                 fd_frame ? FDCAN_FD_CAN : FDCAN_CLASSIC_CAN,
-                                 fd_frame ? 64 : 8, filter_id};
-    /* HAL 先拷贝载荷，调用方随后才检查 FD/DLC 字段。 */
-    memset(d, 0, fd_frame ? 64 : 8);
+    *r = (FDCAN_RxHeaderTypeDef){
+        FDCAN_STANDARD_ID,
+        FDCAN_DATA_FRAME,
+        classic_frame ? FDCAN_CLASSIC_CAN : FDCAN_FD_CAN,
+        classic_frame ? FDCAN_BRS_OFF : FDCAN_BRS_ON,
+        FDCAN_DLC_BYTES_8,
+        filter_id};
+    memset(d, 0, 8u);
     d[0] = incoming_opcode;
     return HAL_OK;
   }
@@ -265,11 +340,13 @@ unsigned HAL_FDCAN_GetRxMessage(FDCAN_HandleTypeDef* h, unsigned fifo,
     assert(rx1_head < rx1_tail);
     f = &rx1_q[rx1_head++ % QUEUE_CAP];
   }
-  *r =
-      (FDCAN_RxHeaderTypeDef){FDCAN_STANDARD_ID, FDCAN_DATA_FRAME,
-                               f->fd ? FDCAN_FD_CAN : FDCAN_CLASSIC_CAN, f->dlc,
+  *r = (FDCAN_RxHeaderTypeDef){FDCAN_STANDARD_ID,
+                               FDCAN_DATA_FRAME,
+                               f->fd ? FDCAN_FD_CAN : FDCAN_CLASSIC_CAN,
+                               f->brs ? FDCAN_BRS_ON : FDCAN_BRS_OFF,
+                               StubBytesToDlc(f->len),
                                f->id};
-  memcpy(d, f->data, f->dlc);
+  memcpy(d, f->data, f->len);
   return HAL_OK;
 }
 unsigned HAL_FDCAN_GetProtocolStatus(FDCAN_HandleTypeDef* h,
@@ -277,7 +354,9 @@ unsigned HAL_FDCAN_GetProtocolStatus(FDCAN_HandleTypeDef* h,
   (void)h;
   s->BusOff = off;
   s->LastErrorCode = last_error;
+  s->DataLastErrorCode = data_last_error;
   last_error = FDCAN_PROTOCOL_ERROR_NO_CHANGE;
+  data_last_error = FDCAN_PROTOCOL_ERROR_NO_CHANGE;
   return HAL_OK;
 }
 bool Axis_CanCommand(uint8_t op, float value, const uint8_t args[3]) {
@@ -292,14 +371,14 @@ void Axis_CanFeedback(uint8_t data[8]) {
   data[0] = 7;
 }
 bool Axis_CanImpedanceCommand(const CanImpedanceCommand* command,
-                              uint8_t reply[8]) {
+                              uint8_t reply[CAN_IMPEDANCE_FEEDBACK_SIZE]) {
   ++impedance_commands;
   last_impedance = *command;
   const CanImpedanceFeedback feedback = {.state = 8,
                                          .accepted = impedance_accepted,
-                                         .position_rad = 0.25f,
-                                         .velocity_rad_s = -0.5f,
-                                         .iq_a = 0.125f,
+                                         .position_rad = 12.5f,
+                                         .velocity_rad_s = -35.25f,
+                                         .iq_a = 1.25f,
                                          .position_valid = true,
                                          .velocity_valid = true,
                                          .iq_valid = true};
@@ -322,7 +401,7 @@ void Axis_Command(const char* line, char* reply, size_t capacity) {
   memcpy(reply, next_axis_reply, n + 1u);
 }
 
-static void RunLegacyRealtimeTests(void) {
+static void RunRealtimeTests(void) {
   use_fifo_queues = false;
   /* 节点号只接受 1..127；节点 127 的双过滤器分别为 0x27f 与 0x37f。 */
   assert(!Can_Init(0) && !Can_Init(128));
@@ -335,8 +414,8 @@ static void RunLegacyRealtimeTests(void) {
   assert(commands == 3 && received == 2);
   Can_Poll();
   assert(commands == 5 && received == 0);
-  /* 取到桩返回的 FD 帧后计错，已执行的命令数保持不变。 */
-  fd_frame = 1;
+  /* 收到经典 CAN 2.0 帧时计错并拒绝，已执行的命令数保持不变。 */
+  classic_frame = 1;
   received = 1;
   Can_Poll();
   assert(commands == 5 && Can_Errors() == 1);
@@ -355,7 +434,7 @@ static void RunLegacyRealtimeTests(void) {
   Can_Poll();
   assert(starts == 2);
   off = 0;
-  fd_frame = 0;
+  classic_frame = 0;
   received = 1;
   Can_Poll();
   assert(commands == 6);
@@ -364,13 +443,18 @@ static void RunLegacyRealtimeTests(void) {
   received = 1;
   Can_Poll();
   assert(Can_Errors() >= 3);
-  /* 非 NO_CHANGE 的协议错误只计一次。 */
+  /* 非 NO_CHANGE 的协议错误只计一次（包含 LEC 与 BRS 数据段 DLEC）。 */
   const unsigned previous = Can_Errors();
   last_error = 3;
   Can_Poll();
   assert(Can_Errors() == previous + 1);
   Can_Poll();
   assert(Can_Errors() == previous + 1);
+  data_last_error = 3;
+  Can_Poll();
+  assert(Can_Errors() == previous + 2);
+  Can_Poll();
+  assert(Can_Errors() == previous + 2);
 }
 
 static void ExchangeViaHostIsoTp(unsigned node, const char* cmd,
@@ -383,15 +467,16 @@ static void ExchangeViaHostIsoTp(unsigned node, const char* cmd,
 
   bool got_reply = false;
   for (int step = 0; step < 500 && !got_reply; ++step) {
-    uint8_t frame[8];
-    while (IsoTp_NextTxFrame(&host, now, frame)) {
-      PushRx(rx1_q, &rx1_tail, 0x300u + node, frame, 8);
+    uint8_t frame[ISOTP_MAX_FRAME_SIZE];
+    uint8_t frame_len = 0;
+    while (IsoTp_NextTxFrame(&host, now, frame, &frame_len)) {
+      PushRx(rx1_q, &rx1_tail, 0x300u + node, frame, frame_len);
     }
     Can_Poll();
     uint32_t tx_id = 0;
-    while (PopTx(&tx_id, frame)) {
+    while (PopTx(&tx_id, frame, &frame_len)) {
       if (tx_id == 0x380u + node) {
-        const uint32_t ev = IsoTp_OnFrame(&host, frame, 8, now);
+        const uint32_t ev = IsoTp_OnFrame(&host, frame, frame_len, now);
         assert((ev & (ISOTP_EVENT_RX_ERROR | ISOTP_EVENT_TX_ERROR)) == 0);
         if (ev & ISOTP_EVENT_RX_COMPLETE) {
           got_reply = true;
@@ -414,14 +499,14 @@ static void TestIsoTpCommandsAndPriority(void) {
   assert(Can_Init(3));
   assert(filter_id == 0x203 && mgmt_filter_id == 0x303);
 
-  /* 单帧命令经 ISO-TP 进入 Axis_Command 并返回短 JSON。 */
+  /* 单帧命令经 64B CAN FD ISO-TP 进入 Axis_Command 并返回短 JSON。 */
   char reply[PHASECHORD_REPLY_CAPACITY];
   ExchangeViaHostIsoTp(3, "info", reply, sizeof(reply));
   assert(axis_cmd_calls == 1 && strcmp(last_axis_cmd, "info") == 0);
   assert(strcmp(reply, "{\"ok\":true}\n") == 0);
   assert(ReplyBuffer_Owner() == REPLY_OWNER_NONE);
 
-  /* 多帧命令 + 超长回复（1024 字节 JSON）。 */
+  /* FD 扩展单帧命令（17B -> 20B 帧）+ 超长回复（1024 字节 JSON）。 */
   memset(next_axis_reply, 'x', 1020);
   memcpy(next_axis_reply, "{\"ok\":true,\"pad\":\"", 18);
   memcpy(next_axis_reply + 1020, "\"}\n", 4);
@@ -432,6 +517,22 @@ static void TestIsoTpCommandsAndPriority(void) {
   assert(strcmp(reply, next_axis_reply) == 0);
   assert(ReplyBuffer_Owner() == REPLY_OWNER_NONE);
 
+  /* 多帧主机命令（>62B）+ 超长回复。 */
+  char long_cmd[80];
+  memset(long_cmd, 'a', 76);
+  memcpy(long_cmd, "set pad ", 8);
+  long_cmd[76] = '\0';
+  ExchangeViaHostIsoTp(3, long_cmd, reply, sizeof(reply));
+  assert(axis_cmd_calls == 3 && strcmp(last_axis_cmd, long_cmd) == 0);
+  assert(strcmp(reply, next_axis_reply) == 0);
+
+  /* 经典 CAN 2.0 管理帧（RX FIFO1）必须被拒收并计错。 */
+  const unsigned err_before = Can_Errors();
+  const uint8_t classic_info[8] = {0x04, 'i', 'n', 'f', 'o', 0, 0, 0};
+  PushRxFormat(rx1_q, &rx1_tail, 0x303, classic_info, 8u, false);
+  Can_Poll();
+  assert(axis_cmd_calls == 3 && Can_Errors() == err_before + 1u);
+
   /* 非法控制字符由 CAN 通道直接拒绝，不进入 Axis_Command。 */
   const unsigned before_calls = axis_cmd_calls;
   const char bad_cmd[5] = {'i', 'n', 0x01, 'o', '\n'};
@@ -441,15 +542,16 @@ static void TestIsoTpCommandsAndPriority(void) {
   IsoTp_Init(&host, &cfg);
   assert(IsoTp_Send(&host, (const uint8_t*)bad_cmd, sizeof(bad_cmd)));
   for (int i = 0; i < 20 && !IsoTp_RxReady(&host); ++i) {
-    uint8_t f[8];
-    while (IsoTp_NextTxFrame(&host, now, f)) {
-      PushRx(rx1_q, &rx1_tail, 0x303, f, 8);
+    uint8_t f[ISOTP_MAX_FRAME_SIZE];
+    uint8_t flen = 0;
+    while (IsoTp_NextTxFrame(&host, now, f, &flen)) {
+      PushRx(rx1_q, &rx1_tail, 0x303, f, flen);
     }
     Can_Poll();
     uint32_t id = 0;
-    while (PopTx(&id, f)) {
+    while (PopTx(&id, f, &flen)) {
       if (id == 0x383) {
-        (void)IsoTp_OnFrame(&host, f, 8, now);
+        (void)IsoTp_OnFrame(&host, f, flen, now);
       }
     }
   }
@@ -471,12 +573,7 @@ static void TestIsoTpCommandsAndPriority(void) {
   PushRx(rx1_q, &rx1_tail, 0x303, sf_ping, 8);
   Can_Poll();
   assert(commands == 1 && axis_cmd_calls == 1 && realtime_before_mgmt == 1);
-  /* 排空回执后恢复空闲。 */
   tx_head = tx_tail;
-  /* 先发 FC(CTS) 消费掉上面 ping 的多帧回复。 */
-  const uint8_t cts[8] = {0x30, 2, 0, 0, 0, 0, 0, 0};
-  PushRx(rx1_q, &rx1_tail, 0x303, cts, 8);
-  Can_Poll();
   assert(ReplyBuffer_Owner() == REPLY_OWNER_NONE);
 }
 
@@ -484,6 +581,8 @@ static void TestSharedBufferContentionAndDeferredNodeSwitch(void) {
   ResetMock();
   use_fifo_queues = true;
   assert(Can_Init(4));
+  /* 构造 > 62B 回复以覆盖多帧 FF/FC/CF 握手、等待 FC 超时与 Bus-Off 清理。 */
+  SetLongReply();
 
   /* 串口占着共用回复缓冲时，CAN 收到的命令先暂停执行，释放后立即派发。 */
   assert(ReplyBuffer_Acquire(REPLY_OWNER_CONSOLE) != NULL);
@@ -495,15 +594,16 @@ static void TestSharedBufferContentionAndDeferredNodeSwitch(void) {
   ReplyBuffer_Release(REPLY_OWNER_CONSOLE);
   Can_Poll();
   assert(axis_cmd_calls == 1 && ReplyBuffer_Owner() == REPLY_OWNER_CAN);
-  /* 读出 FF 并发回 FC(CTS)，再发 CF 结束。 */
+  /* 读出 64B FF 并发回 FC(CTS)，再发 CF 结束。 */
   uint32_t tx_id = 0;
-  uint8_t frame[8];
-  assert(PopTx(&tx_id, frame) && tx_id == 0x384 &&
-         (frame[0] >> 4) == ISOTP_PCI_FF);
+  uint8_t frame[ISOTP_MAX_FRAME_SIZE];
+  uint8_t flen = 0;
+  assert(PopTx(&tx_id, frame, &flen) && tx_id == 0x384 &&
+         flen == ISOTP_MAX_FRAME_SIZE && (frame[0] >> 4) == ISOTP_PCI_FF);
   const uint8_t cts[8] = {0x30, 2, 0};
   PushRx(rx1_q, &rx1_tail, 0x304, cts, 8);
   Can_Poll();
-  assert(PopTx(&tx_id, frame) && tx_id == 0x384 &&
+  assert(PopTx(&tx_id, frame, &flen) && tx_id == 0x384 && flen == 48u &&
          (frame[0] >> 4) == ISOTP_PCI_CF);
   assert(ReplyBuffer_Owner() == REPLY_OWNER_NONE);
 
@@ -511,39 +611,29 @@ static void TestSharedBufferContentionAndDeferredNodeSwitch(void) {
    * ID（7）。 */
   requested_new_node = 7;
   tx_free = 2; /* 模拟 Tx FIFO 中仍有待发出帧，未完全排空。 */
-  uint8_t host_rx[128];
+  uint8_t host_rx[256];
   IsoTp host;
   const IsoTpConfig cfg = {host_rx, sizeof(host_rx), 2, 0, 250, 250};
   IsoTp_Init(&host, &cfg);
   const char* cmd = "set can_node_id 7";
   assert(IsoTp_Send(&host, (const uint8_t*)cmd, strlen(cmd)));
-  while (IsoTp_NextTxFrame(&host, now, frame)) {
-    PushRx(rx1_q, &rx1_tail, 0x304, frame, 8);
-  }
-  Can_Poll();
-  /* 正在发 FC + 收 CF；把 CF 送完触发 Axis_Command。 */
-  while (PopTx(&tx_id, frame)) {
-    if (tx_id == 0x384) {
-      (void)IsoTp_OnFrame(&host, frame, 8, now);
-    }
-  }
-  while (IsoTp_NextTxFrame(&host, now, frame)) {
-    PushRx(rx1_q, &rx1_tail, 0x304, frame, 8);
+  while (IsoTp_NextTxFrame(&host, now, frame, &flen)) {
+    PushRx(rx1_q, &rx1_tail, 0x304, frame, flen);
   }
   Can_Poll();
   assert(strcmp(last_axis_cmd, "set can_node_id 7") == 0);
   /* Axis_Command 内调用了 Can_Init(7)，但此时过滤器仍保持旧节点 4。 */
   assert(filter_id == 0x204 && mgmt_filter_id == 0x304);
-  while (PopTx(&tx_id, frame)) {
+  while (PopTx(&tx_id, frame, &flen)) {
     assert(tx_id == 0x384);
-    (void)IsoTp_OnFrame(&host, frame, 8, now);
+    (void)IsoTp_OnFrame(&host, frame, flen, now);
   }
-  /* 主机发 FC(CTS) 收完 {"ok":true}\n 末帧，此时 tx_free=2 仍未排空。 */
-  assert(IsoTp_NextTxFrame(&host, now, frame));
-  PushRx(rx1_q, &rx1_tail, 0x304, frame, 8);
+  /* 主机发 FC(CTS) 收完 95B 末帧，此时 tx_free=2 仍未排空。 */
+  assert(IsoTp_NextTxFrame(&host, now, frame, &flen));
+  PushRx(rx1_q, &rx1_tail, 0x304, frame, flen);
   Can_Poll();
-  assert(PopTx(&tx_id, frame) && tx_id == 0x384);
-  assert(IsoTp_OnFrame(&host, frame, 8, now) == ISOTP_EVENT_RX_COMPLETE);
+  assert(PopTx(&tx_id, frame, &flen) && tx_id == 0x384);
+  assert(IsoTp_OnFrame(&host, frame, flen, now) == ISOTP_EVENT_RX_COMPLETE);
   assert(filter_id == 0x204 && mgmt_filter_id == 0x304);
 
   /* Tx FIFO 仍未排空且未满 100 ms 时，依然不切换。 */
@@ -588,15 +678,16 @@ static void TestPeriodicTelemetrySwitch(void) {
   now += 200;
   Can_Poll();
   uint32_t tx_id = 0;
-  uint8_t frame[8];
-  assert(!PopTx(&tx_id, frame));
+  uint8_t frame[ISOTP_MAX_FRAME_SIZE];
+  uint8_t flen = 0;
+  assert(!PopTx(&tx_id, frame, &flen));
 
   const uint8_t hb[8] = {CAN_HEARTBEAT, 0, 0, 0, 0, 0, 0, 0};
   PushRx(rx0_q, &rx0_tail, 0x205, hb, 8);
   Can_Poll();
-  assert(PopTx(&tx_id, frame) && tx_id == 0x285 && frame[2] == CAN_HEARTBEAT &&
-         frame[3] == 1);
-  assert(!PopTx(&tx_id, frame));
+  assert(PopTx(&tx_id, frame, &flen) && tx_id == 0x285 && flen == 8u &&
+         frame[2] == CAN_HEARTBEAT && frame[3] == 1);
+  assert(!PopTx(&tx_id, frame, &flen));
 
   /* 开启后需等满 100 ms 才发出周期帧，有 ISO-TP
    * 待发时继续让路，关闭后立即停止。 */
@@ -604,17 +695,17 @@ static void TestPeriodicTelemetrySwitch(void) {
   assert(Can_PeriodicFeedbackEnabled());
   now += 99;
   Can_Poll();
-  assert(!PopTx(&tx_id, frame));
+  assert(!PopTx(&tx_id, frame, &flen));
   now += 1;
   Can_Poll();
-  assert(PopTx(&tx_id, frame) && tx_id == 0x285 && frame[2] == CAN_STATUS &&
-         frame[3] == 1);
+  assert(PopTx(&tx_id, frame, &flen) && tx_id == 0x285 && flen == 8u &&
+         frame[2] == CAN_STATUS && frame[3] == 1);
 
   Can_SetPeriodicFeedback(false);
   assert(!Can_PeriodicFeedbackEnabled());
   now += 200;
   Can_Poll();
-  assert(!PopTx(&tx_id, frame));
+  assert(!PopTx(&tx_id, frame, &flen));
 }
 
 static void StartNode(uint32_t tick) {
@@ -623,7 +714,7 @@ static void StartNode(uint32_t tick) {
   use_hardware_tx_fifo = true;
   now = tick;
   UpdateTxStatus();
-  off = fd_frame = 0;
+  off = classic_frame = 0;
   incoming_opcode = CAN_HEARTBEAT;
   assert(Can_Init(127) && filter_id == 0x27f);
 }
@@ -801,7 +892,7 @@ static void TestInvalidFramesAndProtocolErrors(void) {
   StartNode(910);
   const uint32_t old_errors = Can_Errors();
   const unsigned old_commands = commands;
-  fd_frame = 1;
+  classic_frame = 1;
   received = 1;
   Can_Poll();
   assert(commands == old_commands && Can_Errors() == old_errors + 1);
@@ -841,6 +932,8 @@ static void TestManagementFrameKeepsIsoTpLifetime(void) {
   now = 1000;
   UpdateTxStatus();
   assert(Can_Init(5));
+  /* 构造 > 62B 回复以进入 WAIT_FC，验证 250 ms 超时回收与缓冲区释放。 */
+  SetLongReply();
 
   /* 槽 0 先用于已过期的实时回执，再环绕重用为管理回复，不能沿用旧回收标记。 */
   const uint8_t hb[8] = {CAN_HEARTBEAT, 0, 0, 0, 0, 0, 0, 0};
@@ -855,8 +948,9 @@ static void TestManagementFrameKeepsIsoTpLifetime(void) {
   PushRx(rx0_q, &rx0_tail, 0x205, hb, 8);
   Can_Poll();
   uint32_t id;
-  uint8_t frame[8];
-  assert(PopTx(&id, frame) && PopTx(&id, frame));
+  uint8_t frame[ISOTP_MAX_FRAME_SIZE];
+  uint8_t flen = 0;
+  assert(PopTx(&id, frame, &flen) && PopTx(&id, frame, &flen));
   assert(hw_tx_head == 0);
 
   const uint8_t info[8] = {0x04, 'i', 'n', 'f', 'o', 0, 0, 0};
@@ -881,7 +975,8 @@ static void TestManagementFrameKeepsIsoTpLifetime(void) {
   tx_head = tx_tail;
   PushRx(rx0_q, &rx0_tail, 0x205, hb, 8);
   Can_Poll();
-  assert(PopTx(&id, frame) && id == 0x285 && frame[2] == CAN_HEARTBEAT);
+  assert(PopTx(&id, frame, &flen) && id == 0x285 && flen == 8u &&
+         frame[2] == CAN_HEARTBEAT);
 }
 
 static void TestImpedanceChannel(void) {
@@ -891,11 +986,11 @@ static void TestImpedanceChannel(void) {
     assert(Can_Init(node));
     assert(realtime_filter_type == FDCAN_FILTER_DUAL &&
            impedance_filter_id == CAN_IMPEDANCE_COMMAND_ID_BASE + node);
-    const CanImpedanceCommand command = {-0.25f, 0.5f, 0.125f, 0.001953125f,
-                                         -0.001953125f};
-    uint8_t data[8];
+    const CanImpedanceCommand command = {12.5f, -35.25f, 4.75f, 0.125f, -1.25f};
+    uint8_t data[CAN_IMPEDANCE_COMMAND_SIZE];
     assert(CanImpedance_EncodeCommand(&command, data));
-    PushRx(rx0_q, &rx0_tail, CAN_IMPEDANCE_COMMAND_ID_BASE + node, data, 8);
+    PushRx(rx0_q, &rx0_tail, CAN_IMPEDANCE_COMMAND_ID_BASE + node, data,
+           CAN_IMPEDANCE_COMMAND_SIZE);
     Can_Poll();
     assert(
         impedance_commands == 1 && commands == 0 &&
@@ -905,41 +1000,61 @@ static void TestImpedanceChannel(void) {
         last_impedance.damping_nm_s_per_rad == command.damping_nm_s_per_rad &&
         last_impedance.feedforward_torque_nm == command.feedforward_torque_nm);
     uint32_t id;
+    uint8_t rx_buf[ISOTP_MAX_FRAME_SIZE];
+    uint8_t rx_len = 0;
     CanImpedanceFeedback feedback;
-    assert(PopTx(&id, data) && id == CAN_IMPEDANCE_FEEDBACK_ID_BASE + node);
-    assert(CanImpedance_DecodeFeedback(data, &feedback) && feedback.accepted &&
-           feedback.state == 8 && feedback.position_valid &&
-           feedback.position_rad == 0.25f && feedback.velocity_rad_s == -0.5f &&
-           feedback.iq_a == 0.125f);
+    assert(PopTx(&id, rx_buf, &rx_len) &&
+           id == CAN_IMPEDANCE_FEEDBACK_ID_BASE + node &&
+           rx_len == CAN_IMPEDANCE_FEEDBACK_SIZE);
+    assert(CanImpedance_DecodeFeedback(rx_buf, &feedback) &&
+           feedback.accepted && feedback.state == 8 &&
+           feedback.position_valid && feedback.position_rad == 12.5f &&
+           feedback.velocity_rad_s == -35.25f && feedback.iq_a == 1.25f);
 
-    /* 拒绝也返回测量，不能把收到完整帧当作命令已生效。 */
+    /* 拒绝也返回 16B 测量，不能把收到完整帧当作命令已生效。 */
     impedance_accepted = false;
     assert(CanImpedance_EncodeCommand(&command, data));
-    PushRx(rx0_q, &rx0_tail, CAN_IMPEDANCE_COMMAND_ID_BASE + node, data, 8);
+    PushRx(rx0_q, &rx0_tail, CAN_IMPEDANCE_COMMAND_ID_BASE + node, data,
+           CAN_IMPEDANCE_COMMAND_SIZE);
     Can_Poll();
-    assert(PopTx(&id, data) && CanImpedance_DecodeFeedback(data, &feedback) &&
+    assert(PopTx(&id, rx_buf, &rx_len) &&
+           rx_len == CAN_IMPEDANCE_FEEDBACK_SIZE &&
+           CanImpedance_DecodeFeedback(rx_buf, &feedback) &&
            !feedback.accepted && impedance_commands == 2);
 
+    /* 拒绝异节点帧、错误长度（8B/16B）、经典 CAN 帧与含 NaN 的 20B 帧。 */
     const unsigned before = Can_Errors();
     const unsigned foreign = node == 1 ? 2 : 1;
-    PushRx(rx0_q, &rx0_tail, CAN_IMPEDANCE_COMMAND_ID_BASE + foreign, data, 8);
-    PushRx(rx0_q, &rx0_tail, CAN_IMPEDANCE_COMMAND_ID_BASE + node, data, 7);
-    PushRx(rx0_q, &rx0_tail, 0x200u + foreign, data, 8);
+    uint8_t nan_cmd[CAN_IMPEDANCE_COMMAND_SIZE];
+    memcpy(nan_cmd, data, sizeof(nan_cmd));
+    nan_cmd[2] = 0xc0u;
+    nan_cmd[3] = 0x7fu;
+    PushRx(rx0_q, &rx0_tail, CAN_IMPEDANCE_COMMAND_ID_BASE + foreign, data,
+           CAN_IMPEDANCE_COMMAND_SIZE);
+    PushRx(rx0_q, &rx0_tail, CAN_IMPEDANCE_COMMAND_ID_BASE + node, data, 8u);
+    PushRx(rx0_q, &rx0_tail, CAN_IMPEDANCE_COMMAND_ID_BASE + node, data, 16u);
+    PushRxFormat(rx0_q, &rx0_tail, CAN_IMPEDANCE_COMMAND_ID_BASE + node, data,
+                 8u, false);
+    PushRx(rx0_q, &rx0_tail, CAN_IMPEDANCE_COMMAND_ID_BASE + node, nan_cmd,
+           CAN_IMPEDANCE_COMMAND_SIZE);
+    PushRx(rx0_q, &rx0_tail, 0x200u + foreign, data, 8u);
+    Can_Poll();
     Can_Poll();
     assert(impedance_commands == 2 && commands == 0 &&
-           Can_Errors() == before + 3 && tx_head == tx_tail);
+           Can_Errors() == before + 6u && tx_head == tx_tail);
 
     /* Tx 满只丢反馈，仍消费设定；沿用实时回执计错语义。 */
     tx_free = 0;
     assert(CanImpedance_EncodeCommand(&command, data));
-    PushRx(rx0_q, &rx0_tail, CAN_IMPEDANCE_COMMAND_ID_BASE + node, data, 8);
+    PushRx(rx0_q, &rx0_tail, CAN_IMPEDANCE_COMMAND_ID_BASE + node, data,
+           CAN_IMPEDANCE_COMMAND_SIZE);
     Can_Poll();
-    assert(impedance_commands == 3 && Can_Errors() == before + 4);
+    assert(impedance_commands == 3 && Can_Errors() == before + 7u);
   }
 }
 
 int main(void) {
-  RunLegacyRealtimeTests();
+  RunRealtimeTests();
   TestImpedanceChannel();
   TestIsoTpCommandsAndPriority();
   TestSharedBufferContentionAndDeferredNodeSwitch();

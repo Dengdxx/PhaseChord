@@ -1384,7 +1384,8 @@ class Workbench : public WorkbenchFrame {
 
   device::CanEndpoint CurrentCanEndpoint() const {
     return {can_backend_->currentData().toString(), CurrentCanChannel(),
-            can_node_->value(), 500000};
+            can_node_->value(), device::kDefaultCanArbitrationBitrate,
+            device::kDefaultCanDataBitrate};
   }
 
   bool HasCanTarget() const { return CurrentCanEndpoint().valid(); }

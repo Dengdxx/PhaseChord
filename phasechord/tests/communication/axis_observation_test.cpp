@@ -121,8 +121,8 @@ void TestInfo() {
   char reply[kConsoleReplyCapacity];
   Check(FormatAxisInfoReply(MaxInfo(), reply, sizeof(reply)));
   const std::string json(reply);
-  // fw=5 将基线能力合入协议版本，去掉固定常量能力开关。
-  Check(json.find("{\"ok\":true,\"fw\":5,\"device_id\":4294967295,") == 0);
+  // fw=6 将基线能力合入协议版本，去掉固定常量能力开关。
+  Check(json.find("{\"ok\":true,\"fw\":6,\"device_id\":4294967295,") == 0);
   for (const char* removed :
        {"\"trace_stream\":", "\"trace_adc\":", "\"ready_pwm\":",
         "\"can_isotp\":", "\"open_loop\":", "\"uart_stream\":", "\"tone\":",

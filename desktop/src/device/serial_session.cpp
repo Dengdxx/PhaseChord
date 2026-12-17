@@ -435,11 +435,11 @@ bool SerialSession::sendEmergencyStop() {
         can_endpoint_.node < 1 || can_endpoint_.node > 127) {
       return false;
     }
-    device::CanFrame frame;
-    frame.id = static_cast<std::uint32_t>(0x200 + can_endpoint_.node);
-    frame.payload = QByteArray(8, '\0');
-    frame.payload[0] = static_cast<char>(CAN_ESTOP);
-    return can_transport_->writeFrame(frame);
+    QByteArray payload(8, '\0');
+    payload[0] = static_cast<char>(CAN_ESTOP);
+    return can_transport_->writeFrame(device::CanFrame::makeFd(
+        static_cast<std::uint32_t>(0x200 + can_endpoint_.node),
+        std::move(payload)));
   }
   return false;
 }
@@ -622,12 +622,12 @@ void SerialSession::pumpCanTx() {
     return;
   }
   const auto now = static_cast<std::uint32_t>(can_clock_.elapsed());
-  std::uint8_t txFrame[ISOTP_FRAME_SIZE];
-  while (IsoTp_NextTxFrame(&can_isotp_, now, txFrame)) {
-    device::CanFrame out;
-    out.id = static_cast<std::uint32_t>(0x300 + can_endpoint_.node);
-    out.payload =
-        QByteArray(reinterpret_cast<const char*>(txFrame), ISOTP_FRAME_SIZE);
+  std::uint8_t txFrame[ISOTP_MAX_FRAME_SIZE];
+  std::uint8_t txLen = 0;
+  while (IsoTp_NextTxFrame(&can_isotp_, now, txFrame, &txLen)) {
+    const device::CanFrame out = device::CanFrame::makeFd(
+        static_cast<std::uint32_t>(0x300 + can_endpoint_.node),
+        QByteArray(reinterpret_cast<const char*>(txFrame), txLen));
     if (!can_transport_->writeFrame(out)) {
       fail(u"CAN 写入失败：%1"_s.arg(can_transport_->errorString()));
       return;
@@ -655,9 +655,9 @@ void SerialSession::receiveCanFrames() {
     if (frame.id != replyId) {
       continue;
     }
-    if (!frame.isStandardClassicData() || frame.payload.isEmpty() ||
-        frame.payload.size() > ISOTP_FRAME_SIZE) {
-      fail(u"CAN 管理帧格式无效。"_s);
+    if (!frame.isStandardFdData() || frame.payload.isEmpty() ||
+        frame.payload.size() > ISOTP_MAX_FRAME_SIZE) {
+      fail(u"CAN FD 管理帧格式无效。"_s);
       return;
     }
     const auto ev = IsoTp_OnFrame(
@@ -1023,7 +1023,7 @@ QJsonObject SerialSession::fixture(const QString& action) const {
   const auto& p = simulated_parameters_.value(source_);
   if (action == "info") {
     return {{"ok", true},
-            {"fw", 5},
+            {"fw", 6},
             {"device_id", 0x10000468},
             {"build_revision", "simulation-only"},
             {"board_uid", "002900343147501832373433"},

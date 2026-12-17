@@ -318,7 +318,7 @@ class StageBoard : public MotorBoard {
                  {"cogging_scale_a", .02},
                  {"deadtime_comp_v", .01}};
   bool invalidC = false, rejectFirstBreakClear = false;
-  int polls = 0, fw = 5, fault = 0;
+  int polls = 0, fw = 6, fault = 0;
   double position = 0, velocity = 0, escaped = 0, zeroBias = 0;
   QJsonArray duty{.5, .5, .5};
   QByteArray cfgRecord;
@@ -653,14 +653,19 @@ void stageChecks(QTemporaryDir& tmp) {
   // 所有阶段 dry-run 都不允许访问板卡。
   require(board.calls.isEmpty(), "dry run accessed board");
 }
-// 经典 CAN 假设备：校验 500 kbit/s，收到命令后回显 opcode 并构造 0x280+节点号的反馈帧。
+// CAN FD 假设备：校验 1/5 Mbit/s，收到命令后回显 opcode 并构造 0x280+节点号的
+// FD 反馈帧。
 class CanBoard : public QCanBusDevice {
  public:
   bool reject = false;
   StageBoard* axis = nullptr;
   QCanBusFrame request;
   bool open() override {
-    require(configurationParameter(BitRateKey).toInt() == 500000, "CAN bitrate");
+    require(configurationParameter(CanFdKey).toBool(), "CAN FD enabled");
+    require(configurationParameter(BitRateKey).toInt() == 1000000,
+            "CAN arbitration bitrate");
+    require(configurationParameter(DataBitRateKey).toInt() == 5000000,
+            "CAN data bitrate");
     setState(ConnectedState);
     return true;
   }
@@ -671,6 +676,8 @@ class CanBoard : public QCanBusDevice {
     return {};
   }
   bool writeFrame(const QCanBusFrame& frame) override {
+    require(frame.hasFlexibleDataRateFormat() && frame.hasBitrateSwitch(),
+            "CAN FD BRS request");
     request = frame;
     auto reply = frame.payload();
     if (axis) {
@@ -687,7 +694,13 @@ class CanBoard : public QCanBusDevice {
     reply[2] = reply[0];
     reply[0] = 2;
     reply[3] = reject ? 0 : 1;
-    enqueueReceivedFrames({QCanBusFrame(0x282, QByteArray(8, '\0')), QCanBusFrame(0x281, reply)});
+    QCanBusFrame otherFrame(0x282, QByteArray(8, '\0'));
+    otherFrame.setFlexibleDataRateFormat(true);
+    otherFrame.setBitrateSwitch(true);
+    QCanBusFrame ackFrame(0x281, reply);
+    ackFrame.setFlexibleDataRateFormat(true);
+    ackFrame.setBitrateSwitch(true);
+    enqueueReceivedFrames({otherFrame, ackFrame});
     return true;
   }
 };
@@ -696,10 +709,14 @@ void canExchange() {
   auto* board = device.get();
   CanLink link(std::move(device), 1);
   const auto feedback = link.exchange(3, -.25f);
-  // 节点 1 的请求帧 ID 为 0x201；opcode 在负载 [0]，float 小端在 [4..7]，不使用 CAN FD 或扩展帧。
-  require(board->request.frameId() == 0x201 && board->request.payload().toHex() == "03000000000080be" &&
-              !board->request.hasFlexibleDataRateFormat() && !board->request.hasExtendedFrameFormat(),
-          "classic CAN command format");
+  // 节点 1 的请求帧 ID 为 0x201；opcode 在负载 [0]，float 小端在 [4..7]，启用
+  // CAN FD + BRS 且不使用扩展帧。
+  require(board->request.frameId() == 0x201 &&
+              board->request.payload().toHex() == "03000000000080be" &&
+              board->request.hasFlexibleDataRateFormat() &&
+              board->request.hasBitrateSwitch() &&
+              !board->request.hasExtendedFrameFormat(),
+          "CAN FD command format");
   require(feedback["iq"] == -.25 && feedback["state"] == 2 && feedback["accepted"] == true,
           "CAN reply decoding");
   board->reject = true;

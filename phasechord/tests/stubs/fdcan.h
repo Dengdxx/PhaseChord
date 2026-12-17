@@ -19,13 +19,29 @@ enum {
   FDCAN_DATA_FRAME,
   FDCAN_ESI_ACTIVE,
   FDCAN_BRS_OFF,
+  FDCAN_BRS_ON,
   FDCAN_CLASSIC_CAN,
   FDCAN_FD_CAN,
   FDCAN_NO_TX_EVENTS,
   FDCAN_RX_FIFO0,
   FDCAN_RX_FIFO1
 };
+#define FDCAN_DLC_BYTES_0 0u
+#define FDCAN_DLC_BYTES_1 1u
+#define FDCAN_DLC_BYTES_2 2u
+#define FDCAN_DLC_BYTES_3 3u
+#define FDCAN_DLC_BYTES_4 4u
+#define FDCAN_DLC_BYTES_5 5u
+#define FDCAN_DLC_BYTES_6 6u
+#define FDCAN_DLC_BYTES_7 7u
 #define FDCAN_DLC_BYTES_8 8u
+#define FDCAN_DLC_BYTES_12 9u
+#define FDCAN_DLC_BYTES_16 10u
+#define FDCAN_DLC_BYTES_20 11u
+#define FDCAN_DLC_BYTES_24 12u
+#define FDCAN_DLC_BYTES_32 13u
+#define FDCAN_DLC_BYTES_48 14u
+#define FDCAN_DLC_BYTES_64 15u
 #define HAL_FDCAN_ERROR_NONE 0u
 #define FDCAN_PROTOCOL_ERROR_NONE 0u
 #define FDCAN_PROTOCOL_ERROR_NO_CHANGE 7u
@@ -49,9 +65,11 @@ typedef struct {uint32_t IdType,FilterIndex,FilterType,FilterConfig,FilterID1,Fi
 typedef struct {uint32_t Identifier,IdType,TxFrameType,DataLength,ErrorStateIndicator,
   BitRateSwitch,FDFormat,TxEventFifoControl;} FDCAN_TxHeaderTypeDef;
 typedef struct {
-  uint32_t IdType, RxFrameType, FDFormat, DataLength, Identifier;
+  uint32_t IdType, RxFrameType, FDFormat, BitRateSwitch, DataLength, Identifier;
 } FDCAN_RxHeaderTypeDef;
-typedef struct {uint32_t BusOff,LastErrorCode;} FDCAN_ProtocolStatusTypeDef;
+typedef struct {
+  uint32_t BusOff, LastErrorCode, DataLastErrorCode;
+} FDCAN_ProtocolStatusTypeDef;
 extern FDCAN_HandleTypeDef hfdcan1;
 unsigned HAL_FDCAN_Stop(FDCAN_HandleTypeDef*);
 unsigned HAL_FDCAN_Start(FDCAN_HandleTypeDef*);

@@ -30,8 +30,8 @@ CanImpedanceFeedback MakeCanImpedanceFeedback(const AxisStatus& status,
                                               const G431_Snapshot& sample,
                                               bool accepted) {
   constexpr float kTwoPi = 6.2831853072f;
-  static_assert(static_cast<unsigned>(AxisState::kImpedance) < 16);
-  static_assert(static_cast<unsigned>(AxisFault::kFollowingError) < 16);
+  static_assert(static_cast<unsigned>(AxisState::kTone) < 256);
+  static_assert(static_cast<unsigned>(AxisFault::kFollowingError) < 256);
   CanImpedanceFeedback feedback{};
   feedback.state = static_cast<uint8_t>(status.state);
   feedback.fault = static_cast<uint8_t>(status.fault);
@@ -91,7 +91,7 @@ bool FormatAxisInfoReply(const AxisInfo& info, char* reply,
                          std::size_t capacity) {
   const int length = std::snprintf(
       reply, capacity,
-      "{\"ok\":true,\"fw\":5,"
+      "{\"ok\":true,\"fw\":6,"
       "\"device_id\":%lu,\"sysclk_hz\":%lu,\"tick_hz\":%lu,"
       "\"board_uid\":\"%08lx%08lx%08lx\",\"build_revision\":\"%"
       "s\",\"build_type\":\"%s\",\"pwm_latch_mode\":\"%s\","

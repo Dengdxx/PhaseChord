@@ -1,5 +1,5 @@
 /** @file can_protocol.c
- *  @brief 校验并解码经典 CAN 命令帧及其单精度参数。
+ *  @brief 校验并解码 CAN FD 实时命令帧及其单精度参数。
  */
 
 #include "communication/can_protocol.h"

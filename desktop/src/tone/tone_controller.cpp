@@ -490,8 +490,9 @@ ToneController::Check ToneController::checkAudioStream(
   auto check = preflight(snap);
   if (!check.ok) return check;
   if (!snap.audioStreamSupported) {
-    return rejected(u"audio_can"_s,
-                    u"经典 CAN 带宽不支持实时音频流，请通过 USB 串口连接。"_s);
+    return rejected(
+        u"audio_can"_s,
+        u"实时音频流当前仅支持 USB 串口连接（CAN FD 暂未接入音频流）。"_s);
   }
   if (streamActive_) {
     return rejected(u"busy"_s, u"已有实时音频流正在播放，请先停止。"_s);

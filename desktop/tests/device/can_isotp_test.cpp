@@ -43,9 +43,10 @@ void Require(bool condition, const QString& message) {
   }
 }
 
-// 模拟 STM32 固件侧的经典 CAN 双通道行为：
-// - 0x200+node / 0x280+node 处理实时 8 字节命令与周期状态帧；
-// - 0x300+node / 0x380+node 经真实 IsoTp 状态机与 ConfigTransfer 处理管理命令。
+// 模拟 STM32 固件侧的 CAN FD 双通道行为：
+// - 0x200+node / 0x280+node 处理实时 8 字节 CAN FD 命令与周期状态帧；
+// - 0x300+node / 0x380+node 经真实 64B ISO-TP 状态机与 ConfigTransfer
+// 处理管理命令。
 class LoopbackCanTransport final : public device::CanTransport {
  public:
   explicit LoopbackCanTransport(int boardNode = 1)
@@ -65,7 +66,7 @@ class LoopbackCanTransport final : public device::CanTransport {
   bool emit_async_signals = false;
   bool estop_seen = false;
   bool periodic_telemetry = false;
-  int fw_version = 4;
+  int fw_version = 6;
   bool tone_active = false;
   QList<int> realtime_opcodes;
   int mgmt_commands_handled = 0;
@@ -98,8 +99,9 @@ class LoopbackCanTransport final : public device::CanTransport {
       error_ = QStringLiteral("simulated write failure");
       return false;
     }
-    if (!frame.isStandardClassicData() || frame.payload.size() > 8) {
-      error_ = QStringLiteral("unexpected CAN frame format");
+    if (!frame.isStandardFdData() || !frame.brs ||
+        frame.payload.size() > ISOTP_MAX_FRAME_SIZE) {
+      error_ = QStringLiteral("unexpected CAN FD frame format");
       return false;
     }
 
@@ -200,26 +202,23 @@ class LoopbackCanTransport final : public device::CanTransport {
   void enqueueRealtimeAck(std::uint8_t state, std::uint8_t fault,
                           std::uint8_t opcode, std::uint8_t accepted,
                           float iq) {
-    device::CanFrame frame;
-    frame.id = rt_tx_id_;
-    frame.payload.resize(8);
-    frame.payload[0] = static_cast<char>(state);
-    frame.payload[1] = static_cast<char>(fault);
-    frame.payload[2] = static_cast<char>(opcode);
-    frame.payload[3] = static_cast<char>(accepted);
+    QByteArray payload(8, '\0');
+    payload[0] = static_cast<char>(state);
+    payload[1] = static_cast<char>(fault);
+    payload[2] = static_cast<char>(opcode);
+    payload[3] = static_cast<char>(accepted);
     std::uint32_t bits = 0;
     std::memcpy(&bits, &iq, sizeof(bits));
-    qToLittleEndian(bits, frame.payload.data() + 4);
-    pushRxFrame(frame);
+    qToLittleEndian(bits, payload.data() + 4);
+    pushRxFrame(device::CanFrame::makeFd(rt_tx_id_, std::move(payload)));
   }
 
   void pumpBoardTx() {
-    std::uint8_t out[8]{};
-    while (IsoTp_NextTxFrame(&tp_, now_ms_, out)) {
-      device::CanFrame frame;
-      frame.id = mgmt_tx_id_;
-      frame.payload = QByteArray(reinterpret_cast<const char*>(out), 8);
-      pushRxFrame(frame);
+    std::uint8_t out[ISOTP_MAX_FRAME_SIZE]{};
+    std::uint8_t outLen = 0;
+    while (IsoTp_NextTxFrame(&tp_, now_ms_, out, &outLen)) {
+      pushRxFrame(device::CanFrame::makeFd(
+          mgmt_tx_id_, QByteArray(reinterpret_cast<const char*>(out), outLen)));
       now_ms_ += 1;
     }
   }
@@ -386,32 +385,43 @@ void TestConsoleAndCanMux() {
   auto board = std::make_shared<LoopbackCanTransport>(1);
   bench::Console console;
   console.openCanTransport(
-      board, 1, {QStringLiteral("virtual"), QStringLiteral("can0"), 1, 500000});
+      board, 1,
+      {QStringLiteral("virtual"), QStringLiteral("can0"), 1,
+       device::kDefaultCanArbitrationBitrate, device::kDefaultCanDataBitrate});
   Require(console.isCan(), QStringLiteral("console should report CAN mode"));
 
-  // 单帧往返。
+  // 短单帧往返。
   const auto info = console.exchange(QStringLiteral("info"), 500);
   Require(info.value(QStringLiteral("ok")).toBool() &&
-              info.value(QStringLiteral("fw")).toInt() == 4,
+              info.value(QStringLiteral("fw")).toInt() == 6,
           QStringLiteral("ISO-TP info reply mismatch"));
 
-  // 超过 1000 字节的长应答，覆盖多次流控与连续帧序号回绕。
+  // 超过 1000 字节的长应答，覆盖 64B CAN FD 多帧流控与连续帧序号回绕。
   const auto status = console.exchange(QStringLiteral("status"), 1000);
   Require(status.value(QStringLiteral("ok")).toBool() &&
               status.value(QStringLiteral("pad")).toString().size() == 950,
           QStringLiteral("long ISO-TP status reply truncated"));
 
-  // 多帧主机请求（> 7 字节）与读回验证。
+  // FD 扩展单帧主机请求（8..62 字节）与读回验证。
   const auto setReply =
       console.exchange(QStringLiteral("set cogging_scale_a 0.375"), 500);
   Require(setReply.value(QStringLiteral("ok")).toBool(),
-          QStringLiteral("multi-frame set command failed"));
+          QStringLiteral("FD extended single-frame set command failed"));
   const auto getReply =
       console.exchange(QStringLiteral("get cogging_scale_a"), 500);
   Require(getReply.value(QStringLiteral("ok")).toBool() &&
               std::abs(getReply.value(QStringLiteral("value")).toDouble() -
                        0.375) < 1e-4,
           QStringLiteral("config readback after ISO-TP set mismatch"));
+
+  // 多帧主机请求（>62 字节）往返。
+  const QString longUnknown =
+      QStringLiteral("get ") + QString(70, QLatin1Char('k'));
+  const auto longGetReply = console.exchange(longUnknown, 500);
+  Require(longGetReply.value(QStringLiteral("ok")).toBool() == false &&
+              longGetReply.value(QStringLiteral("error")).toString() ==
+                  QStringLiteral("unknown key"),
+          QStringLiteral("multi-frame (>62B) host command roundtrip failed"));
 
   // 验证 CanMux 允许在同一物理通道并发复用实时控制帧与管理通道。
   auto canLink = console.borrowCanLink(1);
@@ -430,14 +440,16 @@ void TestConsoleAndCanMux() {
           std::abs(rtIq.value(QStringLiteral("iq")).toDouble() - 0.5) < 1e-4,
       QStringLiteral("realtime CanLink exchange over shared CanMux failed"));
 
-  // 急停应走经典 CAN 实时帧 0x200+node [CAN_ESTOP]。
+  // 急停应走 CAN FD 实时帧 0x200+node [CAN_ESTOP]。
   Require(console.emergencyStop() && board->estop_seen,
           QStringLiteral("Console::emergencyStop must emit CAN_ESTOP frame"));
 
   // 节点不匹配时应超时抛错。
   bench::Console wrongNodeConsole;
   wrongNodeConsole.openCanTransport(
-      board, 2, {QStringLiteral("virtual"), QStringLiteral("can0"), 2, 500000});
+      board, 2,
+      {QStringLiteral("virtual"), QStringLiteral("can0"), 2,
+       device::kDefaultCanArbitrationBitrate, device::kDefaultCanDataBitrate});
   bool threwMismatch = false;
   try {
     wrongNodeConsole.exchange(QStringLiteral("info"), 80);
@@ -593,7 +605,9 @@ void TestSerialSessionAsyncCan() {
 
   Require(session.openCanTransport(
               board, 1,
-              {QStringLiteral("virtual"), QStringLiteral("can0"), 1, 500000}),
+              {QStringLiteral("virtual"), QStringLiteral("can0"), 1,
+               device::kDefaultCanArbitrationBitrate,
+               device::kDefaultCanDataBitrate}),
           QStringLiteral("SerialSession::openCanTransport failed"));
   Require(session.connected(),
           QStringLiteral("SerialSession should be connected"));
@@ -612,7 +626,8 @@ void TestSerialSessionAsyncCan() {
       QStringLiteral("current"),     QStringLiteral("position"),
       QStringLiteral("r"),           QStringLiteral("l"),
       QStringLiteral("commutation"), QStringLiteral("encoder"),
-      QStringLiteral("cogging")};
+      QStringLiteral("cogging"),     QStringLiteral("tone"),
+      QStringLiteral("impedance")};
   Require(actions == expectedActions,
           QStringLiteral("SerialSession refresh action sequence mismatch"));
 
@@ -645,7 +660,7 @@ void TestSerialSessionAsyncCan() {
   {
     auto impBoard = std::make_shared<LoopbackCanTransport>(1);
     impBoard->emit_async_signals = true;
-    impBoard->fw_version = 5;
+    impBoard->fw_version = 4;
     SerialSession impSession;
     QStringList impActions;
     QObject::connect(&impSession, &SerialSession::reply,
@@ -661,8 +676,8 @@ void TestSerialSessionAsyncCan() {
       QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
     }
     Require(
-        !impSession.busy() && impActions.contains(QStringLiteral("impedance")),
-        QStringLiteral("fw>=5 refresh did not append ready impedance"));
+        !impSession.busy() && !impActions.contains(QStringLiteral("impedance")),
+        QStringLiteral("fw<5 refresh unexpectedly appended ready impedance"));
   }
 }
 
@@ -696,7 +711,7 @@ void TestToneSession() {
                    });
   auto board = std::make_shared<LoopbackCanTransport>(1);
   board->emit_async_signals = true;
-  board->fw_version = 5;
+  board->fw_version = 6;
   session.select(SerialSession::Source::Can);
   Require(session.openCanTransport(board, 1),
           u"tone loopback failed to open"_s);
@@ -750,14 +765,19 @@ void TestCanMuxQueueBoundsAndFiltering() {
   auto board = std::make_shared<LoopbackCanTransport>(1);
 
   // 1. 纯管理会话（无
-  // CanLink）应忽略杂散帧及本节点实时帧，不堆积实时或管理缓冲。
+  // CanLink）应忽略杂散帧、经典 CAN 2.0
+  // 帧及本节点实时帧，不堆积实时或管理缓冲。
   auto mgmtOnlyMux = std::make_shared<device::CanMux>(board, 1, true);
-  board->injectFrame({0x123u, QByteArray(8, '\x01')});
-  device::CanFrame extMgmt{0x381u, QByteArray(8, '\x02')};
+  board->injectFrame(device::CanFrame::makeFd(0x123u, QByteArray(8, '\x01')));
+  device::CanFrame extMgmt =
+      device::CanFrame::makeFd(0x381u, QByteArray(8, '\x02'));
   extMgmt.extended = true;
   board->injectFrame(extMgmt);
-  board->injectFrame({0x282u, QByteArray(8, '\x03')});
-  board->injectFrame({0x382u, QByteArray(8, '\x04')});
+  // 注入经典 CAN 2.0（fd=false）管理帧与实时帧，必须被严格丢弃。
+  board->injectFrame(device::CanFrame{0x381u, QByteArray(8, '\x08')});
+  board->injectFrame(device::CanFrame{0x281u, QByteArray(8, '\x09')});
+  board->injectFrame(device::CanFrame::makeFd(0x282u, QByteArray(8, '\x03')));
+  board->injectFrame(device::CanFrame::makeFd(0x382u, QByteArray(8, '\x04')));
   board->injectRealtimeStatus(3.5f);
   const auto infoReply =
       device::exchangeCanIsoTp(*mgmtOnlyMux, 1, QStringLiteral("info"), 500);
@@ -799,9 +819,9 @@ void TestCanMuxQueueBoundsAndFiltering() {
   // 3. 独立 CanLink（bufferMgmt=false）不缓存管理帧。
   auto rtOnlyMux = std::make_shared<device::CanMux>(board, 1, false);
   bench::CanLink standalone(rtOnlyMux, 1);
-  board->injectFrame({0x381u, QByteArray(8, '\x05')});
-  board->injectFrame({0x382u, QByteArray(8, '\x06')});
-  board->injectFrame({0x555u, QByteArray(8, '\x07')});
+  board->injectFrame(device::CanFrame::makeFd(0x381u, QByteArray(8, '\x05')));
+  board->injectFrame(device::CanFrame::makeFd(0x382u, QByteArray(8, '\x06')));
+  board->injectFrame(device::CanFrame::makeFd(0x555u, QByteArray(8, '\x07')));
   const auto rtReply = standalone.exchange(CAN_STATUS, 0.0f, 0.2);
   Require(rtReply.value(QStringLiteral("opcode")).toInt() == CAN_STATUS,
           QStringLiteral("standalone CanLink exchange failed"));

@@ -40,7 +40,7 @@ class SerialSession : public QObject {
   // 8N1、无流控打开串口，替换已有连接并清空收发缓冲区。 非 Serial
   // 来源直接返回 false；尝试打开端口失败时还会发出 disconnected。
   bool open(const QString& port);
-  // 打开指定 CAN 适配器与节点（默认 500 kbit/s）；非 Can 来源返回 false。
+  // 打开指定 CAN FD 适配器与节点（默认 1/5 Mbit/s）；非 Can 来源返回 false。
   bool openCan(const device::CanEndpoint& endpoint);
   // 注入已打开的 CAN 传输后端（供异步环回测试使用）；非 Can 来源返回 false。
   bool openCanTransport(std::shared_ptr<device::CanTransport> transport,
@@ -68,7 +68,7 @@ class SerialSession : public QObject {
   bool sendRawCommand(const QString& command, int timeoutMs = 750);
   /** 返回当前连接是否已确认支持音频注入。 */
   bool supportsTone() const;
-  /** 返回当前连接是否支持实时音频流注入（经典 CAN 因带宽不足不支持）。 */
+  /** 返回当前连接是否支持实时音频流注入（CAN FD 暂未接入音频流）。 */
   bool supportsAudioStream() const;
   /** 返回当前是否处于高吞吐音频流推送态。 */
   bool audioStreamingActive() const { return audio_streaming_active_; }

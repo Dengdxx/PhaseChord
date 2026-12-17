@@ -44,15 +44,13 @@ class QtCanBusTransport final : public CanTransport {
   }
 
   bool writeFrame(const CanFrame& frame) override {
-    if (!isOpen()) {
+    if (!isOpen() || !frame.fd || frame.remote) {
       return false;
     }
     QCanBusFrame raw(frame.id, frame.payload);
     raw.setExtendedFrameFormat(frame.extended);
-    raw.setFlexibleDataRateFormat(frame.fd);
-    if (frame.remote) {
-      raw.setFrameType(QCanBusFrame::RemoteRequestFrame);
-    }
+    raw.setFlexibleDataRateFormat(true);
+    raw.setBitrateSwitch(frame.brs);
     return device_->writeFrame(raw);
   }
 
@@ -82,6 +80,7 @@ class QtCanBusTransport final : public CanTransport {
     frame.payload = raw.payload();
     frame.extended = raw.hasExtendedFrameFormat();
     frame.fd = raw.hasFlexibleDataRateFormat();
+    frame.brs = raw.hasBitrateSwitch();
     frame.remote = raw.frameType() == QCanBusFrame::RemoteRequestFrame;
     frame.error = raw.frameType() == QCanBusFrame::ErrorFrame;
     return true;
@@ -165,19 +164,30 @@ std::shared_ptr<CanTransport> openCanTransport(const CanEndpoint& endpoint,
     }
     return {};
   }
-  return wrapCanBusDevice(std::move(device), endpoint.bitrate, error);
+  return wrapCanBusDevice(std::move(device), endpoint.bitrate,
+                          endpoint.data_bitrate, error);
 }
 
 std::shared_ptr<CanTransport> wrapCanBusDevice(
-    std::unique_ptr<QCanBusDevice> device, int bitrate, QString* error) {
+    std::unique_ptr<QCanBusDevice> device, int bitrate, int dataBitrate,
+    QString* error) {
   if (!device) {
     if (error) {
       *error = QStringLiteral("CAN: null device");
     }
     return {};
   }
+  if (bitrate <= 0 || dataBitrate < bitrate) {
+    if (error) {
+      *error = QStringLiteral("CAN: invalid arbitration/data bitrate");
+    }
+    return {};
+  }
   if (device->state() != QCanBusDevice::ConnectedState) {
+    device->setConfigurationParameter(QCanBusDevice::CanFdKey, true);
     device->setConfigurationParameter(QCanBusDevice::BitRateKey, bitrate);
+    device->setConfigurationParameter(QCanBusDevice::DataBitRateKey,
+                                      dataBitrate);
     if (!device->connectDevice()) {
       if (error) {
         *error = QStringLiteral("CAN: ") + device->errorString();
@@ -221,7 +231,7 @@ void CanMux::drainTransport(bool acceptRealtime, bool acceptMgmt) {
     const bool mgmtIdMatch = filterNode
                                  ? (frame.id == expectedMgmtId)
                                  : (frame.id >= 0x381u && frame.id <= 0x3FFu);
-    if (mgmtIdMatch && !frame.extended && !frame.error) {
+    if (mgmtIdMatch && frame.isStandardFdData()) {
       if (acceptMgmt) {
         if (mgmt_rx_.size() >= kMaxMgmtQueue) {
           mgmt_rx_.removeFirst();
@@ -233,7 +243,7 @@ void CanMux::drainTransport(bool acceptRealtime, bool acceptMgmt) {
     const bool rtIdMatch = filterNode
                                ? (frame.id == expectedRtId)
                                : (frame.id >= 0x281u && frame.id <= 0x2FFu);
-    if (rtIdMatch && frame.isStandardClassicData()) {
+    if (rtIdMatch && frame.isStandardFdData()) {
       if (acceptRealtime) {
         if (realtime_rx_.size() >= kMaxRealtimeQueue) {
           realtime_rx_.removeFirst();

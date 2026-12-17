@@ -373,7 +373,7 @@ void directCommand() {
                  wavFile.fileName()},
                 canBoard) != 0 &&
              canBoard.calls.isEmpty(),
-         "audio-stream rejects classic CAN transport");
+         "audio-stream rejects CAN FD transport");
 
   AudioStreamBoard streamBoard;
   expect(runCli({"audio-stream", "--port", "COM5", "--power", "--codec",

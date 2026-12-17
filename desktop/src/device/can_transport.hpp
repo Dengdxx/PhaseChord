@@ -1,5 +1,5 @@
 /** @file can_transport.hpp
- *  @brief CAN 驱动 HAL 接口、QtSerialBus 默认实现与同通道帧复用。
+ *  @brief CAN FD 驱动 HAL 接口、QtSerialBus 默认实现与同通道帧复用。
  */
 
 #pragma once
@@ -17,18 +17,29 @@
 
 namespace device {
 
-// 标准/经典或扩展 CAN 帧的传输无关表示。
+constexpr int kDefaultCanArbitrationBitrate = 1000000;
+constexpr int kDefaultCanDataBitrate = 5000000;
+
+// 标准或扩展 CAN FD 帧的传输无关表示。
 struct CanFrame {
   std::uint32_t id = 0;
   QByteArray payload;
   bool extended = false;
   bool fd = false;
+  bool brs = false;
   bool remote = false;
   bool error = false;
 
-  bool isStandardClassicData() const {
-    return !extended && !fd && !remote && !error;
+  static CanFrame makeFd(std::uint32_t id, QByteArray payload) {
+    CanFrame frame;
+    frame.id = id;
+    frame.payload = std::move(payload);
+    frame.fd = true;
+    frame.brs = true;
+    return frame;
   }
+
+  bool isStandardFdData() const { return !extended && fd && !remote && !error; }
 };
 
 // 已发现的 CAN 适配器通道描述。
@@ -38,16 +49,17 @@ struct CanChannelInfo {
   QString description;
 };
 
-// CAN 连接目标，默认节点号 1、位率 500 kbit/s。
+// CAN FD 连接目标，默认节点号 1、仲裁位率 1 Mbit/s、数据位率 5 Mbit/s。
 struct CanEndpoint {
   QString backend;
   QString channel;
   int node = 1;
-  int bitrate = 500000;
+  int bitrate = kDefaultCanArbitrationBitrate;
+  int data_bitrate = kDefaultCanDataBitrate;
 
   bool valid() const {
     return !backend.trimmed().isEmpty() && !channel.trimmed().isEmpty() &&
-           node >= 1 && node <= 127 && bitrate > 0;
+           node >= 1 && node <= 127 && bitrate > 0 && data_bitrate >= bitrate;
   }
 
   QString displayName() const {
@@ -88,16 +100,18 @@ QStringList availableCanBackends();
 QList<CanChannelInfo> availableCanChannels(const QString& backend,
                                            QString* error = nullptr);
 
-// 通过 QtSerialBus 创建并连接经典 CAN 通道（设置 BitRateKey）。
-// 参数无效、创建或连接失败时写入 error 并返回空指针。
+// 通过 QtSerialBus 创建并连接 CAN FD 通道（启用
+// CanFdKey，配置仲裁与数据位率）。 参数无效、创建或连接失败时写入 error
+// 并返回空指针。
 std::shared_ptr<CanTransport> openCanTransport(const CanEndpoint& endpoint,
                                                QString* error = nullptr);
 
-// 包装已创建的 QCanBusDevice；若尚未连接则按 bitrate 连接。
-// device 为空或连接失败时写入 error 并返回空指针。
+// 包装已创建的 QCanBusDevice；若尚未连接则启用 CAN FD 并按 bitrate/dataBitrate
+// 连接。 device 为空或连接失败时写入 error 并返回空指针。
 std::shared_ptr<CanTransport> wrapCanBusDevice(
-    std::unique_ptr<QCanBusDevice> device, int bitrate = 500000,
-    QString* error = nullptr);
+    std::unique_ptr<QCanBusDevice> device,
+    int bitrate = kDefaultCanArbitrationBitrate,
+    int dataBitrate = kDefaultCanDataBitrate, QString* error = nullptr);
 
 // 同通道帧多路复用器：按标准 ID 把实时反馈（0x281..0x2FF）与管理应答
 // （0x381..0x3FF）分流，允许同一物理适配器同时跑实时控制与 ISO-TP 命令。

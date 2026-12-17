@@ -1,5 +1,5 @@
 /** @file can_protocol.h
- *  @brief 定义经典 CAN 命令操作码与数据帧解码接口。
+ *  @brief 定义 CAN FD 实时命令操作码与数据帧解码接口。
  */
 
 #ifndef PHASECHORD_CAN_PROTOCOL_H
@@ -23,8 +23,8 @@ enum {
   CAN_TONE,
   CAN_START_IMPEDANCE
 };
-/* 把 8 字节经典 CAN 数据帧解成操作码和 float32 参数。
- * 调用方须先确认标准 ID、经典格式和 8 字节长度，并提供可写的 opcode、value。
+/* 把 8 字节 CAN FD 实时命令帧解成操作码和 float32 参数。
+ * 调用方须先确认标准 ID、CAN FD 格式和 8 字节长度，并提供可写的 opcode、value。
  * data[0] 为操作码，data[4..7] 为小端 float32。data[1..3] 只有 CAN_TONE 使用，
  * 依次为通道、幅值（10 mV 一格，0 表示停止全部通道）和时长（10 ms 一格），
  * 由调用方直接从帧里读取；其余操作码须为 0。

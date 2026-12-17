@@ -96,7 +96,7 @@ class LoopbackCanBoard final : public device::CanTransport {
   void close() override { open_ = false; }
 
   bool writeFrame(const device::CanFrame& frame) override {
-    if (!open_) {
+    if (!open_ || !frame.isStandardFdData() || !frame.brs) {
       return false;
     }
     if (frame.id == rt_rx_id_ && frame.payload.size() == 8) {
@@ -176,12 +176,11 @@ class LoopbackCanBoard final : public device::CanTransport {
   }
 
   void pumpBoardTx() {
-    std::uint8_t out[8]{};
-    while (IsoTp_NextTxFrame(&tp_, now_ms_, out)) {
-      device::CanFrame frame;
-      frame.id = mgmt_tx_id_;
-      frame.payload = QByteArray(reinterpret_cast<const char*>(out), 8);
-      pushRxFrame(frame);
+    std::uint8_t out[ISOTP_MAX_FRAME_SIZE]{};
+    std::uint8_t outLen = 0;
+    while (IsoTp_NextTxFrame(&tp_, now_ms_, out, &outLen)) {
+      pushRxFrame(device::CanFrame::makeFd(
+          mgmt_tx_id_, QByteArray(reinterpret_cast<const char*>(out), outLen)));
       now_ms_ += 1;
     }
   }
@@ -192,7 +191,7 @@ class LoopbackCanBoard final : public device::CanTransport {
     if (qline == QStringLiteral("info")) {
       const QJsonObject obj{
           {QStringLiteral("ok"), true},
-          {QStringLiteral("fw"), 5},
+          {QStringLiteral("fw"), 6},
           {QStringLiteral("device_id"), 0x10000468},
           {QStringLiteral("board_uid"),
            QStringLiteral("00112233445566778899aabb")},
@@ -328,7 +327,9 @@ void TestSerialSessionEndToEnd(const QString& socketName) {
   session.select(SerialSession::Source::Can);
   Require(session.openCanTransport(
               board, 1,
-              {QStringLiteral("virtual"), QStringLiteral("can0"), 1, 500000}),
+              {QStringLiteral("virtual"), QStringLiteral("can0"), 1,
+               device::kDefaultCanArbitrationBitrate,
+               device::kDefaultCanDataBitrate}),
           QStringLiteral("openCanTransport failed"));
 
   std::function<void(bool, const QJsonObject&, const QString&)> pendingDone;

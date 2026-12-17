@@ -341,12 +341,14 @@ DeviceTarget resolveDeviceTarget(const Arguments& args, bool allowDualCan) {
     target.port = args.require("port");
     if (allowDualCan && hasIf) {
       target.can = {args.require("can-interface"), args.require("can-channel"),
-                    node, 500000};
+                    node, device::kDefaultCanArbitrationBitrate,
+                    device::kDefaultCanDataBitrate};
     }
   } else if (hasIf) {
     target.kind = DeviceTarget::Kind::Can;
     target.can = {args.require("can-interface"), args.require("can-channel"),
-                  node, 500000};
+                  node, device::kDefaultCanArbitrationBitrate,
+                  device::kDefaultCanDataBitrate};
   }
   return target;
 }
@@ -796,8 +798,8 @@ int runCli(QStringList args, Console& console) {
         openDevice(a, console);
         if (console.isCan()) {
           fail(
-              "Classic CAN bandwidth cannot sustain real-time PCM audio "
-              "streaming; use --port");
+              "Real-time PCM audio streaming is only supported over USB "
+              "serial; use --port");
         }
         const auto info = console.exchange("info");
         if (value(info, "fw") < 5) {

@@ -110,7 +110,7 @@ class Console {
   virtual ~Console() = default;
   // 打开指定串口并尝试清空缓冲；打开失败时抛异常，消息含端口名与系统错误。
   virtual void open(const QString& name);
-  // 打开指定 CAN 适配器节点（默认 500 kbit/s）；失败时抛异常。
+  // 打开指定 CAN FD 适配器节点（默认 1/5 Mbit/s）；失败时抛异常。
   virtual void openCan(const device::CanEndpoint& endpoint);
   // 注入已打开的 CAN 传输后端（供自动化环回测试复用）。
   void openCanTransport(std::shared_ptr<device::CanTransport> transport,

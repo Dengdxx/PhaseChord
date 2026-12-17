@@ -450,8 +450,9 @@ extern "C" bool Axis_CanCommand(uint8_t opcode, float value,
   return accepted;
 }
 // 五字段更新与反馈采样在同一控制锁内，编码放到锁外，避免阻塞采样中断。
-extern "C" bool Axis_CanImpedanceCommand(const CanImpedanceCommand* command,
-                                         uint8_t reply[8]) {
+extern "C" bool Axis_CanImpedanceCommand(
+    const CanImpedanceCommand* command,
+    uint8_t reply[CAN_IMPEDANCE_FEEDBACK_SIZE]) {
   phasechord::AxisRequest request{
       phasechord::AxisRequestKind::kImpedanceTarget};
   request.impedance = {command->position_rad, command->velocity_rad_s,

@@ -82,12 +82,11 @@ QJsonObject exchangeCanIsoTp(CanMux& mux, int node, const QString& command,
       checkInterrupt();
     }
     const std::uint32_t now = static_cast<std::uint32_t>(clock.elapsed());
-    std::uint8_t txFrame[ISOTP_FRAME_SIZE];
-    while (IsoTp_NextTxFrame(&tp, now, txFrame)) {
-      CanFrame out;
-      out.id = cmdId;
-      out.payload =
-          QByteArray(reinterpret_cast<const char*>(txFrame), ISOTP_FRAME_SIZE);
+    std::uint8_t txFrame[ISOTP_MAX_FRAME_SIZE];
+    std::uint8_t txLen = 0;
+    while (IsoTp_NextTxFrame(&tp, now, txFrame, &txLen)) {
+      const CanFrame out = CanFrame::makeFd(
+          cmdId, QByteArray(reinterpret_cast<const char*>(txFrame), txLen));
       if (!mux.writeFrame(out)) {
         throw std::runtime_error((command +
                                   QStringLiteral(": CAN write failed: ") +
@@ -118,10 +117,10 @@ QJsonObject exchangeCanIsoTp(CanMux& mux, int node, const QString& command,
     const std::uint32_t rxNow = static_cast<std::uint32_t>(clock.elapsed());
     do {
       if (in.id == replyId) {
-        if (!in.isStandardClassicData() || in.payload.isEmpty() ||
-            in.payload.size() > ISOTP_FRAME_SIZE) {
+        if (!in.isStandardFdData() || in.payload.isEmpty() ||
+            in.payload.size() > ISOTP_MAX_FRAME_SIZE) {
           throw std::runtime_error(
-              (command + QStringLiteral(": invalid CAN management frame"))
+              (command + QStringLiteral(": invalid CAN FD management frame"))
                   .toStdString());
         }
         const std::uint32_t ev = IsoTp_OnFrame(
@@ -148,11 +147,10 @@ bool sendCanEmergencyStop(CanMux& mux, int node) {
   if (!mux.transport().isOpen() || node < 1 || node > 127) {
     return false;
   }
-  CanFrame frame;
-  frame.id = static_cast<std::uint32_t>(0x200 + node);
-  frame.payload = QByteArray(8, '\0');
-  frame.payload[0] = static_cast<char>(CAN_ESTOP);
-  return mux.writeFrame(frame);
+  QByteArray payload(8, '\0');
+  payload[0] = static_cast<char>(CAN_ESTOP);
+  return mux.writeFrame(CanFrame::makeFd(
+      static_cast<std::uint32_t>(0x200 + node), std::move(payload)));
 }
 
 }  // namespace device

@@ -1,5 +1,5 @@
 /** @file can_isotp.hpp
- *  @brief 经标准 ISO-TP CAN 管理通道收发命令与发送急停帧的同步接口。
+ *  @brief 经 CAN FD ISO-TP 管理通道收发命令与发送急停帧的同步接口。
  */
 
 #pragma once
@@ -20,7 +20,7 @@ QJsonObject exchangeCanIsoTp(CanMux& mux, int node, const QString& command,
                              int timeoutMs,
                              const std::function<void()>& checkInterrupt = {});
 
-// 经实时控制通道（0x200+node）发送经典 CAN 急停帧 [CAN_ESTOP, 0..0]。
+// 经实时控制通道（0x200+node）发送 CAN FD 急停帧 [CAN_ESTOP, 0..0]。
 // 返回 true 仅表示主机已提交写出，不确认板卡关桥。
 bool sendCanEmergencyStop(CanMux& mux, int node);
 

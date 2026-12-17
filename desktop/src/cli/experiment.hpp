@@ -16,7 +16,7 @@ struct PendingEvidence : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
-// P6 的经典 CAN 链路，位率为 500 kbit/s。
+// P6 的 CAN FD 链路，默认仲裁 1 Mbit/s、数据 5 Mbit/s。
 class CanLink {
  public:
   // 创建并连接 Qt CAN 设备；pcan 是 peakcan 的别名。设备无法创建或连接时抛异常。
