@@ -10,6 +10,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMap>
+#include <QMetaMethod>
 #include <QThread>
 #include <QTimer>
 #include <algorithm>
@@ -473,6 +474,7 @@ struct SpinController::Impl {
   explicit Impl(SpinController* owner) : q(owner) {
     qRegisterMetaType<guide::SpinPhase>();
     qRegisterMetaType<guide::SpinTelemetry>();
+    qRegisterMetaType<QList<guide::SpinTelemetry>>();
     simTimer.setInterval(kSamplePeriodMs);
     QObject::connect(&simTimer, &QTimer::timeout, q,
                      [this] { stepSimulation(); });
@@ -498,6 +500,54 @@ struct SpinController::Impl {
   void setPhase(SpinPhase next, const QString& detail = {}) {
     phase = next;
     emit q->phaseChanged(next, detail);
+  }
+
+  void enqueueTelemetry(SpinTelemetry tel) {
+    bool shouldInvoke = false;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      telemetryQueue.append(std::move(tel));
+      if (!telemetryDrainQueued) {
+        telemetryDrainQueued = true;
+        shouldInvoke = true;
+      }
+    }
+    if (shouldInvoke) {
+      // 将同一排空周期内抵达的高频样本合并为一次主线程队列事件。
+      QMetaObject::invokeMethod(
+          q, [this] { drainTelemetryQueue(); }, Qt::QueuedConnection);
+    }
+  }
+
+  void drainTelemetryQueue() {
+    QList<SpinTelemetry> batch;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      telemetryDrainQueued = false;
+      if (telemetryQueue.isEmpty()) return;
+      batch.swap(telemetryQueue);
+    }
+    if (q->isSignalConnected(
+            QMetaMethod::fromSignal(&SpinController::telemetryBatchUpdated))) {
+      emit q->telemetryBatchUpdated(batch);
+    }
+    if (q->isSignalConnected(
+            QMetaMethod::fromSignal(&SpinController::telemetryUpdated))) {
+      for (const auto& sample : std::as_const(batch)) {
+        emit q->telemetryUpdated(sample);
+      }
+    }
+  }
+
+  void publishTelemetryOnMainThread(const SpinTelemetry& tel) {
+    if (q->isSignalConnected(
+            QMetaMethod::fromSignal(&SpinController::telemetryBatchUpdated))) {
+      emit q->telemetryBatchUpdated({tel});
+    }
+    if (q->isSignalConnected(
+            QMetaMethod::fromSignal(&SpinController::telemetryUpdated))) {
+      emit q->telemetryUpdated(tel);
+    }
   }
 
   void setActive(bool next) {
@@ -900,7 +950,7 @@ struct SpinController::Impl {
                                                       : std::abs(simIq) * kt;
       tel.speedRps = simSpeedRps;
       tel.posTurns = simPosTurns;
-      emit q->telemetryUpdated(tel);
+      publishTelemetryOnMainThread(tel);
 
       if (tgt.durationMode == SpinDurationMode::Timed &&
           simElapsedSec >= std::max(0.5, tgt.durationSec)) {
@@ -940,7 +990,7 @@ struct SpinController::Impl {
       tel.speedRefRps = 0.0;
       tel.posTurns = simPosTurns;
       tel.busVoltageV = vbus;
-      emit q->telemetryUpdated(tel);
+      publishTelemetryOnMainThread(tel);
 
       if (simIq == 0.0 && simStopClock.elapsed() >= 450) {
         finishSimStop();
@@ -973,7 +1023,7 @@ struct SpinController::Impl {
     tel.axisState = u"idle"_s;
     tel.posTurns = simPosTurns;
     tel.busVoltageV = ParamOr(simParameters, u"bus_voltage_v"_s, 12.0);
-    emit q->telemetryUpdated(tel);
+    publishTelemetryOnMainThread(tel);
     setPhase(SpinPhase::Idle, simStopReason);
     emit q->eventLogged(u"已停止"_s, u"%1，已关桥"_s.arg(simStopReason));
     setActive(false);
@@ -1002,9 +1052,7 @@ struct SpinController::Impl {
       maxPublishedTimeSec = timeSec;
       auto tel = TelemetryFromStatus(st, motion, timeSec, elapsedSec, hbCount,
                                      lastHbAgo, stepSign, tgt);
-      QMetaObject::invokeMethod(
-          q, [this, tel] { emit q->telemetryUpdated(tel); },
-          Qt::QueuedConnection);
+      enqueueTelemetry(std::move(tel));
     };
 
     bool streamActive = false;
@@ -1285,9 +1333,7 @@ struct SpinController::Impl {
           tel.isImpedance = true;
           tel.impedance = latestImpFeedback;
           tel.impedance.commandTorqueNm = tel.iqA * ktLive;
-          QMetaObject::invokeMethod(
-              q, [this, tel] { emit q->telemetryUpdated(tel); },
-              Qt::QueuedConnection);
+          enqueueTelemetry(std::move(tel));
         };
         if (isImpedance && !canStream && !stopRequested.load() &&
             !initialImpReply.isEmpty()) {
@@ -1338,9 +1384,7 @@ struct SpinController::Impl {
               tel.impedance.commandTorqueNm = tel.iqRefA * ktLive;
               tel.torqueNm = std::abs(tel.iqA) * ktLive;
             }
-            QMetaObject::invokeMethod(
-                q, [this, tel] { emit q->telemetryUpdated(tel); },
-                Qt::QueuedConnection);
+            enqueueTelemetry(std::move(tel));
             if (sample.state == STREAM_STATE_FAULT || sample.fault != 0 ||
                 sample.board_fault != 0) {
               streamFaultDetected = true;
@@ -1707,6 +1751,8 @@ struct SpinController::Impl {
   SpinTarget target;
   bool pendingTargetUpdate = false;
   std::deque<double> pendingMoves;
+  QList<SpinTelemetry> telemetryQueue;
+  bool telemetryDrainQueued = false;
 
   QThread* worker = nullptr;
   bool activeEmitted = false;
@@ -1921,6 +1967,8 @@ void SpinController::startSpin(const SpinTarget& target,
     }
     impl_->pendingTargetUpdate = false;
     impl_->pendingMoves.clear();
+    impl_->telemetryQueue.clear();
+    impl_->telemetryDrainQueued = false;
   }
 
   if (impl_->simulated) {
@@ -2057,7 +2105,7 @@ void SpinController::emergencyStop(const ConsoleFactory& factory) {
     tel.axisState = u"fault"_s;
     tel.posTurns = impl_->simPosTurns;
     tel.busVoltageV = ParamOr(impl_->simParameters, u"bus_voltage_v"_s, 12.0);
-    emit telemetryUpdated(tel);
+    impl_->publishTelemetryOnMainThread(tel);
     impl_->setPhase(SpinPhase::Fault, u"已急停，PWM 已关断"_s);
     emit eventLogged(u"急停"_s, u"模拟链路已急停关断 PWM"_s);
     impl_->setActive(false);

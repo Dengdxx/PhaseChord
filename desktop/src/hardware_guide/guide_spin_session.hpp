@@ -5,6 +5,7 @@
 #pragma once
 
 #include <QJsonObject>
+#include <QList>
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -236,6 +237,7 @@ class SpinController final : public QObject {
   void activeChanged(bool active);
   void phaseChanged(guide::SpinPhase phase, const QString& detail);
   void telemetryUpdated(const guide::SpinTelemetry& sample);
+  void telemetryBatchUpdated(const QList<guide::SpinTelemetry>& samples);
   void parametersLoaded(const QJsonObject& parameters);
   void parametersWritten(const QJsonObject& values, const QString& summary);
   /** 写入失败；uncertain 表示设备 RAM 可能已有未核对的修改。 */

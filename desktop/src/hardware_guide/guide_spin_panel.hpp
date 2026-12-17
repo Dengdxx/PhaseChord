@@ -6,6 +6,7 @@
 #pragma once
 
 #include <QJsonObject>
+#include <QList>
 #include <QWidget>
 #include <memory>
 
@@ -58,6 +59,8 @@ class GuideSpinPanel final : public QWidget {
   /** 逐拍保留 200 Hz 推流或 5 Hz
    * 抽样，可见时合并刷新运行读数和波形，停机时显示末帧。 */
   void appendTelemetry(const guide::SpinTelemetry& sample);
+  /** 批量接收已合并的高频遥测样本，整批入队后再统一触发界面重绘。 */
+  void appendTelemetryBatch(const QList<guide::SpinTelemetry>& samples);
   /** 显示操作失败或拒绝提示，不改变已锁定故障外的参数基线。 */
   void showMessage(const QString& message);
 
