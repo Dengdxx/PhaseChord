@@ -798,6 +798,10 @@ class Workbench : public WorkbenchFrame {
             [this] { ScanCanChannels(); });
     connect(can_channel_, &QComboBox::currentTextChanged, this,
             [this] { UpdateButtons(); });
+    connect(can_node_, &QSpinBox::valueChanged, this,
+            [this] { UpdateButtons(); });
+    connect(can_mode_, &QComboBox::currentIndexChanged, this,
+            [this] { UpdateButtons(); });
     connect(scan_can_, &QPushButton::clicked, this,
             [this] { ScanCanChannels(); });
     connect(can_connect_, &QPushButton::clicked, this, [this] {
@@ -1182,6 +1186,14 @@ class Workbench : public WorkbenchFrame {
     can_node_->setRange(1, 127);
     can_node_->setValue(1);
     can_row->addWidget(can_node_);
+    can_row->addWidget(Label(u"模式"_s, u"muted"_s));
+    can_mode_ = new QComboBox;
+    can_mode_->setObjectName(u"deviceCanMode"_s);
+    can_mode_->addItem(u"CAN FD 1M/5M"_s, true);
+    can_mode_->addItem(u"CAN 2.0 1M"_s, false);
+    can_mode_->setToolTip(
+        u"选择链路模式，须与板卡 can_fd 参数一致：CAN FD（1M/5M，含 20B/16B 阻抗帧）或经典 CAN 2.0（1M，不支持阻抗帧）"_s);
+    can_row->addWidget(can_mode_);
     scan_can_ = new QPushButton(u"重扫通道"_s);
     scan_can_->setObjectName(u"deviceScanCan"_s);
     can_row->addWidget(scan_can_);
@@ -1383,9 +1395,14 @@ class Workbench : public WorkbenchFrame {
   }
 
   device::CanEndpoint CurrentCanEndpoint() const {
-    return {can_backend_->currentData().toString(), CurrentCanChannel(),
-            can_node_->value(), device::kDefaultCanArbitrationBitrate,
-            device::kDefaultCanDataBitrate};
+    const bool fd = !can_mode_ || can_mode_->currentData().toBool();
+    return {can_backend_->currentData().toString(),
+            CurrentCanChannel(),
+            can_node_->value(),
+            fd ? device::kDefaultCanArbitrationBitrate
+               : device::kDefaultCanClassicBitrate,
+            fd ? device::kDefaultCanDataBitrate : 0,
+            fd};
   }
 
   bool HasCanTarget() const { return CurrentCanEndpoint().valid(); }
@@ -1811,6 +1828,7 @@ class Workbench : public WorkbenchFrame {
     can_backend_->setEnabled(!job_active && !connected);
     can_channel_->setEnabled(!job_active && !connected);
     can_node_->setEnabled(!job_active && !connected);
+    can_mode_->setEnabled(!job_active && !connected);
     scan_can_->setEnabled(!job_active && !connected);
     can_connect_->setEnabled(!job_active && !tone_holds_link_ &&
                              (connected || HasCanTarget()));
@@ -1857,9 +1875,14 @@ class Workbench : public WorkbenchFrame {
       return;
     }
     if (can) {
-      setBannerBadge(connected ? u"CAN 已连接 · #%1"_s.arg(can_node_->value())
-                               : u"CAN 未连接"_s,
-                     connected ? ok_dot : muted_dot);
+      const QString canModeLabel =
+          (!can_mode_ || can_mode_->currentData().toBool()) ? u"CAN FD"_s
+                                                            : u"CAN 2.0"_s;
+      setBannerBadge(
+          connected
+              ? u"%1 已连接 · #%2"_s.arg(canModeLabel).arg(can_node_->value())
+              : u"CAN 未连接"_s,
+          connected ? ok_dot : muted_dot);
     } else if (serial) {
       setBannerBadge(connected ? u"串口已连接"_s : u"串口未连接"_s,
                      connected ? ok_dot : muted_dot);
@@ -2305,6 +2328,7 @@ class Workbench : public WorkbenchFrame {
   QComboBox* can_backend_;
   QComboBox* can_channel_;
   QSpinBox* can_node_;
+  QComboBox* can_mode_;
   QPushButton* scan_can_;
   QPushButton* can_connect_;
   QCheckBox* can_telemetry_;

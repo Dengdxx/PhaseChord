@@ -390,6 +390,44 @@ static void TestRxErrorsInterruptAndTimeoutWrap(void) {
   assert(!IsoTp_TxBusy(&tp));
 }
 
+static void TestClassicCan8ByteMode(void) {
+  uint8_t host_rx[256];
+  uint8_t dev_rx[256];
+  IsoTp host;
+  IsoTp dev;
+  const IsoTpConfig classic_host_cfg = {
+      host_rx, sizeof(host_rx), 0, 0, 250, 250, ISOTP_CLASSIC_FRAME_SIZE};
+  const IsoTpConfig classic_dev_cfg = {
+      dev_rx, sizeof(dev_rx), 2, 0, 250, 250, ISOTP_CLASSIC_FRAME_SIZE};
+  IsoTp_Init(&host, &classic_host_cfg);
+  IsoTp_Init(&dev, &classic_dev_cfg);
+
+  /* 经典模式 1..7B 单帧走 8B SF，8..62B 必须切为 FF+CF（区别于 FD 扩展 SF）。
+   */
+  const uint8_t req_8b[8] = {'1', '2', '3', '4', '5', '6', '7', '8'};
+  assert(IsoTp_Send(&host, req_8b, sizeof(req_8b)));
+  uint8_t f[ISOTP_MAX_FRAME_SIZE];
+  uint8_t flen = 0;
+  assert(IsoTp_NextTxFrame(&host, 0, f, &flen) && flen == 8u &&
+         (f[0] >> 4) == ISOTP_PCI_FF);
+  assert(IsoTp_OnFrame(&dev, f, flen, 1) == ISOTP_EVENT_NONE);
+  assert(IsoTp_NextTxFrame(&dev, 1, f, &flen) && flen == 8u &&
+         (f[0] >> 4) == ISOTP_PCI_FC);
+  assert(IsoTp_OnFrame(&host, f, flen, 2) == ISOTP_EVENT_NONE);
+  assert(IsoTp_NextTxFrame(&host, 2, f, &flen) && flen == 8u &&
+         (f[0] >> 4) == ISOTP_PCI_CF);
+  assert(IsoTp_OnFrame(&dev, f, flen, 3) == ISOTP_EVENT_RX_COMPLETE);
+  size_t rx_len = 0;
+  const uint8_t* rx = IsoTp_RxData(&dev, &rx_len);
+  assert(rx_len == 8u && memcmp(rx, req_8b, 8u) == 0);
+  IsoTp_ConsumeRx(&dev);
+
+  /* 经典模式拒绝任何 dlc > 8 的 FD 帧。 */
+  const uint8_t fd_sf[12] = {0x00, 0x09, '1', '2', '3', '4',
+                             '5',  '6',  '7', '8', '9', 0};
+  assert(IsoTp_OnFrame(&dev, fd_sf, 12, 5) == ISOTP_EVENT_RX_ERROR);
+}
+
 int main(void) {
   TestSingleFrameAndErrors();
   TestMultiFrameVariants();
@@ -397,5 +435,6 @@ int main(void) {
   TestCrossBlockStminPacing();
   TestFlowControlWaitAndOverflow();
   TestRxErrorsInterruptAndTimeoutWrap();
+  TestClassicCan8ByteMode();
   return 0;
 }

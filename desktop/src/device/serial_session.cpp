@@ -180,6 +180,7 @@ bool SerialSession::openCanTransport(
       0u,
       static_cast<std::uint32_t>(kWireTimeoutMs),
       static_cast<std::uint32_t>(kWireTimeoutMs),
+      can_transport_->isFd() ? ISOTP_MAX_FRAME_SIZE : ISOTP_CLASSIC_FRAME_SIZE,
   };
   IsoTp_Init(&can_isotp_, &cfg);
   const auto generation = generation_;
@@ -624,10 +625,13 @@ void SerialSession::pumpCanTx() {
   const auto now = static_cast<std::uint32_t>(can_clock_.elapsed());
   std::uint8_t txFrame[ISOTP_MAX_FRAME_SIZE];
   std::uint8_t txLen = 0;
+  const bool fdMode = can_transport_->isFd();
   while (IsoTp_NextTxFrame(&can_isotp_, now, txFrame, &txLen)) {
-    const device::CanFrame out = device::CanFrame::makeFd(
-        static_cast<std::uint32_t>(0x300 + can_endpoint_.node),
-        QByteArray(reinterpret_cast<const char*>(txFrame), txLen));
+    const auto id = static_cast<std::uint32_t>(0x300 + can_endpoint_.node);
+    const QByteArray body(reinterpret_cast<const char*>(txFrame), txLen);
+    const device::CanFrame out = fdMode
+                                     ? device::CanFrame::makeFd(id, body)
+                                     : device::CanFrame::makeClassic(id, body);
     if (!can_transport_->writeFrame(out)) {
       fail(u"CAN 写入失败：%1"_s.arg(can_transport_->errorString()));
       return;
@@ -649,15 +653,17 @@ void SerialSession::receiveCanFrames() {
   const auto replyId = static_cast<std::uint32_t>(0x380 + can_endpoint_.node);
   const auto now = static_cast<std::uint32_t>(can_clock_.elapsed());
   const auto generation = generation_;
+  const bool fdMode = can_transport_->isFd();
+  const int frameMax = fdMode ? ISOTP_MAX_FRAME_SIZE : ISOTP_CLASSIC_FRAME_SIZE;
   device::CanFrame frame;
   while (can_transport_ && can_transport_->framesAvailable() > 0 &&
          can_transport_->readFrame(frame)) {
     if (frame.id != replyId) {
       continue;
     }
-    if (!frame.isStandardFdData() || frame.payload.isEmpty() ||
-        frame.payload.size() > ISOTP_MAX_FRAME_SIZE) {
-      fail(u"CAN FD 管理帧格式无效。"_s);
+    if (!frame.isStandardData(fdMode) || frame.payload.isEmpty() ||
+        frame.payload.size() > frameMax) {
+      fail(u"CAN 管理帧格式无效。"_s);
       return;
     }
     const auto ev = IsoTp_OnFrame(

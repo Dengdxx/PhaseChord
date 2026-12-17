@@ -118,6 +118,8 @@ constexpr Field kFields[] = {
     FIELD(velocity_ki, 0, 100000, kFloat),
     // v4 扩展保留前 68 项的顺序。
     FIELD(velocity_integral_limit_nm, 0, 1000, kFloat),
+    // v5 扩展保留前 69 项的顺序。
+    FIELD(can_fd, 0, 1, kUnsigned),
 };
 
 #undef PHASE_FIELD
@@ -182,6 +184,7 @@ constexpr std::uint32_t kMagic = 0x4746434b;  // KCFG
 constexpr std::size_t kV1FieldCount = 44;
 constexpr std::size_t kV2FieldCount = 64;
 constexpr std::size_t kV3FieldCount = 68;
+constexpr std::size_t kV4FieldCount = 69;
 // 提交双字最后写入；只有它落盘，记录才算完整（ASCII "KCOMMIT!"）。
 constexpr std::uint64_t kCommitMarker = 0x2154494d4d4f434b;  // KCOMMIT!
 constexpr std::size_t kDoublewordBytes = 8;
@@ -232,6 +235,9 @@ std::size_t HeaderFields(const std::uint8_t* record) {
       break;
     case 3:
       fields = kV3FieldCount;
+      break;
+    case 4:
+      fields = kV4FieldCount;
       break;
     case kConfigVersion:
       fields = kFieldCount;

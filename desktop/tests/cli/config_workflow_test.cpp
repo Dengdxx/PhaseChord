@@ -77,11 +77,12 @@ void test(const QString& exe) {
   for (auto v : params) {
     count += v.toObject().size();
   }
-  require(snap["config_version"] == 4 && count == 69 && snap["motor"] == "M1" &&
+  require(snap["config_version"] == 5 && count == 70 && snap["motor"] == "M1" &&
               snap["tables"]["cogging"][0] == -27000 &&
+              params.value("board")["can_fd"] == 1 &&
               params.value("assembly")["outer_loop_mode"] == 1 &&
               params.value("assembly")["velocity_integral_limit_nm"] == 0,
-          "v4 backup preserves the default cascade and metadata");
+          "v5 backup preserves the default can_fd, cascade and metadata");
   // 替换值同时改动电机、板级、编码器表和齿槽表，后续断言据此区分哪些字段允许被写入。
   auto replacement = snap;
   auto motor = params["motor"].toObject();
@@ -92,6 +93,7 @@ void test(const QString& exe) {
   params["motor"] = motor;
   auto brd = params["board"].toObject();
   brd["can_node_id"] = 25;
+  brd["can_fd"] = 0;
   params["board"] = brd;
   auto assembly = params["assembly"].toObject();
   assembly["outer_loop_mode"] = 0;
@@ -139,6 +141,7 @@ void test(const QString& exe) {
   // 电流增益表未在快照中改动，写入后应保持原值；其余字段按快照更新。
   require(
       board.config.pole_pairs == 11 && board.config.can_node_id == 25 &&
+          board.config.can_fd == 0 &&
           board.config.encoder_correction[255] == 120 &&
           board.config.cogging[0] == -11000 &&
           std::abs(board.config.current_gain_a_per_count[0] + .008) < 1e-8 &&
@@ -174,10 +177,13 @@ void test(const QString& exe) {
   require(rejects([&] { runConfig(a, board); }), "swap needs prior backup");
   a.options["backup"] = tmp.filePath("old.json");
   runConfig(a, board);
-  // 换电机保留板级身份（CAN 节点）；电机参数与装配表回到默认值，旧配置写入 backup。
-  require(board.config.pole_pairs == 11 && board.config.phase_resistance_ohm == 0 &&
-              board.config.cogging[0] == 0 && board.config.encoder_correction[255] == 0 &&
-              board.config.can_node_id == 25,
+  // 换电机保留板级身份（CAN
+  // 节点与模式）；电机参数与装配表回到默认值，旧配置写入 backup。
+  require(board.config.pole_pairs == 11 &&
+              board.config.phase_resistance_ohm == 0 &&
+              board.config.cogging[0] == 0 &&
+              board.config.encoder_correction[255] == 0 &&
+              board.config.can_node_id == 25 && board.config.can_fd == 0,
           "same-pole swap retained motor state");
   const auto saved = loadJson(a.get("backup"));
   require(saved["tables"]["encoder_correction"][255] == 120, "backup lost prior assembly");
@@ -187,13 +193,16 @@ void test(const QString& exe) {
   a.options["backup"] = tmp.filePath("old2.json");
   a.options["motor-from"] = candidate;
   brd["can_node_id"] = 44;
+  brd["can_fd"] = 1;
   params["board"] = brd;
   replacement["parameters"] = params;
   writeJson(candidate, replacement);
   runConfig(a, board);
   // --motor-from 只取电机字段；对方板级配置、电流限值和装配表都不得进入本板。
-  require(board.config.can_node_id == 25 && board.config.pole_pairs == 11 &&
-              std::abs(board.config.phase_resistance_ohm - .62) < 1e-6 && board.config.current_limit_a == 0 &&
+  require(board.config.can_node_id == 25 && board.config.can_fd == 0 &&
+              board.config.pole_pairs == 11 &&
+              std::abs(board.config.phase_resistance_ohm - .62) < 1e-6 &&
+              board.config.current_limit_a == 0 &&
               std::abs(board.config.phase_inductance_h - .002) < 1e-8 &&
               std::abs(board.config.torque_constant_nm_per_a - .2) < 1e-6 &&
               board.config.cogging[0] == 0 && !board.calls.contains("save"),
@@ -223,6 +232,17 @@ void test(const QString& exe) {
           "CAN restore --apply accepted can_node_id change");
 
   brd["can_node_id"] = 25;
+  brd["can_fd"] = 1;
+  params["board"] = brd;
+  replacement["parameters"] = params;
+  writeJson(candidate, replacement);
+  board.calls.clear();
+  require(rejects([&] { runConfig(canRestore, board); }) &&
+              !board.calls.contains("cfg begin") &&
+              !board.calls.contains("cfg apply") && board.config.can_fd == 0,
+          "CAN restore --apply accepted can_fd change");
+
+  brd["can_fd"] = 0;
   params["board"] = brd;
   motor["pole_pairs"] = 9;
   params["motor"] = motor;
@@ -231,12 +251,17 @@ void test(const QString& exe) {
   board.calls.clear();
   require(runConfig(canRestore, board) == 0 &&
               board.calls.contains("cfg apply") &&
-              board.config.pole_pairs == 9 && board.config.can_node_id == 25,
-          "CAN restore --apply with matching node failed");
+              board.config.pole_pairs == 9 && board.config.can_node_id == 25 &&
+              board.config.can_fd == 0,
+          "CAN restore --apply with matching node and mode failed");
 
-  // V2 和 V3 文件经 V4 设备的完整上传使用新布局，同时保留已有参数。
+  // V2、V3 和 V4 文件经 V5 设备的完整上传使用新布局，同时保留已有参数并补齐
+  // can_fd=1。
   auto v2 = snap;
   auto legacyParams = v2["parameters"].toObject();
+  auto legacyBoard = legacyParams["board"].toObject();
+  legacyBoard.remove("can_fd");
+  legacyParams["board"] = legacyBoard;
   auto legacyAssembly = legacyParams["assembly"].toObject();
   for (const auto* key :
        {"outer_loop_mode", "cascade_position_kp", "velocity_kp", "velocity_ki",
@@ -254,12 +279,16 @@ void test(const QString& exe) {
               board.config.velocity_kp == 0 && board.config.velocity_ki == 0 &&
               board.config.velocity_integral_limit_nm == 0 &&
               board.config.cascade_position_kp == 0 &&
+              board.config.can_fd == 1 &&
               board.config.encoder_correction[255] == -17 &&
               std::abs(board.config.position_kp - .9f) < 1e-7f,
           "v2 upload defaults to cascade and preserves legacy data");
 
   auto v3 = snap;
   auto v3Params = v3["parameters"].toObject();
+  auto v3Board = v3Params["board"].toObject();
+  v3Board.remove("can_fd");
+  v3Params["board"] = v3Board;
   auto v3Assembly = v3Params["assembly"].toObject();
   v3Assembly["outer_loop_mode"] = 0;
   v3Assembly["cascade_position_kp"] = 3;
@@ -278,8 +307,30 @@ void test(const QString& exe) {
               board.config.cascade_position_kp == 3 &&
               std::abs(board.config.velocity_kp - .05f) < 1e-7f &&
               std::abs(board.config.velocity_ki - .12f) < 1e-7f &&
-              board.config.velocity_integral_limit_nm == 0,
+              board.config.velocity_integral_limit_nm == 0 &&
+              board.config.can_fd == 1,
           "v3 upload preserves existing cascade fields and zeroes new limit");
+
+  board.config.can_fd = 0;
+  auto v4 = snap;
+  auto v4Params = v4["parameters"].toObject();
+  auto v4Board = v4Params["board"].toObject();
+  v4Board.remove("can_fd");
+  v4Params["board"] = v4Board;
+  auto v4Assembly = v4Params["assembly"].toObject();
+  v4Assembly["velocity_integral_limit_nm"] = .35;
+  v4Params["assembly"] = v4Assembly;
+  v4["parameters"] = v4Params;
+  v4["config_version"] = 4;
+  const auto v4Path = tmp.filePath("legacy-v4.json");
+  writeJson(v4Path, v4);
+  Arguments upgradeV4{
+      "config", "restore", {v4Path}, {{"port", "test"}, {"apply", ""}}};
+  require(
+      runConfig(upgradeV4, board) == 0 &&
+          std::abs(board.config.velocity_integral_limit_nm - .35f) < 1e-7f &&
+          board.config.can_fd == 1,
+      "v4 upload preserves limit and defaults can_fd to 1");
   for (bool latestFirst : {false, true}) {
     cli.start(exe, {"--cli", "config", "diff", latestFirst ? path : oldPath,
                     latestFirst ? oldPath : path});

@@ -14,6 +14,7 @@ extern "C" {
 #endif
 
 enum {
+  ISOTP_CLASSIC_FRAME_SIZE = 8,
   ISOTP_MAX_FRAME_SIZE = 64,
   ISOTP_SF_MAX_DATA_SIZE = 62,
   ISOTP_FF_DATA_SIZE = 62,
@@ -50,7 +51,8 @@ typedef enum {
 } IsoTpTxState;
 
 /* ISO-TP 实例初始化参数。rx_buffer 在实例使用期间必须保持有效；
- * rx_timeout_ms（N_Cr）与 fc_timeout_ms（N_Bs）取 0 表示关闭对应超时检查。 */
+ * rx_timeout_ms（N_Cr）与 fc_timeout_ms（N_Bs）取 0 表示关闭对应超时检查；
+ * tx_dl 取 8 为经典 CAN 2.0（8B），0 或 64 为 CAN FD（64B）。 */
 typedef struct {
   uint8_t* rx_buffer;
   size_t rx_capacity;
@@ -58,6 +60,7 @@ typedef struct {
   uint8_t rx_stmin;
   uint32_t rx_timeout_ms;
   uint32_t fc_timeout_ms;
+  uint8_t tx_dl;
 } IsoTpConfig;
 
 typedef struct {
@@ -99,9 +102,10 @@ void IsoTp_Reset(IsoTp* tp);
 /* 仅中止并复位发送状态，保留正在进行或已完成的接收与待发 FC 状态。 */
 void IsoTp_ResetTx(IsoTp* tp);
 
-/* 输入一帧已通过 CAN ID 与帧类型过滤的 CAN FD 数据帧（dlc 为合法 CAN FD 字节数
- * 1..8/12/16/20/24/32/48/64），now_ms 为当前毫秒时钟。返回 ISOTP_EVENT_*
- * 事件掩码。未调用 IsoTp_ConsumeRx 前不会覆盖已完成的接收缓冲。 */
+/* 输入一帧已通过 CAN ID 与帧类型过滤的数据帧（dlc 为合法 CAN FD/2.0 字节数
+ * 1..8/12/16/20/24/32/48/64），now_ms 为当前毫秒时钟。经典模式（tx_dl=8）下
+ * 超过 8 字节的帧返回 ISOTP_EVENT_RX_ERROR。未调用 IsoTp_ConsumeRx
+ * 前不覆盖缓冲。 */
 uint32_t IsoTp_OnFrame(IsoTp* tp, const uint8_t* data, uint8_t dlc,
                        uint32_t now_ms);
 
@@ -114,11 +118,11 @@ uint32_t IsoTp_PollTimeouts(IsoTp* tp, uint32_t now_ms);
  * 当前发送忙、参数越界或 data 为空时返回 false。 */
 bool IsoTp_Send(IsoTp* tp, const uint8_t* data, size_t len);
 
-/* 拉取下一帧待发 CAN FD 帧（帧长按 ISO 15765-2:2016 向上取整至合法 DLC，
- * 填充字节填 0x00），通过 frame_len 输出实际字节数（8..64）。
- * 优先级：待发流控帧 > SF/FF > CF；
- * FF 后首帧 CF 立即发送，后续 CF（含跨块边界）按 STmin 节流。
- * 有可立即发出的帧时写入 frame 和 *frame_len 并返回 true，否则返回 false。 */
+/* 拉取下一帧待发帧（经典模式固定 8 字节，CAN FD 按 ISO 15765-2:2016
+ * 向上取整至合法 DLC， 填充字节填 0x00），通过 frame_len
+ * 输出实际字节数（8..64）。 优先级：待发流控帧 > SF/FF > CF； FF 后首帧 CF
+ * 立即发送，后续 CF（含跨块边界）按 STmin 节流。 有可立即发出的帧时写入 frame
+ * 和 *frame_len 并返回 true，否则返回 false。 */
 bool IsoTp_NextTxFrame(IsoTp* tp, uint32_t now_ms,
                        uint8_t frame[ISOTP_MAX_FRAME_SIZE], uint8_t* frame_len);
 

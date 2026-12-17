@@ -16,11 +16,14 @@ struct PendingEvidence : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
-// P6 的 CAN FD 链路，默认仲裁 1 Mbit/s、数据 5 Mbit/s。
+// P6 的 CAN 链路，默认 CAN FD（仲裁 1 Mbit/s、数据 5 Mbit/s），支持经典 2.0（1
+// Mbit/s）。
 class CanLink {
  public:
   // 创建并连接 Qt CAN 设备；pcan 是 peakcan 的别名。设备无法创建或连接时抛异常。
-  static std::unique_ptr<CanLink> open(const QString& backend, const QString& channel, int node);
+  static std::unique_ptr<CanLink> open(const QString& backend,
+                                       const QString& channel, int node,
+                                       bool fd = true);
   // 接管未连接的非空设备并连接。node 须与板端一致（1..127）；越界或连接失败时抛异常。
   CanLink(std::unique_ptr<QCanBusDevice> device, int node);
   // 复用已连接且分流的 CAN 通道。mux 非空且 node 在 1..127。

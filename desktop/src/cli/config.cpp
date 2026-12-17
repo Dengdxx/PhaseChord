@@ -89,9 +89,11 @@ constexpr Field fields[] = {
     {"assembly", "velocity_kp", 'f'},
     {"assembly", "velocity_ki", 'f'},
     {"assembly", "velocity_integral_limit_nm", 'f'},
+    {"board", "can_fd", 'I'},
 };
 constexpr int kV2FieldCount = 64;
 constexpr int kV3FieldCount = 68;
+constexpr int kV4FieldCount = 69;
 // 传输记录由头部、标量和两张表组成，不含 Flash 页填充及提交双字。
 constexpr int tableSize = 256, headerSize = 20;
 int fieldCount(quint32 version) {
@@ -101,6 +103,8 @@ int fieldCount(quint32 version) {
     case 3:
       return kV3FieldCount;
     case 4:
+      return kV4FieldCount;
+    case 5:
       return std::size(fields);
     default:
       fail("Unsupported configuration version");
@@ -273,27 +277,32 @@ Row loadSnapshot(const QString& file) {
   const auto s = loadJson(file);
   return decode(encode(s), s["board_uid"].toString(), s["motor"], s["assembly"]);
 }
-// 旧备份按固件的迁移规则补充串联参数，旧增益保持原值。
+// 旧备份按固件的迁移规则补充串联参数与 CAN 模式，旧增益保持原值。
 Row restoreSnapshot(Row snapshot, int targetVersion) {
   const int sourceVersion = snapshot["config_version"].toInt();
   if (sourceVersion == targetVersion) {
     return snapshot;
   }
-  if ((sourceVersion != 2 && sourceVersion != 3) || targetVersion != 4) {
+  if (sourceVersion < 2 || sourceVersion > 4 || targetVersion != 5) {
     fail(
-        QString("A v%1 backup requires firmware that supports v4 configuration")
+        QString("A v%1 backup requires firmware that supports v5 configuration")
             .arg(sourceVersion));
   }
   auto parameters = snapshot["parameters"].toObject();
   auto assembly = parameters["assembly"].toObject();
+  auto board = parameters["board"].toObject();
   if (sourceVersion == 2) {
     assembly["outer_loop_mode"] = 1;
     assembly["cascade_position_kp"] = 0;
     assembly["velocity_kp"] = 0;
     assembly["velocity_ki"] = 0;
   }
-  assembly["velocity_integral_limit_nm"] = 0;
+  if (sourceVersion <= 3) {
+    assembly["velocity_integral_limit_nm"] = 0;
+  }
+  board["can_fd"] = 1;
   parameters["assembly"] = assembly;
+  parameters["board"] = board;
   snapshot["parameters"] = parameters;
   snapshot["config_version"] = targetVersion;
   return snapshot;
@@ -444,6 +453,7 @@ Row simulatedRamParameters(bool calibrated) {
                    {"calibration_settle_s", .1},
                    {"deadtime_blend_a", .1},
                    {"can_node_id", 1},
+                   {"can_fd", 1},
                    {"adc_min_counts", 1},
                    {"adc_max_counts", 4094},
                    {"friction_blend_turns_s", .01}};
@@ -544,20 +554,18 @@ int runConfig(const Arguments& args, Console& port) {
     result["supply_note"] = "Retain bus_voltage_v only while the bench supply is unchanged.";
   }
   if (write) {
-    if (port.isCan() && current.value("parameters")
-                                .toObject()
-                                .value("board")
-                                .toObject()
-                                .value("can_node_id")
-                                .toInt() != replacement.value("parameters")
-                                                .toObject()
-                                                .value("board")
-                                                .toObject()
-                                                .value("can_node_id")
-                                                .toInt()) {
-      fail("Changing board.can_node_id during CAN config " + args.action +
-           " --apply is not supported; use --port or update can_node_id first "
-           "and reconnect with --can-node");
+    const auto curBoard =
+        current.value("parameters").toObject().value("board").toObject();
+    const auto nextBoard =
+        replacement.value("parameters").toObject().value("board").toObject();
+    if (port.isCan() && (curBoard.value("can_node_id").toInt() !=
+                             nextBoard.value("can_node_id").toInt() ||
+                         curBoard.value("can_fd").toInt() !=
+                             nextBoard.value("can_fd").toInt())) {
+      fail("Changing board.can_node_id or board.can_fd during CAN config " +
+           args.action +
+           " --apply is not supported; use --port or update CAN transport "
+           "parameters first and reconnect");
     }
     auto bytes = encode(replacement);
     if (swap) {

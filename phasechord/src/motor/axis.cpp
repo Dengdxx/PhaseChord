@@ -142,7 +142,7 @@ bool ConfigTransferReady() {
 }
 
 bool ApplyTransferredConfig() {
-  return ApplyConfig(false) && Can_Init(config.can_node_id);
+  return ApplyConfig(false) && Can_Init(config.can_node_id, config.can_fd != 0);
 }
 
 // 采集完成、超时或取消后，只采纳板层已确认的零偏；增益沿用板层当前设置。
@@ -304,7 +304,7 @@ extern "C" PHASECHORD_FG_OPT void Axis_Init(void) {
   config_loaded = phasechord::ConfigLoad(flash, config);
   started = G431_IO_Start();
   if (started) { config_error = !ApplyConfig(); }
-  (void)Can_Init(config.can_node_id);
+  (void)Can_Init(config.can_node_id, config.can_fd != 0);
   Console_Init();
 }
 
@@ -718,8 +718,13 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
       if (!axis.idle() || axis.calibration_pending() || zero_requested) { break; }
       const auto previous = config;
       ok = phasechord::ConfigSet(config, c.name, c.values[0]) && ApplyConfig();
-      if (!ok) { config = previous; (void)ApplyConfig(); }
-      else if (!std::strcmp(c.name,"can_node_id")) { ok = Can_Init(config.can_node_id); }
+      if (!ok) {
+        config = previous;
+        (void)ApplyConfig();
+      } else if (!std::strcmp(c.name, "can_node_id") ||
+                 !std::strcmp(c.name, "can_fd")) {
+        ok = Can_Init(config.can_node_id, config.can_fd != 0);
+      }
       break;
     }
     case COMMAND_ZERO:
@@ -740,7 +745,7 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
         config_loaded = c.kind == COMMAND_LOAD && phasechord::ConfigLoad(flash,config);
         if (c.kind == COMMAND_DEFAULTS) { config = {}; }
         ok = ApplyConfig() && (c.kind == COMMAND_DEFAULTS || config_loaded);
-        (void)Can_Init(config.can_node_id);
+        (void)Can_Init(config.can_node_id, config.can_fd != 0);
       }
       break;
     case COMMAND_START:

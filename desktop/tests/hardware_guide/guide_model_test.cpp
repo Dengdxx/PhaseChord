@@ -245,6 +245,23 @@ void SavedConfigurationChecks() {
   Require(guide::configurationDifferences(snap, modified) ==
               QStringList{"tables.encoder_correction[10]"},
           "table node difference reported accurately");
+
+  auto v5 = snap;
+  v5["config_version"] = 5;
+  auto v5Params = v5["parameters"].toObject();
+  auto v5Board = v5Params["board"].toObject();
+  v5Board.insert("can_fd", 1);
+  v5Params["board"] = v5Board;
+  v5["parameters"] = v5Params;
+  Require(guide::completeConfigurationSnapshot(v5),
+          "complete v5 configuration snapshot accepted");
+  Require(guide::configurationParameters(v5).size() == 70,
+          "flattened v5 parameters count matches");
+  v5Board.remove("can_fd");
+  v5Params["board"] = v5Board;
+  v5["parameters"] = v5Params;
+  Require(!guide::completeConfigurationSnapshot(v5),
+          "v5 snapshot missing can_fd rejected");
 }
 }  // namespace
 

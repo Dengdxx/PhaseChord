@@ -24,7 +24,9 @@ enum {
   FDCAN_FD_CAN,
   FDCAN_NO_TX_EVENTS,
   FDCAN_RX_FIFO0,
-  FDCAN_RX_FIFO1
+  FDCAN_RX_FIFO1,
+  FDCAN_FRAME_CLASSIC,
+  FDCAN_FRAME_FD_BRS
 };
 #define FDCAN_DLC_BYTES_0 0u
 #define FDCAN_DLC_BYTES_1 1u
@@ -58,8 +60,12 @@ typedef struct {
   uint32_t TXFQS, TXBRP;
 } FDCAN_GlobalTypeDef;
 typedef struct {
+  uint32_t FrameFormat;
+} FDCAN_InitTypeDef;
+typedef struct {
   uint32_t ErrorCode, LatestTxFifoQRequest;
   FDCAN_GlobalTypeDef* Instance;
+  FDCAN_InitTypeDef Init;
 } FDCAN_HandleTypeDef;
 typedef struct {uint32_t IdType,FilterIndex,FilterType,FilterConfig,FilterID1,FilterID2;} FDCAN_FilterTypeDef;
 typedef struct {uint32_t Identifier,IdType,TxFrameType,DataLength,ErrorStateIndicator,
@@ -71,8 +77,13 @@ typedef struct {
   uint32_t BusOff, LastErrorCode, DataLastErrorCode;
 } FDCAN_ProtocolStatusTypeDef;
 extern FDCAN_HandleTypeDef hfdcan1;
+unsigned HAL_FDCAN_Init(FDCAN_HandleTypeDef*);
 unsigned HAL_FDCAN_Stop(FDCAN_HandleTypeDef*);
 unsigned HAL_FDCAN_Start(FDCAN_HandleTypeDef*);
+unsigned HAL_FDCAN_ConfigTxDelayCompensation(FDCAN_HandleTypeDef*, uint32_t,
+                                             uint32_t);
+unsigned HAL_FDCAN_EnableTxDelayCompensation(FDCAN_HandleTypeDef*);
+unsigned HAL_FDCAN_DisableTxDelayCompensation(FDCAN_HandleTypeDef*);
 unsigned HAL_FDCAN_ConfigFilter(FDCAN_HandleTypeDef*,FDCAN_FilterTypeDef*);
 unsigned HAL_FDCAN_ConfigGlobalFilter(FDCAN_HandleTypeDef*,unsigned,unsigned,unsigned,unsigned);
 unsigned HAL_FDCAN_GetTxFifoFreeLevel(const FDCAN_HandleTypeDef*);

@@ -711,7 +711,7 @@ int main(int argc, char** argv) {
       QJsonDocument::fromJson(ram->toPlainText().toUtf8()).object();
   const auto parameters = snapshot["parameters"].toObject();
   RequireRecovery(snapshot["source"] == "simulation" &&
-                      parameters.size() == 69 &&
+                      parameters.size() == 70 && parameters["can_fd"] == 1 &&
                       parameters["outer_loop_mode"] == 1 &&
                       parameters.contains("cascade_position_kp") &&
                       parameters.contains("velocity_kp") &&
@@ -749,6 +749,7 @@ int main(int argc, char** argv) {
 
   auto* source_combo = window.findChild<QComboBox*>("deviceSource");
   auto* can_node = window.findChild<QSpinBox*>("deviceCanNode");
+  auto* can_mode = window.findChild<QComboBox*>("deviceCanMode");
   auto* can_backend = window.findChild<QComboBox*>("deviceCanBackend");
   auto* can_channel = window.findChild<QComboBox*>("deviceCanChannel");
   auto* scan_can = window.findChild<QPushButton*>("deviceScanCan");
@@ -757,11 +758,14 @@ int main(int argc, char** argv) {
                       source_combo->itemText(0) == u"串口"_s &&
                       source_combo->itemText(1) == u"CAN"_s &&
                       source_combo->itemText(2) == u"模拟"_s && can_node &&
-                      can_backend && can_channel && scan_can && can_telemetry,
+                      can_mode && can_mode->count() == 2 &&
+                      can_mode->currentData().toBool() && can_backend &&
+                      can_channel && scan_can && can_telemetry,
                   "device CAN connection and converged source widgets exist");
   RequireRecovery(!can_telemetry->isChecked(),
                   "CAN periodic telemetry toggle defaults to off");
-  RequireRecovery(can_node->parentWidget()->isHidden(),
+  RequireRecovery(can_node->parentWidget()->isHidden() &&
+                      can_mode->parentWidget()->isHidden(),
                   "CAN controls stay hidden when simulated source is active");
   RequireRecovery(can_node->value() == 1 && can_node->minimum() == 1 &&
                       can_node->maximum() == 127,
@@ -772,11 +776,13 @@ int main(int argc, char** argv) {
   RequireRecovery(can_source_index >= 0, "device source lists real CAN option");
   source_combo->setCurrentIndex(can_source_index);
   app.processEvents();
-  RequireRecovery(!can_node->parentWidget()->isHidden(),
+  RequireRecovery(!can_node->parentWidget()->isHidden() &&
+                      !can_mode->parentWidget()->isHidden(),
                   "selecting real CAN reveals CAN adapter controls");
   source_combo->setCurrentIndex(prev_source_index);
   app.processEvents();
-  RequireRecovery(can_node->parentWidget()->isHidden(),
+  RequireRecovery(can_node->parentWidget()->isHidden() &&
+                      can_mode->parentWidget()->isHidden(),
                   "returning to simulated source hides CAN controls again");
 
   // 模拟模式下开启代理时，仅用于校验 --via-gui

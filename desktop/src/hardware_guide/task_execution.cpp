@@ -636,9 +636,12 @@ ExecutionResult run(const ExecutionRequest& request, Console& console,
         }
         experiment->can = port.borrowCanLink(int(node));
         if (!experiment->can) {
+          const bool canFd = settings.value("can_mode")
+                                 .toString()
+                                 .compare("classic", Qt::CaseInsensitive) != 0;
           experiment->can = bench::CanLink::open(
               settings["can_interface"].toString(),
-              settings["can_channel"].toString(), int(node));
+              settings["can_channel"].toString(), int(node), canFd);
         }
         experiment->canExchange = [&](int opcode, float argument,
                                       double timeout) {

@@ -53,13 +53,15 @@ bool IsLiveStreamCommand(const QString& command) {
          words[1].toLower() == QStringLiteral("on");
 }
 
-bool IsCanNodeChangeCommand(const QString& command) {
+bool IsCanTransportChangeCommand(const QString& command) {
   const auto words = CommandWords(command);
-  return words.size() >= 2 &&
-         words.first().compare(QStringLiteral("set"), Qt::CaseInsensitive) ==
-             0 &&
-         words[1].compare(QStringLiteral("can_node_id"), Qt::CaseInsensitive) ==
-             0;
+  if (words.size() < 2 ||
+      words.first().compare(QStringLiteral("set"), Qt::CaseInsensitive) != 0) {
+    return false;
+  }
+  return words[1].compare(QStringLiteral("can_node_id"), Qt::CaseInsensitive) ==
+             0 ||
+         words[1].compare(QStringLiteral("can_fd"), Qt::CaseInsensitive) == 0;
 }
 
 QString FormatErrorReply(const GuiProxyStatus& status,
@@ -294,12 +296,11 @@ void GuiProxyServer::handleLine(QLocalSocket* client, const QByteArray& line) {
     }
   }
 
-  if (st.is_can && IsCanNodeChangeCommand(command)) {
-    sendJson(client,
-             {{QStringLiteral("ok"), false},
-              {QStringLiteral("error"),
-               QStringLiteral(
-                   "CAN 代理连接下禁止修改 can_node_id，以免当前节点失联。")}});
+  if (st.is_can && IsCanTransportChangeCommand(command)) {
+    sendJson(client, {{QStringLiteral("ok"), false},
+                      {QStringLiteral("error"),
+                       QStringLiteral("CAN 代理连接下禁止修改 can_node_id 或 "
+                                      "can_fd，以免当前链路失联。")}});
     return;
   }
 
@@ -347,13 +348,12 @@ void GuiProxyServer::drainQueue() {
             FormatErrorReply(st, QStringLiteral("GUI 当前正在占用链路。"))}});
       continue;
     }
-    if (st.is_can && IsCanNodeChangeCommand(next.command)) {
-      sendJson(
-          next.socket,
-          {{QStringLiteral("ok"), false},
-           {QStringLiteral("error"),
-            QStringLiteral(
-                "CAN 代理连接下禁止修改 can_node_id，以免当前节点失联。")}});
+    if (st.is_can && IsCanTransportChangeCommand(next.command)) {
+      sendJson(next.socket,
+               {{QStringLiteral("ok"), false},
+                {QStringLiteral("error"),
+                 QStringLiteral("CAN 代理连接下禁止修改 can_node_id 或 "
+                                "can_fd，以免当前链路失联。")}});
       continue;
     }
     if (!backend_.exchange) {

@@ -416,12 +416,17 @@ void TestSerialSessionEndToEnd(const QString& socketName) {
   Require(session.connected(),
           QStringLiteral("GUI session dropped after doctor"));
 
-  // CAN 下修改 can_node_id 和 stream on 必须被显式拒绝。
+  // CAN 下修改 can_node_id / can_fd 和 stream on 必须被显式拒绝。
   Require(runViaCli({QStringLiteral("command"), QStringLiteral("--via-gui"),
                      QStringLiteral("set can_node_id 2")}) == 1,
           QStringLiteral("set can_node_id should be rejected over CAN proxy"));
   Require(board->config.can_node_id == 1,
           QStringLiteral("rejected set can_node_id unexpectedly modified RAM"));
+  Require(runViaCli({QStringLiteral("command"), QStringLiteral("--via-gui"),
+                     QStringLiteral("set can_fd 0")}) == 1,
+          QStringLiteral("set can_fd should be rejected over CAN proxy"));
+  Require(board->config.can_fd == 1,
+          QStringLiteral("rejected set can_fd unexpectedly modified RAM"));
   Require(runViaCli({QStringLiteral("command"), QStringLiteral("--via-gui"),
                      QStringLiteral("stream on 200")}) == 1,
           QStringLiteral("stream on should be rejected over GUI proxy"));

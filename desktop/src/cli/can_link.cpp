@@ -12,15 +12,18 @@
 
 namespace bench {
 std::unique_ptr<CanLink> CanLink::open(const QString& backend,
-                                       const QString& channel, int node) {
+                                       const QString& channel, int node,
+                                       bool fd) {
   if (node < 1 || node > 127) {
     fail("CAN node ID must be 1..127");
   }
   QString error;
-  auto transport = device::openCanTransport(
-      {backend, channel, node, device::kDefaultCanArbitrationBitrate,
-       device::kDefaultCanDataBitrate},
-      &error);
+  auto transport =
+      device::openCanTransport({backend, channel, node,
+                                fd ? device::kDefaultCanArbitrationBitrate
+                                   : device::kDefaultCanClassicBitrate,
+                                fd ? device::kDefaultCanDataBitrate : 0, fd},
+                               &error);
   if (!transport) {
     fail(error);
   }
@@ -69,8 +72,11 @@ void CanLink::send(int opcode, float n) {
   quint32 bits;
   std::memcpy(&bits, &n, 4);
   qToLittleEndian(bits, data.data() + 4);
-  const device::CanFrame frame = device::CanFrame::makeFd(
-      static_cast<std::uint32_t>(0x200 + node_), std::move(data));
+  const bool fdMode = mux_->transport().isFd();
+  const auto id = static_cast<std::uint32_t>(0x200 + node_);
+  const device::CanFrame frame =
+      fdMode ? device::CanFrame::makeFd(id, std::move(data))
+             : device::CanFrame::makeClassic(id, std::move(data));
   if (!mux_->writeFrame(frame)) {
     fail("CAN write: " + mux_->transport().errorString());
   }
@@ -88,7 +94,8 @@ Row CanLink::exchange(int opcode, float n, double timeout) {
     if (!mux_->readRealtimeFrame(frame, remaining, checkInterrupted)) {
       break;
     }
-    if (frame.id != quint32(0x280 + node_) || !frame.isStandardFdData()) {
+    if (frame.id != quint32(0x280 + node_) ||
+        !frame.isStandardData(mux_->transport().isFd())) {
       continue;
     }
     const auto& data = frame.payload;

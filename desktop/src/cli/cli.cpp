@@ -309,12 +309,14 @@ DeviceTarget resolveDeviceTarget(const Arguments& args, bool allowDualCan) {
   const bool hasIf = args.has("can-interface");
   const bool hasCh = args.has("can-channel");
   const bool hasNode = args.has("can-node");
+  const bool hasMode = args.has("can-mode");
   const bool hasViaGui = args.has("via-gui");
   if (hasIf != hasCh) {
     throw UsageError("Specify both --can-interface and --can-channel");
   }
-  if (hasNode && !hasIf) {
-    throw UsageError("--can-node requires --can-interface and --can-channel");
+  if ((hasNode || hasMode) && !hasIf) {
+    throw UsageError(
+        "--can-node and --can-mode require --can-interface and --can-channel");
   }
   int node = 1;
   if (hasNode) {
@@ -323,6 +325,17 @@ DeviceTarget resolveDeviceTarget(const Arguments& args, bool allowDualCan) {
       throw UsageError("Invalid --can-node");
     }
     node = int(raw);
+  }
+  bool fd = true;
+  if (hasMode) {
+    const QString mode = args.require("can-mode").trimmed().toLower();
+    if (mode == "fd") {
+      fd = true;
+    } else if (mode == "classic") {
+      fd = false;
+    } else {
+      throw UsageError("Invalid --can-mode (expected fd or classic)");
+    }
   }
   if (hasViaGui && (hasPort || hasIf)) {
     throw UsageError(
@@ -340,15 +353,23 @@ DeviceTarget resolveDeviceTarget(const Arguments& args, bool allowDualCan) {
     target.kind = DeviceTarget::Kind::Serial;
     target.port = args.require("port");
     if (allowDualCan && hasIf) {
-      target.can = {args.require("can-interface"), args.require("can-channel"),
-                    node, device::kDefaultCanArbitrationBitrate,
-                    device::kDefaultCanDataBitrate};
+      target.can = {args.require("can-interface"),
+                    args.require("can-channel"),
+                    node,
+                    fd ? device::kDefaultCanArbitrationBitrate
+                       : device::kDefaultCanClassicBitrate,
+                    fd ? device::kDefaultCanDataBitrate : 0,
+                    fd};
     }
   } else if (hasIf) {
     target.kind = DeviceTarget::Kind::Can;
-    target.can = {args.require("can-interface"), args.require("can-channel"),
-                  node, device::kDefaultCanArbitrationBitrate,
-                  device::kDefaultCanDataBitrate};
+    target.can = {args.require("can-interface"),
+                  args.require("can-channel"),
+                  node,
+                  fd ? device::kDefaultCanArbitrationBitrate
+                     : device::kDefaultCanClassicBitrate,
+                  fd ? device::kDefaultCanDataBitrate : 0,
+                  fd};
   }
   return target;
 }
@@ -427,10 +448,10 @@ static const QList<Command> commands = [] {
       {"doctor",
        "Read device and action readiness",
        {},
-       "port can-interface can-channel can-node for",
+       "port can-interface can-channel can-node can-mode for",
        "json via-gui"},
       {"command", "Send one manual ASCII command", "LINE",
-       "port can-interface can-channel can-node", "via-gui"},
+       "port can-interface can-channel can-node can-mode", "via-gui"},
       {"analyze", "Calculate trace metrics", "CSV", "tick-hz", {}},
       {"identify-mechanics",
        "Fit motor-axis inertia and directional friction from P4 recordings",
@@ -450,41 +471,43 @@ static const QList<Command> commands = [] {
       {"capture",
        "Record passive status samples",
        {},
-       "port can-interface can-channel can-node seconds out",
+       "port can-interface can-channel can-node can-mode seconds out",
        "via-gui"},
       {"run", "Run a bench stage", "STAGE",
-       "port profile out can-interface can-channel can-node", "dry-run power"},
+       "port profile out can-interface can-channel can-node can-mode",
+       "dry-run power"},
       {"trial cal", "Run one calibration", "KIND",
-       "port can-interface can-channel can-node timeout-s out",
+       "port can-interface can-channel can-node can-mode timeout-s out",
        "dry-run power"},
       {"trial iq-step",
        "Run a signed current step",
        {},
-       "port can-interface can-channel can-node amps hold-s max-iq-error-a "
-       "max-id-a trace-decimation timeout-s out",
+       "port can-interface can-channel can-node can-mode amps hold-s "
+       "max-iq-error-a max-id-a trace-decimation timeout-s out",
        "dry-run power"},
       {"config backup", "Read the board configuration into a new file", "FILE",
-       "port can-interface can-channel can-node motor assembly", "via-gui"},
+       "port can-interface can-channel can-node can-mode motor assembly",
+       "via-gui"},
       {"config diff",
        "Compare two saved configurations",
        "BEFORE AFTER",
        {},
        {}},
       {"config restore", "Preview or apply a backup", "FILE",
-       "port can-interface can-channel can-node", "apply via-gui"},
+       "port can-interface can-channel can-node can-mode", "apply via-gui"},
       {"config swap",
        "Prepare a motor change",
        {},
-       "port can-interface can-channel can-node motor assembly previous-motor "
-       "previous-assembly pole-pairs motor-from backup",
+       "port can-interface can-channel can-node can-mode motor assembly "
+       "previous-motor previous-assembly pole-pairs motor-from backup",
        "apply via-gui"},
       {"audio-stream",
        "Stream a WAV or decoded audio file through motor windings", "FILE",
        "port volts sample-hz axis codec min-hz max-seconds",
        "dry-run power no-rl-eq"}};
   const QString common =
-      "port can-interface can-channel can-node profile out uid assembly "
-      "firmware max-duration-s ";
+      "port can-interface can-channel can-node can-mode profile out uid "
+      "assembly firmware max-duration-s ";
   const QList<QPair<QString, QString>> trials{
       {"identify", ""},
       {"zero-noise", "noise-s max-zero-noise-a"},
@@ -591,6 +614,7 @@ int runCli(QStringList args, Console& console) {
         {"can-interface", "CAN backend, e.g. pcan"},
         {"can-channel", "CAN adapter channel, e.g. PCAN_USBBUS1"},
         {"can-node", "CAN node ID (1 to 127, default 1)"},
+        {"can-mode", "CAN frame mode: fd (1M/5M BRS, default) or classic (1M)"},
         {"via-gui",
          "Reuse the active serial or CAN connection held by the running GUI"},
         {"dry-run", "Show the procedure without opening any transport"},

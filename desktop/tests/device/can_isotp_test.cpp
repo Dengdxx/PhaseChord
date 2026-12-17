@@ -43,19 +43,27 @@ void Require(bool condition, const QString& message) {
   }
 }
 
-// 模拟 STM32 固件侧的 CAN FD 双通道行为：
-// - 0x200+node / 0x280+node 处理实时 8 字节 CAN FD 命令与周期状态帧；
-// - 0x300+node / 0x380+node 经真实 64B ISO-TP 状态机与 ConfigTransfer
+// 模拟 STM32 固件侧的 CAN FD / CAN 2.0 双通道行为：
+// - 0x200+node / 0x280+node 处理实时 8 字节命令与周期状态帧；
+// - 0x300+node / 0x380+node 经真实 64B/8B ISO-TP 状态机与 ConfigTransfer
 // 处理管理命令。
 class LoopbackCanTransport final : public device::CanTransport {
  public:
-  explicit LoopbackCanTransport(int boardNode = 1)
+  explicit LoopbackCanTransport(int boardNode = 1, bool fdMode = true)
       : board_node_(boardNode),
+        fd_mode_(fdMode),
         rt_rx_id_(static_cast<std::uint32_t>(0x200 + boardNode)),
         rt_tx_id_(static_cast<std::uint32_t>(0x280 + boardNode)),
         mgmt_rx_id_(static_cast<std::uint32_t>(0x300 + boardNode)),
         mgmt_tx_id_(static_cast<std::uint32_t>(0x380 + boardNode)) {
-    const IsoTpConfig cfg{rx_buf_.data(), rx_buf_.size(), 2, 0, 250, 250};
+    const IsoTpConfig cfg{
+        rx_buf_.data(),
+        rx_buf_.size(),
+        2,
+        0,
+        250,
+        250,
+        fd_mode_ ? ISOTP_MAX_FRAME_SIZE : ISOTP_CLASSIC_FRAME_SIZE};
     IsoTp_Init(&tp_, &cfg);
   }
 
@@ -88,6 +96,8 @@ class LoopbackCanTransport final : public device::CanTransport {
 
   bool isOpen() const override { return open_; }
 
+  bool isFd() const override { return fd_mode_; }
+
   void close() override { open_ = false; }
 
   bool writeFrame(const device::CanFrame& frame) override {
@@ -99,9 +109,11 @@ class LoopbackCanTransport final : public device::CanTransport {
       error_ = QStringLiteral("simulated write failure");
       return false;
     }
-    if (!frame.isStandardFdData() || !frame.brs ||
-        frame.payload.size() > ISOTP_MAX_FRAME_SIZE) {
-      error_ = QStringLiteral("unexpected CAN FD frame format");
+    const int frameMax =
+        fd_mode_ ? ISOTP_MAX_FRAME_SIZE : ISOTP_CLASSIC_FRAME_SIZE;
+    if (!frame.isStandardData(fd_mode_) || (fd_mode_ && !frame.brs) ||
+        frame.payload.size() > frameMax) {
+      error_ = QStringLiteral("unexpected CAN frame format");
       return false;
     }
 
@@ -210,15 +222,19 @@ class LoopbackCanTransport final : public device::CanTransport {
     std::uint32_t bits = 0;
     std::memcpy(&bits, &iq, sizeof(bits));
     qToLittleEndian(bits, payload.data() + 4);
-    pushRxFrame(device::CanFrame::makeFd(rt_tx_id_, std::move(payload)));
+    pushRxFrame(
+        fd_mode_
+            ? device::CanFrame::makeFd(rt_tx_id_, std::move(payload))
+            : device::CanFrame::makeClassic(rt_tx_id_, std::move(payload)));
   }
 
   void pumpBoardTx() {
     std::uint8_t out[ISOTP_MAX_FRAME_SIZE]{};
     std::uint8_t outLen = 0;
     while (IsoTp_NextTxFrame(&tp_, now_ms_, out, &outLen)) {
-      pushRxFrame(device::CanFrame::makeFd(
-          mgmt_tx_id_, QByteArray(reinterpret_cast<const char*>(out), outLen)));
+      const QByteArray body(reinterpret_cast<const char*>(out), outLen);
+      pushRxFrame(fd_mode_ ? device::CanFrame::makeFd(mgmt_tx_id_, body)
+                           : device::CanFrame::makeClassic(mgmt_tx_id_, body));
       now_ms_ += 1;
     }
   }
@@ -347,6 +363,7 @@ class LoopbackCanTransport final : public device::CanTransport {
   }
 
   int board_node_ = 1;
+  bool fd_mode_ = true;
   std::uint32_t rt_rx_id_ = 0;
   std::uint32_t rt_tx_id_ = 0;
   std::uint32_t mgmt_rx_id_ = 0;
@@ -518,7 +535,7 @@ void TestCliOverCan() {
               !board->periodic_telemetry,
           QStringLiteral("CLI telemetry off failed"));
 
-  // 完整 v4 配置跨 CAN 管理通道读取。
+  // 完整 v5 配置跨 CAN 管理通道读取。
   QTemporaryDir tmpDir;
   Require(tmpDir.isValid(), QStringLiteral("temporary dir unavailable"));
   const QString backupPath =
@@ -532,11 +549,28 @@ void TestCliOverCan() {
                     cliConsole) == 0,
       QStringLiteral("CLI config backup over CAN failed"));
   const auto backupJson = bench::loadJson(backupPath);
-  Require(backupJson.value(QStringLiteral("config_version")).toInt() == 4 &&
+  Require(backupJson.value(QStringLiteral("config_version")).toInt() == 5 &&
+              backupJson["parameters"]["board"]["can_fd"] == 1 &&
               backupJson["parameters"]["assembly"]["outer_loop_mode"] == 1 &&
               backupJson.value(QStringLiteral("assembly")).toString() ==
                   QStringLiteral("bench-can"),
           QStringLiteral("CAN config backup JSON incomplete"));
+
+  // 验证 --can-mode classic CLI 解析与经典 CAN 2.0 通信。
+  auto classicBoard = std::make_shared<LoopbackCanTransport>(1, false);
+  LoopbackConsole classicConsole(classicBoard);
+  Require(bench::runCli(
+              {QStringLiteral("doctor"), QStringLiteral("--can-interface"),
+               QStringLiteral("virtual"), QStringLiteral("--can-channel"),
+               QStringLiteral("can0"), QStringLiteral("--can-mode"),
+               QStringLiteral("classic"), QStringLiteral("--json")},
+              classicConsole) == 0,
+          QStringLiteral("CLI doctor over classic CAN failed"));
+  Require(!classicConsole.last_endpoint.fd &&
+              classicConsole.last_endpoint.bitrate ==
+                  device::kDefaultCanClassicBitrate &&
+              classicConsole.last_endpoint.data_bitrate == 0,
+          QStringLiteral("CLI --can-mode classic endpoint mismatch"));
 
   // 参数校验与互斥检查，均应返回 UsageError 退出码 2。
   bench::Console unusedConsole;
@@ -559,6 +593,12 @@ void TestCliOverCan() {
        QStringLiteral("128")},
       {QStringLiteral("doctor"), QStringLiteral("--can-node"),
        QStringLiteral("2")},
+      {QStringLiteral("doctor"), QStringLiteral("--can-mode"),
+       QStringLiteral("classic")},
+      {QStringLiteral("doctor"), QStringLiteral("--can-interface"),
+       QStringLiteral("virtual"), QStringLiteral("--can-channel"),
+       QStringLiteral("can0"), QStringLiteral("--can-mode"),
+       QStringLiteral("invalid")},
   };
   for (const auto& args : invalidArgSets) {
     Require(bench::runCli(args, unusedConsole) == 2,
@@ -831,6 +871,41 @@ void TestCanMuxQueueBoundsAndFiltering() {
 
 }  // namespace
 
+void TestClassicCan2Integration() {
+  auto board = std::make_shared<LoopbackCanTransport>(1, false);
+  bench::Console console;
+  console.openCanTransport(board, 1,
+                           {QStringLiteral("virtual"), QStringLiteral("can0"),
+                            1, device::kDefaultCanClassicBitrate, 0, false});
+
+  // 经典 CAN 2.0 8B ISO-TP 长应答（> 1000B）与实时控制往返。
+  const auto status = console.exchange(QStringLiteral("status"), 1500);
+  Require(status.value(QStringLiteral("ok")).toBool() &&
+              status.value(QStringLiteral("pad")).toString().size() == 950,
+          QStringLiteral("classic CAN 2.0 long ISO-TP status reply failed"));
+
+  auto link = console.borrowCanLink(1);
+  Require(link != nullptr,
+          QStringLiteral("classic borrowCanLink returned null"));
+  const auto rt = link->exchange(CAN_IQ, 0.75f, 0.3);
+  Require(rt.value(QStringLiteral("accepted")).toBool() &&
+              std::abs(rt.value(QStringLiteral("iq")).toDouble() - 0.75) < 1e-4,
+          QStringLiteral("classic CAN 2.0 CanLink exchange failed"));
+  Require(console.emergencyStop() && board->estop_seen,
+          QStringLiteral("classic Console::emergencyStop failed"));
+
+  // 经典模式 CanMux 必须严格丢弃混入的 CAN FD 帧。
+  auto classicMux = std::make_shared<device::CanMux>(board, 1, true);
+  board->injectFrame(device::CanFrame::makeFd(0x381u, QByteArray(12, '\x01')));
+  board->injectFrame(device::CanFrame::makeFd(0x281u, QByteArray(8, '\x02')));
+  const auto info =
+      device::exchangeCanIsoTp(*classicMux, 1, QStringLiteral("info"), 500);
+  Require(info.value(QStringLiteral("ok")).toBool() &&
+              classicMux->bufferedMgmtFrames() == 0 &&
+              classicMux->bufferedRealtimeFrames() == 0,
+          QStringLiteral("classic CanMux accepted unexpected CAN FD frames"));
+}
+
 int main(int argc, char** argv) {
   QCoreApplication app(argc, argv);
   try {
@@ -839,6 +914,7 @@ int main(int argc, char** argv) {
     TestSerialSessionAsyncCan();
     TestToneSession();
     TestCanMuxQueueBoundsAndFiltering();
+    TestClassicCan2Integration();
     return 0;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

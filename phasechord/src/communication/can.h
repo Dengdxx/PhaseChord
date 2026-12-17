@@ -11,12 +11,16 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* 以节点地址 node 启动 FDCAN1：过滤器 0 接收 0x200+node 和 0x100+node 至 RX
- * FIFO0（实时控制）， 过滤器 1 接收 0x300+node 至 RX FIFO1（ISO-TP 管理通道）。
- * 从前台在 MX_FDCAN1_Init 后调用，node 须在 1–127。
- * 若在 CAN 管理命令回调内请求切换节点号，暂存目标地址并在回复发完排空后生效；
- * 否则立即停用旧实例并重配过滤器。节点越界或 HAL 失败时返回 false。 */
-bool Can_Init(unsigned node);
+/* 以节点地址 node 与模式 fd_mode（true=CAN FD 1M/5M BRS，false=经典 CAN 2.0
+ * 1M） 启动 FDCAN1：FD 模式下过滤器 0 使用双 ID 匹配 0x200+node 和 0x100+node
+ * 至 RX FIFO0， 经典 2.0 模式下过滤器 0 仅匹配
+ * 0x200+node（不支持阻抗帧）；过滤器 1 始终匹配 0x300+node 至 RX FIFO1（ISO-TP
+ * 管理通道）。从前台在 MX_FDCAN1_Init 后调用，node 须在 1–127。 若在 CAN
+ * 管理命令回调内请求切换节点号或模式，暂存目标参数并在回复发完排空后生效；
+ * 否则立即停用旧实例并重配外设与过滤器。节点越界或 HAL 失败时返回 false。 */
+bool Can_Init(unsigned node, bool fd_mode);
+/* 返回当前是否运行在 CAN FD 模式（false 表示经典 CAN 2.0 模式）。 */
+bool Can_FdEnabled(void);
 /* 开关 CAN 100 ms 周期状态广播（0x280+node，默认关闭）；不影响显式控制帧回执。
  */
 void Can_SetPeriodicFeedback(bool enabled);

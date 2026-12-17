@@ -243,14 +243,15 @@ static uint32_t HandleFlowControl(IsoTp* tp, const uint8_t* data, uint8_t dlc,
     return ISOTP_EVENT_TX_ERROR;
   }
   if (low == ISOTP_FC_CTS) {
+    const size_t ff_data =
+        tp->config.tx_dl == ISOTP_CLASSIC_FRAME_SIZE ? 6u : ISOTP_FF_DATA_SIZE;
     tp->tx_block_size = data[1];
     tp->tx_block_remaining = data[1];
     tp->tx_stmin_ms = DecodeStminMs(data[2]);
     tp->tx_wait_count = 0u;
-    /* FF 后的首帧连续帧（tx_offset == ISOTP_FF_DATA_SIZE）立即发出；
+    /* FF 后的首帧连续帧（tx_offset == ff_data）立即发出；
      * 跨块续传沿用上一帧 CF 的 STmin 间隔。 */
-    tp->tx_wait_stmin =
-        (tp->tx_offset > ISOTP_FF_DATA_SIZE) && (tp->tx_stmin_ms > 0u);
+    tp->tx_wait_stmin = (tp->tx_offset > ff_data) && (tp->tx_stmin_ms > 0u);
     tp->tx_state = ISOTP_TX_SEND_CF;
     return ISOTP_EVENT_NONE;
   }
@@ -277,6 +278,9 @@ void IsoTp_Init(IsoTp* tp, const IsoTpConfig* config) {
     if (!tp->config.rx_buffer) {
       tp->config.rx_capacity = 0;
     }
+    tp->config.tx_dl = (tp->config.tx_dl == ISOTP_CLASSIC_FRAME_SIZE)
+                           ? ISOTP_CLASSIC_FRAME_SIZE
+                           : ISOTP_MAX_FRAME_SIZE;
   }
 }
 
@@ -308,7 +312,9 @@ void IsoTp_ResetTx(IsoTp* tp) {
 
 uint32_t IsoTp_OnFrame(IsoTp* tp, const uint8_t* data, uint8_t dlc,
                        uint32_t now_ms) {
-  if (!tp || !data || !IsValidCanFdLen(dlc)) {
+  if (!tp || !data || !IsValidCanFdLen(dlc) ||
+      (tp->config.tx_dl <= ISOTP_CLASSIC_FRAME_SIZE &&
+       dlc > ISOTP_CLASSIC_FRAME_SIZE)) {
     return ISOTP_EVENT_RX_ERROR;
   }
   const uint8_t pci = (uint8_t)((data[0] >> 4) & 0x0Fu);
@@ -357,8 +363,10 @@ bool IsoTp_Send(IsoTp* tp, const uint8_t* data, size_t len) {
   tp->tx_next_sn = 1u;
   tp->tx_wait_count = 0u;
   tp->tx_wait_stmin = false;
-  tp->tx_state =
-      len <= ISOTP_SF_MAX_DATA_SIZE ? ISOTP_TX_SEND_SF : ISOTP_TX_SEND_FF;
+  const size_t sf_max = tp->config.tx_dl == ISOTP_CLASSIC_FRAME_SIZE
+                            ? 7u
+                            : ISOTP_SF_MAX_DATA_SIZE;
+  tp->tx_state = len <= sf_max ? ISOTP_TX_SEND_SF : ISOTP_TX_SEND_FF;
   return true;
 }
 
@@ -395,11 +403,15 @@ bool IsoTp_NextTxFrame(IsoTp* tp, uint32_t now_ms,
     return true;
   }
   if (tp->tx_state == ISOTP_TX_SEND_FF) {
+    const uint8_t tx_dl = tp->config.tx_dl == ISOTP_CLASSIC_FRAME_SIZE
+                              ? ISOTP_CLASSIC_FRAME_SIZE
+                              : ISOTP_MAX_FRAME_SIZE;
+    const size_t ff_data = (size_t)(tx_dl - 2u);
     frame[0] = (uint8_t)((ISOTP_PCI_FF << 4) | ((tp->tx_len >> 8) & 0x0Fu));
     frame[1] = (uint8_t)(tp->tx_len & 0xFFu);
-    memcpy(&frame[2], tp->tx_data, ISOTP_FF_DATA_SIZE);
-    *frame_len = ISOTP_MAX_FRAME_SIZE;
-    tp->tx_offset = ISOTP_FF_DATA_SIZE;
+    memcpy(&frame[2], tp->tx_data, ff_data);
+    *frame_len = tx_dl;
+    tp->tx_offset = ff_data;
     tp->tx_next_sn = 1u;
     tp->tx_wait_count = 0u;
     /* N_Bs 从 FF 实际产出时刻起算。 */
@@ -412,10 +424,14 @@ bool IsoTp_NextTxFrame(IsoTp* tp, uint32_t now_ms,
         (uint32_t)(now_ms - tp->tx_last_cf_ms) < tp->tx_stmin_ms) {
       return false;
     }
+    const uint8_t tx_dl = tp->config.tx_dl == ISOTP_CLASSIC_FRAME_SIZE
+                              ? ISOTP_CLASSIC_FRAME_SIZE
+                              : ISOTP_MAX_FRAME_SIZE;
+    const size_t cf_max = (size_t)(tx_dl - 1u);
     const size_t remaining = tp->tx_len - tp->tx_offset;
-    const size_t chunk =
-        remaining > ISOTP_CF_DATA_SIZE ? ISOTP_CF_DATA_SIZE : remaining;
-    const uint8_t can_dl = RoundUpCanFdLen(1u + chunk);
+    const size_t chunk = remaining > cf_max ? cf_max : remaining;
+    const uint8_t can_dl =
+        tx_dl == ISOTP_CLASSIC_FRAME_SIZE ? tx_dl : RoundUpCanFdLen(1u + chunk);
     memset(frame, 0, can_dl);
     frame[0] = (uint8_t)((ISOTP_PCI_CF << 4) | (tp->tx_next_sn & 0x0Fu));
     memcpy(&frame[1], tp->tx_data + tp->tx_offset, chunk);

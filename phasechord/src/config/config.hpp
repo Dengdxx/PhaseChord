@@ -135,6 +135,8 @@ struct AxisConfig {
   float velocity_ki = 0;          // 速度积分增益，单位 N·m/turn。
   // 串联速度积分上限 N·m；0 表示沿用力矩上限，正值时与力矩上限取小。
   float velocity_integral_limit_nm = 0;
+  // CAN 模式开关：0=经典 CAN 2.0（1 Mbit/s），1=ISO CAN FD+BRS（1M/5M，默认）。
+  std::uint32_t can_fd = 1;
 };
 
 // 校验字段范围及跨字段约束（ADC 区间、软限位、前馈依赖、PWM 时序）。
@@ -149,14 +151,14 @@ bool ConfigGet(const AxisConfig& config, const char* key, float& value);
 bool ConfigSet(AxisConfig& config, const char* key, float value);
 
 // 当前 Flash 和传输记录的格式版本。
-constexpr std::uint32_t kConfigVersion = 4;
-// v4 记录的完整字节数为 20 字节头部、69 个标量和两张 256 点表。
+constexpr std::uint32_t kConfigVersion = 5;
+// v5 记录的完整字节数为 20 字节头部、70 个标量和两张 256 点表。
 constexpr std::size_t kConfigRecordSize =
-    20 + 4 * 69 + 3 * AxisConfig::kTableSize;
+    20 + 4 * 70 + 3 * AxisConfig::kTableSize;
 // 编码当前版本记录（头部、负载与 CRC），不写入对齐填充和末尾提交双字。
 // record 至少 kConfigRecordSize 字节；sequence 由保存流程递增，跨页比较新旧。
 void ConfigEncodeRecord(const AxisConfig& config, std::uint8_t* record, std::uint32_t sequence = 0);
-// 解码 v1–v4 记录，旧版缺失的字段取默认值。
+// 解码 v1–v5 记录，旧版缺失的字段取默认值。
 // size 须等于头部和负载的总长度。
 // 头部、长度或 CRC 无效时返回 false，保留 config。
 // 若记录有效但配置超出约束，返回 false 并覆盖 config。

@@ -195,8 +195,8 @@ struct Arguments {
 };
 
 // 解析命令行中的 --port / --can-interface / --can-channel / --can-node（默认
-// 1）或 --via-gui。allowDualCan 为假时目标参数互斥；参数不成对或越界时抛出
-// UsageError。
+// 1）/ --can-mode（fd|classic，默认 fd）或 --via-gui。allowDualCan 为假时
+// 目标参数互斥；参数不成对或越界时抛出 UsageError。
 DeviceTarget resolveDeviceTarget(const Arguments& args,
                                  bool allowDualCan = false);
 // 要求命令行明确指定至少一个连接目标（直连或 --via-gui），否则抛出 UsageError。

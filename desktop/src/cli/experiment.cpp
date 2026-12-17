@@ -270,7 +270,8 @@ int runSingleTrial(const Arguments& args, Console& port) {
   const bool allowDualCan =
       args.action == "can-load" || args.action == "can-watchdog";
   const auto target = resolveDeviceTarget(args, allowDualCan);
-  const QStringList strings{"fault", "key", "can-interface", "can-channel"};
+  const QStringList strings{"fault", "key", "can-interface", "can-channel",
+                            "can-mode"};
   const QStringList metadata{"port",    "can-node", "profile",       "out",
                              "uid",     "assembly", "firmware",      "values",
                              "dry-run", "power",    "max-duration-s"};
@@ -278,7 +279,8 @@ int runSingleTrial(const Arguments& args, Console& port) {
     if (metadata.contains(it.key())) {
       continue;
     }
-    if ((it.key() == "can-interface" || it.key() == "can-channel") &&
+    if ((it.key() == "can-interface" || it.key() == "can-channel" ||
+         it.key() == "can-mode") &&
         !args.action.startsWith("can-")) {
       continue;
     }
@@ -399,7 +401,7 @@ int runExperiment(const Arguments& a, Console& port) {
     profile = loadJson(a.get("profile", ":/bench-profile.example.json"));
   }
   const bool allowDualCan = stage == "P6";
-  requireDeviceTarget(a, allowDualCan);
+  const auto target = requireDeviceTarget(a, allowDualCan);
   const auto path = a.require("out");
   QFileInfo out(path);
   // 输出目录必须新建，避免本次结果与旧记录混在一起。
@@ -428,8 +430,9 @@ int runExperiment(const Arguments& a, Console& port) {
       }
       b.can = port.borrowCanLink(int(node));
       if (!b.can) {
-        b.can = CanLink::open(a.require("can-interface"),
-                              a.require("can-channel"), int(node));
+        b.can =
+            CanLink::open(a.require("can-interface"), a.require("can-channel"),
+                          int(node), target.can.fd);
       }
     }
     if (stage == "capture") {

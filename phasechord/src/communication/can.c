@@ -23,8 +23,12 @@ enum {
 };
 
 static unsigned node_id; /* Can_Init 成功后使用，未初始化时为 0。 */
-static unsigned
-    pending_node_id; /* CAN 命令回调改节点号时暂存，待排空后应用。 */
+static bool fd_enabled =
+    true; /* true=CAN FD 1M/5M BRS，false=经典 CAN 2.0 1M。 */
+static bool
+    pending_reinit; /* CAN 命令回调改节点号或模式时暂存，待排空后应用。 */
+static unsigned pending_node_id;
+static bool pending_fd_mode = true;
 static uint32_t errors;
 static bool running; /* FDCAN1 已配置并启动，Can_Poll 才收发。 */
 static bool periodic_feedback_enabled; /* 默认关闭，由 telemetry 命令开启。 */
@@ -95,26 +99,38 @@ static void ReleaseReplyBuffer(void) {
   }
 }
 
-static void InitIsoTp(void) {
+static void InitIsoTp(bool fd_mode) {
   const IsoTpConfig config = {
-      isotp_rx_buf,   sizeof(isotp_rx_buf), ISOTP_RX_BLOCK_SIZE,
-      ISOTP_RX_STMIN, ISOTP_TIMEOUT_MS,     ISOTP_TIMEOUT_MS,
+      isotp_rx_buf,
+      sizeof(isotp_rx_buf),
+      ISOTP_RX_BLOCK_SIZE,
+      ISOTP_RX_STMIN,
+      ISOTP_TIMEOUT_MS,
+      ISOTP_TIMEOUT_MS,
+      fd_mode ? ISOTP_MAX_FRAME_SIZE : ISOTP_CLASSIC_FRAME_SIZE,
   };
   IsoTp_Init(&isotp, &config);
 }
 
-bool Can_Init(unsigned node) {
+bool Can_Init(unsigned node, bool fd_mode) {
   if (in_can_command) {
     if (node < 1U || node > 127U) {
       return false;
     }
-    pending_node_id = (node == node_id) ? 0U : node;
+    if (node == node_id && fd_mode == fd_enabled) {
+      pending_reinit = false;
+      pending_node_id = 0U;
+    } else {
+      pending_reinit = true;
+      pending_node_id = node;
+      pending_fd_mode = fd_mode;
+    }
     return true;
   }
   ReleaseReplyBuffer();
+  pending_reinit = false;
   pending_node_id = 0U;
   waiting_reinit_drain = false;
-  InitIsoTp();
   /* 先退出软件收发状态，再校验新节点号，避免失败后继续使用旧地址。 */
   if (running) {
     running = false;
@@ -126,14 +142,40 @@ bool Can_Init(unsigned node) {
   if (node < 1U || node > 127U) {
     return false;
   }
+  InitIsoTp(fd_mode);
+  hfdcan1.Init.FrameFormat = fd_mode ? FDCAN_FRAME_FD_BRS : FDCAN_FRAME_CLASSIC;
+  if (HAL_FDCAN_Init(&hfdcan1) != HAL_OK) {
+    ++errors;
+    return false;
+  }
+  /* HAL_FDCAN_Init 在 FD_BRS 下会重写 DBTP 清除 TDC，需紧接着重配或关闭 TDC。
+   */
+  if (fd_mode) {
+    if (HAL_FDCAN_ConfigTxDelayCompensation(&hfdcan1, 25U, 0U) != HAL_OK ||
+        HAL_FDCAN_EnableTxDelayCompensation(&hfdcan1) != HAL_OK) {
+      ++errors;
+      return false;
+    }
+  } else if (HAL_FDCAN_DisableTxDelayCompensation(&hfdcan1) != HAL_OK) {
+    ++errors;
+    return false;
+  }
+
   FDCAN_FilterTypeDef real_filter = {0};
   real_filter.IdType = FDCAN_STANDARD_ID;
   real_filter.FilterIndex = 0;
-  real_filter.FilterType = FDCAN_FILTER_DUAL;
   real_filter.FilterConfig = FDCAN_FILTER_TO_RXFIFO0;
-  /* 双 ID 精确匹配：实时命令和阻抗设定均进入 FIFO0，保留管理过滤器。 */
-  real_filter.FilterID1 = 0x200U + node;
-  real_filter.FilterID2 = CAN_IMPEDANCE_COMMAND_ID_BASE + node;
+  if (fd_mode) {
+    /* FD 模式双 ID 精确匹配：实时命令和阻抗设定均进入 FIFO0。 */
+    real_filter.FilterType = FDCAN_FILTER_DUAL;
+    real_filter.FilterID1 = 0x200U + node;
+    real_filter.FilterID2 = CAN_IMPEDANCE_COMMAND_ID_BASE + node;
+  } else {
+    /* 经典 CAN 2.0 仅接收 0x200+node 实时命令，拒绝 0x100+node 阻抗帧。 */
+    real_filter.FilterType = FDCAN_FILTER_MASK;
+    real_filter.FilterID1 = 0x200U + node;
+    real_filter.FilterID2 = 0x7ffU;
+  }
 
   FDCAN_FilterTypeDef mgmt_filter = {0};
   mgmt_filter.IdType = FDCAN_STANDARD_ID;
@@ -155,12 +197,15 @@ bool Can_Init(unsigned node) {
     return false;
   }
   node_id = node;
+  fd_enabled = fd_mode;
   bus_off = false;
   feedback_slots = cancel_requested = 0;
   last_feedback_ms = HAL_GetTick();
   running = true;
   return true;
 }
+
+bool Can_FdEnabled(void) { return fd_enabled; }
 
 void Can_SetPeriodicFeedback(bool enabled) {
   periodic_feedback_enabled = enabled;
@@ -214,7 +259,8 @@ static void RecordQueuedFrame(bool feedback) {
 /* 尝试把回执送进 Tx FIFO；队列满时放弃这一帧，避免阻塞前台。 */
 static void SendRealtimeFrame(uint32_t identifier, uint8_t* data, uint8_t len) {
   const uint32_t dlc = LengthToDlc(len);
-  if (dlc == UINT32_MAX || HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) == 0U) {
+  if ((!fd_enabled && len > ISOTP_CLASSIC_FRAME_SIZE) || dlc == UINT32_MAX ||
+      HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) == 0U) {
     ++errors;
     return;
   }
@@ -224,8 +270,8 @@ static void SendRealtimeFrame(uint32_t identifier, uint8_t* data, uint8_t len) {
   header.TxFrameType = FDCAN_DATA_FRAME;
   header.DataLength = dlc;
   header.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
-  header.BitRateSwitch = FDCAN_BRS_ON;
-  header.FDFormat = FDCAN_FD_CAN;
+  header.BitRateSwitch = fd_enabled ? FDCAN_BRS_ON : FDCAN_BRS_OFF;
+  header.FDFormat = fd_enabled ? FDCAN_FD_CAN : FDCAN_CLASSIC_CAN;
   header.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
   if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &header, data) != HAL_OK) {
     ++errors;
@@ -244,7 +290,8 @@ static void Feedback(uint8_t opcode, bool accepted) {
 
 static bool SendMgmtFrame(uint8_t* frame, uint8_t frame_len) {
   const uint32_t dlc = LengthToDlc(frame_len);
-  if (dlc == UINT32_MAX || HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) == 0U) {
+  if ((!fd_enabled && frame_len > ISOTP_CLASSIC_FRAME_SIZE) ||
+      dlc == UINT32_MAX || HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) == 0U) {
     return false;
   }
   FDCAN_TxHeaderTypeDef header = {0};
@@ -253,8 +300,8 @@ static bool SendMgmtFrame(uint8_t* frame, uint8_t frame_len) {
   header.TxFrameType = FDCAN_DATA_FRAME;
   header.DataLength = dlc;
   header.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
-  header.BitRateSwitch = FDCAN_BRS_ON;
-  header.FDFormat = FDCAN_FD_CAN;
+  header.BitRateSwitch = fd_enabled ? FDCAN_BRS_ON : FDCAN_BRS_OFF;
+  header.FDFormat = fd_enabled ? FDCAN_FD_CAN : FDCAN_CLASSIC_CAN;
   header.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
   if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &header, frame) != HAL_OK) {
     return false;
@@ -327,12 +374,15 @@ void Can_Poll(void) {
     ++errors;
     return;
   }
-  /* 读取 PSR 后 LEC 与 DLEC 均变为 NO_CHANGE；仲裁段或 BRS
-   * 数据段新协议错误都累计。 */
-  if ((protocol.LastErrorCode != FDCAN_PROTOCOL_ERROR_NONE &&
-       protocol.LastErrorCode != FDCAN_PROTOCOL_ERROR_NO_CHANGE) ||
-      (protocol.DataLastErrorCode != FDCAN_PROTOCOL_ERROR_NONE &&
-       protocol.DataLastErrorCode != FDCAN_PROTOCOL_ERROR_NO_CHANGE)) {
+  /* 读取 PSR 后 LEC 与 DLEC 均变为 NO_CHANGE；经典模式仅看 LEC，FD 模式兼看
+   * DLEC。 */
+  const bool lec_error =
+      protocol.LastErrorCode != FDCAN_PROTOCOL_ERROR_NONE &&
+      protocol.LastErrorCode != FDCAN_PROTOCOL_ERROR_NO_CHANGE;
+  const bool dlec_error =
+      fd_enabled && protocol.DataLastErrorCode != FDCAN_PROTOCOL_ERROR_NONE &&
+      protocol.DataLastErrorCode != FDCAN_PROTOCOL_ERROR_NO_CHANGE;
+  if (lec_error || dlec_error) {
     ++errors;
   }
   if (protocol.BusOff) {
@@ -364,8 +414,10 @@ void Can_Poll(void) {
   bus_off = false;
   ExpireQueuedFrame(now);
 
-  /* 1. 优先消费 RX FIFO0 的实时控制帧（每轮最多 3 帧，仅接受 CAN FD 数据帧）。
-   */
+  /* 1. 优先消费 RX FIFO0 的实时控制帧（每轮最多 3
+   * 帧，严格匹配当前模式帧格式）。 */
+  const uint32_t expected_format =
+      fd_enabled ? FDCAN_FD_CAN : FDCAN_CLASSIC_CAN;
   for (unsigned i = 0;
        i < TX_SLOTS && HAL_FDCAN_GetRxFifoFillLevel(&hfdcan1, FDCAN_RX_FIFO0);
        ++i) {
@@ -378,7 +430,7 @@ void Can_Poll(void) {
     }
     if (header.IdType != FDCAN_STANDARD_ID ||
         header.RxFrameType != FDCAN_DATA_FRAME ||
-        header.FDFormat != FDCAN_FD_CAN) {
+        header.FDFormat != expected_format) {
       ++errors;
       continue;
     }
@@ -386,7 +438,7 @@ void Can_Poll(void) {
     if (header.Identifier == CAN_IMPEDANCE_COMMAND_ID_BASE + node_id) {
       CanImpedanceCommand command;
       uint8_t reply[CAN_IMPEDANCE_FEEDBACK_SIZE];
-      if (len != CAN_IMPEDANCE_COMMAND_SIZE ||
+      if (!fd_enabled || len != CAN_IMPEDANCE_COMMAND_SIZE ||
           !CanImpedance_DecodeCommand(data, &command)) {
         ++errors;
         continue;
@@ -429,10 +481,11 @@ void Can_Poll(void) {
         break;
       }
       const uint8_t len = DlcToLength(header.DataLength);
+      const uint8_t max_len =
+          fd_enabled ? ISOTP_MAX_FRAME_SIZE : ISOTP_CLASSIC_FRAME_SIZE;
       if (header.IdType != FDCAN_STANDARD_ID ||
           header.RxFrameType != FDCAN_DATA_FRAME ||
-          header.FDFormat != FDCAN_FD_CAN || len == 0U ||
-          len > ISOTP_MAX_FRAME_SIZE) {
+          header.FDFormat != expected_format || len == 0U || len > max_len) {
         ++errors;
         continue;
       }
@@ -466,11 +519,12 @@ void Can_Poll(void) {
     }
   }
 
-  /* 5. 发送结束立即归还共用缓冲；如有待生效节点号，排空 Tx FIFO 后切换。 */
+  /* 5. 发送结束立即归还共用缓冲；如有待生效节点号或模式，排空 Tx FIFO 后切换。
+   */
   if (cmd_reply && !IsoTp_TxBusy(&isotp)) {
     ReleaseReplyBuffer();
   }
-  if (!cmd_reply && !IsoTp_TxBusy(&isotp) && pending_node_id != 0U) {
+  if (!cmd_reply && !IsoTp_TxBusy(&isotp) && pending_reinit) {
     if (!waiting_reinit_drain) {
       waiting_reinit_drain = true;
       reinit_wait_ms = now;
@@ -478,9 +532,11 @@ void Can_Poll(void) {
     if (HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) >= TX_SLOTS ||
         (uint32_t)(now - reinit_wait_ms) >= FEEDBACK_PERIOD_MS) {
       const unsigned next_node = pending_node_id;
+      const bool next_fd = pending_fd_mode;
+      pending_reinit = false;
       pending_node_id = 0U;
       waiting_reinit_drain = false;
-      (void)Can_Init(next_node);
+      (void)Can_Init(next_node, next_fd);
       return;
     }
   }
