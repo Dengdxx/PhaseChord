@@ -58,13 +58,15 @@ class TonePage final : public QWidget {
     QGridLayout* note_grid;
     QList<QLabel*> notes;
     bool notes_wrap = false;
+    int total_ms = 0;
     QLabel* check;
   };
 
-  QWidget* buildHeader();
-  QWidget* buildBudgets();
+  QWidget* buildHeaderBand();
   QWidget* buildToneControls();
-  QWidget* buildMelodies();
+  QWidget* buildRightColumn();
+  QWidget* buildAudioStreamCard();
+  QWidget* buildMelodyCard();
   void refresh();
   int selectedChannel() const;
   void playFrequency(double hz);
@@ -78,8 +80,10 @@ class TonePage final : public QWidget {
   QBoxLayout* presets_layout_ = nullptr;
   QGridLayout* keys_layout_ = nullptr;
   QGridLayout* channels_layout_ = nullptr;
+  QGridLayout* melodies_layout_ = nullptr;
   int key_columns_ = 8;
   int channel_columns_ = 2;
+  int melody_columns_ = 3;
   QLabel* capability_ = nullptr;
   QLabel* readiness_ = nullptr;
   QPushButton* stop_ = nullptr;
@@ -99,7 +103,6 @@ class TonePage final : public QWidget {
   std::array<QPushButton*, 3> chords_{};
   QLabel* channel_count_ = nullptr;
   std::array<Channel, 4> channels_{};
-  QLineEdit* melody_amplitude_ = nullptr;
   std::array<Melody, 3> melodies_{};
   QLineEdit* audio_file_ = nullptr;
   QPushButton* audio_browse_ = nullptr;

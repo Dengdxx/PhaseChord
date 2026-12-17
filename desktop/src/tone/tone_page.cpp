@@ -7,6 +7,7 @@
 #include <QBoxLayout>
 #include <QComboBox>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QFrame>
 #include <QGridLayout>
 #include <QLabel>
@@ -77,6 +78,13 @@ constexpr std::array<MelodyPreset, 3> kMelodies{{
 
 class MelodyButton final : public QPushButton {
  public:
+  bool hasHeightForWidth() const override {
+    return layout() && layout()->hasHeightForWidth();
+  }
+  int heightForWidth(int width) const override {
+    return layout() ? layout()->heightForWidth(width)
+                    : QPushButton::heightForWidth(width);
+  }
   QSize sizeHint() const override {
     const auto hint = QPushButton::sizeHint();
     return layout() ? hint.expandedTo(layout()->sizeHint()) : hint;
@@ -106,6 +114,12 @@ QFrame* Frame(const char* role) {
   return frame;
 }
 
+QFrame* Divider() {
+  auto* line = Frame("divider");
+  line->setFixedHeight(1);
+  return line;
+}
+
 QProgressBar* Meter(const char* role) {
   auto* bar = new QProgressBar;
   bar->setProperty("toneRole", QString::fromLatin1(role));
@@ -130,8 +144,8 @@ QBoxLayout* CompactRow(int spacing = 8) {
 
 QVBoxLayout* PanelLayout(QWidget* panel) {
   auto* layout = new QVBoxLayout(panel);
-  layout->setContentsMargins(14, 12, 14, 12);
-  layout->setSpacing(8);
+  layout->setContentsMargins(14, 10, 14, 10);
+  layout->setSpacing(7);
   return layout;
 }
 
@@ -140,7 +154,7 @@ QWidget* NumberField(QLineEdit*& editor, const QString& value,
                      const QString& name) {
   auto* field = Frame("field");
   auto* layout = new QHBoxLayout(field);
-  layout->setContentsMargins(5, 0, 7, 0);
+  layout->setContentsMargins(6, 0, 7, 0);
   layout->setSpacing(3);
   editor = new QLineEdit(value);
   editor->setObjectName(name);
@@ -165,7 +179,8 @@ void SetText(QLabel* label, const QString& text) {
 
 void SetRatio(QProgressBar* meter, double value, double limit) {
   const double ratio = limit > 0.0 ? value / limit : (value > 0.0 ? 2.0 : 0.0);
-  meter->setValue(qRound(100 * std::clamp(ratio, 0.0, 1.0)));
+  const int target = qRound(100 * std::clamp(ratio, 0.0, 1.0));
+  if (meter->value() != target) meter->setValue(target);
   SetState(meter, "level",
            ratio > 1.0    ? u"over"_s
            : ratio >= 0.8 ? u"warn"_s
@@ -227,14 +242,14 @@ TonePage::TonePage(ToneController* controller, QWidget* parent)
   auto* scroll_content = new QWidget;
   scroll_content->setObjectName(u"scrollContent"_s);
   auto* centering = new QHBoxLayout(scroll_content);
-  centering->setContentsMargins(16, 12, 16, 14);
+  centering->setContentsMargins(16, 8, 16, 10);
 
   content_ = new QWidget;
   content_->setMaximumWidth(1320);
   auto* content = new QVBoxLayout(content_);
   content->setContentsMargins(0, 0, 0, 0);
-  content->setSpacing(10);
-  content->addWidget(buildHeader());
+  content->setSpacing(9);
+  content->addWidget(buildHeaderBand());
 
   banner_ = Frame("banner");
   auto* banner_layout = new QHBoxLayout(banner_);
@@ -245,12 +260,11 @@ TonePage::TonePage(ToneController* controller, QWidget* parent)
   banner_layout->addWidget(recover_);
   connect(recover_, &QPushButton::clicked, this, &TonePage::recoveryRequested);
   content->addWidget(banner_);
-  content->addWidget(buildBudgets());
 
   panels_ = new QHBoxLayout;
   panels_->setSpacing(12);
-  panels_->addWidget(buildToneControls(), 62);
-  panels_->addWidget(buildMelodies(), 38);
+  panels_->addWidget(buildToneControls(), 54);
+  panels_->addWidget(buildRightColumn(), 46);
   content->addLayout(panels_);
   centering->addStretch();
   centering->addWidget(content_, 1, Qt::AlignTop);
@@ -264,8 +278,8 @@ TonePage::TonePage(ToneController* controller, QWidget* parent)
     if (isVisible()) refresh();
   });
   connect(channel_, &QComboBox::currentIndexChanged, this, &TonePage::refresh);
-  for (auto* editor : {frequency_, amplitude_, duration_, melody_amplitude_,
-                       audio_file_, audio_volts_, audio_min_hz_})
+  for (auto* editor : {frequency_, amplitude_, duration_, audio_file_,
+                       audio_volts_, audio_min_hz_})
     connect(editor, &QLineEdit::textChanged, this, &TonePage::refresh);
   for (auto* box : {audio_rate_, audio_codec_, audio_axis_})
     connect(box, &QComboBox::currentIndexChanged, this, &TonePage::refresh);
@@ -273,10 +287,16 @@ TonePage::TonePage(ToneController* controller, QWidget* parent)
   refresh();
 }
 
-QWidget* TonePage::buildHeader() {
-  auto* header = new QWidget;
-  auto* row = new QHBoxLayout(header);
-  row->setContentsMargins(0, 0, 0, 0);
+QWidget* TonePage::buildHeaderBand() {
+  auto* band = Frame("panel");
+  band->setObjectName(u"toneHeaderBand"_s);
+  auto* band_col = new QVBoxLayout(band);
+  band_col->setContentsMargins(0, 0, 0, 0);
+  band_col->setSpacing(0);
+
+  auto* top = new QWidget;
+  auto* row = new QHBoxLayout(top);
+  row->setContentsMargins(14, 7, 14, 7);
   row->setSpacing(8);
   row->addWidget(Label(u"电机音频"_s, "title"));
   capability_ = Label({}, "badge");
@@ -290,56 +310,60 @@ QWidget* TonePage::buildHeader() {
   connect(stop_, &QPushButton::clicked, controller_, &ToneController::stop);
   connect(emergency_, &QPushButton::clicked, this,
           &TonePage::emergencyStopRequested);
-  return header;
-}
+  band_col->addWidget(top);
+  band_col->addWidget(Divider());
 
-QWidget* TonePage::buildBudgets() {
-  auto* frame = Frame("panel");
-  frame->setObjectName(u"toneBudgets"_s);
-  frame->setAccessibleName(u"实时安全预算"_s);
-  auto* row = new QHBoxLayout(frame);
-  budget_layout_ = row;
-  row->setContentsMargins(0, 0, 0, 0);
-  row->setSpacing(0);
+  auto* strip = Frame("budgetStrip");
+  strip->setObjectName(u"toneBudgets"_s);
+  strip->setAccessibleName(u"实时安全预算"_s);
+  auto* budget_row = new QHBoxLayout(strip);
+  budget_layout_ = budget_row;
+  budget_row->setContentsMargins(0, 0, 0, 0);
+  budget_row->setSpacing(0);
   const std::array<QString, 3> captions{u"允许频段"_s, u"总注入电压"_s,
                                         u"估算电流纹波"_s};
   for (std::size_t i = 0; i < budgets_.size(); ++i) {
     auto* cell = Frame(i == 0 ? "budgetFirst" : "budgetCell");
     auto* column = new QVBoxLayout(cell);
-    column->setContentsMargins(12, 7, 12, 7);
-    column->setSpacing(3);
+    column->setContentsMargins(14, 6, 14, 6);
+    column->setSpacing(4);
     auto& budget = budgets_[i];
-    auto* headings = CompactRow(4);
-    headings->addWidget(Label(captions[i], "muted"));
-    budget.context = Label({}, "muted");
-    headings->addWidget(budget.context, 1, Qt::AlignRight);
-    column->addLayout(headings);
+    auto* main_row = CompactRow(8);
+    main_row->addWidget(Label(captions[i], "muted"));
     budget.value = Label({}, "budgetValue");
-    column->addWidget(budget.value);
+    main_row->addWidget(budget.value);
+    budget.context = Label({}, "muted");
+    main_row->addWidget(budget.context, 1, Qt::AlignRight);
+    column->addLayout(main_row);
     if (i == 0) {
       budget.hint = Label({}, "muted");
       column->addWidget(budget.hint);
     } else {
       budget.meter = Meter("budgetMeter");
-      column->addSpacing(3);
       column->addWidget(budget.meter);
-      column->addStretch();
     }
-    row->addWidget(cell, 1);
+    budget_row->addWidget(cell, 1);
   }
   budgets_[1].context->setText(u"相压预算"_s);
   budgets_[2].context->setText(u"电流纹波预算"_s);
-  return frame;
+  band_col->addWidget(strip);
+  return band;
 }
 
 QWidget* TonePage::buildToneControls() {
   auto* panel = Frame("panel");
-  auto* column = PanelLayout(panel);
+  auto* panel_col = new QVBoxLayout(panel);
+  panel_col->setContentsMargins(0, 0, 0, 0);
+  panel_col->setSpacing(0);
+
+  // 分区 1：单音参数输入与即时命令预检
+  auto* zone1 = new QWidget;
+  auto* z1 = PanelLayout(zone1);
   auto* heading = CompactRow();
   heading->addWidget(Label(u"即时发声与 4 通道合成"_s, "heading"));
   heading->addWidget(Label(u"音阶与和弦沿用幅值和时长"_s, "muted"), 1,
                      Qt::AlignRight);
-  column->addLayout(heading);
+  z1->addLayout(heading);
 
   auto* controls = new QGridLayout;
   controls->setHorizontalSpacing(6);
@@ -369,20 +393,28 @@ QWidget* TonePage::buildToneControls() {
   play_ = Button(u"播放单音"_s, u"tonePlay"_s);
   play_->setProperty("guidePrimary", true);
   controls->addWidget(play_, 1, 4);
-  column->addLayout(controls);
+  z1->addLayout(controls);
   connect(play_, &QPushButton::clicked, this,
           [this] { playFrequency(Number(frequency_)); });
 
-  auto* validation = CompactRow(5);
+  auto* validation_box = Frame("inlineMsg");
+  auto* validation_row = new QHBoxLayout(validation_box);
+  validation_row->setContentsMargins(9, 4, 9, 4);
+  validation_row->setSpacing(8);
   validation_ = Message();
   validation_->setObjectName(u"toneValidation"_s);
-  validation->addWidget(validation_, 1);
+  validation_row->addWidget(validation_, 1);
   preview_ = Label({}, "commandBadge");
-  preview_->setMinimumWidth(165);
-  preview_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-  validation->addWidget(preview_, 1, Qt::AlignTop);
-  column->addLayout(validation);
+  preview_->setMinimumWidth(120);
+  preview_->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+  validation_row->addWidget(preview_, 0, Qt::AlignVCenter);
+  z1->addWidget(validation_box);
+  panel_col->addWidget(zone1);
+  panel_col->addWidget(Divider());
 
+  // 分区 2：C5–C6 快捷音阶、工程频点与和弦
+  auto* zone2 = new QWidget;
+  auto* z2 = PanelLayout(zone2);
   keys_layout_ = new QGridLayout;
   keys_layout_->setSpacing(5);
   for (int i = 0; i < 8; ++i) keys_layout_->setColumnStretch(i, 1);
@@ -434,17 +466,19 @@ QWidget* TonePage::buildToneControls() {
     });
   }
   chord_row->addStretch();
-  column->addLayout(keys_layout_);
-  column->addLayout(presets_layout_);
-  auto* divider = Frame("divider");
-  divider->setFixedHeight(1);
-  column->addWidget(divider);
+  z2->addLayout(keys_layout_);
+  z2->addLayout(presets_layout_);
+  panel_col->addWidget(zone2);
+  panel_col->addWidget(Divider());
 
+  // 分区 3：4 通道活动监视网格
+  auto* zone3 = new QWidget;
+  auto* z3 = PanelLayout(zone3);
   auto* monitor_heading = CompactRow();
   monitor_heading->addWidget(Label(u"4 通道状态"_s, "heading"));
   channel_count_ = Label({}, "muted");
   monitor_heading->addWidget(channel_count_, 1, Qt::AlignRight);
-  column->addLayout(monitor_heading);
+  z3->addLayout(monitor_heading);
   auto* grid = new QGridLayout;
   grid->setSpacing(6);
   channels_layout_ = grid;
@@ -483,70 +517,29 @@ QWidget* TonePage::buildToneControls() {
   }
   grid->setColumnStretch(0, 1);
   grid->setColumnStretch(1, 1);
-  column->addLayout(grid);
-  column->addStretch();
+  z3->addLayout(grid);
+  z3->addStretch();
+  panel_col->addWidget(zone3, 1);
   return panel;
 }
 
-QWidget* TonePage::buildMelodies() {
+QWidget* TonePage::buildRightColumn() {
+  auto* container = new QWidget;
+  auto* stack = new QVBoxLayout(container);
+  stack->setContentsMargins(0, 0, 0, 0);
+  stack->setSpacing(10);
+  stack->addWidget(buildAudioStreamCard());
+  stack->addWidget(buildMelodyCard(), 1);
+  return container;
+}
+
+QWidget* TonePage::buildAudioStreamCard() {
   auto* panel = Frame("panel");
   auto* column = PanelLayout(panel);
-  auto* heading = CompactRow(6);
-  heading->addWidget(Label(u"内置提示音"_s, "heading"), 1);
-  heading->addWidget(Label(u"幅值"_s, "muted"));
-  auto* field = NumberField(melody_amplitude_, u"0.30"_s, u"V"_s,
-                            u"提示音统一幅值"_s, u"toneMelodyAmplitude"_s);
-  field->setFixedWidth(84);
-  heading->addWidget(field);
-  column->addLayout(heading);
-
-  for (std::size_t i = 0; i < kMelodies.size(); ++i) {
-    const auto& preset = kMelodies[i];
-    const auto id = QString::fromUtf16(preset.id);
-    auto& view = melodies_[i];
-    view.button = new MelodyButton;
-    view.button->setObjectName(u"toneMelody-"_s + id);
-    view.button->setProperty("toneRole", u"melody"_s);
-    view.button->setAccessibleName(QString::fromUtf16(preset.name));
-    auto* card = new QVBoxLayout(view.button);
-    card->setContentsMargins(9, 6, 9, 6);
-    card->setSpacing(4);
-
-    auto* heading_row = CompactRow(5);
-    heading_row->addWidget(
-        Label(QString::fromUtf16(preset.name), "melodyTitle"), 1);
-    heading_row->addWidget(Label(u"tone play "_s + id, "codeMuted"));
-    card->addLayout(heading_row);
-    view.note_grid = new QGridLayout;
-    view.note_grid->setSpacing(4);
-    const auto sequence = ToneController::melodyNotes(id);
-    for (const auto& note : sequence) {
-      auto* label =
-          Label(u"%1Hz·%2ms"_s.arg(note.hz).arg(note.durationMs), "pill");
-      view.note_grid->addWidget(label, 0, static_cast<int>(view.notes.size()),
-                                Qt::AlignLeft);
-      view.notes.append(label);
-    }
-    view.note_grid->setColumnStretch(4, 1);
-    card->addLayout(view.note_grid);
-    view.check = Message();
-    card->addWidget(view.check);
-    const auto labels = view.button->findChildren<QLabel*>();
-    for (auto* label : labels)
-      label->setAttribute(Qt::WA_TransparentForMouseEvents);
-    column->addWidget(view.button);
-    connect(view.button, &QPushButton::clicked, this, [this, id] {
-      controller_->playMelody(id, Number(melody_amplitude_));
-    });
-  }
-  column->addStretch();
-  auto* stream_divider = Frame("divider");
-  stream_divider->setFixedHeight(1);
-  column->addWidget(stream_divider);
 
   auto* stream_head = CompactRow(6);
   stream_head->addWidget(Label(u"实时长音频流"_s, "heading"), 1);
-  stream_head->addWidget(Label(u"! ADPCM / PCM8 / PCM16"_s, "muted"));
+  stream_head->addWidget(Label(u"! ADPCM / PCM8 / PCM16 · q/d 轴"_s, "muted"));
   column->addLayout(stream_head);
 
   auto* file_row = CompactRow(6);
@@ -573,16 +566,22 @@ QWidget* TonePage::buildMelodies() {
   stream_grid->setVerticalSpacing(3);
   audio_rate_ = new QComboBox;
   audio_rate_->setObjectName(u"toneAudioRate"_s);
+  audio_rate_->setToolTip(
+      u"跟随 PWM 可按 1:1 采样率直出，免除固件线性插值衰减；串口带宽受限。"_s);
   audio_rate_->addItem(u"跟随 PWM"_s, 0);
   for (int hz : {20000, 16000, 12000, 10000, 8000})
     audio_rate_->addItem(u"%1 Hz"_s.arg(hz), hz);
   audio_codec_ = new QComboBox;
   audio_codec_->setObjectName(u"toneAudioCodec"_s);
+  audio_codec_->setToolTip(
+      u"IMA-ADPCM 压缩率最高；PCM-8 带噪声整形；PCM-16 无损但占用更高串口带宽。"_s);
   audio_codec_->addItem(u"IMA-ADPCM"_s, AUDIO_CODEC_IMA_ADPCM);
   audio_codec_->addItem(u"PCM-8"_s, AUDIO_CODEC_PCM8);
   audio_codec_->addItem(u"PCM-16"_s, AUDIO_CODEC_PCM16);
   audio_axis_ = new QComboBox;
   audio_axis_->setObjectName(u"toneAudioAxis"_s);
+  audio_axis_->setToolTip(
+      u"q 轴叠加至力矩方向（闭环兼容）；d 轴注入磁链方向可减少静止微振。"_s);
   audio_axis_->addItem(u"q 轴"_s, false);
   audio_axis_->addItem(u"d 轴"_s, true);
   stream_grid->addWidget(Label(u"采样率"_s, "muted"), 0, 0);
@@ -605,14 +604,21 @@ QWidget* TonePage::buildMelodies() {
   audio_play_ = Button(u"播放音频"_s, u"toneAudioPlay"_s);
   audio_play_->setProperty("guidePrimary", true);
   stream_grid->addWidget(audio_play_, 3, 2);
-  for (int c = 0; c < 3; ++c) stream_grid->setColumnStretch(c, 1);
+  // 首列加宽，确保「跟随 PWM (20000 Hz)」完整显示不被下拉箭头像裁剪。
+  stream_grid->setColumnStretch(0, 31);
+  stream_grid->setColumnStretch(1, 24);
+  stream_grid->setColumnStretch(2, 20);
   column->addLayout(stream_grid);
   connect(audio_play_, &QPushButton::clicked, this,
           &TonePage::toggleAudioStream);
 
+  auto* telemetry_box = Frame("telemetryBox");
+  auto* tel_col = new QVBoxLayout(telemetry_box);
+  tel_col->setContentsMargins(10, 7, 10, 7);
+  tel_col->setSpacing(4);
   audio_validation_ = Message();
   audio_validation_->setObjectName(u"toneAudioValidation"_s);
-  column->addWidget(audio_validation_);
+  tel_col->addWidget(audio_validation_);
 
   auto* prog_row = CompactRow(6);
   audio_progress_ = Meter("channelMeter");
@@ -620,7 +626,7 @@ QWidget* TonePage::buildMelodies() {
   audio_time_ = Label(u"0.0 / 0.0 s"_s, "codeMuted");
   prog_row->addWidget(audio_progress_, 1);
   prog_row->addWidget(audio_time_);
-  column->addLayout(prog_row);
+  tel_col->addLayout(prog_row);
 
   auto* buf_row = CompactRow(6);
   audio_buffer_ = Meter("budgetMeter");
@@ -629,25 +635,83 @@ QWidget* TonePage::buildMelodies() {
   audio_telemetry_->setObjectName(u"toneAudioTelemetry"_s);
   buf_row->addWidget(audio_buffer_, 1);
   buf_row->addWidget(audio_telemetry_);
-  column->addLayout(buf_row);
+  tel_col->addLayout(buf_row);
+  column->addWidget(telemetry_box);
+  return panel;
+}
 
-  auto* divider = Frame("divider");
-  divider->setFixedHeight(1);
-  column->addWidget(divider);
-  auto* metadata = new QGridLayout;
-  metadata->setHorizontalSpacing(8);
-  metadata->setVerticalSpacing(4);
-  metadata->addWidget(Label(u"轴状态与链路"_s, "muted"), 0, 0);
-  metadata->addWidget(Label(u"最近指令"_s, "muted"), 1, 0, Qt::AlignTop);
+QWidget* TonePage::buildMelodyCard() {
+  auto* panel = Frame("panel");
+  auto* column = PanelLayout(panel);
+
+  auto* heading = CompactRow(6);
+  heading->addWidget(Label(u"提示音序列"_s, "heading"));
+  heading->addWidget(Label(u"复用左侧幅值 · CH 0 顺序发声"_s, "muted"), 1,
+                     Qt::AlignRight);
+  column->addLayout(heading);
+
+  melodies_layout_ = new QGridLayout;
+  melodies_layout_->setSpacing(7);
+  for (std::size_t i = 0; i < kMelodies.size(); ++i) {
+    const auto& preset = kMelodies[i];
+    const auto id = QString::fromUtf16(preset.id);
+    auto& view = melodies_[i];
+    view.button = new MelodyButton;
+    view.button->setObjectName(u"toneMelody-"_s + id);
+    view.button->setProperty("toneRole", u"melody"_s);
+    view.button->setAccessibleName(QString::fromUtf16(preset.name));
+    view.button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+    auto* card = new QVBoxLayout(view.button);
+    card->setContentsMargins(9, 7, 9, 7);
+    card->setSpacing(4);
+
+    auto* heading_row = CompactRow(4);
+    heading_row->addWidget(
+        Label(QString::fromUtf16(preset.name), "melodyTitle"), 1);
+    auto* id_lbl = Label(id, "codeMuted");
+    id_lbl->setToolTip(u"tone play "_s + id);
+    heading_row->addWidget(id_lbl);
+    card->addLayout(heading_row);
+
+    view.note_grid = new QGridLayout;
+    view.note_grid->setSpacing(3);
+    const auto sequence = ToneController::melodyNotes(id);
+    view.total_ms = 0;
+    for (const auto& note : sequence) {
+      view.total_ms += note.durationMs;
+      auto* label = Label(u"%1Hz"_s.arg(note.hz), "pill");
+      label->setToolTip(u"%1 Hz · %2 ms"_s.arg(note.hz).arg(note.durationMs));
+      view.note_grid->addWidget(label, 0, static_cast<int>(view.notes.size()),
+                                Qt::AlignLeft);
+      view.notes.append(label);
+    }
+    view.note_grid->setColumnStretch(4, 1);
+    card->addLayout(view.note_grid);
+    view.check = Message();
+    card->addWidget(view.check);
+    const auto labels = view.button->findChildren<QLabel*>();
+    for (auto* label : labels)
+      label->setAttribute(Qt::WA_TransparentForMouseEvents);
+    melodies_layout_->addWidget(view.button, 0, static_cast<int>(i));
+    melodies_layout_->setColumnStretch(static_cast<int>(i), 1);
+    connect(view.button, &QPushButton::clicked, this,
+            [this, id] { controller_->playMelody(id, Number(amplitude_)); });
+  }
+  column->addLayout(melodies_layout_);
+  column->addStretch();
+  column->addWidget(Divider());
+
+  auto* foot_strip = CompactRow(10);
+  foot_strip->addWidget(Label(u"轴映射"_s, "muted"));
   axis_state_ = Label({}, "codeMuted");
-  last_command_ = Message("codeMuted");
+  foot_strip->addWidget(axis_state_);
+  foot_strip->addStretch(1);
+  foot_strip->addWidget(Label(u"最近指令"_s, "muted"));
+  last_command_ = Label(u"—"_s, "codeMuted");
   last_command_->setObjectName(u"toneLastCommand"_s);
-  axis_state_->setAlignment(Qt::AlignRight);
-  last_command_->setAlignment(Qt::AlignRight);
-  metadata->addWidget(axis_state_, 0, 1);
-  metadata->addWidget(last_command_, 1, 1);
-  metadata->setColumnStretch(1, 1);
-  column->addLayout(metadata);
+  foot_strip->addWidget(last_command_);
+  column->addLayout(foot_strip);
+
   feedback_ = Message();
   feedback_->setObjectName(u"toneFeedback"_s);
   column->addWidget(feedback_);
@@ -666,15 +730,15 @@ void TonePage::resizeEvent(QResizeEvent* event) {
   const bool side_by_side = width >= 974;
   panels_->setDirection(side_by_side ? QBoxLayout::LeftToRight
                                      : QBoxLayout::TopToBottom);
-  panels_->setStretch(0, side_by_side ? 62 : 0);
-  panels_->setStretch(1, side_by_side ? 38 : 0);
+  panels_->setStretch(0, side_by_side ? 54 : 0);
+  panels_->setStretch(1, side_by_side ? 46 : 0);
   const bool stack_budgets = width < 800;
   budget_layout_->setDirection(stack_budgets ? QBoxLayout::TopToBottom
                                              : QBoxLayout::LeftToRight);
   for (int i = 1; i < budget_layout_->count(); ++i)
     SetState(budget_layout_->itemAt(i)->widget(), "stacked", stack_budgets);
-  const int left_panel_width = side_by_side ? (width - 12) * 62 / 100 : width;
-  const int left_content_width = left_panel_width - 30;
+  const int left_panel_width = side_by_side ? (width - 12) * 54 / 100 : width;
+  const int left_content_width = left_panel_width - 28;
   const int preset_width = presets_layout_->itemAt(0)->minimumSize().width() +
                            presets_layout_->itemAt(1)->minimumSize().width() +
                            presets_layout_->spacing();
@@ -712,14 +776,28 @@ void TonePage::resizeEvent(QResizeEvent* event) {
     channels_layout_->setColumnStretch(1, channels == 2 ? 1 : 0);
   }
 
-  const int melody_width =
-      (side_by_side ? width - panels_->spacing() - left_panel_width : width) -
-      48;
+  const int right_panel_width =
+      side_by_side ? width - panels_->spacing() - left_panel_width : width;
+  const int desired_melody_cols = (!side_by_side && width < 700) ? 1 : 3;
+  if (desired_melody_cols != melody_columns_) {
+    melody_columns_ = desired_melody_cols;
+    for (int i = 0; i < static_cast<int>(melodies_.size()); ++i) {
+      melodies_layout_->removeWidget(melodies_[i].button);
+      melodies_layout_->addWidget(melodies_[i].button, i / desired_melody_cols,
+                                  i % desired_melody_cols);
+      melodies_layout_->setColumnStretch(i, i < desired_melody_cols ? 1 : 0);
+    }
+  }
+  const int card_inner_width =
+      (right_panel_width - 28 -
+       (melody_columns_ - 1) * melodies_layout_->spacing()) /
+          melody_columns_ -
+      18;
   for (auto& melody : melodies_) {
     int notes_width = 0;
     for (const auto* label : melody.notes)
       notes_width += label->sizeHint().width() + melody.note_grid->spacing();
-    const bool wrap = notes_width > melody_width;
+    const bool wrap = notes_width > card_inner_width;
     if (wrap == melody.notes_wrap) continue;
     melody.notes_wrap = wrap;
     const int columns = wrap ? 2 : 4;
@@ -777,17 +855,19 @@ void TonePage::refresh() {
   const auto active_count =
       std::count_if(state.channels.begin(), state.channels.end(),
                     [](const auto& channel) { return channel.active; });
+  const double custom_hz = Number(frequency_);
+  const double custom_volts = Number(amplitude_);
+  const int custom_ms = Duration(duration_);
   const auto custom = controller_->checkTone(
-      {selected, Number(frequency_), Number(amplitude_), Duration(duration_)},
-      preview);
-  const bool can_attempt =
-      state.connected && state.supported && !state.unknown && !state.busy;
+      {selected, custom_hz, custom_volts, custom_ms}, preview);
+  const bool can_attempt = state.connected && state.supported &&
+                           !state.unknown && state.ready && !state.busy;
 
   SetText(capability_,
           state.stream.active ? (state.stream.dAxis ? u"实时流 · d 轴注入"_s
                                                     : u"实时流 · q 轴注入"_s)
           : state.connected && !state.supported ? u"音频能力不可用"_s
-                                                : u"4 通道 · q 轴注入"_s);
+                                                : u"4 通道 · q/d 轴注入"_s);
   if (state.unknown)
     SetText(readiness_, u"输出状态未知"_s);
   else if (!state.connected)
@@ -863,17 +943,52 @@ void TonePage::refresh() {
   SetRatio(budgets_[1].meter, has_budget ? volts : 0.0, max_volts);
   SetRatio(budgets_[2].meter, has_budget ? milliamps : 0.0, ripple_limit);
 
+  // 未连接/全局阻塞时优先校验本地输入语法与基础范围，避免在多张子卡重复弹出连接告警。
+  const bool local_freq_bad =
+      custom.code == u"tone_frequency"_s ||
+      (!custom.ok && !(custom_hz >= 100.0 &&
+                       (state.maxHz <= 0.0 || custom_hz <= state.maxHz)));
+  const bool local_dur_bad = custom.code == u"tone_duration"_s ||
+                             (!custom.ok && !local_freq_bad &&
+                              !(custom_ms >= 1 && custom_ms <= 10000));
+  const bool local_amp_bad = custom.code == u"tone_voltage"_s ||
+                             custom.code == u"tone_current"_s ||
+                             (!custom.ok && !local_freq_bad && !local_dur_bad &&
+                              !(custom_volts > 0.0));
+  QString custom_msg;
+  bool custom_invalid = false;
+  if (custom.ok) {
+    custom_msg = u"预检通过 · 估算纹波 %1 mA"_s.arg(custom.worstRippleA * 1000,
+                                                    0, 'f', 0);
+  } else if (custom.code == u"tone_frequency"_s ||
+             custom.code == u"tone_duration"_s ||
+             custom.code == u"tone_voltage"_s ||
+             custom.code == u"tone_current"_s) {
+    custom_msg = custom.message;
+    custom_invalid = true;
+  } else if (local_freq_bad) {
+    custom_msg = u"频率须在 100 Hz 至允许上限内。"_s;
+    custom_invalid = true;
+  } else if (local_dur_bad) {
+    custom_msg = u"单音时长须在 1 至 10000 ms 内。"_s;
+    custom_invalid = true;
+  } else if (local_amp_bad) {
+    custom_msg = u"注入幅值须大于 0 V。"_s;
+    custom_invalid = true;
+  } else if (!can_attempt) {
+    custom_msg = state.busy ? u"指令发送中..."_s
+                            : u"参数就绪 · 连接设备后可发送单音与和弦"_s;
+  } else {
+    custom_msg = custom.message;
+    custom_invalid = true;
+  }
   play_->setEnabled(custom.ok);
-  SetText(validation_, custom.ok ? u"预检通过 · 估算纹波 %1 mA"_s.arg(
-                                       custom.worstRippleA * 1000, 0, 'f', 0)
-                                 : custom.message);
-  SetState(validation_, "invalid", !custom.ok && can_attempt);
-  SetState(frequency_->parentWidget(), "invalid",
-           custom.code == u"tone_frequency");
-  SetState(amplitude_->parentWidget(), "invalid",
-           custom.code == u"tone_voltage" || custom.code == u"tone_current");
-  SetState(duration_->parentWidget(), "invalid",
-           custom.code == u"tone_duration");
+  SetText(validation_, custom_msg);
+  SetState(validation_, "invalid", custom_invalid);
+  SetState(validation_->parentWidget(), "invalid", custom_invalid);
+  SetState(frequency_->parentWidget(), "invalid", local_freq_bad);
+  SetState(amplitude_->parentWidget(), "invalid", local_amp_bad);
+  SetState(duration_->parentWidget(), "invalid", local_dur_bad);
   SetText(preview_, u"tone %1 %2 %3 %4"_s.arg(selected).arg(
                         FieldText(frequency_), FieldText(amplitude_),
                         FieldText(duration_)));
@@ -914,12 +1029,14 @@ void TonePage::refresh() {
                       .arg(channel.rippleA * 1000, 0, 'f', 0)
             : channel.hasNote ? u"上次 %1 Hz"_s.arg(channel.note.hz, 0, 'f', 0)
                               : u"尚未播放"_s);
-    view.remaining->setValue(
+    const int remaining_pct =
         active && channel.note.durationMs > 0
             ? std::clamp(
                   qRound(100.0 * channel.remainingMs / channel.note.durationMs),
                   0, 100)
-            : 0);
+            : 0;
+    if (view.remaining->value() != remaining_pct)
+      view.remaining->setValue(remaining_pct);
     SetText(view.seconds,
             active ? u"%1s"_s.arg(channel.remainingMs / 1000.0, 0, 'f', 2)
                    : u"—"_s);
@@ -928,8 +1045,7 @@ void TonePage::refresh() {
 
   for (std::size_t i = 0; i < melodies_.size(); ++i) {
     const auto id = QString::fromUtf16(kMelodies[i].id);
-    const auto check =
-        controller_->checkMelody(id, Number(melody_amplitude_), preview);
+    const auto check = controller_->checkMelody(id, custom_volts, preview);
     auto& view = melodies_[i];
     const bool playing = !state.unknown && state.melodyId == id;
     view.button->setEnabled(can_attempt && state.melodySupported);
@@ -939,11 +1055,27 @@ void TonePage::refresh() {
         SetState(label, "playing",
                  playing && state.melodyStep == static_cast<int>(n));
     }
-    SetText(view.check, check.ok ? u"最坏纹波 %1 mA · 整段预检通过"_s.arg(
-                                       check.worstRippleA * 1000, 0, 'f', 0)
-                                 : check.message);
-    SetState(view.check, "invalid", !check.ok && can_attempt);
+    if (!can_attempt) {
+      SetText(
+          view.check,
+          u"%1 音阶 · 共 %2 ms"_s.arg(view.notes.size()).arg(view.total_ms));
+      SetState(view.check, "invalid", false);
+    } else {
+      SetText(view.check, check.ok
+                              ? u"纹波 %1 mA · 共 %2 ms"_s
+                                    .arg(check.worstRippleA * 1000, 0, 'f', 0)
+                                    .arg(view.total_ms)
+                              : check.message);
+      SetState(view.check, "invalid", !check.ok);
+    }
   }
+
+  const QString follow_label =
+      state.pwmHz >= 4000.0 ? u"跟随 PWM (%1 Hz)"_s.arg(
+                                  static_cast<int>(std::llround(state.pwmHz)))
+                            : u"跟随 PWM"_s;
+  if (audio_rate_->itemText(0) != follow_label)
+    audio_rate_->setItemText(0, follow_label);
 
   ToneController::AudioStreamConfig stream_cfg;
   stream_cfg.filePath = audio_file_->text().trimmed();
@@ -968,26 +1100,53 @@ void TonePage::refresh() {
                                       : u"播放音频"_s);
   audio_play_->setEnabled(st.active ? state.canStop
                                     : (st.preparing ? true : stream_check.ok));
-  SetText(audio_validation_,
-          st.active ? u"实时流 · %1 Hz · %2 · 纹波 %3 mA"_s.arg(st.sampleRateHz)
-                          .arg(AudioCodecLabel(st.codec))
-                          .arg(st.rippleA * 1000.0, 0, 'f', 0)
-          : st.preparing ? u"正在后台解码与重采样：%1..."_s.arg(st.fileName)
-          : stream_check.ok
-              ? u"流预检通过 · %1 Hz · 估算纹波 %2 / %3 mA · 相压上限 %4 V"_s
-                    .arg(stream_cfg.sampleRateHz)
-                    .arg(stream_check.worstRippleA * 1000.0, 0, 'f', 0)
-                    .arg(state.rippleLimitA * 1000.0, 0, 'f', 0)
-                    .arg(state.maxVolts, 0, 'f', 2)
-              : stream_check.message);
-  SetState(audio_validation_, "invalid",
-           !stream_locked && !stream_check.ok &&
-               ((can_attempt && !stream_cfg.filePath.isEmpty()) ||
-                stream_check.code == u"audio_can"_s));
-  audio_progress_->setValue(
+  QString stream_msg;
+  bool stream_invalid = false;
+  if (st.active) {
+    stream_msg = u"实时流 · %1 Hz · %2 · 纹波 %3 mA"_s.arg(st.sampleRateHz)
+                     .arg(AudioCodecLabel(st.codec))
+                     .arg(st.rippleA * 1000.0, 0, 'f', 0);
+  } else if (st.preparing) {
+    stream_msg = u"正在后台解码与重采样：%1..."_s.arg(st.fileName);
+  } else if (stream_check.code == u"audio_can"_s) {
+    stream_msg = stream_check.message;
+    stream_invalid = true;
+  } else if (stream_cfg.filePath.isEmpty()) {
+    stream_msg = u"未选择音频文件 · 支持 WAV / M4A 自动重采样"_s;
+  } else if (!can_attempt) {
+    stream_msg = u"已选 %1 · %2 Hz · 连接后可推流"_s
+                     .arg(QFileInfo(stream_cfg.filePath).fileName())
+                     .arg(stream_cfg.sampleRateHz);
+  } else if (stream_check.ok) {
+    stream_msg = u"流预检通过 · %1 Hz · 估算纹波 %2 / %3 mA · 相压上限 %4 V"_s
+                     .arg(stream_cfg.sampleRateHz)
+                     .arg(stream_check.worstRippleA * 1000.0, 0, 'f', 0)
+                     .arg(state.rippleLimitA * 1000.0, 0, 'f', 0)
+                     .arg(state.maxVolts, 0, 'f', 2);
+  } else {
+    stream_msg = stream_check.message;
+    stream_invalid = true;
+  }
+  SetText(audio_validation_, stream_msg);
+  SetState(audio_validation_, "invalid", stream_invalid);
+  const auto set_stream_invalid = [&](QWidget* widget, bool invalid) {
+    SetState(widget, "invalid", !stream_locked && can_attempt && invalid);
+  };
+  set_stream_invalid(audio_rate_,
+                     stream_check.code == u"audio_sample_rate"_s ||
+                         stream_check.code == u"audio_bandwidth"_s);
+  set_stream_invalid(audio_codec_, stream_check.code == u"audio_bandwidth"_s);
+  set_stream_invalid(audio_volts_->parentWidget(),
+                     stream_check.code == u"tone_voltage"_s ||
+                         stream_check.code == u"tone_current"_s);
+  set_stream_invalid(audio_min_hz_->parentWidget(),
+                     stream_check.code == u"audio_frequency"_s);
+  const int audio_pct =
       st.active && st.totalDurationS > 0.0
           ? std::clamp(qRound(100.0 * st.elapsedS / st.totalDurationS), 0, 100)
-          : 0);
+          : 0;
+  if (audio_progress_->value() != audio_pct)
+    audio_progress_->setValue(audio_pct);
   SetText(audio_time_, st.active ? u"%1 / %2 s"_s.arg(st.elapsedS, 0, 'f', 1)
                                        .arg(st.totalDurationS, 0, 'f', 1)
                                  : u"0.0 / 0.0 s"_s);
@@ -1012,38 +1171,44 @@ void TonePage::refresh() {
           state.lastCommand.isEmpty() ? u"—"_s : state.lastCommand);
   SetText(feedback_, state.message);
   SetState(feedback_, "invalid", state.unknown);
+  feedback_->setVisible(!state.message.isEmpty());
 }
 
 void TonePage::setAppearance(const AppearanceTheme& theme) {
   const auto muted = theme.panelMuted(QColor(u"#66645c"_s)).name();
   const auto border = theme.frameBorderColor().name();
-  setStyleSheet(
+  const auto sheet =
       uR"(
     QWidget#tonePage QLabel { color: %1; font-size: 13px; }
-    QWidget#tonePage QLabel[toneRole="title"] { font-size: 22px; font-weight: bold; }
-    QWidget#tonePage QLabel[toneRole="heading"] { font-size: 15px; font-weight: bold; }
-    QWidget#tonePage QLabel[toneRole="melodyTitle"] { font-size: 14px; font-weight: bold; }
+    QWidget#tonePage QLabel[toneRole="title"] { font-size: 20px; font-weight: bold; }
+    QWidget#tonePage QLabel[toneRole="heading"] { font-size: 14px; font-weight: bold; }
+    QWidget#tonePage QLabel[toneRole="melodyTitle"] { font-size: 13px; font-weight: bold; }
     QWidget#tonePage QLabel[toneRole="muted"] { color: %2; font-size: 12px; }
-    QWidget#tonePage QLabel[toneRole="codeMuted"] { color: %2; font: 12px Consolas; }
+    QWidget#tonePage QLabel[toneRole="codeMuted"] { color: %2; font: 11px Consolas; }
     QWidget#tonePage QLabel[toneRole="channelValue"] { font-weight: bold; }
-    QWidget#tonePage QLabel[toneRole="budgetValue"] { font: bold 17px Consolas; }
+    QWidget#tonePage QLabel[toneRole="budgetValue"] { font: bold 15px Consolas; }
     QWidget#tonePage QLabel[toneRole="badge"],
     QWidget#tonePage QLabel[toneRole="commandBadge"],
     QWidget#tonePage QLabel[toneRole="pill"] { background: %3; border: 1px solid %4; border-radius: 4px; padding: 1px 5px; color: %2; font-size: 12px; }
     QWidget#tonePage QLabel[toneRole="commandBadge"], QWidget#tonePage QLabel[toneRole="pill"] { font: 11px Consolas; }
     QWidget#tonePage QFrame[toneRole="panel"] { background: %5; border: 1px solid %4; border-radius: 8px; }
+    QWidget#tonePage QFrame[toneRole="budgetStrip"] { background: %3; border-bottom-left-radius: 7px; border-bottom-right-radius: 7px; }
     QWidget#tonePage QFrame[toneRole="budgetCell"] { border-left: 1px solid %4; }
     QWidget#tonePage QFrame[toneRole="budgetCell"][stacked="true"] { border-left: 0; border-top: 1px solid %4; }
     QWidget#tonePage QFrame[toneRole="divider"] { background: %4; }
+    QWidget#tonePage QFrame[toneRole="inlineMsg"],
+    QWidget#tonePage QFrame[toneRole="telemetryBox"] { background: %3; border: 1px solid %4; border-radius: 6px; }
+    QWidget#tonePage QFrame[toneRole="inlineMsg"][invalid="true"] { border-color: %8; background: %6; }
     QWidget#tonePage QFrame[toneRole="banner"] { background: %3; border: 1px solid %4; border-radius: 6px; }
     QWidget#tonePage QFrame[toneRole="banner"][danger="true"],
     QWidget#tonePage QPushButton#toneEmergencyStop:enabled { background: %6; color: %7; border: 1px solid %8; }
     QWidget#tonePage QLabel[invalid="true"] { color: %7; }
     QWidget#tonePage QFrame[toneRole="field"] { border: 1px solid %4; border-radius: 5px; background: %5; }
     QWidget#tonePage QFrame[toneRole="field"][invalid="true"] { border-color: %8; background: %6; }
-    QWidget#tonePage QLineEdit { border: 1px solid transparent; background: transparent; padding: 2px 0; color: %1; font: 14px Consolas; }
+    QWidget#tonePage QLineEdit { border: 1px solid transparent; background: transparent; padding: 2px 0; color: %1; font: 13px Consolas; }
     QWidget#tonePage QLineEdit:focus { border-bottom-color: %9; }
-    QWidget#tonePage QComboBox { min-width: 68px; min-height: 25px; font-size: 13px; }
+    QWidget#tonePage QComboBox { min-width: 68px; min-height: 25px; padding: 2px 6px; font-size: 13px; }
+    QWidget#tonePage QComboBox[invalid="true"] { border-color: %8; background: %6; }
     QWidget#tonePage QPushButton { font-size: 13px; padding: 3px 9px; min-height: 19px; }
     QWidget#tonePage QPushButton[toneRole="key"] { font: 12px Consolas; min-height: 38px; padding: 2px 3px; }
     QWidget#tonePage QPushButton[toneRole="chip"] { font-size: 12px; min-height: 17px; padding: 1px 5px; }
@@ -1068,5 +1233,6 @@ void TonePage::setAppearance(const AppearanceTheme& theme) {
            theme.statusDangerBg().name(), theme.statusDangerInk().name(),
            theme.statusDangerBorder().name(), theme.accent().name(),
            theme.statusWarningBg().name(), theme.statusSuccessInk().name(),
-           theme.statusWarningInk().name()));
+           theme.statusWarningInk().name());
+  if (styleSheet() != sheet) setStyleSheet(sheet);
 }
