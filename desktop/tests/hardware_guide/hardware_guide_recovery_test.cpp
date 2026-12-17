@@ -10,6 +10,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTemporaryDir>
@@ -453,10 +454,25 @@ void CheckCalibrationPage(QApplication& app, Workbench& window,
   auto* calDlg = panel->findChild<QDialog*>("calibrationParamsDialog");
   RequireRecovery(calDlg && calDlg->isVisible(),
                   "calibration parameters modal opens");
+  auto* voltSpin = calDlg->findChild<QDoubleSpinBox*>(
+      "calibrationParam-calibration_voltage_v");
   auto* curSpin = calDlg->findChild<QDoubleSpinBox*>(
       "calibrationParam-calibration_current_a");
+  auto* resTargetSpin = calDlg->findChild<QDoubleSpinBox*>(
+      "calibrationParam-calibration_resistance_target_a");
   auto* spdSpin = calDlg->findChild<QDoubleSpinBox*>(
       "calibrationParam-calibration_speed_turns_s");
+  RequireRecovery(voltSpin && curSpin && resTargetSpin && spdSpin,
+                  "calibration dialog parameters must exist");
+  const int vY = voltSpin->mapTo(calDlg, QPoint{}).y();
+  const int cY = curSpin->mapTo(calDlg, QPoint{}).y();
+  const int rY = resTargetSpin->mapTo(calDlg, QPoint{}).y();
+  RequireRecovery(std::abs(vY - cY) <= 2 && std::abs(vY - rY) <= 2 &&
+                      voltSpin->mapTo(calDlg, QPoint{}).x() <
+                          curSpin->mapTo(calDlg, QPoint{}).x() &&
+                      curSpin->mapTo(calDlg, QPoint{}).x() <
+                          resTargetSpin->mapTo(calDlg, QPoint{}).x(),
+                  "calibration parameter dialog must use 3 columns in row 0");
   auto* applyBtn = calDlg->findChild<QPushButton*>("calibrationParamsApply");
   auto* resetBtn = calDlg->findChild<QPushButton*>("calibrationParamsReset");
   auto* note = calDlg->findChild<QLabel*>("muted");
@@ -555,11 +571,18 @@ void CheckCalibrationPage(QApplication& app, Workbench& window,
                              .simulatedSnapshot()["tables"]
                              .toObject()[key]
                              .toArray();
-      RequireRecovery(
-          table.size() == 256 && table[12].toInt() != 0 &&
-              p[key + "_enabled"] == 1 &&
-              panel->findChild<QWidget*>("calibrationCurve")->isVisible(),
-          "enabled table uses actual readback nodes");
+      auto* curve = panel->findChild<QWidget*>("calibrationCurve");
+      RequireRecovery(table.size() == 256 && table[12].toInt() != 0 &&
+                          p[key + "_enabled"] == 1 && curve &&
+                          curve->isVisible(),
+                      "enabled table uses actual readback nodes");
+      const QPointF center(curve->width() * 0.5, curve->height() * 0.5);
+      QMouseEvent hover(QEvent::MouseMove, center, curve->mapToGlobal(center),
+                        Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+      QApplication::sendEvent(curve, &hover);
+      app.processEvents();
+      RequireRecovery(!curve->grab().isNull(),
+                      "hovering 256-point curve renders readout cleanly");
       if (encoder && !screenshot.isEmpty())
         RequireRecovery(window.grab().save(screenshot),
                         "save native Qt screenshot");

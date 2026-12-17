@@ -53,8 +53,13 @@ QLabel#heading { color: @headingText@; font-size: 17px; font-weight: bold; }
 /* preview */
 QLabel#muted, QLabel#waveAlignment { color: @mutedText@; }
 QFrame#card, QFrame#waveTools, QWidget#channelPanel { background: @surface@; border: 1px solid @panelLine@; border-radius: 9px; }
-QPushButton[calibrationItem="true"] { background: transparent; border: 1px solid transparent; }
-QPushButton[calibrationItem="true"]:checked { background: @subtle@; border-color: @primary@; }
+QPushButton[calibrationItem="true"] { background: transparent; border: 1px solid transparent; border-left: 3px solid transparent; border-radius: 6px; }
+QPushButton[calibrationItem="true"]:hover { background: @controlHover@; }
+QPushButton[calibrationItem="true"]:checked { background: @subtle@; border-color: @panelLine@; border-left: 3px solid @primary@; }
+QFrame#calibrationItemDot { background: @mutedText@; border: 0; border-radius: 3px; }
+QFrame#calibrationItemDot[tone="done"] { background: @successInk@; }
+QFrame#calibrationItemDot[tone="partial"] { background: @warningInk@; }
+QFrame#guideProbeCard, QFrame#calibrationCurveEmpty { background: @subtle@; border: 1px solid @panelLine@; border-radius: 7px; }
 QLabel#calibrationTitle { color: @headingText@; font-size: 21px; font-weight: bold; }
 QFrame#summary { background: @summary@; border-radius: 9px; }
 QLabel#summaryValue { color: @summaryText@; font-weight: 600; font-size: 21px; }
@@ -146,11 +151,12 @@ QComboBox::down-arrow { image: url(@chevronImage@); width: 10px; height: 7px; }
 QFrame#spinControlCard, QFrame#spinKpiBar, QFrame#spinScopeCard {
     background: @surface@; border: 1px solid @panelLine@; border-radius: 9px; }
 QFrame#spinMetaBar { background: transparent; border: 0; }
-QFrame#spinScopeHead { background: transparent; border: 0; border-bottom: 1px solid @rowLine@; }
+QFrame#spinScopeHead { background: @headerSurface@; border: 0; border-bottom: 1px solid @rowLine@; border-top-left-radius: 9px; border-top-right-radius: 9px; }
 QFrame#spinScopeFoot { background: transparent; border: 0; border-top: 1px solid @rowLine@; }
 QFrame#spinLiveDot { background: @mutedText@; border: 0; border-radius: 3px; }
 QFrame#spinLiveDot[live="true"] { background: @successInk@; }
-QLabel#spinLegendText { color: @mutedText@; font-size: 13px; }
+QLabel#spinLegendText, QLabel#spinLegendErrorText { color: @mutedText@; font-size: 12px; }
+QLabel#spinScopeOfflineHint { background: @surface@; color: @mutedText@; border: 1px solid @panelLine@; border-radius: 7px; padding: 8px 14px; font-size: 13px; }
 QFrame#spinModeTrack, QFrame#spinOuterImplTrack {
     background: @insetSurface@; border: 1px solid @panelLine@; border-radius: 7px; }
 QFrame#spinDivider { background: @rowLine@; border: 0; }
@@ -218,8 +224,8 @@ QLabel#spinParamGroupTitle { color: @mutedText@; font-size: 14px; font-weight: n
 QLabel#spinParamNote { color: @mutedText@; font-size: 14px; }
 QWidget#spinParamGroup[inactive="true"] QLabel#spinParamGroupTitle,
 QWidget#spinParamGroup[inactive="true"] QLabel#spinCellLabel { color: @disabledText@; }
-QLabel#spinScopeTitle { color: @headingText@; font-size: 14px; font-weight: 500; }
-QLabel#spinScopeSample { color: @mutedText@; font-size: 14px; }
+QLabel#spinScopeTitle { color: @headingText@; font-size: 13px; font-weight: 600; }
+QLabel#spinScopeSample { color: @mutedText@; font-size: 13px; }
 QLabel#spinParamsSync[dirty="true"] {
     background: @warningBg@; color: @warningInk@; border-color: @warningBorder@; font-weight: 600; }
 QLabel#spinWarnTag {
@@ -255,8 +261,12 @@ QPushButton[spinOuterImpl="true"]:disabled {
 QPushButton[spinMiniSeg="true"] {
     background: @surface@; color: @controlText@; border: 1px solid @controlLine@;
     border-radius: 5px; padding: 2px 8px; min-height: 18px; font-size: 14px; }
+QPushButton[spinMiniSeg="true"][spinScopeBtn="true"] {
+    padding: 1px 6px; min-height: 18px; font-size: 12px; }
 QPushButton[spinMiniSeg="true"]:checked {
     background: @selection@; color: @selectionText@; border-color: @controlHoverLine@; font-weight: 600; }
+QPushButton[spinMiniSeg="true"]:disabled {
+    background: @disabledSurface@; color: @disabledText@; border-color: @disabledLine@; }
 QPushButton[spinPreset="true"] {
     background: transparent; color: @controlText@; border: 1px solid transparent;
     border-radius: 5px; padding: 2px 7px; min-height: 18px; font-size: 14px; }

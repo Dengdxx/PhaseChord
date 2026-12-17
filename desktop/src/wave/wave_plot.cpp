@@ -623,11 +623,13 @@ class TrackOverlayItem final : public QwtPlotItem {
 
     constexpr qreal margin_x = 8.0;
     constexpr qreal margin_y = 4.0;
-    constexpr qreal pad_x = 5.0;
+    constexpr qreal pad_x = 6.0;
     constexpr qreal pad_y = 2.0;
-    constexpr qreal radius = 3.0;
+    constexpr qreal radius = 4.0;
     QColor pill = backdrop_color_;
-    pill.setAlpha(215);
+    pill.setAlpha(210);
+    QColor outline = readout_color_;
+    outline.setAlpha(45);
 
     auto draw_badge = [&](const QString& text, const QFont& font,
                           const QColor& ink, bool align_right) {
@@ -637,18 +639,25 @@ class TrackOverlayItem final : public QwtPlotItem {
       const QFontMetricsF metrics(font);
       const qreal text_w = metrics.horizontalAdvance(text);
       const qreal text_h = metrics.height();
-      const qreal box_w = text_w + 2.0 * pad_x;
+      const qreal accent_w = !align_right ? 6.0 : 0.0;
+      const qreal box_w = text_w + 2.0 * pad_x + accent_w;
       const qreal box_h = text_h + 2.0 * pad_y;
       const qreal x = align_right ? (canvas_rect.right() - margin_x - box_w)
                                   : (canvas_rect.left() + margin_x);
       const qreal y = canvas_rect.top() + margin_y;
       const QRectF box(x, y, box_w, box_h);
-      painter->setPen(Qt::NoPen);
+      painter->setPen(QPen(outline, 1.0));
       painter->setBrush(pill);
       painter->drawRoundedRect(box, radius, radius);
+      if (!align_right) {
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(title_color_);
+        painter->drawRoundedRect(QRectF(x + 3.5, y + 3.0, 2.5, box_h - 6.0),
+                                 1.2, 1.2);
+      }
       painter->setFont(font);
       painter->setPen(ink);
-      painter->drawText(box.adjusted(pad_x, pad_y, -pad_x, -pad_y),
+      painter->drawText(box.adjusted(pad_x + accent_w, pad_y, -pad_x, -pad_y),
                         Qt::AlignLeft | Qt::AlignVCenter, text);
     };
 

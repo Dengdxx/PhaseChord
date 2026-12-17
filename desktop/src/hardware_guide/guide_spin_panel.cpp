@@ -600,9 +600,7 @@ struct GuideSpinPanel::Ui {
            (guide::isCurveExcitation(excitation) || lastRunWasCurve);
   }
 
-  double activeWindowSpanSec() const {
-    return showsCurveMetricsBar() ? scopeWindowSec : kWindowSpanSec;
-  }
+  double activeWindowSpanSec() const { return scopeWindowSec; }
 
   bool curveUnsupported() const {
     return isCurveModeActive() && !isSimulation && !infoReply.isEmpty() &&
@@ -976,6 +974,35 @@ struct GuideSpinPanel::Ui {
     return pts;
   }
 
+  void clearFreezeState() {
+    scopeFrozen = false;
+    frozenScopeHistory.clear();
+    if (scopeFreezeBtn) {
+      const QSignalBlocker b(scopeFreezeBtn);
+      scopeFreezeBtn->setChecked(false);
+      scopeFreezeBtn->setText(u"定格"_s);
+    }
+  }
+
+  void updateScopeMetricsLayout(int availableScopeWidth) {
+    if (!refMetGrid || !refTagBox || !refValBox || !errTrackToggleBtn) return;
+    const bool singleRow = availableScopeWidth >= 610;
+    if (singleRow == refMetricsSingleRow) return;
+    refMetricsSingleRow = singleRow;
+    refMetGrid->removeWidget(refTagBox);
+    refMetGrid->removeWidget(refValBox);
+    refMetGrid->removeWidget(errTrackToggleBtn);
+    if (singleRow) {
+      refMetGrid->addWidget(refTagBox, 0, 0);
+      refMetGrid->addWidget(refValBox, 0, 1);
+      refMetGrid->addWidget(errTrackToggleBtn, 0, 3);
+    } else {
+      refMetGrid->addWidget(refTagBox, 0, 0, 1, 2);
+      refMetGrid->addWidget(errTrackToggleBtn, 0, 3);
+      refMetGrid->addWidget(refValBox, 1, 0, 1, 4);
+    }
+  }
+
   void watchIdlePreviewEditor(QDoubleSpinBox* spin, QSlider* slider) {
     QObject::connect(spin, &QDoubleSpinBox::editingFinished, owner,
                      [this] { flushIdleScopePreview(); });
@@ -1003,11 +1030,63 @@ struct GuideSpinPanel::Ui {
     if (!isBusy() && !hasRunTrace) resetIdleScopePreview();
   }
 
+  QVector<ScopePoint> buildIdleStepHistory() const {
+    const double span = activeWindowSpanSec();
+    const double qNan = std::numeric_limits<double>::quiet_NaN();
+    const double period = std::max(0.5, stepPeriodSec);
+    const double half = period * 0.5;
+    const bool enc = encoderValid();
+    const bool imp = isImpedanceView();
+    const auto impDraft = impTargetDraft();
+    const double iqBase =
+        mode == guide::SpinMode::Current ? iqSpin->value() : qNan;
+    const double spdBase =
+        mode == guide::SpinMode::OpenLoop ? olDir * olSpeedRps
+        : imp ? impDraft.omegaRefRadS / kTwoPi
+              : (mode == guide::SpinMode::Outer &&
+                         outerCmd == guide::SpinOuterCmd::Velocity
+                     ? velDir * velSpeedRps
+                     : qNan);
+    const double posBase = imp ? impDraft.qRefRad / kTwoPi
+                               : ((mode == guide::SpinMode::Outer &&
+                                   outerCmd == guide::SpinOuterCmd::Position)
+                                      ? posMoveSpin->value()
+                                      : qNan);
+    // 生成方波阶跃角点，使切换往复激励与周期时在示波器上立即呈现阶跃虚线预览。
+    QVector<ScopePoint> pts;
+    const int steps = std::min(128, int(std::ceil(span / half)));
+    const double eps = 1e-4;
+    for (int k = 0; k < steps; ++k) {
+      const double t0 = k * half;
+      if (t0 > span) break;
+      const double t1 = std::min(span, (k + 1) * half);
+      const double sign = (k % 2 == 0) ? 1.0 : -1.0;
+      const double iqR = std::isfinite(iqBase) ? iqBase * sign : qNan;
+      const double spdR = enc && std::isfinite(spdBase) ? spdBase * sign : qNan;
+      const double posR = enc && std::isfinite(posBase) ? posBase * sign : qNan;
+      if (k > 0 && t0 > 0.0) {
+        pts.push_back({t0 - eps, 0.0, iqR, enc ? 0.0 : qNan, spdR,
+                       enc ? 0.0 : qNan, posR, false});
+      }
+      pts.push_back({t0, 0.0, iqR, enc ? 0.0 : qNan, spdR, enc ? 0.0 : qNan,
+                     posR, false});
+      if (t1 > t0 + eps) {
+        pts.push_back({t1 - eps, 0.0, iqR, enc ? 0.0 : qNan, spdR,
+                       enc ? 0.0 : qNan, posR, false});
+      }
+    }
+    return pts;
+  }
+
   void resetIdleScopePreview() {
     idlePreviewTimer->stop();
     pendingIdlePreview = false;
-    if (isCurveModeActive()) {
+    if (!connAvailable && !hasRunTrace && !scopeFrozen) {
+      scopeHistory.clear();
+    } else if (isCurveModeActive()) {
       scopeHistory = buildIdleCurveHistory();
+    } else if (excitation == guide::SpinExcitation::Step) {
+      scopeHistory = buildIdleStepHistory();
     } else {
       scopeHistory = {idleScopePoint()};
     }
@@ -1015,12 +1094,20 @@ struct GuideSpinPanel::Ui {
   }
 
   void refreshIdleScopePreview() {
-    if (isBusy() || hasRunTrace) return;
+    if (isBusy() || hasRunTrace || scopeFrozen) return;
+    if (!connAvailable) {
+      if (!scopeHistory.isEmpty()) {
+        scopeHistory.clear();
+      }
+      updateWavePlot(false);
+      return;
+    }
     const auto same = [](double a, double b) {
       return a == b || (std::isnan(a) && std::isnan(b));
     };
-    if (isCurveModeActive()) {
-      const auto next = buildIdleCurveHistory();
+    if (isCurveModeActive() || excitation == guide::SpinExcitation::Step) {
+      const auto next = isCurveModeActive() ? buildIdleCurveHistory()
+                                            : buildIdleStepHistory();
       if (scopeHistory.size() == next.size() &&
           std::equal(scopeHistory.begin(), scopeHistory.end(), next.begin(),
                      [&](const ScopePoint& a, const ScopePoint& b) {
@@ -1029,6 +1116,7 @@ struct GuideSpinPanel::Ui {
                               same(a.spdRef, b.spdRef) && same(a.pos, b.pos) &&
                               same(a.posRef, b.posRef);
                      })) {
+        updateOfflineHint();
         return;
       }
       scopeHistory = next;
@@ -1040,14 +1128,33 @@ struct GuideSpinPanel::Ui {
       const auto& old = scopeHistory.front();
       if (old.t == next.t && old.iq == next.iq && same(old.iqRef, next.iqRef) &&
           same(old.spd, next.spd) && same(old.spdRef, next.spdRef) &&
-          same(old.pos, next.pos) && same(old.posRef, next.posRef))
+          same(old.pos, next.pos) && same(old.posRef, next.posRef)) {
+        updateOfflineHint();
         return;
+      }
     }
     scopeHistory = {next};
     updateWavePlot(false);
   }
 
+  void updateOfflineHint() {
+    if (!scopeOfflineHint || !wavePlot) return;
+    const bool show = !connAvailable && !hasRunTrace && !scopeFrozen &&
+                      scopeHistory.isEmpty();
+    scopeOfflineHint->setVisible(show);
+    if (show) {
+      scopeOfflineHint->adjustSize();
+      const QSize hintSize = scopeOfflineHint->sizeHint();
+      const int x = std::max(8, (wavePlot->width() - hintSize.width()) / 2);
+      const int y = std::max(8, (wavePlot->height() - hintSize.height()) / 2);
+      scopeOfflineHint->move(x, y);
+      scopeOfflineHint->raise();
+    }
+  }
+
   void updateWavePlot(bool running) {
+    const auto& renderHistory = scopeFrozen ? frozenScopeHistory : scopeHistory;
+    const bool renderRunning = running && !scopeFrozen;
     const bool imp = isImpedanceView();
     const double spdScale = imp ? kTwoPi : 1.0;
     const double posScale = imp ? kTwoPi : 1.0;
@@ -1059,19 +1166,19 @@ struct GuideSpinPanel::Ui {
                             ? runOuterCmdVel
                             : (outerCmd == guide::SpinOuterCmd::Velocity);
     const double winSpan = activeWindowSpanSec();
-    const double endS = scopeHistory.isEmpty()
+    const double endS = renderHistory.isEmpty()
                             ? winSpan
-                            : std::max(winSpan, scopeHistory.last().t);
+                            : std::max(winSpan, renderHistory.last().t);
     const double startS = std::max(0.0, endS - winSpan);
-    auto first = scopeHistory.cbegin();
-    if (running) {
+    auto first = renderHistory.cbegin();
+    if (renderRunning) {
       first = std::lower_bound(
-          first, scopeHistory.cend(), wavePlot->liveDataStart(startS, endS),
+          first, renderHistory.cend(), wavePlot->liveDataStart(startS, endS),
           [](const ScopePoint& pt, double time) { return pt.t < time; });
       // 按画布线宽保留裁剪边界及前邻点；停机仍展开完整历史供回看。
-      if (first != scopeHistory.cbegin()) --first;
+      if (first != renderHistory.cbegin()) --first;
     }
-    const auto count = std::distance(first, scopeHistory.cend());
+    const auto count = std::distance(first, renderHistory.cend());
     QVector<QPointF> iqPts, iqRefPts, spdPts, spdRefPts, posPts, posRefPts,
         errPts;
     iqPts.reserve(count);
@@ -1095,39 +1202,43 @@ struct GuideSpinPanel::Ui {
     };
     const auto liveBounds =
         [&](int index) -> std::optional<std::pair<double, double>> {
-      if (!running || liveMin[index] > liveMax[index]) return std::nullopt;
+      if (!renderRunning || liveMin[index] > liveMax[index])
+        return std::nullopt;
       return std::pair<double, double>{liveMin[index], liveMax[index]};
     };
-    const qsizetype firstIndex = std::distance(scopeHistory.cbegin(), first);
+    const qsizetype firstIndex = std::distance(renderHistory.cbegin(), first);
     const double qNan = std::numeric_limits<double>::quiet_NaN();
-    for (qsizetype index = 0; index < scopeHistory.size(); ++index) {
-      const auto& pt = scopeHistory[index];
+    for (qsizetype index = 0; index < renderHistory.size(); ++index) {
+      const auto& pt = renderHistory[index];
       const double spd = pt.spd * spdScale;
       const double spdRef = pt.spdRef * spdScale;
       const double pos = pt.pos * posScale;
       const double posRef = pt.posRef * posScale;
-      if (running) {
+      const double iqRefShown = showRefTraces ? pt.iqRef : qNan;
+      const double spdRefShown = showRefTraces ? spdRef : qNan;
+      const double posRefShown = showRefTraces ? posRef : qNan;
+      if (renderRunning) {
         addLive(0, pt.iq);
-        addLive(1, pt.iqRef);
+        addLive(1, iqRefShown);
         addLive(2, spd);
-        addLive(3, spdRef);
+        addLive(3, spdRefShown);
         addLive(4, pos);
-        addLive(5, posRef);
+        addLive(5, posRefShown);
       }
       double err = qNan;
       if (showErr) {
         const double val = errVel ? pt.spd : pt.pos;
         const double ref = errVel ? pt.spdRef : pt.posRef;
         err = (std::isfinite(val) && std::isfinite(ref)) ? (val - ref) : qNan;
-        if (running) addLive(6, err);
+        if (renderRunning) addLive(6, err);
       }
       if (index < firstIndex) continue;
       iqPts.append({pt.t, pt.iq});
-      iqRefPts.append({pt.t, pt.iqRef});
+      iqRefPts.append({pt.t, iqRefShown});
       spdPts.append({pt.t, spd});
-      spdRefPts.append({pt.t, spdRef});
+      spdRefPts.append({pt.t, spdRefShown});
       posPts.append({pt.t, pos});
-      posRefPts.append({pt.t, posRef});
+      posRefPts.append({pt.t, posRefShown});
       if (showErr) errPts.append({pt.t, err});
     }
     QVector<WavePlotChannel> channels{
@@ -1163,13 +1274,15 @@ struct GuideSpinPanel::Ui {
       refreshCurveMetrics();
       curveMetricsTimer.start();
     }
-    wavePlot->setLiveWindow(std::move(channels), startS, endS, running);
+    wavePlot->setLiveWindow(std::move(channels), startS, endS, renderRunning);
+    updateOfflineHint();
   }
 
   void refreshScopeOverlays(bool replot = true) {
+    const auto& renderHistory = scopeFrozen ? frozenScopeHistory : scopeHistory;
     const ScopePoint* latest =
-        scopeHistory.isEmpty() ? nullptr : &scopeHistory.last();
-    const bool valid = connAvailable && latest != nullptr;
+        renderHistory.isEmpty() ? nullptr : &renderHistory.last();
+    const bool valid = (connAvailable || scopeFrozen) && latest != nullptr;
     const bool imp = isImpedanceView();
     const QString iqReadout = valid && std::isfinite(latest->iq)
                                   ? u"%1 A"_s.arg(latest->iq, 0, 'f', 2)
@@ -2295,18 +2408,24 @@ struct GuideSpinPanel::Ui {
       kpiGrid->addWidget(kpiVals[i], 1, i);
       kpiGrid->addWidget(kpiSubs[i], 2, i);
     }
+    runProgressBar = new QProgressBar;
+    runProgressBar->setObjectName(u"spinProgressBar"_s);
+    runProgressBar->setTextVisible(false);
+    runProgressBar->setFixedHeight(3);
+    runProgressBar->setRange(0, 1000);
+    kpiGrid->addWidget(runProgressBar, 3, 3);
     scopeCol->addWidget(kpiCard);
 
     auto* scopeCard = new QFrame;
     scopeCard->setObjectName(u"spinScopeCard"_s);
     auto* scopeLayout = new QVBoxLayout(scopeCard);
     scopeLayout->setContentsMargins(0, 0, 0, 0);
-    scopeLayout->setSpacing(4);
+    scopeLayout->setSpacing(2);
     auto* scopeHead = new QFrame;
     scopeHead->setObjectName(u"spinScopeHead"_s);
     auto* scopeHeadRow = new QHBoxLayout(scopeHead);
-    scopeHeadRow->setContentsMargins(12, 6, 12, 5);
-    scopeHeadRow->setSpacing(8);
+    scopeHeadRow->setContentsMargins(10, 4, 10, 4);
+    scopeHeadRow->setSpacing(6);
     liveDot = new QFrame;
     liveDot->setObjectName(u"spinLiveDot"_s);
     liveDot->setFixedSize(7, 7);
@@ -2318,48 +2437,51 @@ struct GuideSpinPanel::Ui {
     scopeHeadRow->addWidget(scopeSample);
     scopeHeadRow->addStretch();
 
-    auto* legendBox = new QWidget;
-    legendBox->setObjectName(u"spinScopeLegend"_s);
-    auto* legendRow = new QHBoxLayout(legendBox);
-    legendRow->setContentsMargins(0, 0, 0, 0);
-    legendRow->setSpacing(8);
-    struct LegendSpec {
-      const char16_t* text;
-      int colorIndex;
-      bool dashed;
-    };
-    const std::array<LegendSpec, 4> legendSpecs{{
-        {u"电流", 4, false},
-        {u"转速", 3, false},
-        {u"位置", 6, false},
-        {u"参考 (虚线)", -1, true},
-    }};
-    for (qsizetype i = 0; i < qsizetype(legendSpecs.size()); ++i) {
-      const auto& spec = legendSpecs[i];
-      auto* itemRow = new QHBoxLayout;
-      itemRow->setContentsMargins(0, 0, 0, 0);
-      itemRow->setSpacing(5);
-      const QColor initColor = spec.colorIndex >= 0
-                                   ? wavePlotChannelColor(spec.colorIndex)
-                                   : QColor("#716456");
-      auto* swatch = new LegendSwatch(spec.dashed, initColor);
-      legendSwatches[i] = {spec.colorIndex, spec.dashed, swatch};
-      itemRow->addWidget(swatch);
-      itemRow->addWidget(
-          MakeLabel(QString::fromUtf16(spec.text), u"spinLegendText"_s));
-      legendRow->addLayout(itemRow);
+    auto* winBox = new QHBoxLayout;
+    winBox->setContentsMargins(0, 0, 0, 0);
+    winBox->setSpacing(2);
+    refWinGroup = new QButtonGroup(owner);
+    for (int i = 0; i < 3; ++i) {
+      const int sec = kScopeWindowsSec[i];
+      auto* wb = new QPushButton(u"%1s"_s.arg(sec));
+      wb->setObjectName(u"spinRefWin%1"_s.arg(sec));
+      wb->setProperty("spinMiniSeg", true);
+      wb->setProperty("spinScopeBtn", true);
+      wb->setCheckable(true);
+      wb->setChecked(sec == 30);
+      refWinGroup->addButton(wb, sec);
+      refWinBtns[i] = wb;
+      winBox->addWidget(wb);
     }
-    errLegendWidget = new QWidget;
-    auto* errItemRow = new QHBoxLayout(errLegendWidget);
-    errItemRow->setContentsMargins(0, 0, 0, 0);
-    errItemRow->setSpacing(5);
-    auto* errSwatch = new LegendSwatch(false, wavePlotChannelColor(5));
-    legendSwatches[4] = {5, false, errSwatch};
-    errItemRow->addWidget(errSwatch);
-    errItemRow->addWidget(MakeLabel(u"误差"_s, u"spinLegendErrorText"_s));
-    errLegendWidget->hide();
-    legendRow->addWidget(errLegendWidget);
-    scopeHeadRow->addWidget(legendBox);
+    scopeHeadRow->addLayout(winBox);
+
+    auto* actionBox = new QHBoxLayout;
+    actionBox->setContentsMargins(0, 0, 0, 0);
+    actionBox->setSpacing(3);
+    scopeRefBtn = new QPushButton(u"参考线"_s);
+    scopeRefBtn->setObjectName(u"spinScopeRefBtn"_s);
+    scopeRefBtn->setProperty("spinMiniSeg", true);
+    scopeRefBtn->setProperty("spinScopeBtn", true);
+    scopeRefBtn->setCheckable(true);
+    scopeRefBtn->setChecked(true);
+    scopeRefBtn->setToolTip(u"显示或隐藏虚线参考轨迹"_s);
+    scopeFreezeBtn = new QPushButton(u"定格"_s);
+    scopeFreezeBtn->setObjectName(u"spinScopeFreezeBtn"_s);
+    scopeFreezeBtn->setProperty("spinMiniSeg", true);
+    scopeFreezeBtn->setProperty("spinScopeBtn", true);
+    scopeFreezeBtn->setCheckable(true);
+    scopeFreezeBtn->setChecked(false);
+    scopeFreezeBtn->setToolTip(u"冻结当前波形画面以便查验细节，后台采集继续"_s);
+    scopeClearBtn = new QPushButton(u"清空"_s);
+    scopeClearBtn->setObjectName(u"spinScopeClearBtn"_s);
+    scopeClearBtn->setProperty("spinMiniSeg", true);
+    scopeClearBtn->setProperty("spinScopeBtn", true);
+    scopeClearBtn->setEnabled(false);
+    scopeClearBtn->setToolTip(u"清空保留的试转波形记录并恢复预览"_s);
+    actionBox->addWidget(scopeRefBtn);
+    actionBox->addWidget(scopeFreezeBtn);
+    actionBox->addWidget(scopeClearBtn);
+    scopeHeadRow->addLayout(actionBox);
     scopeLayout->addWidget(scopeHead);
 
     impFeedbackBar = new QFrame;
@@ -2393,16 +2515,26 @@ struct GuideSpinPanel::Ui {
 
     refMetricsBar = new QFrame;
     refMetricsBar->setObjectName(u"spinRefMetricsBar"_s);
-    auto* refMetCol = new QVBoxLayout(refMetricsBar);
-    refMetCol->setContentsMargins(12, 2, 12, 2);
-    refMetCol->setSpacing(2);
-    auto* refMetTopRow = new QHBoxLayout;
-    refMetTopRow->setContentsMargins(0, 0, 0, 0);
-    refMetTopRow->setSpacing(6);
-    auto* refMetValRow = new QHBoxLayout;
-    refMetValRow->setContentsMargins(0, 0, 0, 0);
-    refMetValRow->setSpacing(10);
+    refMetGrid = new QGridLayout(refMetricsBar);
+    refMetGrid->setContentsMargins(10, 3, 10, 3);
+    refMetGrid->setHorizontalSpacing(6);
+    refMetGrid->setVerticalSpacing(2);
+
+    refTagBox = new QWidget;
+    auto* tagRow = new QHBoxLayout(refTagBox);
+    tagRow->setContentsMargins(0, 0, 0, 0);
+    tagRow->setSpacing(5);
     refTagLbl = MakeLabel(u"正弦 · 前馈开"_s, u"spinRefTag"_s);
+    refSatPill = MakeLabel(u"触及限幅"_s, u"spinImpFbPill"_s);
+    refSatPill->setProperty("tone", u"warn"_s);
+    refSatPill->hide();
+    tagRow->addWidget(refTagLbl);
+    tagRow->addWidget(refSatPill);
+
+    refValBox = new QWidget;
+    auto* valRow = new QHBoxLayout(refValBox);
+    valRow->setContentsMargins(0, 0, 0, 0);
+    valRow->setSpacing(8);
     refPeakLbl = MakeLabel(u"Peak --"_s, u"spinRefMetricPill"_s);
     refPeakLbl->setToolTip(u"稳态段绝对跟随误差峰值"_s);
     refRmsLbl = MakeLabel(u"RMS --"_s, u"spinRefMetricPill"_s);
@@ -2411,39 +2543,22 @@ struct GuideSpinPanel::Ui {
     refLagLbl->setToolTip(u"实测相对参考的基频相位滞后"_s);
     refAmpLbl = MakeLabel(u"幅比 --"_s, u"spinRefMetricPill"_s);
     refAmpLbl->setToolTip(u"实测相对参考的基频幅值比"_s);
-    refSatPill = MakeLabel(u"触及限幅"_s, u"spinImpFbPill"_s);
-    refSatPill->setProperty("tone", u"warn"_s);
-    refSatPill->hide();
-    refMetTopRow->addWidget(refTagLbl);
-    refMetTopRow->addWidget(refSatPill);
-    refMetTopRow->addStretch();
+    valRow->addWidget(refPeakLbl);
+    valRow->addWidget(refRmsLbl);
+    valRow->addWidget(refLagLbl);
+    valRow->addWidget(refAmpLbl);
 
-    refWinGroup = new QButtonGroup(owner);
-    for (int i = 0; i < 3; ++i) {
-      const int sec = kScopeWindowsSec[i];
-      auto* wb = new QPushButton(u"%1s"_s.arg(sec));
-      wb->setObjectName(u"spinRefWin%1"_s.arg(sec));
-      wb->setProperty("spinMiniSeg", true);
-      wb->setCheckable(true);
-      wb->setChecked(sec == 10);
-      refWinGroup->addButton(wb, sec);
-      refWinBtns[i] = wb;
-      refMetTopRow->addWidget(wb);
-    }
     errTrackToggleBtn = new QPushButton(u"误差轨"_s);
     errTrackToggleBtn->setObjectName(u"spinScopeErrBtn"_s);
     errTrackToggleBtn->setCheckable(true);
     errTrackToggleBtn->setChecked(false);
     errTrackToggleBtn->setToolTip(u"在底部叠加第 4 轨实时跟随误差放大图"_s);
-    refMetTopRow->addWidget(errTrackToggleBtn);
 
-    refMetValRow->addWidget(refPeakLbl);
-    refMetValRow->addWidget(refRmsLbl);
-    refMetValRow->addWidget(refLagLbl);
-    refMetValRow->addWidget(refAmpLbl);
-    refMetValRow->addStretch();
-    refMetCol->addLayout(refMetTopRow);
-    refMetCol->addLayout(refMetValRow);
+    refMetGrid->addWidget(refTagBox, 0, 0);
+    refMetGrid->addWidget(refValBox, 0, 1);
+    refMetGrid->setColumnStretch(2, 1);
+    refMetGrid->addWidget(errTrackToggleBtn, 0, 3);
+    refMetricsSingleRow = true;
     refMetricsBar->hide();
     scopeLayout->addWidget(refMetricsBar);
 
@@ -2452,28 +2567,74 @@ struct GuideSpinPanel::Ui {
     wavePlot->setCompact(true);
     wavePlot->setShowLegend(false);
     wavePlot->setMinimumHeight(328);
+    scopeOfflineHint = new QLabel(
+        u"未连接设备 · 请连接串口 / CAN 或切换到「模拟」显示波形与目标预览"_s,
+        wavePlot);
+    scopeOfflineHint->setObjectName(u"spinScopeOfflineHint"_s);
+    scopeOfflineHint->setAlignment(Qt::AlignCenter);
+    scopeOfflineHint->setWordWrap(true);
+    scopeOfflineHint->setAttribute(Qt::WA_TransparentForMouseEvents);
     scopeLayout->addWidget(wavePlot, 1);
 
     auto* scopeFoot = new QFrame;
     scopeFoot->setObjectName(u"spinScopeFoot"_s);
-    auto* footCol = new QVBoxLayout(scopeFoot);
-    footCol->setContentsMargins(12, 4, 12, 6);
-    footCol->setSpacing(4);
-    runProgressBar = new QProgressBar;
-    runProgressBar->setObjectName(u"spinProgressBar"_s);
-    runProgressBar->setTextVisible(false);
-    runProgressBar->setFixedHeight(4);
-    runProgressBar->setRange(0, 1000);
-    footCol->addWidget(runProgressBar);
-    auto* footRow = new QHBoxLayout;
-    footRow->setSpacing(10);
+    auto* footRow = new QHBoxLayout(scopeFoot);
+    footRow->setContentsMargins(10, 4, 10, 4);
+    footRow->setSpacing(8);
     progressLbl = new ElidedLabel(Qt::ElideRight);
     progressLbl->setObjectName(u"spinSubNote"_s);
     progressLbl->setFullText(u"待机 · 定时 5 s"_s);
-    limitMetaLbl = MakeLabel(u"2 A 限流 / 3 A 跳闸"_s, u"spinSubNote"_s);
     footRow->addWidget(progressLbl, 1);
+
+    auto* legendBox = new QWidget;
+    legendBox->setObjectName(u"spinScopeLegend"_s);
+    auto* legendRow = new QHBoxLayout(legendBox);
+    legendRow->setContentsMargins(0, 0, 0, 0);
+    legendRow->setSpacing(6);
+    struct LegendSpec {
+      const char16_t* text;
+      int colorIndex;
+      bool dashed;
+      const char16_t* tip;
+    };
+    const std::array<LegendSpec, 4> legendSpecs{{
+        {u"电流", 4, false, u""},
+        {u"转速", 3, false, u""},
+        {u"位置", 6, false, u""},
+        {u"参考", -1, true, u"虚线表示设定参考或目标轨迹"},
+    }};
+    for (qsizetype i = 0; i < qsizetype(legendSpecs.size()); ++i) {
+      const auto& spec = legendSpecs[i];
+      auto* itemRow = new QHBoxLayout;
+      itemRow->setContentsMargins(0, 0, 0, 0);
+      itemRow->setSpacing(4);
+      const QColor initColor = spec.colorIndex >= 0
+                                   ? wavePlotChannelColor(spec.colorIndex)
+                                   : QColor("#716456");
+      auto* swatch = new LegendSwatch(spec.dashed, initColor);
+      legendSwatches[i] = {spec.colorIndex, spec.dashed, swatch};
+      auto* lbl = MakeLabel(QString::fromUtf16(spec.text), u"spinLegendText"_s);
+      if (spec.tip && spec.tip[0] != u'\0') {
+        lbl->setToolTip(QString::fromUtf16(spec.tip));
+      }
+      itemRow->addWidget(swatch);
+      itemRow->addWidget(lbl);
+      legendRow->addLayout(itemRow);
+    }
+    errLegendWidget = new QWidget;
+    auto* errItemRow = new QHBoxLayout(errLegendWidget);
+    errItemRow->setContentsMargins(0, 0, 0, 0);
+    errItemRow->setSpacing(4);
+    auto* errSwatch = new LegendSwatch(false, wavePlotChannelColor(5));
+    legendSwatches[4] = {5, false, errSwatch};
+    errItemRow->addWidget(errSwatch);
+    errItemRow->addWidget(MakeLabel(u"误差"_s, u"spinLegendErrorText"_s));
+    errLegendWidget->hide();
+    legendRow->addWidget(errLegendWidget);
+    footRow->addWidget(legendBox);
+
+    limitMetaLbl = MakeLabel(u"2 A 限流 / 3 A 跳闸"_s, u"spinSubNote"_s);
     footRow->addWidget(limitMetaLbl);
-    footCol->addLayout(footRow);
     scopeLayout->addWidget(scopeFoot);
     scopeCol->addWidget(scopeCard, 1);
 
@@ -2548,6 +2709,7 @@ struct GuideSpinPanel::Ui {
                        mode = next;
                        hasRunTrace = false;
                        lastRunWasCurve = false;
+                       clearFreezeState();
                        if (mode != guide::SpinMode::Outer &&
                            guide::isCurveExcitation(excitation)) {
                          excitation = guide::SpinExcitation::Constant;
@@ -2626,7 +2788,9 @@ struct GuideSpinPanel::Ui {
               ? 0
               : size_t((it - kStepPeriods.begin() + 1) % kStepPeriods.size());
       stepPeriodSec = kStepPeriods[next];
-      refreshAll();
+      const bool plotUpdated = !isBusy() && !hasRunTrace && !scopeFrozen;
+      if (plotUpdated) resetIdleScopePreview();
+      refreshAll(!plotUpdated);
     });
 
     QObject::connect(refFfBtn, &QPushButton::toggled, owner, [this](bool on) {
@@ -2729,12 +2893,44 @@ struct GuideSpinPanel::Ui {
                        scopeWindowSec = double(sec);
                        curveMetricsTimer.invalidate();
                        refreshScopeSampleText();
-                       if (!isBusy() && !hasRunTrace && isCurveModeActive()) {
+                       if (!isBusy() && !hasRunTrace && !scopeFrozen &&
+                           (isCurveModeActive() ||
+                            excitation == guide::SpinExcitation::Step)) {
                          resetIdleScopePreview();
                        } else {
                          updateWavePlot(isBusy());
                        }
                      });
+
+    QObject::connect(scopeRefBtn, &QPushButton::toggled, owner,
+                     [this](bool checked) {
+                       showRefTraces = checked;
+                       updateWavePlot(isBusy());
+                     });
+
+    QObject::connect(scopeFreezeBtn, &QPushButton::toggled, owner,
+                     [this](bool checked) {
+                       if (checked) {
+                         scopeFrozen = true;
+                         frozenScopeHistory = scopeHistory;
+                         scopeFreezeBtn->setText(u"继续"_s);
+                       } else {
+                         scopeFrozen = false;
+                         frozenScopeHistory.clear();
+                         scopeFreezeBtn->setText(u"定格"_s);
+                       }
+                       refreshAll();
+                       updateWavePlot(isBusy());
+                     });
+
+    QObject::connect(scopeClearBtn, &QPushButton::clicked, owner, [this] {
+      if (isBusy()) return;
+      hasRunTrace = false;
+      lastRunWasCurve = false;
+      clearFreezeState();
+      resetIdleScopePreview();
+      refreshAll(false);
+    });
 
     QObject::connect(errTrackToggleBtn, &QPushButton::toggled, owner,
                      [this](bool checked) {
@@ -2742,13 +2938,15 @@ struct GuideSpinPanel::Ui {
                        updateWavePlot(isBusy());
                      });
 
-    QObject::connect(exciteGroup, &QButtonGroup::idClicked, owner,
-                     [this](int id) {
-                       if (isBusy()) return;
-                       excitation = id == 0 ? guide::SpinExcitation::Constant
-                                            : guide::SpinExcitation::Step;
-                       refreshAll();
-                     });
+    QObject::connect(
+        exciteGroup, &QButtonGroup::idClicked, owner, [this](int id) {
+          if (isBusy()) return;
+          excitation = id == 0 ? guide::SpinExcitation::Constant
+                               : guide::SpinExcitation::Step;
+          const bool plotUpdated = !isBusy() && !hasRunTrace && !scopeFrozen;
+          if (plotUpdated) resetIdleScopePreview();
+          refreshAll(!plotUpdated);
+        });
 
     QObject::connect(stepPeriodBtn, &QPushButton::clicked, owner, [this] {
       if (isBusy()) return;
@@ -2759,7 +2957,9 @@ struct GuideSpinPanel::Ui {
               ? 0
               : size_t((it - kStepPeriods.begin() + 1) % kStepPeriods.size());
       stepPeriodSec = kStepPeriods[next];
-      refreshAll();
+      const bool plotUpdated = !isBusy() && !hasRunTrace && !scopeFrozen;
+      if (plotUpdated) resetIdleScopePreview();
+      refreshAll(!plotUpdated);
     });
 
     QObject::connect(
@@ -3008,13 +3208,15 @@ struct GuideSpinPanel::Ui {
                        refreshAll();
                        notifyTargetChange();
                      });
-    QObject::connect(impExciteGroup, &QButtonGroup::idClicked, owner,
-                     [this](int id) {
-                       if (isBusy()) return;
-                       excitation = id == 0 ? guide::SpinExcitation::Constant
-                                            : guide::SpinExcitation::Step;
-                       refreshAll();
-                     });
+    QObject::connect(
+        impExciteGroup, &QButtonGroup::idClicked, owner, [this](int id) {
+          if (isBusy()) return;
+          excitation = id == 0 ? guide::SpinExcitation::Constant
+                               : guide::SpinExcitation::Step;
+          const bool plotUpdated = !isBusy() && !hasRunTrace && !scopeFrozen;
+          if (plotUpdated) resetIdleScopePreview();
+          refreshAll(!plotUpdated);
+        });
     QObject::connect(impStepPeriodBtn, &QPushButton::clicked, owner, [this] {
       if (isBusy()) return;
       auto it =
@@ -3024,7 +3226,9 @@ struct GuideSpinPanel::Ui {
               ? 0
               : size_t((it - kStepPeriods.begin() + 1) % kStepPeriods.size());
       stepPeriodSec = kStepPeriods[next];
-      refreshAll();
+      const bool plotUpdated = !isBusy() && !hasRunTrace && !scopeFrozen;
+      if (plotUpdated) resetIdleScopePreview();
+      refreshAll(!plotUpdated);
     });
     QObject::connect(openBenchBtn, &QPushButton::clicked, owner, [this] {
       if (benchDialog) benchDialog->open();
@@ -4067,9 +4271,10 @@ struct GuideSpinPanel::Ui {
     refTagLbl->setText(u"%1 · %2"_s.arg(typeName, ffTag));
 
     guide::RefCurveMetrics m;
-    if (useRun && !scopeHistory.isEmpty()) {
+    const auto& activeHist = scopeFrozen ? frozenScopeHistory : scopeHistory;
+    if (useRun && !activeHist.isEmpty()) {
       const double winSpan = activeWindowSpanSec();
-      const double endS = std::max(winSpan, scopeHistory.last().t);
+      const double endS = std::max(winSpan, activeHist.last().t);
       const double startS = std::max(0.0, endS - winSpan);
       const double sampleFloor = std::max(startS, runMetricsStartSec);
       constexpr double kFfToggleSettleSec = 0.25;
@@ -4077,8 +4282,8 @@ struct GuideSpinPanel::Ui {
                                      ? (runMetricsStartSec + kFfToggleSettleSec)
                                      : refCurve.rampSec;
       QVector<guide::RefCurveSample> samples;
-      samples.reserve(scopeHistory.size());
-      for (const auto& pt : scopeHistory) {
+      samples.reserve(activeHist.size());
+      for (const auto& pt : activeHist) {
         if (pt.t < sampleFloor - 1e-9) continue;
         samples.push_back({pt.t, isVel ? pt.spd : pt.pos,
                            isVel ? pt.spdRef : pt.posRef, pt.limited});
@@ -4154,18 +4359,41 @@ struct GuideSpinPanel::Ui {
     if (liveDot) {
       PolishProp(liveDot, "live", isBusy() && connAvailable);
     }
-    scopeTitle->setText(
+    QString titleText =
         !connAvailable ? (hasRunTrace ? u"连接断开 · 保留记录"_s : u"未连接"_s)
         : unknownOut || phase == guide::SpinPhase::Uncertain
             ? u"输出未知 · 保留记录"_s
         : isBusy()    ? u"运行记录"_s
         : hasRunTrace ? u"上次运行"_s
-                      : u"待机预览"_s);
+                      : u"待机预览"_s;
+    if (scopeFrozen) titleText += u" · 已定格"_s;
+    scopeTitle->setText(titleText);
+    if (refWinGroup) {
+      const QSignalBlocker b(refWinGroup);
+      if (auto* wb = refWinGroup->button(int(std::lround(scopeWindowSec)))) {
+        wb->setChecked(true);
+      }
+    }
+    if (scopeFreezeBtn) {
+      scopeFreezeBtn->setEnabled(isBusy() || hasRunTrace || scopeFrozen ||
+                                 !scopeHistory.isEmpty());
+    }
+    if (scopeClearBtn) {
+      scopeClearBtn->setEnabled(!isBusy() && (hasRunTrace || scopeFrozen));
+    }
+    if (runProgressBar) {
+      runProgressBar->setVisible(!imp && durationMode ==
+                                             guide::SpinDurationMode::Timed);
+    }
     refreshScopeSampleText();
     if (!isBusy() && !hasRunTrace) {
       refreshIdleStatus();
     }
     if (refreshOverlays) refreshScopeOverlays();
+    updateOfflineHint();
+    if (scopePane && scopePane->width() > 0) {
+      updateScopeMetricsLayout(scopePane->width());
+    }
   }
 
   void refreshScopeSampleText() {
@@ -4411,6 +4639,12 @@ struct GuideSpinPanel::Ui {
     rootLayout->setStretchFactor(ctrlCard, narrow ? 0 : 46);
     rootLayout->setStretchFactor(scopePane, narrow ? 1 : 54);
     ctrlCard->setMinimumWidth(ctrl_min);
+    const int rightWidth =
+        narrow ? availableWidth
+               : std::max(0, availableWidth -
+                                 std::max(ctrl_min, availableWidth * 46 / 100) -
+                                 16);
+    if (rightWidth > 0) updateScopeMetricsLayout(rightWidth);
     if (changed) owner->updateGeometry();
   }
 
@@ -4598,7 +4832,15 @@ struct GuideSpinPanel::Ui {
   QLabel* refSatPill = nullptr;
   QButtonGroup* refWinGroup = nullptr;
   std::array<QPushButton*, 3> refWinBtns{};
+  QPushButton* scopeRefBtn = nullptr;
+  QPushButton* scopeFreezeBtn = nullptr;
+  QPushButton* scopeClearBtn = nullptr;
   QPushButton* errTrackToggleBtn = nullptr;
+  QGridLayout* refMetGrid = nullptr;
+  QWidget* refTagBox = nullptr;
+  QWidget* refValBox = nullptr;
+  bool refMetricsSingleRow = true;
+  QLabel* scopeOfflineHint = nullptr;
   WavePlot* wavePlot = nullptr;
   QProgressBar* runProgressBar = nullptr;
   ElidedLabel* progressLbl = nullptr;
@@ -4637,7 +4879,9 @@ struct GuideSpinPanel::Ui {
   int impRenewHz = 50;
   guide::SpinRefCurveConfig refCurve;
   QString refPresetId = u"std"_s;
-  double scopeWindowSec = 10.0;
+  double scopeWindowSec = 30.0;
+  bool showRefTraces = true;
+  bool scopeFrozen = false;
   bool showErrorTrack = false;
   bool lastRunWasCurve = false;
   bool runWasCurve = false;
@@ -4655,6 +4899,7 @@ struct GuideSpinPanel::Ui {
   QJsonObject statusReply;
   QJsonObject readinessReply;
   QVector<ScopePoint> scopeHistory;
+  QVector<ScopePoint> frozenScopeHistory;
   QTimer* redrawTimer = nullptr;
   bool pendingRedraw = false;
   QTimer* idlePreviewTimer = nullptr;
@@ -4665,10 +4910,15 @@ struct GuideSpinPanel::Ui {
   bool telemetryFaulted = false;
 };
 
-GuideSpinPanel::GuideSpinPanel(QWidget* parent)
-    : QWidget(parent), ui_(std::make_unique<Ui>(this)) {}
+GuideSpinPanel::GuideSpinPanel(QWidget* parent) : QWidget(parent) {
+  ui_ = std::make_unique<Ui>(this);
+  if (ui_ && ui_->wavePlot) ui_->wavePlot->installEventFilter(this);
+}
 
-GuideSpinPanel::~GuideSpinPanel() = default;
+GuideSpinPanel::~GuideSpinPanel() {
+  if (ui_ && ui_->wavePlot) ui_->wavePlot->removeEventFilter(this);
+  ui_.reset();
+}
 void GuideSpinPanel::selectMode(guide::SpinMode mode) {
   if (!ui_ || ui_->isBusy()) return;
   if (auto* button = ui_->modeGroup->button(static_cast<int>(mode)))
@@ -4943,6 +5193,7 @@ void GuideSpinPanel::setSpinPhase(guide::SpinPhase phase,
   } else if (phase == guide::SpinPhase::Running) {
     if (ui_->redrawTimer) ui_->redrawTimer->stop();
     ui_->pendingRedraw = false;
+    ui_->clearFreezeState();
     ui_->activeSampleRateHz = 0;
     ui_->hasLatestTelemetry = false;
     ui_->hasRunTrace = true;
@@ -5013,6 +5264,13 @@ void GuideSpinPanel::setAvailableWidth(int width) {
   if (!ui_) return;
   ui_->hostWidth = width;
   ui_->updateResponsiveLayout(width);
+}
+
+bool GuideSpinPanel::eventFilter(QObject* watched, QEvent* event) {
+  if (ui_ && watched == ui_->wavePlot && event->type() == QEvent::Resize) {
+    ui_->updateOfflineHint();
+  }
+  return QWidget::eventFilter(watched, event);
 }
 
 void GuideSpinPanel::resizeEvent(QResizeEvent* event) {

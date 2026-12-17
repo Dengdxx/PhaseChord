@@ -569,6 +569,27 @@ QIcon SectionIcon(int index, const AppearanceTheme& theme) {
   return icon;
 }
 
+// 为板卡测量点的文字卡片左侧绘制红/黑表笔双色指示条。
+class ProbeIndicatorStrip : public QWidget {
+ public:
+  explicit ProbeIndicatorStrip(QWidget* parent = nullptr) : QWidget(parent) {
+    setFixedWidth(6);
+  }
+
+ protected:
+  void paintEvent(QPaintEvent*) override {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const int h = height();
+    const int half = std::max(4, (h - 4) / 2);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(u"#c84b42"_s));
+    painter.drawRoundedRect(QRectF(0, 1, 4, half), 2, 2);
+    painter.setBrush(QColor(u"#2b302c"_s));
+    painter.drawRoundedRect(QRectF(0, h - half - 1, 4, half), 2, 2);
+  }
+};
+
 using guide::FindPowerMeta;
 }  // namespace
 
@@ -635,28 +656,28 @@ struct HardwareGuidePage::Ui {
     title_col->addWidget(region);
     title_col->addWidget(task_title);
     detail_heading->addLayout(title_col, 1);
+    measurement_label = Line(u"测项"_s, u"muted"_s);
+    detail_heading->addWidget(measurement_label, 0, Qt::AlignVCenter);
+    measurements = new QComboBox;
+    measurements->setObjectName(u"guideMeasurements"_s);
+    measurements->setSizeAdjustPolicy(
+        QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    measurements->setMinimumContentsLength(10);
+    detail_heading->addWidget(measurements, 0, Qt::AlignVCenter);
     detail_layout->addLayout(detail_heading);
     QObject::connect(back, &QPushButton::clicked, owner, [this] { goBack(); });
 
     stage_panel = Card();
     stage_panel->setObjectName(u"card"_s);
     auto* stage_layout = new QVBoxLayout(stage_panel);
-    stage_layout->setContentsMargins(18, 16, 18, 16);
-    stage_layout->setSpacing(12);
+    stage_layout->setContentsMargins(16, 12, 16, 12);
+    stage_layout->setSpacing(10);
 
     auto* header_row = new QHBoxLayout;
     header_row->setSpacing(8);
     method_heading = Line(u"本项检查"_s, u"heading"_s);
     header_row->addWidget(method_heading);
     header_row->addStretch();
-    measurement_label = Line(u"测项"_s, u"muted"_s);
-    header_row->addWidget(measurement_label);
-    measurements = new QComboBox;
-    measurements->setObjectName(u"guideMeasurements"_s);
-    measurements->setSizeAdjustPolicy(
-        QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    measurements->setMinimumContentsLength(10);
-    header_row->addWidget(measurements);
     reference_toggle = new QToolButton;
     reference_toggle->setObjectName(u"guideReferenceToggle"_s);
     reference_toggle->setText(u"查看参考板图"_s);
@@ -690,7 +711,7 @@ struct HardwareGuidePage::Ui {
 
     detail = new BoardView(guide);
     detail->setObjectName(u"guideDetail"_s);
-    detail->setFixedHeight(246);
+    detail->setFixedHeight(216);
     detail->setAccessibleName(u"板卡局部与探头位置"_s);
 
     board_area = Card(u"guideBoardBox"_s);
@@ -721,11 +742,17 @@ struct HardwareGuidePage::Ui {
     board_layout->addWidget(board_notice);
     stage_layout->addWidget(board_area);
 
+    probe_card = Card(u"guideProbeCard"_s);
+    auto* probe_row = new QHBoxLayout(probe_card);
+    probe_row->setContentsMargins(10, 8, 12, 8);
+    probe_row->setSpacing(8);
+    probe_row->addWidget(new ProbeIndicatorStrip(probe_card));
     probe_details = Line({}, u"guideProbeDetails"_s);
     probe_details->setWordWrap(true);
+    probe_row->addWidget(probe_details, 1);
     instructions = Line({}, u"guideInstructions"_s);
     instructions->setWordWrap(true);
-    stage_layout->addWidget(probe_details);
+    stage_layout->addWidget(probe_card);
     stage_layout->addWidget(instructions);
 
     reference_box = Card(u"guideSubtleBox"_s);
@@ -988,7 +1015,9 @@ struct HardwareGuidePage::Ui {
         detail->setAccessibleDescription(probe_details->text() + u"\n"_s +
                                          instructions->text());
       }
-      probe_details->setVisible(!probe_details->text().isEmpty());
+      const bool show_probe = !probe_details->text().isEmpty();
+      probe_details->setVisible(show_probe);
+      if (probe_card) probe_card->setVisible(show_probe);
 
       QStringList refLines;
       const auto limits = task->bench[u"limitations"_s].toString();
@@ -1147,6 +1176,7 @@ struct HardwareGuidePage::Ui {
   BoardView* detail = nullptr;
   QLabel* region = nullptr;
   QLabel* face = nullptr;
+  QFrame* probe_card = nullptr;
   QLabel* probe_details = nullptr;
   QLabel* instructions = nullptr;
   int current = -1;

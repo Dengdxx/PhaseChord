@@ -15,7 +15,9 @@
 #include <QLineEdit>
 #include <QLocale>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QSignalBlocker>
@@ -226,14 +228,46 @@ class TablePlot : public QWidget {
   TablePlot() {
     setMinimumHeight(135);
     setMaximumHeight(150);
+    setMouseTracking(true);
     setObjectName("calibrationCurve");
   }
   QJsonArray nodes;
   QColor lineColor = AppearanceTheme{}.accent();
   double scale = 0;
   bool encoder = false;
+  int hoverIndex = -1;
 
  protected:
+  void mouseMoveEvent(QMouseEvent* event) override {
+    if (nodes.size() == 256) {
+      const QRectF area = QRectF(rect()).adjusted(58, 23, -21, -22);
+      if (area.width() > 0 && area.contains(event->position())) {
+        const double ratio = std::clamp(
+            (event->position().x() - area.left()) / area.width(), 0.0, 1.0);
+        const int next = std::clamp(int(std::lround(ratio * 255.0)), 0, 255);
+        if (next != hoverIndex) {
+          hoverIndex = next;
+          update();
+        }
+        QWidget::mouseMoveEvent(event);
+        return;
+      }
+    }
+    if (hoverIndex >= 0) {
+      hoverIndex = -1;
+      update();
+    }
+    QWidget::mouseMoveEvent(event);
+  }
+
+  void leaveEvent(QEvent* event) override {
+    if (hoverIndex >= 0) {
+      hoverIndex = -1;
+      update();
+    }
+    QWidget::leaveEvent(event);
+  }
+
   void paintEvent(QPaintEvent*) override {
     if (nodes.size() != 256) return;
     QPainter p(this);
@@ -241,13 +275,28 @@ class TablePlot : public QWidget {
     if (area.width() <= 0) return;
     const auto mid = area.center().y();
     const auto amp = area.height() / 2;
+    const double denom = encoder ? 127.0 : 32767.0;
     p.setPen(palette().text().color());
     p.drawText(2, 15, encoder ? u"角度校正量 / °"_s : u"补偿电流 / mA"_s);
-    p.drawText(QRectF(0, 0, width() - 2, 20), Qt::AlignRight | Qt::AlignVCenter,
-               u"机械角度 · 256 点"_s);
+    if (hoverIndex >= 0 && hoverIndex < nodes.size()) {
+      const double deg = hoverIndex * 360.0 / 256.0;
+      const double val = scale * nodes[hoverIndex].toInt() / denom;
+      const QString readout = u"θ = %1° (#%2) · %3%4 %5"_s.arg(deg, 0, 'f', 1)
+                                  .arg(hoverIndex)
+                                  .arg(val >= 0 ? u"+"_s : u""_s)
+                                  .arg(val, 0, 'f', encoder ? 2 : 1)
+                                  .arg(encoder ? u"°"_s : u"mA"_s);
+      p.setPen(lineColor);
+      p.drawText(QRectF(0, 0, width() - 2, 20),
+                 Qt::AlignRight | Qt::AlignVCenter, readout);
+    } else {
+      p.drawText(QRectF(0, 0, width() - 2, 20),
+                 Qt::AlignRight | Qt::AlignVCenter, u"机械角度 · 256 点"_s);
+    }
     for (int i = -1; i <= 1; ++i) {
       const double y = mid - i * amp;
-      p.setPen(palette().midlight().color());
+      p.setPen(i == 0 ? QPen(palette().mid().color(), 1, Qt::DashLine)
+                      : QPen(palette().midlight().color(), 1));
       p.drawLine(QPointF(area.left(), y), QPointF(area.right(), y));
       p.setPen(palette().text().color());
       p.drawText(QRectF(0, y - 10, 52, 20), Qt::AlignRight | Qt::AlignVCenter,
@@ -265,12 +314,30 @@ class TablePlot : public QWidget {
     for (int i = 0; i <= nodes.size(); ++i)
       points << QPointF(
           area.left() + area.width() * i / nodes.size(),
-          mid - (scale == 0 ? 0
-                            : amp * nodes[i % nodes.size()].toInt() /
-                                  (encoder ? 127. : 32767.)));
+          mid -
+              (scale == 0 ? 0 : amp * nodes[i % nodes.size()].toInt() / denom));
     p.setRenderHint(QPainter::Antialiasing);
+    QPolygonF fillPoly;
+    fillPoly << QPointF(area.left(), mid) << points
+             << QPointF(area.right(), mid);
+    QColor fill = lineColor;
+    fill.setAlpha(24);
+    p.setPen(Qt::NoPen);
+    p.setBrush(fill);
+    p.drawPolygon(fillPoly);
+    p.setBrush(Qt::NoBrush);
     p.setPen(QPen(lineColor, 2));
     p.drawPolyline(points);
+    if (hoverIndex >= 0 && hoverIndex < nodes.size()) {
+      const double hx = area.left() + area.width() * hoverIndex / nodes.size();
+      const double hy =
+          mid - (scale == 0 ? 0 : amp * nodes[hoverIndex].toInt() / denom);
+      p.setPen(QPen(lineColor, 1, Qt::DotLine));
+      p.drawLine(QPointF(hx, area.top()), QPointF(hx, area.bottom()));
+      p.setPen(QPen(palette().base().color(), 1.5));
+      p.setBrush(lineColor);
+      p.drawEllipse(QPointF(hx, hy), 3.5, 3.5);
+    }
   }
 };
 }  // namespace
@@ -280,6 +347,7 @@ struct GuideCalibrationPanel::Ui {
   int index = 2;
   QBoxLayout* columns;
   QButtonGroup* list;
+  std::array<QFrame*, 4> itemDots;
   std::array<QLabel*, 4> states;
   std::array<QLabel*, 3> metricNames, metricValues;
   QLabel *title, *ready, *description, *setup, *effectLabel, *storage;
@@ -307,6 +375,7 @@ struct GuideCalibrationPanel::Ui {
   QLabel* faultText;
   QPushButton* clear;
   TablePlot* plot;
+  QFrame* plotEmpty;
   QJsonObject snapshot, saved, parameters, device;
   QJsonValue snapshotUid, snapshotSource;
   QHash<QString, QString> lastReadbacks;
@@ -360,10 +429,17 @@ struct GuideCalibrationPanel::Ui {
       b->setProperty("calibrationItem", true);
       auto* line = new QHBoxLayout(b);
       line->setContentsMargins(9, 3, 9, 3);
-      line->setSpacing(10);
+      line->setSpacing(8);
+      auto* dot = new QFrame;
+      dot->setObjectName(u"calibrationItemDot"_s);
+      dot->setFixedSize(7, 7);
+      dot->setProperty("tone", u"idle"_s);
+      dot->setAttribute(Qt::WA_TransparentForMouseEvents);
+      states[i] = label({}, "muted");
+      itemDots[i] = dot;
+      line->addWidget(dot);
       line->addWidget(label(item.title));
       line->addStretch();
-      states[i] = label({}, "muted");
       line->addWidget(states[i]);
       for (auto* child : b->findChildren<QLabel*>())
         child->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -401,6 +477,14 @@ struct GuideCalibrationPanel::Ui {
     box->addWidget(values);
     plot = new TablePlot;
     box->addWidget(plot);
+    plotEmpty = card("guideSubtleBox");
+    plotEmpty->setObjectName(u"calibrationCurveEmpty"_s);
+    auto* emptyRow = new QHBoxLayout(plotEmpty);
+    emptyRow->setContentsMargins(12, 10, 12, 10);
+    emptyRow->addWidget(label(
+        u"256 点表尚未启用或读回 · 执行标定或读取 RAM 后显示曲线"_s, "muted"));
+    plotEmpty->hide();
+    box->addWidget(plotEmpty);
     box->addSpacing(6);
     box->addWidget(label(u"执行条件"_s, "heading"));
     setup = label({});
@@ -448,13 +532,13 @@ struct GuideCalibrationPanel::Ui {
     paramsDialog = new QDialog(panel);
     paramsDialog->setObjectName(u"calibrationParamsDialog"_s);
     paramsDialog->setWindowTitle(u"标定参数"_s);
-    paramsDialog->resize(500, 340);
+    paramsDialog->resize(560, 290);
     auto* dlgLayout = new QVBoxLayout(paramsDialog);
     paramsNote = new ElidedLabel(Qt::ElideRight);
     paramsNote->setObjectName(u"muted"_s);
     dlgLayout->addWidget(paramsNote);
     auto* dlgGrid = new QGridLayout;
-    dlgGrid->setHorizontalSpacing(14);
+    dlgGrid->setHorizontalSpacing(12);
     dlgGrid->setVerticalSpacing(10);
     for (int i = 0; i < int(kCalParamSpecs.size()); ++i) {
       const auto& spec = kCalParamSpecs[i];
@@ -496,11 +580,12 @@ struct GuideCalibrationPanel::Ui {
                          paramDraft.insert(key, val);
                          syncParamsDialogUi(false);
                        });
-      dlgGrid->addWidget(cell, i / 2, i % 2);
+      dlgGrid->addWidget(cell, i / 3, i % 3);
       paramWidgets.push_back({spec, spin, ctrlFrame});
     }
     dlgGrid->setColumnStretch(0, 1);
     dlgGrid->setColumnStretch(1, 1);
+    dlgGrid->setColumnStretch(2, 1);
     dlgLayout->addLayout(dlgGrid);
     dlgLayout->addStretch();
     auto* dlgFoot = new QHBoxLayout;
@@ -714,8 +799,32 @@ struct GuideCalibrationPanel::Ui {
             : QString{};
     effectLabel->setVisible(!effectText.isEmpty());
     effectLabel->setText(effectText);
-    for (int i = 0; i < int(items.size()); ++i)
+    for (int i = 0; i < int(items.size()); ++i) {
       states[i]->setText(summary(i, p));
+      QString tone = u"idle"_s;
+      if (available && !p.isEmpty()) {
+        if (i == 0) {
+          const int mask = p["current_zero_valid_mask"].toInt();
+          tone = mask == 7 ? u"done"_s : (mask > 0 ? u"partial"_s : u"idle"_s);
+        } else if (i == 1) {
+          const bool hasR = p["phase_resistance_ohm"].toDouble() > 0;
+          const bool hasL = p["phase_inductance_h"].toDouble() > 0;
+          tone = (hasR && hasL) ? u"done"_s : (hasR ? u"partial"_s : u"idle"_s);
+        } else if (i == 2) {
+          if (p["commutation_calibrated"].toInt()) {
+            tone = p["encoder_correction_enabled"].toInt() ? u"done"_s
+                                                           : u"partial"_s;
+          }
+        } else if (p["cogging_enabled"].toInt()) {
+          tone = u"done"_s;
+        }
+      }
+      if (itemDots[i] && itemDots[i]->property("tone") != tone) {
+        itemDots[i]->setProperty("tone", tone);
+        itemDots[i]->style()->unpolish(itemDots[i]);
+        itemDots[i]->style()->polish(itemDots[i]);
+      }
+    }
     auto metric = [&](int i, const QString& name, const QString& key,
                       const QString& unit = {}, double factor = 1,
                       bool valid = true) {
@@ -754,8 +863,11 @@ struct GuideCalibrationPanel::Ui {
     plot->scale = enc ? p["encoder_correction_scale_turns"].toDouble() * 360
                       : p["cogging_scale_a"].toDouble() * 1000;
     plot->encoder = enc;
-    plot->setVisible((enc || index == 3) && p[key + "_enabled"].toInt() &&
-                     plot->nodes.size() == 256);
+    const bool showPlot = (enc || index == 3) && p[key + "_enabled"].toInt() &&
+                          plot->nodes.size() == 256;
+    plot->hoverIndex = -1;
+    plot->setVisible(showPlot);
+    plotEmpty->setVisible((enc || index == 3) && !showPlot);
     plot->update();
     refreshState();
   }

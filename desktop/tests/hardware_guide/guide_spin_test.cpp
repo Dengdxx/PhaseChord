@@ -3629,6 +3629,115 @@ void TestRefCurveMetricsResetOnLiveFfToggle() {
       "idle ff toggle must not overwrite finished run tag or metrics");
 }
 
+void TestScopeHeaderOfflineRefFreezeAndClear() {
+  GuideSpinPanel panel;
+  panel.resize(1200, 760);
+  panel.show();
+  QApplication::processEvents();
+
+  const auto curveNamed = [&](const QString& title) -> const QwtPlotCurve* {
+    for (const auto* plot : panel.findChildren<QwtPlot*>()) {
+      for (const auto* item : plot->itemList(QwtPlotItem::Rtti_PlotCurve)) {
+        if (item->title().text() == title)
+          return static_cast<const QwtPlotCurve*>(item);
+      }
+    }
+    return nullptr;
+  };
+  auto* offlineHint = panel.findChild<QLabel*>(u"spinScopeOfflineHint"_s);
+  auto* refBtn = panel.findChild<QPushButton*>(u"spinScopeRefBtn"_s);
+  auto* freezeBtn = panel.findChild<QPushButton*>(u"spinScopeFreezeBtn"_s);
+  auto* clearBtn = panel.findChild<QPushButton*>(u"spinScopeClearBtn"_s);
+  auto* scopeTitle = panel.findChild<QLabel*>(u"spinScopeTitle"_s);
+  auto* iqCurve = curveNamed(u"电流 Iq"_s);
+  auto* iqRefCurve = curveNamed(u"电流参考"_s);
+  Require(offlineHint && refBtn && freezeBtn && clearBtn && scopeTitle &&
+              iqCurve && iqRefCurve,
+          "missing new spin scope header controls");
+  Require(offlineHint->isVisibleTo(&panel) && iqCurve->dataSize() == 0 &&
+              iqRefCurve->dataSize() == 0,
+          "offline spin scope must show centered hint without fake 0 trace");
+
+  panel.setConnectionState(true, true, false, false, u"模拟"_s);
+  QApplication::processEvents();
+  Require(!offlineHint->isVisibleTo(&panel) && refBtn->isChecked() &&
+              iqRefCurve->dataSize() >= 1 &&
+              std::isfinite(iqRefCurve->sample(0).y()),
+          "connected spin scope must hide offline hint and show reference");
+
+  refBtn->click();
+  QApplication::processEvents();
+  bool anyFiniteRef = false;
+  for (size_t i = 0; i < iqRefCurve->dataSize(); ++i) {
+    if (std::isfinite(iqRefCurve->sample(i).y())) anyFiniteRef = true;
+  }
+  Require(!refBtn->isChecked() && !anyFiniteRef,
+          "unchecking reference toggle must hide reference curves");
+  refBtn->click();
+  QApplication::processEvents();
+  Require(refBtn->isChecked() && iqRefCurve->dataSize() >= 1 &&
+              std::isfinite(iqRefCurve->sample(0).y()),
+          "rechecking reference toggle must restore reference curves");
+
+  panel.findChild<QPushButton*>(u"spinExciteStepBtn"_s)->click();
+  QApplication::processEvents();
+  Require(iqRefCurve->dataSize() > 2,
+          "step excitation idle preview must generate square-wave corners");
+
+  panel.setSpinPhase(guide::SpinPhase::Running);
+  guide::SpinTelemetry first;
+  first.timeSec = 1.0;
+  first.elapsedSec = 1.0;
+  first.iqA = 0.4;
+  first.encoderValid = true;
+  panel.appendTelemetry(first);
+  Require(WaitUntil([&] {
+            return iqCurve->dataSize() == 1 && iqCurve->sample(0).x() == 1.0;
+          }),
+          "first telemetry sample must render before freezing");
+
+  freezeBtn->click();
+  QApplication::processEvents();
+  Require(freezeBtn->isChecked() && freezeBtn->text() == u"继续"_s &&
+              scopeTitle->text().contains(u"已定格"_s),
+          "freeze button must toggle label and scope title badge");
+
+  guide::SpinTelemetry newer;
+  newer.timeSec = 5.0;
+  newer.elapsedSec = 5.0;
+  newer.iqA = 1.5;
+  newer.encoderValid = true;
+  panel.appendTelemetry(newer);
+  QApplication::processEvents();
+  QEventLoop settle;
+  QTimer::singleShot(60, &settle, &QEventLoop::quit);
+  settle.exec();
+  Require(
+      iqCurve->dataSize() == 1 && iqCurve->sample(0).x() == 1.0,
+      "frozen scope must retain the frozen snapshot while telemetry arrives");
+  const auto labels = panel.findChildren<QLabel*>(u"summaryValue"_s);
+  Require(
+      std::any_of(labels.cbegin(), labels.cend(),
+                  [](const QLabel* l) { return l->text() == u"+1.50 A"_s; }),
+      "KPI cards must keep updating while scope is frozen");
+
+  freezeBtn->click();
+  Require(WaitUntil([&] {
+            return iqCurve->dataSize() >= 2 &&
+                   iqCurve->sample(iqCurve->dataSize() - 1).x() == 5.0;
+          }),
+          "unfreezing scope must catch up to live samples");
+
+  panel.setSpinPhase(guide::SpinPhase::Idle);
+  QApplication::processEvents();
+  Require(clearBtn->isEnabled() && scopeTitle->text() == u"上次运行"_s,
+          "clear button must enable for retained idle trace");
+  clearBtn->click();
+  QApplication::processEvents();
+  Require(!clearBtn->isEnabled() && scopeTitle->text() == u"待机预览"_s,
+          "clearing trace must restore idle preview and disable clear button");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -3677,5 +3786,6 @@ int main(int argc, char** argv) {
   TestRefCurveRealProtocolAndLiveFf();
   TestRefCurveSimulatedPhysics();
   TestRefCurveMetricsResetOnLiveFfToggle();
+  TestScopeHeaderOfflineRefFreezeAndClear();
   return 0;
 }

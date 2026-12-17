@@ -67,6 +67,7 @@ class GuideSpinPanel final : public QWidget {
   void setAvailableWidth(int width);
 
  protected:
+  bool eventFilter(QObject* watched, QEvent* event) override;
   void resizeEvent(QResizeEvent* event) override;
   void showEvent(QShowEvent* event) override;
 
