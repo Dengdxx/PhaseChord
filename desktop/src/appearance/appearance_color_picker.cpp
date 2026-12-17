@@ -343,16 +343,21 @@ AppearanceColorPicker::AppearanceColorPicker(QWidget* parent)
   spectrum->addWidget(wheel_);
   layout->addLayout(spectrum);
   auto* value_row = new QHBoxLayout;
-  value_row->setSpacing(8);
-  auto* value_label = new QLabel(u"明度"_s, this);
-  value_label->setBuddy(value_);
+  value_row->setSpacing(6);
+  value_label_ = new QLabel(u"明度"_s, this);
+  value_label_->setObjectName(u"appearanceValueLabel"_s);
+  value_label_->setBuddy(value_);
   value_->setObjectName(u"appearanceValue"_s);
-  value_->setAccessibleName(value_label->text());
+  value_->setAccessibleName(value_label_->text());
   value_->setRange(0, 255);
   value_->setPageStep(16);
   value_->setFixedHeight(22);
-  value_row->addWidget(value_label);
+  contrast_label_ = new QLabel(this);
+  contrast_label_->setObjectName(u"appearanceContrastHint"_s);
+  contrast_label_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+  value_row->addWidget(value_label_);
   value_row->addWidget(value_, 1);
+  value_row->addWidget(contrast_label_);
   layout->addLayout(value_row);
   connect(value_, &QSlider::valueChanged, this, &AppearanceColorPicker::SetValue);
   setWheelSize(kDefaultWheelSize);
@@ -392,6 +397,21 @@ void AppearanceColorPicker::setActiveColor(int index) {
   RefreshValue();
   RefreshWheelDescription();
   wheel_->update();
+}
+
+void AppearanceColorPicker::setActiveColorLabel(const QString& label) {
+  if (!value_label_) {
+    return;
+  }
+  value_label_->setText(label.isEmpty() ? u"明度"_s
+                                        : u"明度 · %1"_s.arg(label));
+}
+
+void AppearanceColorPicker::setContrastSummary(const QString& summary) {
+  if (!contrast_label_) {
+    return;
+  }
+  contrast_label_->setText(summary);
 }
 
 void AppearanceColorPicker::setLinkedHues(bool linked) {

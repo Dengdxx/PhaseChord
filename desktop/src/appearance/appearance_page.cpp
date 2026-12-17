@@ -15,6 +15,7 @@
 #include <QAbstractItemView>
 #include <QButtonGroup>
 #include <QComboBox>
+#include <QEvent>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -23,6 +24,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPalette>
@@ -176,18 +178,25 @@ void AppearancePage::UpdatePageStyle() {
       active.semanticInk(active.accent(), active.surface(), 3.0);
   const auto error_ink =
       active.semanticInk(QColor(u"#a13a32"_s), active.surface());
-  const auto sheet = active.styleSheet() +
-                     uR"(
+  const auto subtle_bg = active.subtleBackground();
+  const auto muted_ink = active.panelMuted(QColor(u"#66645c"_s));
+  const auto sheet =
+      active.styleSheet() +
+      uR"(
     QLineEdit[appearanceColorInput="true"] { background: %1; color: %2; border: 1px solid %3;
       border-radius: 5px; padding: 5px 8px; selection-background-color: %4; selection-color: %5; }
     QLineEdit[appearanceColorInput="true"]:focus, QPushButton#appearanceSwatch:focus { border-color: %6; }
     QPushButton#appearanceSwatch:checked, QPushButton#appearanceLinkHues:checked {
       background: %4; color: %5; border-color: %6; }
+    QFrame#appearanceSlotRow { border: 1px solid transparent; border-radius: 6px; background: transparent; }
+    QFrame#appearanceSlotRow[activeSlot="true"] { background: %8; border-color: %6; }
+    QLabel#appearanceValueLabel { font-size: 13px; font-weight: 600; }
+    QLabel#appearanceContrastHint { color: %9; font-size: 12px; font-family: Consolas; }
     QLabel#appearanceFeedback { color: %7; }
   )"_s.arg(Hex(active.surface()), Hex(active.text()), Hex(normal_border),
-                     Hex(active.selectionBackground()),
-                     Hex(active.selectionText(QColor(u"#141413"_s))),
-                     Hex(focus_border), Hex(error_ink));
+           Hex(active.selectionBackground()),
+           Hex(active.selectionText(QColor(u"#141413"_s))), Hex(focus_border),
+           Hex(error_ink), Hex(subtle_bg), Hex(muted_ink));
   if (styleSheet() != sheet) setStyleSheet(sheet);
   color_picker_->setOutlineColors(active.panelMuted(QColor(u"#c9c6b9"_s)),
                                   focus_border);
@@ -239,16 +248,24 @@ QFrame* AppearancePage::BuildForm() {
   harmony_row->addWidget(harmony_, 1);
   layout->addLayout(harmony_row);
 
-  auto* fields = new QGridLayout;
-  fields->setHorizontalSpacing(8);
-  fields->setVerticalSpacing(6);
-  fields->setColumnStretch(0, 1);
+  auto* fields = new QVBoxLayout;
+  fields->setSpacing(2);
   auto* swatches = new QButtonGroup(form);
   for (int row = 0; row < static_cast<int>(fields_.size()); ++row) {
     auto& field = fields_[row];
-    auto* label = new QLabel(u"%1  %2"_s.arg(row + 1).arg(field.label), form);
-    fields->addWidget(label, row, 0);
-    field.swatch = new QPushButton(form);
+    field.row = new QFrame(form);
+    field.row->setObjectName(u"appearanceSlotRow"_s);
+    field.row->setProperty("activeSlot", false);
+    field.row->setProperty("slotIndex", row);
+    field.row->setCursor(Qt::PointingHandCursor);
+    field.row->installEventFilter(this);
+    auto* row_layout = new QHBoxLayout(field.row);
+    row_layout->setContentsMargins(6, 2, 6, 2);
+    row_layout->setSpacing(8);
+    auto* label =
+        new QLabel(u"%1  %2"_s.arg(row + 1).arg(field.label), field.row);
+    row_layout->addWidget(label, 1);
+    field.swatch = new QPushButton(field.row);
     field.swatch->setObjectName(u"appearanceSwatch"_s);
     field.swatch->setCheckable(true);
     swatches->addButton(field.swatch, row);
@@ -256,15 +273,17 @@ QFrame* AppearancePage::BuildForm() {
     field.swatch->setIconSize(QSize(20, 14));
     field.swatch->setAccessibleName(u"选择%1"_s.arg(field.label));
     field.swatch->setToolTip(field.swatch->accessibleName());
-    fields->addWidget(field.swatch, row, 1);
-    field.input = new QLineEdit(form);
+    row_layout->addWidget(field.swatch);
+    field.input = new QLineEdit(field.row);
     field.input->setObjectName(QString::fromLatin1(field.name));
     field.input->setAccessibleName(field.label);
     field.input->setProperty("appearanceColorInput", true);
     field.input->setFixedWidth(104);
     label->setBuddy(field.input);
-    fields->addWidget(field.input, row, 2);
-    connect(field.input, &QLineEdit::textEdited, this, [this, row] { SelectColor(row); });
+    row_layout->addWidget(field.input);
+    fields->addWidget(field.row);
+    connect(field.input, &QLineEdit::textEdited, this,
+            [this, row] { SelectColor(row); });
     connect(field.input, &QLineEdit::textChanged, this, [this] {
       harmony_->setCurrentIndex(0);
       RefreshPreview();
@@ -440,6 +459,32 @@ void AppearancePage::ResetDraft(const AppearanceOverrides& colors) {
 void AppearancePage::SelectColor(int index) {
   fields_[index].swatch->setChecked(true);
   color_picker_->setActiveColor(index);
+  color_picker_->setActiveColorLabel(fields_[index].label);
+  for (int row = 0; row < static_cast<int>(fields_.size()); ++row) {
+    if (!fields_[row].row) {
+      continue;
+    }
+    const bool active = row == index;
+    if (fields_[row].row->property("activeSlot").toBool() == active) {
+      continue;
+    }
+    fields_[row].row->setProperty("activeSlot", active);
+    fields_[row].row->style()->unpolish(fields_[row].row);
+    fields_[row].row->style()->polish(fields_[row].row);
+  }
+}
+
+bool AppearancePage::eventFilter(QObject* watched, QEvent* event) {
+  if (event->type() == QEvent::MouseButtonPress) {
+    if (const auto* mouse = static_cast<QMouseEvent*>(event);
+        mouse->button() == Qt::LeftButton) {
+      const QVariant idx = watched->property("slotIndex");
+      if (idx.isValid()) {
+        SelectColor(idx.toInt());
+      }
+    }
+  }
+  return QWidget::eventFilter(watched, event);
 }
 
 AppearanceHarmony AppearancePage::CurrentHarmony() const {
@@ -513,6 +558,15 @@ void AppearancePage::RefreshPreview() {
   const bool has_changes = invalid_input || !(theme.overrides() == saved_);
   if (!invalid_input) {
     feedback = theme.contrastError();
+    const double win_ratio =
+        AppearanceTheme::contrastRatio(theme.text(), theme.background());
+    const double surf_ratio =
+        AppearanceTheme::contrastRatio(theme.text(), theme.surface());
+    color_picker_->setContrastSummary(
+        u"窗口 %1:1 · 面板 %2:1"_s.arg(win_ratio, 0, 'f', 1)
+            .arg(surf_ratio, 0, 'f', 1));
+  } else {
+    color_picker_->setContrastSummary(u"色值格式待修正"_s);
   }
   feedback_->setFullText(feedback);
   feedback_->setVisible(!feedback.isEmpty());

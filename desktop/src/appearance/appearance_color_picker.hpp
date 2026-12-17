@@ -9,6 +9,7 @@
 
 #include <array>
 
+class QLabel;
 class QSlider;
 
 // 四项界面色共用一个色轮。选择色点只切换明度和色阶所针对的颜色。
@@ -26,6 +27,10 @@ class AppearanceColorPicker : public QWidget {
   void setColors(const Colors& colors);
   // index 为界面颜色行的零基下标，不发信号。
   void setActiveColor(int index);
+  // 更新底部明度滑块左侧显示的当前槽位名称（为空时显示“明度”）。
+  void setActiveColorLabel(const QString& label);
+  // 更新底部明度行右侧显示的实时对比度摘要文本。
+  void setContrastSummary(const QString& summary);
   void setLinkedHues(bool linked);
   // 指定色轮上带动整套配色旋转的色点。index 是零基下标，-1 取消指定。
   void setHueAnchor(int index);
@@ -79,5 +84,7 @@ class AppearanceColorPicker : public QWidget {
   QWidget* tone_strip_;
   Wheel* wheel_;
   QSlider* value_;
+  QLabel* value_label_ = nullptr;
+  QLabel* contrast_label_ = nullptr;
   std::array<ToneButton*, ToneCount> tone_buttons_{};
 };

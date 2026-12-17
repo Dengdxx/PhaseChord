@@ -34,6 +34,7 @@ class AppearancePage : public QWidget {
                  QWidget* parent = nullptr);
 
  protected:
+  bool eventFilter(QObject* watched, QEvent* event) override;
   void keyPressEvent(QKeyEvent* event) override;
   void resizeEvent(QResizeEvent* event) override;
 
@@ -45,6 +46,7 @@ class AppearancePage : public QWidget {
     const char* name;
     QColor AppearanceOverrides::*override_color;
     QColor (AppearanceTheme::*color)() const;
+    QFrame* row = nullptr;
     QPushButton* swatch = nullptr;
     QLineEdit* input = nullptr;
   };

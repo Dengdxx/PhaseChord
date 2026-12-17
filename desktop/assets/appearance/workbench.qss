@@ -9,7 +9,7 @@ QDialog#waveRangeDialog, QDialog#spinBenchDialog, QDialog#calibrationParamsDialo
 QLabel, QToolButton, QListWidget, QTableWidget, QTreeWidget, QComboBox, QPushButton, QCheckBox { color: @text@; }
 QFrame#banner { background: @banner@; border-bottom: 1px solid @bannerLine@; }
 QLabel#brand { color: @brandText@; font-family: "Segoe UI"; font-size: 18px; font-weight: 600; }
-QLabel#workbenchBrandMark { color: #4a3020; background: #e8c3a5; border-radius: 5px; font-family: "Segoe UI"; font-size: 15px; font-weight: bold; }
+QLabel#workbenchBrandMark { color: @onPrimary@; background: @accentLine@; border-radius: 5px; font-family: "Segoe UI"; font-size: 15px; font-weight: bold; }
 QLabel#connection { color: @bannerMuted@; font-size: 14px; }
 QTabBar#pageNav::tab { font-size: 15px; color: @bannerMuted@; background: transparent; padding: 4px 12px; border-bottom: 2px solid transparent; }
 QTabBar#pageNav::tab:selected { color: @activeTabText@; border-bottom-color: @accentLine@; font-weight: bold; }
@@ -30,7 +30,7 @@ QPushButton[workspaceNav="true"]:checked { color: @detailText@; border-bottom-co
 QPushButton[workspaceNav="true"]:hover { background: @tabHover@; }
 QFrame#dailyDivider { background: @rowLine@; border: 0; }
 QLabel#guideNotice { color: @mutedText@; font-size: 14px; }
-QLabel#guideTaskTitle { color: @headingText@; font-size: 29px; font-weight: bold; }
+QLabel#guideTaskTitle { color: @headingText@; font-size: 20px; font-weight: 600; }
 QPushButton#guideFaceFront, QPushButton#guideFaceBack { background: @surface@; color: @controlText@; border: 1px solid @controlLine@; border-radius: 5px; font-size: 14px; padding: 2px 10px; min-height: 20px; }
 QPushButton#guideFaceFront:checked, QPushButton#guideFaceBack:checked { background: @selection@; color: @selectionText@; border-color: @controlHoverLine@; font-weight: 600; }
 QFrame#guideBoardBox { background: @window@; border: 1px solid @panelLine@; border-radius: 5px; }
@@ -47,7 +47,7 @@ QToolButton[guideCheckHeading="true"] { color: @headingText@; background: transp
 QToolButton[guideCheckHeading="true"]:hover { background: @tabHover@; }
 QTreeWidget[taskBrowser="true"]::item { padding: 7px 8px; border-bottom: 1px solid @rowLine@; }
 QLabel#guideSessionStatus { padding: 3px 28px; color: @mutedText@; }
-QLabel#title { color: @titleText@; font-size: 27px; font-weight: bold; }
+QLabel#title { color: @titleText@; font-size: 20px; font-weight: 600; }
 /* preview */
 QLabel#heading { color: @headingText@; font-size: 17px; font-weight: bold; }
 /* preview */
