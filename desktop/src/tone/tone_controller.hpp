@@ -181,6 +181,8 @@ class ToneController : public QObject {
 
  signals:
   void changed();
+  /** 仅单音倒计时或流缓冲/进度变化、控制与状态结构未变时发出，避免整页重建。 */
+  void progressChanged();
 
  private:
   enum class Request { None, Note, Melody, Stop, AudioStart, AudioStop };
@@ -212,7 +214,127 @@ class ToneController : public QObject {
   void cancelAudioStreamPrep(const QString& message = {});
   void submitPreparedAudioStream(
       const AudioStreamConfig& config,
-      phasechord::audio::AudioStreamPacketizer packetizer);
+      std::shared_ptr<const phasechord::audio::AudioStreamPacketizer>
+          packetizer);
+  void emitFullChanged();
+  void emitStateOrProgress(const Snapshot& snap);
+
+  struct ChannelStateKey {
+    bool active = false;
+    bool releasing = false;
+    bool hasNote = false;
+    int channel = 0;
+    double hz = 0.0;
+    double volts = 0.0;
+    int durationMs = 0;
+    double rippleA = 0.0;
+    double budgetVolts = 0.0;
+
+    bool operator==(const ChannelStateKey& other) const {
+      return active == other.active && releasing == other.releasing &&
+             hasNote == other.hasNote && channel == other.channel &&
+             hz == other.hz && volts == other.volts &&
+             durationMs == other.durationMs && rippleA == other.rippleA &&
+             budgetVolts == other.budgetVolts;
+    }
+  };
+
+  struct StreamStateKey {
+    bool active = false;
+    bool preparing = false;
+    bool priming = false;
+    bool playing = false;
+    bool releasing = false;
+    bool draining = false;
+    bool dAxis = false;
+    bool thermalLimited = false;
+    bool voltageLimited = false;
+    QString fileName;
+    double totalDurationS = 0.0;
+    int sampleRateHz = 16000;
+    AudioCodec codec = AUDIO_CODEC_IMA_ADPCM;
+    double streamVolts = 0.0;
+    double minHz = 150.0;
+    double rippleA = 0.0;
+    int underruns = 0;
+    int drops = 0;
+
+    bool operator==(const StreamStateKey& other) const {
+      return active == other.active && preparing == other.preparing &&
+             priming == other.priming && playing == other.playing &&
+             releasing == other.releasing && draining == other.draining &&
+             dAxis == other.dAxis && thermalLimited == other.thermalLimited &&
+             voltageLimited == other.voltageLimited &&
+             fileName == other.fileName &&
+             totalDurationS == other.totalDurationS &&
+             sampleRateHz == other.sampleRateHz && codec == other.codec &&
+             streamVolts == other.streamVolts && minHz == other.minHz &&
+             rippleA == other.rippleA && underruns == other.underruns &&
+             drops == other.drops;
+    }
+  };
+
+  struct UiStateKey {
+    bool connected = false;
+    bool supported = false;
+    bool audioStreamSupported = false;
+    bool ready = false;
+    bool busy = false;
+    bool unknown = false;
+    bool melodySupported = false;
+    bool can = false;
+    bool simulated = false;
+    bool parametersKnown = false;
+    bool canStop = false;
+    bool reportedActive = false;
+    bool outputLocked = false;
+    bool localOutputLocked = false;
+    QString axisState;
+    QString reason;
+    QString message;
+    QString lastCommand;
+    QString melodyId;
+    int melodyStep = -1;
+    double maxHz = 0.0;
+    double pwmHz = 0.0;
+    double bandwidthHz = 0.0;
+    bool idleBudget = false;
+    double maxVolts = 0.0;
+    double rippleLimitA = 0.0;
+    double quantFloorV = 0.0;
+    double electricalHz = 0.0;
+    std::array<ChannelStateKey, 4> channels{};
+    double activeVolts = 0.0;
+    double activeRippleA = 0.0;
+    StreamStateKey stream{};
+
+    bool operator==(const UiStateKey& other) const {
+      return connected == other.connected && supported == other.supported &&
+             audioStreamSupported == other.audioStreamSupported &&
+             ready == other.ready && busy == other.busy &&
+             unknown == other.unknown &&
+             melodySupported == other.melodySupported && can == other.can &&
+             simulated == other.simulated &&
+             parametersKnown == other.parametersKnown &&
+             canStop == other.canStop &&
+             reportedActive == other.reportedActive &&
+             outputLocked == other.outputLocked &&
+             localOutputLocked == other.localOutputLocked &&
+             axisState == other.axisState && reason == other.reason &&
+             message == other.message && lastCommand == other.lastCommand &&
+             melodyId == other.melodyId && melodyStep == other.melodyStep &&
+             maxHz == other.maxHz && pwmHz == other.pwmHz &&
+             bandwidthHz == other.bandwidthHz &&
+             idleBudget == other.idleBudget && maxVolts == other.maxVolts &&
+             rippleLimitA == other.rippleLimitA &&
+             quantFloorV == other.quantFloorV &&
+             electricalHz == other.electricalHz && channels == other.channels &&
+             activeVolts == other.activeVolts &&
+             activeRippleA == other.activeRippleA && stream == other.stream;
+    }
+  };
+
+  static UiStateKey makeUiStateKey(const Snapshot& snap);
 
   struct StreamCacheKey {
     QString filePath;
@@ -282,10 +404,14 @@ class ToneController : public QObject {
   std::shared_ptr<std::atomic<bool>> streamPrepCancel_;
   QList<QThread*> streamPrepThreads_;
   StreamCacheKey streamCacheKey_{};
-  phasechord::audio::AudioStreamPacketizer streamCachePacketizer_{};
+  std::shared_ptr<const phasechord::audio::AudioStreamPacketizer>
+      streamCachePacketizer_{};
   bool hasStreamCache_ = false;
   AudioStreamConfig streamConfig_{};
-  phasechord::audio::AudioStreamPacketizer streamPacketizer_{};
+  std::shared_ptr<const phasechord::audio::AudioStreamPacketizer>
+      streamPacketizer_{};
+  bool hasUiStateKey_ = false;
+  UiStateKey lastUiStateKey_{};
   std::size_t streamNextFrame_ = 0;
   std::size_t streamAckedFrame_ = 0;
   std::size_t streamAckedSamples_ = 0;

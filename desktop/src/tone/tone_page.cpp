@@ -277,6 +277,9 @@ TonePage::TonePage(ToneController* controller, QWidget* parent)
   connect(controller_, &ToneController::changed, this, [this] {
     if (isVisible()) refresh();
   });
+  connect(controller_, &ToneController::progressChanged, this, [this] {
+    if (isVisible()) refreshProgress();
+  });
   connect(channel_, &QComboBox::currentIndexChanged, this, &TonePage::refresh);
   for (auto* editor : {frequency_, amplitude_, duration_, audio_file_,
                        audio_volts_, audio_min_hz_})
@@ -1172,6 +1175,48 @@ void TonePage::refresh() {
   SetText(feedback_, state.message);
   SetState(feedback_, "invalid", state.unknown);
   feedback_->setVisible(!state.message.isEmpty());
+}
+
+void TonePage::refreshProgress() {
+  const auto state = controller_->snapshot();
+  for (std::size_t i = 0; i < channels_.size(); ++i) {
+    auto& view = channels_[i];
+    const auto& channel = state.channels[i];
+    const bool active = channel.active && !state.unknown;
+    const int remaining_pct =
+        active && channel.note.durationMs > 0
+            ? std::clamp(
+                  qRound(100.0 * channel.remainingMs / channel.note.durationMs),
+                  0, 100)
+            : 0;
+    if (view.remaining->value() != remaining_pct) {
+      view.remaining->setValue(remaining_pct);
+    }
+    SetText(view.seconds,
+            active ? u"%1s"_s.arg(channel.remainingMs / 1000.0, 0, 'f', 2)
+                   : u"—"_s);
+  }
+  const auto& st = state.stream;
+  const int audio_pct =
+      st.active && st.totalDurationS > 0.0
+          ? std::clamp(qRound(100.0 * st.elapsedS / st.totalDurationS), 0, 100)
+          : 0;
+  if (audio_progress_->value() != audio_pct) {
+    audio_progress_->setValue(audio_pct);
+  }
+  SetText(audio_time_, st.active ? u"%1 / %2 s"_s.arg(st.elapsedS, 0, 'f', 1)
+                                       .arg(st.totalDurationS, 0, 'f', 1)
+                                 : u"0.0 / 0.0 s"_s);
+  SetRatio(audio_buffer_, st.active ? st.bufferedSamples : 0.0,
+           std::max(1, st.capacitySamples));
+  SetText(audio_telemetry_,
+          st.active ? u"缓冲 %1/%2 · 欠载 %3 · 丢包 %4 · 热限 %5%"_s
+                          .arg(st.bufferedSamples)
+                          .arg(st.capacitySamples)
+                          .arg(st.underruns)
+                          .arg(st.drops)
+                          .arg(qRound(st.thermalScale * 100.0))
+                    : u"缓冲 0/1024 · 欠载 0 · 丢包 0 · 热限 100%"_s);
 }
 
 void TonePage::setAppearance(const AppearanceTheme& theme) {

@@ -7,6 +7,7 @@
 
 #include <QByteArray>
 #include <QString>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -63,16 +64,20 @@ struct ProcessedAudio {
 DecodeResult ParseWavBytes(const QByteArray& bytes);
 
 /** 加载音频文件；原生支持 WAV，其余格式尝试调用系统中的 ffmpeg 转为单声道 PCM。
+ *  传入 cancel 且置位时会尽快中断解码并返回失败。
  */
-DecodeResult LoadAudioFile(const QString& path);
+DecodeResult LoadAudioFile(const QString& path,
+                           const std::atomic<bool>* cancel = nullptr);
 
 /** 执行带限重采样、高通、RL 与电流环低频补偿、低通及采样峰值限幅。
  * 调用方须使 highPassHz 与固件的最低频率纹波预算一致。
  * 当 rlPreEmphasis 为真且 currentBandwidthHz > 0 时按电流环带宽做有界低架补偿。
- * 空输入或重采样滤波表超过 64 MiB 时返回空 PCM；不保证重建波形的真峰值。
+ * 空输入、重采样滤波表超过 64 MiB 或 cancel 置位时返回空
+ * PCM；不保证重建波形的真峰值。
  */
 ProcessedAudio ProcessAudio(const AudioBuffer& input,
-                            const AudioDspOptions& options);
+                            const AudioDspOptions& options,
+                            const std::atomic<bool>* cancel = nullptr);
 
 /** 将 16-bit PCM 样本打包为带序号的 ! 数据帧（IMA-ADPCM、加抖动整形的 PCM8 或
  * 无损 PCM16）。 */
