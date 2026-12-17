@@ -526,6 +526,62 @@ void audioStreamStartsPacesAndStops() {
               !cancelController.snapshot().outputLocked,
           "canceled prep thread completion does not start playback");
 
+  // 20 kHz PCM16 对齐播放、串口带宽上限拒绝以及 current_bandwidth_hz 缓存失效。
+  SerialSession pcm16Session;
+  pcm16Session.select(SerialSession::Source::Calibrated);
+  ToneController pcm16Ctrl(&pcm16Session);
+  require(pcm16Ctrl.snapshot().pwmHz == 20000.0,
+          "snapshot exposes reported pwm_hz");
+  auto pcm16Cfg = cfg;
+  pcm16Cfg.filePath = wavFile.fileName();
+  pcm16Cfg.sampleRateHz = 20000;
+  pcm16Cfg.codec = AUDIO_CODEC_PCM16;
+  require(pcm16Ctrl.checkAudioStream(pcm16Cfg).ok,
+          "20 kHz PCM16 clears 921600 baud bandwidth budget");
+  require(pcm16Ctrl.startAudioStream(pcm16Cfg), "start 20 kHz PCM16 stream");
+  require(waitUntil([&] {
+            const auto snap = pcm16Ctrl.snapshot();
+            return snap.stream.active && snap.stream.rxPackets > 0;
+          }),
+          "20 kHz PCM16 stream activates and pumps packets");
+  require(pcm16Ctrl.snapshot().stream.codec == AUDIO_CODEC_PCM16 &&
+              pcm16Ctrl.snapshot().stream.sampleRateHz == 20000,
+          "20 kHz PCM16 stream snapshot reports exact rate and codec");
+  require(waitUntil([&] {
+            const auto snap = pcm16Ctrl.snapshot();
+            return !snap.stream.active && !snap.outputLocked && !snap.busy &&
+                   snap.axisState == u"idle"_s;
+          }),
+          "20 kHz PCM16 stream completes back to idle");
+
+  // 修改板卡 current_bandwidth_hz 后须使旧预处理缓存失效并重新触发后台准备。
+  pcm16Session.applySimulatedParameters({{"current_bandwidth_hz", 500.0}});
+  pcm16Ctrl.updateDevice(
+      {}, {}, {}, pcm16Session.simulatedSnapshot()["parameters"_L1].toObject());
+  require(pcm16Ctrl.startAudioStream(pcm16Cfg),
+          "restart 20 kHz PCM16 after current_bandwidth_hz change");
+  require(pcm16Ctrl.snapshot().stream.preparing,
+          "current_bandwidth_hz change invalidates cached stream");
+  pcm16Ctrl.stopAudioStream();
+
+  SerialSession bwSession;
+  bwSession.select(SerialSession::Source::Calibrated);
+  ToneController bwCtrl(&bwSession);
+  bwCtrl.updateDevice(
+      {{"ok", true}, {"fw", 5}, {"board_uid", u"002900343147501832373433"_s}},
+      {{"ok", true},
+       {"state", "idle"},
+       {"tone", 0},
+       {"pwm", 0},
+       {"armed", 0},
+       {"pwm_hz", 40000}},
+      {{"ready", true}},
+      bwSession.simulatedSnapshot()["parameters"_L1].toObject());
+  auto tooFastPcm16 = pcm16Cfg;
+  tooFastPcm16.sampleRateHz = 40000;
+  require(bwCtrl.checkAudioStream(tooFastPcm16).code == u"audio_bandwidth"_s,
+          "40 kHz PCM16 exceeds 921600 baud UART bandwidth budget");
+
   // 闭环运行时（state=current）自动回落至 25% 相压 / 50% 过流余量。
   SerialSession closedSession;
   closedSession.select(SerialSession::Source::Calibrated);

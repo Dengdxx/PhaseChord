@@ -197,6 +197,20 @@ QString NoteName(double hz) {
   return {};
 }
 
+int SelectedAudioRateHz(const QComboBox* combo,
+                        const ToneController::Snapshot& state) {
+  const int raw = combo->currentData().toInt();
+  if (raw > 0) return raw;
+  return state.pwmHz >= 4000.0 ? static_cast<int>(std::llround(state.pwmHz))
+                               : 20000;
+}
+
+QString AudioCodecLabel(AudioCodec codec) {
+  if (codec == AUDIO_CODEC_PCM16) return u"PCM16"_s;
+  if (codec == AUDIO_CODEC_PCM8) return u"PCM8"_s;
+  return u"ADPCM"_s;
+}
+
 }  // namespace
 
 TonePage::TonePage(ToneController* controller, QWidget* parent)
@@ -532,7 +546,7 @@ QWidget* TonePage::buildMelodies() {
 
   auto* stream_head = CompactRow(6);
   stream_head->addWidget(Label(u"实时长音频流"_s, "heading"), 1);
-  stream_head->addWidget(Label(u"! ADPCM / PCM8"_s, "muted"));
+  stream_head->addWidget(Label(u"! ADPCM / PCM8 / PCM16"_s, "muted"));
   column->addLayout(stream_head);
 
   auto* file_row = CompactRow(6);
@@ -559,12 +573,14 @@ QWidget* TonePage::buildMelodies() {
   stream_grid->setVerticalSpacing(3);
   audio_rate_ = new QComboBox;
   audio_rate_->setObjectName(u"toneAudioRate"_s);
-  for (int hz : {16000, 12000, 10000, 8000})
+  audio_rate_->addItem(u"跟随 PWM"_s, 0);
+  for (int hz : {20000, 16000, 12000, 10000, 8000})
     audio_rate_->addItem(u"%1 Hz"_s.arg(hz), hz);
   audio_codec_ = new QComboBox;
   audio_codec_->setObjectName(u"toneAudioCodec"_s);
   audio_codec_->addItem(u"IMA-ADPCM"_s, AUDIO_CODEC_IMA_ADPCM);
   audio_codec_->addItem(u"PCM-8"_s, AUDIO_CODEC_PCM8);
+  audio_codec_->addItem(u"PCM-16"_s, AUDIO_CODEC_PCM16);
   audio_axis_ = new QComboBox;
   audio_axis_->setObjectName(u"toneAudioAxis"_s);
   audio_axis_->addItem(u"q 轴"_s, false);
@@ -738,14 +754,15 @@ void TonePage::browseAudioFile() {
 }
 
 void TonePage::toggleAudioStream() {
-  const auto st = controller_->snapshot().stream;
+  const auto snap = controller_->snapshot();
+  const auto& st = snap.stream;
   if (st.active || st.preparing) {
     controller_->stopAudioStream();
     return;
   }
   ToneController::AudioStreamConfig cfg;
   cfg.filePath = audio_file_->text().trimmed();
-  cfg.sampleRateHz = audio_rate_->currentData().toInt();
+  cfg.sampleRateHz = SelectedAudioRateHz(audio_rate_, snap);
   cfg.codec = static_cast<AudioCodec>(audio_codec_->currentData().toInt());
   cfg.dAxis = audio_axis_->currentData().toBool();
   cfg.volts = Number(audio_volts_);
@@ -930,7 +947,7 @@ void TonePage::refresh() {
 
   ToneController::AudioStreamConfig stream_cfg;
   stream_cfg.filePath = audio_file_->text().trimmed();
-  stream_cfg.sampleRateHz = audio_rate_->currentData().toInt();
+  stream_cfg.sampleRateHz = SelectedAudioRateHz(audio_rate_, state);
   stream_cfg.codec =
       static_cast<AudioCodec>(audio_codec_->currentData().toInt());
   stream_cfg.dAxis = audio_axis_->currentData().toBool();
@@ -952,13 +969,13 @@ void TonePage::refresh() {
   audio_play_->setEnabled(st.active ? state.canStop
                                     : (st.preparing ? true : stream_check.ok));
   SetText(audio_validation_,
-          st.active
-              ? u"实时流 · %1 Hz · %2 · 纹波 %3 mA"_s.arg(st.sampleRateHz)
-                    .arg(st.codec == AUDIO_CODEC_PCM8 ? u"PCM8"_s : u"ADPCM"_s)
-                    .arg(st.rippleA * 1000.0, 0, 'f', 0)
+          st.active ? u"实时流 · %1 Hz · %2 · 纹波 %3 mA"_s.arg(st.sampleRateHz)
+                          .arg(AudioCodecLabel(st.codec))
+                          .arg(st.rippleA * 1000.0, 0, 'f', 0)
           : st.preparing ? u"正在后台解码与重采样：%1..."_s.arg(st.fileName)
           : stream_check.ok
-              ? u"流预检通过 · 估算纹波 %1 / %2 mA · 相压上限 %3 V"_s
+              ? u"流预检通过 · %1 Hz · 估算纹波 %2 / %3 mA · 相压上限 %4 V"_s
+                    .arg(stream_cfg.sampleRateHz)
                     .arg(stream_check.worstRippleA * 1000.0, 0, 'f', 0)
                     .arg(state.rippleLimitA * 1000.0, 0, 'f', 0)
                     .arg(state.maxVolts, 0, 'f', 2)

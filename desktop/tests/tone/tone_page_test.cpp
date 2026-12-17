@@ -5,6 +5,7 @@
 #include "tone/tone_page.hpp"
 
 #include <QApplication>
+#include <QComboBox>
 #include <QElapsedTimer>
 #include <QLabel>
 #include <QLineEdit>
@@ -185,15 +186,23 @@ void CheckActions(TonePage& page, ToneController& controller) {
   wavFile.flush();
 
   auto* audio_file = Control<QLineEdit>(page, u"toneAudioFile"_s);
+  auto* audio_rate = Control<QComboBox>(page, u"toneAudioRate"_s);
+  auto* audio_codec = Control<QComboBox>(page, u"toneAudioCodec"_s);
   auto* audio_volts = Control<QLineEdit>(page, u"toneAudioVolts"_s);
   auto* audio_min_hz = Control<QLineEdit>(page, u"toneAudioMinHz"_s);
   auto* audio_play = Control<QPushButton>(page, u"toneAudioPlay"_s);
+  Require(audio_rate->itemData(0).toInt() == 0 &&
+              audio_rate->findData(20000) >= 0 &&
+              audio_codec->findData(AUDIO_CODEC_PCM16) >= 0,
+          "tone page offers follow-PWM, 20 kHz, and PCM-16 options");
   audio_file->setText(wavFile.fileName());
   Require(audio_play->isEnabled(),
           "toneAudioPlay should enable when valid WAV and params set");
   audio_play->click();
   WaitFor([&] { return controller.snapshot().stream.active; },
           "toneAudioPlay did not activate real-time stream");
+  Require(controller.snapshot().stream.sampleRateHz == 20000,
+          "default follow-PWM option resolves to reported 20000 Hz");
   Require(!audio_file->isEnabled() && !audio_volts->isEnabled() &&
               !audio_min_hz->isEnabled(),
           "audio stream inputs must lock while streaming");
@@ -207,6 +216,9 @@ void CheckActions(TonePage& page, ToneController& controller) {
   Require(audio_file->isEnabled() && audio_volts->isEnabled() &&
               audio_min_hz->isEnabled(),
           "audio stream inputs must re-enable after stop");
+  audio_codec->setCurrentIndex(audio_codec->findData(AUDIO_CODEC_PCM16));
+  Require(audio_play->isEnabled(),
+          "toneAudioPlay remains enabled with follow-PWM and PCM-16");
 }
 
 }  // namespace

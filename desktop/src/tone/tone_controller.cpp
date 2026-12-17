@@ -54,7 +54,7 @@ ToneController::ToneController(SerialSession* session, QObject* parent)
   timer_.setInterval(25);
   connect(&timer_, &QTimer::timeout, this, &ToneController::advance);
   audioPumpTimer_.setTimerType(Qt::PreciseTimer);
-  audioPumpTimer_.setInterval(5);
+  audioPumpTimer_.setInterval(3);
   connect(&audioPumpTimer_, &QTimer::timeout, this,
           &ToneController::pumpAudioFrames);
   connect(session_, &SerialSession::audioFeedbackReceived, this,
@@ -248,6 +248,7 @@ ToneController::Snapshot ToneController::snapshot() const {
                          inductance > 0 && currentLimit >= 0 &&
                          tripCurrent > 0 && polePairs > 0 &&
                          (!positionValid || status_["velocity"_L1].isDouble());
+  snap.pwmHz = pwm;
   snap.maxHz = pwm * 0.25;
   snap.bandwidthHz = parameters_["current_bandwidth_hz"_L1].toDouble();
   const bool idleExclusive =
@@ -541,6 +542,21 @@ ToneController::Check ToneController::checkAudioStream(
     return rejected(u"audio_sample_rate"_s,
                     u"流采样率须在 4000 Hz 至 PWM 频率范围内。"_s);
   }
+  const int maxSamples =
+      config.codec == AUDIO_CODEC_PCM16
+          ? AUDIO_PCM16_MAX_SAMPLES
+          : (config.codec == AUDIO_CODEC_PCM8 ? AUDIO_PCM8_MAX_SAMPLES
+                                              : AUDIO_ADPCM_MAX_SAMPLES);
+  const double wireBitsPerSec = (static_cast<double>(config.sampleRateHz) /
+                                 static_cast<double>(maxSamples)) *
+                                static_cast<double>(AUDIO_FRAME_LINE_SIZE) *
+                                10.0;
+  if (wireBitsPerSec > 921600.0 * 0.85) {
+    return rejected(
+        u"audio_bandwidth"_s,
+        u"当前采样率与编码超出 921600 baud 串口安全带宽（请降低采样率或改用 "
+        u"ADPCM / PCM-8）。"_s);
+  }
   if (!(config.minHz >= 100.0 && config.minHz <= snap.maxHz)) {
     return rejected(u"audio_frequency"_s,
                     u"高通与纹波估算下限须在 100 Hz 至 PWM/4 范围内。"_s);
@@ -613,6 +629,7 @@ bool ToneController::startAudioStream(const AudioStreamConfig& config) {
   dsp.rlPreEmphasis = config.rlPreEmphasis;
   dsp.phaseResistanceOhm = parameters_["phase_resistance_ohm"_L1].toDouble();
   dsp.phaseInductanceH = parameters_["phase_inductance_h"_L1].toDouble();
+  dsp.currentBandwidthHz = parameters_["current_bandwidth_hz"_L1].toDouble();
 
   const StreamCacheKey cacheKey{fileInfo.canonicalFilePath().isEmpty()
                                     ? fileInfo.absoluteFilePath()
@@ -625,6 +642,7 @@ bool ToneController::startAudioStream(const AudioStreamConfig& config) {
                                 dsp.rlPreEmphasis,
                                 dsp.phaseResistanceOhm,
                                 dsp.phaseInductanceH,
+                                dsp.currentBandwidthHz,
                                 config.codec};
   if (hasStreamCache_ && streamCacheKey_ == cacheKey &&
       !streamCachePacketizer_.empty()) {

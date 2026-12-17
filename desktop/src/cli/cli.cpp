@@ -635,9 +635,9 @@ int runCli(QStringList args, Console& console) {
         {"backup", "New backup of the previous configuration"},
         {"apply", "Apply to RAM and verify by readback"},
         {"volts", "Peak audio injection phase voltage, V (default 0.25)"},
-        {"sample-hz", "Target stream sample rate Hz (default 16000)"},
+        {"sample-hz", "Target stream sample rate Hz or 'pwm' (default 16000)"},
         {"axis", "Injection axis: q (default) or d (zero torque)"},
-        {"codec", "Wire codec: adpcm (default) or pcm8"},
+        {"codec", "Wire codec: adpcm (default), pcm8, or pcm16"},
         {"min-hz",
          "High-pass and ripple-budget floor frequency Hz (default 180)"},
         {"max-seconds", "Bounded playback ceiling in seconds (default 600)"},
@@ -785,20 +785,26 @@ int runCli(QStringList args, Console& console) {
       const QString file = a.positional.first();
       const double volts =
           a.has("volts") ? a.numeric("volts", 0.001, 50.0) : 0.25;
-      const int sampleHz = a.has("sample-hz")
-                               ? static_cast<int>(std::llround(
-                                     a.numeric("sample-hz", 4000, 40000)))
-                               : 16000;
+      const bool followPwm =
+          a.has("sample-hz") &&
+          a.get("sample-hz").compare("pwm", Qt::CaseInsensitive) == 0;
+      int sampleHz = 16000;
+      if (a.has("sample-hz") && !followPwm) {
+        sampleHz =
+            static_cast<int>(std::llround(a.numeric("sample-hz", 4000, 40000)));
+      }
       const QString axisName = a.get("axis", "q").toLower();
       if (axisName != "q" && axisName != "d") {
         throw UsageError("Expected --axis q or d");
       }
       const QString codecName = a.get("codec", "adpcm").toLower();
-      if (codecName != "adpcm" && codecName != "pcm8") {
-        throw UsageError("Expected --codec adpcm or pcm8");
+      if (codecName != "adpcm" && codecName != "pcm8" && codecName != "pcm16") {
+        throw UsageError("Expected --codec adpcm, pcm8, or pcm16");
       }
       const AudioCodec codec =
-          codecName == "pcm8" ? AUDIO_CODEC_PCM8 : AUDIO_CODEC_IMA_ADPCM;
+          codecName == "pcm16" ? AUDIO_CODEC_PCM16
+                               : (codecName == "pcm8" ? AUDIO_CODEC_PCM8
+                                                      : AUDIO_CODEC_IMA_ADPCM);
       const double minHz =
           a.has("min-hz") ? a.numeric("min-hz", 100.0, 10000.0) : 180.0;
       const double maxSeconds =
@@ -814,6 +820,7 @@ int runCli(QStringList args, Console& console) {
       double pwmHz = 20000.0;
       double resistance = 2.55;
       double inductance = 0.00086;
+      double currentBandwidthHz = 0.0;
       const bool live = !a.has("dry-run") && target.isSet();
       if (live) {
         if (!a.has("power")) {
@@ -839,14 +846,41 @@ int runCli(QStringList args, Console& console) {
         if (status["pwm_hz"].toDouble() > 0.0) {
           pwmHz = status["pwm_hz"].toDouble();
         }
+        if (followPwm) {
+          sampleHz = static_cast<int>(std::llround(pwmHz));
+        }
+        if (sampleHz < 4000 ||
+            sampleHz > static_cast<int>(std::llround(pwmHz))) {
+          fail(QString("Sample rate %1 Hz exceeds valid 4000..%2 Hz range")
+                   .arg(sampleHz)
+                   .arg(static_cast<int>(std::llround(pwmHz))));
+        }
+        const int maxSamples =
+            codec == AUDIO_CODEC_PCM16
+                ? AUDIO_PCM16_MAX_SAMPLES
+                : (codec == AUDIO_CODEC_PCM8 ? AUDIO_PCM8_MAX_SAMPLES
+                                             : AUDIO_ADPCM_MAX_SAMPLES);
+        const double wireBitsPerSec =
+            (static_cast<double>(sampleHz) / static_cast<double>(maxSamples)) *
+            static_cast<double>(AUDIO_FRAME_LINE_SIZE) * 10.0;
+        if (wireBitsPerSec > 921600.0 * 0.85) {
+          fail(
+              "Sample rate and codec exceed 921600 baud UART bandwidth budget");
+        }
         const auto rd = ready(console, "audio");
         if (!rd["ready"].toBool()) {
           fail("Device not ready for audio: " + rd["reason"].toString());
         }
         const auto rReply = console.exchange("get phase_resistance_ohm");
         const auto lReply = console.exchange("get phase_inductance_h");
+        const auto bwReply = console.exchange("get current_bandwidth_hz");
         if (rReply["ok"].toBool()) resistance = rReply["value"].toDouble();
         if (lReply["ok"].toBool()) inductance = lReply["value"].toDouble();
+        if (bwReply["ok"].toBool()) {
+          currentBandwidthHz = bwReply["value"].toDouble();
+        }
+      } else if (followPwm) {
+        sampleHz = 20000;
       }
 
       phasechord::audio::AudioDspOptions dsp;
@@ -856,6 +890,7 @@ int runCli(QStringList args, Console& console) {
       dsp.rlPreEmphasis = rlEq;
       dsp.phaseResistanceOhm = resistance;
       dsp.phaseInductanceH = inductance;
+      dsp.currentBandwidthHz = currentBandwidthHz;
       const auto processed =
           phasechord::audio::ProcessAudio(decoded.buffer, dsp);
       phasechord::audio::AudioStreamPacketizer packetizer(
@@ -962,7 +997,7 @@ int runCli(QStringList args, Console& console) {
               (!haveFb || latestFb.buffered_samples <= 8U)) {
             break;
           }
-          console.pumpAudioFeedback(4);
+          console.pumpAudioFeedback(codec == AUDIO_CODEC_PCM16 ? 2 : 4);
         }
       } catch (const std::runtime_error&) {
         interrupted = true;

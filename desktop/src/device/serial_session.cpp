@@ -306,6 +306,10 @@ bool SerialSession::sendAudioFrame(const QByteArray& frame) {
     return false;
   }
   if (source_ == Source::Serial) {
+    // 防止串口底层发送队列持续积压，超过 512 B 时交由下一拍调度补帧。
+    if (port_.bytesToWrite() > 512) {
+      return false;
+    }
     return port_.write(frame) == frame.size();
   }
   AudioStreamFrame decoded{};

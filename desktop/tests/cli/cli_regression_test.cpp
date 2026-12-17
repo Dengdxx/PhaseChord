@@ -221,6 +221,7 @@ class AudioStreamBoard : public Console {
  public:
   bool simulatedCan = false;
   bool audioEnabled = true;
+  double pwmHz = 20000.0;
   QStringList calls;
   int rawFrames = 0;
   int buffered = 0;
@@ -239,7 +240,7 @@ class AudioStreamBoard : public Console {
     calls << s;
     if (s == "info") return {{"ok", true}, {"fw", 5}, {"audio", audioEnabled}};
     if (s == "status")
-      return {{"ok", true}, {"state", "idle"}, {"pwm_hz", 20000.0}};
+      return {{"ok", true}, {"state", "idle"}, {"pwm_hz", pwmHz}};
     if (s == "ready audio") {
       return {{"ok", true},
               {"action", "audio"},
@@ -248,6 +249,9 @@ class AudioStreamBoard : public Console {
     }
     if (s == "get phase_resistance_ohm") return {{"ok", true}, {"value", 0.8}};
     if (s == "get phase_inductance_h") return {{"ok", true}, {"value", 0.0005}};
+    if (s == "get current_bandwidth_hz") {
+      return {{"ok", true}, {"value", 200.0}};
+    }
     if (s.startsWith("audio start ")) {
       return {{"ok", true},
               {"audio", QJsonObject{{"capacity", 1024}, {"prime", 256}}}};
@@ -381,6 +385,7 @@ void directCommand() {
                 streamBoard) == 0,
          "audio-stream live playback succeeds on mock serial console");
   expect(streamBoard.calls.contains("ready audio") &&
+             streamBoard.calls.contains("get current_bandwidth_hz") &&
              streamBoard.calls.contains("audio start 16000 0.25 d 180") &&
              streamBoard.calls.contains("audio stop") &&
              streamBoard.calls.contains("audio status") &&
@@ -388,6 +393,64 @@ void directCommand() {
              streamBoard.rawFrames ==
                  (3200 + AUDIO_ADPCM_MAX_SAMPLES - 1) / AUDIO_ADPCM_MAX_SAMPLES,
          "audio-stream sent every ADPCM packet and closed cleanly");
+
+  // 20 kHz 对齐 PWM + PCM16 无损路径与 40 kHz PCM16 串口带宽拒因验证。
+  QTemporaryFile wavFile20k;
+  wavFile20k.setFileTemplate(QStringLiteral("XXXXXX.wav"));
+  expect(wavFile20k.open(), "open temp 20k wav for cli pcm16");
+  QByteArray wav20k;
+  wav20k.append("RIFF", 4);
+  const auto put16_2 = [&](std::uint16_t v) {
+    wav20k.append(static_cast<char>(v & 0xffU));
+    wav20k.append(static_cast<char>((v >> 8U) & 0xffU));
+  };
+  const auto put32_2 = [&](std::uint32_t v) {
+    wav20k.append(static_cast<char>(v & 0xffU));
+    wav20k.append(static_cast<char>((v >> 8U) & 0xffU));
+    wav20k.append(static_cast<char>((v >> 16U) & 0xffU));
+    wav20k.append(static_cast<char>((v >> 24U) & 0xffU));
+  };
+  put32_2(36U + 4000U * 2U);
+  wav20k.append("WAVE", 4);
+  wav20k.append("fmt ", 4);
+  put32_2(16U);
+  put16_2(1U);
+  put16_2(1U);
+  put32_2(20000U);
+  put32_2(40000U);
+  put16_2(2U);
+  put16_2(16U);
+  wav20k.append("data", 4);
+  put32_2(4000U * 2U);
+  for (int i = 0; i < 4000; ++i) {
+    put16_2(static_cast<std::uint16_t>(static_cast<std::int16_t>(std::lround(
+        12000.0 * std::sin(2.0 * 3.1415926535 * 1000.0 * i / 20000.0)))));
+  }
+  wavFile20k.write(wav20k);
+  wavFile20k.flush();
+
+  expect(runCli({"audio-stream", "--dry-run", "--codec", "pcm16", "--sample-hz",
+                 "pwm", wavFile20k.fileName()},
+                board) == 0,
+         "audio-stream --dry-run supports --codec pcm16 and --sample-hz pwm");
+
+  AudioStreamBoard pcm16Board;
+  expect(runCli({"audio-stream", "--port", "COM5", "--power", "--codec",
+                 "pcm16", "--sample-hz", "pwm", wavFile20k.fileName()},
+                pcm16Board) == 0,
+         "audio-stream live playback succeeds with PCM16 and PWM-aligned rate");
+  expect(pcm16Board.calls.contains("audio start 20000 0.25 q 180") &&
+             pcm16Board.rawFrames ==
+                 (4000 + AUDIO_PCM16_MAX_SAMPLES - 1) / AUDIO_PCM16_MAX_SAMPLES,
+         "audio-stream sent every PCM16 packet at 20 kHz");
+
+  AudioStreamBoard bwRejectBoard;
+  bwRejectBoard.pwmHz = 40000.0;
+  expect(runCli({"audio-stream", "--port", "COM5", "--power", "--codec",
+                 "pcm16", "--sample-hz", "40000", wavFile20k.fileName()},
+                bwRejectBoard) != 0 &&
+             !bwRejectBoard.calls.contains("audio start 40000 0.25 q 180"),
+         "audio-stream rejects 40 kHz PCM16 exceeding 921600 baud budget");
 
   AudioStreamBoard noAudioBoard;
   noAudioBoard.audioEnabled = false;

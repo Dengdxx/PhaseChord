@@ -31,8 +31,8 @@
     { id: 'alert', name: '状态提醒音', notes: [[880, 150], [660, 150], [880, 150], [660, 150]] },
   ]);
 
-  const STREAM_RATES = Object.freeze([16000, 12000, 10000, 8000]);
-  const STREAM_CODECS = Object.freeze([['adpcm', 'IMA-ADPCM'], ['pcm8', 'PCM-8']]);
+  const STREAM_RATES = Object.freeze([0, 20000, 16000, 12000, 10000, 8000]);
+  const STREAM_CODECS = Object.freeze([['adpcm', 'IMA-ADPCM'], ['pcm8', 'PCM-8'], ['pcm16', 'PCM-16']]);
   const STREAM_AXES = Object.freeze([['q', 'q 轴'], ['d', 'd 轴']]);
 
   const emptyChannels = () =>
@@ -43,7 +43,7 @@
   const defaultStreamState = () => ({
     file: '',
     fileDurationS: 0,
-    sampleHz: '16000',
+    sampleHz: '0',
     codec: 'adpcm',
     axis: 'q',
     voltsText: '0.25',
@@ -240,9 +240,15 @@
     return { ok: true, code: '', message: '', worstRipple };
   }
 
+  function resolveStreamHz(snap) {
+    const raw = parseFinite(ui.stream.sampleHz);
+    if (raw === 0) return Math.round(snap.pwmHz || 20000);
+    return raw;
+  }
+
   /** 按固件 AudioParameterBlocker + ToneController::checkAudioStream 预检长音频流。 */
   function evaluateStream(snap) {
-    const sampleHz = parseFinite(ui.stream.sampleHz);
+    const sampleHz = resolveStreamHz(snap);
     const volts = parseFinite(ui.stream.voltsText);
     const minHz = parseFinite(ui.stream.minHzText);
     const ripple = Number.isFinite(minHz) && minHz > 0 && Number.isFinite(volts) && volts > 0
@@ -264,6 +270,10 @@
     if (!(sampleHz >= 4000 && sampleHz <= snap.pwmHz)) {
       return { ok: false, code: 'audio_sample_rate', message: blockerLabel('audio_sample_rate', snap), ...base };
     }
+    const perFrame = ui.stream.codec === 'pcm16' ? 31 : (ui.stream.codec === 'pcm8' ? 62 : 125);
+    if ((sampleHz / perFrame) * 980 > 921600 * 0.85) {
+      return { ok: false, code: 'audio_bandwidth', message: '当前采样率与编码超出 921600 baud 串口安全带宽（audio_bandwidth）', ...base };
+    }
     if (!(minHz >= 100 && minHz <= snap.maxHz)) {
       return { ok: false, code: 'audio_frequency', message: blockerLabel('audio_frequency', snap), ...base };
     }
@@ -277,7 +287,7 @@
   }
 
   function streamCommandText() {
-    const rate = ui.stream.playing ? ui.stream.activeSampleHz : ui.stream.sampleHz;
+    const rate = ui.stream.playing ? ui.stream.activeSampleHz : resolveStreamHz(readSnapshot());
     const vText = ui.stream.playing ? ui.stream.activeVolts.toFixed(2) : (ui.stream.voltsText || '?');
     const axis = ui.stream.playing ? ui.stream.activeAxis : ui.stream.axis;
     const minHz = ui.stream.playing ? Math.round(ui.stream.activeMinHz) : (ui.stream.minHzText || '?');
@@ -597,7 +607,7 @@
       return;
     }
     const now = Date.now();
-    const sampleHz = parseFinite(st.sampleHz);
+    const sampleHz = resolveStreamHz(readSnapshot());
     const volts = parseFinite(st.voltsText);
     const minHz = parseFinite(st.minHzText);
     st.playing = true;
@@ -616,7 +626,7 @@
     st.thermalPct = 100;
     st.elapsedS = 0;
     st.totalS = st.fileDurationS > 0 ? st.fileDurationS : 12.0;
-    const perFrame = st.activeCodec === 'pcm8' ? 62 : 125;
+    const perFrame = st.activeCodec === 'pcm16' ? 31 : (st.activeCodec === 'pcm8' ? 62 : 125);
     const totalFrames = Math.ceil((st.totalS * sampleHz) / perFrame);
     ui.lastNote = `已受理实时音频流演练（${st.activeAxis} 轴 · ${sampleHz} Hz · ${totalFrames} 帧 · ${st.file}）。`;
     ensureTickLoop();
@@ -656,11 +666,12 @@
     const showError = !st.playing && !check.ok && (Boolean(st.file.trim()) || !snap.audioStreamSupported || snap.ds.unknown || snap.ds.disconnected || !snap.supported);
     let text;
     if (st.playing) {
-      text = `实时流 · ${st.activeSampleHz} Hz · ${st.activeCodec === 'pcm8' ? 'PCM8' : 'ADPCM'} · 纹波 ${(snap.streamRippleA * 1000).toFixed(0)} mA`;
+      const codecLabel = st.activeCodec === 'pcm16' ? 'PCM16' : (st.activeCodec === 'pcm8' ? 'PCM8' : 'ADPCM');
+      text = `实时流 · ${st.activeSampleHz} Hz · ${codecLabel} · 纹波 ${(snap.streamRippleA * 1000).toFixed(0)} mA`;
     } else if (!check.ok) {
       text = check.message;
     } else {
-      text = `流预检通过 · 估算纹波 ${(check.ripple * 1000).toFixed(0)} mA`;
+      text = `流预检通过 · ${resolveStreamHz(snap)} Hz · 估算纹波 ${(check.ripple * 1000).toFixed(0)} mA`;
     }
     return { showError, text };
   }
@@ -996,7 +1007,7 @@
               <div class="tone-stream-card">
                 <div class="tone-sec-head">
                   <h3>实时长音频流</h3>
-                  <span>! ADPCM / PCM8 · q/d 轴</span>
+                  <span>! ADPCM / PCM8 / PCM16 · q/d 轴</span>
                 </div>
                 <div class="tone-stream-file-row">
                   <span class="tone-input-box tone-stream-file-box" data-tone-stream-box="file" data-invalid="${!st.playing && streamCheck.code === 'audio_file' && Boolean(st.file.trim())}">
@@ -1006,7 +1017,7 @@
                   <button type="button" class="tone-chip" data-tone-action="browse-stream" ${st.playing ? 'disabled' : ''}>选择</button>
                 </div>
                 <div class="tone-stream-grid">
-                  <label class="tone-field"><span>采样率</span><select aria-label="音频流采样率" data-tone-stream="sampleHz" ${st.playing ? 'disabled' : ''}>${STREAM_RATES.map(hz => `<option value="${hz}" ${String(st.sampleHz) === String(hz) ? 'selected' : ''}>${hz / 1000} kHz</option>`).join('')}</select></label>
+                  <label class="tone-field"><span>采样率</span><select aria-label="音频流采样率" data-tone-stream="sampleHz" ${st.playing ? 'disabled' : ''}>${STREAM_RATES.map(hz => `<option value="${hz}" ${String(st.sampleHz) === String(hz) ? 'selected' : ''}>${hz === 0 ? '跟随 PWM' : `${hz / 1000} kHz`}</option>`).join('')}</select></label>
                   <label class="tone-field"><span>编码</span><select aria-label="音频流编码" data-tone-stream="codec" ${st.playing ? 'disabled' : ''}>${STREAM_CODECS.map(([val, label]) => `<option value="${val}" ${st.codec === val ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
                   <label class="tone-field"><span>轴</span><select aria-label="音频流注入轴" data-tone-stream="axis" ${st.playing ? 'disabled' : ''}>${STREAM_AXES.map(([val, label]) => `<option value="${val}" ${st.axis === val ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
                   <label class="tone-field"><span>幅值</span><span class="tone-input-box" data-tone-stream-box="volts" data-invalid="${!st.playing && (streamCheck.code === 'tone_voltage' || streamCheck.code === 'tone_current')}"><input type="text" inputmode="decimal" aria-label="音频流幅值" data-tone-stream="voltsText" value="${esc(st.voltsText)}" ${st.playing ? 'disabled' : ''}><em>V</em></span></label>

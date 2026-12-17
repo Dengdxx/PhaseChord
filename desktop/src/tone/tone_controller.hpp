@@ -110,6 +110,7 @@ class ToneController : public QObject {
     QString melodyId;
     int melodyStep = -1;
     double maxHz = 0;
+    double pwmHz = 0;
     double bandwidthHz = 0;
     bool idleBudget = false;
     double maxVolts = 0;
@@ -223,6 +224,7 @@ class ToneController : public QObject {
     bool rlPreEmphasis = true;
     double phaseResistanceOhm = 0.0;
     double phaseInductanceH = 0.0;
+    double currentBandwidthHz = 0.0;
     AudioCodec codec = AUDIO_CODEC_IMA_ADPCM;
 
     bool operator==(const StreamCacheKey& other) const {
@@ -231,7 +233,9 @@ class ToneController : public QObject {
              sampleRateHz == other.sampleRateHz && pwmHz == other.pwmHz &&
              minHz == other.minHz && rlPreEmphasis == other.rlPreEmphasis &&
              phaseResistanceOhm == other.phaseResistanceOhm &&
-             phaseInductanceH == other.phaseInductanceH && codec == other.codec;
+             phaseInductanceH == other.phaseInductanceH &&
+             currentBandwidthHz == other.currentBandwidthHz &&
+             codec == other.codec;
     }
   };
 
