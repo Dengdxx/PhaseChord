@@ -11,9 +11,12 @@
 #include <QSet>
 #include <QTimer>
 #include <array>
+#include <atomic>
+#include <memory>
 
 #include "audio/audio_processor.hpp"
 
+class QThread;
 class SerialSession;
 
 /** 在 SerialSession 所在线程管理音频请求，session 必须在控制器析构前保持有效。
@@ -61,6 +64,7 @@ class ToneController : public QObject {
 
   struct AudioStreamSnapshot {
     bool active = false;
+    bool preparing = false;
     bool priming = false;
     bool playing = false;
     bool releasing = false;
@@ -119,6 +123,7 @@ class ToneController : public QObject {
   };
 
   explicit ToneController(SerialSession* session, QObject* parent = nullptr);
+  ~ToneController() override;
 
   struct Preview {
     Snapshot state;
@@ -203,6 +208,32 @@ class ToneController : public QObject {
   void onAudioFeedback(const AudioFeedback& feedback);
   void pumpAudioFrames();
   void stopLocalAudioStream();
+  void cancelAudioStreamPrep(const QString& message = {});
+  void submitPreparedAudioStream(
+      const AudioStreamConfig& config,
+      phasechord::audio::AudioStreamPacketizer packetizer);
+
+  struct StreamCacheKey {
+    QString filePath;
+    qint64 fileSize = -1;
+    qint64 lastModifiedMs = -1;
+    int sampleRateHz = 0;
+    double pwmHz = 0.0;
+    double minHz = 0.0;
+    bool rlPreEmphasis = true;
+    double phaseResistanceOhm = 0.0;
+    double phaseInductanceH = 0.0;
+    AudioCodec codec = AUDIO_CODEC_IMA_ADPCM;
+
+    bool operator==(const StreamCacheKey& other) const {
+      return filePath == other.filePath && fileSize == other.fileSize &&
+             lastModifiedMs == other.lastModifiedMs &&
+             sampleRateHz == other.sampleRateHz && pwmHz == other.pwmHz &&
+             minHz == other.minHz && rlPreEmphasis == other.rlPreEmphasis &&
+             phaseResistanceOhm == other.phaseResistanceOhm &&
+             phaseInductanceH == other.phaseInductanceH && codec == other.codec;
+    }
+  };
 
   SerialSession* session_;
   QElapsedTimer clock_;
@@ -242,6 +273,13 @@ class ToneController : public QObject {
   bool streamActive_ = false;
   bool streamSending_ = false;
   bool streamStopQueued_ = false;
+  bool streamPreparing_ = false;
+  quint64 streamPrepGeneration_ = 0;
+  std::shared_ptr<std::atomic<bool>> streamPrepCancel_;
+  QList<QThread*> streamPrepThreads_;
+  StreamCacheKey streamCacheKey_{};
+  phasechord::audio::AudioStreamPacketizer streamCachePacketizer_{};
+  bool hasStreamCache_ = false;
   AudioStreamConfig streamConfig_{};
   phasechord::audio::AudioStreamPacketizer streamPacketizer_{};
   std::size_t streamNextFrame_ = 0;

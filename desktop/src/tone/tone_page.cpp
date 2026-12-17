@@ -738,7 +738,8 @@ void TonePage::browseAudioFile() {
 }
 
 void TonePage::toggleAudioStream() {
-  if (controller_->snapshot().stream.active) {
+  const auto st = controller_->snapshot().stream;
+  if (st.active || st.preparing) {
     controller_->stopAudioStream();
     return;
   }
@@ -774,6 +775,8 @@ void TonePage::refresh() {
     SetText(readiness_, u"输出状态未知"_s);
   else if (!state.connected)
     SetText(readiness_, u"未连接"_s);
+  else if (state.stream.preparing)
+    SetText(readiness_, u"音频预处理中"_s);
   else if (state.busy)
     SetText(readiness_, u"指令处理中"_s);
   else if (state.stream.active)
@@ -935,20 +938,25 @@ void TonePage::refresh() {
   stream_cfg.minHz = Number(audio_min_hz_);
   const auto stream_check = controller_->checkAudioStream(stream_cfg);
   const auto& st = state.stream;
-  audio_browse_->setEnabled(!st.active);
-  audio_file_->setEnabled(!st.active);
-  audio_rate_->setEnabled(!st.active);
-  audio_codec_->setEnabled(!st.active);
-  audio_axis_->setEnabled(!st.active);
-  audio_volts_->setEnabled(!st.active);
-  audio_min_hz_->setEnabled(!st.active);
-  audio_play_->setText(st.active ? u"停止音频"_s : u"播放音频"_s);
-  audio_play_->setEnabled(st.active ? state.canStop : stream_check.ok);
+  const bool stream_locked = st.active || st.preparing;
+  audio_browse_->setEnabled(!stream_locked);
+  audio_file_->setEnabled(!stream_locked);
+  audio_rate_->setEnabled(!stream_locked);
+  audio_codec_->setEnabled(!stream_locked);
+  audio_axis_->setEnabled(!stream_locked);
+  audio_volts_->setEnabled(!stream_locked);
+  audio_min_hz_->setEnabled(!stream_locked);
+  audio_play_->setText(st.active      ? u"停止音频"_s
+                       : st.preparing ? u"取消准备"_s
+                                      : u"播放音频"_s);
+  audio_play_->setEnabled(st.active ? state.canStop
+                                    : (st.preparing ? true : stream_check.ok));
   SetText(audio_validation_,
           st.active
               ? u"实时流 · %1 Hz · %2 · 纹波 %3 mA"_s.arg(st.sampleRateHz)
                     .arg(st.codec == AUDIO_CODEC_PCM8 ? u"PCM8"_s : u"ADPCM"_s)
                     .arg(st.rippleA * 1000.0, 0, 'f', 0)
+          : st.preparing ? u"正在后台解码与重采样：%1..."_s.arg(st.fileName)
           : stream_check.ok
               ? u"流预检通过 · 估算纹波 %1 / %2 mA · 相压上限 %3 V"_s
                     .arg(stream_check.worstRippleA * 1000.0, 0, 'f', 0)
@@ -956,7 +964,7 @@ void TonePage::refresh() {
                     .arg(state.maxVolts, 0, 'f', 2)
               : stream_check.message);
   SetState(audio_validation_, "invalid",
-           !st.active && !stream_check.ok &&
+           !stream_locked && !stream_check.ok &&
                ((can_attempt && !stream_cfg.filePath.isEmpty()) ||
                 stream_check.code == u"audio_can"_s));
   audio_progress_->setValue(

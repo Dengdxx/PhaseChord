@@ -456,8 +456,17 @@ void audioStreamStartsPacesAndStops() {
           }),
           "completed stream automatically stops and unlocks axis");
 
-  // 再次启动并用 emergencyStop 立即中断。
-  require(controller.startAudioStream(cfg), "restart audio stream for estop");
+  // 再次启动并调整幅值与注入轴时应直接命中预处理缓存，并用 emergencyStop
+  // 立即中断。
+  auto cachedCfg = cfg;
+  cachedCfg.volts = 0.60;
+  cachedCfg.dAxis = true;
+  require(controller.startAudioStream(cachedCfg),
+          "restart cached audio stream for estop");
+  require(!controller.snapshot().stream.preparing,
+          "cached replay skips background preprocessing");
+  require(controller.snapshot().lastCommand.contains(u" d "_s),
+          "cached replay applies updated axis and voltage");
   require(waitUntil([&] { return controller.snapshot().stream.active; }),
           "second stream becomes active");
   require(controller.emergencyStop(), "estop succeeds during audio stream");
@@ -482,6 +491,40 @@ void audioStreamStartsPacesAndStops() {
               dropController.snapshot().outputLocked &&
               !dropController.snapshot().stream.active,
           "disconnect during active stream locks output unknown");
+
+  // 在后台重采样预处理期间取消应立即释放忙碌态且不会错误启动播放。
+  QTemporaryFile longWavFile;
+  longWavFile.setFileTemplate(QStringLiteral("XXXXXX.wav"));
+  require(longWavFile.open(), "open temp long stream WAV");
+  longWavFile.write(makeTestWav(44100, 1.5));
+  longWavFile.flush();
+
+  SerialSession cancelSession;
+  cancelSession.select(SerialSession::Source::Calibrated);
+  ToneController cancelController(&cancelSession);
+  auto cancelCfg = cfg;
+  cancelCfg.filePath = longWavFile.fileName();
+  require(cancelController.startAudioStream(cancelCfg),
+          "start async audio prep before cancel");
+  require(cancelController.snapshot().stream.preparing &&
+              !cancelController.snapshot().outputLocked,
+          "async prep reports preparing without locking board output");
+  cancelController.stopAudioStream();
+  require(!cancelController.snapshot().stream.preparing &&
+              !cancelController.snapshot().stream.active &&
+              !cancelController.snapshot().outputLocked &&
+              !cancelController.snapshot().unknown,
+          "canceling audio prep resets cleanly without locking board");
+  QElapsedTimer settleClock;
+  settleClock.start();
+  while (settleClock.elapsed() < 80) {
+    QCoreApplication::processEvents();
+    QThread::msleep(5);
+  }
+  require(!cancelController.snapshot().stream.active &&
+              !cancelController.snapshot().stream.preparing &&
+              !cancelController.snapshot().outputLocked,
+          "canceled prep thread completion does not start playback");
 
   // 闭环运行时（state=current）自动回落至 25% 相压 / 50% 过流余量。
   SerialSession closedSession;

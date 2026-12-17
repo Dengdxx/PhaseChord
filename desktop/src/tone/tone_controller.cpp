@@ -4,7 +4,9 @@
 
 #include "tone/tone_controller.hpp"
 
+#include <QDateTime>
 #include <QFileInfo>
+#include <QThread>
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -78,6 +80,24 @@ ToneController::ToneController(SerialSession* session, QObject* parent)
   deviceChanged();
 }
 
+ToneController::~ToneController() {
+  if (streamPrepCancel_) {
+    *streamPrepCancel_ = true;
+    streamPrepCancel_.reset();
+  }
+  streamPreparing_ = false;
+  ++streamPrepGeneration_;
+  const auto threads = std::move(streamPrepThreads_);
+  streamPrepThreads_.clear();
+  for (QThread* thread : threads) {
+    if (thread == nullptr) continue;
+    thread->disconnect(this);
+    thread->disconnect(thread);
+    thread->wait();
+    delete thread;
+  }
+}
+
 void ToneController::deviceChanged() {
   QString target;
   if (session_->connected()) {
@@ -103,6 +123,7 @@ void ToneController::deviceChanged() {
   queuedNotes_.clear();
   stopQueued_ = verifyQueued_ = verifying_ = superseded_ = confirmingStop_ =
       streamStopQueued_ = false;
+  cancelAudioStreamPrep();
   stopLocalAudioStream();
   clearPlayback();
   awaitingPlaybackStatus_ = false;
@@ -136,11 +157,15 @@ void ToneController::updateDevice(const QJsonObject& info,
 void ToneController::setExternalBlocked(bool blocked) {
   if (externallyBlocked_ == blocked) return;
   externallyBlocked_ = blocked;
-  if (blocked) queuedNotes_.clear();
+  if (blocked) {
+    queuedNotes_.clear();
+    cancelAudioStreamPrep();
+  }
   emit changed();
 }
 
 void ToneController::externalStop() {
+  cancelAudioStreamPrep();
   if (!snapshot().localOutputLocked) return;
   queuedNotes_.clear();
   stopQueued_ = false;
@@ -190,7 +215,7 @@ ToneController::Snapshot ToneController::snapshot() const {
                  pending_ != Request::Stop && !stopQueued_;
   snap.busy = externallyBlocked_ || session_->busy() ||
               pending_ != Request::None || !queuedNotes_.isEmpty() ||
-              stopQueued_ || verifyQueued_ || verifying_;
+              stopQueued_ || verifyQueued_ || verifying_ || streamPreparing_;
   const bool unknownCurrent =
       unidentifiedOutput_ || unknownBoards_.contains(currentBoardKey());
   snap.unknown = unknownCurrent ||
@@ -324,6 +349,15 @@ ToneController::Snapshot ToneController::snapshot() const {
     st.rxPackets = streamFeedback_.rx_packets;
     st.underruns = streamFeedback_.underruns;
     st.drops = streamFeedback_.drops;
+  } else if (streamPreparing_) {
+    auto& st = snap.stream;
+    st.preparing = true;
+    st.fileName = QFileInfo(streamConfig_.filePath).fileName();
+    st.sampleRateHz = streamConfig_.sampleRateHz;
+    st.codec = streamConfig_.codec;
+    st.dAxis = streamConfig_.dAxis;
+    st.streamVolts = streamConfig_.volts;
+    st.minHz = streamConfig_.minHz;
   }
   snap.localOutputLocked =
       unknownCurrent || snap.reportedActive || snap.activeVolts > 0 ||
@@ -340,6 +374,8 @@ ToneController::Check ToneController::preflight(const Snapshot& snap) const {
   if (!snap.connected) return rejected(u"disconnected"_s, u"请先连接设备。"_s);
   if (!snap.supported)
     return rejected(u"tone_unsupported"_s, u"设备未报告音频能力。"_s);
+  if (streamPreparing_)
+    return rejected(u"busy"_s, u"正在后台解码与预处理音频。"_s);
   if (snap.busy) return rejected(u"busy"_s, u"正在等待设备应答。"_s);
   if (!snap.ready) {
     return rejected(snap.reason.isEmpty() ? u"tone_state"_s : snap.reason,
@@ -524,33 +560,22 @@ ToneController::Check ToneController::checkAudioStream(
   return result;
 }
 
-bool ToneController::startAudioStream(const AudioStreamConfig& config) {
-  const auto check = checkAudioStream(config);
-  if (!check.ok) {
-    showCheck(check);
-    return false;
+void ToneController::cancelAudioStreamPrep(const QString& message) {
+  if (!streamPreparing_) return;
+  streamPreparing_ = false;
+  ++streamPrepGeneration_;
+  if (streamPrepCancel_) {
+    *streamPrepCancel_ = true;
+    streamPrepCancel_.reset();
   }
-  const auto decoded = phasechord::audio::LoadAudioFile(config.filePath);
-  if (!decoded.ok) {
-    message_ = decoded.error;
-    emit changed();
-    return false;
+  if (!message.isEmpty()) {
+    message_ = message;
   }
-  phasechord::audio::AudioDspOptions dsp;
-  dsp.targetSampleHz = config.sampleRateHz;
-  dsp.pwmHz = status_["pwm_hz"_L1].toDouble();
-  dsp.highPassHz = config.minHz;
-  dsp.rlPreEmphasis = config.rlPreEmphasis;
-  dsp.phaseResistanceOhm = parameters_["phase_resistance_ohm"_L1].toDouble();
-  dsp.phaseInductanceH = parameters_["phase_inductance_h"_L1].toDouble();
-  const auto processed = phasechord::audio::ProcessAudio(decoded.buffer, dsp);
-  phasechord::audio::AudioStreamPacketizer packetizer(
-      processed.pcm16, processed.sampleRateHz, config.codec);
-  if (packetizer.empty()) {
-    message_ = u"音频解码后没有可播放样本。"_s;
-    emit changed();
-    return false;
-  }
+}
+
+void ToneController::submitPreparedAudioStream(
+    const AudioStreamConfig& config,
+    phasechord::audio::AudioStreamPacketizer packetizer) {
   streamConfig_ = config;
   streamPacketizer_ = std::move(packetizer);
   streamNextFrame_ = 0;
@@ -566,10 +591,130 @@ bool ToneController::startAudioStream(const AudioStreamConfig& config) {
              .arg(number(config.volts))
              .arg(config.dAxis ? u"d"_s : u"q"_s)
              .arg(number(config.minHz)));
+}
+
+bool ToneController::startAudioStream(const AudioStreamConfig& config) {
+  const auto check = checkAudioStream(config);
+  if (!check.ok) {
+    showCheck(check);
+    return false;
+  }
+  const QFileInfo fileInfo(config.filePath);
+  if (!fileInfo.exists() || !fileInfo.isFile()) {
+    message_ = u"找不到音频文件：%1"_s.arg(config.filePath);
+    emit changed();
+    return false;
+  }
+
+  phasechord::audio::AudioDspOptions dsp;
+  dsp.targetSampleHz = config.sampleRateHz;
+  dsp.pwmHz = status_["pwm_hz"_L1].toDouble();
+  dsp.highPassHz = config.minHz;
+  dsp.rlPreEmphasis = config.rlPreEmphasis;
+  dsp.phaseResistanceOhm = parameters_["phase_resistance_ohm"_L1].toDouble();
+  dsp.phaseInductanceH = parameters_["phase_inductance_h"_L1].toDouble();
+
+  const StreamCacheKey cacheKey{fileInfo.canonicalFilePath().isEmpty()
+                                    ? fileInfo.absoluteFilePath()
+                                    : fileInfo.canonicalFilePath(),
+                                fileInfo.size(),
+                                fileInfo.lastModified().toMSecsSinceEpoch(),
+                                dsp.targetSampleHz,
+                                dsp.pwmHz,
+                                dsp.highPassHz,
+                                dsp.rlPreEmphasis,
+                                dsp.phaseResistanceOhm,
+                                dsp.phaseInductanceH,
+                                config.codec};
+  if (hasStreamCache_ && streamCacheKey_ == cacheKey &&
+      !streamCachePacketizer_.empty()) {
+    submitPreparedAudioStream(config, streamCachePacketizer_);
+    return true;
+  }
+
+  struct PrepResult {
+    bool ok = false;
+    bool canceled = false;
+    QString error;
+    phasechord::audio::AudioStreamPacketizer packetizer;
+  };
+  streamConfig_ = config;
+  streamPreparing_ = true;
+  const quint64 generation = ++streamPrepGeneration_;
+  auto cancel = std::make_shared<std::atomic<bool>>(false);
+  streamPrepCancel_ = cancel;
+  message_ = u"正在后台解码与预处理音频：%1"_s.arg(fileInfo.fileName());
+  emit changed();
+
+  auto result = std::make_shared<PrepResult>();
+  const QString filePath = config.filePath;
+  const AudioCodec codec = config.codec;
+  QThread* thread = QThread::create([filePath, dsp, codec, cancel, result] {
+    if (cancel->load(std::memory_order_relaxed)) {
+      result->canceled = true;
+      return;
+    }
+    const auto decoded = phasechord::audio::LoadAudioFile(filePath);
+    if (cancel->load(std::memory_order_relaxed)) {
+      result->canceled = true;
+      return;
+    }
+    if (!decoded.ok) {
+      result->error = decoded.error;
+      return;
+    }
+    const auto processed = phasechord::audio::ProcessAudio(decoded.buffer, dsp);
+    if (cancel->load(std::memory_order_relaxed)) {
+      result->canceled = true;
+      return;
+    }
+    phasechord::audio::AudioStreamPacketizer packetizer(
+        processed.pcm16, processed.sampleRateHz, codec);
+    if (packetizer.empty()) {
+      result->error = u"音频解码后没有可播放样本。"_s;
+      return;
+    }
+    result->packetizer = std::move(packetizer);
+    result->ok = true;
+  });
+  streamPrepThreads_.append(thread);
+  connect(thread, &QThread::finished, this,
+          [this, thread, generation, config, cacheKey, result] {
+            streamPrepThreads_.removeOne(thread);
+            thread->deleteLater();
+            if (!streamPreparing_ || generation != streamPrepGeneration_) {
+              return;
+            }
+            streamPreparing_ = false;
+            streamPrepCancel_.reset();
+            if (result->canceled) {
+              return;
+            }
+            if (!result->ok) {
+              message_ = result->error;
+              emit changed();
+              return;
+            }
+            streamCacheKey_ = cacheKey;
+            streamCachePacketizer_ = result->packetizer;
+            hasStreamCache_ = true;
+            const auto recheck = checkAudioStream(config);
+            if (!recheck.ok) {
+              showCheck(recheck);
+              return;
+            }
+            submitPreparedAudioStream(config, std::move(result->packetizer));
+          });
+  thread->start();
   return true;
 }
 
 void ToneController::stopAudioStream() {
+  if (streamPreparing_) {
+    cancelAudioStreamPrep(u"已取消音频预处理。"_s);
+    emit changed();
+    return;
+  }
   audioPumpTimer_.stop();
   streamSending_ = false;
   if (session_->audioStreamingActive()) {
@@ -643,7 +788,14 @@ void ToneController::submit(Request request, const QString& command) {
 }
 
 void ToneController::stop() {
-  if (!snapshot().canStop) return;
+  const bool wasPreparing = streamPreparing_;
+  if (wasPreparing) {
+    cancelAudioStreamPrep(u"已取消音频预处理。"_s);
+  }
+  if (!snapshot().canStop) {
+    if (wasPreparing) emit changed();
+    return;
+  }
   const bool hadTone =
       !melody_.isEmpty() || !queuedNotes_.isEmpty() ||
       std::any_of(tracks_.begin(), tracks_.end(),
@@ -654,6 +806,10 @@ void ToneController::stop() {
     streamSending_ = false;
     session_->setAudioStreamingActive(false);
     streamStopQueued_ = true;
+  }
+  if (wasPreparing && !hadTone && !streamStopQueued_) {
+    emit changed();
+    return;
   }
   if (hadTone || !streamStopQueued_) {
     stopQueued_ = true;
