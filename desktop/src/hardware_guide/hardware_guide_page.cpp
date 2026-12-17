@@ -114,89 +114,115 @@ Probe ReadProbe(const QJsonObject& object, const QJsonObject& map,
 }
 
 QString LoadGuide(Guide& guide) {
-  QFile file(kResourceRoot + u"guide.json"_s);
-  if (!file.open(QIODevice::ReadOnly)) {
-    return u"缺少内置测点配置。"_s;
-  }
-  const auto json = QJsonDocument::fromJson(file.readAll()).object();
-  if (json.value(u"schema_version"_s).toInt() != 2) {
-    return u"测点配置格式无效。"_s;
-  }
-  guide.notice = json.value(u"notice"_s).toString();
-  const auto board = json.value(u"board"_s).toObject();
-  const auto viewports = board.value(u"local_view_px"_s).toObject();
-  for (auto it = viewports.begin(); it != viewports.end(); ++it) {
-    const auto box = it.value().toArray();
-    if (box.size() == 4)
-      guide.local_views.insert(it.key(),
-                               QRectF(box[0].toDouble(), box[1].toDouble(),
-                                      box[2].toDouble(), box[3].toDouble()));
-  }
-  QFile map_file(kResourceRoot + board.value(u"component_map"_s).toString());
-  if (guide.notice.isEmpty() || !map_file.open(QIODevice::ReadOnly)) {
-    return u"缺少板图来源说明或元件对应表。"_s;
-  }
-  const auto map = QJsonDocument::fromJson(map_file.readAll()).object();
-  if (map.value(u"schema_version"_s).toInt() != 1) {
-    return u"元件对应表格式无效。"_s;
-  }
-  const auto image_size = map.value(u"image_size"_s).toArray();
-  const auto faces = board.value(u"faces"_s).toObject();
-  for (size_t i = 0; i < kFaceKeys.size(); ++i) {
-    const auto config = faces.value(kFaceKeys[i]).toObject();
-    auto& face = guide.faces[i];
-    face.label = config.value(u"label"_s).toString();
-    face.asset =
-        kResourceRoot + config.value(u"asset"_s).toString() + u".argb32rle"_s;
-    face.size = QSize(config.value(u"width"_s).toInt(),
-                      config.value(u"height"_s).toInt());
-    const auto size = face.size;
-    if (face.label.isEmpty() || size.isEmpty() || image_size.size() != 2 ||
-        image_size[0].toInt() != size.width() ||
-        image_size[1].toInt() != size.height() ||
-        QResource(face.asset).uncompressedSize() <= kPackedPcbHeaderSize) {
-      return u"%1 板图缺失或尺寸与测点配置不符。"_s.arg(kFaceKeys[i]);
+  struct CachedGuide {
+    Guide guide;
+    QString error;
+  };
+  // 复用 guide_catalog 已解析好的内置 JSON，并对 Guide 结果做进程级只读缓存。
+  static const CachedGuide cached = [] {
+    CachedGuide result;
+    const auto& json = guide::builtInGuideJson();
+    if (json.isEmpty()) {
+      result.error = u"缺少内置测点配置。"_s;
+      return result;
     }
-  }
+    if (json.value(u"schema_version"_s).toInt() != 2) {
+      result.error = u"测点配置格式无效。"_s;
+      return result;
+    }
+    result.guide.notice = json.value(u"notice"_s).toString();
+    const auto board = json.value(u"board"_s).toObject();
+    const auto viewports = board.value(u"local_view_px"_s).toObject();
+    for (auto it = viewports.begin(); it != viewports.end(); ++it) {
+      const auto box = it.value().toArray();
+      if (box.size() == 4)
+        result.guide.local_views.insert(
+            it.key(), QRectF(box[0].toDouble(), box[1].toDouble(),
+                             box[2].toDouble(), box[3].toDouble()));
+    }
+    const auto mapName = board.value(u"component_map"_s).toString();
+    const auto& map = guide::builtInComponentsJson();
+    if (result.guide.notice.isEmpty() || mapName != u"components.json"_s ||
+        map.isEmpty()) {
+      result.error = u"缺少板图来源说明或元件对应表。"_s;
+      return result;
+    }
+    if (map.value(u"schema_version"_s).toInt() != 1) {
+      result.error = u"元件对应表格式无效。"_s;
+      return result;
+    }
+    const auto image_size = map.value(u"image_size"_s).toArray();
+    const auto faces = board.value(u"faces"_s).toObject();
+    for (size_t i = 0; i < kFaceKeys.size(); ++i) {
+      const auto config = faces.value(kFaceKeys[i]).toObject();
+      auto& face = result.guide.faces[i];
+      face.label = config.value(u"label"_s).toString();
+      face.asset =
+          kResourceRoot + config.value(u"asset"_s).toString() + u".argb32rle"_s;
+      face.size = QSize(config.value(u"width"_s).toInt(),
+                        config.value(u"height"_s).toInt());
+      const auto size = face.size;
+      if (face.label.isEmpty() || size.isEmpty() || image_size.size() != 2 ||
+          image_size[0].toInt() != size.width() ||
+          image_size[1].toInt() != size.height() ||
+          QResource(face.asset).uncompressedSize() <= kPackedPcbHeaderSize) {
+        result.error = u"%1 板图缺失或尺寸与测点配置不符。"_s.arg(kFaceKeys[i]);
+        return result;
+      }
+    }
 
-  guide.padding = json.value(u"animation"_s)
-                      .toObject()
-                      .value(u"focus_padding"_s)
-                      .toDouble();
-  if (guide.padding < 1) return u"板图局部留白无效。"_s;
+    result.guide.padding = json.value(u"animation"_s)
+                               .toObject()
+                               .value(u"focus_padding"_s)
+                               .toDouble();
+    if (result.guide.padding < 1) {
+      result.error = u"板图局部留白无效。"_s;
+      return result;
+    }
 
-  const auto scenes = json.value(u"tests"_s).toArray();
-  for (const auto value : scenes) {
-    const auto config = value.toObject();
-    const auto face = config.value(u"face"_s).toString();
-    const auto index = std::find(kFaceKeys.begin(), kFaceKeys.end(), face);
-    if (index == kFaceKeys.end()) {
-      return u"测试项目引用了未知板面：%1。"_s.arg(face);
+    const auto scenes = json.value(u"tests"_s).toArray();
+    for (const auto value : scenes) {
+      const auto config = value.toObject();
+      const auto face = config.value(u"face"_s).toString();
+      const auto index = std::find(kFaceKeys.begin(), kFaceKeys.end(), face);
+      if (index == kFaceKeys.end()) {
+        result.error = u"测试项目引用了未知板面：%1。"_s.arg(face);
+        return result;
+      }
+      const auto roi = config.value(u"roi"_s).toObject();
+      const auto probes = config.value(u"probes"_s).toObject();
+      Scene scene{
+          config.value(u"id"_s).toString(),
+          config.value(u"title"_s).toString(),
+          config.value(u"region_name"_s).toString(),
+          static_cast<size_t>(index - kFaceKeys.begin()),
+          {roi.value(u"x"_s).toDouble(-1), roi.value(u"y"_s).toDouble(-1),
+           roi.value(u"width"_s).toDouble(), roi.value(u"height"_s).toDouble()},
+          ReadProbe(probes.value(u"black"_s).toObject(), map, face),
+          ReadProbe(probes.value(u"red"_s).toObject(), map, face),
+          config.value(u"instructions"_s).toString()};
+      const QRectF board(0, 0, image_size[0].toInt(), image_size[1].toInt());
+      if (scene.id.isEmpty() || scene.title.isEmpty() ||
+          scene.region.isEmpty() || scene.roi.isEmpty() ||
+          !board.contains(scene.roi) ||
+          !scene.roi.contains(scene.black.point) ||
+          !scene.roi.contains(scene.red.point) || scene.black.label.isEmpty() ||
+          scene.red.label.isEmpty() || scene.instructions.isEmpty()) {
+        result.error =
+            u"测试项目「%1」的区域无效，或焊盘与板面、引脚、原理图网络不符。"_s
+                .arg(scene.title);
+        return result;
+      }
+      result.guide.scenes.append(std::move(scene));
     }
-    const auto roi = config.value(u"roi"_s).toObject();
-    const auto probes = config.value(u"probes"_s).toObject();
-    Scene scene{
-        config.value(u"id"_s).toString(),
-        config.value(u"title"_s).toString(),
-        config.value(u"region_name"_s).toString(),
-        static_cast<size_t>(index - kFaceKeys.begin()),
-        {roi.value(u"x"_s).toDouble(-1), roi.value(u"y"_s).toDouble(-1),
-         roi.value(u"width"_s).toDouble(), roi.value(u"height"_s).toDouble()},
-        ReadProbe(probes.value(u"black"_s).toObject(), map, face),
-        ReadProbe(probes.value(u"red"_s).toObject(), map, face),
-        config.value(u"instructions"_s).toString()};
-    const QRectF board(0, 0, image_size[0].toInt(), image_size[1].toInt());
-    if (scene.id.isEmpty() || scene.title.isEmpty() || scene.region.isEmpty() ||
-        scene.roi.isEmpty() || !board.contains(scene.roi) ||
-        !scene.roi.contains(scene.black.point) ||
-        !scene.roi.contains(scene.red.point) || scene.black.label.isEmpty() ||
-        scene.red.label.isEmpty() || scene.instructions.isEmpty()) {
-      return u"测试项目「%1」的区域无效，或焊盘与板面、引脚、原理图网络不符。"_s
-          .arg(scene.title);
+    if (result.guide.scenes.isEmpty()) {
+      result.error = u"内置配置没有测试项目。"_s;
     }
-    guide.scenes.append(std::move(scene));
-  }
-  return guide.scenes.isEmpty() ? u"内置配置没有测试项目。"_s : QString{};
+    return result;
+  }();
+  if (!cached.error.isEmpty()) return cached.error;
+  guide = cached.guide;
+  return {};
 }
 
 QTransform BoardTransform(const QSizeF& view, const QRectF& area,
@@ -612,9 +638,43 @@ struct HardwareGuidePage::Ui {
     spin = new GuideSpinPanel;
     spin->setObjectName(u"guideSpinPanel"_s);
     workspace->addWidget(spin);
-    browser = new GuideLibraryPanel(catalog);
-    workspace->addWidget(browser);
+    browser_slot = new QWidget;
+    auto* browser_layout = new QVBoxLayout(browser_slot);
+    browser_layout->setContentsMargins(0, 0, 0, 0);
+    browser_layout->setSpacing(0);
+    workspace->addWidget(browser_slot);
 
+    detail_slot = new QWidget;
+    auto* detail_slot_layout = new QVBoxLayout(detail_slot);
+    detail_slot_layout->setContentsMargins(0, 0, 0, 0);
+    detail_slot_layout->setSpacing(0);
+    workspace->addWidget(detail_slot);
+
+    inset = new QVBoxLayout;
+    inset->setContentsMargins(16, 8, 16, 8);
+    inset->addWidget(workspace);
+    layout->addLayout(inset, 1);
+
+    connectWorkspace();
+    refreshCalibration();
+    if (spin) spin->setConnectionState(false, false, false, false);
+    showSection(Section::Calibration);
+  }
+
+  void ensureBrowser() {
+    if (browser || !browser_slot) return;
+    browser = new GuideLibraryPanel(catalog);
+    browser_slot->layout()->addWidget(browser);
+    QObject::connect(browser, &GuideLibraryPanel::taskRequested, owner,
+                     [this](const QString& id, const QString& m) {
+                       routeTask(id, m, false);
+                     });
+    QObject::connect(browser, &GuideLibraryPanel::statusRequested, owner,
+                     &HardwareGuidePage::statusDetailsRequested);
+  }
+
+  void ensureDetailPage() {
+    if (detailPage || !detail_slot) return;
     // ── 只读单栏：PCB 触点定位与排查指引页 ──
     detailPage = new QWidget;
     detail_layout = new QVBoxLayout(detailPage);
@@ -739,21 +799,10 @@ struct HardwareGuidePage::Ui {
     stage_layout->addStretch(1);
 
     detail_layout->addWidget(stage_panel, 1);
-    workspace->addWidget(detailPage);
-
-    inset = new QVBoxLayout;
-    inset->setContentsMargins(16, 8, 16, 8);
-    inset->addWidget(workspace);
-    layout->addLayout(inset, 1);
-
+    detail_slot->layout()->addWidget(detailPage);
     connectControls(face_group);
-    connectWorkspace();
-    chooseTask(u"power.first-dcbus"_s);
-    measurements->setCurrentIndex(measurements->findData(u"vcc"_s));
-    chooseMeasurement();
-    refreshCalibration();
-    if (spin) spin->setConnectionState(false, false, false, false);
-    showSection(Section::Calibration);
+    detail->setOverlayTheme(appearance);
+    refreshNavigationLock();
   }
 
   static QString jsonText(const QJsonObject& object) {
@@ -797,12 +846,6 @@ struct HardwareGuidePage::Ui {
     QObject::connect(tabs, &QButtonGroup::idClicked, owner, [this](int index) {
       showSection(static_cast<Section>(index));
     });
-    QObject::connect(browser, &GuideLibraryPanel::taskRequested, owner,
-                     [this](const QString& id, const QString& m) {
-                       routeTask(id, m, false);
-                     });
-    QObject::connect(browser, &GuideLibraryPanel::statusRequested, owner,
-                     &HardwareGuidePage::statusDetailsRequested);
     QObject::connect(spin, &GuideSpinPanel::statusDetailsRequested, owner,
                      &HardwareGuidePage::statusDetailsRequested);
   }
@@ -815,6 +858,7 @@ struct HardwareGuidePage::Ui {
                      [&](const auto& m) { return m.id == measurement; })) {
       return false;
     }
+    ensureDetailPage();
     if (id != current_task) chooseTask(id);
     if (!measurement.isEmpty()) {
       const QSignalBlocker blocker(measurements);
@@ -826,7 +870,7 @@ struct HardwareGuidePage::Ui {
 
   bool openDetail(const QString& id, const QString& measurement) {
     if (!selectNode(id, measurement)) return false;
-    workspace->setCurrentWidget(detailPage);
+    workspace->setCurrentWidget(detail_slot);
     updateResponsiveLayout();
     return true;
   }
@@ -858,10 +902,12 @@ struct HardwareGuidePage::Ui {
       spin->selectMode(guide::SpinMode::Outer);
       return true;
     }
-    const bool wasDetail = workspace->currentWidget() == detailPage;
+    const bool wasDetail =
+        detail_slot && workspace->currentWidget() == detail_slot;
     const QString oldTask = wasDetail ? current_task : QString{};
-    const QString oldMeasure =
-        wasDetail ? measurements->currentData().toString() : QString{};
+    const QString oldMeasure = wasDetail && measurements
+                                   ? measurements->currentData().toString()
+                                   : QString{};
     if (!openDetail(id, measurement)) return false;
     returnToStatus = fromStatus;
     returnTask = fromStatus ? oldTask : QString{};
@@ -1042,7 +1088,7 @@ struct HardwareGuidePage::Ui {
   }
 
   void applyAppearance() {
-    detail->setOverlayTheme(appearance);
+    if (detail) detail->setOverlayTheme(appearance);
     if (spin) spin->setAppearance(appearance);
     if (calibration) calibration->setAppearance(appearance);
   }
@@ -1083,6 +1129,7 @@ struct HardwareGuidePage::Ui {
     returnMeasurement.clear();
     status_notice->clear();
     status_notice->hide();
+    if (next == Section::Diagnose) ensureBrowser();
     workspace->setCurrentIndex(static_cast<int>(next));
     tabs->button(static_cast<int>(next))->setChecked(true);
     updateResponsiveLayout();
@@ -1112,7 +1159,9 @@ struct HardwareGuidePage::Ui {
   QButtonGroup* tabs = nullptr;
   GuideCalibrationPanel* calibration = nullptr;
   GuideSpinPanel* spin = nullptr;
+  QWidget* browser_slot = nullptr;
   GuideLibraryPanel* browser = nullptr;
+  QWidget* detail_slot = nullptr;
   QWidget* detailPage = nullptr;
   QLabel* status_notice = nullptr;
   QJsonObject deviceReadback;
@@ -1184,7 +1233,8 @@ HardwareGuidePage::HardwareGuidePage(QWidget* parent) : QScrollArea(parent) {
 HardwareGuidePage::~HardwareGuidePage() = default;
 
 bool HardwareGuidePage::showFinalFrame() {
-  return ui_ && (!ui_->detail->isVisible() || ui_->detail->hasImage());
+  return ui_ &&
+         (!ui_->detail || !ui_->detail->isVisible() || ui_->detail->hasImage());
 }
 
 void HardwareGuidePage::setAnimationsEnabled(bool) {}
@@ -1202,7 +1252,7 @@ bool HardwareGuidePage::selectTask(const QString& id) {
 }
 
 bool HardwareGuidePage::selectMeasurement(const QString& id) {
-  if (!ui_ || ui_->busy || ui_->spin_busy) return false;
+  if (!ui_ || ui_->busy || ui_->spin_busy || !ui_->measurements) return false;
   const int index = ui_->measurements->findData(id);
   if (index < 0) return false;
   ui_->measurements->setCurrentIndex(index);
@@ -1215,7 +1265,8 @@ QString HardwareGuidePage::selectedTask() const {
 }
 
 QString HardwareGuidePage::selectedMeasurement() const {
-  return ui_ ? ui_->measurements->currentData().toString() : QString{};
+  return ui_ && ui_->measurements ? ui_->measurements->currentData().toString()
+                                  : QString{};
 }
 
 const guide::Catalog& HardwareGuidePage::catalog() const {

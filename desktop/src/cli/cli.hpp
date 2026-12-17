@@ -13,6 +13,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -93,6 +94,11 @@ class EmergencyStopRequest {
    *  发送失败或一秒内未处理时返回 false；true 仅表示已写出，不确认关桥。
    */
   bool request();
+  /** 异步发起急停请求而不阻塞当前线程；由 pollResult() 查询写出状态。 */
+  void beginRequest();
+  /** 返回最近一次急停请求的非阻塞结果；仍在等待 worker 处理时返回
+   * std::nullopt。 */
+  std::optional<bool> pollResult() const;
 
  private:
   friend class Console;

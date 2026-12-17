@@ -31,13 +31,21 @@ void checkInterrupted() {
 }
 
 bool EmergencyStopRequest::request() {
-  state_.store(State::Requested);
+  beginRequest();
   QElapsedTimer timer;
   timer.start();
   while (state_.load() == State::Requested && timer.elapsed() < 1000) {
     QThread::msleep(1);
   }
   return state_.load() == State::Sent;
+}
+
+void EmergencyStopRequest::beginRequest() { state_.store(State::Requested); }
+
+std::optional<bool> EmergencyStopRequest::pollResult() const {
+  const State current = state_.load();
+  if (current == State::Requested) return std::nullopt;
+  return current == State::Sent;
 }
 
 void Console::checkEmergencyStop() {

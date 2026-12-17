@@ -46,6 +46,9 @@ struct GuiProxyBackend {
       exchange;
   /** 尽力发出急停指令；失败时可写入 error 说明原因。 */
   std::function<bool(QString* error)> emergencyStop;
+  /** 可选异步急停通道，避免等待后台任务线程确认时阻塞 GUI 事件循环。 */
+  std::function<void(std::function<void(bool ok, const QString& error)>)>
+      emergencyStopAsync;
 };
 
 /** 监听本机 Socket 的代理服务端。
