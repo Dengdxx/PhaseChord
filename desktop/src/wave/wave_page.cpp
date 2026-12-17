@@ -482,22 +482,46 @@ struct WavePage::State {
   double candidate_scale = 1;
   QSettings* settings = nullptr;
   QString cursor_key;
+  QVector<double> saved_cursors;
+  bool has_saved_cursors = false;
 
-  void saveCursors() const {
+  static bool SameCursorPositions(const QVector<double>& first,
+                                  const QVector<double>& second) {
+    if (first.size() != second.size()) return false;
+    for (qsizetype i = 0; i < first.size(); ++i) {
+      const double a = first[i];
+      const double b = second[i];
+      if (a != b && !(std::isnan(a) && std::isnan(b))) return false;
+    }
+    return true;
+  }
+
+  void saveCursors() {
     if (!settings || cursor_key.isEmpty()) { return; }
+    const QVector<double> current = plot->cursorPositions();
+    if (has_saved_cursors && SameCursorPositions(saved_cursors, current)) {
+      return;
+    }
     QVariantList positions;
     bool has_cursor = false;
-    for (double position : plot->cursorPositions()) {
+    for (double position : current) {
       const bool valid = std::isfinite(position);
       has_cursor |= valid;
       positions.append(valid ? QVariant(position) : QVariant(QString{}));
     }
     if (has_cursor) { settings->setValue(cursor_key, positions); }
     else { settings->remove(cursor_key); }
+    saved_cursors = current;
+    has_saved_cursors = true;
   }
 
   void restoreCursors(const wave::Capture* capture) {
-    if (!settings || !capture) { cursor_key.clear(); return; }
+    if (!settings || !capture) {
+      cursor_key.clear();
+      saved_cursors.clear();
+      has_saved_cursors = false;
+      return;
+    }
     const auto key = u"%1\n%2\n%3\n%4"_s.arg(baseline->csvPath, capture->label)
         .arg(capture->occurrence).arg(sample_interval->value());
     cursor_key = u"wave/cursors/"_s + QString::fromLatin1(
@@ -509,6 +533,8 @@ struct WavePage::State {
       positions.append(valid ? position : std::numeric_limits<double>::quiet_NaN());
     }
     plot->restoreCursors(positions);
+    saved_cursors = plot->cursorPositions();
+    has_saved_cursors = true;
   }
 
   void trimLiveCache() { live_samples.trim(history_limit->value()); }
@@ -572,12 +598,14 @@ struct WavePage::State {
     xy_plot->setVisible(primary && xy);
     show_primary->setVisible(analyze);
     analysis->setVisible(analyze);
-    if (analyze || (primary && xy)) {
-      MaterializeLiveChannels(plot_channels);
-    }
     if (primary && xy) {
+      MaterializeLiveChannels(plot_channels);
       MaterializeLiveChannels(x_series);
       xy_plot->setChannels(x_series, plot_channels, minimum, maximum);
+    } else if (analyze && static_cast<WaveAnalysis::Mode>(
+                              analysis_mode->currentData().toInt()) !=
+                              WaveAnalysis::Mode::Latest) {
+      MaterializeLiveChannels(plot_channels);
     }
     if (analyze) { analysis->setChannels(plot_channels, minimum, maximum); }
     range_button->setEnabled(!plot_channels.isEmpty());
@@ -1331,8 +1359,11 @@ void WavePage::setAppearance(const AppearanceTheme& theme) {
   auto& s = *state_;
   const QColor ink =
       theme.semanticInk(theme.statusDangerInk(), theme.background());
-  s.status->setStyleSheet(
-      u"QLabel[statusError=\"true\"] { color: %1; }"_s.arg(ink.name()));
+  const QString sheet =
+      u"QLabel[statusError=\"true\"] { color: %1; }"_s.arg(ink.name());
+  if (s.status->styleSheet() != sheet) {
+    s.status->setStyleSheet(sheet);
+  }
   s.channel_delegate->setAppearance(theme);
   s.channels->viewport()->update();
   s.plot->setAppearance(theme);
