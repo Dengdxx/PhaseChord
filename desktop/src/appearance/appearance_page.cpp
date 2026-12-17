@@ -180,8 +180,12 @@ void AppearancePage::UpdatePageStyle() {
       active.semanticInk(QColor(u"#a13a32"_s), active.surface());
   const auto subtle_bg = active.subtleBackground();
   const auto muted_ink = active.panelMuted(QColor(u"#66645c"_s));
+  const QWidget* top = parentWidget() ? parentWidget()->window() : this;
+  const QString base = (top == this || top->styleSheet().isEmpty())
+                           ? active.styleSheet()
+                           : QString{};
   const auto sheet =
-      active.styleSheet() +
+      base +
       uR"(
     QLineEdit[appearanceColorInput="true"] { background: %1; color: %2; border: 1px solid %3;
       border-radius: 5px; padding: 5px 8px; selection-background-color: %4; selection-color: %5; }

@@ -388,9 +388,20 @@ int FirstSampleAt(const WaveLiveSeries& source, double time, int first,
 
 class LiveSeriesData final : public QwtSeriesData<QPointF> {
  public:
-  explicit LiveSeriesData(std::shared_ptr<const WaveLiveSeries> source)
+  explicit LiveSeriesData(
+      std::shared_ptr<const WaveLiveSeries> source,
+      std::optional<std::pair<double, double>> live_bounds = std::nullopt)
       : source_(std::move(source)) {
     if (source_->size() == 0) {
+      return;
+    }
+    // 运行窗口只暴露裁剪后的样点，但自动纵轴需保留完整历史范围。
+    if (live_bounds && std::isfinite(live_bounds->first) &&
+        std::isfinite(live_bounds->second) &&
+        live_bounds->first <= live_bounds->second) {
+      bounds_ = QRectF(QPointF(source_->sample(0).x(), live_bounds->first),
+                       QPointF(source_->sample(source_->size() - 1).x(),
+                               live_bounds->second));
       return;
     }
     const auto extrema = source_->extrema(0, source_->size() - 1);
@@ -421,7 +432,7 @@ class SegmentedTimeCurve : public TimeCurve {
 
   void setTimeSamples(const WavePlotChannel& channel) {
     if (channel.liveSeries) {
-      setData(new LiveSeriesData(channel.liveSeries));
+      setData(new LiveSeriesData(channel.liveSeries, channel.liveBounds));
     } else {
       setData(new TimeSeriesData(channel.baseline, channel.liveBounds));
     }
@@ -894,6 +905,7 @@ struct WavePlot::State {
   bool compact = false;
   bool show_legend = true;
   bool live_running = false;
+  bool readout_col0_dirty = true;
   Qt::MouseButton drag_button = Qt::NoButton;
   qsizetype drag_cursor = A;
   double drag_origin = 0.0;
@@ -965,7 +977,9 @@ WavePlot::State::State(WavePlot* owner) : owner(owner) {
   readouts->verticalHeader()->hide();
   readouts->verticalHeader()->setDefaultSectionSize(32);
   readouts->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
-  readouts->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+  readouts->horizontalHeader()->setSectionResizeMode(0,
+                                                     QHeaderView::Interactive);
+  readouts->setColumnWidth(0, 96);
   layout->addWidget(readouts);
 }
 
@@ -1180,6 +1194,7 @@ void WavePlot::setLiveWindow(QVector<WavePlotChannel> channels, double start_s, 
     state.rebuild(this);
   } else {
     if (!same_layout) {
+      state.readout_col0_dirty = true;
       state.measurements.clear();
       const QFont annotation_font = state.annotationFont();
       const QColor annotation_color =
@@ -1528,13 +1543,17 @@ void WavePlot::State::applyPlotAppearance(const Plot& plot) const {
 
 void WavePlot::State::rebuild(WavePlot* owner) {
   click_timer.invalidate();
-  for (const Plot& plot : plots) {
-    plot.widget->canvas()->removeEventFilter(owner);
-    plot.widget->axisWidget(QwtPlot::yLeft)->removeEventFilter(owner);
-    plot.widget->axisWidget(QwtPlot::xBottom)->removeEventFilter(owner);
-    delete plot.widget;
-  }
+  readout_col0_dirty = true;
+  // 复用既有分图控件与 OpenGL 画布，仅重建轻量曲线项，避免切换通道或布局时重建
+  // FBO。
+  QVector<Plot> reusable = std::move(plots);
   plots.clear();
+  for (Plot& plot : reusable) {
+    for (const Curve& curve : plot.curves) {
+      delete curve.item;
+    }
+    plot.curves.clear();
+  }
   drag_button = Qt::NoButton;
   const QFont annotationFont = this->annotationFont();
   const QColor annotation_color = appearance.panelMuted(kAnnotationColor);
@@ -1553,64 +1572,102 @@ void WavePlot::State::rebuild(WavePlot* owner) {
           return plot.group == groupKey && plot.discrete == channel.discrete;
         });
     if (group == plots.end()) {
-      auto* widget = new QwtPlot(owner);
-      widget->setAutoFillBackground(true);
-      auto* canvas = makeWaveCanvas(widget);
-      canvas->setMinimumHeight(compact ? 48 : 170);
-      widget->setCanvas(canvas);
-      for (auto axis : {QwtPlot::yLeft, QwtPlot::xBottom}) {
-        widget->setAxisFont(axis, annotationFont);
-        widget->setAxisMaxMinor(axis, 0);
-      }
-      widget->setAxisMaxMajor(QwtPlot::yLeft, compact ? 2 : 8);
-      // 离散量没有物理单位，纵轴改称“离散状态”，否则单位为空时轴标题会留白。
-      // 紧凑模式下若由外部显示合并图例与轨内标签，则省去 yLeft
-      // 竖排标题以留出绘图区。
-      if (!(compact && !show_legend)) {
+      const qsizetype plot_index = plots.size();
+      if (plot_index < reusable.size()) {
+        Plot recycled = reusable[plot_index];
+        auto* widget = recycled.widget;
+        recycled.unit = channel.unit;
+        recycled.group = groupKey;
+        recycled.discrete = channel.discrete;
+        widget->setAxisMaxMajor(QwtPlot::yLeft, compact ? 2 : 8);
         widget->setAxisTitle(
             QwtPlot::yLeft,
-            PlotLabel(channel.discrete ? u"离散状态"_s : channel.unit,
-                      annotationFont, annotation_color));
-      }
-      SetValueScaleDraw(*widget, y_decimals);
-      const auto manual_range =
-          manual_y_ranges.constFind({groupKey, channel.discrete});
-      if (manual_range != manual_y_ranges.constEnd()) {
-        widget->setAxisScale(QwtPlot::yLeft, manual_range->first, manual_range->second);
-      }
-      widget->plotLayout()->setAlignCanvasToScales(true);
-      widget->setMinimumHeight(compact ? 114 : 260);
-      canvas->installEventFilter(owner);
-      widget->axisWidget(QwtPlot::yLeft)->installEventFilter(owner);
-      widget->axisWidget(QwtPlot::xBottom)->installEventFilter(owner);
-      if (show_legend) {
-        widget->insertLegend(new QwtLegend, QwtPlot::TopLegend);
-      }
-      auto* grid = new QwtPlotGrid;
-      grid->attach(widget);
-      auto* overlay = new TrackOverlayItem;
-      const qsizetype plot_index = plots.size();
-      if (plot_index < track_overlays.size()) {
-        overlay->setOverlay(track_overlays[plot_index]);
-      }
-      overlay->attach(widget);
+            (compact && !show_legend)
+                ? QwtText{}
+                : PlotLabel(channel.discrete ? u"离散状态"_s : channel.unit,
+                            annotationFont, annotation_color));
+        const bool had_legend = widget->legend() != nullptr;
+        if (had_legend != show_legend) {
+          widget->insertLegend(show_legend ? new QwtLegend : nullptr,
+                               QwtPlot::TopLegend);
+        }
+        const auto manual_range =
+            manual_y_ranges.constFind({groupKey, channel.discrete});
+        if (manual_range != manual_y_ranges.constEnd()) {
+          widget->setAxisScale(QwtPlot::yLeft, manual_range->first,
+                               manual_range->second);
+        } else {
+          widget->setAxisAutoScale(QwtPlot::yLeft);
+        }
+        if (recycled.overlay) {
+          recycled.overlay->setOverlay(plot_index < track_overlays.size()
+                                           ? track_overlays[plot_index]
+                                           : WavePlotTrackOverlay{});
+        }
+        applyPlotAppearance(recycled);
+        plots.push_back(std::move(recycled));
+        group = plots.end() - 1;
+      } else {
+        auto* widget = new QwtPlot(owner);
+        widget->setAutoFillBackground(true);
+        auto* canvas = makeWaveCanvas(widget);
+        canvas->setMinimumHeight(compact ? 48 : 170);
+        widget->setCanvas(canvas);
+        for (auto axis : {QwtPlot::yLeft, QwtPlot::xBottom}) {
+          widget->setAxisFont(axis, annotationFont);
+          widget->setAxisMaxMinor(axis, 0);
+        }
+        widget->setAxisMaxMajor(QwtPlot::yLeft, compact ? 2 : 8);
+        // 离散量没有物理单位，纵轴改称“离散状态”，否则单位为空时轴标题会留白。
+        // 紧凑模式下若由外部显示合并图例与轨内标签，则省去 yLeft
+        // 竖排标题以留出绘图区。
+        if (!(compact && !show_legend)) {
+          widget->setAxisTitle(
+              QwtPlot::yLeft,
+              PlotLabel(channel.discrete ? u"离散状态"_s : channel.unit,
+                        annotationFont, annotation_color));
+        }
+        SetValueScaleDraw(*widget, y_decimals);
+        const auto manual_range =
+            manual_y_ranges.constFind({groupKey, channel.discrete});
+        if (manual_range != manual_y_ranges.constEnd()) {
+          widget->setAxisScale(QwtPlot::yLeft, manual_range->first,
+                               manual_range->second);
+        }
+        widget->plotLayout()->setAlignCanvasToScales(true);
+        widget->setMinimumHeight(compact ? 114 : 260);
+        canvas->installEventFilter(owner);
+        widget->axisWidget(QwtPlot::yLeft)->installEventFilter(owner);
+        widget->axisWidget(QwtPlot::xBottom)->installEventFilter(owner);
+        if (show_legend) {
+          widget->insertLegend(new QwtLegend, QwtPlot::TopLegend);
+        }
+        auto* grid = new QwtPlotGrid;
+        grid->attach(widget);
+        auto* overlay = new TrackOverlayItem;
+        if (plot_index < track_overlays.size()) {
+          overlay->setOverlay(track_overlays[plot_index]);
+        }
+        overlay->attach(widget);
 
-      Plot plot{channel.unit, groupKey, channel.discrete,
-                widget,       grid,     overlay};
-      for (qsizetype i = 0; i < static_cast<qsizetype>(plot.measurement_markers.size()); ++i) {
-        auto* marker = new QwtPlotMarker;
-        marker->setItemAttribute(QwtPlotItem::AutoScale, false);
-        marker->setLabel(QwtText(QString::number(i + 1)));
-        marker->setLabelAlignment(Qt::AlignRight | Qt::AlignTop);
-        marker->setZ(51.0);
-        marker->setVisible(false);
-        marker->attach(widget);
-        plot.measurement_markers[i] = marker;
+        Plot plot{channel.unit, groupKey, channel.discrete,
+                  widget,       grid,     overlay};
+        for (qsizetype i = 0;
+             i < static_cast<qsizetype>(plot.measurement_markers.size()); ++i) {
+          auto* marker = new QwtPlotMarker;
+          marker->setItemAttribute(QwtPlotItem::AutoScale, false);
+          marker->setLabel(QwtText(QString::number(i + 1)));
+          marker->setLabelAlignment(Qt::AlignRight | Qt::AlignTop);
+          marker->setZ(51.0);
+          marker->setVisible(false);
+          marker->attach(widget);
+          plot.measurement_markers[i] = marker;
+        }
+        applyPlotAppearance(plot);
+        plot_layout->addWidget(widget);
+        plots.push_back(std::move(plot));
+        group = plots.end() - 1;
       }
-      applyPlotAppearance(plot);
-      plot_layout->addWidget(widget);
-      plots.push_back(plot);
-      group = plots.end() - 1;
     }
 
     const auto color_index = channel.colorIndex >= 0 ? channel.colorIndex : index;
@@ -1656,6 +1713,15 @@ void WavePlot::State::rebuild(WavePlot* owner) {
       group->curves.push_back({curve, color_index});
       needsLegendEntry = false;
     }
+  }
+
+  for (qsizetype i = plots.size(); i < reusable.size(); ++i) {
+    const Plot& surplus = reusable[i];
+    surplus.widget->canvas()->removeEventFilter(owner);
+    surplus.widget->axisWidget(QwtPlot::yLeft)->removeEventFilter(owner);
+    surplus.widget->axisWidget(QwtPlot::xBottom)->removeEventFilter(owner);
+    plot_layout->removeWidget(surplus.widget);
+    delete surplus.widget;
   }
 
   if (!plots.empty() && !showing_live) {
@@ -2021,6 +2087,17 @@ void WavePlot::State::updateReadouts() {
     }
   }
   readouts->setRowCount(row);
+  if (readout_col0_dirty && row > 0) {
+    const QFontMetrics fm(readouts->font());
+    int width = fm.horizontalAdvance(u"通道"_s) + 28;
+    for (int r = 0; r < row; ++r) {
+      if (const auto* cell = readouts->item(r, 0)) {
+        width = std::max(width, fm.horizontalAdvance(cell->text()) + 28);
+      }
+    }
+    readouts->setColumnWidth(0, std::max(72, width));
+    readout_col0_dirty = false;
+  }
   // 表格最多展开 4 行后改为内部滚动，避免通道多时挤占波形高度。
   const int shown_rows = std::clamp(readouts->rowCount(), 1, 4);
   readouts->setFixedHeight(

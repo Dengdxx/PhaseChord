@@ -12,8 +12,10 @@
 #include <QFontDatabase>
 #include <QFontInfo>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMouseEvent>
 #include <QScrollBar>
+#include <QSlider>
 #include <QTemporaryDir>
 #include <cstdio>
 #include <cstdlib>
@@ -217,6 +219,54 @@ void CheckPerformance(Workbench& window) {
   });
   RequireLayout(device_styles.count == 0,
                 "switching pages must not repolish unchanged device status");
+  ClickAt(nav, nav->tabRect(wave_tab).center());
+  SettleLayout(window);
+  auto* wave_plot = window.findChild<QWidget*>(u"wavePlotPanel"_s);
+  auto* wave_channels = window.findChild<QListWidget*>(u"waveChannels"_s);
+  QListWidgetItem* toggle_item = nullptr;
+  for (int row = 0; wave_channels && row < wave_channels->count(); ++row) {
+    auto* item = wave_channels->item(row);
+    if (!item || !item->flags().testFlag(Qt::ItemIsEnabled) ||
+        !item->flags().testFlag(Qt::ItemIsUserCheckable)) {
+      continue;
+    }
+    if (!toggle_item || item->checkState() == Qt::Unchecked) {
+      toggle_item = item;
+      if (item->checkState() == Qt::Unchecked) break;
+    }
+  }
+  RequireLayout(wave_plot && wave_channels && toggle_item,
+                "wave channel toggle performance probes must exist");
+  const Qt::CheckState initial_check = toggle_item->checkState();
+  const Qt::CheckState toggled_check =
+      initial_check == Qt::Checked ? Qt::Unchecked : Qt::Checked;
+  const auto before_wave_plots = wave_plot->findChildren<QwtPlot*>();
+  const int wave_toggle_styles = measure("wave-channel-toggle", [&] {
+    toggle_item->setCheckState(toggled_check);
+    SettleLayout(window);
+    const auto after_toggle = wave_plot->findChildren<QwtPlot*>();
+    if (toggled_check == Qt::Checked) {
+      RequireLayout(
+          after_toggle.size() >= before_wave_plots.size() &&
+              std::equal(before_wave_plots.begin(), before_wave_plots.end(),
+                         after_toggle.begin()),
+          "enabling wave channel must reuse existing QwtPlot tracks");
+    } else {
+      RequireLayout(
+          after_toggle.size() <= before_wave_plots.size() &&
+              std::equal(after_toggle.begin(), after_toggle.end(),
+                         before_wave_plots.begin()),
+          "disabling wave channel must keep surviving QwtPlot tracks");
+    }
+    toggle_item->setCheckState(initial_check);
+    SettleLayout(window);
+    const auto after_restore = wave_plot->findChildren<QwtPlot*>();
+    RequireLayout(
+        after_restore == before_wave_plots,
+        "restoring wave channel must preserve identical QwtPlot tracks");
+  });
+  ClickAt(nav, nav->tabRect(device_tab).center());
+  SettleLayout(window);
   auto* sections = window.findChild<QButtonGroup*>(u"guideSections"_s);
   auto* mode_open = window.findChild<QPushButton*>(u"spinModeOpen"_s);
   auto* mode_current = window.findChild<QPushButton*>(u"spinModeCurrent"_s);
@@ -256,6 +306,34 @@ void CheckPerformance(Workbench& window) {
     excite_const->click();
     mode_current->click();
   });
+  mode_outer->click();
+  view_imp->click();
+  SettleLayout(window);
+  QSlider* imp_slider = window.findChild<QSlider*>(u"spinImpSlider-kp"_s);
+  if (!imp_slider) {
+    for (auto* s : window.findChildren<QSlider*>()) {
+      if (s->objectName().startsWith(u"spinImpSlider-"_s)) {
+        imp_slider = s;
+        break;
+      }
+    }
+  }
+  RequireLayout(imp_slider, "spin impedance slider probe must exist");
+  const int spin_slider_styles = measure("spin-slider-drag", [&] {
+    const int min_val = imp_slider->minimum();
+    const int max_val = imp_slider->maximum();
+    const int orig_val = imp_slider->value();
+    imp_slider->setSliderDown(true);
+    for (int step = 1; step <= 20; ++step) {
+      const int val = min_val + ((max_val - min_val) * step) / 20;
+      imp_slider->setValue(val);
+      QApplication::processEvents();
+    }
+    imp_slider->setSliderDown(false);
+    imp_slider->setValue(orig_val);
+    QApplication::processEvents();
+  });
+  mode_current->click();
   sections->button(0)->click();
   const int subtab_roundtrip_styles = measure("guide-subtab-roundtrip", [&] {
     for (int i : {1, 2, 0}) {
@@ -276,6 +354,42 @@ void CheckPerformance(Workbench& window) {
       QApplication::processEvents();
     }
   });
+  ClickAt(nav, nav->tabRect(kAppearanceTab).center());
+  SettleLayout(window);
+  auto* wheel = window.findChild<QWidget*>(u"appearanceWheel"_s);
+  auto* value_slider = window.findChild<QSlider*>(u"appearanceValue"_s);
+  auto* undo_btn = window.findChild<QPushButton*>(u"appearanceUndo"_s);
+  RequireLayout(wheel && value_slider && undo_btn,
+                "appearance wheel drag probes must exist");
+  StyleChanges value_styles;
+  value_slider->installEventFilter(&value_styles);
+  const int appearance_drag_styles = measure("appearance-wheel-drag", [&] {
+    const QPointF start(wheel->width() * 0.75, wheel->height() * 0.34);
+    auto sendWheelMouse = [&](QEvent::Type type, const QPointF& pos,
+                              Qt::MouseButton button,
+                              Qt::MouseButtons buttons) {
+      QMouseEvent event(type, pos, wheel->mapToGlobal(pos), button, buttons,
+                        Qt::NoModifier);
+      QApplication::sendEvent(wheel, &event);
+    };
+    sendWheelMouse(QEvent::MouseButtonPress, start, Qt::LeftButton,
+                   Qt::LeftButton);
+    for (int step = 1; step <= 15; ++step) {
+      const qreal t = step / 15.0;
+      const QPointF pos(wheel->width() * (0.75 - 0.04 * t),
+                        wheel->height() * (0.34 + 0.32 * t));
+      sendWheelMouse(QEvent::MouseMove, pos, Qt::NoButton, Qt::LeftButton);
+      QApplication::processEvents();
+    }
+    const QPointF end(wheel->width() * 0.71, wheel->height() * 0.66);
+    sendWheelMouse(QEvent::MouseButtonRelease, end, Qt::LeftButton,
+                   Qt::NoButton);
+  });
+  RequireLayout(value_styles.count == 0,
+                "dragging appearance wheel must not restyle value slider QSS");
+  undo_btn->click();
+  ClickAt(nav, nav->tabRect(device_tab).center());
+  SettleLayout(window);
   const int rendered_font = QFontInfo(font_probe->font()).pixelSize();
   std::fprintf(stderr, "performance post-resize-font actual=%d\n",
                rendered_font);
@@ -283,8 +397,10 @@ void CheckPerformance(Workbench& window) {
       idle == 0 && labels == 0 && visibility == 0 && same_height_resize == 0 &&
           changing_resize == 0 && fine_resize == 0 && narrow_roundtrip == 0 &&
           refresh_styles == 0 && navigation_styles == 0 &&
-          spin_clicks_styles == 0 && subtab_roundtrip_styles == 0 &&
-          first_open_tabs_styles == 0 && all_tabs_styles == 0,
+          wave_toggle_styles == 0 && spin_clicks_styles == 0 &&
+          spin_slider_styles == 0 && subtab_roundtrip_styles == 0 &&
+          first_open_tabs_styles == 0 && all_tabs_styles == 0 &&
+          appearance_drag_styles == 0,
       "resizing, navigation and content updates must not trigger root QSS "
       "repolish");
   RequireLayout(std::abs(rendered_font - 16) <= 1,
@@ -305,11 +421,14 @@ int main(int argc, char** argv) {
   QTemporaryDir temporary;
   QSettings settings(temporary.filePath(u"workbench.ini"_s),
                      QSettings::IniFormat);
+  QElapsedTimer startup_timer;
+  startup_timer.start();
   Workbench window(Source::Calibrated, settings,
                    temporary.filePath(u"motor-profiles.json"_s));
   window.setAttribute(Qt::WA_DontShowOnScreen);
   window.resize(1280, 800);
   window.show();
+  const qint64 construct_ms = startup_timer.elapsed();
   QElapsedTimer initialization;
   initialization.start();
   do {
@@ -317,7 +436,14 @@ int main(int argc, char** argv) {
   } while (window.session().busy() && initialization.elapsed() < 5000);
   RequireLayout(!window.session().busy(),
                 "simulated initial readback must finish");
+  const qint64 ready_ms = startup_timer.elapsed();
   if (argc > 1 && QString::fromLocal8Bit(argv[1]) == u"--performance"_s) {
+    std::fprintf(
+        stderr,
+        "performance startup-construct construct-ms=%lld ready-ms=%lld "
+        "widgets=%lld\n",
+        static_cast<long long>(construct_ms), static_cast<long long>(ready_ms),
+        static_cast<long long>(window.findChildren<QWidget*>().size()));
     CheckPerformance(window);
     CheckRamFeedbackLayout(window);
     return 0;

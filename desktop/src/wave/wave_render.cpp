@@ -112,10 +112,10 @@ class WaveCanvas : public QwtPlotCanvas {
   void replot() {
     if (gl_ && gl_->isVisible()) {
       gl_->update();
-      if (gl_->ready()) {
-        return;
+      if (!gl_->ready()) {
+        scheduleOpenGLCheck();
       }
-      scheduleOpenGLCheck();
+      return;
     }
     QwtPlotCanvas::replot();
   }

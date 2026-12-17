@@ -223,19 +223,28 @@ void GuiProxyServer::handleLine(QLocalSocket* client, const QByteArray& line) {
   }
 
   if (op == QStringLiteral("estop")) {
+    auto finish = [this, guard = QPointer<QLocalSocket>(client)](
+                      bool sent, const QString& err) {
+      if (!guard) return;
+      if (sent) {
+        sendJson(guard, {{QStringLiteral("ok"), true},
+                         {QStringLiteral("sent"), true}});
+      } else {
+        sendJson(guard,
+                 {{QStringLiteral("ok"), false},
+                  {QStringLiteral("error"),
+                   err.isEmpty() ? QStringLiteral(
+                                       "GUI 当前无法发送急停，请检查物理开关。")
+                                 : err}});
+      }
+    };
+    if (backend_.emergencyStopAsync) {
+      backend_.emergencyStopAsync(std::move(finish));
+      return;
+    }
     QString err;
     const bool sent = backend_.emergencyStop && backend_.emergencyStop(&err);
-    if (sent) {
-      sendJson(client,
-               {{QStringLiteral("ok"), true}, {QStringLiteral("sent"), true}});
-    } else {
-      sendJson(client,
-               {{QStringLiteral("ok"), false},
-                {QStringLiteral("error"),
-                 err.isEmpty()
-                     ? QStringLiteral("GUI 当前无法发送急停，请检查物理开关。")
-                     : err}});
-    }
+    finish(sent, err);
     return;
   }
 
@@ -277,21 +286,30 @@ void GuiProxyServer::handleLine(QLocalSocket* client, const QByteArray& line) {
     }
     // 忙碌或已有并发命令在途时立即走急停直通，不排在普通队列后面。
     if (st.busy || in_flight_) {
-      QString err;
-      if (backend_.emergencyStop && backend_.emergencyStop(&err)) {
-        sendJson(
-            client,
-            {{QStringLiteral("ok"), true},
-             {QStringLiteral("reply"),
-              QJsonObject{{QStringLiteral("ok"), true},
-                          {QStringLiteral("estop"), true},
-                          {QStringLiteral("routed"), QStringLiteral("gui")}}}});
-      } else {
-        sendJson(client,
-                 {{QStringLiteral("ok"), false},
-                  {QStringLiteral("error"),
-                   err.isEmpty() ? QStringLiteral("急停转发失败。") : err}});
+      auto finish = [this, guard = QPointer<QLocalSocket>(client)](
+                        bool sent, const QString& err) {
+        if (!guard) return;
+        if (sent) {
+          sendJson(guard, {{QStringLiteral("ok"), true},
+                           {QStringLiteral("reply"),
+                            QJsonObject{{QStringLiteral("ok"), true},
+                                        {QStringLiteral("estop"), true},
+                                        {QStringLiteral("routed"),
+                                         QStringLiteral("gui")}}}});
+        } else {
+          sendJson(guard,
+                   {{QStringLiteral("ok"), false},
+                    {QStringLiteral("error"),
+                     err.isEmpty() ? QStringLiteral("急停转发失败。") : err}});
+        }
+      };
+      if (backend_.emergencyStopAsync) {
+        backend_.emergencyStopAsync(std::move(finish));
+        return;
       }
+      QString err;
+      const bool sent = backend_.emergencyStop && backend_.emergencyStop(&err);
+      finish(sent, err);
       return;
     }
   }

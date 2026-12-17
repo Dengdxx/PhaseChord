@@ -5,6 +5,7 @@
 #include "audio/audio_processor.hpp"
 
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QProcess>
@@ -220,9 +221,14 @@ float DotProductBlend(const float* src, const float* kernel, const float* next,
   return static_cast<float>(total);
 }
 
+bool IsCanceled(const std::atomic<bool>* cancel) {
+  return cancel != nullptr && cancel->load(std::memory_order_relaxed);
+}
+
 std::vector<float> ResampleBandLimited(const std::vector<float>& input,
-                                       int inRateHz, int outRateHz) {
-  if (input.empty() || inRateHz <= 0 || outRateHz <= 0) {
+                                       int inRateHz, int outRateHz,
+                                       const std::atomic<bool>* cancel) {
+  if (input.empty() || inRateHz <= 0 || outRateHz <= 0 || IsCanceled(cancel)) {
     return {};
   }
   if (inRateHz == outRateHz) {
@@ -260,6 +266,9 @@ std::vector<float> ResampleBandLimited(const std::vector<float>& input,
   }
   std::vector<float> kernels(kernelSize);
   for (int phase = 0; phase < phaseRows; ++phase) {
+    if (IsCanceled(cancel)) {
+      return {};
+    }
     const double fraction = static_cast<double>(phase) / phases;
     double sum = 0.0;
     float* kernel = kernels.data() + static_cast<std::size_t>(phase) * taps;
@@ -299,6 +308,9 @@ std::vector<float> ResampleBandLimited(const std::vector<float>& input,
     const auto num = static_cast<std::uint64_t>(stepNum);
     const auto den = static_cast<std::uint64_t>(stepDen);
     for (std::size_t i = 0U; i < outCount; ++i) {
+      if ((i & 4095U) == 0U && IsCanceled(cancel)) {
+        return {};
+      }
       const std::uint64_t pos = static_cast<std::uint64_t>(i) * num;
       const std::size_t idx =
           std::min(static_cast<std::size_t>(pos / den), maxIdx);
@@ -308,6 +320,9 @@ std::vector<float> ResampleBandLimited(const std::vector<float>& input,
     }
   } else {
     for (std::size_t i = 0U; i < outCount; ++i) {
+      if ((i & 4095U) == 0U && IsCanceled(cancel)) {
+        return {};
+      }
       const double srcPos = static_cast<double>(i) * ratio;
       const std::size_t idx =
           std::min(static_cast<std::size_t>(std::floor(srcPos)), maxIdx);
@@ -389,7 +404,8 @@ struct MfPtr {
   explicit operator bool() const { return ptr != nullptr; }
 };
 
-DecodeResult DecodeWithMediaFoundation(const QString& path) {
+DecodeResult DecodeWithMediaFoundation(const QString& path,
+                                       const std::atomic<bool>* cancel) {
   DecodeResult res;
   const HRESULT coHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   if (FAILED(coHr) && coHr != RPC_E_CHANGED_MODE) {
@@ -485,6 +501,11 @@ DecodeResult DecodeWithMediaFoundation(const QString& path) {
 
   res.buffer.sampleRateHz = static_cast<int>(sampleRate);
   for (;;) {
+    if (IsCanceled(cancel)) {
+      res.error = u"已取消音频解码。"_s;
+      res.buffer.mono.clear();
+      return res;
+    }
     DWORD flags = 0U;
     MfPtr<IMFSample> sample;
     const HRESULT readHr = reader->ReadSample(streamIdx, 0U, nullptr, &flags,
@@ -613,7 +634,8 @@ bool AppendAvFrame(const AVFrame* frame, std::vector<float>& mono) {
   return true;
 }
 
-DecodeResult DecodeWithLibav(const QString& path) {
+DecodeResult DecodeWithLibav(const QString& path,
+                             const std::atomic<bool>* cancel) {
   DecodeResult res;
   struct FmtGuard {
     AVFormatContext* ptr = nullptr;
@@ -698,6 +720,11 @@ DecodeResult DecodeWithLibav(const QString& path) {
   };
 
   while (av_read_frame(fmt.ptr, pkt.ptr) >= 0) {
+    if (IsCanceled(cancel)) {
+      decodeFailed = true;
+      av_packet_unref(pkt.ptr);
+      break;
+    }
     if (pkt.ptr->stream_index == streamIdx) {
       const int sent = avcodec_send_packet(codec.ptr, pkt.ptr);
       if ((sent < 0 && sent != AVERROR(EAGAIN) && sent != AVERROR_EOF) ||
@@ -714,6 +741,11 @@ DecodeResult DecodeWithLibav(const QString& path) {
     if (!drainFrames()) {
       decodeFailed = true;
     }
+  }
+  if (IsCanceled(cancel)) {
+    res.buffer.mono.clear();
+    res.error = u"已取消音频解码。"_s;
+    return res;
   }
   if (decodeFailed || res.buffer.mono.empty()) {
     res.buffer.mono.clear();
@@ -810,8 +842,13 @@ DecodeResult ParseWavBytes(const QByteArray& bytes) {
   return res;
 }
 
-DecodeResult LoadAudioFile(const QString& path) {
+DecodeResult LoadAudioFile(const QString& path,
+                           const std::atomic<bool>* cancel) {
   DecodeResult res;
+  if (IsCanceled(cancel)) {
+    res.error = u"已取消音频解码。"_s;
+    return res;
+  }
   if (path.trimmed().isEmpty()) {
     res.error = u"请选择有效的音频文件路径。"_s;
     return res;
@@ -842,21 +879,26 @@ DecodeResult LoadAudioFile(const QString& path) {
   QString nativeError;
 #ifdef _WIN32
   {
-    auto mf = DecodeWithMediaFoundation(path);
-    if (mf.ok) {
+    auto mf = DecodeWithMediaFoundation(path, cancel);
+    if (mf.ok || IsCanceled(cancel)) {
       return mf;
     }
     nativeError = mf.error;
   }
 #elif defined(PHASECHORD_HAVE_LIBAV)
   {
-    auto av = DecodeWithLibav(path);
-    if (av.ok) {
+    auto av = DecodeWithLibav(path, cancel);
+    if (av.ok || IsCanceled(cancel)) {
       return av;
     }
     nativeError = av.error;
   }
 #endif
+
+  if (IsCanceled(cancel)) {
+    res.error = u"已取消音频解码。"_s;
+    return res;
+  }
 
   const QString ffmpeg = QStandardPaths::findExecutable(u"ffmpeg"_s);
   if (ffmpeg.isEmpty()) {
@@ -872,9 +914,29 @@ DecodeResult LoadAudioFile(const QString& path) {
   proc.start(ffmpeg,
              {u"-v"_s, u"error"_s, u"-i"_s, path, u"-vn"_s, u"-ac"_s, u"1"_s,
               u"-c:a"_s, u"pcm_s16le"_s, u"-f"_s, u"wav"_s, u"pipe:1"_s});
-  if (!proc.waitForStarted(2000) || !proc.waitForFinished(20000)) {
+  if (!proc.waitForStarted(2000)) {
     proc.kill();
     res.error = u"ffmpeg 解码超时或启动失败。"_s;
+    return res;
+  }
+  QElapsedTimer waitTimer;
+  waitTimer.start();
+  while (!proc.waitForFinished(50)) {
+    if (IsCanceled(cancel)) {
+      proc.kill();
+      proc.waitForFinished(500);
+      res.error = u"已取消音频解码。"_s;
+      return res;
+    }
+    if (waitTimer.elapsed() >= 20000) {
+      proc.kill();
+      proc.waitForFinished(500);
+      res.error = u"ffmpeg 解码超时或启动失败。"_s;
+      return res;
+    }
+  }
+  if (IsCanceled(cancel)) {
+    res.error = u"已取消音频解码。"_s;
     return res;
   }
   if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
@@ -888,9 +950,10 @@ DecodeResult LoadAudioFile(const QString& path) {
 }
 
 ProcessedAudio ProcessAudio(const AudioBuffer& input,
-                            const AudioDspOptions& options) {
+                            const AudioDspOptions& options,
+                            const std::atomic<bool>* cancel) {
   ProcessedAudio out;
-  if (input.empty()) {
+  if (input.empty() || IsCanceled(cancel)) {
     return out;
   }
   const int targetHz =
@@ -900,8 +963,8 @@ ProcessedAudio ProcessAudio(const AudioBuffer& input,
   out.inputDurationS = input.durationS();
 
   std::vector<float> work =
-      ResampleBandLimited(input.mono, input.sampleRateHz, targetHz);
-  if (work.empty()) {
+      ResampleBandLimited(input.mono, input.sampleRateHz, targetHz, cancel);
+  if (work.empty() || IsCanceled(cancel)) {
     return out;
   }
 
@@ -943,6 +1006,9 @@ ProcessedAudio ProcessAudio(const AudioBuffer& input,
   lpf.process(work);
 
   // 4. 全曲统一增益保留动态；仅对超出归一化采样上限的峰值做预视限幅。
+  if (IsCanceled(cancel)) {
+    return out;
+  }
   const std::size_t sampleCount = work.size();
   const float* workPtr = work.data();
   double maxAbs = 0.0;

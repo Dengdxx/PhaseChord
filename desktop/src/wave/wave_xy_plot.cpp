@@ -300,6 +300,7 @@ struct WaveXyPlot::State {
   QVector<Signal> x_signals;
   QVector<Signal> y_signals;
   QVector<Plot> plots;
+  std::shared_ptr<int> rebuild_token = std::make_shared<int>(0);
   QwtPlot* measurement_chart = nullptr;
   QVector<Measurement> measurements;
   QwtPlot* panning = nullptr;
@@ -353,16 +354,25 @@ WaveXyPlot::State::State(WaveXyPlot* owner) {
 }
 
 void WaveXyPlot::State::rebuild(WaveXyPlot* owner) {
+  rebuild_token = std::make_shared<int>(0);
   panning = nullptr;
   measurement_chart = nullptr;
   measurements.clear();
-  for (const auto& plot : plots) {
-    plot.chart->canvas()->removeEventFilter(owner);
-    plot.chart->axisWidget(QwtPlot::xBottom)->removeEventFilter(owner);
-    plot.chart->axisWidget(QwtPlot::yLeft)->removeEventFilter(owner);
-    delete plot.chart;
-  }
+  // 复用已有 QwtPlot 与 OpenGL 画布壳，仅替换轻量的 XyCurve，减少切换轴通道时的
+  // FBO 重建。
+  QVector<Plot> reusable = std::move(plots);
   plots.clear();
+  for (Plot& plot : reusable) {
+    for (const auto& s : plot.series) {
+      for (auto* curve : s.sources) {
+        delete curve;
+      }
+    }
+    plot.series.clear();
+    for (auto* marker : plot.markers) {
+      marker->setVisible(false);
+    }
+  }
   for (qsizetype xi = 0; xi < x_signals.size(); ++xi) {
     const auto& x = x_signals[xi];
     const bool shared_x = std::count_if(x_signals.cbegin(), x_signals.cend(),
@@ -378,7 +388,21 @@ void WaveXyPlot::State::rebuild(WaveXyPlot* owner) {
                    SameScale(y_signals[first.y_index], y);
           });
       if (plot == plots.end()) {
-        plots.append(makePlot(owner, x, y, shared_x));
+        const qsizetype plot_index = plots.size();
+        if (plot_index < reusable.size()) {
+          Plot recycled = std::move(reusable[plot_index]);
+          recycled.chart->setMinimumHeight(compact ? kCompactPlotHeight
+                                                   : kDefaultPlotHeight);
+          recycled.chart->setAxisTitle(
+              QwtPlot::xBottom,
+              PlotText(shared_x ? UnitTitle(x) : WithUnit(x.name, x.unit)));
+          recycled.chart->setAxisTitle(QwtPlot::yLeft, PlotText(UnitTitle(y)));
+          recycled.chart->setAxisAutoScale(QwtPlot::xBottom);
+          recycled.chart->setAxisAutoScale(QwtPlot::yLeft);
+          plots.append(std::move(recycled));
+        } else {
+          plots.append(makePlot(owner, x, y, shared_x));
+        }
         plot = plots.end() - 1;
       }
       const QString pair = shared_x ? u"%1 × %2"_s.arg(x.name, y.name) : y.name;
@@ -398,6 +422,14 @@ void WaveXyPlot::State::rebuild(WaveXyPlot* owner) {
       }
       plot->series.append(curves);
     }
+  }
+  for (qsizetype i = plots.size(); i < reusable.size(); ++i) {
+    const auto& surplus = reusable[i];
+    surplus.chart->canvas()->removeEventFilter(owner);
+    surplus.chart->axisWidget(QwtPlot::xBottom)->removeEventFilter(owner);
+    surplus.chart->axisWidget(QwtPlot::yLeft)->removeEventFilter(owner);
+    plots_layout->removeWidget(surplus.chart);
+    delete surplus.chart;
   }
   for (auto& plot : plots) {
     applyAppearance(plot);
@@ -642,6 +674,7 @@ void WaveXyPlot::resetView() {
 
 QVector<WaveRangeAxis> WaveXyPlot::rangeAxes() {
   QVector<WaveRangeAxis> axes;
+  const std::weak_ptr<const int> token = state_->rebuild_token;
   for (const auto& plot : state_->plots) {
     const QPointer<QwtPlot> chart(plot.chart);
     if (chart->isHidden()) {
@@ -656,8 +689,9 @@ QVector<WaveRangeAxis> WaveXyPlot::rangeAxes() {
                                               ? u" · 横轴"_s
                                               : u" · 纵轴"_s);
       axes.append({label, bounds.lowerBound(), bounds.upperBound(),
-                   [chart, axis](double minimum, double maximum) {
-                     if (!chart || chart->isHidden() || !(minimum < maximum) ||
+                   [chart, token, axis](double minimum, double maximum) {
+                     if (token.expired() || !chart || chart->isHidden() ||
+                         !(minimum < maximum) ||
                          !std::isfinite(maximum - minimum)) {
                        return false;
                      }

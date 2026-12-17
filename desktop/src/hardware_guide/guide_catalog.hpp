@@ -90,4 +90,9 @@ class Catalog {
   QList<CatalogError> errors_;
   QJsonObject pcb_;
 };
+
+/** 返回进程内复用的内置 guide.json 解析结果。 */
+const QJsonObject& builtInGuideJson();
+/** 返回进程内复用的内置 components.json 解析结果。 */
+const QJsonObject& builtInComponentsJson();
 }  // namespace guide

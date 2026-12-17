@@ -37,27 +37,64 @@ QRectF Rect(const QJsonObject& value) {
 QPointF Point(const QJsonArray& value) {
   return {value[0].toDouble(), value[1].toDouble()};
 }
+struct BuiltInRawJson {
+  QJsonObject guide;
+  QJsonObject components;
+  QJsonObject tasks;
+  QString error_file;
+  QString error_message;
+};
+
+const BuiltInRawJson& RawBuiltInJson() {
+  static const BuiltInRawJson cache = [] {
+    InitializeGuideDataResources();
+    BuiltInRawJson raw;
+    auto readObj = [&](const char* name, QJsonObject* target) {
+      QFile file(QString(":/guide-data/") + name);
+      QJsonParseError parse;
+      const auto doc = file.open(QIODevice::ReadOnly)
+                           ? QJsonDocument::fromJson(file.readAll(), &parse)
+                           : QJsonDocument();
+      if (!doc.isObject()) {
+        if (raw.error_file.isEmpty()) {
+          raw.error_file = name;
+          raw.error_message =
+              "资源不可读或不是 JSON 对象：" + parse.errorString();
+        }
+        return;
+      }
+      *target = doc.object();
+    };
+    readObj("guide.json", &raw.guide);
+    readObj("components.json", &raw.components);
+    readObj("tasks.json", &raw.tasks);
+    return raw;
+  }();
+  return cache;
+}
 }  // namespace
 bool Catalog::loadBuiltIn() {
-  InitializeGuideDataResources();
-  QList<QJsonObject> objects;
-  for (const auto& name : {"guide.json", "components.json", "tasks.json"}) {
-    QFile file(QString(":/guide-data/") + name);
-    QJsonParseError parse;
-    const auto doc = file.open(QIODevice::ReadOnly)
-                         ? QJsonDocument::fromJson(file.readAll(), &parse)
-                         : QJsonDocument();
-    if (!doc.isObject()) {
-      tasks_.clear();
-      scenes_.clear();
-      pcb_ = {};
-      errors_ = {
-          {"json", name, "资源不可读或不是 JSON 对象：" + parse.errorString()}};
-      return false;
+  struct BuiltInCache {
+    Catalog catalog;
+    bool ok = false;
+  };
+  // 内置 qrc 资源在进程期只读，首次解析并校验后跨页面实例复用，避免重复读取 600
+  // KB JSON。
+  static const BuiltInCache cache = [] {
+    BuiltInCache result;
+    const auto& raw = RawBuiltInJson();
+    if (!raw.error_file.isEmpty()) {
+      result.catalog.errors_ = {{"json", raw.error_file, raw.error_message}};
+      return result;
     }
-    objects.append(doc.object());
-  }
-  return load(objects[0], objects[1], objects[2]);
+    result.ok = result.catalog.load(raw.guide, raw.components, raw.tasks);
+    return result;
+  }();
+  tasks_ = cache.catalog.tasks_;
+  scenes_ = cache.catalog.scenes_;
+  errors_ = cache.catalog.errors_;
+  pcb_ = cache.catalog.pcb_;
+  return cache.ok;
 }
 bool Catalog::load(const QJsonObject& guide, const QJsonObject& components,
                    const QJsonObject& document) {
@@ -354,4 +391,9 @@ const Scene* Catalog::scene(const QString& id) const {
 }
 const QList<CatalogError>& Catalog::errors() const { return errors_; }
 const QJsonObject& Catalog::pcb() const { return pcb_; }
+
+const QJsonObject& builtInGuideJson() { return RawBuiltInJson().guide; }
+const QJsonObject& builtInComponentsJson() {
+  return RawBuiltInJson().components;
+}
 }  // namespace guide

@@ -27,6 +27,7 @@
 #include <QPainterPath>
 #include <QPixmap>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QSaveFile>
@@ -41,6 +42,7 @@
 #include <QTabBar>
 #include <QTableWidget>
 #include <QThread>
+#include <QThreadPool>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -313,9 +315,11 @@ class Workbench : public WorkbenchFrame {
     auto* tone_layout = new QVBoxLayout(tone_slot_);
     tone_layout->setContentsMargins(0, 0, 0, 0);
     pages_->addWidget(tone_slot_);
-    waves_ = new WavePage(nullptr, &settings_);
-    waves_->setAppearance(appearance_);
-    pages_->addWidget(waves_);
+    wave_slot_ = new QWidget;
+    auto* wave_layout = new QVBoxLayout(wave_slot_);
+    wave_layout->setContentsMargins(0, 0, 0, 0);
+    wave_layout->setSpacing(0);
+    pages_->addWidget(wave_slot_);
     motors_slot_ = new QWidget;
     motors_slot_->setObjectName(u"motorProfileSlot"_s);
     auto* motors_slot_layout = new QVBoxLayout(motors_slot_);
@@ -428,10 +432,10 @@ class Workbench : public WorkbenchFrame {
           }
           UpdateButtons();
         });
-    connect(&spin_controller_, &guide::SpinController::telemetryUpdated, this,
-            [this](const guide::SpinTelemetry& sample) {
+    connect(&spin_controller_, &guide::SpinController::telemetryBatchUpdated,
+            this, [this](const QList<guide::SpinTelemetry>& samples) {
               if (auto* spin = guide_->spinPanel())
-                spin->appendTelemetry(sample);
+                spin->appendTelemetryBatch(samples);
             });
     connect(&spin_controller_, &guide::SpinController::parametersLoaded, this,
             [this](const QJsonObject& params) {
@@ -650,6 +654,9 @@ class Workbench : public WorkbenchFrame {
       if (index == kMotorsTab && !motor_profiles_) {
         AddMotorProfilePage();
       }
+      if (index == kWaveTab && !waves_) {
+        AddWavePage();
+      }
       // 外观页的模型波形只在首次打开该页时加载。
       if (index == kAppearanceTab && !appearance_page_) {
         AddAppearancePage();
@@ -659,7 +666,9 @@ class Workbench : public WorkbenchFrame {
       device_strip_->setVisible(index == kDeviceTab || index == kToneTab);
       pages_->setCurrentIndex(index);
       // 首次进入波形页才加载内置演示；showWaves 已打开记录时 waves_loaded_ 为 true，不会覆盖。
-      if (index == kWaveTab && !waves_loaded_) { waves_loaded_ = waves_->openDemo(); }
+      if (index == kWaveTab && waves_ && !waves_loaded_) {
+        waves_loaded_ = waves_->openDemo();
+      }
       if (index == kDeviceTab && status_reply_.isEmpty() &&
           session_.connected()) {
         Refresh();
@@ -855,6 +864,8 @@ class Workbench : public WorkbenchFrame {
 
   ~Workbench() override {
     closing_ = true;
+    ++port_scan_gen_;
+    ++can_scan_gen_;
     proxy_refresh_timer_.stop();
     gui_proxy_.reset();
     if (worker_) {
@@ -888,6 +899,10 @@ class Workbench : public WorkbenchFrame {
     backend.emergencyStop = [this](QString* error) {
       return TriggerProxyEmergencyStop(error);
     };
+    backend.emergencyStopAsync =
+        [this](std::function<void(bool ok, const QString& error)> done) {
+          TriggerProxyEmergencyStopAsync(std::move(done));
+        };
     auto server = std::make_unique<device::GuiProxyServer>(std::move(backend));
     if (!server->start(serverName)) {
       return false;
@@ -903,6 +918,7 @@ class Workbench : public WorkbenchFrame {
   // 打开基线并切到波形页。空 baseline 加载内置演示，非空 candidate 在基线加载成功后打开。
   // 任一指定记录读取失败时返回 false，波形页显示错误。
   bool showWaves(const QString& baseline, const QString& candidate) {
+    AddWavePage();
     const bool loaded = baseline.isEmpty() ? waves_->openDemo() : waves_->openBaseline(baseline);
     // 切换页签会同步触发回调，先标记已尝试加载，避免回调覆盖指定录波或其错误提示。
     waves_loaded_ = true;
@@ -1014,6 +1030,14 @@ class Workbench : public WorkbenchFrame {
     if (banner_connection_) banner_connection_->setVisible(window_width >= 760);
   }
 
+  void AddWavePage() {
+    if (waves_ || !wave_slot_) return;
+    waves_ = new WavePage(nullptr, &settings_);
+    waves_->setAppearance(appearance_);
+    waves_->setLiveAvailable(false);
+    wave_slot_->layout()->addWidget(waves_);
+  }
+
   void AddMotorProfilePage() {
     if (motor_profiles_) {
       return;
@@ -1042,7 +1066,7 @@ class Workbench : public WorkbenchFrame {
           appearance_ = theme;
           setStyleSheet(appearance_.styleSheet());
           UpdateChromeColors();
-          waves_->setAppearance(appearance_);
+          if (waves_) waves_->setAppearance(appearance_);
           guide_->setAppearance(appearance_);
           if (tone_page_) tone_page_->setAppearance(appearance_);
           if (motor_profiles_) motor_profiles_->setAppearance(appearance_);
@@ -1167,16 +1191,6 @@ class Workbench : public WorkbenchFrame {
     can_row->addWidget(Label(u"后端"_s, u"muted"_s));
     can_backend_ = new QComboBox;
     can_backend_->setObjectName(u"deviceCanBackend"_s);
-    const auto backends = device::availableCanBackends();
-    for (const auto& backend : backends) {
-      can_backend_->addItem(backend, backend);
-    }
-    if (can_backend_->count() == 0) {
-      can_backend_->addItem(u"未检测到 CAN 插件"_s, QString{});
-    } else if (const int pcanIndex = can_backend_->findData(u"peakcan"_s);
-               pcanIndex >= 0) {
-      can_backend_->setCurrentIndex(pcanIndex);
-    }
     can_row->addWidget(can_backend_);
     can_row->addWidget(Label(u"通道"_s, u"muted"_s));
     can_channel_ = new QComboBox;
@@ -1347,28 +1361,103 @@ class Workbench : public WorkbenchFrame {
     return frame;
   }
 
-  void ScanPorts() {
-    // 重扫时按端口名恢复原选择；已消失的端口不保留。
-    const QString selected = port_->currentData().toString();
-    port_->clear();
-    const auto ports = QSerialPortInfo::availablePorts();
-    for (const auto& port : ports) {
-      const QString description = port.description();
-      port_->addItem(description.isEmpty() ? port.portName() :
-                     u"%1 · %2"_s.arg(port.portName(), description), port.portName());
+  void EnsureCanBackendsLoaded() {
+    if (can_backends_loaded_) return;
+    can_backends_loaded_ = true;
+    const QSignalBlocker blocker(can_backend_);
+    can_backend_->clear();
+    const auto backends = device::availableCanBackends();
+    for (const auto& backend : backends) {
+      can_backend_->addItem(backend, backend);
     }
-    if (port_->count() == 0) { port_->addItem(u"未检测到串口"_s); }
-    const int index = port_->findData(selected);
-    if (index >= 0) { port_->setCurrentIndex(index); }
+    if (can_backend_->count() == 0) {
+      can_backend_->addItem(u"未检测到 CAN 插件"_s, QString{});
+    } else if (const int pcanIndex = can_backend_->findData(u"peakcan"_s);
+               pcanIndex >= 0) {
+      can_backend_->setCurrentIndex(pcanIndex);
+    }
+  }
+
+  void ApplyScannedPorts(quint64 gen,
+                         const QList<QPair<QString, QString>>& found) {
+    if (closing_ || gen != port_scan_gen_) return;
+    port_scan_in_flight_ = false;
+    if (session_.connected()) {
+      UpdateButtons();
+      return;
+    }
+    const QString current = port_->currentData().toString();
+    const QString injected =
+        (!current.isEmpty() && current != port_scan_selected_) ? current
+                                                               : QString{};
+    const QString target = !injected.isEmpty() ? injected : port_scan_selected_;
+    {
+      const QSignalBlocker blocker(port_);
+      port_->clear();
+      for (const auto& entry : found) {
+        port_->addItem(entry.second, entry.first);
+      }
+      if (!injected.isEmpty() && port_->findData(injected) < 0) {
+        port_->addItem(injected, injected);
+      }
+      if (port_->count() == 0) {
+        port_->addItem(u"未检测到串口"_s, QString{});
+      }
+      const int index = port_->findData(target);
+      if (index >= 0) port_->setCurrentIndex(index);
+    }
     UpdateButtons();
   }
 
-  void ScanCanChannels() {
-    const QString backend = can_backend_->currentData().toString();
-    const QString previous = CurrentCanChannel();
-    can_channel_->clear();
-    if (!backend.isEmpty()) {
-      const auto channels = device::availableCanChannels(backend);
+  void ScanPorts() {
+    // 异步枚举本机串口，避免 SetupAPI/虚拟串口驱动枚举阻塞首帧显示。
+    port_scan_selected_ = port_->currentData().toString();
+    const quint64 gen = ++port_scan_gen_;
+    port_scan_in_flight_ = true;
+    if (port_->count() == 0) {
+      const QSignalBlocker blocker(port_);
+      port_->addItem(u"正在扫描串口…"_s, QString{});
+    }
+    UpdateButtons();
+    const QPointer<Workbench> self(this);
+    QThreadPool::globalInstance()->start([self, gen] {
+      const auto ports = QSerialPortInfo::availablePorts();
+      QList<QPair<QString, QString>> found;
+      found.reserve(ports.size());
+      for (const auto& port : ports) {
+        const QString description = port.description();
+        found.append({port.portName(),
+                      description.isEmpty()
+                          ? port.portName()
+                          : u"%1 · %2"_s.arg(port.portName(), description)});
+      }
+      if (auto* app = QCoreApplication::instance()) {
+        QMetaObject::invokeMethod(
+            app,
+            [self, gen, found = std::move(found)] {
+              if (self) self->ApplyScannedPorts(gen, found);
+            },
+            Qt::QueuedConnection);
+      }
+    });
+  }
+
+  void ApplyScannedCanChannels(quint64 gen,
+                               const QList<device::CanChannelInfo>& channels) {
+    if (closing_ || gen != can_scan_gen_) return;
+    can_scan_in_flight_ = false;
+    if (session_.connected()) {
+      UpdateButtons();
+      return;
+    }
+    const QString current = CurrentCanChannel();
+    const QString injected =
+        (!current.isEmpty() && current != can_scan_selected_) ? current
+                                                              : QString{};
+    const QString target = !injected.isEmpty() ? injected : can_scan_selected_;
+    {
+      const QSignalBlocker blocker(can_channel_);
+      can_channel_->clear();
       for (const auto& ch : channels) {
         can_channel_->addItem(
             ch.description.isEmpty()
@@ -1376,16 +1465,41 @@ class Workbench : public WorkbenchFrame {
                 : u"%1 · %2"_s.arg(ch.channel, ch.description),
             ch.channel);
       }
-    }
-    if (!previous.isEmpty()) {
-      const int idx = can_channel_->findData(previous);
-      if (idx >= 0) {
-        can_channel_->setCurrentIndex(idx);
-      } else {
-        can_channel_->setEditText(previous);
+      if (!target.isEmpty()) {
+        const int idx = can_channel_->findData(target);
+        if (idx >= 0) {
+          can_channel_->setCurrentIndex(idx);
+        } else {
+          can_channel_->setEditText(target);
+        }
       }
     }
     UpdateButtons();
+  }
+
+  void ScanCanChannels() {
+    EnsureCanBackendsLoaded();
+    const QString backend = can_backend_->currentData().toString();
+    can_scan_selected_ = CurrentCanChannel();
+    const quint64 gen = ++can_scan_gen_;
+    if (backend.isEmpty()) {
+      ApplyScannedCanChannels(gen, {});
+      return;
+    }
+    can_scan_in_flight_ = true;
+    UpdateButtons();
+    const QPointer<Workbench> self(this);
+    QThreadPool::globalInstance()->start([self, gen, backend] {
+      const auto channels = device::availableCanChannels(backend);
+      if (auto* app = QCoreApplication::instance()) {
+        QMetaObject::invokeMethod(
+            app,
+            [self, gen, channels] {
+              if (self) self->ApplyScannedCanChannels(gen, channels);
+            },
+            Qt::QueuedConnection);
+      }
+    });
   }
 
   QString CurrentCanChannel() const {
@@ -1833,7 +1947,7 @@ class Workbench : public WorkbenchFrame {
     UpdateDeviceSummary();
     port_controls_->setVisible(serial);
     port_->setEnabled(!job_active && !connected);
-    scan_ports_->setEnabled(!job_active && !connected);
+    scan_ports_->setEnabled(!job_active && !connected && !port_scan_in_flight_);
     connect_->setEnabled(
         !job_active && !tone_holds_link_ &&
         (connected || !port_->currentData().toString().isEmpty()));
@@ -1843,7 +1957,7 @@ class Workbench : public WorkbenchFrame {
     can_channel_->setEnabled(!job_active && !connected);
     can_node_->setEnabled(!job_active && !connected);
     can_mode_->setEnabled(!job_active && !connected);
-    scan_can_->setEnabled(!job_active && !connected);
+    scan_can_->setEnabled(!job_active && !connected && !can_scan_in_flight_);
     can_connect_->setEnabled(!job_active && !tone_holds_link_ &&
                              (connected || HasCanTarget()));
     can_connect_->setText(LinkAvailable() ? u"断开"_s : u"连接"_s);
@@ -1851,7 +1965,7 @@ class Workbench : public WorkbenchFrame {
                                connected && !session_.busy());
     refresh_->setEnabled(!job_active && connected && !session_.busy());
     ShowSelectedAction();
-    waves_->setLiveAvailable(false);
+    if (waves_) waves_->setLiveAvailable(false);
     UpdateBannerConnection();
   }
 
@@ -1985,6 +2099,53 @@ class Workbench : public WorkbenchFrame {
       proxy_command_mutates_ = false;
       if (failed) failed(false, {}, u"当前连接状态或命令格式不允许透传。"_s);
     }
+  }
+
+  void TriggerProxyEmergencyStopAsync(
+      std::function<void(bool ok, const QString& error)> done) {
+    if (!done) return;
+    if (!worker_) {
+      QString err;
+      const bool ok = TriggerProxyEmergencyStop(&err);
+      done(ok, err);
+      return;
+    }
+    const auto src = session_.source();
+    if (src != Source::Serial && src != Source::Can) {
+      done(false, u"GUI 当前处于模拟模式，无法对实板发送急停。"_s);
+      return;
+    }
+    if (!worker_emergency_stop_) {
+      CancelWorker();
+      done(false, u"任务线程未确认急停写出，请立即物理断电检查。"_s);
+      return;
+    }
+    auto estop = worker_emergency_stop_;
+    estop->beginRequest();
+    auto elapsed = std::make_shared<QElapsedTimer>();
+    elapsed->start();
+    auto* poll = new QTimer(this);
+    connect(
+        poll, &QTimer::timeout, this,
+        [this, poll, estop, elapsed, done = std::move(done)] {
+          if (closing_) {
+            poll->stop();
+            poll->deleteLater();
+            done(false, u"工作台已关闭，请立即物理断电检查。"_s);
+            return;
+          }
+          const auto result = estop->pollResult();
+          if (!worker_ || result.has_value() || elapsed->elapsed() >= 1000) {
+            poll->stop();
+            poll->deleteLater();
+            const bool sent = result.value_or(false);
+            CancelWorker();
+            done(sent, sent
+                           ? QString{}
+                           : u"任务线程未确认急停写出，请立即物理断电检查。"_s);
+          }
+        });
+    poll->start(5);
   }
 
   bool TriggerProxyEmergencyStop(QString* error) {
@@ -2343,9 +2504,17 @@ class Workbench : public WorkbenchFrame {
   std::shared_ptr<bench::EmergencyStopRequest> worker_emergency_stop_;
   QTabBar* nav_;
   QStackedWidget* pages_;
-  WavePage* waves_;
+  QWidget* wave_slot_ = nullptr;
+  WavePage* waves_ = nullptr;
   HardwareGuidePage* guide_ = nullptr;
   bool waves_loaded_ = false;
+  bool can_backends_loaded_ = false;
+  bool port_scan_in_flight_ = false;
+  bool can_scan_in_flight_ = false;
+  quint64 port_scan_gen_ = 0;
+  quint64 can_scan_gen_ = 0;
+  QString port_scan_selected_;
+  QString can_scan_selected_;
   std::array<QLabel*, 4> metrics_{};
   QJsonObject hints_;
   QJsonObject info_reply_;
@@ -2510,10 +2679,10 @@ int main(int argc, char** argv) {
     size = size.boundedTo(screen->availableGeometry().size() - QSize(24, 56));
   }
   window.resize(size);
-  if (!parser.isSet(screenshot)) {
-    window.startGuiProxy();
-  }
   window.show();
+  if (!parser.isSet(screenshot)) {
+    QTimer::singleShot(0, &window, [&window] { window.startGuiProxy(); });
+  }
   if (parser.isSet(screenshot)) {
     auto save = [&] { app.exit(window.grab().save(parser.value(screenshot), "PNG") ? 0 : 1); };
     // 等首轮绘制完成再抓图；设备页若正在查询板卡，等会话空闲后再抓。

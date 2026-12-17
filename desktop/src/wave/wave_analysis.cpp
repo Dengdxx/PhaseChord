@@ -298,7 +298,8 @@ bool SameSources(const QVector<WavePlotChannel>& first,
   for (qsizetype i = 0; i < first.size(); ++i) {
     const auto& a = first[i];
     const auto& b = second[i];
-    if (a.baseline.constData() != b.baseline.constData() ||
+    if (a.liveSeries.get() != b.liveSeries.get() ||
+        a.baseline.constData() != b.baseline.constData() ||
         a.baseline.size() != b.baseline.size() ||
         a.candidate.constData() != b.candidate.constData() ||
         a.candidate.size() != b.candidate.size()) {
@@ -306,6 +307,26 @@ bool SameSources(const QVector<WavePlotChannel>& first,
     }
   }
   return true;
+}
+
+std::optional<double> LatestLiveValueInRange(const WaveLiveSeries& series,
+                                             double min_s, double max_s) {
+  const int n = series.size();
+  if (n <= 0) return std::nullopt;
+  int lo = 0;
+  int hi = n;
+  while (lo < hi) {
+    const int mid = lo + (hi - lo) / 2;
+    if (series.sample(mid).x() <= max_s) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  if (lo == 0) return std::nullopt;
+  const QPointF pt = series.sample(lo - 1);
+  if (pt.x() < min_s || !std::isfinite(pt.y())) return std::nullopt;
+  return pt.y();
 }
 }  // namespace
 
@@ -620,6 +641,23 @@ void WaveAnalysis::State::refresh() {
       continue;
     }
     for (bool candidate : {false, true}) {
+      if (!candidate && channel.liveSeries && mode == Mode::Latest) {
+        if (channel.liveSeries->size() <= 0) {
+          continue;
+        }
+        QVector<QPointF> data;
+        if (const auto latest =
+                LatestLiveValueInRange(*channel.liveSeries, min_s, max_s)) {
+          data.append({latest_slots, *latest});
+        }
+        ++latest_slots;
+        if (!data.empty()) {
+          result.append({sourceName(channel, !channel.candidate.empty(), false),
+                         channel.colorIndex >= 0 ? channel.colorIndex : i,
+                         false, std::move(data)});
+        }
+        continue;
+      }
       const auto& points = candidate ? channel.candidate : channel.baseline;
       if (points.empty()) {
         continue;

@@ -68,6 +68,7 @@ class TonePage final : public QWidget {
   QWidget* buildAudioStreamCard();
   QWidget* buildMelodyCard();
   void refresh();
+  void refreshProgress();
   int selectedChannel() const;
   void playFrequency(double hz);
   void browseAudioFile();
