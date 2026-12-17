@@ -59,8 +59,9 @@ constexpr int kMaxLiveSamples = 1000000;
 constexpr int kHistorySliderSteps = 10000;
 constexpr int kLiveRepaintIntervalMs = 33;
 
-// 让原生 item 样式绘制勾选框、焦点和文字。单位放在单独的右对齐列，
-// 不参与选中和命中测试；文字可用宽度需先扣除单位宽度，否则长名称会盖住单位。
+// 让原生 item
+// 样式绘制勾选框和焦点，并在通道名前渲染轨道同色圆点与勾选高亮底色。
+// 单位放在右对齐列，不参与选中和命中测试；文字可用宽度需先扣除色点与单位宽度。
 class ChannelDelegate : public QStyledItemDelegate {
  public:
   using QStyledItemDelegate::QStyledItemDelegate;
@@ -68,24 +69,53 @@ class ChannelDelegate : public QStyledItemDelegate {
   void setAppearance(const AppearanceTheme& theme) {
     unit_color_ = theme.panelMuted(kChannelUnitColor);
     selected_unit_color_ = theme.selectionText(kChannelUnitColor);
+    checked_tint_ = theme.subtleBackground();
   }
 
   void paint(QPainter* painter, const QStyleOptionViewItem& option,
              const QModelIndex& index) const override {
     QStyleOptionViewItem item(option);
     initStyleOption(&item, index);
-    if (item.checkState == Qt::Checked) {
+    const bool checked = item.checkState == Qt::Checked;
+    const bool enabled = item.state.testFlag(QStyle::State_Enabled);
+    if (checked) {
       item.font.setWeight(QFont::DemiBold);
       item.fontMetrics = QFontMetrics(item.font);
+    }
+    if (checked && !item.state.testFlag(QStyle::State_Selected)) {
+      painter->fillRect(item.rect, checked_tint_);
     }
     const auto unit = index.data(Qt::UserRole).toString();
     const int unitWidth = item.fontMetrics.horizontalAdvance(unit);
     const auto* style = item.widget->style();
-    const QRect label = style->subElementRect(QStyle::SE_ItemViewItemText, &item, item.widget);
-    item.text = item.fontMetrics.elidedText(item.text, Qt::ElideRight,
-                                            label.width() - unitWidth - 12);
+    const QRect label =
+        style->subElementRect(QStyle::SE_ItemViewItemText, &item, item.widget);
+    constexpr int kDotSlot = 13;
+    const QString displayText = item.fontMetrics.elidedText(
+        item.text, Qt::ElideRight,
+        std::max(0, label.width() - unitWidth - 12 - kDotSlot));
+    item.text.clear();
     style->drawControl(QStyle::CE_ItemViewItem, &item, painter, item.widget);
     painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, true);
+    QColor dotColor = wavePlotChannelColor(index.row());
+    if (!enabled) {
+      dotColor.setAlpha(95);
+    } else if (!checked) {
+      dotColor.setAlpha(155);
+    }
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(dotColor);
+    painter->drawEllipse(QPointF(label.left() + 4.5, label.center().y() + 0.5),
+                         3.5, 3.5);
+    painter->setFont(item.font);
+    const QColor textColor = item.palette.color(
+        enabled ? QPalette::Normal : QPalette::Disabled,
+        item.state.testFlag(QStyle::State_Selected) ? QPalette::HighlightedText
+                                                    : QPalette::Text);
+    painter->setPen(textColor);
+    painter->drawText(label.adjusted(kDotSlot, 0, -(unitWidth + 8), 0),
+                      Qt::AlignLeft | Qt::AlignVCenter, displayText);
     painter->setFont(option.font);
     painter->setPen(item.state.testFlag(QStyle::State_Selected) ? selected_unit_color_ : unit_color_);
     painter->drawText(item.rect.adjusted(0, 0, -6, 0), Qt::AlignRight | Qt::AlignVCenter, unit);
@@ -95,6 +125,7 @@ class ChannelDelegate : public QStyledItemDelegate {
  private:
   QColor unit_color_ = kChannelUnitColor;
   QColor selected_unit_color_ = kChannelUnitColor;
+  QColor checked_tint_{"#f2f0e8"};
 };
 
 QLabel* Text(const QString& text, QWidget* parent = nullptr) {
@@ -416,6 +447,8 @@ struct WavePage::State {
   std::array<CaptureClock, 2> capture_clocks;
   QComboBox* actions;
   QListWidget* channels;
+  QLabel* channels_count;
+  std::array<QPushButton*, 3> channel_presets{};
   ChannelDelegate* channel_delegate;
   WavePlot* plot;
   WaveXyPlot* xy_plot;
@@ -609,6 +642,74 @@ struct WavePage::State {
     return checked;
   }
 
+  void updateChannelCount() const {
+    if (!channels || !channels_count) {
+      return;
+    }
+    int enabled = 0;
+    int checked = 0;
+    for (int i = 0; i < channels->count(); ++i) {
+      const auto* item = channels->item(i);
+      if (!item->flags().testFlag(Qt::ItemIsEnabled)) {
+        continue;
+      }
+      ++enabled;
+      if (item->checkState() == Qt::Checked) {
+        ++checked;
+      }
+    }
+    channels_count->setText(u"%1 / %2"_s.arg(checked).arg(enabled));
+    for (auto* btn : channel_presets) {
+      if (btn) {
+        btn->setEnabled(enabled > 0);
+      }
+    }
+  }
+
+  void applyChannelPreset(int preset) {
+    if (!channels) {
+      return;
+    }
+    const auto& infos = wave::signalsInfo();
+    auto matches = [&](int i) {
+      if (i < 0 || i >= infos.size()) {
+        return false;
+      }
+      const auto sig = infos[i].signal;
+      if (preset == 0) {
+        return sig == wave::Signal::Iq || sig == wave::Signal::IqRef ||
+               sig == wave::Signal::Id;
+      }
+      if (preset == 1) {
+        return sig == wave::Signal::Position || sig == wave::Signal::Velocity ||
+               sig == wave::Signal::VelocityRef ||
+               sig == wave::Signal::PositionError;
+      }
+      return true;
+    };
+    int matchedEnabled = 0;
+    for (int i = 0; i < channels->count(); ++i) {
+      if (channels->item(i)->flags().testFlag(Qt::ItemIsEnabled) &&
+          matches(i)) {
+        ++matchedEnabled;
+      }
+    }
+    if (matchedEnabled == 0) {
+      return;
+    }
+    {
+      const QSignalBlocker block(channels);
+      for (int i = 0; i < channels->count(); ++i) {
+        auto* item = channels->item(i);
+        if (!item->flags().testFlag(Qt::ItemIsEnabled)) {
+          continue;
+        }
+        item->setCheckState(matches(i) ? Qt::Checked : Qt::Unchecked);
+      }
+    }
+    refreshPlot(false);
+  }
+
   void updateControls() const {
     const bool playback = view == View::Playback;
     const std::array<QWidget*, 5> playback_widgets{baseline_button, candidate_button, demo_button,
@@ -700,8 +801,14 @@ struct WavePage::State {
       }
     }
     plot_channels = std::move(visible);
-    plot->setLiveWindow(plot_channels, start * scale, review_end * scale, view == View::Live && follow_live);
-    if (reason == LiveRefresh::ResetWindow) { plot->resetTimeRange(); } else { refreshViews(); }
+    plot->setLiveWindow(plot_channels, start * scale, review_end * scale,
+                        view == View::Live && follow_live);
+    updateChannelCount();
+    if (reason == LiveRefresh::ResetWindow) {
+      plot->resetTimeRange();
+    } else {
+      refreshViews();
+    }
   }
 
   void returnToPlayback() {
@@ -785,7 +892,10 @@ struct WavePage::State {
       setStatus(u"打开 CLI 试验目录或 trace CSV，或加载电机模型演示。"_s);
     }
     plot->setChannels(plot_channels, reset_view);
-    if (reset_view) { restoreCursors(capture); }
+    updateChannelCount();
+    if (reset_view) {
+      restoreCursors(capture);
+    }
     refreshViews();
     if (reset_view) { xy_plot->resetView(); }
   }
@@ -1132,9 +1242,38 @@ WavePage::WavePage(QWidget* parent, QSettings* settings) : QWidget(parent), stat
   sidebar->setObjectName(u"channelPanel"_s);
   sidebar->setAttribute(Qt::WA_StyledBackground);
   side_layout->setContentsMargins(12, 10, 10, 10);
+  side_layout->setSpacing(6);
+  auto* ch_head = new QHBoxLayout;
+  ch_head->setContentsMargins(0, 0, 0, 0);
+  ch_head->setSpacing(4);
   auto* heading = Text(u"可见通道"_s);
   heading->setObjectName(u"waveChannelsHeading"_s);
-  side_layout->addWidget(heading);
+  s.channels_count = Text(u"0 / 0"_s);
+  s.channels_count->setObjectName(u"waveChannelsCount"_s);
+  ch_head->addWidget(heading);
+  ch_head->addStretch();
+  ch_head->addWidget(s.channels_count);
+  side_layout->addLayout(ch_head);
+  auto* preset_row = new QHBoxLayout;
+  preset_row->setContentsMargins(0, 0, 0, 0);
+  preset_row->setSpacing(4);
+  const std::array<std::pair<const char*, const char16_t*>, 3> presetDefs{{
+      {"wavePresetCurrent", u"电流环"},
+      {"wavePresetMotion", u"运动"},
+      {"wavePresetAll", u"全选"},
+  }};
+  for (int i = 0; i < 3; ++i) {
+    auto* btn = new QPushButton(QString::fromUtf16(presetDefs[i].second));
+    btn->setObjectName(QString::fromLatin1(presetDefs[i].first));
+    btn->setProperty("spinMiniSeg", true);
+    btn->setProperty("wavePreset", true);
+    s.channel_presets[i] = btn;
+    preset_row->addWidget(btn);
+    connect(btn, &QPushButton::clicked, this,
+            [this, i] { state_->applyChannelPreset(i); });
+  }
+  preset_row->addStretch();
+  side_layout->addLayout(preset_row);
   s.channels = new QListWidget;
   s.channels->setObjectName(u"waveChannels"_s);
   s.channel_delegate = new ChannelDelegate(s.channels);

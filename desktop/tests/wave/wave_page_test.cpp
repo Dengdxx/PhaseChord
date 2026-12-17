@@ -235,11 +235,43 @@ int main(int argc, char** argv) {
   Require(CandidateCount(page) == 0 && !clear->isEnabled(), "clear candidate retained samples");
 
   Require(page.openDemo(), "paired model resources missing");
-  // 演示数据成对加载，来源标明同一电机模型；内置时基为 170 MHz，不应标成“缺省”。
-  Require(actions->currentData() == u"iq_positive/1"_s && CandidateCount(page) > 0, "demo selection");
-  Require(Detail(page, u"waveBaselineSource"_s).contains(u"电机模型"_s)
-          && Detail(page, u"waveCandidateSource"_s).contains(u"同一电机模型"_s), "model provenance");
-  Require(!Detail(page, u"waveAlignment"_s).contains(u"缺省"_s), "model clock mislabeled as missing");
+  // 演示数据成对加载，来源标明同一电机模型；内置时基为 170
+  // MHz，不应标成“缺省”。
+  Require(
+      actions->currentData() == u"iq_positive/1"_s && CandidateCount(page) > 0,
+      "demo selection");
+  auto* ch_count = page.findChild<QLabel*>(u"waveChannelsCount"_s);
+  auto* preset_motion = page.findChild<QPushButton*>(u"wavePresetMotion"_s);
+  auto* preset_cur = page.findChild<QPushButton*>(u"wavePresetCurrent"_s);
+  auto* preset_all = page.findChild<QPushButton*>(u"wavePresetAll"_s);
+  Require(ch_count && preset_motion && preset_cur && preset_all,
+          "channel header count and preset controls missing");
+  Require(ch_count->text().startsWith(u"3 / "_s),
+          "demo current loop action should default to 3 checked channels");
+  preset_motion->click();
+  QStringList motion_checked;
+  for (int i = 0; i < channels->count(); ++i) {
+    if (channels->item(i)->checkState() == Qt::Checked) {
+      motion_checked.append(channels->item(i)->toolTip());
+    }
+  }
+  Require(motion_checked.contains(u"position"_s) &&
+              motion_checked.contains(u"velocity"_s) &&
+              !motion_checked.contains(u"iq"_s),
+          "motion preset did not select motion channels");
+  preset_all->click();
+  Require(ch_count->text().section(u" / "_s, 0, 0) ==
+              ch_count->text().section(u" / "_s, 1, 1),
+          "all-channels preset did not check every enabled channel");
+  preset_cur->click();
+  Require(ch_count->text().startsWith(u"3 / "_s),
+          "current-loop preset did not restore current channels");
+  Require(
+      Detail(page, u"waveBaselineSource"_s).contains(u"电机模型"_s) &&
+          Detail(page, u"waveCandidateSource"_s).contains(u"同一电机模型"_s),
+      "model provenance");
+  Require(!Detail(page, u"waveAlignment"_s).contains(u"缺省"_s),
+          "model clock mislabeled as missing");
   Require(page.openBaseline(base_dir), "replace model baseline");
   // 替换基线时内置候选随之清除，来源标识不得残留模型说明。
   Require(CandidateCount(page) == 0 && !clear->isEnabled(), "model candidate leaked into external baseline");

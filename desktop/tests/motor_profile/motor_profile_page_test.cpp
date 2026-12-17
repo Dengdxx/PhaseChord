@@ -265,7 +265,12 @@ void TestCrudAndLayout(const QString& path, const QString& screenshot) {
       SetCell(*table, 0, column, first[column]);
       SetCell(*table, 1, column, second[column]);
     }
+    auto* filter = Child<QLineEdit>(page, u"motorProfileFilter"_s);
+    filter->setText(u"无匹配过滤词"_s);
+    Settle();
     Click(page, u"motorProfileAddRow"_s);
+    Require(filter->text().isEmpty() && !table->isRowHidden(2),
+            "adding a field row must clear active filter and reveal new row");
     auto* row_widget = table->cellWidget(2, 5);
     Require(row_widget != nullptr,
             "each field row must expose its delete action");
@@ -320,6 +325,20 @@ void TestCrudAndLayout(const QString& path, const QString& screenshot) {
           Child<QLineEdit>(reopened, u"motorProfileSourcePath"_s)->text() ==
               u"C:/手册原件/规格书.pdf"_s,
       "reopening must populate the original strings back into real controls");
+  auto* reopen_filter = Child<QLineEdit>(reopened, u"motorProfileFilter"_s);
+  auto* reopen_count = Child<QLabel>(reopened, u"motorProfileFieldCount"_s);
+  Require(reopen_count->text() == u"共 2 项"_s,
+          "field count label must display total handbook fields");
+  reopen_filter->setText(u"另一工况"_s);
+  Settle();
+  Require(table->isRowHidden(0) && !table->isRowHidden(1) &&
+              reopen_count->text() == u"显示 1 / 2 项"_s,
+          "profile filter must hide unmatched rows and update count badge");
+  reopen_filter->clear();
+  Settle();
+  Require(!table->isRowHidden(0) && !table->isRowHidden(1) &&
+              reopen_count->text() == u"共 2 项"_s,
+          "clearing profile filter must restore all rows");
   const int wide_notes_width = table->columnWidth(3);
   const int wide_first_row_height = table->rowHeight(0);
   reopened.resize(600, 500);

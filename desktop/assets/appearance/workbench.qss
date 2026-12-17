@@ -52,7 +52,8 @@ QLabel#title { color: @titleText@; font-size: 20px; font-weight: 600; }
 QLabel#heading { color: @headingText@; font-size: 17px; font-weight: bold; }
 /* preview */
 QLabel#muted, QLabel#waveAlignment { color: @mutedText@; }
-QFrame#card, QFrame#waveTools, QWidget#channelPanel { background: @surface@; border: 1px solid @panelLine@; border-radius: 9px; }
+QFrame#card, QWidget#channelPanel { background: @surface@; border: 1px solid @panelLine@; border-radius: 9px; }
+QFrame#waveTools { background: @headerSurface@; border: 1px solid @panelLine@; border-radius: 9px; }
 QPushButton[calibrationItem="true"] { background: transparent; border: 1px solid transparent; border-left: 3px solid transparent; border-radius: 6px; }
 QPushButton[calibrationItem="true"]:hover { background: @controlHover@; }
 QPushButton[calibrationItem="true"]:checked { background: @subtle@; border-color: @panelLine@; border-left: 3px solid @primary@; }
@@ -138,7 +139,9 @@ QFrame#guideBanner[tone="danger"] { background: @dangerBg@; border: 1px solid @d
 QFrame#guideBanner[tone="danger"] QLabel { color: @dangerInk@; }
 QFrame#guideBanner[tone="info"] { background: @subtle@; border: 1px solid @panelLine@; border-radius: 7px; }
 QLabel#guidePhase, QLabel#guideActiveFace, QLabel#guideStatus { color: @mutedText@; }
-QLabel#waveChannelsHeading { color: @waveHeadingText@; font-size: 15px; font-weight: 600; padding-bottom: 4px; }
+QLabel#waveChannelsHeading { color: @waveHeadingText@; font-size: 15px; font-weight: 600; }
+QLabel#waveChannelsCount { color: @mutedText@; font-size: 13px; font-family: Consolas; }
+QPushButton[spinMiniSeg="true"][wavePreset="true"] { padding: 1px 6px; min-height: 18px; font-size: 12px; }
 QListWidget#waveChannels::item { padding: 4px 2px; }
 QListWidget#waveChannels::indicator { width: 12px; height: 12px; border: 1px solid @checkLine@; border-radius: 2px; }
 QListWidget#waveChannels::indicator:checked { image: url(@checkImage@); }
@@ -405,4 +408,7 @@ QPushButton#motorProfileRemoveRow:hover { color: @dangerInk@; }
 QFrame#motorProfileFooter { background: @surface@; border: 0; border-top: 1px solid @rowLine@; border-bottom-left-radius: 10px; border-bottom-right-radius: 10px; }
 QLabel#motorProfileStatus { color: @mutedText@; font-size: 14px; }
 QLabel#motorProfileStatus[statusError="true"] { color: @dangerInk@; }
+QLabel#motorProfileFieldCount { color: @mutedText@; font-size: 13px; font-family: Consolas; }
+QPushButton#motorProfileDelete:enabled { background: @dangerBg@; color: @dangerInk@; border-color: @dangerBorder@; font-weight: 600; }
+QPushButton#motorProfileDelete:enabled:hover { background: @dangerBorder@; color: @onPrimary@; }
 @customRules@

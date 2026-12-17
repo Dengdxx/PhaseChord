@@ -184,14 +184,35 @@ struct MotorProfilePage::Ui {
     content->setContentsMargins(18, 14, 18, 14);
     content->setSpacing(10);
 
-    auto* tools = new QHBoxLayout;
-    tools->setSpacing(8);
-    auto* create = button(u"新建档案"_s, "motorProfileNew", tools);
-    auto* import_button = button(u"导入 JSON"_s, "motorProfileImport", tools);
-    export_button = button(u"导出 JSON"_s, "motorProfileExport", tools);
-    delete_button = button(u"删除档案"_s, "motorProfileDelete", tools);
-    tools->addStretch();
-    content->addLayout(tools);
+    tools_layout = new QBoxLayout(QBoxLayout::LeftToRight);
+    tools_layout->setContentsMargins(0, 0, 0, 0);
+    tools_layout->setSpacing(8);
+    auto* tools_left = new QHBoxLayout;
+    tools_left->setContentsMargins(0, 0, 0, 0);
+    tools_left->setSpacing(6);
+    auto* create = button(u"新建档案"_s, "motorProfileNew", tools_left);
+    auto* import_button =
+        button(u"导入 JSON"_s, "motorProfileImport", tools_left);
+    export_button = button(u"导出 JSON"_s, "motorProfileExport", tools_left);
+    tools_left->addStretch();
+    auto* tools_right = new QHBoxLayout;
+    tools_right->setContentsMargins(0, 0, 0, 0);
+    tools_right->setSpacing(8);
+    filter_edit = new QLineEdit;
+    filter_edit->setObjectName(u"motorProfileFilter"_s);
+    filter_edit->setClearButtonEnabled(true);
+    filter_edit->setPlaceholderText(u"筛选参数名 / 值 / 备注…"_s);
+    filter_edit->setAccessibleName(u"筛选参数"_s);
+    filter_edit->setMinimumWidth(80);
+    filter_edit->setMaximumWidth(220);
+    field_count = Text(u"共 0 项"_s);
+    field_count->setObjectName(u"motorProfileFieldCount"_s);
+    tools_right->addWidget(filter_edit, 1);
+    tools_right->addWidget(field_count);
+    delete_button = button(u"删除档案"_s, "motorProfileDelete", tools_right);
+    tools_layout->addLayout(tools_left);
+    tools_layout->addLayout(tools_right, 1);
+    content->addLayout(tools_layout);
 
     metadata = new QGridLayout;
     metadata->setHorizontalSpacing(12);
@@ -287,6 +308,7 @@ struct MotorProfilePage::Ui {
       if (resolveDraft()) showProfile({});
     });
     QObject::connect(add, &QPushButton::clicked, owner, [this] {
+      clearFilter();
       const int row = table->rowCount();
       {
         const QSignalBlocker blocker(table);
@@ -295,16 +317,20 @@ struct MotorProfilePage::Ui {
       }
       table->resizeRowToContents(row);
       empty->setVisible(false);
+      applyFilter();
       changed();
       table->scrollToBottom();
       table->setCurrentCell(row, 0);
       table->editItem(table->currentItem());
     });
+    QObject::connect(filter_edit, &QLineEdit::textChanged, owner,
+                     [this] { applyFilter(); });
     QObject::connect(notes, &QPlainTextEdit::textChanged, owner,
                      [this] { changed(); });
     QObject::connect(table, &QTableWidget::itemChanged, owner,
                      [this](QTableWidgetItem* item) {
                        table->resizeRowToContents(item->row());
+                       applyFilter();
                        changed();
                      });
     QObject::connect(list, &QListWidget::currentItemChanged, owner,
@@ -401,14 +427,47 @@ struct MotorProfilePage::Ui {
         if (table->cellWidget(r, 5) != remove) continue;
         table->removeRow(r);
         empty->setVisible(table->rowCount() == 0);
+        applyFilter();
         changed();
         break;
       }
     });
   }
 
+  void clearFilter() {
+    if (!filter_edit || filter_edit->text().isEmpty()) return;
+    const QSignalBlocker b(filter_edit);
+    filter_edit->clear();
+  }
+
+  void applyFilter() {
+    if (!table || !field_count) return;
+    const QString query =
+        filter_edit ? filter_edit->text().trimmed() : QString{};
+    const int total = table->rowCount();
+    int visible = 0;
+    for (int row = 0; row < total; ++row) {
+      bool match = query.isEmpty();
+      if (!match) {
+        for (int col = 0; col <= 3; ++col) {
+          const auto* item = table->item(row, col);
+          if (item && item->text().contains(query, Qt::CaseInsensitive)) {
+            match = true;
+            break;
+          }
+        }
+      }
+      table->setRowHidden(row, !match);
+      if (match) ++visible;
+    }
+    field_count->setText(query.isEmpty()
+                             ? u"共 %1 项"_s.arg(total)
+                             : u"显示 %1 / %2 项"_s.arg(visible).arg(total));
+  }
+
   void showProfile(const MotorProfile& profile) {
     filling = true;
+    clearFilter();
     const QSignalBlocker blocker(table);
     draft = profile;
     const std::array<QString, 6> values{
@@ -424,6 +483,7 @@ struct MotorProfilePage::Ui {
     empty->setVisible(profile.fields.isEmpty());
     // 整表行高在所有数据就位后一次计算。
     table->fitColumns(true);
+    applyFilter();
     dirty = false;
     filling = false;
     selectListItem(profile.id);
@@ -576,6 +636,10 @@ struct MotorProfilePage::Ui {
   void resize() {
     const int effective_width = owner->width() > 0 ? owner->width() : 1120;
     const bool narrow = effective_width < 760;
+    if (tools_layout) {
+      tools_layout->setDirection(narrow ? QBoxLayout::TopToBottom
+                                        : QBoxLayout::LeftToRight);
+    }
     body->setDirection(narrow ? QBoxLayout::TopToBottom
                               : QBoxLayout::LeftToRight);
     list->setMinimumWidth(narrow ? 0 : 200);
@@ -600,10 +664,13 @@ struct MotorProfilePage::Ui {
   bool dirty = false, filling = false, status_error = false;
   int metadata_columns = 0;
   QBoxLayout* body = nullptr;
+  QBoxLayout* tools_layout = nullptr;
   QListWidget* list = nullptr;
   QGridLayout* metadata = nullptr;
   QVector<QWidget*> cells;
   std::array<QLineEdit*, 6> edits{};
+  QLineEdit* filter_edit = nullptr;
+  QLabel* field_count = nullptr;
   QPlainTextEdit* notes = nullptr;
   OriginalFieldsTable* table = nullptr;
   OriginalTextDelegate* delegate = nullptr;

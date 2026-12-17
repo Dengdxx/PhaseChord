@@ -154,7 +154,24 @@ void CheckActions(TonePage& page, ToneController& controller) {
                !state.channels[3].active;
       },
       "C major chord did not start on channels 0 through 2");
+  Require(
+      Control<QPushButton>(page, u"toneChord0"_s)->property("playing").toBool(),
+      "active chord button must reflect playing state");
   stopAndWait();
+  Require(!Control<QPushButton>(page, u"toneChord0"_s)
+               ->property("playing")
+               .toBool(),
+          "stopped chord button must clear playing state");
+
+  bool stream_subtitle_fixed = false;
+  for (const auto* lbl : page.findChildren<QLabel*>()) {
+    if (lbl->text() == u"IMA-ADPCM · PCM8/16 · q/d 轴"_s) {
+      stream_subtitle_fixed = true;
+      break;
+    }
+  }
+  Require(stream_subtitle_fixed,
+          "audio stream card subtitle must state IMA-ADPCM without leading !");
 
   Control<QLineEdit>(page, u"toneAmplitude"_s)->setText(u"0.12"_s);
   Control<QPushButton>(page, u"toneMelody-alert"_s)->click();

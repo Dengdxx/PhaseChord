@@ -539,7 +539,7 @@ QWidget* TonePage::buildAudioStreamCard() {
 
   auto* stream_head = CompactRow(6);
   stream_head->addWidget(Label(u"实时长音频流"_s, "heading"), 1);
-  stream_head->addWidget(Label(u"! ADPCM / PCM8 / PCM16 · q/d 轴"_s, "muted"));
+  stream_head->addWidget(Label(u"IMA-ADPCM · PCM8/16 · q/d 轴"_s, "muted"));
   column->addLayout(stream_head);
 
   auto* file_row = CompactRow(6);
@@ -699,8 +699,11 @@ QWidget* TonePage::buildMelodyCard() {
   }
   column->addLayout(melodies_layout_);
   column->addStretch();
-  column->addWidget(Divider());
 
+  auto* status_box = Frame("telemetryBox");
+  auto* status_col = new QVBoxLayout(status_box);
+  status_col->setContentsMargins(10, 6, 10, 6);
+  status_col->setSpacing(4);
   auto* foot_strip = CompactRow(10);
   foot_strip->addWidget(Label(u"轴映射"_s, "muted"));
   axis_state_ = Label({}, "codeMuted");
@@ -710,11 +713,12 @@ QWidget* TonePage::buildMelodyCard() {
   last_command_ = Label(u"—"_s, "codeMuted");
   last_command_->setObjectName(u"toneLastCommand"_s);
   foot_strip->addWidget(last_command_);
-  column->addLayout(foot_strip);
+  status_col->addLayout(foot_strip);
 
   feedback_ = Message();
   feedback_->setObjectName(u"toneFeedback"_s);
-  column->addWidget(feedback_);
+  status_col->addWidget(feedback_);
+  column->addWidget(status_box);
   return panel;
 }
 
@@ -1005,7 +1009,22 @@ void TonePage::refresh() {
                     });
     SetState(quick_[i], "playing", playing);
   }
-  for (auto* chord : chords_) chord->setEnabled(can_attempt);
+  for (std::size_t i = 0; i < kChords.size(); ++i) {
+    chords_[i]->setEnabled(can_attempt);
+    bool chord_playing = !state.unknown;
+    for (int hz : kChords[i].frequencies) {
+      if (hz <= 0) continue;
+      const bool matched = std::any_of(
+          state.channels.begin(), state.channels.end(), [hz](const auto& ch) {
+            return ch.active && std::abs(ch.note.hz - hz) < 2.0;
+          });
+      if (!matched) {
+        chord_playing = false;
+        break;
+      }
+    }
+    SetState(chords_[i], "playing", chord_playing);
+  }
 
   SetText(channel_count_, state.unknown
                               ? u"活动状态未知"_s
