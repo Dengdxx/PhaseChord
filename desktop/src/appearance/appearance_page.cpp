@@ -176,7 +176,11 @@ void AppearancePage::UpdatePageStyle() {
       active.semanticInk(active.accent(), active.surface(), 3.0);
   const auto error_ink =
       active.semanticInk(QColor(u"#a13a32"_s), active.surface());
-  const auto sheet = active.styleSheet() +
+  const QWidget* top = parentWidget() ? parentWidget()->window() : this;
+  const QString base = (top == this || top->styleSheet().isEmpty())
+                           ? active.styleSheet()
+                           : QString{};
+  const auto sheet = base +
                      uR"(
     QLineEdit[appearanceColorInput="true"] { background: %1; color: %2; border: 1px solid %3;
       border-radius: 5px; padding: 5px 8px; selection-background-color: %4; selection-color: %5; }

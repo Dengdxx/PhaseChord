@@ -12,9 +12,12 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPixmap>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QStyle>
+#include <QStyleOptionSlider>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <cmath>
@@ -52,6 +55,55 @@ QColor Mix(const QColor& base, int end, qreal amount) {
 QColor FromHsv(float hue, float saturation, float value) {
   return QColor::fromRgb(QColor::fromHsvF(hue, saturation, value).rgb());
 }
+
+// 直接自绘渐变槽与滑块手柄，避免拖动色轮时高频重建并重解析明度条 QSS。
+class ValueSlider final : public QSlider {
+ public:
+  explicit ValueSlider(Qt::Orientation orientation, QWidget* parent)
+      : QSlider(orientation, parent) {}
+
+  void setGradientColors(const QColor& border, const QColor& peak,
+                         const QColor& focus) {
+    if (border_ == border && peak_ == peak && focus_ == focus) return;
+    border_ = border;
+    peak_ = peak;
+    focus_ = focus;
+    update();
+  }
+
+ protected:
+  void paintEvent(QPaintEvent*) override {
+    QStyleOptionSlider opt;
+    initStyleOption(&opt);
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+
+    const QRect groove = style()->subControlRect(QStyle::CC_Slider, &opt,
+                                                 QStyle::SC_SliderGroove, this);
+    const QRectF bar(groove.left() + 0.5, height() / 2.0 - 3.0,
+                     std::max(1, groove.width() - 1), 6.0);
+    QLinearGradient grad(bar.left(), 0.0, bar.right(), 0.0);
+    grad.setColorAt(0.0, Qt::black);
+    grad.setColorAt(1.0, peak_);
+    painter.setBrush(grad);
+    painter.setPen(QPen(border_, 1.0));
+    painter.drawRoundedRect(bar, 4.0, 4.0);
+
+    const QRect handleRect = style()->subControlRect(
+        QStyle::CC_Slider, &opt, QStyle::SC_SliderHandle, this);
+    const QPointF center = QRectF(handleRect).center();
+    const bool focused = hasFocus();
+    painter.setBrush(Qt::white);
+    painter.setPen(
+        QPen(focused ? focus_ : QColor(u"#292622"_s), focused ? 2.0 : 1.0));
+    painter.drawEllipse(center, 6.0, 6.0);
+  }
+
+ private:
+  QColor border_{u"#c9c6b9"_s};
+  QColor peak_{Qt::white};
+  QColor focus_{u"#d97757"_s};
+};
 }  // namespace
 
 class AppearanceColorPicker::ToneButton : public QPushButton {
@@ -60,14 +112,12 @@ class AppearanceColorPicker::ToneButton : public QPushButton {
     setCheckable(true);
     setAutoDefault(false);
     setCursor(Qt::PointingHandCursor);
+    // 色阶自行绘制，构造时清除工作台普通按钮的内边距与最小高度约束。
+    setStyleSheet(
+        u"QPushButton { background: transparent; border: none; min-height: 0px; padding: 0; }"_s);
   }
 
-  void SetHeight(int height) {
-    // 色阶自行绘制，清除工作台普通按钮的内边距和最小高度。
-    setStyleSheet(u"QPushButton { background: transparent; border: none; min-height: %1px; padding: 0; }"_s
-                      .arg(height));
-    setFixedSize(30, height);
-  }
+  void SetHeight(int height) { setFixedSize(30, height); }
 
   void SetColors(const QColor& color, const QColor& border, const QColor& focus) {
     color_ = color;
@@ -116,21 +166,36 @@ class AppearanceColorPicker::Wheel : public QWidget {
     const auto radius = Radius();
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
-    QConicalGradient hues(center, 0);
-    for (int stop = 0; stop < 6; ++stop) {
-      hues.setColorAt(stop / 6.0, QColor::fromHsv(stop * 60, 255, 255));
-    }
-    hues.setColorAt(1, Qt::red);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(hues);
-    painter.drawEllipse(center, radius, radius);
+    const qreal dpr = painter.device()->devicePixelRatioF();
+    if (disc_cache_.isNull() || disc_size_ != size() ||
+        !qFuzzyCompare(disc_dpr_, dpr) ||
+        disc_border_ != picker_.border_color_) {
+      disc_size_ = size();
+      disc_dpr_ = dpr;
+      disc_border_ = picker_.border_color_;
+      const QSize pxSize(qRound(width() * dpr), qRound(height() * dpr));
+      disc_cache_ = QPixmap(pxSize);
+      disc_cache_.setDevicePixelRatio(dpr);
+      disc_cache_.fill(Qt::transparent);
+      QPainter cachePainter(&disc_cache_);
+      cachePainter.setRenderHint(QPainter::Antialiasing);
+      QConicalGradient hues(center, 0);
+      for (int stop = 0; stop < 6; ++stop) {
+        hues.setColorAt(stop / 6.0, QColor::fromHsv(stop * 60, 255, 255));
+      }
+      hues.setColorAt(1, Qt::red);
+      cachePainter.setPen(Qt::NoPen);
+      cachePainter.setBrush(hues);
+      cachePainter.drawEllipse(center, radius, radius);
 
-    QRadialGradient saturation(center, radius);
-    saturation.setColorAt(0, Qt::white);
-    saturation.setColorAt(1, QColor(255, 255, 255, 0));
-    painter.setBrush(saturation);
-    painter.setPen(QPen(picker_.border_color_, 1));
-    painter.drawEllipse(center, radius, radius);
+      QRadialGradient saturation(center, radius);
+      saturation.setColorAt(0, Qt::white);
+      saturation.setColorAt(1, QColor(255, 255, 255, 0));
+      cachePainter.setBrush(saturation);
+      cachePainter.setPen(QPen(picker_.border_color_, 1));
+      cachePainter.drawEllipse(center, radius, radius);
+    }
+    painter.drawPixmap(QPointF{}, disc_cache_);
     if (hasFocus()) {
       painter.setBrush(Qt::NoBrush);
       painter.setPen(QPen(picker_.focus_color_, 1.5));
@@ -316,11 +381,19 @@ class AppearanceColorPicker::Wheel : public QWidget {
   WheelMode gesture_mode_ = WheelMode::Independent;
   bool pressed_ = false;
   bool dragging_ = false;
+  QPixmap disc_cache_;
+  QSize disc_size_;
+  qreal disc_dpr_ = 0.0;
+  QColor disc_border_;
 };
 
 AppearanceColorPicker::AppearanceColorPicker(QWidget* parent)
-    : QWidget(parent), border_color_(palette().mid().color()), focus_color_(palette().highlight().color()),
-      tone_strip_(new QWidget(this)), wheel_(new Wheel(*this)), value_(new QSlider(Qt::Horizontal, this)) {
+    : QWidget(parent),
+      border_color_(palette().mid().color()),
+      focus_color_(palette().highlight().color()),
+      tone_strip_(new QWidget(this)),
+      wheel_(new Wheel(*this)),
+      value_(new ValueSlider(Qt::Horizontal, this)) {
   colors_.fill(Qt::white);
   auto* layout = new QVBoxLayout(this);
   layout->setContentsMargins(0, 0, 0, 0);
@@ -500,8 +573,11 @@ void AppearanceColorPicker::RefreshTones() {
     const int step = index - OriginalTone;
     const QString label = step == 0 ? u"原色"_s :
         (step < 0 ? u"浅色 %1"_s.arg(-step) : u"深色 %1"_s.arg(step));
-    button->setToolTip(label + u" "_s + color.name(QColor::HexRgb).toUpper());
-    button->setAccessibleName(button->toolTip());
+    const QString tip = label + u" "_s + color.name(QColor::HexRgb).toUpper();
+    if (button->toolTip() != tip) {
+      button->setToolTip(tip);
+      button->setAccessibleName(tip);
+    }
     button->setChecked(index == tone_ramps_[active_].selected);
     button->SetColors(color, border_color_, focus_color_);
   }
@@ -512,15 +588,6 @@ void AppearanceColorPicker::RefreshValue() {
   value_->setValue(colors_[active_].value());
   const auto& active = hsv_[active_];
   const auto color = FromHsv(active.hue, active.saturation, 1);
-  const auto style =
-      uR"(
-    QSlider::groove:horizontal { height: 6px; border: 1px solid %1; border-radius: 4px;
-      background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 0, stop: 0 black, stop: 1 %2); }
-    QSlider::handle:horizontal { width: 12px; margin: -4px 0; border-radius: 7px;
-      background: white; border: 1px solid #292622; }
-    QSlider::handle:horizontal:focus { border: 2px solid %3; }
-  )"_s.arg(border_color_.name(), color.name(), focus_color_.name());
-  if (value_->styleSheet() != style) {
-    value_->setStyleSheet(style);
-  }
+  static_cast<ValueSlider*>(value_)->setGradientColors(border_color_, color,
+                                                       focus_color_);
 }
