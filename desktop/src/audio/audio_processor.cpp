@@ -1,5 +1,5 @@
 /** @file audio_processor.cpp
- *  @brief 上位机音频解码、电机声学 DSP 预处理与 IMA-ADPCM/PCM8 分包实现。
+ *  @brief 上位机音频解码、电机声学 DSP 预处理与 IMA-ADPCM/PCM8/PCM16 分包实现。
  */
 
 #include "audio/audio_processor.hpp"
@@ -135,6 +135,28 @@ Biquad MakeRlShelf(double zeroHz, double poleHz, double sampleRateHz) {
   bq.b1 = (1.0 - c / wz) * invDenominator;
   bq.b2 = 0.0;
   bq.a1 = (1.0 - c / wp) * invDenominator;
+  bq.a2 = 0.0;
+  return bq;
+}
+
+// 一阶有界低架补偿：H(s) = (s + wz) / (s + wp)，归一化使奈奎斯特增益为 1，
+// 限制极点下限使 DC 提升严格不超过 +6 dB（2 倍），按实测带宽自动减弱低频抵消。
+Biquad MakeCurrentLoopShelf(double zeroHz, double poleHz, double sampleRateHz) {
+  const double wz =
+      2.0 * sampleRateHz *
+      std::tan(kPi * std::clamp(zeroHz, 20.0, 0.40 * sampleRateHz) /
+               sampleRateHz);
+  double wp = 2.0 * sampleRateHz *
+              std::tan(kPi * std::clamp(poleHz, 20.0, 0.40 * sampleRateHz) /
+                       sampleRateHz);
+  wp = std::max(wp, 0.5 * wz);
+  const double c = 2.0 * sampleRateHz;
+  const double invDenominator = 1.0 / (c + wp);
+  Biquad bq;
+  bq.b0 = (c + wz) * invDenominator;
+  bq.b1 = (wz - c) * invDenominator;
+  bq.b2 = 0.0;
+  bq.a1 = (wp - c) * invDenominator;
   bq.a2 = 0.0;
   return bq;
 }
@@ -903,6 +925,17 @@ ProcessedAudio ProcessAudio(const AudioBuffer& input,
     }
   }
 
+  // 2.5 电流环低频抵消补偿：闭环随 f/sqrt(f^2+fc^2) 压低低频，
+  // 用 <= +6 dB 的一阶低架按板卡 current_bandwidth_hz 自动适配不同电机。
+  if (options.rlPreEmphasis && options.currentBandwidthHz > 0.0) {
+    const double fZero = std::min(options.currentBandwidthHz, 0.35 * targetHz);
+    const double fPole = std::max(0.5 * hpCutoff, 0.5 * fZero);
+    if (fZero > fPole * 1.05) {
+      auto loopShelf = MakeCurrentLoopShelf(fZero, fPole, targetHz);
+      loopShelf.process(work);
+    }
+  }
+
   // 3. 开关前抗混叠低通：截止在 min(0.42 * fs, 0.25 * pwmHz)。
   const double lpCutoff = std::min(0.42 * static_cast<double>(targetHz),
                                    0.25 * std::max(8000.0, options.pwmHz));
@@ -979,23 +1012,53 @@ AudioStreamPacketizer::AudioStreamPacketizer(std::vector<std::int16_t> samples,
   if (samples.empty() || sampleRateHz <= 0) {
     return;
   }
-  const std::size_t blockMax = codec_ == AUDIO_CODEC_PCM8
-                                   ? AUDIO_PCM8_MAX_SAMPLES
-                                   : AUDIO_ADPCM_MAX_SAMPLES;
+  const std::size_t blockMax =
+      codec_ == AUDIO_CODEC_PCM16
+          ? AUDIO_PCM16_MAX_SAMPLES
+          : (codec_ == AUDIO_CODEC_PCM8 ? AUDIO_PCM8_MAX_SAMPLES
+                                        : AUDIO_ADPCM_MAX_SAMPLES);
   int stepIndex = 0;
   std::uint16_t seq = 1U;
   std::size_t offset = 0U;
+  std::uint32_t rng = 0x5a3c9615U;
+  double pcm8Err = 0.0;
+  auto nextUniform = [&rng]() -> double {
+    rng ^= rng << 13U;
+    rng ^= rng >> 17U;
+    rng ^= rng << 5U;
+    return static_cast<double>(rng) * (1.0 / 4294967296.0);
+  };
 
   while (offset < samples.size()) {
     const std::size_t count = std::min(blockMax, samples.size() - offset);
     AudioStreamFrame frame{};
-    if (codec_ == AUDIO_CODEC_PCM8) {
+    if (codec_ == AUDIO_CODEC_PCM16) {
+      frame.seq = seq;
+      frame.codec = AUDIO_CODEC_PCM16;
+      frame.count = static_cast<std::uint8_t>(count);
+      for (std::size_t i = 0U; i < count; ++i) {
+        StreamWire_PutU16(frame.payload + i * 2U,
+                          static_cast<std::uint16_t>(samples[offset + i]));
+      }
+    } else if (codec_ == AUDIO_CODEC_PCM8) {
       frame.seq = seq;
       frame.codec = AUDIO_CODEC_PCM8;
       frame.count = static_cast<std::uint8_t>(count);
+      constexpr double kNoiseShape = 0.85;
       for (std::size_t i = 0U; i < count; ++i) {
+        const std::int16_t sample = samples[offset + i];
+        // 纯静音在残余误差归零后停止注入抖动，避免空闲帧底噪。
+        if (sample == 0 && std::abs(pcm8Err) < 1e-6) {
+          pcm8Err = 0.0;
+          frame.payload[i] = 0U;
+          continue;
+        }
+        const double target = static_cast<double>(sample) / 256.0;
+        const double shaped = target + kNoiseShape * pcm8Err;
+        const double dither = nextUniform() - nextUniform();
         const int scaled = std::clamp(
-            static_cast<int>(samples[offset + i] + 128) >> 8, -128, 127);
+            static_cast<int>(std::llround(shaped + dither)), -128, 127);
+        pcm8Err = std::clamp(shaped - static_cast<double>(scaled), -1.0, 1.0);
         frame.payload[i] =
             static_cast<std::uint8_t>(static_cast<std::int8_t>(scaled));
       }

@@ -43,6 +43,7 @@ struct AudioDspOptions {
   bool rlPreEmphasis = true;
   double phaseResistanceOhm = 2.55;
   double phaseInductanceH = 0.00086;
+  double currentBandwidthHz = 0.0;
   double limiterDrive = 1.0;
   bool normalizePeak = true;
 };
@@ -65,14 +66,16 @@ DecodeResult ParseWavBytes(const QByteArray& bytes);
  */
 DecodeResult LoadAudioFile(const QString& path);
 
-/** 执行带限重采样、高通、RL 预加重、低通及保留正常电平线性的采样峰值限幅。
+/** 执行带限重采样、高通、RL 与电流环低频补偿、低通及采样峰值限幅。
  * 调用方须使 highPassHz 与固件的最低频率纹波预算一致。
+ * 当 rlPreEmphasis 为真且 currentBandwidthHz > 0 时按电流环带宽做有界低架补偿。
  * 空输入或重采样滤波表超过 64 MiB 时返回空 PCM；不保证重建波形的真峰值。
  */
 ProcessedAudio ProcessAudio(const AudioBuffer& input,
                             const AudioDspOptions& options);
 
-/** 将 16-bit PCM 样本打包为带序号的 ! 数据帧（IMA-ADPCM 或 PCM8）。 */
+/** 将 16-bit PCM 样本打包为带序号的 ! 数据帧（IMA-ADPCM、加抖动整形的 PCM8 或
+ * 无损 PCM16）。 */
 class AudioStreamPacketizer {
  public:
   AudioStreamPacketizer() = default;

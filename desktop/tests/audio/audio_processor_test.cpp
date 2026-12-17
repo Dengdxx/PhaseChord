@@ -785,12 +785,175 @@ void TestStreamingWavAndM4a() {
 
 }  // namespace
 
+void TestPwmAligned20kResampling() {
+  AudioDspOptions opts;
+  opts.targetSampleHz = 20000;
+  opts.pwmHz = 20000.0;
+  for (int sampleRateHz : {44100, 48000}) {
+    for (double freqHz : {1000.0, 3000.0}) {
+      const auto out = phasechord::audio::ProcessAudio(
+          MakeTone(sampleRateHz, freqHz, 0.25), opts);
+      Check(out.sampleRateHz == 20000 && out.pcm16.size() == 20000U,
+            "20 kHz PWM-aligned processing preserves exact 1 s duration");
+      const double thd =
+          ToneResidualRatio(out.pcm16, out.sampleRateHz, {freqHz});
+      std::printf("20 kHz tone %d -> 20000 Hz, %.0f Hz: THD+N %.6f%%\n",
+                  sampleRateHz, freqHz, thd * 100.0);
+      Check(thd < 0.001, "20 kHz resampled 1/3 kHz tones keep < 0.1% THD+N");
+    }
+
+    AudioDspOptions aliasOpts;
+    aliasOpts.targetSampleHz = 20000;
+    aliasOpts.pwmHz = 20000.0;
+    aliasOpts.rlPreEmphasis = false;
+    aliasOpts.normalizePeak = false;
+    aliasOpts.limiterDrive = 0.25;
+    AudioBuffer aliasInput = MakeTone(sampleRateHz, 1000.0, 0.25);
+    const AudioBuffer stopband = MakeTone(sampleRateHz, 16000.0, 0.25);
+    for (std::size_t i = 0U; i < aliasInput.mono.size(); ++i) {
+      aliasInput.mono[i] += stopband.mono[i];
+    }
+    const auto aliasOut =
+        phasechord::audio::ProcessAudio(aliasInput, aliasOpts);
+    const double fundamental =
+        ToneAmplitude(aliasOut.pcm16, 20000, 1000.0, 5000U, 10000U);
+    const double alias4k =
+        ToneAmplitude(aliasOut.pcm16, 20000, 4000.0, 5000U, 10000U);
+    Check(fundamental > 0.01 && alias4k / fundamental < 0.001,
+          "20 kHz downsampling suppresses 16->4 kHz foldback below -60 dBc");
+  }
+}
+
+void TestCurrentBandwidthShelf() {
+  // 幅值保持在 RL 预加重后仍低于 0.98 限幅阈值，避免限幅器干扰稳态频响测量。
+  AudioBuffer input = MakeTone(20000, 150.0, 0.05);
+  const AudioBuffer highTone = MakeTone(20000, 4000.0, 0.05);
+  for (std::size_t i = 0U; i < input.mono.size(); ++i) {
+    input.mono[i] += highTone.mono[i];
+  }
+
+  AudioDspOptions base;
+  base.targetSampleHz = 20000;
+  base.pwmHz = 40000.0;
+  base.highPassHz = 100.0;
+  base.rlPreEmphasis = true;
+  base.normalizePeak = false;
+  base.limiterDrive = 1.0;
+  base.currentBandwidthHz = 0.0;
+  const auto ref = phasechord::audio::ProcessAudio(input, base);
+  const double refLow = ToneAmplitude(ref.pcm16, 20000, 150.0, 5000U, 10000U);
+  const double refHigh = ToneAmplitude(ref.pcm16, 20000, 4000.0, 5000U, 10000U);
+
+  for (double bwHz : {200.0, 1000.0}) {
+    auto opts = base;
+    opts.currentBandwidthHz = bwHz;
+    const auto out = phasechord::audio::ProcessAudio(input, opts);
+    const double low = ToneAmplitude(out.pcm16, 20000, 150.0, 5000U, 10000U);
+    const double high = ToneAmplitude(out.pcm16, 20000, 4000.0, 5000U, 10000U);
+    const double lowGainDb = 20.0 * std::log10(low / refLow);
+    const double highGainDb = 20.0 * std::log10(high / refHigh);
+    std::printf("current_bw %.0f Hz: 150 Hz %+.3f dB, 4 kHz %+.3f dB\n", bwHz,
+                lowGainDb, highGainDb);
+    Check(lowGainDb >= 2.0 && lowGainDb <= 6.2 && std::abs(highGainDb) < 0.3,
+          "current_bandwidth_hz low-shelf boosts low-mid within +6 dB cap");
+  }
+
+  auto disabled = base;
+  disabled.rlPreEmphasis = false;
+  disabled.currentBandwidthHz = 1000.0;
+  auto disabledRef = base;
+  disabledRef.rlPreEmphasis = false;
+  Check(phasechord::audio::ProcessAudio(input, disabled).pcm16 ==
+            phasechord::audio::ProcessAudio(input, disabledRef).pcm16,
+        "disabling rlPreEmphasis bypasses current_bandwidth_hz low-shelf");
+}
+
+void TestPcm8DitherAndPcm16() {
+  std::vector<std::int16_t> samples(100);
+  for (std::size_t i = 0U; i < samples.size(); ++i) {
+    samples[i] = static_cast<std::int16_t>((static_cast<int>(i) - 50) * 630);
+  }
+  samples[0] = 0;
+  samples[1] = 32767;
+  samples[2] = -32768;
+  samples[3] = 1;
+  samples[4] = -1;
+  AudioStreamPacketizer pcm16(samples, 20000, AUDIO_CODEC_PCM16);
+  Check(pcm16.totalFrames() ==
+            (100U + AUDIO_PCM16_MAX_SAMPLES - 1U) / AUDIO_PCM16_MAX_SAMPLES,
+        "PCM16 packetizer frame count exact");
+  std::vector<std::int16_t> roundtrip;
+  for (std::size_t f = 0U; f < pcm16.totalFrames(); ++f) {
+    const QByteArray line = pcm16.encodedLineAt(f);
+    Check(line.size() == AUDIO_FRAME_LINE_SIZE, "PCM16 wire line is 98 bytes");
+    AudioStreamFrame decoded{};
+    Check(AudioFrame_Decode(line.constData(),
+                            static_cast<std::size_t>(line.size()), &decoded) &&
+              decoded.codec == AUDIO_CODEC_PCM16,
+          "decode PCM16 wire line");
+    std::int16_t block[AUDIO_PCM16_MAX_SAMPLES]{};
+    const std::size_t n =
+        AudioFrame_DecodeSamples(&decoded, block, AUDIO_PCM16_MAX_SAMPLES);
+    Check(n == decoded.count, "PCM16 sample decode count matches frame");
+    roundtrip.insert(roundtrip.end(), block, block + n);
+  }
+  Check(roundtrip == samples, "PCM16 preserves every sample bit-exactly");
+
+  // 极低电平 500 Hz（峰值 ~2.34 LSB8）：验证 TPDF + 噪声整形消除强三次谐波。
+  std::vector<std::int16_t> quiet(20000);
+  std::vector<std::int16_t> naive(20000);
+  for (std::size_t i = 0U; i < quiet.size(); ++i) {
+    quiet[i] = static_cast<std::int16_t>(
+        std::llround(600.0 * std::sin(kTwoPi * 500.0 * i / 20000.0)));
+    const int q =
+        std::clamp((static_cast<int>(quiet[i]) + 128) >> 8, -128, 127);
+    naive[i] = static_cast<std::int16_t>(q * 256);
+  }
+  AudioStreamPacketizer pcm8(quiet, 20000, AUDIO_CODEC_PCM8);
+  std::vector<std::int16_t> dithered;
+  for (std::size_t f = 0U; f < pcm8.totalFrames(); ++f) {
+    const QByteArray line = pcm8.encodedLineAt(f);
+    AudioStreamFrame decoded{};
+    Check(AudioFrame_Decode(line.constData(),
+                            static_cast<std::size_t>(line.size()), &decoded),
+          "decode dithered PCM8 frame");
+    std::int16_t block[AUDIO_PCM8_MAX_SAMPLES]{};
+    const std::size_t n =
+        AudioFrame_DecodeSamples(&decoded, block, AUDIO_PCM8_MAX_SAMPLES);
+    dithered.insert(dithered.end(), block, block + n);
+  }
+  const double naiveFund = ToneAmplitude(naive, 20000, 500.0, 5000U, 10000U);
+  const double naive3rd = ToneAmplitude(naive, 20000, 1500.0, 5000U, 10000U);
+  const double ditherFund =
+      ToneAmplitude(dithered, 20000, 500.0, 5000U, 10000U);
+  const double dither3rd =
+      ToneAmplitude(dithered, 20000, 1500.0, 5000U, 10000U);
+  std::printf("quiet PCM8 500 Hz: fund %.5f, 3rd harmonic %.2f -> %.2f dBc\n",
+              ditherFund, 20.0 * std::log10(naive3rd / naiveFund),
+              20.0 * std::log10(std::max(1e-9, dither3rd) / ditherFund));
+  Check(std::abs(ditherFund - 600.0 / 32768.0) < 0.002 &&
+            dither3rd < naive3rd * 0.25,
+        "PCM8 TPDF dither suppresses low-level harmonic distortion");
+
+  std::vector<std::int16_t> silence(200, 0);
+  AudioStreamPacketizer silentPcm8(silence, 20000, AUDIO_CODEC_PCM8);
+  for (std::size_t f = 0U; f < silentPcm8.totalFrames(); ++f) {
+    const auto& frame = silentPcm8.frameAt(f);
+    for (std::size_t i = 0U; i < frame.count; ++i) {
+      Check(frame.payload[i] == 0U, "PCM8 silence gate emits exact zeros");
+    }
+  }
+}
+
 int main() {
   TestWavParsingAndDownmix();
   TestDefaultToneTransparency();
   TestDefaultIntermodulationAndDynamics();
   TestResampleFrequencyBands();
   TestResampleBoundaries();
+  TestPwmAligned20kResampling();
+  TestCurrentBandwidthShelf();
+  TestPcm8DitherAndPcm16();
   TestDspAndPacketizer();
   TestStreamingWavAndM4a();
   return 0;
