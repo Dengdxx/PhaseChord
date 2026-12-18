@@ -115,21 +115,22 @@ Item {
                 PcCard {
                     theme: root.theme
                     padding: 0
+                    contentSpacing: 0
                     Layout.fillWidth: true
 
                     cardContent: [
                         RowLayout {
                             Layout.fillWidth: true
-                            Layout.leftMargin: 14
+                            Layout.leftMargin: 16
                             Layout.rightMargin: 14
-                            Layout.topMargin: 7
-                            Layout.bottomMargin: 7
+                            Layout.topMargin: 10
+                            Layout.bottomMargin: 10
                             spacing: 8
 
                             Text {
                                 text: "电机音频"
                                 color: root.theme.titleText
-                                font.pixelSize: 20
+                                font.pixelSize: 18
                                 font.weight: Font.Bold
                             }
 
@@ -187,13 +188,15 @@ Item {
                                 // 单元 1：允许频段
                                 Item {
                                     Layout.fillWidth: true
-                                    implicitHeight: bCol0.implicitHeight + 12
+                                    Layout.fillHeight: true
+                                    Layout.preferredWidth: contentCol.stackBudgets ? -1 : 1
+                                    implicitHeight: bCol0.implicitHeight + 18
                                     ColumnLayout {
                                         id: bCol0
                                         anchors.fill: parent
-                                        anchors.leftMargin: 14; anchors.rightMargin: 14
-                                        anchors.topMargin: 6; anchors.bottomMargin: 6
-                                        spacing: 4
+                                        anchors.leftMargin: 16; anchors.rightMargin: 16
+                                        anchors.topMargin: 9; anchors.bottomMargin: 9
+                                        spacing: 6
                                         RowLayout {
                                             Layout.fillWidth: true
                                             spacing: 8
@@ -201,21 +204,32 @@ Item {
                                             Text { text: root.viewModel.bandValue; color: root.theme.headingText; font.family: "Consolas"; font.pixelSize: 15; font.weight: Font.Bold }
                                             Text { Layout.fillWidth: true; horizontalAlignment: Text.AlignRight; text: root.viewModel.bandContext; color: root.theme.mutedText; font.pixelSize: 12; elide: Text.ElideRight }
                                         }
-                                        Text { Layout.fillWidth: true; text: root.viewModel.bandHint; color: root.theme.mutedText; font.pixelSize: 12; elide: Text.ElideRight }
+                                        Text {
+                                            Layout.fillWidth: true
+                                            Layout.fillHeight: true
+                                            Layout.minimumHeight: 16
+                                            verticalAlignment: Text.AlignVCenter
+                                            text: root.viewModel.bandHint
+                                            color: root.theme.mutedText
+                                            font.pixelSize: 12
+                                            elide: Text.ElideRight
+                                        }
                                     }
                                 }
 
                                 // 单元 2：总注入电压
                                 Item {
                                     Layout.fillWidth: true
-                                    implicitHeight: bCol1.implicitHeight + 12
+                                    Layout.fillHeight: true
+                                    Layout.preferredWidth: contentCol.stackBudgets ? -1 : 1
+                                    implicitHeight: bCol1.implicitHeight + 18
                                     Rectangle {
                                         visible: !contentCol.stackBudgets
                                         anchors.left: parent.left
                                         anchors.top: parent.top
                                         anchors.bottom: parent.bottom
                                         width: 1
-                                        color: root.theme.frameBorderColor
+                                        color: root.theme.panelLine
                                     }
                                     Rectangle {
                                         visible: contentCol.stackBudgets
@@ -223,14 +237,14 @@ Item {
                                         anchors.right: parent.right
                                         anchors.top: parent.top
                                         height: 1
-                                        color: root.theme.frameBorderColor
+                                        color: root.theme.panelLine
                                     }
                                     ColumnLayout {
                                         id: bCol1
                                         anchors.fill: parent
-                                        anchors.leftMargin: 14; anchors.rightMargin: 14
-                                        anchors.topMargin: 6; anchors.bottomMargin: 6
-                                        spacing: 4
+                                        anchors.leftMargin: 16; anchors.rightMargin: 16
+                                        anchors.topMargin: 9; anchors.bottomMargin: 9
+                                        spacing: 6
                                         RowLayout {
                                             Layout.fillWidth: true
                                             spacing: 8
@@ -238,12 +252,19 @@ Item {
                                             Text { text: root.viewModel.voltsValue; color: root.theme.headingText; font.family: "Consolas"; font.pixelSize: 15; font.weight: Font.Bold }
                                             Text { Layout.fillWidth: true; horizontalAlignment: Text.AlignRight; text: root.viewModel.voltsContext; color: root.theme.mutedText; font.pixelSize: 12; elide: Text.ElideRight }
                                         }
-                                        PcProgressBar {
-                                            theme: root.theme
+                                        Item {
                                             Layout.fillWidth: true
-                                            implicitHeight: 4
-                                            value: root.viewModel.voltsRatio
-                                            level: root.viewModel.voltsLevel
+                                            Layout.fillHeight: true
+                                            Layout.minimumHeight: 16
+                                            PcProgressBar {
+                                                theme: root.theme
+                                                anchors.left: parent.left
+                                                anchors.right: parent.right
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                implicitHeight: 5
+                                                value: root.viewModel.voltsRatio
+                                                level: root.viewModel.voltsLevel
+                                            }
                                         }
                                     }
                                 }
@@ -251,14 +272,16 @@ Item {
                                 // 单元 3：估算电流纹波
                                 Item {
                                     Layout.fillWidth: true
-                                    implicitHeight: bCol2.implicitHeight + 12
+                                    Layout.fillHeight: true
+                                    Layout.preferredWidth: contentCol.stackBudgets ? -1 : 1
+                                    implicitHeight: bCol2.implicitHeight + 18
                                     Rectangle {
                                         visible: !contentCol.stackBudgets
                                         anchors.left: parent.left
                                         anchors.top: parent.top
                                         anchors.bottom: parent.bottom
                                         width: 1
-                                        color: root.theme.frameBorderColor
+                                        color: root.theme.panelLine
                                     }
                                     Rectangle {
                                         visible: contentCol.stackBudgets
@@ -266,14 +289,14 @@ Item {
                                         anchors.right: parent.right
                                         anchors.top: parent.top
                                         height: 1
-                                        color: root.theme.frameBorderColor
+                                        color: root.theme.panelLine
                                     }
                                     ColumnLayout {
                                         id: bCol2
                                         anchors.fill: parent
-                                        anchors.leftMargin: 14; anchors.rightMargin: 14
-                                        anchors.topMargin: 6; anchors.bottomMargin: 6
-                                        spacing: 4
+                                        anchors.leftMargin: 16; anchors.rightMargin: 16
+                                        anchors.topMargin: 9; anchors.bottomMargin: 9
+                                        spacing: 6
                                         RowLayout {
                                             Layout.fillWidth: true
                                             spacing: 8
@@ -281,12 +304,19 @@ Item {
                                             Text { text: root.viewModel.rippleValue; color: root.theme.headingText; font.family: "Consolas"; font.pixelSize: 15; font.weight: Font.Bold }
                                             Text { Layout.fillWidth: true; horizontalAlignment: Text.AlignRight; text: root.viewModel.rippleContext; color: root.theme.mutedText; font.pixelSize: 12; elide: Text.ElideRight }
                                         }
-                                        PcProgressBar {
-                                            theme: root.theme
+                                        Item {
                                             Layout.fillWidth: true
-                                            implicitHeight: 4
-                                            value: root.viewModel.rippleRatio
-                                            level: root.viewModel.rippleLevel
+                                            Layout.fillHeight: true
+                                            Layout.minimumHeight: 16
+                                            PcProgressBar {
+                                                theme: root.theme
+                                                anchors.left: parent.left
+                                                anchors.right: parent.right
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                implicitHeight: 5
+                                                value: root.viewModel.rippleRatio
+                                                level: root.viewModel.rippleLevel
+                                            }
                                         }
                                     }
                                 }
@@ -342,6 +372,7 @@ Item {
                     PcCard {
                         theme: root.theme
                         padding: 0
+                        contentSpacing: 0
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         Layout.preferredWidth: contentCol.sideBySide ? contentCol.width * 0.54 : contentCol.width

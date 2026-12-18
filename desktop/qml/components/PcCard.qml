@@ -10,12 +10,14 @@ Rectangle {
     property bool subtle: false
     property bool selected: false
     property real padding: 12
+    // 为 0 内边距卡片保留至少 1px 边框内缩，避免子矩形覆盖外框线。
+    readonly property real innerMargin: Math.max(root.border.width, root.padding)
     property int contentSpacing: 8
     property alias cardContent: bodySlot.data
     property alias headerActions: headerActionsSlot.data
 
-    implicitWidth: mainColumn.implicitWidth + padding * 2
-    implicitHeight: mainColumn.implicitHeight + padding * 2
+    implicitWidth: mainColumn.implicitWidth + innerMargin * 2
+    implicitHeight: mainColumn.implicitHeight + innerMargin * 2
     color: root.subtle
            ? root.theme.subtleBackground
            : (root.selected ? root.theme.selectionBackground : root.theme.surface)
@@ -35,7 +37,7 @@ Rectangle {
     ColumnLayout {
         id: mainColumn
         anchors.fill: parent
-        anchors.margins: root.padding
+        anchors.margins: root.innerMargin
         spacing: 8
 
         Rectangle {

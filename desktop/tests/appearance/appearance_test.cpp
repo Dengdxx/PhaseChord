@@ -167,8 +167,11 @@ void CheckSemanticContrast() {
                                     QColor("#141413"), QColor("#d97757")});
   const AppearanceTheme gray_flat({QColor("#888888"), QColor("#888888"),
                                    QColor("#141413"), QColor("#2863cc")});
+  const AppearanceTheme custom_light({QColor("#eef2e4"), QColor("#f6fcfc"),
+                                      QColor("#141413"), QColor("#bc808a")});
 
-  for (const auto& theme : {defaults, dark, gray_split, gray_flat}) {
+  for (const auto& theme :
+       {defaults, dark, gray_split, gray_flat, custom_light}) {
     Require(theme.contrastError().isEmpty(),
             "test theme itself meets base contrast");
     Require(AppearanceTheme::contrastRatio(theme.statusSuccessInk(),
@@ -198,6 +201,14 @@ void CheckSemanticContrast() {
                                            theme.bannerBackground()) >= 4.5,
             "active tab text keeps >= 4.5 contrast on banner");
   }
+  const QColor warn_bg = custom_light.statusWarningBg();
+  const QColor surf = custom_light.surface();
+  const int warn_delta = std::max({std::abs(warn_bg.red() - surf.red()),
+                                   std::abs(warn_bg.green() - surf.green()),
+                                   std::abs(warn_bg.blue() - surf.blue())});
+  Require(warn_delta >= 15,
+          "custom light theme warning background stays visibly distinct from "
+          "surface");
 }
 
 void CheckEditorModel() {

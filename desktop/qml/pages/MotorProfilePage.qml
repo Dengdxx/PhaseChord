@@ -155,6 +155,7 @@ Item {
         anchors.bottomMargin: 12
         theme: root.theme
         padding: 0
+        contentSpacing: 0
 
         cardContent: [
             // 顶部标题栏
@@ -209,63 +210,95 @@ Item {
                     Layout.preferredHeight: root.narrow ? 120 : -1
                     color: root.theme.subtleBackground
 
-                    ListView {
-                        id: profileList
-                        objectName: "motorProfileList"
-                        Accessible.name: "本机电机手册档案"
+                    ColumnLayout {
                         anchors.fill: parent
-                        anchors.margins: 10
-                        clip: true
-                        spacing: 6
-                        model: root.viewModel.profiles
-                        T.ScrollBar.vertical: T.ScrollBar {}
+                        spacing: 0
 
-                        delegate: T.AbstractButton {
-                            id: profItem
-                            required property var modelData
-                            readonly property bool active: String(profItem.modelData.id) === root.viewModel.activeProfileId
-                            width: profileList.width
-                            leftPadding: 10
-                            rightPadding: 10
-                            topPadding: 8
-                            bottomPadding: 8
-                            implicitHeight: profCol.implicitHeight + topPadding + bottomPadding
-                            hoverEnabled: true
-                            onClicked: root.viewModel.requestSelectProfile(String(profItem.modelData.id))
+                        RowLayout {
+                            visible: !root.narrow
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 12
+                            Layout.rightMargin: 12
+                            Layout.topMargin: 10
+                            Layout.bottomMargin: 4
+                            spacing: 6
 
-                            background: Rectangle {
-                                radius: 6
-                                color: profItem.active
-                                       ? root.theme.selectionBackground
-                                       : (profItem.hovered ? root.theme.controlHover : "transparent")
-                                border.width: profItem.active ? 1 : 0
-                                border.color: root.theme.focusColor
+                            Text {
+                                text: "本机档案"
+                                color: root.theme.mutedText
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
                             }
+                            Item { Layout.fillWidth: true }
+                            Text {
+                                text: root.viewModel.profiles.length + " 份"
+                                color: root.theme.mutedText
+                                font.pixelSize: 11
+                            }
+                        }
 
-                            contentItem: ColumnLayout {
-                                id: profCol
-                                spacing: 3
-                                Text {
-                                    Layout.fillWidth: true
-                                    text: String(profItem.modelData.name)
-                                    color: profItem.active ? root.theme.selectionText : root.theme.panelText
-                                    font.pixelSize: 13
-                                    font.weight: profItem.active ? Font.DemiBold : Font.Normal
-                                    wrapMode: Text.WordWrap
+                        ListView {
+                            id: profileList
+                            objectName: "motorProfileList"
+                            Accessible.name: "本机电机手册档案"
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Layout.leftMargin: 10
+                            Layout.rightMargin: 10
+                            Layout.topMargin: root.narrow ? 8 : 4
+                            Layout.bottomMargin: 10
+                            clip: true
+                            spacing: 6
+                            model: root.viewModel.profiles
+                            T.ScrollBar.vertical: T.ScrollBar {}
+
+                            delegate: T.AbstractButton {
+                                id: profItem
+                                required property var modelData
+                                readonly property bool active: String(profItem.modelData.id) === root.viewModel.activeProfileId
+                                width: profileList.width
+                                leftPadding: 10
+                                rightPadding: 10
+                                topPadding: 8
+                                bottomPadding: 8
+                                implicitHeight: profCol.implicitHeight + topPadding + bottomPadding
+                                hoverEnabled: true
+                                onClicked: root.viewModel.requestSelectProfile(String(profItem.modelData.id))
+
+                                background: Rectangle {
+                                    radius: 6
+                                    color: profItem.active
+                                           ? root.theme.selectionBackground
+                                           : (profItem.hovered ? root.theme.controlHover : "transparent")
+                                    border.width: profItem.active ? 1 : 0
+                                    border.color: root.theme.focusColor
                                 }
-                                Text {
-                                    Layout.fillWidth: true
-                                    visible: String(profItem.modelData.subtitle).length > 0
-                                    text: String(profItem.modelData.subtitle)
-                                    color: profItem.active ? root.theme.selectionText : root.theme.mutedText
-                                    font.pixelSize: 11
-                                    wrapMode: Text.WordWrap
-                                }
-                                Text {
-                                    Layout.fillWidth: true
-                                    text: String(profItem.modelData.fieldCountText)
-                                    color: profItem.active ? root.theme.selectionText : root.theme.mutedText
-                                    font.pixelSize: 11
+
+                                contentItem: ColumnLayout {
+                                    id: profCol
+                                    spacing: 3
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: String(profItem.modelData.name)
+                                        color: profItem.active ? root.theme.selectionText : root.theme.panelText
+                                        font.pixelSize: 13
+                                        font.weight: profItem.active ? Font.DemiBold : Font.Normal
+                                        wrapMode: Text.WordWrap
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        visible: String(profItem.modelData.subtitle).length > 0
+                                        text: String(profItem.modelData.subtitle)
+                                        color: profItem.active ? root.theme.selectionText : root.theme.mutedText
+                                        font.pixelSize: 11
+                                        wrapMode: Text.WordWrap
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: String(profItem.modelData.fieldCountText)
+                                        color: profItem.active ? root.theme.selectionText : root.theme.mutedText
+                                        font.pixelSize: 11
+                                    }
                                 }
                             }
                         }

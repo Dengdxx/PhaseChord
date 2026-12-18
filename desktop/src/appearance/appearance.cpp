@@ -384,7 +384,10 @@ QColor AppearanceTheme::subtleBackground() const {
 }
 
 QColor AppearanceTheme::statusSuccessBg() const {
-  return semanticBackground(QColor("#ecf1e6"), surface());
+  return overrides_.surface.isValid()
+             ? Mix(surface(), QColor("#4e7a3a"),
+                   surface().lightness() < 128 ? 0.22 : 0.14)
+             : QColor("#ecf1e6");
 }
 
 QColor AppearanceTheme::statusSuccessInk() const {
@@ -392,7 +395,10 @@ QColor AppearanceTheme::statusSuccessInk() const {
 }
 
 QColor AppearanceTheme::statusWarningBg() const {
-  return semanticBackground(QColor("#f7efe2"), surface());
+  return overrides_.surface.isValid()
+             ? Mix(surface(), QColor("#d4882a"),
+                   surface().lightness() < 128 ? 0.22 : 0.14)
+             : QColor("#f7efe2");
 }
 
 QColor AppearanceTheme::statusWarningBorder() const {
@@ -405,7 +411,10 @@ QColor AppearanceTheme::statusWarningInk() const {
 }
 
 QColor AppearanceTheme::statusDangerBg() const {
-  return semanticBackground(QColor("#f9eae6"), surface());
+  return overrides_.surface.isValid()
+             ? Mix(surface(), QColor("#c84b42"),
+                   surface().lightness() < 128 ? 0.22 : 0.14)
+             : QColor("#f9eae6");
 }
 
 QColor AppearanceTheme::statusDangerBorder() const {

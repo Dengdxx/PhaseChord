@@ -2893,7 +2893,7 @@ void GuideSpinViewModel::refreshBanner(
     msg = u"历史输出状态未知：请独立断电并在状态核对后人工恢复。"_s;
   } else if (!conn_available_) {
     tone = u"warning"_s;
-    msg = u"尚未连接设备 请在上方连接串口或 CAN，或切换到「模拟」"_s;
+    msg = u"尚未连接设备：请在上方连接串口或 CAN，或切换到「模拟」"_s;
   } else if (phase_ == guide::SpinPhase::Uncertain) {
     tone = u"warning"_s;
     msg = phase_detail_.isEmpty()

@@ -381,7 +381,7 @@ Item {
                         objectName: "spinBanner"
                         visible: root.viewModel.bannerVisible
                         Layout.fillWidth: true
-                        implicitHeight: bannerRow.implicitHeight + 10
+                        implicitHeight: bannerRow.implicitHeight + 15
                         color: root.viewModel.bannerTone === "danger"
                                ? root.theme.statusDangerBg
                                : (root.viewModel.bannerTone === "warning"
@@ -389,13 +389,37 @@ Item {
                                   : root.theme.subtleBackground)
                         border.width: 0
 
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            width: 3
+                            color: root.viewModel.bannerTone === "danger"
+                                   ? root.theme.statusDangerInk
+                                   : (root.viewModel.bannerTone === "warning"
+                                      ? root.theme.statusWarningInk
+                                      : root.theme.mutedText)
+                        }
+
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            height: 1
+                            color: root.viewModel.bannerTone === "danger"
+                                   ? root.theme.statusDangerBorder
+                                   : (root.viewModel.bannerTone === "warning"
+                                      ? root.theme.statusWarningBorder
+                                      : root.theme.panelLine)
+                        }
+
                         RowLayout {
                             id: bannerRow
                             anchors.fill: parent
                             anchors.leftMargin: 16
                             anchors.rightMargin: 14
-                            anchors.topMargin: 5
-                            anchors.bottomMargin: 5
+                            anchors.topMargin: 7
+                            anchors.bottomMargin: 8
                             spacing: 8
 
                             Text {
