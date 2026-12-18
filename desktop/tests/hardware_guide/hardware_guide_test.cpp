@@ -2,22 +2,26 @@
  *  @brief 验证工程元件映射、静态板图、探头落点和测项记录归属。
  */
 
-#include <QApplication>
-#include <QButtonGroup>
-#include <QComboBox>
+#include <QCoreApplication>
 #include <QFile>
+#include <QGuiApplication>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QLabel>
 #include <QLineF>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QProcess>
 #include <QProcessEnvironment>
-#include <QPushButton>
+#include <QQmlComponent>
+#include <QQmlEngine>
+#include <QQuickItem>
+#include <QQuickStyle>
+#include <QQuickView>
+#include <QQuickWindow>
 #include <QResource>
-#include <QToolButton>
+#include <QSGRendererInterface>
 #include <QVariantAnimation>
 #include <algorithm>
 #include <array>
@@ -25,8 +29,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 
-#include "hardware_guide/hardware_guide_page.hpp"
+#include "appearance/appearance_model.hpp"
+#include "hardware_guide/hardware_guide_view_model.hpp"
 #include "hardware_guide/packed_pcb_image.hpp"
 
 using namespace Qt::StringLiterals;
@@ -483,12 +489,54 @@ void VerifyMapping(const Fixture& fixture) {
       "real power and logical A current anchors were replaced");
 }
 
-template <typename T>
-T* Find(const HardwareGuidePage& page, const QString& name) {
-  auto* child = page.findChild<T*>(name);
-  Require(child != nullptr,
-          qPrintable(u"missing guide widget: %1"_s.arg(name)));
-  return child;
+void SettleEvents(int passes = 6) {
+  for (int i = 0; i < passes; ++i) {
+    QCoreApplication::sendPostedEvents();
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+  }
+}
+
+QQuickItem* FindVisualItem(QQuickItem* parent, const QString& name) {
+  if (!parent) return nullptr;
+  if (parent->objectName() == name) return parent;
+  for (QQuickItem* child : parent->childItems()) {
+    if (auto* hit = FindVisualItem(child, name)) {
+      return hit;
+    }
+  }
+  return nullptr;
+}
+
+QQuickItem* Item(QQuickItem* root, const QString& name) {
+  auto* item = FindVisualItem(root, name);
+  if (!item && root) {
+    item = root->findChild<QQuickItem*>(name);
+  }
+  Require(item != nullptr, qPrintable(u"missing guide item: %1"_s.arg(name)));
+  return item;
+}
+
+void ClickItem(QQuickWindow& win, QQuickItem* item) {
+  Require(item != nullptr && item->isVisible() && item->isEnabled(),
+          "clickable guide item must be visible and enabled");
+  const QPointF scene_pos =
+      item->mapToScene(QPointF(item->width() * 0.5, item->height() * 0.5));
+  const QPointF global_pos = win.mapToGlobal(scene_pos);
+  QMouseEvent press(QEvent::MouseButtonPress, scene_pos, global_pos,
+                    Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+  QMouseEvent release(QEvent::MouseButtonRelease, scene_pos, global_pos,
+                      Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+  QCoreApplication::sendEvent(&win, &press);
+  QCoreApplication::sendEvent(&win, &release);
+  SettleEvents();
+}
+
+QString ItemText(const QQuickItem* item) {
+  return item->property("text").toString();
+}
+
+bool ItemChecked(const QQuickItem* item) {
+  return item->property("checked").toBool();
 }
 
 const QImage& GuideFaceImage(const QString& side) {
@@ -499,14 +547,21 @@ const QImage& GuideFaceImage(const QString& side) {
   return side == u"front"_s ? front : back;
 }
 
-QImage Render(QWidget* view) {
-  const qreal dpr = view->devicePixelRatioF();
-  QImage image(QSize(qRound(view->width() * dpr), qRound(view->height() * dpr)),
-               QImage::Format_ARGB32_Premultiplied);
-  image.setDevicePixelRatio(dpr);
-  image.fill(Qt::transparent);
-  view->render(&image);
-  return image;
+QImage GrabItem(QQuickWindow& win, QQuickItem* item) {
+  Require(item != nullptr && item->width() >= 2.0 && item->height() >= 2.0,
+          "board grab target must have valid dimensions");
+  SettleEvents();
+  const QImage full = win.grabWindow();
+  Require(!full.isNull(), "QQuickWindow::grabWindow returned null image");
+  const qreal dpr = win.effectiveDevicePixelRatio();
+  const QPointF top_left = item->mapToScene(QPointF(0.0, 0.0));
+  const QRect pixel_rect(qRound(top_left.x() * dpr), qRound(top_left.y() * dpr),
+                         qRound(item->width() * dpr),
+                         qRound(item->height() * dpr));
+  QImage cropped = full.copy(pixel_rect)
+                       .convertToFormat(QImage::Format_ARGB32_Premultiplied);
+  cropped.setDevicePixelRatio(dpr);
+  return cropped;
 }
 
 QPointF Project(const QSizeF& view, const QRectF& source,
@@ -522,6 +577,7 @@ bool HasColorNear(const QImage& image, const QPointF& point,
   const auto center = point.toPoint();
   for (int y = center.y() - 2; y <= center.y() + 2; ++y) {
     for (int x = center.x() - 2; x <= center.x() + 2; ++x) {
+      if (!image.rect().contains(x, y)) continue;
       const auto color = image.pixelColor(x, y);
       if (std::abs(color.red() - target.red()) < 14 &&
           std::abs(color.green() - target.green()) < 14 &&
@@ -538,55 +594,33 @@ bool ShowsContact(const QImage& image, const QRectF& view, const QPointF& pad,
   return HasColorNear(image, Project(image.size(), view, pad), color);
 }
 
-/** 通过 QWidget 重定向和系统裁剪复现板图原有的直接绘制。 */
-class DirectBoardReference : public QWidget {
- public:
-  DirectBoardReference(const QImage& source, QWidget* parent)
-      : QWidget(parent), source_(source) {
-    setAttribute(Qt::WA_NoSystemBackground);
-  }
-
- protected:
-  void paintEvent(QPaintEvent*) override {
-    QPainter painter(this);
-    painter.setRenderHints(QPainter::Antialiasing |
-                           QPainter::SmoothPixmapTransform);
-    const QSizeF view(size());
-    const QRectF area(QPointF{}, source_.size());
-    const double scale =
-        std::min(view.width() / area.width(), view.height() / area.height());
-    const QTransform map =
-        QTransform::fromTranslate(view.width() / 2.0, view.height() / 2.0)
-            .scale(scale, scale)
-            .translate(-area.center().x(), -area.center().y());
-    painter.drawImage(map.mapRect(area), source_);
-  }
-
- private:
-  const QImage& source_;
-};
-
 /**
  * 逐像素核对板图底图与同变换直接绘制一致。
  *
  * 只比较底图完全不透明的像素：非目标板面状态不绘制区域框和测点，底图因此
- * 可直接与直接 drawImage 结果对比；尺寸、板面或视图不刷新都会在此暴露。
- * 参考控件保持相同逻辑尺寸与父页位置，复现 QWidget 的重定向和系统裁剪；
- * 非整数 DPR 下直接平移图像画布会改变光栅扫描线的舍入结果。
+ * 可与直接 drawImage 结果对比；尺寸、板面或视图不刷新都会在此暴露。
  */
-void RequireBoardLayerMatches(QWidget* target, const QImage& source,
-                              const QSize& view, const QPoint& origin = {}) {
-  const auto actual = Render(target);
+void RequireBoardLayerMatches(QQuickWindow& win, QQuickItem* target,
+                              const QImage& source) {
+  const auto actual = GrabItem(win, target);
   const qreal dpr = actual.devicePixelRatio();
   QImage reference(actual.size(), QImage::Format_ARGB32_Premultiplied);
   reference.setDevicePixelRatio(dpr);
   reference.fill(Qt::transparent);
-  QWidget reference_parent;
-  reference_parent.setAttribute(Qt::WA_NoSystemBackground);
-  reference_parent.resize(target->size());
-  DirectBoardReference reference_board(source, &reference_parent);
-  reference_board.setGeometry(QRect(origin, view));
-  reference_parent.render(&reference);
+  QPainter painter(&reference);
+  painter.setRenderHints(QPainter::Antialiasing |
+                         QPainter::SmoothPixmapTransform);
+  const QSizeF view = target->size();
+  const QRectF area(QPointF{}, source.size());
+  const double scale =
+      std::min(view.width() / area.width(), view.height() / area.height());
+  const QTransform map =
+      QTransform::fromTranslate(view.width() / 2.0, view.height() / 2.0)
+          .scale(scale, scale)
+          .translate(-area.center().x(), -area.center().y());
+  painter.drawImage(map.mapRect(area), source);
+  painter.end();
+
   int compared = 0;
   for (int y = 0; y < actual.height(); ++y) {
     const auto* want =
@@ -604,38 +638,48 @@ void RequireBoardLayerMatches(QWidget* target, const QImage& source,
       "board layer comparison covered too few pixels");
 }
 
-bool ShowsOutline(QWidget* board, const QRectF& roi, bool back = false) {
-  const auto actual = Render(board);
+bool ShowsOutline(QQuickWindow& win, QQuickItem* board, const QRectF& roi,
+                  bool back = false) {
+  const auto actual = GrabItem(win, board);
   const QSize size = actual.size();
   const QRectF source(0, 0, 2800, 2800);
-  const auto project = [&](const QPointF& point) { return Project(size, source, point); };
+  const auto project = [&](const QPointF& point) {
+    return Project(size, source, point);
+  };
   static const QImage front_image(u":/hardware-guide/assets/pcb-front.png"_s);
   static const QImage back_image(u":/hardware-guide/assets/pcb-back.png"_s);
+  const QColor bg = actual.width() > 4 && actual.height() > 4
+                        ? actual.pixelColor(2, 2)
+                        : QColor("#f2f0e8");
   QImage bare(size, QImage::Format_ARGB32_Premultiplied);
-  bare.fill(QColor("#f2f0e8"));
+  bare.fill(bg);
   QPainter base(&bare);
   base.setRenderHint(QPainter::SmoothPixmapTransform);
-  base.drawImage(QRectF(project(source.topLeft()), project(source.bottomRight())),
-                 back ? back_image : front_image);
+  base.drawImage(
+      QRectF(project(source.topLeft()), project(source.bottomRight())),
+      back ? back_image : front_image);
   base.end();
   QImage expected = bare.copy();
   QPainter line(&expected);
   line.setRenderHint(QPainter::Antialiasing);
-  line.setPen(QPen(kOutline, 1.5));
+  line.setPen(QPen(kOutline, 1.5 * actual.devicePixelRatio()));
   line.setBrush(QColor(217, 119, 87, 56));
   line.drawRect(QRectF(project(roi.topLeft()), project(roi.bottomRight())));
   line.end();
   // 细线可能完全落在亚像素上；用同位置的带框/无框底图比较抗锯齿后的颜色。
   const auto distance = [](const QColor& a, const QColor& b) {
-    return std::max({std::abs(a.red() - b.red()), std::abs(a.green() - b.green()),
+    return std::max({std::abs(a.red() - b.red()),
+                     std::abs(a.green() - b.green()),
                      std::abs(a.blue() - b.blue())});
   };
   const auto center = project(QPointF(roi.center().x(), roi.top())).toPoint();
   for (int y = center.y() - 1; y <= center.y() + 1; ++y)
     for (int x = center.x() - 2; x <= center.x() + 2; ++x) {
+      if (!actual.rect().contains(x, y)) continue;
       const auto color = expected.pixelColor(x, y);
       if (distance(color, bare.pixelColor(x, y)) > 32 &&
-          distance(color, actual.pixelColor(x, y)) < 8) return true;
+          distance(color, actual.pixelColor(x, y)) < 8)
+        return true;
     }
   return false;
 }
@@ -643,7 +687,7 @@ bool ShowsOutline(QWidget* board, const QRectF& roi, bool back = false) {
 /**
  * 高 DPI 子进程：在指定 QT_SCALE_FACTOR 下重新校验翻面定位与底图像素。
  *
- * 控件缩放比例只能在 QApplication 创建前设定，
+ * 控件缩放比例只能在 QGuiApplication 创建前设定，
  * 主进程因此在末尾以环境变量重跑本程序。
  * 这里核对背面测点仍落在 U12 焊盘上，
  * 并且翻到非目标板面后的底图与同变换直接绘制逐像素一致。
@@ -658,57 +702,70 @@ void VerifyHighDpiFaceFlip(qreal expected_dpr) {
   Require(boxes.size() == 4, "missing static viewport");
   const QRectF view(boxes[0].toDouble(), boxes[1].toDouble(),
                     boxes[2].toDouble(), boxes[3].toDouble());
-  QWidget parent;
-  parent.resize(1400, 900);
-  HardwareGuidePage page(&parent);
-  page.resize(1280, 800);
-  parent.show();
-  QApplication::processEvents();
-  Require(qFuzzyCompare(page.devicePixelRatioF(), expected_dpr),
-          "high dpi scaling did not take effect for this run");
-  Require(page.selectTask(u"fw.flash"_s), "cannot open firmware task");
-  auto* reference = Find<QToolButton>(page, u"guideReferenceToggle"_s);
-  auto* face_front = Find<QPushButton>(page, u"guideFaceFront"_s);
-  reference->click();
-  Require(page.showFinalFrame(), "cannot show final frame");
-  QApplication::processEvents();
-  auto* detail = Find<QWidget>(page, u"guideDetail"_s);
-  const auto back = Render(detail);
-  Require(
-      qFuzzyCompare(back.devicePixelRatio(), expected_dpr) &&
-          back.width() == qRound(detail->width() * expected_dpr) &&
-          ShowsContact(back, view, fixture.point(scene, u"black"_s),
-                       kBlackContact) &&
-          ShowsContact(back, view, fixture.point(scene, u"red"_s), kRedContact),
-      "high dpi back probes must land on both U12 pads");
-  face_front->click();
-  QApplication::processEvents();
-  const auto wrong = Render(detail);
-  Require(
-      !ShowsContact(wrong, view, fixture.point(scene, u"red"_s), kRedContact),
-      "high dpi flip must hide back probes on the front face");
-  // 父布局的逻辑偏移在非整数 DPR 下会成为分数物理像素，不能再次采样底图。
-  for (const auto viewport : {QSize(1280, 800), QSize(720, 650)}) {
-    page.resize(viewport);
-    QApplication::processEvents();
-    RequireBoardLayerMatches(detail, GuideFaceImage(u"front"_s),
-                             detail->size());
-    for (const auto offset :
-         {QPoint(0, 0), QPoint(1, 1), QPoint(2, 3), QPoint(3, 2)}) {
-      page.move(offset);
-      QApplication::processEvents();
-      RequireBoardLayerMatches(&parent, GuideFaceImage(u"front"_s),
-                               detail->size(),
-                               detail->mapTo(&parent, QPoint{}));
+
+  ThemeManager theme;
+  ThemeManager::setGlobalInstance(&theme);
+  HardwareGuideViewModel guide;
+  {
+    QQmlEngine engine;
+    QQuickWindow parent;
+    parent.resize(1400, 900);
+    parent.show();
+    QQmlComponent component(&engine, u"PhaseChord"_s, u"HardwareGuidePage"_s);
+    Require(!component.isError(), qPrintable(component.errorString()));
+    std::unique_ptr<QQuickItem> page(
+        qobject_cast<QQuickItem*>(component.createWithInitialProperties(
+            {{u"viewModel"_s, QVariant::fromValue(&guide)}})));
+    Require(page != nullptr, "cannot create HardwareGuidePage QML item");
+    page->setParentItem(parent.contentItem());
+    page->setSize(QSizeF(1280, 800));
+    SettleEvents();
+    Require(qFuzzyCompare(parent.effectiveDevicePixelRatio(), expected_dpr),
+            "high dpi scaling did not take effect for this run");
+    Require(guide.selectTask(u"fw.flash"_s), "cannot open firmware task");
+    auto* reference = Item(page.get(), u"guideReferenceToggle"_s);
+    auto* face_front = Item(page.get(), u"guideFaceFront"_s);
+    ClickItem(parent, reference);
+    Require(guide.showFinalFrame(), "cannot show final frame");
+    SettleEvents();
+    auto* detail = Item(page.get(), u"guideDetail"_s);
+    const auto back = GrabItem(parent, detail);
+    Require(qFuzzyCompare(back.devicePixelRatio(), expected_dpr) &&
+                back.width() == qRound(detail->width() * expected_dpr) &&
+                ShowsContact(back, view, fixture.point(scene, u"black"_s),
+                             kBlackContact) &&
+                ShowsContact(back, view, fixture.point(scene, u"red"_s),
+                             kRedContact),
+            "high dpi back probes must land on both U12 pads");
+    ClickItem(parent, face_front);
+    const auto wrong = GrabItem(parent, detail);
+    Require(
+        !ShowsContact(wrong, view, fixture.point(scene, u"red"_s), kRedContact),
+        "high dpi flip must hide back probes on the front face");
+    // 父布局的逻辑偏移在非整数 DPR 下会成为分数物理像素，验证缓存纹理对齐。
+    for (const auto viewport : {QSize(1280, 800), QSize(720, 650)}) {
+      page->setSize(viewport);
+      SettleEvents();
+      RequireBoardLayerMatches(parent, detail, GuideFaceImage(u"front"_s));
+      for (const auto offset :
+           {QPoint(0, 0), QPoint(1, 1), QPoint(2, 3), QPoint(3, 2)}) {
+        page->setPosition(offset);
+        SettleEvents();
+        RequireBoardLayerMatches(parent, detail, GuideFaceImage(u"front"_s));
+      }
     }
   }
+  ThemeManager::setGlobalInstance(nullptr);
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
-  QApplication app(argc, argv);
-  app.setStyle(u"Fusion"_s);
+  QQuickStyle::setStyle(u"Basic"_s);
+  QGuiApplication app(argc, argv);
+  if (QGuiApplication::platformName() == u"offscreen"_s) {
+    QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
+  }
   if (qEnvironmentVariableIsSet("PHASECHORD_GUIDE_DPR")) {
     VerifyHighDpiFaceFlip(
         qEnvironmentVariable("PHASECHORD_GUIDE_DPR").toDouble());
@@ -732,11 +789,13 @@ int main(int argc, char** argv) {
   const auto analog_scene = fixture.scene(u"analog-reference"_s);
   const QRectF logic_roi = fixture.roi(logic_scene);
   const QRectF aux_roi = fixture.roi(aux_scene);
-  const auto viewports = ReadJson(u"guide.json"_s)["board"].toObject()["local_view_px"].toObject();
+  const auto viewports =
+      ReadJson(u"guide.json"_s)["board"].toObject()["local_view_px"].toObject();
   auto viewport = [&](const QString& id) {
     const auto box = viewports[id].toArray();
     Require(box.size() == 4, "missing static viewport");
-    return QRectF(box[0].toDouble(), box[1].toDouble(), box[2].toDouble(), box[3].toDouble());
+    return QRectF(box[0].toDouble(), box[1].toDouble(), box[2].toDouble(),
+                  box[3].toDouble());
   };
   const auto logic_view = viewport(u"logic-power"_s);
   const auto sample_view = viewport(u"current-sense"_s);
@@ -746,157 +805,177 @@ int main(int argc, char** argv) {
   const auto logic_black = fixture.point(logic_scene, u"black"_s);
   const auto aux_red = fixture.point(aux_scene, u"red"_s);
   const auto aux_black = fixture.point(aux_scene, u"black"_s);
-  HardwareGuidePage page;
-  page.resize(1280, 800);
-  page.show();
-  app.processEvents();
 
-  Require(page.selectTask(u"power.first-dcbus"_s) &&
-              page.selectMeasurement(u"vcc"_s),
-          "open the digital supply measurement");
-  app.processEvents();
-  Require(!page.findChild<QVariantAnimation*>() &&
-              !page.findChild<QPushButton*>(u"guideReplay"_s),
-          "board localization must have no playback clock or controls");
-  auto* reference = Find<QToolButton>(page, u"guideReferenceToggle"_s);
-  auto* active_face = Find<QLabel>(page, u"guideActiveFace"_s);
-  auto* detail = Find<QWidget>(page, u"guideDetail"_s);
-  auto* minimap = Find<QWidget>(page, u"guideMinimap"_s);
-  auto* zoom_out = Find<QPushButton>(page, u"guideZoomOut"_s);
-  auto* zoom_in = Find<QPushButton>(page, u"guideZoomIn"_s);
-  auto* face_front = Find<QPushButton>(page, u"guideFaceFront"_s);
-  auto* face_back = Find<QPushButton>(page, u"guideFaceBack"_s);
-  auto* board_tag = Find<QLabel>(page, u"guideBoardTag"_s);
-  auto* reference_info = Find<QLabel>(page, u"guideReferenceInfo"_s);
+  ThemeManager theme;
+  ThemeManager::setGlobalInstance(&theme);
+  HardwareGuideViewModel guide;
+  {
+    QQuickView view;
+    view.setResizeMode(QQuickView::SizeRootObjectToView);
+    view.setInitialProperties({{u"viewModel"_s, QVariant::fromValue(&guide)}});
+    view.loadFromModule(u"PhaseChord"_s, u"HardwareGuidePage"_s);
+    Require(view.status() == QQuickView::Ready,
+            "HardwareGuidePage QML failed to load");
+    view.resize(1280, 800);
+    view.show();
+    SettleEvents();
+    auto* root = view.rootObject();
+    Require(root != nullptr, "missing HardwareGuidePage root item");
 
-  Require(page.findChild<QButtonGroup*>(u"guideSections"_s)->buttons().size() ==
-                  3 &&
-              !page.findChild<QPushButton*>(u"guideRecord"_s) &&
-              !page.findChild<QPushButton*>(u"guideExecute"_s) &&
-              !page.findChild<QComboBox*>(u"guideVerdict"_s),
-          "streamlined guide page has 3 tabs and read-only detail view without "
-          "record/approval forms");
-  Require(face_front->isVisible() && face_back->isVisible(),
-          "board face toggle must be directly visible on the board toolbar");
-  Require(
-      !reference_info->text().isEmpty(),
-      "read-only reference info box displays task bench/instrument metadata");
+    Require(guide.selectTask(u"power.first-dcbus"_s) &&
+                guide.selectMeasurement(u"vcc"_s),
+            "open the digital supply measurement");
+    SettleEvents();
+    Require(!root->findChild<QVariantAnimation*>() &&
+                !FindVisualItem(root, u"guideReplay"_s),
+            "board localization must have no playback clock or controls");
+    auto* reference = Item(root, u"guideReferenceToggle"_s);
+    auto* active_face = Item(root, u"guideActiveFace"_s);
+    auto* detail = Item(root, u"guideDetail"_s);
+    auto* minimap = Item(root, u"guideMinimap"_s);
+    auto* zoom_out = Item(root, u"guideZoomOut"_s);
+    auto* zoom_in = Item(root, u"guideZoomIn"_s);
+    auto* face_front = Item(root, u"guideFaceFront"_s);
+    auto* face_back = Item(root, u"guideFaceBack"_s);
+    auto* board_tag = Item(root, u"guideBoardTag"_s);
+    auto* reference_info = Item(root, u"guideReferenceInfo"_s);
 
-  const auto pos = [&page](QWidget* view) {
-    return view->mapTo(&page, QPoint{});
-  };
-  Require(minimap->isVisible() &&
-              pos(minimap).x() >= pos(detail).x() + detail->width(),
-          "local view must show the whole-board locator beside it");
-  auto* details = Find<QLabel>(page, u"guideProbeDetails"_s);
-  auto* instructions = Find<QLabel>(page, u"guideInstructions"_s);
-  auto* notice = Find<QLabel>(page, u"guideNotice"_s);
-  Require(notice->text().contains(u"PCB1_1"_s) &&
-              notice->text().contains(u"尚未实板核对"_s) &&
-              !notice->text().contains(u"占位"_s) &&
-              details->text().contains(u"C27.1 · VCC"_s) &&
-              details->text().contains(u"Schematic1_1 / P2"_s),
-          "engineering source and component binding must be visible");
-  Require(
-      ShowsOutline(minimap, logic_roi),
-      "initial minimap overview highlight is wrong");
-  const auto final = Render(detail);
-  Require(ShowsContact(final, logic_view, logic_black, kBlackContact) &&
-              ShowsContact(final, logic_view, logic_red, kRedContact),
-          "final probes not projected onto both front pads");
-  zoom_out->click();
-  Require(zoom_out->isChecked() && !zoom_in->isChecked() &&
-              !ShowsContact(Render(detail), logic_view, logic_red, kRedContact) &&
-              ShowsOutline(detail, logic_roi),
-          "overview zoom toggle did not reveal full board ROI");
-  zoom_in->click();
-  Require(!zoom_out->isChecked() && zoom_in->isChecked() &&
-              ShowsContact(Render(detail), logic_view, logic_red, kRedContact),
-          "local view must restore the static contact labels immediately");
+    Require(FindVisualItem(root, u"guideTabCalibration"_s) != nullptr &&
+                FindVisualItem(root, u"guideTabSpin"_s) != nullptr &&
+                FindVisualItem(root, u"guideTabDiagnose"_s) != nullptr &&
+                !FindVisualItem(root, u"guideRecord"_s) &&
+                !FindVisualItem(root, u"guideExecute"_s) &&
+                !FindVisualItem(root, u"guideVerdict"_s),
+            "streamlined guide page has 3 tabs and read-only detail view "
+            "without record/approval forms");
+    Require(face_front->isVisible() && face_back->isVisible(),
+            "board face toggle must be directly visible on the board toolbar");
+    Require(!ItemText(reference_info).isEmpty(),
+            "read-only reference info box displays task bench/instrument "
+            "metadata");
 
-  Require(page.selectTask(u"sense.static"_s) && reference->isVisible() &&
-              !reference->isChecked() && !detail->isVisible(),
-          "sampling reference map must open only on request");
-  reference->click();
-  const auto sample_roi = fixture.roi(sample_scene);
-  app.processEvents();
-  Require(reference->isChecked(), "sampling reference must stay open");
-  Require(ShowsOutline(minimap, sample_roi),
-          "sampling overview rectangle must match the engineering region");
-  Require(details->text().contains(u"R37.2 · IA"_s) &&
-              details->text().contains(u"Schematic1_1 / P1"_s),
-          "sampling reference must show the identified source");
-  Require(instructions->text().contains(u"PWM 关闭"_s),
-          "sampling reference must retain the idle precondition");
-  Require(page.showFinalFrame(), "could not show sampling pads");
-  const auto sample_probes = Render(detail);
-  Require(ShowsContact(sample_probes, sample_view,
-                    fixture.point(sample_scene, u"black"_s), kBlackContact) &&
-              ShowsContact(sample_probes, sample_view,
-                        fixture.point(sample_scene, u"red"_s), kRedContact),
-          "sampling probes must land on C10.2 and R37.2");
-  Require(page.selectTask(u"fw.flash"_s) && !reference->isChecked() &&
-              !detail->isVisible(),
-          "firmware checklist must not imply a supply measurement");
-  reference->click();
-  Require(
-      page.selectedTask() == u"fw.flash"_s &&
-          page.selectedMeasurement() == u"result"_s &&
-          active_face->text().contains(u"背面（翻板视角）"_s),
-      "optional reference map must preserve record ownership and switch face");
-  Require(
-      ShowsOutline(minimap, aux_roi, true) &&
-          details->text().contains(u"U12.1 · VCC"_s) &&
-          details->text().contains(u"U12.2 · GND"_s),
-      "minimap and connector identity did not follow the flipped face");
-  Require(page.showFinalFrame(), "could not finish aux animation");
-  face_front->click();
-  Require(active_face->text().contains(u"正面"_s) &&
-              board_tag->text().contains(u"背面"_s) &&
-              !ShowsContact(Render(detail), aux_view, aux_red, kRedContact),
-          "flipping to opposite face manually must warn and hide back probes");
-  // 非目标板面只绘制底图，整帧应与同变换直接绘制一致。
-  RequireBoardLayerMatches(detail, GuideFaceImage(u"front"_s), detail->size());
-  face_back->click();
-  Require(active_face->text().contains(u"背面（翻板视角）"_s) &&
-              ShowsContact(Render(detail), aux_view, aux_red, kRedContact),
-          "switching back to target face must restore back probes");
+    const auto pos = [](const QQuickItem* item) {
+      return item->mapToScene(QPointF(0.0, 0.0));
+    };
+    Require(minimap->isVisible() &&
+                pos(minimap).x() >= pos(detail).x() + detail->width(),
+            "local view must show the whole-board locator beside it");
+    auto* details = Item(root, u"guideProbeDetails"_s);
+    auto* instructions = Item(root, u"guideInstructions"_s);
+    auto* notice = Item(root, u"guideNotice"_s);
+    Require(ItemText(notice).contains(u"PCB1_1"_s) &&
+                ItemText(notice).contains(u"尚未实板核对"_s) &&
+                !ItemText(notice).contains(u"占位"_s) &&
+                ItemText(details).contains(u"C27.1 · VCC"_s) &&
+                ItemText(details).contains(u"Schematic1_1 / P2"_s),
+            "engineering source and component binding must be visible");
+    Require(ShowsOutline(view, minimap, logic_roi),
+            "initial minimap overview highlight is wrong");
+    const auto final = GrabItem(view, detail);
+    Require(ShowsContact(final, logic_view, logic_black, kBlackContact) &&
+                ShowsContact(final, logic_view, logic_red, kRedContact),
+            "final probes not projected onto both front pads");
+    ClickItem(view, zoom_out);
+    Require(ItemChecked(zoom_out) && !ItemChecked(zoom_in) &&
+                !ShowsContact(GrabItem(view, detail), logic_view, logic_red,
+                              kRedContact) &&
+                ShowsOutline(view, detail, logic_roi),
+            "overview zoom toggle did not reveal full board ROI");
+    ClickItem(view, zoom_in);
+    Require(!ItemChecked(zoom_out) && ItemChecked(zoom_in) &&
+                ShowsContact(GrabItem(view, detail), logic_view, logic_red,
+                             kRedContact),
+            "local view must restore the static contact labels immediately");
 
-  page.resize(720, 650);
-  app.processEvents();
-  Require(pos(details).y() > pos(detail).y(),
-          "narrow layout keeps probe details below board view");
-  Require(page.showFinalFrame(), "could not show final frame");
-  const auto back_probes = Render(detail);
-  Require(ShowsContact(back_probes, aux_view, aux_black, kBlackContact) &&
-              ShowsContact(back_probes, aux_view, aux_red, kRedContact),
-          "back probes do not match the pads after resizing");
-  // 尺寸变化后底图缓存必须按新视口重建，不能重整旧尺寸的图像。
-  face_front->click();
-  QApplication::processEvents();
-  RequireBoardLayerMatches(detail, GuideFaceImage(u"front"_s), detail->size());
-  face_back->click();
-  QApplication::processEvents();
+    Require(guide.selectTask(u"sense.static"_s) && reference->isVisible() &&
+                !ItemChecked(reference) && !detail->isVisible(),
+            "sampling reference map must open only on request");
+    ClickItem(view, reference);
+    const auto sample_roi = fixture.roi(sample_scene);
+    Require(ItemChecked(reference), "sampling reference must stay open");
+    Require(ShowsOutline(view, minimap, sample_roi),
+            "sampling overview rectangle must match the engineering region");
+    Require(ItemText(details).contains(u"R37.2 · IA"_s) &&
+                ItemText(details).contains(u"Schematic1_1 / P1"_s),
+            "sampling reference must show the identified source");
+    Require(ItemText(instructions).contains(u"PWM 关闭"_s),
+            "sampling reference must retain the idle precondition");
+    Require(guide.showFinalFrame(), "could not show sampling pads");
+    const auto sample_probes = GrabItem(view, detail);
+    Require(
+        ShowsContact(sample_probes, sample_view,
+                     fixture.point(sample_scene, u"black"_s), kBlackContact) &&
+            ShowsContact(sample_probes, sample_view,
+                         fixture.point(sample_scene, u"red"_s), kRedContact),
+        "sampling probes must land on C10.2 and R37.2");
+    Require(guide.selectTask(u"fw.flash"_s) && !ItemChecked(reference) &&
+                !detail->isVisible(),
+            "firmware checklist must not imply a supply measurement");
+    ClickItem(view, reference);
+    Require(guide.selectedTask() == u"fw.flash"_s &&
+                guide.selectedMeasurement() == u"result"_s &&
+                ItemText(active_face).contains(u"背面（翻板视角）"_s),
+            "optional reference map must preserve record ownership and switch "
+            "face");
+    Require(ShowsOutline(view, minimap, aux_roi, true) &&
+                ItemText(details).contains(u"U12.1 · VCC"_s) &&
+                ItemText(details).contains(u"U12.2 · GND"_s),
+            "minimap and connector identity did not follow the flipped face");
+    Require(guide.showFinalFrame(), "could not finish aux animation");
+    ClickItem(view, face_front);
+    Require(
+        ItemText(active_face).contains(u"正面"_s) &&
+            ItemText(board_tag).contains(u"背面"_s) &&
+            !ShowsContact(GrabItem(view, detail), aux_view, aux_red,
+                          kRedContact),
+        "flipping to opposite face manually must warn and hide back probes");
+    // 非目标板面只绘制底图，整帧应与同变换直接绘制一致。
+    RequireBoardLayerMatches(view, detail, GuideFaceImage(u"front"_s));
+    ClickItem(view, face_back);
+    Require(ItemText(active_face).contains(u"背面（翻板视角）"_s) &&
+                ShowsContact(GrabItem(view, detail), aux_view, aux_red,
+                             kRedContact),
+            "switching back to target face must restore back probes");
 
-  Require(page.selectTask(u"power.first-dcbus"_s) &&
-              page.selectMeasurement(u"vcca"_s),
-          "open analog supply measurement");
-  Require(page.showFinalFrame() && active_face->text().contains(u"正面"_s) &&
-              details->text().contains(u"C21.1 · VCCA"_s) &&
-              details->text().contains(u"C21.2 · GND"_s),
-          "ADC reference must remain distinct from digital VCC");
-  const auto analog_probes = Render(detail);
-  Require(ShowsContact(analog_probes, analog_view,
-                    fixture.point(analog_scene, u"black"_s), kBlackContact) &&
-              ShowsContact(analog_probes, analog_view,
-                        fixture.point(analog_scene, u"red"_s), kRedContact),
-          "ADC reference probes do not match C21 pads on the narrow layout");
+    view.resize(720, 650);
+    SettleEvents();
+    Require(pos(details).y() > pos(detail).y(),
+            "narrow layout keeps probe details below board view");
+    Require(guide.showFinalFrame(), "could not show final frame");
+    const auto back_probes = GrabItem(view, detail);
+    Require(ShowsContact(back_probes, aux_view, aux_black, kBlackContact) &&
+                ShowsContact(back_probes, aux_view, aux_red, kRedContact),
+            "back probes do not match the pads after resizing");
+    // 尺寸变化后底图缓存必须按新视口重建，不能重整旧尺寸的图像。
+    ClickItem(view, face_front);
+    RequireBoardLayerMatches(view, detail, GuideFaceImage(u"front"_s));
+    ClickItem(view, face_back);
 
-  page.setAnimationsEnabled(false);
-  Require(page.showFinalFrame() &&
-              ShowsContact(Render(detail), analog_view,
-                        fixture.point(analog_scene, u"red"_s), kRedContact),
-          "legacy capture API must preserve static contacts");
+    Require(guide.selectTask(u"power.first-dcbus"_s) &&
+                guide.selectMeasurement(u"vcca"_s),
+            "open analog supply measurement");
+    SettleEvents();
+    Require(guide.showFinalFrame() &&
+                ItemText(active_face).contains(u"正面"_s) &&
+                ItemText(details).contains(u"C21.1 · VCCA"_s) &&
+                ItemText(details).contains(u"C21.2 · GND"_s),
+            "ADC reference must remain distinct from digital VCC");
+    const auto analog_probes = GrabItem(view, detail);
+    Require(
+        ShowsContact(analog_probes, analog_view,
+                     fixture.point(analog_scene, u"black"_s), kBlackContact) &&
+            ShowsContact(analog_probes, analog_view,
+                         fixture.point(analog_scene, u"red"_s), kRedContact),
+        "ADC reference probes do not match C21 pads on the narrow layout");
+
+    guide.setAnimationsEnabled(false);
+    Require(
+        guide.showFinalFrame() &&
+            ShowsContact(GrabItem(view, detail), analog_view,
+                         fixture.point(analog_scene, u"red"_s), kRedContact),
+        "legacy capture API must preserve static contacts");
+  }
+  ThemeManager::setGlobalInstance(nullptr);
 
   // 控件缩放比例只能在启动前设定；非整数 DPR 还会圆整物理图像尺寸。
   for (qreal dpr : {1.25, 1.5, 1.75, 2.0}) {

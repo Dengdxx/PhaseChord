@@ -1,0 +1,279 @@
+/** @file guide_calibration_view_model.hpp
+ *  @brief 电机校准向导页面的 QML 视图模型，管理四项标定流程、256 点表曲线与 6
+ * 项标定 RAM 参数弹窗。
+ */
+
+#pragma once
+
+#include <QtQml/qqmlregistration.h>
+
+#include <QColor>
+#include <QHash>
+#include <QJsonObject>
+#include <QJsonValue>
+#include <QObject>
+#include <QString>
+#include <QTimer>
+#include <QVariantList>
+
+class AppearanceTheme;
+
+/** @brief 驱动 GuideCalibrationView.qml 与 CalibrationParamsDialog.qml
+ * 的状态机。 */
+class GuideCalibrationViewModel final : public QObject {
+  Q_OBJECT
+  QML_ELEMENT
+  QML_UNCREATABLE("Provided by app")
+
+  // 头部与故障横幅
+  Q_PROPERTY(bool faultStripVisible READ faultStripVisible NOTIFY stateChanged)
+  Q_PROPERTY(QString faultText READ faultText NOTIFY stateChanged)
+  Q_PROPERTY(bool canClearFault READ canClearFault NOTIFY stateChanged)
+  Q_PROPERTY(bool canOpenParams READ canOpenParams NOTIFY stateChanged)
+  Q_PROPERTY(bool canReadRam READ canReadRam NOTIFY stateChanged)
+
+  // 左侧 4 项标定目录
+  Q_PROPERTY(QVariantList itemsModel READ itemsModel NOTIFY stateChanged)
+  Q_PROPERTY(int selectedIndex READ selectedIndex NOTIFY stateChanged)
+  Q_PROPERTY(bool itemsEnabled READ itemsEnabled NOTIFY stateChanged)
+
+  // 右侧详情、RAM 指标与 256 点曲线
+  Q_PROPERTY(QString itemTitle READ itemTitle NOTIFY stateChanged)
+  Q_PROPERTY(QString readyText READ readyText NOTIFY stateChanged)
+  Q_PROPERTY(QString descriptionText READ descriptionText NOTIFY stateChanged)
+  Q_PROPERTY(QVariantList metrics READ metrics NOTIFY stateChanged)
+  Q_PROPERTY(QVariantList curveNodes READ curveNodes NOTIFY stateChanged)
+  Q_PROPERTY(double curveScale READ curveScale NOTIFY stateChanged)
+  Q_PROPERTY(bool curveEncoder READ curveEncoder NOTIFY stateChanged)
+  Q_PROPERTY(QColor curveLineColor READ curveLineColor NOTIFY stateChanged)
+  Q_PROPERTY(bool showCurve READ showCurve NOTIFY stateChanged)
+  Q_PROPERTY(bool showCurveEmpty READ showCurveEmpty NOTIFY stateChanged)
+  Q_PROPERTY(
+      QString curveScaleMaxText READ curveScaleMaxText NOTIFY stateChanged)
+  Q_PROPERTY(
+      QString curveScaleMinText READ curveScaleMinText NOTIFY stateChanged)
+
+  // 执行条件与底部 Flash 保存
+  Q_PROPERTY(QString setupText READ setupText NOTIFY stateChanged)
+  Q_PROPERTY(
+      bool encoderTableVisible READ encoderTableVisible NOTIFY stateChanged)
+  Q_PROPERTY(bool encoderTableChecked READ encoderTableChecked WRITE
+                 setEncoderTableChecked NOTIFY stateChanged)
+  Q_PROPERTY(
+      bool encoderTableEnabled READ encoderTableEnabled NOTIFY stateChanged)
+  Q_PROPERTY(bool effectVisible READ effectVisible NOTIFY stateChanged)
+  Q_PROPERTY(QString effectText READ effectText NOTIFY stateChanged)
+  Q_PROPERTY(
+      bool canStartCalibration READ canStartCalibration NOTIFY stateChanged)
+  Q_PROPERTY(bool cancelVisible READ cancelVisible NOTIFY stateChanged)
+  Q_PROPERTY(QString feedbackText READ feedbackText NOTIFY stateChanged)
+  Q_PROPERTY(QString storageText READ storageText NOTIFY stateChanged)
+  Q_PROPERTY(bool canSaveFlash READ canSaveFlash NOTIFY stateChanged)
+  Q_PROPERTY(bool verifyVisible READ verifyVisible NOTIFY stateChanged)
+  Q_PROPERTY(bool canVerifyFlash READ canVerifyFlash NOTIFY stateChanged)
+
+  // 非阻塞操作确认弹窗状态
+  Q_PROPERTY(
+      QString pendingConfirmKind READ pendingConfirmKind NOTIFY stateChanged)
+  Q_PROPERTY(
+      QString pendingConfirmTitle READ pendingConfirmTitle NOTIFY stateChanged)
+  Q_PROPERTY(QString pendingConfirmMessage READ pendingConfirmMessage NOTIFY
+                 stateChanged)
+
+  // 6 项标定 RAM 参数弹窗
+  Q_PROPERTY(bool paramsDialogOpen READ paramsDialogOpen WRITE
+                 setParamsDialogOpen NOTIFY stateChanged)
+  Q_PROPERTY(QVariantList paramSpecs READ paramSpecs CONSTANT)
+  Q_PROPERTY(QString paramsSyncText READ paramsSyncText NOTIFY stateChanged)
+  Q_PROPERTY(
+      bool paramsSyncAttention READ paramsSyncAttention NOTIFY stateChanged)
+  Q_PROPERTY(
+      QString paramsSyncTooltip READ paramsSyncTooltip NOTIFY stateChanged)
+  Q_PROPERTY(QString paramsNoteText READ paramsNoteText NOTIFY stateChanged)
+  Q_PROPERTY(bool paramsEditable READ paramsEditable NOTIFY stateChanged)
+  Q_PROPERTY(
+      bool paramsApplyEnabled READ paramsApplyEnabled NOTIFY stateChanged)
+
+ public:
+  explicit GuideCalibrationViewModel(QObject* parent = nullptr);
+
+  // QML 只读/可写属性访问器
+  bool faultStripVisible() const { return fault_strip_visible_; }
+  QString faultText() const { return fault_text_; }
+  bool canClearFault() const { return can_clear_fault_; }
+  bool canOpenParams() const { return can_open_params_; }
+  bool canReadRam() const { return can_read_ram_; }
+
+  QVariantList itemsModel() const { return items_model_; }
+  int selectedIndex() const { return index_; }
+  bool itemsEnabled() const { return !busy_; }
+
+  QString itemTitle() const { return item_title_; }
+  QString readyText() const { return ready_text_; }
+  QString descriptionText() const { return description_text_; }
+  QVariantList metrics() const { return metrics_; }
+  QVariantList curveNodes() const { return curve_nodes_; }
+  double curveScale() const { return curve_scale_; }
+  bool curveEncoder() const { return curve_encoder_; }
+  QColor curveLineColor() const { return curve_line_color_; }
+  bool showCurve() const { return show_curve_; }
+  bool showCurveEmpty() const { return show_curve_empty_; }
+  QString curveScaleMaxText() const { return curve_scale_max_text_; }
+  QString curveScaleMinText() const { return curve_scale_min_text_; }
+
+  QString setupText() const { return setup_text_; }
+  bool encoderTableVisible() const { return index_ == 2; }
+  bool encoderTableChecked() const { return encoder_table_checked_; }
+  void setEncoderTableChecked(bool checked);
+  bool encoderTableEnabled() const { return !busy_; }
+  bool effectVisible() const { return !effect_text_.isEmpty(); }
+  QString effectText() const { return effect_text_; }
+  bool canStartCalibration() const { return can_start_calibration_; }
+  bool cancelVisible() const { return executing_; }
+  QString feedbackText() const { return feedback_text_; }
+  QString storageText() const { return storage_text_; }
+  bool canSaveFlash() const { return can_save_flash_; }
+  bool verifyVisible() const { return verify_visible_; }
+  bool canVerifyFlash() const { return can_verify_flash_; }
+
+  QString pendingConfirmKind() const { return pending_confirm_kind_; }
+  QString pendingConfirmTitle() const { return pending_confirm_title_; }
+  QString pendingConfirmMessage() const { return pending_confirm_message_; }
+
+  bool paramsDialogOpen() const { return params_dialog_open_; }
+  void setParamsDialogOpen(bool open);
+  QVariantList paramSpecs() const { return param_specs_; }
+  QString paramsSyncText() const { return params_sync_text_; }
+  bool paramsSyncAttention() const { return params_sync_attention_; }
+  QString paramsSyncTooltip() const { return params_sync_tooltip_; }
+  QString paramsNoteText() const { return params_note_text_; }
+  bool paramsEditable() const { return params_editable_; }
+  bool paramsApplyEnabled() const { return params_apply_enabled_; }
+
+  // QML 交互方法
+  Q_INVOKABLE void selectItem(int index);
+  Q_INVOKABLE void requestReadRam();
+  Q_INVOKABLE void requestClearFault();
+  Q_INVOKABLE void requestCancel();
+  Q_INVOKABLE void requestRunCalibration();
+  Q_INVOKABLE void requestSaveToFlash();
+  Q_INVOKABLE void requestVerifyFlash();
+  Q_INVOKABLE void confirmPendingAction();
+  Q_INVOKABLE void cancelPendingAction();
+
+  Q_INVOKABLE void openParametersDialog();
+  Q_INVOKABLE void closeParametersDialog();
+  Q_INVOKABLE double paramDraftValue(const QString& key) const;
+  Q_INVOKABLE void setParamDraftValue(const QString& key, double value);
+  Q_INVOKABLE void resetParametersToDefault();
+  Q_INVOKABLE void applyParametersToRam();
+
+  // C++ 业务协作接口（对应原 GuideCalibrationPanel）
+  bool selectTask(const QString& task);
+  bool hasFreshSnapshot() const;
+  void setAppearance(const AppearanceTheme& theme);
+  void setSnapshot(const QJsonObject& snapshot,
+                   const QString& completed_task = {});
+  void setSavedSnapshot(const QJsonObject& snapshot);
+  void setState(const QJsonObject& device, bool available, bool busy,
+                bool unknown, bool status_or_local_write = false);
+  void setExecuting(bool executing);
+  void showMessage(const QString& message);
+  void setParameterWritePending();
+  void notifyParameterWriteFailed(const QString& summary,
+                                  bool verification_uncertain = false);
+  void notifyParametersWritten(const QJsonObject& parameters,
+                               const QString& summary);
+
+ signals:
+  void stateChanged();
+  void paramValuesChanged();
+  void readRequested();
+  void actionRequested(const QString& task, const QString& action,
+                       const QJsonObject& expected);
+  void cancelRequested();
+  void clearFaultRequested(const QString& boardUid);
+  void writeParametersRequested(const QJsonObject& values);
+
+ private:
+  bool isDeviceIdle() const;
+  bool canEditParams() const;
+  bool statusFaulted() const;
+  void clearWriteFeedback();
+  void syncBaselineFromSnapshot();
+  QJsonObject dirtyParamValues() const;
+  void syncParamsDialogState(bool emit_values);
+  void refresh();
+  void refreshState(bool emit_param_values = false);
+
+  int index_ = 2;
+  bool encoder_table_checked_ = true;
+
+  QJsonObject snapshot_;
+  QJsonObject saved_;
+  QJsonObject parameters_;
+  QJsonObject device_;
+  QJsonValue snapshot_uid_;
+  QJsonValue snapshot_source_;
+  QHash<QString, QString> last_readbacks_;
+
+  bool available_ = false;
+  bool busy_ = false;
+  bool unknown_ = false;
+  bool executing_ = false;
+  bool quiet_operation_ = false;
+
+  // 参数弹窗状态
+  QVariantList param_specs_;
+  QJsonObject param_baseline_;
+  QJsonObject param_draft_;
+  bool params_dialog_open_ = false;
+  bool write_pending_ = false;
+  bool write_confirmed_ = false;
+  bool write_uncertain_ = false;
+  QString write_error_;
+  QString write_confirmed_summary_;
+  QTimer* write_feedback_timer_ = nullptr;
+
+  // 非阻塞确认状态
+  QString pending_confirm_kind_;
+  QString pending_confirm_title_;
+  QString pending_confirm_message_;
+  QString pending_task_;
+  QString pending_action_;
+  QJsonObject pending_expected_;
+
+  // 派生的视图属性缓存
+  bool fault_strip_visible_ = false;
+  QString fault_text_;
+  bool can_clear_fault_ = false;
+  bool can_open_params_ = false;
+  bool can_read_ram_ = false;
+  QVariantList items_model_;
+  QString item_title_;
+  QString ready_text_;
+  QString description_text_;
+  QVariantList metrics_;
+  QVariantList curve_nodes_;
+  double curve_scale_ = 0.0;
+  bool curve_encoder_ = false;
+  QColor curve_line_color_;
+  bool show_curve_ = false;
+  bool show_curve_empty_ = false;
+  QString curve_scale_max_text_;
+  QString curve_scale_min_text_;
+  QString setup_text_;
+  QString effect_text_;
+  bool can_start_calibration_ = false;
+  QString feedback_text_;
+  QString storage_text_;
+  bool can_save_flash_ = false;
+  bool verify_visible_ = false;
+  bool can_verify_flash_ = false;
+  QString params_sync_text_;
+  bool params_sync_attention_ = false;
+  QString params_sync_tooltip_;
+  QString params_note_text_;
+  bool params_editable_ = false;
+  bool params_apply_enabled_ = false;
+};

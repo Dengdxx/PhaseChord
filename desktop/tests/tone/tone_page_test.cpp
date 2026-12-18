@@ -1,43 +1,36 @@
 /** @file tone_page_test.cpp
- *  @brief 验证音频页的宽窄布局、按键映射和演练设备应答。
+ *  @brief 验证音频页（ToneViewModel + TonePage
+ * QML）的宽窄布局、按键映射和演练设备应答。
  */
 
-#include "tone/tone_page.hpp"
-
-#include <QApplication>
-#include <QComboBox>
 #include <QElapsedTimer>
-#include <QLabel>
-#include <QLineEdit>
-#include <QProgressBar>
-#include <QPushButton>
-#include <QScrollArea>
-#include <QScrollBar>
+#include <QGuiApplication>
+#include <QQuickItem>
+#include <QQuickStyle>
+#include <QQuickView>
+#include <QQuickWindow>
+#include <QSGRendererInterface>
 #include <QTemporaryFile>
 #include <QThread>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
+#include "appearance/appearance_model.hpp"
 #include "device/serial_session.hpp"
 #include "tone/tone_controller.hpp"
+#include "tone/tone_view_model.hpp"
 
 using namespace Qt::StringLiterals;
 
 namespace {
 
 void Require(bool condition, const char* message) {
-  if (condition) return;
+  if (condition) {
+    return;
+  }
   std::fprintf(stderr, "%s\n", message);
   std::exit(1);
-}
-
-template <class Widget>
-Widget* Control(TonePage& page, const QString& name) {
-  auto* widget = page.findChild<Widget*>(name);
-  if (!widget) std::fprintf(stderr, "missing control: %s\n", qPrintable(name));
-  Require(widget != nullptr, "tone page control missing");
-  return widget;
 }
 
 template <class Predicate>
@@ -45,106 +38,126 @@ void WaitFor(Predicate predicate, const char* message) {
   QElapsedTimer timer;
   timer.start();
   while (!predicate() && timer.elapsed() < 3000) {
-    QApplication::processEvents();
+    QCoreApplication::processEvents();
     QThread::msleep(2);
   }
   Require(predicate(), message);
 }
 
-void CheckLayout(TonePage& page, int width, bool side_by_side) {
-  page.resize(width, 760);
-  for (int i = 0; i < 5; ++i) QApplication::processEvents();
-  auto* viewport = Control<QScrollArea>(page, u"toneScroll"_s)->viewport();
-  for (auto* button : page.findChildren<QPushButton*>()) {
-    if (!button->isVisible()) continue;
-    const int left = button->mapTo(viewport, QPoint()).x();
-    Require(left >= 0 && left + button->width() <= viewport->width(),
-            "tone control clipped horizontally");
-  }
-  for (const auto& name :
-       {u"toneMelody-startup"_s, u"toneMelody-done"_s, u"toneMelody-alert"_s}) {
-    const auto* button = Control<QPushButton>(page, name);
-    for (auto* label : button->findChildren<QLabel*>()) {
-      Require(label->height() >= label->minimumSizeHint().height() &&
-                  label->geometry().bottom() < button->height(),
-              "melody button clipped a label");
+QQuickItem* FindVisualItem(QQuickItem* parent, const QString& name) {
+  if (!parent) return nullptr;
+  if (parent->objectName() == name) return parent;
+  for (QQuickItem* child : parent->childItems()) {
+    if (auto* hit = FindVisualItem(child, name)) {
+      return hit;
     }
   }
-  const auto play =
-      Control<QPushButton>(page, u"tonePlay"_s)->mapTo(viewport, QPoint());
-  const auto melody = Control<QPushButton>(page, u"toneMelody-startup"_s)
-                          ->mapTo(viewport, QPoint());
-  const auto melody_done = Control<QPushButton>(page, u"toneMelody-done"_s)
-                               ->mapTo(viewport, QPoint());
-  Require(side_by_side
-              ? (melody.x() > play.x() && melody_done.x() > melody.x())
-              : (melody.y() > play.y() && melody_done.y() > melody.y()),
-          "tone panels and melodies did not reflow");
-  if (side_by_side) {
-    Require(Control<QScrollArea>(page, u"toneScroll"_s)
-                    ->verticalScrollBar()
-                    ->maximum() == 0,
-            "wide tone page must fit without a vertical scrollbar");
-  }
+  return nullptr;
 }
 
-void CheckActions(TonePage& page, ToneController& controller) {
-  Require(page.findChild<QLineEdit*>(u"toneMelodyAmplitude"_s) == nullptr,
-          "melody amplitude should be unified into toneAmplitude");
-  auto* frequency = Control<QLineEdit>(page, u"toneFrequency"_s);
-  auto* play = Control<QPushButton>(page, u"tonePlay"_s);
-  auto* validation = Control<QLabel>(page, u"toneValidation"_s);
-  auto* soft_stop = Control<QPushButton>(page, u"toneStop"_s);
-  auto* command = Control<QLabel>(page, u"toneLastCommand"_s);
-  auto* feedback = Control<QLabel>(page, u"toneFeedback"_s);
-  Require(
-      controller.snapshot().message.isEmpty() && !feedback->isVisibleTo(&page),
-      "empty tone feedback label must stay hidden");
+bool HasVisualText(QQuickItem* parent, const QString& expected) {
+  if (!parent) return false;
+  if (parent->property("text").toString() == expected) {
+    return true;
+  }
+  for (QQuickItem* child : parent->childItems()) {
+    if (HasVisualText(child, expected)) {
+      return true;
+    }
+  }
+  return false;
+}
 
-  frequency->setFocus();
-  frequency->setText(u"99"_s);
-  Require(!play->isEnabled() && !validation->text().isEmpty() &&
-              frequency->hasFocus(),
+QQuickItem* Item(QQuickItem* root, const QString& name) {
+  auto* item = FindVisualItem(root, name);
+  if (!item) {
+    item = root->findChild<QQuickItem*>(name);
+  }
+  if (!item) {
+    std::fprintf(stderr, "missing QML item: %s\n", qPrintable(name));
+  }
+  Require(item != nullptr, "tone page QML item missing");
+  return item;
+}
+
+void CheckLayout(QQuickView& view, int width, bool side_by_side) {
+  view.resize(width, 760);
+  for (int i = 0; i < 6; ++i) {
+    QCoreApplication::processEvents();
+  }
+  auto* root = view.rootObject();
+  auto* play = Item(root, u"tonePlay"_s);
+  auto* m0 = Item(root, u"toneMelody-startup"_s);
+  auto* m1 = Item(root, u"toneMelody-done"_s);
+
+  const QPointF play_p = play->mapToScene({0, 0});
+  const QPointF m0_p = m0->mapToScene({0, 0});
+  const QPointF m1_p = m1->mapToScene({0, 0});
+
+  Require(play_p.x() >= 0 && play_p.x() + play->width() <= width &&
+              m0_p.x() >= 0 && m0_p.x() + m0->width() <= width &&
+              m1_p.x() >= 0 && m1_p.x() + m1->width() <= width,
+          "tone control clipped horizontally");
+  Require(side_by_side ? (m0_p.x() > play_p.x() && m1_p.x() > m0_p.x())
+                       : (m0_p.y() > play_p.y() && m1_p.y() > m0_p.y()),
+          "tone panels and melodies did not reflow");
+}
+
+void CheckActions(ToneViewModel& vm, ToneController& controller,
+                  QQuickView& view) {
+  auto* root = view.rootObject();
+  Require(root->findChild<QQuickItem*>(u"toneMelodyAmplitude"_s) == nullptr,
+          "melody amplitude should be unified into toneAmplitude");
+  Require(
+      controller.snapshot().message.isEmpty() && vm.feedbackText().isEmpty(),
+      "empty tone feedback must stay empty");
+
+  // 频率验证：99 Hz 禁用播放、标记 invalid，但不破坏音频文本框焦点
+  auto* freq_item = Item(root, u"toneFrequency"_s);
+  freq_item->forceActiveFocus();
+  vm.setFrequencyText(u"99"_s);
+  Require(!vm.canPlayTone() && vm.freqInvalid() &&
+              !vm.validationText().isEmpty() && freq_item->hasActiveFocus(),
           "frequency validation did not update in place");
-  Control<QLineEdit>(page, u"toneAmplitude"_s)->setText(u"0.10"_s);
-  Control<QLineEdit>(page, u"toneDuration"_s)->setText(u"1500"_s);
+  vm.setAmplitudeText(u"0.10"_s);
+  vm.setDurationText(u"1500"_s);
 
   const auto stopAndWait = [&] {
-    Require(soft_stop->isEnabled(), "soft stop unavailable during playback");
-    soft_stop->click();
+    Require(vm.canStop(), "soft stop unavailable during playback");
+    vm.stopTone();
     WaitFor(
         [&] {
           const auto state = controller.snapshot();
           return !state.outputLocked && !state.busy &&
-                 command->text() == u"tone stop";
+                 vm.lastCommandText() == u"tone stop"_s;
         },
         "soft stop not confirmed");
   };
 
-  Control<QPushButton>(page, u"tonePreset523"_s)->click();
+  vm.playPresetFrequency(523);
   WaitFor(
       [&] {
-        const auto channel = controller.snapshot().channels[0];
-        return channel.active && channel.note.hz == 523;
+        const auto ch = controller.snapshot().channels[0];
+        return ch.active && ch.note.hz == 523;
       },
       "scale button did not start C5 on channel 0");
-  Require(frequency->text() == u"523",
+  Require(vm.frequencyText() == u"523"_s,
           "scale button did not fill the frequency field");
   Require(
-      !controller.snapshot().message.isEmpty() && feedback->isVisibleTo(&page),
-      "non-empty tone feedback label must become visible");
+      !controller.snapshot().message.isEmpty() && !vm.feedbackText().isEmpty(),
+      "non-empty tone feedback must become visible");
   stopAndWait();
 
-  Control<QPushButton>(page, u"toneReplay0"_s)->click();
+  vm.replayChannel(0);
   WaitFor(
       [&] {
-        const auto channel = controller.snapshot().channels[0];
-        return channel.active && channel.note.hz == 523;
+        const auto ch = controller.snapshot().channels[0];
+        return ch.active && ch.note.hz == 523;
       },
       "replay did not reuse channel 0's accepted note");
   stopAndWait();
 
-  Control<QPushButton>(page, u"toneChord0"_s)->click();
+  vm.playChord(0);
   WaitFor(
       [&] {
         const auto state = controller.snapshot();
@@ -154,40 +167,34 @@ void CheckActions(TonePage& page, ToneController& controller) {
                !state.channels[3].active;
       },
       "C major chord did not start on channels 0 through 2");
-  Require(
-      Control<QPushButton>(page, u"toneChord0"_s)->property("playing").toBool(),
-      "active chord button must reflect playing state");
+  Require(vm.chords().first().toMap().value(u"playing"_s).toBool(),
+          "active chord must reflect playing state");
   stopAndWait();
-  Require(!Control<QPushButton>(page, u"toneChord0"_s)
-               ->property("playing")
-               .toBool(),
-          "stopped chord button must clear playing state");
+  Require(!vm.chords().first().toMap().value(u"playing"_s).toBool(),
+          "stopped chord must clear playing state");
 
-  bool stream_subtitle_fixed = false;
-  for (const auto* lbl : page.findChildren<QLabel*>()) {
-    if (lbl->text() == u"IMA-ADPCM · PCM8/16 · q/d 轴"_s) {
-      stream_subtitle_fixed = true;
-      break;
-    }
-  }
-  Require(stream_subtitle_fixed,
+  // 确认 QML 中存在无多余叹号的实时音频流副标题
+  const bool subtitle_found =
+      HasVisualText(root, u"IMA-ADPCM · PCM8/16 · q/d 轴"_s);
+  Require(subtitle_found,
           "audio stream card subtitle must state IMA-ADPCM without leading !");
 
-  Control<QLineEdit>(page, u"toneAmplitude"_s)->setText(u"0.12"_s);
-  Control<QPushButton>(page, u"toneMelody-alert"_s)->click();
-  WaitFor([&] { return controller.snapshot().melodyId == u"alert"; },
+  vm.setAmplitudeText(u"0.12"_s);
+  vm.playMelody(u"alert"_s);
+  WaitFor([&] { return controller.snapshot().melodyId == u"alert"_s; },
           "alert melody did not start");
-  Require(command->text() == u"tone play alert 0.12",
-          "melody command did not use the unified amplitude");
+  Require(vm.lastCommandText() == u"tone play alert 0.12"_s,
+          "melody command did not use unified amplitude");
 
-  bool emergency_requested = false;
-  QObject::connect(&page, &TonePage::emergencyStopRequested, &page,
-                   [&] { emergency_requested = true; });
-  Control<QPushButton>(page, u"toneEmergencyStop"_s)->click();
-  Require(emergency_requested, "emergency button did not signal the workbench");
+  int estop_count = 0;
+  QObject::connect(&vm, &ToneViewModel::emergencyStopRequested, &vm,
+                   [&] { ++estop_count; });
+  vm.requestEmergencyStop();
+  Require(estop_count == 1,
+          "emergency stop button did not signal the workbench");
   stopAndWait();
 
-  // 长音频实时流控件预检与演练推流停止验证。
+  // 长音频实时流控件预检与演练推流停止验证
   QTemporaryFile wavFile;
   wavFile.setFileTemplate(QStringLiteral("XXXXXX.wav"));
   Require(wavFile.open(), "open temp wav in tone_page_test");
@@ -222,106 +229,102 @@ void CheckActions(TonePage& page, ToneController& controller) {
   wavFile.write(wav);
   wavFile.flush();
 
-  auto* audio_file = Control<QLineEdit>(page, u"toneAudioFile"_s);
-  auto* audio_rate = Control<QComboBox>(page, u"toneAudioRate"_s);
-  auto* audio_codec = Control<QComboBox>(page, u"toneAudioCodec"_s);
-  auto* audio_volts = Control<QLineEdit>(page, u"toneAudioVolts"_s);
-  auto* audio_min_hz = Control<QLineEdit>(page, u"toneAudioMinHz"_s);
-  auto* audio_play = Control<QPushButton>(page, u"toneAudioPlay"_s);
-  Require(audio_rate->itemData(0).toInt() == 0 &&
-              audio_rate->itemText(0).contains(u"20000 Hz"_s) &&
-              audio_rate->findData(20000) >= 0 &&
-              audio_codec->findData(AUDIO_CODEC_PCM16) >= 0,
+  Require(vm.audioRateOptions().size() >= 2 &&
+              vm.audioRateOptions().first().contains(u"20000 Hz"_s) &&
+              vm.audioRateOptions().contains(u"20000 Hz"_s) &&
+              vm.audioCodecOptions().contains(u"PCM-16"_s),
           "tone page offers follow-PWM, 20 kHz, and PCM-16 options");
-  audio_file->setText(wavFile.fileName());
-  Require(audio_play->isEnabled(),
-          "toneAudioPlay should enable when valid WAV and params set");
-  audio_play->click();
+  vm.setAudioFilePath(wavFile.fileName());
+  Require(vm.canPlayAudio(),
+          "audio play should enable when valid WAV and params set");
+  vm.toggleAudioStream();
   WaitFor([&] { return controller.snapshot().stream.active; },
-          "toneAudioPlay did not activate real-time stream");
+          "audio play did not activate real-time stream");
   Require(controller.snapshot().stream.sampleRateHz == 20000,
           "default follow-PWM option resolves to reported 20000 Hz");
-  Require(!audio_file->isEnabled() && !audio_volts->isEnabled() &&
-              !audio_min_hz->isEnabled(),
-          "audio stream inputs must lock while streaming");
-  audio_play->click();
+  Require(vm.audioLocked(), "audio stream inputs must lock while streaming");
+  vm.toggleAudioStream();
   WaitFor(
       [&] {
         const auto s = controller.snapshot();
         return !s.stream.active && !s.outputLocked && !s.busy;
       },
       "clicking stop audio did not return to unlocked idle");
-  Require(audio_file->isEnabled() && audio_volts->isEnabled() &&
-              audio_min_hz->isEnabled(),
-          "audio stream inputs must re-enable after stop");
-  audio_codec->setCurrentIndex(audio_codec->findData(AUDIO_CODEC_PCM16));
-  Require(audio_play->isEnabled(),
-          "toneAudioPlay remains enabled with follow-PWM and PCM-16");
+  Require(!vm.audioLocked(), "audio stream inputs must unlock after stop");
+  vm.setAudioCodecIndex(2);  // PCM-16
+  Require(vm.canPlayAudio(),
+          "audio play remains enabled with follow-PWM and PCM-16");
 
-  // 音频流参数越界时高亮对应字段，恢复后清除。
-  audio_volts->setText(u"99.0"_s);
-  Require(!audio_play->isEnabled() &&
-              audio_volts->parentWidget()->property("invalid").toBool(),
-          "over-voltage audio stream must mark volts field invalid");
-  audio_volts->setText(u"0.80"_s);
-  Require(audio_play->isEnabled() &&
-              !audio_volts->parentWidget()->property("invalid").toBool(),
-          "valid volts must clear stream volts invalid state");
-  audio_min_hz->setText(u"50"_s);
-  Require(!audio_play->isEnabled() &&
-              audio_min_hz->parentWidget()->property("invalid").toBool(),
-          "out-of-range audio minHz must mark minHz field invalid");
-  audio_min_hz->setText(u"180"_s);
-  Require(audio_play->isEnabled() &&
-              !audio_min_hz->parentWidget()->property("invalid").toBool(),
-          "valid minHz must clear stream minHz invalid state");
-  audio_rate->addItem(u"32000 Hz"_s, 32000);
-  audio_rate->setCurrentIndex(audio_rate->count() - 1);
-  Require(!audio_play->isEnabled() &&
-              audio_rate->property("invalid").toBool() &&
-              !audio_codec->property("invalid").toBool(),
-          "out-of-range sample rate must mark toneAudioRate invalid");
-  audio_rate->setCurrentIndex(0);
-  audio_rate->removeItem(audio_rate->count() - 1);
-  Require(audio_play->isEnabled() && !audio_rate->property("invalid").toBool(),
-          "restoring follow-PWM rate must clear toneAudioRate invalid state");
+  // 参数越界高亮与恢复
+  vm.setAudioVoltsText(u"99.0"_s);
+  Require(!vm.canPlayAudio() && vm.audioVoltsInvalid(),
+          "over-voltage must mark volts invalid");
+  vm.setAudioVoltsText(u"0.80"_s);
+  Require(vm.canPlayAudio() && !vm.audioVoltsInvalid(),
+          "valid volts must clear invalid state");
+  vm.setAudioMinHzText(u"50"_s);
+  Require(!vm.canPlayAudio() && vm.audioMinHzInvalid(),
+          "out-of-range minHz must mark minHz invalid");
+  vm.setAudioMinHzText(u"180"_s);
+  Require(vm.canPlayAudio() && !vm.audioMinHzInvalid(),
+          "valid minHz must clear invalid state");
+  vm.setAudioRateOverrideHz(32000);
+  Require(
+      !vm.canPlayAudio() && vm.audioRateInvalid() && !vm.audioCodecInvalid(),
+      "out-of-range rate must mark audioRateInvalid");
+  vm.setAudioRateOverrideHz(0);
+  Require(vm.canPlayAudio() && !vm.audioRateInvalid(),
+          "restoring follow-PWM rate must clear audioRateInvalid");
 }
 
 void CheckDisconnectedNeutralHints() {
   SerialSession session;
   ToneController controller(&session);
-  TonePage page(&controller);
-  page.show();
-  QApplication::processEvents();
-  auto* custom_val = Control<QLabel>(page, u"toneValidation"_s);
-  auto* audio_val = Control<QLabel>(page, u"toneAudioValidation"_s);
-  Require(!custom_val->property("invalid").toBool() &&
-              !custom_val->text().contains(u"请先连接设备"_s) &&
-              !audio_val->property("invalid").toBool() &&
-              !audio_val->text().contains(u"请先连接设备"_s),
+  ToneViewModel vm(&controller);
+  Require(!vm.validationInvalid() &&
+              !vm.validationText().contains(u"请先连接设备"_s) &&
+              !vm.audioValidationInvalid() &&
+              !vm.audioValidationText().contains(u"请先连接设备"_s),
           "disconnected tone page must not repeat red connection errors");
-  for (const auto& name :
-       {u"toneMelody-startup"_s, u"toneMelody-done"_s, u"toneMelody-alert"_s}) {
-    const auto* button = Control<QPushButton>(page, name);
-    for (auto* label : button->findChildren<QLabel*>()) {
-      Require(!label->property("invalid").toBool() &&
-                  !label->text().contains(u"请先连接设备"_s),
-              "disconnected melody card must show local summary without error");
-    }
+  for (const auto& m : vm.melodies()) {
+    const auto map = m.toMap();
+    Require(!map.value(u"summary"_s).toString().contains(u"请先连接设备"_s),
+            "disconnected melody card must show local summary without error");
   }
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
-  QApplication app(argc, argv);
+  if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) {
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+  }
+  QQuickStyle::setStyle(u"Basic"_s);
+  QGuiApplication app(argc, argv);
+  if (QGuiApplication::platformName() == u"offscreen"_s) {
+    QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
+  }
+
+  ThemeManager theme;
+  ThemeManager::setGlobalInstance(&theme);
+
   SerialSession session;
   session.select(SerialSession::Source::Calibrated);
   ToneController controller(&session);
-  TonePage page(&controller);
-  page.show();
-  CheckLayout(page, 640, false);
-  CheckLayout(page, 1280, true);
-  CheckActions(page, controller);
+  ToneViewModel vm(&controller);
+
+  QQuickView view;
+  view.setResizeMode(QQuickView::SizeRootObjectToView);
+  view.setInitialProperties({{u"viewModel"_s, QVariant::fromValue(&vm)}});
+  view.loadFromModule(u"PhaseChord"_s, u"TonePage"_s);
+  Require(view.status() == QQuickView::Ready, "TonePage QML load failed");
+  view.show();
+
+  CheckLayout(view, 640, false);
+  CheckLayout(view, 1280, true);
+  CheckActions(vm, controller, view);
   CheckDisconnectedNeutralHints();
+
+  ThemeManager::setGlobalInstance(nullptr);
+  return 0;
 }

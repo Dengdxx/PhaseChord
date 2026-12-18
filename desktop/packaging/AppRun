@@ -3,4 +3,5 @@ set -eu
 
 app=${APPDIR:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)}
 export LD_LIBRARY_PATH="$app/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export QML_IMPORT_PATH="$app/usr/qml${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"
 exec "$app/usr/bin/phasechord" "$@"

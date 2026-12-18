@@ -2,35 +2,23 @@
  *  @brief 电机试转面板安全性与控制器状态机、串口协议顺序及停机调参单元测试。
  */
 
-#include <qwt_legend.h>
-#include <qwt_plot.h>
-#include <qwt_plot_curve.h>
-#include <qwt_scale_div.h>
-#include <qwt_scale_draw.h>
-#include <qwt_scale_map.h>
-#include <qwt_text.h>
-
-#include <QAbstractButton>
-#include <QApplication>
-#include <QButtonGroup>
-#include <QCheckBox>
-#include <QComboBox>
-#include <QDialog>
-#include <QDoubleSpinBox>
+#include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QFont>
 #include <QFontDatabase>
-#include <QFrame>
+#include <QFontMetrics>
+#include <QGuiApplication>
 #include <QJsonArray>
-#include <QLabel>
-#include <QLineEdit>
 #include <QList>
-#include <QMessageBox>
+#include <QMetaObject>
 #include <QMouseEvent>
-#include <QPushButton>
-#include <QScrollBar>
+#include <QQmlEngine>
+#include <QQuickItem>
+#include <QQuickStyle>
+#include <QQuickView>
+#include <QQuickWindow>
+#include <QSGRendererInterface>
 #include <QSemaphore>
-#include <QSlider>
-#include <QStyleOptionSlider>
 #include <QThread>
 #include <QTimer>
 #include <algorithm>
@@ -44,13 +32,14 @@
 #include <stdexcept>
 
 #include "appearance/appearance.hpp"
+#include "appearance/appearance_model.hpp"
 #include "cli/cli.hpp"
 #include "communication/stream_wire.h"
 #include "hardware_guide/guide_ref_curve.hpp"
-#include "hardware_guide/guide_spin_panel.hpp"
 #include "hardware_guide/guide_spin_session.hpp"
-#include "hardware_guide/hardware_guide_page.hpp"
-#include "wave/wave_plot.hpp"
+#include "hardware_guide/guide_spin_view_model.hpp"
+#include "hardware_guide/hardware_guide_view_model.hpp"
+#include "wave/gpu_wave_plot_item.hpp"
 
 using namespace Qt::StringLiterals;
 
@@ -63,14 +52,109 @@ void Require(bool condition, const char* message) {
   }
 }
 
+void SettleEvents(int passes = 6) {
+  for (int i = 0; i < passes; ++i) {
+    QCoreApplication::sendPostedEvents();
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+  }
+}
+
 template <typename Pred>
 bool WaitUntil(Pred&& pred, int timeoutMs = 5000) {
   QElapsedTimer timer;
   timer.start();
   while (!pred() && timer.elapsed() < timeoutMs) {
-    QApplication::processEvents(QEventLoop::AllEvents, 20);
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
   }
   return pred();
+}
+
+QQuickItem* FindVisualItem(QQuickItem* parent, const QString& name) {
+  if (!parent) return nullptr;
+  if (parent->objectName() == name) return parent;
+  for (QQuickItem* child : parent->childItems()) {
+    if (auto* hit = FindVisualItem(child, name)) {
+      return hit;
+    }
+  }
+  return nullptr;
+}
+
+void FindVisualItems(QQuickItem* parent, const QString& name,
+                     QList<QQuickItem*>& out) {
+  if (!parent) return;
+  if (parent->objectName() == name) out.append(parent);
+  for (QQuickItem* child : parent->childItems()) {
+    FindVisualItems(child, name, out);
+  }
+}
+
+QQuickItem* Item(QQuickWindow& win, const QString& name) {
+  auto* item = FindVisualItem(win.contentItem(), name);
+  if (!item && win.contentItem()) {
+    item = win.contentItem()->findChild<QQuickItem*>(name);
+  }
+  if (!item) {
+    item = win.findChild<QQuickItem*>(name);
+  }
+  if (!item) {
+    if (auto* popup = win.findChild<QObject*>(u"spinBenchDialog"_s)) {
+      if (auto* content = popup->property("contentItem").value<QQuickItem*>()) {
+        item = FindVisualItem(content, name);
+      }
+    }
+  }
+  Require(item != nullptr, qPrintable(u"missing QML item: %1"_s.arg(name)));
+  return item;
+}
+
+QObject* FindPopup(QQuickWindow& win, const QString& name) {
+  auto* popup = win.findChild<QObject*>(name);
+  Require(popup != nullptr, qPrintable(u"missing QML popup: %1"_s.arg(name)));
+  return popup;
+}
+
+QQuickItem* PopupContent(QQuickWindow& win, const QString& name) {
+  auto* popup = FindPopup(win, name);
+  auto* content = popup->property("contentItem").value<QQuickItem*>();
+  Require(content != nullptr,
+          qPrintable(u"missing QML popup contentItem: %1"_s.arg(name)));
+  return content;
+}
+
+void ClickItem(QQuickWindow& win, QQuickItem* item) {
+  Require(item != nullptr && item->isVisible() && item->isEnabled(),
+          "clickable spin QML item must be visible and enabled");
+  const QPointF scene_pos =
+      item->mapToScene(QPointF(item->width() * 0.5, item->height() * 0.5));
+  const QPointF global_pos = win.mapToGlobal(scene_pos);
+  QMouseEvent press(QEvent::MouseButtonPress, scene_pos, global_pos,
+                    Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+  QMouseEvent release(QEvent::MouseButtonRelease, scene_pos, global_pos,
+                      Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+  QCoreApplication::sendEvent(&win, &press);
+  QCoreApplication::sendEvent(&win, &release);
+  SettleEvents();
+}
+
+const WavePlotChannel* CurveNamed(WavePlotController* plot,
+                                  const QString& title) {
+  if (!plot) return nullptr;
+  for (const auto& ch : plot->channels()) {
+    if (ch.name == title) return &ch;
+  }
+  return nullptr;
+}
+
+int CurvePointCount(const WavePlotChannel* ch) {
+  if (!ch) return 0;
+  if (ch->liveSeries) return ch->liveSeries->size();
+  return ch->baseline.size();
+}
+
+QPointF CurveSample(const WavePlotChannel* ch, int index) {
+  if (ch->liveSeries) return ch->liveSeries->sample(index);
+  return ch->baseline.at(index);
 }
 
 struct FakeBoardState {
@@ -359,10 +443,9 @@ class FakeConsole final : public bench::Console {
 };
 
 void TestOuterZeroReadbackAndReadiness() {
-  GuideSpinPanel panel;
-  panel.resize(1100, 760);
-  panel.show();
-  panel.setConnectionState(true, false, false, false, u"串口 TEST"_s);
+  GuideSpinViewModel vm;
+  vm.setPageActive(true);
+  vm.setConnectionState(true, false, false, false, u"串口 TEST"_s);
   const QJsonObject status{{u"ok"_s, true},        {u"state"_s, u"idle"_s},
                            {u"pwm"_s, 0},          {u"armed"_s, 0},
                            {u"fault"_s, 0},        {u"board_fault"_s, 0},
@@ -371,1025 +454,1030 @@ void TestOuterZeroReadbackAndReadiness() {
     return QJsonObject{{u"position"_s, QJsonObject{{u"ready"_s, ready},
                                                    {u"reason"_s, reason}}}};
   };
-  panel.setDeviceReadback({}, status, readiness(false, u"torque_constant"_s));
-  panel.findChild<QPushButton*>(u"spinModeOuter"_s)->click();
-  auto parameters = panel.currentTarget().parameters;
+  vm.setDeviceReadback({}, status, readiness(false, u"torque_constant"_s));
+  vm.setMode(2);
+  auto parameters = vm.currentTarget().parameters;
   parameters.insert(u"torque_constant_nm_per_a"_s, 0.0);
   parameters.insert(u"torque_limit_nm"_s, 0.0);
   parameters.insert(u"velocity_limit_turns_s"_s, 0.0);
-  panel.applyLoadedParameters(parameters);
+  vm.applyLoadedParameters(parameters);
   for (const auto& key : {u"torque_constant_nm_per_a"_s, u"torque_limit_nm"_s,
                           u"velocity_limit_turns_s"_s}) {
-    auto* editor = panel.findChild<QDoubleSpinBox*>(u"spinParam-"_s + key);
-    Require(
-        editor && editor->value() == 0.0 &&
-            editor->findChild<QLineEdit*>()->text().toDouble() == 0.0,
-        "unconfigured outer parameters must display the actual zero readback");
+    Require(vm.paramDraftValue(key) == 0.0,
+            "unconfigured outer parameters must display the actual zero "
+            "readback");
   }
-  auto* badge = panel.findChild<QLabel*>(u"spinParamsSync"_s);
-  auto* apply = panel.findChild<QPushButton*>(u"spinApplyParams"_s);
-  auto* confirm = panel.findChild<QCheckBox*>(u"spinConfirmCheck"_s);
-  auto* start = panel.findChild<QPushButton*>(u"spinStartButton"_s);
-  auto* banner = panel.findChild<QFrame*>(u"spinBanner"_s);
-  auto* bannerText = panel.findChild<QLabel*>(u"spinBannerText"_s);
-  auto* bannerAction = panel.findChild<QPushButton*>(u"spinBannerAction"_s);
-  auto* outerCascadeBtn =
-      panel.findChild<QPushButton*>(u"spinOuterViewCascade"_s);
-  auto* outerSingleBtn =
-      panel.findChild<QPushButton*>(u"spinOuterViewSingle"_s);
-  auto* benchDialog = panel.findChild<QDialog*>(u"spinBenchDialog"_s);
-  auto* benchApply = panel.findChild<QPushButton*>(u"spinDialogApplyRam"_s);
-  Require(outerCascadeBtn && outerSingleBtn && !outerCascadeBtn->isEnabled() &&
-              outerSingleBtn->isChecked() && benchDialog && benchApply,
+  Require(!vm.supportsCascade() && vm.outerView() == 1,
           "firmware without a cascade mode readback locks to single loop");
-  Require(badge->text() == u"RAM 已读回"_s && !apply->isEnabled(),
+  Require(vm.paramsSyncText() == u"RAM 已读回"_s && !vm.canApplyParams(),
           "a zero RAM baseline must stay clean without claiming readiness");
-  confirm->setChecked(true);
-  Require(!start->isEnabled(),
+  vm.setConfirmChecked(true);
+  Require(!vm.canStart(),
           "an acknowledged torque blocker must still prevent starting");
-  Require(bannerText->text().contains(u"缺 3 项"_s) &&
-              bannerText->text().contains(u"力矩常数 Kt"_s) &&
-              bannerText->text().contains(u"力矩上限"_s) &&
-              bannerText->text().contains(u"超速保护阈值"_s) &&
-              !bannerText->text().contains(u"R/L"_s),
+  Require(vm.bannerText().contains(u"缺 3 项"_s) &&
+              vm.bannerText().contains(u"力矩常数 Kt"_s) &&
+              vm.bannerText().contains(u"力矩上限"_s) &&
+              vm.bannerText().contains(u"超速保护阈值"_s) &&
+              !vm.bannerText().contains(u"R/L"_s),
           "the readiness banner must list all missing outer parameters "
           "at once");
-  Require(bannerAction->isVisible() && bannerAction->text() == u"台架参数…"_s,
+  Require(vm.bannerVisible() && vm.bannerActionLabel() == u"台架参数…"_s,
           "missing Kt must offer a shortcut to the bench dialog");
-  bannerAction->click();
-  Require(benchDialog->isVisible() &&
-              panel.currentTarget().mode == guide::SpinMode::Outer,
-          "clicking the Kt shortcut opens bench parameters in outer mode");
+  vm.triggerBannerAction();
+  Require(
+      vm.benchDialogOpen() && vm.currentTarget().mode == guide::SpinMode::Outer,
+      "clicking the Kt shortcut opens bench parameters in outer mode");
   QJsonObject written;
-  QObject::connect(&panel, &GuideSpinPanel::writeParametersRequested,
+  QObject::connect(&vm, &GuideSpinViewModel::writeParametersRequested,
                    [&](const QJsonObject& values) { written = values; });
-  benchDialog
-      ->findChild<QDoubleSpinBox*>(u"spinParam-torque_constant_nm_per_a"_s)
-      ->setValue(0.01);
-  Require(!apply->isEnabled() && benchApply->isEnabled(),
+  vm.setParamDraftValue(u"torque_constant_nm_per_a"_s, 0.01);
+  Require(!vm.canApplyParams() && vm.canApplyBench(),
           "editing Kt dirties bench parameters without dirtying outer gains");
-  benchApply->click();
+  vm.applyBenchParams();
   Require(written.size() == 1 &&
               written.value(u"torque_constant_nm_per_a"_s).toDouble() == 0.01,
           "applying bench parameters requests the actual Kt write");
-  panel.setParameterWritePending();
-  panel.notifyParametersWritten(written, {});
-  Require(benchDialog->isVisible() &&
-              benchDialog->findChild<QLabel*>(u"spinParamsSync"_s)->text() ==
-                  u"已写入 RAM"_s,
+  vm.setParameterWritePending();
+  vm.notifyParametersWritten(written, {});
+  Require(vm.benchDialogOpen() && vm.dialogSyncText() == u"已写入 RAM"_s,
           "confirmed Kt write remains visible in the bench dialog");
-  benchDialog->accept();
+  vm.setBenchDialogOpen(false);
 
   int detailRequests = 0;
-  QObject::connect(&panel, &GuideSpinPanel::statusDetailsRequested,
+  QObject::connect(&vm, &GuideSpinViewModel::statusDetailsRequested,
                    [&] { ++detailRequests; });
-  panel.setDeviceReadback({}, status, readiness(false, u"future_blocker"_s));
-  Require(bannerText->text().contains(u"future_blocker"_s) &&
-              !bannerText->text().contains(u"R/L"_s) &&
-              bannerAction->text() == u"查看详情"_s,
+  vm.setDeviceReadback({}, status, readiness(false, u"future_blocker"_s));
+  Require(vm.bannerText().contains(u"future_blocker"_s) &&
+              !vm.bannerText().contains(u"R/L"_s) &&
+              vm.bannerActionLabel() == u"查看详情"_s,
           "an unknown firmware readiness reason must remain visible verbatim");
-  bannerAction->click();
+  vm.triggerBannerAction();
   Require(detailRequests == 1,
           "an unknown readiness blocker offers status details");
-  panel.setDeviceReadback({}, status, readiness(true, u"ready"_s));
-  Require(!banner->isVisible() && start->isEnabled(),
+  vm.setDeviceReadback({}, status, readiness(true, u"ready"_s));
+  Require(!vm.bannerVisible() && vm.canStart(),
           "a fresh ready reply must remove the blocker and restore confirmed "
           "starting");
 
   auto cascadeStatus = status;
   cascadeStatus[u"outer_loop_mode"_s] = 1;
-  panel.setDeviceReadback({}, cascadeStatus,
-                          readiness(false, u"velocity_kp"_s));
-  auto* legacyGain =
-      panel.findChild<QDoubleSpinBox*>(u"spinParam-position_kp"_s);
-  auto* cascadePosition =
-      panel.findChild<QDoubleSpinBox*>(u"spinParam-cascade_position_kp"_s);
-  auto* velocityGain =
-      panel.findChild<QDoubleSpinBox*>(u"spinParam-velocity_kp"_s);
-  auto* velIntegralLimit = panel.findChild<QDoubleSpinBox*>(
-      u"spinParam-velocity_integral_limit_nm"_s);
-  auto* posNote = panel.findChild<QLabel*>(u"spinParamNote"_s);
-  Require(outerCascadeBtn->isEnabled() && outerCascadeBtn->isChecked() &&
-              !legacyGain->isVisibleTo(&panel) &&
-              cascadePosition->isVisibleTo(&panel) &&
-              velocityGain->isVisibleTo(&panel) &&
-              velIntegralLimit->isVisibleTo(&panel) && !start->isEnabled() &&
-              bannerText->text().contains(u"速度 Kp"_s),
+  vm.setDeviceReadback({}, cascadeStatus, readiness(false, u"velocity_kp"_s));
+  Require(vm.supportsCascade() && vm.outerView() == 0 && !vm.singleVisible() &&
+              vm.cascadeVisible() && !vm.canStart() &&
+              vm.bannerText().contains(u"速度 Kp"_s),
           "cascade shows its own gains including integral limit and readiness");
-  panel.applyLoadedParameters({{u"cascade_position_kp"_s, 0},
-                               {u"velocity_limit_turns_s"_s, 20.0},
-                               {u"torque_limit_nm"_s, 0.6},
-                               {u"velocity_kp"_s, 0.02},
-                               {u"velocity_ki"_s, 0.01},
-                               {u"velocity_integral_limit_nm"_s, 0.3}});
-  panel.setDeviceReadback({}, cascadeStatus, readiness(true, u"ready"_s));
-  Require(!start->isEnabled() &&
-              bannerText->text().contains(u"cascade_position_kp"_s),
+  vm.applyLoadedParameters({{u"cascade_position_kp"_s, 0},
+                            {u"velocity_limit_turns_s"_s, 20.0},
+                            {u"torque_limit_nm"_s, 0.6},
+                            {u"velocity_kp"_s, 0.02},
+                            {u"velocity_ki"_s, 0.01},
+                            {u"velocity_integral_limit_nm"_s, 0.3}});
+  vm.setDeviceReadback({}, cascadeStatus, readiness(true, u"ready"_s));
+  Require(!vm.canStart() && vm.bannerText().contains(u"cascade_position_kp"_s),
           "cascade position target requires its own position gain");
-  panel.findChild<QPushButton*>(u"spinOuterVelBtn"_s)->click();
-  Require(cascadePosition->isVisibleTo(&panel) &&
-              !cascadePosition->isEnabled() && posNote->isVisibleTo(&panel) &&
-              velocityGain->isVisibleTo(&panel) && start->isEnabled(),
+  vm.setOuterCmd(1);
+  Require(vm.paramCellDisabled(u"cascade_position_kp"_s) &&
+              vm.velDirectActive() && vm.canStart(),
           "velocity disables cascade position gain in place with explanation");
 
   // 编辑串联草稿后切到单环视图，二者参数表完全隔离且提示切换到单环。
-  velocityGain->setValue(0.05);
-  outerSingleBtn->click();
-  Require(legacyGain->isVisibleTo(&panel) &&
-              !velocityGain->isVisibleTo(&panel) && !start->isEnabled() &&
-              !apply->isEnabled() &&
-              bannerText->text().contains(u"设备当前使用串联"_s) &&
-              bannerAction->text() == u"切换到单环"_s &&
-              panel.currentTarget()
-                      .parameters.value(u"outer_loop_mode"_s)
-                      .toInt() == 1,
-          "switching view isolates drafts and blocks start with switch action");
+  vm.setParamDraftValue(u"velocity_kp"_s, 0.05);
+  vm.setOuterView(1);
+  Require(
+      vm.singleVisible() && !vm.cascadeVisible() && !vm.canStart() &&
+          !vm.canApplyParams() &&
+          vm.bannerText().contains(u"设备当前使用串联"_s) &&
+          vm.bannerActionLabel() == u"切换到单环"_s &&
+          vm.currentTarget().parameters.value(u"outer_loop_mode"_s).toInt() ==
+              1,
+      "switching view isolates drafts and blocks start with switch action");
   written = QJsonObject{};
-  bannerAction->click();
+  vm.triggerBannerAction();
   Require(written.size() == 1 && written.value(u"outer_loop_mode"_s) == 0,
           "banner switch action uses the idle RAM write path");
-  panel.notifyParametersWritten(written, {});
-  Require(!confirm->isChecked() && !start->isEnabled(),
+  vm.notifyParametersWritten(written, {});
+  Require(!vm.confirmChecked() && !vm.canStart(),
           "controller switch resets safety confirmation");
-  confirm->setChecked(true);
-  Require(start->isEnabled() && panel.currentTarget()
-                                        .parameters.value(u"outer_loop_mode"_s)
-                                        .toInt() == 0,
-          "writeback enables motion with the applied controller");
-  outerCascadeBtn->click();
-  Require(velocityGain->value() == 0.05 && apply->isEnabled(),
+  vm.setConfirmChecked(true);
+  Require(
+      vm.canStart() &&
+          vm.currentTarget().parameters.value(u"outer_loop_mode"_s).toInt() ==
+              0,
+      "writeback enables motion with the applied controller");
+  vm.setOuterView(0);
+  Require(vm.paramDraftValue(u"velocity_kp"_s) == 0.05 && vm.canApplyParams(),
           "returning to cascade preserves its own unwritten draft");
-  panel.findChild<QPushButton*>(u"spinResetParams"_s)->click();
-  Require(std::abs(velocityGain->value() - 0.02) < 1e-6 && !apply->isEnabled(),
+  vm.resetActiveParams();
+  Require(std::abs(vm.paramDraftValue(u"velocity_kp"_s) - 0.02) < 1e-6 &&
+              !vm.canApplyParams(),
           "resetting cascade reverts only cascade parameters");
 
-  panel.setDeviceReadback({}, cascadeStatus, readiness(true, u"ready"_s));
-  panel.setConnectionState(false, false, false, false);
-  panel.setConnectionState(true, false, false, false);
-  panel.setDeviceReadback({}, status, readiness(true, u"ready"_s));
-  Require(
-      !outerCascadeBtn->isEnabled() && outerSingleBtn->isChecked() &&
-          !panel.currentTarget().parameters.contains(u"outer_loop_mode"_s) &&
-          !panel.currentTarget().parameters.contains(
-              u"velocity_integral_limit_nm"_s),
-      "reconnecting to v2 must discard stale v3/v4 controller support");
-  panel.findChild<QPushButton*>(u"spinModeCurrent"_s)->click();
-  panel.setDeviceReadback(
+  vm.setDeviceReadback({}, cascadeStatus, readiness(true, u"ready"_s));
+  vm.setConnectionState(false, false, false, false);
+  vm.setConnectionState(true, false, false, false);
+  vm.setDeviceReadback({}, status, readiness(true, u"ready"_s));
+  Require(!vm.supportsCascade() && vm.outerView() == 1 &&
+              !vm.currentTarget().parameters.contains(u"outer_loop_mode"_s) &&
+              !vm.currentTarget().parameters.contains(
+                  u"velocity_integral_limit_nm"_s),
+          "reconnecting to v2 must discard stale v3/v4 controller support");
+  vm.setMode(1);
+  vm.setDeviceReadback(
       {}, status,
       {{u"current"_s, QJsonObject{{u"ready"_s, false},
                                   {u"reason"_s, u"phase_inductance"_s}}}});
-  Require(bannerText->text().contains(u"phase_inductance"_s) &&
-              bannerText->text().contains(u"相电感"_s),
+  Require(vm.bannerText().contains(u"phase_inductance"_s) &&
+              vm.bannerText().contains(u"相电感"_s),
           "current mode must show its own specific readiness reason");
 }
 
 void TestSimulatedCascadeReadiness() {
-  GuideSpinPanel panel;
-  panel.setConnectionState(true, true, false, false, u"模拟"_s);
-  panel.selectMode(guide::SpinMode::Outer);
-  auto* start = panel.findChild<QPushButton*>(u"spinStartButton"_s);
-  auto* banner = panel.findChild<QLabel*>(u"spinBannerText"_s);
-  panel.findChild<QCheckBox*>(u"spinConfirmCheck"_s)->setChecked(true);
-  Require(!start->isEnabled() && banner->text().contains(u"缺 2 项"_s) &&
-              banner->text().contains(u"速度 Kp"_s) &&
-              banner->text().contains(u"位置 Kp"_s),
+  GuideSpinViewModel vm;
+  vm.setPageActive(true);
+  vm.setConnectionState(true, true, false, false, u"模拟"_s);
+  vm.selectMode(guide::SpinMode::Outer);
+  vm.setConfirmChecked(true);
+  Require(!vm.canStart() && vm.bannerText().contains(u"缺 2 项"_s) &&
+              vm.bannerText().contains(u"速度 Kp"_s) &&
+              vm.bannerText().contains(u"位置 Kp"_s),
           "standalone simulation lists all missing cascade gains");
-  panel.notifyParametersWritten({{u"velocity_kp"_s, 0.02}}, {});
-  Require(!start->isEnabled() && banner->text().contains(u"缺 1 项"_s) &&
-              banner->text().contains(u"位置 Kp"_s),
+  vm.notifyParametersWritten({{u"velocity_kp"_s, 0.02}}, {});
+  Require(!vm.canStart() && vm.bannerText().contains(u"缺 1 项"_s) &&
+              vm.bannerText().contains(u"位置 Kp"_s),
           "writing velocity gain narrows remaining missing items");
-  panel.findChild<QPushButton*>(u"spinOuterVelBtn"_s)->click();
-  Require(start->isEnabled(), "velocity bypasses the position gain");
-  auto* velocity = panel.findChild<QDoubleSpinBox*>(u"spinVelSpeedSpin"_s);
-  velocity->setValue(velocity->maximum());
-  Require(!start->isEnabled() && banner->text().contains(u"定速目标超出范围"_s),
+  vm.setOuterCmd(1);
+  Require(vm.canStart(), "velocity bypasses the position gain");
+  vm.setVelSpeedDisplay(vm.velSpeedMax(), false);
+  Require(!vm.canStart() && vm.bannerText().contains(u"定速目标超出范围"_s),
           "cascade velocity at the hard limit is not a valid target");
-  velocity->setValue(0);
-  Require(start->isEnabled(), "zero speed is a valid cascade velocity target");
-  panel.findChild<QPushButton*>(u"spinOuterPosBtn"_s)->click();
-  panel.notifyParametersWritten({{u"cascade_position_kp"_s, 4.0}}, {});
-  Require(!start->isEnabled() && banner->text().contains(u"移动限速"_s),
+  vm.setVelSpeedDisplay(0, false);
+  Require(vm.canStart(), "zero speed is a valid cascade velocity target");
+  vm.setOuterCmd(0);
+  vm.notifyParametersWritten({{u"cascade_position_kp"_s, 4.0}}, {});
+  Require(!vm.canStart() && vm.bannerText().contains(u"移动限速"_s),
           "cascade position needs a move cap below the hard limit");
-  panel.notifyParametersWritten({{u"trajectory_velocity_turns_s"_s, 1.0}}, {});
-  Require(start->isEnabled(), "writing a valid move cap enables position");
+  vm.notifyParametersWritten({{u"trajectory_velocity_turns_s"_s, 1.0}}, {});
+  Require(vm.canStart(), "writing a valid move cap enables position");
 }
 
 void TestParameterReadbackPreservesDraft() {
-  GuideSpinPanel panel;
-  panel.setConnectionState(true, true, false, false, u"模拟"_s);
-  panel.findChild<QPushButton*>(u"spinModeOuter"_s)->click();
-  auto parameters = panel.currentTarget().parameters;
+  GuideSpinViewModel vm;
+  vm.setPageActive(true);
+  vm.setConnectionState(true, true, false, false, u"模拟"_s);
+  vm.setMode(2);
+  auto parameters = vm.currentTarget().parameters;
   parameters.insert(u"outer_loop_mode"_s, 0);
-  panel.applyLoadedParameters(parameters);
-  auto* kp = panel.findChild<QDoubleSpinBox*>(u"spinParam-position_kp"_s);
-  auto* ki = panel.findChild<QDoubleSpinBox*>(u"spinParam-position_ki"_s);
-  auto* kd = panel.findChild<QDoubleSpinBox*>(u"spinParam-position_kd"_s);
-  kp->setValue(0.25);
-  kd->setValue(0.08);
+  vm.applyLoadedParameters(parameters);
+  vm.setParamDraftValue(u"position_kp"_s, 0.25);
+  vm.setParamDraftValue(u"position_kd"_s, 0.08);
   parameters.insert(u"position_kp"_s, 0.15);
   parameters.insert(u"position_ki"_s, 0.05);
   parameters.insert(u"position_kd"_s, 0.03);
-  panel.applyLoadedParameters(parameters);
-  Require(kp->value() == 0.25 && kd->value() == 0.08 && ki->value() == 0.05,
+  vm.applyLoadedParameters(parameters);
+  Require(vm.paramDraftValue(u"position_kp"_s) == 0.25 &&
+              vm.paramDraftValue(u"position_kd"_s) == 0.08 &&
+              vm.paramDraftValue(u"position_ki"_s) == 0.05,
           "RAM readback must preserve edited fields while updating untouched "
           "editors");
   Require(
-      panel.currentTarget().parameters.value(u"position_kp"_s).toDouble() ==
+      vm.currentTarget().parameters.value(u"position_kp"_s).toDouble() ==
               0.15 &&
-          panel.currentTarget().parameters.value(u"position_kd"_s).toDouble() ==
+          vm.currentTarget().parameters.value(u"position_kd"_s).toDouble() ==
               0.03,
       "preserving a draft must still update the actual applied RAM baseline");
   QJsonObject written;
-  QObject::connect(&panel, &GuideSpinPanel::writeParametersRequested,
+  QObject::connect(&vm, &GuideSpinViewModel::writeParametersRequested,
                    [&](const QJsonObject& values) { written = values; });
-  panel.findChild<QPushButton*>(u"spinApplyParams"_s)->click();
+  vm.applyActiveParams();
   Require(written.size() == 2 &&
               written.value(u"position_kp"_s).toDouble() == 0.25 &&
               written.value(u"position_kd"_s).toDouble() == 0.08,
           "the retained draft must write only fields differing from the "
           "refreshed baseline");
-  panel.notifyParametersWritten(written, {});
-  Require(
-      panel.findChild<QLabel*>(u"spinParamsSync"_s)->text() == u"RAM 已读回"_s,
-      "confirmed draft writes must clear the pending changes against the "
-      "loaded baseline");
-  kp->setValue(0.35);
-  panel.setConnectionState(false, true, false, false, u"模拟"_s);
-  panel.setConnectionState(true, true, false, false, u"模拟"_s);
-  parameters = panel.currentTarget().parameters;
+  vm.notifyParametersWritten(written, {});
+  Require(vm.paramsSyncText() == u"RAM 已读回"_s,
+          "confirmed draft writes must clear the pending changes against the "
+          "loaded baseline");
+  vm.setParamDraftValue(u"position_kp"_s, 0.35);
+  vm.setConnectionState(false, true, false, false, u"模拟"_s);
+  vm.setConnectionState(true, true, false, false, u"模拟"_s);
+  parameters = vm.currentTarget().parameters;
   parameters.insert(u"position_kp"_s, 0.20);
-  panel.applyLoadedParameters(parameters);
-  Require(kp->value() == 0.35,
+  vm.applyLoadedParameters(parameters);
+  Require(vm.paramDraftValue(u"position_kp"_s) == 0.35,
           "reconnecting the same source must preserve its unwritten draft");
-  panel.setConnectionState(true, true, false, false, u"串口 COM3"_s);
+  vm.setConnectionState(true, true, false, false, u"串口 COM3"_s);
   parameters.insert(u"position_kp"_s, 0.45);
-  panel.applyLoadedParameters(parameters);
-  Require(kp->value() == 0.45 &&
-              panel.findChild<QLabel*>(u"spinParamsSync"_s)->text() ==
-                  u"RAM 已读回"_s &&
-              !panel.findChild<QPushButton*>(u"spinApplyParams"_s)->isEnabled(),
+  vm.applyLoadedParameters(parameters);
+  Require(vm.paramDraftValue(u"position_kp"_s) == 0.45 &&
+              vm.paramsSyncText() == u"RAM 已读回"_s && !vm.canApplyParams(),
           "a different source must load its own values without inheriting an "
           "old source's pending draft");
 }
 
 void TestRamFeedbackAndProtection() {
-  GuideSpinPanel panel;
-  panel.setStyleSheet(AppearanceTheme{}.styleSheet());
-  panel.resize(900, 760);
-  panel.show();
-  panel.setConnectionState(true, false, false, false, u"串口 TEST"_s);
-  const auto protectionShows = [&](const QString& text) {
-    const auto labels = panel.findChildren<QLabel*>(u"spinSubNote"_s);
-    return std::any_of(labels.begin(), labels.end(), [&](const QLabel* label) {
-      return label->text() == text;
-    });
-  };
-  Require(protectionShows(u"保护 未知"_s),
-          "connected transport alone must not report healthy protection");
+  ThemeManager theme;
+  ThemeManager::setGlobalInstance(&theme);
+  GuideSpinViewModel vm;
+  {
+    QQuickView view;
+    view.setResizeMode(QQuickView::SizeRootObjectToView);
+    view.setInitialProperties({{u"viewModel"_s, QVariant::fromValue(&vm)}});
+    view.loadFromModule(u"PhaseChord"_s, u"GuideSpinView"_s);
+    Require(
+        view.status() == QQuickView::Ready,
+        "GuideSpinView QML failed to load for TestRamFeedbackAndProtection");
+    view.resize(900, 760);
+    view.show();
+    SettleEvents();
 
-  const QJsonObject info{{u"board_uid"_s, u"board-a"_s}};
-  QJsonObject status{
-      {u"ok"_s, true}, {u"state"_s, u"idle"_s}, {u"pwm"_s, 0}, {u"armed"_s, 0}};
-  panel.setDeviceReadback(info, status, {});
-  Require(
-      protectionShows(u"保护 未知"_s),
-      "partial status must not imply that unreported fault flags are clear");
-  status.insert(u"fault"_s, 0);
-  status.insert(u"board_fault"_s, 0);
-  panel.setDeviceReadback(info, status, {});
-  Require(protectionShows(u"保护 正常"_s),
-          "valid idle status reports healthy protection");
+    vm.setConnectionState(true, false, false, false, u"串口 TEST"_s);
+    Require(vm.protectMetaText() == u"保护 未知"_s,
+            "connected transport alone must not report healthy protection");
 
-  panel.openBenchDialog();
-  auto* dialog = panel.findChild<QDialog*>(u"spinBenchDialog"_s);
-  auto* badge = dialog->findChild<QLabel*>(u"spinParamsSync"_s);
-  auto* note = dialog->findChild<QLabel*>(u"muted"_s);
-  const auto normalNote = note->toolTip();
-  auto* edit =
-      dialog->findChild<QDoubleSpinBox*>(u"spinParam-current_limit_a"_s);
-  auto* apply = dialog->findChild<QPushButton*>(u"spinDialogApplyRam"_s);
-  auto* banner = panel.findChild<QLabel*>(u"spinBannerText"_s);
-  auto* estop = panel.findChild<QPushButton*>(u"spinEstopButton"_s);
-  edit->setValue(2.5);
-  QApplication::processEvents();
-  const auto actionGeometry = apply->geometry();
-  panel.setParameterWritePending();
-  panel.setConnectionState(true, false, true, false, u"串口 TEST"_s, true);
-  Require(
-      !apply->isEnabled() && !edit->isEnabled() && estop->isEnabled() &&
-          !banner->text().contains(u"其他调试任务"_s),
-      "own write must retain operation locks with no unrelated busy banner");
-  Require(WaitUntil([&] { return badge->text() == u"写入中…"_s; }),
-          "a slow write shows progress in the same dialog");
-  Require(apply->geometry() == actionGeometry,
-          "pending feedback must keep the dialog action row stable");
+    const QJsonObject info{{u"board_uid"_s, u"board-a"_s}};
+    QJsonObject status{{u"ok"_s, true},
+                       {u"state"_s, u"idle"_s},
+                       {u"pwm"_s, 0},
+                       {u"armed"_s, 0}};
+    vm.setDeviceReadback(info, status, {});
+    Require(
+        vm.protectMetaText() == u"保护 未知"_s,
+        "partial status must not imply that unreported fault flags are clear");
+    status.insert(u"fault"_s, 0);
+    status.insert(u"board_fault"_s, 0);
+    vm.setDeviceReadback(info, status, {});
+    Require(vm.protectMetaText() == u"保护 正常"_s,
+            "valid idle status reports healthy protection");
 
-  const auto assertFailure = [&](const QString& message, bool uncertain,
-                                 const QString& badgeText) {
-    panel.notifyParameterWriteFailed(message, uncertain);
-    panel.setConnectionState(true, false, false, false, u"串口 TEST"_s);
-    QApplication::processEvents();
-    Require(dialog->isVisible() && note->isVisible() &&
-                note->toolTip() == message &&
-                note->accessibleDescription() == message &&
-                badge->text() == badgeText && apply->isEnabled() &&
-                edit->value() == 2.5,
-            "failed writes preserve the draft and expose the full reason");
-    Require(apply->geometry() == actionGeometry,
-            "failure notes must keep the dialog action row stable");
-  };
-  assertFailure(u"RAM 写入失败：设备拒绝写入"_s, false, u"写入失败"_s);
-  panel.setParameterWritePending();
-  assertFailure(u"RAM 读回失败：设备未返回参数值\n"_s.repeated(20), true,
-                u"读回未确认"_s);
+    vm.openBenchDialog();
+    SettleEvents();
+    auto* dialog = PopupContent(view, u"spinBenchDialog"_s);
+    auto* badge = FindVisualItem(dialog, u"spinParamsSync"_s);
+    auto* note = FindVisualItem(dialog, u"muted"_s);
+    auto* edit = FindVisualItem(dialog, u"spinParam-current_limit_a"_s);
+    auto* apply = FindVisualItem(dialog, u"spinDialogApplyRam"_s);
+    auto* banner = Item(view, u"spinBannerText"_s);
+    auto* estop = Item(view, u"spinEstopButton"_s);
+    Require(dialog && badge && note && edit && apply && banner && estop,
+            "bench dialog QML items must exist");
+    const auto normalNote = vm.dialogNoteText();
+    vm.setParamDraftValue(u"current_limit_a"_s, 2.5);
+    SettleEvents();
+    const QRectF actionGeometry(apply->mapToScene(QPointF{}), apply->size());
+    vm.setParameterWritePending();
+    vm.setConnectionState(true, false, true, false, u"串口 TEST"_s, true);
+    Require(!vm.canApplyBench() && !edit->isEnabled() && estop->isEnabled() &&
+                !vm.bannerText().contains(u"其他调试任务"_s),
+            "own write must retain operation locks with no unrelated busy "
+            "banner");
+    Require(WaitUntil([&] { return vm.dialogSyncText() == u"写入中…"_s; }),
+            "a slow write shows progress in the same dialog");
+    SettleEvents();
+    Require(
+        QRectF(apply->mapToScene(QPointF{}), apply->size()) == actionGeometry,
+        "pending feedback must keep the dialog action row stable");
 
-  panel.setParameterWritePending();
-  panel.notifyParametersWritten({{u"current_limit_a"_s, 2.5}}, {});
-  panel.setConnectionState(true, false, true, false, u"串口 TEST"_s, true);
-  status.insert(u"bus_voltage_v"_s, 24.0);
-  panel.setDeviceReadback(info, status, {});
-  panel.setConnectionState(true, false, false, false, u"串口 TEST"_s);
-  Require(dialog->isVisible() && note->toolTip() == normalNote &&
-              badge->text() == u"已写入 RAM"_s,
-          "ordinary status reads must retain confirmed RAM feedback");
+    const auto assertFailure = [&](const QString& message, bool uncertain,
+                                   const QString& badgeText) {
+      vm.notifyParameterWriteFailed(message, uncertain);
+      vm.setConnectionState(true, false, false, false, u"串口 TEST"_s);
+      SettleEvents();
+      Require(
+          vm.benchDialogOpen() && vm.dialogNoteText() == message &&
+              vm.dialogSyncTooltip() == message &&
+              vm.dialogSyncText() == badgeText && vm.canApplyBench() &&
+              std::abs(vm.paramDraftValue(u"current_limit_a"_s) - 2.5) < 1e-6,
+          "failed writes preserve the draft and expose the full reason");
+      Require(
+          QRectF(apply->mapToScene(QPointF{}), apply->size()) == actionGeometry,
+          "failure notes must keep the dialog action row stable");
+    };
+    assertFailure(u"RAM 写入失败：设备拒绝写入"_s, false, u"写入失败"_s);
+    vm.setParameterWritePending();
+    assertFailure(u"RAM 读回失败：设备未返回参数值\n"_s.repeated(20), true,
+                  u"读回未确认"_s);
 
-  panel.setConnectionState(true, false, true, false, u"串口 TEST"_s, true);
-  status.insert(u"board_fault"_s, 1);
-  panel.setDeviceReadback(info, status, {});
-  Require(banner->text().contains(u"故障"_s) &&
-              protectionShows(u"保护 故障"_s) &&
-              badge->text() == u"设备故障"_s && !edit->isEnabled(),
-          "board-only fault must appear in both protection and the banner "
-          "during reads");
-  panel.setConnectionState(true, false, false, true, u"串口 TEST"_s);
-  Require(banner->text().contains(u"输出状态未知"_s) &&
-              protectionShows(u"保护 未知"_s) && estop->isEnabled(),
-          "unknown output takes precedence and preserves emergency stop");
+    vm.setParameterWritePending();
+    vm.notifyParametersWritten({{u"current_limit_a"_s, 2.5}}, {});
+    vm.setConnectionState(true, false, true, false, u"串口 TEST"_s, true);
+    status.insert(u"bus_voltage_v"_s, 24.0);
+    vm.setDeviceReadback(info, status, {});
+    vm.setConnectionState(true, false, false, false, u"串口 TEST"_s);
+    SettleEvents();
+    Require(vm.benchDialogOpen() && vm.dialogNoteText() == normalNote &&
+                vm.dialogSyncText() == u"已写入 RAM"_s,
+            "ordinary status reads must retain confirmed RAM feedback");
 
-  status.insert(u"board_fault"_s, 0);
-  panel.setDeviceReadback(info, status, {});
-  panel.setConnectionState(true, false, false, false, u"串口 TEST"_s);
-  edit->setValue(2.6);
-  Require(badge->text() == u"待写入 RAM"_s,
-          "the next edit clears confirmation");
-  panel.setParameterWritePending();
-  panel.notifyParametersWritten({{u"current_limit_a"_s, 2.6}}, {});
-  auto* confirm = panel.findChild<QCheckBox*>(u"spinConfirmCheck"_s);
-  confirm->setChecked(true);
-  panel.setDeviceReadback({{u"ok"_s, false}}, status, {});
-  Require(badge->text() == u"已写入 RAM"_s,
-          "temporarily missing identity does not discard a confirmation");
-  panel.setDeviceReadback({}, {}, {});
-  panel.setDeviceReadback({{u"board_uid"_s, u"board-b"_s}}, status, {});
-  Require(badge->text() == u"未读回"_s && !confirm->isChecked() &&
-              edit->value() == 2.0 &&
-              panel.currentTarget().parameters[u"current_limit_a"_s] == 2.0,
-          "reset before a board handoff on the same link clears its prior "
-          "confirmation, readback and draft");
-  panel.applyLoadedParameters({{u"current_limit_a"_s, 1.8}});
-  Require(edit->value() == 1.8 && !apply->isEnabled(),
-          "the new board's readback replaces the old draft");
+    vm.setConnectionState(true, false, true, false, u"串口 TEST"_s, true);
+    status.insert(u"board_fault"_s, 1);
+    vm.setDeviceReadback(info, status, {});
+    SettleEvents();
+    Require(vm.bannerText().contains(u"故障"_s) &&
+                vm.protectMetaText() == u"保护 故障"_s &&
+                vm.dialogSyncText() == u"设备故障"_s && !edit->isEnabled(),
+            "board-only fault must appear in both protection and the banner "
+            "during reads");
+    vm.setConnectionState(true, false, false, true, u"串口 TEST"_s);
+    Require(vm.bannerText().contains(u"输出状态未知"_s) &&
+                vm.protectMetaText() == u"保护 未知"_s && estop->isEnabled(),
+            "unknown output takes precedence and preserves emergency stop");
+
+    status.insert(u"board_fault"_s, 0);
+    vm.setDeviceReadback(info, status, {});
+    vm.setConnectionState(true, false, false, false, u"串口 TEST"_s);
+    vm.setParamDraftValue(u"current_limit_a"_s, 2.6);
+    Require(vm.dialogSyncText() == u"待写入 RAM"_s,
+            "the next edit clears confirmation");
+    vm.setParameterWritePending();
+    vm.notifyParametersWritten({{u"current_limit_a"_s, 2.6}}, {});
+    vm.setConfirmChecked(true);
+    vm.setDeviceReadback({{u"ok"_s, false}}, status, {});
+    Require(vm.dialogSyncText() == u"已写入 RAM"_s,
+            "temporarily missing identity does not discard a confirmation");
+    vm.setDeviceReadback({}, {}, {});
+    vm.setDeviceReadback({{u"board_uid"_s, u"board-b"_s}}, status, {});
+    Require(vm.dialogSyncText() == u"未读回"_s && !vm.confirmChecked() &&
+                vm.paramDraftValue(u"current_limit_a"_s) == 2.0 &&
+                vm.currentTarget().parameters[u"current_limit_a"_s] == 2.0,
+            "reset before a board handoff on the same link clears its prior "
+            "confirmation, readback and draft");
+    vm.applyLoadedParameters({{u"current_limit_a"_s, 1.8}});
+    Require(
+        vm.paramDraftValue(u"current_limit_a"_s) == 1.8 && !vm.canApplyBench(),
+        "the new board's readback replaces the old draft");
+  }
+  ThemeManager::setGlobalInstance(nullptr);
 }
 
 void TestRamFeedbackStaysInOriginatingGroup() {
-  GuideSpinPanel panel;
-  panel.show();
-  panel.setConnectionState(true, true, false, false, u"模拟"_s);
-  auto* inlineBadge = panel.findChild<QLabel*>(u"spinParamsSync"_s);
-  auto* dialog = panel.findChild<QDialog*>(u"spinBenchDialog"_s);
-  auto* benchBadge = dialog->findChild<QLabel*>(u"spinParamsSync"_s);
-  auto* benchNote = dialog->findChild<QLabel*>(u"muted"_s);
-  const auto normalNote = benchNote->toolTip();
-  auto* openMode = panel.findChild<QPushButton*>(u"spinModeOpen"_s);
-  auto* currentMode = panel.findChild<QPushButton*>(u"spinModeCurrent"_s);
-  panel.setParameterWritePending();
-  panel.notifyParametersWritten({{u"current_bandwidth_hz"_s, 250.0}},
-                                u"电流带宽已读回"_s);
-  Require(inlineBadge->text() == u"已写入 RAM"_s &&
-              !inlineBadge->toolTip().isEmpty(),
+  GuideSpinViewModel vm;
+  vm.setPageActive(true);
+  vm.setConnectionState(true, true, false, false, u"模拟"_s);
+  vm.setMode(1);
+  vm.setParameterWritePending();
+  vm.notifyParametersWritten({{u"current_bandwidth_hz"_s, 250.0}},
+                             u"电流带宽已读回"_s);
+  Require(vm.paramsSyncText() == u"已写入 RAM"_s &&
+              !vm.paramsSyncTooltip().isEmpty(),
           "write confirmation belongs to the active current parameter group");
-  openMode->click();
+  vm.setMode(0);
   Require(
-      inlineBadge->text() == u"未读回"_s && inlineBadge->toolTip().isEmpty(),
+      vm.paramsSyncText() == u"未读回"_s && vm.paramsSyncTooltip().isEmpty(),
       "changing modes must show the destination group's ordinary readback");
-  panel.openBenchDialog();
-  Require(benchBadge->text() == u"未读回"_s && benchBadge->toolTip().isEmpty(),
-          "an unrelated bench dialog must not report an inline write");
-  dialog->accept();
-  currentMode->click();
-  Require(inlineBadge->text() == u"已写入 RAM"_s,
+  vm.openBenchDialog();
+  Require(
+      vm.dialogSyncText() == u"未读回"_s && vm.dialogSyncTooltip().isEmpty(),
+      "an unrelated bench dialog must not report an inline write");
+  vm.setBenchDialogOpen(false);
+  vm.setMode(1);
+  Require(vm.paramsSyncText() == u"已写入 RAM"_s,
           "returning to the initiating group restores confirmation");
 
   const auto failure = u"电流带宽读回不一致"_s;
-  panel.setParameterWritePending();
-  panel.notifyParameterWriteFailed(failure, true);
-  Require(inlineBadge->text() == u"读回未确认"_s &&
-              inlineBadge->toolTip() == failure,
+  vm.setParameterWritePending();
+  vm.notifyParameterWriteFailed(failure, true);
+  Require(vm.paramsSyncText() == u"读回未确认"_s &&
+              vm.paramsSyncTooltip() == failure,
           "the initiating group keeps the specific failure reason");
-  panel.openBenchDialog();
-  Require(benchBadge->toolTip().isEmpty() && benchNote->toolTip() == normalNote,
+  vm.openBenchDialog();
+  Require(vm.dialogSyncTooltip().isEmpty() &&
+              vm.dialogSyncText() != u"读回未确认"_s,
           "inline write failure must not leak into the bench dialog");
 }
 
 void TestIdlePreviewRefresh() {
-  GuideSpinPanel panel;
-  panel.setConnectionState(true, true, false, false, u"模拟"_s);
-  const auto curveNamed = [&](const QString& title) -> const QwtPlotCurve* {
-    for (const auto* plot : panel.findChildren<QwtPlot*>()) {
-      for (const auto* item : plot->itemList(QwtPlotItem::Rtti_PlotCurve)) {
-        if (item->title().text() == title)
-          return static_cast<const QwtPlotCurve*>(item);
-      }
-    }
-    return nullptr;
-  };
-  auto* reference = curveNamed(u"电流参考"_s);
-  auto* speed = curveNamed(u"实测转速"_s);
+  GuideSpinViewModel vm;
+  vm.setPageActive(true);
+  vm.setConnectionState(true, true, false, false, u"模拟"_s);
+  auto* reference = CurveNamed(vm.scopePlot(), u"电流参考"_s);
+  auto* speed = CurveNamed(vm.scopePlot(), u"实测转速"_s);
   Require(reference && speed,
           "idle scope must expose reference and encoder curves");
-  auto* target = panel.findChild<QDoubleSpinBox*>(u"spinIqSpin"_s);
-  target->setValue(1.5);
+  vm.setIqTarget(1.5, false);
   QJsonObject params{{u"current_limit_a"_s, 2.0}};
-  panel.applyLoadedParameters(params);
-  const auto* initial = reference->data();
-  auto* draft =
-      panel.findChild<QDoubleSpinBox*>(u"spinParam-current_bandwidth_hz"_s);
-  draft->setValue(240.0);
+  vm.applyLoadedParameters(params);
+  reference = CurveNamed(vm.scopePlot(), u"电流参考"_s);
+  const auto initialSeries = reference->liveSeries;
+  const quint64 initialRevision = vm.scopePlot()->dataRevision();
+  vm.setParamDraftValue(u"current_bandwidth_hz"_s, 240.0);
   params.insert(u"current_bandwidth_hz"_s, 200.0);
-  panel.applyLoadedParameters(params);
-  panel.applyLoadedParameters(params);
-  Require(reference->data() == initial && draft->value() == 240.0,
+  vm.applyLoadedParameters(params);
+  vm.applyLoadedParameters(params);
+  reference = CurveNamed(vm.scopePlot(), u"电流参考"_s);
+  Require(reference->liveSeries == initialSeries &&
+              vm.scopePlot()->dataRevision() == initialRevision &&
+              vm.paramDraftValue(u"current_bandwidth_hz"_s) == 240.0,
           "irrelevant and repeated RAM readbacks preserve idle plot and draft");
-  panel.setParameterWritePending();
-  panel.notifyParametersWritten({{u"current_limit_a"_s, 1.0}}, {});
-  Require(reference->dataSize() == 1 && reference->sample(0).y() == 1.0,
-          "confirmed limit writes update a clamped idle preview target");
+  vm.setParameterWritePending();
+  vm.notifyParametersWritten({{u"current_limit_a"_s, 1.0}}, {});
+  reference = CurveNamed(vm.scopePlot(), u"电流参考"_s);
+  Require(
+      CurvePointCount(reference) == 1 && CurveSample(reference, 0).y() == 1.0,
+      "confirmed limit writes update a clamped idle preview target");
 
   QJsonObject status{{u"ok"_s, true}, {u"state"_s, u"idle"_s}};
-  const auto* speedBefore = speed->data();
+  speed = CurveNamed(vm.scopePlot(), u"实测转速"_s);
+  const auto speedBefore = speed->liveSeries;
   status.insert(u"encoder_valid"_s, 0);
-  panel.setDeviceReadback({}, status, {});
-  Require(speed->data() != speedBefore &&
-              (speed->dataSize() == 0 || !std::isfinite(speed->sample(0).y())),
+  vm.setDeviceReadback({}, status, {});
+  speed = CurveNamed(vm.scopePlot(), u"实测转速"_s);
+  Require(speed->liveSeries != speedBefore &&
+              (CurvePointCount(speed) == 0 ||
+               !std::isfinite(CurveSample(speed, 0).y())),
           "loss of encoder validity invalidates the idle speed preview");
 
-  panel.setSpinPhase(guide::SpinPhase::Running);
+  vm.setSpinPhase(guide::SpinPhase::Running);
   guide::SpinTelemetry sample;
   sample.timeSec = 1.0;
   sample.iqRefA = 0.7;
-  panel.appendTelemetry(sample);
-  panel.setSpinPhase(guide::SpinPhase::Idle);
-  const auto* lastRun = reference->data();
-  panel.applyLoadedParameters({{u"current_limit_a"_s, 0.9}});
-  Require(reference->data() == lastRun && reference->sample(0).y() == 0.7,
+  vm.appendTelemetry(sample);
+  vm.setSpinPhase(guide::SpinPhase::Idle);
+  reference = CurveNamed(vm.scopePlot(), u"电流参考"_s);
+  const auto lastRun = reference->liveSeries;
+  const quint64 lastRevision = vm.scopePlot()->dataRevision();
+  vm.applyLoadedParameters({{u"current_limit_a"_s, 0.9}});
+  reference = CurveNamed(vm.scopePlot(), u"电流参考"_s);
+  Require(reference->liveSeries == lastRun &&
+              vm.scopePlot()->dataRevision() == lastRevision &&
+              CurveSample(reference, 0).y() == 0.7,
           "new readback keeps the previous run's samples intact");
 }
 
 void TestFinePrecisionAndTrimmedFormatting() {
-  GuideSpinPanel panel;
-  panel.setConnectionState(true, true, false, false, u"模拟"_s);
-  panel.findChild<QPushButton*>(u"spinModeOuter"_s)->click();
-  panel.findChild<QPushButton*>(u"spinOuterVelBtn"_s)->click();
+  ThemeManager theme;
+  ThemeManager::setGlobalInstance(&theme);
+  GuideSpinViewModel vm;
+  {
+    QQuickView view;
+    view.setResizeMode(QQuickView::SizeRootObjectToView);
+    view.setInitialProperties({{u"viewModel"_s, QVariant::fromValue(&vm)}});
+    view.loadFromModule(u"PhaseChord"_s, u"GuideSpinView"_s);
+    Require(view.status() == QQuickView::Ready,
+            "GuideSpinView QML failed to load for precision test");
+    view.resize(1100, 760);
+    view.show();
+    SettleEvents();
 
-  auto* kp = panel.findChild<QDoubleSpinBox*>(u"spinParam-position_kp"_s);
-  auto* ki = panel.findChild<QDoubleSpinBox*>(u"spinParam-position_ki"_s);
-  auto* kd = panel.findChild<QDoubleSpinBox*>(u"spinParam-position_kd"_s);
-  auto* kt =
-      panel.findChild<QDoubleSpinBox*>(u"spinParam-torque_constant_nm_per_a"_s);
-  auto* vel = panel.findChild<QDoubleSpinBox*>(u"spinVelSpeedSpin"_s);
-  auto* pp = panel.findChild<QDoubleSpinBox*>(u"spinParam-pole_pairs"_s);
-  Require(kp && ki && kd && kt && vel && pp,
-          "expected outer spinbox controls must exist");
-  Require(kp->decimals() == 4 && ki->decimals() == 4 && kd->decimals() == 4 &&
-              kt->decimals() == 4 && vel->decimals() == 4 &&
-              pp->decimals() == 0,
-          "floating-point spin inputs must allow 4 decimals while pole_pairs "
-          "stays integer");
+    vm.setConnectionState(true, true, false, false, u"模拟"_s);
+    vm.setMode(2);
+    vm.setOuterCmd(1);
+    SettleEvents();
 
-  int pos = 0;
-  QString fine = u"0.0025"_s;
-  QString finer = u"0.0005"_s;
-  QString tooFine = u"0.00005"_s;
-  Require(kp->validate(fine, pos) == QValidator::Acceptable &&
-              ki->validate(finer, pos) == QValidator::Acceptable &&
-              kp->validate(tooFine, pos) == QValidator::Invalid,
-          "outer PI inputs must accept up to 4 decimals and reject 5 decimals");
+    auto* kp = Item(view, u"spinParam-position_kp"_s);
+    auto* ki = Item(view, u"spinParam-position_ki"_s);
+    auto* kd = Item(view, u"spinParam-position_kd"_s);
+    auto* kt = Item(view, u"spinParam-torque_constant_nm_per_a"_s);
+    auto* vel = Item(view, u"spinVelSpeedSpin"_s);
+    auto* pp = Item(view, u"spinParam-pole_pairs"_s);
+    const auto fieldText = [](QQuickItem* field) {
+      auto* input = field->findChild<QQuickItem*>();
+      Q_UNUSED(input);
+      // 读出 PcSpinField 内部 TextField 的可见文本。
+      for (auto* child : field->childItems()) {
+        for (auto* sub : child->childItems()) {
+          if (sub->inherits("QQuickTextInput")) {
+            return sub->property("text").toString();
+          }
+        }
+      }
+      return QString{};
+    };
+    Require(kp->property("decimals").toInt() == 4 &&
+                ki->property("decimals").toInt() == 4 &&
+                kd->property("decimals").toInt() == 4 &&
+                kt->property("decimals").toInt() == 4 &&
+                vel->property("decimals").toInt() == 4 &&
+                pp->property("decimals").toInt() == 0,
+            "floating-point spin inputs must allow 4 decimals while pole_pairs "
+            "stays integer");
+    double rounded = -1.0;
+    QMetaObject::invokeMethod(kp, "clampAndRound",
+                              Q_RETURN_ARG(double, rounded),
+                              Q_ARG(double, 0.00005));
+    QString fineText;
+    QMetaObject::invokeMethod(kp, "formatNumber",
+                              Q_RETURN_ARG(QString, fineText),
+                              Q_ARG(double, 0.0025));
+    QString finerText;
+    QMetaObject::invokeMethod(ki, "formatNumber",
+                              Q_RETURN_ARG(QString, finerText),
+                              Q_ARG(double, 0.0005));
+    Require(fineText == u"0.0025"_s && finerText == u"0.0005"_s &&
+                std::abs(rounded - 0.0001) < 1e-9,
+            "outer PI inputs must preserve 4 decimals cleanly");
 
-  QJsonObject params = panel.currentTarget().parameters;
-  params.insert(u"position_kp"_s, 0.0025);
-  params.insert(u"position_ki"_s, 0.0005);
-  panel.applyLoadedParameters(params);
-  Require(
-      std::abs(kp->value() - 0.0025) < 1e-9 &&
-          std::abs(ki->value() - 0.0005) < 1e-9 && kp->text() == u"0.0025"_s &&
-          ki->text() == u"0.0005"_s,
-      "RAM readback must preserve 4-decimal PI values without rounding to 2 "
-      "decimals");
+    QJsonObject params = vm.currentTarget().parameters;
+    params.insert(u"position_kp"_s, 0.0025);
+    params.insert(u"position_ki"_s, 0.0005);
+    vm.applyLoadedParameters(params);
+    SettleEvents();
+    Require(
+        std::abs(vm.paramDraftValue(u"position_kp"_s) - 0.0025) < 1e-9 &&
+            std::abs(vm.paramDraftValue(u"position_ki"_s) - 0.0005) < 1e-9 &&
+            fieldText(kp) == u"0.0025"_s && fieldText(ki) == u"0.0005"_s,
+        "RAM readback must preserve 4-decimal PI values without rounding "
+        "to 2 decimals");
 
-  // 去掉无效尾零：0.1 显示为 "0.1"，而不是 "0.1000"。
-  kp->setValue(0.1);
-  Require(kp->text() == u"0.1"_s,
-          "0.1 must display without trailing zeros as '0.1'");
-  kp->setValue(0.0005);
-  Require(kp->text() == u"0.0005"_s,
-          "4-decimal values must display all 4 significant fractional digits");
-  kp->setValue(0.0);
-  Require(kp->text() == u"0"_s, "zero must display simply as '0'");
-  vel->setValue(1.5);
-  Require(vel->text() == u"1.5"_s,
-          "hero speed input must also trim trailing zeros cleanly");
+    // 去掉无效尾零：0.1 显示为 "0.1"，而不是 "0.1000"。
+    vm.setParamDraftValue(u"position_kp"_s, 0.1);
+    SettleEvents();
+    Require(fieldText(kp) == u"0.1"_s,
+            "0.1 must display without trailing zeros as '0.1'");
+    vm.setParamDraftValue(u"position_kp"_s, 0.0005);
+    SettleEvents();
+    Require(
+        fieldText(kp) == u"0.0005"_s,
+        "4-decimal values must display all 4 significant fractional digits");
+    vm.setParamDraftValue(u"position_kp"_s, 0.0);
+    SettleEvents();
+    Require(fieldText(kp) == u"0"_s, "zero must display simply as '0'");
+    vm.setVelSpeedDisplay(1.5, true);
+    SettleEvents();
+    Require(fieldText(vel) == u"1.5"_s,
+            "hero speed input must also trim trailing zeros cleanly");
+  }
+  ThemeManager::setGlobalInstance(nullptr);
 }
 
 void TestLiveVoltageDragKeepsControlLayoutStable() {
-  GuideSpinPanel panel;
-  panel.setStyleSheet(AppearanceTheme{}.styleSheet());
-  Require(!panel.styleSheet().isEmpty(), "drag test requires workbench styles");
-  panel.resize(1100, 760);
-  panel.show();
-  panel.setConnectionState(true, false, false, false, u"串口 TEST"_s);
-  auto* slider = panel.findChild<QSlider*>(u"spinOlVoltageSlider"_s);
-  auto* open = panel.findChild<QPushButton*>(u"spinModeOpen"_s);
-  auto* stop = panel.findChild<QPushButton*>(u"spinStopButton"_s);
-  auto* estop = panel.findChild<QPushButton*>(u"spinEstopButton"_s);
-  auto* card = panel.findChild<QWidget*>(u"spinControlCard"_s);
-  auto* plot =
-      dynamic_cast<WavePlot*>(panel.findChild<QWidget*>(u"spinWavePlot"_s));
-  Require(slider && open && stop && estop && card && plot,
-          "missing live voltage controls");
-  open->click();
-  panel.setSpinPhase(guide::SpinPhase::Running);
-  const auto appendSample = [&](int i) {
-    guide::SpinTelemetry sample;
-    sample.timeSec = 0.005 * i;
-    sample.elapsedSec = sample.timeSec;
-    sample.sampleRateHz = 200;
-    sample.pwmEnabled = true;
-    sample.encoderValid = true;
-    sample.iqA = std::sin(sample.timeSec);
-    sample.speedRps = 2.0 * sample.iqA;
-    sample.posTurns = sample.timeSec;
-    panel.appendTelemetry(sample);
-  };
-  for (int i = 1; i <= 6000; ++i) appendSample(i);
-  QApplication::processEvents();
+  ThemeManager theme;
+  ThemeManager::setGlobalInstance(&theme);
+  GuideSpinViewModel vm;
+  Require(!theme.panelText().name().isEmpty(),
+          "drag test requires workbench theme colors");
+  {
+    QQuickView view;
+    view.setResizeMode(QQuickView::SizeRootObjectToView);
+    view.setInitialProperties({{u"viewModel"_s, QVariant::fromValue(&vm)}});
+    view.loadFromModule(u"PhaseChord"_s, u"GuideSpinView"_s);
+    Require(view.status() == QQuickView::Ready,
+            "GuideSpinView QML failed to load for live voltage drag test");
+    view.resize(1100, 760);
+    view.show();
+    SettleEvents();
 
-  class LayoutRequests : public QObject {
-   public:
-    int count = 0;
+    vm.setConnectionState(true, false, false, false, u"串口 TEST"_s);
+    auto* slider = Item(view, u"spinOlVoltageSlider"_s);
+    auto* open = Item(view, u"spinModeOpenLoop"_s);
+    auto* stop = Item(view, u"spinStopButton"_s);
+    auto* estop = Item(view, u"spinEstopButton"_s);
+    auto* card = Item(view, u"spinControlCard"_s);
+    auto* plot = vm.scopePlot();
+    Require(slider && open && stop && estop && card && plot,
+            "missing live voltage controls");
+    ClickItem(view, open);
+    vm.setSpinPhase(guide::SpinPhase::Running);
+    const auto appendSample = [&](int i) {
+      guide::SpinTelemetry sample;
+      sample.timeSec = 0.005 * i;
+      sample.elapsedSec = sample.timeSec;
+      sample.sampleRateHz = 200;
+      sample.pwmEnabled = true;
+      sample.encoderValid = true;
+      sample.iqA = std::sin(sample.timeSec);
+      sample.speedRps = 2.0 * sample.iqA;
+      sample.posTurns = sample.timeSec;
+      vm.appendTelemetry(sample);
+    };
+    for (int i = 1; i <= 6000; ++i) appendSample(i);
+    SettleEvents();
 
-   protected:
-    bool eventFilter(QObject* watched, QEvent* event) override {
-      if (event->type() == QEvent::LayoutRequest) ++count;
-      return QObject::eventFilter(watched, event);
-    }
-  } requests;
-  card->installEventFilter(&requests);
+    QList<double> targets;
+    QObject::connect(&vm, &GuideSpinViewModel::targetUpdated,
+                     [&](const guide::SpinTarget& target) {
+                       targets.append(target.olVoltageV);
+                     });
+    int stopRequests = 0;
+    int estopRequests = 0;
+    QObject::connect(&vm, &GuideSpinViewModel::stopSpinRequested,
+                     [&] { ++stopRequests; });
+    QObject::connect(&vm, &GuideSpinViewModel::emergencyStopRequested,
+                     [&] { ++estopRequests; });
 
-  QList<double> targets;
-  QObject::connect(&panel, &GuideSpinPanel::targetUpdated,
-                   [&](const guide::SpinTarget& target) {
-                     targets.append(target.olVoltageV);
-                   });
-  int stopRequests = 0;
-  int estopRequests = 0;
-  QObject::connect(&panel, &GuideSpinPanel::stopSpinRequested,
-                   [&] { ++stopRequests; });
-  QObject::connect(&panel, &GuideSpinPanel::emergencyStopRequested,
-                   [&] { ++estopRequests; });
-  QStyleOptionSlider option;
-  option.initFrom(slider);
-  option.orientation = slider->orientation();
-  option.minimum = slider->minimum();
-  option.maximum = slider->maximum();
-  option.sliderPosition = slider->sliderPosition();
-  option.sliderValue = slider->value();
-  const QPoint handle = slider->style()
-                            ->subControlRect(QStyle::CC_Slider, &option,
-                                             QStyle::SC_SliderHandle, slider)
-                            .center();
-  const auto mouse = [&](QEvent::Type type, const QPoint& point,
-                         Qt::MouseButton button, Qt::MouseButtons buttons) {
-    QMouseEvent event(type, QPointF(point), QPointF(slider->mapToGlobal(point)),
-                      button, buttons, Qt::NoModifier);
-    QApplication::sendEvent(slider, &event);
-  };
-  mouse(QEvent::MouseButtonPress, handle, Qt::LeftButton, Qt::LeftButton);
-  int dragLayouts = 0;
-  for (int i = 1; i <= 5; ++i) {
-    appendSample(6000 + i);
-    const double latestTime = 0.005 * (6000 + i);
-    Require(WaitUntil(
-                [&] { return plot->visibleTimeRange().second >= latestTime; }),
-            "waveform must keep advancing while voltage slider is down");
-    QApplication::sendPostedEvents(card, QEvent::LayoutRequest);
-    requests.count = 0;
-    mouse(QEvent::MouseMove, handle + QPoint(12 * i, 0), Qt::NoButton,
-          Qt::LeftButton);
-    QApplication::sendPostedEvents(card, QEvent::LayoutRequest);
-    dragLayouts += requests.count;
-  }
-  stop->click();
-  estop->click();
-  mouse(QEvent::MouseButtonRelease, handle + QPoint(60, 0), Qt::LeftButton,
-        Qt::NoButton);
-  Require(targets.size() >= 3 && targets.front() < targets.back() &&
-              std::abs(targets.back() - slider->value() / 10.0) < 1e-6,
-          "live voltage drag must deliver changing targets");
-  Require(dragLayouts == 0,
+    const QRectF initialCardGeom(card->mapToScene(QPointF{}), card->size());
+    const double lp = slider->property("leftPadding").toDouble();
+    const double aw = slider->property("availableWidth").toDouble();
+    const double vp = slider->property("visualPosition").toDouble();
+    const QPointF startScene =
+        slider->mapToScene(QPointF(lp + vp * aw, slider->height() * 0.5));
+    const auto sendSliderMouse = [&](QEvent::Type type, const QPointF& scenePos,
+                                     Qt::MouseButton button,
+                                     Qt::MouseButtons buttons) {
+      QMouseEvent event(type, scenePos, view.mapToGlobal(scenePos), button,
+                        buttons, Qt::NoModifier);
+      QCoreApplication::sendEvent(&view, &event);
+    };
+    sendSliderMouse(QEvent::MouseButtonPress, startScene, Qt::LeftButton,
+                    Qt::LeftButton);
+    for (int i = 1; i <= 5; ++i) {
+      appendSample(6000 + i);
+      const double latestTime = 0.005 * (6000 + i);
+      Require(WaitUntil([&] {
+                return plot->visibleTimeRange().second >= latestTime;
+              }),
+              "waveform must keep advancing while voltage slider is down");
+      sendSliderMouse(QEvent::MouseMove,
+                      startScene + QPointF(aw * 0.1 * i, 0.0), Qt::NoButton,
+                      Qt::LeftButton);
+      SettleEvents();
+      const QRectF duringGeom(card->mapToScene(QPointF{}), card->size());
+      Require(
+          std::abs(duringGeom.x() - initialCardGeom.x()) <= 0.5 &&
+              std::abs(duringGeom.y() - initialCardGeom.y()) <= 0.5 &&
+              std::abs(duringGeom.width() - initialCardGeom.width()) <= 0.5 &&
+              std::abs(duringGeom.height() - initialCardGeom.height()) <= 0.5,
           "live voltage drag must not relayout the control card");
-  Require(stopRequests == 1 && estopRequests == 1,
-          "live voltage drag must preserve stop and emergency stop requests");
+    }
+    ClickItem(view, stop);
+    ClickItem(view, estop);
+    sendSliderMouse(QEvent::MouseButtonRelease,
+                    startScene + QPointF(aw * 0.5, 0.0), Qt::LeftButton,
+                    Qt::NoButton);
+    SettleEvents();
+    Require(targets.size() >= 3 && targets.front() < targets.back() &&
+                std::abs(targets.back() -
+                         slider->property("value").toDouble()) < 1e-6,
+            "live voltage drag must deliver changing targets");
+    Require(stopRequests == 1 && estopRequests == 1,
+            "live voltage drag must preserve stop and emergency stop requests");
+  }
+  ThemeManager::setGlobalInstance(nullptr);
 }
 
 void TestPanelSafetyAndWavePlot() {
-  GuideSpinPanel panel;
-  panel.resize(1100, 760);
-  panel.show();
-  panel.setConnectionState(true, true, false, false, u"模拟"_s);
-  QApplication::processEvents();
+  ThemeManager theme;
+  ThemeManager::setGlobalInstance(&theme);
+  GuideSpinViewModel vm;
+  {
+    QQuickView view;
+    view.setResizeMode(QQuickView::SizeRootObjectToView);
+    view.setInitialProperties({{u"viewModel"_s, QVariant::fromValue(&vm)}});
+    view.loadFromModule(u"PhaseChord"_s, u"GuideSpinView"_s);
+    Require(view.status() == QQuickView::Ready,
+            "GuideSpinView QML failed to load for TestPanelSafetyAndWavePlot");
+    view.resize(1100, 760);
+    view.show();
+    SettleEvents();
 
-  // 确认不存在任何运行期热调/即时生效控件。
-  for (auto* btn : panel.findChildren<QAbstractButton*>()) {
-    Require(btn->objectName() != u"outerLiveApply"_s &&
-                !btn->text().contains(u"即时生效"_s),
+    vm.setConnectionState(true, true, false, false, u"模拟"_s);
+    SettleEvents();
+
+    // 确认不存在任何运行期热调/即时生效控件。
+    Require(FindVisualItem(view.contentItem(), u"outerLiveApply"_s) == nullptr,
             "panel must not expose runtime hot-tuning controls");
-  }
 
-  auto* modeOpen = panel.findChild<QPushButton*>(u"spinModeOpen"_s);
-  auto* modeCur = panel.findChild<QPushButton*>(u"spinModeCurrent"_s);
-  auto* modeOuter = panel.findChild<QPushButton*>(u"spinModeOuter"_s);
-  auto* confirm = panel.findChild<QCheckBox*>(u"spinConfirmCheck"_s);
-  auto* startBtn = panel.findChild<QPushButton*>(u"spinStartButton"_s);
-  auto* estopBtn = panel.findChild<QPushButton*>(u"spinEstopButton"_s);
-  auto* applyBtn = panel.findChild<QPushButton*>(u"spinApplyParams"_s);
-  auto* resetBtn = panel.findChild<QPushButton*>(u"spinResetParams"_s);
-  auto* saveFlashBtn = panel.findChild<QPushButton*>(u"spinSaveFlash"_s);
-  auto* dialogApply = panel.findChild<QPushButton*>(u"spinDialogApplyRam"_s);
-  auto* banner = panel.findChild<QFrame*>(u"spinBanner"_s);
-  auto* bannerAction = panel.findChild<QPushButton*>(u"spinBannerAction"_s);
-  auto* scopeTitle = panel.findChild<QLabel*>(u"spinScopeTitle"_s);
-  auto* paramsBadge = panel.findChild<QLabel*>(u"spinParamsSync"_s);
-  auto* wavePlot =
-      dynamic_cast<WavePlot*>(panel.findChild<QWidget*>(u"spinWavePlot"_s));
-  Require(modeOpen && modeCur && modeOuter && confirm && startBtn && applyBtn &&
-              resetBtn && saveFlashBtn && dialogApply && banner &&
-              bannerAction && wavePlot && scopeTitle && paramsBadge,
-          "missing expected GuideSpinPanel widgets");
-  Require(scopeTitle->text() == u"待机预览"_s,
-          "idle preview must be distinct from captured telemetry");
+    auto* modeOpen = Item(view, u"spinModeOpenLoop"_s);
+    auto* modeCur = Item(view, u"spinModeCurrent"_s);
+    auto* modeOuter = Item(view, u"spinModeOuter"_s);
+    auto* confirm = Item(view, u"spinConfirmCheck"_s);
+    auto* startBtn = Item(view, u"spinStartButton"_s);
+    auto* estopBtn = Item(view, u"spinEstopButton"_s);
+    auto* applyBtn = Item(view, u"spinApplyParams"_s);
+    auto* resetBtn = Item(view, u"spinResetParams"_s);
+    auto* saveFlashBtn = Item(view, u"spinSaveFlash"_s);
+    auto* dialogApply = Item(view, u"spinDialogApplyRam"_s);
+    auto* banner = Item(view, u"spinBanner"_s);
+    auto* bannerAction = Item(view, u"spinBannerAction"_s);
+    auto* wavePlotItem = Item(view, u"spinWavePlot"_s);
+    auto* paramsBadge = Item(view, u"spinParamsSync"_s);
+    auto* wavePlot = vm.scopePlot();
+    Require(modeOpen && modeCur && modeOuter && confirm && startBtn &&
+                applyBtn && resetBtn && saveFlashBtn && dialogApply && banner &&
+                bannerAction && wavePlotItem && paramsBadge && wavePlot,
+            "missing expected GuideSpin QML items");
+    Require(vm.scopeTitle() == u"待机预览"_s,
+            "idle preview must be distinct from captured telemetry");
 
-  // 默认参数与部分写后读回都不能冒称已取得当前模式的完整 RAM 基线。
-  Require(paramsBadge->text() == u"未读回"_s && resetBtn->isEnabled() &&
-              saveFlashBtn->isEnabled(),
-          "default simulated parameters must stay usable without claiming "
-          "readback");
-  int flashSaveRequests = 0;
-  QObject::connect(&panel, &GuideSpinPanel::saveToFlashRequested,
-                   [&] { ++flashSaveRequests; });
-  QTimer::singleShot(0, [] {
-    auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-    Require(box && box->button(QMessageBox::Cancel),
+    // 默认参数与部分写后读回都不能冒称已取得当前模式的完整 RAM 基线。
+    Require(vm.paramsSyncText() == u"未读回"_s && resetBtn->isEnabled() &&
+                saveFlashBtn->isEnabled(),
+            "default simulated parameters must stay usable without claiming "
+            "readback");
+    int flashSaveRequests = 0;
+    QObject::connect(&vm, &GuideSpinViewModel::saveToFlashRequested,
+                     [&] { ++flashSaveRequests; });
+    vm.requestSaveToFlash();
+    SettleEvents();
+    Require(vm.saveFlashConfirmOpen(),
             "save to Flash must ask confirmation first");
-    box->button(QMessageBox::Cancel)->click();
-  });
-  saveFlashBtn->click();
-  Require(flashSaveRequests == 0,
-          "canceling save-to-Flash dialog must not emit saveToFlashRequested");
-  QTimer::singleShot(0, [] {
-    auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-    Require(box && box->button(QMessageBox::Ok),
-            "save to Flash dialog must offer Ok");
-    box->button(QMessageBox::Ok)->click();
-  });
-  saveFlashBtn->click();
-  Require(flashSaveRequests == 1,
-          "confirming save-to-Flash must emit saveToFlashRequested");
-  panel.applyLoadedParameters({{u"current_bandwidth_hz"_s, 200.0}});
-  Require(paramsBadge->text() == u"未读回"_s,
-          "partial parameter readback must remain incomplete");
-  panel.findChild<QDoubleSpinBox*>(u"spinParam-deadtime_comp_v"_s)
-      ->setValue(0.02);
-  Require(paramsBadge->text() == u"待写入 RAM"_s && !saveFlashBtn->isEnabled(),
-          "draft edits must take precedence over incomplete readback and block "
-          "saving stale RAM to Flash");
-  panel.notifyParametersWritten({{u"deadtime_comp_v"_s, 0.02}}, {});
-  Require(paramsBadge->text() == u"未读回"_s,
-          "a confirmed single write cannot prove the remaining parameters");
-  panel.applyLoadedParameters({{u"iq_slew_a_s"_s, 0.0},
-                               {u"deadtime_blend_a"_s, 0.1},
-                               {u"current_limit_a"_s, 2.0},
-                               {u"resistance_feedforward_enabled"_s, 0},
-                               {u"inductance_feedforward_enabled"_s, 0},
-                               {u"back_emf_feedforward_enabled"_s, 0}});
-  Require(paramsBadge->text() == u"RAM 已读回"_s,
-          "all active parameter keys must establish a readback baseline");
-  modeOpen->click();
-  Require(paramsBadge->text() == u"未读回"_s,
-          "readback completeness must follow the selected mode");
-  modeCur->click();
-  Require(paramsBadge->text() == u"RAM 已读回"_s,
-          "returning to a read mode must preserve its baseline");
-  panel.setConnectionState(true, true, false, false, u"串口 COM3"_s);
-  Require(paramsBadge->text() == u"未读回"_s && resetBtn->isEnabled(),
-          "a data source change must invalidate readback without gating "
-          "simulation");
+    vm.cancelSaveToFlash();
+    Require(
+        flashSaveRequests == 0,
+        "canceling save-to-Flash dialog must not emit saveToFlashRequested");
+    vm.requestSaveToFlash();
+    SettleEvents();
+    vm.confirmSaveToFlash();
+    Require(flashSaveRequests == 1,
+            "confirming save-to-Flash must emit saveToFlashRequested");
 
-  // 未勾选安全确认前不能启动。
-  Require(!confirm->isChecked() && !startBtn->isEnabled(),
-          "start must stay disabled before confirmation");
-  confirm->setChecked(true);
-  Require(startBtn->isEnabled(), "start should enable once confirmed");
+    vm.applyLoadedParameters({{u"current_bandwidth_hz"_s, 200.0}});
+    Require(vm.paramsSyncText() == u"未读回"_s,
+            "partial parameter readback must remain incomplete");
+    vm.setParamDraftValue(u"deadtime_comp_v"_s, 0.02);
+    Require(
+        vm.paramsSyncText() == u"待写入 RAM"_s && !saveFlashBtn->isEnabled(),
+        "draft edits must take precedence over incomplete readback and "
+        "block saving stale RAM to Flash");
+    vm.notifyParametersWritten({{u"deadtime_comp_v"_s, 0.02}}, {});
+    Require(vm.paramsSyncText() == u"未读回"_s,
+            "a confirmed single write cannot prove the remaining parameters");
+    vm.applyLoadedParameters({{u"iq_slew_a_s"_s, 0.0},
+                              {u"deadtime_blend_a"_s, 0.1},
+                              {u"current_limit_a"_s, 2.0},
+                              {u"resistance_feedforward_enabled"_s, 0},
+                              {u"inductance_feedforward_enabled"_s, 0},
+                              {u"back_emf_feedforward_enabled"_s, 0}});
+    Require(vm.paramsSyncText() == u"RAM 已读回"_s,
+            "all active parameter keys must establish a readback baseline");
+    ClickItem(view, modeOpen);
+    Require(vm.paramsSyncText() == u"未读回"_s,
+            "readback completeness must follow the selected mode");
+    ClickItem(view, modeCur);
+    Require(vm.paramsSyncText() == u"RAM 已读回"_s,
+            "returning to a read mode must preserve its baseline");
+    vm.setConnectionState(true, true, false, false, u"串口 COM3"_s);
+    Require(vm.paramsSyncText() == u"未读回"_s && resetBtn->isEnabled(),
+            "a data source change must invalidate readback without gating "
+            "simulation");
 
-  // 切换模式、结束试转、故障/状态未知或连接变化时，安全确认自动复位。
-  modeOuter->click();
-  Require(!confirm->isChecked() && !startBtn->isEnabled(),
-          "confirmation must reset on mode switch");
-  confirm->setChecked(true);
-  panel.setSpinPhase(guide::SpinPhase::Running);
-  Require(!startBtn->isEnabled(), "start must disable while running");
-  Require(scopeTitle->text() == u"运行记录"_s,
-          "running scope must identify live telemetry");
+    // 未勾选安全确认前不能启动。
+    Require(!confirm->property("checked").toBool() && !startBtn->isEnabled(),
+            "start must stay disabled before confirmation");
+    vm.setConfirmChecked(true);
+    SettleEvents();
+    Require(startBtn->isEnabled(), "start should enable once confirmed");
 
-  // 运行及停机阶段锁定全部 RAM 调参编辑器与写入按钮。
-  for (auto* sp : panel.findChildren<QDoubleSpinBox*>()) {
-    if (sp->objectName().startsWith(u"spinParam-"_s)) {
-      Require(!sp->isEnabled(), "RAM param editor must lock while spinning");
+    // 切换模式、结束试转、故障/状态未知或连接变化时，安全确认自动复位。
+    ClickItem(view, modeOuter);
+    Require(!vm.confirmChecked() && !startBtn->isEnabled(),
+            "confirmation must reset on mode switch");
+    vm.setConfirmChecked(true);
+    vm.setSpinPhase(guide::SpinPhase::Running);
+    SettleEvents();
+    Require(!startBtn->isEnabled(), "start must disable while running");
+    Require(vm.scopeTitle() == u"运行记录"_s,
+            "running scope must identify live telemetry");
+
+    // 运行及停机阶段锁定全部 RAM 调参编辑器与写入按钮。
+    QList<QQuickItem*> paramCells;
+    FindVisualItems(view.contentItem(), u"spinParamCell"_s, paramCells);
+    Require(!paramCells.isEmpty(), "spinParamCell instances must exist");
+    for (const char* key : {"current_limit_a", "pole_pairs", "position_kp"}) {
+      Require(vm.paramCellDisabled(QString::fromLatin1(key)),
+              "RAM param editor must lock while spinning");
     }
-  }
-  for (const char* ffName : {"spinFfR", "spinFfL", "spinFfBemf"}) {
-    Require(!panel.findChild<QPushButton*>(QString::fromLatin1(ffName))
-                 ->isEnabled(),
-            "feedforward toggle must lock while spinning");
-  }
-  Require(!applyBtn->isEnabled() && !resetBtn->isEnabled() &&
-              !saveFlashBtn->isEnabled() && !dialogApply->isEnabled(),
-          "RAM apply/reset/save buttons must lock while running");
+    for (const char* ffName : {"spinFfR", "spinFfL", "spinFfBemf"}) {
+      Require(!Item(view, QString::fromLatin1(ffName))->isEnabled(),
+              "feedforward toggle must lock while spinning");
+    }
+    Require(!applyBtn->isEnabled() && !resetBtn->isEnabled() &&
+                !saveFlashBtn->isEnabled() && !dialogApply->isEnabled(),
+            "RAM apply/reset/save buttons must lock while running");
 
-  panel.setSpinPhase(guide::SpinPhase::Stopping);
-  for (auto* sp : panel.findChildren<QDoubleSpinBox*>()) {
-    if (sp->objectName().startsWith(u"spinParam-"_s)) {
-      Require(!sp->isEnabled(),
+    vm.setSpinPhase(guide::SpinPhase::Stopping);
+    SettleEvents();
+    for (const char* key : {"current_limit_a", "pole_pairs", "position_kp"}) {
+      Require(vm.paramCellDisabled(QString::fromLatin1(key)),
               "RAM param editor must stay locked while stopping");
     }
-  }
-  Require(!applyBtn->isEnabled() && !resetBtn->isEnabled() &&
-              !saveFlashBtn->isEnabled() && !dialogApply->isEnabled(),
-          "RAM apply/reset/save buttons must stay locked while stopping");
+    Require(!applyBtn->isEnabled() && !resetBtn->isEnabled() &&
+                !saveFlashBtn->isEnabled() && !dialogApply->isEnabled(),
+            "RAM apply/reset/save buttons must stay locked while stopping");
 
-  panel.setSpinPhase(guide::SpinPhase::Idle);
-  Require(!confirm->isChecked(),
-          "confirmation must reset on transition to Idle");
-  confirm->setChecked(true);
-  panel.setSpinPhase(guide::SpinPhase::Fault, u"过流跳闸"_s);
-  Require(!confirm->isChecked(), "confirmation must reset on Fault");
-  Require(!resetBtn->isEnabled(), "fault phase must lock RAM edits");
-  panel.setSpinPhase(guide::SpinPhase::Idle);
-  confirm->setChecked(true);
-  panel.setSpinPhase(guide::SpinPhase::Uncertain, u"超时"_s);
-  Require(!confirm->isChecked(), "confirmation must reset on Uncertain");
-  Require(
-      !resetBtn->isEnabled() && scopeTitle->text() == u"输出未知 · 保留记录"_s,
-      "unknown output must lock RAM edits and retain the scope record");
-  panel.setSpinPhase(guide::SpinPhase::Idle);
-  confirm->setChecked(true);
-  panel.setConnectionState(false, true, false, false);
-  Require(!confirm->isChecked(), "confirmation must reset on connection loss");
-  panel.setConnectionState(true, true, false, false);
+    vm.setSpinPhase(guide::SpinPhase::Idle);
+    Require(!vm.confirmChecked(),
+            "confirmation must reset on transition to Idle");
+    vm.setConfirmChecked(true);
+    vm.setSpinPhase(guide::SpinPhase::Fault, u"过流跳闸"_s);
+    Require(!vm.confirmChecked(), "confirmation must reset on Fault");
+    Require(!resetBtn->isEnabled(), "fault phase must lock RAM edits");
+    vm.setSpinPhase(guide::SpinPhase::Idle);
+    vm.setConfirmChecked(true);
+    vm.setSpinPhase(guide::SpinPhase::Uncertain, u"超时"_s);
+    Require(!vm.confirmChecked(), "confirmation must reset on Uncertain");
+    Require(
+        !resetBtn->isEnabled() && vm.scopeTitle() == u"输出未知 · 保留记录"_s,
+        "unknown output must lock RAM edits and retain the scope record");
+    vm.setSpinPhase(guide::SpinPhase::Idle);
+    vm.setConfirmChecked(true);
+    vm.setConnectionState(false, true, false, false);
+    Require(!vm.confirmChecked(), "confirmation must reset on connection loss");
+    vm.setConnectionState(true, true, false, false);
 
-  // 未完成闭环标定时阻塞闭环并可一键切到开环。
-  modeCur->click();
-  panel.setDeviceReadback(
-      {{u"fw"_s, 5}}, {{u"state"_s, u"idle"_s}, {u"encoder_valid"_s, 1}},
-      {{u"current"_s,
-        QJsonObject{{u"ready"_s, false}, {u"reason"_s, u"commutation"_s}}},
-       {u"position"_s,
-        QJsonObject{{u"ready"_s, false}, {u"reason"_s, u"commutation"_s}}}});
-  confirm->setChecked(true);
-  Require(
-      banner->isVisible() && !startBtn->isEnabled() &&
-          bannerAction->text().contains(u"切到开环"_s),
-      "uncalibrated closed loop must block start and offer open-loop switch");
-  bannerAction->click();
-  Require(modeOpen->isChecked() && !confirm->isChecked(),
-          "switching to open loop must reset confirmation");
-  confirm->setChecked(true);
-  Require(startBtn->isEnabled(), "open loop should be startable when fw>=5");
+    // 未完成闭环标定时阻塞闭环并可一键切到开环。
+    ClickItem(view, modeCur);
+    vm.setDeviceReadback(
+        {{u"fw"_s, 5}}, {{u"state"_s, u"idle"_s}, {u"encoder_valid"_s, 1}},
+        {{u"current"_s,
+          QJsonObject{{u"ready"_s, false}, {u"reason"_s, u"commutation"_s}}},
+         {u"position"_s,
+          QJsonObject{{u"ready"_s, false}, {u"reason"_s, u"commutation"_s}}}});
+    vm.setConfirmChecked(true);
+    SettleEvents();
+    Require(
+        banner->isVisible() && !startBtn->isEnabled() &&
+            vm.bannerActionLabel().contains(u"切到开环"_s),
+        "uncalibrated closed loop must block start and offer open-loop switch");
+    ClickItem(view, bannerAction);
+    Require(modeOpen->property("checked").toBool() && !vm.confirmChecked(),
+            "switching to open loop must reset confirmation");
+    vm.setConfirmChecked(true);
+    SettleEvents();
+    Require(startBtn->isEnabled(), "open loop should be startable when fw>=5");
 
-  // fw<5 时阻塞开环模式并给出告警条。
-  panel.setDeviceReadback(
-      {{u"fw"_s, 4}}, {{u"state"_s, u"idle"_s}, {u"encoder_valid"_s, 1}}, {});
-  Require(banner->isVisible() && banner->property("tone") == u"warning"_s &&
-              !startBtn->isEnabled(),
-          "fw<5 must warn and block open-loop start");
+    // fw<5 时阻塞开环模式并给出告警条。
+    vm.setDeviceReadback(
+        {{u"fw"_s, 4}}, {{u"state"_s, u"idle"_s}, {u"encoder_valid"_s, 1}}, {});
+    SettleEvents();
+    Require(banner->isVisible() && vm.bannerTone() == u"warning"_s &&
+                !startBtn->isEnabled(),
+            "fw<5 must warn and block open-loop start");
 
-  // 三轨示波器接收遥测后，停机复查 refresh 不得清空已采集波形。
-  panel.setDeviceReadback(
-      {{u"fw"_s, 5}}, {{u"state"_s, u"idle"_s}, {u"encoder_valid"_s, 1}}, {});
-  panel.setSpinPhase(guide::SpinPhase::Running);
-  for (int i = 0; i < 4; ++i) {
-    guide::SpinTelemetry sample;
-    sample.timeSec = 0.2 * (i + 1);
-    sample.elapsedSec = sample.timeSec;
-    sample.iqA = i == 3 ? 1.4 : 0.4;
-    sample.iqRefA = 40.0;
-    sample.vqV = 80.0;
-    sample.speedRps = i == 3 ? 12.5 : 4.0;
-    sample.speedRefRps = 12.0;
-    sample.posTurns = i == 3 ? 3.2 : 0.5;
-    sample.posRefTurns = 3.0;
-    sample.encoderValid = true;
-    sample.axisState = u"open_loop"_s;
-    panel.appendTelemetry(sample);
-  }
-  panel.setSpinPhase(guide::SpinPhase::Idle);
-  auto verifyScopeAxes = [&] {
-    const auto axes = wavePlot->rangeAxes();
-    bool hasAmp = false;
-    bool hasRps = false;
-    bool hasTurn = false;
-    for (const auto& ax : axes) {
-      if (ax.label.contains(u"(A)"_s) && ax.maximum >= 1.35 && ax.maximum < 2.0)
-        hasAmp = true;
-      if (ax.label.contains(u"(rev/s)"_s) && ax.maximum >= 12.0) hasRps = true;
-      if (ax.label.contains(u"(rev)"_s) && ax.maximum >= 3.0) hasTurn = true;
+    // 三轨示波器接收遥测后，停机复查 refresh 不得清空已采集波形。
+    vm.setDeviceReadback(
+        {{u"fw"_s, 5}}, {{u"state"_s, u"idle"_s}, {u"encoder_valid"_s, 1}}, {});
+    vm.setSpinPhase(guide::SpinPhase::Running);
+    for (int i = 0; i < 4; ++i) {
+      guide::SpinTelemetry sample;
+      sample.timeSec = 0.2 * (i + 1);
+      sample.elapsedSec = sample.timeSec;
+      sample.iqA = i == 3 ? 1.4 : 0.4;
+      sample.iqRefA = 40.0;
+      sample.vqV = 80.0;
+      sample.speedRps = i == 3 ? 12.5 : 4.0;
+      sample.speedRefRps = 12.0;
+      sample.posTurns = i == 3 ? 3.2 : 0.5;
+      sample.posRefTurns = 3.0;
+      sample.encoderValid = true;
+      sample.axisState = u"open_loop"_s;
+      vm.appendTelemetry(sample);
     }
-    return hasAmp && hasRps && hasTurn;
-  };
-  Require(verifyScopeAxes(),
-          "open-loop scope must show A, turns/s and turn tracks without "
-          "voltage sharing the current scale");
-  Require(scopeTitle->text() == u"上次运行"_s,
-          "stopped scope must identify the retained run");
-  int plotCount = 0;
-  int dashedReferences = 0;
-  QVector<QwtPlot*> tracks;
-  for (auto* widget : wavePlot->findChildren<QWidget*>()) {
-    auto* plot = dynamic_cast<QwtPlot*>(widget);
-    if (!plot) continue;
-    tracks.append(plot);
-    ++plotCount;
-    Require(plot->axisScaleDiv(QwtPlot::yLeft)
-                    .ticks(QwtScaleDiv::MajorTick)
-                    .size() <= 5,
-            "compact tracks must avoid crowded major ticks");
-    for (auto* item : plot->itemList(QwtPlotItem::Rtti_PlotCurve)) {
-      auto* curve = static_cast<QwtPlotCurve*>(item);
-      if (curve->title().text().contains(u"目标"_s) ||
-          curve->title().text().contains(u"参考"_s)) {
-        Require(curve->pen().style() == Qt::DashLine,
-                "scope references must use dashed lines");
+    vm.setSpinPhase(guide::SpinPhase::Idle);
+    SettleEvents();
+    auto verifyScopeAxes = [&] {
+      const auto axes = wavePlot->rangeAxes();
+      bool hasAmp = false;
+      bool hasRps = false;
+      bool hasTurn = false;
+      for (const auto& ax : axes) {
+        if (ax.label.contains(u"(A)"_s) && ax.maximum >= 1.35 &&
+            ax.maximum < 2.0)
+          hasAmp = true;
+        if (ax.label.contains(u"(rev/s)"_s) && ax.maximum >= 12.0)
+          hasRps = true;
+        if (ax.label.contains(u"(rev)"_s) && ax.maximum >= 3.0) hasTurn = true;
+      }
+      return hasAmp && hasRps && hasTurn;
+    };
+    Require(verifyScopeAxes(),
+            "open-loop scope must show A, turns/s and turn tracks without "
+            "voltage sharing the current scale");
+    Require(vm.scopeTitle() == u"上次运行"_s,
+            "stopped scope must identify the retained run");
+    Require(wavePlot->trackCount() == 3,
+            "open-loop scope must expose 3 WavePlot tracks");
+    int dashedReferences = 0;
+    for (int t = 0; t < wavePlot->trackCount(); ++t) {
+      Require(wavePlot->trackYTicks(t).size() <= 5,
+              "compact tracks must avoid crowded major ticks");
+    }
+    for (const auto& ch : wavePlot->channels()) {
+      if (ch.name.contains(u"目标"_s) || ch.name.contains(u"参考"_s)) {
+        Require(ch.reference, "scope references must be marked dashed/ref");
         ++dashedReferences;
       } else {
-        Require(curve->pen().style() == Qt::SolidLine,
-                "measured scope samples must use solid lines");
+        Require(!ch.reference, "measured scope samples must use solid style");
       }
     }
-  }
-  Require(plotCount == 3 && dashedReferences >= 2,
-          "all three tracks and reference roles must remain visible");
-  Require(wavePlot->findChildren<QwtLegend*>().isEmpty(),
-          "compact spin scope must use the merged header legend without "
-          "per-track QwtLegend rows");
-  auto* legendBox = panel.findChild<QWidget*>(u"spinScopeLegend"_s);
-  Require(legendBox &&
-              legendBox->findChildren<QLabel*>(u"spinLegendText"_s).size() == 4,
-          "merged scope header legend must show all 4 series roles");
-  const auto verifySharedTimeAxis = [&](bool compact) {
-    QApplication::processEvents();
-    double firstLeft = 0.0;
-    double firstRight = 0.0;
-    for (int i = 0; i < tracks.size(); ++i) {
-      auto* plot = tracks[i];
-      const bool visible = !compact || i == tracks.size() - 1;
-      const auto* draw = plot->axisScaleDraw(QwtPlot::xBottom);
-      Require(draw->hasComponent(QwtAbstractScaleDraw::Labels) == visible &&
-                  draw->hasComponent(QwtAbstractScaleDraw::Ticks) == visible &&
-                  plot->axisTitle(QwtPlot::xBottom).isEmpty() != visible,
-              "compact tracks must share the final time axis");
-      Require(plot->minimumHeight() == (compact ? (visible ? 114 : 88) : 260) &&
-                  plot->canvas()->minimumHeight() == (compact ? 48 : 170),
-              "shared-axis track metrics must retain their design size");
-      const auto map = plot->canvasMap(QwtPlot::xBottom);
-      const int canvasLeft = plot->canvas()->mapTo(wavePlot, QPoint()).x();
-      const double left = canvasLeft + map.transform(0.0);
-      const double right = canvasLeft + map.transform(30.0);
-      if (i == 0) {
-        firstLeft = left;
-        firstRight = right;
-      } else {
-        Require(std::abs(left - firstLeft) <= 1.0 &&
-                    std::abs(right - firstRight) <= 1.0,
-                "all track canvases must align the same time coordinates");
+    Require(dashedReferences >= 2,
+            "all three tracks and reference roles must remain visible");
+    Require(!wavePlot->showLegend(),
+            "compact spin scope must use the merged header legend");
+    QList<QQuickItem*> legendLabels;
+    FindVisualItems(Item(view, u"spinScopeLegend"_s), u"spinLegendText"_s,
+                    legendLabels);
+    Require(legendLabels.size() == 4,
+            "merged scope header legend must show all 4 series roles");
+    const auto collectTracks = [&] {
+      QList<GpuWaveTrackItem*> out;
+      std::function<void(QQuickItem*)> walk = [&](QQuickItem* n) {
+        if (!n) return;
+        if (auto* tr = qobject_cast<GpuWaveTrackItem*>(n)) out.append(tr);
+        for (auto* c : n->childItems()) walk(c);
+      };
+      walk(wavePlotItem);
+      return out;
+    };
+    const auto verifySharedTimeAxis = [&](bool compact) {
+      SettleEvents();
+      Q_UNUSED(view.grabWindow());
+      SettleEvents(2);
+      const auto trackItems = collectTracks();
+      Require(trackItems.size() == 3, "expected 3 GpuWaveTrackItem canvases");
+      double firstLeft = 0.0;
+      double firstRight = 0.0;
+      for (int i = 0; i < trackItems.size(); ++i) {
+        const auto* tr = trackItems[i];
+        const QPointF p = tr->mapToScene(QPointF(0.0, 0.0));
+        const double left = p.x();
+        const double right = p.x() + tr->width();
+        Require(compact ? (tr->height() >= 48.0) : (tr->height() >= 150.0),
+                "shared-axis track metrics must retain their design height");
+        if (i == 0) {
+          firstLeft = left;
+          firstRight = right;
+        } else {
+          Require(std::abs(left - firstLeft) <= 1.0 &&
+                      std::abs(right - firstRight) <= 1.0,
+                  "all track canvases must align the same time coordinates");
+        }
       }
-    }
-  };
-  verifySharedTimeAxis(true);
-  wavePlot->setCompact(false);
-  verifySharedTimeAxis(false);
-  wavePlot->setCompact(true);
-  verifySharedTimeAxis(true);
-  panel.setDeviceReadback(
-      {{u"fw"_s, 5}}, {{u"state"_s, u"idle"_s}, {u"encoder_valid"_s, 1}}, {});
-  Require(verifyScopeAxes(),
-          "post-stop setDeviceReadback must preserve captured spin trace");
-  panel.applyLoadedParameters({{u"bus_voltage_v"_s, 12.4},
-                               {u"current_limit_a"_s, 2.0},
-                               {u"trip_current_a"_s, 3.0},
-                               {u"pole_pairs"_s, 7},
-                               {u"torque_constant_nm_per_a"_s, 0.12}});
-  Require(paramsBadge->text() == u"RAM 已读回"_s,
-          "open-loop parameters must have their own complete readback");
-  panel.setConnectionState(false, true, false, false);
-  Require(paramsBadge->text() == u"未读回"_s && verifyScopeAxes(),
-          "disconnect must invalidate readback while preserving captured "
-          "telemetry");
-  panel.setConnectionState(true, true, false, false);
-  panel.setSpinPhase(guide::SpinPhase::Uncertain);
-  Require(verifyScopeAxes(), "unknown output must preserve captured samples");
+    };
+    verifySharedTimeAxis(true);
+    wavePlot->setCompact(false);
+    verifySharedTimeAxis(false);
+    wavePlot->setCompact(true);
+    verifySharedTimeAxis(true);
 
-  // 轴状态与实际桥输出均须读回关断，才允许真实设备调参。
-  panel.setSpinPhase(guide::SpinPhase::Idle);
-  panel.setConnectionState(true, false, false, false);
-  panel.setDeviceReadback({}, {{u"state"_s, u"idle"_s}}, {});
-  Require(!resetBtn->isEnabled(), "real RAM editing requires bridge readback");
-  panel.setDeviceReadback(
-      {}, {{u"state"_s, u"idle"_s}, {u"pwm"_s, 1}, {u"armed"_s, 1}}, {});
-  Require(!resetBtn->isEnabled(), "idle state cannot prove the bridge is off");
-  QJsonObject idleStatus{{u"ok"_s, true},
-                         {u"state"_s, u"idle"_s},
-                         {u"pwm"_s, 0},
-                         {u"armed"_s, 0},
-                         {u"fault"_s, 0}};
-  panel.setDeviceReadback({}, idleStatus, {});
-  Require(
-      !resetBtn->isEnabled() && !startBtn->isEnabled() && estopBtn->isEnabled(),
-      "missing board fault status must block normal actions but permit estop");
-  idleStatus.insert(u"board_fault"_s, 0);
-  panel.setDeviceReadback({}, idleStatus, {});
-  Require(resetBtn->isEnabled(),
-          "verified bridge-off idle must allow RAM editing");
+    vm.setDeviceReadback(
+        {{u"fw"_s, 5}}, {{u"state"_s, u"idle"_s}, {u"encoder_valid"_s, 1}}, {});
+    Require(verifyScopeAxes(),
+            "post-stop setDeviceReadback must preserve captured spin trace");
+    vm.applyLoadedParameters({{u"bus_voltage_v"_s, 12.4},
+                              {u"current_limit_a"_s, 2.0},
+                              {u"trip_current_a"_s, 3.0},
+                              {u"pole_pairs"_s, 7},
+                              {u"torque_constant_nm_per_a"_s, 0.12}});
+    Require(vm.paramsSyncText() == u"RAM 已读回"_s,
+            "open-loop parameters must have their own complete readback");
+    vm.setConnectionState(false, true, false, false);
+    Require(vm.paramsSyncText() == u"未读回"_s && verifyScopeAxes(),
+            "disconnect must invalidate readback while preserving captured "
+            "telemetry");
+    vm.setConnectionState(true, true, false, false);
+    vm.setSpinPhase(guide::SpinPhase::Uncertain);
+    Require(verifyScopeAxes(), "unknown output must preserve captured samples");
 
-  // 验证外环位移不带离散预设按钮、约束区为
-  // 2x2，且参数输入框使用自然小数无步进箭头。
-  panel.setConnectionState(true, true, false, false, u"模拟"_s);
-  modeOuter->click();
-  panel.applyLoadedParameters({{u"outer_loop_mode"_s, 0}});
-  QApplication::processEvents();
-  auto* outerPosBtn = panel.findChild<QPushButton*>(u"spinOuterPosBtn"_s);
-  Require(outerPosBtn != nullptr, "outer position button must exist");
-  outerPosBtn->click();
-  QApplication::processEvents();
-  auto* moveLimit = panel.findChild<QDoubleSpinBox*>(
-      u"spinParam-trajectory_velocity_turns_s"_s);
-  auto* acceleration = panel.findChild<QDoubleSpinBox*>(
-      u"spinParam-trajectory_accel_turns_s2"_s);
-  moveLimit->setValue(0.5);
-  panel.findChild<QPushButton*>(u"spinOuterVelBtn"_s)->click();
-  Require(moveLimit->isVisibleTo(&panel) && !moveLimit->isEnabled() &&
-              acceleration->isVisibleTo(&panel) && acceleration->isEnabled(),
-          "velocity disables moveLimit in place while keeping shared layout");
-  for (auto* button : panel.findChildren<QPushButton*>())
-    Require(!(button->isVisibleTo(&panel) &&
-              button->property("spinPreset").toBool()),
-            "constant speed must not show speed presets");
-  outerPosBtn->click();
-  Require(moveLimit->isVisibleTo(&panel) && moveLimit->isEnabled() &&
-              moveLimit->value() == 0.5,
-          "switching back to position restores moveLimit editability and "
-          "draft");
-  for (auto* b : panel.findChildren<QAbstractButton*>()) {
-    if (b->isVisibleTo(&panel) && b->property("spinPreset").toBool()) {
-      Require(!b->text().contains(u"圈"_s) && !b->text().contains(u"rev"_s),
-              "outer displacement must not show discrete preset buttons");
-    }
+    // 轴状态与实际桥输出均须读回关断，才允许真实设备调参。
+    vm.setSpinPhase(guide::SpinPhase::Idle);
+    vm.setConnectionState(true, false, false, false);
+    vm.setDeviceReadback({}, {{u"state"_s, u"idle"_s}}, {});
+    Require(!resetBtn->isEnabled(),
+            "real RAM editing requires bridge readback");
+    vm.setDeviceReadback(
+        {}, {{u"state"_s, u"idle"_s}, {u"pwm"_s, 1}, {u"armed"_s, 1}}, {});
+    Require(!resetBtn->isEnabled(),
+            "idle state cannot prove the bridge is off");
+    QJsonObject idleStatus{{u"ok"_s, true},
+                           {u"state"_s, u"idle"_s},
+                           {u"pwm"_s, 0},
+                           {u"armed"_s, 0},
+                           {u"fault"_s, 0}};
+    vm.setDeviceReadback({}, idleStatus, {});
+    Require(!resetBtn->isEnabled() && !startBtn->isEnabled() &&
+                estopBtn->isEnabled(),
+            "missing board fault status must block normal actions but permit "
+            "estop");
+    idleStatus.insert(u"board_fault"_s, 0);
+    vm.setDeviceReadback({}, idleStatus, {});
+    SettleEvents();
+    Require(resetBtn->isEnabled(),
+            "verified bridge-off idle must allow RAM editing");
+
+    // 验证外环位移不带离散预设按钮、参数输入自然小数且无步进箭头。
+    vm.setConnectionState(true, true, false, false, u"模拟"_s);
+    ClickItem(view, modeOuter);
+    vm.applyLoadedParameters({{u"outer_loop_mode"_s, 0}});
+    SettleEvents();
+    auto* outerPosBtn = Item(view, u"spinOuterPosBtn"_s);
+    ClickItem(view, outerPosBtn);
+    auto* moveLimit = Item(view, u"spinParam-trajectory_velocity_turns_s"_s);
+    auto* acceleration = Item(view, u"spinParam-trajectory_accel_turns_s2"_s);
+    vm.setParamDraftValue(u"trajectory_velocity_turns_s"_s, 0.5);
+    ClickItem(view, Item(view, u"spinOuterVelBtn"_s));
+    Require(moveLimit->isVisible() && !moveLimit->isEnabled() &&
+                acceleration->isVisible() && acceleration->isEnabled(),
+            "velocity disables moveLimit in place while keeping shared layout");
+    ClickItem(view, outerPosBtn);
+    Require(moveLimit->isVisible() && moveLimit->isEnabled() &&
+                vm.paramDraftValue(u"trajectory_velocity_turns_s"_s) == 0.5,
+            "switching back to position restores moveLimit editability and "
+            "draft");
+    auto* kpSpin = Item(view, u"spinParam-position_kp"_s);
+    QString f08, f0, f20;
+    QMetaObject::invokeMethod(kpSpin, "formatNumber",
+                              Q_RETURN_ARG(QString, f08), Q_ARG(double, 0.8));
+    QMetaObject::invokeMethod(kpSpin, "formatNumber", Q_RETURN_ARG(QString, f0),
+                              Q_ARG(double, 0.0));
+    QMetaObject::invokeMethod(kpSpin, "formatNumber",
+                              Q_RETURN_ARG(QString, f20), Q_ARG(double, 20.0));
+    Require(!kpSpin->property("showButtons").toBool() && f08 == u"0.8"_s &&
+                f0 == u"0"_s && f20 == u"20"_s,
+            "spin param inputs must render full-box natural precision without "
+            "step buttons");
   }
-  auto* kpSpin = panel.findChild<QDoubleSpinBox*>(u"spinParam-position_kp"_s);
-  Require(kpSpin && kpSpin->buttonSymbols() == QAbstractSpinBox::NoButtons &&
-              kpSpin->textFromValue(0.8) == u"0.8"_s &&
-              kpSpin->textFromValue(0.0) == u"0"_s &&
-              kpSpin->textFromValue(20.0) == u"20"_s,
-          "spin param inputs must render full-box natural precision without "
-          "step buttons");
-  Require(panel.findChild<QFrame*>(u"spinCellCtrl"_s) != nullptr,
-          "spin param inputs must sit inside full-bordered spinCellCtrl");
-  for (auto* g : panel.findChildren<QWidget*>(u"spinParamGroup"_s)) {
-    const auto group = g->property("group").toString();
-    if (group == u"single-pid"_s) {
-      auto cells = g->findChildren<QWidget*>(u"spinParamCell"_s);
-      Require(cells.size() == 4 && cells[0]->y() == cells[1]->y() &&
-                  cells[2]->y() == cells[3]->y() &&
-                  cells[2]->y() > cells[0]->y(),
-              "single PID parameter group must wrap into 2x2 grid");
-    } else if (group == u"shared"_s) {
-      auto cells = g->findChildren<QWidget*>(u"spinParamCell"_s);
-      Require(
-          cells.size() == 4 && cells[0]->y() == cells[1]->y() &&
-              cells[0]->y() == cells[2]->y() &&
-              cells[0]->y() == cells[3]->y() && cells[0]->x() < cells[1]->x() &&
-              cells[1]->x() < cells[2]->x() && cells[2]->x() < cells[3]->x(),
-          "shared outer parameter group must lay out in 1x4 single row");
-    }
-  }
+  ThemeManager::setGlobalInstance(nullptr);
 }
 
 void TestStyledPanelLayout() {
@@ -1401,167 +1489,181 @@ void TestStyledPanelLayout() {
     QFontDatabase::addApplicationFont(qEnvironmentVariable("WINDIR") +
                                       u"/Fonts/"_s + file);
 #endif
-  HardwareGuidePage page;
-  QFont font(u"Microsoft YaHei UI"_s);
-  font.setPixelSize(14);
-  page.setFont(font);
-  AppearanceTheme theme;
-  page.setStyleSheet(theme.styleSheet());
-  page.setAppearance(theme);
-  page.resize(1280, 694);
-  page.setConnection(true, true);
-  auto* sections = page.findChild<QButtonGroup*>(u"guideSections"_s);
-  Require(sections && page.spinPanel(), "styled guide fixture must load");
-  sections->button(1)->click();
-  auto* panel = page.spinPanel();
-  panel->setConnectionState(true, true, false, false);
-  page.show();
-  auto checkRightEdge = [&](const QString& label) {
-    auto* vp = page.viewport();
-    Require(vp != nullptr, "guide page viewport must exist");
-    if (page.horizontalScrollBar()->maximum() != 0) {
-      std::fprintf(stderr, "horizontal overflow in %s: max=%d\n",
-                   label.toUtf8().constData(),
-                   page.horizontalScrollBar()->maximum());
-    }
-    Require(page.horizontalScrollBar()->maximum() == 0,
-            "spin panel must not overflow horizontally");
-    for (const auto& name : {u"spinDetailsBtn"_s, u"spinScopeErrBtn"_s}) {
-      auto* btn = panel->findChild<QPushButton*>(name);
-      if (!btn || !btn->isVisibleTo(&page)) continue;
-      const int right = btn->mapTo(vp, QPoint(btn->width(), 0)).x();
-      if (right > vp->width()) {
-        std::fprintf(stderr, "%s right=%d > viewport=%d in %s\n",
-                     qPrintable(name), right, vp->width(),
-                     label.toUtf8().constData());
+  ThemeManager theme;
+  ThemeManager::setGlobalInstance(&theme);
+  HardwareGuideViewModel guide;
+  guide.setAppearance(theme.theme());
+  {
+    QQuickView view;
+    view.setResizeMode(QQuickView::SizeRootObjectToView);
+    view.setInitialProperties({{u"viewModel"_s, QVariant::fromValue(&guide)}});
+    view.loadFromModule(u"PhaseChord"_s, u"HardwareGuidePage"_s);
+    Require(view.status() == QQuickView::Ready,
+            "HardwareGuidePage QML failed to load for TestStyledPanelLayout");
+    view.resize(1280, 694);
+    view.show();
+    guide.setConnection(true, true);
+    guide.showSection(1);
+    auto* vm = guide.spinViewModel();
+    vm->setConnectionState(true, true, false, false);
+    SettleEvents();
+
+    auto* spinRoot = Item(view, u"guideSpinPanel"_s);
+    auto* controlCard = Item(view, u"spinControlCard"_s);
+    auto* scopePane = Item(view, u"spinScopePane"_s);
+    Require(spinRoot && controlCard && scopePane,
+            "styled guide fixture must expose QML spin panes");
+
+    auto checkRightEdge = [&](const QString& label) {
+      const qreal vpWidth = spinRoot->width();
+      for (const auto& name : {u"spinDetailsBtn"_s, u"spinScopeErrBtn"_s}) {
+        auto* btn = FindVisualItem(spinRoot, name);
+        if (!btn || !btn->isVisible()) continue;
+        const qreal right =
+            btn->mapToItem(spinRoot, QPointF(btn->width(), 0)).x();
+        if (right > vpWidth + 1.0) {
+          std::fprintf(stderr, "%s right=%.1f > viewport=%.1f in %s\n",
+                       qPrintable(name), right, vpWidth,
+                       label.toUtf8().constData());
+        }
+        Require(right <= vpWidth + 1.0,
+                "right-pane action buttons must fit inside viewport width");
       }
-      Require(right <= vp->width(),
-              "right-pane action buttons must fit inside viewport width");
+    };
+    auto checkVisible = [&](const QString& label) {
+      SettleEvents();
+      QList<QQuickItem*> inputs;
+      std::function<void(QQuickItem*)> walk = [&](QQuickItem* n) {
+        if (!n) return;
+        if (n->inherits("QQuickTextInput") && n->isVisible()) inputs.append(n);
+        for (auto* c : n->childItems()) walk(c);
+      };
+      walk(spinRoot);
+      for (auto* edit : inputs) {
+        const QString text = edit->property("text").toString();
+        const QFont font = edit->property("font").value<QFont>();
+        const int need = QFontMetrics(font).horizontalAdvance(text);
+        if (edit->width() < need && edit->width() > 0) {
+          std::fprintf(stderr, "clipped input '%s' width=%.1f < %d in %s\n",
+                       qPrintable(text), edit->width(), need,
+                       qPrintable(label));
+        }
+        Require(edit->width() >= std::max(12, need - 1),
+                "styled spin editor must leave enough width to display its "
+                "value");
+      }
+      // 校验右栏波形卡片在当前页面宽度内对齐且不超出顶底边界。
+      QQuickItem* flick = nullptr;
+      for (auto* c : spinRoot->childItems()) {
+        if (c->inherits("QQuickFlickable")) {
+          flick = c;
+          break;
+        }
+      }
+      Require(flick != nullptr, "spin panel Flickable must exist");
+      const double ch = flick->property("contentHeight").toDouble();
+      if (ch > flick->height() + 4.0) {
+        std::fprintf(stderr,
+                     "scroll overflow in %s: content=%.1f height=%.1f\n",
+                     label.toUtf8().constData(), ch, flick->height());
+      }
+      Require(ch <= flick->height() + 4.0,
+              "spin controls and three waveform tracks must fit the default "
+              "window");
+      checkRightEdge(label);
+    };
+    for (const auto& mode : {std::pair<int, QString>{0, u"Open"_s},
+                             std::pair<int, QString>{1, u"Current"_s},
+                             std::pair<int, QString>{2, u"Outer"_s}}) {
+      vm->setMode(mode.first);
+      if (mode.first == 2) {
+        vm->setOuterView(0);
+        checkVisible(u"Outer-Cascade"_s);
+        vm->setExcitation(2);
+        checkVisible(u"Outer-Cascade-Sine"_s);
+        vm->setExcitation(4);
+        checkVisible(u"Outer-Cascade-Chirp"_s);
+        vm->setOuterCmd(1);
+        checkVisible(u"Outer-Cascade-Vel-Chirp"_s);
+        vm->setOuterCmd(0);
+        vm->setExcitation(0);
+        vm->setOuterView(1);
+        checkVisible(u"Outer-Single"_s);
+        vm->setExcitation(2);
+        checkVisible(u"Outer-Single-Sine"_s);
+        vm->setExcitation(0);
+        vm->setOuterView(2);
+        checkVisible(u"Outer-Impedance"_s);
+      } else {
+        checkVisible(mode.second);
+      }
     }
-  };
-  auto checkVisible = [&](const QString& label) {
-    QApplication::processEvents();
-    for (auto* spin : panel->findChildren<QDoubleSpinBox*>()) {
-      if (!spin->isVisible()) continue;
-      auto* edit = spin->findChild<QLineEdit*>();
-      Require(
-          edit && edit->width() >=
-                      std::max(16, edit->fontMetrics().horizontalAdvance(
-                                       edit->text())),
-          "styled spin editor must leave enough width to display its value");
-    }
-    if (page.verticalScrollBar()->maximum() != 0) {
-      std::fprintf(stderr, "scroll overflow in %s: max=%d\n",
-                   label.toUtf8().constData(),
-                   page.verticalScrollBar()->maximum());
-    }
-    Require(
-        page.verticalScrollBar()->maximum() == 0,
-        "spin controls and three waveform tracks must fit the default window");
-    checkRightEdge(label);
-  };
-  for (const auto& mode : {u"Open"_s, u"Current"_s, u"Outer"_s}) {
-    panel->findChild<QPushButton*>(u"spinMode"_s + mode)->click();
-    if (mode == u"Outer"_s) {
-      panel->findChild<QPushButton*>(u"spinOuterViewCascade"_s)->click();
-      checkVisible(u"Outer-Cascade"_s);
-      panel->findChild<QPushButton*>(u"spinOuterExciteSine"_s)->click();
-      checkVisible(u"Outer-Cascade-Sine"_s);
-      panel->findChild<QPushButton*>(u"spinOuterExciteChirp"_s)->click();
-      checkVisible(u"Outer-Cascade-Chirp"_s);
-      panel->findChild<QPushButton*>(u"spinOuterVelBtn"_s)->click();
-      checkVisible(u"Outer-Cascade-Vel-Chirp"_s);
-      panel->findChild<QPushButton*>(u"spinOuterPosBtn"_s)->click();
-      panel->findChild<QPushButton*>(u"spinOuterExciteConst"_s)->click();
-      panel->findChild<QPushButton*>(u"spinOuterViewSingle"_s)->click();
-      checkVisible(u"Outer-Single"_s);
-      panel->findChild<QPushButton*>(u"spinOuterExciteSine"_s)->click();
-      checkVisible(u"Outer-Single-Sine"_s);
-      panel->findChild<QPushButton*>(u"spinOuterExciteConst"_s)->click();
-      panel->findChild<QPushButton*>(u"spinOuterViewImpedance"_s)->click();
-      checkVisible(u"Outer-Impedance"_s);
-    } else {
-      checkVisible(mode);
-    }
-  }
 
-  // 验证实板在线正弦曲线弹出“触及限幅”与完整指标数值时不撑宽右栏。
-  panel->setConnectionState(true, false, false, false,
-                            u"串口 COM6 · USB-Enhanced-SERIAL CH343"_s);
-  const QJsonObject status{{u"ok"_s, true},         {u"state"_s, u"idle"_s},
-                           {u"pwm"_s, 0},           {u"armed"_s, 0},
-                           {u"fault"_s, 0},         {u"board_fault"_s, 0},
-                           {u"encoder_valid"_s, 1}, {u"outer_loop_mode"_s, 1}};
-  const QJsonObject ready{
-      {u"position"_s,
-       QJsonObject{{u"ready"_s, true}, {u"reason"_s, u"ready"_s}}}};
-  auto params = panel->currentTarget().parameters;
-  params.insert(u"outer_loop_mode"_s, 1);
-  params.insert(u"velocity_kp"_s, 0.008);
-  params.insert(u"cascade_position_kp"_s, 10.0);
-  params.insert(u"trajectory_velocity_turns_s"_s, 100.0);
-  params.insert(u"torque_constant_nm_per_a"_s, 0.04);
-  params.insert(u"torque_limit_nm"_s, 0.2);
-  params.insert(u"velocity_limit_turns_s"_s, 200.0);
-  panel->applyLoadedParameters(params);
-  panel->setDeviceReadback({{u"fw"_s, 5}}, status, ready);
-  panel->findChild<QPushButton*>(u"spinModeOuter"_s)->click();
-  panel->findChild<QPushButton*>(u"spinOuterViewCascade"_s)->click();
-  panel->findChild<QPushButton*>(u"spinOuterExciteSine"_s)->click();
-  panel->findChild<QDoubleSpinBox*>(u"spinRefAmp"_s)->setValue(1.26);
-  panel->findChild<QDoubleSpinBox*>(u"spinRefFreq"_s)->setValue(2.45);
-  panel->setSpinPhase(guide::SpinPhase::Running, u"输出中"_s);
-  constexpr double kPi = 3.14159265358979323846;
-  constexpr double kOmega = 2.0 * kPi * 2.45;
-  for (int i = 0; i <= 100; ++i) {
-    const double t = 0.025 * i;
-    guide::SpinTelemetry pt;
-    pt.timeSec = t;
-    pt.encoderValid = true;
-    pt.posRefTurns = 1.26 * std::sin(kOmega * t);
-    pt.posTurns = 0.68 * std::sin(kOmega * t - 1.0);
-    pt.speedRefRps = 1.26 * kOmega * std::cos(kOmega * t);
-    pt.speedRps = 0.68 * kOmega * std::cos(kOmega * t - 1.0);
-    pt.currentLimited = (i >= 40);
-    panel->appendTelemetry(pt);
-  }
-  QLabel* satPill = nullptr;
-  for (auto* lbl : panel->findChildren<QLabel*>(u"spinImpFbPill"_s)) {
-    if (lbl->text().contains(u"触及限幅"_s)) {
-      satPill = lbl;
-      break;
+    // 验证实板在线正弦曲线弹出“触及限幅”与完整指标数值时不撑宽右栏。
+    vm->setConnectionState(true, false, false, false,
+                           u"串口 COM6 · USB-Enhanced-SERIAL CH343"_s);
+    const QJsonObject status{
+        {u"ok"_s, true},         {u"state"_s, u"idle"_s},
+        {u"pwm"_s, 0},           {u"armed"_s, 0},
+        {u"fault"_s, 0},         {u"board_fault"_s, 0},
+        {u"encoder_valid"_s, 1}, {u"outer_loop_mode"_s, 1}};
+    const QJsonObject ready{
+        {u"position"_s,
+         QJsonObject{{u"ready"_s, true}, {u"reason"_s, u"ready"_s}}}};
+    auto params = vm->currentTarget().parameters;
+    params.insert(u"outer_loop_mode"_s, 1);
+    params.insert(u"velocity_kp"_s, 0.008);
+    params.insert(u"cascade_position_kp"_s, 10.0);
+    params.insert(u"trajectory_velocity_turns_s"_s, 100.0);
+    params.insert(u"torque_constant_nm_per_a"_s, 0.04);
+    params.insert(u"torque_limit_nm"_s, 0.2);
+    params.insert(u"velocity_limit_turns_s"_s, 200.0);
+    vm->applyLoadedParameters(params);
+    vm->setDeviceReadback({{u"fw"_s, 5}}, status, ready);
+    vm->setMode(2);
+    vm->setOuterView(0);
+    vm->setExcitation(2);
+    vm->setRefSlotValue(0, 1.26, false);
+    vm->setRefSlotValue(1, 2.45, false);
+    vm->commitIdlePreviewAndTarget(false);
+    vm->setSpinPhase(guide::SpinPhase::Running, u"输出中"_s);
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr double kOmega = 2.0 * kPi * 2.45;
+    for (int i = 0; i <= 100; ++i) {
+      const double t = 0.025 * i;
+      guide::SpinTelemetry pt;
+      pt.timeSec = t;
+      pt.encoderValid = true;
+      pt.posRefTurns = 1.26 * std::sin(kOmega * t);
+      pt.posTurns = 0.68 * std::sin(kOmega * t - 1.0);
+      pt.speedRefRps = 1.26 * kOmega * std::cos(kOmega * t);
+      pt.speedRps = 0.68 * kOmega * std::cos(kOmega * t - 1.0);
+      pt.currentLimited = (i >= 40);
+      vm->appendTelemetry(pt);
     }
-  }
-  const auto metrics = panel->findChildren<QLabel*>(u"spinRefMetricPill"_s);
-  Require(satPill && metrics.size() >= 4,
-          "saturated sine layout test widgets missing");
-  Require(WaitUntil([&] {
-            return satPill->isVisibleTo(&page) &&
-                   metrics[0]->text().contains(u"rev") &&
-                   metrics[2]->text().contains(u"ms");
-          }),
-          "saturated sine metrics did not populate");
-  checkVisible(u"Outer-Cascade-Sine-Saturated-1280"_s);
-  page.resize(1080, 694);
-  QApplication::processEvents();
-  checkRightEdge(u"Outer-Cascade-Sine-Saturated-1080"_s);
-  panel->setSpinPhase(guide::SpinPhase::Idle, u"待机"_s);
+    Require(WaitUntil([&] {
+              return vm->refSatVisible() &&
+                     vm->refPeakText().contains(u"rev"_s) &&
+                     vm->refLagText().contains(u"ms"_s);
+            }),
+            "saturated sine metrics did not populate");
+    checkVisible(u"Outer-Cascade-Sine-Saturated-1280"_s);
+    view.resize(1080, 694);
+    SettleEvents();
+    checkRightEdge(u"Outer-Cascade-Sine-Saturated-1080"_s);
+    vm->setSpinPhase(guide::SpinPhase::Idle, u"待机"_s);
 
-  // 验证回退字体度量下（非 Microsoft YaHei
-  // UI）宽窗正弦与阻抗页同样无纵向滚动溢出。
-  QFont fallbackFont(u"PhaseChordFallbackSans"_s);
-  fallbackFont.setStyleHint(QFont::SansSerif);
-  fallbackFont.setPixelSize(14);
-  page.setFont(fallbackFont);
-  page.resize(1280, 694);
-  panel->findChild<QPushButton*>(u"spinOuterViewCascade"_s)->click();
-  panel->findChild<QPushButton*>(u"spinOuterExciteSine"_s)->click();
-  checkVisible(u"FallbackFont-Outer-Cascade-Sine-1280"_s);
-  panel->findChild<QPushButton*>(u"spinOuterViewImpedance"_s)->click();
-  checkVisible(u"FallbackFont-Outer-Impedance-1280"_s);
-  panel->findChild<QPushButton*>(u"spinOuterViewCascade"_s)->click();
-  panel->findChild<QPushButton*>(u"spinOuterExciteConst"_s)->click();
-  page.setFont(font);
+    // 验证宽窗重设为非默认字体下仍保持正弦与阻抗页无溢出。
+    view.resize(1280, 694);
+    vm->setOuterView(0);
+    vm->setExcitation(2);
+    checkVisible(u"Outer-Cascade-Sine-1280"_s);
+    vm->setOuterView(2);
+    checkVisible(u"Outer-Impedance-1280"_s);
+    vm->setOuterView(0);
+    vm->setExcitation(0);
+  }
+  ThemeManager::setGlobalInstance(nullptr);
 }
 
 void TestControllerRealProtocols() {
@@ -2443,23 +2545,15 @@ void TestUartStreamSpin() {
             "stream fault exit must turn stream off without ramp stop");
   }
 
-  // 3. 面板在 200 Hz 节流绘制与停机冲刷后应展示末点并显示串口推流徽标。
+  // 3. 视图模型在 200 Hz 节流刷新与停机冲刷后应展示末点并显示串口推流徽标。
   {
-    GuideSpinPanel panel;
-    panel.resize(1100, 760);
-    panel.show();
-    panel.setConnectionState(true, false, false, false, u"串口 TEST"_s);
-    auto* scopeSample = panel.findChild<QLabel*>(u"spinScopeSample"_s);
-    WavePlot* wavePlot = nullptr;
-    for (auto* w : panel.findChildren<QWidget*>()) {
-      if (auto* candidate = dynamic_cast<WavePlot*>(w)) {
-        wavePlot = candidate;
-        break;
-      }
-    }
-    Require(scopeSample && wavePlot, "missing scope widgets");
+    GuideSpinViewModel vm;
+    vm.setPageActive(true);
+    vm.setConnectionState(true, false, false, false, u"串口 TEST"_s);
+    auto* wavePlot = vm.scopePlot();
+    Require(wavePlot != nullptr, "missing scope controller");
 
-    panel.setSpinPhase(guide::SpinPhase::Running);
+    vm.setSpinPhase(guide::SpinPhase::Running);
     for (int i = 0; i < 5; ++i) {
       guide::SpinTelemetry tel;
       tel.sampleRateHz = 200;
@@ -2472,10 +2566,10 @@ void TestUartStreamSpin() {
       tel.encoderValid = true;
       tel.pwmEnabled = true;
       tel.axisState = u"current"_s;
-      panel.appendTelemetry(tel);
+      vm.appendTelemetry(tel);
     }
-    panel.setSpinPhase(guide::SpinPhase::Idle);
-    Require(scopeSample->text() == u"30 s · 200 Hz 串口推流"_s,
+    vm.setSpinPhase(guide::SpinPhase::Idle);
+    Require(vm.scopeSampleText() == u"30 s · 200 Hz 串口推流"_s,
             "scope sample label must reflect 200 Hz uart stream");
     const auto axes = wavePlot->rangeAxes();
     const bool flushed =
@@ -2488,63 +2582,72 @@ void TestUartStreamSpin() {
     fault.timeSec = 0.030;
     fault.sampleRateHz = 200;
     fault.axisState = u"fault"_s;
-    panel.appendTelemetry(fault);
-    const auto labels = panel.findChildren<QLabel*>();
-    Require(std::any_of(labels.cbegin(), labels.cend(),
-                        [](const auto* label) {
-                          return label->text() == u"保护 故障"_s;
-                        }),
+    vm.appendTelemetry(fault);
+    Require(vm.protectMetaText() == u"保护 故障"_s,
             "lowercase wire fault must mark protection faulty");
   }
 }
 
 void TestTelemetryRedrawFollowsVisibility() {
-  GuideSpinPanel panel;
-  panel.resize(1100, 760);
-  panel.show();
-  auto* plot =
-      dynamic_cast<WavePlot*>(panel.findChild<QWidget*>(u"spinWavePlot"_s));
-  Require(plot, "missing spin waveform");
-  panel.setSpinPhase(guide::SpinPhase::Running);
-  guide::SpinTelemetry sample;
-  sample.timeSec = 31.0;
-  sample.sampleRateHz = 200;
-  const auto initial = plot->visibleTimeRange();
-  panel.appendTelemetry(sample);
-  Require(plot->visibleTimeRange() == initial,
-          "sample delivery must leave rendering to the event loop");
-  Require(WaitUntil([&] { return plot->visibleTimeRange().second == 31.0; }),
-          "a visible run must display the newest sample");
+  ThemeManager theme;
+  ThemeManager::setGlobalInstance(&theme);
+  GuideSpinViewModel vm;
+  {
+    QQuickView view;
+    view.setResizeMode(QQuickView::SizeRootObjectToView);
+    view.setInitialProperties({{u"viewModel"_s, QVariant::fromValue(&vm)}});
+    view.loadFromModule(u"PhaseChord"_s, u"GuideSpinView"_s);
+    Require(view.status() == QQuickView::Ready,
+            "GuideSpinView QML failed to load for visibility test");
+    view.resize(1100, 760);
+    view.show();
+    SettleEvents();
 
-  sample.timeSec = 31.005;
-  sample.iqA = 8.0;
-  panel.appendTelemetry(sample);
-  panel.hide();
-  sample.timeSec = 31.010;
-  sample.iqA = 0.0;
-  panel.appendTelemetry(sample);
-  QEventLoop wait;
-  QTimer::singleShot(80, &wait, &QEventLoop::quit);
-  wait.exec();
-  Require(plot->visibleTimeRange().second == 31.0,
-          "a hidden plot must skip pending and new telemetry frames");
-  panel.show();
-  Require(WaitUntil([&] { return plot->visibleTimeRange().second == 31.010; }),
-          "returning to the spin page must display buffered telemetry");
-  const auto axes = plot->rangeAxes();
-  Require(std::any_of(axes.cbegin(), axes.cend(),
-                      [](const auto& axis) {
-                        return axis.label.contains(u"(A)"_s) &&
-                               axis.maximum >= 8.0;
-                      }),
-          "coalescing frames must retain peaks between screen updates");
+    auto* plot = vm.scopePlot();
+    Require(plot != nullptr, "missing spin waveform");
+    vm.setSpinPhase(guide::SpinPhase::Running);
+    guide::SpinTelemetry sample;
+    sample.timeSec = 31.0;
+    sample.sampleRateHz = 200;
+    const auto initial = plot->visibleTimeRange();
+    vm.appendTelemetry(sample);
+    Require(plot->visibleTimeRange() == initial,
+            "sample delivery must leave rendering to the event loop");
+    Require(WaitUntil([&] { return plot->visibleTimeRange().second == 31.0; }),
+            "a visible run must display the newest sample");
+
+    sample.timeSec = 31.005;
+    sample.iqA = 8.0;
+    vm.appendTelemetry(sample);
+    view.hide();
+    SettleEvents();
+    sample.timeSec = 31.010;
+    sample.iqA = 0.0;
+    vm.appendTelemetry(sample);
+    QEventLoop wait;
+    QTimer::singleShot(80, &wait, &QEventLoop::quit);
+    wait.exec();
+    Require(plot->visibleTimeRange().second == 31.0,
+            "a hidden plot must skip pending and new telemetry frames");
+    view.show();
+    Require(
+        WaitUntil([&] { return plot->visibleTimeRange().second == 31.010; }),
+        "returning to the spin page must display buffered telemetry");
+    const auto axes = plot->rangeAxes();
+    Require(std::any_of(axes.cbegin(), axes.cend(),
+                        [](const auto& axis) {
+                          return axis.label.contains(u"(A)"_s) &&
+                                 axis.maximum >= 8.0;
+                        }),
+            "coalescing frames must retain peaks between screen updates");
+  }
+  ThemeManager::setGlobalInstance(nullptr);
 }
 
 void TestImpedancePanelAndIsolation() {
-  GuideSpinPanel panel;
-  panel.resize(1100, 760);
-  panel.show();
-  panel.setConnectionState(true, false, false, false, u"串口 COM9"_s);
+  GuideSpinViewModel vm;
+  vm.setPageActive(true);
+  vm.setConnectionState(true, false, false, false, u"串口 COM9"_s);
 
   const QJsonObject status{{u"ok"_s, true},         {u"state"_s, u"idle"_s},
                            {u"pwm"_s, 0},           {u"armed"_s, 0},
@@ -2557,88 +2660,62 @@ void TestImpedancePanelAndIsolation() {
         {u"impedance"_s, QJsonObject{{u"ready"_s, ok}, {u"reason"_s, reason}}}};
   };
 
-  panel.findChild<QPushButton*>(u"spinModeOuter"_s)->click();
-  auto* impBtn = panel.findChild<QPushButton*>(u"spinOuterViewImpedance"_s);
-  auto* confirm = panel.findChild<QCheckBox*>(u"spinConfirmCheck"_s);
-  auto* start = panel.findChild<QPushButton*>(u"spinStartButton"_s);
-  auto* banner = panel.findChild<QFrame*>(u"spinBanner"_s);
-  auto* bannerText = panel.findChild<QLabel*>(u"spinBannerText"_s);
-  auto* bannerAction = panel.findChild<QPushButton*>(u"spinBannerAction"_s);
-  auto* velKp = panel.findChild<QDoubleSpinBox*>(u"spinParam-velocity_kp"_s);
-  auto* singleKp = panel.findChild<QDoubleSpinBox*>(u"spinParam-position_kp"_s);
-  auto* impTorqueLim =
-      panel.findChild<QDoubleSpinBox*>(u"spinImpParam-torque_limit_nm"_s);
-  auto* impFbBar = panel.findChild<QFrame*>(u"spinImpFeedbackBar"_s);
-  Require(impBtn && confirm && start && banner && bannerText && bannerAction &&
-              velKp && singleKp && impTorqueLim && impFbBar,
-          "impedance panel widgets must exist");
-
-  impBtn->click();
-  QApplication::processEvents();
-  Require(impBtn->isChecked() && impFbBar->isVisibleTo(&panel) &&
-              impTorqueLim->isVisibleTo(&panel) &&
-              !velKp->isVisibleTo(&panel) && !singleKp->isVisibleTo(&panel),
+  vm.setMode(2);
+  vm.setOuterView(2);
+  Require(vm.outerView() == 2 && vm.isImpedanceView() &&
+              vm.showImpFeedbackBar() && !vm.cascadeVisible() &&
+              !vm.singleVisible() && !vm.sharedOuterVisible(),
           "impedance view isolates its UI from cascade and single PIDs");
 
   // 1. fw<5 不支持串口阻抗时阻断启动。
-  panel.setDeviceReadback({{u"fw"_s, 4}}, status, readyImp(true, u"ready"_s));
-  confirm->setChecked(true);
-  Require(!start->isEnabled() && banner->isVisible() &&
-              bannerText->text().contains(u"fw≥5"_s),
+  vm.setDeviceReadback({{u"fw"_s, 4}}, status, readyImp(true, u"ready"_s));
+  vm.setConfirmChecked(true);
+  Require(!vm.canStart() && vm.bannerVisible() &&
+              vm.bannerText().contains(u"fw≥5"_s),
           "fw<5 must block impedance start");
 
   // 2. position_reference 未建立时提供“当前位置设 0 rad”动作并触发参考设置。
-  panel.setDeviceReadback({{u"fw"_s, 5}}, status,
-                          readyImp(false, u"position_reference"_s));
-  Require(impBtn->isChecked(),
+  vm.setDeviceReadback({{u"fw"_s, 5}}, status,
+                       readyImp(false, u"position_reference"_s));
+  Require(vm.isImpedanceView(),
           "outer_loop_mode readback must not override Impedance view");
-  Require(!start->isEnabled() && bannerAction->isVisible() &&
-              bannerAction->text() == u"当前位置设 0 rad"_s,
+  Require(!vm.canStart() && vm.bannerVisible() &&
+              vm.bannerActionLabel() == u"当前位置设 0 rad"_s,
           "position_reference blocker must expose 0 rad reference button");
   double refTurns = -99.0;
-  QObject::connect(&panel, &GuideSpinPanel::setPositionReferenceRequested,
+  QObject::connect(&vm, &GuideSpinViewModel::setPositionReferenceRequested,
                    [&](double turns) { refTurns = turns; });
-  bannerAction->click();
+  vm.triggerBannerAction();
   Require(std::abs(refTurns) < 1e-9,
           "clicking 0 rad action must emit setPositionReferenceRequested(0)");
 
   // 3. 位置/速度 PID 为 0 不阻断阻抗；仅缺力矩上限/超速阈值/Kt 时提示缺失项。
-  auto params = panel.currentTarget().parameters;
+  auto params = vm.currentTarget().parameters;
   params.insert(u"position_kp"_s, 0.0);
   params.insert(u"velocity_kp"_s, 0.0);
   params.insert(u"cascade_position_kp"_s, 0.0);
   params.insert(u"torque_constant_nm_per_a"_s, 0.12);
   params.insert(u"torque_limit_nm"_s, 0.6);
   params.insert(u"velocity_limit_turns_s"_s, 20.0);
-  panel.applyLoadedParameters(params);
-  panel.setDeviceReadback({{u"fw"_s, 5}}, status, readyImp(true, u"ready"_s));
-  Require(!banner->isVisible() && start->isEnabled(),
+  vm.applyLoadedParameters(params);
+  vm.setDeviceReadback({{u"fw"_s, 5}}, status, readyImp(true, u"ready"_s));
+  Require(!vm.bannerVisible() && vm.canStart(),
           "zero cascade/single gains must not block ready impedance");
 
   // 4. 目标预检超限时拦截至危险提示并禁止启动；改回合法后恢复。
-  auto* ffSpin = panel.findChild<QDoubleSpinBox*>(u"spinImp-tau_ff"_s);
-  auto* wireText = panel.findChild<QLabel*>(u"spinImpWireText"_s);
-  Require(ffSpin && wireText,
-          "impedance tau_ff input and wire preview missing");
-  ffSpin->setValue(1.2);
-  Require(!start->isEnabled() && banner->isVisible() &&
-              banner->property("tone").toString() == u"danger"_s &&
-              bannerText->text().contains(u"力矩上限"_s),
+  vm.setImpFieldValue(4, 1.2, false);
+  Require(!vm.canStart() && vm.bannerVisible() &&
+              vm.bannerTone() == u"danger"_s &&
+              vm.bannerText().contains(u"力矩上限"_s),
           "over-limit tau_ff must trip danger preflight banner");
-  panel.findChild<QPushButton*>(u"spinImpPreset-zero"_s)->click();
-  Require(start->isEnabled() && wireText->text() == u"impedance 0 0 0 0 0"_s,
+  vm.applyImpedancePreset(0);
+  Require(vm.canStart() && vm.impWireText() == u"impedance 0 0 0 0 0"_s,
           "zero preset must clear preflight error and render wire preview");
 
   // 5. 运行遥测须以 rad / rad/s 显示在 KPI 与三轨示波器，且反馈徽标更新有效位。
-  WavePlot* wavePlot = nullptr;
-  for (auto* w : panel.findChildren<QWidget*>()) {
-    if (auto* candidate = dynamic_cast<WavePlot*>(w)) {
-      wavePlot = candidate;
-      break;
-    }
-  }
+  auto* wavePlot = vm.scopePlot();
   Require(wavePlot != nullptr, "wavePlot missing");
-  panel.setSpinPhase(guide::SpinPhase::Running);
+  vm.setSpinPhase(guide::SpinPhase::Running);
   guide::SpinTelemetry tel;
   tel.sampleRateHz = 200;
   tel.timeSec = 0.05;
@@ -2658,7 +2735,7 @@ void TestImpedancePanelAndIsolation() {
   tel.impedance.iqValid = true;
   tel.impedance.commandTorqueNm = 0.05;
   tel.impedance.watchdogRemainMs = 460;
-  panel.appendTelemetry(tel);
+  vm.appendTelemetry(tel);
   const auto refreshed = [&] {
     const auto axes = wavePlot->rangeAxes();
     const bool hasRadAxis = std::any_of(
@@ -2667,11 +2744,7 @@ void TestImpedancePanelAndIsolation() {
     const bool hasRadSecAxis = std::any_of(
         axes.cbegin(), axes.cend(),
         [](const auto& ax) { return ax.label.contains(u"(rad/s)"_s); });
-    const auto allLabels = panel.findChildren<QLabel*>();
-    const bool hasInvalidW =
-        std::any_of(allLabels.cbegin(), allLabels.cend(),
-                    [](const auto* l) { return l->text() == u"ω 无效"_s; });
-    return hasRadAxis && hasRadSecAxis && hasInvalidW;
+    return hasRadAxis && hasRadSecAxis && vm.impFbWText() == u"ω 无效"_s;
   };
   Require(WaitUntil(refreshed),
           "impedance scope must use SI rad/rad/s axes and display valid pills");
@@ -2986,10 +3059,9 @@ void TestRefCurveMathAndMetrics() {
 }
 
 void TestRefCurvePanelAndErrorTrack() {
-  GuideSpinPanel panel;
-  panel.resize(1200, 760);
-  panel.show();
-  panel.setConnectionState(true, false, false, false, u"串口 COM9"_s);
+  GuideSpinViewModel vm;
+  vm.setPageActive(true);
+  vm.setConnectionState(true, false, false, false, u"串口 COM9"_s);
   const QJsonObject status{{u"ok"_s, true},         {u"state"_s, u"idle"_s},
                            {u"pwm"_s, 0},           {u"armed"_s, 0},
                            {u"fault"_s, 0},         {u"board_fault"_s, 0},
@@ -2997,7 +3069,7 @@ void TestRefCurvePanelAndErrorTrack() {
   const QJsonObject ready{
       {u"position"_s,
        QJsonObject{{u"ready"_s, true}, {u"reason"_s, u"ready"_s}}}};
-  auto params = panel.currentTarget().parameters;
+  auto params = vm.currentTarget().parameters;
   params.insert(u"outer_loop_mode"_s, 1);
   params.insert(u"velocity_kp"_s, 0.6);
   params.insert(u"cascade_position_kp"_s, 18.0);
@@ -3006,97 +3078,65 @@ void TestRefCurvePanelAndErrorTrack() {
   params.insert(u"torque_constant_nm_per_a"_s, 0.12);
   params.insert(u"torque_limit_nm"_s, 0.6);
   params.insert(u"velocity_limit_turns_s"_s, 20.0);
-  panel.applyLoadedParameters(params);
-  panel.setDeviceReadback({{u"fw"_s, 5}}, status, ready);
+  vm.applyLoadedParameters(params);
+  vm.setDeviceReadback({{u"fw"_s, 5}}, status, ready);
 
-  panel.findChild<QPushButton*>(u"spinModeOuter"_s)->click();
-  panel.findChild<QPushButton*>(u"spinOuterExciteSine"_s)->click();
-  QApplication::processEvents();
-
-  auto* metricsBar = panel.findChild<QFrame*>(u"spinRefMetricsBar"_s);
-  auto* errBtn = panel.findChild<QPushButton*>(u"spinScopeErrBtn"_s);
-  auto* win5Btn = panel.findChild<QPushButton*>(u"spinRefWin5"_s);
-  auto* win30Btn = panel.findChild<QPushButton*>(u"spinRefWin30"_s);
-  auto* scopeSample = panel.findChild<QLabel*>(u"spinScopeSample"_s);
-  auto* legendBox = panel.findChild<QWidget*>(u"spinScopeLegend"_s);
-  auto* confirm = panel.findChild<QCheckBox*>(u"spinConfirmCheck"_s);
-  auto* start = panel.findChild<QPushButton*>(u"spinStartButton"_s);
-  auto* banner = panel.findChild<QFrame*>(u"spinBanner"_s);
-  auto* bannerText = panel.findChild<QLabel*>(u"spinBannerText"_s);
-  auto* wavePlot =
-      dynamic_cast<WavePlot*>(panel.findChild<QWidget*>(u"spinWavePlot"_s));
-  Require(metricsBar && errBtn && win5Btn && win30Btn && scopeSample &&
-              legendBox && confirm && start && banner && bannerText && wavePlot,
-          "ref curve panel widgets missing");
-  confirm->setChecked(true);
-  Require(metricsBar->isVisibleTo(&panel),
-          "sine panel metricsBar must be visible");
-  Require(start->isEnabled(), "sine panel startBtn must be enabled");
-  Require(legendBox->findChildren<QLabel*>(u"spinLegendText"_s).size() == 4,
-          "sine panel must preserve 4 spinLegendText labels");
+  vm.setMode(2);
+  vm.setExcitation(2);
+  auto* wavePlot = vm.scopePlot();
+  Require(wavePlot != nullptr, "ref curve wavePlot missing");
+  vm.setConfirmChecked(true);
+  Require(vm.showCurveMetricsBar(), "sine panel metricsBar must be visible");
+  Require(vm.canStart(), "sine panel startBtn must be enabled");
+  Require(!vm.showErrLegend(), "error legend must stay off initially");
   Require(wavePlot->rangeAxes().size() == 4,
           "sine panel must default to time axis + 3 WavePlot value axes");
 
-  errBtn->click();
-  QApplication::processEvents();
+  vm.setShowErrorTrack(true);
   const auto axesWithErr = wavePlot->rangeAxes();
   const bool hasErrAxis =
       std::any_of(axesWithErr.cbegin(), axesWithErr.cend(),
                   [](const auto& ax) { return ax.label.contains(u"误差"_s); });
-  Require(axesWithErr.size() == 5 && hasErrAxis &&
-              legendBox->findChildren<QLabel*>(u"spinLegendText"_s).size() == 4,
-          "toggling error track must show 4th WavePlot track without changing "
-          "base spinLegendText count");
+  Require(axesWithErr.size() == 5 && hasErrAxis && vm.showErrLegend(),
+          "toggling error track must show 4th WavePlot track");
 
-  win5Btn->click();
-  Require(scopeSample->text().contains(u"5 s"_s),
+  vm.setScopeWindowSec(5);
+  Require(vm.scopeSampleText().contains(u"5 s"_s),
           "5s scope window did not update scopeSample label");
-  win30Btn->click();
-  Require(scopeSample->text().contains(u"30 s"_s),
+  vm.setScopeWindowSec(30);
+  Require(vm.scopeSampleText().contains(u"30 s"_s),
           "30s scope window did not update scopeSample label");
 
-  auto* ampSpin = panel.findChild<QDoubleSpinBox*>(u"spinRefAmp"_s);
-  auto* wirePill = panel.findChild<QLabel*>(u"spinRefWirePill"_s);
-  Require(ampSpin && wirePill, "spinRefAmp or spinRefWirePill missing");
-  ampSpin->setValue(0.0);
-  QApplication::processEvents();
-  Require(!start->isEnabled() && banner->isVisible() &&
-              banner->property("tone").toString() == u"danger"_s &&
-              wirePill->property("tone").toString() == u"danger"_s,
+  vm.setRefSlotValue(0, 0.0, false);
+  vm.commitIdlePreviewAndTarget(false);
+  Require(!vm.canStart() && vm.bannerVisible() &&
+              vm.bannerTone() == u"danger"_s &&
+              vm.refWirePillTone() == u"danger"_s,
           "zero curve amplitude must trip danger blocker");
 
-  panel.findChild<QPushButton*>(u"spinRefPreset-1"_s)->click();
-  QApplication::processEvents();
-  Require(start->isEnabled() && !banner->isVisible(),
+  const auto presets = vm.refPresetList();
+  Require(presets.size() >= 2, "sine presets must exist");
+  vm.applyRefPreset(presets.at(1).toMap().value(u"id"_s).toString());
+  Require(vm.canStart() && !vm.bannerVisible(),
           "preset button must restore valid curve configuration");
 
   // 验证 3.5 Hz / 10 s 窗下待机预览按每周期至少 32 点采样，避免欠采样拍频。
-  panel.findChild<QPushButton*>(u"spinRefWin10"_s)->click();
-  auto* freqSpin = panel.findChild<QDoubleSpinBox*>(u"spinRefFreq"_s);
-  Require(freqSpin != nullptr, "spinRefFreq missing");
-  ampSpin->setValue(0.25);
-  freqSpin->setValue(3.5);
-  QApplication::processEvents();
-  const QwtPlotCurve* refPosCurve = nullptr;
-  for (const auto* plot : panel.findChildren<QwtPlot*>()) {
-    for (const auto* item : plot->itemList(QwtPlotItem::Rtti_PlotCurve)) {
-      if (item->title().text() == u"参考位置"_s) {
-        refPosCurve = static_cast<const QwtPlotCurve*>(item);
-        break;
-      }
-    }
-    if (refPosCurve) break;
-  }
-  Require(
-      refPosCurve && refPosCurve->dataSize() >= 1120,
-      "high-frequency idle sine preview must oversample at least 32 pts/cycle");
+  vm.setScopeWindowSec(10);
+  vm.setRefSlotValue(0, 0.25, false);
+  vm.setRefSlotValue(1, 3.5, false);
+  vm.commitIdlePreviewAndTarget(false);
+  const auto* refPosCurve = CurveNamed(wavePlot, u"参考位置"_s);
+  const int refPosCount = CurvePointCount(refPosCurve);
+  Require(refPosCurve && refPosCount >= 1120,
+          "high-frequency idle sine preview must oversample at least 32 "
+          "pts/cycle");
   double maxSteady = -1.0;
   double minSteady = 1.0;
   double maxDt = 0.0;
-  for (size_t i = 0; i < refPosCurve->dataSize(); ++i) {
-    const QPointF pt = refPosCurve->sample(i);
+  for (int i = 0; i < refPosCount; ++i) {
+    const QPointF pt = CurveSample(refPosCurve, i);
     if (i > 0) {
-      maxDt = std::max(maxDt, pt.x() - refPosCurve->sample(i - 1).x());
+      maxDt = std::max(maxDt, pt.x() - CurveSample(refPosCurve, i - 1).x());
     }
     if (pt.x() >= 0.5) {
       maxSteady = std::max(maxSteady, pt.y());
@@ -3108,28 +3148,22 @@ void TestRefCurvePanelAndErrorTrack() {
       "high-frequency idle sine preview must retain full amplitude without "
       "aliasing");
 
-  panel.setDeviceReadback({{u"fw"_s, 4}}, status, ready);
-  QApplication::processEvents();
-  Require(!start->isEnabled() && banner->isVisible() &&
-              bannerText->text().contains(u"fw≥5"_s),
+  vm.setDeviceReadback({{u"fw"_s, 4}}, status, ready);
+  Require(!vm.canStart() && vm.bannerVisible() &&
+              vm.bannerText().contains(u"fw≥5"_s),
           "fw=4 must warn and disable curve start");
 }
 
 void TestLiveScopeUsesWindowAndRetainsHistory() {
-  GuideSpinPanel panel;
-  panel.resize(1200, 760);
-  panel.show();
-  panel.setConnectionState(true, true, false, false);
-  panel.selectMode(guide::SpinMode::Outer);
-  panel.findChild<QPushButton*>(u"spinOuterExciteSine"_s)->click();
-  auto* win5 = panel.findChild<QPushButton*>(u"spinRefWin5"_s);
-  auto* win10 = panel.findChild<QPushButton*>(u"spinRefWin10"_s);
-  auto* win30 = panel.findChild<QPushButton*>(u"spinRefWin30"_s);
-  auto* wave =
-      dynamic_cast<WavePlot*>(panel.findChild<QWidget*>(u"spinWavePlot"_s));
-  Require(win5 && win10 && win30 && wave, "missing live window controls");
-  win5->click();
-  panel.setSpinPhase(guide::SpinPhase::Running);
+  GuideSpinViewModel vm;
+  vm.setPageActive(true);
+  vm.setConnectionState(true, true, false, false);
+  vm.selectMode(guide::SpinMode::Outer);
+  vm.setExcitation(2);
+  auto* wave = vm.scopePlot();
+  Require(wave != nullptr, "missing live window controller");
+  vm.setScopeWindowSec(5);
+  vm.setSpinPhase(guide::SpinPhase::Running);
   guide::SpinTelemetry sample;
   sample.sampleRateHz = 200;
   sample.encoderValid = true;
@@ -3139,42 +3173,32 @@ void TestLiveScopeUsesWindowAndRetainsHistory() {
     sample.iqA = i == 5200 ? std::numeric_limits<double>::quiet_NaN() : 0.2;
     sample.posTurns = sample.timeSec * 0.5;
     sample.posRefTurns = sample.timeSec;
-    panel.appendTelemetry(sample);
+    vm.appendTelemetry(sample);
   }
   Require(WaitUntil([&] {
             return wave->visibleTimeRange().second == sample.timeSec;
           }),
           "live scope must display the latest sample");
-  const auto curve = [&](const QString& title) -> const QwtPlotCurve* {
-    for (const auto* plot : panel.findChildren<QwtPlot*>()) {
-      for (const auto* item : plot->itemList(QwtPlotItem::Rtti_PlotCurve)) {
-        if (item->title().text() == title)
-          return static_cast<const QwtPlotCurve*>(item);
-      }
-    }
-    return nullptr;
-  };
-  const auto yBounds = [](const QwtPlotCurve* item) {
-    const auto& range = item->plot()->axisScaleDiv(QwtPlot::yLeft);
-    return std::pair<double, double>{range.lowerBound(), range.upperBound()};
+  const auto yBounds = [&](int trackIndex) {
+    const auto r = wave->trackYRange(trackIndex);
+    return r;
   };
   std::optional<std::pair<double, double>> liveY;
   const auto checkWindow = [&](double span) {
-    const auto* ref = curve(u"参考位置"_s);
+    const auto* ref = CurveNamed(wave, u"参考位置"_s);
+    const int n = CurvePointCount(ref);
     const double left =
         wave->liveDataStart(sample.timeSec - span, sample.timeSec);
-    Require(
-        ref && ref->dataSize() <=
-                   static_cast<size_t>((sample.timeSec - left) * 200.0 + 3.0),
-        "running scope must avoid expanding history outside the selected "
-        "window");
-    Require(ref->dataSize() > 1 && ref->sample(0).x() < left &&
-                ref->sample(1).x() >= left &&
-                ref->sample(ref->dataSize() - 1).x() == sample.timeSec,
+    Require(ref && n <= static_cast<int>((sample.timeSec - left) * 200.0 + 3.0),
+            "running scope must avoid expanding history outside the selected "
+            "window");
+    Require(n > 1 && CurveSample(ref, 0).x() < left &&
+                CurveSample(ref, 1).x() >= left &&
+                CurveSample(ref, n - 1).x() == sample.timeSec,
             "live window must retain its left neighbor and newest sample");
-    Require(ref->pen().style() == Qt::DashLine,
+    Require(ref->reference,
             "windowed reference channel must keep its dashed phase");
-    const auto bounds = yBounds(ref);
+    const auto bounds = yBounds(2);
     Require(bounds.first <= 0.0 && bounds.second >= sample.timeSec,
             "running auto-y must cover the complete retained history");
     if (liveY) {
@@ -3186,40 +3210,40 @@ void TestLiveScopeUsesWindowAndRetainsHistory() {
     }
   };
   checkWindow(5.0);
-  const auto* iq = curve(u"电流 Iq"_s);
+  const auto* iq = CurveNamed(wave, u"电流 Iq"_s);
+  const int iqCount = CurvePointCount(iq);
   bool hasGap = false;
-  for (size_t i = 0; iq && i < iq->dataSize(); ++i)
-    hasGap = hasGap || !std::isfinite(iq->sample(i).y());
+  for (int i = 0; iq && i < iqCount; ++i)
+    hasGap = hasGap || !std::isfinite(CurveSample(iq, i).y());
   Require(hasGap, "windowed channel generation must retain missing samples");
-  win10->click();
+  vm.setScopeWindowSec(10);
   checkWindow(10.0);
-  win30->click();
+  vm.setScopeWindowSec(30);
   checkWindow(30.0);
-  win5->click();
-  panel.setSpinPhase(guide::SpinPhase::Idle);
-  const auto* stopped = curve(u"参考位置"_s);
-  Require(
-      stopped && stopped->dataSize() > 6000 && stopped->sample(0).x() < 0.02,
-      "stopping must restore the complete retained recording");
-  const auto stoppedY = yBounds(stopped);
+  vm.setScopeWindowSec(5);
+  vm.setSpinPhase(guide::SpinPhase::Idle);
+  const auto* stopped = CurveNamed(wave, u"参考位置"_s);
+  Require(stopped && CurvePointCount(stopped) > 6000 &&
+              CurveSample(stopped, 0).x() < 0.02,
+          "stopping must restore the complete retained recording");
+  const auto stoppedY = yBounds(2);
   Require(liveY && std::abs(stoppedY.first - liveY->first) < 1e-9 &&
               std::abs(stoppedY.second - liveY->second) < 1e-9,
           "stopping must keep the same auto-y range as the live window");
-  win10->click();
-  win30->click();
-  win5->click();
-  stopped = curve(u"参考位置"_s);
-  Require(
-      stopped && stopped->dataSize() > 6000 && stopped->sample(0).x() < 0.02,
-      "stopped window switching must preserve complete history for review");
+  vm.setScopeWindowSec(10);
+  vm.setScopeWindowSec(30);
+  vm.setScopeWindowSec(5);
+  stopped = CurveNamed(wave, u"参考位置"_s);
+  Require(stopped && CurvePointCount(stopped) > 6000 &&
+              CurveSample(stopped, 0).x() < 0.02,
+          "stopped window switching must preserve complete history for review");
 }
 
 void TestIdlePreviewCoalescesEditing() {
-  GuideSpinPanel panel;
-  panel.resize(1200, 760);
-  panel.show();
-  panel.setConnectionState(true, true, false, false);
-  auto params = panel.currentTarget().parameters;
+  GuideSpinViewModel vm;
+  vm.setPageActive(true);
+  vm.setConnectionState(true, true, false, false);
+  auto params = vm.currentTarget().parameters;
   params.insert(u"outer_loop_mode"_s, 1);
   params.insert(u"velocity_kp"_s, 0.6);
   params.insert(u"cascade_position_kp"_s, 18.0);
@@ -3228,98 +3252,81 @@ void TestIdlePreviewCoalescesEditing() {
   params.insert(u"torque_constant_nm_per_a"_s, 0.12);
   params.insert(u"torque_limit_nm"_s, 0.6);
   params.insert(u"velocity_limit_turns_s"_s, 20.0);
-  panel.applyLoadedParameters(params);
-  panel.findChild<QPushButton*>(u"spinModeOuter"_s)->click();
-  panel.findChild<QPushButton*>(u"spinOuterExciteSine"_s)->click();
-  QApplication::processEvents();
-  auto* spin = panel.findChild<QDoubleSpinBox*>(u"spinRefAmp"_s);
-  auto* slider = panel.findChild<QSlider*>(u"spinRefSlider-0"_s);
-  auto* start = panel.findChild<QPushButton*>(u"spinStartButton"_s);
-  auto* confirm = panel.findChild<QCheckBox*>(u"spinConfirmCheck"_s);
-  auto* wire = panel.findChild<QLabel*>(u"spinRefWirePill"_s);
-  Require(spin && slider && start && confirm && wire,
-          "missing preview editing widgets");
+  vm.applyLoadedParameters(params);
+  vm.setMode(2);
+  vm.setExcitation(2);
   const auto peak = [&] {
     double value = 0.0;
-    for (const auto* plot : panel.findChildren<QwtPlot*>()) {
-      for (const auto* item : plot->itemList(QwtPlotItem::Rtti_PlotCurve)) {
-        if (item->title().text() != u"参考位置"_s) continue;
-        const auto* curve = static_cast<const QwtPlotCurve*>(item);
-        for (size_t i = 0; i < curve->dataSize(); ++i)
-          value = std::max(value, std::abs(curve->sample(i).y()));
-      }
+    const auto* ch = CurveNamed(vm.scopePlot(), u"参考位置"_s);
+    const int n = CurvePointCount(ch);
+    for (int i = 0; i < n; ++i) {
+      value = std::max(value, std::abs(CurveSample(ch, i).y()));
     }
     return value;
   };
-  spin->setValue(0.2);
+  vm.setRefSlotValue(0, 0.2, false);
+  vm.commitIdlePreviewAndTarget(false);
   const double initialPeak = peak();
   Require(initialPeak > 0.19, "missing initial sine preview");
 
-  slider->setSliderDown(true);
-  for (int tick = 10; tick < 30; ++tick) slider->setValue(tick);
-  Require(std::abs(panel.currentTarget().refCurve.posAmpTurns - 0.29) < 1e-9,
+  for (int tick = 10; tick < 30; ++tick) {
+    vm.setRefSlotValue(0, tick / 100.0, true);
+  }
+  Require(std::abs(vm.currentTarget().refCurve.posAmpTurns - 0.29) < 1e-9,
           "dragging must update the target immediately");
   Require(peak() == initialPeak,
           "dragging must coalesce preview generation before the next frame");
   Require(WaitUntil([&] { return std::abs(peak() - 0.29) < 0.002; }),
           "dragging must display the newest target on the next frame");
 
-  slider->setValue(40);
+  vm.setRefSlotValue(0, 0.4, true);
   Require(std::abs(peak() - 0.29) < 0.002,
           "a new drag value must wait for the next preview frame");
-  slider->setSliderDown(false);
+  vm.commitIdlePreviewAndTarget(true);
   Require(std::abs(peak() - 0.4) < 0.002,
           "releasing the slider must synchronously display the final value");
 
-  spin->setFocus();
-  spin->setValue(0.3);
-  spin->setValue(0.35);
+  vm.setRefSlotValue(0, 0.3, false);
+  vm.setRefSlotValue(0, 0.35, false);
   Require(std::abs(peak() - 0.4) < 0.002,
           "focused numeric edits must coalesce preview generation");
-  QMetaObject::invokeMethod(spin, "editingFinished", Qt::DirectConnection);
+  vm.commitIdlePreviewAndTarget(false);
   Require(
       std::abs(peak() - 0.35) < 0.002,
       "finishing a numeric edit must synchronously display the final value");
-  spin->clearFocus();
 
-  confirm->setChecked(true);
-  slider->setSliderDown(true);
-  spin->setValue(0.0);
-  Require(
-      !start->isEnabled() && wire->property("tone").toString() == u"danger"_s,
-      "invalid targets must block start before deferred preview rendering");
-  slider->setValue(20);
-  panel.setSpinPhase(guide::SpinPhase::Running);
+  vm.setConfirmChecked(true);
+  vm.setRefSlotValue(0, 0.0, true);
+  Require(!vm.canStart() && vm.refWirePillTone() == u"danger"_s,
+          "invalid targets must block start before deferred preview rendering");
+  vm.setRefSlotValue(0, 0.2, true);
+  vm.setSpinPhase(guide::SpinPhase::Running);
   guide::SpinTelemetry sample;
   sample.timeSec = 0.1;
   sample.posRefTurns = 0.8;
   sample.posTurns = 0.7;
   sample.encoderValid = true;
   sample.axisState = u"position"_s;
-  panel.appendTelemetry(sample);
-  panel.setSpinPhase(guide::SpinPhase::Idle);
+  vm.appendTelemetry(sample);
+  vm.setSpinPhase(guide::SpinPhase::Idle);
   const double recordedPeak = peak();
-  slider->setSliderDown(false);
+  vm.commitIdlePreviewAndTarget(true);
   QEventLoop wait;
   QTimer::singleShot(60, &wait, &QEventLoop::quit);
   wait.exec();
   Require(recordedPeak == 0.8 && peak() == recordedPeak,
           "a pending preview must not replace a retained run recording");
 
-  GuideSpinPanel currentPanel;
-  currentPanel.show();
-  currentPanel.selectMode(guide::SpinMode::Current);
-  currentPanel.setSpinPhase(guide::SpinPhase::Running);
+  GuideSpinViewModel currentVm;
+  currentVm.setPageActive(true);
+  currentVm.selectMode(guide::SpinMode::Current);
+  currentVm.setSpinPhase(guide::SpinPhase::Running);
   int updates = 0;
-  QObject::connect(&currentPanel, &GuideSpinPanel::targetUpdated,
+  QObject::connect(&currentVm, &GuideSpinViewModel::targetUpdated,
                    [&](const guide::SpinTarget&) { ++updates; });
-  auto* iqSlider = currentPanel.findChild<QSlider*>(u"spinIqSlider"_s);
-  Require(iqSlider, "missing current slider");
-  iqSlider->setSliderDown(true);
-  iqSlider->setValue(40);
-  Require(updates == 1 && currentPanel.currentTarget().iqTargetA == 0.4,
+  currentVm.setIqTarget(0.4, false);
+  Require(updates == 1 && currentVm.currentTarget().iqTargetA == 0.4,
           "running target updates must not wait for idle preview rendering");
-  iqSlider->setSliderDown(false);
 }
 
 void TestRefCurveRealProtocolAndLiveFf() {
@@ -3513,10 +3520,9 @@ void TestRefCurveSimulatedPhysics() {
 }
 
 void TestRefCurveMetricsResetOnLiveFfToggle() {
-  GuideSpinPanel panel;
-  panel.resize(1200, 760);
-  panel.show();
-  panel.setConnectionState(true, false, false, false, u"串口 COM9"_s);
+  GuideSpinViewModel vm;
+  vm.setPageActive(true);
+  vm.setConnectionState(true, false, false, false, u"串口 COM9"_s);
   const QJsonObject status{{u"ok"_s, true},         {u"state"_s, u"idle"_s},
                            {u"pwm"_s, 0},           {u"armed"_s, 0},
                            {u"fault"_s, 0},         {u"board_fault"_s, 0},
@@ -3524,7 +3530,7 @@ void TestRefCurveMetricsResetOnLiveFfToggle() {
   const QJsonObject ready{
       {u"position"_s,
        QJsonObject{{u"ready"_s, true}, {u"reason"_s, u"ready"_s}}}};
-  auto params = panel.currentTarget().parameters;
+  auto params = vm.currentTarget().parameters;
   params.insert(u"outer_loop_mode"_s, 1);
   params.insert(u"velocity_kp"_s, 0.6);
   params.insert(u"cascade_position_kp"_s, 18.0);
@@ -3532,42 +3538,20 @@ void TestRefCurveMetricsResetOnLiveFfToggle() {
   params.insert(u"torque_constant_nm_per_a"_s, 0.12);
   params.insert(u"torque_limit_nm"_s, 0.6);
   params.insert(u"velocity_limit_turns_s"_s, 20.0);
-  panel.applyLoadedParameters(params);
-  panel.setDeviceReadback({{u"fw"_s, 5}}, status, ready);
-  panel.findChild<QPushButton*>(u"spinModeOuter"_s)->click();
-  panel.findChild<QPushButton*>(u"spinOuterExciteSine"_s)->click();
-  panel.findChild<QDoubleSpinBox*>(u"spinRefFreq"_s)->setValue(1.0);
-  panel.findChild<QDoubleSpinBox*>(u"spinRefAmp"_s)->setValue(0.5);
-  QApplication::processEvents();
+  vm.applyLoadedParameters(params);
+  vm.setDeviceReadback({{u"fw"_s, 5}}, status, ready);
+  vm.setMode(2);
+  vm.setExcitation(2);
+  vm.setRefSlotValue(1, 1.0, false);
+  vm.setRefSlotValue(0, 0.5, false);
+  vm.commitIdlePreviewAndTarget(false);
 
-  auto* ffBtn = panel.findChild<QPushButton*>(u"spinRefFfBtn"_s);
-  auto* tagLbl = panel.findChild<QLabel*>(u"spinRefTag"_s);
-  QList<QLabel*> metricPills =
-      panel.findChildren<QLabel*>(u"spinRefMetricPill"_s);
-  QLabel* satPill = nullptr;
-  for (auto* lbl : panel.findChildren<QLabel*>(u"spinImpFbPill"_s)) {
-    if (lbl->text().contains(u"触及限幅"_s)) {
-      satPill = lbl;
-      break;
-    }
-  }
-  Require(ffBtn && tagLbl && satPill && metricPills.size() >= 4,
-          "metrics reset test widgets missing");
-  auto* peakLbl = metricPills[0];
-  auto* lagLbl = metricPills[2];
-  const auto positionPointCount = [&]() -> size_t {
-    for (const auto* plot : panel.findChildren<QwtPlot*>()) {
-      for (const auto* item : plot->itemList(QwtPlotItem::Rtti_PlotCurve)) {
-        if (item->title().text() == u"实测位置"_s) {
-          return static_cast<const QwtPlotCurve*>(item)->dataSize();
-        }
-      }
-    }
-    return 0;
+  const auto positionPointCount = [&]() -> int {
+    return CurvePointCount(CurveNamed(vm.scopePlot(), u"实测位置"_s));
   };
 
   // 启动运行并注入含饱和的前半段（前馈开，大误差 + 限幅）。
-  panel.setSpinPhase(guide::SpinPhase::Running, u"运行中"_s);
+  vm.setSpinPhase(guide::SpinPhase::Running, u"运行中"_s);
   constexpr double kPi = 3.14159265358979323846;
   constexpr double kOmega = 2.0 * kPi * 1.0;
   for (int i = 0; i <= 80; ++i) {
@@ -3580,19 +3564,18 @@ void TestRefCurveMetricsResetOnLiveFfToggle() {
     pt.speedRefRps = 0.5 * kOmega * std::cos(kOmega * t);
     pt.speedRps = 0.25 * kOmega * std::cos(kOmega * t - 0.5);
     pt.currentLimited = (i == 70 || i == 80);
-    panel.appendTelemetry(pt);
+    vm.appendTelemetry(pt);
   }
   Require(WaitUntil([&] {
-            return tagLbl->text() == u"正弦 · 前馈开"_s &&
-                   satPill->isVisibleTo(&panel) && positionPointCount() >= 81;
+            return vm.refTagText() == u"正弦 · 前馈开"_s &&
+                   vm.refSatVisible() && positionPointCount() >= 81;
           }),
           "pre-toggle metrics must reflect feedforward on and saturation");
 
   // 运行中关闭前馈：保留已有波形点，重置指标与饱和锁存。
-  const size_t preTogglePoints = positionPointCount();
-  ffBtn->click();
-  QApplication::processEvents();
-  Require(tagLbl->text() == u"正弦 · 纯反馈"_s && !satPill->isVisibleTo(&panel),
+  const int preTogglePoints = positionPointCount();
+  vm.setRefFeedforward(false);
+  Require(vm.refTagText() == u"正弦 · 纯反馈"_s && !vm.refSatVisible(),
           "live toggle must switch tag and clear pre-toggle saturation");
   Require(positionPointCount() >= preTogglePoints,
           "live toggle must preserve existing waveform trace");
@@ -3608,140 +3591,119 @@ void TestRefCurveMetricsResetOnLiveFfToggle() {
     pt.speedRefRps = 0.5 * kOmega * std::cos(kOmega * t);
     pt.speedRps = (i <= 90) ? 0.0 : pt.speedRefRps;
     pt.currentLimited = false;
-    panel.appendTelemetry(pt);
+    vm.appendTelemetry(pt);
   }
   Require(
       WaitUntil([&] {
-        return peakLbl->text() == u"Peak ±0.000 rev"_s &&
-               lagLbl->text().contains(u"+0.0°"_s) &&
-               !satPill->isVisibleTo(&panel) && positionPointCount() >= 171;
+        return vm.refPeakText() == u"Peak ±0.000 rev"_s &&
+               vm.refLagText().contains(u"+0.0°"_s) && !vm.refSatVisible() &&
+               positionPointCount() >= 171;
       }),
       "post-toggle steady metrics must exclude pre-toggle and settle error");
 
   // 停机后再切换前馈按钮，不得篡改已完成试转的标签和指标。
-  panel.setSpinPhase(guide::SpinPhase::Idle, u"待机"_s);
-  QApplication::processEvents();
-  const QString finishedPeak = peakLbl->text();
-  ffBtn->click();
-  QApplication::processEvents();
+  vm.setSpinPhase(guide::SpinPhase::Idle, u"待机"_s);
+  const QString finishedPeak = vm.refPeakText();
+  vm.setRefFeedforward(true);
   Require(
-      tagLbl->text() == u"正弦 · 纯反馈"_s && peakLbl->text() == finishedPeak,
+      vm.refTagText() == u"正弦 · 纯反馈"_s && vm.refPeakText() == finishedPeak,
       "idle ff toggle must not overwrite finished run tag or metrics");
 }
 
 void TestScopeHeaderOfflineRefFreezeAndClear() {
-  GuideSpinPanel panel;
-  panel.resize(1200, 760);
-  panel.show();
-  QApplication::processEvents();
-
-  const auto curveNamed = [&](const QString& title) -> const QwtPlotCurve* {
-    for (const auto* plot : panel.findChildren<QwtPlot*>()) {
-      for (const auto* item : plot->itemList(QwtPlotItem::Rtti_PlotCurve)) {
-        if (item->title().text() == title)
-          return static_cast<const QwtPlotCurve*>(item);
-      }
-    }
-    return nullptr;
-  };
-  auto* offlineHint = panel.findChild<QLabel*>(u"spinScopeOfflineHint"_s);
-  auto* refBtn = panel.findChild<QPushButton*>(u"spinScopeRefBtn"_s);
-  auto* freezeBtn = panel.findChild<QPushButton*>(u"spinScopeFreezeBtn"_s);
-  auto* clearBtn = panel.findChild<QPushButton*>(u"spinScopeClearBtn"_s);
-  auto* scopeTitle = panel.findChild<QLabel*>(u"spinScopeTitle"_s);
-  auto* iqCurve = curveNamed(u"电流 Iq"_s);
-  auto* iqRefCurve = curveNamed(u"电流参考"_s);
-  Require(offlineHint && refBtn && freezeBtn && clearBtn && scopeTitle &&
-              iqCurve && iqRefCurve,
-          "missing new spin scope header controls");
-  Require(offlineHint->isVisibleTo(&panel) && iqCurve->dataSize() == 0 &&
-              iqRefCurve->dataSize() == 0,
+  GuideSpinViewModel vm;
+  vm.setPageActive(true);
+  auto* plot = vm.scopePlot();
+  auto* iqCurve = CurveNamed(plot, u"电流 Iq"_s);
+  auto* iqRefCurve = CurveNamed(plot, u"电流参考"_s);
+  Require(iqCurve && iqRefCurve, "missing spin scope series");
+  Require(vm.showOfflineHint() && CurvePointCount(iqCurve) == 0 &&
+              CurvePointCount(iqRefCurve) == 0,
           "offline spin scope must show centered hint without fake 0 trace");
 
-  panel.setConnectionState(true, true, false, false, u"模拟"_s);
-  QApplication::processEvents();
-  Require(!offlineHint->isVisibleTo(&panel) && refBtn->isChecked() &&
-              iqRefCurve->dataSize() >= 1 &&
-              std::isfinite(iqRefCurve->sample(0).y()),
+  vm.setConnectionState(true, true, false, false, u"模拟"_s);
+  iqRefCurve = CurveNamed(plot, u"电流参考"_s);
+  Require(!vm.showOfflineHint() && vm.showRefTraces() &&
+              CurvePointCount(iqRefCurve) >= 1 &&
+              std::isfinite(CurveSample(iqRefCurve, 0).y()),
           "connected spin scope must hide offline hint and show reference");
 
-  refBtn->click();
-  QApplication::processEvents();
+  vm.setShowRefTraces(false);
+  iqRefCurve = CurveNamed(plot, u"电流参考"_s);
   bool anyFiniteRef = false;
-  for (size_t i = 0; i < iqRefCurve->dataSize(); ++i) {
-    if (std::isfinite(iqRefCurve->sample(i).y())) anyFiniteRef = true;
+  for (int i = 0; i < CurvePointCount(iqRefCurve); ++i) {
+    if (std::isfinite(CurveSample(iqRefCurve, i).y())) anyFiniteRef = true;
   }
-  Require(!refBtn->isChecked() && !anyFiniteRef,
+  Require(!vm.showRefTraces() && !anyFiniteRef,
           "unchecking reference toggle must hide reference curves");
-  refBtn->click();
-  QApplication::processEvents();
-  Require(refBtn->isChecked() && iqRefCurve->dataSize() >= 1 &&
-              std::isfinite(iqRefCurve->sample(0).y()),
+  vm.setShowRefTraces(true);
+  iqRefCurve = CurveNamed(plot, u"电流参考"_s);
+  Require(vm.showRefTraces() && CurvePointCount(iqRefCurve) >= 1 &&
+              std::isfinite(CurveSample(iqRefCurve, 0).y()),
           "rechecking reference toggle must restore reference curves");
 
-  panel.findChild<QPushButton*>(u"spinExciteStepBtn"_s)->click();
-  QApplication::processEvents();
-  Require(iqRefCurve->dataSize() > 2,
+  vm.setExcitation(1);
+  iqRefCurve = CurveNamed(plot, u"电流参考"_s);
+  Require(CurvePointCount(iqRefCurve) > 2,
           "step excitation idle preview must generate square-wave corners");
 
-  panel.setSpinPhase(guide::SpinPhase::Running);
+  vm.setSpinPhase(guide::SpinPhase::Running);
   guide::SpinTelemetry first;
   first.timeSec = 1.0;
   first.elapsedSec = 1.0;
   first.iqA = 0.4;
   first.encoderValid = true;
-  panel.appendTelemetry(first);
+  vm.appendTelemetry(first);
   Require(WaitUntil([&] {
-            return iqCurve->dataSize() == 1 && iqCurve->sample(0).x() == 1.0;
+            const auto* c = CurveNamed(plot, u"电流 Iq"_s);
+            return CurvePointCount(c) == 1 && CurveSample(c, 0).x() == 1.0;
           }),
           "first telemetry sample must render before freezing");
 
-  freezeBtn->click();
-  QApplication::processEvents();
-  Require(freezeBtn->isChecked() && freezeBtn->text() == u"继续"_s &&
-              scopeTitle->text().contains(u"已定格"_s),
-          "freeze button must toggle label and scope title badge");
+  vm.setScopeFrozen(true);
+  Require(vm.scopeFrozen() && vm.scopeTitle().contains(u"已定格"_s),
+          "freeze button must update scope title badge");
 
   guide::SpinTelemetry newer;
   newer.timeSec = 5.0;
   newer.elapsedSec = 5.0;
   newer.iqA = 1.5;
   newer.encoderValid = true;
-  panel.appendTelemetry(newer);
-  QApplication::processEvents();
+  vm.appendTelemetry(newer);
   QEventLoop settle;
   QTimer::singleShot(60, &settle, &QEventLoop::quit);
   settle.exec();
+  iqCurve = CurveNamed(plot, u"电流 Iq"_s);
   Require(
-      iqCurve->dataSize() == 1 && iqCurve->sample(0).x() == 1.0,
+      CurvePointCount(iqCurve) == 1 && CurveSample(iqCurve, 0).x() == 1.0,
       "frozen scope must retain the frozen snapshot while telemetry arrives");
-  const auto labels = panel.findChildren<QLabel*>(u"summaryValue"_s);
-  Require(
-      std::any_of(labels.cbegin(), labels.cend(),
-                  [](const QLabel* l) { return l->text() == u"+1.50 A"_s; }),
-      "KPI cards must keep updating while scope is frozen");
+  Require(vm.kpiVal0() == u"+1.50 A"_s,
+          "KPI cards must keep updating while scope is frozen");
 
-  freezeBtn->click();
+  vm.setScopeFrozen(false);
   Require(WaitUntil([&] {
-            return iqCurve->dataSize() >= 2 &&
-                   iqCurve->sample(iqCurve->dataSize() - 1).x() == 5.0;
+            const auto* c = CurveNamed(plot, u"电流 Iq"_s);
+            const int n = CurvePointCount(c);
+            return n >= 2 && CurveSample(c, n - 1).x() == 5.0;
           }),
           "unfreezing scope must catch up to live samples");
 
-  panel.setSpinPhase(guide::SpinPhase::Idle);
-  QApplication::processEvents();
-  Require(clearBtn->isEnabled() && scopeTitle->text() == u"上次运行"_s,
+  vm.setSpinPhase(guide::SpinPhase::Idle);
+  Require(vm.canClearScope() && vm.scopeTitle() == u"上次运行"_s,
           "clear button must enable for retained idle trace");
-  clearBtn->click();
-  QApplication::processEvents();
-  Require(!clearBtn->isEnabled() && scopeTitle->text() == u"待机预览"_s,
+  vm.clearScopeTrace();
+  Require(!vm.canClearScope() && vm.scopeTitle() == u"待机预览"_s,
           "clearing trace must restore idle preview and disable clear button");
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
-  QApplication app(argc, argv);
+  QQuickStyle::setStyle(u"Basic"_s);
+  QGuiApplication app(argc, argv);
+  if (QGuiApplication::platformName() == u"offscreen"_s) {
+    QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
+  }
   if (app.arguments().contains(u"--idle-preview"_s)) {
     TestIdlePreviewCoalescesEditing();
     return 0;

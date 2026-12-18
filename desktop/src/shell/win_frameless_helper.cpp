@@ -1,0 +1,327 @@
+/** @file win_frameless_helper.cpp
+ *  @brief 实现工作台 QQuickWindow 在 Windows 下的无边框样式、DWM 圆角与 Snap
+ * Layouts 命中测试。
+ */
+
+#include "shell/win_frameless_helper.hpp"
+
+#include <QCoreApplication>
+#include <QGuiApplication>
+#include <QQuickItem>
+#include <QQuickWindow>
+#include <QtMath>
+
+#ifdef Q_OS_WIN
+#include <dwmapi.h>
+#include <qt_windows.h>
+#include <windowsx.h>
+#endif
+
+using namespace Qt::StringLiterals;
+
+WinFramelessHelper::WinFramelessHelper(QObject* parent) : QObject(parent) {}
+
+WinFramelessHelper::~WinFramelessHelper() {
+  if (filter_installed_) {
+    if (auto* app = QCoreApplication::instance()) {
+      app->removeNativeEventFilter(this);
+    }
+    filter_installed_ = false;
+  }
+}
+
+bool WinFramelessHelper::usesIntegratedChrome() const {
+#ifdef Q_OS_WIN
+  return QGuiApplication::platformName() == u"windows"_s;
+#else
+  return false;
+#endif
+}
+
+bool WinFramelessHelper::maximized() const {
+  return window_ && window_->visibility() == QWindow::Maximized;
+}
+
+void WinFramelessHelper::attach(QQuickWindow* window) {
+  window_ = window;
+  if (!window_) {
+    return;
+  }
+  if (usesIntegratedChrome()) {
+    window_->setFlags(Qt::Window | Qt::FramelessWindowHint |
+                      Qt::WindowSystemMenuHint | Qt::WindowMinimizeButtonHint |
+                      Qt::WindowMaximizeButtonHint | Qt::WindowCloseButtonHint);
+    if (!filter_installed_) {
+      if (auto* app = QCoreApplication::instance()) {
+        app->installNativeEventFilter(this);
+        filter_installed_ = true;
+      }
+    }
+    connect(window_, &QWindow::visibleChanged, this, [this](bool visible) {
+      if (visible) {
+        applyNativeWindowStyle();
+      }
+    });
+    connect(window_, &QWindow::screenChanged, this,
+            [this] { updateFrameInset(); });
+  }
+  connect(window_, &QWindow::visibilityChanged, this, [this] {
+    updateFrameInset();
+    emit stateChanged();
+  });
+}
+
+void WinFramelessHelper::setFrameBorderColor(const QColor& color) {
+  if (frame_border_color_ == color) {
+    return;
+  }
+  frame_border_color_ = color;
+  applyFrameBorderColor();
+  updateFrameInset();
+}
+
+void WinFramelessHelper::registerChrome(QQuickItem* banner,
+                                        QQuickItem* navigation,
+                                        QQuickItem* maximize_button,
+                                        QQuickItem* window_controls) {
+  banner_ = banner;
+  navigation_ = navigation;
+  maximize_button_ = maximize_button;
+  window_controls_ = window_controls;
+}
+
+void WinFramelessHelper::minimizeWindow() {
+  if (window_) {
+    window_->showMinimized();
+  }
+}
+
+void WinFramelessHelper::toggleMaximize() {
+  if (!window_) {
+    return;
+  }
+  if (window_->visibility() == QWindow::Maximized) {
+    window_->showNormal();
+  } else {
+    window_->showMaximized();
+  }
+}
+
+void WinFramelessHelper::closeWindow() {
+  if (window_) {
+    window_->close();
+  }
+}
+
+void WinFramelessHelper::applyNativeWindowStyle() {
+#ifdef Q_OS_WIN
+  if (!window_ || !window_->handle() || !usesIntegratedChrome() ||
+      native_frame_ready_) {
+    return;
+  }
+  native_frame_ready_ = true;
+  const auto hwnd = reinterpret_cast<HWND>(window_->winId());
+  const auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+  // Qt 无边框标志负责客户区几何，补回系统管理缩放、最小/最大化所需的样式位。
+  SetWindowLongPtrW(
+      hwnd, GWL_STYLE,
+      style | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX);
+  SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+               SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                   SWP_FRAMECHANGED);
+  const DWM_WINDOW_CORNER_PREFERENCE corners = DWMWCP_ROUND;
+  DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corners,
+                        sizeof(corners));
+  applyFrameBorderColor();
+  updateFrameInset();
+#endif
+}
+
+void WinFramelessHelper::applyFrameBorderColor() {
+#ifdef Q_OS_WIN
+  if (!window_ || !window_->handle() || !native_frame_ready_) {
+    return;
+  }
+  const auto hwnd = reinterpret_cast<HWND>(window_->winId());
+  const COLORREF border =
+      frame_border_color_.isValid()
+          ? RGB(frame_border_color_.red(), frame_border_color_.green(),
+                frame_border_color_.blue())
+          : DWMWA_COLOR_DEFAULT;
+  DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border, sizeof(border));
+#endif
+}
+
+void WinFramelessHelper::updateFrameInset() {
+  int next_inset = 0;
+#ifdef Q_OS_WIN
+  if (window_ && window_->handle() && native_frame_ready_ &&
+      frame_border_color_.isValid() &&
+      window_->visibility() != QWindow::Maximized &&
+      window_->visibility() != QWindow::FullScreen) {
+    const auto hwnd = reinterpret_cast<HWND>(window_->winId());
+    UINT thickness = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(hwnd,
+                                        DWMWA_VISIBLE_FRAME_BORDER_THICKNESS,
+                                        &thickness, sizeof(thickness)))) {
+      next_inset = qCeil((thickness + 1) / window_->devicePixelRatio());
+    }
+  }
+#endif
+  if (frame_inset_ != next_inset) {
+    frame_inset_ = next_inset;
+    emit stateChanged();
+  }
+}
+
+void WinFramelessHelper::setMaximizeHoverPress(bool hovered, bool pressed) {
+  if (maximize_hovered_ == hovered && maximize_pressed_ == pressed) {
+    return;
+  }
+  maximize_hovered_ = hovered;
+  maximize_pressed_ = pressed;
+  emit stateChanged();
+}
+
+bool WinFramelessHelper::nativeEventFilter(const QByteArray& event_type,
+                                           void* message, qintptr* result) {
+#ifdef Q_OS_WIN
+  // 在 QWindow::create() 完成前 handle() 仍为空；若调用 winId() 会重入
+  // CreateWindowEx 并触发 platformWindow 断言。
+  if (!window_ || !window_->handle() || !banner_ ||
+      event_type != "windows_generic_MSG") {
+    return false;
+  }
+  const auto* event = static_cast<const MSG*>(message);
+  const auto hwnd = reinterpret_cast<HWND>(window_->winId());
+  if (!hwnd || event->hwnd != hwnd) {
+    return false;
+  }
+
+  switch (event->message) {
+    case WM_NCCALCSIZE:
+      if (event->wParam) {
+        auto& client =
+            reinterpret_cast<NCCALCSIZE_PARAMS*>(event->lParam)->rgrc[0];
+        if (IsZoomed(hwnd)) {
+          MONITORINFO monitor{sizeof(MONITORINFO)};
+          if (GetMonitorInfoW(
+                  MonitorFromRect(&client, MONITOR_DEFAULTTONEAREST),
+                  &monitor)) {
+            client = monitor.rcWork;
+          }
+        }
+        *result = 0;
+        return true;
+      }
+      break;
+    case WM_DPICHANGED:
+      updateFrameInset();
+      break;
+    case WM_NCHITTEST: {
+      POINT point{GET_X_LPARAM(event->lParam), GET_Y_LPARAM(event->lParam)};
+      ScreenToClient(hwnd, &point);
+      const bool zoomed = IsZoomed(hwnd) != FALSE;
+      const bool fullscreen =
+          !zoomed && window_->visibility() == QWindow::FullScreen;
+      if (!zoomed && !fullscreen) {
+        RECT client{};
+        GetClientRect(hwnd, &client);
+        const UINT dpi = GetDpiForWindow(hwnd);
+        const int padding = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        const int horizontal =
+            GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + padding;
+        const int vertical =
+            GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + padding;
+        const bool left = window_->minimumWidth() != window_->maximumWidth() &&
+                          point.x < horizontal;
+        const bool right = window_->minimumWidth() != window_->maximumWidth() &&
+                           point.x >= client.right - horizontal;
+        const bool top = window_->minimumHeight() != window_->maximumHeight() &&
+                         point.y < vertical;
+        const bool bottom =
+            window_->minimumHeight() != window_->maximumHeight() &&
+            point.y >= client.bottom - vertical;
+        if (left || right || top || bottom) {
+          if (left) {
+            *result = top ? HTTOPLEFT : bottom ? HTBOTTOMLEFT : HTLEFT;
+          } else if (right) {
+            *result = top ? HTTOPRIGHT : bottom ? HTBOTTOMRIGHT : HTRIGHT;
+          } else {
+            *result = top ? HTTOP : HTBOTTOM;
+          }
+          return true;
+        }
+      }
+      const qreal scale = window_->devicePixelRatio();
+      const QPointF scene_pos(point.x / scale, point.y / scale);
+      *result = HTCLIENT;
+      if (!fullscreen && banner_->isVisible()) {
+        const QRectF banner_rect = banner_->mapRectToScene(
+            QRectF(0.0, 0.0, banner_->width(), banner_->height()));
+        if (banner_rect.contains(scene_pos)) {
+          auto contains_item = [&](QQuickItem* item) {
+            if (!item || !item->isVisible()) {
+              return false;
+            }
+            return item
+                ->mapRectToScene(
+                    QRectF(0.0, 0.0, item->width(), item->height()))
+                .contains(scene_pos);
+          };
+          if (maximize_button_ && maximize_button_->isEnabled() &&
+              contains_item(maximize_button_)) {
+            *result = HTMAXBUTTON;
+            return true;
+          }
+          if (contains_item(navigation_) || contains_item(window_controls_)) {
+            return true;
+          }
+          *result = HTCAPTION;
+        }
+      }
+      return true;
+    }
+    case WM_NCMOUSEMOVE: {
+      const bool over_max = event->wParam == HTMAXBUTTON;
+      if (over_max && !maximize_hovered_) {
+        TRACKMOUSEEVENT tracking{sizeof(TRACKMOUSEEVENT),
+                                 TME_LEAVE | TME_NONCLIENT, hwnd, 0};
+        TrackMouseEvent(&tracking);
+      }
+      setMaximizeHoverPress(over_max, over_max ? maximize_pressed_ : false);
+      break;
+    }
+    case WM_NCLBUTTONDOWN:
+      if (event->wParam == HTMAXBUTTON) {
+        setMaximizeHoverPress(true, true);
+        *result = 0;
+        return true;
+      }
+      break;
+    case WM_NCLBUTTONUP:
+      if (maximize_pressed_) {
+        const bool over_max = event->wParam == HTMAXBUTTON;
+        setMaximizeHoverPress(over_max, false);
+        if (over_max) {
+          toggleMaximize();
+        }
+        *result = 0;
+        return true;
+      }
+      break;
+    case WM_MOUSEMOVE:
+    case WM_NCMOUSELEAVE:
+    case WM_CANCELMODE:
+      setMaximizeHoverPress(false, false);
+      break;
+    default:
+      break;
+  }
+#else
+  Q_UNUSED(event_type)
+  Q_UNUSED(message)
+  Q_UNUSED(result)
+#endif
+  return false;
+}

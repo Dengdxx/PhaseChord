@@ -1,21 +1,30 @@
 /** @file hardware_guide_recovery_test.cpp
  *  @brief 通过实际主窗口验证标定流程、标定参数弹窗、状态详情路由及代理急停。
  */
-#include <QApplication>
-#include <QButtonGroup>
-#include <QCheckBox>
-#include <QDoubleSpinBox>
+#include <QCoreApplication>
+#include <QDir>
 #include <QElapsedTimer>
+#include <QFont>
 #include <QFontDatabase>
+#include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
-#include <QMessageBox>
+#include <QJsonObject>
 #include <QMouseEvent>
-#include <QPlainTextEdit>
-#include <QPushButton>
+#include <QQmlApplicationEngine>
+#include <QQmlError>
+#include <QQuickItem>
+#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QSGRendererInterface>
+#include <QSettings>
 #include <QTemporaryDir>
 #include <QThread>
-#include <QToolButton>
+#include <QTimer>
+#include <QUrl>
+#include <algorithm>
+#include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #ifdef Q_OS_LINUX
@@ -25,11 +34,14 @@
 #endif
 
 #include "config/config_transfer.hpp"
+#include "device/gui_proxy.hpp"
+#include "hardware_guide/guide_calibration_view_model.hpp"
+#include "hardware_guide/guide_spin_view_model.hpp"
+#include "hardware_guide/hardware_guide_view_model.hpp"
+#include "shell/win_frameless_helper.hpp"
+#include "shell/workbench_app.hpp"
 
-// 主窗口尚未独立成可链接模块；复用实际实现并重命名入口，不增加生产测试接口。
-#define main phasechord_application_entry
-#include "../../src/main.cpp"
-#undef main
+using namespace Qt::StringLiterals;
 
 namespace {
 void RequireRecovery(bool value, const char* message) {
@@ -39,72 +51,144 @@ void RequireRecovery(bool value, const char* message) {
   }
 }
 
-void AwaitWorkbenchIdle(QApplication& app, Workbench& window) {
-  const auto* source = window.findChild<QComboBox*>("deviceSource");
+void SettleEvents(int passes = 6) {
+  for (int i = 0; i < passes; ++i) {
+    QCoreApplication::sendPostedEvents();
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+  }
+}
+
+QQuickItem* FindVisualItem(QQuickItem* parent, const QString& name) {
+  if (!parent) return nullptr;
+  if (parent->objectName() == name) return parent;
+  for (QQuickItem* child : parent->childItems()) {
+    if (auto* hit = FindVisualItem(child, name)) {
+      return hit;
+    }
+  }
+  return nullptr;
+}
+
+QQuickItem* Item(QQuickWindow& win, const QString& name) {
+  auto* item = FindVisualItem(win.contentItem(), name);
+  if (!item && win.contentItem()) {
+    item = win.contentItem()->findChild<QQuickItem*>(name);
+  }
+  RequireRecovery(item != nullptr,
+                  qPrintable(u"missing QML item: %1"_s.arg(name)));
+  return item;
+}
+
+QObject* FindPopup(QQuickWindow& win, const QString& name) {
+  auto* popup = win.findChild<QObject*>(name);
+  RequireRecovery(popup != nullptr,
+                  qPrintable(u"missing QML popup: %1"_s.arg(name)));
+  return popup;
+}
+
+QQuickItem* PopupContent(QQuickWindow& win, const QString& name) {
+  auto* popup = FindPopup(win, name);
+  auto* content = popup->property("contentItem").value<QQuickItem*>();
+  RequireRecovery(content != nullptr,
+                  qPrintable(u"missing QML popup contentItem: %1"_s.arg(name)));
+  return content;
+}
+
+void ClickItem(QQuickWindow& win, QQuickItem* item) {
+  RequireRecovery(item != nullptr && item->isVisible() && item->isEnabled(),
+                  "clickable recovery QML item must be visible and enabled");
+  for (QQuickItem* p = item->parentItem(); p != nullptr; p = p->parentItem()) {
+    if (p->inherits("QQuickFlickable")) {
+      const double ch = p->property("contentHeight").toDouble();
+      const double h = p->height();
+      if (ch > h + 1.0 && h > 1.0) {
+        auto* content = p->property("contentItem").value<QQuickItem*>();
+        if (content) {
+          const double target_y =
+              item->mapToItem(content, QPointF(0.0, item->height() * 0.5)).y();
+          p->setProperty("contentY",
+                         std::clamp(target_y - h * 0.5, 0.0, ch - h));
+          SettleEvents(2);
+        }
+      }
+    }
+  }
+  const QPointF scene_pos =
+      item->mapToScene(QPointF(item->width() * 0.5, item->height() * 0.5));
+  const QPointF global_pos = win.mapToGlobal(scene_pos);
+  QMouseEvent press(QEvent::MouseButtonPress, scene_pos, global_pos,
+                    Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+  QMouseEvent release(QEvent::MouseButtonRelease, scene_pos, global_pos,
+                      Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+  QCoreApplication::sendEvent(&win, &press);
+  QCoreApplication::sendEvent(&win, &release);
+  SettleEvents();
+}
+
+void AwaitWorkbenchIdle(WorkbenchApp& workbench) {
   QElapsedTimer timer;
   timer.start();
   do {
-    app.processEvents();
-  } while ((!source->isEnabled() || window.session().busy()) &&
+    QCoreApplication::processEvents();
+  } while ((!workbench.sourceEnabled() || workbench.session().busy()) &&
            timer.elapsed() < 2000);
-  RequireRecovery(source->isEnabled() && !window.session().busy(),
+  RequireRecovery(workbench.sourceEnabled() && !workbench.session().busy(),
                   "workbench worker and automatic diagnosis finish");
 }
 
-void CheckDeviceRefresh(QApplication& app, Workbench& window) {
-  auto* dialog = window.findChild<QDialog*>("deviceStatusDialog");
-  auto* disclosure = dialog->findChild<QToolButton*>("disclosure");
-  auto* sections = window.findChild<QButtonGroup*>("guideSections");
-  auto* run = window.findChild<QPushButton*>("calibrationStart");
-  auto* clear = window.findChild<QPushButton*>("calibrationClearFault");
-  auto* estop = window.findChild<QPushButton*>("spinEstopButton");
-  const auto* summary = window.findChild<QLabel*>("deviceStatusSummary");
-  const auto* feedback = window.findChild<QLabel*>("deviceFeedback");
-  QPlainTextEdit* raw = nullptr;
-  for (auto* edit : dialog->findChildren<QPlainTextEdit*>()) {
-    if (edit->objectName() != "deviceRamReadback") raw = edit;
-  }
-  RequireRecovery(disclosure && sections && run && clear && estop && raw &&
-                      summary && feedback,
-                  "device refresh probes exist");
+void CheckDeviceRefresh(WorkbenchApp& workbench, QQuickWindow& window) {
+  auto* guide = workbench.guide();
+  auto* cal = guide->calibration();
+  auto* spin = guide->spin();
+  auto* disclosure = Item(window, u"disclosure"_s);
+  auto* run = Item(window, u"calibrationStart"_s);
+  auto* clear = Item(window, u"calibrationClearFault"_s);
+  auto* estop = Item(window, u"spinEstopButton"_s);
+  auto* summary = Item(window, u"deviceStatusSummary"_s);
+  auto* feedback = Item(window, u"deviceFeedback"_s);
+  auto* raw = Item(window, u"deviceRawReadback"_s);
+  RequireRecovery(
+      disclosure && run && clear && estop && raw && summary && feedback,
+      "device refresh probes exist");
   int rawUpdates = 0;
   int faultReplies = 0;
   QObject counter;
-  QObject::connect(raw, &QPlainTextEdit::textChanged, &counter,
+  QObject::connect(&workbench, &WorkbenchApp::rawReadbackChanged, &counter,
                    [&] { ++rawUpdates; });
   QObject::connect(
-      &window.session(), &SerialSession::reply, &counter,
+      &workbench.session(), &SerialSession::reply, &counter,
       [&](const QString& action, const QJsonObject& reply) {
         if (action != "status" || reply["state"] != "fault") return;
-        RequireRecovery(window.session().busy() && clear->isVisible() &&
-                            !clear->isEnabled(),
+        RequireRecovery(workbench.session().busy() &&
+                            cal->faultStripVisible() && !cal->canClearFault(),
                         "fault is visible and locked before readiness replies");
         ++faultReplies;
       });
   QElapsedTimer timer;
   timer.start();
   for (int i = 0; i < 4; ++i) {
-    window.session().setSimulatedEmergencyStop(i % 2 == 0);
-    const auto previous_summary = summary->text();
-    window.session().refresh();
-    RequireRecovery(window.session().busy() && !run->isEnabled() &&
-                        estop->isEnabled() &&
-                        !sections->checkedButton()->isEnabled(),
+    workbench.session().setSimulatedEmergencyStop(i % 2 == 0);
+    const auto previous_summary = workbench.deviceSummaryText();
+    workbench.session().refresh();
+    RequireRecovery(workbench.session().busy() && !cal->canStartCalibration() &&
+                        spin->canEstop() && guide->navLocked(),
                     "device refresh locks calibration and section navigation");
     RequireRecovery(
-        feedback->isHidden() && summary->text() == previous_summary,
+        !workbench.feedbackVisible() &&
+            workbench.deviceSummaryText() == previous_summary,
         "device read keeps routine progress out of the footer and identity");
     if (i % 2 == 1) {
-      RequireRecovery(clear->isVisible() && !clear->isEnabled() &&
-                          summary->text().contains(u"故障"_s) &&
-                          !summary->text().contains(u"故障未读"_s),
-                      "same-device refresh retains and locks confirmed fault");
+      RequireRecovery(
+          cal->faultStripVisible() && !cal->canClearFault() &&
+              workbench.deviceSummaryText().contains(u"故障"_s) &&
+              !workbench.deviceSummaryText().contains(u"故障未读"_s),
+          "same-device refresh retains and locks confirmed fault");
     }
-    AwaitWorkbenchIdle(app, window);
-    RequireRecovery(
-        sections->checkedButton()->isEnabled() && feedback->isHidden(),
-        "device refresh restores section navigation");
-    RequireRecovery(clear->isVisible() == (i % 2 == 0),
+    AwaitWorkbenchIdle(workbench);
+    SettleEvents(2);
+    RequireRecovery(!guide->navLocked() && !workbench.feedbackVisible(),
+                    "device refresh restores section navigation");
+    RequireRecovery(cal->faultStripVisible() == (i % 2 == 0),
                     "calibration sees the current fault on refresh completion");
   }
   std::fprintf(stderr, "device refresh collapsed: 4 cycles, raw=%d, %lld ms\n",
@@ -112,10 +196,11 @@ void CheckDeviceRefresh(QApplication& app, Workbench& window) {
   RequireRecovery(rawUpdates == 0, "collapsed raw readback stays untouched");
   RequireRecovery(faultReplies == 2, "refresh processes both fault replies");
 
-  window.findChild<QPushButton*>("deviceStatusDetails")->click();
-  disclosure->click();
+  ClickItem(window, Item(window, u"deviceStatusDetails"_s));
+  ClickItem(window, disclosure);
   const auto contents = [&] {
-    return QJsonDocument::fromJson(raw->toPlainText().toUtf8()).object();
+    return QJsonDocument::fromJson(workbench.rawReadbackText().toUtf8())
+        .object();
   };
   RequireRecovery(
       raw->isVisible() && contents()["ready"].toObject().size() == 9 &&
@@ -123,9 +208,9 @@ void CheckDeviceRefresh(QApplication& app, Workbench& window) {
       "opening raw readback exposes all nine readiness replies including tone");
   rawUpdates = 0;
   timer.restart();
-  window.session().setSimulatedEmergencyStop(true);
-  window.session().refresh();
-  AwaitWorkbenchIdle(app, window);
+  workbench.session().setSimulatedEmergencyStop(true);
+  workbench.session().refresh();
+  AwaitWorkbenchIdle(workbench);
   std::fprintf(stderr, "device refresh expanded: 1 cycle, raw=%d, %lld ms\n",
                rawUpdates, static_cast<long long>(timer.elapsed()));
   RequireRecovery(rawUpdates <= 2 &&
@@ -133,18 +218,21 @@ void CheckDeviceRefresh(QApplication& app, Workbench& window) {
                       contents()["status"].toObject()["state"] == "fault",
                   "expanded raw readback publishes the complete refresh");
 
-  dialog->close();
+  workbench.setStatusDialogOpen(false);
+  SettleEvents();
   rawUpdates = 0;
-  window.session().setSimulatedEmergencyStop(false);
-  window.session().refresh();
-  AwaitWorkbenchIdle(app, window);
+  workbench.session().setSimulatedEmergencyStop(false);
+  workbench.session().refresh();
+  AwaitWorkbenchIdle(workbench);
   RequireRecovery(rawUpdates == 0,
                   "closed status dialog skips expanded raw readback");
-  window.findChild<QPushButton*>("deviceStatusDetails")->click();
+  ClickItem(window, Item(window, u"deviceStatusDetails"_s));
   RequireRecovery(contents()["status"].toObject()["state"] == "idle",
                   "reopening status details displays the latest refresh");
-  dialog->close();
-  auto& session = window.session();
+  workbench.setStatusDialogOpen(false);
+  SettleEvents();
+
+  auto& session = workbench.session();
   const auto healthy = session.simulatedReply("status");
   auto fault = healthy;
   fault["board_fault"] = 4;
@@ -165,32 +253,33 @@ void CheckDeviceRefresh(QApplication& app, Workbench& window) {
   for (const auto& incomplete :
        {partial, no_state, unknown_state, no_ok, invalid_ok, partial_bridge}) {
     emit session.reply("status", incomplete);
-    RequireRecovery(summary->text().contains(u"板级故障"_s) &&
-                        summary->text().contains(u"桥状态未读"_s) &&
-                        clear->isVisible() && !run->isEnabled(),
-                    "incomplete reply retains fault and blocks actions");
+    RequireRecovery(
+        workbench.deviceSummaryText().contains(u"板级故障"_s) &&
+            workbench.deviceSummaryText().contains(u"桥状态未读"_s) &&
+            cal->faultStripVisible() && !cal->canStartCalibration(),
+        "incomplete reply retains fault and blocks actions");
   }
   emit session.reply("status", healthy);
-  RequireRecovery(
-      !clear->isVisible() && summary->text().contains(u"无固件故障"_s),
-      "complete healthy status clears the confirmed fault");
+  RequireRecovery(!cal->faultStripVisible() &&
+                      workbench.deviceSummaryText().contains(u"无固件故障"_s),
+                  "complete healthy status clears the confirmed fault");
 
   emit session.reply("status", fault);
   auto replacement = session.simulatedReply("info");
   auto no_uid = replacement;
   no_uid.remove("board_uid");
   emit session.reply("info", no_uid);
-  RequireRecovery(summary->text().contains(u"板级故障"_s),
+  RequireRecovery(workbench.deviceSummaryText().contains(u"板级故障"_s),
                   "partial identity cannot discard confirmed fault");
   replacement["board_uid"] = "aabbccdd0011223344556677";
   emit session.reply("info", replacement);
-  RequireRecovery(!clear->isVisible() && !run->isEnabled() &&
-                      summary->text().contains("556677") &&
-                      !summary->text().contains(u"板级故障"_s),
+  RequireRecovery(!cal->faultStripVisible() && !cal->canStartCalibration() &&
+                      workbench.deviceSummaryText().contains("556677") &&
+                      !workbench.deviceSummaryText().contains(u"板级故障"_s),
                   "new UID clears old fault, snapshot and readiness");
 }
 
-void CheckParameterHandoffIdentity(QApplication& app) {
+void CheckParameterHandoffIdentity() {
   class ParameterConsole final : public bench::Console {
    public:
     explicit ParameterConsole(QStringList& commands) : commands_(commands) {}
@@ -222,7 +311,8 @@ void CheckParameterHandoffIdentity(QApplication& app) {
   const auto await = [&] {
     QElapsedTimer timer;
     timer.start();
-    while (controller.isBusy() && timer.elapsed() < 2000) app.processEvents();
+    while (controller.isBusy() && timer.elapsed() < 2000)
+      QCoreApplication::processEvents();
     RequireRecovery(!controller.isBusy(),
                     "parameter handoff identity check completes");
   };
@@ -239,10 +329,9 @@ void CheckParameterHandoffIdentity(QApplication& app) {
 }
 
 #ifdef Q_OS_LINUX
-// 使用伪终端运行真实 GUI、标定 worker 和串口协议，验证 IPC 成功对应实际 estop
-// 写出。
-void CheckProxyWorkerEmergencyStop(QApplication& app, const QString& root,
-                                   bool stall = false) {
+// 使用伪终端运行真实 GUI 模型、标定 worker 和串口协议，验证 IPC 成功对应实际
+// estop 写出。
+void CheckProxyWorkerEmergencyStop(const QString& root, bool stall = false) {
   const int master = posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK);
   RequireRecovery(master >= 0 && grantpt(master) == 0 && unlockpt(master) == 0,
                   "create serial board pseudo-terminal");
@@ -328,80 +417,75 @@ void CheckProxyWorkerEmergencyStop(QApplication& app, const QString& root,
   board->start();
   {
     QSettings settings(root + "/proxy-settings.ini", QSettings::IniFormat);
-    Workbench window(SerialSession::Source::Serial, settings);
-    auto* ports = window.findChild<QWidget*>("deviceSerialControls")
-                      ->findChild<QComboBox*>();
-    ports->addItem(port, port);
-    ports->setCurrentIndex(ports->count() - 1);
-    RequireRecovery(window.session().open(port), "open GUI serial connection");
-    window.session().refresh();
-    AwaitWorkbenchIdle(app, window);
-    auto* readRam = window.findChild<QPushButton*>("deviceReadRam");
-    auto* ramText = window.findChild<QPlainTextEdit*>("deviceRamReadback");
-    RequireRecovery(readRam && ramText && readRam->isEnabled(),
+    WorkbenchApp workbench(SerialSession::Source::Serial, settings);
+    workbench.selectCustomPort(port);
+    RequireRecovery(workbench.session().open(port),
+                    "open GUI serial connection");
+    workbench.session().refresh();
+    AwaitWorkbenchIdle(workbench);
+    RequireRecovery(workbench.canReadRam(),
                     "read RAM enabled after initial serial refresh");
-    readRam->click();
+    workbench.requestReadRam();
     QElapsedTimer readTimer;
     readTimer.start();
-    while ((!readRam->isEnabled() || ramText->isHidden()) &&
+    while ((!workbench.canReadRam() || !workbench.ramDetailVisible()) &&
            readTimer.elapsed() < 2000) {
-      app.processEvents();
+      QCoreApplication::processEvents();
     }
     const auto expected =
-        QJsonDocument::fromJson(ramText->toPlainText().toUtf8()).object();
+        QJsonDocument::fromJson(workbench.ramDetailText().toUtf8()).object();
     RequireRecovery(expected["board_uid"] == "00112233445566778899aabb",
                     "RAM readback populates expected snapshot");
     if (!stall) {
-      const auto* summary = window.findChild<QLabel*>("deviceStatusSummary");
       test_fault.store(true);
-      window.session().refresh();
-      AwaitWorkbenchIdle(app, window);
-      RequireRecovery(summary->text().contains(u"板级故障"_s),
+      workbench.session().refresh();
+      AwaitWorkbenchIdle(workbench);
+      RequireRecovery(workbench.deviceSummaryText().contains(u"板级故障"_s),
                       "serial status reports a new board fault");
       test_fault.store(false);
       partial_status.store(true);
       reject_config.store(true);
-      const auto full_snapshot = ramText->toPlainText();
-      readRam->click();
+      const auto full_snapshot = workbench.ramDetailText();
+      workbench.requestReadRam();
       RequireRecovery(
-          !window.session().connected() &&
-              summary->text().contains(u"已连接"_s) &&
-              summary->text().contains(u"板级故障"_s) &&
-              ramText->toPlainText().contains("00112233445566778899aabb"),
+          !workbench.session().connected() &&
+              workbench.deviceSummaryText().contains(u"已连接"_s) &&
+              workbench.deviceSummaryText().contains(u"板级故障"_s) &&
+              workbench.ramDetailText().contains("00112233445566778899aabb"),
           "exclusive RAM read retains same-device state");
-      AwaitWorkbenchIdle(app, window);
-      RequireRecovery(summary->text().contains(u"板级故障"_s) &&
-                          ramText->toPlainText().contains(full_snapshot),
+      AwaitWorkbenchIdle(workbench);
+      RequireRecovery(workbench.deviceSummaryText().contains(u"板级故障"_s) &&
+                          workbench.ramDetailText().contains(full_snapshot),
                       "failed RAM read retains the snapshot and incomplete "
                       "status retains the confirmed board fault");
       reject_config.store(false);
       replacement.store(true);
-      window.session().refresh();
-      AwaitWorkbenchIdle(app, window);
-      RequireRecovery(summary->text().contains("556677") &&
-                          !summary->text().contains(u"板级故障"_s) &&
-                          ramText->toPlainText().isEmpty(),
-                      "UID change clears the previous device fault and RAM");
+      workbench.session().refresh();
+      AwaitWorkbenchIdle(workbench);
+      RequireRecovery(
+          workbench.deviceSummaryText().contains("556677") &&
+              !workbench.deviceSummaryText().contains(u"板级故障"_s) &&
+              workbench.ramDetailText().isEmpty(),
+          "UID change clears the previous device fault and RAM");
       replacement.store(false);
       partial_status.store(false);
-      window.session().refresh();
-      AwaitWorkbenchIdle(app, window);
+      workbench.session().refresh();
+      AwaitWorkbenchIdle(workbench);
     }
     const QString name = "phasechord-worker-estop-" +
                          QString::number(QCoreApplication::applicationPid());
-    RequireRecovery(window.startGuiProxy(name), "start real workbench proxy");
-    emit window.findChild<GuideCalibrationPanel*>()->actionRequested(
-        "cal.r", "r", expected);
-    RequireRecovery(!window.session().connected() &&
-                        window.findChild<QLabel*>("deviceStatusSummary")
-                            ->text()
-                            .contains("99aabb"),
+    RequireRecovery(workbench.startGuiProxy(name),
+                    "start real workbench proxy");
+    emit workbench.guide()->calibration()->actionRequested("cal.r", "r",
+                                                           expected);
+    RequireRecovery(!workbench.session().connected() &&
+                        workbench.deviceSummaryText().contains("99aabb"),
                     "calibration handoff keeps the confirmed board identity");
     QElapsedTimer timer;
     timer.start();
     while ((!active.load() || (stall && !waiting.load())) &&
            timer.elapsed() < 3000)
-      app.processEvents();
+      QCoreApplication::processEvents();
     RequireRecovery(active.load(), "actual task worker starts calibration");
     bool sent = false;
     auto* client = QThread::create([&] {
@@ -411,14 +495,15 @@ void CheckProxyWorkerEmergencyStop(QApplication& app, const QString& root,
     });
     client->start();
     timer.restart();
-    while (!client->isFinished() && timer.elapsed() < 3000) app.processEvents();
+    while (!client->isFinished() && timer.elapsed() < 3000)
+      QCoreApplication::processEvents();
     RequireRecovery(client->wait(100), "IPC emergency-stop client completes");
     if (stall)
       RequireRecovery(timer.elapsed() < 400,
                       "worker must send estop before the outstanding UART "
                       "request times out");
     delete client;
-    AwaitWorkbenchIdle(app, window);
+    AwaitWorkbenchIdle(workbench);
     RequireRecovery(
         sent && estop.load() && !stop.load(),
         "IPC emergency stop reported success without sending estop to worker");
@@ -430,239 +515,246 @@ void CheckProxyWorkerEmergencyStop(QApplication& app, const QString& root,
 }
 #endif
 
-void CheckCalibrationPage(QApplication& app, Workbench& window,
+void CheckCalibrationPage(WorkbenchApp& workbench, QQuickWindow& window,
                           const QString& screenshot) {
-  auto* sections = window.findChild<QButtonGroup*>("guideSections");
+  auto* guide = workbench.guide();
+  auto* cal = guide->calibration();
+  auto* spin = guide->spin();
   RequireRecovery(
-      sections && sections->buttons().size() == 3 && sections->checkedId() == 0,
+      FindVisualItem(window.contentItem(), u"guideTabCalibration"_s) &&
+          FindVisualItem(window.contentItem(), u"guideTabSpin"_s) &&
+          FindVisualItem(window.contentItem(), u"guideTabDiagnose"_s) &&
+          guide->activeSection() == 0,
       "device workbench opens on Calibration with 3 tabs");
-  sections->button(0)->click();
-  auto* panel = window.findChild<GuideCalibrationPanel*>();
-  RequireRecovery(panel && panel->isVisibleTo(&window),
+  guide->showSection(0);
+  SettleEvents();
+  auto* panel = Item(window, u"guideCalibrationPanel"_s);
+  RequireRecovery(panel && panel->isVisible(),
                   "calibration page opens in the workbench");
 
   auto params = [&] {
-    return window.session().simulatedSnapshot()["parameters"].toObject();
+    return workbench.session().simulatedSnapshot()["parameters"].toObject();
   };
 
   // 测试「标定参数…」弹窗写入 RAM 与恢复默认。
-  auto* paramsBtn = panel->findChild<QPushButton*>("calibrationParams");
-  RequireRecovery(paramsBtn && paramsBtn->isEnabled(),
+  auto* paramsBtn = Item(window, u"calibrationParams"_s);
+  RequireRecovery(paramsBtn->isEnabled(),
                   "calibration parameters trigger enabled");
-  paramsBtn->click();
-  app.processEvents();
-  auto* calDlg = panel->findChild<QDialog*>("calibrationParamsDialog");
-  RequireRecovery(calDlg && calDlg->isVisible(),
-                  "calibration parameters modal opens");
-  auto* voltSpin = calDlg->findChild<QDoubleSpinBox*>(
-      "calibrationParam-calibration_voltage_v");
-  auto* curSpin = calDlg->findChild<QDoubleSpinBox*>(
-      "calibrationParam-calibration_current_a");
-  auto* resTargetSpin = calDlg->findChild<QDoubleSpinBox*>(
-      "calibrationParam-calibration_resistance_target_a");
-  auto* spdSpin = calDlg->findChild<QDoubleSpinBox*>(
-      "calibrationParam-calibration_speed_turns_s");
+  ClickItem(window, paramsBtn);
+  auto* calPopup = FindPopup(window, u"calibrationParamsDialog"_s);
+  auto* calDlg = PopupContent(window, u"calibrationParamsDialog"_s);
+  RequireRecovery(
+      cal->paramsDialogOpen() && calPopup->property("visible").toBool(),
+      "calibration parameters modal opens");
+  auto* voltSpin =
+      FindVisualItem(calDlg, u"calibrationParam-calibration_voltage_v"_s);
+  auto* curSpin =
+      FindVisualItem(calDlg, u"calibrationParam-calibration_current_a"_s);
+  auto* resTargetSpin = FindVisualItem(
+      calDlg, u"calibrationParam-calibration_resistance_target_a"_s);
+  auto* spdSpin =
+      FindVisualItem(calDlg, u"calibrationParam-calibration_speed_turns_s"_s);
   RequireRecovery(voltSpin && curSpin && resTargetSpin && spdSpin,
                   "calibration dialog parameters must exist");
-  const int vY = voltSpin->mapTo(calDlg, QPoint{}).y();
-  const int cY = curSpin->mapTo(calDlg, QPoint{}).y();
-  const int rY = resTargetSpin->mapTo(calDlg, QPoint{}).y();
-  RequireRecovery(std::abs(vY - cY) <= 2 && std::abs(vY - rY) <= 2 &&
-                      voltSpin->mapTo(calDlg, QPoint{}).x() <
-                          curSpin->mapTo(calDlg, QPoint{}).x() &&
-                      curSpin->mapTo(calDlg, QPoint{}).x() <
-                          resTargetSpin->mapTo(calDlg, QPoint{}).x(),
+  const qreal vY = voltSpin->mapToScene(QPointF{}).y();
+  const qreal cY = curSpin->mapToScene(QPointF{}).y();
+  const qreal rY = resTargetSpin->mapToScene(QPointF{}).y();
+  RequireRecovery(std::abs(vY - cY) <= 2.0 && std::abs(vY - rY) <= 2.0 &&
+                      voltSpin->mapToScene(QPointF{}).x() <
+                          curSpin->mapToScene(QPointF{}).x() &&
+                      curSpin->mapToScene(QPointF{}).x() <
+                          resTargetSpin->mapToScene(QPointF{}).x(),
                   "calibration parameter dialog must use 3 columns in row 0");
-  auto* applyBtn = calDlg->findChild<QPushButton*>("calibrationParamsApply");
-  auto* resetBtn = calDlg->findChild<QPushButton*>("calibrationParamsReset");
-  auto* note = calDlg->findChild<QLabel*>("muted");
-  const auto normalNote = note->toolTip();
+  auto* applyBtn = FindVisualItem(calDlg, u"calibrationParamsApply"_s);
+  auto* resetBtn = FindVisualItem(calDlg, u"calibrationParamsReset"_s);
+  auto* note = FindVisualItem(calDlg, u"muted"_s);
+  RequireRecovery(applyBtn && resetBtn && note,
+                  "calibration dialog action buttons must exist");
+  const auto normalNote = cal->paramsNoteText();
   RequireRecovery(
-      curSpin && spdSpin && applyBtn && resetBtn &&
-          std::abs(curSpin->value() -
-                   params()["calibration_current_a"].toDouble()) < 1e-4 &&
-          std::abs(spdSpin->value() -
+      std::abs(cal->paramDraftValue(u"calibration_current_a"_s) -
+               params()["calibration_current_a"].toDouble()) < 1e-4 &&
+          std::abs(cal->paramDraftValue(u"calibration_speed_turns_s"_s) -
                    params()["calibration_speed_turns_s"].toDouble()) < 1e-4 &&
           !applyBtn->isEnabled(),
       "calibration dialog starts clean matching current RAM");
-  curSpin->setValue(0.8);
-  spdSpin->setValue(0.35);
-  app.processEvents();
+  cal->setParamDraftValue(u"calibration_current_a"_s, 0.8);
+  cal->setParamDraftValue(u"calibration_speed_turns_s"_s, 0.35);
+  SettleEvents();
   RequireRecovery(applyBtn->isEnabled(),
                   "editing calibration params enables Write RAM button");
-  const auto actionGeometry = applyBtn->geometry();
-  auto* runBtn = panel->findChild<QPushButton*>("calibrationStart");
-  const auto runGeometry = runBtn->geometry();
+  const QRectF actionGeometry(applyBtn->mapToScene(QPointF{}),
+                              applyBtn->size());
+  auto* runBtn = Item(window, u"calibrationStart"_s);
+  const QRectF runGeometry(runBtn->mapToScene(QPointF{}), runBtn->size());
   const auto uncertain =
       QStringLiteral("标定参数读回失败，设备可能已更新 RAM。\n").repeated(20);
-  panel->setParameterWritePending();
-  panel->notifyParameterWriteFailed(uncertain, true);
-  app.processEvents();
-  RequireRecovery(applyBtn->geometry() == actionGeometry &&
-                      runBtn->geometry() == runGeometry &&
-                      note->toolTip() == uncertain &&
-                      note->accessibleDescription() == uncertain,
+  cal->setParameterWritePending();
+  cal->notifyParameterWriteFailed(uncertain, true);
+  SettleEvents();
+  RequireRecovery(QRectF(applyBtn->mapToScene(QPointF{}), applyBtn->size()) ==
+                          actionGeometry &&
+                      QRectF(runBtn->mapToScene(QPointF{}), runBtn->size()) ==
+                          runGeometry &&
+                      cal->paramsNoteText() == uncertain &&
+                      note->property("text").toString() == uncertain,
                   "long calibration feedback preserves the action row");
-  applyBtn->click();
-  AwaitWorkbenchIdle(app, window);
+  ClickItem(window, applyBtn);
+  AwaitWorkbenchIdle(workbench);
+  SettleEvents();
   RequireRecovery(
-      calDlg->isVisible() && note->toolTip() == normalNote &&
-          calDlg->findChild<QLabel*>("spinParamsSync")->text() ==
-              QStringLiteral("已写入 RAM") &&
+      cal->paramsDialogOpen() && cal->paramsNoteText() == normalNote &&
+          cal->paramsSyncText() == QStringLiteral("已写入 RAM") &&
           std::abs(params()["calibration_current_a"].toDouble() - 0.8) < 1e-4 &&
           std::abs(params()["calibration_speed_turns_s"].toDouble() - 0.35) <
               1e-4,
       "confirmed calibration RAM stays visible in the dialog");
 
-  resetBtn->click();
-  app.processEvents();
+  ClickItem(window, resetBtn);
   RequireRecovery(applyBtn->isEnabled(),
                   "resetting calibration params to defaults marks dirty");
-  applyBtn->click();
-  AwaitWorkbenchIdle(app, window);
+  ClickItem(window, applyBtn);
+  AwaitWorkbenchIdle(workbench);
   RequireRecovery(
       std::abs(params()["calibration_current_a"].toDouble() - 0.5) < 1e-4 &&
           std::abs(params()["calibration_speed_turns_s"].toDouble() - 0.2) <
               1e-4,
       "reset defaults apply back to simulated RAM");
-  calDlg->accept();
+  cal->closeParametersDialog();
+  SettleEvents();
 
-  auto confirm = [&](const char* name,
-                     QMessageBox::StandardButton answer = QMessageBox::Ok) {
-    auto* button = panel->findChild<QPushButton*>(name);
+  auto confirm = [&](const QString& name, bool accept = true) {
+    auto* button = Item(window, name);
     RequireRecovery(button && button->isEnabled(),
                     "calibration control must be usable");
-    QTimer::singleShot(0, [answer] {
-      auto* dialog =
-          qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-      RequireRecovery(dialog && dialog->button(answer),
-                      "confirmation must precede the operation");
-      dialog->button(answer)->click();
-    });
-    button->click();
-    AwaitWorkbenchIdle(app, window);
+    ClickItem(window, button);
+    RequireRecovery(!cal->pendingConfirmKind().isEmpty(),
+                    "confirmation must precede the operation");
+    ClickItem(window, Item(window, accept ? u"calibrationConfirmOk"_s
+                                          : u"calibrationConfirmCancel"_s));
+    AwaitWorkbenchIdle(workbench);
   };
-  const auto before = window.session().simulatedSnapshot();
-  confirm("calibrationStart", QMessageBox::Cancel);
-  RequireRecovery(window.session().simulatedSnapshot() == before,
+  const auto before = workbench.session().simulatedSnapshot();
+  confirm(u"calibrationStart"_s, false);
+  RequireRecovery(workbench.session().simulatedSnapshot() == before,
                   "cancel must preserve simulated RAM");
   for (const char* action : {"zero", "rl", "sweep", "cogging"}) {
-    panel->findChild<QPushButton*>("calibration-" + QByteArray(action))
-        ->click();
-    confirm("calibrationStart");
+    ClickItem(window,
+              Item(window, u"calibration-"_s + QString::fromLatin1(action)));
+    confirm(u"calibrationStart"_s, true);
     const auto p = params();
-    if (QString(action) == "zero")
+    if (QString::fromLatin1(action) == "zero")
       RequireRecovery(
           p["offset_a"] == 2047.9 && p["current_zero_valid_mask"] == 7,
           "zero readback");
-    if (QString(action) == "rl")
+    if (QString::fromLatin1(action) == "rl")
       RequireRecovery(p["phase_resistance_ohm"] == .806 &&
                           p["phase_inductance_h"] == .000982,
                       "merged resistance and inductance readback");
-    if (QString(action) == "sweep" || QString(action) == "cogging") {
-      const bool encoder = QString(action) == "sweep";
+    if (QString::fromLatin1(action) == "sweep" ||
+        QString::fromLatin1(action) == "cogging") {
+      const bool encoder = QString::fromLatin1(action) == "sweep";
       if (encoder) {
         RequireRecovery(
             p["direction"] == -1 && p["commutation_calibrated"] == 1,
             "commutation readback from sweep");
       }
       const QString key = encoder ? "encoder_correction" : "cogging";
-      const auto table = window.session()
+      const auto table = workbench.session()
                              .simulatedSnapshot()["tables"]
                              .toObject()[key]
                              .toArray();
-      auto* curve = panel->findChild<QWidget*>("calibrationCurve");
+      auto* curve = Item(window, u"calibrationCurve"_s);
       RequireRecovery(table.size() == 256 && table[12].toInt() != 0 &&
                           p[key + "_enabled"] == 1 && curve &&
                           curve->isVisible(),
                       "enabled table uses actual readback nodes");
-      const QPointF center(curve->width() * 0.5, curve->height() * 0.5);
-      QMouseEvent hover(QEvent::MouseMove, center, curve->mapToGlobal(center),
+      const QPointF center = curve->mapToScene(
+          QPointF(curve->width() * 0.5, curve->height() * 0.5));
+      QMouseEvent hover(QEvent::MouseMove, center, window.mapToGlobal(center),
                         Qt::NoButton, Qt::NoButton, Qt::NoModifier);
-      QApplication::sendEvent(curve, &hover);
-      app.processEvents();
-      RequireRecovery(!curve->grab().isNull(),
+      QCoreApplication::sendEvent(&window, &hover);
+      SettleEvents();
+      RequireRecovery(!window.grabWindow().isNull(),
                       "hovering 256-point curve renders readout cleanly");
       if (encoder && !screenshot.isEmpty())
-        RequireRecovery(window.grab().save(screenshot),
+        RequireRecovery(window.grabWindow().save(screenshot),
                         "save native Qt screenshot");
     }
   }
-  confirm("calibrationSave");
-  const auto saved = window.session().simulatedSnapshot();
-  panel->findChild<QPushButton*>("calibration-sweep")->click();
-  auto* encoderCheck = panel->findChild<QCheckBox*>("calibrationEncoderTable");
-  RequireRecovery(encoderCheck && encoderCheck->isChecked(),
+  confirm(u"calibrationSave"_s, true);
+  const auto saved = workbench.session().simulatedSnapshot();
+  ClickItem(window, Item(window, u"calibration-sweep"_s));
+  auto* encoderCheck = Item(window, u"calibrationEncoderTable"_s);
+  RequireRecovery(encoderCheck && cal->encoderTableChecked(),
                   "sweep defaults to generating the encoder correction table");
-  encoderCheck->setChecked(false);
-  confirm("calibrationStart");
+  cal->setEncoderTableChecked(false);
+  SettleEvents();
+  confirm(u"calibrationStart"_s, true);
   RequireRecovery(params()["cogging_enabled"] == 0 &&
                       params()["encoder_correction_enabled"] == 0,
                   "new angle basis disables both old tables");
-  confirm("calibrationVerify", QMessageBox::Yes);
-  RequireRecovery(saved == window.session().simulatedSnapshot(),
+  confirm(u"calibrationVerify"_s, true);
+  RequireRecovery(saved == workbench.session().simulatedSnapshot(),
                   "simulated reboot restores the entire saved snapshot");
-  sections->button(1)->click();
+  ClickItem(window, Item(window, u"guideTabSpin"_s));
   {
-    auto* spinSave = window.findChild<QPushButton*>("spinSaveFlash");
+    auto* spinSave = Item(window, u"spinSaveFlash"_s);
     RequireRecovery(spinSave && spinSave->isEnabled(),
                     "clean spin page allows saving to Flash");
-    QTimer::singleShot(0, [] {
-      auto* dialog =
-          qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-      RequireRecovery(dialog && dialog->button(QMessageBox::Ok),
-                      "spin Flash save must require confirmation");
-      dialog->button(QMessageBox::Ok)->click();
-    });
-    spinSave->click();
-    AwaitWorkbenchIdle(app, window);
-    RequireRecovery(window.session().simulatedSavedSnapshot() ==
-                        window.session().simulatedSnapshot(),
+    ClickItem(window, spinSave);
+    RequireRecovery(spin->saveFlashConfirmOpen(),
+                    "spin Flash save must require confirmation");
+    ClickItem(window, Item(window, u"spinFlashConfirmOk"_s));
+    AwaitWorkbenchIdle(workbench);
+    RequireRecovery(workbench.session().simulatedSavedSnapshot() ==
+                        workbench.session().simulatedSnapshot(),
                     "spin save-to-Flash updates simulated saved snapshot");
   }
-  window.findChild<QPushButton*>("spinEstopButton")->click();
-  AwaitWorkbenchIdle(app, window);
-  sections->button(0)->click();
-  AwaitWorkbenchIdle(app, window);
-  auto* feedback = window.findChild<QLabel*>("deviceFeedback");
-  auto* spin = window.findChild<GuideSpinPanel*>();
-  auto* clear = panel->findChild<QPushButton*>("calibrationClearFault");
-  RequireRecovery(feedback && spin && clear->isVisible() && clear->isEnabled(),
-                  "same simulated fault is visible on calibration page");
+  ClickItem(window, Item(window, u"spinEstopButton"_s));
+  AwaitWorkbenchIdle(workbench);
+  ClickItem(window, Item(window, u"guideTabCalibration"_s));
+  AwaitWorkbenchIdle(workbench);
+  auto* clear = Item(window, u"calibrationClearFault"_s);
+  RequireRecovery(
+      cal->faultStripVisible() && clear->isVisible() && clear->isEnabled(),
+      "same simulated fault is visible on calibration page");
   emit spin->setPositionReferenceRequested(qQNaN());
-  QApplication::processEvents();
+  SettleEvents();
+  RequireRecovery(workbench.feedbackVisible() &&
+                      workbench.feedbackText().contains(u"机械参考值无效"_s),
+                  "operation failure shows in deviceFeedback footer");
+  ClickItem(window, clear);
+  AwaitWorkbenchIdle(workbench);
   RequireRecovery(
-      feedback->isVisible() && feedback->text().contains(u"机械参考值无效"_s),
-      "operation failure shows in deviceFeedback footer");
-  clear->click();
-  AwaitWorkbenchIdle(app, window);
-  RequireRecovery(
-      !clear->isVisible() && feedback->isHidden() &&
-          feedback->text().isEmpty() &&
-          panel->findChild<QPushButton*>("calibrationStart")->isEnabled() &&
-          saved == window.session().simulatedSnapshot(),
+      !cal->faultStripVisible() && !workbench.feedbackVisible() &&
+          workbench.feedbackText().isEmpty() && cal->canStartCalibration() &&
+          saved == workbench.session().simulatedSnapshot(),
       "calibration clear restores readiness, clears footer, without changing "
       "RAM or rerunning the action");
   emit spin->setPositionReferenceRequested(qQNaN());
-  QApplication::processEvents();
+  SettleEvents();
+  RequireRecovery(workbench.feedbackVisible() &&
+                      workbench.feedbackText().contains(u"机械参考值无效"_s),
+                  "idle operation failure shows in deviceFeedback footer");
+  ClickItem(window, Item(window, u"deviceRefresh"_s));
+  AwaitWorkbenchIdle(workbench);
   RequireRecovery(
-      feedback->isVisible() && feedback->text().contains(u"机械参考值无效"_s),
-      "idle operation failure shows in deviceFeedback footer");
-  window.findChild<QPushButton*>("deviceRefresh")->click();
-  AwaitWorkbenchIdle(app, window);
-  RequireRecovery(feedback->isHidden() && feedback->text().isEmpty(),
-                  "manual refresh clears stale deviceFeedback footer error");
-  auto* source = window.findChild<QComboBox*>("deviceSource");
-  source->setCurrentIndex(source->findData(int(SerialSession::Source::Serial)));
-  RequireRecovery(
-      !panel->findChild<QPushButton*>("calibrationStart")->isEnabled() &&
-          !panel->findChild<QWidget*>("calibrationCurve")->isVisible(),
-      "disconnect discards calibration readbacks");
+      !workbench.feedbackVisible() && workbench.feedbackText().isEmpty(),
+      "manual refresh clears stale deviceFeedback footer error");
+  workbench.selectSourceIndex(0);
+  SettleEvents();
+  RequireRecovery(!cal->canStartCalibration() && !cal->showCurve(),
+                  "disconnect discards calibration readbacks");
 }
 }  // namespace
 
 int main(int argc, char** argv) {
-  QApplication app(argc, argv);
+  QQuickStyle::setStyle(u"Basic"_s);
+  QGuiApplication app(argc, argv);
+  if (QGuiApplication::platformName() == u"offscreen"_s) {
+    QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
+  }
 #ifdef Q_OS_WIN
   if (argc >= 2 && QByteArray(argv[1]) == "calibration") {
     for (const auto& name :
@@ -675,161 +767,193 @@ int main(int argc, char** argv) {
   QTemporaryDir root;
 #ifdef Q_OS_LINUX
   if (argc >= 2 && QByteArray(argv[1]) == "proxy") {
-    CheckProxyWorkerEmergencyStop(app, root.path());
+    CheckProxyWorkerEmergencyStop(root.path());
     QDir(root.path()).mkdir("stalled");
-    CheckProxyWorkerEmergencyStop(app, root.path() + "/stalled", true);
+    CheckProxyWorkerEmergencyStop(root.path() + "/stalled", true);
     return 0;
   }
 #endif
   QSettings settings(root.path() + "/settings.ini", QSettings::IniFormat);
-  Workbench window(SerialSession::Source::Calibrated, settings);
-  window.resize(1280, 800);
-  window.show();
-  window.session().refresh();
-  QElapsedTimer timer;
-  timer.start();
-  do {
-    app.processEvents();
-  } while (window.session().busy() && timer.elapsed() < 2000);
-  RequireRecovery(!window.session().busy(),
-                  "initial simulated diagnosis completes");
-  if (argc >= 2 && QByteArray(argv[1]) == "device-refresh") {
-    CheckDeviceRefresh(app, window);
-    CheckParameterHandoffIdentity(app);
-    return 0;
-  }
-  if (argc >= 2 && QByteArray(argv[1]) == "calibration") {
-    CheckCalibrationPage(
-        app, window, argc == 3 ? QString::fromLocal8Bit(argv[2]) : QString{});
-    return 0;
-  }
+  WorkbenchApp workbench(SerialSession::Source::Calibrated, settings);
+  WinFramelessHelper chrome;
+  {
+    QQmlApplicationEngine engine;
+    int qmlWarnings = 0;
+    QObject::connect(&engine, &QQmlEngine::warnings, &app,
+                     [&](const QList<QQmlError>& warnings) {
+                       for (const auto& w : warnings) {
+                         std::fprintf(stderr, "QML warning: %s\n",
+                                      qPrintable(w.toString()));
+                         ++qmlWarnings;
+                       }
+                     });
+    engine.setInitialProperties({
+        {u"app"_s, QVariant::fromValue(&workbench)},
+        {u"chrome"_s, QVariant::fromValue(&chrome)},
+    });
+    engine.loadFromModule(u"PhaseChord"_s, u"Main"_s);
+    RequireRecovery(!engine.rootObjects().isEmpty(), "Main QML failed to load");
+    auto* window =
+        qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst());
+    RequireRecovery(window != nullptr, "Main QML root must be QQuickWindow");
+    window->resize(1280, 800);
+    window->show();
+    workbench.session().refresh();
+    QElapsedTimer timer;
+    timer.start();
+    do {
+      QCoreApplication::processEvents();
+    } while (workbench.session().busy() && timer.elapsed() < 2000);
+    RequireRecovery(!workbench.session().busy(),
+                    "initial simulated diagnosis completes");
+    SettleEvents();
 
-  auto* navigation = window.findChild<QTabBar*>("pageNav");
-  auto* page = window.findChild<HardwareGuidePage*>();
-  auto* sections = window.findChild<QButtonGroup*>("guideSections");
-  auto* details = window.findChild<QDialog*>("deviceStatusDialog");
-  auto* start = window.findChild<QPushButton*>("deviceReadRam");
-  const auto* summary = window.findChild<QLabel*>("deviceStatusSummary");
-  RequireRecovery(
-      navigation && navigation->count() == 5 &&
-          navigation->tabText(0) == u"设备调试"_s &&
-          navigation->tabText(kToneTab) == u"电机音频"_s &&
-          navigation->tabText(kMotorsTab) == u"电机档案"_s && sections &&
-          sections->buttons().size() == 3 && sections->checkedId() == 0 &&
-          window.findChild<QPushButton*>("deviceSource") == nullptr && page &&
-          details && start && start->isEnabled() &&
-          summary->text().contains("373433"),
-      "device page unifies 3 tabs and status readback");
-
-  window.findChild<QPushButton*>("deviceStatusDetails")->click();
-  RequireRecovery(details->isVisible() &&
-                      details->findChild<QTableWidget*>()->rowCount() == 7,
-                  "status details expose the seven firmware actions");
-  start->click();
-  timer.restart();
-  auto* ram = details->findChild<QPlainTextEdit*>("deviceRamReadback");
-  while ((!start->isEnabled() || ram->isHidden()) && timer.elapsed() < 2000)
-    app.processEvents();
-  const auto snapshot =
-      QJsonDocument::fromJson(ram->toPlainText().toUtf8()).object();
-  const auto parameters = snapshot["parameters"].toObject();
-  RequireRecovery(snapshot["source"] == "simulation" &&
-                      parameters.size() == 70 && parameters["can_fd"] == 1 &&
-                      parameters["outer_loop_mode"] == 1 &&
-                      parameters.contains("cascade_position_kp") &&
-                      parameters.contains("velocity_kp") &&
-                      parameters.contains("velocity_ki") &&
-                      parameters.contains("velocity_integral_limit_nm") &&
-                      snapshot["tables"]
-                              .toObject()["encoder_correction"]
-                              .toArray()
-                              .size() == 256,
-                  "read-only RAM inspection returns the complete model");
-  const auto* spin = page->spinPanel();
-  RequireRecovery(
-      spin->findChild<QLabel*>("spinParamsSync")->text() == "RAM 已读回" &&
-          spin->currentTarget().parameters["torque_constant_nm_per_a"] ==
-              snapshot["parameters"].toObject()["torque_constant_nm_per_a"],
-      "the full RAM inspection must synchronize the spin baseline and marker");
-
-  // 状态详情第 0 行是 current（已就绪）：跳转应直达「电机试转」页签。
-  details->findChild<QPushButton*>("guideReasonNavigation")->click();
-  RequireRecovery(!details->isVisible() && sections->checkedId() == 1,
-                  "inspecting a ready current action routes directly to Spin");
-
-  // 点击「查看工程板图」应打开只读 PCB 触点定位页，点返回回到状态详情。
-  window.findChild<QPushButton*>("deviceStatusDetails")->click();
-  details->findChild<QPushButton*>("deviceBoardMap")->click();
-  RequireRecovery(!details->isVisible() &&
-                      page->selectedTask() == "power.first-dcbus" &&
-                      page->findChild<QWidget*>("guideDetail")->isVisible(),
-                  "board map button opens read-only PCB guide");
-  page->findChild<QPushButton*>("guideBack")->click();
-  AwaitWorkbenchIdle(app, window);
-  RequireRecovery(details->isVisible(),
-                  "back from status-opened PCB guide reopens status details");
-  details->close();
-
-  auto* source_combo = window.findChild<QComboBox*>("deviceSource");
-  auto* can_node = window.findChild<QSpinBox*>("deviceCanNode");
-  auto* can_mode = window.findChild<QComboBox*>("deviceCanMode");
-  auto* can_backend = window.findChild<QComboBox*>("deviceCanBackend");
-  auto* can_channel = window.findChild<QComboBox*>("deviceCanChannel");
-  auto* scan_can = window.findChild<QPushButton*>("deviceScanCan");
-  auto* can_telemetry = window.findChild<QCheckBox*>("deviceCanTelemetry");
-  RequireRecovery(source_combo && source_combo->count() == 3 &&
-                      source_combo->itemText(0) == u"串口"_s &&
-                      source_combo->itemText(1) == u"CAN"_s &&
-                      source_combo->itemText(2) == u"模拟"_s && can_node &&
-                      can_mode && can_mode->count() == 2 &&
-                      can_mode->currentData().toBool() && can_backend &&
-                      can_channel && scan_can && can_telemetry,
-                  "device CAN connection and converged source widgets exist");
-  RequireRecovery(!can_telemetry->isChecked(),
-                  "CAN periodic telemetry toggle defaults to off");
-  RequireRecovery(can_node->parentWidget()->isHidden() &&
-                      can_mode->parentWidget()->isHidden(),
-                  "CAN controls stay hidden when simulated source is active");
-  RequireRecovery(can_node->value() == 1 && can_node->minimum() == 1 &&
-                      can_node->maximum() == 127,
-                  "CAN node selector defaults to 1 with valid 1..127 range");
-  const int can_source_index =
-      source_combo->findData(static_cast<int>(SerialSession::Source::Can));
-  const int prev_source_index = source_combo->currentIndex();
-  RequireRecovery(can_source_index >= 0, "device source lists real CAN option");
-  source_combo->setCurrentIndex(can_source_index);
-  app.processEvents();
-  RequireRecovery(!can_node->parentWidget()->isHidden() &&
-                      !can_mode->parentWidget()->isHidden(),
-                  "selecting real CAN reveals CAN adapter controls");
-  source_combo->setCurrentIndex(prev_source_index);
-  app.processEvents();
-  RequireRecovery(can_node->parentWidget()->isHidden() &&
-                      can_mode->parentWidget()->isHidden(),
-                  "returning to simulated source hides CAN controls again");
-
-  // 模拟模式下开启代理时，仅用于校验 --via-gui
-  // 客户端会被明确拒绝而不会误写实板。
-  const QString proxyName = u"phasechord-recovery-test-"_s +
-                            QString::number(QCoreApplication::applicationPid());
-  RequireRecovery(window.startGuiProxy(proxyName),
-                  "start workbench GUI proxy on unique test socket");
-  bool rejectedSimulatedProxy = false;
-  auto* probeThread = QThread::create([&] {
-    try {
-      device::GuiProxyClient client;
-      client.connectToGui(proxyName);
-    } catch (const std::exception&) {
-      rejectedSimulatedProxy = true;
+    if (argc >= 2 && QByteArray(argv[1]) == "device-refresh") {
+      CheckDeviceRefresh(workbench, *window);
+      CheckParameterHandoffIdentity();
+      RequireRecovery(qmlWarnings == 0, "unexpected QML warnings");
+      return 0;
     }
-  });
-  timer.restart();
-  probeThread->start();
-  while (!probeThread->isFinished() && timer.elapsed() < 2000) {
-    app.processEvents(QEventLoop::AllEvents, 10);
+    if (argc >= 2 && QByteArray(argv[1]) == "calibration") {
+      CheckCalibrationPage(
+          workbench, *window,
+          argc == 3 ? QString::fromLocal8Bit(argv[2]) : QString{});
+      RequireRecovery(qmlWarnings == 0, "unexpected QML warnings");
+      return 0;
+    }
+
+    auto* guide = workbench.guide();
+    auto* start = Item(*window, u"deviceReadRam"_s);
+    RequireRecovery(
+        workbench.tabLabels().size() == 5 &&
+            workbench.tabLabels().at(0) == u"设备调试"_s &&
+            workbench.tabLabels().at(WorkbenchApp::ToneTab) == u"电机音频"_s &&
+            workbench.tabLabels().at(WorkbenchApp::MotorsTab) ==
+                u"电机档案"_s &&
+            FindVisualItem(window->contentItem(), u"guideTabCalibration"_s) &&
+            FindVisualItem(window->contentItem(), u"guideTabSpin"_s) &&
+            FindVisualItem(window->contentItem(), u"guideTabDiagnose"_s) &&
+            guide->activeSection() == 0 && start->isEnabled() &&
+            workbench.deviceSummaryText().contains("373433"),
+        "device page unifies 3 tabs and status readback");
+
+    ClickItem(*window, Item(*window, u"deviceStatusDetails"_s));
+    RequireRecovery(
+        workbench.statusDialogOpen() && workbench.readinessRows().size() == 7,
+        "status details expose the seven firmware actions");
+    ClickItem(*window, start);
+    timer.restart();
+    auto* ram = Item(*window, u"deviceRamReadback"_s);
+    while ((!start->isEnabled() || !workbench.ramDetailVisible()) &&
+           timer.elapsed() < 2000) {
+      QCoreApplication::processEvents();
+    }
+    SettleEvents();
+    const auto snapshot =
+        QJsonDocument::fromJson(workbench.ramDetailText().toUtf8()).object();
+    const auto parameters = snapshot["parameters"].toObject();
+    RequireRecovery(ram->isVisible() && snapshot["source"] == "simulation" &&
+                        parameters.size() == 70 && parameters["can_fd"] == 1 &&
+                        parameters["outer_loop_mode"] == 1 &&
+                        parameters.contains("cascade_position_kp") &&
+                        parameters.contains("velocity_kp") &&
+                        parameters.contains("velocity_ki") &&
+                        parameters.contains("velocity_integral_limit_nm") &&
+                        snapshot["tables"]
+                                .toObject()["encoder_correction"]
+                                .toArray()
+                                .size() == 256,
+                    "read-only RAM inspection returns the complete model");
+    auto* spin = guide->spin();
+    RequireRecovery(
+        spin->paramsSyncText() == u"RAM 已读回"_s &&
+            spin->currentTarget().parameters["torque_constant_nm_per_a"] ==
+                snapshot["parameters"].toObject()["torque_constant_nm_per_a"],
+        "the full RAM inspection must synchronize the spin baseline and "
+        "marker");
+
+    // 状态详情第 0 行是 current（已就绪）：跳转应直达「电机试转」页签。
+    ClickItem(*window, Item(*window, u"guideReasonNavigation"_s));
+    RequireRecovery(
+        !workbench.statusDialogOpen() && guide->activeSection() == 1,
+        "inspecting a ready current action routes directly to Spin");
+
+    // 点击「查看工程板图」应打开只读 PCB 触点定位页，点返回回到状态详情。
+    ClickItem(*window, Item(*window, u"deviceStatusDetails"_s));
+    ClickItem(*window, Item(*window, u"deviceBoardMap"_s));
+    RequireRecovery(!workbench.statusDialogOpen() &&
+                        guide->selectedTask() == u"power.first-dcbus"_s &&
+                        Item(*window, u"guideDetail"_s)->isVisible(),
+                    "board map button opens read-only PCB guide");
+    ClickItem(*window, Item(*window, u"guideBack"_s));
+    AwaitWorkbenchIdle(workbench);
+    RequireRecovery(workbench.statusDialogOpen(),
+                    "back from status-opened PCB guide reopens status details");
+    workbench.setStatusDialogOpen(false);
+    SettleEvents();
+
+    auto* can_controls = Item(*window, u"deviceCanControls"_s);
+    auto* can_node = Item(*window, u"deviceCanNode"_s);
+    auto* can_mode = Item(*window, u"deviceCanMode"_s);
+    auto* can_backend = Item(*window, u"deviceCanBackend"_s);
+    auto* can_channel = Item(*window, u"deviceCanChannel"_s);
+    auto* scan_can = Item(*window, u"deviceScanCan"_s);
+    auto* can_telemetry = Item(*window, u"deviceCanTelemetry"_s);
+    RequireRecovery(workbench.sourceOptions().size() == 3 &&
+                        workbench.sourceOptions().at(0) == u"串口"_s &&
+                        workbench.sourceOptions().at(1) == u"CAN"_s &&
+                        workbench.sourceOptions().at(2) == u"模拟"_s &&
+                        can_controls && can_node && can_mode &&
+                        workbench.canModeOptions().size() == 2 &&
+                        workbench.canModeIndex() == 0 && can_backend &&
+                        can_channel && scan_can && can_telemetry,
+                    "device CAN connection and converged source widgets exist");
+    RequireRecovery(!workbench.canTelemetryChecked(),
+                    "CAN periodic telemetry toggle defaults to off");
+    RequireRecovery(!can_controls->isVisible(),
+                    "CAN controls stay hidden when simulated source is active");
+    RequireRecovery(workbench.canNode() == 1 &&
+                        can_node->property("from").toInt() == 1 &&
+                        can_node->property("to").toInt() == 127,
+                    "CAN node selector defaults to 1 with valid 1..127 range");
+    const int can_source_index = workbench.sourceOptions().indexOf(u"CAN"_s);
+    const int prev_source_index = workbench.sourceIndex();
+    RequireRecovery(can_source_index >= 0,
+                    "device source lists real CAN option");
+    workbench.selectSourceIndex(can_source_index);
+    SettleEvents();
+    RequireRecovery(can_controls->isVisible(),
+                    "selecting real CAN reveals CAN adapter controls");
+    workbench.selectSourceIndex(prev_source_index);
+    SettleEvents();
+    RequireRecovery(!can_controls->isVisible(),
+                    "returning to simulated source hides CAN controls again");
+
+    // 模拟模式下开启代理时，仅用于校验 --via-gui
+    // 客户端会被明确拒绝而不会误写实板。
+    const QString proxyName =
+        u"phasechord-recovery-test-"_s +
+        QString::number(QCoreApplication::applicationPid());
+    RequireRecovery(workbench.startGuiProxy(proxyName),
+                    "start workbench GUI proxy on unique test socket");
+    bool rejectedSimulatedProxy = false;
+    auto* probeThread = QThread::create([&] {
+      try {
+        device::GuiProxyClient client;
+        client.connectToGui(proxyName);
+      } catch (const std::exception&) {
+        rejectedSimulatedProxy = true;
+      }
+    });
+    timer.restart();
+    probeThread->start();
+    while (!probeThread->isFinished() && timer.elapsed() < 2000) {
+      QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    }
+    RequireRecovery(probeThread->wait(100) && rejectedSimulatedProxy,
+                    "simulated Workbench rejects --via-gui client connection");
+    probeThread->deleteLater();
+    RequireRecovery(qmlWarnings == 0, "unexpected QML warnings");
   }
-  RequireRecovery(probeThread->wait(100) && rejectedSimulatedProxy,
-                  "simulated Workbench rejects --via-gui client connection");
-  probeThread->deleteLater();
   return 0;
 }

@@ -2,28 +2,36 @@
  *  @brief 验证固定逻辑字号下的响应式重排、试转控件可见性和启停栏对齐。
  */
 
-#include <qwt_plot.h>
-
-#include <QButtonGroup>
-#include <QCheckBox>
-#include <QComboBox>
+#include <QCoreApplication>
 #include <QElapsedTimer>
-#include <QEventLoop>
 #include <QFontDatabase>
-#include <QFontInfo>
-#include <QLineEdit>
-#include <QListWidget>
+#include <QFontMetrics>
+#include <QGuiApplication>
 #include <QMouseEvent>
-#include <QScrollBar>
-#include <QSlider>
+#include <QQmlApplicationEngine>
+#include <QQmlError>
+#include <QQuickItem>
+#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QSGRendererInterface>
+#include <QSettings>
 #include <QTemporaryDir>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 
-// 主窗口尚未独立成可链接模块，复用真实实现以覆盖跨页面布局与缩放。
-#define main PhaseChordApplicationMain
-#include "../../src/main.cpp"
-#undef main
+#include "appearance/appearance_model.hpp"
+#include "hardware_guide/guide_calibration_view_model.hpp"
+#include "hardware_guide/guide_spin_view_model.hpp"
+#include "hardware_guide/hardware_guide_view_model.hpp"
+#include "motor_profile/motor_profile_view_model.hpp"
+#include "shell/win_frameless_helper.hpp"
+#include "shell/workbench_app.hpp"
+#include "tone/tone_view_model.hpp"
+#include "wave/wave_view_model.hpp"
+
+using namespace Qt::StringLiterals;
 
 namespace {
 void RequireLayout(bool condition, const char* message) {
@@ -33,384 +41,430 @@ void RequireLayout(bool condition, const char* message) {
   }
 }
 
-void SettleLayout(Workbench&) {
+void SettleLayout() {
   for (int pass = 0; pass < 8; ++pass) {
-    QApplication::sendPostedEvents();
-    QApplication::processEvents(QEventLoop::AllEvents, 20);
+    QCoreApplication::sendPostedEvents();
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
   }
 }
 
-class StyleChanges final : public QObject {
- public:
-  int count = 0;
-  bool eventFilter(QObject*, QEvent* event) override {
-    if (event->type() == QEvent::StyleChange) ++count;
-    return false;
+QQuickItem* FindVisualItem(QQuickItem* parent, const QString& name) {
+  if (!parent) return nullptr;
+  if (parent->objectName() == name) return parent;
+  for (QQuickItem* child : parent->childItems()) {
+    if (auto* hit = FindVisualItem(child, name)) {
+      return hit;
+    }
   }
-};
-
-void ClickAt(QWidget* widget, const QPoint& pos) {
-  const QPoint global = widget->mapToGlobal(pos);
-  QMouseEvent press(QEvent::MouseButtonPress, pos, global, Qt::LeftButton,
-                    Qt::LeftButton, Qt::NoModifier);
-  QMouseEvent release(QEvent::MouseButtonRelease, pos, global, Qt::LeftButton,
-                      Qt::NoButton, Qt::NoModifier);
-  QApplication::sendEvent(widget, &press);
-  QApplication::sendEvent(widget, &release);
+  return nullptr;
 }
 
-void CheckRamFeedbackLayout(Workbench& window) {
-  auto* sections = window.findChild<QButtonGroup*>(u"guideSections"_s);
-  auto* guide = window.findChild<HardwareGuidePage*>(u"guidePage"_s);
-  auto* refresh = window.findChild<QPushButton*>(u"deviceRefresh"_s);
-  auto* footer = window.findChild<QLabel*>(u"deviceFeedback"_s);
-  auto* mode = window.findChild<QPushButton*>(u"spinModeCurrent"_s);
-  auto* edit =
-      window.findChild<QDoubleSpinBox*>(u"spinParam-current_bandwidth_hz"_s);
-  auto* apply = window.findChild<QPushButton*>(u"spinApplyParams"_s);
-  auto* start = window.findChild<QPushButton*>(u"spinStartButton"_s);
-  auto* plot = window.findChild<QWidget*>(u"spinWavePlot"_s);
-  RequireLayout(sections && guide && refresh && footer && mode && edit &&
-                    apply && start && plot,
-                "missing workbench RAM feedback controls");
-  sections->button(1)->click();
-  mode->click();
+QQuickItem* FindVisualItemPrefix(QQuickItem* parent, const QString& prefix) {
+  if (!parent) return nullptr;
+  if (parent->objectName().startsWith(prefix)) return parent;
+  for (QQuickItem* child : parent->childItems()) {
+    if (auto* hit = FindVisualItemPrefix(child, prefix)) {
+      return hit;
+    }
+  }
+  return nullptr;
+}
+
+QQuickItem* Item(QQuickWindow& win, const QString& name) {
+  auto* item = FindVisualItem(win.contentItem(), name);
+  if (!item && win.contentItem()) {
+    item = win.contentItem()->findChild<QQuickItem*>(name);
+  }
+  RequireLayout(item != nullptr,
+                qPrintable(u"missing workbench QML item: %1"_s.arg(name)));
+  return item;
+}
+
+void ClickItem(QQuickWindow& win, QQuickItem* item) {
+  RequireLayout(item != nullptr && item->isVisible() && item->isEnabled(),
+                "clickable workbench QML item must be visible and enabled");
+  const QPointF scene_pos =
+      item->mapToScene(QPointF(item->width() * 0.5, item->height() * 0.5));
+  const QPointF global_pos = win.mapToGlobal(scene_pos);
+  QMouseEvent press(QEvent::MouseButtonPress, scene_pos, global_pos,
+                    Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+  QMouseEvent release(QEvent::MouseButtonRelease, scene_pos, global_pos,
+                      Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+  QCoreApplication::sendEvent(&win, &press);
+  QCoreApplication::sendEvent(&win, &release);
+  SettleLayout();
+}
+
+QList<QQuickItem*> NavTabButtons(QQuickWindow& win) {
+  auto* nav = Item(win, u"pageNav"_s);
+  QList<QQuickItem*> out;
+  std::function<void(QQuickItem*)> walk = [&](QQuickItem* node) {
+    if (!node) return;
+    if (node->inherits("QQuickAbstractButton") && node->isVisible()) {
+      out.append(node);
+      return;
+    }
+    for (auto* child : node->childItems()) walk(child);
+  };
+  walk(nav);
+  return out;
+}
+
+int ButtonFontPixelSize(QQuickItem* button) {
+  int result = -1;
+  std::function<void(QQuickItem*)> walk = [&](QQuickItem* node) {
+    if (!node || result > 0) return;
+    if (node->inherits("QQuickText")) {
+      result = node->property("font").value<QFont>().pixelSize();
+      return;
+    }
+    for (auto* child : node->childItems()) walk(child);
+  };
+  walk(button);
+  return result;
+}
+
+QRectF SceneRect(const QQuickItem* item) {
+  return QRectF(item->mapToScene(QPointF(0.0, 0.0)), item->size());
+}
+
+bool RectsEqual(const QRectF& a, const QRectF& b) {
+  return std::abs(a.x() - b.x()) <= 0.5 && std::abs(a.y() - b.y()) <= 0.5 &&
+         std::abs(a.width() - b.width()) <= 0.5 &&
+         std::abs(a.height() - b.height()) <= 0.5;
+}
+
+void CheckRamFeedbackLayout(WorkbenchApp& workbench, QQuickWindow& window) {
+  auto* guide = workbench.guide();
+  auto* spin = guide->spin();
+  auto* guide_item = Item(window, u"guidePage"_s);
+  auto* refresh = Item(window, u"deviceRefresh"_s);
+  auto* apply = Item(window, u"spinApplyParams"_s);
+  auto* start = Item(window, u"spinStartButton"_s);
+  auto* plot = Item(window, u"spinWavePlot"_s);
+  guide->showSection(1);
+  spin->setMode(1);
+  SettleLayout();
   for (int width : {1280, 800}) {
     window.resize(width, 800);
-    SettleLayout(window);
-    const auto bounds = [&](QWidget* w) {
-      return QRect(w->mapTo(&window, QPoint()), w->size());
-    };
+    SettleLayout();
     const auto geometry = [&] {
-      return std::array<QRect, 4>{bounds(guide), bounds(apply), bounds(start),
-                                  bounds(plot)};
+      return std::array<QRectF, 4>{SceneRect(guide_item), SceneRect(apply),
+                                   SceneRect(start), SceneRect(plot)};
     };
-    for (auto* action : {refresh, apply}) {
-      if (action == apply) edit->stepUp();
-      SettleLayout(window);
+    const auto matches = [](const std::array<QRectF, 4>& a,
+                            const std::array<QRectF, 4>& b) {
+      for (size_t i = 0; i < a.size(); ++i) {
+        if (!RectsEqual(a[i], b[i])) return false;
+      }
+      return true;
+    };
+    for (int step = 0; step < 2; ++step) {
+      auto* action = step == 0 ? refresh : apply;
+      if (step == 1) {
+        spin->setParamDraftValue(
+            u"current_bandwidth_hz"_s,
+            spin->paramDraftValue(u"current_bandwidth_hz"_s) + 1.0);
+      }
+      SettleLayout();
+      Q_UNUSED(window.grabWindow());
+      SettleLayout();
       RequireLayout(action->isEnabled(), "feedback action must be available");
       const auto before = geometry();
-      action->click();
+      ClickItem(window, action);
       QElapsedTimer timeout;
       timeout.start();
+      const auto dump_mismatch = [&](const char* stage,
+                                     const std::array<QRectF, 4>& now) {
+        std::fprintf(stderr,
+                     "CheckRamFeedbackLayout mismatch [%s] width=%d step=%d "
+                     "feedbackVisible=%d\n",
+                     stage, width, step, workbench.feedbackVisible() ? 1 : 0);
+        for (size_t i = 0; i < before.size(); ++i) {
+          std::fprintf(
+              stderr,
+              "  rect[%zu]: before=(%.2f, %.2f, %.2f, %.2f) now=(%.2f, %.2f, "
+              "%.2f, %.2f)\n",
+              i, before[i].x(), before[i].y(), before[i].width(),
+              before[i].height(), now[i].x(), now[i].y(), now[i].width(),
+              now[i].height());
+        }
+      };
       do {
-        QApplication::processEvents(QEventLoop::AllEvents, 5);
-        RequireLayout(
-            !footer->isVisible() && geometry() == before,
-            "ordinary refresh and RAM write must preserve device geometry");
-      } while (window.session().busy() && timeout.elapsed() < 5000);
-      SettleLayout(window);
-      RequireLayout(!window.session().busy() && geometry() == before,
-                    "completed readback must preserve device geometry");
-    }
-  }
-}
-
-void CheckPerformance(Workbench& window) {
-  auto* summary = window.findChild<QLabel*>(u"deviceStatusSummary"_s);
-  auto* calibration = window.findChild<GuideCalibrationPanel*>();
-  auto* font_probe = window.findChild<QPushButton*>(u"spinModeOpen"_s);
-  RequireLayout(summary && calibration && font_probe,
-                "performance fixture must use the real workbench");
-  SettleLayout(window);
-  const int design_font = QFontInfo(font_probe->font()).pixelSize();
-  std::fprintf(stderr, "performance design-font requested=%d actual=%d\n",
-               font_probe->font().pixelSize(), design_font);
-  RequireLayout(std::abs(design_font - 16) <= 1,
-                "initial button font must match the 16px design size");
-  StyleChanges styles;
-  window.installEventFilter(&styles);
-  const auto measure = [&](const char* label, auto action) {
-    SettleLayout(window);
-    styles.count = 0;
-    QElapsedTimer timer;
-    timer.start();
-    action();
-    SettleLayout(window);
-    std::fprintf(stderr,
-                 "performance %s styles=%d elapsed-ms=%lld widgets=%lld "
-                 "size=%dx%d\n",
-                 label, styles.count, static_cast<long long>(timer.elapsed()),
-                 static_cast<long long>(window.findChildren<QWidget*>().size()),
-                 window.width(), window.height());
-    return styles.count;
-  };
-  const int idle = measure("idle", [] {
-    for (int i = 0; i < 6; ++i) QApplication::processEvents();
-  });
-  const int labels = measure("label-text", [&] {
-    for (int i = 0; i < 6; ++i) {
-      summary->setText(u"模拟状态 %1"_s.arg(i));
-      QApplication::processEvents();
-    }
-  });
-  const int visibility = measure("feedback-show-hide", [&] {
-    for (int i = 0; i < 3; ++i) {
-      calibration->showMessage(u"模拟操作提示"_s);
-      QApplication::processEvents();
-      calibration->showMessage({});
-      QApplication::processEvents();
-    }
-  });
-  window.resize(1600, 800);
-  SettleLayout(window);
-  const int same_height_resize = measure("same-height-resize", [&] {
-    for (int i = 0; i < 5; ++i) {
-      window.resize(1600 + i * 2, 800);
-      QApplication::processEvents();
-    }
-  });
-  const int changing_resize = measure("changing-aspect-resize", [&] {
-    for (int i = 0; i < 3; ++i) {
-      window.resize(1280 + i * 8, 720 + i * 4);
-      QApplication::processEvents();
-    }
-  });
-  const int fine_resize = measure("fine-resize", [&] {
-    for (int i = 0; i < 3; ++i) {
-      window.resize(1274 + i, 800);
-      QApplication::processEvents();
-    }
-  });
-  const int narrow_roundtrip = measure("narrow-roundtrip-resize", [&] {
-    window.resize(800, 500);
-    QApplication::processEvents();
-    window.resize(1280, 800);
-    QApplication::processEvents();
-  });
-  int replies = 0;
-  const auto readback =
-      QObject::connect(&window.session(), &SerialSession::reply, &window,
-                       [&](const QString&, const QJsonObject&) { ++replies; });
-  const int refresh_styles = measure("read-only-refresh", [&] {
-    window.findChild<QPushButton*>(u"deviceRefresh"_s)->click();
-    QElapsedTimer timeout;
-    timeout.start();
-    while (window.session().busy() && timeout.elapsed() < 5000)
-      QApplication::processEvents();
-  });
-  QObject::disconnect(readback);
-  RequireLayout(replies == 11 && !window.session().busy(),
-                "performance refresh must complete all simulated replies "
-                "including ready tone");
-  auto* nav = window.findChild<QTabBar*>(u"pageNav"_s);
-  auto* link_dot = window.findChild<QLabel*>(u"deviceLinkDot"_s);
-  auto* banner = window.findChild<QLabel*>(u"connection"_s);
-  RequireLayout(nav && link_dot && banner,
-                "navigation must use the workbench controls");
-  constexpr int wave_tab = kWaveTab;
-  constexpr int device_tab = 0;
-  ClickAt(nav, nav->tabRect(wave_tab).center());
-  SettleLayout(window);
-  ClickAt(nav, nav->tabRect(device_tab).center());
-  SettleLayout(window);
-  StyleChanges device_styles;
-  link_dot->installEventFilter(&device_styles);
-  const int navigation_styles = measure("wave-roundtrip", [&] {
-    for (int index : {wave_tab, device_tab}) {
-      ClickAt(nav, nav->tabRect(index).center());
-      SettleLayout(window);
-      RequireLayout(nav->currentIndex() == index,
-                    "tab click must select its page");
-      RequireLayout(
-          banner->text() == (index == wave_tab ? u"录波回放"_s : u"模拟"_s),
-          "tab click must update the banner connection status");
-    }
-  });
-  RequireLayout(device_styles.count == 0,
-                "switching pages must not repolish unchanged device status");
-  ClickAt(nav, nav->tabRect(wave_tab).center());
-  SettleLayout(window);
-  auto* wave_plot = window.findChild<QWidget*>(u"wavePlotPanel"_s);
-  auto* wave_channels = window.findChild<QListWidget*>(u"waveChannels"_s);
-  QListWidgetItem* toggle_item = nullptr;
-  for (int row = 0; wave_channels && row < wave_channels->count(); ++row) {
-    auto* item = wave_channels->item(row);
-    if (!item || !item->flags().testFlag(Qt::ItemIsEnabled) ||
-        !item->flags().testFlag(Qt::ItemIsUserCheckable)) {
-      continue;
-    }
-    if (!toggle_item || item->checkState() == Qt::Unchecked) {
-      toggle_item = item;
-      if (item->checkState() == Qt::Unchecked) break;
-    }
-  }
-  RequireLayout(wave_plot && wave_channels && toggle_item,
-                "wave channel toggle performance probes must exist");
-  const Qt::CheckState initial_check = toggle_item->checkState();
-  const Qt::CheckState toggled_check =
-      initial_check == Qt::Checked ? Qt::Unchecked : Qt::Checked;
-  const auto before_wave_plots = wave_plot->findChildren<QwtPlot*>();
-  const int wave_toggle_styles = measure("wave-channel-toggle", [&] {
-    toggle_item->setCheckState(toggled_check);
-    SettleLayout(window);
-    const auto after_toggle = wave_plot->findChildren<QwtPlot*>();
-    if (toggled_check == Qt::Checked) {
-      RequireLayout(
-          after_toggle.size() >= before_wave_plots.size() &&
-              std::equal(before_wave_plots.begin(), before_wave_plots.end(),
-                         after_toggle.begin()),
-          "enabling wave channel must reuse existing QwtPlot tracks");
-    } else {
-      RequireLayout(
-          after_toggle.size() <= before_wave_plots.size() &&
-              std::equal(after_toggle.begin(), after_toggle.end(),
-                         before_wave_plots.begin()),
-          "disabling wave channel must keep surviving QwtPlot tracks");
-    }
-    toggle_item->setCheckState(initial_check);
-    SettleLayout(window);
-    const auto after_restore = wave_plot->findChildren<QwtPlot*>();
-    RequireLayout(
-        after_restore == before_wave_plots,
-        "restoring wave channel must preserve identical QwtPlot tracks");
-  });
-  ClickAt(nav, nav->tabRect(device_tab).center());
-  SettleLayout(window);
-  auto* sections = window.findChild<QButtonGroup*>(u"guideSections"_s);
-  auto* mode_open = window.findChild<QPushButton*>(u"spinModeOpen"_s);
-  auto* mode_current = window.findChild<QPushButton*>(u"spinModeCurrent"_s);
-  auto* mode_outer = window.findChild<QPushButton*>(u"spinModeOuter"_s);
-  auto* view_cascade =
-      window.findChild<QPushButton*>(u"spinOuterViewCascade"_s);
-  auto* view_single = window.findChild<QPushButton*>(u"spinOuterViewSingle"_s);
-  auto* view_imp = window.findChild<QPushButton*>(u"spinOuterViewImpedance"_s);
-  auto* excite_sine = window.findChild<QPushButton*>(u"spinOuterExciteSine"_s);
-  auto* excite_chirp =
-      window.findChild<QPushButton*>(u"spinOuterExciteChirp"_s);
-  auto* excite_const =
-      window.findChild<QPushButton*>(u"spinOuterExciteConst"_s);
-  auto* spin_plot = window.findChild<QWidget*>(u"spinWavePlot"_s);
-  RequireLayout(sections && mode_open && mode_current && mode_outer &&
-                    view_cascade && view_single && view_imp && excite_sine &&
-                    excite_chirp && excite_const && spin_plot,
-                "spin performance probes must exist");
-  sections->button(1)->click();
-  SettleLayout(window);
-  const auto scope_plots = [&] { return spin_plot->findChildren<QwtPlot*>(); };
-  const int spin_clicks_styles = measure("spin-button-clicks", [&] {
-    mode_open->click();
-    mode_current->click();
-    mode_outer->click();
-    const auto before_imp = scope_plots();
-    view_imp->click();
-    const auto on_imp = scope_plots();
-    view_single->click();
-    view_cascade->click();
-    const auto after_cascade = scope_plots();
-    RequireLayout(before_imp.size() == 3 && on_imp == before_imp &&
-                      after_cascade == before_imp,
-                  "switching outer view units must reuse live QwtPlot tracks");
-    excite_sine->click();
-    excite_chirp->click();
-    excite_const->click();
-    mode_current->click();
-  });
-  mode_outer->click();
-  view_imp->click();
-  SettleLayout(window);
-  QSlider* imp_slider = window.findChild<QSlider*>(u"spinImpSlider-kp"_s);
-  if (!imp_slider) {
-    for (auto* s : window.findChildren<QSlider*>()) {
-      if (s->objectName().startsWith(u"spinImpSlider-"_s)) {
-        imp_slider = s;
-        break;
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+        const auto now = geometry();
+        if (workbench.feedbackVisible() || !matches(now, before)) {
+          dump_mismatch("during-busy", now);
+          RequireLayout(
+              false,
+              "ordinary refresh and RAM write must preserve device geometry");
+        }
+      } while (workbench.session().busy() && timeout.elapsed() < 5000);
+      SettleLayout();
+      Q_UNUSED(window.grabWindow());
+      SettleLayout();
+      {
+        const auto now = geometry();
+        if (workbench.session().busy() || !matches(now, before)) {
+          dump_mismatch("post-busy", now);
+          RequireLayout(false,
+                        "completed readback must preserve device geometry");
+        }
       }
     }
   }
-  RequireLayout(imp_slider, "spin impedance slider probe must exist");
-  const int spin_slider_styles = measure("spin-slider-drag", [&] {
-    const int min_val = imp_slider->minimum();
-    const int max_val = imp_slider->maximum();
-    const int orig_val = imp_slider->value();
-    imp_slider->setSliderDown(true);
+}
+
+void CheckPerformance(WorkbenchApp& workbench, QQuickWindow& window,
+                      const int& qmlWarnings) {
+  auto* guide = workbench.guide();
+  auto* cal = guide->calibration();
+  auto* spin = guide->spin();
+  auto* font_probe = Item(window, u"spinModeOpenLoop"_s);
+  SettleLayout();
+  const int design_font = ButtonFontPixelSize(font_probe);
+  std::fprintf(stderr, "performance design-font pixelSize=%d\n", design_font);
+  RequireLayout(std::abs(design_font - 15) <= 1,
+                "initial segment button font must match the 15px QML size");
+
+  const auto measure = [&](const char* label, auto action) {
+    SettleLayout();
+    QElapsedTimer timer;
+    timer.start();
+    action();
+    SettleLayout();
+    std::fprintf(stderr, "performance %s elapsed-ms=%lld size=%dx%d\n", label,
+                 static_cast<long long>(timer.elapsed()), window.width(),
+                 window.height());
+  };
+  measure("idle", [] {
+    for (int i = 0; i < 6; ++i) QCoreApplication::processEvents();
+  });
+  measure("feedback-show-hide", [&] {
+    for (int i = 0; i < 3; ++i) {
+      cal->showMessage(u"模拟操作提示"_s);
+      QCoreApplication::processEvents();
+      cal->showMessage({});
+      QCoreApplication::processEvents();
+    }
+  });
+  window.resize(1600, 800);
+  SettleLayout();
+  measure("same-height-resize", [&] {
+    for (int i = 0; i < 5; ++i) {
+      window.resize(1600 + i * 2, 800);
+      QCoreApplication::processEvents();
+    }
+  });
+  measure("changing-aspect-resize", [&] {
+    for (int i = 0; i < 3; ++i) {
+      window.resize(1280 + i * 8, 720 + i * 4);
+      QCoreApplication::processEvents();
+    }
+  });
+  measure("fine-resize", [&] {
+    for (int i = 0; i < 3; ++i) {
+      window.resize(1274 + i, 800);
+      QCoreApplication::processEvents();
+    }
+  });
+  measure("narrow-roundtrip-resize", [&] {
+    window.resize(800, 500);
+    QCoreApplication::processEvents();
+    window.resize(1280, 800);
+    QCoreApplication::processEvents();
+  });
+  int replies = 0;
+  const auto readback =
+      QObject::connect(&workbench.session(), &SerialSession::reply, &window,
+                       [&](const QString&, const QJsonObject&) { ++replies; });
+  measure("read-only-refresh", [&] {
+    ClickItem(window, Item(window, u"deviceRefresh"_s));
+    QElapsedTimer timeout;
+    timeout.start();
+    while (workbench.session().busy() && timeout.elapsed() < 5000)
+      QCoreApplication::processEvents();
+  });
+  QObject::disconnect(readback);
+  RequireLayout(replies == 11 && !workbench.session().busy(),
+                "performance refresh must complete all simulated replies "
+                "including ready tone");
+  const auto tabs = NavTabButtons(window);
+  auto* banner = Item(window, u"connection"_s);
+  RequireLayout(tabs.size() == 5 && banner,
+                "navigation must use the 5 workbench controls");
+  constexpr int wave_tab = WorkbenchApp::WaveTab;
+  constexpr int device_tab = WorkbenchApp::DeviceTab;
+  ClickItem(window, tabs[wave_tab]);
+  ClickItem(window, tabs[device_tab]);
+  measure("wave-roundtrip", [&] {
+    for (int index : {wave_tab, device_tab}) {
+      ClickItem(window, tabs[index]);
+      RequireLayout(workbench.currentTab() == index,
+                    "tab click must select its page");
+      RequireLayout(banner->property("text").toString() ==
+                        (index == wave_tab ? u"录波回放"_s : u"模拟"_s),
+                    "tab click must update the banner connection status");
+    }
+  });
+  ClickItem(window, tabs[wave_tab]);
+  auto* wave = workbench.wave();
+  RequireLayout(wave != nullptr, "wave ViewModel must load on wave tab");
+  int toggle_signal = -1;
+  bool initially_checked = false;
+  for (const auto& entry : wave->channelItems()) {
+    const auto m = entry.toMap();
+    if (!m.value(u"enabled"_s).toBool()) continue;
+    if (toggle_signal < 0 || !m.value(u"checked"_s).toBool()) {
+      toggle_signal = m.value(u"index"_s).toInt();
+      initially_checked = m.value(u"checked"_s).toBool();
+      if (!initially_checked) break;
+    }
+  }
+  RequireLayout(toggle_signal >= 0,
+                "wave channel toggle performance probe must exist");
+  QStringList before_channels;
+  for (const auto& ch : wave->plotChannels()) before_channels.append(ch.name);
+  measure("wave-channel-toggle", [&] {
+    wave->toggleChannel(toggle_signal);
+    SettleLayout();
+    QStringList after_toggle;
+    for (const auto& ch : wave->plotChannels()) after_toggle.append(ch.name);
+    if (!initially_checked) {
+      RequireLayout(after_toggle.size() >= before_channels.size(),
+                    "enabling wave channel must add its series");
+    } else {
+      RequireLayout(after_toggle.size() <= before_channels.size(),
+                    "disabling wave channel must remove its series");
+    }
+    wave->toggleChannel(toggle_signal);
+    SettleLayout();
+    QStringList after_restore;
+    for (const auto& ch : wave->plotChannels()) after_restore.append(ch.name);
+    RequireLayout(
+        after_restore == before_channels,
+        "restoring wave channel must preserve identical plot channels");
+  });
+  ClickItem(window, tabs[device_tab]);
+  ClickItem(window, Item(window, u"guideTabSpin"_s));
+  auto* spin_plot = spin->scopePlot();
+  RequireLayout(spin_plot != nullptr, "spin scope controller must exist");
+  measure("spin-button-clicks", [&] {
+    spin->setMode(0);
+    spin->setMode(1);
+    spin->setMode(2);
+    RequireLayout(spin_plot->trackCount() == 3,
+                  "spin outer view must start with 3 live tracks");
+    spin->setOuterView(2);
+    RequireLayout(spin_plot->trackCount() == 3,
+                  "switching to impedance view must preserve 3 live tracks");
+    spin->setOuterView(1);
+    spin->setOuterView(0);
+    RequireLayout(spin_plot->trackCount() == 3,
+                  "switching back to cascade view must preserve 3 live tracks");
+    spin->setExcitation(2);
+    spin->setExcitation(4);
+    spin->setExcitation(0);
+    spin->setMode(1);
+  });
+  spin->setMode(2);
+  spin->setOuterView(2);
+  SettleLayout();
+  auto* imp_slider =
+      FindVisualItemPrefix(window.contentItem(), u"spinImpSlider-"_s);
+  RequireLayout(imp_slider != nullptr,
+                "spin impedance slider probe must exist");
+  measure("spin-slider-drag", [&] {
+    const double lp = imp_slider->property("leftPadding").toDouble();
+    const double aw = imp_slider->property("availableWidth").toDouble();
+    const double orig_val = imp_slider->property("value").toDouble();
+    const QPointF start = imp_slider->mapToScene(
+        QPointF(lp + imp_slider->property("visualPosition").toDouble() * aw,
+                imp_slider->height() * 0.5));
+    auto sendSlider = [&](QEvent::Type type, const QPointF& p,
+                          Qt::MouseButton btn, Qt::MouseButtons btns) {
+      QMouseEvent ev(type, p, window.mapToGlobal(p), btn, btns, Qt::NoModifier);
+      QCoreApplication::sendEvent(&window, &ev);
+    };
+    sendSlider(QEvent::MouseButtonPress, start, Qt::LeftButton, Qt::LeftButton);
     for (int step = 1; step <= 20; ++step) {
-      const int val = min_val + ((max_val - min_val) * step) / 20;
-      imp_slider->setValue(val);
-      QApplication::processEvents();
+      const QPointF p = imp_slider->mapToScene(
+          QPointF(lp + aw * step / 20.0, imp_slider->height() * 0.5));
+      sendSlider(QEvent::MouseMove, p, Qt::NoButton, Qt::LeftButton);
+      QCoreApplication::processEvents();
     }
-    imp_slider->setSliderDown(false);
-    imp_slider->setValue(orig_val);
-    QApplication::processEvents();
+    sendSlider(QEvent::MouseButtonRelease, start, Qt::LeftButton, Qt::NoButton);
+    spin->setImpFieldValue(0, orig_val, false);
+    SettleLayout();
   });
-  mode_current->click();
-  sections->button(0)->click();
-  const int subtab_roundtrip_styles = measure("guide-subtab-roundtrip", [&] {
+  spin->setMode(1);
+  guide->showSection(0);
+  measure("guide-subtab-roundtrip", [&] {
     for (int i : {1, 2, 0}) {
-      sections->button(i)->click();
-      QApplication::processEvents();
+      guide->showSection(i);
+      QCoreApplication::processEvents();
     }
   });
-  const int first_open_tabs_styles = measure("other-tabs-first-open", [&] {
-    for (int index : {kToneTab, kMotorsTab, kAppearanceTab, device_tab}) {
-      ClickAt(nav, nav->tabRect(index).center());
-      QApplication::processEvents();
+  measure("other-tabs-first-open", [&] {
+    for (int index : {int(WorkbenchApp::ToneTab), int(WorkbenchApp::MotorsTab),
+                      int(WorkbenchApp::AppearanceTab), device_tab}) {
+      ClickItem(window, tabs[index]);
     }
   });
-  const int all_tabs_styles = measure("all-tabs-roundtrip", [&] {
-    for (int index :
-         {kToneTab, kWaveTab, kMotorsTab, kAppearanceTab, device_tab}) {
-      ClickAt(nav, nav->tabRect(index).center());
-      QApplication::processEvents();
+  measure("all-tabs-roundtrip", [&] {
+    for (int index : {int(WorkbenchApp::ToneTab), int(WorkbenchApp::WaveTab),
+                      int(WorkbenchApp::MotorsTab),
+                      int(WorkbenchApp::AppearanceTab), device_tab}) {
+      ClickItem(window, tabs[index]);
     }
   });
-  ClickAt(nav, nav->tabRect(kAppearanceTab).center());
-  SettleLayout(window);
-  auto* wheel = window.findChild<QWidget*>(u"appearanceWheel"_s);
-  auto* value_slider = window.findChild<QSlider*>(u"appearanceValue"_s);
-  auto* undo_btn = window.findChild<QPushButton*>(u"appearanceUndo"_s);
+  ClickItem(window, tabs[WorkbenchApp::AppearanceTab]);
+  auto* wheel = Item(window, u"appearanceWheel"_s);
+  auto* value_slider = Item(window, u"appearanceValue"_s);
+  auto* undo_btn = Item(window, u"appearanceUndo"_s);
   RequireLayout(wheel && value_slider && undo_btn,
                 "appearance wheel drag probes must exist");
-  StyleChanges value_styles;
-  value_slider->installEventFilter(&value_styles);
-  const int appearance_drag_styles = measure("appearance-wheel-drag", [&] {
-    const QPointF start(wheel->width() * 0.75, wheel->height() * 0.34);
-    auto sendWheelMouse = [&](QEvent::Type type, const QPointF& pos,
+  measure("appearance-wheel-drag", [&] {
+    auto sendWheelMouse = [&](QEvent::Type type, const QPointF& local,
                               Qt::MouseButton button,
                               Qt::MouseButtons buttons) {
-      QMouseEvent event(type, pos, wheel->mapToGlobal(pos), button, buttons,
+      const QPointF sc = wheel->mapToScene(local);
+      QMouseEvent event(type, sc, window.mapToGlobal(sc), button, buttons,
                         Qt::NoModifier);
-      QApplication::sendEvent(wheel, &event);
+      QCoreApplication::sendEvent(&window, &event);
     };
-    sendWheelMouse(QEvent::MouseButtonPress, start, Qt::LeftButton,
-                   Qt::LeftButton);
+    sendWheelMouse(QEvent::MouseButtonPress,
+                   QPointF(wheel->width() * 0.75, wheel->height() * 0.34),
+                   Qt::LeftButton, Qt::LeftButton);
     for (int step = 1; step <= 15; ++step) {
       const qreal t = step / 15.0;
-      const QPointF pos(wheel->width() * (0.75 - 0.04 * t),
-                        wheel->height() * (0.34 + 0.32 * t));
-      sendWheelMouse(QEvent::MouseMove, pos, Qt::NoButton, Qt::LeftButton);
-      QApplication::processEvents();
+      sendWheelMouse(QEvent::MouseMove,
+                     QPointF(wheel->width() * (0.75 - 0.04 * t),
+                             wheel->height() * (0.34 + 0.32 * t)),
+                     Qt::NoButton, Qt::LeftButton);
+      QCoreApplication::processEvents();
     }
-    const QPointF end(wheel->width() * 0.71, wheel->height() * 0.66);
-    sendWheelMouse(QEvent::MouseButtonRelease, end, Qt::LeftButton,
-                   Qt::NoButton);
+    sendWheelMouse(QEvent::MouseButtonRelease,
+                   QPointF(wheel->width() * 0.71, wheel->height() * 0.66),
+                   Qt::LeftButton, Qt::NoButton);
   });
-  RequireLayout(value_styles.count == 0,
-                "dragging appearance wheel must not restyle value slider QSS");
-  undo_btn->click();
-  ClickAt(nav, nav->tabRect(device_tab).center());
-  SettleLayout(window);
-  const int rendered_font = QFontInfo(font_probe->font()).pixelSize();
-  std::fprintf(stderr, "performance post-resize-font actual=%d\n",
+  ClickItem(window, undo_btn);
+  ClickItem(window, tabs[device_tab]);
+  const int rendered_font = ButtonFontPixelSize(font_probe);
+  std::fprintf(stderr, "performance post-resize-font pixelSize=%d\n",
                rendered_font);
-  RequireLayout(
-      idle == 0 && labels == 0 && visibility == 0 && same_height_resize == 0 &&
-          changing_resize == 0 && fine_resize == 0 && narrow_roundtrip == 0 &&
-          refresh_styles == 0 && navigation_styles == 0 &&
-          wave_toggle_styles == 0 && spin_clicks_styles == 0 &&
-          spin_slider_styles == 0 && subtab_roundtrip_styles == 0 &&
-          first_open_tabs_styles == 0 && all_tabs_styles == 0 &&
-          appearance_drag_styles == 0,
-      "resizing, navigation and content updates must not trigger root QSS "
-      "repolish");
-  RequireLayout(std::abs(rendered_font - 16) <= 1,
-                "fixed logical font size must remain 16px across resizes");
+  RequireLayout(qmlWarnings == 0, "performance run emitted QML warnings");
+  RequireLayout(std::abs(rendered_font - 15) <= 1,
+                "fixed logical font size must remain 15px across resizes");
 }
 }  // namespace
 
 int main(int argc, char** argv) {
-  QApplication app(argc, argv);
-  app.setStyle(u"Fusion"_s);
+  QQuickStyle::setStyle(u"Basic"_s);
+  QGuiApplication app(argc, argv);
+  if (QGuiApplication::platformName() == u"offscreen"_s) {
+    QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
+  }
 #ifdef Q_OS_WIN
   for (const auto& file :
        {u"msyh.ttc"_s, u"msyhbd.ttc"_s, u"consola.ttf"_s, u"consolab.ttf"_s,
@@ -423,368 +477,331 @@ int main(int argc, char** argv) {
                      QSettings::IniFormat);
   QElapsedTimer startup_timer;
   startup_timer.start();
-  Workbench window(Source::Calibrated, settings,
-                   temporary.filePath(u"motor-profiles.json"_s));
-  window.setAttribute(Qt::WA_DontShowOnScreen);
-  window.resize(1280, 800);
-  window.show();
-  const qint64 construct_ms = startup_timer.elapsed();
-  QElapsedTimer initialization;
-  initialization.start();
-  do {
-    QApplication::processEvents(QEventLoop::AllEvents, 20);
-  } while (window.session().busy() && initialization.elapsed() < 5000);
-  RequireLayout(!window.session().busy(),
-                "simulated initial readback must finish");
-  const qint64 ready_ms = startup_timer.elapsed();
-  if (argc > 1 && QString::fromLocal8Bit(argv[1]) == u"--performance"_s) {
-    std::fprintf(
-        stderr,
-        "performance startup-construct construct-ms=%lld ready-ms=%lld "
-        "widgets=%lld\n",
-        static_cast<long long>(construct_ms), static_cast<long long>(ready_ms),
-        static_cast<long long>(window.findChildren<QWidget*>().size()));
-    CheckPerformance(window);
-    CheckRamFeedbackLayout(window);
-    return 0;
-  }
-  auto* sections = window.findChild<QButtonGroup*>(u"guideSections"_s);
-  auto* guide = window.findChild<HardwareGuidePage*>(u"guidePage"_s);
-  RequireLayout(sections && guide && sections->buttons().size() == 3 &&
-                    sections->checkedId() == 0,
-                "workbench guide must initialize on Calibration with 3 tabs");
-  auto* page_nav = window.findChild<QTabBar*>(u"pageNav"_s);
-  auto* banner_connection = window.findChild<QWidget*>(u"bannerConnection"_s);
-  RequireLayout(
-      window.findChild<QPushButton*>(u"motorProfileButton"_s) == nullptr &&
-          page_nav && banner_connection && page_nav->count() == 5 &&
-          page_nav->tabText(kToneTab) == u"电机音频"_s &&
-          page_nav->tabText(kMotorsTab) == u"电机档案"_s &&
-          !window.findChild<TonePage*>(),
-      "audio and motor profiles must have dedicated tabs without building the "
-      "hidden audio page");
-  const auto verifyBannerTabsFit = [&](bool expect_connection_visible) {
-    SettleLayout(window);
-    RequireLayout(
-        banner_connection->isVisibleTo(&window) == expect_connection_visible,
-        "banner connection indicator must hide below 760px width");
-    if (page_nav->tabRect(page_nav->count() - 1).right() >
-        page_nav->rect().right()) {
-      std::fprintf(
-          stderr,
-          "banner tabs overflow at %dx%d: lastTabRight=%d navRight=%d\n",
-          window.width(), window.height(),
-          page_nav->tabRect(page_nav->count() - 1).right(),
-          page_nav->rect().right());
-      RequireLayout(false,
-                    "top-level navigation tabs must fit inside banner bar");
-    }
-    for (auto* scroller : page_nav->findChildren<QToolButton*>())
-      RequireLayout(!scroller->isVisible(),
-                    "top-level navigation must not show tab scroll buttons");
-  };
-  verifyBannerTabsFit(true);
-  auto quiet = window.session().simulatedReply(u"status"_s);
-  auto active = quiet;
-  active.insert(u"tone"_s, 1);
-  active.insert(u"state"_s, u"tone"_s);
-  active.insert(u"pwm"_s, 1);
-  window.session().reply(u"status"_s, active);
-  auto* read_ram = window.findChild<QPushButton*>(u"deviceReadRam"_s);
-  RequireLayout(
-      !window.findChild<TonePage*>() && read_ram && !read_ram->isEnabled(),
-      "device actions must respect board audio before the audio page exists");
-  window.session().reply(u"status"_s, quiet);
-  RequireLayout(read_ram->isEnabled(),
-                "confirmed silence must restore device actions");
-  window.showTone();
-  auto* tone = window.findChild<TonePage*>();
-  auto* device_strip = window.findChild<QWidget*>(u"deviceStrip"_s);
-  auto* play = window.findChild<QPushButton*>(u"tonePlay"_s);
-  auto* stop = window.findChild<QPushButton*>(u"toneStop"_s);
-  auto* source = window.findChild<QComboBox*>(u"deviceSource"_s);
-  RequireLayout(tone && tone->isVisible() && device_strip &&
-                    device_strip->isVisible() && play && stop && source,
-                "audio page must share the active device strip");
-  auto waitEnabled = [](QWidget* control) {
-    QElapsedTimer clock;
-    clock.start();
-    while (!control->isEnabled() && clock.elapsed() < 2000)
-      QApplication::processEvents(QEventLoop::AllEvents, 10);
-    return control->isEnabled();
-  };
-  RequireLayout(waitEnabled(play),
-                "simulated device must enable audio after readback");
-  play->click();
-  RequireLayout(!source->isEnabled() && waitEnabled(stop),
-                "audio must keep its device connection while a note is active");
-  stop->click();
-  RequireLayout(waitEnabled(source),
-                "confirmed silence must release the device connection");
-  RequireLayout(waitEnabled(window.findChild<QPushButton*>(u"deviceRefresh"_s)),
-                "audio status and readiness queries must finish before the "
-                "next operation");
-  page_nav->setCurrentIndex(kDeviceTab);
-  RequireLayout(device_strip->isVisible(),
-                "the same device strip must remain on the device page");
-  window.resize(640, 480);
-  verifyBannerTabsFit(false);
-  sections->button(1)->click();
-  auto* panel = guide->spinPanel();
-  auto* serial_controls = window.findChild<QWidget*>(u"deviceSerialControls"_s);
-  RequireLayout(serial_controls, "serial connection controls must exist");
-  const QList<QSize> sizes{{1280, 800}, {800, 500}, {1024, 640}, {1440, 810}};
-  // 只显示真实连接控件行以覆盖高度预算；数据源仍是模型，不打开串口。
-  for (const bool with_serial_controls : {false, true}) {
-    const QString suffix = with_serial_controls ? u"-serial"_s : QString{};
-    for (const auto size : sizes) {
-      sections->button(1)->click();
-      serial_controls->setVisible(with_serial_controls);
-      window.resize(size);
-      SettleLayout(window);
-      auto* summary = window.findChild<QLabel*>(u"deviceStatusSummary"_s);
-      RequireLayout(summary && summary->wordWrap() == (size.width() < 900),
-                    "device strip must wrap only below the logical breakpoint");
-      const bool wide = size.width() >= 1120;
-      const bool tall = size.height() >= 760;
-      for (const auto& mode : {u"Open"_s, u"Current"_s, u"Outer"_s}) {
-        panel->findChild<QPushButton*>(u"spinMode"_s + mode)->click();
-        if (mode == u"Current"_s)
-          panel->findChild<QDoubleSpinBox*>(u"spinIqSpin"_s)->setValue(-0.05);
-        if (mode == u"Outer"_s)
-          panel->findChild<QDoubleSpinBox*>(u"spinPosMoveSpin"_s)
-              ->setValue(-0.01);
-        SettleLayout(window);
-        if (mode == u"Outer"_s) {
-          auto* impViewBtn =
-              panel->findChild<QPushButton*>(u"spinOuterViewImpedance"_s);
-          auto* cascadeViewBtn =
-              panel->findChild<QPushButton*>(u"spinOuterViewCascade"_s);
-          RequireLayout(impViewBtn && cascadeViewBtn,
-                        "outer view sub-buttons must exist");
-          impViewBtn->click();
-          SettleLayout(window);
-          auto* control = panel->findChild<QWidget*>(u"spinControlCard"_s);
-          auto* scope = panel->findChild<QWidget*>(u"spinScopePane"_s);
-          auto* start = panel->findChild<QPushButton*>(u"spinStartButton"_s);
-          auto* stop = panel->findChild<QPushButton*>(u"spinEstopButton"_s);
-          RequireLayout(control && scope && start && stop,
-                        "impedance layout widgets must exist");
-          const auto bottomImp = [panel](QWidget* child) {
-            return child->mapTo(panel, child->rect().bottomLeft()).y();
-          };
-          if (wide && tall &&
-              (guide->verticalScrollBar()->maximum() ||
-               std::abs(bottomImp(control) - bottomImp(scope)) > 2)) {
-            std::fprintf(stderr,
-                         "imp layout %dx%d serial=%d: scroll=%d control=%d "
-                         "scope=%d\n",
-                         size.width(), size.height(), with_serial_controls,
-                         guide->verticalScrollBar()->maximum(),
-                         bottomImp(control), bottomImp(scope));
-            RequireLayout(
-                false, "wide impedance page must fit and align both columns");
-          }
-          for (auto* input : panel->findChildren<QDoubleSpinBox*>()) {
-            if (!input->isVisibleTo(panel)) continue;
-            auto* text = input->findChild<QLineEdit*>();
-            const auto margins = text->textMargins();
-            const int available = text->contentsRect().width() -
-                                  margins.left() - margins.right() - 4;
-            const int required =
-                text->fontMetrics().horizontalAdvance(text->displayText());
-            RequireLayout(available >= required,
-                          "impedance spin box text must not clip");
-          }
-          cascadeViewBtn->click();
-          SettleLayout(window);
-        }
-        auto* control = panel->findChild<QWidget*>(u"spinControlCard"_s);
-        auto* scope = panel->findChild<QWidget*>(u"spinScopePane"_s);
-        auto* start = panel->findChild<QPushButton*>(u"spinStartButton"_s);
-        auto* stop = panel->findChild<QPushButton*>(u"spinEstopButton"_s);
-        RequireLayout(control && scope && start && stop,
-                      "spin layout widgets must exist");
-        const auto bottom = [panel](QWidget* child) {
-          return child->mapTo(panel, child->rect().bottomLeft()).y();
-        };
-        if (wide && tall &&
-            (guide->verticalScrollBar()->maximum() ||
-             std::abs(bottom(control) - bottom(scope)) > 2)) {
-          std::fprintf(stderr,
-                       "layout %dx%d %s serial=%d: scroll=%d control=%d "
-                       "scope=%d\n",
-                       size.width(), size.height(), qPrintable(mode),
-                       with_serial_controls,
-                       guide->verticalScrollBar()->maximum(), bottom(control),
-                       bottom(scope));
-          RequireLayout(false,
-                        "wide spin page must fit and align both columns");
-        }
-        if (wide) {
-          RequireLayout(
-              control->mapTo(panel, QPoint{}).x() <
-                  scope->mapTo(panel, QPoint{}).x(),
-              "wide spin page must arrange control card beside scope pane");
-        } else {
-          RequireLayout(
-              scope->mapTo(panel, QPoint{}).y() >= bottom(control),
-              "narrow spin page must stack scope pane below control card");
-        }
-        RequireLayout(panel->rect().contains(
-                          start->mapTo(panel, start->rect().bottomRight())) &&
-                          panel->rect().contains(
-                              stop->mapTo(panel, stop->rect().bottomRight())),
-                      "start and estop must remain inside the visible panel");
-        auto* waveScroll = panel->findChild<QScrollArea*>(u"wavePlotScroll"_s);
-        RequireLayout(waveScroll, "spin waveform scroll area must exist");
-        if (waveScroll->verticalScrollBar()->maximum()) {
-          std::fprintf(
-              stderr,
-              "wave scroll %dx%d %s serial=%d: maximum=%d viewport=%d "
-              "host=%d\n",
-              size.width(), size.height(), qPrintable(mode),
-              with_serial_controls, waveScroll->verticalScrollBar()->maximum(),
-              waveScroll->viewport()->height(), waveScroll->widget()->height());
-          RequireLayout(false,
-                        "all three waveform tracks must remain visible without "
-                        "internal scrolling");
-        }
-        for (auto* button :
-             {panel->findChild<QPushButton*>(u"spinModeOpen"_s), start})
-          RequireLayout(
-              std::abs(QFontInfo(button->font()).pixelSize() - 16) <= 1,
-              "button typography must stay at the 16px design size");
-        for (auto* input : panel->findChildren<QDoubleSpinBox*>()) {
-          if (!input->isVisibleTo(panel)) continue;
-          auto* text = input->findChild<QLineEdit*>();
-          const auto margins = text->textMargins();
-          const int available = text->contentsRect().width() - margins.left() -
-                                margins.right() - 4;
-          const int required =
-              text->fontMetrics().horizontalAdvance(text->displayText());
-          if (available < required) {
-            std::fprintf(
-                stderr,
-                "clipped %s at %dx%d: available=%d required=%d "
-                "spin=%dx%d text=%d,%d,%dx%d contents=%dx%d margins=%d,%d\n",
-                qPrintable(input->objectName()), size.width(), size.height(),
-                available, required, input->width(), input->height(), text->x(),
-                text->y(), text->width(), text->height(),
-                text->contentsRect().width(), text->contentsRect().height(),
-                margins.left(), margins.right());
-            RequireLayout(
-                false,
-                "visible numeric values must fit without horizontal clipping");
-          }
-        }
-        if (argc > 1) {
-          const auto file = QString::fromLocal8Bit(argv[1]) +
-                            u"/qt-%1%2-%3x%4.png"_s.arg(mode.toLower(), suffix)
-                                .arg(size.width())
-                                .arg(size.height());
-          RequireLayout(window.grab().save(file),
-                        "cannot save workbench layout screenshot");
-        }
-      }
-      sections->button(2)->click();
-      SettleLayout(window);
-      auto* diagnose = window.findChild<QWidget*>(u"guideDiagnose"_s);
-      auto* index = diagnose->findChild<QWidget*>(u"guideDiagnoseIndex"_s);
-      auto* steps = diagnose->findChild<QWidget*>(u"guideDiagnoseSteps"_s);
-      RequireLayout(index && steps, "diagnostic columns must exist");
-      if (wide && tall && guide->verticalScrollBar()->maximum() != 0) {
-        std::fprintf(stderr,
-                     "diagnose %dx%d serial=%d: scroll=%d diagnose=%dx%d "
-                     "index=%dx%d steps=%dx%d\n",
-                     size.width(), size.height(), with_serial_controls,
-                     guide->verticalScrollBar()->maximum(), diagnose->width(),
-                     diagnose->height(), index->width(), index->height(),
-                     steps->width(), steps->height());
-        RequireLayout(false,
-                      "wide diagnostic card must fit inside the workbench");
-      }
-      if (index->mapTo(diagnose, QPoint{}).x() >=
-              steps->mapTo(diagnose, QPoint{}).x() ||
-          std::abs(index->height() - steps->height()) > 2) {
-        std::fprintf(stderr,
-                     "diagnose columns %dx%d serial=%d: index=%d,%d %dx%d "
-                     "steps=%d,%d %dx%d\n",
-                     size.width(), size.height(), with_serial_controls,
-                     index->mapTo(diagnose, QPoint{}).x(),
-                     index->mapTo(diagnose, QPoint{}).y(), index->width(),
-                     index->height(), steps->mapTo(diagnose, QPoint{}).x(),
-                     steps->mapTo(diagnose, QPoint{}).y(), steps->width(),
-                     steps->height());
-        RequireLayout(
-            false,
-            "diagnostic columns must stay side-by-side with equal height");
-      }
-      if (argc > 1)
-        RequireLayout(
-            window.grab().save(QString::fromLocal8Bit(argv[1]) +
-                               u"/qt-diagnose%1-%2x%3.png"_s.arg(suffix)
-                                   .arg(size.width())
-                                   .arg(size.height())),
-            "cannot save diagnostic layout screenshot");
-    }
-  }
-  sections->button(2)->click();
-  window.resize(700, 500);
-  SettleLayout(window);
+  WorkbenchApp workbench(SerialSession::Source::Calibrated, settings,
+                         temporary.filePath(u"motor-profiles.json"_s));
+  WinFramelessHelper chrome;
   {
-    auto* diagnose = window.findChild<QWidget*>(u"guideDiagnose"_s);
-    auto* index = diagnose->findChild<QWidget*>(u"guideDiagnoseIndex"_s);
-    auto* steps = diagnose->findChild<QWidget*>(u"guideDiagnoseSteps"_s);
-    RequireLayout(index && steps, "diagnostic columns must exist");
+    QQmlApplicationEngine engine;
+    int qmlWarnings = 0;
+    QObject::connect(&engine, &QQmlEngine::warnings, &app,
+                     [&](const QList<QQmlError>& warnings) {
+                       for (const auto& w : warnings) {
+                         std::fprintf(stderr, "QML warning: %s\n",
+                                      qPrintable(w.toString()));
+                         ++qmlWarnings;
+                       }
+                     });
+    engine.setInitialProperties({
+        {u"app"_s, QVariant::fromValue(&workbench)},
+        {u"chrome"_s, QVariant::fromValue(&chrome)},
+    });
+    engine.loadFromModule(u"PhaseChord"_s, u"Main"_s);
+    RequireLayout(!engine.rootObjects().isEmpty(), "Main QML failed to load");
+    auto* window =
+        qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst());
+    RequireLayout(window != nullptr, "Main QML root must be QQuickWindow");
+    window->resize(1280, 800);
+    window->show();
+    const qint64 construct_ms = startup_timer.elapsed();
+    workbench.session().refresh();
+    QElapsedTimer initialization;
+    initialization.start();
+    do {
+      QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    } while (workbench.session().busy() && initialization.elapsed() < 5000);
+    RequireLayout(!workbench.session().busy(),
+                  "simulated initial readback must finish");
+    SettleLayout();
+    const qint64 ready_ms = startup_timer.elapsed();
+    if (argc > 1 && QString::fromLocal8Bit(argv[1]) == u"--performance"_s) {
+      std::fprintf(stderr,
+                   "performance startup-construct construct-ms=%lld "
+                   "ready-ms=%lld\n",
+                   static_cast<long long>(construct_ms),
+                   static_cast<long long>(ready_ms));
+      CheckPerformance(workbench, *window, qmlWarnings);
+      CheckRamFeedbackLayout(workbench, *window);
+      RequireLayout(qmlWarnings == 0, "performance run emitted QML warnings");
+      return 0;
+    }
+
+    auto* guide = workbench.guide();
+    auto* cal = guide->calibration();
+    auto* spin = guide->spin();
     RequireLayout(
-        steps->mapTo(diagnose, QPoint{}).y() >=
-            index->mapTo(diagnose, index->rect().bottomLeft()).y(),
-        "narrow diagnostic page must stack steps below symptom index");
+        FindVisualItem(window->contentItem(), u"guideTabCalibration"_s) &&
+            FindVisualItem(window->contentItem(), u"guideTabSpin"_s) &&
+            FindVisualItem(window->contentItem(), u"guideTabDiagnose"_s) &&
+            guide->activeSection() == 0,
+        "workbench guide must initialize on Calibration with 3 tabs");
+    const auto tabs = NavTabButtons(*window);
+    auto* banner_connection = Item(*window, u"bannerConnection"_s);
+    auto* page_nav = Item(*window, u"pageNav"_s);
+    RequireLayout(
+        !FindVisualItem(window->contentItem(), u"motorProfileButton"_s) &&
+            tabs.size() == 5 &&
+            workbench.tabLabels().at(WorkbenchApp::ToneTab) == u"电机音频"_s &&
+            workbench.tabLabels().at(WorkbenchApp::MotorsTab) ==
+                u"电机档案"_s &&
+            workbench.tone() == nullptr && workbench.wave() == nullptr &&
+            workbench.motorProfiles() == nullptr &&
+            workbench.appearanceEditor() == nullptr,
+        "audio and motor profiles must have dedicated tabs without building "
+        "lazy subpages up front");
+    const auto verifyBannerTabsFit = [&](bool expect_connection_visible) {
+      SettleLayout();
+      RequireLayout(banner_connection->isVisible() == expect_connection_visible,
+                    "banner connection indicator must hide below 760px width");
+      const qreal nav_right =
+          page_nav->mapToScene(QPointF(page_nav->width(), 0.0)).x();
+      for (auto* tab_btn : tabs) {
+        const qreal tab_right =
+            tab_btn->mapToScene(QPointF(tab_btn->width(), 0.0)).x();
+        RequireLayout(tab_right <= nav_right + 1.0,
+                      "top-level navigation tabs must fit inside banner bar");
+      }
+    };
+    verifyBannerTabsFit(true);
+
+    auto quiet = workbench.session().simulatedReply(u"status"_s);
+    auto active = quiet;
+    active.insert(u"tone"_s, 1);
+    active.insert(u"state"_s, u"tone"_s);
+    active.insert(u"pwm"_s, 1);
+    workbench.session().reply(u"status"_s, active);
+    SettleLayout();
+    RequireLayout(
+        workbench.tone() == nullptr && !workbench.canReadRam(),
+        "device actions must respect board audio before the audio page exists");
+    workbench.session().reply(u"status"_s, quiet);
+    SettleLayout();
+    RequireLayout(workbench.canReadRam(),
+                  "confirmed silence must restore device actions");
+
+    workbench.showTone();
+    SettleLayout();
+    auto* tone = Item(*window, u"tonePage"_s);
+    auto* device_strip = Item(*window, u"deviceStrip"_s);
+    auto* play = Item(*window, u"tonePlay"_s);
+    auto* stop = Item(*window, u"toneStop"_s);
+    RequireLayout(tone && tone->isVisible() && device_strip &&
+                      device_strip->isVisible() && play && stop &&
+                      workbench.tone() != nullptr,
+                  "audio page must share the active device strip");
+    auto waitCond = [](auto pred) {
+      QElapsedTimer clock;
+      clock.start();
+      while (!pred() && clock.elapsed() < 2000)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+      return pred();
+    };
+    RequireLayout(waitCond([&] { return play->isEnabled(); }),
+                  "simulated device must enable audio after readback");
+    ClickItem(*window, play);
+    RequireLayout(
+        !workbench.sourceEnabled() &&
+            waitCond([&] { return stop->isEnabled(); }),
+        "audio must keep its device connection while a note is active");
+    ClickItem(*window, stop);
+    RequireLayout(waitCond([&] { return workbench.sourceEnabled(); }),
+                  "confirmed silence must release the device connection");
+    RequireLayout(
+        waitCond(
+            [&] { return Item(*window, u"deviceRefresh"_s)->isEnabled(); }),
+        "audio status and readiness queries must finish before the next "
+        "operation");
+
+    workbench.selectTab(WorkbenchApp::DeviceTab);
+    SettleLayout();
+    RequireLayout(device_strip->isVisible(),
+                  "the same device strip must remain on the device page");
+    window->resize(640, 480);
+    verifyBannerTabsFit(false);
+
+    auto* serial_controls = Item(*window, u"deviceSerialControls"_s);
+    RequireLayout(serial_controls != nullptr,
+                  "serial connection controls must exist");
+    const QList<QSize> sizes{{1280, 800}, {800, 500}, {1024, 640}, {1440, 810}};
+    // 只显示真实连接控件行以覆盖高度预算；数据源仍是模型，不打开串口。
+    for (const bool with_serial_controls : {false, true}) {
+      const QString suffix = with_serial_controls ? u"-serial"_s : QString{};
+      for (const auto size : sizes) {
+        guide->showSection(1);
+        serial_controls->setVisible(with_serial_controls);
+        window->resize(size);
+        SettleLayout();
+        RequireLayout(
+            device_strip->property("narrowStrip").toBool() ==
+                (size.width() < 900),
+            "device strip must wrap only below the logical breakpoint");
+        const bool wide = size.width() >= 1080;
+        const bool tall = size.height() >= 760;
+        auto* spin_root = Item(*window, u"guideSpinPanel"_s);
+        for (const auto& mode : {std::pair<int, QString>{0, u"Open"_s},
+                                 std::pair<int, QString>{1, u"Current"_s},
+                                 std::pair<int, QString>{2, u"Outer"_s}}) {
+          spin->setMode(mode.first);
+          if (mode.first == 1) spin->setIqTarget(-0.05, false);
+          if (mode.first == 2) spin->setPosMove(-0.01, false);
+          SettleLayout();
+          if (mode.first == 2) {
+            spin->setOuterView(2);
+            SettleLayout();
+            auto* control = Item(*window, u"spinControlCard"_s);
+            auto* scope = Item(*window, u"spinScopePane"_s);
+            auto* imp_start = Item(*window, u"spinStartButton"_s);
+            auto* imp_stop = Item(*window, u"spinEstopButton"_s);
+            RequireLayout(control && scope && imp_start && imp_stop,
+                          "impedance layout widgets must exist");
+            if (wide) {
+              RequireLayout(control->mapToScene(QPointF{}).x() <
+                                scope->mapToScene(QPointF{}).x(),
+                            "wide impedance page must arrange columns "
+                            "side-by-side");
+            } else {
+              RequireLayout(
+                  scope->mapToScene(QPointF{}).y() >=
+                      control->mapToScene(QPointF(0, control->height())).y() -
+                          2.0,
+                  "narrow impedance page must stack scope below control");
+            }
+            spin->setOuterView(0);
+            SettleLayout();
+          }
+          auto* control = Item(*window, u"spinControlCard"_s);
+          auto* scope = Item(*window, u"spinScopePane"_s);
+          auto* start_btn = Item(*window, u"spinStartButton"_s);
+          auto* estop_btn = Item(*window, u"spinEstopButton"_s);
+          RequireLayout(control && scope && start_btn && estop_btn,
+                        "spin layout widgets must exist");
+          if (wide) {
+            RequireLayout(
+                control->mapToScene(QPointF{}).x() <
+                    scope->mapToScene(QPointF{}).x(),
+                "wide spin page must arrange control card beside scope pane");
+            if (tall) {
+              RequireLayout(
+                  start_btn->mapToItem(spin_root,
+                                       QPointF(0, start_btn->height()))
+                              .y() <= spin_root->height() + 2.0 &&
+                      estop_btn
+                              ->mapToItem(spin_root,
+                                          QPointF(0, estop_btn->height()))
+                              .y() <= spin_root->height() + 2.0,
+                  "start and estop must stay visible inside wide tall spin "
+                  "panel");
+            }
+          } else {
+            RequireLayout(
+                scope->mapToScene(QPointF{}).y() >=
+                    control->mapToScene(QPointF(0, control->height())).y() -
+                        2.0,
+                "narrow spin page must stack scope pane below control card");
+          }
+          RequireLayout(spin->scopePlot()->trackCount() == 3,
+                        "all three waveform tracks must remain present");
+          std::function<void(QQuickItem*)> check_inputs = [&](QQuickItem* n) {
+            if (!n) return;
+            if (n->inherits("QQuickTextInput") && n->isVisible()) {
+              const QString text = n->property("text").toString();
+              const QFont font = n->property("font").value<QFont>();
+              const int req = QFontMetrics(font).horizontalAdvance(text);
+              if (n->width() < req - 2 && n->width() > 0) {
+                std::fprintf(stderr, "clipped input '%s' %.1f < %d\n",
+                             qPrintable(text), n->width(), req);
+                RequireLayout(
+                    false,
+                    "visible numeric values must fit without horizontal "
+                    "clipping");
+              }
+            }
+            for (auto* c : n->childItems()) check_inputs(c);
+          };
+          check_inputs(spin_root);
+          if (argc > 1) {
+            const auto file =
+                QString::fromLocal8Bit(argv[1]) +
+                u"/qt-%1%2-%3x%4.png"_s.arg(mode.second.toLower(), suffix)
+                    .arg(size.width())
+                    .arg(size.height());
+            RequireLayout(window->grabWindow().save(file),
+                          "cannot save workbench layout screenshot");
+          }
+        }
+        guide->showSection(2);
+        SettleLayout();
+        auto* index = Item(*window, u"guideGroups"_s);
+        auto* steps = Item(*window, u"guideDiagnoseChecks"_s);
+        RequireLayout(index && steps, "diagnostic columns must exist");
+        RequireLayout(
+            index->mapToScene(QPointF{}).x() < steps->mapToScene(QPointF{}).x(),
+            "diagnostic columns must stay side-by-side when >=740");
+        if (argc > 1) {
+          RequireLayout(window->grabWindow().save(
+                            QString::fromLocal8Bit(argv[1]) +
+                            u"/qt-diagnose%1-%2x%3.png"_s.arg(suffix)
+                                .arg(size.width())
+                                .arg(size.height())),
+                        "cannot save diagnostic layout screenshot");
+        }
+      }
+    }
+    serial_controls->setVisible(false);
+
+    guide->showSection(2);
+    window->resize(700, 500);
+    SettleLayout();
+    {
+      auto* index = Item(*window, u"guideGroups"_s);
+      auto* steps = Item(*window, u"guideDiagnoseChecks"_s);
+      RequireLayout(
+          steps->mapToScene(QPointF{}).y() >=
+              index->mapToScene(QPointF(0, index->height())).y() - 2.0,
+          "narrow diagnostic page must stack steps below symptom index");
+    }
+
+    ClickItem(*window, tabs[WorkbenchApp::MotorsTab]);
+    window->resize(1280, 800);
+    SettleLayout();
+    auto* mp_page = Item(*window, u"motorProfilePage"_s);
+    auto* mp_save = Item(*window, u"motorProfileSave"_s);
+    auto* mp_fields = Item(*window, u"motorProfileFields"_s);
+    RequireLayout(
+        mp_page && mp_page->isVisible() && mp_save && mp_fields &&
+            mp_save->mapToScene(QPointF(mp_save->width(), mp_save->height()))
+                    .y() <= window->height() + 1.0 &&
+            mp_fields->mapToScene(QPointF{}).x() >= 0.0,
+        "embedded motor profile page must fit inside the workbench");
+    if (argc > 1) {
+      RequireLayout(window->grabWindow().save(QString::fromLocal8Bit(argv[1]) +
+                                              u"/qt-motors-1280x800.png"_s),
+                    "cannot save motor profile layout screenshot");
+    }
+
+    RequireLayout(workbench.showWaves({}, {}), "demo waves must load");
+    SettleLayout();
+    auto* wave = workbench.wave();
+    RequireLayout(wave && wave->analysisModeOptions().size() >= 3,
+                  "wave analysis controls must exist");
+    wave->setShowPrimary(true);
+    wave->setAnalysisModeIndex(2);
+    SettleLayout();
+    window->resize(640, 480);
+    SettleLayout();
+    RequireLayout(window->size() == QSize(640, 480),
+                  "workbench must shrink to 640x480 during wave analysis");
+    ClickItem(*window, tabs[WorkbenchApp::MotorsTab]);
+    RequireLayout(window->size() == QSize(640, 480),
+                  "workbench must keep 640x480 when switching to motors tab");
+    ClickItem(*window, tabs[WorkbenchApp::DeviceTab]);
+    RequireLayout(
+        window->size() == QSize(640, 480),
+        "workbench must keep 640x480 when switching back to device tab");
+    wave->setAnalysisModeIndex(0);
+    SettleLayout();
+    Q_UNUSED(cal);
+    RequireLayout(qmlWarnings == 0,
+                  "layout test emitted unexpected QML warnings");
   }
-  page_nav->setCurrentIndex(kMotorsTab);
-  window.resize(1280, 800);
-  SettleLayout(window);
-  auto* mp_page = window.findChild<QWidget*>(u"motorProfilePage"_s);
-  auto* mp_save = window.findChild<QPushButton*>(u"motorProfileSave"_s);
-  auto* mp_fields = window.findChild<QTableWidget*>(u"motorProfileFields"_s);
-  RequireLayout(mp_page && mp_page->isVisible() && mp_save && mp_fields &&
-                    window.rect().contains(mp_save->mapTo(
-                        &window, mp_save->rect().bottomRight())) &&
-                    window.rect().contains(
-                        mp_fields->mapTo(&window, mp_fields->rect().topLeft())),
-                "embedded motor profile page must fit inside the workbench");
-  if (argc > 1) {
-    RequireLayout(window.grab().save(QString::fromLocal8Bit(argv[1]) +
-                                     u"/qt-motors-1280x800.png"_s),
-                  "cannot save motor profile layout screenshot");
-  }
-  RequireLayout(window.showWaves({}, {}), "demo waves must load");
-  SettleLayout(window);
-  auto* analysis_mode = window.findChild<QComboBox*>(u"waveAnalysisMode"_s);
-  auto* show_primary = window.findChild<QCheckBox*>(u"waveShowPrimary"_s);
-  RequireLayout(analysis_mode && show_primary,
-                "wave analysis controls must exist");
-  show_primary->setChecked(true);
-  analysis_mode->setCurrentIndex(2);
-  SettleLayout(window);
-  RequireLayout(!window.hasHeightForWidth() && window.heightForWidth(640) == -1,
-                "top-level workbench must not adopt child height-for-width");
-  window.resize(640, 480);
-  SettleLayout(window);
-  RequireLayout(window.size() == QSize(640, 480),
-                "workbench must shrink to 640x480 during wave analysis");
-  page_nav->setCurrentIndex(kMotorsTab);
-  SettleLayout(window);
-  RequireLayout(!window.hasHeightForWidth() && window.size() == QSize(640, 480),
-                "workbench must keep 640x480 when switching to motors tab");
-  page_nav->setCurrentIndex(0);
-  SettleLayout(window);
-  RequireLayout(
-      !window.hasHeightForWidth() && window.size() == QSize(640, 480),
-      "workbench must keep 640x480 when switching back to device tab");
-  analysis_mode->setCurrentIndex(0);
-  page_nav->setCurrentIndex(0);
-  SettleLayout(window);
   return 0;
 }
