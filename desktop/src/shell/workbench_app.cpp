@@ -364,6 +364,18 @@ WorkbenchApp::WorkbenchApp(SerialSession::Source initial, QSettings& settings,
       });
 
   if (auto* spin = guide_.spinViewModel()) {
+    const QVariant saved_rate = settings_.value(u"spin/stream_rate_hz"_s);
+    bool rate_ok = false;
+    const int parsed_rate = saved_rate.toInt(&rate_ok);
+    if (rate_ok && parsed_rate >= 1 && parsed_rate <= 500) {
+      spin->setStreamRateHz(parsed_rate);
+    }
+    spin_controller_.setStreamRateHz(spin->streamRateHz());
+    connect(spin, &GuideSpinViewModel::streamRateHzChanged, this,
+            [this](int hz) {
+              settings_.setValue(u"spin/stream_rate_hz"_s, hz);
+              spin_controller_.setStreamRateHz(hz);
+            });
     connect(spin, &GuideSpinViewModel::startSpinRequested, this,
             [this, can_start_spin_op](const guide::SpinTarget& target) {
               if (!session_.connected() || !can_start_spin_op(false)) return;

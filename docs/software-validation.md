@@ -38,7 +38,7 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 
 ## 工作台测试
 
-修改试转、历史固件录波兼容、离线解析或波形显示后，从仓库根目录运行相关测试。支持精简串口推流的固件在试转时按 200 Hz 发送遥测。依赖快环波形的 CLI 试验检查仍按外测判据补充示波器证据。`workbench_gui_wave` 在 Qt 离屏环境打开 **波形分析** 页并截图。[工作台测试定义](../desktop/CMakeLists.txt)、[精简串口遥测推流](protocol.md#精简串口遥测推流)
+修改试转、历史固件录波兼容、离线解析或波形显示后，从仓库根目录运行相关测试。支持精简串口推流的固件在试转时默认按 200 Hz（可在 1–500 Hz 内配置并在线切换）发送遥测。依赖快环波形的 CLI 试验检查仍按外测判据补充示波器证据。`workbench_gui_wave` 在 Qt 离屏环境打开 **波形分析** 页并截图。[工作台测试定义](../desktop/CMakeLists.txt)、[精简串口遥测推流](protocol.md#精简串口遥测推流)
 
 ```powershell
 ctest --test-dir desktop/build/desktop -R '^(guide_spin|wave_data|wave_export|wave_plot|wave_analysis|wave_xy_plot|wave_page|native_bench|workbench_gui_wave)$' --output-on-failure --no-tests=error
@@ -58,7 +58,7 @@ ctest --test-dir desktop/build/desktop -R '^(guide_spin|wave_data|wave_export|wa
 | 录波事件覆盖 | `bench_trace_events_pwm`、`bench_trace_events_position-move` | 实际 PWM/运动覆盖、缺起始/终止观察不通过、活动输出前的空闲不是随后关断 |
 | 标定与参数弹窗 | `guide_calibration`、`hardware_guide_recovery` | 四项标定、6 项 `calibration_*` 参数弹窗写回与重置、取消/失败停机后自动重读并保留 RAM 快照、恢复与新操作清除底栏故障提示、保存/重启核对、状态详情路由、CAN 控件与 `--via-gui` 拒绝 |
 | 试转参数与就绪 | `guide_spin`、`hardware_guide_recovery` | 未配置零值、具体固件原因、读回保留草稿、同设备查询保留参数标记 |
-| 试转停机与推流 | `guide_spin` | 停机被拒后的故障读回、急停回执与状态分流、输出未知保留，200 Hz 帧时间与数值、故障退出关流、小写故障状态及停机时末样点可见 |
+| 试转停机与推流 | `guide_spin` | 停机被拒后的故障读回、急停回执与状态分流、输出未知保留，1–500 Hz 可配推流帧时间/数值与运行中在线切换、`500 Hz × 30 s` 窗口容量、故障退出关流、小写故障状态及停机时末样点可见 |
 | 试转参考曲线 | `guide_spin` | 曲线计算与正弦 3×3 最小二乘滞后/幅比解调、1280×694 下 1×4 共用参数行与曲线控件零溢出、独立误差第 4 轨、`REFERENCE_VALID=0` 时外环推流参考还原、在线 `ref ff 0` 切换与前馈对照仿真；未验证实板在线带电跟踪效果 |
 | 工程板图 | `hardware_guide` | PNG 板框、透明区域、XT30 处理、144 个元件与 506 个焊盘、八个工程触点、候选区域、正反面静态投影与只读详情页 |
 | 配置和辨识 | `config_workflow`、`identify_mechanics` | 配置备份、恢复、应用后读回和离线辨识 |

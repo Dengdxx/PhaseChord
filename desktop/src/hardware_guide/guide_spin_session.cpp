@@ -33,7 +33,7 @@ namespace {
 constexpr double kTwoPi = 2.0 * 3.14159265358979323846;
 constexpr int kSamplePeriodMs = 200;
 constexpr int kCurveSimPeriodMs = 20;
-constexpr int kStreamRateHz = STREAM_DEFAULT_HZ;
+static_assert(STREAM_DEFAULT_HZ == 200);
 constexpr int kStreamPumpMaxMs = 15;
 constexpr int kHeartbeatIntervalMs = 75;
 constexpr int kRunCommandTimeoutMs = 250;
@@ -246,6 +246,7 @@ SpinTelemetry TelemetryFromStream(const StreamSample& sample, double timeSec,
                                   const SpinTarget& target, int rateHz) {
   SpinTelemetry t;
   t.sampleRateHz = rateHz;
+  t.uartStream = true;
   t.timeSec = timeSec;
   t.elapsedSec = elapsedSec;
   t.axisState = QString::fromLatin1(StreamWire_StateName(sample.state));
@@ -1346,6 +1347,9 @@ struct SpinController::Impl {
         int streamFaultCode = 0;
         int streamBoardFaultCode = 0;
 
+        int activeStreamRateHz = std::clamp(
+            initialTarget.streamRateHz, int(STREAM_MIN_HZ), int(STREAM_MAX_HZ));
+
         if (canStream && !stopRequested.load()) {
           console->setStreamCallback([&](const StreamSample& sample) {
             const double elapsedSec = totalClock.elapsed() / 1000.0;
@@ -1364,9 +1368,10 @@ struct SpinController::Impl {
               }
             }
             maxPublishedTimeSec = std::max(maxPublishedTimeSec, streamTimeSec);
-            auto tel = TelemetryFromStream(
-                sample, streamTimeSec, elapsedSec, hbCount,
-                int(hbClock.elapsed()), stepSign, activeTarget, kStreamRateHz);
+            auto tel =
+                TelemetryFromStream(sample, streamTimeSec, elapsedSec, hbCount,
+                                    int(hbClock.elapsed()), stepSign,
+                                    activeTarget, activeStreamRateHz);
             if (isImpedance) {
               const double effQRefRad =
                   stepSign * lastAcceptedImpedance.qRefRad;
@@ -1393,8 +1398,11 @@ struct SpinController::Impl {
             }
           });
           const auto streamReply = console->exchange(
-              u"stream on %1"_s.arg(kStreamRateHz), kRunCommandTimeoutMs);
+              u"stream on %1"_s.arg(activeStreamRateHz), kRunCommandTimeoutMs);
           if (streamReply.value(u"ok"_s).toBool()) {
+            activeStreamRateHz =
+                std::clamp(streamReply.value(u"hz"_s).toInt(activeStreamRateHz),
+                           int(STREAM_MIN_HZ), int(STREAM_MAX_HZ));
             streamActive = true;
           } else {
             console->setStreamCallback({});
@@ -1420,6 +1428,8 @@ struct SpinController::Impl {
           SpinTarget currentTarget;
           std::optional<double> manualMove;
           bool sendTarget = false;
+          bool sendStreamRate = false;
+          int desiredStreamRateHz = activeStreamRateHz;
           {
             std::lock_guard<std::mutex> lock(mutex);
             currentTarget = target;
@@ -1427,12 +1437,36 @@ struct SpinController::Impl {
               pendingTargetUpdate = false;
               sendTarget = true;
             }
+            if (pendingStreamRateUpdate) {
+              pendingStreamRateUpdate = false;
+              desiredStreamRateHz = std::clamp(
+                  target.streamRateHz, int(STREAM_MIN_HZ), int(STREAM_MAX_HZ));
+              sendStreamRate = true;
+            }
             if (!pendingMoves.empty()) {
               manualMove = pendingMoves.front();
               pendingMoves.pop_front();
             }
           }
           activeTarget = currentTarget;
+
+          if (streamActive && sendStreamRate &&
+              desiredStreamRateHz != activeStreamRateHz) {
+            const auto sr =
+                console->exchange(u"stream on %1"_s.arg(desiredStreamRateHz),
+                                  kRunCommandTimeoutMs);
+            if (sr.value(u"ok"_s).toBool()) {
+              activeStreamRateHz =
+                  std::clamp(sr.value(u"hz"_s).toInt(desiredStreamRateHz),
+                             int(STREAM_MIN_HZ), int(STREAM_MAX_HZ));
+            } else {
+              const QString warn =
+                  FormatCommandError(u"调整遥测频率被拒绝"_s, sr);
+              QMetaObject::invokeMethod(
+                  q, [this, warn] { emit q->operationFailed(warn); },
+                  Qt::QueuedConnection);
+            }
+          }
 
           const double elapsedSec = totalClock.elapsed() / 1000.0;
           if (currentTarget.durationMode == SpinDurationMode::Timed &&
@@ -1750,6 +1784,7 @@ struct SpinController::Impl {
   QJsonObject simParameters;
   SpinTarget target;
   bool pendingTargetUpdate = false;
+  bool pendingStreamRateUpdate = false;
   std::deque<double> pendingMoves;
   QList<SpinTelemetry> telemetryQueue;
   bool telemetryDrainQueued = false;
@@ -1865,6 +1900,15 @@ void SpinController::updateTarget(const SpinTarget& target) {
   }
 }
 
+void SpinController::setStreamRateHz(int hz) {
+  const int clamped = std::clamp(hz, int(STREAM_MIN_HZ), int(STREAM_MAX_HZ));
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  impl_->target.streamRateHz = clamped;
+  if (!impl_->simulated && impl_->phase == SpinPhase::Running) {
+    impl_->pendingStreamRateUpdate = true;
+  }
+}
+
 void SpinController::sendRelativeMove(double turns) {
   if (impl_->phase != SpinPhase::Running) return;
   std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -1966,6 +2010,7 @@ void SpinController::startSpin(const SpinTarget& target,
       impl_->simParameters = target.parameters;
     }
     impl_->pendingTargetUpdate = false;
+    impl_->pendingStreamRateUpdate = false;
     impl_->pendingMoves.clear();
     impl_->telemetryQueue.clear();
     impl_->telemetryDrainQueued = false;

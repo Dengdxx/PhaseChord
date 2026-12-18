@@ -117,11 +117,12 @@ struct SpinTarget {
   double posMoveTurns = 1.0;
   SpinRefCurveConfig refCurve;
   SpinImpedanceTarget impedance;
+  int streamRateHz = 200;
   QJsonObject parameters;
 };
 
-/** 发布给波形与 KPI 栏的实测/仿真快照（串口支持推流时按 200 Hz 发布，其余路径按
- * 200 ms 抽样）。 */
+/** 发布给波形与 KPI 栏的实测/仿真快照（串口支持推流时按配置频率 1–500 Hz
+ * 发布，默认 200 Hz，其余路径按 200 ms 抽样）。 */
 struct SpinTelemetry {
   double timeSec = 0.0;
   double elapsedSec = 0.0;
@@ -143,6 +144,7 @@ struct SpinTelemetry {
   int heartbeatCount = 0;
   int lastHeartbeatAgoMs = 0;
   int sampleRateHz = 0;
+  bool uartStream = false;
   QString axisState = QStringLiteral("idle");
   int fault = 0;
   int boardFault = 0;
@@ -192,6 +194,9 @@ class SpinController final : public QObject {
   void setSimulatedParameters(const QJsonObject& parameters);
   /** 更新目标设定与激励配置；仅影响目标指令，不修改控制器 RAM 参数。 */
   void updateTarget(const SpinTarget& target);
+  /** 调整串口精简遥测推流频率（1–500 Hz）；串口推流运行中调用会异步发送 stream
+   * on <Hz> 在线生效，不干扰运动目标或参考曲线。 */
+  void setStreamRateHz(int hz);
   /** 位置外环运行期手动追加一次相对位移；非运行或非位置位移模式时无动作。 */
   void sendRelativeMove(double turns);
   /** 停机空闲且关桥态下设置机械参考（reference）；指定 UID 时先核对身份。 */

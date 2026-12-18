@@ -1814,6 +1814,7 @@ Item {
                 }
 
                 PcCard {
+                    id: scopeCard
                     objectName: "spinScopeCard"
                     theme: root.theme
                     headerVisible: false
@@ -1824,46 +1825,104 @@ Item {
 
                     cardContent: [
                         // 示波器头栏
-                        RowLayout {
+                        GridLayout {
                             Layout.fillWidth: true
                             Layout.leftMargin: 10
                             Layout.rightMargin: 10
                             Layout.topMargin: 6
                             Layout.bottomMargin: 4
-                            spacing: 6
+                            columns: scopeCard.width < 620 ? 1 : 2
+                            columnSpacing: 8
+                            rowSpacing: 4
 
-                            Rectangle {
-                                objectName: "spinLiveDot"
-                                implicitWidth: 7
-                                implicitHeight: 7
-                                radius: 4
-                                color: root.viewModel.liveDotActive
-                                       ? root.viewModel.liveDotColor
-                                       : root.theme.mutedText
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Rectangle {
+                                    objectName: "spinLiveDot"
+                                    implicitWidth: 7
+                                    implicitHeight: 7
+                                    radius: 4
+                                    color: root.viewModel.liveDotActive
+                                           ? root.viewModel.liveDotColor
+                                           : root.theme.mutedText
+                                }
+
+                                Text {
+                                    text: root.viewModel.scopeTitle
+                                    color: root.theme.panelText
+                                    font.pixelSize: 12
+                                    font.weight: Font.DemiBold
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: root.viewModel.scopeSampleText
+                                    color: root.theme.mutedText
+                                    font.pixelSize: 11
+                                    elide: Text.ElideRight
+                                }
                             }
 
-                            Text {
-                                text: root.viewModel.scopeTitle
-                                color: root.theme.panelText
-                                font.pixelSize: 12
-                                font.weight: Font.DemiBold
+                            RowLayout {
+                                Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                                spacing: 6
+
+                                RowLayout {
+                                    spacing: 4
+
+                                    T.ToolTip.visible: streamRateHover.hovered
+                                    T.ToolTip.delay: 350
+                                    T.ToolTip.text: root.viewModel.streamRateTooltip
+
+                                    HoverHandler { id: streamRateHover }
+
+                                    Text {
+                                        text: "遥测"
+                                        color: root.theme.mutedText
+                                        font.pixelSize: 11
+                                    }
+
+                                    PcSpinField {
+                                        id: streamRateSpin
+                                        objectName: "spinStreamRateSpin"
+                                        theme: root.theme
+                                        implicitWidth: 78
+                                        Layout.preferredWidth: 78
+                                        Layout.minimumWidth: 78
+                                        implicitHeight: 26
+                                        from: 1
+                                        to: 500
+                                        stepSize: 50
+                                        decimals: 0
+                                        naturalDecimals: false
+                                        showButtons: false
+                                        suffix: "Hz"
+                                        accessibleName: "遥测推流频率"
+                                        enabled: root.viewModel.canEditStreamRate
+                                        value: root.viewModel.streamRateHz
+                                        onValueEdited: function(v: double): void {
+                                            root.viewModel.setStreamRateHz(Math.round(v))
+                                        }
+
+                                        Connections {
+                                            target: root.viewModel
+                                            function onStateChanged(): void {
+                                                streamRateSpin.value = root.viewModel.streamRateHz
+                                            }
+                                        }
+                                    }
+                                }
+
+                                PcButton { objectName: "spinRefWin5"; theme: root.theme; variant: "miniSeg"; text: "5s"; checkable: true; checked: root.viewModel.scopeWindowSec === 5; activeState: checked; onClicked: root.viewModel.setScopeWindowSec(5) }
+                                PcButton { objectName: "spinRefWin10"; theme: root.theme; variant: "miniSeg"; text: "10s"; checkable: true; checked: root.viewModel.scopeWindowSec === 10; activeState: checked; onClicked: root.viewModel.setScopeWindowSec(10) }
+                                PcButton { objectName: "spinRefWin30"; theme: root.theme; variant: "miniSeg"; text: "30s"; checkable: true; checked: root.viewModel.scopeWindowSec === 30; activeState: checked; onClicked: root.viewModel.setScopeWindowSec(30) }
+
+                                PcButton { objectName: "spinScopeRefBtn"; theme: root.theme; variant: "miniSeg"; text: "参考线"; checkable: true; checked: root.viewModel.showRefTraces; activeState: checked; onClicked: root.viewModel.setShowRefTraces(!root.viewModel.showRefTraces) }
+                                PcButton { objectName: "spinScopeFreezeBtn"; theme: root.theme; variant: "miniSeg"; text: root.viewModel.scopeFrozen ? "继续" : "定格"; checkable: true; checked: root.viewModel.scopeFrozen; activeState: checked; enabled: root.viewModel.canFreeze; onClicked: root.viewModel.setScopeFrozen(!root.viewModel.scopeFrozen) }
+                                PcButton { objectName: "spinScopeClearBtn"; theme: root.theme; variant: "miniSeg"; text: "清空"; enabled: root.viewModel.canClearScope; onClicked: root.viewModel.clearScopeTrace() }
                             }
-
-                            Text {
-                                text: root.viewModel.scopeSampleText
-                                color: root.theme.mutedText
-                                font.pixelSize: 11
-                            }
-
-                            Item { Layout.fillWidth: true }
-
-                            PcButton { objectName: "spinRefWin5"; theme: root.theme; variant: "miniSeg"; text: "5s"; checkable: true; checked: root.viewModel.scopeWindowSec === 5; activeState: checked; onClicked: root.viewModel.setScopeWindowSec(5) }
-                            PcButton { objectName: "spinRefWin10"; theme: root.theme; variant: "miniSeg"; text: "10s"; checkable: true; checked: root.viewModel.scopeWindowSec === 10; activeState: checked; onClicked: root.viewModel.setScopeWindowSec(10) }
-                            PcButton { objectName: "spinRefWin30"; theme: root.theme; variant: "miniSeg"; text: "30s"; checkable: true; checked: root.viewModel.scopeWindowSec === 30; activeState: checked; onClicked: root.viewModel.setScopeWindowSec(30) }
-
-                            PcButton { objectName: "spinScopeRefBtn"; theme: root.theme; variant: "miniSeg"; text: "参考线"; checkable: true; checked: root.viewModel.showRefTraces; activeState: checked; onClicked: root.viewModel.setShowRefTraces(!root.viewModel.showRefTraces) }
-                            PcButton { objectName: "spinScopeFreezeBtn"; theme: root.theme; variant: "miniSeg"; text: root.viewModel.scopeFrozen ? "继续" : "定格"; checkable: true; checked: root.viewModel.scopeFrozen; activeState: checked; enabled: root.viewModel.canFreeze; onClicked: root.viewModel.setScopeFrozen(!root.viewModel.scopeFrozen) }
-                            PcButton { objectName: "spinScopeClearBtn"; theme: root.theme; variant: "miniSeg"; text: "清空"; enabled: root.viewModel.canClearScope; onClicked: root.viewModel.clearScopeTrace() }
                         },
 
                         // 阻抗实时链路与力矩条

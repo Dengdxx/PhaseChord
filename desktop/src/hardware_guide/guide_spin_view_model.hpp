@@ -190,6 +190,10 @@ class GuideSpinViewModel final : public QObject {
 
   // 右侧示波控制与图例配色
   Q_PROPERTY(double scopeWindowSec READ scopeWindowSec NOTIFY stateChanged)
+  Q_PROPERTY(int streamRateHz READ streamRateHz NOTIFY stateChanged)
+  Q_PROPERTY(bool canEditStreamRate READ canEditStreamRate NOTIFY stateChanged)
+  Q_PROPERTY(
+      QString streamRateTooltip READ streamRateTooltip NOTIFY stateChanged)
   Q_PROPERTY(bool showRefTraces READ showRefTraces NOTIFY stateChanged)
   Q_PROPERTY(bool scopeFrozen READ scopeFrozen NOTIFY stateChanged)
   Q_PROPERTY(bool canFreeze READ canFreeze NOTIFY stateChanged)
@@ -400,6 +404,9 @@ class GuideSpinViewModel final : public QObject {
   bool canEstop() const { return can_estop_; }
 
   double scopeWindowSec() const { return scope_window_sec_; }
+  int streamRateHz() const { return stream_rate_hz_; }
+  bool canEditStreamRate() const;
+  QString streamRateTooltip() const;
   bool showRefTraces() const { return show_ref_traces_; }
   bool scopeFrozen() const { return scope_frozen_; }
   bool canFreeze() const;
@@ -525,6 +532,7 @@ class GuideSpinViewModel final : public QObject {
 
   // 示波控制
   Q_INVOKABLE void setScopeWindowSec(int sec);
+  Q_INVOKABLE void setStreamRateHz(int hz);
   Q_INVOKABLE void setShowRefTraces(bool on);
   Q_INVOKABLE void setScopeFrozen(bool on);
   Q_INVOKABLE void clearScopeTrace();
@@ -562,6 +570,7 @@ class GuideSpinViewModel final : public QObject {
 
   void startSpinRequested(const guide::SpinTarget& target);
   void targetUpdated(const guide::SpinTarget& target);
+  void streamRateHzChanged(int hz);
   void relativeMoveRequested(double turns);
   void stopSpinRequested();
   void emergencyStopRequested();
@@ -782,6 +791,8 @@ class GuideSpinViewModel final : public QObject {
   bool pending_target_notify_ = false;
   bool idle_preview_from_slider_ = false;
   int active_sample_rate_hz_ = 0;
+  int stream_rate_hz_ = 200;
+  bool active_uart_stream_ = false;
   guide::SpinTelemetry latest_telemetry_{};
   bool has_latest_telemetry_ = false;
   bool telemetry_faulted_ = false;

@@ -163,6 +163,8 @@ struct FakeBoardState {
   int infoFw = 5;
   bool isCan = true;
   bool streamEnabled = false;
+  int streamHz = 200;
+  bool rejectStream = false;
   bool impedanceNeedReference = false;
   bool rejectNextImpedanceUpdate = false;
   bool rejectInitialImpedance = false;
@@ -371,13 +373,20 @@ class FakeConsole final : public bench::Console {
     }
     if (command.startsWith(u"stream "_s)) {
       if (command.startsWith(u"stream on"_s)) {
+        if (state_->rejectStream) {
+          return {{u"ok"_s, false}, {u"error"_s, u"range"_s}};
+        }
+        const QStringList parts = command.split(u' ', Qt::SkipEmptyParts);
+        bool ok = false;
+        const int parsed = parts.size() >= 3 ? parts.at(2).toInt(&ok) : 200;
         state_->streamEnabled = true;
+        state_->streamHz = (parts.size() >= 3 && ok) ? parsed : 200;
       } else if (command == u"stream off"_s) {
         state_->streamEnabled = false;
       }
       return {{u"ok"_s, true},
               {u"enabled"_s, state_->streamEnabled},
-              {u"hz"_s, 200}};
+              {u"hz"_s, state_->streamHz}};
     }
     if (command == u"save"_s) {
       if (state_->rejectSave)
@@ -2585,6 +2594,150 @@ void TestUartStreamSpin() {
     vm.appendTelemetry(fault);
     Require(vm.protectMetaText() == u"保护 故障"_s,
             "lowercase wire fault must mark protection faulty");
+  }
+
+  // 4. 支持自定义初始推流频率（例如 500
+  // Hz）并在运行中在线调整频率而不重发运动指令。
+  {
+    auto board = std::make_shared<FakeBoardState>();
+    board->isCan = false;
+    StreamSample s0{};
+    s0.tick = 1000000U;
+    s0.state = 2U;
+    s0.flags = STREAM_FLAG_PWM | STREAM_FLAG_FRESH | STREAM_FLAG_ENCODER_VALID;
+    s0.iq = 0.4f;
+    s0.iq_ref = 0.4f;
+    s0.velocity = 1.0f;
+    s0.seq = 0U;
+    board->queuedStreamLines.append(EncodeTestStreamFrame(s0));
+
+    guide::SpinController ctrl;
+    ctrl.setSimulatedMode(false, true);
+    QList<guide::SpinTelemetry> samples;
+    QObject::connect(
+        &ctrl, &guide::SpinController::telemetryUpdated,
+        [&](const guide::SpinTelemetry& tel) { samples.append(tel); });
+
+    guide::SpinTarget target;
+    target.mode = guide::SpinMode::Current;
+    target.iqTargetA = 0.4;
+    target.streamRateHz = 500;
+    target.durationMode = guide::SpinDurationMode::Continuous;
+    ctrl.startSpin(target,
+                   [board] { return std::make_unique<FakeConsole>(board); });
+    Require(WaitUntil([&] {
+              return ctrl.phase() == guide::SpinPhase::Running &&
+                     !samples.isEmpty();
+            }),
+            "custom 500 Hz stream spin did not emit initial sample");
+    Require(samples.first().sampleRateHz == 500 && samples.first().uartStream,
+            "custom stream rate sample must report 500 Hz uartStream");
+
+    int iqCountBefore = 0;
+    {
+      std::lock_guard<std::mutex> lock(board->mutex);
+      Require(board->commands.contains(u"stream on 500"_s) &&
+                  board->streamHz == 500,
+              "initial stream command must request 500 Hz");
+      for (const auto& cmd : std::as_const(board->commands)) {
+        if (cmd.startsWith(u"iq "_s)) ++iqCountBefore;
+      }
+    }
+
+    ctrl.setStreamRateHz(50);
+    Require(WaitUntil([&] {
+              std::lock_guard<std::mutex> lock(board->mutex);
+              return board->commands.contains(u"stream on 50"_s);
+            }),
+            "live setStreamRateHz(50) did not issue stream on 50");
+
+    {
+      std::lock_guard<std::mutex> lock(board->mutex);
+      int iqCountAfter = 0;
+      for (const auto& cmd : std::as_const(board->commands)) {
+        if (cmd.startsWith(u"iq "_s)) ++iqCountAfter;
+      }
+      Require(iqCountAfter == iqCountBefore && board->streamHz == 50,
+              "live stream rate update must not re-send motion command");
+      StreamSample s1 = s0;
+      s1.tick += 3400000U;
+      s1.seq = 1U;
+      board->queuedStreamLines.append(EncodeTestStreamFrame(s1));
+    }
+    Require(WaitUntil([&] {
+              return samples.size() >= 2 && samples.last().sampleRateHz == 50;
+            }),
+            "stream callback did not adopt updated 50 Hz rate");
+
+    ctrl.stopSpin();
+    Require(WaitUntil([&] { return ctrl.phase() == guide::SpinPhase::Idle; }),
+            "custom stream rate spin did not settle cleanly");
+  }
+
+  // 5. 视图模型校验频率夹紧、链路/协议禁用门控、50 Hz 推流显示与 500 Hz@30s
+  // 容量。
+  {
+    GuideSpinViewModel vm;
+    vm.setPageActive(true);
+    vm.setConnectionState(true, false, false, false, u"串口 TEST"_s);
+    vm.setStreamRateHz(0);
+    Require(vm.streamRateHz() == 1,
+            "stream rate must clamp lower bound to 1 Hz");
+    vm.setStreamRateHz(999);
+    Require(vm.streamRateHz() == 500,
+            "stream rate must clamp upper bound to 500 Hz");
+    vm.setStreamRateHz(50);
+    Require(vm.canEditStreamRate() &&
+                vm.scopeSampleText() == u"30 s · 50 Hz 串口推流"_s,
+            "idle serial scope label must follow configured 50 Hz rate");
+
+    // 即使低于 200 Hz（50 Hz），串口推流反馈条也应识别为 stream
+    // 而不是问答模式。
+    vm.setMode(2);
+    vm.setOuterView(2);
+    guide::SpinTelemetry impStream;
+    impStream.timeSec = 0.02;
+    impStream.sampleRateHz = 50;
+    impStream.uartStream = true;
+    impStream.isImpedance = true;
+    impStream.axisState = u"impedance"_s;
+    vm.appendTelemetry(impStream);
+    Require(vm.impFbTransport() == u"921600 · stream 50Hz"_s,
+            "impedance feedback bar must report 50 Hz uart stream");
+
+    // 500 Hz 连续 30 s（15,001 点）不应被旧的 7,200 点上限截断。
+    vm.setSpinPhase(guide::SpinPhase::Running);
+    for (int i = 0; i <= 15000; ++i) {
+      guide::SpinTelemetry pt;
+      pt.timeSec = i * 0.002;
+      pt.elapsedSec = pt.timeSec;
+      pt.sampleRateHz = 500;
+      pt.uartStream = true;
+      pt.axisState = u"current"_s;
+      vm.appendTelemetry(pt);
+    }
+    vm.setSpinPhase(guide::SpinPhase::Idle);
+    auto* wavePlot = vm.scopePlot();
+    Require(wavePlot != nullptr && !wavePlot->channels().isEmpty(),
+            "missing scope controller channels for 500 Hz test");
+    const WavePlotChannel* ch = &wavePlot->channels().constFirst();
+    const QPointF firstPt = CurveSample(ch, 0);
+    const int nPts = CurvePointCount(ch);
+    Require(nPts == 15001 && std::abs(firstPt.x() - 0.0) < 1e-6,
+            "30s 500Hz window must retain all 15001 samples without 7200 cap");
+
+    // fw < 5、CAN 与演练模式下禁止修改串口推流频率。
+    vm.setDeviceReadback(
+        {{u"ok"_s, true}, {u"fw"_s, 4}, {u"board_uid"_s, u"U4"_s}},
+        {{u"ok"_s, true}, {u"state"_s, u"idle"_s}}, {});
+    Require(!vm.canEditStreamRate(),
+            "fw < 5 firmware must disable serial telemetry rate control");
+    vm.setConnectionState(true, false, false, false, u"CAN #1"_s);
+    Require(!vm.canEditStreamRate(),
+            "CAN transport must disable serial telemetry rate control");
+    vm.setConnectionState(true, true, false, false, u"模拟"_s);
+    Require(!vm.canEditStreamRate(),
+            "simulation mode must disable serial telemetry rate control");
   }
 }
 

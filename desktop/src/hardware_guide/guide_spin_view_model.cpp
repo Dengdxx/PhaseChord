@@ -25,7 +25,7 @@ using namespace Qt::StringLiterals;
 
 namespace {
 
-constexpr int kMaxScopeSamples = 7200;
+constexpr int kMaxScopeSamples = 16000;
 constexpr double kWindowSpanSec = 30.0;
 constexpr int kUiRedrawIntervalMs = 33;
 constexpr double kTwoPi = 2.0 * 3.14159265358979323846;
@@ -858,6 +858,32 @@ bool GuideSpinViewModel::canClearScope() const {
   return !isBusy() && (has_run_trace_ || scope_frozen_);
 }
 
+bool GuideSpinViewModel::canEditStreamRate() const {
+  if (is_simulation_ || link_text_.startsWith(u"CAN"_s) ||
+      phase_ == guide::SpinPhase::Stopping) {
+    return false;
+  }
+  if (conn_available_ && !info_reply_.isEmpty() &&
+      info_reply_.value(u"fw"_s).toInt(0) < 5) {
+    return false;
+  }
+  return true;
+}
+
+QString GuideSpinViewModel::streamRateTooltip() const {
+  if (is_simulation_) {
+    return u"演练模式使用固定 5 Hz 仿真抽样，不启用串口推流"_s;
+  }
+  if (link_text_.startsWith(u"CAN"_s)) {
+    return u"CAN 链路不使用串口精简推流，由设备连接栏的「周期状态」或阻抗问答控制"_s;
+  }
+  if (conn_available_ && !info_reply_.isEmpty() &&
+      info_reply_.value(u"fw"_s).toInt(0) < 5) {
+    return u"当前固件协议低于 fw 5，不支持串口精简推流（stream on）"_s;
+  }
+  return u"串口精简遥测推流频率（1–500 Hz，默认 200 Hz）；支持运行中在线调整"_s;
+}
+
 void GuideSpinViewModel::setPageActive(bool active) {
   if (page_active_ == active) return;
   page_active_ = active;
@@ -1537,6 +1563,16 @@ void GuideSpinViewModel::setScopeWindowSec(int sec) {
   emit telemetryChanged();
 }
 
+void GuideSpinViewModel::setStreamRateHz(int hz) {
+  const int clamped = std::clamp(hz, 1, 500);
+  if (stream_rate_hz_ == clamped) return;
+  stream_rate_hz_ = clamped;
+  refreshScopeSampleText();
+  emit streamRateHzChanged(stream_rate_hz_);
+  emit stateChanged();
+  emit telemetryChanged();
+}
+
 void GuideSpinViewModel::setShowRefTraces(bool on) {
   if (show_ref_traces_ == on) return;
   show_ref_traces_ = on;
@@ -1561,6 +1597,8 @@ void GuideSpinViewModel::clearScopeTrace() {
   if (isBusy()) return;
   has_run_trace_ = false;
   last_run_was_curve_ = false;
+  active_sample_rate_hz_ = 0;
+  active_uart_stream_ = false;
   clearFreezeState();
   resetIdleScopePreview();
   refreshAll(false);
@@ -1622,6 +1660,7 @@ void GuideSpinViewModel::setConnectionState(bool available, bool simulation,
     has_latest_telemetry_ = false;
     telemetry_faulted_ = false;
     active_sample_rate_hz_ = 0;
+    active_uart_stream_ = false;
     save_flash_confirm_open_ = false;
   }
   conn_available_ = available;
@@ -1850,6 +1889,7 @@ void GuideSpinViewModel::setSpinPhase(guide::SpinPhase phase,
     pending_redraw_ = false;
     clearFreezeState();
     active_sample_rate_hz_ = 0;
+    active_uart_stream_ = false;
     has_latest_telemetry_ = false;
     has_run_trace_ = true;
     run_was_curve_ = isCurveModeActive();
@@ -2287,6 +2327,7 @@ guide::SpinTarget GuideSpinViewModel::buildTarget() const {
   t.posMoveTurns = pos_move_;
   t.refCurve = ref_curve_;
   t.impedance = impTargetDraft();
+  t.streamRateHz = stream_rate_hz_;
   t.parameters = applied_params_;
   if (!supportsCascade()) {
     t.parameters.remove(u"outer_loop_mode"_s);
@@ -2615,6 +2656,7 @@ void GuideSpinViewModel::ingestTelemetrySample(
                    sample.currentLimited || sample.voltageLimited);
   if (sample.sampleRateHz > 0) {
     active_sample_rate_hz_ = sample.sampleRateHz;
+    active_uart_stream_ = sample.uartStream || !sample.isImpedance;
   }
   const bool was_faulted = statusFaulted();
   latest_telemetry_ = sample;
@@ -3165,7 +3207,7 @@ void GuideSpinViewModel::updateImpFeedbackBar(
           ? u"演练 · 5 Hz 仿真"_s
           : (link_text_.startsWith(u"CAN"_s)
                  ? u"CAN ISO-TP · %1Hz"_s.arg(imp_renew_hz_)
-                 : (active_sample_rate_hz_ >= 200
+                 : (active_uart_stream_ && active_sample_rate_hz_ > 0
                         ? u"921600 · stream %1Hz"_s.arg(active_sample_rate_hz_)
                         : u"921600 · %1Hz 问答"_s.arg(imp_renew_hz_)));
 
@@ -3371,8 +3413,14 @@ void GuideSpinViewModel::refreshScopeSampleText() {
   if (is_simulation_) {
     scope_sample_text_ = u"%1 s · 5 Hz 演练状态"_s.arg(win_sec);
   } else if (active_sample_rate_hz_ > 0) {
+    scope_sample_text_ = active_uart_stream_
+                             ? u"%1 s · %2 Hz 串口推流"_s.arg(win_sec).arg(
+                                   active_sample_rate_hz_)
+                             : u"%1 s · %2 Hz 阻抗问答"_s.arg(win_sec).arg(
+                                   active_sample_rate_hz_);
+  } else if (conn_available_ && canEditStreamRate()) {
     scope_sample_text_ =
-        u"%1 s · %2 Hz 串口推流"_s.arg(win_sec).arg(active_sample_rate_hz_);
+        u"%1 s · %2 Hz 串口推流"_s.arg(win_sec).arg(stream_rate_hz_);
   } else {
     scope_sample_text_ = u"%1 s · 5 Hz 状态抽样"_s.arg(win_sec);
   }
