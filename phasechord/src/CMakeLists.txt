@@ -1,6 +1,8 @@
 option(PHASECHORD_PWM_LATCH_NEXT_PEAK "在采样后的下一峰值装载 PWM" ON)
 option(PHASECHORD_ENCODER_ASYNC "在采样空档异步预取下一拍编码器反馈" ON)
 option(PHASECHORD_CONTROL_PROFILE "记录诊断构建的快环分段 DWT 统计" OFF)
+option(PHASECHORD_CONTROL_HISTORY
+       "在诊断构建中记录短时控制历史并在首故障冻结" OFF)
 option(PHASECHORD_DEFER_POSITION_OUTER "成功提交 PWM 后推进下一拍位置外环" ON)
 option(PHASECHORD_CACHE_MODULATION "按实际母线输入缓存调制系数" ON)
 option(PHASECHORD_CORDIC_BLOCKING_READ "实验：CORDIC 结果使用阻塞总线读取" OFF)
@@ -11,13 +13,20 @@ if(NOT PHASECHORD_CORDIC_PRECISION_CYCLES MATCHES "^[56]$")
   message(FATAL_ERROR "PHASECHORD_CORDIC_PRECISION_CYCLES 只支持 5 或 6")
 endif()
 
-add_library(phasechord_control STATIC motor/position_estimator.cpp motor/servo.cpp motor/calibration.cpp board/control_profile.c board/crash_record.c)
+add_library(phasechord_control STATIC
+  motor/position_estimator.cpp
+  motor/servo.cpp
+  motor/calibration.cpp
+  board/control_profile.c
+  board/control_history.c
+  board/crash_record.c)
 target_include_directories(phasechord_control PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(phasechord_control PUBLIC cxx_std_17)
 target_compile_definitions(phasechord_control PUBLIC
   "PHASECHORD_ENCODER_ASYNC=$<BOOL:${PHASECHORD_ENCODER_ASYNC}>"
   "PHASECHORD_PWM_LATCH_NEXT_PEAK=$<BOOL:${PHASECHORD_PWM_LATCH_NEXT_PEAK}>"
   "PHASECHORD_CONTROL_PROFILE=$<BOOL:${PHASECHORD_CONTROL_PROFILE}>"
+  "PHASECHORD_CONTROL_HISTORY=$<BOOL:${PHASECHORD_CONTROL_HISTORY}>"
   "PHASECHORD_DEFER_POSITION_OUTER=$<BOOL:${PHASECHORD_DEFER_POSITION_OUTER}>"
   "PHASECHORD_CACHE_MODULATION=$<BOOL:${PHASECHORD_CACHE_MODULATION}>"
   "PHASECHORD_CORDIC_BLOCKING_READ=$<BOOL:${PHASECHORD_CORDIC_BLOCKING_READ}>"
@@ -51,7 +60,8 @@ if(NOT phasechord_build_type)
   set(phasechord_build_type "unknown")
 endif()
 option(PHASECHORD_DIAGNOSTIC_BUILD "标识加入本地诊断探针的定位固件，不用于常规 Release 上板" OFF)
-if(PHASECHORD_DIAGNOSTIC_BUILD OR PHASECHORD_CONTROL_PROFILE)
+if(PHASECHORD_DIAGNOSTIC_BUILD OR PHASECHORD_CONTROL_PROFILE OR
+   PHASECHORD_CONTROL_HISTORY)
   string(APPEND phasechord_build_type "-diagnostic")
 endif()
 set_source_files_properties(motor/axis_observation.cpp PROPERTIES COMPILE_DEFINITIONS

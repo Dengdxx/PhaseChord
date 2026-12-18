@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "board/control_history.h"
 #include "board/control_profile.h"
 #include "board/crash_record.h"
 #include "board/critical.h"
@@ -180,6 +181,20 @@ void GetRequestSample(G431_Snapshot& s) {
   if (TIM2->CNT - s.current_tick >= 3U * s.pwm_period_ticks) { s.running = false; }
 }
 
+void FreezeHistoryIfFaulted(const phasechord::AxisStatus& status,
+                            G431_Fault board_fault) {
+#if PHASECHORD_CONTROL_HISTORY
+  if (status.state == phasechord::AxisState::kFault) {
+    CONTROL_HISTORY_FREEZE(static_cast<uint8_t>(status.fault),
+                           static_cast<uint8_t>(board_fault),
+                           status.fault_cycle, status.fault_tick);
+  }
+#else
+  (void)status;
+  (void)board_fault;
+#endif
+}
+
 // 前台命令入口，在控制锁内读取快照并提交请求。启动或校准时优先报告控制器的拒绝原因。
 bool Dispatch(const phasechord::AxisRequest& request, const char** blocker = nullptr) {
   const bool drive_start = IsDriveStart(request);
@@ -216,7 +231,10 @@ bool Dispatch(const phasechord::AxisRequest& request, const char** blocker = nul
     if (!*blocker) { *blocker = board_blocker; }
   }
   const bool accepted = !board_blocker && axis.Request(request, s, blocker);
-  if (axis.idle() || axis.status().state == phasechord::AxisState::kFault) { G431_IO_DisableOutputs(); }
+  if (axis.idle() || axis.status().state == phasechord::AxisState::kFault) {
+    G431_IO_DisableOutputs();
+    FreezeHistoryIfFaulted(axis.status(), G431_IO_GetFault());
+  }
   G431_ControlUnlock(mask);
   return accepted;
 }
@@ -299,6 +317,47 @@ bool StartName(const char* name, phasechord::AxisRequest& request) {
   else return false;
   return true;
 }
+#if PHASECHORD_CONTROL_HISTORY
+// 显式留在 Flash 且不内联进 .ccmfunc，避免诊断构建超出 10 KiB CCMRAM。
+PHASECHORD_COLD_FLASH void RecordControlHistory(
+    const G431_Snapshot& sample, const phasechord::AxisStatus& status,
+    bool committed) {
+  ControlHistory_Sample entry{};
+  entry.cycle = sample.cycle;
+  entry.tick = sample.current_tick_valid ? sample.current_tick : TIM2->CNT;
+  entry.encoder_raw = sample.encoder_raw;
+  entry.deadline_margin_ticks =
+      committed ? static_cast<uint16_t>(sample.deadline_margin_ticks > 0xffffu
+                                            ? 0xffffu
+                                            : sample.deadline_margin_ticks)
+                : 0u;
+  entry.state = static_cast<uint8_t>(status.state);
+  entry.axis_fault = static_cast<uint8_t>(status.fault);
+  entry.board_fault = static_cast<uint8_t>(G431_IO_GetFault());
+  const bool current_valid = sample.phase[G431_PHASE_A].current_valid &&
+                             sample.phase[G431_PHASE_B].current_valid;
+  entry.flags = static_cast<uint8_t>(
+      (sample.pwm_enabled ? CONTROL_HISTORY_FLAG_PWM_ENABLED : 0u) |
+      (sample.encoder_valid ? CONTROL_HISTORY_FLAG_ENCODER_VALID : 0u) |
+      (current_valid ? CONTROL_HISTORY_FLAG_CURRENT_VALID : 0u) |
+      (status.current.voltage_limited ? CONTROL_HISTORY_FLAG_VOLTAGE_LIMITED
+                                      : 0u) |
+      (status.current.current_limited ? CONTROL_HISTORY_FLAG_CURRENT_LIMITED
+                                      : 0u) |
+      (committed ? CONTROL_HISTORY_FLAG_COMMITTED : 0u) |
+      (sample.current_tick_valid ? CONTROL_HISTORY_FLAG_TICK_VALID : 0u) |
+      (sample.encoder_prefetched ? CONTROL_HISTORY_FLAG_PREFETCHED : 0u));
+  entry.ia_a = sample.phase[G431_PHASE_A].amps;
+  entry.ib_a = sample.phase[G431_PHASE_B].amps;
+  entry.id_a = status.current.id_a;
+  entry.iq_a = status.current.iq_a;
+  entry.iq_target_a = status.current.iq_target_a;
+  entry.vd_v = status.current.vd_v;
+  entry.vq_v = status.current.vq_v;
+  entry.velocity_turns_s = status.position.velocity_turns_s;
+  CONTROL_HISTORY_RECORD(&entry);
+}
+#endif
 }  // namespace
 
 extern "C" PHASECHORD_FG_OPT void Axis_Init(void) {
@@ -328,6 +387,7 @@ extern "C" PHASECHORD_FG_OPT void Axis_Poll(void) {
     }
     if (!faulted && axis.status().state == phasechord::AxisState::kFault) {
       G431_IO_DisableOutputs();
+      FreezeHistoryIfFaulted(axis.status(), current.fault);
     }
   }
   G431_ControlUnlock(mask);
@@ -371,6 +431,9 @@ extern "C" PHASECHORD_FAST_LOOP_FUNC void G431_IO_OnSample(
     const G431_Snapshot* sample) {
   const bool calibrating =
       axis.status().state == phasechord::AxisState::kCalibration;
+#if PHASECHORD_CONTROL_HISTORY
+  bool committed = false;
+#endif
   const auto output = axis.Step(*sample, HardwareSinCos);
   if (output.disable) { G431_IO_DisableOutputs(); }
   else if (output.enable) {
@@ -386,18 +449,25 @@ extern "C" PHASECHORD_FAST_LOOP_FUNC void G431_IO_OnSample(
                     : phasechord::AxisFault::kBoard,
                 *sample);
       G431_IO_DisableOutputs();
-    }
-#if PHASECHORD_DEFER_POSITION_OUTER
-    else if (output.advance_position_outer) {
-      if (!axis.AdvanceAfterPwmCommit(*sample, G431_IO_GetFault())) {
-        G431_IO_DisableOutputs();
-      }
-    }
+    } else {
+#if PHASECHORD_CONTROL_HISTORY
+      committed = true;
 #endif
+#if PHASECHORD_DEFER_POSITION_OUTER
+      if (output.advance_position_outer) {
+        if (!axis.AdvanceAfterPwmCommit(*sample, G431_IO_GetFault())) {
+          G431_IO_DisableOutputs();
+        }
+      }
+#endif
+    }
   }
   if (calibrating) {
     axis.UpdateCalibrationProgress();
   }
+#if PHASECHORD_CONTROL_HISTORY
+  RecordControlHistory(*sample, axis.status(), committed);
+#endif
 }
 
 // STATUS 由 CAN 层回报状态，不进入控制器，因此不会刷新远程命令时限。
@@ -466,8 +536,10 @@ extern "C" bool Axis_CanImpedanceCommand(
   GetRequestSample(sample);
   const bool accepted = axis.Request(request, sample);
   const auto& status = axis.status();
-  if (axis.idle() || status.state == phasechord::AxisState::kFault)
+  if (axis.idle() || status.state == phasechord::AxisState::kFault) {
     G431_IO_DisableOutputs();
+    FreezeHistoryIfFaulted(status, G431_IO_GetFault());
+  }
   const auto feedback =
       phasechord::MakeCanImpedanceFeedback(status, sample, accepted);
   G431_ControlUnlock(mask);
@@ -511,7 +583,7 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
           "stop estop clear ping "
           "pwm a b c ms cal status|r|l|commutation|encoder|cogging inject "
           "adc|spi|overrun|break "
-          "timing status|reset telemetry "
+          "timing status|reset history status|read|reset telemetry "
           "status|on|off stream status|on|off "
           "crash status|clear "
           "tone ch Hz V ms|stop|play startup|done|alert V "
@@ -528,7 +600,7 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
           "stop estop clear ping "
           "pwm a b c ms cal status|r|l|commutation|encoder|cogging inject "
           "adc|spi|overrun|break "
-          "timing status|reset telemetry "
+          "timing status|reset history status|read|reset telemetry "
           "status|on|off stream status|on|off "
           "crash status|clear\"}\n");
 #endif
@@ -546,6 +618,7 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
       info.cordic_blocking_read = PHASECHORD_CORDIC_BLOCKING_READ;
       info.cordic_precision_cycles = PHASECHORD_CORDIC_PRECISION_CYCLES;
       info.control_profile = PHASECHORD_CONTROL_PROFILE;
+      info.control_history = PHASECHORD_CONTROL_HISTORY;
       info.encoder_async = PHASECHORD_ENCODER_ASYNC;
       info.audio = PHASECHORD_AUDIO != 0;
       // 应用配置失败时不把 RAM 中待应用的参数当作运行时序。
@@ -565,6 +638,61 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
       }
       CrashRecord_ClearSaved();
       ok = true;
+      break;
+    case COMMAND_HISTORY:
+      if (!std::strcmp(c.name, "status")) {
+#if PHASECHORD_CONTROL_HISTORY
+        {
+          ControlHistory_Status history_status;
+          const uint32_t mask = G431_AxisLock();
+          ControlHistory_GlobalGetStatus(G431_TIM2_HZ, &history_status);
+          G431_ControlUnlock(mask);
+          (void)phasechord::FormatHistoryStatusReply(&history_status, reply,
+                                                     capacity);
+        }
+#else
+        (void)phasechord::FormatHistoryStatusReply(nullptr, reply, capacity);
+#endif
+        return;
+      }
+      if (!std::strcmp(c.name, "read")) {
+#if PHASECHORD_CONTROL_HISTORY
+        {
+          ControlHistory_Page page;
+          const auto offset = static_cast<size_t>(c.values[0]);
+          const auto read_count = static_cast<size_t>(c.values[1]);
+          const uint32_t mask = G431_AxisLock();
+          ControlHistory_GlobalCopyPage(offset, read_count, &page);
+          G431_ControlUnlock(mask);
+          if (phasechord::FormatHistoryReadReply(&page, reply, capacity)) {
+            return;
+          }
+          blocker = "history_format";
+        }
+#else
+        blocker = "history_disabled";
+#endif
+        break;
+      }
+#if PHASECHORD_CONTROL_HISTORY
+      {
+        const uint32_t mask = G431_AxisLock();
+        if (axis.idle()) {
+          G431_Snapshot sample;
+          G431_IO_GetSnapshot(&sample);
+          if (!sample.pwm_enabled && !sample.pwm_armed) {
+            ControlHistory_GlobalReset();
+            ok = true;
+          }
+        }
+        G431_ControlUnlock(mask);
+        if (!ok) {
+          blocker = "requires_idle_pwm_off";
+        }
+      }
+#else
+      blocker = "history_disabled";
+#endif
       break;
     case COMMAND_TIMING:
       if (!std::strcmp(c.name, "status")) {
@@ -782,6 +910,7 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
       const auto& status = axis.status();
       if (axis.idle() || status.state == phasechord::AxisState::kFault) {
         G431_IO_DisableOutputs();
+        FreezeHistoryIfFaulted(status, G431_IO_GetFault());
       }
       const auto feedback =
           phasechord::MakeCanImpedanceFeedback(status, sample, accepted);

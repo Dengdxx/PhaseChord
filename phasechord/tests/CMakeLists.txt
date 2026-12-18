@@ -53,6 +53,7 @@ target_compile_definitions(axis_no_audio_test PRIVATE
   PHASECHORD_ENCODER_ASYNC=1
   PHASECHORD_PWM_LATCH_NEXT_PEAK=1
   PHASECHORD_CONTROL_PROFILE=0
+  PHASECHORD_CONTROL_HISTORY=0
   PHASECHORD_DEFER_POSITION_OUTER=1
   PHASECHORD_CACHE_MODULATION=1
   PHASECHORD_CORDIC_BLOCKING_READ=0
@@ -109,6 +110,21 @@ foreach(profile_mode enabled disabled)
     target_compile_options(control_profile_${profile_mode}_test PRIVATE -UNDEBUG -Wall -Wextra)
   endif()
   add_test(NAME control_profile_${profile_mode} COMMAND control_profile_${profile_mode}_test)
+endforeach()
+foreach(history_mode enabled disabled)
+  add_executable(control_history_${history_mode}_test board/control_history_test.c ../src/board/control_history.c)
+  target_include_directories(control_history_${history_mode}_test PRIVATE ../src)
+  if(history_mode STREQUAL "enabled")
+    target_compile_definitions(control_history_${history_mode}_test PRIVATE PHASECHORD_CONTROL_HISTORY=1)
+  else()
+    target_compile_definitions(control_history_${history_mode}_test PRIVATE PHASECHORD_CONTROL_HISTORY=0)
+  endif()
+  if(MSVC)
+    target_compile_options(control_history_${history_mode}_test PRIVATE /UNDEBUG)
+  else()
+    target_compile_options(control_history_${history_mode}_test PRIVATE -UNDEBUG -Wall -Wextra)
+  endif()
+  add_test(NAME control_history_${history_mode} COMMAND control_history_${history_mode}_test)
 endforeach()
 add_executable(pwm_timing_test board/pwm_timing_test.c)
 target_include_directories(pwm_timing_test PRIVATE ../src)

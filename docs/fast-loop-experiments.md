@@ -13,6 +13,7 @@
 | `PHASECHORD_ENCODER_ASYNC` | `ON` | 正常采样消费上一拍预取的 MT6816 结果。关闭时用同拍同步读取做对照。 |
 | `PHASECHORD_PWM_LATCH_NEXT_PEAK` | `ON` | 下一峰值锁存，延长提交窗口，并同步改变 PWM 角度预测的目标时刻；关闭时对照同拍谷底。 |
 | `PHASECHORD_CONTROL_PROFILE` | `OFF` | 诊断：在 ISR 中记录分段 DWT 最大耗时，Release 构建身份变为 `Release-diagnostic`。关闭时打点宏不产生 DWT 读取、存储或调用。 |
+| `PHASECHORD_CONTROL_HISTORY` | `OFF` | 诊断：在 PWM 提交后记录最近 24 拍控制状态与 TIM2 170 MHz 时间戳并在首故障冻结，Release 构建身份变为 `Release-diagnostic`。关闭时不分配静态缓冲且零快环开销。 |
 | `PHASECHORD_CORDIC_BLOCKING_READ` | `OFF` | 实验：直接读两次 CORDIC 结果，省去 `RRDY` 轮询。总线读取会等待结果，没有软件超时，并可能延迟保护中断。 |
 | `PHASECHORD_CORDIC_PRECISION_CYCLES` | `6` | 支持 `5`、`6`；精度和耗时需单独对照，不能只依据程序输出正常就接受 5 周期。 |
 
@@ -98,6 +99,15 @@ RCR 初始化依据 [RM0440 Rev 9 §29.3.3、§29.3.5](https://www.st.com/resour
 ## 分段计时
 
 只有 `PHASECHORD_CONTROL_PROFILE=ON` 的诊断固件记录分段值。统计由 `timing status` 显式读取，精简串口遥测通过 `stream on` 单独开启。`timing reset` 要求 IDLE、PWM 关闭且未 armed，`timing status` 是只读查询。
+
+## 短时控制历史
+
+仅在启用 `-DPHASECHORD_CONTROL_HISTORY=ON` 的诊断构建中分配静态环形缓冲。默认关闭时零静态 RAM 占用且快环宏展开为空操作。
+
+- **容量与内存预算**：基于 22 KiB RAM（`22528 B`，含 6 KiB 栈与 512 B 堆）及最坏 Debug 叠加 `PHASECHORD_CONTROL_PROFILE=ON` 与 `PHASECHORD_AUDIO=ON` 后的实测余量，每条记录 `ControlHistory_Sample` 紧凑定长为 48 字节，默认保存 24 条样本，环形状态加控制头共占 1180 字节 `.bss`。
+- **信号与时基**：于 `G431_IO_OnSample` 中 `G431_IO_CommitPwm`、后置外环和校准进度更新全部完成后调用 Flash 记录入口（避免占用 `.ccmfunc` 或延迟 CCR 提交）。记录 `cycle`、`tick`（170 MHz TIM2 触发捕获计数或当前计数值）、`encoder_raw`、已提交拍的 `deadline_margin_ticks`、轴/板层状态与故障、8 位状态标志（`pwm_enabled`/`encoder_valid`/`current_valid`/`voltage_limited`/`current_limited`/`committed`/`tick_valid`/`prefetched`）及 `ia`/`ib`/`id`/`iq`/`iq_ref`/`vd`/`vq`/`vel`。
+- **首故障冻结与读出**：任一写入样本携带非零 `axis_fault`/`board_fault`，或前台/阻抗路径新锁存故障，立即冻结缓冲不再覆写并保留 `freeze_*` 现场。事后通过串口或 CAN ISO-TP 发送 `history status`（含整窗 CRC-32/ISO-HDLC、`dropped` 及已提交最小截止余量）和 `history read <offset> [count]`（每页最多 6 条，24 条分 4 页完整读回）核对完整性；`history reset` 仅在 IDLE、关桥且未 armed 时清空缓冲并递增 `generation`。
+- **实板验证边界**：静态检查与主机测试验证缓冲回绕、冻结完整性和提交后调用顺序；启用历史记录后的实际最小 PWM 提交余量与栈水位仍须在同一诊断 ELF 上板卡实测。
 
 ```powershell
 phasechord.exe --cli command 'timing reset' --port COM6

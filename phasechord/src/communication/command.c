@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "board/control_history.h"
 #include "communication/stream_wire.h"
 
 /* 从 *text 跳过分隔空白取一个词到 out，返回长度；容量不足返回 -1，行尾返回 0。
@@ -127,6 +128,37 @@ static Command parse_audio(const char tokens[][40], unsigned count) {
   return c;
 }
 
+static Command parse_history(const char tokens[][40], unsigned count) {
+  Command c = {0};
+  if (count == 2U &&
+      (!strcmp(tokens[1], "status") || !strcmp(tokens[1], "reset"))) {
+    memcpy(c.name, tokens[1], strlen(tokens[1]) + 1U);
+    c.kind = COMMAND_HISTORY;
+    return c;
+  }
+  if ((count == 3U || count == 4U) && !strcmp(tokens[1], "read")) {
+    float offset = 0.0f;
+    float read_count = (float)CONTROL_HISTORY_MAX_READ_COUNT;
+    if (!number(tokens[2], &offset) || offset < 0.0f || offset > 65535.0f ||
+        floorf(offset) != offset) {
+      return c;
+    }
+    if (count == 4U) {
+      if (!number(tokens[3], &read_count) || read_count < 1.0f ||
+          read_count > (float)CONTROL_HISTORY_MAX_READ_COUNT ||
+          floorf(read_count) != read_count) {
+        return c;
+      }
+    }
+    memcpy(c.name, "read", 5U);
+    c.values[0] = offset;
+    c.values[1] = read_count;
+    c.kind = COMMAND_HISTORY;
+    return c;
+  }
+  return c;
+}
+
 Command Command_Parse(const char *line) {
   Command c = {0};
   /* 固定 9 个词、每词最多 39 字符：兼容 ref 扫频命令，限制前台解析的栈占用。 */
@@ -147,6 +179,9 @@ Command Command_Parse(const char *line) {
   }
   if (!strcmp(tokens[0], "audio")) {
     return parse_audio(tokens, count);
+  }
+  if (!strcmp(tokens[0], "history")) {
+    return parse_history(tokens, count);
   }
   /* tone 的常规形式是四个数值，stop 和 play 两种名称形式命令表表达不了，
    * 单独识别。*/

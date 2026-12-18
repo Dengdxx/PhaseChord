@@ -83,6 +83,9 @@ bool IsReadOnlyProxyCommand(const QString& command) {
     const QString second = words.at(1).toLower();
     if ((first == u"cal"_s && second == u"status"_s) ||
         (first == u"timing"_s && second == u"status"_s) ||
+        (first == u"crash"_s && second == u"status"_s) ||
+        (first == u"history"_s &&
+         (second == u"status"_s || second == u"read"_s)) ||
         (first == u"telemetry"_s && second == u"status"_s) ||
         (first == u"cfg"_s &&
          (second == u"snapshot"_s || second == u"defaults"_s ||

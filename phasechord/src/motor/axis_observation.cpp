@@ -5,6 +5,7 @@
 #include "motor/axis_observation.hpp"
 
 #include <cmath>
+#include <cstdarg>
 #include <cstdio>
 
 #include "motor/axis_controller.hpp"
@@ -24,6 +25,36 @@ bool CompleteReply(int length, char* reply, std::size_t capacity) {
 }
 
 const char* JsonBool(bool value) { return value ? "true" : "false"; }
+
+bool AppendFormat(char* reply, std::size_t capacity, std::size_t& used,
+                  const char* fmt, ...) {
+  if (!reply || capacity == 0 || used >= capacity) {
+    if (reply && capacity > 0) {
+      reply[0] = '\0';
+    }
+    return false;
+  }
+  std::va_list args;
+  va_start(args, fmt);
+  const int length = std::vsnprintf(reply + used, capacity - used, fmt, args);
+  va_end(args);
+  if (length < 0 || static_cast<std::size_t>(length) >= capacity - used) {
+    reply[0] = '\0';
+    return false;
+  }
+  used += static_cast<std::size_t>(length);
+  return true;
+}
+
+bool AppendJsonFloat(char* reply, std::size_t capacity, std::size_t& used,
+                     float value) {
+  if (!std::isfinite(value)) {
+    return AppendFormat(reply, capacity, used, "null");
+  }
+  // 把 -0.0f 规范为 0，避免输出 "-0"。
+  const double clean = (value == 0.0f) ? 0.0 : static_cast<double>(value);
+  return AppendFormat(reply, capacity, used, "%.6g", clean);
+}
 }  // namespace
 
 CanImpedanceFeedback MakeCanImpedanceFeedback(const AxisStatus& status,
@@ -98,7 +129,8 @@ bool FormatAxisInfoReply(const AxisInfo& info, char* reply,
       "\"pwm_latch_offset_ticks\":%lu,\"pwm_cutoff_offset_ticks\":%lu,"
       "\"defer_position_outer\":%s,\"cache_modulation\":%s,"
       "\"cordic_blocking_read\":%s,\"cordic_precision_cycles\":%lu,"
-      "\"control_profile\":%s,\"encoder_async\":%s,\"audio\":%s}\n",
+      "\"control_profile\":%s,\"control_history\":%s,"
+      "\"encoder_async\":%s,\"audio\":%s}\n",
       static_cast<unsigned long>(info.device_id),
       static_cast<unsigned long>(info.sysclk_hz),
       static_cast<unsigned long>(info.tick_hz),
@@ -112,8 +144,8 @@ bool FormatAxisInfoReply(const AxisInfo& info, char* reply,
       JsonBool(info.defer_position_outer), JsonBool(info.cache_modulation),
       JsonBool(info.cordic_blocking_read),
       static_cast<unsigned long>(info.cordic_precision_cycles),
-      JsonBool(info.control_profile), JsonBool(info.encoder_async),
-      JsonBool(info.audio));
+      JsonBool(info.control_profile), JsonBool(info.control_history),
+      JsonBool(info.encoder_async), JsonBool(info.audio));
   return CompleteReply(length, reply, capacity);
 }
 
@@ -247,6 +279,89 @@ bool FormatCrashStatusReply(const CrashSnapshot& snapshot, char* reply,
       static_cast<unsigned long>(rec.reset_flags_at_crash), rec.build_revision,
       rec.build_type);
   return CompleteReply(length, reply, capacity);
+}
+
+bool FormatHistoryStatusReply(const ControlHistory_Status* status, char* reply,
+                              std::size_t capacity) {
+  if (!status) {
+    const int length =
+        std::snprintf(reply, capacity, "{\"ok\":true,\"enabled\":false}\n");
+    return CompleteReply(length, reply, capacity);
+  }
+  const int length = std::snprintf(
+      reply, capacity,
+      "{\"ok\":true,\"enabled\":true,\"capacity\":%lu,\"tick_hz\":%lu,"
+      "\"count\":%lu,\"total_written\":%lu,\"dropped\":%lu,\"frozen\":%s,"
+      "\"freeze_axis_fault\":%u,\"freeze_board_fault\":%u,"
+      "\"freeze_cycle\":%lu,\"freeze_tick\":%lu,\"generation\":%lu,"
+      "\"min_deadline_margin\":%u,\"crc32\":\"0x%08lx\","
+      "\"fields\":[\"cycle\",\"tick\",\"encoder\",\"deadline_margin\","
+      "\"state\",\"axis_fault\",\"board_fault\",\"flags\","
+      "\"ia\",\"ib\",\"id\",\"iq\",\"iq_ref\",\"vd\",\"vq\",\"vel\"]}\n",
+      static_cast<unsigned long>(status->capacity),
+      static_cast<unsigned long>(status->tick_hz),
+      static_cast<unsigned long>(status->count),
+      static_cast<unsigned long>(status->total_written),
+      static_cast<unsigned long>(status->dropped), JsonBool(status->frozen),
+      static_cast<unsigned>(status->freeze_axis_fault),
+      static_cast<unsigned>(status->freeze_board_fault),
+      static_cast<unsigned long>(status->freeze_cycle),
+      static_cast<unsigned long>(status->freeze_tick),
+      static_cast<unsigned long>(status->generation),
+      static_cast<unsigned>(status->min_deadline_margin_ticks),
+      static_cast<unsigned long>(status->crc32));
+  return CompleteReply(length, reply, capacity);
+}
+
+bool FormatHistoryReadReply(const ControlHistory_Page* page, char* reply,
+                            std::size_t capacity) {
+  if (!reply || capacity == 0) {
+    return false;
+  }
+  if (!page || page->count > CONTROL_HISTORY_MAX_READ_COUNT) {
+    reply[0] = '\0';
+    return false;
+  }
+  std::size_t used = 0;
+  if (!AppendFormat(
+          reply, capacity, used,
+          "{\"ok\":true,\"enabled\":true,\"offset\":%lu,\"count\":%lu,"
+          "\"total\":%lu,\"total_written\":%lu,\"frozen\":%s,"
+          "\"generation\":%lu,\"samples\":[",
+          static_cast<unsigned long>(page->offset),
+          static_cast<unsigned long>(page->count),
+          static_cast<unsigned long>(page->total),
+          static_cast<unsigned long>(page->total_written),
+          JsonBool(page->frozen),
+          static_cast<unsigned long>(page->generation))) {
+    return false;
+  }
+  for (std::uint32_t i = 0; i < page->count; ++i) {
+    const auto& s = page->samples[i];
+    if (!AppendFormat(reply, capacity, used, "%s[%lu,%lu,%u,%u,%u,%u,%u,%u",
+                      i == 0 ? "" : ",", static_cast<unsigned long>(s.cycle),
+                      static_cast<unsigned long>(s.tick),
+                      static_cast<unsigned>(s.encoder_raw),
+                      static_cast<unsigned>(s.deadline_margin_ticks),
+                      static_cast<unsigned>(s.state),
+                      static_cast<unsigned>(s.axis_fault),
+                      static_cast<unsigned>(s.board_fault),
+                      static_cast<unsigned>(s.flags))) {
+      return false;
+    }
+    const float floats[] = {s.ia_a,        s.ib_a, s.id_a, s.iq_a,
+                            s.iq_target_a, s.vd_v, s.vq_v, s.velocity_turns_s};
+    for (float value : floats) {
+      if (!AppendFormat(reply, capacity, used, ",") ||
+          !AppendJsonFloat(reply, capacity, used, value)) {
+        return false;
+      }
+    }
+    if (!AppendFormat(reply, capacity, used, "]")) {
+      return false;
+    }
+  }
+  return AppendFormat(reply, capacity, used, "]}\n");
 }
 }  // namespace phasechord
 

@@ -81,7 +81,7 @@ python3 phasechord/tools/check_fast_loop.py phasechord/build/atfe/Release/phasec
 
 输出 `fast-loop.json`（ELF SHA256、原生 CCM 驻留与复制边界、调用约束与结论）、`fast-loop.disassembly.txt`（关键函数相对偏移）和 `firmware.disassembly.txt`（完整反汇编）。其中 `adc_irq` 记录 ADC 入口地址、函数范围、向量值及匹配结果，`ccm_copy` 记录 Flash 源地址与 CCM 复制边界。CI 在 Release 构建后执行，并在失败时也归档分析目录。实际 ARM 链接反例覆盖错误的 ADC 向量、误驻留普通 SRAM 或 Flash、启动复制截断、SRAM 越界进入 CCM 别名区、Flash 远跳、未内联热函数、调用链缺失和不可执行段。[产物回归](../phasechord/tests/tools/fast_loop_test.py)
 
-使用内置分段计时时，在独立的 Release 构建目录设置 `-DPHASECHORD_CONTROL_PROFILE=ON`。手工加入计时探针的构建使用 `-DPHASECHORD_DIAGNOSTIC_BUILD=ON` 标记身份。两者均报告 `Release-diagnostic`，保留 Release 优化。检查这类定位产物时显式加 `--allow-diagnostic`，正式 CI 检查常规 Release 身份和约定的探针符号。[分段计时](fast-loop-experiments.md#分段计时)
+使用内置分段计时或短时控制历史时，在独立的 Release 构建目录设置 `-DPHASECHORD_CONTROL_PROFILE=ON` 或 `-DPHASECHORD_CONTROL_HISTORY=ON`。手工加入计时探针的构建使用 `-DPHASECHORD_DIAGNOSTIC_BUILD=ON` 标记身份。两者均报告 `Release-diagnostic`，保留 Release 优化。检查这类定位产物时显式加 `--allow-diagnostic`，正式 CI 检查常规 Release 身份和约定的探针符号。[分段计时](fast-loop-experiments.md#分段计时)、[短时控制历史](fast-loop-experiments.md#短时控制历史)
 
 静态检查确认链接形态。用与报告 SHA256 一致的 ELF、同一板卡和配置复测首次 PWM 提交、最大 ISR 用时、最小截止余量和超期计数。峰值、纹波和超调由外部示波器核对。[参数化复测](hardware-validation.md#按候选固件复测电流环)
 

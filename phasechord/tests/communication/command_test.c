@@ -228,5 +228,33 @@ int main(void) {
   assert(Command_Parse("crash").kind == COMMAND_INVALID);
   assert(Command_Parse("crash reset").kind == COMMAND_INVALID);
   assert(Command_Parse("crash status 1").kind == COMMAND_INVALID);
+
+  /* history status|read|reset 命令解析。 */
+  const Command h_status = Command_Parse("history status");
+  assert(h_status.kind == COMMAND_HISTORY &&
+         strcmp(h_status.name, "status") == 0);
+  const Command h_reset = Command_Parse(" history reset \n");
+  assert(h_reset.kind == COMMAND_HISTORY && strcmp(h_reset.name, "reset") == 0);
+  const Command h_read_def = Command_Parse("history read 0");
+  assert(h_read_def.kind == COMMAND_HISTORY &&
+         strcmp(h_read_def.name, "read") == 0 && h_read_def.values[0] == 0.0f &&
+         h_read_def.values[1] == 6.0f);
+  const Command h_read_slice = Command_Parse("history read 12 4");
+  assert(h_read_slice.kind == COMMAND_HISTORY &&
+         strcmp(h_read_slice.name, "read") == 0 &&
+         h_read_slice.values[0] == 12.0f && h_read_slice.values[1] == 4.0f);
+  const Command h_read_max = Command_Parse("history read 0 6");
+  assert(h_read_max.kind == COMMAND_HISTORY &&
+         strcmp(h_read_max.name, "read") == 0 && h_read_max.values[0] == 0.0f &&
+         h_read_max.values[1] == 6.0f);
+  const char* bad_history[] = {
+      "history",          "history clear",    "history status 1",
+      "history read",     "history read -1",  "history read 0 0",
+      "history read 0 7", "history read 1.5", "history read 0 2 3",
+      "history read abc",
+  };
+  for (unsigned i = 0; i < sizeof(bad_history) / sizeof(bad_history[0]); ++i) {
+    assert(Command_Parse(bad_history[i]).kind == COMMAND_INVALID);
+  }
   return 0;
 }

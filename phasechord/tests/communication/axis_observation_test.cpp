@@ -134,7 +134,7 @@ void TestInfo() {
                   "hz\":4294967295,") != std::string::npos);
   Check(json.find("\"board_uid\":\"ffffffffffffffffffffffff\"") !=
         std::string::npos);
-#if PHASECHORD_CONTROL_PROFILE
+#if PHASECHORD_CONTROL_PROFILE || PHASECHORD_CONTROL_HISTORY
   Check(json.find("\"build_type\":\"Debug-diagnostic\"") != std::string::npos);
 #else
   Check(json.find("\"build_type\":\"Debug\"") != std::string::npos);
@@ -142,7 +142,8 @@ void TestInfo() {
   Check(json.find(
             "\"pwm_latch_mode\":\"same_valley\",\"pwm_latch_offset_ticks\":0,"
             "\"pwm_cutoff_offset_ticks\":0,") != std::string::npos);
-  Check(json.find("\"encoder_async\":false,\"audio\":false}\n") !=
+  Check(json.find("\"control_profile\":false,\"control_history\":false,"
+                  "\"encoder_async\":false,\"audio\":false}\n") !=
         std::string::npos);
   Check(static_cast<unsigned>(AxisState::kOpenLoop) == 7 &&
         static_cast<unsigned>(AxisState::kImpedance) == 8 &&
@@ -169,6 +170,7 @@ void TestInfo() {
   distinct.cordic_blocking_read = true;
   distinct.cordic_precision_cycles = 5;
   distinct.control_profile = true;
+  distinct.control_history = true;
   distinct.encoder_async = true;
   distinct.audio = true;
   Check(FormatAxisInfoReply(distinct, reply, sizeof(reply)));
@@ -178,12 +180,12 @@ void TestInfo() {
             reply,
             "\"pwm_latch_mode\":\"next_peak\",\"pwm_latch_offset_ticks\":8075,"
             "\"pwm_cutoff_offset_ticks\":7719,") != nullptr);
-  Check(std::strstr(
-            reply,
-            "\"defer_position_outer\":true,\"cache_modulation\":false,"
-            "\"cordic_blocking_read\":true,\"cordic_precision_cycles\":5,"
-            "\"control_profile\":true,\"encoder_async\":true,\"audio\":true}"
-            "\n") != nullptr);
+  Check(
+      std::strstr(reply,
+                  "\"defer_position_outer\":true,\"cache_modulation\":false,"
+                  "\"cordic_blocking_read\":true,\"cordic_precision_cycles\":5,"
+                  "\"control_profile\":true,\"control_history\":true,"
+                  "\"encoder_async\":true,\"audio\":true}\n") != nullptr);
   std::printf("info max reply bytes=%zu (including newline, excluding NUL)\n",
               json.size());
 }
@@ -394,6 +396,120 @@ void TestCrashStatus() {
   Check(Axis_BuildRevision() != nullptr && Axis_BuildRevision()[0] != '\0');
   Check(Axis_BuildType() != nullptr && Axis_BuildType()[0] != '\0');
 }
+
+void TestHistoryReplies() {
+  char reply[kConsoleReplyCapacity];
+  Check(FormatHistoryStatusReply(nullptr, reply, sizeof(reply)));
+  Check(std::string(reply) == "{\"ok\":true,\"enabled\":false}\n");
+
+  ControlHistory_Status status{};
+  status.capacity = CONTROL_HISTORY_CAPACITY;
+  status.tick_hz = 170000000u;
+  status.count = 24u;
+  status.total_written = 60u;
+  status.dropped = 36u;
+  status.generation = 3u;
+  status.freeze_cycle = 99u;
+  status.freeze_tick = std::numeric_limits<std::uint32_t>::max();
+  status.crc32 = 0x1234abcdu;
+  status.min_deadline_margin_ticks = 312u;
+  status.freeze_axis_fault = 4u;
+  status.freeze_board_fault = 2u;
+  status.frozen = true;
+  status.has_committed_margin = true;
+  Check(FormatHistoryStatusReply(&status, reply, sizeof(reply)));
+  const std::string status_json(reply);
+  Check(
+      status_json ==
+      "{\"ok\":true,\"enabled\":true,\"capacity\":24,\"tick_hz\":170000000,"
+      "\"count\":24,\"total_written\":60,\"dropped\":36,\"frozen\":true,"
+      "\"freeze_axis_fault\":4,\"freeze_board_fault\":2,\"freeze_cycle\":99,"
+      "\"freeze_tick\":4294967295,\"generation\":3,\"min_deadline_margin\":312,"
+      "\"crc32\":\"0x1234abcd\","
+      "\"fields\":[\"cycle\",\"tick\",\"encoder\",\"deadline_margin\","
+      "\"state\",\"axis_fault\",\"board_fault\",\"flags\","
+      "\"ia\",\"ib\",\"id\",\"iq\",\"iq_ref\",\"vd\",\"vq\",\"vel\"]}\n");
+
+  char guarded[kConsoleReplyCapacity + 2];
+  for (std::size_t cap = 0; cap <= status_json.size() + 1; ++cap) {
+    std::memset(guarded, '#', sizeof(guarded));
+    const bool ok = FormatHistoryStatusReply(&status, guarded + 1, cap);
+    Check(ok == (cap == status_json.size() + 1));
+    Check(guarded[0] == '#' && guarded[cap + 1] == '#');
+    if (ok) {
+      Check(std::strcmp(guarded + 1, status_json.c_str()) == 0);
+    } else if (cap) {
+      Check(guarded[1] == '\0');
+    }
+  }
+
+  /* 最坏 6 条满字段页回复须严密控制在 1536 字节缓冲以内并验证容量边界。 */
+  ControlHistory_Page worst{};
+  worst.offset = 18u;
+  worst.count = CONTROL_HISTORY_MAX_READ_COUNT;
+  worst.total = CONTROL_HISTORY_CAPACITY;
+  worst.total_written = std::numeric_limits<std::uint32_t>::max();
+  worst.generation = std::numeric_limits<std::uint32_t>::max();
+  worst.frozen = true;
+  for (auto& s : worst.samples) {
+    s.cycle = std::numeric_limits<std::uint32_t>::max();
+    s.tick = std::numeric_limits<std::uint32_t>::max();
+    s.encoder_raw = std::numeric_limits<std::uint16_t>::max();
+    s.deadline_margin_ticks = std::numeric_limits<std::uint16_t>::max();
+    s.state = 255u;
+    s.axis_fault = 255u;
+    s.board_fault = 255u;
+    s.flags = 255u;
+    s.ia_a = s.ib_a = s.id_a = s.iq_a = -1.234567e-10f;
+    s.iq_target_a = s.vd_v = s.vq_v = s.velocity_turns_s = -1.234567e-10f;
+  }
+  Check(FormatHistoryReadReply(&worst, reply, sizeof(reply)));
+  const std::string worst_json(reply);
+  Check(worst_json.size() < kConsoleReplyCapacity);
+  std::printf("history worst page bytes=%zu (limit=%zu)\n", worst_json.size(),
+              kConsoleReplyCapacity);
+  std::memset(guarded, '#', sizeof(guarded));
+  Check(!FormatHistoryReadReply(&worst, guarded + 1, worst_json.size()));
+  Check(guarded[0] == '#' && guarded[1] == '\0' &&
+        guarded[worst_json.size() + 1] == '#');
+  Check(FormatHistoryReadReply(&worst, guarded + 1, worst_json.size() + 1));
+  Check(std::strcmp(guarded + 1, worst_json.c_str()) == 0);
+
+  /* 验证非有限浮点与负零不会破坏合法 JSON 格式。 */
+  ControlHistory_Page nonfinite{};
+  nonfinite.count = 1u;
+  nonfinite.total = 1u;
+  nonfinite.total_written = 1u;
+  auto& nf = nonfinite.samples[0];
+  nf.cycle = 7u;
+  nf.tick = 8500u;
+  nf.ia_a = std::numeric_limits<float>::quiet_NaN();
+  nf.ib_a = std::numeric_limits<float>::infinity();
+  nf.id_a = -std::numeric_limits<float>::infinity();
+  nf.iq_a = -0.0f;
+  nf.iq_target_a = 1.5f;
+  nf.vd_v = std::numeric_limits<float>::quiet_NaN();
+  nf.vq_v = -0.0f;
+  nf.velocity_turns_s = 0.0f;
+  Check(FormatHistoryReadReply(&nonfinite, reply, sizeof(reply)));
+  const std::string nf_json(reply);
+  Check(nf_json.find("nan") == std::string::npos &&
+        nf_json.find("NaN") == std::string::npos &&
+        nf_json.find("inf") == std::string::npos &&
+        nf_json.find("Inf") == std::string::npos &&
+        nf_json.find("-0") == std::string::npos);
+  Check(nf_json.find("[7,8500,0,0,0,0,0,0,null,null,null,0,1.5,null,0,0]") !=
+        std::string::npos);
+
+  /* 验证空指针与越界 count 被拒绝且清空输出。 */
+  std::memset(reply, '#', sizeof(reply));
+  Check(!FormatHistoryReadReply(nullptr, reply, sizeof(reply)));
+  Check(reply[0] == '\0');
+  nonfinite.count = CONTROL_HISTORY_MAX_READ_COUNT + 1u;
+  std::memset(reply, '#', sizeof(reply));
+  Check(!FormatHistoryReadReply(&nonfinite, reply, sizeof(reply)));
+  Check(reply[0] == '\0');
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -410,6 +526,7 @@ int main(int argc, char** argv) {
     TestCalibrationStatus();
     TestTimingStatus();
     TestCrashStatus();
+    TestHistoryReplies();
   } else if (!std::strcmp(name, "info")) {
     TestInfo();
   } else if (!std::strcmp(name, "capacity")) {

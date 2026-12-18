@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "board/control_history.h"
 #include "board/control_profile.h"
 #include "board/crash_record.h"
 #include "board/g431_io.h"
@@ -38,6 +39,7 @@ struct AxisInfo {
   std::uint32_t pwm_latch_offset_ticks = 0, pwm_cutoff_offset_ticks = 0;
   bool defer_position_outer = false, cache_modulation = false;
   bool cordic_blocking_read = false, control_profile = false;
+  bool control_history = false;
   std::uint32_t cordic_precision_cycles = 6;
   bool encoder_async = false;
   bool audio = false;
@@ -76,6 +78,17 @@ bool FormatTimingStatusReply(const ControlProfile_Snapshot* stats, char* reply,
  * snapshot 须来自已拷贝的快照；reply 的前提和失败行为同 FormatAxisInfoReply。
  */
 bool FormatCrashStatusReply(const CrashSnapshot& snapshot, char* reply,
+                            std::size_t capacity);
+/** 拼装 history status 的摘要或未启用应答。
+ * status 为空时输出 enabled=false；reply 的前提与失败行为同
+ * FormatAxisInfoReply。
+ */
+bool FormatHistoryStatusReply(const ControlHistory_Status* status, char* reply,
+                              std::size_t capacity);
+/** 拼装 history read 的样本页 JSON 应答；非有限浮点输出 null。
+ * page 须非空且 count 不超过 CONTROL_HISTORY_MAX_READ_COUNT；
+ * 参数无效或 reply 容量不足时清空 reply 并返回 false。 */
+bool FormatHistoryReadReply(const ControlHistory_Page* page, char* reply,
                             std::size_t capacity);
 }  // namespace phasechord
 

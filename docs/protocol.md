@@ -14,6 +14,7 @@ USART1 使用 921600 baud、8N1（启用 8 字节硬件 FIFO，配合 512 字节
 | --- | --- |
 | `help`、`info`、`status` | 查看命令、固件信息或运行状态，含锁存的首个故障现场。 |
 | `timing status`、`timing reset` | 只读查询诊断分段 DWT 最大值，或在 IDLE、关桥且未 armed 时清零统计。关闭分段计时的构建查询返回 `enabled=false`，复位返回 `timing_disabled`。详见[计时口径](fast-loop-experiments.md#分段计时)。 |
+| `history status`、`history read <偏移> [条数]`、`history reset` | 在诊断构建中只读查询控制历史摘要（容量、时基、首故障冻结信息、已提交最小截止余量及整窗 CRC32）、按最旧下标 0 分页读取（单次默认/上限 6 条）或仅在 IDLE、关桥且未 armed 时清空重置；未启用时 `status` 返回 `enabled=false`，`read`/`reset` 返回 `history_disabled`。详见[短时控制历史](fast-loop-experiments.md#短时控制历史)。 |
 | `crash status`、`crash clear` | 只读查询或清除保存在 `.noinit` RAM 中的跨复位异常记录（`ram_only=true`，不承诺断电保留）。有效时返回异常类型 `kind`、`pc`/`lr`/`xpsr`/`sp`/`exc_return`、故障寄存器（`cfsr`/`hfsr`/`dfsr`/`mmfar`/`bfar`/`afsr`/`shcsr`）、`bdtr_before`/`bdtr_after`/`outputs_disabled` 关桥证据、复位原因（`pin`/`soft`/`iwdg`/`wwdg`/`obl` 保留 RAM，`bor`/`lpwr` 复位自动作废）及固件身份 `build_revision`/`build_type`。 |
 | `ready <动作>` | 查询 `open_loop`、`current`、`position`、`impedance`、`pwm`、`tone`、`audio`、`r`、`l`、`commutation`、`encoder` 或 `cogging` 的就绪状态，返回 `ready` 和首个阻塞原因 `reason`。`ready open_loop` 不要求编码器及 R/L/换相标定，仅要求停机空闲、电压模式采样与门极故障正常。 |
 | `zero` | 在 IDLE 且实际零电流时启动三相零偏采集。每相取 128 个连续有效点，C 相在无无效样本时约需 128 ms。 |
@@ -53,7 +54,7 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 | `build_type` | 构建类型，如 `Debug`、`Release` 或带分段计时的 `Release-diagnostic`。 |
 | `pwm_latch_mode` | `same_valley` 或 `next_peak`，表示本构建的 CCR 锁存边沿。 |
 | `pwm_latch_offset_ticks`、`pwm_cutoff_offset_ticks` | 采样捕获到锁存、提交截止点的 TIM2 ticks；未成功配置时为 0。 |
-| `defer_position_outer`、`cache_modulation`、`cordic_blocking_read`、`control_profile` | 本构建的外环后置、调制系数缓存、CORDIC 直接阻塞读和分段计时开关，布尔值。 |
+| `defer_position_outer`、`cache_modulation`、`cordic_blocking_read`、`control_profile`、`control_history` | 本构建的外环后置、调制系数缓存、CORDIC 直接阻塞读、分段计时与短时控制历史开关，布尔值。 |
 | `encoder_async` | 本构建的编码器预取开关，布尔值，默认 `true`。本拍实际使用的采集方式见 `status.encoder_prefetched`。 |
 | `audio` | 本构建的音频功能总开关（对应 `PHASECHORD_AUDIO`），布尔值，默认 `true`；为 `false` 时单音、提示音序列、`CAN_TONE` 与实时音频流全部编译裁剪。固件未省略该字段；旧版固件省略该字段时上位机按 `true` 处理。 |
 | `cordic_precision_cycles` | CORDIC 精度周期数，5 或 6。 |

@@ -25,7 +25,7 @@
 | --- | --- | --- |
 | `motor/` | 轴入口与状态机、伺服、位置估计和电机校准 | `tests/motor/` |
 | `config/` | 配置格式、传输暂存及板上 Flash 访问 | `tests/config/` |
-| `board/` | STM32G431 采集、PWM 时序、临界区和分段计时 | `tests/board/` |
+| `board/` | STM32G431 采集、PWM 时序、临界区、分段计时、跨复位异常与短时控制历史 | `tests/board/` |
 | `communication/` | UART 命令、串口收发及 CAN 协议与传输 | `tests/communication/` |
 | `trace/` | 历史固件串口录波帧格式及 CRC 兼容定义；当前固件不采集或发送录波 | 工作台 `desktop/tests/wave/` |
 
