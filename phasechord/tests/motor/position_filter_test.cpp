@@ -223,6 +223,120 @@ void TestMonotonicBrakingIdentity() {
   Near(pos, kGoal, 1e-5f);
 }
 
+void TestSpeedLimitAndBoundaryTransitions() {
+  // 1. 非法限速输入返回全零输出且 settled=false。
+  for (const float bad_limit : {-1.0f, std::numeric_limits<float>::quiet_NaN(),
+                                std::numeric_limits<float>::infinity()}) {
+    const auto out =
+        PositionInputFilter::Step(0.5f, 0.0f, 5.0f, 0.001f, bad_limit);
+    assert(out.delta_turns == 0.0f && out.velocity_turns_s == 0.0f &&
+           out.acceleration_turns_s2 == 0.0f && !out.settled);
+  }
+
+  // 2. Codex 反例工况：1 turn / 5 Hz / max_speed = 0.25 turns/s，
+  // 峰值与巡航速度均受限于 0.25 turns/s 且零超调停稳。
+  {
+    double pos = 0.0;
+    float vel = 0.0f;
+    float peak_vel = 0.0f;
+    float cruise_accel = 1.0f;
+    bool settled = false;
+    for (int k = 0; k < 6000 && !settled; ++k) {
+      const auto out = PositionInputFilter::Step(static_cast<float>(1.0 - pos),
+                                                 vel, 5.0f, 0.001f, 0.25f);
+      pos += out.delta_turns;
+      vel = out.velocity_turns_s;
+      settled = out.settled;
+      assert(vel >= -1e-6f && vel <= 0.25f + 1e-6f);
+      assert(pos <= 1.0 + 1e-5);
+      peak_vel = std::max(peak_vel, vel);
+      if (k == 2000) {
+        cruise_accel = std::abs(out.acceleration_turns_s2);
+      }
+    }
+    assert(settled);
+    Near(peak_vel, 0.25f, 1e-4f);
+    assert(cruise_accel < 1e-3f);
+    Near(static_cast<float>(pos), 1.0f, 1e-5f);
+    Near(vel, 0.0f, 1e-5f);
+  }
+
+  // 3. 负向阶跃与不均匀大步长掉帧下仍严格限速、零超调并稳定收敛。
+  {
+    const float dts[] = {0.003f, 0.011f, 0.002f, 0.018f, 0.004f};
+    double pos = 0.0;
+    float vel = 0.0f;
+    bool settled = false;
+    for (int loop = 0; loop < 1000 && !settled; ++loop) {
+      for (float dt : dts) {
+        const auto out = PositionInputFilter::Step(
+            static_cast<float>(-1.0 - pos), vel, 50.0f, dt, 0.25f);
+        pos += out.delta_turns;
+        vel = out.velocity_turns_s;
+        settled = out.settled;
+        assert(vel >= -0.25f - 1e-6f && vel <= 1e-6f);
+        assert(pos >= -1.0 - 1e-5 && pos <= 1e-5);
+        if (settled) {
+          break;
+        }
+      }
+    }
+    assert(settled);
+    Near(static_cast<float>(pos), -1.0f, 1e-5f);
+  }
+
+  // 4. 运动中反向切换目标（v0 = -0.25 -> rem =
+  // +1.0）：平滑跨零并受正负限速约束。
+  {
+    double pos = 0.0;
+    float vel = -0.25f;
+    float peak_pos_vel = 0.0f;
+    bool settled = false;
+    for (int k = 0; k < 6000 && !settled; ++k) {
+      const auto out = PositionInputFilter::Step(static_cast<float>(1.0 - pos),
+                                                 vel, 10.0f, 0.001f, 0.25f);
+      pos += out.delta_turns;
+      vel = out.velocity_turns_s;
+      settled = out.settled;
+      assert(vel >= -0.25f - 1e-6f && vel <= 0.25f + 1e-6f);
+      assert(pos <= 1.0 + 1e-5);
+      peak_pos_vel = std::max(peak_pos_vel, vel);
+    }
+    assert(settled);
+    Near(peak_pos_vel, 0.25f, 1e-4f);
+  }
+
+  // 5. 高初速切入（v0 = 5.0 -> 0.25）：单调减速并零超调停稳。
+  {
+    double pos = 0.0;
+    float vel = 5.0f;
+    bool settled = false;
+    for (int k = 0; k < 6000 && !settled; ++k) {
+      const auto out = PositionInputFilter::Step(static_cast<float>(1.0 - pos),
+                                                 vel, 10.0f, 0.001f, 0.25f);
+      pos += out.delta_turns;
+      assert(out.velocity_turns_s <= vel + 1e-5f);
+      vel = out.velocity_turns_s;
+      settled = out.settled;
+      assert(pos <= 1.0 + 1e-5);
+    }
+    assert(settled);
+    Near(static_cast<float>(pos), 1.0f, 1e-5f);
+  }
+
+  // 6. 小位移位于线性区（|rem| < 2*vmax/ω）时与无限速分支结果完全一致。
+  {
+    const auto unlimited =
+        PositionInputFilter::Step(0.2f, 0.0f, 5.0f, 0.001f, 0.0f);
+    const auto capped =
+        PositionInputFilter::Step(0.2f, 0.0f, 5.0f, 0.001f, 25.0f);
+    assert(unlimited.delta_turns == capped.delta_turns &&
+           unlimited.velocity_turns_s == capped.velocity_turns_s &&
+           unlimited.acceleration_turns_s2 == capped.acceleration_turns_s2 &&
+           unlimited.settled == capped.settled);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -231,5 +345,6 @@ int main() {
   TestRampLag();
   TestVariableDtAndDropouts();
   TestMonotonicBrakingIdentity();
+  TestSpeedLimitAndBoundaryTransitions();
   return 0;
 }

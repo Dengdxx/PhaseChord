@@ -3861,6 +3861,85 @@ void TestPositionInputFilterClosedLoopAndHandoffs() {
            "restarted axis has clean zero ref velocity");
     }
   }
+
+  // 4. 大位移启用 position_filter_hz 时严格遵守 trajectory_velocity_turns_s。
+  for (const auto mode :
+       {AxisConfig::kOuterLoopCascade, AxisConfig::kOuterLoopCombined}) {
+    AxisConfig cap_cfg = MotorConfig();
+    cap_cfg.outer_loop_mode = mode;
+    cap_cfg.bus_voltage_v = 24.0f;
+    cap_cfg.pole_pairs = 2;
+    cap_cfg.torque_constant_nm_per_a = 0.5f;
+    cap_cfg.current_limit_a = 10.0f;
+    cap_cfg.trip_current_a = 12.0f;
+    cap_cfg.torque_limit_nm = 3.0f;
+    cap_cfg.pll_filter_hz = 250.0f;
+    cap_cfg.velocity_limit_turns_s = 30.0f;
+    cap_cfg.trajectory_velocity_turns_s = 0.25f;
+    cap_cfg.trajectory_accel_turns_s2 = 0.0f;
+    cap_cfg.position_filter_hz = 5.0f;
+    cap_cfg.inertia_kg_m2 = 2.0e-4f;
+    cap_cfg.following_position_turns = 0.1f;
+    cap_cfg.following_timeout_ms = 200u;
+    if (mode == AxisConfig::kOuterLoopCombined) {
+      cap_cfg.position_kp = 10.0f;
+      cap_cfg.position_kd = 0.25f;
+    } else {
+      cap_cfg.cascade_position_kp = 20.0f;
+      cap_cfg.velocity_kp = 0.12f;
+      cap_cfg.velocity_ki = 0.8f;
+    }
+
+    AxisFixture cap(cap_cfg);
+    for (int i = 0; i < 20; ++i) {
+      Check(Off(cap.Step()), "speed-capped filter warmup keeps bridge off");
+    }
+    Check(cap.Request(AxisRequestKind::kSetPositionReference, 0.0f),
+          "set zero reference for speed-capped filtered move");
+    Check(cap.Request(AxisRequestKind::kStartPosition),
+          "start position for speed-capped filtered move");
+    cap.Enable();
+    Check(cap.Request(AxisRequestKind::kMove, 1.0f),
+          "command 1.0 turn move under 0.25 turns/s filter cap");
+
+    double rotor_turns = 0.0;
+    double rotor_vel = 0.0;
+    double iq_actual = 0.0;
+    float peak_ref_vel = 0.0f;
+    float max_turns = 0.0f;
+    const double dt = cap.sample.pwm_dt;
+    for (unsigned step = 0; step < 96000; ++step) {
+      const double elec_rad = rotor_turns * cap_cfg.pole_pairs * kTwoPi;
+      const double i_alpha = -iq_actual * std::sin(elec_rad);
+      const double i_beta = iq_actual * std::cos(elec_rad);
+      cap.SetCurrent(
+          static_cast<float>(i_alpha),
+          static_cast<float>(0.5 * (std::sqrt(3.0) * i_beta - i_alpha)));
+      cap.sample.encoder_raw =
+          static_cast<uint16_t>(std::lround(rotor_turns * kCounts)) &
+          (kCounts - 1);
+      Check(cap.Step().commit, "speed-capped filtered move keeps committing");
+      const auto& st = cap.axis.status();
+      Check(st.fault == AxisFault::kNone,
+            "speed-capped filtered move avoids following faults");
+      Check(
+          std::abs(st.reference_velocity_turns_s) <= 0.25f + 1e-5f,
+          "filtered move reference speed respects trajectory_velocity_turns_s");
+      peak_ref_vel =
+          std::max(peak_ref_vel, std::abs(st.reference_velocity_turns_s));
+      iq_actual = st.current.iq_target_a;
+      const double torque = iq_actual * cap_cfg.torque_constant_nm_per_a -
+                            0.001 * (rotor_vel * kTwoPi);
+      const double accel = torque / (cap_cfg.inertia_kg_m2 * kTwoPi);
+      rotor_vel += accel * dt;
+      rotor_turns += rotor_vel * dt;
+      max_turns = std::max(max_turns, static_cast<float>(rotor_turns));
+    }
+    Check(peak_ref_vel > 0.24f, "filtered move reaches cruise speed cap");
+    Check(max_turns <= 1.01f, "speed-capped filtered move avoids overshoot");
+    Near(static_cast<float>(rotor_turns), 1.0f, 0.01f,
+         "speed-capped filtered move settles cleanly to 1.0 turn");
+  }
 }
 
 void TestAsymmetricTrajectoryDeceleration() {

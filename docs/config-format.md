@@ -36,7 +36,7 @@
 | 64–67 | `outer_loop_mode` (`uint32`)、`cascade_position_kp`、`velocity_kp`、`velocity_ki` | 外环模式 `0` 为单外环，`1` 为串联外环且是默认值。后三项分别为位置比例增益 s⁻¹、速度比例增益 N·m/(rev/s)、速度积分增益 N·m/rev，默认均为 0。 |
 | 68 | `velocity_integral_limit_nm` | 串联速度积分上限（N·m），默认 0。设为 0 时沿用力矩上限，大于 0 时取它与力矩上限中较小者（v4 新增）。 |
 | 69 | `can_fd` (`uint32`) | CAN 模式开关：`0` 为经典 CAN 2.0（1 Mbit/s，不支持阻抗帧），`1` 为 ISO CAN FD + BRS（1M/5M），默认 `1`（v5 新增）。 |
-| 70 | `position_filter_hz` | 二阶位置输入滤波带宽（Hz），范围 `0–200`，默认 `0`。设为正值时对 `move` 启用临界阻尼二阶参考滤波，按实际外环 dt 输出连续位置、速度与有限加速度（不承诺 jerk 有界；v6 新增）。 |
+| 70 | `position_filter_hz` | 二阶位置输入滤波带宽（Hz），范围 `0–200`，默认 `0`。设为正值时对 `move` 启用临界阻尼二阶参考滤波，按实际外环 dt 输出连续位置、速度与有限加速度（不承诺 jerk 有界；若 `trajectory_velocity_turns_s > 0` 则同时限制巡航与峰值参考速度；v6 新增）。 |
 | 71 | `trajectory_decel_turns_s2` | 独立轨迹减速度（圈/s²），范围 `0–100000`，默认 `0`（沿用 `trajectory_accel_turns_s2`）。启用轨迹时用于制动距离、`ref stop` 制动及每拍减速约束；回馈吸收能力由台架单独保证（v7 新增）。 |
 
 轨迹、跟随误差、软限位和前馈默认关闭。应用配置会重建估计器，原有机械参考随之失效。[设置软限位与机械参考](bringup.md#使用运动限位)

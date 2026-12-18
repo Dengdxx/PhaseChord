@@ -681,7 +681,7 @@ void AxisController::UpdateReference(float dt) {
   if (PositionFilterEnabled()) {
     const auto filtered = PositionInputFilter::Step(
         goal_.Difference(target_), status_.reference_velocity_turns_s,
-        config_.position_filter_hz, dt);
+        config_.position_filter_hz, dt, config_.trajectory_velocity_turns_s);
     target_.Advance(filtered.delta_turns);
     status_.reference_velocity_turns_s = filtered.velocity_turns_s;
     status_.reference_acceleration_turns_s2 = filtered.acceleration_turns_s2;
