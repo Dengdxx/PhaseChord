@@ -41,15 +41,15 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 修改试转、历史固件录波兼容、离线解析或波形显示后，从仓库根目录运行相关测试。支持精简串口推流的固件在试转时按 200 Hz 发送遥测。依赖快环波形的 CLI 试验检查仍按外测判据补充示波器证据。`workbench_gui_wave` 在 Qt 离屏环境打开 **波形分析** 页并截图。[工作台测试定义](../desktop/CMakeLists.txt)、[精简串口遥测推流](protocol.md#精简串口遥测推流)
 
 ```powershell
-ctest --test-dir desktop/build/desktop -R '^(guide_spin|wave_data|wave_export|wave_plot|wave_analysis|wave_xy_plot|wave_page|wave_render_fallback|wave_render_startup_budget|native_bench|workbench_gui_wave)$' --output-on-failure --no-tests=error
+ctest --test-dir desktop/build/desktop -R '^(guide_spin|wave_data|wave_export|wave_plot|wave_analysis|wave_xy_plot|wave_page|native_bench|workbench_gui_wave)$' --output-on-failure --no-tests=error
 ```
 
 | 改动范围 | CTest 名称 | 检查内容 |
 | --- | --- | --- |
 | 波形数据和界面 | `wave_data`、`wave_export`、`wave_plot`、`wave_analysis`、`wave_xy_plot`、`wave_page`、`workbench_gui_wave` | 实时帧解码、缓存回看、录波读写、时基和测量、X–Y 配对、直方计数和 FFT 频点及幅值 |
-| 波形绘制 | `wave_plot`、`wave_render_fallback`、`wave_render_startup_budget`（后两项为 Windows） | 实时窗刷新保留手动纵轴设置，按单位及自定义分组键（`trackGroup`）分轨显示，游标与样点测量，密集曲线的峰谷、断线和虚线，慢帧触发的自动减点及缩放恢复，原生 OpenGL 失败后的栅格绘制，以及基线子进程初始化预算 |
-| 自定义配色与页面入口 | `appearance`、`workbench_gui_appearance`、`workbench_gui_tone`、`workbench_gui_guide`、`wave_plot` | 外观页入口、色轮、色阶、配色保存、音频页与设备调试页离屏截图入口及换色后的波形视图 |
-| 窗口布局与响应式 | `workbench_layout`、`spin_control_render`、`workbench_layout_performance` | 主窗口自适应断点与页面布局切换、浅深主题数值步进按钮像素及交互缩放耗时预算 |
+| 波形绘制 | `wave_plot`、`wave_analysis`、`wave_xy_plot`、`wave_page` | 实时窗刷新保留手动纵轴设置，按单位及自定义分组键（`trackGroup`）分轨显示，游标与样点测量，密集曲线的峰谷、断线和虚线，`QSGGeometryNode` 合批绘制与离屏 `Software` 光栅回退（`DrawDenseSolidRaster` + `DrawRasterPolyline`） |
+| 自定义配色与页面入口 | `appearance`、`workbench_gui_appearance`、`workbench_gui_tone`、`workbench_gui_guide`、`wave_plot` | 外观页入口、色轮、`ThemeManager` 色阶、配色保存、音频页与设备调试页离屏截图入口及换色后的波形视图 |
+| 窗口布局与响应式 | `workbench_layout`、`workbench_layout_performance` | 主窗口自适应断点与页面布局切换、QML 无警告加载、交互缩放与切页刷新耗时预算 |
 | 音频处理与发声页面 | `audio_processor`、`tone_controller`、`tone_page`、`workbench_gui_tone` | WAV 及流式 `0xFFFFFFFF` 管道头解析、`.m4a`（Windows Media Foundation / Linux `libav` / `ffmpeg` 回退）解码及损坏 `.m4a` 拒绝、单声道化与带限 sinc 重采样（含 PWM 对齐 20 kHz）、HPF/RL 预加重与有界电流环带宽低架补偿/LPF、采样峰值预视限幅、单音/双音失真、通带/阻带、曲内动态和短素材/极端采样率边界回归、IMA-ADPCM/TPDF+噪声整形 PCM8/无损 PCM16 分包、`@` 水位限流、串口 921600 baud 带宽预检与写队列背压、预检和逐通道预算共享、后台异步预处理与取消/缓存复用、流式播放起停及掉线锁未知、失联状态恢复、页面控件锁定、宽窄布局、CAN 禁用提示与离屏截图布局 |
 | CLI 和台架流程 | `workbench_cli`、`native_bench`、`bench_stages`、`bench_trial_*`、`cli_regressions`、`can_isotp`、`gui_proxy` | 命令入口、模拟串口与 CAN、ISO-TP 管理通道、GUI 本机 IPC 代理（`--via-gui`）、P0 至 P6 兼容流程、单项动作、`audio-stream`（`--dry-run`、CAN 拒绝、`--sample-hz pwm`、ADPCM/PCM8/PCM16、带宽预检、串口 `!` / `@` 推流回环与 `doctor --for audio`）、停机和异常处理 |
 | 调试单步接口 | `commissioning` | 单步接口的模拟结果、板卡 UID 与参数核对、校准取消及失联处理 |
@@ -101,7 +101,7 @@ ctest --test-dir desktop/build/desktop -V -R '^(workbench_layout_performance|dev
 
 #### 百万点实时帧预算
 
-在配置好的 Windows Desktop Release 构建目录中编译性能工具。从仓库根目录运行以下命令，使用 Qt 离屏栅格后端。第一组使用 1100 × 720 窗口，显示一个锯齿信号和两个恒定信号。第二组使用 1920 × 1080 窗口，三个通道逐点满幅翻转。[测量程序](../desktop/tools/measure_live_frame.cpp)
+在配置好的 Windows Desktop Release 构建目录中编译性能工具（可复用 `Desktop Release` 静态目录 `build/release` 或 CI 使用的动态 Release 检查目录 `build/release-check`）。从仓库根目录运行以下命令，程序在 `-platform offscreen` 下于 `QGuiApplication` 构造前切换至 `QSGRendererInterface::Software` 光栅后端（窗口实机运行使用 Qt RHI `D3D11`/`OpenGL` `QSGGeometryNode` 三角网格合批）。第一组使用 1100 × 720 窗口，显示一个锯齿信号和两个恒定信号。第二组使用 1920 × 1080 窗口，三个通道逐点满幅翻转。[测量程序](../desktop/tools/measure_live_frame.cpp)
 
 ```powershell
 cmake --build desktop/build/release --target measure_live_frame
@@ -109,7 +109,7 @@ cmake --build desktop/build/release --target measure_live_frame
 ./desktop/build/release/measure_live_frame.exe --switching -platform offscreen
 ```
 
-两组均先填满 5 秒时窗，每通道 100 万点，随后连续测量 120 帧，每帧追加 6,666 个样本。工具核对滚动时窗已前进且 Qwt 已实际绘图，分别输出收样、刷新与绘制、收样至绘制完成的耗时。首次满窗绘制单列。首次满窗或后续任一帧的刷新与绘制超过 33 ms 时退出码为 2。使用同一机器对比中位数、95 分位和最大值。
+两组均先填满 5 秒时窗，每通道 100 万点，随后连续测量 120 帧，每帧追加 6,666 个样本。工具停止后台自动定时器，同步调用 `WaveViewModel::flushLiveRefresh()` 并等待 `QQuickWindow::afterRendering`/`frameSwapped`，核对滚动时窗已前进、场景图已完成绘制且原始 100 万样本仍完整可读，分别输出收样、刷新与绘制、收样至绘制完成的耗时。首次满窗绘制单列。首次满窗或后续任一帧的刷新与绘制超过 33 ms 时退出码为 2。使用同一机器对比中位数、95 分位和最大值。
 
 ### 用模型录波检查波形图
 
@@ -117,11 +117,7 @@ cmake --build desktop/build/release --target measure_live_frame
 2. 在 **分析** 中选 **频谱**，将 **FFT 点数** 设为 32。保持整段时间窗，应看到频率轴及幅值曲线。切换到 **直方图**，调整 **分箱数**，检查计数分布是否随设置变化。
 3. 在 **横轴** 中选 **Id 电流**，保留 **Iq 电流** 作为可见通道。双击同一 X–Y 分图中的两个样点，检查 ΔX 和 ΔY，随后切回 **时间轴**，检查原时轴上的两轮波形。
 
-试转曲线保留显示窗口内收到的样点，并将轨内读数与曲线合并重绘。`guide_spin` 检查节流刷新后的末样点及推流状态，`wave_plot` 检查实时窗更新、游标和测量。[试转回归](../desktop/tests/hardware_guide/guide_spin_test.cpp)、[波形回归](../desktop/tests/wave/wave_plot_test.cpp)
-
-离屏测试和 `--screenshot` 使用栅格画布。Windows 上的 `wave_render_fallback` 先确认原生 OpenGL 能绘制，再强制使用 D3D11 合成，检查画布回退到栅格后能绘制波形和读取游标。环境无法使用原生 OpenGL 时，该测试跳过；CTest 的 `Skipped` 不代表回退路径已验证。Windows GUI 日志会写入 stderr，失败时记录画布、绘制状态、基线进程耗时和游标读数。[回退测试](../desktop/tests/wave/wave_render_test.cpp)
-
-基线子进程最多等待 15 秒，每次绘制轮询最多等待 5 秒，CTest 用 35 秒覆盖完整流程。`wave_render_startup_budget` 单独模拟子进程耗时 6 秒初始化，不需要原生 OpenGL，验证父进程不会过早终止正常子进程。这些时限为 Qt、驱动和事件循环初始化留出预算，不是性能合格阈值。测量 GPU 绘制性能时，另行记录点数、通道数和绘制耗时。[测试注册](../desktop/CMakeLists.txt)、[绘图后端](../desktop/src/wave/wave_render.cpp)
+试转曲线保留显示窗口内收到的样点，并将轨内读数与曲线合并重绘。`guide_spin` 检查节流刷新后的末样点及推流状态，`wave_plot` 检查实时窗更新、游标和测量。改写 `desktop/qml/` 后可单独运行 `cmake --build desktop/build/desktop --target workbench_qml_qmllint` 确认 QML 静态检查零警告。[试转回归](../desktop/tests/hardware_guide/guide_spin_test.cpp)、[波形回归](../desktop/tests/wave/wave_plot_test.cpp)、[绘图工具](../desktop/src/wave/gpu_plot_utils.cpp)
 
 ## 维护录波演示
 

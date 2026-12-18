@@ -2,7 +2,7 @@
 
 本页记录 [Issue 24](https://github.com/Dengdxx/PhaseChord/issues/24) 的实现、同条件对照和尚未完成的验收。各切片独立提交；勾选软件项表示行为回归和对应主机测量已完成，不表示板卡时序验收通过。
 
-实施起点为 `474e249`；各切片比较自身改动前后的同条件产物。桌面测量环境为 Linux AArch64、GCC 11.4、Qt 6.12.0、Qwt 6.3.0，`Release`、`PHASECHORD_RELEASE=OFF`；画布使用 Qt offscreen 栅格后端。固件使用 ATfE 23.1.0 Release；主机回归按仓库规定使用 Debug。并行构建会影响耗时，重复工作计数与耗时分别记录。
+实施起点为 `474e249`；各切片比较自身改动前后的同条件产物。Issue 24 历史基线测量环境为 Linux AArch64、GCC 11.4、Qt 6.12.0、Qwt 6.3.0，`Release`、`PHASECHORD_RELEASE=OFF`；画布使用 Qt offscreen 栅格后端。固件使用 ATfE 23.1.0 Release；主机回归按仓库规定使用 Debug。后续 Issue 32 已将上位机迁移至 Qt 6.12.0 Qt Quick + Qt RHI（`QSGGeometryNode` 与软件栅格回退），并行构建会影响耗时，重复工作计数与耗时分别记录。
 
 ## 条目状态
 
@@ -70,15 +70,29 @@ D04 已撤回，不计入 24 项。用户确认暂时没有台架，先完成软
 - XY 行为：[wave_xy_plot_test.cpp](../desktop/tests/wave/wave_xy_plot_test.cpp)、[wave_page_test.cpp](../desktop/tests/wave/wave_page_test.cpp)。
 - CSV 行为：[native_bench_test.cpp](../desktop/tests/cli/native_bench_test.cpp)、[wave_data_test.cpp](../desktop/tests/wave/wave_data_test.cpp)，以及 `identify_mechanics`、`cli_regressions`。
 - 停机预览：[guide_spin_test.cpp](../desktop/tests/hardware_guide/guide_spin_test.cpp)，分项入口 `guide_spin_test --idle-preview -platform offscreen`。
-- 游标行为与测量：[wave_plot_test.cpp](../desktop/tests/wave/wave_plot_test.cpp)、[measure_cursor_readouts.cpp](../desktop/tools/measure_cursor_readouts.cpp)。构建 `measure_cursor_readouts` 后用 `-platform offscreen` 运行。
+- 游标行为与测量：[wave_plot_test.cpp](../desktop/tests/wave/wave_plot_test.cpp)、[gpu_wave_plot_item.cpp](../desktop/src/wave/gpu_wave_plot_item.cpp)、[measure_live_frame.cpp](../desktop/tools/measure_live_frame.cpp)。构建 `measure_live_frame` 后用 `-platform offscreen` 运行可复测百万点实时帧预算。
 - 音频快照与录波时基：[tone_controller_test.cpp](../desktop/tests/tone/tone_controller_test.cpp)、[tone_page_test.cpp](../desktop/tests/tone/tone_page_test.cpp)、[wave_page_test.cpp](../desktop/tests/wave/wave_page_test.cpp)。
 - 分析缓存与主题：[wave_analysis_test.cpp](../desktop/tests/wave/wave_analysis_test.cpp)；板图 DPR、翻面与像素对照：[hardware_guide_test.cpp](../desktop/tests/hardware_guide/hardware_guide_test.cpp)。
 - 运行窗口：[guide_spin_test.cpp](../desktop/tests/hardware_guide/guide_spin_test.cpp)，分项入口 `guide_spin_test --live-window -platform offscreen`；统计与导出：[cli_regression_test.cpp](../desktop/tests/cli/cli_regression_test.cpp)。
 - 参考曲线与位置推进：[reference_curve_test.cpp](../phasechord/tests/motor/reference_curve_test.cpp)、[axis_controller_test.cpp](../phasechord/tests/motor/axis_controller_test.cpp)，包括配置重用、解析导数、连续性、浮点异常检查，以及 `Position::Advance` 逐位对照与无轨迹每拍推进。
 - 推流快照：[axis_stream_test.cpp](../phasechord/tests/communication/axis_stream_test.cpp)，覆盖编码等价、跨拍与半字撕裂重试、优先级 0 故障补读和真实 MOE 读取；`--benchmark` 可重现主机采集对照。
-- 原型对照：[measure_prototype_metrics.cjs](../desktop/tools/measure_prototype_metrics.cjs)。准备基线两个 JS 文件后，将目录作为首个参数；需可用的 Playwright 和 Chromium。`PHASECHORD_CHROMIUM` 可指定浏览器路径。
+- QML 静态检查与布局回归：`workbench_qml_qmllint` 目标与 [workbench_layout_test.cpp](../desktop/tests/shell/workbench_layout_test.cpp)。
 - 格式工具：[check_format_test.py](../tools/tests/check_format_test.py)、[format_base_test.py](../tools/tests/format_base_test.py)。
 
-复跑固件主机 Debug 全部 31 项回归、ATfE Release（默认峰值锁存）的[快环 ELF 检查](../phasechord/tools/check_fast_loop.py)以及工具单测 17/17 均通过；仅修改自有 `axis_stream.hpp` 与 `wave_plot.hpp` 的增量重编译检查通过。ELF 检查只能证明链接与调用约束，不能证明实际提交余量。时序、采样、保护和 Flash 掉电验收按[实板验证](hardware-validation.md)由用户执行。
+复跑固件主机 Debug 全部 31 项回归、ATfE Release（默认峰值锁存）的[快环 ELF 检查](../phasechord/tools/check_fast_loop.py)以及工具单测 17/17 均通过；仅修改自有 `axis_stream.hpp` 与上位机 [cli.hpp](../desktop/src/cli/cli.hpp) 的增量重编译检查通过。ELF 检查只能证明链接与调用约束，不能证明实际提交余量。时序、采样、保护和 Flash 掉电验收按[实板验证](hardware-validation.md)由用户执行。
 
-桌面全量回归为 52/54。`guide_spin` 和 `workbench_layout` 在干净 `bb98c50` 基线同样失败，分别涉及默认试转窗口和宽屏阻抗页布局；本机 Microsoft YaHei UI 回退为其他字体。停机预览、运行窗口、分析缓存、CSV 回归和板图（含 1.75 DPR 与多尺寸）分项验证通过，未改布局或弱化断言。完整布局验收仍待可复现的目标字体与显示环境。
+Issue 24 阶段桌面全量回归为 52/54。`guide_spin` 和 `workbench_layout` 在干净 `bb98c50` 基线同样失败，分别涉及默认试转窗口和宽屏阻抗页布局；本机 Microsoft YaHei UI 回退为其他字体。停机预览、运行窗口、分析缓存、CSV 回归和板图（含 1.75 DPR 与多尺寸）分项验证通过，未改布局或弱化断言。
+
+## Issue 32 Qt Quick + RHI 架构迁移与实测
+
+[Issue 32](https://github.com/Dengdxx/PhaseChord/issues/32) 将上位机从 Qt Widgets / Qwt / QSS / HTML 原型全量迁移为 Qt 6.12.0 Qt Quick（QML + Qt RHI `QSGGeometryNode` 场景图 + `Software` 栅格回退），保持相同 LGPLv3 Qt 模块边界（`qtbase`、`qtdeclarative`、`qtserialport`、`qtserialbus`）：
+
+- **百万点实时帧基准（Windows Release，`measure_live_frame`，1,000,000 历史样点，`batch=6666`，120 帧）**：
+  - 原生 GPU（`api=D3D11`，默认窗口 `1100x720`，`switching=0`，连续 3 轮）：`first-full-frame = 8.467..8.915 ms`，`refresh and paint: p50 = 5.089..5.254 ms / p95 = 6.333..6.729 ms / max = 6.700..14.340 ms`，`ingest through paint: p50 = 16.924..17.303 ms / p95 = 18.448..18.959 ms / max = 19.463..28.031 ms`。
+  - 原生 GPU（`api=D3D11`，全屏双源切换 `2240x1051`，`switching=1`）：`first-full-frame = 11.197 ms`，`refresh and paint: p50 = 8.267 ms / p95 = 10.101 ms / max = 11.786 ms`，`ingest through paint: p50 = 20.203 ms / p95 = 22.290 ms / max = 23.561 ms`。
+  - 软件栅格回退（`-platform offscreen`，`api=Software`，默认窗口 `1100x720`，`switching=0`）：`first-full-frame = 6.946 ms`，`refresh and paint: p50 = 10.545 ms / p95 = 11.904 ms / max = 12.402 ms`，`ingest through paint: p50 = 22.929 ms / p95 = 24.437 ms / max = 25.552 ms`。
+  - 软件栅格回退（`-platform offscreen`，`api=Software`，全屏双源切换 `1920x1080`，`switching=1`）：`first-full-frame = 12.934 ms`，`refresh and paint: p50 = 14.738 ms / p95 = 16.332 ms / max = 18.738 ms`，`ingest through paint: p50 = 27.069 ms / p95 = 29.207 ms / max = 31.147 ms`。
+- **整窗交互性能探针（Windows Release，`workbench_layout_test --performance`，均 0 条 QML 警告）**：
+  - Software offscreen（3 轮）：`startup-construct: construct = 142..148 ms / ready = 216..220 ms`、`read-only-refresh: 33..35 ms`、`wave-channel-toggle: 13..14 ms`、`spin-button-clicks: 12 ms`、`spin-slider-drag: 15 ms`、`other-tabs-first-open: 82..84 ms`、`all-tabs-roundtrip: 1..2 ms`、`appearance-wheel-drag: 7..9 ms`。
+  - 原生 GPU（D3D11）：`startup-construct: construct = 721 ms / ready = 851 ms`、`read-only-refresh: 94 ms`、`wave-channel-toggle: 15 ms`、`spin-button-clicks: 17 ms`、`spin-slider-drag: 60 ms`、`other-tabs-first-open: 121 ms`、`all-tabs-roundtrip: 22 ms`、`appearance-wheel-drag: 33 ms`。
+- **Release 专项与门禁回归**：Release `guide_spin_test --idle-preview` / `--live-window`（`-platform offscreen`）及 `phasechord --cli list` / `--gui wave --screenshot` 均通过；Windows `Desktop Debug` 53 项 CTest、`workbench_qml_qmllint`、`build/release-check`（`PHASECHORD_RELEASE=OFF`、`BUILD_TESTING=OFF`）下仅修改 [cli.hpp](../desktop/src/cli/cli.hpp) 的 `check-incremental-build.py` 检查及 `tools/tests` 17 项工具单测均通过（跳过 1 项环境条件用例）。

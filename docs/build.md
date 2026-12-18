@@ -145,7 +145,7 @@ Windows 将用户设置保存在 `HKEY_CURRENT_USER\Software\PhaseChord\Workbenc
 
 工作台使用 CMake 3.25 或更高版本、Ninja 和 Python 3。Linux x86-64 还需要 C++ 编译器、`make` 和 Qt 所需的系统开发库。Ubuntu 24.04 的依赖安装命令见 [CI 工作流](../.github/workflows/ci.yml)。
 
-配置时，CMake 查找 Qt 6.12.0。Windows x64 MSVC 和 Linux x86-64 缺少该版本时，CMake 会下载并校验动态 Qt SDK。默认在首次构建时下载并校验 Qwt 6.3.0 源码，再用 Qt SDK 中的 `qmake` 构建同配置的动态库。下载的依赖缓存在 `desktop/build/desktop/_deps/`。[Qt SDK 配置](../desktop/cmake/QtSdk.cmake)、[Qwt 构建配置](../desktop/cmake/BuildQwt.cmake)
+配置时，CMake 查找 Qt 6.12.0。Windows x64 MSVC 和 Linux x86-64 缺少该版本时，CMake 会从官方镜像下载并校验动态 Qt SDK（仅包含 `qtbase`、`qtdeclarative`、`qtserialport`、`qtserialbus`，严格遵循 LGPLv3 边界）。下载的依赖缓存在构建目录的 `_deps/qt-6.12.0/`。[Qt SDK 配置](../desktop/cmake/QtSdk.cmake)
 
 Qt SDK 下载遇到传输超时时最多重试两次，下载成功并通过 SHA256 校验后才解包。其他下载错误、重试耗尽或校验不符会立即终止配置，不写入 SDK 完成标记。若旧版本的失败配置留下不完整缓存，清理所用构建目录内的 `_deps/qt-6.12.0/` 自动下载缓存，再用 `--fresh` 重新配置；不要删除自行指定的 Qt 安装目录。
 
@@ -163,9 +163,9 @@ Pop-Location
 ctest --test-dir desktop/build/desktop --output-on-failure --no-tests=error
 ```
 
-要使用本机的 Qt SDK，在配置命令中指定 `-DCMAKE_PREFIX_PATH=QT_SDK_DIR` 或 `-DQt6_DIR=QT_CONFIG_DIR`。将 `QT_SDK_DIR` 替换为 SDK 根目录，`QT_CONFIG_DIR` 替换为 `Qt6Config.cmake` 所在目录。SDK 需包含 `OpenGLWidgets` 模块以构建波形画布。更换 SDK 时可加 `--fresh` 重新配置。已有用同一 Qt SDK 和编译器构建的 Qwt 6.3.0 时，可传入 `-DQwt_ROOT=QWT_INSTALL_DIR`。Windows 上的 Qwt 安装目录应包含头文件、导入库和 DLL。[工作台依赖](../desktop/CMakeLists.txt)
+要使用本机的 Qt SDK，在配置命令中指定 `-DCMAKE_PREFIX_PATH=QT_SDK_DIR` 或 `-DQt6_DIR=QT_CONFIG_DIR`。将 `QT_SDK_DIR` 替换为 SDK 根目录，`QT_CONFIG_DIR` 替换为 `Qt6Config.cmake` 所在目录。SDK 需包含 `Gui`、`Qml`、`Quick`、`QuickControls2`、`QuickControls2Basic`、`QuickLayouts`、`QuickShapes`、`QuickDialogs2`、`SerialPort`、`SerialBus` 与 `Network` 组件。更换 SDK 时可加 `--fresh` 重新配置。修改 `desktop/qml/` 后可构建 `--target workbench_qml_qmllint` 运行 QML 静态检查。[工作台依赖](../desktop/CMakeLists.txt)
 
-Windows 动态开发版链接完成后，CMake 把同配置的 Qwt DLL 复制到程序目录，再调用所用 Qt SDK 的 `windeployqt` 部署 Qt DLL 和 Windows 平台插件。启用测试时也部署离屏插件。可在本机双击构建目录里的 `phasechord.exe`，或直接运行：
+Windows 动态开发版链接完成后，CMake 调用所用 Qt SDK 的 `windeployqt --qmldir desktop/qml` 部署 QML 运行时、Qt DLL 和 Windows 平台插件；启用测试时也部署离屏插件（`qoffscreen`）。可在本机双击构建目录里的 `phasechord.exe`，或直接运行：
 
 ```powershell
 ./desktop/build/desktop/phasechord.exe --gui wave
@@ -175,7 +175,7 @@ Windows 动态开发版链接完成后，CMake 把同配置的 Qwt DLL 复制到
 
 ### 构建发布版
 
-发布构建使用 `desktop/build/release/`。Windows 在 VS Code 中选择 `Desktop Release` 后直接配置和构建。首次配置会用 Git 获取 Qt 源码，构建并安装静态 SDK 到 `desktop/build/qt-static/install`。后续配置复用该 SDK。如果已有静态 SDK，可以用 `CMAKE_PREFIX_PATH` 指定安装目录。
+发布构建使用 `desktop/build/release/`。Windows 在 VS Code 中选择 `Desktop Release` 后直接配置和构建。首次配置会从官方仓库浅克隆 Qt 6.12.0 的 `qtbase`、`qtdeclarative`、`qtserialport` 和 `qtserialbus` 子模块，构建并安装静态 SDK 到 `desktop/build/qt-static/install`。后续配置复用该 SDK。如果已有 `-static -static-runtime` 静态 SDK，可以用 `CMAKE_PREFIX_PATH` 指定安装目录。
 
 从命令行构建时，在仓库根目录的 x64 Visual Studio 开发者 PowerShell 中运行：
 
@@ -195,7 +195,7 @@ python desktop/tools/check-incremental-build.py --build-dir desktop/build/releas
 
 检查指定的真实 `bench_cli/cli.cpp` 对象是否依赖 `cli.hpp`，确认基线已最新，再仅临时修改该自有头文件，要求 Ninja 自动重编译并继续记录正确依赖。成功或失败都会恢复头文件字节和 mtime；执行时不要同时编译或编辑该头文件。完整编译输出保存在构建目录的 `logs/incremental-build.log`。没有头文件依赖的生成源允许通过，检查不要求所有对象的依赖数非零。[检查实现](../desktop/tools/check-incremental-build.py)、[实际编译反例](../desktop/tests/cmake/incremental_build_test.py)
 
-Linux 发布版使用 LLVM 23（Clang、LLD 和 LLVM 归档工具），工作台及随构建编译的 Qwt 使用 Full LTO，预编译 Qt SDK 保持动态链接。安装[发布工作流使用的工具链和系统依赖](../.github/workflows/release.yml)后，从仓库根目录运行。若 `build/release/` 曾使用其他编译器配置，首次配置时加 `--fresh`。
+Linux 发布版使用 LLVM 23（Clang、LLD 和 LLVM 归档工具）并对工作台启用 Full LTO，预编译 Qt SDK 保持动态链接。安装[发布工作流使用的工具链和系统依赖](../.github/workflows/release.yml)后，从仓库根目录运行。若 `build/release/` 曾使用其他编译器配置，首次配置时加 `--fresh`。
 
 ```sh
 cd desktop
@@ -203,7 +203,7 @@ cmake --preset 'Desktop Release'
 cmake --build --preset 'Desktop Release'
 ```
 
-取用 `desktop/build/release/phasechord-linux-x86_64.AppImage`，不要单独分发构建目录中的 ELF。Linux 发布版使用预编译 Qt SDK；若指定 `Qwt_ROOT`，还需在该目录放置 Qwt 的 `COPYING` 文件。
+取用 `desktop/build/release/phasechord-linux-x86_64.AppImage`，不要单独分发构建目录中的 ELF；`packaging/appimage.sh` 会自动收集并打包依赖的 Qt 共享库、QML 模块和平台/串口总线插件（含 PeakCAN 插件）。
 
 只需要上位机发布产物时，在私有仓库手动运行 GitHub Actions 的 `Release` 工作流，从运行记录下载 Windows EXE 和 Linux AppImage。手动运行不创建 GitHub Release。
 

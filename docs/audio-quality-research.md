@@ -39,7 +39,7 @@
 
 **空闲发声仍使用电流PI。** `audio start`从idle进入时，`ResetDrive`清零Iq目标，复制由实际配置构建的`startup_servo_`，进入`kTone`并设置`ServoMode::kCurrent`；该对象没有音频专用低带宽，d/q增益仍按配置R/L与`current_bandwidth_hz`生成。每拍使用编码器估计的电角度执行`StepCurrent`，音频作q或d电压前馈；不运行位置外环，也不叠加齿槽补偿。因此当前问题包括“零Iq目标下的电流反馈如何改变注入”，不能将空闲发声理解成开环绕组电压播放。[axis_controller.cpp](../phasechord/src/motor/axis_controller.cpp#L30-L33)，30–33、144–157、1169–1186、1682–1724、1734–1736 行。
 
-GUI 可选 16/12/10/8 kHz；固件协议接受 `4000..pwm_hz`，这两个范围不同。默认 PWM 为 20 kHz 时，16 kHz 流仍会经历固件第二次采样率变换。[tone_page.cpp](../desktop/src/tone/tone_page.cpp#L560-L563)，560–563 行；[协议](protocol.md#音频注入)，95 行。
+GUI 可选与 PWM 同步或 20/16/12/10/8 kHz；固件协议接受 `4000..pwm_hz`，这两个范围不同。默认 PWM 为 20 kHz 时，16 kHz 等流仍会经历固件第二次采样率变换。[tone_view_model.cpp](../desktop/src/tone/tone_view_model.cpp#L60) 与 [TonePage.qml](../desktop/qml/pages/TonePage.qml#L749-L760)；[协议](protocol.md#音频注入)，95 行。
 
 GUI/CLI将同一个`min_hz`同时用于DSP高通和固件纹波预算的最低估计频率；它不是独立的音色旋钮。后续若降低高通或扩展低频，必须同步核算纹波/持续预算，不能让实际低频内容仍按较高`min_hz`估计。默认180 Hz高通、20 kHz PWM下5 kHz低通构成当前主要频带约束，5 kHz是二阶低通的截止点，不是硬频率墙。[GUI参数传递](../desktop/src/tone/tone_controller.cpp#L538-L566)，538–566 行；[CLI参数传递](../desktop/src/cli/cli.cpp#L824-L835)，824–835、884–888 行；[DSP低通](https://github.com/Dengdxx/PhaseChord/blob/ef8837aefc281716866f17353fc1fb337a86bade/desktop/src/audio/audio_processor.cpp#L790-L794)，790–794 行。
 

@@ -40,35 +40,35 @@
 
 ## 工作台
 
-自有源码在 [`desktop/src/`](../desktop/src/)。`main.cpp` 是程序入口，其余文件按功能归组：
+自有源码在 [`desktop/src/`](../desktop/src/)，Qt Quick 视图层在 [`desktop/qml/`](../desktop/qml/)（`Main.qml`、`components/` 与 `pages/`，通过 `qt_add_qml_module` 编译为 `PhaseChord` 静态 QML 模块 `workbench_qml`）。`main.cpp` 是程序入口，其余 C++ 源码按功能归组：
 
 | 源码目录 | 职责 | 对应测试 |
 | --- | --- | --- |
-| `appearance/` | 配色、颜色选择器和外观页；颜色定义片段贴近实现 | `tests/appearance/` |
-| `wave/` | 录波数据、实时帧解析、导出、绘制与分析页 | `tests/wave/` |
+| `appearance/` | 配色、对比度检查、`ThemeManager` 与 HSB 色轮图元（`color_wheel_item`） | `tests/appearance/` |
+| `wave/` | 录波解析、导出、分块极值抽取（`wave_math`）、视图模型（`WaveViewModel`）及 Qt RHI / 软件回退图元（`gpu_*_item`、`gpu_plot_utils`） | `tests/wave/` |
 | `device/` | GUI 的串口 / CAN 会话、ISO-TP 与本机代理服务器 | `tests/device/` |
-| `commissioning/` | 校零与测阻任务及向导面板 | `tests/commissioning/` |
-| `hardware_guide/` | 任务目录、只读板图引导页、标定校准/试转/排查面板及执行桥接 | `tests/hardware_guide/` |
-| `motor_profile/` | 电机手册档案库的数据模型、导入导出与主导航页签 | `tests/motor_profile/` |
-| `tone/` | 电机音频注入控制器与界面页 | `tests/tone/` |
+| `commissioning/` | 校零与测阻任务及向导逻辑 | `tests/commissioning/` |
+| `hardware_guide/` | 任务目录、ARGB32RLE 板图/表曲线场景图图元（`guide_pcb_item`、`guide_table_curve_item`）、标定/试转/排查视图模型及执行桥接 | `tests/hardware_guide/` |
+| `motor_profile/` | 电机手册档案库的数据模型与 `MotorProfileViewModel` | `tests/motor_profile/` |
+| `tone/` | 电机音频注入控制器与 `ToneViewModel` | `tests/tone/` |
 | `cli/` | 命令入口、配置工作流、台架阶段和机械辨识 | `tests/cli/` |
-| `shell/` | 窗口框架、自适应标签、数值控件与布局测试 | `tests/shell/` |
+| `shell/` | `WorkbenchApp` 主视图模型、Windows 无边框辅助（`WinFramelessHelper`）与布局/性能回归 | `tests/shell/` |
 
-配置记录样本只服务 CLI 测试，放在 `tests/cli/fixtures/`。测试仍在 [`desktop/CMakeLists.txt`](../desktop/CMakeLists.txt) 注册。
+配置记录样本只服务 CLI 测试，放在 `tests/cli/fixtures/`。测试与 `workbench_qml_qmllint` 检查目标在 [`desktop/CMakeLists.txt`](../desktop/CMakeLists.txt) 注册。
 
 运行资源与源码、文档配图分开：
 
-- `assets/appearance/`：QSS 和 XPM；`assets/workbench.manifest`：Windows 程序清单。
+- `qml/`：`PhaseChord` QML 页面、公共组件（`PcButton`、`PcSpinField`、`PcWavePlot`、`PcDialog` 等）与全局主题入口。
+- `assets/workbench.manifest`：Windows 程序清单（DPI 感知与公共控件清单）。
 - `assets/wave/`：程序内置的模型录波 CSV。
 - `assets/hardware_guide/`：任务目录、症状导航配置、原测点配置、元件对应表和板图 PNG。
 - `assets/bench/`：程序内置的中文诊断提示。
 - `assets/motor_profiles/`：内置电机手册原始档案 JSON。
 - `examples/`：可复制修改的台架配置示例；程序也嵌入同一份示例。
-- `prototype/workbench.html`：独立可运行的工作台交互与响应式原型，复用 `assets/hardware_guide/` 板图，不参与构建或打包。
 
-磁盘目录不决定 Qt 资源 URI。CMake 的资源别名保留 `:/art/…`、`:/wave-demo.csv`、`:/hardware-guide/assets/…`、`:/ready-hints.zh.json` 和 `:/bench-profile.example.json` 等现有路径。调整素材位置时同步资源清单，不改这些运行时引用。
+磁盘目录不决定 Qt 资源 URI。CMake 的资源别名保留 `:/wave-demo.csv`、`:/hardware-guide/assets/…`、`:/ready-hints.zh.json`、`:/bench-profile.example.json` 以及 `qt_add_qml_module` 嵌入的 QML 资源路径。调整素材位置时同步资源清单，不改这些运行时引用。
 
-`cmake/` 和 `superbuild/` 保留 CMake 组织约定，`packaging/` 集中维护发布打包脚本与发行元数据。`tools/` 保存 MSVC 编码入口、头文件增量检查及候选固件复测；真实构建夹具位于 `tests/cmake/`，复测模拟位于 `tests/tools/`。Qt SDK 和 Qwt 由构建配置下载到 `build/`，不复制进源码目录。[构建和部署工作台](build.md#构建和部署工作台)
+`cmake/` 保留 MSVC 环境探测与 Qt 6.12.0 SDK 获取/静态编译配置，`packaging/` 集中维护发布打包脚本与发行元数据（Linux AppImage 与 Windows 静态包校验）。`tools/` 保存 MSVC 编码入口、头文件增量检查及候选固件复测；真实构建夹具位于 `tests/cmake/`，复测模拟位于 `tests/tools/`。动态 Qt SDK 由构建配置下载到构建目录 `_deps/`，静态 Qt SDK 安装到 `build/qt-static/`，不复制进源码目录。[构建和部署工作台](build.md#构建和部署工作台)
 
 ## 生成素材的维护源
 

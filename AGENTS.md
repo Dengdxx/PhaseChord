@@ -3,7 +3,7 @@
 ## 仓库结构
 
 - `phasechord/` 存放基于 STM32G431 的 FOC 电机控制固件。自有源码在 `src/`，按 `motor/`、`config/`、`board/`、`communication/` 和 `trace/` 归组；主机测试在 `tests/` 下对应模块中，烧录工具在 `tools/`。`Core/` 和 `Drivers/` 保留 CubeMX 目录约定。手工修改 `Core/` 文件时，将改动放在 `USER CODE` 区块内，以便重新生成时保留。
-- `desktop/` 包含 Qt 工作台和命令行工具。源码在 `src/` 下按功能归组，CLI 在 `src/cli/`，测试在 `tests/` 下对应模块中。运行时样式、诊断提示和模型录波在 `assets/`，台架配置示例在 `examples/`。改动上位机界面时，先在 `desktop/prototype/workbench.html` 验证布局比例与交互并获确认，再同步到 Qt 实现。
+- `desktop/` 包含 Qt 6.12 Qt Quick（QML + Qt RHI 场景图）工作台和同一程序的命令行工具。`qml/` 存放界面入口、公共组件和各功能页面，`src/` 按域模型、ViewModel 和场景图图元归组（CLI 在 `src/cli/`），测试在 `tests/` 下对应模块中。运行时图片与配置在 `assets/`，台架配置示例在 `examples/`。改动 QML 界面或新增接口后须通过 `workbench_qml_qmllint` 检查及对应 CTest 回归。
 - `hardware/` 保存板卡工程源文件；维护文档在 `docs/`，文档图片和原理图阅读版在 `docs/artifacts/`。目录职责与生成文件约束见[仓库结构](docs/repository-structure.md)。
 
 ## 构建与运行
