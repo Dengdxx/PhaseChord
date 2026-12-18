@@ -106,7 +106,7 @@ Item {
             // 打开基线 + 下拉菜单
             RowLayout {
                 visible: root.viewModel.isPlayback
-                spacing: 0
+                spacing: 3
                 PcButton {
                     objectName: "waveOpenBaseline"
                     theme: root.theme
@@ -128,7 +128,7 @@ Item {
             // 叠加候选 + 下拉菜单
             RowLayout {
                 visible: root.viewModel.isPlayback
-                spacing: 0
+                spacing: 3
                 PcButton {
                     objectName: "waveOpenCandidate"
                     theme: root.theme
@@ -559,6 +559,7 @@ Item {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         clip: true
+                        bottomMargin: 6
                         boundsBehavior: Flickable.StopAtBounds
                         model: root.viewModel.channelItems
                         T.ScrollBar.vertical: T.ScrollBar {}

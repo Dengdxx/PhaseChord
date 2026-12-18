@@ -59,7 +59,7 @@ ColumnLayout {
         id: tracksCol
         Layout.fillWidth: true
         Layout.fillHeight: true
-        spacing: root.controller.compact ? 4 : 8
+        spacing: root.controller.compact ? 6 : 10
         visible: root.controller.trackCount > 0
 
         Repeater {
@@ -85,7 +85,7 @@ ColumnLayout {
                             required property var modelData
                             x: 0
                             width: yAxisStrip.width - 4
-                            y: Math.max(0, Math.min(yAxisStrip.height - height, (1.0 - Number(modelData.ratio)) * yAxisStrip.height - height / 2))
+                            y: Math.max(2, Math.min(yAxisStrip.height - height - 2, (1.0 - Number(modelData.ratio)) * yAxisStrip.height - height / 2))
                             text: String(modelData.label)
                             color: root.theme.mutedText
                             font.family: "Consolas"
@@ -197,11 +197,11 @@ ColumnLayout {
             spacing: 6
 
             Item {
-                Layout.preferredWidth: 64
+                Layout.preferredWidth: 58
                 implicitHeight: 20
                 Text {
                     anchors.right: parent.right
-                    anchors.rightMargin: 6
+                    anchors.rightMargin: 4
                     anchors.verticalCenter: parent.verticalCenter
                     text: root.controller.xUnitTitle
                     color: root.theme.mutedText
@@ -219,7 +219,7 @@ ColumnLayout {
                     delegate: Text {
                         id: xTickLbl
                         required property var modelData
-                        x: Math.max(0, Math.min(xAxisStrip.width - width, Number(modelData.ratio) * xAxisStrip.width - width / 2))
+                        x: Math.max(2, Math.min(xAxisStrip.width - width - 2, Number(modelData.ratio) * xAxisStrip.width - width / 2))
                         anchors.verticalCenter: parent.verticalCenter
                         text: String(modelData.label)
                         color: root.theme.mutedText
@@ -305,6 +305,8 @@ ColumnLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                T.ScrollBar.vertical: T.ScrollBar { policy: T.ScrollBar.AsNeeded }
                 model: root.controller.readouts
                 delegate: Rectangle {
                     id: rdRow

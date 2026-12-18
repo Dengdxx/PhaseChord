@@ -111,7 +111,7 @@ Rectangle {
         anchors.fill: parent
         anchors.leftMargin: root.underlineOnly ? 2 : 7
         anchors.rightMargin: root.showButtons ? 1 : (root.underlineOnly ? 2 : 6)
-        spacing: 2
+        spacing: 4
 
         T.TextField {
             id: input
@@ -120,7 +120,7 @@ Rectangle {
             enabled: root.enabled
             font.family: "Consolas"
             font.pixelSize: 15
-            horizontalAlignment: root.underlineOnly ? TextInput.AlignRight : TextInput.AlignLeft
+            horizontalAlignment: TextInput.AlignRight
             verticalAlignment: TextInput.AlignVCenter
             color: !root.enabled
                    ? root.theme.disabledText

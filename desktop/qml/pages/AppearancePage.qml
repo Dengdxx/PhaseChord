@@ -428,7 +428,6 @@ Item {
                     id: previewCard
                     objectName: "appearancePreviewRoot"
                     readonly property ThemeManager pTheme: root.model.previewTheme
-                    enabled: false
                     Layout.fillWidth: true
                     Layout.minimumWidth: 250
                     Layout.fillHeight: !scroll.stacked
@@ -456,6 +455,8 @@ Item {
                                 theme: previewCard.pTheme
                                 variant: "primary"
                                 text: "刷新状态"
+                                hoverEnabled: false
+                                focusPolicy: Qt.NoFocus
                             }
                         }
 
@@ -535,6 +536,14 @@ Item {
                                 controller: root.model.previewPlot
                             }
                         }
+                    }
+
+                    // 拦截交互以免预览控件被误触发，同时保持主按钮真实启用配色。
+                    MouseArea {
+                        anchors.fill: parent
+                        z: 10
+                        acceptedButtons: Qt.AllButtons
+                        onWheel: function(wheel): void { wheel.accepted = false }
                     }
                 }
             }

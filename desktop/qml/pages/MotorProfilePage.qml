@@ -214,9 +214,9 @@ Item {
                         objectName: "motorProfileList"
                         Accessible.name: "本机电机手册档案"
                         anchors.fill: parent
-                        anchors.margins: 6
+                        anchors.margins: 10
                         clip: true
-                        spacing: 4
+                        spacing: 6
                         model: root.viewModel.profiles
                         T.ScrollBar.vertical: T.ScrollBar {}
 
@@ -224,8 +224,12 @@ Item {
                             id: profItem
                             required property var modelData
                             readonly property bool active: String(profItem.modelData.id) === root.viewModel.activeProfileId
-                            width: profileList.width - 4
-                            implicitHeight: profCol.implicitHeight + 12
+                            width: profileList.width
+                            leftPadding: 10
+                            rightPadding: 10
+                            topPadding: 8
+                            bottomPadding: 8
+                            implicitHeight: profCol.implicitHeight + topPadding + bottomPadding
                             hoverEnabled: true
                             onClicked: root.viewModel.requestSelectProfile(String(profItem.modelData.id))
 
@@ -240,8 +244,7 @@ Item {
 
                             contentItem: ColumnLayout {
                                 id: profCol
-                                anchors.margins: 6
-                                spacing: 2
+                                spacing: 3
                                 Text {
                                     Layout.fillWidth: true
                                     text: String(profItem.modelData.name)

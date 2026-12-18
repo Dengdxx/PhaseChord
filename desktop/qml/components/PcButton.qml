@@ -17,9 +17,9 @@ T.Button {
     readonly property bool isGhost: variant === "ghost"
     readonly property bool isSelected: (checkable && checked) || activeState
 
-    implicitWidth: Math.max(variant === "miniSeg" || variant === "preset" ? 34 : 56, labelRow.implicitWidth + horizontalPadding * 2)
+    implicitWidth: Math.max(variant === "miniSeg" || variant === "preset" ? 36 : 60, labelRow.implicitWidth + leftPadding + rightPadding)
     implicitHeight: (variant === "miniSeg" || variant === "preset") ? 24 : (variant === "segment" ? 30 : 32)
-    leftPadding: (variant === "miniSeg" || variant === "preset") ? 7 : 12
+    leftPadding: (variant === "miniSeg" || variant === "preset") ? 8 : 12
     rightPadding: leftPadding
     topPadding: (variant === "miniSeg" || variant === "preset") ? 2 : 5
     bottomPadding: topPadding

@@ -249,7 +249,7 @@ Item {
                 contentSpacing: 0
                 Layout.fillWidth: root.narrow
                 Layout.preferredWidth: root.narrow ? -1 : Math.max(490, outerGrid.width * 0.45)
-                Layout.alignment: Qt.AlignTop
+                Layout.fillHeight: !root.narrow
 
                 cardContent: [
                     // 1. 控制模式栏
@@ -1671,6 +1671,11 @@ Item {
                                 onClicked: root.viewModel.openBenchDialog()
                             }
                         }
+                    },
+
+                    Item {
+                        visible: !root.narrow
+                        Layout.fillHeight: true
                     },
 
                     PcDivider { theme: root.theme; Layout.fillWidth: true },

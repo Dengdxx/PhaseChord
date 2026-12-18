@@ -14,9 +14,9 @@ Rectangle {
     implicitWidth: 120
     implicitHeight: 6
     radius: height / 2
-    color: theme.insetSurface
+    color: Qt.rgba(theme.panelLine.r, theme.panelLine.g, theme.panelLine.b, 0.35)
     border.width: height >= 6 ? 1 : 0
-    border.color: theme.panelLine
+    border.color: Qt.rgba(theme.controlLine.r, theme.controlLine.g, theme.controlLine.b, 0.65)
     clip: true
 
     Rectangle {

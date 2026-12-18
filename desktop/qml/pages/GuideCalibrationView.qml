@@ -168,7 +168,7 @@ Item {
                     headerVisible: false
                     padding: 12
                     Layout.fillWidth: root.narrow
-                    Layout.preferredWidth: root.narrow ? -1 : Math.max(220, Math.min(276, mainCol.width * 0.27))
+                    Layout.preferredWidth: root.narrow ? -1 : Math.max(250, Math.min(320, mainCol.width * 0.29))
                     Layout.alignment: Qt.AlignTop
 
                     cardContent: [
@@ -250,7 +250,7 @@ Item {
                                             color: itemEntry.selected ? root.theme.selectionText : root.theme.mutedText
                                             font.pixelSize: 12
                                             elide: Text.ElideRight
-                                            Layout.maximumWidth: 130
+                                            Layout.maximumWidth: 170
                                         }
                                     }
                                 }
