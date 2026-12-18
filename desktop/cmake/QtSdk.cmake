@@ -37,9 +37,10 @@ endfunction()
 function(phasechord_build_static_qt sdk_dir)
     file(MAKE_DIRECTORY "${sdk_dir}/src" "${sdk_dir}/build")
     file(LOCK "${sdk_dir}" DIRECTORY GUARD FUNCTION)
-    # CMake 在安装成功后生成清单。中断安装时，下一次配置继续准备 SDK。
+    # CMake 在安装成功后生成清单。中断安装或旧缓存缺少 Qt6Quick 时，下一次配置继续准备 SDK。
     if(EXISTS "${sdk_dir}/build/install_manifest.txt"
-       AND EXISTS "${sdk_dir}/install/lib/cmake/Qt6/Qt6Config.cmake")
+       AND EXISTS "${sdk_dir}/install/lib/cmake/Qt6/Qt6Config.cmake"
+       AND EXISTS "${sdk_dir}/install/lib/cmake/Qt6Quick/Qt6QuickConfig.cmake")
         return()
     endif()
 
@@ -55,6 +56,11 @@ function(phasechord_build_static_qt sdk_dir)
     execute_process(COMMAND ${qt_git} -c "remote.origin.url=${qt_repository}" submodule update
         --init --depth=1 --jobs 4 -- qtbase qtdeclarative qtserialport qtserialbus COMMAND_ERROR_IS_FATAL ANY)
 
+    if(EXISTS "${sdk_dir}/build/CMakeCache.txt"
+       AND NOT EXISTS "${sdk_dir}/install/lib/cmake/Qt6Quick/Qt6QuickConfig.cmake")
+        file(REMOVE "${sdk_dir}/build/CMakeCache.txt")
+    endif()
+
     execute_process(COMMAND ${phasechord_msvc_command} "${CMAKE_COMMAND}" -E env --
         "${sdk_dir}/src/configure.bat" -prefix "${sdk_dir}/install"
         -release -static -static-runtime -opensource -confirm-license -nomake examples -nomake tests -no-openssl
@@ -68,13 +74,19 @@ endfunction()
 
 # 先确定 Qt 的安装根，再由调用方按需加载组件。
 if(phasechord_static_qt)
+    set(qt_sdk_dir "${PROJECT_SOURCE_DIR}/build/qt-static")
     find_package(Qt6 ${phasechord_qt_version} EXACT CONFIG QUIET
         HINTS ${CMAKE_PREFIX_PATH} ENV CMAKE_PREFIX_PATH NO_DEFAULT_PATH)
-    if(NOT Qt6_FOUND)
-        set(qt_sdk_dir "${PROJECT_SOURCE_DIR}/build/qt-static")
-        phasechord_build_static_qt("${qt_sdk_dir}")
-        set(Qt6_DIR "${qt_sdk_dir}/install/lib/cmake/Qt6" CACHE PATH "Directory containing Qt6Config.cmake" FORCE)
+    if(Qt6_FOUND)
+        get_filename_component(qt_found_cmake_root "${Qt6_DIR}/.." ABSOLUTE)
+        get_filename_component(qt_static_cmake_root "${qt_sdk_dir}/install/lib/cmake" ABSOLUTE)
+        if(NOT qt_found_cmake_root STREQUAL qt_static_cmake_root
+           OR EXISTS "${qt_found_cmake_root}/Qt6Quick/Qt6QuickConfig.cmake")
+            return()
+        endif()
     endif()
+    phasechord_build_static_qt("${qt_sdk_dir}")
+    set(Qt6_DIR "${qt_sdk_dir}/install/lib/cmake/Qt6" CACHE PATH "Directory containing Qt6Config.cmake" FORCE)
     return()
 endif()
 find_package(Qt6 ${phasechord_qt_version} EXACT CONFIG QUIET)
