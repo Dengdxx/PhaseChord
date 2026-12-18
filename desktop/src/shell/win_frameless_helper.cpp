@@ -6,7 +6,9 @@
 #include "shell/win_frameless_helper.hpp"
 
 #include <QCoreApplication>
+#include <QEvent>
 #include <QGuiApplication>
+#include <QPlatformSurfaceEvent>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QtMath>
@@ -22,6 +24,9 @@ using namespace Qt::StringLiterals;
 WinFramelessHelper::WinFramelessHelper(QObject* parent) : QObject(parent) {}
 
 WinFramelessHelper::~WinFramelessHelper() {
+  if (window_) {
+    window_->removeEventFilter(this);
+  }
   if (filter_installed_) {
     if (auto* app = QCoreApplication::instance()) {
       app->removeNativeEventFilter(this);
@@ -43,14 +48,23 @@ bool WinFramelessHelper::maximized() const {
 }
 
 void WinFramelessHelper::attach(QQuickWindow* window) {
+  if (window_ == window) {
+    return;
+  }
+  if (window_) {
+    window_->removeEventFilter(this);
+  }
   window_ = window;
+  native_frame_ready_ = false;
   if (!window_) {
+    updateFrameInset();
     return;
   }
   if (usesIntegratedChrome()) {
     window_->setFlags(Qt::Window | Qt::FramelessWindowHint |
                       Qt::WindowSystemMenuHint | Qt::WindowMinimizeButtonHint |
                       Qt::WindowMaximizeButtonHint | Qt::WindowCloseButtonHint);
+    window_->installEventFilter(this);
     if (!filter_installed_) {
       if (auto* app = QCoreApplication::instance()) {
         app->installNativeEventFilter(this);
@@ -64,6 +78,9 @@ void WinFramelessHelper::attach(QQuickWindow* window) {
     });
     connect(window_, &QWindow::screenChanged, this,
             [this] { updateFrameInset(); });
+    if (window_->isVisible() && window_->handle()) {
+      applyNativeWindowStyle();
+    }
   }
   connect(window_, &QWindow::visibilityChanged, this, [this] {
     updateFrameInset();
@@ -115,14 +132,17 @@ void WinFramelessHelper::closeWindow() {
 
 void WinFramelessHelper::applyNativeWindowStyle() {
 #ifdef Q_OS_WIN
-  if (!window_ || !window_->handle() || !usesIntegratedChrome() ||
-      native_frame_ready_) {
+  if (!window_ || !window_->handle() || !usesIntegratedChrome()) {
+    return;
+  }
+  const auto hwnd = reinterpret_cast<HWND>(window_->winId());
+  const auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+  if (native_frame_ready_ && (style & WS_THICKFRAME) != 0) {
     return;
   }
   native_frame_ready_ = true;
-  const auto hwnd = reinterpret_cast<HWND>(window_->winId());
-  const auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-  // Qt 无边框标志负责客户区几何，补回系统管理缩放、最小/最大化所需的样式位。
+  // Qt
+  // 无边框标志负责客户区几何，补回系统管理窗口样式，确保原生圆角、描边与缩放就位。
   SetWindowLongPtrW(
       hwnd, GWL_STYLE,
       style | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX);
@@ -161,9 +181,9 @@ void WinFramelessHelper::updateFrameInset() {
       window_->visibility() != QWindow::FullScreen) {
     const auto hwnd = reinterpret_cast<HWND>(window_->winId());
     UINT thickness = 0;
-    if (SUCCEEDED(DwmGetWindowAttribute(hwnd,
-                                        DWMWA_VISIBLE_FRAME_BORDER_THICKNESS,
-                                        &thickness, sizeof(thickness)))) {
+    if (!IsZoomed(hwnd) && SUCCEEDED(DwmGetWindowAttribute(
+                               hwnd, DWMWA_VISIBLE_FRAME_BORDER_THICKNESS,
+                               &thickness, sizeof(thickness)))) {
       next_inset = qCeil((thickness + 1) / window_->devicePixelRatio());
     }
   }
@@ -172,6 +192,32 @@ void WinFramelessHelper::updateFrameInset() {
     frame_inset_ = next_inset;
     emit stateChanged();
   }
+}
+
+bool WinFramelessHelper::eventFilter(QObject* watched, QEvent* event) {
+  if (watched == window_ && event) {
+    switch (event->type()) {
+      case QEvent::Show:
+      case QEvent::Expose:
+        if (usesIntegratedChrome()) {
+          applyNativeWindowStyle();
+        }
+        break;
+      case QEvent::PlatformSurface:
+        if (static_cast<QPlatformSurfaceEvent*>(event)->surfaceEventType() ==
+            QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed) {
+          native_frame_ready_ = false;
+        }
+        break;
+      case QEvent::WindowStateChange:
+      case QEvent::DevicePixelRatioChange:
+        updateFrameInset();
+        break;
+      default:
+        break;
+    }
+  }
+  return QObject::eventFilter(watched, event);
 }
 
 void WinFramelessHelper::setMaximizeHoverPress(bool hovered, bool pressed) {
@@ -188,8 +234,7 @@ bool WinFramelessHelper::nativeEventFilter(const QByteArray& event_type,
 #ifdef Q_OS_WIN
   // 在 QWindow::create() 完成前 handle() 仍为空；若调用 winId() 会重入
   // CreateWindowEx 并触发 platformWindow 断言。
-  if (!window_ || !window_->handle() || !banner_ ||
-      event_type != "windows_generic_MSG") {
+  if (!window_ || !window_->handle() || event_type != "windows_generic_MSG") {
     return false;
   }
   const auto* event = static_cast<const MSG*>(message);
@@ -256,7 +301,7 @@ bool WinFramelessHelper::nativeEventFilter(const QByteArray& event_type,
       const qreal scale = window_->devicePixelRatio();
       const QPointF scene_pos(point.x / scale, point.y / scale);
       *result = HTCLIENT;
-      if (!fullscreen && banner_->isVisible()) {
+      if (!fullscreen && banner_ && banner_->isVisible()) {
         const QRectF banner_rect = banner_->mapRectToScene(
             QRectF(0.0, 0.0, banner_->width(), banner_->height()));
         if (banner_rect.contains(scene_pos)) {

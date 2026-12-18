@@ -11,6 +11,7 @@
 #include <QObject>
 #include <QPointer>
 
+class QEvent;
 class QQuickItem;
 class QQuickWindow;
 
@@ -51,6 +52,7 @@ class WinFramelessHelper final : public QObject,
   Q_INVOKABLE void toggleMaximize();
   Q_INVOKABLE void closeWindow();
 
+  bool eventFilter(QObject* watched, QEvent* event) override;
   bool nativeEventFilter(const QByteArray& event_type, void* message,
                          qintptr* result) override;
 
