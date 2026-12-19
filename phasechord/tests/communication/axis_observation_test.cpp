@@ -95,9 +95,9 @@ void TestCanImpedanceObservation() {
   status.position.velocity_turns_s = -0.5f;
   status.current.valid = true;
   status.current.iq_a = -0.125f;
-  G431_Snapshot sample{};
+  G431_RequestSnapshot sample{};
   sample.running = sample.current_tick_valid = sample.encoder_valid = true;
-  sample.phase[0].current_valid = sample.phase[1].current_valid = true;
+  sample.current_a_valid = sample.current_b_valid = true;
   auto feedback = MakeCanImpedanceFeedback(status, sample, true);
   Check(feedback.state == 8 && feedback.accepted && feedback.position_valid &&
         feedback.velocity_valid && feedback.iq_valid);
@@ -108,7 +108,7 @@ void TestCanImpedanceObservation() {
   feedback = MakeCanImpedanceFeedback(status, sample, false);
   Check(!feedback.position_valid && feedback.velocity_valid &&
         feedback.iq_valid && !feedback.accepted);
-  sample.phase[1].current_valid = false;
+  sample.current_b_valid = false;
   feedback = MakeCanImpedanceFeedback(status, sample, false);
   Check(feedback.velocity_valid && !feedback.iq_valid);
   sample.current_tick_valid = false;

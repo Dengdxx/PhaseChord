@@ -365,6 +365,28 @@ void CheckProjectionRetries() {
   assert(split_word.tick == published.current_tick);
 }
 
+void CheckRequestProjection() {
+  static_assert(sizeof(G431_RequestSnapshot) == 20);
+  G431_Snapshot full;
+  G431_RequestSnapshot compact{};
+  const uint32_t mask = G431_AxisLock();
+  G431_IO_GetSnapshot(&full);
+  G431_IO_GetRequestSnapshot(&compact);
+  assert(board_basepri == G431_ADC_IRQ_PRIORITY << (8u - __NVIC_PRIO_BITS));
+  G431_ControlUnlock(mask);
+  assert(compact.current_tick == full.current_tick);
+  assert(compact.pwm_period_ticks == full.pwm_period_ticks);
+  assert(compact.fault == full.fault);
+  assert(compact.current_tick_valid == full.current_tick_valid);
+  assert(compact.encoder_valid == full.encoder_valid);
+  assert(compact.current_a_valid == full.phase[0].current_valid);
+  assert(compact.current_b_valid == full.phase[1].current_valid);
+  assert(compact.running == full.running &&
+         compact.zero_active == full.zero_active);
+  assert(compact.pwm_armed == full.pwm_armed &&
+         compact.pwm_enabled == full.pwm_enabled);
+}
+
 void CheckPriorityFault() {
   assert(G431_IO_GetFault() == G431_FAULT_NONE);
   const auto before = G431_IO_SampleCycle();
@@ -384,6 +406,17 @@ void CheckPriorityFault() {
   assert(full.fault_raw_b == published.phase[G431_PHASE_B].raw);
   assert(!full.pwm_enabled);
   CheckEquivalent();
+
+  // 即使轴锁屏蔽 ADC，优先级 0 仍能在投影读取中关桥，须在短临界区补读真实 MOE。
+  board_tim1.BDTR |= TIM_BDTR_MOE;
+  StartObservation(0, 0, true);
+  G431_RequestSnapshot compact;
+  const uint32_t mask = G431_AxisLock();
+  G431_IO_GetRequestSnapshot(&compact);
+  G431_ControlUnlock(mask);
+  StopObservation();
+  assert(compact.fault == G431_FAULT_BREAK && !compact.pwm_enabled);
+  assert(G431_IO_SampleCycle() == before);
 }
 
 void BenchmarkProjection() {
@@ -506,6 +539,7 @@ int main(int argc, char** argv) {
   CheckLegacyBaseline();
   CheckProjectionBehavior();
   CheckProjectionRetries();
+  CheckRequestProjection();
   CheckPriorityFault();
   if (argc > 1 && !std::strcmp(argv[1], "--benchmark")) {
     for (unsigned round = 0; round < 5; ++round) {

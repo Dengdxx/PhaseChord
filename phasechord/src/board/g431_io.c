@@ -1256,6 +1256,28 @@ void G431_IO_GetStreamSnapshot(G431_StreamSnapshot* sample) {
   } while (cycle != G431_IO_SampleCycle());
 }
 
+void G431_IO_GetRequestSnapshot(G431_RequestSnapshot* sample) {
+  _Static_assert(sizeof(*sample) == 20,
+                 "request snapshot must remain 20 bytes");
+  const volatile G431_Snapshot* current = &snapshot;
+  sample->current_tick = current->current_tick;
+  sample->pwm_period_ticks = current->pwm_period_ticks;
+  sample->current_tick_valid = current->current_tick_valid;
+  sample->encoder_valid = current->encoder_valid;
+  sample->current_a_valid = current->phase[0].current_valid;
+  sample->current_b_valid = current->phase[1].current_valid;
+  sample->running = current->running;
+  sample->zero_active = current->zero_active;
+
+  /* 控制锁固定采样拍，优先级 0 的故障和输出状态仍须一起补读。 */
+  const uint32_t primask = __get_PRIMASK();
+  __disable_irq();
+  sample->fault = snapshot.fault;
+  sample->pwm_armed = snapshot.pwm_armed;
+  sample->pwm_enabled = (TIM1->BDTR & TIM_BDTR_MOE) != 0;
+  __set_PRIMASK(primask);
+}
+
 bool G431_IO_RequestZero(void)
 {
   const uint32_t previous = G431_ControlLock();

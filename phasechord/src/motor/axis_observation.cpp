@@ -57,9 +57,9 @@ bool AppendJsonFloat(char* reply, std::size_t capacity, std::size_t& used,
 }
 }  // namespace
 
-CanImpedanceFeedback MakeCanImpedanceFeedback(const AxisStatus& status,
-                                              const G431_Snapshot& sample,
-                                              bool accepted) {
+CanImpedanceFeedback MakeCanImpedanceFeedback(
+    const AxisStatus& status, const G431_RequestSnapshot& sample,
+    bool accepted) {
   constexpr float kTwoPi = 6.2831853072f;
   static_assert(static_cast<unsigned>(AxisState::kTone) < 256);
   static_assert(static_cast<unsigned>(AxisFault::kFollowingError) < 256);
@@ -75,8 +75,7 @@ CanImpedanceFeedback MakeCanImpedanceFeedback(const AxisStatus& status,
   feedback.position_valid =
       feedback.velocity_valid && status.position_reference_valid;
   feedback.iq_valid = feedback.velocity_valid && status.current.valid &&
-                      sample.phase[0].current_valid &&
-                      sample.phase[1].current_valid;
+                      sample.current_a_valid && sample.current_b_valid;
   return feedback;
 }
 

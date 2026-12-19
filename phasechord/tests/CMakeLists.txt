@@ -148,6 +148,21 @@ target_compile_definitions(axis_stream_test PRIVATE PHASECHORD_SNAPSHOT_TEST=1
   "PHASECHORD_ENCODER_ASYNC=$<BOOL:${PHASECHORD_ENCODER_ASYNC}>"
   "PHASECHORD_PWM_LATCH_NEXT_PEAK=$<BOOL:${PHASECHORD_PWM_LATCH_NEXT_PEAK}>")
 add_test(NAME axis_stream COMMAND axis_stream_test)
+add_executable(axis_request_test communication/axis_request_test.cpp
+  ../src/communication/command.c ../src/communication/can_impedance.c
+  ../src/communication/audio_stream_wire.c)
+target_include_directories(axis_request_test PRIVATE communication/request_stubs board/stubs
+  ../src ../Drivers/CMSIS/Device/ST/STM32G4xx/Include ../Drivers/CMSIS/Include)
+target_compile_definitions(axis_request_test PRIVATE PHASECHORD_REQUEST_SNAPSHOT_TEST=1)
+target_link_libraries(axis_request_test PRIVATE phasechord_axis)
+foreach(entry dispatch can serial)
+  add_test(NAME axis_request_${entry}_timestamp COMMAND axis_request_test ${entry} timestamp)
+endforeach()
+foreach(entry can serial)
+  foreach(invalid encoder current)
+    add_test(NAME axis_request_${entry}_${invalid} COMMAND axis_request_test ${entry} ${invalid})
+  endforeach()
+endforeach()
 add_executable(encoder_spi_test board/encoder_spi_test.c
   ../src/board/encoder_spi.c ../src/board/measurement.c)
 target_include_directories(encoder_spi_test PRIVATE board/stubs ../src
@@ -169,7 +184,7 @@ add_test(NAME toolchain_selection COMMAND ${CMAKE_COMMAND}
   "-DTOOLCHAINS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../cmake/toolchains"
   -P "${CMAKE_CURRENT_SOURCE_DIR}/toolchains/toolchain_cases.cmake")
 # 基于 assert 的测试在所有构建配置中都必须执行断言。
-foreach(name position_estimator position_filter servo calibration servo_runtime tone tone_sequence audio_stream reference_curve config config_transfer axis_controller axis_no_audio axis_pwm_ready axis_observation servo_plant command console console_no_audio stream_wire isotp measurement crash_record pwm_timing encoder_pipeline encoder_schedule axis_stream encoder_spi can_protocol can_impedance can_transport toolchain)
+foreach(name position_estimator position_filter servo calibration servo_runtime tone tone_sequence audio_stream reference_curve config config_transfer axis_controller axis_no_audio axis_pwm_ready axis_observation servo_plant command console console_no_audio stream_wire isotp measurement crash_record pwm_timing encoder_pipeline encoder_schedule axis_stream axis_request encoder_spi can_protocol can_impedance can_transport toolchain)
   if(MSVC)
     target_compile_options(${name}_test PRIVATE /UNDEBUG)
   else()

@@ -25,6 +25,8 @@
 
 轴配置时预构造禁用态的 `startup_servo_`，包含当前 R/L、PI 增益和全局电流限值。电流、位置、阻抗或空闲发声启动时，在轴锁内复位驱动状态、复制模板并切换模式，位置目标仍从实测位置起步，减少屏蔽 ADC 期间的构造计算。齿槽校准使用专用限流；取消后再次启动闭环会恢复模板中的全局限值，重新配置则刷新模板。[启动与重配实现](../phasechord/src/motor/axis_controller.cpp)、[启动回归](../phasechord/tests/motor/axis_controller_test.cpp)
 
+运行期命令在 `G431_AxisLock()` 内通过 `G431_IO_GetRequestSnapshot()` 读取 20 B 请求投影，再提交控制器请求并生成阻抗反馈。投影包含采样时刻、周期、故障、A/B 电流与编码器有效位，以及运行、开桥和校零状态；同一锁覆盖板层读取、请求时限更新和轴状态读取，避免锁前取样与锁内状态跨拍。优先级 0 仍可关桥，故障与真实 MOE 另在短临界区补读。启动、校准、清障、直接 PWM 与急停保留完整快照；快照的零初始化和阻抗反馈编码留在锁外。[请求入口](../phasechord/src/motor/axis.cpp)、[跨拍回归](../phasechord/tests/communication/axis_request_test.cpp)
+
 默认在成功提交 PWM 后经 `ScheduleOuterAfterPwmCommit` 调度 1 kHz 外环与参考生成：非 1 kHz 节拍仅在 CCM 内累加相位并返回；1 kHz 到拍时快照输入并挂起可被 ADC 抢占的 `PendSV`，由 `ComputeScheduledOuter` 在无锁上下文完成外环计算，再在短 `G431_AxisLock()` 内经 `CommitScheduledOuter` 以 `outer_epoch_` 校验原子提交（期间停机、故障或重设目标则丢弃旧结果；跨整 1 ms 未完成则锁存 `kControl` 故障自保）。齿槽校准与逐拍无整形速度参考保持同步推进；新的 `Iq` 目标供下一拍使用，跟随误差保护仍在提交前检查当前已发布的参考。电流和开环模式不调用后置外环。默认采用下一峰值锁存，同拍谷底保留为可选构建；诊断分段计时另行开启。具体时刻、开关和实板对照见[快环提交余量](fast-loop-experiments.md)。
 
 ### 编码器预取与后置外环

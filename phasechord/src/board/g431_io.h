@@ -145,6 +145,21 @@ typedef struct {
   bool pwm_enabled;
 } G431_StreamSnapshot;
 
+/* 请求投影；时间与有效位须和同一控制锁内的轴状态一起使用。 */
+typedef struct {
+  uint32_t current_tick;
+  uint32_t pwm_period_ticks;
+  G431_Fault fault;
+  bool current_tick_valid;
+  bool encoder_valid;
+  bool current_a_valid;
+  bool current_b_valid;
+  bool running;
+  bool pwm_armed;
+  bool pwm_enabled;
+  bool zero_active;
+} G431_RequestSnapshot;
+
 typedef struct {
   G431_Fault fault;
   bool stale;
@@ -167,6 +182,11 @@ void G431_IO_GetSnapshot(G431_Snapshot *sample);
    采样跨拍时重读，故障和真实 MOE 在末尾的短临界区内补读；与轴状态一起使用时，
    调用方仍须用 G431_IO_SampleCycle 排除两次读取之间的采样中断。 */
 void G431_IO_GetStreamSnapshot(G431_StreamSnapshot* sample);
+/* 读取前台请求所需的 20 B 板层投影。
+   调用方须持有控制锁，并提供可写的 sample；锁须覆盖请求提交和轴状态读取。
+   故障和真实 MOE 在短临界区内补读；采样是否有效由对应标志报告。
+   采集过期仍须由调用方按 current_tick 与 pwm_period_ticks 判断。 */
+void G431_IO_GetRequestSnapshot(G431_RequestSnapshot* sample);
 /* 重配载波、采样点与死区。已暂停时保持暂停，否则自动恢复采集。
    从前台调用，config 须非空，且板层已启动、输出关闭、未采集零偏；状态或时序不满足时返回 false。 */
 bool G431_IO_ConfigurePwm(const G431_PwmConfig *config);

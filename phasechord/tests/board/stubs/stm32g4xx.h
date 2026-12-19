@@ -71,9 +71,21 @@ void BoardSnapshotRestoreIrq(uint32_t mask);
 #define __set_PRIMASK(mask) ((void)(mask))
 #endif
 extern uint32_t board_basepri;
+#if PHASECHORD_REQUEST_SNAPSHOT_TEST
+#ifdef __cplusplus
+extern "C" {
+#endif
+void BoardRequestBeforeLock(void);
+#ifdef __cplusplus
+}
+#endif
+#endif
 #define __get_BASEPRI() board_basepri
 #define __set_BASEPRI(mask) (board_basepri = (mask))
 static inline void __set_BASEPRI_MAX(uint32_t mask) {
+#if PHASECHORD_REQUEST_SNAPSHOT_TEST
+  BoardRequestBeforeLock();
+#endif
   if (mask && (!board_basepri || mask < board_basepri)) board_basepri = mask;
 }
 #define __ISB() ((void)0)

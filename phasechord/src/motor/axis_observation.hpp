@@ -21,9 +21,9 @@ struct AxisStatus;
  * 调用方须在控制锁内提供一致快照，并已把过期采样的 running 置为 false。
  * 无效坐标/采样只清对应 valid；线上的零值与饱和由反馈编码器处理。
  */
-CanImpedanceFeedback MakeCanImpedanceFeedback(const AxisStatus& status,
-                                              const G431_Snapshot& sample,
-                                              bool accepted);
+CanImpedanceFeedback MakeCanImpedanceFeedback(
+    const AxisStatus& status, const G431_RequestSnapshot& sample,
+    bool accepted);
 /** 拼装串口 impedance 五字段命令的 JSON 回执，携带当拍状态与 SI 观测。
  * feedback 须来自同一次受控制锁保护的快照；blocker 为空时按拒绝兜底提示输出。
  * 无效或非有限观测将对应 valid 置 0 且数值清零。

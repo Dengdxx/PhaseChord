@@ -170,6 +170,16 @@ void GetRequestSample(G431_Snapshot& s) {
   if (TIM2->CNT - s.current_tick >= 3U * s.pwm_period_ticks) { s.running = false; }
 }
 
+// 运行期在轴锁内只取请求字段，避免完整 volatile 快照拷贝。
+G431_RequestSnapshot GetRequestSample() {
+  G431_RequestSnapshot request;
+  G431_IO_GetRequestSnapshot(&request);
+  if (TIM2->CNT - request.current_tick >= 3U * request.pwm_period_ticks) {
+    request.running = false;
+  }
+  return request;
+}
+
 void FreezeHistoryIfFaulted(const phasechord::AxisStatus& status,
                             G431_Fault board_fault) {
 #if PHASECHORD_CONTROL_HISTORY
@@ -198,22 +208,32 @@ bool Dispatch(const phasechord::AxisRequest& request, const char** blocker = nul
   }
   // 急停先直接关输出，再走状态机锁存故障。
   if (request.kind == phasechord::AxisRequestKind::kEmergencyStop) { G431_IO_DisableOutputs(); }
-  // 仅启动、清障、PWM 测试与急停须在轴锁内抓快照；运行期命令先在锁外利用
-  // seqlock 抓取快照，避免 ~200 B volatile 拷贝阻塞 40 kHz 快环和编码器预取。
+  // 启动、清障、PWM 测试与急停需要完整测量；运行期在同一轴锁内只读 20 B 投影。
   const bool sample_under_lock =
       drive_start || request.kind == phasechord::AxisRequestKind::kClear ||
       request.kind == phasechord::AxisRequestKind::kPwmTest ||
       request.kind == phasechord::AxisRequestKind::kEmergencyStop;
-  G431_Snapshot s;
-  if (!sample_under_lock) {
-    GetRequestSample(s);
-  }
+  G431_Snapshot s{};
   const uint32_t mask = G431_AxisLock();
   const bool tone_or_audio =
       request.kind == phasechord::AxisRequestKind::kTone ||
       request.kind == phasechord::AxisRequestKind::kAudioStart;
   if (sample_under_lock || (tone_or_audio && axis.idle())) {
     GetRequestSample(s);
+  } else {
+    const auto sample = GetRequestSample();
+    // 控制器请求沿用完整类型；运行期只消费投影字段，零初始化已在锁外完成。
+    s.current_tick = sample.current_tick;
+    s.pwm_period_ticks = sample.pwm_period_ticks;
+    s.fault = sample.fault;
+    s.current_tick_valid = sample.current_tick_valid;
+    s.encoder_valid = sample.encoder_valid;
+    s.phase[0].current_valid = sample.current_a_valid;
+    s.phase[1].current_valid = sample.current_b_valid;
+    s.running = sample.running;
+    s.pwm_armed = sample.pwm_armed;
+    s.pwm_enabled = sample.pwm_enabled;
+    s.zero_active = sample.zero_active;
   }
   if (request.kind == phasechord::AxisRequestKind::kClear) {
     // 先锁存板层故障，避免清除板层后轴漏记故障；再用新快照判断轴是否可清故障。
@@ -577,9 +597,11 @@ extern "C" bool Axis_CanImpedanceCommand(
                        command->damping_nm_s_per_rad,
                        command->feedforward_torque_nm};
   request.remote = true;
-  G431_Snapshot sample;
-  GetRequestSample(sample);
+  G431_Snapshot sample{};
   const uint32_t mask = G431_AxisLock();
+  const auto request_sample = GetRequestSample();
+  // 阻抗请求只使用捕获时刻更新时限，反馈直接使用完整的轻量投影。
+  sample.current_tick = request_sample.current_tick;
   const bool accepted = axis.Request(request, sample);
   const auto& status = axis.status();
   if (axis.idle() || status.state == phasechord::AxisState::kFault) {
@@ -587,7 +609,7 @@ extern "C" bool Axis_CanImpedanceCommand(
     FreezeHistoryIfFaulted(status, G431_IO_GetFault());
   }
   const auto feedback =
-      phasechord::MakeCanImpedanceFeedback(status, sample, accepted);
+      phasechord::MakeCanImpedanceFeedback(status, request_sample, accepted);
   G431_ControlUnlock(mask);
   CanImpedance_EncodeFeedback(&feedback, reply);
   return accepted;
@@ -950,17 +972,18 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
       request.kind = phasechord::AxisRequestKind::kImpedanceTarget;
       request.impedance = {c.values[0], c.values[1], c.values[2], c.values[3],
                            c.values[4]};
-      G431_Snapshot sample;
-      GetRequestSample(sample);
+      G431_Snapshot sample{};
       const uint32_t mask = G431_AxisLock();
+      const auto request_sample = GetRequestSample();
+      sample.current_tick = request_sample.current_tick;
       const bool accepted = axis.Request(request, sample, &blocker);
       const auto& status = axis.status();
       if (axis.idle() || status.state == phasechord::AxisState::kFault) {
         G431_IO_DisableOutputs();
         FreezeHistoryIfFaulted(status, G431_IO_GetFault());
       }
-      const auto feedback =
-          phasechord::MakeCanImpedanceFeedback(status, sample, accepted);
+      const auto feedback = phasechord::MakeCanImpedanceFeedback(
+          status, request_sample, accepted);
       G431_ControlUnlock(mask);
       if (!phasechord::FormatImpedanceCommandReply(feedback, blocker, reply,
                                                    capacity)) {

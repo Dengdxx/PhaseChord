@@ -1,0 +1,268 @@
+/** @file axis_request_test.cpp
+ *  @brief 在真实命令入口的锁生效前注入下一拍，验证请求时刻与反馈有效性。
+ */
+
+#include <cassert>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+
+// 直接编译实际入口，避免用单独的控制器测试漏掉锁前取样窗口。
+#include "motor/axis.cpp"
+
+uint32_t board_basepri;
+uint32_t SystemCoreClock = G431_TIM2_HZ;
+TIM_TypeDef board_tim2;
+struct BoardDwt board_dwt;
+struct BoardCoreDebug board_debug;
+struct RequestCordic request_cordic;
+struct RequestScb request_scb;
+
+namespace {
+G431_Snapshot published;
+enum class Interrupt { kNone, kSample, kInvalidEncoder, kInvalidCurrent };
+Interrupt interrupt;
+unsigned full_snapshot_reads;
+
+void Check(bool condition, const char* reason) {
+  if (!condition) {
+    std::fprintf(stderr, "axis request check failed: %s\n", reason);
+    std::exit(1);
+  }
+}
+
+void AdvanceSample(uint32_t tick = 0) {
+  ++published.cycle;
+  published.current_tick =
+      tick ? tick : published.current_tick + published.pwm_period_ticks;
+  published.encoder_tick = published.current_tick + G431_TIM2_HZ / 1000000U;
+  published.pwm_tick = published.current_tick + 2U * published.pwm_period_ticks;
+  board_tim2.CNT = published.current_tick;
+}
+
+void Prepare(bool impedance) {
+  config = {};
+  config.pwm_hz = 40000;
+  config.bus_voltage_v = 12;
+  config.phase_resistance_ohm = 1;
+  config.phase_inductance_h = 0.001f;
+  config.pole_pairs = 2;
+  config.commutation_calibrated = 1;
+  config.current_limit_a = 1;
+  config.trip_current_a = 2;
+  config.current_zero_valid_mask = 7;
+  config.torque_constant_nm_per_a = 0.04f;
+  config.torque_limit_nm = 0.02f;
+  config.velocity_limit_turns_s = 10;
+  config.command_timeout_ms = 1;
+  config.pll_filter_hz = 0;
+  Check(axis.Configure(config), "configure");
+  started = true;
+  config_error = zero_requested = false;
+  published = {};
+  published.pwm_period_ticks = G431_TIM2_HZ / config.pwm_hz;
+  published.pwm_dt = 1.0f / config.pwm_hz;
+  published.pwm_hz = static_cast<float>(config.pwm_hz);
+  published.running = published.current_tick_valid = published.encoder_valid =
+      true;
+  published.encoder_spi_ok = published.encoder_parity_ok = true;
+  for (auto& phase : published.phase) {
+    phase.raw = 2048;
+    phase.raw_valid = phase.current_valid = phase.zero_valid = true;
+  }
+  interrupt = Interrupt::kNone;
+  board_basepri = 0;
+  AdvanceSample();
+  axis.Step(published);
+  if (impedance) {
+    phasechord::AxisRequest reference{
+        phasechord::AxisRequestKind::kSetPositionReference};
+    Check(Dispatch(reference), "establish reference");
+  }
+  phasechord::AxisRequest start{
+      impedance ? phasechord::AxisRequestKind::kStartImpedance
+                : phasechord::AxisRequestKind::kStartCurrent};
+  start.remote = true;
+  Check(Dispatch(start), "start");
+  published.pwm_enabled = true;
+  AdvanceSample();
+  axis.Step(published);
+  Check(axis.status().current.valid && axis.status().position.valid,
+        "publish valid controlled sample");
+  full_snapshot_reads = 0;
+}
+
+bool Submit(const std::string& entry, CanImpedanceFeedback* feedback = nullptr,
+            std::string* serial_reply = nullptr) {
+  if (entry == "dispatch") {
+    phasechord::AxisRequest request{
+        phasechord::AxisRequestKind::kCurrentTarget};
+    request.remote = true;
+    return Dispatch(request);
+  }
+  if (entry == "can") {
+    const CanImpedanceCommand command{};
+    uint8_t reply[CAN_IMPEDANCE_FEEDBACK_SIZE];
+    const bool accepted = Axis_CanImpedanceCommand(&command, reply);
+    if (feedback) {
+      Check(CanImpedance_DecodeFeedback(reply, feedback), "decode feedback");
+    }
+    return accepted;
+  }
+  char reply[256];
+  Axis_Command("impedance 0 0 0 0 0", reply, sizeof(reply));
+  if (serial_reply) {
+    *serial_reply = reply;
+  }
+  return std::strstr(reply, "\"ok\":true") != nullptr;
+}
+
+void CheckTimestamp(const std::string& entry) {
+  Prepare(entry != "dispatch");
+  const uint32_t old_tick = published.current_tick;
+  interrupt = Interrupt::kSample;
+  Check(Submit(entry), "accept running request");
+  Check(interrupt == Interrupt::kNone && board_basepri == 0,
+        "inject before lock and restore mask");
+  const uint32_t new_tick = published.current_tick;
+  AdvanceSample(old_tick + config.command_timeout_ms * (G431_TIM2_HZ / 1000U));
+  axis.Step(published);
+  Check(axis.status().fault == phasechord::AxisFault::kNone,
+        "request must retain its full timeout from the locked sample");
+  AdvanceSample(new_tick + config.command_timeout_ms * (G431_TIM2_HZ / 1000U));
+  axis.Step(published);
+  Check(axis.status().fault == phasechord::AxisFault::kCommandTimeout,
+        "request expires at the locked sample deadline");
+  Check(full_snapshot_reads == 0,
+        "running request must not copy the full board snapshot");
+}
+
+void CheckInvalid(const std::string& entry, bool encoder) {
+  Prepare(true);
+  interrupt = encoder ? Interrupt::kInvalidEncoder : Interrupt::kInvalidCurrent;
+  CanImpedanceFeedback feedback{};
+  std::string reply;
+  Check(Submit(entry, &feedback, &reply),
+        "accept target before the next fault-processing step");
+  Check(interrupt == Interrupt::kNone && board_basepri == 0,
+        "inject and restore mask");
+  if (entry == "can") {
+    Check(feedback.position_valid == !encoder &&
+              feedback.velocity_valid == !encoder && !feedback.iq_valid,
+          "CAN feedback must use validity from the locked board sample");
+  } else {
+    Check(reply.find(encoder ? "\"valid\":[0,0,0]" : "\"valid\":[1,1,0]") !=
+              std::string::npos,
+          "serial feedback must use validity from the locked board sample");
+  }
+  Check(full_snapshot_reads == 0,
+        "impedance update must not copy the full board snapshot");
+}
+}  // namespace
+
+extern "C" void BoardRequestBeforeLock(void) {
+  if (board_basepri || interrupt == Interrupt::kNone) {
+    return;
+  }
+  const auto kind = interrupt;
+  interrupt = Interrupt::kNone;
+  AdvanceSample();
+  if (kind == Interrupt::kSample) {
+    axis.Step(published);
+  } else {
+    // 板层提前退出时轴缓存尚未消费坏样本，反馈仍须使用最新板层有效位。
+    if (kind == Interrupt::kInvalidEncoder) {
+      published.encoder_valid = false;
+    } else {
+      published.phase[0].current_valid = false;
+    }
+  }
+}
+
+extern "C" {
+void G431_IO_GetSnapshot(G431_Snapshot* sample) {
+  ++full_snapshot_reads;
+  *sample = published;
+}
+void G431_IO_GetRequestSnapshot(G431_RequestSnapshot* sample) {
+  Check(board_basepri == G431_ADC_IRQ_PRIORITY << (8u - __NVIC_PRIO_BITS),
+        "request snapshot must be read under the axis lock");
+  *sample = {published.current_tick,
+             published.pwm_period_ticks,
+             published.fault,
+             published.current_tick_valid,
+             published.encoder_valid,
+             published.phase[0].current_valid,
+             published.phase[1].current_valid,
+             published.running,
+             published.pwm_armed,
+             published.pwm_enabled,
+             published.zero_active};
+}
+void G431_IO_GetStreamSnapshot(G431_StreamSnapshot* sample) {
+  *sample = {published.current_tick,  published.pwm_period_ticks,
+             published.fault,         published.current_tick_valid,
+             published.encoder_valid, published.running,
+             published.pwm_enabled};
+}
+uint32_t G431_IO_SampleCycle(void) { return published.cycle; }
+bool G431_IO_Start(void) { return true; }
+bool G431_IO_Pause(void) { return true; }
+bool G431_IO_Resume(void) { return true; }
+G431_PollStatus G431_IO_Poll(void) {
+  return {published.fault, !published.running, false};
+}
+bool G431_IO_ConfigurePwm(const G431_PwmConfig*) { return true; }
+bool G431_IO_ConfigureBreak(uint16_t, uint16_t) { return true; }
+bool G431_IO_SetCurrentAdcRange(uint16_t, uint16_t) { return true; }
+bool G431_IO_SetCurrentCalibration(unsigned, float, float, bool) {
+  return true;
+}
+bool G431_IO_RequestZero(void) { return false; }
+void G431_IO_ZeroCancel(void) {}
+bool G431_IO_InjectFault(G431_FaultInjection) { return false; }
+bool G431_IO_EnableOutputs(void) {
+  published.pwm_enabled = true;
+  return true;
+}
+void G431_IO_DisableOutputs(void) {
+  published.pwm_enabled = published.pwm_armed = false;
+}
+bool G431_IO_CommitPwm(uint32_t, float, float, float) { return true; }
+G431_Fault G431_IO_GetFault(void) { return published.fault; }
+bool G431_IO_ClearFault(void) {
+  published.fault = G431_FAULT_NONE;
+  return true;
+}
+const char* G431_IO_OutputBlockerFor(bool) { return nullptr; }
+G431_PwmLatchMode G431_IO_GetPwmLatchMode(void) {
+  return G431_PWM_LATCH_NEXT_PEAK;
+}
+uint32_t G431_IO_GetPwmLatchOffsetTicks(void) { return 0; }
+uint32_t G431_IO_GetPwmCutoffOffsetTicks(void) { return 0; }
+bool Can_Init(unsigned, bool) { return true; }
+void Can_Poll(void) {}
+uint32_t Can_Errors(void) { return 0; }
+bool Can_PeriodicFeedbackEnabled(void) { return false; }
+void Can_SetPeriodicFeedback(bool) {}
+void Console_Init(void) {}
+void Console_Poll(void) {}
+uint32_t Console_RxErrors(void) { return 0; }
+bool ConfigFlash_Read(void*, unsigned, size_t, void*, size_t) { return false; }
+bool ConfigFlash_Erase(void*, unsigned) { return false; }
+bool ConfigFlash_Program(void*, unsigned, size_t, uint64_t) { return false; }
+void CrashRecord_GetSnapshot(CrashSnapshot* snapshot) { *snapshot = {}; }
+void CrashRecord_ClearSaved(void) {}
+}
+
+int main(int argc, char** argv) {
+  Check(argc == 3, "entry and scenario arguments");
+  const std::string entry = argv[1], scenario = argv[2];
+  if (scenario == "timestamp") {
+    CheckTimestamp(entry);
+  } else {
+    CheckInvalid(entry, scenario == "encoder");
+  }
+  std::puts("axis request snapshot check passed");
+}
