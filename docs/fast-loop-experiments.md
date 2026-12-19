@@ -14,7 +14,6 @@
 | `PHASECHORD_PWM_LATCH_NEXT_PEAK` | `ON` | 下一峰值锁存，延长提交窗口，并同步改变 PWM 角度预测的目标时刻；关闭时对照同拍谷底。 |
 | `PHASECHORD_CONTROL_PROFILE` | `OFF` | 诊断：在 ISR 中记录分段 DWT 最大耗时，Release 构建身份变为 `Release-diagnostic`。关闭时打点宏不产生 DWT 读取、存储或调用。 |
 | `PHASECHORD_CONTROL_HISTORY` | `OFF` | 诊断：在每次 `G431_IO_OnSample` 末尾（`CommitPwm` 与后置外环之后，以 `flags` 位 5 区分是否已提交）记录最近 24 拍控制状态与 TIM2 170 MHz 时间戳并在首故障冻结，诊断构建身份追加 `-diagnostic`（如 `Release-diagnostic`、`Debug-diagnostic`）。关闭时不分配静态缓冲且零快环开销。 |
-| `PHASECHORD_CORDIC_BLOCKING_READ` | `OFF` | 实验：直接读两次 CORDIC 结果，省去 `RRDY` 轮询。总线读取会等待结果，没有软件超时，并可能延迟保护中断。 |
 | `PHASECHORD_CORDIC_PRECISION_CYCLES` | `6` | 支持 `5`、`6`；精度和耗时需单独对照，不能只依据程序输出正常就接受 5 周期。 |
 
 默认数值路径还将原始编码器方向归一化改为整数掩码、内联 MT6816 解码，并在位置整圈差能用 32 位表达时避免 64 位转浮点（超出该范围仍走原来的 64 位转换）；外环 1 kHz 参考曲线生成器内联了单精度象限归约多项式正余弦与条件减法取整，避免后置外环在 ISR 中触发软件 `sinf`/`cosf`/`floorf`。Flash 预取沿用已启用的配置。
@@ -77,7 +76,7 @@ cmake --build phasechord/build/peak-profile
 
 峰值模式仍在谷底置 MOE：先提交中性值，等待实际峰值更新确认锁存，再确认下一采样拍的中性提交和轴钩子已结束，通过 TIM2 CC3 在随后谷底附近开桥。任何条件缺失或 CC3 过早均关桥报错；停止、故障和暂停取消挂起的开桥。RCR 相位、中性锁存及首次六路输出必须通过示波器核对，功能模型不能证明定时器真实相位。
 
-RCR 初始化依据 [RM0440 Rev 9 §29.3.3、§29.3.5](https://www.st.com/resource/en/reference_manual/dm00355726.pdf)：先以 RCR=0 产生 UG，启动计数后在短临界区写 RCR=1，选择峰值更新。CORDIC 阻塞读取依据同一手册 §17.3.6；软件超时路径只在默认轮询模式保留。
+RCR 初始化依据 [RM0440 Rev 9 §29.3.3、§29.3.5](https://www.st.com/resource/en/reference_manual/dm00355726.pdf)：先以 RCR=0 产生 UG，启动计数后在短临界区写 RCR=1，选择峰值更新。CORDIC 结果直接阻塞读取，依据同一手册 §17.3.6。
 
 ## 编码器预取预算
 

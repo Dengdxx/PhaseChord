@@ -87,7 +87,7 @@ python3 phasechord/tools/check_fast_loop.py phasechord/build/atfe/Release/phasec
 
 ### 烧录和调试板卡
 
-快环的编码器预取、外环后置、分段计时、下一峰值锁存、CORDIC 对照与音频功能开关（`-DPHASECHORD_AUDIO=ON|OFF`，默认 `ON`）使用独立 CMake 选项和构建目录。不需要音频时可在独立构建目录配置 `-DPHASECHORD_AUDIO=OFF`，一次性裁掉单音、提示音、`CAN_TONE`、实时音频流与 `!`/`@` 串口通道，回收对应 SRAM/Flash 并去除快环音频分支。默认使用 Full LTO、异步编码器、下一峰值锁存和 CORDIC 轮询超时。既有构建目录会保留缓存中的锁存选项，切换时须显式设置 `-DPHASECHORD_PWM_LATCH_NEXT_PEAK=ON`。[快环实验构建](fast-loop-experiments.md#构建对照)
+快环的编码器预取、外环后置、分段计时、下一峰值锁存与音频功能开关（`-DPHASECHORD_AUDIO=ON|OFF`，默认 `ON`）使用独立 CMake 选项和构建目录。不需要音频时可在独立构建目录配置 `-DPHASECHORD_AUDIO=OFF`，一次性裁掉单音、提示音、`CAN_TONE`、实时音频流与 `!`/`@` 串口通道，回收对应 SRAM/Flash 并去除快环音频分支。默认使用 Full LTO、异步编码器、下一峰值锁存和 CORDIC 直接阻塞读取。既有构建目录会保留缓存中的锁存选项，切换时须显式设置 `-DPHASECHORD_PWM_LATCH_NEXT_PEAK=ON`。[快环实验构建](fast-loop-experiments.md#构建对照)
 
 准备 OpenOCD 和 ST-LINK 探针，使用 SWD 连接目标板。烧录和调试前切断功率级供电，按台架接线要求给逻辑部分供电。烧录脚本和 VS Code 共用同一份 [OpenOCD 配置](../phasechord/tools/openocd.cfg)。
 

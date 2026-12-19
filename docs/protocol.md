@@ -54,7 +54,8 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 | `build_type` | 构建类型，如 `Debug`、`Release`；当 `PHASECHORD_DIAGNOSTIC_BUILD`、`PHASECHORD_CONTROL_PROFILE` 或 `PHASECHORD_CONTROL_HISTORY` 任一为 `ON` 时追加 `-diagnostic`（如 `Debug-diagnostic`、`Release-diagnostic`）。 |
 | `pwm_latch_mode` | `same_valley` 或 `next_peak`，表示本构建的 CCR 锁存边沿。 |
 | `pwm_latch_offset_ticks`、`pwm_cutoff_offset_ticks` | 采样捕获到锁存、提交截止点的 TIM2 ticks；未成功配置时为 0。 |
-| `defer_position_outer`、`cache_modulation`、`cordic_blocking_read`、`control_profile`、`control_history` | 本构建的外环后置、调制系数缓存、CORDIC 直接阻塞读、分段计时与短时控制历史开关，布尔值。 |
+| `defer_position_outer`、`cache_modulation`、`control_profile`、`control_history` | 本构建的外环后置、调制系数缓存、分段计时与短时控制历史开关，布尔值。 |
+| `cordic_blocking_read` | 当前固件固定为 `true`（直接阻塞读取 CORDIC 结果）；保留该字段以区分可能报告 `false` 的旧版轮询固件。 |
 | `encoder_async` | 本构建的编码器预取开关，布尔值，默认 `true`。本拍实际使用的采集方式见 `status.encoder_prefetched`。 |
 | `audio` | 本构建的音频功能总开关（对应 `PHASECHORD_AUDIO`），布尔值，默认 `true`；为 `false` 时单音、提示音序列、`CAN_TONE` 与实时音频流全部编译裁剪。固件未省略该字段；旧版固件省略该字段时上位机按 `true` 处理。 |
 | `cordic_precision_cycles` | CORDIC 精度周期数，5 或 6。 |

@@ -29,9 +29,6 @@
 #endif
 #include "tim.h"
 
-#ifndef PHASECHORD_CORDIC_BLOCKING_READ
-#define PHASECHORD_CORDIC_BLOCKING_READ 0
-#endif
 #ifndef PHASECHORD_CORDIC_PRECISION_CYCLES
 #define PHASECHORD_CORDIC_PRECISION_CYCLES 6
 #endif
@@ -63,22 +60,14 @@ constexpr uint32_t kAudioFeedbackPeriodTicks = G431_TIM2_HZ / 100U;
 const phasechord::ConfigFlashIo flash{nullptr, ConfigFlash_Read, ConfigFlash_Erase, ConfigFlash_Program};
 
 // CORDIC 接收 angle/π 的 Q1.31 编码，先读 cos 再读 sin。
-// 快环对两个时刻连续换算，内联后可复用寄存器地址和缩放常量。
+// 按 RM0440 §17.3.6，结果未就绪时读 RDATA 会插入总线等待直至结果就绪；CORDIC
+// 只由快环使用且启动时固定为 6 cycles 精度，等待仅数个时钟，故不设软件超时，
+// 返回值总是有限值。快环连续换算两个时刻，内联后可复用寄存器地址和缩放常量。
 [[gnu::always_inline]] inline phasechord::ServoSinCos HardwareSinCos(float radians) {
   constexpr float pi = 3.14159265358979323846f;
   // 估计器的电角度已归一化到 [0, 2π)，减一次 2π 即可折回 [-π, π)。
   if (radians >= pi) { radians -= 2.0f * pi; }
   CORDIC->WDATA = static_cast<uint32_t>(static_cast<int32_t>(radians * (2147483648.0f / pi)));
-#if PHASECHORD_CORDIC_BLOCKING_READ
-  // 实验模式（RM0440
-  // §17.3.6）：结果寄存器读取会阻塞总线，此路径没有软件超时，可能延迟保护中断。
-#else
-  const uint32_t start = TIM2->CNT;
-  // 超过 100 个 TIM2 计数（约 0.6 µs）时返回 NaN；电流环会拒绝非有限的角度结果。
-  while ((CORDIC->CSR & CORDIC_CSR_RRDY) == 0) {
-    if (TIM2->CNT - start > 100) { return {NAN,NAN}; }
-  }
-#endif
   const int32_t cosine = static_cast<int32_t>(CORDIC->RDATA);
   const int32_t sine = static_cast<int32_t>(CORDIC->RDATA);
   return {sine * (1.0f / 2147483648.0f), cosine * (1.0f / 2147483648.0f)};
@@ -615,7 +604,8 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
           G431_IO_GetPwmLatchMode() == G431_PWM_LATCH_NEXT_PEAK;
       info.defer_position_outer = PHASECHORD_DEFER_POSITION_OUTER;
       info.cache_modulation = PHASECHORD_CACHE_MODULATION;
-      info.cordic_blocking_read = PHASECHORD_CORDIC_BLOCKING_READ;
+      // 保留该字段，用于和仍使用 RRDY 轮询的旧固件区分。
+      info.cordic_blocking_read = true;
       info.cordic_precision_cycles = PHASECHORD_CORDIC_PRECISION_CYCLES;
       info.control_profile = PHASECHORD_CONTROL_PROFILE;
       info.control_history = PHASECHORD_CONTROL_HISTORY;
