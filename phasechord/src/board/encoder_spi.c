@@ -12,7 +12,7 @@
 enum {
   SPI_TIMEOUT_TICKS = 4 * (G431_TIM2_HZ / 1000000),
   CHAIN_CS_SETUP_TICKS = G431_ENCODER_CS_SETUP_TICKS,
-  /* 覆盖 DMA 总线仲裁与 /32 分频器自由运行相位（0..32 ticks）后的完整移位余量。
+  /* 覆盖 DMA 总线仲裁与 /16 分频器自由运行相位（0..16 ticks）后的完整移位余量。
    */
   CHAIN_SPI_GUARD_TICKS = 72,
   CHAIN_CS_HOLD_TICKS = G431_ENCODER_CS_HOLD_TICKS,
@@ -58,7 +58,7 @@ enum {
 #define CHAIN_FINAL_BSRR_IDLE_CCR (CHAIN_BSRR_TX_IDLE_CCR | DMA_CCR_TCIE)
 
 _Static_assert(G431_ENCODER_SPI_DIVISOR ==
-                   (2u << (SPI_BAUDRATEPRESCALER_32 >> SPI_CR1_BR_Pos)),
+                   (2u << (SPI_BAUDRATEPRESCALER_16 >> SPI_CR1_BR_Pos)),
                "encoder SPI divisor must match the frame timing budget");
 
 static uint32_t spi_cr1, spi_cr2;
@@ -301,8 +301,8 @@ __attribute__((noinline)) void EncoderSpi_Init(void) {
   HAL_GPIO_Init(ENCODER_CS_GPIO_Port, &gpio);
   /* 初始化时尚无事务；驱动固定协议时钟，复位缓存也沿用相同分频。 */
   CLEAR_BIT(SPI1->CR1, SPI_CR1_SPE);
-  MODIFY_REG(SPI1->CR1, SPI_CR1_BR, SPI_BAUDRATEPRESCALER_32);
-  hspi1.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_32;
+  MODIFY_REG(SPI1->CR1, SPI_CR1_BR, SPI_BAUDRATEPRESCALER_16);
+  hspi1.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_16;
   spi_cr1 = SPI1->CR1 & ~SPI_CR1_SPE;
   spi_cr2 = SPI1->CR2 & ~SPI_REQUESTS;
   SPI1->CR2 = spi_cr2;

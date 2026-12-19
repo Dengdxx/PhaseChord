@@ -34,10 +34,10 @@ enum {
   SAMPLE = 8500,
   PERIOD = 8500,
   EXPECTED_CCR1 = 26,
-  EXPECTED_CCR2 = 630,
-  EXPECTED_CCR3 = 666,
-  EXPECTED_CCR4 = 692,
-  EXPECTED_ARR = 1295,
+  EXPECTED_CCR2 = 366,
+  EXPECTED_CCR3 = 402,
+  EXPECTED_CCR4 = 428,
+  EXPECTED_ARR = 767,
   EXPECTED_CS_HIGH_DELAY = 36,
 };
 
@@ -338,7 +338,7 @@ static void CheckRequestRejections(void) {
   CheckFirstFault(ENCODER_PREFETCH_FAULT_REQUEST_BUDGET, START, START, START);
 
   Reset();
-  // 剩余窗口只够硬件序列（1296 tick）但不足软件装填与完成中断裕量（+256
+  // 剩余窗口只够硬件序列（768 tick）但不足软件装填与完成中断裕量（+256
   // tick）时须提前拒绝，且不能拉低 CS。
   assert(!EncoderSpi_Request(CYCLE, START + EXPECTED_ARR + 1 + 16));
   CheckFirstFault(ENCODER_PREFETCH_FAULT_REQUEST_BUDGET, START,

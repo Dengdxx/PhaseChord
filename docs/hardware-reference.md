@@ -24,7 +24,7 @@ COMP1 与 DAC3_CH1 检查 A 相，COMP3 与 DAC1_CH1 检查 B 相。A/B 的零�
 | ADC 触发 | TIM1 CH4 PWM1，默认 CCR4=3825，TRGO2=OC4REF。上升沿触发 ADC1 注入转换，ADC2 在双 ADC 注入同时模式下跟随。 |
 | ADC1、ADC2 | 12 位，PLLP=340 MHz/8=42.5 MHz，异步分频 1，采样时间 12.5 个 ADC 时钟周期。 |
 | TIM2 | 170 MHz、32 位自由计数。CC1 捕获采样时刻，CC2 维护 PWM 提交截止，CC3 用于峰值构建的开桥校验，CC4 由异步编码器独占，用于预取截止。 |
-| SPI1 | 主机、Mode 3、16 位、MSB first、软件片选，时钟为 170 MHz/32=5.3125 MHz，PC4 片选使用低速 GPIO 边沿。预取使用两路半字 DMA，启动预热及校准由同步路径读写 SPI 寄存器。 |
+| SPI1 | 主机、Mode 3、16 位、MSB first、软件片选，时钟为 170 MHz/16=10.625 MHz，PC4 片选使用低速 GPIO 边沿。预取使用两路半字 DMA，启动预热及校准由同步路径读写 SPI 寄存器。 |
 | TIM3、DMA1 CH1、DMA2 CH1..CH5 | 异步构建专用。`TIM3` 单脉冲（170 MHz）按 `CCR1..CCR4` 与更新事件依次驱动 `DMA2 CH1..CH5` 自动拉低/拉高片选并写 `SPI1` 命令，`DMA1 CH1` 自动收取两帧，`DMA1 CH2` 禁用；常态仅在末帧片选拉高后由 `DMA2 CH5` 触发一次完成中断，重读间隔仍用 `TIM3` 更新中断。DMA 收发命令/片选及接收缓冲均驻留 22 KiB 普通 SRAM。ADC 在消费本拍帧并检查采样与开桥状态后启动下一拍预取，与后续控制计算重叠。 |
 | USART1、USART3 | USART1 由控制台直接寄存器驱动，使用 921600 baud、8N1 并启用 8 字节硬件 FIFO，采用 DMA1 Channel 4 循环接收（512 B 缓冲、HT/TC/TE 中断与 UART 错误中断）与前台轮询 DMA1 Channel 5 发送（无发送中断）；USART3 保持 115200 baud 引到下载口。 |
 | FDCAN1 | PLLQ 170 MHz，默认开启 CAN FD + BRS（`can_fd=1`，`FDCAN_FRAME_FD_BRS`，启用自动重传与硬件 TDC，PA11/PA12 HIGH 速度），并支持通过持久配置 `can_fd=0` 切换至经典 CAN 2.0（`FDCAN_FRAME_CLASSIC`，1 Mbit/s，关闭 TDC）。仲裁段 Prescaler=1、Seg1=135、Seg2=34、SJW=34（1 Mbit/s，采样点 80.0%）；FD 数据段 Prescaler=1、Seg1=25、Seg2=8、SJW=8（5 Mbit/s，采样点 76.47%，TDCO=25、TDCF=0）。配置 2 组标准滤波器：Filter 0 在 FD 下将 `0x200 + node` 与 `0x100 + node` 路由至 `RX_FIFO0`、经典 2.0 下仅路由 `0x200 + node`；Filter 1 将 `0x300 + node`（64B/8B ISO-TP）管理帧路由至 `RX_FIFO1`。[CAN 帧格式](protocol.md#can-协议) |

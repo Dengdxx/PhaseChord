@@ -56,6 +56,7 @@ extern IRQn_Type board_pending_irq;
 #define ENCODER_CS_GPIO_Port (&board_encoder_cs)
 #define ENCODER_CS_Pin (1u << 4)
 
+#define SPI_BAUDRATEPRESCALER_16 (SPI_CR1_BR_1 | SPI_CR1_BR_0)
 #define SPI_BAUDRATEPRESCALER_32 SPI_CR1_BR_2
 #define DMA_REQUEST_SPI1_RX 10u
 #define DMA_REQUEST_TIM3_CH1 61u
