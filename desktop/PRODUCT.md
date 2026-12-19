@@ -17,13 +17,13 @@ PhaseChord 是使用 C++ 和 Qt 6.12 Qt Quick（QML + Qt RHI 场景图）的桌�
 
 ## 操作边界
 
-![状态详情只查询，设备调试经确认写 31 键 RAM 与独立保存，电机音频受预算限制，波形分析与电机档案本地处理，完整配置走 CLI](../docs/artifacts/data-workbench-boundaries.drawio.svg)
+![状态详情只查询，设备调试经确认写 31 键 RAM（执行器白名单 33 键）与独立保存，电机音频受预算限制，波形分析与电机档案本地处理，完整配置走 CLI](../docs/artifacts/data-workbench-boundaries.drawio.svg)
 
 [查看原图（SVG，可放大）](../docs/artifacts/data-workbench-boundaries.drawio.svg)
 
 **状态详情** 查询板卡身份、采样、保护和七项核心动作的就绪原因（连接刷新时一并核对 `impedance` 与 `tone` 就绪状态），可读取当前 RAM 或导出备份。**故障排查** 与工程板图详情仅提供只读排查引导与触点定位，不提交审批表单；所有受控写 RAM、标定、试转、音频测试和保存到 Flash 均直接面向设备状态执行。**波形分析** 保留对旧固件（`fw < 5`）串口录波起停的兼容。[测点配置](assets/hardware_guide/guide.json)、[测项详情页](qml/pages/GuideDetailView.qml)、[设备引导视图模型](src/hardware_guide/hardware_guide_view_model.cpp)
 
-GUI RAM 可在关桥空闲态编辑 31 个白名单键（`calibration_*` 6 项与试转 25 项，另有 `min_duty`、`stop_ramp_a_s`、`command_timeout_ms` 3 项只读保护键随读回展示），逐键 `set` 后立即 `get` 比对读回。配置保存另行确认执行。`pwm_hz`、`stop_ramp_a_s`、`command_timeout_ms` 等保护参数写入及完整配置的备份/差异/恢复/换机走 CLI `config`；各类单向/对照 CLI 试验走 `run` / `trial`。
+GUI 表单当前在关桥空闲态暴露 31 个键的编辑（`calibration_*` 6 项与试转 25 项，另有 `min_duty`、`stop_ramp_a_s`、`command_timeout_ms` 3 项只读保护键随读回展示）；共用执行器白名单 `guiWritableParamKeys` 共允许 33 个键（另含 v6 `position_filter_hz` 与 v7 `trajectory_decel_turns_s2`），逐键 `set` 后立即 `get` 比对读回。配置保存另行确认执行。`pwm_hz`、`stop_ramp_a_s`、`command_timeout_ms` 等保护参数写入及完整配置的备份/差异/恢复/换机走 CLI `config`；各类单向/对照 CLI 试验走 `run` / `trial`。
 
 RAM 批量写入失败不回滚：已完成读回的键同步到界面，尚未确认的写入须重新读取 RAM 核对。试转启动预检期间停止或关闭窗口会取消后续启动；闭环正常停止的等待期依据设备限流和 `stop_ramp_a_s` 计算，期间仍可急停，停机触发的固件故障继续锁存显示。
 
