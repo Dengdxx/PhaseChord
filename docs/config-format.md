@@ -4,7 +4,7 @@
 
 ## 标量顺序与单位
 
-键名除三相偏置和增益外与 `AxisConfig` 成员名一致。所有标量的名称、类型、单位、范围、默认值与编码顺序由单一描述文件[配置字段描述](../phasechord/src/config/config_schema.json)维护，并通过[配置表生成脚本](../tools/generate_config_tables.py)同步生成固件和 CLI 的编码表。表中未标明类型的键为 `float32`，整数参数要求输入整数值。配置通过范围和组合约束检查后，仍需用 `ready` 查询本次动作的运行条件。[默认值](../phasechord/src/config/config.hpp)、[字段范围与约束](../phasechord/src/config/config.cpp)
+键名除三相偏置和增益外与 `AxisConfig` 成员名一致。所有标量的名称、类型、规则（`rule`）、单位、范围、默认值、`since_version`、数组映射（`member`/`index`）与编码顺序由单一描述文件[配置字段描述](../phasechord/src/config/config_schema.json)维护；运行 `python tools/generate_config_tables.py`（加 `--check` 可检验漂移，不一致时打印 `OUT-OF-DATE` 并返回 1）同步生成 3 个头文件（勿手改）：[`phasechord/src/config/config_schema_generated.hpp`](../phasechord/src/config/config_schema_generated.hpp)、[`phasechord/src/config/config_firmware_fields_generated.hpp`](../phasechord/src/config/config_firmware_fields_generated.hpp) 和 [`desktop/src/cli/config_schema_generated.hpp`](../desktop/src/cli/config_schema_generated.hpp)。表中未标明类型的键为 `float32`，整数参数要求输入整数值。配置通过范围和组合约束检查后，仍需用 `ready` 查询本次动作的运行条件。[默认值](../phasechord/src/config/config.hpp)、[跨字段约束与写入规则](../phasechord/src/config/config.cpp)
 
 修改方向、极对数或换相偏置会清除换相有效位并关闭齿槽补偿，避免继续使用旧相位标定。修改方向时，原坐标下的编码器误差表也会关闭。手工填写实测换相参数时，最后设置 `commutation_calibrated=1`。写入相同值时保留有效状态。
 
@@ -27,16 +27,16 @@
 | 43 | `can_node_id` (`uint32`) | CAN 节点地址，范围为 1 至 127，默认 1。 |
 | 44–45 | `adc_min_counts`、`adc_max_counts` (`uint32`) | 三相共用的电流 ADC 有效闭区间，默认 `[1, 4094]`。以三相正反向线性范围的交集配置。见[硬件验证](hardware-validation.md)。 |
 | 46–47 | `calibration_resistance_max_beta_ratio`、`calibration_resistance_target_a` | R 标定的正交电流比上限和第二档目标电流（A）。正交电流比上限为零时跳过该判据，目标电流为零时第二档使用固定电压。 |
-| 48–49 | `trajectory_velocity_turns_s`、`trajectory_accel_turns_s2` | 移动限速（圈/s）和轨迹加速度（圈/s²）；`trajectory_decel_turns_s2` 为 `0` 时兼作减速度。串联位移要求移动限速大于零且低于硬超速阈值。两项均为正时规划位移。定速按指令速度运行，加速度为正时按斜坡跟随，为零时直接更新速度参考。 |
+| 48–49 | `trajectory_velocity_turns_s`、`trajectory_accel_turns_s2` | 移动限速（圈/s）和轨迹加速度（圈/s²）；`trajectory_decel_turns_s2` 为 `0` 时兼作减速度。串联位移要求移动限速大于零且低于硬超速阈值。未启用 `position_filter_hz` 时，两项均为正才规划位移；启用 `position_filter_hz` 后 `move` 优先走二阶滤波并仅复用 `trajectory_velocity_turns_s` 限速。定速按指令速度运行，加速度为正时按斜坡跟随，为零时直接更新速度参考。 |
 | 50–52 | `following_position_turns`、`following_velocity_turns_s`、`following_timeout_ms`（最后一项 uint32） | 外环跟随误差门限和持续时间。各门限为零时跳过该项，时间为零时全部关闭。串联外环分别累计位置和速度的连续超限时间，定速时只累计速度项。 |
 | 53–55 | `soft_min_turns`、`soft_max_turns`、`soft_velocity_turns_s` | 已建立参考的电机轴坐标边界，上下界均为零时关闭行程约束。软速度为正时须低于硬超速值。 |
 | 56 | `iq_slew_a_s` | 电流模式指令变化率（A/s），为零时直接阶跃。`stop_ramp_a_s` 单独控制停机。 |
 | 57–59 | `resistance_feedforward_enabled`、`inductance_feedforward_enabled`、`back_emf_feedforward_enabled`（uint32） | 三项 dq 电压前馈的独立开关，0 或 1。反电势前馈要求有效 Kt 和极对数。 |
 | 60–63 | `inertia_kg_m2`、`friction_positive_nm`、`friction_negative_nm`、`friction_blend_turns_s` | 折算至电机轴的惯量、正反向摩擦力矩幅值、摩擦平滑过零速度。前三项默认零，过零宽度默认 0.01 圈/s。 |
-| 64–67 | `outer_loop_mode` (`uint32`)、`cascade_position_kp`、`velocity_kp`、`velocity_ki` | 外环模式 `0` 为单外环，`1` 为串联外环且是默认值。后三项分别为位置比例增益 s⁻¹、速度比例增益 N·m/(rev/s)、速度积分增益 N·m/rev，默认均为 0。 |
+| 64–67 | `outer_loop_mode` (`uint32`)、`cascade_position_kp`、`velocity_kp`、`velocity_ki` | 外环模式 `0` 为单外环，`1` 为串联外环且是默认值。后三项分别为位置比例增益 s⁻¹、速度比例增益 N·m/(turn/s)、速度积分增益 N·m/turn，默认均为 0。 |
 | 68 | `velocity_integral_limit_nm` | 串联速度积分上限（N·m），默认 0。设为 0 时沿用力矩上限，大于 0 时取它与力矩上限中较小者（v4 新增）。 |
 | 69 | `can_fd` (`uint32`) | CAN 模式开关：`0` 为经典 CAN 2.0（1 Mbit/s，不支持阻抗帧），`1` 为 ISO CAN FD + BRS（1M/5M），默认 `1`（v5 新增）。 |
-| 70 | `position_filter_hz` | 二阶位置输入滤波带宽（Hz），范围 `0–200`，默认 `0`。设为正值时对 `move` 启用临界阻尼二阶参考滤波，按实际外环 dt 输出连续位置、速度与有限加速度（不承诺 jerk 有界；若 `trajectory_velocity_turns_s > 0` 则同时限制巡航与峰值参考速度；v6 新增）。 |
+| 70 | `position_filter_hz` | 二阶位置输入滤波带宽（Hz），范围 `0–200`，默认 `0`。设为正值时，在串联或单环的位移追踪下（`tracking_move && !direct_velocity`）对 `move` 启用临界阻尼二阶参考滤波，按实际外环 dt 输出连续位置、速度与有限加速度（不承诺 jerk 有界；若 `trajectory_velocity_turns_s > 0` 则同时限制巡航与峰值参考速度）；`velocity` 模式不受影响，未启用轨迹加速度时 `ref stop` 也按 `delta = v0 / (2π · position_filter_hz)` 滤波减速退出（v6 新增）。 |
 | 71 | `trajectory_decel_turns_s2` | 独立轨迹减速度（圈/s²），范围 `0–100000`，默认 `0`（沿用 `trajectory_accel_turns_s2`）。启用轨迹时用于制动距离、`ref stop` 制动及每拍减速约束；回馈吸收能力由台架单独保证（v7 新增）。 |
 
 轨迹、跟随误差、软限位和前馈默认关闭。应用配置会重建估计器，原有机械参考随之失效。[设置软限位与机械参考](bringup.md#使用运动限位)
@@ -72,7 +72,7 @@ CLI 的 `config restore` 和 `config swap` 未加 `--apply` 时只预览，加�
 
 加载器逐页检查提交双字、版本、长度、CRC、参数范围和 PWM 时序组合约束。若两页均有效，用 32 位模减比较序号。差值介于 `1` 到 `0x7FFFFFFF` 时视为较新，因而 `0` 紧跟在 `0xFFFFFFFF` 之后。序号相同或恰差 `0x80000000` 时选择第 62 页。两页均不可加载时使用默认值。
 
-版本 1、版本 2、版本 3、版本 4、版本 5 和版本 6 的负载分别为 944、1024、1040、1044、1048 和 1052 字节，对应前 44、64、68、69、70 和 71 个标量以及两张表。新固件保留旧版已有参数和表，新增字段取默认值；从版本 1/2 迁移时外环选择串联，增益、积分限幅、位置输入滤波与独立减速度取 0、`can_fd` 取 `1`；从版本 3 迁移时保留已有串联配置，仅将 `velocity_integral_limit_nm`、`position_filter_hz` 与 `trajectory_decel_turns_s2` 置 0、`can_fd` 置 `1`；从版本 4 迁移时默认将 `can_fd` 置 `1`、将 `position_filter_hz` 与 `trajectory_decel_turns_s2` 置 0；从版本 5 迁移时保留 `can_fd`、将 `position_filter_hz` 与 `trajectory_decel_turns_s2` 置 0；从版本 6 迁移时保留已有参数、仅将 `trajectory_decel_turns_s2` 置 0（沿用 `trajectory_accel_turns_s2`）。下一次执行 `save` 才向另一页写入版本 7。若需要回退到只支持旧记录的固件，应留存升级前的旧版配置备份。连续保存可能替换两页旧记录。
+版本 1、版本 2、版本 3、版本 4、版本 5 和版本 6 的负载分别为 944、1024、1040、1044、1048 和 1052 字节，对应前 44、64、68、69、70 和 71 个标量以及两张表。固件解码版本 1–7，保留旧版已有参数和表，新增字段取默认值；工作台与 CLI 的配置备份、恢复与换机仅支持版本 2–7（显式拒绝版本 1，恢复版本 2–6 备份时按 schema 补齐默认值升级至版本 7）。从版本 1/2 迁移时外环选择串联，增益、积分限幅、位置输入滤波与独立减速度取 0、`can_fd` 取 `1`；从版本 3 迁移时保留已有串联配置，仅将 `velocity_integral_limit_nm`、`position_filter_hz` 与 `trajectory_decel_turns_s2` 置 0、`can_fd` 置 `1`；从版本 4 迁移时默认将 `can_fd` 置 `1`、将 `position_filter_hz` 与 `trajectory_decel_turns_s2` 置 0；从版本 5 迁移时保留 `can_fd`、将 `position_filter_hz` 与 `trajectory_decel_turns_s2` 置 0；从版本 6 迁移时保留已有参数、仅将 `trajectory_decel_turns_s2` 置 0（沿用 `trajectory_accel_turns_s2`）。下一次执行 `save` 才向另一页写入版本 7。若需要回退到只支持旧记录的固件，应留存升级前的旧版配置备份。连续保存可能替换两页旧记录。
 
 保存要求轴处于 IDLE，并且校准和校零结果已应用。固件关桥并暂停采集，先擦除目标页，再依次写入头部、负载和末尾的提交双字。每次擦除后，各双字只编程一次。若擦写被打断且上一页仍有效，启动时可加载上一份完整配置。擦写后重启采集，使用软行程时需重建机械参考。掉电测试见[硬件验证](hardware-validation.md)。
 

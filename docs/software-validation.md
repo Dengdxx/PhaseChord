@@ -16,14 +16,17 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 | 伺服数值 | `servo`、`servo_runtime` | 电流环、单外环、串联外环及定速旁路，限幅、积分恢复、前馈、实际周期、死区补偿和变化母线输入下的缓存更新；q 轴电压注入的限压与积分回算 |
 | 音频注入 | `tone`、`tone_sequence`、`audio_stream`、`axis_controller`、`servo_plant`、`command`、`console`、`can_protocol` | 发生器的频率、幅值、包络、到期、清零和多通道求和；提示音序列的到点、回绕和取消；实时音频流的 1024 采样环形缓冲与 256 采样预填充、Q16 重采样及 1:1 对齐直出、2 ms 包络与连续 RMS² 热限制、500 ms 超时停播、`!` / `@` 线协议编解码（ADPCM/PCM8/PCM16）与 CRC-16、q/d 轴共享电压与纹波预算、拒绝原因、各状态下的受理、空闲发声的开桥与自动关桥、停机与故障静音、播放不刷新远程时限；闭环模型中的电流纹波与估计值相符；命令、串口直通与 CAN 帧解析 |
 | 校准 | `calibration` | R/L、换相、编码器、齿槽及失败退出。R/L 覆盖锁轴时一码抖动、跨零、驻留及换档期间移轴；编码器覆盖低阶谐波投影重构与异常 `sincos` 退出；齿槽覆盖双向空间迭代收敛、堵转冻结及跨零插值逐位核对 |
-| 轴状态与运动 | `axis_controller`、`axis_pwm_ready` | 启动、超时、故障锁存、停机、轨迹、软限位、Iq 斜坡、PWM 请求边界、提交后外环和失败关桥，以及高带宽 PLL 校准切换、闭环齿槽仿真与硬卡滞冻结和重配后齿槽系数更新 |
+| 轴状态与运动 | `axis_controller`、`axis_pwm_ready` | 启动、超时、故障锁存、停机、轨迹、二阶位置输入滤波（含限速与模式切换）、不对称轨迹减速度、软限位、Iq 斜坡、PWM 请求边界、提交后外环和失败关桥，以及高带宽 PLL 校准切换、闭环齿槽仿真与硬卡滞冻结和重配后齿槽系数更新 |
+| 位置输入滤波 | `position_filter` | 临界阻尼二阶滤波的 `ExpNeg`、非法输入守卫、解析阶跃与收尾、ZOH/细步长泰勒斜坡滞后、变步长与掉帧、单调制动恒等式，以及移动限速与跨界切换 |
 | 外环参考曲线 | `reference_curve`、`servo`、`axis_controller`、`command`、`axis_observation` | 正弦/梯形速度三角/末频连续保持扫频及 0.4 s C² 汉宁软起振，80 ms 在线前馈斜坡、平滑减速退出（遵守软限位），峰值速度与软行程阻塞、`move`/`velocity`/`stop` 状态重置及命令解析；未验证实板跟踪延迟与闭环带宽 |
-| 阻抗控制 | `can_impedance`、`can_transport`、`command`、`stream_wire`、`axis_observation`、`axis_controller`、`servo` | SI 定点/串口浮点五字段、量化/端点/精确零、串口回执与拒因、`stream` 状态 `"impedance"`、反馈单位与有效性、整帧替换、纯弹簧/阻尼/前馈、限流限矩及超时停止；未验证实板时序与通信往返延迟 |
+| 阻抗控制 | `can_impedance`、`can_transport`、`command`、`stream_wire`、`axis_observation`、`axis_controller`、`servo` | CAN FD 原生 float32 与串口浮点五字段、端点/精确零、串口回执与拒因、`stream` 状态 `"impedance"`、反馈单位与有效性、整帧替换、纯弹簧/阻尼/前馈、限流限矩及超时停止；未验证实板时序与通信往返延迟 |
 | 测量与时序 | `measurement`、`pwm_timing` | 电流线性窗、编码器解析、PWM 频率、死区、采样窗口、同谷底/下一峰值预算及预测时刻 |
 | 编码器预取 | `encoder_pipeline`、`encoder_schedule`、`encoder_spi` | 拍号、首帧和完成时间的接收边界；ADC 本拍取帧、校准切换、开桥故障与下拍请求顺序；寄存器模型中的中断优先级、截止、传输错误和有界重读 |
 | 分段计时 | `control_profile_enabled`、`control_profile_disabled` | 完整/缺段帧、可选外环、DWT 回绕、复位，以及关闭宏无参数求值、打点或读计数副作用 |
-| 参数 | `config`、`config_transfer` | 配置格式、旧版迁移和模拟擦写中断 |
-| 通信 | `command`、`console`、`audio_stream`、`isotp`、`can_protocol`、`can_transport`、`axis_observation`、`axis_stream` | 命令解析、直接寄存器驱动的 USART1 与 DMA1 通道 4/5 收发（512 字节循环接收环覆盖与无中断轮询 TX、优先级 3 `BASEPRI` 锁、UART 错误不断开 RX DMA）、`!` / `@` 音频流帧与 CAN 协议/传输、ISO 15765-2 分片流控及 `N_Bs`/`N_Cr` 超时回绕、精简推流投影快照与优先级补读、CAN 满 FIFO 丢帧、过期反馈取消及 Bus-Off 恢复，info/ready 只读回复、构建身份和输出容量；当前固件拒绝 trace 命令，仅在 `stream on` 或音频流激活期间发送对应推流/反馈帧 |
+| 短时控制历史 | `control_history_enabled`、`control_history_disabled` | 空指针守卫、环形回绕、最小已提交截止余量、首故障冻结、CRC32、分页读取，以及关闭宏零副作用 |
+| 跨复位异常 | `crash_record` | 记录布局/魔数/CRC 校验、复位掩码优先级、非断电保留与 `bor`/`lpwr`/`unknown` 作废、身份截断与 `NUL` 终止 |
+| 参数 | `config`、`config_transfer` | schema 冻结基线（v1–v4 CRC、v5/v6 解码与 v7 布局）、v1–v6 迁移至 v7、配置格式与模拟擦写中断 |
+| 通信 | `command`、`console`、`audio_stream`、`isotp`、`can_protocol`、`can_transport`、`axis_observation`、`axis_stream` | 命令解析（含 `crash`/`history`）、直接寄存器驱动的 USART1 与 DMA1 通道 4/5 收发（512 字节循环接收环覆盖与无中断轮询 TX、优先级 3 `BASEPRI` 锁、UART 错误不断开 RX DMA）、`!` / `@` 音频流帧与 CAN 协议/传输、ISO 15765-2 分片流控及 `N_Bs`/`N_Cr` 超时回绕、精简推流投影快照与优先级补读、CAN 满 FIFO 丢帧、过期反馈取消及 Bus-Off 恢复，`info`/`ready`/`calibration`/`timing`/`crash`/`history`/`impedance` 应答、构建身份和输出容量（含 1536 B 最坏页及非有限浮点转 `null`）；当前固件拒绝 trace 命令，仅在 `stream on` 或音频流激活期间发送对应推流/反馈帧 |
 | 构建身份 | `build_revision`（安装 Git 时） | 独立 Git 夹具中提交后仅增量构建，核对 info 身份更新；覆盖打包引用，不修改当前仓库 HEAD |
 | Release 链接形态 | `fast_loop_artifacts`（Python 3；实际 ARM 反例需要 Clang 和 objdump） | ADC 向量与原生 CCM SRAM 入口、启动复制与 22 KiB DMA-SRAM 边界、采集到提交调用链、Flash 远跳 thunk、符号边界截断、热函数内联（含软限值和齿槽插值）、诊断身份及反汇编归档 |
 | OpenOCD 入口 | `openocd_tools`（安装 PowerShell 7 时） | 模拟默认 Release/显式 ELF、Tcl 路径、非零退出码、只读命令和 SRAM/CCM 范围；不连接板卡 |
@@ -61,7 +64,7 @@ ctest --test-dir desktop/build/desktop -R '^(guide_spin|wave_data|wave_export|wa
 | 试转停机与推流 | `guide_spin` | 停机被拒后的故障读回、急停回执与状态分流、输出未知保留，1–500 Hz 可配推流帧时间/数值与运行中在线切换、`500 Hz × 30 s` 窗口容量、故障退出关流、小写故障状态及停机时末样点可见 |
 | 试转参考曲线 | `guide_spin` | 曲线计算与正弦 3×3 最小二乘滞后/幅比解调、1280×694 下 1×4 共用参数行与曲线控件零溢出、独立误差第 4 轨、`REFERENCE_VALID=0` 时外环推流参考还原、在线 `ref ff 0` 切换与前馈对照仿真；未验证实板在线带电跟踪效果 |
 | 工程板图 | `hardware_guide` | PNG 板框、透明区域、XT30 处理、144 个元件与 506 个焊盘、八个工程触点、候选区域、正反面静态投影与只读详情页 |
-| 配置和辨识 | `config_workflow`、`identify_mechanics` | 配置备份、恢复、应用后读回和离线辨识 |
+| 配置和辨识 | `config_workflow`、`identify_mechanics` | `config_schema` 一致性、`config-v2.hex` 与 v2–v6 至 v7 迁移、配置备份、恢复、应用后读回和离线辨识 |
 | 电机手册资料库 | `motor_profile` | 异构原文字段、缺项与重名、重启读取、独立导入导出、写入失败与多实例合并；不访问 MCU 或真实用户资料目录 |
 | 电机档案页 | `motor_profile_page` | 临时资料库中的编辑、保存和重新打开，原文参数及缺项保留、活动单元格提交、离开页签保存确认与子模态窗口保护；离屏验证嵌入页面布局 |
 | 头文件增量构建 | `desktop_incremental_build` | 真实 Release Ninja 对象的头文件修改重编译、丢依赖反例、允许生成源零头依赖、失败恢复；Windows 覆盖中文/空格路径、936 与 UTF-8、无控制台进程及多编译选项 |
@@ -75,7 +78,7 @@ ctest --test-dir desktop/build/desktop -R '^(guide_spin|wave_data|wave_export|wa
 
 修改 `Console` 虚接口或共用头文件后，确认依赖该头的目标已重编译。MSVC 的 include 前缀探测与编译使用统一 UTF-8 入口；曾漏记依赖的目录须以 `--fresh` 重新配置并完整构建。Windows CI 另外编译实际 Release CLI 对象并检查仅修改 `cli.hpp` 后的增量构建。[Windows 构建环境](build.md#构建开发版)、[Release 增量检查](build.md#构建发布版)
 
-跨项目日志与格式工具用 `python -m unittest discover -s tools/tests -p '*_test.py'` 回归，CI 的格式任务直接执行。测试使用真实 Git/clang-format 与子进程，覆盖新增文件、改动行、存量/第三方排除、强制彩色 Git 输出、退出码、信号和完整日志摘要，不检查全仓存量格式。
+跨项目日志、格式与配置 schema 工具用 `python -m unittest discover -s tools/tests -p '*_test.py'` 回归，CI 的格式任务直接执行。测试涵盖 `config_schema_test.py`（调用 `generate_config_tables.py --check` 校验生成头漂移、6 类非法 schema 变体与 `config-v2.hex` 核对），以及使用真实 Git/clang-format 与子进程覆盖新增文件、改动行、存量/第三方排除、强制彩色 Git 输出、退出码、信号和完整日志摘要，不检查全仓存量格式。
 
 ### 复测工作台交互性能
 

@@ -14,8 +14,8 @@ USART1 使用 921600 baud、8N1（启用 8 字节硬件 FIFO，配合 512 字节
 | --- | --- |
 | `help`、`info`、`status` | 查看命令、固件信息或运行状态，含锁存的首个故障现场。 |
 | `timing status`、`timing reset` | 只读查询诊断分段 DWT 最大值，或在 IDLE、关桥且未 armed 时清零统计。关闭分段计时的构建查询返回 `enabled=false`，复位返回 `timing_disabled`。详见[计时口径](fast-loop-experiments.md#分段计时)。 |
-| `history status`、`history read <偏移> [条数]`、`history reset` | 在诊断构建中只读查询控制历史摘要（容量、时基、首故障冻结信息、已提交最小截止余量及整窗 CRC32）、按最旧下标 0 分页读取（单次默认/上限 6 条）或仅在 IDLE、关桥且未 armed 时清空重置；未启用时 `status` 返回 `enabled=false`，`read`/`reset` 返回 `history_disabled`。详见[短时控制历史](fast-loop-experiments.md#短时控制历史)。 |
-| `crash status`、`crash clear` | 只读查询或清除保存在 `.noinit` RAM 中的跨复位异常记录（`ram_only=true`，不承诺断电保留）。有效时返回异常类型 `kind`、`pc`/`lr`/`xpsr`/`sp`/`exc_return`、故障寄存器（`cfsr`/`hfsr`/`dfsr`/`mmfar`/`bfar`/`afsr`/`shcsr`）、`bdtr_before`/`bdtr_after`/`outputs_disabled` 关桥证据、复位原因（`pin`/`soft`/`iwdg`/`wwdg`/`obl` 保留 RAM，`bor`/`lpwr` 复位自动作废）及固件身份 `build_revision`/`build_type`。 |
+| `history status`、`history read <偏移> [条数]`、`history reset` | 诊断构建控制历史接口。`offset` 为 `[0, 65535]` 整数，`count` 可选且为 `[1, 6]` 整数（默认 `6`）。`status` 启用时返回 `capacity`(24)、`tick_hz`(170000000)、`count`、`total_written`、`dropped`、`frozen`、`freeze_axis_fault`、`freeze_board_fault`、`freeze_cycle`、`freeze_tick`、`generation`、`min_deadline_margin`（JSON 未暴露 `has_committed_margin`，无已提交样本时同为 `0`）、`crc32`（`"0x%08lx"`）与 16 项 `fields`；`read` 返回 `offset`/`count`/`total`/`total_written`/`frozen`/`generation` 与 16 元 `samples`（非有限浮点输出 `null`，`offset >= total` 返回 `ok:true`、`count:0`、`samples:[]`）；`flags` 位 0–7 依次为 `pwm_enabled`、`encoder_valid`、`current_valid`（仅 A/B 相）、`voltage_limited`、`current_limited`、`committed`、`tick_valid`、`prefetched`；`reset` 仅在 IDLE、关桥且未 armed 时清空并递增 `generation`（否则 `requires_idle_pwm_off`）。未启用时 `status` 返回 `enabled=false`，`read`/`reset` 返回 `history_disabled`；格式化溢出返回 `history_format`。`--via-gui` 允许 `status`/`read`，拦截 `reset`。详见[短时控制历史](fast-loop-experiments.md#短时控制历史)。 |
+| `crash status`、`crash clear` | 读取或清除 `.noinit` RAM 中的跨复位异常记录（`ram_only=true`，不承诺断电保留）。`crash status` 读取启动期 `HAL_Init()` 后缓存并清除 `RCC->CSR` 的快照，无论是否有效均返回 `ok`、`valid`、`reset_reason`、`reset_flags`（位 0–6 依次为 `obl`/`pin`/`bor`/`soft`/`iwdg`/`wwdg`/`lpwr`；主原因优先级 `bor > lpwr > iwdg > wwdg > soft > obl > pin > unknown`；`flags==0` 即 `unknown` 与 `bor`/`lpwr` 均置 `ram_preserved=false` 并作废记录）、`ram_preserved`、`ram_only:true`。有效时另返回 `kind`（`nmi`/`hard_fault`/`mem_manage`/`bus_fault`/`usage_fault`/`error_handler`）、`frame_valid`（`error_handler` 或 `sp` 越界/未对齐时为 `false`）、十六进制字符串 `pc`/`lr`/`xpsr`/`sp`/`exc_return` 与故障寄存器（`cfsr`/`hfsr`/`dfsr`/`mmfar`/`bfar`/`afsr`/`shcsr`）、`bdtr_before`/`bdtr_after`/`outputs_disabled`（仅判 `(bdtr_after & (MOE\|AOE))==0`，`TIM1` 时钟未开时为 `true`）、`crash_reset_flags` 及 `build_revision`/`build_type`。`crash clear` 无状态限制，任意状态均清零记录并返回 `{"ok":true}`；`--via-gui` 允许 `status`，拦截 `clear`。 |
 | `ready <动作>` | 查询 `open_loop`、`current`、`position`、`impedance`、`pwm`、`tone`、`audio`、`r`、`l`、`commutation`、`encoder` 或 `cogging` 的就绪状态，返回 `ready` 和首个阻塞原因 `reason`。`ready open_loop` 不要求编码器及 R/L/换相标定，仅要求停机空闲、电压模式采样与门极故障正常。 |
 | `zero` | 在 IDLE 且实际零电流时启动三相零偏采集。每相取 128 个连续有效点，C 相在无无效样本时约需 128 ms。 |
 | `get <键>`、`set <键> <值>` | 读取或更新标量（含相电流增益 `gain_a`、`gain_b`、`gain_c`，单位 A/count）。写入限 IDLE，成功后应用到 RAM。见[参数键和单位](config-format.md#标量顺序与单位)。 |
@@ -27,7 +27,7 @@ USART1 使用 921600 baud、8N1（启用 8 字节硬件 FIFO，配合 512 字节
 | `start impedance` | 在机械参考与闭环前提满足后，显式进入零初始增益/前馈的阻抗模式；设定可通过串口 `impedance` 或 CAN FD `0x100 + node`（20 字节原生 float32）更新。 |
 | `impedance <q> <omega> <kp> <kd> <tau_ff>` | 在 `impedance` 态下以 SI 浮点原子替换五字段目标并刷新看门狗；返回 JSON 回执（含 `ok`、状态、故障、`q`/`omega`/`iq` 与 `valid` 数组，拒收时由 `error` 给出原因）。详见[阻抗协议](impedance-control.md)。 |
 | `move <圈数>`、`velocity <圈每秒>` | `move` 相对实测位置移动。串联位移要求移动限速大于零且低于硬超速阈值。串联定速直接给速度环设定目标，给定绝对值须低于硬超速阈值。单外环按规划速度推进位置参考，定速绝对值超过硬超速阈值时拒绝。启用正值 `position_filter_hz` 时，`move` 保持相对实测位置语义并经临界阻尼二阶参考滤波按实际 `dt` 平滑推进，且当 `trajectory_velocity_turns_s > 0` 时受该移动限速约束；未启用二阶滤波时按 `trajectory_accel_turns_s2` 加速，并按 `trajectory_decel_turns_s2`（为零时沿用 `trajectory_accel_turns_s2`）减速与计算制动距离，单位以电机轴为准。[外环选择与增益](servo-source.md#位置外环) |
-| `ref <sine\|tri> <pos\|vel> <amp> <freq_hz> [bias] [ff=0\|1]`、`ref chirp <pos\|vel> <amp> <start_hz> <end_hz> <duration_s> [bias] [ff=0\|1]`、`ref ff <0\|1>`、`ref stop` | 在 `position` 运行态下启动或更新外环 1 kHz 参考曲线（正弦、梯形速度三角或末频连续保持的线性扫频；`bias` 仅在 `vel` 时接受，缺省 `ff` 默认 `1`；含 0.4 s C² 汉宁软起振并校验峰值速度与软行程）。`ref ff` 经 80 ms 线性斜坡在线开关速度、摩擦与惯量前馈，`ref stop` 保持位置闭环并按限值平滑减速退出。 |
+| `ref <sine\|tri> <pos\|vel> <amp> <freq_hz> [bias] [ff=0\|1]`、`ref chirp <pos\|vel> <amp> <start_hz> <end_hz> <duration_s> [bias] [ff=0\|1]`、`ref ff <0\|1>`、`ref stop` | 在 `position` 运行态下启动或更新外环 1 kHz 参考曲线（正弦、梯形速度三角或末频连续保持的线性扫频；`bias` 仅在 `vel` 时接受，缺省 `ff` 默认 `1`；含 0.4 s C² 汉宁软起振并校验峰值速度与软行程）。`ref ff` 经 80 ms 线性斜坡在线开关速度、摩擦与惯量前馈。`ref stop` 保持位置闭环减速退出：仅启用 `trajectory_accel_turns_s2` 时按 `trajectory_decel_turns_s2`（为 0 时沿用加速度）制动；仅启用正值 `position_filter_hz`（且非串联直控）时按 `delta = v0 / (2π · position_filter_hz)` 二阶滤波制动；两者同时配置时先按减速度算停距再走二阶滤波分支；都未配置时直接归零。详见[位置参考整形](servo-source.md#位置参考整形)。 |
 | `reference <圈数>`、`motion` | 在 IDLE、关桥且编码器有效时，把当前实测位置赋为给定机械坐标。用 `motion` 读取机械参考、规划速度和加速度、跟随误差。 |
 | `torque_ff <牛米>` | 写入位置模式的外部力矩前馈，受配置力矩上限和最终 Iq 限值约束。输入零取消。 |
 | `ping` | 刷新远程电流、位置或开环命令时限，默认 500 ms。 |
@@ -51,7 +51,7 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 | --- | --- |
 | `fw` | 协议版本号，当前为 `6`。 |
 | `build_revision` | 每次构建查询 HEAD 得到的 12 位提交号；无法取得 Git 信息时为 `unknown`。未提交改动不会改变这个值。 |
-| `build_type` | 构建类型，如 `Debug`、`Release` 或带分段计时的 `Release-diagnostic`。 |
+| `build_type` | 构建类型，如 `Debug`、`Release`；当 `PHASECHORD_DIAGNOSTIC_BUILD`、`PHASECHORD_CONTROL_PROFILE` 或 `PHASECHORD_CONTROL_HISTORY` 任一为 `ON` 时追加 `-diagnostic`（如 `Debug-diagnostic`、`Release-diagnostic`）。 |
 | `pwm_latch_mode` | `same_valley` 或 `next_peak`，表示本构建的 CCR 锁存边沿。 |
 | `pwm_latch_offset_ticks`、`pwm_cutoff_offset_ticks` | 采样捕获到锁存、提交截止点的 TIM2 ticks；未成功配置时为 0。 |
 | `defer_position_outer`、`cache_modulation`、`cordic_blocking_read`、`control_profile`、`control_history` | 本构建的外环后置、调制系数缓存、CORDIC 直接阻塞读、分段计时与短时控制历史开关，布尔值。 |
@@ -150,7 +150,7 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 
 ### 精简串口遥测推流
 
-发送 `stream on`（或 `stream on <Hz>`，整数 1 至 500，默认 200 Hz）后，固件在前台 `Console_Poll` 读取到串口 RX 环空闲、无待发命令回复且 UART TX DMA 空闲时，按 `TIM2` 硬件节拍采样 `Observe()` 无锁快照并推送一行 66 字节精简帧，不触碰 20 kHz 快环中断也不占用串口/CAN 共用 `ReplyBuffer`。发送 `stream off` 即停止推流；`$` 帧由串口收发层自动分流，不影响同步 JSON 命令交互。
+发送 `stream on`（或 `stream on <Hz>`，整数 1 至 500，默认 200 Hz；运行中重发会重置 `seq=0` 与节拍基准）后，固件在前台 `Console_Poll` 读取到串口 RX 环空闲、无待发命令回复且 UART TX DMA 空闲时，委托 `Axis_PollStreamFrame()` 按 `TIM2` 硬件节拍采样 `ObserveStream()` 16 B 投影快照（含短临界区补读优先级 0 故障与真实 MOE）并推送一行 66 字节精简帧，不触碰 20 kHz 快环中断也不占用串口/CAN 共用 `ReplyBuffer`。发送 `stream off` 即停止推流；`$` 帧由串口收发层自动分流，不影响同步 JSON 命令交互。
 
 每行由 `$`、64 个无填充标准 Base64 字符和 LF 组成（共 66 字节），解码后的 48 字节按小端布局，前 46 字节为载荷，末 2 字节为 CRC-16/CCITT-FALSE：
 

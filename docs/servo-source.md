@@ -41,6 +41,14 @@
 
 两种模式的外环基础力矩受 `±torque_limit_nm` 约束，基础 Iq 叠加齿槽补偿后受方向性 Iq 限值约束。积分计算为上一拍齿槽补偿预留电流余量。串联外环默认用 `torque_limit_nm` 限制速度积分，当 `velocity_integral_limit_nm` 大于零时取它与 `torque_limit_nm` 中较小者；电流环 Q 轴限压且仍有同向电流误差时，速度积分暂停增加该方向的力矩，允许反向调整。单外环用 `position_integral_limit_nm` 限制位置积分。过流、硬超速、急停和电流环使用同一套实现。[轴控制器](../phasechord/src/motor/axis_controller.cpp) · [伺服实现](../phasechord/src/motor/servo.cpp)
 
+### 位置参考整形
+
+位置外环按以下规则推进 `move`、`velocity` 与 `ref stop` 的参考轨迹：
+
+- **临界阻尼二阶位置输入滤波（`position_filter_hz`）**：由 [`PositionInputFilter`](../phasechord/src/motor/position_filter.hpp) 实现（`ζ = 1`，纯 `float32`，内联多项式 `ExpNeg` 且在 `λ < 0.1` 时走泰勒展开消除丢精，无 `libm expf` 调用）。当 `tracking_move_ && !direct_velocity_ && position_filter_hz > 0` 时，`UpdateReference()` 优先于梯形加减速分支执行滤波（`velocity` 模式及缺少位置增益或限速的串联直控不受影响）。传入 `trajectory_velocity_turns_s > 0` 时启用一阶速率饱和解析推演（`|remaining_turns| > 2·vmax/ω`），跨界步长按位移比例分段切回未限幅解析解。滤波器不承诺 jerk 有界，阶跃首拍允许有限加速度跳变并直接送入惯量前馈；非有限输入、`bandwidth_hz <= 0`、`dt <= 0` 或 `max_speed_turns_s < 0` 返回全零且 `settled=false`；残余位置/速度/加速度低于 `(1e-6, 1e-5, 1e-3)` 时吸附归零并置 `settled=true`。`Step()` 本身不钳位 `kMaxBandwidthHz`（`200.0f`），范围由配置 schema `[0, 200]` 校验。
+- **独立轨迹减速度（`trajectory_decel_turns_s2`）**：`TrajectoryDecel()` 在该值大于 0 时取独立减速度，为 0 时沿用 `trajectory_accel_turns_s2`。`StepBoundedVelocity()` 对远离零的速度变化用加速度、趋近零用减速度，单拍跨零分两段积分，并用于制动距离反解与 `velocity` 软限位制动。`kStop` 仍按 `stop_ramp_a_s` 降流，`kEmergencyStop` 直接关桥，两者不受 `trajectory_decel_turns_s2` 控制。
+- **`ref stop` 交互边界**：未启用 `trajectory_accel_turns_s2` 但启用 `position_filter_hz > 0 && !direct_velocity_` 时，按 `delta = v0 / (2π · position_filter_hz)` 置入 `tracking_move_` 并走二阶滤波单调制动；若 `trajectory_accel_turns_s2 > 0` 与 `position_filter_hz > 0` 同时配置，当前实现先按 `TrajectoryDecel()` 计算 `delta`，但下一拍 `UpdateReference()` 因 `PositionFilterEnabled()` 为真而转入二阶滤波分支。
+
 ## 调用约定
 
 - 轴控制器按实际控制周期调用 `StepCurrent(input, dt_s)`，默认频率为 20 kHz。伺服模块用同一拍的 A/B 相电流计算 `Iα = Ia` 和 `Iβ = (Ia + 2 Ib) / √3`，再用采样时刻的电角度做 Park 变换，用 PWM 生效区间中点的电角度做逆 Park 变换。[电角度预测](position-estimator-source.md#预测两个时刻的电角度)、[可选 PWM 频率](hardware-reference.md)
@@ -57,7 +65,7 @@
 
 ## 验证控制修改
 
-运行 `servo` 检查双时刻角度、限压、积分回算、补偿限流、坏样本恢复、串联位置及定速反馈。运行 `axis_controller` 检查指令切换和就绪条件，运行 `servo_runtime` 检查死区补偿，运行 `servo_plant` 检查模型闭环响应。实板上的电流、采样窗口和提交截止时间需在台架上测量。[`servo_test.cpp`](../phasechord/tests/motor/servo_test.cpp) · [软件验证](software-validation.md) · [实板验证](hardware-validation.md)
+运行 `servo` 检查双时刻角度、限压、积分回算、补偿限流、坏样本恢复、串联位置及定速反馈。运行 `position_filter` 检查二阶滤波的 `ExpNeg`、解析阶跃、泰勒小步长、限速与跨界切换，运行 `axis_controller` 检查指令切换、就绪条件、闭环滤波与不对称减速度，运行 `servo_runtime` 检查死区补偿，运行 `servo_plant` 检查模型闭环响应。实板上的电流、采样窗口和提交截止时间需在台架上测量。[`position_filter_test.cpp`](../phasechord/tests/motor/position_filter_test.cpp) · [`servo_test.cpp`](../phasechord/tests/motor/servo_test.cpp) · [软件验证](software-validation.md) · [实板验证](hardware-validation.md)
 
 ## 上游来源
 

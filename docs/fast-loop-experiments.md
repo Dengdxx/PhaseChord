@@ -13,7 +13,7 @@
 | `PHASECHORD_ENCODER_ASYNC` | `ON` | 正常采样消费上一拍预取的 MT6816 结果。关闭时用同拍同步读取做对照。 |
 | `PHASECHORD_PWM_LATCH_NEXT_PEAK` | `ON` | 下一峰值锁存，延长提交窗口，并同步改变 PWM 角度预测的目标时刻；关闭时对照同拍谷底。 |
 | `PHASECHORD_CONTROL_PROFILE` | `OFF` | 诊断：在 ISR 中记录分段 DWT 最大耗时，Release 构建身份变为 `Release-diagnostic`。关闭时打点宏不产生 DWT 读取、存储或调用。 |
-| `PHASECHORD_CONTROL_HISTORY` | `OFF` | 诊断：在 PWM 提交后记录最近 24 拍控制状态与 TIM2 170 MHz 时间戳并在首故障冻结，Release 构建身份变为 `Release-diagnostic`。关闭时不分配静态缓冲且零快环开销。 |
+| `PHASECHORD_CONTROL_HISTORY` | `OFF` | 诊断：在每次 `G431_IO_OnSample` 末尾（`CommitPwm` 与后置外环之后，以 `flags` 位 5 区分是否已提交）记录最近 24 拍控制状态与 TIM2 170 MHz 时间戳并在首故障冻结，诊断构建身份追加 `-diagnostic`（如 `Release-diagnostic`、`Debug-diagnostic`）。关闭时不分配静态缓冲且零快环开销。 |
 | `PHASECHORD_CORDIC_BLOCKING_READ` | `OFF` | 实验：直接读两次 CORDIC 结果，省去 `RRDY` 轮询。总线读取会等待结果，没有软件超时，并可能延迟保护中断。 |
 | `PHASECHORD_CORDIC_PRECISION_CYCLES` | `6` | 支持 `5`、`6`；精度和耗时需单独对照，不能只依据程序输出正常就接受 5 周期。 |
 
@@ -100,15 +100,6 @@ RCR 初始化依据 [RM0440 Rev 9 §29.3.3、§29.3.5](https://www.st.com/resour
 
 只有 `PHASECHORD_CONTROL_PROFILE=ON` 的诊断固件记录分段值。统计由 `timing status` 显式读取，精简串口遥测通过 `stream on` 单独开启。`timing reset` 要求 IDLE、PWM 关闭且未 armed，`timing status` 是只读查询。
 
-## 短时控制历史
-
-仅在启用 `-DPHASECHORD_CONTROL_HISTORY=ON` 的诊断构建中分配静态环形缓冲。默认关闭时零静态 RAM 占用且快环宏展开为空操作。
-
-- **容量与内存预算**：基于 22 KiB RAM（`22528 B`，含 6 KiB 栈与 512 B 堆）及最坏 Debug 叠加 `PHASECHORD_CONTROL_PROFILE=ON` 与 `PHASECHORD_AUDIO=ON` 后的实测余量，每条记录 `ControlHistory_Sample` 紧凑定长为 48 字节，默认保存 24 条样本，环形状态加控制头共占 1180 字节 `.bss`。
-- **信号与时基**：于 `G431_IO_OnSample` 中 `G431_IO_CommitPwm`、后置外环和校准进度更新全部完成后调用 Flash 记录入口（避免占用 `.ccmfunc` 或延迟 CCR 提交）。记录 `cycle`、`tick`（170 MHz TIM2 触发捕获计数或当前计数值）、`encoder_raw`、已提交拍的 `deadline_margin_ticks`、轴/板层状态与故障、8 位状态标志（`pwm_enabled`/`encoder_valid`/`current_valid`/`voltage_limited`/`current_limited`/`committed`/`tick_valid`/`prefetched`）及 `ia`/`ib`/`id`/`iq`/`iq_ref`/`vd`/`vq`/`vel`。
-- **首故障冻结与读出**：任一写入样本携带非零 `axis_fault`/`board_fault`，或前台/阻抗路径新锁存故障，立即冻结缓冲不再覆写并保留 `freeze_*` 现场。事后通过串口或 CAN ISO-TP 发送 `history status`（含整窗 CRC-32/ISO-HDLC、`dropped` 及已提交最小截止余量）和 `history read <offset> [count]`（每页最多 6 条，24 条分 4 页完整读回）核对完整性；`history reset` 仅在 IDLE、关桥且未 armed 时清空缓冲并递增 `generation`。
-- **实板验证边界**：静态检查与主机测试验证缓冲回绕、冻结完整性和提交后调用顺序；启用历史记录后的实际最小 PWM 提交余量与栈水位仍须在同一诊断 ELF 上板卡实测。
-
 ```powershell
 phasechord.exe --cli command 'timing reset' --port COM6
 # 在下文的有界试验结束后查询。
@@ -132,6 +123,21 @@ phasechord.exe --cli command 'timing status' --port COM6
 槽 1 在取得本拍结果后结束。启动下一拍的开销和抢占 ADC 的服务时间计入后续分段，须结合实际 CS/SCK、下一采样沿和 CCR 提交时刻分别判断预取、提交和首次开桥余量。
 
 关闭外环后置时，外环耗时计入槽 3，槽 5 保持为 0。只有入口、编码器结果、估计、电流环、提交及结束均齐全的帧更新耗时最大值。`frames` 统计执行了末尾聚合的帧，`current_frames` 记录其中打点完整的帧，缺少任一必需打点的帧计入 `discarded_frames`。打点前提前退出的中断不在这些计数中。成功提交后外环才故障的帧仍可能计入统计，故障结论以 `status` 为准。各段最大值可能来自不同帧，不能把最大值相加当作一次 ISR 耗时。DWT 周期除以 170 得到 µs。
+
+## 短时控制历史
+
+仅在启用 `-DPHASECHORD_CONTROL_HISTORY=ON` 的诊断构建中分配静态环形缓冲，可与 `-DPHASECHORD_CONTROL_PROFILE=ON` 同时启用。默认关闭时零静态 RAM 占用且快环宏展开为空操作。
+
+```powershell
+$toolchain = (Resolve-Path phasechord/cmake/toolchains/starm-clang.cmake).Path
+cmake -S phasechord -B phasechord/build/peak-history -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_TOOLCHAIN_FILE=$toolchain" -DPHASECHORD_PWM_LATCH_NEXT_PEAK=ON -DPHASECHORD_CONTROL_HISTORY=ON
+cmake --build phasechord/build/peak-history
+```
+
+- **容量与内存预算**：基于 22 KiB RAM（`22528 B`，含 6 KiB 栈与 512 B 堆），每条记录 `ControlHistory_Sample` 紧凑定长为 48 字节，默认保存 24 条样本，环形状态加控制头共占 1180 字节 `.bss`。叠加 `PHASECHORD_CONTROL_PROFILE=ON` 与 `PHASECHORD_AUDIO=ON` 后的真实余量与栈水位仍须在目标 ELF 上核对。
+- **信号与时基**：在每次 `G431_IO_OnSample` 末尾（`G431_IO_CommitPwm`、后置外环与校准进度更新之后）调用 Flash 记录入口，不占 `.ccmfunc`、不延迟 CCR 提交；但调用位于 `CONTROL_PROFILE_FINISH()` 与 `isr_cycles` 统计之前，其开销会计入 `status.isr_cycles`/`max_isr_cycles` 及分段计时槽 6。记录字段含 `cycle`、`tick`（170 MHz TIM2 触发捕获计数或当前计数值）、`encoder_raw`、已提交拍的 `deadline_margin_ticks`（饱和截断至 `uint16_t` 上限 `0xffff`，未提交置 `0`）、轴/板层状态与故障、8 位 `flags`（其中 `current_valid` 仅指 A/B 两相）及 `ia`/`ib`/`id`/`iq`/`iq_ref`/`vd`/`vq`/`vel`。
+- **首故障冻结与读出**：任一写入样本携带非零 `axis_fault`/`board_fault`，或前台/阻抗路径新锁存故障，立即冻结缓冲不再覆写并保留 `freeze_*` 现场。事后通过串口或 CAN ISO-TP 发送 `history status`（含整窗 CRC-32/ISO-HDLC、`dropped` 及已提交最小截止余量）和 `history read <offset> [count]`（每页最多 6 条，24 条分 4 页完整读回）核对完整性；`history reset` 仅在 IDLE、关桥且未 armed 时清空缓冲并递增 `generation`。完整字段与错误码见[串口命令](protocol.md#串口命令)。
+- **实板验证边界**：静态检查覆盖 Release 链接形态与诊断身份约束，主机测试覆盖缓冲回绕、首故障冻结、CRC32、分页、关闭宏零副作用及命令解析/格式化；`axis.cpp` 中的提交后调用顺序当前依赖源码评审，无自动化断言。启用历史记录后的实际最小 PWM 提交余量、槽 6 开销与栈水位仍须在同一诊断 ELF 上板卡实测。
 
 ## 上板顺序
 

@@ -37,11 +37,11 @@
 
 轴首次进入故障时记录采样现场、取消运行中的校准并重置驱动。已锁存的故障保留首个原因，ADC 继续更新编码器观测。前台仅在发现新板层故障、失样需要作废位置或零偏采集结束时复制板层快照。若故障态随后失样，仍作废位置估计和机械参考；清障后再次触发会保存新的现场。[轴故障处理](../phasechord/src/motor/axis_controller.cpp)、[前台轮询](../phasechord/src/motor/axis.cpp)
 
-采样中断负责 ADC、编码器反馈、控制状态更新和保护。前台收到 `status` 或 `cal status` 时读取现有状态并应答，`stream on` 则启用前台精简遥测。串口发送空闲时，`Console_Poll` 取得一致性快照，编码为独立的 `$` 帧并经 DMA 发送，默认 200 Hz。工作台试转用它展示电流、速度和位置。电流环高频波形与实际保护关断时间由外部示波器测量。[采样钩子](../phasechord/src/motor/axis.cpp)、[串口收发](../phasechord/src/communication/console.c)、[精简遥测协议](protocol.md#精简串口遥测推流)、[实板验证](hardware-validation.md#p3-电流阶跃限压与停机)
+采样中断负责 ADC、编码器反馈、控制状态更新和保护。前台收到 `status` 或 `cal status` 时读取现有状态并应答，`stream on` 则启用前台精简遥测。串口发送空闲且无待发回复时，`Console_Poll` 委托 `Axis_PollStreamFrame()` 经 `ObserveStream()` 取得投影快照，编码为独立的 `$` 帧并经 DMA 发送（默认 200 Hz，支持 `1–500` 整数 Hz）。工作台试转用它展示电流、速度和位置。电流环高频波形与实际保护关断时间由外部示波器测量。[采样钩子](../phasechord/src/motor/axis.cpp)、[串口收发](../phasechord/src/communication/console.c)、[精简遥测协议](protocol.md#精简串口遥测推流)、[实板验证](hardware-validation.md#p3-电流阶跃限压与停机)
 
 ## 运动参考和限流
 
-电流环随 PWM 采样运行，外环平均每 1 ms 运行一次并按实际间隔积分。默认串联外环依次计算位置 P、速度 PI 和 Iq 目标。串联模式的 `velocity` 直接给速度 PI 提供经过加速度限制的速度参考，跟随误差保护检查实测与参考速度。单外环的 `velocity` 同时按规划速度推进位置参考，跟随误差保护检查速度和位置。两种外环的 `move` 都以接收命令时的实测位置计算终点，启用轨迹时按参考速度和加速度约束规划位移。[外环选择与参数](servo-source.md#位置外环)
+电流环随 PWM 采样运行，外环平均每 1 ms 运行一次并按实际间隔积分。默认串联外环依次计算位置 P、速度 PI 和 Iq 目标。串联模式的 `velocity` 直接给速度 PI 提供经过加速度（远离零）与 `TrajectoryDecel()`（趋近零，为 0 时沿用加速度）限制的速度参考，跟随误差保护检查实测与参考速度。单外环的 `velocity` 同时按规划速度推进位置参考，跟随误差保护检查速度和位置。两种外环的 `move` 都以接收命令时的实测位置计算终点；启用 `position_filter_hz > 0`（且非串联直控）时优先走 1 kHz 临界阻尼二阶位置输入滤波（`trajectory_velocity_turns_s > 0` 时限速），未启用时按 `trajectory_accel_turns_s2` 加速、`TrajectoryDecel()` 减速与计算制动距离。[外环选择与参数](servo-source.md#位置外环)、[位置参考整形](servo-source.md#位置参考整形)
 
 启用软行程后，轴限制位置参考的行程，并在边界禁止向外的 Iq，保留向内返回力矩。启用软速度时，速度从软阈值升至硬超速值的过程中，同向可用电流线性减小。惯量、摩擦和外部力矩前馈共用位置外环的力矩上限。电流环叠加齿槽补偿后应用最终 Iq 限值，电流 PI 按总电压限幅回算。[轴控制器](../phasechord/src/motor/axis_controller.cpp)、[伺服模型与参数口径](servo-source.md)
 
@@ -53,7 +53,7 @@
 
 在电流模式下，`AxisController::Step` 每拍按 `iq_slew_a_s × dt` 限制 Iq 目标的变化量，参数为零时当拍更新到指令值。停机斜坡从已限幅的 Iq 目标开始，使用独立的 `stop_ramp_a_s`。方向性限流和伺服模块的最终限幅仍在斜坡之后执行。[轴控制器](../phasechord/src/motor/axis_controller.cpp)、[参数参考](config-format.md#标量顺序与单位)
 
-主机测试覆盖斜坡、限位、停机和齿槽补偿限幅，闭环模型用于检查电流阶跃。实际 Iq 响应、PWM 波形和保护时间由实板试验测量。[轴控制器测试](../phasechord/tests/motor/axis_controller_test.cpp)、[伺服测试](../phasechord/tests/motor/servo_test.cpp)、[闭环模型测试](../phasechord/tests/motor/servo_plant_test.cpp)、[实板验证](hardware-validation.md)
+主机测试覆盖斜坡、限位、停机、齿槽补偿限幅、二阶位置输入滤波（含限速与模式切换）及不对称轨迹减速度，闭环模型用于检查电流阶跃。实际 Iq 响应、PWM 波形和保护时间由实板试验测量。[位置滤波测试](../phasechord/tests/motor/position_filter_test.cpp)、[轴控制器测试](../phasechord/tests/motor/axis_controller_test.cpp)、[伺服测试](../phasechord/tests/motor/servo_test.cpp)、[闭环模型测试](../phasechord/tests/motor/servo_plant_test.cpp)、[实板验证](hardware-validation.md)
 
 ## 配置和持久化
 

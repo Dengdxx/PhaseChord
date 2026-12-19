@@ -1,12 +1,12 @@
 # PhaseChord FOC
 
-PhaseChord FOC 是运行在 STM32G431CBU6 上的单轴电机控制固件，支持电流、速度/位置（串联或单外环）和纯阻抗控制，通过 UART 或 CAN 通信。PhaseChord 工作台提供 **设备调试**（状态诊断、标定校准、电机试转与故障排查）、**电机音频**、**波形分析** 与 **电机档案** 视图，兼容旧固件的串口实时示波。当前固件（`fw: 5`）的电流环波形使用外部示波器测量，工作台在串口试转期间提供 200 Hz 精简遥测，命令行入口（`--cli`）同时支持串口和 CAN 链路下的配置、校准与台架试验。
+PhaseChord FOC 是运行在 STM32G431CBU6 上的单轴电机控制固件，支持电流、速度/位置（串联或单外环）和纯阻抗控制，通过 UART 或 CAN 通信。PhaseChord 工作台提供 **设备调试**（状态诊断、标定校准、电机试转与故障排查）、**电机音频**、**波形分析** 与 **电机档案** 视图，兼容旧固件的串口实时示波。当前固件（`fw: 6`）的电流环波形使用外部示波器测量，工作台在串口试转期间提供精简遥测（默认 200 Hz，可在 1–500 Hz 内配置并在线调整），命令行入口（`--cli`）同时支持串口和 CAN 链路下的配置、校准与台架试验。
 
 ![工作台通过 UART 或 CAN 访问板上固件，外部控制端通过 CAN 通信，固件在板上完成电流采样和三相控制](docs/artifacts/system-overview.drawio.svg)
 
 [查看原图（SVG，可放大）](docs/artifacts/system-overview.drawio.svg)
 
-工作台经 CH343P USB 转串口（921600 baud）或 500 kbit/s 经典 CAN（实时控制帧与 ISO-TP 管理通道）访问固件；外部控制端也可通过同一 CAN 总线下发轴与阻抗指令。每拍控制在板上执行。图中电机与编码器合并表示机械侧，不表示安装位置或接线。[板卡接口](docs/hardware-reference.md#引脚对应)、[通信协议](docs/protocol.md)
+工作台经 CH343P USB 转串口（921600 baud）或 CAN FD（默认 1 Mbit/s 仲裁 / 5 Mbit/s 数据，实时控制帧与 64B ISO-TP 管理通道；可经 `can_fd=0` 切换为 1 Mbit/s 经典 CAN 2.0）访问固件；外部控制端也可通过同一 CAN 总线下发轴与阻抗指令。每拍控制在板上执行。图中电机与编码器合并表示机械侧，不表示安装位置或接线。[板卡接口](docs/hardware-reference.md#引脚对应)、[通信协议](docs/protocol.md)
 
 项目已验证固件构建、主机闭环模型和工作台软件。实板验收仍待执行。[软件验证](docs/software-validation.md)、[实板验证](docs/hardware-validation.md)
 

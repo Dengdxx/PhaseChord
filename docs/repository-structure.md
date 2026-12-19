@@ -23,8 +23,8 @@
 
 | 源码目录 | 职责 | 对应主机测试 |
 | --- | --- | --- |
-| `motor/` | 轴入口与状态机、伺服、位置估计和电机校准 | `tests/motor/` |
-| `config/` | 配置格式、传输暂存及板上 Flash 访问 | `tests/config/` |
+| `motor/` | 轴入口与状态机、伺服、位置估计、参考滤波与曲线、校准、前台回复/推流投影与音频注入 | `tests/motor/`（`axis_observation`、`axis_stream` 位于 `tests/communication/`） |
+| `config/` | 单一描述文件 `config_schema.json`、自动生成配置表、传输暂存及板上 Flash 访问 | `tests/config/` |
 | `board/` | STM32G431 采集、PWM 时序、临界区、分段计时、跨复位异常与短时控制历史 | `tests/board/` |
 | `communication/` | UART 命令、串口收发及 CAN 协议与传输 | `tests/communication/` |
 | `trace/` | 历史固件串口录波帧格式及 CRC 兼容定义；当前固件不采集或发送录波 | 工作台 `desktop/tests/wave/` |
@@ -51,7 +51,8 @@
 | `hardware_guide/` | 任务目录、ARGB32RLE 板图/表曲线场景图图元（`guide_pcb_item`、`guide_table_curve_item`）、标定/试转/排查视图模型及执行桥接 | `tests/hardware_guide/` |
 | `motor_profile/` | 电机手册档案库的数据模型与 `MotorProfileViewModel` | `tests/motor_profile/` |
 | `tone/` | 电机音频注入控制器与 `ToneViewModel` | `tests/tone/` |
-| `cli/` | 命令入口、配置工作流、台架阶段和机械辨识 | `tests/cli/` |
+| `audio/` | 音频解码（WAV/`.m4a`）、重采样与预加重/限幅处理器（编入 `bench_cli`） | `tests/audio/` |
+| `cli/` | 命令入口、自动生成配置 schema 表、配置工作流、台架阶段和机械辨识 | `tests/cli/` |
 | `shell/` | `WorkbenchApp` 主视图模型、Windows 无边框辅助（`WinFramelessHelper`）与布局/性能回归 | `tests/shell/` |
 
 配置记录样本只服务 CLI 测试，放在 `tests/cli/fixtures/`。测试与 `workbench_qml_qmllint` 检查目标在 [`desktop/CMakeLists.txt`](../desktop/CMakeLists.txt) 注册。
@@ -71,6 +72,8 @@
 `cmake/` 保留 MSVC 环境探测与 Qt 6.12.0 SDK 获取/静态编译配置，`packaging/` 集中维护发布打包脚本与发行元数据（Linux AppImage 与 Windows 静态包校验）。`tools/` 保存 MSVC 编码入口、头文件增量检查及候选固件复测；真实构建夹具位于 `tests/cmake/`，复测模拟位于 `tests/tools/`。动态 Qt SDK 由构建配置下载到构建目录 `_deps/`，静态 Qt SDK 安装到 `build/qt-static/`，不复制进源码目录。[构建和部署工作台](build.md#构建和部署工作台)
 
 ## 生成素材的维护源
+
+设备配置编码表的维护源为 [`phasechord/src/config/config_schema.json`](../phasechord/src/config/config_schema.json)，运行 `python tools/generate_config_tables.py` 生成 3 个禁止手改的头文件：[`phasechord/src/config/config_schema_generated.hpp`](../phasechord/src/config/config_schema_generated.hpp)、[`phasechord/src/config/config_firmware_fields_generated.hpp`](../phasechord/src/config/config_firmware_fields_generated.hpp) 与 [`desktop/src/cli/config_schema_generated.hpp`](../desktop/src/cli/config_schema_generated.hpp)。漂移校验与非法 schema 回归位于 [`tools/tests/config_schema_test.py`](../tools/tests/config_schema_test.py)。[单轴参数与 Flash 格式](config-format.md#标量顺序与单位)
 
 模型录波由固件主机测试的 `servo_plant_test --wave-demo` 生成，更新后重新构建工作台并验证，不手工维护第二套数据生成实现。[维护录波演示](software-validation.md#维护录波演示)
 

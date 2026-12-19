@@ -251,4 +251,4 @@ DSP实际编译当前 `desktop/src/audio/audio_processor.cpp` 及共享MCU codec
 python3 tools/run_logged.py --log context/audio-quality-research/baseline/host-ctest.log -- ctest --test-dir build/audio-quality-research/host-tests --output-on-failure -R '^(servo|servo_runtime|tone|tone_sequence|axis_controller|servo_plant|command|console|audio_stream)$'
 ```
 
-现有软件验证表仍写512样本缓冲/128样本预填充，当前源码和协议为1024/256，是文档漂移；本轮只记录，未顺带修改该文档。[software-validation.md](software-validation.md#固件主机测试)，17 行；[当前常量](../phasechord/src/motor/audio_stream.hpp#L22-L25)；[协议](protocol.md#音频注入)，95 行。
+[software-validation.md](software-validation.md#固件主机测试)（17 行）已与当前源码和协议的 1024 样本缓冲 / 256 样本预填充对齐。[当前常量](../phasechord/src/motor/audio_stream.hpp#L22-L25)；[协议](protocol.md#音频注入)。

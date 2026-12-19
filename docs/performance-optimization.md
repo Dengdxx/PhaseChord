@@ -28,7 +28,7 @@
 | F05 | 软件验证通过，待实板 | 固定配置派生值前移启动；解析导数、起振、相位和扫频终点回归通过，零起振与大幅值速度模式不计算未使用的异常派生值。 |
 | F06 | 软件验证通过，待实板 | 32 B 半字节表；全部长度差分、标准 CRC 向量及编解码回归通过，目标周期未测。 |
 | F07 | 软件验证通过，待实板 | 推流改用 16 B `G431_StreamSnapshot` 与 `ObserveStream` 投影读取，保留 64 位整圈逐字重试、优先级 0 故障与真实 MOE 补读及完整状态快照；主机对照与 Release ELF 检查通过，实板重试率与总线流量未测。 |
-| F08 | 待 RX 压力基线 | 已核查驱动边界（USART1 实际 921600 baud 与 8 字节 FIFO，详见[HAL 与 LL 使用评估](hal-ll-assessment.md)）；先量化 RX 占用和丢字节，再选择接收方式；已有 TX DMA 不计入收益。 |
+| F08 | 已重构，待 RX 压力基线 | [`console.c`](../phasechord/src/communication/console.c) 已切换为直接寄存器驱动（921600 baud、8 字节 FIFO、`DMA1_Channel4` 512 B 循环 RX 与零中断轮询 `DMA1_Channel5` TX）；仍待实板量化 RX 压力占用、错误恢复与快环余量（历史评估见[HAL 与 LL 使用评估](hal-ll-assessment.md)）。 |
 | F09 | 待 Flash 分段基线 | 保存属停机服务（暂停采样且擦写拒绝 MOE 开启）；分开量化擦除、编程等待与软件锁成本后再改会话，保留提交标记及掉电/ECC 恢复。 |
 | P01 | 已实现并验证 | 每显示周期计算一次指标，共用谐波基底；完整模型状态、保留样本和最终指标一致。 |
 | T01 | 已实现并验证 | 修改源码共用一份 Git patch；新增、重命名、特殊文件名和排除行为回归通过。 |
@@ -95,4 +95,4 @@ Issue 24 阶段桌面全量回归为 52/54。`guide_spin` 和 `workbench_layout`
 - **整窗交互性能探针（Windows Release，`workbench_layout_test --performance`，均 0 条 QML 警告）**：
   - Software offscreen（3 轮）：`startup-construct: construct = 142..148 ms / ready = 216..220 ms`、`read-only-refresh: 33..35 ms`、`wave-channel-toggle: 13..14 ms`、`spin-button-clicks: 12 ms`、`spin-slider-drag: 15 ms`、`other-tabs-first-open: 82..84 ms`、`all-tabs-roundtrip: 1..2 ms`、`appearance-wheel-drag: 7..9 ms`。
   - 原生 GPU（D3D11）：`startup-construct: construct = 721 ms / ready = 851 ms`、`read-only-refresh: 94 ms`、`wave-channel-toggle: 15 ms`、`spin-button-clicks: 17 ms`、`spin-slider-drag: 60 ms`、`other-tabs-first-open: 121 ms`、`all-tabs-roundtrip: 22 ms`、`appearance-wheel-drag: 33 ms`。
-- **Release 专项与门禁回归**：Release `guide_spin_test --idle-preview` / `--live-window`（`-platform offscreen`）及 `phasechord --cli list` / `--gui wave --screenshot` 均通过；Windows `Desktop Debug` 53 项 CTest、`workbench_qml_qmllint`、`build/release-check`（`PHASECHORD_RELEASE=OFF`、`BUILD_TESTING=OFF`）下仅修改 [cli.hpp](../desktop/src/cli/cli.hpp) 的 `check-incremental-build.py` 检查及 `tools/tests` 17 项工具单测均通过（跳过 1 项环境条件用例）。
+- **Release 专项与门禁回归**：Release `guide_spin_test --idle-preview` / `--live-window`（`-platform offscreen`）及 `phasechord --cli list` / `--gui wave --screenshot` 均通过；Windows `Desktop Debug` 52 项 CTest（Linux 53 项，`workbench_proxy_estop` 仅在 Linux 注册）、`workbench_qml_qmllint`、`build/release-check`（`PHASECHORD_RELEASE=OFF`、`BUILD_TESTING=OFF`）下仅修改 [cli.hpp](../desktop/src/cli/cli.hpp) 的 `check-incremental-build.py` 检查及 `tools/tests` 17 项工具单测均通过（跳过 1 项环境条件用例）。

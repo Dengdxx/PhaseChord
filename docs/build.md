@@ -81,7 +81,7 @@ python3 phasechord/tools/check_fast_loop.py phasechord/build/atfe/Release/phasec
 
 输出 `fast-loop.json`（ELF SHA256、原生 CCM 驻留与复制边界、调用约束与结论）、`fast-loop.disassembly.txt`（关键函数相对偏移）和 `firmware.disassembly.txt`（完整反汇编）。其中 `adc_irq` 记录 ADC 入口地址、函数范围、向量值及匹配结果，`ccm_copy` 记录 Flash 源地址与 CCM 复制边界。CI 在 Release 构建后执行，并在失败时也归档分析目录。实际 ARM 链接反例覆盖错误的 ADC 向量、误驻留普通 SRAM 或 Flash、启动复制截断、SRAM 越界进入 CCM 别名区、Flash 远跳、未内联热函数、调用链缺失和不可执行段。[产物回归](../phasechord/tests/tools/fast_loop_test.py)
 
-使用内置分段计时或短时控制历史时，在独立的 Release 构建目录设置 `-DPHASECHORD_CONTROL_PROFILE=ON` 或 `-DPHASECHORD_CONTROL_HISTORY=ON`。手工加入计时探针的构建使用 `-DPHASECHORD_DIAGNOSTIC_BUILD=ON` 标记身份。两者均报告 `Release-diagnostic`，保留 Release 优化。检查这类定位产物时显式加 `--allow-diagnostic`，正式 CI 检查常规 Release 身份和约定的探针符号。[分段计时](fast-loop-experiments.md#分段计时)、[短时控制历史](fast-loop-experiments.md#短时控制历史)
+使用内置分段计时或短时控制历史时，在独立的 Release 构建目录设置 `-DPHASECHORD_CONTROL_PROFILE=ON` 或 `-DPHASECHORD_CONTROL_HISTORY=ON`。手工加入计时探针的构建使用 `-DPHASECHORD_DIAGNOSTIC_BUILD=ON` 标记身份。上述三个选项任一启用时，Release 均报告 `Release-diagnostic`（Debug 为 `Debug-diagnostic`），保留对应优化级别。检查这类定位产物时显式加 `--allow-diagnostic`，正式 CI 检查常规 Release 身份和约定的探针符号。[分段计时](fast-loop-experiments.md#分段计时)、[短时控制历史](fast-loop-experiments.md#短时控制历史)
 
 静态检查确认链接形态。用与报告 SHA256 一致的 ELF、同一板卡和配置复测首次 PWM 提交、最大 ISR 用时、最小截止余量和超期计数。峰值、纹波和超调由外部示波器核对。[参数化复测](hardware-validation.md#按候选固件复测电流环)
 
@@ -147,7 +147,7 @@ Windows 将用户设置保存在 `HKEY_CURRENT_USER\Software\PhaseChord\Workbenc
 
 配置时，CMake 查找 Qt 6.12.0。Windows x64 MSVC 和 Linux x86-64 缺少该版本时，CMake 会从官方镜像下载并校验动态 Qt SDK（仅包含 `qtbase`、`qtdeclarative`、`qtserialport`、`qtserialbus`，严格遵循 LGPLv3 边界）。下载的依赖缓存在构建目录的 `_deps/qt-6.12.0/`。[Qt SDK 配置](../desktop/cmake/QtSdk.cmake)
 
-Qt SDK 下载遇到传输超时时最多重试两次，下载成功并通过 SHA256 校验后才解包。其他下载错误、重试耗尽或校验不符会立即终止配置，不写入 SDK 完成标记。若旧版本的失败配置留下不完整缓存，清理所用构建目录内的 `_deps/qt-6.12.0/` 自动下载缓存，再用 `--fresh` 重新配置；不要删除自行指定的 Qt 安装目录。
+Qt SDK 下载遇到传输超时时最多重试两次，下载成功并通过 SHA256 校验后才解包。其他下载错误、重试耗尽或校验不符会立即终止配置，不写入 SDK 完成标记。配置还会检查 `Qt6Quick/Qt6QuickConfig.cmake` 是否存在；若动态缓存缺少该组件，清理所用构建目录内的 `_deps/qt-6.12.0/` 自动下载缓存，再用 `--fresh` 重新配置；不要删除自行指定的 Qt 安装目录。
 
 在 Windows 的 x64 开发者 PowerShell 中运行以下命令。MSVC 的 `/utf-8` 控制源码字符集，不能保证诊断输出编码；仅安装中文语言资源时，`VSLANG=1033` 也不能保证英文输出。CMake 现在经同一 Python 入口重探测 `/showIncludes` 前缀，并把该入口写入 Ninja 编译规则。该入口统一编译子进程的控制台编码，直接运行 Ninja 也会使用相同编码；静态 Qt 子构建沿用同一入口。[MSVC 环境](../desktop/cmake/MsvcEnvironment.cmake)、[执行入口](../desktop/tools/msvc-env.py)
 
@@ -175,7 +175,7 @@ Windows 动态开发版链接完成后，CMake 调用所用 Qt SDK 的 `windeplo
 
 ### 构建发布版
 
-发布构建使用 `desktop/build/release/`。Windows 在 VS Code 中选择 `Desktop Release` 后直接配置和构建。首次配置会从官方仓库浅克隆 Qt 6.12.0 的 `qtbase`、`qtdeclarative`、`qtserialport` 和 `qtserialbus` 子模块，构建并安装静态 SDK 到 `desktop/build/qt-static/install`。后续配置复用该 SDK。如果已有 `-static -static-runtime` 静态 SDK，可以用 `CMAKE_PREFIX_PATH` 指定安装目录。
+发布构建使用 `desktop/build/release/`。Windows 在 VS Code 中选择 `Desktop Release` 后直接配置和构建。首次配置会从官方仓库浅克隆 Qt 6.12.0 的 `qtbase`、`qtdeclarative`、`qtserialport` 和 `qtserialbus` 子模块，构建并安装静态 SDK 到 `desktop/build/qt-static/install`。后续配置复用该 SDK；若本地 `qt-static` 缓存缺少 `Qt6Quick/Qt6QuickConfig.cmake`，配置脚本会自动删除 `qt-static/build/CMakeCache.txt` 并重配续建含 `qtdeclarative` 的静态 SDK。如果已有 `-static -static-runtime` 静态 SDK，可以用 `CMAKE_PREFIX_PATH` 指定安装目录（外部 SDK 不触发上述缓存检查）。
 
 从命令行构建时，在仓库根目录的 x64 Visual Studio 开发者 PowerShell 中运行：
 
@@ -216,6 +216,18 @@ cmake --build --preset 'Desktop Release'
 在 VS Code 安装 clangd 扩展，从仓库根目录打开窗口。先按上文构建所选的固件预设，并配置固件主机测试和工作台，生成各工程的编译数据库。固件预设构建成功后，将本次数据库更新到 `phasechord/build/clangd/compile_commands.json`；即使 ELF 无需重链也会更新，编译失败时保留上次成功的配置。固件 `.clangd` 使用这个入口，不再强制指定 STArmClang，其他模块仍使用各自的数据库。
 
 VS Code 允许 clangd 查询 STArmClang 和 ATfE 驱动，以取得目标与运行库头文件路径。移动仓库或更换工具链后，重新配置并构建受影响的工程。如果 clangd 仍在使用旧的编译数据库，在命令面板运行 **clangd: Restart language server**。
+
+## 生成与校验配置表
+
+修改 [`phasechord/src/config/config_schema.json`](../phasechord/src/config/config_schema.json) 后，从仓库根目录运行生成脚本并检查一致性（勿手改 3 个 `*_generated.hpp`）：
+
+```powershell
+python tools/generate_config_tables.py
+python tools/generate_config_tables.py --check
+python -m unittest tools/tests/config_schema_test.py
+```
+
+CI 的 `format` 任务运行 `python3 -m unittest discover -s tools/tests -p '*_test.py'`，自动覆盖上述 `--check` 漂移校验与 schema 约束回归。[配置格式与生成产物](config-format.md#标量顺序与单位)
 
 ## 格式化和静态分析 C/C++
 

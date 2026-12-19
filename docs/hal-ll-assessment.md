@@ -2,6 +2,9 @@
 
 项目已经使用 LL，但主要采用“HAL 初始化和低频服务、快环直接访问寄存器”的组合。建议保留这个边界，按测得的热点局部调整；目前没有证据支持全面替换 HAL 能显著改善快环。最值得先评估的是 USART1 的逐字节 RX，而 ADC、PWM、编码器 SPI、CORDIC 的主要运行路径已经绕过 HAL。[ADC/PWM](../phasechord/src/board/g431_io.c#L156)、[SPI](../phasechord/src/board/encoder_spi.c#L329)、[CORDIC](../phasechord/src/motor/axis.cpp#L45)、[UART](../phasechord/src/communication/console.c#L32)
 
+> [!NOTE]
+> 本文保留 2026-12-13 的 HAL/LL 评估快照。此后 [`console.c`](../phasechord/src/communication/console.c) 已将 USART1 重构为直接寄存器驱动（921600 baud、8 字节硬件 FIFO、`DMA1_Channel4` 512 字节循环 RX 与无中断轮询 `DMA1_Channel5` TX）；`Core/Src/usart.c` 中的 `115200`/`DMA_NORMAL` 仅是接管前的 CubeMX 初始生成值。下文与 USART1 相关的旧评估文字仅反映重构前基线。
+
 核查日期：2026-12-13。驱动范围为仓库中的 STM32G4 HAL v1.2.7，以及 ST 官方同版本源码；版本由 [HAL 版本常量](../phasechord/Drivers/STM32G4xx_HAL_Driver/Src/stm32g4xx_hal.c#L53)确认。
 
 ## 当前用了哪些 LL
@@ -18,7 +21,7 @@
 | 初始化、ADC 校准 | CubeMX 生成的 HAL 配置；板层用 HAL 校准和启动注入采样。[配置](../phasechord/Core/Src/adc.c)、[校准和启动](../phasechord/src/board/g431_io.c#L243) | 优先保留。替换启动阶段的调用通常不改变每拍控制成本；只有启动耗时或镜像大小成为实际限制时再评估。 |
 | 快环 ADC / PWM | 自有 ISR 读取 JDR、清标志并控制；三个 PWM CCR 连续写入。正常 JEOS 路径在进入 HAL 前返回。[ISR](../phasechord/Core/Src/stm32g4xx_it.c#L295)、[读取](../phasechord/src/board/g431_io.c#L928)、[写入](../phasechord/src/board/g431_io.c#L156) | 已获得绕过 HAL 分发的结构性收益。改成等价 LL inline 写法主要影响表达方式，速度需核对最终机器码。保留 ADC 状态前提与 PWM 的 MOE、锁存边沿约束。 |
 | 编码器 SPI / CORDIC | SPI 同步传输直接读写 DR，异步路径直接配置 DMA 并处理 IRQ；CORDIC 直接写入参数和读取结果。[SPI 同步](../phasechord/src/board/encoder_spi.c#L329)、[DMA](../phasechord/src/board/encoder_spi.c#L217)、[CORDIC](../phasechord/src/motor/axis.cpp#L45) | 没有可通过简单 HAL→LL 替换消除的主要运行开销；关注传输时序、结果等待及控制调度。 |
-| USART1 RX / TX | RX 每次申请 1 字节，完成回调重新挂接；TX 已使用 DMA。[接收](../phasechord/src/communication/console.c#L32)、[发送](../phasechord/src/communication/console.c#L92) | 先测 RX 中断占用和丢字节，再比较批量 DMA / IDLE 接收。HAL 已提供 `HAL_UARTEx_ReceiveToIdle_DMA()`，不必先迁移 LL；它改变数据搬运和事件频率，比逐个替换函数更值得评估。[官方 API](../phasechord/Drivers/STM32G4xx_HAL_Driver/Src/stm32g4xx_hal_uart_ex.c#L874) |
+| USART1 RX / TX | 2026-12-13 基线为 RX 每次 1 字节回调重挂 + HAL TX DMA；现已重构为直接寄存器驱动 + `DMA1_Channel4` 512 B 循环 RX + 零中断轮询 `DMA1_Channel5` TX（[串口收发](../phasechord/src/communication/console.c)） | 仍需在台架测量新实现下的 RX 压力占用、错误恢复与快环提交余量。 |
 | FDCAN | 自有 CAN 服务使用 HAL 管理过滤器、队列、状态和恢复。[CAN 服务](../phasechord/src/communication/can.c#L69) | ST 官方 G4 驱动 v1.2.7 没有 FDCAN LL 外设驱动，核查时官方主分支也只有 HAL FDCAN；不能按现成 LL API 直接替换。[v1.2.7 文件列表](https://github.com/STMicroelectronics/stm32g4xx-hal-driver/tree/v1.2.7/Inc)、[核查时官方源码列表](https://github.com/STMicroelectronics/stm32g4xx-hal-driver/tree/a6001282dfacfff57e9710250f15e4333b578865/Inc) |
 
 UART 的 RX DMA 已在 CubeMX 中配置，但当前模式为 `DMA_NORMAL`，控制台没有使用它。采用循环 DMA / IDLE 时，需要同时设计缓冲回绕、满缓冲、错误恢复和按换行解析；IDLE 只是接收事件，不能代替当前命令行结束条件。[DMA 配置](../phasechord/Core/Src/usart.c#L174)、[HAL 事件语义](../phasechord/Drivers/STM32G4xx_HAL_Driver/Src/stm32g4xx_hal_uart_ex.c#L874)、[控制台解析](../phasechord/src/communication/console.c#L137)

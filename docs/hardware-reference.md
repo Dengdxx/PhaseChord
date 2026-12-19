@@ -26,7 +26,7 @@ COMP1 与 DAC3_CH1 检查 A 相，COMP3 与 DAC1_CH1 检查 B 相。A/B 的零�
 | TIM2 | 170 MHz、32 位自由计数。CC1 捕获采样时刻，CC2 维护 PWM 提交截止，CC3 用于峰值构建的开桥校验，CC4 由异步编码器独占，用于预取截止。 |
 | SPI1 | 主机、Mode 3、16 位、MSB first、软件片选，时钟为 170 MHz/32=5.3125 MHz，PC4 片选使用低速 GPIO 边沿。预取使用两路半字 DMA，启动预热及校准由同步路径读写 SPI 寄存器。 |
 | TIM3、DMA1 CH1、DMA2 CH1..CH5 | 异步构建专用。`TIM3` 单脉冲（170 MHz）按 `CCR1..CCR4` 与更新事件依次驱动 `DMA2 CH1..CH5` 自动拉低/拉高片选并写 `SPI1` 命令，`DMA1 CH1` 自动收取两帧，`DMA1 CH2` 禁用；常态仅在末帧片选拉高后由 `DMA2 CH5` 触发一次完成中断，重读间隔仍用 `TIM3` 更新中断。DMA 收发命令/片选及接收缓冲均驻留 22 KiB 普通 SRAM。ADC 在消费本拍帧并检查采样与开桥状态后启动下一拍预取，与后续控制计算重叠。 |
-| USART1、USART3 | USART1 使用 921600 baud、8N1 并启用 8 字节硬件 FIFO，采用中断接收和 DMA1 Channel5 发送，生成代码保留接收 DMA 初始化；USART3 保持 115200 baud 引到下载口。 |
+| USART1、USART3 | USART1 由控制台直接寄存器驱动，使用 921600 baud、8N1 并启用 8 字节硬件 FIFO，采用 DMA1 Channel 4 循环接收（512 B 缓冲、HT/TC/TE 中断与 UART 错误中断）与前台轮询 DMA1 Channel 5 发送（无发送中断）；USART3 保持 115200 baud 引到下载口。 |
 | FDCAN1 | PLLQ 170 MHz，默认开启 CAN FD + BRS（`can_fd=1`，`FDCAN_FRAME_FD_BRS`，启用自动重传与硬件 TDC，PA11/PA12 HIGH 速度），并支持通过持久配置 `can_fd=0` 切换至经典 CAN 2.0（`FDCAN_FRAME_CLASSIC`，1 Mbit/s，关闭 TDC）。仲裁段 Prescaler=1、Seg1=135、Seg2=34、SJW=34（1 Mbit/s，采样点 80.0%）；FD 数据段 Prescaler=1、Seg1=25、Seg2=8、SJW=8（5 Mbit/s，采样点 76.47%，TDCO=25、TDCF=0）。配置 2 组标准滤波器：Filter 0 在 FD 下将 `0x200 + node` 与 `0x100 + node` 路由至 `RX_FIFO0`、经典 2.0 下仅路由 `0x200 + node`；Filter 1 将 `0x300 + node`（64B/8B ISO-TP）管理帧路由至 `RX_FIFO1`。[CAN 帧格式](protocol.md#can-协议) |
 | CORDIC | COSINE，6 个计算周期，scale 0，Q1.31，一次写入并按 cos、sin 顺序读取两次。 |
 
@@ -94,7 +94,9 @@ TIM1 CH1、CH2、CH3 分别对应逻辑 A、B、C，相应的原理图电机端�
 
 命令处理和 Flash 双页编解码的静态调用栈超过 4 KiB，链接脚本为运行和中断在 22 KiB DMA-SRAM 顶部预留 6 KiB 栈（`_estack = 0x20005800`）。快环和校准使用静态内存，串口与 CAN ISO-TP 管理通道在前台轮询下共用同一块 `1536` 字节静态 JSON 应答缓存（`ReplyBuffer`）。精简遥测使用独立的静态发送缓冲，前台按需组帧，固件没有录波缓存。链接器报告的 RAM 用量包含最小堆和栈预留，运行时栈水位与启动 CCM 复制仍需实板测量。见[链接脚本](../phasechord/STM32G431xx_FLASH.ld)、[串口发送缓冲](../phasechord/src/communication/console.c)。
 
-STArmClang 与 ATfE 共用 [Reset_Handler](../phasechord/startup_stm32g431xx.s)：初始化系统，复制 `.data`、`.RamFunc` 和 `.tdata` 至普通 SRAM，复制 `.ccmfunc` 至原生 CCM SRAM 并执行 `DSB`/`ISB`，清零 `.tbss` 与 `.bss`，以 `_set_tls(__tls_base)` 设置 Picolibc 的单线程 TLS，再调用 `__libc_init_array` 和 `main`。`errno` 依赖 TLS，不能仅调用构造函数初始化并假定运行库已建立线程指针。两套工具链均用 `-nostartfiles`，不再加入默认启动对象。
+STArmClang 与 ATfE 共用 [Reset_Handler](../phasechord/startup_stm32g431xx.s)：初始化系统，复制 `.data`、`.RamFunc` 和 `.tdata` 至普通 SRAM，复制 `.ccmfunc` 至原生 CCM SRAM 并执行 `DSB`/`ISB`，清零 `.tbss` 与 `.bss`（`.noinit (NOLOAD)` 位于 `.bss` 之后、`._user_heap_stack` 之前，不在清零范围内），以 `_set_tls(__tls_base)` 设置 Picolibc 的单线程 TLS，再调用 `__libc_init_array` 和 `main`。`errno` 依赖 TLS，不能仅调用构造函数初始化并假定运行库已建立线程指针。两套工具链均用 `-nostartfiles`，不再加入默认启动对象。
+
+向量表将 `NMI`、`HardFault`、`MemManage`、`BusFault` 与 `UsageFault` 指向 `CrashTrampoline_*`，绕过 `Core/Src/stm32g4xx_it.c` 中保留的旧默认 handler。四个 Fault 入口无栈直清 `TIM1->BDTR` 的 `MOE|AOE`，校验/修复 `MSP` 至 `[_sstack+512, _estack]` 后调用 `CrashRecord_OnCpuFault` 写入 128 B 异常记录（魔数最后写入防撕裂）并停机不复位；`CrashTrampoline_Nmi` 会先 `push {r4, lr}`（占用 8 B `MSP`）调用 `ConfigFlash_HandleNmi`，可恢复的配置页 ECCD NMI（无 `CSSF`）正常返回，其余返回 0 时才转入 `CrashTrampoline_Common`（若 NMI 发生时 `MSP` 已损坏，这 8 B 压栈早于 `MSP` 修复）。`main.c` 在 `HAL_Init()` 后调用 `CrashRecord_TargetBootInit()` 读取并清零 `RCC->CSR`、使能 `MemManage`/`BusFault`/`UsageFault` 异常；`Error_Handler()` 经 `CrashRecord_DisableTim1Raw()` 与 `G431_IO_DisableOutputs()` 关桥后写入 `CRASH_KIND_ERROR_HANDLER` 记录。[启动入口](../phasechord/startup_stm32g431xx.s)、[目标端钩子](../phasechord/src/board/crash_record_g431.c)
 
 链接脚本同时保留传统的初始化数组边界和新版 Picolibc 使用的 `__bothinit_array_start/end`，后者覆盖连续的 `.preinit_array` 与 `.init_array`。这些区段仍位于 FLASH；不使用上游 LLD 不接受的 `READONLY` 扩展。[共用工具链设置](../phasechord/cmake/toolchains/llvm-arm.cmake)
 
@@ -105,6 +107,6 @@ STArmClang 与 ATfE 共用 [Reset_Handler](../phasechord/startup_stm32g431xx.s)�
 1. 保持 **Keep User Code** 开启。外设启动与中断入口位于 `USER CODE` 区。CORDIC 功能配置在 `cordic.c` 的 `CORDIC_Init 2` 用户代码区。
 2. 若通过 Windows 命令行生成，可用 CubeMX 自带的 JRE 执行 `java.exe -jar STM32CubeMX.exe -q <命令文件>`。`project path` 使用反斜杠，以免生成的 CMake 文件重复包含绝对源码路径。
 3. 再生成后核对 PLLP 和 ADC 分频、中断优先级、用户代码及 6 KiB 栈。确认预设仍引用 `cmake/toolchains/` 中的自维护入口，不改为生成的工具链文件。
-4. 核对启动代码在构造函数之前设置 TLS，链接脚本保留两种初始化数组边界且未加回 `READONLY`。确认配置记录仍占用 Flash 末尾 4 KiB，再分别构建两套工具链的固件。见[构建与调试](build.md)。
+4. 核对启动代码在构造函数之前设置 TLS、异常向量仍指向 `CrashTrampoline_*`、`main.c` 保留 `CrashRecord_TargetBootInit()` 与 `Error_Handler()` 钩子，以及链接脚本保留 `.noinit (NOLOAD)`、两种初始化数组边界且未加回 `READONLY`。确认配置记录仍占用 Flash 末尾 4 KiB，再分别构建两套工具链的固件。见[构建与调试](build.md)。
 
 CubeMX 6.18.1-RC2 导入时曾针对 DMA/RIF 和部分 ADC/RCC 派生字段输出 `OptionalMessage_ERROR`，部分 ADC/RCC 派生字段会由生成器写回。遇到该消息时，用上述检查核对再生成后的配置。
