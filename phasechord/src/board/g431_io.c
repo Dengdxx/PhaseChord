@@ -122,8 +122,7 @@ PHASECHORD_COLD_FLASH void G431_IO_DisableOutputs(void) {
 
 /* 调用方须已用 PRIMASK 屏蔽可屏蔽中断，或正在优先级 0 中断内。
    始终先关桥；首次锁存才保存现场和累计超期。 */
-static void LatchFault(G431_Fault fault, uint32_t cycle)
-{
+static PHASECHORD_COLD_FLASH void LatchFault(G431_Fault fault, uint32_t cycle) {
   StopOutputs();
   if (first_fault == G431_FAULT_NONE)
   {
