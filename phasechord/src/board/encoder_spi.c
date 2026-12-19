@@ -103,7 +103,8 @@ typedef enum {
   ENCODER_RETRY_GAP,
 } EncoderPhase;
 
-/* 优先级 1 的 DMA1 CH1、DMA2、SPI1 与 TIM3 可抢占 ADC，但彼此串行。
+/* 优先级 2 的 DMA1 CH1、DMA2、SPI1 与 TIM3 低于 ADC，不抢占 PWM 提交，
+   但高于外环 PendSV，退出快环即 tail-chain 发布并在原截止内触发重读，彼此串行。
    优先级 0 的截止中断仅置 timeout_pending 并按需关桥，由 DMA1_Channel1 收尾。
  */
 static volatile EncoderPhase encoder_phase;
@@ -379,6 +380,7 @@ __attribute__((noinline)) void EncoderSpi_Init(void) {
   DMA2_Channel5->CPAR = (uint32_t)(uintptr_t)&ENCODER_CS_GPIO_Port->BSRR;
   DMA2_Channel5->CMAR = (uint32_t)(uintptr_t)&dma_cs_high;
 
+  HAL_NVIC_SetPriority(SPI1_IRQn, G431_ENCODER_IRQ_PRIORITY, 0);
   HAL_NVIC_SetPriority(TIM3_IRQn, G431_ENCODER_IRQ_PRIORITY, 0);
   HAL_NVIC_EnableIRQ(TIM3_IRQn);
   HAL_NVIC_SetPriority(DMA1_Channel1_IRQn, G431_ENCODER_IRQ_PRIORITY, 0);
@@ -393,8 +395,8 @@ __attribute__((noinline)) void EncoderSpi_Init(void) {
   HAL_NVIC_EnableIRQ(DMA2_Channel4_IRQn);
   HAL_NVIC_SetPriority(DMA2_Channel5_IRQn, G431_ENCODER_IRQ_PRIORITY, 0);
   HAL_NVIC_EnableIRQ(DMA2_Channel5_IRQn);
-  /* 与同步构建共用 CubeMX 的 ADC
-   * 初始化；只在异步构建中让两字传输可抢占控制计算。 */
+  /* 与同步构建共用 CubeMX 初始化；异步构建中保持 ADC 优先级 1 高于编码器 2，
+     避免完成中断抢占 PWM 提交，同时在退出快环后立即 tail-chain 发布结果。 */
   HAL_NVIC_SetPriority(ADC1_2_IRQn, G431_ADC_IRQ_PRIORITY, 0);
 #endif
 }

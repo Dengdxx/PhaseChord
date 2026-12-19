@@ -240,9 +240,9 @@ bool G431_IO_CalibrateCurrentGain(unsigned phase, float known_amps, uint16_t raw
    [0,4095] 内，valid 为真时排除端点；增益须有限且非零。条件不符时返回 false。 */
 bool G431_IO_SetCurrentCalibration(unsigned phase, float offset_counts, float gain, bool valid);
 
-/* 处理双 ADC 注入采样。ADC1_2_IRQHandler 在异步构建中为优先级 2，同步构建为 1。
-   返回 true 表示板层已处理；未启动、已暂停或 ADC1 无 JEOS 时返回 false，交回
-   HAL。 */
+/* 处理双 ADC 注入采样。ADC1_2_IRQHandler 优先级固定为 1（高于异步编码器 2
+   和外环 PendSV 3）。返回 true 表示板层已处理；未启动、已暂停或 ADC1 无 JEOS
+   时返回 false， 交回 HAL。 */
 bool G431_IO_HandleAdcIrq(void);
 /* 检查本拍是否按时提交。由 TIM2_IRQHandler 在优先级 0 调用；只处理已使能的 CC2 事件。 */
 void G431_IO_HandleDeadlineIrq(void);

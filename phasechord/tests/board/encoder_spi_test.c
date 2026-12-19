@@ -359,20 +359,32 @@ static void CheckRequestRejections(void) {
 }
 
 int main(void) {
-  /* 轴命令可以和 SPI 传输并行；嵌套访问板层时仍须保留先前更强的屏蔽。 */
-  const uint32_t axis_mask = G431_AxisLock();
-  assert(board_basepri == (G431_ADC_IRQ_PRIORITY << (8u - __NVIC_PRIO_BITS)));
-  assert(G431_ENCODER_IRQ_PRIORITY < G431_ADC_IRQ_PRIORITY);
+  /* ADC 优先级高于异步编码器，避免完成中断抢占 PWM 提交；嵌套锁须保留更强屏蔽。
+   */
+  assert(G431_ADC_IRQ_PRIORITY < G431_ENCODER_IRQ_PRIORITY);
+  assert(G431_ENCODER_IRQ_PRIORITY < G431_OUTER_IRQ_PRIORITY);
+  assert(G431_OUTER_IRQ_PRIORITY < G431_COMM_IRQ_PRIORITY);
+  assert(G431_CONTROL_IRQ_PRIORITY <= G431_ADC_IRQ_PRIORITY);
+  assert(G431_CONTROL_IRQ_PRIORITY <= G431_ENCODER_IRQ_PRIORITY);
+  const uint32_t comm_mask = G431_CommLock();
+  assert(board_basepri == (G431_COMM_IRQ_PRIORITY << (8u - __NVIC_PRIO_BITS)));
   const uint32_t board_mask = G431_ControlLock();
-  const uint32_t nested_axis_mask = G431_AxisLock();
   assert(board_basepri ==
-         (G431_ENCODER_IRQ_PRIORITY << (8u - __NVIC_PRIO_BITS)));
-  G431_ControlUnlock(nested_axis_mask);
+         (G431_CONTROL_IRQ_PRIORITY << (8u - __NVIC_PRIO_BITS)));
+  const uint32_t nested_comm_mask = G431_CommLock();
+  assert(board_basepri ==
+         (G431_CONTROL_IRQ_PRIORITY << (8u - __NVIC_PRIO_BITS)));
+  G431_ControlUnlock(nested_comm_mask);
   G431_ControlUnlock(board_mask);
+  assert(board_basepri == (G431_COMM_IRQ_PRIORITY << (8u - __NVIC_PRIO_BITS)));
+  G431_ControlUnlock(comm_mask);
+  assert(board_basepri == 0);
+  const uint32_t axis_mask = G431_AxisLock();
   assert(board_basepri == (G431_ADC_IRQ_PRIORITY << (8u - __NVIC_PRIO_BITS)));
   G431_ControlUnlock(axis_mask);
   assert(board_basepri == 0);
   board_irq_priorities[ADC1_2_IRQn] = UINT_MAX;
+  board_irq_priorities[SPI1_IRQn] = UINT_MAX;
   board_irq_priorities[TIM3_IRQn] = UINT_MAX;
   board_irq_priorities[DMA1_Channel1_IRQn] = UINT_MAX;
   board_irq_priorities[DMA2_Channel1_IRQn] = UINT_MAX;
@@ -381,14 +393,15 @@ int main(void) {
   board_irq_priorities[DMA2_Channel4_IRQn] = UINT_MAX;
   board_irq_priorities[DMA2_Channel5_IRQn] = UINT_MAX;
   EncoderSpi_Init();
-  assert(board_irq_priorities[ADC1_2_IRQn] == 2);
-  assert(board_irq_priorities[TIM3_IRQn] == 1);
-  assert(board_irq_priorities[DMA1_Channel1_IRQn] == 1);
-  assert(board_irq_priorities[DMA2_Channel1_IRQn] == 1);
-  assert(board_irq_priorities[DMA2_Channel2_IRQn] == 1);
-  assert(board_irq_priorities[DMA2_Channel3_IRQn] == 1);
-  assert(board_irq_priorities[DMA2_Channel4_IRQn] == 1);
-  assert(board_irq_priorities[DMA2_Channel5_IRQn] == 1);
+  assert(board_irq_priorities[ADC1_2_IRQn] == G431_ADC_IRQ_PRIORITY);
+  assert(board_irq_priorities[SPI1_IRQn] == G431_ENCODER_IRQ_PRIORITY);
+  assert(board_irq_priorities[TIM3_IRQn] == G431_ENCODER_IRQ_PRIORITY);
+  assert(board_irq_priorities[DMA1_Channel1_IRQn] == G431_ENCODER_IRQ_PRIORITY);
+  assert(board_irq_priorities[DMA2_Channel1_IRQn] == G431_ENCODER_IRQ_PRIORITY);
+  assert(board_irq_priorities[DMA2_Channel2_IRQn] == G431_ENCODER_IRQ_PRIORITY);
+  assert(board_irq_priorities[DMA2_Channel3_IRQn] == G431_ENCODER_IRQ_PRIORITY);
+  assert(board_irq_priorities[DMA2_Channel4_IRQn] == G431_ENCODER_IRQ_PRIORITY);
+  assert(board_irq_priorities[DMA2_Channel5_IRQn] == G431_ENCODER_IRQ_PRIORITY);
   CheckFrameBeforeDeadline();
   CheckLateFrame(0);
   CheckLateFrame(1);
