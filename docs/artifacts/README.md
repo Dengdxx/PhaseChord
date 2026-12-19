@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | [系统接口](system-overview.drawio.svg) | 工作台、板上固件、功率级和外部 CAN 控制端如何连接？ | [项目入口](../../README.md) |
 | [固件控制路径](firmware-control-path.drawio.svg) | 哪些工作在前台、ADC/编码器采样中断、提交后外环和独立保护路径中执行？ | [固件控制路径](../architecture.md) |
-| [编码器预取与后置外环](encoder-prefetch-timing.drawio.svg) | 异步构建下优先级 1 的 SPI/DMA/TIM7 如何与优先级 2 的 ADC FOC 及后置外环重叠？ | [编码器预取与后置外环](../architecture.md#编码器预取与后置外环) |
+| [编码器预取与后置外环](encoder-prefetch-timing.drawio.svg) | 异步构建下优先级 1 的 SPI/DMA/TIM3 如何与优先级 2 的 ADC FOC 及后置外环重叠？ | [编码器预取与后置外环](../architecture.md#编码器预取与后置外环) |
 | [电流控制环](current-control-loop.drawio.svg) | 齿槽补偿、双时刻角度、负反馈和限压如何衔接？ | [伺服数值约定](../servo-source.md) |
 | [串联位置外环](cascade-position-control-loop.drawio.svg) | 串联模式下 1 kHz 位置 P 限速与速度 PI、限幅/限压抗饱和及前馈如何生成 Iq_base？ | [串联外环](../servo-source.md#串联外环) |
 | [单外环位置控制](position-control-loop.drawio.svg) | 单外环下 1 kHz 位置/速度误差 PD、限幅积分回算与前馈如何合成 Iq_base？ | [单外环](../servo-source.md#单外环)、[运动参考和限流](../architecture.md#运动参考和限流) |
