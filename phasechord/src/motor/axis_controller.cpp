@@ -1474,11 +1474,6 @@ AxisOutput AxisController::StepOpenLoop(const G431_Snapshot& s,
     }
   }
   const auto trig = sincos(open_loop_angle_rad_);
-  if (!std::isfinite(trig.sin_theta) || !std::isfinite(trig.cos_theta)) {
-    Trip(AxisFault::kControl, s);
-    out.disable = true;
-    return out;
-  }
   const float alpha_v = -open_loop_voltage_v_ * trig.sin_theta;
   const float beta_v = open_loop_voltage_v_ * trig.cos_theta;
   out = Voltage(alpha_v, beta_v);
@@ -1557,8 +1552,8 @@ AxisOutput AxisController::Step(const G431_Snapshot& s, SinCosFunction sincos) {
     return out;
   }
 
+  // pwm_dt 由板层按合法 PWM 时基一次算出。
   const float dt = s.pwm_dt;
-  if (!(dt > 0.0f && dt < 0.001f)) { Trip(AxisFault::kControl, s); out.disable = true; return out; }
   if (status_.state == AxisState::kOpenLoop) {
     return StepOpenLoop(s, sincos, dt);
   }

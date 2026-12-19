@@ -263,20 +263,6 @@ ServoCurrentOutput Servo::StepCurrent(const ServoCurrentInput& input,
       mode_ == ServoMode::kPosition || mode_ == ServoMode::kImpedance
           ? position_iq_a_
           : input.command_iq_a;
-  if (!(dt_s > 0.0f && dt_s <= 0.01f) || !(bus_v > 0.0f) ||
-      !std::isfinite(bus_v) || !std::isfinite(input.phase_a_a) ||
-      !std::isfinite(input.phase_b_a) || !std::isfinite(sample.sin_theta) ||
-      !std::isfinite(sample.cos_theta) || !std::isfinite(pwm.sin_theta) ||
-      !std::isfinite(pwm.cos_theta) || !std::isfinite(base_iq_a) ||
-      (mode_ != ServoMode::kImpedance && !std::isfinite(input.cogging_iq_a)) ||
-      !std::isfinite(input.injection_q_v) ||
-      !std::isfinite(input.injection_d_v) ||
-      ((config_.enable_inductance_feedforward ||
-        config_.enable_back_emf_feedforward) &&
-       !std::isfinite(input.electrical_velocity_rad_s))) {
-    Reset();
-    return output;
-  }
   // 最坏情况下两相补偿符号相反，先预留 2 ×
   // deadtime_comp_v，避免后级占空比削顶绕过积分回算。
 #if PHASECHORD_CACHE_MODULATION

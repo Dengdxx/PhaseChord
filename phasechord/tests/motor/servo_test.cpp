@@ -194,8 +194,6 @@ void TestVoltageFeedforward() {
   output = servo.StepCurrent(input);
   Near(output.vd_v, 0.5f, "D cross-coupling reverses with speed");
   Near(output.vq_v, -0.5f, "speed-dependent Q terms reverse independently of resistive drop");
-  input.electrical_velocity_rad_s = std::numeric_limits<float>::quiet_NaN();
-  Check(!servo.StepCurrent(input).valid, "speed-dependent feedforward requires valid electrical velocity");
 
   config.phase_resistance_ohm = 3.0f;
   config.q_gains = {1.0f, 5000.0f};
@@ -566,16 +564,6 @@ void TestInvalidInputs() {
   input.command_iq_a = 1.0f;
   Near(servo.StepCurrent(input).vq_v, 0.05f, "first Q integral update");
   Near(servo.StepCurrent(input).vq_v, 0.1f, "second Q integral update");
-  input.phase_a_a = std::numeric_limits<float>::quiet_NaN();
-  const auto invalid_current = servo.StepCurrent(input);
-  Check(!invalid_current.valid, "reject nonfinite phase current");
-  Near(invalid_current.duty_a, 0.5f, "invalid current returns neutral duty");
-  input.phase_a_a = 0.0f;
-  Near(servo.StepCurrent(input).vq_v, 0.05f, "recover after bad current with reset integral");
-  input.command_iq_a = std::numeric_limits<float>::quiet_NaN();
-  Check(!servo.StepCurrent(input).valid, "reject nonfinite current command");
-  input.command_iq_a = 1.0f;
-  Near(servo.StepCurrent(input).vq_v, 0.05f, "recover after bad command with reset integral");
 
   servo.SetMode(ServoMode::kPosition);
   Check(!servo.StepOuter({0.0f, 0.0f, 0.0f, 0.0f}), "position mode requires configured Kt");
@@ -680,13 +668,6 @@ void TestVoltageInjection() {
   Check(std::abs(released.vq_v) <= max_v,
         "the integral stays within the voltage limit");
 
-  limit_input.injection_q_v = std::numeric_limits<float>::quiet_NaN();
-  Check(!saturated.StepCurrent(limit_input).valid,
-        "reject a nonfinite injection");
-  limit_input.injection_q_v = 0.0f;
-  Near(saturated.StepCurrent(limit_input).vq_v, 0.0f,
-       "a rejected injection clears the integral");
-
   // d 轴注入叠加到 vd_v，不干扰 q 轴基准。
   Servo d_plain(config), d_injected(config);
   d_plain.SetMode(ServoMode::kCurrent);
@@ -698,11 +679,6 @@ void TestVoltageInjection() {
   Check(!d_out.voltage_limited, "small d-axis injection fits voltage circle");
   Near(d_out.vd_v - d_ref.vd_v, 0.6f, "d injection adds directly to Vd");
   Near(d_out.vq_v, d_ref.vq_v, "d injection leaves Vq untouched");
-
-  auto d_nan = d_input;
-  d_nan.injection_d_v = std::numeric_limits<float>::infinity();
-  Check(!d_injected.StepCurrent(d_nan).valid,
-        "reject nonfinite d-axis injection");
 }
 
 ServoConfig ImpedanceConfig() {

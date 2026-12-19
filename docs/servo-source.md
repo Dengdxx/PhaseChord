@@ -55,7 +55,7 @@
 - 位置模式平均 1 kHz 调用 `StepOuter(input, actual_dt_s)`，分频相位保留余数。误差传入电机轴实测减目标的 turns，速度传入电机轴 turns/s。力矩在配置范围内限幅后按实测电机 Kt 换算为 Iq，Kt 的电流约定须与本模块的相电流峰值一致。转换前的机械累计圈数由调用层保存。
 - 电流目标的统一限幅点位于 `StepCurrent`，在 Q 轴齿槽补偿相加之后。调用层可按位置和速度收紧正反方向的电流限值。外环积分使用同一组限值和上一电流拍的齿槽补偿计算力矩余量。补偿值本身使电流与力矩限幅不存在交集时，积分只允许朝减轻削顶且仍有力矩余量的方向更新。D 轴目标固定为零。
 - 电流环用 `Vmax = ((1 − 2 min_duty) × Vbus − 2 × deadtime_comp_v) / √3` 限制 dq 电压，再用限幅后的电压回算积分。公式为两相死区补偿预留最坏情况下的电压余量。剩余电压不足时，`StepCurrent` 清空状态并返回无效输出。调用方按实测采样窗口设置 `min_duty`，可直接提供 PI 增益，或用相电阻、电感和带宽 _f_（Hz）按 `Kp = L × 2πf`、`Ki = R × 2πf` 计算。
-- `SetMode` 切换模式时调用 `Reset`，清空积分和保持的电流目标。`Reset` 保留当前模式。非有限电流样本或当前电流目标会使 `StepCurrent` 清空状态并返回无效输出。位置模式中的周期或输入无效时，`StepOuter` 清空状态并返回 `false`。
+- `SetMode` 切换模式时调用 `Reset`，清空积分和保持的电流目标。`Reset` 保留当前模式。`StepCurrent` 不逐拍复查输入有限性与周期，由调用方保证；轴层依靠配置字段范围校验、命令入口校验与固定 PWM 时基。位置模式中的周期或输入无效时，`StepOuter` 清空状态并返回 `false`。
 
 电压前馈默认关闭。D 轴前馈为 `−ωe L Iq_meas`，Q 轴合并 `R Iq_target + ωe L Id_meas + Ke ωe`。`ωe` 为有符号电角速度（rad/s）。使用正弦永磁电机与幅值不变的 dq 变换时，若 `Kt` 以相电流峰值计，可用 `Ke = 2 Kt / (3 × 极对数)` 换算为每电角 rad/s 的相电压峰值系数。
 
@@ -65,7 +65,7 @@
 
 ## 验证控制修改
 
-运行 `servo` 检查双时刻角度、限压、积分回算、补偿限流、坏样本恢复、串联位置及定速反馈。运行 `position_filter` 检查二阶滤波的 `ExpNeg`、解析阶跃、泰勒小步长、限速与跨界切换，运行 `axis_controller` 检查指令切换、就绪条件、闭环滤波与不对称减速度，运行 `servo_runtime` 检查死区补偿，运行 `servo_plant` 检查模型闭环响应。实板上的电流、采样窗口和提交截止时间需在台架上测量。[`position_filter_test.cpp`](../phasechord/tests/motor/position_filter_test.cpp) · [`servo_test.cpp`](../phasechord/tests/motor/servo_test.cpp) · [软件验证](software-validation.md) · [实板验证](hardware-validation.md)
+运行 `servo` 检查双时刻角度、限压、积分回算、补偿限流、串联位置及定速反馈。运行 `position_filter` 检查二阶滤波的 `ExpNeg`、解析阶跃、泰勒小步长、限速与跨界切换，运行 `axis_controller` 检查指令切换、就绪条件、闭环滤波与不对称减速度，运行 `servo_runtime` 检查死区补偿，运行 `servo_plant` 检查模型闭环响应。实板上的电流、采样窗口和提交截止时间需在台架上测量。[`position_filter_test.cpp`](../phasechord/tests/motor/position_filter_test.cpp) · [`servo_test.cpp`](../phasechord/tests/motor/servo_test.cpp) · [软件验证](software-validation.md) · [实板验证](hardware-validation.md)
 
 ## 上游来源
 
