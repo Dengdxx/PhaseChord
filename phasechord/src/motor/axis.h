@@ -15,6 +15,9 @@ void Axis_Init(void);
 // 检查采集是否中断，处理故障、更新校零和校准结果，并轮询 CAN 与串口。
 // 在 Axis_Init 后由前台主循环调用。处理 Flash 命令时会暂停采集并阻塞前台。
 void Axis_Poll(void);
+// 在低优先级 PendSV 上下文中计算并提交已调度的 1 kHz 位置/阻抗外环。
+// 仅由 PendSV_Handler 调用；允许更高优先级的 ADC 与编码器中断抢占计算阶段。
+void Axis_HandleOuterIrq(void);
 #ifdef __cplusplus
 }
 #endif

@@ -21,6 +21,7 @@
 #include "fdcan.h"
 
 /* USER CODE BEGIN 0 */
+#include "board/control_priorities.h"
 
 /* USER CODE END 0 */
 
@@ -115,6 +116,8 @@ void HAL_FDCAN_MspInit(FDCAN_HandleTypeDef* fdcanHandle)
     HAL_NVIC_SetPriority(FDCAN1_IT0_IRQn, 3, 0);
     HAL_NVIC_EnableIRQ(FDCAN1_IT0_IRQn);
   /* USER CODE BEGIN FDCAN1_MspInit 1 */
+    /* 通信中断优先级统一跟随 G431_COMM_IRQ_PRIORITY，低于外环 PendSV。 */
+    HAL_NVIC_SetPriority(FDCAN1_IT0_IRQn, G431_COMM_IRQ_PRIORITY, 0);
     /* 5 Mbit/s CAN FD 数据段下确保 PA11/PA12 引脚驱动速度为 HIGH。 */
     MODIFY_REG(GPIOA->OSPEEDR, GPIO_OSPEEDR_OSPEED11 | GPIO_OSPEEDR_OSPEED12,
                GPIO_OSPEEDR_OSPEED11_1 | GPIO_OSPEEDR_OSPEED12_1);

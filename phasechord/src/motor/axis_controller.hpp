@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <atomic>
+
 #include "board/g431_io.h"
 #include "config/config.hpp"
 #include "motor/calibration.hpp"
@@ -90,10 +92,12 @@ enum class AxisRequestKind {
   kAudioStop
 };
 
-/** 外环参考曲线启动请求：包含曲线配置与是否启用速度/摩擦/惯量前馈。 */
+/** 外环参考曲线启动请求：包含曲线配置、是否启用前馈及可选锁外预计算结果。 */
 struct ReferenceCurveRequest {
   ReferenceCurveConfig config{};
   bool feedforward = true;
+  // 非空且 valid 时由轴锁内直接应用，跳过重复校验与浮点除法。
+  const ReferenceCurveGenerator::Prepared* prepared = nullptr;
 };
 
 /** 电机轴阻抗目标，位置/速度单位为 rad、rad/s，增益单位为
@@ -107,6 +111,16 @@ struct ImpedanceTarget {
   float damping_nm_s_per_rad = 0.0f;
   float feedforward_torque_nm = 0.0f;
 };
+
+#if PHASECHORD_AUDIO
+/** 锁外预检并预计算好的单音启动参数，供控制锁内 O(1) 核对后直接启用。 */
+struct PreparedTone {
+  ToneGenerator::Prepared tone{};
+  float elec_speed_hz = 0.0f;
+  bool idle_exclusive = false;
+  bool valid = false;
+};
+#endif
 
 struct AxisRequest {
   AxisRequestKind kind;
@@ -125,6 +139,9 @@ struct AxisRequest {
   // 过流余量的一半。
   unsigned tone_channel = 0;
   float tone_hz = 0.0f, tone_v = 0.0f;
+#if PHASECHORD_AUDIO
+  const PreparedTone* prepared_tone = nullptr;
+#endif
   float audio_sample_hz = 0.0f;  // kAudioStart 的输入音频流采样率（Hz）。
   bool audio_d_axis = false;     // kAudioStart 是否沿 d 轴注入音频。
   // 旧模式远程启动须置 true；阻抗启动忽略此值，始终启用命令时限。
@@ -207,6 +224,7 @@ class AxisController {
     float audio_min_hz = 150.0f;
     float elec_speed_hz = 0.0f;
     bool idle_exclusive = false;
+    bool state_allows_overlay = false;
   };
   /** 实时音频流状态只读快照，供前台水位上报与 audio status 查询使用。 */
   struct AudioStatusSnapshot {
@@ -242,6 +260,11 @@ class AxisController {
   float CurrentElecFrequencyHz() const;
   /** 复制音频预检所需的通道状态与电角频率快照；调用方须持有控制锁。 */
   TonePreflightSnapshot ToneSnapshot() const;
+  /** 在控制锁外基于已捕获快照校验单音预算并预计算步进参数；
+   *  通过时写入 out 并返回 nullptr，失败时置 out.valid = false 并返回原因。 */
+  const char* PrepareTone(const AxisRequest& request,
+                          const TonePreflightSnapshot& snapshot,
+                          PreparedTone& out) const;
   /** 使用已捕获的状态快照校验整段提示音的参数，可在控制锁外执行，避免耗时开方阻塞快环；
    * 通过时返回 nullptr，否则返回首个阻塞原因。 */
   const char* ToneMelodyBlocker(const ToneMelody& melody, float volts,
@@ -255,8 +278,50 @@ class AxisController {
   // 调用方须调用 Trip 并立即关桥。需要推进外环时，提交成功后再调用
   // AdvanceAfterPwmCommit。
   AxisOutput Step(const G431_Snapshot& sample, SinCosFunction sincos = SoftwareSinCos);
-  // 成功提交且要求后置外环时，用本拍快照调用一次，生成下一拍目标。
-  // board_fault 为提交后读回的板层故障；失败时锁存故障，调用方须立即关桥。
+  // 异步外环调度动作：kIdle 无需后续处理，kScheduled 需触发低优先级 PendSV，
+  // kFault 表示已锁存故障，调用方须立即关桥。
+  enum class OuterDispatch { kIdle, kScheduled, kFault };
+
+  // PendSV 阶段产出的无锁外环结果；仅在持有 G431_AxisLock 的串行上下文中提交。
+  struct OuterLoopResult {
+    std::uint32_t epoch = 0;
+    bool valid = false;
+    bool update_following_telemetry = false;
+    bool update_reference = false;
+    bool update_ref_curve = false;
+    float following_position_error_turns = 0.0f;
+    float following_velocity_error_turns_s = 0.0f;
+    std::int64_t target_whole = 0;
+    float target_fraction = 0.0f;
+    float target_roundoff = 0.0f;
+    float reference_velocity_turns_s = 0.0f;
+    float reference_acceleration_turns_s2 = 0.0f;
+    ReferenceCurveGenerator::State ref_curve_state{};
+    float ref_curve_ff_scale = 1.0f;
+    ServoOuterResult servo{};
+    // 提交失败时用于 Trip 的最小采样现场。
+    std::uint32_t sample_cycle = 0;
+    std::uint32_t sample_tick = 0;
+    float sample_ia = 0.0f;
+    float sample_ib = 0.0f;
+    std::uint16_t sample_encoder = 0;
+  };
+
+  // 成功提交且要求后置外环时，用本拍快照调用一次。
+  // 常规非 1 kHz 拍在 CCM 内直接累加相位并返回 kIdle；1 kHz 到拍时快照输入并返回
+  // kScheduled，由调用方触发 PendSV 调用 ComputeScheduledOuter 与
+  // CommitScheduledOuter。齿槽校准和逐拍无整形速度参考保持同步推进。
+  // board_fault 为提交后读回的板层故障；返回 kFault 时调用方须立即关桥。
+  OuterDispatch ScheduleOuterAfterPwmCommit(const G431_Snapshot& sample,
+                                            G431_Fault board_fault);
+  // 在可被 ADC 抢占的 PendSV 上下文中执行纯计算；返回 false 表示无有效待办任务。
+  // 本函数不修改控制器成员，输出通过 CommitScheduledOuter 原子发布。
+  bool ComputeScheduledOuter(OuterLoopResult& out) const;
+  // 在 G431_AxisLock 保护下提交 ComputeScheduledOuter 的结果；若期间发生故障、
+  // 停机或目标变更导致 epoch 失效则丢弃结果并返回 true；若伺服拒绝结果则锁存
+  // kControl 故障并返回 false，调用方须立即关桥。
+  bool CommitScheduledOuter(const OuterLoopResult& result);
+  // 同步推进一拍后置外环（内部串联三阶段调度接口），供主机测试和同步调用方复用。
   bool AdvanceAfterPwmCommit(const G431_Snapshot& sample,
                              G431_Fault board_fault);
   // 在执行本拍输出动作后更新校准显示进度，避免统计占用 PWM 提交窗口。
@@ -328,11 +393,62 @@ class AxisController {
                                  CalibrationSettings& settings) const;
   bool StartCalibration(CalibrationKind kind, const G431_Snapshot& sample,
                         const char** blocker);
+  bool ApplyReferenceCurve(const AxisRequest& request,
+                           const ReferenceCurveGenerator::Prepared& prepared,
+                           const char** blocker);
   Position MeasuredPosition() const;
   bool SoftTravelEnabled() const;
   bool TrajectoryEnabled() const;
   float TrajectoryDecel() const;
   bool PositionFilterEnabled() const;
+  // 供 PendSV 无锁外环计算使用的只读输入快照，由 ADC 到拍时写入。
+  struct OuterLoopJob {
+    AxisState state = AxisState::kIdle;
+    bool update_following_telemetry = false;
+    bool update_reference = false;
+    bool shaped_reference = false;
+    bool direct_velocity = false;
+    bool tracking_move = false;
+    bool ref_curve_active = false;
+    bool ref_curve_feedforward = true;
+    float outer_dt = 0.0f;
+    float velocity_target = 0.0f;
+    float feedforward_torque_nm = 0.0f;
+    float ref_curve_ff_scale = 1.0f;
+    float previous_reference_velocity = 0.0f;
+    float previous_reference_acceleration = 0.0f;
+    float measured_velocity_turns_s = 0.0f;
+    float referenced_position_turns = 0.0f;
+    float position_reference_value = 0.0f;
+    Position measured_position{};
+    Position target{};
+    Position goal{};
+    Position position_reference{};
+    Position ref_curve_origin{};
+    ImpedanceTarget impedance_target{};
+    ReferenceCurveConfig ref_curve_config{};
+    ReferenceCurveGenerator::State ref_curve_state{};
+    ServoOuterSnapshot servo{};
+    std::uint32_t sample_cycle = 0;
+    std::uint32_t sample_tick = 0;
+    float sample_ia = 0.0f;
+    float sample_ib = 0.0f;
+    std::uint16_t sample_encoder = 0;
+  };
+  struct ReferenceStepOutput {
+    Position target{};
+    float velocity_turns_s = 0.0f;
+    float acceleration_turns_s2 = 0.0f;
+    ReferenceCurveGenerator::State ref_curve_state{};
+  };
+  bool HasActiveOuterJob() const {
+    return outer_job_pending_ && outer_job_epoch_ == outer_epoch_;
+  }
+  void InvalidateOuterJob() { outer_epoch_ = outer_epoch_ + 1U; }
+  ReferenceStepOutput ComputeReferenceStep(const OuterLoopJob& job) const;
+  static float ComputeRefCurveFeedforward(bool enabled, float current_scale,
+                                          float dt);
+  OuterDispatch ScheduleOuterSlowPath(const G431_Snapshot& sample);
   void UpdateReference(float dt);
   float StepRefCurveFeedforward(float dt);
   void UpdateFollowingTelemetry();
@@ -363,6 +479,9 @@ class AxisController {
   bool tracking_move_ = false;  // 持续跟踪 move 的有限目标；velocity 切回速度推进。
   bool direct_velocity_ = false;  // 串联定速绕过位置环，包括给定零速时。
   float outer_elapsed_ = 0.0f, outer_phase_ = 0.0f;  // 外环实际间隔与调度余量，单位均为秒。
+  volatile std::uint32_t outer_epoch_ = 0;
+  std::uint32_t outer_job_epoch_ = 0;
+  bool outer_job_pending_ = false;
   // 连续越限秒数，负值表示未计时。单外环沿用位置计时器记录两种误差的并集。
   float following_position_elapsed_ = -1.0f;
   float following_velocity_elapsed_ = -1.0f;
@@ -397,6 +516,8 @@ class AxisController {
   // 放置在末尾以保留快环高频访问成员（status_/servo_/estimator_）的低偏移。
   AudioStreamPlayer audio_{};
 #endif
+  // PendSV 异步外环任务载荷置于末尾，避免增大快环成员的寻址偏移。
+  OuterLoopJob outer_job_{};
 };
 // 返回用于 JSON 状态回报的静态状态名；未知枚举返回 "unknown"。
 const char* AxisStateName(AxisState state);

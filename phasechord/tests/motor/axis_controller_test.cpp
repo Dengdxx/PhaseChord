@@ -44,6 +44,10 @@ struct AxisControllerTestAccess {
     return AxisController::Position{whole, fraction}.Difference(
         {other_whole, other_fraction});
   }
+
+  static float OuterIq(const AxisController& axis) {
+    return axis.servo_.outer_iq_a();
+  }
 };
 }  // namespace phasechord
 
@@ -4357,6 +4361,396 @@ void TestAsymmetricTrajectoryDeceleration() {
          "ref stop reaches full rest");
   }
 }
+#if PHASECHORD_DEFER_POSITION_OUTER
+void TestAsyncOuterLoopPreemption() {
+  using Dispatch = AxisController::OuterDispatch;
+  const auto advance_to_schedule = [](AxisFixture& f, unsigned max_ticks = 30) {
+    for (unsigned i = 0; i < max_ticks; ++i) {
+      const auto out = f.Step(SoftwareSinCos, false);
+      Check(out.commit && out.advance_position_outer,
+            "async outer test expects committed servo tick");
+      const auto d =
+          f.axis.ScheduleOuterAfterPwmCommit(f.sample, G431_FAULT_NONE);
+      if (d == Dispatch::kScheduled) {
+        return true;
+      }
+      Check(d == Dispatch::kIdle, "unexpected fault before scheduled outer");
+    }
+    return false;
+  };
+
+  // 1. 常规三阶段提交与同步路径数值一致（覆盖位置+轨迹+二阶滤波+参考曲线+阻抗）。
+  {
+    auto cfg = MotorConfig();
+    cfg.trajectory_accel_turns_s2 = 20.0f;
+    cfg.trajectory_velocity_turns_s = 10.0f;
+    cfg.following_timeout_ms = 50;
+    cfg.following_position_turns = 1.0f;
+    AxisFixture sync(cfg), async(cfg);
+    Check(sync.Request(AxisRequestKind::kStartPosition) &&
+              async.Request(AxisRequestKind::kStartPosition),
+          "start sync and async position");
+    sync.Enable();
+    async.Enable();
+    Check(sync.Request(AxisRequestKind::kMove, 0.5f) &&
+              async.Request(AxisRequestKind::kMove, 0.5f),
+          "issue matching trajectory move");
+    for (unsigned beat = 0; beat < 5; ++beat) {
+      for (unsigned i = 0; i < 20; ++i) {
+        Check(sync.Step().commit, "sync trajectory tick");
+      }
+      Check(advance_to_schedule(async), "async trajectory schedules at 1 kHz");
+      AxisController::OuterLoopResult result{};
+      Check(async.axis.ComputeScheduledOuter(result), "compute trajectory");
+      Check(async.axis.CommitScheduledOuter(result), "commit trajectory");
+      Near(AxisControllerTestAccess::OuterIq(async.axis),
+           AxisControllerTestAccess::OuterIq(sync.axis), 1e-6f,
+           "async trajectory iq matches sync");
+      Near(async.axis.status().reference_velocity_turns_s,
+           sync.axis.status().reference_velocity_turns_s, 1e-6f,
+           "async trajectory vel matches sync");
+    }
+
+    auto filt_cfg = cfg;
+    filt_cfg.position_filter_hz = 25.0f;
+    AxisFixture sync_f(filt_cfg), async_f(filt_cfg);
+    Check(sync_f.Request(AxisRequestKind::kStartPosition) &&
+              async_f.Request(AxisRequestKind::kStartPosition),
+          "start filter pair");
+    sync_f.Enable();
+    async_f.Enable();
+    Check(sync_f.Request(AxisRequestKind::kMove, 0.25f) &&
+              async_f.Request(AxisRequestKind::kMove, 0.25f),
+          "move filter pair");
+    for (unsigned i = 0; i < 20; ++i) {
+      Check(sync_f.Step().commit, "sync filter tick");
+    }
+    Check(advance_to_schedule(async_f), "async filter schedules");
+    AxisController::OuterLoopResult f_res{};
+    Check(async_f.axis.ComputeScheduledOuter(f_res) &&
+              async_f.axis.CommitScheduledOuter(f_res),
+          "compute and commit filter");
+    Near(AxisControllerTestAccess::OuterIq(async_f.axis),
+         AxisControllerTestAccess::OuterIq(sync_f.axis), 1e-6f,
+         "async filter iq matches sync");
+
+    AxisFixture sync_r(cfg), async_r(cfg);
+    Check(sync_r.Request(AxisRequestKind::kStartPosition) &&
+              async_r.Request(AxisRequestKind::kStartPosition),
+          "start ref curve pair");
+    sync_r.Enable();
+    async_r.Enable();
+    AxisRequest ref_req{AxisRequestKind::kReferenceCurve};
+    ref_req.ref_curve.config = {ReferenceCurveKind::kSine,
+                                ReferenceCurveMode::kPosition, 0.2f, 2.0f};
+    Check(sync_r.axis.Request(ref_req, sync_r.sample) &&
+              async_r.axis.Request(ref_req, async_r.sample),
+          "start sine ref curve pair");
+    for (unsigned beat = 0; beat < 5; ++beat) {
+      for (unsigned i = 0; i < 20; ++i) {
+        Check(sync_r.Step().commit, "sync ref tick");
+      }
+      Check(advance_to_schedule(async_r), "async ref schedules");
+      AxisController::OuterLoopResult r_res{};
+      Check(async_r.axis.ComputeScheduledOuter(r_res) &&
+                async_r.axis.CommitScheduledOuter(r_res),
+            "compute and commit ref curve");
+      Near(AxisControllerTestAccess::OuterIq(async_r.axis),
+           AxisControllerTestAccess::OuterIq(sync_r.axis), 1e-6f,
+           "async ref curve iq matches sync");
+    }
+
+    auto imp_cfg = cfg;
+    imp_cfg.soft_min_turns = 0.0f;
+    imp_cfg.soft_max_turns = 0.0f;
+    AxisFixture sync_i(imp_cfg), async_i(imp_cfg);
+    Check(sync_i.Request(AxisRequestKind::kSetPositionReference, 0.0f) &&
+              async_i.Request(AxisRequestKind::kSetPositionReference, 0.0f),
+          "set impedance reference");
+    Check(sync_i.Request(AxisRequestKind::kStartImpedance) &&
+              async_i.Request(AxisRequestKind::kStartImpedance),
+          "start impedance pair");
+    sync_i.Enable();
+    async_i.Enable();
+    AxisRequest imp_req{AxisRequestKind::kImpedanceTarget};
+    imp_req.impedance = {1.0f, 0.0f, 0.2f, 0.0f, 0.05f};
+    Check(sync_i.axis.Request(imp_req, sync_i.sample) &&
+              async_i.axis.Request(imp_req, async_i.sample),
+          "apply impedance target");
+    for (unsigned i = 0; i < 20; ++i) {
+      Check(sync_i.Step().commit, "sync impedance tick");
+    }
+    Check(advance_to_schedule(async_i), "async impedance schedules");
+    AxisController::OuterLoopResult i_res{};
+    Check(async_i.axis.ComputeScheduledOuter(i_res) &&
+              async_i.axis.CommitScheduledOuter(i_res),
+          "compute and commit impedance");
+    Near(AxisControllerTestAccess::OuterIq(async_i.axis),
+         AxisControllerTestAccess::OuterIq(sync_i.axis), 1e-6f,
+         "async impedance iq matches sync");
+  }
+
+  // 2. ADC 无故障抢占：沿用上一拍 Iq 且不破坏在途外环任务。
+  {
+    auto cfg = MotorConfig();
+    AxisFixture f(cfg);
+    Check(f.Request(AxisRequestKind::kStartPosition), "start preemption axis");
+    f.Enable();
+    Check(f.Request(AxisRequestKind::kMove, 0.5f), "step position move");
+    Check(advance_to_schedule(f), "schedule first outer beat");
+    const float old_iq = AxisControllerTestAccess::OuterIq(f.axis);
+    Near(old_iq, 0.0f, 1e-6f, "iq stays old before commit");
+    for (int i = 0; i < 2; ++i) {
+      const auto out = f.Step(SoftwareSinCos, false);
+      Check(out.commit, "ADC preempts cleanly while outer job pending");
+      Near(f.axis.status().current.iq_target_a, old_iq, 1e-6f,
+           "preempting ADC still uses previous iq");
+      Check(f.axis.ScheduleOuterAfterPwmCommit(f.sample, G431_FAULT_NONE) ==
+                Dispatch::kIdle,
+            "non-1kHz preempting ticks stay idle");
+    }
+    AxisController::OuterLoopResult result{};
+    Check(f.axis.ComputeScheduledOuter(result), "compute after ADC preempt");
+    Check(f.axis.CommitScheduledOuter(result), "commit after ADC preempt");
+    const float new_iq = AxisControllerTestAccess::OuterIq(f.axis);
+    Check(new_iq > 0.1f, "commit publishes non-zero outer iq");
+    const auto after = f.Step(SoftwareSinCos, false);
+    Check(after.commit, "next ADC tick commits with new iq");
+    Near(f.axis.status().current.iq_target_a, new_iq, 1e-6f,
+         "next ADC reads committed outer iq");
+  }
+
+  // 3. ADC 故障抢占丢弃过期结果：保留原故障码且外环 Iq 为零。
+  {
+    auto cfg = MotorConfig();
+    AxisFixture f(cfg);
+    Check(f.Request(AxisRequestKind::kStartPosition), "start fault-race axis");
+    f.Enable();
+    Check(f.Request(AxisRequestKind::kMove, 0.5f), "move before overcurrent");
+    Check(advance_to_schedule(f), "schedule before overcurrent");
+    AxisController::OuterLoopResult stale{};
+    Check(f.axis.ComputeScheduledOuter(stale), "compute before fault");
+    Check(stale.valid && stale.servo.position_iq_a > 0.1f,
+          "computed stale result carries non-zero iq");
+    f.SetCurrent(cfg.trip_current_a + 1.0f, 0.0f);
+    Check(Off(f.Step(SoftwareSinCos, false)), "overcurrent disables output");
+    Check(f.axis.status().state == AxisState::kFault &&
+              f.axis.status().fault == AxisFault::kOvercurrent,
+          "overcurrent fault latched");
+    Check(f.axis.CommitScheduledOuter(stale), "stale commit ignored safely");
+    Check(f.axis.status().state == AxisState::kFault &&
+              f.axis.status().fault == AxisFault::kOvercurrent,
+          "stale commit preserves fault reason");
+    Near(AxisControllerTestAccess::OuterIq(f.axis), 0.0f, 1e-6f,
+         "stale commit leaves outer iq zero");
+  }
+
+  // 4. 前台 kStop / 新 kMove 作废在途外环。
+  {
+    auto cfg = MotorConfig();
+    AxisFixture f(cfg);
+    Check(f.Request(AxisRequestKind::kStartPosition), "start stop-race axis");
+    f.Enable();
+    Check(f.Request(AxisRequestKind::kMove, 0.5f), "move before stop");
+    Check(advance_to_schedule(f), "schedule before stop");
+    AxisController::OuterLoopResult stale{};
+    Check(f.axis.ComputeScheduledOuter(stale), "compute before stop");
+    Check(f.Request(AxisRequestKind::kStop), "stop invalidates in-flight outer");
+    Check(f.axis.CommitScheduledOuter(stale), "stale commit after stop ok");
+    Check(f.axis.status().state == AxisState::kStopping,
+          "stop state preserved after stale commit");
+    Near(AxisControllerTestAccess::OuterIq(f.axis), 0.0f, 1e-6f,
+         "outer iq remains zero after stop invalidation");
+
+    AxisFixture fm(cfg);
+    Check(fm.Request(AxisRequestKind::kStartPosition), "start move-race axis");
+    fm.Enable();
+    Check(fm.Request(AxisRequestKind::kMove, 0.5f), "first move");
+    Check(advance_to_schedule(fm), "schedule during first move");
+    AxisController::OuterLoopResult stale_m{};
+    Check(fm.axis.ComputeScheduledOuter(stale_m), "compute first move");
+    Check(fm.Request(AxisRequestKind::kMove, -0.25f), "retarget move");
+    const auto retarget = AxisControllerTestAccess::TargetPosition(fm.axis);
+    Check(fm.axis.CommitScheduledOuter(stale_m), "stale commit after retarget");
+    const auto after = AxisControllerTestAccess::TargetPosition(fm.axis);
+    Near(AxisControllerTestAccess::PositionDifference(
+             after.whole, after.fraction, retarget.whole, retarget.fraction),
+         0.0f, 1e-7f, "stale commit does not overwrite retargeted target");
+    Near(AxisControllerTestAccess::OuterIq(fm.axis), 0.0f, 1e-6f,
+         "stale commit does not apply old move iq");
+  }
+
+  // 5. 外环跨整 1 ms 未完成提交时自保停机。
+  {
+    auto cfg = MotorConfig();
+    AxisFixture f(cfg);
+    Check(f.Request(AxisRequestKind::kStartPosition), "start overrun axis");
+    f.Enable();
+    Check(f.Request(AxisRequestKind::kMove, 0.5f), "move before overrun");
+    Check(advance_to_schedule(f), "schedule first beat without committing");
+    bool faulted = false;
+    for (unsigned i = 0; i < 25; ++i) {
+      const auto out = f.Step(SoftwareSinCos, false);
+      Check(out.commit, "tick runs until next 1 kHz beat");
+      if (f.axis.ScheduleOuterAfterPwmCommit(f.sample, G431_FAULT_NONE) ==
+          Dispatch::kFault) {
+        faulted = true;
+        break;
+      }
+    }
+    Check(faulted, "pending outer job across 1 ms triggers fault");
+    Check(f.axis.status().state == AxisState::kFault &&
+              f.axis.status().fault == AxisFault::kControl,
+          "outer overrun latches kControl fault");
+  }
+
+  // 6. 锁外 ReferenceCurveGenerator::Prepare 与锁内路径输出一致，非法配置被拒绝。
+  {
+    ReferenceCurveConfig invalid{};
+    invalid.kind = ReferenceCurveKind::kChirp;
+    invalid.start_hz = 3.0f;
+    invalid.end_hz = 1.0f;
+    ReferenceCurveGenerator::Prepared bad{};
+    Check(ReferenceCurveGenerator::Prepare(invalid, bad) != nullptr &&
+              !bad.valid,
+          "Prepare rejects invalid chirp ordering");
+
+    const ReferenceCurveConfig configs[] = {
+        {ReferenceCurveKind::kSine, ReferenceCurveMode::kPosition, 0.2f, 2.0f},
+        {ReferenceCurveKind::kTriangle, ReferenceCurveMode::kPosition, 0.15f,
+         1.5f},
+        {ReferenceCurveKind::kChirp, ReferenceCurveMode::kPosition, 0.1f, 0.5f,
+         0.5f, 3.0f, 3.0f},
+    };
+    for (const auto& curve : configs) {
+      auto cfg = MotorConfig();
+      AxisFixture raw(cfg), prep(cfg);
+      Check(raw.Request(AxisRequestKind::kStartPosition) &&
+                prep.Request(AxisRequestKind::kStartPosition),
+            "start prepared ref pair");
+      raw.Enable();
+      prep.Enable();
+      ReferenceCurveGenerator::Prepared prepared{};
+      Check(ReferenceCurveGenerator::Prepare(curve, prepared) == nullptr &&
+                prepared.valid,
+            "Prepare accepts valid reference curve");
+      AxisRequest req_raw{AxisRequestKind::kReferenceCurve};
+      req_raw.ref_curve.config = curve;
+      AxisRequest req_prep{AxisRequestKind::kReferenceCurve};
+      req_prep.ref_curve.config = curve;
+      req_prep.ref_curve.prepared = &prepared;
+      Check(raw.axis.Request(req_raw, raw.sample) &&
+                prep.axis.Request(req_prep, prep.sample),
+            "both raw and prepared ref requests accepted");
+      for (unsigned beat = 0; beat < 5; ++beat) {
+        for (unsigned i = 0; i < 20; ++i) {
+          Check(raw.Step().commit && prep.Step().commit,
+                "step prepared ref pair");
+        }
+        Near(AxisControllerTestAccess::OuterIq(prep.axis),
+             AxisControllerTestAccess::OuterIq(raw.axis), 1e-6f,
+             "prepared ref curve matches raw outer iq");
+        Near(prep.axis.status().reference_velocity_turns_s,
+             raw.axis.status().reference_velocity_turns_s, 1e-6f,
+             "prepared ref curve matches raw velocity");
+      }
+    }
+  }
+}
+#endif
+
+#if PHASECHORD_AUDIO
+void TestPreparedTone() {
+  const auto cfg = MotorConfig();
+  AxisFixture raw(cfg), prep(cfg);
+  Check(raw.Request(AxisRequestKind::kStartPosition) &&
+            prep.Request(AxisRequestKind::kStartPosition),
+        "start prepared tone pair");
+  raw.Enable();
+  prep.Enable();
+
+  // 1. PrepareTone 校验结果应与锁内路径一致（合法/通道/频率/时长/电压）。
+  const auto snap = prep.axis.ToneSnapshot();
+  Check(snap.state_allows_overlay && !snap.idle_exclusive,
+        "running position snapshot marks overlay allowed and non-exclusive");
+  AxisRequest valid_req{AxisRequestKind::kTone};
+  valid_req.tone_channel = 0;
+  valid_req.tone_hz = 440.0f;
+  valid_req.tone_v = 0.2f;
+  valid_req.duration_ms = 50;
+  PreparedTone prepared{};
+  Check(prep.axis.PrepareTone(valid_req, snap, prepared) == nullptr &&
+            prepared.valid,
+        "PrepareTone accepts valid running tone");
+
+  AxisRequest bad_ch = valid_req;
+  bad_ch.tone_channel = ToneGenerator::kChannels;
+  PreparedTone bad_out{};
+  Check(std::strcmp(prep.axis.PrepareTone(bad_ch, snap, bad_out),
+                    "tone_channel") == 0 &&
+            !bad_out.valid,
+        "PrepareTone rejects invalid channel");
+
+  AxisRequest bad_hz = valid_req;
+  bad_hz.tone_hz = 50.0f;
+  Check(std::strcmp(prep.axis.PrepareTone(bad_hz, snap, bad_out),
+                    "tone_frequency") == 0 &&
+            !bad_out.valid,
+        "PrepareTone rejects invalid frequency");
+
+  AxisRequest bad_dur = valid_req;
+  bad_dur.duration_ms = 0;
+  Check(std::strcmp(prep.axis.PrepareTone(bad_dur, snap, bad_out),
+                    "tone_duration") == 0 &&
+            !bad_out.valid,
+        "PrepareTone rejects invalid duration");
+
+  AxisRequest bad_v = valid_req;
+  bad_v.tone_v = 10.0f;
+  Check(std::strcmp(prep.axis.PrepareTone(bad_v, snap, bad_out),
+                    "tone_voltage") == 0 &&
+            !bad_out.valid,
+        "PrepareTone rejects excessive voltage");
+
+  // 2. 预计算启动与原始启动的 PWM 输出完全一致。
+  AxisRequest prep_req = valid_req;
+  prep_req.prepared_tone = &prepared;
+  Check(raw.axis.Request(valid_req, raw.sample) &&
+            prep.axis.Request(prep_req, prep.sample),
+        "both raw and prepared tone requests accepted");
+  for (unsigned i = 0; i < 40; ++i) {
+    const auto o_raw = raw.Step();
+    const auto o_prep = prep.Step();
+    Check(o_raw.commit && o_prep.commit, "tone pair commits");
+    Near(o_prep.duty_a, o_raw.duty_a, 1e-6f, "prepared tone duty A parity");
+    Near(o_prep.duty_b, o_raw.duty_b, 1e-6f, "prepared tone duty B parity");
+    Near(o_prep.duty_c, o_raw.duty_c, 1e-6f, "prepared tone duty C parity");
+  }
+
+  // 3. 空闲独占下预检通过的大幅值参数若在闭环态提交，须回退锁内复核并拒绝。
+  AxisFixture idle_axis(cfg);
+  const auto idle_snap = idle_axis.axis.ToneSnapshot();
+  Check(idle_snap.idle_exclusive && !idle_snap.state_allows_overlay,
+        "idle snapshot marks exclusive and non-overlay");
+  AxisRequest loud{AxisRequestKind::kTone};
+  loud.tone_channel = 1;
+  loud.tone_hz = 440.0f;
+  loud.tone_v = 2.0f;
+  loud.duration_ms = 50;
+  PreparedTone stale_idle{};
+  Check(idle_axis.axis.PrepareTone(loud, idle_snap, stale_idle) == nullptr &&
+            stale_idle.valid && stale_idle.idle_exclusive,
+        "loud tone fits idle exclusive budget");
+  AxisRequest stale_req = loud;
+  stale_req.prepared_tone = &stale_idle;
+  const char* blocker = nullptr;
+  Check(!prep.axis.Request(stale_req, prep.sample, &blocker) && blocker != nullptr &&
+            (std::strcmp(blocker, "tone_voltage") == 0 ||
+             std::strcmp(blocker, "tone_current") == 0),
+        "stale idle prepared tone is rejected in position mode");
+}
+#endif
+
 }  // namespace
 
 int main() {
@@ -4377,6 +4771,7 @@ int main() {
   TestPositionAdvanceFastPath();
 #if PHASECHORD_DEFER_POSITION_OUTER
   TestPositionOuterAfterPwmCommit();
+  TestAsyncOuterLoopPreemption();
 #endif
   TestTrajectoryAndFollowingError();
   TestSlowTrajectoryAtDifferentLoopRates();
@@ -4417,6 +4812,9 @@ int main() {
   TestCoggingStartupAsyncAndStallGuard();
   TestAudioStreamLifecycleAndBudget();
   TestToneRetriggerAndStartupServoRestore();
+#if PHASECHORD_AUDIO
+  TestPreparedTone();
+#endif
   TestPositionInputFilterClosedLoopAndHandoffs();
   TestAsymmetricTrajectoryDeceleration();
 }

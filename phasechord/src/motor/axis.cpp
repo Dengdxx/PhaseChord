@@ -198,9 +198,23 @@ bool Dispatch(const phasechord::AxisRequest& request, const char** blocker = nul
   }
   // 急停先直接关输出，再走状态机锁存故障。
   if (request.kind == phasechord::AxisRequestKind::kEmergencyStop) { G431_IO_DisableOutputs(); }
-  const uint32_t mask = G431_AxisLock();
+  // 仅启动、清障、PWM 测试与急停须在轴锁内抓快照；运行期命令先在锁外利用
+  // seqlock 抓取快照，避免 ~200 B volatile 拷贝阻塞 40 kHz 快环和编码器预取。
+  const bool sample_under_lock =
+      drive_start || request.kind == phasechord::AxisRequestKind::kClear ||
+      request.kind == phasechord::AxisRequestKind::kPwmTest ||
+      request.kind == phasechord::AxisRequestKind::kEmergencyStop;
   G431_Snapshot s;
-  GetRequestSample(s);
+  if (!sample_under_lock) {
+    GetRequestSample(s);
+  }
+  const uint32_t mask = G431_AxisLock();
+  const bool tone_or_audio =
+      request.kind == phasechord::AxisRequestKind::kTone ||
+      request.kind == phasechord::AxisRequestKind::kAudioStart;
+  if (sample_under_lock || (tone_or_audio && axis.idle())) {
+    GetRequestSample(s);
+  }
   if (request.kind == phasechord::AxisRequestKind::kClear) {
     // 先锁存板层故障，避免清除板层后轴漏记故障；再用新快照判断轴是否可清故障。
     if (s.fault != G431_FAULT_NONE) { axis.Trip(phasechord::AxisFault::kBoard,s); }
@@ -209,9 +223,6 @@ bool Dispatch(const phasechord::AxisRequest& request, const char** blocker = nul
   }
   const bool require_encoder =
       request.kind != phasechord::AxisRequestKind::kStartOpenLoop;
-  const bool tone_or_audio =
-      request.kind == phasechord::AxisRequestKind::kTone ||
-      request.kind == phasechord::AxisRequestKind::kAudioStart;
   const char* board_blocker = (drive_start || (tone_or_audio && axis.idle()))
                                   ? G431_IO_OutputBlockerFor(require_encoder)
                                   : nullptr;
@@ -271,6 +282,28 @@ phasechord::CalibrationKind CalibrationName(const char* name) {
   return phasechord::CalibrationKind::kNone;
 }
 #if PHASECHORD_AUDIO
+// 锁外完成单音预算开方预检与步进预计算，避免阻塞 40 kHz 快环；
+// 非叠加状态预检失败时回退 Dispatch，保持配置/板层/状态优先的报错顺序。
+bool DispatchTone(phasechord::AxisRequest& request,
+                  const char** blocker = nullptr) {
+  const uint32_t mask = G431_AxisLock();
+  const auto snap = axis.ToneSnapshot();
+  G431_ControlUnlock(mask);
+  phasechord::PreparedTone prepared{};
+  if (const char* reason = axis.PrepareTone(request, snap, prepared)) {
+    if (snap.state_allows_overlay) {
+      if (blocker) {
+        *blocker = reason;
+      }
+      return false;
+    }
+    request.prepared_tone = nullptr;
+    return Dispatch(request, blocker);
+  }
+  request.prepared_tone = &prepared;
+  return Dispatch(request, blocker);
+}
+
 // 到点时提交序列的下一个音；被拒即取消序列并返回 false。
 // 没有到点的音时返回 true。
 bool AdvanceMelody(const char** blocker = nullptr) {
@@ -289,7 +322,7 @@ bool AdvanceMelody(const char** blocker = nullptr) {
   request.tone_hz = note.hz;
   request.tone_v = note.volts;
   request.duration_ms = note.duration_ms;
-  if (Dispatch(request, blocker)) {
+  if (DispatchTone(request, blocker)) {
     return true;
   }
   melody.Cancel();
@@ -350,6 +383,7 @@ PHASECHORD_COLD_FLASH void RecordControlHistory(
 }  // namespace
 
 extern "C" PHASECHORD_FG_OPT void Axis_Init(void) {
+  HAL_NVIC_SetPriority(PendSV_IRQn, G431_OUTER_IRQ_PRIORITY, 0);
   config_loaded = phasechord::ConfigLoad(flash, config);
   started = G431_IO_Start();
   if (started) { config_error = !ApplyConfig(); }
@@ -444,8 +478,13 @@ extern "C" PHASECHORD_FAST_LOOP_FUNC void G431_IO_OnSample(
 #endif
 #if PHASECHORD_DEFER_POSITION_OUTER
       if (output.advance_position_outer) {
-        if (!axis.AdvanceAfterPwmCommit(*sample, G431_IO_GetFault())) {
+        const auto dispatch =
+            axis.ScheduleOuterAfterPwmCommit(*sample, G431_IO_GetFault());
+        if (dispatch == phasechord::AxisController::OuterDispatch::kFault) {
           G431_IO_DisableOutputs();
+        } else if (dispatch ==
+                   phasechord::AxisController::OuterDispatch::kScheduled) {
+          SCB->ICSR = SCB_ICSR_PENDSVSET_Msk;
         }
       }
 #endif
@@ -456,6 +495,24 @@ extern "C" PHASECHORD_FAST_LOOP_FUNC void G431_IO_OnSample(
   }
 #if PHASECHORD_CONTROL_HISTORY
   RecordControlHistory(*sample, axis.status(), committed);
+#endif
+}
+
+extern "C" void Axis_HandleOuterIrq(void) {
+#if PHASECHORD_DEFER_POSITION_OUTER
+  phasechord::AxisController::OuterLoopResult result{};
+  if (!axis.ComputeScheduledOuter(result)) {
+    return;
+  }
+  const uint32_t mask = G431_AxisLock();
+  const bool ok = axis.CommitScheduledOuter(result);
+  if (!ok) {
+    G431_IO_DisableOutputs();
+#if PHASECHORD_CONTROL_HISTORY
+    FreezeHistoryIfFaulted(axis.status(), G431_IO_GetFault());
+#endif
+  }
+  G431_ControlUnlock(mask);
 #endif
 }
 
@@ -520,9 +577,9 @@ extern "C" bool Axis_CanImpedanceCommand(
                        command->damping_nm_s_per_rad,
                        command->feedforward_torque_nm};
   request.remote = true;
-  const uint32_t mask = G431_AxisLock();
   G431_Snapshot sample;
   GetRequestSample(sample);
+  const uint32_t mask = G431_AxisLock();
   const bool accepted = axis.Request(request, sample);
   const auto& status = axis.status();
   if (axis.idle() || status.state == phasechord::AxisState::kFault) {
@@ -893,9 +950,9 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
       request.kind = phasechord::AxisRequestKind::kImpedanceTarget;
       request.impedance = {c.values[0], c.values[1], c.values[2], c.values[3],
                            c.values[4]};
-      const uint32_t mask = G431_AxisLock();
       G431_Snapshot sample;
       GetRequestSample(sample);
+      const uint32_t mask = G431_AxisLock();
       const bool accepted = axis.Request(request, sample, &blocker);
       const auto& status = axis.status();
       if (axis.idle() || status.state == phasechord::AxisState::kFault) {
@@ -941,6 +998,14 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
                        : 0.0f;
       }
       request.ref_curve.feedforward = c.ref_ff != 0U;
+      // 校验与派生常量计算放在轴锁外，避免浮点除法阻塞 40 kHz 快环。
+      phasechord::ReferenceCurveGenerator::Prepared prepared{};
+      if (const char* reason =
+              phasechord::ReferenceCurveGenerator::Prepare(cfg, prepared)) {
+        blocker = reason;
+        break;
+      }
+      request.ref_curve.prepared = &prepared;
       ok = Dispatch(request, &blocker);
       break;
     }
@@ -997,7 +1062,7 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
       request.tone_hz = c.values[1];
       request.tone_v = c.values[2];
       request.duration_ms = (uint32_t)c.values[3];
-      ok = Dispatch(request, &blocker);
+      ok = DispatchTone(request, &blocker);
       if (ok) {
         // 确认新单音已被控制器受理后再取消进行中的提示音序列，防止非法请求误打断序列。
         melody.Cancel();

@@ -7,7 +7,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 namespace phasechord {
 
@@ -160,133 +162,14 @@ class ReferenceCurveGenerator {
                : omega * omega * cfg.amplitude;
   }
 
-  /** 启动参考曲线发生器并清零相位与软起振计时。cfg 须通过 ConfigBlocker 校验。
-   */
-  void Start(const ReferenceCurveConfig& cfg) {
-    config_ = cfg;
-    phase_cycles_ = 0.0f;
-    elapsed_s_ = 0.0f;
-    active_ = ConfigBlocker(cfg) == nullptr;
-    derived_ = Derived{};
-    if (active_) {
-      PrepareDerived();
-    }
-  }
-
-  /** 关闭参考曲线并清空内部状态。 */
-  void Reset() {
-    // 空闲时已处于零状态，跳过无谓清零；避免 *this = {}
-    // 对派生缓存做大块字节清零。
-    if (!active_ && elapsed_s_ == 0.0f &&
-        config_.kind == ReferenceCurveKind::kNone) {
-      return;
-    }
-    active_ = false;
-    phase_cycles_ = 0.0f;
-    elapsed_s_ = 0.0f;
-    config_ = {};
-  }
-
-  bool active() const { return active_; }
-  const ReferenceCurveConfig& config() const { return config_; }
-  float elapsed_s() const { return elapsed_s_; }
-
-  /** 按实际外环节拍 dt（s，须有限且非负）推进一步并返回本拍参考点。
-   *  未激活或 dt 非法时返回全零点。 */
-  ReferenceCurvePoint Step(float dt) {
-    if (!active_ || !std::isfinite(dt) || dt < 0.0f) {
-      return {};
-    }
-
-    float inst_hz = config_.freq_hz;
-    float freq_dot = 0.0f;
-    float dphase = 0.0f;
-    if (config_.kind == ReferenceCurveKind::kChirp) {
-      const float dur = derived_.chirp_duration_s;
-      const float sweep_rate = derived_.chirp_sweep_rate;
-      const float t0 = elapsed_s_;
-      const float t1 = t0 + dt;
-      if (t1 <= dur) {
-        const float f0 = config_.start_hz + sweep_rate * t0;
-        const float f1 = config_.start_hz + sweep_rate * t1;
-        dphase = 0.5f * (f0 + f1) * dt;
-        inst_hz = f1;
-        freq_dot = sweep_rate;
-      } else if (t0 < dur) {
-        // 跨越扫频终点时按两段精确积分：先升到 end_hz，再以 end_hz
-        // 恒频延续，相位连续无跳变。
-        const float f0 = config_.start_hz + sweep_rate * t0;
-        const float dt1 = dur - t0;
-        const float dt2 = t1 - dur;
-        dphase = 0.5f * (f0 + config_.end_hz) * dt1 + config_.end_hz * dt2;
-        inst_hz = config_.end_hz;
-        freq_dot = 0.0f;
-      } else {
-        dphase = config_.end_hz * dt;
-        inst_hz = config_.end_hz;
-        freq_dot = 0.0f;
-      }
-    } else {
-      dphase = config_.freq_hz * dt;
-    }
-
-    phase_cycles_ += dphase;
-    // 在 1 kHz 延迟外环 ISR 内避免调用 Flash 中的 libm floorf。
-    if (phase_cycles_ >= 1.0f) {
-      if (phase_cycles_ < 2.0f) {
-        phase_cycles_ -= 1.0f;
-      } else if (phase_cycles_ < 16777216.0f) {
-        phase_cycles_ -=
-            static_cast<float>(static_cast<std::uint32_t>(phase_cycles_));
-      } else {
-        phase_cycles_ = 0.0f;
-      }
-    }
-
-    const float clamp_elapsed = derived_.elapsed_limit_s;
-    elapsed_s_ = std::min(clamp_elapsed, elapsed_s_ + dt);
-
-    const Hann env = EvalHann(derived_, elapsed_s_);
-    const bool is_vel = config_.mode == ReferenceCurveMode::kVelocity;
-    const float amp = config_.amplitude;
-
-    if (config_.kind == ReferenceCurveKind::kTriangle) {
-      if (is_vel) {
-        const TriVel wave = EvalTriVel(derived_, phase_cycles_);
-        const float vb = config_.bias + amp * wave.y;
-        const float vbd = amp * wave.yd;
-        return {0.0f, env.w * vb, env.wd * vb + env.w * vbd, inst_hz,
-                env.in_steady};
-      }
-      const TriPos wave = EvalTriPos(derived_, phase_cycles_);
-      return {env.w * wave.g, env.wd * wave.g + env.w * wave.gd,
-              env.wdd * wave.g + 2.0f * env.wd * wave.gd + env.w * wave.gdd,
-              inst_hz, env.in_steady};
-    }
-
-    // kSine 与 kChirp 共用内联象限正余弦评估与乘积求导，避免 ISR 内调用 Flash
-    // libm。
-    const SinCos trig = FastSinCosTurns(phase_cycles_);
-    const float sin_p = trig.s;
-    const float cos_p = trig.c;
-    const float phid = kTwoPi * inst_hz;
-    if (is_vel) {
-      const float vb = config_.bias + amp * sin_p;
-      const float vbd = amp * phid * cos_p;
-      return {0.0f, env.w * vb, env.wd * vb + env.w * vbd, inst_hz,
-              env.in_steady};
-    }
-    const float phidd = kTwoPi * freq_dot;
-    const float g = amp * sin_p;
-    const float gd = amp * phid * cos_p;
-    const float gdd = amp * (phidd * cos_p - phid * phid * sin_p);
-    return {env.w * g, env.wd * g + env.w * gd,
-            env.wdd * g + 2.0f * env.wd * gd + env.w * gdd, inst_hz,
-            env.in_steady};
-  }
+  /** 仅供调度器快照与原子提交使用的可变相位状态。 */
+  struct State {
+    float phase_cycles = 0.0f;
+    float elapsed_s = 0.0f;
+  };
 
  private:
-  // 只依赖配置的派生值：Start() 时一次算好，Step() 内不再重复求值。
+  // 只依赖配置的派生值：Start()/Prepare() 时一次算好，Step() 内不再重复求值。
   struct Derived {
     // 软起振时长（s），0 表示关闭。
     float ramp_s = 0.0f;
@@ -308,6 +191,218 @@ class ReferenceCurveGenerator {
     float triangle_corner_vel = 0.0f;
     float triangle_corner_acc = 0.0f;
   };
+
+#if defined(__arm__)
+  using AliasWord = std::uint32_t __attribute__((__may_alias__));
+  // 按 32 位字拷贝 POD 子结构，避免 -Oz/nano libc 的逐字节 memcpy 拖长轴锁临界区。
+  static void CopyWords(void* dst, const void* src, std::size_t bytes) {
+    auto* d = static_cast<volatile AliasWord*>(dst);
+    const auto* s = static_cast<const volatile AliasWord*>(src);
+    for (std::size_t i = 0; i < bytes / sizeof(AliasWord); ++i) {
+      d[i] = s[i];
+    }
+  }
+#endif
+
+ public:
+  /** 锁外预计算好的参考曲线参数与派生常量，供控制锁内 O(1) 启用。 */
+  struct Prepared {
+    ReferenceCurveConfig config{};
+    float peak_velocity = 0.0f;
+    bool valid = false;
+
+   private:
+    friend class ReferenceCurveGenerator;
+    Derived derived{};
+  };
+
+  /** 在控制锁外校验 cfg 并预计算峰值速度与派生常量；
+   *  成功返回 nullptr，失败时清空 out 并返回静态原因字符串。 */
+  static const char* Prepare(const ReferenceCurveConfig& cfg, Prepared& out) {
+    out = {};
+    if (const char* reason = ConfigBlocker(cfg)) {
+      return reason;
+    }
+    out.config = cfg;
+    out.peak_velocity = PeakVelocity(cfg);
+    out.derived = BuildDerived(cfg);
+    out.valid = true;
+    return nullptr;
+  }
+
+  /** 应用已通过 Prepare 的参数并清零相位，不在锁内执行校验或浮点除法。 */
+  void ApplyPrepared(const Prepared& prepared) {
+    if (!prepared.valid) {
+      Reset();
+      return;
+    }
+#if defined(__arm__)
+    static_assert(std::is_trivially_copyable_v<ReferenceCurveConfig>);
+    static_assert(std::is_trivially_copyable_v<Derived>);
+    static_assert(sizeof(config_) % sizeof(AliasWord) == 0);
+    static_assert(sizeof(derived_) % sizeof(AliasWord) == 0);
+    static_assert(alignof(ReferenceCurveConfig) >= alignof(AliasWord));
+    static_assert(alignof(Derived) >= alignof(AliasWord));
+    CopyWords(&config_, &prepared.config, sizeof(config_));
+    CopyWords(&derived_, &prepared.derived, sizeof(derived_));
+#else
+    config_ = prepared.config;
+    derived_ = prepared.derived;
+#endif
+    phase_cycles_ = 0.0f;
+    elapsed_s_ = 0.0f;
+    active_ = true;
+  }
+
+  /** 启动参考曲线发生器并清零相位与软起振计时。cfg 须通过 ConfigBlocker 校验。
+   */
+  void Start(const ReferenceCurveConfig& cfg) {
+    Prepared prepared{};
+    if (Prepare(cfg, prepared) == nullptr) {
+      ApplyPrepared(prepared);
+    } else {
+      config_ = cfg;
+      phase_cycles_ = 0.0f;
+      elapsed_s_ = 0.0f;
+      derived_ = Derived{};
+      active_ = false;
+    }
+  }
+
+  /** 关闭参考曲线并清空内部状态。 */
+  void Reset() {
+    // 空闲时已处于零状态，跳过无谓清零；避免 *this = {}
+    // 对派生缓存做大块字节清零。
+    if (!active_ && elapsed_s_ == 0.0f &&
+        config_.kind == ReferenceCurveKind::kNone) {
+      return;
+    }
+    active_ = false;
+    phase_cycles_ = 0.0f;
+    elapsed_s_ = 0.0f;
+    config_ = {};
+  }
+
+  bool active() const { return active_; }
+  const ReferenceCurveConfig& config() const { return config_; }
+  float elapsed_s() const { return elapsed_s_; }
+  State CaptureState() const { return {phase_cycles_, elapsed_s_}; }
+  void CommitState(const State& state) {
+    phase_cycles_ = state.phase_cycles;
+    elapsed_s_ = state.elapsed_s;
+  }
+
+  /** 无副作用推进一份参考曲线状态快照；只读 Start() 写入的派生常量。
+   *  调用方须保证期间未再次调用 Start()；dt 非法时返回全零点且不修改 state。
+   */
+  ReferenceCurvePoint EvaluateStep(float dt, const ReferenceCurveConfig& cfg,
+                                   State& state) const {
+    if (!std::isfinite(dt) || dt < 0.0f) {
+      return {};
+    }
+
+    float inst_hz = cfg.freq_hz;
+    float freq_dot = 0.0f;
+    float dphase = 0.0f;
+    if (cfg.kind == ReferenceCurveKind::kChirp) {
+      const float dur = derived_.chirp_duration_s;
+      const float sweep_rate = derived_.chirp_sweep_rate;
+      const float t0 = state.elapsed_s;
+      const float t1 = t0 + dt;
+      if (t1 <= dur) {
+        const float f0 = cfg.start_hz + sweep_rate * t0;
+        const float f1 = cfg.start_hz + sweep_rate * t1;
+        dphase = 0.5f * (f0 + f1) * dt;
+        inst_hz = f1;
+        freq_dot = sweep_rate;
+      } else if (t0 < dur) {
+        // 跨越扫频终点时按两段精确积分：先升到 end_hz，再以 end_hz
+        // 恒频延续，相位连续无跳变。
+        const float f0 = cfg.start_hz + sweep_rate * t0;
+        const float dt1 = dur - t0;
+        const float dt2 = t1 - dur;
+        dphase = 0.5f * (f0 + cfg.end_hz) * dt1 + cfg.end_hz * dt2;
+        inst_hz = cfg.end_hz;
+        freq_dot = 0.0f;
+      } else {
+        dphase = cfg.end_hz * dt;
+        inst_hz = cfg.end_hz;
+        freq_dot = 0.0f;
+      }
+    } else {
+      dphase = cfg.freq_hz * dt;
+    }
+
+    state.phase_cycles += dphase;
+    // 在 1 kHz 延迟外环 ISR 内避免调用 Flash 中的 libm floorf。
+    if (state.phase_cycles >= 1.0f) {
+      if (state.phase_cycles < 2.0f) {
+        state.phase_cycles -= 1.0f;
+      } else if (state.phase_cycles < 16777216.0f) {
+        state.phase_cycles -=
+            static_cast<float>(static_cast<std::uint32_t>(state.phase_cycles));
+      } else {
+        state.phase_cycles = 0.0f;
+      }
+    }
+
+    const float clamp_elapsed = derived_.elapsed_limit_s;
+    state.elapsed_s = std::min(clamp_elapsed, state.elapsed_s + dt);
+
+    const Hann env = EvalHann(derived_, state.elapsed_s);
+    const bool is_vel = cfg.mode == ReferenceCurveMode::kVelocity;
+    const float amp = cfg.amplitude;
+
+    if (cfg.kind == ReferenceCurveKind::kTriangle) {
+      if (is_vel) {
+        const TriVel wave = EvalTriVel(derived_, state.phase_cycles);
+        const float vb = cfg.bias + amp * wave.y;
+        const float vbd = amp * wave.yd;
+        return {0.0f, env.w * vb, env.wd * vb + env.w * vbd, inst_hz,
+                env.in_steady};
+      }
+      const TriPos wave = EvalTriPos(derived_, state.phase_cycles);
+      return {env.w * wave.g, env.wd * wave.g + env.w * wave.gd,
+              env.wdd * wave.g + 2.0f * env.wd * wave.gd + env.w * wave.gdd,
+              inst_hz, env.in_steady};
+    }
+
+    // kSine 与 kChirp 共用内联象限正余弦评估与乘积求导，避免 ISR 内调用 Flash
+    // libm。
+    const SinCos trig = FastSinCosTurns(state.phase_cycles);
+    const float sin_p = trig.s;
+    const float cos_p = trig.c;
+    const float phid = kTwoPi * inst_hz;
+    if (is_vel) {
+      const float vb = cfg.bias + amp * sin_p;
+      const float vbd = amp * phid * cos_p;
+      return {0.0f, env.w * vb, env.wd * vb + env.w * vbd, inst_hz,
+              env.in_steady};
+    }
+    const float phidd = kTwoPi * freq_dot;
+    const float g = amp * sin_p;
+    const float gd = amp * phid * cos_p;
+    const float gdd = amp * (phidd * cos_p - phid * phid * sin_p);
+    return {env.w * g, env.wd * g + env.w * gd,
+            env.wdd * g + 2.0f * env.wd * gd + env.w * gdd, inst_hz,
+            env.in_steady};
+  }
+
+  /** 按实际外环节拍 dt（s，须有限且非负）推进一步并返回本拍参考点。
+   *  未激活或 dt 非法时返回全零点。 */
+  ReferenceCurvePoint Step(float dt) {
+    if (!active_) {
+      return {};
+    }
+    State state = CaptureState();
+    const ReferenceCurvePoint point = EvaluateStep(dt, config_, state);
+    if (std::isfinite(dt) && dt >= 0.0f) {
+      CommitState(state);
+    }
+    return point;
+  }
+
+ private:
   struct SinCos {
     float s;
     float c;
@@ -328,41 +423,41 @@ class ReferenceCurveGenerator {
     float yd;
   };
 
-  void PrepareDerived() {
-    derived_.ramp_s = config_.ramp_s;
-    if (config_.ramp_s > 0.0f) {
-      const float k = kPi / config_.ramp_s;
-      derived_.hann_half_k = 0.5f * k;
-      derived_.hann_half_k_sq = 0.5f * k * k;
+  static Derived BuildDerived(const ReferenceCurveConfig& cfg) {
+    Derived derived{};
+    derived.ramp_s = cfg.ramp_s;
+    if (cfg.ramp_s > 0.0f) {
+      const float k = kPi / cfg.ramp_s;
+      derived.hann_half_k = 0.5f * k;
+      derived.hann_half_k_sq = 0.5f * k * k;
     }
-    if (config_.kind == ReferenceCurveKind::kChirp) {
-      derived_.chirp_duration_s =
-          std::max(kMinChirpDurationS, config_.duration_s);
-      derived_.chirp_sweep_rate =
-          (config_.end_hz - config_.start_hz) / derived_.chirp_duration_s;
+    if (cfg.kind == ReferenceCurveKind::kChirp) {
+      derived.chirp_duration_s = std::max(kMinChirpDurationS, cfg.duration_s);
+      derived.chirp_sweep_rate =
+          (cfg.end_hz - cfg.start_hz) / derived.chirp_duration_s;
     }
-    if (config_.kind == ReferenceCurveKind::kTriangle) {
-      if (config_.mode == ReferenceCurveMode::kVelocity) {
-        derived_.triangle_velocity = 4.0f * config_.freq_hz;
+    if (cfg.kind == ReferenceCurveKind::kTriangle) {
+      if (cfg.mode == ReferenceCurveMode::kVelocity) {
+        derived.triangle_velocity = 4.0f * cfg.freq_hz;
       } else {
-        const float period = 1.0f / config_.freq_hz;
+        const float period = 1.0f / cfg.freq_hz;
         const float edge_s = (kTriEdgeRatio * period) * 0.25f;
-        derived_.triangle_period = period;
-        derived_.triangle_corner_vel =
-            (4.0f * config_.freq_hz * config_.amplitude) /
-            (1.0f - 0.5f * kTriEdgeRatio);
-        derived_.triangle_corner_acc = derived_.triangle_corner_vel / edge_s;
-        derived_.triangle_q1 = 0.25f * period - edge_s;
-        derived_.triangle_q2 = 0.25f * period + edge_s;
-        derived_.triangle_q3 = 0.75f * period - edge_s;
-        derived_.triangle_q4 = 0.75f * period + edge_s;
+        derived.triangle_period = period;
+        derived.triangle_corner_vel = (4.0f * cfg.freq_hz * cfg.amplitude) /
+                                      (1.0f - 0.5f * kTriEdgeRatio);
+        derived.triangle_corner_acc = derived.triangle_corner_vel / edge_s;
+        derived.triangle_q1 = 0.25f * period - edge_s;
+        derived.triangle_q2 = 0.25f * period + edge_s;
+        derived.triangle_q3 = 0.75f * period - edge_s;
+        derived.triangle_q4 = 0.75f * period + edge_s;
       }
     }
-    derived_.elapsed_limit_s =
-        std::max(config_.ramp_s, config_.kind == ReferenceCurveKind::kChirp
-                                     ? config_.duration_s
-                                     : 0.0f) +
+    derived.elapsed_limit_s =
+        std::max(cfg.ramp_s,
+                 cfg.kind == ReferenceCurveKind::kChirp ? cfg.duration_s
+                                                        : 0.0f) +
         1.0f;
+    return derived;
   }
 
   // 使用纯单精度象限归约与泰勒多项式计算 u∈[0, 1) 圈的正余弦，避免在 1 kHz

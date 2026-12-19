@@ -38,15 +38,15 @@ static inline uint32_t G431_ControlLock(void) {
   return G431_LockFromPriority(G431_ENCODER_IRQ_PRIORITY);
 }
 
-/* 前台访问轴控制器时屏蔽 ADC，异步编码器仍可按原截止完成当前包。
+/* 前台访问轴控制器时屏蔽 ADC 与低优先级外环 PendSV，异步编码器仍可按原截止完成当前包。
    板层状态须用其快照或独立保护的接口读取；修改采集管线须使用 G431_ControlLock。
  */
 static inline uint32_t G431_AxisLock(void) {
   return G431_LockFromPriority(G431_ADC_IRQ_PRIORITY);
 }
 
-/* 前台与通信中断共享状态时仅屏蔽优先级 >= 3
-   的通信中断，不阻塞保护、编码器与快环 ADC。 */
+/* 前台与通信中断共享状态时仅屏蔽优先级 >= G431_COMM_IRQ_PRIORITY
+   的通信中断，不阻塞保护、编码器、快环 ADC 与外环 PendSV。 */
 static inline uint32_t G431_CommLock(void) {
   return G431_LockFromPriority(G431_COMM_IRQ_PRIORITY);
 }

@@ -152,6 +152,7 @@ bool AxisController::Configure(const AxisConfig& config) {
 }
 
 void AxisController::ResetDrive() {
+  InvalidateOuterJob();
   servo_.SetMode(ServoMode::kDisabled);
   servo_.Reset();
   iq_target_ = iq_command_ = velocity_target_ = outer_elapsed_ = outer_phase_ =
@@ -346,6 +347,9 @@ AxisController::TonePreflightSnapshot AxisController::ToneSnapshot() const {
   snap.elec_speed_hz = CurrentElecFrequencyHz();
   snap.idle_exclusive =
       status_.state == AxisState::kIdle || status_.state == AxisState::kTone;
+  snap.state_allows_overlay = status_.state == AxisState::kCurrent ||
+                              status_.state == AxisState::kPosition ||
+                              status_.state == AxisState::kTone;
   return snap;
 }
 
@@ -366,6 +370,7 @@ AxisController::AudioStatusSnapshot AxisController::AudioSnapshot() const {
   return snap;
 }
 
+PHASECHORD_COLD_CTRL
 float AxisController::ToneRippleA(float frequency_hz, float amplitude_v,
                                   float elec_speed_hz) const {
   return EstimateAudioRippleA<float>(frequency_hz, amplitude_v,
@@ -373,6 +378,7 @@ float AxisController::ToneRippleA(float frequency_hz, float amplitude_v,
                                      config_.phase_inductance_h, elec_speed_hz);
 }
 
+PHASECHORD_COLD_CTRL
 const char* AxisController::ToneMelodyBlocker(
     const ToneMelody& melody, float volts,
     const TonePreflightSnapshot& snapshot) const {
@@ -391,6 +397,7 @@ const char* AxisController::ToneMelodyBlocker(
   return nullptr;
 }
 
+PHASECHORD_COLD_CTRL
 const char* AxisController::ToneMelodyBlocker(const ToneMelody& melody,
                                               float volts) const {
   return ToneMelodyBlocker(melody, volts, ToneSnapshot());
@@ -414,6 +421,7 @@ const char* AxisController::ToneStateBlocker(const G431_Snapshot& s) const {
              : nullptr;
 }
 
+PHASECHORD_COLD_CTRL
 const char* AxisController::AudioBudgetBlocker(
     float extra_v, float extra_ripple_a,
     const TonePreflightSnapshot& snap) const {
@@ -439,6 +447,7 @@ const char* AxisController::AudioBudgetBlocker(
   return nullptr;
 }
 
+PHASECHORD_COLD_CTRL
 const char* AxisController::ToneParameterBlocker(
     const AxisRequest& r, const TonePreflightSnapshot& snap) const {
   if (r.tone_channel >= ToneGenerator::kChannels) {
@@ -464,10 +473,28 @@ const char* AxisController::ToneParameterBlocker(
   return AudioBudgetBlocker(snap.audio_v, audio_ripple, merged);
 }
 
+PHASECHORD_COLD_CTRL
 const char* AxisController::ToneParameterBlocker(const AxisRequest& r) const {
   return ToneParameterBlocker(r, ToneSnapshot());
 }
 
+PHASECHORD_COLD_CTRL
+const char* AxisController::PrepareTone(const AxisRequest& r,
+                                        const TonePreflightSnapshot& snap,
+                                        PreparedTone& out) const {
+  out.valid = false;
+  if (const char* reason = ToneParameterBlocker(r, snap)) {
+    return reason;
+  }
+  out.tone = ToneGenerator::Prepare(r.tone_hz, r.tone_v, r.duration_ms,
+                                    static_cast<float>(config_.pwm_hz));
+  out.elec_speed_hz = snap.elec_speed_hz;
+  out.idle_exclusive = snap.idle_exclusive;
+  out.valid = true;
+  return nullptr;
+}
+
+PHASECHORD_COLD_CTRL
 const char* AxisController::AudioParameterBlocker(const AxisRequest& r) const {
   if (!(r.audio_sample_hz >= 4000.0f &&
         r.audio_sample_hz <= static_cast<float>(config_.pwm_hz))) {
@@ -487,10 +514,17 @@ const char* AxisController::AudioParameterBlocker(const AxisRequest& r) const {
 #if defined(__arm__)
 [[gnu::noinline]]
 #endif
+PHASECHORD_COLD_CTRL
 bool AxisController::StartTone(const AxisRequest& r, const G431_Snapshot& s,
                                const char** blocker) {
   const char* reason = ToneStateBlocker(s);
-  if (!reason) {
+  const bool idle_exclusive = idle() || status_.state == AxisState::kTone;
+  const bool prepared_usable =
+      !reason && r.prepared_tone != nullptr && r.prepared_tone->valid &&
+      r.prepared_tone->idle_exclusive == idle_exclusive &&
+      std::abs(CurrentElecFrequencyHz() - r.prepared_tone->elec_speed_hz) <=
+          1.0f;
+  if (!reason && !prepared_usable) {
     reason = ToneParameterBlocker(r);
   }
   if (reason) {
@@ -507,8 +541,12 @@ bool AxisController::StartTone(const AxisRequest& r, const G431_Snapshot& s,
     status_.state = AxisState::kTone;
     servo_.SetMode(ServoMode::kCurrent);
   }
-  tone_.Start(r.tone_channel, r.tone_hz, r.tone_v, r.duration_ms,
-              static_cast<float>(config_.pwm_hz));
+  if (prepared_usable) {
+    tone_.ApplyPrepared(r.tone_channel, r.prepared_tone->tone);
+  } else {
+    tone_.Start(r.tone_channel, r.tone_hz, r.tone_v, r.duration_ms,
+                static_cast<float>(config_.pwm_hz));
+  }
   status_.tone_active = true;
   return true;
 }
@@ -516,6 +554,7 @@ bool AxisController::StartTone(const AxisRequest& r, const G431_Snapshot& s,
 #if defined(__arm__)
 [[gnu::noinline]]
 #endif
+PHASECHORD_COLD_CTRL
 bool AxisController::StartAudio(const AxisRequest& r, const G431_Snapshot& s,
                                 const char** blocker) {
   const char* reason = ToneStateBlocker(s);
@@ -637,7 +676,8 @@ float Int64ToFloatCold(std::int64_t delta) {
 }
 }  // namespace
 
-// 返回 this - other，单位为圈；整圈部分先做整数差，避免大位置处的 float 精度损失。
+// 返回 this - other，单位为圈；整圈部分先做整数差，避免大位置处的 float
+// 精度损失。
 float AxisController::Position::Difference(const Position& other) const {
   const auto delta = whole - other.whole;
   const float whole_turns =
@@ -674,47 +714,61 @@ bool AxisController::PositionFilterEnabled() const {
          config_.position_filter_hz > 0.0f;
 }
 
-// 保持独立栈帧，避免 4.5 KB 规划逻辑内联进 StepPositionOuter。
+// 保持独立栈帧，避免 4.5 KB 规划逻辑内联进 StepPositionOuter 或
+// ComputeScheduledOuter。
 #if defined(__arm__)
 __attribute__((noinline))
 #endif
-void AxisController::UpdateReference(float dt) {
-  if (ref_curve_.active()) {
-    const float previous_velocity = status_.reference_velocity_turns_s;
-    const auto point = ref_curve_.Step(dt);
-    if (ref_curve_.config().mode == ReferenceCurveMode::kPosition) {
-      target_ = ref_curve_origin_;
-      target_.Advance(point.position_turns);
-    } else if (!direct_velocity_) {
-      target_.Advance(0.5f * (previous_velocity + point.velocity_turns_s) * dt);
+AxisController::ReferenceStepOutput AxisController::ComputeReferenceStep(
+    const OuterLoopJob& job) const {
+  ReferenceStepOutput out{};
+  out.target = job.target;
+  out.ref_curve_state = job.ref_curve_state;
+  const float dt = job.outer_dt;
+  if (job.ref_curve_active) {
+    const float previous_velocity = job.previous_reference_velocity;
+    const auto point = ref_curve_.EvaluateStep(dt, job.ref_curve_config,
+                                               out.ref_curve_state);
+    if (job.ref_curve_config.mode == ReferenceCurveMode::kPosition) {
+      out.target = job.ref_curve_origin;
+      out.target.Advance(point.position_turns);
+    } else if (!job.direct_velocity) {
+      out.target.Advance(0.5f * (previous_velocity + point.velocity_turns_s) *
+                         dt);
     }
-    status_.reference_velocity_turns_s = point.velocity_turns_s;
-    status_.reference_acceleration_turns_s2 = point.acceleration_turns_s2;
-    return;
+    out.velocity_turns_s = point.velocity_turns_s;
+    out.acceleration_turns_s2 = point.acceleration_turns_s2;
+    return out;
   }
-  if (PositionFilterEnabled()) {
+  const bool position_filter =
+      job.tracking_move && !job.direct_velocity &&
+      config_.position_filter_hz > 0.0f;
+  if (position_filter) {
     const auto filtered = PositionInputFilter::Step(
-        goal_.Difference(target_), status_.reference_velocity_turns_s,
+        job.goal.Difference(job.target), job.previous_reference_velocity,
         config_.position_filter_hz, dt, config_.trajectory_velocity_turns_s);
-    target_.Advance(filtered.delta_turns);
-    status_.reference_velocity_turns_s = filtered.velocity_turns_s;
-    status_.reference_acceleration_turns_s2 = filtered.acceleration_turns_s2;
-    return;
+    out.target.Advance(filtered.delta_turns);
+    out.velocity_turns_s = filtered.velocity_turns_s;
+    out.acceleration_turns_s2 = filtered.acceleration_turns_s2;
+    return out;
   }
-  float requested_velocity = velocity_target_;
-  const float accel =
-      TrajectoryEnabled() ? config_.trajectory_accel_turns_s2 : 0.0f;
+  float requested_velocity = job.velocity_target;
+  const bool trajectory =
+      config_.trajectory_accel_turns_s2 > 0.0f &&
+      (!job.tracking_move || config_.trajectory_velocity_turns_s > 0.0f);
+  const float accel = trajectory ? config_.trajectory_accel_turns_s2 : 0.0f;
   const float decel = accel > 0.0f ? TrajectoryDecel() : 0.0f;
-  const float previous_velocity = status_.reference_velocity_turns_s;
-  float remaining = goal_.Difference(target_);
-  bool finite_goal = tracking_move_;
+  const float previous_velocity = job.previous_reference_velocity;
+  float remaining = job.goal.Difference(job.target);
+  bool finite_goal = job.tracking_move;
   if (SoftTravelEnabled() && !finite_goal && requested_velocity != 0.0f) {
     // velocity 模式没有终点：把同方向的软限位当作刹车目标。
     const float edge = requested_velocity > 0.0f ? config_.soft_max_turns
                                                  : config_.soft_min_turns;
-    remaining = direct_velocity_ ? edge - status_.referenced_position_turns
-                                 : edge - position_reference_value_ -
-                                       target_.Difference(position_reference_);
+    remaining = job.direct_velocity
+                    ? edge - job.referenced_position_turns
+                    : edge - job.position_reference_value -
+                          job.target.Difference(job.position_reference);
     if (remaining * requested_velocity <= 0.0f) {
       remaining = 0.0f;
     }
@@ -724,8 +778,8 @@ void AxisController::UpdateReference(float dt) {
     if (remaining == 0.0f) {
       requested_velocity = 0.0f;
     } else {
-      const float speed = tracking_move_ ? config_.trajectory_velocity_turns_s
-                                         : std::abs(requested_velocity);
+      const float speed = job.tracking_move ? config_.trajectory_velocity_turns_s
+                                            : std::abs(requested_velocity);
       // 预留下一拍位移与刹车距离；radicand 由 v² = 2ds 反解可用速度。
       const float signed_previous =
           remaining < 0.0f ? -previous_velocity : previous_velocity;
@@ -772,12 +826,43 @@ void AxisController::UpdateReference(float dt) {
     delta = remaining;
     next_velocity = 0.0f;
   }
-  if (!direct_velocity_) {
-    target_.Advance(delta);
+  if (!job.direct_velocity) {
+    out.target.Advance(delta);
   }
-  status_.reference_velocity_turns_s = next_velocity;
-  status_.reference_acceleration_turns_s2 =
+  out.velocity_turns_s = next_velocity;
+  out.acceleration_turns_s2 =
       accel > 0.0f ? (next_velocity - previous_velocity) / dt : 0.0f;
+  return out;
+}
+
+#if defined(__arm__)
+__attribute__((noinline))
+#endif
+void AxisController::UpdateReference(float dt) {
+  OuterLoopJob job{};
+  job.outer_dt = dt;
+  job.direct_velocity = direct_velocity_;
+  job.tracking_move = tracking_move_;
+  job.ref_curve_active = ref_curve_.active();
+  job.velocity_target = velocity_target_;
+  job.previous_reference_velocity = status_.reference_velocity_turns_s;
+  job.referenced_position_turns = status_.referenced_position_turns;
+  job.position_reference_value = position_reference_value_;
+  job.target = target_;
+  job.goal = goal_;
+  job.position_reference = position_reference_;
+  if (job.ref_curve_active) {
+    job.ref_curve_origin = ref_curve_origin_;
+    job.ref_curve_config = ref_curve_.config();
+    job.ref_curve_state = ref_curve_.CaptureState();
+  }
+  const auto out = ComputeReferenceStep(job);
+  if (job.ref_curve_active) {
+    ref_curve_.CommitState(out.ref_curve_state);
+  }
+  target_ = out.target;
+  status_.reference_velocity_turns_s = out.velocity_turns_s;
+  status_.reference_acceleration_turns_s2 = out.acceleration_turns_s2;
 }
 
 void AxisController::UpdateFollowingTelemetry() {
@@ -944,6 +1029,94 @@ bool AxisController::StartCalibration(CalibrationKind kind, const G431_Snapshot&
   return true;
 }
 
+#if defined(__arm__)
+[[gnu::noinline]]
+#endif
+PHASECHORD_COLD_CTRL
+bool AxisController::ApplyReferenceCurve(
+    const AxisRequest& r, const ReferenceCurveGenerator::Prepared& prepared,
+    const char** blocker) {
+  const auto& cfg = prepared.config;
+  const bool cascade =
+      config_.outer_loop_mode == AxisConfig::kOuterLoopCascade;
+  const float v_pk = prepared.peak_velocity;
+  if (cfg.mode == ReferenceCurveMode::kPosition) {
+    if (const char* reason = CascadePositionBlocker()) {
+      if (blocker) {
+        *blocker = reason;
+      }
+      return false;
+    }
+    if (cascade) {
+      if (config_.trajectory_velocity_turns_s > 0.0f &&
+          !(v_pk < config_.trajectory_velocity_turns_s)) {
+        if (blocker) {
+          *blocker = "trajectory_velocity_turns_s";
+        }
+        return false;
+      }
+      if (config_.velocity_limit_turns_s > 0.0f &&
+          !(v_pk < config_.velocity_limit_turns_s)) {
+        if (blocker) {
+          *blocker = "velocity_limit";
+        }
+        return false;
+      }
+    } else if (config_.velocity_limit_turns_s > 0.0f &&
+               v_pk > config_.velocity_limit_turns_s) {
+      if (blocker) {
+        *blocker = "velocity_limit";
+      }
+      return false;
+    }
+    if (SoftTravelEnabled()) {
+      if (!status_.position_reference_valid) {
+        if (blocker) {
+          *blocker = "position_reference";
+        }
+        return false;
+      }
+      const float cur = status_.referenced_position_turns;
+      if (cur - cfg.amplitude < config_.soft_min_turns ||
+          cur + cfg.amplitude > config_.soft_max_turns) {
+        if (blocker) {
+          *blocker = "soft_travel";
+        }
+        return false;
+      }
+    }
+  } else {
+    if (config_.velocity_limit_turns_s > 0.0f &&
+        (cascade ? !(v_pk < config_.velocity_limit_turns_s)
+                 : v_pk > config_.velocity_limit_turns_s)) {
+      if (blocker) {
+        *blocker = "velocity_limit";
+      }
+      return false;
+    }
+    if (SoftTravelEnabled()) {
+      if (blocker) {
+        *blocker = "soft_travel";
+      }
+      return false;
+    }
+  }
+  InvalidateOuterJob();
+  ref_curve_origin_ = MeasuredPosition();
+  ref_curve_.ApplyPrepared(prepared);
+  ref_curve_feedforward_ = r.ref_curve.feedforward;
+  ref_curve_ff_scale_ = r.ref_curve.feedforward ? 1.0f : 0.0f;
+  tracking_move_ = false;
+  velocity_target_ = 0.0f;
+  direct_velocity_ = cascade && cfg.mode == ReferenceCurveMode::kVelocity;
+  target_ = goal_ = ref_curve_origin_;
+  status_.reference_velocity_turns_s = 0.0f;
+  status_.reference_acceleration_turns_s2 = 0.0f;
+  following_position_elapsed_ = -1.0f;
+  following_velocity_elapsed_ = -1.0f;
+  return true;
+}
+
 PHASECHORD_COLD_CTRL
 bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const char** blocker) {
   // 拒绝非有限值，防止 NaN 穿过后续比较。
@@ -992,6 +1165,7 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
           status_.state == AxisState::kPosition ||
           status_.state == AxisState::kImpedance) {
         // 由电流环执行停机，斜坡从已限幅的 Iq 目标起步。
+        InvalidateOuterJob();
         iq_target_ = status_.current.iq_target_a;
         servo_.SetMode(ServoMode::kCurrent);
         status_.state = AxisState::kStopping;
@@ -1088,6 +1262,7 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
         }
         return false;
       }
+      InvalidateOuterJob();
       impedance_target_ = target;
       status_.reference_velocity_turns_s = target.velocity_rad_s / kTwoPi;
       break;
@@ -1129,6 +1304,7 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
         }
         return false;
       }
+      InvalidateOuterJob();
       ref_curve_.Reset();
       ref_curve_feedforward_ = true;
       ref_curve_ff_scale_ = 1.0f;
@@ -1172,6 +1348,7 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
         }
         return false;
       }
+      InvalidateOuterJob();
       ref_curve_.Reset();
       ref_curve_feedforward_ = true;
       ref_curve_ff_scale_ = 1.0f;
@@ -1258,89 +1435,23 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
         }
         return false;
       }
-      const auto& cfg = r.ref_curve.config;
-      if (const char* reason = ReferenceCurveGenerator::ConfigBlocker(cfg)) {
+      if (r.ref_curve.prepared != nullptr && r.ref_curve.prepared->valid) {
+        if (!ApplyReferenceCurve(r, *r.ref_curve.prepared, blocker)) {
+          return false;
+        }
+        break;
+      }
+      ReferenceCurveGenerator::Prepared local_prepared{};
+      if (const char* reason = ReferenceCurveGenerator::Prepare(
+              r.ref_curve.config, local_prepared)) {
         if (blocker) {
           *blocker = reason;
         }
         return false;
       }
-      const bool cascade =
-          config_.outer_loop_mode == AxisConfig::kOuterLoopCascade;
-      const float v_pk = ReferenceCurveGenerator::PeakVelocity(cfg);
-      if (cfg.mode == ReferenceCurveMode::kPosition) {
-        if (const char* reason = CascadePositionBlocker()) {
-          if (blocker) {
-            *blocker = reason;
-          }
-          return false;
-        }
-        if (cascade) {
-          if (config_.trajectory_velocity_turns_s > 0.0f &&
-              !(v_pk < config_.trajectory_velocity_turns_s)) {
-            if (blocker) {
-              *blocker = "trajectory_velocity_turns_s";
-            }
-            return false;
-          }
-          if (config_.velocity_limit_turns_s > 0.0f &&
-              !(v_pk < config_.velocity_limit_turns_s)) {
-            if (blocker) {
-              *blocker = "velocity_limit";
-            }
-            return false;
-          }
-        } else if (config_.velocity_limit_turns_s > 0.0f &&
-                   v_pk > config_.velocity_limit_turns_s) {
-          if (blocker) {
-            *blocker = "velocity_limit";
-          }
-          return false;
-        }
-        if (SoftTravelEnabled()) {
-          if (!status_.position_reference_valid) {
-            if (blocker) {
-              *blocker = "position_reference";
-            }
-            return false;
-          }
-          const float cur = status_.referenced_position_turns;
-          if (cur - cfg.amplitude < config_.soft_min_turns ||
-              cur + cfg.amplitude > config_.soft_max_turns) {
-            if (blocker) {
-              *blocker = "soft_travel";
-            }
-            return false;
-          }
-        }
-      } else {
-        if (config_.velocity_limit_turns_s > 0.0f &&
-            (cascade ? !(v_pk < config_.velocity_limit_turns_s)
-                     : v_pk > config_.velocity_limit_turns_s)) {
-          if (blocker) {
-            *blocker = "velocity_limit";
-          }
-          return false;
-        }
-        if (SoftTravelEnabled()) {
-          if (blocker) {
-            *blocker = "soft_travel";
-          }
-          return false;
-        }
+      if (!ApplyReferenceCurve(r, local_prepared, blocker)) {
+        return false;
       }
-      ref_curve_origin_ = MeasuredPosition();
-      ref_curve_.Start(cfg);
-      ref_curve_feedforward_ = r.ref_curve.feedforward;
-      ref_curve_ff_scale_ = r.ref_curve.feedforward ? 1.0f : 0.0f;
-      tracking_move_ = false;
-      velocity_target_ = 0.0f;
-      direct_velocity_ = cascade && cfg.mode == ReferenceCurveMode::kVelocity;
-      target_ = goal_ = ref_curve_origin_;
-      status_.reference_velocity_turns_s = 0.0f;
-      status_.reference_acceleration_turns_s2 = 0.0f;
-      following_position_elapsed_ = -1.0f;
-      following_velocity_elapsed_ = -1.0f;
       break;
     }
     case AxisRequestKind::kReferenceFeedforward:
@@ -1359,6 +1470,7 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
         }
         return false;
       }
+      InvalidateOuterJob();
       ref_curve_.Reset();
       ref_curve_feedforward_ = true;
       ref_curve_ff_scale_ = 1.0f;
@@ -1652,7 +1764,7 @@ AxisOutput AxisController::StepCalibration(const G431_Snapshot& s,
       // 用限幅后的占空比还原 α 轴电压，以便下一拍按 PWM 生效时间加权。
       previous_alpha_v_ = last_alpha_v_;
       last_alpha_v_ = config_.bus_voltage_v *
-        (2.0f * out.duty_a - out.duty_b - out.duty_c) / 3.0f;
+                      (2.0f * out.duty_a - out.duty_b - out.duty_c) / 3.0f;
     }
     return out;
   }
@@ -1686,16 +1798,22 @@ AxisOutput AxisController::StepCalibration(const G431_Snapshot& s,
   if (!phase.valid) { Trip(AxisFault::kControl, s); out.disable = true; return out; }
   if (status_.state == AxisState::kStopping) {
     // 保持电流模式，按 stop_ramp_a_s 将 Iq 目标降至零附近再关桥。
-    iq_target_ -= std::clamp(iq_target_, -config_.stop_ramp_a_s * dt, config_.stop_ramp_a_s * dt);
+    iq_target_ -= std::clamp(iq_target_, -config_.stop_ramp_a_s * dt,
+                             config_.stop_ramp_a_s * dt);
     if (std::abs(iq_target_) < 0.0001f) {
-      status_.state = AxisState::kIdle; ResetDrive(); out.disable = true; return out;
+      status_.state = AxisState::kIdle;
+      ResetDrive();
+      out.disable = true;
+      return out;
     }
   }
   if (status_.state == AxisState::kCurrent) {
     // 电流模式可按 iq_slew_a_s 限制指令变化率；为零时直接阶跃。
     const float max_delta = config_.iq_slew_a_s * dt;
-    iq_target_ = config_.iq_slew_a_s > 0.0f ?
-      iq_target_ + std::clamp(iq_command_ - iq_target_, -max_delta, max_delta) : iq_command_;
+    iq_target_ = config_.iq_slew_a_s > 0.0f
+                     ? iq_target_ + std::clamp(iq_command_ - iq_target_,
+                                               -max_delta, max_delta)
+                     : iq_command_;
   }
   // 无运动软限位时，沿用伺服构造时已设置的对称电流上限。
   if (SoftTravelEnabled() || config_.soft_velocity_turns_s > 0.0f) {
@@ -1704,9 +1822,10 @@ AxisOutput AxisController::StepCalibration(const G431_Snapshot& s,
 #if PHASECHORD_DEFER_POSITION_OUTER
   // 跟随保护仍在原有外环节拍、提交前检查当前已发布的参考。规划只在提交成功后推进。
   // 未启用跟随超时保护时跳过提交前的 Flash 调用，仅在后置外环更新遥测。
+  // 若上一拍 PendSV 尚未提交，跳过本拍检查避免与在途计算并发读取 target_。
   if ((status_.state == AxisState::kPosition ||
        status_.state == AxisState::kImpedance) &&
-      config_.following_timeout_ms != 0 &&
+      config_.following_timeout_ms != 0 && !HasActiveOuterJob() &&
       outer_phase_ + dt >= Servo::kPositionPeriodS &&
       FollowingError(outer_elapsed_ + dt)) {
     Trip(AxisFault::kFollowingError, s);
@@ -1786,8 +1905,101 @@ AxisOutput AxisController::StepCalibration(const G431_Snapshot& s,
   return out;
 }
 
-bool AxisController::AdvanceAfterPwmCommit(const G431_Snapshot& s,
-                                           G431_Fault board_fault) {
+// 将 1 kHz 位置/阻抗外环到拍后的快照构造与异常分支留在 Flash，
+// 确保常规非 1 kHz 拍的快环路径零 Flash 跳转。
+#if defined(__arm__)
+__attribute__((noinline))
+#endif
+AxisController::OuterDispatch AxisController::ScheduleOuterSlowPath(
+    const G431_Snapshot& s) {
+#if PHASECHORD_DEFER_POSITION_OUTER
+  if (!s.pwm_enabled) {
+    return OuterDispatch::kIdle;
+  }
+  if (status_.state == AxisState::kCalibration) {
+    return StepPositionOuter(s, s.pwm_dt) ? OuterDispatch::kIdle
+                                          : OuterDispatch::kFault;
+  }
+  const float dt = s.pwm_dt;
+  const bool position = status_.state == AxisState::kPosition;
+  const bool shaped_reference =
+      TrajectoryEnabled() || PositionFilterEnabled() || ref_curve_.active();
+  const bool per_tick_reference = position && !shaped_reference &&
+                                  !tracking_move_ && velocity_target_ != 0.0f &&
+                                  (!direct_velocity_ || SoftTravelEnabled());
+  if (per_tick_reference) {
+    UpdateReference(dt);
+  }
+  if (outer_phase_ + dt < Servo::kPositionPeriodS) {
+    outer_elapsed_ += dt;
+    outer_phase_ += dt;
+    return OuterDispatch::kIdle;
+  }
+  if (HasActiveOuterJob()) {
+    // 上一拍 PendSV 跨整 1 ms 仍未完成提交，按控制故障停机保护。
+    Trip(AxisFault::kControl, s);
+    return OuterDispatch::kFault;
+  }
+  outer_elapsed_ += dt;
+  outer_phase_ += dt;
+  const bool update_ref = position && !per_tick_reference;
+  outer_job_.state = status_.state;
+  outer_job_.update_following_telemetry = config_.following_timeout_ms == 0;
+  outer_job_.update_reference = update_ref;
+  outer_job_.shaped_reference = shaped_reference;
+  outer_job_.direct_velocity = direct_velocity_;
+  outer_job_.tracking_move = tracking_move_;
+  outer_job_.ref_curve_active = ref_curve_.active();
+  outer_job_.ref_curve_feedforward = ref_curve_feedforward_;
+  outer_job_.outer_dt = outer_elapsed_;
+  outer_job_.velocity_target = velocity_target_;
+  outer_job_.feedforward_torque_nm = feedforward_torque_nm_;
+  outer_job_.ref_curve_ff_scale = ref_curve_ff_scale_;
+  outer_job_.previous_reference_velocity = status_.reference_velocity_turns_s;
+  outer_job_.previous_reference_acceleration =
+      status_.reference_acceleration_turns_s2;
+  outer_job_.measured_velocity_turns_s = status_.position.velocity_turns_s;
+  outer_job_.referenced_position_turns = status_.referenced_position_turns;
+  outer_job_.measured_position = MeasuredPosition();
+  outer_job_.target = target_;
+  if (update_ref && shaped_reference) {
+    outer_job_.goal = goal_;
+    outer_job_.position_reference = position_reference_;
+    outer_job_.position_reference_value = position_reference_value_;
+  }
+  if (status_.state == AxisState::kImpedance) {
+    outer_job_.impedance_target = impedance_target_;
+  }
+  if (outer_job_.ref_curve_active) {
+    outer_job_.ref_curve_origin = ref_curve_origin_;
+    outer_job_.ref_curve_config = ref_curve_.config();
+    outer_job_.ref_curve_state = ref_curve_.CaptureState();
+  }
+  outer_job_.servo = servo_.CaptureOuterSnapshot();
+  outer_job_.sample_cycle = s.cycle;
+  outer_job_.sample_tick = s.current_tick;
+  outer_job_.sample_ia = s.phase[0].amps;
+  outer_job_.sample_ib = s.phase[1].amps;
+  outer_job_.sample_encoder = s.encoder_raw;
+  outer_elapsed_ = 0.0f;
+  outer_phase_ -= Servo::kPositionPeriodS;
+  outer_job_epoch_ = outer_epoch_;
+  std::atomic_signal_fence(std::memory_order_release);
+  outer_job_pending_ = true;
+  CONTROL_PROFILE_MARK(CONTROL_PROFILE_OUTER_DONE);
+  return OuterDispatch::kScheduled;
+#else
+  (void)s;
+  return OuterDispatch::kIdle;
+#endif
+}
+
+// Release 将非 1 kHz 拍的相位推进内联到 CCM 采样钩子。
+#if defined(PHASECHORD_RELEASE_FAST_LOOP) && defined(__clang__)
+[[gnu::always_inline]]
+#endif
+AxisController::OuterDispatch AxisController::ScheduleOuterAfterPwmCommit(
+    const G431_Snapshot& s, G431_Fault board_fault) {
 #if PHASECHORD_DEFER_POSITION_OUTER
   if (status_.state == AxisState::kPosition ||
       status_.state == AxisState::kImpedance ||
@@ -1795,51 +2007,230 @@ bool AxisController::AdvanceAfterPwmCommit(const G431_Snapshot& s,
        calibration_.kind() == CalibrationKind::kCogging)) {
     if (board_fault != G431_FAULT_NONE) {
       Trip(AxisFault::kBoard, s);
-      return false;
+      return OuterDispatch::kFault;
     }
     if (s.pwm_enabled) {
-      const float dt = s.pwm_dt;
-      const bool position = status_.state == AxisState::kPosition;
-      const bool shaped_reference =
-          TrajectoryEnabled() || PositionFilterEnabled() || ref_curve_.active();
-      const bool per_tick_reference =
-          position && !shaped_reference && !tracking_move_ &&
-          velocity_target_ != 0.0f &&
-          (!direct_velocity_ || SoftTravelEnabled());
-      if (outer_phase_ + dt < Servo::kPositionPeriodS && !per_tick_reference) {
-        if (position && !shaped_reference) {
-          status_.reference_velocity_turns_s =
-              direct_velocity_ ? velocity_target_ : 0.0f;
-          status_.reference_acceleration_turns_s2 = 0.0f;
+      if (status_.state != AxisState::kCalibration) {
+        const float dt = s.pwm_dt;
+        const bool position = status_.state == AxisState::kPosition;
+        const bool shaped_reference = TrajectoryEnabled() ||
+                                      PositionFilterEnabled() ||
+                                      ref_curve_.active();
+        const bool per_tick_reference =
+            position && !shaped_reference && !tracking_move_ &&
+            velocity_target_ != 0.0f &&
+            (!direct_velocity_ || SoftTravelEnabled());
+        if (outer_phase_ + dt < Servo::kPositionPeriodS &&
+            !per_tick_reference) {
+          if (position && !shaped_reference) {
+            status_.reference_velocity_turns_s =
+                direct_velocity_ ? velocity_target_ : 0.0f;
+            status_.reference_acceleration_turns_s2 = 0.0f;
+          }
+          outer_elapsed_ += dt;
+          outer_phase_ += dt;
+          return OuterDispatch::kIdle;
         }
-        outer_elapsed_ += dt;
-        outer_phase_ += dt;
-        return true;
       }
-      return StepPositionOuter(s, dt);
+      return ScheduleOuterSlowPath(s);
     }
   }
 #else
   (void)s;
   (void)board_fault;
 #endif
+  return OuterDispatch::kIdle;
+}
+
+#if defined(__arm__)
+__attribute__((noinline))
+#endif
+bool AxisController::ComputeScheduledOuter(OuterLoopResult& out) const {
+#if PHASECHORD_DEFER_POSITION_OUTER
+  std::atomic_signal_fence(std::memory_order_acquire);
+  if (!HasActiveOuterJob()) {
+    return false;
+  }
+  const OuterLoopJob& job = outer_job_;
+  const std::uint32_t epoch = outer_job_epoch_;
+  out = {};
+  out.epoch = epoch;
+  out.sample_cycle = job.sample_cycle;
+  out.sample_tick = job.sample_tick;
+  out.sample_ia = job.sample_ia;
+  out.sample_ib = job.sample_ib;
+  out.sample_encoder = job.sample_encoder;
+
+  const bool impedance = job.state == AxisState::kImpedance;
+  if (job.update_following_telemetry) {
+    constexpr float kInvTwoPi = 1.0f / kTwoPi;
+    out.update_following_telemetry = true;
+    out.following_position_error_turns =
+        impedance ? job.referenced_position_turns -
+                        job.impedance_target.position_rad * kInvTwoPi
+        : job.direct_velocity ? 0.0f
+                              : job.measured_position.Difference(job.target);
+    out.following_velocity_error_turns_s =
+        job.measured_velocity_turns_s - job.previous_reference_velocity;
+  }
+
+  Position target = job.target;
+  float ref_vel = job.previous_reference_velocity;
+  float ref_acc = job.previous_reference_acceleration;
+  if (job.update_reference) {
+    if (job.shaped_reference) {
+      const auto step = ComputeReferenceStep(job);
+      target = step.target;
+      ref_vel = step.velocity_turns_s;
+      ref_acc = step.acceleration_turns_s2;
+      out.target_whole = target.whole;
+      out.target_fraction = target.fraction;
+      out.target_roundoff = target.roundoff;
+      if (job.ref_curve_active) {
+        out.update_ref_curve = true;
+        out.ref_curve_state = step.ref_curve_state;
+      }
+    } else {
+      ref_vel = job.direct_velocity ? job.velocity_target : 0.0f;
+      ref_acc = 0.0f;
+      out.target_whole = target.whole;
+      out.target_fraction = target.fraction;
+      out.target_roundoff = target.roundoff;
+    }
+    out.update_reference = true;
+    out.reference_velocity_turns_s = ref_vel;
+    out.reference_acceleration_turns_s2 = ref_acc;
+  }
+
+  if (impedance) {
+    const auto& t = job.impedance_target;
+    out.servo = servo_.ComputeImpedance(
+        {job.referenced_position_turns * kTwoPi - t.position_rad,
+         job.measured_velocity_turns_s * kTwoPi, t.velocity_rad_s,
+         t.stiffness_nm_per_rad, t.damping_nm_s_per_rad,
+         t.feedforward_torque_nm},
+        job.servo);
+  } else {
+    const bool track_position =
+        job.ref_curve_active
+            ? job.ref_curve_config.mode == ReferenceCurveMode::kPosition
+            : !job.direct_velocity;
+    float ff_scale = 1.0f;
+    if (job.ref_curve_active) {
+      ff_scale = ComputeRefCurveFeedforward(
+          job.ref_curve_feedforward, job.ref_curve_ff_scale, job.outer_dt);
+      out.update_ref_curve = true;
+      out.ref_curve_ff_scale = ff_scale;
+      if (!job.update_reference) {
+        out.ref_curve_state = job.ref_curve_state;
+      }
+    }
+    out.servo = servo_.ComputeOuter(
+        {job.direct_velocity ? 0.0f : job.measured_position.Difference(target),
+         job.measured_velocity_turns_s, ref_vel, job.feedforward_torque_nm,
+         ref_acc, track_position, config_.trajectory_velocity_turns_s,
+         ff_scale},
+        job.servo, job.outer_dt);
+  }
+  out.valid = out.servo.valid;
   return true;
+#else
+  (void)out;
+  return false;
+#endif
+}
+
+#if defined(__arm__)
+__attribute__((noinline))
+#endif
+bool AxisController::CommitScheduledOuter(const OuterLoopResult& result) {
+#if PHASECHORD_DEFER_POSITION_OUTER
+  if (!outer_job_pending_ || outer_job_epoch_ != result.epoch ||
+      result.epoch != outer_epoch_) {
+    if (outer_job_epoch_ == result.epoch) {
+      outer_job_pending_ = false;
+    }
+    return true;
+  }
+  outer_job_pending_ = false;
+  if (result.update_following_telemetry) {
+    status_.following_position_error_turns =
+        result.following_position_error_turns;
+    status_.following_velocity_error_turns_s =
+        result.following_velocity_error_turns_s;
+  }
+  if (result.update_reference) {
+    target_ = {result.target_whole, result.target_fraction,
+               result.target_roundoff};
+    status_.reference_velocity_turns_s = result.reference_velocity_turns_s;
+    status_.reference_acceleration_turns_s2 =
+        result.reference_acceleration_turns_s2;
+  }
+  if (result.update_ref_curve) {
+    ref_curve_.CommitState(result.ref_curve_state);
+    ref_curve_ff_scale_ = result.ref_curve_ff_scale;
+  }
+  if (!servo_.CommitOuterResult(result.servo)) {
+    G431_Snapshot fault_sample{};
+    fault_sample.cycle = result.sample_cycle;
+    fault_sample.current_tick = result.sample_tick;
+    fault_sample.phase[0].amps = result.sample_ia;
+    fault_sample.phase[1].amps = result.sample_ib;
+    fault_sample.encoder_raw = result.sample_encoder;
+    Trip(AxisFault::kControl, fault_sample);
+    return false;
+  }
+  return true;
+#else
+  (void)result;
+  return true;
+#endif
+}
+
+bool AxisController::AdvanceAfterPwmCommit(const G431_Snapshot& s,
+                                           G431_Fault board_fault) {
+#if PHASECHORD_DEFER_POSITION_OUTER
+  const auto dispatch = ScheduleOuterAfterPwmCommit(s, board_fault);
+  if (dispatch == OuterDispatch::kFault) {
+    return false;
+  }
+  if (dispatch == OuterDispatch::kScheduled) {
+    OuterLoopResult result{};
+    if (ComputeScheduledOuter(result)) {
+      return CommitScheduledOuter(result);
+    }
+  }
+  return true;
+#else
+  (void)s;
+  (void)board_fault;
+  return true;
+#endif
 }
 
 // 在线切换 ref ff 时经 80 ms
 // 线性斜坡过渡前馈比例，避免速度/力矩阶跃冲击电流环。
+float AxisController::ComputeRefCurveFeedforward(bool enabled,
+                                                 float current_scale,
+                                                 float dt) {
+  constexpr float kInvFeedforwardRampS = 1.0f / 0.08f;
+  const float target_ff = enabled ? 1.0f : 0.0f;
+  const float step = dt * kInvFeedforwardRampS;
+  if (current_scale < target_ff) {
+    return std::min(target_ff, current_scale + step);
+  }
+  if (current_scale > target_ff) {
+    return std::max(target_ff, current_scale - step);
+  }
+  return current_scale;
+}
+
 #if defined(__arm__)
 __attribute__((noinline))
 #endif
 float AxisController::StepRefCurveFeedforward(float dt) {
-  constexpr float kInvFeedforwardRampS = 1.0f / 0.08f;
-  const float target_ff = ref_curve_feedforward_ ? 1.0f : 0.0f;
-  const float step = dt * kInvFeedforwardRampS;
-  if (ref_curve_ff_scale_ < target_ff) {
-    ref_curve_ff_scale_ = std::min(target_ff, ref_curve_ff_scale_ + step);
-  } else if (ref_curve_ff_scale_ > target_ff) {
-    ref_curve_ff_scale_ = std::max(target_ff, ref_curve_ff_scale_ - step);
-  }
+  ref_curve_ff_scale_ =
+      ComputeRefCurveFeedforward(ref_curve_feedforward_, ref_curve_ff_scale_, dt);
   return ref_curve_ff_scale_;
 }
 

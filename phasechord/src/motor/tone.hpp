@@ -17,27 +17,54 @@ class ToneGenerator {
  public:
   static constexpr unsigned kChannels = 4;
 
+  /** 锁外预计算好的单音步进参数，供控制锁内无除法启用。 */
+  struct Prepared {
+    std::uint32_t increment = 0;
+    std::uint32_t remaining_steps = 0;
+    float frequency_hz = 0.0f;
+    float amplitude_v = 0.0f;
+    float inv_envelope_steps = 0.0f;
+  };
+
+  /** 预计算单音步进参数，不含硬件或状态访问。 */
+  static Prepared Prepare(float frequency_hz, float amplitude_v,
+                          std::uint32_t duration_ms, float sample_hz) {
+    Prepared p;
+    p.increment = static_cast<std::uint32_t>(
+        frequency_hz / sample_hz * 4294967296.0f + 0.5f);
+    p.remaining_steps = static_cast<std::uint32_t>(
+        static_cast<float>(duration_ms) * 0.001f * sample_hz + 0.5f);
+    p.frequency_hz = frequency_hz;
+    p.amplitude_v = amplitude_v;
+    p.inv_envelope_steps = 1.0f / (kEnvelopeS * sample_hz);
+    return p;
+  }
+
+  /** 应用已通过 Prepare 计算的参数，不在控制锁内执行浮点除法。 */
+  void ApplyPrepared(unsigned channel, const Prepared& p) {
+    auto& c = channels_[channel];
+    if (!c.active) {
+      c.phase = 0;
+    }
+    c.increment = p.increment;
+    c.frequency_hz = p.frequency_hz;
+    c.target_v = p.amplitude_v;
+    // 步长按新旧幅值的较大者取，
+    // 改写成更小的幅值后过渡和释放仍在约 2 ms 内完成。
+    c.envelope_step_v = (c.level_v > p.amplitude_v ? c.level_v : p.amplitude_v) *
+                        p.inv_envelope_steps;
+    c.remaining_steps = p.remaining_steps;
+    c.active = active_ = true;
+  }
+
   /** 开始或改写一个通道的音。channel 须小于 kChannels，
    * frequency_hz 须在 (0, sample_hz / 2) 内，amplitude_v 须为正，
    * duration_ms 不超过 10000，sample_hz 为 Step 的实际调用频率。
    * 通道静音时从正弦过零起音；正在发声时保留相位和当前包络，避免电压阶跃。 */
   void Start(unsigned channel, float frequency_hz, float amplitude_v,
              std::uint32_t duration_ms, float sample_hz) {
-    auto& c = channels_[channel];
-    if (!c.active) {
-      c.phase = 0;
-    }
-    c.increment = static_cast<std::uint32_t>(
-        frequency_hz / sample_hz * 4294967296.0f + 0.5f);
-    c.frequency_hz = frequency_hz;
-    c.target_v = amplitude_v;
-    // 步长按新旧幅值的较大者取，
-    // 改写成更小的幅值后过渡和释放仍在约 2 ms 内完成。
-    c.envelope_step_v = (c.level_v > amplitude_v ? c.level_v : amplitude_v) /
-                        (kEnvelopeS * sample_hz);
-    c.remaining_steps = static_cast<std::uint32_t>(
-        static_cast<float>(duration_ms) * 0.001f * sample_hz + 0.5f);
-    c.active = active_ = true;
+    ApplyPrepared(channel,
+                  Prepare(frequency_hz, amplitude_v, duration_ms, sample_hz));
   }
   // 提前结束全部通道：已在发声的通道走释放至零，尚未输出幅值的通道直接结束。
   void Stop() {

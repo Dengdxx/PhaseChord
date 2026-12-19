@@ -205,10 +205,11 @@ int main(void) {
   assert(DMA1_Channel5->CPAR == (uint32_t)(uintptr_t)&USART1->TDR);
   assert(DMA1_Channel5->CCR == 0U);
   assert(!irq_enabled[DMA1_Channel5_IRQn] && !irq_pending[DMA1_Channel5_IRQn]);
-  assert(irq_enabled[USART1_IRQn] && irq_priorities[USART1_IRQn] == 3U &&
+  assert(irq_enabled[USART1_IRQn] &&
+         irq_priorities[USART1_IRQn] == G431_COMM_IRQ_PRIORITY &&
          !irq_pending[USART1_IRQn]);
   assert(irq_enabled[DMA1_Channel4_IRQn] &&
-         irq_priorities[DMA1_Channel4_IRQn] == 3U &&
+         irq_priorities[DMA1_Channel4_IRQn] == G431_COMM_IRQ_PRIORITY &&
          !irq_pending[DMA1_Channel4_IRQn]);
   expect_rx_dma_active();
   assert((DMA1->ISR & DMA_ISR_TCIF1) != 0U);

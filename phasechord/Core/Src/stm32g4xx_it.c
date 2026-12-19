@@ -26,6 +26,7 @@
 #include "communication/console.h"
 #include "config/config_flash.h"
 #include "board/g431_io.h"
+#include "motor/axis.h"
 
 /* 向量表直接进入原生 CCM SRAM，采样入口不经过 Flash 远跳，也不与 DMA 争总线。 */
 PHASECHORD_FAST_LOOP_FUNC void ADC1_2_IRQHandler(void);
@@ -201,7 +202,7 @@ void DebugMon_Handler(void)
 void PendSV_Handler(void)
 {
   /* USER CODE BEGIN PendSV_IRQn 0 */
-
+  Axis_HandleOuterIrq();
   /* USER CODE END PendSV_IRQn 0 */
   /* USER CODE BEGIN PendSV_IRQn 1 */
 

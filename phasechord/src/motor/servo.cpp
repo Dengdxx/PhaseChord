@@ -126,10 +126,16 @@ void Servo::SetCurrentLimits(float min_a, float max_a) {
   max_iq_a_ = std::clamp(max_a, 0.0f, config_.max_current_a);
 }
 
-bool Servo::StepOuter(const ServoPositionInput& input, float dt_s) {
+#if defined(__arm__)
+__attribute__((noinline))
+#endif
+ServoOuterResult Servo::ComputeOuter(const ServoPositionInput& input,
+                                     const ServoOuterSnapshot& snapshot,
+                                     float dt_s) const {
+  ServoOuterResult result{};
   const float kt = config_.torque_constant_nm_per_a;
-  if (!config_valid_ || mode_ != ServoMode::kPosition || !(kt > 0.0f)) {
-    return false;
+  if (!config_valid_ || snapshot.mode != ServoMode::kPosition || !(kt > 0.0f)) {
+    return result;
   }
   const bool track_position = !config_.use_cascade || input.track_position;
   if (!(dt_s > 0.0f && dt_s <= 0.1f) ||
@@ -143,8 +149,8 @@ bool Servo::StepOuter(const ServoPositionInput& input, float dt_s) {
       (config_.use_cascade && track_position &&
        (!(input.velocity_limit_turns_s > 0.0f) ||
         !std::isfinite(input.velocity_limit_turns_s)))) {
-    Reset();
-    return false;
+    result.reset_required = true;
+    return result;
   }
 
   // 误差统一为实测减目标；负反馈在合成力矩时取负号（见下方 torque_nm）。
@@ -201,46 +207,56 @@ bool Servo::StepOuter(const ServoPositionInput& input, float dt_s) {
   const float feedforward_nm =
       input.feedforward_torque_nm + friction_nm + inertia_nm;
   const float next_integral_nm =
-      std::clamp(outer_integral_nm_ + integral_rate_nm_s * dt_s,
+      std::clamp(snapshot.outer_integral_nm + integral_rate_nm_s * dt_s,
                  -integral_limit_nm, integral_limit_nm);
   const float previous_torque_nm =
-      feedforward_nm - (proportional_nm + outer_integral_nm_);
+      feedforward_nm - (proportional_nm + snapshot.outer_integral_nm);
   const float max_torque = config_.max_torque_nm;
   // 用上一电流拍的齿槽补偿预留电流余量，外环积分不应把加入补偿后的 Iq 推得更远。
-  const float min_torque_nm = std::max(-max_torque, (min_iq_a_ - cogging_iq_a_) * kt);
-  const float max_torque_nm = std::min(max_torque, (max_iq_a_ - cogging_iq_a_) * kt);
+  const float min_torque_nm = std::max(
+      -max_torque, (snapshot.min_iq_a - snapshot.cogging_iq_a) * kt);
+  const float max_torque_nm =
+      std::min(max_torque, (snapshot.max_iq_a - snapshot.cogging_iq_a) * kt);
 
   // 积分不能把已受限的指令推得更远；补偿本身超限时也只允许减轻削顶。
   // torque_increment_nm 是积分量的反向增量：正值表示积分减小、反馈力矩增大。
   // Q 电压饱和且 Iq 未跟上时，速度积分也要停止向受限方向累积。
+  const auto voltage_limit =
+      static_cast<IqVoltageLimit>(snapshot.iq_voltage_limit);
   const float min_increment_nm =
-      iq_voltage_limit_ == IqVoltageLimit::kDecrease
+      voltage_limit == IqVoltageLimit::kDecrease
           ? 0.0f
           : std::min(0.0f, min_torque_nm - previous_torque_nm);
   const float max_increment_nm =
-      iq_voltage_limit_ == IqVoltageLimit::kIncrease
+      voltage_limit == IqVoltageLimit::kIncrease
           ? 0.0f
           : std::max(0.0f, max_torque_nm - previous_torque_nm);
   const float torque_increment_nm =
-      std::clamp(outer_integral_nm_ - next_integral_nm, min_increment_nm,
-                 max_increment_nm);
-  outer_integral_nm_ -= torque_increment_nm;
+      std::clamp(snapshot.outer_integral_nm - next_integral_nm,
+                 min_increment_nm, max_increment_nm);
+  result.outer_integral_nm = snapshot.outer_integral_nm - torque_increment_nm;
 
   // 力矩先在 ±max_torque 内限幅，再按 dq 电流基准的 Kt 换算为 Iq。
   const float torque_nm =
-      feedforward_nm - (proportional_nm + outer_integral_nm_);
-  position_iq_a_ = std::clamp(torque_nm, -max_torque, max_torque) * inv_kt_;
-  outer_velocity_target_turns_s_ = velocity_target;
-  return true;
+      feedforward_nm - (proportional_nm + result.outer_integral_nm);
+  result.position_iq_a = std::clamp(torque_nm, -max_torque, max_torque) * inv_kt_;
+  result.outer_velocity_target_turns_s = velocity_target;
+  result.update_velocity_target = true;
+  result.valid = true;
+  return result;
 }
 
 #if defined(__arm__)
 __attribute__((noinline))
 #endif
-bool Servo::StepImpedance(const ServoImpedanceInput& input) {
+ServoOuterResult Servo::ComputeImpedance(
+    const ServoImpedanceInput& input,
+    const ServoOuterSnapshot& snapshot) const {
+  ServoOuterResult result{};
   const float kt = config_.torque_constant_nm_per_a;
-  if (!config_valid_ || mode_ != ServoMode::kImpedance || !(kt > 0.0f)) {
-    return false;
+  if (!config_valid_ || snapshot.mode != ServoMode::kImpedance ||
+      !(kt > 0.0f)) {
+    return result;
   }
   if (!std::isfinite(input.position_error_rad) ||
       !std::isfinite(input.measured_velocity_rad_s) ||
@@ -248,18 +264,45 @@ bool Servo::StepImpedance(const ServoImpedanceInput& input) {
       !NonnegativeFinite(input.stiffness_nm_per_rad) ||
       !NonnegativeFinite(input.damping_nm_s_per_rad) ||
       !std::isfinite(input.feedforward_torque_nm)) {
-    Reset();
-    return false;
+    result.reset_required = true;
+    return result;
   }
   const float torque_nm =
       -input.stiffness_nm_per_rad * input.position_error_rad +
       input.damping_nm_s_per_rad *
           (input.desired_velocity_rad_s - input.measured_velocity_rad_s) +
       input.feedforward_torque_nm;
-  position_iq_a_ =
+  result.position_iq_a =
       std::clamp(torque_nm, -config_.max_torque_nm, config_.max_torque_nm) *
       inv_kt_;
+  result.valid = true;
+  return result;
+}
+
+bool Servo::CommitOuterResult(const ServoOuterResult& result) {
+  if (!result.valid) {
+    if (result.reset_required) {
+      Reset();
+    }
+    return false;
+  }
+  if (result.update_velocity_target) {
+    outer_integral_nm_ = result.outer_integral_nm;
+    outer_velocity_target_turns_s_ = result.outer_velocity_target_turns_s;
+  }
+  position_iq_a_ = result.position_iq_a;
   return true;
+}
+
+bool Servo::StepOuter(const ServoPositionInput& input, float dt_s) {
+  return CommitOuterResult(ComputeOuter(input, CaptureOuterSnapshot(), dt_s));
+}
+
+#if defined(__arm__)
+__attribute__((noinline))
+#endif
+bool Servo::StepImpedance(const ServoImpedanceInput& input) {
+  return CommitOuterResult(ComputeImpedance(input, CaptureOuterSnapshot()));
 }
 
 // Release 的电流 PI 须融合进 SRAM 采样钩子；计算和保护判据仍与主机接口一致。

@@ -8,6 +8,7 @@
 #pragma once
 
 #include <cmath>
+#include <cstdint>
 
 #ifndef PHASECHORD_CACHE_MODULATION
 #define PHASECHORD_CACHE_MODULATION 1
@@ -129,6 +130,26 @@ struct ServoCurrentOutput {
   bool valid = false;  // false 表示本拍输出不可用，调用方应丢弃输出并停桥。
 };
 
+/** 供无锁外环计算使用的伺服可变状态快照。 */
+struct ServoOuterSnapshot {
+  ServoMode mode = ServoMode::kDisabled;
+  float outer_integral_nm = 0.0f;
+  float cogging_iq_a = 0.0f;
+  float min_iq_a = 0.0f;
+  float max_iq_a = 0.0f;
+  std::uint8_t iq_voltage_limit = 0;
+};
+
+/** 外环纯计算输出，需在串行上下文中通过 CommitOuterResult 写回。 */
+struct ServoOuterResult {
+  float outer_integral_nm = 0.0f;
+  float position_iq_a = 0.0f;
+  float outer_velocity_target_turns_s = 0.0f;
+  bool update_velocity_target = false;
+  bool valid = false;
+  bool reset_required = false;
+};
+
 class Servo {
  public:
   // 默认周期分别对应 20 kHz 快环和 1 kHz 外环，实际间隔由 dt_s 传入。
@@ -174,12 +195,37 @@ class Servo {
     max_iq_a_ = config_.max_current_a;
   }
 
+  // 抓取外环纯计算所需的伺服可变状态快照；调用方须与快环串行化访问。
+  ServoOuterSnapshot CaptureOuterSnapshot() const {
+    return {mode_,
+            outer_integral_nm_,
+            cogging_iq_a_,
+            min_iq_a_,
+            max_iq_a_,
+            static_cast<std::uint8_t>(iq_voltage_limit_)};
+  }
+
+  // 无副作用计算位置外环输出；仅读取不可变配置与传入快照。
+  // 调用前提与 StepOuter 相同；输入非法时返回 valid=false、reset_required=true。
+  ServoOuterResult ComputeOuter(const ServoPositionInput& input,
+                                const ServoOuterSnapshot& snapshot,
+                                float dt_s = kPositionPeriodS) const;
+
+  // 无副作用计算纯阻抗外环输出；仅读取不可变配置与传入快照。
+  // 调用前提与 StepImpedance 相同；输入非法时返回 valid=false、reset_required=true。
+  ServoOuterResult ComputeImpedance(const ServoImpedanceInput& input,
+                                    const ServoOuterSnapshot& snapshot) const;
+
+  // 将 ComputeOuter / ComputeImpedance 结果写回伺服；失败时按 reset_required 清空状态。
+  bool CommitOuterResult(const ServoOuterResult& result);
+
   // 更新外环参考与 Iq 保持目标。生效拍由轴调度决定，平均 1 kHz 调用。
   // dt_s 须在 (0, 0.1]。串联定速忽略位置误差和速度限值；串联位置跟踪
   // 要求速度限值为有限正值；单外环忽略速度限值。参与运算的字段须为有限值。
   // 配置无效、模式不符或 Kt 不为正时返回 false 并保留状态；输入非法时
   // 清空控制器状态并返回 false。失败后调用方须停止驱动。
-  bool StepOuter(const ServoPositionInput& input, float dt_s = kPositionPeriodS);
+  bool StepOuter(const ServoPositionInput& input,
+                 float dt_s = kPositionPeriodS);
 
   // 返回最近一次成功更新的速度参考，串联时为进入速度 PI 的目标，单位 turn/s。
   // Reset 后返回零。
