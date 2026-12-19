@@ -10,7 +10,7 @@
 
 [查看原图（SVG，可放大）](artifacts/firmware-control-path.drawio.svg)
 
-图按执行上下文分组，箭头表示调用或数据交付，双向箭头表示观测与估计结果的交换。虚线为独立保护路径。默认异步构建中 ADC 采样中断优先级为 2，可被优先级 1 的 SPI/DMA/TIM3 编码器预取服务抢占；1 kHz 位置外环计算在优先级 3 的 `PendSV` 中执行，可被 ADC、编码器与保护中断抢占；通信中断（UART/DMA/FDCAN）为优先级 4；TIM2 截止检查和硬件 break 维持优先级 0，无需等待下拍即可清除 MOE。直接 PWM 测试和电压式校准绕过图中的伺服计算，开桥、关桥和三相提交仍由板层检查。[采样钩子](../phasechord/src/motor/axis.cpp)、[板层时序与保护](../phasechord/src/board/g431_io.c)
+图按执行上下文分组，箭头表示调用或数据交付，双向箭头表示观测与估计结果的交换。虚线为独立保护路径。默认异步构建中 ADC 采样中断优先级为 1，不再被编码器完成中断抢占；SPI/DMA/TIM3 编码器预取服务优先级为 2，退出快环后立即 tail-chain 发布结果并在原截止内触发重读；1 kHz 位置外环计算在优先级 3 的 `PendSV` 中执行，可被 ADC、编码器与保护中断抢占；通信中断（UART/DMA/FDCAN）为优先级 4；TIM2 截止检查和硬件 break 维持优先级 0，无需等待下拍即可清除 MOE。直接 PWM 测试和电压式校准绕过图中的伺服计算，开桥、关桥和三相提交仍由板层检查。[采样钩子](../phasechord/src/motor/axis.cpp)、[板层时序与保护](../phasechord/src/board/g431_io.c)
 
 1. 上电后，`main` 初始化外设并调用 `Axis_Init`，再在主循环中调用 `Axis_Poll`。串口接收器组装出完整的一行后，调用 `Axis_Command` 解析命令。CAN 路径经 `Axis_CanCommand` 进入同一个轴控制器。[`main.c`](../phasechord/Core/Src/main.c)、[`console.c`](../phasechord/src/communication/console.c)、[`command.c`](../phasechord/src/communication/command.c)、[`can.c`](../phasechord/src/communication/can.c)
 2. 串口命令 `iq` 转为 `kCurrentTarget` 请求。运行期命令（`iq`、`move`、`velocity`、`ref`、`tone`、阻抗目标等）先在 `G431_AxisLock()` 外通过 seqlock 读取板层快照，并在锁外完成参考曲线派生参数预计算（`ReferenceCurveGenerator::Prepare`）及单音预算/步进预计算（`AxisController::PrepareTone`），仅在短暂持有轴锁时复核并提交状态更新；启动、清障、PWM 测试与急停仍在轴锁内抓取快照，启动电流模式由轴和板层共同检查。[`axis.cpp`](../phasechord/src/motor/axis.cpp)、[`axis_controller.cpp`](../phasechord/src/motor/axis_controller.cpp)
@@ -33,7 +33,7 @@
 
 [查看原图（SVG，可放大）](artifacts/encoder-prefetch-timing.drawio.svg)
 
-图表示执行顺序与重叠关系，条带宽度按示意绘制。异步构建中，优先级 1 的 SPI、DMA 和 TIM3 服务可抢占优先级 2 的 ADC，推进两帧和有预算的重读（当前主要由 `TIM3 + DMA2` 硬件自动推进片选与发字，常态仅在末帧拉高片选后进入一次 CCM 完成中断）。TIM2 截止和硬件 break 的中断优先级维持为 0。判断是否满足截止还需计入传输仲裁和中断服务时间。[启动位置](../phasechord/src/board/g431_io.c)、[预取与截止](../phasechord/src/board/encoder_spi.c)、[时间预算与实测口径](fast-loop-experiments.md#编码器预取预算)
+图表示执行顺序与重叠关系，条带宽度按示意绘制。异步构建中，SPI、DMA 和 TIM3 服务优先级为 2，低于优先级 1 的 ADC（不抢占 PWM 提交），高于优先级 3 的 `PendSV` 外环；当前由 `TIM3 + DMA2` 硬件自动推进片选与发字，常态仅在末帧拉高片选后进入一次 CCM 完成中断，并在 ADC 退出后立即 tail-chain 发布或触发有预算的重读。TIM2 截止和硬件 break 的中断优先级维持为 0。判断是否满足截止还需计入传输仲裁和中断服务时间。[启动位置](../phasechord/src/board/g431_io.c)、[预取与截止](../phasechord/src/board/encoder_spi.c)、[时间预算与实测口径](fast-loop-experiments.md#编码器预取预算)
 
 轴首次进入故障时记录采样现场、取消运行中的校准并重置驱动。已锁存的故障保留首个原因，ADC 继续更新编码器观测。前台仅在发现新板层故障、失样需要作废位置或零偏采集结束时复制板层快照。若故障态随后失样，仍作废位置估计和机械参考；清障后再次触发会保存新的现场。[轴故障处理](../phasechord/src/motor/axis_controller.cpp)、[前台轮询](../phasechord/src/motor/axis.cpp)
 
