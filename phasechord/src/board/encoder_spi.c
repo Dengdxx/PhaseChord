@@ -188,11 +188,9 @@ static void BeginSequence(bool first) {
   DMA2_Channel4->CNDTR = 1;
   DMA2_Channel5->CNDTR = 1;
   TIM3->CR1 = TIM_CR1_URS | TIM_CR1_OPM;
+  /* ArmRetryTimer 会改写 ARR，每包启动前恢复；CCR1..CCR4 只在 Init
+   * 写入且运行中不变。 */
   TIM3->ARR = CHAIN_ARR_TICKS;
-  TIM3->CCR1 = CHAIN_CCR1_TICKS;
-  TIM3->CCR2 = CHAIN_CCR2_TICKS;
-  TIM3->CCR3 = CHAIN_CCR3_TICKS;
-  TIM3->CCR4 = CHAIN_CCR4_TICKS;
   TIM3->CNT = 0;
   TIM3->EGR = TIM_EGR_UG;
   TIM3->SR = 0;
