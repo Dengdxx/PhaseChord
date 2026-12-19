@@ -10,10 +10,10 @@
 
 [查看原图（SVG，可放大）](artifacts/firmware-control-path.drawio.svg)
 
-图按执行上下文分组，箭头表示调用或数据交付，双向箭头表示观测与估计结果的交换。虚线为独立保护路径。默认异步构建中 ADC 采样中断优先级为 2，可被优先级 1 的 SPI/DMA/TIM3 编码器预取服务抢占；TIM2 截止检查和硬件 break 维持优先级 0，无需等待下拍即可清除 MOE。直接 PWM 测试和电压式校准绕过图中的伺服计算，开桥、关桥和三相提交仍由板层检查。[采样钩子](../phasechord/src/motor/axis.cpp)、[板层时序与保护](../phasechord/src/board/g431_io.c)
+图按执行上下文分组，箭头表示调用或数据交付，双向箭头表示观测与估计结果的交换。虚线为独立保护路径。默认异步构建中 ADC 采样中断优先级为 2，可被优先级 1 的 SPI/DMA/TIM3 编码器预取服务抢占；1 kHz 位置外环计算在优先级 3 的 `PendSV` 中执行，可被 ADC、编码器与保护中断抢占；通信中断（UART/DMA/FDCAN）为优先级 4；TIM2 截止检查和硬件 break 维持优先级 0，无需等待下拍即可清除 MOE。直接 PWM 测试和电压式校准绕过图中的伺服计算，开桥、关桥和三相提交仍由板层检查。[采样钩子](../phasechord/src/motor/axis.cpp)、[板层时序与保护](../phasechord/src/board/g431_io.c)
 
 1. 上电后，`main` 初始化外设并调用 `Axis_Init`，再在主循环中调用 `Axis_Poll`。串口接收器组装出完整的一行后，调用 `Axis_Command` 解析命令。CAN 路径经 `Axis_CanCommand` 进入同一个轴控制器。[`main.c`](../phasechord/Core/Src/main.c)、[`console.c`](../phasechord/src/communication/console.c)、[`command.c`](../phasechord/src/communication/command.c)、[`can.c`](../phasechord/src/communication/can.c)
-2. 串口命令 `iq` 转为 `kCurrentTarget` 请求。`Dispatch` 在控制锁内取得板层快照，再调用 `AxisController::Request`。轴需已进入电流模式，目标绝对值不得超过 `current_limit_a`。启动电流模式由轴和板层共同检查。[`axis.cpp`](../phasechord/src/motor/axis.cpp)、[`axis_controller.cpp`](../phasechord/src/motor/axis_controller.cpp)
+2. 串口命令 `iq` 转为 `kCurrentTarget` 请求。运行期命令（`iq`、`move`、`velocity`、`ref`、`tone`、阻抗目标等）先在 `G431_AxisLock()` 外通过 seqlock 读取板层快照，并在锁外完成参考曲线派生参数预计算（`ReferenceCurveGenerator::Prepare`）及单音预算/步进预计算（`AxisController::PrepareTone`），仅在短暂持有轴锁时复核并提交状态更新；启动、清障、PWM 测试与急停仍在轴锁内抓取快照，启动电流模式由轴和板层共同检查。[`axis.cpp`](../phasechord/src/motor/axis.cpp)、[`axis_controller.cpp`](../phasechord/src/motor/axis_controller.cpp)
 3. TIM1 触发 A、B 相电流采样，TIM2 捕获采样时刻。ADC 中断取上一拍预取且分配给本拍的完整编码器结果，更新板层快照，经过 `EncoderReady` 的样本与开桥检查后，统一启动下一拍预取，再调用 `G431_IO_OnSample` 执行快环。编码器时间戳为所用包首帧的实际 CS 时刻。[板层采样](../phasechord/src/board/g431_io.c)、[采样与 PWM 时序](hardware-reference.md#采样与-pwm-时序)
 4. `AxisController::Step` 更新最近一次编码器观测时刻的位置估计，检查采样和故障，再按 `iq_slew_a_s` 推进电流目标并计算方向性电流限值。`Servo::StepCurrent` 使用分别外推到电流采样时刻和 PWM 生效区间中点的电角度做 Park 变换和逆变换，得到占空比。[位置估计器](position-estimator-source.md)、[伺服模块](servo-source.md)
 5. `G431_IO_OnSample` 请求板层使能、提交 PWM 或关桥。如果板层拒绝使能或提交，轴控制器锁存故障并关桥。TIM2 的截止检查独立于下一次采样，硬件 break 可直接关断 PWM。[`axis.cpp`](../phasechord/src/motor/axis.cpp)、[`g431_io.c`](../phasechord/src/board/g431_io.c)
@@ -25,7 +25,7 @@
 
 轴配置时预构造禁用态的 `startup_servo_`，包含当前 R/L、PI 增益和全局电流限值。电流、位置、阻抗或空闲发声启动时，在轴锁内复位驱动状态、复制模板并切换模式，位置目标仍从实测位置起步，减少屏蔽 ADC 期间的构造计算。齿槽校准使用专用限流；取消后再次启动闭环会恢复模板中的全局限值，重新配置则刷新模板。[启动与重配实现](../phasechord/src/motor/axis_controller.cpp)、[启动回归](../phasechord/tests/motor/axis_controller_test.cpp)
 
-默认在成功提交 PWM 后推进 1 kHz 外环（`StepOuter` 或纯阻抗 `StepImpedance`）与参考生成，新的 `Iq` 目标供下一拍使用；跟随误差保护仍在提交前检查当前已发布的参考。电流和开环模式不调用后置外环。默认采用下一峰值锁存，同拍谷底保留为可选构建；诊断分段计时另行开启。具体时刻、开关和实板对照见[快环提交余量](fast-loop-experiments.md)。
+默认在成功提交 PWM 后经 `ScheduleOuterAfterPwmCommit` 调度 1 kHz 外环与参考生成：非 1 kHz 节拍仅在 CCM 内累加相位并返回；1 kHz 到拍时快照输入并挂起可被 ADC 抢占的 `PendSV`，由 `ComputeScheduledOuter` 在无锁上下文完成外环计算，再在短 `G431_AxisLock()` 内经 `CommitScheduledOuter` 以 `outer_epoch_` 校验原子提交（期间停机、故障或重设目标则丢弃旧结果；跨整 1 ms 未完成则锁存 `kControl` 故障自保）。齿槽校准与逐拍无整形速度参考保持同步推进；新的 `Iq` 目标供下一拍使用，跟随误差保护仍在提交前检查当前已发布的参考。电流和开环模式不调用后置外环。默认采用下一峰值锁存，同拍谷底保留为可选构建；诊断分段计时另行开启。具体时刻、开关和实板对照见[快环提交余量](fast-loop-experiments.md)。
 
 ### 编码器预取与后置外环
 

@@ -53,7 +53,7 @@ COMP1 与 DAC3_CH1 检查 A 相，COMP3 与 DAC1_CH1 检查 B 相。A/B 的零�
 
 ADC 中断处理、采样钩子、PWM 提交以及编码器单次完成中断（`DMA2_Channel5_IRQHandler` 与 `EncoderSpi_HandleChainIrq`）放在 `.ccmfunc`，启动时复制到原生 CCM SRAM（`0x10000000`）经 I-Bus 零等待取指，避免与 DMA 争抢总线；非运行态冷路径与异常恢复留在 Flash，Flash ECC 隔离读函数 `ReadWord` 保留在 `.data` SRAM。这样可消除快环与编码器完成中断取指时的 Flash 等待及总线竞争，并减小提交时刻的波动。
 
-TIM2 截止、TIM1 启动更新和 break 的 NVIC 优先级为 0，异步构建中 `SPI1`、`DMA1 CH1`、`DMA2 CH1..CH5` 和 `TIM3` 为 1，可抢占优先级 2 的 ADC，通信为 3，SysTick 为 15。同步构建沿用生成代码的 ADC 优先级 1。前台访问轴状态时用 BASEPRI 屏蔽 ADC，异步编码器仍可推进传输。更新板层采集管线时同时屏蔽 ADC 和编码器服务，优先级 0 的保护仍可抢占。ADC 统一发布电流和编码器状态，前台按对齐字复制，若采样序号变化就重读。故障、开桥、比较提交和预取传输状态使用短 PRIMASK 临界区保护。[板层实现](../phasechord/src/board/g431_io.c)、[临界区实现](../phasechord/src/board/critical.h)、[固件控制路径](architecture.md)
+TIM2 截止、TIM1 启动更新和 break 的 NVIC 优先级为 0，异步构建中 `SPI1`、`DMA1 CH1`、`DMA2 CH1..CH5` 和 `TIM3` 为 1，可抢占优先级 2 的 ADC，`PendSV` 1 kHz 外环为 3，通信（UART/DMA/FDCAN）为 4，SysTick 为 15。同步构建中 ADC 为 1、`PendSV` 为 2、通信为 4。前台 `G431_AxisLock` 用 BASEPRI 同时屏蔽 ADC 与 `PendSV`（异步编码器仍可推进传输），`G431_CommLock` 仅屏蔽优先级 ≥ 4 的通信中断而不阻塞 `PendSV` 或 ADC；更新板层采集管线时用 `G431_ControlLock` 同时屏蔽 ADC 和编码器服务，优先级 0 的保护仍可抢占。ADC 统一发布电流和编码器状态，前台按对齐字复制，若采样序号变化就重读。故障、开桥、比较提交和预取传输状态使用短 PRIMASK 临界区保护。[板层实现](../phasechord/src/board/g431_io.c)、[临界区实现](../phasechord/src/board/critical.h)、[固件控制路径](architecture.md)
 
 TIM1 的死区编码初值为 34，约 200 ns。软件检查采样窗口时计入触发延迟、采样孔径和死区，也为同步 SPI 事务及寄存器提交预留时间。`max_isr_cycles` 记录从进入板层 ADC 处理到快环钩子和本拍收尾完成的最大周期数。启动预取和抢占本拍 ADC 的 SPI、DMA、TIM3 服务均计入该值。编码器整包用时和距下一采样沿的余量须另行测量。确认闭环条件和 30/40 kHz 的余量时，用示波器核对完整延迟、FD6288 内部时延、实际门极死区及 INA240 建立时间。[编码器预算](fast-loop-experiments.md#编码器预取预算)、[实板验证](hardware-validation.md)
 

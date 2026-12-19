@@ -4,11 +4,11 @@
 
 ## 默认行为与实验开关
 
-以下选项在固件 CMake 配置时指定。锁存模式属于构建选项，不写入配置页；同一峰值 ELF 可通过 RAM 中的 `pwm_hz` 分别测试 20/30 kHz。
+以下选项在固件 CMake 配置时指定。锁存模式属于构建选项，不写入配置页；同一峰值 ELF 可通过 RAM 中的 `pwm_hz` 分别测试 20/30/40 kHz。
 
 | CMake 选项 | 默认 | 行为 |
 | --- | --- | --- |
-| `PHASECHORD_DEFER_POSITION_OUTER` | `ON` | 成功提交 PWM 后推进位置外环与轨迹，新 Iq 在下一拍电流环读取。提交失败、关桥和取消期间不推进。 |
+| `PHASECHORD_DEFER_POSITION_OUTER` | `ON` | 成功提交 PWM 后将 1 kHz 位置外环与轨迹计算调度至低优先级 `PendSV`（可被 ADC 抢占），新 Iq 在下一拍电流环读取。提交失败、关桥和取消期间不推进。 |
 | `PHASECHORD_CACHE_MODULATION` | `ON` | 缓存母线倒数和调制电压限值；实际母线输入变化时重算，仍支持逐拍变更母线输入。 |
 | `PHASECHORD_ENCODER_ASYNC` | `ON` | 正常采样消费上一拍预取的 MT6816 结果。关闭时用同拍同步读取做对照。 |
 | `PHASECHORD_PWM_LATCH_NEXT_PEAK` | `ON` | 下一峰值锁存，延长提交窗口，并同步改变 PWM 角度预测的目标时刻；关闭时对照同拍谷底。 |
@@ -22,9 +22,9 @@
 
 `ADC1_2_IRQHandler` 整个函数位于原生 CCM SRAM（`0x10000000`，`.ccmfunc`）。Flash 中的向量直接指向该入口，正常快环从此处直接调用原生 CCM 中的 `G431_IO_HandleAdcIrq`。非运行态冷路径及板层未接管的中断留在 Flash 或交由 HAL 处理。[中断入口](../phasechord/Core/Src/stm32g4xx_it.c)、[链接证据](build.md#检查-release-快环产物)
 
-跟随误差保护仍在提交前的外环节拍检查当前已发布的参考；电流有效性、过流、超速和命令超时也在提交前。后置外环失败或观察到板层故障时立即要求关桥。外环后置增加一拍 Iq 生效延迟，20 kHz 时为 50 µs，30 kHz 时约 33.3 µs。
+跟随误差保护仍在提交前的外环节拍检查当前已发布的参考；电流有效性、过流、超速和命令超时也在提交前。后置外环失败或观察到板层故障时立即要求关桥。外环后置增加一拍 Iq 生效延迟，20 kHz 时为 50 µs，30 kHz 时约 33.3 µs，40 kHz 时为 25 µs。
 
-提交超期仍锁存关桥。已在 STArmClang Release 20 kHz `next_peak` 实板验证原生 CCM 启动复制（OpenOCD `probe` 2454 字全匹配）、22 KiB DMA-SRAM 隔离（`P0`、零点噪声、闭环试转与前序 `TIM7` 版本 `P2` 故障注入均通过）、`PositionEstimator::update` 与 `CommitWindowOpen` 内联以及 `TIM3 + DMA2` 编码器硬件自动化链与纯 CCM 完成中断后的运行态提交余量；外接示波器波形、运行时栈水位、30/40 kHz 及多速率方案仍待另行实板验证。
+提交超期仍锁存关桥。已在 STArmClang Release `next_peak` 实板验证：20 kHz 原生 CCM 启动复制（OpenOCD `probe` 2454 字全匹配）、22 KiB DMA-SRAM 隔离（`P0`、零点噪声、闭环试转与前序 `TIM7` 版本 `P2` 故障注入均通过）、`PositionEstimator::update` 与 `CommitWindowOpen` 内联、`TIM3 + DMA2` 编码器硬件自动化链与纯 CCM 完成中断后的运行态提交余量；以及迁入 `PendSV` 1 kHz 外环与缩短运行期轴锁后的同频 `1:1:1` 20/30/40 kHz 稳态（`current`/`velocity`）、40 kHz 重外环组合（`ref sine`/`chirp`、二阶位置滤波 + `move`、跟随保护、活跃 `tone`、默认 `sample_fraction=0.90`）与 40 kHz `ref`/`tone` 命令突发测试（全部零错误、零超期、零 SPI 故障）。外接示波器波形与关断时间、运行时栈水位、硬件链版 `P2` 故障注入、高速/重载/限压工况及独立多速率分频方案仍待另行实现或实板验收。
 
 ## 构建对照
 
@@ -73,6 +73,9 @@ cmake --build phasechord/build/peak-profile
 | 谷底 20 kHz | 4250 | 4208 ticks / 24.75 µs | 3852 / 22.66 µs | 3804 / 22.38 µs | 8458 / 49.75 µs |
 | 峰值 20 kHz | 4250 | 8458 / 49.75 µs | 8102 / 47.66 µs | 8054 / 47.38 µs | 12708 / 74.75 µs |
 | 峰值约 30 kHz | 2833 | 5638 / 33.16 µs | 5282 / 31.07 µs | 5234 / 30.79 µs | 8471 / 49.83 µs |
+| 峰值 40 kHz | 2125 | 4229 / 24.88 µs | 3873 / 22.78 µs | 3825 / 22.50 µs | 6354 / 37.38 µs |
+
+40 kHz 若使用默认 `sample_fraction=0.90`（`CCR4=1913`），峰值锁存与提交截止分别提前至 `4038` 与 `3682` ticks。
 
 峰值模式仍在谷底置 MOE：先提交中性值，等待实际峰值更新确认锁存，再确认下一采样拍的中性提交和轴钩子已结束，通过 TIM2 CC3 在随后谷底附近开桥。任何条件缺失或 CC3 过早均关桥报错；停止、故障和暂停取消挂起的开桥。RCR 相位、中性锁存及首次六路输出必须通过示波器核对，功能模型不能证明定时器真实相位。
 
@@ -160,8 +163,8 @@ cmake --build phasechord/build/peak-history
 | 死区和齿槽校准 | 死区补偿的除法分母随电流变化。齿槽校准先算测量 Iq，随后电流环再次做 Clarke/Park。分别测量对应分支的开销，再评估动态除法和复用变换结果的方案。 |
 | MT6816 单片选连续读取 | 当前使用两个独立片选。已查的 Rev 2.1 手册未给出可依赖的 burst 或跨较长间隔的高低字节一致性约定；单片选合并事务尚未实现，须先取得协议依据并做实板复核。 |
 | 原生 CCM 与中断向量迁移 | 已完成快环入口（`.ccmfunc`）向原生 CCM SRAM（`0x10000000`，10 KiB）迁移、22 KiB DMA-SRAM 隔离、`PositionEstimator::update`/`CommitWindowOpen` 内联、`TIM3 + DMA2` 编码器硬件链与纯 CCM 单次完成中断迁移、ELF 静态检查及 STArmClang 20 kHz `next_peak` 六阶段实板对照（OpenOCD `probe` 2454 字零差异、静态 `P0`/零点噪声与 2 轮零超期闭环对比通过，全局 `max_isr_cycles` 由 6244 降至 4192）；向量表仍留在 Flash，尚未执行全向量表迁移。示波器外部时序复核、运行时栈水位实测及硬件链版 `P2` 故障注入专项复核仍待补完。 |
-| 40 kHz 多速率控制 | 频率参数已有 40 kHz，尚未实现 PWM、电流环和编码器采集的独立分频调度，也未完成 40 kHz 性能验收。 |
-| 控制计算分层 | 预取由板层 ADC 处理启动。提交后的外环仍属于 ADC 调用链。将控制计算拆到更低优先级上下文的方案尚未实现。 |
+| 40 kHz 同频与多速率控制 | 同频 `1:1:1` 40 kHz Release（`PendSV` 外环分层 + 锁外预检）已实板零错误通过：稳态 `current`/`velocity` 的 `max_isr_cycles` 为 `2677`/`3093`、`min_deadline_margin` 为 `1613`/`1543`；重外环组合（`ref sine`/`chirp`、二阶位置滤波 + `move`、跟随保护、活跃 `tone` 及默认 `sample_fraction=0.90`）`max_isr_cycles` 为 `3315`–`3412`、`min_deadline_margin` 为 `1033`–`1346`；`ref`/`tone` 命令突发（`sf=0.99` 与默认 `sf=0.90`）`min_deadline_margin ≥ 875`。PWM、电流环与编码器的独立分频调度尚未实现；外接示波器时序、高速/重载/限压工况验收仍待补完。 |
+| 控制计算分层 | 已实现并实板验证 1 kHz 延迟外环分层（`ScheduleOuterAfterPwmCommit` 快照输入 → 低优先级 `PendSV` 无锁 `ComputeScheduledOuter` → 短 `G431_AxisLock` 内 `CommitScheduledOuter` 以 `outer_epoch_` 失效校验与 1 ms 超时 `kControl` 自保）及运行期前台锁外快照/预检（`Dispatch`、`ReferenceCurveGenerator::Prepare` + 32 位字拷贝、`PrepareTone`/`DispatchTone`）。电流环仍留在 CCM ADC 中断内。 |
 
 实现依据见[伺服计算](../phasechord/src/motor/servo.cpp)、[轴控制](../phasechord/src/motor/axis_controller.cpp)、[齿槽标定](../phasechord/src/motor/calibration.cpp)和[编码器驱动](../phasechord/src/board/encoder_spi.c)。后续采用 ST MCSDK、AN4296 等来源中的编译或内存布局做法时，需核对其运行条件。
 
