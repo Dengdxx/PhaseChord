@@ -76,8 +76,10 @@ SECTIONS
   .isr_vector :
   {
     . = ALIGN(4);
+    _sisr_vector = .;
     KEEP(*(.isr_vector)) /* Startup code */
     . = ALIGN(4);
+    _eisr_vector = .;
   } >FLASH
 
   /* The program code and other data goes into FLASH */
@@ -155,7 +157,21 @@ SECTIONS
     . = ALIGN(4);
   } >FLASH
 
-  /* 快环代码位于原生 0x10000000 CCM SRAM（I-Bus 零等待且不与 DMA 争总线），
+  /* 中断向量表镜像放在原生 CCM 起始地址（0x10000000 天然满足 Cortex-M4 VTOR
+     512 字节对齐）；不额外占用 Flash，由 Reset_Handler 从 Flash .isr_vector
+     复制至此区并切换 SCB->VTOR。 */
+  .ccm_vector (NOLOAD) : ALIGN(512)
+  {
+    _sccmvec = .;
+    . += SIZEOF(.isr_vector);
+    . = ALIGN(4);
+    _eccmvec = .;
+  } >CCMRAM
+  ASSERT((_sccmvec % 512) == 0, "_sccmvec 须满足 Cortex-M4 VTOR 512 字节对齐")
+  ASSERT((_sisr_vector % 4) == 0 && ((_eccmvec - _sccmvec) % 4) == 0, "向量表镜像须按 4 字节对齐以便启动逐字复制")
+  ASSERT((_eccmvec - _sccmvec) == (_eisr_vector - _sisr_vector), ".ccm_vector 长度须与 .isr_vector 一致")
+
+  /* 快环代码位于原生 CCM SRAM（I-Bus 零等待且不与 DMA 争总线），
      加载镜像存于 FLASH，启动时由 Reset_Handler 复制并执行 DSB/ISB。 */
   .ccmfunc : ALIGN(4)
   {
@@ -168,6 +184,7 @@ SECTIONS
   _siccmfunc = LOADADDR(.ccmfunc);
   _sccmfunc = ADDR(.ccmfunc);
   _eccmfunc = ADDR(.ccmfunc) + SIZEOF(.ccmfunc);
+  ASSERT(_eccmvec <= _sccmfunc, ".ccm_vector 与 .ccmfunc 不得重叠")
   ASSERT((_siccmfunc % 4) == 0, "_siccmfunc 须按 4 字节对齐以便启动逐字复制")
   ASSERT(((_eccmfunc - _sccmfunc) % 4) == 0, ".ccmfunc 长度须按 4 字节对齐以便启动逐字复制")
 

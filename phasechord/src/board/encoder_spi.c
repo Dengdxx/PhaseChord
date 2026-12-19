@@ -635,7 +635,7 @@ void EncoderSpi_HandleSpiIrq(void) {
 #endif
 }
 
-void EncoderSpi_HandleDeadlineIrq(void) {
+PHASECHORD_COLD_FLASH void EncoderSpi_HandleDeadlineIrq(void) {
 #if PHASECHORD_ENCODER_ASYNC
   if ((TIM2->DIER & TIM_DIER_CC4IE) != 0 && (TIM2->SR & TIM_SR_CC4IF) != 0) {
     CLEAR_BIT(TIM2->DIER, TIM_DIER_CC4IE);

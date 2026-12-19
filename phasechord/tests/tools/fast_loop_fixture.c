@@ -105,13 +105,48 @@ void ADC1_2_IRQHandler(void) {
 #endif
 }
 
+#ifdef TIM2_DEADLINE_IN_FLASH
+__attribute__((noinline, used))
+#else
+CCM_CODE
+#endif
+void G431_IO_HandleDeadlineIrq(void) {
+  ++fixture_counter;
+}
+
+#if defined(TIM2_VIA_FLASH) || defined(TIM2_VECTOR_BYPASS)
+__attribute__((noinline, used)) void FixtureTim2FlashBridge(void) {
+  G431_IO_HandleDeadlineIrq();
+}
+#endif
+
+#ifdef TIM2_IN_FLASH
+__attribute__((noinline, used))
+#else
+CCM_CODE
+#endif
+void TIM2_IRQHandler(void) {
+#if defined(MISSING_TIM2_EDGE)
+  ++fixture_counter;
+#elif defined(TIM2_VIA_FLASH)
+  FixtureTim2FlashBridge();
+#else
+  G431_IO_HandleDeadlineIrq();
+#endif
+}
+
 typedef void (*VectorEntry)(void);
-enum { ADC_VECTOR_INDEX = 16 + 18 };
+enum { ADC_VECTOR_INDEX = 16 + 18, TIM2_VECTOR_INDEX = 16 + 28 };
 __attribute__((used, section(".isr_vector")))
-const VectorEntry fixture_vectors[ADC_VECTOR_INDEX + 1] = {
+const VectorEntry fixture_vectors[TIM2_VECTOR_INDEX + 1] = {
 #ifdef ADC_VECTOR_BYPASS
     [ADC_VECTOR_INDEX] = FixtureFlashBridge,
 #else
     [ADC_VECTOR_INDEX] = ADC1_2_IRQHandler,
+#endif
+#ifdef TIM2_VECTOR_BYPASS
+    [TIM2_VECTOR_INDEX] = FixtureTim2FlashBridge,
+#else
+    [TIM2_VECTOR_INDEX] = TIM2_IRQHandler,
 #endif
 };

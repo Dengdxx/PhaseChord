@@ -49,6 +49,10 @@ defined in linker script */
 .word	_siccmfunc
 .word	_sccmfunc
 .word	_eccmfunc
+/* 向量表在 Flash 的加载区及原生 CCM 起始镜像边界，由链接脚本提供。 */
+.word	_sisr_vector
+.word	_sccmvec
+.word	_eccmvec
 
 .equ  BootRAM,        0xF1E0F85F
 /**
@@ -103,6 +107,30 @@ LoopCopyCcmInit:
   adds r4, r0, r3
   cmp r4, r1
   bcc CopyCcmInit
+  dsb
+  isb
+
+/* 将 Flash 向量表复制到原生 CCM 起始区，并切换 SCB->VTOR。
+   此时 .ccmfunc 已就绪，指向 CCM 的快环与截止入口立即可用。 */
+  ldr r0, =_sccmvec
+  ldr r1, =_eccmvec
+  ldr r2, =_sisr_vector
+  movs r3, #0
+  b	LoopCopyCcmVec
+
+CopyCcmVec:
+  ldr r4, [r2, r3]
+  str r4, [r0, r3]
+  adds r3, r3, #4
+
+LoopCopyCcmVec:
+  adds r4, r0, r3
+  cmp r4, r1
+  bcc CopyCcmVec
+  dsb
+  isb
+  ldr r1, =0xE000ED08  /* SCB->VTOR */
+  str r0, [r1]
   dsb
   isb
   

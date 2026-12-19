@@ -24,9 +24,14 @@ FLASH_END = FLASH_START + 124 * 1024
 SHN_ABS = 0xFFF1
 ROOTS = ("G431_IO_HandleAdcIrq", "G431_IO_OnSample", "G431_IO_CommitPwm")
 ADC_IRQ_ENTRY = "ADC1_2_IRQHandler"
-# STM32G431 的 ADC1_2_IRQn 为 18，外部 IRQ 向量排在头 16 个内核向量之后。
+TIM2_IRQ_ENTRY = "TIM2_IRQHandler"
+TIM2_DEADLINE_HANDLER = "G431_IO_HandleDeadlineIrq"
+# STM32G431 的 ADC1_2_IRQn 为 18，TIM2_IRQn 为 28；外部 IRQ 向量排在头 16 个内核向量之后。
 ADC_VECTOR_INDEX = 16 + 18
 ADC_VECTOR_OFFSET = 4 * ADC_VECTOR_INDEX
+TIM2_VECTOR_INDEX = 16 + 28
+TIM2_VECTOR_OFFSET = 4 * TIM2_VECTOR_INDEX
+VTOR_ALIGN = 512
 # 同时识别原符号、LTO 克隆和 thunk 中保留的 mangled 名称。
 INLINE_FAMILIES = {
     "AxisController::Step": ("AxisController4StepE", "AxisController::Step("),
@@ -183,9 +188,12 @@ def read_elf(data):
         if value.encode() in allocated_strings
     ]
     adc_vector = None
+    tim2_vector = None
     if len(vectors) == 1 and len(vectors[0]) >= ADC_VECTOR_OFFSET + 4:
         adc_vector = struct.unpack_from("<I", vectors[0], ADC_VECTOR_OFFSET)[0]
-    return symbols, build_types, adc_vector
+    if len(vectors) == 1 and len(vectors[0]) >= TIM2_VECTOR_OFFSET + 4:
+        tim2_vector = struct.unpack_from("<I", vectors[0], TIM2_VECTOR_OFFSET)[0]
+    return symbols, build_types, adc_vector, tim2_vector
 
 
 def parse_disassembly(text):
@@ -226,7 +234,15 @@ def thunk_target(name, by_name):
     return target
 
 
-def analyze(symbols, build_types, disassembly, *, adc_vector, allow_diagnostic=False):
+def analyze(
+    symbols,
+    build_types,
+    disassembly,
+    *,
+    adc_vector,
+    tim2_vector=None,
+    allow_diagnostic=False,
+):
     """验证实际链接形态；不据此推断板上执行时间或保护验收。"""
     functions, readable_names = parse_disassembly(disassembly)
     groups = {}
@@ -319,6 +335,20 @@ def analyze(symbols, build_types, disassembly, *, adc_vector, allow_diagnostic=F
     )
     if not vector_matches:
         violations.append(f"ADC 向量必须直接指向 {ADC_IRQ_ENTRY} 的 Thumb 入口")
+
+    tim2_irq = describe_ccm_function(TIM2_IRQ_ENTRY)
+    tim2_deadline = describe_ccm_function(TIM2_DEADLINE_HANDLER)
+    tim2_symbol = by_name.get(TIM2_IRQ_ENTRY)
+    tim2_vector_matches = (
+        tim2_symbol is not None and tim2_vector == (tim2_symbol.address | 1)
+    )
+    tim2_irq.update(
+        vector_index=TIM2_VECTOR_INDEX,
+        vector_entry=f"0x{tim2_vector:08x}" if tim2_vector is not None else None,
+        vector_matches=tim2_vector_matches,
+    )
+    if not tim2_vector_matches:
+        violations.append(f"TIM2 向量必须直接指向 {TIM2_IRQ_ENTRY} 的 Thumb 入口")
 
     diagnostic = any(value.endswith("-diagnostic") for value in build_types)
     if build_types != ["Release"] and not (
@@ -417,6 +447,19 @@ def analyze(symbols, build_types, disassembly, *, adc_vector, allow_diagnostic=F
     )
     if not adc_ccm_path:
         violations.append(f"ADC 入口缺少纯原生 CCM 调用链：{ADC_IRQ_ENTRY} -> {ROOTS[0]}")
+    tim2_ccm_path = TIM2_DEADLINE_HANDLER in reachable(TIM2_IRQ_ENTRY, ccm_only=True)
+    required_edges.append(
+        {
+            "from": TIM2_IRQ_ENTRY,
+            "to": TIM2_DEADLINE_HANDLER,
+            "present": tim2_ccm_path,
+            "ccm_only": True,
+        }
+    )
+    if not tim2_ccm_path:
+        violations.append(
+            f"TIM2 入口缺少纯原生 CCM 调用链：{TIM2_IRQ_ENTRY} -> {TIM2_DEADLINE_HANDLER}"
+        )
 
     linker_groups = {}
     for symbol in symbols:
@@ -430,6 +473,10 @@ def analyze(symbols, build_types, disassembly, *, adc_vector, allow_diagnostic=F
     sccm = unique_linker("_sccmfunc")
     eccm = unique_linker("_eccmfunc")
     siccm = unique_linker("_siccmfunc")
+    sccmvec = unique_linker("_sccmvec")
+    eccmvec = unique_linker("_eccmvec")
+    sisrvec = unique_linker("_sisr_vector")
+    eisrvec = unique_linker("_eisr_vector")
     copy_errors = []
     if sccm is None or eccm is None or siccm is None:
         copy_errors.append("缺少原生 CCM 启动复制边界符号（_sccmfunc/_eccmfunc/_siccmfunc）")
@@ -445,7 +492,7 @@ def analyze(symbols, build_types, disassembly, *, adc_vector, allow_diagnostic=F
             copy_errors.append(
                 f"CCM Flash 加载镜像越界：0x{siccm.address:08x} + 0x{copy_size:x}"
             )
-        for name in (*ROOTS, ADC_IRQ_ENTRY):
+        for name in (*ROOTS, ADC_IRQ_ENTRY, TIM2_IRQ_ENTRY, TIM2_DEADLINE_HANDLER):
             sym = by_name.get(name)
             if in_executable_ccm(sym) and not (
                 sccm.address <= sym.section.address
@@ -462,6 +509,58 @@ def analyze(symbols, build_types, disassembly, *, adc_vector, allow_diagnostic=F
         "start": f"0x{sccm.address:08x}" if sccm else None,
         "end": f"0x{eccm.address:08x}" if eccm else None,
         "size": (eccm.address - sccm.address) if (sccm and eccm) else None,
+    }
+
+    vec_errors = []
+    if sccmvec is None or eccmvec is None or sisrvec is None or eisrvec is None:
+        vec_errors.append(
+            "缺少 CCM 向量表镜像边界符号（_sccmvec/_eccmvec/_sisr_vector/_eisr_vector）"
+        )
+    else:
+        vec_size = eccmvec.address - sccmvec.address
+        src_size = eisrvec.address - sisrvec.address
+        if sccmvec.address != CCM_START or (sccmvec.address % VTOR_ALIGN) != 0:
+            vec_errors.append(
+                f"CCM 向量表须位于 0x{CCM_START:08x} 且按 {VTOR_ALIGN} B 对齐："
+                f"实际 0x{sccmvec.address:08x}"
+            )
+        if not (CCM_START <= sccmvec.address < eccmvec.address <= CCM_END):
+            vec_errors.append(
+                f"CCM 向量表区间无效：0x{sccmvec.address:08x}..0x{eccmvec.address:08x}"
+            )
+        if (sccmvec.address % 4) or (eccmvec.address % 4) or (sisrvec.address % 4):
+            vec_errors.append("CCM 向量表启动复制地址和长度必须 4 字节对齐")
+        if vec_size != src_size:
+            vec_errors.append(
+                f"CCM 向量表长度 {vec_size} 与 Flash .isr_vector 长度 {src_size} 不一致"
+            )
+        if not (FLASH_START <= sisrvec.address and eisrvec.address <= FLASH_END):
+            vec_errors.append(
+                f"Flash .isr_vector 加载区间越界：0x{sisrvec.address:08x}..0x{eisrvec.address:08x}"
+            )
+        if sccm is not None and eccmvec.address > sccm.address:
+            vec_errors.append(
+                f"CCM 向量表尾 0x{eccmvec.address:08x} 与 .ccmfunc 起点 0x{sccm.address:08x} 重叠"
+            )
+        isr_sections = {
+            (sym.section.name, sym.section.address, sym.section.size)
+            for sym in symbols
+            if sym.section.name == ".isr_vector" and (sym.section.flags & 2)
+        }
+        if len(isr_sections) == 1:
+            _, _, isr_sec_size = next(iter(isr_sections))
+            if vec_size != isr_sec_size:
+                vec_errors.append(
+                    f"CCM 向量表长度 {vec_size} 与 .isr_vector 段大小 {isr_sec_size} 不一致"
+                )
+    violations.extend(vec_errors)
+    ccm_vector_copy = {
+        "valid": not vec_errors,
+        "source": f"0x{sisrvec.address:08x}" if sisrvec else None,
+        "source_end": f"0x{eisrvec.address:08x}" if eisrvec else None,
+        "start": f"0x{sccmvec.address:08x}" if sccmvec else None,
+        "end": f"0x{eccmvec.address:08x}" if eccmvec else None,
+        "size": (eccmvec.address - sccmvec.address) if (sccmvec and eccmvec) else None,
     }
 
     seen_sections = {}
@@ -503,18 +602,24 @@ def analyze(symbols, build_types, disassembly, *, adc_vector, allow_diagnostic=F
         "ram": {"start": f"0x{RAM_START:08x}", "end": f"0x{RAM_END:08x}"},
         "ccm": {"start": f"0x{CCM_START:08x}", "end": f"0x{CCM_END:08x}"},
         "ccm_copy": ccm_copy,
+        "ccm_vector_copy": ccm_vector_copy,
         "roots": roots,
         "adc_irq": adc_irq,
+        "tim2_irq": tim2_irq,
+        "tim2_deadline": tim2_deadline,
         "required_edges": required_edges,
         "inline_families": list(INLINE_FAMILIES),
         "outlined_hot_functions": outlined,
         "diagnostic_probe_symbols": probes,
-        "root_calls": {root: edges.get(root, []) for root in (*ROOTS, ADC_IRQ_ENTRY)},
+        "root_calls": {
+            root: edges.get(root, [])
+            for root in (*ROOTS, ADC_IRQ_ENTRY, TIM2_IRQ_ENTRY, TIM2_DEADLINE_HANDLER)
+        },
         "violations": violations,
         "proof_scope": (
-            "证明链接向量直达 ADC 的原生 CCM 入口、启动复制边界完整、快环调用链存在且指定热函数没有可达独立调用，"
-            "并确认 22 KiB DMA-SRAM 未越界进入 CCM 别名区；不证明路径 WCET、首次 PWM 提交、最小余量或超期计数。"
-            "这些仍须用同一 ELF SHA、配置和板卡实测。"
+            "证明链接向量直达 ADC 与 TIM2 的原生 CCM 入口、CCM 向量表镜像与 .ccmfunc 启动复制边界完整无重叠、"
+            "快环与每拍截止调用链存在且指定热函数没有可达独立调用，并确认 22 KiB DMA-SRAM 未越界进入 CCM 别名区；"
+            "不证明路径 WCET、首次 PWM 提交、最小余量或超期计数。这些仍须用同一 ELF SHA、配置和板卡实测。"
         ),
     }, functions, readable_names
 
@@ -523,6 +628,10 @@ def normalized_disassembly(report, functions, readable_names):
     """按函数内偏移保存关键代码；去掉布局地址，便于比较不同候选。"""
     output = []
     entries = [*report.get("roots", [])]
+    if "tim2_deadline" in report:
+        entries.insert(0, report["tim2_deadline"])
+    if "tim2_irq" in report:
+        entries.insert(0, report["tim2_irq"])
     if "adc_irq" in report:
         entries.insert(0, report["adc_irq"])
     for root in entries:
@@ -572,7 +681,7 @@ def main(argv=None):
     try:
         data = args.elf.read_bytes()
         report["elf_sha256"] = hashlib.sha256(data).hexdigest()
-        symbols, build_types, adc_vector = read_elf(data)
+        symbols, build_types, adc_vector, tim2_vector = read_elf(data)
         if not args.objdump:
             raise CheckError("找不到 objdump；请用 --objdump 指定固件工具链的工具")
         result = subprocess.run(
@@ -590,8 +699,12 @@ def main(argv=None):
         if result.returncode:
             raise CheckError(f"objdump 返回 {result.returncode}；完整输出见 firmware.disassembly.txt")
         analyzed, functions, names = analyze(
-            symbols, build_types, result.stdout,
-            adc_vector=adc_vector, allow_diagnostic=args.allow_diagnostic,
+            symbols,
+            build_types,
+            result.stdout,
+            adc_vector=adc_vector,
+            tim2_vector=tim2_vector,
+            allow_diagnostic=args.allow_diagnostic,
         )
         report.update(analyzed)
     except (OSError, struct.error, CheckError) as error:

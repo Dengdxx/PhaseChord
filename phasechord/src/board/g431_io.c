@@ -515,10 +515,8 @@ PHASECHORD_FAST_LOOP_FUNC bool G431_IO_CommitPwm(uint32_t cycle, float a,
   return committed;
 }
 
-void G431_IO_HandleDeadlineIrq(void)
-{
-  if ((TIM2->SR & TIM_SR_CC2IF) == 0 || (TIM2->DIER & TIM_DIER_CC2IE) == 0)
-  {
+PHASECHORD_FAST_LOOP_FUNC void G431_IO_HandleDeadlineIrq(void) {
+  if ((TIM2->SR & TIM_SR_CC2IF) == 0 || (TIM2->DIER & TIM_DIER_CC2IE) == 0) {
     return;
   }
   TIM2->SR = ~TIM_SR_CC2IF;
@@ -564,7 +562,7 @@ static inline void EnableMainOutput(void) {
 }
 
 #if PHASECHORD_PWM_LATCH_NEXT_PEAK
-void G431_IO_HandleArmCompareIrq(void) {
+PHASECHORD_COLD_FLASH void G431_IO_HandleArmCompareIrq(void) {
   if ((TIM2->SR & TIM_SR_CC3IF) == 0 || (TIM2->DIER & TIM_DIER_CC3IE) == 0) {
     return;
   }

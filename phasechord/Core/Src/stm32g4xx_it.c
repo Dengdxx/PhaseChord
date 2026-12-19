@@ -28,8 +28,9 @@
 #include "board/g431_io.h"
 #include "motor/axis.h"
 
-/* 向量表直接进入原生 CCM SRAM，采样入口不经过 Flash 远跳，也不与 DMA 争总线。 */
+/* 向量表直接进入原生 CCM SRAM，快环与每拍截止入口不经过 Flash 远跳，也不与 DMA 争总线。 */
 PHASECHORD_FAST_LOOP_FUNC void ADC1_2_IRQHandler(void);
+PHASECHORD_FAST_LOOP_FUNC void TIM2_IRQHandler(void);
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -389,10 +390,16 @@ void TIM2_IRQHandler(void)
   /* 板层直接维护 CC2 截止点，TIM1 漏触发或 ADC/SPI 停摆时仍会执行关桥检查。 */
   G431_IO_HandleDeadlineIrq();
 #if PHASECHORD_PWM_LATCH_NEXT_PEAK
-  G431_IO_HandleArmCompareIrq();
+  if ((TIM2->SR & TIM_SR_CC3IF) != 0 && (TIM2->DIER & TIM_DIER_CC3IE) != 0)
+  {
+    G431_IO_HandleArmCompareIrq();
+  }
 #endif
 #if PHASECHORD_ENCODER_ASYNC
-  EncoderSpi_HandleDeadlineIrq();
+  if ((TIM2->SR & TIM_SR_CC4IF) != 0 && (TIM2->DIER & TIM_DIER_CC4IE) != 0)
+  {
+    EncoderSpi_HandleDeadlineIrq();
+  }
 #endif
   return;
 

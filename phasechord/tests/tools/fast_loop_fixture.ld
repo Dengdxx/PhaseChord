@@ -8,10 +8,23 @@ MEMORY
 }
 SECTIONS
 {
-  .isr_vector : { KEEP(*(.isr_vector)) } > FLASH
+  .isr_vector :
+  {
+    _sisr_vector = .;
+    KEEP(*(.isr_vector))
+    . = ALIGN(4);
+    _eisr_vector = .;
+  } > FLASH
   .text : { *(.text*) } > FLASH
   .rodata : { *(.rodata*) } > FLASH
   .ARM.exidx : { *(.ARM.exidx*) } > FLASH
+  .ccm_vector (NOLOAD) : ALIGN(512)
+  {
+    _sccmvec = .;
+    . += SIZEOF(.isr_vector);
+    . = ALIGN(4);
+    _eccmvec = .;
+  } > CCMRAM
   .ccmfunc : ALIGN(4)
   {
     . = ALIGN(4);

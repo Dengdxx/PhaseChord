@@ -108,7 +108,7 @@ class ArmElfTest(unittest.TestCase):
     def fixture(self, *defines):
         elf = self.build_fixture(*defines)
         data = elf.read_bytes()
-        symbols, build_types, adc_vector = CHECK.read_elf(data)
+        symbols, build_types, adc_vector, tim2_vector = CHECK.read_elf(data)
         result = subprocess.run(
             [self.objdump, "-d", "--demangle", "--no-show-raw-insn", str(elf)],
             capture_output=True,
@@ -117,12 +117,18 @@ class ArmElfTest(unittest.TestCase):
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        return elf, symbols, build_types, result.stdout, adc_vector
+        return elf, symbols, build_types, result.stdout, adc_vector, tim2_vector
 
     def report(self, *defines, allow_diagnostic=False):
-        _, symbols, types, text, adc_vector = self.fixture(*defines)
-        return CHECK.analyze(symbols, types, text, adc_vector=adc_vector,
-                             allow_diagnostic=allow_diagnostic)[0]
+        _, symbols, types, text, adc_vector, tim2_vector = self.fixture(*defines)
+        return CHECK.analyze(
+            symbols,
+            types,
+            text,
+            adc_vector=adc_vector,
+            tim2_vector=tim2_vector,
+            allow_diagnostic=allow_diagnostic,
+        )[0]
 
     def test_release_with_inlined_control_passes(self):
         report = self.report()
@@ -130,10 +136,43 @@ class ArmElfTest(unittest.TestCase):
         self.assertTrue(all(root["ccm_executable"] for root in report["roots"]))
         self.assertTrue(all(edge["present"] for edge in report["required_edges"]))
         self.assertTrue(report["ccm_copy"]["valid"])
+        self.assertTrue(report["ccm_vector_copy"]["valid"])
         irq = report["adc_irq"]
         self.assertTrue(irq["ccm_executable"])
         self.assertTrue(irq["vector_matches"])
         self.assertEqual(int(irq["vector_entry"], 16), int(irq["address"], 16) | 1)
+        tim2 = report["tim2_irq"]
+        self.assertTrue(tim2["ccm_executable"])
+        self.assertTrue(tim2["vector_matches"])
+        self.assertEqual(int(tim2["vector_entry"], 16), int(tim2["address"], 16) | 1)
+        self.assertTrue(report["tim2_deadline"]["ccm_executable"])
+
+    def test_tim2_entry_and_vector_must_use_ccm(self):
+        for define in (
+            "TIM2_IN_FLASH",
+            "TIM2_DEADLINE_IN_FLASH",
+            "TIM2_VECTOR_BYPASS",
+            "MISSING_TIM2_EDGE",
+            "TIM2_VIA_FLASH",
+        ):
+            with self.subTest(define=define):
+                report = self.report(define)
+                self.assertEqual(report["result"], "fail")
+
+    def test_ccm_vector_bounds_alignment_and_overlap_fail(self):
+        _, symbols, types, text, adc_vector, tim2_vector = self.fixture()
+        for mutate, label in (
+            (lambda s: replace(s, address=s.address + 4) if s.name == "_sccmvec" else s, "unaligned"),
+            (lambda s: replace(s, address=s.address - 4) if s.name == "_eccmvec" else s, "truncated"),
+            (lambda s: replace(s, address=s.address - 4) if s.name == "_sccmfunc" else s, "overlap"),
+        ):
+            with self.subTest(case=label):
+                mutated = [mutate(s) for s in symbols]
+                report = CHECK.analyze(
+                    mutated, types, text, adc_vector=adc_vector, tim2_vector=tim2_vector
+                )[0]
+                self.assertEqual(report["result"], "fail")
+                self.assertFalse(report["ccm_vector_copy"]["valid"])
 
     def test_adc_entry_body_in_flash_fails(self):
         report = self.report("ADC_IN_FLASH")
@@ -154,7 +193,7 @@ class ArmElfTest(unittest.TestCase):
                 report = self.report(define)
                 self.assertEqual(report["result"], "fail")
                 self.assertTrue(report["adc_irq"]["vector_matches"])
-                adc_path = report["required_edges"][-1]
+                adc_path = report["required_edges"][2]
                 self.assertEqual(adc_path["from"], CHECK.ADC_IRQ_ENTRY)
                 self.assertTrue(adc_path["ccm_only"])
                 self.assertFalse(adc_path["present"])
@@ -211,56 +250,69 @@ class ArmElfTest(unittest.TestCase):
         self.assertTrue(any("未解析调用" in item for item in report["violations"]))
 
     def test_sram_address_without_executable_section_fails(self):
-        _, symbols, types, text, adc_vector = self.fixture()
+        _, symbols, types, text, adc_vector, tim2_vector = self.fixture()
         symbols = [
             replace(symbol, section=replace(symbol.section, flags=3))
             if symbol.name in CHECK.ROOTS
             else symbol
             for symbol in symbols
         ]
-        report = CHECK.analyze(symbols, types, text, adc_vector=adc_vector)[0]
+        report = CHECK.analyze(
+            symbols, types, text, adc_vector=adc_vector, tim2_vector=tim2_vector
+        )[0]
         self.assertEqual(report["result"], "fail")
         self.assertFalse(any(root["ccm_executable"] for root in report["roots"]))
 
     def test_root_function_must_fit_entirely_inside_sram(self):
-        _, symbols, types, text, adc_vector = self.fixture()
+        _, symbols, types, text, adc_vector, tim2_vector = self.fixture()
         symbols = [
             replace(symbol, size=CHECK.CCM_END - symbol.address + 2)
             if symbol.name == "G431_IO_OnSample"
             else symbol
             for symbol in symbols
         ]
-        report = CHECK.analyze(symbols, types, text, adc_vector=adc_vector)[0]
+        report = CHECK.analyze(
+            symbols, types, text, adc_vector=adc_vector, tim2_vector=tim2_vector
+        )[0]
         self.assertEqual(report["result"], "fail")
         self.assertFalse(report["roots"][1]["ccm_executable"])
 
     def test_truncated_ccm_copy_bounds_fails(self):
-        _, symbols, types, text, adc_vector = self.fixture()
+        _, symbols, types, text, adc_vector, tim2_vector = self.fixture()
         symbols = [
             replace(symbol, address=symbol.address - 4)
             if symbol.name == "_eccmfunc"
             else symbol
             for symbol in symbols
         ]
-        report = CHECK.analyze(symbols, types, text, adc_vector=adc_vector)[0]
+        report = CHECK.analyze(
+            symbols, types, text, adc_vector=adc_vector, tim2_vector=tim2_vector
+        )[0]
         self.assertEqual(report["result"], "fail")
         self.assertFalse(report["ccm_copy"]["valid"])
 
     def test_sram_overflowing_into_ccm_alias_fails(self):
-        _, symbols, types, text, adc_vector = self.fixture()
+        _, symbols, types, text, adc_vector, tim2_vector = self.fixture()
         overflow_section = CHECK.Section(".bss", 3, CHECK.RAM_START, 0, 23 * 1024)
         symbols = [*symbols, CHECK.Symbol("overflow_var", CHECK.RAM_START, 4, 1, overflow_section)]
-        report = CHECK.analyze(symbols, types, text, adc_vector=adc_vector)[0]
+        report = CHECK.analyze(
+            symbols, types, text, adc_vector=adc_vector, tim2_vector=tim2_vector
+        )[0]
         self.assertEqual(report["result"], "fail")
         self.assertTrue(any("CCM 别名区" in item for item in report["violations"]))
 
     def test_zero_sized_project_root_is_rejected(self):
-        _, symbols, types, text, adc_vector = self.fixture()
+        _, symbols, types, text, adc_vector, tim2_vector = self.fixture()
         symbols = [
             replace(symbol, size=0) if symbol.name in CHECK.ROOTS else symbol
             for symbol in symbols
         ]
-        self.assertEqual(CHECK.analyze(symbols, types, text, adc_vector=adc_vector)[0]["result"], "fail")
+        self.assertEqual(
+            CHECK.analyze(
+                symbols, types, text, adc_vector=adc_vector, tim2_vector=tim2_vector
+            )[0]["result"],
+            "fail",
+        )
 
     def test_production_probe_is_rejected_even_with_allow_flag(self):
         self.assertEqual(self.report("PROBE")["result"], "fail")
@@ -278,7 +330,7 @@ class ArmElfTest(unittest.TestCase):
     def test_cli_archives_sha_and_disassembly_on_success_and_failure(self):
         for defines, exit_code in (((), 0), (("OUTLINED=1",), 1)):
             with self.subTest(defines=defines):
-                elf, _, _, _, _ = self.fixture(*defines)
+                elf, _, _, _, _, _ = self.fixture(*defines)
                 output = elf.with_suffix(".reports")
                 result = subprocess.run(
                     [
@@ -310,34 +362,47 @@ class ArmElfTest(unittest.TestCase):
 
 class ParserRegressionTest(unittest.TestCase):
     def test_duplicate_local_runtime_functions_and_zero_sized_aliases_are_valid(self):
-        ccm = CHECK.Section(".ccmfunc", 7, CHECK.CCM_START, 0, 0x100)
+        ccmvec = CHECK.Section(".ccm_vector", 3, CHECK.CCM_START, 0, 0x100)
+        ccm = CHECK.Section(".ccmfunc", 7, CHECK.CCM_START + 0x100, 0, 0x100)
         abs_sec = CHECK.Section("*ABS*", 0, 0, 0, 0)
         flash = CHECK.Section(".text", 6, 0x08000000, 0, 0x100)
+        vec_flash = CHECK.Section(".isr_vector", 2, 0x08000000, 0, 0x100)
         symbols = [
-            CHECK.Symbol(name, CHECK.CCM_START + index * 0x10, 8, 2, ccm)
+            CHECK.Symbol(name, CHECK.CCM_START + 0x100 + index * 0x10, 8, 2, ccm)
             for index, name in enumerate(CHECK.ROOTS)
         ]
         symbols += [
             CHECK.Symbol("OUTLINED_FUNCTION_0", 0x08000000, 4, 2, flash),
             CHECK.Symbol("OUTLINED_FUNCTION_0", 0x08000010, 4, 2, flash),
             CHECK.Symbol("assembly_alias", 0x08000020, 0, 2, flash),
-            CHECK.Symbol(CHECK.ADC_IRQ_ENTRY, 0x10000030, 4, 2, ccm),
-            CHECK.Symbol("_sccmfunc", CHECK.CCM_START, 0, 0, ccm),
-            CHECK.Symbol("_eccmfunc", CHECK.CCM_START + 0x100, 0, 0, ccm),
+            CHECK.Symbol(CHECK.ADC_IRQ_ENTRY, 0x10000130, 4, 2, ccm),
+            CHECK.Symbol(CHECK.TIM2_IRQ_ENTRY, 0x10000140, 4, 2, ccm),
+            CHECK.Symbol(CHECK.TIM2_DEADLINE_HANDLER, 0x10000150, 4, 2, ccm),
+            CHECK.Symbol("g_pfnVectors", 0x08000000, 0x100, 1, vec_flash),
+            CHECK.Symbol("_sisr_vector", 0x08000000, 0, 0, vec_flash),
+            CHECK.Symbol("_eisr_vector", 0x08000100, 0, 0, vec_flash),
+            CHECK.Symbol("_sccmvec", CHECK.CCM_START, 0, 0, ccmvec),
+            CHECK.Symbol("_eccmvec", CHECK.CCM_START + 0x100, 0, 0, ccmvec),
+            CHECK.Symbol("_sccmfunc", CHECK.CCM_START + 0x100, 0, 0, ccm),
+            CHECK.Symbol("_eccmfunc", CHECK.CCM_START + 0x200, 0, 0, ccm),
             CHECK.Symbol("_siccmfunc", 0x08001000, 0, 0, abs_sec),
         ]
         text = """
-10000030 <ADC1_2_IRQHandler>:
-10000030: b.w 10000000 <G431_IO_HandleAdcIrq>
-10000000 <G431_IO_HandleAdcIrq>:
-10000000: bl 10000010 <G431_IO_OnSample>
-10000004: bx lr
-10000010 <G431_IO_OnSample>:
-10000010: bl 10000020 <G431_IO_CommitPwm>
-10000014: bx lr
-10000020 <G431_IO_CommitPwm>:
-10000020: bl 08000000 <OUTLINED_FUNCTION_0>
-10000024: bx lr
+10000130 <ADC1_2_IRQHandler>:
+10000130: b.w 10000100 <G431_IO_HandleAdcIrq>
+10000140 <TIM2_IRQHandler>:
+10000140: b.w 10000150 <G431_IO_HandleDeadlineIrq>
+10000150 <G431_IO_HandleDeadlineIrq>:
+10000150: bx lr
+10000100 <G431_IO_HandleAdcIrq>:
+10000100: bl 10000110 <G431_IO_OnSample>
+10000104: bx lr
+10000110 <G431_IO_OnSample>:
+10000110: bl 10000120 <G431_IO_CommitPwm>
+10000114: bx lr
+10000120 <G431_IO_CommitPwm>:
+10000120: bl 08000000 <OUTLINED_FUNCTION_0>
+10000124: bx lr
 08000000 <OUTLINED_FUNCTION_0>:
 08000000: b.w 08000010 <OUTLINED_FUNCTION_0>
 08000010 <OUTLINED_FUNCTION_0>:
@@ -346,17 +411,19 @@ class ParserRegressionTest(unittest.TestCase):
 08000020: bne 08000022 <assembly_alias+0x2>
 08000022: bx lr
 """
-        report = CHECK.analyze(symbols, ["Release"], text, adc_vector=0x10000031)[0]
+        report = CHECK.analyze(
+            symbols, ["Release"], text, adc_vector=0x10000131, tim2_vector=0x10000141
+        )[0]
         self.assertEqual(report["result"], "pass", report["violations"])
         # 跳到采样函数内部不能代替从该函数入口调用。
         skips_entry = text.replace(
-            "b.w 10000000 <G431_IO_HandleAdcIrq>",
-            "b.w 10000002 <G431_IO_HandleAdcIrq+0x2>",
+            "b.w 10000100 <G431_IO_HandleAdcIrq>",
+            "b.w 10000102 <G431_IO_HandleAdcIrq+0x2>",
         )
         report = CHECK.analyze(
-            symbols, ["Release"], skips_entry, adc_vector=0x10000031
+            symbols, ["Release"], skips_entry, adc_vector=0x10000131, tim2_vector=0x10000141
         )[0]
-        self.assertFalse(report["required_edges"][-1]["present"])
+        self.assertFalse(report["required_edges"][2]["present"])
 
     def test_unknown_veneer_target_cannot_be_accepted_from_its_ram_address(self):
         with self.assertRaises(CHECK.CheckError):
@@ -373,33 +440,46 @@ class ParserRegressionTest(unittest.TestCase):
                 CHECK.read_elf(data)
 
     def test_inter_function_padding_after_symbol_size_is_ignored(self):
-        ccm = CHECK.Section(".ccmfunc", 7, CHECK.CCM_START, 0, 0x100)
+        ccmvec = CHECK.Section(".ccm_vector", 3, CHECK.CCM_START, 0, 0x100)
+        ccm = CHECK.Section(".ccmfunc", 7, CHECK.CCM_START + 0x100, 0, 0x100)
         abs_sec = CHECK.Section("*ABS*", 0, 0, 0, 0)
         flash = CHECK.Section(".text", 6, 0x08000000, 0, 0x100)
+        vec_flash = CHECK.Section(".isr_vector", 2, 0x08000000, 0, 0x100)
         symbols = [
-            CHECK.Symbol(name, CHECK.CCM_START + index * 0x10, 8, 2, ccm)
+            CHECK.Symbol(name, CHECK.CCM_START + 0x100 + index * 0x10, 8, 2, ccm)
             for index, name in enumerate(CHECK.ROOTS)
         ]
         symbols += [
-            CHECK.Symbol(CHECK.ADC_IRQ_ENTRY, 0x10000030, 4, 2, ccm),
-            CHECK.Symbol("_sccmfunc", CHECK.CCM_START, 0, 0, ccm),
-            CHECK.Symbol("_eccmfunc", CHECK.CCM_START + 0x100, 0, 0, ccm),
+            CHECK.Symbol(CHECK.ADC_IRQ_ENTRY, 0x10000130, 4, 2, ccm),
+            CHECK.Symbol(CHECK.TIM2_IRQ_ENTRY, 0x10000140, 4, 2, ccm),
+            CHECK.Symbol(CHECK.TIM2_DEADLINE_HANDLER, 0x10000150, 4, 2, ccm),
+            CHECK.Symbol("g_pfnVectors", 0x08000000, 0x100, 1, vec_flash),
+            CHECK.Symbol("_sisr_vector", 0x08000000, 0, 0, vec_flash),
+            CHECK.Symbol("_eisr_vector", 0x08000100, 0, 0, vec_flash),
+            CHECK.Symbol("_sccmvec", CHECK.CCM_START, 0, 0, ccmvec),
+            CHECK.Symbol("_eccmvec", CHECK.CCM_START + 0x100, 0, 0, ccmvec),
+            CHECK.Symbol("_sccmfunc", CHECK.CCM_START + 0x100, 0, 0, ccm),
+            CHECK.Symbol("_eccmfunc", CHECK.CCM_START + 0x200, 0, 0, ccm),
             CHECK.Symbol("_siccmfunc", 0x08001000, 0, 0, abs_sec),
             CHECK.Symbol("PrevFunc", 0x08000000, 0x1C, 2, flash),
             CHECK.Symbol("LatchFault", 0x08000040, 6, 2, flash),
         ]
         text = """
-10000030 <ADC1_2_IRQHandler>:
-10000030: b.w 10000000 <G431_IO_HandleAdcIrq>
-10000000 <G431_IO_HandleAdcIrq>:
-10000000: bl 10000010 <G431_IO_OnSample>
-10000004: bx lr
-10000010 <G431_IO_OnSample>:
-10000010: bl 10000020 <G431_IO_CommitPwm>
-10000014: bx lr
-10000020 <G431_IO_CommitPwm>:
-10000020: bl 08000040 <LatchFault>
-10000024: bx lr
+10000130 <ADC1_2_IRQHandler>:
+10000130: b.w 10000100 <G431_IO_HandleAdcIrq>
+10000140 <TIM2_IRQHandler>:
+10000140: b.w 10000150 <G431_IO_HandleDeadlineIrq>
+10000150 <G431_IO_HandleDeadlineIrq>:
+10000150: bx lr
+10000100 <G431_IO_HandleAdcIrq>:
+10000100: bl 10000110 <G431_IO_OnSample>
+10000104: bx lr
+10000110 <G431_IO_OnSample>:
+10000110: bl 10000120 <G431_IO_CommitPwm>
+10000114: bx lr
+10000120 <G431_IO_CommitPwm>:
+10000120: bl 08000040 <LatchFault>
+10000124: bx lr
 08000000 <PrevFunc>:
 08000000: bx lr
 08000040 <LatchFault>:
@@ -407,7 +487,9 @@ class ParserRegressionTest(unittest.TestCase):
 08000044: bx lr
 08000046: bmi 0800001c <PrevFunc+0x1c>
 """
-        report = CHECK.analyze(symbols, ["Release"], text, adc_vector=0x10000031)[0]
+        report = CHECK.analyze(
+            symbols, ["Release"], text, adc_vector=0x10000131, tim2_vector=0x10000141
+        )[0]
         self.assertEqual(report["result"], "pass", report["violations"])
         self.assertEqual(report["violations"], [])
 
@@ -416,7 +498,7 @@ class ParserRegressionTest(unittest.TestCase):
             "08000042: bmi 0800001c <PrevFunc+0x1c>",
         )
         fail_report = CHECK.analyze(
-            symbols, ["Release"], inside_symbol, adc_vector=0x10000031
+            symbols, ["Release"], inside_symbol, adc_vector=0x10000131, tim2_vector=0x10000141
         )[0]
         self.assertEqual(fail_report["result"], "fail")
         self.assertTrue(any("未解析调用" in item for item in fail_report["violations"]))
