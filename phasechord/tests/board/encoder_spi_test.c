@@ -7,6 +7,8 @@
 
 #include <assert.h>
 #include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 #include "board/critical.h"
 #include "board/pwm_timing.h"
@@ -393,6 +395,11 @@ int main(void) {
   board_irq_priorities[DMA2_Channel4_IRQn] = UINT_MAX;
   board_irq_priorities[DMA2_Channel5_IRQn] = UINT_MAX;
   EncoderSpi_Init();
+  /* Windows CRT 断言可能等待对话框，初始化回归直接报告失败以便无人值守。 */
+  if (((board_encoder_cs.OSPEEDR >> 8u) & 3u) != GPIO_SPEED_FREQ_HIGH) {
+    fprintf(stderr, "encoder CS must use high-speed GPIO\n");
+    return EXIT_FAILURE;
+  }
   assert(board_irq_priorities[ADC1_2_IRQn] == G431_ADC_IRQ_PRIORITY);
   assert(board_irq_priorities[SPI1_IRQn] == G431_ENCODER_IRQ_PRIORITY);
   assert(board_irq_priorities[TIM3_IRQn] == G431_ENCODER_IRQ_PRIORITY);

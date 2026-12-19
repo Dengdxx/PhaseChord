@@ -85,6 +85,8 @@ RCR 初始化依据 [RM0440 Rev 9 §29.3.3、§29.3.5](https://www.st.com/resour
 
 20 kHz 下两个采样沿相隔 50 µs，预取的可用时间从本拍请求算到下一采样沿。170 MHz、SPI /16 的时钟为 10.625 MHz，每包读取两个 16 位字。片选建立、单字移位、片选保持及包内高电平间隔分别使用 26、256、12 和 20 个 TIM2 ticks。
 
+`EncoderSpi_Init()` 将 PC4 片选配置为 `GPIO_SPEED_FREQ_HIGH`，SPI1 的 PA5/PA6/PA7 也使用 `HIGH`。GPIO 档位不能证明实际边沿或有效脉宽；须在 PC4 实测 12 ticks 保持窗口及硬件链两帧间 36 ticks 高电平窗口，并核对负载下的 SCK/MOSI 时序。此前偶校验重读记录没有独立波形证据，不能仅据 GPIO 配置归因。[编码器初始化](../phasechord/src/board/encoder_spi.c)、[SPI1 引脚](../phasechord/Core/Src/spi.c)、[实板测量](hardware-validation.md#p1-电流采样与编码器)
+
 | 取数范围 | 硬件计数下限 | 时间下限 |
 | --- | --- | --- |
 | 两字完整包（`TIM3+DMA2` 硬件链） | `2 × (26 + 256 + 72 + 12) + 36 = 768` ticks | 4.52 µs |

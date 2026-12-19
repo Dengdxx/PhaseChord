@@ -293,11 +293,12 @@ PHASECHORD_COLD_FLASH static void FailTransport(
 /* 初始化只在启动时执行；保留函数边界，便于独立核对 DMA/定时器的真实配置序列。
  */
 __attribute__((noinline)) void EncoderSpi_Init(void) {
-  /* 片选翻转频率低，使用低速输出；建立时间包含边沿传播余量。 */
+  /* SPI /16 的短保持与帧间高电平窗口需要快速边沿，实际有效脉宽须在 PC4 实测。
+   */
   GPIO_InitTypeDef gpio = {.Pin = ENCODER_CS_Pin,
                            .Mode = GPIO_MODE_OUTPUT_PP,
                            .Pull = GPIO_NOPULL,
-                           .Speed = GPIO_SPEED_FREQ_LOW};
+                           .Speed = GPIO_SPEED_FREQ_HIGH};
   HAL_GPIO_WritePin(ENCODER_CS_GPIO_Port, ENCODER_CS_Pin, GPIO_PIN_SET);
   HAL_GPIO_Init(ENCODER_CS_GPIO_Port, &gpio);
   /* 初始化时尚无事务；驱动固定协议时钟，复位缓存也沿用相同分频。 */

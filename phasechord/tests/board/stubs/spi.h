@@ -67,6 +67,7 @@ extern IRQn_Type board_pending_irq;
 #define GPIO_MODE_OUTPUT_PP 0u
 #define GPIO_NOPULL 0u
 #define GPIO_SPEED_FREQ_LOW 0u
+#define GPIO_SPEED_FREQ_HIGH 2u
 #define GPIO_PIN_SET 1u
 #define __DMB() ((void)0)
 #define __HAL_RCC_TIM3_CLK_ENABLE() ((void)0)
@@ -85,8 +86,12 @@ typedef struct {
 extern SPI_HandleTypeDef hspi1;
 
 static inline void HAL_GPIO_Init(GPIO_TypeDef* gpio, GPIO_InitTypeDef* init) {
-  (void)gpio;
-  (void)init;
+  for (unsigned pin = 0; pin < 16; ++pin) {
+    if (init->Pin & (1u << pin)) {
+      const unsigned shift = 2u * pin;
+      gpio->OSPEEDR = (gpio->OSPEEDR & ~(3u << shift)) | (init->Speed << shift);
+    }
+  }
 }
 
 static inline void HAL_GPIO_WritePin(GPIO_TypeDef* gpio, uint32_t pin,
