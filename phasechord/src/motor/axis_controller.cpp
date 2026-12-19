@@ -626,14 +626,24 @@ void AxisController::Position::Advance(float turns) {
   fraction = value - integer;
   roundoff += value - (fraction + integer);
 }
+namespace {
+#if defined(__arm__)
+// 超过 32 位整圈差才走 64 位转浮点，阻止 LLVM 投机调用 Flash 中的
+// __aeabi_ul2f。
+__attribute__((noinline))
+#endif
+float Int64ToFloatCold(std::int64_t delta) {
+  return static_cast<float>(delta);
+}
+}  // namespace
+
 // 返回 this - other，单位为圈；整圈部分先做整数差，避免大位置处的 float 精度损失。
 float AxisController::Position::Difference(const Position& other) const {
   const auto delta = whole - other.whole;
-  const bool fits_int32 = delta >= std::numeric_limits<std::int32_t>::min() &&
-                          delta <= std::numeric_limits<std::int32_t>::max();
   const float whole_turns =
-      fits_int32 ? static_cast<float>(static_cast<std::int32_t>(delta))
-                 : static_cast<float>(delta);
+      static_cast<std::int64_t>(static_cast<std::int32_t>(delta)) == delta
+          ? static_cast<float>(static_cast<std::int32_t>(delta))
+          : Int64ToFloatCold(delta);
   return whole_turns + (fraction - other.fraction);
 }
 // 把估计器结果转成用于轨迹运算的 Position；调用前需确认 position.valid。
@@ -664,6 +674,10 @@ bool AxisController::PositionFilterEnabled() const {
          config_.position_filter_hz > 0.0f;
 }
 
+// 保持独立栈帧，避免 4.5 KB 规划逻辑内联进 StepPositionOuter。
+#if defined(__arm__)
+__attribute__((noinline))
+#endif
 void AxisController::UpdateReference(float dt) {
   if (ref_curve_.active()) {
     const float previous_velocity = status_.reference_velocity_turns_s;
@@ -766,16 +780,25 @@ void AxisController::UpdateReference(float dt) {
       accel > 0.0f ? (next_velocity - previous_velocity) / dt : 0.0f;
 }
 
-bool AxisController::FollowingError(float dt) {
-  // 跟随误差取实测减规划；门限为零时跳过该项，following_timeout_ms 为零时整体关闭。
+void AxisController::UpdateFollowingTelemetry() {
+  constexpr float kInvTwoPi = 1.0f / kTwoPi;
   status_.following_position_error_turns =
       status_.state == AxisState::kImpedance
           ? status_.referenced_position_turns -
-                impedance_target_.position_rad / kTwoPi
+                impedance_target_.position_rad * kInvTwoPi
       : direct_velocity_ ? 0.0f
                          : MeasuredPosition().Difference(target_);
   status_.following_velocity_error_turns_s =
-    status_.position.velocity_turns_s - status_.reference_velocity_turns_s;
+      status_.position.velocity_turns_s - status_.reference_velocity_turns_s;
+}
+
+#if defined(__arm__)
+__attribute__((noinline))
+#endif
+bool AxisController::FollowingError(float dt) {
+  // 跟随误差取实测减规划；门限为零时跳过该项，following_timeout_ms
+  // 为零时整体关闭。
+  UpdateFollowingTelemetry();
   if (config_.following_timeout_ms == 0) { return false; }
   const bool position_exceeded = config_.following_position_turns > 0.0f &&
     std::abs(status_.following_position_error_turns) > config_.following_position_turns;
@@ -1392,6 +1415,9 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
   return true;
 }
 
+#if defined(__arm__)
+__attribute__((noinline))
+#endif
 void AxisController::Trip(AxisFault fault, const G431_Snapshot& s) {
   if (status_.state == AxisState::kFault) {
     return;
@@ -1677,8 +1703,10 @@ AxisOutput AxisController::StepCalibration(const G431_Snapshot& s,
   }
 #if PHASECHORD_DEFER_POSITION_OUTER
   // 跟随保护仍在原有外环节拍、提交前检查当前已发布的参考。规划只在提交成功后推进。
+  // 未启用跟随超时保护时跳过提交前的 Flash 调用，仅在后置外环更新遥测。
   if ((status_.state == AxisState::kPosition ||
        status_.state == AxisState::kImpedance) &&
+      config_.following_timeout_ms != 0 &&
       outer_phase_ + dt >= Servo::kPositionPeriodS &&
       FollowingError(outer_elapsed_ + dt)) {
     Trip(AxisFault::kFollowingError, s);
@@ -1712,10 +1740,11 @@ AxisOutput AxisController::StepCalibration(const G431_Snapshot& s,
   const bool audio_allowed = status_.state == AxisState::kCurrent ||
                              status_.state == AxisState::kPosition ||
                              status_.state == AxisState::kTone;
+  bool audio_active = false;
   const float tone_v = audio_allowed ? tone_.Step() : 0.0f;
-  const float stream_v = audio_allowed ? audio_.Step() : 0.0f;
+  const float stream_v = audio_allowed ? audio_.Step(&audio_active) : 0.0f;
   status_.tone_active = tone_.active();
-  status_.audio_active = audio_.active();
+  status_.audio_active = audio_active;
   if (status_.state == AxisState::kTone && !status_.tone_active &&
       !status_.audio_active) {
     // 空闲发声的最后一个通道和流通道均已释放完，本拍输出为零，直接关桥。
@@ -1724,8 +1753,9 @@ AxisOutput AxisController::StepCalibration(const G431_Snapshot& s,
     out.disable = true;
     return out;
   }
-  const float inj_q_v = tone_v + (audio_.d_axis() ? 0.0f : stream_v);
-  const float inj_d_v = audio_.d_axis() ? stream_v : 0.0f;
+  const bool audio_d = audio_active && audio_.d_axis();
+  const float inj_q_v = tone_v + (audio_d ? 0.0f : stream_v);
+  const float inj_d_v = audio_d ? stream_v : 0.0f;
 #else
   constexpr float inj_q_v = 0.0f;
   constexpr float inj_d_v = 0.0f;
@@ -1768,7 +1798,25 @@ bool AxisController::AdvanceAfterPwmCommit(const G431_Snapshot& s,
       return false;
     }
     if (s.pwm_enabled) {
-      return StepPositionOuter(s, s.pwm_dt);
+      const float dt = s.pwm_dt;
+      const bool position = status_.state == AxisState::kPosition;
+      const bool shaped_reference =
+          TrajectoryEnabled() || PositionFilterEnabled() || ref_curve_.active();
+      const bool per_tick_reference =
+          position && !shaped_reference && !tracking_move_ &&
+          velocity_target_ != 0.0f &&
+          (!direct_velocity_ || SoftTravelEnabled());
+      if (outer_phase_ + dt < Servo::kPositionPeriodS && !per_tick_reference) {
+        if (position && !shaped_reference) {
+          status_.reference_velocity_turns_s =
+              direct_velocity_ ? velocity_target_ : 0.0f;
+          status_.reference_acceleration_turns_s2 = 0.0f;
+        }
+        outer_elapsed_ += dt;
+        outer_phase_ += dt;
+        return true;
+      }
+      return StepPositionOuter(s, dt);
     }
   }
 #else
@@ -1778,6 +1826,23 @@ bool AxisController::AdvanceAfterPwmCommit(const G431_Snapshot& s,
   return true;
 }
 
+// 在线切换 ref ff 时经 80 ms
+// 线性斜坡过渡前馈比例，避免速度/力矩阶跃冲击电流环。
+#if defined(__arm__)
+__attribute__((noinline))
+#endif
+float AxisController::StepRefCurveFeedforward(float dt) {
+  constexpr float kInvFeedforwardRampS = 1.0f / 0.08f;
+  const float target_ff = ref_curve_feedforward_ ? 1.0f : 0.0f;
+  const float step = dt * kInvFeedforwardRampS;
+  if (ref_curve_ff_scale_ < target_ff) {
+    ref_curve_ff_scale_ = std::min(target_ff, ref_curve_ff_scale_ + step);
+  } else if (ref_curve_ff_scale_ > target_ff) {
+    ref_curve_ff_scale_ = std::max(target_ff, ref_curve_ff_scale_ - step);
+  }
+  return ref_curve_ff_scale_;
+}
+
 // 将外环保持在独立栈帧，避免纯电流模式为位置计算占用寄存器和栈。
 #if defined(__arm__)
 __attribute__((noinline))
@@ -1785,17 +1850,32 @@ __attribute__((noinline))
 bool AxisController::StepPositionOuter(const G431_Snapshot& s, float dt) {
   const bool position = status_.state == AxisState::kPosition;
   const bool impedance = status_.state == AxisState::kImpedance;
-  // 无轨迹、二阶滤波与参考曲线时每拍推进规划；否则在 1 kHz 外环节拍上推进。
   const bool shaped_reference =
       TrajectoryEnabled() || PositionFilterEnabled() || ref_curve_.active();
-  if (position && !shaped_reference) {
+  const bool per_tick_reference = position && !shaped_reference &&
+                                  !tracking_move_ && velocity_target_ != 0.0f &&
+                                  (!direct_velocity_ || SoftTravelEnabled());
+#if PHASECHORD_DEFER_POSITION_OUTER
+  // 未启用跟随超时保护时，在此用更新前参考刷新遥测，与提交前语义一致。
+  if ((position || impedance) && config_.following_timeout_ms == 0 &&
+      outer_phase_ + dt >= Servo::kPositionPeriodS) {
+    UpdateFollowingTelemetry();
+  }
+#endif
+  if (per_tick_reference) {
     UpdateReference(dt);
   }
   outer_elapsed_ += dt;
   outer_phase_ += dt;
   if (outer_phase_ >= Servo::kPositionPeriodS) {
-    if (position && shaped_reference) {
-      UpdateReference(outer_elapsed_);
+    if (position && !per_tick_reference) {
+      if (!shaped_reference) {
+        status_.reference_velocity_turns_s =
+            direct_velocity_ ? velocity_target_ : 0.0f;
+        status_.reference_acceleration_turns_s2 = 0.0f;
+      } else {
+        UpdateReference(outer_elapsed_);
+      }
     }
 #if !PHASECHORD_DEFER_POSITION_OUTER
     // 位置和阻抗模式按外环节拍检查跟随误差，超时即锁存停机。
@@ -1819,18 +1899,8 @@ bool AxisController::StepPositionOuter(const G431_Snapshot& s, float dt) {
               : !direct_velocity_;
       // 在线切换 ref ff 时经 80 ms
       // 线性斜坡过渡前馈比例，避免速度/力矩阶跃冲击电流环。
-      float ff_scale = 1.0f;
-      if (ref_curve_.active()) {
-        constexpr float kFeedforwardRampS = 0.08f;
-        const float target_ff = ref_curve_feedforward_ ? 1.0f : 0.0f;
-        const float step = outer_elapsed_ / kFeedforwardRampS;
-        if (ref_curve_ff_scale_ < target_ff) {
-          ref_curve_ff_scale_ = std::min(target_ff, ref_curve_ff_scale_ + step);
-        } else if (ref_curve_ff_scale_ > target_ff) {
-          ref_curve_ff_scale_ = std::max(target_ff, ref_curve_ff_scale_ - step);
-        }
-        ff_scale = ref_curve_ff_scale_;
-      }
+      const float ff_scale =
+          ref_curve_.active() ? StepRefCurveFeedforward(outer_elapsed_) : 1.0f;
       accepted = servo_.StepOuter(
           {direct_velocity_ ? 0.0f : MeasuredPosition().Difference(target_),
            status_.position.velocity_turns_s,

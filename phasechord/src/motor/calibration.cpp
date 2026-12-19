@@ -782,6 +782,9 @@ CalibrationAction Calibration::StepCogging(const CalibrationInput& input) {
   }
 }
 
+#if defined(__arm__)
+__attribute__((noinline))
+#endif
 void Calibration::StepCoggingLearning(float fractional_turns,
                                       float measured_velocity_turns_s,
                                       float outer_iq_a, float dt_s) {

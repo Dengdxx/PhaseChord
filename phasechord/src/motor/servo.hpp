@@ -224,6 +224,9 @@ class Servo {
       IqVoltageLimit::kNone;  // 上一拍受限的 Iq 调节方向。
   float min_iq_a_;  // 含齿槽补偿的 Iq 限幅，A。
   float max_iq_a_;
+  // 构造时预计算的倒数，减少 1 kHz 外环和阻抗律中的浮点除法。
+  float inv_kt_;
+  float inv_friction_blend_;
 #if PHASECHORD_CACHE_MODULATION
   // 配置随对象固定；母线输入变化时重算，不依赖积分或模式状态。
   float modulation_bus_v_ = 0.0f;

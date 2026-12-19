@@ -194,11 +194,18 @@ class AudioStreamPlayer {
 #if defined(__arm__)
   [[gnu::always_inline]]
 #endif
-  float Step() {
+  float Step(bool* active_out = nullptr) {
     if (!active_.load(std::memory_order_acquire)) {
+      if (active_out) {
+        *active_out = false;
+      }
       return 0.0f;
     }
-    return StepActive();
+    const float sample = StepActive();
+    if (active_out) {
+      *active_out = active_.load(std::memory_order_acquire);
+    }
+    return sample;
   }
 
  private:

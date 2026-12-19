@@ -334,6 +334,8 @@ class AxisController {
   float TrajectoryDecel() const;
   bool PositionFilterEnabled() const;
   void UpdateReference(float dt);
+  float StepRefCurveFeedforward(float dt);
+  void UpdateFollowingTelemetry();
   bool FollowingError(float dt);
   void UpdateCurrentLimits();
   AxisOutput StepOpenLoop(const G431_Snapshot& sample, SinCosFunction sincos,

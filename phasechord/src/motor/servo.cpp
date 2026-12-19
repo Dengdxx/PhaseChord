@@ -89,8 +89,16 @@ ServoCurrentGains ServoCurrentGains::FromBandwidthHz(
 }
 
 Servo::Servo(const ServoConfig& config)
-    : config_(config), config_valid_(ValidConfig(config)),
-      min_iq_a_(-config.max_current_a), max_iq_a_(config.max_current_a) {}
+    : config_(config),
+      config_valid_(ValidConfig(config)),
+      min_iq_a_(-config.max_current_a),
+      max_iq_a_(config.max_current_a),
+      inv_kt_(config.torque_constant_nm_per_a > 0.0f
+                  ? 1.0f / config.torque_constant_nm_per_a
+                  : 0.0f),
+      inv_friction_blend_(config.friction_blend_turns_s > 0.0f
+                              ? 1.0f / config.friction_blend_turns_s
+                              : 0.0f) {}
 
 void Servo::SetMode(ServoMode mode) {
   if (mode != mode_) {
@@ -99,6 +107,9 @@ void Servo::SetMode(ServoMode mode) {
   }
 }
 
+#if defined(__arm__)
+__attribute__((noinline))
+#endif
 void Servo::Reset() {
   d_integral_v_ = 0.0f;
   q_integral_v_ = 0.0f;
@@ -173,15 +184,19 @@ bool Servo::StepOuter(const ServoPositionInput& input, float dt_s) {
   float friction_nm = 0.0f;
   float inertia_nm = 0.0f;
   if (ff_scale > 0.0f) {
-    const float friction_blend = std::clamp(
-        input.desired_velocity_turns_s / config_.friction_blend_turns_s, -1.0f,
-        1.0f);
-    friction_nm = ff_scale * friction_blend *
-                  (friction_blend >= 0.0f ? config_.friction_positive_nm
-                                          : config_.friction_negative_nm);
-    // 机械加速度乘 2π 从 turn/s² 换成 rad/s²，再乘惯量得到前馈力矩。
-    inertia_nm = ff_scale * config_.inertia_kg_m2 * kTwoPi *
-                 input.desired_acceleration_turns_s2;
+    if (config_.friction_positive_nm != 0.0f ||
+        config_.friction_negative_nm != 0.0f) {
+      const float friction_blend = std::clamp(
+          input.desired_velocity_turns_s * inv_friction_blend_, -1.0f, 1.0f);
+      friction_nm = ff_scale * friction_blend *
+                    (friction_blend >= 0.0f ? config_.friction_positive_nm
+                                            : config_.friction_negative_nm);
+    }
+    if (config_.inertia_kg_m2 != 0.0f) {
+      // 机械加速度乘 2π 从 turn/s² 换成 rad/s²，再乘惯量得到前馈力矩。
+      inertia_nm = ff_scale * config_.inertia_kg_m2 * kTwoPi *
+                   input.desired_acceleration_turns_s2;
+    }
   }
   const float feedforward_nm =
       input.feedforward_torque_nm + friction_nm + inertia_nm;
@@ -214,11 +229,14 @@ bool Servo::StepOuter(const ServoPositionInput& input, float dt_s) {
   // 力矩先在 ±max_torque 内限幅，再按 dq 电流基准的 Kt 换算为 Iq。
   const float torque_nm =
       feedforward_nm - (proportional_nm + outer_integral_nm_);
-  position_iq_a_ = std::clamp(torque_nm, -max_torque, max_torque) / kt;
+  position_iq_a_ = std::clamp(torque_nm, -max_torque, max_torque) * inv_kt_;
   outer_velocity_target_turns_s_ = velocity_target;
   return true;
 }
 
+#if defined(__arm__)
+__attribute__((noinline))
+#endif
 bool Servo::StepImpedance(const ServoImpedanceInput& input) {
   const float kt = config_.torque_constant_nm_per_a;
   if (!config_valid_ || mode_ != ServoMode::kImpedance || !(kt > 0.0f)) {
@@ -239,7 +257,8 @@ bool Servo::StepImpedance(const ServoImpedanceInput& input) {
           (input.desired_velocity_rad_s - input.measured_velocity_rad_s) +
       input.feedforward_torque_nm;
   position_iq_a_ =
-      std::clamp(torque_nm, -config_.max_torque_nm, config_.max_torque_nm) / kt;
+      std::clamp(torque_nm, -config_.max_torque_nm, config_.max_torque_nm) *
+      inv_kt_;
   return true;
 }
 
