@@ -181,6 +181,7 @@ PcDialog {
                                             Layout.fillWidth: true
                                         }
                                         Text {
+                                            objectName: "readinessStatusHeader"
                                             text: "状态"
                                             color: root.theme.mutedText
                                             font.pixelSize: 12
@@ -229,7 +230,9 @@ PcDialog {
                                             }
 
                                             RowLayout {
+                                                objectName: "readinessStatusCell"
                                                 Layout.preferredWidth: 112
+                                                Layout.fillWidth: false
                                                 spacing: 7
 
                                                 Rectangle {

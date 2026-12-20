@@ -69,6 +69,14 @@ QQuickItem* FindVisualItem(QQuickItem* parent, const QString& name) {
   return nullptr;
 }
 
+void CollectVisualItems(QQuickItem* parent, const QString& name,
+                        QList<QQuickItem*>& out) {
+  if (!parent) return;
+  if (parent->objectName() == name) out.append(parent);
+  for (QQuickItem* child : parent->childItems())
+    CollectVisualItems(child, name, out);
+}
+
 QQuickItem* Item(QQuickWindow& win, const QString& name) {
   auto* item = FindVisualItem(win.contentItem(), name);
   if (!item && win.contentItem()) {
@@ -206,6 +214,18 @@ void CheckDeviceRefresh(WorkbenchApp& workbench, QQuickWindow& window) {
       raw->isVisible() && contents()["ready"].toObject().size() == 9 &&
           contents()["ready"].toObject().contains("tone"),
       "opening raw readback exposes all nine readiness replies including tone");
+  {
+    auto* header = Item(window, u"readinessStatusHeader"_s);
+    QList<QQuickItem*> cells;
+    CollectVisualItems(window.contentItem(), u"readinessStatusCell"_s, cells);
+    const qreal headerX = header->mapToScene(QPointF()).x();
+    bool aligned = cells.size() >= 2;
+    for (auto* cell : cells)
+      aligned =
+          aligned && std::abs(cell->mapToScene(QPointF()).x() - headerX) < 0.5;
+    RequireRecovery(
+        aligned, "readiness status column aligns with its header in every row");
+  }
   rawUpdates = 0;
   timer.restart();
   workbench.session().setSimulatedEmergencyStop(true);
