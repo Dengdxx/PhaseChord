@@ -1447,12 +1447,14 @@ Item {
 
                         RowLayout {
                             Layout.fillWidth: true
+                            Layout.preferredWidth: 1
                             Text { text: "电流裕量"; color: root.theme.mutedText; font.pixelSize: 11 }
                             Item { Layout.fillWidth: true }
                             Text { text: root.viewModel.iqMeterText; color: root.theme.panelText; font.family: "Consolas"; font.pixelSize: 11 }
                         }
                         RowLayout {
                             Layout.fillWidth: true
+                            Layout.preferredWidth: 1
                             Text { text: root.viewModel.auxMeterLabel; color: root.theme.mutedText; font.pixelSize: 11 }
                             Item { Layout.fillWidth: true }
                             Text { text: root.viewModel.auxMeterText; color: root.theme.panelText; font.family: "Consolas"; font.pixelSize: 11 }
@@ -1461,6 +1463,7 @@ Item {
                             objectName: "spinIqMeter"
                             theme: root.theme
                             Layout.fillWidth: true
+                            Layout.preferredWidth: 1
                             value: root.viewModel.iqMeterRatio
                             level: root.viewModel.iqMeterLevel
                         }
@@ -1468,6 +1471,7 @@ Item {
                             objectName: "spinAuxMeter"
                             theme: root.theme
                             Layout.fillWidth: true
+                            Layout.preferredWidth: 1
                             value: root.viewModel.auxMeterRatio
                             level: root.viewModel.auxMeterLevel
                         }
@@ -1782,29 +1786,37 @@ Item {
                     rowSpacing: 8
 
                     PcKpiCard {
+                        objectName: "spinKpiCard"
                         theme: root.theme
                         Layout.fillWidth: true
+                        Layout.preferredWidth: 1
                         label: "电流 Iq"
                         valueText: root.viewModel.kpiVal0
                         subText: root.viewModel.kpiSub0
                     }
                     PcKpiCard {
+                        objectName: "spinKpiCard"
                         theme: root.theme
                         Layout.fillWidth: true
+                        Layout.preferredWidth: 1
                         label: "转速"
                         valueText: root.viewModel.kpiVal1
                         subText: root.viewModel.kpiSub1
                     }
                     PcKpiCard {
+                        objectName: "spinKpiCard"
                         theme: root.theme
                         Layout.fillWidth: true
+                        Layout.preferredWidth: 1
                         label: "位置"
                         valueText: root.viewModel.kpiVal2
                         subText: root.viewModel.kpiSub2
                     }
                     PcKpiCard {
+                        objectName: "spinKpiCard"
                         theme: root.theme
                         Layout.fillWidth: true
+                        Layout.preferredWidth: 1
                         label: "输出与计时"
                         valueText: root.viewModel.kpiVal3
                         subText: root.viewModel.kpiSub3

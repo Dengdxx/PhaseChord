@@ -226,6 +226,18 @@ void CheckDeviceRefresh(WorkbenchApp& workbench, QQuickWindow& window) {
     RequireRecovery(
         aligned, "readiness status column aligns with its header in every row");
   }
+  {
+    QList<QQuickItem*> cells;
+    CollectVisualItems(window.contentItem(), u"deviceSummaryCell"_s, cells);
+    bool equal = cells.size() == 4;
+    if (equal) {
+      const qreal refW = cells.first()->width();
+      for (auto* cell : cells)
+        equal = equal && std::abs(cell->width() - refW) < 1.5;
+    }
+    RequireRecovery(equal,
+                    "device status summary columns share the strip equally");
+  }
   rawUpdates = 0;
   timer.restart();
   workbench.session().setSimulatedEmergencyStop(true);
@@ -722,6 +734,23 @@ void CheckCalibrationPage(WorkbenchApp& workbench, QQuickWindow& window,
   RequireRecovery(saved == workbench.session().simulatedSnapshot(),
                   "simulated reboot restores the entire saved snapshot");
   ClickItem(window, Item(window, u"guideTabSpin"_s));
+  {
+    SettleEvents();
+    QList<QQuickItem*> cards;
+    CollectVisualItems(window.contentItem(), u"spinKpiCard"_s, cards);
+    bool equal = cards.size() == 4;
+    if (equal) {
+      const qreal refW = cards.first()->width();
+      for (auto* card : cards)
+        equal = equal && std::abs(card->width() - refW) < 1.5;
+    }
+    RequireRecovery(equal, "spin KPI cards share the bar equally");
+    auto* iqMeter = Item(window, u"spinIqMeter"_s);
+    auto* auxMeter = Item(window, u"spinAuxMeter"_s);
+    RequireRecovery(iqMeter->isVisible() && auxMeter->isVisible() &&
+                        std::abs(iqMeter->width() - auxMeter->width()) < 1.5,
+                    "spin margin meters share the row equally");
+  }
   {
     auto* spinSave = Item(window, u"spinSaveFlash"_s);
     RequireRecovery(spinSave && spinSave->isEnabled(),

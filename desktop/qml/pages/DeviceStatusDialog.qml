@@ -61,7 +61,9 @@ PcDialog {
                         spacing: 14
 
                         ColumnLayout {
+                            objectName: "deviceSummaryCell"
                             Layout.fillWidth: true
+                            Layout.preferredWidth: 1
                             spacing: 3
                             Text {
                                 text: "动作已就绪"
@@ -81,7 +83,9 @@ PcDialog {
                         Rectangle { implicitWidth: 1; implicitHeight: 34; color: root.theme.divider }
 
                         ColumnLayout {
+                            objectName: "deviceSummaryCell"
                             Layout.fillWidth: true
+                            Layout.preferredWidth: 1
                             spacing: 3
                             Text {
                                 text: "轴状态"
@@ -101,7 +105,9 @@ PcDialog {
                         Rectangle { implicitWidth: 1; implicitHeight: 34; color: root.theme.divider }
 
                         ColumnLayout {
+                            objectName: "deviceSummaryCell"
                             Layout.fillWidth: true
+                            Layout.preferredWidth: 1
                             spacing: 3
                             Text {
                                 text: "快环采样"
@@ -121,7 +127,9 @@ PcDialog {
                         Rectangle { implicitWidth: 1; implicitHeight: 34; color: root.theme.divider }
 
                         ColumnLayout {
+                            objectName: "deviceSummaryCell"
                             Layout.fillWidth: true
+                            Layout.preferredWidth: 1
                             spacing: 3
                             Text {
                                 text: "保护状态"
