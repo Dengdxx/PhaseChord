@@ -437,6 +437,15 @@ void TestDspAndPacketizer() {
                                   AUDIO_PCM8_MAX_SAMPLES &&
             pcm8.encodedLineAt(0U).size() == AUDIO_FRAME_LINE_SIZE,
         "PCM8 packetizer frame count and wire size exact");
+  AudioStreamPacketizer pcm16(processed.pcm16, 16000, AUDIO_CODEC_PCM16);
+  for (const AudioStreamPacketizer* p : {&adpcm, &pcm8, &pcm16}) {
+    Check(p->totalFrames() >= 2U, "packetizer produces multiple frames");
+    for (std::size_t i = 0U; i + 1U < p->totalFrames(); ++i) {
+      Check(p->frameAt(i).flags == 0U, "non-final audio packet has zero flags");
+    }
+    Check(p->frameAt(p->totalFrames() - 1U).flags == AUDIO_FRAME_FLAG_EOF,
+          "only final audio packet sets AUDIO_FRAME_FLAG_EOF");
+  }
 
   // 孤立满幅尖峰不应取消主体的响度提升，峰后应恢复相同稳态幅值。
   AudioBuffer spiky;

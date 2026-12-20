@@ -243,8 +243,8 @@ class AxisController {
   };
   bool audio_active() const { return audio_.active(); }
   bool PushAudioSamples(const std::int16_t* data, std::size_t count,
-                        std::uint16_t seq) {
-    return audio_.PushSamples(data, count, seq);
+                        std::uint16_t seq, bool eof = false) {
+    return audio_.PushSamples(data, count, seq, eof);
   }
   void RecordAudioDrop() { audio_.RecordDrop(); }
   AudioStatusSnapshot AudioSnapshot() const;

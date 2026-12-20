@@ -42,6 +42,8 @@ class AudioStreamPlayer {
                  std::memory_order_relaxed);
     active_.store(other.active_.load(std::memory_order_relaxed),
                   std::memory_order_relaxed);
+    eof_received_.store(other.eof_received_.load(std::memory_order_relaxed),
+                        std::memory_order_relaxed);
     phase_q16_ = other.phase_q16_;
     step_q16_ = other.step_q16_;
     amplitude_v_ = other.amplitude_v_;
@@ -101,6 +103,7 @@ class AudioStreamPlayer {
     drops_ = 0U;
     rx_packets_ = 0U;
     last_seq_ = 0U;
+    eof_received_.store(false, std::memory_order_relaxed);
     state_.store(static_cast<std::uint8_t>(State::kPriming),
                  std::memory_order_relaxed);
     active_.store(true, std::memory_order_release);
@@ -133,14 +136,17 @@ class AudioStreamPlayer {
     rms2_ = 0.0f;
     thermal_scale_ = 1.0f;
     in_underrun_ = false;
+    eof_received_.store(false, std::memory_order_relaxed);
   }
 
   /** 前台向 SPSC 环形缓冲写入已解码样本；剩余空间不足整帧时整帧丢弃并计 drop。
+   *  eof 为真表示末帧，仅在成功入队后锁存结束标记，此后拒绝续写。
    */
   bool PushSamples(const std::int16_t* data, std::size_t count,
-                   std::uint16_t seq) {
+                   std::uint16_t seq, bool eof = false) {
     if (!active_.load(std::memory_order_acquire) ||
-        state() == State::kReleasing || !data || count == 0U ||
+        state() == State::kReleasing ||
+        eof_received_.load(std::memory_order_relaxed) || !data || count == 0U ||
         count > kCapacity) {
       return false;
     }
@@ -157,6 +163,10 @@ class AudioStreamPlayer {
     }
     write_idx_.store(w + static_cast<std::uint32_t>(count),
                      std::memory_order_release);
+    if (eof) {
+      // 须在 write_idx_ release 之后置位，确保消费者看到 eof 时可见末帧数据。
+      eof_received_.store(true, std::memory_order_release);
+    }
     ++rx_packets_;
     last_seq_ = seq;
     return true;
@@ -214,6 +224,8 @@ class AudioStreamPlayer {
   [[gnu::noinline]]
 #endif
   float StepActive() {
+    // 先读 eof_received_ 再读 write_idx_，与生产者先写索引再置 EOF 配对。
+    const bool eof = eof_received_.load(std::memory_order_acquire);
     const std::uint32_t w = write_idx_.load(std::memory_order_acquire);
     const std::uint32_t r = read_idx_.load(std::memory_order_relaxed);
     const std::uint32_t avail = w - r;
@@ -221,7 +233,13 @@ class AudioStreamPlayer {
         static_cast<State>(state_.load(std::memory_order_relaxed));
 
     if (current_state == State::kPriming) {
-      if (avail < kPrimeSamples) {
+      if (eof && avail == 0U) {
+        active_.store(false, std::memory_order_release);
+        state_.store(static_cast<std::uint8_t>(State::kIdle),
+                     std::memory_order_relaxed);
+        return 0.0f;
+      }
+      if (avail < kPrimeSamples && !eof) {
         return 0.0f;
       }
       current_state = State::kPlaying;
@@ -254,6 +272,12 @@ class AudioStreamPlayer {
       if (current_state == State::kPlaying) {
         envelope_ = std::min(1.0f, envelope_ + envelope_step_);
       }
+    } else if (eof && current_state == State::kPlaying) {
+      // 已收到末帧且样本播空时平滑淡出停播，不计入欠载。
+      current_state = State::kReleasing;
+      state_.store(static_cast<std::uint8_t>(current_state),
+                   std::memory_order_relaxed);
+      norm = static_cast<float>(last_sample_) * (1.0f / 32768.0f);
     } else {
       if (current_state == State::kPlaying && !in_underrun_) {
         in_underrun_ = true;
@@ -293,6 +317,7 @@ class AudioStreamPlayer {
   std::atomic<std::uint16_t> underruns_{0};
   std::atomic<std::uint8_t> state_{0};
   std::atomic<bool> active_{false};
+  std::atomic<bool> eof_received_{false};
   std::uint32_t phase_q16_ = 0;
   std::uint32_t step_q16_ = 32768;
   float amplitude_v_ = 0.0f;

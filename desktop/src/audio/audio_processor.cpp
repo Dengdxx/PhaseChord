@@ -1133,6 +1133,9 @@ AudioStreamPacketizer::AudioStreamPacketizer(std::vector<std::int16_t> samples,
                                  &stepIndex, &frame);
     }
     offset += count;
+    if (offset >= samples.size()) {
+      frame.flags |= AUDIO_FRAME_FLAG_EOF;
+    }
     frames_.push_back(frame);
     cumulative_samples_.push_back(offset);
     seq = static_cast<std::uint16_t>(seq + 1U);

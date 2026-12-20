@@ -348,6 +348,55 @@ void TestSustainedWindowsJitterRefill() {
         "20 kHz PCM16 stream sustains 3 ms pacing without underruns");
 }
 
+void TestEofFlagAndCleanDrain() {
+  // 1. AUDIO_FRAME_FLAG_EOF 经线协议编解码往返保持不变。
+  AudioStreamFrame eof_frame{};
+  eof_frame.seq = 99;
+  eof_frame.codec = AUDIO_CODEC_PCM8;
+  eof_frame.count = 4;
+  eof_frame.flags = AUDIO_FRAME_FLAG_EOF;
+  char line[AUDIO_FRAME_LINE_SIZE + 1]{};
+  Check(AudioFrame_Encode(&eof_frame, line) == AUDIO_FRAME_LINE_SIZE,
+        "encode EOF audio frame");
+  AudioStreamFrame decoded{};
+  Check(AudioFrame_Decode(line, AUDIO_FRAME_LINE_SIZE, &decoded) &&
+            (decoded.flags & AUDIO_FRAME_FLAG_EOF) != 0U,
+        "decode preserves AUDIO_FRAME_FLAG_EOF");
+
+  // 2. 正常长度流在末帧置 EOF 后自然淡出回 kIdle，不计欠载并拒绝续写。
+  phasechord::AudioStreamPlayer player;
+  player.Start(20000.0f, 1.0f, 20000.0f, false, 1.0f, 0.25f);
+  int16_t block[300];
+  std::fill(std::begin(block), std::end(block), int16_t{12000});
+  Check(player.PushSamples(block, 300, 1, true), "push normal block with EOF");
+  Check(!player.PushSamples(block, 16, 2, false),
+        "reject samples pushed after EOF");
+  for (int i = 0; i < 400 && player.active(); ++i) {
+    (void)player.Step();
+  }
+  Check(!player.active() &&
+            player.state() == phasechord::AudioStreamPlayer::State::kIdle &&
+            player.underruns() == 0U,
+        "EOF drains cleanly to idle with zero underruns");
+
+  // 3. 不足 kPrimeSamples 的极短流带 EOF 应立即起播并平滑停播，零欠载。
+  player.Start(20000.0f, 1.0f, 20000.0f, false, 1.0f, 0.25f);
+  int16_t short_block[64];
+  std::fill(std::begin(short_block), std::end(short_block), int16_t{8000});
+  Check(player.PushSamples(short_block, 64, 1, true),
+        "push short block below prime threshold with EOF");
+  bool saw_nonzero = false;
+  for (int i = 0; i < 200 && player.active(); ++i) {
+    if (std::abs(player.Step()) > 1e-4f) {
+      saw_nonzero = true;
+    }
+  }
+  Check(saw_nonzero && !player.active() &&
+            player.state() == phasechord::AudioStreamPlayer::State::kIdle &&
+            player.underruns() == 0U,
+        "short EOF stream plays immediately and finishes with zero underruns");
+}
+
 }  // namespace
 
 int main() {
@@ -355,5 +404,6 @@ int main() {
   TestStreamPlayerLifecycleAndResampling();
   TestContinuousThermalLimiter();
   TestSustainedWindowsJitterRefill();
+  TestEofFlagAndCleanDrain();
   return 0;
 }

@@ -1219,7 +1219,8 @@ extern "C" PHASECHORD_FG_OPT void Axis_AudioFrame(const char* line,
     }
     return;
   }
-  if (axis.PushAudioSamples(decoded, count, frame.seq)) {
+  const bool eof = (frame.flags & AUDIO_FRAME_FLAG_EOF) != 0U;
+  if (axis.PushAudioSamples(decoded, count, frame.seq, eof)) {
     audio_last_packet_tick = TIM2->CNT;
   }
 }

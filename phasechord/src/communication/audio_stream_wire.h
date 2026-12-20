@@ -52,6 +52,10 @@ typedef enum {
 } AudioStreamState;
 
 enum {
+  AUDIO_FRAME_FLAG_EOF = (1U << 0),
+};
+
+enum {
   AUDIO_FB_FLAG_ACTIVE = (1U << 0),
   AUDIO_FB_FLAG_D_AXIS = (1U << 1),
   AUDIO_FB_FLAG_THERMAL_LIMITED = (1U << 2),
