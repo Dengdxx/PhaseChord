@@ -1144,6 +1144,246 @@ void TestFailures() {
   Check(calibration.failure() == CalibrationFailure::kInsufficientResponse && !calibration.result(), "weak current response rejected");
 }
 
+void TestEncoderRefine() {
+  // 1) 参数门限检查：PLL 带宽为零、速度低于 4 t/s、重复次数不足应拒绝启动。
+  Calibration cal;
+  auto bad = Settings();
+  bad.pll_filter_hz = 0.0f;
+  bad.refine_speed_turns_s = 12.0f;
+  Check(std::strcmp(
+            Calibration::SettingsBlocker(CalibrationKind::kEncoderRefine, bad),
+            "pll_filter_hz") == 0,
+        "encoder_refine requires positive pll_filter_hz");
+  bad = Settings();
+  bad.pll_filter_hz = 600.0f;
+  bad.refine_speed_turns_s = 3.5f;
+  Check(std::strcmp(
+            Calibration::SettingsBlocker(CalibrationKind::kEncoderRefine, bad),
+            "calibration_speed") == 0,
+        "encoder_refine requires >= 4 turn/s coast launch speed");
+  bad = Settings();
+  bad.pll_filter_hz = 600.0f;
+  bad.refine_speed_turns_s = 12.0f;
+  bad.refine_repeats = 1;
+  Check(std::strcmp(
+            Calibration::SettingsBlocker(CalibrationKind::kEncoderRefine, bad),
+            "calibration_timing") == 0,
+        "encoder_refine requires at least 2 repeats per direction");
+
+  // 2) 刚体动力学闭环+自由滑行仿真：初始表仅含 2×（3.1°），真实传感器含额外
+  //    6×/8×/10×/16× 高阶误差，同时电机含 12×/14× 强齿槽力矩。
+  auto settings = Settings();
+  settings.pll_filter_hz = 600.0f;
+  settings.refine_speed_turns_s = 12.0f;
+  settings.refine_ramp_s = 0.15f;
+  settings.refine_hold_s = 0.10f;
+  settings.refine_max_coast_s = 1.5f;
+  settings.refine_repeats = 3;
+  settings.cogging_current_limit_a = 1.2f;
+  settings.max_current_a = 1.5f;
+  settings.timeout_s = 30.0f;
+
+  constexpr double kDt = 1.0 / 20000.0;
+  constexpr double kJ = 3.7e-6;
+  constexpr double kKt = 0.0351;
+  constexpr double kCoulombNm = 0.00085;
+  constexpr double kViscousNmSPerRad = 1.2e-5;
+  constexpr double kTwoXTurns = 3.1 / 360.0;
+  constexpr double kErr6Turns = 0.12 / 360.0;
+  constexpr double kErr8Turns = 0.30 / 360.0;
+  constexpr double kErr10Turns = 0.07 / 360.0;
+  constexpr double kErr16Turns = 0.04 / 360.0;
+
+  // 构造仅含 2× 的初始编码器校正表（与真实 2× 等幅反号）。
+  std::array<std::int8_t, PositionEstimatorConfig::correction_size> init_tbl{};
+  const float init_scale = static_cast<float>(kTwoXTurns);
+  for (int i = 0; i < PositionEstimatorConfig::correction_size; ++i) {
+    const double th =
+        static_cast<double>(i) / PositionEstimatorConfig::correction_size;
+    const double val = -kTwoXTurns * std::cos(2.0 * kTwoPi * th);
+    init_tbl[i] =
+        static_cast<std::int8_t>(std::round(val / init_scale * 127.0));
+  }
+
+  auto high_order_err = [](double th) {
+    return kErr6Turns * std::cos(6.0 * kTwoPi * th + 0.8) +
+           kErr8Turns * std::cos(8.0 * kTwoPi * th - 1.2) +
+           kErr10Turns * std::cos(10.0 * kTwoPi * th + 2.1) +
+           kErr16Turns * std::cos(16.0 * kTwoPi * th - 0.5);
+  };
+  auto sensor_raw_from_true = [&](double th_true) -> std::uint16_t {
+    // 传感器读数含 2×（已由初始表抵消）以及未补偿的 6×/8×/10×/16×。
+    double meas = th_true + kTwoXTurns * std::cos(2.0 * kTwoPi * th_true) +
+                  high_order_err(th_true);
+    meas -= std::floor(meas);
+    return static_cast<std::uint16_t>(
+               std::llround(meas * PositionEstimatorConfig::counts_per_turn)) &
+           (PositionEstimatorConfig::counts_per_turn - 1U);
+  };
+
+  PositionEstimator estimator;
+  PositionEstimatorConfig est_cfg;
+  est_cfg.tick_hz = 1000000;
+  est_cfg.pll_filter_hz = settings.pll_filter_hz;
+  est_cfg.direction = 1;
+  est_cfg.pole_pairs = 7;
+  est_cfg.correction_scale_turns = init_scale;
+  est_cfg.correction_table = init_tbl;
+  Check(estimator.configure(est_cfg), "configure refine estimator");
+
+  Check(cal.Start(CalibrationKind::kEncoderRefine, settings, init_tbl.data(),
+                  init_scale),
+        "start encoder refine calibration");
+
+  double theta_true = 0.0;
+  double omega_turns_s = 0.0;
+  std::uint32_t tick = 0;
+  bool saw_coast_off = false;
+  bool saw_reenable = false;
+  bool was_off_after_ramp = false;
+  bool seen_pos = false;
+  for (int i = 0; i < 400000 && cal.state() == CalibrationState::kRunning;
+       ++i) {
+    tick += 50;
+    const auto raw = sensor_raw_from_true(theta_true);
+    Check(estimator.update(raw, tick, true), "refine estimator update");
+    auto input = Input(static_cast<float>(kDt));
+    input.encoder_raw = raw;
+    input.position = estimator.estimate();
+    const auto action = cal.Step(input);
+    double iq_a = 0.0;
+    if (action.drive == CalibrationDrive::kPosition) {
+      if (was_off_after_ramp) {
+        saw_reenable = true;
+      }
+      seen_pos = true;
+      const double v_err = action.velocity_turns_s - omega_turns_s;
+      iq_a = std::clamp(0.4 * v_err, -1.2, 1.2);
+    } else if (seen_pos) {
+      saw_coast_off = true;
+      was_off_after_ramp = true;
+    }
+    const double th_wrap = theta_true - std::floor(theta_true);
+    // 与实板同量级的 12×/14× 齿槽力矩（~4 mA
+    // 等效），验证自由滑行不会将其吸入编码器表。
+    const double t_cog = kKt * 0.004 *
+                         (std::sin(12.0 * kTwoPi * th_wrap + 0.3) +
+                          std::sin(14.0 * kTwoPi * th_wrap - 0.7));
+    const double sgn =
+        omega_turns_s > 0.02 ? 1.0 : (omega_turns_s < -0.02 ? -1.0 : 0.0);
+    const double t_fric =
+        sgn * kCoulombNm + kViscousNmSPerRad * (kTwoPi * omega_turns_s);
+    const double acc_turns_s2 = (kKt * iq_a + t_cog - t_fric) / (kJ * kTwoPi);
+    omega_turns_s += acc_turns_s2 * kDt;
+    if (action.drive == CalibrationDrive::kOff &&
+        std::abs(omega_turns_s) < 0.03) {
+      omega_turns_s = 0.0;
+    }
+    theta_true += omega_turns_s * kDt;
+  }
+
+  const auto* result = cal.result();
+  Check(result != nullptr && cal.state() == CalibrationState::kComplete,
+        "encoder refine completes");
+  Check(saw_coast_off && saw_reenable,
+        "encoder refine transitions through coast-off and re-enable");
+  Near(cal.progress(), 1.0, 1e-6, "encoder refine progress reaches 1.0");
+
+  // 计算新增修正量 delta(i) = new_table(i) - init_table(i) 在 θ_corr
+  // 坐标的谐波。
+  constexpr int kN = PositionEstimatorConfig::correction_size;
+  double max_err_6_8_10_16 = 0.0;
+  auto eval_delta_harm = [&](int order, double& amp_deg, double& ph_rad) {
+    double re = 0.0;
+    double im = 0.0;
+    for (int i = 0; i < kN; ++i) {
+      const double init_v = init_tbl[i] * (init_scale / 127.0);
+      const double new_v =
+          result->encoder_table[i] * (result->encoder_scale_turns / 127.0);
+      const double th_c = static_cast<double>(i) / kN + init_v;
+      const double d = new_v - init_v;
+      re += d * std::cos(order * kTwoPi * th_c);
+      im += d * std::sin(order * kTwoPi * th_c);
+    }
+    re *= 2.0 / kN;
+    im *= 2.0 / kN;
+    amp_deg = std::hypot(re, im) * 360.0;
+    ph_rad = std::atan2(im, re);
+  };
+  double a6 = 0, p6 = 0, a8 = 0, p8 = 0, a10 = 0, p10 = 0, a12 = 0, p12 = 0,
+         a14 = 0, p14 = 0, a16 = 0, p16 = 0, a2 = 0, p2 = 0;
+  eval_delta_harm(2, a2, p2);
+  eval_delta_harm(6, a6, p6);
+  eval_delta_harm(8, a8, p8);
+  eval_delta_harm(10, a10, p10);
+  eval_delta_harm(12, a12, p12);
+  eval_delta_harm(14, a14, p14);
+  eval_delta_harm(16, a16, p16);
+  auto vec_err_deg = [](double a_got, double p_got, double a_exp_neg,
+                        double p_exp) {
+    const double gr = a_got * std::cos(p_got);
+    const double gi = a_got * std::sin(p_got);
+    const double er = -a_exp_neg * std::cos(p_exp);
+    const double ei = -a_exp_neg * std::sin(p_exp);
+    return std::hypot(gr - er, gi - ei);
+  };
+  max_err_6_8_10_16 = std::max({
+      vec_err_deg(a6, p6, 0.12, -0.8),
+      vec_err_deg(a8, p8, 0.30, 1.2),
+      vec_err_deg(a10, p10, 0.07, -2.1),
+      vec_err_deg(a16, p16, 0.04, 0.5),
+  });
+  Check(a2 < 0.03, "encoder refine preserves initial 2x table");
+  if (!(max_err_6_8_10_16 < 0.03)) {
+    std::fprintf(stderr,
+                 "refine got: 2x=%.4f@%.2f 6x=%.4f@%.2f 8x=%.4f@%.2f "
+                 "10x=%.4f@%.2f 12x=%.4f 14x=%.4f 16x=%.4f@%.2f (max=%.4f)\n",
+                 a2, p2, a6, p6, a8, p8, a10, p10, a12, a14, a16, p16,
+                 max_err_6_8_10_16);
+  }
+  Check(max_err_6_8_10_16 < 0.03,
+        "encoder refine cancels 6x/8x/10x/16x within 0.03 deg");
+  Check(a12 < 0.03 && a14 < 0.03,
+        "encoder refine rejects 12x/14x cogging torque disturbances");
+
+  // 验证严格单调性（含跨零）。
+  const double step_scale = result->encoder_scale_turns / 127.0;
+  for (int i = 0; i < kN; ++i) {
+    const int prev = (i + kN - 1) % kN;
+    Check(1.0 / kN + step_scale * (result->encoder_table[i] -
+                                   result->encoder_table[prev]) >
+              0.0,
+          "refined encoder table remains strictly monotonic");
+  }
+
+  // 3) 滑行阶段转速不足应以 kInsufficientResponse 失败。
+  Calibration stall_cal;
+  Check(stall_cal.Start(CalibrationKind::kEncoderRefine, settings,
+                        init_tbl.data(), init_scale),
+        "start encoder refine immediate-stop coast test");
+  bool entered_coast = false;
+  for (int i = 0; i < 400000 && stall_cal.state() == CalibrationState::kRunning;
+       ++i) {
+    auto input = Input(static_cast<float>(kDt));
+    input.position.valid = true;
+    input.position.fractional_turns = 0.0f;
+    // 在 kRefineRamp/kRefineHold 给足起跳转速，一旦进入 kOff 滑行立即归零。
+    input.position.velocity_turns_s =
+        entered_coast ? 0.0f : (stall_cal.progress() >= 0.45f ? -12.0f : 12.0f);
+    const auto action = stall_cal.Step(input);
+    if (action.drive == CalibrationDrive::kOff &&
+        stall_cal.progress() > 0.05f) {
+      entered_coast = true;
+    } else if (action.drive == CalibrationDrive::kPosition) {
+      entered_coast = false;
+    }
+  }
+  Check(stall_cal.state() == CalibrationState::kFailed &&
+            stall_cal.failure() == CalibrationFailure::kInsufficientResponse &&
+            !stall_cal.result(),
+        "encoder refine rejects coasts with insufficient samples");
+}
+
 }  // namespace
 
 int main() {
@@ -1162,6 +1402,7 @@ int main() {
   TestRepeatedEncoderCalibration();
   TestEncoderSweepSinCosProvider();
   TestEncoderHarmonicFilter();
+  TestEncoderRefine();
   TestCogging();
   TestPreparedCogging();
   TestFailures();

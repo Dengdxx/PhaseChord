@@ -347,10 +347,12 @@ class AxisController {
     return calibration_pending_;
   }  // 结果已出但尚未写回配置。
   // 电压式校准读取同拍原始编码器计数，须切到同步读取；
-  // 闭环齿槽校准走 PositionEstimator 与 kPosition 相同，保持异步预取即可。
+  // 闭环齿槽校准和编码器高阶自由滑行精修走
+  // PositionEstimator，保持异步预取即可。
   bool calibration_needs_sync_encoder() const {
     return status_.state == AxisState::kCalibration &&
-           calibration_.kind() != CalibrationKind::kCogging;
+           calibration_.kind() != CalibrationKind::kCogging &&
+           calibration_.kind() != CalibrationKind::kEncoderRefine;
   }
 
  private:

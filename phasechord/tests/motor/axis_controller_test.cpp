@@ -4817,4 +4817,80 @@ int main() {
 #endif
   TestPositionInputFilterClosedLoopAndHandoffs();
   TestAsymmetricTrajectoryDeceleration();
+  // kEncoderRefine 就绪门限与异步编码器保持验证。
+  {
+    auto cfg = MotorConfig(20000);
+    cfg.outer_loop_mode = AxisConfig::kOuterLoopCascade;
+    cfg.cascade_position_kp = 20.0f;
+    cfg.velocity_kp = 0.005f;
+    cfg.velocity_ki = 0.2f;
+    cfg.velocity_limit_turns_s = 40.0f;
+    cfg.trajectory_velocity_turns_s = 20.0f;
+    cfg.torque_constant_nm_per_a = 0.04f;
+    cfg.torque_limit_nm = 0.2f;
+    cfg.bus_voltage_v = 12.4f;
+    cfg.current_limit_a = 1.2f;
+    cfg.trip_current_a = 1.5f;
+    cfg.calibration_current_a = 0.8f;
+    cfg.pole_pairs = 7;
+    cfg.pll_filter_hz = 0.0f;
+    cfg.encoder_correction_enabled = 1;
+    cfg.encoder_correction_scale_turns = 0.01f;
+    cfg.cogging_enabled = 1;
+    AxisRequest req{AxisRequestKind::kCalibrate};
+    req.calibration = CalibrationKind::kEncoderRefine;
+    {
+      AxisFixture f(cfg);
+      const char* blocker = nullptr;
+      Check(!f.axis.Request(req, f.sample, &blocker) && blocker &&
+                std::strcmp(blocker, "pll_filter_hz") == 0,
+            "encoder_refine requires pll_filter_hz");
+    }
+    cfg.pll_filter_hz = 600.0f;
+    cfg.soft_min_turns = -1.0f;
+    cfg.soft_max_turns = 1.0f;
+    {
+      AxisFixture f(cfg);
+      const char* blocker = nullptr;
+      Check(!f.axis.Request(req, f.sample, &blocker) && blocker &&
+                std::strcmp(blocker, "soft_travel") == 0,
+            "encoder_refine rejects soft travel");
+    }
+    cfg.soft_min_turns = 0.0f;
+    cfg.soft_max_turns = 0.0f;
+    cfg.commutation_calibrated = 0;
+    {
+      AxisFixture f(cfg);
+      const char* blocker = nullptr;
+      Check(!f.axis.Request(req, f.sample, &blocker) && blocker &&
+                std::strcmp(blocker, "commutation") == 0,
+            "encoder_refine requires commutation");
+    }
+    cfg.commutation_calibrated = 1;
+    {
+      AxisFixture f(cfg);
+      const char* blocker = nullptr;
+      Check(f.axis.Request(req, f.sample, &blocker) &&
+                f.axis.status().state == AxisState::kCalibration &&
+                !f.axis.calibration_needs_sync_encoder(),
+            "encoder_refine starts and keeps async encoder prefetch");
+      // kBegin -> kClear 共 257
+      // 拍保持关桥，结束后自动请求重新开桥进入闭环拉速。
+      f.sample.pwm_armed = false;
+      f.sample.pwm_enabled = false;
+      auto out = f.Step();
+      Check(out.disable && !out.enable,
+            "encoder_refine keeps bridge disabled on kBegin");
+      for (int i = 0; i < 256; ++i) {
+        out = f.Step();
+        Check(out.disable && !out.enable,
+              "encoder_refine stays disabled during kClear");
+      }
+      out = f.Step();
+      Check(out.enable && !out.disable,
+            "encoder_refine requests bridge re-enable for ramp-up");
+      Check(f.Request(AxisRequestKind::kStop) && f.axis.idle(),
+            "stop exits encoder_refine cleanly");
+    }
+  }
 }

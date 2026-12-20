@@ -7,6 +7,14 @@
 #include <algorithm>
 #include <cmath>
 
+#if defined(__arm__) && defined(__clang__)
+#define PHASECHORD_COLD_CAL __attribute__((minsize))
+#define PHASECHORD_COLD_NOINLINE __attribute__((noinline, minsize))
+#else
+#define PHASECHORD_COLD_CAL
+#define PHASECHORD_COLD_NOINLINE
+#endif
+
 namespace phasechord {
 namespace {
 
@@ -50,6 +58,7 @@ bool Positive(float value) { return std::isfinite(value) && value > 0.0f; }
 
 }  // namespace
 
+PHASECHORD_COLD_CAL
 const char* Calibration::SettingsBlocker(CalibrationKind kind, const CalibrationSettings& settings) {
   if (!Positive(settings.max_current_a)) { return "calibration_current"; }
   if (!Positive(settings.settle_s)) { return "calibration_settle"; }
@@ -90,6 +99,24 @@ const char* Calibration::SettingsBlocker(CalibrationKind kind, const Calibration
       if (settings.pole_pairs == 0) { return "pole_pairs"; }
       if (!Positive(settings.voltage_v)) { return "calibration_voltage"; }
       return Positive(settings.sweep_electrical_turns_s) ? nullptr : "calibration_speed";
+    case CalibrationKind::kEncoderRefine:
+      if (!Positive(settings.cogging_current_limit_a) ||
+          settings.cogging_current_limit_a > settings.max_current_a) {
+        return "calibration_current";
+      }
+      if (!Positive(settings.pll_filter_hz)) {
+        return "pll_filter_hz";
+      }
+      if (!std::isfinite(settings.refine_speed_turns_s) ||
+          settings.refine_speed_turns_s < 4.0f) {
+        return "calibration_speed";
+      }
+      return Positive(settings.refine_ramp_s) &&
+                     Positive(settings.refine_hold_s) &&
+                     Positive(settings.refine_max_coast_s) &&
+                     settings.refine_repeats >= 2
+                 ? nullptr
+                 : "calibration_timing";
     case CalibrationKind::kCogging:
       if (!Positive(settings.cogging_current_limit_a) ||
           settings.cogging_current_limit_a > settings.max_current_a) {
@@ -136,7 +163,11 @@ float CoggingCurrent(const CoggingTable& table, float scale_a, float fractional_
   return CoggingCurrentFromCounts(table, scale_a / 32767.0f, fractional_turns);
 }
 
-bool Calibration::Start(CalibrationKind kind, const CalibrationSettings& settings) {
+PHASECHORD_COLD_CAL
+bool Calibration::Start(CalibrationKind kind,
+                        const CalibrationSettings& settings,
+                        const std::int8_t* initial_encoder_table,
+                        float initial_encoder_scale_turns) {
   if (state_ == CalibrationState::kRunning) {
     return false;
   }
@@ -173,8 +204,28 @@ bool Calibration::Start(CalibrationKind kind, const CalibrationSettings& setting
   direction_ = 0;
   table_mean_ = 0.0f;
   table_scale_ = 0.0f;
-  encoder_harmonic_cos_.fill(0.0f);
-  encoder_harmonic_sin_.fill(0.0f);
+  if (kind == CalibrationKind::kEncoderCorrection) {
+    encoder_harmonic_cos_.fill(0.0f);
+    encoder_harmonic_sin_.fill(0.0f);
+  }
+  refine_initial_table_ = nullptr;
+  refine_initial_scale_turns_ = 0.0f;
+  refine_omega_n_ = 0.0f;
+  refine_rep_ = 0;
+  refine_reverse_ = false;
+  refine_active_mask_ = 0;
+  refine_valid_reps_[0] = 0;
+  refine_valid_reps_[1] = 0;
+  if (kind == CalibrationKind::kEncoderRefine) {
+    // 沿用 position_estimator.cpp 的 PLL 整定：ωn = 2π × pll_filter_hz / 2.48。
+    // 数组清零与基准表展开均推迟到关桥后的 kClear 分拍完成，避免控制锁超期。
+    refine_omega_n_ = (settings.pll_filter_hz / 2.48f) * kTwoPi;
+    if (initial_encoder_table != nullptr &&
+        Positive(initial_encoder_scale_turns)) {
+      refine_initial_table_ = initial_encoder_table;
+      refine_initial_scale_turns_ = initial_encoder_scale_turns;
+    }
+  }
   cogging_reverse_ = false;
   cogging_velocity_ref_ = 0.0f;
   cogging_forward_scale_ = 0.0f;
@@ -201,17 +252,20 @@ void Calibration::ChangeStage(Stage stage) {
 }
 
 CalibrationAction Calibration::Fail(CalibrationFailure failure) {
+  refine_initial_table_ = nullptr;
   failure_ = failure;
   state_ = CalibrationState::kFailed;
   return {};
 }
 
 void Calibration::Cancel() {
+  refine_initial_table_ = nullptr;
   if (state_ == CalibrationState::kRunning) {
     Fail(CalibrationFailure::kCancelled);
   }
 }
 
+PHASECHORD_COLD_CAL
 CalibrationAction Calibration::Step(const CalibrationInput& input,
                                     SinCosFunction sincos) {
   if (state_ != CalibrationState::kRunning) {
@@ -242,8 +296,8 @@ CalibrationAction Calibration::Step(const CalibrationInput& input,
     return Fail(CalibrationFailure::kOvercurrent);
   }
   if (stage_ == Stage::kCombine || stage_ == Stage::kHarmonicProject ||
-      stage_ == Stage::kHarmonicReconstruct || stage_ == Stage::kReduce ||
-      stage_ == Stage::kQuantize) {
+      stage_ == Stage::kHarmonicReconstruct || stage_ == Stage::kRefineApply ||
+      stage_ == Stage::kReduce || stage_ == Stage::kQuantize) {
     return StepTable(sincos);
   }
   switch (kind_) {
@@ -262,6 +316,8 @@ CalibrationAction Calibration::Step(const CalibrationInput& input,
     case CalibrationKind::kCommutation:
     case CalibrationKind::kEncoderCorrection:
       return StepEncoder(input, sincos);
+    case CalibrationKind::kEncoderRefine:
+      return StepEncoderRefine(input, sincos);
     case CalibrationKind::kCogging: return StepCogging(input);
     default: return {};
   }
@@ -271,6 +327,7 @@ CalibrationAction Calibration::Voltage(float alpha_v, float beta_v) const {
   return {CalibrationDrive::kVoltage, alpha_v, beta_v};
 }
 
+PHASECHORD_COLD_CAL
 bool Calibration::ObserveElectricalMotion(const CalibrationInput& input) {
   auto& motion = motion_diagnostics_;
   if (motion.samples == 0) {
@@ -315,6 +372,7 @@ bool Calibration::ObserveElectricalMotion(const CalibrationInput& input) {
   return motion.position_span_counts < motion.position_limit_counts;
 }
 
+PHASECHORD_COLD_CAL
 CalibrationAction Calibration::StepResistance(const CalibrationInput& input, float beta_a) {
   const bool adaptive = settings_.resistance_target_a > 0.0f;
   const float low_voltage = 0.5f * settings_.voltage_v;
@@ -414,6 +472,7 @@ CalibrationAction Calibration::StepResistance(const CalibrationInput& input, flo
   return {};
 }
 
+PHASECHORD_COLD_CAL
 CalibrationAction Calibration::StepInductance(const CalibrationInput& input) {
   const float low_voltage = 0.5f * settings_.voltage_v;
   if (stage_ == Stage::kBegin) {
@@ -596,6 +655,359 @@ CalibrationAction Calibration::StepInductance(const CalibrationInput& input) {
   return SweepVoltage(sincos);
 }
 
+PHASECHORD_COLD_NOINLINE
+void Calibration::ResetRefineSegment() {
+  refine_v_lpf_init_ = false;
+  refine_last_frac_valid_ = false;
+  refine_coast_done_ = false;
+  refine_pending_harmonic_ = kRefineHarmonicCount;
+  refine_sample_acc_ = 0.0f;
+  refine_first_t_ = 0.0f;
+  refine_last_t_ = 0.0f;
+  refine_v_lpf_ = 0.0f;
+  refine_coast_turns_ = 0.0f;
+  refine_last_frac_ = 0.0f;
+  refine_sample_t_ = 0.0f;
+  refine_sample_theta_ = 0.0f;
+  refine_sample_v_ = 0.0f;
+  refine_sample_vlpf_ = 0.0f;
+  refine_s0_ = 0.0f;
+  refine_st_ = 0.0f;
+  refine_st2_ = 0.0f;
+  refine_st3_ = 0.0f;
+  refine_st4_ = 0.0f;
+  refine_sv_ = 0.0f;
+  refine_stv_ = 0.0f;
+  refine_st2v_ = 0.0f;
+  // 显式循环清零，避免 minsize 将连续 fill 折叠为间接调用 memset（blx）。
+  for (unsigned m = 0; m < kRefineHarmonicCount; ++m) {
+    refine_pv_c_[m] = 0.0f;
+    refine_pv_s_[m] = 0.0f;
+    refine_p1_c_[m] = 0.0f;
+    refine_p1_s_[m] = 0.0f;
+    refine_pt_c_[m] = 0.0f;
+    refine_pt_s_[m] = 0.0f;
+    refine_pt2_c_[m] = 0.0f;
+    refine_pt2_s_[m] = 0.0f;
+    refine_norm_[m] = 0.0f;
+  }
+}
+
+PHASECHORD_COLD_NOINLINE
+void Calibration::FinalizeRefineCoastSegment() {
+  if (refine_s0_ < 40.0f || std::abs(refine_coast_turns_) < 0.4f ||
+      !(refine_last_t_ > 0.02f)) {
+    return;
+  }
+  // 将时间归一化到 [0, 1] 后用带部分主元的 3×3 高斯消元拟合二次减速趋势。
+  const float inv_t = 1.0f / refine_last_t_;
+  const float inv_t2 = inv_t * inv_t;
+  const float inv_t3 = inv_t2 * inv_t;
+  const float inv_t4 = inv_t2 * inv_t2;
+  float a[3][4] = {
+      {refine_s0_, refine_st_ * inv_t, refine_st2_ * inv_t2, refine_sv_},
+      {refine_st_ * inv_t, refine_st2_ * inv_t2, refine_st3_ * inv_t3,
+       refine_stv_ * inv_t},
+      {refine_st2_ * inv_t2, refine_st3_ * inv_t3, refine_st4_ * inv_t4,
+       refine_st2v_ * inv_t2},
+  };
+  for (int col = 0; col < 3; ++col) {
+    int pivot = col;
+    float best = std::abs(a[col][col]);
+    for (int row = col + 1; row < 3; ++row) {
+      const float candidate = std::abs(a[row][col]);
+      if (candidate > best) {
+        best = candidate;
+        pivot = row;
+      }
+    }
+    if (!(best > 1e-6f)) {
+      return;
+    }
+    if (pivot != col) {
+      for (int k = col; k < 4; ++k) {
+        std::swap(a[col][k], a[pivot][k]);
+      }
+    }
+    const float inv_piv = 1.0f / a[col][col];
+    for (int row = col + 1; row < 3; ++row) {
+      const float factor = a[row][col] * inv_piv;
+      for (int k = col; k < 4; ++k) {
+        a[row][k] -= factor * a[col][k];
+      }
+    }
+  }
+  float x[3]{};
+  for (int row = 2; row >= 0; --row) {
+    float rhs = a[row][3];
+    for (int k = row + 1; k < 3; ++k) {
+      rhs -= a[row][k] * x[k];
+    }
+    x[row] = rhs / a[row][row];
+  }
+  if (!std::isfinite(x[0]) || !std::isfinite(x[1]) || !std::isfinite(x[2])) {
+    return;
+  }
+  const float c0 = x[0];
+  const float c1 = x[1] * inv_t;
+  const float c2 = x[2] * inv_t2;
+  const int dir_idx = refine_reverse_ ? 1 : 0;
+  for (unsigned m = 0; m < kRefineHarmonicCount; ++m) {
+    if (!(refine_norm_[m] > 1e-3f)) {
+      continue;
+    }
+    const float num_c =
+        refine_pv_c_[m] -
+        (c0 * refine_p1_c_[m] + c1 * refine_pt_c_[m] + c2 * refine_pt2_c_[m]);
+    const float num_s =
+        refine_pv_s_[m] -
+        (c0 * refine_p1_s_[m] + c1 * refine_pt_s_[m] + c2 * refine_pt2_s_[m]);
+    refine_dir_num_c_[dir_idx][m] += num_c;
+    refine_dir_num_s_[dir_idx][m] += num_s;
+    refine_dir_den_[dir_idx][m] += refine_norm_[m];
+  }
+  ++refine_valid_reps_[dir_idx];
+}
+
+PHASECHORD_COLD_NOINLINE
+void Calibration::SelectRefineHarmonics() {
+  // 至少 0.015° 且正反向相位差 < 60°（cos Δ∠ > 0.5），拒绝随机噪声与反相扰动。
+  constexpr float kMinAmpTurns = 0.015f / 360.0f;
+  constexpr float kMinAmpSq = kMinAmpTurns * kMinAmpTurns;
+  refine_active_mask_ = 0;
+  for (unsigned m = 0; m < kRefineHarmonicCount; ++m) {
+    if (!(refine_dir_den_[0][m] > 1e-3f && refine_dir_den_[1][m] > 1e-3f)) {
+      continue;
+    }
+    const float ap = refine_dir_num_c_[0][m] / refine_dir_den_[0][m];
+    const float bp = refine_dir_num_s_[0][m] / refine_dir_den_[0][m];
+    const float an = refine_dir_num_c_[1][m] / refine_dir_den_[1][m];
+    const float bn = refine_dir_num_s_[1][m] / refine_dir_den_[1][m];
+    const float a = 0.5f * (ap + an);
+    const float b = 0.5f * (bp + bn);
+    const float dot = ap * an + bp * bn;
+    const float mag2_p = ap * ap + bp * bp;
+    const float mag2_n = an * an + bn * bn;
+    if ((a * a + b * b) >= kMinAmpSq && dot > 0.0f &&
+        4.0f * dot * dot > mag2_p * mag2_n) {
+      refine_coeff_a_[m] = a;
+      refine_coeff_b_[m] = b;
+      refine_active_mask_ |= static_cast<std::uint16_t>(1U << m);
+    }
+  }
+}
+
+PHASECHORD_COLD_NOINLINE
+CalibrationAction Calibration::StepEncoderRefine(const CalibrationInput& input,
+                                                 SinCosFunction sincos) {
+  const float dir = refine_reverse_ ? -1.0f : 1.0f;
+  switch (stage_) {
+    case Stage::kBegin:
+      point_ = 0;
+      ChangeStage(Stage::kClear);
+      return {};
+
+    case Stage::kClear:
+      // 关桥分拍清零高阶累加器并展开初始校正表到工作缓冲，避免在控制锁内整块拷贝。
+      if (point_ < kRefineHarmonicCount) {
+        refine_dir_num_c_[0][point_] = refine_dir_num_c_[1][point_] = 0.0f;
+        refine_dir_num_s_[0][point_] = refine_dir_num_s_[1][point_] = 0.0f;
+        refine_dir_den_[0][point_] = refine_dir_den_[1][point_] = 0.0f;
+        refine_coeff_a_[point_] = refine_coeff_b_[point_] = 0.0f;
+      }
+      table_[point_] = (refine_initial_table_ != nullptr &&
+                        refine_initial_scale_turns_ > 0.0f)
+                           ? static_cast<float>(refine_initial_table_[point_]) *
+                                 (refine_initial_scale_turns_ / 127.0f)
+                           : 0.0f;
+      if (++point_ >= kEncoderBins) {
+        refine_initial_table_ = nullptr;
+        point_ = 0;
+        position_origin_turns_ = input.position.whole_turns;
+        cogging_target_frac_ = input.position.fractional_turns;
+        cogging_target_roundoff_ = 0.0f;
+        ChangeStage(Stage::kRefineRamp);
+      }
+      return {};
+
+    case Stage::kRefineRamp: {
+      // 前 5 ms 保持零速，吸收关桥重使能瞬态后再线性拉至滑行起跳速度。
+      constexpr float kEnableHoldS = 0.005f;
+      stage_s_ += input.dt_s;
+      const float ramp_u =
+          stage_s_ > kEnableHoldS
+              ? std::clamp((stage_s_ - kEnableHoldS) / settings_.refine_ramp_s,
+                           0.0f, 1.0f)
+              : 0.0f;
+      const float v_ref = dir * settings_.refine_speed_turns_s * ramp_u;
+      AdvanceCoggingTarget(v_ref * input.dt_s);
+      if (stage_s_ >= kEnableHoldS + settings_.refine_ramp_s) {
+        ChangeStage(Stage::kRefineHold);
+      }
+      return CoggingAction(v_ref, false, input.position.fractional_turns);
+    }
+
+    case Stage::kRefineHold: {
+      stage_s_ += input.dt_s;
+      const float v_ref = dir * settings_.refine_speed_turns_s;
+      AdvanceCoggingTarget(v_ref * input.dt_s);
+      if (stage_s_ >= settings_.refine_hold_s) {
+        if (dir * input.position.velocity_turns_s >=
+            0.75f * settings_.refine_speed_turns_s) {
+          ResetRefineSegment();
+          ChangeStage(Stage::kRefineCoast);
+          // 瞬时返回 kOff 直接进入零电流自由滑行，不经过 kStopping 主动制动。
+          return {};
+        }
+        if (stage_s_ >= settings_.refine_hold_s + 0.5f) {
+          return Fail(CalibrationFailure::kMotion);
+        }
+      }
+      return CoggingAction(v_ref, false, input.position.fractional_turns);
+    }
+
+    case Stage::kRefineCoast: {
+      stage_s_ += input.dt_s;
+      // 每 20 kHz 拍分摊处理 1 阶谐波（1 次
+      // CORDIC），保证快环耗时恒定且零缓冲。
+      if (refine_pending_harmonic_ < kRefineHarmonicCount) {
+        const unsigned m = refine_pending_harmonic_;
+        const unsigned order = kRefineMinOrder + m;
+        const float omega =
+            kTwoPi * static_cast<float>(order) * refine_sample_vlpf_;
+        const float r = omega / refine_omega_n_;
+        const float den_re = 1.0f - r * r;
+        const float den_im = 2.0f * r;
+        const float inv_den_sq = 1.0f / (den_re * den_re + den_im * den_im);
+        const float hv_re = omega * den_im * inv_den_sq;
+        const float hv_im = omega * den_re * inv_den_sq;
+        float phase_turns = static_cast<float>(order) * refine_sample_theta_;
+        phase_turns -= std::floor(phase_turns);
+        const auto phase = sincos(kTwoPi * phase_turns);
+        if (!std::isfinite(phase.sin_theta) ||
+            !std::isfinite(phase.cos_theta)) {
+          return Fail(CalibrationFailure::kInvalidSample);
+        }
+        const float bc = hv_re * phase.cos_theta - hv_im * phase.sin_theta;
+        const float bs = hv_re * phase.sin_theta + hv_im * phase.cos_theta;
+        const float tr = refine_sample_t_;
+        const float tr2 = tr * tr;
+        refine_pv_c_[m] += refine_sample_v_ * bc;
+        refine_pv_s_[m] += refine_sample_v_ * bs;
+        refine_p1_c_[m] += bc;
+        refine_p1_s_[m] += bs;
+        refine_pt_c_[m] += tr * bc;
+        refine_pt_s_[m] += tr * bs;
+        refine_pt2_c_[m] += tr2 * bc;
+        refine_pt2_s_[m] += tr2 * bs;
+        refine_norm_[m] += 0.5f * (bc * bc + bs * bs);
+        ++refine_pending_harmonic_;
+      }
+
+      if (!refine_coast_done_) {
+        const float v = input.position.velocity_turns_s;
+        if (stage_s_ >= 0.012f) {
+          refine_sample_acc_ += input.dt_s;
+          if (refine_sample_acc_ >= 0.001f &&
+              refine_pending_harmonic_ == kRefineHarmonicCount) {
+            refine_sample_acc_ = std::min(refine_sample_acc_ - 0.001f, 0.001f);
+            if (!refine_v_lpf_init_) {
+              refine_v_lpf_ = v;
+              refine_v_lpf_init_ = true;
+            } else {
+              // 取 ~4 ms 短时间常数，在抑制 8× 瞬时波动的同时把减速跟踪滞后压至
+              // ~0.1 t/s。
+              refine_v_lpf_ += 0.25f * (v - refine_v_lpf_);
+            }
+            const float frac = input.position.fractional_turns;
+            if (refine_last_frac_valid_) {
+              float d = frac - refine_last_frac_;
+              if (d > 0.5f) {
+                d -= 1.0f;
+              } else if (d < -0.5f) {
+                d += 1.0f;
+              }
+              refine_coast_turns_ += d;
+            }
+            refine_last_frac_ = frac;
+            refine_last_frac_valid_ = true;
+
+            const float dir_vlpf = dir * refine_v_lpf_;
+            if (dir_vlpf >= 0.20f * settings_.refine_speed_turns_s &&
+                dir_vlpf <= 0.95f * settings_.refine_speed_turns_s) {
+              if (refine_s0_ == 0.0f) {
+                refine_first_t_ = stage_s_;
+              }
+              const float tr = stage_s_ - refine_first_t_;
+              const float tr2 = tr * tr;
+              refine_last_t_ = tr;
+              refine_s0_ += 1.0f;
+              refine_st_ += tr;
+              refine_st2_ += tr2;
+              refine_st3_ += tr2 * tr;
+              refine_st4_ += tr2 * tr2;
+              refine_sv_ += v;
+              refine_stv_ += tr * v;
+              refine_st2v_ += tr2 * v;
+              refine_sample_t_ = tr;
+              refine_sample_theta_ = frac;
+              refine_sample_v_ = v;
+              refine_sample_vlpf_ = refine_v_lpf_;
+              refine_pending_harmonic_ = 0;
+            }
+          }
+        }
+        const bool too_slow =
+            stage_s_ > 0.03f &&
+            ((refine_v_lpf_init_ &&
+              dir * refine_v_lpf_ < 0.20f * settings_.refine_speed_turns_s) ||
+             std::abs(v) < 0.5f);
+        if (stage_s_ >= settings_.refine_max_coast_s || too_slow) {
+          refine_coast_done_ = true;
+        }
+      }
+
+      if (refine_coast_done_ &&
+          refine_pending_harmonic_ == kRefineHarmonicCount) {
+        FinalizeRefineCoastSegment();
+        ChangeStage(Stage::kRefineWaitStop);
+      }
+      return {};
+    }
+
+    case Stage::kRefineWaitStop:
+      stage_s_ += input.dt_s;
+      if (std::abs(input.position.velocity_turns_s) < 0.4f ||
+          stage_s_ >= 0.8f) {
+        if (++refine_rep_ < settings_.refine_repeats) {
+          position_origin_turns_ = input.position.whole_turns;
+          cogging_target_frac_ = input.position.fractional_turns;
+          cogging_target_roundoff_ = 0.0f;
+          ChangeStage(Stage::kRefineRamp);
+        } else if (!refine_reverse_) {
+          refine_reverse_ = true;
+          refine_rep_ = 0;
+          position_origin_turns_ = input.position.whole_turns;
+          cogging_target_frac_ = input.position.fractional_turns;
+          cogging_target_roundoff_ = 0.0f;
+          ChangeStage(Stage::kRefineRamp);
+        } else {
+          if (refine_valid_reps_[0] < 2 || refine_valid_reps_[1] < 2) {
+            return Fail(CalibrationFailure::kInsufficientResponse);
+          }
+          SelectRefineHarmonics();
+          point_ = 0;
+          table_mean_ = 0.0f;
+          ChangeStage(Stage::kRefineApply);
+        }
+      }
+      return {};
+
+    default:
+      return {};
+  }
+}
+
 float Calibration::InterpolateWorkingTable(float fractional_turns) const {
   // 与 CoggingCurrentFromCounts 一致的单圈线性插值；对截断下标取模以防贴近 1
   // 处舍入到 256。
@@ -638,6 +1050,7 @@ CalibrationAction Calibration::CoggingAction(float velocity_turns_s,
       inject_feedforward ? InterpolateWorkingTable(fractional_turns) : 0.0f};
 }
 
+PHASECHORD_COLD_CAL
 CalibrationAction Calibration::StepCogging(const CalibrationInput& input) {
   if (!std::isfinite(input.iq_a)) {
     return Fail(CalibrationFailure::kInvalidSample);
@@ -785,9 +1198,9 @@ CalibrationAction Calibration::StepCogging(const CalibrationInput& input) {
 #if defined(__arm__)
 __attribute__((noinline))
 #endif
-void Calibration::StepCoggingLearning(float fractional_turns,
-                                      float measured_velocity_turns_s,
-                                      float outer_iq_a, float dt_s) {
+PHASECHORD_COLD_CAL void Calibration::StepCoggingLearning(
+    float fractional_turns, float measured_velocity_turns_s, float outer_iq_a,
+    float dt_s) {
   if (state_ != CalibrationState::kRunning ||
       kind_ != CalibrationKind::kCogging ||
       (stage_ != Stage::kCoarse && stage_ != Stage::kFine) ||
@@ -855,6 +1268,7 @@ void Calibration::StepCoggingLearning(float fractional_turns,
   }
 }
 
+PHASECHORD_COLD_CAL
 CalibrationAction Calibration::StepTable(SinCosFunction sincos) {
   // 每拍只处理一个表项，256 项经
   // kCombine/kHarmonicProject/kHarmonicReconstruct/ kReduce/kQuantize
@@ -871,6 +1285,37 @@ CalibrationAction Calibration::StepTable(SinCosFunction sincos) {
     if (point_ >= size) {
       table_mean_ /= size;
       point_ = 0;
+      ChangeStage(Stage::kReduce);
+    }
+    return {};
+  }
+  if (stage_ == Stage::kRefineApply) {
+    // 按 position_estimator 的坐标约定：θ_corr = wrap(i/256 + corr_0[i])，
+    // 叠加负的残余高阶误差以在运行态抵消无源角度误差。
+    float theta_corr =
+        static_cast<float>(point_) / kEncoderBins + table_[point_];
+    theta_corr -= std::floor(theta_corr);
+    float delta = 0.0f;
+    for (unsigned m = 0; m < kRefineHarmonicCount; ++m) {
+      if ((refine_active_mask_ & (1U << m)) == 0U) {
+        continue;
+      }
+      const unsigned order = kRefineMinOrder + m;
+      float phase_turns = static_cast<float>(order) * theta_corr;
+      phase_turns -= std::floor(phase_turns);
+      const auto phase = sincos(kTwoPi * phase_turns);
+      if (!std::isfinite(phase.sin_theta) || !std::isfinite(phase.cos_theta)) {
+        return Fail(CalibrationFailure::kInvalidSample);
+      }
+      delta += refine_coeff_a_[m] * phase.cos_theta +
+               refine_coeff_b_[m] * phase.sin_theta;
+    }
+    table_[point_] -= delta;
+    table_mean_ += table_[point_];
+    if (++point_ == size) {
+      table_mean_ /= size;
+      point_ = 0;
+      table_scale_ = 0.0f;
       ChangeStage(Stage::kReduce);
     }
     return {};
@@ -960,6 +1405,7 @@ CalibrationAction Calibration::StepTable(SinCosFunction sincos) {
   return {};
 }
 
+PHASECHORD_COLD_CAL
 float Calibration::progress() const {
   if (state_ == CalibrationState::kComplete) {
     return 1.0f;
@@ -1005,6 +1451,34 @@ float Calibration::progress() const {
         return 0.90f + 0.05f * point_fraction;
       case Stage::kQuantize:
         return 0.95f + 0.05f * point_fraction;
+      default:
+        return 0.0f;
+    }
+  }
+  if (kind_ == CalibrationKind::kEncoderRefine) {
+    const float total_reps = 2.0f * static_cast<float>(std::max<std::uint8_t>(
+                                        1, settings_.refine_repeats));
+    const float done_reps = static_cast<float>(
+        (refine_reverse_ ? settings_.refine_repeats : 0U) + refine_rep_);
+    const float rep_span = 0.90f / total_reps;
+    switch (stage_) {
+      case Stage::kBegin:
+      case Stage::kClear:
+        return 0.0f;
+      case Stage::kRefineRamp:
+        return done_reps * rep_span + 0.15f * rep_span;
+      case Stage::kRefineHold:
+        return done_reps * rep_span + 0.30f * rep_span;
+      case Stage::kRefineCoast:
+        return done_reps * rep_span + 0.70f * rep_span;
+      case Stage::kRefineWaitStop:
+        return done_reps * rep_span + 0.95f * rep_span;
+      case Stage::kRefineApply:
+        return 0.90f + 0.04f * point_fraction;
+      case Stage::kReduce:
+        return 0.94f + 0.02f * point_fraction;
+      case Stage::kQuantize:
+        return 0.96f + 0.04f * point_fraction;
       default:
         return 0.0f;
     }

@@ -27,6 +27,11 @@ namespace {
 constexpr float kInvSqrt3 = 0.5773502692f;
 constexpr float kSqrt3Over2 = 0.8660254038f;
 constexpr float kTwoPi = 6.2831853072f;
+// 闭环齿槽校准与编码器高阶滑行精修均复用位置/速度伺服通道。
+bool UsesServoCalibration(CalibrationKind kind) {
+  return kind == CalibrationKind::kCogging ||
+         kind == CalibrationKind::kEncoderRefine;
+}
 ServoConfig ServoSettings(const AxisConfig& c) {
   ServoConfig result;
   result.d_gains = result.q_gains = ServoCurrentGains::FromBandwidthHz(
@@ -939,12 +944,17 @@ void AxisController::UpdateCurrentLimits() {
 }
 
 // 校准可能主动移动电机，启用软行程时不允许启动。
+PHASECHORD_COLD_CTRL
 const char* AxisController::CalibrationBlocker(CalibrationKind kind, const G431_Snapshot& sample,
                                                CalibrationSettings& settings) const {
   if (kind == CalibrationKind::kNone) { return "unknown_action"; }
   const bool cogging = kind == CalibrationKind::kCogging;
-  if (const char* blocker = DriveBlocker(sample, cogging, cogging)) { return blocker; }
-  if (cogging) {
+  const bool refine = kind == CalibrationKind::kEncoderRefine;
+  const bool servo_cal = UsesServoCalibration(kind);
+  if (const char* blocker = DriveBlocker(sample, servo_cal, servo_cal)) {
+    return blocker;
+  }
+  if (servo_cal) {
     if (const char* blocker = CascadePositionBlocker()) {
       return blocker;
     }
@@ -957,13 +967,16 @@ const char* AxisController::CalibrationBlocker(CalibrationKind kind, const G431_
        config_.calibration_speed_turns_s >= config_.velocity_limit_turns_s)) {
     return "calibration_speed";
   }
+  if (refine && !(config_.pll_filter_hz > 0.0f)) {
+    return "pll_filter_hz";
+  }
   settings.voltage_v = config_.calibration_voltage_v;
   const float current_limit =
       std::min(config_.calibration_current_a, config_.current_limit_a);
   settings.cogging_current_limit_a = current_limit;
-  // 齿槽闭环推力可能触及 calibration_current_a 限幅，硬过流中止改用
-  // trip_current_a 留出采样余量。
-  settings.max_current_a = cogging ? config_.trip_current_a : current_limit;
+  // 齿槽闭环与编码器滑行精修拉速可能触及 calibration_current_a 限幅，
+  // 硬过流中止改用 trip_current_a 留出采样余量。
+  settings.max_current_a = servo_cal ? config_.trip_current_a : current_limit;
   settings.min_current_a = settings.max_current_a * 0.1f;
   settings.phase_resistance_ohm = config_.phase_resistance_ohm;
   settings.resistance_max_beta_ratio = config_.calibration_resistance_max_beta_ratio;
@@ -975,6 +988,9 @@ const char* AxisController::CalibrationBlocker(CalibrationKind kind, const G431_
   settings.electrical_motion_window_samples = config_.pwm_hz / 1000;
   settings.sweep_electrical_turns_s = config_.calibration_speed_turns_s * config_.pole_pairs;
   settings.pole_pairs = static_cast<uint16_t>(config_.pole_pairs);
+  // 对称占空比上下限内可合成的 alpha-beta 电压幅值上限。
+  const float available =
+      (1.0f - 2.0f * config_.min_duty) * kInvSqrt3 * config_.bus_voltage_v;
   if (cogging) {
     const float v_end = config_.calibration_speed_turns_s;
     const float v_start = std::max(
@@ -991,15 +1007,33 @@ const char* AxisController::CalibrationBlocker(CalibrationKind kind, const G431_
         2.0f * (settings.cogging_ramp_s + settings.settle_s +
                 settings.cogging_coarse_s + settings.cogging_fine_s) +
         15.0f;
+  } else if (refine) {
+    // 机械反电势系数 Ke(turns) = (2π × 2/3) × Kt，限制起跳速度不超过母线余量的
+    // 40%。
+    const float ke_turns =
+        (kTwoPi * (2.0f / 3.0f)) * config_.torque_constant_nm_per_a;
+    const float v_bus_cap =
+        ke_turns > 1e-4f ? (0.4f * available / ke_turns) : 12.0f;
+    settings.pll_filter_hz = config_.pll_filter_hz;
+    settings.refine_speed_turns_s =
+        std::min({12.0f, 0.5f * config_.velocity_limit_turns_s, v_bus_cap});
+    settings.refine_ramp_s = 0.35f;
+    settings.refine_hold_s = 0.25f;
+    settings.refine_max_coast_s = 3.0f;
+    settings.refine_repeats = 3;
+    settings.timeout_s = 2.0f * static_cast<float>(settings.refine_repeats) *
+                             (settings.refine_ramp_s + settings.refine_hold_s +
+                              settings.refine_max_coast_s + 0.8f) +
+                         10.0f;
   } else {
     // 扫转按 2 圈电气/机械行程加建立与换向余量估算总时限。
     settings.timeout_s =
         4.0f / std::max(0.01f, config_.calibration_speed_turns_s) +
         8.0f * settings.settle_s + 10.0f;
   }
-  // 对称占空比上下限内可合成的 alpha-beta 电压幅值上限。
-  const float available = (1.0f - 2.0f * config_.min_duty) * kInvSqrt3 * config_.bus_voltage_v;
-  if (settings.voltage_v > available) { return "calibration_voltage_headroom"; }
+  if (!refine && settings.voltage_v > available) {
+    return "calibration_voltage_headroom";
+  }
   return Calibration::SettingsBlocker(kind, settings);
 }
 
@@ -1010,14 +1044,23 @@ bool AxisController::StartCalibration(CalibrationKind kind, const G431_Snapshot&
     if (blocker) { *blocker = reason; }
     return false;
   }
-  if (!calibration_.Start(kind, settings)) { return false; }
+  const std::int8_t* init_ptr = (kind == CalibrationKind::kEncoderRefine &&
+                                 config_.encoder_correction_enabled != 0)
+                                    ? config_.encoder_correction
+                                    : nullptr;
+  const float init_scale =
+      init_ptr != nullptr ? config_.encoder_correction_scale_turns : 0.0f;
+  if (!calibration_.Start(kind, settings, init_ptr, init_scale)) {
+    return false;
+  }
   ResetDrive();
   status_.calibration_progress = 0.0f;
   status_.calibration_failure = CalibrationFailure::kNone;
   calibration_pending_ = false;
-  calibration_output_off_ = false;
+  // kEncoderRefine 在 kBegin/kClear 关桥分拍展开基准表，启动时即保持关桥。
+  calibration_output_off_ = (kind == CalibrationKind::kEncoderRefine);
   status_.state = AxisState::kCalibration;
-  if (kind == CalibrationKind::kCogging) {
+  if (UsesServoCalibration(kind)) {
     // 复用预构造伺服模板，避免在轴锁内重算带宽增益；保留外环积分并按标定限流、禁用摩擦与惯量前馈。
     RestoreStartupServo();
     servo_.ConfigureForCoggingCalibration(settings.cogging_current_limit_a);
@@ -1697,12 +1740,13 @@ AxisOutput AxisController::Step(const G431_Snapshot& s, SinCosFunction sincos) {
   }
   // 电压校准独立于 dq 伺服，为 PWM 提交保留计算时间。
   if (status_.state == AxisState::kCalibration &&
-      calibration_.kind() != CalibrationKind::kCogging) {
+      !UsesServoCalibration(calibration_.kind())) {
     return StepCalibration(s, sincos, 0.0f);
   }
   return StepServo(s, sincos, dt);
 }
 
+PHASECHORD_COLD_CTRL
 AxisOutput AxisController::StepCalibration(const G431_Snapshot& s,
                                            SinCosFunction sincos,
                                            float measured_iq) {
@@ -1747,9 +1791,15 @@ AxisOutput AxisController::StepCalibration(const G431_Snapshot& s,
     return out;
   }
   if (action.drive == CalibrationDrive::kOff) {
-    // 校准要求关桥时清零已施加电压，避免下一步沿用旧值。
+    // 校准要求关桥时清零已施加电压；闭环精修滑行期同时复位伺服和外环。
     calibration_cogging_iq_ = 0.0f;
     calibration_output_off_ = true;
+    if (UsesServoCalibration(calibration_.kind())) {
+      InvalidateOuterJob();
+      servo_.Reset();
+      outer_elapsed_ = outer_phase_ = 0.0f;
+      status_.reference_velocity_turns_s = 0.0f;
+    }
     out.disable = true;
     last_alpha_v_ = previous_alpha_v_ = 0.0f;
     return out;
@@ -1768,10 +1818,20 @@ AxisOutput AxisController::StepCalibration(const G431_Snapshot& s,
     }
     return out;
   }
-  // 齿槽校准给出本拍的位置斜坡、速度参考与实时前馈，由伺服继续计算输出。
+  // 齿槽校准与高阶滑行精修在关桥后重新要求闭环拉速时，先复位伺服并重新请求开桥。
   target_ = {action.position_whole_turns, action.position_fractional_turns};
   status_.reference_velocity_turns_s = action.velocity_turns_s;
   calibration_cogging_iq_ = action.cogging_iq_a;
+  if (calibration_output_off_) {
+    calibration_output_off_ = false;
+    InvalidateOuterJob();
+    servo_.Reset();
+    outer_elapsed_ = outer_phase_ = 0.0f;
+    if (!s.pwm_enabled) {
+      out.enable = !s.pwm_armed;
+      return out;
+    }
+  }
   return {};
 }
 
@@ -2004,7 +2064,7 @@ AxisController::OuterDispatch AxisController::ScheduleOuterAfterPwmCommit(
   if (status_.state == AxisState::kPosition ||
       status_.state == AxisState::kImpedance ||
       (status_.state == AxisState::kCalibration &&
-       calibration_.kind() == CalibrationKind::kCogging)) {
+       UsesServoCalibration(calibration_.kind()))) {
     if (board_fault != G431_FAULT_NONE) {
       Trip(AxisFault::kBoard, s);
       return OuterDispatch::kFault;
@@ -2320,7 +2380,8 @@ bool AxisController::StepPositionOuter(const G431_Snapshot& s, float dt) {
   return true;
 }
 
-PHASECHORD_COLD_FLASH void AxisController::UpdateCalibrationProgress() {
+PHASECHORD_COLD_FLASH PHASECHORD_COLD_CTRL void
+AxisController::UpdateCalibrationProgress() {
   status_.calibration_progress = calibration_.progress();
 }
 
@@ -2342,6 +2403,14 @@ bool AxisController::ConsumeCalibration(AxisConfig& config) {
       config.encoder_correction_scale_turns = result->encoder_scale_turns;
       config.direction = result->direction; config.electrical_offset_rad = result->electrical_offset_rad;
       config.commutation_calibrated = 1; config.encoder_correction_enabled = 1; config.cogging_enabled = 0;
+      break;
+    case CalibrationKind::kEncoderRefine:
+      // 高阶滑行精修仅更新校正表并停用旧齿槽表，保留原有方向与换相偏置。
+      std::copy(result->encoder_table.begin(), result->encoder_table.end(),
+                config.encoder_correction);
+      config.encoder_correction_scale_turns = result->encoder_scale_turns;
+      config.encoder_correction_enabled = 1;
+      config.cogging_enabled = 0;
       break;
     case CalibrationKind::kCogging:
       std::copy(result->cogging_table.begin(), result->cogging_table.end(), config.cogging);

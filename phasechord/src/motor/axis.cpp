@@ -298,6 +298,8 @@ phasechord::CalibrationKind CalibrationName(const char* name) {
   if (!std::strcmp(name,"l")) return phasechord::CalibrationKind::kInductance;
   if (!std::strcmp(name,"commutation")) return phasechord::CalibrationKind::kCommutation;
   if (!std::strcmp(name,"encoder")) return phasechord::CalibrationKind::kEncoderCorrection;
+  if (!std::strcmp(name, "encoder_refine"))
+    return phasechord::CalibrationKind::kEncoderRefine;
   if (!std::strcmp(name,"cogging")) return phasechord::CalibrationKind::kCogging;
   return phasechord::CalibrationKind::kNone;
 }
