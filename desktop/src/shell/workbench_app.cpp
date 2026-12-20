@@ -2211,7 +2211,8 @@ void WorkbenchApp::queueDeviceReadback() {
 
 void WorkbenchApp::showReadiness(const QString& action,
                                  const QJsonObject& object) {
-  if (action == u"impedance"_s || action == u"tone"_s) {
+  if (action == u"impedance"_s || action == u"tone"_s ||
+      action == u"encoder_refine"_s) {
     readiness_replies_.insert(action, object);
     queueDeviceReadback();
     return;

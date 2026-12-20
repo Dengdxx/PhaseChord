@@ -76,7 +76,8 @@ int TaskIndex(const QString& task) {
     return 1;
   }
   if (task == u"cal.commutation"_s || task == u"cal.encoder-basic"_s ||
-      task == u"cal.encoder"_s || task == u"cal.sweep"_s) {
+      task == u"cal.encoder"_s || task == u"cal.encoder-refine"_s ||
+      task == u"cal.sweep"_s) {
     return 2;
   }
   if (task == u"algorithm.cogging-calibration"_s) return 3;
@@ -214,6 +215,19 @@ void GuideCalibrationViewModel::requestRunCalibration() {
   if (!effect_text_.isEmpty()) {
     pending_confirm_message_ += u"\n\n"_s + effect_text_;
   }
+  emit stateChanged();
+}
+
+void GuideCalibrationViewModel::requestRunEncoderRefine() {
+  pending_expected_ = snapshot_;
+  pending_task_ = u"cal.encoder-refine"_s;
+  pending_action_ = u"encoder_refine"_s;
+  pending_confirm_kind_ = u"run"_s;
+  pending_confirm_title_ = u"编码器高阶滑行精修"_s;
+  pending_confirm_message_ =
+      u"正反向闭环拉速后关桥自由滑行，提取并抵消 5×–16× "
+      u"无源编码器高阶误差，保留原有换相偏置与方向，并停用旧齿槽补偿。"_s
+      u"\n\n请卸除外载，确认转轴可低负载自由高速旋转并留足滑行空间。"_s;
   emit stateChanged();
 }
 
@@ -730,6 +744,17 @@ void GuideCalibrationViewModel::refreshState(bool emit_param_values) {
 
   const bool enabled = !busy_ && !unknown_;
   can_start_calibration_ = enabled && device_ready;
+  const QJsonObject refine_reply =
+      device_[u"readiness"_s].toObject()[u"encoder_refine"_s].toObject();
+  const bool refine_ready =
+      idle && refine_reply[u"ok"_s] == true && refine_reply[u"ready"_s] == true;
+  can_start_encoder_refine_ = enabled && fresh && refine_ready;
+  encoder_refine_ready_text_ =
+      refine_reply.isEmpty()
+          ? u"当前固件未报告高阶精修就绪状态"_s
+          : (refine_ready
+                 ? u"高阶滑行精修就绪"_s
+                 : u"未就绪 "_s + refine_reply[u"reason"_s].toString());
   can_open_params_ = enabled && available_;
   can_read_ram_ = enabled && available_ && !uid.isEmpty() && !latched;
 

@@ -210,10 +210,12 @@ void CheckDeviceRefresh(WorkbenchApp& workbench, QQuickWindow& window) {
     return QJsonDocument::fromJson(workbench.rawReadbackText().toUtf8())
         .object();
   };
-  RequireRecovery(
-      raw->isVisible() && contents()["ready"].toObject().size() == 9 &&
-          contents()["ready"].toObject().contains("tone"),
-      "opening raw readback exposes all nine readiness replies including tone");
+  RequireRecovery(raw->isVisible() &&
+                      contents()["ready"].toObject().size() == 10 &&
+                      contents()["ready"].toObject().contains("tone") &&
+                      contents()["ready"].toObject().contains("encoder_refine"),
+                  "opening raw readback exposes all ten readiness replies "
+                  "including tone and encoder_refine");
   {
     auto* header = Item(window, u"readinessStatusHeader"_s);
     QList<QQuickItem*> cells;
@@ -246,7 +248,7 @@ void CheckDeviceRefresh(WorkbenchApp& workbench, QQuickWindow& window) {
   std::fprintf(stderr, "device refresh expanded: 1 cycle, raw=%d, %lld ms\n",
                rawUpdates, static_cast<long long>(timer.elapsed()));
   RequireRecovery(rawUpdates <= 2 &&
-                      contents()["ready"].toObject().size() == 9 &&
+                      contents()["ready"].toObject().size() == 10 &&
                       contents()["status"].toObject()["state"] == "fault",
                   "expanded raw readback publishes the complete refresh");
 
@@ -730,6 +732,19 @@ void CheckCalibrationPage(WorkbenchApp& workbench, QQuickWindow& window,
   RequireRecovery(params()["cogging_enabled"] == 0 &&
                       params()["encoder_correction_enabled"] == 0,
                   "new angle basis disables both old tables");
+  auto* refineButton = Item(window, u"calibrationEncoderRefine"_s);
+  RequireRecovery(
+      refineButton && refineButton->isVisible() && refineButton->isEnabled(),
+      "encoder refine button is visible and enabled on sweep page");
+  const QJsonValue savedDir = params().value(u"direction"_s);
+  const QJsonValue savedOffset = params().value(u"electrical_offset_rad"_s);
+  confirm(u"calibrationEncoderRefine"_s, true);
+  RequireRecovery(
+      params()["encoder_correction_enabled"] == 1 &&
+          params()["cogging_enabled"] == 0 &&
+          params()["direction"] == savedDir &&
+          params()["electrical_offset_rad"] == savedOffset,
+      "encoder refine enables table, disables cogging, keeps angle basis");
   confirm(u"calibrationVerify"_s, true);
   RequireRecovery(saved == workbench.session().simulatedSnapshot(),
                   "simulated reboot restores the entire saved snapshot");

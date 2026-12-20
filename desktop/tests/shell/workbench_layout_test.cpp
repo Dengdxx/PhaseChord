@@ -286,9 +286,9 @@ void CheckPerformance(WorkbenchApp& workbench, QQuickWindow& window,
       QCoreApplication::processEvents();
   });
   QObject::disconnect(readback);
-  RequireLayout(replies == 11 && !workbench.session().busy(),
+  RequireLayout(replies == 12 && !workbench.session().busy(),
                 "performance refresh must complete all simulated replies "
-                "including ready tone");
+                "including ready tone and encoder_refine");
   const auto tabs = NavTabButtons(window);
   auto* banner = Item(window, u"connection"_s);
   RequireLayout(tabs.size() == 5 && banner,

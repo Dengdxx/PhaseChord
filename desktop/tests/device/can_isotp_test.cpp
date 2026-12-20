@@ -672,7 +672,7 @@ void TestSerialSessionAsyncCan() {
       QStringLiteral("r"),           QStringLiteral("l"),
       QStringLiteral("commutation"), QStringLiteral("encoder"),
       QStringLiteral("cogging"),     QStringLiteral("tone"),
-      QStringLiteral("impedance")};
+      QStringLiteral("impedance"),   QStringLiteral("encoder_refine")};
   Require(actions == expectedActions,
           QStringLiteral("SerialSession refresh action sequence mismatch"));
 

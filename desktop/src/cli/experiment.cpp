@@ -352,7 +352,9 @@ int runExperiment(const Arguments& a, Console& port) {
         {"timeout_s", a.numeric("timeout-s", a.action == "cal" ? .5 : .1, a.action == "cal" ? 1800 : 30)}};
     if (a.action == "cal") {
       auto kind = a.positional.first();
-      if (!QStringList{"r", "l", "commutation", "encoder", "cogging"}.contains(kind)) {
+      if (!QStringList{"r", "l", "commutation", "encoder", "encoder_refine",
+                       "cogging"}
+               .contains(kind)) {
         throw UsageError("Unknown calibration");
       }
       settings["kind"] = kind;

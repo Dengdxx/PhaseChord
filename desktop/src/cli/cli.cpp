@@ -1154,6 +1154,7 @@ int runCli(QStringList args, Console& console) {
       QStringList actions{"current", "position", "r", "l", "commutation", "encoder", "cogging"};
       if (a.has("for")) {
         QStringList allowed = actions;
+        allowed.append("encoder_refine");
         allowed.append("impedance");
         allowed.append("audio");
         if (!allowed.contains(a.get("for"))) {

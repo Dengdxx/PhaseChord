@@ -369,8 +369,8 @@ CalibrationReadback runCalibration(const QString& action, const Row& expected,
   };
   JobConsole port(console, cancel, observe);
   try {
-    const QStringList powered{"r",           "l",       "rl",
-                              "commutation", "encoder", "cogging"};
+    const QStringList powered{
+        "r", "l", "rl", "commutation", "encoder", "encoder_refine", "cogging"};
     if (!powered.contains(action) && action != "zero" && action != "save" &&
         action != "verify")
       bench::fail(u"未知标定动作。"_s);
@@ -438,6 +438,9 @@ CalibrationReadback runCalibration(const QString& action, const Row& expected,
         ((action == "commutation" || action == "encoder") &&
          values["commutation_calibrated"] != 1) ||
         (action == "encoder" && values["encoder_correction_enabled"] != 1) ||
+        (action == "encoder_refine" &&
+         (values["encoder_correction_enabled"] != 1 ||
+          !(values["encoder_correction_scale_turns"].toDouble() > 0))) ||
         (action == "cogging" && values["cogging_enabled"] != 1))
       bench::fail(u"设备已停机，但标定结果未在 RAM 中生效。"_s);
     result.success = true;

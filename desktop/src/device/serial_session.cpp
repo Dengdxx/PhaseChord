@@ -624,6 +624,10 @@ void SerialSession::receive(const QByteArray& bytes) {
         if (refreshing_ && v5 && !pending_.contains(u"impedance"_s)) {
           pending_.append(u"impedance"_s);
         }
+        if (refreshing_ && object.value(u"fw"_s).toInt() >= 6 &&
+            !pending_.contains(u"encoder_refine"_s)) {
+          pending_.append(u"encoder_refine"_s);
+        }
         if (source_ == Source::Serial && !checking_tone_identity_ && v5 &&
             !uart_stream_cleared_) {
           // 若此前试转异常断连未能关流，首次识别 fw>=5 板卡后清理残留流。
@@ -803,14 +807,19 @@ void SerialSession::applySimulatedAction(const QString& task,
     ram["phase_resistance_ohm"] = .806;
     ram["phase_inductance_h"] = .000982;
   } else if (task == "cal.commutation" || task == "cal.encoder-basic" ||
-             task == "cal.encoder" || task == "algorithm.cogging-calibration") {
+             task == "cal.encoder" || task == "cal.encoder-refine" ||
+             task == "algorithm.cogging-calibration") {
     const bool cogging = task == "algorithm.cogging-calibration";
-    const bool encoder = task == "cal.encoder-basic" || task == "cal.encoder";
-    if (!cogging) {
+    const bool refine = task == "cal.encoder-refine";
+    const bool encoder =
+        task == "cal.encoder-basic" || task == "cal.encoder" || refine;
+    if (!cogging && !refine) {
       ram["commutation_calibrated"] = 1;
       ram["direction"] = -1;
       ram["electrical_offset_rad"] = -.1093;
       ram["encoder_correction_enabled"] = int(encoder);
+    } else if (refine) {
+      ram["encoder_correction_enabled"] = 1;
     }
     ram["cogging_enabled"] = int(cogging);
     if (encoder || cogging) {
@@ -1129,8 +1138,10 @@ QJsonObject SerialSession::fixture(const QString& action) const {
   const bool impedance = action == "impedance";
   const bool calibration = action != "current" && action != "position" &&
                            action != "pwm" && !open_loop && !impedance;
-  const bool closed = (!calibration && !open_loop) || action == "cogging";
-  const bool position = action == "position" || action == "cogging";
+  const bool refine = action == "encoder_refine";
+  const bool closed =
+      (!calibration && !open_loop) || action == "cogging" || refine;
+  const bool position = action == "position" || action == "cogging" || refine;
   QString reason;
   if (simulated_estop_)
     reason = "axis_fault";
@@ -1175,10 +1186,12 @@ QJsonObject SerialSession::fixture(const QString& action) const {
   else if (position && p["outer_loop_mode"].toInt() == 1 &&
            p["velocity_kp"].toDouble() <= 0)
     reason = "velocity_kp";
-  else if (action == "cogging" && p["outer_loop_mode"].toInt() == 1 &&
+  else if ((action == "cogging" || refine) &&
+           p["outer_loop_mode"].toInt() == 1 &&
            p["cascade_position_kp"].toDouble() <= 0)
     reason = "cascade_position_kp";
-  else if (action == "cogging" && p["outer_loop_mode"].toInt() == 1 &&
+  else if ((action == "cogging" || refine) &&
+           p["outer_loop_mode"].toInt() == 1 &&
            (!(p["trajectory_velocity_turns_s"].toDouble() > 0.0) ||
             !(static_cast<float>(p["trajectory_velocity_turns_s"].toDouble()) <
               static_cast<float>(p["velocity_limit_turns_s"].toDouble()))))
@@ -1186,18 +1199,20 @@ QJsonObject SerialSession::fixture(const QString& action) const {
   else if (position && p["outer_loop_mode"].toInt() == 0 &&
            p["position_kp"].toDouble() <= 0)
     reason = "position_kp";
-  else if (calibration && p["calibration_voltage_v"].toDouble() >
-                              (1.0 - 2.0 * p["min_duty"].toDouble()) *
-                                  p["bus_voltage_v"].toDouble() /
-                                  std::sqrt(3.0))
+  else if (calibration && !refine &&
+           p["calibration_voltage_v"].toDouble() >
+               (1.0 - 2.0 * p["min_duty"].toDouble()) *
+                   p["bus_voltage_v"].toDouble() / std::sqrt(3.0))
     reason = "calibration_voltage_headroom";
   else if (calibration && p["calibration_current_a"].toDouble() <= 0)
     reason = "calibration_current";
   else if (calibration && p["calibration_settle_s"].toDouble() <= 0)
     reason = "calibration_settle";
-  else if (calibration && action != "cogging" &&
+  else if (calibration && action != "cogging" && !refine &&
            p["calibration_voltage_v"].toDouble() <= 0)
     reason = "calibration_voltage";
+  else if (refine && p["pll_filter_hz"].toDouble() <= 0)
+    reason = "pll_filter_hz";
   else if ((action == "commutation" || action == "encoder" ||
             action == "cogging") &&
            p["calibration_speed_turns_s"].toDouble() <= 0)

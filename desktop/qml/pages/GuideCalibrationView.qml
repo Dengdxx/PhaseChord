@@ -561,6 +561,16 @@ Item {
                             }
 
                             PcButton {
+                                objectName: "calibrationEncoderRefine"
+                                theme: root.theme
+                                text: "高阶滑行精修"
+                                visible: root.viewModel.encoderRefineVisible
+                                enabled: root.viewModel.canStartEncoderRefine
+                                tooltipText: root.viewModel.encoderRefineReadyText
+                                onClicked: root.viewModel.requestRunEncoderRefine()
+                            }
+
+                            PcButton {
                                 objectName: "calibrationCancel"
                                 theme: root.theme
                                 text: "取消动作"

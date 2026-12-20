@@ -154,9 +154,11 @@ void validate(const ExecutionRequest& request, bool simulation) {
       bench::fail("四段补偿采集不适合当前总时限，须留出读取、起停与恢复预算。");
   }
   if (request.trial == "cal") {
-    if (!QStringList{"r", "l", "commutation", "encoder", "cogging"}.contains(
-            settings["kind"].toString())) {
-      bench::fail("标定种类须为 r/l/commutation/encoder/cogging。");
+    if (!QStringList{"r", "l", "commutation", "encoder", "encoder_refine",
+                     "cogging"}
+             .contains(settings["kind"].toString())) {
+      bench::fail(
+          "标定种类须为 r/l/commutation/encoder/encoder_refine/cogging。");
     }
     bench::number(settings["timeout_s"], "timeout_s", .5, 1800);
   }

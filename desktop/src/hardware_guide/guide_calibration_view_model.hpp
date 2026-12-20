@@ -65,6 +65,12 @@ class GuideCalibrationViewModel final : public QObject {
   Q_PROPERTY(QString effectText READ effectText NOTIFY stateChanged)
   Q_PROPERTY(
       bool canStartCalibration READ canStartCalibration NOTIFY stateChanged)
+  Q_PROPERTY(
+      bool encoderRefineVisible READ encoderRefineVisible NOTIFY stateChanged)
+  Q_PROPERTY(
+      bool canStartEncoderRefine READ canStartEncoderRefine NOTIFY stateChanged)
+  Q_PROPERTY(QString encoderRefineReadyText READ encoderRefineReadyText NOTIFY
+                 stateChanged)
   Q_PROPERTY(bool cancelVisible READ cancelVisible NOTIFY stateChanged)
   Q_PROPERTY(QString feedbackText READ feedbackText NOTIFY stateChanged)
   Q_PROPERTY(QString storageText READ storageText NOTIFY stateChanged)
@@ -129,6 +135,9 @@ class GuideCalibrationViewModel final : public QObject {
   bool effectVisible() const { return !effect_text_.isEmpty(); }
   QString effectText() const { return effect_text_; }
   bool canStartCalibration() const { return can_start_calibration_; }
+  bool encoderRefineVisible() const { return index_ == 2; }
+  bool canStartEncoderRefine() const { return can_start_encoder_refine_; }
+  QString encoderRefineReadyText() const { return encoder_refine_ready_text_; }
   bool cancelVisible() const { return executing_; }
   QString feedbackText() const { return feedback_text_; }
   QString storageText() const { return storage_text_; }
@@ -156,6 +165,7 @@ class GuideCalibrationViewModel final : public QObject {
   Q_INVOKABLE void requestClearFault();
   Q_INVOKABLE void requestCancel();
   Q_INVOKABLE void requestRunCalibration();
+  Q_INVOKABLE void requestRunEncoderRefine();
   Q_INVOKABLE void requestSaveToFlash();
   Q_INVOKABLE void requestVerifyFlash();
   Q_INVOKABLE void confirmPendingAction();
@@ -265,6 +275,8 @@ class GuideCalibrationViewModel final : public QObject {
   QString setup_text_;
   QString effect_text_;
   bool can_start_calibration_ = false;
+  bool can_start_encoder_refine_ = false;
+  QString encoder_refine_ready_text_;
   QString feedback_text_;
   QString storage_text_;
   bool can_save_flash_ = false;

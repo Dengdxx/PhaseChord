@@ -100,8 +100,12 @@ const QStringList positionKeys =
 const QMap<QString, QStringList> calibrations{
     {"r", {"phase_resistance_ohm"}},
     {"l", {"phase_inductance_h"}},
-    {"commutation", {"direction", "electrical_offset_rad", "commutation_calibrated"}},
-    {"encoder", {"direction", "electrical_offset_rad", "encoder_correction_scale_turns"}},
+    {"commutation",
+     {"direction", "electrical_offset_rad", "commutation_calibrated"}},
+    {"encoder",
+     {"direction", "electrical_offset_rad", "encoder_correction_scale_turns"}},
+    {"encoder_refine",
+     {"encoder_correction_scale_turns", "encoder_correction_enabled"}},
     {"cogging", {"cogging_scale_a"}}};
 // setting() 的 NaN 哨兵：回退到 required 后会被 number() 的有限性检查拒绝，
 // 因此传入 required 即表示 profile 必须显式提供该键。
@@ -654,11 +658,12 @@ void calibrate(Experiment& b, QString kind, double timeout) {
   }
   // 从 cfg snapshot 导出 256 个表节点：mechanical_turn 是索引对应的机械圈位置；
   // decoded 按固件量化口径还原：int8 编码器表为 value·scale/127，int16 齿槽表为 /32767。
-  if (kind == "encoder" || kind == "cogging") {
+  if (kind == "encoder" || kind == "encoder_refine" || kind == "cogging") {
     const auto snap = readConfigurationTables(b.port);
+    const bool isEncoder = kind == "encoder" || kind == "encoder_refine";
     const auto tableKey =
-        kind == "encoder" ? QStringLiteral("encoder_correction") : kind;
-    const auto scaleKey = kind == "encoder"
+        isEncoder ? QStringLiteral("encoder_correction") : kind;
+    const auto scaleKey = isEncoder
                               ? QStringLiteral("encoder_correction_scale_turns")
                               : QStringLiteral("cogging_scale_a");
     const auto values = snap["tables"].toObject().value(tableKey).toArray();
@@ -667,7 +672,7 @@ void calibrate(Experiment& b, QString kind, double timeout) {
                              .toObject()
                              .value(scaleKey)
                              .toDouble();
-    const double fullScale = kind == "encoder" ? 127.0 : 32767.0;
+    const double fullScale = isEncoder ? 127.0 : 32767.0;
     for (int i = 0; i < values.size(); ++i) {
       const double raw = values[i].toDouble();
       b.tableRows << Row{{"table", kind},

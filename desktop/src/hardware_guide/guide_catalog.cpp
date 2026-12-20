@@ -335,8 +335,9 @@ bool Catalog::load(const QJsonObject& guide, const QJsonObject& components,
          !std::isfinite(t.action.value("max_duration_s").toDouble())))
       error("action", path, "动作须为受限 trial 且有正限时。");
     if (t.action.value("trial").toString() == "cal" &&
-        !QStringList{"r", "l", "commutation", "encoder", "cogging"}.contains(
-            t.action.value("kind").toString()))
+        !QStringList{"r", "l", "commutation", "encoder", "encoder_refine",
+                     "cogging"}
+             .contains(t.action.value("kind").toString()))
       error("action", path, "校准 kind 无效。");
     if (t.id == "power.first-dcbus" && !t.action.isEmpty())
       error("action", path, "供电任务必须全程人工操作。");

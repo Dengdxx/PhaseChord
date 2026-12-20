@@ -62,6 +62,7 @@ phasechord.exe --cli trial cal r --timeout-s 20 --port COM5 --power --out build/
 | --- | --- | --- |
 | `r`，再 `l` | 保持电机轴静止。电感校准使用已生效的相电阻。 | 核对 `phase_resistance_ohm` 和 `phase_inductance_h` 为正，并与同口径的外部测量比较。 |
 | `commutation` 或 `encoder` | 留出自由转动空间。 | 两项均更新方向和换相偏置并关闭旧齿槽补偿。`commutation` 关闭旧编码器误差表，`encoder` 应用新表。用独立测量和重复试验核对方向。 |
+| `encoder_refine` | 先完成换相与闭环验证（需要 `pll_filter_hz > 0`），卸除外载并留足高速双向滑行空间。 | 正反向闭环拉速后关桥自由滑行，提取并抵消 `5×–16×` 无源编码器高阶误差，保留原有方向与换相偏置，启用新表并停用旧齿槽补偿。 |
 | `cogging` | 先验证电流环与位置/速度闭环，卸除周期性外负载。确保校准扫转速度 `calibration_speed_turns_s` 为正且低于 `velocity_limit_turns_s`，留足双向多圈自由旋转时间。 | 对照补偿前后的低速转速纹波、保持电流或误差。 |
 
 终端输出 `PASS trial` 表示本次校准通过自动检查。打开输出目录中的 `result.json`，在 `checks` 的 `cal_<动作>_complete` 核对 `cal_progress >= 0.999` 且 `cal_failure = 0`。`metrics` 保存本次读回参数，测阻低、高两档见 `metrics.r_windows`。编码器和齿槽表保存在 `tables.csv`。
