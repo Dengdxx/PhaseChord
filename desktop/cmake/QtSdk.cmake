@@ -54,7 +54,7 @@ function(phasechord_build_static_qt sdk_dir)
         COMMAND_ERROR_IS_FATAL ANY)
     execute_process(COMMAND ${qt_git} checkout --quiet --detach FETCH_HEAD COMMAND_ERROR_IS_FATAL ANY)
     execute_process(COMMAND ${qt_git} -c "remote.origin.url=${qt_repository}" submodule update
-        --init --depth=1 --jobs 4 -- qtbase qtdeclarative qtserialport qtserialbus COMMAND_ERROR_IS_FATAL ANY)
+        --init --depth=1 --jobs 4 -- qtbase qtshadertools qtdeclarative qtserialport qtserialbus COMMAND_ERROR_IS_FATAL ANY)
 
     if(EXISTS "${sdk_dir}/build/CMakeCache.txt"
        AND NOT EXISTS "${sdk_dir}/install/lib/cmake/Qt6Quick/Qt6QuickConfig.cmake")
@@ -64,7 +64,7 @@ function(phasechord_build_static_qt sdk_dir)
     execute_process(COMMAND ${phasechord_msvc_command} "${CMAKE_COMMAND}" -E env --
         "${sdk_dir}/src/configure.bat" -prefix "${sdk_dir}/install"
         -release -static -static-runtime -opensource -confirm-license -nomake examples -nomake tests -no-openssl
-        -submodules qtbase,qtdeclarative,qtserialport,qtserialbus -- "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+        -submodules qtbase,qtshadertools,qtdeclarative,qtserialport,qtserialbus -- "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
         WORKING_DIRECTORY "${sdk_dir}/build" ENCODING UTF-8 COMMAND_ERROR_IS_FATAL ANY)
     execute_process(COMMAND ${phasechord_msvc_command} "${CMAKE_COMMAND}"
         --build "${sdk_dir}/build" --parallel 4 ENCODING UTF-8 COMMAND_ERROR_IS_FATAL ANY)
