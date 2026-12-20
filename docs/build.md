@@ -175,7 +175,7 @@ Windows 动态开发版链接完成后，CMake 调用所用 Qt SDK 的 `windeplo
 
 ### 构建发布版
 
-发布构建使用 `desktop/build/release/`。Windows 在 VS Code 中选择 `Desktop Release` 后直接配置和构建。首次配置会从官方仓库浅克隆 Qt 6.12.0 的 `qtbase`、`qtshadertools`、`qtdeclarative`、`qtserialport` 和 `qtserialbus` 子模块，构建并安装静态 SDK 到 `desktop/build/qt-static/install`；`qtshadertools` 提供 Qt Quick 构建所需的 `qsb`。后续配置复用该 SDK；若本地 `qt-static` 缓存缺少 `Qt6Quick/Qt6QuickConfig.cmake`，配置脚本会自动删除 `qt-static/build/CMakeCache.txt` 并重配续建含 `qtdeclarative` 的静态 SDK。如果已有 `-static -static-runtime` 静态 SDK，可以用 `CMAKE_PREFIX_PATH` 指定安装目录（外部 SDK 不触发上述缓存检查）。
+发布构建使用 `desktop/build/release/`。Windows 在 VS Code 中选择 `Desktop Release` 后直接配置和构建。首次配置会从官方仓库浅克隆 Qt 6.12.0 的 `qtbase`、`qtshadertools`、`qtdeclarative`、`qtserialport` 和 `qtserialbus` 子模块，构建并安装静态 SDK 到 `desktop/build/qt-static/install`；`qtshadertools` 提供 Qt Quick 构建所需的 `qsb`。静态 SDK 采用 `-optimize-size -ltcg`，并裁剪未使用的 Controls 样式、非 PNG 图像格式与 QML 调试插件，升级配置标记（`.phasechord-profile`）时自动重配重编；后续配置复用该 SDK。如果已有 `-static -static-runtime` 静态 SDK，可以用 `CMAKE_PREFIX_PATH` 指定安装目录（外部 SDK 不触发上述缓存检查）。
 
 从命令行构建时，在仓库根目录的 x64 Visual Studio 开发者 PowerShell 中运行：
 

@@ -1,4 +1,5 @@
 set(phasechord_qt_version 6.12.0)
+set(phasechord_qt_static_profile "v2-size-opt-ltcg-basic-png-peakcan")
 
 # 校验并解包官方 SDK 归档，保留已校验的下载文件供解包重试。
 # 传输超时最多重试两次；其他失败立即终止配置，不发布 SDK 完成标记。
@@ -37,39 +38,92 @@ endfunction()
 function(phasechord_build_static_qt sdk_dir)
     file(MAKE_DIRECTORY "${sdk_dir}/src" "${sdk_dir}/build")
     file(LOCK "${sdk_dir}" DIRECTORY GUARD FUNCTION)
-    # CMake 在安装成功后生成清单。中断安装或旧缓存缺少 Qt6Quick 时，下一次配置继续准备 SDK。
+    set(profile_file "${sdk_dir}/install/.phasechord-profile")
+    set(installed_profile "")
+    if(EXISTS "${profile_file}")
+        file(READ "${profile_file}" installed_profile)
+        string(STRIP "${installed_profile}" installed_profile)
+    endif()
+    # CMake 在安装成功后生成清单。中断安装、缺少 Qt6Quick 或配置版本戳变化时，下一次配置重建 SDK。
     if(EXISTS "${sdk_dir}/build/install_manifest.txt"
        AND EXISTS "${sdk_dir}/install/lib/cmake/Qt6/Qt6Config.cmake"
-       AND EXISTS "${sdk_dir}/install/lib/cmake/Qt6Quick/Qt6QuickConfig.cmake")
+       AND EXISTS "${sdk_dir}/install/lib/cmake/Qt6Quick/Qt6QuickConfig.cmake"
+       AND installed_profile STREQUAL "${phasechord_qt_static_profile}")
         return()
     endif()
 
-    message(STATUS "Preparing static Qt ${phasechord_qt_version} SDK. The first build may take a while.")
+    message(STATUS "Preparing static Qt ${phasechord_qt_version} SDK (${phasechord_qt_static_profile}). The first build may take a while.")
     find_package(Git REQUIRED)
     set(qt_git "${GIT_EXECUTABLE}" -C "${sdk_dir}/src")
     set(qt_repository "https://github.com/qt/qt5.git")
     set(qt_revision ef25002ed292b132d1ed3246bfcee1d24a9cd966)
-    execute_process(COMMAND ${qt_git} init --quiet COMMAND_ERROR_IS_FATAL ANY)
-    execute_process(COMMAND ${qt_git} fetch --depth=1 "${qt_repository}" "${qt_revision}"
-        COMMAND_ERROR_IS_FATAL ANY)
-    execute_process(COMMAND ${qt_git} checkout --quiet --detach FETCH_HEAD COMMAND_ERROR_IS_FATAL ANY)
-    execute_process(COMMAND ${qt_git} -c "remote.origin.url=${qt_repository}" submodule update
-        --init --depth=1 --jobs 4 -- qtbase qtshadertools qtdeclarative qtserialport qtserialbus COMMAND_ERROR_IS_FATAL ANY)
 
-    if(EXISTS "${sdk_dir}/build/CMakeCache.txt"
-       AND NOT EXISTS "${sdk_dir}/install/lib/cmake/Qt6Quick/Qt6QuickConfig.cmake")
+    set(sources_ready FALSE)
+    if(EXISTS "${sdk_dir}/src/.git")
+        execute_process(COMMAND ${qt_git} rev-parse HEAD
+            RESULT_VARIABLE head_rc OUTPUT_VARIABLE current_head
+            OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+        if(head_rc EQUAL 0 AND current_head STREQUAL "${qt_revision}")
+            set(sources_ready TRUE)
+            foreach(mod qtbase qtshadertools qtdeclarative qtserialport qtserialbus)
+                if(NOT EXISTS "${sdk_dir}/src/${mod}/CMakeLists.txt")
+                    set(sources_ready FALSE)
+                endif()
+            endforeach()
+        endif()
+    endif()
+    if(NOT sources_ready)
+        execute_process(COMMAND ${qt_git} init --quiet COMMAND_ERROR_IS_FATAL ANY)
+        execute_process(COMMAND ${qt_git} fetch --depth=1 "${qt_repository}" "${qt_revision}"
+            COMMAND_ERROR_IS_FATAL ANY)
+        execute_process(COMMAND ${qt_git} checkout --quiet --detach FETCH_HEAD COMMAND_ERROR_IS_FATAL ANY)
+        execute_process(COMMAND ${qt_git} -c "remote.origin.url=${qt_repository}" submodule update
+            --init --depth=1 --jobs 4 -- qtbase qtshadertools qtdeclarative qtserialport qtserialbus COMMAND_ERROR_IS_FATAL ANY)
+    endif()
+
+    set(pending_file "${sdk_dir}/build/.phasechord-profile-pending")
+    set(pending_profile "")
+    if(EXISTS "${pending_file}")
+        file(READ "${pending_file}" pending_profile)
+        string(STRIP "${pending_profile}" pending_profile)
+    endif()
+    if(NOT installed_profile STREQUAL "${phasechord_qt_static_profile}"
+       AND NOT pending_profile STREQUAL "${phasechord_qt_static_profile}")
+        file(REMOVE_RECURSE "${sdk_dir}/build" "${sdk_dir}/install")
+        file(MAKE_DIRECTORY "${sdk_dir}/build")
+        file(WRITE "${pending_file}" "${phasechord_qt_static_profile}\n")
+    elseif(EXISTS "${sdk_dir}/build/CMakeCache.txt"
+           AND NOT EXISTS "${sdk_dir}/install/lib/cmake/Qt6Quick/Qt6QuickConfig.cmake")
         file(REMOVE "${sdk_dir}/build/CMakeCache.txt")
     endif()
 
     execute_process(COMMAND ${phasechord_msvc_command} "${CMAKE_COMMAND}" -E env --
         "${sdk_dir}/src/configure.bat" -prefix "${sdk_dir}/install"
-        -release -static -static-runtime -opensource -confirm-license -nomake examples -nomake tests -no-openssl
-        -submodules qtbase,qtshadertools,qtdeclarative,qtserialport,qtserialbus -- "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+        -release -static -static-runtime -optimize-size -ltcg
+        -opensource -confirm-license -nomake examples -nomake tests
+        -no-dbus -no-openssl
+        -no-feature-sql -no-feature-widgets
+        -no-feature-gif -no-feature-ico -no-feature-jpeg -no-feature-movie -no-feature-pdf
+        -no-feature-textmarkdownreader -no-feature-textmarkdownwriter -no-feature-textodfwriter
+        -no-feature-vulkan
+        -no-feature-schannel -no-feature-ssl -no-feature-dtls -no-feature-ocsp
+        -no-feature-socks5 -no-feature-dnslookup -no-feature-topleveldomain
+        -no-feature-qml-debug -no-feature-qml-labs -no-feature-qml-worker-script
+        -no-feature-qml-xml-http-request -no-feature-qml-xmllistmodel
+        -no-feature-quick-dialogs -no-feature-quick-particles
+        -no-feature-quick-animatedimage -no-feature-quick-flipable -no-feature-quick-pathview
+        -no-feature-quick-tableview -no-feature-quick-treeview
+        -no-feature-quicktemplates2-calendar
+        -no-feature-quickcontrols2-fusion -no-feature-quickcontrols2-imagine
+        -no-feature-quickcontrols2-material -no-feature-quickcontrols2-universal
+        -no-feature-quickcontrols2-fluentwinui3 -no-feature-quickcontrols2-windows
+        -submodules qtbase,qtshadertools,qtdeclarative,qtserialport,qtserialbus -- "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}" "-DCMAKE_JOB_POOLS=link=1" "-DCMAKE_JOB_POOL_LINK=link"
         WORKING_DIRECTORY "${sdk_dir}/build" ENCODING UTF-8 COMMAND_ERROR_IS_FATAL ANY)
     execute_process(COMMAND ${phasechord_msvc_command} "${CMAKE_COMMAND}"
-        --build "${sdk_dir}/build" --parallel 4 ENCODING UTF-8 COMMAND_ERROR_IS_FATAL ANY)
+        --build "${sdk_dir}/build" --parallel 6 ENCODING UTF-8 COMMAND_ERROR_IS_FATAL ANY)
     execute_process(COMMAND ${phasechord_msvc_command} "${CMAKE_COMMAND}"
         --install "${sdk_dir}/build" ENCODING UTF-8 COMMAND_ERROR_IS_FATAL ANY)
+    file(WRITE "${profile_file}" "${phasechord_qt_static_profile}\n")
 endfunction()
 
 # 先确定 Qt 的安装根，再由调用方按需加载组件。
@@ -80,8 +134,14 @@ if(phasechord_static_qt)
     if(Qt6_FOUND)
         get_filename_component(qt_found_cmake_root "${Qt6_DIR}/.." ABSOLUTE)
         get_filename_component(qt_static_cmake_root "${qt_sdk_dir}/install/lib/cmake" ABSOLUTE)
+        set(installed_profile "")
+        if(EXISTS "${qt_sdk_dir}/install/.phasechord-profile")
+            file(READ "${qt_sdk_dir}/install/.phasechord-profile" installed_profile)
+            string(STRIP "${installed_profile}" installed_profile)
+        endif()
         if(NOT qt_found_cmake_root STREQUAL qt_static_cmake_root
-           OR EXISTS "${qt_found_cmake_root}/Qt6Quick/Qt6QuickConfig.cmake")
+           OR (EXISTS "${qt_found_cmake_root}/Qt6Quick/Qt6QuickConfig.cmake"
+               AND installed_profile STREQUAL "${phasechord_qt_static_profile}"))
             return()
         endif()
     endif()
