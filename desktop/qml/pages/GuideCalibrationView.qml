@@ -385,6 +385,7 @@ Item {
 
                                 ColumnLayout {
                                     Layout.preferredWidth: 46
+                                    Layout.fillWidth: false
                                     Layout.fillHeight: true
 
                                     Text {

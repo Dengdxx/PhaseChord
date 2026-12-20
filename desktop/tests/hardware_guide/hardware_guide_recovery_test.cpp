@@ -669,6 +669,10 @@ void CheckCalibrationPage(WorkbenchApp& workbench, QQuickWindow& window,
                           p[key + "_enabled"] == 1 && curve &&
                           curve->isVisible(),
                       "enabled table uses actual readback nodes");
+      RequireRecovery(
+          curve->parentItem() &&
+              curve->width() >= curve->parentItem()->width() - 60.0,
+          "256-point curve fills the row beside the 46px scale column");
       const QPointF center = curve->mapToScene(
           QPointF(curve->width() * 0.5, curve->height() * 0.5));
       QMouseEvent hover(QEvent::MouseMove, center, window.mapToGlobal(center),
