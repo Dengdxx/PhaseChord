@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic as T
-import QtQuick.Dialogs
 import QtQuick.Layouts
 import PhaseChord
 
@@ -79,7 +78,7 @@ Item {
         }
     }
 
-    FileDialog {
+    NativeFileDialog {
         id: audioFileDialog
         title: "选择音频文件"
         nameFilters: ["音频文件 (*.wav *.m4a *.mp3 *.flac *.ogg)", "所有文件 (*)"]

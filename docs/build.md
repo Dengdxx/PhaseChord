@@ -163,7 +163,7 @@ Pop-Location
 ctest --test-dir desktop/build/desktop --output-on-failure --no-tests=error
 ```
 
-要使用本机的 Qt SDK，在配置命令中指定 `-DCMAKE_PREFIX_PATH=QT_SDK_DIR` 或 `-DQt6_DIR=QT_CONFIG_DIR`。将 `QT_SDK_DIR` 替换为 SDK 根目录，`QT_CONFIG_DIR` 替换为 `Qt6Config.cmake` 所在目录。SDK 需包含 `Gui`、`Qml`、`Quick`、`QuickControls2`、`QuickControls2Basic`、`QuickLayouts`、`QuickShapes`、`QuickDialogs2`、`SerialPort`、`SerialBus` 与 `Network` 组件。更换 SDK 时可加 `--fresh` 重新配置。修改 `desktop/qml/` 后可构建 `--target workbench_qml_qmllint` 运行 QML 静态检查。[工作台依赖](../desktop/CMakeLists.txt)
+要使用本机的 Qt SDK，在配置命令中指定 `-DCMAKE_PREFIX_PATH=QT_SDK_DIR` 或 `-DQt6_DIR=QT_CONFIG_DIR`。将 `QT_SDK_DIR` 替换为 SDK 根目录，`QT_CONFIG_DIR` 替换为 `Qt6Config.cmake` 所在目录。SDK 需包含 `Gui`、`Qml`、`Quick`、`QuickControls2`、`QuickControls2Basic`、`QuickLayouts`、`QuickShapes`、`SerialPort`、`SerialBus` 与 `Network` 组件。更换 SDK 时可加 `--fresh` 重新配置。修改 `desktop/qml/` 后可构建 `--target workbench_qml_qmllint` 运行 QML 静态检查。[工作台依赖](../desktop/CMakeLists.txt)
 
 Windows 动态开发版链接完成后，CMake 调用所用 Qt SDK 的 `windeployqt --qmldir desktop/qml` 部署 QML 运行时、Qt DLL 和 Windows 平台插件；启用测试时也部署离屏插件（`qoffscreen`）。可在本机双击构建目录里的 `phasechord.exe`，或直接运行：
 

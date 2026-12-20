@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic as T
-import QtQuick.Dialogs
 import QtQuick.Layouts
 import PhaseChord
 
@@ -56,21 +55,21 @@ Item {
         }
     }
 
-    FileDialog {
+    NativeFileDialog {
         id: importDialog
         objectName: "motorProfileImportFile"
         title: "导入电机手册档案"
-        fileMode: FileDialog.OpenFile
+        mode: NativeFileDialog.OpenFile
         nameFilters: ["电机手册档案 (*.json)", "所有文件 (*)"]
         onVisibleChanged: root.viewModel.setFileDialogOpen(visible)
         onAccepted: root.viewModel.requestImportUrl(selectedFile)
     }
 
-    FileDialog {
+    NativeFileDialog {
         id: exportDialog
         objectName: "motorProfileExportFile"
         title: "导出电机手册档案"
-        fileMode: FileDialog.SaveFile
+        mode: NativeFileDialog.SaveFile
         defaultSuffix: "json"
         nameFilters: ["电机手册档案 (*.json)", "所有文件 (*)"]
         onVisibleChanged: root.viewModel.setFileDialogOpen(visible)

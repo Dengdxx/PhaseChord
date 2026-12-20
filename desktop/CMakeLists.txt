@@ -36,7 +36,10 @@ endif()
 include(cmake/QtSdk.cmake)
 find_package(Qt6 ${phasechord_qt_version} EXACT CONFIG REQUIRED COMPONENTS
     Gui Qml Quick QuickControls2 QuickControls2Basic QuickLayouts QuickShapes
-    QuickDialogs2 SerialPort SerialBus Network)
+    SerialPort SerialBus Network)
+if(NOT WIN32)
+    find_package(Qt6 ${phasechord_qt_version} EXACT CONFIG REQUIRED COMPONENTS GuiPrivate)
+endif()
 if(phasechord_static_qt)
     get_target_property(qt_core_type Qt6::Core TYPE)
     if(NOT qt_core_type STREQUAL "STATIC_LIBRARY")
@@ -193,6 +196,8 @@ qt_add_qml_module(workbench_qml
         src/hardware_guide/guide_spin_view_model.cpp
         src/hardware_guide/hardware_guide_view_model.hpp
         src/hardware_guide/hardware_guide_view_model.cpp
+        src/shell/native_file_dialog.hpp
+        src/shell/native_file_dialog.cpp
         src/shell/win_frameless_helper.hpp
         src/shell/win_frameless_helper.cpp
         src/shell/workbench_app.hpp
@@ -211,9 +216,11 @@ target_include_directories(workbench_qml PRIVATE
 target_link_libraries(workbench_qml PUBLIC
     bench_cli motor_profiles workbench_appearance
     Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::QuickControls2Basic
-    Qt6::QuickLayouts Qt6::QuickShapes Qt6::QuickDialogs2)
+    Qt6::QuickLayouts Qt6::QuickShapes)
 if(WIN32)
-    target_link_libraries(workbench_qml PRIVATE dwmapi)
+    target_link_libraries(workbench_qml PRIVATE dwmapi ole32)
+else()
+    target_link_libraries(workbench_qml PRIVATE Qt6::GuiPrivate)
 endif()
 
 # 在 QML 源目录内扫描静态插件，避免把源码树内 build 目录的 Qt 测试材料纳入扫描。
@@ -472,6 +479,10 @@ if(BUILD_TESTING)
     add_test(NAME workbench_layout COMMAND workbench_layout_test)
     add_test(NAME workbench_layout_performance COMMAND workbench_layout_test --performance)
 
+    add_executable(native_file_dialog_test tests/shell/native_file_dialog_test.cpp)
+    target_link_libraries(native_file_dialog_test PRIVATE workbench_qml)
+    add_test(NAME native_file_dialog COMMAND native_file_dialog_test)
+
     set_tests_properties(
         wave_plot wave_analysis wave_xy_plot wave_page appearance tone_page motor_profile_page
         hardware_guide guide_spin hardware_guide_recovery guide_calibration device_refresh
@@ -488,7 +499,7 @@ if(BUILD_TESTING)
             set_tests_properties(
                 audio_processor firmware_retest wave_data wave_export native_bench bench_stages
                 identify_mechanics config_workflow cli_regressions can_isotp gui_proxy commissioning
-                task_execution guide_model tone_controller
+                task_execution guide_model tone_controller native_file_dialog
                 wave_plot wave_analysis wave_xy_plot wave_page appearance tone_page motor_profile_page
                 hardware_guide guide_spin hardware_guide_recovery guide_calibration device_refresh
                 workbench_layout workbench_layout_performance

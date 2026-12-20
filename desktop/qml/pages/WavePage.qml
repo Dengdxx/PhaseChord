@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic as T
-import QtQuick.Dialogs
 import QtQuick.Layouts
 import PhaseChord
 
@@ -33,10 +32,10 @@ Item {
     // 文件/目录选择器状态
     property bool filePickCandidate: false
 
-    FileDialog {
+    NativeFileDialog {
         id: csvDialog
         title: "打开波形 CSV"
-        fileMode: FileDialog.OpenFile
+        mode: NativeFileDialog.OpenFile
         nameFilters: ["波形 CSV (*.csv)", "所有文件 (*)"]
         onAccepted: {
             if (root.filePickCandidate) root.viewModel.openCandidateUrl(selectedFile)
@@ -44,9 +43,10 @@ Item {
         }
     }
 
-    FolderDialog {
+    NativeFileDialog {
         id: cliDirDialog
         title: "打开 CLI 试验目录"
+        mode: NativeFileDialog.OpenFolder
         onAccepted: {
             if (root.filePickCandidate) root.viewModel.openCandidateUrl(selectedFolder)
             else root.viewModel.openBaselineUrl(selectedFolder)

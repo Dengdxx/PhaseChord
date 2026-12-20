@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic as T
-import QtQuick.Dialogs
 import QtQuick.Layouts
 import PhaseChord
 
@@ -499,10 +498,10 @@ PcDialog {
         }
     ]
 
-    FileDialog {
+    NativeFileDialog {
         id: ramBackupDialog
         title: "导出当前 RAM 快照"
-        fileMode: FileDialog.SaveFile
+        mode: NativeFileDialog.SaveFile
         nameFilters: ["JSON (*.json)"]
         onAccepted: root.app.exportRamBackupUrl(selectedFile)
     }
