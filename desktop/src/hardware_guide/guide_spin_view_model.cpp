@@ -28,6 +28,7 @@ namespace {
 constexpr int kMaxScopeSamples = 16000;
 constexpr double kWindowSpanSec = 30.0;
 constexpr int kUiRedrawIntervalMs = 33;
+constexpr int kScopeRedrawIntervalMs = 15;
 constexpr double kTwoPi = 2.0 * 3.14159265358979323846;
 
 struct ParamFieldSpec {
@@ -674,6 +675,7 @@ GuideSpinViewModel::GuideSpinViewModel(QObject* parent)
   });
 
   redraw_timer_->setSingleShot(true);
+  redraw_timer_->setTimerType(Qt::PreciseTimer);
   connect(redraw_timer_, &QTimer::timeout, this, [this] {
     if (page_active_) flushTelemetryUi();
   });
@@ -1924,7 +1926,7 @@ void GuideSpinViewModel::appendTelemetry(const guide::SpinTelemetry& sample) {
   } else {
     pending_redraw_ = true;
     if (page_active_ && !redraw_timer_->isActive()) {
-      redraw_timer_->start(kUiRedrawIntervalMs);
+      redraw_timer_->start(kScopeRedrawIntervalMs);
     }
   }
 }
@@ -1945,7 +1947,7 @@ void GuideSpinViewModel::appendTelemetryBatch(
   } else {
     pending_redraw_ = true;
     if (page_active_ && !redraw_timer_->isActive()) {
-      redraw_timer_->start(kUiRedrawIntervalMs);
+      redraw_timer_->start(kScopeRedrawIntervalMs);
     }
   }
 }

@@ -1293,6 +1293,15 @@ struct SpinController::Impl {
         statusClock.start();
         hbClock.start();
         hbCount = 1;
+        int lastRenewIntervalMs =
+            isImpedance
+                ? std::clamp(1000 / std::clamp(initialTarget.impedance.renewHz,
+                                               20, 100),
+                             10, std::max(10, commandTimeoutMs / 3))
+                : kHeartbeatIntervalMs;
+        qint64 nextRenewNs =
+            totalClock.nsecsElapsed() +
+            static_cast<qint64>(lastRenewIntervalMs) * 1'000'000LL;
         int lastStepIndex = 0;
         bool lastSentCurveFf = initialTarget.refCurve.feedforward;
 
@@ -1499,8 +1508,15 @@ struct SpinController::Impl {
                                           100),
                         10, std::max(10, commandTimeoutMs / 3))
                   : kHeartbeatIntervalMs;
+          const qint64 renewPeriodNs =
+              static_cast<qint64>(renewIntervalMs) * 1'000'000LL;
           if (isImpedance) {
-            const bool needRenew = pingClock.elapsed() >= renewIntervalMs;
+            const qint64 nowNs = totalClock.nsecsElapsed();
+            if (renewIntervalMs != lastRenewIntervalMs) {
+              lastRenewIntervalMs = renewIntervalMs;
+              nextRenewNs = std::min(nextRenewNs, nowNs + renewPeriodNs);
+            }
+            const bool needRenew = nowNs >= nextRenewNs;
             if (sendTarget || needRenew) {
               SpinImpedanceTarget candidate =
                   sendTarget ? currentTarget.impedance : lastAcceptedImpedance;
@@ -1552,6 +1568,17 @@ struct SpinController::Impl {
                 }
                 if (!streamActive) {
                   publishImpedanceReply(r, int(hbClock.elapsed()));
+                }
+                // 按单调时钟锁相推进下一次续租时刻，避免把串口 RTT 累加进周期；
+                // 若因链路抖动落后整拍及以上，则以本次完成时刻重新对齐，防止连发追帧。
+                const qint64 doneNs = totalClock.nsecsElapsed();
+                if (needRenew) {
+                  nextRenewNs += renewPeriodNs;
+                  if (doneNs - nextRenewNs >= renewPeriodNs) {
+                    nextRenewNs = doneNs + renewPeriodNs;
+                  }
+                } else {
+                  nextRenewNs = doneNs + renewPeriodNs;
                 }
               }
             }
@@ -1614,9 +1641,16 @@ struct SpinController::Impl {
 
           if (streamActive) {
             int waitMs = kStreamPumpMaxMs;
-            waitMs = std::min(
-                waitMs,
-                std::max(1, renewIntervalMs - int(pingClock.elapsed())));
+            if (isImpedance) {
+              const qint64 remNs = nextRenewNs - totalClock.nsecsElapsed();
+              waitMs = std::min(
+                  waitMs,
+                  remNs > 0 ? static_cast<int>(remNs / 1'000'000LL) : 0);
+            } else {
+              waitMs = std::min(
+                  waitMs,
+                  std::max(1, renewIntervalMs - int(pingClock.elapsed())));
+            }
             if (currentTarget.excitation == SpinExcitation::Step) {
               const double halfPeriod =
                   std::max(0.5, currentTarget.stepPeriodSec);
@@ -1635,9 +1669,19 @@ struct SpinController::Impl {
             if (checkStreamFault()) {
               break;
             }
+            if (isImpedance && waitMs == 0 && !stopRequested.load() &&
+                !estopRequested.load() &&
+                nextRenewNs > totalClock.nsecsElapsed()) {
+              QThread::yieldCurrentThread();
+            }
           } else if (isImpedance) {
-            QThread::msleep(static_cast<unsigned long>(
-                std::clamp(renewIntervalMs - int(pingClock.elapsed()), 1, 5)));
+            const qint64 remNs = nextRenewNs - totalClock.nsecsElapsed();
+            if (remNs >= 1'000'000LL) {
+              QThread::msleep(static_cast<unsigned long>(
+                  std::min<qint64>(remNs / 1'000'000LL, 5)));
+            } else if (remNs > 0) {
+              QThread::yieldCurrentThread();
+            }
           } else {
             if (statusClock.elapsed() >= kSamplePeriodMs) {
               statusClock.restart();

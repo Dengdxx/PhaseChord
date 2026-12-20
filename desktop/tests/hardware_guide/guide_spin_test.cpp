@@ -191,6 +191,7 @@ struct FakeBoardState {
   bool failEmergencyStop = false;
   bool emergencyStopAckPending = false;
   bool rejectSave = false;
+  int impedanceExchangeDelayMs = 0;
   int stopDelayMs = 0;
   QElapsedTimer stopClock;
   QSemaphore blockedCommandEntered;
@@ -216,8 +217,28 @@ class FakeConsole final : public bench::Console {
   bool isCan() const override { return state_->isCan; }
 
   bench::Row exchange(const QString& command, int) override {
-    std::lock_guard<std::mutex> lock(state_->mutex);
-    state_->commands.append(command);
+    int postDelayMs = 0;
+    bench::Row reply;
+    {
+      std::lock_guard<std::mutex> lock(state_->mutex);
+      state_->commands.append(command);
+      if (command.startsWith(u"impedance "_s)) {
+        postDelayMs = state_->impedanceExchangeDelayMs;
+      }
+      reply = exchangeLocked(command);
+    }
+    if (postDelayMs > 0) {
+      QElapsedTimer delay;
+      delay.start();
+      while (delay.elapsed() < postDelayMs) {
+        QThread::yieldCurrentThread();
+      }
+    }
+    return reply;
+  }
+
+ private:
+  bench::Row exchangeLocked(const QString& command) {
     if (state_->throwOnNextExchange) {
       if (state_->throwOnStopConfirm || command != u"status"_s) {
         throw std::runtime_error("fake timeout");
@@ -442,7 +463,17 @@ class FakeConsole final : public bench::Console {
       }
     }
     if (pending.isEmpty() && waitMs > 0) {
-      QThread::msleep(static_cast<unsigned long>(std::min(waitMs, 5)));
+      if (state_->impedanceExchangeDelayMs > 0) {
+        // Windows 默认 Sleep 粒度约 15.6 ms，会掩盖 2 ms RTT 的锁相调度差异。
+        QElapsedTimer wait;
+        wait.start();
+        const int targetMs = std::min(waitMs, 5);
+        while (wait.elapsed() < targetMs) {
+          QThread::yieldCurrentThread();
+        }
+      } else {
+        QThread::msleep(static_cast<unsigned long>(std::min(waitMs, 5)));
+      }
     }
   }
 
@@ -3849,6 +3880,101 @@ void TestScopeHeaderOfflineRefFreezeAndClear() {
           "clearing trace must restore idle preview and disable clear button");
 }
 
+void TestImpedanceRenewPacingAndScopeCadence() {
+  // 1. 100 Hz 阻抗续租配合 2 ms RTT 延迟下，锁相调度不应把 RTT 累加成 67 Hz。
+  {
+    auto board = std::make_shared<FakeBoardState>();
+    board->impedanceExchangeDelayMs = 2;
+    board->ram.insert(u"torque_limit_nm"_s, 0.6);
+    board->ram.insert(u"velocity_limit_turns_s"_s, 20.0);
+    guide::SpinController ctrl;
+    ctrl.setSimulatedMode(false, true);
+    guide::SpinTarget target;
+    target.mode = guide::SpinMode::Outer;
+    target.outerLoop = guide::SpinOuterLoop::Impedance;
+    target.durationMode = guide::SpinDurationMode::Continuous;
+    target.streamRateHz = 200;
+    target.impedance = {0.0, 0.0, 0.0, 0.0, 0.0, 100};
+    ctrl.startSpin(target,
+                   [board] { return std::make_unique<FakeConsole>(board); });
+    Require(
+        WaitUntil([&] { return ctrl.phase() == guide::SpinPhase::Running; }),
+        "impedance pacing test did not enter Running");
+    QElapsedTimer runClock;
+    runClock.start();
+    while (runClock.elapsed() < 500) {
+      QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+      QThread::msleep(5);
+    }
+    ctrl.stopSpin();
+    Require(WaitUntil([&] { return ctrl.phase() == guide::SpinPhase::Idle; }),
+            "impedance pacing test did not stop cleanly");
+    std::lock_guard<std::mutex> lock(board->mutex);
+    int impCount = 0;
+    for (const QString& cmd : std::as_const(board->commands)) {
+      if (cmd.startsWith(u"impedance "_s)) ++impCount;
+    }
+    // 初始 1 条 + 500 ms * 100 Hz 约 51 条；给 Windows 调度留余量，仍远高于旧
+    // ~33 条（67 Hz）。
+    Require(
+        impCount >= 42 && !board->commands.contains(u"ping"_s),
+        qPrintable(u"impedance 100 Hz renew slipped too low: %1 commands"_s.arg(
+            impCount)));
+  }
+
+  // 2. 实时示波器重绘使用 15 ms PreciseTimer（低于 Windows 15.6 ms 默认节拍），
+  // 并验证连续喂数下端到端重绘正常交付。
+  {
+    GuideSpinViewModel vm;
+    vm.setPageActive(true);
+    vm.setSpinPhase(guide::SpinPhase::Running);
+    int redraws = 0;
+    QObject::connect(vm.scopePlot(), &WavePlotController::redrawNeeded,
+                     [&] { ++redraws; });
+    guide::SpinTelemetry first;
+    first.timeSec = 0.002;
+    first.elapsedSec = first.timeSec;
+    first.sampleRateHz = 500;
+    first.encoderValid = true;
+    vm.appendTelemetry(first);
+    bool hasPreciseRedrawTimer = false;
+    for (QTimer* timer : vm.findChildren<QTimer*>()) {
+      if (timer->isActive() && timer->interval() == 15 &&
+          timer->timerType() == Qt::PreciseTimer) {
+        hasPreciseRedrawTimer = true;
+        break;
+      }
+    }
+    Require(hasPreciseRedrawTimer,
+            "scope live redraw timer must be active at 15 ms PreciseTimer");
+    QEventLoop loop;
+    QTimer feedTimer;
+    feedTimer.setTimerType(Qt::PreciseTimer);
+    feedTimer.setInterval(2);
+    int idx = 1;
+    QElapsedTimer clock;
+    QObject::connect(&feedTimer, &QTimer::timeout, &loop, [&] {
+      guide::SpinTelemetry tel;
+      tel.timeSec = ++idx * 0.002;
+      tel.elapsedSec = tel.timeSec;
+      tel.sampleRateHz = 500;
+      tel.iqA = std::sin(tel.timeSec * 20.0);
+      tel.encoderValid = true;
+      vm.appendTelemetry(tel);
+      if (clock.elapsed() >= 250) {
+        feedTimer.stop();
+        loop.quit();
+      }
+    });
+    clock.start();
+    feedTimer.start();
+    loop.exec();
+    Require(redraws >= 5,
+            qPrintable(u"scope live redraw cadence too low: %1 in 250 ms"_s.arg(
+                redraws)));
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -3902,5 +4028,6 @@ int main(int argc, char** argv) {
   TestRefCurveSimulatedPhysics();
   TestRefCurveMetricsResetOnLiveFfToggle();
   TestScopeHeaderOfflineRefFreezeAndClear();
+  TestImpedanceRenewPacingAndScopeCadence();
   return 0;
 }
