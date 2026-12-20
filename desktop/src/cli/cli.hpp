@@ -146,6 +146,9 @@ class Console {
   virtual void pumpStream(int waitMs);
   /** 直接写入一行无需即时回执的串口旁路帧（! 音频数据帧）。 */
   virtual bool writeRawFrame(const QByteArray& frame);
+  /** 批量写入多行串口旁路帧（! 音频数据帧）；真实串口合并单次写入并等待落线，
+   *  测试桩默认逐帧转发。 */
+  virtual bool writeRawFrames(const QList<QByteArray>& frames);
   /** 注册或清空固件 @ 音频水位反馈回调。 */
   virtual void setAudioFeedbackCallback(AudioFeedbackCallback callback);
   /** 消费并等待最多 waitMs 毫秒以接收 @ 音频水位帧。 */

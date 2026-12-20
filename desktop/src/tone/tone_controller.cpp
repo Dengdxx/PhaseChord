@@ -54,11 +54,13 @@ ToneController::ToneController(SerialSession* session, QObject* parent)
   timer_.setInterval(25);
   connect(&timer_, &QTimer::timeout, this, &ToneController::advance);
   audioPumpTimer_.setTimerType(Qt::PreciseTimer);
-  audioPumpTimer_.setInterval(3);
+  audioPumpTimer_.setInterval(2);
   connect(&audioPumpTimer_, &QTimer::timeout, this,
           &ToneController::pumpAudioFrames);
   connect(session_, &SerialSession::audioFeedbackReceived, this,
           &ToneController::onAudioFeedback);
+  connect(session_, &SerialSession::audioTxReady, this,
+          &ToneController::pumpAudioFrames);
   connect(session_, &SerialSession::reply, this, &ToneController::readReply);
   connect(session_, &SerialSession::toneCommandFinished, this,
           &ToneController::finished);
@@ -1188,7 +1190,8 @@ void ToneController::onAudioFeedback(const AudioFeedback& feedback) {
         streamPacketizer_->sampleOffsetAtFrame(streamAckedFrame_);
   }
 
-  if (!streamSending_ && feedback.buffered_samples <= 8U) {
+  if (!streamSending_ && (feedback.buffered_samples <= 8U ||
+                          (feedback.flags & AUDIO_FB_FLAG_ACTIVE) == 0U)) {
     if (pending_ != Request::AudioStop && !streamStopQueued_) {
       streamDrainDeadlineMs_ = 0;
       stopAudioStream();
@@ -1254,15 +1257,15 @@ void ToneController::pumpAudioFrames() {
                          : 0.0;
   double estimatedFill = std::max(0.0, baseFill + inFlight - estimatedConsumed);
 
-  // 按固件环容量的 75%（如 768/1024）作为目标水位，并限制单次突发不超 RX
-  // DMA 环余量。
+  // 按固件环容量的 75%（如 768/1024）作为目标水位，单次最多补 8 帧以吸收
+  // 界面重绘抖动，同时受 targetFill 与串口待发队列水位双约束。
   const double capacity = static_cast<double>(
       streamHasFeedback_ && streamFeedback_.capacity_samples > 0U
           ? streamFeedback_.capacity_samples
           : streamCapacitySamples_);
   const double targetFill = std::clamp(std::floor(capacity * 0.75), 256.0,
                                        std::max(256.0, capacity - 128.0));
-  constexpr int kMaxFramesPerPump = 4;
+  constexpr int kMaxFramesPerPump = 8;
   int sent = 0;
   bool pushed = false;
   while (sent < kMaxFramesPerPump &&

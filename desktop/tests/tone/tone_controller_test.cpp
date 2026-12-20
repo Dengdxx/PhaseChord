@@ -539,6 +539,12 @@ void audioStreamStartsPacesAndStops() {
   require(pcm16Ctrl.checkAudioStream(pcm16Cfg).ok,
           "20 kHz PCM16 clears 921600 baud bandwidth budget");
   require(pcm16Ctrl.startAudioStream(pcm16Cfg), "start 20 kHz PCM16 stream");
+  int pcm16MaxUnderruns = 0;
+  QObject::connect(&pcm16Session, &SerialSession::audioFeedbackReceived,
+                   &pcm16Ctrl, [&](const AudioFeedback& fb) {
+                     pcm16MaxUnderruns =
+                         std::max(pcm16MaxUnderruns, int(fb.underruns));
+                   });
   require(waitUntil([&] {
             const auto snap = pcm16Ctrl.snapshot();
             return snap.stream.active && snap.stream.rxPackets > 0;
@@ -553,6 +559,8 @@ void audioStreamStartsPacesAndStops() {
                    snap.axisState == u"idle"_s;
           }),
           "20 kHz PCM16 stream completes back to idle");
+  require(pcm16MaxUnderruns == 0,
+          "20 kHz PCM16 simulated EOF stream finishes with zero underruns");
 
   // 修改板卡 current_bandwidth_hz 后须使旧预处理缓存失效并重新触发后台准备。
   pcm16Session.applySimulatedParameters({{"current_bandwidth_hz", 500.0}});
@@ -581,6 +589,36 @@ void audioStreamStartsPacesAndStops() {
   tooFastPcm16.sampleRateHz = 40000;
   require(bwCtrl.checkAudioStream(tooFastPcm16).code == u"audio_bandwidth"_s,
           "40 kHz PCM16 exceeds 921600 baud UART bandwidth budget");
+
+  // 40 kHz PCM8 通过带宽预检，且 SerialSession::audioTxReady
+  // 可驱动立即补帧并播完。
+  bwSession.applySimulatedParameters({{"pwm_hz", 40000.0}});
+  auto pcm8Cfg40k = pcm16Cfg;
+  pcm8Cfg40k.sampleRateHz = 40000;
+  pcm8Cfg40k.codec = AUDIO_CODEC_PCM8;
+  require(bwCtrl.checkAudioStream(pcm8Cfg40k).ok,
+          "40 kHz PCM8 clears 921600 baud bandwidth budget");
+  require(bwCtrl.startAudioStream(pcm8Cfg40k), "start 40 kHz PCM8 stream");
+  int pcm8MaxUnderruns = 0;
+  QObject::connect(&bwSession, &SerialSession::audioFeedbackReceived, &bwCtrl,
+                   [&](const AudioFeedback& fb) {
+                     pcm8MaxUnderruns =
+                         std::max(pcm8MaxUnderruns, int(fb.underruns));
+                   });
+  require(waitUntil([&] {
+            const auto snap = bwCtrl.snapshot();
+            return snap.stream.active && snap.stream.rxPackets > 0;
+          }),
+          "40 kHz PCM8 stream activates and pumps packets");
+  emit bwSession.audioTxReady();
+  require(waitUntil([&] {
+            const auto snap = bwCtrl.snapshot();
+            return !snap.stream.active && !snap.outputLocked && !snap.busy &&
+                   snap.axisState == u"idle"_s;
+          }),
+          "40 kHz PCM8 stream completes back to idle after audioTxReady");
+  require(pcm8MaxUnderruns == 0,
+          "40 kHz PCM8 simulated EOF stream finishes with zero underruns");
 
   // 闭环运行时（state=current）自动回落至 25% 相压 / 50% 过流余量。
   SerialSession closedSession;

@@ -91,7 +91,7 @@ add_library(bench_cli STATIC
 target_include_directories(bench_cli PUBLIC "${mcu_source_dir}")
 target_link_libraries(bench_cli PUBLIC guide_data wave_data Qt6::SerialPort Qt6::SerialBus Qt6::Network)
 if(WIN32)
-    target_link_libraries(bench_cli PRIVATE mfplat mfreadwrite mfuuid ole32)
+    target_link_libraries(bench_cli PRIVATE mfplat mfreadwrite mfuuid ole32 winmm)
 elseif(NOT PHASECHORD_RELEASE)
     find_package(PkgConfig QUIET)
     if(PkgConfig_FOUND)

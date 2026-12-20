@@ -133,6 +133,8 @@ class SerialSession : public QObject {
                            const QString& error);
   /** 收到固件 @ 音频水位反馈帧。 */
   void audioFeedbackReceived(const AudioFeedback& feedback);
+  /** 串口音频发送队列从背压回落后触发，提示上层立即补帧。 */
+  void audioTxReady();
 
  private:
   enum class Command { None, Raw, Tone };
@@ -180,9 +182,11 @@ class SerialSession : public QObject {
     std::uint16_t drops = 0;
     bool started_playing = false;
     bool in_underrun = false;
+    bool eof_received = false;
   } simulated_audio_{};
   QTimer simulated_audio_timer_;
   bool audio_streaming_active_ = false;
+  bool audio_tx_backpressured_ = false;
   QSerialPort port_;
   std::shared_ptr<device::CanTransport> can_transport_;
   device::CanEndpoint can_endpoint_;

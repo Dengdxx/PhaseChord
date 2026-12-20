@@ -22,6 +22,8 @@ namespace {
 constexpr qsizetype kMaxReplyBytes = 4096;
 // 单条请求的等待上限，超时按断线处理并关闭会话。
 constexpr int kWireTimeoutMs = 750;
+// 921600 波特率下约 10 帧（11.1 ms 线速），吸收界面重绘抖动同时限制停播排空。
+constexpr qint64 kAudioTxMaxBytesToWrite = 1024;
 const QStringList kToneParameters{
     u"bus_voltage_v"_s,       u"min_duty"_s,
     u"deadtime_comp_v"_s,     u"phase_resistance_ohm"_s,
@@ -82,6 +84,13 @@ SerialSession::SerialSession(QObject* parent) : QObject(parent) {
     fail(u"查询 %1 超时。请检查连接与固件后重新连接。"_s.arg(awaiting_));
   });
   connect(&port_, &QSerialPort::readyRead, this, [this] { receive(port_.readAll()); });
+  connect(&port_, &QSerialPort::bytesWritten, this, [this](qint64) {
+    if (audio_streaming_active_ && audio_tx_backpressured_ &&
+        port_.bytesToWrite() <= kAudioTxMaxBytesToWrite) {
+      audio_tx_backpressured_ = false;
+      emit audioTxReady();
+    }
+  });
   connect(&port_, &QSerialPort::errorOccurred, this, [this](QSerialPort::SerialPortError error) {
     if (error == QSerialPort::NoError || !port_.isOpen()) { return; }
     const auto generation = generation_;
@@ -226,6 +235,7 @@ void SerialSession::closePort(const QString& message) {
   reading_tone_parameters_ = false;
   tone_parameters_ = {};
   audio_streaming_active_ = false;
+  audio_tx_backpressured_ = false;
   simulated_audio_ = {};
   simulated_audio_timer_.stop();
   simulated_tones_ = {};
@@ -296,6 +306,9 @@ bool SerialSession::supportsAudioStream() const {
 
 void SerialSession::setAudioStreamingActive(bool active) {
   audio_streaming_active_ = active;
+  if (!active) {
+    audio_tx_backpressured_ = false;
+  }
   if (!active && !simulated_audio_.active) {
     simulated_audio_timer_.stop();
   }
@@ -308,10 +321,13 @@ bool SerialSession::sendAudioFrame(const QByteArray& frame) {
     return false;
   }
   if (source_ == Source::Serial) {
-    // 防止串口底层发送队列持续积压，超过 512 B 时交由下一拍调度补帧。
-    if (port_.bytesToWrite() > 512) {
+    // 串口待发队列超过水位时暂停入队，待 bytesWritten 回落后通过
+    // audioTxReady() 立即唤醒补帧。
+    if (port_.bytesToWrite() > kAudioTxMaxBytesToWrite) {
+      audio_tx_backpressured_ = true;
       return false;
     }
+    audio_tx_backpressured_ = false;
     return port_.write(frame) == frame.size();
   }
   AudioStreamFrame decoded{};
@@ -325,6 +341,9 @@ bool SerialSession::sendAudioFrame(const QByteArray& frame) {
     ++simulated_audio_.rx_packets;
     simulated_audio_.last_seq = decoded.seq;
     simulated_audio_.in_underrun = false;
+    if ((decoded.flags & AUDIO_FRAME_FLAG_EOF) != 0U) {
+      simulated_audio_.eof_received = true;
+    }
   } else {
     ++simulated_audio_.drops;
   }
@@ -832,15 +851,23 @@ void SerialSession::stepSimulatedAudio() {
   const auto elapsedMs =
       std::max<qint64>(0, now - simulated_audio_.last_tick_ms);
   simulated_audio_.last_tick_ms = now;
-  if (simulated_audio_.buffered >= 256.0) {
+  if (simulated_audio_.buffered >= 256.0 ||
+      (simulated_audio_.eof_received && simulated_audio_.buffered > 0.0)) {
     simulated_audio_.started_playing = true;
   }
+  bool eofFinished = false;
   if (simulated_audio_.started_playing) {
     const double consumed =
         simulated_audio_.sample_hz * (static_cast<double>(elapsedMs) / 1000.0);
     if (simulated_audio_.buffered > consumed) {
       simulated_audio_.buffered -= consumed;
       simulated_audio_.in_underrun = false;
+    } else if (simulated_audio_.eof_received) {
+      // 收到末帧后自然播完停播，不计欠载。
+      simulated_audio_.buffered = 0.0;
+      simulated_audio_.active = false;
+      simulated_audio_timer_.stop();
+      eofFinished = true;
     } else {
       if (!simulated_audio_.in_underrun && simulated_audio_.buffered > 0.0) {
         ++simulated_audio_.underruns;
@@ -857,9 +884,11 @@ void SerialSession::stepSimulatedAudio() {
   fb.rx_packets = simulated_audio_.rx_packets;
   fb.underruns = simulated_audio_.underruns;
   fb.drops = simulated_audio_.drops;
-  fb.state = simulated_audio_.started_playing ? AUDIO_STREAM_PLAYING
-                                              : AUDIO_STREAM_PRIMING;
-  fb.flags = AUDIO_FB_FLAG_ACTIVE |
+  fb.state = eofFinished
+                 ? AUDIO_STREAM_IDLE
+                 : (simulated_audio_.started_playing ? AUDIO_STREAM_PLAYING
+                                                     : AUDIO_STREAM_PRIMING);
+  fb.flags = (eofFinished ? 0U : AUDIO_FB_FLAG_ACTIVE) |
              (simulated_audio_.d_axis ? AUDIO_FB_FLAG_D_AXIS : 0U);
   fb.rms_gain_q12 = 4096U;
   emit audioFeedbackReceived(fb);

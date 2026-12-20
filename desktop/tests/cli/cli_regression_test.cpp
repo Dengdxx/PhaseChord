@@ -226,6 +226,11 @@ class AudioStreamBoard : public Console {
   int rawFrames = 0;
   int buffered = 0;
   int maxBuffered = 0;
+  int maxNonZeroPumpWaitMs = 0;
+  int eofFramesSeen = 0;
+  int nonLastEofSeen = 0;
+  bool eofReceived = false;
+  bool simulateEarlyStop = false;
   std::uint16_t lastSeq = 0;
   std::uint16_t rxPackets = 0;
   AudioFeedbackCallback fbCb;
@@ -277,6 +282,12 @@ class AudioStreamBoard : public Console {
         decoded.count) {
       return false;
     }
+    if ((decoded.flags & AUDIO_FRAME_FLAG_EOF) != 0U) {
+      ++eofFramesSeen;
+      eofReceived = true;
+    } else if (eofReceived) {
+      ++nonLastEofSeen;
+    }
     ++rawFrames;
     ++rxPackets;
     lastSeq = decoded.seq;
@@ -284,16 +295,34 @@ class AudioStreamBoard : public Console {
     maxBuffered = std::max(maxBuffered, buffered);
     return true;
   }
-  void pumpAudioFeedback(int) override {
+  void pumpAudioFeedback(int waitMs) override {
+    if (waitMs > 0) {
+      maxNonZeroPumpWaitMs = std::max(maxNonZeroPumpWaitMs, waitMs);
+    }
     if (!fbCb || rxPackets == 0U) return;
+    if (simulateEarlyStop && rxPackets >= 2U) {
+      AudioFeedback stopFb{};
+      stopFb.buffered_samples = 0U;
+      stopFb.capacity_samples = 1024U;
+      stopFb.last_seq = lastSeq;
+      stopFb.rx_packets = rxPackets;
+      stopFb.state = AUDIO_STREAM_IDLE;
+      stopFb.flags = 0U;
+      stopFb.rms_gain_q12 = 4096U;
+      fbCb(stopFb);
+      return;
+    }
     buffered = std::max(0, buffered - 200);
+    const bool eofDone = eofReceived && buffered == 0;
     AudioFeedback fb{};
     fb.buffered_samples = static_cast<std::uint16_t>(buffered);
     fb.capacity_samples = 1024U;
     fb.last_seq = lastSeq;
     fb.rx_packets = rxPackets;
-    fb.state = buffered > 0 ? AUDIO_STREAM_PLAYING : AUDIO_STREAM_IDLE;
-    fb.flags = AUDIO_FB_FLAG_ACTIVE | AUDIO_FB_FLAG_D_AXIS;
+    fb.state = eofDone
+                   ? AUDIO_STREAM_IDLE
+                   : (buffered > 0 ? AUDIO_STREAM_PLAYING : AUDIO_STREAM_IDLE);
+    fb.flags = (eofDone ? 0U : AUDIO_FB_FLAG_ACTIVE) | AUDIO_FB_FLAG_D_AXIS;
     fb.rms_gain_q12 = 4096U;
     fbCb(fb);
   }
@@ -440,9 +469,76 @@ void directCommand() {
                 pcm16Board) == 0,
          "audio-stream live playback succeeds with PCM16 and PWM-aligned rate");
   expect(pcm16Board.calls.contains("audio start 20000 0.25 q 180") &&
-             pcm16Board.rawFrames ==
-                 (4000 + AUDIO_PCM16_MAX_SAMPLES - 1) / AUDIO_PCM16_MAX_SAMPLES,
-         "audio-stream sent every PCM16 packet at 20 kHz");
+             pcm16Board.rawFrames == (4000 + AUDIO_PCM16_MAX_SAMPLES - 1) /
+                                         AUDIO_PCM16_MAX_SAMPLES &&
+             pcm16Board.maxNonZeroPumpWaitMs <= 1,
+         "audio-stream sent every PCM16 packet at 20 kHz with 1 ms polling");
+
+  // 40 kHz PCM8 与 20 kHz PCM16 同为 645 fps，须使用 1 ms 反馈等待避免欠载。
+  QTemporaryFile wavFile40k;
+  wavFile40k.setFileTemplate(QStringLiteral("XXXXXX.wav"));
+  expect(wavFile40k.open(), "open temp 40k wav for cli pcm8");
+  QByteArray wav40k;
+  wav40k.append("RIFF", 4);
+  const auto put16_40 = [&](std::uint16_t v) {
+    wav40k.append(static_cast<char>(v & 0xffU));
+    wav40k.append(static_cast<char>((v >> 8U) & 0xffU));
+  };
+  const auto put32_40 = [&](std::uint32_t v) {
+    wav40k.append(static_cast<char>(v & 0xffU));
+    wav40k.append(static_cast<char>((v >> 8U) & 0xffU));
+    wav40k.append(static_cast<char>((v >> 16U) & 0xffU));
+    wav40k.append(static_cast<char>((v >> 24U) & 0xffU));
+  };
+  put32_40(36U + 4000U * 2U);
+  wav40k.append("WAVE", 4);
+  wav40k.append("fmt ", 4);
+  put32_40(16U);
+  put16_40(1U);
+  put16_40(1U);
+  put32_40(40000U);
+  put32_40(80000U);
+  put16_40(2U);
+  put16_40(16U);
+  wav40k.append("data", 4);
+  put32_40(4000U * 2U);
+  for (int i = 0; i < 4000; ++i) {
+    put16_40(static_cast<std::uint16_t>(static_cast<std::int16_t>(std::lround(
+        12000.0 * std::sin(2.0 * 3.1415926535 * 1000.0 * i / 40000.0)))));
+  }
+  wavFile40k.write(wav40k);
+  wavFile40k.flush();
+
+  AudioStreamBoard pcm8Board40k;
+  pcm8Board40k.pwmHz = 40000.0;
+  expect(runCli({"audio-stream", "--port", "COM5", "--power", "--codec", "pcm8",
+                 "--sample-hz", "40000", wavFile40k.fileName()},
+                pcm8Board40k) == 0,
+         "audio-stream live playback succeeds with 40 kHz PCM8");
+  expect(pcm8Board40k.calls.contains("audio start 40000 0.25 q 180") &&
+             pcm8Board40k.rawFrames ==
+                 (4000 + AUDIO_PCM8_MAX_SAMPLES - 1) / AUDIO_PCM8_MAX_SAMPLES &&
+             pcm8Board40k.maxBuffered <= 1024 &&
+             pcm8Board40k.maxNonZeroPumpWaitMs == 1 &&
+             pcm8Board40k.eofFramesSeen == 1 &&
+             pcm8Board40k.nonLastEofSeen == 0,
+         "audio-stream sent every 40 kHz PCM8 packet with 1 ms polling and "
+         "final EOF");
+
+  // 固件在中途清掉 AUDIO_FB_FLAG_ACTIVE 时，CLI 须立即失败退出而不是苦等
+  // max-seconds。
+  AudioStreamBoard earlyStopBoard;
+  earlyStopBoard.pwmHz = 40000.0;
+  earlyStopBoard.simulateEarlyStop = true;
+  QElapsedTimer stallWatch;
+  stallWatch.start();
+  expect(runCli({"audio-stream", "--port", "COM5", "--power", "--codec", "pcm8",
+                 "--sample-hz", "40000", "--max-seconds", "30",
+                 wavFile40k.fileName()},
+                earlyStopBoard) != 0 &&
+             stallWatch.elapsed() < 2000,
+         "audio-stream aborts immediately when firmware clears active flag "
+         "early");
 
   AudioStreamBoard bwRejectBoard;
   bwRejectBoard.pwmHz = 40000.0;

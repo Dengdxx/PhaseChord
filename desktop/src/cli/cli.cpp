@@ -18,7 +18,31 @@
 #include "device/can_isotp.hpp"
 #include "experiment.hpp"
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+// clang-format off
+#include <windows.h>
+#include <timeapi.h>
+// clang-format on
+#endif
+
 namespace bench {
+#ifdef _WIN32
+// 在 CLI 音频流播放期间将 Windows 定时等待粒度收紧到 1 ms，退出作用域自动恢复。
+struct HighResTimerGuard {
+  HighResTimerGuard() : active(timeBeginPeriod(1U) == TIMERR_NOERROR) {}
+  ~HighResTimerGuard() {
+    if (active) {
+      timeEndPeriod(1U);
+    }
+  }
+  HighResTimerGuard(const HighResTimerGuard&) = delete;
+  HighResTimerGuard& operator=(const HighResTimerGuard&) = delete;
+  bool active = false;
+};
+#endif
 // 信号处理器只能置位；std::signal 上下文里不能做 I/O 或加锁。
 static volatile std::sig_atomic_t interrupted;
 static void interrupt(int) {
@@ -218,6 +242,53 @@ bool Console::writeRawFrame(const QByteArray& frame) {
   }
   if (port_.bytesToWrite() > 0) {
     port_.waitForBytesWritten(20);
+  }
+  return true;
+}
+
+bool Console::writeRawFrames(const QList<QByteArray>& frames) {
+  if (frames.isEmpty()) {
+    return true;
+  }
+  if (guiProxy_ || canMux_) {
+    return false;
+  }
+  if (!port_.isOpen()) {
+    // 兼容重写 writeRawFrame 的测试桩；未打开的真实串口转发时返回 false。
+    for (const auto& frame : frames) {
+      if (!writeRawFrame(frame)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  qsizetype total = 0;
+  for (const auto& frame : frames) {
+    if (frame.isEmpty()) {
+      return false;
+    }
+    total += frame.size();
+  }
+  QByteArray combined;
+  combined.reserve(total);
+  for (const auto& frame : frames) {
+    combined.append(frame);
+  }
+  if (port_.write(combined) != combined.size()) {
+    return false;
+  }
+  // 合并多帧只发起一次写事务并统一等待落线，避免逐帧同步等待吞噬线速余量。
+  QElapsedTimer waitClock;
+  waitClock.start();
+  const int budgetMs = std::max(20, static_cast<int>(total / 30) + 20);
+  while (port_.bytesToWrite() > 0) {
+    const int remainMs = budgetMs - static_cast<int>(waitClock.elapsed());
+    if (remainMs <= 0) {
+      return false;
+    }
+    if (!port_.waitForBytesWritten(remainMs) && port_.bytesToWrite() > 0) {
+      return false;
+    }
   }
   return true;
 }
@@ -969,11 +1040,37 @@ int runCli(QStringList args, Console& console) {
       wall.start();
       const qint64 maxMs =
           static_cast<qint64>(std::llround(maxSeconds * 1000.0));
+      const int maxSamplesPerFrame =
+          codec == AUDIO_CODEC_PCM16
+              ? AUDIO_PCM16_MAX_SAMPLES
+              : (codec == AUDIO_CODEC_PCM8 ? AUDIO_PCM8_MAX_SAMPLES
+                                           : AUDIO_ADPCM_MAX_SAMPLES);
+      const double framesPerSec = static_cast<double>(processed.sampleRateHz) /
+                                  static_cast<double>(maxSamplesPerFrame);
+      // 40 kHz PCM8 与 20 kHz PCM16 同为 645 fps，须按帧率与采样率缩短等待。
+      const int feedbackWaitMs =
+          (framesPerSec >= 400.0 || processed.sampleRateHz >= 30000) ? 1 : 2;
       bool interrupted = false;
+      QString stallReason;
       try {
+#ifdef _WIN32
+        HighResTimerGuard timerGuard;
+#endif
         while (wall.elapsed() < maxMs) {
           checkInterrupted();
           console.pumpAudioFeedback(0);
+          if (haveFb && (latestFb.flags & AUDIO_FB_FLAG_ACTIVE) == 0U) {
+            if (nextFrame >= packetizer.totalFrames()) {
+              break;
+            }
+            stallReason = "Firmware stopped audio playback early";
+            break;
+          }
+          if (wall.elapsed() - lastFbMs >= 500) {
+            stallReason =
+                "Timed out waiting for audio feedback (@) from firmware";
+            break;
+          }
           const auto sentSamples = packetizer.sampleOffsetAtFrame(nextFrame);
           const double inFlight =
               sentSamples > ackedSamples
@@ -991,21 +1088,32 @@ int runCli(QStringList args, Console& console) {
           const double targetFill =
               std::clamp(std::floor(static_cast<double>(ringCapacity) * 0.75),
                          256.0, std::max(256.0, ringCapacity - 128.0));
-          int sentThisPass = 0;
-          while (sentThisPass < 4 && nextFrame < packetizer.totalFrames() &&
-                 estFill + packetizer.frameAt(nextFrame).count <= targetFill) {
-            if (!console.writeRawFrame(packetizer.encodedLineAt(nextFrame))) {
-              fail("Failed while writing audio frame to serial port");
+          QList<QByteArray> batch;
+          std::size_t pendingFrame = nextFrame;
+          while (batch.size() < 8 && pendingFrame < packetizer.totalFrames() &&
+                 estFill + packetizer.frameAt(pendingFrame).count <=
+                     targetFill) {
+            batch.append(packetizer.encodedLineAt(pendingFrame));
+            estFill += packetizer.frameAt(pendingFrame).count;
+            ++pendingFrame;
+          }
+          const int sentThisPass = static_cast<int>(batch.size());
+          if (sentThisPass > 0) {
+            if (!console.writeRawFrames(batch)) {
+              fail("Failed while writing audio frame batch to serial port");
             }
-            estFill += packetizer.frameAt(nextFrame).count;
-            ++nextFrame;
-            ++sentThisPass;
+            nextFrame = pendingFrame;
           }
           if (nextFrame >= packetizer.totalFrames() &&
-              (!haveFb || latestFb.buffered_samples <= 8U)) {
+              (!haveFb || latestFb.buffered_samples <= 8U ||
+               (latestFb.flags & AUDIO_FB_FLAG_ACTIVE) == 0U)) {
             break;
           }
-          console.pumpAudioFeedback(codec == AUDIO_CODEC_PCM16 ? 2 : 4);
+          const bool bufferFull =
+              nextFrame < packetizer.totalFrames() &&
+              estFill + packetizer.frameAt(nextFrame).count > targetFill;
+          console.pumpAudioFeedback(
+              (sentThisPass == 0 || bufferFull) ? feedbackWaitMs : 0);
         }
       } catch (const std::runtime_error&) {
         interrupted = true;
@@ -1015,6 +1123,18 @@ int runCli(QStringList args, Console& console) {
       if (interrupted) {
         (void)console.emergencyStop();
         fail("Audio stream interrupted; emergencyStop sent");
+      }
+      if (!stallReason.isEmpty()) {
+        QString details;
+        try {
+          (void)console.exchange("audio stop");
+          const auto st = console.exchange("status");
+          details = QString(" (state=%1, fault=%2)")
+                        .arg(st["state"].toString())
+                        .arg(st["fault"].toInt());
+        } catch (const std::runtime_error&) {
+        }
+        fail(stallReason + details);
       }
       (void)console.exchange("audio stop");
       const auto finalStatus = console.exchange("audio status");
