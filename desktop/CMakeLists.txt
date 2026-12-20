@@ -216,8 +216,13 @@ if(WIN32)
     target_link_libraries(workbench_qml PRIVATE dwmapi)
 endif()
 
+# 在 QML 源目录内扫描静态插件，避免把源码树内 build 目录的 Qt 测试材料纳入扫描。
+add_subdirectory(qml)
+
 qt_add_executable(phasechord src/main.cpp)
-target_link_libraries(phasechord PRIVATE workbench_qml workbench_qmlplugin)
+set_target_properties(phasechord PROPERTIES QT_QML_MODULE_NO_IMPORT_SCAN TRUE)
+target_link_libraries(phasechord PRIVATE workbench_qml workbench_qmlplugin
+    phasechord_qml_plugins)
 
 function(add_wave_demo target)
     qt_add_resources(${target} ${target}_demo
