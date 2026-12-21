@@ -74,6 +74,26 @@ class RunLoggedTest(unittest.TestCase):
             self.assertEqual(result.returncode, 143)
             self.assertIn("FAIL (143)", result.stdout)
 
+    def test_unwritable_log_path_returns_127_without_traceback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                [sys.executable, str(TOOL), "--log", directory, "--",
+                 sys.executable, "-c", "print('hello')"],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(result.returncode, 127)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertIn("FAIL (127)", result.stdout)
+
+    def test_child_stdin_receives_eof(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result, log = self.invoke(
+                directory,
+                "import sys; data = sys.stdin.read(); print(f'stdin_len={len(data)}')",
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("stdin_len=0", log)
+
 
 if __name__ == "__main__":
     unittest.main()

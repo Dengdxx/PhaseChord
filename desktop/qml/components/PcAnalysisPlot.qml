@@ -35,7 +35,6 @@ PcCard {
                 spacing: 5
                 Text { text: "单位"; color: root.theme.mutedText; font.pixelSize: 13 }
                 PcComboBox {
-                    theme: root.theme
                     implicitWidth: 112
                     model: {
                         var arr = []
@@ -52,11 +51,10 @@ PcCard {
 
             // 模式 0：条形图基准线
             RowLayout {
-                visible: root.controller.mode === 0
+                visible: root.controller.mode === WaveAnalysisController.Latest
                 spacing: 5
                 Text { text: "基准线"; color: root.theme.mutedText; font.pixelSize: 13 }
                 PcSpinField {
-                    theme: root.theme
                     implicitWidth: 108
                     value: root.controller.baselineValue
                     decimals: 4
@@ -67,25 +65,22 @@ PcCard {
 
             // 模式 1：直方图参数
             RowLayout {
-                visible: root.controller.mode === 1
+                visible: root.controller.mode === WaveAnalysisController.Histogram
                 spacing: 6
                 Text { text: "分箱数"; color: root.theme.mutedText; font.pixelSize: 13 }
                 PcSpinField {
-                    theme: root.theme
                     implicitWidth: 88
                     from: 2; to: 512; stepSize: 1; decimals: 0
                     value: root.controller.histogramBins
                     onValueEdited: function(v: real): void { root.controller.histogramBins = Math.round(v) }
                 }
                 PcCheckBox {
-                    theme: root.theme
                     text: "按样点取范围"
                     checked: root.controller.histogramAutoRange
                     onToggled: root.controller.histogramAutoRange = checked
                 }
                 PcSpinField {
                     visible: !root.controller.histogramAutoRange
-                    theme: root.theme
                     implicitWidth: 96
                     decimals: 4
                     value: root.controller.histogramLower
@@ -94,7 +89,6 @@ PcCard {
                 Text { visible: !root.controller.histogramAutoRange; text: "～"; color: root.theme.mutedText }
                 PcSpinField {
                     visible: !root.controller.histogramAutoRange
-                    theme: root.theme
                     implicitWidth: 96
                     decimals: 4
                     value: root.controller.histogramUpper
@@ -104,11 +98,10 @@ PcCard {
 
             // 模式 2：频谱 FFT 点数
             RowLayout {
-                visible: root.controller.mode === 2
+                visible: root.controller.mode === WaveAnalysisController.Spectrum
                 spacing: 5
                 Text { text: "FFT 点数"; color: root.theme.mutedText; font.pixelSize: 13 }
                 PcComboBox {
-                    theme: root.theme
                     implicitWidth: 96
                     model: root.fftOptions
                     currentIndex: Math.max(0, root.fftOptions.indexOf(root.controller.fftCount))
@@ -117,7 +110,6 @@ PcCard {
             }
 
             PcButton {
-                theme: root.theme
                 text: "分析自动量程"
                 onClicked: root.controller.resetView()
             }
@@ -211,16 +203,16 @@ PcCard {
                 implicitHeight: 20
 
                 Repeater {
-                    model: root.controller.mode === 0 ? root.controller.barLabels : root.controller.xTicks
+                    model: root.controller.mode === WaveAnalysisController.Latest ? root.controller.barLabels : root.controller.xTicks
                     delegate: Text {
                         required property var modelData
                         x: Math.max(0, Math.min(axStrip.width - width, Number(modelData.ratio) * axStrip.width - width / 2))
                         anchors.verticalCenter: parent.verticalCenter
-                        text: root.controller.mode === 0
+                        text: root.controller.mode === WaveAnalysisController.Latest
                               ? (String(modelData.name) + ": " + String(modelData.valueText))
                               : String(modelData.label)
-                        color: root.controller.mode === 0 ? modelData.color : root.theme.mutedText
-                        font.family: root.controller.mode === 0 ? "Microsoft YaHei UI" : "Consolas"
+                        color: root.controller.mode === WaveAnalysisController.Latest ? modelData.color : root.theme.mutedText
+                        font.family: root.controller.mode === WaveAnalysisController.Latest ? "Microsoft YaHei UI" : "Consolas"
                         font.pixelSize: 11
                     }
                 }
@@ -229,7 +221,7 @@ PcCard {
                     anchors.fill: parent
                     acceptedButtons: Qt.LeftButton
                     onWheel: function(wheel: var): void {
-                        if (root.controller.mode === 0 || wheel.angleDelta.y === 0) return
+                        if (root.controller.mode === WaveAnalysisController.Latest || wheel.angleDelta.y === 0) return
                         var f = Math.pow(1.2, -wheel.angleDelta.y / 120.0)
                         var xr = Math.max(0.0, Math.min(1.0, wheel.x / Math.max(1.0, axStrip.width)))
                         root.controller.zoom(xr, 0.5, f, true, false)
@@ -271,7 +263,6 @@ PcCard {
             spacing: 8
             Text { text: "编辑分析游标位置"; color: root.theme.headingText; font.pixelSize: 13; font.weight: Font.DemiBold }
             PcTextField {
-                theme: root.theme
                 Layout.fillWidth: true
                 text: root.editCursorText
                 fontFamily: "Consolas"
@@ -280,14 +271,12 @@ PcCard {
             RowLayout {
                 Layout.fillWidth: true
                 PcButton {
-                    theme: root.theme
                     variant: "danger"
                     text: "移除"
                     onClicked: { root.controller.removeCursor(root.editCursorIndex); cursorPopup.close() }
                 }
                 Item { Layout.fillWidth: true }
                 PcButton {
-                    theme: root.theme
                     variant: "primary"
                     text: "设置"
                     onClicked: {

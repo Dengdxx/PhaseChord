@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   desktop-windows:
@@ -39,9 +39,9 @@ jobs:
           if not defined VS_ROOT exit /b 1
           call "%VS_ROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
           cd desktop
-          cmake --preset "Desktop Release" || exit /b 1
-          cmake --build --preset "Desktop Release" || exit /b 1
-          pwsh -NoProfile -File packaging/check-windows-release.ps1 -Executable build/release/phasechord.exe -Output "%RUNNER_TEMP%/phasechord-windows-x64.exe" || exit /b 1
+          python ../tools/run_logged.py --log build/release/logs/configure.log -- cmake --preset "Desktop Release" || exit /b 1
+          python ../tools/run_logged.py --log build/release/logs/build.log -- cmake --build --preset "Desktop Release" || exit /b 1
+          python ../tools/run_logged.py --log build/release/logs/check.log -- pwsh -NoProfile -File packaging/check-windows-release.ps1 -Executable build/release/phasechord.exe -Output "%RUNNER_TEMP%/phasechord-windows-x64.exe" || exit /b 1
 
       - name: Upload Windows workbench
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -50,6 +50,14 @@ jobs:
           path: ${{ runner.temp }}/phasechord-windows-x64.exe
           if-no-files-found: error
           compression-level: 0
+
+      - name: Upload Windows release logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-windows-logs
+          path: desktop/build/release/logs/
+          if-no-files-found: warn
 
   desktop-linux:
     name: Build standalone Linux workbench
@@ -78,8 +86,9 @@ jobs:
       - name: Build standalone Linux workbench
         working-directory: desktop
         run: |
-          cmake --preset 'Desktop Release'
-          MAKEFLAGS="-j$(nproc)" cmake --build --preset 'Desktop Release'
+          python3 ../tools/run_logged.py --log build/release/logs/configure.log -- cmake --preset 'Desktop Release'
+          MAKEFLAGS="-j$(nproc)" python3 ../tools/run_logged.py --log build/release/logs/build.log -- \
+            cmake --build --preset 'Desktop Release'
           cp build/release/phasechord-linux-x86_64.AppImage "$RUNNER_TEMP/"
 
       - name: Check isolated Linux AppImage
@@ -101,6 +110,14 @@ jobs:
           path: ${{ runner.temp }}/phasechord-linux-x86_64.AppImage
           if-no-files-found: error
           compression-level: 0
+
+      - name: Upload Linux release logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-linux-logs
+          path: desktop/build/release/logs/
+          if-no-files-found: warn
 
   publish:
     needs: [desktop-windows, desktop-linux]

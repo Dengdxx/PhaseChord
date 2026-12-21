@@ -58,7 +58,6 @@ Item {
                 PcCard {
                     id: editorCard
                     objectName: "appearanceEditor"
-                    theme: root.theme
                     padding: 16
                     Layout.fillWidth: scroll.stacked
                     Layout.preferredWidth: scroll.stacked ? scroll.availWidth : 356
@@ -78,7 +77,6 @@ Item {
                             Item { Layout.fillWidth: true }
                             PcButton {
                                 objectName: "appearanceRandom"
-                                theme: root.theme
                                 text: "随机"
                                 tooltipText: "生成一套随机配色"
                                 Accessible.name: "随机配色"
@@ -87,19 +85,16 @@ Item {
                             PcButton {
                                 id: linkHuesBtn
                                 objectName: "appearanceLinkHues"
-                                theme: root.theme
                                 text: "联动色相"
                                 checkable: true
-                                checked: root.model.linkHues
-                                visible: root.model.harmonyMode === 0
+                                visible: root.model.harmonyMode === AppearanceEditorModel.Custom
                                 tooltipText: "拖动色轮时，其余颜色跟着旋转色相。"
                                 onToggled: root.model.setLinkHues(checked)
-                                Connections {
-                                    target: root.model
-                                    function onStateChanged(): void {
-                                        if (linkHuesBtn.checked !== root.model.linkHues)
-                                            linkHuesBtn.checked = root.model.linkHues
-                                    }
+                                Binding {
+                                    target: linkHuesBtn
+                                    property: "checked"
+                                    value: root.model.linkHues
+                                    restoreMode: Binding.RestoreNone
                                 }
                             }
                         },
@@ -115,18 +110,15 @@ Item {
                             PcComboBox {
                                 id: harmonyCombo
                                 objectName: "appearanceHarmony"
-                                theme: root.theme
                                 Layout.fillWidth: true
                                 Accessible.name: "色彩和谐"
                                 model: root.model.harmonyLabels
-                                currentIndex: root.model.harmonyMode
                                 onActivated: function(idx: int): void { root.model.setHarmonyMode(idx) }
-                                Connections {
-                                    target: root.model
-                                    function onStateChanged(): void {
-                                        if (harmonyCombo.currentIndex !== root.model.harmonyMode)
-                                            harmonyCombo.currentIndex = root.model.harmonyMode
-                                    }
+                                Binding {
+                                    target: harmonyCombo
+                                    property: "currentIndex"
+                                    value: root.model.harmonyMode
+                                    restoreMode: Binding.RestoreNone
                                 }
                             }
                         },
@@ -214,24 +206,20 @@ Item {
                                         PcTextField {
                                             id: hexField
                                             objectName: root.roleFieldNames[roleRow.index]
-                                            theme: root.theme
                                             Layout.preferredWidth: 104
                                             fontFamily: "Consolas"
                                             fontSize: 13
                                             accessibleName: roleRow.roleLabel
-                                            text: root.model.roleHexes[roleRow.index]
                                             onTextEdited: function(t: string): void {
                                                 root.model.selectRole(roleRow.index)
                                                 root.model.setRoleHex(roleRow.index, t)
                                             }
                                             onEditingFinished: root.model.normalizeRoleHex(roleRow.index)
-                                            Connections {
-                                                target: root.model
-                                                function onStateChanged(): void {
-                                                    var expected = String(root.model.roleHexes[roleRow.index])
-                                                    if (hexField.text !== expected)
-                                                        hexField.text = expected
-                                                }
+                                            Binding {
+                                                target: hexField
+                                                property: "text"
+                                                value: String(root.model.roleHexes[roleRow.index])
+                                                restoreMode: Binding.RestoreNone
                                             }
                                         }
                                     }
@@ -256,7 +244,7 @@ Item {
                                 Layout.preferredHeight: scroll.wheelDiam
                                 colors: root.model.roleColors
                                 activeIndex: root.model.activeRole
-                                linkedHues: root.model.harmonyMode === 0 && root.model.linkHues
+                                linkedHues: root.model.harmonyMode === AppearanceEditorModel.Custom && root.model.linkHues
                                 hueAnchor: root.model.hueAnchor
                                 borderColor: root.theme.panelLine
                                 focusColor: root.theme.focusColor
@@ -323,21 +311,19 @@ Item {
                         PcSlider {
                             id: valueSlider
                             objectName: "appearanceValue"
-                            theme: root.theme
                             Layout.fillWidth: true
                             from: 0
                             to: 255
                             stepSize: 1
                             valueGradient: true
                             gradientPeak: root.model.valuePeakColor
-                            value: root.model.activeValue
                             onMoved: root.model.setActiveValue(Math.round(value))
-                            Connections {
-                                target: root.model
-                                function onStateChanged(): void {
-                                    if (!valueSlider.pressed && Math.round(valueSlider.value) !== root.model.activeValue)
-                                        valueSlider.value = root.model.activeValue
-                                }
+                            Binding {
+                                target: valueSlider
+                                property: "value"
+                                value: root.model.activeValue
+                                when: !valueSlider.pressed
+                                restoreMode: Binding.RestoreNone
                             }
                         },
 
@@ -396,7 +382,6 @@ Item {
                             spacing: 8
                             PcButton {
                                 objectName: "appearanceReset"
-                                theme: root.theme
                                 text: "恢复默认"
                                 enabled: root.model.canReset
                                 onClicked: root.model.resetDefault()
@@ -404,14 +389,12 @@ Item {
                             Item { Layout.fillWidth: true }
                             PcButton {
                                 objectName: "appearanceUndo"
-                                theme: root.theme
                                 text: "撤销更改"
                                 enabled: root.model.canUndo
                                 onClicked: root.model.undo()
                             }
                             PcButton {
                                 objectName: "appearanceApply"
-                                theme: root.theme
                                 variant: "primary"
                                 text: "应用"
                                 enabled: root.model.canApply

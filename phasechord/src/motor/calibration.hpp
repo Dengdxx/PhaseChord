@@ -181,7 +181,8 @@ class Calibration {
   // 两种情况均返回 false。
   bool Start(CalibrationKind kind, const CalibrationSettings& settings,
              const std::int8_t* initial_encoder_table = nullptr,
-             float initial_encoder_scale_turns = 0.0f);
+             float initial_encoder_scale_turns = 0.0f,
+             bool settings_validated = false);
   // 推进标定并返回本拍动作。运行中须每拍调用，包括上一拍要求关桥时；调用方须执行返回的动作。
   // sincos 须为有效函数；目标板扫转复用
   // CORDIC，非有限返回值使本轮失败并请求关桥。

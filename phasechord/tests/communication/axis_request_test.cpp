@@ -10,6 +10,9 @@
 
 // 直接编译实际入口，避免用单独的控制器测试漏掉锁前取样窗口。
 #include "motor/axis.cpp"
+#include "motor/axis_command.cpp"
+
+using namespace phasechord::axis_app;
 
 uint32_t board_basepri;
 uint32_t SystemCoreClock = G431_TIM2_HZ;

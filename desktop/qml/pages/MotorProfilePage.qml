@@ -79,7 +79,6 @@ Item {
     PcDialog {
         id: unsavedDialog
         objectName: "motorProfileUnsaved"
-        theme: root.theme
         dialogWidth: 420
         title: root.viewModel.pendingConfirmTitle
         closePolicy: T.Popup.NoAutoClose
@@ -95,17 +94,14 @@ Item {
         footerContent: [
             Item { Layout.fillWidth: true },
             PcButton {
-                theme: root.theme
                 text: "取消"
                 onClicked: root.viewModel.cancelPending()
             },
             PcButton {
-                theme: root.theme
                 text: "不保存"
                 onClicked: root.viewModel.confirmPendingDiscard()
             },
             PcButton {
-                theme: root.theme
                 variant: "primary"
                 text: "保存"
                 onClicked: root.viewModel.confirmPendingSave()
@@ -116,7 +112,6 @@ Item {
     PcDialog {
         id: deleteDialog
         objectName: "motorProfileDeleteConfirmation"
-        theme: root.theme
         dialogWidth: 420
         title: root.viewModel.pendingConfirmTitle
         closePolicy: T.Popup.NoAutoClose
@@ -132,12 +127,10 @@ Item {
         footerContent: [
             Item { Layout.fillWidth: true },
             PcButton {
-                theme: root.theme
                 text: "取消"
                 onClicked: root.viewModel.cancelPending()
             },
             PcButton {
-                theme: root.theme
                 variant: "danger"
                 text: "删除"
                 onClicked: root.viewModel.confirmPendingDelete()
@@ -152,7 +145,6 @@ Item {
         anchors.rightMargin: 16
         anchors.topMargin: 12
         anchors.bottomMargin: 12
-        theme: root.theme
         padding: 0
         contentSpacing: 0
 
@@ -346,19 +338,16 @@ Item {
 
                             PcButton {
                                 objectName: "motorProfileNew"
-                                theme: root.theme
                                 text: "新建档案"
                                 onClicked: root.viewModel.requestNewProfile()
                             }
                             PcButton {
                                 objectName: "motorProfileImport"
-                                theme: root.theme
                                 text: "导入 JSON"
                                 onClicked: importDialog.open()
                             }
                             PcButton {
                                 objectName: "motorProfileExport"
-                                theme: root.theme
                                 text: "导出 JSON"
                                 enabled: root.viewModel.canExport
                                 onClicked: root.viewModel.requestExport()
@@ -366,19 +355,16 @@ Item {
                             PcTextField {
                                 id: filterField
                                 objectName: "motorProfileFilter"
-                                theme: root.theme
                                 implicitWidth: 196
                                 clearable: true
                                 placeholderText: "筛选参数名 / 值 / 备注…"
                                 accessibleName: "筛选参数"
-                                text: root.viewModel.filterText
                                 onTextEdited: function(t: string): void { root.viewModel.filterText = t }
-                                Connections {
-                                    target: root.viewModel
-                                    function onStateChanged(): void {
-                                        if (filterField.text !== root.viewModel.filterText)
-                                            filterField.text = root.viewModel.filterText
-                                    }
+                                Binding {
+                                    target: filterField
+                                    property: "text"
+                                    value: root.viewModel.filterText
+                                    restoreMode: Binding.RestoreNone
                                 }
                             }
                             Text {
@@ -389,7 +375,6 @@ Item {
                             }
                             PcButton {
                                 objectName: "motorProfileDelete"
-                                theme: root.theme
                                 variant: "danger"
                                 text: "删除档案"
                                 enabled: root.viewModel.canDelete
@@ -408,60 +393,60 @@ Item {
                                 Layout.fillWidth: true; spacing: 4
                                 Text { text: "档案名"; color: root.theme.mutedText; font.pixelSize: 12 }
                                 PcTextField {
-                                    id: fName; objectName: "motorProfileName"; theme: root.theme; Layout.fillWidth: true
-                                    accessibleName: "档案名"; text: root.viewModel.name
+                                    id: fName; objectName: "motorProfileName"; Layout.fillWidth: true
+                                    accessibleName: "档案名"
                                     onTextEdited: function(t: string): void { root.viewModel.name = t }
-                                    Connections { target: root.viewModel; function onStateChanged(): void { if (fName.text !== root.viewModel.name) fName.text = root.viewModel.name } }
+                                    Binding { target: fName; property: "text"; value: root.viewModel.name; restoreMode: Binding.RestoreNone }
                                 }
                             }
                             ColumnLayout {
                                 Layout.fillWidth: true; spacing: 4
                                 Text { text: "厂家（可空）"; color: root.theme.mutedText; font.pixelSize: 12 }
                                 PcTextField {
-                                    id: fMfg; objectName: "motorProfileManufacturer"; theme: root.theme; Layout.fillWidth: true
-                                    accessibleName: "厂家（可空）"; text: root.viewModel.manufacturer
+                                    id: fMfg; objectName: "motorProfileManufacturer"; Layout.fillWidth: true
+                                    accessibleName: "厂家（可空）"
                                     onTextEdited: function(t: string): void { root.viewModel.manufacturer = t }
-                                    Connections { target: root.viewModel; function onStateChanged(): void { if (fMfg.text !== root.viewModel.manufacturer) fMfg.text = root.viewModel.manufacturer } }
+                                    Binding { target: fMfg; property: "text"; value: root.viewModel.manufacturer; restoreMode: Binding.RestoreNone }
                                 }
                             }
                             ColumnLayout {
                                 Layout.fillWidth: true; spacing: 4
                                 Text { text: "型号（可空）"; color: root.theme.mutedText; font.pixelSize: 12 }
                                 PcTextField {
-                                    id: fModel; objectName: "motorProfileModel"; theme: root.theme; Layout.fillWidth: true
-                                    accessibleName: "型号（可空）"; text: root.viewModel.model
+                                    id: fModel; objectName: "motorProfileModel"; Layout.fillWidth: true
+                                    accessibleName: "型号（可空）"
                                     onTextEdited: function(t: string): void { root.viewModel.model = t }
-                                    Connections { target: root.viewModel; function onStateChanged(): void { if (fModel.text !== root.viewModel.model) fModel.text = root.viewModel.model } }
+                                    Binding { target: fModel; property: "text"; value: root.viewModel.model; restoreMode: Binding.RestoreNone }
                                 }
                             }
                             ColumnLayout {
                                 Layout.fillWidth: true; spacing: 4
                                 Text { text: "手册版本（可空）"; color: root.theme.mutedText; font.pixelSize: 12 }
                                 PcTextField {
-                                    id: fRev; objectName: "motorProfileRevision"; theme: root.theme; Layout.fillWidth: true
-                                    accessibleName: "手册版本（可空）"; text: root.viewModel.revision
+                                    id: fRev; objectName: "motorProfileRevision"; Layout.fillWidth: true
+                                    accessibleName: "手册版本（可空）"
                                     onTextEdited: function(t: string): void { root.viewModel.revision = t }
-                                    Connections { target: root.viewModel; function onStateChanged(): void { if (fRev.text !== root.viewModel.revision) fRev.text = root.viewModel.revision } }
+                                    Binding { target: fRev; property: "text"; value: root.viewModel.revision; restoreMode: Binding.RestoreNone }
                                 }
                             }
                             ColumnLayout {
                                 Layout.fillWidth: true; spacing: 4
                                 Text { text: "手册名称 / 来源（可空）"; color: root.theme.mutedText; font.pixelSize: 12 }
                                 PcTextField {
-                                    id: fSrcTitle; objectName: "motorProfileSourceTitle"; theme: root.theme; Layout.fillWidth: true
-                                    accessibleName: "手册名称 / 来源（可空）"; text: root.viewModel.sourceTitle
+                                    id: fSrcTitle; objectName: "motorProfileSourceTitle"; Layout.fillWidth: true
+                                    accessibleName: "手册名称 / 来源（可空）"
                                     onTextEdited: function(t: string): void { root.viewModel.sourceTitle = t }
-                                    Connections { target: root.viewModel; function onStateChanged(): void { if (fSrcTitle.text !== root.viewModel.sourceTitle) fSrcTitle.text = root.viewModel.sourceTitle } }
+                                    Binding { target: fSrcTitle; property: "text"; value: root.viewModel.sourceTitle; restoreMode: Binding.RestoreNone }
                                 }
                             }
                             ColumnLayout {
                                 Layout.fillWidth: true; spacing: 4
                                 Text { text: "本机手册路径（可空）"; color: root.theme.mutedText; font.pixelSize: 12 }
                                 PcTextField {
-                                    id: fSrcPath; objectName: "motorProfileSourcePath"; theme: root.theme; Layout.fillWidth: true
-                                    accessibleName: "本机手册路径（可空）"; text: root.viewModel.sourcePath
+                                    id: fSrcPath; objectName: "motorProfileSourcePath"; Layout.fillWidth: true
+                                    accessibleName: "本机手册路径（可空）"
                                     onTextEdited: function(t: string): void { root.viewModel.sourcePath = t }
-                                    Connections { target: root.viewModel; function onStateChanged(): void { if (fSrcPath.text !== root.viewModel.sourcePath) fSrcPath.text = root.viewModel.sourcePath } }
+                                    Binding { target: fSrcPath; property: "text"; value: root.viewModel.sourcePath; restoreMode: Binding.RestoreNone }
                                 }
                             }
                         }
@@ -482,7 +467,6 @@ Item {
                                 T.TextArea {
                                     id: notesArea
                                     objectName: "motorProfileNotes"
-                                    text: root.viewModel.notes
                                     color: root.theme.controlText
                                     selectionColor: root.theme.selectionBackground
                                     selectedTextColor: root.theme.selectionText
@@ -493,12 +477,11 @@ Item {
                                         if (text !== root.viewModel.notes)
                                             root.viewModel.notes = text
                                     }
-                                    Connections {
-                                        target: root.viewModel
-                                        function onStateChanged(): void {
-                                            if (notesArea.text !== root.viewModel.notes)
-                                                notesArea.text = root.viewModel.notes
-                                        }
+                                    Binding {
+                                        target: notesArea
+                                        property: "text"
+                                        value: root.viewModel.notes
+                                        restoreMode: Binding.RestoreNone
                                     }
                                 }
                             }
@@ -575,15 +558,14 @@ Item {
                                             x: 6; y: 5
                                             width: parent.width - 12
 
-                                            FieldCellEdit { theme: root.theme; width: fieldsBox.dataWidth * 0.18; sourceText: fRow.name; onCellEdited: function(t: string): void { root.viewModel.fieldsModel.setCell(fRow.index, 0, t) } }
-                                            FieldCellEdit { theme: root.theme; width: fieldsBox.dataWidth * 0.21; sourceText: fRow.value; onCellEdited: function(t: string): void { root.viewModel.fieldsModel.setCell(fRow.index, 1, t) } }
-                                            FieldCellEdit { theme: root.theme; width: fieldsBox.dataWidth * 0.11; sourceText: fRow.unit; onCellEdited: function(t: string): void { root.viewModel.fieldsModel.setCell(fRow.index, 2, t) } }
-                                            FieldCellEdit { theme: root.theme; width: fieldsBox.dataWidth * 0.41; sourceText: fRow.notes; onCellEdited: function(t: string): void { root.viewModel.fieldsModel.setCell(fRow.index, 3, t) } }
-                                            FieldCellEdit { theme: root.theme; width: fieldsBox.dataWidth * 0.09; sourceText: fRow.page; onCellEdited: function(t: string): void { root.viewModel.fieldsModel.setCell(fRow.index, 4, t) } }
+                                            FieldCellEdit { width: fieldsBox.dataWidth * 0.18; sourceText: fRow.name; onCellEdited: function(t: string): void { root.viewModel.fieldsModel.setCell(fRow.index, 0, t) } }
+                                            FieldCellEdit { width: fieldsBox.dataWidth * 0.21; sourceText: fRow.value; onCellEdited: function(t: string): void { root.viewModel.fieldsModel.setCell(fRow.index, 1, t) } }
+                                            FieldCellEdit { width: fieldsBox.dataWidth * 0.11; sourceText: fRow.unit; onCellEdited: function(t: string): void { root.viewModel.fieldsModel.setCell(fRow.index, 2, t) } }
+                                            FieldCellEdit { width: fieldsBox.dataWidth * 0.41; sourceText: fRow.notes; onCellEdited: function(t: string): void { root.viewModel.fieldsModel.setCell(fRow.index, 3, t) } }
+                                            FieldCellEdit { width: fieldsBox.dataWidth * 0.09; sourceText: fRow.page; onCellEdited: function(t: string): void { root.viewModel.fieldsModel.setCell(fRow.index, 4, t) } }
 
                                             PcButton {
                                                 objectName: "motorProfileRemoveRow"
-                                                theme: root.theme
                                                 variant: "ghost"
                                                 Accessible.name: "删除此参数行"
                                                 implicitWidth: 28
@@ -614,7 +596,6 @@ Item {
 
                         PcButton {
                             objectName: "motorProfileAddRow"
-                            theme: root.theme
                             text: "+ 添加手册参数"
                             onClicked: root.viewModel.addRow()
                         }
@@ -658,7 +639,6 @@ Item {
 
                     PcButton {
                         objectName: "motorProfileSave"
-                        theme: root.theme
                         variant: "primary"
                         text: "保存档案"
                         onClicked: root.viewModel.saveDraft()

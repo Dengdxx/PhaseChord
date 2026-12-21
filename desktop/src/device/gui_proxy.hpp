@@ -8,14 +8,17 @@
 #include <QByteArray>
 #include <QHash>
 #include <QJsonObject>
+#include <QJsonValue>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QLockFile>
 #include <QObject>
 #include <QPointer>
 #include <QQueue>
 #include <QString>
 #include <cstdint>
 #include <functional>
+#include <memory>
 
 namespace device {
 
@@ -29,6 +32,7 @@ struct GuiProxyStatus {
   QString transport;
   QString target;
   int can_node = 0;
+  QString board_uid;
   bool busy = false;
   QString busy_reason;
 };
@@ -78,6 +82,7 @@ class GuiProxyServer final : public QObject {
     QPointer<QLocalSocket> socket;
     QString command;
     int timeout_ms = 750;
+    QJsonValue request_id;
   };
 
   void onNewConnection();
@@ -89,6 +94,7 @@ class GuiProxyServer final : public QObject {
 
   GuiProxyBackend backend_;
   QLocalServer server_;
+  std::unique_ptr<QLockFile> lock_file_;
   QString server_name_;
   QHash<QLocalSocket*, QByteArray> rx_buffers_;
   QQueue<PendingExchange> queue_;
@@ -133,6 +139,7 @@ class GuiProxyClient {
   QLocalSocket socket_;
   QByteArray rx_buffer_;
   QString server_name_;
+  std::uint64_t next_request_id_ = 0;
   bool is_can_ = false;
   int can_node_ = 0;
   QString target_display_;

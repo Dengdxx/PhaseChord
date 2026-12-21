@@ -157,7 +157,6 @@ PcDialog {
                     rowSpacing: 14
 
                     PcCard {
-                        theme: root.theme
                         title: "动作就绪"
                         Layout.fillWidth: true
                         Layout.preferredWidth: inspectionGrid.narrow ? -1 : 58
@@ -281,7 +280,6 @@ PcDialog {
                     }
 
                     PcCard {
-                        theme: root.theme
                         Layout.fillWidth: true
                         Layout.preferredWidth: inspectionGrid.narrow ? -1 : 42
                         Layout.alignment: Qt.AlignTop
@@ -329,7 +327,6 @@ PcDialog {
 
                                     PcButton {
                                         objectName: "guideReasonNavigation"
-                                        theme: root.theme
                                         text: "查看对应任务"
                                         enabled: root.app.canNavigateSelectedAction
                                         onClicked: root.app.navigateSelectedAction()
@@ -383,7 +380,6 @@ PcDialog {
 
                             PcButton {
                                 objectName: "disclosure"
-                                theme: root.theme
                                 variant: "ghost"
                                 text: (root.app.rawReadbackOpen ? "▾ " : "▸ ") + "协议与原始数据"
                                 Layout.topMargin: 4
@@ -436,7 +432,6 @@ PcDialog {
 
                     PcButton {
                         objectName: "deviceReadRam"
-                        theme: root.theme
                         text: root.app.readRamButtonText
                         tooltipText: root.app.readRamButtonTooltip
                         enabled: root.app.canReadRam
@@ -445,7 +440,6 @@ PcDialog {
 
                     PcButton {
                         objectName: "deviceBackup"
-                        theme: root.theme
                         text: "导出 RAM 备份…"
                         enabled: root.app.canReadRam
                         onClicked: ramBackupDialog.open()
@@ -453,7 +447,6 @@ PcDialog {
 
                     PcButton {
                         objectName: "deviceBoardMap"
-                        theme: root.theme
                         text: "查看工程板图"
                         onClicked: root.app.openBoardMap()
                     }

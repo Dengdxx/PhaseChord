@@ -6,6 +6,8 @@
 
 #include <string.h>
 
+#include "communication/crc.h"
+
 _Static_assert(sizeof(CrashRecord) == 128u,
                "CrashRecord 须保持 128 字节紧凑布局");
 
@@ -47,16 +49,7 @@ uint32_t CrashRecord_DecodeRccCsr(uint32_t rcc_csr) {
 }
 
 uint32_t CrashRecord_ComputeCrc(const CrashRecord* record) {
-  const uint8_t* bytes = (const uint8_t*)record;
-  const size_t length = offsetof(CrashRecord, crc32);
-  uint32_t crc = 0xffffffffu;
-  for (size_t i = 0u; i < length; ++i) {
-    crc ^= bytes[i];
-    for (unsigned bit = 0u; bit < 8u; ++bit) {
-      crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
-    }
-  }
-  return ~crc;
+  return PhaseChord_Crc32((const uint8_t*)record, offsetof(CrashRecord, crc32));
 }
 
 bool CrashRecord_Validate(const CrashRecord* record) {

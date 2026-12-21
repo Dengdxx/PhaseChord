@@ -36,11 +36,14 @@ template <typename Real>
 inline AudioBudget<Real> ComputeAudioBudget(
     const AudioBudgetParams<Real>& params, bool idle_exclusive) {
   constexpr Real kInvSqrt3 = Real(0.57735026918962576451);
+  // 线性组合中任一非有限输入均会传播为 NaN/Inf，由结果处的 isfinite 统一钳位。
   const Real available_v =
       ((Real(1) - Real(2) * params.min_duty) * params.bus_voltage_v -
        Real(2) * params.deadtime_comp_v) *
       kInvSqrt3;
-  const Real clamped_v = available_v > Real(0) ? available_v : Real(0);
+  const Real clamped_v = std::isfinite(available_v) && available_v > Real(0)
+                             ? available_v
+                             : Real(0);
   const Real max_volts = clamped_v * (idle_exclusive ? Real(0.75) : Real(0.25));
 
   const Real raw_ripple_a =
@@ -51,7 +54,9 @@ inline AudioBudget<Real> ComputeAudioBudget(
                        Real(0.75)
                  : Real(0))
           : (params.trip_current_a - params.current_limit_a) * Real(0.5);
-  const Real max_ripple_a = raw_ripple_a > Real(0) ? raw_ripple_a : Real(0);
+  const Real max_ripple_a =
+      std::isfinite(raw_ripple_a) && raw_ripple_a > Real(0) ? raw_ripple_a
+                                                            : Real(0);
   return {max_volts, max_ripple_a, idle_exclusive};
 }
 
@@ -64,9 +69,10 @@ inline Real EstimateAudioRippleA(Real frequency_hz, Real amplitude_v,
                                  Real phase_inductance_h,
                                  Real elec_speed_hz = Real(0)) {
   constexpr Real kTwoPi = Real(6.28318530717958647692);
+  // 用非反逻辑比较一次拒绝 NaN、-Inf 及非正/负值；其余 +Inf 与溢出由末尾
+  // isfinite 兜底。
   if (!(frequency_hz > Real(0)) || !(amplitude_v > Real(0)) ||
-      !std::isfinite(phase_resistance_ohm) ||
-      !std::isfinite(phase_inductance_h)) {
+      !(phase_resistance_ohm >= Real(0)) || !(phase_inductance_h >= Real(0))) {
     return Real(0);
   }
   const Real speed_hz =
@@ -76,7 +82,8 @@ inline Real EstimateAudioRippleA(Real frequency_hz, Real amplitude_v,
   const Real reactance = kTwoPi * effective_hz * phase_inductance_h;
   const Real impedance = std::sqrt(phase_resistance_ohm * phase_resistance_ohm +
                                    reactance * reactance);
-  return impedance > Real(0) ? amplitude_v / impedance : Real(0);
+  const Real ripple = impedance > Real(0) ? amplitude_v / impedance : Real(0);
+  return std::isfinite(ripple) && ripple > Real(0) ? ripple : Real(0);
 }
 
 }  // namespace phasechord

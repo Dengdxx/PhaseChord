@@ -127,16 +127,31 @@ VertexBatch& findOrCreateBatch(BatchVector& batches, const QColor& color) {
   return batches.back();
 }
 
+void updateBatchNode(QSGGeometryNode* node, const VertexBatch& batch) {
+  const int count = static_cast<int>(batch.tris.size());
+  auto* geom = node->geometry();
+  if (geom->vertexCount() != count) {
+    geom->allocate(count);
+  }
+  auto* pts = geom->vertexDataAsPoint2D();
+  for (int i = 0; i < count; ++i) {
+    pts[i].set(static_cast<float>(batch.tris[static_cast<size_t>(i)].x()),
+               static_cast<float>(batch.tris[static_cast<size_t>(i)].y()));
+  }
+  node->markDirty(QSGNode::DirtyGeometry);
+
+  auto* mat = static_cast<QSGFlatColorMaterial*>(node->material());
+  if (mat->color() != batch.color) {
+    mat->setColor(batch.color);
+    node->markDirty(QSGNode::DirtyMaterial);
+  }
+}
+
 QSGGeometryNode* makeBatchNode(const VertexBatch& batch) {
   auto* node = new QSGGeometryNode;
   auto* geom = new QSGGeometry(QSGGeometry::defaultAttributes_Point2D(),
                                static_cast<int>(batch.tris.size()));
   geom->setDrawingMode(QSGGeometry::DrawTriangles);
-  auto* pts = geom->vertexDataAsPoint2D();
-  for (size_t i = 0; i < batch.tris.size(); ++i) {
-    pts[i].set(static_cast<float>(batch.tris[i].x()),
-               static_cast<float>(batch.tris[i].y()));
-  }
   node->setGeometry(geom);
   node->setFlag(QSGNode::OwnsGeometry);
 
@@ -144,12 +159,18 @@ QSGGeometryNode* makeBatchNode(const VertexBatch& batch) {
   mat->setColor(batch.color);
   node->setMaterial(mat);
   node->setFlag(QSGNode::OwnsMaterial);
+  updateBatchNode(node, batch);
   return node;
 }
 
 class RhiPlotRoot final : public QSGClipNode {
  public:
   RhiPlotRoot() { setIsRectangular(true); }
+};
+
+class SoftwarePlotNode final : public QSGSimpleTextureNode {
+ public:
+  QImage buffer;
 };
 
 void DrawRasterPolyline(QPainter& painter, const QVector<QPointF>& pixels) {
@@ -238,15 +259,19 @@ void DrawDenseSolidRaster(QPainter& painter, const QVector<QPointF>& pixels) {
 
 QSGNode* renderWithSoftware(QQuickWindow* window, QSGNode* old_node,
                             const QSizeF& size, const PlotDrawList& list) {
-  auto* tex_node = dynamic_cast<QSGSimpleTextureNode*>(old_node);
+  auto* tex_node = dynamic_cast<SoftwarePlotNode*>(old_node);
   if (!tex_node) {
     delete old_node;
-    tex_node = new QSGSimpleTextureNode;
+    tex_node = new SoftwarePlotNode;
     tex_node->setOwnsTexture(true);
   }
   const qreal dpr = std::max<qreal>(1.0, window->effectiveDevicePixelRatio());
-  QImage img(QSize(qRound(size.width() * dpr), qRound(size.height() * dpr)),
-             QImage::Format_ARGB32_Premultiplied);
+  const QSize px_size(qRound(size.width() * dpr), qRound(size.height() * dpr));
+  if (tex_node->buffer.size() != px_size ||
+      tex_node->buffer.format() != QImage::Format_ARGB32_Premultiplied) {
+    tex_node->buffer = QImage(px_size, QImage::Format_ARGB32_Premultiplied);
+  }
+  QImage& img = tex_node->buffer;
   img.setDevicePixelRatio(dpr);
   img.fill(list.canvasBackground.isValid() ? list.canvasBackground : Qt::white);
 
@@ -351,11 +376,6 @@ QSGNode* updatePlotSceneGraphNode(QQuickWindow* window, QSGNode* old_node,
   if (!root) {
     delete old_node;
     root = new RhiPlotRoot;
-  } else {
-    while (auto* child = root->firstChild()) {
-      root->removeChildNode(child);
-      delete child;
-    }
   }
   root->setClipRect(QRectF(0, 0, size.width(), size.height()));
 
@@ -422,10 +442,23 @@ QSGNode* updatePlotSceneGraphNode(QQuickWindow* window, QSGNode* old_node,
     b.addRect({w - 1.0, 0.0, 1.0, h});
   }
 
+  QSGNode* cursor = root->firstChild();
   for (const auto& batch : batches) {
-    if (!batch.tris.empty()) {
+    if (batch.tris.empty()) {
+      continue;
+    }
+    if (cursor) {
+      updateBatchNode(static_cast<QSGGeometryNode*>(cursor), batch);
+      cursor = cursor->nextSibling();
+    } else {
       root->appendChildNode(makeBatchNode(batch));
     }
+  }
+  while (cursor) {
+    QSGNode* next = cursor->nextSibling();
+    root->removeChildNode(cursor);
+    delete cursor;
+    cursor = next;
   }
   return root;
 }

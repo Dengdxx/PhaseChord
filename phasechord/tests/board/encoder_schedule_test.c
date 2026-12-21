@@ -254,4 +254,58 @@ int main(void) {
   assert(sample.timing_errors == timing_errors_before_poll + 1);
   assert(sample.fault == G431_FAULT_SPI);
   assert(cancellations == cancellations_before_poll + 1);
+
+  /* 恢复采集后验证：校零中拒绝开桥和清障；截止中断错过时锁存故障并保持关桥。
+   */
+  arm_on_sample = false;
+  request_fault = G431_FAULT_NONE;
+  require_encoder = true;
+  tick += period;
+  Sample(tick, true);
+  CompletePrefetch(period);
+  tick += period;
+  Sample(tick, true);
+  assert(G431_IO_ClearFault());
+  assert(G431_IO_GetFault() == G431_FAULT_NONE);
+
+  assert(G431_IO_RequestZero());
+  G431_IO_GetSnapshot(&sample);
+  assert(sample.zero_active);
+  assert(!G431_IO_EnableOutputs());
+
+  /* 校零中触发 break 故障后，即使已收到新鲜采样仍须拒绝清障；取消校零后可清。
+   */
+  TIM1->SR |= TIM_SR_BIF;
+  G431_IO_HandleBreakIrq();
+  assert(G431_IO_GetFault() == G431_FAULT_BREAK);
+  TIM1->SR = 0U;
+  CompletePrefetch(period);
+  tick += period;
+  Sample(tick, true);
+  assert(!G431_IO_ClearFault());
+  assert(G431_IO_GetFault() == G431_FAULT_BREAK);
+
+  G431_IO_ZeroCancel();
+  G431_IO_GetSnapshot(&sample);
+  assert(!sample.zero_active);
+  CompletePrefetch(period);
+  tick += period;
+  Sample(tick, true);
+  assert(G431_IO_ClearFault());
+  assert(G431_IO_GetFault() == G431_FAULT_NONE);
+
+  /* 截止中断在未完成提交时锁存故障并禁用输出，故障期间拒绝再次开桥。 */
+  CompletePrefetch(period);
+  tick += period;
+  Sample(tick, true);
+  TIM2->DIER |= TIM_DIER_CC2IE;
+  TIM2->SR |= TIM_SR_CC2IF;
+  TIM2->CNT = TIM2->CCR2;
+  G431_IO_HandleDeadlineIrq();
+  const G431_Fault deadline_fault = G431_IO_GetFault();
+  assert(deadline_fault == G431_FAULT_ADC ||
+         deadline_fault == G431_FAULT_OVERRUN);
+  G431_IO_GetSnapshot(&sample);
+  assert(!sample.pwm_enabled && !sample.pwm_armed);
+  assert(!G431_IO_EnableOutputs());
 }

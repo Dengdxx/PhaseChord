@@ -61,7 +61,7 @@ GUI/CLI将同一个`min_hz`同时用于DSP高通和固件纹波预算的最低�
 | 44.1 kHz | 12 kHz | 4 kHz（折叠） | −28.728 dB |
 | 48 kHz | 9 kHz | 7 kHz（折叠） | −14.092 dB |
 
-等幅1/9/10/12 kHz混合输入、每音峰值0.1时，44.1→16 kHz的内部重采样输出在7/6/4 kHz分别为−14.70/−19.14/−28.72 dBc（以输出1 kHz基波为参考）。继续经过完整DSP、关闭归一化且drive=0.25后，对应值为−24.19/−16.82/−20.03 dBc；后级RL与LPF改变各分量比例。这说明折叠进入通带的内容不能靠一个输出低通恢复成原始高频。[离线数据](../context/audio-quality-research/dsp/dsp_resampling.csv)、[混合输入数据](../context/audio-quality-research/dsp/dsp_composite_aliasing.csv)；这些为当前工作区非版本化实验档案。
+等幅1/9/10/12 kHz混合输入、每音峰值0.1时，44.1→16 kHz的内部重采样输出在7/6/4 kHz分别为−14.70/−19.14/−28.72 dBc（以输出1 kHz基波为参考）。继续经过完整DSP、关闭归一化且drive=0.25后，对应值为−24.19/−16.82/−20.03 dBc；后级RL与LPF改变各分量比例。这说明折叠进入通带的内容不能靠一个输出低通恢复成原始高频。离线数据（`context/audio-quality-research/dsp/dsp_resampling.csv`）、混合输入数据（`context/audio-quality-research/dsp/dsp_composite_aliasing.csv`）；这些为当前工作区非版本化实验档案。
 
 **源码事实与数学推导。** 最终LPF之后仍有包络增益变化、`tanh` 和硬夹紧。`tanh(x)=x−x³/3+…`，因此单音会产生奇次谐波，多音会产生互调；超过输出奈奎斯特的分量折叠。更换前级重采样器不能单独消除后级产生的这些分量。[限幅实现](https://github.com/Dengdxx/PhaseChord/blob/ef8837aefc281716866f17353fc1fb337a86bade/desktop/src/audio/audio_processor.cpp#L823-L838)，823–838 行。
 
@@ -77,7 +77,7 @@ GUI/CLI将同一个`min_hz`同时用于DSP高通和固件纹波预算的最低�
 | 3 kHz单音 | 9.721% | 三次谐波9 kHz折叠到7 kHz，约−20.26 dBc | 此时输入和输出同采样率，没有前级降采样 |
 | 1 kHz+1.2 kHz，每音峰值0.15 | 三阶IMD=9.788% | 800/1400 Hz互调 | IMD为两互调RMS合成与两基波RMS合成之比 |
 
-同一双音关闭归一化、drive=0.25时三阶IMD约0.257%；但输出电平随之下降，不是等响度候选比较。1 kHz在同一文件内高低幅相差20 dB，默认处理后高低段差约15.07 dB。结果支持“默认DSP会改变音色与动态”，不能直接推出“某个参数听起来最好”。[单音](../context/audio-quality-research/dsp/dsp_tones.csv)、[互调](../context/audio-quality-research/dsp/dsp_intermodulation.csv)、[动态](../context/audio-quality-research/dsp/dsp_dynamics.csv)。
+同一双音关闭归一化、drive=0.25时三阶IMD约0.257%；但输出电平随之下降，不是等响度候选比较。1 kHz在同一文件内高低幅相差20 dB，默认处理后高低段差约15.07 dB。结果支持“默认DSP会改变音色与动态”，不能直接推出“某个参数听起来最好”。单音（`context/audio-quality-research/dsp/dsp_tones.csv`）、互调（`context/audio-quality-research/dsp/dsp_intermodulation.csv`）、动态（`context/audio-quality-research/dsp/dsp_dynamics.csv`）。
 
 ### 3. IMA-ADPCM与PCM8的损失不同
 
@@ -103,7 +103,7 @@ GUI/CLI将同一个`min_hz`同时用于DSP高通和固件纹波预算的最低�
 | 11音合成，峰值0.35 | 21.50 dB | 36.19 dB |
 | 11音合成，峰值0.02 | 21.35 dB | 11.49 dB |
 
-11音频率为220/440/660/880/1100/1760/2420/3300/4400/5500/6600 Hz，各幅值按`1/√f`，初相为序号×0.618 rad，总和归一化到所列峰值；分析后1 s。它是诊断信号，不是真人声或音乐评分。**低电平下优势确实反转**，因此不能根据默认DSP后的两个高电平单音直接决定换PCM8。ADPCM在高频与瞬态可能吃亏，PCM8则更受电平影响，必须用实际素材与等输出电平比较。[codec数据](../context/audio-quality-research/dsp/dsp_codecs.csv)、[生成与分析](../context/audio-quality-research/dsp/dsp_measure.py)。
+11音频率为220/440/660/880/1100/1760/2420/3300/4400/5500/6600 Hz，各幅值按`1/√f`，初相为序号×0.618 rad，总和归一化到所列峰值；分析后1 s。它是诊断信号，不是真人声或音乐评分。**低电平下优势确实反转**，因此不能根据默认DSP后的两个高电平单音直接决定换PCM8。ADPCM在高频与瞬态可能吃亏，PCM8则更受电平影响，必须用实际素材与等输出电平比较。codec数据（`context/audio-quality-research/dsp/dsp_codecs.csv`）、生成与分析（`context/audio-quality-research/dsp/dsp_measure.py`）。
 
 **理论估计。** 理想均匀N位量化、满幅正弦、误差近似均匀且与信号不相关时，`SNR≈6.02N+1.76 dB`，PCM8约49.9 dB，PCM16约98.1 dB；低电平每降低1 dB，固定步长量化的相对SNR通常也降低约1 dB。该式由 `q_rms=Δ/√12` 与满幅正弦RMS推导，假设对相干低电平单音不一定成立，也不适用于直接评价4-bit ADPCM。抖动可把相关量化杂散转成较稳定的噪声，但增加噪声功率；是否值得须结合PWM最小有效电压与机械背景噪声测量。
 
@@ -121,7 +121,7 @@ GUI/CLI将同一个`min_hz`同时用于DSP高通和固件纹波预算的最低�
 | 6 kHz | −4.616 dB | 接近PWM奈奎斯特，未给可靠独立镜像比 | — |
 | 7 kHz | −5.909 dB | 约9 kHz | −4.40 dBc |
 
-低频镜像较弱，高频衰减和镜像较强；电机RL、电流闭环与声学结构还会对它们继续过滤。本表没有测PWM占空比、实际电流或声压，不能把表中镜像比等同可听杂音水平。[播放响应数据](../context/audio-quality-research/firmware/response.csv)、[方法与边界](../context/audio-quality-research/firmware/metadata.json)。
+低频镜像较弱，高频衰减和镜像较强；电机RL、电流闭环与声学结构还会对它们继续过滤。本表没有测PWM占空比、实际电流或声压，不能把表中镜像比等同可听杂音水平。播放响应数据（`context/audio-quality-research/firmware/response.csv`）、方法与边界（`context/audio-quality-research/firmware/metadata.json`）。
 
 RMS限制估计的是经过包络/增益的**归一化电压样本均方值**，不是直接测电机RMS电流或温度；`rms_alpha≈1/PWM`对应约1 s时间常数，增益步进每秒约2，阈值至少0.04，最低增益默认0.25。持续变化的增益可能影响响度包络，需要独立记录 `rms_gain_q12` 并做长素材比较。[audio_stream.hpp](../phasechord/src/motor/audio_stream.hpp#L91-L97)，91–97、272–280 行。
 
@@ -134,7 +134,7 @@ RMS限制估计的是经过包络/增益的**归一化电压样本均方值**，
 | 1 kHz | 8.907% | 9.307% | 9.087% |
 | 3 kHz | 3.654% | 8.427% | 3.533% |
 
-这里的0–10 kHz窗口与前述DSP的0–8 kHz窗口不同，不能横向当作相同带宽评分。3 kHz残差下降包含线性插值对高频失真分量的衰减及镜像重分布，不代表已丢细节恢复；PCM8组合结果略低也不代表量化改善了原信号。该表说明各阶段误差相互作用且依赖频率，不能从某个单阶段百分比直接判定现场唯一主因。它没有执行真实UART、电流控制/PWM、ARM快环或电机声学。[组合结果](../context/audio-quality-research/firmware/combined_summary.csv)、[完整方法](../context/audio-quality-research/firmware/combined_metadata.json)。
+这里的0–10 kHz窗口与前述DSP的0–8 kHz窗口不同，不能横向当作相同带宽评分。3 kHz残差下降包含线性插值对高频失真分量的衰减及镜像重分布，不代表已丢细节恢复；PCM8组合结果略低也不代表量化改善了原信号。该表说明各阶段误差相互作用且依赖频率，不能从某个单阶段百分比直接判定现场唯一主因。它没有执行真实UART、电流控制/PWM、ARM快环或电机声学。组合结果（`context/audio-quality-research/firmware/combined_summary.csv`）、完整方法（`context/audio-quality-research/firmware/combined_metadata.json`）。
 
 ## 传输、实时性与资源预算
 
@@ -151,7 +151,7 @@ RMS限制估计的是经过包络/增益的**归一化电压样本均方值**，
 | 假设新增PCM16，20 kHz、每帧31样本 | 632.26 kbit/s | 68.60% | 6.20 ms |
 | 假设新增PCM16，32 kHz、每帧31样本 | 1011.61 kbit/s | 109.77% | 3.875 ms，当前线速不足 |
 
-PCM16两行仅用现有62字节payload作假设预算，当前codec枚举不支持PCM16。32 kHz两行也只是候选预算：只有PWM≥32 kHz时协议才接受，GUI目前没有该选项。5 ms计时器在理想调度下可供当前16 kHz两种codec，长时间实际回调间隔超过上表限值时，平均供给仍会不足；需抓取真实调度、写队列、反馈和水位，不能从标称波特率单独排除欠载。[帧格式](../phasechord/src/communication/audio_stream_wire.h#L18-L42)；[pump实现](../desktop/src/tone/tone_controller.cpp#L1003-L1028)；[计算表](../context/audio-quality-research/firmware/transport.csv)。
+PCM16两行仅用现有62字节payload作假设预算，当前codec枚举不支持PCM16。32 kHz两行也只是候选预算：只有PWM≥32 kHz时协议才接受，GUI目前没有该选项。5 ms计时器在理想调度下可供当前16 kHz两种codec，长时间实际回调间隔超过上表限值时，平均供给仍会不足；需抓取真实调度、写队列、反馈和水位，不能从标称波特率单独排除欠载。[帧格式](../phasechord/src/communication/audio_stream_wire.h#L18-L42)；[pump实现](../desktop/src/tone/tone_controller.cpp#L1003-L1028)；计算表（`context/audio-quality-research/firmware/transport.csv`）。
 
 **源码事实与理论估计。** GUI `sendAudioFrame`仅检查`QSerialPort::write`返回值是否等于帧长度，没有依据`bytesToWrite`限制积压；这不证明固件已经接收该帧，确认仍依赖反馈。固件512字节RX DMA环在满线速时约5.56 ms写满，单次4帧392字节在线路上约需4.253 ms；这些时间要求结合前台轮询与实际Qt写队列检查。当前没有证据表明现场已经发生积压或覆盖。[serial_session.cpp](../desktop/src/device/serial_session.cpp#L303-L310)，303–310 行；[串口参数](protocol.md#串口命令)，7 行。
 
@@ -179,7 +179,7 @@ FMAC支持FIR/IIR，但只有256×16-bit局部存储、16×16-bit乘法器、24+
 | 1 kHz | +0.670 dB | −0.714 dB |
 | 4 kHz | +0.674 dB | +2.891 dB |
 
-该模型说明加入离散延迟后，PI对注入可能同时产生低频抑制与其他频段增益，不能仅用无延迟公式概括。它是**current+tone、锁轴平均模型**，不是用户2804、不锁轴、idle audio的实物模型，也未包含真实机械声学；只能辅助解释同一电流PI注入机制。[模型结果](../context/audio-quality-research/model/model-response.csv)、[参数和复现命令](../context/audio-quality-research/model/metadata.json)、[模型驱动](../context/audio-quality-research/model/motor_model_sweep.cpp)、[原有模型](../phasechord/tests/motor/servo_plant_test.cpp)。
+该模型说明加入离散延迟后，PI对注入可能同时产生低频抑制与其他频段增益，不能仅用无延迟公式概括。它是**current+tone、锁轴平均模型**，不是用户2804、不锁轴、idle audio的实物模型，也未包含真实机械声学；只能辅助解释同一电流PI注入机制。模型结果（`context/audio-quality-research/model/model-response.csv`）、参数和复现命令（`context/audio-quality-research/model/metadata.json`）、模型驱动（`context/audio-quality-research/model/motor_model_sweep.cpp`）、[原有模型](../phasechord/tests/motor/servo_plant_test.cpp)。
 
 q轴与力矩相连，d轴在理想永磁电机中主要改变磁链；本电机的声辐射还取决于磁路、转子/定子结构和固定方式。q轴可能较响也可能更扰动位置，d轴可能有另一套频响与电流限制；**先按相同注入电压比较传递效率，再按相同声压比较失真、电流RMS和角度扰动**，两种实验各自固定比较条件，不能同时要求电压、电流RMS和声压都相等。当前没有可核验的2804非锁轴音频注入声学模型或一手实测研究，因此机械声学仍是明确缺口；不能以电气RL模型替代。[本项目力矩/电流约定](servo-source.md#位置外环)；[现有q/d比较缺口](hardware-validation.md#音频注入)，187 行。
 
@@ -243,9 +243,9 @@ python3 context/audio-quality-research/firmware/measure.py
 python3 context/audio-quality-research/firmware/combined_measure.py
 ```
 
-DSP实际编译当前 `desktop/src/audio/audio_processor.cpp` 及共享MCU codec，主机驱动同时覆盖公开 `ProcessAudio` 和同翻译单元内部 `ResampleCatmullRom`；后者只用于定位单个阶段，未改变产品函数。播放器测量通过 `g++ -std=c++17 -O2 -I phasechord/src` 编译当前头文件，执行结果按实际Q16频率拟合。参数和版本见[DSP记录](../context/audio-quality-research/dsp/dsp_measurements.json)、[播放器记录](../context/audio-quality-research/firmware/metadata.json)。
+DSP实际编译当前 `desktop/src/audio/audio_processor.cpp` 及共享MCU codec，主机驱动同时覆盖公开 `ProcessAudio` 和同翻译单元内部 `ResampleCatmullRom`；后者只用于定位单个阶段，未改变产品函数。播放器测量通过 `g++ -std=c++17 -O2 -I phasechord/src` 编译当前头文件，执行结果按实际Q16频率拟合。参数和版本见DSP记录（`context/audio-quality-research/dsp/dsp_measurements.json`）、播放器记录（`context/audio-quality-research/firmware/metadata.json`）。
 
-当前配置基线另在隔离主机构建中显式开启`PHASECHORD_PWM_LATCH_NEXT_PEAK=ON`，`servo`、`servo_runtime`、`tone`、`tone_sequence`、`axis_controller`、`servo_plant`、`command`、`console`、`audio_stream`共9项CTest **9/9通过**。它验证现有软件契约，不代表音质或硬件时序达标。[配置日志](../context/audio-quality-research/baseline/host-configure.log)、[构建日志](../context/audio-quality-research/baseline/host-build.log)、[测试日志](../context/audio-quality-research/baseline/host-ctest.log)。配置/模型编译的完整命令见[模型元数据](../context/audio-quality-research/model/metadata.json)；已构建基线的复跑命令为：
+当前配置基线另在隔离主机构建中显式开启`PHASECHORD_PWM_LATCH_NEXT_PEAK=ON`，`servo`、`servo_runtime`、`tone`、`tone_sequence`、`axis_controller`、`servo_plant`、`command`、`console`、`audio_stream`共9项CTest **9/9通过**。它验证现有软件契约，不代表音质或硬件时序达标。配置日志（`context/audio-quality-research/baseline/host-configure.log`）、构建日志（`context/audio-quality-research/baseline/host-build.log`）、测试日志（`context/audio-quality-research/baseline/host-ctest.log`）。配置/模型编译的完整命令见模型元数据（`context/audio-quality-research/model/metadata.json`）；已构建基线的复跑命令为：
 
 ```bash
 python3 tools/run_logged.py --log context/audio-quality-research/baseline/host-ctest.log -- ctest --test-dir build/audio-quality-research/host-tests --output-on-failure -R '^(servo|servo_runtime|tone|tone_sequence|axis_controller|servo_plant|command|console|audio_stream)$'

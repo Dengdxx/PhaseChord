@@ -21,6 +21,7 @@
 #include <cstdlib>
 #include <functional>
 
+#include "../common/test_support.hpp"
 #include "appearance/appearance_model.hpp"
 #include "hardware_guide/guide_calibration_view_model.hpp"
 #include "hardware_guide/guide_spin_view_model.hpp"
@@ -34,30 +35,13 @@
 using namespace Qt::StringLiterals;
 
 namespace {
+using test_support::FindVisualItem;
+
 void RequireLayout(bool condition, const char* message) {
-  if (!condition) {
-    std::fprintf(stderr, "%s\n", message);
-    std::exit(1);
-  }
+  test_support::Require(condition, message);
 }
 
-void SettleLayout() {
-  for (int pass = 0; pass < 8; ++pass) {
-    QCoreApplication::sendPostedEvents();
-    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-  }
-}
-
-QQuickItem* FindVisualItem(QQuickItem* parent, const QString& name) {
-  if (!parent) return nullptr;
-  if (parent->objectName() == name) return parent;
-  for (QQuickItem* child : parent->childItems()) {
-    if (auto* hit = FindVisualItem(child, name)) {
-      return hit;
-    }
-  }
-  return nullptr;
-}
+void SettleLayout() { test_support::SettleEvents(8); }
 
 QQuickItem* FindVisualItemPrefix(QQuickItem* parent, const QString& prefix) {
   if (!parent) return nullptr;
@@ -227,20 +211,27 @@ void CheckPerformance(WorkbenchApp& workbench, QQuickWindow& window,
   RequireLayout(std::abs(design_font - 15) <= 1,
                 "initial segment button font must match the 15px QML size");
 
-  const auto measure = [&](const char* label, auto action) {
+  const auto measure = [&](const char* label, qint64 max_ms, auto action) {
     SettleLayout();
     QElapsedTimer timer;
     timer.start();
     action();
     SettleLayout();
-    std::fprintf(stderr, "performance %s elapsed-ms=%lld size=%dx%d\n", label,
-                 static_cast<long long>(timer.elapsed()), window.width(),
-                 window.height());
+    const qint64 elapsed_ms = timer.elapsed();
+    std::fprintf(
+        stderr, "performance %s elapsed-ms=%lld budget-ms=%lld size=%dx%d\n",
+        label, static_cast<long long>(elapsed_ms),
+        static_cast<long long>(max_ms), window.width(), window.height());
+    RequireLayout(elapsed_ms <= max_ms,
+                  qPrintable(u"performance budget exceeded for %1: %2 > %3 ms"_s
+                                 .arg(QString::fromLatin1(label))
+                                 .arg(elapsed_ms)
+                                 .arg(max_ms)));
   };
-  measure("idle", [] {
+  measure("idle", 3000, [] {
     for (int i = 0; i < 6; ++i) QCoreApplication::processEvents();
   });
-  measure("feedback-show-hide", [&] {
+  measure("feedback-show-hide", 3000, [&] {
     for (int i = 0; i < 3; ++i) {
       cal->showMessage(u"模拟操作提示"_s);
       QCoreApplication::processEvents();
@@ -250,25 +241,25 @@ void CheckPerformance(WorkbenchApp& workbench, QQuickWindow& window,
   });
   window.resize(1600, 800);
   SettleLayout();
-  measure("same-height-resize", [&] {
+  measure("same-height-resize", 3000, [&] {
     for (int i = 0; i < 5; ++i) {
       window.resize(1600 + i * 2, 800);
       QCoreApplication::processEvents();
     }
   });
-  measure("changing-aspect-resize", [&] {
+  measure("changing-aspect-resize", 3000, [&] {
     for (int i = 0; i < 3; ++i) {
       window.resize(1280 + i * 8, 720 + i * 4);
       QCoreApplication::processEvents();
     }
   });
-  measure("fine-resize", [&] {
+  measure("fine-resize", 3000, [&] {
     for (int i = 0; i < 3; ++i) {
       window.resize(1274 + i, 800);
       QCoreApplication::processEvents();
     }
   });
-  measure("narrow-roundtrip-resize", [&] {
+  measure("narrow-roundtrip-resize", 3000, [&] {
     window.resize(800, 500);
     QCoreApplication::processEvents();
     window.resize(1280, 800);
@@ -278,7 +269,7 @@ void CheckPerformance(WorkbenchApp& workbench, QQuickWindow& window,
   const auto readback =
       QObject::connect(&workbench.session(), &SerialSession::reply, &window,
                        [&](const QString&, const QJsonObject&) { ++replies; });
-  measure("read-only-refresh", [&] {
+  measure("read-only-refresh", 6000, [&] {
     ClickItem(window, Item(window, u"deviceRefresh"_s));
     QElapsedTimer timeout;
     timeout.start();
@@ -297,7 +288,7 @@ void CheckPerformance(WorkbenchApp& workbench, QQuickWindow& window,
   constexpr int device_tab = WorkbenchApp::DeviceTab;
   ClickItem(window, tabs[wave_tab]);
   ClickItem(window, tabs[device_tab]);
-  measure("wave-roundtrip", [&] {
+  measure("wave-roundtrip", 6000, [&] {
     for (int index : {wave_tab, device_tab}) {
       ClickItem(window, tabs[index]);
       RequireLayout(workbench.currentTab() == index,
@@ -325,7 +316,7 @@ void CheckPerformance(WorkbenchApp& workbench, QQuickWindow& window,
                 "wave channel toggle performance probe must exist");
   QStringList before_channels;
   for (const auto& ch : wave->plotChannels()) before_channels.append(ch.name);
-  measure("wave-channel-toggle", [&] {
+  measure("wave-channel-toggle", 3000, [&] {
     wave->toggleChannel(toggle_signal);
     SettleLayout();
     QStringList after_toggle;
@@ -349,7 +340,7 @@ void CheckPerformance(WorkbenchApp& workbench, QQuickWindow& window,
   ClickItem(window, Item(window, u"guideTabSpin"_s));
   auto* spin_plot = spin->scopePlot();
   RequireLayout(spin_plot != nullptr, "spin scope controller must exist");
-  measure("spin-button-clicks", [&] {
+  measure("spin-button-clicks", 3000, [&] {
     spin->setMode(0);
     spin->setMode(1);
     spin->setMode(2);
@@ -374,7 +365,7 @@ void CheckPerformance(WorkbenchApp& workbench, QQuickWindow& window,
       FindVisualItemPrefix(window.contentItem(), u"spinImpSlider-"_s);
   RequireLayout(imp_slider != nullptr,
                 "spin impedance slider probe must exist");
-  measure("spin-slider-drag", [&] {
+  measure("spin-slider-drag", 3000, [&] {
     const double lp = imp_slider->property("leftPadding").toDouble();
     const double aw = imp_slider->property("availableWidth").toDouble();
     const double orig_val = imp_slider->property("value").toDouble();
@@ -399,19 +390,19 @@ void CheckPerformance(WorkbenchApp& workbench, QQuickWindow& window,
   });
   spin->setMode(1);
   guide->showSection(0);
-  measure("guide-subtab-roundtrip", [&] {
+  measure("guide-subtab-roundtrip", 6000, [&] {
     for (int i : {1, 2, 0}) {
       guide->showSection(i);
       QCoreApplication::processEvents();
     }
   });
-  measure("other-tabs-first-open", [&] {
+  measure("other-tabs-first-open", 6000, [&] {
     for (int index : {int(WorkbenchApp::ToneTab), int(WorkbenchApp::MotorsTab),
                       int(WorkbenchApp::AppearanceTab), device_tab}) {
       ClickItem(window, tabs[index]);
     }
   });
-  measure("all-tabs-roundtrip", [&] {
+  measure("all-tabs-roundtrip", 6000, [&] {
     for (int index : {int(WorkbenchApp::ToneTab), int(WorkbenchApp::WaveTab),
                       int(WorkbenchApp::MotorsTab),
                       int(WorkbenchApp::AppearanceTab), device_tab}) {
@@ -424,7 +415,7 @@ void CheckPerformance(WorkbenchApp& workbench, QQuickWindow& window,
   auto* undo_btn = Item(window, u"appearanceUndo"_s);
   RequireLayout(wheel && value_slider && undo_btn,
                 "appearance wheel drag probes must exist");
-  measure("appearance-wheel-drag", [&] {
+  measure("appearance-wheel-drag", 3000, [&] {
     auto sendWheelMouse = [&](QEvent::Type type, const QPointF& local,
                               Qt::MouseButton button,
                               Qt::MouseButtons buttons) {

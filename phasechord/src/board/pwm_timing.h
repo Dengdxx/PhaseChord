@@ -62,15 +62,19 @@ static inline uint32_t G431_PwmTicksFromNs(uint32_t ns)
 /* 由 config 推导 TIM1/TIM2 时序，写入调用方提供的 t。配置超出范围，或采集、
    提交、死区和采样窗预算无法同时满足时返回 false，此时 t 可能只填了一部分。
    实际运行余量由 TIM2 截止检查和 ISR 统计确认。 */
+static inline bool G431_PwmIsAllowedHz(uint32_t hz) {
+  return hz == 20000u || hz == 30000u || hz == 40000u;
+}
+
 static inline bool G431_PwmMakeTimingForMode(const G431_PwmConfig* config,
                                              G431_PwmLatchMode mode,
                                              G431_PwmTiming* t) {
-  if ((config->pwm_hz != 20000 && config->pwm_hz != 30000 && config->pwm_hz != 40000) ||
-      config->deadtime_ns == 0 || config->deadtime_ns > G431_PWM_MAX_DEADTIME_NS ||
-      config->deadline_margin_ns < G431_PWM_MIN_MARGIN_NS || config->deadline_margin_ns >= 25000 ||
+  if (!G431_PwmIsAllowedHz(config->pwm_hz) || config->deadtime_ns == 0 ||
+      config->deadtime_ns > G431_PWM_MAX_DEADTIME_NS ||
+      config->deadline_margin_ns < G431_PWM_MIN_MARGIN_NS ||
+      config->deadline_margin_ns >= 25000 ||
       !(config->sample_fraction >= 0.5f && config->sample_fraction <= 0.99f) ||
-      !(config->min_duty > 0.0f && config->min_duty < 0.5f))
-  {
+      !(config->min_duty > 0.0f && config->min_duty < 0.5f)) {
     return false;
   }
 

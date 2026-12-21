@@ -1176,12 +1176,80 @@ static void TestClassicCan2Mode(void) {
          tdc_enabled && realtime_filter_type == FDCAN_FILTER_DUAL);
 }
 
+static void TestPeriodicTelemetryDuringTxWaitFc(void) {
+  ResetMock();
+  use_fifo_queues = true;
+  assert(Can_Init(3, true));
+  Can_SetPeriodicFeedback(true);
+  tx_free = kTxSlots;
+  SetLongReply();
+
+  /* 发出单帧管理命令触发多帧 FD 回复，Can_Poll 发送首帧后进入 TX_WAIT_FC。 */
+  const uint8_t sf_info[8] = {0x04, 'i', 'n', 'f', 'o', 0, 0, 0};
+  PushRxFormat(rx1_q, &rx1_tail, 0x303, sf_info, 8u, true);
+  Can_Poll();
+  assert(ReplyBuffer_Owner() == REPLY_OWNER_CAN);
+
+  uint8_t host_rx[256];
+  IsoTp host;
+  const IsoTpConfig cfg = {
+      host_rx, sizeof(host_rx), 0, 0, 250, 250, ISOTP_MAX_FRAME_SIZE,
+  };
+  IsoTp_Init(&host, &cfg);
+
+  uint32_t tx_id = 0;
+  uint8_t out[ISOTP_MAX_FRAME_SIZE];
+  uint8_t out_len = 0;
+  assert(PopTx(&tx_id, out, &out_len) && tx_id == 0x383 &&
+         (out[0] & 0xF0u) == 0x10u);
+  const uint32_t ff_ev = IsoTp_OnFrame(&host, out, out_len, now);
+  assert((ff_ev & (ISOTP_EVENT_RX_ERROR | ISOTP_EVENT_TX_ERROR)) == 0u);
+  /* 取走主机自动排队的 FC 帧，延后发送以维持固件处于 TX_WAIT_FC。 */
+  uint8_t fc_frame[ISOTP_MAX_FRAME_SIZE];
+  uint8_t fc_len = 0;
+  assert(IsoTp_NextTxFrame(&host, now, fc_frame, &fc_len));
+  assert(tx_head == tx_tail);
+
+  /* 等待流控期间超过周期遥测间隔且 Tx FIFO 全空：允许发送周期状态帧，
+     但不得中断在途 ISO-TP 会话或提前释放 ReplyBuffer。 */
+  now += 100u;
+  tx_free = kTxSlots;
+  Can_Poll();
+  assert(ReplyBuffer_Owner() == REPLY_OWNER_CAN);
+  assert(PopTx(&tx_id, out, &out_len) && tx_id == 0x283 && out_len == 8u &&
+         out[2] == CAN_STATUS);
+
+  /* 回送 FC 帧后，剩余连续帧完整到达并释放共用回复缓冲。 */
+  PushRxFormat(rx1_q, &rx1_tail, 0x303, fc_frame, fc_len, true);
+  bool done = false;
+  for (int step = 0; step < 32 && !done; ++step) {
+    Can_Poll();
+    while (PopTx(&tx_id, out, &out_len)) {
+      if (tx_id == 0x383) {
+        const uint32_t ev = IsoTp_OnFrame(&host, out, out_len, now);
+        assert((ev & (ISOTP_EVENT_RX_ERROR | ISOTP_EVENT_TX_ERROR)) == 0u);
+        if (ev & ISOTP_EVENT_RX_COMPLETE) {
+          done = true;
+        }
+      }
+    }
+    ++now;
+  }
+  assert(done && ReplyBuffer_Owner() == REPLY_OWNER_NONE);
+  size_t rx_len = 0;
+  const uint8_t* rx = IsoTp_RxData(&host, &rx_len);
+  assert(rx_len == strlen(next_axis_reply) &&
+         memcmp(rx, next_axis_reply, rx_len) == 0);
+  IsoTp_ConsumeRx(&host);
+}
+
 int main(void) {
   RunRealtimeTests();
   TestImpedanceChannel();
   TestIsoTpCommandsAndPriority();
   TestSharedBufferContentionAndDeferredNodeSwitch();
   TestPeriodicTelemetrySwitch();
+  TestPeriodicTelemetryDuringTxWaitFc();
   TestExpiredHead();
   TestOverdueHeadsAcrossTickWrap();
   TestHeadCompletesBeforeAbort();

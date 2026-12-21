@@ -70,72 +70,80 @@ class GuideSpinViewModel final : public QObject {
       bool bannerActionEnabled READ bannerActionEnabled NOTIFY stateChanged)
 
   // 开环给定
-  Q_PROPERTY(double olVoltage READ olVoltage NOTIFY stateChanged)
-  Q_PROPERTY(double olVoltageMax READ olVoltageMax NOTIFY stateChanged)
+  Q_PROPERTY(double olVoltage READ olVoltage NOTIFY targetUiChanged)
+  Q_PROPERTY(double olVoltageMax READ olVoltageMax NOTIFY targetUiChanged)
   Q_PROPERTY(QVariantList olVoltagePresetStates READ olVoltagePresetStates
                  NOTIFY olVoltagePresetsChanged)
-  Q_PROPERTY(int olDir READ olDir NOTIFY stateChanged)
-  Q_PROPERTY(QString olDirText READ olDirText NOTIFY stateChanged)
-  Q_PROPERTY(int olUnit READ olUnit NOTIFY stateChanged)
-  Q_PROPERTY(double olSpeedDisplay READ olSpeedDisplay NOTIFY stateChanged)
-  Q_PROPERTY(double olSpeedMin READ olSpeedMin NOTIFY stateChanged)
-  Q_PROPERTY(double olSpeedMax READ olSpeedMax NOTIFY stateChanged)
-  Q_PROPERTY(double olSpeedStep READ olSpeedStep NOTIFY stateChanged)
-  Q_PROPERTY(QString olSpeedUnitText READ olSpeedUnitText NOTIFY stateChanged)
-  Q_PROPERTY(QString olEquivText READ olEquivText NOTIFY stateChanged)
+  Q_PROPERTY(int olDir READ olDir NOTIFY targetUiChanged)
+  Q_PROPERTY(QString olDirText READ olDirText NOTIFY targetUiChanged)
+  Q_PROPERTY(int olUnit READ olUnit NOTIFY targetUiChanged)
+  Q_PROPERTY(double olSpeedDisplay READ olSpeedDisplay NOTIFY targetUiChanged)
+  Q_PROPERTY(double olSpeedMin READ olSpeedMin NOTIFY targetUiChanged)
+  Q_PROPERTY(double olSpeedMax READ olSpeedMax NOTIFY targetUiChanged)
+  Q_PROPERTY(double olSpeedStep READ olSpeedStep NOTIFY targetUiChanged)
+  Q_PROPERTY(
+      QString olSpeedUnitText READ olSpeedUnitText NOTIFY targetUiChanged)
+  Q_PROPERTY(QString olEquivText READ olEquivText NOTIFY targetUiChanged)
 
   // 电流给定
-  Q_PROPERTY(double iqTarget READ iqTarget NOTIFY stateChanged)
-  Q_PROPERTY(double iqLimitMax READ iqLimitMax NOTIFY stateChanged)
-  Q_PROPERTY(QString iqMinLabel READ iqMinLabel NOTIFY stateChanged)
-  Q_PROPERTY(QString iqMaxLabel READ iqMaxLabel NOTIFY stateChanged)
+  Q_PROPERTY(double iqTarget READ iqTarget NOTIFY targetUiChanged)
+  Q_PROPERTY(double iqLimitMax READ iqLimitMax NOTIFY targetUiChanged)
+  Q_PROPERTY(QString iqMinLabel READ iqMinLabel NOTIFY targetUiChanged)
+  Q_PROPERTY(QString iqMaxLabel READ iqMaxLabel NOTIFY targetUiChanged)
   Q_PROPERTY(
       QVariantList iqPresetStates READ iqPresetStates NOTIFY iqPresetsChanged)
 
   // 外环位移 / 定速 / 激励曲线给定
-  Q_PROPERTY(double posMove READ posMove NOTIFY stateChanged)
-  Q_PROPERTY(bool sendMoveVisible READ sendMoveVisible NOTIFY stateChanged)
-  Q_PROPERTY(bool sendMoveEnabled READ sendMoveEnabled NOTIFY stateChanged)
-  Q_PROPERTY(int velUnit READ velUnit NOTIFY stateChanged)
-  Q_PROPERTY(int velDir READ velDir NOTIFY stateChanged)
-  Q_PROPERTY(QString velDirText READ velDirText NOTIFY stateChanged)
-  Q_PROPERTY(double velSpeedDisplay READ velSpeedDisplay NOTIFY stateChanged)
-  Q_PROPERTY(double velSpeedMin READ velSpeedMin NOTIFY stateChanged)
-  Q_PROPERTY(double velSpeedMax READ velSpeedMax NOTIFY stateChanged)
-  Q_PROPERTY(double velSpeedStep READ velSpeedStep NOTIFY stateChanged)
-  Q_PROPERTY(QString velUnitText READ velUnitText NOTIFY stateChanged)
-  Q_PROPERTY(QString velEquivText READ velEquivText NOTIFY stateChanged)
+  Q_PROPERTY(double posMove READ posMove NOTIFY targetUiChanged)
+  Q_PROPERTY(bool sendMoveVisible READ sendMoveVisible NOTIFY targetUiChanged)
+  Q_PROPERTY(bool sendMoveEnabled READ sendMoveEnabled NOTIFY targetUiChanged)
+  Q_PROPERTY(int velUnit READ velUnit NOTIFY targetUiChanged)
+  Q_PROPERTY(int velDir READ velDir NOTIFY targetUiChanged)
+  Q_PROPERTY(QString velDirText READ velDirText NOTIFY targetUiChanged)
+  Q_PROPERTY(double velSpeedDisplay READ velSpeedDisplay NOTIFY targetUiChanged)
+  Q_PROPERTY(double velSpeedMin READ velSpeedMin NOTIFY targetUiChanged)
+  Q_PROPERTY(double velSpeedMax READ velSpeedMax NOTIFY targetUiChanged)
+  Q_PROPERTY(double velSpeedStep READ velSpeedStep NOTIFY targetUiChanged)
+  Q_PROPERTY(QString velUnitText READ velUnitText NOTIFY targetUiChanged)
+  Q_PROPERTY(QString velEquivText READ velEquivText NOTIFY targetUiChanged)
 
-  Q_PROPERTY(bool refFeedforward READ refFeedforward NOTIFY stateChanged)
-  Q_PROPERTY(bool refFfEnabled READ refFfEnabled NOTIFY stateChanged)
-  Q_PROPERTY(QString refPresetId READ refPresetId NOTIFY stateChanged)
+  Q_PROPERTY(bool refFeedforward READ refFeedforward NOTIFY targetUiChanged)
+  Q_PROPERTY(bool refFfEnabled READ refFfEnabled NOTIFY targetUiChanged)
+  Q_PROPERTY(QString refPresetId READ refPresetId NOTIFY targetUiChanged)
   Q_PROPERTY(
       QVariantList refPresetList READ refPresetList NOTIFY refPresetsChanged)
-  Q_PROPERTY(bool refSummaryVisible READ refSummaryVisible NOTIFY stateChanged)
-  Q_PROPERTY(QString refPeakVelText READ refPeakVelText NOTIFY stateChanged)
-  Q_PROPERTY(QString refPeakAccText READ refPeakAccText NOTIFY stateChanged)
-  Q_PROPERTY(QString refWireText READ refWireText NOTIFY stateChanged)
-  Q_PROPERTY(QString refWirePeaksText READ refWirePeaksText NOTIFY stateChanged)
   Q_PROPERTY(
-      bool refWirePeaksVisible READ refWirePeaksVisible NOTIFY stateChanged)
-  Q_PROPERTY(QString refWirePillText READ refWirePillText NOTIFY stateChanged)
-  Q_PROPERTY(QString refWirePillTone READ refWirePillTone NOTIFY stateChanged)
+      bool refSummaryVisible READ refSummaryVisible NOTIFY targetUiChanged)
+  Q_PROPERTY(QString refPeakVelText READ refPeakVelText NOTIFY targetUiChanged)
+  Q_PROPERTY(QString refPeakAccText READ refPeakAccText NOTIFY targetUiChanged)
+  Q_PROPERTY(QString refWireText READ refWireText NOTIFY targetUiChanged)
   Q_PROPERTY(
-      QString refWirePillTooltip READ refWirePillTooltip NOTIFY stateChanged)
+      QString refWirePeaksText READ refWirePeaksText NOTIFY targetUiChanged)
+  Q_PROPERTY(
+      bool refWirePeaksVisible READ refWirePeaksVisible NOTIFY targetUiChanged)
+  Q_PROPERTY(
+      QString refWirePillText READ refWirePillText NOTIFY targetUiChanged)
+  Q_PROPERTY(
+      QString refWirePillTone READ refWirePillTone NOTIFY targetUiChanged)
+  Q_PROPERTY(
+      QString refWirePillTooltip READ refWirePillTooltip NOTIFY targetUiChanged)
 
   // 阻抗给定与预检
-  Q_PROPERTY(QString impPresetId READ impPresetId NOTIFY stateChanged)
-  Q_PROPERTY(bool impAlignEnabled READ impAlignEnabled NOTIFY stateChanged)
-  Q_PROPERTY(bool impPokeVisible READ impPokeVisible NOTIFY stateChanged)
-  Q_PROPERTY(bool impPokeEnabled READ impPokeEnabled NOTIFY stateChanged)
+  Q_PROPERTY(QString impPresetId READ impPresetId NOTIFY targetUiChanged)
+  Q_PROPERTY(bool impAlignEnabled READ impAlignEnabled NOTIFY targetUiChanged)
+  Q_PROPERTY(bool impPokeVisible READ impPokeVisible NOTIFY targetUiChanged)
+  Q_PROPERTY(bool impPokeEnabled READ impPokeEnabled NOTIFY targetUiChanged)
   Q_PROPERTY(
-      QString impPredTorqueText READ impPredTorqueText NOTIFY stateChanged)
-  Q_PROPERTY(QString impPredIqText READ impPredIqText NOTIFY stateChanged)
-  Q_PROPERTY(QString impWireProtoText READ impWireProtoText NOTIFY stateChanged)
-  Q_PROPERTY(QString impWireText READ impWireText NOTIFY stateChanged)
-  Q_PROPERTY(QString impWirePillText READ impWirePillText NOTIFY stateChanged)
-  Q_PROPERTY(QString impWirePillTone READ impWirePillTone NOTIFY stateChanged)
-  Q_PROPERTY(int impRenewHz READ impRenewHz NOTIFY stateChanged)
+      QString impPredTorqueText READ impPredTorqueText NOTIFY targetUiChanged)
+  Q_PROPERTY(QString impPredIqText READ impPredIqText NOTIFY targetUiChanged)
+  Q_PROPERTY(
+      QString impWireProtoText READ impWireProtoText NOTIFY targetUiChanged)
+  Q_PROPERTY(QString impWireText READ impWireText NOTIFY targetUiChanged)
+  Q_PROPERTY(
+      QString impWirePillText READ impWirePillText NOTIFY targetUiChanged)
+  Q_PROPERTY(
+      QString impWirePillTone READ impWirePillTone NOTIFY targetUiChanged)
+  Q_PROPERTY(int impRenewHz READ impRenewHz NOTIFY targetUiChanged)
 
   // 共享时长 / 激励栏
   Q_PROPERTY(bool durRowVisible READ durRowVisible NOTIFY stateChanged)
@@ -149,37 +157,40 @@ class GuideSpinViewModel final : public QObject {
   Q_PROPERTY(bool showSharedExcite READ showSharedExcite NOTIFY stateChanged)
 
   // 停机态参数账本与弹窗状态
-  Q_PROPERTY(QString paramsTitle READ paramsTitle NOTIFY stateChanged)
-  Q_PROPERTY(QString paramsSyncText READ paramsSyncText NOTIFY stateChanged)
+  Q_PROPERTY(QString paramsTitle READ paramsTitle NOTIFY paramsUiChanged)
+  Q_PROPERTY(QString paramsSyncText READ paramsSyncText NOTIFY paramsUiChanged)
   Q_PROPERTY(
-      bool paramsSyncAttention READ paramsSyncAttention NOTIFY stateChanged)
+      bool paramsSyncAttention READ paramsSyncAttention NOTIFY paramsUiChanged)
   Q_PROPERTY(
-      QString paramsSyncTooltip READ paramsSyncTooltip NOTIFY stateChanged)
-  Q_PROPERTY(QString dialogSyncText READ dialogSyncText NOTIFY stateChanged)
+      QString paramsSyncTooltip READ paramsSyncTooltip NOTIFY paramsUiChanged)
+  Q_PROPERTY(QString dialogSyncText READ dialogSyncText NOTIFY paramsUiChanged)
   Q_PROPERTY(
-      bool dialogSyncAttention READ dialogSyncAttention NOTIFY stateChanged)
+      bool dialogSyncAttention READ dialogSyncAttention NOTIFY paramsUiChanged)
   Q_PROPERTY(
-      QString dialogSyncTooltip READ dialogSyncTooltip NOTIFY stateChanged)
-  Q_PROPERTY(QString dialogNoteText READ dialogNoteText NOTIFY stateChanged)
-  Q_PROPERTY(bool canEditRam READ canEditRam NOTIFY stateChanged)
-  Q_PROPERTY(bool canApplyParams READ canApplyParams NOTIFY stateChanged)
-  Q_PROPERTY(bool canApplyBench READ canApplyBench NOTIFY stateChanged)
-  Q_PROPERTY(bool canResetParams READ canResetParams NOTIFY stateChanged)
-  Q_PROPERTY(bool canSaveFlash READ canSaveFlash NOTIFY stateChanged)
-  Q_PROPERTY(QString saveFlashTooltip READ saveFlashTooltip NOTIFY stateChanged)
-  Q_PROPERTY(bool velDirectActive READ velDirectActive NOTIFY stateChanged)
-  Q_PROPERTY(bool cascadeVisible READ cascadeVisible NOTIFY stateChanged)
-  Q_PROPERTY(bool singleVisible READ singleVisible NOTIFY stateChanged)
+      QString dialogSyncTooltip READ dialogSyncTooltip NOTIFY paramsUiChanged)
+  Q_PROPERTY(QString dialogNoteText READ dialogNoteText NOTIFY paramsUiChanged)
+  Q_PROPERTY(bool canEditRam READ canEditRam NOTIFY paramsUiChanged)
+  Q_PROPERTY(bool canApplyParams READ canApplyParams NOTIFY paramsUiChanged)
+  Q_PROPERTY(bool canApplyBench READ canApplyBench NOTIFY paramsUiChanged)
+  Q_PROPERTY(bool canResetParams READ canResetParams NOTIFY paramsUiChanged)
+  Q_PROPERTY(bool canSaveFlash READ canSaveFlash NOTIFY paramsUiChanged)
   Q_PROPERTY(
-      bool sharedOuterVisible READ sharedOuterVisible NOTIFY stateChanged)
-  Q_PROPERTY(QString readonlyRampText READ readonlyRampText NOTIFY stateChanged)
+      QString saveFlashTooltip READ saveFlashTooltip NOTIFY paramsUiChanged)
+  Q_PROPERTY(bool velDirectActive READ velDirectActive NOTIFY paramsUiChanged)
+  Q_PROPERTY(bool cascadeVisible READ cascadeVisible NOTIFY paramsUiChanged)
+  Q_PROPERTY(bool singleVisible READ singleVisible NOTIFY paramsUiChanged)
+  Q_PROPERTY(
+      bool sharedOuterVisible READ sharedOuterVisible NOTIFY paramsUiChanged)
+  Q_PROPERTY(
+      QString readonlyRampText READ readonlyRampText NOTIFY paramsUiChanged)
   Q_PROPERTY(QString readonlyWatchdogText READ readonlyWatchdogText NOTIFY
-                 stateChanged)
-  Q_PROPERTY(QString benchSummaryText READ benchSummaryText NOTIFY stateChanged)
-  Q_PROPERTY(bool benchDialogOpen READ benchDialogOpen WRITE setBenchDialogOpen
-                 NOTIFY stateChanged)
+                 paramsUiChanged)
   Q_PROPERTY(
-      bool saveFlashConfirmOpen READ saveFlashConfirmOpen NOTIFY stateChanged)
+      QString benchSummaryText READ benchSummaryText NOTIFY paramsUiChanged)
+  Q_PROPERTY(bool benchDialogOpen READ benchDialogOpen WRITE setBenchDialogOpen
+                 NOTIFY paramsUiChanged)
+  Q_PROPERTY(bool saveFlashConfirmOpen READ saveFlashConfirmOpen NOTIFY
+                 paramsUiChanged)
 
   // 安全确认与启停
   Q_PROPERTY(bool confirmChecked READ confirmChecked NOTIFY stateChanged)
@@ -189,27 +200,28 @@ class GuideSpinViewModel final : public QObject {
   Q_PROPERTY(bool canEstop READ canEstop NOTIFY stateChanged)
 
   // 右侧示波控制与图例配色
-  Q_PROPERTY(double scopeWindowSec READ scopeWindowSec NOTIFY stateChanged)
-  Q_PROPERTY(int streamRateHz READ streamRateHz NOTIFY stateChanged)
-  Q_PROPERTY(bool canEditStreamRate READ canEditStreamRate NOTIFY stateChanged)
+  Q_PROPERTY(double scopeWindowSec READ scopeWindowSec NOTIFY scopeUiChanged)
+  Q_PROPERTY(int streamRateHz READ streamRateHz NOTIFY scopeUiChanged)
   Q_PROPERTY(
-      QString streamRateTooltip READ streamRateTooltip NOTIFY stateChanged)
-  Q_PROPERTY(bool showRefTraces READ showRefTraces NOTIFY stateChanged)
-  Q_PROPERTY(bool scopeFrozen READ scopeFrozen NOTIFY stateChanged)
-  Q_PROPERTY(bool canFreeze READ canFreeze NOTIFY stateChanged)
-  Q_PROPERTY(bool canClearScope READ canClearScope NOTIFY stateChanged)
-  Q_PROPERTY(bool showErrorTrack READ showErrorTrack NOTIFY stateChanged)
+      bool canEditStreamRate READ canEditStreamRate NOTIFY scopeUiChanged)
   Q_PROPERTY(
-      bool showCurveMetricsBar READ showCurveMetricsBar NOTIFY stateChanged)
+      QString streamRateTooltip READ streamRateTooltip NOTIFY scopeUiChanged)
+  Q_PROPERTY(bool showRefTraces READ showRefTraces NOTIFY scopeUiChanged)
+  Q_PROPERTY(bool scopeFrozen READ scopeFrozen NOTIFY scopeUiChanged)
+  Q_PROPERTY(bool canFreeze READ canFreeze NOTIFY scopeUiChanged)
+  Q_PROPERTY(bool canClearScope READ canClearScope NOTIFY scopeUiChanged)
+  Q_PROPERTY(bool showErrorTrack READ showErrorTrack NOTIFY scopeUiChanged)
   Q_PROPERTY(
-      bool showImpFeedbackBar READ showImpFeedbackBar NOTIFY stateChanged)
-  Q_PROPERTY(bool showOfflineHint READ showOfflineHint NOTIFY stateChanged)
-  Q_PROPERTY(bool showErrLegend READ showErrLegend NOTIFY stateChanged)
-  Q_PROPERTY(QColor legendColor0 READ legendColor0 NOTIFY stateChanged)
-  Q_PROPERTY(QColor legendColor1 READ legendColor1 NOTIFY stateChanged)
-  Q_PROPERTY(QColor legendColor2 READ legendColor2 NOTIFY stateChanged)
-  Q_PROPERTY(QColor legendColor3 READ legendColor3 NOTIFY stateChanged)
-  Q_PROPERTY(QColor legendColor4 READ legendColor4 NOTIFY stateChanged)
+      bool showCurveMetricsBar READ showCurveMetricsBar NOTIFY scopeUiChanged)
+  Q_PROPERTY(
+      bool showImpFeedbackBar READ showImpFeedbackBar NOTIFY scopeUiChanged)
+  Q_PROPERTY(bool showOfflineHint READ showOfflineHint NOTIFY scopeUiChanged)
+  Q_PROPERTY(bool showErrLegend READ showErrLegend NOTIFY scopeUiChanged)
+  Q_PROPERTY(QColor legendColor0 READ legendColor0 NOTIFY scopeUiChanged)
+  Q_PROPERTY(QColor legendColor1 READ legendColor1 NOTIFY scopeUiChanged)
+  Q_PROPERTY(QColor legendColor2 READ legendColor2 NOTIFY scopeUiChanged)
+  Q_PROPERTY(QColor legendColor3 READ legendColor3 NOTIFY scopeUiChanged)
+  Q_PROPERTY(QColor legendColor4 READ legendColor4 NOTIFY scopeUiChanged)
 
   // 高频遥测（仅发 telemetryChanged，避免触发布局和编辑器重载）
   Q_PROPERTY(QString kpiVal0 READ kpiVal0 NOTIFY telemetryChanged)
@@ -267,6 +279,48 @@ class GuideSpinViewModel final : public QObject {
   Q_PROPERTY(bool refIsSine READ refIsSine NOTIFY telemetryChanged)
 
  public:
+  enum ModeKind {
+    OpenLoopMode = 0,
+    CurrentMode = 1,
+    OuterMode = 2,
+  };
+  Q_ENUM(ModeKind)
+
+  enum OuterViewKind {
+    CascadeView = 0,
+    SingleView = 1,
+    ImpedanceView = 2,
+  };
+  Q_ENUM(OuterViewKind)
+
+  enum OuterCmdKind {
+    PositionCmd = 0,
+    VelocityCmd = 1,
+  };
+  Q_ENUM(OuterCmdKind)
+
+  enum SpeedUnitKind {
+    RpsUnit = 0,
+    RpmUnit = 1,
+    ElecHzUnit = 2,
+  };
+  Q_ENUM(SpeedUnitKind)
+
+  enum ExcitationKind {
+    ConstantExcitation = 0,
+    StepExcitation = 1,
+    SineExcitation = 2,
+    TriangleExcitation = 3,
+    ChirpExcitation = 4,
+  };
+  Q_ENUM(ExcitationKind)
+
+  enum DurationModeKind {
+    TimedDuration = 0,
+    ContinuousDuration = 1,
+  };
+  Q_ENUM(DurationModeKind)
+
   explicit GuideSpinViewModel(QObject* parent = nullptr);
   ~GuideSpinViewModel() override;
 
@@ -560,6 +614,9 @@ class GuideSpinViewModel final : public QObject {
 
  signals:
   void stateChanged();
+  void targetUiChanged();
+  void paramsUiChanged();
+  void scopeUiChanged();
   void olVoltagePresetsChanged();
   void iqPresetsChanged();
   void refPresetsChanged();

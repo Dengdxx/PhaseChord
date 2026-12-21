@@ -63,7 +63,6 @@ PcDialog {
                     PcSpinField {
                         id: benchSpin
                         objectName: "spinParam-" + benchCell.paramKey
-                        theme: root.theme
                         Layout.fillWidth: true
                         enabled: root.viewModel.canEditRam
                         from: Number(benchCell.modelData.minVal)
@@ -94,7 +93,6 @@ PcDialog {
     footerContent: [
         PcBadge {
             objectName: "spinParamsSync"
-            theme: root.theme
             text: root.viewModel.dialogSyncText
             tone: root.viewModel.dialogSyncAttention
                   ? "warn"
@@ -108,7 +106,6 @@ PcDialog {
         Item { Layout.fillWidth: true },
         PcButton {
             objectName: "spinDialogApplyRam"
-            theme: root.theme
             variant: "primary"
             text: "写入 RAM"
             enabled: root.viewModel.canApplyBench
@@ -116,7 +113,6 @@ PcDialog {
         },
         PcButton {
             objectName: "spinBenchClose"
-            theme: root.theme
             text: "关闭"
             onClicked: root.close()
         }

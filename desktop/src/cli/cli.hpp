@@ -20,7 +20,10 @@
 #include "communication/audio_stream_wire.h"
 #include "communication/stream_wire.h"
 #include "device/can_transport.hpp"
-#include "device/gui_proxy.hpp"
+
+namespace device {
+class GuiProxyClient;
+}
 
 namespace bench {
 class CanLink;
@@ -96,9 +99,13 @@ class EmergencyStopRequest {
   bool request();
   /** 异步发起急停请求而不阻塞当前线程；由 pollResult() 查询写出状态。 */
   void beginRequest();
+  /** 仅当请求仍处于等待态时记录写出结果；用于工作线程急停收尾回传。 */
+  void complete(bool sent);
   /** 返回最近一次急停请求的非阻塞结果；仍在等待 worker 处理时返回
    * std::nullopt。 */
   std::optional<bool> pollResult() const;
+  /** 返回当前是否尚未发起外部急停请求（Idle 态）。 */
+  bool isIdle() const { return state_.load() == State::Idle; }
 
  private:
   friend class Console;
@@ -111,9 +118,8 @@ class EmergencyStopRequest {
 class Console {
  public:
   /** 可选关联跨线程急停请求；通信与实际急停写出均在设备所属线程执行。 */
-  explicit Console(std::shared_ptr<EmergencyStopRequest> emergencyStop = {})
-      : emergencyStopRequest_(std::move(emergencyStop)) {}
-  virtual ~Console() = default;
+  explicit Console(std::shared_ptr<EmergencyStopRequest> emergencyStop = {});
+  virtual ~Console();
   // 打开指定串口并尝试清空缓冲；打开失败时抛异常，消息含端口名与系统错误。
   virtual void open(const QString& name);
   // 打开指定 CAN FD 适配器节点（默认 1/5 Mbit/s）；失败时抛异常。
@@ -126,9 +132,7 @@ class Console {
   virtual void openGuiProxy(const QString& serverName = {});
   // 返回通过 GUI 代理连接到的目标描述；未走 GUI 代理时返回空字符串。
   virtual QString guiTargetDisplay() const;
-  virtual bool isCan() const {
-    return canMux_ != nullptr || (guiProxy_ && guiProxy_->isCan());
-  }
+  virtual bool isCan() const;
   // 当控制台自身运行在 CAN 通道上时，返回共用底层 CanMux
   // 的实时控制链路；否则返回空指针。
   virtual std::unique_ptr<CanLink> borrowCanLink(int node);
@@ -151,13 +155,24 @@ class Console {
   virtual bool writeRawFrames(const QList<QByteArray>& frames);
   /** 注册或清空固件 @ 音频水位反馈回调。 */
   virtual void setAudioFeedbackCallback(AudioFeedbackCallback callback);
+  /** 注册或清空跨线程急停请求句柄；须在设备线程启动 I/O 前或空闲时调用。 */
+  void setEmergencyStopRequest(std::shared_ptr<EmergencyStopRequest> request) {
+    emergencyStopRequest_ = std::move(request);
+  }
+  /** 注册或清空协作取消标志；置位后阻塞中的 exchange 会在轮询间隔内抛异常退出。
+   */
+  void setCancelFlag(std::shared_ptr<std::atomic_bool> cancel) {
+    cancelFlag_ = std::move(cancel);
+  }
   /** 消费并等待最多 waitMs 毫秒以接收 @ 音频水位帧。 */
   virtual void pumpAudioFeedback(int waitMs);
 
  private:
   void checkEmergencyStop();
+  void checkCancelled() const;
 
   std::shared_ptr<EmergencyStopRequest> emergencyStopRequest_;
+  std::shared_ptr<std::atomic_bool> cancelFlag_;
   QSerialPort port_;
   std::shared_ptr<device::CanMux> canMux_;
   device::CanEndpoint canEndpoint_;

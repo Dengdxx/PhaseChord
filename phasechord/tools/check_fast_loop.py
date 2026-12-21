@@ -26,11 +26,16 @@ ROOTS = ("G431_IO_HandleAdcIrq", "G431_IO_OnSample", "G431_IO_CommitPwm")
 ADC_IRQ_ENTRY = "ADC1_2_IRQHandler"
 TIM2_IRQ_ENTRY = "TIM2_IRQHandler"
 TIM2_DEADLINE_HANDLER = "G431_IO_HandleDeadlineIrq"
-# STM32G431 的 ADC1_2_IRQn 为 18，TIM2_IRQn 为 28；外部 IRQ 向量排在头 16 个内核向量之后。
+ENCODER_IRQ_ENTRY = "DMA2_Channel5_IRQHandler"
+ENCODER_CHAIN_HANDLER = "EncoderSpi_HandleChainIrq"
+# STM32G431 的 ADC1_2_IRQn 为 18，TIM2_IRQn 为 28，DMA2_Channel5_IRQn 为 60；
+# 外部 IRQ 向量排在头 16 个内核向量之后。
 ADC_VECTOR_INDEX = 16 + 18
 ADC_VECTOR_OFFSET = 4 * ADC_VECTOR_INDEX
 TIM2_VECTOR_INDEX = 16 + 28
 TIM2_VECTOR_OFFSET = 4 * TIM2_VECTOR_INDEX
+ENCODER_VECTOR_INDEX = 16 + 60
+ENCODER_VECTOR_OFFSET = 4 * ENCODER_VECTOR_INDEX
 VTOR_ALIGN = 512
 # 同时识别原符号、LTO 克隆和 thunk 中保留的 mangled 名称。
 INLINE_FAMILIES = {
@@ -61,8 +66,8 @@ INLINE_FAMILIES = {
     ),
 }
 BRANCH = re.compile(
-    r"^(?:b|bl|blx|bx)(?:eq|ne|cs|cc|hs|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le)?"
-    r"(?:\.[nw])?$"
+    r"^(?:(?:b|bl|blx|bx)(?:eq|ne|cs|cc|hs|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le)?"
+    r"|cbn?z|tb[bh])(?:\.[nw])?$"
 )
 PROBE = re.compile(
     r"(?:phasechord\w*probe|g431\w*probe|"
@@ -189,11 +194,14 @@ def read_elf(data):
     ]
     adc_vector = None
     tim2_vector = None
+    encoder_vector = None
     if len(vectors) == 1 and len(vectors[0]) >= ADC_VECTOR_OFFSET + 4:
         adc_vector = struct.unpack_from("<I", vectors[0], ADC_VECTOR_OFFSET)[0]
     if len(vectors) == 1 and len(vectors[0]) >= TIM2_VECTOR_OFFSET + 4:
         tim2_vector = struct.unpack_from("<I", vectors[0], TIM2_VECTOR_OFFSET)[0]
-    return symbols, build_types, adc_vector, tim2_vector
+    if len(vectors) == 1 and len(vectors[0]) >= ENCODER_VECTOR_OFFSET + 4:
+        encoder_vector = struct.unpack_from("<I", vectors[0], ENCODER_VECTOR_OFFSET)[0]
+    return symbols, build_types, adc_vector, tim2_vector, encoder_vector
 
 
 def parse_disassembly(text):
@@ -241,6 +249,7 @@ def analyze(
     *,
     adc_vector,
     tim2_vector=None,
+    encoder_vector=None,
     allow_diagnostic=False,
 ):
     """验证实际链接形态；不据此推断板上执行时间或保护验收。"""
@@ -349,6 +358,22 @@ def analyze(
     )
     if not tim2_vector_matches:
         violations.append(f"TIM2 向量必须直接指向 {TIM2_IRQ_ENTRY} 的 Thumb 入口")
+
+    encoder_irq = describe_ccm_function(ENCODER_IRQ_ENTRY)
+    encoder_chain = describe_ccm_function(ENCODER_CHAIN_HANDLER)
+    encoder_symbol = by_name.get(ENCODER_IRQ_ENTRY)
+    encoder_vector_matches = (
+        encoder_symbol is not None and encoder_vector == (encoder_symbol.address | 1)
+    )
+    encoder_irq.update(
+        vector_index=ENCODER_VECTOR_INDEX,
+        vector_entry=f"0x{encoder_vector:08x}" if encoder_vector is not None else None,
+        vector_matches=encoder_vector_matches,
+    )
+    if not encoder_vector_matches:
+        violations.append(
+            f"编码器 DMA 向量必须直接指向 {ENCODER_IRQ_ENTRY} 的 Thumb 入口"
+        )
 
     diagnostic = any(value.endswith("-diagnostic") for value in build_types)
     if build_types != ["Release"] and not (
@@ -460,6 +485,21 @@ def analyze(
         violations.append(
             f"TIM2 入口缺少纯原生 CCM 调用链：{TIM2_IRQ_ENTRY} -> {TIM2_DEADLINE_HANDLER}"
         )
+    encoder_ccm_path = ENCODER_CHAIN_HANDLER in reachable(
+        ENCODER_IRQ_ENTRY, ccm_only=True
+    )
+    required_edges.append(
+        {
+            "from": ENCODER_IRQ_ENTRY,
+            "to": ENCODER_CHAIN_HANDLER,
+            "present": encoder_ccm_path,
+            "ccm_only": True,
+        }
+    )
+    if not encoder_ccm_path:
+        violations.append(
+            f"编码器 DMA 入口缺少纯原生 CCM 调用链：{ENCODER_IRQ_ENTRY} -> {ENCODER_CHAIN_HANDLER}"
+        )
 
     linker_groups = {}
     for symbol in symbols:
@@ -492,7 +532,14 @@ def analyze(
             copy_errors.append(
                 f"CCM Flash 加载镜像越界：0x{siccm.address:08x} + 0x{copy_size:x}"
             )
-        for name in (*ROOTS, ADC_IRQ_ENTRY, TIM2_IRQ_ENTRY, TIM2_DEADLINE_HANDLER):
+        for name in (
+            *ROOTS,
+            ADC_IRQ_ENTRY,
+            TIM2_IRQ_ENTRY,
+            TIM2_DEADLINE_HANDLER,
+            ENCODER_IRQ_ENTRY,
+            ENCODER_CHAIN_HANDLER,
+        ):
             sym = by_name.get(name)
             if in_executable_ccm(sym) and not (
                 sccm.address <= sym.section.address
@@ -578,11 +625,21 @@ def analyze(
                     f"SRAM 段 {sec.name} (0x{sec.address:08x}..0x{sec_end:08x}) 越界进入 0x{RAM_END:08x} 起的 CCM 别名区"
                 )
     estack = unique_linker("_estack")
-    if estack is not None and not (RAM_START < estack.address <= RAM_END):
+    if estack is None:
+        violations.append("缺少唯一栈顶符号 _estack")
+    elif not (RAM_START < estack.address <= RAM_END):
         violations.append(
             f"栈顶 _estack (0x{estack.address:08x}) 超出 22 KiB DMA-SRAM 区间 (0x{RAM_START:08x}, 0x{RAM_END:08x}]"
         )
-    hot_reachable = set().union(*(reachable(root) for root in ROOTS))
+    hot_reachable = set().union(
+        *(
+            reachable(root)
+            for root in (*ROOTS, TIM2_DEADLINE_HANDLER, ENCODER_CHAIN_HANDLER)
+        ),
+        reachable(ADC_IRQ_ENTRY, ccm_only=True),
+        reachable(TIM2_IRQ_ENTRY, ccm_only=True),
+        reachable(ENCODER_IRQ_ENTRY, ccm_only=True),
+    )
     outlined = []
     for name in sorted(hot_reachable):
         human_name = readable_names.get(by_name[name].address, name) if name in by_name else name
@@ -607,18 +664,27 @@ def analyze(
         "adc_irq": adc_irq,
         "tim2_irq": tim2_irq,
         "tim2_deadline": tim2_deadline,
+        "encoder_irq": encoder_irq,
+        "encoder_chain": encoder_chain,
         "required_edges": required_edges,
         "inline_families": list(INLINE_FAMILIES),
         "outlined_hot_functions": outlined,
         "diagnostic_probe_symbols": probes,
         "root_calls": {
             root: edges.get(root, [])
-            for root in (*ROOTS, ADC_IRQ_ENTRY, TIM2_IRQ_ENTRY, TIM2_DEADLINE_HANDLER)
+            for root in (
+                *ROOTS,
+                ADC_IRQ_ENTRY,
+                TIM2_IRQ_ENTRY,
+                TIM2_DEADLINE_HANDLER,
+                ENCODER_IRQ_ENTRY,
+                ENCODER_CHAIN_HANDLER,
+            )
         },
         "violations": violations,
         "proof_scope": (
-            "证明链接向量直达 ADC 与 TIM2 的原生 CCM 入口、CCM 向量表镜像与 .ccmfunc 启动复制边界完整无重叠、"
-            "快环与每拍截止调用链存在且指定热函数没有可达独立调用，并确认 22 KiB DMA-SRAM 未越界进入 CCM 别名区；"
+            "证明链接向量直达 ADC、TIM2 与编码器 DMA2_Channel5 的原生 CCM 入口、CCM 向量表镜像与 .ccmfunc 启动复制边界完整无重叠、"
+            "快环、每拍截止与编码器链调用链存在且指定热函数没有可达独立调用，并确认 22 KiB DMA-SRAM 与 _estack 未越界进入 CCM 别名区；"
             "不证明路径 WCET、首次 PWM 提交、最小余量或超期计数。这些仍须用同一 ELF SHA、配置和板卡实测。"
         ),
     }, functions, readable_names
@@ -628,6 +694,10 @@ def normalized_disassembly(report, functions, readable_names):
     """按函数内偏移保存关键代码；去掉布局地址，便于比较不同候选。"""
     output = []
     entries = [*report.get("roots", [])]
+    if "encoder_chain" in report:
+        entries.insert(0, report["encoder_chain"])
+    if "encoder_irq" in report:
+        entries.insert(0, report["encoder_irq"])
     if "tim2_deadline" in report:
         entries.insert(0, report["tim2_deadline"])
     if "tim2_irq" in report:
@@ -681,7 +751,7 @@ def main(argv=None):
     try:
         data = args.elf.read_bytes()
         report["elf_sha256"] = hashlib.sha256(data).hexdigest()
-        symbols, build_types, adc_vector, tim2_vector = read_elf(data)
+        symbols, build_types, adc_vector, tim2_vector, encoder_vector = read_elf(data)
         if not args.objdump:
             raise CheckError("找不到 objdump；请用 --objdump 指定固件工具链的工具")
         result = subprocess.run(
@@ -704,6 +774,7 @@ def main(argv=None):
             result.stdout,
             adc_vector=adc_vector,
             tim2_vector=tim2_vector,
+            encoder_vector=encoder_vector,
             allow_diagnostic=args.allow_diagnostic,
         )
         report.update(analyzed)

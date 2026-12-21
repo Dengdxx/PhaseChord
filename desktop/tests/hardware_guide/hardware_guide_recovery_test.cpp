@@ -33,6 +33,8 @@
 #include <unistd.h>
 #endif
 
+#include "../common/test_support.hpp"
+#include "../device/fake_can_board.hpp"
 #include "config/config_transfer.hpp"
 #include "device/gui_proxy.hpp"
 #include "hardware_guide/guide_calibration_view_model.hpp"
@@ -44,37 +46,12 @@
 using namespace Qt::StringLiterals;
 
 namespace {
+using test_support::CollectVisualItems;
+using test_support::FindVisualItem;
+using test_support::SettleEvents;
+
 void RequireRecovery(bool value, const char* message) {
-  if (!value) {
-    std::fprintf(stderr, "%s\n", message);
-    std::exit(1);
-  }
-}
-
-void SettleEvents(int passes = 6) {
-  for (int i = 0; i < passes; ++i) {
-    QCoreApplication::sendPostedEvents();
-    QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
-  }
-}
-
-QQuickItem* FindVisualItem(QQuickItem* parent, const QString& name) {
-  if (!parent) return nullptr;
-  if (parent->objectName() == name) return parent;
-  for (QQuickItem* child : parent->childItems()) {
-    if (auto* hit = FindVisualItem(child, name)) {
-      return hit;
-    }
-  }
-  return nullptr;
-}
-
-void CollectVisualItems(QQuickItem* parent, const QString& name,
-                        QList<QQuickItem*>& out) {
-  if (!parent) return;
-  if (parent->objectName() == name) out.append(parent);
-  for (QQuickItem* child : parent->childItems())
-    CollectVisualItems(child, name, out);
+  test_support::Require(value, message);
 }
 
 QQuickItem* Item(QQuickWindow& win, const QString& name) {
@@ -549,6 +526,62 @@ void CheckProxyWorkerEmergencyStop(const QString& root, bool stall = false) {
 }
 #endif
 
+// 跨平台验证 WorkbenchApp + SerialSession(CAN) 下的 GUI 代理急停真实回执语义。
+void CheckWorkbenchCanProxyEmergencyStop(const QString& root) {
+  auto runCase = [&](bool reject_estop) {
+    auto board = std::make_shared<test_device::LoopbackCanBoard>(1);
+    board->emit_async_signals = true;
+    board->status_state_idle = true;
+    board->reject_estop = reject_estop;
+    QSettings settings(root + (reject_estop ? u"/can-proxy-fail.ini"_s
+                                            : u"/can-proxy-ok.ini"_s),
+                       QSettings::IniFormat);
+    WorkbenchApp workbench(SerialSession::Source::Can, settings);
+    RequireRecovery(workbench.session().openCanTransport(board, 1),
+                    "open loopback CAN session for proxy estop test");
+    workbench.session().refresh();
+    AwaitWorkbenchIdle(workbench);
+    const QString name = (reject_estop ? u"phasechord-can-estop-fail-"_s
+                                       : u"phasechord-can-estop-ok-"_s) +
+                         QString::number(QCoreApplication::applicationPid());
+    RequireRecovery(workbench.startGuiProxy(name),
+                    "start CAN workbench GUI proxy");
+    bool sent = !reject_estop;
+    bool completed = false;
+    QString client_error;
+    auto* client = QThread::create([&] {
+      try {
+        device::GuiProxyClient proxy;
+        proxy.connectToGui(name);
+        sent = proxy.emergencyStop();
+        completed = true;
+      } catch (const std::exception& error) {
+        client_error = QString::fromUtf8(error.what());
+      }
+    });
+    client->start();
+    QElapsedTimer timer;
+    timer.start();
+    while (!client->isFinished() && timer.elapsed() < 5000) {
+      QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    }
+    RequireRecovery(
+        client->wait(100) && completed,
+        qPrintable(
+            u"CAN proxy emergency-stop client failed: %1"_s.arg(client_error)));
+    delete client;
+    if (reject_estop) {
+      RequireRecovery(!sent && !board->estop_seen,
+                      "CAN proxy must not fake success when estop write fails");
+    } else {
+      RequireRecovery(sent && board->estop_seen,
+                      "CAN proxy emergency-stop must deliver CAN_ESTOP frame");
+    }
+  };
+  runCase(false);
+  runCase(true);
+}
+
 void CheckCalibrationPage(WorkbenchApp& workbench, QQuickWindow& window,
                           const QString& screenshot) {
   auto* guide = workbench.guide();
@@ -838,14 +871,15 @@ int main(int argc, char** argv) {
   }
 #endif
   QTemporaryDir root;
-#ifdef Q_OS_LINUX
   if (argc >= 2 && QByteArray(argv[1]) == "proxy") {
+    CheckWorkbenchCanProxyEmergencyStop(root.path());
+#ifdef Q_OS_LINUX
     CheckProxyWorkerEmergencyStop(root.path());
     QDir(root.path()).mkdir("stalled");
     CheckProxyWorkerEmergencyStop(root.path() + "/stalled", true);
+#endif
     return 0;
   }
-#endif
   QSettings settings(root.path() + "/settings.ini", QSettings::IniFormat);
   WorkbenchApp workbench(SerialSession::Source::Calibrated, settings);
   WinFramelessHelper chrome;

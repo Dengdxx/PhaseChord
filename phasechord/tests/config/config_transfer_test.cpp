@@ -161,4 +161,20 @@ int main() {
          active.velocity_integral_limit_nm == .25f && active.can_fd == 0 &&
          active.position_filter_hz == 12.5f);
   Snapshot(transfer, 3, target);
+
+  // 回滚解码失败时须保留 candidate，不得半脏写 config。
+  auto broken = active;
+  broken.adc_max_counts = broken.adc_min_counts;
+  broken.can_node_id = 99;
+  active = broken;
+  Record broken_record{};
+  phasechord::ConfigEncodeRecord(active, broken_record.data());
+  Snapshot(transfer, 3, broken_record);
+  Ok(transfer, "cfg begin 3");
+  Upload(transfer, target);
+  reject_next = true;
+  assert(Command(transfer, "cfg apply").find("rollback failed") !=
+         std::string::npos);
+  assert(active.can_node_id == replacement.can_node_id &&
+         active.adc_max_counts == replacement.adc_max_counts);
 }

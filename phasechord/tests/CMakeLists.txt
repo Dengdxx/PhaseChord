@@ -23,7 +23,7 @@ if(phasechord_pwsh)
     "${CMAKE_CURRENT_SOURCE_DIR}/tools/ocd_test.ps1")
 endif()
 add_subdirectory(../src src)
-foreach(name position_estimator position_filter servo calibration servo_runtime tone tone_sequence reference_curve)
+foreach(name position_estimator position_filter servo calibration servo_runtime tone tone_sequence reference_curve audio_budget)
   add_executable(${name}_test motor/${name}_test.cpp)
   target_link_libraries(${name}_test PRIVATE phasechord_control)
   add_test(NAME ${name} COMMAND ${name}_test)
@@ -38,10 +38,15 @@ endforeach()
 add_executable(axis_no_audio_test
   motor/axis_no_audio_test.cpp
   ../src/motor/axis_controller.cpp
+  ../src/motor/axis_controller_audio.cpp
+  ../src/motor/axis_controller_calibration.cpp
+  ../src/motor/axis_controller_request.cpp
   ../src/motor/axis_observation.cpp
   ../src/motor/position_estimator.cpp
   ../src/motor/servo.cpp
   ../src/motor/calibration.cpp
+  ../src/motor/calibration_cogging.cpp
+  ../src/motor/calibration_refine.cpp
   ../src/board/control_profile.c
   ../src/config/config.cpp
   ../src/config/config_transfer.cpp)
@@ -95,6 +100,9 @@ add_test(NAME measurement COMMAND measurement_test)
 add_executable(crash_record_test board/crash_record_test.c ../src/board/crash_record.c)
 target_include_directories(crash_record_test PRIVATE ../src)
 add_test(NAME crash_record COMMAND crash_record_test)
+add_executable(config_flash_test config/config_flash_test.c ../src/config/config_flash.c)
+target_include_directories(config_flash_test PRIVATE config/flash_stubs ../src)
+add_test(NAME config_flash COMMAND config_flash_test)
 foreach(profile_mode enabled disabled)
   add_executable(control_profile_${profile_mode}_test board/control_profile_test.c ../src/board/control_profile.c)
   target_include_directories(control_profile_${profile_mode}_test PRIVATE ../src)
@@ -184,7 +192,7 @@ add_test(NAME toolchain_selection COMMAND ${CMAKE_COMMAND}
   "-DTOOLCHAINS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../cmake/toolchains"
   -P "${CMAKE_CURRENT_SOURCE_DIR}/toolchains/toolchain_cases.cmake")
 # 基于 assert 的测试在所有构建配置中都必须执行断言。
-foreach(name position_estimator position_filter servo calibration servo_runtime tone tone_sequence audio_stream reference_curve config config_transfer axis_controller axis_no_audio axis_pwm_ready axis_observation servo_plant command console console_no_audio stream_wire isotp measurement crash_record pwm_timing encoder_pipeline encoder_schedule axis_stream axis_request encoder_spi can_protocol can_impedance can_transport toolchain)
+foreach(name position_estimator position_filter servo calibration servo_runtime tone tone_sequence audio_stream reference_curve config config_flash config_transfer axis_controller axis_no_audio axis_pwm_ready axis_observation servo_plant command console console_no_audio stream_wire isotp measurement crash_record pwm_timing encoder_pipeline encoder_schedule axis_stream axis_request encoder_spi can_protocol can_impedance can_transport toolchain)
   if(MSVC)
     target_compile_options(${name}_test PRIVATE /UNDEBUG)
   else()

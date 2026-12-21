@@ -7,6 +7,7 @@
 #include <QFont>
 #include <QGuiApplication>
 #include <QIcon>
+#include <QImage>
 #include <QList>
 #include <QMetaObject>
 #include <QPainter>
@@ -110,9 +111,9 @@ int main(int argc, char** argv) {
   parser.addOption(gui);
   parser.addPositionalArgument(u"page"_s, u"Page to open with --gui."_s,
                                u"[device|tone|wave|motors|guide|appearance]"_s);
-  const QCommandLineOption demo(
-      u"demo"_s, u"Start in simulated mode: calibrated or sim."_s, u"scene"_s,
-      u"calibrated"_s);
+  const QCommandLineOption demo(u"demo"_s,
+                                u"Start in simulated mode (calibrated)."_s,
+                                u"scene"_s, u"calibrated"_s);
   const QCommandLineOption screenshot(
       u"screenshot"_s, u"Save a demo PNG and exit."_s, u"file"_s);
   const QCommandLineOption wave(
@@ -150,7 +151,7 @@ int main(int argc, char** argv) {
   SerialSession::Source initial = SerialSession::Source::Serial;
   if (parser.isSet(demo)) {
     const auto scene = parser.value(demo);
-    if (scene != u"calibrated"_s && scene != u"sim"_s) {
+    if (scene != u"calibrated"_s) {
       parser.showHelp(2);
     }
     initial = SerialSession::Source::Calibrated;
@@ -239,8 +240,14 @@ int main(int argc, char** argv) {
   window->show();
 
   if (!is_screenshot) {
-    QTimer::singleShot(0, &workbench,
-                       [&workbench] { workbench.startGuiProxy(); });
+    QTimer::singleShot(0, &workbench, [&workbench] {
+      if (!workbench.startGuiProxy()) {
+        std::fputs(
+            "Warning: default GUI proxy endpoint is already in use; "
+            "--via-gui will not attach to this instance.\n",
+            stderr);
+      }
+    });
   } else {
     const QString out_path = parser.value(screenshot);
     auto captured = std::make_shared<bool>(false);
@@ -250,7 +257,32 @@ int main(int argc, char** argv) {
       }
       *captured = true;
       QTimer::singleShot(80, window, [&app, window, out_path] {
-        app.exit(window->grabWindow().save(out_path, "PNG") ? 0 : 1);
+        const QImage frame = window->grabWindow();
+        if (frame.isNull() || frame.width() < 640 || frame.height() < 400) {
+          std::fputs("Screenshot capture is empty or smaller than 640x400.\n",
+                     stderr);
+          app.exit(1);
+          return;
+        }
+        bool has_multiple_colors = false;
+        const QRgb first = frame.pixel(0, 0);
+        for (int gy = 0; gy < 12 && !has_multiple_colors; ++gy) {
+          const int y = (gy * (frame.height() - 1)) / 11;
+          for (int gx = 0; gx < 16; ++gx) {
+            const int x = (gx * (frame.width() - 1)) / 15;
+            if (frame.pixel(x, y) != first) {
+              has_multiple_colors = true;
+              break;
+            }
+          }
+        }
+        if (!has_multiple_colors) {
+          std::fputs("Screenshot capture appears blank or single-colored.\n",
+                     stderr);
+          app.exit(1);
+          return;
+        }
+        app.exit(frame.save(out_path, "PNG") ? 0 : 1);
       });
     };
     if (open_wave || open_motors || open_appearance ||

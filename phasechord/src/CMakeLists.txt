@@ -16,6 +16,8 @@ add_library(phasechord_control STATIC
   motor/position_estimator.cpp
   motor/servo.cpp
   motor/calibration.cpp
+  motor/calibration_refine.cpp
+  motor/calibration_cogging.cpp
   board/control_profile.c
   board/control_history.c
   board/crash_record.c)
@@ -31,7 +33,14 @@ target_compile_definitions(phasechord_control PUBLIC
   "PHASECHORD_AUDIO=$<BOOL:${PHASECHORD_AUDIO}>"
   "PHASECHORD_CORDIC_PRECISION_CYCLES=${PHASECHORD_CORDIC_PRECISION_CYCLES}")
 
-add_library(phasechord_axis STATIC motor/axis_controller.cpp motor/axis_observation.cpp config/config.cpp config/config_transfer.cpp)
+add_library(phasechord_axis STATIC
+  motor/axis_controller.cpp
+  motor/axis_controller_audio.cpp
+  motor/axis_controller_calibration.cpp
+  motor/axis_controller_request.cpp
+  motor/axis_observation.cpp
+  config/config.cpp
+  config/config_transfer.cpp)
 target_link_libraries(phasechord_axis PUBLIC phasechord_control)
 target_include_directories(phasechord_axis PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 

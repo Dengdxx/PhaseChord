@@ -25,8 +25,6 @@ class ThemeManager final : public QObject {
   QML_UNCREATABLE("Provided by app")
   Q_PROPERTY(bool isDefault READ isDefault NOTIFY changed)
   Q_PROPERTY(bool isDark READ isDark NOTIFY changed)
-  Q_PROPERTY(bool animationsEnabled READ animationsEnabled WRITE
-                 setAnimationsEnabled NOTIFY animationsEnabledChanged)
 
   Q_PROPERTY(QColor background READ background NOTIFY changed)
   Q_PROPERTY(QColor surface READ surface NOTIFY changed)
@@ -110,8 +108,6 @@ class ThemeManager final : public QObject {
 
   bool isDefault() const { return theme_.isDefault(); }
   bool isDark() const { return theme_.isDark(); }
-  bool animationsEnabled() const { return animations_enabled_; }
-  void setAnimationsEnabled(bool enabled);
 
   QColor background() const { return theme_.background(); }
   QColor surface() const { return theme_.surface(); }
@@ -182,14 +178,18 @@ class ThemeManager final : public QObject {
   Q_INVOKABLE double contrastRatio(const QColor& a, const QColor& b) const {
     return AppearanceTheme::contrastRatio(a, b);
   }
+  /** 格式化数值输入框显示文本；非有限值返回空字符串。 */
+  Q_INVOKABLE QString formatSpinNumber(double value, int decimals,
+                                       bool naturalDecimals) const;
+  /** 将数值钳位到 [minVal, maxVal] 并按 decimals 四舍五入。 */
+  Q_INVOKABLE double clampAndRoundSpin(double value, double minVal,
+                                       double maxVal, int decimals) const;
 
  signals:
   void changed();
-  void animationsEnabledChanged();
 
  private:
   AppearanceTheme theme_;
-  bool animations_enabled_ = true;
 };
 
 /** @brief 将应用持有的 ThemeManager 实例暴露为 QML 单例 PcTheme。 */
@@ -234,6 +234,20 @@ class AppearanceEditorModel final : public QObject {
   Q_PROPERTY(WavePlotController* previewPlot READ previewPlot CONSTANT)
 
  public:
+  enum HarmonyMode {
+    Custom = 0,
+    Analogous = 1,
+    Monochromatic = 2,
+    Triad = 3,
+    Complementary = 4,
+    SplitComplementary = 5,
+    DoubleSplitComplementary = 6,
+    Square = 7,
+    Compound = 8,
+    Shades = 9,
+  };
+  Q_ENUM(HarmonyMode)
+
   static constexpr int kRoleCount = 4;
   static constexpr int kToneCount = 7;
   static constexpr int kOriginalTone = 3;

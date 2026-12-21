@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "../common/test_support.hpp"
 #include "appearance/appearance_model.hpp"
 #include "device/serial_session.hpp"
 #include "tone/tone_controller.hpp"
@@ -25,13 +26,8 @@ using namespace Qt::StringLiterals;
 
 namespace {
 
-void Require(bool condition, const char* message) {
-  if (condition) {
-    return;
-  }
-  std::fprintf(stderr, "%s\n", message);
-  std::exit(1);
-}
+using test_support::FindVisualItem;
+using test_support::Require;
 
 template <class Predicate>
 void WaitFor(Predicate predicate, const char* message) {
@@ -42,17 +38,6 @@ void WaitFor(Predicate predicate, const char* message) {
     QThread::msleep(2);
   }
   Require(predicate(), message);
-}
-
-QQuickItem* FindVisualItem(QQuickItem* parent, const QString& name) {
-  if (!parent) return nullptr;
-  if (parent->objectName() == name) return parent;
-  for (QQuickItem* child : parent->childItems()) {
-    if (auto* hit = FindVisualItem(child, name)) {
-      return hit;
-    }
-  }
-  return nullptr;
 }
 
 bool HasVisualText(QQuickItem* parent, const QString& expected) {

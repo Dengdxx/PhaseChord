@@ -10,10 +10,7 @@
 #include <cmath>
 #include <utility>
 
-#include "cli/cli.hpp"
 #include "communication/can_protocol.h"
-#include "motor/audio_budget.hpp"
-#include "motor/tone_sequence.hpp"
 
 using namespace Qt::StringLiterals;
 
@@ -112,22 +109,7 @@ void SerialSession::select(Source source) {
   close();
   source_ = source;
   if (IsSimulated(source)) {
-    simulated_reference_valid_ = true;
-  }
-  if (IsSimulated(source) && !simulated_parameters_.contains(source)) {
-    auto parameters = bench::simulatedRamParameters(true);
-    parameters["outer_loop_mode"] = 1;
-    parameters["cascade_position_kp"] = 4.0;
-    parameters["velocity_kp"] = 0.08;
-    parameters["velocity_ki"] = 0.1;
-    parameters["velocity_integral_limit_nm"] = 0;
-    parameters["position_filter_hz"] = 0;
-    parameters["trajectory_decel_turns_s2"] = 0;
-    parameters["trajectory_velocity_turns_s"] = 0.25;
-    simulated_parameters_.insert(source, parameters);
-    QJsonArray nodes;
-    for (int i = 0; i < 256; ++i) nodes.append(0);
-    simulated_tables_ = {{"encoder_correction", nodes}, {"cogging", nodes}};
+    simulated_board_.ensureInitialized();
   }
 }
 
@@ -236,9 +218,8 @@ void SerialSession::closePort(const QString& message) {
   tone_parameters_ = {};
   audio_streaming_active_ = false;
   audio_tx_backpressured_ = false;
-  simulated_audio_ = {};
+  simulated_board_.resetRuntime();
   simulated_audio_timer_.stop();
-  simulated_tones_ = {};
   can_pump_.stop();
   timeout_.stop();
   pending_.clear();
@@ -309,7 +290,7 @@ void SerialSession::setAudioStreamingActive(bool active) {
   if (!active) {
     audio_tx_backpressured_ = false;
   }
-  if (!active && !simulated_audio_.active) {
+  if (!active && !simulated_board_.audioActive()) {
     simulated_audio_timer_.stop();
   }
 }
@@ -330,25 +311,12 @@ bool SerialSession::sendAudioFrame(const QByteArray& frame) {
     audio_tx_backpressured_ = false;
     return port_.write(frame) == frame.size();
   }
-  AudioStreamFrame decoded{};
-  if (!AudioFrame_Decode(frame.constData(), static_cast<size_t>(frame.size()),
-                         &decoded) ||
-      !simulated_audio_.active) {
+  bool shouldStartTimer = false;
+  if (!simulated_board_.ingestAudioFrame(frame, can_clock_.elapsed(),
+                                         shouldStartTimer)) {
     return false;
   }
-  if (simulated_audio_.buffered + decoded.count <= 1024.0) {
-    simulated_audio_.buffered += decoded.count;
-    ++simulated_audio_.rx_packets;
-    simulated_audio_.last_seq = decoded.seq;
-    simulated_audio_.in_underrun = false;
-    if ((decoded.flags & AUDIO_FRAME_FLAG_EOF) != 0U) {
-      simulated_audio_.eof_received = true;
-    }
-  } else {
-    ++simulated_audio_.drops;
-  }
-  if (!simulated_audio_timer_.isActive()) {
-    simulated_audio_.last_tick_ms = can_clock_.elapsed();
+  if (shouldStartTimer && !simulated_audio_timer_.isActive()) {
     simulated_audio_timer_.start();
   }
   return true;
@@ -398,7 +366,7 @@ bool SerialSession::startCommand(Command kind, const QString& command,
     return false;
   }
   command_ = kind;
-  tone_interrupted_ = false;
+  command_interrupted_ = false;
   command_timeout_ms_ = std::clamp(timeoutMs, 100, 10000);
   pending_ = {command};
   const auto generation = generation_;
@@ -413,7 +381,7 @@ bool SerialSession::startCommand(Command kind, const QString& command,
 void SerialSession::finishCommand(bool ok, const QJsonObject& reply,
                                   const QString& error) {
   const auto kind = std::exchange(command_, Command::None);
-  const bool interrupted = std::exchange(tone_interrupted_, false);
+  const bool interrupted = std::exchange(command_interrupted_, false);
   const auto generation = generation_;
   timeout_.stop();
   awaiting_.clear();
@@ -431,8 +399,10 @@ void SerialSession::finishCommand(bool ok, const QJsonObject& reply,
       emit toneCommandFinished(ok, reply, error);
     }
   } else {
-    if (generation != generation_) {
-      emit rawCommandFinished(false, {}, u"设备连接已更改。"_s);
+    if (interrupted || generation != generation_) {
+      emit rawCommandFinished(
+          false, {},
+          interrupted ? u"命令已被急停打断。"_s : u"设备连接已更改。"_s);
     } else {
       emit rawCommandFinished(ok, reply, error);
     }
@@ -440,9 +410,9 @@ void SerialSession::finishCommand(bool ok, const QJsonObject& reply,
 }
 
 bool SerialSession::sendEmergencyStop() {
-  // 急停应答可能先于正在等待的命令应答；静音请求发出后，余下的应答不能确认音频启动。
-  if (command_ == Command::Tone) {
-    tone_interrupted_ = true;
+  // 急停应答可能先于正在等待的命令应答；标记在途命令被打断，避免将急停回执错当原命令应答。
+  if (command_ == Command::Tone || command_ == Command::Raw) {
+    command_interrupted_ = true;
   }
   if (IsSimulated(source_)) {
     setSimulatedEmergencyStop(true);
@@ -453,8 +423,12 @@ bool SerialSession::sendEmergencyStop() {
       return false;
     }
     const qint64 written = port_.write("\nestop\n");
+    if (written != 7) {
+      return false;
+    }
     port_.flush();
-    return written == 7;
+    return (!port_.bytesToWrite() || port_.waitForBytesWritten(100)) &&
+           !port_.bytesToWrite();
   }
   if (source_ == Source::Can) {
     if (!can_transport_ || !can_transport_->isOpen() ||
@@ -541,8 +515,13 @@ void SerialSession::sendNext() {
     return;
   }
   const auto generation = generation_;
-  const auto object = command_ == Command::Tone ? simulatedToneCommand(command)
-                                                : fixture(awaiting_);
+  const auto now = can_clock_.elapsed();
+  const auto object = command_ == Command::Tone
+                          ? simulated_board_.handleToneCommand(command, now)
+                          : simulated_board_.reply(awaiting_, now);
+  if (command_ == Command::Tone && !simulated_board_.audioActive()) {
+    simulated_audio_timer_.stop();
+  }
   const auto frame =
       QJsonDocument(object).toJson(QJsonDocument::Compact) + "\r\n";
   const auto middle = frame.size() / 2;
@@ -736,518 +715,54 @@ void SerialSession::fail(const QString& message) {
 }
 
 QJsonObject SerialSession::simulatedSnapshot() const {
-  if (!IsSimulated(source_)) return {};
-  return {{"source", "simulation"},
-          {"board_uid", fixture("info")["board_uid"]},
-          {"parameters", simulated_parameters_.value(source_)},
-          {"tables", simulated_tables_}};
+  return IsSimulated(source_) ? simulated_board_.snapshot() : QJsonObject{};
 }
 QJsonObject SerialSession::simulatedSavedSnapshot() const {
-  return IsSimulated(source_) ? simulated_flash_ : QJsonObject{};
+  return IsSimulated(source_) ? simulated_board_.savedSnapshot()
+                              : QJsonObject{};
 }
 bool SerialSession::rebootSimulatedConfiguration() {
-  if (!IsSimulated(source_) || simulated_flash_.isEmpty()) return false;
-  simulated_parameters_[source_] = simulated_flash_["parameters"].toObject();
-  simulated_tables_ = simulated_flash_["tables"].toObject();
-  return simulatedSnapshot() == simulated_flash_;
+  return IsSimulated(source_) && simulated_board_.rebootFromFlash();
 }
-
 QJsonObject SerialSession::simulatedReply(const QString& action) const {
-  return IsSimulated(source_) ? fixture(action) : QJsonObject{};
+  return IsSimulated(source_)
+             ? simulated_board_.reply(action, can_clock_.elapsed())
+             : QJsonObject{};
 }
 void SerialSession::setSimulatedEmergencyStop(bool latched) {
-  if (IsSimulated(source_)) {
-    simulated_estop_ = latched;
-    if (latched) {
-      simulated_tones_ = {};
-      simulated_audio_.active = false;
-      simulated_audio_timer_.stop();
-    }
-  }
-}
-
-void SerialSession::setSimulatedPositionReferenceValid(bool valid) {
-  if (IsSimulated(source_)) simulated_reference_valid_ = valid;
-}
-
-void SerialSession::applySimulatedParameters(const QJsonObject& values) {
-  if (!IsSimulated(source_)) return;
-  auto& ram = simulated_parameters_[source_];
-  if (values.contains("pole_pairs") &&
-      values["pole_pairs"] != ram["pole_pairs"]) {
-    ram["commutation_calibrated"] = 0;
-    simulated_reference_valid_ = false;
-  }
-  if (values.contains("outer_loop_mode") &&
-      values["outer_loop_mode"] != ram["outer_loop_mode"]) {
-    simulated_reference_valid_ = false;
-  }
-  for (auto it = values.begin(); it != values.end(); ++it)
-    ram[it.key()] = it.value();
-}
-
-void SerialSession::applySimulatedAction(const QString& task,
-                                         const QJsonObject& options) {
-  if (!IsSimulated(source_)) return;
-  auto& ram = simulated_parameters_[source_];
-  if (task == "config.bench-params" || task == "config.position-params") {
-    applySimulatedParameters(options["values"].toObject());
-  } else if (task == "config.save") {
-    simulated_flash_ = simulatedSnapshot();
-  } else if (task == "sense.zero") {
-    ram["current_zero_valid_mask"] = 7;
-    ram["offset_a"] = 2047.9;
-    ram["offset_b"] = 2048.4;
-    ram["offset_c"] = 2048.1;
-  } else if (task == "cal.r")
-    ram["phase_resistance_ohm"] = .806;
-  else if (task == "cal.l")
-    ram["phase_inductance_h"] = .000982;
-  else if (task == "cal.rl") {
-    ram["phase_resistance_ohm"] = .806;
-    ram["phase_inductance_h"] = .000982;
-  } else if (task == "cal.deadtime") {
-    ram["deadtime_comp_v"] = .025;
-  } else if (task == "cal.identify" || task == "cal.identify-no-loop") {
-    ram["torque_constant_nm_per_a"] = .0362;
-    ram["friction_positive_nm"] = .00063;
-    ram["friction_negative_nm"] = .00061;
-    ram["inertia_kg_m2"] = .0000184;
-    if (task == "cal.identify") {
-      ram["velocity_kp"] = .005;
-      ram["velocity_ki"] = .20;
-      ram["back_emf_feedforward_enabled"] = 1;
-      if (!(ram["torque_limit_nm"].toDouble() > 0))
-        ram["torque_limit_nm"] = .1;
-      if (!(ram["velocity_limit_turns_s"].toDouble() > 0))
-        ram["velocity_limit_turns_s"] = 20.0;
-      if (!(ram["pll_filter_hz"].toDouble() > 0)) ram["pll_filter_hz"] = 350.0;
-      if (!(ram["cascade_position_kp"].toDouble() > 0))
-        ram["cascade_position_kp"] = 10.0;
-      if (!(ram["position_kp"].toDouble() > 0)) ram["position_kp"] = 2.0;
-    }
-  } else if (task == "cal.commutation" || task == "cal.encoder-basic" ||
-             task == "cal.encoder" || task == "cal.encoder-refine" ||
-             task == "algorithm.cogging-calibration") {
-    const bool cogging = task == "algorithm.cogging-calibration";
-    const bool refine = task == "cal.encoder-refine";
-    const bool encoder =
-        task == "cal.encoder-basic" || task == "cal.encoder" || refine;
-    if (!cogging && !refine) {
-      ram["commutation_calibrated"] = 1;
-      ram["direction"] = -1;
-      ram["electrical_offset_rad"] = -.1093;
-      ram["encoder_correction_enabled"] = int(encoder);
-    } else if (refine) {
-      ram["encoder_correction_enabled"] = 1;
-    }
-    ram["cogging_enabled"] = int(cogging);
-    if (encoder || cogging) {
-      ram[encoder ? "encoder_correction_scale_turns" : "cogging_scale_a"] =
-          encoder ? .0006 : .042;
-      QJsonArray nodes;
-      for (int i = 0; i < 256; ++i) {
-        const double angle = 2 * std::acos(-1.0) * i / 256;
-        const double value = encoder
-                                 ? 127 * (.82 * std::sin(2 * angle - .5) +
-                                          .12 * std::sin(angle + .8) +
-                                          .06 * std::sin(4 * angle + .2))
-                                 : 32767 * (.78 * std::sin(7 * angle) +
-                                            .22 * std::sin(14 * angle + .5));
-        nodes.append(int(std::round(value)));
-      }
-      simulated_tables_[encoder ? "encoder_correction" : "cogging"] = nodes;
-    }
-  }
-}
-
-bool SerialSession::simulatedToneActive() const {
-  if (simulated_audio_.active) {
-    return true;
-  }
-  const auto now = can_clock_.elapsed();
-  return std::any_of(
-      simulated_tones_.begin(), simulated_tones_.end(),
-      [now](const SimulatedTone& tone) { return tone.ends_at > now; });
-}
-
-void SerialSession::stepSimulatedAudio() {
-  if (!simulated_audio_.active) {
-    simulated_audio_timer_.stop();
+  if (!IsSimulated(source_)) {
     return;
   }
-  const auto now = can_clock_.elapsed();
-  const auto elapsedMs =
-      std::max<qint64>(0, now - simulated_audio_.last_tick_ms);
-  simulated_audio_.last_tick_ms = now;
-  if (simulated_audio_.buffered >= 256.0 ||
-      (simulated_audio_.eof_received && simulated_audio_.buffered > 0.0)) {
-    simulated_audio_.started_playing = true;
+  simulated_board_.setEmergencyStop(latched);
+  if (latched) {
+    simulated_audio_timer_.stop();
   }
-  bool eofFinished = false;
-  if (simulated_audio_.started_playing) {
-    const double consumed =
-        simulated_audio_.sample_hz * (static_cast<double>(elapsedMs) / 1000.0);
-    if (simulated_audio_.buffered > consumed) {
-      simulated_audio_.buffered -= consumed;
-      simulated_audio_.in_underrun = false;
-    } else if (simulated_audio_.eof_received) {
-      // 收到末帧后自然播完停播，不计欠载。
-      simulated_audio_.buffered = 0.0;
-      simulated_audio_.active = false;
-      simulated_audio_timer_.stop();
-      eofFinished = true;
-    } else {
-      if (!simulated_audio_.in_underrun && simulated_audio_.buffered > 0.0) {
-        ++simulated_audio_.underruns;
-        simulated_audio_.in_underrun = true;
-      }
-      simulated_audio_.buffered = 0.0;
-    }
+}
+void SerialSession::setSimulatedPositionReferenceValid(bool valid) {
+  if (IsSimulated(source_)) {
+    simulated_board_.setPositionReferenceValid(valid);
   }
+}
+void SerialSession::applySimulatedParameters(const QJsonObject& values) {
+  if (IsSimulated(source_)) {
+    simulated_board_.applyParameters(values);
+  }
+}
+void SerialSession::applySimulatedAction(const QString& task,
+                                         const QJsonObject& options) {
+  if (IsSimulated(source_)) {
+    simulated_board_.applyAction(task, options);
+  }
+}
+void SerialSession::stepSimulatedAudio() {
   AudioFeedback fb{};
-  fb.buffered_samples = static_cast<std::uint16_t>(
-      std::clamp(std::lround(simulated_audio_.buffered), 0L, 1024L));
-  fb.capacity_samples = 1024U;
-  fb.last_seq = simulated_audio_.last_seq;
-  fb.rx_packets = simulated_audio_.rx_packets;
-  fb.underruns = simulated_audio_.underruns;
-  fb.drops = simulated_audio_.drops;
-  fb.state = eofFinished
-                 ? AUDIO_STREAM_IDLE
-                 : (simulated_audio_.started_playing ? AUDIO_STREAM_PLAYING
-                                                     : AUDIO_STREAM_PRIMING);
-  fb.flags = (eofFinished ? 0U : AUDIO_FB_FLAG_ACTIVE) |
-             (simulated_audio_.d_axis ? AUDIO_FB_FLAG_D_AXIS : 0U);
-  fb.rms_gain_q12 = 4096U;
-  emit audioFeedbackReceived(fb);
-}
-
-QJsonObject SerialSession::simulatedToneCommand(const QString& command) {
-  const auto args = command.trimmed().split(u' ', Qt::SkipEmptyParts);
-  const auto now = can_clock_.elapsed();
-  constexpr int release_ms = 2;
-  const auto reject = [](const QString& reason) {
-    return QJsonObject{{u"ok"_s, false}, {u"error"_s, reason}};
-  };
-  if (args[0] == u"audio"_s) {
-    if (args[1] == u"stop"_s) {
-      simulated_audio_.active = false;
-      simulated_audio_.buffered = 0.0;
-      simulated_audio_timer_.stop();
-      return {{u"ok"_s, true}};
-    }
-    if (args[1] == u"status"_s) {
-      return {{u"ok"_s, true},
-              {u"active"_s, simulated_audio_.active ? 1 : 0},
-              {u"state"_s, simulated_audio_.active ? u"playing"_s : u"idle"_s},
-              {u"axis"_s, simulated_audio_.d_axis ? u"d"_s : u"q"_s},
-              {u"buffered"_s, static_cast<int>(simulated_audio_.buffered)},
-              {u"capacity"_s, 1024},
-              {u"last_seq"_s, static_cast<int>(simulated_audio_.last_seq)},
-              {u"rx_packets"_s, static_cast<int>(simulated_audio_.rx_packets)},
-              {u"underruns"_s, static_cast<int>(simulated_audio_.underruns)},
-              {u"drops"_s, static_cast<int>(simulated_audio_.drops)}};
-    }
+  bool stopped = false;
+  const bool emitFeedback =
+      simulated_board_.stepAudio(can_clock_.elapsed(), fb, stopped);
+  if (stopped) {
+    simulated_audio_timer_.stop();
   }
-  if (args[0] == u"tone"_s && args[1] == u"stop"_s) {
-    for (auto& tone : simulated_tones_) {
-      tone.ends_at = std::min(tone.ends_at, now + release_ms);
-    }
-    return {{u"ok"_s, true}};
+  if (emitFeedback) {
+    emit audioFeedbackReceived(fb);
   }
-  const auto ready = fixture(u"tone"_s);
-  if (!ready.value(u"ready"_s).toBool()) {
-    return reject(ready.value(u"reason"_s).toString());
-  }
-
-  const auto p = simulated_parameters_.value(source_);
-  const double resistance = p.value(u"phase_resistance_ohm"_s).toDouble();
-  const double inductance = p.value(u"phase_inductance_h"_s).toDouble();
-  const auto budget = phasechord::ComputeAudioBudget<double>(
-      {p.value(u"bus_voltage_v"_s).toDouble(),
-       p.value(u"min_duty"_s).toDouble(),
-       p.value(u"deadtime_comp_v"_s).toDouble(),
-       p.value(u"current_limit_a"_s).toDouble(),
-       p.value(u"trip_current_a"_s).toDouble()},
-      true);
-  const auto ripple = [resistance, inductance](double hz, double v) {
-    return phasechord::EstimateAudioRippleA<double>(hz, v, resistance,
-                                                    inductance);
-  };
-  const auto checkBudget = [&](double extra_v, double extra_a,
-                               int skip_channel) -> QString {
-    double total_v = extra_v;
-    double total_a = extra_a;
-    if (simulated_audio_.active) {
-      total_v += simulated_audio_.volts;
-      total_a += ripple(simulated_audio_.min_hz, simulated_audio_.volts);
-    }
-    for (int index = 0; index < static_cast<int>(simulated_tones_.size());
-         ++index) {
-      const auto& tone = simulated_tones_[index];
-      if (index != skip_channel && tone.ends_at > now) {
-        total_v += tone.volts;
-        total_a += ripple(tone.hz, tone.volts);
-      }
-    }
-    if (!(total_v <= budget.max_volts)) {
-      return u"tone_voltage"_s;
-    }
-    return total_a <= budget.max_ripple_a ? QString{} : u"tone_current"_s;
-  };
-
-  if (args[0] == u"audio"_s) {
-    const double pwmHz = p.value(u"pwm_hz"_s).toDouble();
-    const double sampleHz = args[2].toDouble();
-    const double volts = args[3].toDouble();
-    const bool dAxis = args.size() >= 5 && args[4] == u"d"_s;
-    const double minHz = args.size() >= 6 ? args[5].toDouble() : 150.0;
-    if (!(sampleHz >= 4000.0 && sampleHz <= pwmHz)) {
-      return reject(u"audio_sample_rate"_s);
-    }
-    if (!(minHz >= 100.0 && minHz <= pwmHz / 4.0)) {
-      return reject(u"audio_frequency"_s);
-    }
-    if (!(volts > 0.0)) {
-      return reject(u"tone_voltage"_s);
-    }
-    if (const auto reason = checkBudget(volts, ripple(minHz, volts), -1);
-        !reason.isEmpty()) {
-      return reject(reason);
-    }
-    simulated_audio_ = {};
-    simulated_audio_.active = true;
-    simulated_audio_.d_axis = dAxis;
-    simulated_audio_.sample_hz = sampleHz;
-    simulated_audio_.volts = volts;
-    simulated_audio_.min_hz = minHz;
-    simulated_audio_.last_tick_ms = now;
-    return {{u"ok"_s, true},
-            {u"audio"_s, QJsonObject{{u"sample_hz"_s, sampleHz},
-                                     {u"v"_s, volts},
-                                     {u"axis"_s, dAxis ? u"d"_s : u"q"_s},
-                                     {u"min_hz"_s, minHz},
-                                     {u"capacity"_s, 1024},
-                                     {u"prime"_s, 256},
-                                     {u"ripple_a"_s, ripple(minHz, volts)}}}};
-  }
-
-  const bool melody = args[1] == u"play"_s;
-  bool valid_channel = true;
-  const int channel = melody ? 0 : args[1].toInt(&valid_channel);
-  if (!valid_channel || channel < 0 ||
-      channel >= static_cast<int>(simulated_tones_.size())) {
-    return reject(u"tone_channel"_s);
-  }
-  const double volts = args[3].toDouble();
-  const auto check = [&](double hz, int duration) -> QString {
-    if (!(hz >= 100 && hz <= p.value(u"pwm_hz"_s).toDouble() / 4)) {
-      return u"tone_frequency"_s;
-    }
-    if (duration < 1 || duration > 10000) {
-      return u"tone_duration"_s;
-    }
-    if (!(volts > 0.0)) {
-      return u"tone_voltage"_s;
-    }
-    const auto& current = simulated_tones_[channel];
-    const auto peak =
-        current.ends_at > now ? std::max(volts, current.volts) : volts;
-    return checkBudget(peak, ripple(hz, peak), channel);
-  };
-
-  if (melody) {
-    const auto* sequence =
-        phasechord::FindToneMelody(args[2].toLatin1().constData());
-    if (!sequence) {
-      return reject(u"tone_melody"_s);
-    }
-    int duration = 0;
-    for (unsigned i = 0; i < sequence->count; ++i) {
-      const auto& note = sequence->notes[i];
-      if (const auto reason = check(note.hz, note.ms); !reason.isEmpty()) {
-        return reject(reason);
-      }
-      duration += note.ms;
-    }
-    // 演练只模拟序列占用，后续预算按频率最低的音估计纹波。
-    const auto* lowest = std::min_element(
-        sequence->notes, sequence->notes + sequence->count,
-        [](const auto& a, const auto& b) { return a.hz < b.hz; });
-    simulated_tones_[channel] = {lowest->hz, volts,
-                                 now + duration + release_ms};
-    return {{u"ok"_s, true}};
-  }
-
-  const double hz = args[2].toDouble();
-  const int duration = args[4].toInt();
-  if (const auto reason = check(hz, duration); !reason.isEmpty()) {
-    return reject(reason);
-  }
-  simulated_tones_[channel] = {hz, volts, now + duration + release_ms};
-  return {{u"ok"_s, true},
-          {u"tone"_s, QJsonObject{{u"channel"_s, channel},
-                                  {u"hz"_s, hz},
-                                  {u"v"_s, volts},
-                                  {u"ms"_s, duration},
-                                  {u"ripple_a"_s, ripple(hz, volts)}}}};
-}
-
-QJsonObject SerialSession::fixture(const QString& action) const {
-  // 演练数据不参与实板批准。只按本模型支持的 RAM 字段和校准结果推进。
-  const auto& p = simulated_parameters_.value(source_);
-  if (action == "info") {
-    return {{"ok", true},
-            {"fw", 6},
-            {"device_id", 0x10000468},
-            {"build_revision", "simulation-only"},
-            {"board_uid", "002900343147501832373433"},
-            {"tick_hz", 170000000},
-            {"audio", true}};
-  }
-  const int mask = p["current_zero_valid_mask"].toInt();
-  if (action.startsWith(u"get "_s)) {
-    const auto key = action.mid(4);
-    return p.contains(key)
-               ? QJsonObject{{"ok", true}, {"key", key}, {"value", p[key]}}
-               : QJsonObject{{"ok", false}};
-  }
-  if (action == "status") {
-    const bool active = simulatedToneActive();
-    return {{"ok", true},
-            {"state", simulated_estop_ ? "fault"
-                      : active         ? "tone"
-                                       : "idle"},
-            {"cycle", 64231},
-            {"pwm", int(active)},
-            {"armed", int(active)},
-            {"tone", int(active)},
-            {"velocity", 0},
-            {"zero_active", 0},
-            {"fresh", 1},
-            {"encoder_valid", 1},
-            {"position_valid", 1},
-            {"raw_valid", QJsonArray{1, 1, 1}},
-            {"current_valid",
-             QJsonArray{mask & 1, (mask >> 1) & 1, (mask >> 2) & 1}},
-            {"pwm_hz", p["pwm_hz"]},
-            {"outer_loop_mode", p["outer_loop_mode"]},
-            {"fault", simulated_estop_ ? 9 : 0},
-            {"board_fault", 0}};
-  }
-  if (action == "tone") {
-    if (simulatedToneActive()) {
-      return {{u"ok"_s, true},
-              {u"action"_s, action},
-              {u"ready"_s, true},
-              {u"reason"_s, u"ready"_s}};
-    }
-    auto ready = fixture(u"current"_s);
-    ready[u"action"_s] = action;
-    if (ready.value(u"ready"_s) == true &&
-        p.value(u"soft_min_turns"_s).toDouble() <
-            p.value(u"soft_max_turns"_s).toDouble() &&
-        !simulated_reference_valid_) {
-      ready[u"ready"_s] = false;
-      ready[u"reason"_s] = u"position_reference"_s;
-    }
-    return ready;
-  }
-  const bool open_loop = action == "open_loop";
-  const bool impedance = action == "impedance";
-  const bool calibration = action != "current" && action != "position" &&
-                           action != "pwm" && !open_loop && !impedance;
-  const bool refine = action == "encoder_refine";
-  const bool closed =
-      (!calibration && !open_loop) || action == "cogging" || refine;
-  const bool position = action == "position" || action == "cogging" || refine;
-  QString reason;
-  if (simulated_estop_)
-    reason = "axis_fault";
-  else if ((mask & 3) != 3)
-    reason = "current_zero";
-  else if (action != "pwm" && p["bus_voltage_v"].toDouble() <= 0)
-    reason = "bus_voltage";
-  else if (action != "pwm" && !open_loop &&
-           p["current_limit_a"].toDouble() <= 0)
-    reason = "current_limit";
-  else if (p["trip_current_a"].toDouble() <=
-           ((action == "pwm" || open_loop) ? 0
-                                           : p["current_limit_a"].toDouble()))
-    reason = "trip_current";
-  else if (action == "pwm" || open_loop)
-    reason = "ready";
-  else if ((closed || action == "commutation" || action == "encoder") &&
-           !p["pole_pairs"].toInt())
-    reason = "pole_pairs";
-  else if ((closed || action == "l") &&
-           p["phase_resistance_ohm"].toDouble() <= 0)
-    reason = "phase_resistance";
-  else if (closed && p["phase_inductance_h"].toDouble() <= 0)
-    reason = "phase_inductance";
-  else if (closed && !p["commutation_calibrated"].toInt())
-    reason = "commutation";
-  else if ((position || impedance) &&
-           p["torque_constant_nm_per_a"].toDouble() <= 0)
-    reason = "torque_constant";
-  else if ((position || impedance) && p["torque_limit_nm"].toDouble() <= 0)
-    reason = "torque_limit";
-  else if ((position || impedance) &&
-           p["velocity_limit_turns_s"].toDouble() <= 0)
-    reason = "velocity_limit";
-  else if (impedance && p["pll_filter_hz"].toDouble() <= 0)
-    reason = "pll_filter_hz";
-  else if (impedance && !simulated_reference_valid_)
-    reason = "position_reference";
-  else if (position && p["outer_loop_mode"].toInt() == 1 &&
-           p["pll_filter_hz"].toDouble() <= 0)
-    reason = "pll_filter_hz";
-  else if (position && p["outer_loop_mode"].toInt() == 1 &&
-           p["velocity_kp"].toDouble() <= 0)
-    reason = "velocity_kp";
-  else if (position && p["outer_loop_mode"].toInt() != 1 &&
-           p["position_kp"].toDouble() <= 0 &&
-           p["velocity_kp"].toDouble() <= 0)
-    reason = "position_kp";
-  else if ((action == "cogging" || refine) &&
-           p["outer_loop_mode"].toInt() == 1 &&
-           p["cascade_position_kp"].toDouble() <= 0)
-    reason = "cascade_position_kp";
-  else if ((action == "cogging" || refine) &&
-           p["outer_loop_mode"].toInt() == 1 &&
-           (!(p["trajectory_velocity_turns_s"].toDouble() > 0.0) ||
-            !(static_cast<float>(p["trajectory_velocity_turns_s"].toDouble()) <
-              static_cast<float>(p["velocity_limit_turns_s"].toDouble()))))
-    reason = "trajectory_velocity_turns_s";
-  else if (position && p["outer_loop_mode"].toInt() == 0 &&
-           p["position_kp"].toDouble() <= 0)
-    reason = "position_kp";
-  else if (calibration && !refine &&
-           p["calibration_voltage_v"].toDouble() >
-               (1.0 - 2.0 * p["min_duty"].toDouble()) *
-                   p["bus_voltage_v"].toDouble() / std::sqrt(3.0))
-    reason = "calibration_voltage_headroom";
-  else if (calibration && p["calibration_current_a"].toDouble() <= 0)
-    reason = "calibration_current";
-  else if (calibration && p["calibration_settle_s"].toDouble() <= 0)
-    reason = "calibration_settle";
-  else if (calibration && action != "cogging" && !refine &&
-           p["calibration_voltage_v"].toDouble() <= 0)
-    reason = "calibration_voltage";
-  else if (refine && p["pll_filter_hz"].toDouble() <= 0)
-    reason = "pll_filter_hz";
-  else if ((action == "commutation" || action == "encoder" ||
-            action == "cogging") &&
-           p["calibration_speed_turns_s"].toDouble() <= 0)
-    reason = "calibration_speed";
-  else if (action == "cogging" && p["calibration_speed_turns_s"].toDouble() >=
-                                      p["velocity_limit_turns_s"].toDouble())
-    reason = "calibration_speed";
-  else
-    reason = "ready";
-  return {{"ok", true},
-          {"action", action},
-          {"ready", reason == "ready"},
-          {"reason", reason}};
 }

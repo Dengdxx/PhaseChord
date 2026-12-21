@@ -85,15 +85,22 @@ target_include_directories(workbench_appearance PUBLIC "${CMAKE_CURRENT_SOURCE_D
 target_link_libraries(workbench_appearance PUBLIC Qt6::Gui)
 
 set(mcu_source_dir "${CMAKE_CURRENT_SOURCE_DIR}/../phasechord/src")
+add_library(mcu_config STATIC
+    "${mcu_source_dir}/config/config.cpp"
+    "${mcu_source_dir}/config/config_transfer.cpp")
+target_include_directories(mcu_config PUBLIC "${mcu_source_dir}")
 set_source_files_properties("${mcu_source_dir}/communication/isotp.c" PROPERTIES LANGUAGE CXX)
 set_source_files_properties("${mcu_source_dir}/communication/audio_stream_wire.c" PROPERTIES LANGUAGE CXX)
 add_library(bench_cli STATIC
-    src/cli/cli.cpp src/cli/data.cpp src/cli/mechanics.cpp
+    src/cli/cli.cpp src/cli/cli_commands.hpp src/cli/cli_commands.cpp
+    src/cli/data.cpp src/cli/mechanics.cpp
     src/cli/config.cpp src/cli/experiment.cpp src/cli/stages.cpp src/cli/can_link.cpp
     src/audio/audio_processor.hpp src/audio/audio_processor.cpp
     src/device/can_transport.hpp src/device/can_transport.cpp
     src/device/can_isotp.hpp src/device/can_isotp.cpp
     src/device/gui_proxy.hpp src/device/gui_proxy.cpp
+    src/device/simulated_ram_parameters.hpp src/device/simulated_ram_parameters.cpp
+    src/device/simulated_board.hpp src/device/simulated_board.cpp
     "${mcu_source_dir}/communication/isotp.c"
     "${mcu_source_dir}/communication/audio_stream_wire.c"
     src/commissioning/commissioning.cpp
@@ -120,6 +127,12 @@ qt_add_resources(bench_cli ready_hints
     FILES assets/bench/ready-hints.zh.json examples/bench-profile.example.json
 )
 
+add_library(device_session STATIC
+    src/device/serial_session.hpp
+    src/device/serial_session.cpp)
+target_include_directories(device_session PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(device_session PUBLIC bench_cli)
+
 set(workbench_qml_files
     qml/Main.qml
     qml/components/DeviceStrip.qml
@@ -145,6 +158,10 @@ set(workbench_qml_files
     qml/pages/GuideCalibrationView.qml
     qml/pages/GuideDetailView.qml
     qml/pages/GuideLibraryView.qml
+    qml/pages/GuideSpinHeroImpedance.qml
+    qml/pages/GuideSpinHeroOpenLoop.qml
+    qml/pages/GuideSpinHeroOuter.qml
+    qml/pages/GuideSpinScopeCard.qml
     qml/pages/GuideSpinView.qml
     qml/pages/HardwareGuidePage.qml
     qml/pages/MotorProfilePage.qml
@@ -167,8 +184,6 @@ qt_add_qml_module(workbench_qml
         src/appearance/appearance_model.cpp
         src/appearance/color_wheel_item.hpp
         src/appearance/color_wheel_item.cpp
-        src/device/serial_session.hpp
-        src/device/serial_session.cpp
         src/tone/tone_controller.hpp
         src/tone/tone_controller.cpp
         src/tone/tone_view_model.hpp
@@ -190,8 +205,12 @@ qt_add_qml_module(workbench_qml
         src/wave/wave_view_model.cpp
         src/hardware_guide/guide_ref_curve.hpp
         src/hardware_guide/guide_ref_curve.cpp
+        src/hardware_guide/guide_spin_simulator.hpp
+        src/hardware_guide/guide_spin_simulator.cpp
         src/hardware_guide/guide_spin_session.hpp
+        src/hardware_guide/guide_spin_session_impl.hpp
         src/hardware_guide/guide_spin_session.cpp
+        src/hardware_guide/guide_spin_real_run.cpp
         src/hardware_guide/guide_pcb_item.hpp
         src/hardware_guide/guide_pcb_item.cpp
         src/hardware_guide/guide_table_curve_item.hpp
@@ -201,7 +220,10 @@ qt_add_qml_module(workbench_qml
         src/hardware_guide/guide_calibration_view_model.hpp
         src/hardware_guide/guide_calibration_view_model.cpp
         src/hardware_guide/guide_spin_view_model.hpp
+        src/hardware_guide/guide_spin_view_model_impl.hpp
         src/hardware_guide/guide_spin_view_model.cpp
+        src/hardware_guide/guide_spin_view_model_params.cpp
+        src/hardware_guide/guide_spin_view_model_scope.cpp
         src/hardware_guide/hardware_guide_view_model.hpp
         src/hardware_guide/hardware_guide_view_model.cpp
         src/shell/native_file_dialog.hpp
@@ -209,7 +231,10 @@ qt_add_qml_module(workbench_qml
         src/shell/win_frameless_helper.hpp
         src/shell/win_frameless_helper.cpp
         src/shell/workbench_app.hpp
+        src/shell/workbench_app_internal.hpp
         src/shell/workbench_app.cpp
+        src/shell/workbench_app_connection.cpp
+        src/shell/workbench_app_status.cpp
     QML_FILES ${workbench_qml_files}
 )
 target_include_directories(workbench_qml PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -222,7 +247,7 @@ target_include_directories(workbench_qml PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/tone"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/wave")
 target_link_libraries(workbench_qml PUBLIC
-    bench_cli motor_profiles workbench_appearance
+    bench_cli device_session motor_profiles workbench_appearance
     Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::QuickControls2Basic
     Qt6::QuickLayouts Qt6::QuickShapes)
 if(WIN32)
@@ -323,8 +348,8 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME audio_processor COMMAND audio_processor_test)
     add_executable(tone_controller_test tests/tone/tone_controller_test.cpp
-        src/tone/tone_controller.cpp src/device/serial_session.cpp)
-    target_link_libraries(tone_controller_test PRIVATE bench_cli)
+        src/tone/tone_controller.cpp)
+    target_link_libraries(tone_controller_test PRIVATE bench_cli device_session)
     add_test(NAME tone_controller COMMAND tone_controller_test)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     add_executable(motor_profile_test tests/motor_profile/motor_profile_test.cpp)
@@ -348,9 +373,8 @@ if(BUILD_TESTING)
     target_link_libraries(wave_data_test PRIVATE wave_data)
     target_link_libraries(wave_export_test PRIVATE wave_data)
     add_test(NAME workbench_cli COMMAND phasechord --cli list)
-    add_executable(native_bench_test tests/cli/native_bench_test.cpp
-        "${mcu_source_dir}/config/config.cpp" "${mcu_source_dir}/config/config_transfer.cpp")
-    target_link_libraries(native_bench_test PRIVATE bench_cli)
+    add_executable(native_bench_test tests/cli/native_bench_test.cpp)
+    target_link_libraries(native_bench_test PRIVATE bench_cli mcu_config)
     add_test(NAME native_bench COMMAND native_bench_test "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli/fixtures/config-v2.hex")
     add_test(NAME bench_stages COMMAND native_bench_test --stages)
     foreach(trial zero-noise handturn pwm fault saturation controlled-stop position-hold position-move velocity mode-switch torque-ff compensation rate-step can-load can-watchdog)
@@ -373,39 +397,23 @@ if(BUILD_TESTING)
     add_executable(mechanics_test tests/cli/mechanics_test.cpp)
     target_link_libraries(mechanics_test PRIVATE bench_cli)
     add_test(NAME identify_mechanics COMMAND mechanics_test "$<TARGET_FILE:phasechord>")
-    add_executable(config_workflow_test tests/cli/config_workflow_test.cpp "${mcu_source_dir}/config/config.cpp" "${mcu_source_dir}/config/config_transfer.cpp")
-    target_include_directories(config_workflow_test PRIVATE "${mcu_source_dir}")
-    target_link_libraries(config_workflow_test PRIVATE bench_cli)
+    add_executable(config_workflow_test tests/cli/config_workflow_test.cpp)
+    target_link_libraries(config_workflow_test PRIVATE bench_cli mcu_config)
     add_test(NAME config_workflow COMMAND config_workflow_test "$<TARGET_FILE:phasechord>" "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli/fixtures/config-v2.hex")
     add_executable(cli_regression_test tests/cli/cli_regression_test.cpp)
     target_link_libraries(cli_regression_test PRIVATE bench_cli)
     add_test(NAME cli_regressions COMMAND cli_regression_test)
-    add_executable(can_isotp_test
-        tests/device/can_isotp_test.cpp
-        src/device/serial_session.cpp
-        src/device/serial_session.hpp
-        "${mcu_source_dir}/config/config.cpp"
-        "${mcu_source_dir}/config/config_transfer.cpp")
-    target_include_directories(can_isotp_test PRIVATE "${mcu_source_dir}")
-    target_link_libraries(can_isotp_test PRIVATE bench_cli)
+    add_executable(can_isotp_test tests/device/can_isotp_test.cpp)
+    target_link_libraries(can_isotp_test PRIVATE bench_cli device_session mcu_config)
     add_test(NAME can_isotp COMMAND can_isotp_test)
-    add_executable(gui_proxy_test
-        tests/device/gui_proxy_test.cpp
-        src/device/serial_session.cpp
-        src/device/serial_session.hpp
-        "${mcu_source_dir}/config/config.cpp"
-        "${mcu_source_dir}/config/config_transfer.cpp")
-    target_include_directories(gui_proxy_test PRIVATE "${mcu_source_dir}")
-    target_link_libraries(gui_proxy_test PRIVATE bench_cli)
+    add_executable(gui_proxy_test tests/device/gui_proxy_test.cpp)
+    target_link_libraries(gui_proxy_test PRIVATE bench_cli device_session mcu_config)
     add_test(NAME gui_proxy COMMAND gui_proxy_test)
     add_executable(task_execution_test tests/hardware_guide/task_execution_test.cpp)
     target_link_libraries(task_execution_test PRIVATE bench_cli)
     add_test(NAME task_execution COMMAND task_execution_test)
-    add_executable(commissioning_test tests/commissioning/commissioning_test.cpp
-        "${mcu_source_dir}/config/config.cpp"
-        "${mcu_source_dir}/config/config_transfer.cpp")
-    target_include_directories(commissioning_test PRIVATE "${mcu_source_dir}")
-    target_link_libraries(commissioning_test PRIVATE bench_cli)
+    add_executable(commissioning_test tests/commissioning/commissioning_test.cpp)
+    target_link_libraries(commissioning_test PRIVATE bench_cli mcu_config)
     add_test(NAME commissioning COMMAND commissioning_test)
     add_executable(parameter_identification_test tests/commissioning/parameter_identification_test.cpp)
     target_include_directories(parameter_identification_test PRIVATE "${mcu_source_dir}")
@@ -469,22 +477,21 @@ if(BUILD_TESTING)
     add_executable(guide_spin_test tests/hardware_guide/guide_spin_test.cpp)
     target_link_libraries(guide_spin_test PRIVATE workbench_qml workbench_qmlplugin)
     add_hardware_guide_demo(guide_spin_test)
-    add_test(NAME guide_spin COMMAND guide_spin_test)
+    add_test(NAME guide_spin_panel COMMAND guide_spin_test --suite panel)
+    add_test(NAME guide_spin_protocol COMMAND guide_spin_test --suite protocol)
+    add_test(NAME guide_spin_impedance COMMAND guide_spin_test --suite impedance)
+    add_test(NAME guide_spin_ref_curve COMMAND guide_spin_test --suite ref-curve)
+    add_test(NAME guide_spin_safety COMMAND guide_spin_test --suite safety)
 
     add_executable(hardware_guide_recovery_test
-        tests/hardware_guide/hardware_guide_recovery_test.cpp
-        "${mcu_source_dir}/config/config.cpp"
-        "${mcu_source_dir}/config/config_transfer.cpp")
-    target_include_directories(hardware_guide_recovery_test PRIVATE "${mcu_source_dir}")
-    target_link_libraries(hardware_guide_recovery_test PRIVATE workbench_qml workbench_qmlplugin)
+        tests/hardware_guide/hardware_guide_recovery_test.cpp)
+    target_link_libraries(hardware_guide_recovery_test PRIVATE workbench_qml workbench_qmlplugin mcu_config)
     add_wave_demo(hardware_guide_recovery_test)
     add_hardware_guide_demo(hardware_guide_recovery_test)
     add_test(NAME hardware_guide_recovery COMMAND hardware_guide_recovery_test)
     add_test(NAME guide_calibration COMMAND hardware_guide_recovery_test calibration)
     add_test(NAME device_refresh COMMAND hardware_guide_recovery_test device-refresh)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        add_test(NAME workbench_proxy_estop COMMAND hardware_guide_recovery_test proxy)
-    endif()
+    add_test(NAME workbench_proxy_estop COMMAND hardware_guide_recovery_test proxy)
 
     add_executable(workbench_layout_test tests/shell/workbench_layout_test.cpp)
     target_link_libraries(workbench_layout_test PRIVATE workbench_qml workbench_qmlplugin)
@@ -499,14 +506,10 @@ if(BUILD_TESTING)
 
     set_tests_properties(
         wave_plot wave_analysis wave_xy_plot wave_page appearance tone_page motor_profile_page
-        hardware_guide guide_spin hardware_guide_recovery guide_calibration device_refresh
+        hardware_guide guide_spin_panel guide_spin_protocol guide_spin_impedance guide_spin_ref_curve guide_spin_safety hardware_guide_recovery guide_calibration device_refresh workbench_proxy_estop
         workbench_layout workbench_layout_performance
         workbench_gui_wave workbench_gui_appearance workbench_gui_tone workbench_gui_guide
         PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        set_tests_properties(workbench_proxy_estop
-            PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-    endif()
     if(WIN32)
         if(NOT phasechord_static_qt)
             set(test_dll_paths "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
@@ -515,7 +518,7 @@ if(BUILD_TESTING)
                 identify_mechanics config_workflow cli_regressions can_isotp gui_proxy commissioning
                 task_execution guide_model tone_controller native_file_dialog
                 wave_plot wave_analysis wave_xy_plot wave_page appearance tone_page motor_profile_page
-                hardware_guide guide_spin hardware_guide_recovery guide_calibration device_refresh
+                hardware_guide guide_spin_panel guide_spin_protocol guide_spin_impedance guide_spin_ref_curve guide_spin_safety hardware_guide_recovery guide_calibration device_refresh workbench_proxy_estop
                 workbench_layout workbench_layout_performance
                 workbench_gui_wave workbench_gui_appearance workbench_gui_tone workbench_gui_guide
                 PROPERTIES ENVIRONMENT_MODIFICATION "${test_dll_paths}")

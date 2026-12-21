@@ -65,13 +65,23 @@ def check(root, base, head, formatter):
     head = resolve_commit(root, head)
     if resolve_commit(root, "HEAD") != head:
         raise ValueError("--head 必须是当前检出的提交，以免检查另一版本的文件")
+    targets = list(changed_sources(root, base, head))
+    if targets:
+        dirty = {
+            Path(os.fsdecode(item))
+            for item in git(root, "diff", "--name-only", "-z", "HEAD", "--").split(b"\0")
+            if item
+        }
+        for relative, _ in targets:
+            if relative in dirty:
+                raise ValueError(f"工作区存在未提交改动，无法按 HEAD 检查：{relative}")
     checked = 0
     failed = 0
-    for relative, ranges in changed_sources(root, base, head):
+    for relative, ranges in targets:
         command = [formatter, "--style=file", "--output-replacements-xml"]
         for start, end in ranges:
             command.append(f"--lines={start}:{end}")
-        command.append(str(relative))
+        command.extend(["--", str(relative)])
         completed = subprocess.run(
             command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )

@@ -212,6 +212,15 @@ class SpinController final : public QObject {
   /** 立即请求紧急停机（串口 estop 或 CAN
    * 急停帧）并锁存故障状态；未处于运行线程时可通过 factory 发送独立急停。 */
   void emergencyStop(const ConsoleFactory& factory = {});
+  /** 异步请求紧急停机并回调真实写出结果（sent 为 true
+   * 仅表示命令已写出，不代表关桥确认）。 模拟模式回调 true；运行线程未在 1500
+   * ms 内确认写出或发送失败时回调 false。 */
+  void requestEmergencyStopAsync(
+      std::function<void(bool sent, const QString& error)> done,
+      const ConsoleFactory& factory = {});
+  /** 同步请求当前工作线程写出急停并等待最多 1 s；无运行中线程或未确认写出时返回
+   * false。 */
+  bool requestEmergencyStopSync(QString* error = nullptr);
   /** 排除诱因后手动清障，确认空闲关桥才报告成功。指定 UID
    * 时先核对板卡并在清障后读回完整 RAM。 */
   void clearFault(const ConsoleFactory& factory = {},

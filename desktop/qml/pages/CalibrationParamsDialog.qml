@@ -64,7 +64,6 @@ PcDialog {
                     PcSpinField {
                         id: paramSpin
                         objectName: "calibrationParam-" + paramCell.paramKey
-                        theme: root.theme
                         Layout.fillWidth: true
                         enabled: root.viewModel.paramsEditable
                         from: Number(paramCell.modelData.minVal)
@@ -96,7 +95,6 @@ PcDialog {
         PcBadge {
             id: syncBadge
             objectName: "spinParamsSync"
-            theme: root.theme
             text: root.viewModel.paramsSyncText
             tone: root.viewModel.paramsSyncAttention
                   ? "warn"
@@ -110,14 +108,12 @@ PcDialog {
         Item { Layout.fillWidth: true },
         PcButton {
             objectName: "calibrationParamsReset"
-            theme: root.theme
             text: "恢复默认"
             enabled: root.viewModel.paramsEditable
             onClicked: root.viewModel.resetParametersToDefault()
         },
         PcButton {
             objectName: "calibrationParamsApply"
-            theme: root.theme
             variant: "primary"
             text: "写入 RAM"
             enabled: root.viewModel.paramsApplyEnabled
@@ -125,7 +121,6 @@ PcDialog {
         },
         PcButton {
             objectName: "calibrationParamsClose"
-            theme: root.theme
             text: "关闭"
             onClicked: root.close()
         }

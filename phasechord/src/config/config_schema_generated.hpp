@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -126,5 +127,11 @@ inline constexpr std::uint32_t kCanFd = 1u;
 inline constexpr float kPositionFilterHz = 0.0f;
 inline constexpr float kTrajectoryDecelTurnsS2 = 0.0f;
 }  // namespace defaults
+
+inline constexpr std::array<std::uint32_t, 3> kAllowedPwmHz{{
+    20000u,
+    30000u,
+    40000u,
+}};
 
 }  // namespace phasechord::config_schema

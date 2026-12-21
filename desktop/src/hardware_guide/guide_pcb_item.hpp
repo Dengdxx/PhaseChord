@@ -169,6 +169,7 @@ class PcbMinimapItem : public QQuickItem {
 
  protected:
   QSGNode* updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) override;
+  void itemChange(ItemChange change, const ItemChangeData& value) override;
   void mouseReleaseEvent(QMouseEvent* event) override;
 
  private:
@@ -179,4 +180,7 @@ class PcbMinimapItem : public QQuickItem {
   QRectF roi_;
   QColor border_color_{QStringLiteral("#c9c6b9")};
   QColor background_color_{QStringLiteral("#f2f0e8")};
+  bool canvas_dirty_ = true;
+  QSizeF last_canvas_size_;
+  qreal last_dpr_ = 0.0;
 };

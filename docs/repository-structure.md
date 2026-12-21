@@ -26,8 +26,7 @@
 | `motor/` | 轴入口与状态机、伺服、位置估计、参考滤波与曲线、校准、前台回复/推流投影与音频注入 | `tests/motor/`（`axis_observation`、`axis_stream` 位于 `tests/communication/`） |
 | `config/` | 单一描述文件 `config_schema.json`、自动生成配置表、传输暂存及板上 Flash 访问 | `tests/config/` |
 | `board/` | STM32G431 采集、PWM 时序、临界区、分段计时、跨复位异常与短时控制历史 | `tests/board/` |
-| `communication/` | UART 命令、串口收发及 CAN 协议与传输 | `tests/communication/` |
-| `trace/` | 历史固件串口录波帧格式及 CRC 兼容定义；当前固件不采集或发送录波 | 工作台 `desktop/tests/wave/` |
+| `communication/` | UART 命令、串口收发、CAN 协议与传输，以及 `stream_wire.h` 历史录波与精简推流帧格式定义 | `tests/communication/`（历史录波解析见工作台 `desktop/tests/wave/`） |
 
 `tests/stubs/` 是通信主机测试使用的外设替身；`tests/toolchains/` 保存工具链选择的原生编译器替身和 CMake 用例。测试仍在 [`tests/CMakeLists.txt`](../phasechord/tests/CMakeLists.txt) 注册；控制与轴库仍由 [`src/CMakeLists.txt`](../phasechord/src/CMakeLists.txt) 定义，目标名和依赖不因目录迁移而变化。
 
@@ -55,7 +54,7 @@
 | `cli/` | 命令入口、自动生成配置 schema 表、配置工作流、台架阶段和机械辨识 | `tests/cli/` |
 | `shell/` | `WorkbenchApp` 主视图模型、Windows 无边框辅助（`WinFramelessHelper`）与布局/性能回归 | `tests/shell/` |
 
-配置记录样本只服务 CLI 测试，放在 `tests/cli/fixtures/`。测试与 `workbench_qml_qmllint` 检查目标在 [`desktop/CMakeLists.txt`](../desktop/CMakeLists.txt) 注册。
+配置记录样本只服务 CLI 测试，放在 `tests/cli/fixtures/`。测试在 [`desktop/CMakeLists.txt`](../desktop/CMakeLists.txt) 注册；`workbench_qml_qmllint` 由该文件中的 `qt_add_qml_module(workbench_qml ...)` 自动生成并由 CI 执行。
 
 运行资源与源码、文档配图分开：
 

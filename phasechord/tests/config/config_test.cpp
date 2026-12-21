@@ -212,6 +212,31 @@ void TestValidation() {
   config.commutation_calibrated = config.cogging_enabled = 1;
   assert(phasechord::ConfigSet(config,"electrical_offset_rad",.2f));
   assert(!config.commutation_calibrated && !config.cogging_enabled);
+  // F7：禁止经 ConfigSet
+  // 伪造换相已标定，允许清零；补偿开关启用须满足比例与换相前提。
+  assert(!phasechord::ConfigSet(config, "commutation_calibrated", 1));
+  assert(config.commutation_calibrated == 0);
+  config.encoder_correction_scale_turns = 0.0f;
+  config.encoder_correction_enabled = 0;
+  assert(!phasechord::ConfigSet(config, "encoder_correction_enabled", 1));
+  config.encoder_correction_scale_turns = 0.01f;
+  assert(phasechord::ConfigSet(config, "encoder_correction_enabled", 1));
+  assert(phasechord::ConfigSet(config, "encoder_correction_enabled", 0));
+  config.cogging_scale_a = 0.2f;
+  config.cogging_enabled = 0;
+  assert(!phasechord::ConfigSet(config, "cogging_enabled", 1));
+  config.commutation_calibrated = 1;
+  config.cogging_scale_a = 0.0f;
+  assert(!phasechord::ConfigSet(config, "cogging_enabled", 1));
+  config.cogging_scale_a = 0.2f;
+  assert(phasechord::ConfigSet(config, "cogging_enabled", 1));
+  assert(phasechord::ConfigSet(config, "cogging_enabled", 0));
+  config.cogging_enabled = 1;
+  assert(phasechord::ConfigSet(config, "commutation_calibrated", 0));
+  assert(config.commutation_calibrated == 0 && config.cogging_enabled == 0);
+  assert(phasechord::ConfigSet(config, "commutation_calibrated", 0));
+  config.commutation_calibrated = 1;
+  assert(!phasechord::ConfigSet(config, "commutation_calibrated", 1));
   config.current_zero_valid_mask = 8;
   assert(!phasechord::ConfigValid(config));
   config.current_zero_valid_mask = 5;

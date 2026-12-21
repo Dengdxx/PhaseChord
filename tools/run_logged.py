@@ -11,32 +11,47 @@ import time
 
 
 def run(command, log_path, tail_lines=25):
-    """直接执行参数列表；调用方需提供可写日志路径，启动失败返回 127。"""
+    """直接执行参数列表；调用方需提供可写日志路径，启动或写日志失败返回 127。"""
     log_path = Path(log_path)
-    log_path.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
+    log_readable = True
     try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
         with log_path.open("wb") as log:
-            completed = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT)
+            completed = subprocess.run(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
         code = completed.returncode
-        if code < 0 and sys.platform != "win32":
-            code = 128 - code
+        if code < 0:
+            code = (code & 0xFFFFFFFF) if sys.platform == "win32" else (128 - code)
     except OSError as error:
-        log_path.write_text(f"{error}\n", encoding="utf-8")
         code = 127
+        try:
+            log_path.write_text(f"{error}\n", encoding="utf-8")
+        except OSError as write_error:
+            log_readable = False
+            print(f"{error} (log write failed: {write_error})", file=sys.stderr, flush=True)
 
     elapsed = time.monotonic() - started
     status = "OK" if code == 0 else f"FAIL ({code})"
     print(f"{status}: {command[0]} ({elapsed:.1f}s); log: {log_path}", flush=True)
-    if code:
-        with log_path.open(encoding="utf-8", errors="replace") as log:
-            for line in deque(log, maxlen=tail_lines):
-                print(line, end="")
-    else:
-        with log_path.open(encoding="utf-8", errors="replace") as log:
-            for line in log:
-                if re.match(r"^\d+% tests passed\b|^Total Test time \(real\)", line):
+    if not log_readable:
+        return code
+    try:
+        if code:
+            with log_path.open(encoding="utf-8", errors="replace") as log:
+                for line in deque(log, maxlen=tail_lines):
                     print(line, end="")
+        else:
+            with log_path.open(encoding="utf-8", errors="replace") as log:
+                for line in log:
+                    if re.match(r"^\d+% tests passed\b|^Total Test time \(real\)", line):
+                        print(line, end="")
+    except OSError as read_error:
+        print(f"log read failed: {read_error}", file=sys.stderr, flush=True)
     return code
 
 

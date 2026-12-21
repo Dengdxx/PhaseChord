@@ -35,7 +35,6 @@ Item {
             PcTextField {
                 id: searchField
                 objectName: "guideSignalSearch"
-                theme: root.theme
                 Layout.preferredWidth: 280
                 Layout.maximumWidth: 280
                 clearable: true
@@ -125,7 +124,6 @@ Item {
 
             // 右侧排查步骤或搜索命中
             PcCard {
-                theme: root.theme
                 padding: 16
                 contentSpacing: 8
                 Layout.fillWidth: true
@@ -152,7 +150,7 @@ Item {
                         }
                     },
 
-                    PcDivider { theme: root.theme; Layout.fillWidth: true },
+                    PcDivider { Layout.fillWidth: true },
 
                     // 症状排查步骤（可折叠风琴区）
                     ListView {

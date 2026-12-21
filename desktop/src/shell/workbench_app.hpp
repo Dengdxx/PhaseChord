@@ -156,6 +156,14 @@ class WorkbenchApp final : public QObject {
     MotorsTab = 3,
     AppearanceTab = 4,
   };
+  Q_ENUM(Tab)
+
+  enum SourceKind {
+    SerialSource = 0,
+    CanSource = 1,
+    SimulatedSource = 2,
+  };
+  Q_ENUM(SourceKind)
 
   /** settings 生命周期须长于本对象；motor_profiles_path
    * 为空时使用系统应用数据目录。 */
@@ -310,6 +318,10 @@ class WorkbenchApp final : public QObject {
   };
 
   enum class ReadinessTone { Unknown, Ready, Pending };
+
+  void initGuideConnections();
+  void initSpinConnections();
+  void initDeviceConnections();
 
   void completeSelectTab(int index);
   void ensureTonePage();

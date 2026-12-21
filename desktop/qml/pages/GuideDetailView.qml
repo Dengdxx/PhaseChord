@@ -37,7 +37,6 @@ Item {
 
                 PcButton {
                     objectName: "guideBack"
-                    theme: root.theme
                     Layout.alignment: Qt.AlignTop
                     text: "← 返回"
                     onClicked: root.viewModel.goBack()
@@ -81,7 +80,6 @@ Item {
                 PcComboBox {
                     id: measurementsCombo
                     objectName: "guideMeasurements"
-                    theme: root.theme
                     visible: root.viewModel.measurementsVisible
                     enabled: !root.viewModel.navLocked
                     Layout.minimumWidth: 160
@@ -104,7 +102,6 @@ Item {
 
             // 只读测点定位与检查指导卡片
             PcCard {
-                theme: root.theme
                 headerVisible: false
                 padding: 16
                 Layout.fillWidth: true
@@ -125,7 +122,6 @@ Item {
 
                         PcButton {
                             objectName: "guideReferenceToggle"
-                            theme: root.theme
                             visible: root.viewModel.referenceToggleVisible
                             checkable: true
                             checked: root.viewModel.referenceToggleChecked
@@ -187,27 +183,24 @@ Item {
 
                                 PcButton {
                                     objectName: "guideFaceFront"
-                                    theme: root.theme
                                     text: "正面"
                                     checkable: true
-                                    checked: root.viewModel.displayFace === 0
+                                    checked: root.viewModel.displayFace === HardwareGuideViewModel.FrontFace
                                     activeState: checked
-                                    onClicked: root.viewModel.setDisplayFace(0)
+                                    onClicked: root.viewModel.setDisplayFace(HardwareGuideViewModel.FrontFace)
                                 }
 
                                 PcButton {
                                     objectName: "guideFaceBack"
-                                    theme: root.theme
                                     text: "背面"
                                     checkable: true
-                                    checked: root.viewModel.displayFace === 1
+                                    checked: root.viewModel.displayFace === HardwareGuideViewModel.BackFace
                                     activeState: checked
-                                    onClicked: root.viewModel.setDisplayFace(1)
+                                    onClicked: root.viewModel.setDisplayFace(HardwareGuideViewModel.BackFace)
                                 }
 
                                 PcButton {
                                     objectName: "guideZoomOut"
-                                    theme: root.theme
                                     visible: root.boardLocated && !root.viewModel.overview
                                     text: "查看整板"
                                     checkable: true
@@ -220,7 +213,6 @@ Item {
 
                                 PcButton {
                                     objectName: "guideZoomIn"
-                                    theme: root.theme
                                     visible: root.boardLocated && root.viewModel.overview
                                     text: "查看局部"
                                     checkable: true

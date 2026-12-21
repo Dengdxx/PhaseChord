@@ -4,8 +4,10 @@
 
 #include "appearance_model.hpp"
 
+#include <QRegularExpression>
 #include <algorithm>
 #include <array>
+#include <cmath>
 
 #include "wave/wave_data.hpp"
 
@@ -84,12 +86,24 @@ void ThemeManager::setTheme(const AppearanceTheme& theme) {
   emit changed();
 }
 
-void ThemeManager::setAnimationsEnabled(bool enabled) {
-  if (animations_enabled_ == enabled) {
-    return;
+QString ThemeManager::formatSpinNumber(double value, int decimals,
+                                       bool naturalDecimals) const {
+  if (!std::isfinite(value)) return {};
+  const int digits = std::max(0, decimals);
+  QString text = QString::number(value, 'f', digits);
+  if (naturalDecimals && digits > 0) {
+    static const QRegularExpression kTrailingZeros(QStringLiteral("\\.?0+$"));
+    text.remove(kTrailingZeros);
+    if (text == u"-0"_s) text = u"0"_s;
   }
-  animations_enabled_ = enabled;
-  emit animationsEnabledChanged();
+  return text;
+}
+
+double ThemeManager::clampAndRoundSpin(double value, double minVal,
+                                       double maxVal, int decimals) const {
+  const double clamped = std::clamp(value, minVal, maxVal);
+  const double factor = std::pow(10.0, std::max(0, decimals));
+  return std::round(clamped * factor) / factor;
 }
 
 AppearanceEditorModel::AppearanceEditorModel(

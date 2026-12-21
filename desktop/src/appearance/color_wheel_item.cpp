@@ -75,6 +75,7 @@ void ColorWheelItem::setColors(const QVariantList& colors) {
     }
   }
   if (changed) {
+    wheel_dirty_ = true;
     emit colorsPropertyChanged();
     update();
   }
@@ -85,6 +86,7 @@ void ColorWheelItem::setActiveIndex(int index) {
     return;
   }
   active_ = index;
+  wheel_dirty_ = true;
   emit activeIndexChanged();
   update();
 }
@@ -94,6 +96,7 @@ void ColorWheelItem::setLinkedHues(bool linked) {
     return;
   }
   linked_hues_ = linked;
+  wheel_dirty_ = true;
   emit appearancePropsChanged();
   update();
 }
@@ -103,6 +106,7 @@ void ColorWheelItem::setHueAnchor(int index) {
     return;
   }
   hue_anchor_ = index;
+  wheel_dirty_ = true;
   emit appearancePropsChanged();
   update();
 }
@@ -112,6 +116,7 @@ void ColorWheelItem::setBorderColor(const QColor& color) {
     return;
   }
   border_color_ = color;
+  wheel_dirty_ = true;
   emit appearancePropsChanged();
   update();
 }
@@ -121,8 +126,18 @@ void ColorWheelItem::setFocusColor(const QColor& color) {
     return;
   }
   focus_color_ = color;
+  wheel_dirty_ = true;
   emit appearancePropsChanged();
   update();
+}
+
+void ColorWheelItem::itemChange(ItemChange change,
+                                const ItemChangeData& value) {
+  if (change == ItemDevicePixelRatioHasChanged) {
+    wheel_dirty_ = true;
+    update();
+  }
+  QQuickItem::itemChange(change, value);
 }
 
 QPointF ColorWheelItem::centerPoint() const {
@@ -272,6 +287,7 @@ void ColorWheelItem::mouseReleaseEvent(QMouseEvent* event) {
   }
   pressed_ = false;
   dragging_ = false;
+  wheel_dirty_ = true;
   update();
   event->accept();
 }
@@ -332,6 +348,7 @@ void ColorWheelItem::applyPosition(float hue, float saturation,
       colors_[i] = FromHsv(hsv_[i].hue, hsv_[i].saturation, hsv_[i].value);
     }
   }
+  wheel_dirty_ = true;
   emit colorsPropertyChanged();
   emit colorsEdited(colors(), mode == WheelMode::Anchored);
   update();
@@ -346,6 +363,12 @@ QSGNode* ColorWheelItem::updatePaintNode(QSGNode* oldNode,
     return nullptr;
   }
   const qreal dpr = std::max<qreal>(1.0, win->effectiveDevicePixelRatio());
+  const bool has_focus = hasActiveFocus();
+  auto* node = static_cast<QSGSimpleTextureNode*>(oldNode);
+  if (node && !wheel_dirty_ && last_paint_size_ == sz &&
+      qFuzzyCompare(last_paint_dpr_, dpr) && last_paint_focus_ == has_focus) {
+    return node;
+  }
   const QSize px_size(qRound(sz.width() * dpr), qRound(sz.height() * dpr));
   const QPointF center = centerPoint();
   const qreal radius = wheelRadius();
@@ -435,12 +458,15 @@ QSGNode* ColorWheelItem::updatePaintNode(QSGNode* oldNode,
     }
   }
 
-  auto* node = static_cast<QSGSimpleTextureNode*>(oldNode);
   if (!node) {
     node = new QSGSimpleTextureNode;
     node->setOwnsTexture(true);
   }
   node->setTexture(win->createTextureFromImage(frame));
   node->setRect(0, 0, sz.width(), sz.height());
+  wheel_dirty_ = false;
+  last_paint_size_ = sz;
+  last_paint_dpr_ = dpr;
+  last_paint_focus_ = has_focus;
   return node;
 }

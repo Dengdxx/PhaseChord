@@ -112,7 +112,6 @@ Item {
 
                 // 顶栏卡片：标题 + 状态 + 停音/急停 + 三段安全预算条
                 PcCard {
-                    theme: root.theme
                     padding: 0
                     contentSpacing: 0
                     Layout.fillWidth: true
@@ -134,7 +133,6 @@ Item {
                             }
 
                             PcBadge {
-                                theme: root.theme
                                 text: root.viewModel.capabilityBadge
                             }
 
@@ -148,7 +146,6 @@ Item {
 
                             PcButton {
                                 objectName: "toneStop"
-                                theme: root.theme
                                 text: "停止发声"
                                 enabled: root.viewModel.canStop
                                 onClicked: root.viewModel.stopTone()
@@ -156,7 +153,6 @@ Item {
 
                             PcButton {
                                 objectName: "toneEmergencyStop"
-                                theme: root.theme
                                 variant: "danger"
                                 text: "急停"
                                 enabled: root.viewModel.canEmergencyStop
@@ -164,7 +160,7 @@ Item {
                             }
                         },
 
-                        PcDivider { theme: root.theme; Layout.fillWidth: true },
+                        PcDivider { Layout.fillWidth: true },
 
                         // 安全预算条
                         Rectangle {
@@ -256,7 +252,6 @@ Item {
                                             Layout.fillHeight: true
                                             Layout.minimumHeight: 16
                                             PcProgressBar {
-                                                theme: root.theme
                                                 anchors.left: parent.left
                                                 anchors.right: parent.right
                                                 anchors.verticalCenter: parent.verticalCenter
@@ -308,7 +303,6 @@ Item {
                                             Layout.fillHeight: true
                                             Layout.minimumHeight: 16
                                             PcProgressBar {
-                                                theme: root.theme
                                                 anchors.left: parent.left
                                                 anchors.right: parent.right
                                                 anchors.verticalCenter: parent.verticalCenter
@@ -352,7 +346,6 @@ Item {
                         PcButton {
                             objectName: "toneRecover"
                             visible: root.viewModel.recoverVisible
-                            theme: root.theme
                             text: "恢复核对"
                             onClicked: root.viewModel.requestRecovery()
                         }
@@ -369,7 +362,6 @@ Item {
 
                     // 左列：即时发声、音阶、4 通道状态
                     PcCard {
-                        theme: root.theme
                         padding: 0
                         contentSpacing: 0
                         Layout.fillWidth: true
@@ -404,17 +396,14 @@ Item {
                                     PcComboBox {
                                         id: channelCombo
                                         objectName: "toneChannel"
-                                        theme: root.theme
                                         Accessible.name: "音频通道"
                                         model: root.viewModel.channelOptions
-                                        currentIndex: root.viewModel.selectedChannelIndex
                                         onActivated: function(idx: int): void { root.viewModel.selectedChannelIndex = idx }
-                                        Connections {
-                                            target: root.viewModel
-                                            function onStateChanged(): void {
-                                                if (channelCombo.currentIndex !== root.viewModel.selectedChannelIndex)
-                                                    channelCombo.currentIndex = root.viewModel.selectedChannelIndex
-                                            }
+                                        Binding {
+                                            target: channelCombo
+                                            property: "currentIndex"
+                                            value: root.viewModel.selectedChannelIndex
+                                            restoreMode: Binding.RestoreNone
                                         }
                                     }
 
@@ -424,15 +413,13 @@ Item {
                                         Layout.fillWidth: true
                                         accessibleName: "音频频率"
                                         unitText: "Hz"
-                                        text: root.viewModel.frequencyText
                                         invalid: root.viewModel.freqInvalid
                                         onTextEdited: function(t: string): void { root.viewModel.frequencyText = t }
-                                        Connections {
-                                            target: root.viewModel
-                                            function onStateChanged(): void {
-                                                if (freqField.text !== root.viewModel.frequencyText)
-                                                    freqField.text = root.viewModel.frequencyText
-                                            }
+                                        Binding {
+                                            target: freqField
+                                            property: "text"
+                                            value: root.viewModel.frequencyText
+                                            restoreMode: Binding.RestoreNone
                                         }
                                     }
 
@@ -442,15 +429,13 @@ Item {
                                         Layout.fillWidth: true
                                         accessibleName: "音频幅值"
                                         unitText: "V"
-                                        text: root.viewModel.amplitudeText
                                         invalid: root.viewModel.ampInvalid
                                         onTextEdited: function(t: string): void { root.viewModel.amplitudeText = t }
-                                        Connections {
-                                            target: root.viewModel
-                                            function onStateChanged(): void {
-                                                if (ampField.text !== root.viewModel.amplitudeText)
-                                                    ampField.text = root.viewModel.amplitudeText
-                                            }
+                                        Binding {
+                                            target: ampField
+                                            property: "text"
+                                            value: root.viewModel.amplitudeText
+                                            restoreMode: Binding.RestoreNone
                                         }
                                     }
 
@@ -460,21 +445,18 @@ Item {
                                         Layout.fillWidth: true
                                         accessibleName: "音频时长"
                                         unitText: "ms"
-                                        text: root.viewModel.durationText
                                         invalid: root.viewModel.durInvalid
                                         onTextEdited: function(t: string): void { root.viewModel.durationText = t }
-                                        Connections {
-                                            target: root.viewModel
-                                            function onStateChanged(): void {
-                                                if (durField.text !== root.viewModel.durationText)
-                                                    durField.text = root.viewModel.durationText
-                                            }
+                                        Binding {
+                                            target: durField
+                                            property: "text"
+                                            value: root.viewModel.durationText
+                                            restoreMode: Binding.RestoreNone
                                         }
                                     }
 
                                     PcButton {
                                         objectName: "tonePlay"
-                                        theme: root.theme
                                         variant: "primary"
                                         text: "播放单音"
                                         enabled: root.viewModel.canPlayTone
@@ -528,7 +510,7 @@ Item {
                                 }
                             },
 
-                            PcDivider { theme: root.theme; Layout.fillWidth: true },
+                            PcDivider { Layout.fillWidth: true },
 
                             // 分区 2：快捷音阶、工程频点与多音和弦
                             ColumnLayout {
@@ -548,7 +530,6 @@ Item {
                                             id: keyBtn
                                             required property var modelData
                                             objectName: "tonePreset" + keyBtn.modelData.hz
-                                            theme: root.theme
                                             Layout.fillWidth: true
                                             implicitHeight: 40
                                             text: String(keyBtn.modelData.label)
@@ -573,7 +554,6 @@ Item {
                                                 id: engBtn
                                                 required property var modelData
                                                 objectName: "tonePreset" + engBtn.modelData.hz
-                                                theme: root.theme
                                                 variant: "miniSeg"
                                                 text: String(engBtn.modelData.label)
                                                 activeState: Boolean(engBtn.modelData.playing)
@@ -592,7 +572,6 @@ Item {
                                                 id: chdBtn
                                                 required property var modelData
                                                 objectName: "toneChord" + chdBtn.modelData.index
-                                                theme: root.theme
                                                 variant: "miniSeg"
                                                 text: String(chdBtn.modelData.name)
                                                 activeState: Boolean(chdBtn.modelData.playing)
@@ -605,7 +584,7 @@ Item {
                                 }
                             },
 
-                            PcDivider { theme: root.theme; Layout.fillWidth: true },
+                            PcDivider { Layout.fillWidth: true },
 
                             // 分区 3：4 通道活动监视网格
                             ColumnLayout {
@@ -668,7 +647,6 @@ Item {
                                                     }
                                                     PcButton {
                                                         objectName: "toneReplay" + chCard.index
-                                                        theme: root.theme
                                                         variant: "miniSeg"
                                                         text: "重播"
                                                         enabled: Boolean(chCard.modelData.canReplay)
@@ -686,7 +664,6 @@ Item {
                                                         font.pixelSize: 11
                                                     }
                                                     PcProgressBar {
-                                                        theme: root.theme
                                                         Layout.fillWidth: true
                                                         implicitHeight: 4
                                                         value: Number(chCard.prog.ratio)
@@ -720,7 +697,6 @@ Item {
 
                         // 实时长音频流卡片
                         PcCard {
-                            theme: root.theme
                             padding: 12
                             Layout.fillWidth: true
 
@@ -738,26 +714,22 @@ Item {
                                     PcTextField {
                                         id: audioFileField
                                         objectName: "toneAudioFile"
-                                        theme: root.theme
                                         Layout.fillWidth: true
                                         placeholderText: "选择 WAV / M4A / 音频文件..."
                                         accessibleName: "音频文件路径"
                                         fontFamily: "Consolas"
                                         fontSize: 13
                                         enabled: !root.viewModel.audioLocked
-                                        text: root.viewModel.audioFilePath
                                         onTextEdited: function(t: string): void { root.viewModel.audioFilePath = t }
-                                        Connections {
-                                            target: root.viewModel
-                                            function onStateChanged(): void {
-                                                if (audioFileField.text !== root.viewModel.audioFilePath)
-                                                    audioFileField.text = root.viewModel.audioFilePath
-                                            }
+                                        Binding {
+                                            target: audioFileField
+                                            property: "text"
+                                            value: root.viewModel.audioFilePath
+                                            restoreMode: Binding.RestoreNone
                                         }
                                     }
                                     PcButton {
                                         objectName: "toneAudioBrowse"
-                                        theme: root.theme
                                         variant: "miniSeg"
                                         text: "选择"
                                         enabled: !root.viewModel.audioLocked
@@ -778,62 +750,53 @@ Item {
                                     PcComboBox {
                                         id: audioRateCombo
                                         objectName: "toneAudioRate"
-                                        theme: root.theme
                                         Layout.fillWidth: true
                                         Layout.preferredWidth: 155
                                         fontSize: 13
                                         enabled: !root.viewModel.audioLocked
                                         model: root.viewModel.audioRateOptions
-                                        currentIndex: root.viewModel.audioRateIndex
                                         invalid: root.viewModel.audioRateInvalid
                                         onActivated: function(idx: int): void { root.viewModel.audioRateIndex = idx }
-                                        Connections {
-                                            target: root.viewModel
-                                            function onStateChanged(): void {
-                                                if (audioRateCombo.currentIndex !== root.viewModel.audioRateIndex)
-                                                    audioRateCombo.currentIndex = root.viewModel.audioRateIndex
-                                            }
+                                        Binding {
+                                            target: audioRateCombo
+                                            property: "currentIndex"
+                                            value: root.viewModel.audioRateIndex
+                                            restoreMode: Binding.RestoreNone
                                         }
                                     }
 
                                     PcComboBox {
                                         id: audioCodecCombo
                                         objectName: "toneAudioCodec"
-                                        theme: root.theme
                                         Layout.fillWidth: true
                                         Layout.preferredWidth: 120
                                         fontSize: 13
                                         enabled: !root.viewModel.audioLocked
                                         model: root.viewModel.audioCodecOptions
-                                        currentIndex: root.viewModel.audioCodecIndex
                                         invalid: root.viewModel.audioCodecInvalid
                                         onActivated: function(idx: int): void { root.viewModel.audioCodecIndex = idx }
-                                        Connections {
-                                            target: root.viewModel
-                                            function onStateChanged(): void {
-                                                if (audioCodecCombo.currentIndex !== root.viewModel.audioCodecIndex)
-                                                    audioCodecCombo.currentIndex = root.viewModel.audioCodecIndex
-                                            }
+                                        Binding {
+                                            target: audioCodecCombo
+                                            property: "currentIndex"
+                                            value: root.viewModel.audioCodecIndex
+                                            restoreMode: Binding.RestoreNone
                                         }
                                     }
 
                                     PcComboBox {
                                         id: audioAxisCombo
                                         objectName: "toneAudioAxis"
-                                        theme: root.theme
                                         Layout.fillWidth: true
                                         Layout.preferredWidth: 96
                                         fontSize: 13
                                         enabled: !root.viewModel.audioLocked
                                         model: root.viewModel.audioAxisOptions
-                                        currentIndex: root.viewModel.audioAxisIndex
                                         onActivated: function(idx: int): void { root.viewModel.audioAxisIndex = idx }
-                                        Connections {
-                                            target: root.viewModel
-                                            function onStateChanged(): void {
-                                                if (audioAxisCombo.currentIndex !== root.viewModel.audioAxisIndex)
-                                                    audioAxisCombo.currentIndex = root.viewModel.audioAxisIndex
-                                            }
+                                        Binding {
+                                            target: audioAxisCombo
+                                            property: "currentIndex"
+                                            value: root.viewModel.audioAxisIndex
+                                            restoreMode: Binding.RestoreNone
                                         }
                                     }
 
@@ -848,15 +811,13 @@ Item {
                                         accessibleName: "音频流幅值"
                                         unitText: "V"
                                         enabled: !root.viewModel.audioLocked
-                                        text: root.viewModel.audioVoltsText
                                         invalid: root.viewModel.audioVoltsInvalid
                                         onTextEdited: function(t: string): void { root.viewModel.audioVoltsText = t }
-                                        Connections {
-                                            target: root.viewModel
-                                            function onStateChanged(): void {
-                                                if (audioVoltsField.text !== root.viewModel.audioVoltsText)
-                                                    audioVoltsField.text = root.viewModel.audioVoltsText
-                                            }
+                                        Binding {
+                                            target: audioVoltsField
+                                            property: "text"
+                                            value: root.viewModel.audioVoltsText
+                                            restoreMode: Binding.RestoreNone
                                         }
                                     }
 
@@ -867,21 +828,18 @@ Item {
                                         accessibleName: "音频流最低估计频率"
                                         unitText: "Hz"
                                         enabled: !root.viewModel.audioLocked
-                                        text: root.viewModel.audioMinHzText
                                         invalid: root.viewModel.audioMinHzInvalid
                                         onTextEdited: function(t: string): void { root.viewModel.audioMinHzText = t }
-                                        Connections {
-                                            target: root.viewModel
-                                            function onStateChanged(): void {
-                                                if (audioMinHzField.text !== root.viewModel.audioMinHzText)
-                                                    audioMinHzField.text = root.viewModel.audioMinHzText
-                                            }
+                                        Binding {
+                                            target: audioMinHzField
+                                            property: "text"
+                                            value: root.viewModel.audioMinHzText
+                                            restoreMode: Binding.RestoreNone
                                         }
                                     }
 
                                     PcButton {
                                         objectName: "toneAudioPlay"
-                                        theme: root.theme
                                         Layout.fillWidth: true
                                         variant: "primary"
                                         text: root.viewModel.audioPlayText
@@ -920,7 +878,6 @@ Item {
                                             spacing: 6
                                             PcProgressBar {
                                                 objectName: "toneAudioProgress"
-                                                theme: root.theme
                                                 Layout.fillWidth: true
                                                 implicitHeight: 4
                                                 value: root.viewModel.audioProgressRatio
@@ -939,7 +896,6 @@ Item {
                                             spacing: 6
                                             PcProgressBar {
                                                 objectName: "toneAudioBuffer"
-                                                theme: root.theme
                                                 Layout.fillWidth: true
                                                 implicitHeight: 4
                                                 value: root.viewModel.audioBufferRatio
@@ -960,7 +916,6 @@ Item {
 
                         // 提示音序列卡片
                         PcCard {
-                            theme: root.theme
                             padding: 12
                             Layout.fillWidth: true
                             Layout.fillHeight: true

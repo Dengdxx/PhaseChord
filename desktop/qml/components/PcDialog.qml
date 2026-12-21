@@ -55,7 +55,6 @@ T.Popup {
                 }
 
                 PcButton {
-                    theme: root.theme
                     variant: "ghost"
                     text: "关闭"
                     onClicked: root.close()

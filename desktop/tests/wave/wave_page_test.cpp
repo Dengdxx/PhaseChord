@@ -3,6 +3,7 @@
  */
 
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
 #include <QGuiApplication>
@@ -583,6 +584,33 @@ int main(int argc, char** argv) {
   }
   Require(found_live_xy,
           "live XY lost an unchecked X channel or the position wrap");
+
+  // 验证不手工调用 flushLiveRefresh() 时，真实内部刷新定时器仍可自动更新曲线。
+  auto raw_third = LiveRow(20, 20, 0.5);
+  raw_third.insert(u"position"_s, 0.25);
+  vm.appendLiveSample(raw_third);
+  {
+    QEventLoop loop;
+    QTimer poll;
+    QElapsedTimer clock;
+    clock.start();
+    bool timer_updated = false;
+    QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
+      const auto* ch = FindPlottedChannel(vm, u"Iq 电流"_s);
+      if (ch && PlottedBaseline(*ch).size() == 3) {
+        timer_updated = true;
+        loop.quit();
+        return;
+      }
+      if (clock.elapsed() >= 500) {
+        loop.quit();
+      }
+    });
+    poll.start(10);
+    loop.exec();
+    Require(timer_updated,
+            "live refresh timer did not automatically plot appended sample");
+  }
   vm.endLive({});
 
   // 验证 WavePage QML 在全屏切换时隐藏侧栏

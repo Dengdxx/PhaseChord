@@ -327,6 +327,11 @@ class AxisController {
                              G431_Fault board_fault);
   // 在执行本拍输出动作后更新校准显示进度，避免统计占用 PWM 提交窗口。
   void UpdateCalibrationProgress();
+  // 只读判断当前快照是否满足轴控制器清障前置条件。
+  // ignore_board_fault 为真时跳过 sample.fault 检查，供 Dispatch
+  // 在清除板层故障前预检。
+  bool CanClear(const G431_Snapshot& sample,
+                bool ignore_board_fault = false) const;
   // 首次进入 kFault 时记录故障码及采样现场，取消校准并重置驱动。
   // fault 须为非 kNone，sample 用于记录现场；调用方负责关桥。
   void Trip(AxisFault fault, const G431_Snapshot& sample);
@@ -404,6 +409,14 @@ class AxisController {
   bool TrajectoryEnabled() const;
   float TrajectoryDecel() const;
   bool PositionFilterEnabled() const;
+  bool ShapedReferenceActive() const {
+    return TrajectoryEnabled() || PositionFilterEnabled() ||
+           ref_curve_.active();
+  }
+  bool PerTickReferenceActive(bool position, bool shaped) const {
+    return position && !shaped && !tracking_move_ && velocity_target_ != 0.0f &&
+           (!direct_velocity_ || SoftTravelEnabled());
+  }
   // 供 PendSV 无锁外环计算使用的只读输入快照，由 ADC 到拍时写入。
   struct OuterLoopJob {
     AxisState state = AxisState::kIdle;
@@ -430,6 +443,7 @@ class AxisController {
     Position ref_curve_origin{};
     ImpedanceTarget impedance_target{};
     ReferenceCurveConfig ref_curve_config{};
+    ReferenceCurveGenerator::Derived ref_curve_derived{};
     ReferenceCurveGenerator::State ref_curve_state{};
     ServoOuterSnapshot servo{};
     std::uint32_t sample_cycle = 0;
@@ -445,9 +459,14 @@ class AxisController {
     ReferenceCurveGenerator::State ref_curve_state{};
   };
   bool HasActiveOuterJob() const {
-    return outer_job_pending_ && outer_job_epoch_ == outer_epoch_;
+    return outer_job_pending_.load(std::memory_order_relaxed) &&
+           outer_job_epoch_.load(std::memory_order_relaxed) ==
+               outer_epoch_.load(std::memory_order_relaxed);
   }
-  void InvalidateOuterJob() { outer_epoch_ = outer_epoch_ + 1U; }
+  void InvalidateOuterJob() {
+    outer_epoch_.store(outer_epoch_.load(std::memory_order_relaxed) + 1U,
+                       std::memory_order_relaxed);
+  }
   ReferenceStepOutput ComputeReferenceStep(const OuterLoopJob& job) const;
   static float ComputeRefCurveFeedforward(bool enabled, float current_scale,
                                           float dt);
@@ -482,9 +501,28 @@ class AxisController {
   bool tracking_move_ = false;  // 持续跟踪 move 的有限目标；velocity 切回速度推进。
   bool direct_velocity_ = false;  // 串联定速绕过位置环，包括给定零速时。
   float outer_elapsed_ = 0.0f, outer_phase_ = 0.0f;  // 外环实际间隔与调度余量，单位均为秒。
-  volatile std::uint32_t outer_epoch_ = 0;
-  std::uint32_t outer_job_epoch_ = 0;
-  bool outer_job_pending_ = false;
+  static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
+  static_assert(std::atomic<bool>::is_always_lock_free);
+  template <typename T>
+  struct SnapshotAtomic {
+    std::atomic<T> value{};
+    constexpr SnapshotAtomic() = default;
+    constexpr explicit SnapshotAtomic(T initial) : value(initial) {}
+    SnapshotAtomic(const SnapshotAtomic& other)
+        : value(other.value.load(std::memory_order_relaxed)) {}
+    SnapshotAtomic& operator=(const SnapshotAtomic& other) {
+      value.store(other.value.load(std::memory_order_relaxed),
+                  std::memory_order_relaxed);
+      return *this;
+    }
+    T load(std::memory_order order) const { return value.load(order); }
+    void store(T desired, std::memory_order order) {
+      value.store(desired, order);
+    }
+  };
+  SnapshotAtomic<std::uint32_t> outer_epoch_{0};
+  SnapshotAtomic<std::uint32_t> outer_job_epoch_{0};
+  SnapshotAtomic<bool> outer_job_pending_{false};
   // 连续越限秒数，负值表示未计时。单外环沿用位置计时器记录两种误差的并集。
   float following_position_elapsed_ = -1.0f;
   float following_velocity_elapsed_ = -1.0f;

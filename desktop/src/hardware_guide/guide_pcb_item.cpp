@@ -6,12 +6,14 @@
 
 #include <QHash>
 #include <QPainter>
+#include <QPointer>
 #include <QQuickWindow>
 #include <QResource>
 #include <QSGSimpleTextureNode>
 #include <QTransform>
 #include <algorithm>
 #include <cmath>
+#include <mutex>
 #include <utility>
 
 #include "hardware_guide/packed_pcb_image.hpp"
@@ -20,14 +22,15 @@ using namespace Qt::StringLiterals;
 
 namespace {
 
-const QImage& DecodeCachedPcbFace(const QString& asset, const QSize& size) {
-  static const QImage empty_img;
+QImage DecodeCachedPcbFace(const QString& asset, const QSize& size) {
   if (asset.isEmpty() || size.isEmpty()) {
-    return empty_img;
+    return {};
   }
+  static std::mutex cache_mutex;
   static QHash<QString, QImage> cache;
   const QString key =
       u"%1@%2x%3"_s.arg(asset).arg(size.width()).arg(size.height());
+  std::lock_guard<std::mutex> lock(cache_mutex);
   auto it = cache.constFind(key);
   if (it != cache.constEnd()) {
     return *it;
@@ -135,18 +138,21 @@ PcbBoardItem::~PcbBoardItem() { QObject::disconnect(before_sync_conn_); }
 void PcbBoardItem::connectWindow(QQuickWindow* win) {
   QObject::disconnect(before_sync_conn_);
   if (!win) return;
+  const QPointer<PcbBoardItem> self(this);
   before_sync_conn_ = QObject::connect(
       win, &QQuickWindow::beforeSynchronizing, this,
-      [this] {
-        auto* node = live_node_ ? *live_node_ : nullptr;
-        if (!node || last_canvas_size_.width() < 2.0 ||
-            last_canvas_size_.height() < 2.0 || last_dpr_ <= 0.0) {
+      [self] {
+        if (!self) return;
+        auto* node = self->live_node_ ? *self->live_node_ : nullptr;
+        if (!node || self->last_canvas_size_.width() < 2.0 ||
+            self->last_canvas_size_.height() < 2.0 || self->last_dpr_ <= 0.0) {
           return;
         }
-        const QPointF origin = mapToScene(QPointF(0.0, 0.0));
-        if (origin != last_scene_origin_) {
-          last_scene_origin_ = origin;
-          node->setRect(SnappedLocalRect(origin, last_canvas_size_, last_dpr_));
+        const QPointF origin = self->mapToScene(QPointF(0.0, 0.0));
+        if (origin != self->last_scene_origin_) {
+          self->last_scene_origin_ = origin;
+          node->setRect(SnappedLocalRect(origin, self->last_canvas_size_,
+                                         self->last_dpr_));
         }
       },
       Qt::DirectConnection);
@@ -303,7 +309,7 @@ QSGNode* PcbBoardItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) {
     QPainter painter(&canvas);
     painter.setRenderHints(QPainter::Antialiasing |
                            QPainter::SmoothPixmapTransform);
-    const QImage& source = DecodeCachedPcbFace(face_asset_, face_size_);
+    const QImage source = DecodeCachedPcbFace(face_asset_, face_size_);
     if (source.isNull()) {
       painter.setPen(fallback_text_color_);
       painter.drawText(QRectF(QPointF{}, sz), Qt::AlignCenter,
@@ -354,9 +360,19 @@ PcbMinimapItem::PcbMinimapItem(QQuickItem* parent) : QQuickItem(parent) {
   setCursor(Qt::PointingHandCursor);
 }
 
+void PcbMinimapItem::itemChange(ItemChange change,
+                                const ItemChangeData& value) {
+  if (change == ItemDevicePixelRatioHasChanged) {
+    canvas_dirty_ = true;
+    update();
+  }
+  QQuickItem::itemChange(change, value);
+}
+
 void PcbMinimapItem::setFaceAsset(const QString& asset) {
   if (face_asset_ == asset) return;
   face_asset_ = asset;
+  canvas_dirty_ = true;
   emit changed();
   update();
 }
@@ -364,6 +380,7 @@ void PcbMinimapItem::setFaceAsset(const QString& asset) {
 void PcbMinimapItem::setFaceSize(const QSize& size) {
   if (face_size_ == size) return;
   face_size_ = size;
+  canvas_dirty_ = true;
   emit changed();
   update();
 }
@@ -371,6 +388,7 @@ void PcbMinimapItem::setFaceSize(const QSize& size) {
 void PcbMinimapItem::setHasScene(bool has_scene) {
   if (has_scene_ == has_scene) return;
   has_scene_ = has_scene;
+  canvas_dirty_ = true;
   emit changed();
   update();
 }
@@ -378,6 +396,7 @@ void PcbMinimapItem::setHasScene(bool has_scene) {
 void PcbMinimapItem::setPrecise(bool precise) {
   if (precise_ == precise) return;
   precise_ = precise;
+  canvas_dirty_ = true;
   emit changed();
   update();
 }
@@ -385,6 +404,7 @@ void PcbMinimapItem::setPrecise(bool precise) {
 void PcbMinimapItem::setRoi(const QRectF& roi) {
   if (roi_ == roi) return;
   roi_ = roi;
+  canvas_dirty_ = true;
   emit changed();
   update();
 }
@@ -392,6 +412,7 @@ void PcbMinimapItem::setRoi(const QRectF& roi) {
 void PcbMinimapItem::setBorderColor(const QColor& color) {
   if (border_color_ == color) return;
   border_color_ = color;
+  canvas_dirty_ = true;
   emit changed();
   update();
 }
@@ -399,6 +420,7 @@ void PcbMinimapItem::setBorderColor(const QColor& color) {
 void PcbMinimapItem::setBackgroundColor(const QColor& color) {
   if (background_color_ == color) return;
   background_color_ = color;
+  canvas_dirty_ = true;
   emit changed();
   update();
 }
@@ -422,34 +444,42 @@ QSGNode* PcbMinimapItem::updatePaintNode(QSGNode* oldNode,
     return nullptr;
   }
   const qreal dpr = std::max<qreal>(1.0, win->effectiveDevicePixelRatio());
-  QImage canvas(QSize(qRound(sz.width() * dpr), qRound(sz.height() * dpr)),
-                QImage::Format_ARGB32_Premultiplied);
-  canvas.setDevicePixelRatio(dpr);
-  canvas.fill(background_color_);
-
-  QPainter painter(&canvas);
-  painter.setRenderHints(QPainter::Antialiasing |
-                         QPainter::SmoothPixmapTransform);
-  const QImage& source = DecodeCachedPcbFace(face_asset_, face_size_);
-  if (!source.isNull()) {
-    const QRectF board(QPointF{}, source.size());
-    const QTransform map = BoardTransform(sz, board);
-    painter.drawImage(map.mapRect(board), source);
-    if (has_scene_) {
-      DrawRegion(painter, map.mapRect(roi_), precise_);
-    }
-  }
-  painter.setBrush(Qt::NoBrush);
-  painter.setPen(QPen(border_color_, 1.0));
-  painter.drawRect(QRectF(0.5, 0.5, sz.width() - 1.0, sz.height() - 1.0));
-  painter.end();
-
   auto* node = static_cast<QSGSimpleTextureNode*>(oldNode);
   if (!node) {
     node = new QSGSimpleTextureNode;
     node->setOwnsTexture(true);
   }
-  node->setTexture(win->createTextureFromImage(canvas));
+  const bool need_rasterize = !oldNode || canvas_dirty_ ||
+                              last_canvas_size_ != sz ||
+                              !qFuzzyCompare(last_dpr_, dpr);
+  if (need_rasterize) {
+    QImage canvas(QSize(qRound(sz.width() * dpr), qRound(sz.height() * dpr)),
+                  QImage::Format_ARGB32_Premultiplied);
+    canvas.setDevicePixelRatio(dpr);
+    canvas.fill(background_color_);
+
+    QPainter painter(&canvas);
+    painter.setRenderHints(QPainter::Antialiasing |
+                           QPainter::SmoothPixmapTransform);
+    const QImage source = DecodeCachedPcbFace(face_asset_, face_size_);
+    if (!source.isNull()) {
+      const QRectF board(QPointF{}, source.size());
+      const QTransform map = BoardTransform(sz, board);
+      painter.drawImage(map.mapRect(board), source);
+      if (has_scene_) {
+        DrawRegion(painter, map.mapRect(roi_), precise_);
+      }
+    }
+    painter.setBrush(Qt::NoBrush);
+    painter.setPen(QPen(border_color_, 1.0));
+    painter.drawRect(QRectF(0.5, 0.5, sz.width() - 1.0, sz.height() - 1.0));
+    painter.end();
+
+    node->setTexture(win->createTextureFromImage(canvas));
+    canvas_dirty_ = false;
+    last_canvas_size_ = sz;
+    last_dpr_ = dpr;
+  }
   node->setRect(SnappedLocalRect(mapToScene(QPointF(0.0, 0.0)), sz, dpr));
   return node;
 }
