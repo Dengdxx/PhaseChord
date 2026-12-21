@@ -66,10 +66,21 @@ bool EmergencyStopRequest::request() {
 
 void EmergencyStopRequest::beginRequest() { state_.store(State::Requested); }
 
+void EmergencyStopRequest::complete(bool sent) {
+  State expected = State::Requested;
+  state_.compare_exchange_strong(expected, sent ? State::Sent : State::Failed);
+}
+
 std::optional<bool> EmergencyStopRequest::pollResult() const {
   const State current = state_.load();
   if (current == State::Requested) return std::nullopt;
   return current == State::Sent;
+}
+
+void Console::checkCancelled() const {
+  if (cancelFlag_ && cancelFlag_->load()) {
+    fail("操作已取消。");
+  }
 }
 
 void Console::checkEmergencyStop() {
@@ -179,25 +190,37 @@ std::unique_ptr<CanLink> Console::borrowCanLink(int node) {
   return std::make_unique<CanLink>(canMux_, node);
 }
 Row Console::exchange(const QString& command, int timeoutMs) {
+  const bool cleanup = command == "cfg abort";
   checkEmergencyStop();
+  if (!cleanup) {
+    checkCancelled();
+  }
   if (guiProxy_) {
-    return guiProxy_->exchange(command, timeoutMs, [this] {
+    return guiProxy_->exchange(command, timeoutMs, [this, cleanup] {
       checkEmergencyStop();
+      if (!cleanup) {
+        checkCancelled();
+      }
       checkInterrupted();
     });
   }
   if (canMux_) {
-    const bool cleanup = command == "cfg abort";
     return device::exchangeCanIsoTp(*canMux_, canEndpoint_.node, command,
                                     timeoutMs, [this, cleanup] {
                                       checkEmergencyStop();
                                       if (!cleanup) {
+                                        checkCancelled();
                                         checkInterrupted();
                                       }
                                     });
   }
   return exchangeLine(port_, command, timeoutMs, streamCallback_,
-                      [this] { checkEmergencyStop(); });
+                      [this, cleanup] {
+                        checkEmergencyStop();
+                        if (!cleanup) {
+                          checkCancelled();
+                        }
+                      });
 }
 
 static bool DrainReadyStreamLines(
@@ -1121,8 +1144,10 @@ int runCli(QStringList args, Console& console) {
 
       console.setAudioFeedbackCallback({});
       if (interrupted) {
-        (void)console.emergencyStop();
-        fail("Audio stream interrupted; emergencyStop sent");
+        const bool sent = console.emergencyStop();
+        fail(sent ? "Audio stream interrupted; emergencyStop sent"
+                  : "Audio stream interrupted; failed to send emergencyStop — "
+                    "disconnect power immediately");
       }
       if (!stallReason.isEmpty()) {
         QString details;

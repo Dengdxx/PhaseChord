@@ -210,7 +210,7 @@ class SerialSession : public QObject {
   bool refreshing_ = false;
   bool uart_stream_cleared_ = false;
   bool tone_supported_ = false;
-  bool tone_interrupted_ = false;
+  bool command_interrupted_ = false;
   bool checking_tone_identity_ = false;
   bool reading_tone_parameters_ = false;
   QJsonObject tone_parameters_;

@@ -4,6 +4,9 @@
 
 #include "device/gui_proxy.hpp"
 
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QJsonDocument>
 #include <QStringList>
@@ -90,19 +93,26 @@ bool GuiProxyServer::start(const QString& serverName) {
   stop();
   const QString name = ResolveName(serverName);
 
-  // 先探测端点是否已有活 GUI 监听，避免误删在线实例的套接字文件。
-  QLocalSocket probe;
-  probe.connectToServer(name, QIODevice::ReadWrite);
-  if (probe.waitForConnected(100)) {
-    probe.abort();
+  // 通过 OS 级文件锁独占端点名，消除探活超时误删活跃实例 socket 的 TOCTOU
+  // 竞争。
+  const QString digest = QString::fromLatin1(
+      QCryptographicHash::hash(name.toUtf8(), QCryptographicHash::Sha256)
+          .toHex());
+  const QString lockPath = QDir::temp().filePath(
+      QStringLiteral("phasechord-gui-proxy-%1.lock").arg(digest));
+  auto lock = std::make_unique<QLockFile>(lockPath);
+  lock->setStaleLockTime(0);
+  if (!lock->tryLock(0)) {
     return false;
   }
 
   QLocalServer::removeServer(name);
   server_.setSocketOptions(QLocalServer::UserAccessOption);
   if (!server_.listen(name)) {
+    lock->unlock();
     return false;
   }
+  lock_file_ = std::move(lock);
   server_name_ = name;
   return true;
 }
@@ -113,6 +123,10 @@ void GuiProxyServer::stop() {
   server_name_.clear();
   if (server_.isListening()) {
     server_.close();
+  }
+  if (lock_file_) {
+    lock_file_->unlock();
+    lock_file_.reset();
   }
   while (!queue_.isEmpty()) {
     const auto item = queue_.dequeue();
@@ -212,13 +226,16 @@ void GuiProxyServer::handleLine(QLocalSocket* client, const QByteArray& line) {
                               : !st.connected         ? QStringLiteral("none")
                               : st.is_can ? QStringLiteral("can")
                                           : QStringLiteral("serial");
-    sendJson(client, {{QStringLiteral("ok"), true},
-                      {QStringLiteral("connected"), st.connected},
-                      {QStringLiteral("transport"), transport},
-                      {QStringLiteral("target"), st.target},
-                      {QStringLiteral("can_node"), st.can_node},
-                      {QStringLiteral("busy"), st.busy},
-                      {QStringLiteral("busy_reason"), st.busy_reason}});
+    sendJson(client,
+             {{QStringLiteral("ok"), true},
+              {QStringLiteral("connected"), st.connected},
+              {QStringLiteral("transport"), transport},
+              {QStringLiteral("target"), st.target},
+              {QStringLiteral("can_node"), st.can_node},
+              {QStringLiteral("board_uid"), st.board_uid},
+              {QStringLiteral("pid"), QCoreApplication::applicationPid()},
+              {QStringLiteral("busy"), st.busy},
+              {QStringLiteral("busy_reason"), st.busy_reason}});
     return;
   }
 

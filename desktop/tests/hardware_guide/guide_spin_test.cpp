@@ -3975,6 +3975,132 @@ void TestImpedanceRenewPacingAndScopeCadence() {
   }
 }
 
+void TestSafetyEstopReprobeAndShutdown() {
+  // D4：reprobe 无法确认安全空闲或通信异常时必须进入 Uncertain。
+  {
+    guide::SpinController ctrl;
+    ctrl.setSimulatedMode(false, false);
+    ctrl.reprobe([] {
+      auto state = std::make_shared<FakeBoardState>();
+      state->pwm = 1;
+      state->state = u"current"_s;
+      return std::make_unique<FakeConsole>(state);
+    });
+    Require(WaitUntil([&] { return !ctrl.isBusy(); }, 2000),
+            "reprobe running status finishes");
+    Require(ctrl.phase() == guide::SpinPhase::Uncertain,
+            "reprobe running status transitions to Uncertain");
+  }
+  {
+    guide::SpinController ctrl;
+    ctrl.setSimulatedMode(false, false);
+    ctrl.reprobe([] {
+      auto state = std::make_shared<FakeBoardState>();
+      state->throwOnNextExchange = true;
+      state->throwOnStopConfirm = true;
+      return std::make_unique<FakeConsole>(state);
+    });
+    Require(WaitUntil([&] { return !ctrl.isBusy(); }, 2000),
+            "reprobe throwing finishes");
+    Require(ctrl.phase() == guide::SpinPhase::Uncertain,
+            "reprobe error transitions to Uncertain");
+  }
+
+  // D2：requestEmergencyStopAsync 回传真实写出结果，不得假成功。
+  {
+    struct EstopFailConsole final : public bench::Console {
+      explicit EstopFailConsole(bool ok) : ok_(ok) {}
+      bench::Row exchange(const QString& cmd, int) override {
+        if (cmd == u"status"_s) {
+          return {{u"ok"_s, true},
+                  {u"state"_s, u"fault"_s},
+                  {u"pwm"_s, 0},
+                  {u"armed"_s, 0}};
+        }
+        return {{u"ok"_s, true}};
+      }
+      bool emergencyStop() override { return ok_; }
+      bool ok_;
+    };
+
+    guide::SpinController ctrl;
+    ctrl.setSimulatedMode(false, false);
+    bool doneCalled = false;
+    bool gotSent = true;
+    ctrl.requestEmergencyStopAsync(
+        [&](bool sent, const QString&) {
+          doneCalled = true;
+          gotSent = sent;
+        },
+        [] { return std::make_unique<EstopFailConsole>(false); });
+    Require(WaitUntil([&] { return doneCalled && !ctrl.isBusy(); }, 2000),
+            "async estop failure finishes");
+    Require(!gotSent && ctrl.phase() == guide::SpinPhase::Uncertain,
+            "async estop failure reports false and enters Uncertain");
+
+    doneCalled = false;
+    gotSent = false;
+    ctrl.requestEmergencyStopAsync(
+        [&](bool sent, const QString&) {
+          doneCalled = true;
+          gotSent = sent;
+        },
+        [] { return std::make_unique<EstopFailConsole>(true); });
+    Require(WaitUntil([&] { return doneCalled && !ctrl.isBusy(); }, 2000),
+            "async estop success finishes");
+    Require(gotSent && ctrl.phase() == guide::SpinPhase::Fault,
+            "async estop success reports true and confirms Fault");
+  }
+
+  // D1：SpinController 析构时阻塞的短任务经协作取消正常退出。
+  {
+    std::atomic_bool entered{false};
+    std::atomic_bool exitedCleanly{false};
+    struct BlockingReadConsole final : public bench::Console {
+      BlockingReadConsole(std::atomic_bool& enteredFlag,
+                          std::atomic_bool& exitedFlag)
+          : entered_(enteredFlag), exited_(exitedFlag) {}
+      ~BlockingReadConsole() override { exited_.store(true); }
+      bench::Row exchange(const QString& cmd, int) override {
+        entered_.store(true);
+        QElapsedTimer timer;
+        timer.start();
+        while (timer.elapsed() < 5000) {
+          // 触发基类 checkEmergencyStop / checkCancelled。
+          try {
+            bench::Console::exchange(cmd, 50);
+          } catch (const std::runtime_error& e) {
+            if (QString::fromUtf8(e.what()).contains(u"取消"_s) ||
+                QString::fromUtf8(e.what()).contains(u"急停"_s)) {
+              throw;
+            }
+          }
+          QThread::msleep(10);
+        }
+        return {{u"ok"_s, true}, {u"value"_s, 1.0}};
+      }
+      bool emergencyStop() override { return true; }
+      std::atomic_bool& entered_;
+      std::atomic_bool& exited_;
+    };
+
+    {
+      guide::SpinController ctrl;
+      ctrl.setSimulatedMode(false, false);
+      ctrl.readParameters(
+          [&] {
+            return std::make_unique<BlockingReadConsole>(entered,
+                                                         exitedCleanly);
+          },
+          {u"bus_voltage_v"_s});
+      Require(WaitUntil([&] { return entered.load(); }, 2000),
+              "blocking readParameters started");
+    }
+    Require(exitedCleanly.load(),
+            "SpinController destructor cancels worker cooperatively");
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -4029,5 +4155,6 @@ int main(int argc, char** argv) {
   TestRefCurveMetricsResetOnLiveFfToggle();
   TestScopeHeaderOfflineRefFreezeAndClear();
   TestImpedanceRenewPacingAndScopeCadence();
+  TestSafetyEstopReprobeAndShutdown();
   return 0;
 }

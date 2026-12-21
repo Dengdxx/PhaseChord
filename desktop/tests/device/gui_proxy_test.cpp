@@ -651,6 +651,80 @@ void TestWorkerCanEmergencyStop(bool reject) {
               "worker CAN emergency-stop result must match actual write"));
 }
 
+void TestProxyLockAndStatusIdentity(const QString& serverName) {
+  device::GuiProxyBackend backend;
+  backend.status = [] {
+    device::GuiProxyStatus st;
+    st.connected = true;
+    st.transport = QStringLiteral("serial");
+    st.target = QStringLiteral("fake-port");
+    st.board_uid = QStringLiteral("UID-TEST-1234");
+    return st;
+  };
+  device::GuiProxyServer first(backend);
+  Require(first.start(serverName), QStringLiteral("first server must start"));
+  device::GuiProxyServer second(backend);
+  Require(!second.start(serverName),
+          QStringLiteral("second server on same name must fail"));
+  // 通过后台线程发请求，让主线程 GuiProxyServer 正常泵事件循环应答。
+  const int rc = RunWhilePumpingEvents([&] {
+    device::GuiProxyClient client;
+    client.connectToGui(serverName);
+    QLocalSocket raw;
+    raw.connectToServer(serverName, QIODevice::ReadWrite);
+    Require(raw.waitForConnected(1000), QStringLiteral("raw status connect"));
+    raw.write("{\"v\":1,\"op\":\"status\"}\n");
+    raw.flush();
+    Require(raw.waitForReadyRead(1000), QStringLiteral("raw status reply"));
+    const auto doc = QJsonDocument::fromJson(raw.readLine().trimmed());
+    const auto obj = doc.object();
+    Require(obj.value(QStringLiteral("ok")).toBool(),
+            QStringLiteral("status reply ok"));
+    Require(obj.value(QStringLiteral("board_uid")).toString() ==
+                QStringLiteral("UID-TEST-1234"),
+            QStringLiteral("status reply carries board_uid"));
+    Require(obj.value(QStringLiteral("pid")).toInteger() ==
+                QCoreApplication::applicationPid(),
+            QStringLiteral("status reply carries pid"));
+    return 0;
+  });
+  Require(rc == 0, QStringLiteral("proxy status identity check failed"));
+  first.stop();
+  // 释放锁后新实例可重新监听同名端点。
+  Require(second.start(serverName),
+          QStringLiteral("server can start after previous stops"));
+  second.stop();
+}
+
+void TestSerialSessionRawCommandInterruptedByEstop() {
+  auto board = std::make_shared<LoopbackCanBoard>(1);
+  SerialSession session;
+  session.select(SerialSession::Source::Can);
+  Require(session.openCanTransport(board, 1),
+          QStringLiteral("open loopback CAN session"));
+  bool finished = false;
+  bool gotOk = true;
+  QString gotError;
+  QObject::connect(&session, &SerialSession::rawCommandFinished, &session,
+                   [&](bool ok, const QJsonObject&, const QString& err) {
+                     finished = true;
+                     gotOk = ok;
+                     gotError = err;
+                   });
+  Require(session.sendRawCommand(QStringLiteral("status"), 1000),
+          QStringLiteral("sendRawCommand accepted"));
+  Require(session.sendEmergencyStop(),
+          QStringLiteral("sendEmergencyStop succeeds on loopback CAN"));
+  QElapsedTimer timer;
+  timer.start();
+  while (!finished && timer.elapsed() < 1500) {
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+  }
+  Require(finished && !gotOk && gotError.contains(QStringLiteral("急停")),
+          QStringLiteral(
+              "in-flight Raw command must fail as interrupted after estop"));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -659,6 +733,8 @@ int main(int argc, char** argv) {
   try {
     TestWorkerCanEmergencyStop(false);
     TestWorkerCanEmergencyStop(true);
+    TestProxyLockAndStatusIdentity(QStringLiteral("phasechord-lock-") + pid);
+    TestSerialSessionRawCommandInterruptedByEstop();
     TestInterruptedRequestStream(QStringLiteral("phasechord-interrupt-") + pid,
                                  false, false);
     TestInterruptedRequestStream(QStringLiteral("phasechord-timeout-") + pid,

@@ -10,12 +10,14 @@
 #include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QLockFile>
 #include <QObject>
 #include <QPointer>
 #include <QQueue>
 #include <QString>
 #include <cstdint>
 #include <functional>
+#include <memory>
 
 namespace device {
 
@@ -29,6 +31,7 @@ struct GuiProxyStatus {
   QString transport;
   QString target;
   int can_node = 0;
+  QString board_uid;
   bool busy = false;
   QString busy_reason;
 };
@@ -89,6 +92,7 @@ class GuiProxyServer final : public QObject {
 
   GuiProxyBackend backend_;
   QLocalServer server_;
+  std::unique_ptr<QLockFile> lock_file_;
   QString server_name_;
   QHash<QLocalSocket*, QByteArray> rx_buffers_;
   QQueue<PendingExchange> queue_;

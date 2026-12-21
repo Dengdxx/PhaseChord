@@ -485,17 +485,57 @@ struct SpinController::Impl {
   ~Impl() { shutdownWorker(); }
 
   void shutdownWorker() {
+    shutdownRequested.store(true);
     stopRequested.store(true);
     estopRequested.store(true);
-    if (worker) {
-      worker->wait(3000);
-      if (worker->isRunning()) {
-        worker->terminate();
-        worker->wait(1000);
+    QThread* thread = nullptr;
+    std::shared_ptr<bench::EmergencyStopRequest> estop;
+    std::shared_ptr<std::atomic_bool> cancel;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      thread = worker;
+      estop = activeEstop;
+      cancel = activeCancel;
+    }
+    if (estop) {
+      estop->beginRequest();
+    }
+    if (cancel) {
+      cancel->store(true);
+    }
+    if (thread) {
+      // 协作退出后同步回收线程，禁止调用 terminate() 跳过安全停机与对象析构。
+      thread->wait();
+      std::lock_guard<std::mutex> lock(mutex);
+      if (worker == thread) {
+        worker = nullptr;
+        activeEstop.reset();
+        activeCancel.reset();
       }
-      worker = nullptr;
     }
     simTimer.stop();
+  }
+
+  std::shared_ptr<bench::EmergencyStopRequest> currentEstop() const {
+    std::lock_guard<std::mutex> lock(mutex);
+    return activeEstop;
+  }
+
+  std::shared_ptr<std::atomic_bool> currentCancel() const {
+    std::lock_guard<std::mutex> lock(mutex);
+    return activeCancel;
+  }
+
+  static void attachShortTaskControls(
+      bench::Console& console,
+      const std::shared_ptr<bench::EmergencyStopRequest>& estop,
+      const std::shared_ptr<std::atomic_bool>& cancel) {
+    if (estop) {
+      console.setEmergencyStopRequest(estop);
+    }
+    if (cancel) {
+      console.setCancelFlag(cancel);
+    }
   }
 
   void setPhase(SpinPhase next, const QString& detail = {}) {
@@ -562,20 +602,37 @@ struct SpinController::Impl {
     return target;
   }
 
-  bool startWorker(std::function<void()> body) {
+  bool startWorker(
+      std::function<void(std::shared_ptr<bench::EmergencyStopRequest>,
+                         std::shared_ptr<std::atomic_bool>)>
+          body) {
     if (worker != nullptr) {
       emit q->operationFailed(u"上一项控制操作尚未结束，请稍候。"_s);
       return false;
     }
+    shutdownRequested.store(false);
     stopRequested.store(false);
     estopRequested.store(false);
+    auto estop = std::make_shared<bench::EmergencyStopRequest>();
+    auto cancel = std::make_shared<std::atomic_bool>(false);
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      activeEstop = estop;
+      activeCancel = cancel;
+    }
     setActive(true);
-    auto* thread = QThread::create(std::move(body));
+    auto* thread = QThread::create(
+        [fn = std::move(body), estop, cancel] { fn(estop, cancel); });
     thread->setParent(q);
     worker = thread;
     QObject::connect(thread, &QThread::finished, q, [this, thread] {
-      if (worker == thread) {
-        worker = nullptr;
+      {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (worker == thread) {
+          worker = nullptr;
+          activeEstop.reset();
+          activeCancel.reset();
+        }
       }
       thread->deleteLater();
       setActive(false);
@@ -1031,7 +1088,8 @@ struct SpinController::Impl {
   }
 
   void runRealSpin(const SpinTarget& initialTarget,
-                   const ConsoleFactory& factory) {
+                   const ConsoleFactory& factory,
+                   const std::shared_ptr<bench::EmergencyStopRequest>& estop) {
     std::unique_ptr<bench::Console> console;
     bool armedOrRunning = false;
     bool uncertain = false;
@@ -1074,6 +1132,9 @@ struct SpinController::Impl {
     try {
       if (!factory) bench::fail(u"缺少串口或 CAN 连接句柄。"_s);
       console = factory();
+      if (estop) {
+        console->setEmergencyStopRequest(estop);
+      }
       const auto info = console->exchange(u"info"_s, kIdleCommandTimeoutMs);
       if (!info.value(u"ok"_s).toBool()) {
         bench::fail(FormatCommandError(u"读取固件信息失败"_s, info));
@@ -1713,18 +1774,26 @@ struct SpinController::Impl {
       }
 
       if (estopRequested.load()) {
-        const bool sent = TryEmergencyStop(console.get());
-        if (sent && ConfirmStopped(*console, kStopConfirmDeadlineMs,
-                                   [&](const bench::Row& st) {
-                                     publishStatus(st, {}, hbCount, 0, 1,
-                                                   snapshotTarget());
-                                   })) {
+        const auto existing =
+            (estop && !estop->isIdle()) ? estop->pollResult() : std::nullopt;
+        const bool sent =
+            existing.has_value() ? *existing : TryEmergencyStop(console.get());
+        if (estop && !existing.has_value()) {
+          estop->complete(sent);
+        }
+        if (sent && !shutdownRequested.load() &&
+            ConfirmStopped(
+                *console, kStopConfirmDeadlineMs, [&](const bench::Row& st) {
+                  publishStatus(st, {}, hbCount, 0, 1, snapshotTarget());
+                })) {
           finalPhase = SpinPhase::Fault;
           finalMessage = u"已急停，PWM 已关断"_s;
         } else {
           uncertain = true;
           finalPhase = SpinPhase::Uncertain;
-          finalMessage = u"急停后未能确认关桥，请独立断电后重新核对状态。"_s;
+          finalMessage =
+              sent ? u"急停后未能确认关桥，请独立断电后重新核对状态。"_s
+                   : u"急停命令未能确认写出，请立即独立断电检查。"_s;
         }
       } else if (armedOrRunning) {
         QMetaObject::invokeMethod(
@@ -1788,21 +1857,40 @@ struct SpinController::Impl {
       stopStreamBestEffort();
     } catch (const std::exception& error) {
       hadError = true;
-      if (armedOrRunning) {
-        TryEmergencyStop(console.get());
+      const auto existing =
+          (estop && !estop->isIdle()) ? estop->pollResult() : std::nullopt;
+      if (armedOrRunning || estopRequested.load()) {
+        const bool sent =
+            existing.has_value() ? *existing : TryEmergencyStop(console.get());
+        if (estop && !existing.has_value()) {
+          estop->complete(sent);
+        }
         uncertain = true;
         finalPhase = SpinPhase::Uncertain;
-        finalMessage = u"通信异常：%1（已尝试急停，状态未知）"_s.arg(
-            QString::fromUtf8(error.what()));
+        finalMessage =
+            sent
+                ? u"通信异常：%1（已尝试急停，状态未知）"_s.arg(
+                      QString::fromUtf8(error.what()))
+                : u"通信异常：%1（急停未能确认写出，请立即独立断电检查）"_s.arg(
+                      QString::fromUtf8(error.what()));
       } else {
+        if (estop && !existing.has_value()) {
+          estop->complete(false);
+        }
         finalPhase = SpinPhase::Idle;
         finalMessage = QString::fromUtf8(error.what());
       }
       stopStreamBestEffort();
     }
 
+    if (estop) {
+      estop->complete(false);
+    }
     // 显式在信号回到 UI 前释放传输句柄，保证宿主可立即安全重连。
     console.reset();
+    if (shutdownRequested.load()) {
+      return;
+    }
     QMetaObject::invokeMethod(
         q,
         [this, finalPhase, finalMessage, uncertain, hadError] {
@@ -1834,7 +1922,10 @@ struct SpinController::Impl {
   bool telemetryDrainQueued = false;
 
   QThread* worker = nullptr;
+  std::shared_ptr<bench::EmergencyStopRequest> activeEstop;
+  std::shared_ptr<std::atomic_bool> activeCancel;
   bool activeEmitted = false;
+  std::atomic_bool shutdownRequested{false};
   std::atomic_bool stopRequested{false};
   std::atomic_bool estopRequested{false};
 
@@ -1988,37 +2079,47 @@ void SpinController::setPositionReference(const ConsoleFactory& factory,
     emit eventLogged(u"设置机械参考"_s, msg);
     return;
   }
-  impl_->startWorker([this, factory, turns, expectedUid] {
-    try {
-      if (!factory) bench::fail(u"缺少连接句柄。"_s);
-      auto console = factory();
-      impl_->verifyParameterDevice(*console, expectedUid);
-      const auto status = console->exchange(u"status"_s, kIdleCommandTimeoutMs);
-      if (!IsStoppedStatus(status) || status.value(u"state"_s) != u"idle"_s) {
-        bench::fail(u"请先确认设备处于健康空闲关桥态。"_s);
-      }
-      const auto reply = console->exchange(
-          u"reference %1"_s.arg(bench::decimal(turns)), kIdleCommandTimeoutMs);
-      if (!reply.value(u"ok"_s).toBool()) {
-        bench::fail(FormatCommandError(u"设置机械参考失败"_s, reply));
-      }
-      console.reset();
-      const QString msg =
-          u"机械参考已设为 %1 rev（0 rad）"_s.arg(bench::decimal(turns));
-      QMetaObject::invokeMethod(
-          this,
-          [this, msg] {
-            emit positionReferenceSet(msg);
-            emit eventLogged(u"设置机械参考"_s, msg);
-          },
-          Qt::QueuedConnection);
-    } catch (const std::exception& error) {
-      const auto msg = QString::fromUtf8(error.what());
-      QMetaObject::invokeMethod(
-          this, [this, msg] { emit operationFailed(msg); },
-          Qt::QueuedConnection);
-    }
-  });
+  impl_->startWorker(
+      [this, factory, turns, expectedUid](
+          const std::shared_ptr<bench::EmergencyStopRequest>& estop,
+          const std::shared_ptr<std::atomic_bool>& cancel) {
+        try {
+          if (!factory) bench::fail(u"缺少连接句柄。"_s);
+          auto console = factory();
+          impl_->attachShortTaskControls(*console, estop, cancel);
+          impl_->verifyParameterDevice(*console, expectedUid);
+          const auto status =
+              console->exchange(u"status"_s, kIdleCommandTimeoutMs);
+          if (!IsStoppedStatus(status) ||
+              status.value(u"state"_s) != u"idle"_s) {
+            bench::fail(u"请先确认设备处于健康空闲关桥态。"_s);
+          }
+          const auto reply =
+              console->exchange(u"reference %1"_s.arg(bench::decimal(turns)),
+                                kIdleCommandTimeoutMs);
+          if (!reply.value(u"ok"_s).toBool()) {
+            bench::fail(FormatCommandError(u"设置机械参考失败"_s, reply));
+          }
+          console.reset();
+          if (impl_->shutdownRequested.load()) return;
+          const QString msg =
+              u"机械参考已设为 %1 rev（0 rad）"_s.arg(bench::decimal(turns));
+          QMetaObject::invokeMethod(
+              this,
+              [this, msg] {
+                emit positionReferenceSet(msg);
+                emit eventLogged(u"设置机械参考"_s, msg);
+              },
+              Qt::QueuedConnection);
+        } catch (const std::exception& error) {
+          if (estop) estop->complete(false);
+          if (impl_->shutdownRequested.load()) return;
+          const auto msg = QString::fromUtf8(error.what());
+          QMetaObject::invokeMethod(
+              this, [this, msg] { emit operationFailed(msg); },
+              Qt::QueuedConnection);
+        }
+      });
 }
 
 void SpinController::triggerSimulationDisturbance(double torqueNm) {
@@ -2168,7 +2269,11 @@ void SpinController::startSpin(const SpinTarget& target,
   }
 
   impl_->startWorker(
-      [this, target, factory] { impl_->runRealSpin(target, factory); });
+      [this, target, factory](
+          const std::shared_ptr<bench::EmergencyStopRequest>& estop,
+          const std::shared_ptr<std::atomic_bool>&) {
+        impl_->runRealSpin(target, factory, estop);
+      });
 }
 
 void SpinController::stopSpin() {
@@ -2181,6 +2286,12 @@ void SpinController::stopSpin() {
 }
 
 void SpinController::emergencyStop(const ConsoleFactory& factory) {
+  requestEmergencyStopAsync({}, factory);
+}
+
+void SpinController::requestEmergencyStopAsync(
+    std::function<void(bool sent, const QString& error)> done,
+    const ConsoleFactory& factory) {
   impl_->estopRequested.store(true);
   impl_->stopRequested.store(true);
   if (impl_->simulated) {
@@ -2198,38 +2309,111 @@ void SpinController::emergencyStop(const ConsoleFactory& factory) {
     impl_->setPhase(SpinPhase::Fault, u"已急停，PWM 已关断"_s);
     emit eventLogged(u"急停"_s, u"模拟链路已急停关断 PWM"_s);
     impl_->setActive(false);
+    if (done) done(true, {});
     return;
   }
-  if (impl_->worker == nullptr && factory) {
-    impl_->startWorker([this, factory] {
-      bool faultConfirmed = false;
-      try {
-        auto console = factory();
-        const bool sent = TryEmergencyStop(console.get());
-        if (sent) {
-          faultConfirmed = ConfirmStopped(*console, kStopConfirmDeadlineMs, {});
-        }
-        console.reset();
-      } catch (...) {
-        faultConfirmed = false;
+  if (impl_->worker != nullptr) {
+    auto estop = impl_->currentEstop();
+    if (!estop) {
+      if (done) {
+        done(false, u"工作线程未绑定急停通道，请立即物理断电检查。"_s);
       }
-      QMetaObject::invokeMethod(
-          this,
-          [this, faultConfirmed] {
-            if (faultConfirmed) {
-              impl_->setPhase(SpinPhase::Fault, u"已急停，PWM 已关断"_s);
-              emit eventLogged(u"急停"_s, u"已发送急停并确认关断 PWM"_s);
-            } else {
-              impl_->setPhase(
-                  SpinPhase::Uncertain,
-                  u"急停未能确认关桥，请使用独立断电手段并重新核对状态。"_s);
-              emit operationFailed(
-                  u"急停未能确认关桥，请独立断电并重新核对。"_s);
-            }
-          },
-          Qt::QueuedConnection);
-    });
+      return;
+    }
+    estop->beginRequest();
+    if (!done) return;
+    auto elapsed = std::make_shared<QElapsedTimer>();
+    elapsed->start();
+    auto* poll = new QTimer(this);
+    QObject::connect(
+        poll, &QTimer::timeout, this,
+        [this, poll, estop, elapsed, done = std::move(done)] {
+          const auto result = estop->pollResult();
+          if (impl_->worker == nullptr || result.has_value() ||
+              elapsed->elapsed() >= 1500) {
+            poll->stop();
+            poll->deleteLater();
+            const bool sent = result.value_or(false);
+            done(sent, sent
+                           ? QString{}
+                           : u"试转线程未确认急停写出，请立即物理断电检查。"_s);
+          }
+        });
+    poll->start(5);
+    return;
   }
+  if (!factory) {
+    if (done) {
+      done(false, u"缺少急停连接句柄，请立即物理断电检查。"_s);
+    }
+    return;
+  }
+  auto donePtr =
+      std::make_shared<std::function<void(bool sent, const QString& error)>>(
+          std::move(done));
+  impl_->startWorker(
+      [this, factory, donePtr](
+          const std::shared_ptr<bench::EmergencyStopRequest>& estop,
+          const std::shared_ptr<std::atomic_bool>&) {
+        bool sent = false;
+        bool faultConfirmed = false;
+        try {
+          auto console = factory();
+          sent = TryEmergencyStop(console.get());
+          if (estop) estop->complete(sent);
+          if (sent && !impl_->shutdownRequested.load()) {
+            faultConfirmed =
+                ConfirmStopped(*console, kStopConfirmDeadlineMs, {});
+          }
+          console.reset();
+        } catch (...) {
+          if (estop) estop->complete(sent);
+          faultConfirmed = false;
+        }
+        if (impl_->shutdownRequested.load()) return;
+        QMetaObject::invokeMethod(
+            this,
+            [this, sent, faultConfirmed, donePtr] {
+              if (faultConfirmed) {
+                impl_->setPhase(SpinPhase::Fault, u"已急停，PWM 已关断"_s);
+                emit eventLogged(u"急停"_s, u"已发送急停并确认关断 PWM"_s);
+              } else {
+                impl_->setPhase(
+                    SpinPhase::Uncertain,
+                    u"急停未能确认关桥，请使用独立断电手段并重新核对状态。"_s);
+                emit operationFailed(
+                    u"急停未能确认关桥，请独立断电并重新核对。"_s);
+              }
+              if (*donePtr) {
+                (*donePtr)(
+                    sent,
+                    sent ? QString{}
+                         : u"急停命令未能确认写出，请立即物理断电检查。"_s);
+              }
+            },
+            Qt::QueuedConnection);
+      });
+}
+
+bool SpinController::requestEmergencyStopSync(QString* error) {
+  impl_->estopRequested.store(true);
+  impl_->stopRequested.store(true);
+  if (impl_->simulated) {
+    requestEmergencyStopAsync({});
+    return true;
+  }
+  auto estop = impl_->currentEstop();
+  if (impl_->worker == nullptr || !estop) {
+    if (error) {
+      *error = u"试转线程未确认急停写出，请立即物理断电检查。"_s;
+    }
+    return false;
+  }
+  const bool sent = estop->request();
+  if (!sent && error) {
+    *error = u"试转线程未确认急停写出，请立即物理断电检查。"_s;
+  }
+  return sent;
 }
 
 void SpinController::clearFault(const ConsoleFactory& factory,
@@ -2241,60 +2425,69 @@ void SpinController::clearFault(const ConsoleFactory& factory,
     emit eventLogged(u"清除故障"_s, u"已恢复待机"_s);
     return;
   }
-  impl_->startWorker([this, factory, expectedUid] {
-    try {
-      if (!factory) bench::fail(u"缺少连接句柄。"_s);
-      auto console = factory();
-      if (!expectedUid.isEmpty()) {
-        const auto info = console->exchange("info", kIdleCommandTimeoutMs);
-        if (info["ok"] != true || info["board_uid"] != expectedUid)
-          bench::fail(u"板卡身份已变化，请重新读取设备状态。"_s);
-      }
-      const auto stopped = [](const QJsonObject& st) {
-        const auto off = [&](const QString& k) {
-          return st[k] == 0 || st[k] == false;
-        };
-        return IsStoppedStatus(st) && off("pwm") && off("armed") &&
-               off("zero_active");
-      };
-      const auto before = console->exchange("status", kIdleCommandTimeoutMs);
-      if (!stopped(before)) bench::fail(u"请先确认设备已关桥且校零结束。"_s);
-      const bool fault = before["state"] == "fault" ||
-                         bench::flag(before, "fault") ||
-                         bench::flag(before, "board_fault");
-      const bool acknowledged =
-          !fault ||
-          console->exchange(u"clear"_s, kIdleCommandTimeoutMs)["ok"] == true;
-      const auto st = console->exchange(u"status"_s, kIdleCommandTimeoutMs);
-      if (!acknowledged || !stopped(st) || st["state"] != "idle" ||
-          st["fault"] != 0 || st["board_fault"] != 0)
-        bench::fail(u"未确认清除故障，请先排除故障源。 "_s +
-                    bench::faultDescriptions(st).join(u" · "_s));
-      QJsonObject ram;
-      QString message = u"故障已清除，已确认空闲关桥。"_s;
-      if (!expectedUid.isEmpty()) {
+  impl_->startWorker(
+      [this, factory, expectedUid](
+          const std::shared_ptr<bench::EmergencyStopRequest>& estop,
+          const std::shared_ptr<std::atomic_bool>& cancel) {
         try {
-          ram = bench::readConfigurationSnapshot(*console, expectedUid, {});
-        } catch (const std::exception& e) {
-          message += u" RAM 读回失败："_s + QString::fromUtf8(e.what());
+          if (!factory) bench::fail(u"缺少连接句柄。"_s);
+          auto console = factory();
+          impl_->attachShortTaskControls(*console, estop, cancel);
+          if (!expectedUid.isEmpty()) {
+            const auto info = console->exchange("info", kIdleCommandTimeoutMs);
+            if (info["ok"] != true || info["board_uid"] != expectedUid)
+              bench::fail(u"板卡身份已变化，请重新读取设备状态。"_s);
+          }
+          const auto stopped = [](const QJsonObject& st) {
+            const auto off = [&](const QString& k) {
+              return st[k] == 0 || st[k] == false;
+            };
+            return IsStoppedStatus(st) && off("pwm") && off("armed") &&
+                   off("zero_active");
+          };
+          const auto before =
+              console->exchange("status", kIdleCommandTimeoutMs);
+          if (!stopped(before))
+            bench::fail(u"请先确认设备已关桥且校零结束。"_s);
+          const bool fault = before["state"] == "fault" ||
+                             bench::flag(before, "fault") ||
+                             bench::flag(before, "board_fault");
+          const bool acknowledged =
+              !fault || console->exchange(u"clear"_s,
+                                          kIdleCommandTimeoutMs)["ok"] == true;
+          const auto st = console->exchange(u"status"_s, kIdleCommandTimeoutMs);
+          if (!acknowledged || !stopped(st) || st["state"] != "idle" ||
+              st["fault"] != 0 || st["board_fault"] != 0)
+            bench::fail(u"未确认清除故障，请先排除故障源。 "_s +
+                        bench::faultDescriptions(st).join(u" · "_s));
+          QJsonObject ram;
+          QString message = u"故障已清除，已确认空闲关桥。"_s;
+          if (!expectedUid.isEmpty()) {
+            try {
+              ram = bench::readConfigurationSnapshot(*console, expectedUid, {});
+            } catch (const std::exception& e) {
+              message += u" RAM 读回失败："_s + QString::fromUtf8(e.what());
+            }
+          }
+          console.reset();
+          if (impl_->shutdownRequested.load()) return;
+          QMetaObject::invokeMethod(
+              this,
+              [this, message, ram] {
+                impl_->setPhase(SpinPhase::Idle);
+                emit faultCleared(message, ram);
+                emit eventLogged(u"清除故障"_s, message);
+              },
+              Qt::QueuedConnection);
+        } catch (const std::exception& error) {
+          if (estop) estop->complete(false);
+          if (impl_->shutdownRequested.load()) return;
+          const auto msg = QString::fromUtf8(error.what());
+          QMetaObject::invokeMethod(
+              this, [this, msg] { emit operationFailed(msg); },
+              Qt::QueuedConnection);
         }
-      }
-      console.reset();
-      QMetaObject::invokeMethod(
-          this,
-          [this, message, ram] {
-            impl_->setPhase(SpinPhase::Idle);
-            emit faultCleared(message, ram);
-            emit eventLogged(u"清除故障"_s, message);
-          },
-          Qt::QueuedConnection);
-    } catch (const std::exception& error) {
-      const auto msg = QString::fromUtf8(error.what());
-      QMetaObject::invokeMethod(
-          this, [this, msg] { emit operationFailed(msg); },
-          Qt::QueuedConnection);
-    }
-  });
+      });
 }
 
 void SpinController::reprobe(const ConsoleFactory& factory) {
@@ -2304,38 +2497,52 @@ void SpinController::reprobe(const ConsoleFactory& factory) {
     emit eventLogged(u"读取设备状态"_s, u"模拟设备已确认待机"_s);
     return;
   }
-  impl_->startWorker([this, factory] {
-    try {
-      if (!factory) bench::fail(u"缺少连接句柄。"_s);
-      auto console = factory();
-      const auto st = console->exchange(u"status"_s, kIdleCommandTimeoutMs);
-      console.reset();
-      const bool safeIdle =
-          IsStoppedStatus(st) && st.value(u"state"_s) == u"idle"_s;
-      const bool faultLatched =
-          st.value(u"state"_s) == u"fault"_s && IsStoppedStatus(st);
-      QMetaObject::invokeMethod(
-          this,
-          [this, safeIdle, faultLatched] {
-            if (safeIdle) {
-              impl_->setPhase(SpinPhase::Idle);
-              emit eventLogged(u"状态已核对"_s,
-                               u"确认设备处于健康空闲关桥态"_s);
-            } else if (faultLatched) {
-              impl_->setPhase(SpinPhase::Fault,
-                              u"已关桥并锁存故障，请排查后清除故障"_s);
-            } else {
-              emit operationFailed(u"未能确认安全关桥空闲，请独立断电。"_s);
-            }
-          },
-          Qt::QueuedConnection);
-    } catch (const std::exception& error) {
-      const auto msg = QString::fromUtf8(error.what());
-      QMetaObject::invokeMethod(
-          this, [this, msg] { emit operationFailed(msg); },
-          Qt::QueuedConnection);
-    }
-  });
+  impl_->startWorker(
+      [this, factory](const std::shared_ptr<bench::EmergencyStopRequest>& estop,
+                      const std::shared_ptr<std::atomic_bool>& cancel) {
+        try {
+          if (!factory) bench::fail(u"缺少连接句柄。"_s);
+          auto console = factory();
+          impl_->attachShortTaskControls(*console, estop, cancel);
+          const auto st = console->exchange(u"status"_s, kIdleCommandTimeoutMs);
+          console.reset();
+          if (impl_->shutdownRequested.load()) return;
+          const bool safeIdle =
+              IsStoppedStatus(st) && st.value(u"state"_s) == u"idle"_s;
+          const bool faultLatched =
+              st.value(u"state"_s) == u"fault"_s && IsStoppedStatus(st);
+          QMetaObject::invokeMethod(
+              this,
+              [this, safeIdle, faultLatched] {
+                if (safeIdle) {
+                  impl_->setPhase(SpinPhase::Idle);
+                  emit eventLogged(u"状态已核对"_s,
+                                   u"确认设备处于健康空闲关桥态"_s);
+                } else if (faultLatched) {
+                  impl_->setPhase(SpinPhase::Fault,
+                                  u"已关桥并锁存故障，请排查后清除故障"_s);
+                } else {
+                  const QString msg = u"未能确认安全关桥空闲，请独立断电。"_s;
+                  impl_->setPhase(SpinPhase::Uncertain, msg);
+                  emit operationFailed(msg);
+                }
+              },
+              Qt::QueuedConnection);
+        } catch (const std::exception& error) {
+          if (estop) estop->complete(false);
+          if (impl_->shutdownRequested.load()) return;
+          const auto msg = QString::fromUtf8(error.what());
+          QMetaObject::invokeMethod(
+              this,
+              [this, msg] {
+                impl_->setPhase(
+                    SpinPhase::Uncertain,
+                    u"核对设备状态失败：%1（请独立断电并重新核对）"_s.arg(msg));
+                emit operationFailed(msg);
+              },
+              Qt::QueuedConnection);
+        }
+      });
 }
 
 void SpinController::readParameters(const ConsoleFactory& factory,
@@ -2354,34 +2561,44 @@ void SpinController::readParameters(const ConsoleFactory& factory,
     emit parametersLoaded(subset);
     return;
   }
-  impl_->startWorker([this, factory, keys, expectedUid] {
-    try {
-      if (!factory) bench::fail(u"缺少连接句柄。"_s);
-      auto console = factory();
-      impl_->verifyParameterDevice(*console, expectedUid);
-      QJsonObject loaded;
-      for (const auto& key : keys) {
-        const auto reply =
-            console->exchange(u"get "_s + key, kIdleCommandTimeoutMs);
-        if (reply.value(u"ok"_s).toBool() && reply.contains(u"value"_s)) {
-          loaded.insert(key, reply.value(u"value"_s));
+  impl_->startWorker(
+      [this, factory, keys, expectedUid](
+          const std::shared_ptr<bench::EmergencyStopRequest>& estop,
+          const std::shared_ptr<std::atomic_bool>& cancel) {
+        try {
+          if (!factory) bench::fail(u"缺少连接句柄。"_s);
+          auto console = factory();
+          impl_->attachShortTaskControls(*console, estop, cancel);
+          impl_->verifyParameterDevice(*console, expectedUid);
+          QJsonObject loaded;
+          for (const auto& key : keys) {
+            if (cancel->load() || impl_->shutdownRequested.load()) {
+              bench::fail(u"操作已取消。"_s);
+            }
+            const auto reply =
+                console->exchange(u"get "_s + key, kIdleCommandTimeoutMs);
+            if (reply.value(u"ok"_s).toBool() && reply.contains(u"value"_s)) {
+              loaded.insert(key, reply.value(u"value"_s));
+            }
+          }
+          console.reset();
+          if (impl_->shutdownRequested.load()) return;
+          QMetaObject::invokeMethod(
+              this,
+              [this, loaded] {
+                setSimulatedParameters(loaded);
+                emit parametersLoaded(loaded);
+              },
+              Qt::QueuedConnection);
+        } catch (const std::exception& error) {
+          if (estop) estop->complete(false);
+          if (impl_->shutdownRequested.load()) return;
+          const auto msg = QString::fromUtf8(error.what());
+          QMetaObject::invokeMethod(
+              this, [this, msg] { emit operationFailed(msg); },
+              Qt::QueuedConnection);
         }
-      }
-      console.reset();
-      QMetaObject::invokeMethod(
-          this,
-          [this, loaded] {
-            setSimulatedParameters(loaded);
-            emit parametersLoaded(loaded);
-          },
-          Qt::QueuedConnection);
-    } catch (const std::exception& error) {
-      const auto msg = QString::fromUtf8(error.what());
-      QMetaObject::invokeMethod(
-          this, [this, msg] { emit operationFailed(msg); },
-          Qt::QueuedConnection);
-    }
-  });
+      });
 }
 
 void SpinController::writeParameters(const ConsoleFactory& factory,
@@ -2429,79 +2646,94 @@ void SpinController::writeParameters(const ConsoleFactory& factory,
     return;
   }
 
-  impl_->startWorker([this, factory, values, expectedUid] {
-    QJsonObject readbacks;
-    bool attemptedWrite = false;
-    try {
-      if (!factory) bench::fail(u"缺少连接句柄。"_s);
-      auto console = factory();
-      impl_->verifyParameterDevice(*console, expectedUid);
-      const auto status = console->exchange(u"status"_s, kIdleCommandTimeoutMs);
-      if (!IsStoppedStatus(status) || status.value(u"state"_s) != u"idle"_s) {
-        bench::fail(u"仅允许在停机空闲且关桥态写入 RAM 参数。"_s);
-      }
+  impl_->startWorker(
+      [this, factory, values, expectedUid](
+          const std::shared_ptr<bench::EmergencyStopRequest>& estop,
+          const std::shared_ptr<std::atomic_bool>& cancel) {
+        QJsonObject readbacks;
+        bool attemptedWrite = false;
+        try {
+          if (!factory) bench::fail(u"缺少连接句柄。"_s);
+          auto console = factory();
+          impl_->attachShortTaskControls(*console, estop, cancel);
+          impl_->verifyParameterDevice(*console, expectedUid);
+          const auto status =
+              console->exchange(u"status"_s, kIdleCommandTimeoutMs);
+          if (!IsStoppedStatus(status) ||
+              status.value(u"state"_s) != u"idle"_s) {
+            bench::fail(u"仅允许在停机空闲且关桥态写入 RAM 参数。"_s);
+          }
 
-      const QStringList order =
-          guide::orderParameterWrites(values, [&](const QString& key) {
-            return bench::value(
+          const QStringList order =
+              guide::orderParameterWrites(values, [&](const QString& key) {
+                if (cancel->load() || impl_->shutdownRequested.load()) {
+                  bench::fail(u"操作已取消。"_s);
+                }
+                return bench::value(
+                    console->exchange(u"get "_s + key, kIdleCommandTimeoutMs),
+                    u"value"_s);
+              });
+
+          for (const auto& key : order) {
+            if (cancel->load() || impl_->shutdownRequested.load()) {
+              bench::fail(u"操作已取消。"_s);
+            }
+            const double req = values.value(key).toDouble();
+            const auto dec = bench::decimal(req);
+            attemptedWrite = true;
+            const auto setReply = console->exchange(
+                u"set %1 %2"_s.arg(key, dec), kIdleCommandTimeoutMs);
+            if (!setReply.value(u"ok"_s).toBool()) {
+              bench::fail(u"写入 RAM 被拒绝：%1"_s.arg(key));
+            }
+            const double actual = bench::value(
                 console->exchange(u"get "_s + key, kIdleCommandTimeoutMs),
                 u"value"_s);
-          });
-
-      for (const auto& key : order) {
-        const double req = values.value(key).toDouble();
-        const auto dec = bench::decimal(req);
-        attemptedWrite = true;
-        const auto setReply = console->exchange(u"set %1 %2"_s.arg(key, dec),
-                                                kIdleCommandTimeoutMs);
-        if (!setReply.value(u"ok"_s).toBool()) {
-          bench::fail(u"写入 RAM 被拒绝：%1"_s.arg(key));
-        }
-        const double actual = bench::value(
-            console->exchange(u"get "_s + key, kIdleCommandTimeoutMs),
-            u"value"_s);
-        if (!bench::sameRamValue(actual, dec.toDouble())) {
-          bench::fail(u"RAM 写后读回不匹配：%1"_s.arg(key));
-        }
-        readbacks.insert(key, actual);
-      }
-      console.reset();
-      QMetaObject::invokeMethod(
-          this,
-          [this, readbacks] {
-            QJsonObject merged = impl_->simParameters;
-            for (auto it = readbacks.begin(); it != readbacks.end(); ++it) {
-              merged.insert(it.key(), it.value());
+            if (!bench::sameRamValue(actual, dec.toDouble())) {
+              bench::fail(u"RAM 写后读回不匹配：%1"_s.arg(key));
             }
-            setSimulatedParameters(merged);
-            emit parametersWritten(
-                readbacks,
-                u"已写入并读回校验 %1 项 RAM 参数"_s.arg(readbacks.size()));
-            emit eventLogged(
-                u"写入 RAM"_s,
-                u"实机 %1 项参数已写后读回核对"_s.arg(readbacks.size()));
-          },
-          Qt::QueuedConnection);
-    } catch (const std::exception& error) {
-      auto msg = QString::fromUtf8(error.what());
-      if (attemptedWrite)
-        msg += u"；部分参数可能已生效，请重新读取 RAM 核对。"_s;
-      QMetaObject::invokeMethod(
-          this,
-          [this, msg, readbacks, attemptedWrite] {
-            if (!readbacks.isEmpty()) {
-              QJsonObject merged = impl_->simParameters;
-              for (auto it = readbacks.begin(); it != readbacks.end(); ++it)
-                merged.insert(it.key(), it.value());
-              setSimulatedParameters(merged);
-              emit parametersLoaded(readbacks);
-            }
-            emit parameterWriteFailed(msg, attemptedWrite);
-            emit operationFailed(msg);
-          },
-          Qt::QueuedConnection);
-    }
-  });
+            readbacks.insert(key, actual);
+          }
+          console.reset();
+          if (impl_->shutdownRequested.load()) return;
+          QMetaObject::invokeMethod(
+              this,
+              [this, readbacks] {
+                QJsonObject merged = impl_->simParameters;
+                for (auto it = readbacks.begin(); it != readbacks.end(); ++it) {
+                  merged.insert(it.key(), it.value());
+                }
+                setSimulatedParameters(merged);
+                emit parametersWritten(
+                    readbacks,
+                    u"已写入并读回校验 %1 项 RAM 参数"_s.arg(readbacks.size()));
+                emit eventLogged(
+                    u"写入 RAM"_s,
+                    u"实机 %1 项参数已写后读回核对"_s.arg(readbacks.size()));
+              },
+              Qt::QueuedConnection);
+        } catch (const std::exception& error) {
+          if (estop) estop->complete(false);
+          if (impl_->shutdownRequested.load()) return;
+          auto msg = QString::fromUtf8(error.what());
+          if (attemptedWrite)
+            msg += u"；部分参数可能已生效，请重新读取 RAM 核对。"_s;
+          QMetaObject::invokeMethod(
+              this,
+              [this, msg, readbacks, attemptedWrite] {
+                if (!readbacks.isEmpty()) {
+                  QJsonObject merged = impl_->simParameters;
+                  for (auto it = readbacks.begin(); it != readbacks.end(); ++it)
+                    merged.insert(it.key(), it.value());
+                  setSimulatedParameters(merged);
+                  emit parametersLoaded(readbacks);
+                }
+                emit parameterWriteFailed(msg, attemptedWrite);
+                emit operationFailed(msg);
+              },
+              Qt::QueuedConnection);
+        }
+      });
 }
 
 void SpinController::saveToFlash(const ConsoleFactory& factory,
@@ -2520,10 +2752,14 @@ void SpinController::saveToFlash(const ConsoleFactory& factory,
                      u"模拟 RAM 整份配置已保存到模拟 Flash"_s);
     return;
   }
-  impl_->startWorker([this, factory, expectedUid] {
+  impl_->startWorker([this, factory, expectedUid](
+                         const std::shared_ptr<bench::EmergencyStopRequest>&
+                             estop,
+                         const std::shared_ptr<std::atomic_bool>& cancel) {
     try {
       if (!factory) bench::fail(u"缺少连接句柄。"_s);
       auto console = factory();
+      impl_->attachShortTaskControls(*console, estop, cancel);
       if (!expectedUid.isEmpty()) {
         const auto info = console->exchange(u"info"_s, kIdleCommandTimeoutMs);
         if (!info.value(u"ok"_s).toBool() ||
@@ -2549,6 +2785,7 @@ void SpinController::saveToFlash(const ConsoleFactory& factory,
         bench::fail(u"保存后未能确认空闲关桥状态，请重新读取设备状态。"_s);
       }
       console.reset();
+      if (impl_->shutdownRequested.load()) return;
       QMetaObject::invokeMethod(
           this,
           [this, saved] {
@@ -2559,6 +2796,8 @@ void SpinController::saveToFlash(const ConsoleFactory& factory,
           },
           Qt::QueuedConnection);
     } catch (const std::exception& error) {
+      if (estop) estop->complete(false);
+      if (impl_->shutdownRequested.load()) return;
       const auto msg = QString::fromUtf8(error.what());
       QMetaObject::invokeMethod(
           this, [this, msg] { emit operationFailed(msg); },

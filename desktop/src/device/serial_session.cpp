@@ -398,7 +398,7 @@ bool SerialSession::startCommand(Command kind, const QString& command,
     return false;
   }
   command_ = kind;
-  tone_interrupted_ = false;
+  command_interrupted_ = false;
   command_timeout_ms_ = std::clamp(timeoutMs, 100, 10000);
   pending_ = {command};
   const auto generation = generation_;
@@ -413,7 +413,7 @@ bool SerialSession::startCommand(Command kind, const QString& command,
 void SerialSession::finishCommand(bool ok, const QJsonObject& reply,
                                   const QString& error) {
   const auto kind = std::exchange(command_, Command::None);
-  const bool interrupted = std::exchange(tone_interrupted_, false);
+  const bool interrupted = std::exchange(command_interrupted_, false);
   const auto generation = generation_;
   timeout_.stop();
   awaiting_.clear();
@@ -431,8 +431,10 @@ void SerialSession::finishCommand(bool ok, const QJsonObject& reply,
       emit toneCommandFinished(ok, reply, error);
     }
   } else {
-    if (generation != generation_) {
-      emit rawCommandFinished(false, {}, u"设备连接已更改。"_s);
+    if (interrupted || generation != generation_) {
+      emit rawCommandFinished(
+          false, {},
+          interrupted ? u"命令已被急停打断。"_s : u"设备连接已更改。"_s);
     } else {
       emit rawCommandFinished(ok, reply, error);
     }
@@ -440,9 +442,9 @@ void SerialSession::finishCommand(bool ok, const QJsonObject& reply,
 }
 
 bool SerialSession::sendEmergencyStop() {
-  // 急停应答可能先于正在等待的命令应答；静音请求发出后，余下的应答不能确认音频启动。
-  if (command_ == Command::Tone) {
-    tone_interrupted_ = true;
+  // 急停应答可能先于正在等待的命令应答；标记在途命令被打断，避免将急停回执错当原命令应答。
+  if (command_ == Command::Tone || command_ == Command::Raw) {
+    command_interrupted_ = true;
   }
   if (IsSimulated(source_)) {
     setSimulatedEmergencyStop(true);
@@ -453,8 +455,12 @@ bool SerialSession::sendEmergencyStop() {
       return false;
     }
     const qint64 written = port_.write("\nestop\n");
+    if (written != 7) {
+      return false;
+    }
     port_.flush();
-    return written == 7;
+    return (!port_.bytesToWrite() || port_.waitForBytesWritten(100)) &&
+           !port_.bytesToWrite();
   }
   if (source_ == Source::Can) {
     if (!can_transport_ || !can_transport_->isOpen() ||

@@ -239,8 +239,14 @@ int main(int argc, char** argv) {
   window->show();
 
   if (!is_screenshot) {
-    QTimer::singleShot(0, &workbench,
-                       [&workbench] { workbench.startGuiProxy(); });
+    QTimer::singleShot(0, &workbench, [&workbench] {
+      if (!workbench.startGuiProxy()) {
+        std::fputs(
+            "Warning: default GUI proxy endpoint is already in use; "
+            "--via-gui will not attach to this instance.\n",
+            stderr);
+      }
+    });
   } else {
     const QString out_path = parser.value(screenshot);
     auto captured = std::make_shared<bool>(false);

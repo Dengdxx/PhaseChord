@@ -96,9 +96,13 @@ class EmergencyStopRequest {
   bool request();
   /** 异步发起急停请求而不阻塞当前线程；由 pollResult() 查询写出状态。 */
   void beginRequest();
+  /** 仅当请求仍处于等待态时记录写出结果；用于工作线程急停收尾回传。 */
+  void complete(bool sent);
   /** 返回最近一次急停请求的非阻塞结果；仍在等待 worker 处理时返回
    * std::nullopt。 */
   std::optional<bool> pollResult() const;
+  /** 返回当前是否尚未发起外部急停请求（Idle 态）。 */
+  bool isIdle() const { return state_.load() == State::Idle; }
 
  private:
   friend class Console;
@@ -151,13 +155,24 @@ class Console {
   virtual bool writeRawFrames(const QList<QByteArray>& frames);
   /** 注册或清空固件 @ 音频水位反馈回调。 */
   virtual void setAudioFeedbackCallback(AudioFeedbackCallback callback);
+  /** 注册或清空跨线程急停请求句柄；须在设备线程启动 I/O 前或空闲时调用。 */
+  void setEmergencyStopRequest(std::shared_ptr<EmergencyStopRequest> request) {
+    emergencyStopRequest_ = std::move(request);
+  }
+  /** 注册或清空协作取消标志；置位后阻塞中的 exchange 会在轮询间隔内抛异常退出。
+   */
+  void setCancelFlag(std::shared_ptr<std::atomic_bool> cancel) {
+    cancelFlag_ = std::move(cancel);
+  }
   /** 消费并等待最多 waitMs 毫秒以接收 @ 音频水位帧。 */
   virtual void pumpAudioFeedback(int waitMs);
 
  private:
   void checkEmergencyStop();
+  void checkCancelled() const;
 
   std::shared_ptr<EmergencyStopRequest> emergencyStopRequest_;
+  std::shared_ptr<std::atomic_bool> cancelFlag_;
   QSerialPort port_;
   std::shared_ptr<device::CanMux> canMux_;
   device::CanEndpoint canEndpoint_;

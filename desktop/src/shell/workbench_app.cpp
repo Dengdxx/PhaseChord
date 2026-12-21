@@ -1060,6 +1060,8 @@ bool WorkbenchApp::startGuiProxy(const QString& serverName) {
       };
   auto server = std::make_unique<device::GuiProxyServer>(std::move(backend));
   if (!server->start(serverName)) {
+    showFeedback(
+        u"默认 GUI 代理端点已被另一实例占用，--via-gui 不会连接到当前窗口。"_s);
     return false;
   }
   gui_proxy_ = std::move(server);
@@ -1579,6 +1581,7 @@ void WorkbenchApp::readRam(const QString& path) {
         try {
           if (real) {
             bench::Console console(emergency);
+            console.setCancelFlag(cancel);
             openTarget(console, target);
             const auto state = console.exchange("status");
             if (state["ok"] != true || state["state"] != "idle") {
@@ -1799,6 +1802,7 @@ device::GuiProxyStatus WorkbenchApp::proxyStatus() const {
     st.transport = is_can ? u"can"_s : u"serial"_s;
     st.target = target_label();
     st.can_node = is_can ? currentCanEndpoint().node : 0;
+    st.board_uid = device_uid_;
     st.busy = true;
     st.busy_reason = u"GUI 正在执行电机试转，请等待试转停止后再发命令。"_s;
     return st;
@@ -1809,6 +1813,7 @@ device::GuiProxyStatus WorkbenchApp::proxyStatus() const {
     st.transport = is_can ? u"can"_s : u"serial"_s;
     st.target = target_label();
     st.can_node = is_can ? currentCanEndpoint().node : 0;
+    st.board_uid = device_uid_;
     st.busy = true;
     st.busy_reason = u"GUI 正在执行调试任务，请等待任务完成后再发命令。"_s;
     return st;
@@ -1823,6 +1828,7 @@ device::GuiProxyStatus WorkbenchApp::proxyStatus() const {
   st.transport = is_can ? u"can"_s : u"serial"_s;
   st.target = session_.targetDisplayName();
   st.can_node = session_.canNode();
+  st.board_uid = device_uid_;
   if (tone_output_locked_) {
     st.busy = true;
     st.busy_reason = u"电机音频正在输出或等待静音核对。"_s;
@@ -1863,6 +1869,23 @@ void WorkbenchApp::triggerProxyEmergencyStopAsync(
     std::function<void(bool ok, const QString& error)> done) {
   if (!done) return;
   if (!worker_) {
+    if (spin_active_) {
+      const auto src = session_.source();
+      if (src != SerialSession::Source::Serial &&
+          src != SerialSession::Source::Can) {
+        done(false, u"GUI 当前处于模拟模式，无法对实板发送急停。"_s);
+        return;
+      }
+      spin_controller_.requestEmergencyStopAsync(
+          [this, done = std::move(done)](bool sent, const QString& err) {
+            if (sent) {
+              proxy_state_dirty_ = true;
+              spin_ram_synced_ = false;
+            }
+            done(sent, err);
+          });
+      return;
+    }
     QString err;
     const bool ok = triggerProxyEmergencyStop(&err);
     done(ok, err);
@@ -1916,8 +1939,12 @@ bool WorkbenchApp::triggerProxyEmergencyStop(QString* error) {
     return false;
   }
   if (spin_active_) {
-    spin_controller_.emergencyStop();
-    return true;
+    const bool sent = spin_controller_.requestEmergencyStopSync(error);
+    if (sent) {
+      proxy_state_dirty_ = true;
+      spin_ram_synced_ = false;
+    }
+    return sent;
   }
   if (worker_) {
     const bool sent =
