@@ -88,7 +88,8 @@ set(mcu_source_dir "${CMAKE_CURRENT_SOURCE_DIR}/../phasechord/src")
 set_source_files_properties("${mcu_source_dir}/communication/isotp.c" PROPERTIES LANGUAGE CXX)
 set_source_files_properties("${mcu_source_dir}/communication/audio_stream_wire.c" PROPERTIES LANGUAGE CXX)
 add_library(bench_cli STATIC
-    src/cli/cli.cpp src/cli/data.cpp src/cli/mechanics.cpp
+    src/cli/cli.cpp src/cli/cli_commands.hpp src/cli/cli_commands.cpp
+    src/cli/data.cpp src/cli/mechanics.cpp
     src/cli/config.cpp src/cli/experiment.cpp src/cli/stages.cpp src/cli/can_link.cpp
     src/audio/audio_processor.hpp src/audio/audio_processor.cpp
     src/device/can_transport.hpp src/device/can_transport.cpp
