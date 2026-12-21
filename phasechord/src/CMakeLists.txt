@@ -16,6 +16,8 @@ add_library(phasechord_control STATIC
   motor/position_estimator.cpp
   motor/servo.cpp
   motor/calibration.cpp
+  motor/calibration_refine.cpp
+  motor/calibration_cogging.cpp
   board/control_profile.c
   board/control_history.c
   board/crash_record.c)
