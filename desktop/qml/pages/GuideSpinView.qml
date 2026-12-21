@@ -1723,15 +1723,13 @@ Item {
                             theme: root.theme
                             text: "转轴无卡阻，可随时断电"
                             enabled: root.viewModel.confirmEnabled
-                            checked: root.viewModel.confirmChecked
                             onToggled: root.viewModel.setConfirmChecked(checked)
 
-                            Connections {
-                                target: root.viewModel
-                                function onStateChanged(): void {
-                                    if (confirmCheck.checked !== root.viewModel.confirmChecked)
-                                        confirmCheck.checked = root.viewModel.confirmChecked
-                                }
+                            Binding {
+                                target: confirmCheck
+                                property: "checked"
+                                value: root.viewModel.confirmChecked
+                                restoreMode: Binding.RestoreNone
                             }
                         }
 
@@ -1913,16 +1911,15 @@ Item {
                                         suffix: "Hz"
                                         accessibleName: "遥测推流频率"
                                         enabled: root.viewModel.canEditStreamRate
-                                        value: root.viewModel.streamRateHz
                                         onValueEdited: function(v: double): void {
                                             root.viewModel.setStreamRateHz(Math.round(v))
                                         }
 
-                                        Connections {
-                                            target: root.viewModel
-                                            function onStateChanged(): void {
-                                                streamRateSpin.value = root.viewModel.streamRateHz
-                                            }
+                                        Binding {
+                                            target: streamRateSpin
+                                            property: "value"
+                                            value: root.viewModel.streamRateHz
+                                            restoreMode: Binding.RestoreNone
                                         }
                                     }
                                 }

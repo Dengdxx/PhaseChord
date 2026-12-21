@@ -407,14 +407,12 @@ Item {
                                         theme: root.theme
                                         Accessible.name: "音频通道"
                                         model: root.viewModel.channelOptions
-                                        currentIndex: root.viewModel.selectedChannelIndex
                                         onActivated: function(idx: int): void { root.viewModel.selectedChannelIndex = idx }
-                                        Connections {
-                                            target: root.viewModel
-                                            function onStateChanged(): void {
-                                                if (channelCombo.currentIndex !== root.viewModel.selectedChannelIndex)
-                                                    channelCombo.currentIndex = root.viewModel.selectedChannelIndex
-                                            }
+                                        Binding {
+                                            target: channelCombo
+                                            property: "currentIndex"
+                                            value: root.viewModel.selectedChannelIndex
+                                            restoreMode: Binding.RestoreNone
                                         }
                                     }
 
@@ -424,15 +422,13 @@ Item {
                                         Layout.fillWidth: true
                                         accessibleName: "音频频率"
                                         unitText: "Hz"
-                                        text: root.viewModel.frequencyText
                                         invalid: root.viewModel.freqInvalid
                                         onTextEdited: function(t: string): void { root.viewModel.frequencyText = t }
-                                        Connections {
-                                            target: root.viewModel
-                                            function onStateChanged(): void {
-                                                if (freqField.text !== root.viewModel.frequencyText)
-                                                    freqField.text = root.viewModel.frequencyText
-                                            }
+                                        Binding {
+                                            target: freqField
+                                            property: "text"
+                                            value: root.viewModel.frequencyText
+                                            restoreMode: Binding.RestoreNone
                                         }
                                     }
 
@@ -442,15 +438,13 @@ Item {
                                         Layout.fillWidth: true
                                         accessibleName: "音频幅值"
                                         unitText: "V"
-                                        text: root.viewModel.amplitudeText
                                         invalid: root.viewModel.ampInvalid
                                         onTextEdited: function(t: string): void { root.viewModel.amplitudeText = t }
-                                        Connections {
-                                            target: root.viewModel
-                                            function onStateChanged(): void {
-                                                if (ampField.text !== root.viewModel.amplitudeText)
-                                                    ampField.text = root.viewModel.amplitudeText
-                                            }
+                                        Binding {
+                                            target: ampField
+                                            property: "text"
+                                            value: root.viewModel.amplitudeText
+                                            restoreMode: Binding.RestoreNone
                                         }
                                     }
 
@@ -460,15 +454,13 @@ Item {
                                         Layout.fillWidth: true
                                         accessibleName: "音频时长"
                                         unitText: "ms"
-                                        text: root.viewModel.durationText
                                         invalid: root.viewModel.durInvalid
                                         onTextEdited: function(t: string): void { root.viewModel.durationText = t }
-                                        Connections {
-                                            target: root.viewModel
-                                            function onStateChanged(): void {
-                                                if (durField.text !== root.viewModel.durationText)
-                                                    durField.text = root.viewModel.durationText
-                                            }
+                                        Binding {
+                                            target: durField
+                                            property: "text"
+                                            value: root.viewModel.durationText
+                                            restoreMode: Binding.RestoreNone
                                         }
                                     }
 
@@ -745,14 +737,12 @@ Item {
                                         fontFamily: "Consolas"
                                         fontSize: 13
                                         enabled: !root.viewModel.audioLocked
-                                        text: root.viewModel.audioFilePath
                                         onTextEdited: function(t: string): void { root.viewModel.audioFilePath = t }
-                                        Connections {
-                                            target: root.viewModel
-                                            function onStateChanged(): void {
-                                                if (audioFileField.text !== root.viewModel.audioFilePath)
-                                                    audioFileField.text = root.viewModel.audioFilePath
-                                            }
+                                        Binding {
+                                            target: audioFileField
+                                            property: "text"
+                                            value: root.viewModel.audioFilePath
+                                            restoreMode: Binding.RestoreNone
                                         }
                                     }
                                     PcButton {
@@ -784,15 +774,13 @@ Item {
                                         fontSize: 13
                                         enabled: !root.viewModel.audioLocked
                                         model: root.viewModel.audioRateOptions
-                                        currentIndex: root.viewModel.audioRateIndex
                                         invalid: root.viewModel.audioRateInvalid
                                         onActivated: function(idx: int): void { root.viewModel.audioRateIndex = idx }
-                                        Connections {
-                                            target: root.viewModel
-                                            function onStateChanged(): void {
-                                                if (audioRateCombo.currentIndex !== root.viewModel.audioRateIndex)
-                                                    audioRateCombo.currentIndex = root.viewModel.audioRateIndex
-                                            }
+                                        Binding {
+                                            target: audioRateCombo
+                                            property: "currentIndex"
+                                            value: root.viewModel.audioRateIndex
+                                            restoreMode: Binding.RestoreNone
                                         }
                                     }
 
@@ -805,15 +793,13 @@ Item {
                                         fontSize: 13
                                         enabled: !root.viewModel.audioLocked
                                         model: root.viewModel.audioCodecOptions
-                                        currentIndex: root.viewModel.audioCodecIndex
                                         invalid: root.viewModel.audioCodecInvalid
                                         onActivated: function(idx: int): void { root.viewModel.audioCodecIndex = idx }
-                                        Connections {
-                                            target: root.viewModel
-                                            function onStateChanged(): void {
-                                                if (audioCodecCombo.currentIndex !== root.viewModel.audioCodecIndex)
-                                                    audioCodecCombo.currentIndex = root.viewModel.audioCodecIndex
-                                            }
+                                        Binding {
+                                            target: audioCodecCombo
+                                            property: "currentIndex"
+                                            value: root.viewModel.audioCodecIndex
+                                            restoreMode: Binding.RestoreNone
                                         }
                                     }
 
@@ -826,14 +812,12 @@ Item {
                                         fontSize: 13
                                         enabled: !root.viewModel.audioLocked
                                         model: root.viewModel.audioAxisOptions
-                                        currentIndex: root.viewModel.audioAxisIndex
                                         onActivated: function(idx: int): void { root.viewModel.audioAxisIndex = idx }
-                                        Connections {
-                                            target: root.viewModel
-                                            function onStateChanged(): void {
-                                                if (audioAxisCombo.currentIndex !== root.viewModel.audioAxisIndex)
-                                                    audioAxisCombo.currentIndex = root.viewModel.audioAxisIndex
-                                            }
+                                        Binding {
+                                            target: audioAxisCombo
+                                            property: "currentIndex"
+                                            value: root.viewModel.audioAxisIndex
+                                            restoreMode: Binding.RestoreNone
                                         }
                                     }
 
@@ -848,15 +832,13 @@ Item {
                                         accessibleName: "音频流幅值"
                                         unitText: "V"
                                         enabled: !root.viewModel.audioLocked
-                                        text: root.viewModel.audioVoltsText
                                         invalid: root.viewModel.audioVoltsInvalid
                                         onTextEdited: function(t: string): void { root.viewModel.audioVoltsText = t }
-                                        Connections {
-                                            target: root.viewModel
-                                            function onStateChanged(): void {
-                                                if (audioVoltsField.text !== root.viewModel.audioVoltsText)
-                                                    audioVoltsField.text = root.viewModel.audioVoltsText
-                                            }
+                                        Binding {
+                                            target: audioVoltsField
+                                            property: "text"
+                                            value: root.viewModel.audioVoltsText
+                                            restoreMode: Binding.RestoreNone
                                         }
                                     }
 
@@ -867,15 +849,13 @@ Item {
                                         accessibleName: "音频流最低估计频率"
                                         unitText: "Hz"
                                         enabled: !root.viewModel.audioLocked
-                                        text: root.viewModel.audioMinHzText
                                         invalid: root.viewModel.audioMinHzInvalid
                                         onTextEdited: function(t: string): void { root.viewModel.audioMinHzText = t }
-                                        Connections {
-                                            target: root.viewModel
-                                            function onStateChanged(): void {
-                                                if (audioMinHzField.text !== root.viewModel.audioMinHzText)
-                                                    audioMinHzField.text = root.viewModel.audioMinHzText
-                                            }
+                                        Binding {
+                                            target: audioMinHzField
+                                            property: "text"
+                                            value: root.viewModel.audioMinHzText
+                                            restoreMode: Binding.RestoreNone
                                         }
                                     }
 

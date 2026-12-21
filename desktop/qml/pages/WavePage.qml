@@ -254,14 +254,12 @@ Item {
                 Layout.maximumWidth: 300
                 enabled: root.viewModel.actionOptions.length > 0
                 model: root.viewModel.actionOptions
-                currentIndex: root.viewModel.actionIndex
                 onActivated: function(idx: int): void { root.viewModel.setActionIndex(idx) }
-                Connections {
-                    target: root.viewModel
-                    function onStateChanged(): void {
-                        if (actionCombo.currentIndex !== root.viewModel.actionIndex)
-                            actionCombo.currentIndex = root.viewModel.actionIndex
-                    }
+                Binding {
+                    target: actionCombo
+                    property: "currentIndex"
+                    value: root.viewModel.actionIndex
+                    restoreMode: Binding.RestoreNone
                 }
                 T.ToolTip.visible: actionHover.hovered && root.viewModel.actionTooltip.length > 0
                 T.ToolTip.text: root.viewModel.actionTooltip
@@ -279,14 +277,12 @@ Item {
                 from: 0; to: 10000; stepSize: 0.1; decimals: 6
                 suffix: intervalSpin.value === 0 ? "自动" : "ms"
                 accessibleName: "采样间隔"
-                value: root.viewModel.sampleIntervalMs
                 onValueEdited: function(v: real): void { root.viewModel.sampleIntervalMs = v }
-                Connections {
-                    target: root.viewModel
-                    function onStateChanged(): void {
-                        if (intervalSpin.value !== root.viewModel.sampleIntervalMs)
-                            intervalSpin.value = root.viewModel.sampleIntervalMs
-                    }
+                Binding {
+                    target: intervalSpin
+                    property: "value"
+                    value: root.viewModel.sampleIntervalMs
+                    restoreMode: Binding.RestoreNone
                 }
             }
 
@@ -311,14 +307,12 @@ Item {
                 Accessible.name: "横轴"
                 Layout.preferredWidth: 140
                 model: root.viewModel.xAxisOptions
-                currentIndex: root.viewModel.xAxisIndex
                 onActivated: function(idx: int): void { root.viewModel.xAxisIndex = idx }
-                Connections {
-                    target: root.viewModel
-                    function onStateChanged(): void {
-                        if (xAxisCombo.currentIndex !== root.viewModel.xAxisIndex)
-                            xAxisCombo.currentIndex = root.viewModel.xAxisIndex
-                    }
+                Binding {
+                    target: xAxisCombo
+                    property: "currentIndex"
+                    value: root.viewModel.xAxisIndex
+                    restoreMode: Binding.RestoreNone
                 }
             }
 
@@ -339,14 +333,12 @@ Item {
                 Accessible.name: "分析"
                 Layout.preferredWidth: 112
                 model: root.viewModel.analysisModeOptions
-                currentIndex: root.viewModel.analysisModeIndex
                 onActivated: function(idx: int): void { root.viewModel.analysisModeIndex = idx }
-                Connections {
-                    target: root.viewModel
-                    function onStateChanged(): void {
-                        if (analysisCombo.currentIndex !== root.viewModel.analysisModeIndex)
-                            analysisCombo.currentIndex = root.viewModel.analysisModeIndex
-                    }
+                Binding {
+                    target: analysisCombo
+                    property: "currentIndex"
+                    value: root.viewModel.analysisModeIndex
+                    restoreMode: Binding.RestoreNone
                 }
             }
 
@@ -356,14 +348,12 @@ Item {
                 visible: root.viewModel.showAnalysisPlot
                 theme: root.theme
                 text: "同时显示主图"
-                checked: root.viewModel.showPrimary
                 onToggled: root.viewModel.showPrimary = checked
-                Connections {
-                    target: root.viewModel
-                    function onStateChanged(): void {
-                        if (showPrimaryChk.checked !== root.viewModel.showPrimary)
-                            showPrimaryChk.checked = root.viewModel.showPrimary
-                    }
+                Binding {
+                    target: showPrimaryChk
+                    property: "checked"
+                    value: root.viewModel.showPrimary
+                    restoreMode: Binding.RestoreNone
                 }
             }
 
@@ -419,14 +409,13 @@ Item {
                     to: Math.max(0, root.viewModel.historyMax)
                     stepSize: 10
                     enabled: root.viewModel.historyMax > 0
-                    value: root.viewModel.historyValue
                     onMoved: root.viewModel.scrubHistory(Math.round(value))
-                    Connections {
-                        target: root.viewModel
-                        function onLiveHistoryChanged(): void {
-                            if (!historySlider.pressed && Math.round(historySlider.value) !== root.viewModel.historyValue)
-                                historySlider.value = root.viewModel.historyValue
-                        }
+                    Binding {
+                        target: historySlider
+                        property: "value"
+                        value: root.viewModel.historyValue
+                        when: !historySlider.pressed
+                        restoreMode: Binding.RestoreNone
                     }
                 }
                 MouseArea {
@@ -453,14 +442,12 @@ Item {
                 from: 0.05; to: 100000; stepSize: 1; decimals: 2
                 suffix: "s"
                 accessibleName: "时窗"
-                value: root.viewModel.historySpanS
                 onValueEdited: function(v: real): void { root.viewModel.historySpanS = v }
-                Connections {
-                    target: root.viewModel
-                    function onLiveHistoryChanged(): void {
-                        if (historySpanSpin.value !== root.viewModel.historySpanS)
-                            historySpanSpin.value = root.viewModel.historySpanS
-                    }
+                Binding {
+                    target: historySpanSpin
+                    property: "value"
+                    value: root.viewModel.historySpanS
+                    restoreMode: Binding.RestoreNone
                 }
             }
 
@@ -780,9 +767,8 @@ Item {
                 id: lwSpin
                 theme: root.theme; Layout.fillWidth: true
                 from: 0.5; to: 6.0; stepSize: 0.1; decimals: 1; suffix: "px"
-                value: root.viewModel.lineWidth
                 onValueEdited: function(v: real): void { root.viewModel.lineWidth = v }
-                Connections { target: root.viewModel; function onStateChanged(): void { if (lwSpin.value !== root.viewModel.lineWidth) lwSpin.value = root.viewModel.lineWidth } }
+                Binding { target: lwSpin; property: "value"; value: root.viewModel.lineWidth; restoreMode: Binding.RestoreNone }
             }
 
             Text { text: "横轴小数位"; color: root.theme.panelText; font.pixelSize: 13 }
@@ -790,9 +776,8 @@ Item {
                 id: xdSpin
                 theme: root.theme; Layout.fillWidth: true
                 from: -1; to: 9; stepSize: 1; decimals: 0; suffix: xdSpin.value < 0 ? "自动" : ""
-                value: root.viewModel.xDecimals
                 onValueEdited: function(v: real): void { root.viewModel.xDecimals = Math.round(v) }
-                Connections { target: root.viewModel; function onStateChanged(): void { if (xdSpin.value !== root.viewModel.xDecimals) xdSpin.value = root.viewModel.xDecimals } }
+                Binding { target: xdSpin; property: "value"; value: root.viewModel.xDecimals; restoreMode: Binding.RestoreNone }
             }
 
             Text { text: "纵轴小数位"; color: root.theme.panelText; font.pixelSize: 13 }
@@ -800,9 +785,8 @@ Item {
                 id: ydSpin
                 theme: root.theme; Layout.fillWidth: true
                 from: -1; to: 9; stepSize: 1; decimals: 0; suffix: ydSpin.value < 0 ? "自动" : ""
-                value: root.viewModel.yDecimals
                 onValueEdited: function(v: real): void { root.viewModel.yDecimals = Math.round(v) }
-                Connections { target: root.viewModel; function onStateChanged(): void { if (ydSpin.value !== root.viewModel.yDecimals) ydSpin.value = root.viewModel.yDecimals } }
+                Binding { target: ydSpin; property: "value"; value: root.viewModel.yDecimals; restoreMode: Binding.RestoreNone }
             }
 
             Text { text: "缓存容量（点）"; color: root.theme.panelText; font.pixelSize: 13 }
@@ -811,9 +795,8 @@ Item {
                 objectName: "waveHistoryLimit"
                 theme: root.theme; Layout.fillWidth: true
                 from: 100; to: 1000000; stepSize: 1000; decimals: 0
-                value: root.viewModel.historyLimit
                 onValueEdited: function(v: real): void { root.viewModel.historyLimit = Math.round(v) }
-                Connections { target: root.viewModel; function onStateChanged(): void { if (limSpin.value !== root.viewModel.historyLimit) limSpin.value = root.viewModel.historyLimit } }
+                Binding { target: limSpin; property: "value"; value: root.viewModel.historyLimit; restoreMode: Binding.RestoreNone }
             }
         }
     }

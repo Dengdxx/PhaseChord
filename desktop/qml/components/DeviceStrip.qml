@@ -107,18 +107,15 @@ Rectangle {
                 Accessible.name: "数据来源"
                 enabled: root.app.sourceEnabled
                 model: root.app.sourceOptions
-                currentIndex: root.app.sourceIndex
                 onActivated: function(idx: int): void {
                     root.app.selectSourceIndex(idx)
                 }
 
-                Connections {
-                    target: root.app
-                    function onStateChanged(): void {
-                        if (sourceCombo.currentIndex !== root.app.sourceIndex) {
-                            sourceCombo.currentIndex = root.app.sourceIndex
-                        }
-                    }
+                Binding {
+                    target: sourceCombo
+                    property: "currentIndex"
+                    value: root.app.sourceIndex
+                    restoreMode: Binding.RestoreNone
                 }
             }
         }
@@ -146,18 +143,15 @@ Rectangle {
                 Layout.minimumWidth: 160
                 enabled: root.app.portEnabled
                 model: root.app.portOptions
-                currentIndex: root.app.portIndex
                 onActivated: function(idx: int): void {
                     root.app.selectPortIndex(idx)
                 }
 
-                Connections {
-                    target: root.app
-                    function onStateChanged(): void {
-                        if (portCombo.currentIndex !== root.app.portIndex) {
-                            portCombo.currentIndex = root.app.portIndex
-                        }
-                    }
+                Binding {
+                    target: portCombo
+                    property: "currentIndex"
+                    value: root.app.portIndex
+                    restoreMode: Binding.RestoreNone
                 }
             }
 
@@ -204,18 +198,15 @@ Rectangle {
                     Accessible.name: "CAN 后端"
                     enabled: root.app.canControlsEnabled
                     model: root.app.canBackendOptions
-                    currentIndex: root.app.canBackendIndex
                     onActivated: function(idx: int): void {
                         root.app.selectCanBackendIndex(idx)
                     }
 
-                    Connections {
-                        target: root.app
-                        function onStateChanged(): void {
-                            if (canBackendCombo.currentIndex !== root.app.canBackendIndex) {
-                                canBackendCombo.currentIndex = root.app.canBackendIndex
-                            }
-                        }
+                    Binding {
+                        target: canBackendCombo
+                        property: "currentIndex"
+                        value: root.app.canBackendIndex
+                        restoreMode: Binding.RestoreNone
                     }
                 }
             }
@@ -240,10 +231,6 @@ Rectangle {
                     width: Math.max(190, Math.min(300, root.width * 0.25))
                     enabled: root.app.canControlsEnabled
                     model: root.app.canChannelOptions
-                    currentIndex: root.app.canChannelIndex
-                    Component.onCompleted: {
-                        canChannelCombo.editText = root.app.canChannelText
-                    }
                     onActivated: function(idx: int): void {
                         root.app.selectCanChannelIndex(idx)
                     }
@@ -253,17 +240,18 @@ Rectangle {
                         }
                     }
 
-                    Connections {
-                        target: root.app
-                        function onStateChanged(): void {
-                            if (canChannelCombo.currentIndex !== root.app.canChannelIndex) {
-                                canChannelCombo.currentIndex = root.app.canChannelIndex
-                            }
-                            if (canChannelCombo.editText !== root.app.canChannelText &&
-                                !canChannelCombo.activeFocus) {
-                                canChannelCombo.editText = root.app.canChannelText
-                            }
-                        }
+                    Binding {
+                        target: canChannelCombo
+                        property: "currentIndex"
+                        value: root.app.canChannelIndex
+                        restoreMode: Binding.RestoreNone
+                    }
+                    Binding {
+                        target: canChannelCombo
+                        property: "editText"
+                        value: root.app.canChannelText
+                        when: !canChannelCombo.activeFocus
+                        restoreMode: Binding.RestoreNone
                     }
                 }
             }
@@ -314,7 +302,6 @@ Rectangle {
                     Accessible.name: "CAN 链路模式"
                     enabled: root.app.canControlsEnabled
                     model: root.app.canModeOptions
-                    currentIndex: root.app.canModeIndex
                     T.ToolTip.visible: canModeCombo.hovered
                     T.ToolTip.delay: 450
                     T.ToolTip.text: "选择链路模式，须与板卡 can_fd 参数一致：CAN FD（1M/5M，含 20B/16B 阻抗帧）或经典 CAN 2.0（1M，不支持阻抗帧）"
@@ -322,13 +309,11 @@ Rectangle {
                         root.app.selectCanModeIndex(idx)
                     }
 
-                    Connections {
-                        target: root.app
-                        function onStateChanged(): void {
-                            if (canModeCombo.currentIndex !== root.app.canModeIndex) {
-                                canModeCombo.currentIndex = root.app.canModeIndex
-                            }
-                        }
+                    Binding {
+                        target: canModeCombo
+                        property: "currentIndex"
+                        value: root.app.canModeIndex
+                        restoreMode: Binding.RestoreNone
                     }
                 }
             }

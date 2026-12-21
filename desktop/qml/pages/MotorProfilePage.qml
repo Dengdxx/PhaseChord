@@ -371,14 +371,12 @@ Item {
                                 clearable: true
                                 placeholderText: "筛选参数名 / 值 / 备注…"
                                 accessibleName: "筛选参数"
-                                text: root.viewModel.filterText
                                 onTextEdited: function(t: string): void { root.viewModel.filterText = t }
-                                Connections {
-                                    target: root.viewModel
-                                    function onStateChanged(): void {
-                                        if (filterField.text !== root.viewModel.filterText)
-                                            filterField.text = root.viewModel.filterText
-                                    }
+                                Binding {
+                                    target: filterField
+                                    property: "text"
+                                    value: root.viewModel.filterText
+                                    restoreMode: Binding.RestoreNone
                                 }
                             }
                             Text {
@@ -409,9 +407,9 @@ Item {
                                 Text { text: "档案名"; color: root.theme.mutedText; font.pixelSize: 12 }
                                 PcTextField {
                                     id: fName; objectName: "motorProfileName"; theme: root.theme; Layout.fillWidth: true
-                                    accessibleName: "档案名"; text: root.viewModel.name
+                                    accessibleName: "档案名"
                                     onTextEdited: function(t: string): void { root.viewModel.name = t }
-                                    Connections { target: root.viewModel; function onStateChanged(): void { if (fName.text !== root.viewModel.name) fName.text = root.viewModel.name } }
+                                    Binding { target: fName; property: "text"; value: root.viewModel.name; restoreMode: Binding.RestoreNone }
                                 }
                             }
                             ColumnLayout {
@@ -419,9 +417,9 @@ Item {
                                 Text { text: "厂家（可空）"; color: root.theme.mutedText; font.pixelSize: 12 }
                                 PcTextField {
                                     id: fMfg; objectName: "motorProfileManufacturer"; theme: root.theme; Layout.fillWidth: true
-                                    accessibleName: "厂家（可空）"; text: root.viewModel.manufacturer
+                                    accessibleName: "厂家（可空）"
                                     onTextEdited: function(t: string): void { root.viewModel.manufacturer = t }
-                                    Connections { target: root.viewModel; function onStateChanged(): void { if (fMfg.text !== root.viewModel.manufacturer) fMfg.text = root.viewModel.manufacturer } }
+                                    Binding { target: fMfg; property: "text"; value: root.viewModel.manufacturer; restoreMode: Binding.RestoreNone }
                                 }
                             }
                             ColumnLayout {
@@ -429,9 +427,9 @@ Item {
                                 Text { text: "型号（可空）"; color: root.theme.mutedText; font.pixelSize: 12 }
                                 PcTextField {
                                     id: fModel; objectName: "motorProfileModel"; theme: root.theme; Layout.fillWidth: true
-                                    accessibleName: "型号（可空）"; text: root.viewModel.model
+                                    accessibleName: "型号（可空）"
                                     onTextEdited: function(t: string): void { root.viewModel.model = t }
-                                    Connections { target: root.viewModel; function onStateChanged(): void { if (fModel.text !== root.viewModel.model) fModel.text = root.viewModel.model } }
+                                    Binding { target: fModel; property: "text"; value: root.viewModel.model; restoreMode: Binding.RestoreNone }
                                 }
                             }
                             ColumnLayout {
@@ -439,9 +437,9 @@ Item {
                                 Text { text: "手册版本（可空）"; color: root.theme.mutedText; font.pixelSize: 12 }
                                 PcTextField {
                                     id: fRev; objectName: "motorProfileRevision"; theme: root.theme; Layout.fillWidth: true
-                                    accessibleName: "手册版本（可空）"; text: root.viewModel.revision
+                                    accessibleName: "手册版本（可空）"
                                     onTextEdited: function(t: string): void { root.viewModel.revision = t }
-                                    Connections { target: root.viewModel; function onStateChanged(): void { if (fRev.text !== root.viewModel.revision) fRev.text = root.viewModel.revision } }
+                                    Binding { target: fRev; property: "text"; value: root.viewModel.revision; restoreMode: Binding.RestoreNone }
                                 }
                             }
                             ColumnLayout {
@@ -449,9 +447,9 @@ Item {
                                 Text { text: "手册名称 / 来源（可空）"; color: root.theme.mutedText; font.pixelSize: 12 }
                                 PcTextField {
                                     id: fSrcTitle; objectName: "motorProfileSourceTitle"; theme: root.theme; Layout.fillWidth: true
-                                    accessibleName: "手册名称 / 来源（可空）"; text: root.viewModel.sourceTitle
+                                    accessibleName: "手册名称 / 来源（可空）"
                                     onTextEdited: function(t: string): void { root.viewModel.sourceTitle = t }
-                                    Connections { target: root.viewModel; function onStateChanged(): void { if (fSrcTitle.text !== root.viewModel.sourceTitle) fSrcTitle.text = root.viewModel.sourceTitle } }
+                                    Binding { target: fSrcTitle; property: "text"; value: root.viewModel.sourceTitle; restoreMode: Binding.RestoreNone }
                                 }
                             }
                             ColumnLayout {
@@ -459,9 +457,9 @@ Item {
                                 Text { text: "本机手册路径（可空）"; color: root.theme.mutedText; font.pixelSize: 12 }
                                 PcTextField {
                                     id: fSrcPath; objectName: "motorProfileSourcePath"; theme: root.theme; Layout.fillWidth: true
-                                    accessibleName: "本机手册路径（可空）"; text: root.viewModel.sourcePath
+                                    accessibleName: "本机手册路径（可空）"
                                     onTextEdited: function(t: string): void { root.viewModel.sourcePath = t }
-                                    Connections { target: root.viewModel; function onStateChanged(): void { if (fSrcPath.text !== root.viewModel.sourcePath) fSrcPath.text = root.viewModel.sourcePath } }
+                                    Binding { target: fSrcPath; property: "text"; value: root.viewModel.sourcePath; restoreMode: Binding.RestoreNone }
                                 }
                             }
                         }
@@ -482,7 +480,6 @@ Item {
                                 T.TextArea {
                                     id: notesArea
                                     objectName: "motorProfileNotes"
-                                    text: root.viewModel.notes
                                     color: root.theme.controlText
                                     selectionColor: root.theme.selectionBackground
                                     selectedTextColor: root.theme.selectionText
@@ -493,12 +490,11 @@ Item {
                                         if (text !== root.viewModel.notes)
                                             root.viewModel.notes = text
                                     }
-                                    Connections {
-                                        target: root.viewModel
-                                        function onStateChanged(): void {
-                                            if (notesArea.text !== root.viewModel.notes)
-                                                notesArea.text = root.viewModel.notes
-                                        }
+                                    Binding {
+                                        target: notesArea
+                                        property: "text"
+                                        value: root.viewModel.notes
+                                        restoreMode: Binding.RestoreNone
                                     }
                                 }
                             }
