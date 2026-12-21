@@ -61,6 +61,7 @@ class ColorWheelItem : public QQuickItem {
 
  protected:
   QSGNode* updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) override;
+  void itemChange(ItemChange change, const ItemChangeData& value) override;
   void mousePressEvent(QMouseEvent* event) override;
   void mouseMoveEvent(QMouseEvent* event) override;
   void mouseReleaseEvent(QMouseEvent* event) override;
@@ -105,4 +106,8 @@ class ColorWheelItem : public QQuickItem {
   QSizeF disc_size_;
   qreal disc_dpr_ = 0.0;
   QColor disc_border_;
+  bool wheel_dirty_ = true;
+  QSizeF last_paint_size_;
+  qreal last_paint_dpr_ = 0.0;
+  bool last_paint_focus_ = false;
 };
