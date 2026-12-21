@@ -38,6 +38,9 @@ endforeach()
 add_executable(axis_no_audio_test
   motor/axis_no_audio_test.cpp
   ../src/motor/axis_controller.cpp
+  ../src/motor/axis_controller_audio.cpp
+  ../src/motor/axis_controller_calibration.cpp
+  ../src/motor/axis_controller_request.cpp
   ../src/motor/axis_observation.cpp
   ../src/motor/position_estimator.cpp
   ../src/motor/servo.cpp
