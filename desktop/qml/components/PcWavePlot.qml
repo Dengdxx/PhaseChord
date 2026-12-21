@@ -69,7 +69,7 @@ ColumnLayout {
                 required property int index
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.minimumHeight: root.controller.compact ? 96 : 168
+                Layout.minimumHeight: root.controller.compact ? (root.controller.trackCount >= 4 ? 72 : 96) : 168
                 spacing: 6
 
                 // 左侧 Y 轴刻度与单轴缩放区
@@ -211,6 +211,7 @@ ColumnLayout {
 
             Item {
                 id: xAxisStrip
+                objectName: "wavePlotXAxis"
                 Layout.fillWidth: true
                 implicitHeight: 20
 

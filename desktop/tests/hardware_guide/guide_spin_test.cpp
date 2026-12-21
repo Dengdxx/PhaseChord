@@ -4105,6 +4105,109 @@ void TestSafetyEstopReprobeAndShutdown() {
   }
 }
 
+void TestErrorTrackFitsInsideScopeCard() {
+  ThemeManager theme;
+  ThemeManager::setGlobalInstance(&theme);
+  GuideSpinViewModel vm;
+  {
+    QQuickView view;
+    view.setResizeMode(QQuickView::SizeRootObjectToView);
+    view.setInitialProperties({{u"viewModel"_s, QVariant::fromValue(&vm)}});
+    view.loadFromModule(u"PhaseChord"_s, u"GuideSpinView"_s);
+    Require(view.status() == QQuickView::Ready,
+            "GuideSpinView QML failed to load for "
+            "TestErrorTrackFitsInsideScopeCard");
+    view.resize(1280, 650);
+    view.show();
+    SettleEvents();
+
+    vm.setConnectionState(true, true, false, false, u"模拟"_s);
+    vm.setMode(2);
+    vm.setExcitation(2);
+    vm.showMessage(u"定时试转已完成"_s);
+    vm.setShowErrorTrack(false);
+    SettleEvents();
+    Q_UNUSED(view.grabWindow());
+    SettleEvents(2);
+
+    auto* scopeCard = Item(view, u"spinScopeCard"_s);
+    auto* wavePlotItem = Item(view, u"spinWavePlot"_s);
+    auto* scopeLegend = Item(view, u"spinScopeLegend"_s);
+    auto* metaBar = Item(view, u"spinMetaBar"_s);
+    Require(scopeCard && wavePlotItem && scopeLegend && metaBar,
+            "missing GuideSpin scope layout items");
+
+    const double height3Tracks = scopeCard->height();
+
+    vm.setShowErrorTrack(true);
+    SettleEvents();
+    Q_UNUSED(view.grabWindow());
+    SettleEvents(2);
+
+    // 宽窗下开启误差轨应保持一屏高度不膨胀。
+    Require(scopeCard->height() <= height3Tracks + 1.0,
+            "enabling error track must not expand wide scope card height");
+
+    const auto collectTracks = [&] {
+      QList<GpuWaveTrackItem*> out;
+      std::function<void(QQuickItem*)> walk = [&](QQuickItem* n) {
+        if (!n) return;
+        if (auto* tr = qobject_cast<GpuWaveTrackItem*>(n)) out.append(tr);
+        for (auto* c : n->childItems()) walk(c);
+      };
+      walk(wavePlotItem);
+      return out;
+    };
+
+    for (const QSize sz : {QSize(1280, 650), QSize(960, 650)}) {
+      view.resize(sz);
+      SettleEvents();
+      Q_UNUSED(view.grabWindow());
+      SettleEvents(2);
+
+      Require(vm.scopePlot() && vm.scopePlot()->trackCount() == 4,
+              "error track mode must expose 4 WavePlot tracks");
+      const auto trackItems = collectTracks();
+      Require(trackItems.size() == 4, "expected 4 GpuWaveTrackItem canvases");
+
+      auto* xAxis = Item(view, u"wavePlotXAxis"_s);
+      Require(xAxis != nullptr, "missing wavePlotXAxis item");
+
+      const double xAxisTop = xAxis->mapToScene(QPointF(0.0, 0.0)).y();
+      const double xAxisBottom =
+          xAxis->mapToScene(QPointF(0.0, xAxis->height())).y();
+      const double wavePlotBottom =
+          wavePlotItem->mapToScene(QPointF(0.0, wavePlotItem->height())).y();
+      const double legendTop = scopeLegend->mapToScene(QPointF(0.0, 0.0)).y();
+      const double legendBottom =
+          scopeLegend->mapToScene(QPointF(0.0, scopeLegend->height())).y();
+      const double scopeCardBottom =
+          scopeCard->mapToScene(QPointF(0.0, scopeCard->height())).y();
+      const double metaBarTop = metaBar->mapToScene(QPointF(0.0, 0.0)).y();
+
+      for (const auto* tr : trackItems) {
+        Require(tr->height() >= 48.0,
+                "4-track compact wave height must stay >= 48 px");
+        const double trackBottom =
+            tr->mapToScene(QPointF(0.0, tr->height())).y();
+        Require(trackBottom <= xAxisTop + 0.5,
+                "wave track must not overlap shared x-axis");
+      }
+
+      // 校验共享时间轴完整留在画布内，且不与底栏或下方状态条重叠。
+      Require(xAxisBottom <= wavePlotBottom + 0.5,
+              "shared x-axis must fit inside spinWavePlot");
+      Require(xAxisBottom <= legendTop + 0.5,
+              "shared x-axis must not overlap scope legend bar");
+      Require(legendBottom <= scopeCardBottom + 0.5,
+              "scope legend bar must stay inside spinScopeCard");
+      Require(scopeCardBottom <= metaBarTop + 0.5,
+              "spinScopeCard must not overlap spinMetaBar");
+    }
+  }
+  ThemeManager::setGlobalInstance(nullptr);
+}
+
 void RunPanelSuite() {
   TestIdlePreviewCoalescesEditing();
   TestLiveScopeUsesWindowAndRetainsHistory();
@@ -4120,6 +4223,7 @@ void RunPanelSuite() {
   TestPanelSafetyAndWavePlot();
   TestStyledPanelLayout();
   TestScopeHeaderOfflineRefFreezeAndClear();
+  TestErrorTrackFitsInsideScopeCard();
 }
 
 void RunProtocolSuite() {

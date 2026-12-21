@@ -229,8 +229,8 @@ PcCard {
         Item {
             Layout.fillWidth: true
             Layout.fillHeight: !root.narrow
-            Layout.minimumHeight: root.viewModel.scopePlot.compact ? 328 : Math.max(328, wavePlot.implicitHeight)
-            Layout.preferredHeight: root.viewModel.scopePlot.compact ? (root.narrow ? 340 : ((root.viewModel.showCurveMetricsBar || root.viewModel.showImpFeedbackBar) ? 372 : 412)) : Math.max(420, wavePlot.implicitHeight)
+            Layout.minimumHeight: Math.max(328, wavePlot.implicitHeight)
+            Layout.preferredHeight: root.viewModel.scopePlot.compact ? Math.max(wavePlot.implicitHeight, root.narrow ? 340 : ((root.viewModel.showCurveMetricsBar || root.viewModel.showImpFeedbackBar) ? 372 : 412)) : Math.max(420, wavePlot.implicitHeight)
 
             PcWavePlot {
                 id: wavePlot
