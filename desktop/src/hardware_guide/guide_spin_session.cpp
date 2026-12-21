@@ -23,6 +23,7 @@
 
 #include "cli/cli.hpp"
 #include "communication/stream_wire.h"
+#include "hardware_guide/guide_spin_simulator.hpp"
 #include "hardware_guide/task_execution.hpp"
 
 using namespace Qt::StringLiterals;
@@ -32,7 +33,6 @@ namespace {
 
 constexpr double kTwoPi = 2.0 * 3.14159265358979323846;
 constexpr int kSamplePeriodMs = 200;
-constexpr int kCurveSimPeriodMs = 20;
 static_assert(STREAM_DEFAULT_HZ == 200);
 constexpr int kStreamPumpMaxMs = 15;
 constexpr int kHeartbeatIntervalMs = 75;
@@ -40,7 +40,6 @@ constexpr int kRunCommandTimeoutMs = 250;
 constexpr int kIdleCommandTimeoutMs = 500;
 constexpr int kSaveCommandTimeoutMs = 5000;
 constexpr int kStopConfirmDeadlineMs = 1500;
-constexpr double kStopRampRateAs = 1.0;
 
 QJsonObject LoadReadyHints() {
   QFile file(u":/ready-hints.zh.json"_s);
@@ -472,14 +471,31 @@ const QStringList& spinManagedParameterKeys() {
 }
 
 struct SpinController::Impl {
-  explicit Impl(SpinController* owner) : q(owner) {
+  explicit Impl(SpinController* owner)
+      : q(owner),
+        simulator(owner, mutex,
+                  SpinSimulator::Callbacks{
+                      [this] { return simulated; },
+                      [this] { return phase; },
+                      [this] { return snapshotTarget(); },
+                      [this] {
+                        std::lock_guard<std::mutex> lock(mutex);
+                        return simParameters;
+                      },
+                      [this](const SpinTelemetry& tel) {
+                        publishTelemetryOnMainThread(tel);
+                      },
+                      [this](SpinPhase next, const QString& detail) {
+                        setPhase(next, detail);
+                      },
+                      [this](const QString& tag, const QString& msg) {
+                        emit q->eventLogged(tag, msg);
+                      },
+                      [this](bool next) { setActive(next); },
+                  }) {
     qRegisterMetaType<guide::SpinPhase>();
     qRegisterMetaType<guide::SpinTelemetry>();
     qRegisterMetaType<QList<guide::SpinTelemetry>>();
-    simTimer.setInterval(kSamplePeriodMs);
-    QObject::connect(&simTimer, &QTimer::timeout, q,
-                     [this] { stepSimulation(); });
-    simClock.start();
   }
 
   ~Impl() { shutdownWorker(); }
@@ -513,7 +529,7 @@ struct SpinController::Impl {
         activeCancel.reset();
       }
     }
-    simTimer.stop();
+    simulator.stopTimer();
   }
 
   std::shared_ptr<bench::EmergencyStopRequest> currentEstop() const {
@@ -654,437 +670,6 @@ struct SpinController::Impl {
           Qt::QueuedConnection);
       bench::fail(u"板卡 UID 已变化，请重新读取设备状态。"_s);
     }
-  }
-
-  void stepSimulation() {
-    if (!simulated) {
-      simTimer.stop();
-      return;
-    }
-    const auto tgt = snapshotTarget();
-    const bool simCurveRun = simActiveMode == SpinMode::Outer &&
-                             simActiveOuterLoop == SpinOuterLoop::Position &&
-                             isCurveExcitation(tgt.excitation);
-    const double dtSec = std::max(0.001, simTimer.interval() / 1000.0);
-    const double timeSec = simClock.elapsed() / 1000.0;
-    const auto& p = !simParameters.isEmpty() ? simParameters : tgt.parameters;
-    const double curLimit =
-        std::max(0.2, ParamOr(p, u"current_limit_a"_s, 1.0));
-    const double vbus = std::max(6.0, ParamOr(p, u"bus_voltage_v"_s, 12.0));
-    const double kt =
-        std::max(0.01, ParamOr(p, u"torque_constant_nm_per_a"_s, 0.1));
-
-    if (phase == SpinPhase::Running) {
-      const double stepStartSec = simElapsedSec;
-      simElapsedSec += dtSec;
-      const bool simImp = simActiveMode == SpinMode::Outer &&
-                          simActiveOuterLoop == SpinOuterLoop::Impedance;
-      simHeartbeats +=
-          simImp
-              ? std::max(
-                    1, int(std::lround(
-                           dtSec * std::clamp(tgt.impedance.renewHz, 20, 100))))
-              : std::max(1, int(std::lround(simTimer.interval() /
-                                            double(kHeartbeatIntervalMs))));
-      const int periodToggle =
-          tgt.excitation == SpinExcitation::Step &&
-                  (int(std::floor(simElapsedSec /
-                                  std::max(0.5, tgt.stepPeriodSec))) %
-                       2 ==
-                   1)
-              ? -1
-              : 1;
-      if (periodToggle != simLastStepSign) {
-        simLastStepSign = periodToggle;
-        if (tgt.mode == SpinMode::Outer && !simImp &&
-            tgt.outerCmd == SpinOuterCmd::Position) {
-          simPosGoalTurns = periodToggle > 0 ? tgt.posMoveTurns : 0.0;
-        }
-      }
-
-      SpinTelemetry tel;
-      tel.timeSec = simCurveRun ? simElapsedSec : timeSec;
-      tel.elapsedSec = simElapsedSec;
-      tel.busVoltageV = vbus - std::abs(simIq) * 0.1;
-      tel.pwmEnabled = true;
-      tel.encoderValid = true;
-      tel.heartbeatCount = simHeartbeats;
-      tel.lastHeartbeatAgoMs =
-          int((simClock.elapsed() % kHeartbeatIntervalMs) + 12);
-
-      if (simActiveMode == SpinMode::Current) {
-        tel.axisState = u"current"_s;
-        const double goal =
-            std::clamp(periodToggle * tgt.iqTargetA, -curLimit, curLimit);
-        const double slew = ParamOr(p, u"iq_slew_a_s"_s, 0.0);
-        if (slew > 0.0) {
-          const double maxDelta = slew * dtSec;
-          const double diff = goal - simIqRef;
-          simIqRef = std::abs(diff) <= maxDelta
-                         ? goal
-                         : simIqRef + std::copysign(maxDelta, diff);
-        } else {
-          simIqRef = goal;
-        }
-        tel.currentLimited =
-            std::abs(periodToggle * tgt.iqTargetA) > curLimit + 1e-4;
-        const double bwAlpha = std::clamp(
-            0.22 + ParamOr(p, u"current_bandwidth_hz"_s, 200.0) / 600.0, 0.25,
-            0.85);
-        const double ripple =
-            std::sin(simElapsedSec * 7.2) *
-            (ParamOr(p, u"deadtime_comp_v"_s, 0.0) > 0.0 ? 0.015 : 0.03);
-        simIq += (simIqRef - simIq) * bwAlpha + ripple;
-        simSpeedRps += (simIq * 24.0 - simSpeedRps) * 0.14;
-        simPosTurns += simSpeedRps * dtSec;
-        simVq = simSpeedRps * 0.095 + simIq * 0.42;
-      } else if (simActiveMode == SpinMode::OpenLoop) {
-        tel.axisState = u"open_loop"_s;
-        const double maxV = ComputeOpenLoopMaxVoltage(p);
-        const double vTarget = std::clamp(std::abs(tgt.olVoltageV), 0.0, maxV);
-        const int pp = std::max(
-            1, static_cast<int>(std::lround(ParamOr(p, u"pole_pairs"_s, 7.0))));
-        const double targetRps = ComputeOpenLoopElecHz(tgt, periodToggle) / pp;
-        const double signedV = std::copysign(
-            vTarget, targetRps == 0.0 ? double(tgt.olDir) : targetRps);
-        simIqRef = 0.0;
-        simVq += (signedV - simVq) * 0.45;
-        const double rawIq =
-            signedV * 0.38 + std::sin(simElapsedSec * 5.0) * 0.03;
-        tel.currentLimited = std::abs(rawIq) > curLimit;
-        simIq = std::clamp(rawIq, -curLimit, curLimit);
-        simSpeedRps += (targetRps - simSpeedRps) * 0.28;
-        simPosTurns += simSpeedRps * dtSec;
-        tel.speedRefRps = targetRps;
-      } else if (simActiveOuterLoop == SpinOuterLoop::Impedance) {
-        tel.axisState = u"impedance"_s;
-        SpinImpedanceTarget impCmd;
-        double disturbNm = 0.0;
-        {
-          std::lock_guard<std::mutex> lock(mutex);
-          impCmd = tgt.impedance;
-          if (simDisturbTicks > 0) {
-            disturbNm = simDisturbNm;
-            --simDisturbTicks;
-            if (simDisturbTicks == 0) simDisturbNm = 0.0;
-          }
-        }
-        const double effQRef = periodToggle * impCmd.qRefRad;
-        const double wRef = impCmd.omegaRefRadS;
-        const double kp = impCmd.kpNmPerRad;
-        const double kd = impCmd.kdNmSPerRad;
-        const double tauFf = impCmd.tauFfNm;
-        const double tMax =
-            std::max(0.01, ParamOr(p, u"torque_limit_nm"_s, 0.6));
-        const double wLimitTurns =
-            std::max(0.5, ParamOr(p, u"velocity_limit_turns_s"_s, 20.0));
-        constexpr int kImpSubSteps = 20;
-        const double subDt = dtSec / kImpSubSteps;
-        bool saturated = false;
-        double lastTorque = 0.0;
-        double lastIqRef = 0.0;
-        for (int s = 0; s < kImpSubSteps; ++s) {
-          const double qRad = simPosTurns * kTwoPi;
-          const double wRad = simSpeedRps * kTwoPi;
-          const double rawTau =
-              -kp * (qRad - effQRef) + kd * (wRef - wRad) + tauFf;
-          const double cmdTau = std::clamp(rawTau, -tMax, tMax);
-          const double iqRef = std::clamp(cmdTau / kt, -curLimit, curLimit);
-          if (std::abs(rawTau) > tMax + 1e-5 ||
-              std::abs(cmdTau / kt) > curLimit + 1e-5) {
-            saturated = true;
-          }
-          lastTorque = cmdTau;
-          lastIqRef = iqRef;
-          simIq += (iqRef - simIq) * 0.25;
-          const double netTau = simIq * kt + disturbNm - wRad * 0.0025;
-          const double nextWRad = wRad + (netTau / 0.0008) * subDt;
-          simSpeedRps =
-              std::clamp(nextWRad / kTwoPi, -wLimitTurns, wLimitTurns);
-          simPosTurns += simSpeedRps * subDt;
-        }
-        simIqRef = lastIqRef;
-        simVq = simSpeedRps * 0.095 + simIq * 0.42;
-        simRefPosTurns = effQRef / kTwoPi;
-        simRefVelRps = wRef / kTwoPi;
-        simPosGoalTurns = simRefPosTurns;
-        tel.torqueNm = std::abs(lastTorque);
-        tel.currentLimited = saturated;
-        tel.speedRefRps = simRefVelRps;
-        tel.posRefTurns = simRefPosTurns;
-        tel.posGoalTurns = simPosGoalTurns;
-        tel.isImpedance = true;
-        tel.impedance.hasReply = true;
-        tel.impedance.accepted = true;
-        tel.impedance.qValid = true;
-        tel.impedance.omegaValid = true;
-        tel.impedance.iqValid = true;
-        tel.impedance.commandTorqueNm = lastTorque;
-        const int txHz = std::clamp(impCmd.renewHz, 20, 100);
-        const int timeoutMs = std::max(
-            50, static_cast<int>(
-                    std::lround(ParamOr(p, u"command_timeout_ms"_s, 500.0))));
-        tel.impedance.watchdogRemainMs = std::max(
-            40, timeoutMs - static_cast<int>(std::lround(1000.0 / txHz)) - 4);
-      } else {
-        tel.axisState = u"position"_s;
-        const bool cascade = p.value(u"outer_loop_mode"_s).toInt() == 1;
-        const double kp =
-            ParamOr(p, cascade ? u"velocity_kp"_s : u"position_kp"_s, 1.0);
-        const double ki =
-            ParamOr(p, cascade ? u"velocity_ki"_s : u"position_ki"_s, 0.0);
-        const double kd = ParamOr(p, u"position_kd"_s, 0.05);
-        const double trajV = ParamOr(p, u"trajectory_velocity_turns_s"_s, 0.0);
-        const double trajA = ParamOr(p, u"trajectory_accel_turns_s2"_s, 0.0);
-        const double tMax =
-            std::max(0.05, ParamOr(p, u"torque_limit_nm"_s, 0.6));
-        const double velIntLimit =
-            ParamOr(p, u"velocity_integral_limit_nm"_s, 0.0);
-        const double iMax =
-            cascade ? (velIntLimit > 0.0 ? std::min(velIntLimit, tMax) : tMax)
-                    : std::max(0.0, ParamOr(p, u"position_integral_limit_nm"_s,
-                                            0.2));
-        const double hard = ParamOr(p, u"velocity_limit_turns_s"_s, 20.0);
-        const double vMax = cascade ? hard : std::max(0.2, hard);
-        const bool velMode = tgt.outerCmd == SpinOuterCmd::Velocity;
-        const bool directVelocity = cascade && velMode;
-        const double positionGain = ParamOr(p, u"cascade_position_kp"_s, 0.0);
-        const double positionSpeedLimit = cascade ? trajV : vMax;
-        const double reqVel =
-            velMode ? std::clamp(periodToggle * (tgt.velDir >= 0 ? 1 : -1) *
-                                     std::abs(tgt.velSpeedRps),
-                                 -vMax, vMax)
-                    : 0.0;
-
-        const auto curveKind = curveKindFromExcitation(tgt.excitation);
-        const double inertiaKgM2 = ParamOr(p, u"inertia_kg_m2"_s, 0.0);
-        const double frictionPos = ParamOr(p, u"friction_positive_nm"_s, 0.0);
-        const double frictionNeg = ParamOr(p, u"friction_negative_nm"_s, 0.0);
-        const double frictionBlend =
-            std::max(1e-4, ParamOr(p, u"friction_blend_turns_s"_s, 0.01));
-        const int kSubSteps =
-            curveKind ? std::max(1, int(std::lround(dtSec * 1000.0))) : 4;
-        const double subDt = dtSec / kSubSteps;
-        bool saturated =
-            !curveKind && velMode && std::abs(tgt.velSpeedRps) > vMax + 1e-4;
-        double lastTorque = 0.0;
-        double lastSpeedRef = simRefVelRps;
-        const double iqStepAlpha =
-            curveKind ? (1.0 - std::exp(-subDt / 0.004)) : 0.28;
-        for (int s = 0; s < kSubSteps; ++s) {
-          double curveAccRps2 = 0.0;
-          if (curveKind) {
-            const double subT = stepStartSec + (s + 1) * subDt;
-            const auto pt = evaluateRefCurve(*curveKind, velMode, subT,
-                                             tgt.durationSec, tgt.refCurve);
-            const double prevV = simRefVelRps;
-            simRefVelRps = pt.velRps;
-            curveAccRps2 = pt.accRps2;
-            if (!velMode) {
-              simRefPosTurns = simRefOriginTurns + pt.posTurns.value_or(0.0);
-            } else if (!directVelocity) {
-              simRefPosTurns += 0.5 * (prevV + pt.velRps) * subDt;
-            }
-            simPosGoalTurns = simRefPosTurns;
-          } else if (velMode) {
-            if (trajA > 0.0) {
-              const double prevV = simRefVelRps;
-              const double maxDv = trajA * subDt;
-              const double nextV =
-                  prevV + std::clamp(reqVel - prevV, -maxDv, maxDv);
-              simRefVelRps = nextV;
-              if (!directVelocity)
-                simRefPosTurns += 0.5 * (prevV + nextV) * subDt;
-            } else {
-              simRefVelRps = reqVel;
-              if (!directVelocity) simRefPosTurns += reqVel * subDt;
-            }
-            simPosGoalTurns = simRefPosTurns;
-          } else {
-            const double remaining = simPosGoalTurns - simRefPosTurns;
-            if (trajV > 0.0 && trajA > 0.0) {
-              const double prevV = simRefVelRps;
-              const double halfStep = 0.5 * trajA * subDt;
-              const double signedPrev = remaining < 0.0 ? -prevV : prevV;
-              const double rad = halfStep * halfStep +
-                                 2.0 * trajA * std::abs(remaining) -
-                                 trajA * subDt * signedPrev;
-              const double brake =
-                  std::max(0.0, std::sqrt(std::max(0.0, rad)) - halfStep);
-              const double goalV =
-                  std::abs(remaining) < 1e-7
-                      ? 0.0
-                      : std::copysign(std::min(trajV, brake), remaining);
-              const double maxDv = trajA * subDt;
-              double nextV = prevV + std::clamp(goalV - prevV, -maxDv, maxDv);
-              double delta = 0.5 * (prevV + nextV) * subDt;
-              if (std::abs(prevV) <= maxDv &&
-                  std::abs(remaining) <= 0.5 * trajA * subDt * subDt) {
-                delta = remaining;
-                nextV = 0.0;
-              }
-              simRefPosTurns += delta;
-              simRefVelRps = nextV;
-            } else {
-              simRefPosTurns = simPosGoalTurns;
-              simRefVelRps = 0.0;
-            }
-          }
-          const double posErr = simPosTurns - simRefPosTurns;
-          double ffScale = 1.0;
-          if (curveKind) {
-            constexpr double kFeedforwardRampS = 0.08;
-            const double targetFf = tgt.refCurve.feedforward ? 1.0 : 0.0;
-            const double step = subDt / kFeedforwardRampS;
-            if (simCurveFfScale < targetFf) {
-              simCurveFfScale = std::min(targetFf, simCurveFfScale + step);
-            } else if (simCurveFfScale > targetFf) {
-              simCurveFfScale = std::max(targetFf, simCurveFfScale - step);
-            }
-            ffScale = simCurveFfScale;
-          }
-          const double ffVel = ffScale * simRefVelRps;
-          const double velocityTarget =
-              cascade && !velMode
-                  ? std::clamp(ffVel - positionGain * posErr,
-                               -positionSpeedLimit, positionSpeedLimit)
-                  : simRefVelRps;
-          lastSpeedRef = velocityTarget;
-          const double desiredVel =
-              (!cascade && !velMode && curveKind) ? ffVel : velocityTarget;
-          const double velErr = simSpeedRps - desiredVel;
-          const double pdNm = cascade ? kp * velErr : kp * posErr + kd * velErr;
-          const double integralError = cascade ? velErr : posErr;
-          double ffNm = 0.0;
-          if (ffScale > 0.0) {
-            const double blend =
-                std::clamp(simRefVelRps / frictionBlend, -1.0, 1.0);
-            const double fric =
-                ffScale * blend * (blend >= 0.0 ? frictionPos : frictionNeg);
-            ffNm = fric + ffScale * inertiaKgM2 * kTwoPi * curveAccRps2;
-          }
-          const double nextInt = std::clamp(
-              simIntegralNm + integralError * ki * subDt, -iMax, iMax);
-          const double minT = std::max(-tMax, -curLimit * kt);
-          const double maxT = std::min(tMax, curLimit * kt);
-          const double prevT = ffNm - (pdNm + simIntegralNm);
-          const double dT =
-              std::clamp(simIntegralNm - nextInt, std::min(0.0, minT - prevT),
-                         std::max(0.0, maxT - prevT));
-          simIntegralNm -= dT;
-          const double rawT = ffNm - (pdNm + simIntegralNm);
-          const double cmdT = std::clamp(rawT, -tMax, tMax);
-          lastTorque = cmdT;
-          const double rawIq = cmdT / kt;
-          simIqRef = std::clamp(rawIq, -curLimit, curLimit);
-          if (std::abs(rawT) > tMax + 1e-4 ||
-              std::abs(rawIq) > curLimit + 1e-4) {
-            saturated = true;
-          }
-          simIq += (simIqRef - simIq) * iqStepAlpha;
-          const double drag =
-              curveKind
-                  ? (simSpeedRps * 1.1 + 0.06 * std::tanh(simSpeedRps * 8.0))
-                  : (simSpeedRps * 1.1);
-          simSpeedRps = std::clamp(simSpeedRps + (simIq * 12.0 - drag) * subDt,
-                                   -vMax, vMax);
-          simPosTurns += simSpeedRps * subDt;
-        }
-        tel.torqueNm = std::abs(lastTorque);
-        tel.currentLimited = saturated;
-        tel.speedRefRps = (cascade && !curveKind) ? lastSpeedRef : simRefVelRps;
-        if (!directVelocity) {
-          tel.posRefTurns = simRefPosTurns;
-          tel.posGoalTurns = simPosGoalTurns;
-        }
-        simVq = simSpeedRps * 0.095 + simIq * 0.42;
-      }
-
-      tel.iqA = simIq;
-      tel.iqRefA = simIqRef;
-      tel.idA = std::sin(simElapsedSec * 4.5) * 0.02;
-      tel.vqV = simVq;
-      tel.torqueNm = simActiveMode == SpinMode::Outer ? tel.torqueNm
-                                                      : std::abs(simIq) * kt;
-      tel.speedRps = simSpeedRps;
-      tel.posTurns = simPosTurns;
-      publishTelemetryOnMainThread(tel);
-
-      if (tgt.durationMode == SpinDurationMode::Timed &&
-          simElapsedSec >= std::max(0.5, tgt.durationSec)) {
-        beginSimRampStop(u"定时时间到"_s);
-      }
-      return;
-    }
-
-    if (phase == SpinPhase::Stopping) {
-      if (simActiveMode == SpinMode::OpenLoop) {
-        finishSimStop();
-        return;
-      }
-      const double stepDown = kStopRampRateAs * dtSec;
-      simIqRef = 0.0;
-      if (std::abs(simIq) <= stepDown) {
-        simIq = 0.0;
-      } else {
-        simIq -= std::copysign(stepDown, simIq);
-      }
-      simVq *= 0.65;
-      simSpeedRps *= 0.78;
-      if (std::abs(simSpeedRps) < 0.05) simSpeedRps = 0.0;
-      simPosTurns += simSpeedRps * dtSec;
-      if (simCurveRun) simElapsedSec += dtSec;
-
-      SpinTelemetry tel;
-      tel.timeSec = simCurveRun ? simElapsedSec : timeSec;
-      tel.elapsedSec = simElapsedSec;
-      tel.axisState = u"stopping"_s;
-      tel.pwmEnabled = true;
-      tel.iqA = simIq;
-      tel.iqRefA = 0.0;
-      tel.vqV = simVq;
-      tel.torqueNm = std::abs(simIq) * kt;
-      tel.speedRps = simSpeedRps;
-      tel.speedRefRps = 0.0;
-      tel.posTurns = simPosTurns;
-      tel.busVoltageV = vbus;
-      publishTelemetryOnMainThread(tel);
-
-      if (simIq == 0.0 && simStopClock.elapsed() >= 450) {
-        finishSimStop();
-      }
-    }
-  }
-
-  void beginSimRampStop(const QString& triggerReason) {
-    if (phase != SpinPhase::Running) return;
-    simStopReason = triggerReason;
-    simTimer.setInterval(kSamplePeriodMs);
-    if (simActiveMode == SpinMode::OpenLoop) {
-      finishSimStop();
-      return;
-    }
-    simStopClock.restart();
-    setPhase(SpinPhase::Stopping, u"正在降流停机…"_s);
-  }
-
-  void finishSimStop() {
-    simTimer.stop();
-    simTimer.setInterval(kSamplePeriodMs);
-    simIq = 0.0;
-    simIqRef = 0.0;
-    simVq = 0.0;
-    simSpeedRps = 0.0;
-    simRefVelRps = 0.0;
-    SpinTelemetry tel;
-    tel.timeSec = std::max(simClock.elapsed() / 1000.0, simElapsedSec);
-    tel.axisState = u"idle"_s;
-    tel.posTurns = simPosTurns;
-    tel.busVoltageV = ParamOr(simParameters, u"bus_voltage_v"_s, 12.0);
-    publishTelemetryOnMainThread(tel);
-    setPhase(SpinPhase::Idle, simStopReason);
-    emit q->eventLogged(u"已停止"_s, u"%1，已关桥"_s.arg(simStopReason));
-    setActive(false);
   }
 
   void runRealSpin(const SpinTarget& initialTarget,
@@ -1909,8 +1494,6 @@ struct SpinController::Impl {
   SpinController* q;
   mutable std::mutex mutex;
   SpinPhase phase = SpinPhase::Idle;
-  SpinMode simActiveMode = SpinMode::Current;
-  SpinOuterLoop simActiveOuterLoop = SpinOuterLoop::Position;
   bool simulated = true;
   bool simCalibrated = true;
   QJsonObject simParameters;
@@ -1929,26 +1512,7 @@ struct SpinController::Impl {
   std::atomic_bool stopRequested{false};
   std::atomic_bool estopRequested{false};
 
-  QTimer simTimer;
-  QElapsedTimer simClock;
-  QElapsedTimer simStopClock;
-  double simElapsedSec = 0.0;
-  int simHeartbeats = 0;
-  int simLastStepSign = 1;
-  double simIq = 0.0;
-  double simIqRef = 0.0;
-  double simVq = 0.0;
-  double simSpeedRps = 0.0;
-  double simRefVelRps = 0.0;
-  double simPosTurns = 0.0;
-  double simRefOriginTurns = 0.0;
-  double simRefPosTurns = 0.0;
-  double simCurveFfScale = 1.0;
-  double simPosGoalTurns = 0.0;
-  double simIntegralNm = 0.0;
-  double simDisturbNm = 0.0;
-  int simDisturbTicks = 0;
-  QString simStopReason;
+  SpinSimulator simulator;
 };
 
 SpinController::SpinController(QObject* parent)
@@ -1973,17 +1537,7 @@ void SpinController::setSimulatedMode(bool simulated, bool calibrated) {
   if (isBusy()) return;
   impl_->simulated = simulated;
   impl_->simCalibrated = calibrated;
-  impl_->simTimer.stop();
-  impl_->simTimer.setInterval(kSamplePeriodMs);
-  impl_->simIq = impl_->simIqRef = impl_->simVq = 0.0;
-  impl_->simSpeedRps = impl_->simRefVelRps = 0.0;
-  impl_->simPosTurns = impl_->simRefOriginTurns = impl_->simRefPosTurns =
-      impl_->simPosGoalTurns = 0.0;
-  impl_->simCurveFfScale = 1.0;
-  impl_->simIntegralNm = 0.0;
-  impl_->simDisturbNm = 0.0;
-  impl_->simDisturbTicks = 0;
-  impl_->simActiveOuterLoop = SpinOuterLoop::Position;
+  impl_->simulator.resetToIdle();
   if (impl_->phase != SpinPhase::Idle) {
     impl_->setPhase(SpinPhase::Idle);
   }
@@ -2053,7 +1607,7 @@ void SpinController::sendRelativeMove(double turns) {
     return;
   }
   if (impl_->simulated) {
-    impl_->simPosGoalTurns = impl_->simPosTurns + turns;
+    impl_->simulator.setRelativeGoal(turns);
     emit eventLogged(u"发送相对位移"_s, u"%1 rev"_s.arg(turns, 0, 'f', 2));
     return;
   }
@@ -2072,7 +1626,7 @@ void SpinController::setPositionReference(const ConsoleFactory& factory,
     return;
   }
   if (impl_->simulated) {
-    impl_->simPosTurns = turns;
+    impl_->simulator.setPositionTurns(turns);
     const QString msg =
         u"机械参考已设为 %1 rev（0 rad）"_s.arg(bench::decimal(turns));
     emit positionReferenceSet(msg);
@@ -2127,17 +1681,7 @@ void SpinController::triggerSimulationDisturbance(double torqueNm) {
       !std::isfinite(torqueNm)) {
     return;
   }
-  {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    if (impl_->simActiveMode != SpinMode::Outer ||
-        impl_->simActiveOuterLoop != SpinOuterLoop::Impedance) {
-      return;
-    }
-    impl_->simDisturbNm = std::clamp(torqueNm, -1.0, 1.0);
-    impl_->simDisturbTicks = 2;
-  }
-  emit eventLogged(u"外力扰动"_s,
-                   u"施加 %1 N·m 脉冲扰动"_s.arg(torqueNm, 0, 'f', 3));
+  impl_->simulator.triggerDisturbance(torqueNm);
 }
 
 void SpinController::startSpin(const SpinTarget& target,
@@ -2238,33 +1782,7 @@ void SpinController::startSpin(const SpinTarget& target,
         return;
       }
     }
-    impl_->simActiveMode = target.mode;
-    impl_->simActiveOuterLoop = target.outerLoop;
-    impl_->simElapsedSec = 0.0;
-    impl_->simHeartbeats = 1;
-    impl_->simLastStepSign = 1;
-    impl_->simIq = impl_->simIqRef = impl_->simVq = 0.0;
-    impl_->simSpeedRps = impl_->simRefVelRps = 0.0;
-    impl_->simPosTurns = impl_->simRefOriginTurns = impl_->simRefPosTurns = 0.0;
-    impl_->simCurveFfScale = target.refCurve.feedforward ? 1.0 : 0.0;
-    impl_->simIntegralNm = 0.0;
-    impl_->simDisturbNm = 0.0;
-    impl_->simDisturbTicks = 0;
-    impl_->simPosGoalTurns =
-        target.mode == SpinMode::Outer &&
-                target.outerLoop == SpinOuterLoop::Position &&
-                !isCurveExcitation(target.excitation) &&
-                target.outerCmd == SpinOuterCmd::Position
-            ? target.posMoveTurns
-            : 0.0;
-    const bool simCurve = target.mode == SpinMode::Outer &&
-                          target.outerLoop == SpinOuterLoop::Position &&
-                          isCurveExcitation(target.excitation);
-    impl_->simTimer.setInterval(simCurve ? kCurveSimPeriodMs : kSamplePeriodMs);
-    impl_->setActive(true);
-    impl_->setPhase(SpinPhase::Running);
-    impl_->simTimer.start();
-    emit eventLogged(u"开始试转"_s, u"离线仿真已开启"_s);
+    impl_->simulator.startRun(target);
     return;
   }
 
@@ -2279,7 +1797,7 @@ void SpinController::startSpin(const SpinTarget& target,
 void SpinController::stopSpin() {
   if (impl_->simulated) {
     if (impl_->phase != SpinPhase::Running) return;
-    impl_->beginSimRampStop(u"手动停止"_s);
+    impl_->simulator.beginRampStop(u"手动停止"_s);
     return;
   }
   if (impl_->worker) impl_->stopRequested.store(true);
@@ -2295,20 +1813,7 @@ void SpinController::requestEmergencyStopAsync(
   impl_->estopRequested.store(true);
   impl_->stopRequested.store(true);
   if (impl_->simulated) {
-    impl_->simTimer.stop();
-    impl_->simTimer.setInterval(kSamplePeriodMs);
-    impl_->simIq = impl_->simIqRef = impl_->simVq = 0.0;
-    impl_->simSpeedRps = impl_->simRefVelRps = 0.0;
-    SpinTelemetry tel;
-    tel.timeSec =
-        std::max(impl_->simClock.elapsed() / 1000.0, impl_->simElapsedSec);
-    tel.axisState = u"fault"_s;
-    tel.posTurns = impl_->simPosTurns;
-    tel.busVoltageV = ParamOr(impl_->simParameters, u"bus_voltage_v"_s, 12.0);
-    impl_->publishTelemetryOnMainThread(tel);
-    impl_->setPhase(SpinPhase::Fault, u"已急停，PWM 已关断"_s);
-    emit eventLogged(u"急停"_s, u"模拟链路已急停关断 PWM"_s);
-    impl_->setActive(false);
+    impl_->simulator.emergencyStop(impl_->simParameters);
     if (done) done(true, {});
     return;
   }

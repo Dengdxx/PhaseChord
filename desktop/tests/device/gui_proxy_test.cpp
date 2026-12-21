@@ -725,6 +725,72 @@ void TestSerialSessionRawCommandInterruptedByEstop() {
               "in-flight Raw command must fail as interrupted after estop"));
 }
 
+void TestRequestIdEchoAndMismatch(const QString& serverName) {
+  // 1) 真实服务端回显请求 id，且无 id 请求保持兼容不强制附加 id。
+  device::GuiProxyBackend backend;
+  backend.status = [] {
+    device::GuiProxyStatus st;
+    st.connected = true;
+    st.transport = QStringLiteral("serial");
+    st.target = QStringLiteral("fake-port");
+    return st;
+  };
+  device::GuiProxyServer server(backend);
+  Require(server.start(serverName), QStringLiteral("id server start failed"));
+  RunWhilePumpingEvents([&] {
+    QLocalSocket raw;
+    raw.connectToServer(serverName, QIODevice::ReadWrite);
+    Require(raw.waitForConnected(1000), QStringLiteral("raw id connect"));
+    raw.write("{\"v\":1,\"op\":\"status\",\"id\":42}\n");
+    raw.flush();
+    Require(raw.waitForReadyRead(1000), QStringLiteral("raw id reply"));
+    const auto withId =
+        QJsonDocument::fromJson(raw.readLine().trimmed()).object();
+    Require(withId.value(QStringLiteral("ok")).toBool() &&
+                withId.value(QStringLiteral("id")).toInteger() == 42,
+            QStringLiteral("server must echo request id"));
+
+    raw.write("{\"v\":1,\"op\":\"status\"}\n");
+    raw.flush();
+    Require(raw.waitForReadyRead(1000), QStringLiteral("raw no-id reply"));
+    const auto noId =
+        QJsonDocument::fromJson(raw.readLine().trimmed()).object();
+    Require(noId.value(QStringLiteral("ok")).toBool() &&
+                noId.value(QStringLiteral("id")).isUndefined(),
+            QStringLiteral("legacy request without id must stay compatible"));
+    return 0;
+  });
+  server.stop();
+
+  // 2) 客户端收到与发送 id 失配的应答时必须抛错并关闭连接。
+  const QString badName = serverName + QStringLiteral("-mismatch");
+  QLocalServer fakeServer;
+  QLocalServer::removeServer(badName);
+  Require(fakeServer.listen(badName), QStringLiteral("fake server listen"));
+  QObject::connect(&fakeServer, &QLocalServer::newConnection, &fakeServer, [&] {
+    QLocalSocket* client = fakeServer.nextPendingConnection();
+    QObject::connect(client, &QLocalSocket::readyRead, client, [client] {
+      while (client->canReadLine()) {
+        client->readLine();
+        client->write("{\"ok\":true,\"connected\":true,\"id\":999}\n");
+        client->flush();
+      }
+    });
+  });
+  RunWhilePumpingEvents([&] {
+    device::GuiProxyClient client;
+    bool rejected = false;
+    try {
+      client.connectToGui(badName);
+    } catch (const std::runtime_error& error) {
+      rejected = QString::fromUtf8(error.what())
+                     .contains(QStringLiteral("id mismatch"));
+    }
+    Require(rejected, QStringLiteral("client must reject mismatched reply id"));
+    return 0;
+  });
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -734,6 +800,7 @@ int main(int argc, char** argv) {
     TestWorkerCanEmergencyStop(false);
     TestWorkerCanEmergencyStop(true);
     TestProxyLockAndStatusIdentity(QStringLiteral("phasechord-lock-") + pid);
+    TestRequestIdEchoAndMismatch(QStringLiteral("phasechord-id-") + pid);
     TestSerialSessionRawCommandInterruptedByEstop();
     TestInterruptedRequestStream(QStringLiteral("phasechord-interrupt-") + pid,
                                  false, false);

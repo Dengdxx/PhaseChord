@@ -94,6 +94,7 @@ add_library(bench_cli STATIC
     src/device/can_transport.hpp src/device/can_transport.cpp
     src/device/can_isotp.hpp src/device/can_isotp.cpp
     src/device/gui_proxy.hpp src/device/gui_proxy.cpp
+    src/device/simulated_ram_parameters.hpp src/device/simulated_ram_parameters.cpp
     "${mcu_source_dir}/communication/isotp.c"
     "${mcu_source_dir}/communication/audio_stream_wire.c"
     src/commissioning/commissioning.cpp src/hardware_guide/task_execution.cpp)
@@ -188,6 +189,8 @@ qt_add_qml_module(workbench_qml
         src/wave/wave_view_model.cpp
         src/hardware_guide/guide_ref_curve.hpp
         src/hardware_guide/guide_ref_curve.cpp
+        src/hardware_guide/guide_spin_simulator.hpp
+        src/hardware_guide/guide_spin_simulator.cpp
         src/hardware_guide/guide_spin_session.hpp
         src/hardware_guide/guide_spin_session.cpp
         src/hardware_guide/guide_pcb_item.hpp

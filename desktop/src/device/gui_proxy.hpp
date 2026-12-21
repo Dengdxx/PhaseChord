@@ -8,6 +8,7 @@
 #include <QByteArray>
 #include <QHash>
 #include <QJsonObject>
+#include <QJsonValue>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QLockFile>
@@ -81,6 +82,7 @@ class GuiProxyServer final : public QObject {
     QPointer<QLocalSocket> socket;
     QString command;
     int timeout_ms = 750;
+    QJsonValue request_id;
   };
 
   void onNewConnection();
@@ -137,6 +139,7 @@ class GuiProxyClient {
   QLocalSocket socket_;
   QByteArray rx_buffer_;
   QString server_name_;
+  std::uint64_t next_request_id_ = 0;
   bool is_can_ = false;
   int can_node_ = 0;
   QString target_display_;

@@ -10,8 +10,8 @@
 #include <cmath>
 #include <utility>
 
-#include "cli/cli.hpp"
 #include "communication/can_protocol.h"
+#include "device/simulated_ram_parameters.hpp"
 #include "motor/audio_budget.hpp"
 #include "motor/tone_sequence.hpp"
 
@@ -115,7 +115,7 @@ void SerialSession::select(Source source) {
     simulated_reference_valid_ = true;
   }
   if (IsSimulated(source) && !simulated_parameters_.contains(source)) {
-    auto parameters = bench::simulatedRamParameters(true);
+    auto parameters = device::simulatedRamParameters(true);
     parameters["outer_loop_mode"] = 1;
     parameters["cascade_position_kp"] = 4.0;
     parameters["velocity_kp"] = 0.08;
