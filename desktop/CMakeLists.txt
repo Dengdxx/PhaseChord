@@ -471,7 +471,11 @@ if(BUILD_TESTING)
     add_executable(guide_spin_test tests/hardware_guide/guide_spin_test.cpp)
     target_link_libraries(guide_spin_test PRIVATE workbench_qml workbench_qmlplugin)
     add_hardware_guide_demo(guide_spin_test)
-    add_test(NAME guide_spin COMMAND guide_spin_test)
+    add_test(NAME guide_spin_panel COMMAND guide_spin_test --suite panel)
+    add_test(NAME guide_spin_protocol COMMAND guide_spin_test --suite protocol)
+    add_test(NAME guide_spin_impedance COMMAND guide_spin_test --suite impedance)
+    add_test(NAME guide_spin_ref_curve COMMAND guide_spin_test --suite ref-curve)
+    add_test(NAME guide_spin_safety COMMAND guide_spin_test --suite safety)
 
     add_executable(hardware_guide_recovery_test
         tests/hardware_guide/hardware_guide_recovery_test.cpp)
@@ -498,7 +502,7 @@ if(BUILD_TESTING)
 
     set_tests_properties(
         wave_plot wave_analysis wave_xy_plot wave_page appearance tone_page motor_profile_page
-        hardware_guide guide_spin hardware_guide_recovery guide_calibration device_refresh
+        hardware_guide guide_spin_panel guide_spin_protocol guide_spin_impedance guide_spin_ref_curve guide_spin_safety hardware_guide_recovery guide_calibration device_refresh
         workbench_layout workbench_layout_performance
         workbench_gui_wave workbench_gui_appearance workbench_gui_tone workbench_gui_guide
         PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
@@ -514,7 +518,7 @@ if(BUILD_TESTING)
                 identify_mechanics config_workflow cli_regressions can_isotp gui_proxy commissioning
                 task_execution guide_model tone_controller native_file_dialog
                 wave_plot wave_analysis wave_xy_plot wave_page appearance tone_page motor_profile_page
-                hardware_guide guide_spin hardware_guide_recovery guide_calibration device_refresh
+                hardware_guide guide_spin_panel guide_spin_protocol guide_spin_impedance guide_spin_ref_curve guide_spin_safety hardware_guide_recovery guide_calibration device_refresh
                 workbench_layout workbench_layout_performance
                 workbench_gui_wave workbench_gui_appearance workbench_gui_tone workbench_gui_guide
                 PROPERTIES ENVIRONMENT_MODIFICATION "${test_dll_paths}")
