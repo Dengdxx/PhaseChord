@@ -124,8 +124,9 @@ struct PreparedTone {
 
 struct AxisRequest {
   AxisRequestKind kind;
-  // Iq、速度、力矩和开环相电压幅值的单位分别为 A、机械圈/s、N·m 和
-  // V，幅值超出相应上限时拒绝请求。 move 为相对实测位置的位移，reference
+  // Iq、速度、力矩和开环相电压的单位分别为 A、机械圈/s、N·m 和
+  // V，超出相应上限时拒绝请求；kOpenLoopTarget 电压有符号，限幅为
+  // [-available, +available]。 move 为相对实测位置的位移，reference
   // 为当前位置的机械坐标，两者范围均为 [-1000, 1000] 圈。
   float value = 0.0f;
   float elec_hz = 0.0f;                // kOpenLoopTarget 的有符号电频率（Hz）。
@@ -510,9 +511,13 @@ class AxisController {
   // 暂停重配时构造完整的禁用态，启动临界区只复制，避免重新校验配置挤占采集窗口。
   Servo startup_servo_{ServoConfig{}};
   ImpedanceTarget impedance_target_{};
-  float open_loop_voltage_v_ = 0.0f;  // 开环电压矢量幅值（相峰值 V）。
-  float open_loop_elec_hz_ = 0.0f;    // 开环有符号电频率（Hz）。
-  float open_loop_angle_rad_ = 0.0f;  // 开环累加电角度（rad），范围 [0, 2π)。
+  float open_loop_voltage_v_ = 0.0f;    // 开环 q 轴有符号相电压（相峰值 V）。
+  float open_loop_elec_hz_ = 0.0f;      // 开环有符号电频率（Hz）。
+  float open_loop_angle_rad_ = 0.0f;    // 开环累加电角度（rad），范围 [0, 2π)。
+  float open_loop_iq_sum_ = 0.0f;       // 静止开环 2 ms 盒式均值累加和（A）。
+  float open_loop_iq_window_s_ = 0.0f;  // 静止开环当前盒式窗累计时长（s）。
+  std::uint16_t open_loop_iq_count_ = 0;  // 静止开环当前盒式窗样本数。
+  bool open_loop_iq_ready_ = false;       // 静止开环是否已发布完整 2 ms 均值。
 #if PHASECHORD_AUDIO
   float audio_min_hz_ = 150.0f;  // 音频流最坏纹波估算频率下限（Hz）。
   // 放置在末尾以保留快环高频访问成员（status_/servo_/estimator_）的低偏移。

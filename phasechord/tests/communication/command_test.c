@@ -61,6 +61,9 @@ int main(void) {
   const Command ol = Command_Parse("open_loop 1.5 -42.0");
   assert(ol.kind == COMMAND_OPEN_LOOP && fabsf(ol.values[0] - 1.5f) < 1e-6f &&
          fabsf(ol.values[1] + 42.0f) < 1e-6f);
+  const Command ol_neg = Command_Parse("open_loop -1.5 0");
+  assert(ol_neg.kind == COMMAND_OPEN_LOOP &&
+         fabsf(ol_neg.values[0] + 1.5f) < 1e-6f && ol_neg.values[1] == 0.0f);
   const Command ol_zero = Command_Parse("open_loop 0 0");
   assert(ol_zero.kind == COMMAND_OPEN_LOOP && ol_zero.values[0] == 0.0f &&
          ol_zero.values[1] == 0.0f);

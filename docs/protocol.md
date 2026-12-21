@@ -21,7 +21,7 @@ USART1 使用 921600 baud、8N1（启用 8 字节硬件 FIFO，配合 512 字节
 | `get <键>`、`set <键> <值>` | 读取或更新标量（含相电流增益 `gain_a`、`gain_b`、`gain_c`，单位 A/count）。写入限 IDLE，成功后应用到 RAM。见[参数键和单位](config-format.md#标量顺序与单位)。 |
 | `save`、`load`、`defaults` | 在 IDLE 保存 RAM 到 Flash、从 Flash 加载到 RAM 或把 RAM 恢复为默认参数。无有效页时 `load` 应用默认值并返回失败。 |
 | `cfg <操作>` | 分块传输当前或默认的完整配置。见[串口配置传输](config-format.md#串口配置传输)。 |
-| `start open_loop`、`open_loop <电压> <电频率Hz>` | 在满足 `ready open_loop` 前提后启动连续开环旋转电压矢量（`open_loop` 态，初始电压和电频率为 0，不强制编码器有效），再设置 q 轴开环电压幅值（`>= 0`，受母线电压与 `min_duty` 约束）和带符号电频率 `elec_hz`。 |
+| `start open_loop`、`open_loop <电压> <电频率Hz>` | 在满足 `ready open_loop` 前提后启动连续开环旋转电压矢量（`open_loop` 态，初始电压和电频率为 0，不强制编码器有效），再设置有符号 q 轴开环相电压（幅值受母线电压与 `min_duty` 约束）和带符号电频率 `elec_hz`。`elec_hz == 0` 静止开环下，`iq` 遥测发布 `2 ms` 全量快环样本的盒式均值，切换目标时清零重计。 |
 | `start current`、`iq <安培>` | 启动零 Iq 目标的电流模式，再设置目标。 |
 | `start position` | 启动配置选定的外环，速度参考取零。从当前位置建立位置目标。串联外环缺少有效位置增益或移动限速时，以零速直控启动。 |
 | `start impedance` | 在机械参考与闭环前提满足后，显式进入零初始增益/前馈的阻抗模式；设定可通过串口 `impedance` 或 CAN FD `0x100 + node`（20 字节原生 float32）更新。 |

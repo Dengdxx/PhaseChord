@@ -1719,17 +1719,63 @@ void TestOpenLoopMode() {
   const float max_v =
       (1.0f - 2.0f * config.min_duty) * config.bus_voltage_v * 0.5773502692f;
   AxisRequest bad_target{AxisRequestKind::kOpenLoopTarget};
-  bad_target.value = -0.1f;
-  bad_target.elec_hz = 10.0f;
+  bad_target.value = -(max_v + 0.05f);
+  bad_target.elec_hz = 0.0f;
   Check(!f.axis.Request(bad_target, f.sample),
-        "open loop rejects negative voltage amplitude");
+        "open loop rejects negative voltage beyond modulation headroom");
   bad_target.value = max_v + 0.05f;
+  bad_target.elec_hz = 10.0f;
   Check(!f.axis.Request(bad_target, f.sample),
         "open loop rejects voltage above modulation headroom");
   bad_target.value = 1.5f;
   bad_target.elec_hz = 1001.0f;
   Check(!f.axis.Request(bad_target, f.sample),
         "open loop rejects electrical frequency above 1000 Hz");
+
+  AxisRequest neg_target{AxisRequestKind::kOpenLoopTarget};
+  neg_target.value = -1.5f;
+  neg_target.elec_hz = 0.0f;
+  Check(f.axis.Request(neg_target, f.sample),
+        "open loop accepts negative voltage within modulation headroom");
+  const auto neg_out = f.Step();
+  Check(neg_out.commit && !neg_out.disable &&
+            std::abs(neg_out.duty_a - 0.5f) < 1e-5f && neg_out.duty_b < 0.5f &&
+            neg_out.duty_c > 0.5f,
+        "open loop negative voltage drives symmetric negative beta duties");
+  Near(f.axis.status().current.vq_v, -1.5f, 1e-5f,
+       "open loop publishes signed negative q-axis voltage");
+
+  // 静止开环（elec_hz == 0）对每 2 ms 全量样本做盒式均值，切换目标时立即清零。
+  AxisRequest avg_target{AxisRequestKind::kOpenLoopTarget};
+  avg_target.value = -1.2f;
+  avg_target.elec_hz = 0.0f;
+  Check(f.axis.Request(avg_target, f.sample),
+        "open loop accepts static target for boxcar mean check");
+  const unsigned window_ticks =
+      static_cast<unsigned>(std::lround(0.002f / f.sample.pwm_dt));
+  for (unsigned i = 0; i < window_ticks; ++i) {
+    const float ib = -0.40f + ((i & 1U) ? 0.12f : -0.12f);
+    f.SetCurrent(0.0f, ib);
+    f.Step();
+  }
+  constexpr float kInvSqrt3Test = 0.5773502692f;
+  Near(f.axis.status().current.iq_a, -0.80f * kInvSqrt3Test, 1e-4f,
+       "static open loop publishes full 2 ms boxcar mean iq");
+  f.SetCurrent(0.0f, 0.50f);
+  f.Step();
+  Near(f.axis.status().current.iq_a, -0.80f * kInvSqrt3Test, 1e-4f,
+       "static open loop holds last completed 2 ms mean until next window");
+
+  AxisRequest reset_target{AxisRequestKind::kOpenLoopTarget};
+  reset_target.value = 1.0f;
+  reset_target.elec_hz = 0.0f;
+  Check(f.axis.Request(reset_target, f.sample),
+        "open loop accepts new static voltage target");
+  f.SetCurrent(0.0f, 0.30f);
+  f.Step();
+  Near(f.axis.status().current.iq_a, 0.60f * kInvSqrt3Test, 1e-4f,
+       "changing open loop target clears stale boxcar mean immediately");
+  f.SetCurrent(0.0f, 0.0f);
 
   AxisRequest target{AxisRequestKind::kOpenLoopTarget};
   target.value = 3.0f;

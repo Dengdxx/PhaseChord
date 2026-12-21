@@ -171,6 +171,9 @@ void AxisController::ResetDrive() {
   last_alpha_v_ = previous_alpha_v_ = 0.0f;
   calibration_cogging_iq_ = 0.0f;
   open_loop_voltage_v_ = open_loop_elec_hz_ = open_loop_angle_rad_ = 0.0f;
+  open_loop_iq_sum_ = open_loop_iq_window_s_ = 0.0f;
+  open_loop_iq_count_ = 0;
+  open_loop_iq_ready_ = false;
   remote_ = false;
   status_.current = {};
 #if PHASECHORD_AUDIO
@@ -1328,9 +1331,14 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       }
       const float available =
           (1.0f - 2.0f * config_.min_duty) * kInvSqrt3 * config_.bus_voltage_v;
-      if (r.value < 0.0f || r.value > available ||
-          std::abs(r.elec_hz) > 1000.0f) {
+      if (!(std::abs(r.value) <= available) ||
+          !(std::abs(r.elec_hz) <= 1000.0f)) {
         return false;
+      }
+      if (r.value != open_loop_voltage_v_ || r.elec_hz != open_loop_elec_hz_) {
+        open_loop_iq_sum_ = open_loop_iq_window_s_ = 0.0f;
+        open_loop_iq_count_ = 0;
+        open_loop_iq_ready_ = false;
       }
       open_loop_voltage_v_ = r.value;
       open_loop_elec_hz_ = r.elec_hz;
@@ -1660,8 +1668,28 @@ AxisOutput AxisController::StepOpenLoop(const G431_Snapshot& s,
   out = Voltage(alpha_v, beta_v);
   const float i_alpha = s.phase[0].amps;
   const float i_beta = (s.phase[0].amps + 2.0f * s.phase[1].amps) * kInvSqrt3;
+  const float iq_now = -i_alpha * trig.sin_theta + i_beta * trig.cos_theta;
   status_.current.id_a = i_alpha * trig.cos_theta + i_beta * trig.sin_theta;
-  status_.current.iq_a = -i_alpha * trig.sin_theta + i_beta * trig.cos_theta;
+  if (open_loop_elec_hz_ == 0.0f) {
+    // 静止开环对 2 ms 全量快环样本做盒式均值，对齐 500 Hz 推流以压低底噪。
+    open_loop_iq_sum_ += iq_now;
+    open_loop_iq_window_s_ += dt;
+    ++open_loop_iq_count_;
+    if (open_loop_iq_window_s_ + 0.5f * dt >= 0.002f) {
+      status_.current.iq_a =
+          open_loop_iq_sum_ / static_cast<float>(open_loop_iq_count_);
+      open_loop_iq_sum_ = open_loop_iq_window_s_ = 0.0f;
+      open_loop_iq_count_ = 0;
+      open_loop_iq_ready_ = true;
+    } else if (!open_loop_iq_ready_) {
+      status_.current.iq_a = iq_now;
+    }
+  } else {
+    open_loop_iq_sum_ = open_loop_iq_window_s_ = 0.0f;
+    open_loop_iq_count_ = 0;
+    open_loop_iq_ready_ = false;
+    status_.current.iq_a = iq_now;
+  }
   status_.current.iq_target_a = 0.0f;
   status_.current.vd_v = 0.0f;
   status_.current.vq_v = open_loop_voltage_v_;
