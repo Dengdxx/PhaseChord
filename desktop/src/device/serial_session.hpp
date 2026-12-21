@@ -20,6 +20,7 @@
 #include "communication/audio_stream_wire.h"
 #include "communication/isotp.h"
 #include "device/can_transport.hpp"
+#include "device/simulated_board.hpp"
 
 // 与板卡收发的设备会话（支持串口与 CAN
 // 管理通道），同一时刻只允许一个未完成请求。 在创建对象的线程调用，依赖该线程的
@@ -140,8 +141,6 @@ class SerialSession : public QObject {
   enum class Command { None, Raw, Tone };
   bool startCommand(Command kind, const QString& command, int timeoutMs);
   void finishCommand(bool ok, const QJsonObject& reply, const QString& error);
-  QJsonObject simulatedToneCommand(const QString& command);
-  bool simulatedToneActive() const;
   void stepSimulatedAudio();
   // 取 pending_ 队首发送；队列空时结束 busy 状态。
   void sendNext();
@@ -153,37 +152,9 @@ class SerialSession : public QObject {
   // CAN ISO-TP 异步收发推进与错误处理。
   void pumpCanTx();
   void receiveCanFrames();
-  // 模拟来源的应答内容，字段名按固件 info/status/ready 应答构造。
-  QJsonObject fixture(const QString& action) const;
 
   Source source_ = Source::Serial;
-  QHash<Source, QJsonObject> simulated_parameters_;
-  QJsonObject simulated_tables_;
-  QJsonObject simulated_flash_;
-  bool simulated_estop_ = false;
-  bool simulated_reference_valid_ = true;
-  struct SimulatedTone {
-    double hz = 0;
-    double volts = 0;
-    qint64 ends_at = 0;
-  };
-  std::array<SimulatedTone, 4> simulated_tones_{};
-  struct SimulatedAudio {
-    bool active = false;
-    bool d_axis = false;
-    double sample_hz = 16000;
-    double volts = 0;
-    double min_hz = 150;
-    double buffered = 0;
-    qint64 last_tick_ms = 0;
-    std::uint16_t last_seq = 0;
-    std::uint16_t rx_packets = 0;
-    std::uint16_t underruns = 0;
-    std::uint16_t drops = 0;
-    bool started_playing = false;
-    bool in_underrun = false;
-    bool eof_received = false;
-  } simulated_audio_{};
+  device::SimulatedBoard simulated_board_;
   QTimer simulated_audio_timer_;
   bool audio_streaming_active_ = false;
   bool audio_tx_backpressured_ = false;

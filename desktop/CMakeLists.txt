@@ -95,6 +95,7 @@ add_library(bench_cli STATIC
     src/device/can_isotp.hpp src/device/can_isotp.cpp
     src/device/gui_proxy.hpp src/device/gui_proxy.cpp
     src/device/simulated_ram_parameters.hpp src/device/simulated_ram_parameters.cpp
+    src/device/simulated_board.hpp src/device/simulated_board.cpp
     "${mcu_source_dir}/communication/isotp.c"
     "${mcu_source_dir}/communication/audio_stream_wire.c"
     src/commissioning/commissioning.cpp src/hardware_guide/task_execution.cpp)
