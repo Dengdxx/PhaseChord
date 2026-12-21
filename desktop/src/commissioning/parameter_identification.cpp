@@ -1,0 +1,959 @@
+/** @file parameter_identification.cpp
+ *  @brief 实现锁轴死区电压辨识与电流环电磁/机械参数自动辨识。
+ */
+
+#include "parameter_identification.hpp"
+
+#include <QElapsedTimer>
+#include <QJsonArray>
+#include <QThread>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <exception>
+
+#include "cli/cli.hpp"
+#include "communication/stream_wire.h"
+
+using namespace Qt::StringLiterals;
+
+namespace commissioning {
+namespace {
+
+constexpr double kTwoPi = 6.2831853071795864769;
+constexpr double kSqrt3 = 1.7320508075688772935;
+constexpr double kSqrt3Over2 = 0.8660254037844386468;
+
+struct Window {
+  double seconds = 0.0;
+  double accel = 0.0;
+  double torque = 0.0;
+  double mean_vel = 0.0;
+};
+
+struct DirectionGroup {
+  QList<Window> windows;
+  double seconds = 0.0;
+  double mean_accel = 0.0;
+  double mean_torque = 0.0;
+  double mean_vel = 0.0;
+};
+
+void CheckCanceled(const std::atomic_bool& cancel) {
+  if (cancel.load()) {
+    bench::fail(u"辨识任务已取消。"_s);
+  }
+}
+
+bench::Row CallChecked(bench::Console& port, const QString& cmd,
+                       int timeout_ms = 500) {
+  const auto reply = port.exchange(cmd, timeout_ms);
+  if (!reply.value(u"ok"_s).toBool()) {
+    bench::fail(u"命令 %1 被拒绝（%2）。"_s.arg(
+        cmd, reply.value(u"error"_s).toString(u"应答无效"_s)));
+  }
+  return reply;
+}
+
+bool FlagTrue(const bench::Row& row, const QString& key) {
+  const auto v = row.value(key);
+  return v.isBool() ? v.toBool() : (v.isDouble() && v.toDouble() != 0.0);
+}
+
+bool ReportsStopped(const bench::Row& status) {
+  const auto state = status.value(u"state"_s).toString();
+  return status.value(u"ok"_s).toBool() &&
+         (state == u"idle"_s || state == u"fault"_s) &&
+         !FlagTrue(status, u"pwm"_s) && !FlagTrue(status, u"armed"_s) &&
+         !FlagTrue(status, u"zero_active"_s);
+}
+
+void WaitUntilStopped(bench::Console& port) {
+  try {
+    port.exchange(u"stop"_s, 500);
+  } catch (const std::exception&) {
+    // 尽力停机，后续状态检查决定是否继续报错。
+  }
+  QElapsedTimer timer;
+  timer.start();
+  while (timer.elapsed() < 1200) {
+    try {
+      const auto st = port.exchange(u"status"_s, 500);
+      if (ReportsStopped(st)) return;
+    } catch (const std::exception&) {
+      break;
+    }
+    QThread::msleep(20);
+  }
+}
+
+void TryRestoreParam(bench::Console& port, const QString& key, double val) {
+  try {
+    port.exchange(u"set %1 %2"_s.arg(key, bench::decimal(val)), 500);
+  } catch (const std::exception&) {
+    // 尽力恢复临时隔离参数，避免掩盖原始失败原因。
+  }
+}
+
+double ReadParamOrDefault(bench::Console& port, const QJsonObject& params,
+                          const QString& key, double fallback) {
+  if (params.contains(key) && params.value(key).isDouble() &&
+      std::isfinite(params.value(key).toDouble())) {
+    return params.value(key).toDouble();
+  }
+  const auto reply = port.exchange(u"get "_s + key, 500);
+  if (reply.value(u"ok"_s).toBool() && reply.value(u"value"_s).isDouble()) {
+    return reply.value(u"value"_s).toDouble();
+  }
+  return fallback;
+}
+
+double UnwrapTurn(const bench::Row& st) {
+  return st.value(u"position_whole"_s).toDouble() +
+         st.value(u"position_turn"_s).toDouble();
+}
+
+// 对正反向分别去均值计算共享斜率 Ke = d(vq - R*iq) / dn，以消去常值死区偏置。
+bool FitKtSlope(const QList<MechanicsSample>& samples, double r_ohm,
+                bool low_iq_only, double* out_kt, double* out_r2,
+                double* out_rms, int* out_count) {
+  struct Point {
+    double n = 0.0;
+    double e = 0.0;
+  };
+  std::array<QList<Point>, 2> groups;
+  for (const auto& s : samples) {
+    if (s.state != 2 || s.fault != 0 || s.board_fault != 0 ||
+        s.voltage_limited || s.current_limited || !s.position_valid) {
+      continue;
+    }
+    if (!std::isfinite(s.velocity) || !std::isfinite(s.iq) ||
+        !std::isfinite(s.vq)) {
+      continue;
+    }
+    if (std::abs(s.velocity) < 0.8) continue;
+    if (low_iq_only && std::abs(s.iq) > 0.18) continue;
+    const double e = s.vq - r_ohm * s.iq;
+    groups[s.velocity > 0.0 ? 0 : 1].append({s.velocity, e});
+  }
+
+  for (const auto& g : groups) {
+    if (g.size() < 10) return false;
+    double n_min = g.first().n;
+    double n_max = g.first().n;
+    for (const auto& pt : g) {
+      n_min = std::min(n_min, pt.n);
+      n_max = std::max(n_max, pt.n);
+    }
+    if (n_max - n_min < 1.0) return false;
+  }
+
+  std::array<double, 2> mean_n{};
+  std::array<double, 2> mean_e{};
+  int total = 0;
+  for (size_t i = 0; i < 2; ++i) {
+    for (const auto& pt : groups[i]) {
+      mean_n[i] += pt.n;
+      mean_e[i] += pt.e;
+    }
+    mean_n[i] /= groups[i].size();
+    mean_e[i] /= groups[i].size();
+    total += groups[i].size();
+  }
+
+  double sxx = 0.0;
+  double sxy = 0.0;
+  double syy = 0.0;
+  for (size_t i = 0; i < 2; ++i) {
+    for (const auto& pt : groups[i]) {
+      const double dx = pt.n - mean_n[i];
+      const double dy = pt.e - mean_e[i];
+      sxx += dx * dx;
+      sxy += dx * dy;
+      syy += dy * dy;
+    }
+  }
+  if (!(sxx > 1e-9) || !(syy > 1e-9)) return false;
+  const double ke_turns = sxy / sxx;
+  if (!(ke_turns > 0.0) || !std::isfinite(ke_turns)) return false;
+
+  double sse = 0.0;
+  for (size_t i = 0; i < 2; ++i) {
+    for (const auto& pt : groups[i]) {
+      const double r = (pt.e - mean_e[i]) - ke_turns * (pt.n - mean_n[i]);
+      sse += r * r;
+    }
+  }
+  const double r2 = 1.0 - sse / syy;
+  const double kt = (3.0 / (2.0 * kTwoPi)) * ke_turns;
+  if (!(kt > 0.0) || !std::isfinite(kt) || !std::isfinite(r2)) return false;
+
+  *out_kt = kt;
+  *out_r2 = r2;
+  *out_rms = std::sqrt(sse / total);
+  *out_count = total;
+  return true;
+}
+
+}  // namespace
+
+QJsonObject DeadtimeFitResult::toJson() const {
+  return {{u"ok"_s, ok},
+          {u"deadtime_comp_v"_s, deadtime_comp_v},
+          {u"theoretical_max_v"_s, theoretical_max_v},
+          {u"r_eff_ohm"_s, r_eff_ohm},
+          {u"r2"_s, r2},
+          {u"rms_v"_s, rms_v},
+          {u"points"_s, points},
+          {u"error"_s, error}};
+}
+
+QJsonObject IdentifyResult::toJson() const {
+  return {
+      {u"ok"_s, ok},
+      {u"kt_nm_per_a"_s, kt_nm_per_a},
+      {u"kt_r2"_s, kt_r2},
+      {u"kt_rms_v"_s, kt_rms_v},
+      {u"kt_samples"_s, kt_samples},
+      {u"friction_positive_nm"_s, friction_positive_nm},
+      {u"friction_negative_nm"_s, friction_negative_nm},
+      {u"viscous_nm_s_per_turn"_s, viscous_nm_s_per_turn},
+      {u"inertia_kg_m2"_s, inertia_kg_m2},
+      {u"accel_spread_rad_s2"_s, accel_spread_rad_s2},
+      {u"torque_rms_nm"_s, torque_rms_nm},
+      {u"mech_windows"_s, mech_windows},
+      {u"target_velocity_bw_hz"_s, target_velocity_bw_hz},
+      {u"suggested_velocity_kp"_s, suggested_velocity_kp},
+      {u"suggested_velocity_ki"_s, suggested_velocity_ki},
+      {u"suggested_torque_limit_nm"_s, suggested_torque_limit_nm},
+      {u"suggested_velocity_limit_turns_s"_s, suggested_velocity_limit_turns_s},
+      {u"error"_s, error}};
+}
+
+DeadtimeFitResult fitDeadtimeFromPlateaus(
+    const QList<QPair<double, double>>& v_i_points, double expected_r_ohm,
+    double theoretical_max_v) {
+  DeadtimeFitResult out;
+  out.theoretical_max_v = theoretical_max_v > 0.0 ? theoretical_max_v : 0.0;
+
+  QList<QPair<double, double>> usable;
+  for (const auto& pt : v_i_points) {
+    if (!std::isfinite(pt.first) || !std::isfinite(pt.second)) continue;
+    if (pt.second < 0.04) continue;
+    usable.append(pt);
+  }
+  out.points = usable.size();
+  if (usable.size() < 3) {
+    out.error = u"有效死区平台点不足（需 ≥ 3 点且 Iβ ≥ 0.04 A）。"_s;
+    return out;
+  }
+
+  double i_min = usable.first().second;
+  double i_max = usable.first().second;
+  double mean_i = 0.0;
+  double mean_v = 0.0;
+  for (const auto& pt : usable) {
+    i_min = std::min(i_min, pt.second);
+    i_max = std::max(i_max, pt.second);
+    mean_v += pt.first;
+    mean_i += pt.second;
+  }
+  if (i_max - i_min < 0.08) {
+    out.error = u"死区扫描电流跨度不足（需 ≥ 0.08 A）。"_s;
+    return out;
+  }
+  mean_v /= usable.size();
+  mean_i /= usable.size();
+
+  double sxx = 0.0;
+  double sxy = 0.0;
+  double syy = 0.0;
+  for (const auto& pt : usable) {
+    const double dx = pt.second - mean_i;
+    const double dy = pt.first - mean_v;
+    sxx += dx * dx;
+    sxy += dx * dy;
+    syy += dy * dy;
+  }
+  if (!(sxx > 1e-9) || !(syy > 1e-9)) {
+    out.error = u"死区电压与电流数据缺乏变化。"_s;
+    return out;
+  }
+
+  const double r_eff = sxy / sxx;
+  const double v_jump = mean_v - r_eff * mean_i;
+  double sse = 0.0;
+  for (const auto& pt : usable) {
+    const double err = pt.first - (r_eff * pt.second + v_jump);
+    sse += err * err;
+  }
+  const double r2 = 1.0 - sse / syy;
+  out.r_eff_ohm = r_eff;
+  out.r2 = r2;
+  out.rms_v = std::sqrt(sse / usable.size());
+
+  if (!std::isfinite(r_eff) || !std::isfinite(v_jump) || !std::isfinite(r2)) {
+    out.error = u"死区拟合出现非有限值。"_s;
+    return out;
+  }
+  if (r2 < 0.98) {
+    out.error = u"死区拟合线性度不足（R² = %1 < 0.98）。"_s.arg(r2, 0, 'f', 4);
+    return out;
+  }
+  if (expected_r_ohm > 0.0 &&
+      (r_eff < 0.65 * expected_r_ohm || r_eff > 1.45 * expected_r_ohm)) {
+    out.error = u"拟合电阻 %1 Ω 偏离已标定值 %2 Ω 过大，请检查锁轴与温漂。"_s
+                    .arg(r_eff, 0, 'f', 3)
+                    .arg(expected_r_ohm, 0, 'f', 3);
+    return out;
+  }
+
+  // 幅值不变 Clarke 下 β 轴死区压降近似 (2/√3) * Vdt_phase，故换算回每相值。
+  double comp_v = kSqrt3Over2 * v_jump;
+  if (comp_v < 0.0) comp_v = 0.0;
+  if (out.theoretical_max_v > 0.0 && comp_v > out.theoretical_max_v) {
+    comp_v = out.theoretical_max_v;
+  }
+  out.deadtime_comp_v = comp_v;
+  out.ok = true;
+  return out;
+}
+
+double recommendedVelocityBandwidthHz(double current_bandwidth_hz,
+                                      double pll_filter_hz) {
+  bool has_limit = false;
+  double bw = 35.0;
+  if (current_bandwidth_hz > 0.0 && std::isfinite(current_bandwidth_hz)) {
+    bw = std::min(bw, current_bandwidth_hz / 7.0);
+    has_limit = true;
+  }
+  if (pll_filter_hz > 0.0 && std::isfinite(pll_filter_hz)) {
+    bw = std::min(bw, pll_filter_hz / 10.0);
+    has_limit = true;
+  }
+  if (!has_limit) return 25.0;
+  bw = std::clamp(bw, 10.0, 35.0);
+  return std::round(bw * 2.0) / 2.0;
+}
+
+IdentifyResult fitElectromechanical(const QList<MechanicsSample>& samples,
+                                    double phase_resistance_ohm, double tick_hz,
+                                    double current_limit_a,
+                                    double target_velocity_bw_hz) {
+  IdentifyResult out;
+  if (!(tick_hz > 0.0) || !std::isfinite(tick_hz)) {
+    out.error = u"板卡计数时钟 tick_hz 无效。"_s;
+    return out;
+  }
+  if (!(phase_resistance_ohm >= 0.0) || !std::isfinite(phase_resistance_ohm)) {
+    out.error = u"相电阻无效。"_s;
+    return out;
+  }
+
+  double kt = 0.0;
+  double kt_r2 = 0.0;
+  double kt_rms = 0.0;
+  int kt_count = 0;
+  bool kt_ok = FitKtSlope(samples, phase_resistance_ohm, true, &kt, &kt_r2,
+                          &kt_rms, &kt_count);
+  if (!kt_ok) {
+    kt_ok = FitKtSlope(samples, phase_resistance_ohm, false, &kt, &kt_r2,
+                       &kt_rms, &kt_count);
+  }
+  if (!kt_ok) {
+    out.error =
+        u"Kt 拟合样本不足或转速跨度不够（需正反向各 ≥ 10 点且跨度 ≥ 1 rev/s）。"_s;
+    return out;
+  }
+  out.kt_nm_per_a = kt;
+  out.kt_r2 = kt_r2;
+  out.kt_rms_v = kt_rms;
+  out.kt_samples = kt_count;
+  if (kt_r2 < 0.90) {
+    out.error =
+        u"Kt 拟合优度不足（R² = %1 < 0.90），请确认空载无外力干扰。"_s.arg(
+            kt_r2, 0, 'f', 4);
+    return out;
+  }
+
+  // 使用 60 ms 重叠积分窗（步长 5 样本，500 Hz 下约 10 ms）：
+  // 配合较柔和的拉速脉冲，让加速段与滑行段覆盖同一速度区间，
+  // 同时用长窗压低端点速度噪声对加速度与粘性阻尼估计的放大。
+  constexpr double kSpanS = 0.060;
+  constexpr double kMaxDtS = 0.015;
+  constexpr double kMinSpeed = 0.5;
+  constexpr qsizetype kStride = 5;
+  struct CumPoint {
+    double t = 0.0;
+    double vel = 0.0;
+    double q = 0.0;
+    double w = 0.0;
+  };
+  struct Segment {
+    size_t dir = 0;
+    QList<CumPoint> pts;
+  };
+
+  QList<Segment> segments;
+  bool has_prev = false;
+  MechanicsSample prev{};
+  auto close_segment = [&] {
+    if (!segments.isEmpty() && segments.last().pts.size() < 2) {
+      segments.removeLast();
+    }
+  };
+
+  for (const auto& s : samples) {
+    if (s.state != 2 || s.fault != 0 || s.board_fault != 0 ||
+        s.voltage_limited || s.current_limited || !s.position_valid ||
+        !std::isfinite(s.velocity) || !std::isfinite(s.iq) ||
+        std::abs(s.velocity) < kMinSpeed) {
+      has_prev = false;
+      continue;
+    }
+    const quint32 ticks = has_prev ? (s.tick - prev.tick) : 0;
+    const double dt = ticks / tick_hz;
+    if (!has_prev || ticks == 0 || ticks >= 0x80000000U || dt > kMaxDtS ||
+        (s.velocity > 0.0) != (prev.velocity > 0.0)) {
+      close_segment();
+      segments.append(
+          {s.velocity > 0.0 ? 0u : 1u, {{0.0, s.velocity, 0.0, 0.0}}});
+    } else {
+      auto& pts = segments.last().pts;
+      const auto& back = pts.constLast();
+      pts.append({back.t + dt, s.velocity, back.q + dt * 0.5 * (prev.iq + s.iq),
+                  back.w + dt * 0.5 * (prev.velocity + s.velocity)});
+    }
+    prev = s;
+    has_prev = true;
+  }
+  close_segment();
+
+  std::array<DirectionGroup, 2> dirs;
+  for (const auto& seg : segments) {
+    const auto& pts = seg.pts;
+    qsizetype k = 1;
+    for (qsizetype i = 0; i < pts.size(); i += kStride) {
+      if (k <= i) k = i + 1;
+      while (k < pts.size() && (pts[k].t - pts[i].t) < kSpanS) {
+        ++k;
+      }
+      if (k >= pts.size()) break;
+      const double sec = pts[k].t - pts[i].t;
+      dirs[seg.dir].windows.append(
+          {sec, kTwoPi * (pts[k].vel - pts[i].vel) / sec,
+           kt * (pts[k].q - pts[i].q) / sec, (pts[k].w - pts[i].w) / sec});
+    }
+  }
+
+  double total_sec = 0.0;
+  double var_a = 0.0;
+  double cov_at = 0.0;
+  int total_win = 0;
+  for (auto& g : dirs) {
+    if (g.windows.size() < 2) {
+      out.error = u"机械参数拟合窗口不足（需正反向各 ≥ 2 个 60 ms 窗口）。"_s;
+      return out;
+    }
+    total_win += g.windows.size();
+    for (const auto& w : g.windows) {
+      g.seconds += w.seconds;
+      g.mean_accel += w.seconds * w.accel;
+      g.mean_torque += w.seconds * w.torque;
+      g.mean_vel += w.seconds * w.mean_vel;
+    }
+    g.mean_accel /= g.seconds;
+    g.mean_torque /= g.seconds;
+    g.mean_vel /= g.seconds;
+    total_sec += g.seconds;
+    for (const auto& w : g.windows) {
+      const double da = w.accel - g.mean_accel;
+      var_a += w.seconds * da * da;
+      cov_at += w.seconds * da * (w.torque - g.mean_torque);
+    }
+  }
+  out.mech_windows = total_win;
+  const double spread = std::sqrt(var_a / total_sec);
+  out.accel_spread_rad_s2 = spread;
+  if (!(spread >= 1.0) || !std::isfinite(spread)) {
+    out.error =
+        u"加速度变化跨度不足（%1 rad/s² < 1.0）。"_s.arg(spread, 0, 'f', 2);
+    return out;
+  }
+
+  // 分方向去均值后做 2×2 时长加权联合最小二乘，一次性精确分离 J、粘性阻尼 b
+  // 与正反向库仑摩擦。
+  double saa = 0.0;
+  double sab = 0.0;
+  double sbb = 0.0;
+  double sat = 0.0;
+  double sbt = 0.0;
+  for (size_t i = 0; i < 2; ++i) {
+    const auto& g = dirs[i];
+    for (const auto& w : g.windows) {
+      const double da = w.accel - g.mean_accel;
+      const double dv = w.mean_vel - g.mean_vel;
+      const double dt = w.torque - g.mean_torque;
+      saa += w.seconds * da * da;
+      sab += w.seconds * da * dv;
+      sbb += w.seconds * dv * dv;
+      sat += w.seconds * da * dt;
+      sbt += w.seconds * dv * dt;
+    }
+  }
+  const double det = saa * sbb - sab * sab;
+  double inertia = cov_at / var_a;
+  double viscous = 0.0;
+  if (sbb > 1e-6 && det > 1e-12 * saa * sbb) {
+    const double j_joint = (sbb * sat - sab * sbt) / det;
+    const double b_joint = (saa * sbt - sab * sat) / det;
+    if (std::isfinite(j_joint) && std::isfinite(b_joint) && j_joint > 0.0 &&
+        b_joint >= 0.0) {
+      inertia = j_joint;
+      viscous = b_joint;
+    }
+  }
+  double sse_t = 0.0;
+  std::array<double, 2> friction{};
+  for (size_t i = 0; i < 2; ++i) {
+    const auto& g = dirs[i];
+    const double intercept =
+        g.mean_torque - inertia * g.mean_accel - viscous * g.mean_vel;
+    friction[i] = i == 0 ? intercept : -intercept;
+    for (const auto& w : g.windows) {
+      const double res =
+          w.torque - inertia * w.accel - viscous * w.mean_vel - intercept;
+      sse_t += w.seconds * res * res;
+    }
+  }
+
+  out.inertia_kg_m2 = inertia;
+  out.friction_positive_nm = friction[0];
+  out.friction_negative_nm = friction[1];
+  out.torque_rms_nm = std::sqrt(sse_t / total_sec);
+  out.viscous_nm_s_per_turn = viscous;
+
+  if (!std::isfinite(inertia) || !(inertia > 0.0) ||
+      !std::isfinite(friction[0]) || !std::isfinite(friction[1]) ||
+      friction[0] < 0.0 || friction[1] < 0.0) {
+    out.error =
+        u"辨识结果符号不符合空载物理约束（J=%1, f+=%2, f-=%3），请检查空载与换相。"_s
+            .arg(inertia, 0, 'g', 4)
+            .arg(friction[0], 0, 'g', 4)
+            .arg(friction[1], 0, 'g', 4);
+    return out;
+  }
+
+  // 基于实测 J 与目标速度环带宽推导速度环初值（单位对应固件 N·m/(turn/s)），
+  // 积分转角取目标带宽的 1/5（fv / 5）。
+  const double bw =
+      (target_velocity_bw_hz > 0.0 && std::isfinite(target_velocity_bw_hz))
+          ? std::clamp(target_velocity_bw_hz, 3.0, 80.0)
+          : 25.0;
+  const double kp = std::clamp(kTwoPi * kTwoPi * bw * inertia, 0.0005, 5.0);
+  const double ki = std::clamp(0.20 * kTwoPi * bw * kp, 0.005, 20.0);
+  out.target_velocity_bw_hz = bw;
+  out.suggested_velocity_kp = kp;
+  out.suggested_velocity_ki = ki;
+  const double ilim = current_limit_a > 0.0 ? current_limit_a : 1.0;
+  out.suggested_torque_limit_nm = std::max(0.05, 0.8 * kt * ilim);
+  out.suggested_velocity_limit_turns_s = 20.0;
+  out.ok = true;
+  return out;
+}
+
+DeadtimeFitResult runDeadtimeIdentification(
+    bench::Console& port, const QJsonObject& params,
+    const std::atomic_bool& cancel, bool apply_to_ram,
+    const std::function<void(const QJsonObject&)>& progress) {
+  DeadtimeFitResult out;
+  const double r_ohm =
+      ReadParamOrDefault(port, params, u"phase_resistance_ohm"_s, 0.0);
+  const double bus_v =
+      ReadParamOrDefault(port, params, u"bus_voltage_v"_s, 0.0);
+  const double current_limit_a =
+      ReadParamOrDefault(port, params, u"current_limit_a"_s, 0.0);
+  const double deadtime_ns =
+      ReadParamOrDefault(port, params, u"deadtime_ns"_s, 200.0);
+  const double pwm_hz = ReadParamOrDefault(port, params, u"pwm_hz"_s, 20000.0);
+  const double min_duty = ReadParamOrDefault(port, params, u"min_duty"_s, 0.15);
+  const double orig_deadtime_v =
+      ReadParamOrDefault(port, params, u"deadtime_comp_v"_s, 0.0);
+  const double cal_i =
+      ReadParamOrDefault(port, params, u"calibration_current_a"_s, 0.0);
+
+  if (!(r_ohm > 0.0) || !(bus_v > 0.0) || !(current_limit_a > 0.0)) {
+    out.error =
+        u"死区辨识需要有效的 phase_resistance_ohm、bus_voltage_v 与 current_limit_a。"_s;
+    return out;
+  }
+
+  // 不再用开环扫转用的 calibration_voltage_v（常仅 0.6 V）钳死死区扫频，
+  // 改按安全电流预算与调制余量确定上限，确保 6 档点均落在 > 0.04 A 线性段。
+  const double v_max_mod = (1.0 - 2.0 * min_duty) * bus_v / kSqrt3;
+  const double i_budget =
+      cal_i > 0.0 ? std::min(current_limit_a, cal_i) : (0.5 * current_limit_a);
+  const double v_cap = std::min(0.85 * i_budget * r_ohm, 0.7 * v_max_mod);
+  const double theoretical_max_v = deadtime_ns * 1e-9 * pwm_hz * bus_v;
+  out.theoretical_max_v = theoretical_max_v;
+  if (!(v_cap > 0.25)) {
+    out.error = u"可用死区扫频电压上限过小（%1 V）。"_s.arg(v_cap, 0, 'f', 3);
+    return out;
+  }
+
+  bool cleared_deadtime = false;
+  bool stream_on = false;
+  bool motor_started = false;
+  auto cleanup = [&] {
+    if (motor_started) {
+      try {
+        port.exchange(u"open_loop 0 0"_s, 500);
+      } catch (const std::exception&) {
+      }
+      WaitUntilStopped(port);
+      motor_started = false;
+    }
+    if (stream_on) {
+      port.setStreamCallback({});
+      try {
+        port.exchange(u"stream off"_s, 500);
+      } catch (const std::exception&) {
+      }
+      stream_on = false;
+    }
+  };
+
+  try {
+    // 临时置零死区补偿，避免旧值混入拟合导致重复补偿。
+    if (orig_deadtime_v != 0.0) {
+      CallChecked(port, u"set deadtime_comp_v 0"_s);
+      cleared_deadtime = true;
+    }
+    const auto init_status = CallChecked(port, u"status"_s);
+    const double start_turn = UnwrapTurn(init_status);
+
+    CallChecked(port, u"start open_loop"_s);
+    motor_started = true;
+
+    const auto stream_reply = port.exchange(u"stream on 200"_s, 500);
+    stream_on = stream_reply.value(u"ok"_s).toBool();
+
+    const double v_min = std::min(
+        0.40 * v_cap,
+        std::max(0.20 * v_cap, 0.07 * r_ohm + 0.5 * theoretical_max_v));
+    constexpr size_t kSteps = 6;
+    QList<QPair<double, double>> plateaus;
+
+    for (size_t idx = 0; idx < kSteps; ++idx) {
+      CheckCanceled(cancel);
+      const double v_cmd = v_min + (v_cap - v_min) * static_cast<double>(idx) /
+                                       static_cast<double>(kSteps - 1);
+      CallChecked(port, u"open_loop %1 0"_s.arg(bench::decimal(v_cmd)));
+
+      double i_sum = 0.0;
+      int i_count = 0;
+      bool faulted = false;
+      bool moved = false;
+
+      QElapsedTimer step_timer;
+      step_timer.start();
+      if (stream_on) {
+        port.setStreamCallback([&](const StreamSample& s) {
+          if (s.fault != 0 || s.board_fault != 0) faulted = true;
+          const double turn = s.position_whole + s.position_turn;
+          if (std::abs(turn - start_turn) > 0.015) moved = true;
+          if (step_timer.elapsed() >= 160 && std::isfinite(s.iq)) {
+            i_sum += s.iq;
+            i_count++;
+          }
+        });
+        while (step_timer.elapsed() < 280) {
+          CheckCanceled(cancel);
+          port.pumpStream(10);
+          if (faulted) bench::fail(u"死区扫频期间板卡故障锁存。"_s);
+          if (moved)
+            bench::fail(
+                u"死区扫频期间检测到轴位移超过 0.015 圈，请重新锁轴。"_s);
+        }
+        port.setStreamCallback({});
+      } else {
+        QThread::msleep(160);
+        for (int s_idx = 0; s_idx < 4; ++s_idx) {
+          CheckCanceled(cancel);
+          const auto st = CallChecked(port, u"status"_s);
+          if (st.value(u"fault"_s).toInt() != 0 ||
+              st.value(u"board_fault"_s).toInt() != 0) {
+            bench::fail(u"死区扫频期间板卡故障锁存。"_s);
+          }
+          const double turn = UnwrapTurn(st);
+          if (std::abs(turn - start_turn) > 0.015) {
+            bench::fail(
+                u"死区扫频期间检测到轴位移超过 0.015 圈，请重新锁轴。"_s);
+          }
+          i_sum += st.value(u"iq"_s).toDouble();
+          i_count++;
+          QThread::msleep(25);
+        }
+      }
+
+      if (i_count > 0) {
+        plateaus.append({v_cmd, i_sum / i_count});
+      }
+      if (progress) {
+        progress({{u"state"_s, u"open_loop"_s},
+                  {u"pwm"_s, true},
+                  {u"armed"_s, true},
+                  {u"cal_progress"_s, static_cast<double>(idx + 1) / kSteps}});
+      }
+    }
+
+    cleanup();
+    out = fitDeadtimeFromPlateaus(plateaus, r_ohm, theoretical_max_v);
+    if (!out.ok) {
+      if (cleared_deadtime) {
+        TryRestoreParam(port, u"deadtime_comp_v"_s, orig_deadtime_v);
+      }
+      return out;
+    }
+
+    if (apply_to_ram) {
+      CallChecked(port, u"set deadtime_comp_v %1"_s.arg(
+                            bench::decimal(out.deadtime_comp_v)));
+    } else if (cleared_deadtime) {
+      TryRestoreParam(port, u"deadtime_comp_v"_s, orig_deadtime_v);
+    }
+    return out;
+  } catch (const std::exception& error) {
+    cleanup();
+    if (cleared_deadtime) {
+      TryRestoreParam(port, u"deadtime_comp_v"_s, orig_deadtime_v);
+    }
+    out.ok = false;
+    out.error = QString::fromUtf8(error.what());
+    return out;
+  }
+}
+
+IdentifyResult runElectromechanicalIdentification(
+    bench::Console& port, const QJsonObject& params, double tick_hz,
+    bool apply_loop_init, const std::atomic_bool& cancel, bool apply_to_ram,
+    const std::function<void(const QJsonObject&)>& progress,
+    double target_velocity_bw_hz) {
+  IdentifyResult out;
+  const double r_ohm =
+      ReadParamOrDefault(port, params, u"phase_resistance_ohm"_s, 0.0);
+  const double current_limit_a =
+      ReadParamOrDefault(port, params, u"current_limit_a"_s, 0.0);
+  const double velocity_limit =
+      ReadParamOrDefault(port, params, u"velocity_limit_turns_s"_s, 0.0);
+  const double orig_cogging =
+      ReadParamOrDefault(port, params, u"cogging_enabled"_s, 0.0);
+  const double current_bw_hz =
+      ReadParamOrDefault(port, params, u"current_bandwidth_hz"_s, 0.0);
+  const double pll_filter_hz =
+      ReadParamOrDefault(port, params, u"pll_filter_hz"_s, 0.0);
+  const double resolved_bw_hz =
+      (target_velocity_bw_hz > 0.0 && std::isfinite(target_velocity_bw_hz))
+          ? std::clamp(target_velocity_bw_hz, 3.0, 80.0)
+          : recommendedVelocityBandwidthHz(current_bw_hz, pll_filter_hz);
+
+  if (!(r_ohm > 0.0) || !(current_limit_a > 0.0)) {
+    out.error =
+        u"参数辨识需要有效的 phase_resistance_ohm 与 current_limit_a。"_s;
+    return out;
+  }
+  if (!(tick_hz > 0.0)) {
+    tick_hz = 170000000.0;
+  }
+
+  bool disabled_cogging = false;
+  bool stream_on = false;
+  bool motor_started = false;
+  auto cleanup = [&] {
+    if (motor_started) {
+      try {
+        port.exchange(u"iq 0"_s, 500);
+      } catch (const std::exception&) {
+      }
+      WaitUntilStopped(port);
+      motor_started = false;
+    }
+    if (stream_on) {
+      port.setStreamCallback({});
+      try {
+        port.exchange(u"stream off"_s, 500);
+      } catch (const std::exception&) {
+      }
+      stream_on = false;
+    }
+    if (disabled_cogging) {
+      TryRestoreParam(port, u"cogging_enabled"_s, orig_cogging);
+      disabled_cogging = false;
+    }
+  };
+
+  try {
+    // 临时关闭齿槽补偿，以免已存在的齿槽前馈混入摩擦和惯量拟合。
+    if (orig_cogging != 0.0) {
+      CallChecked(port, u"set cogging_enabled 0"_s);
+      disabled_cogging = true;
+    }
+
+    QList<MechanicsSample> samples;
+    double latest_vel = 0.0;
+    bool latest_vlim = false;
+    bool faulted = false;
+    port.setStreamCallback([&](const StreamSample& s) {
+      MechanicsSample m;
+      m.tick = s.tick;
+      m.state = s.state;
+      m.fault = s.fault;
+      m.board_fault = s.board_fault;
+      m.voltage_limited = (s.flags & STREAM_FLAG_VOLTAGE_LIMITED) != 0;
+      m.current_limited = (s.flags & STREAM_FLAG_CURRENT_LIMITED) != 0;
+      m.position_valid = (s.flags & STREAM_FLAG_POSITION_VALID) != 0;
+      m.velocity = s.velocity;
+      m.iq = s.iq;
+      m.vq = s.vq;
+      samples.append(m);
+      latest_vel = s.velocity;
+      latest_vlim = m.voltage_limited;
+      if (s.fault != 0 || s.board_fault != 0) faulted = true;
+    });
+
+    CallChecked(port, u"stream on 500"_s);
+    stream_on = true;
+    CallChecked(port, u"start current"_s);
+    motor_started = true;
+
+    double i_pulse = std::clamp(0.06 * current_limit_a, 0.10, 0.30);
+    const double v_target =
+        velocity_limit > 0.0 ? std::min(15.0, 0.55 * velocity_limit) : 10.0;
+    const std::array<double, 8> signs{1.0, -1.0, 1.0, -1.0,
+                                      1.0, -1.0, 1.0, -1.0};
+
+    for (size_t round = 0; round < signs.size(); ++round) {
+      CheckCanceled(cancel);
+      const double iq_cmd = signs[round] * i_pulse;
+      double peak_vel = 0.0;
+      bool reached_target = false;
+      const qsizetype pulse_start = samples.size();
+
+      // 阶段 1：温和恒流脉冲拉速（每 140 ms 续发避免看门狗超时），
+      // 让加速段扫过与滑行段相同的速度区间。
+      CallChecked(port, u"iq %1"_s.arg(bench::decimal(iq_cmd)));
+      QElapsedTimer phase_timer;
+      QElapsedTimer keepalive_timer;
+      phase_timer.start();
+      keepalive_timer.start();
+      while (phase_timer.elapsed() < 1200) {
+        CheckCanceled(cancel);
+        port.pumpStream(10);
+        if (faulted) bench::fail(u"参数辨识拉速期间板卡故障锁存。"_s);
+        peak_vel = std::max(peak_vel, std::abs(latest_vel));
+        if (std::abs(latest_vel) >= v_target) {
+          reached_target = true;
+          break;
+        }
+        if (latest_vlim) break;
+        if (keepalive_timer.elapsed() >= 140) {
+          CallChecked(port, u"iq %1"_s.arg(bench::decimal(iq_cmd)));
+          keepalive_timer.restart();
+        }
+      }
+
+      // 按采样 tick 计算脉冲实际持续时间，避免仿真或调度延迟影响自适应。
+      double pulse_s = 0.0;
+      if (samples.size() > pulse_start + 1) {
+        const quint32 dt_ticks =
+            samples.last().tick - samples[pulse_start].tick;
+        if (dt_ticks > 0 && dt_ticks < 0x80000000U) {
+          pulse_s = dt_ticks / tick_hz;
+        }
+      }
+
+      // 阶段 2：主动零电流滑行降速（用于稳定提取 Kt 与负加速度段）。
+      CallChecked(port, u"iq 0"_s);
+      phase_timer.restart();
+      keepalive_timer.restart();
+      while (phase_timer.elapsed() < 2200) {
+        CheckCanceled(cancel);
+        port.pumpStream(10);
+        if (faulted) bench::fail(u"参数辨识滑行期间板卡故障锁存。"_s);
+        if (phase_timer.elapsed() > 120 && std::abs(latest_vel) <= 0.8) break;
+        if (keepalive_timer.elapsed() >= 140) {
+          CallChecked(port, u"iq 0"_s);
+          keepalive_timer.restart();
+        }
+      }
+
+      // 每轮自适应调整脉冲电流：拉速过快则降流拉长窗口，拉速不足则升流。
+      if (reached_target && pulse_s > 0.0 && pulse_s < 0.08) {
+        i_pulse =
+            std::max(0.08, i_pulse * std::clamp(pulse_s / 0.12, 0.5, 1.0));
+      } else if (peak_vel < 0.5 * v_target) {
+        i_pulse = std::min(0.70 * current_limit_a, 1.6 * i_pulse);
+      }
+
+      if (progress) {
+        progress({{u"state"_s, u"current"_s},
+                  {u"pwm"_s, true},
+                  {u"armed"_s, true},
+                  {u"cal_progress"_s,
+                   static_cast<double>(round + 1) / signs.size()}});
+      }
+    }
+
+    cleanup();
+    out = fitElectromechanical(samples, r_ohm, tick_hz, current_limit_a,
+                               resolved_bw_hz);
+    if (!out.ok) return out;
+
+    if (apply_to_ram) {
+      CallChecked(port, u"set torque_constant_nm_per_a %1"_s.arg(
+                            bench::decimal(out.kt_nm_per_a)));
+      CallChecked(port, u"set friction_positive_nm %1"_s.arg(
+                            bench::decimal(out.friction_positive_nm)));
+      CallChecked(port, u"set friction_negative_nm %1"_s.arg(
+                            bench::decimal(out.friction_negative_nm)));
+      CallChecked(port, u"set inertia_kg_m2 %1"_s.arg(
+                            bench::decimal(out.inertia_kg_m2)));
+      if (apply_loop_init) {
+        CallChecked(port, u"set velocity_kp %1"_s.arg(
+                              bench::decimal(out.suggested_velocity_kp)));
+        CallChecked(port, u"set velocity_ki %1"_s.arg(
+                              bench::decimal(out.suggested_velocity_ki)));
+        CallChecked(port, u"set back_emf_feedforward_enabled 1"_s);
+        if (!(ReadParamOrDefault(port, params, u"torque_limit_nm"_s, 0.0) >
+              0.0)) {
+          CallChecked(port, u"set torque_limit_nm %1"_s.arg(
+                                bench::decimal(out.suggested_torque_limit_nm)));
+        }
+        if (!(velocity_limit > 0.0)) {
+          CallChecked(
+              port, u"set velocity_limit_turns_s %1"_s.arg(
+                        bench::decimal(out.suggested_velocity_limit_turns_s)));
+        }
+        if (!(ReadParamOrDefault(port, params, u"pll_filter_hz"_s, 0.0) >
+              0.0)) {
+          CallChecked(port, u"set pll_filter_hz 350"_s);
+        }
+        if (!(ReadParamOrDefault(port, params, u"cascade_position_kp"_s, 0.0) >
+              0.0)) {
+          CallChecked(port, u"set cascade_position_kp 10"_s);
+        }
+        if (!(ReadParamOrDefault(port, params, u"position_kp"_s, 0.0) > 0.0)) {
+          CallChecked(port, u"set position_kp 2"_s);
+        }
+      }
+    }
+    return out;
+  } catch (const std::exception& error) {
+    cleanup();
+    out.ok = false;
+    out.error = QString::fromUtf8(error.what());
+    return out;
+  }
+}
+
+}  // namespace commissioning

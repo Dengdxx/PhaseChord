@@ -432,6 +432,17 @@ void calibrationCancelPreservesRam() {
   require(!lost.success && lost.output_unknown && lost.ram.isEmpty() &&
               dropped.calls.contains("estop"),
           "transport drop during calibration must keep RAM empty");
+
+  // 用例 3：新增的 deadtime/identify/identify_no_loop 动作须通过入口白名单。
+  for (const auto& action :
+       {QStringLiteral("deadtime"), QStringLiteral("identify"),
+        QStringLiteral("identify_no_loop")}) {
+    CalibrationBoard freshBoard;
+    const auto res = commissioning::runCalibration(action, bench::Row{},
+                                                   freshBoard, notCancelled);
+    require(!res.success && res.message != QStringLiteral("未知标定动作。"),
+            "new calibration actions must pass the action whitelist");
+  }
 }
 }  // namespace
 

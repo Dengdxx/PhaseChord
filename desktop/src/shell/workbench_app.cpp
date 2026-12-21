@@ -1485,30 +1485,32 @@ void WorkbenchApp::startCalibration(const ConnectionTarget& target,
                                     const QString& task, const QString& action,
                                     const QJsonObject& expected) {
   auto* panel = guide_.calibrationViewModel();
+  const double targetVelBwHz = panel->targetVelocityBandwidthHz();
   auto result = std::make_shared<commissioning::CalibrationReadback>();
   auto cancel = std::make_shared<std::atomic_bool>(false);
   cancel_ = cancel;
   const auto emergency = std::make_shared<bench::EmergencyStopRequest>();
   worker_emergency_stop_ = emergency;
-  auto* worker = QThread::create(
-      [this, target, action, expected, result, cancel, emergency] {
-        try {
-          bench::Console console(emergency);
-          openTarget(console, target);
-          *result = commissioning::runCalibration(
-              action, expected, console, *cancel,
-              [this, cancel](const QJsonObject& state) {
-                QMetaObject::invokeMethod(
-                    this,
-                    [this, cancel, state] {
-                      if (cancel_ == cancel) guide_.updateProgress(state);
-                    },
-                    Qt::QueuedConnection);
-              });
-        } catch (const std::exception& error) {
-          result->message = QString::fromUtf8(error.what());
-        }
-      });
+  auto* worker = QThread::create([this, target, action, expected, targetVelBwHz,
+                                  result, cancel, emergency] {
+    try {
+      bench::Console console(emergency);
+      openTarget(console, target);
+      *result = commissioning::runCalibration(
+          action, expected, console, *cancel,
+          [this, cancel](const QJsonObject& state) {
+            QMetaObject::invokeMethod(
+                this,
+                [this, cancel, state] {
+                  if (cancel_ == cancel) guide_.updateProgress(state);
+                },
+                Qt::QueuedConnection);
+          },
+          targetVelBwHz);
+    } catch (const std::exception& error) {
+      result->message = QString::fromUtf8(error.what());
+    }
+  });
   worker->setParent(this);
   worker_ = worker;
   worker_owns_link_ = true;
@@ -1528,6 +1530,9 @@ void WorkbenchApp::startCalibration(const ConnectionTarget& target,
         const bool connected = !result->output_unknown && reopenSession(target);
         if (!connected || result->ram_may_have_changed ||
             !result->ram.isEmpty()) {
+          if (result->success && !result->metrics.isEmpty()) {
+            panel->setIdentificationMetrics(task, result->metrics);
+          }
           panel->setSnapshot(connected ? result->ram : QJsonObject{},
                              result->success ? task : QString{});
         }

@@ -672,7 +672,8 @@ void CheckCalibrationPage(WorkbenchApp& workbench, QQuickWindow& window,
   confirm(u"calibrationStart"_s, false);
   RequireRecovery(workbench.session().simulatedSnapshot() == before,
                   "cancel must preserve simulated RAM");
-  for (const char* action : {"zero", "rl", "sweep", "cogging"}) {
+  for (const char* action :
+       {"zero", "rl", "deadtime", "sweep", "identify", "cogging"}) {
     ClickItem(window,
               Item(window, u"calibration-"_s + QString::fromLatin1(action)));
     confirm(u"calibrationStart"_s, true);
@@ -685,6 +686,13 @@ void CheckCalibrationPage(WorkbenchApp& workbench, QQuickWindow& window,
       RequireRecovery(p["phase_resistance_ohm"] == .806 &&
                           p["phase_inductance_h"] == .000982,
                       "merged resistance and inductance readback");
+    if (QString::fromLatin1(action) == "deadtime")
+      RequireRecovery(p["deadtime_comp_v"].toDouble() > 0,
+                      "deadtime readback");
+    if (QString::fromLatin1(action) == "identify")
+      RequireRecovery(p["torque_constant_nm_per_a"].toDouble() > 0 &&
+                          p["inertia_kg_m2"].toDouble() > 0,
+                      "identify Kt and inertia readback");
     if (QString::fromLatin1(action) == "sweep" ||
         QString::fromLatin1(action) == "cogging") {
       const bool encoder = QString::fromLatin1(action) == "sweep";
@@ -732,13 +740,10 @@ void CheckCalibrationPage(WorkbenchApp& workbench, QQuickWindow& window,
   RequireRecovery(params()["cogging_enabled"] == 0 &&
                       params()["encoder_correction_enabled"] == 0,
                   "new angle basis disables both old tables");
-  auto* refineButton = Item(window, u"calibrationEncoderRefine"_s);
-  RequireRecovery(
-      refineButton && refineButton->isVisible() && refineButton->isEnabled(),
-      "encoder refine button is visible and enabled on sweep page");
+  ClickItem(window, Item(window, u"calibration-encoder_refine"_s));
   const QJsonValue savedDir = params().value(u"direction"_s);
   const QJsonValue savedOffset = params().value(u"electrical_offset_rad"_s);
-  confirm(u"calibrationEncoderRefine"_s, true);
+  confirm(u"calibrationStart"_s, true);
   RequireRecovery(
       params()["encoder_correction_enabled"] == 1 &&
           params()["cogging_enabled"] == 0 &&

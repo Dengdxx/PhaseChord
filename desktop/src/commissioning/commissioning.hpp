@@ -47,6 +47,7 @@ struct CalibrationReadback {
   QString message;
   QJsonObject ram;
   QJsonObject saved;
+  QJsonObject metrics;
 };
 
 /** 在已独占的串口或 CAN 上执行一次已由操作者确认的标定、保存或重启读回。
@@ -56,7 +57,8 @@ struct CalibrationReadback {
 CalibrationReadback runCalibration(
     const QString& action, const QJsonObject& expected, bench::Console& console,
     const std::atomic_bool& cancel,
-    const std::function<void(const QJsonObject&)>& progress = {});
+    const std::function<void(const QJsonObject&)>& progress = {},
+    double target_velocity_bw_hz = 0.0);
 
 /** 执行一个实板任务并返回结构化结果。
  *  调用方须独占已打开的串口，在其所属后台线程执行，并保持 cancel 有效。

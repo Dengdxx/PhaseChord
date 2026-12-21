@@ -1,0 +1,123 @@
+/** @file parameter_identification.hpp
+ *  @brief 锁轴死区电压辨识与电流环电磁/机械参数自动辨识接口。
+ */
+
+#pragma once
+
+#include <QJsonObject>
+#include <QList>
+#include <QPair>
+#include <QString>
+#include <atomic>
+#include <functional>
+
+namespace bench {
+class Console;
+}
+
+namespace commissioning {
+
+/** 锁轴小电流扫频拟合出的死区补偿结果。 */
+struct DeadtimeFitResult {
+  bool ok = false;
+  double deadtime_comp_v = 0.0;
+  double theoretical_max_v = 0.0;
+  double r_eff_ohm = 0.0;
+  double r2 = 0.0;
+  double rms_v = 0.0;
+  int points = 0;
+  QString error;
+
+  /** 转为适合写入 result.json 与界面的摘要对象。 */
+  QJsonObject toJson() const;
+};
+
+/** 电流环主动脉冲 + 主动滑行采样点，字段语义与 StreamSample 对齐。 */
+struct MechanicsSample {
+  quint32 tick = 0;
+  int state = 0;
+  int fault = 0;
+  int board_fault = 0;
+  bool voltage_limited = false;
+  bool current_limited = false;
+  bool position_valid = false;
+  double velocity = 0.0;
+  double iq = 0.0;
+  double vq = 0.0;
+};
+
+/** 由电流环脉冲与主动滑行辨识出的电磁/机械参数及保守速度环初值。 */
+struct IdentifyResult {
+  bool ok = false;
+  double kt_nm_per_a = 0.0;
+  double kt_r2 = 0.0;
+  double kt_rms_v = 0.0;
+  int kt_samples = 0;
+  double friction_positive_nm = 0.0;
+  double friction_negative_nm = 0.0;
+  double viscous_nm_s_per_turn = 0.0;
+  double inertia_kg_m2 = 0.0;
+  double accel_spread_rad_s2 = 0.0;
+  double torque_rms_nm = 0.0;
+  int mech_windows = 0;
+  double target_velocity_bw_hz = 0.0;
+  double suggested_velocity_kp = 0.0;
+  double suggested_velocity_ki = 0.0;
+  double suggested_torque_limit_nm = 0.0;
+  double suggested_velocity_limit_turns_s = 20.0;
+  QString error;
+
+  /** 转为适合写入 result.json 与界面的摘要对象。 */
+  QJsonObject toJson() const;
+};
+
+/** 由稳态平台点 (Vβ, Iβ) 最小二乘拟合每相死区补偿电压。
+ *  v_i_points 须为同方向正电压稳态均值（V, A）；theoretical_max_v <= 0
+ *  时不做上限钳位。数据不足、线性度过低或拟合电阻偏离 expected_r_ohm
+ *  过大时返回 ok=false 并填写 error。
+ */
+DeadtimeFitResult fitDeadtimeFromPlateaus(
+    const QList<QPair<double, double>>& v_i_points, double expected_r_ohm,
+    double theoretical_max_v);
+
+/** 按电流环与 PLL 带宽计算推荐的速度环目标带宽（Hz）。
+ *  约束外环低于电流环带宽的 1/7 与 PLL 带宽的 1/10，结果钳位到 [10, 35] Hz
+ *  并按 0.5 Hz 取整；两者均未配置（<= 0 或非有限）时返回默认值 25 Hz。
+ */
+double recommendedVelocityBandwidthHz(double current_bandwidth_hz,
+                                      double pll_filter_hz);
+
+/** 从电流环采样拟合 Kt、正反向库仑摩擦、转动惯量 J 及速度环初值。
+ *  tick_hz 与 current_limit_a 须为正且有限；target_velocity_bw_hz <= 0
+ *  或非有限时按 25 Hz 推导，否则钳位到 [3, 80] Hz。采样不足、加速度跨度不够或
+ *  参数符号不符物理约束时返回 ok=false 并填写 error。
+ */
+IdentifyResult fitElectromechanical(const QList<MechanicsSample>& samples,
+                                    double phase_resistance_ohm, double tick_hz,
+                                    double current_limit_a,
+                                    double target_velocity_bw_hz = 25.0);
+
+/** 在锁轴条件下执行死区电压辨识（临时置 deadtime_comp_v=0 防重复补偿）。
+ *  调用方须独占串口并确认电机轴已锁定。apply_to_ram 为 true 时拟合成功后
+ *  写入 deadtime_comp_v 并读回校验；失败或取消时尽力恢复原值并关桥。
+ */
+DeadtimeFitResult runDeadtimeIdentification(
+    bench::Console& port, const QJsonObject& params,
+    const std::atomic_bool& cancel, bool apply_to_ram = true,
+    const std::function<void(const QJsonObject&)>& progress = {});
+
+/** 走电流环（start current）执行 ±Iq 脉冲拉速 + Iq=0 主动滑行自动辨识。
+ *  不依赖 Kt > 0 或速度环增益。执行前临时关闭 cogging_enabled 防重复补偿，
+ *  退出前无论成功或失败均停机并尽力恢复原 cogging_enabled。
+ *  apply_to_ram 为 true 时写入辨识结果；apply_loop_init 为 true 时同步写入
+ *  按 target_velocity_bw_hz 推导的速度环初值（<= 0 时按电流环/PLL
+ * 带宽自动推荐） 与缺失的外环保护默认值以解锁高阶精修和齿槽标定。
+ */
+IdentifyResult runElectromechanicalIdentification(
+    bench::Console& port, const QJsonObject& params, double tick_hz,
+    bool apply_loop_init, const std::atomic_bool& cancel,
+    bool apply_to_ram = true,
+    const std::function<void(const QJsonObject&)>& progress = {},
+    double target_velocity_bw_hz = 0.0);
+
+}  // namespace commissioning

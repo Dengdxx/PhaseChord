@@ -806,6 +806,26 @@ void SerialSession::applySimulatedAction(const QString& task,
   else if (task == "cal.rl") {
     ram["phase_resistance_ohm"] = .806;
     ram["phase_inductance_h"] = .000982;
+  } else if (task == "cal.deadtime") {
+    ram["deadtime_comp_v"] = .025;
+  } else if (task == "cal.identify" || task == "cal.identify-no-loop") {
+    ram["torque_constant_nm_per_a"] = .0362;
+    ram["friction_positive_nm"] = .00063;
+    ram["friction_negative_nm"] = .00061;
+    ram["inertia_kg_m2"] = .0000184;
+    if (task == "cal.identify") {
+      ram["velocity_kp"] = .005;
+      ram["velocity_ki"] = .20;
+      ram["back_emf_feedforward_enabled"] = 1;
+      if (!(ram["torque_limit_nm"].toDouble() > 0))
+        ram["torque_limit_nm"] = .1;
+      if (!(ram["velocity_limit_turns_s"].toDouble() > 0))
+        ram["velocity_limit_turns_s"] = 20.0;
+      if (!(ram["pll_filter_hz"].toDouble() > 0)) ram["pll_filter_hz"] = 350.0;
+      if (!(ram["cascade_position_kp"].toDouble() > 0))
+        ram["cascade_position_kp"] = 10.0;
+      if (!(ram["position_kp"].toDouble() > 0)) ram["position_kp"] = 2.0;
+    }
   } else if (task == "cal.commutation" || task == "cal.encoder-basic" ||
              task == "cal.encoder" || task == "cal.encoder-refine" ||
              task == "algorithm.cogging-calibration") {
@@ -829,9 +849,9 @@ void SerialSession::applySimulatedAction(const QString& task,
       for (int i = 0; i < 256; ++i) {
         const double angle = 2 * std::acos(-1.0) * i / 256;
         const double value = encoder
-                                 ? 127 * (.72 * std::sin(angle) +
-                                          .23 * std::sin(2 * angle + .8) +
-                                          .05 * std::cos(5 * angle))
+                                 ? 127 * (.82 * std::sin(2 * angle - .5) +
+                                          .12 * std::sin(angle + .8) +
+                                          .06 * std::sin(4 * angle + .2))
                                  : 32767 * (.78 * std::sin(7 * angle) +
                                             .22 * std::sin(14 * angle + .5));
         nodes.append(int(std::round(value)));
@@ -1186,6 +1206,10 @@ QJsonObject SerialSession::fixture(const QString& action) const {
   else if (position && p["outer_loop_mode"].toInt() == 1 &&
            p["velocity_kp"].toDouble() <= 0)
     reason = "velocity_kp";
+  else if (position && p["outer_loop_mode"].toInt() != 1 &&
+           p["position_kp"].toDouble() <= 0 &&
+           p["velocity_kp"].toDouble() <= 0)
+    reason = "position_kp";
   else if ((action == "cogging" || refine) &&
            p["outer_loop_mode"].toInt() == 1 &&
            p["cascade_position_kp"].toDouble() <= 0)

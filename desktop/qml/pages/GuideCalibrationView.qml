@@ -10,7 +10,7 @@ Item {
     property ThemeManager theme: PcTheme
     required property GuideCalibrationViewModel viewModel
 
-    readonly property bool narrow: width > 0 && width < 740
+    readonly property bool narrow: width > 0 && width < 760
 
     Connections {
         target: root.viewModel
@@ -39,7 +39,7 @@ Item {
         id: confirmDialog
         objectName: "calibrationConfirmDialog"
         theme: root.theme
-        dialogWidth: 420
+        dialogWidth: 440
         title: root.viewModel.pendingConfirmTitle
         closePolicy: T.Popup.NoAutoClose
         bodyContent: [
@@ -47,7 +47,7 @@ Item {
                 Layout.fillWidth: true
                 text: root.viewModel.pendingConfirmMessage
                 color: root.theme.panelText
-                font.pixelSize: 14
+                font.pixelSize: 13
                 wrapMode: Text.WordWrap
             }
         ]
@@ -72,17 +72,17 @@ Item {
     Flickable {
         anchors.fill: parent
         contentWidth: width
-        contentHeight: mainCol.implicitHeight + 20
+        contentHeight: mainCol.implicitHeight + 24
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         T.ScrollBar.vertical: T.ScrollBar {}
 
         ColumnLayout {
             id: mainCol
-            x: 16
-            y: 10
-            width: Math.max(240, root.width - 32)
-            spacing: 10
+            x: 20
+            y: 12
+            width: Math.max(240, root.width - 40)
+            spacing: 14
 
             // 页头标题与操作
             RowLayout {
@@ -121,7 +121,7 @@ Item {
                 id: faultBanner
                 visible: root.viewModel.faultStripVisible
                 Layout.fillWidth: true
-                implicitHeight: faultRow.implicitHeight + 12
+                implicitHeight: faultRow.implicitHeight + 10
                 radius: 8
                 color: root.theme.statusDangerBg
                 border.width: 1
@@ -132,8 +132,8 @@ Item {
                     anchors.fill: parent
                     anchors.leftMargin: 12
                     anchors.rightMargin: 10
-                    anchors.topMargin: 6
-                    anchors.bottomMargin: 6
+                    anchors.topMargin: 5
+                    anchors.bottomMargin: 5
                     spacing: 10
 
                     Text {
@@ -155,12 +155,12 @@ Item {
                 }
             }
 
-            // 左侧 4 项标定目录 + 右侧详情区
+            // 左侧 3 阶段 7 步目录 + 右侧详情区
             GridLayout {
                 Layout.fillWidth: true
                 columns: root.narrow ? 1 : 2
-                columnSpacing: 12
-                rowSpacing: 10
+                columnSpacing: 16
+                rowSpacing: 12
 
                 // 左侧目录卡
                 PcCard {
@@ -168,7 +168,7 @@ Item {
                     headerVisible: false
                     padding: 12
                     Layout.fillWidth: root.narrow
-                    Layout.preferredWidth: root.narrow ? -1 : Math.max(250, Math.min(320, mainCol.width * 0.29))
+                    Layout.preferredWidth: root.narrow ? -1 : Math.max(260, Math.min(320, mainCol.width * 0.28))
                     Layout.alignment: Qt.AlignTop
 
                     cardContent: [
@@ -179,29 +179,49 @@ Item {
                                 id: itemEntry
                                 required property var modelData
                                 readonly property int itemIndex: Number(modelData.index)
+                                readonly property int stepNum: Number(modelData.stepNum)
                                 readonly property bool selected: itemIndex === root.viewModel.selectedIndex
                                 readonly property string dotTone: String(modelData.dotTone)
+                                readonly property string fixtureTone: String(modelData.fixtureTone)
                                 Layout.fillWidth: true
-                                Layout.topMargin: (modelData.showGroupHeader && itemIndex > 0) ? 6 : 0
-                                spacing: 4
+                                Layout.topMargin: (modelData.showGroupHeader && itemIndex > 0) ? 14 : 0
+                                spacing: 2
 
-                                Text {
+                                RowLayout {
                                     visible: Boolean(itemEntry.modelData.showGroupHeader)
                                     Layout.fillWidth: true
-                                    text: String(itemEntry.modelData.group)
-                                    color: root.theme.mutedText
-                                    font.pixelSize: 12
+                                    Layout.leftMargin: 8
+                                    Layout.rightMargin: 8
+                                    Layout.bottomMargin: 4
+                                    spacing: 6
+
+                                    Text {
+                                        text: String(itemEntry.modelData.group)
+                                        color: root.theme.mutedText
+                                        font.pixelSize: 12
+                                        font.weight: Font.DemiBold
+                                    }
+
+                                    Item { Layout.fillWidth: true }
+
+                                    Text {
+                                        text: String(itemEntry.modelData.fixtureLabel)
+                                        color: itemEntry.fixtureTone === "lock"
+                                               ? root.theme.statusWarningInk
+                                               : root.theme.mutedText
+                                        font.pixelSize: 11
+                                    }
                                 }
 
                                 T.AbstractButton {
                                     id: navBtn
                                     objectName: "calibration-" + String(itemEntry.modelData.action)
                                     Layout.fillWidth: true
-                                    implicitHeight: Math.max(36, navRow.implicitHeight + 10)
+                                    implicitHeight: 38
                                     leftPadding: 10
                                     rightPadding: 10
-                                    topPadding: 5
-                                    bottomPadding: 5
+                                    topPadding: 4
+                                    bottomPadding: 4
                                     checkable: true
                                     checked: itemEntry.selected
                                     enabled: root.viewModel.itemsEnabled
@@ -213,27 +233,55 @@ Item {
                                         radius: 6
                                         color: itemEntry.selected
                                                ? root.theme.selectionBackground
-                                               : (navBtn.hovered ? root.theme.controlHover : root.theme.surface)
-                                        border.width: 1
-                                        border.color: itemEntry.selected ? root.theme.focusColor : root.theme.panelLine
+                                               : (navBtn.hovered ? root.theme.controlHover : "transparent")
+                                        border.width: 0
+
+                                        Rectangle {
+                                            visible: itemEntry.selected
+                                            x: 0
+                                            width: 3
+                                            height: parent.height - 12
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            radius: 1.5
+                                            color: root.theme.primary
+                                        }
                                     }
 
                                     contentItem: RowLayout {
-                                        id: navRow
                                         spacing: 8
 
                                         Rectangle {
-                                            objectName: "calibrationItemDot"
-                                            implicitWidth: 7
-                                            implicitHeight: 7
-                                            radius: 4
-                                            color: itemEntry.dotTone === "done"
-                                                   ? root.theme.statusSuccessInk
-                                                   : (itemEntry.dotTone === "partial"
-                                                      ? root.theme.statusWarningInk
-                                                      : root.theme.subtleBackground)
-                                            border.width: itemEntry.dotTone === "idle" ? 1 : 0
+                                            implicitWidth: 20
+                                            implicitHeight: 20
+                                            radius: 10
+                                            color: itemEntry.selected
+                                                   ? root.theme.primary
+                                                   : (itemEntry.dotTone === "done"
+                                                      ? root.theme.statusSuccessBg
+                                                      : ((itemEntry.dotTone === "partial" || itemEntry.dotTone === "stale")
+                                                         ? root.theme.statusWarningBg
+                                                         : (itemEntry.dotTone === "invalidated"
+                                                            ? root.theme.statusDangerBg
+                                                            : "transparent")))
+                                            border.width: (!itemEntry.selected && (itemEntry.dotTone === "idle" || itemEntry.dotTone === "skipped")) ? 1 : 0
                                             border.color: root.theme.controlLine
+
+                                            Text {
+                                                anchors.centerIn: parent
+                                                text: String(itemEntry.stepNum)
+                                                color: itemEntry.selected
+                                                       ? root.theme.onPrimary
+                                                       : (itemEntry.dotTone === "done"
+                                                          ? root.theme.statusSuccessInk
+                                                          : ((itemEntry.dotTone === "partial" || itemEntry.dotTone === "stale")
+                                                             ? root.theme.statusWarningInk
+                                                             : (itemEntry.dotTone === "invalidated"
+                                                                ? root.theme.statusDangerInk
+                                                                : root.theme.mutedText)))
+                                                font.family: "Consolas"
+                                                font.pixelSize: 11
+                                                font.weight: Font.Bold
+                                            }
                                         }
 
                                         Text {
@@ -248,9 +296,10 @@ Item {
                                         Text {
                                             text: String(itemEntry.modelData.summary)
                                             color: itemEntry.selected ? root.theme.selectionText : root.theme.mutedText
-                                            font.pixelSize: 12
+                                            font.family: "Consolas"
+                                            font.pixelSize: 11
                                             elide: Text.ElideRight
-                                            Layout.maximumWidth: 170
+                                            Layout.maximumWidth: 120
                                         }
                                     }
                                 }
@@ -263,14 +312,31 @@ Item {
                 PcCard {
                     theme: root.theme
                     headerVisible: false
-                    padding: 16
+                    padding: 20
+                    contentSpacing: 12
                     Layout.fillWidth: true
                     Layout.alignment: Qt.AlignTop
 
                     cardContent: [
                         RowLayout {
                             Layout.fillWidth: true
-                            spacing: 10
+                            spacing: 8
+
+                            Rectangle {
+                                implicitWidth: 22
+                                implicitHeight: 22
+                                radius: 11
+                                color: root.theme.primary
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: String(root.viewModel.stepNumber)
+                                    color: root.theme.onPrimary
+                                    font.family: "Consolas"
+                                    font.pixelSize: 12
+                                    font.weight: Font.Bold
+                                }
+                            }
 
                             Text {
                                 text: root.viewModel.itemTitle
@@ -279,13 +345,86 @@ Item {
                                 font.weight: Font.Bold
                             }
 
+                            Rectangle {
+                                radius: 10
+                                color: root.viewModel.ownerIsHost ? root.theme.selectionBackground : root.theme.subtleBackground
+                                border.width: 1
+                                border.color: root.theme.panelLine
+                                implicitWidth: ownerTxt.implicitWidth + 12
+                                implicitHeight: 20
+
+                                Text {
+                                    id: ownerTxt
+                                    anchors.centerIn: parent
+                                    text: root.viewModel.ownerLabel
+                                    color: root.viewModel.ownerIsHost ? root.theme.selectionText : root.theme.mutedText
+                                    font.pixelSize: 11
+                                }
+                            }
+
                             Item { Layout.fillWidth: true }
 
                             Text {
                                 objectName: "calibrationReadyText"
                                 text: root.viewModel.readyText
-                                color: root.theme.mutedText
-                                font.pixelSize: 13
+                                color: root.viewModel.readyTone === "ok"
+                                       ? root.theme.statusSuccessInk
+                                       : (root.viewModel.readyTone === "danger"
+                                          ? root.theme.statusDangerInk
+                                          : (root.viewModel.readyTone === "warn"
+                                             ? root.theme.statusWarningInk
+                                             : root.theme.mutedText))
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                            }
+                        },
+
+                        // 前置拦截 / 失效 / 复测提示横幅
+                        Rectangle {
+                            visible: root.viewModel.statusBannerText.length > 0
+                            Layout.fillWidth: true
+                            implicitHeight: bannerRow.implicitHeight + 16
+                            radius: 8
+                            color: root.viewModel.statusBannerTone === "danger"
+                                   ? root.theme.statusDangerBg
+                                   : (root.viewModel.statusBannerTone === "warn"
+                                      ? root.theme.statusWarningBg
+                                      : root.theme.subtleBackground)
+                            border.width: 1
+                            border.color: root.viewModel.statusBannerTone === "danger"
+                                          ? root.theme.statusDangerBorder
+                                          : (root.viewModel.statusBannerTone === "warn"
+                                             ? root.theme.statusWarningBorder
+                                             : root.theme.panelLine)
+
+                            RowLayout {
+                                id: bannerRow
+                                anchors.fill: parent
+                                anchors.leftMargin: 12
+                                anchors.rightMargin: 8
+                                anchors.topMargin: 8
+                                anchors.bottomMargin: 8
+                                spacing: 8
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: root.viewModel.statusBannerText
+                                    color: root.viewModel.statusBannerTone === "danger"
+                                           ? root.theme.statusDangerInk
+                                           : (root.viewModel.statusBannerTone === "warn"
+                                              ? root.theme.statusWarningInk
+                                              : root.theme.panelText)
+                                    font.pixelSize: 12
+                                    wrapMode: Text.WordWrap
+                                }
+
+                                PcButton {
+                                    objectName: "calibrationPrereqJump"
+                                    theme: root.theme
+                                    visible: root.viewModel.prereqJumpIndex >= 0
+                                    text: root.viewModel.prereqJumpLabel
+                                    onClicked: root.viewModel.jumpToStep(root.viewModel.prereqJumpIndex)
+                                }
                             }
                         },
 
@@ -294,30 +433,123 @@ Item {
                             text: root.viewModel.descriptionText
                             color: root.theme.panelText
                             font.pixelSize: 13
+                            lineHeight: 1.3
+                            lineHeightMode: Text.ProportionalHeight
                             wrapMode: Text.WordWrap
                         },
 
+                        // 防耦合双栏信息条
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: root.narrow ? 1 : 2
+                            columnSpacing: 16
+                            rowSpacing: 10
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1
+                                implicitHeight: isoCol.implicitHeight + 4
+                                color: "transparent"
+                                border.width: 0
+
+                                Rectangle {
+                                    width: 3
+                                    radius: 1.5
+                                    anchors.left: parent.left
+                                    anchors.top: parent.top
+                                    anchors.bottom: parent.bottom
+                                    color: root.theme.statusSuccessInk
+                                }
+
+                                ColumnLayout {
+                                    id: isoCol
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12
+                                    anchors.topMargin: 2
+                                    anchors.bottomMargin: 2
+                                    spacing: 3
+
+                                    Text {
+                                        text: "执行期隔离（防重复补偿）"
+                                        color: root.theme.statusSuccessInk
+                                        font.pixelSize: 12
+                                        font.weight: Font.DemiBold
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: root.viewModel.isolationText
+                                        color: root.theme.mutedText
+                                        font.pixelSize: 12
+                                        lineHeight: 1.25
+                                        lineHeightMode: Text.ProportionalHeight
+                                        wrapMode: Text.WordWrap
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1
+                                implicitHeight: invCol.implicitHeight + 4
+                                color: "transparent"
+                                border.width: 0
+
+                                Rectangle {
+                                    width: 3
+                                    radius: 1.5
+                                    anchors.left: parent.left
+                                    anchors.top: parent.top
+                                    anchors.bottom: parent.bottom
+                                    color: root.theme.statusWarningInk
+                                }
+
+                                ColumnLayout {
+                                    id: invCol
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12
+                                    anchors.topMargin: 2
+                                    anchors.bottomMargin: 2
+                                    spacing: 3
+
+                                    Text {
+                                        text: "重跑下游影响"
+                                        color: root.theme.statusWarningInk
+                                        font.pixelSize: 12
+                                        font.weight: Font.DemiBold
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: root.viewModel.invalidationText
+                                        color: root.theme.mutedText
+                                        font.pixelSize: 12
+                                        lineHeight: 1.25
+                                        lineHeightMode: Text.ProportionalHeight
+                                        wrapMode: Text.WordWrap
+                                    }
+                                }
+                            }
+                        },
+
                         Text {
-                            Layout.topMargin: 4
+                            Layout.topMargin: 6
                             text: "当前 RAM"
-                            color: root.theme.panelText
-                            font.pixelSize: 14
+                            color: root.theme.mutedText
+                            font.pixelSize: 12
                             font.weight: Font.DemiBold
                         },
 
                         Rectangle {
                             Layout.fillWidth: true
-                            implicitHeight: metricsRow.implicitHeight + 16
-                            radius: 6
+                            implicitHeight: metricsRow.implicitHeight + 24
+                            radius: 8
                             color: root.theme.subtleBackground
-                            border.width: 1
-                            border.color: root.theme.panelLine
+                            border.width: 0
 
                             RowLayout {
                                 id: metricsRow
                                 anchors.fill: parent
-                                anchors.margins: 8
-                                spacing: 12
+                                anchors.margins: 12
+                                spacing: 16
 
                                 Repeater {
                                     model: root.viewModel.metrics
@@ -326,13 +558,13 @@ Item {
                                         id: metricCol
                                         required property var modelData
                                         Layout.fillWidth: true
-                                        spacing: 2
+                                        spacing: 4
 
                                         Text {
                                             Layout.fillWidth: true
                                             text: String(metricCol.modelData.name)
                                             color: root.theme.mutedText
-                                            font.pixelSize: 12
+                                            font.pixelSize: 11
                                             elide: Text.ElideRight
                                         }
 
@@ -341,7 +573,7 @@ Item {
                                             text: String(metricCol.modelData.value)
                                             color: root.theme.panelText
                                             font.family: "Consolas"
-                                            font.pixelSize: 14
+                                            font.pixelSize: 15
                                             font.weight: Font.DemiBold
                                             elide: Text.ElideRight
                                         }
@@ -350,20 +582,31 @@ Item {
                             }
                         },
 
-                        // 256 点补偿表曲线（仅换相/齿槽项可见且启用）
+                        Text {
+                            visible: root.viewModel.diagNoteText.length > 0
+                            Layout.fillWidth: true
+                            text: root.viewModel.diagNoteText
+                            color: root.theme.mutedText
+                            font.family: "Consolas"
+                            font.pixelSize: 11
+                            wrapMode: Text.WordWrap
+                        },
+
+                        // 256 点补偿表曲线（仅步骤 4/6/7 可见且启用）
                         ColumnLayout {
                             visible: root.viewModel.showCurve
                             Layout.fillWidth: true
-                            Layout.topMargin: 4
-                            spacing: 4
+                            spacing: 3
 
                             RowLayout {
                                 Layout.fillWidth: true
+                                Layout.topMargin: 6
 
                                 Text {
                                     text: root.viewModel.curveEncoder ? "角度校正量 / °" : "补偿电流 / mA"
-                                    color: root.theme.panelText
+                                    color: root.theme.mutedText
                                     font.pixelSize: 12
+                                    font.weight: Font.DemiBold
                                 }
 
                                 Item { Layout.fillWidth: true }
@@ -396,9 +639,7 @@ Item {
                                         font.family: "Consolas"
                                         font.pixelSize: 11
                                     }
-
                                     Item { Layout.fillHeight: true }
-
                                     Text {
                                         Layout.fillWidth: true
                                         horizontalAlignment: Text.AlignRight
@@ -407,9 +648,7 @@ Item {
                                         font.family: "Consolas"
                                         font.pixelSize: 11
                                     }
-
                                     Item { Layout.fillHeight: true }
-
                                     Text {
                                         Layout.fillWidth: true
                                         horizontalAlignment: Text.AlignRight
@@ -424,7 +663,7 @@ Item {
                                     id: curvePlot
                                     objectName: "calibrationCurve"
                                     Layout.fillWidth: true
-                                    Layout.preferredHeight: 116
+                                    Layout.preferredHeight: 140
                                     nodes: root.viewModel.curveNodes
                                     scale: root.viewModel.curveScale
                                     encoder: root.viewModel.curveEncoder
@@ -439,40 +678,15 @@ Item {
                                 Layout.fillWidth: true
                                 Layout.leftMargin: 52
 
-                                Text {
-                                    text: "0°"
-                                    color: root.theme.mutedText
-                                    font.family: "Consolas"
-                                    font.pixelSize: 11
-                                }
+                                Text { text: "0°"; color: root.theme.mutedText; font.family: "Consolas"; font.pixelSize: 11 }
                                 Item { Layout.fillWidth: true }
-                                Text {
-                                    text: "90°"
-                                    color: root.theme.mutedText
-                                    font.family: "Consolas"
-                                    font.pixelSize: 11
-                                }
+                                Text { text: "90°"; color: root.theme.mutedText; font.family: "Consolas"; font.pixelSize: 11 }
                                 Item { Layout.fillWidth: true }
-                                Text {
-                                    text: "180°"
-                                    color: root.theme.mutedText
-                                    font.family: "Consolas"
-                                    font.pixelSize: 11
-                                }
+                                Text { text: "180°"; color: root.theme.mutedText; font.family: "Consolas"; font.pixelSize: 11 }
                                 Item { Layout.fillWidth: true }
-                                Text {
-                                    text: "270°"
-                                    color: root.theme.mutedText
-                                    font.family: "Consolas"
-                                    font.pixelSize: 11
-                                }
+                                Text { text: "270°"; color: root.theme.mutedText; font.family: "Consolas"; font.pixelSize: 11 }
                                 Item { Layout.fillWidth: true }
-                                Text {
-                                    text: "360°"
-                                    color: root.theme.mutedText
-                                    font.family: "Consolas"
-                                    font.pixelSize: 11
-                                }
+                                Text { text: "360°"; color: root.theme.mutedText; font.family: "Consolas"; font.pixelSize: 11 }
                             }
                         },
 
@@ -480,22 +694,19 @@ Item {
                             objectName: "calibrationCurveEmpty"
                             visible: root.viewModel.showCurveEmpty
                             Layout.fillWidth: true
-                            implicitHeight: emptyCurveText.implicitHeight + 20
-                            radius: 6
+                            implicitHeight: emptyCurveText.implicitHeight + 16
+                            radius: 8
                             color: root.theme.subtleBackground
-                            border.width: 1
-                            border.color: root.theme.panelLine
+                            border.width: 0
 
                             Text {
                                 id: emptyCurveText
                                 anchors.fill: parent
-                                anchors.leftMargin: 12
-                                anchors.rightMargin: 12
-                                anchors.topMargin: 10
-                                anchors.bottomMargin: 10
+                                anchors.margins: 8
+                                horizontalAlignment: Text.AlignHCenter
                                 text: "256 点表尚未启用或读回 · 执行标定或读取 RAM 后显示曲线"
                                 color: root.theme.mutedText
-                                font.pixelSize: 13
+                                font.pixelSize: 12
                                 wrapMode: Text.WordWrap
                             }
                         },
@@ -503,8 +714,8 @@ Item {
                         Text {
                             Layout.topMargin: 6
                             text: "执行条件"
-                            color: root.theme.panelText
-                            font.pixelSize: 14
+                            color: root.theme.mutedText
+                            font.pixelSize: 12
                             font.weight: Font.DemiBold
                         },
 
@@ -513,6 +724,8 @@ Item {
                             text: root.viewModel.setupText
                             color: root.theme.panelText
                             font.pixelSize: 13
+                            lineHeight: 1.3
+                            lineHeightMode: Text.ProportionalHeight
                             wrapMode: Text.WordWrap
                         },
 
@@ -522,7 +735,7 @@ Item {
                             theme: root.theme
                             visible: root.viewModel.encoderTableVisible
                             enabled: root.viewModel.encoderTableEnabled
-                            text: "生成并启用编码器误差表"
+                            text: "生成并启用 1×–4× 编码器误差表"
                             checked: root.viewModel.encoderTableChecked
                             onToggled: root.viewModel.encoderTableChecked = checked
 
@@ -535,39 +748,99 @@ Item {
                             }
                         },
 
+                        PcCheckBox {
+                            id: applyLoopInitCheck
+                            objectName: "calibrationApplyLoopInit"
+                            theme: root.theme
+                            visible: root.viewModel.applyLoopInitVisible
+                            enabled: root.viewModel.itemsEnabled
+                            text: "同步写入速度环初值（velocity_kp / ki）并启用反电势前馈"
+                            checked: root.viewModel.applyLoopInitChecked
+                            onToggled: root.viewModel.applyLoopInitChecked = checked
+
+                            Connections {
+                                target: root.viewModel
+                                function onStateChanged(): void {
+                                    if (applyLoopInitCheck.checked !== root.viewModel.applyLoopInitChecked)
+                                        applyLoopInitCheck.checked = root.viewModel.applyLoopInitChecked
+                                }
+                            }
+                        },
+
+                        RowLayout {
+                            visible: root.viewModel.applyLoopInitVisible
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 22
+                            spacing: 8
+
+                            Text {
+                                text: "目标速度环带宽"
+                                color: root.viewModel.applyLoopInitChecked ? root.theme.panelText : root.theme.mutedText
+                                font.pixelSize: 12
+                            }
+
+                            PcSpinField {
+                                objectName: "calibrationTargetVelBw"
+                                theme: root.theme
+                                from: 3
+                                to: 80
+                                stepSize: 1
+                                decimals: 1
+                                suffix: "Hz"
+                                implicitWidth: 112
+                                enabled: root.viewModel.itemsEnabled && root.viewModel.applyLoopInitChecked
+                                value: root.viewModel.targetVelocityBandwidthHz
+                                onValueEdited: (nextValue) => root.viewModel.targetVelocityBandwidthHz = nextValue
+                            }
+
+                            Text {
+                                text: "推荐 " + root.viewModel.recommendedVelocityBandwidthHz.toFixed(1).replace(/\.0$/, "") + " Hz（3–80 Hz）"
+                                color: root.theme.mutedText
+                                font.pixelSize: 11
+                            }
+
+                            Item { Layout.fillWidth: true }
+                        },
+
                         Text {
                             objectName: "calibrationEffect"
                             visible: root.viewModel.effectVisible
                             Layout.fillWidth: true
                             text: root.viewModel.effectText
                             color: root.theme.mutedText
-                            font.pixelSize: 13
+                            font.pixelSize: 12
                             wrapMode: Text.WordWrap
                         },
 
                         RowLayout {
                             Layout.fillWidth: true
-                            Layout.topMargin: 4
+                            Layout.topMargin: 8
                             spacing: 8
 
                             PcButton {
                                 objectName: "calibrationStart"
                                 theme: root.theme
                                 variant: "primary"
-                                text: "开始标定"
+                                text: root.viewModel.startButtonText
                                 enabled: root.viewModel.canStartCalibration
                                 tooltipText: root.viewModel.readyText
                                 onClicked: root.viewModel.requestRunCalibration()
                             }
 
                             PcButton {
-                                objectName: "calibrationEncoderRefine"
+                                objectName: "calibrationSkipStep"
                                 theme: root.theme
-                                text: "高阶滑行精修"
-                                visible: root.viewModel.encoderRefineVisible
-                                enabled: root.viewModel.canStartEncoderRefine
-                                tooltipText: root.viewModel.encoderRefineReadyText
-                                onClicked: root.viewModel.requestRunEncoderRefine()
+                                visible: root.viewModel.canSkipStep
+                                text: "跳过此步"
+                                onClicked: root.viewModel.skipCurrentStep()
+                            }
+
+                            PcButton {
+                                objectName: "calibrationNextStep"
+                                theme: root.theme
+                                visible: root.viewModel.nextStepIndex >= 0
+                                text: root.viewModel.nextStepLabel
+                                onClicked: root.viewModel.jumpToStep(root.viewModel.nextStepIndex)
                             }
 
                             PcButton {
@@ -598,7 +871,7 @@ Item {
             PcCard {
                 theme: root.theme
                 headerVisible: false
-                padding: 12
+                padding: 14
                 Layout.fillWidth: true
 
                 cardContent: [
@@ -609,7 +882,7 @@ Item {
                         Text {
                             text: "配置保存"
                             color: root.theme.panelText
-                            font.pixelSize: 14
+                            font.pixelSize: 13
                             font.weight: Font.DemiBold
                         }
 
@@ -617,7 +890,7 @@ Item {
                             Layout.fillWidth: true
                             text: root.viewModel.storageText
                             color: root.theme.mutedText
-                            font.pixelSize: 13
+                            font.pixelSize: 12
                             wrapMode: Text.WordWrap
                         }
 

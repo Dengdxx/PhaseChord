@@ -96,7 +96,9 @@ add_library(bench_cli STATIC
     src/device/gui_proxy.hpp src/device/gui_proxy.cpp
     "${mcu_source_dir}/communication/isotp.c"
     "${mcu_source_dir}/communication/audio_stream_wire.c"
-    src/commissioning/commissioning.cpp src/hardware_guide/task_execution.cpp)
+    src/commissioning/commissioning.cpp
+    src/commissioning/parameter_identification.cpp
+    src/hardware_guide/task_execution.cpp)
 target_include_directories(bench_cli PUBLIC "${mcu_source_dir}")
 target_link_libraries(bench_cli PUBLIC guide_data wave_data Qt6::SerialPort Qt6::SerialBus Qt6::Network)
 if(WIN32)
@@ -405,6 +407,10 @@ if(BUILD_TESTING)
     target_include_directories(commissioning_test PRIVATE "${mcu_source_dir}")
     target_link_libraries(commissioning_test PRIVATE bench_cli)
     add_test(NAME commissioning COMMAND commissioning_test)
+    add_executable(parameter_identification_test tests/commissioning/parameter_identification_test.cpp)
+    target_include_directories(parameter_identification_test PRIVATE "${mcu_source_dir}")
+    target_link_libraries(parameter_identification_test PRIVATE bench_cli)
+    add_test(NAME parameter_identification COMMAND parameter_identification_test)
     add_executable(guide_model_test tests/hardware_guide/guide_model_test.cpp)
     target_link_libraries(guide_model_test PRIVATE guide_data)
     add_test(NAME guide_model COMMAND guide_model_test)

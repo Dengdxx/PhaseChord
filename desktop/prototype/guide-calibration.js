@@ -111,6 +111,7 @@
   let selected = urlParams.get('calFault') === 'motion' ? 'rl' : 'zero';
   let encoderTable = true;
   let applyLoopInit = true;
+  let targetVelBwHz = 28.5;
   let verifyMessage = '';
   let activeDemoMode = '';
   let demoBooted = false;
@@ -461,7 +462,8 @@
     const optionHtml = selected === 'sweep'
       ? `<label class="cal-option"><input type="checkbox" data-cal-option="encoderTable" ${encoderTable ? 'checked' : ''}> 生成并启用 1×–4× 编码器误差表</label>`
       : selected === 'identify'
-        ? `<label class="cal-option"><input type="checkbox" data-cal-option="applyLoopInit" ${applyLoopInit ? 'checked' : ''}> 同步写入速度环初值（velocity_kp / ki）并开启反电势前馈（自动解锁 6 / 7）</label>`
+        ? `<label class="cal-option"><input type="checkbox" data-cal-option="applyLoopInit" ${applyLoopInit ? 'checked' : ''}> 同步写入速度环初值（velocity_kp / ki）并启用反电势前馈</label>
+           <div class="cal-option cal-bw-row"><span>目标速度环带宽</span><input type="number" data-cal-option="targetVelBw" min="3" max="80" step="1" value="${targetVelBwHz}" ${applyLoopInit ? '' : 'disabled'}><span>Hz</span><small>推荐 28.5 Hz（3–80 Hz）</small></div>`
         : '';
     const runs = latest.get(guideUI.sessionKey());
     const last = runs?.get(selected);
@@ -480,7 +482,7 @@
           const item = actions[id];
           const itemSt = stepStatus(id, p, read);
           return `<button type="button" data-cal-select="${id}" aria-pressed="${selected === id}">
-            <span class="cal-nav-title"><span class="cal-step-num">${item.num}</span><i class="cal-dot" data-tone="${itemSt}" aria-hidden="true"></i><strong>${item.title}</strong></span>
+            <span class="cal-nav-title"><span class="cal-step-num" data-tone="${itemSt}">${item.num}</span><strong>${item.title}</strong></span>
             <small>${summary(id, p)}</small>
           </button>`;
         }).join('')}
@@ -543,7 +545,7 @@
       <div class="cal-layout"><nav class="cal-list" aria-label="标定步骤">${nav}</nav>
       <article class="cal-detail">
         <div class="cal-title">
-          <h3><span class="cal-title-num">${a.num}.</span> ${a.title} <span class="cal-owner-tag ${a.owner === 'fw' ? 'is-fw' : 'is-host'}">${a.ownerLabel}</span></h3>
+          <h3><span class="cal-title-num">${a.num}</span> ${a.title} <span class="cal-owner-tag ${a.owner === 'fw' ? 'is-fw' : 'is-host'}">${a.ownerLabel}</span></h3>
           <span class="cal-ready" data-tone="${meta.tone}">${meta.label}</span>
         </div>
         ${banner}
@@ -699,6 +701,10 @@
       window.render();
     } else if (e.target.closest('[data-cal-option="applyLoopInit"]')) {
       applyLoopInit = Boolean(e.target.checked);
+      window.render();
+    } else if (e.target.closest('[data-cal-option="targetVelBw"]')) {
+      const n = Number(e.target.value);
+      if (Number.isFinite(n)) targetVelBwHz = Math.min(80, Math.max(3, n));
     }
   });
 

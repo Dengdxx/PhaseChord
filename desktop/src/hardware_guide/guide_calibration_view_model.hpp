@@ -1,6 +1,6 @@
 /** @file guide_calibration_view_model.hpp
- *  @brief 电机校准向导页面的 QML 视图模型，管理四项标定流程、256 点表曲线与 6
- * 项标定 RAM 参数弹窗。
+ *  @brief 电机校准向导页面的 QML 视图模型，管理 3 工装阶段 × 7
+ *  步防耦合标定与参数辨识流程、256 点表曲线及 6 项标定 RAM 参数弹窗。
  */
 
 #pragma once
@@ -15,11 +15,12 @@
 #include <QString>
 #include <QTimer>
 #include <QVariantList>
+#include <array>
 
 class AppearanceTheme;
 
 /** @brief 驱动 GuideCalibrationView.qml 与 CalibrationParamsDialog.qml
- * 的状态机。 */
+ *  的 7 步防耦合标定状态机。 */
 class GuideCalibrationViewModel final : public QObject {
   Q_OBJECT
   QML_ELEMENT
@@ -32,16 +33,27 @@ class GuideCalibrationViewModel final : public QObject {
   Q_PROPERTY(bool canOpenParams READ canOpenParams NOTIFY stateChanged)
   Q_PROPERTY(bool canReadRam READ canReadRam NOTIFY stateChanged)
 
-  // 左侧 4 项标定目录
+  // 左侧 3 阶段 7 步标定目录
   Q_PROPERTY(QVariantList itemsModel READ itemsModel NOTIFY stateChanged)
   Q_PROPERTY(int selectedIndex READ selectedIndex NOTIFY stateChanged)
   Q_PROPERTY(bool itemsEnabled READ itemsEnabled NOTIFY stateChanged)
 
-  // 右侧详情、RAM 指标与 256 点曲线
+  // 右侧详情、防耦合说明、RAM 指标与 256 点曲线
+  Q_PROPERTY(int stepNumber READ stepNumber NOTIFY stateChanged)
   Q_PROPERTY(QString itemTitle READ itemTitle NOTIFY stateChanged)
+  Q_PROPERTY(QString ownerLabel READ ownerLabel NOTIFY stateChanged)
+  Q_PROPERTY(bool ownerIsHost READ ownerIsHost NOTIFY stateChanged)
   Q_PROPERTY(QString readyText READ readyText NOTIFY stateChanged)
+  Q_PROPERTY(QString readyTone READ readyTone NOTIFY stateChanged)
+  Q_PROPERTY(QString statusBannerText READ statusBannerText NOTIFY stateChanged)
+  Q_PROPERTY(QString statusBannerTone READ statusBannerTone NOTIFY stateChanged)
+  Q_PROPERTY(int prereqJumpIndex READ prereqJumpIndex NOTIFY stateChanged)
+  Q_PROPERTY(QString prereqJumpLabel READ prereqJumpLabel NOTIFY stateChanged)
   Q_PROPERTY(QString descriptionText READ descriptionText NOTIFY stateChanged)
+  Q_PROPERTY(QString isolationText READ isolationText NOTIFY stateChanged)
+  Q_PROPERTY(QString invalidationText READ invalidationText NOTIFY stateChanged)
   Q_PROPERTY(QVariantList metrics READ metrics NOTIFY stateChanged)
+  Q_PROPERTY(QString diagNoteText READ diagNoteText NOTIFY stateChanged)
   Q_PROPERTY(QVariantList curveNodes READ curveNodes NOTIFY stateChanged)
   Q_PROPERTY(double curveScale READ curveScale NOTIFY stateChanged)
   Q_PROPERTY(bool curveEncoder READ curveEncoder NOTIFY stateChanged)
@@ -61,10 +73,22 @@ class GuideCalibrationViewModel final : public QObject {
                  setEncoderTableChecked NOTIFY stateChanged)
   Q_PROPERTY(
       bool encoderTableEnabled READ encoderTableEnabled NOTIFY stateChanged)
+  Q_PROPERTY(
+      bool applyLoopInitVisible READ applyLoopInitVisible NOTIFY stateChanged)
+  Q_PROPERTY(bool applyLoopInitChecked READ applyLoopInitChecked WRITE
+                 setApplyLoopInitChecked NOTIFY stateChanged)
+  Q_PROPERTY(double targetVelocityBandwidthHz READ targetVelocityBandwidthHz
+                 WRITE setTargetVelocityBandwidthHz NOTIFY stateChanged)
+  Q_PROPERTY(double recommendedVelocityBandwidthHz READ
+                 recommendedVelocityBandwidthHz NOTIFY stateChanged)
   Q_PROPERTY(bool effectVisible READ effectVisible NOTIFY stateChanged)
   Q_PROPERTY(QString effectText READ effectText NOTIFY stateChanged)
   Q_PROPERTY(
       bool canStartCalibration READ canStartCalibration NOTIFY stateChanged)
+  Q_PROPERTY(QString startButtonText READ startButtonText NOTIFY stateChanged)
+  Q_PROPERTY(bool canSkipStep READ canSkipStep NOTIFY stateChanged)
+  Q_PROPERTY(int nextStepIndex READ nextStepIndex NOTIFY stateChanged)
+  Q_PROPERTY(QString nextStepLabel READ nextStepLabel NOTIFY stateChanged)
   Q_PROPERTY(
       bool encoderRefineVisible READ encoderRefineVisible NOTIFY stateChanged)
   Q_PROPERTY(
@@ -114,10 +138,21 @@ class GuideCalibrationViewModel final : public QObject {
   int selectedIndex() const { return index_; }
   bool itemsEnabled() const { return !busy_; }
 
+  int stepNumber() const { return index_ + 1; }
   QString itemTitle() const { return item_title_; }
+  QString ownerLabel() const { return owner_label_; }
+  bool ownerIsHost() const { return owner_is_host_; }
   QString readyText() const { return ready_text_; }
+  QString readyTone() const { return ready_tone_; }
+  QString statusBannerText() const { return status_banner_text_; }
+  QString statusBannerTone() const { return status_banner_tone_; }
+  int prereqJumpIndex() const { return prereq_jump_index_; }
+  QString prereqJumpLabel() const { return prereq_jump_label_; }
   QString descriptionText() const { return description_text_; }
+  QString isolationText() const { return isolation_text_; }
+  QString invalidationText() const { return invalidation_text_; }
   QVariantList metrics() const { return metrics_; }
+  QString diagNoteText() const { return diag_note_text_; }
   QVariantList curveNodes() const { return curve_nodes_; }
   double curveScale() const { return curve_scale_; }
   bool curveEncoder() const { return curve_encoder_; }
@@ -128,14 +163,26 @@ class GuideCalibrationViewModel final : public QObject {
   QString curveScaleMinText() const { return curve_scale_min_text_; }
 
   QString setupText() const { return setup_text_; }
-  bool encoderTableVisible() const { return index_ == 2; }
+  bool encoderTableVisible() const { return index_ == 3; }
   bool encoderTableChecked() const { return encoder_table_checked_; }
   void setEncoderTableChecked(bool checked);
   bool encoderTableEnabled() const { return !busy_; }
+  bool applyLoopInitVisible() const { return index_ == 4; }
+  bool applyLoopInitChecked() const { return apply_loop_init_checked_; }
+  void setApplyLoopInitChecked(bool checked);
+  double targetVelocityBandwidthHz() const { return target_velocity_bw_hz_; }
+  void setTargetVelocityBandwidthHz(double bw_hz);
+  double recommendedVelocityBandwidthHz() const {
+    return recommended_velocity_bw_hz_;
+  }
   bool effectVisible() const { return !effect_text_.isEmpty(); }
   QString effectText() const { return effect_text_; }
   bool canStartCalibration() const { return can_start_calibration_; }
-  bool encoderRefineVisible() const { return index_ == 2; }
+  QString startButtonText() const { return start_button_text_; }
+  bool canSkipStep() const { return can_skip_step_; }
+  int nextStepIndex() const { return next_step_index_; }
+  QString nextStepLabel() const { return next_step_label_; }
+  bool encoderRefineVisible() const { return false; }
   bool canStartEncoderRefine() const { return can_start_encoder_refine_; }
   QString encoderRefineReadyText() const { return encoder_refine_ready_text_; }
   bool cancelVisible() const { return executing_; }
@@ -161,6 +208,8 @@ class GuideCalibrationViewModel final : public QObject {
 
   // QML 交互方法
   Q_INVOKABLE void selectItem(int index);
+  Q_INVOKABLE void jumpToStep(int index);
+  Q_INVOKABLE void skipCurrentStep();
   Q_INVOKABLE void requestReadRam();
   Q_INVOKABLE void requestClearFault();
   Q_INVOKABLE void requestCancel();
@@ -178,10 +227,12 @@ class GuideCalibrationViewModel final : public QObject {
   Q_INVOKABLE void resetParametersToDefault();
   Q_INVOKABLE void applyParametersToRam();
 
-  // C++ 业务协作接口（对应原 GuideCalibrationPanel）
+  // C++ 业务协作接口
   bool selectTask(const QString& task);
   bool hasFreshSnapshot() const;
   void setAppearance(const AppearanceTheme& theme);
+  void setIdentificationMetrics(const QString& task,
+                                const QJsonObject& metrics);
   void setSnapshot(const QJsonObject& snapshot,
                    const QString& completed_task = {});
   void setSavedSnapshot(const QJsonObject& snapshot);
@@ -206,18 +257,32 @@ class GuideCalibrationViewModel final : public QObject {
   void writeParametersRequested(const QJsonObject& values);
 
  private:
+  static constexpr int kStepCount = 7;
+
   bool isDeviceIdle() const;
   bool canEditParams() const;
   bool statusFaulted() const;
   void clearWriteFeedback();
+  void resetFlowTracking();
+  void applyCompletionPropagation(int completed_idx);
   void syncBaselineFromSnapshot();
   QJsonObject dirtyParamValues() const;
   void syncParamsDialogState(bool emit_values);
   void refresh();
   void refreshState(bool emit_param_values = false);
 
-  int index_ = 2;
+  int index_ = 0;
   bool encoder_table_checked_ = true;
+  bool apply_loop_init_checked_ = true;
+  bool apply_loop_init_user_edited_ = false;
+  double target_velocity_bw_hz_ = 25.0;
+  double recommended_velocity_bw_hz_ = 25.0;
+  bool target_velocity_bw_user_edited_ = false;
+
+  std::array<QString, kStepCount> step_flow_states_;
+  std::array<QString, kStepCount> step_flow_reasons_;
+  bool encoder_refined_in_session_ = false;
+  QHash<QString, QJsonObject> id_metrics_;
 
   QJsonObject snapshot_;
   QJsonObject saved_;
@@ -261,9 +326,19 @@ class GuideCalibrationViewModel final : public QObject {
   bool can_read_ram_ = false;
   QVariantList items_model_;
   QString item_title_;
+  QString owner_label_;
+  bool owner_is_host_ = false;
   QString ready_text_;
+  QString ready_tone_;
+  QString status_banner_text_;
+  QString status_banner_tone_;
+  int prereq_jump_index_ = -1;
+  QString prereq_jump_label_;
   QString description_text_;
+  QString isolation_text_;
+  QString invalidation_text_;
   QVariantList metrics_;
+  QString diag_note_text_;
   QVariantList curve_nodes_;
   double curve_scale_ = 0.0;
   bool curve_encoder_ = false;
@@ -275,6 +350,10 @@ class GuideCalibrationViewModel final : public QObject {
   QString setup_text_;
   QString effect_text_;
   bool can_start_calibration_ = false;
+  QString start_button_text_;
+  bool can_skip_step_ = false;
+  int next_step_index_ = -1;
+  QString next_step_label_;
   bool can_start_encoder_refine_ = false;
   QString encoder_refine_ready_text_;
   QString feedback_text_;

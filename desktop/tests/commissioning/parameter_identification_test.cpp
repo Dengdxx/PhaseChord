@@ -1,0 +1,453 @@
+/** @file parameter_identification_test.cpp
+ *  @brief 死区电压辨识与电流环电磁/机械参数自动辨识单元测试。
+ */
+
+#include "commissioning/parameter_identification.hpp"
+
+#include <QCoreApplication>
+#include <QList>
+#include <QPair>
+#include <QStringList>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <random>
+
+#include "cli/cli.hpp"
+#include "communication/stream_wire.h"
+
+using namespace Qt::StringLiterals;
+
+namespace {
+
+void Require(bool condition, const char* message) {
+  if (!condition) {
+    std::fprintf(stderr, "FAIL: %s\n", message);
+    std::exit(1);
+  }
+}
+
+bool Near(double a, double b, double tol) { return std::abs(a - b) <= tol; }
+
+// 生成满足 vq = Ke * n + R * iq + sgn(n)*Vdt 与 τ = J*α + sgn(n)*fc + B*n
+// 的合成样本。
+QList<commissioning::MechanicsSample> MakeSyntheticSamples(
+    double kt, double r_ohm, double v_dt, double j, double f_pos, double f_neg,
+    double b_visc, double tick_hz) {
+  constexpr double kTwoPi = 6.2831853071795864769;
+  const double ke_turns = (4.0 * std::acos(-1.0) / 3.0) * kt;
+  const double dt = 0.002;  // 500 Hz
+  const quint32 dt_ticks = static_cast<quint32>(std::llround(dt * tick_hz));
+
+  QList<commissioning::MechanicsSample> samples;
+  quint32 tick = 10000;
+  double vel = 0.0;
+
+  auto run_phase = [&](double iq_cmd, int steps) {
+    for (int i = 0; i < steps; ++i) {
+      const double dir = vel >= 0.0 ? 1.0 : -1.0;
+      const double f_coul = vel >= 0.0 ? f_pos : -f_neg;
+      const double tau =
+          kt * iq_cmd - (std::abs(vel) > 0.05 ? f_coul : 0.0) - b_visc * vel;
+      const double accel_rad_s2 = tau / j;
+      const double vq = ke_turns * vel + r_ohm * iq_cmd +
+                        (std::abs(vel) > 0.05 ? dir * v_dt : 0.0);
+
+      commissioning::MechanicsSample m;
+      m.tick = tick;
+      m.state = 2;
+      m.position_valid = true;
+      m.velocity = vel;
+      m.iq = iq_cmd;
+      m.vq = vq;
+      samples.append(m);
+
+      vel += (accel_rad_s2 / kTwoPi) * dt;
+      tick += dt_ticks;
+    }
+  };
+
+  // 正反向各做加速脉冲 + 零电流主动滑行。
+  run_phase(0.35, 160);
+  run_phase(0.0, 260);
+  vel = 0.0;
+  run_phase(-0.35, 160);
+  run_phase(0.0, 260);
+  return samples;
+}
+
+class MockConsole final : public bench::Console {
+ public:
+  QStringList commands;
+  double deadtime_comp_v = 0.03;
+  double cogging_enabled = 1.0;
+  double kt_written = 0.0;
+  double inertia_written = 0.0;
+  double vkp_written = 0.0;
+  double dt_written = -1.0;
+  bool fail_on_stream = false;
+  bool return_bad_deadtime_data = false;
+
+  double active_open_loop_v = 0.0;
+  double active_iq = 0.0;
+  double sim_vel = 0.0;
+  quint32 sim_tick = 100;
+  bench::StreamCallback stream_cb;
+  bool streaming = false;
+
+  void open(const QString&) override {}
+  bool emergencyStop() override { return true; }
+  void setStreamCallback(bench::StreamCallback cb) override {
+    stream_cb = std::move(cb);
+  }
+  void pumpStream(int) override {
+    if (!streaming || !stream_cb) return;
+    constexpr double kTwoPi = 6.2831853071795864769;
+    constexpr double kKt = 0.0362;
+    constexpr double kR = 3.17;
+    constexpr double kJ = 1.85e-5;
+    constexpr double kF = 0.00062;
+    const double ke_turns = (4.0 * std::acos(-1.0) / 3.0) * kKt;
+    for (int i = 0; i < 6; ++i) {
+      StreamSample s{};
+      s.tick = sim_tick;
+      s.state = active_open_loop_v > 0.0 ? 7 : 2;
+      s.flags = STREAM_FLAG_PWM | STREAM_FLAG_FRESH |
+                STREAM_FLAG_ENCODER_VALID | STREAM_FLAG_POSITION_VALID;
+      if (active_open_loop_v > 0.0) {
+        s.iq = std::max(0.0, (active_open_loop_v - 0.029) / kR);
+        s.velocity = 0.0;
+      } else {
+        const double tau =
+            kKt * active_iq -
+            (std::abs(sim_vel) > 0.05 ? (sim_vel >= 0.0 ? kF : -kF) : 0.0);
+        sim_vel += (tau / kJ / kTwoPi) * 0.002;
+        s.velocity = sim_vel;
+        s.iq = active_iq;
+        s.vq = ke_turns * sim_vel + kR * active_iq +
+               (std::abs(sim_vel) > 0.05 ? (sim_vel >= 0.0 ? 0.022 : -0.022)
+                                         : 0.0);
+      }
+      stream_cb(s);
+      sim_tick += 340000U;  // 2 ms @ 170 MHz
+    }
+  }
+
+  bench::Row exchange(const QString& command, int = 500) override {
+    commands.append(command);
+    if (command == u"status"_s) {
+      return {
+          {u"ok"_s, true},
+          {u"state"_s, u"idle"_s},
+          {u"pwm"_s, false},
+          {u"armed"_s, false},
+          {u"zero_active"_s, false},
+          {u"fault"_s, 0},
+          {u"board_fault"_s, 0},
+          {u"position_whole"_s, 0},
+          {u"position_turn"_s, 0.0},
+          {u"iq"_s, return_bad_deadtime_data
+                        ? 0.01
+                        : std::max(0.0, (active_open_loop_v - 0.029) / 3.17)}};
+    }
+    if (command == u"stream on 200"_s || command == u"stream on 500"_s) {
+      if (fail_on_stream)
+        return {{u"ok"_s, false}, {u"error"_s, u"disabled"_s}};
+      streaming = true;
+      return {{u"ok"_s, true}};
+    }
+    if (command == u"stream off"_s) {
+      streaming = false;
+      return {{u"ok"_s, true}};
+    }
+    if (command.startsWith(u"open_loop "_s)) {
+      const auto parts = command.split(' ');
+      active_open_loop_v = parts.value(1).toDouble();
+      return {{u"ok"_s, true}};
+    }
+    if (command.startsWith(u"iq "_s)) {
+      active_iq = command.mid(3).toDouble();
+      return {{u"ok"_s, true}};
+    }
+    if (command == u"stop"_s) {
+      active_open_loop_v = 0.0;
+      active_iq = 0.0;
+      return {{u"ok"_s, true}};
+    }
+    if (command.startsWith(u"set deadtime_comp_v "_s)) {
+      deadtime_comp_v = command.mid(20).toDouble();
+      dt_written = deadtime_comp_v;
+      return {{u"ok"_s, true}};
+    }
+    if (command.startsWith(u"set cogging_enabled "_s)) {
+      cogging_enabled = command.mid(20).toDouble();
+      return {{u"ok"_s, true}};
+    }
+    if (command.startsWith(u"set torque_constant_nm_per_a "_s)) {
+      kt_written = command.mid(29).toDouble();
+      return {{u"ok"_s, true}};
+    }
+    if (command.startsWith(u"set inertia_kg_m2 "_s)) {
+      inertia_written = command.mid(18).toDouble();
+      return {{u"ok"_s, true}};
+    }
+    if (command.startsWith(u"set velocity_kp "_s)) {
+      vkp_written = command.mid(16).toDouble();
+      return {{u"ok"_s, true}};
+    }
+    if (command.startsWith(u"set "_s) || command == u"start open_loop"_s ||
+        command == u"start current"_s) {
+      return {{u"ok"_s, true}};
+    }
+    return {{u"ok"_s, true}, {u"value"_s, 0.0}};
+  }
+};
+
+void TestDeadtimeFit() {
+  // Vβ = 3.17 * Iβ + 0.0289 -> Vdt_phase = (√3 / 2) * 0.0289 ≈ 0.025 V
+  const QList<QPair<double, double>> pts{
+      {0.25, (0.25 - 0.0289) / 3.17}, {0.45, (0.45 - 0.0289) / 3.17},
+      {0.65, (0.65 - 0.0289) / 3.17}, {0.85, (0.85 - 0.0289) / 3.17},
+      {1.05, (1.05 - 0.0289) / 3.17},
+  };
+  const auto ok = commissioning::fitDeadtimeFromPlateaus(pts, 3.17, 0.050);
+  Require(ok.ok, "deadtime fit should succeed");
+  Require(Near(ok.deadtime_comp_v, 0.025, 0.001), "deadtime value mismatch");
+  Require(ok.r2 > 0.999, "deadtime R2 should be ~1");
+
+  // 理论上限钳位
+  const auto clamped = commissioning::fitDeadtimeFromPlateaus(pts, 3.17, 0.018);
+  Require(clamped.ok && Near(clamped.deadtime_comp_v, 0.018, 1e-6),
+          "deadtime must clamp to theoretical max");
+
+  // 偏离已标定电阻过大时拒绝
+  const auto bad_r = commissioning::fitDeadtimeFromPlateaus(pts, 1.0, 0.050);
+  Require(!bad_r.ok, "deadtime fit must reject large R mismatch");
+
+  // 点数不足时拒绝
+  const auto too_few =
+      commissioning::fitDeadtimeFromPlateaus(pts.mid(0, 2), 3.17, 0.050);
+  Require(!too_few.ok, "deadtime fit must reject < 3 plateaus");
+}
+
+void TestElectromechanicalFit() {
+  constexpr double kTickHz = 170000000.0;
+  constexpr double kKt = 0.0362;
+  constexpr double kR = 3.17;
+  constexpr double kJ = 1.84e-5;
+  constexpr double kFp = 0.00063;
+  constexpr double kFn = 0.00061;
+  constexpr double kB = 2.6e-5;
+
+  auto samples =
+      MakeSyntheticSamples(kKt, kR, 0.024, kJ, kFp, kFn, kB, kTickHz);
+  // 混入限压坏点应被自动剔除。
+  commissioning::MechanicsSample bad{};
+  bad.state = 2;
+  bad.position_valid = true;
+  bad.voltage_limited = true;
+  bad.velocity = 10.0;
+  bad.vq = 99.0;
+  samples.append(bad);
+
+  const auto res =
+      commissioning::fitElectromechanical(samples, kR, kTickHz, 2.0);
+  Require(res.ok, "electromechanical fit should succeed");
+  Require(Near(res.kt_nm_per_a, kKt, 0.001), "Kt recovery mismatch");
+  Require(res.kt_r2 > 0.99, "Kt R2 should be high");
+  Require(Near(res.inertia_kg_m2, kJ, 1.5e-6), "inertia recovery mismatch");
+  Require(Near(res.friction_positive_nm, kFp, 2.0e-4),
+          "positive friction mismatch");
+  Require(Near(res.friction_negative_nm, kFn, 2.0e-4),
+          "negative friction mismatch");
+  Require(res.suggested_velocity_kp > 0.0 && res.suggested_velocity_ki > 0.0,
+          "velocity loop suggestions must be positive");
+
+  // 验证自定义目标速度环带宽能按比例缩放 Kp，并正确回填 target_velocity_bw_hz。
+  const auto res_10 =
+      commissioning::fitElectromechanical(samples, kR, kTickHz, 2.0, 10.0);
+  const auto res_35 =
+      commissioning::fitElectromechanical(samples, kR, kTickHz, 2.0, 35.0);
+  Require(res_10.ok && res_35.ok, "custom bandwidth fit should succeed");
+  Require(Near(res_10.target_velocity_bw_hz, 10.0, 1e-6) &&
+              Near(res_35.target_velocity_bw_hz, 35.0, 1e-6),
+          "target_velocity_bw_hz must echo configured bandwidth");
+  Require(Near(res_35.suggested_velocity_kp / res_10.suggested_velocity_kp, 3.5,
+               0.05),
+          "suggested velocity_kp must scale linearly with target bandwidth");
+}
+
+void TestRecommendedVelocityBandwidth() {
+  Require(Near(commissioning::recommendedVelocityBandwidthHz(200.0, 350.0),
+               28.5, 1e-6),
+          "recommended bw for cbw=200, pll=350 should be 28.5 Hz");
+  Require(Near(commissioning::recommendedVelocityBandwidthHz(400.0, 350.0),
+               35.0, 1e-6),
+          "recommended bw for cbw=400, pll=350 should be 35.0 Hz");
+  Require(
+      Near(commissioning::recommendedVelocityBandwidthHz(0.0, 0.0), 25.0, 1e-6),
+      "recommended bw with unset limits should default to 25.0 Hz");
+  Require(Near(commissioning::recommendedVelocityBandwidthHz(50.0, 0.0), 10.0,
+               1e-6),
+          "recommended bw should clamp to lower bound 10.0 Hz");
+}
+
+void TestElectromechanicalFitRealistic() {
+  constexpr double kTwoPi = 6.2831853071795864769;
+  constexpr double kTickHz = 170000000.0;
+  constexpr double kKt = 0.0362;
+  constexpr double kR = 3.17;
+  constexpr double kJ = 3.1e-6;
+  constexpr double kFp = 0.89e-3;
+  constexpr double kFn = 0.80e-3;
+  constexpr double kB = 2.6e-5;
+  constexpr double kVdt = 0.024;
+  const double ke_turns = (4.0 * std::acos(-1.0) / 3.0) * kKt;
+  constexpr double kDt = 0.002;
+  constexpr int kSubSteps = 20;
+  const quint32 dt_ticks = static_cast<quint32>(std::llround(kDt * kTickHz));
+
+  std::mt19937 rng(12345);
+  std::normal_distribution<double> vel_noise(0.0, 0.10);
+
+  QList<commissioning::MechanicsSample> samples;
+  quint32 tick = 10000;
+  double vel = 0.0;
+  double theta = 0.0;
+
+  auto step_sample = [&](double iq_cmd) {
+    const double dir = vel >= 0.0 ? 1.0 : -1.0;
+    const double vq = ke_turns * vel + kR * iq_cmd +
+                      (std::abs(vel) > 0.05 ? dir * kVdt : 0.0);
+    const double vel_meas =
+        vel + vel_noise(rng) + 0.08 * std::sin(kTwoPi * 8.0 * theta);
+
+    commissioning::MechanicsSample m;
+    m.tick = tick;
+    m.state = 2;
+    m.position_valid = true;
+    m.velocity = vel_meas;
+    m.iq = iq_cmd;
+    m.vq = vq;
+    samples.append(m);
+
+    const double sub_dt = kDt / kSubSteps;
+    for (int s = 0; s < kSubSteps; ++s) {
+      const double f_coul = vel >= 0.0 ? kFp : -kFn;
+      const double tau =
+          kKt * iq_cmd - (std::abs(vel) > 0.05 ? f_coul : 0.0) - kB * vel;
+      const double accel_rad_s2 = tau / kJ;
+      vel += (accel_rad_s2 / kTwoPi) * sub_dt;
+      theta += vel * sub_dt;
+    }
+    tick += dt_ticks;
+  };
+
+  const std::array<double, 8> signs{1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0};
+  for (double sign : signs) {
+    vel = 0.0;
+    for (int i = 0; i < 400 && std::abs(vel) < 15.0; ++i) {
+      step_sample(sign * 0.10);
+    }
+    for (int i = 0; i < 800 && std::abs(vel) > 0.5; ++i) {
+      step_sample(0.0);
+    }
+  }
+
+  const auto res =
+      commissioning::fitElectromechanical(samples, kR, kTickHz, 1.2);
+  if (!res.ok) {
+    std::fprintf(stderr, "realistic fit error: %s\n",
+                 res.error.toUtf8().constData());
+  }
+  Require(res.ok, "realistic electromechanical fit should succeed");
+  std::fprintf(
+      stderr, "realistic fit: kt=%.5f J=%.4e fp=%.4e fn=%.4e b=%.4e win=%d\n",
+      res.kt_nm_per_a, res.inertia_kg_m2, res.friction_positive_nm,
+      res.friction_negative_nm, res.viscous_nm_s_per_turn, res.mech_windows);
+  Require(Near(res.kt_nm_per_a, kKt, 0.01 * kKt),
+          "realistic Kt recovery mismatch (>1%)");
+  Require(Near(res.inertia_kg_m2, kJ, 0.10 * kJ),
+          "realistic J recovery mismatch (>10%)");
+  Require(Near(res.friction_positive_nm, kFp, 0.10e-3),
+          "realistic positive friction mismatch (>0.10 mN·m)");
+  Require(Near(res.friction_negative_nm, kFn, 0.10e-3),
+          "realistic negative friction mismatch (>0.10 mN·m)");
+  Require(res.viscous_nm_s_per_turn >= 1.3e-5 &&
+              res.viscous_nm_s_per_turn <= 3.9e-5,
+          "realistic viscous damping out of [1.3e-5, 3.9e-5]");
+}
+
+void TestOnlineIsolationAndRestore() {
+  std::atomic_bool cancel{false};
+  const QJsonObject params{
+      {u"phase_resistance_ohm"_s, 3.17},
+      {u"bus_voltage_v"_s, 12.4},
+      {u"current_limit_a"_s, 2.0},
+      {u"deadtime_ns"_s, 200.0},
+      {u"pwm_hz"_s, 20000.0},
+      {u"min_duty"_s, 0.15},
+      {u"deadtime_comp_v"_s, 0.030},
+      {u"cogging_enabled"_s, 1},
+  };
+
+  // 死区成功路径：先置零，结束后写入拟合值，且不受 0.6 V 扫转电压限制。
+  {
+    MockConsole mock;
+    mock.fail_on_stream = true;  // 同时覆盖 status 轮询回退路径。
+    QJsonObject dt_params = params;
+    dt_params.insert(u"calibration_voltage_v"_s, 0.6);
+    dt_params.insert(u"calibration_current_a"_s, 0.5);
+    const auto res =
+        commissioning::runDeadtimeIdentification(mock, dt_params, cancel, true);
+    Require(res.ok, "online deadtime run should succeed");
+    Require(res.points == 6,
+            "deadtime sweep should keep all 6 points above 0.04 A");
+    Require(mock.commands.contains(u"set deadtime_comp_v 0"_s),
+            "must zero deadtime before sweep");
+    Require(Near(mock.deadtime_comp_v, 0.025, 0.002),
+            "must write fitted deadtime");
+  }
+
+  // 死区失败路径：必须恢复原 deadtime_comp_v。
+  {
+    MockConsole mock;
+    mock.fail_on_stream = true;
+    mock.return_bad_deadtime_data = true;
+    const auto res =
+        commissioning::runDeadtimeIdentification(mock, params, cancel, true);
+    Require(!res.ok, "bad deadtime data must fail");
+    Require(Near(mock.deadtime_comp_v, 0.030, 1e-6),
+            "must restore original deadtime on failure");
+  }
+
+  // 电磁/机械在线辨识：临时关闭齿槽补偿，完成后恢复原齿槽开关并写入
+  // Kt/J/velocity_kp。
+  {
+    MockConsole mock;
+    const auto res = commissioning::runElectromechanicalIdentification(
+        mock, params, 170000000.0, true, cancel, true);
+    Require(res.ok, "online electromechanical identify should succeed");
+    Require(mock.commands.contains(u"set cogging_enabled 0"_s),
+            "must disable cogging during identification");
+    Require(Near(mock.cogging_enabled, 1.0, 1e-6),
+            "must restore original cogging_enabled");
+    Require(Near(mock.kt_written, 0.0362, 0.002), "must write Kt");
+    Require(Near(mock.inertia_written, 1.85e-5, 3e-6), "must write inertia");
+    Require(mock.vkp_written > 0.0, "must write velocity_kp when requested");
+  }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  QCoreApplication app(argc, argv);
+  TestDeadtimeFit();
+  TestRecommendedVelocityBandwidth();
+  TestElectromechanicalFit();
+  TestElectromechanicalFitRealistic();
+  TestOnlineIsolationAndRestore();
+  std::printf("parameter_identification_test PASS\n");
+  return 0;
+}

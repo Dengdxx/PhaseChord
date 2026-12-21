@@ -16,6 +16,7 @@
 #include <exception>
 
 #include "cli/experiment.hpp"
+#include "commissioning/parameter_identification.hpp"
 #include "hardware_guide/guide_saved_configuration.hpp"
 
 using namespace Qt::StringLiterals;
@@ -198,7 +199,8 @@ class JobConsole final : public Console {
     }
     const bool starts =
         (command.startsWith(u"cal "_s) && command != u"cal status"_s) ||
-        command == u"zero"_s;
+        command == u"zero"_s || command == u"start current"_s ||
+        command == u"start open_loop"_s;
     if (starts) {
       operation_pending_ = true;
     }
@@ -223,6 +225,10 @@ class JobConsole final : public Console {
   }
 
   bool emergencyStop() override { return port_.emergencyStop(); }
+  void setStreamCallback(bench::StreamCallback callback) override {
+    port_.setStreamCallback(std::move(callback));
+  }
+  void pumpStream(int waitMs) override { port_.pumpStream(waitMs); }
   bool transportLost() const { return transport_lost_; }
 
   // 通信失步时不能把迟到的应答当成停机证明。急停只负责尽力写出。
@@ -357,7 +363,8 @@ void MeasureResistance(const Request& request, JobConsole& port,
 CalibrationReadback runCalibration(const QString& action, const Row& expected,
                                    Console& console,
                                    const std::atomic_bool& cancel,
-                                   const Progress& progress) {
+                                   const Progress& progress,
+                                   double target_velocity_bw_hz) {
   CalibrationReadback result;
   Row faultStatus;
   const Progress observe = [&](const Row& status) {
@@ -369,8 +376,11 @@ CalibrationReadback runCalibration(const QString& action, const Row& expected,
   };
   JobConsole port(console, cancel, observe);
   try {
-    const QStringList powered{
-        "r", "l", "rl", "commutation", "encoder", "encoder_refine", "cogging"};
+    const QStringList powered{"r",        "l",
+                              "rl",       "commutation",
+                              "encoder",  "encoder_refine",
+                              "cogging",  "deadtime",
+                              "identify", "identify_no_loop"};
     if (!powered.contains(action) && action != "zero" && action != "save" &&
         action != "verify")
       bench::fail(u"未知标定动作。"_s);
@@ -403,6 +413,25 @@ CalibrationReadback runCalibration(const QString& action, const Row& expected,
     } else if (action == "zero") {
       result.ram_may_have_changed = true;
       ZeroCurrent(port);
+    } else if (action == "deadtime") {
+      CheckCanceled(cancel);
+      result.ram_may_have_changed = true;
+      const auto params = guide::configurationParameters(before);
+      const auto fit =
+          runDeadtimeIdentification(port, params, cancel, true, progress);
+      result.metrics = fit.toJson();
+      if (!fit.ok) bench::fail(fit.error);
+    } else if (action == "identify" || action == "identify_no_loop") {
+      CheckCanceled(cancel);
+      result.ram_may_have_changed = true;
+      const auto info = Identify(port, uid);
+      const double tick_hz = info.value(u"tick_hz"_s).toDouble(170000000.0);
+      const auto params = guide::configurationParameters(before);
+      const auto fit = runElectromechanicalIdentification(
+          port, params, tick_hz, action == "identify", cancel, true, progress,
+          target_velocity_bw_hz);
+      result.metrics = fit.toJson();
+      if (!fit.ok) bench::fail(fit.error);
     } else {
       const auto runSingleCal = [&](const QString& stepAction) {
         CheckCanceled(cancel);
@@ -441,6 +470,11 @@ CalibrationReadback runCalibration(const QString& action, const Row& expected,
         (action == "encoder_refine" &&
          (values["encoder_correction_enabled"] != 1 ||
           !(values["encoder_correction_scale_turns"].toDouble() > 0))) ||
+        (action == "deadtime" &&
+         !(values["deadtime_comp_v"].toDouble() >= 0)) ||
+        ((action == "identify" || action == "identify_no_loop") &&
+         (!(values["torque_constant_nm_per_a"].toDouble() > 0) ||
+          !(values["inertia_kg_m2"].toDouble() > 0))) ||
         (action == "cogging" && values["cogging_enabled"] != 1))
       bench::fail(u"设备已停机，但标定结果未在 RAM 中生效。"_s);
     result.success = true;

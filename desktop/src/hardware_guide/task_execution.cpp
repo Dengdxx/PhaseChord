@@ -79,6 +79,11 @@ const QStringList guiWritableParamKeys{
     "trajectory_accel_turns_s2",
     "trajectory_decel_turns_s2",
     "position_filter_hz",
+    "inertia_kg_m2",
+    "friction_positive_nm",
+    "friction_negative_nm",
+    "friction_blend_turns_s",
+    "pll_filter_hz",
 };
 
 bool validUid(const QString& uid) {
