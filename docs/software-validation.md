@@ -14,7 +14,7 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 | --- | --- | --- |
 | 位置估计 | `position_estimator` | 跨圈、方向、编码器校正、无效输入、PLL 和双时刻预测 |
 | 伺服数值 | `servo`、`servo_runtime` | 电流环、单外环、串联外环及定速旁路，限幅、积分恢复、前馈、实际周期、死区补偿和变化母线输入下的缓存更新；q 轴电压注入的限压与积分回算 |
-| 音频注入 | `tone`、`tone_sequence`、`audio_stream`、`axis_controller`、`servo_plant`、`command`、`console`、`can_protocol` | 发生器的频率、幅值、包络、到期、清零和多通道求和；提示音序列的到点、回绕和取消；实时音频流的 1024 采样环形缓冲与 256 采样预填充、Q16 重采样及 1:1 对齐直出、2 ms 包络与连续 RMS² 热限制、500 ms 超时停播、`!` / `@` 线协议编解码（ADPCM/PCM8/PCM16）与 CRC-16、q/d 轴共享电压与纹波预算、拒绝原因、各状态下的受理、空闲发声的开桥与自动关桥、停机与故障静音、播放不刷新远程时限；闭环模型中的电流纹波与估计值相符；命令、串口直通与 CAN 帧解析 |
+| 音频注入 | `tone`、`tone_sequence`、`audio_stream`、`audio_budget`、`axis_controller`、`axis_no_audio`、`servo_plant`、`command`、`console`、`console_no_audio`、`can_protocol` | 发生器的频率、幅值、包络、到期、清零和多通道求和；提示音序列的到点、回绕和取消；实时音频流的 1024 采样环形缓冲与 256 采样预填充、Q16 重采样及 1:1 对齐直出、2 ms 包络与连续 RMS² 热限制、500 ms 超时停播、`!` / `@` 线协议编解码（ADPCM/PCM8/PCM16）与 CRC-16、q/d 轴共享电压与纹波预算（含非有限与边界输入）、拒绝原因、各状态下的受理、空闲发声的开桥与自动关桥、停机与故障静音、播放不刷新远程时限；`PHASECHORD_AUDIO=OFF` 下轴控与串口裁剪回归；闭环模型中的电流纹波与估计值相符；命令、串口直通与 CAN 帧解析 |
 | 校准 | `calibration` | R/L、换相、编码器、齿槽及失败退出。R/L 覆盖锁轴时一码抖动、跨零、驻留及换档期间移轴；编码器覆盖低阶谐波投影重构与异常 `sincos` 退出；齿槽覆盖双向空间迭代收敛、堵转冻结及跨零插值逐位核对 |
 | 轴状态与运动 | `axis_controller`、`axis_pwm_ready` | 启动、超时、故障锁存、停机、轨迹、二阶位置输入滤波（含限速与模式切换）、不对称轨迹减速度、软限位、Iq 斜坡、PWM 请求边界、提交后外环和失败关桥，以及高带宽 PLL 校准切换、闭环齿槽仿真与硬卡滞冻结和重配后齿槽系数更新 |
 | 位置输入滤波 | `position_filter` | 临界阻尼二阶滤波的 `ExpNeg`、非法输入守卫、解析阶跃与收尾、ZOH/细步长泰勒斜坡滞后、变步长与掉帧、单调制动恒等式，以及移动限速与跨界切换 |
@@ -26,7 +26,7 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 | 短时控制历史 | `control_history_enabled`、`control_history_disabled` | 空指针守卫、环形回绕、最小已提交截止余量、首故障冻结、CRC32、分页读取，以及关闭宏零副作用 |
 | 跨复位异常 | `crash_record` | 记录布局/魔数/CRC 校验、复位掩码优先级、非断电保留与 `bor`/`lpwr`/`unknown` 作废、身份截断与 `NUL` 终止 |
 | 参数 | `config`、`config_transfer` | schema 冻结基线（v1–v4 CRC、v5/v6 解码与 v7 布局）、v1–v6 迁移至 v7、配置格式与模拟擦写中断 |
-| 通信 | `command`、`console`、`audio_stream`、`isotp`、`can_protocol`、`can_transport`、`axis_observation`、`axis_stream` | 命令解析（含 `crash`/`history`）、直接寄存器驱动的 USART1 与 DMA1 通道 4/5 收发（512 字节循环接收环覆盖与无中断轮询 TX、优先级 3 `BASEPRI` 锁、UART 错误不断开 RX DMA）、`!` / `@` 音频流帧与 CAN 协议/传输、ISO 15765-2 分片流控及 `N_Bs`/`N_Cr` 超时回绕、精简推流投影快照与优先级补读、CAN 满 FIFO 丢帧、过期反馈取消及 Bus-Off 恢复，`info`/`ready`/`calibration`/`timing`/`crash`/`history`/`impedance` 应答、构建身份和输出容量（含 1536 B 最坏页及非有限浮点转 `null`）；当前固件拒绝 trace 命令，仅在 `stream on` 或音频流激活期间发送对应推流/反馈帧 |
+| 通信 | `command`、`console`、`console_no_audio`、`audio_stream`、`isotp`、`can_protocol`、`can_transport`、`axis_observation`、`axis_stream`、`axis_request_*` | 命令解析（含 `crash`/`history`）、直接寄存器驱动的 USART1 与 DMA1 通道 4/5 收发（512 字节循环接收环覆盖与无中断轮询 TX、优先级 3 `BASEPRI` 锁、UART 错误不断开 RX DMA）及无音频裁剪、`!` / `@` 音频流帧与 CAN 协议/传输、ISO 15765-2 分片流控及 `N_Bs`/`N_Cr` 超时回绕、精简推流投影快照与优先级补读、`dispatch`/`can`/`serial` 请求时间戳与非法编码器/电流输入回归、CAN 满 FIFO 丢帧、过期反馈取消及 Bus-Off 恢复，`info`/`ready`/`calibration`/`timing`/`crash`/`history`/`impedance` 应答、构建身份和输出容量（含 1536 B 最坏页及非有限浮点转 `null`）；当前固件拒绝 trace 命令，仅在 `stream on` 或音频流激活期间发送对应推流/反馈帧 |
 | 构建身份 | `build_revision`（安装 Git 时） | 独立 Git 夹具中提交后仅增量构建，核对 info 身份更新；覆盖打包引用，不修改当前仓库 HEAD |
 | Release 链接形态 | `fast_loop_artifacts`（Python 3；实际 ARM 反例需要 Clang 和 objdump） | ADC 向量与原生 CCM SRAM 入口、启动复制与 22 KiB DMA-SRAM 边界、采集到提交调用链、Flash 远跳 thunk、符号边界截断、热函数内联（含软限值和齿槽插值）、诊断身份及反汇编归档 |
 | OpenOCD 入口 | `openocd_tools`（安装 PowerShell 7 时） | 模拟默认 Release/显式 ELF、Tcl 路径、非零退出码、只读命令和 SRAM/CCM 范围；不连接板卡 |
@@ -52,8 +52,8 @@ ctest --test-dir desktop/build/desktop -R '^(guide_spin|wave_data|wave_export|wa
 | 波形数据和界面 | `wave_data`、`wave_export`、`wave_plot`、`wave_analysis`、`wave_xy_plot`、`wave_page`、`workbench_gui_wave` | 实时帧解码、缓存回看、录波读写、时基和测量、X–Y 配对、直方计数和 FFT 频点及幅值 |
 | 波形绘制 | `wave_plot`、`wave_analysis`、`wave_xy_plot`、`wave_page` | 实时窗刷新保留手动纵轴设置，按单位及自定义分组键（`trackGroup`）分轨显示，游标与样点测量，密集曲线的峰谷、断线和虚线，`QSGGeometryNode` 合批绘制与离屏 `Software` 光栅回退（`DrawDenseSolidRaster` + `DrawRasterPolyline`） |
 | 自定义配色与页面入口 | `appearance`、`workbench_gui_appearance`、`workbench_gui_tone`、`workbench_gui_guide`、`wave_plot` | 外观页入口、色轮、`ThemeManager` 色阶、配色保存、音频页与设备调试页离屏截图入口及换色后的波形视图 |
-| 窗口布局与响应式 | `workbench_layout`、`workbench_layout_performance` | 主窗口自适应断点与页面布局切换、QML 无警告加载、交互缩放与切页刷新耗时预算 |
-| 音频处理与发声页面 | `audio_processor`、`tone_controller`、`tone_page`、`workbench_gui_tone` | WAV 及流式 `0xFFFFFFFF` 管道头解析、`.m4a`（Windows Media Foundation / Linux `libav` / `ffmpeg` 回退）解码及损坏 `.m4a` 拒绝、单声道化与带限 sinc 重采样（含 PWM 对齐 20 kHz）、HPF/RL 预加重与有界电流环带宽低架补偿/LPF、采样峰值预视限幅、单音/双音失真、通带/阻带、曲内动态和短素材/极端采样率边界回归、IMA-ADPCM/TPDF+噪声整形 PCM8/无损 PCM16 分包、`@` 水位限流、串口 921600 baud 带宽预检与写队列背压、预检和逐通道预算共享、后台异步预处理与取消/缓存复用、流式播放起停及掉线锁未知、失联状态恢复、页面控件锁定、宽窄布局、CAN 禁用提示与离屏截图布局 |
+| 窗口布局与响应式 | `workbench_layout`、`workbench_layout_performance`、`native_file_dialog` | 主窗口自适应断点与页面布局切换、QML 无警告加载、交互缩放与切页刷新耗时预算，以及原生文件对话框封装回归 |
+| 音频处理与发声页面 | `audio_processor`、`tone_controller`、`tone_page`、`workbench_gui_tone` | WAV 及流式 `0xFFFFFFFF` 管道头解析、`.m4a`（Windows Media Foundation / Linux 非 Release 构建 `PHASECHORD_RELEASE=OFF` 可选 `libav` / `ffmpeg` 回退，发布版 AppImage 回退系统 `ffmpeg`）解码及损坏 `.m4a` 拒绝、单声道化与带限 sinc 重采样（含 PWM 对齐 20 kHz）、HPF/RL 预加重与有界电流环带宽低架补偿/LPF、采样峰值预视限幅、单音/双音失真、通带/阻带、曲内动态和短素材/极端采样率边界回归、IMA-ADPCM/TPDF+噪声整形 PCM8/无损 PCM16 分包、`@` 水位限流、串口 921600 baud 带宽预检与写队列背压、预检和逐通道预算共享、后台异步预处理与取消/缓存复用、流式播放起停及掉线锁未知、失联状态恢复、页面控件锁定、宽窄布局、CAN 禁用提示与离屏截图布局 |
 | CLI 和台架流程 | `workbench_cli`、`native_bench`、`bench_stages`、`bench_trial_*`、`cli_regressions`、`can_isotp`、`gui_proxy` | 命令入口、模拟串口与 CAN、ISO-TP 管理通道、GUI 本机 IPC 代理（`--via-gui`）、P0 至 P6 兼容流程、单项动作、`audio-stream`（`--dry-run`、CAN 拒绝、`--sample-hz pwm`、ADPCM/PCM8/PCM16、带宽预检、串口 `!` / `@` 推流回环与 `doctor --for audio`）、停机和异常处理 |
 | 调试单步接口 | `commissioning` | 单步接口的模拟结果、板卡 UID 与参数核对、校准取消及失联处理 |
 | 任务目录与快照核对 | `guide_model` | 任务/场景/PCB/网络引用校验，以及全量配置快照比较 |
@@ -78,7 +78,7 @@ ctest --test-dir desktop/build/desktop -R '^(guide_spin|wave_data|wave_export|wa
 
 修改 `Console` 虚接口或共用头文件后，确认依赖该头的目标已重编译。MSVC 的 include 前缀探测与编译使用统一 UTF-8 入口；曾漏记依赖的目录须以 `--fresh` 重新配置并完整构建。Windows CI 另外编译实际 Release CLI 对象并检查仅修改 `cli.hpp` 后的增量构建。[Windows 构建环境](build.md#构建开发版)、[Release 增量检查](build.md#构建发布版)
 
-跨项目日志、格式与配置 schema 工具用 `python -m unittest discover -s tools/tests -p '*_test.py'` 回归，CI 的格式任务直接执行。测试涵盖 `config_schema_test.py`（调用 `generate_config_tables.py --check` 校验生成头漂移、6 类非法 schema 变体与 `config-v2.hex` 核对），以及使用真实 Git/clang-format 与子进程覆盖新增文件、改动行、存量/第三方排除、强制彩色 Git 输出、退出码、信号和完整日志摘要，不检查全仓存量格式。
+跨项目日志、格式与配置 schema 工具用 `python -m unittest discover -s tools/tests -p '*_test.py'` 回归，CI 的格式任务直接执行。测试涵盖 `config_schema_test.py`（调用 `generate_config_tables.py --check` 校验生成头漂移、非法 schema 变体与 `config-v2.hex` 核对），以及使用真实 Git/clang-format 与子进程覆盖新增文件、改动行、存量/第三方排除、强制彩色 Git 输出、退出码、信号和完整日志摘要，不检查全仓存量格式。
 
 ### 复测工作台交互性能
 
