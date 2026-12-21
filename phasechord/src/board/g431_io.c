@@ -657,8 +657,9 @@ bool G431_IO_ClearFault(void)
           : latest_adc_usable;
   /* 除状态条件外，还要求故障后已有新的采样拍，防止同一现场被反复清除又立即触发。 */
   bool cleared =
-      started && pwm_state == PWM_OFF && !break_configuring &&
-      (TIM1->BDTR & TIM_BDTR_MOE) == 0 && !BreakInputActive() && sample_ok &&
+      started && pwm_state == PWM_OFF && !snapshot.zero_active &&
+      !break_configuring && (TIM1->BDTR & TIM_BDTR_MOE) == 0 &&
+      !BreakInputActive() && sample_ok &&
       TIM2->CNT - snapshot.current_tick < timing.period &&
       (first_fault == G431_FAULT_NONE || snapshot.cycle != fault_sample_cycle);
   if (cleared)

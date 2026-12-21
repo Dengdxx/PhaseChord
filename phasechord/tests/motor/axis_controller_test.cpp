@@ -48,6 +48,23 @@ struct AxisControllerTestAccess {
   static float OuterIq(const AxisController& axis) {
     return axis.servo_.outer_iq_a();
   }
+
+  static void SetCalibrationPending(AxisController& axis, bool pending) {
+    axis.calibration_pending_ = pending;
+  }
+
+  static void MutateRefCurveDerived(AxisController& axis) {
+    axis.ref_curve_.Reset();
+    ReferenceCurveConfig other{};
+    other.kind = ReferenceCurveKind::kChirp;
+    other.mode = ReferenceCurveMode::kPosition;
+    other.amplitude = 0.2f;
+    other.start_hz = 1.0f;
+    other.end_hz = 5.0f;
+    other.duration_s = 2.0f;
+    other.ramp_s = 0.1f;
+    axis.ref_curve_.Start(other);
+  }
 };
 }  // namespace phasechord
 
@@ -4893,4 +4910,161 @@ int main() {
             "stop exits encoder_refine cleanly");
     }
   }
+  // F1：安全命令不因无关字段为 NaN/Inf 被拒；消费字段的命令仍拒绝非有限值。
+  {
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    for (const float bad : {nan, inf, -inf}) {
+      AxisFixture f(MotorConfig());
+      Check(f.Request(AxisRequestKind::kStartCurrent), "start current");
+      AxisRequest stop{AxisRequestKind::kStop};
+      stop.value = bad;
+      stop.elec_hz = bad;
+      Check(f.axis.Request(stop, f.sample),
+            "stop accepts unrelated non-finite fields");
+      AxisRequest hb{AxisRequestKind::kHeartbeat};
+      hb.value = bad;
+      hb.elec_hz = bad;
+      Check(f.axis.Request(hb, f.sample),
+            "heartbeat accepts unrelated non-finite fields");
+      AxisRequest estop{AxisRequestKind::kEmergencyStop};
+      estop.value = bad;
+      estop.elec_hz = bad;
+      Check(f.axis.Request(estop, f.sample) &&
+                f.axis.status().state == AxisState::kFault &&
+                f.axis.status().fault == AxisFault::kEmergencyStop,
+            "estop latches fault despite unrelated non-finite fields");
+      AxisRequest clear{AxisRequestKind::kClear};
+      clear.value = bad;
+      clear.elec_hz = bad;
+      f.sample.pwm_armed = f.sample.pwm_enabled = false;
+      Check(f.axis.Request(clear, f.sample) && f.axis.idle(),
+            "clear accepts unrelated non-finite fields");
+
+      Check(f.Request(AxisRequestKind::kStartCurrent), "restart current");
+      AxisRequest iq{AxisRequestKind::kCurrentTarget};
+      iq.value = bad;
+      Check(!f.axis.Request(iq, f.sample), "current target rejects non-finite");
+      Check(f.Request(AxisRequestKind::kStop), "stop after current");
+      f.sample.pwm_enabled = true;
+      f.Step();
+      f.sample.pwm_enabled = false;
+      Check(f.axis.idle(), "idle after stopping current");
+
+      Check(f.Request(AxisRequestKind::kStartPosition), "start position");
+      AxisRequest move{AxisRequestKind::kMove};
+      move.value = bad;
+      Check(!f.axis.Request(move, f.sample), "move rejects non-finite");
+      AxisRequest vel{AxisRequestKind::kVelocity};
+      vel.value = bad;
+      const char* blocker = nullptr;
+      Check(!f.axis.Request(vel, f.sample, &blocker) && blocker == nullptr,
+            "velocity rejects non-finite without velocity_limit");
+      AxisRequest ff{AxisRequestKind::kFeedforwardTorque};
+      ff.value = bad;
+      Check(!f.axis.Request(ff, f.sample), "feedforward rejects non-finite");
+      Check(f.Request(AxisRequestKind::kStop), "stop after position");
+      f.sample.pwm_enabled = true;
+      f.Step();
+      f.sample.pwm_enabled = false;
+      Check(f.axis.idle(), "idle after stopping position");
+
+      Check(f.Request(AxisRequestKind::kStartOpenLoop), "start open loop");
+      AxisRequest ol_v{AxisRequestKind::kOpenLoopTarget};
+      ol_v.value = bad;
+      ol_v.elec_hz = 1.0f;
+      Check(!f.axis.Request(ol_v, f.sample), "open loop rejects non-finite V");
+      AxisRequest ol_hz{AxisRequestKind::kOpenLoopTarget};
+      ol_hz.value = 1.0f;
+      ol_hz.elec_hz = bad;
+      Check(!f.axis.Request(ol_hz, f.sample),
+            "open loop rejects non-finite elec_hz");
+      Check(f.Request(AxisRequestKind::kStop), "stop after open loop");
+
+      AxisRequest ref{AxisRequestKind::kSetPositionReference};
+      ref.value = bad;
+      f.Step();
+      Check(!f.axis.Request(ref, f.sample), "reference rejects non-finite");
+    }
+  }
+  // F2：Configure() 清除旧配置下待消费的校准结果。
+  {
+    auto cfg = MotorConfig();
+    AxisFixture f(cfg);
+    AxisControllerTestAccess::SetCalibrationPending(f.axis, true);
+    Check(f.axis.calibration_pending(), "calibration_pending set");
+    Check(f.axis.Configure(cfg), "reconfigure succeeds");
+    Check(!f.axis.calibration_pending(),
+          "Configure clears calibration_pending");
+    Check(!f.axis.ConsumeCalibration(cfg),
+          "ConsumeCalibration rejects cleared pending result");
+  }
+  // F3：CanClear 预检拒绝零偏采集、过流未回落与非故障态。
+  {
+    auto cfg = MotorConfig();
+    AxisFixture f(cfg);
+    Check(!f.axis.CanClear(f.sample, true), "CanClear rejects idle state");
+    f.axis.Trip(AxisFault::kBoard, f.sample);
+    f.sample.fault = G431_FAULT_BREAK;
+    f.sample.pwm_armed = f.sample.pwm_enabled = false;
+    Check(f.axis.CanClear(f.sample, true),
+          "CanClear ignores board fault when requested");
+    Check(!f.axis.CanClear(f.sample, false),
+          "CanClear enforces board fault by default");
+    f.sample.zero_active = true;
+    Check(!f.axis.CanClear(f.sample, true), "CanClear rejects zero_active");
+    f.sample.zero_active = false;
+    f.sample.phase[0].amps = cfg.trip_current_a;
+    Check(!f.axis.CanClear(f.sample, true),
+          "CanClear rejects overcurrent peak");
+  }
+#if PHASECHORD_DEFER_POSITION_OUTER
+  // F4：延迟外环按快照 derived_ 计算且 epoch 失效后不提交。
+  {
+    auto cfg = MotorConfig(20000);
+    AxisFixture f(cfg);
+    Check(f.Request(AxisRequestKind::kStartPosition), "start position for F4");
+    f.sample.pwm_enabled = true;
+    AxisRequest ref{AxisRequestKind::kReferenceCurve};
+    ref.ref_curve.config.kind = ReferenceCurveKind::kSine;
+    ref.ref_curve.config.mode = ReferenceCurveMode::kPosition;
+    ref.ref_curve.config.amplitude = 0.25f;
+    ref.ref_curve.config.freq_hz = 1.0f;
+    ref.ref_curve.config.ramp_s = 0.2f;
+    ref.ref_curve.feedforward = true;
+    Check(f.axis.Request(ref, f.sample), "start sine reference curve");
+    AxisController::OuterDispatch dispatch =
+        AxisController::OuterDispatch::kIdle;
+    for (int i = 0; i < 40 && dispatch == AxisController::OuterDispatch::kIdle;
+         ++i) {
+      f.Step(SoftwareSinCos, false);
+      dispatch = f.axis.ScheduleOuterAfterPwmCommit(f.sample, G431_FAULT_NONE);
+    }
+    Check(dispatch == AxisController::OuterDispatch::kScheduled,
+          "outer loop job scheduled");
+    AxisController::OuterLoopResult res{};
+    Check(
+        f.axis.ComputeScheduledOuter(res) && res.valid && res.update_ref_curve,
+        "scheduled outer computes with snapshotted derived_");
+    Check(f.axis.CommitScheduledOuter(res), "scheduled outer commits cleanly");
+
+    // 验证外部改写 ref_curve_.derived_ 并使 epoch 失效后，旧结果被安全丢弃。
+    dispatch = AxisController::OuterDispatch::kIdle;
+    for (int i = 0; i < 40 && dispatch == AxisController::OuterDispatch::kIdle;
+         ++i) {
+      f.Step(SoftwareSinCos, false);
+      dispatch = f.axis.ScheduleOuterAfterPwmCommit(f.sample, G431_FAULT_NONE);
+    }
+    Check(dispatch == AxisController::OuterDispatch::kScheduled,
+          "second outer loop job scheduled");
+    AxisControllerTestAccess::MutateRefCurveDerived(f.axis);
+    AxisController::OuterLoopResult stale_res{};
+    Check(f.axis.ComputeScheduledOuter(stale_res) && stale_res.valid,
+          "compute uses snapshotted derived_ even after mutation");
+    Check(f.Request(AxisRequestKind::kReferenceStop),
+          "stop reference curve invalidates epoch");
+    Check(!f.axis.ComputeScheduledOuter(stale_res),
+          "compute rejects invalidated job");
+  }
+#endif
 }

@@ -195,7 +195,8 @@ void FreezeHistoryIfFaulted(const phasechord::AxisStatus& status,
 }
 
 // 前台命令入口，在控制锁内读取快照并提交请求。启动或校准时优先报告控制器的拒绝原因。
-bool Dispatch(const phasechord::AxisRequest& request, const char** blocker = nullptr) {
+PHASECHORD_FG_OPT bool Dispatch(const phasechord::AxisRequest& request,
+                                const char** blocker = nullptr) {
   const bool drive_start = IsDriveStart(request);
   // 单音与流音频在空闲时会开桥，运行中则配置必然已生效，统一检查不会误拒。
   if (drive_start || request.kind == phasechord::AxisRequestKind::kPwmTest ||
@@ -236,9 +237,14 @@ bool Dispatch(const phasechord::AxisRequest& request, const char** blocker = nul
     s.zero_active = sample.zero_active;
   }
   if (request.kind == phasechord::AxisRequestKind::kClear) {
-    // 先锁存板层故障，避免清除板层后轴漏记故障；再用新快照判断轴是否可清故障。
+    // 先锁存板层故障，避免清除板层后轴漏记故障；先预检轴侧条件，防止板层已清而轴仍故障的分裂态。
     if (s.fault != G431_FAULT_NONE) { axis.Trip(phasechord::AxisFault::kBoard,s); }
-    if (!G431_IO_ClearFault()) { G431_ControlUnlock(mask); return false; }
+    if (!axis.CanClear(s, true) || !G431_IO_ClearFault()) {
+      G431_IO_DisableOutputs();
+      FreezeHistoryIfFaulted(axis.status(), G431_IO_GetFault());
+      G431_ControlUnlock(mask);
+      return false;
+    }
     GetRequestSample(s);
   }
   const bool require_encoder =

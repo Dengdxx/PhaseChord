@@ -152,6 +152,8 @@ bool AxisController::Configure(const AxisConfig& config) {
   status_.position = {};
   status_.position_reference_valid = false;
   status_.referenced_position_turns = 0.0f;
+  // 切换配置后作废旧配置下尚未消费的标定结果，避免跨配置错写。
+  calibration_pending_ = false;
   ResetDrive();
   return configured_;
 }
@@ -732,8 +734,8 @@ AxisController::ReferenceStepOutput AxisController::ComputeReferenceStep(
   const float dt = job.outer_dt;
   if (job.ref_curve_active) {
     const float previous_velocity = job.previous_reference_velocity;
-    const auto point = ref_curve_.EvaluateStep(dt, job.ref_curve_config,
-                                               out.ref_curve_state);
+    const auto point = ReferenceCurveGenerator::EvaluateStep(
+        dt, job.ref_curve_config, job.ref_curve_derived, out.ref_curve_state);
     if (job.ref_curve_config.mode == ReferenceCurveMode::kPosition) {
       out.target = job.ref_curve_origin;
       out.target.Advance(point.position_turns);
@@ -859,6 +861,7 @@ void AxisController::UpdateReference(float dt) {
   if (job.ref_curve_active) {
     job.ref_curve_origin = ref_curve_origin_;
     job.ref_curve_config = ref_curve_.config();
+    job.ref_curve_derived = ref_curve_.derived();
     job.ref_curve_state = ref_curve_.CaptureState();
   }
   const auto out = ComputeReferenceStep(job);
@@ -1161,27 +1164,29 @@ bool AxisController::ApplyReferenceCurve(
 }
 
 PHASECHORD_COLD_CTRL
+bool AxisController::CanClear(const G431_Snapshot& s,
+                              bool ignore_board_fault) const {
+  // 仅当输出关闭、板层无故障（预检时可忽略）且有新鲜有效电流采样时才能清故障；
+  // 清除采样或过流故障前须确认电流换算已恢复，清除编码器故障前须确认编码器恢复。
+  return status_.state == AxisState::kFault && !s.pwm_enabled && !s.pwm_armed &&
+         (ignore_board_fault || s.fault == G431_FAULT_NONE) && Fresh(s) &&
+         (status_.fault != AxisFault::kEncoder || s.encoder_valid) &&
+         !s.zero_active && s.phase[0].raw_valid && s.phase[1].raw_valid &&
+         ((status_.fault != AxisFault::kSample &&
+           status_.fault != AxisFault::kOvercurrent) ||
+          (s.phase[0].current_valid && s.phase[1].current_valid)) &&
+         (config_.trip_current_a <= 0.0f ||
+          PhasePeak(s) < config_.trip_current_a);
+}
+
+PHASECHORD_COLD_CTRL
 bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const char** blocker) {
-  // 拒绝非有限值，防止 NaN 穿过后续比较。
-  if (!std::isfinite(r.value) || !std::isfinite(r.elec_hz)) {
-    return false;
-  }
   switch (r.kind) {
     case AxisRequestKind::kEmergencyStop:
       // 急停跳过斜坡与启动条件检查。
       Trip(AxisFault::kEmergencyStop, s); return true;
     case AxisRequestKind::kClear:
-      // 仅当输出关闭、板层无故障且有新鲜有效电流采样时才能清故障；
-      // 清除采样或过流故障前须确认电流换算已恢复，清除编码器故障前须确认编码器恢复。
-      if (status_.state != AxisState::kFault || s.pwm_enabled || s.pwm_armed ||
-          s.fault != G431_FAULT_NONE || !Fresh(s) ||
-          (status_.fault == AxisFault::kEncoder && !s.encoder_valid) ||
-          s.zero_active || !s.phase[0].raw_valid || !s.phase[1].raw_valid ||
-          ((status_.fault == AxisFault::kSample ||
-            status_.fault == AxisFault::kOvercurrent) &&
-           (!s.phase[0].current_valid || !s.phase[1].current_valid)) ||
-          (config_.trip_current_a > 0.0f &&
-           PhasePeak(s) >= config_.trip_current_a)) {
+      if (!CanClear(s, false)) {
         return false;
       }
       status_.fault = AxisFault::kNone;
@@ -1323,7 +1328,8 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       last_command_tick_ = s.current_tick;
       return true;
     case AxisRequestKind::kOpenLoopTarget: {
-      if (status_.state != AxisState::kOpenLoop) {
+      if (status_.state != AxisState::kOpenLoop || !std::isfinite(r.value) ||
+          !std::isfinite(r.elec_hz)) {
         return false;
       }
       const float available =
@@ -1337,10 +1343,16 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       break;
     }
     case AxisRequestKind::kCurrentTarget:
-      if (status_.state != AxisState::kCurrent || std::abs(r.value) > config_.current_limit_a) { return false; }
+      if (status_.state != AxisState::kCurrent || !std::isfinite(r.value) ||
+          std::abs(r.value) > config_.current_limit_a) {
+        return false;
+      }
       iq_command_ = r.value; break;
     case AxisRequestKind::kMove: {
-      if (status_.state != AxisState::kPosition || std::abs(r.value) > 1000.0f) { return false; }
+      if (status_.state != AxisState::kPosition || !std::isfinite(r.value) ||
+          std::abs(r.value) > 1000.0f) {
+        return false;
+      }
       if (const char* reason = CascadePositionBlocker()) {
         if (blocker) {
           *blocker = reason;
@@ -1378,7 +1390,7 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
     }
     case AxisRequestKind::kVelocity: {
       // 单外环仍推进位置参考。串联定速只更新进入速度 PI 的斜坡。
-      if (status_.state != AxisState::kPosition) {
+      if (status_.state != AxisState::kPosition || !std::isfinite(r.value)) {
         return false;
       }
       const bool cascade =
@@ -1407,20 +1419,28 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s, const
       break;
     }
     case AxisRequestKind::kFeedforwardTorque:
-      if (status_.state != AxisState::kPosition || std::abs(r.value) > config_.torque_limit_nm) { return false; }
+      if (status_.state != AxisState::kPosition || !std::isfinite(r.value) ||
+          std::abs(r.value) > config_.torque_limit_nm) {
+        return false;
+      }
       feedforward_torque_nm_ = r.value; break;
     case AxisRequestKind::kSetPositionReference:
       // 把当前位置登记为机械坐标 r.value；仅在空闲、关桥且位置有效时允许。
-      if (!idle() || calibration_pending_ || !Fresh(s) || s.fault != G431_FAULT_NONE ||
-          !s.encoder_valid || !status_.position.valid || s.pwm_enabled || s.pwm_armed || s.zero_active ||
-          std::abs(r.value) > 1000.0f) { return false; }
+      if (!idle() || calibration_pending_ || !Fresh(s) ||
+          s.fault != G431_FAULT_NONE || !s.encoder_valid ||
+          !status_.position.valid || s.pwm_enabled || s.pwm_armed ||
+          s.zero_active || !std::isfinite(r.value) ||
+          std::abs(r.value) > 1000.0f) {
+        return false;
+      }
       position_reference_ = MeasuredPosition();
       position_reference_value_ = status_.referenced_position_turns = r.value;
       status_.position_reference_valid = true;
       return true;
     case AxisRequestKind::kPwmTest:
       // 直接 PWM 使用已装载配置的过流和占空比限制，须轴空闲、采样有效且软行程关闭。
-      if (PwmBlocker(s) || r.duration_ms == 0 || r.duration_ms > 10000) {
+      if (!std::isfinite(r.value) || PwmBlocker(s) || r.duration_ms == 0 ||
+          r.duration_ms > 10000) {
         return false;
       }
       for (unsigned i = 0; i < 3; ++i) {
@@ -2033,6 +2053,7 @@ AxisController::OuterDispatch AxisController::ScheduleOuterSlowPath(
   if (outer_job_.ref_curve_active) {
     outer_job_.ref_curve_origin = ref_curve_origin_;
     outer_job_.ref_curve_config = ref_curve_.config();
+    outer_job_.ref_curve_derived = ref_curve_.derived();
     outer_job_.ref_curve_state = ref_curve_.CaptureState();
   }
   outer_job_.servo = servo_.CaptureOuterSnapshot();
@@ -2043,9 +2064,10 @@ AxisController::OuterDispatch AxisController::ScheduleOuterSlowPath(
   outer_job_.sample_encoder = s.encoder_raw;
   outer_elapsed_ = 0.0f;
   outer_phase_ -= Servo::kPositionPeriodS;
-  outer_job_epoch_ = outer_epoch_;
+  outer_job_epoch_.store(outer_epoch_.load(std::memory_order_relaxed),
+                         std::memory_order_relaxed);
   std::atomic_signal_fence(std::memory_order_release);
-  outer_job_pending_ = true;
+  outer_job_pending_.store(true, std::memory_order_relaxed);
   CONTROL_PROFILE_MARK(CONTROL_PROFILE_OUTER_DONE);
   return OuterDispatch::kScheduled;
 #else
@@ -2107,12 +2129,17 @@ __attribute__((noinline))
 #endif
 bool AxisController::ComputeScheduledOuter(OuterLoopResult& out) const {
 #if PHASECHORD_DEFER_POSITION_OUTER
-  std::atomic_signal_fence(std::memory_order_acquire);
-  if (!HasActiveOuterJob()) {
+  if (!outer_job_pending_.load(std::memory_order_relaxed)) {
     return false;
   }
+  const std::uint32_t epoch = outer_job_epoch_.load(std::memory_order_relaxed);
+  if (epoch != outer_epoch_.load(std::memory_order_relaxed)) {
+    return false;
+  }
+  // 须在确认 pending 与 epoch 之后建立 acquire 屏障，防止后续对 outer_job_
+  // 的读取提前。
+  std::atomic_signal_fence(std::memory_order_acquire);
   const OuterLoopJob& job = outer_job_;
-  const std::uint32_t epoch = outer_job_epoch_;
   out = {};
   out.epoch = epoch;
   out.sample_cycle = job.sample_cycle;
@@ -2205,14 +2232,17 @@ __attribute__((noinline))
 #endif
 bool AxisController::CommitScheduledOuter(const OuterLoopResult& result) {
 #if PHASECHORD_DEFER_POSITION_OUTER
-  if (!outer_job_pending_ || outer_job_epoch_ != result.epoch ||
-      result.epoch != outer_epoch_) {
-    if (outer_job_epoch_ == result.epoch) {
-      outer_job_pending_ = false;
+  const bool pending = outer_job_pending_.load(std::memory_order_relaxed);
+  const std::uint32_t job_epoch =
+      outer_job_epoch_.load(std::memory_order_relaxed);
+  if (!pending || job_epoch != result.epoch ||
+      result.epoch != outer_epoch_.load(std::memory_order_relaxed)) {
+    if (job_epoch == result.epoch) {
+      outer_job_pending_.store(false, std::memory_order_relaxed);
     }
     return true;
   }
-  outer_job_pending_ = false;
+  outer_job_pending_.store(false, std::memory_order_relaxed);
   if (result.update_following_telemetry) {
     status_.following_position_error_turns =
         result.following_position_error_turns;

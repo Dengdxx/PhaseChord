@@ -168,8 +168,7 @@ class ReferenceCurveGenerator {
     float elapsed_s = 0.0f;
   };
 
- private:
-  // 只依赖配置的派生值：Start()/Prepare() 时一次算好，Step() 内不再重复求值。
+  /** 只依赖配置的派生常量，供延迟外环快照无共享读取。 */
   struct Derived {
     // 软起振时长（s），0 表示关闭。
     float ramp_s = 0.0f;
@@ -192,6 +191,7 @@ class ReferenceCurveGenerator {
     float triangle_corner_acc = 0.0f;
   };
 
+ private:
 #if defined(__arm__)
   using AliasWord = std::uint32_t __attribute__((__may_alias__));
   // 按 32 位字拷贝 POD 子结构，避免 -Oz/nano libc 的逐字节 memcpy 拖长轴锁临界区。
@@ -285,6 +285,7 @@ class ReferenceCurveGenerator {
 
   bool active() const { return active_; }
   const ReferenceCurveConfig& config() const { return config_; }
+  const Derived& derived() const { return derived_; }
   float elapsed_s() const { return elapsed_s_; }
   State CaptureState() const { return {phase_cycles_, elapsed_s_}; }
   void CommitState(const State& state) {
@@ -292,11 +293,12 @@ class ReferenceCurveGenerator {
     elapsed_s_ = state.elapsed_s;
   }
 
-  /** 无副作用推进一份参考曲线状态快照；只读 Start() 写入的派生常量。
-   *  调用方须保证期间未再次调用 Start()；dt 非法时返回全零点且不修改 state。
-   */
-  ReferenceCurvePoint EvaluateStep(float dt, const ReferenceCurveConfig& cfg,
-                                   State& state) const {
+  /** 无副作用推进一份参考曲线状态快照，仅读取传入的配置与派生常量快照。
+   *  dt 非法时返回全零点且不修改 state。 */
+  static ReferenceCurvePoint EvaluateStep(float dt,
+                                          const ReferenceCurveConfig& cfg,
+                                          const Derived& derived,
+                                          State& state) {
     if (!std::isfinite(dt) || dt < 0.0f) {
       return {};
     }
@@ -305,8 +307,8 @@ class ReferenceCurveGenerator {
     float freq_dot = 0.0f;
     float dphase = 0.0f;
     if (cfg.kind == ReferenceCurveKind::kChirp) {
-      const float dur = derived_.chirp_duration_s;
-      const float sweep_rate = derived_.chirp_sweep_rate;
+      const float dur = derived.chirp_duration_s;
+      const float sweep_rate = derived.chirp_sweep_rate;
       const float t0 = state.elapsed_s;
       const float t1 = t0 + dt;
       if (t1 <= dur) {
@@ -346,22 +348,22 @@ class ReferenceCurveGenerator {
       }
     }
 
-    const float clamp_elapsed = derived_.elapsed_limit_s;
+    const float clamp_elapsed = derived.elapsed_limit_s;
     state.elapsed_s = std::min(clamp_elapsed, state.elapsed_s + dt);
 
-    const Hann env = EvalHann(derived_, state.elapsed_s);
+    const Hann env = EvalHann(derived, state.elapsed_s);
     const bool is_vel = cfg.mode == ReferenceCurveMode::kVelocity;
     const float amp = cfg.amplitude;
 
     if (cfg.kind == ReferenceCurveKind::kTriangle) {
       if (is_vel) {
-        const TriVel wave = EvalTriVel(derived_, state.phase_cycles);
+        const TriVel wave = EvalTriVel(derived, state.phase_cycles);
         const float vb = cfg.bias + amp * wave.y;
         const float vbd = amp * wave.yd;
         return {0.0f, env.w * vb, env.wd * vb + env.w * vbd, inst_hz,
                 env.in_steady};
       }
-      const TriPos wave = EvalTriPos(derived_, state.phase_cycles);
+      const TriPos wave = EvalTriPos(derived, state.phase_cycles);
       return {env.w * wave.g, env.wd * wave.g + env.w * wave.gd,
               env.wdd * wave.g + 2.0f * env.wd * wave.gd + env.w * wave.gdd,
               inst_hz, env.in_steady};
@@ -386,6 +388,14 @@ class ReferenceCurveGenerator {
     return {env.w * g, env.wd * g + env.w * gd,
             env.wdd * g + 2.0f * env.wd * gd + env.w * gdd, inst_hz,
             env.in_steady};
+  }
+
+  /** 无副作用推进一份参考曲线状态快照；只读 Start() 写入的派生常量。
+   *  调用方须保证期间未再次调用 Start()；dt 非法时返回全零点且不修改 state。
+   */
+  ReferenceCurvePoint EvaluateStep(float dt, const ReferenceCurveConfig& cfg,
+                                   State& state) const {
+    return EvaluateStep(dt, cfg, derived_, state);
   }
 
   /** 按实际外环节拍 dt（s，须有限且非负）推进一步并返回本拍参考点。
