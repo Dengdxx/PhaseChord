@@ -15,6 +15,7 @@
 
 #include "cli/cli_commands.hpp"
 #include "device/can_isotp.hpp"
+#include "device/gui_proxy.hpp"
 #include "experiment.hpp"
 
 namespace bench {
@@ -97,6 +98,15 @@ double Arguments::numeric(const QString& key, double low, double high) const {
   }
   return n;
 }
+Console::Console(std::shared_ptr<EmergencyStopRequest> emergencyStop)
+    : emergencyStopRequest_(std::move(emergencyStop)) {}
+
+Console::~Console() = default;
+
+bool Console::isCan() const {
+  return canMux_ != nullptr || (guiProxy_ && guiProxy_->isCan());
+}
+
 void Console::open(const QString& name) {
   guiProxy_.reset();
   canMux_.reset();

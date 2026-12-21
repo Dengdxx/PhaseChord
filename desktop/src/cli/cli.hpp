@@ -20,7 +20,10 @@
 #include "communication/audio_stream_wire.h"
 #include "communication/stream_wire.h"
 #include "device/can_transport.hpp"
-#include "device/gui_proxy.hpp"
+
+namespace device {
+class GuiProxyClient;
+}
 
 namespace bench {
 class CanLink;
@@ -115,9 +118,8 @@ class EmergencyStopRequest {
 class Console {
  public:
   /** 可选关联跨线程急停请求；通信与实际急停写出均在设备所属线程执行。 */
-  explicit Console(std::shared_ptr<EmergencyStopRequest> emergencyStop = {})
-      : emergencyStopRequest_(std::move(emergencyStop)) {}
-  virtual ~Console() = default;
+  explicit Console(std::shared_ptr<EmergencyStopRequest> emergencyStop = {});
+  virtual ~Console();
   // 打开指定串口并尝试清空缓冲；打开失败时抛异常，消息含端口名与系统错误。
   virtual void open(const QString& name);
   // 打开指定 CAN FD 适配器节点（默认 1/5 Mbit/s）；失败时抛异常。
@@ -130,9 +132,7 @@ class Console {
   virtual void openGuiProxy(const QString& serverName = {});
   // 返回通过 GUI 代理连接到的目标描述；未走 GUI 代理时返回空字符串。
   virtual QString guiTargetDisplay() const;
-  virtual bool isCan() const {
-    return canMux_ != nullptr || (guiProxy_ && guiProxy_->isCan());
-  }
+  virtual bool isCan() const;
   // 当控制台自身运行在 CAN 通道上时，返回共用底层 CanMux
   // 的实时控制链路；否则返回空指针。
   virtual std::unique_ptr<CanLink> borrowCanLink(int node);

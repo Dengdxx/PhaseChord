@@ -110,9 +110,9 @@ int main(int argc, char** argv) {
   parser.addOption(gui);
   parser.addPositionalArgument(u"page"_s, u"Page to open with --gui."_s,
                                u"[device|tone|wave|motors|guide|appearance]"_s);
-  const QCommandLineOption demo(
-      u"demo"_s, u"Start in simulated mode: calibrated or sim."_s, u"scene"_s,
-      u"calibrated"_s);
+  const QCommandLineOption demo(u"demo"_s,
+                                u"Start in simulated mode (calibrated)."_s,
+                                u"scene"_s, u"calibrated"_s);
   const QCommandLineOption screenshot(
       u"screenshot"_s, u"Save a demo PNG and exit."_s, u"file"_s);
   const QCommandLineOption wave(
@@ -150,7 +150,7 @@ int main(int argc, char** argv) {
   SerialSession::Source initial = SerialSession::Source::Serial;
   if (parser.isSet(demo)) {
     const auto scene = parser.value(demo);
-    if (scene != u"calibrated"_s && scene != u"sim"_s) {
+    if (scene != u"calibrated"_s) {
       parser.showHelp(2);
     }
     initial = SerialSession::Source::Calibrated;
