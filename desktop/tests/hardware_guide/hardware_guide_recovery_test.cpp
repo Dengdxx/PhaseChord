@@ -33,6 +33,7 @@
 #include <unistd.h>
 #endif
 
+#include "../common/test_support.hpp"
 #include "config/config_transfer.hpp"
 #include "device/gui_proxy.hpp"
 #include "hardware_guide/guide_calibration_view_model.hpp"
@@ -44,37 +45,12 @@
 using namespace Qt::StringLiterals;
 
 namespace {
+using test_support::CollectVisualItems;
+using test_support::FindVisualItem;
+using test_support::SettleEvents;
+
 void RequireRecovery(bool value, const char* message) {
-  if (!value) {
-    std::fprintf(stderr, "%s\n", message);
-    std::exit(1);
-  }
-}
-
-void SettleEvents(int passes = 6) {
-  for (int i = 0; i < passes; ++i) {
-    QCoreApplication::sendPostedEvents();
-    QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
-  }
-}
-
-QQuickItem* FindVisualItem(QQuickItem* parent, const QString& name) {
-  if (!parent) return nullptr;
-  if (parent->objectName() == name) return parent;
-  for (QQuickItem* child : parent->childItems()) {
-    if (auto* hit = FindVisualItem(child, name)) {
-      return hit;
-    }
-  }
-  return nullptr;
-}
-
-void CollectVisualItems(QQuickItem* parent, const QString& name,
-                        QList<QQuickItem*>& out) {
-  if (!parent) return;
-  if (parent->objectName() == name) out.append(parent);
-  for (QQuickItem* child : parent->childItems())
-    CollectVisualItems(child, name, out);
+  test_support::Require(value, message);
 }
 
 QQuickItem* Item(QQuickWindow& win, const QString& name) {

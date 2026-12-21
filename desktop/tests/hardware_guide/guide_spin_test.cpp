@@ -31,6 +31,7 @@
 #include <optional>
 #include <stdexcept>
 
+#include "../common/test_support.hpp"
 #include "appearance/appearance.hpp"
 #include "appearance/appearance_model.hpp"
 #include "cli/cli.hpp"
@@ -45,40 +46,10 @@ using namespace Qt::StringLiterals;
 
 namespace {
 
-void Require(bool condition, const char* message) {
-  if (!condition) {
-    std::fprintf(stderr, "%s\n", message);
-    std::exit(1);
-  }
-}
-
-void SettleEvents(int passes = 6) {
-  for (int i = 0; i < passes; ++i) {
-    QCoreApplication::sendPostedEvents();
-    QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
-  }
-}
-
-template <typename Pred>
-bool WaitUntil(Pred&& pred, int timeoutMs = 5000) {
-  QElapsedTimer timer;
-  timer.start();
-  while (!pred() && timer.elapsed() < timeoutMs) {
-    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-  }
-  return pred();
-}
-
-QQuickItem* FindVisualItem(QQuickItem* parent, const QString& name) {
-  if (!parent) return nullptr;
-  if (parent->objectName() == name) return parent;
-  for (QQuickItem* child : parent->childItems()) {
-    if (auto* hit = FindVisualItem(child, name)) {
-      return hit;
-    }
-  }
-  return nullptr;
-}
+using test_support::FindVisualItem;
+using test_support::Require;
+using test_support::SettleEvents;
+using test_support::WaitUntil;
 
 void FindVisualItems(QQuickItem* parent, const QString& name,
                      QList<QQuickItem*>& out) {

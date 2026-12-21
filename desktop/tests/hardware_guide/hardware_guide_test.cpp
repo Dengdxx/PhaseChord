@@ -31,6 +31,7 @@
 #include <cstring>
 #include <memory>
 
+#include "../common/test_support.hpp"
 #include "appearance/appearance_model.hpp"
 #include "hardware_guide/hardware_guide_view_model.hpp"
 #include "hardware_guide/packed_pcb_image.hpp"
@@ -42,12 +43,9 @@ const QColor kOutline("#d97757");
 const QColor kBlackContact("#29312e");
 const QColor kRedContact("#b93e36");
 
-void Require(bool condition, const char* message) {
-  if (!condition) {
-    std::fprintf(stderr, "%s\n", message);
-    std::exit(1);
-  }
-}
+using test_support::FindVisualItem;
+using test_support::Require;
+using test_support::SettleEvents;
 
 QJsonObject ReadJson(const QString& path) {
   QFile file(u":/hardware-guide/"_s + path);
@@ -487,24 +485,6 @@ void VerifyMapping(const Fixture& fixture) {
           sample.value(u"red"_s).toObject().value(u"net"_s).toString() ==
               u"IA"_s,
       "real power and logical A current anchors were replaced");
-}
-
-void SettleEvents(int passes = 6) {
-  for (int i = 0; i < passes; ++i) {
-    QCoreApplication::sendPostedEvents();
-    QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
-  }
-}
-
-QQuickItem* FindVisualItem(QQuickItem* parent, const QString& name) {
-  if (!parent) return nullptr;
-  if (parent->objectName() == name) return parent;
-  for (QQuickItem* child : parent->childItems()) {
-    if (auto* hit = FindVisualItem(child, name)) {
-      return hit;
-    }
-  }
-  return nullptr;
 }
 
 QQuickItem* Item(QQuickItem* root, const QString& name) {

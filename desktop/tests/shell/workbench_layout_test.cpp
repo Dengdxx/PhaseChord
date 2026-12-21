@@ -21,6 +21,7 @@
 #include <cstdlib>
 #include <functional>
 
+#include "../common/test_support.hpp"
 #include "appearance/appearance_model.hpp"
 #include "hardware_guide/guide_calibration_view_model.hpp"
 #include "hardware_guide/guide_spin_view_model.hpp"
@@ -34,30 +35,13 @@
 using namespace Qt::StringLiterals;
 
 namespace {
+using test_support::FindVisualItem;
+
 void RequireLayout(bool condition, const char* message) {
-  if (!condition) {
-    std::fprintf(stderr, "%s\n", message);
-    std::exit(1);
-  }
+  test_support::Require(condition, message);
 }
 
-void SettleLayout() {
-  for (int pass = 0; pass < 8; ++pass) {
-    QCoreApplication::sendPostedEvents();
-    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-  }
-}
-
-QQuickItem* FindVisualItem(QQuickItem* parent, const QString& name) {
-  if (!parent) return nullptr;
-  if (parent->objectName() == name) return parent;
-  for (QQuickItem* child : parent->childItems()) {
-    if (auto* hit = FindVisualItem(child, name)) {
-      return hit;
-    }
-  }
-  return nullptr;
-}
+void SettleLayout() { test_support::SettleEvents(8); }
 
 QQuickItem* FindVisualItemPrefix(QQuickItem* parent, const QString& prefix) {
   if (!parent) return nullptr;
