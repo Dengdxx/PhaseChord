@@ -75,7 +75,12 @@ const char* ConfigTransfer::Apply(AxisConfig& config, bool (*apply)()) {
   config = candidate;
   Changed();
   if (apply()) { return nullptr; }
-  if (!ConfigDecodeRecord(record_.data(), record_.size(), config) || !apply()) {
+  // 复用栈上 candidate 解码回滚副本，避免回滚解码失败时半脏写 config。
+  if (!ConfigDecodeRecord(record_.data(), record_.size(), candidate)) {
+    return "configuration application and rollback failed";
+  }
+  config = candidate;
+  if (!apply()) {
     return "configuration application and rollback failed";
   }
   return "configuration application failed; restored previous configuration";

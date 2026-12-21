@@ -291,6 +291,29 @@ bool ConfigSet(AxisConfig& config, const char* key, float value) {
   if (field == nullptr || field->kind == Kind::kZeroMask || !FieldValid(*field, value)) {
     return false;
   }
+  // 换相已标定标志只能由标定流程置位；允许经 ConfigSet 清零以主动使旧标定失效。
+  if (field->offset == offsetof(AxisConfig, commutation_calibrated)) {
+    if (value != 0.0f) {
+      return false;
+    }
+    if (config.commutation_calibrated == 0 && config.cogging_enabled == 0) {
+      return true;
+    }
+    config.commutation_calibrated = 0;
+    config.cogging_enabled = 0;
+    return true;
+  }
+  // 编码器与齿槽补偿开关保留 0/1 切换以兼容标定后 A/B
+  // 对照，但启用须具备对应前提。
+  if (field->offset == offsetof(AxisConfig, encoder_correction_enabled) &&
+      value != 0.0f && !(config.encoder_correction_scale_turns > 0.0f)) {
+    return false;
+  }
+  if (field->offset == offsetof(AxisConfig, cogging_enabled) && value != 0.0f &&
+      (config.commutation_calibrated == 0 ||
+       !(config.cogging_scale_a > 0.0f))) {
+    return false;
+  }
   if (value == FieldValue(config, *field)) { return true; }
 
   // 换相相位改变后旧标定不再可信：清除换相有效位并关闭依赖相位的齿槽补偿；

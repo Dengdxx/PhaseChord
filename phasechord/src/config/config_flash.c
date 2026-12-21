@@ -110,10 +110,11 @@ bool ConfigFlash_Read(void *context, unsigned page, size_t offset, void *data, s
 
 static bool UnlockForWrite(unsigned page)
 {
-  /* MOE 非零时拒绝擦写：Flash 操作会长时间阻塞 CPU，桥臂仍在输出时无法维持快环。 */
+  /* MOE 非零或采集未暂停时拒绝擦写：Flash 操作会长时间阻塞 CPU，
+     桥臂输出或快环中断仍活跃时无法维持实时性与采样完整性。 */
   if (page >= CONFIG_PAGE_COUNT || (TIM1->BDTR & TIM_BDTR_MOE) != 0 ||
-      HAL_FLASH_Unlock() != HAL_OK)
-  {
+      (TIM1->CR1 & TIM_CR1_CEN) != 0 || NVIC_GetEnableIRQ(ADC1_2_IRQn) != 0 ||
+      HAL_FLASH_Unlock() != HAL_OK) {
     return false;
   }
   /* 清掉上次操作遗留的错误标志，避免本次 HAL 调用被旧状态误判。 */
