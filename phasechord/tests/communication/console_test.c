@@ -476,6 +476,68 @@ int main(void) {
          strcmp(transmitted, pending_stream) == 0);
   Console_Poll();
 
+  /* TX 忙期间，连续 3 帧 !AUDIO 跨越 512 B 接收环边界时须按序直通且不占缓冲。
+   */
+  while (((RX_RING_CAPACITY - DMA1_Channel4->CNDTR) % RX_RING_CAPACITY) !=
+         470U) {
+    feed("\n");
+  }
+  Console_Poll();
+  while ((DMA1_Channel5->CCR & DMA_CCR_EN) != 0U) {
+    complete_tx();
+    Console_Poll();
+  }
+  const unsigned audio_before_busy_wrap = audio_frames;
+  const unsigned cmd_before_busy_wrap = commands;
+  feed("status\n");
+  Console_Poll();
+  assert(commands == cmd_before_busy_wrap + 1U &&
+         (DMA1_Channel5->CCR & DMA_CCR_EN) != 0U &&
+         ReplyBuffer_Owner() == REPLY_OWNER_CONSOLE);
+  char wrap_audio[3][36];
+  for (int i = 0; i < 3; ++i) {
+    wrap_audio[i][0] = '!';
+    memset(wrap_audio[i] + 1, 'B' + i, 32);
+    wrap_audio[i][33] = '\n';
+    wrap_audio[i][34] = '\0';
+    feed(wrap_audio[i]);
+  }
+  Console_Poll();
+  assert(audio_frames == audio_before_busy_wrap + 3U &&
+         commands == cmd_before_busy_wrap + 1U &&
+         ReplyBuffer_Owner() == REPLY_OWNER_CONSOLE &&
+         strlen(last_audio_frame) == 33U &&
+         memcmp(last_audio_frame, wrap_audio[2], 33U) == 0);
+  complete_tx();
+  Console_Poll();
+  assert(ReplyBuffer_Owner() == REPLY_OWNER_NONE);
+
+  /* TX 忙期间超长 !AUDIO 帧仅丢弃自身，紧随的有效音频帧与普通命令互不干扰。 */
+  const unsigned audio_before_big = audio_frames;
+  const unsigned cmd_before_big = commands;
+  feed("status\n");
+  Console_Poll();
+  assert(commands == cmd_before_big + 1U &&
+         (DMA1_Channel5->CCR & DMA_CCR_EN) != 0U);
+  char big_audio[120];
+  big_audio[0] = '!';
+  memset(big_audio + 1, 'Z', 115);
+  big_audio[116] = '\n';
+  big_audio[117] = '\0';
+  feed(big_audio);
+  feed("!VALID_AFTER_BIG\nping\n");
+  Console_Poll();
+  assert(audio_frames == audio_before_big + 1U &&
+         strcmp(last_audio_frame, "!VALID_AFTER_BIG") == 0 &&
+         commands == cmd_before_big + 1U);
+  complete_tx();
+  Console_Poll();
+  assert(commands == cmd_before_big + 2U && strcmp(executed, "ping") == 0 &&
+         ReplyBuffer_Owner() == REPLY_OWNER_CONSOLE);
+  complete_tx();
+  Console_Poll();
+  assert(ReplyBuffer_Owner() == REPLY_OWNER_NONE);
+
   /* 全程仅屏蔽优先级 3 的通信中断，绝不阻塞快环/编码器/保护中断；不误清 Ch1。
    */
   assert(console_max_basepri_prio == G431_COMM_IRQ_PRIORITY);
