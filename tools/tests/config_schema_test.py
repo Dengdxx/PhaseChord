@@ -112,6 +112,13 @@ class ConfigSchemaTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.generator.validate_schema(int_overflow)
 
+        for bad_allowed in ([], [20000, 20000], [30000, 20000], [10000, 20000], [30000, 40000]):
+            bad_rate = copy.deepcopy(self.schema)
+            pwm_field = next(f for f in bad_rate["fields"] if f["key"] == "pwm_hz")
+            pwm_field["allowed"] = bad_allowed
+            with self.assertRaises(ValueError):
+                self.generator.validate_schema(bad_rate)
+
     def test_cli_reports_clean_error_on_bad_schema(self):
         with tempfile.TemporaryDirectory() as directory:
             missing = Path(directory) / "missing.json"

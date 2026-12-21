@@ -140,7 +140,7 @@ bool AxisController::StartCalibration(CalibrationKind kind,
                                     : nullptr;
   const float init_scale =
       init_ptr != nullptr ? config_.encoder_correction_scale_turns : 0.0f;
-  if (!calibration_.Start(kind, settings, init_ptr, init_scale)) {
+  if (!calibration_.Start(kind, settings, init_ptr, init_scale, true)) {
     return false;
   }
   ResetDrive();

@@ -167,12 +167,13 @@ PHASECHORD_COLD_CAL
 bool Calibration::Start(CalibrationKind kind,
                         const CalibrationSettings& settings,
                         const std::int8_t* initial_encoder_table,
-                        float initial_encoder_scale_turns) {
+                        float initial_encoder_scale_turns,
+                        bool settings_validated) {
   if (state_ == CalibrationState::kRunning) {
     return false;
   }
   kind_ = kind;
-  if (SettingsBlocker(kind, settings)) {
+  if (!settings_validated && SettingsBlocker(kind, settings)) {
     // 记录类型和失败原因，允许配置修正后直接重新 Start。
     stage_ = Stage::kBegin;
     Fail(CalibrationFailure::kSettings);

@@ -196,8 +196,24 @@ def validate_schema(schema):
       raise ValueError(f"{key}: gain 默认值绝对值必须 >= 1e-5")
     if rule == "direction" and default_num not in (-1.0, 1.0):
       raise ValueError(f"{key}: direction 默认值必须是 -1 或 1")
-    if rule == "rate" and default_num not in (20000.0, 30000.0, 40000.0):
-      raise ValueError(f"{key}: rate 默认值必须是 20000/30000/40000")
+    if rule == "rate":
+      if "allowed" in field:
+        allowed = field["allowed"]
+        if not isinstance(allowed, list) or not allowed:
+          raise ValueError(f"{key}: allowed 必须是非空数组")
+        prev_rate = 0
+        for rate in allowed:
+          if isinstance(rate, bool) or not isinstance(rate, int) or rate <= 0:
+            raise ValueError(f"{key}: allowed 须为正整数: {rate!r}")
+          if rate > UINT32_MAX or rate < minimum or rate > maximum:
+            raise ValueError(f"{key}: allowed 项 {rate} 超出 [{minimum}, {maximum}]")
+          if rate <= prev_rate:
+            raise ValueError(f"{key}: allowed 须严格递增且无重复")
+          prev_rate = rate
+        if int(default_num) not in allowed:
+          raise ValueError(f"{key}: default ({default_num}) 不在 allowed {allowed} 中")
+      elif default_num not in (20000.0, 30000.0, 40000.0):
+        raise ValueError(f"{key}: rate 默认值必须是 20000/30000/40000")
 
     member = field.get("member", key)
     if not isinstance(member, str) or not member:
@@ -270,6 +286,7 @@ def render_firmware_schema(schema):
       "",
       "#pragma once",
       "",
+      "#include <array>",
       "#include <cstddef>",
       "#include <cstdint>",
       "",
@@ -346,6 +363,19 @@ def render_firmware_schema(schema):
   lines.extend([
       "}  // namespace defaults",
       "",
+  ])
+  pwm_field = next((f for f in fields if f["key"] == "pwm_hz"), None)
+  if pwm_field is not None and "allowed" in pwm_field:
+    lines.append(
+        f"inline constexpr std::array<std::uint32_t, {len(pwm_field['allowed'])}> kAllowedPwmHz{{{{"
+    )
+    for r in pwm_field["allowed"]:
+      lines.append(f"    {int(r)}u,")
+    lines.extend([
+        "}};",
+        "",
+    ])
+  lines.extend([
       "}  // namespace phasechord::config_schema",
       "",
   ])

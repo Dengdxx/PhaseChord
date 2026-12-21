@@ -9,6 +9,7 @@
 #include <limits>
 
 #include "board/pwm_timing.h"
+#include "communication/crc.h"
 #include "config/config_firmware_fields_generated.hpp"
 
 namespace phasechord {
@@ -69,7 +70,12 @@ bool FieldValid(const Field& field, float value) {
     case Kind::kDirection:
       return value == -1.0f || value == 1.0f;
     case Kind::kRate:
-      return value == 20000.0f || value == 30000.0f || value == 40000.0f;
+      for (const std::uint32_t allowed : config_schema::kAllowedPwmHz) {
+        if (value == static_cast<float>(allowed)) {
+          return true;
+        }
+      }
+      return false;
     case Kind::kUnsigned:
     case Kind::kZeroMask:
       return value == static_cast<float>(static_cast<std::uint32_t>(value));
@@ -167,15 +173,9 @@ void Decode(AxisConfig& config, const std::uint8_t* src, std::size_t fields) {
   }
 }
 
-// CRC-32/ISO-HDLC：反射多项式 0xEDB88320，逐位处理，调用方负责初值与最终异或。
+// CRC-32/ISO-HDLC：复用公共 CRC 原语，调用方负责初值与最终异或。
 std::uint32_t UpdateCrc(std::uint32_t crc, const std::uint8_t* data, std::size_t size) {
-  for (std::size_t i = 0; i < size; ++i) {
-    crc ^= data[i];
-    for (unsigned bit = 0; bit < 8; ++bit) {
-      crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
-    }
-  }
-  return crc;
+  return PhaseChord_Crc32Update(crc, data, size);
 }
 
 // CRC 字段本身、对齐填充与提交双字都不参与计算；size 是本版本负载长度。

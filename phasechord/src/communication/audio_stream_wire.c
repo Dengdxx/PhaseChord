@@ -4,6 +4,8 @@
 
 #include "communication/audio_stream_wire.h"
 
+#include "communication/crc.h"
+
 #if defined(__clang__) && defined(__arm__)
 #define AUDIO_CODEC_OPT __attribute__((noinline, minsize))
 #else
@@ -27,19 +29,7 @@ static const int16_t kAudioImaStepTable[89] = {
 
 AUDIO_CODEC_OPT static uint16_t AudioStream_Crc16(const uint8_t* data,
                                                   size_t size) {
-  static const uint16_t kNibbleTable[16] = {
-      0x0000U, 0x1021U, 0x2042U, 0x3063U, 0x4084U, 0x50a5U, 0x60c6U, 0x70e7U,
-      0x8108U, 0x9129U, 0xa14aU, 0xb16bU, 0xc18cU, 0xd1adU, 0xe1ceU, 0xf1efU,
-  };
-  uint16_t crc = 0xffffU;
-  for (size_t i = 0U; i < size; ++i) {
-    const uint8_t byte = data[i];
-    crc = (uint16_t)((crc << 4U) ^
-                     kNibbleTable[((crc >> 12U) ^ (byte >> 4U)) & 0x0fU]);
-    crc = (uint16_t)((crc << 4U) ^
-                     kNibbleTable[((crc >> 12U) ^ (byte & 0x0fU)) & 0x0fU]);
-  }
-  return crc;
+  return PhaseChord_Crc16CcittFalse(data, size);
 }
 
 static int16_t AudioIma_DecodeNibble(uint8_t nibble, int32_t* predictor,

@@ -408,6 +408,14 @@ class AxisController {
   bool TrajectoryEnabled() const;
   float TrajectoryDecel() const;
   bool PositionFilterEnabled() const;
+  bool ShapedReferenceActive() const {
+    return TrajectoryEnabled() || PositionFilterEnabled() ||
+           ref_curve_.active();
+  }
+  bool PerTickReferenceActive(bool position, bool shaped) const {
+    return position && !shaped && !tracking_move_ && velocity_target_ != 0.0f &&
+           (!direct_velocity_ || SoftTravelEnabled());
+  }
   // 供 PendSV 无锁外环计算使用的只读输入快照，由 ADC 到拍时写入。
   struct OuterLoopJob {
     AxisState state = AxisState::kIdle;

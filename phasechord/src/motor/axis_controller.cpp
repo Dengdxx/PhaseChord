@@ -892,11 +892,9 @@ AxisController::OuterDispatch AxisController::ScheduleOuterSlowPath(
   }
   const float dt = s.pwm_dt;
   const bool position = status_.state == AxisState::kPosition;
-  const bool shaped_reference =
-      TrajectoryEnabled() || PositionFilterEnabled() || ref_curve_.active();
-  const bool per_tick_reference = position && !shaped_reference &&
-                                  !tracking_move_ && velocity_target_ != 0.0f &&
-                                  (!direct_velocity_ || SoftTravelEnabled());
+  const bool shaped_reference = ShapedReferenceActive();
+  const bool per_tick_reference =
+      PerTickReferenceActive(position, shaped_reference);
   if (per_tick_reference) {
     UpdateReference(dt);
   }
@@ -985,13 +983,9 @@ AxisController::OuterDispatch AxisController::ScheduleOuterAfterPwmCommit(
       if (status_.state != AxisState::kCalibration) {
         const float dt = s.pwm_dt;
         const bool position = status_.state == AxisState::kPosition;
-        const bool shaped_reference = TrajectoryEnabled() ||
-                                      PositionFilterEnabled() ||
-                                      ref_curve_.active();
+        const bool shaped_reference = ShapedReferenceActive();
         const bool per_tick_reference =
-            position && !shaped_reference && !tracking_move_ &&
-            velocity_target_ != 0.0f &&
-            (!direct_velocity_ || SoftTravelEnabled());
+            PerTickReferenceActive(position, shaped_reference);
         if (outer_phase_ + dt < Servo::kPositionPeriodS &&
             !per_tick_reference) {
           if (position && !shaped_reference) {
@@ -1221,11 +1215,9 @@ __attribute__((noinline))
 bool AxisController::StepPositionOuter(const G431_Snapshot& s, float dt) {
   const bool position = status_.state == AxisState::kPosition;
   const bool impedance = status_.state == AxisState::kImpedance;
-  const bool shaped_reference =
-      TrajectoryEnabled() || PositionFilterEnabled() || ref_curve_.active();
-  const bool per_tick_reference = position && !shaped_reference &&
-                                  !tracking_move_ && velocity_target_ != 0.0f &&
-                                  (!direct_velocity_ || SoftTravelEnabled());
+  const bool shaped_reference = ShapedReferenceActive();
+  const bool per_tick_reference =
+      PerTickReferenceActive(position, shaped_reference);
 #if PHASECHORD_DEFER_POSITION_OUTER
   // 未启用跟随超时保护时，在此用更新前参考刷新遥测，与提交前语义一致。
   if ((position || impedance) && config_.following_timeout_ms == 0 &&
