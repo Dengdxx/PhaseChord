@@ -69,6 +69,33 @@ phasechord.exe --cli trial cal r --timeout-s 20 --port COM5 --power --out build/
 
 若显示 `FAIL trial`，查看 `result.json` 中的 `error`、`checks` 和 `metrics.readiness`，并读取 `status`。测阻时还可用 `phasechord.exe --cli command --port COM5 "cal status"` 读取最近的低、高两档完整窗口。单项校准失败或取消不发布该项新结果；连续运行 P5 时，之前成功项仍在 RAM，整轮不会回滚。关桥后读回参数和使能位，核对当前有效结果。工具在异常退出时尝试急停。确认关桥并排除故障后再重试。通信中断且无法确认关桥时，使用独立断电手段。
 
+## 在线参数辨识（identify-motor）
+
+工作台 **标定校准** 页与 CLI 将上述单项校准与两项上位机在线辨识编排为 **3 个工装阶段 × 7 步解耦流程**，避免重复装夹与重复补偿：
+
+| 工装阶段 | 步骤 | 执行方 | 说明与隔离 |
+| --- | --- | --- | --- |
+| 阶段 1 · 关桥静态 | 1. 三相电流校零 | 固件内置 | PWM 全关，建立 A/B/C 三相 ADC 零偏基准。 |
+| 阶段 2 · 锁轴电气（只锁一次轴） | 2. 相电阻与相电感 | 固件内置 | 依次执行 `cal r` → `cal l`；重跑会提示复测步骤 3、5。 |
+| 阶段 2 · 锁轴电气（只锁一次轴） | 3. 死区电压辨识（可选） | 上位机 | 按安全电流预算 6 档扫频（不依赖换相）；执行前暂置 `deadtime_comp_v = 0`，位移 > `0.015` 圈立即中止并恢复原值。 |
+| 阶段 3 · 松轴空载旋转 | 4. 换相与低阶编码器 | 固件内置 | 正反向开环扫转确定方向/偏置并生成 `1×–4×` 256 点表；重跑会使步骤 6、7 失效。 |
+| 阶段 3 · 松轴空载旋转 | 5. 电磁与机械参数辨识 | 上位机 | `start current` 下跑 8 轮 `±Iq` 脉冲与 `Iq = 0` 主动滑行（`500 Hz` 推流，不依赖旧 `Kt` 或速度环），一次拟合 `Kt`、正反向库仑摩擦、转动惯量 `J` 与粘滞阻尼诊断；执行前暂关 `cogging_enabled = 0` 并于退出时恢复。 |
+| 阶段 3 · 松轴空载旋转 | 6. 编码器高阶滑行精修 | 固件内置 | 关桥零电流滑行提取 `5×–16×` 无源误差并叠加至 256 点表；重跑会使步骤 7 失效。 |
+| 阶段 3 · 松轴空载旋转 | 7. 齿槽力矩标定 | 固件内置 | 在最终机械坐标系下学习 256 点齿槽补偿表。 |
+
+CLI 命令默认**只读评估**（仅输出 JSON 拟合结果，不写 RAM 或 Flash）；确认无误后加 `--apply` 写入 RAM：
+
+```powershell
+# 锁轴：死区电压辨识（6 档安全电流扫频，拟合结果钳位在理论上限 t_dt × f_pwm × Vbus 内）
+phasechord.exe --cli identify-motor --port COM5 --power --deadtime
+
+# 松轴空载：电磁与机械参数辨识（可指定 --vel-bw-hz 3..80；已有手调速度环时加 --no-loop-init）
+phasechord.exe --cli identify-motor --port COM5 --power --apply --vel-bw-hz 28.5
+```
+
+- **速度环初值与防覆盖**：未指定 `--vel-bw-hz` 时，上位机按 `clamp(min(current_bandwidth_hz / 7, pll_filter_hz / 10), 10, 35) Hz`（`0.5 Hz` 取整）自动推荐目标带宽，并按积分转角 `fv / 5` 推导初值；GUI 步骤 5 仅在板上 `velocity_kp == 0` 时默认勾选「同步写入速度环初值」，避免重跑覆盖已调参数。
+- **使用边界**：步骤 3 须刚性锁轴；步骤 5 须空载且无恒定重力偏载（外载会混入摩擦截距）；两者均不自动写 Flash，母线无 ADC 采样时须在标定前对齐实测 `bus_voltage_v`。[在线辨识实现](../desktop/src/commissioning/parameter_identification.cpp)、[辨识单元测试](../desktop/tests/commissioning/parameter_identification_test.cpp)
+
 ## 复核并保存结果
 
 ![单项校准终止后，只有 kComplete 的结果会在关桥回 IDLE 后由前台应用到 RAM；取消或失败不发布新结果，实板复核通过后才人工 save 到 Flash，并在重启后读回](artifacts/op-calibration-result-boundary.drawio.svg)
