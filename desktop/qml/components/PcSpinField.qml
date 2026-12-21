@@ -40,19 +40,11 @@ Rectangle {
     }
 
     function formatNumber(v: real): string {
-        if (!Number.isFinite(v)) return ""
-        var text = v.toFixed(decimals)
-        if (naturalDecimals && decimals > 0) {
-            text = text.replace(/\.?0+$/, "")
-            if (text === "-0") text = "0"
-        }
-        return text
+        return PcTheme.formatSpinNumber(v, decimals, naturalDecimals)
     }
 
     function clampAndRound(v: real): real {
-        var clamped = Math.max(from, Math.min(to, v))
-        var factor = Math.pow(10, decimals)
-        return Math.round(clamped * factor) / factor
+        return PcTheme.clampAndRoundSpin(v, from, to, decimals)
     }
 
     function commitText(): void {

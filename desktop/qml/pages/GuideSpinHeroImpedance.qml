@@ -19,7 +19,7 @@ ColumnLayout {
             delegate: PcButton {
                 required property var modelData
                 objectName: String(modelData.objectName)
-                theme: root.theme; variant: "preset"
+                variant: "preset"
                 text: String(modelData.label)
                 tooltipText: String(modelData.tip)
                 activeState: String(modelData.id) === root.viewModel.impPresetId
@@ -30,7 +30,7 @@ ColumnLayout {
 
         PcButton {
             objectName: "spinImpAlignBtn"
-            theme: root.theme; variant: "preset"
+            variant: "preset"
             text: "对齐 q"
             tooltipText: "把 q_ref 设为当前实测位置，避免带偏置跃动"
             enabled: root.viewModel.impAlignEnabled
@@ -39,7 +39,7 @@ ColumnLayout {
 
         PcButton {
             objectName: "spinImpPokeBtn"
-            theme: root.theme; variant: "preset"
+            variant: "preset"
             text: "拨动转轴"
             tooltipText: "模拟外力轻拨转轴 0.4 s，观察柔顺回中与阻尼抑振"
             visible: root.viewModel.impPokeVisible
@@ -93,7 +93,6 @@ ColumnLayout {
                     PcSpinField {
                         id: impSpin
                         objectName: String(impCell.modelData.objectName)
-                        theme: root.theme
                         Layout.fillWidth: true
                         enabled: !root.viewModel.targetLocked
                         from: Number(impCell.modelData.minVal)
@@ -121,7 +120,6 @@ ColumnLayout {
                     PcSlider {
                         id: impSlider
                         objectName: String(impCell.modelData.sliderObjectName)
-                        theme: root.theme
                         Layout.fillWidth: true
                         enabled: !root.viewModel.targetLocked
                         from: Number(impCell.uiState.sliderMin)
@@ -194,7 +192,6 @@ ColumnLayout {
                 elide: Text.ElideRight
             }
             PcBadge {
-                theme: root.theme
                 text: root.viewModel.impWirePillText
                 tone: root.viewModel.impWirePillTone
             }
@@ -206,17 +203,17 @@ ColumnLayout {
         spacing: 6
 
         Text { text: "续期"; color: root.theme.panelText; font.pixelSize: 12; font.weight: Font.DemiBold }
-        PcButton { objectName: "spinImpHz20"; theme: root.theme; variant: "miniSeg"; text: "20Hz"; checkable: true; checked: root.viewModel.impRenewHz === 20; activeState: checked; enabled: !root.viewModel.targetLocked; onClicked: root.viewModel.setImpRenewHz(20) }
-        PcButton { objectName: "spinImpHz50"; theme: root.theme; variant: "miniSeg"; text: "50Hz"; checkable: true; checked: root.viewModel.impRenewHz === 50; activeState: checked; enabled: !root.viewModel.targetLocked; onClicked: root.viewModel.setImpRenewHz(50) }
-        PcButton { objectName: "spinImpHz100"; theme: root.theme; variant: "miniSeg"; text: "100Hz"; checkable: true; checked: root.viewModel.impRenewHz === 100; activeState: checked; enabled: !root.viewModel.targetLocked; onClicked: root.viewModel.setImpRenewHz(100) }
+        PcButton { objectName: "spinImpHz20"; variant: "miniSeg"; text: "20Hz"; checkable: true; checked: root.viewModel.impRenewHz === 20; activeState: checked; enabled: !root.viewModel.targetLocked; onClicked: root.viewModel.setImpRenewHz(20) }
+        PcButton { objectName: "spinImpHz50"; variant: "miniSeg"; text: "50Hz"; checkable: true; checked: root.viewModel.impRenewHz === 50; activeState: checked; enabled: !root.viewModel.targetLocked; onClicked: root.viewModel.setImpRenewHz(50) }
+        PcButton { objectName: "spinImpHz100"; variant: "miniSeg"; text: "100Hz"; checkable: true; checked: root.viewModel.impRenewHz === 100; activeState: checked; enabled: !root.viewModel.targetLocked; onClicked: root.viewModel.setImpRenewHz(100) }
 
         Text { text: root.viewModel.impWatchdogText; color: root.theme.mutedText; font.family: "Consolas"; font.pixelSize: 11 }
 
         Item { Layout.fillWidth: true }
 
         Text { text: "激励"; color: root.theme.panelText; font.pixelSize: 12; font.weight: Font.DemiBold }
-        PcButton { objectName: "spinImpExciteConstBtn"; theme: root.theme; variant: "miniSeg"; text: "恒定"; checkable: true; checked: root.viewModel.excitation === 0; activeState: checked; enabled: !root.viewModel.controlsLocked; onClicked: root.viewModel.setExcitation(0) }
-        PcButton { objectName: "spinImpExciteStepBtn"; theme: root.theme; variant: "miniSeg"; text: "往复"; checkable: true; checked: root.viewModel.excitation === 1; activeState: checked; enabled: !root.viewModel.controlsLocked; onClicked: root.viewModel.setExcitation(1) }
-        PcButton { objectName: "spinImpStepPeriodBtn"; theme: root.theme; variant: "preset"; text: root.viewModel.stepPeriodText; visible: root.viewModel.excitation === 1; enabled: !root.viewModel.controlsLocked; onClicked: root.viewModel.cycleStepPeriod() }
+        PcButton { objectName: "spinImpExciteConstBtn"; variant: "miniSeg"; text: "恒定"; checkable: true; checked: root.viewModel.excitation === GuideSpinViewModel.ConstantExcitation; activeState: checked; enabled: !root.viewModel.controlsLocked; onClicked: root.viewModel.setExcitation(GuideSpinViewModel.ConstantExcitation) }
+        PcButton { objectName: "spinImpExciteStepBtn"; variant: "miniSeg"; text: "往复"; checkable: true; checked: root.viewModel.excitation === GuideSpinViewModel.StepExcitation; activeState: checked; enabled: !root.viewModel.controlsLocked; onClicked: root.viewModel.setExcitation(GuideSpinViewModel.StepExcitation) }
+        PcButton { objectName: "spinImpStepPeriodBtn"; variant: "preset"; text: root.viewModel.stepPeriodText; visible: root.viewModel.excitation === GuideSpinViewModel.StepExcitation; enabled: !root.viewModel.controlsLocked; onClicked: root.viewModel.cycleStepPeriod() }
     }
 }

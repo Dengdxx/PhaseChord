@@ -31,7 +31,6 @@ Rectangle {
         }
 
         Behavior on width {
-            enabled: root.theme.animationsEnabled
             NumberAnimation { duration: 90; easing.type: Easing.OutCubic }
         }
     }

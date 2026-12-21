@@ -210,23 +210,19 @@ Item {
             currentIndex: root.viewModel.detailVisible ? 3 : root.viewModel.activeSection
 
             GuideCalibrationView {
-                theme: root.theme
                 viewModel: root.viewModel.calibration
             }
 
             GuideSpinView {
                 id: spinView
-                theme: root.theme
                 viewModel: root.viewModel.spin
             }
 
             GuideLibraryView {
-                theme: root.theme
                 viewModel: root.viewModel.library
             }
 
             GuideDetailView {
-                theme: root.theme
                 viewModel: root.viewModel
             }
         }

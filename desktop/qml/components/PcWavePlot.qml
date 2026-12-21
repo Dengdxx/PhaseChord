@@ -262,7 +262,6 @@ ColumnLayout {
         }
 
         PcButton {
-            theme: root.theme
             text: "清除游标"
             enabled: root.controller.hasCursors || root.controller.measurementSummary.length > 0
             onClicked: root.controller.clearCursors()
@@ -370,7 +369,6 @@ ColumnLayout {
                 font.weight: Font.DemiBold
             }
             PcTextField {
-                theme: root.theme
                 Layout.fillWidth: true
                 text: root.editCursorText
                 fontFamily: "Consolas"
@@ -387,7 +385,6 @@ ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 6
                 PcButton {
-                    theme: root.theme
                     variant: "danger"
                     text: "移除"
                     onClicked: {
@@ -397,7 +394,6 @@ ColumnLayout {
                 }
                 Item { Layout.fillWidth: true }
                 PcButton {
-                    theme: root.theme
                     variant: "primary"
                     text: "设置"
                     onClicked: {

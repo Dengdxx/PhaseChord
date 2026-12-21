@@ -126,7 +126,6 @@ PcCard {
                     PcSpinField {
                         id: streamRateSpin
                         objectName: "spinStreamRateSpin"
-                        theme: root.theme
                         implicitWidth: 78
                         Layout.preferredWidth: 78
                         Layout.minimumWidth: 78
@@ -153,13 +152,13 @@ PcCard {
                     }
                 }
 
-                PcButton { objectName: "spinRefWin5"; theme: root.theme; variant: "miniSeg"; text: "5s"; checkable: true; checked: root.viewModel.scopeWindowSec === 5; activeState: checked; onClicked: root.viewModel.setScopeWindowSec(5) }
-                PcButton { objectName: "spinRefWin10"; theme: root.theme; variant: "miniSeg"; text: "10s"; checkable: true; checked: root.viewModel.scopeWindowSec === 10; activeState: checked; onClicked: root.viewModel.setScopeWindowSec(10) }
-                PcButton { objectName: "spinRefWin30"; theme: root.theme; variant: "miniSeg"; text: "30s"; checkable: true; checked: root.viewModel.scopeWindowSec === 30; activeState: checked; onClicked: root.viewModel.setScopeWindowSec(30) }
+                PcButton { objectName: "spinRefWin5"; variant: "miniSeg"; text: "5s"; checkable: true; checked: root.viewModel.scopeWindowSec === 5; activeState: checked; onClicked: root.viewModel.setScopeWindowSec(5) }
+                PcButton { objectName: "spinRefWin10"; variant: "miniSeg"; text: "10s"; checkable: true; checked: root.viewModel.scopeWindowSec === 10; activeState: checked; onClicked: root.viewModel.setScopeWindowSec(10) }
+                PcButton { objectName: "spinRefWin30"; variant: "miniSeg"; text: "30s"; checkable: true; checked: root.viewModel.scopeWindowSec === 30; activeState: checked; onClicked: root.viewModel.setScopeWindowSec(30) }
 
-                PcButton { objectName: "spinScopeRefBtn"; theme: root.theme; variant: "miniSeg"; text: "参考线"; checkable: true; checked: root.viewModel.showRefTraces; activeState: checked; onClicked: root.viewModel.setShowRefTraces(!root.viewModel.showRefTraces) }
-                PcButton { objectName: "spinScopeFreezeBtn"; theme: root.theme; variant: "miniSeg"; text: root.viewModel.scopeFrozen ? "继续" : "定格"; checkable: true; checked: root.viewModel.scopeFrozen; activeState: checked; enabled: root.viewModel.canFreeze; onClicked: root.viewModel.setScopeFrozen(!root.viewModel.scopeFrozen) }
-                PcButton { objectName: "spinScopeClearBtn"; theme: root.theme; variant: "miniSeg"; text: "清空"; enabled: root.viewModel.canClearScope; onClicked: root.viewModel.clearScopeTrace() }
+                PcButton { objectName: "spinScopeRefBtn"; variant: "miniSeg"; text: "参考线"; checkable: true; checked: root.viewModel.showRefTraces; activeState: checked; onClicked: root.viewModel.setShowRefTraces(!root.viewModel.showRefTraces) }
+                PcButton { objectName: "spinScopeFreezeBtn"; variant: "miniSeg"; text: root.viewModel.scopeFrozen ? "继续" : "定格"; checkable: true; checked: root.viewModel.scopeFrozen; activeState: checked; enabled: root.viewModel.canFreeze; onClicked: root.viewModel.setScopeFrozen(!root.viewModel.scopeFrozen) }
+                PcButton { objectName: "spinScopeClearBtn"; variant: "miniSeg"; text: "清空"; enabled: root.viewModel.canClearScope; onClicked: root.viewModel.clearScopeTrace() }
             }
         },
 
@@ -179,10 +178,10 @@ PcCard {
                 spacing: 6
 
                 Text { text: root.viewModel.impFbTransport; color: root.theme.panelText; font.family: "Consolas"; font.pixelSize: 11 }
-                PcBadge { theme: root.theme; text: root.viewModel.impFbAcceptText; tone: root.viewModel.impFbAcceptTone; fontSize: 11 }
-                PcBadge { theme: root.theme; text: root.viewModel.impFbQText; tone: root.viewModel.impFbQTone; fontSize: 11 }
-                PcBadge { theme: root.theme; text: root.viewModel.impFbWText; tone: root.viewModel.impFbWTone; fontSize: 11 }
-                PcBadge { theme: root.theme; text: root.viewModel.impFbIqText; tone: root.viewModel.impFbIqTone; fontSize: 11 }
+                PcBadge { text: root.viewModel.impFbAcceptText; tone: root.viewModel.impFbAcceptTone; fontSize: 11 }
+                PcBadge { text: root.viewModel.impFbQText; tone: root.viewModel.impFbQTone; fontSize: 11 }
+                PcBadge { text: root.viewModel.impFbWText; tone: root.viewModel.impFbWTone; fontSize: 11 }
+                PcBadge { text: root.viewModel.impFbIqText; tone: root.viewModel.impFbIqTone; fontSize: 11 }
                 Text { text: root.viewModel.impFbTorqueText; color: root.theme.panelText; font.family: "Consolas"; font.pixelSize: 11 }
             }
         },
@@ -207,7 +206,7 @@ PcCard {
                     spacing: 6
 
                     Text { text: root.viewModel.refTagText; color: root.theme.panelText; font.pixelSize: 11; font.weight: Font.DemiBold }
-                    PcBadge { theme: root.theme; text: "触及限幅"; tone: "warn"; visible: root.viewModel.refSatVisible; fontSize: 11 }
+                    PcBadge { text: "触及限幅"; tone: "warn"; visible: root.viewModel.refSatVisible; fontSize: 11 }
                     Text { text: root.viewModel.refPeakText; color: root.theme.mutedText; font.family: "Consolas"; font.pixelSize: 11 }
                     Text { text: root.viewModel.refRmsText; color: root.theme.mutedText; font.family: "Consolas"; font.pixelSize: 11 }
                     Text { visible: root.viewModel.refIsSine; text: root.viewModel.refLagText; color: root.theme.mutedText; font.family: "Consolas"; font.pixelSize: 11 }
@@ -216,7 +215,6 @@ PcCard {
 
                 PcButton {
                     objectName: "spinScopeErrBtn"
-                    theme: root.theme
                     variant: "miniSeg"
                     text: "误差轨"
                     checkable: true
@@ -238,7 +236,6 @@ PcCard {
                 id: wavePlot
                 objectName: "spinWavePlot"
                 anchors.fill: parent
-                theme: root.theme
                 controller: root.viewModel.scopePlot
             }
 

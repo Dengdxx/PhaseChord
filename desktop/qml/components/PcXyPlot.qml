@@ -15,7 +15,6 @@ ColumnLayout {
         delegate: PcCard {
             id: spCard
             required property int index
-            theme: root.theme
             padding: 10
             Layout.fillWidth: true
             Layout.fillHeight: true

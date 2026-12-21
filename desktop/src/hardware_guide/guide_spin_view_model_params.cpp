@@ -39,7 +39,7 @@ void GuideSpinViewModel::setBenchDialogOpen(bool open) {
   bench_dialog_open_ = open;
   refreshParamBadges();
   if (open) emit paramValuesChanged();
-  emit stateChanged();
+  emit paramsUiChanged();
 }
 
 double GuideSpinViewModel::paramDraftValue(const QString& key) const {
@@ -56,7 +56,7 @@ void GuideSpinViewModel::setParamDraftValue(const QString& key, double val) {
   draft_params_.insert(key, val);
   refreshParamBadges();
   emit paramValuesChanged();
-  emit stateChanged();
+  emit paramsUiChanged();
 }
 
 bool GuideSpinViewModel::paramCellDisabled(const QString& key) const {
@@ -76,7 +76,7 @@ void GuideSpinViewModel::setFeedforwardEnabled(int idx, bool enabled) {
   clearWriteFeedback();
   draft_params_.insert(QString::fromLatin1(kFfKeys[idx]), enabled ? 1 : 0);
   refreshParamBadges();
-  emit stateChanged();
+  emit paramsUiChanged();
 }
 
 void GuideSpinViewModel::resetActiveParams() {
@@ -113,20 +113,20 @@ void GuideSpinViewModel::requestSaveToFlash() {
     return;
   }
   save_flash_confirm_open_ = true;
-  emit stateChanged();
+  emit paramsUiChanged();
 }
 
 void GuideSpinViewModel::confirmSaveToFlash() {
   if (!save_flash_confirm_open_) return;
   save_flash_confirm_open_ = false;
-  emit stateChanged();
+  emit paramsUiChanged();
   emit saveToFlashRequested();
 }
 
 void GuideSpinViewModel::cancelSaveToFlash() {
   if (!save_flash_confirm_open_) return;
   save_flash_confirm_open_ = false;
-  emit stateChanged();
+  emit paramsUiChanged();
 }
 
 void GuideSpinViewModel::applyLoadedParameters(const QJsonObject& parameters) {
@@ -172,6 +172,8 @@ void GuideSpinViewModel::setParameterWritePending() {
   write_feedback_timer_->start(250);
   refreshOperationalUi();
   emit stateChanged();
+  emit targetUiChanged();
+  emit paramsUiChanged();
   emit telemetryChanged();
 }
 
@@ -183,6 +185,8 @@ void GuideSpinViewModel::notifyParameterWriteFailed(
   refreshOperationalUi();
   if (inlineWriteFeedback(activeParamKeys())) progress_text_ = summary;
   emit stateChanged();
+  emit targetUiChanged();
+  emit paramsUiChanged();
   emit telemetryChanged();
 }
 
@@ -236,6 +240,8 @@ void GuideSpinViewModel::notifyParametersWritten(const QJsonObject& parameters,
     refreshVelocityTargetLabels();
     refreshOperationalUi();
     emit stateChanged();
+    emit targetUiChanged();
+    emit paramsUiChanged();
     emit telemetryChanged();
   }
 }

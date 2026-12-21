@@ -112,7 +112,6 @@ Item {
 
                 // 顶栏卡片：标题 + 状态 + 停音/急停 + 三段安全预算条
                 PcCard {
-                    theme: root.theme
                     padding: 0
                     contentSpacing: 0
                     Layout.fillWidth: true
@@ -134,7 +133,6 @@ Item {
                             }
 
                             PcBadge {
-                                theme: root.theme
                                 text: root.viewModel.capabilityBadge
                             }
 
@@ -148,7 +146,6 @@ Item {
 
                             PcButton {
                                 objectName: "toneStop"
-                                theme: root.theme
                                 text: "停止发声"
                                 enabled: root.viewModel.canStop
                                 onClicked: root.viewModel.stopTone()
@@ -156,7 +153,6 @@ Item {
 
                             PcButton {
                                 objectName: "toneEmergencyStop"
-                                theme: root.theme
                                 variant: "danger"
                                 text: "急停"
                                 enabled: root.viewModel.canEmergencyStop
@@ -164,7 +160,7 @@ Item {
                             }
                         },
 
-                        PcDivider { theme: root.theme; Layout.fillWidth: true },
+                        PcDivider { Layout.fillWidth: true },
 
                         // 安全预算条
                         Rectangle {
@@ -256,7 +252,6 @@ Item {
                                             Layout.fillHeight: true
                                             Layout.minimumHeight: 16
                                             PcProgressBar {
-                                                theme: root.theme
                                                 anchors.left: parent.left
                                                 anchors.right: parent.right
                                                 anchors.verticalCenter: parent.verticalCenter
@@ -308,7 +303,6 @@ Item {
                                             Layout.fillHeight: true
                                             Layout.minimumHeight: 16
                                             PcProgressBar {
-                                                theme: root.theme
                                                 anchors.left: parent.left
                                                 anchors.right: parent.right
                                                 anchors.verticalCenter: parent.verticalCenter
@@ -352,7 +346,6 @@ Item {
                         PcButton {
                             objectName: "toneRecover"
                             visible: root.viewModel.recoverVisible
-                            theme: root.theme
                             text: "恢复核对"
                             onClicked: root.viewModel.requestRecovery()
                         }
@@ -369,7 +362,6 @@ Item {
 
                     // 左列：即时发声、音阶、4 通道状态
                     PcCard {
-                        theme: root.theme
                         padding: 0
                         contentSpacing: 0
                         Layout.fillWidth: true
@@ -404,7 +396,6 @@ Item {
                                     PcComboBox {
                                         id: channelCombo
                                         objectName: "toneChannel"
-                                        theme: root.theme
                                         Accessible.name: "音频通道"
                                         model: root.viewModel.channelOptions
                                         onActivated: function(idx: int): void { root.viewModel.selectedChannelIndex = idx }
@@ -466,7 +457,6 @@ Item {
 
                                     PcButton {
                                         objectName: "tonePlay"
-                                        theme: root.theme
                                         variant: "primary"
                                         text: "播放单音"
                                         enabled: root.viewModel.canPlayTone
@@ -520,7 +510,7 @@ Item {
                                 }
                             },
 
-                            PcDivider { theme: root.theme; Layout.fillWidth: true },
+                            PcDivider { Layout.fillWidth: true },
 
                             // 分区 2：快捷音阶、工程频点与多音和弦
                             ColumnLayout {
@@ -540,7 +530,6 @@ Item {
                                             id: keyBtn
                                             required property var modelData
                                             objectName: "tonePreset" + keyBtn.modelData.hz
-                                            theme: root.theme
                                             Layout.fillWidth: true
                                             implicitHeight: 40
                                             text: String(keyBtn.modelData.label)
@@ -565,7 +554,6 @@ Item {
                                                 id: engBtn
                                                 required property var modelData
                                                 objectName: "tonePreset" + engBtn.modelData.hz
-                                                theme: root.theme
                                                 variant: "miniSeg"
                                                 text: String(engBtn.modelData.label)
                                                 activeState: Boolean(engBtn.modelData.playing)
@@ -584,7 +572,6 @@ Item {
                                                 id: chdBtn
                                                 required property var modelData
                                                 objectName: "toneChord" + chdBtn.modelData.index
-                                                theme: root.theme
                                                 variant: "miniSeg"
                                                 text: String(chdBtn.modelData.name)
                                                 activeState: Boolean(chdBtn.modelData.playing)
@@ -597,7 +584,7 @@ Item {
                                 }
                             },
 
-                            PcDivider { theme: root.theme; Layout.fillWidth: true },
+                            PcDivider { Layout.fillWidth: true },
 
                             // 分区 3：4 通道活动监视网格
                             ColumnLayout {
@@ -660,7 +647,6 @@ Item {
                                                     }
                                                     PcButton {
                                                         objectName: "toneReplay" + chCard.index
-                                                        theme: root.theme
                                                         variant: "miniSeg"
                                                         text: "重播"
                                                         enabled: Boolean(chCard.modelData.canReplay)
@@ -678,7 +664,6 @@ Item {
                                                         font.pixelSize: 11
                                                     }
                                                     PcProgressBar {
-                                                        theme: root.theme
                                                         Layout.fillWidth: true
                                                         implicitHeight: 4
                                                         value: Number(chCard.prog.ratio)
@@ -712,7 +697,6 @@ Item {
 
                         // 实时长音频流卡片
                         PcCard {
-                            theme: root.theme
                             padding: 12
                             Layout.fillWidth: true
 
@@ -730,7 +714,6 @@ Item {
                                     PcTextField {
                                         id: audioFileField
                                         objectName: "toneAudioFile"
-                                        theme: root.theme
                                         Layout.fillWidth: true
                                         placeholderText: "选择 WAV / M4A / 音频文件..."
                                         accessibleName: "音频文件路径"
@@ -747,7 +730,6 @@ Item {
                                     }
                                     PcButton {
                                         objectName: "toneAudioBrowse"
-                                        theme: root.theme
                                         variant: "miniSeg"
                                         text: "选择"
                                         enabled: !root.viewModel.audioLocked
@@ -768,7 +750,6 @@ Item {
                                     PcComboBox {
                                         id: audioRateCombo
                                         objectName: "toneAudioRate"
-                                        theme: root.theme
                                         Layout.fillWidth: true
                                         Layout.preferredWidth: 155
                                         fontSize: 13
@@ -787,7 +768,6 @@ Item {
                                     PcComboBox {
                                         id: audioCodecCombo
                                         objectName: "toneAudioCodec"
-                                        theme: root.theme
                                         Layout.fillWidth: true
                                         Layout.preferredWidth: 120
                                         fontSize: 13
@@ -806,7 +786,6 @@ Item {
                                     PcComboBox {
                                         id: audioAxisCombo
                                         objectName: "toneAudioAxis"
-                                        theme: root.theme
                                         Layout.fillWidth: true
                                         Layout.preferredWidth: 96
                                         fontSize: 13
@@ -861,7 +840,6 @@ Item {
 
                                     PcButton {
                                         objectName: "toneAudioPlay"
-                                        theme: root.theme
                                         Layout.fillWidth: true
                                         variant: "primary"
                                         text: root.viewModel.audioPlayText
@@ -900,7 +878,6 @@ Item {
                                             spacing: 6
                                             PcProgressBar {
                                                 objectName: "toneAudioProgress"
-                                                theme: root.theme
                                                 Layout.fillWidth: true
                                                 implicitHeight: 4
                                                 value: root.viewModel.audioProgressRatio
@@ -919,7 +896,6 @@ Item {
                                             spacing: 6
                                             PcProgressBar {
                                                 objectName: "toneAudioBuffer"
-                                                theme: root.theme
                                                 Layout.fillWidth: true
                                                 implicitHeight: 4
                                                 value: root.viewModel.audioBufferRatio
@@ -940,7 +916,6 @@ Item {
 
                         // 提示音序列卡片
                         PcCard {
-                            theme: root.theme
                             padding: 12
                             Layout.fillWidth: true
                             Layout.fillHeight: true

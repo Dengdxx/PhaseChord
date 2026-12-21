@@ -109,6 +109,12 @@ class HardwareGuideViewModel final : public QObject {
       bool referenceInfoVisible READ referenceInfoVisible NOTIFY stateChanged)
 
  public:
+  enum DisplayFace {
+    FrontFace = 0,
+    BackFace = 1,
+  };
+  Q_ENUM(DisplayFace)
+
   explicit HardwareGuideViewModel(QObject* parent = nullptr);
   ~HardwareGuideViewModel() override;
 

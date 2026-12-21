@@ -58,7 +58,6 @@ Item {
                 PcCard {
                     id: editorCard
                     objectName: "appearanceEditor"
-                    theme: root.theme
                     padding: 16
                     Layout.fillWidth: scroll.stacked
                     Layout.preferredWidth: scroll.stacked ? scroll.availWidth : 356
@@ -78,7 +77,6 @@ Item {
                             Item { Layout.fillWidth: true }
                             PcButton {
                                 objectName: "appearanceRandom"
-                                theme: root.theme
                                 text: "随机"
                                 tooltipText: "生成一套随机配色"
                                 Accessible.name: "随机配色"
@@ -87,10 +85,9 @@ Item {
                             PcButton {
                                 id: linkHuesBtn
                                 objectName: "appearanceLinkHues"
-                                theme: root.theme
                                 text: "联动色相"
                                 checkable: true
-                                visible: root.model.harmonyMode === 0
+                                visible: root.model.harmonyMode === AppearanceEditorModel.Custom
                                 tooltipText: "拖动色轮时，其余颜色跟着旋转色相。"
                                 onToggled: root.model.setLinkHues(checked)
                                 Binding {
@@ -113,7 +110,6 @@ Item {
                             PcComboBox {
                                 id: harmonyCombo
                                 objectName: "appearanceHarmony"
-                                theme: root.theme
                                 Layout.fillWidth: true
                                 Accessible.name: "色彩和谐"
                                 model: root.model.harmonyLabels
@@ -210,7 +206,6 @@ Item {
                                         PcTextField {
                                             id: hexField
                                             objectName: root.roleFieldNames[roleRow.index]
-                                            theme: root.theme
                                             Layout.preferredWidth: 104
                                             fontFamily: "Consolas"
                                             fontSize: 13
@@ -249,7 +244,7 @@ Item {
                                 Layout.preferredHeight: scroll.wheelDiam
                                 colors: root.model.roleColors
                                 activeIndex: root.model.activeRole
-                                linkedHues: root.model.harmonyMode === 0 && root.model.linkHues
+                                linkedHues: root.model.harmonyMode === AppearanceEditorModel.Custom && root.model.linkHues
                                 hueAnchor: root.model.hueAnchor
                                 borderColor: root.theme.panelLine
                                 focusColor: root.theme.focusColor
@@ -316,7 +311,6 @@ Item {
                         PcSlider {
                             id: valueSlider
                             objectName: "appearanceValue"
-                            theme: root.theme
                             Layout.fillWidth: true
                             from: 0
                             to: 255
@@ -388,7 +382,6 @@ Item {
                             spacing: 8
                             PcButton {
                                 objectName: "appearanceReset"
-                                theme: root.theme
                                 text: "恢复默认"
                                 enabled: root.model.canReset
                                 onClicked: root.model.resetDefault()
@@ -396,14 +389,12 @@ Item {
                             Item { Layout.fillWidth: true }
                             PcButton {
                                 objectName: "appearanceUndo"
-                                theme: root.theme
                                 text: "撤销更改"
                                 enabled: root.model.canUndo
                                 onClicked: root.model.undo()
                             }
                             PcButton {
                                 objectName: "appearanceApply"
-                                theme: root.theme
                                 variant: "primary"
                                 text: "应用"
                                 enabled: root.model.canApply

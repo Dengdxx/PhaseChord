@@ -74,7 +74,6 @@ Rectangle {
 
             PcButton {
                 objectName: "deviceRefresh"
-                theme: root.theme
                 text: root.app.refreshButtonText
                 tooltipText: root.app.refreshButtonTooltip
                 enabled: root.app.canRefresh
@@ -83,7 +82,6 @@ Rectangle {
 
             PcButton {
                 objectName: "deviceStatusDetails"
-                theme: root.theme
                 text: "状态详情"
                 onClicked: root.app.openStatusDialog()
             }
@@ -103,7 +101,6 @@ Rectangle {
             PcComboBox {
                 id: sourceCombo
                 objectName: "deviceSource"
-                theme: root.theme
                 Accessible.name: "数据来源"
                 enabled: root.app.sourceEnabled
                 model: root.app.sourceOptions
@@ -123,7 +120,7 @@ Rectangle {
         // 串口连接控制栏
         RowLayout {
             objectName: "deviceSerialControls"
-            visible: root.app.sourceIndex === 0
+            visible: root.app.sourceIndex === WorkbenchApp.SerialSource
             Layout.fillWidth: true
             spacing: 10
 
@@ -137,7 +134,6 @@ Rectangle {
             PcComboBox {
                 id: portCombo
                 objectName: "deviceSerialPort"
-                theme: root.theme
                 Accessible.name: "串口端口"
                 Layout.fillWidth: true
                 Layout.minimumWidth: 160
@@ -157,7 +153,6 @@ Rectangle {
 
             PcButton {
                 objectName: "deviceScanPorts"
-                theme: root.theme
                 text: "重扫端口"
                 enabled: root.app.canScanPorts
                 onClicked: root.app.scanPorts()
@@ -165,7 +160,6 @@ Rectangle {
 
             PcButton {
                 objectName: "deviceSerialConnect"
-                theme: root.theme
                 variant: "primary"
                 text: root.app.connectButtonText
                 enabled: root.app.canConnectSerial
@@ -176,7 +170,7 @@ Rectangle {
         // CAN 连接控制栏（宽屏单行展开，窄屏自动流式折行）
         Flow {
             objectName: "deviceCanControls"
-            visible: root.app.sourceIndex === 1
+            visible: root.app.sourceIndex === WorkbenchApp.CanSource
             Layout.fillWidth: true
             spacing: 8
 
@@ -194,7 +188,6 @@ Rectangle {
                 PcComboBox {
                     id: canBackendCombo
                     objectName: "deviceCanBackend"
-                    theme: root.theme
                     Accessible.name: "CAN 后端"
                     enabled: root.app.canControlsEnabled
                     model: root.app.canBackendOptions
@@ -225,7 +218,6 @@ Rectangle {
                 PcComboBox {
                     id: canChannelCombo
                     objectName: "deviceCanChannel"
-                    theme: root.theme
                     Accessible.name: "CAN 通道"
                     editable: true
                     width: Math.max(190, Math.min(300, root.width * 0.25))
@@ -269,7 +261,6 @@ Rectangle {
 
                 PcSpinField {
                     objectName: "deviceCanNode"
-                    theme: root.theme
                     accessibleName: "CAN 节点"
                     width: 82
                     enabled: root.app.canControlsEnabled
@@ -298,7 +289,6 @@ Rectangle {
                 PcComboBox {
                     id: canModeCombo
                     objectName: "deviceCanMode"
-                    theme: root.theme
                     Accessible.name: "CAN 链路模式"
                     enabled: root.app.canControlsEnabled
                     model: root.app.canModeOptions
@@ -320,7 +310,6 @@ Rectangle {
 
             PcButton {
                 objectName: "deviceScanCan"
-                theme: root.theme
                 text: "重扫通道"
                 enabled: root.app.canScanCan
                 onClicked: root.app.scanCanChannels()
@@ -328,7 +317,6 @@ Rectangle {
 
             PcButton {
                 objectName: "deviceCanConnect"
-                theme: root.theme
                 variant: "primary"
                 text: root.app.connectButtonText
                 enabled: root.app.canConnectCan
@@ -337,7 +325,6 @@ Rectangle {
 
             PcCheckBox {
                 objectName: "deviceCanTelemetry"
-                theme: root.theme
                 height: 30
                 text: "周期状态"
                 enabled: root.app.canTelemetryEnabled

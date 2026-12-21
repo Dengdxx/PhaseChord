@@ -51,7 +51,6 @@ PcDialog {
                     }
 
                     PcTextField {
-                        theme: root.theme
                         Layout.fillWidth: true
                         text: String(axisRow.modelData.minText)
                         fontFamily: "Consolas"
@@ -68,7 +67,6 @@ PcDialog {
                     }
 
                     PcTextField {
-                        theme: root.theme
                         Layout.fillWidth: true
                         text: String(axisRow.modelData.maxText)
                         fontFamily: "Consolas"
@@ -95,12 +93,10 @@ PcDialog {
     footerContent: [
         Item { Layout.fillWidth: true },
         PcButton {
-            theme: root.theme
             text: "取消"
             onClicked: root.close()
         },
         PcButton {
-            theme: root.theme
             variant: "primary"
             text: "应用"
             onClicked: {

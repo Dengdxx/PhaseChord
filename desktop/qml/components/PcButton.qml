@@ -75,11 +75,9 @@ T.Button {
         }
 
         Behavior on color {
-            enabled: root.theme.animationsEnabled
             ColorAnimation { duration: 100 }
         }
         Behavior on border.color {
-            enabled: root.theme.animationsEnabled
             ColorAnimation { duration: 100 }
         }
     }

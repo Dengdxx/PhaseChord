@@ -116,7 +116,7 @@ GuideSpinViewModel::GuideSpinViewModel(QObject* parent)
   write_feedback_timer_->setSingleShot(true);
   connect(write_feedback_timer_, &QTimer::timeout, this, [this] {
     refreshParamBadges();
-    emit stateChanged();
+    emit paramsUiChanged();
   });
 
   redraw_timer_->setSingleShot(true);
@@ -412,6 +412,8 @@ void GuideSpinViewModel::setDurationSec(double sec) {
     syncRefCurveUi();
     requestIdleScopePreview(false);
     refreshOperationalUi();
+    emit targetUiChanged();
+    emit paramsUiChanged();
   } else if (!isBusy() && !has_run_trace_) {
     refreshIdleStatus();
   }
@@ -430,7 +432,7 @@ void GuideSpinViewModel::setOlVoltage(double volts, bool from_slider) {
   }
   if (!isBusy() && !has_run_trace_) refreshIdleStatus();
   notifyTargetChange();
-  emit stateChanged();
+  emit targetUiChanged();
 }
 
 void GuideSpinViewModel::setOlUnit(int unit_idx) {
@@ -448,7 +450,7 @@ void GuideSpinViewModel::toggleOlDir() {
   if (!isBusy() && !has_run_trace_) resetIdleScopePreview();
   refreshOpenLoopTargetLabels();
   notifyTargetChange();
-  emit stateChanged();
+  emit targetUiChanged();
 }
 
 void GuideSpinViewModel::setOlSpeedDisplay(double val, bool from_slider) {
@@ -464,7 +466,7 @@ void GuideSpinViewModel::setOlSpeedDisplay(double val, bool from_slider) {
   requestIdleScopePreview(from_slider);
   refreshOpenLoopTargetLabels();
   notifyTargetChange();
-  emit stateChanged();
+  emit targetUiChanged();
 }
 
 void GuideSpinViewModel::setIqTarget(double amps, bool from_slider) {
@@ -482,7 +484,7 @@ void GuideSpinViewModel::setIqTarget(double amps, bool from_slider) {
     refreshIdleStatus();
   }
   notifyTargetChange();
-  emit stateChanged();
+  emit targetUiChanged();
 }
 
 void GuideSpinViewModel::setPosMove(double turns, bool from_slider) {
@@ -496,7 +498,7 @@ void GuideSpinViewModel::setPosMove(double turns, bool from_slider) {
     emit targetSlidersChanged();
   }
   requestIdleScopePreview(from_slider);
-  emit stateChanged();
+  emit targetUiChanged();
 }
 
 void GuideSpinViewModel::sendRelativeMove() {
@@ -519,7 +521,7 @@ void GuideSpinViewModel::toggleVelDir() {
   if (!isBusy() && !has_run_trace_) resetIdleScopePreview();
   refreshVelocityTargetLabels();
   notifyTargetChange();
-  emit stateChanged();
+  emit targetUiChanged();
 }
 
 void GuideSpinViewModel::setVelSpeedDisplay(double val, bool from_slider) {
@@ -536,12 +538,15 @@ void GuideSpinViewModel::setVelSpeedDisplay(double val, bool from_slider) {
   }
   requestIdleScopePreview(from_slider);
   refreshVelocityTargetLabels();
-  if (cascadeBlocker(guide::SpinOuterCmd::Velocity) != previous_blocker) {
+  const bool blocker_changed =
+      cascadeBlocker(guide::SpinOuterCmd::Velocity) != previous_blocker;
+  if (blocker_changed) {
     refreshBanner();
     refreshButtons();
+    emit stateChanged();
   }
   notifyTargetChange();
-  emit stateChanged();
+  emit targetUiChanged();
 }
 
 double GuideSpinViewModel::refFieldValue(RefFieldRole role) const {
@@ -641,6 +646,7 @@ void GuideSpinViewModel::setRefSlotValue(int slot, double val,
   refreshBanner();
   refreshStartButtonState();
   emit stateChanged();
+  emit targetUiChanged();
 }
 
 void GuideSpinViewModel::applyRefPreset(const QString& preset_id) {
@@ -678,6 +684,7 @@ void GuideSpinViewModel::setRefFeedforward(bool on) {
   refreshCurveMetrics();
   notifyTargetChange();
   emit stateChanged();
+  emit targetUiChanged();
   emit telemetryChanged();
 }
 
@@ -730,6 +737,7 @@ void GuideSpinViewModel::setImpFieldValue(int index, double val,
   if (!isBusy() && !has_run_trace_) refreshIdleStatus();
   requestTargetChange(from_slider, &validation);
   emit stateChanged();
+  emit targetUiChanged();
   emit telemetryChanged();
 }
 
@@ -769,6 +777,7 @@ void GuideSpinViewModel::alignImpedancePosition() {
   if (!isBusy() && !has_run_trace_) refreshIdleStatus();
   notifyTargetChange(&val);
   emit stateChanged();
+  emit targetUiChanged();
   emit telemetryChanged();
 }
 
@@ -860,6 +869,7 @@ void GuideSpinViewModel::setAppearance(const AppearanceTheme& theme) {
             : muted;
   }
   emit stateChanged();
+  emit scopeUiChanged();
 }
 
 void GuideSpinViewModel::setConnectionState(bool available, bool simulation,
@@ -916,6 +926,8 @@ void GuideSpinViewModel::setConnectionState(bool available, bool simulation,
   } else {
     refreshOperationalUi();
     emit stateChanged();
+    emit targetUiChanged();
+    emit paramsUiChanged();
     emit telemetryChanged();
   }
 }
@@ -985,6 +997,8 @@ void GuideSpinViewModel::setDeviceReadback(const QJsonObject& info,
     refreshOperationalUi();
     if (!isBusy() && !has_run_trace_) refreshIdleStatus();
     emit stateChanged();
+    emit targetUiChanged();
+    emit paramsUiChanged();
     emit telemetryChanged();
   }
 }
@@ -1282,5 +1296,8 @@ void GuideSpinViewModel::refreshAll(bool refresh_overlays) {
                        d_->scope_history.isEmpty();
 
   emit stateChanged();
+  emit targetUiChanged();
+  emit paramsUiChanged();
+  emit scopeUiChanged();
   emit telemetryChanged();
 }

@@ -23,7 +23,7 @@ Item {
 
     Connections {
         target: root.viewModel
-        function onStateChanged(): void {
+        function onParamsUiChanged(): void {
             if (root.viewModel.benchDialogOpen) {
                 if (!benchDialog.opened) benchDialog.open()
             } else if (benchDialog.opened) {
@@ -39,14 +39,12 @@ Item {
 
     SpinBenchDialog {
         id: benchDialog
-        theme: root.theme
         viewModel: root.viewModel
     }
 
     PcDialog {
         id: flashConfirmDialog
         objectName: "spinSaveFlashConfirmDialog"
-        theme: root.theme
         dialogWidth: 420
         title: "保存到 Flash"
         closePolicy: T.Popup.NoAutoClose
@@ -63,13 +61,11 @@ Item {
             Item { Layout.fillWidth: true },
             PcButton {
                 objectName: "spinFlashConfirmCancel"
-                theme: root.theme
                 text: "取消"
                 onClicked: root.viewModel.cancelSaveToFlash()
             },
             PcButton {
                 objectName: "spinFlashConfirmOk"
-                theme: root.theme
                 variant: "primary"
                 text: "确认保存"
                 onClicked: root.viewModel.confirmSaveToFlash()
@@ -112,7 +108,6 @@ Item {
         PcSpinField {
             id: pSpin
             objectName: pCell.namePrefix + pCell.paramKey
-            theme: root.theme
             Layout.fillWidth: true
             implicitHeight: 26
             enabled: !pCell.cellDisabled
@@ -198,7 +193,6 @@ Item {
             PcCard {
                 id: ctrlCard
                 objectName: "spinControlCard"
-                theme: root.theme
                 headerVisible: false
                 padding: 0
                 contentSpacing: 0
@@ -231,7 +225,6 @@ Item {
 
                                 PcButton {
                                     objectName: "spinModeOpenLoop"
-                                    theme: root.theme
                                     variant: "segment"
                                     text: "开环"
                                     checkable: true
@@ -242,7 +235,6 @@ Item {
                                 }
                                 PcButton {
                                     objectName: "spinModeCurrent"
-                                    theme: root.theme
                                     variant: "segment"
                                     text: "电流"
                                     checkable: true
@@ -253,7 +245,6 @@ Item {
                                 }
                                 PcButton {
                                     objectName: "spinModeOuter"
-                                    theme: root.theme
                                     variant: "segment"
                                     text: "外环"
                                     checkable: true
@@ -292,44 +283,41 @@ Item {
 
                                 PcButton {
                                     objectName: "spinOuterViewCascade"
-                                    theme: root.theme
                                     variant: "miniSeg"
                                     text: (root.viewModel.supportsCascade && root.viewModel.deviceCascade) ? "● 串联" : "串联"
                                     checkable: true
-                                    checked: root.viewModel.outerView === 0
+                                    checked: root.viewModel.outerView === GuideSpinViewModel.CascadeView
                                     activeState: checked
                                     enabled: !root.viewModel.controlsLocked && root.viewModel.supportsCascade
                                     tooltipText: (root.viewModel.supportsCascade && root.viewModel.deviceCascade) ? "设备当前生效" : ""
-                                    onClicked: root.viewModel.setOuterView(0)
+                                    onClicked: root.viewModel.setOuterView(GuideSpinViewModel.CascadeView)
                                 }
                                 PcButton {
                                     objectName: "spinOuterViewSingle"
-                                    theme: root.theme
                                     variant: "miniSeg"
                                     text: (root.viewModel.supportsCascade && !root.viewModel.deviceCascade) ? "● 单环" : "单环"
                                     checkable: true
-                                    checked: root.viewModel.outerView === 1
+                                    checked: root.viewModel.outerView === GuideSpinViewModel.SingleView
                                     activeState: checked
                                     enabled: !root.viewModel.controlsLocked
                                     tooltipText: (root.viewModel.supportsCascade && !root.viewModel.deviceCascade) ? "设备当前生效" : ""
-                                    onClicked: root.viewModel.setOuterView(1)
+                                    onClicked: root.viewModel.setOuterView(GuideSpinViewModel.SingleView)
                                 }
                                 PcButton {
                                     objectName: "spinOuterViewImpedance"
-                                    theme: root.theme
                                     variant: "miniSeg"
                                     text: "阻抗"
                                     checkable: true
-                                    checked: root.viewModel.outerView === 2
+                                    checked: root.viewModel.outerView === GuideSpinViewModel.ImpedanceView
                                     activeState: checked
                                     enabled: !root.viewModel.controlsLocked
-                                    onClicked: root.viewModel.setOuterView(2)
+                                    onClicked: root.viewModel.setOuterView(GuideSpinViewModel.ImpedanceView)
                                 }
                             }
                         }
                     },
 
-                    PcDivider { theme: root.theme; Layout.fillWidth: true },
+                    PcDivider { Layout.fillWidth: true },
 
                     // 2. 就绪阻断与状态提示条
                     Rectangle {
@@ -392,7 +380,6 @@ Item {
 
                             PcButton {
                                 objectName: "spinBannerAction"
-                                theme: root.theme
                                 visible: root.viewModel.bannerActionLabel.length > 0
                                 text: root.viewModel.bannerActionLabel
                                 enabled: root.viewModel.bannerActionEnabled
@@ -419,7 +406,6 @@ Item {
                             // 3a. 开环页
                             GuideSpinHeroOpenLoop {
                                 id: heroPageOpen
-                                theme: root.theme
                                 viewModel: root.viewModel
                             }
 
@@ -443,7 +429,6 @@ Item {
                                     PcSpinField {
                                         id: iqSpin
                                         objectName: "spinIqSpin"
-                                        theme: root.theme
                                         implicitWidth: 112
                                         from: -root.viewModel.iqLimitMax
                                         to: root.viewModel.iqLimitMax
@@ -476,7 +461,6 @@ Item {
                                         model: root.viewModel.iqPresetStates
                                         delegate: PcButton {
                                             required property var modelData
-                                            theme: root.theme
                                             variant: "preset"
                                             visible: Boolean(modelData.visible)
                                             enabled: Boolean(modelData.enabled)
@@ -489,7 +473,6 @@ Item {
                                 PcSlider {
                                     id: iqSlider
                                     objectName: "spinIqSlider"
-                                    theme: root.theme
                                     Layout.fillWidth: true
                                     enabled: !root.viewModel.targetLocked
                                     from: -root.viewModel.iqLimitMax
@@ -520,14 +503,12 @@ Item {
                             // 3c. 外环页（位移 / 定速 / 板载参考曲线）
                             GuideSpinHeroOuter {
                                 id: heroPageOuter
-                                theme: root.theme
                                 viewModel: root.viewModel
                             }
 
                             // 3d. 单轴阻抗页
                             GuideSpinHeroImpedance {
                                 id: heroPageImp
-                                theme: root.theme
                                 viewModel: root.viewModel
                             }
                         }
@@ -539,14 +520,13 @@ Item {
                             spacing: 6
 
                             Text { text: "时长"; color: root.theme.panelText; font.pixelSize: 12; font.weight: Font.DemiBold }
-                            PcButton { objectName: "spinDurTimedBtn"; theme: root.theme; variant: "miniSeg"; text: "定时"; checkable: true; checked: root.viewModel.durationMode === 0; activeState: checked; enabled: !root.viewModel.controlsLocked; onClicked: root.viewModel.setDurationMode(0) }
-                            PcButton { objectName: "spinDurContBtn"; theme: root.theme; variant: "miniSeg"; text: "连续"; checkable: true; checked: root.viewModel.durationMode === 1; activeState: checked; enabled: !root.viewModel.controlsLocked; onClicked: root.viewModel.setDurationMode(1) }
+                            PcButton { objectName: "spinDurTimedBtn"; variant: "miniSeg"; text: "定时"; checkable: true; checked: root.viewModel.durationMode === GuideSpinViewModel.TimedDuration; activeState: checked; enabled: !root.viewModel.controlsLocked; onClicked: root.viewModel.setDurationMode(GuideSpinViewModel.TimedDuration) }
+                            PcButton { objectName: "spinDurContBtn"; variant: "miniSeg"; text: "连续"; checkable: true; checked: root.viewModel.durationMode === GuideSpinViewModel.ContinuousDuration; activeState: checked; enabled: !root.viewModel.controlsLocked; onClicked: root.viewModel.setDurationMode(GuideSpinViewModel.ContinuousDuration) }
 
                             PcSpinField {
                                 id: durationSpin
                                 objectName: "spinDurationSpin"
-                                theme: root.theme
-                                visible: root.viewModel.durationMode === 0
+                                visible: root.viewModel.durationMode === GuideSpinViewModel.TimedDuration
                                 enabled: !root.viewModel.controlsLocked && visible
                                 implicitWidth: 86
                                 from: 0.5; to: 60.0; stepSize: 0.5; decimals: 4
@@ -564,7 +544,7 @@ Item {
                             }
 
                             Text {
-                                visible: root.viewModel.durationMode === 1
+                                visible: root.viewModel.durationMode === GuideSpinViewModel.ContinuousDuration
                                 text: "心跳 75 ms"
                                 color: root.theme.statusWarningInk
                                 font.pixelSize: 11
@@ -573,11 +553,11 @@ Item {
                             Item { Layout.fillWidth: true }
 
                             Text { visible: root.viewModel.showSharedExcite; text: "激励"; color: root.theme.panelText; font.pixelSize: 12; font.weight: Font.DemiBold }
-                            PcButton { objectName: "spinExciteConstBtn"; theme: root.theme; variant: "miniSeg"; text: "恒定"; visible: root.viewModel.showSharedExcite; checkable: true; checked: root.viewModel.excitation === 0; activeState: checked; enabled: !root.viewModel.controlsLocked; onClicked: root.viewModel.setExcitation(0) }
-                            PcButton { objectName: "spinExciteStepBtn"; theme: root.theme; variant: "miniSeg"; text: "往复"; visible: root.viewModel.showSharedExcite; checkable: true; checked: root.viewModel.excitation === 1; activeState: checked; enabled: !root.viewModel.controlsLocked; onClicked: root.viewModel.setExcitation(1) }
-                            PcButton { objectName: "spinStepPeriodBtn"; theme: root.theme; variant: "preset"; text: root.viewModel.stepPeriodText; visible: root.viewModel.sharedStepPeriodVisible; enabled: !root.viewModel.controlsLocked; onClicked: root.viewModel.cycleStepPeriod() }
+                            PcButton { objectName: "spinExciteConstBtn"; variant: "miniSeg"; text: "恒定"; visible: root.viewModel.showSharedExcite; checkable: true; checked: root.viewModel.excitation === GuideSpinViewModel.ConstantExcitation; activeState: checked; enabled: !root.viewModel.controlsLocked; onClicked: root.viewModel.setExcitation(GuideSpinViewModel.ConstantExcitation) }
+                            PcButton { objectName: "spinExciteStepBtn"; variant: "miniSeg"; text: "往复"; visible: root.viewModel.showSharedExcite; checkable: true; checked: root.viewModel.excitation === GuideSpinViewModel.StepExcitation; activeState: checked; enabled: !root.viewModel.controlsLocked; onClicked: root.viewModel.setExcitation(GuideSpinViewModel.StepExcitation) }
+                            PcButton { objectName: "spinStepPeriodBtn"; variant: "preset"; text: root.viewModel.stepPeriodText; visible: root.viewModel.sharedStepPeriodVisible; enabled: !root.viewModel.controlsLocked; onClicked: root.viewModel.cycleStepPeriod() }
                             Text {
-                                visible: root.viewModel.mode === 2 && root.viewModel.isCurveMode
+                                visible: root.viewModel.mode === GuideSpinViewModel.OuterMode && root.viewModel.isCurveMode
                                 text: "软起振 0.4 s · C² 无冲击"
                                 color: root.theme.mutedText
                                 font.pixelSize: 11
@@ -585,7 +565,7 @@ Item {
                         }
                     },
 
-                    PcDivider { theme: root.theme; Layout.fillWidth: true },
+                    PcDivider { Layout.fillWidth: true },
 
                     // 4. 双裕量仪条
                     GridLayout {
@@ -614,7 +594,6 @@ Item {
                         }
                         PcProgressBar {
                             objectName: "spinIqMeter"
-                            theme: root.theme
                             Layout.fillWidth: true
                             Layout.preferredWidth: 1
                             value: root.viewModel.iqMeterRatio
@@ -622,7 +601,6 @@ Item {
                         }
                         PcProgressBar {
                             objectName: "spinAuxMeter"
-                            theme: root.theme
                             Layout.fillWidth: true
                             Layout.preferredWidth: 1
                             value: root.viewModel.auxMeterRatio
@@ -630,7 +608,7 @@ Item {
                         }
                     },
 
-                    PcDivider { theme: root.theme; Layout.fillWidth: true },
+                    PcDivider { Layout.fillWidth: true },
 
                     // 5. 停机态 RAM 参数账本
                     ColumnLayout {
@@ -648,18 +626,16 @@ Item {
                             Text { text: root.viewModel.paramsTitle; color: root.theme.panelText; font.pixelSize: 13; font.weight: Font.DemiBold }
                             PcBadge {
                                 objectName: "spinParamsSync"
-                                theme: root.theme
                                 text: root.viewModel.paramsSyncText
                                 tone: root.viewModel.paramsSyncAttention
                                       ? "warn"
                                       : (root.viewModel.paramsSyncText === "已写入 RAM" ? "ok" : "neutral")
                             }
                             Item { Layout.fillWidth: true }
-                            PcButton { objectName: "spinResetParams"; theme: root.theme; variant: "miniSeg"; text: "重置"; enabled: root.viewModel.canResetParams; onClicked: root.viewModel.resetActiveParams() }
-                            PcButton { objectName: "spinApplyParams"; theme: root.theme; variant: "miniSeg"; text: "写入 RAM"; enabled: root.viewModel.canApplyParams; onClicked: root.viewModel.applyActiveParams() }
+                            PcButton { objectName: "spinResetParams"; variant: "miniSeg"; text: "重置"; enabled: root.viewModel.canResetParams; onClicked: root.viewModel.resetActiveParams() }
+                            PcButton { objectName: "spinApplyParams"; variant: "miniSeg"; text: "写入 RAM"; enabled: root.viewModel.canApplyParams; onClicked: root.viewModel.applyActiveParams() }
                             PcButton {
                                 objectName: "spinSaveFlash"
-                                theme: root.theme
                                 variant: "miniSeg"
                                 text: "保存到 Flash"
                                 enabled: root.viewModel.canSaveFlash
@@ -711,7 +687,7 @@ Item {
                                         spacing: 3
                                         PcButton {
                                             objectName: "spinFfR"
-                                            theme: root.theme; variant: "miniSeg"; text: "R"
+                                            variant: "miniSeg"; text: "R"
                                             checkable: true
                                             checked: root.viewModel.feedforwardEnabled(0)
                                             activeState: checked
@@ -720,7 +696,7 @@ Item {
                                         }
                                         PcButton {
                                             objectName: "spinFfL"
-                                            theme: root.theme; variant: "miniSeg"; text: "L"
+                                            variant: "miniSeg"; text: "L"
                                             checkable: true
                                             checked: root.viewModel.feedforwardEnabled(1)
                                             activeState: checked
@@ -729,7 +705,7 @@ Item {
                                         }
                                         PcButton {
                                             objectName: "spinFfBemf"
-                                            theme: root.theme; variant: "miniSeg"; text: "反电势"
+                                            variant: "miniSeg"; text: "反电势"
                                             checkable: true
                                             checked: root.viewModel.feedforwardEnabled(2)
                                             activeState: checked
@@ -846,7 +822,6 @@ Item {
 
                             PcButton {
                                 objectName: "spinOpenBenchBtn"
-                                theme: root.theme
                                 variant: "miniSeg"
                                 text: "台架参数…"
                                 onClicked: root.viewModel.openBenchDialog()
@@ -859,7 +834,7 @@ Item {
                         Layout.fillHeight: true
                     },
 
-                    PcDivider { theme: root.theme; Layout.fillWidth: true },
+                    PcDivider { Layout.fillWidth: true },
 
                     // 6. 确认与启停动作坞
                     ColumnLayout {
@@ -873,7 +848,6 @@ Item {
                         PcCheckBox {
                             id: confirmCheck
                             objectName: "spinConfirmCheck"
-                            theme: root.theme
                             text: "转轴无卡阻，可随时断电"
                             enabled: root.viewModel.confirmEnabled
                             onToggled: root.viewModel.setConfirmChecked(checked)
@@ -892,7 +866,6 @@ Item {
 
                             PcButton {
                                 objectName: "spinStartButton"
-                                theme: root.theme
                                 variant: "primary"
                                 text: "开始试转"
                                 enabled: root.viewModel.canStart
@@ -901,7 +874,6 @@ Item {
 
                             PcButton {
                                 objectName: "spinStopButton"
-                                theme: root.theme
                                 text: "停止"
                                 enabled: root.viewModel.canStop
                                 onClicked: root.viewModel.requestStop()
@@ -911,7 +883,6 @@ Item {
 
                             PcButton {
                                 objectName: "spinEstopButton"
-                                theme: root.theme
                                 variant: "danger"
                                 text: "急停"
                                 enabled: root.viewModel.canEstop
@@ -938,7 +909,6 @@ Item {
 
                     PcKpiCard {
                         objectName: "spinKpiCard"
-                        theme: root.theme
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
                         label: "电流 Iq"
@@ -947,7 +917,6 @@ Item {
                     }
                     PcKpiCard {
                         objectName: "spinKpiCard"
-                        theme: root.theme
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
                         label: "转速"
@@ -956,7 +925,6 @@ Item {
                     }
                     PcKpiCard {
                         objectName: "spinKpiCard"
-                        theme: root.theme
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
                         label: "位置"
@@ -965,7 +933,6 @@ Item {
                     }
                     PcKpiCard {
                         objectName: "spinKpiCard"
-                        theme: root.theme
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
                         label: "输出与计时"
@@ -978,7 +945,6 @@ Item {
 
                 GuideSpinScopeCard {
                     id: scopeCard
-                    theme: root.theme
                     viewModel: root.viewModel
                     narrow: root.narrow
                     hintMaxWidth: root.width
@@ -987,7 +953,6 @@ Item {
                 // 底部设备简要遥测与详情按钮
                 PcCard {
                     objectName: "spinMetaBar"
-                    theme: root.theme
                     headerVisible: false
                     padding: 8
                     Layout.fillWidth: true
@@ -1003,7 +968,6 @@ Item {
                             Text { Layout.fillWidth: true; text: root.viewModel.linkMetaText; color: root.theme.mutedText; font.pixelSize: 11; elide: Text.ElideRight }
                             PcButton {
                                 objectName: "spinDetailsBtn"
-                                theme: root.theme
                                 text: "设备详情…"
                                 onClicked: root.viewModel.requestStatusDetails()
                             }

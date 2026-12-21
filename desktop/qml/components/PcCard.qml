@@ -26,11 +26,9 @@ Rectangle {
     border.color: root.selected ? root.theme.primary : root.theme.panelLine
 
     Behavior on color {
-        enabled: root.theme.animationsEnabled
         ColorAnimation { duration: 120 }
     }
     Behavior on border.color {
-        enabled: root.theme.animationsEnabled
         ColorAnimation { duration: 120 }
     }
 

@@ -61,7 +61,7 @@ void GuideSpinViewModel::setScopeWindowSec(int sec) {
   } else {
     updateWavePlot(isBusy());
   }
-  emit stateChanged();
+  emit scopeUiChanged();
   emit telemetryChanged();
 }
 
@@ -71,7 +71,7 @@ void GuideSpinViewModel::setStreamRateHz(int hz) {
   stream_rate_hz_ = clamped;
   refreshScopeSampleText();
   emit streamRateHzChanged(stream_rate_hz_);
-  emit stateChanged();
+  emit scopeUiChanged();
   emit telemetryChanged();
 }
 
@@ -79,7 +79,7 @@ void GuideSpinViewModel::setShowRefTraces(bool on) {
   if (show_ref_traces_ == on) return;
   show_ref_traces_ = on;
   updateWavePlot(isBusy());
-  emit stateChanged();
+  emit scopeUiChanged();
 }
 
 void GuideSpinViewModel::setScopeFrozen(bool on) {
@@ -110,7 +110,7 @@ void GuideSpinViewModel::setShowErrorTrack(bool on) {
   if (show_error_track_ == on) return;
   show_error_track_ = on;
   updateWavePlot(isBusy());
-  emit stateChanged();
+  emit scopeUiChanged();
 }
 
 void GuideSpinViewModel::appendTelemetry(const guide::SpinTelemetry& sample) {
@@ -119,6 +119,8 @@ void GuideSpinViewModel::appendTelemetry(const guide::SpinTelemetry& sample) {
   if (fault_changed) {
     refreshOperationalUi();
     emit stateChanged();
+    emit paramsUiChanged();
+    emit targetUiChanged();
   }
   if (!isBusy()) {
     flushTelemetryUi();
@@ -140,6 +142,8 @@ void GuideSpinViewModel::appendTelemetryBatch(
   if (fault_changed) {
     refreshOperationalUi();
     emit stateChanged();
+    emit paramsUiChanged();
+    emit targetUiChanged();
   }
   if (!isBusy()) {
     flushTelemetryUi();
@@ -361,7 +365,7 @@ void GuideSpinViewModel::updateWavePlot(bool running) {
   }
   if (show_err_legend_ != show_err) {
     show_err_legend_ = show_err;
-    emit stateChanged();
+    emit scopeUiChanged();
   }
   refreshScopeOverlays(false);
   constexpr qint64 kLiveMetricsIntervalMs = 100;
@@ -376,7 +380,7 @@ void GuideSpinViewModel::updateWavePlot(bool running) {
                                  !scope_frozen_ && d_->scope_history.isEmpty();
   if (show_offline_hint_ != next_offline_hint) {
     show_offline_hint_ = next_offline_hint;
-    emit stateChanged();
+    emit scopeUiChanged();
   }
 }
 

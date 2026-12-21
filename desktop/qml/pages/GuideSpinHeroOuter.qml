@@ -23,47 +23,47 @@ ColumnLayout {
 
         PcButton {
             objectName: "spinOuterExciteConst"
-            theme: root.theme; variant: "miniSeg"; text: "恒定"
-            checkable: true; checked: root.viewModel.excitation === 0; activeState: checked
+            variant: "miniSeg"; text: "恒定"
+            checkable: true; checked: root.viewModel.excitation === GuideSpinViewModel.ConstantExcitation; activeState: checked
             enabled: !root.viewModel.controlsLocked
             tooltipText: "单次阶跃或定速给定"
-            onClicked: root.viewModel.setExcitation(0)
+            onClicked: root.viewModel.setExcitation(GuideSpinViewModel.ConstantExcitation)
         }
         PcButton {
             objectName: "spinOuterExciteStep"
-            theme: root.theme; variant: "miniSeg"; text: "往复"
-            checkable: true; checked: root.viewModel.excitation === 1; activeState: checked
+            variant: "miniSeg"; text: "往复"
+            checkable: true; checked: root.viewModel.excitation === GuideSpinViewModel.StepExcitation; activeState: checked
             enabled: !root.viewModel.controlsLocked
             tooltipText: "按固定节拍正反切换给定"
-            onClicked: root.viewModel.setExcitation(1)
+            onClicked: root.viewModel.setExcitation(GuideSpinViewModel.StepExcitation)
         }
         PcButton {
             objectName: "spinOuterExciteSine"
-            theme: root.theme; variant: "miniSeg"; text: "正弦"
-            checkable: true; checked: root.viewModel.excitation === 2; activeState: checked
+            variant: "miniSeg"; text: "正弦"
+            checkable: true; checked: root.viewModel.excitation === GuideSpinViewModel.SineExcitation; activeState: checked
             enabled: !root.viewModel.controlsLocked
             tooltipText: "板载 1 kHz 正弦曲线跟踪（含 0.4 s 软起振）"
-            onClicked: root.viewModel.setExcitation(2)
+            onClicked: root.viewModel.setExcitation(GuideSpinViewModel.SineExcitation)
         }
         PcButton {
             objectName: "spinOuterExciteTri"
-            theme: root.theme; variant: "miniSeg"; text: "三角"
-            checkable: true; checked: root.viewModel.excitation === 3; activeState: checked
+            variant: "miniSeg"; text: "三角"
+            checkable: true; checked: root.viewModel.excitation === GuideSpinViewModel.TriangleExcitation; activeState: checked
             enabled: !root.viewModel.controlsLocked
             tooltipText: "板载 1 kHz 等速拐角平滑三角波跟踪"
-            onClicked: root.viewModel.setExcitation(3)
+            onClicked: root.viewModel.setExcitation(GuideSpinViewModel.TriangleExcitation)
         }
         PcButton {
             objectName: "spinOuterExciteChirp"
-            theme: root.theme; variant: "miniSeg"; text: "扫频"
-            checkable: true; checked: root.viewModel.excitation === 4; activeState: checked
+            variant: "miniSeg"; text: "扫频"
+            checkable: true; checked: root.viewModel.excitation === GuideSpinViewModel.ChirpExcitation; activeState: checked
             enabled: !root.viewModel.controlsLocked
             tooltipText: "板载 1 kHz 线性扫频，观察外环闭环带宽"
-            onClicked: root.viewModel.setExcitation(4)
+            onClicked: root.viewModel.setExcitation(GuideSpinViewModel.ChirpExcitation)
         }
         PcButton {
             objectName: "spinOuterStepPeriodBtn"
-            theme: root.theme; variant: "preset"
+            variant: "preset"
             visible: root.viewModel.outerStepPeriodVisible
             enabled: !root.viewModel.controlsLocked
             text: root.viewModel.stepPeriodText
@@ -71,7 +71,7 @@ ColumnLayout {
         }
         PcButton {
             objectName: "spinRefFfBtn"
-            theme: root.theme; variant: "miniSeg"; text: "v/a 前馈"
+            variant: "miniSeg"; text: "v/a 前馈"
             visible: root.viewModel.isCurveMode
             checkable: true
             checked: root.viewModel.refFeedforward
@@ -95,30 +95,30 @@ ColumnLayout {
 
         PcButton {
             objectName: "spinOuterPosBtn"
-            theme: root.theme; variant: "miniSeg"; text: "位移"
-            checkable: true; checked: root.viewModel.outerCmd === 0; activeState: checked
+            variant: "miniSeg"; text: "位移"
+            checkable: true; checked: root.viewModel.outerCmd === GuideSpinViewModel.PositionCmd; activeState: checked
             enabled: root.viewModel.canSwitchOuterCmd
-            onClicked: root.viewModel.setOuterCmd(0)
+            onClicked: root.viewModel.setOuterCmd(GuideSpinViewModel.PositionCmd)
         }
         PcButton {
             objectName: "spinOuterVelBtn"
-            theme: root.theme; variant: "miniSeg"; text: "定速"
-            checkable: true; checked: root.viewModel.outerCmd === 1; activeState: checked
+            variant: "miniSeg"; text: "定速"
+            checkable: true; checked: root.viewModel.outerCmd === GuideSpinViewModel.VelocityCmd; activeState: checked
             enabled: root.viewModel.canSwitchOuterCmd
-            onClicked: root.viewModel.setOuterCmd(1)
+            onClicked: root.viewModel.setOuterCmd(GuideSpinViewModel.VelocityCmd)
         }
 
         PcButton {
-            visible: !root.viewModel.isCurveMode && root.viewModel.outerCmd === 1
-            theme: root.theme; variant: "miniSeg"; text: "rev/s"
-            checkable: true; checked: root.viewModel.velUnit === 0; activeState: checked
-            onClicked: root.viewModel.setVelUnit(0)
+            visible: !root.viewModel.isCurveMode && root.viewModel.outerCmd === GuideSpinViewModel.VelocityCmd
+            variant: "miniSeg"; text: "rev/s"
+            checkable: true; checked: root.viewModel.velUnit === GuideSpinViewModel.RpsUnit; activeState: checked
+            onClicked: root.viewModel.setVelUnit(GuideSpinViewModel.RpsUnit)
         }
         PcButton {
-            visible: !root.viewModel.isCurveMode && root.viewModel.outerCmd === 1
-            theme: root.theme; variant: "miniSeg"; text: "RPM"
-            checkable: true; checked: root.viewModel.velUnit === 1; activeState: checked
-            onClicked: root.viewModel.setVelUnit(1)
+            visible: !root.viewModel.isCurveMode && root.viewModel.outerCmd === GuideSpinViewModel.VelocityCmd
+            variant: "miniSeg"; text: "RPM"
+            checkable: true; checked: root.viewModel.velUnit === GuideSpinViewModel.RpmUnit; activeState: checked
+            onClicked: root.viewModel.setVelUnit(GuideSpinViewModel.RpmUnit)
         }
 
         Repeater {
@@ -126,7 +126,7 @@ ColumnLayout {
             delegate: PcButton {
                 required property var modelData
                 objectName: String(modelData.objectName)
-                theme: root.theme; variant: "preset"
+                variant: "preset"
                 visible: root.viewModel.isCurveMode
                 enabled: !root.viewModel.controlsLocked
                 activeState: Boolean(modelData.active)
@@ -139,8 +139,7 @@ ColumnLayout {
         PcSpinField {
             id: posMoveSpin
             objectName: "spinPosMoveSpin"
-            theme: root.theme
-            visible: !root.viewModel.isCurveMode && root.viewModel.outerCmd === 0
+            visible: !root.viewModel.isCurveMode && root.viewModel.outerCmd === GuideSpinViewModel.PositionCmd
             implicitWidth: 108
             from: -20.0; to: 20.0; stepSize: 0.1; decimals: 4
             naturalDecimals: true; showButtons: false; suffix: "rev"
@@ -159,7 +158,6 @@ ColumnLayout {
 
         PcButton {
             objectName: "spinSendMoveBtn"
-            theme: root.theme
             visible: root.viewModel.sendMoveVisible
             enabled: root.viewModel.sendMoveEnabled
             text: "发送"
@@ -168,8 +166,7 @@ ColumnLayout {
 
         PcButton {
             objectName: "spinVelDirBtn"
-            theme: root.theme
-            visible: !root.viewModel.isCurveMode && root.viewModel.outerCmd === 1
+            visible: !root.viewModel.isCurveMode && root.viewModel.outerCmd === GuideSpinViewModel.VelocityCmd
             enabled: !root.viewModel.targetLocked
             text: root.viewModel.velDirText
             onClicked: root.viewModel.toggleVelDir()
@@ -178,8 +175,7 @@ ColumnLayout {
         PcSpinField {
             id: velSpeedSpin
             objectName: "spinVelSpeedSpin"
-            theme: root.theme
-            visible: !root.viewModel.isCurveMode && root.viewModel.outerCmd === 1
+            visible: !root.viewModel.isCurveMode && root.viewModel.outerCmd === GuideSpinViewModel.VelocityCmd
             implicitWidth: 118
             from: root.viewModel.velSpeedMin; to: root.viewModel.velSpeedMax
             stepSize: root.viewModel.velSpeedStep; decimals: 4
@@ -201,7 +197,7 @@ ColumnLayout {
 
     StackLayout {
         Layout.fillWidth: true
-        currentIndex: root.viewModel.isCurveMode ? 2 : (root.viewModel.outerCmd === 0 ? 0 : 1)
+        currentIndex: root.viewModel.isCurveMode ? 2 : (root.viewModel.outerCmd === GuideSpinViewModel.PositionCmd ? 0 : 1)
         Layout.preferredHeight: currentIndex === 0 ? outerPosSliderPage.implicitHeight : (currentIndex === 1 ? outerVelSliderPage.implicitHeight : outerRefCurvePage.implicitHeight)
         Layout.maximumHeight: Layout.preferredHeight
 
@@ -212,7 +208,6 @@ ColumnLayout {
             PcSlider {
                 id: posMoveSlider
                 objectName: "spinPosMoveSlider"
-                theme: root.theme
                 Layout.fillWidth: true
                 enabled: !root.viewModel.targetLocked
                 from: -5.0; to: 5.0; stepSize: 0.01
@@ -244,11 +239,10 @@ ColumnLayout {
             PcSlider {
                 id: velSpeedSlider
                 objectName: "spinVelSpeedSlider"
-                theme: root.theme
                 Layout.fillWidth: true
                 enabled: !root.viewModel.targetLocked
                 from: root.viewModel.velSpeedMin; to: root.viewModel.velSpeedMax
-                stepSize: root.viewModel.velUnit === 0 ? 0.1 : 1.0
+                stepSize: root.viewModel.velUnit === GuideSpinViewModel.RpsUnit ? 0.1 : 1.0
                 value: root.viewModel.velSpeedDisplay
                 onMoved: root.viewModel.setVelSpeedDisplay(value, true)
                 onPressedChanged: if (!pressed) root.viewModel.commitIdlePreviewAndTarget(true)
@@ -314,7 +308,6 @@ ColumnLayout {
                             PcSpinField {
                                 id: refSlotSpin
                                 objectName: String(refCell.meta.objectName)
-                                theme: root.theme
                                 Layout.fillWidth: true
                                 implicitHeight: 26
                                 enabled: !root.viewModel.controlsLocked
@@ -336,7 +329,7 @@ ColumnLayout {
                                     function onTargetSpinsChanged(): void {
                                         refSlotSpin.value = root.viewModel.refSlotValue(refCell.index)
                                     }
-                                    function onStateChanged(): void {
+                                    function onTargetUiChanged(): void {
                                         if (!refSlotSpin.activeFocus)
                                             refSlotSpin.value = root.viewModel.refSlotValue(refCell.index)
                                     }
@@ -346,7 +339,6 @@ ColumnLayout {
                             PcSlider {
                                 id: refSlotSlider
                                 objectName: "spinRefSlider-" + refCell.index
-                                theme: root.theme
                                 Layout.fillWidth: true
                                 enabled: !root.viewModel.controlsLocked
                                 from: Number(refCell.meta.sliderMin)
@@ -427,7 +419,6 @@ ColumnLayout {
                         font.pixelSize: 11
                     }
                     PcBadge {
-                        theme: root.theme
                         text: root.viewModel.refWirePillText
                         tone: root.viewModel.refWirePillTone
                     }

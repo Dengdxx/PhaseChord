@@ -24,7 +24,6 @@ ColumnLayout {
             model: root.viewModel.olVoltagePresetStates
             delegate: PcButton {
                 required property var modelData
-                theme: root.theme
                 variant: "preset"
                 text: String(modelData.label)
                 enabled: Boolean(modelData.enabled)
@@ -35,7 +34,6 @@ ColumnLayout {
         PcSpinField {
             id: olVoltageSpin
             objectName: "spinOlVoltageSpin"
-            theme: root.theme
             implicitWidth: 108
             from: 0.0
             to: root.viewModel.olVoltageMax
@@ -63,7 +61,6 @@ ColumnLayout {
     PcSlider {
         id: olVoltageSlider
         objectName: "spinOlVoltageSlider"
-        theme: root.theme
         Layout.fillWidth: true
         enabled: !root.viewModel.targetLocked
         from: 0.0
@@ -93,26 +90,25 @@ ColumnLayout {
         }
 
         PcButton {
-            theme: root.theme; variant: "miniSeg"; text: "rev/s"
-            checkable: true; checked: root.viewModel.olUnit === 0; activeState: checked
-            onClicked: root.viewModel.setOlUnit(0)
+            variant: "miniSeg"; text: "rev/s"
+            checkable: true; checked: root.viewModel.olUnit === GuideSpinViewModel.RpsUnit; activeState: checked
+            onClicked: root.viewModel.setOlUnit(GuideSpinViewModel.RpsUnit)
         }
         PcButton {
-            theme: root.theme; variant: "miniSeg"; text: "RPM"
-            checkable: true; checked: root.viewModel.olUnit === 1; activeState: checked
-            onClicked: root.viewModel.setOlUnit(1)
+            variant: "miniSeg"; text: "RPM"
+            checkable: true; checked: root.viewModel.olUnit === GuideSpinViewModel.RpmUnit; activeState: checked
+            onClicked: root.viewModel.setOlUnit(GuideSpinViewModel.RpmUnit)
         }
         PcButton {
-            theme: root.theme; variant: "miniSeg"; text: "eHz"
-            checkable: true; checked: root.viewModel.olUnit === 2; activeState: checked
-            onClicked: root.viewModel.setOlUnit(2)
+            variant: "miniSeg"; text: "eHz"
+            checkable: true; checked: root.viewModel.olUnit === GuideSpinViewModel.ElecHzUnit; activeState: checked
+            onClicked: root.viewModel.setOlUnit(GuideSpinViewModel.ElecHzUnit)
         }
 
         Item { Layout.fillWidth: true }
 
         PcButton {
             objectName: "spinOlDirBtn"
-            theme: root.theme
             text: root.viewModel.olDirText
             enabled: !root.viewModel.targetLocked
             onClicked: root.viewModel.toggleOlDir()
@@ -121,7 +117,6 @@ ColumnLayout {
         PcSpinField {
             id: olSpeedSpin
             objectName: "spinOlSpeedSpin"
-            theme: root.theme
             implicitWidth: 118
             from: root.viewModel.olSpeedMin
             to: root.viewModel.olSpeedMax
@@ -149,12 +144,11 @@ ColumnLayout {
     PcSlider {
         id: olSpeedSlider
         objectName: "spinOlSpeedSlider"
-        theme: root.theme
         Layout.fillWidth: true
         enabled: !root.viewModel.targetLocked
         from: root.viewModel.olSpeedMin
         to: root.viewModel.olSpeedMax
-        stepSize: root.viewModel.olUnit === 0 ? 0.1 : 1.0
+        stepSize: root.viewModel.olUnit === GuideSpinViewModel.RpsUnit ? 0.1 : 1.0
         value: root.viewModel.olSpeedDisplay
         onMoved: root.viewModel.setOlSpeedDisplay(value, true)
         onPressedChanged: if (!pressed) root.viewModel.commitIdlePreviewAndTarget(true)

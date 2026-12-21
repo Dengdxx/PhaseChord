@@ -56,7 +56,6 @@ Item {
     PcRangeDialog {
         id: rangeDialog
         objectName: "waveRangeDialog"
-        theme: root.theme
         onApplyRequested: function(pairs: var): void {
             root.viewModel.applyManualRanges(pairs)
         }
@@ -87,7 +86,6 @@ Item {
 
             PcButton {
                 objectName: "waveLive"
-                theme: root.theme
                 text: root.viewModel.isLive ? "停止示波" : "实时示波"
                 enabled: root.viewModel.liveAvailable
                 tooltipText: root.viewModel.liveAvailable ? "" : "连接板卡并等待当前查询结束后使用示波"
@@ -97,7 +95,6 @@ Item {
             PcButton {
                 objectName: "waveReplay"
                 visible: !root.viewModel.isPlayback
-                theme: root.theme
                 text: "录波回放"
                 enabled: !root.viewModel.isLive || root.viewModel.liveAvailable
                 onClicked: root.viewModel.returnToPlayback()
@@ -109,7 +106,6 @@ Item {
                 spacing: 3
                 PcButton {
                     objectName: "waveOpenBaseline"
-                    theme: root.theme
                     text: "打开基线"
                     onClicked: {
                         root.filePickCandidate = false
@@ -117,7 +113,6 @@ Item {
                     }
                 }
                 PcButton {
-                    theme: root.theme
                     implicitWidth: 26
                     leftPadding: 4; rightPadding: 4
                     text: "▾"
@@ -131,7 +126,6 @@ Item {
                 spacing: 3
                 PcButton {
                     objectName: "waveOpenCandidate"
-                    theme: root.theme
                     text: "叠加候选"
                     enabled: root.viewModel.hasBaseline
                     onClicked: {
@@ -140,7 +134,6 @@ Item {
                     }
                 }
                 PcButton {
-                    theme: root.theme
                     implicitWidth: 26
                     leftPadding: 4; rightPadding: 4
                     text: "▾"
@@ -152,7 +145,6 @@ Item {
             PcButton {
                 objectName: "waveDemo"
                 visible: root.viewModel.isPlayback
-                theme: root.theme
                 text: "模型演示"
                 onClicked: root.viewModel.openDemo()
             }
@@ -249,7 +241,6 @@ Item {
                 id: actionCombo
                 objectName: "waveAction"
                 visible: root.viewModel.isPlayback
-                theme: root.theme
                 Layout.minimumWidth: 160
                 Layout.maximumWidth: 300
                 enabled: root.viewModel.actionOptions.length > 0
@@ -272,7 +263,6 @@ Item {
             PcSpinField {
                 id: intervalSpin
                 objectName: "waveSampleInterval"
-                theme: root.theme
                 implicitWidth: 144
                 from: 0; to: 10000; stepSize: 0.1; decimals: 6
                 suffix: intervalSpin.value === 0 ? "自动" : "ms"
@@ -288,7 +278,6 @@ Item {
 
             PcButton {
                 id: formatBtn
-                theme: root.theme
                 text: "绘图设置"
                 onClicked: formatPopup.open()
             }
@@ -303,7 +292,6 @@ Item {
             PcComboBox {
                 id: xAxisCombo
                 objectName: "waveXAxis"
-                theme: root.theme
                 Accessible.name: "横轴"
                 Layout.preferredWidth: 140
                 model: root.viewModel.xAxisOptions
@@ -320,7 +308,6 @@ Item {
                 id: extraXBtn
                 objectName: "waveExtraX"
                 visible: root.viewModel.extraXVisible
-                theme: root.theme
                 text: "多横轴"
                 onClicked: extraXPopup.open()
             }
@@ -329,7 +316,6 @@ Item {
             PcComboBox {
                 id: analysisCombo
                 objectName: "waveAnalysisMode"
-                theme: root.theme
                 Accessible.name: "分析"
                 Layout.preferredWidth: 112
                 model: root.viewModel.analysisModeOptions
@@ -346,7 +332,6 @@ Item {
                 id: showPrimaryChk
                 objectName: "waveShowPrimary"
                 visible: root.viewModel.showAnalysisPlot
-                theme: root.theme
                 text: "同时显示主图"
                 onToggled: root.viewModel.showPrimary = checked
                 Binding {
@@ -361,7 +346,6 @@ Item {
 
             PcButton {
                 objectName: "waveManualRange"
-                theme: root.theme
                 text: "手动量程…"
                 enabled: root.viewModel.rangeAvailable
                 tooltipText: "选择坐标轴并输入上下限。实时跟随时可调整纵轴或设置时窗。"
@@ -373,14 +357,12 @@ Item {
 
             PcButton {
                 objectName: "waveAutoRange"
-                theme: root.theme
                 text: "自动量程"
                 onClicked: root.viewModel.resetAllViews()
             }
 
             PcButton {
                 objectName: "waveFocus"
-                theme: root.theme
                 checkable: true
                 checked: root.viewModel.chartFullScreen
                 text: root.viewModel.chartFullScreen ? "退出全屏" : "全屏图表"
@@ -403,7 +385,6 @@ Item {
                     id: historySlider
                     objectName: "waveHistory"
                     anchors.fill: parent
-                    theme: root.theme
                     Accessible.name: "采样缓存"
                     from: 0
                     to: Math.max(0, root.viewModel.historyMax)
@@ -437,7 +418,6 @@ Item {
             PcSpinField {
                 id: historySpanSpin
                 objectName: "waveHistorySpan"
-                theme: root.theme
                 implicitWidth: 104
                 from: 0.05; to: 100000; stepSize: 1; decimals: 2
                 suffix: "s"
@@ -454,7 +434,6 @@ Item {
             PcButton {
                 objectName: "waveFollowLive"
                 visible: root.viewModel.isLive
-                theme: root.theme
                 text: root.viewModel.followLive ? "暂停跟随" : "跟随最新"
                 onClicked: root.viewModel.toggleFollowLive()
             }
@@ -483,7 +462,6 @@ Item {
             PcCard {
                 objectName: "channelPanel"
                 visible: !root.viewModel.chartFullScreen
-                theme: root.theme
                 padding: 10
                 T.SplitView.preferredWidth: 216
                 T.SplitView.minimumWidth: 155
@@ -515,7 +493,6 @@ Item {
                         spacing: 4
                         PcButton {
                             objectName: "wavePresetCurrent"
-                            theme: root.theme
                             variant: "miniSeg"
                             text: "电流环"
                             enabled: root.viewModel.presetsEnabled
@@ -523,7 +500,6 @@ Item {
                         }
                         PcButton {
                             objectName: "wavePresetMotion"
-                            theme: root.theme
                             variant: "miniSeg"
                             text: "运动"
                             enabled: root.viewModel.presetsEnabled
@@ -531,7 +507,6 @@ Item {
                         }
                         PcButton {
                             objectName: "wavePresetAll"
-                            theme: root.theme
                             variant: "miniSeg"
                             text: "全选"
                             enabled: root.viewModel.presetsEnabled
@@ -665,7 +640,6 @@ Item {
 
                     PcWavePlot {
                         anchors.fill: parent
-                        theme: root.theme
                         controller: root.viewModel.timePlot
                     }
                 }
@@ -681,7 +655,6 @@ Item {
 
                     PcXyPlot {
                         anchors.fill: parent
-                        theme: root.theme
                         controller: root.viewModel.xyPlot
                     }
                 }
@@ -690,7 +663,6 @@ Item {
                     id: analysisPlotHost
                     objectName: "waveAnalysis"
                     visible: root.viewModel.showAnalysisPlot
-                    theme: root.theme
                     controller: root.viewModel.analysisPlot
                     T.SplitView.fillWidth: true
                     T.SplitView.fillHeight: !(root.viewModel.showTimePlot || root.viewModel.showXyPlot)
@@ -765,7 +737,7 @@ Item {
             Text { text: "曲线线宽"; color: root.theme.panelText; font.pixelSize: 13 }
             PcSpinField {
                 id: lwSpin
-                theme: root.theme; Layout.fillWidth: true
+                Layout.fillWidth: true
                 from: 0.5; to: 6.0; stepSize: 0.1; decimals: 1; suffix: "px"
                 onValueEdited: function(v: real): void { root.viewModel.lineWidth = v }
                 Binding { target: lwSpin; property: "value"; value: root.viewModel.lineWidth; restoreMode: Binding.RestoreNone }
@@ -774,7 +746,7 @@ Item {
             Text { text: "横轴小数位"; color: root.theme.panelText; font.pixelSize: 13 }
             PcSpinField {
                 id: xdSpin
-                theme: root.theme; Layout.fillWidth: true
+                Layout.fillWidth: true
                 from: -1; to: 9; stepSize: 1; decimals: 0; suffix: xdSpin.value < 0 ? "自动" : ""
                 onValueEdited: function(v: real): void { root.viewModel.xDecimals = Math.round(v) }
                 Binding { target: xdSpin; property: "value"; value: root.viewModel.xDecimals; restoreMode: Binding.RestoreNone }
@@ -783,7 +755,7 @@ Item {
             Text { text: "纵轴小数位"; color: root.theme.panelText; font.pixelSize: 13 }
             PcSpinField {
                 id: ydSpin
-                theme: root.theme; Layout.fillWidth: true
+                Layout.fillWidth: true
                 from: -1; to: 9; stepSize: 1; decimals: 0; suffix: ydSpin.value < 0 ? "自动" : ""
                 onValueEdited: function(v: real): void { root.viewModel.yDecimals = Math.round(v) }
                 Binding { target: ydSpin; property: "value"; value: root.viewModel.yDecimals; restoreMode: Binding.RestoreNone }
@@ -793,7 +765,7 @@ Item {
             PcSpinField {
                 id: limSpin
                 objectName: "waveHistoryLimit"
-                theme: root.theme; Layout.fillWidth: true
+                Layout.fillWidth: true
                 from: 100; to: 1000000; stepSize: 1000; decimals: 0
                 onValueEdited: function(v: real): void { root.viewModel.historyLimit = Math.round(v) }
                 Binding { target: limSpin; property: "value"; value: root.viewModel.historyLimit; restoreMode: Binding.RestoreNone }
@@ -822,7 +794,6 @@ Item {
                 delegate: PcCheckBox {
                     id: exChk
                     required property var modelData
-                    theme: root.theme
                     Layout.fillWidth: true
                     text: String(exChk.modelData.name)
                     checked: Boolean(exChk.modelData.checked)

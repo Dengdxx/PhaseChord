@@ -31,14 +31,12 @@ Item {
 
     CalibrationParamsDialog {
         id: paramsDialog
-        theme: root.theme
         viewModel: root.viewModel
     }
 
     PcDialog {
         id: confirmDialog
         objectName: "calibrationConfirmDialog"
-        theme: root.theme
         dialogWidth: 420
         title: root.viewModel.pendingConfirmTitle
         closePolicy: T.Popup.NoAutoClose
@@ -55,13 +53,11 @@ Item {
             Item { Layout.fillWidth: true },
             PcButton {
                 objectName: "calibrationConfirmCancel"
-                theme: root.theme
                 text: "取消"
                 onClicked: root.viewModel.cancelPendingAction()
             },
             PcButton {
                 objectName: "calibrationConfirmOk"
-                theme: root.theme
                 variant: "primary"
                 text: root.viewModel.pendingConfirmKind === "verify" ? "是" : "确定"
                 onClicked: root.viewModel.confirmPendingAction()
@@ -101,7 +97,6 @@ Item {
 
                 PcButton {
                     objectName: "calibrationParams"
-                    theme: root.theme
                     text: "标定参数…"
                     enabled: root.viewModel.canOpenParams
                     onClicked: root.viewModel.openParametersDialog()
@@ -109,7 +104,6 @@ Item {
 
                 PcButton {
                     objectName: "calibrationRead"
-                    theme: root.theme
                     text: "读取 RAM"
                     enabled: root.viewModel.canReadRam
                     onClicked: root.viewModel.requestReadRam()
@@ -147,7 +141,6 @@ Item {
 
                     PcButton {
                         objectName: "calibrationClearFault"
-                        theme: root.theme
                         text: "清除故障"
                         enabled: root.viewModel.canClearFault
                         onClicked: root.viewModel.requestClearFault()
@@ -164,7 +157,6 @@ Item {
 
                 // 左侧目录卡
                 PcCard {
-                    theme: root.theme
                     headerVisible: false
                     padding: 12
                     Layout.fillWidth: root.narrow
@@ -261,7 +253,6 @@ Item {
 
                 // 右侧详情卡
                 PcCard {
-                    theme: root.theme
                     headerVisible: false
                     padding: 16
                     Layout.fillWidth: true
@@ -519,7 +510,6 @@ Item {
                         PcCheckBox {
                             id: encoderTableCheck
                             objectName: "calibrationEncoderTable"
-                            theme: root.theme
                             visible: root.viewModel.encoderTableVisible
                             enabled: root.viewModel.encoderTableEnabled
                             text: "生成并启用编码器误差表"
@@ -552,7 +542,6 @@ Item {
 
                             PcButton {
                                 objectName: "calibrationStart"
-                                theme: root.theme
                                 variant: "primary"
                                 text: "开始标定"
                                 enabled: root.viewModel.canStartCalibration
@@ -562,7 +551,6 @@ Item {
 
                             PcButton {
                                 objectName: "calibrationEncoderRefine"
-                                theme: root.theme
                                 text: "高阶滑行精修"
                                 visible: root.viewModel.encoderRefineVisible
                                 enabled: root.viewModel.canStartEncoderRefine
@@ -572,7 +560,6 @@ Item {
 
                             PcButton {
                                 objectName: "calibrationCancel"
-                                theme: root.theme
                                 text: "取消动作"
                                 visible: root.viewModel.cancelVisible
                                 onClicked: root.viewModel.requestCancel()
@@ -596,7 +583,6 @@ Item {
 
             // 底部保存与核对栏
             PcCard {
-                theme: root.theme
                 headerVisible: false
                 padding: 12
                 Layout.fillWidth: true
@@ -623,7 +609,6 @@ Item {
 
                         PcButton {
                             objectName: "calibrationVerify"
-                            theme: root.theme
                             text: "重启读回核对"
                             visible: root.viewModel.verifyVisible
                             enabled: root.viewModel.canVerifyFlash
@@ -632,7 +617,6 @@ Item {
 
                         PcButton {
                             objectName: "calibrationSave"
-                            theme: root.theme
                             text: "保存到 Flash"
                             enabled: root.viewModel.canSaveFlash
                             onClicked: root.viewModel.requestSaveToFlash()

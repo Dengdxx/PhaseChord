@@ -43,7 +43,6 @@ ColumnLayout {
 
     PcProgressBar {
         visible: root.showProgress
-        theme: root.theme
         value: root.progress
         implicitHeight: 3
         Layout.fillWidth: true
