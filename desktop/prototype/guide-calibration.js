@@ -32,7 +32,7 @@
     deadtime: {
       num: 3, phase: 'B', owner: 'host', ownerLabel: '上位机 · 可选', optional: true, recommended: false,
       title: '死区电压辨识',
-      description: '与步骤 2 共用同一次锁轴装夹，扫小电流提取 Vα − R·Iα 过零跳变台阶，并钳位在硬件理论上限 t_dt × f_pwm × Vbus 内。',
+      description: '与步骤 2 共用同一次锁轴装夹，正反双向扫小电流（自动消除电流零偏）提取 Vβ − R·Iβ 过零跳变台阶，并钳位在硬件理论上限 t_dt × f_pwm × Vbus 内。',
       setup: '继续保持锁轴，建议在刚测完 R 的恒温状态下执行；也可跳过并沿用默认值。',
       isolate: '执行前自动临时置 deadtime_comp_v = 0，避免旧补偿量叠入测量造成重复补偿。',
       invalidation: '若步骤 5 已完成，重跑会提示复核 Kt 拟合；不影响编码器与齿槽表。'

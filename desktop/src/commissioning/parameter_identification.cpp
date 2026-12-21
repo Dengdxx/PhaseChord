@@ -202,6 +202,7 @@ QJsonObject DeadtimeFitResult::toJson() const {
           {u"deadtime_comp_v"_s, deadtime_comp_v},
           {u"theoretical_max_v"_s, theoretical_max_v},
           {u"r_eff_ohm"_s, r_eff_ohm},
+          {u"current_offset_a"_s, current_offset_a},
           {u"r2"_s, r2},
           {u"rms_v"_s, rms_v},
           {u"points"_s, points},
@@ -236,63 +237,195 @@ DeadtimeFitResult fitDeadtimeFromPlateaus(
   DeadtimeFitResult out;
   out.theoretical_max_v = theoretical_max_v > 0.0 ? theoretical_max_v : 0.0;
 
-  QList<QPair<double, double>> usable;
+  QList<QPair<double, double>> raw_pos;
+  QList<QPair<double, double>> raw_neg;
   for (const auto& pt : v_i_points) {
     if (!std::isfinite(pt.first) || !std::isfinite(pt.second)) continue;
-    if (pt.second < 0.04) continue;
-    usable.append(pt);
-  }
-  out.points = usable.size();
-  if (usable.size() < 3) {
-    out.error = u"有效死区平台点不足（需 ≥ 3 点且 Iβ ≥ 0.04 A）。"_s;
-    return out;
+    if (pt.first > 0.0) {
+      raw_pos.append(pt);
+    } else if (pt.first < 0.0) {
+      raw_neg.append(pt);
+    }
   }
 
-  double i_min = usable.first().second;
-  double i_max = usable.first().second;
-  double mean_i = 0.0;
-  double mean_v = 0.0;
-  for (const auto& pt : usable) {
-    i_min = std::min(i_min, pt.second);
-    i_max = std::max(i_max, pt.second);
-    mean_v += pt.first;
-    mean_i += pt.second;
-  }
-  if (i_max - i_min < 0.08) {
-    out.error = u"死区扫描电流跨度不足（需 ≥ 0.08 A）。"_s;
-    return out;
-  }
-  mean_v /= usable.size();
-  mean_i /= usable.size();
+  double r_eff = 0.0;
+  double v_jump = 0.0;
+  double r2 = 0.0;
+  double rms_v = 0.0;
+  double current_offset_a = 0.0;
 
-  double sxx = 0.0;
-  double sxy = 0.0;
-  double syy = 0.0;
-  for (const auto& pt : usable) {
-    const double dx = pt.second - mean_i;
-    const double dy = pt.first - mean_v;
-    sxx += dx * dx;
-    sxy += dx * dy;
-    syy += dy * dy;
-  }
-  if (!(sxx > 1e-9) || !(syy > 1e-9)) {
-    out.error = u"死区电压与电流数据缺乏变化。"_s;
-    return out;
+  if (!raw_neg.isEmpty()) {
+    if (raw_pos.size() < 3 || raw_neg.size() < 3) {
+      out.error = u"正反向有效死区平台点不足（各方向需 ≥ 3 点）。"_s;
+      return out;
+    }
+
+    auto mean_current = [](const QList<QPair<double, double>>& pts) {
+      double sum = 0.0;
+      for (const auto& pt : pts) sum += pt.second;
+      return sum / pts.size();
+    };
+    const double i_off_rough =
+        0.5 * (mean_current(raw_pos) + mean_current(raw_neg));
+
+    QList<QPair<double, double>> pos;
+    QList<QPair<double, double>> neg;
+    for (const auto& pt : raw_pos) {
+      if (pt.second - i_off_rough >= 0.04) pos.append(pt);
+    }
+    for (const auto& pt : raw_neg) {
+      if (pt.second - i_off_rough <= -0.04) neg.append(pt);
+    }
+    out.points = pos.size() + neg.size();
+    if (pos.size() < 3 || neg.size() < 3) {
+      out.error = u"正反向有效死区平台点不足（各方向需 ≥ 3 点）。"_s;
+      return out;
+    }
+
+    auto branch_stats = [](const QList<QPair<double, double>>& pts) {
+      struct Stats {
+        double i_min = 0.0;
+        double i_max = 0.0;
+        double mean_v = 0.0;
+        double mean_i = 0.0;
+        double svv = 0.0;
+        double svi = 0.0;
+        double sii = 0.0;
+      } st;
+      st.i_min = st.i_max = pts.first().second;
+      for (const auto& pt : pts) {
+        st.i_min = std::min(st.i_min, pt.second);
+        st.i_max = std::max(st.i_max, pt.second);
+        st.mean_v += pt.first;
+        st.mean_i += pt.second;
+      }
+      st.mean_v /= pts.size();
+      st.mean_i /= pts.size();
+      for (const auto& pt : pts) {
+        const double dv = pt.first - st.mean_v;
+        const double di = pt.second - st.mean_i;
+        st.svv += dv * dv;
+        st.svi += dv * di;
+        st.sii += di * di;
+      }
+      return st;
+    };
+
+    const auto sp = branch_stats(pos);
+    const auto sn = branch_stats(neg);
+    if (sp.i_max - sp.i_min < 0.06 || sn.i_max - sn.i_min < 0.06) {
+      out.error = u"死区扫描电流跨度不足（正反向各自需 ≥ 0.06 A）。"_s;
+      return out;
+    }
+    if (!(sp.svv > 1e-9) || !(sn.svv > 1e-9) || !((sp.sii + sn.sii) > 1e-9)) {
+      out.error = u"死区电压与电流数据缺乏变化。"_s;
+      return out;
+    }
+
+    // 以无噪声指令电压 V 为自变量做 I-on-V 共斜率回归，消除稀释偏差。
+    const double g_pos = sp.svi / sp.svv;
+    const double g_neg = sn.svi / sn.svv;
+    const double g = (sp.svi + sn.svi) / (sp.svv + sn.svv);
+    if (!(g > 1e-6) || !(g_pos > 1e-6) || !(g_neg > 1e-6)) {
+      out.error = u"死区电压与电流响应方向或幅值异常。"_s;
+      return out;
+    }
+
+    r_eff = 1.0 / g;
+    const double r_pos = 1.0 / g_pos;
+    const double r_neg = 1.0 / g_neg;
+    if (std::abs(r_pos - r_neg) > 0.15 * r_eff) {
+      out.error =
+          u"正反向拟合电阻差异过大（+%1 Ω / -%2 Ω），请检查锁轴刚性与夹具间隙。"_s
+              .arg(r_pos, 0, 'f', 3)
+              .arg(r_neg, 0, 'f', 3);
+      return out;
+    }
+
+    const double b_pos = sp.mean_i - g * sp.mean_v;
+    const double b_neg = sn.mean_i - g * sn.mean_v;
+    v_jump = 0.5 * (b_neg - b_pos) / g;
+    current_offset_a = 0.5 * (b_pos + b_neg);
+
+    double sse_i = 0.0;
+    for (const auto& pt : pos) {
+      const double err = pt.second - (g * pt.first + b_pos);
+      sse_i += err * err;
+    }
+    for (const auto& pt : neg) {
+      const double err = pt.second - (g * pt.first + b_neg);
+      sse_i += err * err;
+    }
+    r2 = 1.0 - sse_i / (sp.sii + sn.sii);
+    rms_v = r_eff * std::sqrt(sse_i / out.points);
+  } else {
+    QList<QPair<double, double>> usable;
+    for (const auto& pt : raw_pos) {
+      if (pt.second < 0.04) continue;
+      usable.append(pt);
+    }
+    out.points = usable.size();
+    if (usable.size() < 3) {
+      out.error = u"有效死区平台点不足（需 ≥ 3 点且 Iβ ≥ 0.04 A）。"_s;
+      return out;
+    }
+
+    double i_min = usable.first().second;
+    double i_max = usable.first().second;
+    double mean_i = 0.0;
+    double mean_v = 0.0;
+    for (const auto& pt : usable) {
+      i_min = std::min(i_min, pt.second);
+      i_max = std::max(i_max, pt.second);
+      mean_v += pt.first;
+      mean_i += pt.second;
+    }
+    if (i_max - i_min < 0.08) {
+      out.error = u"死区扫描电流跨度不足（需 ≥ 0.08 A）。"_s;
+      return out;
+    }
+    mean_v /= usable.size();
+    mean_i /= usable.size();
+
+    double svv = 0.0;
+    double svi = 0.0;
+    double sii = 0.0;
+    for (const auto& pt : usable) {
+      const double dv = pt.first - mean_v;
+      const double di = pt.second - mean_i;
+      svv += dv * dv;
+      svi += dv * di;
+      sii += di * di;
+    }
+    if (!(svv > 1e-9) || !(sii > 1e-9)) {
+      out.error = u"死区电压与电流数据缺乏变化。"_s;
+      return out;
+    }
+
+    const double g = svi / svv;
+    if (!(g > 1e-6)) {
+      out.error = u"死区电压与电流响应方向或幅值异常。"_s;
+      return out;
+    }
+    r_eff = 1.0 / g;
+    const double b = mean_i - g * mean_v;
+    v_jump = -b / g;
+    double sse_i = 0.0;
+    for (const auto& pt : usable) {
+      const double err = pt.second - (g * pt.first + b);
+      sse_i += err * err;
+    }
+    r2 = 1.0 - sse_i / sii;
+    rms_v = r_eff * std::sqrt(sse_i / usable.size());
   }
 
-  const double r_eff = sxy / sxx;
-  const double v_jump = mean_v - r_eff * mean_i;
-  double sse = 0.0;
-  for (const auto& pt : usable) {
-    const double err = pt.first - (r_eff * pt.second + v_jump);
-    sse += err * err;
-  }
-  const double r2 = 1.0 - sse / syy;
   out.r_eff_ohm = r_eff;
+  out.current_offset_a = current_offset_a;
   out.r2 = r2;
-  out.rms_v = std::sqrt(sse / usable.size());
+  out.rms_v = rms_v;
 
-  if (!std::isfinite(r_eff) || !std::isfinite(v_jump) || !std::isfinite(r2)) {
+  if (!std::isfinite(r_eff) || !std::isfinite(v_jump) || !std::isfinite(r2) ||
+      !std::isfinite(current_offset_a)) {
     out.error = u"死区拟合出现非有限值。"_s;
     return out;
   }
@@ -310,7 +443,12 @@ DeadtimeFitResult fitDeadtimeFromPlateaus(
 
   // 幅值不变 Clarke 下 β 轴死区压降近似 (2/√3) * Vdt_phase，故换算回每相值。
   double comp_v = kSqrt3Over2 * v_jump;
-  if (comp_v < 0.0) comp_v = 0.0;
+  if (!(comp_v > 0.002)) {
+    out.error =
+        u"拟合死区电压无效（%1 mV ≤ 2 mV），可能存在锁轴松动或采样异常，已保留原值。"_s
+            .arg(comp_v * 1000.0, 0, 'f', 2);
+    return out;
+  }
   if (out.theoretical_max_v > 0.0 && comp_v > out.theoretical_max_v) {
     comp_v = out.theoretical_max_v;
   }
@@ -589,14 +727,16 @@ DeadtimeFitResult runDeadtimeIdentification(
   }
 
   // 不再用开环扫转用的 calibration_voltage_v（常仅 0.6 V）钳死死区扫频，
-  // 改按安全电流预算与调制余量确定上限，确保 6 档点均落在 > 0.04 A 线性段。
+  // 改按适中电流预算与调制余量确定上限，既保证各档进入线性段又抑制锁轴温漂。
   const double v_max_mod = (1.0 - 2.0 * min_duty) * bus_v / kSqrt3;
   const double i_budget =
       cal_i > 0.0 ? std::min(current_limit_a, cal_i) : (0.5 * current_limit_a);
-  const double v_cap = std::min(0.85 * i_budget * r_ohm, 0.7 * v_max_mod);
+  const double v_cap = std::min(0.75 * i_budget * r_ohm, 0.7 * v_max_mod);
   const double theoretical_max_v = deadtime_ns * 1e-9 * pwm_hz * bus_v;
   out.theoretical_max_v = theoretical_max_v;
-  if (!(v_cap > 0.25)) {
+  const double v_min = std::min(
+      0.40 * v_cap, std::max(0.20 * v_cap, 0.06 * r_ohm + theoretical_max_v));
+  if (!(v_cap > 0.20) || !(v_cap > v_min + 0.05)) {
     out.error = u"可用死区扫频电压上限过小（%1 V）。"_s.arg(v_cap, 0, 'f', 3);
     return out;
   }
@@ -635,75 +775,88 @@ DeadtimeFitResult runDeadtimeIdentification(
     CallChecked(port, u"start open_loop"_s);
     motor_started = true;
 
-    const auto stream_reply = port.exchange(u"stream on 200"_s, 500);
+    const auto stream_reply = port.exchange(u"stream on 500"_s, 500);
     stream_on = stream_reply.value(u"ok"_s).toBool();
 
-    const double v_min = std::min(
-        0.40 * v_cap,
-        std::max(0.20 * v_cap, 0.07 * r_ohm + 0.5 * theoretical_max_v));
-    constexpr size_t kSteps = 6;
+    // 蝴蝶式端点加权 ±6 档交错扫频（共 12 档），压低截距方差并抵消温升漂移。
+    constexpr std::array<double, 6> kFractions = {0.0, 0.35, 1.0,
+                                                  1.0, 0.65, 0.0};
+    constexpr size_t kSteps = kFractions.size() * 2;
     QList<QPair<double, double>> plateaus;
+    size_t step_idx = 0;
 
-    for (size_t idx = 0; idx < kSteps; ++idx) {
-      CheckCanceled(cancel);
-      const double v_cmd = v_min + (v_cap - v_min) * static_cast<double>(idx) /
-                                       static_cast<double>(kSteps - 1);
-      CallChecked(port, u"open_loop %1 0"_s.arg(bench::decimal(v_cmd)));
+    for (const double frac : kFractions) {
+      const double v_mag = v_min + (v_cap - v_min) * frac;
+      for (const int sign : {1, -1}) {
+        CheckCanceled(cancel);
+        const double v_cmd = sign * v_mag;
+        const auto cmd_reply =
+            port.exchange(u"open_loop %1 0"_s.arg(bench::decimal(v_cmd)));
+        if (!cmd_reply.value(u"ok"_s).toBool()) {
+          if (v_cmd < 0.0) {
+            bench::fail(
+                u"固件拒绝负向 open_loop 电压，请先更新并烧录新版固件后再执行双向死区辨识。"_s);
+          }
+          bench::fail(u"设置 open_loop 电压失败。"_s);
+        }
 
-      double i_sum = 0.0;
-      int i_count = 0;
-      bool faulted = false;
-      bool moved = false;
+        double i_sum = 0.0;
+        int i_count = 0;
+        bool faulted = false;
+        bool moved = false;
 
-      QElapsedTimer step_timer;
-      step_timer.start();
-      if (stream_on) {
-        port.setStreamCallback([&](const StreamSample& s) {
-          if (s.fault != 0 || s.board_fault != 0) faulted = true;
-          const double turn = s.position_whole + s.position_turn;
-          if (std::abs(turn - start_turn) > 0.015) moved = true;
-          if (step_timer.elapsed() >= 160 && std::isfinite(s.iq)) {
-            i_sum += s.iq;
+        QElapsedTimer step_timer;
+        step_timer.start();
+        if (stream_on) {
+          port.setStreamCallback([&](const StreamSample& s) {
+            if (s.fault != 0 || s.board_fault != 0) faulted = true;
+            const double turn = s.position_whole + s.position_turn;
+            if (std::abs(turn - start_turn) > 0.004) moved = true;
+            if (step_timer.elapsed() >= 80 && std::isfinite(s.iq)) {
+              i_sum += s.iq;
+              i_count++;
+            }
+          });
+          while (step_timer.elapsed() < 280) {
+            CheckCanceled(cancel);
+            port.pumpStream(10);
+            if (faulted) bench::fail(u"死区扫频期间板卡故障锁存。"_s);
+            if (moved)
+              bench::fail(
+                  u"死区扫频期间检测到轴位移超过 0.004 圈，请重新锁轴。"_s);
+          }
+          port.setStreamCallback({});
+        } else {
+          QThread::msleep(80);
+          for (int s_idx = 0; s_idx < 8; ++s_idx) {
+            CheckCanceled(cancel);
+            const auto st = CallChecked(port, u"status"_s);
+            if (st.value(u"fault"_s).toInt() != 0 ||
+                st.value(u"board_fault"_s).toInt() != 0) {
+              bench::fail(u"死区扫频期间板卡故障锁存。"_s);
+            }
+            const double turn = UnwrapTurn(st);
+            if (std::abs(turn - start_turn) > 0.004) {
+              bench::fail(
+                  u"死区扫频期间检测到轴位移超过 0.004 圈，请重新锁轴。"_s);
+            }
+            i_sum += st.value(u"iq"_s).toDouble();
             i_count++;
+            QThread::msleep(25);
           }
-        });
-        while (step_timer.elapsed() < 280) {
-          CheckCanceled(cancel);
-          port.pumpStream(10);
-          if (faulted) bench::fail(u"死区扫频期间板卡故障锁存。"_s);
-          if (moved)
-            bench::fail(
-                u"死区扫频期间检测到轴位移超过 0.015 圈，请重新锁轴。"_s);
         }
-        port.setStreamCallback({});
-      } else {
-        QThread::msleep(160);
-        for (int s_idx = 0; s_idx < 4; ++s_idx) {
-          CheckCanceled(cancel);
-          const auto st = CallChecked(port, u"status"_s);
-          if (st.value(u"fault"_s).toInt() != 0 ||
-              st.value(u"board_fault"_s).toInt() != 0) {
-            bench::fail(u"死区扫频期间板卡故障锁存。"_s);
-          }
-          const double turn = UnwrapTurn(st);
-          if (std::abs(turn - start_turn) > 0.015) {
-            bench::fail(
-                u"死区扫频期间检测到轴位移超过 0.015 圈，请重新锁轴。"_s);
-          }
-          i_sum += st.value(u"iq"_s).toDouble();
-          i_count++;
-          QThread::msleep(25);
-        }
-      }
 
-      if (i_count > 0) {
-        plateaus.append({v_cmd, i_sum / i_count});
-      }
-      if (progress) {
-        progress({{u"state"_s, u"open_loop"_s},
-                  {u"pwm"_s, true},
-                  {u"armed"_s, true},
-                  {u"cal_progress"_s, static_cast<double>(idx + 1) / kSteps}});
+        if (i_count > 0) {
+          plateaus.append({v_cmd, i_sum / i_count});
+        }
+        ++step_idx;
+        if (progress) {
+          progress(
+              {{u"state"_s, u"open_loop"_s},
+               {u"pwm"_s, true},
+               {u"armed"_s, true},
+               {u"cal_progress"_s, static_cast<double>(step_idx) / kSteps}});
+        }
       }
     }
 

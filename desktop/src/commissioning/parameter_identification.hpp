@@ -23,6 +23,7 @@ struct DeadtimeFitResult {
   double deadtime_comp_v = 0.0;
   double theoretical_max_v = 0.0;
   double r_eff_ohm = 0.0;
+  double current_offset_a = 0.0;
   double r2 = 0.0;
   double rms_v = 0.0;
   int points = 0;
@@ -71,10 +72,12 @@ struct IdentifyResult {
   QJsonObject toJson() const;
 };
 
-/** 由稳态平台点 (Vβ, Iβ) 最小二乘拟合每相死区补偿电压。
- *  v_i_points 须为同方向正电压稳态均值（V, A）；theoretical_max_v <= 0
- *  时不做上限钳位。数据不足、线性度过低或拟合电阻偏离 expected_r_ohm
- *  过大时返回 ok=false 并填写 error。
+/** 由稳态平台点 (Vβ, Iβ) 以无噪声电压 Vβ 为自变量做 I-on-V 最小二乘拟合。
+ *  同时包含正负 Vβ 平台点时启用双向共斜率拟合，自动消去电流零偏与静态电压
+ *  不对称并在 current_offset_a 中回报估算零偏；仅含正电压点时保留单向兼容
+ *  路径。theoretical_max_v <= 0 时不做上限钳位。数据不足、线性度过低、正反向
+ *  电阻差异过大、拟合电阻偏离 expected_r_ohm 过大或拟合值 <= 2 mV 时返回
+ *  ok=false 并填写 error（不钳位为 0 V）。
  */
 DeadtimeFitResult fitDeadtimeFromPlateaus(
     const QList<QPair<double, double>>& v_i_points, double expected_r_ohm,
@@ -97,8 +100,9 @@ IdentifyResult fitElectromechanical(const QList<MechanicsSample>& samples,
                                     double current_limit_a,
                                     double target_velocity_bw_hz = 25.0);
 
-/** 在锁轴条件下执行死区电压辨识（临时置 deadtime_comp_v=0 防重复补偿）。
- *  调用方须独占串口并确认电机轴已锁定。apply_to_ram 为 true 时拟合成功后
+/** 在锁轴条件下执行双向死区电压辨识（500 Hz 推流 + 12 档端点加权 ±6 档交错，
+ *  临时置 deadtime_comp_v=0 防重复补偿）。调用方须独占串口并确认电机轴已锁定。
+ *  需要支持有符号 open_loop 电压的固件。apply_to_ram 为 true 时拟合成功后
  *  写入 deadtime_comp_v 并读回校验；失败或取消时尽力恢复原值并关桥。
  */
 DeadtimeFitResult runDeadtimeIdentification(

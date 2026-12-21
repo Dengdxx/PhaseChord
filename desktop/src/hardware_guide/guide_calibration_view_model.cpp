@@ -55,8 +55,9 @@ constexpr std::array<CalibrationItemSpec, 7> kCalibrationItems{{
      u"重跑会标记步骤 3（死区）与步骤 5（Kt/摩擦/J）为“建议复测”。"},
     {"cal.deadtime", "deadtime", u"阶段 2 · 锁轴电气", u"只锁一次轴", "lock",
      u"上位机 · 可选", true, true, u"死区电压辨识",
-     u"与步骤 2 共用同一次锁轴装夹，扫小电流拟合 Vβ − R·Iβ "
-     u"过零跳变台阶，并钳位在硬件理论上限 t_dt × f_pwm × Vbus 内。",
+     u"与步骤 2 共用同一次锁轴装夹，正反双向扫小电流（自动消除电流零偏）"
+     u"拟合 Vβ − R·Iβ 过零跳变台阶，并钳位在硬件理论上限 t_dt × f_pwm × Vbus "
+     u"内。",
      u"继续保持锁轴，建议在刚测完 R 的恒温状态下执行；也可跳过并沿用默认值。",
      u"执行前自动临时置 deadtime_comp_v = "
      u"0，避免旧补偿量叠入测量造成重复补偿。",
@@ -933,6 +934,12 @@ void GuideCalibrationViewModel::refresh() {
               .arg(m[u"r2"_s].toDouble(), 0, 'f', 4)
               .arg(m[u"rms_v"_s].toDouble() * 1000.0, 0, 'f', 2)
               .arg(m[u"points"_s].toInt());
+      if (m.contains(u"current_offset_a"_s)) {
+        const double offset_ma = m[u"current_offset_a"_s].toDouble() * 1000.0;
+        const QString sign = offset_ma >= 0.0 ? u"+"_s : QString{};
+        diag_note_text_ +=
+            u" · 零偏 %1%2 mA"_s.arg(sign).arg(offset_ma, 0, 'f', 1);
+      }
     }
   } else if (index_ == 3) {
     append_param(u"编码器方向"_s, u"direction"_s, {}, 1.0, comm);

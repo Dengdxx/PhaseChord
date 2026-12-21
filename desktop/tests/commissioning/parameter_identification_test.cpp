@@ -90,6 +90,8 @@ class MockConsole final : public bench::Console {
   bool return_bad_deadtime_data = false;
 
   double active_open_loop_v = 0.0;
+  bool open_loop_active = false;
+  double injected_i_offset_a = 0.0;
   double active_iq = 0.0;
   double sim_vel = 0.0;
   quint32 sim_tick = 100;
@@ -112,11 +114,17 @@ class MockConsole final : public bench::Console {
     for (int i = 0; i < 6; ++i) {
       StreamSample s{};
       s.tick = sim_tick;
-      s.state = active_open_loop_v > 0.0 ? 7 : 2;
+      s.state = open_loop_active ? 7 : 2;
       s.flags = STREAM_FLAG_PWM | STREAM_FLAG_FRESH |
                 STREAM_FLAG_ENCODER_VALID | STREAM_FLAG_POSITION_VALID;
-      if (active_open_loop_v > 0.0) {
-        s.iq = std::max(0.0, (active_open_loop_v - 0.029) / kR);
+      if (open_loop_active) {
+        double i_true = 0.0;
+        if (active_open_loop_v > 0.0) {
+          i_true = std::max(0.0, (active_open_loop_v - 0.0289) / kR);
+        } else if (active_open_loop_v < 0.0) {
+          i_true = -std::max(0.0, (-active_open_loop_v - 0.0289) / kR);
+        }
+        s.iq = i_true + injected_i_offset_a;
         s.velocity = 0.0;
       } else {
         const double tau =
@@ -137,19 +145,26 @@ class MockConsole final : public bench::Console {
   bench::Row exchange(const QString& command, int = 500) override {
     commands.append(command);
     if (command == u"status"_s) {
-      return {
-          {u"ok"_s, true},
-          {u"state"_s, u"idle"_s},
-          {u"pwm"_s, false},
-          {u"armed"_s, false},
-          {u"zero_active"_s, false},
-          {u"fault"_s, 0},
-          {u"board_fault"_s, 0},
-          {u"position_whole"_s, 0},
-          {u"position_turn"_s, 0.0},
-          {u"iq"_s, return_bad_deadtime_data
-                        ? 0.01
-                        : std::max(0.0, (active_open_loop_v - 0.029) / 3.17)}};
+      return {{u"ok"_s, true},
+              {u"state"_s, u"idle"_s},
+              {u"pwm"_s, false},
+              {u"armed"_s, false},
+              {u"zero_active"_s, false},
+              {u"fault"_s, 0},
+              {u"board_fault"_s, 0},
+              {u"position_whole"_s, 0},
+              {u"position_turn"_s, 0.0},
+              {u"iq"_s, [&] {
+                 if (return_bad_deadtime_data) return 0.01;
+                 double i_true = 0.0;
+                 if (active_open_loop_v > 0.0) {
+                   i_true = std::max(0.0, (active_open_loop_v - 0.0289) / 3.17);
+                 } else if (active_open_loop_v < 0.0) {
+                   i_true =
+                       -std::max(0.0, (-active_open_loop_v - 0.0289) / 3.17);
+                 }
+                 return i_true + injected_i_offset_a;
+               }()}};
     }
     if (command == u"stream on 200"_s || command == u"stream on 500"_s) {
       if (fail_on_stream)
@@ -171,6 +186,7 @@ class MockConsole final : public bench::Console {
       return {{u"ok"_s, true}};
     }
     if (command == u"stop"_s) {
+      open_loop_active = false;
       active_open_loop_v = 0.0;
       active_iq = 0.0;
       return {{u"ok"_s, true}};
@@ -196,8 +212,11 @@ class MockConsole final : public bench::Console {
       vkp_written = command.mid(16).toDouble();
       return {{u"ok"_s, true}};
     }
-    if (command.startsWith(u"set "_s) || command == u"start open_loop"_s ||
-        command == u"start current"_s) {
+    if (command == u"start open_loop"_s) {
+      open_loop_active = true;
+      return {{u"ok"_s, true}};
+    }
+    if (command.startsWith(u"set "_s) || command == u"start current"_s) {
       return {{u"ok"_s, true}};
     }
     return {{u"ok"_s, true}, {u"value"_s, 0.0}};
@@ -229,6 +248,61 @@ void TestDeadtimeFit() {
   const auto too_few =
       commissioning::fitDeadtimeFromPlateaus(pts.mid(0, 2), 3.17, 0.050);
   Require(!too_few.ok, "deadtime fit must reject < 3 plateaus");
+
+  // 双向拟合：即使存在 +25 mA 电流零偏与 +15 mV
+  // 静态电压偏置，仍应准确还原死区。
+  {
+    constexpr double kR = 3.17;
+    constexpr double kVjump = 0.0289;
+    constexpr double kVbias = 0.015;
+    constexpr double kIoff = 0.025;
+    QList<QPair<double, double>> bipolar;
+    for (const double v_mag : {0.30, 0.48, 0.66, 0.84, 1.02}) {
+      const double vp = v_mag;
+      const double vn = -v_mag;
+      bipolar.append({vp, (vp - kVbias - kVjump) / kR + kIoff});
+      bipolar.append({vn, (vn - kVbias + kVjump) / kR + kIoff});
+    }
+    const auto bi = commissioning::fitDeadtimeFromPlateaus(bipolar, kR, 0.050);
+    Require(bi.ok, "bipolar deadtime fit should succeed");
+    Require(bi.points == 10, "bipolar fit should keep all 10 points");
+    Require(Near(bi.deadtime_comp_v, 0.025, 0.001),
+            "bipolar deadtime value mismatch");
+    Require(Near(bi.r_eff_ohm, kR, 0.01), "bipolar r_eff mismatch");
+    Require(bi.r2 > 0.999, "bipolar R2 should be ~1");
+    Require(Near(bi.current_offset_a, kIoff - kVbias / kR, 0.001),
+            "bipolar current_offset_a mismatch");
+  }
+
+  // 非正或过小截距必须拒绝，不能钳位成 0 V 返回成功。
+  {
+    constexpr double kR = 3.17;
+    QList<QPair<double, double>> neg_bi;
+    for (const double v_mag : {0.30, 0.48, 0.66, 0.84, 1.02}) {
+      neg_bi.append({v_mag, (v_mag + 0.010) / kR});
+      neg_bi.append({-v_mag, (-v_mag - 0.010) / kR});
+    }
+    Require(!commissioning::fitDeadtimeFromPlateaus(neg_bi, kR, 0.050).ok,
+            "bipolar fit must reject negative v_jump");
+
+    QList<QPair<double, double>> uni_shifted;
+    for (const double v : {0.25, 0.45, 0.65, 0.85, 1.05}) {
+      uni_shifted.append({v, (v - 0.0289) / kR + 0.020});
+    }
+    Require(!commissioning::fitDeadtimeFromPlateaus(uni_shifted, kR, 0.050).ok,
+            "unipolar fit wiped out by +20 mA offset must reject");
+  }
+
+  // 正反向拟合电阻差异过大时拒绝。
+  {
+    QList<QPair<double, double>> asym;
+    for (const double v_mag : {0.30, 0.48, 0.66, 0.84, 1.02}) {
+      asym.append({v_mag, (v_mag - 0.0289) / 3.17});
+      asym.append({-v_mag, (-v_mag + 0.0289) / 4.20});
+    }
+    Require(!commissioning::fitDeadtimeFromPlateaus(asym, 3.17, 0.050).ok,
+            "bipolar fit must reject asymmetric branch resistance");
+  }
 }
 
 void TestElectromechanicalFit() {
@@ -392,22 +466,37 @@ void TestOnlineIsolationAndRestore() {
       {u"cogging_enabled"_s, 1},
   };
 
-  // 死区成功路径：先置零，结束后写入拟合值，且不受 0.6 V 扫转电压限制。
-  {
+  // 死区成功路径（500 Hz 推流与 status 轮询回退各测一次）：
+  // 先置零，存在 +25 mA 电流零偏仍能通过 12 档端点加权双向扫频准确拟合，
+  // 且不受 0.6 V 扫转电压限制。
+  for (const bool fail_stream : {false, true}) {
     MockConsole mock;
-    mock.fail_on_stream = true;  // 同时覆盖 status 轮询回退路径。
+    mock.fail_on_stream = fail_stream;
+    mock.injected_i_offset_a = 0.025;
     QJsonObject dt_params = params;
     dt_params.insert(u"calibration_voltage_v"_s, 0.6);
     dt_params.insert(u"calibration_current_a"_s, 0.5);
     const auto res =
         commissioning::runDeadtimeIdentification(mock, dt_params, cancel, true);
     Require(res.ok, "online deadtime run should succeed");
-    Require(res.points == 6,
-            "deadtime sweep should keep all 6 points above 0.04 A");
+    Require(res.points == 12,
+            "butterfly bipolar deadtime sweep should keep all 12 points");
+    Require(mock.commands.contains(u"stream on 500"_s),
+            "deadtime sweep must request 500 Hz streaming");
+    bool has_neg_cmd = false;
+    for (const auto& cmd : mock.commands) {
+      if (cmd.startsWith(u"open_loop -"_s)) {
+        has_neg_cmd = true;
+        break;
+      }
+    }
+    Require(has_neg_cmd, "bipolar deadtime sweep must send negative open_loop");
     Require(mock.commands.contains(u"set deadtime_comp_v 0"_s),
             "must zero deadtime before sweep");
     Require(Near(mock.deadtime_comp_v, 0.025, 0.002),
             "must write fitted deadtime");
+    Require(Near(res.current_offset_a, 0.025, 0.002),
+            "must estimate injected current offset");
   }
 
   // 死区失败路径：必须恢复原 deadtime_comp_v。
