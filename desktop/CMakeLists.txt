@@ -193,7 +193,9 @@ qt_add_qml_module(workbench_qml
         src/hardware_guide/guide_spin_simulator.hpp
         src/hardware_guide/guide_spin_simulator.cpp
         src/hardware_guide/guide_spin_session.hpp
+        src/hardware_guide/guide_spin_session_impl.hpp
         src/hardware_guide/guide_spin_session.cpp
+        src/hardware_guide/guide_spin_real_run.cpp
         src/hardware_guide/guide_pcb_item.hpp
         src/hardware_guide/guide_pcb_item.cpp
         src/hardware_guide/guide_table_curve_item.hpp
@@ -203,7 +205,10 @@ qt_add_qml_module(workbench_qml
         src/hardware_guide/guide_calibration_view_model.hpp
         src/hardware_guide/guide_calibration_view_model.cpp
         src/hardware_guide/guide_spin_view_model.hpp
+        src/hardware_guide/guide_spin_view_model_impl.hpp
         src/hardware_guide/guide_spin_view_model.cpp
+        src/hardware_guide/guide_spin_view_model_params.cpp
+        src/hardware_guide/guide_spin_view_model_scope.cpp
         src/hardware_guide/hardware_guide_view_model.hpp
         src/hardware_guide/hardware_guide_view_model.cpp
         src/shell/native_file_dialog.hpp
