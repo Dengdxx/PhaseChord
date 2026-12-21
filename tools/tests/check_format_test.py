@@ -130,6 +130,29 @@ class CheckFormatTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('renamed.c', result.stdout)
 
+    def test_leading_dash_filename_is_checked(self):
+        target = self.root / '-dash.c'
+        target.write_text('int dash() { return 1; }\n', encoding='utf-8')
+        self.commit()
+        ok = self.check()
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self.assertIn('1 changed source files, 0 failed', ok.stdout)
+
+        target.write_text('int dash() { return    2; }\n', encoding='utf-8')
+        self.commit()
+        bad = self.check()
+        self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+        self.assertIn('-dash.c', bad.stdout)
+
+    def test_dirty_checked_file_is_rejected(self):
+        file = self.root / 'legacy.c'
+        file.write_text(file.read_text().replace('return 2;', 'return 3;'), encoding='utf-8')
+        self.commit()
+        file.write_text(file.read_text().replace('return 3;', 'return 4;'), encoding='utf-8')
+        result = self.check()
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('legacy.c', result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

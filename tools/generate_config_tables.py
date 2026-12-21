@@ -5,7 +5,15 @@ import argparse
 import json
 import math
 from pathlib import Path
+import re
 import sys
+
+IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+FLOAT32_MAX = 3.4028234663852886e38
+UINT32_MAX = 0xFFFFFFFF
+INT32_MIN = -0x80000000
+INT32_MAX = 0x7FFFFFFF
+REQUIRED_KEYS = ("deadtime_ns", "deadline_margin_ns")
 
 VALID_GROUPS = ("board", "motor", "assembly")
 VALID_TYPES = {
@@ -121,6 +129,8 @@ def validate_schema(schema):
     key = field.get("key")
     if not isinstance(key, str) or not key:
       raise ValueError(f"fields[{idx}].key 必须是非空字符串")
+    if not IDENT_RE.match(key):
+      raise ValueError(f"fields[{idx}].key 必须是合法 C++ 标识符: {key!r}")
     if key in seen_keys:
       raise ValueError(f"重复的字段 key: {key}")
     seen_keys.add(key)
@@ -153,8 +163,12 @@ def validate_schema(schema):
     if ftype in ("uint32", "int32"):
       if not is_int_value(minimum) or not is_int_value(maximum):
         raise ValueError(f"{key}: 整型字段的 min/max 必须为整数")
-      if ftype == "uint32" and minimum < 0:
-        raise ValueError(f"{key}: uint32 字段 min 不能小于 0")
+      if ftype == "uint32" and (minimum < 0 or maximum > UINT32_MAX):
+        raise ValueError(f"{key}: uint32 字段 min/max 超出 [0, {UINT32_MAX}]")
+      if ftype == "int32" and (minimum < INT32_MIN or maximum > INT32_MAX):
+        raise ValueError(f"{key}: int32 字段 min/max 超出 [{INT32_MIN}, {INT32_MAX}]")
+    elif abs(float(minimum)) > FLOAT32_MAX or abs(float(maximum)) > FLOAT32_MAX:
+      raise ValueError(f"{key}: float32 字段 min/max 超出 FLT_MAX")
 
     if "default" not in field:
       raise ValueError(f"{key}: 缺少 default")
@@ -168,6 +182,12 @@ def validate_schema(schema):
         raise ValueError(f"{key}: default 必须是有限数值")
       if ftype in ("uint32", "int32") and not is_int_value(default):
         raise ValueError(f"{key}: 整型字段的 default 必须为整数")
+      if ftype == "uint32" and (default < 0 or default > UINT32_MAX):
+        raise ValueError(f"{key}: uint32 字段 default 超出 [0, {UINT32_MAX}]")
+      if ftype == "int32" and (default < INT32_MIN or default > INT32_MAX):
+        raise ValueError(f"{key}: int32 字段 default 超出 [{INT32_MIN}, {INT32_MAX}]")
+      if ftype == "float32" and abs(float(default)) > FLOAT32_MAX:
+        raise ValueError(f"{key}: float32 字段 default 超出 FLT_MAX")
       default_num = float(default)
 
     if default_num < float(minimum) or default_num > float(maximum):
@@ -182,6 +202,8 @@ def validate_schema(schema):
     member = field.get("member", key)
     if not isinstance(member, str) or not member:
       raise ValueError(f"{key}: member 必须是非空字符串")
+    if not IDENT_RE.match(member):
+      raise ValueError(f"{key}: member 必须是合法 C++ 标识符: {member!r}")
     if "index" in field:
       arr_index = field["index"]
       if isinstance(arr_index, bool) or not isinstance(arr_index, int) or arr_index < 0:
@@ -193,6 +215,10 @@ def validate_schema(schema):
     if since < prev_since:
       raise ValueError(f"{key}: since_version ({since}) 不得小于前一项 ({prev_since})")
     prev_since = since
+
+  for req_key in REQUIRED_KEYS:
+    if req_key not in seen_keys:
+      raise ValueError(f"缺少板级约束必需字段: {req_key}")
 
   if len(versions) != version:
     raise ValueError(f"versions 数量 ({len(versions)}) 须等于 version ({version})")
@@ -517,29 +543,33 @@ def main(argv=None):
   )
   args = parser.parse_args(argv)
 
-  schema = json.loads(args.schema.read_text(encoding="utf-8"))
-  rendered = generate_outputs(schema)
-  targets = {
-      "firmware_schema": args.firmware_schema_out,
-      "firmware_fields": args.firmware_fields_out,
-      "cli": args.cli_out,
-  }
+  try:
+    schema = json.loads(args.schema.read_text(encoding="utf-8"))
+    rendered = generate_outputs(schema)
+    targets = {
+        "firmware_schema": args.firmware_schema_out,
+        "firmware_fields": args.firmware_fields_out,
+        "cli": args.cli_out,
+    }
 
-  if args.check:
-    mismatches = []
+    if args.check:
+      mismatches = []
+      for key, path in targets.items():
+        if not path.exists() or path.read_text(encoding="utf-8") != rendered[key]:
+          mismatches.append(str(path))
+      if mismatches:
+        for item in mismatches:
+          print(f"OUT-OF-DATE: {item}", file=sys.stderr)
+        return 1
+      return 0
+
     for key, path in targets.items():
-      if not path.exists() or path.read_text(encoding="utf-8") != rendered[key]:
-        mismatches.append(str(path))
-    if mismatches:
-      for item in mismatches:
-        print(f"OUT-OF-DATE: {item}", file=sys.stderr)
-      return 1
+      path.parent.mkdir(parents=True, exist_ok=True)
+      path.write_text(rendered[key], encoding="utf-8")
     return 0
-
-  for key, path in targets.items():
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(rendered[key], encoding="utf-8")
-  return 0
+  except (OSError, json.JSONDecodeError, ValueError) as error:
+    print(f"config schema error: {error}", file=sys.stderr)
+    return 2
 
 
 if __name__ == "__main__":

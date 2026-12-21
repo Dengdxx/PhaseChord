@@ -9,6 +9,7 @@ from pathlib import Path
 import struct
 import subprocess
 import sys
+import tempfile
 import unittest
 import zlib
 
@@ -71,6 +72,62 @@ class ConfigSchemaTest(unittest.TestCase):
         empty_unit["fields"][0]["unit"] = "  "
         with self.assertRaises(ValueError):
             self.generator.validate_schema(empty_unit)
+
+        for req_key in ("deadtime_ns", "deadline_margin_ns"):
+            missing_req = copy.deepcopy(self.schema)
+            missing_req["fields"] = [f for f in missing_req["fields"] if f["key"] != req_key]
+            for entry in missing_req["versions"]:
+                entry["scalar_count"] = sum(
+                    1 for f in missing_req["fields"] if f["since_version"] <= entry["version"]
+                )
+            with self.assertRaises(ValueError):
+                self.generator.validate_schema(missing_req)
+
+        for bad_ident in ("bad-key", "123abc", "has space"):
+            bad_key = copy.deepcopy(self.schema)
+            bad_key["fields"][0]["key"] = bad_ident
+            with self.assertRaises(ValueError):
+                self.generator.validate_schema(bad_key)
+
+            bad_member = copy.deepcopy(self.schema)
+            bad_member["fields"][0]["member"] = bad_ident
+            with self.assertRaises(ValueError):
+                self.generator.validate_schema(bad_member)
+
+        float_overflow = copy.deepcopy(self.schema)
+        float_field = next(f for f in float_overflow["fields"] if f["type"] == "float32")
+        float_field["max"] = 1e300
+        with self.assertRaises(ValueError):
+            self.generator.validate_schema(float_overflow)
+
+        uint_overflow = copy.deepcopy(self.schema)
+        uint_field = next(f for f in uint_overflow["fields"] if f["type"] == "uint32")
+        uint_field["max"] = 0x100000000
+        with self.assertRaises(ValueError):
+            self.generator.validate_schema(uint_overflow)
+
+        int_overflow = copy.deepcopy(self.schema)
+        int_field = next(f for f in int_overflow["fields"] if f["type"] == "int32")
+        int_field["min"] = -0x80000001
+        with self.assertRaises(ValueError):
+            self.generator.validate_schema(int_overflow)
+
+    def test_cli_reports_clean_error_on_bad_schema(self):
+        with tempfile.TemporaryDirectory() as directory:
+            missing = Path(directory) / "missing.json"
+            bad_json = Path(directory) / "bad.json"
+            bad_json.write_text("{not-json", encoding="utf-8")
+            for target in (missing, bad_json):
+                completed = subprocess.run(
+                    [sys.executable, str(TOOL), "--schema", str(target), "--check"],
+                    cwd=ROOT,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                self.assertEqual(completed.returncode, 2)
+                self.assertIn("config schema error", completed.stderr)
+                self.assertNotIn("Traceback", completed.stderr)
 
     def test_v2_fixture_matches_schema(self):
         raw = bytes.fromhex(V2_HEX_PATH.read_text(encoding="utf-8"))

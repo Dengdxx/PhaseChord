@@ -135,10 +135,44 @@ void TIM2_IRQHandler(void) {
 #endif
 }
 
+#ifdef ENCODER_CHAIN_IN_FLASH
+__attribute__((noinline, used))
+#else
+CCM_CODE
+#endif
+void EncoderSpi_HandleChainIrq(void) {
+  ++fixture_counter;
+}
+
+#if defined(ENCODER_VIA_FLASH) || defined(ENCODER_VECTOR_BYPASS)
+__attribute__((noinline, used)) void FixtureEncoderFlashBridge(void) {
+  EncoderSpi_HandleChainIrq();
+}
+#endif
+
+#ifdef ENCODER_IN_FLASH
+__attribute__((noinline, used))
+#else
+CCM_CODE
+#endif
+void DMA2_Channel5_IRQHandler(void) {
+#if defined(MISSING_ENCODER_EDGE)
+  ++fixture_counter;
+#elif defined(ENCODER_VIA_FLASH)
+  FixtureEncoderFlashBridge();
+#else
+  EncoderSpi_HandleChainIrq();
+#endif
+}
+
 typedef void (*VectorEntry)(void);
-enum { ADC_VECTOR_INDEX = 16 + 18, TIM2_VECTOR_INDEX = 16 + 28 };
+enum {
+  ADC_VECTOR_INDEX = 16 + 18,
+  TIM2_VECTOR_INDEX = 16 + 28,
+  ENCODER_VECTOR_INDEX = 16 + 60,
+};
 __attribute__((used, section(".isr_vector")))
-const VectorEntry fixture_vectors[TIM2_VECTOR_INDEX + 1] = {
+const VectorEntry fixture_vectors[ENCODER_VECTOR_INDEX + 1] = {
 #ifdef ADC_VECTOR_BYPASS
     [ADC_VECTOR_INDEX] = FixtureFlashBridge,
 #else
@@ -148,5 +182,10 @@ const VectorEntry fixture_vectors[TIM2_VECTOR_INDEX + 1] = {
     [TIM2_VECTOR_INDEX] = FixtureTim2FlashBridge,
 #else
     [TIM2_VECTOR_INDEX] = TIM2_IRQHandler,
+#endif
+#ifdef ENCODER_VECTOR_BYPASS
+    [ENCODER_VECTOR_INDEX] = FixtureEncoderFlashBridge,
+#else
+    [ENCODER_VECTOR_INDEX] = DMA2_Channel5_IRQHandler,
 #endif
 };
