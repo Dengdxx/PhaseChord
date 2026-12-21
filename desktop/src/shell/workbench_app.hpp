@@ -311,6 +311,10 @@ class WorkbenchApp final : public QObject {
 
   enum class ReadinessTone { Unknown, Ready, Pending };
 
+  void initGuideConnections();
+  void initSpinConnections();
+  void initDeviceConnections();
+
   void completeSelectTab(int index);
   void ensureTonePage();
   void ensureWavePage();

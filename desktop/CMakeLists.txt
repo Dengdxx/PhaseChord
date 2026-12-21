@@ -225,7 +225,10 @@ qt_add_qml_module(workbench_qml
         src/shell/win_frameless_helper.hpp
         src/shell/win_frameless_helper.cpp
         src/shell/workbench_app.hpp
+        src/shell/workbench_app_internal.hpp
         src/shell/workbench_app.cpp
+        src/shell/workbench_app_connection.cpp
+        src/shell/workbench_app_status.cpp
     QML_FILES ${workbench_qml_files}
 )
 target_include_directories(workbench_qml PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
