@@ -485,9 +485,7 @@ if(BUILD_TESTING)
     add_test(NAME hardware_guide_recovery COMMAND hardware_guide_recovery_test)
     add_test(NAME guide_calibration COMMAND hardware_guide_recovery_test calibration)
     add_test(NAME device_refresh COMMAND hardware_guide_recovery_test device-refresh)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        add_test(NAME workbench_proxy_estop COMMAND hardware_guide_recovery_test proxy)
-    endif()
+    add_test(NAME workbench_proxy_estop COMMAND hardware_guide_recovery_test proxy)
 
     add_executable(workbench_layout_test tests/shell/workbench_layout_test.cpp)
     target_link_libraries(workbench_layout_test PRIVATE workbench_qml workbench_qmlplugin)
@@ -502,14 +500,10 @@ if(BUILD_TESTING)
 
     set_tests_properties(
         wave_plot wave_analysis wave_xy_plot wave_page appearance tone_page motor_profile_page
-        hardware_guide guide_spin_panel guide_spin_protocol guide_spin_impedance guide_spin_ref_curve guide_spin_safety hardware_guide_recovery guide_calibration device_refresh
+        hardware_guide guide_spin_panel guide_spin_protocol guide_spin_impedance guide_spin_ref_curve guide_spin_safety hardware_guide_recovery guide_calibration device_refresh workbench_proxy_estop
         workbench_layout workbench_layout_performance
         workbench_gui_wave workbench_gui_appearance workbench_gui_tone workbench_gui_guide
         PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        set_tests_properties(workbench_proxy_estop
-            PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-    endif()
     if(WIN32)
         if(NOT phasechord_static_qt)
             set(test_dll_paths "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
@@ -518,7 +512,7 @@ if(BUILD_TESTING)
                 identify_mechanics config_workflow cli_regressions can_isotp gui_proxy commissioning
                 task_execution guide_model tone_controller native_file_dialog
                 wave_plot wave_analysis wave_xy_plot wave_page appearance tone_page motor_profile_page
-                hardware_guide guide_spin_panel guide_spin_protocol guide_spin_impedance guide_spin_ref_curve guide_spin_safety hardware_guide_recovery guide_calibration device_refresh
+                hardware_guide guide_spin_panel guide_spin_protocol guide_spin_impedance guide_spin_ref_curve guide_spin_safety hardware_guide_recovery guide_calibration device_refresh workbench_proxy_estop
                 workbench_layout workbench_layout_performance
                 workbench_gui_wave workbench_gui_appearance workbench_gui_tone workbench_gui_guide
                 PROPERTIES ENVIRONMENT_MODIFICATION "${test_dll_paths}")

@@ -11,6 +11,8 @@
 #include <QGuiApplication>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QQmlComponent>
+#include <QQmlEngine>
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickView>
@@ -24,6 +26,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 
 #include "appearance/appearance_model.hpp"
 #include "appearance/color_wheel_item.hpp"
@@ -445,6 +448,51 @@ void CheckWheelAndResponsiveQml() {
   ThemeManager::setGlobalInstance(nullptr);
 }
 
+void CheckMultiEngineThemeLifecycle() {
+  ThemeManager theme;
+  ThemeManager::setGlobalInstance(&theme);
+  const auto load_button_bg = [](QQmlEngine& engine) -> QObject* {
+    QQmlComponent component(&engine);
+    component.setData(
+        "import QtQuick\nimport PhaseChord\n"
+        "Item { property color bg: PcTheme.background; "
+        "PcButton { text: \"ok\" } }\n",
+        QUrl());
+    Require(component.isReady(), qPrintable(component.errorString()));
+    auto* obj = component.create();
+    Require(obj != nullptr, "failed to create PcTheme QML probe");
+    return obj;
+  };
+  {
+    QQmlEngine engine1;
+    std::unique_ptr<QObject> probe1(load_button_bg(engine1));
+    const QColor initial_bg = probe1->property("bg").value<QColor>();
+    {
+      QQmlEngine engine2;
+      std::unique_ptr<QObject> probe2(load_button_bg(engine2));
+      const AppearanceOverrides dark{QColor("#181a1f"), QColor("#22252b"),
+                                     QColor("#e8ecf2"), QColor("#4d9eff")};
+      theme.setTheme(AppearanceTheme(dark));
+      Require(probe1->property("bg").value<QColor>() == QColor("#181a1f") &&
+                  probe2->property("bg").value<QColor>() == QColor("#181a1f"),
+              "both overlapping QML engines must follow PcTheme updates");
+      probe2.reset();
+    }
+    // 销毁 engine2 后，CppOwnership 保证 ThemeManager 仍存活并可继续响应更新。
+    const AppearanceOverrides light{QColor("#f5f4ef"), QColor("#ffffff"),
+                                    QColor("#222222"), QColor("#2b6cb0")};
+    theme.setTheme(AppearanceTheme(light));
+    Require(probe1->property("bg").value<QColor>() == QColor("#f5f4ef") &&
+                probe1->property("bg").value<QColor>() != initial_bg,
+            "surviving engine must keep reacting after sibling engine exits");
+    probe1.reset();
+  }
+  ThemeManager::setGlobalInstance(nullptr);
+  Require(ThemeManager::globalInstance() != nullptr &&
+              ThemeManager::globalInstance() != &theme,
+          "clearing global ThemeManager must fall back cleanly");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -461,5 +509,6 @@ int main(int argc, char** argv) {
   CheckSemanticContrast();
   CheckEditorModel();
   CheckWheelAndResponsiveQml();
+  CheckMultiEngineThemeLifecycle();
   return 0;
 }
