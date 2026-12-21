@@ -38,6 +38,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     src/board/crash_record_g431.c
     src/config/config_flash.c
     src/motor/axis.cpp
+    src/motor/axis_command.cpp
     src/communication/console.c
     src/communication/command.c
     src/communication/can.c
