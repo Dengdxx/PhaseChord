@@ -156,6 +156,10 @@ set(workbench_qml_files
     qml/pages/GuideCalibrationView.qml
     qml/pages/GuideDetailView.qml
     qml/pages/GuideLibraryView.qml
+    qml/pages/GuideSpinHeroImpedance.qml
+    qml/pages/GuideSpinHeroOpenLoop.qml
+    qml/pages/GuideSpinHeroOuter.qml
+    qml/pages/GuideSpinScopeCard.qml
     qml/pages/GuideSpinView.qml
     qml/pages/HardwareGuidePage.qml
     qml/pages/MotorProfilePage.qml
