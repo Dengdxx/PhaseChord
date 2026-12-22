@@ -308,8 +308,10 @@ jobs:
           python ../tools/run_logged.py --log build/logs/openocd-tools.log -- pwsh -NoProfile -File ../phasechord/tests/tools/ocd_test.ps1 || exit /b 1
           for /f "tokens=1,* delims==" %%A in ('findstr /b "Qt6_DIR:PATH=" build\desktop\CMakeCache.txt') do set "QT_DEBUG_DIR=%%B"
           if not defined QT_DEBUG_DIR exit /b 1
-          python ../tools/run_logged.py --log build/logs/release-check-configure.log -- python tools/msvc-env.py cmake -S . -B build/release-check -G Ninja -DCMAKE_BUILD_TYPE=Release -DPHASECHORD_RELEASE=OFF -DBUILD_TESTING=OFF "-DQt6_DIR=%QT_DEBUG_DIR%" || exit /b 1
+          python ../tools/run_logged.py --log build/logs/release-check-configure.log -- python tools/msvc-env.py cmake -S . -B build/release-check -G Ninja -DCMAKE_BUILD_TYPE=Release -DPHASECHORD_RELEASE=OFF -DBUILD_TESTING=OFF -DCMAKE_CXX_COMPILER_LAUNCHER=ccache "-DQt6_DIR=%QT_DEBUG_DIR%" || exit /b 1
           python ../tools/run_logged.py --log build/logs/release-check-build.log -- cmake --build build/release-check --target bench_cli || exit /b 1
+          rem 增量检查须由 MSVC 实际重编译，不能取用缓存的对象。
+          set "CCACHE_DISABLE=1"
           python ../tools/run_logged.py --log build/logs/release-incremental.log -- python tools/check-incremental-build.py --build-dir build/release-check || exit /b 1
 
       - name: Save compiler cache
