@@ -109,19 +109,9 @@ struct Feedback {
   }
 };
 
-/** 一个 CAN FD 接口。打开失败时抛出 std::system_error。 */
-class CanBus {
+/** 一条到驱动板的链路，CanBus 和 SerialBus 的公共部分。 */
+class Bus {
  public:
-  explicit CanBus(const std::string& interface_name) : handle_(nullptr) {
-    const int error = phasechord_bus_open(interface_name.c_str(), &handle_);
-    if (error != 0) {
-      throw std::system_error(error, std::generic_category(), interface_name);
-    }
-  }
-  ~CanBus() { phasechord_bus_close(handle_); }
-  CanBus(const CanBus&) = delete;
-  CanBus& operator=(const CanBus&) = delete;
-
   int fd() const noexcept { return phasechord_bus_fd(handle_); }
 
   Status poll(std::chrono::nanoseconds timeout =
@@ -129,19 +119,47 @@ class CanBus {
     return static_cast<Status>(phasechord_bus_poll(handle_, timeout.count()));
   }
 
+ protected:
+  Bus(int (*open)(const char*, phasechord_bus**), const std::string& name)
+      : handle_(nullptr) {
+    const int error = open(name.c_str(), &handle_);
+    if (error != 0) {
+      throw std::system_error(error, std::generic_category(), name);
+    }
+  }
+  ~Bus() { phasechord_bus_close(handle_); }
+  Bus(const Bus&) = delete;
+  Bus& operator=(const Bus&) = delete;
+
  private:
   friend class Axis;
   phasechord_bus* handle_;
+};
+
+/** 一个 CAN FD 接口。打开失败时抛出 std::system_error。 */
+class CanBus : public Bus {
+ public:
+  explicit CanBus(const std::string& interface_name)
+      : Bus(phasechord_bus_open, interface_name) {}
+};
+
+/** 一块板的串口，例如 "/dev/ttyUSB0"。打开失败时抛出 std::system_error。
+ *  与 CAN 的行为差异见 sdk.h。 */
+class SerialBus : public Bus {
+ public:
+  explicit SerialBus(const std::string& path)
+      : Bus(phasechord_serial_open, path) {}
 };
 
 /** 一根轴，生命期须短于 bus。节点号越界或重复时抛出 std::system_error。 */
 class Axis {
  public:
   Axis(CanBus& bus, std::uint8_t node_id) : handle_(nullptr) {
-    const int error = phasechord_axis_create(bus.handle_, node_id, &handle_);
-    if (error != 0) {
-      throw std::system_error(error, std::generic_category(), "node_id");
-    }
+    create(bus, node_id, "node_id");
+  }
+  /** 串口上的轴不用节点号；同一串口创建第二根轴时抛出 std::system_error。 */
+  explicit Axis(SerialBus& bus) : handle_(nullptr) {
+    create(bus, 0, "serial port");
   }
   ~Axis() { phasechord_axis_destroy(handle_); }
   Axis(const Axis&) = delete;
@@ -220,6 +238,12 @@ class Axis {
   }
 
  private:
+  void create(Bus& bus, std::uint8_t node_id, const char* what) {
+    const int error = phasechord_axis_create(bus.handle_, node_id, &handle_);
+    if (error != 0) {
+      throw std::system_error(error, std::generic_category(), what);
+    }
+  }
   static Status wrap(phasechord_status status) noexcept {
     return static_cast<Status>(status);
   }

@@ -12,6 +12,8 @@ extern "C" {
 
 extern int fake_board_fd;
 uint32_t FakeBoard_Milliseconds(void);
+/** 把 fd 上到达的字节送进固件串口的接收环，并把固件要发送的内容写回 fd。 */
+void FakeBoard_PumpSerial(int fd);
 
 #ifdef __cplusplus
 }

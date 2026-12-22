@@ -53,6 +53,8 @@ class Axis {
 
   /** 收帧并更新反馈缓存，语义同 phasechord_bus_poll()。 */
   virtual phasechord_status poll(std::chrono::nanoseconds timeout) noexcept = 0;
+  /** 连接前丢弃链路上残留的数据。 */
+  virtual phasechord_status synchronize() noexcept { return PHASECHORD_OK; }
   /** 使反馈缓存跟上此前发出的命令，之后按状态决定能否执行管理命令。 */
   virtual void refresh() noexcept { (void)poll({}); }
   /** 请求一次位置、速度和 Iq，不改变轴状态。 */

@@ -8,7 +8,7 @@
 | --- | --- |
 | [`phasechord/`](../phasechord/) | STM32G431 固件、CubeMX 工程及固件主机测试 |
 | [`desktop/`](../desktop/) | Qt 工作台、同一程序的 CLI、运行资源和测试 |
-| [`sdk/`](../sdk/) | Linux 板卡经 SocketCAN 控制驱动板的 C/C++ 库、示例和测试 |
+| [`sdk/`](../sdk/) | Linux 板卡经 SocketCAN 或串口控制驱动板的 C/C++ 库、示例和测试 |
 | [`hardware/`](../hardware/) | 板卡工程源文件 `brushless.epro` |
 | [`docs/`](./) | 跨子项目的操作、实现参考、构建与验证文档 |
 | [`docs/artifacts/`](artifacts/) | 文档配图；`schematics/` 保存原理图 PDF 和 PNG 阅读版 |
@@ -78,12 +78,14 @@
 | 路径 | 职责 |
 | --- | --- |
 | `include/phasechord/` | 公开接口：`sdk.h` 是 C ABI 及各调用约定的维护源，`sdk.hpp` 是它的内联 C++ 封装 |
-| `src/` | 动态库实现：`bus.*` 收发 SocketCAN 并按节点分派，`axis.*` 编解码实时帧并执行管理命令，`c_api.cpp` 转发导出函数，`exports.map` 限定导出符号 |
+| `src/` | 动态库实现：`axis.*` 是与传输无关的反馈缓存、管理命令和启停流程；`bus.*`、`can_axis.*` 经 SocketCAN 收发并按节点分派；`serial.*` 经串口收发并认领回执；`c_api.cpp` 转发导出函数，`exports.map` 限定导出符号 |
 | `cmake/`、`tools/` | 发布工具链、CMake 包配置和打包脚本 `package.sh` |
 | `examples/` | 可单独对成品构建的示例 |
-| `tests/` | 主机测试和性能测量；`fake_socketcan.*` 代替内核 CAN，`fake_board*` 把固件源码编译成假板进程 |
+| `tests/` | 主机测试和性能测量；`fake_socketcan.*` 代替内核 CAN，`fake_board*` 把固件源码编译成假板进程，串口测试经伪终端与它对接 |
 
-SDK 直接编译固件的 `can_impedance.c` 和 `isotp.c`，不另存副本。线协议、状态或故障枚举变更时，须同步 `sdk.h` 并运行 SDK 测试。
+SDK 直接使用固件的 `can_impedance.c`、`isotp.c`、`can_protocol.h` 和 `serial_line.hpp`，不另存副本。串口侧还依赖固件的文本命令和回复格式。线协议、状态或故障枚举变更时，须同步 `sdk.h` 并运行 SDK 测试。
+
+串口文本命令没有校验和，每个串口只接一块板。
 
 ## 生成素材的维护源
 

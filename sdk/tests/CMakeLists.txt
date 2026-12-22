@@ -16,6 +16,13 @@ add_library(phasechord_sdk_fake_board_can STATIC
   "${firmware_src}/communication/reply_buffer.c")
 target_include_directories(phasechord_sdk_fake_board_can PRIVATE
   "${firmware_tests}/stubs" "${firmware_src}")
+# console.c 用另一套寄存器替身，同样单独编译。reply_buffer.c 已在 CAN 目标里。
+add_library(phasechord_sdk_fake_board_console STATIC
+  fake_board_console.c
+  "${firmware_src}/communication/console.c")
+target_include_directories(phasechord_sdk_fake_board_console PRIVATE
+  "${firmware_tests}/stubs" "${firmware_src}"
+  "${firmware_cmsis}/Device/ST/STM32G4xx/Include" "${firmware_cmsis}/Include")
 add_executable(phasechord_sdk_fake_board
   fake_board.cpp
   "${firmware_src}/communication/audio_stream_wire.c"
@@ -24,7 +31,8 @@ target_include_directories(phasechord_sdk_fake_board PRIVATE
   stubs "${firmware_tests}/communication/request_stubs" "${firmware_tests}/board/stubs"
   "${firmware_cmsis}/Device/ST/STM32G4xx/Include" "${firmware_cmsis}/Include")
 target_link_libraries(phasechord_sdk_fake_board PRIVATE
-  phasechord_sdk_fake_board_can phasechord_axis m)
+  phasechord_sdk_fake_board_console phasechord_sdk_fake_board_can
+  phasechord_axis m)
 
 function(phasechord_sdk_test name)
   add_executable(phasechord_sdk_${name} ${name}.cpp)
@@ -53,4 +61,15 @@ foreach(case connect parameters impedance position current start_failed busy
   add_test(NAME sdk_board_${case} COMMAND phasechord_sdk_board_test
     "$<TARGET_FILE:phasechord_sdk_fake_board>" ${case})
   set_tests_properties(sdk_board_${case} PROPERTIES TIMEOUT 30)
+endforeach()
+
+# 经伪终端与假板对接。
+phasechord_sdk_test(serial_test)
+find_package(Threads REQUIRED)
+target_link_libraries(phasechord_sdk_serial_test PRIVATE Threads::Threads)
+foreach(case connect impedance position current watchdog emergency_stop unplug
+        lost_reply command_timeout busy destructor)
+  add_test(NAME sdk_serial_${case} COMMAND phasechord_sdk_serial_test
+    "$<TARGET_FILE:phasechord_sdk_fake_board>" ${case})
+  set_tests_properties(sdk_serial_${case} PROPERTIES TIMEOUT 30)
 endforeach()

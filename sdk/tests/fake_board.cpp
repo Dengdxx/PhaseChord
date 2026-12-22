@@ -1,7 +1,9 @@
 /** @file fake_board.cpp
  *  @brief 假板进程：在主机上运行真实的固件控制和通信代码，驱动一个 PMSM 模型。
  *
- *  用法：fake_board <套接字描述符> [节点号]。按墙钟推进 20 kHz 控制周期。
+ *  用法：fake_board <套接字描述符> [节点号|serial]。serial
+ * 表示描述符是串口字节流， 否则每条消息是一个 CAN FD 帧。按墙钟推进 20 kHz
+ * 控制周期。
  */
 #include "fake_board.h"
 
@@ -256,22 +258,21 @@ bool ConfigFlash_Program(void*, unsigned page, size_t offset,
 }
 void CrashRecord_GetSnapshot(CrashSnapshot* out) { *out = {}; }
 void CrashRecord_ClearSaved(void) {}
-void Console_Init(void) {}
-void Console_Poll(void) {}
-std::uint32_t Console_RxErrors(void) { return 0; }
 }
 
 int main(int argc, char** argv) {
   if (argc < 2) {
     return 2;
   }
-  fake_board_fd = std::atoi(argv[1]);
+  const int fd = std::atoi(argv[1]);
+  const bool serial = argc > 2 && std::strcmp(argv[2], "serial") == 0;
+  fake_board_fd = serial ? -1 : fd;
   for (auto& page : flash_pages) {
     page.fill(0xff);
   }
   Axis_Init();
   phasechord::axis_app::config = motorConfig();
-  if (argc > 2) {
+  if (argc > 2 && !serial) {
     phasechord::axis_app::config.can_node_id =
         static_cast<std::uint32_t>(std::atoi(argv[2]));
   }
@@ -287,7 +288,7 @@ int main(int argc, char** argv) {
         std::chrono::duration<double>(board.snapshot.pwm_dt));
     const auto now = Clock::now();
     if (now < next) {
-      pollfd entry{fake_board_fd, POLLIN, 0};
+      pollfd entry{fd, POLLIN, 0};
       const timespec wait{0, 100'000};
       ::ppoll(&entry, 1, &wait, nullptr);
       if (entry.revents & (POLLHUP | POLLERR)) {
@@ -300,6 +301,9 @@ int main(int argc, char** argv) {
     }
     next += period;
     board.step();
+    if (serial) {
+      FakeBoard_PumpSerial(fd);
+    }
     Axis_Poll();
   }
 }

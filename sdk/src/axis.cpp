@@ -10,6 +10,7 @@
 #include "communication/can_protocol.h"
 #include "names.hpp"
 #include "reply_json.hpp"
+#include "text.hpp"
 
 namespace phasechord::sdk_core {
 namespace {
@@ -32,33 +33,6 @@ void assign(std::array<char, N>& out, std::string_view text) noexcept {
   std::ranges::copy(text.substr(0, size), out.data());
   out[size] = '\0';
 }
-
-// 拼接短文本。不用 std::format，它会把 locale 等运行库一并静态链入成品。
-// 超出容量的部分被截掉，得到的命令仍长于固件上限，由 exchange() 拒绝。
-class Text {
- public:
-  template <class... Parts>
-  explicit Text(const Parts&... parts) noexcept {
-    (append(parts), ...);
-  }
-  operator std::string_view() const noexcept { return {text_.data(), size_}; }
-
- private:
-  void append(std::string_view part) noexcept {
-    const auto count = std::min(part.size(), text_.size() - size_);
-    std::ranges::copy(part.substr(0, count), text_.data() + size_);
-    size_ += count;
-  }
-  void append(float value) noexcept {
-    std::array<char, 32> digits;
-    const auto end =
-        std::to_chars(digits.data(), digits.data() + digits.size(), value).ptr;
-    append(std::string_view(digits.data(), end));
-  }
-
-  std::array<char, 256> text_;
-  std::size_t size_ = 0;
-};
 
 }  // namespace
 
@@ -167,6 +141,10 @@ phasechord_status Axis::connect() noexcept {
   if (engaged_) {
     reply_[0] = '\0';
     return fail(PHASECHORD_BUSY, "axis is running");
+  }
+  error_[0] = reply_[0] = '\0';
+  if (const auto status = synchronize(); status != PHASECHORD_OK) {
+    return status;
   }
   if (const auto status = exchange("info"); status != PHASECHORD_OK) {
     return status;

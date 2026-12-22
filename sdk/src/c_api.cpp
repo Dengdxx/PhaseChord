@@ -12,10 +12,12 @@
 #include "communication/can_protocol.h"
 #include "names.hpp"
 #include "phasechord/sdk.h"
+#include "serial.hpp"
 
 using phasechord::sdk_core::Axis;
 using phasechord::sdk_core::Bus;
 using phasechord::sdk_core::CanBus;
+using phasechord::sdk_core::SerialBus;
 
 namespace {
 
@@ -30,8 +32,22 @@ Axis* core(phasechord_axis* axis) { return reinterpret_cast<Axis*>(axis); }
 const Axis* core(const phasechord_axis* axis) {
   return reinterpret_cast<const Axis*>(axis);
 }
-phasechord_bus* handle(Bus* bus) {
-  return reinterpret_cast<phasechord_bus*>(bus);
+
+// 打开描述符并交给总线对象，返回 0 或 errno。
+template <class T>
+int openBus(const char* name, phasechord_bus** out) {
+  const auto fd = T::open(name);
+  if (!fd) {
+    return fd.error();
+  }
+  // 库以 -fno-exceptions 编译，普通 new 失败会直接终止调用方的进程。
+  auto* bus = new (std::nothrow) T(*fd);
+  if (!bus) {
+    ::close(*fd);
+    return ENOMEM;
+  }
+  *out = reinterpret_cast<phasechord_bus*>(static_cast<Bus*>(bus));
+  return 0;
 }
 
 }  // namespace
@@ -39,18 +55,11 @@ phasechord_bus* handle(Bus* bus) {
 extern "C" {
 
 int phasechord_bus_open(const char* interface_name, phasechord_bus** out) {
-  const auto fd = CanBus::open(interface_name);
-  if (!fd) {
-    return fd.error();
-  }
-  // 库以 -fno-exceptions 编译，普通 new 失败会直接终止调用方的进程。
-  auto* bus = new (std::nothrow) CanBus(*fd);
-  if (!bus) {
-    ::close(*fd);
-    return ENOMEM;
-  }
-  *out = handle(bus);
-  return 0;
+  return openBus<CanBus>(interface_name, out);
+}
+
+int phasechord_serial_open(const char* path, phasechord_bus** out) {
+  return openBus<SerialBus>(path, out);
 }
 
 void phasechord_bus_close(phasechord_bus* bus) { delete core(bus); }

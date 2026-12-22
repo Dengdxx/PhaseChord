@@ -1,6 +1,6 @@
 /** @file sdk.h
- *  @brief 经 SocketCAN（CAN FD）控制 PhaseChord 驱动板的 C 接口，也是动态库唯一
- *  导出的 ABI。C++ 用户使用同目录的 sdk.hpp。
+ *  @brief 经 SocketCAN（CAN FD）或串口控制 PhaseChord 驱动板的 C
+ * 接口，也是动态库 唯一导出的 ABI。C++ 用户使用同目录的 sdk.hpp。
  *
  *  约定：
  *  - 单位一律为 SI：rad、rad/s、N·m、A，时间为纳秒。只有配置键沿用固件单位。
@@ -8,6 +8,17 @@
  *  - 库不创建线程、不加锁。同一 bus 及其上所有 axis 的调用须来自同一线程，
  *    phasechord_axis_emergency_stop() 除外。
  *  - 指针参数均不可为 NULL。
+ *
+ *  串口：phasechord_serial_open() 得到的 bus 与 CAN 的用法相同，区别如下。
+ *  - 一个串口接一块板，node_id 固定为 0，且只能由一个程序使用。
+ *  - 实时调用写出一行文本即返回。未收到回执的命令达到 4 条时返回
+ *    PHASECHORD_BUSY；回执丢失后重新对齐期间，心跳以外的实时调用也返回
+ *    PHASECHORD_BUSY。两种情况都须持续调用 phasechord_bus_poll()。
+ *  - 只有阻抗设定和 phasechord_axis_request_feedback() 的回执带状态、故障和测量
+ *    值。电流、位置模式的其他回执只有成败，须定期调用
+ *    phasechord_axis_request_feedback() 才能更新这些反馈。
+ *  - 文本命令没有校验和。
+ *  - 拔出后须销毁轴和总线，重新打开。
  *
  *  安全：固件在 command_timeout_ms 内收不到受理的设定值就立即关桥，电流不缓降，
  *  轴自由滑行，带重力负载的轴会下落。库不发后台心跳，也不自动清故障或重启。
@@ -106,21 +117,24 @@ typedef struct phasechord_feedback {
 /* 打开已配置好比特率并 up 的接口，例如 "can0"。成功返回 0 并写入 *out；
  * 失败返回 errno，接口不支持 CAN FD 时为 EPROTONOSUPPORT，此时不改 *out。 */
 int phasechord_bus_open(const char* interface_name, phasechord_bus** out);
+/* 以 921600 8N1 打开驱动板的串口，例如 "/dev/ttyUSB0"。成功返回 0 并写入 *out；
+ * 失败返回 errno，path 不是终端设备时为 ENOTTY，此时不改 *out。 */
+int phasechord_serial_open(const char* path, phasechord_bus** out);
 /* 须先销毁其上的所有 axis。 */
 void phasechord_bus_close(phasechord_bus* bus);
 /* 供 epoll 等待的描述符，可读时调用 phasechord_bus_poll()。仍由 bus 关闭。 */
 int phasechord_bus_fd(const phasechord_bus* bus);
 /* 收完已到达的帧并更新各轴反馈。timeout_ns 大于 0 时先等待，有帧到达或被信号
  * 打断即返回，期满仍没有帧返回 PHASECHORD_TIMEOUT；否则立即返回。
- * Bus-Off 恢复之前一直返回 PHASECHORD_LINK_DOWN。 */
+ * Bus-Off 恢复之前，或串口断开之后，一直返回 PHASECHORD_LINK_DOWN。 */
 phasechord_status phasechord_bus_poll(phasechord_bus* bus, int64_t timeout_ns);
 
-/* 创建节点 node_id（1 到 127）的轴，不与板子通信。成功返回 0 并写入 *out；
- * 节点号越界返回 EINVAL，同一 bus 上已有该节点返回 EEXIST，内存不足返回
- * ENOMEM。 */
+/* 创建节点 node_id 的轴，不与板子通信：CAN 总线上为 1 到 127，串口总线上为 0。
+ * 成功返回 0 并写入 *out；节点号越界返回 EINVAL，同一 bus 上已有该节点返回
+ * EEXIST，内存不足返回 ENOMEM。 */
 int phasechord_axis_create(phasechord_bus* bus, uint8_t node_id,
                            phasechord_axis** out);
-/* 仍在运行时尽力发送一帧 stop，不等待结果。正常退出应先调用
+/* 仍在运行时尽力发送一次 stop，不等待结果。正常退出应先调用
  * phasechord_axis_stop()。 */
 void phasechord_axis_destroy(phasechord_axis* axis);
 
@@ -166,8 +180,8 @@ phasechord_status phasechord_axis_stop(phasechord_axis* axis,
 /* 清除锁存的故障，不会启动轴。 */
 phasechord_status phasechord_axis_clear_fault(phasechord_axis* axis);
 
-/* 实时调用：不阻塞、不分配内存、不加锁，每次只做一次 send()。
- * PHASECHORD_OK 只表示帧已交给内核，是否受理看之后反馈的 setpoint_rejected、
+/* 实时调用：不阻塞、不分配内存、不加锁，每次只做一次 send()（串口为 write()）。
+ * PHASECHORD_OK 只表示命令已交给内核，是否受理看之后反馈的 setpoint_rejected、
  * state 和 fault。 */
 
 /* 送出阻抗设定，仅用于阻抗模式，板子每次都回位置、速度和 Iq。含非有限值，或
@@ -193,7 +207,8 @@ phasechord_status phasechord_axis_keep_alive(phasechord_axis* axis);
  * 反馈，运行中调用返回 PHASECHORD_INVALID。 */
 phasechord_status phasechord_axis_request_feedback(phasechord_axis* axis);
 /* 立即关桥并锁存故障，轴自由滑行。可从任意线程或信号处理函数调用，此时 axis 和
- * bus 须仍存在。 */
+ * bus 须仍存在。串口上它不受未回执命令数限制，但排在板子已收到的命令之后处理；
+ * 发送缓冲已满时最多等待约 100 ms。 */
 phasechord_status phasechord_axis_emergency_stop(const phasechord_axis* axis);
 
 /* 读取缓存的反馈，不做系统调用。 */
