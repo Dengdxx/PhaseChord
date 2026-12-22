@@ -37,7 +37,7 @@ Iq  = limited(tau) / Kt
 - 命令回执：串口返回一行 JSON，含受理结果、`state`、`fault` 及当拍 `q`、`omega`、`iq` 与有效性标记 `valid:[q,omega,iq]`；被拒时附带原因字段（`impedance_state`、`impedance_parameter`、`velocity_limit`、`torque_limit`、`soft_travel`）。
 - 解耦高速观测：配合已有 `stream on [Hz]`（最高 500 Hz），串口推流中的状态名正确报告 `"impedance"`，可实现低频按需调参或定时续期保活与高频状态回传分离。
 
-Qt 工作台在 **设备调试 → 电机试转 → 外环 → 阻抗** 子模式下已接入串口（`impedance` + `stream`，默认 200 Hz，支持 1–500 Hz 配置与在线调整）、CAN（`0x100 + node` 与 `0x200 + node` 实机帧）及模拟模式，支持 SI 单位目标、回执状态与边界预检；实际功率级验收仍按[实板验证](hardware-validation.md#阻抗控制)执行。
+Qt 工作台在 **设备调试 → 电机试转 → 外环 → 阻抗** 子模式下已接入串口（`impedance` + `stream`）、CAN 及模拟模式，默认 200 Hz，支持 1–500 Hz 配置与在线调整。CAN 下经管理通道（`0x300 + node` / `0x380 + node`）收发与串口相同的文本命令，以回执作反馈，不发 `0x100 + node` 阻抗帧；急停使用 `0x200 + node`。支持 SI 单位目标、回执状态与边界预检；实际功率级验收仍按[实板验证](hardware-validation.md#阻抗控制)执行。
 
 ## CAN FD 地址与帧定义
 
