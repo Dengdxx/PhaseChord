@@ -49,6 +49,7 @@ namespace {
 using test_support::CollectVisualItems;
 using test_support::FindVisualItem;
 using test_support::SettleEvents;
+using test_support::WaitUntil;
 
 void RequireRecovery(bool value, const char* message) {
   test_support::Require(value, message);
@@ -195,15 +196,20 @@ void CheckDeviceRefresh(WorkbenchApp& workbench, QQuickWindow& window) {
                   "including tone and encoder_refine");
   {
     auto* header = Item(window, u"readinessStatusHeader"_s);
-    QList<QQuickItem*> cells;
-    CollectVisualItems(window.contentItem(), u"readinessStatusCell"_s, cells);
-    const qreal headerX = header->mapToScene(QPointF()).x();
-    bool aligned = cells.size() >= 2;
-    for (auto* cell : cells)
-      aligned =
-          aligned && std::abs(cell->mapToScene(QPointF()).x() - headerX) < 0.5;
+    const auto aligned = [&] {
+      QList<QQuickItem*> cells;
+      CollectVisualItems(window.contentItem(), u"readinessStatusCell"_s, cells);
+      const qreal headerX = header->mapToScene(QPointF()).x();
+      bool result = cells.size() >= 2;
+      for (auto* cell : cells)
+        result =
+            result && std::abs(cell->mapToScene(QPointF()).x() - headerX) < 0.5;
+      return result;
+    };
+    // 弹窗内的就绪表要到下一帧才完成布局。
     RequireRecovery(
-        aligned, "readiness status column aligns with its header in every row");
+        WaitUntil(aligned),
+        "readiness status column aligns with its header in every row");
   }
   {
     QList<QQuickItem*> cells;
@@ -429,7 +435,7 @@ void CheckProxyWorkerEmergencyStop(const QString& root, bool stall = false) {
   {
     QSettings settings(root + "/proxy-settings.ini", QSettings::IniFormat);
     WorkbenchApp workbench(SerialSession::Source::Serial, settings);
-    workbench.selectCustomPort(port);
+    workbench.selectCustomPort({}, port);
     RequireRecovery(workbench.session().open(port),
                     "open GUI serial connection");
     workbench.session().refresh();
