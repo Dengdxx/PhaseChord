@@ -83,6 +83,9 @@ QQuickItem* PopupContent(QQuickWindow& win, const QString& name) {
 void ClickItem(QQuickWindow& win, QQuickItem* item) {
   RequireRecovery(item != nullptr && item->isVisible() && item->isEnabled(),
                   "clickable recovery QML item must be visible and enabled");
+  // 刚显示或换字的控件到下一帧才排版，先出一帧再取坐标，避免点中旧位置上的
+  // 其他按钮。
+  Q_UNUSED(win.grabWindow());
   for (QQuickItem* p = item->parentItem(); p != nullptr; p = p->parentItem()) {
     if (p->inherits("QQuickFlickable")) {
       const double ch = p->property("contentHeight").toDouble();
