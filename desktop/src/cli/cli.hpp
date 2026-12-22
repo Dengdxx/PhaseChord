@@ -249,7 +249,8 @@ Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs,
 // 各方向至少需要两个有效窗口，组内加速度变化须达到阈值。参数、记录或拟合无效时抛异常。
 Row identifyMechanics(const Arguments& args, QStringList labels);
 // 离线汇总 trial cal 或 P5 结果的质量指标、失败原因和多轮重复性。
-// results 为结果目录或其中的 result.json，同目录须有 status.csv；编码器和齿槽标定成功时还须有 tables.csv。
+// results 为结果目录或其中的 result.json，同目录须有 status.csv；
+// 编码器和齿槽标定成功时还须有 tables.csv。
 // 标定失败属于正常输入；文件缺失或损坏、没有标定记录时抛异常。
 Row calibrationQuality(const QStringList& results);
 // 执行 config 子命令：backup 新建备份，diff 离线比较；restore/swap 默认只预览。
