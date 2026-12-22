@@ -205,11 +205,11 @@ cmake --build --preset 'Desktop Release'
 
 取用 `desktop/build/release/phasechord-linux-x86_64.AppImage`，不要单独分发构建目录中的 ELF；`packaging/appimage.sh` 会自动收集并打包依赖的 Qt 共享库、QML 模块和平台/串口总线插件（含 PeakCAN 插件）。
 
-只需要上位机发布产物时，在私有仓库手动运行 GitHub Actions 的 `Release` 工作流，从运行记录下载 Windows EXE 和 Linux AppImage。手动运行不创建 GitHub Release。
+只需要上位机发布产物时，手动运行 GitHub Actions 的 `Release` 工作流，从运行记录下载 Windows EXE 和 Linux AppImage。手动运行不创建 GitHub Release。仓库公开后，运行记录中的产物同样可被他人下载，因此 Windows 构建须先满足下文的 Qt 静态分发条件，否则直接失败。
 
 确认目标提交的 CI 通过后，推送 `desktop/v*` 标签。发布工作流为该提交构建并检查 Windows EXE 和 Linux AppImage，再发布这两个文件。对外分发 Windows 静态版前，维护者必须确认 Qt 静态链接许可及相应义务，按所选许可提供必要材料，并在推送标签前将仓库 Actions 变量 `PHASECHORD_STATIC_QT_DISTRIBUTION_APPROVED` 设为 `true`。推送 `firmware/v*` 标签时，发布工作流不重新构建固件，而是复用目标提交已通过 CI 的 STArmClang 产物（`phasechord-stm32g431` 的 `.bin`/`.elf`/`.map`）；ATfE ARM64 产物仅作 CI 双工具链验证，不随 GitHub Release 分发。[发布工作流](../.github/workflows/release.yml)
 
-推送 `sdk/v*` 标签时，同样复用目标提交 CI 中已通过测试的两个预编译包。标签须与 [`sdk/CMakeLists.txt`](../sdk/CMakeLists.txt) 的版本一致，例如版本 `0.1.0` 对应 `sdk/v0.1.0`，发布新版本前先更新该版本号。仓库尚无许可证，对外分发 SDK 前须先确定许可条款，并核对静态链入的 libc++ 的许可要求。
+推送 `sdk/v*` 标签时，同样复用目标提交 CI 中已通过测试的两个预编译包。标签须与 [`sdk/CMakeLists.txt`](../sdk/CMakeLists.txt) 的版本一致，例如版本 `0.1.0` 对应 `sdk/v0.1.0`，发布新版本前先更新该版本号。仓库是公开的，Release 任何人都能下载。仓库尚无许可证，发布 SDK 前须先确定许可条款，并核对静态链入的 libc++ 的许可要求。
 
 | 标签 | GitHub Release 的附件 |
 | --- | --- |
