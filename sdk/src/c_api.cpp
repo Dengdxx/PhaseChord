@@ -15,150 +15,155 @@
 
 using phasechord::sdk_core::Axis;
 using phasechord::sdk_core::Bus;
-
-struct phasechord_bus final : Bus {
-  using Bus::Bus;
-};
-struct phasechord_axis final : Axis {
-  using Axis::Axis;
-};
+using phasechord::sdk_core::CanBus;
 
 namespace {
+
 constexpr float kTurnsPerRad = static_cast<float>(0.5 / std::numbers::pi);
+
+// sdk.h 的不透明句柄就是内部基类指针。
+Bus* core(phasechord_bus* bus) { return reinterpret_cast<Bus*>(bus); }
+const Bus* core(const phasechord_bus* bus) {
+  return reinterpret_cast<const Bus*>(bus);
 }
+Axis* core(phasechord_axis* axis) { return reinterpret_cast<Axis*>(axis); }
+const Axis* core(const phasechord_axis* axis) {
+  return reinterpret_cast<const Axis*>(axis);
+}
+phasechord_bus* handle(Bus* bus) {
+  return reinterpret_cast<phasechord_bus*>(bus);
+}
+
+}  // namespace
 
 extern "C" {
 
 int phasechord_bus_open(const char* interface_name, phasechord_bus** out) {
-  const auto fd = Bus::open(interface_name);
+  const auto fd = CanBus::open(interface_name);
   if (!fd) {
     return fd.error();
   }
   // 库以 -fno-exceptions 编译，普通 new 失败会直接终止调用方的进程。
-  auto* bus = new (std::nothrow) phasechord_bus(*fd);
+  auto* bus = new (std::nothrow) CanBus(*fd);
   if (!bus) {
     ::close(*fd);
     return ENOMEM;
   }
-  *out = bus;
+  *out = handle(bus);
   return 0;
 }
 
-void phasechord_bus_close(phasechord_bus* bus) { delete bus; }
+void phasechord_bus_close(phasechord_bus* bus) { delete core(bus); }
 
-int phasechord_bus_fd(const phasechord_bus* bus) { return bus->fd(); }
+int phasechord_bus_fd(const phasechord_bus* bus) { return core(bus)->fd(); }
 
 phasechord_status phasechord_bus_poll(phasechord_bus* bus, int64_t timeout_ns) {
-  return bus->poll(std::chrono::nanoseconds(timeout_ns));
+  return core(bus)->poll(std::chrono::nanoseconds(timeout_ns));
 }
 
 int phasechord_axis_create(phasechord_bus* bus, uint8_t node_id,
                            phasechord_axis** out) {
-  auto* axis = new (std::nothrow) phasechord_axis(*bus, node_id);
-  if (!axis) {
-    return ENOMEM;
-  }
-  if (const int error = bus->attach(node_id, *axis)) {
-    delete axis;
+  Axis* axis = nullptr;
+  if (const int error = core(bus)->createAxis(node_id, axis)) {
     return error;
   }
-  *out = axis;
+  *out = reinterpret_cast<phasechord_axis*>(axis);
   return 0;
 }
 
-void phasechord_axis_destroy(phasechord_axis* axis) { delete axis; }
+void phasechord_axis_destroy(phasechord_axis* axis) { delete core(axis); }
 
 const char* phasechord_axis_error(const phasechord_axis* axis) {
-  return axis->error();
+  return core(axis)->error();
 }
 
 const char* phasechord_axis_reply(const phasechord_axis* axis) {
-  return axis->reply();
+  return core(axis)->reply();
 }
 
 phasechord_status phasechord_axis_connect(phasechord_axis* axis) {
-  return axis->connect();
+  return core(axis)->connect();
 }
 
 phasechord_status phasechord_axis_command(phasechord_axis* axis,
                                           const char* line) {
-  return axis->command(line);
+  return core(axis)->command(line);
 }
 
 phasechord_status phasechord_axis_get_parameter(phasechord_axis* axis,
                                                 const char* key,
                                                 double* value) {
-  return axis->getParameter(key, *value);
+  return core(axis)->getParameter(key, *value);
 }
 
 phasechord_status phasechord_axis_set_parameter(phasechord_axis* axis,
                                                 const char* key, double value) {
-  return axis->setParameter(key, value);
+  return core(axis)->setParameter(key, value);
 }
 
 phasechord_status phasechord_axis_save(phasechord_axis* axis) {
-  return axis->command("save");
+  return core(axis)->command("save");
 }
 
 phasechord_status phasechord_axis_set_reference(phasechord_axis* axis,
                                                 double position_rad) {
-  return axis->setReference(position_rad);
+  return core(axis)->setReference(position_rad);
 }
 
 phasechord_status phasechord_axis_start(phasechord_axis* axis,
                                         phasechord_mode mode) {
-  return axis->start(mode);
+  return core(axis)->start(mode);
 }
 
 phasechord_status phasechord_axis_stop(phasechord_axis* axis,
                                        int64_t timeout_ns) {
-  return axis->stop(std::chrono::nanoseconds(timeout_ns));
+  return core(axis)->stop(std::chrono::nanoseconds(timeout_ns));
 }
 
 phasechord_status phasechord_axis_clear_fault(phasechord_axis* axis) {
-  return axis->command("clear");
+  return core(axis)->command("clear");
 }
 
 phasechord_status phasechord_axis_set_impedance(
     phasechord_axis* axis, const phasechord_impedance_target* target) {
-  return axis->setImpedance(*target);
+  return core(axis)->setImpedance(*target);
 }
 
 phasechord_status phasechord_axis_set_current(phasechord_axis* axis,
                                               float iq_a) {
-  return axis->sendOpcode(CAN_IQ, iq_a);
+  return core(axis)->sendOpcode(CAN_IQ, iq_a);
 }
 
 phasechord_status phasechord_axis_set_velocity(phasechord_axis* axis,
                                                float velocity_rad_s) {
-  return axis->sendOpcode(CAN_VELOCITY, velocity_rad_s * kTurnsPerRad);
+  return core(axis)->sendOpcode(CAN_VELOCITY, velocity_rad_s * kTurnsPerRad);
 }
 
 phasechord_status phasechord_axis_move_by(phasechord_axis* axis,
                                           float delta_rad) {
-  return axis->sendOpcode(CAN_MOVE, delta_rad * kTurnsPerRad);
+  return core(axis)->sendOpcode(CAN_MOVE, delta_rad * kTurnsPerRad);
 }
 
 phasechord_status phasechord_axis_set_torque_feedforward(phasechord_axis* axis,
                                                          float torque_nm) {
-  return axis->sendOpcode(CAN_TORQUE_FF, torque_nm);
+  return core(axis)->sendOpcode(CAN_TORQUE_FF, torque_nm);
 }
 
 phasechord_status phasechord_axis_keep_alive(phasechord_axis* axis) {
-  return axis->keepAlive();
+  return core(axis)->keepAlive();
 }
 
 phasechord_status phasechord_axis_request_feedback(phasechord_axis* axis) {
-  return axis->requestFeedback();
+  return core(axis)->requestFeedback();
 }
 
 phasechord_status phasechord_axis_emergency_stop(const phasechord_axis* axis) {
-  return axis->emergencyStop();
+  return core(axis)->emergencyStop();
 }
 
 void phasechord_axis_get_feedback(const phasechord_axis* axis,
                                   phasechord_feedback* out) {
-  *out = axis->feedback();
+  *out = core(axis)->feedback();
 }
 
 const char* phasechord_status_name(phasechord_status status) {

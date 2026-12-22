@@ -13,8 +13,9 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <new>
 
-#include "axis.hpp"
+#include "can_axis.hpp"
 #include "communication/can_impedance.h"
 #include "communication/can_protocol.h"
 
@@ -62,7 +63,7 @@ int configure(int fd, const char* interface_name) noexcept {
 
 }  // namespace
 
-std::expected<int, int> Bus::open(const char* interface_name) noexcept {
+std::expected<int, int> CanBus::open(const char* interface_name) noexcept {
   const int fd =
       ::socket(PF_CAN, SOCK_RAW | SOCK_NONBLOCK | SOCK_CLOEXEC, CAN_RAW);
   if (fd < 0) {
@@ -75,7 +76,20 @@ std::expected<int, int> Bus::open(const char* interface_name) noexcept {
   return fd;
 }
 
-Bus::Bus(int fd) noexcept : fd_(fd) {
+Bus::~Bus() { ::close(fd_); }
+
+bool Bus::wait(std::chrono::nanoseconds timeout) const noexcept {
+  if (timeout.count() <= 0) {
+    return true;
+  }
+  const auto seconds = std::chrono::floor<std::chrono::seconds>(timeout);
+  const timespec limit{static_cast<time_t>(seconds.count()),
+                       static_cast<long>((timeout - seconds).count())};
+  pollfd entry{fd_, POLLIN, 0};
+  return ::ppoll(&entry, 1, &limit, nullptr) != 0;
+}
+
+CanBus::CanBus(int fd) noexcept : Bus(fd) {
   for (std::size_t i = 0; i < kBatch; ++i) {
     buffers_[i] = {&frames_[i], sizeof(frames_[i])};
     messages_[i].msg_hdr.msg_iov = &buffers_[i];
@@ -83,9 +97,21 @@ Bus::Bus(int fd) noexcept : fd_(fd) {
   }
 }
 
-Bus::~Bus() { ::close(fd_); }
+int CanBus::createAxis(std::uint8_t node, Axis*& out) noexcept {
+  // 库以 -fno-exceptions 编译，普通 new 失败会直接终止调用方的进程。
+  auto* axis = new (std::nothrow) CanAxis(*this, node);
+  if (!axis) {
+    return ENOMEM;
+  }
+  if (const int error = attach(node, *axis)) {
+    delete axis;
+    return error;
+  }
+  out = axis;
+  return 0;
+}
 
-int Bus::attach(std::uint8_t node, Axis& axis) noexcept {
+int CanBus::attach(std::uint8_t node, CanAxis& axis) noexcept {
   if (node < 1 || node >= axes_.size()) {
     return EINVAL;
   }
@@ -115,11 +141,11 @@ int Bus::attach(std::uint8_t node, Axis& axis) noexcept {
   return 0;
 }
 
-void Bus::detach(const Axis& axis) noexcept {
+void CanBus::detach(const CanAxis& axis) noexcept {
   std::ranges::replace(axes_, &axis, nullptr);
 }
 
-phasechord_status Bus::send(const canfd_frame& frame) const noexcept {
+phasechord_status CanBus::send(const canfd_frame& frame) const noexcept {
   // 急停可能在信号处理函数里发送，须保留被打断代码的 errno。
   const int saved_errno = errno;
   const bool sent =
@@ -129,15 +155,9 @@ phasechord_status Bus::send(const canfd_frame& frame) const noexcept {
   return status;
 }
 
-phasechord_status Bus::poll(std::chrono::nanoseconds timeout) noexcept {
-  if (timeout.count() > 0) {
-    const auto seconds = std::chrono::floor<std::chrono::seconds>(timeout);
-    const timespec wait{static_cast<time_t>(seconds.count()),
-                        static_cast<long>((timeout - seconds).count())};
-    pollfd entry{fd_, POLLIN, 0};
-    if (::ppoll(&entry, 1, &wait, nullptr) == 0) {
-      return bus_off_ ? PHASECHORD_LINK_DOWN : PHASECHORD_TIMEOUT;
-    }
+phasechord_status CanBus::poll(std::chrono::nanoseconds timeout) noexcept {
+  if (!wait(timeout)) {
+    return bus_off_ ? PHASECHORD_LINK_DOWN : PHASECHORD_TIMEOUT;
   }
   for (;;) {
     const int count =
@@ -155,8 +175,8 @@ phasechord_status Bus::poll(std::chrono::nanoseconds timeout) noexcept {
   }
 }
 
-void Bus::dispatch(const canfd_frame& frame, std::size_t size,
-                   Clock::time_point now) noexcept {
+void CanBus::dispatch(const canfd_frame& frame, std::size_t size,
+                      Clock::time_point now) noexcept {
   if (frame.can_id & CAN_ERR_FLAG) {
     // 套接字只订阅了 Bus-Off 与重启两类错误帧。
     bus_off_ = (frame.can_id & CAN_ERR_BUSOFF) != 0;
@@ -166,7 +186,7 @@ void Bus::dispatch(const canfd_frame& frame, std::size_t size,
     return;  // 驱动板在 CAN FD 模式下不发经典帧。
   }
   bus_off_ = false;
-  if (Axis* axis = axes_[frame.can_id & 0x7f]) {
+  if (CanAxis* axis = axes_[frame.can_id & 0x7f]) {
     axis->onFrame(frame.can_id & 0x780, {frame.data, frame.len}, now);
   }
 }

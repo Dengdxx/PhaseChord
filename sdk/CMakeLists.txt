@@ -19,6 +19,7 @@ add_library(phasechord_sdk SHARED
   src/axis.cpp
   src/bus.cpp
   src/c_api.cpp
+  src/can_axis.cpp
   # 与固件共用同一份线协议实现，不复制。
   "${firmware_src}/communication/can_impedance.c"
   "${firmware_src}/communication/isotp.c")
