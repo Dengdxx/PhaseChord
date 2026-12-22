@@ -78,6 +78,7 @@ extern const phasechord::ConfigFlashIo flash;
 
 Observation Observe();
 bool ApplyConfig(bool invalidate_transfer = true);
+bool ApplyMechanics();
 bool ConfigTransferReady();
 bool ApplyTransferredConfig();
 G431_RequestSnapshot GetRequestSample();

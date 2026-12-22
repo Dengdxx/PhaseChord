@@ -1504,6 +1504,77 @@ void TestCascadeMotionPreparation() {
         "combined velocity commands may still equal the hard trip threshold");
 }
 
+void TestMechanicsUpdatePreservesReference() {
+  auto config = MotorConfig();
+  // 速度参考须在 50 ms 内完成换向，否则测不到反向摩擦。
+  config.trajectory_accel_turns_s2 = 200.0f;
+  auto updated = config;
+  updated.inertia_kg_m2 = 1.0e-3f;
+  updated.friction_positive_nm = 0.05f;
+  updated.friction_negative_nm = 0.08f;
+  updated.friction_blend_turns_s = 0.5f;
+  updated.viscous_nm_s_per_turn = 0.02f;
+
+  AxisFixture f(config);
+  Check(f.Request(AxisRequestKind::kSetPositionReference, 0.25f),
+        "establish a reference before updating mechanics");
+  // 空闲时外力转动 2.5 圈，确认保留的是多圈估计而非单圈角度。
+  for (unsigned i = 0; i < 2500; ++i) {
+    f.sample.encoder_raw = static_cast<std::uint16_t>(
+        std::lround(0.001f * (i + 1) * kCounts) % kCounts);
+    f.Step();
+  }
+  Near(f.axis.status().referenced_position_turns, 2.75f, 1e-4f,
+       "idle rotation accumulates whole turns");
+  const float position = f.axis.status().referenced_position_turns;
+  Check(f.axis.UpdateMechanics(updated), "update mechanics while idle");
+  f.Step();
+  Check(f.axis.status().position_reference_valid &&
+            f.axis.status().referenced_position_turns == position &&
+            f.axis.status().continuity_losses == 0,
+        "mechanics update keeps the multi-turn reference");
+
+  // 与整份重配的控制器逐拍对照，两个方向都须使用同一组新参数。
+  AxisFixture reference(updated, 0, f.sample.encoder_raw);
+  AxisFixture previous(config, 0, f.sample.encoder_raw);
+  for (auto* fixture : {&f, &reference, &previous}) {
+    Check(fixture->Request(AxisRequestKind::kStartPosition),
+          "start position mode after a mechanics update");
+    fixture->Enable();
+  }
+  bool differs = false;
+  for (const float speed : {2.0f, -2.0f}) {
+    for (auto* fixture : {&f, &reference, &previous}) {
+      Check(fixture->Request(AxisRequestKind::kVelocity, speed),
+            "command velocity");
+    }
+    for (unsigned i = 0; i < 1000; ++i) {
+      f.Run(1);
+      reference.Run(1);
+      previous.Run(1);
+      const float iq = f.axis.status().current.iq_target_a;
+      Near(iq, reference.axis.status().current.iq_target_a, 1e-4f,
+           "mechanics update matches a full reconfiguration");
+      differs |=
+          std::abs(iq - previous.axis.status().current.iq_target_a) > 0.05f;
+    }
+    Near(f.axis.status().reference_velocity_turns_s, speed, 1e-4f,
+         "velocity reference settles in each direction");
+  }
+  Check(differs, "updated mechanics change the feedforward current");
+  Check(!f.axis.UpdateMechanics(config),
+        "active control rejects a mechanics update");
+
+  Check(f.Request(AxisRequestKind::kEmergencyStop) && Off(f.Step()) &&
+            !f.axis.UpdateMechanics(config),
+        "latched fault rejects a mechanics update");
+  f.sample.pwm_enabled = false;
+  f.Step();
+  Check(f.Request(AxisRequestKind::kClear) && f.axis.Configure(updated) &&
+            !f.axis.status().position_reference_valid,
+        "full reconfiguration still invalidates the reference");
+}
+
 void TestCascadeVelocityFollowingAcrossCommands() {
   auto config = CascadeConfig();
   config.velocity_limit_turns_s = 10.0f;
@@ -4957,6 +5028,7 @@ int main() {
   TestElectricalCalibrationHardOverspeed();
   TestCascadeSpeedAndPositionCommands();
   TestCascadeMotionPreparation();
+  TestMechanicsUpdatePreservesReference();
   TestCascadeVelocityFollowingAcrossCommands();
   TestCascadeFollowingTimersResetIndependently();
   TestCascadeVelocityHandoffStartsFromAppliedReference();

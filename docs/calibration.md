@@ -96,6 +96,41 @@ phasechord.exe --cli identify-motor --port COM5 --power --apply --vel-bw-hz 28.5
 - **速度环初值与防覆盖**：未指定 `--vel-bw-hz` 时，上位机按 `clamp(min(current_bandwidth_hz / 7, pll_filter_hz / 10), 10, 35) Hz`（`0.5 Hz` 取整）自动推荐目标带宽，并按积分转角 `fv / 5` 推导初值；GUI 步骤 5 仅在板上 `velocity_kp == 0` 时默认勾选「同步写入速度环初值」，避免重跑覆盖已调参数。
 - **使用边界**：步骤 3 须刚性锁轴；步骤 5 须空载且无恒定重力偏载（外载会混入摩擦截距）；两者均不自动写 Flash，母线无 ADC 采样时须在标定前对齐实测 `bus_voltage_v`。[在线辨识实现](../desktop/src/commissioning/parameter_identification.cpp)、[辨识单元测试](../desktop/tests/commissioning/parameter_identification_test.cpp)
 
+## 带载标定（identify-load）
+
+装上负载后，用 `identify-load` 重新测量折算到电机轴的转动惯量 `J`、粘滞系数 `B` 和正反向摩擦，供位置模式的模型前馈使用。先完成 `identify-motor`（`Kt` 直接取自板上配置），并调好位置环，使负载能平稳往复。命令只支持直连串口。
+
+上位机以当前位置为起点，在位置模式下依次执行两个频率的正弦往复，每个频率 8.25 个周期，期间关闭模型前馈。每段结束后回到起点，全部完成并停机后才拟合。
+
+```powershell
+# 只查看参数，不连接设备
+phasechord.exe --cli identify-load --amplitude-turns 0.1 --dry-run
+
+# 只评估：输出 JSON 并归档，不改 RAM
+phasechord.exe --cli identify-load --port COM5 --power --amplitude-turns 0.1 --out build/bench/load-eval
+
+# 拟合成功后写入 RAM 并逐项读回
+phasechord.exe --cli identify-load --port COM5 --power --apply --amplitude-turns 0.1 --out build/bench/load-apply
+```
+
+| 选项 | 含义 |
+| --- | --- |
+| `--amplitude-turns` | 相对起点的往复幅值，单位为电机轴圈，必填。 |
+| `--low-hz`、`--high-hz` | 两个激励频率，默认 1 Hz 和 2 Hz，范围 0.2–5 Hz。高频须至少为低频的 1.5 倍，否则与转角成正比的外力矩会混入惯量。 |
+
+**运行前准备**
+
+1. 需要软行程时，先[建立机械参考](bringup.md#使用运动限位)，再把负载移到行程中部。起点两侧各需留出幅值的 1.25 倍；余量不足时命令在使能输出前拒绝。
+2. 峰值速度 `2π × 高频 × 幅值` 须低于 `trajectory_velocity_turns_s`（单外环时为 `velocity_limit_turns_s`）。
+3. 配平重力，撤去外部 `torque_ff`。恒定外力矩会混入正反向摩擦；超过摩擦时拟合得到负摩擦，命令报错且不写入。
+4. 受重力的轴停机后会下坠。命令正常结束、出错或取消都会关桥，全程须扶持负载或装好限位。
+
+**停机条件**：故障、退出位置模式、偏离起点超过幅值的 1.25 倍、连续限幅超过 20 ms、遥测中断超过 250 ms，或 5 s 内未停稳、未回到起点。命令先按 `stop_ramp_a_s` 受控停机，不能确认停机时再急停；`Ctrl+C` 直接急停。这些情况都不写入参数。串口断开后命令无法送达，由板上看门狗停机。
+
+**查看结果**：`--out` 目录中的 `result.json` 在 `metrics` 下记录四个参数、残差 `torque_rms_nm` 和正反向有效窗口数，`trace.csv` 保存激励波形，可在工作台 **波形分析** 页打开。`B` 在低速时占总力矩的比例很小，相对误差会偏大，按 `B × 峰值速度` 折算的力矩误差判断。
+
+`--apply` 不清除已建立的机械参考。逐项写入中途失败时，先前写入的参数保留在 RAM 中，重新运行或重启即可恢复一致。复核跟随误差后，按下一节保存到 Flash。[流程实现](../desktop/src/cli/load_identification.cpp)、[仿真回归](../desktop/tests/cli/load_identification_test.cpp)
+
 ## 复核并保存结果
 
 ![单项校准终止后，只有 kComplete 的结果会在关桥回 IDLE 后由前台应用到 RAM；取消或失败不发布新结果，实板复核通过后才人工 save 到 Flash，并在重启后读回](artifacts/op-calibration-result-boundary.drawio.svg)

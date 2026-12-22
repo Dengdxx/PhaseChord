@@ -95,6 +95,7 @@ add_library(bench_cli STATIC
     src/cli/cli.cpp src/cli/cli_commands.hpp src/cli/cli_commands.cpp
     src/cli/data.cpp src/cli/mechanics.cpp
     src/cli/config.cpp src/cli/experiment.cpp src/cli/stages.cpp src/cli/can_link.cpp
+    src/cli/load_identification.cpp
     src/audio/audio_processor.hpp src/audio/audio_processor.cpp
     src/device/can_transport.hpp src/device/can_transport.cpp
     src/device/can_isotp.hpp src/device/can_isotp.cpp
@@ -403,6 +404,36 @@ if(BUILD_TESTING)
     add_executable(cli_regression_test tests/cli/cli_regression_test.cpp)
     target_link_libraries(cli_regression_test PRIVATE bench_cli)
     add_test(NAME cli_regressions COMMAND cli_regression_test)
+    # 固件轴控制器使用 GNU 属性，MSVC 无法编译。
+    if(NOT MSVC)
+        enable_language(C)
+        set(axis_sources
+            "${mcu_source_dir}/motor/axis_controller.cpp"
+            "${mcu_source_dir}/motor/axis_controller_audio.cpp"
+            "${mcu_source_dir}/motor/axis_controller_calibration.cpp"
+            "${mcu_source_dir}/motor/axis_controller_request.cpp"
+            "${mcu_source_dir}/motor/position_estimator.cpp"
+            "${mcu_source_dir}/motor/servo.cpp"
+            "${mcu_source_dir}/motor/calibration.cpp"
+            "${mcu_source_dir}/motor/calibration_cogging.cpp"
+            "${mcu_source_dir}/motor/calibration_refine.cpp"
+            "${mcu_source_dir}/board/control_profile.c"
+            "${mcu_source_dir}/communication/command.c")
+        add_executable(load_identification_test
+            tests/cli/load_identification_test.cpp ${axis_sources})
+        # 与固件构建的默认选项一致。
+        target_compile_definitions(load_identification_test PRIVATE
+            PHASECHORD_AUDIO=1
+            PHASECHORD_ENCODER_ASYNC=1
+            PHASECHORD_PWM_LATCH_NEXT_PEAK=1
+            PHASECHORD_CONTROL_PROFILE=0
+            PHASECHORD_CONTROL_HISTORY=0
+            PHASECHORD_DEFER_POSITION_OUTER=1
+            PHASECHORD_CACHE_MODULATION=1
+            PHASECHORD_CORDIC_PRECISION_CYCLES=6)
+        target_link_libraries(load_identification_test PRIVATE bench_cli mcu_config)
+        add_test(NAME load_identification COMMAND load_identification_test)
+    endif()
     add_executable(can_isotp_test tests/device/can_isotp_test.cpp)
     target_link_libraries(can_isotp_test PRIVATE bench_cli device_session mcu_config)
     add_test(NAME can_isotp COMMAND can_isotp_test)

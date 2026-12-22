@@ -46,7 +46,8 @@ class CanLink {
   int node_ = 0;
 };
 
-// 一次台架运行（P0–P6、trial 或 capture）的状态与记录；port 归调用方所有。
+// 一次台架运行（P0–P6、trial、capture 或 identify-load）的状态与记录；port
+// 归调用方所有。
 // settings 取 profile 中与 stage 同名的小写键；powered 表示本轮可能已使能输出，供 abort() 判断。
 // nextPing 是以本地起点计的下次 UART 心跳时刻，负值表示停发；watchdog、canTimeout 均以秒计。
 struct Experiment {
@@ -130,6 +131,14 @@ void runStage(Experiment& b);
 // 批次不会在此入口自动续跑。调用方须准备传输和台架，并负责异常后的中止。
 // 未就绪时抛出含固件原因与操作提示的异常。
 void runTrial(Experiment& b);
+/** 执行带载机械参数辨识，停机后拟合并写入 metrics；settings.apply
+ *  为真时再写入 RAM。
+ *  调用前须已确认关桥 IDLE、记录 info，且使用直连串口。
+ *  预检、激励、拟合或写入失败时抛异常。激励失败会先尝试受控停机，
+ *  未确认停机时 powered 保持为真，由调用方急停。
+ *  逐项写入中途失败时，此前的参数不回滚。
+ */
+void runLoadIdentification(Experiment& b);
 // 由一次电流阶跃录波计算 10% 至 90%
 // 上升时间、进入容差带的时间（秒）和超调（A）。 无样本时各指标返回 null。否则
 // rows 须按采样顺序提供 tick 和 Iq（A），hz 须为正， target

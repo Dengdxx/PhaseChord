@@ -33,7 +33,7 @@
 先按上文查询设备，确认轴处于 IDLE。可通过工作台的 `--cli command` 发送 `set`、`reference`、`motion` 和 `ready position`。[查询设备状态](#查询设备状态)、[串口命令参考](protocol.md#串口命令)
 
 1. 根据台架测量设置速度、轨迹和软行程，给机构留出实际停机距离。惯性、外载及已有的相电流可能让机构越过软端点。逐项设置时，先写硬超速值 `velocity_limit_turns_s`，再写软速度和轨迹参数。从默认值录入完全为正的行程区间时先写 `soft_max_turns`，录入完全为负的区间时先写 `soft_min_turns`，以保持暂时生效的区间有效。[参数键与单位](config-format.md#标量顺序与单位)
-2. 将关桥的轴置于用独立测量确认的位置，发送 `reference <圈数>`。用 `motion` 检查 `reference_valid` 为 `1`，并核对 `referenced_position_turns`。上电、保存 Flash、重新配置或编码器连续性中断后，须在下次启动前重建参考。
+2. 将关桥的轴置于用独立测量确认的位置，发送 `reference <圈数>`。用 `motion` 检查 `reference_valid` 为 `1`，并核对 `referenced_position_turns`。上电、保存 Flash、重新配置或编码器连续性中断后，须在下次启动前重建参考；用 `set` 单独写入惯量、摩擦或粘滞前馈参数除外。
 3. 确认 `ready position` 返回 `"ready": true` 后，按位置试验流程启动并检查正反向运动。启用跟随误差检查后，故障码 `10` 表示实测位置或速度持续偏离规划参考。排查时同时读取 `motion` 和 `status`。[位置与速度试验](hardware-validation.md#p4-位置与速度)
 
 启用软行程后，电流模式也需要有效的机械参考。若台架任务需要直接 PWM 或带电校准，须先取消软行程配置。[运动参考和限流](architecture.md#运动参考和限流)

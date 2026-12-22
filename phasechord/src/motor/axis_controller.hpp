@@ -199,6 +199,11 @@ class AxisController {
   // 状态或配置不合法时拒绝重配；估计器无法装载时控制器不可启动。两种情况均返回
   // false。
   bool Configure(const AxisConfig& config);
+  // 只更新惯量、摩擦和粘滞前馈，下次启动时生效；保留位置估计和机械参考。
+  // config 须已通过 ConfigValid，其余字段忽略。空闲时 Step
+  // 不读取这些参数，因此固件前台无需持锁或暂停采集。非空闲时返回
+  // false，不改状态。
+  bool UpdateMechanics(const AxisConfig& config);
   // 应用一条命令。sample 应为最新一拍快照；若采样已超期，调用方须标记
   // running=false。value 始终须有限。
   // 调用方负责执行急停或立即关桥类请求的关桥动作。拒绝时返回 false；
