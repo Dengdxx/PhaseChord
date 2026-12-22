@@ -1,0 +1,4 @@
+PHASECHORD_SDK_0 {
+  global: phasechord_*;
+  local: *;
+};
