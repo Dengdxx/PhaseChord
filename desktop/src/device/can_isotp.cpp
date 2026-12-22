@@ -78,8 +78,10 @@ QJsonObject exchangeCanIsoTp(CanMux& mux, int node, const QString& command,
 
   QElapsedTimer clock;
   clock.start();
-  const std::uint32_t cmdId = static_cast<std::uint32_t>(0x300 + node);
-  const std::uint32_t replyId = static_cast<std::uint32_t>(0x380 + node);
+  const std::uint32_t cmdId =
+      static_cast<std::uint32_t>(CAN_MGMT_COMMAND_ID_BASE + node);
+  const std::uint32_t replyId =
+      static_cast<std::uint32_t>(CAN_MGMT_REPLY_ID_BASE + node);
 
   while (clock.elapsed() < timeout) {
     if (checkInterrupt) {
@@ -152,9 +154,9 @@ bool sendCanEmergencyStop(CanMux& mux, int node) {
   if (!mux.transport().isOpen() || node < 1 || node > 127) {
     return false;
   }
-  QByteArray payload(8, '\0');
-  payload[0] = static_cast<char>(CAN_ESTOP);
-  const auto id = static_cast<std::uint32_t>(0x200 + node);
+  QByteArray payload(CAN_COMMAND_SIZE, '\0');
+  Can_Encode(CAN_ESTOP, 0.0f, reinterpret_cast<std::uint8_t*>(payload.data()));
+  const auto id = static_cast<std::uint32_t>(CAN_COMMAND_ID_BASE + node);
   return mux.writeFrame(mux.transport().isFd()
                             ? CanFrame::makeFd(id, std::move(payload))
                             : CanFrame::makeClassic(id, std::move(payload)));

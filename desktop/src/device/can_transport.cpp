@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <utility>
 
+#include "communication/can_protocol.h"
+
 namespace device {
 namespace {
 
@@ -230,14 +232,16 @@ void CanMux::drainTransport(bool acceptRealtime, bool acceptMgmt) {
   }
   const bool filterNode = node_ >= 1 && node_ <= 127;
   const std::uint32_t expectedMgmtId =
-      static_cast<std::uint32_t>(0x380 + node_);
-  const std::uint32_t expectedRtId = static_cast<std::uint32_t>(0x280 + node_);
+      static_cast<std::uint32_t>(CAN_MGMT_REPLY_ID_BASE + node_);
+  const std::uint32_t expectedRtId =
+      static_cast<std::uint32_t>(CAN_REPLY_ID_BASE + node_);
   const bool fdMode = transport_->isFd();
   CanFrame frame;
   while (transport_->framesAvailable() > 0 && transport_->readFrame(frame)) {
     const bool mgmtIdMatch = filterNode
                                  ? (frame.id == expectedMgmtId)
-                                 : (frame.id >= 0x381u && frame.id <= 0x3FFu);
+                                 : (frame.id > CAN_MGMT_REPLY_ID_BASE &&
+                                    frame.id <= CAN_MGMT_REPLY_ID_BASE + 127u);
     if (mgmtIdMatch && frame.isStandardData(fdMode)) {
       if (acceptMgmt) {
         if (mgmt_rx_.size() >= kMaxMgmtQueue) {
@@ -247,9 +251,9 @@ void CanMux::drainTransport(bool acceptRealtime, bool acceptMgmt) {
       }
       continue;
     }
-    const bool rtIdMatch = filterNode
-                               ? (frame.id == expectedRtId)
-                               : (frame.id >= 0x281u && frame.id <= 0x2FFu);
+    const bool rtIdMatch = filterNode ? (frame.id == expectedRtId)
+                                      : (frame.id > CAN_REPLY_ID_BASE &&
+                                         frame.id <= CAN_REPLY_ID_BASE + 127u);
     if (rtIdMatch && frame.isStandardData(fdMode)) {
       if (acceptRealtime) {
         if (realtime_rx_.size() >= kMaxRealtimeQueue) {

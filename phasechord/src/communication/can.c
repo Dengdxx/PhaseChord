@@ -174,12 +174,12 @@ bool Can_Init(unsigned node, bool fd_mode) {
   if (fd_mode) {
     /* FD 模式双 ID 精确匹配：实时命令和阻抗设定均进入 FIFO0。 */
     real_filter.FilterType = FDCAN_FILTER_DUAL;
-    real_filter.FilterID1 = 0x200U + node;
+    real_filter.FilterID1 = CAN_COMMAND_ID_BASE + node;
     real_filter.FilterID2 = CAN_IMPEDANCE_COMMAND_ID_BASE + node;
   } else {
     /* 经典 CAN 2.0 仅接收 0x200+node 实时命令，拒绝 0x100+node 阻抗帧。 */
     real_filter.FilterType = FDCAN_FILTER_MASK;
-    real_filter.FilterID1 = 0x200U + node;
+    real_filter.FilterID1 = CAN_COMMAND_ID_BASE + node;
     real_filter.FilterID2 = 0x7ffU;
   }
 
@@ -189,7 +189,7 @@ bool Can_Init(unsigned node, bool fd_mode) {
   mgmt_filter.FilterType = FDCAN_FILTER_MASK;
   mgmt_filter.FilterConfig = FDCAN_FILTER_TO_RXFIFO1;
   /* 掩码 0x7ff 要求 11 位全等：只让本节点的 ISO-TP 管理帧进入 FIFO1。 */
-  mgmt_filter.FilterID1 = 0x300U + node;
+  mgmt_filter.FilterID1 = CAN_MGMT_COMMAND_ID_BASE + node;
   mgmt_filter.FilterID2 = 0x7ff;
 
   /* 其余标准/扩展帧和远程帧一律拒绝；任一步失败都不进入 running。 */
@@ -296,7 +296,7 @@ static void Feedback(uint8_t opcode, bool accepted) {
   Axis_CanFeedback(data);
   data[2] = opcode;
   data[3] = accepted ? 1 : 0;
-  SendRealtimeFrame(0x280U + node_id, data, sizeof(data));
+  SendRealtimeFrame(CAN_REPLY_ID_BASE + node_id, data, sizeof(data));
 }
 
 static bool SendMgmtFrame(uint8_t* frame, uint8_t frame_len) {
@@ -306,7 +306,7 @@ static bool SendMgmtFrame(uint8_t* frame, uint8_t frame_len) {
     return false;
   }
   FDCAN_TxHeaderTypeDef header = {0};
-  header.Identifier = 0x380U + node_id;
+  header.Identifier = CAN_MGMT_REPLY_ID_BASE + node_id;
   header.IdType = FDCAN_STANDARD_ID;
   header.TxFrameType = FDCAN_DATA_FRAME;
   header.DataLength = dlc;
@@ -460,8 +460,8 @@ void Can_Poll(void) {
     } else {
       uint8_t opcode;
       float value;
-      if (header.Identifier != 0x200U + node_id || len != 8U ||
-          !Can_Decode(data, &opcode, &value)) {
+      if (header.Identifier != CAN_COMMAND_ID_BASE + node_id ||
+          len != CAN_COMMAND_SIZE || !Can_Decode(data, &opcode, &value)) {
         CountError(&errors.rx_invalid);
         continue;
       }

@@ -15,6 +15,8 @@
 #include <cstring>
 
 #include "axis.hpp"
+#include "communication/can_impedance.h"
+#include "communication/can_protocol.h"
 
 namespace phasechord::sdk_core {
 namespace {
@@ -91,13 +93,18 @@ int Bus::attach(std::uint8_t node, Axis& axis) noexcept {
     return EEXIST;
   }
   axes_[node] = &axis;
-  // 0x180、0x280、0x380 只在第 8、9 位不同，每根轴用一个掩码即可放行；
-  // 同时匹配到的 0x080 由 Axis::onFrame() 忽略。
+  // 三类反馈帧的基址只有少数位不同，每根轴用一个掩码即可放行；
+  // 同时匹配到的其他基址由 Axis::onFrame() 忽略。
+  constexpr canid_t kImpedance = CAN_IMPEDANCE_FEEDBACK_ID_BASE;
+  constexpr canid_t kVarying = (kImpedance ^ canid_t{CAN_REPLY_ID_BASE}) |
+                               (kImpedance ^ canid_t{CAN_MGMT_REPLY_ID_BASE});
   std::array<can_filter, 128> filters;
   std::size_t count = 0;
   for (canid_t id = 1; id < axes_.size(); ++id) {
     if (axes_[id]) {
-      filters[count++] = {0x080 | id, 0x4ff | CAN_EFF_FLAG | CAN_RTR_FLAG};
+      filters[count++] = {
+          (kImpedance & ~kVarying) | id,
+          (CAN_SFF_MASK & ~kVarying) | CAN_EFF_FLAG | CAN_RTR_FLAG};
     }
   }
   if (::setsockopt(fd_, SOL_CAN_RAW, CAN_RAW_FILTER, filters.data(),

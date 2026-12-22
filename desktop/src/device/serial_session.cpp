@@ -435,9 +435,11 @@ bool SerialSession::sendEmergencyStop() {
         can_endpoint_.node < 1 || can_endpoint_.node > 127) {
       return false;
     }
-    QByteArray payload(8, '\0');
-    payload[0] = static_cast<char>(CAN_ESTOP);
-    const auto id = static_cast<std::uint32_t>(0x200 + can_endpoint_.node);
+    QByteArray payload(CAN_COMMAND_SIZE, '\0');
+    Can_Encode(CAN_ESTOP, 0.0f,
+               reinterpret_cast<std::uint8_t*>(payload.data()));
+    const auto id =
+        static_cast<std::uint32_t>(CAN_COMMAND_ID_BASE + can_endpoint_.node);
     return can_transport_->writeFrame(
         can_transport_->isFd()
             ? device::CanFrame::makeFd(id, std::move(payload))
@@ -640,7 +642,8 @@ void SerialSession::pumpCanTx() {
   std::uint8_t txLen = 0;
   const bool fdMode = can_transport_->isFd();
   while (IsoTp_NextTxFrame(&can_isotp_, now, txFrame, &txLen)) {
-    const auto id = static_cast<std::uint32_t>(0x300 + can_endpoint_.node);
+    const auto id = static_cast<std::uint32_t>(CAN_MGMT_COMMAND_ID_BASE +
+                                               can_endpoint_.node);
     const QByteArray body(reinterpret_cast<const char*>(txFrame), txLen);
     const device::CanFrame out = fdMode
                                      ? device::CanFrame::makeFd(id, body)
@@ -663,7 +666,8 @@ void SerialSession::receiveCanFrames() {
   if (source_ != Source::Can || !can_transport_) {
     return;
   }
-  const auto replyId = static_cast<std::uint32_t>(0x380 + can_endpoint_.node);
+  const auto replyId =
+      static_cast<std::uint32_t>(CAN_MGMT_REPLY_ID_BASE + can_endpoint_.node);
   const auto now = static_cast<std::uint32_t>(can_clock_.elapsed());
   const auto generation = generation_;
   const bool fdMode = can_transport_->isFd();

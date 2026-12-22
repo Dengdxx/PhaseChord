@@ -9,11 +9,9 @@
 
 #include "axis.hpp"
 #include "bus.hpp"
+#include "communication/can_protocol.h"
 #include "names.hpp"
 #include "phasechord/sdk.h"
-extern "C" {
-#include "communication/can_protocol.h"
-}
 
 using phasechord::sdk_core::Axis;
 using phasechord::sdk_core::Bus;

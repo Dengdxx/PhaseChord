@@ -35,7 +35,7 @@ class Axis {
 
   phasechord_status setImpedance(
       const phasechord_impedance_target& target) noexcept;
-  /** 发送 0x200 命令；value 为非有限值时返回 PHASECHORD_INVALID。 */
+  /** 发送实时命令帧；value 为非有限值时返回 PHASECHORD_INVALID。 */
   phasechord_status sendOpcode(std::uint8_t opcode, float value = 0) noexcept;
   phasechord_status keepAlive() noexcept;
   phasechord_status requestFeedback() noexcept;
@@ -71,7 +71,7 @@ class Axis {
   bool engaged_ = false;
   // start() 进行中，此时的空闲状态可能早于启动。
   bool starting_ = false;
-  // 最近一帧 0x100 是探测，它必然被拒，不算设定值被拒。
+  // 最近一帧阻抗设定是探测，它必然被拒，不算设定值被拒。
   bool probing_ = false;
   bool exchanging_ = false;
   IsoTp transport_{};

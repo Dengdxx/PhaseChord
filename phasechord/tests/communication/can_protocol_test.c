@@ -53,5 +53,13 @@ int main(void) {
   assert(Can_Decode(bytes, &opcode, &value) && value == 0);
   bytes[2] = 1;
   assert(!Can_Decode(bytes, &opcode, &value));
+  /* 编码覆盖整个缓冲区，参数按小端排列。 */
+  const uint8_t expected[CAN_COMMAND_SIZE] = {CAN_IQ, 0, 0,    0,
+                                              0,      0, 0xa0, 0xbf};
+  memset(bytes, 0xff, sizeof(bytes));
+  Can_Encode(CAN_IQ, -1.25f, bytes);
+  assert(memcmp(bytes, expected, sizeof(bytes)) == 0);
+  assert(Can_Decode(bytes, &opcode, &value) && opcode == CAN_IQ &&
+         value == -1.25f);
   return 0;
 }

@@ -10,11 +10,9 @@
 #include <numbers>
 
 #include "communication/can_impedance.h"
+#include "communication/can_protocol.h"
 #include "names.hpp"
 #include "reply_json.hpp"
-extern "C" {
-#include "communication/can_protocol.h"
-}
 
 namespace phasechord::sdk_core {
 namespace {
@@ -31,12 +29,6 @@ constexpr auto kBridgeTimeout = 1s;
 constexpr auto kFeedbackTimeout = 100ms;
 constexpr auto kStopInterval = 20ms;
 
-struct OpcodePayload {
-  std::uint8_t opcode;
-  std::uint8_t reserved[3];
-  float value;
-};
-
 canfd_frame makeFrame(std::uint32_t id,
                       std::span<const std::uint8_t> data) noexcept {
   canfd_frame frame{};
@@ -49,9 +41,9 @@ canfd_frame makeFrame(std::uint32_t id,
 
 canfd_frame makeOpcodeFrame(std::uint8_t node, std::uint8_t opcode,
                             float value) noexcept {
-  const auto bytes = std::bit_cast<std::array<std::uint8_t, 8>>(
-      OpcodePayload{opcode, {}, value});
-  return makeFrame(0x200u + node, bytes);
+  std::array<std::uint8_t, CAN_COMMAND_SIZE> bytes;
+  Can_Encode(opcode, value, bytes.data());
+  return makeFrame(CAN_COMMAND_ID_BASE + node, bytes);
 }
 
 // 负刚度的阻抗设定：固件必然拒绝它，但仍回传测量值，不改变状态也不刷新命令超时。
@@ -145,7 +137,7 @@ void Axis::onState(std::uint8_t state, std::uint8_t fault,
 void Axis::onFrame(std::uint32_t id_base, std::span<const std::uint8_t> data,
                    Clock::time_point now) noexcept {
   switch (id_base) {
-    case 0x180: {
+    case CAN_IMPEDANCE_FEEDBACK_ID_BASE: {
       CanImpedanceFeedback in;
       if (data.size() != CAN_IMPEDANCE_FEEDBACK_SIZE ||
           !CanImpedance_DecodeFeedback(data.data(), &in)) {
@@ -164,7 +156,7 @@ void Axis::onFrame(std::uint32_t id_base, std::span<const std::uint8_t> data,
       }
       return;
     }
-    case 0x280: {
+    case CAN_REPLY_ID_BASE: {
       if (data.size() != 8) {
         return;
       }
@@ -176,7 +168,7 @@ void Axis::onFrame(std::uint32_t id_base, std::span<const std::uint8_t> data,
       }
       return;
     }
-    case 0x380:
+    case CAN_MGMT_REPLY_ID_BASE:
       if (exchanging_ && !data.empty()) {
         (void)IsoTp_OnFrame(&transport_, data.data(),
                             static_cast<std::uint8_t>(data.size()),
@@ -283,7 +275,7 @@ phasechord_status Axis::awaitReply() noexcept {
     }
     for (;;) {
       if (frame.len == 0) {
-        frame.can_id = 0x300u + node_;
+        frame.can_id = CAN_MGMT_COMMAND_ID_BASE + node_;
         frame.flags = CANFD_BRS;
         if (!IsoTp_NextTxFrame(&transport_, milliseconds(now), frame.data,
                                &frame.len)) {
