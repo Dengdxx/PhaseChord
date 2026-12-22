@@ -371,6 +371,7 @@ MechanicsSample toMechanicsSample(const StreamSample& s) {
   m.velocity = s.velocity;
   m.iq = s.iq;
   m.vq = s.vq;
+  m.torque_ff = s.torque_ff;
   return m;
 }
 
@@ -774,9 +775,10 @@ LoadFitResult fitLoadMechanics(const QList<MechanicsSample>& samples,
   // 相邻窗口重叠一半，使段内各样本的权重之和一致。
   const float amps_per_count = static_cast<float>(cogging_scale_a / 32767.0);
   const auto motor_torque = [&](const MechanicsSample& s) {
-    return kt_nm_per_a *
-           (s.iq - phasechord::CoggingCurrentFromCounts(
-                       cogging_counts.data(), amps_per_count, s.position_turn));
+    return kt_nm_per_a * (s.iq - phasechord::CoggingCurrentFromCounts(
+                                     cogging_counts.data(), amps_per_count,
+                                     s.position_turn)) -
+           s.torque_ff;
   };
   const auto turns = [](const MechanicsSample& s) {
     return s.position_whole + static_cast<double>(s.position_turn);
@@ -880,7 +882,7 @@ LoadFitResult fitLoadMechanics(const QList<MechanicsSample>& samples,
   out.torque_rms_nm = fit.torque_rms;
   if (fit.friction[0] < 0.0 || fit.friction[1] < 0.0) {
     out.error =
-        u"拟合摩擦为负（f+=%1, f-=%2 N·m），请检查是否有未扣除的恒定外力矩（如重力）。"_s
+        u"拟合摩擦为负（f+=%1, f-=%2 N·m），请检查是否有未抵消的恒定外力矩（如重力）。"_s
             .arg(fit.friction[0], 0, 'g', 4)
             .arg(fit.friction[1], 0, 'g', 4);
     return out;

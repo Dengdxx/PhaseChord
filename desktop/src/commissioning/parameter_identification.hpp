@@ -52,6 +52,7 @@ struct MechanicsSample {
   double velocity = 0.0;
   double iq = 0.0;
   double vq = 0.0;
+  double torque_ff = 0.0;  // 外部力矩前馈，N·m；遥测未附带时为 0。
 };
 
 /** 从串口推流帧提取辨识所需字段。 */
@@ -129,8 +130,9 @@ IdentifyResult fitElectromechanical(const QList<MechanicsSample>& samples,
 
 /** 从位置模式正弦往复的遥测采样拟合带载 J、B 与正反向库仑摩擦。
  *  kt_nm_per_a 与 tick_hz 须为正且有限。采样至少覆盖两个激励频率：单一频率下，
- *  与转角成正比的外力矩会全部并入 J，残差也不会升高。恒定外力矩会并入摩擦；
- *  即使已由 torque_ff 平衡，对应电流仍在 iq 中，须由调用方先扣除。
+ *  与转角成正比的外力矩会全部并入 J，残差也不会升高。恒定外力矩会并入摩擦。
+ *  已由 torque_ff 平衡的外力矩按样本的 torque_ff 从电机力矩中扣除，因此遥测须
+ *  附带该字段；前馈与实际外力矩的差仍按上述规则混入各参数。
  *  cogging_counts 与 cogging_scale_a 取板上启用的齿槽补偿表，补偿电流会从 iq
  *  中扣除；补偿未启用时 cogging_scale_a 传 0。
  *  有效窗口不足、激励不足、J 或摩擦符号不符物理约束、B 显著为负时返回

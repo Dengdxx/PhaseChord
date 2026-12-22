@@ -35,7 +35,10 @@ class LoadExcitation {
 
   // 确认遥测到达后才使能输出，以当前位置为起点。
   void Start() {
-    b_.call("stream on 500");
+    // 旧固件会拒绝该选项。退回基本帧会把外部前馈计入摩擦，因此直接报错。
+    if (!flag(b_.call("stream on 500 torque_ff", true), "ok")) {
+      fail(u"固件不支持回读外部力矩前馈，请更新固件。"_s);
+    }
     last_frame_.start();
     while (!has_tick_) Pump();
     b_.start("position");
@@ -113,6 +116,7 @@ class LoadExcitation {
                          {"position_error", s.position_error},
                          {"iq", m.iq},
                          {"iq_ref", s.iq_ref},
+                         {"torque_ff", s.torque_ff},
                          {"id", s.id}});
     samples_.append(m);
   }

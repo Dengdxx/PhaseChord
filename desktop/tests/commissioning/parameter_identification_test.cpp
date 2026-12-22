@@ -474,6 +474,7 @@ struct LoadModel {
   double friction_positive = 3.0e-3;
   double friction_negative = 2.5e-3;
   double constant_torque = 0.0;
+  double balanced_gravity = 0.0;  // 随转角变化、由 torque_ff 抵消的力矩幅值。
 };
 
 // 某一时刻的转角（turn）、速度（turn/s）与加速度（turn/s²）。
@@ -538,13 +539,16 @@ void AppendLoadMotion(QList<commissioning::MechanicsSample>& samples,
           : samples.last().tick + static_cast<quint32>(0.1 * kLoadTickHz);
   for (int i = 0; i * kDt <= seconds; ++i) {
     const Motion m = motion_at(i * kDt);
+    const double gravity =
+        model.balanced_gravity * std::sin(two_pi * (m.position + 0.125));
     const double torque = model.inertia * two_pi * m.accel +
                           model.viscous * m.velocity +
                           (m.velocity > 0.0 ? model.friction_positive
                                             : -model.friction_negative) +
-                          model.constant_torque;
+                          model.constant_torque + gravity;
 
     commissioning::MechanicsSample s;
+    s.torque_ff = gravity;
     SetPosition(s, m.position);
     s.iq = torque / kLoadKt + LoadCoggingCurrent(table, s.position_turn) +
            noise.iq_a * gauss(rng);
@@ -608,6 +612,17 @@ void TestLoadFit() {
       clean, kLoadKt, kLoadTickHz, LoadCoggingTable(), 0.0);
   Require(uncompensated.torque_rms_nm > 10.0 * exact.torque_rms_nm,
           "cogging current must be removed from measured iq");
+
+  // 重力大于摩擦且随转角变化，由外部前馈抵消；扣除前馈后各参数不受影响。
+  LoadModel balanced = model;
+  balanced.balanced_gravity = 0.012;
+  auto compensated = MakeLoadSamples(balanced);
+  const auto gravity_free = FitLoad(compensated);
+  Require(gravity_free.ok && LoadFitError(gravity_free, model) < 1e-3,
+          "gravity balanced by torque_ff must not bias the load fit");
+  for (auto& s : compensated) s.torque_ff = 0.0;
+  Require(!FitLoad(compensated).ok,
+          "the same gravity must break the fit when torque_ff is not reported");
 
   // 限幅、故障、低速、其他状态与位置无效的样本带有错误电流，须全部作废。
   auto dirty = clean;

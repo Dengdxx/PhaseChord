@@ -36,6 +36,9 @@ struct Load {
   double viscous = 3e-3;            // N·m/(turn/s)
   double friction_positive = 3e-3;  // N·m
   double friction_negative = 2.5e-3;
+  // 重力矩幅值，随转角按正弦变化。非零时主控以 200 Hz 按实测转角下发等量的
+  // torque_ff；关桥期间负载由外部托住。
+  double gravity = 0.0;
 };
 
 // 低次齿槽力矩在往复行程内不能相互抵消，未扣除补偿电流时会使拟合产生偏差。
@@ -106,6 +109,7 @@ class SimBoard final : public Console {
   bool stalled = false;             // 停止推流，命令仍有应答。
   bool disconnected = false;        // 命令与推流均无应答。
   bool always_reconfigure = false;  // 旧固件：任何 set 都使机械参考失效。
+  bool basic_stream_only = false;   // 旧固件：推流不支持 torque_ff 选项。
   double disturbance_nm = 0.0;
   double event_s = -1.0;  // 首段激励开始后的时刻，负值表示不触发。
   std::function<void()> event;
@@ -201,6 +205,8 @@ class SimBoard final : public Console {
         return Ack(ok);
       }
       case COMMAND_STREAM:
+        if (c.stream_torque_ff && basic_stream_only) return Ack(false);
+        stream_torque_ff_ = c.stream_torque_ff;
         streaming_ = !std::strcmp(c.name, "on");
         stream_ticks_ =
             streaming_ ? static_cast<uint32_t>(G431_TIM2_HZ / c.values[0]) : 0;
@@ -256,7 +262,20 @@ class SimBoard final : public Console {
     for (int i = 0; i < steps; ++i) Tick();
   }
 
+  double Gravity(double turns) const {
+    return load_.gravity * std::sin(kTwoPi * (turns + 0.125));
+  }
+
   void Tick() {
+    if (load_.gravity != 0.0 &&
+        sample_.cycle % std::lround(0.005 / sample_.pwm_dt) == 0) {
+      const auto& position = axis_.status().position;
+      AxisRequest request{
+          AxisRequestKind::kFeedforwardTorque,
+          static_cast<float>(Gravity(position.fractional_turns))};
+      request.remote = true;
+      axis_.Request(request, sample_);
+    }
     ++sample_.cycle;
     sample_.current_tick += timing_.period;
     sample_.encoder_tick = sample_.current_tick;
@@ -325,6 +344,8 @@ class SimBoard final : public Console {
     s.velocity = status.position.velocity_turns_s;
     s.iq = status.current.iq_a;
     s.iq_ref = status.current.iq_target_a;
+    s.has_torque_ff = stream_torque_ff_;
+    if (stream_torque_ff_) s.torque_ff = axis_.feedforward_torque_nm();
     return s;
   }
 
@@ -347,6 +368,10 @@ class SimBoard final : public Console {
       i_alpha_ += gain * ((v_alpha_ + emf * s) / r - i_alpha_);
       i_beta_ += gain * ((v_beta_ - emf * c) / r - i_beta_);
     }
+    if (load_.gravity != 0.0 && !sample_.pwm_enabled) {
+      omega_ = 0.0;
+      return;
+    }
     const double velocity = omega_ / kTwoPi;
     // 低速用线性段近似静摩擦，避免换向处数值抖动。
     const double load_torque =
@@ -355,7 +380,7 @@ class SimBoard final : public Console {
             std::clamp(velocity / 0.005, -1.0, 1.0);
     const double cogging = kt * config_.cogging_scale_a * CoggingShape(turns_);
     const double accel = (kt * (-s * i_alpha_ + c * i_beta_) - cogging -
-                          load_torque + disturbance_nm) /
+                          load_torque - Gravity(turns_) + disturbance_nm) /
                          load_.inertia;
     omega_ += dt * accel;
     turns_ += dt * omega_ / kTwoPi;
@@ -381,7 +406,7 @@ class SimBoard final : public Console {
   std::mt19937 rng_{1};
   std::normal_distribution<double> gauss_;
   StreamCallback callback_;
-  bool streaming_ = false, exciting_ = false;
+  bool streaming_ = false, stream_torque_ff_ = false, exciting_ = false;
   uint32_t stream_ticks_ = 0, last_frame_tick_ = 0;
   double turns_ = 0.98, omega_ = 0.0;  // 往复会跨越编码器零点。
   double i_alpha_ = 0.0, i_beta_ = 0.0, v_alpha_ = 0.0, v_beta_ = 0.0;
@@ -421,16 +446,9 @@ double MoveError(SimBoard& board, const Load& mechanics) {
   return error;
 }
 
-void CompleteRun(const QDir& root) {
-  const Load load;
-  SimBoard board(load);
-  // 起点偏离行程中部，往复上端为 0.17 圈，仍在软行程内。
-  constexpr double kStart = 0.07;
-  board.exchange("reference " + decimal(kStart), 500);
-  const auto out = root.filePath("complete");
-  Require(runCli(Args(out, true), board) == 0, "simulated run must pass");
-  const auto result = loadJson(QDir(out).filePath("result.json"));
-  const auto metrics = result["metrics"].toObject();
+// 核对拟合结果与负载真值：J 与摩擦按相对误差，B 按力矩误差。
+void CheckAccuracy(const char* name, const SimBoard& board, const Load& load,
+                   const QJsonObject& metrics) {
   const auto error = [&](const char* key, double truth) {
     return std::abs(value(metrics, key) / truth - 1.0);
   };
@@ -443,12 +461,25 @@ void CompleteRun(const QDir& root) {
       board.peak_speed / rms;
   const double share = load.viscous * board.peak_speed / rms;
   std::fprintf(stderr,
-               "load run: J %.1f%% f+ %.1f%% f- %.1f%% B torque %.1f%% of RMS "
+               "%s: J %.1f%% f+ %.1f%% f- %.1f%% B torque %.1f%% of RMS "
                "(B share %.0f%%)\n",
-               100 * j, 100 * fp, 100 * fn, 100 * b, 100 * share);
+               name, 100 * j, 100 * fp, 100 * fn, 100 * b, 100 * share);
   Require(share >= 0.2, "viscous torque too small to exercise the fit");
   Require(j <= 0.1 && fp <= 0.1 && fn <= 0.1, "inertia or friction error");
   Require(b <= 0.1, "viscous torque error");
+}
+
+void CompleteRun(const QDir& root) {
+  const Load load;
+  SimBoard board(load);
+  // 起点偏离行程中部，往复上端为 0.17 圈，仍在软行程内。
+  constexpr double kStart = 0.07;
+  board.exchange("reference " + decimal(kStart), 500);
+  const auto out = root.filePath("complete");
+  Require(runCli(Args(out, true), board) == 0, "simulated run must pass");
+  const auto result = loadJson(QDir(out).filePath("result.json"));
+  const auto metrics = result["metrics"].toObject();
+  CheckAccuracy("load run", board, load, metrics);
 
   Require(result["result"] == "pass" && metrics["applied"].toBool() &&
               value(metrics, "torque_rms_nm") > 0 &&
@@ -483,6 +514,22 @@ void CompleteRun(const QDir& root) {
   std::fprintf(stderr, "move tracking: %.3g with, %.3g without feedforward\n",
                with, without);
   Require(with < 0.7 * without, "feedforward must reduce tracking error");
+}
+
+// 重力大于摩擦且随转角变化，由主控持续下发的 torque_ff 抵消。未扣除前馈时
+// 拟合摩擦为负。
+void BalancedGravity(const QDir& root) {
+  Load load;
+  load.gravity = 0.012;
+  auto config = BoardConfig();
+  config.torque_limit_nm = 0.06f;
+  SimBoard board(load, config);
+  board.exchange("reference 0", 500);
+  const auto out = root.filePath("gravity");
+  const int code = runCli(Args(out, true), board);
+  const auto result = loadJson(QDir(out).filePath("result.json"));
+  Require(code == 0, "balanced gravity: " + result["error"].toString());
+  CheckAccuracy("balanced gravity", board, load, result["metrics"].toObject());
 }
 
 // 默认只评估：参数写入 result.json，不改 RAM。
@@ -547,6 +594,11 @@ void PreflightRejections(const QDir& root) {
   too_fast.exchange("reference 0", 500);
   rejected("too_fast", too_fast, Args(root.filePath("too_fast"), true),
            "trajectory_velocity_turns_s");
+  SimBoard outdated;
+  outdated.basic_stream_only = true;
+  outdated.exchange("reference 0", 500);
+  rejected("outdated", outdated, Args(root.filePath("outdated"), true),
+           "更新固件");
   SimBoard silent;
   silent.exchange("reference 0", 500);
   silent.stalled = true;
@@ -612,6 +664,7 @@ int main(int argc, char** argv) {
     QTemporaryDir temporary;
     const QDir root(temporary.path());
     CompleteRun(root);
+    BalancedGravity(root);
     EvaluationOnly(root);
     ReferenceLost(root);
     FitFailure(root);
