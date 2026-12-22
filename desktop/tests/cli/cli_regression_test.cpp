@@ -195,6 +195,20 @@ void singleTrialParsing() {
     expect(runCli({"trial", action, "--dry-run"}, board) == 0,
            "explicit single trial dry-run: " + action);
   }
+  const QStringList load{"identify-load", "--amplitude-turns", "0.1"};
+  expect(runCli(load, board) == 0 &&
+             runCli(load + QStringList{"--port", "SIM", "--dry-run", "--apply",
+                                       "--low-hz", "0.5", "--high-hz", "1.5"},
+                    board) == 0,
+         "load identification dry-run");
+  expect(runCli({"identify-load", "--dry-run"}, board) == 2 &&
+             runCli(load + QStringList{"--dry-run", "--high-hz", "1.4"},
+                    board) == 2 &&
+             runCli(load + QStringList{"--dry-run", "--high-hz", "6"}, board) ==
+                 2 &&
+             runCli(load + QStringList{"--port", "SIM"}, board) == 2 &&
+             runCli(load + QStringList{"--port", "SIM", "--power"}, board) == 2,
+         "load identification usage errors");
   expect(runCli({"run", "P0"}, board) == 0, "default legacy stage dry-run");
   expect(board.calls.isEmpty(), "default dry-run touched the transport");
 }

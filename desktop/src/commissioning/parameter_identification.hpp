@@ -1,5 +1,5 @@
 /** @file parameter_identification.hpp
- *  @brief 锁轴死区电压辨识与电流环电磁/机械参数自动辨识接口。
+ *  @brief 锁轴死区电压、电流环电磁/机械参数与带载机械参数的辨识接口。
  */
 
 #pragma once
@@ -8,8 +8,11 @@
 #include <QList>
 #include <QPair>
 #include <QString>
+#include <array>
 #include <atomic>
 #include <functional>
+
+#include "communication/stream_wire.h"
 
 namespace bench {
 class Console;
@@ -33,7 +36,9 @@ struct DeadtimeFitResult {
   QJsonObject toJson() const;
 };
 
-/** 电流环主动脉冲 + 主动滑行采样点，字段语义与 StreamSample 对齐。 */
+/** 遥测流采样点，字段语义与 StreamSample 对齐。
+ *  单圈位置 position_turn 须在 [0, 1) 内，只有带载拟合读取位置。
+ */
 struct MechanicsSample {
   quint32 tick = 0;
   int state = 0;
@@ -42,10 +47,15 @@ struct MechanicsSample {
   bool voltage_limited = false;
   bool current_limited = false;
   bool position_valid = false;
+  qint32 position_whole = 0;
+  float position_turn = 0.0F;
   double velocity = 0.0;
   double iq = 0.0;
   double vq = 0.0;
 };
+
+/** 从串口推流帧提取辨识所需字段。 */
+MechanicsSample toMechanicsSample(const StreamSample& s);
 
 /** 由电流环脉冲与主动滑行辨识出的电磁/机械参数及保守速度环初值。 */
 struct IdentifyResult {
@@ -67,6 +77,22 @@ struct IdentifyResult {
   double suggested_torque_limit_nm = 0.0;
   double suggested_velocity_limit_turns_s = 20.0;
   double suggested_friction_blend_turns_s = 0.1;
+  QString error;
+
+  /** 转为适合写入 result.json 与界面的摘要对象。 */
+  QJsonObject toJson() const;
+};
+
+/** 带载往复运动拟合出的折算到电机轴的机械参数。 */
+struct LoadFitResult {
+  bool ok = false;
+  double inertia_kg_m2 = 0.0;
+  double viscous_nm_s_per_turn = 0.0;
+  double friction_positive_nm = 0.0;
+  double friction_negative_nm = 0.0;
+  double torque_rms_nm = 0.0;
+  int windows_positive = 0;
+  int windows_negative = 0;
   QString error;
 
   /** 转为适合写入 result.json 与界面的摘要对象。 */
@@ -100,6 +126,20 @@ IdentifyResult fitElectromechanical(const QList<MechanicsSample>& samples,
                                     double phase_resistance_ohm, double tick_hz,
                                     double current_limit_a,
                                     double target_velocity_bw_hz = 25.0);
+
+/** 从位置模式正弦往复的遥测采样拟合带载 J、B 与正反向库仑摩擦。
+ *  kt_nm_per_a 与 tick_hz 须为正且有限。采样至少覆盖两个激励频率：单一频率下，
+ *  与转角成正比的外力矩会全部并入 J，残差也不会升高。恒定外力矩会并入摩擦；
+ *  即使已由 torque_ff 平衡，对应电流仍在 iq 中，须由调用方先扣除。
+ *  cogging_counts 与 cogging_scale_a 取板上启用的齿槽补偿表，补偿电流会从 iq
+ *  中扣除；补偿未启用时 cogging_scale_a 传 0。
+ *  有效窗口不足、激励不足、J 或摩擦符号不符物理约束、B 显著为负时返回
+ *  ok=false 并填写 error。
+ */
+LoadFitResult fitLoadMechanics(const QList<MechanicsSample>& samples,
+                               double kt_nm_per_a, double tick_hz,
+                               const std::array<qint16, 256>& cogging_counts,
+                               double cogging_scale_a);
 
 /** 在锁轴条件下执行双向死区电压辨识（500 Hz 推流 + 12 档端点加权 ±6 档交错，
  *  临时置 deadtime_comp_v=0 防重复补偿）。调用方须独占串口并确认电机轴已锁定。

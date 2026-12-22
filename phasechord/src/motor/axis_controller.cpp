@@ -139,6 +139,22 @@ bool AxisController::Configure(const AxisConfig& config) {
 }
 
 PHASECHORD_COLD_CTRL
+bool AxisController::UpdateMechanics(const AxisConfig& config) {
+  if (!idle()) {
+    return false;
+  }
+  config_.inertia_kg_m2 = config.inertia_kg_m2;
+  config_.friction_positive_nm = config.friction_positive_nm;
+  config_.friction_negative_nm = config.friction_negative_nm;
+  config_.friction_blend_turns_s = config.friction_blend_turns_s;
+  config_.viscous_nm_s_per_turn = config.viscous_nm_s_per_turn;
+  startup_servo_ = Servo(ServoSettings(config_));
+  // 运行中的伺服留到下次启动时由 RestoreStartupServo 整块替换。
+  servo_config_dirty_ = true;
+  return true;
+}
+
+PHASECHORD_COLD_CTRL
 void AxisController::ResetDrive() {
   InvalidateOuterJob();
   servo_.SetMode(ServoMode::kDisabled);

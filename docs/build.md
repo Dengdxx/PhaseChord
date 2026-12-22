@@ -17,7 +17,7 @@ cmake --build --preset Release
 Pop-Location
 ```
 
-需要调试构建时，将上述预设改为 `Debug`。两个预设分别在 `phasechord/build/Debug/` 和 `phasechord/build/Release/` 生成 `phasechord.elf`、`phasechord.bin`、`phasechord.map` 和 `compile_commands.json`。Debug 默认使用 `-Oz -g3`（无 LTO）以在 124 KiB Flash 内保留调试符号与 `.su` 栈用量报告。Release 使用 Full LTO，默认优化级别为 `-Oz`。两种构建的板层采集、编码器解码、轴控制和位置估计使用 `-O2`，Release 的伺服数值模块与校准状态机也使用 `-O2`。[固件构建配置](../phasechord/CMakeLists.txt)、[自动选择入口](../phasechord/cmake/toolchains/auto.cmake)
+需要调试构建时，将上述预设改为 `Debug`。两个预设分别在 `phasechord/build/Debug/` 和 `phasechord/build/Release/` 生成 `phasechord.elf`、`phasechord.bin`、`phasechord.map` 和 `compile_commands.json`。两种构建都使用 Full LTO，默认优化级别为 `-Oz`，否则 Debug 会超出 124 KiB Flash。Debug 另外保留 `-g3` 调试符号，各函数的栈用量用 `llvm-readelf --stack-sizes phasechord.elf` 查看；函数跨文件内联后，单步和局部变量查看会受限。两种构建的板层采集、编码器解码、轴控制和位置估计使用 `-O2`，Release 的伺服数值模块与校准状态机也使用 `-O2`。[固件构建配置](../phasechord/CMakeLists.txt)、[自动选择入口](../phasechord/cmake/toolchains/auto.cmake)
 
 选择依据是整套工具和 ARM 运行库是否存在，以及编译器能否在本机执行 `--version`，不只看文件名或主机架构。找到但无法运行的 x86-64 STArmClang 会被跳过，普通系统 Clang 不会被当作 ATfE。配置日志记录选择结果和跳过原因。请提前安装工具链。
 
@@ -49,7 +49,7 @@ CI 或对照试验需固定工具链时，使用下列显式预设。两套工�
 | `STArmClang Debug`、`STArmClang Release` | 固定 STArmClang | `phasechord/build/starm/Debug/`、`Release/` |
 | `ATfE Debug`、`ATfE Release` | 固定 ATfE，需设置 `ATFE_ROOT` | `phasechord/build/atfe/Debug/`、`Release/` |
 
-迁移旧工具链入口或更换安装路径时，先清理对应构建缓存再配置。VS Code 可运行 **CMake: Delete Cache and Reconfigure**；之后仍使用默认 `Debug/Release`。
+迁移旧工具链入口、更换安装路径或工具链文件中的编译选项变化时，先清理对应构建缓存再配置，否则会沿用缓存中的旧选项。VS Code 可运行 **CMake: Delete Cache and Reconfigure**；之后仍使用默认 `Debug/Release`。
 
 两套工具链共用 Picolibc、启动代码、链接脚本和优化策略。编译器与归档、链接、导出工具均从同一发行包定位。固件的自维护入口在 `cmake/toolchains/`，工作台使用本机 C++ 工具链。[LLVM 裸机设置](../phasechord/cmake/toolchains/llvm-arm.cmake)
 

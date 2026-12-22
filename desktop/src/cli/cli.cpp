@@ -553,6 +553,11 @@ static const QList<Command> commands = [] {
        {},
        "port can-interface can-channel can-node can-mode out vel-bw-hz",
        "via-gui power apply no-loop-init deadtime"},
+      {"identify-load",
+       "Fit inertia, viscous and directional friction with the load attached",
+       {},
+       "port amplitude-turns low-hz high-hz out",
+       "dry-run power apply"},
       {"compare",
        "Compare matched actions",
        "BASELINE CANDIDATE",
@@ -735,6 +740,12 @@ int runCli(QStringList args, Console& console) {
         {"motor-from", "Take pole pairs, R, L and Kt from this backup"},
         {"pole-pairs", "Motor pole pairs (1 to 256)"},
         {"backup", "New backup of the previous configuration"},
+        {"amplitude-turns",
+         "Reciprocating amplitude around the start position in motor turns"},
+        {"low-hz", "First excitation frequency (0.2 to 5 Hz, default 1)"},
+        {"high-hz",
+         "Second excitation frequency (0.2 to 5 Hz, default 2, at least 1.5 "
+         "times --low-hz)"},
         {"apply", "Apply to RAM and verify by readback"},
         {"volts", "Peak audio injection phase voltage, V (default 0.25)"},
         {"sample-hz", "Target stream sample rate Hz or 'pwm' (default 16000)"},
@@ -782,7 +793,8 @@ int runCli(QStringList args, Console& console) {
     if (a.command == "config") {
       return runConfig(a, console);
     }
-    if (a.command == "run" || a.command == "trial" || a.command == "capture") {
+    if (a.command == "run" || a.command == "trial" || a.command == "capture" ||
+        a.command == "identify-load") {
       return runExperiment(a, console);
     }
     if (name == "identify-mechanics") {

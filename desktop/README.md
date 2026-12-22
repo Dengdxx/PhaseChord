@@ -183,6 +183,7 @@
 | 计算录波指标 | `analyze` | [阅读结果和记录实测证据](../docs/hardware-validation.md#阅读结果和记录实测证据) |
 | 比较两轮同一动作 | `compare` | [换机与试验流程](../docs/developer-workflow.md) |
 | 在线辨识死区电压或 `Kt`、摩擦与转动惯量 `J` | `identify-motor` | [在线参数辨识](../docs/calibration.md#在线参数辨识identify-motor) |
+| 带载辨识惯量、粘滞系数与正反向摩擦（仅直连串口） | `identify-load` | [带载标定](../docs/calibration.md#带载标定identify-load) |
 | 从录波估算惯量与摩擦 | `identify-mechanics` | [机械辨识](../docs/mechanics.md) |
 
 ## 维护录波演示
