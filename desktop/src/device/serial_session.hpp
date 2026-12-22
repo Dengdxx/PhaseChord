@@ -19,6 +19,7 @@
 
 #include "communication/audio_stream_wire.h"
 #include "communication/isotp.h"
+#include "communication/serial_line.hpp"
 #include "device/can_transport.hpp"
 #include "device/simulated_board.hpp"
 
@@ -173,7 +174,7 @@ class SerialSession : public QObject {
   // 当前等待应答的单条请求。判断整轮查询是否结束用 busy()。
   QString awaiting_;
   // 尚未成行的接收数据。
-  QByteArray buffer_;
+  phasechord::SerialLineParser lines_;
   // close 时递增，用于作废已排入事件循环的延迟回调。
   quint64 generation_ = 0;
   // 一轮查询进行中。

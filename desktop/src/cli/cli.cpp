@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "cli/cli_commands.hpp"
+#include "communication/serial_line.hpp"
 #include "device/can_isotp.hpp"
 #include "device/gui_proxy.hpp"
 #include "experiment.hpp"
@@ -207,24 +208,40 @@ Row Console::exchange(const QString& command, int timeoutMs) {
                       });
 }
 
+// 调用前须 canReadLine() 为真：最多取走一行，未成行的字节留在设备缓冲里。
+static std::optional<phasechord::SerialLine> takeLine(
+    QIODevice& port, phasechord::SerialLineParser& lines) {
+  char byte = 0;
+  while (port.getChar(&byte)) {
+    if (const auto line = lines.push(byte)) return line;
+    if (byte == '\n') break;
+  }
+  return std::nullopt;
+}
+
+static void decodeStreamLine(std::string_view line,
+                             const StreamCallback& callback) {
+  StreamSample sample{};
+  if (callback && StreamWire_Decode(line.data(), line.size(), &sample)) {
+    callback(sample);
+  }
+}
+
 static bool DrainReadyStreamLines(
     QIODevice& port, const StreamCallback& callback,
     const AudioFeedbackCallback& audioCallback = {}) {
   bool consumed = false;
+  phasechord::SerialLineParser lines;
   while (port.canReadLine()) {
-    const auto line = port.readLine(4097);
+    const auto line = takeLine(port, lines);
     consumed = true;
-    if (callback && line.startsWith(STREAM_FRAME_PREFIX)) {
-      StreamSample sample{};
-      if (StreamWire_Decode(line.constData(), static_cast<size_t>(line.size()),
-                            &sample)) {
-        callback(sample);
-      }
-    } else if (audioCallback && line.startsWith(AUDIO_FEEDBACK_PREFIX)) {
+    if (!line) continue;
+    if (line->kind == phasechord::SerialLineKind::kStream) {
+      decodeStreamLine(line->text, callback);
+    } else if (audioCallback &&
+               line->kind == phasechord::SerialLineKind::kAudioFeedback) {
       AudioFeedback fb{};
-      const auto trimmed = line.trimmed();
-      if (AudioFeedback_Decode(trimmed.constData(),
-                               static_cast<size_t>(trimmed.size()), &fb)) {
+      if (AudioFeedback_Decode(line->text.data(), line->text.size(), &fb)) {
         audioCallback(fb);
       }
     }
@@ -343,36 +360,33 @@ Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs,
       fail(command + ": " + port.errorString());
     }
   }
+  phasechord::SerialLineParser lines;
   while (remaining() > 0) {
     if (checkInterrupt) checkInterrupt();
     if (!cleanup) {
       checkInterrupted();
     }
     if (port.canReadLine()) {
-      // 限长读取仍须得到换行，才算完整的一条回复。
-      const auto line = port.readLine(4097);
-      if (!line.endsWith('\n')) {
+      const auto line = takeLine(port, lines);
+      if (!line) continue;
+      if (line->kind == phasechord::SerialLineKind::kOverflow) {
         fail(command + ": response too long");
       }
-      if (line.startsWith(STREAM_FRAME_PREFIX) ||
-          line.startsWith(AUDIO_FEEDBACK_PREFIX)) {
-        if (streamCallback && line.startsWith(STREAM_FRAME_PREFIX)) {
-          StreamSample sample{};
-          if (StreamWire_Decode(line.constData(),
-                                static_cast<size_t>(line.size()), &sample)) {
-            streamCallback(sample);
-          }
-        }
+      if (line->kind == phasechord::SerialLineKind::kStream) {
+        decodeStreamLine(line->text, streamCallback);
         continue;
       }
-      const auto reply = QJsonValue::fromJson(line);
+      if (line->kind == phasechord::SerialLineKind::kAudioFeedback) continue;
+      const auto reply = QJsonValue::fromJson(QByteArray(
+          line->text.data(), static_cast<qsizetype>(line->text.size())));
       if (!reply.isObject()) {
         fail(command + ": invalid JSON reply");
       }
       return reply.toObject();
     }
     // 已超过回复行的长度上限，后续收到换行也无法组成有效回复。
-    if (port.bytesAvailable() > 4096) {
+    if (port.bytesAvailable() >
+        qint64(phasechord::SerialLineParser::kCapacity)) {
       fail(command + ": response too long");
     }
     if (!port.waitForReadyRead(std::min(50, remaining())) && !port.isOpen()) {

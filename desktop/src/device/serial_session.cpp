@@ -15,8 +15,6 @@
 using namespace Qt::StringLiterals;
 
 namespace {
-// 限制单行应答长度，防止异常固件持续输出而使接收缓冲区无限增长。
-constexpr qsizetype kMaxReplyBytes = 4096;
 // 单条请求的等待上限，超时按断线处理并关闭会话。
 constexpr int kWireTimeoutMs = 750;
 // 921600 波特率下约 10 帧（11.1 ms 线速），吸收界面重绘抖动同时限制停播排空。
@@ -224,7 +222,7 @@ void SerialSession::closePort(const QString& message) {
   timeout_.stop();
   pending_.clear();
   awaiting_.clear();
-  buffer_.clear();
+  lines_.reset();
   IsoTp_Reset(&can_isotp_);
   can_tx_payload_.clear();
   uart_stream_cleared_ = false;
@@ -386,7 +384,7 @@ void SerialSession::finishCommand(bool ok, const QJsonObject& reply,
   timeout_.stop();
   awaiting_.clear();
   if (!audio_streaming_active_) {
-    buffer_.clear();
+    lines_.reset();
   }
   busy_ = false;
   emit busyChanged(false);
@@ -494,7 +492,7 @@ void SerialSession::sendNext() {
                               ? awaiting_
                               : u"ready "_s + awaiting_;
   if (!audio_streaming_active_) {
-    buffer_.clear();
+    lines_.reset();
   }
   timeout_.start(command_ != Command::None ? command_timeout_ms_
                                            : kWireTimeoutMs);
@@ -545,32 +543,37 @@ void SerialSession::receive(const QByteArray& bytes) {
   if (awaiting_.isEmpty() && !audio_streaming_active_) {
     return;
   }
-  buffer_ += bytes;
-  qsizetype end = buffer_.indexOf('\n');
-  while (end >= 0) {
-    if (end > kMaxReplyBytes) { fail(u"串口返回超过协议长度。"_s); return; }
-    const auto line = buffer_.left(end).trimmed();
-    buffer_.remove(0, end + 1);
-    if (line.startsWith(static_cast<char>(AUDIO_FEEDBACK_PREFIX))) {
+  using phasechord::SerialLineKind;
+  for (const char byte : bytes) {
+    const auto record = lines_.push(byte);
+    if (!record || record->kind == SerialLineKind::kStream) {
+      continue;
+    }
+    if (record->kind == SerialLineKind::kOverflow) {
+      fail(u"串口返回超过协议长度。"_s);
+      return;
+    }
+    // 下面的信号处理器可能重入本函数，先把行从解析器缓冲里拷出来。
+    const auto line = QByteArray(record->text.data(),
+                                 static_cast<qsizetype>(record->text.size()))
+                          .trimmed();
+    const auto generation = generation_;
+    if (record->kind == SerialLineKind::kAudioFeedback) {
       AudioFeedback fb{};
       if (AudioFeedback_Decode(line.constData(),
                                static_cast<size_t>(line.size()), &fb)) {
         emit audioFeedbackReceived(fb);
       }
-      end = buffer_.indexOf('\n');
-      continue;
-    }
-    if (line.startsWith('$')) {
-      end = buffer_.indexOf('\n');
+      if (generation != generation_) {
+        return;
+      }
       continue;
     }
     if (awaiting_.isEmpty()) {
-      end = buffer_.indexOf('\n');
       continue;
     }
     if (command_ != Command::None) {
       if (line.isEmpty()) {
-        end = buffer_.indexOf('\n');
         continue;
       }
       const auto document = QJsonDocument::fromJson(line);
@@ -580,14 +583,17 @@ void SerialSession::receive(const QByteArray& bytes) {
           (command_ == Command::Raw || object.value(u"ok"_s).isBool());
       finishCommand(valid, valid ? object : QJsonObject{},
                     valid ? QString{} : u"固件返回了无效 JSON 应答。"_s);
-      return;
+      // 推流期间本批剩下的字节里还有水位帧，继续解析；否则一并丢弃。
+      if (generation != generation_ || !audio_streaming_active_) {
+        return;
+      }
+      continue;
     }
     const auto document = QJsonDocument::fromJson(line);
     if (document.isObject() && Matches(awaiting_, document.object())) {
       timeout_.stop();
       const auto action = awaiting_;
       awaiting_.clear();
-      const auto generation = generation_;
       const auto object = document.object();
       if (action == u"info"_s && object.value(u"ok"_s).toBool()) {
         const bool v5 = object.value(u"fw"_s).toInt() >= 5;
@@ -628,9 +634,7 @@ void SerialSession::receive(const QByteArray& bytes) {
         if (generation == generation_ && busy_ && awaiting_.isEmpty()) { sendNext(); }
       });
     }
-    end = buffer_.indexOf('\n');
   }
-  if (buffer_.size() > kMaxReplyBytes) { fail(u"串口返回没有有效的行结束符。"_s); }
 }
 
 void SerialSession::pumpCanTx() {

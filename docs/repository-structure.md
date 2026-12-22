@@ -27,7 +27,7 @@
 | `motor/` | 轴入口与状态机、伺服、位置估计、参考滤波与曲线、校准、前台回复/推流投影与音频注入 | `tests/motor/`（`axis_observation`、`axis_stream` 位于 `tests/communication/`） |
 | `config/` | 单一描述文件 `config_schema.json`、自动生成配置表、传输暂存及板上 Flash 访问 | `tests/config/` |
 | `board/` | STM32G431 采集、PWM 时序、临界区、分段计时、跨复位异常与短时控制历史 | `tests/board/` |
-| `communication/` | UART 命令、串口收发、CAN 协议与传输，以及 `stream_wire.h` 历史录波与精简推流帧格式定义 | `tests/communication/`（历史录波解析见工作台 `desktop/tests/wave/`） |
+| `communication/` | UART 命令、串口收发、CAN 协议与传输、`stream_wire.h` 历史录波与精简推流帧格式定义，以及主机侧串口行解析器 `serial_line.hpp` | `tests/communication/`（历史录波解析见工作台 `desktop/tests/wave/`） |
 
 `tests/stubs/` 是通信主机测试使用的外设替身；`tests/toolchains/` 保存工具链选择的原生编译器替身和 CMake 用例。测试仍在 [`tests/CMakeLists.txt`](../phasechord/tests/CMakeLists.txt) 注册；控制与轴库仍由 [`src/CMakeLists.txt`](../phasechord/src/CMakeLists.txt) 定义，目标名和依赖不因目录迁移而变化。
 
