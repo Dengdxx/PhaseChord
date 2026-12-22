@@ -320,6 +320,12 @@ jobs:
           path: ~/AppData/Local/ccache
           key: ${{ steps.ccache.outputs.cache-primary-key }}
 
+      - name: debug stats
+        if: always()
+        shell: bash
+        run: |
+          ccache --show-stats --verbose; du -sm ~/AppData/Local/ccache desktop/build/desktop/_deps desktop/build/desktop/_deps/qt-*/*/* desktop/build/desktop || true
+          nproc; cat desktop/build/logs/tests.log; tail -30 desktop/build/logs/debug-configure.log
       - name: Upload Windows workbench logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -382,6 +388,11 @@ jobs:
           path: ~/.cache/ccache
           key: ${{ steps.ccache.outputs.cache-primary-key }}
 
+      - name: debug stats
+        if: always()
+        run: |
+          ccache --show-stats --verbose; du -sm ~/.cache/ccache desktop/build/desktop/_deps desktop/build/desktop/_deps/qt-*/*/* desktop/build/desktop || true
+          nproc; cat desktop/build/logs/tests.log; tail -30 desktop/build/logs/debug-configure.log
       - name: Upload Linux workbench logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -433,6 +444,7 @@ jobs:
           python3 tools/run_logged.py --log build/logs/sdk-package.log -- \
             sdk/tools/package.sh build/sdk-package
 
+      - run: du -sm ~/.cache/zig; du -sm ~/.cache/zig/* ; nproc
       - name: Test the prebuilt library
         shell: bash
         run: |
