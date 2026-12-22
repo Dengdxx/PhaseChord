@@ -156,7 +156,8 @@ phasechord_status phasechord_axis_set_reference(phasechord_axis* axis,
 phasechord_status phasechord_axis_start(phasechord_axis* axis,
                                         phasechord_mode mode);
 /* 请求受控停机，确认空闲且关桥后返回。固件按 stop_ramp_a_s 缓降电流，
- * timeout_ns 须大于当前 Iq 除以该值所得的时间。
+ * timeout_ns 须大于当前 Iq 除以该值所得的时间；它只限定等到空闲的时间，之后
+ * 确认关桥还要一条命令，最多再等 1 s。
  * 返回 PHASECHORD_REJECTED：轴处于故障态，桥已关闭。
  * 返回 PHASECHORD_TIMEOUT：轴可能仍在运行，由调用方决定是否急停。 */
 phasechord_status phasechord_axis_stop(phasechord_axis* axis,

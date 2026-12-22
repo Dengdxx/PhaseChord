@@ -473,6 +473,7 @@ phasechord_status Axis::stop(std::chrono::nanoseconds timeout) noexcept {
       return fail(PHASECHORD_TIMEOUT, "axis did not reach idle");
     }
   }
+  // 不按剩余期限截短这次等待：提前放弃会让迟到的回复混进下一条命令。
   if (const auto status = exchange("status"); status != PHASECHORD_OK) {
     return status;
   }
