@@ -6,7 +6,7 @@ PhaseChord FOC 是运行在 STM32G431CBU6 上的单轴电机控制固件，支�
 
 [查看原图（SVG，可放大）](docs/artifacts/system-overview.drawio.svg)
 
-工作台经 CH343P USB 转串口（921600 baud）或 CAN FD（默认 1 Mbit/s 仲裁 / 5 Mbit/s 数据，实时控制帧与 64B ISO-TP 管理通道；可经 `can_fd=0` 切换为 1 Mbit/s 经典 CAN 2.0）访问固件；外部控制端也可通过同一 CAN 总线下发轴与阻抗指令。每拍控制在板上执行。图中电机与编码器合并表示机械侧，不表示安装位置或接线。[板卡接口](docs/hardware-reference.md#引脚对应)、[通信协议](docs/protocol.md)
+工作台经 CH343P USB 转串口（921600 baud）或 CAN FD（默认 1 Mbit/s 仲裁 / 5 Mbit/s 数据，实时控制帧与 64B ISO-TP 管理通道；可经 `can_fd=0` 切换为 1 Mbit/s 经典 CAN 2.0）访问固件；外部控制端也可通过同一 CAN 总线下发轴与阻抗指令，Linux 板卡可直接使用 [SDK](sdk/README.md)。每拍控制在板上执行。图中电机与编码器合并表示机械侧，不表示安装位置或接线。[板卡接口](docs/hardware-reference.md#引脚对应)、[通信协议](docs/protocol.md)
 
 项目已验证固件构建、主机闭环模型和工作台软件。实板验收仍待执行。[软件验证](docs/software-validation.md)、[实板验证](docs/hardware-validation.md)
 
@@ -29,6 +29,7 @@ PhaseChord FOC 是运行在 STM32G431CBU6 上的单轴电机控制固件，支�
 - [备份配置、换机并记录正反向电流阶跃](docs/developer-workflow.md)
 - [设置机械参考和运动限位](docs/bringup.md#使用运动限位)
 - [从实测录波估算电机轴惯量与摩擦](docs/mechanics.md)
+- [在 Linux 板卡上用 C++ 或 C 控制驱动板](sdk/README.md)
 
 ### 查阅参数与通信协议
 
@@ -53,6 +54,7 @@ PhaseChord FOC 是运行在 STM32G431CBU6 上的单轴电机控制固件，支�
 
 - STM32G431 固件、CubeMX 工程、主机测试和烧录工具见 [phasechord/](phasechord/)。
 - 工作台 GUI、CLI、测试、运行资源和台架配置示例见 [desktop/](desktop/)。
+- Linux 板卡使用的 CAN FD SDK、示例和测试见 [sdk/](sdk/)。
 - 板卡工程源文件见 [hardware/](hardware/)。
 - 操作、参考和验收文档见 [docs/](docs/)，配图与原理图阅读版在 [docs/artifacts/](docs/artifacts/)。
 

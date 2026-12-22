@@ -122,6 +122,26 @@ cmake --build desktop/build/release --target measure_live_frame
 
 试转曲线保留显示窗口内收到的样点，并将轨内读数与曲线合并重绘。`guide_spin` 检查节流刷新后的末样点及推流状态，`wave_plot` 检查实时窗更新、游标和测量。改写 `desktop/qml/` 后可单独运行 `cmake --build desktop/build/desktop --target workbench_qml_qmllint` 确认 QML 静态检查零警告。[试转回归](../desktop/tests/hardware_guide/guide_spin_test.cpp)、[波形回归](../desktop/tests/wave/wave_plot_test.cpp)、[绘图工具](../desktop/src/wave/gpu_plot_utils.cpp)
 
+## Linux SDK 测试
+
+修改 `sdk/`、固件的 CAN 协议、ISO-TP、命令应答或轴状态机后，在 Linux 上运行 SDK 测试。
+
+```sh
+cmake -S sdk -B build/sdk -G Ninja
+cmake --build build/sdk
+ctest --test-dir build/sdk --output-on-failure --no-tests=error
+```
+
+| CTest 名称 | 检查内容 |
+| --- | --- |
+| `sdk_wire` | 实时帧布局与单位换算、反馈解码、枚举与固件定义一致、多轴分派与过滤器、发送队列满、接口断开与 Bus-Off |
+| `sdk_realtime` | 实时调用不分配内存、不加锁，每次只做约定次数的系统调用 |
+| `sdk_board_*` | 与假板进程对接：连接、参数读写、三种闭环模式、启动被拒、命令超时、急停、板子失联与复位、丢帧与重复帧、停机超时、析构停机 |
+
+假板原样编译固件的命令解析、轴状态机、CAN 传输和控制代码，外设和电机由模型代替，以墙钟推进。测试不经过内核 CAN 驱动，不能证明总线时序、控制器配置或实际电机的行为。[假板](../sdk/tests/fake_board.cpp)
+
+`build/sdk/tests/benchmark` 输出库自身的调用耗时，不设通过门槛，也不注册为测试。
+
 ## 维护录波演示
 
 [基线](../desktop/assets/wave/wave-demo.csv)和[候选](../desktop/assets/wave/wave-demo-candidate.csv)各含四次 64 点采集，共用 20 kHz 的模型控制频率和 170 MHz 的计时时基。锁轴的 ±0.25 A 电流阶跃每 0.1 ms 采样一次。轴可自由转动时的 ±0.12 圈定位每 12.5 ms 采样一次。候选在电流阶跃中开启电阻前馈，在定位中开启惯量前馈。

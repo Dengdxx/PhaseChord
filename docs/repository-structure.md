@@ -1,6 +1,6 @@
 # 仓库目录与文件归属
 
-仓库按可独立维护的固件、工作台和板卡工程组织。固件与工作台各自保留 CMake 入口、构建预设、源码、测试和构建目录；目录表示文件归属，不改变模块间的调用关系或构建目标。
+仓库按可独立维护的固件、工作台、Linux SDK 和板卡工程组织。固件、工作台与 SDK 各自保留 CMake 入口、构建预设、源码、测试和构建目录；目录表示文件归属，不改变模块间的调用关系或构建目标。
 
 ## 仓库根目录
 
@@ -8,6 +8,7 @@
 | --- | --- |
 | [`phasechord/`](../phasechord/) | STM32G431 固件、CubeMX 工程及固件主机测试 |
 | [`desktop/`](../desktop/) | Qt 工作台、同一程序的 CLI、运行资源和测试 |
+| [`sdk/`](../sdk/) | Linux 板卡经 SocketCAN 控制驱动板的 C/C++ 库、示例和测试 |
 | [`hardware/`](../hardware/) | 板卡工程源文件 `brushless.epro` |
 | [`docs/`](./) | 跨子项目的操作、实现参考、构建与验证文档 |
 | [`docs/artifacts/`](artifacts/) | 文档配图；`schematics/` 保存原理图 PDF 和 PNG 阅读版 |
@@ -69,6 +70,20 @@
 磁盘目录不决定 Qt 资源 URI。CMake 的资源别名保留 `:/wave-demo.csv`、`:/hardware-guide/assets/…`、`:/ready-hints.zh.json`、`:/bench-profile.example.json` 以及 `qt_add_qml_module` 嵌入的 QML 资源路径。调整素材位置时同步资源清单，不改这些运行时引用。
 
 `cmake/` 保留 MSVC 环境探测与 Qt 6.12.0 SDK 获取/静态编译配置，`packaging/` 集中维护发布打包脚本与发行元数据（Linux AppImage 与 Windows 静态包校验）。`tools/` 保存 MSVC 编码入口、头文件增量检查及候选固件复测；真实构建夹具位于 `tests/cmake/`，复测模拟位于 `tests/tools/`。动态 Qt SDK 由构建配置下载到构建目录 `_deps/`，静态 Qt SDK 安装到 `build/qt-static/`，不复制进源码目录。[构建和部署工作台](build.md#构建和部署工作台)
+
+## Linux SDK
+
+使用方法和构建命令见 [`sdk/README.md`](../sdk/README.md)。成品是预编译动态库，只导出 `sdk.h` 声明的 C 接口；库内部使用 C++23，公开头文件保持 C99 和 C++11。
+
+| 路径 | 职责 |
+| --- | --- |
+| `include/phasechord/` | 公开接口：`sdk.h` 是 C ABI 及各调用约定的维护源，`sdk.hpp` 是它的内联 C++ 封装 |
+| `src/` | 动态库实现：`bus.*` 收发 SocketCAN 并按节点分派，`axis.*` 编解码实时帧并执行管理命令，`c_api.cpp` 转发导出函数，`exports.map` 限定导出符号 |
+| `cmake/`、`tools/` | 发布工具链、CMake 包配置和打包脚本 `package.sh` |
+| `examples/` | 可单独对成品构建的示例 |
+| `tests/` | 主机测试和性能测量；`fake_socketcan.*` 代替内核 CAN，`fake_board*` 把固件源码编译成假板进程 |
+
+SDK 直接编译固件的 `can_impedance.c` 和 `isotp.c`，不另存副本。线协议、状态或故障枚举变更时，须同步 `sdk.h` 并运行 SDK 测试。
 
 ## 生成素材的维护源
 
