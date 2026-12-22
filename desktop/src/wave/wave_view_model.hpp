@@ -350,3 +350,4 @@ class WaveViewModel final : public QObject {
   std::function<void()> start_live_;
   std::function<void()> stop_live_;
 };
+// CI 缓存的临时测试

@@ -1408,3 +1408,4 @@ void WaveViewModel::clearLiveHistory() {
   follow_live_ = true;
   refreshLivePlot(LiveRefresh::ResetWindow);
 }
+// CI 缓存的临时测试
