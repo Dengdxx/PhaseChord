@@ -29,6 +29,7 @@ PhaseChord FOC 是运行在 STM32G431CBU6 上的单轴电机控制固件，支�
 - [备份配置、换机并记录正反向电流阶跃](docs/developer-workflow.md)
 - [设置机械参考和运动限位](docs/bringup.md#使用运动限位)
 - [从实测录波估算电机轴惯量与摩擦](docs/mechanics.md)
+- [由主控辨识并补偿重力](docs/gravity-compensation.md)
 
 ### 查阅参数与通信协议
 
