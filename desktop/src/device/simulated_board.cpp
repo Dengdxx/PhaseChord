@@ -173,6 +173,28 @@ void SimulatedBoard::applyAction(const QString& task,
   }
 }
 
+bool SimulatedBoard::consumeAudio(qint64 nowMs) {
+  const auto elapsedMs = std::max<qint64>(0, nowMs - audio_.last_tick_ms);
+  audio_.last_tick_ms = nowMs;
+  if (!audio_.started_playing) return false;
+  const double consumed =
+      audio_.sample_hz * (static_cast<double>(elapsedMs) / 1000.0);
+  if (audio_.buffered > consumed) {
+    audio_.buffered -= consumed;
+    audio_.in_underrun = false;
+    return false;
+  }
+  if (audio_.eof_received) {
+    // 收到末帧后自然播完停播，不计欠载。
+    audio_.active = false;
+  } else if (!audio_.in_underrun && audio_.buffered > 0.0) {
+    ++audio_.underruns;
+    audio_.in_underrun = true;
+  }
+  audio_.buffered = 0.0;
+  return !audio_.active;
+}
+
 bool SimulatedBoard::ingestAudioFrame(const QByteArray& frame, qint64 nowMs,
                                       bool& shouldStartTimer) {
   shouldStartTimer = false;
@@ -182,6 +204,9 @@ bool SimulatedBoard::ingestAudioFrame(const QByteArray& frame, qint64 nowMs,
       !audio_.active) {
     return false;
   }
+  // 固件边收边播。先扣掉已播样本再判断余量，否则缓冲虚高会误丢帧。
+  // 末帧之后留给 stepAudio() 结算，由它上报播完。
+  if (!audio_.eof_received) consumeAudio(nowMs);
   if (audio_.buffered + decoded.count <= 1024.0) {
     audio_.buffered += decoded.count;
     ++audio_.rx_packets;
@@ -193,7 +218,6 @@ bool SimulatedBoard::ingestAudioFrame(const QByteArray& frame, qint64 nowMs,
   } else {
     ++audio_.drops;
   }
-  audio_.last_tick_ms = nowMs;
   shouldStartTimer = true;
   return true;
 }
@@ -204,34 +228,12 @@ bool SimulatedBoard::stepAudio(qint64 nowMs, AudioFeedback& out,
     stopped = true;
     return false;
   }
-  stopped = false;
-  const auto elapsedMs = std::max<qint64>(0, nowMs - audio_.last_tick_ms);
-  audio_.last_tick_ms = nowMs;
   if (audio_.buffered >= 256.0 ||
       (audio_.eof_received && audio_.buffered > 0.0)) {
     audio_.started_playing = true;
   }
-  bool eofFinished = false;
-  if (audio_.started_playing) {
-    const double consumed =
-        audio_.sample_hz * (static_cast<double>(elapsedMs) / 1000.0);
-    if (audio_.buffered > consumed) {
-      audio_.buffered -= consumed;
-      audio_.in_underrun = false;
-    } else if (audio_.eof_received) {
-      // 收到末帧后自然播完停播，不计欠载。
-      audio_.buffered = 0.0;
-      audio_.active = false;
-      stopped = true;
-      eofFinished = true;
-    } else {
-      if (!audio_.in_underrun && audio_.buffered > 0.0) {
-        ++audio_.underruns;
-        audio_.in_underrun = true;
-      }
-      audio_.buffered = 0.0;
-    }
-  }
+  const bool eofFinished = consumeAudio(nowMs);
+  stopped = eofFinished;
   out = {};
   out.buffered_samples = static_cast<std::uint16_t>(
       std::clamp(std::lround(audio_.buffered), 0L, 1024L));

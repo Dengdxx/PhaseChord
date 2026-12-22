@@ -71,6 +71,9 @@ class SimulatedBoard final {
     bool eof_received = false;
   };
 
+  /** 把已播样本结算到 nowMs；播完末帧并停播时返回 true。 */
+  bool consumeAudio(qint64 nowMs);
+
   bool initialized_ = false;
   QJsonObject parameters_;
   QJsonObject tables_;

@@ -14,6 +14,7 @@
 #include <stdexcept>
 
 #include "device/serial_session.hpp"
+#include "device/simulated_board.hpp"
 
 using namespace Qt::StringLiterals;
 
@@ -640,6 +641,48 @@ void audioStreamStartsPacesAndStops() {
       "closed-loop state reverts to strict 25% voltage budget");
 }
 
+void simulatedBoardPlaysWhileReceiving() {
+  // 每毫秒补一帧、每 10 ms 推进一次，供给与 40 kHz 播放速率相等，不应丢帧。
+  device::SimulatedBoard board;
+  board.ensureInitialized();
+  board.applyParameters({{"pwm_hz", 40000.0}});
+  require(board.handleToneCommand(u"audio start 40000 0.1 q 150"_s, 0)["ok"_L1]
+              .toBool(),
+          "simulated board accepts a 40 kHz stream");
+  int sent = 0;
+  const auto send = [&](int samples, qint64 nowMs, bool last = false) {
+    AudioStreamFrame frame{};
+    frame.seq = static_cast<std::uint16_t>(sent);
+    frame.codec = AUDIO_CODEC_PCM8;
+    frame.count = static_cast<std::uint8_t>(samples);
+    frame.flags = last ? AUDIO_FRAME_FLAG_EOF : 0U;
+    char line[AUDIO_FRAME_LINE_SIZE + 1]{};
+    const auto size = AudioFrame_Encode(&frame, line);
+    bool startTimer = false;
+    require(
+        board.ingestAudioFrame(QByteArray(line, static_cast<qsizetype>(size)),
+                               nowMs, startTimer),
+        "simulated board decodes the frame");
+    ++sent;
+  };
+  for (int i = 0; i < 12; ++i) send(60, 0);
+
+  AudioFeedback feedback{};
+  bool stopped = false;
+  for (qint64 now = 1; now <= 210; ++now) {
+    if (now > 10) send(40, now, now == 210);
+    if (now % 10 == 0) board.stepAudio(now, feedback, stopped);
+  }
+  require(feedback.drops == 0 && feedback.rx_packets == sent,
+          "simulated board accepts every frame supplied at the playback rate");
+  for (qint64 now = 220; !stopped && now <= 300; now += 10) {
+    board.stepAudio(now, feedback, stopped);
+  }
+  require(
+      stopped && feedback.state == AUDIO_STREAM_IDLE && feedback.underruns == 0,
+      "simulated board finishes at EOF without an underrun");
+}
+
 void infoAudioCapabilityFlag() {
   SerialSession session;
   session.select(SerialSession::Source::Calibrated);
@@ -688,6 +731,7 @@ int main(int argc, char* argv[]) {
     emergencyStopDiscardsInFlightStatus();
     verifiesUnknownOutputOnlyForItsBoard();
     audioStreamStartsPacesAndStops();
+    simulatedBoardPlaysWhileReceiving();
     infoAudioCapabilityFlag();
     return 0;
   } catch (const std::exception& error) {
