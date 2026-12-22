@@ -283,17 +283,16 @@ jobs:
           restore-keys: ccache-${{ runner.os }}-
 
       - name: Install ccache
-        shell: bash
+        shell: pwsh
         env:
           CCACHE_URL: https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-windows-x86_64.zip
           CCACHE_SHA256: e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e
         run: |
-          cd "$RUNNER_TEMP"
-          curl --fail --location --silent --show-error --retry 3 --connect-timeout 15 \
-            --output ccache.zip "$CCACHE_URL"
-          printf '%s  ccache.zip\n' "$CCACHE_SHA256" | sha256sum --check
-          unzip -q -j ccache.zip '*/ccache.exe' -d ccache
-          cygpath --windows "$PWD/ccache" >> "$GITHUB_PATH"
+          $archive = "$env:RUNNER_TEMP\ccache.zip"
+          Invoke-WebRequest $env:CCACHE_URL -OutFile $archive -MaximumRetryCount 3 -RetryIntervalSec 5
+          if ((Get-FileHash $archive).Hash -ne $env:CCACHE_SHA256) { throw 'ccache SHA256 mismatch.' }
+          Expand-Archive $archive "$env:RUNNER_TEMP\ccache"
+          (Get-Item "$env:RUNNER_TEMP\ccache\*").FullName >> $env:GITHUB_PATH
 
       - name: Build and test Windows workbench
         shell: cmd
