@@ -116,7 +116,8 @@ int phasechord_bus_fd(const phasechord_bus* bus);
 phasechord_status phasechord_bus_poll(phasechord_bus* bus, int64_t timeout_ns);
 
 /* 创建节点 node_id（1 到 127）的轴，不与板子通信。成功返回 0 并写入 *out；
- * 节点号越界返回 EINVAL，同一 bus 上已有该节点返回 EEXIST。 */
+ * 节点号越界返回 EINVAL，同一 bus 上已有该节点返回 EEXIST，内存不足返回
+ * ENOMEM。 */
 int phasechord_axis_create(phasechord_bus* bus, uint8_t node_id,
                            phasechord_axis** out);
 /* 仍在运行时尽力发送一帧 stop，不等待结果。正常退出应先调用

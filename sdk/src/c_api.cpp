@@ -1,6 +1,10 @@
 /** @file c_api.cpp
  *  @brief sdk.h 的导出函数，只做类型转换并转发给 Bus 和 Axis。
  */
+#include <unistd.h>
+
+#include <cerrno>
+#include <new>
 #include <numbers>
 
 #include "axis.hpp"
@@ -32,7 +36,13 @@ int phasechord_bus_open(const char* interface_name, phasechord_bus** out) {
   if (!fd) {
     return fd.error();
   }
-  *out = new phasechord_bus(*fd);
+  // 库以 -fno-exceptions 编译，普通 new 失败会直接终止调用方的进程。
+  auto* bus = new (std::nothrow) phasechord_bus(*fd);
+  if (!bus) {
+    ::close(*fd);
+    return ENOMEM;
+  }
+  *out = bus;
   return 0;
 }
 
@@ -46,7 +56,10 @@ phasechord_status phasechord_bus_poll(phasechord_bus* bus, int64_t timeout_ns) {
 
 int phasechord_axis_create(phasechord_bus* bus, uint8_t node_id,
                            phasechord_axis** out) {
-  auto* axis = new phasechord_axis(*bus, node_id);
+  auto* axis = new (std::nothrow) phasechord_axis(*bus, node_id);
+  if (!axis) {
+    return ENOMEM;
+  }
   if (const int error = bus->attach(node_id, *axis)) {
     delete axis;
     return error;
