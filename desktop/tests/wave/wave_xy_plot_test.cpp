@@ -299,6 +299,61 @@ int main(int argc, char** argv) {
     view.setInitialProperties({{u"controller"_s, QVariant::fromValue(&xy)}});
     view.loadFromModule(u"PhaseChord"_s, u"PcXyPlot"_s);
     Check(view.status() == QQuickView::Ready, "PcXyPlot QML failed to load");
+    view.resize(800, 600);
+    view.show();
+    QCoreApplication::processEvents();
+    auto collectLabels = [](QQuickItem* container) {
+      QStringList out;
+      if (!container) return out;
+      for (auto* child : container->childItems()) {
+        if (child->inherits("QQuickText") && child->isVisible()) {
+          const QString text = child->property("text").toString();
+          if (!text.isEmpty()) out.append(text);
+        }
+      }
+      return out;
+    };
+    auto tickStrings = [](const QVariantList& ticks) {
+      QStringList out;
+      for (const auto& tk : ticks) {
+        out.append(tk.toMap().value(u"label"_s).toString());
+      }
+      return out;
+    };
+    auto containsAll = [](const QStringList& rendered,
+                          const QStringList& expected) {
+      for (const auto& s : expected) {
+        if (!rendered.contains(s)) return false;
+      }
+      return !expected.isEmpty();
+    };
+    auto findVisualByName = [](QQuickItem* root, const QString& name) {
+      QList<QQuickItem*> stack{root};
+      while (!stack.isEmpty()) {
+        QQuickItem* cur = stack.takeLast();
+        if (!cur) continue;
+        if (cur->objectName() == name) return cur;
+        for (auto* child : cur->childItems()) stack.append(child);
+      }
+      return static_cast<QQuickItem*>(nullptr);
+    };
+    auto* yAxis0 = findVisualByName(view.rootObject(), u"xyPlotYAxis-0"_s);
+    auto* xAxis0 = findVisualByName(view.rootObject(), u"xyPlotXAxis-0"_s);
+    Check(yAxis0 != nullptr && xAxis0 != nullptr,
+          "PcXyPlot must expose xyPlotYAxis-0 and xyPlotXAxis-0");
+    const QStringList xyInitY = tickStrings(xy.subplotYTicks(0));
+    const QStringList xyInitX = tickStrings(xy.subplotXTicks(0));
+    Check(containsAll(collectLabels(yAxis0), xyInitY) &&
+              containsAll(collectLabels(xAxis0), xyInitX),
+          "Initial PcXyPlot axis labels must match controller ticks");
+    xy.zoomSubplot(0, 0.5, 0.5, 0.1, true, true);
+    QCoreApplication::processEvents();
+    const QStringList xyZoomY = tickStrings(xy.subplotYTicks(0));
+    const QStringList xyZoomX = tickStrings(xy.subplotXTicks(0));
+    Check(xyZoomY != xyInitY && xyZoomX != xyInitX &&
+              containsAll(collectLabels(yAxis0), xyZoomY) &&
+              containsAll(collectLabels(xAxis0), xyZoomX),
+          "PcXyPlot axis labels must update reactively on zoomSubplot");
     ThemeManager::setGlobalInstance(nullptr);
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

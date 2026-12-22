@@ -26,7 +26,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 12
                     Repeater {
-                        model: root.controller.subplotLegend(spCard.index)
+                        model: root.controller.layoutRevision >= 0 ? root.controller.subplotLegend(spCard.index) : []
                         delegate: RowLayout {
                             id: lg
                             required property var modelData
@@ -52,11 +52,12 @@ ColumnLayout {
 
                     Item {
                         id: yStrip
+                        objectName: "xyPlotYAxis-" + spCard.index
                         Layout.fillHeight: true
                         Layout.preferredWidth: 56
 
                         Repeater {
-                            model: root.controller.subplotYTicks(spCard.index)
+                            model: root.controller.viewRevision >= 0 ? root.controller.subplotYTicks(spCard.index) : []
                             delegate: Text {
                                 required property var modelData
                                 x: 0; width: yStrip.width - 4
@@ -94,7 +95,7 @@ ColumnLayout {
                     spacing: 6
                     Text {
                         Layout.preferredWidth: 56
-                        text: root.controller.subplotYTitle(spCard.index)
+                        text: root.controller.layoutRevision >= 0 ? root.controller.subplotYTitle(spCard.index) : ""
                         color: root.theme.mutedText
                         font.pixelSize: 11
                         elide: Text.ElideRight
@@ -102,11 +103,12 @@ ColumnLayout {
                     }
                     Item {
                         id: xStrip
+                        objectName: "xyPlotXAxis-" + spCard.index
                         Layout.fillWidth: true
                         implicitHeight: 20
 
                         Repeater {
-                            model: root.controller.subplotXTicks(spCard.index)
+                            model: root.controller.viewRevision >= 0 ? root.controller.subplotXTicks(spCard.index) : []
                             delegate: Text {
                                 required property var modelData
                                 x: Math.max(0, Math.min(xStrip.width - width, Number(modelData.ratio) * xStrip.width - width / 2))
@@ -130,7 +132,7 @@ ColumnLayout {
                         }
                     }
                     Text {
-                        text: root.controller.subplotXTitle(spCard.index)
+                        text: root.controller.layoutRevision >= 0 ? root.controller.subplotXTitle(spCard.index) : ""
                         color: root.theme.mutedText
                         font.pixelSize: 11
                     }

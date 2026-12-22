@@ -345,7 +345,7 @@ void WavePlotController::setLiveWindow(QVector<WavePlotChannel> channels,
     }
     refreshReadouts();
     emit stateChanged();
-    emit viewChanged();
+    emitViewChanged();
     emit redrawNeeded();
     return;
   }
@@ -364,7 +364,7 @@ void WavePlotController::resetView() {
     applyTrackYRange(tr);
   }
   notifyTimeRangeChanged();
-  emit viewChanged();
+  emitViewChanged();
   emit redrawNeeded();
 }
 
@@ -373,7 +373,7 @@ void WavePlotController::resetTimeRange() {
   time_min_ = data_x_min_;
   time_max_ = data_x_max_;
   notifyTimeRangeChanged();
-  emit viewChanged();
+  emitViewChanged();
   emit redrawNeeded();
 }
 
@@ -394,7 +394,7 @@ QVector<WaveRangeAxis> WavePlotController::rangeAxes() {
                    time_max_ = hi;
                    manual_time_range_ = true;
                    notifyTimeRangeChanged();
-                   emit viewChanged();
+                   emitViewChanged();
                    emit redrawNeeded();
                    return true;
                  }});
@@ -426,7 +426,7 @@ QVector<WaveRangeAxis> WavePlotController::rangeAxes() {
                    manual_y_ranges_[gk] = {lo, hi};
                    t.yMin = lo;
                    t.yMax = hi;
-                   emit viewChanged();
+                   emitViewChanged();
                    emit redrawNeeded();
                    return true;
                  }});
@@ -437,19 +437,32 @@ QVector<WaveRangeAxis> WavePlotController::rangeAxes() {
 void WavePlotController::setCompact(bool compact) {
   if (compact_ == compact) return;
   compact_ = compact;
-  emit layoutChanged();
+  emitLayoutChanged();
+  emitViewChanged();
 }
 
 void WavePlotController::setShowLegend(bool show) {
   if (show_legend_ == show) return;
   show_legend_ = show;
-  emit layoutChanged();
+  emitLayoutChanged();
 }
 
 void WavePlotController::setTrackOverlays(
     const QVector<WavePlotTrackOverlay>& overlays, bool replot) {
+  bool changed = overlays_.size() != overlays.size();
+  if (!changed) {
+    for (int i = 0; i < overlays.size(); ++i) {
+      if (overlays_[i].title != overlays[i].title ||
+          overlays_[i].readout != overlays[i].readout ||
+          overlays_[i].colorIndex != overlays[i].colorIndex) {
+        changed = true;
+        break;
+      }
+    }
+  }
+  if (!changed) return;
   overlays_ = overlays;
-  emit layoutChanged();
+  emitOverlayChanged();
   if (replot) {
     emit redrawNeeded();
   }
@@ -485,8 +498,9 @@ void WavePlotController::setTimeRangeChanged(std::function<void()> on_change) {
 void WavePlotController::setAppearance(const AppearanceTheme& theme) {
   appearance_ = theme;
   refreshReadouts();
-  emit layoutChanged();
-  emit viewChanged();
+  emitLayoutChanged();
+  emitViewChanged();
+  emitOverlayChanged();
   emit cursorsChanged();
   emit redrawNeeded();
 }
@@ -496,7 +510,7 @@ void WavePlotController::setPlotFormat(double line_width, int x_decimals,
   line_width_ = std::clamp(line_width, 0.5, 10.0);
   x_decimals_ = x_decimals;
   y_decimals_ = y_decimals;
-  emit viewChanged();
+  emitViewChanged();
   emit redrawNeeded();
 }
 
@@ -881,7 +895,7 @@ void WavePlotController::zoomTrack(int track_index, double x_ratio,
       manual_y_ranges_[{tr.groupKey, tr.discrete}] = {tr.yMin, tr.yMax};
     }
   }
-  emit viewChanged();
+  emitViewChanged();
   emit redrawNeeded();
 }
 
@@ -894,7 +908,7 @@ void WavePlotController::panTime(double dx_ratio) {
   time_max_ += shift;
   manual_time_range_ = true;
   notifyTimeRangeChanged();
-  emit viewChanged();
+  emitViewChanged();
   emit redrawNeeded();
 }
 
@@ -1043,8 +1057,9 @@ void WavePlotController::rebuildTracks(bool reset_view) {
   }
   refreshReadouts();
   emit stateChanged();
-  emit layoutChanged();
-  emit viewChanged();
+  emitLayoutChanged();
+  emitViewChanged();
+  emitOverlayChanged();
   emit cursorsChanged();
   emit redrawNeeded();
 }
@@ -1274,4 +1289,25 @@ void WavePlotController::notifyTimeRangeChanged() {
   if (time_range_changed_) {
     time_range_changed_();
   }
+}
+
+void WavePlotController::emitViewChanged() {
+  view_revision_ = (view_revision_ == std::numeric_limits<int>::max())
+                       ? 0
+                       : view_revision_ + 1;
+  emit viewChanged();
+}
+
+void WavePlotController::emitLayoutChanged() {
+  layout_revision_ = (layout_revision_ == std::numeric_limits<int>::max())
+                         ? 0
+                         : layout_revision_ + 1;
+  emit layoutChanged();
+}
+
+void WavePlotController::emitOverlayChanged() {
+  overlay_revision_ = (overlay_revision_ == std::numeric_limits<int>::max())
+                          ? 0
+                          : overlay_revision_ + 1;
+  emit overlayChanged();
 }

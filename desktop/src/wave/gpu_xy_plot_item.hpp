@@ -71,6 +71,8 @@ class WaveXyController final : public QObject {
                  measurementChanged)
   Q_PROPERTY(QString measurementTooltip READ measurementTooltip NOTIFY
                  measurementChanged)
+  Q_PROPERTY(int viewRevision READ viewRevision NOTIFY viewChanged)
+  Q_PROPERTY(int layoutRevision READ layoutRevision NOTIFY layoutChanged)
 
  public:
   explicit WaveXyController(QObject* parent = nullptr);
@@ -92,6 +94,8 @@ class WaveXyController final : public QObject {
   int subplotCount() const { return static_cast<int>(subplots_.size()); }
   QString measurementSummary() const { return measurement_summary_; }
   QString measurementTooltip() const { return measurement_tooltip_; }
+  int viewRevision() const { return view_revision_; }
+  int layoutRevision() const { return layout_revision_; }
 
   Q_INVOKABLE QString subplotXTitle(int index) const;
   Q_INVOKABLE QString subplotYTitle(int index) const;
@@ -182,6 +186,8 @@ class WaveXyController final : public QObject {
 
   void pruneExpiredMeasurements();
   void updateMeasurementSummary();
+  void emitViewChanged();
+  void emitLayoutChanged();
 
   QVector<Subplot> subplots_;
   QVector<ScaleKey> prev_layout_;
@@ -194,6 +200,8 @@ class WaveXyController final : public QObject {
   int x_decimals_ = -1;
   int y_decimals_ = -1;
   int rebuild_token_ = 0;
+  int view_revision_ = 0;
+  int layout_revision_ = 0;
   std::uint64_t pair_revision_ = 0;
   AppearanceTheme appearance_;
 };

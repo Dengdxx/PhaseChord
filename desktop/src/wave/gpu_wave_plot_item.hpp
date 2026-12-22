@@ -88,6 +88,10 @@ class WavePlotController final : public QObject {
   Q_PROPERTY(bool useMilliseconds READ useMilliseconds NOTIFY viewChanged)
   Q_PROPERTY(double timeMin READ timeMin NOTIFY viewChanged)
   Q_PROPERTY(double timeMax READ timeMax NOTIFY viewChanged)
+  Q_PROPERTY(int viewRevision READ viewRevision NOTIFY viewChanged)
+  Q_PROPERTY(int layoutRevision READ layoutRevision NOTIFY layoutChanged)
+  Q_PROPERTY(int overlayRevision READ overlayRevision NOTIFY overlayChanged)
+  Q_PROPERTY(bool hasManualView READ hasManualView NOTIFY viewChanged)
 
  public:
   explicit WavePlotController(QObject* parent = nullptr);
@@ -135,6 +139,12 @@ class WavePlotController final : public QObject {
   QVariantList readouts() const { return readout_rows_; }
   double timeMin() const { return time_min_; }
   double timeMax() const { return time_max_; }
+  int viewRevision() const { return view_revision_; }
+  int layoutRevision() const { return layout_revision_; }
+  int overlayRevision() const { return overlay_revision_; }
+  bool hasManualView() const {
+    return manual_time_range_ || !manual_y_ranges_.isEmpty();
+  }
 
   Q_INVOKABLE QString trackTitle(int track_index) const;
   Q_INVOKABLE QString trackUnit(int track_index) const;
@@ -179,6 +189,7 @@ class WavePlotController final : public QObject {
   void stateChanged();
   void layoutChanged();
   void viewChanged();
+  void overlayChanged();
   void cursorsChanged();
   void redrawNeeded();
   void cursorContextRequested(int cursor_index, double time_sec,
@@ -214,6 +225,9 @@ class WavePlotController final : public QObject {
   QColor channelColorFor(int channel_idx) const;
   QColor cursorColorFor(int cursor_idx) const;
   void notifyTimeRangeChanged();
+  void emitViewChanged();
+  void emitLayoutChanged();
+  void emitOverlayChanged();
 
   QVector<WavePlotChannel> channels_;
   QVector<Track> tracks_;
@@ -235,6 +249,9 @@ class WavePlotController final : public QObject {
   bool show_legend_ = true;
   double canvas_width_px_ = 640.0;
   int rebuild_token_ = 0;
+  int view_revision_ = 0;
+  int layout_revision_ = 0;
+  int overlay_revision_ = 0;
   std::uint64_t data_revision_ = 0;
 
   double line_width_ = 1.6;

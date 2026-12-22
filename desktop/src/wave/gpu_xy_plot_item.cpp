@@ -282,21 +282,22 @@ void WaveXyController::setChannels(const QVector<WavePlotChannel>& x_channels,
     updateMeasurementSummary();
   }
 
-  emit layoutChanged();
-  emit viewChanged();
+  emitLayoutChanged();
+  emitViewChanged();
   emit redrawNeeded();
 }
 
 void WaveXyController::setCompact(bool compact) {
   if (compact_ == compact) return;
   compact_ = compact;
-  emit layoutChanged();
+  emitLayoutChanged();
+  emitViewChanged();
 }
 
 void WaveXyController::setAppearance(const AppearanceTheme& theme) {
   appearance_ = theme;
-  emit layoutChanged();
-  emit viewChanged();
+  emitLayoutChanged();
+  emitViewChanged();
   emit redrawNeeded();
 }
 
@@ -305,7 +306,7 @@ void WaveXyController::setPlotFormat(double line_width, int x_decimals,
   line_width_ = std::clamp(line_width, 0.5, 10.0);
   x_decimals_ = x_decimals;
   y_decimals_ = y_decimals;
-  emit viewChanged();
+  emitViewChanged();
   emit redrawNeeded();
 }
 
@@ -317,7 +318,7 @@ void WaveXyController::resetView() {
     sp.yMax = sp.autoYMax;
     sp.manualRange = false;
   }
-  emit viewChanged();
+  emitViewChanged();
   emit redrawNeeded();
 }
 
@@ -336,7 +337,7 @@ QVector<WaveRangeAxis> WaveXyController::rangeAxes() {
                    subplots_[i].xMin = lo;
                    subplots_[i].xMax = hi;
                    subplots_[i].manualRange = true;
-                   emit viewChanged();
+                   emitViewChanged();
                    emit redrawNeeded();
                    return true;
                  }});
@@ -349,7 +350,7 @@ QVector<WaveRangeAxis> WaveXyController::rangeAxes() {
                    subplots_[i].yMin = lo;
                    subplots_[i].yMax = hi;
                    subplots_[i].manualRange = true;
-                   emit viewChanged();
+                   emitViewChanged();
                    emit redrawNeeded();
                    return true;
                  }});
@@ -483,7 +484,7 @@ void WaveXyController::zoomSubplot(int subplot_index, double xr, double yr,
     sp.yMax = anchor + (1.0 - yr) * ns;
     sp.manualRange = true;
   }
-  emit viewChanged();
+  emitViewChanged();
   emit redrawNeeded();
 }
 
@@ -498,7 +499,7 @@ void WaveXyController::panSubplot(int subplot_index, double dx_ratio,
   sp.yMin += sy;
   sp.yMax += sy;
   sp.manualRange = true;
-  emit viewChanged();
+  emitViewChanged();
   emit redrawNeeded();
 }
 
@@ -667,4 +668,18 @@ void WaveXyController::updateMeasurementSummary() {
         a.sourceName, FormatMeasure(a.pt.x(), xu), FormatMeasure(a.pt.y(), yu),
         b.sourceName, FormatMeasure(b.pt.x(), xu), FormatMeasure(b.pt.y(), yu));
   }
+}
+
+void WaveXyController::emitViewChanged() {
+  view_revision_ = (view_revision_ == std::numeric_limits<int>::max())
+                       ? 0
+                       : view_revision_ + 1;
+  emit viewChanged();
+}
+
+void WaveXyController::emitLayoutChanged() {
+  layout_revision_ = (layout_revision_ == std::numeric_limits<int>::max())
+                         ? 0
+                         : layout_revision_ + 1;
+  emit layoutChanged();
 }

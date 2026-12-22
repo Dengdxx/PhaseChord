@@ -75,11 +75,12 @@ ColumnLayout {
                 // 左侧 Y 轴刻度与单轴缩放区
                 Item {
                     id: yAxisStrip
+                    objectName: "wavePlotYAxis-" + trackRow.index
                     Layout.fillHeight: true
                     Layout.preferredWidth: 58
 
                     Repeater {
-                        model: root.controller.trackYTicks(trackRow.index)
+                        model: root.controller.viewRevision >= 0 ? root.controller.trackYTicks(trackRow.index) : []
                         delegate: Text {
                             id: yTickLbl
                             required property var modelData
@@ -98,7 +99,7 @@ ColumnLayout {
                         visible: !root.controller.compact || root.controller.showLegend
                         anchors.left: parent.left
                         anchors.top: parent.top
-                        text: root.controller.trackUnit(trackRow.index)
+                        text: root.controller.layoutRevision >= 0 ? root.controller.trackUnit(trackRow.index) : ""
                         color: root.theme.mutedText
                         font.pixelSize: 11
                     }
@@ -131,7 +132,7 @@ ColumnLayout {
                     // 左上角轨道名称徽标（带 2.5 px 轨道色标条）
                     Rectangle {
                         id: overlayTitleBox
-                        readonly property string tText: root.controller.trackOverlayTitle(trackRow.index)
+                        readonly property string tText: root.controller.overlayRevision >= 0 ? root.controller.trackOverlayTitle(trackRow.index) : ""
                         visible: tText.length > 0
                         x: 8
                         y: 5
@@ -151,7 +152,7 @@ ColumnLayout {
                                 height: 12
                                 radius: 1.5
                                 anchors.verticalCenter: parent.verticalCenter
-                                color: root.controller.trackOverlayColor(trackRow.index)
+                                color: root.controller.overlayRevision >= 0 ? root.controller.trackOverlayColor(trackRow.index) : root.theme.headingText
                             }
                             Text {
                                 text: overlayTitleBox.tText
@@ -165,7 +166,7 @@ ColumnLayout {
                     // 右上角实时数值徽标
                     Rectangle {
                         id: overlayValBox
-                        readonly property string rText: root.controller.trackOverlayReadout(trackRow.index)
+                        readonly property string rText: root.controller.overlayRevision >= 0 ? root.controller.trackOverlayReadout(trackRow.index) : ""
                         visible: rText.length > 0
                         anchors.right: parent.right
                         anchors.rightMargin: 8
@@ -181,7 +182,7 @@ ColumnLayout {
                             id: valLbl
                             anchors.centerIn: parent
                             text: overlayValBox.rText
-                            color: root.controller.trackOverlayColor(trackRow.index)
+                            color: root.controller.overlayRevision >= 0 ? root.controller.trackOverlayColor(trackRow.index) : root.theme.headingText
                             font.family: "Consolas"
                             font.pixelSize: 12
                             font.weight: Font.DemiBold

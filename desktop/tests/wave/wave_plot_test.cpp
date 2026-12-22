@@ -549,6 +549,85 @@ void CheckQmlComponentRendersTracks() {
   const auto* flick = view.rootObject()->findChild<QQuickItem*>();
   Check(flick != nullptr && controller.trackCount() == 3,
         "PcWavePlot QML must instantiate all three tracks");
+
+  // 验证纵轴刻度 Text 在 zoomTrack / resetView 后实际刷新，且角标读数随
+  // setTrackOverlays 更新。
+  auto collectLabels = [](QQuickItem* container) {
+    QStringList labels;
+    if (!container) return labels;
+    for (auto* child : container->childItems()) {
+      if (child->inherits("QQuickText") && child->isVisible()) {
+        const QString text = child->property("text").toString();
+        if (!text.isEmpty()) labels.append(text);
+      }
+    }
+    return labels;
+  };
+  auto tickStrings = [&](int trackIndex) {
+    QStringList out;
+    for (const auto& entry : controller.trackYTicks(trackIndex)) {
+      out.append(entry.toMap().value(u"label"_s).toString());
+    }
+    return out;
+  };
+  auto containsAll = [](const QStringList& rendered,
+                        const QStringList& expected) {
+    for (const auto& label : expected) {
+      if (!rendered.contains(label)) return false;
+    }
+    return !expected.isEmpty();
+  };
+  auto findVisualByName = [](QQuickItem* root, const QString& name) {
+    QList<QQuickItem*> stack{root};
+    while (!stack.isEmpty()) {
+      QQuickItem* cur = stack.takeLast();
+      if (!cur) continue;
+      if (cur->objectName() == name) return cur;
+      for (auto* child : cur->childItems()) stack.append(child);
+    }
+    return static_cast<QQuickItem*>(nullptr);
+  };
+  auto* yAxis0 = findVisualByName(view.rootObject(), u"wavePlotYAxis-0"_s);
+  Check(yAxis0 != nullptr, "PcWavePlot must expose wavePlotYAxis-0");
+  const QStringList initialExpected = tickStrings(0);
+  const QStringList initialRendered = collectLabels(yAxis0);
+  Check(containsAll(initialRendered, initialExpected),
+        "Initial QML Y-axis labels must match trackYTicks(0)");
+
+  controller.zoomTrack(0, 0.5, 0.5, 0.1, true, true);
+  QCoreApplication::processEvents();
+  const QStringList zoomedExpected = tickStrings(0);
+  const QStringList zoomedRendered = collectLabels(yAxis0);
+  Check(controller.hasManualView() && zoomedExpected != initialExpected &&
+            containsAll(zoomedRendered, zoomedExpected),
+        "QML Y-axis labels must update reactively after zoomTrack");
+
+  controller.resetView();
+  QCoreApplication::processEvents();
+  const QStringList resetRendered = collectLabels(yAxis0);
+  Check(!controller.hasManualView() &&
+            containsAll(resetRendered, initialExpected),
+        "QML Y-axis labels must restore reactively after resetView");
+
+  controller.setTrackOverlays({{u"电流 Iq / 参考 (A)"_s, u"1.23 A"_s, 4},
+                               {u"速度 (turn/s)"_s, u"4.5 turn/s"_s, 3},
+                               {u"限幅"_s, u"0"_s, 5}});
+  QCoreApplication::processEvents();
+  bool sawOverlayReadout = false;
+  QList<QQuickItem*> stack{view.rootObject()};
+  while (!stack.isEmpty()) {
+    QQuickItem* child = stack.takeLast();
+    if (!child) continue;
+    if (child->inherits("QQuickText") &&
+        child->property("text").toString() == u"1.23 A"_s) {
+      sawOverlayReadout = true;
+      break;
+    }
+    for (auto* sub : child->childItems()) stack.append(sub);
+  }
+  Check(sawOverlayReadout,
+        "QML track overlay readout must update reactively on setTrackOverlays");
+
   ThemeManager::setGlobalInstance(nullptr);
 }
 
