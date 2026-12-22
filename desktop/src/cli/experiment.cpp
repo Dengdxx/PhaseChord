@@ -385,6 +385,29 @@ int runExperiment(const Arguments& a, Console& port) {
     if (!a.has("power")) {
       throw UsageError("Live trials require --power");
     }
+  } else if (stage == "identify-load") {
+    // 上限 5 Hz 使半周期容得下拟合所需的 60 ms 积分窗。
+    const double low = a.has("low-hz") ? a.numeric("low-hz", .2, 5) : 1;
+    const double high = a.has("high-hz") ? a.numeric("high-hz", .2, 5) : 2;
+    // 两个频率太近时，残差不能反映与转角成正比的外力矩被并入惯量。
+    if (high < 1.5 * low) {
+      throw UsageError("Expected --high-hz at least 1.5 times --low-hz");
+    }
+    const Row settings{{"amplitude_turns",
+                        a.numeric("amplitude-turns",
+                                  std::numeric_limits<double>::min(), 1000)},
+                       {"low_hz", low},
+                       {"high_hz", high},
+                       {"apply", a.has("apply")}};
+    profile[stage] = settings;
+    if (a.has("dry-run") || !resolveDeviceTarget(a).isSet()) {
+      print("Load identification\nNo transport opened.");
+      printJson(settings);
+      return 0;
+    }
+    if (!a.has("power")) {
+      throw UsageError("Load identification requires --power");
+    }
   } else {
     stage = a.positional.first();
     if (!stageDescriptions().contains(stage)) {
@@ -441,6 +464,8 @@ int runExperiment(const Arguments& a, Console& port) {
       b.capture("passive", captureSeconds, .1, false);
     } else if (stage == "trial") {
       runTrial(b);
+    } else if (stage == "identify-load") {
+      runLoadIdentification(b);
     } else {
       runStage(b);
     }

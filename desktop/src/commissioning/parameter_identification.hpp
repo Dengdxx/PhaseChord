@@ -94,6 +94,9 @@ struct LoadFitResult {
   int windows_positive = 0;
   int windows_negative = 0;
   QString error;
+
+  /** 转为适合写入 result.json 与界面的摘要对象。 */
+  QJsonObject toJson() const;
 };
 
 /** 由稳态平台点 (Vβ, Iβ) 以无噪声电压 Vβ 为自变量做 I-on-V 最小二乘拟合。

@@ -66,6 +66,7 @@ ctest --test-dir desktop/build/desktop -R '^(guide_spin|wave_data|wave_export|wa
 | 工程板图 | `hardware_guide` | PNG 板框、透明区域、XT30 处理、144 个元件与 506 个焊盘、八个工程触点、候选区域、正反面静态投影与只读详情页 |
 | 配置和辨识 | `config_workflow`、`identify_mechanics` | `config_schema` 一致性、`config-v2.hex` 与 v2–v7 至 v8 迁移、配置备份、恢复、应用后读回和离线辨识 |
 | 上位机参数辨识 | `parameter_identification` | 死区、`Kt` 与空载机械参数的拟合及在线流程隔离恢复；带载 J、B、正反向摩擦拟合的精确还原与加噪容差、齿槽电流扣除、无效与跨换向窗口作废、各项失败判据 |
+| 带载辨识流程 | `load_identification`、`cli_regressions` | 固件轴控制器驱动刚体负载，经 CLI 跑完整流程：J 与摩擦误差、按力矩计的 B 误差、写入后机械参考与跟随误差；预检拒绝，以及限幅、故障、断连、越界和取消时停机且不写参数。`load_identification` 仅在非 MSVC 平台构建；`cli_regressions` 检查命令选项与 dry-run。不证明实板精度 |
 | 电机手册资料库 | `motor_profile` | 异构原文字段、缺项与重名、重启读取、独立导入导出、写入失败与多实例合并；不访问 MCU 或真实用户资料目录 |
 | 电机档案页 | `motor_profile_page` | 临时资料库中的编辑、保存和重新打开，原文参数及缺项保留、活动单元格提交、离开页签保存确认与子模态窗口保护；离屏验证嵌入页面布局 |
 | 头文件增量构建 | `desktop_incremental_build` | 真实 Release Ninja 对象的头文件修改重编译、丢依赖反例、允许生成源零头依赖、失败恢复；Windows 覆盖中文/空格路径、936 与 UTF-8、无控制台进程及多编译选项 |

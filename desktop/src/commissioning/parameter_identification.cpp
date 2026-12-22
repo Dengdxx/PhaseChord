@@ -345,6 +345,18 @@ QJsonObject IdentifyResult::toJson() const {
       {u"error"_s, error}};
 }
 
+QJsonObject LoadFitResult::toJson() const {
+  return {{u"ok"_s, ok},
+          {u"inertia_kg_m2"_s, inertia_kg_m2},
+          {u"viscous_nm_s_per_turn"_s, viscous_nm_s_per_turn},
+          {u"friction_positive_nm"_s, friction_positive_nm},
+          {u"friction_negative_nm"_s, friction_negative_nm},
+          {u"torque_rms_nm"_s, torque_rms_nm},
+          {u"windows_positive"_s, windows_positive},
+          {u"windows_negative"_s, windows_negative},
+          {u"error"_s, error}};
+}
+
 MechanicsSample toMechanicsSample(const StreamSample& s) {
   MechanicsSample m;
   m.tick = s.tick;
