@@ -67,9 +67,12 @@ class Axis {
   const canfd_frame emergency_stop_;
   phasechord_feedback feedback_{};
   phasechord_mode mode_ = PHASECHORD_MODE_CURRENT;
-  bool engaged_ = false;  // 本对象启动了闭环，且还没看到它结束。
-  bool starting_ = false;  // start() 进行中，此时的空闲状态可能早于启动。
-  bool probing_ = false;  // 最近一帧 0x100 是探测，它必然被拒，不算设定值被拒。
+  // 本对象启动了闭环，且还没看到它结束。
+  bool engaged_ = false;
+  // start() 进行中，此时的空闲状态可能早于启动。
+  bool starting_ = false;
+  // 最近一帧 0x100 是探测，它必然被拒，不算设定值被拒。
+  bool probing_ = false;
   bool exchanging_ = false;
   IsoTp transport_{};
   // 命令和回复容量与固件一致：127 字节命令，1536 字节回复，另加结尾 NUL。
