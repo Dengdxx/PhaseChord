@@ -357,6 +357,9 @@ class AxisController {
   bool ConsumeCalibration(AxisConfig& config);
   // 返回轴状态的内部引用。固件前台须持有控制锁拷贝，不要解锁后继续读取该引用。
   const AxisStatus& status() const { return status_; }
+  // 位置模式当前的外部力矩前馈设定（N·m），下一次外环计算起计入 Iq 目标。
+  // 只由前台 Request 或停机、故障路径改写；对齐的单字读取，前台无需持锁。
+  float feedforward_torque_nm() const { return feedforward_torque_nm_; }
   // 返回最近一次电阻校准的诊断窗口。前台的读取约束同 status()。
   const ResistanceDiagnostics& resistance_diagnostics() const { return calibration_.resistance_diagnostics(); }
   // 返回最近一次电气标定测量窗口的运动诊断；读取约束同 status()。

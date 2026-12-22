@@ -331,6 +331,43 @@ void CheckReferenceAcrossSet() {
             acquisition_pauses > pauses,
         "a mechanics write still recovers a failed configuration");
 }
+
+// 发送一条命令后取一帧遥测并解码。
+StreamSample StreamAfter(const char* command) {
+  char reply[256];
+  Axis_Command(command, reply, sizeof(reply));
+  Check(std::strstr(reply, "\"ok\":true") != nullptr, command);
+  board_tim2.CNT += G431_TIM2_HZ / STREAM_MIN_HZ;
+  char line[STREAM_TORQUE_LINE_SIZE + 1U];
+  const size_t length = Axis_PollStreamFrame(line, sizeof(line));
+  StreamSample sample{};
+  Check(StreamWire_Decode(line, length, &sample), "decode a stream frame");
+  return sample;
+}
+
+void CheckStreamTorqueFeedforward() {
+  Prepare(false);
+  phasechord::AxisRequest stop{phasechord::AxisRequestKind::kStop};
+  Check(Dispatch(stop), "stop before presetting the feedforward");
+  AdvanceSample();
+  axis.Step(published);
+  published.pwm_enabled = false;
+  Check(!StreamAfter("stream on 500").has_torque_ff,
+        "frames omit the feedforward unless requested");
+  const auto initial = StreamAfter("stream on 500 torque_ff");
+  Check(initial.has_torque_ff && initial.torque_ff == 0.0f,
+        "the requested feedforward starts at zero");
+  Check(StreamAfter("torque_ff -0.0125").torque_ff == -0.0125f,
+        "frames report the accepted feedforward");
+  char reply[256];
+  Axis_Command("torque_ff 1", reply, sizeof(reply));
+  Check(std::strstr(reply, "\"ok\":false") != nullptr,
+        "reject a feedforward beyond the torque limit");
+  Check(StreamAfter("status").torque_ff == -0.0125f,
+        "a rejected feedforward leaves the reported value unchanged");
+  Check(!StreamAfter("stream on 200").has_torque_ff,
+        "restarting without the option restores the basic frame");
+}
 }  // namespace
 
 extern "C" void BoardRequestBeforeLock(void) {
@@ -448,6 +485,8 @@ int main(int argc, char** argv) {
     }
   } else if (scenario == "mechanics") {
     CheckReferenceAcrossSet();
+  } else if (scenario == "stream") {
+    CheckStreamTorqueFeedforward();
   } else {
     CheckInvalid(entry, scenario == "encoder");
   }

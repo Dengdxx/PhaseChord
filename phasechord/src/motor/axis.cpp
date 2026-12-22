@@ -35,7 +35,7 @@ phasechord::AxisController axis;
 phasechord::ToneSequencer melody;
 #endif
 bool started, config_loaded, config_error, zero_requested;
-bool stream_enabled, stream_has_sent;
+bool stream_enabled, stream_has_sent, stream_torque_ff;
 uint32_t stream_hz, stream_period_ticks, stream_last_tick;
 uint16_t stream_seq;
 #if PHASECHORD_AUDIO
@@ -801,7 +801,7 @@ Axis_PollAudioFeedbackFrame(char* frame, size_t capacity) {
 extern "C" PHASECHORD_FG_OPT size_t Axis_PollStreamFrame(char* frame,
                                                          size_t capacity) {
   using namespace phasechord::axis_app;
-  if (!stream_enabled || !frame || capacity <= STREAM_LINE_SIZE ||
+  if (!stream_enabled || !frame || capacity <= STREAM_TORQUE_LINE_SIZE ||
       stream_period_ticks == 0U) {
     return 0;
   }
@@ -820,7 +820,9 @@ extern "C" PHASECHORD_FG_OPT size_t Axis_PollStreamFrame(char* frame,
     stream_last_tick = now;
     stream_has_sent = true;
   }
-  const StreamSample sample =
+  StreamSample sample =
       phasechord::ObserveStream(axis.status(), config, stream_seq++);
+  sample.has_torque_ff = stream_torque_ff;
+  sample.torque_ff = axis.feedforward_torque_nm();
   return StreamWire_Encode(&sample, frame);
 }

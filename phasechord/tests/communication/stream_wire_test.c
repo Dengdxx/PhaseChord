@@ -58,6 +58,8 @@ static void CheckRejectsModifiedPayload(void) {
       -0.0625f,
       4.5f,
       513U,
+      0U,
+      0.0f,
   };
   char line[STREAM_LINE_SIZE + 1];
   const size_t n = StreamWire_Encode(&input, line);
@@ -120,6 +122,46 @@ static void CheckRejectsModifiedPayload(void) {
   assert(!StreamWire_Decode(line, STREAM_LINE_SIZE, NULL));
   assert(StreamWire_Encode(NULL, line) == 0U);
   assert(StreamWire_Encode(&input, NULL) == 0U);
+}
+
+/* 扩展帧附带力矩前馈；基本帧的字段解码后须与扩展帧一致。 */
+static void CheckTorqueFrame(void) {
+  StreamSample input;
+  memset(&input, 0, sizeof(input));
+  input.tick = 7U;
+  input.position_whole = -3;
+  input.vq = 2.5f;
+  input.seq = 9U;
+  input.has_torque_ff = 1U;
+  input.torque_ff = -0.0125f;
+  char line[STREAM_TORQUE_LINE_SIZE + 1];
+  assert(StreamWire_Encode(&input, line) == STREAM_TORQUE_LINE_SIZE);
+  assert(line[STREAM_TORQUE_LINE_SIZE - 1] == '\n');
+  assert(line[STREAM_TORQUE_LINE_SIZE] == '\0');
+  const StreamSample out = DecodeOrDie(line);
+  assert(out.has_torque_ff && out.torque_ff == input.torque_ff);
+  assert(out.tick == input.tick && out.seq == input.seq);
+  assert(out.position_whole == input.position_whole && out.vq == input.vq);
+
+  StreamSample unused;
+  for (size_t i = 1; i < STREAM_TORQUE_LINE_SIZE - 1; ++i) {
+    char mutated[STREAM_TORQUE_LINE_SIZE + 1];
+    memcpy(mutated, line, sizeof(mutated));
+    mutated[i] = (mutated[i] == 'A') ? 'B' : 'A';
+    assert(!StreamWire_Decode(mutated, STREAM_TORQUE_LINE_SIZE, &unused));
+  }
+  /* 截断到基本帧长度后不得当作基本帧接受。 */
+  assert(!StreamWire_Decode(line, STREAM_LINE_SIZE - 1, &unused));
+
+  input.torque_ff = NAN;
+  assert(StreamWire_Encode(&input, line) == STREAM_TORQUE_LINE_SIZE);
+  assert(!StreamWire_Decode(line, STREAM_TORQUE_LINE_SIZE, &unused));
+
+  /* 未请求前馈时仍是基本帧，解码后前馈为零。 */
+  input.has_torque_ff = 0U;
+  assert(StreamWire_Encode(&input, line) == STREAM_LINE_SIZE);
+  const StreamSample basic = DecodeOrDie(line);
+  assert(!basic.has_torque_ff && basic.torque_ff == 0.0f);
 }
 
 static void CheckStatesFlagsAndBounds(void) {
@@ -197,6 +239,7 @@ static void CheckRejectsNonFiniteFloats(void) {
 int main(void) {
   CheckCrcCompatibility();
   CheckRejectsModifiedPayload();
+  CheckTorqueFrame();
   CheckStatesFlagsAndBounds();
   CheckRejectsNonFiniteFloats();
   return 0;

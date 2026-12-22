@@ -18,13 +18,18 @@ extern "C" {
 
 /* 精简推流帧格式：$ + 64 字符无填充标准 Base64 + \n，共 66 字节。
  * 解码后的 48 字节按小端布局：前 46 字节为载荷，后 2 字节为
- * CRC-16/CCITT-FALSE。 */
+ * CRC-16/CCITT-FALSE。
+ * 带力矩前馈的扩展帧在 46 字节载荷后追加 float32 和 2 个填零的保留字节，
+ * 再接 CRC；保留字节使总长为 3 的倍数，Base64 无需填充。 */
 enum {
   STREAM_FRAME_PREFIX = '$',
   STREAM_PAYLOAD_SIZE = 46,
-  STREAM_BINARY_SIZE = 48,
   STREAM_ENCODED_SIZE = 64,
   STREAM_LINE_SIZE = 66,
+  STREAM_TORQUE_PAYLOAD_SIZE = 52,
+  STREAM_TORQUE_BINARY_SIZE = 54,
+  STREAM_TORQUE_ENCODED_SIZE = 72,
+  STREAM_TORQUE_LINE_SIZE = 74,
   STREAM_DEFAULT_HZ = 200,
   STREAM_MIN_HZ = 1,
   STREAM_MAX_HZ = 500,
@@ -58,6 +63,8 @@ typedef struct {
   float id;
   float vq;
   uint16_t seq;
+  uint8_t has_torque_ff; /* 非零时按扩展帧编码；解码时由帧长得出。 */
+  float torque_ff;       /* 位置模式的外部力矩前馈，N·m；基本帧解码为 0。 */
 } StreamSample;
 
 /** 计算载荷的 CRC-16/CCITT-FALSE（多项式 0x1021，初值 0xffff）。 */
@@ -168,16 +175,17 @@ static inline bool StreamWire_DecodeBase64(const char* src, size_t enc_len,
   return true;
 }
 
-/** 将样本打包、附加 CRC-16 并编码为 66 字节推流行写入 out。
- * sample 和 out 均须非空，且 out 至少容纳 STREAM_LINE_SIZE + 1 字节。
+/** 将样本打包、附加 CRC-16 并编码为一行推流帧写入 out。
+ * sample 和 out 均须非空。has_torque_ff 为零时 out 至少容纳
+ * STREAM_LINE_SIZE + 1 字节，否则至少容纳 STREAM_TORQUE_LINE_SIZE + 1 字节。
  * 返回写入的字符数（不含结尾 NUL）；参数为空时返回 0。 */
-static inline size_t StreamWire_Encode(const StreamSample* sample,
-                                       char out[STREAM_LINE_SIZE + 1]) {
+static inline size_t StreamWire_Encode(const StreamSample* sample, char* out) {
   if (!sample || !out) {
     return 0;
   }
 
-  uint8_t bin[STREAM_BINARY_SIZE];
+  uint8_t bin[STREAM_TORQUE_BINARY_SIZE];
+  size_t payload = STREAM_PAYLOAD_SIZE;
   uint32_t whole_bits = 0;
   memcpy(&whole_bits, &sample->position_whole, sizeof(whole_bits));
 
@@ -196,17 +204,22 @@ static inline size_t StreamWire_Encode(const StreamSample* sample,
   StreamWire_PutF32(bin + 36, sample->id);
   StreamWire_PutF32(bin + 40, sample->vq);
   StreamWire_PutU16(bin + 44, sample->seq);
-  StreamWire_PutU16(bin + STREAM_PAYLOAD_SIZE,
-                    StreamWire_Crc16(bin, STREAM_PAYLOAD_SIZE));
+  if (sample->has_torque_ff) {
+    StreamWire_PutF32(bin + STREAM_PAYLOAD_SIZE, sample->torque_ff);
+    StreamWire_PutU16(bin + STREAM_PAYLOAD_SIZE + 4, 0U);
+    payload = STREAM_TORQUE_PAYLOAD_SIZE;
+  }
+  StreamWire_PutU16(bin + payload, StreamWire_Crc16(bin, payload));
 
   out[0] = (char)STREAM_FRAME_PREFIX;
-  (void)StreamWire_EncodeBase64(bin, STREAM_BINARY_SIZE, out + 1);
-  out[1U + STREAM_ENCODED_SIZE] = '\n';
-  out[STREAM_LINE_SIZE] = '\0';
-  return STREAM_LINE_SIZE;
+  size_t length = 1U + StreamWire_EncodeBase64(bin, payload + 2U, out + 1);
+  out[length++] = '\n';
+  out[length] = '\0';
+  return length;
 }
 
-/** 解码并校验一行精简推流帧；允许行尾带可选 CR/LF。
+/** 解码并校验一行精简推流帧，按长度区分基本帧与扩展帧；允许行尾带可选
+ * CR/LF。
  * 校验前缀、长度、Base64 字符集、CRC-16 以及全部浮点字段为有限值。
  * 成功写入 out 并返回 true；失败返回 false 且不承诺 out 保持原值。 */
 static inline bool StreamWire_Decode(const char* line, size_t length,
@@ -218,23 +231,30 @@ static inline bool StreamWire_Decode(const char* line, size_t length,
          (line[length - 1U] == '\n' || line[length - 1U] == '\r')) {
     --length;
   }
-  if (length != (size_t)(1U + STREAM_ENCODED_SIZE) ||
+  const bool extended = length == (size_t)(1U + STREAM_TORQUE_ENCODED_SIZE);
+  if ((!extended && length != (size_t)(1U + STREAM_ENCODED_SIZE)) ||
       line[0] != (char)STREAM_FRAME_PREFIX) {
     return false;
   }
 
-  uint8_t bin[STREAM_BINARY_SIZE];
-  if (!StreamWire_DecodeBase64(line + 1, STREAM_ENCODED_SIZE, bin,
-                               STREAM_BINARY_SIZE)) {
+  const size_t payload =
+      extended ? STREAM_TORQUE_PAYLOAD_SIZE : STREAM_PAYLOAD_SIZE;
+  uint8_t bin[STREAM_TORQUE_BINARY_SIZE];
+  if (!StreamWire_DecodeBase64(line + 1, length - 1U, bin, payload + 2U)) {
     return false;
   }
 
-  if (StreamWire_GetU16(bin + STREAM_PAYLOAD_SIZE) !=
-      StreamWire_Crc16(bin, STREAM_PAYLOAD_SIZE)) {
+  if (StreamWire_GetU16(bin + payload) != StreamWire_Crc16(bin, payload)) {
     return false;
   }
 
   StreamSample decoded;
+  decoded.has_torque_ff = extended;
+  decoded.torque_ff = 0.0f;
+  if (extended &&
+      !StreamWire_GetFiniteF32(bin + STREAM_PAYLOAD_SIZE, &decoded.torque_ff)) {
+    return false;
+  }
   uint32_t whole_bits = StreamWire_GetU32(bin + 8);
   memcpy(&decoded.position_whole, &whole_bits, sizeof(decoded.position_whole));
   decoded.tick = StreamWire_GetU32(bin + 0);

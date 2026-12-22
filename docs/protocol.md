@@ -39,7 +39,7 @@ USART1 使用 921600 baud、8N1（启用 8 字节硬件 FIFO，配合 512 字节
 | `tone <通道> <赫兹> <伏特> <毫秒>`、`tone play <序列> <伏特>`、`tone stop` | 沿 q 轴叠加定时长正弦电压，让电机发声；空闲时会开桥。`tone play` 播放内置提示音，`tone stop` 让全部通道提前释放。见[音频注入](#音频注入)。 |
 | `audio start <采样率Hz> <伏特> [q\|d] [最低频Hz]`、`audio stop`、`audio status` | 仅限 USART1：沿 `q` 轴（默认）或 `d` 轴开启/停止实时音频流播放，并查询当前缓冲与限制状态。`min_hz` 默认 `150.0`（范围 `100` 至 `pwm_hz / 4`）。见[音频注入](#音频注入)。 |
 | `telemetry <status\|on\|off>` | 查询或开关 CAN `100 ms` 周期状态广播（`0x280 + node`，上电默认关闭；`status.can_telemetry` 同步报告当前状态）。 |
-| `stream <status\|on [Hz]\|off>` | 查询或开关 USART1 前台精简遥测推流（`on` 默认 200 Hz，范围 1 至 500 整数 Hz），开启后在前台空闲时推送 66 字节 `$` 帧，不占用快环中断；状态枚举同步识别 `"impedance"` 与 `"tone"`。 |
+| `stream <status\|on [Hz [torque_ff]]\|off>` | 查询或开关 USART1 前台精简遥测推流（`on` 默认 200 Hz，范围 1 至 500 整数 Hz），开启后在前台空闲时推送 66 字节 `$` 帧，不占用快环中断；带 `torque_ff` 时改推 74 字节扩展帧，附带外部力矩前馈，须同时给出频率；状态枚举同步识别 `"impedance"` 与 `"tone"`。 |
 
 UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、运动和力矩设定，以及心跳，会刷新时限。查询状态期间时限照常递减。`tone`、`tone stop` 与 `audio` 命令均不刷新闭环远程命令时限，播放期间仍须按时发送心跳。校准和直接 PWM 测试分别使用校准总时限和指定时长。校零或校准结果应用完成后，轴才接受下一次启动。[轴请求实现](../phasechord/src/motor/axis.cpp)、[轴状态机](../phasechord/src/motor/axis_controller.cpp)
 
@@ -164,6 +164,16 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 | 28、32、36、40 | `float32` | `iq`、`iq_ref`、`id`（A）与 `vq`（V）。 |
 | 44 | `uint16` | `seq`，递增帧序号（每次开启归零）。 |
 | 46 | `uint16` | 前 46 字节的 CRC-16/CCITT-FALSE。 |
+
+`stream on <Hz> torque_ff` 改推扩展帧：`$`、72 个 Base64 字符和 LF，共 74 字节，解码为 54 字节。偏移 0–45 与上表相同，其后为：
+
+| 字节偏移 | 类型 | 字段与说明 |
+| --- | --- | --- |
+| 46 | `float32` | `torque_ff`，当前的外部力矩前馈设定（N·m），由串口 `torque_ff` 或 CAN 操作码 11 写入，在下一次外环计算时计入 Iq 目标。 |
+| 50 | `uint16` | 保留，填零。 |
+| 52 | `uint16` | 前 52 字节的 CRC-16/CCITT-FALSE。 |
+
+不支持该选项的固件会拒绝命令，推流状态不变。再次发送不带 `torque_ff` 的 `stream on` 即恢复基本帧。
 
 详见[帧定义](../phasechord/src/communication/stream_wire.h)。
 

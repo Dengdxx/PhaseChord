@@ -83,8 +83,12 @@ int main(void) {
   for (unsigned i = 0; i < 3U; ++i) {
     const Command parsed = Command_Parse(stream_cmds[i]);
     assert(parsed.kind == COMMAND_STREAM && strcmp(parsed.name, "on") == 0 &&
-           parsed.values[0] == stream_hz[i]);
+           parsed.values[0] == stream_hz[i] && !parsed.stream_torque_ff);
   }
+  const Command stream_torque = Command_Parse("stream on 500 torque_ff");
+  assert(stream_torque.kind == COMMAND_STREAM &&
+         strcmp(stream_torque.name, "on") == 0 &&
+         stream_torque.values[0] == 500.0f && stream_torque.stream_torque_ff);
   const Command tone = Command_Parse("tone 0 1000 0.5 200");
   assert(tone.kind == COMMAND_TONE && tone.values[0] == 0.0f &&
          tone.values[1] == 1000.0f && tone.values[2] == 0.5f &&
@@ -143,6 +147,10 @@ int main(void) {
                            "stream on nan",
                            "stream on inf",
                            "stream on 10x",
+                           "stream on torque_ff",
+                           "stream on 501 torque_ff",
+                           "stream on 200 iq",
+                           "stream off 200 torque_ff",
                            "ref",
                            "ref stop extra",
                            "ref ff",

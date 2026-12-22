@@ -257,6 +257,7 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
                                 ? static_cast<uint32_t>(c.values[0])
                                 : static_cast<uint32_t>(STREAM_DEFAULT_HZ);
         stream_enabled = true;
+        stream_torque_ff = c.stream_torque_ff != 0U;
         stream_hz = hz;
         stream_period_ticks = G431_TIM2_HZ / hz;
         stream_has_sent = false;

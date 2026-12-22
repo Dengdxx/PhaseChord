@@ -34,7 +34,7 @@ static unsigned interrupt_after;
 static char executed[80];
 static char last_audio_frame[128];
 static char transmitted[768];
-static char pending_stream[STREAM_LINE_SIZE + 1U];
+static char pending_stream[STREAM_TORQUE_LINE_SIZE + 1U];
 static size_t pending_stream_len;
 static char pending_audio_fb[AUDIO_FEEDBACK_LINE_SIZE + 1U];
 static size_t pending_audio_fb_len;
@@ -437,8 +437,9 @@ int main(void) {
   StreamSample stream_sample;
   memset(&stream_sample, 0, sizeof(stream_sample));
   stream_sample.seq = 42;
+  stream_sample.has_torque_ff = 1U; /* 最长的推流行须能装入发送缓冲。 */
   pending_stream_len = StreamWire_Encode(&stream_sample, pending_stream);
-  assert(pending_stream_len == STREAM_LINE_SIZE);
+  assert(pending_stream_len == STREAM_TORQUE_LINE_SIZE);
   AudioFeedback fb;
   memset(&fb, 0, sizeof(fb));
   fb.buffered_samples = 256;
@@ -469,7 +470,7 @@ int main(void) {
   complete_tx();
   assert(transmissions == before_stream + 3U && strcmp(executed, "ping") == 0 &&
          strcmp(transmitted, "OK\r\n") == 0 &&
-         pending_stream_len == STREAM_LINE_SIZE);
+         pending_stream_len == STREAM_TORQUE_LINE_SIZE);
   Console_Poll();
   complete_tx();
   assert(transmissions == before_stream + 4U &&
