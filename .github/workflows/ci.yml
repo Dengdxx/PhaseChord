@@ -394,6 +394,11 @@ jobs:
         run: |
           ccache --show-stats --verbose; du -sm ~/.cache/ccache desktop/build/desktop/_deps desktop/build/desktop/_deps/qt-*/*/* desktop/build/desktop || true
           nproc; cat desktop/build/logs/tests.log; tail -30 desktop/build/logs/debug-configure.log
+      - name: stress parallel tests
+        if: always()
+        run: |
+          time ctest --test-dir desktop/build/desktop --parallel 4 --output-on-failure || true
+          time ctest --test-dir desktop/build/desktop --parallel 4 --output-on-failure --repeat until-fail:8 || true
       - name: Upload Linux workbench logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
