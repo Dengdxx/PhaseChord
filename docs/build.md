@@ -286,3 +286,26 @@ python tools/run_logged.py --log build/logs/firmware-tests.log -- ctest --test-d
 ```
 
 入口保存完整 stdout/stderr，成功只显示状态、耗时、日志路径和 CTest 摘要；失败返回原命令退出状态并显示末尾 25 行。CI 对配置、构建和测试使用这一入口，并在成功或失败时归档日志。MSVC include 列表和完整源码诊断按需从日志读取，不默认回传到会话。[日志入口](../tools/run_logged.py)
+
+## CI 的运行范围和缓存
+
+推送 main 和手动运行 CI 时，全部任务都会执行，发布流程从这次运行中取用固件和 SDK 产物。PR 只执行受改动影响的构建任务，`format` 任务始终执行。
+
+| PR 改动的路径 | 执行的构建任务 |
+| --- | --- |
+| `docs/`、`hardware/`、`.vscode/`、根目录的 `README.md` 和 `AGENTS.md` | 无 |
+| `desktop/` | Windows 和 Linux 工作台 |
+| `sdk/` | 两个架构的 SDK |
+| 其他路径，包括 `phasechord/`、`tools/` 和工作流 | 全部 |
+
+新增的目录默认触发全部任务。任务开始依赖原本忽略的目录时，须同步 `changes` 任务中的规则及其[回归测试](../tools/tests/ci_job_selection_test.py)。[CI 工作流](../.github/workflows/ci.yml)
+
+CI 缓存以下内容，未命中时重新下载或编译，结果相同：
+
+- 工作台的编译结果，由 ccache 按源码、头文件和编译器内容判断能否复用。Windows CI 为此把调试信息写入目标文件（`/Z7`），本机预设不变。
+- 工作台的 Qt SDK，在 `QtSdk.cmake` 变化后重新获取。
+- SDK 打包用的 Zig 运行库，在 Zig 版本、`zig.cmake` 或 `package.sh` 变化后重新编译。
+
+固件构建不使用缓存。PR 和标签只能读取自身及默认分支保存的缓存，GitHub 会清除 7 天未使用的缓存。
+
+Windows 发布任务还缓存编好的静态 Qt。推送 `desktop/v*` 标签前，先在 main 上手动运行一次 `Release` 工作流，标签触发的发布即可复用这份 Qt，省去 40 分钟以上的编译。MSVC 工具集更新后须重新编译。
