@@ -538,12 +538,13 @@ if(BUILD_TESTING)
     target_link_libraries(native_file_dialog_test PRIVATE workbench_qml)
     add_test(NAME native_file_dialog COMMAND native_file_dialog_test)
 
+    # 界面测试按实际时间等待界面更新，与其他测试争用 CPU 时会偶发失败，因此单独运行。
     set_tests_properties(
         wave_plot wave_analysis wave_xy_plot wave_page appearance tone_page motor_profile_page
         hardware_guide guide_spin_panel guide_spin_protocol guide_spin_impedance guide_spin_ref_curve guide_spin_safety hardware_guide_recovery guide_calibration device_refresh workbench_proxy_estop
         workbench_layout workbench_layout_performance
         workbench_gui_wave workbench_gui_appearance workbench_gui_tone workbench_gui_guide
-        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+        PROPERTIES RUN_SERIAL TRUE ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     if(WIN32)
         if(NOT phasechord_static_qt)
             set(test_dll_paths "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
