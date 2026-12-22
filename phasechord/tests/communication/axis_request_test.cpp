@@ -27,6 +27,8 @@ G431_Snapshot published;
 enum class Interrupt { kNone, kSample, kInvalidEncoder, kInvalidCurrent };
 Interrupt interrupt;
 unsigned full_snapshot_reads;
+unsigned enable_fail_remaining;
+G431_Fault enable_fault = G431_FAULT_NONE;
 
 void Check(bool condition, const char* reason) {
   if (!condition) {
@@ -162,6 +164,83 @@ void CheckInvalid(const std::string& entry, bool encoder) {
   Check(full_snapshot_reads == 0,
         "impedance update must not copy the full board snapshot");
 }
+
+void CheckEnableRetry() {
+  if (axis.status().state == phasechord::AxisState::kFault) {
+    published.pwm_enabled = published.pwm_armed = false;
+    AdvanceSample();
+    axis.Step(published);
+    phasechord::AxisRequest clear_prev{phasechord::AxisRequestKind::kClear};
+    clear_prev.remote = true;
+    Check(Dispatch(clear_prev) && axis.idle(),
+          "clear prior timeout fault before enable retry check");
+  }
+  Prepare(false);
+  phasechord::AxisRequest stop{phasechord::AxisRequestKind::kStop};
+  stop.remote = true;
+  Check(Dispatch(stop), "stop before enable retry check");
+  AdvanceSample();
+  axis.Step(published);
+  published.pwm_enabled = published.pwm_armed = false;
+  Check(axis.idle(), "axis returns to idle before enable retry check");
+
+  // 1) 无板层故障时允许最多 2 拍顺延，第 3 拍成功开桥。
+  phasechord::AxisRequest start{phasechord::AxisRequestKind::kStartCurrent};
+  start.remote = true;
+  enable_fail_remaining = 2;
+  enable_fault = G431_FAULT_NONE;
+  Check(Dispatch(start), "start current for transient enable delay");
+  for (int i = 0; i < 2; ++i) {
+    AdvanceSample();
+    G431_IO_OnSample(&published);
+    Check(axis.status().state == phasechord::AxisState::kCurrent &&
+              axis.status().fault == phasechord::AxisFault::kNone &&
+              !published.pwm_enabled,
+          "transient cross-tick enable rejection defers without faulting");
+  }
+  AdvanceSample();
+  G431_IO_OnSample(&published);
+  Check(axis.status().state == phasechord::AxisState::kCurrent &&
+            axis.status().fault == phasechord::AxisFault::kNone &&
+            published.pwm_enabled,
+        "enable succeeds on the 3rd sample after deferring");
+
+  // 2) 连续 3 拍无板层故障仍开桥失败时锁存 kControl。
+  Check(Dispatch(stop), "stop before consecutive enable failure check");
+  AdvanceSample();
+  axis.Step(published);
+  published.pwm_enabled = published.pwm_armed = false;
+  enable_fail_remaining = 3;
+  enable_fault = G431_FAULT_NONE;
+  Check(Dispatch(start), "start current for persistent enable failure");
+  for (int i = 0; i < 2; ++i) {
+    AdvanceSample();
+    G431_IO_OnSample(&published);
+    Check(axis.status().state == phasechord::AxisState::kCurrent,
+          "first two consecutive enable failures still defer");
+  }
+  AdvanceSample();
+  G431_IO_OnSample(&published);
+  Check(axis.status().state == phasechord::AxisState::kFault &&
+            axis.status().fault == phasechord::AxisFault::kControl,
+        "3rd consecutive enable failure latches kControl");
+
+  // 3) 伴随板层故障时首拍即锁存 kBoard，不做顺延。
+  phasechord::AxisRequest clear{phasechord::AxisRequestKind::kClear};
+  clear.remote = true;
+  Check(Dispatch(clear) && axis.idle(), "clear kControl fault");
+  enable_fail_remaining = 1;
+  enable_fault = G431_FAULT_OVERRUN;
+  Check(Dispatch(start), "start current for board fault on enable");
+  AdvanceSample();
+  G431_IO_OnSample(&published);
+  Check(axis.status().state == phasechord::AxisState::kFault &&
+            axis.status().fault == phasechord::AxisFault::kBoard,
+        "enable failure with board fault trips kBoard immediately");
+  enable_fail_remaining = 0;
+  enable_fault = G431_FAULT_NONE;
+  published.fault = G431_FAULT_NONE;
+}
 }  // namespace
 
 extern "C" void BoardRequestBeforeLock(void) {
@@ -226,6 +305,13 @@ bool G431_IO_RequestZero(void) { return false; }
 void G431_IO_ZeroCancel(void) {}
 bool G431_IO_InjectFault(G431_FaultInjection) { return false; }
 bool G431_IO_EnableOutputs(void) {
+  if (enable_fail_remaining > 0U) {
+    --enable_fail_remaining;
+    if (enable_fault != G431_FAULT_NONE) {
+      published.fault = enable_fault;
+    }
+    return false;
+  }
   published.pwm_enabled = true;
   return true;
 }
@@ -264,6 +350,9 @@ int main(int argc, char** argv) {
   const std::string entry = argv[1], scenario = argv[2];
   if (scenario == "timestamp") {
     CheckTimestamp(entry);
+    if (entry == "dispatch") {
+      CheckEnableRetry();
+    }
   } else {
     CheckInvalid(entry, scenario == "encoder");
   }

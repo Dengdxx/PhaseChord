@@ -76,7 +76,7 @@ constexpr uint32_t kAudioFeedbackPeriodTicks = G431_TIM2_HZ / 100U;
 
 // 按 ADC 码上升方向设置 A/B 比较器阈值；负增益时对应负电流侧。
 // 未设过流阈值或任一相零偏无效时跳过设置并返回 true，不撤销已有断桥阈值。
-bool ConfigureBreak() {
+PHASECHORD_FG_OPT bool ConfigureBreak() {
   if (!(config.trip_current_a > 0.0f) ||
       (config.current_zero_valid_mask & 3U) != 3U) {
     return true;
@@ -93,7 +93,7 @@ bool ConfigureBreak() {
 }
 
 // 采集完成、超时或取消后，只采纳板层已确认的零偏；增益沿用板层当前设置。
-void CopyOffsets(const G431_Snapshot& s) {
+PHASECHORD_FG_OPT void CopyOffsets(const G431_Snapshot& s) {
   config_transfer.Changed();
   config.current_zero_valid_mask = 0;
   for (unsigned i = 0; i < 3; ++i) {
@@ -177,7 +177,7 @@ PHASECHORD_COLD_FLASH void RecordControlHistory(
 namespace phasechord::axis_app {
 
 // 前台一致性快照：若 ADC 中断在拷贝中更新了采样，重读板层采样和轴状态。
-Observation Observe() {
+PHASECHORD_FG_OPT Observation Observe() {
   Observation o{};
   static_assert(sizeof(phasechord::AxisStatus) % 4 == 0 &&
                 alignof(phasechord::AxisStatus) >= 4);
@@ -200,7 +200,7 @@ Observation Observe() {
 }
 
 // 暂停采集后重配板层和控制器；一旦暂停成功，即使重配失败也尝试恢复采集。
-bool ApplyConfig(bool invalidate_transfer) {
+PHASECHORD_FG_OPT bool ApplyConfig(bool invalidate_transfer) {
   // cfg apply 已更新 revision，重配时沿用该次变更。
   if (invalidate_transfer) {
     config_transfer.Changed();
@@ -287,6 +287,17 @@ PHASECHORD_FG_OPT bool Dispatch(const phasechord::AxisRequest& request,
       request.kind == phasechord::AxisRequestKind::kPwmTest ||
       request.kind == phasechord::AxisRequestKind::kEmergencyStop;
   G431_Snapshot s{};
+  phasechord::AxisRequest effective_request = request;
+  phasechord::CalibrationSettings prepared_cal{};
+  if (request.kind == phasechord::AxisRequestKind::kCalibrate &&
+      request.prepared_calibration == nullptr) {
+    // 锁外完成标定参数浮点除法预计算，缩短启动时屏蔽快环中断的窗口。
+    G431_IO_GetSnapshot(&s);
+    if (axis.PrepareCalibration(request.calibration, s.pwm_dt, prepared_cal) ==
+        nullptr) {
+      effective_request.prepared_calibration = &prepared_cal;
+    }
+  }
   AxisLockGuard lock;
   const bool tone_or_audio =
       request.kind == phasechord::AxisRequestKind::kTone ||
@@ -331,7 +342,8 @@ PHASECHORD_FG_OPT bool Dispatch(const phasechord::AxisRequest& request,
       *blocker = board_blocker;
     }
   }
-  const bool accepted = !board_blocker && axis.Request(request, s, blocker);
+  const bool accepted =
+      !board_blocker && axis.Request(effective_request, s, blocker);
   if (axis.idle() || axis.status().state == phasechord::AxisState::kFault) {
     G431_IO_DisableOutputs();
     FreezeHistoryIfFaulted(axis.status(), G431_IO_GetFault());
@@ -340,7 +352,7 @@ PHASECHORD_FG_OPT bool Dispatch(const phasechord::AxisRequest& request,
 }
 
 // 只查询不执行；PWM 也报告实际开桥阻塞，但不改变原 PWM 请求的受理或板层保护。
-phasechord::AxisReadyObservation QueryReady(
+PHASECHORD_FG_OPT phasechord::AxisReadyObservation QueryReady(
     const phasechord::AxisRequest& request) {
   phasechord::AxisReadyObservation o;
   o.config_blocker = DriveConfigBlocker();
@@ -367,7 +379,8 @@ phasechord::AxisReadyObservation QueryReady(
 #if PHASECHORD_AUDIO
 // 锁外完成单音预算开方预检与步进预计算，避免阻塞 40 kHz 快环；
 // 非叠加状态预检失败时回退 Dispatch，保持配置/板层/状态优先的报错顺序。
-bool DispatchTone(phasechord::AxisRequest& request, const char** blocker) {
+PHASECHORD_FG_OPT bool DispatchTone(phasechord::AxisRequest& request,
+                                    const char** blocker) {
   phasechord::AxisController::TonePreflightSnapshot snap{};
   {
     AxisLockGuard lock;
@@ -390,7 +403,7 @@ bool DispatchTone(phasechord::AxisRequest& request, const char** blocker) {
 
 // 到点时提交序列的下一个音；被拒即取消序列并返回 false。
 // 没有到点的音时返回 true。
-bool AdvanceMelody(const char** blocker) {
+PHASECHORD_FG_OPT bool AdvanceMelody(const char** blocker) {
   if (!melody.playing()) {
     return true;
   }
@@ -490,6 +503,30 @@ extern "C" bool G431_IO_RequireEncoder(void) {
          phasechord::AxisState::kOpenLoop;
 }
 
+// 开桥首拍若恰逢异步切同步 SPI
+// 排空或前台锁尾延迟导致样本跨拍（板层未锁存故障）， 按 G431_IO_EnableOutputs
+// 契约顺延至多 2 拍等待新鲜周期样本，避免误判 kControl。
+PHASECHORD_COLD_FLASH void HandleEnableOutputs(const G431_Snapshot& sample) {
+  static uint32_t last_enable_cycle = 0;
+  static uint8_t enable_retries = 0;
+  if (G431_IO_EnableOutputs()) {
+    enable_retries = 0;
+    return;
+  }
+  const G431_Fault board_fault = G431_IO_GetFault();
+  const bool consecutive =
+      enable_retries > 0U && sample.cycle - last_enable_cycle <= 2U;
+  enable_retries = consecutive ? static_cast<uint8_t>(enable_retries + 1U) : 1U;
+  last_enable_cycle = sample.cycle;
+  if (board_fault != G431_FAULT_NONE || enable_retries > 2U) {
+    enable_retries = 0;
+    axis.Trip(board_fault == G431_FAULT_NONE ? phasechord::AxisFault::kControl
+                                             : phasechord::AxisFault::kBoard,
+              sample);
+    G431_IO_DisableOutputs();
+  }
+}
+
 // 采样钩子在原生 CCM SRAM
 // 推进估计、控制与保护。前台按需查询状态，波形由外部示波器测量。
 // 板层保护拒绝开桥或提交时，锁存故障并关桥。
@@ -505,13 +542,7 @@ extern "C" PHASECHORD_FAST_LOOP_FUNC void G431_IO_OnSample(
   if (output.disable) {
     G431_IO_DisableOutputs();
   } else if (output.enable) {
-    if (!G431_IO_EnableOutputs()) {
-      axis.Trip(G431_IO_GetFault() == G431_FAULT_NONE
-                    ? phasechord::AxisFault::kControl
-                    : phasechord::AxisFault::kBoard,
-                *sample);
-      G431_IO_DisableOutputs();
-    }
+    HandleEnableOutputs(*sample);
   } else if (output.commit) {
     if (!G431_IO_CommitPwm(sample->cycle, output.duty_a, output.duty_b,
                            output.duty_c)) {
@@ -565,8 +596,8 @@ extern "C" void Axis_HandleOuterIrq(void) {
 }
 
 // STATUS 由 CAN 层回报状态，不进入控制器，因此不会刷新远程命令时限。
-extern "C" bool Axis_CanCommand(uint8_t opcode, float value,
-                                const uint8_t args[3]) {
+extern "C" PHASECHORD_FG_OPT bool Axis_CanCommand(uint8_t opcode, float value,
+                                                  const uint8_t args[3]) {
   using namespace phasechord::axis_app;
   phasechord::AxisRequest r{phasechord::AxisRequestKind::kHeartbeat};
   r.value = value;
@@ -641,7 +672,7 @@ extern "C" bool Axis_CanCommand(uint8_t opcode, float value,
 }
 
 // 五字段更新与反馈采样在同一控制锁内，编码放到锁外，避免阻塞采样中断。
-extern "C" bool Axis_CanImpedanceCommand(
+extern "C" PHASECHORD_FG_OPT bool Axis_CanImpedanceCommand(
     const CanImpedanceCommand* command,
     uint8_t reply[CAN_IMPEDANCE_FEEDBACK_SIZE]) {
   using namespace phasechord::axis_app;
@@ -674,7 +705,7 @@ extern "C" bool Axis_CanImpedanceCommand(
 }
 
 // Iq 取状态缓存中的电流环读数；字节 2、3 留给 CAN 层填命令回执。
-extern "C" void Axis_CanFeedback(uint8_t data[8]) {
+extern "C" PHASECHORD_FG_OPT void Axis_CanFeedback(uint8_t data[8]) {
   using namespace phasechord::axis_app;
   const auto o = Observe();
   data[0] = static_cast<uint8_t>(o.axis.state);
