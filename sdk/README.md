@@ -5,7 +5,7 @@
 - **成品**：aarch64 和 x86_64 两个压缩包，各含一个动态库、两个头文件和示例。需要 glibc 2.28 或更新（Debian 10、Ubuntu 20.04 起），不依赖板卡上的 C++ 运行库。
 - **C++**：`phasechord/sdk.hpp`，全部内联，C++11 到 C++23 都能用。
 - **C**：`phasechord/sdk.h`，C99，也是动态库唯一导出的 ABI，可供其他语言绑定。
-- **驱动板**：协议版本 `fw: 6`，且运行在默认的 CAN FD 模式（`can_fd=1`）。不支持经典 CAN 和串口。
+- **驱动板**：协议版本 `fw: 6`，且运行在默认的 CAN FD 模式（`can_fd=1`）。不支持经典 CAN 和串口。SDK 的版本号独立于固件，是否匹配只看 `fw`；不匹配时 `connect()` 返回 `kProtocol`，错误说明会列出两边的版本。
 
 主机测试对接的是编译成 Linux 进程的真实固件代码，**尚未在实际 CAN 总线和电机上验证**。
 
@@ -34,7 +34,7 @@ cansend can0 201##10000000000000000
 
 ## 使用
 
-解压与板卡架构一致的压缩包，在 CMake 中链接 `phasechord::sdk`：
+从项目 GitHub Releases 的 `sdk/v*` 版本下载与板卡架构一致的压缩包，解压后在 CMake 中链接 `phasechord::sdk`：
 
 ```cmake
 find_package(phasechord_sdk 0.1 REQUIRED)
