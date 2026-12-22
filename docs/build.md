@@ -209,7 +209,7 @@ cmake --build --preset 'Desktop Release'
 
 确认目标提交的 CI 通过后，推送 `desktop/v*` 标签。发布工作流为该提交构建并检查 Windows EXE 和 Linux AppImage，再发布这两个文件。对外分发 Windows 静态版前，维护者必须确认 Qt 静态链接许可及相应义务，按所选许可提供必要材料，并在推送标签前将仓库 Actions 变量 `PHASECHORD_STATIC_QT_DISTRIBUTION_APPROVED` 设为 `true`。推送 `firmware/v*` 标签时，发布工作流不重新构建固件，而是复用目标提交已通过 CI 的 STArmClang 产物（`phasechord-stm32g431` 的 `.bin`/`.elf`/`.map`）；ATfE ARM64 产物仅作 CI 双工具链验证，不随 GitHub Release 分发。[发布工作流](../.github/workflows/release.yml)
 
-推送 `sdk/v*` 标签时，同样复用目标提交 CI 中已通过测试的两个预编译包。标签须与 [`sdk/CMakeLists.txt`](../sdk/CMakeLists.txt) 的版本一致，例如版本 `0.1.0` 对应 `sdk/v0.1.0`，发布新版本前先更新该版本号。仓库是公开的，Release 任何人都能下载。仓库尚无许可证，发布 SDK 前须先确定许可条款，并核对静态链入的 libc++ 的许可要求。
+推送 `sdk/v*` 标签时，同样复用目标提交 CI 中已通过测试的两个预编译包。标签须与 [`sdk/CMakeLists.txt`](../sdk/CMakeLists.txt) 的版本一致，例如版本 `0.1.0` 对应 `sdk/v0.1.0`，发布新版本前先更新该版本号。仓库是公开的，Release 任何人都能下载。仓库尚无许可证，发布 SDK 前须先确定许可条款。预编译包静态链入的 libc++ 采用 Apache-2.0 附 LLVM 例外，以目标代码分发时不要求附带其声明。
 
 | 标签 | GitHub Release 的附件 |
 | --- | --- |
