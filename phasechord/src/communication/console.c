@@ -85,7 +85,7 @@ static uint8_t audio_discard;
 static uint8_t line_kind;
 
 static char* tx_buffer; /* 借用共用前台回复缓冲，tx_busy 期间不可释放或改写。 */
-static char stream_tx[STREAM_LINE_SIZE + 1U];
+static char stream_tx[STREAM_TORQUE_LINE_SIZE + 1U];
 static uint8_t pending_reply; /* 共用缓冲被占或 TX 忙时保留已收齐的行或错误。 */
 static uint8_t tx_busy;
 

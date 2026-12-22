@@ -55,7 +55,9 @@ enum class AxisFault {
   kControl, kCalibration, kEmergencyStop, kFollowingError
 };
 // 轴请求类型。kCurrentTarget
-// 仅用于电流模式；kMove、kVelocity、kFeedforwardTorque 仅用于位置模式；
+// 仅用于电流模式；kMove、kVelocity 仅用于位置模式；
+// kFeedforwardTorque 用于位置模式，也可在空闲时预置，由随后的 kStartPosition
+// 沿用；停机、故障、重新配置或启动其他模式会清除预置值。
 // kStartOpenLoop、kOpenLoopTarget 用于开环旋转电压矢量模式。
 // 阻抗启动须先建立机械参考；kImpedanceTarget 使用该参考坐标中的绝对电机轴 SI
 // 目标。 kSetPositionReference
@@ -197,6 +199,11 @@ class AxisController {
   // 状态或配置不合法时拒绝重配；估计器无法装载时控制器不可启动。两种情况均返回
   // false。
   bool Configure(const AxisConfig& config);
+  // 只更新惯量、摩擦和粘滞前馈，下次启动时生效；保留位置估计和机械参考。
+  // config 须已通过 ConfigValid，其余字段忽略。空闲时 Step
+  // 不读取这些参数，因此固件前台无需持锁或暂停采集。非空闲时返回
+  // false，不改状态。
+  bool UpdateMechanics(const AxisConfig& config);
   // 应用一条命令。sample 应为最新一拍快照；若采样已超期，调用方须标记
   // running=false。value 始终须有限。
   // 调用方负责执行急停或立即关桥类请求的关桥动作。拒绝时返回 false；
@@ -350,6 +357,9 @@ class AxisController {
   bool ConsumeCalibration(AxisConfig& config);
   // 返回轴状态的内部引用。固件前台须持有控制锁拷贝，不要解锁后继续读取该引用。
   const AxisStatus& status() const { return status_; }
+  // 位置模式当前的外部力矩前馈设定（N·m），下一次外环计算起计入 Iq 目标。
+  // 只由前台 Request 或停机、故障路径改写；对齐的单字读取，前台无需持锁。
+  float feedforward_torque_nm() const { return feedforward_torque_nm_; }
   // 返回最近一次电阻校准的诊断窗口。前台的读取约束同 status()。
   const ResistanceDiagnostics& resistance_diagnostics() const { return calibration_.resistance_diagnostics(); }
   // 返回最近一次电气标定测量窗口的运动诊断；读取约束同 status()。

@@ -66,7 +66,8 @@ enum {
 /* Command_Parse 的输出。COMMAND_INVALID 表示解析失败，其余字段均为零；
  * name 为命令的名称参数（如 get 的键、cal 的动作），无名称参数时为空串；
  * values 按命令顺序保存数值参数，单位随命令而定，未使用的项为零；
- * ref_kind/ref_mode/ref_ff 仅用于 COMMAND_REF / COMMAND_REF_FF。 */
+ * ref_kind/ref_mode/ref_ff 仅用于 COMMAND_REF / COMMAND_REF_FF；
+ * stream_torque_ff 仅用于 COMMAND_STREAM，非零表示推流帧附带力矩前馈。 */
 typedef struct {
   CommandKind kind;
   char name[40];
@@ -74,6 +75,7 @@ typedef struct {
   uint8_t ref_kind;
   uint8_t ref_mode;
   uint8_t ref_ff;
+  uint8_t stream_torque_ff;
 } Command;
 
 /* 解析一行 ASCII 命令。由前台传入以 NUL 结尾的 line，返回值自带名称和参数。
@@ -89,6 +91,7 @@ typedef struct {
  * audio start <sample_hz> <volts> [q|d] [min_hz] 识别为 COMMAND_AUDIO_START，
  * audio stop / audio status 分别识别为 COMMAND_AUDIO_STOP /
  * COMMAND_AUDIO_STATUS；crash status / crash clear 识别为 COMMAND_CRASH；
+ * stream on <Hz> torque_ff 识别为 COMMAND_STREAM 并置 stream_torque_ff；
  * history status / history reset / history read <offset> [count] 识别为
  * COMMAND_HISTORY。
  * 空行、未知命令、参数不匹配、词长超过 39 个字符、超过 9

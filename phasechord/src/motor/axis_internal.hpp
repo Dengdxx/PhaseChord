@@ -67,7 +67,7 @@ extern phasechord::AxisController axis;
 extern phasechord::ToneSequencer melody;
 #endif
 extern bool started, config_loaded, config_error, zero_requested;
-extern bool stream_enabled, stream_has_sent;
+extern bool stream_enabled, stream_has_sent, stream_torque_ff;
 extern uint32_t stream_hz, stream_period_ticks, stream_last_tick;
 extern uint16_t stream_seq;
 #if PHASECHORD_AUDIO
@@ -78,6 +78,7 @@ extern const phasechord::ConfigFlashIo flash;
 
 Observation Observe();
 bool ApplyConfig(bool invalidate_transfer = true);
+bool ApplyMechanics();
 bool ConfigTransferReady();
 bool ApplyTransferredConfig();
 G431_RequestSnapshot GetRequestSample();

@@ -186,6 +186,9 @@ bool ConfigGet(const AxisConfig& config, const char* key, float& value);
 // 改动某相零偏会清除该相有效位。字段更新后须校验整份配置，再应用到轴控制器和板层。
 // 未知键、越界值、整数项收到小数或直接写入零偏有效位时返回 false，保留原配置。
 bool ConfigSet(AxisConfig& config, const char* key, float value);
+// 判断键是否为惯量、摩擦或粘滞前馈参数。这些参数不影响采样和位置估计，
+// 可经 AxisController::UpdateMechanics 单独应用。未知键返回 false。
+bool ConfigIsMechanics(const char* key);
 
 // 当前 Flash 和传输记录的格式版本。
 constexpr std::uint32_t kConfigVersion = config_schema::kVersion;

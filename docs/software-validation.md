@@ -16,7 +16,7 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 | 伺服数值 | `servo`、`servo_runtime` | 电流环、单外环、串联外环及定速旁路，限幅、积分恢复、前馈、实际周期、死区补偿和变化母线输入下的缓存更新；q 轴电压注入的限压与积分回算 |
 | 音频注入 | `tone`、`tone_sequence`、`audio_stream`、`audio_budget`、`axis_controller`、`axis_no_audio`、`servo_plant`、`command`、`console`、`console_no_audio`、`can_protocol` | 发生器的频率、幅值、包络、到期、清零和多通道求和；提示音序列的到点、回绕和取消；实时音频流的 1024 采样环形缓冲与 256 采样预填充、Q16 重采样及 1:1 对齐直出、2 ms 包络与连续 RMS² 热限制、500 ms 超时停播、`!` / `@` 线协议编解码（ADPCM/PCM8/PCM16）与 CRC-16、q/d 轴共享电压与纹波预算（含非有限与边界输入）、拒绝原因、各状态下的受理、空闲发声的开桥与自动关桥、停机与故障静音、播放不刷新远程时限；`PHASECHORD_AUDIO=OFF` 下轴控与串口裁剪回归；闭环模型中的电流纹波与估计值相符；命令、串口直通与 CAN 帧解析 |
 | 校准 | `calibration` | R/L、换相、编码器、齿槽及失败退出。R/L 覆盖锁轴时一码抖动、跨零、驻留及换档期间移轴；编码器覆盖低阶谐波投影重构与异常 `sincos` 退出；齿槽覆盖双向空间迭代收敛、堵转冻结及跨零插值逐位核对 |
-| 轴状态与运动 | `axis_controller`、`axis_pwm_ready` | 启动、超时、故障锁存、停机、轨迹、二阶位置输入滤波（含限速与模式切换）、不对称轨迹减速度、软限位、Iq 斜坡、PWM 请求边界、提交后外环和失败关桥，以及高带宽 PLL 校准切换、闭环齿槽仿真与硬卡滞冻结和重配后齿槽系数更新 |
+| 轴状态与运动 | `axis_controller`、`axis_pwm_ready` | 启动、超时、故障锁存、停机、轨迹、二阶位置输入滤波（含限速与模式切换）、不对称轨迹减速度、软限位、Iq 斜坡、PWM 请求边界、空闲预置力矩前馈的生效与清除、提交后外环和失败关桥，以及高带宽 PLL 校准切换、闭环齿槽仿真与硬卡滞冻结和重配后齿槽系数更新 |
 | 位置输入滤波 | `position_filter` | 临界阻尼二阶滤波的 `ExpNeg`、非法输入守卫、解析阶跃与收尾、ZOH/细步长泰勒斜坡滞后、变步长与掉帧、单调制动恒等式，以及移动限速与跨界切换 |
 | 外环参考曲线 | `reference_curve`、`servo`、`axis_controller`、`command`、`axis_observation` | 正弦/梯形速度三角/末频连续保持扫频及 0.4 s C² 汉宁软起振，80 ms 在线前馈斜坡、平滑减速退出（遵守软限位），峰值速度与软行程阻塞、`move`/`velocity`/`stop` 状态重置及命令解析；未验证实板跟踪延迟与闭环带宽 |
 | 阻抗控制 | `can_impedance`、`can_transport`、`command`、`stream_wire`、`axis_observation`、`axis_controller`、`servo` | CAN FD 原生 float32 与串口浮点五字段、端点/精确零、串口回执与拒因、`stream` 状态 `"impedance"`、反馈单位与有效性、整帧替换、纯弹簧/阻尼/前馈、限流限矩及超时停止；未验证实板时序与通信往返延迟 |
@@ -26,7 +26,7 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 | 短时控制历史 | `control_history_enabled`、`control_history_disabled` | 空指针守卫、环形回绕、最小已提交截止余量、首故障冻结、CRC32、分页读取，以及关闭宏零副作用 |
 | 跨复位异常 | `crash_record` | 记录布局/魔数/CRC 校验、复位掩码优先级、非断电保留与 `bor`/`lpwr`/`unknown` 作废、身份截断与 `NUL` 终止 |
 | 参数 | `config`、`config_transfer` | schema 冻结基线（v1–v4 CRC、v5–v7 解码与 v8 布局）、v1–v7 迁移至 v8、配置格式与模拟擦写中断 |
-| 通信 | `command`、`console`、`console_no_audio`、`audio_stream`、`isotp`、`can_protocol`、`can_transport`、`axis_observation`、`axis_stream`、`axis_request_*` | 命令解析（含 `crash`/`history`）、直接寄存器驱动的 USART1 与 DMA1 通道 4/5 收发（512 字节循环接收环覆盖与无中断轮询 TX、优先级 3 `BASEPRI` 锁、UART 错误不断开 RX DMA）及无音频裁剪、`!` / `@` 音频流帧与 CAN 协议/传输、ISO 15765-2 分片流控及 `N_Bs`/`N_Cr` 超时回绕、精简推流投影快照与优先级补读、`dispatch`/`can`/`serial` 请求时间戳与非法编码器/电流输入回归、CAN 满 FIFO 丢帧、过期反馈取消及 Bus-Off 恢复，`info`/`ready`/`calibration`/`timing`/`crash`/`history`/`impedance` 应答、构建身份和输出容量（含 1536 B 最坏页及非有限浮点转 `null`）；当前固件拒绝 trace 命令，仅在 `stream on` 或音频流激活期间发送对应推流/反馈帧 |
+| 通信 | `command`、`console`、`console_no_audio`、`audio_stream`、`isotp`、`can_protocol`、`can_transport`、`axis_observation`、`axis_stream`、`axis_request_*` | 命令解析（含 `crash`/`history`）、直接寄存器驱动的 USART1 与 DMA1 通道 4/5 收发（512 字节循环接收环覆盖与无中断轮询 TX、优先级 3 `BASEPRI` 锁、UART 错误不断开 RX DMA）及无音频裁剪、`!` / `@` 音频流帧与 CAN 协议/传输、ISO 15765-2 分片流控及 `N_Bs`/`N_Cr` 超时回绕、精简推流投影快照与优先级补读、推流帧附带外部力矩前馈的开关与回读、`dispatch`/`can`/`serial` 请求时间戳与非法编码器/电流输入回归、逐键 `set` 后机械参考的保留或失效及写入失败回滚、CAN 满 FIFO 丢帧、过期反馈取消及 Bus-Off 恢复，`info`/`ready`/`calibration`/`timing`/`crash`/`history`/`impedance` 应答、构建身份和输出容量（含 1536 B 最坏页及非有限浮点转 `null`）；当前固件拒绝 trace 命令，仅在 `stream on` 或音频流激活期间发送对应推流/反馈帧 |
 | 构建身份 | `build_revision`（安装 Git 时） | 独立 Git 夹具中提交后仅增量构建，核对 info 身份更新；覆盖打包引用，不修改当前仓库 HEAD |
 | Release 链接形态 | `fast_loop_artifacts`（Python 3；实际 ARM 反例需要 Clang 和 objdump） | ADC 向量与原生 CCM SRAM 入口、启动复制与 22 KiB DMA-SRAM 边界、采集到提交调用链、Flash 远跳 thunk、符号边界截断、热函数内联（含软限值和齿槽插值）、诊断身份及反汇编归档 |
 | OpenOCD 入口 | `openocd_tools`（安装 PowerShell 7 时） | 模拟默认 Release/显式 ELF、Tcl 路径、非零退出码、只读命令和 SRAM/CCM 范围；不连接板卡 |
@@ -65,6 +65,8 @@ ctest --test-dir desktop/build/desktop -R '^(guide_spin|wave_data|wave_export|wa
 | 试转参考曲线 | `guide_spin` | 曲线计算与正弦 3×3 最小二乘滞后/幅比解调、1280×694 下 1×4 共用参数行与曲线控件零溢出、独立误差第 4 轨、`REFERENCE_VALID=0` 时外环推流参考还原、在线 `ref ff 0` 切换与前馈对照仿真；未验证实板在线带电跟踪效果 |
 | 工程板图 | `hardware_guide` | PNG 板框、透明区域、XT30 处理、144 个元件与 506 个焊盘、八个工程触点、候选区域、正反面静态投影与只读详情页 |
 | 配置和辨识 | `config_workflow`、`identify_mechanics` | `config_schema` 一致性、`config-v2.hex` 与 v2–v7 至 v8 迁移、配置备份、恢复、应用后读回和离线辨识 |
+| 上位机参数辨识 | `parameter_identification` | 死区、`Kt` 与空载机械参数的拟合及在线流程隔离恢复；带载 J、B、正反向摩擦拟合的精确还原与加噪容差、齿槽电流与外部力矩前馈扣除、无效与跨换向窗口作废、各项失败判据 |
+| 带载辨识流程 | `load_identification`、`cli_regressions` | 固件轴控制器驱动刚体负载，经 CLI 跑完整流程：J 与摩擦误差、按力矩计的 B 误差、写入后机械参考与跟随误差；随转角变化的重力由外部 `torque_ff` 抵消时的同等误差；预检拒绝，以及限幅、故障、断连、越界和取消时停机且不写参数。`load_identification` 仅在非 MSVC 平台构建；`cli_regressions` 检查命令选项与 dry-run。不证明实板精度 |
 | 电机手册资料库 | `motor_profile` | 异构原文字段、缺项与重名、重启读取、独立导入导出、写入失败与多实例合并；不访问 MCU 或真实用户资料目录 |
 | 电机档案页 | `motor_profile_page` | 临时资料库中的编辑、保存和重新打开，原文参数及缺项保留、活动单元格提交、离开页签保存确认与子模态窗口保护；离屏验证嵌入页面布局 |
 | 头文件增量构建 | `desktop_incremental_build` | 真实 Release Ninja 对象的头文件修改重编译、丢依赖反例、允许生成源零头依赖、失败恢复；Windows 覆盖中文/空格路径、936 与 UTF-8、无控制台进程及多编译选项 |

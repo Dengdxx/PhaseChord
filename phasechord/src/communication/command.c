@@ -197,6 +197,12 @@ Command Command_Parse(const char *line) {
     c.kind = COMMAND_TONE_PLAY;
     return c;
   }
+  /* 命令表表达不了数值后的名称；去掉该词后按 stream on <Hz> 解析。 */
+  if (count == 4 && !strcmp(tokens[0], "stream") &&
+      !strcmp(tokens[3], "torque_ff")) {
+    c.stream_torque_ff = 1U;
+    count = 3;
+  }
   struct Entry { const char *name; CommandKind kind; unsigned names, numbers; };
   /* 命令表：names 为名称参数个数，numbers 为随后的数值参数个数；
    * 个数必须完全相等，缺参或多参都算无效。名称按大小写精确匹配。 */

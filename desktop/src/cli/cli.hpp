@@ -261,7 +261,8 @@ Row readConfigurationSnapshot(Console& port, const QString& expected_uid,
 Row readConfigurationTables(Console& port);
 /** 从配置字段清单构造本地演练的初始 RAM 数值，无需连接设备。 */
 Row simulatedRamParameters(bool calibrated);
-// 执行 run/trial/capture；实机 P2–P6 和 trial 需要 --power，非 trial 须从关桥的 IDLE 开始。
+// 执行 run/trial/capture/identify-load；实机 P2–P6、trial 和 identify-load 需要
+// --power，非 trial 须从关桥的 IDLE 开始。
 // 实机运行须指定新输出目录。参数或创建目录失败时抛异常；运行阶段异常会记录为 fail，
 // 若本轮可能已使能输出则先尝试急停。保存失败可继续向外抛异常。
 int runExperiment(const Arguments& args, Console& port);
