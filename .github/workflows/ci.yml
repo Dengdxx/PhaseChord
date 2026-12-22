@@ -415,6 +415,8 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
+    env:
+      ZIG_VERSION: 0.17.1
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -434,14 +436,14 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/zig
-          key: zig-${{ matrix.arch }}-${{ hashFiles('sdk/cmake/zig.cmake', 'sdk/tools/package.sh', '.github/workflows/ci.yml') }}
+          key: zig-${{ env.ZIG_VERSION }}-${{ runner.arch }}-${{ hashFiles('sdk/cmake/zig.cmake', 'sdk/tools/package.sh') }}
 
       - name: Build prebuilt packages
         shell: bash
         run: |
           python3 -m venv "$RUNNER_TEMP/zig"
           export PATH="$RUNNER_TEMP/zig/bin:$PATH"
-          pip install ziglang==0.17.1
+          pip install "ziglang==$ZIG_VERSION"
           python3 tools/run_logged.py --log build/logs/sdk-package.log -- \
             sdk/tools/package.sh build/sdk-package
 
