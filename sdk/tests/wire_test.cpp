@@ -302,7 +302,7 @@ void construction() {
   // 重复创建失败不影响原有的轴；销毁后可重新创建。
   transmit(peer, 0x281, {6, 1, 0, 1, 0, 0, 0, 0});
   CHECK(bus.poll() == Status::kOk && axis.feedback().state == State::kFault);
-  { Axis other(bus, 2); }
+  Axis(bus, 2);
   Axis again(bus, 2);
   ::close(peer);
 }
