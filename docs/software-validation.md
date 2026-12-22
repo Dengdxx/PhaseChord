@@ -25,7 +25,7 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 | 分段计时 | `control_profile_enabled`、`control_profile_disabled` | 完整/缺段帧、可选外环、DWT 回绕、复位，以及关闭宏无参数求值、打点或读计数副作用 |
 | 短时控制历史 | `control_history_enabled`、`control_history_disabled` | 空指针守卫、环形回绕、最小已提交截止余量、首故障冻结、CRC32、分页读取，以及关闭宏零副作用 |
 | 跨复位异常 | `crash_record` | 记录布局/魔数/CRC 校验、复位掩码优先级、非断电保留与 `bor`/`lpwr`/`unknown` 作废、身份截断与 `NUL` 终止 |
-| 参数 | `config`、`config_transfer` | schema 冻结基线（v1–v4 CRC、v5/v6 解码与 v7 布局）、v1–v6 迁移至 v7、配置格式与模拟擦写中断 |
+| 参数 | `config`、`config_transfer` | schema 冻结基线（v1–v4 CRC、v5–v7 解码与 v8 布局）、v1–v7 迁移至 v8、配置格式与模拟擦写中断 |
 | 通信 | `command`、`console`、`console_no_audio`、`audio_stream`、`isotp`、`can_protocol`、`can_transport`、`axis_observation`、`axis_stream`、`axis_request_*` | 命令解析（含 `crash`/`history`）、直接寄存器驱动的 USART1 与 DMA1 通道 4/5 收发（512 字节循环接收环覆盖与无中断轮询 TX、优先级 3 `BASEPRI` 锁、UART 错误不断开 RX DMA）及无音频裁剪、`!` / `@` 音频流帧与 CAN 协议/传输、ISO 15765-2 分片流控及 `N_Bs`/`N_Cr` 超时回绕、精简推流投影快照与优先级补读、`dispatch`/`can`/`serial` 请求时间戳与非法编码器/电流输入回归、CAN 满 FIFO 丢帧、过期反馈取消及 Bus-Off 恢复，`info`/`ready`/`calibration`/`timing`/`crash`/`history`/`impedance` 应答、构建身份和输出容量（含 1536 B 最坏页及非有限浮点转 `null`）；当前固件拒绝 trace 命令，仅在 `stream on` 或音频流激活期间发送对应推流/反馈帧 |
 | 构建身份 | `build_revision`（安装 Git 时） | 独立 Git 夹具中提交后仅增量构建，核对 info 身份更新；覆盖打包引用，不修改当前仓库 HEAD |
 | Release 链接形态 | `fast_loop_artifacts`（Python 3；实际 ARM 反例需要 Clang 和 objdump） | ADC 向量与原生 CCM SRAM 入口、启动复制与 22 KiB DMA-SRAM 边界、采集到提交调用链、Flash 远跳 thunk、符号边界截断、热函数内联（含软限值和齿槽插值）、诊断身份及反汇编归档 |
@@ -64,7 +64,7 @@ ctest --test-dir desktop/build/desktop -R '^(guide_spin|wave_data|wave_export|wa
 | 试转停机与推流 | `guide_spin` | 停机被拒后的故障读回、急停回执与状态分流、输出未知保留，1–500 Hz 可配推流帧时间/数值与运行中在线切换、`500 Hz × 30 s` 窗口容量、故障退出关流、小写故障状态及停机时末样点可见 |
 | 试转参考曲线 | `guide_spin` | 曲线计算与正弦 3×3 最小二乘滞后/幅比解调、1280×694 下 1×4 共用参数行与曲线控件零溢出、独立误差第 4 轨、`REFERENCE_VALID=0` 时外环推流参考还原、在线 `ref ff 0` 切换与前馈对照仿真；未验证实板在线带电跟踪效果 |
 | 工程板图 | `hardware_guide` | PNG 板框、透明区域、XT30 处理、144 个元件与 506 个焊盘、八个工程触点、候选区域、正反面静态投影与只读详情页 |
-| 配置和辨识 | `config_workflow`、`identify_mechanics` | `config_schema` 一致性、`config-v2.hex` 与 v2–v6 至 v7 迁移、配置备份、恢复、应用后读回和离线辨识 |
+| 配置和辨识 | `config_workflow`、`identify_mechanics` | `config_schema` 一致性、`config-v2.hex` 与 v2–v7 至 v8 迁移、配置备份、恢复、应用后读回和离线辨识 |
 | 电机手册资料库 | `motor_profile` | 异构原文字段、缺项与重名、重启读取、独立导入导出、写入失败与多实例合并；不访问 MCU 或真实用户资料目录 |
 | 电机档案页 | `motor_profile_page` | 临时资料库中的编辑、保存和重新打开，原文参数及缺项保留、活动单元格提交、离开页签保存确认与子模态窗口保护；离屏验证嵌入页面布局 |
 | 头文件增量构建 | `desktop_incremental_build` | 真实 Release Ninja 对象的头文件修改重编译、丢依赖反例、允许生成源零头依赖、失败恢复；Windows 覆盖中文/空格路径、936 与 UTF-8、无控制台进程及多编译选项 |
