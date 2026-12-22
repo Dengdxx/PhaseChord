@@ -404,11 +404,10 @@ phasechord_status Axis::start(phasechord_mode mode) noexcept {
     return fail(PHASECHORD_INVALID, "unknown mode");
   }
   auto status = command(Text("start ", kNames[index]));
-  if (status == PHASECHORD_REJECTED || status == PHASECHORD_BUSY ||
-      status == PHASECHORD_LINK_DOWN) {
+  if (status == PHASECHORD_REJECTED || status == PHASECHORD_BUSY) {
     return status;
   }
-  // 从这里起固件可能已经开桥：没收到回复也按已启动处理。
+  // 从这里起固件可能已经开桥：没收到回复也按已启动处理，等回复时链路断开也一样。
   mode_ = mode;
   engaged_ = starting_ = true;
   if (status == PHASECHORD_OK) {
