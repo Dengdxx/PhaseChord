@@ -1,5 +1,5 @@
 /** @file parameter_identification_test.cpp
- *  @brief 死区电压辨识与电流环电磁/机械参数自动辨识单元测试。
+ *  @brief 死区电压、电流环电磁/机械参数与带载机械参数辨识的单元测试。
  */
 
 #include "commissioning/parameter_identification.hpp"
@@ -8,6 +8,8 @@
 #include <QList>
 #include <QPair>
 #include <QStringList>
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -462,6 +464,289 @@ void TestElectromechanicalFitRealistic() {
           "toJson missing suggested_friction_blend_turns_s");
 }
 
+constexpr double kLoadKt = 0.0362;
+constexpr double kLoadTickHz = 170000000.0;
+constexpr double kLoadCoggingA = 0.03;
+
+struct LoadModel {
+  double inertia = 2.0e-4;
+  double viscous = 4.0e-4;
+  double friction_positive = 3.0e-3;
+  double friction_negative = 2.5e-3;
+  double constant_torque = 0.0;
+};
+
+// 某一时刻的转角（turn）、速度（turn/s）与加速度（turn/s²）。
+struct Motion {
+  double position;
+  double velocity;
+  double accel;
+};
+
+struct LoadNoise {
+  double position_turns = 0.0;
+  double velocity_turns_s = 0.0;
+  double iq_a = 0.0;
+};
+
+std::array<qint16, 256> LoadCoggingTable() {
+  std::array<qint16, 256> table{};
+  for (size_t i = 0; i < table.size(); ++i) {
+    const double angle = 2.0 * std::acos(-1.0) * i / table.size();
+    table[i] = static_cast<qint16>(
+        std::lround(32767.0 * (0.7 * std::sin(28.0 * angle) +
+                               0.3 * std::sin(4.0 * angle + 1.0))));
+  }
+  return table;
+}
+
+// 拆成整圈与 [0, 1) 内的单精度小数；舍入到 1.0 时进位，与固件归一化一致。
+void SetPosition(commissioning::MechanicsSample& s, double turns) {
+  s.position_whole = static_cast<qint32>(std::floor(turns));
+  s.position_turn = static_cast<float>(turns - std::floor(turns));
+  if (s.position_turn >= 1.0F) {
+    ++s.position_whole;
+    s.position_turn = 0.0F;
+  }
+}
+
+double LoadCoggingCurrent(const std::array<qint16, 256>& table, double turn) {
+  const double node = turn * table.size();
+  const auto left = static_cast<size_t>(node);
+  const double next = table[(left + 1) % table.size()];
+  return kLoadCoggingA / 32767.0 *
+         (table[left] + (node - left) * (next - table[left]));
+}
+
+// 按 500 Hz 采样给定运动并追加到 samples，力矩满足带载模型，iq 含齿槽补偿电流。
+// 遥测速度滞后 2 ms，与 400 Hz PLL 相当。各段之间留 0.1 s 间隔。
+template <typename MotionAt>
+void AppendLoadMotion(QList<commissioning::MechanicsSample>& samples,
+                      const LoadModel& model, double seconds,
+                      MotionAt motion_at, const LoadNoise& noise = {},
+                      unsigned seed = 1) {
+  constexpr double kDt = 0.002;
+  constexpr double kVelocityLagS = 0.002;
+  const double two_pi = 2.0 * std::acos(-1.0);
+  const auto table = LoadCoggingTable();
+  std::mt19937 rng(seed);
+  std::normal_distribution<double> gauss;
+  // 起点靠近 32 位计数上限，采样过程会跨越回绕。
+  quint32 tick =
+      samples.isEmpty()
+          ? 0xFFF00000U
+          : samples.last().tick + static_cast<quint32>(0.1 * kLoadTickHz);
+  for (int i = 0; i * kDt <= seconds; ++i) {
+    const Motion m = motion_at(i * kDt);
+    const double torque = model.inertia * two_pi * m.accel +
+                          model.viscous * m.velocity +
+                          (m.velocity > 0.0 ? model.friction_positive
+                                            : -model.friction_negative) +
+                          model.constant_torque;
+
+    commissioning::MechanicsSample s;
+    SetPosition(s, m.position);
+    s.iq = torque / kLoadKt + LoadCoggingCurrent(table, s.position_turn) +
+           noise.iq_a * gauss(rng);
+    SetPosition(s, m.position + noise.position_turns * gauss(rng));
+    s.tick = tick;
+    s.state = 3;
+    s.position_valid = true;
+    s.velocity = motion_at(i * kDt - kVelocityLagS).velocity +
+                 noise.velocity_turns_s * gauss(rng);
+    samples.append(s);
+    tick += static_cast<quint32>(kDt * kLoadTickHz);
+  }
+}
+
+// 绕零位往复的正弦，转角会跨越编码器零点。
+auto SineMotion(double amplitude, double freq_hz) {
+  return [=](double t) {
+    const double w = 2.0 * std::acos(-1.0) * freq_hz;
+    return Motion{amplitude * std::sin(w * t), amplitude * w * std::cos(w * t),
+                  -amplitude * w * w * std::sin(w * t)};
+  };
+}
+
+QList<commissioning::MechanicsSample> MakeLoadSamples(
+    const LoadModel& model, const LoadNoise& noise = {}, unsigned seed = 1) {
+  QList<commissioning::MechanicsSample> samples;
+  AppendLoadMotion(samples, model, 6.0, SineMotion(0.1, 1.0), noise, seed);
+  AppendLoadMotion(samples, model, 4.0, SineMotion(0.1, 2.0), noise, seed + 1);
+  return samples;
+}
+
+commissioning::LoadFitResult FitLoad(
+    const QList<commissioning::MechanicsSample>& samples) {
+  return commissioning::fitLoadMechanics(samples, kLoadKt, kLoadTickHz,
+                                         LoadCoggingTable(), kLoadCoggingA);
+}
+
+// 四个参数的最大相对误差。
+double LoadFitError(const commissioning::LoadFitResult& fit,
+                    const LoadModel& model) {
+  return std::max(
+      {std::abs(fit.inertia_kg_m2 / model.inertia - 1.0),
+       std::abs(fit.viscous_nm_s_per_turn / model.viscous - 1.0),
+       std::abs(fit.friction_positive_nm / model.friction_positive - 1.0),
+       std::abs(fit.friction_negative_nm / model.friction_negative - 1.0)});
+}
+
+void TestLoadFit() {
+  const LoadModel model;
+  const auto clean = MakeLoadSamples(model);
+  const auto exact = FitLoad(clean);
+  std::fprintf(stderr, "load fit: err=%.2e rms=%.2e win=%d/%d %s\n",
+               LoadFitError(exact, model), exact.torque_rms_nm,
+               exact.windows_positive, exact.windows_negative,
+               exact.error.toUtf8().constData());
+  Require(exact.ok, "exact load fit should succeed");
+  Require(LoadFitError(exact, model) < 1e-3,
+          "exact load model must be recovered within 1e-3");
+
+  const auto uncompensated = commissioning::fitLoadMechanics(
+      clean, kLoadKt, kLoadTickHz, LoadCoggingTable(), 0.0);
+  Require(uncompensated.torque_rms_nm > 10.0 * exact.torque_rms_nm,
+          "cogging current must be removed from measured iq");
+
+  // 限幅、故障、低速、其他状态与位置无效的样本带有错误电流，须全部作废。
+  auto dirty = clean;
+  for (qsizetype i = 0; i < dirty.size(); ++i) {
+    auto& s = dirty[i];
+    switch (i % 500) {
+      case 60:
+        s.voltage_limited = true;
+        break;
+      case 140:
+        s.current_limited = true;
+        break;
+      case 220:
+        s.fault = 1;
+        break;
+      case 300:
+        s.board_fault = 1;
+        break;
+      case 380:
+        s.state = 5;
+        break;
+      case 460:
+        s.position_valid = false;
+        break;
+      default:
+        if (std::abs(s.velocity) >= 0.05) continue;
+    }
+    s.iq = 2.0;
+  }
+  const auto cleaned = FitLoad(dirty);
+  Require(cleaned.ok && LoadFitError(cleaned, model) < 1e-3,
+          "invalid samples must not enter any window");
+  Require(cleaned.windows_positive < exact.windows_positive &&
+              cleaned.windows_negative < exact.windows_negative,
+          "windows containing invalid samples must be dropped");
+
+  // 换向附近的样本丢失后，前后样本间隔仍小于断段门限，窗口不得跨越换向。
+  auto reversed = clean;
+  reversed.removeIf([](const commissioning::MechanicsSample& s) {
+    return std::abs(s.velocity) < 0.05;
+  });
+  const auto split = FitLoad(reversed);
+  Require(split.ok && LoadFitError(split, model) < 1e-3,
+          "windows must not span a direction reversal");
+
+  // 1 LSB 位置噪声、0.05 turn/s 速度噪声与 10 mA 电流噪声。
+  const auto noisy = FitLoad(MakeLoadSamples(model, {6.1e-5, 0.05, 0.010}, 7));
+  std::fprintf(stderr, "noisy load fit: J=%.4e B=%.4e f+=%.4e f-=%.4e\n",
+               noisy.inertia_kg_m2, noisy.viscous_nm_s_per_turn,
+               noisy.friction_positive_nm, noisy.friction_negative_nm);
+  Require(noisy.ok, "noisy load fit should succeed");
+  Require(Near(noisy.inertia_kg_m2, model.inertia, 0.05 * model.inertia),
+          "noisy inertia must stay within 5%");
+  Require(Near(noisy.friction_positive_nm, model.friction_positive,
+               0.05 * model.friction_positive) &&
+              Near(noisy.friction_negative_nm, model.friction_negative,
+                   0.05 * model.friction_negative),
+          "noisy friction must stay within 5%");
+  // 黏滞力矩在峰值速度时只占总力矩约一成，相对误差更大。
+  Require(
+      Near(noisy.viscous_nm_s_per_turn, model.viscous, 0.30 * model.viscous),
+      "noisy viscous term must stay within 30%");
+}
+
+void TestLoadFitRejections() {
+  const auto rejects = [](const commissioning::LoadFitResult& fit,
+                          const QString& reason, const char* message) {
+    if (fit.ok || !fit.error.contains(reason)) {
+      std::fprintf(stderr, "ok=%d error=%s\n", fit.ok,
+                   fit.error.toUtf8().constData());
+    }
+    Require(!fit.ok && fit.error.contains(reason), message);
+  };
+  const LoadModel model;
+
+  // 一个完整周期内每向只有一段；1.7 Hz 时恰有 8 个窗口，1.8 Hz 时只有 7 个。
+  const auto one_cycle = [&](double freq_hz) {
+    QList<commissioning::MechanicsSample> samples;
+    AppendLoadMotion(samples, model, 1.0 / freq_hz, [=](double t) {
+      return SineMotion(0.1, freq_hz)(t - 0.25 / freq_hz);
+    });
+    return FitLoad(samples);
+  };
+  const auto enough = one_cycle(1.7);
+  std::fprintf(stderr, "one cycle: %d/%d %s\n", enough.windows_positive,
+               enough.windows_negative, enough.error.toUtf8().constData());
+  Require(
+      enough.ok && enough.windows_positive == 8 && enough.windows_negative == 8,
+      "8 windows per direction must be accepted");
+  const auto few = one_cycle(1.8);
+  Require(few.windows_positive == 7 && few.windows_negative == 7,
+          "1.8 Hz cycle should yield 7 windows per direction");
+  rejects(few, u"有效窗口不足"_s, "7 windows per direction must be rejected");
+
+  QList<commissioning::MechanicsSample> steady;
+  for (const double speed : {0.5, -0.5, 1.0, -1.0}) {
+    AppendLoadMotion(steady, model, 1.0,
+                     [=](double t) { return Motion{speed * t, speed, 0.0}; });
+  }
+  rejects(FitLoad(steady), u"加速度变化跨度不足"_s,
+          "constant speed must be rejected");
+
+  // 速度按指数增长时加速度与速度成正比，J 与 B 无法区分。
+  QList<commissioning::MechanicsSample> collinear;
+  for (const double sign : {1.0, -1.0}) {
+    AppendLoadMotion(collinear, model, 0.8, [=](double t) {
+      const double v = sign * 0.2 * std::exp(3.0 * t);
+      return Motion{v / 3.0, v, 3.0 * v};
+    });
+  }
+  rejects(FitLoad(collinear), u"激励不足以区分"_s,
+          "collinear excitation must be rejected");
+
+  auto inverted = MakeLoadSamples(model);
+  for (auto& s : inverted) s.iq = -s.iq;
+  rejects(FitLoad(inverted), u"惯量不为正"_s,
+          "negative inertia must be rejected");
+
+  LoadModel gravity;
+  gravity.constant_torque = 4.0e-3;
+  rejects(FitLoad(MakeLoadSamples(gravity)), u"拟合摩擦为负"_s,
+          "negative friction must be rejected");
+
+  LoadModel negative_viscous;
+  negative_viscous.viscous = -1.0e-3;
+  rejects(FitLoad(MakeLoadSamples(negative_viscous)), u"黏滞阻尼显著为负"_s,
+          "significantly negative viscous term must be rejected");
+
+  // 误差量级的负阻尼按 0 处理，不影响其余参数。
+  LoadModel nearly_zero;
+  nearly_zero.viscous = -1.0e-5;
+  const auto clamped = FitLoad(MakeLoadSamples(nearly_zero));
+  Require(clamped.ok && clamped.viscous_nm_s_per_turn == 0.0,
+          "slightly negative viscous term must be clamped to zero");
+  Require(Near(clamped.inertia_kg_m2, nearly_zero.inertia,
+               0.01 * nearly_zero.inertia),
+          "clamping viscous term must keep inertia");
+}
+
 void TestOnlineIsolationAndRestore() {
   std::atomic_bool cancel{false};
   const QJsonObject params{
@@ -545,6 +830,8 @@ int main(int argc, char** argv) {
   TestRecommendedVelocityBandwidth();
   TestElectromechanicalFit();
   TestElectromechanicalFitRealistic();
+  TestLoadFit();
+  TestLoadFitRejections();
   TestOnlineIsolationAndRestore();
   std::printf("parameter_identification_test PASS\n");
   return 0;

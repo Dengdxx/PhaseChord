@@ -1,5 +1,5 @@
 /** @file parameter_identification.cpp
- *  @brief 实现锁轴死区电压辨识与电流环电磁/机械参数自动辨识。
+ *  @brief 实现锁轴死区电压、电流环电磁/机械参数与带载机械参数的辨识。
  */
 
 #include "parameter_identification.hpp"
@@ -14,6 +14,7 @@
 
 #include "cli/cli.hpp"
 #include "communication/stream_wire.h"
+#include "motor/calibration.hpp"
 
 using namespace Qt::StringLiterals;
 
@@ -40,7 +41,9 @@ struct MechanicsSolution {
   double viscous = 0.0;
   std::array<double, 2> friction{};
   double accel_spread = 0.0;  // 分方向去均值后的加速度 RMS，rad/s²。
-  double torque_rms = 0.0;    // 力矩残差 RMS，N·m。
+  // 法方程行列式与 Σα²·Σω² 之比，[0, 1]。越接近 0，J、B 与摩擦越难区分。
+  double conditioning = 0.0;
+  double torque_rms = 0.0;  // 力矩残差 RMS，N·m。
 };
 
 void CheckCanceled(const std::atomic_bool& cancel) {
@@ -250,6 +253,8 @@ MechanicsSolution SolveMechanics(const DirectionWindows& dirs,
   double sbb = 0.0;
   double sat = 0.0;
   double sbt = 0.0;
+  double raw_aa = 0.0;
+  double raw_bb = 0.0;
   for (size_t i = 0; i < 2; ++i) {
     auto& m = means[i];
     for (const auto& w : dirs[i]) {
@@ -271,12 +276,15 @@ MechanicsSolution SolveMechanics(const DirectionWindows& dirs,
       sbb += w.seconds * dv * dv;
       sat += w.seconds * da * dt;
       sbt += w.seconds * dv * dt;
+      raw_aa += w.seconds * w.accel * w.accel;
+      raw_bb += w.seconds * w.mean_vel * w.mean_vel;
     }
   }
 
   MechanicsSolution out;
   out.accel_spread = std::sqrt(saa / total_sec);
   const double det = saa * sbb - sab * sab;
+  out.conditioning = det / (raw_aa * raw_bb);
   if (!with_viscous) {
     out.inertia = sat / saa;
   } else if (sbb > 1e-6 && det > 1e-12 * saa * sbb) {
@@ -711,6 +719,143 @@ IdentifyResult fitElectromechanical(const QList<MechanicsSample>& samples,
       (kp > 0.0 && mean_coulomb > 0.0)
           ? std::clamp(2.0 * mean_coulomb / kp, 0.05, 1.0)
           : 0.10;
+  out.ok = true;
+  return out;
+}
+
+LoadFitResult fitLoadMechanics(const QList<MechanicsSample>& samples,
+                               double kt_nm_per_a, double tick_hz,
+                               const std::array<qint16, 256>& cogging_counts,
+                               double cogging_scale_a) {
+  constexpr int kPositionState = 3;
+  constexpr double kSpanS = 0.060;
+  constexpr double kMinSpeed = 0.05;
+  constexpr int kMinWindows = 8;
+  constexpr double kMinAccelSpread = 1.0;
+  constexpr double kMinConditioning = 0.01;
+  constexpr double kMaxNegativeViscousShare = 0.10;
+  LoadFitResult out;
+
+  // 遥测速度取自 PLL 积分项，比 iq 滞后约 2/ωn（400 Hz 带宽时约 2 ms）。
+  // 正弦激励下这段滞后会使 B 偏低 2πJω²·(2/ωn)，常超过 B 本身，因此速度只用来
+  // 判断方向和低速，运动量全部由没有一阶滞后的位置求得。
+  //
+  // 窗口按 φ = sin²(πt/T) 加权。φ 在两端为零，由分部积分 ∫φα dt = -∫φ'ω dt，
+  // 用相邻位置的平均速度即可求得平均角加速度，不需要对速度求导。
+  // 相邻窗口重叠一半，使段内各样本的权重之和一致。
+  const float amps_per_count = static_cast<float>(cogging_scale_a / 32767.0);
+  const auto motor_torque = [&](const MechanicsSample& s) {
+    return kt_nm_per_a *
+           (s.iq - phasechord::CoggingCurrentFromCounts(
+                       cogging_counts.data(), amps_per_count, s.position_turn));
+  };
+  const auto turns = [](const MechanicsSample& s) {
+    return s.position_whole + static_cast<double>(s.position_turn);
+  };
+  const auto elapsed = [&](const MechanicsSample& from,
+                           const MechanicsSample& to) {
+    return (to.tick - from.tick) / tick_hz;
+  };
+  DirectionWindows dirs;
+  for (const auto& seg :
+       SplitSegments(samples, kPositionState, kMinSpeed, tick_hz)) {
+    qsizetype begin = 0;
+    while (true) {
+      qsizetype end = begin + 1;
+      while (end < seg.size() && elapsed(seg[begin], seg[end]) < kSpanS) ++end;
+      if (end >= seg.size()) break;
+      const double span = elapsed(seg[begin], seg[end]);
+      const auto weight = [&](const MechanicsSample& s) {
+        const double x = std::sin(0.5 * kTwoPi * elapsed(seg[begin], s) / span);
+        return x * x;
+      };
+      Window w;
+      for (qsizetype i = begin; i < end; ++i) {
+        const auto& a = seg[i];
+        const auto& b = seg[i + 1];
+        const double dt = elapsed(a, b);
+        const double phi_a = weight(a);
+        const double phi_b = weight(b);
+        const double area = 0.5 * (phi_a + phi_b) * dt;
+        const double vel = (turns(b) - turns(a)) / dt;
+        w.seconds += area;
+        w.accel -= kTwoPi * vel * (phi_b - phi_a);
+        w.mean_vel += vel * area;
+        w.torque +=
+            0.5 * (phi_a * motor_torque(a) + phi_b * motor_torque(b)) * dt;
+      }
+      w.accel /= w.seconds;
+      w.mean_vel /= w.seconds;
+      w.torque /= w.seconds;
+      dirs[seg[0].velocity > 0.0 ? 0 : 1].append(w);
+      while (elapsed(seg[begin], seg[end]) > 0.5 * span) ++begin;
+    }
+  }
+
+  out.windows_positive = static_cast<int>(dirs[0].size());
+  out.windows_negative = static_cast<int>(dirs[1].size());
+  if (out.windows_positive < kMinWindows ||
+      out.windows_negative < kMinWindows) {
+    out.error =
+        u"有效窗口不足（正向 %1、反向 %2，各需 ≥ %3 个 60 ms 窗口），请检查限幅、幅值与频率。"_s
+            .arg(out.windows_positive)
+            .arg(out.windows_negative)
+            .arg(kMinWindows);
+    return out;
+  }
+
+  auto fit = SolveMechanics(dirs, true);
+  if (!(fit.accel_spread >= kMinAccelSpread)) {
+    out.error = u"加速度变化跨度不足（%1 rad/s² < %2），请提高幅值或频率。"_s
+                    .arg(fit.accel_spread, 0, 'f', 2)
+                    .arg(kMinAccelSpread, 0, 'f', 1);
+    return out;
+  }
+  if (!(fit.conditioning >= kMinConditioning)) {
+    out.error = u"激励不足以区分惯量、黏滞与摩擦（归一化行列式 %1 < %2）。"_s
+                    .arg(fit.conditioning, 0, 'g', 3)
+                    .arg(kMinConditioning, 0, 'g', 3);
+    return out;
+  }
+  if (!(fit.inertia > 0.0)) {
+    out.error = u"拟合惯量不为正（%1 kg·m²），请检查 Kt 与电流方向。"_s.arg(
+        fit.inertia, 0, 'g', 4);
+    return out;
+  }
+
+  // 小幅负值视为估计误差，按 B = 0 重解；负阻尼力矩超过总力矩的一成则说明
+  // 模型不符或数据失真。
+  double peak_speed = 0.0;
+  double torque_sq = 0.0;
+  double seconds = 0.0;
+  for (const auto& windows : dirs) {
+    for (const auto& w : windows) {
+      peak_speed = std::max(peak_speed, std::abs(w.mean_vel));
+      torque_sq += w.seconds * w.torque * w.torque;
+      seconds += w.seconds;
+    }
+  }
+  if (fit.viscous * peak_speed <
+      -kMaxNegativeViscousShare * std::sqrt(torque_sq / seconds)) {
+    out.error =
+        u"拟合黏滞阻尼显著为负（%1 N·m/(turn/s)），请检查齿槽补偿、外力矩与激励。"_s
+            .arg(fit.viscous, 0, 'g', 4);
+    return out;
+  }
+  if (fit.viscous < 0.0) fit = SolveMechanics(dirs, false);
+
+  out.inertia_kg_m2 = fit.inertia;
+  out.viscous_nm_s_per_turn = fit.viscous;
+  out.friction_positive_nm = fit.friction[0];
+  out.friction_negative_nm = fit.friction[1];
+  out.torque_rms_nm = fit.torque_rms;
+  if (fit.friction[0] < 0.0 || fit.friction[1] < 0.0) {
+    out.error =
+        u"拟合摩擦为负（f+=%1, f-=%2 N·m），请检查是否有未扣除的恒定外力矩（如重力）。"_s
+            .arg(fit.friction[0], 0, 'g', 4)
+            .arg(fit.friction[1], 0, 'g', 4);
+    return out;
+  }
   out.ok = true;
   return out;
 }
