@@ -211,12 +211,15 @@ void startFailed() {
   CHECK(rig.axis.feedback().state == State::kIdle);
 
   // 命令没有得到回复，撤销启动的 stop 也没发出去，不能当作已停机。
-  fake_can::failSend(ENOBUFS);
-  CHECK(rig.axis.start(Mode::kCurrent) == Status::kTimeout);
-  fake_can::failSend(0);
-  CHECK(rig.axis.command("status") == Status::kBusy);
-  rig.expect(rig.axis.stop(1s));
-  rig.expect(rig.axis.command("status"));
+  for (const int error : {ENOBUFS, ENETDOWN}) {
+    fake_can::failSend(error);
+    CHECK(rig.axis.start(Mode::kCurrent) ==
+          (error == ENOBUFS ? Status::kTimeout : Status::kLinkDown));
+    fake_can::failSend(0);
+    CHECK(rig.axis.command("status") == Status::kBusy);
+    rig.expect(rig.axis.stop(1s));
+    rig.expect(rig.axis.command("status"));
+  }
 }
 
 void busy() {
