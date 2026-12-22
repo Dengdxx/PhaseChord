@@ -4,6 +4,7 @@
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFont>
 #include <QFontDatabase>
 #include <QFontMetrics>
@@ -19,6 +20,7 @@
 #include <QQuickWindow>
 #include <QSGRendererInterface>
 #include <QSemaphore>
+#include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
 #include <algorithm>
@@ -41,6 +43,7 @@
 #include "hardware_guide/guide_spin_view_model.hpp"
 #include "hardware_guide/hardware_guide_view_model.hpp"
 #include "wave/gpu_wave_plot_item.hpp"
+#include "wave/wave_data.hpp"
 
 using namespace Qt::StringLiterals;
 
@@ -3879,6 +3882,119 @@ void TestScopeHeaderOfflineRefFreezeAndClear() {
   vm.clearScopeTrace();
   Require(!vm.canClearScope() && vm.scopeTitle() == u"待机预览"_s,
           "clearing trace must restore idle preview and disable clear button");
+  Require(!vm.canExportScope() && !vm.canResetScopeView(),
+          "empty preview must disable export and reset view buttons");
+}
+
+void TestScopeResetViewAndCsvExport() {
+  GuideSpinViewModel vm;
+  vm.setPageActive(true);
+  vm.setConnectionState(true, false, false, false, u"串口"_s);
+  vm.setMode(1);
+  vm.setSpinPhase(guide::SpinPhase::Running);
+
+  for (int i = 0; i < 6; ++i) {
+    guide::SpinTelemetry s;
+    s.timeSec = 1.0 + i * 0.01;
+    s.elapsedSec = i * 0.01;
+    s.iqA = 0.25 + i * 0.05;
+    s.iqRefA = 0.5;
+    s.idA = -0.02;
+    s.vqV = 1.1;
+    s.speedRps = 2.0 + i * 0.2;
+    s.speedRefRps = 3.0;
+    s.posTurns = 0.1 * i;
+    s.posRefTurns = 0.15 * i;
+    s.encoderValid = true;
+    s.currentLimited = (i == 4);
+    s.voltageLimited = (i == 5);
+    s.sampleRateHz = 100;
+    s.uartStream = true;
+    vm.appendTelemetry(s);
+  }
+  Require(WaitUntil([&] {
+            const auto* c = CurveNamed(vm.scopePlot(), u"电流 Iq"_s);
+            return CurvePointCount(c) == 6;
+          }),
+          "telemetry batch must populate 6 scope samples");
+
+  vm.setSpinPhase(guide::SpinPhase::Idle);
+  auto* plot = vm.scopePlot();
+  Require(
+      plot->trackCount() == 3 && !vm.canResetScopeView() && vm.canExportScope(),
+      "idle trace must enable export and keep reset disabled before zoom");
+
+  const auto origX = plot->visibleTimeRange();
+  const std::array<std::pair<double, double>, 3> origY{
+      plot->trackYRange(0), plot->trackYRange(1), plot->trackYRange(2)};
+  plot->addCursorAt(1.02);
+
+  // 逐轨缩放纵轴并平移时间轴，验证一键复位还原全部 3 轨且保留样点与游标。
+  for (int tr = 0; tr < 3; ++tr) {
+    plot->zoomTrack(tr, 0.5, 0.5, 0.25, tr == 0, true);
+  }
+  plot->panTime(0.2);
+  Require(vm.canResetScopeView() && plot->visibleTimeRange() != origX &&
+              plot->trackYRange(0) != origY[0] &&
+              plot->trackYRange(1) != origY[1] &&
+              plot->trackYRange(2) != origY[2],
+          "manual zoom/pan must alter all 3 tracks and enable reset button");
+
+  vm.resetScopeView();
+  Require(!vm.canResetScopeView() && plot->visibleTimeRange() == origX &&
+              plot->trackYRange(0) == origY[0] &&
+              plot->trackYRange(1) == origY[1] &&
+              plot->trackYRange(2) == origY[2],
+          "resetScopeView must restore X and all 3 Y track ranges");
+  const auto* iqAfter = CurveNamed(plot, u"电流 Iq"_s);
+  Require(CurvePointCount(iqAfter) == 6 &&
+              std::abs(CurveSample(iqAfter, 5).y() - 0.5) < 1e-6 &&
+              plot->cursorCount() >= 1 &&
+              std::abs(plot->cursorTimeAt(0) - 1.02) < 1e-9,
+          "resetScopeView must preserve scope points and cursors");
+
+  // 定格快照后追加新点，验证导出的是定格快照且可被 wave::load() 完整回读。
+  QTemporaryDir tmp;
+  Require(tmp.isValid(), "temporary dir for scope CSV export must be valid");
+  vm.setScopeFrozen(true);
+  guide::SpinTelemetry extra;
+  extra.timeSec = 2.0;
+  extra.iqA = 9.9;
+  extra.encoderValid = true;
+  vm.appendTelemetry(extra);
+  QEventLoop settle;
+  QTimer::singleShot(40, &settle, &QEventLoop::quit);
+  settle.exec();
+
+  const QString frozenCsv = tmp.filePath(u"frozen.csv"_s);
+  Require(vm.exportScopeCsvPath(frozenCsv),
+          "exportScopeCsvPath must succeed for frozen run trace");
+  QString loadErr;
+  const auto loaded = wave::load(frozenCsv, loadErr);
+  Require(
+      loaded.has_value() && loadErr.isEmpty() && loaded->captures.size() == 1 &&
+          loaded->captures.front().times.size() == 6,
+      qPrintable(u"exported CSV must reload cleanly in wave::load: %1"_s.arg(
+          loadErr)));
+  QFile csvFile(frozenCsv);
+  Require(csvFile.open(QIODevice::ReadOnly), "exported CSV must be readable");
+  const QString text = QString::fromUtf8(csvFile.readAll());
+  Require(text.startsWith(u"label,sample,tick,time_s,iq,iq_ref,id,vq,velocity,"
+                          "velocity_ref,position,position_ref,position_error,"
+                          "current_limited,voltage_limited\n"_s) &&
+              text.contains(u"spin_current,4,"_s) && !text.contains(u"9.9"_s) &&
+              text.contains(u",-0.02,1.1,"_s),
+          "frozen export must contain full raw telemetry columns without "
+          "post-freeze samples");
+  Require(vm.progressText().contains(u"已导出 6 点遥测"_s),
+          "exportScopeCsvPath must report exported sample count in status");
+
+  // 解冻后导出应包含新增第 7 点。
+  vm.setScopeFrozen(false);
+  const QString liveCsv = tmp.filePath(u"live.csv"_s);
+  const auto res = vm.exportScopeCsv(liveCsv);
+  Require(res.ok && res.samples == 7 && !res.frozen,
+          "unfrozen export must include newly appended telemetry sample");
 }
 
 void TestImpedanceRenewPacingAndScopeCadence() {
@@ -4223,6 +4339,7 @@ void RunPanelSuite() {
   TestPanelSafetyAndWavePlot();
   TestStyledPanelLayout();
   TestScopeHeaderOfflineRefFreezeAndClear();
+  TestScopeResetViewAndCsvExport();
   TestErrorTrackFitsInsideScopeCard();
 }
 

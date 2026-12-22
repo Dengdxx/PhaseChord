@@ -20,6 +20,7 @@ int runCompare(const Arguments& a);
 int runGain(const Arguments& a);
 int runSingleCommand(const Arguments& a, Console& console);
 int runAudioStream(const Arguments& a, Console& console);
+int runExportScope(const Arguments& a);
 int runDoctor(const Arguments& a, Console& console);
 
 }  // namespace bench::cli_detail

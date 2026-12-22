@@ -217,7 +217,15 @@ struct ScopePoint {
   double pos = 0.0;
   double pos_ref = 0.0;
   bool limited = false;
+  double id = std::numeric_limits<double>::quiet_NaN();
+  double vq = std::numeric_limits<double>::quiet_NaN();
+  bool current_limited = false;
+  bool voltage_limited = false;
 };
+
+inline constexpr std::uint8_t kScopeFlagLimited = 1U << 0;
+inline constexpr std::uint8_t kScopeFlagCurrentLimited = 1U << 1;
+inline constexpr std::uint8_t kScopeFlagVoltageLimited = 1U << 2;
 
 inline constexpr int kSpinBlockSize = 64;
 inline constexpr int kSpinSignalCount = 8;
@@ -235,6 +243,8 @@ enum SpinSignalIndex {
 struct SpinScopeBlock {
   std::array<double, kSpinBlockSize> times{};
   std::array<std::array<double, kSpinBlockSize>, kSpinSignalCount> values{};
+  std::array<double, kSpinBlockSize> id{};
+  std::array<double, kSpinBlockSize> vq{};
   std::array<std::uint8_t, kSpinBlockSize> limited{};
   std::array<WaveLiveSeries::Extrema, kSpinSignalCount> extrema{};
 };
@@ -323,6 +333,7 @@ class SpinScopeHistory {
     const int absolute = offset_ + index;
     const auto& block = *blocks_[absolute / kSpinBlockSize];
     const int local = absolute % kSpinBlockSize;
+    const std::uint8_t flags = block.limited[local];
     return {block.times[local],
             block.values[SigIq][local],
             block.values[SigIqRef][local],
@@ -330,7 +341,11 @@ class SpinScopeHistory {
             block.values[SigSpdRef][local],
             block.values[SigPos][local],
             block.values[SigPosRef][local],
-            block.limited[local] != 0};
+            (flags & kScopeFlagLimited) != 0U,
+            block.id[local],
+            block.vq[local],
+            (flags & kScopeFlagCurrentLimited) != 0U,
+            (flags & kScopeFlagVoltageLimited) != 0U};
   }
 
   ScopePoint front() const { return at(0); }
@@ -363,7 +378,12 @@ class SpinScopeHistory {
     }
     auto& block = *blocks_.back();
     block.times[local] = pt.t;
-    block.limited[local] = pt.limited ? 1U : 0U;
+    block.id[local] = pt.id;
+    block.vq[local] = pt.vq;
+    block.limited[local] =
+        (pt.limited ? kScopeFlagLimited : 0U) |
+        (pt.current_limited ? kScopeFlagCurrentLimited : 0U) |
+        (pt.voltage_limited ? kScopeFlagVoltageLimited : 0U);
     const double qnan = std::numeric_limits<double>::quiet_NaN();
     const std::array<double, kSpinSignalCount> sig_vals{
         pt.iq,

@@ -985,6 +985,19 @@ bool WorkbenchApp::startGuiProxy(const QString& serverName) {
       [this](std::function<void(bool ok, const QString& error)> done) {
         triggerProxyEmergencyStopAsync(std::move(done));
       };
+  backend.exportScope = [this](const QString& path) -> QJsonObject {
+    const auto res = guide_.spinViewModel()->exportScopeCsv(path);
+    if (!res.ok) {
+      return {{u"ok"_s, false}, {u"error"_s, res.error}};
+    }
+    return {{u"ok"_s, true},
+            {u"path"_s, res.path},
+            {u"label"_s, res.label},
+            {u"samples"_s, res.samples},
+            {u"duration_s"_s, res.durationSec},
+            {u"sample_rate_hz"_s, res.sampleRateHz},
+            {u"frozen"_s, res.frozen}};
+  };
   auto server = std::make_unique<device::GuiProxyServer>(std::move(backend));
   if (!server->start(serverName)) {
     showFeedback(

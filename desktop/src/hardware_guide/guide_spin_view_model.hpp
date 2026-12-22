@@ -16,6 +16,7 @@
 #include <QString>
 #include <QStringList>
 #include <QTimer>
+#include <QUrl>
 #include <QVariantList>
 #include <array>
 #include <memory>
@@ -210,6 +211,9 @@ class GuideSpinViewModel final : public QObject {
   Q_PROPERTY(bool scopeFrozen READ scopeFrozen NOTIFY scopeUiChanged)
   Q_PROPERTY(bool canFreeze READ canFreeze NOTIFY scopeUiChanged)
   Q_PROPERTY(bool canClearScope READ canClearScope NOTIFY scopeUiChanged)
+  Q_PROPERTY(
+      bool canResetScopeView READ canResetScopeView NOTIFY scopeUiChanged)
+  Q_PROPERTY(bool canExportScope READ canExportScope NOTIFY scopeUiChanged)
   Q_PROPERTY(bool showErrorTrack READ showErrorTrack NOTIFY scopeUiChanged)
   Q_PROPERTY(
       bool showCurveMetricsBar READ showCurveMetricsBar NOTIFY scopeUiChanged)
@@ -320,6 +324,18 @@ class GuideSpinViewModel final : public QObject {
     ContinuousDuration = 1,
   };
   Q_ENUM(DurationModeKind)
+
+  /** @brief 试转内存遥测 CSV 导出的结果与元数据。 */
+  struct ScopeExportResult {
+    bool ok = false;
+    QString path;
+    QString label;
+    int samples = 0;
+    double durationSec = 0.0;
+    int sampleRateHz = 0;
+    bool frozen = false;
+    QString error;
+  };
 
   explicit GuideSpinViewModel(QObject* parent = nullptr);
   ~GuideSpinViewModel() override;
@@ -465,6 +481,8 @@ class GuideSpinViewModel final : public QObject {
   bool scopeFrozen() const { return scope_frozen_; }
   bool canFreeze() const;
   bool canClearScope() const;
+  bool canResetScopeView() const;
+  bool canExportScope() const;
   bool showErrorTrack() const { return show_error_track_; }
   bool showCurveMetricsBar() const { return showsCurveMetricsBar(); }
   bool showImpFeedbackBar() const { return isImpedanceView(); }
@@ -590,7 +608,15 @@ class GuideSpinViewModel final : public QObject {
   Q_INVOKABLE void setShowRefTraces(bool on);
   Q_INVOKABLE void setScopeFrozen(bool on);
   Q_INVOKABLE void clearScopeTrace();
+  Q_INVOKABLE void resetScopeView();
+  Q_INVOKABLE bool exportScopeCsvUrl(const QUrl& url);
+  Q_INVOKABLE bool exportScopeCsvPath(const QString& path);
   Q_INVOKABLE void setShowErrorTrack(bool on);
+
+  /** @brief 将当前活动示波缓存（定格快照优先）原子导出为兼容波页回读的 CSV。
+   *  调用前提：须在 GUI 线程调用；path 须为非空目标文件路径。
+   *  失败行为：无运行遥测记录或写盘失败时返回 ok=false 并填写 error。 */
+  ScopeExportResult exportScopeCsv(const QString& path) const;
 
   // C++ 业务协作接口（对应原 GuideSpinPanel）
   void selectMode(guide::SpinMode mode);
@@ -698,7 +724,11 @@ class GuideSpinViewModel final : public QObject {
 
   void appendScopePoint(double t, double iq, double iq_ref, double spd,
                         double spd_ref, double pos, double pos_ref,
-                        bool limited = false);
+                        bool limited = false,
+                        double id = std::numeric_limits<double>::quiet_NaN(),
+                        double vq = std::numeric_limits<double>::quiet_NaN(),
+                        bool current_limited = false,
+                        bool voltage_limited = false);
   void rebuildIdleScopePreview(bool skip_if_unchanged);
   void resetIdleScopePreview();
   void refreshIdleScopePreview();
@@ -827,7 +857,10 @@ class GuideSpinViewModel final : public QObject {
   double run_curve_freq_hz_ = 0.5;
   bool run_curve_feedforward_ = true;
   double run_metrics_start_sec_ = 0.0;
+  QString run_export_label_ = QStringLiteral("spin");
   QElapsedTimer curve_metrics_timer_;
+  bool cached_can_reset_view_ = false;
+  bool cached_can_export_scope_ = false;
 
   QJsonObject applied_params_;
   QJsonObject draft_params_;

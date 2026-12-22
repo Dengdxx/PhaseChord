@@ -53,6 +53,8 @@ struct GuiProxyBackend {
   /** 可选异步急停通道，避免等待后台任务线程确认时阻塞 GUI 事件循环。 */
   std::function<void(std::function<void(bool ok, const QString& error)>)>
       emergencyStopAsync;
+  /** 可选试转内存遥测导出接口，不依赖硬件连接或命令队列。 */
+  std::function<QJsonObject(const QString& path)> exportScope;
 };
 
 /** 监听本机 Socket 的代理服务端。
@@ -127,11 +129,18 @@ class GuiProxyClient {
   /** 通过 GUI 代理请求紧急停机；仅在底层通信失败时返回 false，不抛出异常。 */
   bool emergencyStop();
 
+  /** 通过 GUI 代理将运行中工作台内存里的试转遥测导出为 CSV 文件。
+   *  不要求 GUI 已连接实板；失败、超时或无记录时抛出 std::runtime_error。
+   */
+  QJsonObject exportScope(const QString& path, const QString& serverName = {},
+                          int timeoutMs = 5000);
+
   bool isCan() const { return is_can_; }
   int canNode() const { return can_node_; }
   QString targetDisplay() const { return target_display_; }
 
  private:
+  void connectSocket(const QString& serverName, int connectTimeoutMs);
   QJsonObject request(const QString& op, const QJsonObject& payload,
                       int timeoutMs,
                       const std::function<void()>& checkInterrupt);

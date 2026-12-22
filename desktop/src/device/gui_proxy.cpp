@@ -8,6 +8,7 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QStringList>
 #include <QTimer>
@@ -281,6 +282,32 @@ void GuiProxyServer::handleLine(QLocalSocket* client, const QByteArray& line) {
     return;
   }
 
+  if (op == QStringLiteral("export_scope")) {
+    const QString path = obj.value(QStringLiteral("path")).toString().trimmed();
+    if (path.isEmpty()) {
+      sendJson(client, AttachId({{QStringLiteral("ok"), false},
+                                 {QStringLiteral("error"),
+                                  QStringLiteral("导出文件路径不能为空。")}},
+                                reqId));
+      return;
+    }
+    if (!backend_.exportScope) {
+      sendJson(
+          client,
+          AttachId({{QStringLiteral("ok"), false},
+                    {QStringLiteral("error"),
+                     QStringLiteral("GUI 代理后端未提供试转遥测导出接口。")}},
+                   reqId));
+      return;
+    }
+    QJsonObject result = backend_.exportScope(path);
+    if (!result.contains(QStringLiteral("ok"))) {
+      result.insert(QStringLiteral("ok"), false);
+    }
+    sendJson(client, AttachId(std::move(result), reqId));
+    return;
+  }
+
   if (op != QStringLiteral("exchange")) {
     sendJson(client, AttachId({{QStringLiteral("ok"), false},
                                {QStringLiteral("error"),
@@ -475,8 +502,8 @@ GuiProxyClient::~GuiProxyClient() {
   }
 }
 
-void GuiProxyClient::connectToGui(const QString& serverName,
-                                  int connectTimeoutMs) {
+void GuiProxyClient::connectSocket(const QString& serverName,
+                                   int connectTimeoutMs) {
   if (socket_.state() != QLocalSocket::UnconnectedState) {
     socket_.abort();
   }
@@ -495,6 +522,12 @@ void GuiProxyClient::connectToGui(const QString& serverName,
             .arg(name, socket_.errorString())
             .toStdString());
   }
+}
+
+void GuiProxyClient::connectToGui(const QString& serverName,
+                                  int connectTimeoutMs) {
+  const int timeout = std::max(100, connectTimeoutMs);
+  connectSocket(serverName, timeout);
 
   const QJsonObject st = request(QStringLiteral("status"), {}, timeout, {});
   if (!st.value(QStringLiteral("ok")).toBool()) {
@@ -550,6 +583,32 @@ bool GuiProxyClient::emergencyStop() {
   } catch (...) {
     return false;
   }
+}
+
+QJsonObject GuiProxyClient::exportScope(const QString& path,
+                                        const QString& serverName,
+                                        int timeoutMs) {
+  const QString trimmed = path.trimmed();
+  if (trimmed.isEmpty()) {
+    throw std::runtime_error("Export CSV path must not be empty");
+  }
+  const QString abs_path = QFileInfo(trimmed).absoluteFilePath();
+  const int clamped = std::clamp(timeoutMs, kMinExchangeTimeoutMs, 60000);
+  if (socket_.state() != QLocalSocket::ConnectedState ||
+      (!serverName.trimmed().isEmpty() &&
+       ResolveName(serverName) != server_name_)) {
+    connectSocket(serverName, std::min(clamped, 1000));
+  }
+  QJsonObject resp = request(QStringLiteral("export_scope"),
+                             {{QStringLiteral("path"), abs_path}}, clamped, {});
+  resp.remove(QStringLiteral("id"));
+  if (!resp.value(QStringLiteral("ok")).toBool()) {
+    throw std::runtime_error(
+        resp.value(QStringLiteral("error"))
+            .toString(QStringLiteral("GUI 代理导出试转遥测失败。"))
+            .toStdString());
+  }
+  return resp;
 }
 
 QJsonObject GuiProxyClient::request(

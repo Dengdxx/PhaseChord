@@ -583,6 +583,68 @@ void TestRequestIdEchoAndMismatch(const QString& serverName) {
   });
 }
 
+void TestExportScopeProxyAndCli(const QString& socketName) {
+  qputenv("PHASECHORD_GUI_SOCKET", socketName.toUtf8());
+  QTemporaryDir tmp;
+  Require(tmp.isValid(), QStringLiteral("temp dir for export-scope test"));
+  const QString csvPath = tmp.filePath(QStringLiteral("scope.csv"));
+
+  bool hasTrace = false;
+  device::GuiProxyBackend backend;
+  backend.status = [] {
+    device::GuiProxyStatus st;
+    st.connected = false;
+    st.transport = QStringLiteral("none");
+    return st;
+  };
+  backend.exportScope = [&](const QString& path) -> QJsonObject {
+    if (!hasTrace) {
+      return {{QStringLiteral("ok"), false},
+              {QStringLiteral("error"), QStringLiteral("无遥测记录")}};
+    }
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly)) {
+      return {{QStringLiteral("ok"), false},
+              {QStringLiteral("error"), f.errorString()}};
+    }
+    f.write("label,sample,tick,iq\nspin_current,0,0,0.5\n");
+    f.close();
+    return {{QStringLiteral("ok"), true},
+            {QStringLiteral("path"), path},
+            {QStringLiteral("samples"), 1}};
+  };
+  device::GuiProxyServer server(std::move(backend));
+  Require(server.start(socketName),
+          QStringLiteral("export-scope proxy server start failed"));
+
+  auto runCli = [&](const QStringList& args) {
+    return RunWhilePumpingEvents([&] {
+      bench::Console unused;
+      return bench::runCli(args, unused);
+    });
+  };
+  // 缺少 --via-gui 或参数时返回用法错误 2；无记录时返回 1。
+  Require(runCli({QStringLiteral("export-scope"), csvPath}) == 2,
+          QStringLiteral("export-scope without --via-gui must return 2"));
+  Require(runCli({QStringLiteral("export-scope"),
+                  QStringLiteral("--via-gui")}) == 2,
+          QStringLiteral("export-scope without FILE must return 2"));
+  Require(runCli({QStringLiteral("export-scope"), QStringLiteral("--via-gui"),
+                  csvPath}) == 1,
+          QStringLiteral("export-scope without trace must return 1"));
+
+  // GUI 未连接实板时仍允许导出内存遥测。
+  hasTrace = true;
+  Require(runCli({QStringLiteral("export-scope"), QStringLiteral("--via-gui"),
+                  csvPath}) == 0,
+          QStringLiteral("export-scope --via-gui failed when disconnected"));
+  QFile out(csvPath);
+  Require(out.open(QIODevice::ReadOnly) &&
+              QString::fromUtf8(out.readAll())
+                  .contains(QStringLiteral("spin_current,0,0,0.5")),
+          QStringLiteral("export-scope did not write expected CSV"));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -604,6 +666,7 @@ int main(int argc, char** argv) {
     TestCliArgumentValidation(QStringLiteral("phasechord-missing-") + pid);
     TestSerialSessionEndToEnd(QStringLiteral("phasechord-e2e-") + pid);
     TestBusyAndDisconnectedSemantics(QStringLiteral("phasechord-busy-") + pid);
+    TestExportScopeProxyAndCli(QStringLiteral("phasechord-export-") + pid);
     return 0;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

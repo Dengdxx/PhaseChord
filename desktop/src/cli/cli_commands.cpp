@@ -15,6 +15,7 @@
 #include "audio/audio_processor.hpp"
 #include "commissioning/parameter_identification.hpp"
 #include "device/can_isotp.hpp"
+#include "device/gui_proxy.hpp"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -491,6 +492,16 @@ int runAudioStream(const Arguments& a, Console& console) {
              {"underruns", finalStatus["underruns"]},
              {"drops", finalStatus["drops"]},
              {"thermal_scale", finalStatus["thermal_scale"]}});
+  return 0;
+}
+
+int runExportScope(const Arguments& a) {
+  if (!a.has("via-gui")) {
+    throw UsageError("export-scope requires --via-gui");
+  }
+  device::GuiProxyClient client;
+  const QJsonObject result = client.exportScope(a.positional.first());
+  printJson(result);
   return 0;
 }
 

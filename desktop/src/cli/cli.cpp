@@ -599,7 +599,12 @@ static const QList<Command> commands = [] {
       {"audio-stream",
        "Stream a WAV or decoded audio file through motor windings", "FILE",
        "port volts sample-hz axis codec min-hz max-seconds",
-       "dry-run power no-rl-eq"}};
+       "dry-run power no-rl-eq"},
+      {"export-scope",
+       "Export in-memory spin scope telemetry from the running GUI to CSV",
+       "FILE",
+       {},
+       "via-gui"}};
   const QString common =
       "port can-interface can-channel can-node can-mode profile out uid "
       "assembly firmware max-duration-s ";
@@ -809,6 +814,9 @@ int runCli(QStringList args, Console& console) {
     }
     if (name == "audio-stream") {
       return cli_detail::runAudioStream(a, console);
+    }
+    if (name == "export-scope") {
+      return cli_detail::runExportScope(a);
     }
     return cli_detail::runDoctor(a, console);
   } catch (const UsageError& e) {

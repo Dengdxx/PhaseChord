@@ -69,6 +69,13 @@ GuideSpinViewModel::GuideSpinViewModel(QObject* parent)
       target_notify_timer_(new QTimer(this)) {
   scope_plot_.setCompact(true);
   scope_plot_.setShowLegend(false);
+  connect(&scope_plot_, &WavePlotController::viewChanged, this, [this] {
+    const bool can_reset = scope_plot_.hasManualView();
+    if (cached_can_reset_view_ != can_reset) {
+      cached_can_reset_view_ = can_reset;
+      emit scopeUiChanged();
+    }
+  });
 
   bench_specs_ = BuildSpecList(kBenchSpecs);
   inner_specs_ = BuildSpecList(kInnerSpecs);
@@ -1035,6 +1042,22 @@ void GuideSpinViewModel::setSpinPhase(guide::SpinPhase phase,
     run_curve_freq_hz_ = ref_curve_.freqHz;
     run_curve_feedforward_ = ref_curve_.feedforward;
     run_metrics_start_sec_ = 0.0;
+    if (mode_ == guide::SpinMode::OpenLoop) {
+      run_export_label_ = u"spin_open_loop"_s;
+    } else if (mode_ == guide::SpinMode::Current) {
+      run_export_label_ = u"spin_current"_s;
+    } else if (isImpedanceView()) {
+      run_export_label_ = u"spin_impedance"_s;
+    } else {
+      run_export_label_ = run_outer_cmd_vel_ ? u"spin_outer_velocity"_s
+                                             : u"spin_outer_position"_s;
+      if (run_was_curve_) {
+        run_export_label_ +=
+            run_curve_kind_ == guide::RefCurveKind::Triangle ? u"_triangle"_s
+            : run_curve_kind_ == guide::RefCurveKind::Chirp  ? u"_chirp"_s
+                                                             : u"_sine"_s;
+      }
+    }
     curve_metrics_timer_.invalidate();
     d_->scope_history.clear();
   }
@@ -1294,6 +1317,8 @@ void GuideSpinViewModel::refreshAll(bool refresh_overlays) {
   if (refresh_overlays) refreshScopeOverlays();
   show_offline_hint_ = !conn_available_ && !has_run_trace_ && !scope_frozen_ &&
                        d_->scope_history.isEmpty();
+  cached_can_reset_view_ = scope_plot_.hasManualView();
+  cached_can_export_scope_ = canExportScope();
 
   emit stateChanged();
   emit targetUiChanged();

@@ -3,9 +3,13 @@
  * 实现电机试转视图模型的示波缓存、待机预览、实时遥测与曲线/阻抗指标刷新。
  */
 
+#include <QDir>
+#include <QFileInfo>
+#include <QSaveFile>
 #include <QVariantMap>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <utility>
 
@@ -22,6 +26,16 @@ bool GuideSpinViewModel::canFreeze() const {
 
 bool GuideSpinViewModel::canClearScope() const {
   return !isBusy() && (has_run_trace_ || scope_frozen_);
+}
+
+bool GuideSpinViewModel::canResetScopeView() const {
+  return scope_plot_.hasManualView();
+}
+
+bool GuideSpinViewModel::canExportScope() const {
+  const auto& history =
+      scope_frozen_ ? d_->frozen_scope_history : d_->scope_history;
+  return !isBusy() && has_run_trace_ && !history.isEmpty();
 }
 
 bool GuideSpinViewModel::canEditStreamRate() const {
@@ -106,6 +120,124 @@ void GuideSpinViewModel::clearScopeTrace() {
   refreshAll(false);
 }
 
+void GuideSpinViewModel::resetScopeView() { scope_plot_.resetView(); }
+
+bool GuideSpinViewModel::exportScopeCsvUrl(const QUrl& url) {
+  const QString path = url.isLocalFile() ? url.toLocalFile() : url.toString();
+  return exportScopeCsvPath(path);
+}
+
+bool GuideSpinViewModel::exportScopeCsvPath(const QString& path) {
+  const ScopeExportResult res = exportScopeCsv(path);
+  if (res.ok) {
+    showMessage(u"已导出 %1 点遥测至 %2"_s.arg(res.samples).arg(res.path));
+    return true;
+  }
+  showMessage(u"导出失败：%1"_s.arg(res.error));
+  return false;
+}
+
+GuideSpinViewModel::ScopeExportResult GuideSpinViewModel::exportScopeCsv(
+    const QString& path) const {
+  ScopeExportResult res;
+  res.frozen = scope_frozen_;
+  res.sampleRateHz = active_sample_rate_hz_;
+  res.label = run_export_label_.isEmpty() ? u"spin"_s : run_export_label_;
+  const auto& history =
+      scope_frozen_ ? d_->frozen_scope_history : d_->scope_history;
+  if (!has_run_trace_ || history.isEmpty()) {
+    res.error = u"当前没有可导出的试转遥测记录，请先运行电机试转。"_s;
+    return res;
+  }
+  const QString trimmed = path.trimmed();
+  if (trimmed.isEmpty()) {
+    res.error = u"导出文件路径不能为空。"_s;
+    return res;
+  }
+  const QFileInfo info(trimmed);
+  const QString abs_path = info.absoluteFilePath();
+  QDir parent = info.dir();
+  if (!parent.exists() && !QDir().mkpath(parent.absolutePath())) {
+    res.error = u"无法创建导出目录：%1"_s.arg(parent.absolutePath());
+    return res;
+  }
+
+  constexpr double kDefaultTickHz = 170000000.0;
+  const double t0 = history.front().t;
+  const double t_end = history.last().t;
+  const auto fmt_num = [](double value) -> QByteArray {
+    return std::isfinite(value) ? QByteArray::number(value, 'g', 9)
+                                : QByteArray{};
+  };
+
+  QSaveFile file(abs_path);
+  if (!file.open(QIODevice::WriteOnly)) {
+    res.error = file.errorString();
+    return res;
+  }
+  file.write(
+      "label,sample,tick,time_s,iq,iq_ref,id,vq,velocity,velocity_ref,"
+      "position,position_ref,position_error,current_limited,voltage_limited\n");
+  const QByteArray label_bytes = res.label.toUtf8();
+  const int count = history.size();
+  for (int i = 0; i < count; ++i) {
+    const ScopePoint pt = history.at(i);
+    const double dt = std::max(0.0, pt.t - t0);
+    const auto tick = static_cast<std::uint32_t>(
+        static_cast<std::uint64_t>(std::llround(dt * kDefaultTickHz)) &
+        0xFFFFFFFFULL);
+    const double pos_err = (std::isfinite(pt.pos) && std::isfinite(pt.pos_ref))
+                               ? (pt.pos - pt.pos_ref)
+                               : std::numeric_limits<double>::quiet_NaN();
+    QByteArray line;
+    line.reserve(160);
+    line += label_bytes;
+    line += ',';
+    line += QByteArray::number(i);
+    line += ',';
+    line += QByteArray::number(tick);
+    line += ',';
+    line += QByteArray::number(pt.t, 'g', 12);
+    line += ',';
+    line += fmt_num(pt.iq);
+    line += ',';
+    line += fmt_num(pt.iq_ref);
+    line += ',';
+    line += fmt_num(pt.id);
+    line += ',';
+    line += fmt_num(pt.vq);
+    line += ',';
+    line += fmt_num(pt.spd);
+    line += ',';
+    line += fmt_num(pt.spd_ref);
+    line += ',';
+    line += fmt_num(pt.pos);
+    line += ',';
+    line += fmt_num(pt.pos_ref);
+    line += ',';
+    line += fmt_num(pos_err);
+    line += ',';
+    line += pt.current_limited ? '1' : '0';
+    line += ',';
+    line += pt.voltage_limited ? '1' : '0';
+    line += '\n';
+    if (file.write(line) != line.size()) {
+      res.error = file.errorString();
+      file.cancelWriting();
+      return res;
+    }
+  }
+  if (!file.commit()) {
+    res.error = file.errorString();
+    return res;
+  }
+  res.ok = true;
+  res.path = abs_path;
+  res.samples = count;
+  res.durationSec = std::max(0.0, t_end - t0);
+  return res;
+}
+
 void GuideSpinViewModel::setShowErrorTrack(bool on) {
   if (show_error_track_ == on) return;
   show_error_track_ = on;
@@ -164,8 +296,12 @@ void GuideSpinViewModel::showMessage(const QString& message) {
 void GuideSpinViewModel::appendScopePoint(double t, double iq, double iq_ref,
                                           double spd, double spd_ref,
                                           double pos, double pos_ref,
-                                          bool limited) {
-  ScopePoint pt{t, iq, iq_ref, spd, spd_ref, pos, pos_ref, limited};
+                                          bool limited, double id, double vq,
+                                          bool current_limited,
+                                          bool voltage_limited) {
+  ScopePoint pt{t,       iq,  iq_ref,          spd,
+                spd_ref, pos, pos_ref,         limited,
+                id,      vq,  current_limited, voltage_limited};
   if (!d_->scope_history.isEmpty()) {
     const double last_t = d_->scope_history.last().t;
     if (pt.t <= last_t) pt.t = last_t + 1e-4;
@@ -378,8 +514,11 @@ void GuideSpinViewModel::updateWavePlot(bool running) {
                             render_running);
   const bool next_offline_hint = !conn_available_ && !has_run_trace_ &&
                                  !scope_frozen_ && d_->scope_history.isEmpty();
-  if (show_offline_hint_ != next_offline_hint) {
+  const bool next_can_export = canExportScope();
+  if (show_offline_hint_ != next_offline_hint ||
+      cached_can_export_scope_ != next_can_export) {
     show_offline_hint_ = next_offline_hint;
+    cached_can_export_scope_ = next_can_export;
     emit scopeUiChanged();
   }
 }
@@ -443,7 +582,8 @@ void GuideSpinViewModel::ingestTelemetrySample(
   const double pos_ref_plot = sample.encoderValid ? sample.posRefTurns : qnan;
   appendScopePoint(sample.timeSec, sample.iqA, iq_ref_curve, spd_plot,
                    spd_ref_plot, pos_plot, pos_ref_plot,
-                   sample.currentLimited || sample.voltageLimited);
+                   sample.currentLimited || sample.voltageLimited, sample.idA,
+                   sample.vqV, sample.currentLimited, sample.voltageLimited);
   if (sample.sampleRateHz > 0) {
     active_sample_rate_hz_ = sample.sampleRateHz;
     active_uart_stream_ = sample.uartStream || !sample.isImpedance;

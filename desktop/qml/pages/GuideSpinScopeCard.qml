@@ -63,6 +63,15 @@ PcCard {
     Layout.fillHeight: !root.narrow
 
     cardContent: [
+        NativeFileDialog {
+            id: scopeExportDialog
+            title: "导出试转遥测 CSV"
+            mode: NativeFileDialog.SaveFile
+            defaultSuffix: "csv"
+            nameFilters: ["波形 CSV (*.csv)", "所有文件 (*)"]
+            onAccepted: root.viewModel.exportScopeCsvUrl(selectedFile)
+        },
+
         // 示波器头栏
         GridLayout {
             Layout.fillWidth: true
@@ -70,7 +79,7 @@ PcCard {
             Layout.rightMargin: 10
             Layout.topMargin: 6
             Layout.bottomMargin: 4
-            columns: root.width < 620 ? 1 : 2
+            columns: root.width < 650 ? 1 : 2
             columnSpacing: 8
             rowSpacing: 4
 
@@ -106,7 +115,7 @@ PcCard {
 
             RowLayout {
                 Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
-                spacing: 6
+                spacing: 4
 
                 RowLayout {
                     spacing: 4
@@ -158,6 +167,8 @@ PcCard {
 
                 PcButton { objectName: "spinScopeRefBtn"; variant: "miniSeg"; text: "参考线"; checkable: true; checked: root.viewModel.showRefTraces; activeState: checked; onClicked: root.viewModel.setShowRefTraces(!root.viewModel.showRefTraces) }
                 PcButton { objectName: "spinScopeFreezeBtn"; variant: "miniSeg"; text: root.viewModel.scopeFrozen ? "继续" : "定格"; checkable: true; checked: root.viewModel.scopeFrozen; activeState: checked; enabled: root.viewModel.canFreeze; onClicked: root.viewModel.setScopeFrozen(!root.viewModel.scopeFrozen) }
+                PcButton { objectName: "spinScopeResetBtn"; variant: "miniSeg"; text: "复位"; enabled: root.viewModel.canResetScopeView; tooltipText: "一键复位全部波形的缩放和位置（保留已采集样点与游标）"; onClicked: root.viewModel.resetScopeView() }
+                PcButton { objectName: "spinScopeExportBtn"; variant: "miniSeg"; text: "导出"; enabled: root.viewModel.canExportScope; tooltipText: "将内存中的遥测波形导出为 CSV（可在波形分析页直接打开）"; onClicked: scopeExportDialog.open() }
                 PcButton { objectName: "spinScopeClearBtn"; variant: "miniSeg"; text: "清空"; enabled: root.viewModel.canClearScope; onClicked: root.viewModel.clearScopeTrace() }
             }
         },
