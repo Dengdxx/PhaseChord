@@ -2,7 +2,7 @@ name: Release
 
 on:
   push:
-    tags: ['firmware/v*', 'desktop/v*']
+    tags: ['firmware/v*', 'desktop/v*', 'sdk/v*']
   workflow_dispatch:
 
 permissions:
@@ -122,7 +122,7 @@ jobs:
   publish:
     needs: [desktop-windows, desktop-linux]
     if: ${{ !cancelled() && github.event_name == 'push' && !github.event.deleted &&
-      (startsWith(github.ref, 'refs/tags/firmware/v') ||
+      (startsWith(github.ref, 'refs/tags/firmware/v') || startsWith(github.ref, 'refs/tags/sdk/v') ||
        (needs.desktop-windows.result == 'success' && needs.desktop-linux.result == 'success')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -168,6 +168,11 @@ jobs:
               artifacts=(phasechord-stm32g431)
               files=("$assets"/phasechord.{bin,elf,map})
               ;;
+            sdk/v*)
+              artifacts=(phasechord-sdk-linux-aarch64 phasechord-sdk-linux-x86_64)
+              # 文件名含 sdk/CMakeLists.txt 的版本号，标签与它不一致时在下面的检查中失败。
+              files=("$assets/phasechord-sdk-${TAG_NAME#sdk/v}-linux-"{aarch64,x86_64}.tar.gz)
+              ;;
             desktop/v*)
               artifact_run="$GITHUB_RUN_ID"
               artifacts=(phasechord-windows-x64 phasechord-linux-x86_64)
@@ -178,7 +183,7 @@ jobs:
             gh run download "$artifact_run" --repo "$GITHUB_REPOSITORY" --name "$artifact" --dir "$assets"
           done
           for file in "${files[@]}"; do
-            test -s "$file"
+            test -s "$file" || { echo "::error::Missing release file ${file##*/}"; exit 1; }
           done
           tag_ref="$(jq -rn --arg ref "$GITHUB_REF" '$ref | @uri')"
           if [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag_ref" --jq .sha)" != "$CI_COMMIT" ]]; then
