@@ -200,26 +200,26 @@ class Servo {
 
   // 抓取外环纯计算所需的伺服可变状态快照；调用方须与快环串行化访问。
   ServoOuterSnapshot CaptureOuterSnapshot() const {
-    return {mode_,
-            outer_integral_nm_,
-            cogging_iq_a_,
-            min_iq_a_,
-            max_iq_a_,
-            static_cast<std::uint8_t>(iq_voltage_limit_)};
+    return {mode_,         outer_integral_nm_,
+            cogging_iq_a_, min_iq_a_,
+            max_iq_a_,     static_cast<std::uint8_t>(iq_voltage_limit_)};
   }
 
   // 无副作用计算位置外环输出；仅读取不可变配置与传入快照。
-  // 调用前提与 StepOuter 相同；输入非法时返回 valid=false、reset_required=true。
+  // 调用前提与 StepOuter 相同；输入非法时返回
+  // valid=false、reset_required=true。
   ServoOuterResult ComputeOuter(const ServoPositionInput& input,
                                 const ServoOuterSnapshot& snapshot,
                                 float dt_s = kPositionPeriodS) const;
 
   // 无副作用计算纯阻抗外环输出；仅读取不可变配置与传入快照。
-  // 调用前提与 StepImpedance 相同；输入非法时返回 valid=false、reset_required=true。
+  // 调用前提与 StepImpedance 相同；输入非法时返回
+  // valid=false、reset_required=true。
   ServoOuterResult ComputeImpedance(const ServoImpedanceInput& input,
                                     const ServoOuterSnapshot& snapshot) const;
 
-  // 将 ComputeOuter / ComputeImpedance 结果写回伺服；失败时按 reset_required 清空状态。
+  // 将 ComputeOuter / ComputeImpedance 结果写回伺服；失败时按 reset_required
+  // 清空状态。
   bool CommitOuterResult(const ServoOuterResult& result);
 
   // 更新外环参考与 Iq 保持目标。生效拍由轴调度决定，平均 1 kHz 调用。

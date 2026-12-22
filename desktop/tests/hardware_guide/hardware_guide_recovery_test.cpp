@@ -773,8 +773,7 @@ void CheckCalibrationPage(WorkbenchApp& workbench, QQuickWindow& window,
                           p["phase_inductance_h"] == .000982,
                       "merged resistance and inductance readback");
     if (QString::fromLatin1(action) == "deadtime")
-      RequireRecovery(p["deadtime_comp_v"].toDouble() > 0,
-                      "deadtime readback");
+      RequireRecovery(p["deadtime_comp_v"].toDouble() > 0, "deadtime readback");
     if (QString::fromLatin1(action) == "identify")
       RequireRecovery(p["torque_constant_nm_per_a"].toDouble() > 0 &&
                           p["inertia_kg_m2"].toDouble() > 0,

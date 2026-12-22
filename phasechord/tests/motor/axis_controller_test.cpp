@@ -4442,7 +4442,8 @@ void TestAsyncOuterLoopPreemption() {
     return false;
   };
 
-  // 1. 常规三阶段提交与同步路径数值一致（覆盖位置+轨迹+二阶滤波+参考曲线+阻抗）。
+  // 1.
+  // 常规三阶段提交与同步路径数值一致（覆盖位置+轨迹+二阶滤波+参考曲线+阻抗）。
   {
     auto cfg = MotorConfig();
     cfg.trajectory_accel_turns_s2 = 20.0f;
@@ -4618,7 +4619,8 @@ void TestAsyncOuterLoopPreemption() {
     Check(advance_to_schedule(f), "schedule before stop");
     AxisController::OuterLoopResult stale{};
     Check(f.axis.ComputeScheduledOuter(stale), "compute before stop");
-    Check(f.Request(AxisRequestKind::kStop), "stop invalidates in-flight outer");
+    Check(f.Request(AxisRequestKind::kStop),
+          "stop invalidates in-flight outer");
     Check(f.axis.CommitScheduledOuter(stale), "stale commit after stop ok");
     Check(f.axis.status().state == AxisState::kStopping,
           "stop state preserved after stale commit");
@@ -4667,16 +4669,17 @@ void TestAsyncOuterLoopPreemption() {
           "outer overrun latches kControl fault");
   }
 
-  // 6. 锁外 ReferenceCurveGenerator::Prepare 与锁内路径输出一致，非法配置被拒绝。
+  // 6. 锁外 ReferenceCurveGenerator::Prepare
+  // 与锁内路径输出一致，非法配置被拒绝。
   {
     ReferenceCurveConfig invalid{};
     invalid.kind = ReferenceCurveKind::kChirp;
     invalid.start_hz = 3.0f;
     invalid.end_hz = 1.0f;
     ReferenceCurveGenerator::Prepared bad{};
-    Check(ReferenceCurveGenerator::Prepare(invalid, bad) != nullptr &&
-              !bad.valid,
-          "Prepare rejects invalid chirp ordering");
+    Check(
+        ReferenceCurveGenerator::Prepare(invalid, bad) != nullptr && !bad.valid,
+        "Prepare rejects invalid chirp ordering");
 
     const ReferenceCurveConfig configs[] = {
         {ReferenceCurveKind::kSine, ReferenceCurveMode::kPosition, 0.2f, 2.0f},
@@ -4807,7 +4810,8 @@ void TestPreparedTone() {
   AxisRequest stale_req = loud;
   stale_req.prepared_tone = &stale_idle;
   const char* blocker = nullptr;
-  Check(!prep.axis.Request(stale_req, prep.sample, &blocker) && blocker != nullptr &&
+  Check(!prep.axis.Request(stale_req, prep.sample, &blocker) &&
+            blocker != nullptr &&
             (std::strcmp(blocker, "tone_voltage") == 0 ||
              std::strcmp(blocker, "tone_current") == 0),
         "stale idle prepared tone is rejected in position mode");

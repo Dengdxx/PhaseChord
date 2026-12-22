@@ -102,7 +102,8 @@ Servo::Servo(const ServoConfig& config)
                   : 0.0f),
       inv_friction_blend_(config.friction_blend_turns_s > 0.0f
                               ? 1.0f / config.friction_blend_turns_s
-                              : 0.0f) {}
+                              : 0.0f) {
+}
 
 void Servo::SetMode(ServoMode mode) {
   if (mode != mode_) {
@@ -222,8 +223,8 @@ ServoOuterResult Servo::ComputeOuter(const ServoPositionInput& input,
       feedforward_nm - (proportional_nm + snapshot.outer_integral_nm);
   const float max_torque = config_.max_torque_nm;
   // 用上一电流拍的齿槽补偿预留电流余量，外环积分不应把加入补偿后的 Iq 推得更远。
-  const float min_torque_nm = std::max(
-      -max_torque, (snapshot.min_iq_a - snapshot.cogging_iq_a) * kt);
+  const float min_torque_nm =
+      std::max(-max_torque, (snapshot.min_iq_a - snapshot.cogging_iq_a) * kt);
   const float max_torque_nm =
       std::min(max_torque, (snapshot.max_iq_a - snapshot.cogging_iq_a) * kt);
 
@@ -248,7 +249,8 @@ ServoOuterResult Servo::ComputeOuter(const ServoPositionInput& input,
   // 力矩先在 ±max_torque 内限幅，再按 dq 电流基准的 Kt 换算为 Iq。
   const float torque_nm =
       feedforward_nm - (proportional_nm + result.outer_integral_nm);
-  result.position_iq_a = std::clamp(torque_nm, -max_torque, max_torque) * inv_kt_;
+  result.position_iq_a =
+      std::clamp(torque_nm, -max_torque, max_torque) * inv_kt_;
   result.outer_velocity_target_turns_s = velocity_target;
   result.update_velocity_target = true;
   result.valid = true;
@@ -258,9 +260,9 @@ ServoOuterResult Servo::ComputeOuter(const ServoPositionInput& input,
 #if defined(__arm__)
 __attribute__((noinline, minsize))
 #endif
-ServoOuterResult Servo::ComputeImpedance(
-    const ServoImpedanceInput& input,
-    const ServoOuterSnapshot& snapshot) const {
+ServoOuterResult
+Servo::ComputeImpedance(const ServoImpedanceInput& input,
+                        const ServoOuterSnapshot& snapshot) const {
   ServoOuterResult result{};
   const float kt = config_.torque_constant_nm_per_a;
   if (!config_valid_ || snapshot.mode != ServoMode::kImpedance ||

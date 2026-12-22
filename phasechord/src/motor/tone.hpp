@@ -51,8 +51,9 @@ class ToneGenerator {
     c.target_v = p.amplitude_v;
     // 步长按新旧幅值的较大者取，
     // 改写成更小的幅值后过渡和释放仍在约 2 ms 内完成。
-    c.envelope_step_v = (c.level_v > p.amplitude_v ? c.level_v : p.amplitude_v) *
-                        p.inv_envelope_steps;
+    c.envelope_step_v =
+        (c.level_v > p.amplitude_v ? c.level_v : p.amplitude_v) *
+        p.inv_envelope_steps;
     c.remaining_steps = p.remaining_steps;
     c.active = active_ = true;
   }

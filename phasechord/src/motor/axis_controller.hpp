@@ -315,14 +315,16 @@ class AxisController {
   };
 
   // 成功提交且要求后置外环时，用本拍快照调用一次。
-  // 常规非 1 kHz 拍在 CCM 内直接累加相位并返回 kIdle；1 kHz 到拍时快照输入并返回
-  // kScheduled，由调用方触发 PendSV 调用 ComputeScheduledOuter 与
+  // 常规非 1 kHz 拍在 CCM 内直接累加相位并返回 kIdle；1 kHz
+  // 到拍时快照输入并返回 kScheduled，由调用方触发 PendSV 调用
+  // ComputeScheduledOuter 与
   // CommitScheduledOuter。齿槽校准和逐拍无整形速度参考保持同步推进。
   // board_fault 为提交后读回的板层故障；返回 kFault 时调用方须立即关桥。
   OuterDispatch ScheduleOuterAfterPwmCommit(const G431_Snapshot& sample,
                                             G431_Fault board_fault);
-  // 在可被 ADC 抢占的 PendSV 上下文中执行纯计算；返回 false 表示无有效待办任务。
-  // 本函数不修改控制器成员，输出通过 CommitScheduledOuter 原子发布。
+  // 在可被 ADC 抢占的 PendSV 上下文中执行纯计算；返回 false
+  // 表示无有效待办任务。 本函数不修改控制器成员，输出通过 CommitScheduledOuter
+  // 原子发布。
   bool ComputeScheduledOuter(OuterLoopResult& out) const;
   // 在 G431_AxisLock 保护下提交 ComputeScheduledOuter 的结果；若期间发生故障、
   // 停机或目标变更导致 epoch 失效则丢弃结果并返回 true；若伺服拒绝结果则锁存

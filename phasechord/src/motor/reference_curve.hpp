@@ -194,7 +194,8 @@ class ReferenceCurveGenerator {
  private:
 #if defined(__arm__)
   using AliasWord = std::uint32_t __attribute__((__may_alias__));
-  // 按 32 位字拷贝 POD 子结构，避免 -Oz/nano libc 的逐字节 memcpy 拖长轴锁临界区。
+  // 按 32 位字拷贝 POD 子结构，避免 -Oz/nano libc 的逐字节 memcpy
+  // 拖长轴锁临界区。
   static void CopyWords(void* dst, const void* src, std::size_t bytes) {
     auto* d = static_cast<volatile AliasWord*>(dst);
     const auto* s = static_cast<const volatile AliasWord*>(src);
@@ -463,9 +464,9 @@ class ReferenceCurveGenerator {
       }
     }
     derived.elapsed_limit_s =
-        std::max(cfg.ramp_s,
-                 cfg.kind == ReferenceCurveKind::kChirp ? cfg.duration_s
-                                                        : 0.0f) +
+        std::max(cfg.ramp_s, cfg.kind == ReferenceCurveKind::kChirp
+                                 ? cfg.duration_s
+                                 : 0.0f) +
         1.0f;
     return derived;
   }

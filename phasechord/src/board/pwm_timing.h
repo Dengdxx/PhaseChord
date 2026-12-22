@@ -24,9 +24,9 @@ enum {
   G431_ADC_SAMPLE_TICKS = 50,
   /* 采样加转换共 2×12.5 个 ADC 周期，用于估算一次注入转换的时间。 */
   G431_ADC_CONVERSION_TICKS = 2 * G431_ADC_SAMPLE_TICKS,
-  /* SPI1 分频 16，16 位帧、时钟 10.625 MHz，缩短两帧时间以留出 40 kHz 偶校验重读窗口。
-     CS 建立和保持分别按 MT6816 的最短要求 100 ns 和半个 SCK 周期留出余量，
-     帧间另留片选高电平时间。 */
+  /* SPI1 分频 16，16 位帧、时钟 10.625 MHz，缩短两帧时间以留出 40 kHz
+     偶校验重读窗口。 CS 建立和保持分别按 MT6816 的最短要求 100 ns 和半个 SCK
+     周期留出余量， 帧间另留片选高电平时间。 */
   G431_ENCODER_SPI_DIVISOR = 16,
   G431_ENCODER_FRAME_TICKS = 16 * G431_ENCODER_SPI_DIVISOR,
   G431_ENCODER_CS_SETUP_TICKS = 26,

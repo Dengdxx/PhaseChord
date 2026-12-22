@@ -285,9 +285,8 @@ AxisController::ReferenceStepOutput AxisController::ComputeReferenceStep(
     out.acceleration_turns_s2 = point.acceleration_turns_s2;
     return out;
   }
-  const bool position_filter =
-      job.tracking_move && !job.direct_velocity &&
-      config_.position_filter_hz > 0.0f;
+  const bool position_filter = job.tracking_move && !job.direct_velocity &&
+                               config_.position_filter_hz > 0.0f;
   if (position_filter) {
     const auto filtered = PositionInputFilter::Step(
         job.goal.Difference(job.target), job.previous_reference_velocity,
@@ -323,8 +322,9 @@ AxisController::ReferenceStepOutput AxisController::ComputeReferenceStep(
     if (remaining == 0.0f) {
       requested_velocity = 0.0f;
     } else {
-      const float speed = job.tracking_move ? config_.trajectory_velocity_turns_s
-                                            : std::abs(requested_velocity);
+      const float speed = job.tracking_move
+                              ? config_.trajectory_velocity_turns_s
+                              : std::abs(requested_velocity);
       // 预留下一拍位移与刹车距离；radicand 由 v² = 2ds 反解可用速度。
       const float signed_previous =
           remaining < 0.0f ? -previous_velocity : previous_velocity;
@@ -1063,8 +1063,8 @@ bool AxisController::ComputeScheduledOuter(OuterLoopResult& out) const {
     constexpr float kInvTwoPi = 1.0f / kTwoPi;
     out.update_following_telemetry = true;
     out.following_position_error_turns =
-        impedance ? job.referenced_position_turns -
-                        job.impedance_target.position_rad * kInvTwoPi
+        impedance             ? job.referenced_position_turns -
+                                    job.impedance_target.position_rad * kInvTwoPi
         : job.direct_velocity ? 0.0f
                               : job.measured_position.Difference(job.target);
     out.following_velocity_error_turns_s =
@@ -1230,8 +1230,8 @@ float AxisController::ComputeRefCurveFeedforward(bool enabled,
 __attribute__((noinline))
 #endif
 PHASECHORD_COLD_CTRL float AxisController::StepRefCurveFeedforward(float dt) {
-  ref_curve_ff_scale_ =
-      ComputeRefCurveFeedforward(ref_curve_feedforward_, ref_curve_ff_scale_, dt);
+  ref_curve_ff_scale_ = ComputeRefCurveFeedforward(ref_curve_feedforward_,
+                                                   ref_curve_ff_scale_, dt);
   return ref_curve_ff_scale_;
 }
 
