@@ -12,6 +12,8 @@
 #include <atomic>
 #include <functional>
 
+#include "communication/stream_wire.h"
+
 namespace bench {
 class Console;
 }
@@ -51,6 +53,9 @@ struct MechanicsSample {
   double iq = 0.0;
   double vq = 0.0;
 };
+
+/** 从串口推流帧提取辨识所需字段。 */
+MechanicsSample toMechanicsSample(const StreamSample& s);
 
 /** 由电流环脉冲与主动滑行辨识出的电磁/机械参数及保守速度环初值。 */
 struct IdentifyResult {

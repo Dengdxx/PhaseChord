@@ -345,6 +345,23 @@ QJsonObject IdentifyResult::toJson() const {
       {u"error"_s, error}};
 }
 
+MechanicsSample toMechanicsSample(const StreamSample& s) {
+  MechanicsSample m;
+  m.tick = s.tick;
+  m.state = s.state;
+  m.fault = s.fault;
+  m.board_fault = s.board_fault;
+  m.voltage_limited = (s.flags & STREAM_FLAG_VOLTAGE_LIMITED) != 0;
+  m.current_limited = (s.flags & STREAM_FLAG_CURRENT_LIMITED) != 0;
+  m.position_valid = (s.flags & STREAM_FLAG_POSITION_VALID) != 0;
+  m.position_whole = s.position_whole;
+  m.position_turn = s.position_turn;
+  m.velocity = s.velocity;
+  m.iq = s.iq;
+  m.vq = s.vq;
+  return m;
+}
+
 DeadtimeFitResult fitDeadtimeFromPlateaus(
     const QList<QPair<double, double>>& v_i_points, double expected_r_ohm,
     double theoretical_max_v) {
@@ -1117,17 +1134,7 @@ IdentifyResult runElectromechanicalIdentification(
     bool latest_vlim = false;
     bool faulted = false;
     port.setStreamCallback([&](const StreamSample& s) {
-      MechanicsSample m;
-      m.tick = s.tick;
-      m.state = s.state;
-      m.fault = s.fault;
-      m.board_fault = s.board_fault;
-      m.voltage_limited = (s.flags & STREAM_FLAG_VOLTAGE_LIMITED) != 0;
-      m.current_limited = (s.flags & STREAM_FLAG_CURRENT_LIMITED) != 0;
-      m.position_valid = (s.flags & STREAM_FLAG_POSITION_VALID) != 0;
-      m.velocity = s.velocity;
-      m.iq = s.iq;
-      m.vq = s.vq;
+      const auto m = toMechanicsSample(s);
       samples.append(m);
       latest_vel = s.velocity;
       latest_vlim = m.voltage_limited;
