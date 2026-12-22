@@ -588,6 +588,8 @@ int main(int argc, char** argv) {
     };
     RequireLayout(waitCond([&] { return play->isEnabled(); }),
                   "simulated device must enable audio after readback");
+    // 音符须长过慢机器上的界面刷新，否则检查前已自然播完。
+    workbench.tone()->setDurationText(u"10000"_s);
     ClickItem(*window, play);
     RequireLayout(
         !workbench.sourceEnabled() &&
