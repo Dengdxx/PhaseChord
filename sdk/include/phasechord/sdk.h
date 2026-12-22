@@ -140,7 +140,8 @@ phasechord_status phasechord_axis_connect(phasechord_axis* axis);
 phasechord_status phasechord_axis_command(phasechord_axis* axis,
                                           const char* line);
 /* 读写 RAM 中的配置键，键名和单位见 docs/config-format.md。写入会清除机械参考，
- * 之后须重新调用 phasechord_axis_set_reference()。 */
+ * 之后须重新调用 phasechord_axis_set_reference()；只写惯量、摩擦或粘滞参数时
+ * 保留参考。 */
 phasechord_status phasechord_axis_get_parameter(phasechord_axis* axis,
                                                 const char* key, double* value);
 phasechord_status phasechord_axis_set_parameter(phasechord_axis* axis,
@@ -181,6 +182,8 @@ phasechord_status phasechord_axis_set_velocity(phasechord_axis* axis,
                                                float velocity_rad_s);
 phasechord_status phasechord_axis_move_by(phasechord_axis* axis,
                                           float delta_rad);
+/* 位置模式的外部力矩前馈。空闲时可预置，启动位置模式后立即施加，停机、故障或
+ * 启动其他模式后清除；预置值没有超时，不再启动时须写零取消。 */
 phasechord_status phasechord_axis_set_torque_feedforward(phasechord_axis* axis,
                                                          float torque_nm);
 /* 设定值不变时刷新固件的命令超时。阻抗模式只能靠阻抗设定保活，运行中调用返回

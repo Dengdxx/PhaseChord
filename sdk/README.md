@@ -105,8 +105,9 @@ if (axis.stop(std::chrono::seconds(3)) != Status::kOk) {
 ## 安全限制
 
 - **断联时轴会自由滑行**。固件在 `command_timeout_ms`（默认 500 ms）内收不到受理的设定值就立即关桥，没有缓降，带重力负载的轴会下落。按机构能承受的时间设置该参数，重力轴需要机械制动或配平。
+- 重力轴启动位置模式前，可在空闲时用 `setTorqueFeedforward()` 预置重力矩，启动后立即施加。预置值没有超时，不再启动时须写零取消。
 - `emergencyStop()` 同样立即关桥。它走 CAN 总线，不能代替独立的硬件急停。
-- `setParameter()`、`save()` 和板子复位都会清除机械参考，之后须重新调用 `setReference()`。`usable()` 在没有参考时恒为 `false`。
+- `setParameter()`、`save()` 和板子复位都会清除机械参考，之后须重新调用 `setReference()`；只写惯量、摩擦或粘滞参数时保留参考。`usable()` 在没有参考时恒为 `false`。
 - 库不会自动清故障或重新启动轴。
 - 不要让工作台和 SDK 同时控制同一根轴。协议没有主机仲裁，两边的命令都会被执行。
 

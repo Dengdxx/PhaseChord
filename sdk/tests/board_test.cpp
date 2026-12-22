@@ -131,8 +131,11 @@ void parameters() {
   CHECK(rig.axis.setParameter("no_such_key", 1) == Status::kRejected);
   CHECK(rig.axis.setParameter("command_timeout_ms", NAN) == Status::kRejected);
   CHECK(rig.axis.getParameter("no_such_key", value) == Status::kRejected);
-  // 写参数和保存都会清除机械参考。
+  // 只写机械前馈参数时保留机械参考，写其余参数和保存都会清除。
   rig.expect(rig.axis.setReference(0));
+  rig.expect(rig.axis.setParameter("inertia_kg_m2", 0.0001));
+  rig.expect(rig.axis.connect());
+  CHECK(rig.axis.feedback().position_valid);
   rig.expect(rig.axis.setParameter("command_timeout_ms", 80));
   CHECK(rig.axis.start(Mode::kImpedance) == Status::kRejected);
   rig.expect(rig.axis.save());
@@ -166,6 +169,13 @@ void impedance() {
 void position() {
   Rig rig;
   rig.ready();
+  // 空闲时可预置力矩前馈，同样受力矩上限约束。
+  rig.expect(rig.axis.setTorqueFeedforward(10));
+  CHECK(rig.waitUntil([](const Feedback& in) { return in.setpoint_rejected; }));
+  rig.expect(rig.axis.setTorqueFeedforward(0.001f));
+  CHECK(
+      rig.waitUntil([](const Feedback& in) { return !in.setpoint_rejected; }));
+  CHECK(rig.axis.feedback().state == State::kIdle);
   rig.expect(rig.axis.start(Mode::kPosition));
   rig.expect(rig.axis.moveBy(1.0f));
   rig.loop(2000ms, [&] {
