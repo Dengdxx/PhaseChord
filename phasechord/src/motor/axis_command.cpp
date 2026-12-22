@@ -388,10 +388,16 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
         break;
       }
       const auto previous = config;
-      ok = phasechord::ConfigSet(config, c.name, c.values[0]) && ApplyConfig();
+      // 上次应用失败后板层与控制器可能未同步，此时机械参数也走整份重配。
+      const bool mechanics =
+          !config_error && phasechord::ConfigIsMechanics(c.name);
+      ok = phasechord::ConfigSet(config, c.name, c.values[0]) &&
+           (mechanics ? ApplyMechanics() : ApplyConfig());
       if (!ok) {
         config = previous;
-        (void)ApplyConfig();
+        if (!mechanics) {
+          (void)ApplyConfig();
+        }
       } else if (!std::strcmp(c.name, "can_node_id") ||
                  !std::strcmp(c.name, "can_fd")) {
         ok = Can_Init(config.can_node_id, config.can_fd != 0);

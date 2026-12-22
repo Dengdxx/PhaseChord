@@ -228,6 +228,16 @@ PHASECHORD_FG_OPT bool ApplyConfig(bool invalidate_transfer) {
   return !config_error;
 }
 
+// 只应用惯量、摩擦和粘滞前馈。不暂停采集，位置估计和机械参考因此保持有效；
+// 失败时控制器仍使用原参数。
+PHASECHORD_FG_OPT bool ApplyMechanics() {
+  if (!phasechord::ConfigValid(config) || !axis.UpdateMechanics(config)) {
+    return false;
+  }
+  config_transfer.Changed();
+  return true;
+}
+
 // 校零收尾前仍可读取 RAM 快照；cfg begin 和 cfg apply 须等零偏同步后再执行。
 bool ConfigTransferReady() {
   return started && axis.idle() && !axis.calibration_pending() &&

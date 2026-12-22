@@ -59,4 +59,4 @@
 
 ## 配置和持久化
 
-`Axis_Init` 从 Flash 加载 `AxisConfig`。`Axis_Poll` 在轴空闲时应用标定结果。分块上传只更新配置暂存区，收到应用请求后才重配板层。标定结果和配置修改先在 RAM 生效，`save` 才写入 Flash。重新配置和保存需要暂停采集。单圈编码器无法恢复暂停期间经过的圈数，因此原有机械参考会失效。[串口配置传输](config-format.md#串口配置传输)、[Flash 持久化](config-format.md#flash-持久化)
+`Axis_Init` 从 Flash 加载 `AxisConfig`。`Axis_Poll` 在轴空闲时应用标定结果。分块上传只更新配置暂存区，收到应用请求后才重配板层。标定结果和配置修改先在 RAM 生效，`save` 才写入 Flash。重新配置和保存需要暂停采集。单圈编码器无法恢复暂停期间经过的圈数，因此原有机械参考会失效。`set` 惯量、摩擦和粘滞前馈参数时只更新伺服模板，不暂停采集，机械参考保留。[串口配置传输](config-format.md#串口配置传输)、[Flash 持久化](config-format.md#flash-持久化)
