@@ -283,3 +283,72 @@ jobs:
           name: desktop-linux-logs
           path: desktop/build/logs/
           if-no-files-found: warn
+  sdk:
+    name: Build and test Linux SDK (${{ matrix.arch }})
+    needs: format
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Build and test with GCC
+        shell: bash
+        run: |
+          python3 tools/run_logged.py --log build/logs/sdk-configure.log -- \
+            cmake -S sdk -B build/sdk -G Ninja
+          python3 tools/run_logged.py --log build/logs/sdk-build.log -- \
+            cmake --build build/sdk --parallel
+          python3 tools/run_logged.py --log build/logs/sdk-tests.log -- \
+            ctest --test-dir build/sdk --output-on-failure --no-tests=error
+
+      - name: Build prebuilt packages
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          export PATH="$RUNNER_TEMP/zig/bin:$PATH"
+          pip install ziglang==0.17.1
+          python3 tools/run_logged.py --log build/logs/sdk-package.log -- \
+            sdk/tools/package.sh build/sdk-package
+
+      - name: Test the prebuilt library
+        shell: bash
+        run: |
+          mkdir build/sdk-unpacked
+          tar -xf build/sdk-package/phasechord-sdk-*-linux-${{ matrix.arch }}.tar.gz \
+            -C build/sdk-unpacked --strip-components=1
+          # LD_LIBRARY_PATH 先于测试程序的 RUNPATH，同一批测试改为加载成品。
+          export LD_LIBRARY_PATH="$PWD/build/sdk-unpacked/lib"
+          ldd build/sdk/tests/wire_test | grep "$LD_LIBRARY_PATH/libphasechord_sdk.so.0"
+          python3 tools/run_logged.py --log build/logs/sdk-package-tests.log -- \
+            ctest --test-dir build/sdk --output-on-failure --no-tests=error
+
+      - name: Build examples against the package
+        shell: bash
+        run: |
+          cmake -S build/sdk-unpacked/share/doc/phasechord_sdk/examples \
+            -B build/sdk-examples -G Ninja -DCMAKE_PREFIX_PATH="$PWD/build/sdk-unpacked"
+          cmake --build build/sdk-examples
+
+      - name: Upload SDK package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: phasechord-sdk-linux-${{ matrix.arch }}
+          path: build/sdk-package/phasechord-sdk-*-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+
+      - name: Upload SDK logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sdk-logs-${{ matrix.arch }}
+          path: build/logs/
+          if-no-files-found: warn
