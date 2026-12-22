@@ -39,8 +39,9 @@ set_target_properties(phasechord_sdk PROPERTIES
   # C ABI 有不兼容改动时递增，同时更新 exports.map 的版本节点。
   SOVERSION 0)
 
-option(PHASECHORD_SDK_TESTS "构建 SDK 的测试和性能测量" ${PROJECT_IS_TOP_LEVEL})
+option(PHASECHORD_SDK_TESTS "构建 SDK 的测试、示例和性能测量" ${PROJECT_IS_TOP_LEVEL})
 if(PHASECHORD_SDK_TESTS)
   enable_testing()
+  add_subdirectory(examples)
   add_subdirectory(tests)
 endif()
