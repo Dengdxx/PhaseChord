@@ -56,7 +56,7 @@
     encoder_refine: {
       num: 6, phase: 'C', owner: 'fw', ownerLabel: '固件内置 · 推荐', optional: false, recommended: true,
       title: '编码器高阶滑行精修',
-      description: '正反向闭环拉速后关桥进入零电流自由滑行，提取并抵消 5×–16× 无源编码器高阶误差，叠加至既有 256 点表。',
+      description: '正反向闭环拉速后关桥进入零电流自由滑行，保留步骤 4 低阶 1–4× 并精修 ≥ 5× 无源高阶编码器误差，生成 256 点非参数校正表。',
       setup: '保持松轴空载自由高速旋转，留足双向滑行减速空间。',
       isolate: '滑行测量窗口完全关桥（PWM = 0, iq = 0），零电流零前馈，天然免疫电磁力矩与死区。',
       invalidation: '保留原有 direction 与 electrical_offset_rad，强制失效步骤 7（须在本步后重标齿槽）。'
@@ -206,7 +206,7 @@
       case 'identify':
         return p.torque_constant_nm_per_a > 0 ? 'Kt ' + fmt(p.torque_constant_nm_per_a, 4) : '待辨识';
       case 'encoder_refine':
-        return flow.encoder_refined ? '5–16× 已叠加' : '待精修';
+        return flow.encoder_refined ? '256 点已精修' : '待精修';
       case 'cogging':
         return p.cogging_enabled ? '已启用 ±' + fmt(p.cogging_scale_a * 1000, 0) + ' mA' : '未启用';
     }
@@ -251,7 +251,7 @@
         ];
       case 'encoder_refine':
         return [
-          ['精修状态', flow.encoder_refined ? '5–16× 已叠加' : '未精修', ''],
+          ['精修状态', flow.encoder_refined ? '256 点已精修' : '未精修', ''],
           ['保留方向 / 偏置', p?.commutation_calibrated ? dir + ' · ' + offset : '—', 'rad'],
           ['误差表满幅', p?.encoder_correction_enabled ? value('encoder_correction_scale_turns', 360) : '—', '°']
         ];
@@ -274,7 +274,7 @@
     const readyToShow = kind === 'encoder_refine' ? flow.encoder_refined : Boolean(config?.scalars[key + '_enabled']);
     if (!readyToShow) {
       const emptyMsg = kind === 'encoder_refine'
-        ? '当前仅含基础 1×–4× 误差表 · 执行高阶滑行精修后叠加显示 5×–16× 曲线'
+        ? '当前仅含基础 1×–4× 误差表 · 执行高阶滑行精修后叠加显示 256 点非参数精修曲线'
         : '256 点表尚未启用或读回 · 执行标定或读取 RAM 后显示曲线';
       return `<figure class="cal-plot is-empty"><figcaption><strong>${label} <small>/ ${unit}</small></strong><span>机械角度 · 256 点</span></figcaption>
         <div class="cal-plot-empty">${emptyMsg}</div></figure>`;

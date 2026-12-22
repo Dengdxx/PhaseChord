@@ -348,7 +348,7 @@
         delete flow.reasons.identify;
         break;
       case 'encoder_refine':
-        // 简单模拟叠加 5×–16× 无源高阶谐波，保留原有方向与换相偏置，并停用旧齿槽补偿。
+        // 简单模拟叠加 ≥ 5× 无源高阶精修谐波，保留原有方向与换相偏置，并停用旧齿槽补偿。
         p.encoder_correction_enabled = 1;
         p.encoder_correction_scale_turns = Math.max(p.encoder_correction_scale_turns || 0, .01225);
         ram.tables.encoder_correction = ram.tables.encoder_correction.map((v, i) => {
