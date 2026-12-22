@@ -33,6 +33,25 @@ jobs:
         with:
           persist-credentials: false
 
+      # 静态 Qt 含 LTCG 中间代码，须由同一 MSVC 工具集链接，因此缓存键包含工具集版本。
+      - name: Read MSVC toolset version
+        id: msvc
+        shell: pwsh
+        run: |
+          $root = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $version = (Get-Content "$root\VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt" -ErrorAction Stop).Trim()
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      # 标签只能读取自身和 main 保存的缓存。在 main 上手动运行本工作流，可为随后的标签备好 Qt。
+      - name: Restore static Qt
+        id: qt
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            desktop/build/qt-static/install
+            desktop/build/qt-static/build/install_manifest.txt
+          key: qt-static-${{ steps.msvc.outputs.version }}-${{ hashFiles('desktop/cmake/QtSdk.cmake') }}
+
       - name: Build and check standalone Windows workbench
         shell: cmd
         run: |
@@ -43,6 +62,17 @@ jobs:
           python ../tools/run_logged.py --log build/release/logs/configure.log -- cmake --preset "Desktop Release" || exit /b 1
           python ../tools/run_logged.py --log build/release/logs/build.log -- cmake --build --preset "Desktop Release" || exit /b 1
           python ../tools/run_logged.py --log build/release/logs/check.log -- pwsh -NoProfile -File packaging/check-windows-release.ps1 -Executable build/release/phasechord.exe -Output "%RUNNER_TEMP%/phasechord-windows-x64.exe" || exit /b 1
+
+      # .phasechord-profile 在 Qt 安装成功后才写入。之后的步骤失败时，仍保留编好的 Qt。
+      - name: Save static Qt
+        if: ${{ !cancelled() && steps.qt.outputs.cache-hit != 'true' &&
+          hashFiles('desktop/build/qt-static/install/.phasechord-profile') != '' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            desktop/build/qt-static/install
+            desktop/build/qt-static/build/install_manifest.txt
+          key: ${{ steps.qt.outputs.cache-primary-key }}
 
       - name: Upload Windows workbench
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
