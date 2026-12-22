@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include <array>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -34,12 +35,13 @@ struct Counts {
   unsigned heap = 0;
   unsigned locks = 0;
 } counts;
+bool out_of_memory = false;
 }  // namespace
 
 extern "C" {
 void* malloc(size_t size) {
   ++counts.heap;
-  return __libc_malloc(size);
+  return out_of_memory ? nullptr : __libc_malloc(size);
 }
 void* calloc(size_t count, size_t size) {
   ++counts.heap;
@@ -104,9 +106,32 @@ void expectClean(const char* what, unsigned sends, unsigned receives,
   }
 }
 
+void outOfMemory() {
+  const int peer = fake_can::makeBus();
+  phasechord_bus* bus = nullptr;
+  phasechord_axis* axis = nullptr;
+  out_of_memory = true;
+  CHECK(phasechord_bus_open("can0", &bus) == ENOMEM);
+  out_of_memory = false;
+  char byte;
+  CHECK(::recv(peer, &byte, 1, MSG_DONTWAIT) == 0);  // 描述符已关闭。
+  ::close(peer);
+
+  const int next_peer = fake_can::makeBus();
+  CHECK(phasechord_bus_open("can0", &bus) == 0);
+  out_of_memory = true;
+  CHECK(phasechord_axis_create(bus, 1, &axis) == ENOMEM);
+  out_of_memory = false;
+  CHECK(phasechord_axis_create(bus, 1, &axis) == 0);
+  phasechord_axis_destroy(axis);
+  phasechord_bus_close(bus);
+  ::close(next_peer);
+}
+
 }  // namespace
 
 int main() {
+  outOfMemory();
   // 先确认计数器确实看得到动态库内部的分配，否则后面的零没有意义。
   const int peer = fake_can::makeBus();
   const unsigned heap_before = counts.heap;

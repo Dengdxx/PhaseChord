@@ -416,8 +416,8 @@ phasechord_status Axis::start(phasechord_mode mode) noexcept {
   }
   starting_ = false;
   if (status != PHASECHORD_OK) {
-    (void)sendOpcode(CAN_STOP);
-    engaged_ = false;
+    // stop 没发出去时轴可能仍在运行，留给 stop() 或析构函数再停。
+    engaged_ = sendOpcode(CAN_STOP) != PHASECHORD_OK;
   }
   return status;
 }
@@ -473,6 +473,7 @@ phasechord_status Axis::stop(std::chrono::nanoseconds timeout) noexcept {
       return fail(PHASECHORD_TIMEOUT, "axis did not reach idle");
     }
   }
+  // 不按剩余期限截短这次等待：提前放弃会让迟到的回复混进下一条命令。
   if (const auto status = exchange("status"); status != PHASECHORD_OK) {
     return status;
   }

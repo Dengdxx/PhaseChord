@@ -116,7 +116,8 @@ int phasechord_bus_fd(const phasechord_bus* bus);
 phasechord_status phasechord_bus_poll(phasechord_bus* bus, int64_t timeout_ns);
 
 /* 创建节点 node_id（1 到 127）的轴，不与板子通信。成功返回 0 并写入 *out；
- * 节点号越界返回 EINVAL，同一 bus 上已有该节点返回 EEXIST。 */
+ * 节点号越界返回 EINVAL，同一 bus 上已有该节点返回 EEXIST，内存不足返回
+ * ENOMEM。 */
 int phasechord_axis_create(phasechord_bus* bus, uint8_t node_id,
                            phasechord_axis** out);
 /* 仍在运行时尽力发送一帧 stop，不等待结果。正常退出应先调用
@@ -150,11 +151,13 @@ phasechord_status phasechord_axis_save(phasechord_axis* axis);
 phasechord_status phasechord_axis_set_reference(phasechord_axis* axis,
                                                 double position_rad);
 /* 启动闭环，确认已开桥并取得反馈后返回，之后须立即开始送设定值。被拒绝时的
- * 错误说明是固件给出的阻塞原因。固件受理后若确认失败，库已发出 stop。 */
+ * 错误说明是固件给出的阻塞原因。固件受理后若确认失败，库会发出 stop；连 stop
+ * 也发不出去时轴仍算运行中，须在链路恢复后调用 phasechord_axis_stop()。 */
 phasechord_status phasechord_axis_start(phasechord_axis* axis,
                                         phasechord_mode mode);
 /* 请求受控停机，确认空闲且关桥后返回。固件按 stop_ramp_a_s 缓降电流，
- * timeout_ns 须大于当前 Iq 除以该值所得的时间。
+ * timeout_ns 须大于当前 Iq 除以该值所得的时间；它只限定等到空闲的时间，之后
+ * 确认关桥还要一条命令，最多再等 1 s。
  * 返回 PHASECHORD_REJECTED：轴处于故障态，桥已关闭。
  * 返回 PHASECHORD_TIMEOUT：轴可能仍在运行，由调用方决定是否急停。 */
 phasechord_status phasechord_axis_stop(phasechord_axis* axis,
