@@ -936,6 +936,111 @@ void TestSoftTravelAndFeedforward() {
   Check(f.Request(AxisRequestKind::kEmergencyStop) && Off(f.Step()), "emergency stop disables even during return");
 }
 
+// 24 拍覆盖首个 1 kHz 外环周期、不到第二个，返回值只反映首个外环拍的 Iq 目标。
+float FirstOuterIq(AxisFixture& f) {
+  Check(f.Request(AxisRequestKind::kStartPosition), "start position mode");
+  f.Enable();
+  f.Run(24);
+  return f.axis.status().current.iq_target_a;
+}
+
+void StopToIdle(AxisFixture& f) {
+  Check(f.Request(AxisRequestKind::kStop), "request a stop");
+  for (unsigned i = 0; i < 2000 && !f.axis.idle(); ++i) {
+    f.Step();
+  }
+  Check(f.axis.idle(), "stop returns the axis to idle");
+  f.sample.pwm_enabled = false;
+}
+
+void TestTorqueFeedforwardPreset() {
+  constexpr auto kFeedforward = AxisRequestKind::kFeedforwardTorque;
+  const auto config = MotorConfig();
+  constexpr float kPresetIq = 0.2f;  // 0.1 N·m / 0.5 N·m/A。
+  {
+    AxisFixture f(config);
+    Check(!f.Request(kFeedforward, 2.01f) &&
+              !f.Request(kFeedforward, std::numeric_limits<float>::quiet_NaN()),
+          "idle preset observes the torque limit and rejects non-finite input");
+    Check(f.Request(kFeedforward, 0.1f), "idle accepts a torque preset");
+    Check(f.axis.idle() && Off(f.Step()), "torque preset keeps the bridge off");
+    Near(FirstOuterIq(f), kPresetIq, 1e-6f,
+         "preset torque applies on the first outer tick");
+    Check(f.Request(AxisRequestKind::kStop), "stop after a preset start");
+    Check(!f.Request(kFeedforward, 0.1f),
+          "stop ramp rejects torque feedforward");
+    StopToIdle(f);
+    Near(FirstOuterIq(f), 0.0f, 1e-6f, "stop clears torque feedforward");
+  }
+  {
+    AxisFixture f(config);
+    Check(f.Request(kFeedforward, 0.1f, true), "remote preset while idle");
+    AxisRequest start{AxisRequestKind::kStartPosition};
+    start.remote = true;
+    Check(f.axis.Request(start, f.sample), "remote position start");
+    f.Enable();
+    f.Run(24);
+    Near(f.axis.status().current.iq_target_a, kPresetIq, 1e-6f,
+         "remote start applies the preset");
+  }
+  {
+    AxisFixture f(config);
+    Check(f.Request(kFeedforward, 0.1f) &&
+              f.Request(AxisRequestKind::kEmergencyStop),
+          "fault after a torque preset");
+    Check(!f.Request(kFeedforward, 0.1f), "fault rejects torque feedforward");
+    f.Step();
+    Check(f.Request(AxisRequestKind::kClear), "clear the fault");
+    Near(FirstOuterIq(f), 0.0f, 1e-6f, "fault clears the torque preset");
+  }
+  {
+    AxisFixture f(config);
+    Check(f.Request(kFeedforward, 0.1f) && f.Request(AxisRequestKind::kStop),
+          "stop while idle");
+    Near(FirstOuterIq(f), 0.0f, 1e-6f, "idle stop clears the torque preset");
+  }
+  {
+    AxisFixture f(config);
+    Check(f.Request(kFeedforward, 0.1f) && f.axis.Configure(config),
+          "reconfigure after a torque preset");
+    f.Step();
+    Near(FirstOuterIq(f), 0.0f, 1e-6f,
+         "reconfiguration clears the torque preset");
+  }
+  {
+    AxisFixture f(config);
+    Check(f.Request(kFeedforward, 0.1f) &&
+              f.Request(AxisRequestKind::kStartCurrent),
+          "start another mode after a torque preset");
+    f.Enable();
+    Check(!f.Request(kFeedforward, 0.1f),
+          "current mode rejects torque feedforward");
+    StopToIdle(f);
+    Near(FirstOuterIq(f), 0.0f, 1e-6f,
+         "starting another mode discards the torque preset");
+  }
+  {
+    AxisFixture f(config);
+    AxisRequest pwm{AxisRequestKind::kPwmTest};
+    pwm.duration_ms = 1;
+    Check(f.Request(kFeedforward, 0.1f) && f.axis.Request(pwm, f.sample),
+          "direct PWM after a torque preset");
+    f.Enable();
+    for (unsigned i = 0; i < 40 && !f.axis.idle(); ++i) {
+      f.Step();
+    }
+    Check(f.axis.idle(), "direct PWM expires to idle");
+    f.sample.pwm_enabled = false;
+    Near(FirstOuterIq(f), 0.0f, 1e-6f, "direct PWM discards the torque preset");
+  }
+  {
+    AxisFixture f(config);
+    AxisControllerTestAccess::SetCalibrationPending(f.axis, true);
+    Check(!f.Request(kFeedforward, 0.1f),
+          "unconsumed calibration would clear the preset, so reject it");
+  }
+}
+
 void TestIqSlewAndDirectionalSpeedLimit() {
   auto config = MotorConfig();
   config.iq_slew_a_s = 100.0f;
@@ -4843,6 +4948,7 @@ int main() {
   TestTrajectoryAndFollowingError();
   TestSlowTrajectoryAtDifferentLoopRates();
   TestSoftTravelAndFeedforward();
+  TestTorqueFeedforwardPreset();
   TestIqSlewAndDirectionalSpeedLimit();
   TestLoopTiming();
   TestPreviousCycleEncoderFrames();

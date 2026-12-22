@@ -55,7 +55,9 @@ enum class AxisFault {
   kControl, kCalibration, kEmergencyStop, kFollowingError
 };
 // 轴请求类型。kCurrentTarget
-// 仅用于电流模式；kMove、kVelocity、kFeedforwardTorque 仅用于位置模式；
+// 仅用于电流模式；kMove、kVelocity 仅用于位置模式；
+// kFeedforwardTorque 用于位置模式，也可在空闲时预置，由随后的 kStartPosition
+// 沿用；停机、故障、重新配置或启动其他模式会清除预置值。
 // kStartOpenLoop、kOpenLoopTarget 用于开环旋转电压矢量模式。
 // 阻抗启动须先建立机械参考；kImpedanceTarget 使用该参考坐标中的绝对电机轴 SI
 // 目标。 kSetPositionReference

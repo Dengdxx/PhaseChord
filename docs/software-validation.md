@@ -16,7 +16,7 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 | 伺服数值 | `servo`、`servo_runtime` | 电流环、单外环、串联外环及定速旁路，限幅、积分恢复、前馈、实际周期、死区补偿和变化母线输入下的缓存更新；q 轴电压注入的限压与积分回算 |
 | 音频注入 | `tone`、`tone_sequence`、`audio_stream`、`audio_budget`、`axis_controller`、`axis_no_audio`、`servo_plant`、`command`、`console`、`console_no_audio`、`can_protocol` | 发生器的频率、幅值、包络、到期、清零和多通道求和；提示音序列的到点、回绕和取消；实时音频流的 1024 采样环形缓冲与 256 采样预填充、Q16 重采样及 1:1 对齐直出、2 ms 包络与连续 RMS² 热限制、500 ms 超时停播、`!` / `@` 线协议编解码（ADPCM/PCM8/PCM16）与 CRC-16、q/d 轴共享电压与纹波预算（含非有限与边界输入）、拒绝原因、各状态下的受理、空闲发声的开桥与自动关桥、停机与故障静音、播放不刷新远程时限；`PHASECHORD_AUDIO=OFF` 下轴控与串口裁剪回归；闭环模型中的电流纹波与估计值相符；命令、串口直通与 CAN 帧解析 |
 | 校准 | `calibration` | R/L、换相、编码器、齿槽及失败退出。R/L 覆盖锁轴时一码抖动、跨零、驻留及换档期间移轴；编码器覆盖低阶谐波投影重构与异常 `sincos` 退出；齿槽覆盖双向空间迭代收敛、堵转冻结及跨零插值逐位核对 |
-| 轴状态与运动 | `axis_controller`、`axis_pwm_ready` | 启动、超时、故障锁存、停机、轨迹、二阶位置输入滤波（含限速与模式切换）、不对称轨迹减速度、软限位、Iq 斜坡、PWM 请求边界、提交后外环和失败关桥，以及高带宽 PLL 校准切换、闭环齿槽仿真与硬卡滞冻结和重配后齿槽系数更新 |
+| 轴状态与运动 | `axis_controller`、`axis_pwm_ready` | 启动、超时、故障锁存、停机、轨迹、二阶位置输入滤波（含限速与模式切换）、不对称轨迹减速度、软限位、Iq 斜坡、PWM 请求边界、空闲预置力矩前馈的生效与清除、提交后外环和失败关桥，以及高带宽 PLL 校准切换、闭环齿槽仿真与硬卡滞冻结和重配后齿槽系数更新 |
 | 位置输入滤波 | `position_filter` | 临界阻尼二阶滤波的 `ExpNeg`、非法输入守卫、解析阶跃与收尾、ZOH/细步长泰勒斜坡滞后、变步长与掉帧、单调制动恒等式，以及移动限速与跨界切换 |
 | 外环参考曲线 | `reference_curve`、`servo`、`axis_controller`、`command`、`axis_observation` | 正弦/梯形速度三角/末频连续保持扫频及 0.4 s C² 汉宁软起振，80 ms 在线前馈斜坡、平滑减速退出（遵守软限位），峰值速度与软行程阻塞、`move`/`velocity`/`stop` 状态重置及命令解析；未验证实板跟踪延迟与闭环带宽 |
 | 阻抗控制 | `can_impedance`、`can_transport`、`command`、`stream_wire`、`axis_observation`、`axis_controller`、`servo` | CAN FD 原生 float32 与串口浮点五字段、端点/精确零、串口回执与拒因、`stream` 状态 `"impedance"`、反馈单位与有效性、整帧替换、纯弹簧/阻尼/前馈、限流限矩及超时停止；未验证实板时序与通信往返延迟 |
