@@ -437,9 +437,11 @@ bool SerialSession::sendEmergencyStop() {
     }
     QByteArray payload(8, '\0');
     payload[0] = static_cast<char>(CAN_ESTOP);
-    return can_transport_->writeFrame(device::CanFrame::makeFd(
-        static_cast<std::uint32_t>(0x200 + can_endpoint_.node),
-        std::move(payload)));
+    const auto id = static_cast<std::uint32_t>(0x200 + can_endpoint_.node);
+    return can_transport_->writeFrame(
+        can_transport_->isFd()
+            ? device::CanFrame::makeFd(id, std::move(payload))
+            : device::CanFrame::makeClassic(id, std::move(payload)));
   }
   return false;
 }

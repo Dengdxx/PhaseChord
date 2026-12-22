@@ -532,10 +532,11 @@ void CheckProxyWorkerEmergencyStop(const QString& root, bool stall = false) {
 }
 #endif
 
-// 跨平台验证 WorkbenchApp + SerialSession(CAN) 下的 GUI 代理急停真实回执语义。
+// 跨平台验证 WorkbenchApp + SerialSession(CAN) 下，空闲时的代理急停和音频页急停
+// 均真实写出并如实回报。
 void CheckWorkbenchCanProxyEmergencyStop(const QString& root) {
-  auto runCase = [&](bool reject_estop) {
-    auto board = std::make_shared<test_device::LoopbackCanBoard>(1);
+  auto runCase = [&](bool reject_estop, bool fd) {
+    auto board = std::make_shared<test_device::LoopbackCanBoard>(1, fd);
     board->emit_async_signals = true;
     board->status_state_idle = true;
     board->reject_estop = reject_estop;
@@ -583,9 +584,15 @@ void CheckWorkbenchCanProxyEmergencyStop(const QString& root) {
       RequireRecovery(sent && board->estop_seen,
                       "CAN proxy emergency-stop must deliver CAN_ESTOP frame");
     }
+    board->estop_seen = false;
+    RequireRecovery(
+        workbench.toneController()->emergencyStop() == !reject_estop &&
+            board->estop_seen == !reject_estop,
+        "tone page emergency-stop must report whether CAN_ESTOP was written");
   };
-  runCase(false);
-  runCase(true);
+  runCase(false, true);
+  runCase(true, true);
+  runCase(false, false);
 
   // 验证真实 WorkbenchApp 通过 GUI 代理导出试转内存遥测 CSV。
   {
