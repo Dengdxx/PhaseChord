@@ -310,7 +310,7 @@ jobs:
           python ../tools/run_logged.py --log build/logs/debug-configure.log -- python tools/msvc-env.py cmake --preset "Desktop Debug" -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded || exit /b 1
           python ../tools/run_logged.py --log build/logs/debug-build.log -- cmake --build --preset "Desktop Debug" || exit /b 1
           python ../tools/run_logged.py --log build/logs/qmllint.log -- cmake --build --preset "Desktop Debug" --target workbench_qml_qmllint || exit /b 1
-          python ../tools/run_logged.py --log build/logs/tests.log -- ctest --test-dir build/desktop --output-on-failure --no-tests=error || exit /b 1
+          python ../tools/run_logged.py --log build/logs/tests.log -- ctest --test-dir build/desktop --parallel 4 --output-on-failure --no-tests=error || exit /b 1
           python ../tools/run_logged.py --log build/logs/openocd-tools.log -- pwsh -NoProfile -File ../phasechord/tests/tools/ocd_test.ps1 || exit /b 1
           for /f "tokens=1,* delims==" %%A in ('findstr /b "Qt6_DIR:PATH=" build\desktop\CMakeCache.txt') do set "QT_DEBUG_DIR=%%B"
           if not defined QT_DEBUG_DIR exit /b 1
@@ -382,7 +382,7 @@ jobs:
             cmake --build --preset "Desktop Debug" --target workbench_qml_qmllint
 
       - name: Run Linux workbench tests
-        run: python3 tools/run_logged.py --log desktop/build/logs/tests.log -- ctest --test-dir desktop/build/desktop --output-on-failure --no-tests=error
+        run: python3 tools/run_logged.py --log desktop/build/logs/tests.log -- ctest --test-dir desktop/build/desktop --parallel 4 --output-on-failure --no-tests=error
 
       - name: Save compiler cache
         if: ${{ !cancelled() && steps.ccache.outputs.cache-hit != 'true' }}
