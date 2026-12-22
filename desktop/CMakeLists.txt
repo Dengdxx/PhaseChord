@@ -93,7 +93,7 @@ set_source_files_properties("${mcu_source_dir}/communication/isotp.c" PROPERTIES
 set_source_files_properties("${mcu_source_dir}/communication/audio_stream_wire.c" PROPERTIES LANGUAGE CXX)
 add_library(bench_cli STATIC
     src/cli/cli.cpp src/cli/cli_commands.hpp src/cli/cli_commands.cpp
-    src/cli/data.cpp src/cli/mechanics.cpp
+    src/cli/data.cpp src/cli/mechanics.cpp src/cli/calibration_quality.cpp
     src/cli/config.cpp src/cli/experiment.cpp src/cli/stages.cpp src/cli/can_link.cpp
     src/cli/load_identification.cpp
     src/audio/audio_processor.hpp src/audio/audio_processor.cpp
@@ -398,6 +398,9 @@ if(BUILD_TESTING)
     add_executable(mechanics_test tests/cli/mechanics_test.cpp)
     target_link_libraries(mechanics_test PRIVATE bench_cli)
     add_test(NAME identify_mechanics COMMAND mechanics_test "$<TARGET_FILE:phasechord>")
+    add_executable(calibration_quality_test tests/cli/calibration_quality_test.cpp)
+    target_link_libraries(calibration_quality_test PRIVATE bench_cli)
+    add_test(NAME calibration_quality COMMAND calibration_quality_test)
     add_executable(config_workflow_test tests/cli/config_workflow_test.cpp)
     target_link_libraries(config_workflow_test PRIVATE bench_cli mcu_config)
     add_test(NAME config_workflow COMMAND config_workflow_test "$<TARGET_FILE:phasechord>" "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli/fixtures/config-v2.hex")

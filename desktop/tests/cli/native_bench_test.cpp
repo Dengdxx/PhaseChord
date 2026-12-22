@@ -598,6 +598,15 @@ void stageChecks(QTemporaryDir& tmp) {
               board.calls.contains("cfg snapshot") && tables.size() == 512 &&
               !board.calls.contains("save"),
           "P5 tables and cancellation");
+  // 归档的 P5 结果可直接交给离线质量摘要；取消测试的状态行不算作一次标定。
+  const auto quality = calibrationQuality({dir, dir + "/result.json"});
+  require(
+      quality["runs"][0]["calibrations"].toObject().size() == 5 &&
+          quality["repeatability"]["cogging"]["runs"] == 2 &&
+          quality["repeatability"]["cogging"]["table"]["rms_deviation"] == 0 &&
+          result["runtime_parameters"].toObject().contains(
+              "calibration_resistance_max_beta_ratio"),
+      "P5 archive feeds calibration quality");
   auto trial = [&](QString action, QStringList args, int expected) {
     QString out = tmp.filePath("trial" + QString::number(++invocation));
     // 单动作 trial 使用独立输出目录，并重置急停、模式与电流状态。

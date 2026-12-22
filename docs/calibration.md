@@ -69,6 +69,24 @@ phasechord.exe --cli trial cal r --timeout-s 20 --port COM5 --power --out build/
 
 若显示 `FAIL trial`，查看 `result.json` 中的 `error`、`checks` 和 `metrics.readiness`，并读取 `status`。测阻时还可用 `phasechord.exe --cli command --port COM5 "cal status"` 读取最近的低、高两档完整窗口。单项校准失败或取消不发布该项新结果；连续运行 P5 时，之前成功项仍在 RAM，整轮不会回滚。关桥后读回参数和使能位，核对当前有效结果。工具在异常退出时尝试急停。确认关桥并排除故障后再重试。通信中断且无法确认关桥时，使用独立断电手段。
 
+## 标定质量摘要（cal-quality）
+
+`cal-quality` 读取 `trial cal` 或 P5 的结果目录，把质量指标、失败原因和多轮重复性输出为 JSON。它不连接设备，也不判定合格与否。
+
+```powershell
+phasechord.exe --cli cal-quality build/bench/cal-001 build/bench/cal-002 build/bench/cal-003
+```
+
+| 字段 | 含义 |
+| --- | --- |
+| `calibrations.r.quality` | 测阻两档的电流差、直线外推到零电流的电压 `offset_v`、各档 V/I、`\|Iβ\|/\|Iα\|`，以及转子移动范围与上限。各档 V/I 含死区压降，电流越小偏离越大，相电阻以差分结果为准。 |
+| `calibrations.<编码器或齿槽>.quality` | 补偿表的有效值和峰峰值，编码器表单位为圈，齿槽表为 A。`min_spacing_ratio` 是校正后相邻节点最小间距与理想间距之比，越接近 0，校正表越接近不单调。 |
+| `calibrations.<动作>.cause` | 失败原因。固件的“意外移动”和“响应不足”各对应多种情况，这里按标定动作、进度和测阻窗口细分。 |
+| `compensation_ratio` | P5 补偿对照中，正反向各自开启补偿后的速度误差和电流有效值与关闭时之比，小于 1 表示改善。 |
+| `repeatability` | 同一动作至少成功 2 次时，各参数的均值与最大差、补偿表的逐点离散。比较前确认各轮的板卡、负载和温度相同。 |
+
+电感拟合残差、编码器与齿槽扫转的正反差异及各节点的采样数只存在于固件标定过程中，不在归档内，摘要不包含这些量。
+
 ## 在线参数辨识（identify-motor）
 
 工作台 **标定校准** 页与 CLI 将上述单项校准与两项上位机在线辨识编排为 **3 个工装阶段 × 7 步解耦流程**，避免重复装夹与重复补偿：
@@ -143,7 +161,7 @@ phasechord.exe --cli identify-load --port COM5 --power --apply --amplitude-turns
 
 这是单项带电校准的结果路径，`zero` 不走这条状态机。成功时先关桥，前台再消费结果、重配板层和控制器；不能仅凭 IDLE 或进度条断言新配置已生效。`trial cal` 会核对完成状态并读回结果，P5 也逐项读回，但两者均不自动写 Flash。[前台应用与保存](../phasechord/src/motor/axis.cpp)、[单项与 P5 试验](../desktop/src/cli/stages.cpp)
 
-记录外部测得的 R/L、方向、换相结果、转速、负载与温度，比较多次校准结果。保护时序和校准重复性需要实板复核。重新建立方向或换相偏置会停用旧齿槽表；`commutation` 还会停用旧编码器校正表，`encoder` 则启用新表。复核时一起读回这些使能位。[结果应用规则](../phasechord/src/motor/axis_controller.cpp)
+记录外部测得的 R/L、方向、换相结果、转速、负载与温度，用 [`cal-quality`](#标定质量摘要cal-quality) 比较多次校准结果。保护时序和校准重复性需要实板复核。重新建立方向或换相偏置会停用旧齿槽表；`commutation` 还会停用旧编码器校正表，`encoder` 则启用新表。复核时一起读回这些使能位。[结果应用规则](../phasechord/src/motor/axis_controller.cpp)
 
 确认轴处于 `idle`、`pwm=0`、`armed=0` 后，执行 `phasechord.exe --cli command --port COM5 save`，将本次 RAM 配置写入 Flash。重启后读回关键参数和表项，核对保存结果。使用软行程时，重新建立机械参考。[使用运动限位](bringup.md#使用运动限位)
 

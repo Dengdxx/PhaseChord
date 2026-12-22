@@ -548,6 +548,11 @@ static const QList<Command> commands = [] {
        "CSV...",
        "kt tick-hz window-ms min-speed min-accel-spread label",
        {}},
+      {"cal-quality",
+       "Summarize calibration quality, failure cause and repeatability",
+       "RESULT...",
+       {},
+       {}},
       {"identify-motor",
        "Run live deadtime or current-loop electromechanical identification",
        {},
@@ -780,9 +785,10 @@ int runCli(QStringList args, Console& console) {
       return 0;
     }
     a.positional = parser.positionalArguments();
-    // identify-mechanics 接受任意多个 CSV，其余命令的位置参数数量必须精确匹配。
-    if (name == "identify-mechanics" ? a.positional.isEmpty()
-                                     : a.positional.size() != operands.size()) {
+    // 以 ... 结尾的命令接受一个或多个位置参数，其余命令的数量必须精确匹配。
+    if (cmd->operands.endsWith("...")
+            ? a.positional.isEmpty()
+            : a.positional.size() != operands.size()) {
       throw UsageError(
           ("Expected " + name + " " + cmd->operands).toStdString());
     }
@@ -799,6 +805,10 @@ int runCli(QStringList args, Console& console) {
     }
     if (name == "identify-mechanics") {
       return cli_detail::runIdentifyMechanics(a, parser.values("label"));
+    }
+    if (name == "cal-quality") {
+      printJson(calibrationQuality(a.positional));
+      return 0;
     }
     if (name == "identify-motor") {
       return cli_detail::runIdentifyMotor(a, console);

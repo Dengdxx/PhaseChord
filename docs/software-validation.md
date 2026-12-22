@@ -65,6 +65,7 @@ ctest --test-dir desktop/build/desktop -R '^(guide_spin|wave_data|wave_export|wa
 | 试转参考曲线 | `guide_spin` | 曲线计算与正弦 3×3 最小二乘滞后/幅比解调、1280×694 下 1×4 共用参数行与曲线控件零溢出、独立误差第 4 轨、`REFERENCE_VALID=0` 时外环推流参考还原、在线 `ref ff 0` 切换与前馈对照仿真；未验证实板在线带电跟踪效果 |
 | 工程板图 | `hardware_guide` | PNG 板框、透明区域、XT30 处理、144 个元件与 506 个焊盘、八个工程触点、候选区域、正反面静态投影与只读详情页 |
 | 配置和辨识 | `config_workflow`、`identify_mechanics` | `config_schema` 一致性、`config-v2.hex` 与 v2–v7 至 v8 迁移、配置备份、恢复、应用后读回和离线辨识 |
+| 标定质量摘要 | `calibration_quality`、`bench_stages` | 已知绕组与补偿表的质量指标、各类标定失败的原因区分、跨 ±π 换相偏置与表间重复性、残缺归档拒绝，以及模拟 P5 归档可直接读取；不证明这些指标能解释实板失败 |
 | 上位机参数辨识 | `parameter_identification` | 死区、`Kt` 与空载机械参数的拟合及在线流程隔离恢复；带载 J、B、正反向摩擦拟合的精确还原与加噪容差、齿槽电流与外部力矩前馈扣除、无效与跨换向窗口作废、各项失败判据 |
 | 带载辨识流程 | `load_identification`、`cli_regressions` | 固件轴控制器驱动刚体负载，经 CLI 跑完整流程：J 与摩擦误差、按力矩计的 B 误差、写入后机械参考与跟随误差；随转角变化的重力由外部 `torque_ff` 抵消时的同等误差；预检拒绝，以及限幅、故障、断连、越界和取消时停机且不写参数。`load_identification` 仅在非 MSVC 平台构建；`cli_regressions` 检查命令选项与 dry-run。不证明实板精度 |
 | 电机手册资料库 | `motor_profile` | 异构原文字段、缺项与重名、重启读取、独立导入导出、写入失败与多实例合并；不访问 MCU 或真实用户资料目录 |
