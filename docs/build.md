@@ -306,3 +306,5 @@ CI 缓存以下内容，未命中时重新下载或编译：
 - 工作台的 Qt SDK，`QtSdk.cmake` 变化后重新获取。
 
 固件和 SDK 构建不使用缓存。PR 只能读取自身、目标分支和 main 保存的缓存，GitHub 会清除 7 天未使用的缓存。
+
+发布工作流的 Windows 任务另外缓存编好的静态 Qt，MSVC 工具集或 `QtSdk.cmake` 变化后重新编译。标签只能读取自身和 main 保存的缓存，因此推送 `desktop/v*` 前 7 天内在 main 上手动运行过 `Release` 工作流时，标签触发的发布不必重新编译 Qt。
