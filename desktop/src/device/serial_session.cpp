@@ -527,17 +527,14 @@ void SerialSession::sendNext() {
   const auto frame =
       QJsonDocument(object).toJson(QJsonDocument::Compact) + "\r\n";
   const auto middle = frame.size() / 2;
-  // 模拟应答拆成两段精确短延迟送达，既覆盖按行重组路径，又避免模拟点击等待过长。
-  QTimer::singleShot(1, Qt::PreciseTimer, this,
-                     [this, generation, piece = frame.left(middle)] {
-                       if (generation == generation_) {
-                         receive(piece);
-                       }
-                     });
+  // 模拟应答短延迟后拆成两段送达，既覆盖按行重组路径，又避免模拟点击等待过长。
+  // 两段须共用一个定时器：Windows 的高精度定时器各自独立，分别计时可能乱序，
+  // 使应答无法解析、会话超时断开。
   QTimer::singleShot(2, Qt::PreciseTimer, this,
-                     [this, generation, piece = frame.mid(middle)] {
+                     [this, generation, frame, middle] {
                        if (generation == generation_) {
-                         receive(piece);
+                         receive(frame.left(middle));
+                         receive(frame.mid(middle));
                        }
                      });
 }
