@@ -38,6 +38,18 @@ void Can_Poll(void);
 /* 返回 CAN 配置、总线、协议、收发失败、回执过期及 ISO-TP 错误的累计诊断计数。
  * HAL 错误位按轮询汇总，清轴故障时保留该计数。 */
 uint32_t Can_Errors(void);
+/* 上电以来的 CAN 错误计数。total 与 Can_Errors 相同；各分类互不重叠，
+ * 总线协议错误、对端流控中止和外设调用失败不归类，只计入 total。 */
+typedef struct {
+  uint32_t total;
+  uint32_t tx_expired;    /* 发送队头超过寿命，已申请取消。 */
+  uint32_t tx_fifo_full;  /* 发送 FIFO 满，丢弃实时回执。 */
+  uint32_t bus_off;       /* 进入 Bus-Off 的次数。 */
+  uint32_t rx_invalid;    /* 收到的帧格式、长度、内容或分片序号无效。 */
+  uint32_t isotp_timeout; /* 等待 ISO-TP 连续帧或流控帧超时。 */
+} CanErrorCounts;
+/* 返回分因计数的副本，不清零。从前台调用。 */
+CanErrorCounts Can_ErrorCounts(void);
 /* 应用层实现：把操作码 opcode 和参数 value 提交给轴状态机，返回是否接受。
  * args 为帧内 data[1..3]，只有 CAN_TONE 使用，其余操作码下恒为 0。
  * 从前台传入已解码的值，单位随操作码而定（A、机械圈、圈/s、N·m）。

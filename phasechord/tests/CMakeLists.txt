@@ -173,6 +173,7 @@ foreach(entry can serial)
 endforeach()
 add_test(NAME axis_request_serial_mechanics COMMAND axis_request_test serial mechanics)
 add_test(NAME axis_request_serial_stream COMMAND axis_request_test serial stream)
+add_test(NAME axis_request_serial_can_errors COMMAND axis_request_test serial can_errors)
 add_executable(encoder_spi_test board/encoder_spi_test.c
   ../src/board/encoder_spi.c ../src/board/measurement.c)
 target_include_directories(encoder_spi_test PRIVATE board/stubs ../src

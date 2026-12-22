@@ -56,7 +56,7 @@ inline bool IsReadOnlyProxyCommand(const QString& command) {
   const QString first = words.first().toLower();
   if (first == u"help"_s || first == u"status"_s || first == u"info"_s ||
       first == u"ping"_s || first == u"get"_s || first == u"ready"_s ||
-      first == u"motion"_s || first == u"table"_s) {
+      first == u"motion"_s || first == u"can_errors"_s || first == u"table"_s) {
     return true;
   }
   if (words.size() >= 2) {

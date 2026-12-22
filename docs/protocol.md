@@ -16,6 +16,7 @@ USART1 使用 921600 baud、8N1（启用 8 字节硬件 FIFO，配合 512 字节
 | `timing status`、`timing reset` | 只读查询诊断分段 DWT 最大值，或在 IDLE、关桥且未 armed 时清零统计。关闭分段计时的构建查询返回 `enabled=false`，复位返回 `timing_disabled`。详见[计时口径](fast-loop-experiments.md#分段计时)。 |
 | `history status`、`history read <偏移> [条数]`、`history reset` | 诊断构建控制历史接口。`offset` 为 `[0, 65535]` 整数，`count` 可选且为 `[1, 6]` 整数（默认 `6`）。`status` 启用时返回 `capacity`(24)、`tick_hz`(170000000)、`count`、`total_written`、`dropped`、`frozen`、`freeze_axis_fault`、`freeze_board_fault`、`freeze_cycle`、`freeze_tick`、`generation`、`min_deadline_margin`（JSON 未暴露 `has_committed_margin`，无已提交样本时同为 `0`）、`crc32`（`"0x%08lx"`）与 16 项 `fields`；`read` 返回 `offset`/`count`/`total`/`total_written`/`frozen`/`generation` 与 16 元 `samples`（非有限浮点输出 `null`，`offset >= total` 返回 `ok:true`、`count:0`、`samples:[]`）；`flags` 位 0–7 依次为 `pwm_enabled`、`encoder_valid`、`current_valid`（仅 A/B 相）、`voltage_limited`、`current_limited`、`committed`、`tick_valid`、`prefetched`；`reset` 仅在 IDLE、关桥且未 armed 时清空并递增 `generation`（否则 `requires_idle_pwm_off`）。未启用时 `status` 返回 `enabled=false`，`read`/`reset` 返回 `history_disabled`；格式化溢出返回 `history_format`。`--via-gui` 允许 `status`/`read`，拦截 `reset`。详见[短时控制历史](fast-loop-experiments.md#短时控制历史)。 |
 | `crash status`、`crash clear` | 读取或清除 `.noinit` RAM 中的跨复位异常记录（`ram_only=true`，不承诺断电保留）。`crash status` 读取启动期 `HAL_Init()` 后缓存并清除 `RCC->CSR` 的快照，无论是否有效均返回 `ok`、`valid`、`reset_reason`、`reset_flags`（位 0–6 依次为 `obl`/`pin`/`bor`/`soft`/`iwdg`/`wwdg`/`lpwr`；主原因优先级 `bor > lpwr > iwdg > wwdg > soft > obl > pin > unknown`；`flags==0` 即 `unknown` 与 `bor`/`lpwr` 均置 `ram_preserved=false` 并作废记录）、`ram_preserved`、`ram_only:true`。有效时另返回 `kind`（`nmi`/`hard_fault`/`mem_manage`/`bus_fault`/`usage_fault`/`error_handler`）、`frame_valid`（`error_handler` 或 `sp` 越界/未对齐时为 `false`）、十六进制字符串 `pc`/`lr`/`xpsr`/`sp`/`exc_return` 与故障寄存器（`cfsr`/`hfsr`/`dfsr`/`mmfar`/`bfar`/`afsr`/`shcsr`）、`bdtr_before`/`bdtr_after`/`outputs_disabled`（仅判 `(bdtr_after & (MOE\|AOE))==0`，`TIM1` 时钟未开时为 `true`）、`crash_reset_flags` 及 `build_revision`/`build_type`。`crash clear` 无状态限制，任意状态均清零记录并返回 `{"ok":true}`；`--via-gui` 允许 `status`，拦截 `clear`。 |
+| `can_errors` | 只读查询上电以来的 CAN 错误计数及分类，任意状态可用。见[错误计数](#can-错误计数)。 |
 | `ready <动作>` | 查询 `open_loop`、`current`、`position`、`impedance`、`pwm`、`tone`、`audio`、`r`、`l`、`commutation`、`encoder` 或 `cogging` 的就绪状态，返回 `ready` 和首个阻塞原因 `reason`。`ready open_loop` 不要求编码器及 R/L/换相标定，仅要求停机空闲、电压模式采样与门极故障正常。 |
 | `zero` | 在 IDLE 且实际零电流时启动三相零偏采集。每相取 128 个连续有效点，C 相在无无效样本时约需 128 ms。 |
 | `get <键>`、`set <键> <值>` | 读取或更新标量（含相电流增益 `gain_a`、`gain_b`、`gain_c`，单位 A/count）。写入限 IDLE，成功后应用到 RAM。写入 `inertia_kg_m2`、`friction_positive_nm`、`friction_negative_nm`、`friction_blend_turns_s` 或 `viscous_nm_s_per_turn` 时不重建控制器，写入成功或被拒绝都保留机械参考；`status.config_error` 为 1 时仍会整份重配。写入其余键后须重新建立机械参考。见[参数键和单位](config-format.md#标量顺序与单位)。 |
@@ -213,6 +214,21 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 反馈帧遇到瞬时发送错误或仲裁失败时由 FDCAN 自动重传。前台轮询发现实时回执队头自入队满 100 ms 后，申请取消该帧的后续重传，避免断线期间积压旧反馈；ISO-TP 管理分片按 250 ms 回收，避免软件会话超时后仍占住发送队列。已在总线上的帧仍可能完成。取消仅作用于 FIFO 队头，逐个等待外设释放槽位，不阻塞命令处理。发送错误和帧过期仍累计到诊断计数，重传不会重新执行轴命令。[传输实现](../phasechord/src/communication/can.c)、[回归测试](../phasechord/tests/communication/can_transport_test.c)
 
 发生 Bus-Off 后，固件每隔约 100 ms 尝试重新同步。若轴已因远程超时锁存，恢复通信后仍需显式清故障和启动。验证 CAN 负载、错误恢复和超时关桥的方法见[硬件验证](hardware-validation.md)。
+
+#### CAN 错误计数
+
+`status.can_errors` 是上电以来的错误总数。`can_errors` 命令另按原因返回：
+
+| 字段 | 含义 | 先检查 |
+| --- | --- | --- |
+| `total` | 错误总数，与 `status.can_errors` 相同 | — |
+| `tx_expired` | 发送帧超过 100 ms（管理帧 250 ms）仍未送出，已申请取消 | 总线上是否有其他节点应答、终端匹配和波特率 |
+| `tx_fifo_full` | 发送 FIFO 已满，丢弃了命令回执；命令可能已经执行 | 主机发送频率和总线占用 |
+| `bus_off` | 进入 Bus-Off 的次数 | 接线、终端匹配和波特率 |
+| `rx_invalid` | 帧格式与 `can_fd` 不符，或长度、内容、ISO-TP 分片序号无效 | 主机的 CAN 模式与帧编码 |
+| `isotp_timeout` | 等待 ISO-TP 连续帧或流控帧超过 250 ms | 主机的分片与流控处理 |
+
+各分类互不重叠。`total` 与各项之和的差额来自总线协议错误（如 CRC、位填充、无应答）、对端中止 ISO-TP 传输和外设调用失败。计数不能清零，排查时比较前后两次读数。
 
 ### CAN 管理通道（ISO-TP）
 

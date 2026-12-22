@@ -229,6 +229,9 @@ int main(void) {
     assert(Command_Parse(bad_audio[i]).kind == COMMAND_INVALID);
   }
 
+  assert(Command_Parse("can_errors").kind == COMMAND_CAN_ERRORS);
+  assert(Command_Parse("can_errors reset").kind == COMMAND_INVALID);
+
   /* crash status|clear 命令解析。 */
   const Command crash_status = Command_Parse("crash status");
   assert(crash_status.kind == COMMAND_CRASH &&

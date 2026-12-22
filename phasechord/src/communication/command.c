@@ -233,6 +233,7 @@ Command Command_Parse(const char *line) {
       {"inject", COMMAND_INJECT, 1, 0},
       {"timing", COMMAND_TIMING, 1, 0},
       {"crash", COMMAND_CRASH, 1, 0},
+      {"can_errors", COMMAND_CAN_ERRORS, 0, 0},
       {"telemetry", COMMAND_TELEMETRY, 1, 0},
       {"open_loop", COMMAND_OPEN_LOOP, 0, 2},
       {"stream", COMMAND_STREAM, 1, 0},

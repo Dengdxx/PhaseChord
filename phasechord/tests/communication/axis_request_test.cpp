@@ -247,6 +247,16 @@ void CheckEnableRetry() {
   published.fault = G431_FAULT_NONE;
 }
 
+void CheckCanErrorsReply() {
+  char reply[256];
+  Axis_Command("can_errors", reply, sizeof(reply));
+  Check(!std::strcmp(reply,
+                     "{\"ok\":true,\"total\":21,\"tx_expired\":1,"
+                     "\"tx_fifo_full\":2,\"bus_off\":3,\"rx_invalid\":4,"
+                     "\"isotp_timeout\":5}\n"),
+        "report each CAN error cause");
+}
+
 bool Set(const char* key, float value) {
   char command[96], reply[256];
   std::snprintf(command, sizeof(command), "set %s %.9g", key,
@@ -463,6 +473,7 @@ uint32_t G431_IO_GetPwmCutoffOffsetTicks(void) { return 0; }
 bool Can_Init(unsigned, bool) { return true; }
 void Can_Poll(void) {}
 uint32_t Can_Errors(void) { return 0; }
+CanErrorCounts Can_ErrorCounts(void) { return {21, 1, 2, 3, 4, 5}; }
 bool Can_PeriodicFeedbackEnabled(void) { return false; }
 void Can_SetPeriodicFeedback(bool) {}
 void Console_Init(void) {}
@@ -487,6 +498,8 @@ int main(int argc, char** argv) {
     CheckReferenceAcrossSet();
   } else if (scenario == "stream") {
     CheckStreamTorqueFeedforward();
+  } else if (scenario == "can_errors") {
+    CheckCanErrorsReply();
   } else {
     CheckInvalid(entry, scenario == "encoder");
   }

@@ -93,7 +93,7 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
           "adc|spi|overrun|break "
           "timing status|reset history status|read|reset telemetry "
           "status|on|off stream status|on|off "
-          "crash status|clear "
+          "crash status|clear can_errors "
           "tone ch Hz V ms|stop|play startup|done|alert V "
           "audio start sample_hz V [q|d] [min_hz]|stop|status\"}\n");
 #else
@@ -110,7 +110,7 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
           "adc|spi|overrun|break "
           "timing status|reset history status|read|reset telemetry "
           "status|on|off stream status|on|off "
-          "crash status|clear\"}\n");
+          "crash status|clear can_errors\"}\n");
 #endif
       return;
     case COMMAND_INFO: {
@@ -241,6 +241,20 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
       blocker = "timing_disabled";
 #endif
       break;
+    case COMMAND_CAN_ERRORS: {
+      const CanErrorCounts n = Can_ErrorCounts();
+      std::snprintf(reply, capacity,
+                    "{\"ok\":true,\"total\":%lu,\"tx_expired\":%lu,"
+                    "\"tx_fifo_full\":%lu,\"bus_off\":%lu,"
+                    "\"rx_invalid\":%lu,\"isotp_timeout\":%lu}\n",
+                    static_cast<unsigned long>(n.total),
+                    static_cast<unsigned long>(n.tx_expired),
+                    static_cast<unsigned long>(n.tx_fifo_full),
+                    static_cast<unsigned long>(n.bus_off),
+                    static_cast<unsigned long>(n.rx_invalid),
+                    static_cast<unsigned long>(n.isotp_timeout));
+      return;
+    }
     case COMMAND_TELEMETRY:
       if (!std::strcmp(c.name, "on")) {
         Can_SetPeriodicFeedback(true);

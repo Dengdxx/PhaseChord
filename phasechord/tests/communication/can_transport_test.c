@@ -441,6 +441,18 @@ void Axis_Command(const char* line, char* reply, size_t capacity) {
   memcpy(reply, next_axis_reply, n + 1u);
 }
 
+/* 核对自 before 起各类错误的增量，包括总计。 */
+static void ExpectErrors(CanErrorCounts before, CanErrorCounts delta) {
+  const CanErrorCounts after = Can_ErrorCounts();
+  assert(after.total == Can_Errors());
+  assert(after.total - before.total == delta.total);
+  assert(after.tx_expired - before.tx_expired == delta.tx_expired);
+  assert(after.tx_fifo_full - before.tx_fifo_full == delta.tx_fifo_full);
+  assert(after.bus_off - before.bus_off == delta.bus_off);
+  assert(after.rx_invalid - before.rx_invalid == delta.rx_invalid);
+  assert(after.isotp_timeout - before.isotp_timeout == delta.isotp_timeout);
+}
+
 static void RunRealtimeTests(void) {
   use_fifo_queues = false;
   /* 节点号只接受 1..127；节点 127 的双过滤器分别为 0x27f 与 0x37f。 */
@@ -583,11 +595,12 @@ static void TestIsoTpCommandsAndPriority(void) {
   assert(strcmp(reply, next_axis_reply) == 0);
 
   /* 经典 CAN 2.0 管理帧（RX FIFO1）必须被拒收并计错。 */
-  const unsigned err_before = Can_Errors();
+  const CanErrorCounts errors = Can_ErrorCounts();
   const uint8_t classic_info[8] = {0x04, 'i', 'n', 'f', 'o', 0, 0, 0};
   PushRxFormat(rx1_q, &rx1_tail, 0x303, classic_info, 8u, false);
   Can_Poll();
-  assert(axis_cmd_calls == 3 && Can_Errors() == err_before + 1u);
+  assert(axis_cmd_calls == 3);
+  ExpectErrors(errors, (CanErrorCounts){.total = 1, .rx_invalid = 1});
 
   /* 非法控制字符由 CAN 通道直接拒绝，不进入 Axis_Command。 */
   const unsigned before_calls = axis_cmd_calls;
@@ -821,6 +834,7 @@ static void TestOverdueHeadsAcrossTickWrap(void) {
   const uint32_t start = UINT32_MAX - 50u;
   StartNode(start);
   const unsigned before = abort_requests;
+  const CanErrorCounts errors = Can_ErrorCounts();
   received = 2;
   Can_Poll();
   assert(registers.TXBRP == (FDCAN_TX_BUFFER0 | FDCAN_TX_BUFFER1));
@@ -836,6 +850,7 @@ static void TestOverdueHeadsAcrossTickWrap(void) {
   assert(abort_requests == before + 2 &&
          last_abort_request == FDCAN_TX_BUFFER1);
   FinishHeadCancellation();
+  ExpectErrors(errors, (CanErrorCounts){.total = 2, .tx_expired = 2});
 }
 
 static void TestHeadCompletesBeforeAbort(void) {
@@ -892,12 +907,12 @@ static void TestReceiveQuotaAndCongestedEstop(void) {
   Can_Poll();
   assert(hw_tx_count == kTxSlots);
 
-  const uint32_t old_errors = Can_Errors();
+  const CanErrorCounts errors = Can_ErrorCounts();
   incoming_opcode = CAN_ESTOP;
   received = 1;
   Can_Poll();
   assert(last_command == CAN_ESTOP && commands == before + 7);
-  assert(Can_Errors() > old_errors);
+  ExpectErrors(errors, (CanErrorCounts){.total = 1, .tx_fifo_full = 1});
   assert(hw_tx_count == kTxSlots);
 }
 
@@ -909,10 +924,10 @@ static void TestBusOffRetriesFailedStopBeforeFlushing(void) {
   received = 1;
   const unsigned old_starts = starts, old_stops = stops,
                  old_commands = commands;
-  const uint32_t old_errors = Can_Errors();
+  const CanErrorCounts errors = Can_ErrorCounts();
   off = 1;
   Can_Poll();
-  assert(Can_Errors() == old_errors + 1);
+  ExpectErrors(errors, (CanErrorCounts){.total = 1, .bus_off = 1});
   now = 699;
   Can_Poll();
   assert(starts == old_starts && registers.TXBRP == FDCAN_TX_BUFFER0);
@@ -922,7 +937,8 @@ static void TestBusOffRetriesFailedStopBeforeFlushing(void) {
   assert(starts == old_starts && stops == old_stops + 1);
   assert(registers.TXBRP == FDCAN_TX_BUFFER0 && received == 1 &&
          commands == old_commands);
-  assert(Can_Errors() == old_errors + 2);
+  /* 停止外设失败不归类，持续离线不重复计 Bus-Off。 */
+  ExpectErrors(errors, (CanErrorCounts){.total = 2, .bus_off = 1});
 
   stop_fails = false;
   now = 799;
@@ -946,17 +962,69 @@ static void TestBusOffRetriesFailedStopBeforeFlushing(void) {
 
 static void TestInvalidFramesAndProtocolErrors(void) {
   StartNode(910);
-  const uint32_t old_errors = Can_Errors();
+  const CanErrorCounts errors = Can_ErrorCounts();
   const unsigned old_commands = commands;
   classic_frame = 1;
   received = 1;
   Can_Poll();
-  assert(commands == old_commands && Can_Errors() == old_errors + 1);
+  assert(commands == old_commands);
+  ExpectErrors(errors, (CanErrorCounts){.total = 1, .rx_invalid = 1});
+  /* 总线协议错误不归类。 */
   last_error = 3;
   Can_Poll();
-  assert(Can_Errors() == old_errors + 2);
+  ExpectErrors(errors, (CanErrorCounts){.total = 2, .rx_invalid = 1});
   Can_Poll();
-  assert(Can_Errors() == old_errors + 2);
+  ExpectErrors(errors, (CanErrorCounts){.total = 2, .rx_invalid = 1});
+}
+
+static void TestIsoTpErrorCauses(void) {
+  ResetMock();
+  use_fifo_queues = true;
+  assert(Can_Init(5, true));
+  CanErrorCounts errors = Can_ErrorCounts();
+  uint32_t id = 0;
+  uint8_t frame[ISOTP_MAX_FRAME_SIZE];
+  uint8_t len = 0;
+
+  /* 首帧声明 100 字节，随后连续帧序号错误或迟迟不到。 */
+  uint8_t first[ISOTP_MAX_FRAME_SIZE] = {0x10, 100};
+  uint8_t bad_sn[ISOTP_MAX_FRAME_SIZE] = {0x23};
+  memset(first + 2, 'a', sizeof(first) - 2);
+  PushRx(rx1_q, &rx1_tail, 0x305, first, sizeof(first));
+  Can_Poll();
+  assert(PopTx(&id, frame, &len) && id == 0x385 && frame[0] == 0x30);
+  PushRx(rx1_q, &rx1_tail, 0x305, bad_sn, sizeof(bad_sn));
+  Can_Poll();
+  ExpectErrors(errors, (CanErrorCounts){.total = 1, .rx_invalid = 1});
+
+  PushRx(rx1_q, &rx1_tail, 0x305, first, sizeof(first));
+  Can_Poll();
+  assert(PopTx(&id, frame, &len));
+  now += 250;
+  Can_Poll();
+  ExpectErrors(errors, (CanErrorCounts){
+                           .total = 2, .rx_invalid = 1, .isotp_timeout = 1});
+
+  /* 长回复发出首帧后等不到流控帧，或对端以溢出流控中止。 */
+  errors = Can_ErrorCounts();
+  SetLongReply();
+  const uint8_t info[8] = {0x04, 'i', 'n', 'f', 'o', 0, 0, 0};
+  PushRx(rx1_q, &rx1_tail, 0x305, info, sizeof(info));
+  Can_Poll();
+  assert(PopTx(&id, frame, &len) && ReplyBuffer_Owner() == REPLY_OWNER_CAN);
+  now += 250;
+  Can_Poll();
+  assert(ReplyBuffer_Owner() == REPLY_OWNER_NONE);
+  ExpectErrors(errors, (CanErrorCounts){.total = 1, .isotp_timeout = 1});
+
+  const uint8_t overflow[8] = {0x32, 0, 0, 0, 0, 0, 0, 0};
+  PushRx(rx1_q, &rx1_tail, 0x305, info, sizeof(info));
+  Can_Poll();
+  assert(PopTx(&id, frame, &len));
+  PushRx(rx1_q, &rx1_tail, 0x305, overflow, sizeof(overflow));
+  Can_Poll();
+  assert(ReplyBuffer_Owner() == REPLY_OWNER_NONE);
+  ExpectErrors(errors, (CanErrorCounts){.total = 2, .isotp_timeout = 1});
 }
 
 static void TestInitStopFailureDisablesPolling(void) {
@@ -1079,7 +1147,7 @@ static void TestImpedanceChannel(void) {
            !feedback.accepted && impedance_commands == 2);
 
     /* 拒绝异节点帧、错误长度（8B/16B）、经典 CAN 帧与含 NaN 的 20B 帧。 */
-    const unsigned before = Can_Errors();
+    const CanErrorCounts before = Can_ErrorCounts();
     const unsigned foreign = node == 1 ? 2 : 1;
     uint8_t nan_cmd[CAN_IMPEDANCE_COMMAND_SIZE];
     memcpy(nan_cmd, data, sizeof(nan_cmd));
@@ -1096,8 +1164,8 @@ static void TestImpedanceChannel(void) {
     PushRx(rx0_q, &rx0_tail, 0x200u + foreign, data, 8u);
     Can_Poll();
     Can_Poll();
-    assert(impedance_commands == 2 && commands == 0 &&
-           Can_Errors() == before + 6u && tx_head == tx_tail);
+    assert(impedance_commands == 2 && commands == 0 && tx_head == tx_tail);
+    ExpectErrors(before, (CanErrorCounts){.total = 6, .rx_invalid = 6});
 
     /* Tx 满只丢反馈，仍消费设定；沿用实时回执计错语义。 */
     tx_free = 0;
@@ -1105,7 +1173,9 @@ static void TestImpedanceChannel(void) {
     PushRx(rx0_q, &rx0_tail, CAN_IMPEDANCE_COMMAND_ID_BASE + node, data,
            CAN_IMPEDANCE_COMMAND_SIZE);
     Can_Poll();
-    assert(impedance_commands == 3 && Can_Errors() == before + 7u);
+    assert(impedance_commands == 3);
+    ExpectErrors(before, (CanErrorCounts){
+                             .total = 7, .rx_invalid = 6, .tx_fifo_full = 1});
   }
 }
 
@@ -1257,6 +1327,7 @@ int main(void) {
   TestReceiveQuotaAndCongestedEstop();
   TestBusOffRetriesFailedStopBeforeFlushing();
   TestInvalidFramesAndProtocolErrors();
+  TestIsoTpErrorCauses();
   TestInitStopFailureDisablesPolling();
   TestManagementFrameKeepsIsoTpLifetime();
   TestClassicCan2Mode();
