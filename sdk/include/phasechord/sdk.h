@@ -151,7 +151,8 @@ phasechord_status phasechord_axis_save(phasechord_axis* axis);
 phasechord_status phasechord_axis_set_reference(phasechord_axis* axis,
                                                 double position_rad);
 /* 启动闭环，确认已开桥并取得反馈后返回，之后须立即开始送设定值。被拒绝时的
- * 错误说明是固件给出的阻塞原因。固件受理后若确认失败，库已发出 stop。 */
+ * 错误说明是固件给出的阻塞原因。固件受理后若确认失败，库会发出 stop；连 stop
+ * 也发不出去时轴仍算运行中，须在链路恢复后调用 phasechord_axis_stop()。 */
 phasechord_status phasechord_axis_start(phasechord_axis* axis,
                                         phasechord_mode mode);
 /* 请求受控停机，确认空闲且关桥后返回。固件按 stop_ramp_a_s 缓降电流，

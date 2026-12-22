@@ -47,7 +47,7 @@ phasechord_sdk_test(benchmark)
 
 # 与运行真实固件代码的假板对接。
 phasechord_sdk_test(board_test)
-foreach(case connect parameters impedance position current start_rejected busy
+foreach(case connect parameters impedance position current start_failed busy
         watchdog emergency_stop silent_board reboot lossy_link stop_timeout
         destructor)
   add_test(NAME sdk_board_${case} COMMAND phasechord_sdk_board_test

@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cerrno>
 #include <cmath>
 #include <functional>
 #include <map>
@@ -200,7 +201,7 @@ void current() {
   rig.expect(rig.axis.stop(2s));
 }
 
-void startRejected() {
+void startFailed() {
   Rig rig;
   rig.expect(rig.axis.connect());
   CHECK(rig.axis.start(Mode::kImpedance) == Status::kRejected);
@@ -208,6 +209,14 @@ void startRejected() {
   rig.expect(rig.axis.setImpedance({}));
   CHECK(rig.waitUntil([](const Feedback& in) { return in.setpoint_rejected; }));
   CHECK(rig.axis.feedback().state == State::kIdle);
+
+  // 命令没有得到回复，撤销启动的 stop 也没发出去，不能当作已停机。
+  fake_can::failSend(ENOBUFS);
+  CHECK(rig.axis.start(Mode::kCurrent) == Status::kTimeout);
+  fake_can::failSend(0);
+  CHECK(rig.axis.command("status") == Status::kBusy);
+  rig.expect(rig.axis.stop(1s));
+  rig.expect(rig.axis.command("status"));
 }
 
 void busy() {
@@ -418,7 +427,7 @@ const std::map<std::string_view, void (*)()> kCases{
     {"impedance", impedance},
     {"position", position},
     {"current", current},
-    {"start_rejected", startRejected},
+    {"start_failed", startFailed},
     {"busy", busy},
     {"watchdog", watchdog},
     {"emergency_stop", emergencyStop},
