@@ -286,3 +286,16 @@ python tools/run_logged.py --log build/logs/firmware-tests.log -- ctest --test-d
 ```
 
 入口保存完整 stdout/stderr，成功只显示状态、耗时、日志路径和 CTest 摘要；失败返回原命令退出状态并显示末尾 25 行。CI 对配置、构建和测试使用这一入口，并在成功或失败时归档日志。MSVC include 列表和完整源码诊断按需从日志读取，不默认回传到会话。[日志入口](../tools/run_logged.py)
+
+## CI 的运行范围
+
+推送 main 和手动运行 CI 时，全部任务都会执行，发布流程从这次运行中取用固件和 SDK 产物。PR 只执行受改动影响的构建任务，`format` 任务始终执行。
+
+| PR 改动的路径 | 执行的构建任务 |
+| --- | --- |
+| `docs/`、`hardware/`、`.vscode/`、根目录的 `README.md` 和 `AGENTS.md` | 无 |
+| `desktop/` | Windows 和 Linux 工作台 |
+| `sdk/` | 两个架构的 SDK |
+| 其他路径，包括 `phasechord/`、`tools/` 和工作流 | 全部 |
+
+新增的目录默认触发全部任务。任务开始依赖上表中不触发它的目录时，须同步 `changes` 任务的规则和[回归测试](../tools/tests/ci_job_selection_test.py)。[CI 工作流](../.github/workflows/ci.yml)
