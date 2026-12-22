@@ -434,7 +434,7 @@ jobs:
           export PATH="$RUNNER_TEMP/zig/bin:$PATH"
           pip install ziglang==0.17.1
           python3 tools/run_logged.py --log build/logs/sdk-package.log -- \
-            sdk/tools/package.sh build/sdk-package
+            sdk/tools/package.sh build/sdk-package ${{ matrix.arch }}
 
       - name: Test the prebuilt library
         shell: bash
