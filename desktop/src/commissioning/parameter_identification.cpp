@@ -31,12 +31,16 @@ struct Window {
   double mean_vel = 0.0;
 };
 
-struct DirectionGroup {
-  QList<Window> windows;
-  double seconds = 0.0;
-  double mean_accel = 0.0;
-  double mean_torque = 0.0;
-  double mean_vel = 0.0;
+// 正、反向各自的积分窗口，下标 0 为正向。
+using DirectionWindows = std::array<QList<Window>, 2>;
+
+// 模型 τ = J·α + B·ω ± c± 的时长加权最小二乘解。
+struct MechanicsSolution {
+  double inertia = 0.0;
+  double viscous = 0.0;
+  std::array<double, 2> friction{};
+  double accel_spread = 0.0;  // 分方向去均值后的加速度 RMS，rad/s²。
+  double torque_rms = 0.0;    // 力矩残差 RMS，N·m。
 };
 
 void CheckCanceled(const std::atomic_bool& cancel) {
@@ -193,6 +197,107 @@ bool FitKtSlope(const QList<MechanicsSample>& samples, double r_ohm,
   *out_rms = std::sqrt(sse / total);
   *out_count = total;
   return true;
+}
+
+// 取指定状态下无故障、未限幅且速度不低于 min_speed（turn/s）的样本，在剔除
+// 样本、换向、tick 异常或间隔超过 15 ms 处断开；返回的每段至少含 2 个样本。
+QList<QList<MechanicsSample>> SplitSegments(
+    const QList<MechanicsSample>& samples, int state, double min_speed,
+    double tick_hz) {
+  constexpr double kMaxDtS = 0.015;
+  QList<QList<MechanicsSample>> segments;
+  bool has_prev = false;
+  MechanicsSample prev{};
+  auto close_segment = [&] {
+    if (!segments.isEmpty() && segments.last().size() < 2) {
+      segments.removeLast();
+    }
+  };
+
+  for (const auto& s : samples) {
+    if (s.state != state || s.fault != 0 || s.board_fault != 0 ||
+        s.voltage_limited || s.current_limited || !s.position_valid ||
+        !std::isfinite(s.velocity) || !std::isfinite(s.iq) ||
+        std::abs(s.velocity) < min_speed) {
+      has_prev = false;
+      continue;
+    }
+    const quint32 ticks = has_prev ? (s.tick - prev.tick) : 0;
+    const double dt = ticks / tick_hz;
+    if (!has_prev || ticks == 0 || ticks >= 0x80000000U || dt > kMaxDtS ||
+        (s.velocity > 0.0) != (prev.velocity > 0.0)) {
+      close_segment();
+      segments.append(QList<MechanicsSample>{s});
+    } else {
+      segments.last().append(s);
+    }
+    prev = s;
+    has_prev = true;
+  }
+  close_segment();
+  return segments;
+}
+
+// 分方向去均值后做时长加权最小二乘，一次分离 J、粘性阻尼 B 与正反向库仑摩擦。
+// 两个方向都须有窗口。with_viscous 为 false 时固定 B = 0；为 true 但加速度与
+// 速度共线、无法分离 J 与 B 时，J、B 保持为 0。
+MechanicsSolution SolveMechanics(const DirectionWindows& dirs,
+                                 bool with_viscous) {
+  std::array<Window, 2> means;
+  double total_sec = 0.0;
+  double saa = 0.0;
+  double sab = 0.0;
+  double sbb = 0.0;
+  double sat = 0.0;
+  double sbt = 0.0;
+  for (size_t i = 0; i < 2; ++i) {
+    auto& m = means[i];
+    for (const auto& w : dirs[i]) {
+      m.seconds += w.seconds;
+      m.accel += w.seconds * w.accel;
+      m.torque += w.seconds * w.torque;
+      m.mean_vel += w.seconds * w.mean_vel;
+    }
+    m.accel /= m.seconds;
+    m.torque /= m.seconds;
+    m.mean_vel /= m.seconds;
+    total_sec += m.seconds;
+    for (const auto& w : dirs[i]) {
+      const double da = w.accel - m.accel;
+      const double dv = w.mean_vel - m.mean_vel;
+      const double dt = w.torque - m.torque;
+      saa += w.seconds * da * da;
+      sab += w.seconds * da * dv;
+      sbb += w.seconds * dv * dv;
+      sat += w.seconds * da * dt;
+      sbt += w.seconds * dv * dt;
+    }
+  }
+
+  MechanicsSolution out;
+  out.accel_spread = std::sqrt(saa / total_sec);
+  const double det = saa * sbb - sab * sab;
+  if (!with_viscous) {
+    out.inertia = sat / saa;
+  } else if (sbb > 1e-6 && det > 1e-12 * saa * sbb) {
+    out.inertia = (sbb * sat - sab * sbt) / det;
+    out.viscous = (saa * sbt - sab * sat) / det;
+  }
+
+  double sse_t = 0.0;
+  for (size_t i = 0; i < 2; ++i) {
+    const auto& m = means[i];
+    const double intercept =
+        m.torque - out.inertia * m.accel - out.viscous * m.mean_vel;
+    out.friction[i] = i == 0 ? intercept : -intercept;
+    for (const auto& w : dirs[i]) {
+      const double res = w.torque - out.inertia * w.accel -
+                         out.viscous * w.mean_vel - intercept;
+      sse_t += w.seconds * res * res;
+    }
+  }
+  out.torque_rms = std::sqrt(sse_t / total_sec);
+  return out;
 }
 
 }  // namespace
@@ -519,7 +624,6 @@ IdentifyResult fitElectromechanical(const QList<MechanicsSample>& samples,
   // 配合较柔和的拉速脉冲，让加速段与滑行段覆盖同一速度区间，
   // 同时用长窗压低端点速度噪声对加速度与粘性阻尼估计的放大。
   constexpr double kSpanS = 0.060;
-  constexpr double kMaxDtS = 0.015;
   constexpr double kMinSpeed = 0.5;
   constexpr qsizetype kStride = 5;
   struct CumPoint {
@@ -528,49 +632,17 @@ IdentifyResult fitElectromechanical(const QList<MechanicsSample>& samples,
     double q = 0.0;
     double w = 0.0;
   };
-  struct Segment {
-    size_t dir = 0;
-    QList<CumPoint> pts;
-  };
-
-  QList<Segment> segments;
-  bool has_prev = false;
-  MechanicsSample prev{};
-  auto close_segment = [&] {
-    if (!segments.isEmpty() && segments.last().pts.size() < 2) {
-      segments.removeLast();
-    }
-  };
-
-  for (const auto& s : samples) {
-    if (s.state != 2 || s.fault != 0 || s.board_fault != 0 ||
-        s.voltage_limited || s.current_limited || !s.position_valid ||
-        !std::isfinite(s.velocity) || !std::isfinite(s.iq) ||
-        std::abs(s.velocity) < kMinSpeed) {
-      has_prev = false;
-      continue;
-    }
-    const quint32 ticks = has_prev ? (s.tick - prev.tick) : 0;
-    const double dt = ticks / tick_hz;
-    if (!has_prev || ticks == 0 || ticks >= 0x80000000U || dt > kMaxDtS ||
-        (s.velocity > 0.0) != (prev.velocity > 0.0)) {
-      close_segment();
-      segments.append(
-          {s.velocity > 0.0 ? 0u : 1u, {{0.0, s.velocity, 0.0, 0.0}}});
-    } else {
-      auto& pts = segments.last().pts;
+  DirectionWindows dirs;
+  for (const auto& seg : SplitSegments(samples, 2, kMinSpeed, tick_hz)) {
+    QList<CumPoint> pts{{0.0, seg[0].velocity, 0.0, 0.0}};
+    for (qsizetype i = 1; i < seg.size(); ++i) {
+      const auto& prev = seg[i - 1];
+      const auto& s = seg[i];
+      const double dt = (s.tick - prev.tick) / tick_hz;
       const auto& back = pts.constLast();
       pts.append({back.t + dt, s.velocity, back.q + dt * 0.5 * (prev.iq + s.iq),
                   back.w + dt * 0.5 * (prev.velocity + s.velocity)});
     }
-    prev = s;
-    has_prev = true;
-  }
-  close_segment();
-
-  std::array<DirectionGroup, 2> dirs;
-  for (const auto& seg : segments) {
-    const auto& pts = seg.pts;
     qsizetype k = 1;
     for (qsizetype i = 0; i < pts.size(); i += kStride) {
       if (k <= i) k = i + 1;
@@ -579,98 +651,35 @@ IdentifyResult fitElectromechanical(const QList<MechanicsSample>& samples,
       }
       if (k >= pts.size()) break;
       const double sec = pts[k].t - pts[i].t;
-      dirs[seg.dir].windows.append(
+      dirs[seg[0].velocity > 0.0 ? 0 : 1].append(
           {sec, kTwoPi * (pts[k].vel - pts[i].vel) / sec,
            kt * (pts[k].q - pts[i].q) / sec, (pts[k].w - pts[i].w) / sec});
     }
   }
 
-  double total_sec = 0.0;
-  double var_a = 0.0;
-  double cov_at = 0.0;
-  int total_win = 0;
-  for (auto& g : dirs) {
-    if (g.windows.size() < 2) {
-      out.error = u"机械参数拟合窗口不足（需正反向各 ≥ 2 个 60 ms 窗口）。"_s;
-      return out;
-    }
-    total_win += g.windows.size();
-    for (const auto& w : g.windows) {
-      g.seconds += w.seconds;
-      g.mean_accel += w.seconds * w.accel;
-      g.mean_torque += w.seconds * w.torque;
-      g.mean_vel += w.seconds * w.mean_vel;
-    }
-    g.mean_accel /= g.seconds;
-    g.mean_torque /= g.seconds;
-    g.mean_vel /= g.seconds;
-    total_sec += g.seconds;
-    for (const auto& w : g.windows) {
-      const double da = w.accel - g.mean_accel;
-      var_a += w.seconds * da * da;
-      cov_at += w.seconds * da * (w.torque - g.mean_torque);
-    }
+  if (dirs[0].size() < 2 || dirs[1].size() < 2) {
+    out.error = u"机械参数拟合窗口不足（需正反向各 ≥ 2 个 60 ms 窗口）。"_s;
+    return out;
   }
-  out.mech_windows = total_win;
-  const double spread = std::sqrt(var_a / total_sec);
+  out.mech_windows = static_cast<int>(dirs[0].size() + dirs[1].size());
+  auto fit = SolveMechanics(dirs, true);
+  const double spread = fit.accel_spread;
   out.accel_spread_rad_s2 = spread;
   if (!(spread >= 1.0) || !std::isfinite(spread)) {
     out.error =
         u"加速度变化跨度不足（%1 rad/s² < 1.0）。"_s.arg(spread, 0, 'f', 2);
     return out;
   }
-
-  // 分方向去均值后做 2×2 时长加权联合最小二乘，一次性精确分离 J、粘性阻尼 b
-  // 与正反向库仑摩擦。
-  double saa = 0.0;
-  double sab = 0.0;
-  double sbb = 0.0;
-  double sat = 0.0;
-  double sbt = 0.0;
-  for (size_t i = 0; i < 2; ++i) {
-    const auto& g = dirs[i];
-    for (const auto& w : g.windows) {
-      const double da = w.accel - g.mean_accel;
-      const double dv = w.mean_vel - g.mean_vel;
-      const double dt = w.torque - g.mean_torque;
-      saa += w.seconds * da * da;
-      sab += w.seconds * da * dv;
-      sbb += w.seconds * dv * dv;
-      sat += w.seconds * da * dt;
-      sbt += w.seconds * dv * dt;
-    }
+  if (!(fit.inertia > 0.0) || !(fit.viscous >= 0.0)) {
+    fit = SolveMechanics(dirs, false);
   }
-  const double det = saa * sbb - sab * sab;
-  double inertia = cov_at / var_a;
-  double viscous = 0.0;
-  if (sbb > 1e-6 && det > 1e-12 * saa * sbb) {
-    const double j_joint = (sbb * sat - sab * sbt) / det;
-    const double b_joint = (saa * sbt - sab * sat) / det;
-    if (std::isfinite(j_joint) && std::isfinite(b_joint) && j_joint > 0.0 &&
-        b_joint >= 0.0) {
-      inertia = j_joint;
-      viscous = b_joint;
-    }
-  }
-  double sse_t = 0.0;
-  std::array<double, 2> friction{};
-  for (size_t i = 0; i < 2; ++i) {
-    const auto& g = dirs[i];
-    const double intercept =
-        g.mean_torque - inertia * g.mean_accel - viscous * g.mean_vel;
-    friction[i] = i == 0 ? intercept : -intercept;
-    for (const auto& w : g.windows) {
-      const double res =
-          w.torque - inertia * w.accel - viscous * w.mean_vel - intercept;
-      sse_t += w.seconds * res * res;
-    }
-  }
-
+  const double inertia = fit.inertia;
+  const auto& friction = fit.friction;
   out.inertia_kg_m2 = inertia;
   out.friction_positive_nm = friction[0];
   out.friction_negative_nm = friction[1];
-  out.torque_rms_nm = std::sqrt(sse_t / total_sec);
-  out.viscous_nm_s_per_turn = viscous;
+  out.torque_rms_nm = fit.torque_rms;
+  out.viscous_nm_s_per_turn = fit.viscous;
 
   if (!std::isfinite(inertia) || !(inertia > 0.0) ||
       !std::isfinite(friction[0]) || !std::isfinite(friction[1]) ||
