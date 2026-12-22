@@ -56,6 +56,7 @@ class GuideCalibrationViewModel final : public QObject {
   Q_PROPERTY(QString diagNoteText READ diagNoteText NOTIFY stateChanged)
   Q_PROPERTY(QVariantList curveNodes READ curveNodes NOTIFY stateChanged)
   Q_PROPERTY(double curveScale READ curveScale NOTIFY stateChanged)
+  Q_PROPERTY(double curveFullScale READ curveFullScale NOTIFY stateChanged)
   Q_PROPERTY(bool curveEncoder READ curveEncoder NOTIFY stateChanged)
   Q_PROPERTY(QColor curveLineColor READ curveLineColor NOTIFY stateChanged)
   Q_PROPERTY(bool showCurve READ showCurve NOTIFY stateChanged)
@@ -155,6 +156,7 @@ class GuideCalibrationViewModel final : public QObject {
   QString diagNoteText() const { return diag_note_text_; }
   QVariantList curveNodes() const { return curve_nodes_; }
   double curveScale() const { return curve_scale_; }
+  double curveFullScale() const { return curve_full_scale_; }
   bool curveEncoder() const { return curve_encoder_; }
   QColor curveLineColor() const { return curve_line_color_; }
   bool showCurve() const { return show_curve_; }
@@ -263,8 +265,11 @@ class GuideCalibrationViewModel final : public QObject {
   bool canEditParams() const;
   bool statusFaulted() const;
   void clearWriteFeedback();
+  bool isEncoderRefined() const {
+    return encoder_refined_in_session_ || encoder_table_has_high_order_;
+  }
   void resetFlowTracking();
-  void applyCompletionPropagation(int completed_idx);
+  void applyCompletionPropagation(int completed_idx, bool prev_encoder_refined);
   void syncBaselineFromSnapshot();
   QJsonObject dirtyParamValues() const;
   void syncParamsDialogState(bool emit_values);
@@ -282,6 +287,7 @@ class GuideCalibrationViewModel final : public QObject {
   std::array<QString, kStepCount> step_flow_states_;
   std::array<QString, kStepCount> step_flow_reasons_;
   bool encoder_refined_in_session_ = false;
+  bool encoder_table_has_high_order_ = false;
   QHash<QString, QJsonObject> id_metrics_;
 
   QJsonObject snapshot_;
@@ -341,6 +347,7 @@ class GuideCalibrationViewModel final : public QObject {
   QString diag_note_text_;
   QVariantList curve_nodes_;
   double curve_scale_ = 0.0;
+  double curve_full_scale_ = 32767.0;
   bool curve_encoder_ = false;
   QColor curve_line_color_;
   bool show_curve_ = false;

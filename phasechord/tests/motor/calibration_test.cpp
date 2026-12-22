@@ -444,7 +444,8 @@ void TestEncoder(CalibrationKind kind, int direction) {
   }
   double sum = 0.0;
   for (int index = 0; index < PositionEstimatorConfig::correction_size; ++index) {
-    const double decoded = result->encoder_table[index] * result->encoder_scale_turns / 127.0;
+    const double decoded =
+        result->encoder_table[index] * result->encoder_scale_turns / 32767.0;
     Near(decoded, EncoderError(static_cast<double>(index) / PositionEstimatorConfig::correction_size),
          5e-5, "bidirectional residual in directed raw coordinates");
     sum += decoded;
@@ -961,12 +962,12 @@ void TestEncoderHarmonicFilter() {
     const double x =
         static_cast<double>(i) / PositionEstimatorConfig::correction_size;
     const double decoded =
-        result->encoder_table[i] * result->encoder_scale_turns / 127.0;
+        result->encoder_table[i] * result->encoder_scale_turns / 32767.0;
     Near(decoded, true_low_order(x), 1.5e-4,
          "7pp filter strips cogging ripples and preserves H1-H4");
     const int next = (i + 1) % PositionEstimatorConfig::correction_size;
     const double next_decoded =
-        result->encoder_table[next] * result->encoder_scale_turns / 127.0;
+        result->encoder_table[next] * result->encoder_scale_turns / 32767.0;
     max_slope =
         std::max(max_slope, std::abs((next_decoded - decoded) *
                                      PositionEstimatorConfig::correction_size));
@@ -1024,8 +1025,8 @@ void TestEncoderHarmonicFilter() {
   for (int i = 0; i < PositionEstimatorConfig::correction_size; ++i) {
     const double x =
         static_cast<double>(i) / PositionEstimatorConfig::correction_size;
-    const double decoded =
-        pp4_result->encoder_table[i] * pp4_result->encoder_scale_turns / 127.0;
+    const double decoded = pp4_result->encoder_table[i] *
+                           pp4_result->encoder_scale_turns / 32767.0;
     Near(decoded, low_order_2(x), 1.5e-4,
          "4pp cap preserves H1-H2 while rejecting 4th-order pole disturbance");
   }
@@ -1178,10 +1179,10 @@ void TestEncoderRefine() {
   settings.refine_ramp_s = 0.15f;
   settings.refine_hold_s = 0.10f;
   settings.refine_max_coast_s = 1.5f;
-  settings.refine_repeats = 3;
+  settings.refine_repeats = 4;
   settings.cogging_current_limit_a = 1.2f;
   settings.max_current_a = 1.5f;
-  settings.timeout_s = 30.0f;
+  settings.timeout_s = 40.0f;
 
   constexpr double kDt = 1.0 / 20000.0;
   constexpr double kJ = 3.7e-6;
@@ -1194,15 +1195,15 @@ void TestEncoderRefine() {
   constexpr double kErr10Turns = 0.07 / 360.0;
   constexpr double kErr16Turns = 0.04 / 360.0;
 
-  // 构造仅含 2× 的初始编码器校正表（与真实 2× 等幅反号）。
-  std::array<std::int8_t, PositionEstimatorConfig::correction_size> init_tbl{};
+  // 构造仅含 2× 的初始编码器校正表（与真实 2× 等幅反号，int16 满幅 32767）。
+  std::array<std::int16_t, PositionEstimatorConfig::correction_size> init_tbl{};
   const float init_scale = static_cast<float>(kTwoXTurns);
   for (int i = 0; i < PositionEstimatorConfig::correction_size; ++i) {
     const double th =
         static_cast<double>(i) / PositionEstimatorConfig::correction_size;
     const double val = -kTwoXTurns * std::cos(2.0 * kTwoPi * th);
     init_tbl[i] =
-        static_cast<std::int8_t>(std::round(val / init_scale * 127.0));
+        static_cast<std::int16_t>(std::round(val / init_scale * 32767.0));
   }
 
   auto high_order_err = [](double th) {
@@ -1297,9 +1298,9 @@ void TestEncoderRefine() {
     double re = 0.0;
     double im = 0.0;
     for (int i = 0; i < kN; ++i) {
-      const double init_v = init_tbl[i] * (init_scale / 127.0);
+      const double init_v = init_tbl[i] * (init_scale / 32767.0);
       const double new_v =
-          result->encoder_table[i] * (result->encoder_scale_turns / 127.0);
+          result->encoder_table[i] * (result->encoder_scale_turns / 32767.0);
       const double th_c = static_cast<double>(i) / kN + init_v;
       const double d = new_v - init_v;
       re += d * std::cos(order * kTwoPi * th_c);
@@ -1310,9 +1311,13 @@ void TestEncoderRefine() {
     amp_deg = std::hypot(re, im) * 360.0;
     ph_rad = std::atan2(im, re);
   };
-  double a6 = 0, p6 = 0, a8 = 0, p8 = 0, a10 = 0, p10 = 0, a12 = 0, p12 = 0,
-         a14 = 0, p14 = 0, a16 = 0, p16 = 0, a2 = 0, p2 = 0;
+  double a1 = 0, p1 = 0, a2 = 0, p2 = 0, a3 = 0, p3 = 0, a4 = 0, p4 = 0, a6 = 0,
+         p6 = 0, a8 = 0, p8 = 0, a10 = 0, p10 = 0, a12 = 0, p12 = 0, a14 = 0,
+         p14 = 0, a16 = 0, p16 = 0;
+  eval_delta_harm(1, a1, p1);
   eval_delta_harm(2, a2, p2);
+  eval_delta_harm(3, a3, p3);
+  eval_delta_harm(4, a4, p4);
   eval_delta_harm(6, a6, p6);
   eval_delta_harm(8, a8, p8);
   eval_delta_harm(10, a10, p10);
@@ -1333,7 +1338,12 @@ void TestEncoderRefine() {
       vec_err_deg(a10, p10, 0.07, -2.1),
       vec_err_deg(a16, p16, 0.04, 0.5),
   });
-  Check(a2 < 0.03, "encoder refine preserves initial 2x table");
+  if (!(a1 < 0.02 && a2 < 0.02 && a3 < 0.02 && a4 < 0.02)) {
+    std::fprintf(stderr, "Test1 low: 1x=%.4f 2x=%.4f@%.2f 3x=%.4f 4x=%.4f\n",
+                 a1, a2, p2, a3, a4);
+  }
+  Check(a1 < 0.02 && a2 < 0.02 && a3 < 0.02 && a4 < 0.02,
+        "encoder refine preserves initial 1x-4x table");
   if (!(max_err_6_8_10_16 < 0.03)) {
     std::fprintf(stderr,
                  "refine got: 2x=%.4f@%.2f 6x=%.4f@%.2f 8x=%.4f@%.2f "
@@ -1347,7 +1357,7 @@ void TestEncoderRefine() {
         "encoder refine rejects 12x/14x cogging torque disturbances");
 
   // 验证严格单调性（含跨零）。
-  const double step_scale = result->encoder_scale_turns / 127.0;
+  const double step_scale = result->encoder_scale_turns / 32767.0;
   for (int i = 0; i < kN; ++i) {
     const int prev = (i + kN - 1) % kN;
     Check(1.0 / kN + step_scale * (result->encoder_table[i] -
@@ -1382,6 +1392,518 @@ void TestEncoderRefine() {
             stall_cal.failure() == CalibrationFailure::kInsufficientResponse &&
             !stall_cal.result(),
         "encoder refine rejects coasts with insufficient samples");
+
+  // 4) 实板 4.csv 退化回归：超低惯量裸转子（J=3.025e-6）叠加 3.5° 2×、
+  //    0.05° 4× 与强 2×/4×/7×/12×/14× 齿槽时，精修必须严格保留低阶 1–4×
+  //    且准确消除 6×/8×/10×/16× 高阶误差。
+  {
+    auto low_j_settings = settings;
+    low_j_settings.pll_filter_hz = 350.0f;
+    constexpr double kBoardJ = 3.025e-6;
+    constexpr double kBoardKt = 0.0347;
+    constexpr double kBoardCoulombNm = 0.00057;
+    constexpr double kBoardViscousNmSPerTurn = 3.0e-5;
+    constexpr double kTrue2xDeg = 3.50;
+    constexpr double kTrue4xDeg = 0.05;
+    const float init_scale_low_j =
+        static_cast<float>((kTrue2xDeg + kTrue4xDeg) / 360.0);
+    std::array<std::int16_t, kN> init_tbl_low_j{};
+    for (int i = 0; i < kN; ++i) {
+      const double th = static_cast<double>(i) / kN;
+      const double val =
+          -(kTrue2xDeg / 360.0) * std::cos(2.0 * kTwoPi * th - 0.3) -
+          (kTrue4xDeg / 360.0) * std::sin(4.0 * kTwoPi * th + 0.6);
+      init_tbl_low_j[i] = static_cast<std::int16_t>(
+          std::round(val / init_scale_low_j * 32767.0));
+    }
+    auto sensor_raw_low_j = [&](double th_true) -> std::uint16_t {
+      const double extra_hi =
+          (0.10 / 360.0) * std::cos(6.0 * kTwoPi * th_true + 0.8) +
+          (0.30 / 360.0) * std::cos(8.0 * kTwoPi * th_true - 1.2) +
+          (0.07 / 360.0) * std::cos(10.0 * kTwoPi * th_true + 2.1) +
+          (0.04 / 360.0) * std::cos(16.0 * kTwoPi * th_true - 0.5);
+      double meas =
+          th_true +
+          (kTrue2xDeg / 360.0) * std::cos(2.0 * kTwoPi * th_true - 0.3) +
+          (kTrue4xDeg / 360.0) * std::sin(4.0 * kTwoPi * th_true + 0.6) +
+          extra_hi;
+      meas -= std::floor(meas);
+      return static_cast<std::uint16_t>(std::llround(
+                 meas * PositionEstimatorConfig::counts_per_turn)) &
+             (PositionEstimatorConfig::counts_per_turn - 1U);
+    };
+    PositionEstimator est;
+    PositionEstimatorConfig cfg;
+    cfg.tick_hz = 1000000;
+    cfg.pll_filter_hz = low_j_settings.pll_filter_hz;
+    cfg.direction = 1;
+    cfg.pole_pairs = 7;
+    cfg.correction_scale_turns = init_scale_low_j;
+    cfg.correction_table = init_tbl_low_j;
+    const char* label =
+        "encoder refine preserves 1x-4x on low-J board despite strong cogging";
+    Check(est.configure(cfg), label);
+    Calibration c;
+    Check(c.Start(CalibrationKind::kEncoderRefine, low_j_settings,
+                  init_tbl_low_j.data(), init_scale_low_j),
+          label);
+    double th = 0.0;
+    double w = 0.0;
+    std::uint32_t tk = 0;
+    for (int i = 0; i < 400000 && c.state() == CalibrationState::kRunning;
+         ++i) {
+      tk += 50;
+      const auto raw = sensor_raw_low_j(th);
+      Check(est.update(raw, tk, true), label);
+      auto in = Input(static_cast<float>(kDt));
+      in.encoder_raw = raw;
+      in.position = est.estimate();
+      const auto act = c.Step(in);
+      double iq_a = 0.0;
+      if (act.drive == CalibrationDrive::kPosition) {
+        iq_a = std::clamp(0.4 * (act.velocity_turns_s - w), -1.2, 1.2);
+      }
+      const double tw = th - std::floor(th);
+      const double t_cog =
+          kBoardKt * (0.010 * std::sin(2.0 * kTwoPi * tw + 0.5) +
+                      0.005 * std::cos(4.0 * kTwoPi * tw - 0.4) +
+                      0.006 * std::sin(7.0 * kTwoPi * tw + 0.9) +
+                      0.004 * (std::sin(12.0 * kTwoPi * tw + 0.3) +
+                               std::sin(14.0 * kTwoPi * tw - 0.7)));
+      const double sgn = w > 0.02 ? 1.0 : (w < -0.02 ? -1.0 : 0.0);
+      const double t_fric = sgn * kBoardCoulombNm + kBoardViscousNmSPerTurn * w;
+      w += ((kBoardKt * iq_a + t_cog - t_fric) / (kBoardJ * kTwoPi)) * kDt;
+      if (act.drive == CalibrationDrive::kOff && std::abs(w) < 0.03) {
+        w = 0.0;
+      }
+      th += w * kDt;
+    }
+    const auto* res = c.result();
+    Check(res != nullptr && c.state() == CalibrationState::kComplete, label);
+    auto eval_h = [&](int order, double& amp_d, double& ph_r) {
+      double re = 0.0;
+      double im = 0.0;
+      for (int i = 0; i < kN; ++i) {
+        const double iv = init_tbl_low_j[i] * (init_scale_low_j / 32767.0);
+        const double nv =
+            res->encoder_table[i] * (res->encoder_scale_turns / 32767.0);
+        const double tc = static_cast<double>(i) / kN + iv;
+        const double dd = nv - iv;
+        re += dd * std::cos(order * kTwoPi * tc);
+        im += dd * std::sin(order * kTwoPi * tc);
+      }
+      re *= 2.0 / kN;
+      im *= 2.0 / kN;
+      amp_d = std::hypot(re, im) * 360.0;
+      ph_r = std::atan2(im, re);
+    };
+    double da1 = 0, dp1 = 0, da2 = 0, dp2 = 0, da3 = 0, dp3 = 0;
+    double da4 = 0, dp4 = 0, da6 = 0, dp6 = 0, da8 = 0, dp8 = 0;
+    double da10 = 0, dp10 = 0, da12 = 0, dp12 = 0, da14 = 0, dp14 = 0;
+    double da16 = 0, dp16 = 0;
+    eval_h(1, da1, dp1);
+    eval_h(2, da2, dp2);
+    eval_h(3, da3, dp3);
+    eval_h(4, da4, dp4);
+    eval_h(6, da6, dp6);
+    eval_h(8, da8, dp8);
+    eval_h(10, da10, dp10);
+    eval_h(12, da12, dp12);
+    eval_h(14, da14, dp14);
+    eval_h(16, da16, dp16);
+    const double max_hi = std::max({
+        vec_err_deg(da6, dp6, 0.10, -0.8),
+        vec_err_deg(da8, dp8, 0.30, 1.2),
+        vec_err_deg(da10, dp10, 0.07, -2.1),
+        vec_err_deg(da16, dp16, 0.04, 0.5),
+    });
+    if (!(da1 < 0.02 && da2 < 0.02 && da3 < 0.02 && da4 < 0.02 &&
+          max_hi < 0.03 && da12 < 0.03 && da14 < 0.03)) {
+      std::fprintf(stderr,
+                   "%s: da1=%.4f da2=%.4f da3=%.4f da4=%.4f max_hi=%.4f "
+                   "12x=%.4f 14x=%.4f\n",
+                   label, da1, da2, da3, da4, max_hi, da12, da14);
+    }
+    Check(da1 < 0.02 && da2 < 0.02 && da3 < 0.02 && da4 < 0.02, label);
+    Check(max_hi < 0.03 && da12 < 0.03 && da14 < 0.03, label);
+    const double sscale = res->encoder_scale_turns / 32767.0;
+    for (int i = 0; i < kN; ++i) {
+      const int prev = (i + kN - 1) % kN;
+      Check(1.0 / kN + sscale *
+                           (res->encoder_table[i] - res->encoder_table[prev]) >
+                0.0,
+            label);
+    }
+  }
+
+  // 5) 非参数全频谱验证：含 0.45° 尖锐 8 分区锯齿/阶跃（8×/16×/24×/32× 梳状）
+  //    + 0.25° 局部凸包 + 3.7° 2×（已由步骤 4 精确补偿）+ 强 2×/7× 齿槽，
+  //    以及 5× 飞轮惯量与反向传感器。
+  auto run_nonparam_case = [&](double inertia_scale, std::int8_t dir_sign,
+                               double cog2_ma, const char* label) {
+    auto np_settings = settings;
+    np_settings.pll_filter_hz = 350.0f;
+    np_settings.refine_direction = dir_sign;
+    np_settings.refine_repeats = 4;
+    np_settings.timeout_s = 60.0f;
+    const double j_kgm2 = 3.07e-6 * inertia_scale;
+    constexpr double kKtNp = 0.0353;
+    constexpr double kCoulombNp = 0.00066;
+    constexpr double kViscNp = 1.0e-5;
+    // 构造与步骤 4 一致的精确 1–4× 低阶逆映射基准表（吸收 2× 交叉产生的 4×
+    // 项）， 不含任何 5× 及以上高阶误差。
+    constexpr double kTrue2xDeg = 3.70;
+    std::array<double, kN> exact_inv_2x{};
+    for (int i = 0; i < kN; ++i) {
+      const double dir_meas = static_cast<double>(i) / kN;
+      double th_t = dir_meas;
+      for (int iter = 0; iter < 6; ++iter) {
+        th_t = dir_meas -
+               (kTrue2xDeg / 360.0) * std::cos(2.0 * kTwoPi * th_t - 0.2);
+      }
+      exact_inv_2x[i] = th_t - dir_meas;
+    }
+    std::array<double, 4> hc{};
+    std::array<double, 4> hs{};
+    for (int k = 1; k <= 4; ++k) {
+      for (int i = 0; i < kN; ++i) {
+        const double ang = k * kTwoPi * i / kN;
+        hc[k - 1] += exact_inv_2x[i] * std::cos(ang);
+        hs[k - 1] += exact_inv_2x[i] * std::sin(ang);
+      }
+      hc[k - 1] *= 2.0 / kN;
+      hs[k - 1] *= 2.0 / kN;
+    }
+    std::array<double, kN> low_inv{};
+    float np_init_scale = 0.0f;
+    for (int i = 0; i < kN; ++i) {
+      double val = 0.0;
+      for (int k = 1; k <= 4; ++k) {
+        const double ang = k * kTwoPi * i / kN;
+        val += hc[k - 1] * std::cos(ang) + hs[k - 1] * std::sin(ang);
+      }
+      low_inv[i] = val;
+      np_init_scale =
+          std::max(np_init_scale, static_cast<float>(std::abs(val)));
+    }
+    std::array<std::int16_t, kN> np_init_tbl{};
+    for (int i = 0; i < kN; ++i) {
+      np_init_tbl[i] = static_cast<std::int16_t>(
+          std::round(low_inv[i] / np_init_scale * 32767.0));
+    }
+    auto sharp_err_turns = [](double th) {
+      double t = th - std::floor(th);
+      // 8 分区尖锐平滑阶跃（模拟 MT6816 1024 + 2048k 跳变）+ 局部凸包
+      double comb = 0.0;
+      for (int o = 0; o < 8; ++o) {
+        const double center = (o + 0.5) / 8.0;
+        double d = t - center;
+        if (d > 0.5) d -= 1.0;
+        if (d < -0.5) d += 1.0;
+        comb += (0.45 / 360.0) * std::exp(-0.5 * (d / 0.010) * (d / 0.010));
+      }
+      double db = t - 0.37;
+      if (db > 0.5) db -= 1.0;
+      if (db < -0.5) db += 1.0;
+      const double bump =
+          (0.25 / 360.0) * std::exp(-0.5 * (db / 0.018) * (db / 0.018));
+      return (comb - (0.45 / 360.0) * 8.0 * 0.010 * 2.5066) + bump;
+    };
+    auto sensor_raw_np = [&](double th_true) -> std::uint16_t {
+      double dir_meas =
+          th_true +
+          (kTrue2xDeg / 360.0) * std::cos(2.0 * kTwoPi * th_true - 0.2) +
+          sharp_err_turns(th_true);
+      dir_meas -= std::floor(dir_meas);
+      const double raw_turns = dir_sign > 0 ? dir_meas : -dir_meas;
+      const auto raw = static_cast<std::int64_t>(
+          std::llround(raw_turns * PositionEstimatorConfig::counts_per_turn));
+      return static_cast<std::uint16_t>(
+          raw & (PositionEstimatorConfig::counts_per_turn - 1U));
+    };
+    PositionEstimator est;
+    PositionEstimatorConfig cfg;
+    cfg.tick_hz = 1000000;
+    cfg.pll_filter_hz = np_settings.pll_filter_hz;
+    cfg.direction = dir_sign;
+    cfg.pole_pairs = 7;
+    cfg.correction_scale_turns = np_init_scale;
+    cfg.correction_table = np_init_tbl;
+    Check(est.configure(cfg), label);
+    Calibration c;
+    Check(c.Start(CalibrationKind::kEncoderRefine, np_settings,
+                  np_init_tbl.data(), np_init_scale),
+          label);
+    double th = 0.0;
+    double w = 0.0;
+    std::uint32_t tk = 0;
+    for (int i = 0; i < 800000 && c.state() == CalibrationState::kRunning;
+         ++i) {
+      tk += 50;
+      const auto raw = sensor_raw_np(th);
+      Check(est.update(raw, tk, true), label);
+      auto in = Input(static_cast<float>(kDt));
+      in.encoder_raw = raw;
+      in.position = est.estimate();
+      const auto act = c.Step(in);
+      double iq_a = 0.0;
+      if (act.drive == CalibrationDrive::kPosition) {
+        iq_a = std::clamp(0.4 * inertia_scale * (act.velocity_turns_s - w),
+                          -1.2, 1.2);
+      }
+      const double tw = th - std::floor(th);
+      const double t_cog =
+          kKtNp * ((cog2_ma / 1000.0) * std::sin(2.0 * kTwoPi * tw + 0.4) +
+                   0.015 * std::sin(7.0 * kTwoPi * tw - 0.6));
+      const double sgn = w > 0.02 ? 1.0 : (w < -0.02 ? -1.0 : 0.0);
+      const double t_fric = sgn * kCoulombNp + kViscNp * (kTwoPi * w);
+      w += ((kKtNp * iq_a + t_cog - t_fric) / (j_kgm2 * kTwoPi)) * kDt;
+      if (act.drive == CalibrationDrive::kOff && std::abs(w) < 0.03) {
+        w = 0.0;
+      }
+      th += w * kDt;
+    }
+    const auto* res = c.result();
+    Check(res != nullptr && c.state() == CalibrationState::kComplete, label);
+    // 用精修后的表直接评估真实传感器残留角度误差（去直流均值）。
+    std::array<double, kN> resid_deg{};
+    double mean_r = 0.0;
+    for (int i = 0; i < kN; ++i) {
+      const double th_true = static_cast<double>(i) / kN;
+      double dir_meas =
+          th_true +
+          (kTrue2xDeg / 360.0) * std::cos(2.0 * kTwoPi * th_true - 0.2) +
+          sharp_err_turns(th_true);
+      dir_meas -= std::floor(dir_meas);
+      const double idx_f = dir_meas * kN;
+      const int l = static_cast<int>(idx_f) & (kN - 1);
+      const int r = (l + 1) & (kN - 1);
+      const double frac = idx_f - std::floor(idx_f);
+      const double corr = (res->encoder_table[l] * (1.0 - frac) +
+                           res->encoder_table[r] * frac) *
+                          (res->encoder_scale_turns / 32767.0);
+      double err = (dir_meas + corr) - th_true;
+      err -= std::round(err);
+      resid_deg[i] = err * 360.0;
+      mean_r += resid_deg[i];
+    }
+    mean_r /= kN;
+    double sq = 0.0;
+    for (double v : resid_deg) {
+      sq += (v - mean_r) * (v - mean_r);
+    }
+    const double rms_deg = std::sqrt(sq / kN);
+    auto harm_amp = [&](int order) {
+      double rc = 0.0, rs = 0.0;
+      for (int i = 0; i < kN; ++i) {
+        const double ang = order * kTwoPi * i / kN;
+        rc += (resid_deg[i] - mean_r) * std::cos(ang);
+        rs += (resid_deg[i] - mean_r) * std::sin(ang);
+      }
+      return (2.0 / kN) * std::hypot(rc, rs);
+    };
+    const double r2 = harm_amp(2), r4 = harm_amp(4), r8 = harm_amp(8),
+                 r16 = harm_amp(16), r24 = harm_amp(24);
+    constexpr double max_rms = 0.08;
+    if (!(rms_deg < max_rms && r2 < 0.02 && r4 < 0.02 && r8 < 0.03 &&
+          r16 < 0.03 && r24 < 0.03)) {
+      std::fprintf(stderr,
+                   "%s: rms=%.4f deg 2x=%.4f 4x=%.4f 8x=%.4f 16x=%.4f "
+                   "24x=%.4f\n",
+                   label, rms_deg, r2, r4, r8, r16, r24);
+    }
+    Check(rms_deg < max_rms && r2 < 0.02 && r4 < 0.02 && r8 < 0.03 &&
+              r16 < 0.03 && r24 < 0.03,
+          label);
+  };
+  run_nonparam_case(1.0, 1, 20.0,
+                    "nonparam refine clears sharp 8x comb and local bump");
+  run_nonparam_case(5.0, 1, 20.0,
+                    "nonparam refine handles 5x inertia flywheel");
+  run_nonparam_case(1.0, -1, 15.0,
+                    "nonparam refine works identically with direction=-1");
+}
+
+void TestEncoderDualStiffnessExtrapolation() {
+  // 1) sweep_low_voltage_v 必须为 0 或严格落在 (0, voltage_v) 内。
+  auto invalid = Settings();
+  invalid.sweep_low_voltage_v = -0.1f;
+  Check(std::strcmp(Calibration::SettingsBlocker(
+                        CalibrationKind::kEncoderCorrection, invalid),
+                    "calibration_voltage") == 0,
+        "negative sweep_low_voltage_v is rejected");
+  invalid.sweep_low_voltage_v = invalid.voltage_v;
+  Check(std::strcmp(Calibration::SettingsBlocker(
+                        CalibrationKind::kEncoderCorrection, invalid),
+                    "calibration_voltage") == 0,
+        "sweep_low_voltage_v must stay strictly below voltage_v");
+
+  // 2) 实板 7 极对铁螺丝场景：2x 磁阻力矩 + 恒定偏载 + 两趟间 +8% 铜损温升。
+  constexpr std::uint16_t kPp = 7;
+  constexpr int kDir = -1;
+  constexpr double kDatum = 0.23;
+  constexpr float kDt = 0.0005f;
+  constexpr float kVHigh = 1.12f;
+  constexpr float kVLow = 0.56f;
+  constexpr double kRHigh = 3.17;
+  constexpr double kRLow = 3.42;
+  constexpr auto kCounts = PositionEstimatorConfig::counts_per_turn;
+  constexpr int kN = PositionEstimatorConfig::correction_size;
+
+  const auto sensor_err_turns = [](double theta) {
+    return (0.12 / 360.0) * std::sin(kTwoPi * theta + 0.3) +
+           (3.82 / 360.0) * std::cos(2.0 * kTwoPi * theta + 0.1) +
+           (0.08 / 360.0) * std::sin(4.0 * kTwoPi * theta - 0.5) +
+           (0.30 / 360.0) * std::sin(8.0 * kTwoPi * theta + 0.2);
+  };
+  const auto torque_eq_a = [](double theta) {
+    return 0.012 + 0.0093 * std::cos(2.0 * kTwoPi * theta + 0.1) +
+           0.0035 * std::sin(4.0 * kTwoPi * theta - 0.3) +
+           0.015 * std::sin(14.0 * kTwoPi * theta + 0.4);
+  };
+
+  auto run_physics = [&](float v_high, float v_low, bool stall_low_pass,
+                         bool& saw_off_before_end, Calibration& cal) {
+    CalibrationSettings s;
+    s.voltage_v = v_high;
+    s.sweep_low_voltage_v = v_low;
+    s.max_current_a = 1.0f;
+    s.settle_s = 0.005f;
+    s.sweep_electrical_turns_s = 7.0f;
+    s.pole_pairs = kPp;
+    s.timeout_s = 30.0f;
+    Check(cal.Start(CalibrationKind::kEncoderCorrection, s),
+          "start dual-stiffness encoder physics test");
+    auto in = Input(kDt);
+    double elec_unwrapped_turns = 0.0;
+    double prev_angle = 0.0;
+    double theta_true = kDatum;
+    float last_progress = 0.0f;
+    bool off_seen = false;
+    saw_off_before_end = false;
+    for (int i = 0; i < 30000 && cal.state() == CalibrationState::kRunning;
+         ++i) {
+      const double dir_meas = theta_true + sensor_err_turns(theta_true);
+      const long long raw_i = std::llround(kDir * dir_meas * kCounts);
+      in.encoder_raw =
+          static_cast<std::uint16_t>(((raw_i % kCounts) + kCounts) % kCounts);
+      const auto act = cal.Step(in);
+      const float prog = cal.progress();
+      Check(prog >= last_progress,
+            "dual-stiffness encoder progress is monotonic");
+      last_progress = prog;
+      if (act.drive == CalibrationDrive::kOff) {
+        off_seen = true;
+        in.phase_a_a = 0.0f;
+        in.phase_b_a = 0.0f;
+        continue;
+      }
+      if (off_seen) {
+        saw_off_before_end = true;
+      }
+      const double v_mag = std::hypot(act.alpha_v, act.beta_v);
+      const double angle = std::atan2(act.beta_v, act.alpha_v);
+      const bool low_pass = v_low > 0.0f && v_mag < 0.75 * v_high;
+      const double r_ohm = low_pass ? kRLow : kRHigh;
+      const double i_mag = v_mag / r_ohm;
+      in.phase_a_a = static_cast<float>(i_mag * std::cos(angle));
+      in.phase_b_a = static_cast<float>(i_mag * std::cos(angle - kTwoPi / 3.0));
+      if (i == 0) {
+        prev_angle = angle;
+      } else {
+        elec_unwrapped_turns +=
+            std::remainder(angle - prev_angle, kTwoPi) / kTwoPi;
+        prev_angle = angle;
+      }
+      if (!(low_pass && stall_low_pass)) {
+        const double cmd_turns = elec_unwrapped_turns / kPp;
+        double th = cmd_turns + kDatum;
+        for (int it = 0; it < 4; ++it) {
+          const double ratio = std::clamp(torque_eq_a(th) / i_mag, -0.9, 0.9);
+          th = cmd_turns + kDatum - std::asin(ratio) / (kTwoPi * kPp);
+        }
+        theta_true = th;
+      }
+    }
+    Check(cal.state() == CalibrationState::kComplete &&
+              cal.result() != nullptr && cal.result()->direction == kDir,
+          "dual-stiffness encoder physics sweep completes");
+  };
+
+  auto harm_residuals = [&](const CalibrationResult& res,
+                            double (&amp_deg)[5]) {
+    std::array<double, kN> resid_deg{};
+    double mean_r = 0.0;
+    for (int i = 0; i < kN; ++i) {
+      const double th_true = static_cast<double>(i) / kN;
+      double dir_meas = th_true + sensor_err_turns(th_true);
+      dir_meas -= std::floor(dir_meas);
+      const double idx_f = dir_meas * kN;
+      const int l = static_cast<int>(idx_f) & (kN - 1);
+      const int r = (l + 1) & (kN - 1);
+      const double frac = idx_f - std::floor(idx_f);
+      const double corr =
+          (res.encoder_table[l] * (1.0 - frac) + res.encoder_table[r] * frac) *
+          (res.encoder_scale_turns / 32767.0);
+      double err = (dir_meas + corr) - th_true;
+      err -= std::round(err);
+      resid_deg[i] = err * 360.0;
+      mean_r += resid_deg[i];
+    }
+    mean_r /= kN;
+    for (int order = 1; order <= 4; ++order) {
+      double rc = 0.0, rs = 0.0;
+      for (int i = 0; i < kN; ++i) {
+        const double ang = order * kTwoPi * i / kN;
+        rc += (resid_deg[i] - mean_r) * std::cos(ang);
+        rs += (resid_deg[i] - mean_r) * std::sin(ang);
+      }
+      amp_deg[order] = (2.0 / kN) * std::hypot(rc, rs);
+    }
+  };
+
+  bool off_re_enabled = false;
+  Calibration single_low_cal;
+  run_physics(kVLow, 0.0f, false, off_re_enabled, single_low_cal);
+  Check(!off_re_enabled, "single-pass sweep never re-enables after off");
+  double low_amp[5]{};
+  harm_residuals(*single_low_cal.result(), low_amp);
+  Check(low_amp[2] > 0.20,
+        "single-pass low-voltage sweep exhibits significant 2x deflection");
+
+  Calibration dual_cal;
+  run_physics(kVHigh, kVLow, false, off_re_enabled, dual_cal);
+  Check(!off_re_enabled,
+        "dual-stiffness sweep keeps PWM enabled across inter-pass projection");
+  double dual_amp[5]{};
+  harm_residuals(*dual_cal.result(), dual_amp);
+  for (int order = 1; order <= 4; ++order) {
+    if (dual_amp[order] >= 0.01) {
+      std::fprintf(stderr, "dual-stiffness %dx residual = %.5f deg\n", order,
+                   dual_amp[order]);
+    }
+    Check(dual_amp[order] < 0.01,
+          "dual-stiffness ADC-current extrapolation cancels 1x-4x deflection");
+  }
+  const double expected_off = std::remainder(-kTwoPi * kPp * kDatum, kTwoPi);
+  Near(std::remainder(dual_cal.result()->electrical_offset_rad - expected_off,
+                      kTwoPi),
+       0.0, 0.003,
+       "dual-stiffness extrapolation removes DC torque bias from offset");
+
+  // 3) 高静摩擦导致第二趟堵转时，须优雅降级回首趟高刚度结果。
+  Calibration single_high_cal;
+  run_physics(kVHigh, 0.0f, false, off_re_enabled, single_high_cal);
+  Calibration fallback_cal;
+  run_physics(kVHigh, kVLow, true, off_re_enabled, fallback_cal);
+  Check(!off_re_enabled, "fallback sweep never re-enables after off");
+  const auto* fb = fallback_cal.result();
+  const auto* hi = single_high_cal.result();
+  Check(fb && hi && fb->direction == hi->direction &&
+            fb->electrical_offset_rad == hi->electrical_offset_rad &&
+            fb->encoder_scale_turns == hi->encoder_scale_turns &&
+            fb->encoder_table == hi->encoder_table,
+        "pass-2 stall gracefully falls back to pass-1 high-stiffness table");
 }
 
 }  // namespace
@@ -1402,6 +1924,7 @@ int main() {
   TestRepeatedEncoderCalibration();
   TestEncoderSweepSinCosProvider();
   TestEncoderHarmonicFilter();
+  TestEncoderDualStiffnessExtrapolation();
   TestEncoderRefine();
   TestCogging();
   TestPreparedCogging();

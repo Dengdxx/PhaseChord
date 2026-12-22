@@ -369,6 +369,8 @@ void SpinSimulator::step() {
       const double frictionNeg = SimParamOr(p, u"friction_negative_nm"_s, 0.0);
       const double frictionBlend =
           std::max(1e-4, SimParamOr(p, u"friction_blend_turns_s"_s, 0.01));
+      const double viscousCoeff =
+          SimParamOr(p, u"viscous_nm_s_per_turn"_s, 0.0);
       const int kSubSteps =
           curveKind ? std::max(1, int(std::lround(dtSec * 1000.0))) : 4;
       const double subDt = dtSec / kSubSteps;
@@ -464,11 +466,12 @@ void SpinSimulator::step() {
         const double integralError = cascade ? velErr : posErr;
         double ffNm = 0.0;
         if (ffScale > 0.0) {
-          const double blend =
-              std::clamp(ref_vel_rps_ / frictionBlend, -1.0, 1.0);
+          const double u = ref_vel_rps_ / frictionBlend;
+          const double blend = u / std::sqrt(u * u + 1.0);
           const double fric =
               ffScale * blend * (blend >= 0.0 ? frictionPos : frictionNeg);
-          ffNm = fric + ffScale * inertiaKgM2 * kTwoPi * curveAccRps2;
+          const double visc = ffScale * viscousCoeff * ref_vel_rps_;
+          ffNm = fric + visc + ffScale * inertiaKgM2 * kTwoPi * curveAccRps2;
         }
         const double nextInt =
             std::clamp(integral_nm_ + integralError * ki * subDt, -iMax, iMax);

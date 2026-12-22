@@ -95,10 +95,10 @@ constexpr std::size_t kMarkerOffset = kConfigPageSize - kDoublewordBytes;
 constexpr std::size_t kCrcOffset = 16;
 constexpr std::size_t kHeaderBytes = config_schema::kHeaderBytes;
 constexpr std::size_t kFieldCount = config_schema::kFieldCount;
-constexpr std::size_t PayloadBytes(std::size_t fields) {
-  return 4 * fields + 3 * AxisConfig::kTableSize;
+constexpr std::size_t PayloadBytes(std::uint32_t version, std::size_t fields) {
+  return 4 * fields + config_schema::VersionTableBytes(version);
 }
-constexpr std::size_t kPayloadBytes = PayloadBytes(kFieldCount);
+constexpr std::size_t kPayloadBytes = PayloadBytes(kConfigVersion, kFieldCount);
 constexpr std::size_t kRecordBytes = kHeaderBytes + kPayloadBytes;
 static_assert(kRecordBytes == kConfigRecordSize, "Transfer and flash use the same record");
 static_assert(kRecordBytes <= kMarkerOffset, "Configuration must fit in a flash page");
@@ -121,22 +121,32 @@ void WriteLittleEndian(std::uint8_t* dst, UInt value) {
   }
 }
 
-// 返回已知版本头部所声明的标量数，魔数、版本或负载长度错误时返回零。
-std::size_t HeaderFields(const std::uint8_t* record) {
+// 返回已知版本头部所声明的标量数与版本，魔数、版本或负载长度错误时返回零。
+std::size_t HeaderFields(const std::uint8_t* record, std::uint32_t& version) {
   if (ReadLittleEndian<std::uint32_t>(record) != kMagic) {
     return 0;
   }
-  const auto fields = config_schema::VersionFieldCount(
-      ReadLittleEndian<std::uint32_t>(record + 4));
+  version = ReadLittleEndian<std::uint32_t>(record + 4);
+  const auto fields = config_schema::VersionFieldCount(version);
   if (fields == 0) {
     return 0;
   }
-  return ReadLittleEndian<std::uint32_t>(record + 8) == PayloadBytes(fields)
+  return ReadLittleEndian<std::uint32_t>(record + 8) ==
+                 PayloadBytes(version, fields)
              ? fields
              : 0;
 }
 
-// 标量按 kFields 顺序写为 32 位小端，随后是 int8 编码器表和 int16 齿槽表。
+// 纯整数缩放旧版 int8 编码器表到 int16，避免引入浮点与 lround 库调用。
+std::int16_t ScaleLegacyEncoderEntry(int v) {
+  const int scaled =
+      v >= 0 ? (v * 32767 + 63) / 127 : -((-v * 32767 + 63) / 127);
+  if (scaled > 32767) return 32767;
+  if (scaled < -32767) return -32767;
+  return static_cast<std::int16_t>(scaled);
+}
+
+// 标量按 kFields 顺序写为 32 位小端，随后是两张 int16 表（编码器表与齿槽表）。
 // 先转无符号再写，保证负数的补码表示与旧固件一致。
 void Encode(const AxisConfig& config, std::uint8_t* dst) {
   for (const auto& field : kFields) {
@@ -144,7 +154,8 @@ void Encode(const AxisConfig& config, std::uint8_t* dst) {
     dst += 4;
   }
   for (const auto entry : config.encoder_correction) {
-    *dst++ = static_cast<std::uint8_t>(entry);
+    WriteLittleEndian(dst, static_cast<std::uint16_t>(entry));
+    dst += 2;
   }
   for (const auto entry : config.cogging) {
     WriteLittleEndian(dst, static_cast<std::uint16_t>(entry));
@@ -153,8 +164,10 @@ void Encode(const AxisConfig& config, std::uint8_t* dst) {
 }
 
 // 旧版本缺少标量区的尾部字段，先恢复默认值再覆盖已有字段。
-// 两张表在各版本中布局相同，均按补码还原有符号值。
-void Decode(AxisConfig& config, const std::uint8_t* src, std::size_t fields) {
+// v8 起编码器表为 int16 小端补码；v1–v7 为 int8，解码时按 ±127→±32767
+// 无损缩放。
+void Decode(AxisConfig& config, const std::uint8_t* src, std::uint32_t version,
+            std::size_t fields) {
   if (fields != kFieldCount) {
     config = AxisConfig{};
   }
@@ -162,9 +175,18 @@ void Decode(AxisConfig& config, const std::uint8_t* src, std::size_t fields) {
     SetAt(config, kFields[i], ReadLittleEndian<std::uint32_t>(src));
     src += 4;
   }
-  for (auto& entry : config.encoder_correction) {
-    const int raw = *src++;
-    entry = static_cast<std::int8_t>(raw < 0x80 ? raw : raw - 0x100);
+  if (version >= 8u) {
+    for (auto& entry : config.encoder_correction) {
+      const int raw = ReadLittleEndian<std::uint16_t>(src);
+      entry = static_cast<std::int16_t>(raw < 0x8000 ? raw : raw - 0x10000);
+      src += 2;
+    }
+  } else {
+    for (auto& entry : config.encoder_correction) {
+      const int raw = *src++;
+      const int signed_val = raw < 0x80 ? raw : raw - 0x100;
+      entry = ScaleLegacyEncoderEntry(signed_val);
+    }
   }
   for (auto& entry : config.cogging) {
     const int raw = ReadLittleEndian<std::uint16_t>(src);
@@ -201,8 +223,9 @@ Slot ReadSlot(const ConfigFlashIo& io, unsigned page, AxisConfig& config,
       !io.read(io.context, page, 0, record, kHeaderBytes)) {
     return {page, 0, false};
   }
-  const auto fields = HeaderFields(record);
-  const auto size = PayloadBytes(fields);
+  std::uint32_t version = 0;
+  const auto fields = HeaderFields(record, version);
+  const auto size = PayloadBytes(version, fields);
   if (fields == 0 ||
       !io.read(io.context, page, kHeaderBytes, record + kHeaderBytes, size) ||
       !ConfigDecodeRecord(record, kHeaderBytes + size, config)) {
@@ -243,14 +266,15 @@ bool ConfigDecodeRecord(const std::uint8_t* record, std::size_t size,
   if (size < kHeaderBytes) {
     return false;
   }
-  const auto fields = HeaderFields(record);
-  const auto payload = PayloadBytes(fields);
+  std::uint32_t version = 0;
+  const auto fields = HeaderFields(record, version);
+  const auto payload = PayloadBytes(version, fields);
   if (fields == 0 || size != kHeaderBytes + payload ||
       ReadLittleEndian<std::uint32_t>(record + kCrcOffset) !=
           RecordCrc(record, payload)) {
     return false;
   }
-  Decode(config, record + kHeaderBytes, fields);
+  Decode(config, record + kHeaderBytes, version, fields);
   return ConfigValid(config);
 }
 

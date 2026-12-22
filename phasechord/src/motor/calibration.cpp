@@ -64,6 +64,12 @@ const char* Calibration::SettingsBlocker(CalibrationKind kind, const Calibration
     case CalibrationKind::kEncoderCorrection:
       if (settings.pole_pairs == 0) { return "pole_pairs"; }
       if (!Positive(settings.voltage_v)) { return "calibration_voltage"; }
+      if (kind == CalibrationKind::kEncoderCorrection &&
+          settings.sweep_low_voltage_v != 0.0f &&
+          (!Positive(settings.sweep_low_voltage_v) ||
+           !(settings.sweep_low_voltage_v < settings.voltage_v))) {
+        return "calibration_voltage";
+      }
       return Positive(settings.sweep_electrical_turns_s) ? nullptr : "calibration_speed";
     case CalibrationKind::kEncoderRefine:
       if (!Positive(settings.cogging_current_limit_a) ||
@@ -72,6 +78,9 @@ const char* Calibration::SettingsBlocker(CalibrationKind kind, const Calibration
       }
       if (!Positive(settings.pll_filter_hz)) {
         return "pll_filter_hz";
+      }
+      if (settings.refine_direction != 1 && settings.refine_direction != -1) {
+        return "calibration_direction";
       }
       if (!std::isfinite(settings.refine_speed_turns_s) ||
           settings.refine_speed_turns_s < 4.0f) {
@@ -114,6 +123,24 @@ unsigned EncoderHarmonicOrder(std::uint16_t pole_pairs) {
   return pole_pairs <= 4 ? 2U : std::min<unsigned>(4U, pole_pairs - 2U);
 }
 
+bool EvalHarmonicCosSin(SinCosFunction sincos, unsigned point, unsigned order,
+                        float (&cos_out)[4], float (&sin_out)[4]) {
+  const auto phase =
+      sincos(kTwoPi * (static_cast<float>(point) / kEncoderBins));
+  if (!std::isfinite(phase.sin_theta) || !std::isfinite(phase.cos_theta)) {
+    return false;
+  }
+  const float c1 = phase.cos_theta;
+  const float s1 = phase.sin_theta;
+  cos_out[0] = c1;
+  sin_out[0] = s1;
+  for (unsigned k = 1; k < order; ++k) {
+    cos_out[k] = cos_out[k - 1U] * c1 - sin_out[k - 1U] * s1;
+    sin_out[k] = sin_out[k - 1U] * c1 + cos_out[k - 1U] * s1;
+  }
+  return true;
+}
+
 }  // namespace
 
 float CoggingCurrent(const CoggingTable& table, float scale_a, float fractional_turns) {
@@ -126,7 +153,7 @@ float CoggingCurrent(const CoggingTable& table, float scale_a, float fractional_
 PHASECHORD_COLD_CAL
 bool Calibration::Start(CalibrationKind kind,
                         const CalibrationSettings& settings,
-                        const std::int8_t* initial_encoder_table,
+                        const std::int16_t* initial_encoder_table,
                         float initial_encoder_scale_turns,
                         bool settings_validated) {
   if (state_ == CalibrationState::kRunning) {
@@ -168,19 +195,31 @@ bool Calibration::Start(CalibrationKind kind,
   if (kind == CalibrationKind::kEncoderCorrection) {
     encoder_harmonic_cos_.fill(0.0f);
     encoder_harmonic_sin_.fill(0.0f);
+    encoder_sweep_scratch_.current_sum_a_s = 0.0f;
+    encoder_sweep_scratch_.current_time_s = 0.0f;
   }
   refine_initial_table_ = nullptr;
   refine_initial_scale_turns_ = 0.0f;
-  refine_omega_n_ = 0.0f;
+  refine_dt_total_s_ = 0.0f;
+  refine_t_acc_s_ = 0.0f;
+  refine_t_roundoff_s_ = 0.0f;
+  refine_prev_cross_t_ = -1.0f;
+  refine_unwrapped_raw_ = 0;
+  refine_next_edge_ = 0;
+  refine_prev_dir_raw_ = 0;
+  refine_dt_start_bin_ = 0;
+  refine_dt_count_ = 0;
   refine_rep_ = 0;
-  refine_reverse_ = false;
-  refine_active_mask_ = 0;
   refine_valid_reps_[0] = 0;
   refine_valid_reps_[1] = 0;
+  refine_substage_ = 0;
+  refine_reverse_ = false;
+  refine_raw_init_ = false;
+  refine_coast_done_ = false;
+  encoder_second_pass_ = false;
   if (kind == CalibrationKind::kEncoderRefine) {
-    // 沿用 position_estimator.cpp 的 PLL 整定：ωn = 2π × pll_filter_hz / 2.48。
-    // 数组清零与基准表展开均推迟到关桥后的 kClear 分拍完成，避免控制锁超期。
-    refine_omega_n_ = (settings.pll_filter_hz / 2.48f) * kTwoPi;
+    // 累加器清零推迟到关桥后的 kClear 分拍完成，避免控制锁超期。
+    // 基准表指针保留至 kRefineApply 结束（或 Fail/Cancel）。
     if (initial_encoder_table != nullptr &&
         Positive(initial_encoder_scale_turns)) {
       refine_initial_table_ = initial_encoder_table;
@@ -276,9 +315,9 @@ CalibrationAction Calibration::Step(const CalibrationInput& input,
                                                    : StepInductance(input);
     case CalibrationKind::kCommutation:
     case CalibrationKind::kEncoderCorrection:
-      return StepEncoder(input, sincos);
+      return StepEncoder(input, current_squared, sincos);
     case CalibrationKind::kEncoderRefine:
-      return StepEncoderRefine(input, sincos);
+      return StepEncoderRefine(input);
     case CalibrationKind::kCogging: return StepCogging(input);
     default: return {};
   }
@@ -487,6 +526,26 @@ CalibrationAction Calibration::StepInductance(const CalibrationInput& input) {
   return Voltage(high_voltage_ ? settings_.voltage_v : low_voltage);
 }
 
+float Calibration::ActiveSweepVoltage() const {
+  return (kind_ == CalibrationKind::kEncoderCorrection &&
+          encoder_second_pass_ && settings_.sweep_low_voltage_v > 0.0f)
+             ? settings_.sweep_low_voltage_v
+             : settings_.voltage_v;
+}
+
+CalibrationAction Calibration::FallbackToHighPass() {
+  const auto& sc = encoder_sweep_scratch_;
+  for (unsigned k = 0; k < kMaxEncoderHarmonics; ++k) {
+    encoder_harmonic_cos_[k] = sc.high_cos[k];
+    encoder_harmonic_sin_[k] = sc.high_sin[k];
+  }
+  table_mean_ = 0.0f;
+  table_scale_ = 0.0f;
+  point_ = 0;
+  ChangeStage(Stage::kHarmonicReconstruct);
+  return {};
+}
+
 [[gnu::always_inline]] inline CalibrationAction Calibration::SweepVoltage(
     SinCosFunction sincos) {
   // sweep_turns_ 是机械圈进度；乘极对数得到电气圈，取小数部分让电压矢量沿圆周连续旋转。
@@ -498,12 +557,13 @@ CalibrationAction Calibration::StepInductance(const CalibrationInput& input) {
   if (!std::isfinite(phase.sin_theta) || !std::isfinite(phase.cos_theta)) {
     return Fail(CalibrationFailure::kInvalidSample);
   }
-  return Voltage(settings_.voltage_v * phase.cos_theta,
-                 settings_.voltage_v * phase.sin_theta);
+  const float voltage_v = ActiveSweepVoltage();
+  return Voltage(voltage_v * phase.cos_theta, voltage_v * phase.sin_theta);
 }
 
 [[gnu::always_inline]] inline CalibrationAction Calibration::StepEncoder(
-    const CalibrationInput& input, SinCosFunction sincos) {
+    const CalibrationInput& input, float current_squared,
+    SinCosFunction sincos) {
   if (stage_ == Stage::kBegin) {
     // 以原始计数建立展开起点，之后只用增量累计，避免跨零跳变。
     sweep_turns_ = previous_sweep_turns_ = 0.0f;
@@ -515,7 +575,8 @@ CalibrationAction Calibration::StepInductance(const CalibrationInput& input) {
   int raw_delta = static_cast<int>(input.encoder_raw) - previous_raw_;
   // 恰好半圈无法判断转向，按失步处理；其余增量折回 ±半圈，实现单圈展开。
   if (std::abs(raw_delta) == kCountsPerTurn / 2) {
-    return Fail(CalibrationFailure::kMotion);
+    return encoder_second_pass_ ? FallbackToHighPass()
+                                : Fail(CalibrationFailure::kMotion);
   }
   if (raw_delta > kCountsPerTurn / 2) {
     raw_delta -= kCountsPerTurn;
@@ -525,6 +586,37 @@ CalibrationAction Calibration::StepInductance(const CalibrationInput& input) {
   const float old_raw = raw_turns_;
   raw_turns_ += static_cast<float>(raw_delta) / kCountsPerTurn;
   previous_raw_ = input.encoder_raw;
+  if (stage_ == Stage::kInterPassProject) {
+    // 两趟之间保持低刚度电压锁定在零位，避免关桥后再开桥违反控制不变量。
+    auto& sc = encoder_sweep_scratch_;
+    const unsigned order = EncoderHarmonicOrder(settings_.pole_pairs);
+    float cos_k[kMaxEncoderHarmonics];
+    float sin_k[kMaxEncoderHarmonics];
+    if (!EvalHarmonicCosSin(sincos, point_, order, cos_k, sin_k)) {
+      return Fail(CalibrationFailure::kInvalidSample);
+    }
+    const float centered = table_[point_] - sc.high_mean;
+    for (unsigned k = 0; k < order; ++k) {
+      sc.high_cos[k] += centered * cos_k[k];
+      sc.high_sin[k] += centered * sin_k[k];
+    }
+    if (++point_ == kEncoderBins) {
+      constexpr float norm = 2.0f / static_cast<float>(kEncoderBins);
+      for (unsigned k = 0; k < order; ++k) {
+        sc.high_cos[k] *= norm;
+        sc.high_sin[k] *= norm;
+      }
+      point_ = 0;
+      captured_ = 0;
+      capturing_encoder_ = false;
+      table_mean_ = 0.0f;
+      sc.current_sum_a_s = 0.0f;
+      sc.current_time_s = 0.0f;
+      sweep_turns_ = previous_sweep_turns_ = 0.0f;
+      ChangeStage(Stage::kSettle);
+    }
+    return SweepVoltage(sincos);
+  }
   if (stage_ == Stage::kSettle || stage_ == Stage::kReverseSettle) {
     // 等待跟随建立，期间不采集；结束后以当前原始位置作为本次扫转的起点。
     stage_s_ += input.dt_s;
@@ -542,14 +634,15 @@ CalibrationAction Calibration::StepInductance(const CalibrationInput& input) {
   const float travel = reverse ? kSweepTurns - sweep_turns_ : sweep_turns_;
   if (travel >= kLeadTurns && !capturing_encoder_) {
     const float raw_travel = raw_turns_ - sweep_raw_start_turns_;
-    if (!reverse) {
-      // 正向起步阶段由原始计数决定方向；反向沿用已确定的方向。
+    if (!reverse && !encoder_second_pass_) {
+      // 首趟正向起步阶段由原始计数决定方向；反向和第二趟沿用已确定的方向。
       direction_ = raw_travel < 0.0f ? -1 : 1;
     }
     const float directed_travel = raw_travel * direction_ * (reverse ? -1.0f : 1.0f);
     // 先排除未起转或初始行程明显偏离的情况。
     if (directed_travel < 0.5f * travel || directed_travel > 1.5f * travel) {
-      return Fail(CalibrationFailure::kMotion);
+      return encoder_second_pass_ ? FallbackToHighPass()
+                                  : Fail(CalibrationFailure::kMotion);
     }
     // 记下当前网格之后的第一个节点；正向取 floor+1，反向取 ceil-1。
     const float grid = raw_turns_ * direction_ * kEncoderBins;
@@ -557,12 +650,18 @@ CalibrationAction Calibration::StepInductance(const CalibrationInput& input) {
                                  : static_cast<int>(std::floor(grid)) + 1;
     capturing_encoder_ = true;
   } else if (capturing_encoder_ && captured_ < kEncoderBins) {
+    if (kind_ == CalibrationKind::kEncoderCorrection) {
+      auto& sc = encoder_sweep_scratch_;
+      sc.current_sum_a_s += std::sqrt(current_squared) * input.dt_s;
+      sc.current_time_s += input.dt_s;
+    }
     const float grid_turns = static_cast<float>(next_encoder_grid_) / kEncoderBins;
     const float now_directed = raw_turns_ * direction_;
     const float old_directed = old_raw * direction_;
     // 单拍位移达到一个完整分度时无法可靠插值，采集条件不满足。
     if (std::abs(now_directed - old_directed) >= 1.0f / kEncoderBins) {
-      return Fail(CalibrationFailure::kMotion);
+      return encoder_second_pass_ ? FallbackToHighPass()
+                                  : Fail(CalibrationFailure::kMotion);
     }
     if (reverse ? now_directed <= grid_turns : now_directed >= grid_turns) {
       // 在本拍内线性插值出编码器恰好经过节点时的磁场给定位置，残差即该处需要的角度修正。
@@ -573,7 +672,8 @@ CalibrationAction Calibration::StepInductance(const CalibrationInput& input) {
       if (reverse) {
         // 正反向残差相差超过 1/4 电气圈说明开环跟随不可重复，结果不可用。
         if (std::abs(residual - table_[index]) * settings_.pole_pairs > 0.25f) {
-          return Fail(CalibrationFailure::kMotion);
+          return encoder_second_pass_ ? FallbackToHighPass()
+                                      : Fail(CalibrationFailure::kMotion);
         }
         table_[index] = 0.5f * (table_[index] + residual);
         table_mean_ += table_[index];
@@ -589,19 +689,53 @@ CalibrationAction Calibration::StepInductance(const CalibrationInput& input) {
     const float raw_travel = (raw_turns_ - sweep_raw_start_turns_) * direction_ * (reverse ? -1.0f : 1.0f);
     // 必须采满 256 个节点，且实际行程与给定行程相差不超过 1/4 电气圈。
     if (captured_ != kEncoderBins || std::abs(raw_travel - travel) * settings_.pole_pairs > 0.25f) {
-      return Fail(CalibrationFailure::kMotion);
+      return encoder_second_pass_ ? FallbackToHighPass()
+                                  : Fail(CalibrationFailure::kMotion);
     }
     if (reverse) {
       // 机械残差的整圈均值换算成电角偏置；周期校正表只保留去均值后的机械残差。
       table_mean_ /= kEncoderBins;
-      result_.direction = direction_;
-      const float offset_turns = table_mean_ * settings_.pole_pairs;
-      result_.electrical_offset_rad = kTwoPi * (offset_turns - std::floor(offset_turns + 0.5f));
-      if (kind_ == CalibrationKind::kCommutation) {
-        state_ = CalibrationState::kComplete;
-      } else {
+      if (!encoder_second_pass_) {
+        result_.direction = direction_;
+        const float offset_turns = table_mean_ * settings_.pole_pairs;
+        result_.electrical_offset_rad =
+            kTwoPi * (offset_turns - std::floor(offset_turns + 0.5f));
+        if (kind_ == CalibrationKind::kCommutation) {
+          state_ = CalibrationState::kComplete;
+          return {};
+        }
+        auto& sc = encoder_sweep_scratch_;
+        const float mean_current_a =
+            sc.current_time_s > 0.0f ? sc.current_sum_a_s / sc.current_time_s
+                                     : 0.0f;
+        sc.high_mean = table_mean_;
+        sc.high_current_a = mean_current_a;
+        if (settings_.sweep_low_voltage_v > 0.0f &&
+            settings_.sweep_low_voltage_v < settings_.voltage_v &&
+            mean_current_a > 1e-3f) {
+          for (unsigned k = 0; k < kMaxEncoderHarmonics; ++k) {
+            sc.high_cos[k] = 0.0f;
+            sc.high_sin[k] = 0.0f;
+          }
+          encoder_second_pass_ = true;
+          point_ = 0;
+          sweep_turns_ = previous_sweep_turns_ = 0.0f;
+          ChangeStage(Stage::kInterPassProject);
+          return SweepVoltage(sincos);
+        }
         ChangeStage(Stage::kHarmonicProject);
+        return {};
       }
+      auto& sc = encoder_sweep_scratch_;
+      sc.low_current_a = sc.current_time_s > 0.0f
+                             ? sc.current_sum_a_s / sc.current_time_s
+                             : 0.0f;
+      if (!(sc.low_current_a > 1e-3f &&
+            sc.high_current_a > 1.35f * sc.low_current_a)) {
+        return FallbackToHighPass();
+      }
+      point_ = 0;
+      ChangeStage(Stage::kHarmonicProject);
       return {};
     }
     ChangeStage(Stage::kReverseSettle);
@@ -638,55 +772,46 @@ CalibrationAction Calibration::StepTable(SinCosFunction sincos) {
     return {};
   }
   if (stage_ == Stage::kRefineApply) {
-    // 按 position_estimator 的坐标约定：θ_corr = wrap(i/256 + corr_0[i])，
-    // 叠加负的残余高阶误差以在运行态抵消无源角度误差。
-    float theta_corr =
-        static_cast<float>(point_) / kEncoderBins + table_[point_];
-    theta_corr -= std::floor(theta_corr);
-    float delta = 0.0f;
-    for (unsigned m = 0; m < kRefineHarmonicCount; ++m) {
-      if ((refine_active_mask_ & (1U << m)) == 0U) {
-        continue;
-      }
-      const unsigned order = kRefineMinOrder + m;
-      float phase_turns = static_cast<float>(order) * theta_corr;
-      phase_turns -= std::floor(phase_turns);
-      const auto phase = sincos(kTwoPi * phase_turns);
-      if (!std::isfinite(phase.sin_theta) || !std::isfinite(phase.cos_theta)) {
-        return Fail(CalibrationFailure::kInvalidSample);
-      }
-      delta += refine_coeff_a_[m] * phase.cos_theta +
-               refine_coeff_b_[m] * phase.sin_theta;
-    }
-    table_[point_] -= delta;
-    table_mean_ += table_[point_];
-    if (++point_ == size) {
-      table_mean_ /= size;
-      point_ = 0;
-      table_scale_ = 0.0f;
-      ChangeStage(Stage::kReduce);
-    }
-    return {};
+    return StepRefineApply(sincos);
   }
   if (stage_ == Stage::kHarmonicProject) {
     const unsigned order = EncoderHarmonicOrder(settings_.pole_pairs);
+    float cos_k[kMaxEncoderHarmonics];
+    float sin_k[kMaxEncoderHarmonics];
+    if (!EvalHarmonicCosSin(sincos, point_, order, cos_k, sin_k)) {
+      return Fail(CalibrationFailure::kInvalidSample);
+    }
     const float centered = table_[point_] - table_mean_;
-    for (unsigned k = 1; k <= order; ++k) {
-      const unsigned phase_index =
-          (static_cast<unsigned>(point_) * k) & (kEncoderBins - 1U);
-      const auto phase =
-          sincos(kTwoPi * (static_cast<float>(phase_index) / kEncoderBins));
-      if (!std::isfinite(phase.sin_theta) || !std::isfinite(phase.cos_theta)) {
-        return Fail(CalibrationFailure::kInvalidSample);
-      }
-      encoder_harmonic_cos_[k - 1U] += centered * phase.cos_theta;
-      encoder_harmonic_sin_[k - 1U] += centered * phase.sin_theta;
+    for (unsigned k = 0; k < order; ++k) {
+      encoder_harmonic_cos_[k] += centered * cos_k[k];
+      encoder_harmonic_sin_[k] += centered * sin_k[k];
     }
     if (++point_ == size) {
       constexpr float norm = 2.0f / static_cast<float>(kEncoderBins);
       for (unsigned k = 0; k < order; ++k) {
         encoder_harmonic_cos_[k] *= norm;
         encoder_harmonic_sin_[k] *= norm;
+      }
+      if (encoder_second_pass_) {
+        // 按实测电流比 1/I -> 0 外推，抵消两趟间温升导致的 R 漂移与弹性偏转。
+        const auto& sc = encoder_sweep_scratch_;
+        const float beta =
+            sc.low_current_a / (sc.high_current_a - sc.low_current_a);
+        for (unsigned k = 0; k < order; ++k) {
+          encoder_harmonic_cos_[k] =
+              sc.high_cos[k] +
+              beta * (sc.high_cos[k] - encoder_harmonic_cos_[k]);
+          encoder_harmonic_sin_[k] =
+              sc.high_sin[k] +
+              beta * (sc.high_sin[k] - encoder_harmonic_sin_[k]);
+        }
+        const float high_off_turns = sc.high_mean * settings_.pole_pairs;
+        const float low_off_turns = table_mean_ * settings_.pole_pairs;
+        float diff_off_turns = high_off_turns - low_off_turns;
+        diff_off_turns -= std::floor(diff_off_turns + 0.5f);
+        const float extrap_off_turns = high_off_turns + beta * diff_off_turns;
+        result_.electrical_offset_rad =
+            kTwoPi * (extrap_off_turns - std::floor(extrap_off_turns + 0.5f));
       }
       point_ = 0;
       // 重构表由纯交流谐波合成，精确均值为零；清零以免 kReduce/kQuantize
@@ -698,17 +823,15 @@ CalibrationAction Calibration::StepTable(SinCosFunction sincos) {
   }
   if (stage_ == Stage::kHarmonicReconstruct) {
     const unsigned order = EncoderHarmonicOrder(settings_.pole_pairs);
+    float cos_k[kMaxEncoderHarmonics];
+    float sin_k[kMaxEncoderHarmonics];
+    if (!EvalHarmonicCosSin(sincos, point_, order, cos_k, sin_k)) {
+      return Fail(CalibrationFailure::kInvalidSample);
+    }
     float smoothed = 0.0f;
-    for (unsigned k = 1; k <= order; ++k) {
-      const unsigned phase_index =
-          (static_cast<unsigned>(point_) * k) & (kEncoderBins - 1U);
-      const auto phase =
-          sincos(kTwoPi * (static_cast<float>(phase_index) / kEncoderBins));
-      if (!std::isfinite(phase.sin_theta) || !std::isfinite(phase.cos_theta)) {
-        return Fail(CalibrationFailure::kInvalidSample);
-      }
-      smoothed += encoder_harmonic_cos_[k - 1U] * phase.cos_theta +
-                  encoder_harmonic_sin_[k - 1U] * phase.sin_theta;
+    for (unsigned k = 0; k < order; ++k) {
+      smoothed += encoder_harmonic_cos_[k] * cos_k[k] +
+                  encoder_harmonic_sin_[k] * sin_k[k];
     }
     table_[point_] = smoothed;
     if (++point_ == size) {
@@ -720,7 +843,7 @@ CalibrationAction Calibration::StepTable(SinCosFunction sincos) {
   // 先减去整圈均值：编码器表去掉换相偏置，齿槽表去掉恒定负载，只保留随位置变化的分量。
   const float centered = table_[point_] - table_mean_;
   if (stage_ == Stage::kReduce) {
-    // 以最大绝对值作为满幅，编码器表映射到 ±127，齿槽表映射到 ±32767。
+    // 以最大绝对值作为满幅，编码器表与齿槽表均映射到 ±32767。
     table_scale_ = std::max(table_scale_, std::abs(centered));
     if (++point_ == size) {
       point_ = 0;
@@ -737,10 +860,11 @@ CalibrationAction Calibration::StepTable(SinCosFunction sincos) {
       result_.cogging_table[point_] = static_cast<std::int16_t>(std::round(normalized * 32767.0f));
     } else {
       auto& table = result_.encoder_table;
-      table[point_] = static_cast<std::int8_t>(std::round(normalized * 127.0f));
-      // 校正后单圈位置 = i/256 + scale·entry/127，必须逐项递增（含跨零），
+      table[point_] =
+          static_cast<std::int16_t>(std::round(normalized * 32767.0f));
+      // 校正后单圈位置 = i/256 + scale·entry/32767，必须逐项递增（含跨零），
       // 否则修正表会颠倒位置顺序，说明标定残差已不可信。
-      const float scale = table_scale_ / 127.0f;
+      const float scale = table_scale_ / 32767.0f;
       if ((point_ > 0 && 1.0f / kEncoderBins + scale * (table[point_] - table[point_ - 1]) <= 0.0f) ||
           (point_ == size - 1 && 1.0f / kEncoderBins + scale * (table.front() - table.back()) <= 0.0f)) {
         return Fail(CalibrationFailure::kMotion);
@@ -831,6 +955,8 @@ float Calibration::progress() const {
         return 0.0f;
     }
   }
+  const bool dual_encoder = kind_ == CalibrationKind::kEncoderCorrection &&
+                            settings_.sweep_low_voltage_v > 0.0f;
   switch (stage_) {
     case Stage::kHarmonicProject:
       return 0.90f + 0.02f * point_fraction;
@@ -840,18 +966,29 @@ float Calibration::progress() const {
       return 0.94f + 0.02f * point_fraction;
     case Stage::kQuantize:
       return 0.96f + 0.04f * point_fraction;
+    case Stage::kInterPassProject:
+      return 0.44f + 0.01f * point_fraction;
     case Stage::kSweep:
-      return 0.45f * (sweep_turns_ / kSweepTurns);
+      return dual_encoder ? (encoder_second_pass_ ? 0.45f : 0.0f) +
+                                0.22f * (sweep_turns_ / kSweepTurns)
+                          : 0.45f * (sweep_turns_ / kSweepTurns);
     case Stage::kReverseSettle:
-      return 0.45f;
+      return dual_encoder ? (encoder_second_pass_ ? 0.67f : 0.22f) : 0.45f;
     case Stage::kReverseSweep:
-      return 0.45f + 0.45f * (1.0f - sweep_turns_ / kSweepTurns);
+      return dual_encoder ? (encoder_second_pass_ ? 0.67f : 0.22f) +
+                                0.22f * (1.0f - sweep_turns_ / kSweepTurns)
+                          : 0.45f + 0.45f * (1.0f - sweep_turns_ / kSweepTurns);
     case Stage::kMeasure:
       // R 有两个平台，各占测量阶段的一半；L 只有一段连续测量。
       return kind_ == CalibrationKind::kResistance
                  ? 0.5f * ((high_voltage_ ? 1.0f : 0.0f) + measurement_s_ / settings_.average_s)
                  : measurement_s_ / settings_.average_s;
-    case Stage::kSettle: return kind_ == CalibrationKind::kResistance && high_voltage_ ? 0.5f : 0.0f;
+    case Stage::kSettle:
+      if (dual_encoder) {
+        return encoder_second_pass_ ? 0.45f : 0.0f;
+      }
+      return kind_ == CalibrationKind::kResistance && high_voltage_ ? 0.5f
+                                                                    : 0.0f;
     default: return 0.0f;
   }
 }

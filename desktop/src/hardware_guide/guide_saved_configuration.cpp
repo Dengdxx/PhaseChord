@@ -41,8 +41,9 @@ bool completeConfigurationSnapshot(const QJsonObject& snapshot) {
   for (const auto* key : {"encoder_correction", "cogging"}) {
     const auto array = tables[key].toArray();
     if (array.size() != 256) return false;
-    const int minimum = QString(key) == "cogging" ? -32768 : -128;
-    const int maximum = QString(key) == "cogging" ? 32767 : 127;
+    const bool int16_table = QString(key) == "cogging" || version >= 8;
+    const int minimum = int16_table ? -32768 : -128;
+    const int maximum = int16_table ? 32767 : 127;
     for (const auto& value : array)
       if (!value.isDouble() || !std::isfinite(value.toDouble()) ||
           value.toDouble() != std::floor(value.toDouble()) ||

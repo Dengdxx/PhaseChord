@@ -79,10 +79,10 @@ void test_multi_turn_precision() {
 void test_correction_wrap() {
     phasechord::PositionEstimator estimator;
     auto config = config_without_pll();
-    config.correction_scale_turns = 127.0f / counts;
-    config.correction_table.back() = -32;
-    config.correction_table[0] = 32;
-    config.correction_table[1] = 64;
+    config.correction_scale_turns = 32767.0f / (8.0f * counts);
+    config.correction_table.back() = -256;
+    config.correction_table[0] = 256;
+    config.correction_table[1] = 512;
     check(estimator.configure(config), "configure periodic correction");
     // 校正表按有向坐标周期插值，表尾与表首之间跨越编码器零位。
     check(estimator.update(counts - 64, 1, true), "last correction point");

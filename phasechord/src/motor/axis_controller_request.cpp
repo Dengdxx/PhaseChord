@@ -614,7 +614,8 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s,
       status_.state = AxisState::kPwmTest;
       return true;
     case AxisRequestKind::kCalibrate:
-      return StartCalibration(r.calibration, s, blocker);
+      return StartCalibration(r.calibration, s, r.prepared_calibration,
+                              blocker);
 #if PHASECHORD_AUDIO
     case AxisRequestKind::kTone:
       return StartTone(r, s, blocker);

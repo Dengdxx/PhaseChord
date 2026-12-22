@@ -580,6 +580,59 @@ void CheckWorkbenchCanProxyEmergencyStop(const QString& root) {
   };
   runCase(false);
   runCase(true);
+
+  // 验证真实 WorkbenchApp 通过 GUI 代理导出试转内存遥测 CSV。
+  {
+    QSettings settings(root + u"/export-scope-proxy.ini"_s,
+                       QSettings::IniFormat);
+    WorkbenchApp workbench(SerialSession::Source::Calibrated, settings);
+    auto* spin = workbench.guide()->spinViewModel();
+    spin->setConnectionState(true, true, false, false, u"模拟"_s);
+    spin->setMode(1);
+    spin->setSpinPhase(guide::SpinPhase::Running);
+    guide::SpinTelemetry sample;
+    sample.timeSec = 0.5;
+    sample.iqA = 0.42;
+    sample.iqRefA = 0.5;
+    sample.idA = 0.01;
+    sample.vqV = 0.9;
+    sample.encoderValid = true;
+    spin->appendTelemetry(sample);
+    spin->setSpinPhase(guide::SpinPhase::Idle);
+
+    const QString name = u"phasechord-export-e2e-"_s +
+                         QString::number(QCoreApplication::applicationPid());
+    RequireRecovery(workbench.startGuiProxy(name),
+                    "start workbench proxy for export-scope test");
+    const QString outCsv = root + u"/proxy-scope.csv"_s;
+    QJsonObject meta;
+    QString client_error;
+    auto* client = QThread::create([&] {
+      try {
+        device::GuiProxyClient proxy;
+        meta = proxy.exportScope(outCsv, name);
+      } catch (const std::exception& error) {
+        client_error = QString::fromUtf8(error.what());
+      }
+    });
+    client->start();
+    QElapsedTimer timer;
+    timer.start();
+    while (!client->isFinished() && timer.elapsed() < 5000) {
+      QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    }
+    RequireRecovery(client->wait(100) && client_error.isEmpty(),
+                    qPrintable(u"workbench proxy exportScope failed: %1"_s.arg(
+                        client_error)));
+    delete client;
+    QFile file(outCsv);
+    RequireRecovery(
+        meta.value(u"ok"_s).toBool() && meta.value(u"samples"_s).toInt() == 1 &&
+            file.open(QIODevice::ReadOnly) &&
+            QString::fromUtf8(file.readAll())
+                .contains(u",0.42,0.5,0.01,0.9,"_s),
+        "workbench proxy exportScope must write CSV matching memory telemetry");
+  }
 }
 
 void CheckCalibrationPage(WorkbenchApp& workbench, QQuickWindow& window,
@@ -783,6 +836,90 @@ void CheckCalibrationPage(WorkbenchApp& workbench, QQuickWindow& window,
           params()["direction"] == savedDir &&
           params()["electrical_offset_rad"] == savedOffset,
       "encoder refine enables table, disables cogging, keeps angle basis");
+  {
+    const auto refinedSnap = workbench.session().simulatedSnapshot();
+    const auto makeDevice = [](const QJsonObject& snap) {
+      return QJsonObject{
+          {u"info"_s,
+           QJsonObject{{u"board_uid"_s, snap[u"board_uid"_s].toString()}}},
+          {u"status"_s, QJsonObject{{u"ok"_s, true},
+                                    {u"state"_s, u"idle"_s},
+                                    {u"pwm"_s, 0},
+                                    {u"armed"_s, 0},
+                                    {u"fault"_s, 0},
+                                    {u"board_fault"_s, 0}}},
+          {u"readiness"_s,
+           QJsonObject{{u"cogging"_s,
+                        QJsonObject{{u"ok"_s, true}, {u"ready"_s, true}}}}},
+      };
+    };
+    const auto makeBasicSnap = [](QJsonObject snap) {
+      QJsonArray basicNodes;
+      for (int i = 0; i < 256; ++i) {
+        const double angle = 2.0 * std::acos(-1.0) * i / 256.0;
+        basicNodes.append(
+            int(std::round(32767.0 * (.82 * std::sin(2 * angle - .5) +
+                                      .12 * std::sin(angle + .8) +
+                                      .06 * std::sin(4 * angle + .2)))));
+      }
+      QJsonObject tables = snap[u"tables"_s].toObject();
+      tables[u"encoder_correction"_s] = basicNodes;
+      snap[u"tables"_s] = tables;
+      return snap;
+    };
+    const auto metricValue = [](const QVariantList& metrics,
+                                const QString& name) -> QString {
+      for (const auto& entry : metrics) {
+        const auto m = entry.toMap();
+        if (m.value(u"name"_s).toString() == name) {
+          return m.value(u"value"_s).toString();
+        }
+      }
+      return {};
+    };
+
+    const QJsonObject basicSnap = makeBasicSnap(refinedSnap);
+    GuideCalibrationViewModel basicVm;
+    basicVm.setState(makeDevice(basicSnap), true, false, false);
+    basicVm.setSnapshot(basicSnap);
+    const auto basicItems = basicVm.itemsModel();
+    RequireRecovery(
+        basicItems[3].toMap()[u"summary"_s].toString() == u"1–4× 表"_s &&
+            basicItems[5].toMap()[u"summary"_s].toString() == u"待精修"_s &&
+            basicItems[5].toMap()[u"dotTone"_s].toString() == u"idle"_s,
+        "reconnect with pure 1-4x table stays pending refine");
+
+    GuideCalibrationViewModel reconnectVm;
+    reconnectVm.setState(makeDevice(refinedSnap), true, false, false);
+    reconnectVm.setSnapshot(refinedSnap);
+    const auto refinedItems = reconnectVm.itemsModel();
+    reconnectVm.selectItem(5);
+    const QString step6Status =
+        metricValue(reconnectVm.metrics(), u"精修状态"_s);
+    const bool step6Done = reconnectVm.readyText() == u"已完成"_s;
+    reconnectVm.selectItem(6);
+    const QString step7Frame =
+        metricValue(reconnectVm.metrics(), u"索引坐标系"_s);
+    const bool step7NoHint = reconnectVm.statusBannerText().isEmpty();
+    RequireRecovery(
+        refinedItems[3].toMap()[u"summary"_s].toString() == u"256 点精修表"_s &&
+            refinedItems[5].toMap()[u"summary"_s].toString() ==
+                u"256 点已精修"_s &&
+            refinedItems[5].toMap()[u"dotTone"_s].toString() == u"done"_s &&
+            step6Status == u"256 点已精修"_s && step6Done &&
+            step7Frame == u"256 点精修"_s && step7NoHint,
+        "reconnect with 5-40x refined table restores refined state");
+
+    reconnectVm.selectItem(3);
+    reconnectVm.setSnapshot(basicSnap, u"cal.encoder"_s);
+    const auto afterBasic = reconnectVm.itemsModel();
+    RequireRecovery(
+        afterBasic[3].toMap()[u"summary"_s].toString() == u"1–4× 表"_s &&
+            afterBasic[5].toMap()[u"dotTone"_s].toString() ==
+                u"invalidated"_s &&
+            reconnectVm.feedbackText().contains(u"256 点精修表 → 1–4× 表"_s),
+        "rerunning step 4 invalidates restored refined state");
+  }
   confirm(u"calibrationVerify"_s, true);
   RequireRecovery(saved == workbench.session().simulatedSnapshot(),
                   "simulated reboot restores the entire saved snapshot");
@@ -960,8 +1097,9 @@ int main(int argc, char** argv) {
         QJsonDocument::fromJson(workbench.ramDetailText().toUtf8()).object();
     const auto parameters = snapshot["parameters"].toObject();
     RequireRecovery(ram->isVisible() && snapshot["source"] == "simulation" &&
-                        parameters.size() == 72 && parameters["can_fd"] == 1 &&
+                        parameters.size() == 73 && parameters["can_fd"] == 1 &&
                         parameters["outer_loop_mode"] == 1 &&
+                        parameters.contains("viscous_nm_s_per_turn") &&
                         parameters.contains("cascade_position_kp") &&
                         parameters.contains("velocity_kp") &&
                         parameters.contains("velocity_ki") &&

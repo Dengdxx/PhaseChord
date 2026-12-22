@@ -14,9 +14,8 @@ using axis_detail::kTwoPi;
 using axis_detail::UsesServoCalibration;
 
 PHASECHORD_COLD_CTRL
-void BuildCalibrationSettings(const AxisConfig& config,
-                              const G431_Snapshot& sample, CalibrationKind kind,
-                              float available_v,
+void BuildCalibrationSettings(const AxisConfig& config, float pwm_dt,
+                              CalibrationKind kind, float available_v,
                               CalibrationSettings& settings) {
   const bool cogging = kind == CalibrationKind::kCogging;
   const bool refine = kind == CalibrationKind::kEncoderRefine;
@@ -36,7 +35,7 @@ void BuildCalibrationSettings(const AxisConfig& config,
   settings.settle_s = config.calibration_settle_s;
   settings.average_s = std::max(0.02f, settings.settle_s);
   // 电感标定的电压脉冲至少跨 4 个 PWM 周期，且不短于 0.5 ms。
-  settings.pulse_s = std::max(0.0005f, 4.0f * sample.pwm_dt);
+  settings.pulse_s = std::max(0.0005f, 4.0f * pwm_dt);
   settings.electrical_motion_window_samples = config.pwm_hz / 1000;
   settings.sweep_electrical_turns_s =
       config.calibration_speed_turns_s * config.pole_pairs;
@@ -65,16 +64,31 @@ void BuildCalibrationSettings(const AxisConfig& config,
     const float v_bus_cap =
         ke_turns > 1e-4f ? (0.4f * available_v / ke_turns) : 12.0f;
     settings.pll_filter_hz = config.pll_filter_hz;
+    settings.refine_direction = static_cast<std::int8_t>(config.direction);
     settings.refine_speed_turns_s =
         std::min({12.0f, 0.5f * config.velocity_limit_turns_s, v_bus_cap});
     settings.refine_ramp_s = 0.35f;
     settings.refine_hold_s = 0.25f;
     settings.refine_max_coast_s = 3.0f;
-    settings.refine_repeats = 3;
+    settings.refine_repeats = 4;
     settings.timeout_s = 2.0f * static_cast<float>(settings.refine_repeats) *
                              (settings.refine_ramp_s + settings.refine_hold_s +
                               settings.refine_max_coast_s + 0.8f) +
                          10.0f;
+  } else if (kind == CalibrationKind::kEncoderCorrection) {
+    // 已知相电阻时抬高高刚度档电压至安全限流的 70%，低刚度档取其一半用于
+    // 1/I -> 0 零力矩外推，消除磁阻力矩与偏载引起的低阶弹性偏转。
+    if (config.phase_resistance_ohm > 0.0f &&
+        config.calibration_voltage_v <= available_v) {
+      const float target_v =
+          0.70f * current_limit * config.phase_resistance_ohm;
+      settings.voltage_v = std::max(config.calibration_voltage_v,
+                                    std::min(0.90f * available_v, target_v));
+    }
+    settings.sweep_low_voltage_v = 0.50f * settings.voltage_v;
+    settings.timeout_s =
+        8.0f / std::max(0.01f, config.calibration_speed_turns_s) +
+        12.0f * settings.settle_s + 15.0f;
   } else {
     // 扫转按 2 圈电气/机械行程加建立与换向余量估算总时限。
     settings.timeout_s =
@@ -86,9 +100,8 @@ void BuildCalibrationSettings(const AxisConfig& config,
 }  // namespace
 
 PHASECHORD_COLD_CTRL
-const char* AxisController::CalibrationBlocker(
-    CalibrationKind kind, const G431_Snapshot& sample,
-    CalibrationSettings& settings) const {
+const char* AxisController::CalibrationFastBlocker(
+    CalibrationKind kind, const G431_Snapshot& sample) const {
   if (kind == CalibrationKind::kNone) {
     return "unknown_action";
   }
@@ -114,33 +127,64 @@ const char* AxisController::CalibrationBlocker(
   if (refine && !(config_.pll_filter_hz > 0.0f)) {
     return "pll_filter_hz";
   }
+  return nullptr;
+}
+
+PHASECHORD_COLD_CTRL
+const char* AxisController::PrepareCalibration(
+    CalibrationKind kind, float pwm_dt, CalibrationSettings& settings) const {
+  if (kind == CalibrationKind::kNone) {
+    return "unknown_action";
+  }
+  const bool refine = kind == CalibrationKind::kEncoderRefine;
   // 对称占空比上下限内可合成的 alpha-beta 电压幅值上限。
   const float available =
       (1.0f - 2.0f * config_.min_duty) * kInvSqrt3 * config_.bus_voltage_v;
-  BuildCalibrationSettings(config_, sample, kind, available, settings);
+  if (!refine && config_.calibration_voltage_v > available) {
+    return "calibration_voltage_headroom";
+  }
+  BuildCalibrationSettings(config_, pwm_dt, kind, available, settings);
   if (!refine && settings.voltage_v > available) {
     return "calibration_voltage_headroom";
   }
   return Calibration::SettingsBlocker(kind, settings);
 }
 
+PHASECHORD_COLD_CTRL
+const char* AxisController::CalibrationBlocker(
+    CalibrationKind kind, const G431_Snapshot& sample,
+    CalibrationSettings& settings) const {
+  if (const char* blocker = CalibrationFastBlocker(kind, sample)) {
+    return blocker;
+  }
+  return PrepareCalibration(kind, sample.pwm_dt, settings);
+}
+
 bool AxisController::StartCalibration(CalibrationKind kind,
                                       const G431_Snapshot& sample,
+                                      const CalibrationSettings* prepared,
                                       const char** blocker) {
-  CalibrationSettings settings;
-  if (const char* reason = CalibrationBlocker(kind, sample, settings)) {
+  CalibrationSettings local_settings;
+  const CalibrationSettings* active = prepared;
+  const char* reason = active != nullptr
+                           ? CalibrationFastBlocker(kind, sample)
+                           : CalibrationBlocker(kind, sample, local_settings);
+  if (reason) {
     if (blocker) {
       *blocker = reason;
     }
     return false;
   }
-  const std::int8_t* init_ptr = (kind == CalibrationKind::kEncoderRefine &&
-                                 config_.encoder_correction_enabled != 0)
-                                    ? config_.encoder_correction
-                                    : nullptr;
+  if (active == nullptr) {
+    active = &local_settings;
+  }
+  const std::int16_t* init_ptr = (kind == CalibrationKind::kEncoderRefine &&
+                                  config_.encoder_correction_enabled != 0)
+                                     ? config_.encoder_correction
+                                     : nullptr;
   const float init_scale =
       init_ptr != nullptr ? config_.encoder_correction_scale_turns : 0.0f;
-  if (!calibration_.Start(kind, settings, init_ptr, init_scale, true)) {
+  if (!calibration_.Start(kind, *active, init_ptr, init_scale, true)) {
     return false;
   }
   ResetDrive();
@@ -153,7 +197,7 @@ bool AxisController::StartCalibration(CalibrationKind kind,
   if (UsesServoCalibration(kind)) {
     // 复用预构造伺服模板，避免在轴锁内重算带宽增益；保留外环积分并按标定限流、禁用摩擦与惯量前馈。
     RestoreStartupServo();
-    servo_.ConfigureForCoggingCalibration(settings.cogging_current_limit_a);
+    servo_.ConfigureForCoggingCalibration(active->cogging_current_limit_a);
     servo_config_dirty_ = true;
     servo_.SetMode(ServoMode::kPosition);
     direct_velocity_ = config_.outer_loop_mode == AxisConfig::kOuterLoopCascade;

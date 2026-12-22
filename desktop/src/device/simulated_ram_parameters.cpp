@@ -52,7 +52,8 @@ QJsonObject simulatedRamParameters(bool calibrated) {
                            {"can_fd", 1},
                            {"adc_min_counts", 1},
                            {"adc_max_counts", 4094},
-                           {"friction_blend_turns_s", .01}};
+                           {"friction_blend_turns_s", .01},
+                           {"viscous_nm_s_per_turn", 0}};
   for (auto it = values.begin(); it != values.end(); ++it) {
     result[it.key()] = it.value();
   }

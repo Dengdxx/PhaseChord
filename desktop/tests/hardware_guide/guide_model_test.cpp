@@ -262,6 +262,47 @@ void SavedConfigurationChecks() {
   v5["parameters"] = v5Params;
   Require(!guide::completeConfigurationSnapshot(v5),
           "v5 snapshot missing can_fd rejected");
+
+  // 验证 v5 仍按 int8 限制 encoder_correction，拒绝 128。
+  v5Board.insert("can_fd", 1);
+  v5Params["board"] = v5Board;
+  v5["parameters"] = v5Params;
+  auto v5Tables = v5["tables"].toObject();
+  auto v5Enc = v5Tables["encoder_correction"].toArray();
+  v5Enc[0] = 128;
+  v5Tables["encoder_correction"] = v5Enc;
+  v5["tables"] = v5Tables;
+  Require(!guide::completeConfigurationSnapshot(v5),
+          "v5 snapshot rejects int16 encoder_correction entry 128");
+
+  // 验证 v8（73 标量）允许 int16 范围 ±32767，拒绝 32768。
+  auto v8 = snap;
+  v8["config_version"] = 8;
+  auto v8Params = v8["parameters"].toObject();
+  auto v8Board = v8Params["board"].toObject();
+  v8Board.insert("can_fd", 1);
+  v8Params["board"] = v8Board;
+  auto v8Assembly = v8Params["assembly"].toObject();
+  v8Assembly.insert("position_filter_hz", 0.0);
+  v8Assembly.insert("trajectory_decel_turns_s2", 0.0);
+  v8Assembly.insert("viscous_nm_s_per_turn", 0.0);
+  v8Params["assembly"] = v8Assembly;
+  v8["parameters"] = v8Params;
+  auto v8Tables = v8["tables"].toObject();
+  auto v8Enc = v8Tables["encoder_correction"].toArray();
+  v8Enc[0] = 32767;
+  v8Enc[1] = -32767;
+  v8Tables["encoder_correction"] = v8Enc;
+  v8["tables"] = v8Tables;
+  Require(guide::completeConfigurationSnapshot(v8),
+          "complete v8 snapshot with int16 encoder_correction accepted");
+  Require(guide::configurationParameters(v8).size() == 73,
+          "flattened v8 parameters count matches");
+  v8Enc[0] = 32768;
+  v8Tables["encoder_correction"] = v8Enc;
+  v8["tables"] = v8Tables;
+  Require(!guide::completeConfigurationSnapshot(v8),
+          "v8 snapshot rejects out-of-range encoder_correction entry 32768");
 }
 }  // namespace
 

@@ -54,7 +54,9 @@ struct ServoConfig {
   float inertia_kg_m2 = 0.0f;  // 折算到电机轴的惯量，kg·m²。
   float friction_positive_nm = 0.0f;  // 正转方向摩擦前馈幅值，N·m。
   float friction_negative_nm = 0.0f;  // 反转方向摩擦前馈幅值，N·m。
-  float friction_blend_turns_s = 0.01f;  // 摩擦前馈达到全幅时的机械速度绝对值，turn/s；须为正。
+  float friction_blend_turns_s =
+      0.01f;  // 代数平滑过渡特征速度（约达 70.7% 幅值），turn/s；须为正。
+  float viscous_nm_s_per_turn = 0.0f;  // 粘性阻尼前馈系数，N·m·s/turn。
   bool use_cascade = false;          // true 时位置 P 的速度目标送入速度 PI。
   float cascade_position_kp = 0.0f;  // 位置比例增益，1/s。
   float velocity_kp = 0.0f;          // 速度比例增益，N·m / (turn / s)。
@@ -175,6 +177,7 @@ class Servo {
     config_.max_current_a = max_current_a;
     config_.friction_positive_nm = 0.0f;
     config_.friction_negative_nm = 0.0f;
+    config_.viscous_nm_s_per_turn = 0.0f;
     config_.inertia_kg_m2 = 0.0f;
     min_iq_a_ = -max_current_a;
     max_iq_a_ = max_current_a;

@@ -228,6 +228,7 @@ QJsonObject IdentifyResult::toJson() const {
       {u"suggested_velocity_ki"_s, suggested_velocity_ki},
       {u"suggested_torque_limit_nm"_s, suggested_torque_limit_nm},
       {u"suggested_velocity_limit_turns_s"_s, suggested_velocity_limit_turns_s},
+      {u"suggested_friction_blend_turns_s"_s, suggested_friction_blend_turns_s},
       {u"error"_s, error}};
 }
 
@@ -696,6 +697,11 @@ IdentifyResult fitElectromechanical(const QList<MechanicsSample>& samples,
   const double ilim = current_limit_a > 0.0 ? current_limit_a : 1.0;
   out.suggested_torque_limit_nm = std::max(0.05, 0.8 * kt * ilim);
   out.suggested_velocity_limit_turns_s = 20.0;
+  const double mean_coulomb = 0.5 * (friction[0] + friction[1]);
+  out.suggested_friction_blend_turns_s =
+      (kp > 0.0 && mean_coulomb > 0.0)
+          ? std::clamp(2.0 * mean_coulomb / kp, 0.05, 1.0)
+          : 0.10;
   out.ok = true;
   return out;
 }
@@ -1071,6 +1077,20 @@ IdentifyResult runElectromechanicalIdentification(
                             bench::decimal(out.friction_negative_nm)));
       CallChecked(port, u"set inertia_kg_m2 %1"_s.arg(
                             bench::decimal(out.inertia_kg_m2)));
+      CallChecked(port, u"set viscous_nm_s_per_turn %1"_s.arg(bench::decimal(
+                            std::clamp(out.viscous_nm_s_per_turn, 0.0, 10.0))));
+      const double effective_kp =
+          apply_loop_init
+              ? out.suggested_velocity_kp
+              : ReadParamOrDefault(port, params, u"velocity_kp"_s, 0.0);
+      const double mean_coulomb =
+          0.5 * (out.friction_positive_nm + out.friction_negative_nm);
+      const double blend =
+          (effective_kp > 0.0 && mean_coulomb > 0.0)
+              ? std::clamp(2.0 * mean_coulomb / effective_kp, 0.05, 1.0)
+              : out.suggested_friction_blend_turns_s;
+      CallChecked(
+          port, u"set friction_blend_turns_s %1"_s.arg(bench::decimal(blend)));
       if (apply_loop_init) {
         CallChecked(port, u"set velocity_kp %1"_s.arg(
                               bench::decimal(out.suggested_velocity_kp)));

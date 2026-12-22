@@ -74,7 +74,7 @@ bool PositionEstimator::configure(const PositionEstimatorConfig& config) {
     seconds_per_tick_ = 1.0f / static_cast<float>(config.tick_hz);
     pll_kp_ = 2.0f * natural_frequency;
     pll_ki_ = ki;
-    correction_per_entry_turns_ = config.correction_scale_turns / 127.0f;
+    correction_per_entry_turns_ = config.correction_scale_turns / 32767.0f;
     // 零偏先按 2π 取模再换算为 turn，避免大角度参与后续乘加；负零偏保持负号。
     electrical_offset_turns_ = std::fmod(config.electrical_offset_rad, two_pi) / two_pi;
     return true;

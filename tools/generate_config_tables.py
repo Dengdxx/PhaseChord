@@ -261,7 +261,23 @@ def validate_schema(schema):
 
 
 def format_wrapped_items(items, indent="    ", width=80):
-  """按 80 列上限打包短初始化项，与 clang-format Google 风格一致。"""
+  """按 80 列上限打包短初始化项；多行时等分列数以匹配 clang-format Google 风格。"""
+  if not items:
+    return []
+  single = indent + " ".join(items)
+  if len(single) <= width:
+    return [single]
+  max_len = max(len(item) for item in items)
+  max_cols = (width - len(indent) + 1) // (max_len + 1)
+  if max_cols > 1:
+    rows = (len(items) + max_cols - 1) // max_cols
+    cols = (len(items) + rows - 1) // rows
+    lines = [
+        indent + " ".join(items[i : i + cols])
+        for i in range(0, len(items), cols)
+    ]
+    if all(len(line) <= width for line in lines):
+      return lines
   wrapped = []
   current = indent
   for item in items:
@@ -296,8 +312,11 @@ def render_firmware_schema(schema):
       f"inline constexpr std::size_t kTableSize = {schema['table_size']};",
       f"inline constexpr std::size_t kHeaderBytes = {schema['header_bytes']};",
       f"inline constexpr std::size_t kFieldCount = {len(fields)};",
+      "inline constexpr std::size_t VersionTableBytes(std::uint32_t version) {",
+      "  return (version >= 8u ? 4u : 3u) * kTableSize;",
+      "}",
       "inline constexpr std::size_t kRecordSize =",
-      "    kHeaderBytes + 4 * kFieldCount + 3 * kTableSize;",
+      "    kHeaderBytes + 4 * kFieldCount + VersionTableBytes(kVersion);",
       f"inline constexpr float kNominalCurrentGain = {NOMINAL_CURRENT_GAIN_EXPR_CPP};",
       "",
       "struct VersionPrefix {",
@@ -497,6 +516,10 @@ def render_cli_schema(schema):
       "    }",
       "  }",
       "  return 0;",
+      "}",
+      "",
+      "inline constexpr int VersionTableBytes(std::uint32_t version) {",
+      "  return (version >= 8u ? 4 : 3) * kTableSize;",
       "}",
       "",
       "struct Field {",

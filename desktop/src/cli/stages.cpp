@@ -92,7 +92,7 @@ const QStringList positionKeys =
         "trajectory_decel_turns_s2 position_filter_hz inertia_kg_m2 "
         "friction_positive_nm "
         "friction_negative_nm "
-        "friction_blend_turns_s following_position_turns "
+        "friction_blend_turns_s viscous_nm_s_per_turn following_position_turns "
         "following_velocity_turns_s following_timeout_ms")
         .split(' ');
 // 各类标定完成后从固件读回的结果键；顺序有意义：r/l 用首个键判断结果为正，
@@ -657,7 +657,8 @@ void calibrate(Experiment& b, QString kind, double timeout) {
     b.check(label + "_positive", value(result, calibrations[kind].first()) > 0, result);
   }
   // 从 cfg snapshot 导出 256 个表节点：mechanical_turn 是索引对应的机械圈位置；
-  // decoded 按固件量化口径还原：int8 编码器表为 value·scale/127，int16 齿槽表为 /32767。
+  // decoded 按固件量化口径还原：v2–v7 int8 编码器表为 /127，v8 及齿槽表为
+  // /32767。
   if (kind == "encoder" || kind == "encoder_refine" || kind == "cogging") {
     const auto snap = readConfigurationTables(b.port);
     const bool isEncoder = kind == "encoder" || kind == "encoder_refine";
@@ -672,7 +673,9 @@ void calibrate(Experiment& b, QString kind, double timeout) {
                              .toObject()
                              .value(scaleKey)
                              .toDouble();
-    const double fullScale = isEncoder ? 127.0 : 32767.0;
+    const int ver = snap["config_version"].toInt();
+    const double fullScale =
+        (isEncoder && ver > 0 && ver < 8) ? 127.0 : 32767.0;
     for (int i = 0; i < values.size(); ++i) {
       const double raw = values[i].toDouble();
       b.tableRows << Row{{"table", kind},

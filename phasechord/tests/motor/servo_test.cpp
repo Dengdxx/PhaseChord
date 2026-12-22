@@ -314,15 +314,43 @@ void TestPositionFeedforwardAndDirectionalLimits() {
   Servo servo(config);
   servo.SetMode(ServoMode::kPosition);
   auto input = CurrentInput(24.0f);
+  const auto smooth_blend = [](float v, float blend) {
+    const float u = v / blend;
+    return u / std::sqrt(u * u + 1.0f);
+  };
   servo.StepOuter({0.0f, 0.0f, 1.0f, 0.1f, 2.0f});
-  Near(servo.StepCurrent(input).iq_target_a, (0.1f + 0.15f + 0.4f * 3.141592654f) / 0.5f,
+  Near(servo.StepCurrent(input).iq_target_a,
+       (0.1f + smooth_blend(1.0f, 0.02f) * 0.15f + 0.4f * 3.141592654f) / 0.5f,
        "inertia uses mechanical radians and sums with friction and external torque");
   servo.StepOuter({0.0f, 0.0f, -0.01f, 0.0f});
-  Near(servo.StepCurrent(input).iq_target_a, -0.3f, "negative friction blends through zero");
+  Near(servo.StepCurrent(input).iq_target_a,
+       smooth_blend(-0.01f, 0.02f) * 0.3f / 0.5f,
+       "negative friction blends smoothly through zero");
   servo.StepOuter({0.0f, 0.0f, 0.01f, 0.0f});
-  Near(servo.StepCurrent(input).iq_target_a, 0.15f, "positive friction blends through zero");
+  Near(servo.StepCurrent(input).iq_target_a,
+       smooth_blend(0.01f, 0.02f) * 0.15f / 0.5f,
+       "positive friction blends smoothly through zero");
   servo.StepOuter({0.0f, 0.0f, 0.0f, 0.0f});
   Near(servo.StepCurrent(input).iq_target_a, 0.0f, "no friction feedforward at rest");
+
+  // 粘性阻尼前馈独立累加，且 ConfigureForCoggingCalibration 须将其清零。
+  {
+    ServoConfig visc_cfg = config;
+    visc_cfg.friction_positive_nm = 0.0f;
+    visc_cfg.friction_negative_nm = 0.0f;
+    visc_cfg.inertia_kg_m2 = 0.0f;
+    visc_cfg.viscous_nm_s_per_turn = 0.05f;
+    Servo visc_servo(visc_cfg);
+    visc_servo.SetMode(ServoMode::kPosition);
+    visc_servo.StepOuter({0.0f, 0.0f, 4.0f, 0.0f});
+    Near(visc_servo.StepCurrent(input).iq_target_a, (0.05f * 4.0f) / 0.5f,
+         "viscous damping feedforward scales linearly with desired velocity");
+    visc_servo.ConfigureForCoggingCalibration(2.0f);
+    visc_servo.SetMode(ServoMode::kPosition);
+    visc_servo.StepOuter({0.0f, 0.0f, 4.0f, 0.0f});
+    Near(visc_servo.StepCurrent(input).iq_target_a, 0.0f,
+         "cogging calibration clears viscous damping feedforward");
+  }
 
   servo.SetCurrentLimits(-0.5f, 0.0f);
   input.cogging_iq_a = 0.2f;
@@ -897,7 +925,10 @@ void TestFeedforwardDisableOnReferenceCurve() {
     Check(servo.StepOuter(pos_ff), "cascade position curve with feedforward");
     Near(servo.outer_velocity_target_turns_s(), 2.0f,
          "position curve feedforward adds desired velocity");
-    const float expected_torque = 2.0f + 0.2f + 0.01f * 6.2831853072f * 5.0f;
+    const float u_ff = 2.0f / 0.1f;
+    const float expected_torque =
+        2.0f + (u_ff / std::sqrt(u_ff * u_ff + 1.0f)) * 0.2f +
+        0.01f * 6.2831853072f * 5.0f;
     Near(servo.StepCurrent(cur).iq_target_a, expected_torque / 0.5f,
          "position curve feedforward adds velocity, friction and inertia");
 

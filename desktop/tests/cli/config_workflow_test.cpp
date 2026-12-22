@@ -110,12 +110,13 @@ void testSchemaParity(const QString& v2HexPath) {
                 static_cast<std::size_t>(raw.size()), decoded),
             "firmware decode config-v2.hex failed");
     require(decoded.pole_pairs == 7 && decoded.can_node_id == 23 &&
-                decoded.encoder_correction[255] == -17 &&
+                decoded.encoder_correction[255] == -4386 &&
                 decoded.cogging[0] == -27000 &&
                 decoded.outer_loop_mode == fw::kOuterLoopCascade &&
                 decoded.velocity_integral_limit_nm == 0.0f &&
                 decoded.can_fd == 1 && decoded.position_filter_hz == 0.0f &&
-                decoded.trajectory_decel_turns_s2 == 0.0f,
+                decoded.trajectory_decel_turns_s2 == 0.0f &&
+                decoded.viscous_nm_s_per_turn == 0.0f,
             "config-v2.hex decoded fields mismatch");
   }
 }
@@ -140,14 +141,15 @@ void test(const QString& exe) {
   for (auto v : params) {
     count += v.toObject().size();
   }
-  require(snap["config_version"] == 7 && count == 72 && snap["motor"] == "M1" &&
+  require(snap["config_version"] == 8 && count == 73 && snap["motor"] == "M1" &&
               snap["tables"]["cogging"][0] == -27000 &&
               params.value("board")["can_fd"] == 1 &&
               params.value("assembly")["outer_loop_mode"] == 1 &&
               params.value("assembly")["velocity_integral_limit_nm"] == 0 &&
               params.value("assembly")["position_filter_hz"] == 0 &&
-              params.value("assembly")["trajectory_decel_turns_s2"] == 0,
-          "v7 backup preserves the default can_fd, cascade and metadata");
+              params.value("assembly")["trajectory_decel_turns_s2"] == 0 &&
+              params.value("assembly")["viscous_nm_s_per_turn"] == 0,
+          "v8 backup preserves defaults and metadata");
   // 替换值同时改动电机、板级、编码器表和齿槽表，后续断言据此区分哪些字段允许被写入。
   auto replacement = snap;
   auto motor = params["motor"].toObject();
@@ -331,14 +333,22 @@ void test(const QString& exe) {
   legacyBoard.remove("can_fd");
   legacyParams["board"] = legacyBoard;
   auto legacyAssembly = legacyParams["assembly"].toObject();
+  auto makeLegacyEnc = [](int idx, int val) {
+    QJsonArray arr;
+    for (int i = 0; i < 256; ++i) arr.append(i == idx ? val : 0);
+    return arr;
+  };
   for (const auto* key :
        {"outer_loop_mode", "cascade_position_kp", "velocity_kp", "velocity_ki",
         "velocity_integral_limit_nm", "position_filter_hz",
-        "trajectory_decel_turns_s2"}) {
+        "trajectory_decel_turns_s2", "viscous_nm_s_per_turn"}) {
     legacyAssembly.remove(key);
   }
   legacyParams["assembly"] = legacyAssembly;
   v2["parameters"] = legacyParams;
+  auto v2Tables = v2["tables"].toObject();
+  v2Tables["encoder_correction"] = makeLegacyEnc(255, -17);
+  v2["tables"] = v2Tables;
   v2["config_version"] = 2;
   const auto oldPath = tmp.filePath("legacy.json");
   writeJson(oldPath, v2);
@@ -349,11 +359,13 @@ void test(const QString& exe) {
               board.config.velocity_integral_limit_nm == 0 &&
               board.config.position_filter_hz == 0 &&
               board.config.trajectory_decel_turns_s2 == 0 &&
+              board.config.viscous_nm_s_per_turn == 0 &&
               board.config.cascade_position_kp == 0 &&
               board.config.can_fd == 1 &&
-              board.config.encoder_correction[255] == -17 &&
+              board.config.encoder_correction[255] == -4386 &&
               std::abs(board.config.position_kp - .9f) < 1e-7f,
-          "v2 upload defaults to cascade and preserves legacy data");
+          "v2 upload defaults to cascade, rescales encoder table and preserves "
+          "legacy data");
 
   auto v3 = snap;
   auto v3Params = v3["parameters"].toObject();
@@ -368,8 +380,10 @@ void test(const QString& exe) {
   v3Assembly.remove("velocity_integral_limit_nm");
   v3Assembly.remove("position_filter_hz");
   v3Assembly.remove("trajectory_decel_turns_s2");
+  v3Assembly.remove("viscous_nm_s_per_turn");
   v3Params["assembly"] = v3Assembly;
   v3["parameters"] = v3Params;
+  v3["tables"] = v2Tables;
   v3["config_version"] = 3;
   const auto v3Path = tmp.filePath("legacy-v3.json");
   writeJson(v3Path, v3);
@@ -382,7 +396,8 @@ void test(const QString& exe) {
           std::abs(board.config.velocity_ki - .12f) < 1e-7f &&
           board.config.velocity_integral_limit_nm == 0 &&
           board.config.can_fd == 1 && board.config.position_filter_hz == 0 &&
-          board.config.trajectory_decel_turns_s2 == 0,
+          board.config.trajectory_decel_turns_s2 == 0 &&
+          board.config.viscous_nm_s_per_turn == 0,
       "v3 upload preserves existing cascade fields and zeroes new limits");
 
   board.config.can_fd = 0;
@@ -397,8 +412,10 @@ void test(const QString& exe) {
   v4Assembly["velocity_integral_limit_nm"] = .35;
   v4Assembly.remove("position_filter_hz");
   v4Assembly.remove("trajectory_decel_turns_s2");
+  v4Assembly.remove("viscous_nm_s_per_turn");
   v4Params["assembly"] = v4Assembly;
   v4["parameters"] = v4Params;
+  v4["tables"] = v2Tables;
   v4["config_version"] = 4;
   const auto v4Path = tmp.filePath("legacy-v4.json");
   writeJson(v4Path, v4);
@@ -408,7 +425,8 @@ void test(const QString& exe) {
       runConfig(upgradeV4, board) == 0 &&
           std::abs(board.config.velocity_integral_limit_nm - .35f) < 1e-7f &&
           board.config.can_fd == 1 && board.config.position_filter_hz == 0 &&
-          board.config.trajectory_decel_turns_s2 == 0,
+          board.config.trajectory_decel_turns_s2 == 0 &&
+          board.config.viscous_nm_s_per_turn == 0,
       "v4 upload preserves v4 fields and zeroes newer fields");
 
   board.config.position_filter_hz = 12.0f;
@@ -421,8 +439,10 @@ void test(const QString& exe) {
   auto v5Assembly = v5Params["assembly"].toObject();
   v5Assembly.remove("position_filter_hz");
   v5Assembly.remove("trajectory_decel_turns_s2");
+  v5Assembly.remove("viscous_nm_s_per_turn");
   v5Params["assembly"] = v5Assembly;
   v5["parameters"] = v5Params;
+  v5["tables"] = v2Tables;
   v5["config_version"] = 5;
   const auto v5Path = tmp.filePath("legacy-v5.json");
   writeJson(v5Path, v5);
@@ -430,7 +450,8 @@ void test(const QString& exe) {
       "config", "restore", {v5Path}, {{"port", "test"}, {"apply", ""}}};
   require(runConfig(upgradeV5, board) == 0 && board.config.can_fd == 0 &&
               board.config.position_filter_hz == 0 &&
-              board.config.trajectory_decel_turns_s2 == 0,
+              board.config.trajectory_decel_turns_s2 == 0 &&
+              board.config.viscous_nm_s_per_turn == 0,
           "v5 upload preserves can_fd and zeroes filter and decel");
 
   board.config.trajectory_decel_turns_s2 = 24.0f;
@@ -442,8 +463,10 @@ void test(const QString& exe) {
   auto v6Assembly = v6Params["assembly"].toObject();
   v6Assembly["position_filter_hz"] = 12;
   v6Assembly.remove("trajectory_decel_turns_s2");
+  v6Assembly.remove("viscous_nm_s_per_turn");
   v6Params["assembly"] = v6Assembly;
   v6["parameters"] = v6Params;
+  v6["tables"] = v2Tables;
   v6["config_version"] = 6;
   const auto v6Path = tmp.filePath("legacy-v6.json");
   writeJson(v6Path, v6);
@@ -451,8 +474,35 @@ void test(const QString& exe) {
       "config", "restore", {v6Path}, {{"port", "test"}, {"apply", ""}}};
   require(runConfig(upgradeV6, board) == 0 && board.config.can_fd == 0 &&
               std::abs(board.config.position_filter_hz - 12.0f) < 1e-6f &&
-              board.config.trajectory_decel_turns_s2 == 0,
+              board.config.trajectory_decel_turns_s2 == 0 &&
+              board.config.viscous_nm_s_per_turn == 0,
           "v6 upload preserves can_fd/position_filter_hz and zeroes decel");
+
+  board.config.viscous_nm_s_per_turn = 0.005f;
+  auto v7 = snap;
+  auto v7Params = v7["parameters"].toObject();
+  auto v7Board = v7Params["board"].toObject();
+  v7Board["can_fd"] = 0;
+  v7Params["board"] = v7Board;
+  auto v7Assembly = v7Params["assembly"].toObject();
+  v7Assembly["position_filter_hz"] = 12;
+  v7Assembly["trajectory_decel_turns_s2"] = 24;
+  v7Assembly.remove("viscous_nm_s_per_turn");
+  v7Params["assembly"] = v7Assembly;
+  v7["parameters"] = v7Params;
+  v7["tables"] = v2Tables;
+  v7["config_version"] = 7;
+  const auto v7Path = tmp.filePath("legacy-v7.json");
+  writeJson(v7Path, v7);
+  Arguments upgradeV7{
+      "config", "restore", {v7Path}, {{"port", "test"}, {"apply", ""}}};
+  require(
+      runConfig(upgradeV7, board) == 0 && board.config.can_fd == 0 &&
+          std::abs(board.config.position_filter_hz - 12.0f) < 1e-6f &&
+          std::abs(board.config.trajectory_decel_turns_s2 - 24.0f) < 1e-6f &&
+          board.config.viscous_nm_s_per_turn == 0 &&
+          board.config.encoder_correction[255] == -4386,
+      "v7 upload rescales encoder table and zeroes viscous damping");
   for (bool latestFirst : {false, true}) {
     cli.start(exe, {"--cli", "config", "diff", latestFirst ? path : oldPath,
                     latestFirst ? oldPath : path});

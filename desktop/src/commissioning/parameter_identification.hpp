@@ -66,6 +66,7 @@ struct IdentifyResult {
   double suggested_velocity_ki = 0.0;
   double suggested_torque_limit_nm = 0.0;
   double suggested_velocity_limit_turns_s = 20.0;
+  double suggested_friction_blend_turns_s = 0.1;
   QString error;
 
   /** 转为适合写入 result.json 与界面的摘要对象。 */

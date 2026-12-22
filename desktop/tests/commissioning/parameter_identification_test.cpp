@@ -451,6 +451,15 @@ void TestElectromechanicalFitRealistic() {
   Require(res.viscous_nm_s_per_turn >= 1.3e-5 &&
               res.viscous_nm_s_per_turn <= 3.9e-5,
           "realistic viscous damping out of [1.3e-5, 3.9e-5]");
+  const double mean_coulomb =
+      0.5 * (res.friction_positive_nm + res.friction_negative_nm);
+  const double expected_blend =
+      std::clamp(2.0 * mean_coulomb / res.suggested_velocity_kp, 0.05, 1.0);
+  Require(Near(res.suggested_friction_blend_turns_s, expected_blend, 1e-9),
+          "suggested_friction_blend_turns_s mismatch");
+  Require(Near(res.toJson()[u"suggested_friction_blend_turns_s"_s].toDouble(),
+               expected_blend, 1e-9),
+          "toJson missing suggested_friction_blend_turns_s");
 }
 
 void TestOnlineIsolationAndRestore() {

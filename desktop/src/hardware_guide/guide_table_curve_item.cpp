@@ -34,6 +34,14 @@ void GpuTableCurveItem::setScale(double scale) {
   update();
 }
 
+void GpuTableCurveItem::setFullScale(double full_scale) {
+  if (full_scale_ == full_scale) return;
+  full_scale_ = full_scale;
+  emit curveChanged();
+  emit hoverChanged();
+  update();
+}
+
 void GpuTableCurveItem::setEncoder(bool encoder) {
   if (encoder_ == encoder) return;
   encoder_ = encoder;
@@ -72,7 +80,7 @@ void GpuTableCurveItem::setCanvasColor(const QColor& color) {
 
 QString GpuTableCurveItem::hoverReadout() const {
   if (nodes_.size() == 256 && hover_index_ >= 0 && hover_index_ < 256) {
-    const double denom = encoder_ ? 127.0 : 32767.0;
+    const double denom = full_scale_ > 0.0 ? full_scale_ : 32767.0;
     const double deg = hover_index_ * 360.0 / 256.0;
     const double val = scale_ * nodes_[hover_index_].toInt() / denom;
     return u"θ = %1° (#%2) · %3%4 %5"_s.arg(deg, 0, 'f', 1)
@@ -137,7 +145,7 @@ QSGNode* GpuTableCurveItem::updatePaintNode(QSGNode* oldNode,
   }
 
   if (nodes_.size() == 256) {
-    const double denom = encoder_ ? 127.0 : 32767.0;
+    const double denom = full_scale_ > 0.0 ? full_scale_ : 32767.0;
     QVector<QPointF> pts;
     pts.reserve(257);
     for (int i = 0; i <= 256; ++i) {

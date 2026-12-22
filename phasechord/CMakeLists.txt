@@ -63,7 +63,7 @@ set_source_files_properties(src/motor/axis_controller.cpp
     TARGET_DIRECTORY phasechord_axis PROPERTIES COMPILE_OPTIONS "${fast_loop_optimization}")
 set_source_files_properties(src/motor/position_estimator.cpp
     TARGET_DIRECTORY phasechord_control PROPERTIES COMPILE_OPTIONS "${fast_loop_optimization}")
-set_source_files_properties(src/motor/servo.cpp src/motor/calibration.cpp
+set_source_files_properties(src/motor/servo.cpp
     TARGET_DIRECTORY phasechord_control PROPERTIES
     COMPILE_OPTIONS "$<$<AND:$<CONFIG:Release>,$<CXX_COMPILER_ID:Clang>>:-O2>")
 

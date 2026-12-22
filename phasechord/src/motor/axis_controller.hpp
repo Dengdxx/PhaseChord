@@ -149,6 +149,8 @@ struct AxisRequest {
   // Configure 已保证时限为 1..10000 ms；阻抗仅接受合法五字段帧续期。
   bool remote = false;
   CalibrationKind calibration = CalibrationKind::kNone;  // kCalibrate 的目标校准。
+  // 可选的锁外预计算校准参数指针；非空时跳过锁内除法构建。
+  const CalibrationSettings* prepared_calibration = nullptr;
   // 仅 kImpedanceTarget 读取，完整五字段一次生效。
   ImpedanceTarget impedance{};
   // kReferenceCurve 与 kReferenceFeedforward 使用。
@@ -274,6 +276,10 @@ class AxisController {
    */
   const char* ToneMelodyBlocker(const ToneMelody& melody, float volts) const;
 #endif
+  // 在控制锁外基于当前配置与 PWM 周期预计算标定参数并做参数校验；
+  // 通过时写入 settings 并返回 nullptr，失败时返回首个静态原因字符串。
+  const char* PrepareCalibration(CalibrationKind kind, float pwm_dt,
+                                 CalibrationSettings& settings) const;
   // 推进一拍控制。固件在 ADC ISR 中用本拍快照调用；sincos 须为有效的函数指针。
   // 调用方须执行返回的板层动作。控制失败时锁存故障并返回关桥动作；板层开桥或提交失败时，
   // 调用方须调用 Trip 并立即关桥。需要推进外环时，提交成功后再调用
@@ -396,10 +402,13 @@ class AxisController {
   bool StartAudio(const AxisRequest& request, const G431_Snapshot& sample,
                   const char** blocker);
 #endif
+  const char* CalibrationFastBlocker(CalibrationKind kind,
+                                     const G431_Snapshot& sample) const;
   const char* CalibrationBlocker(CalibrationKind kind,
                                  const G431_Snapshot& sample,
                                  CalibrationSettings& settings) const;
   bool StartCalibration(CalibrationKind kind, const G431_Snapshot& sample,
+                        const CalibrationSettings* prepared,
                         const char** blocker);
   bool ApplyReferenceCurve(const AxisRequest& request,
                            const ReferenceCurveGenerator::Prepared& prepared,
@@ -543,9 +552,8 @@ class AxisController {
        calibration_output_off_ = false, servo_config_dirty_ = false;
   AxisConfig config_{};
   Calibration calibration_{};
-  CoggingTable cogging_{};
   float cogging_amps_per_count_ =
-      0.0f;  // 配置时计算；运行中保持与 cogging_ 同步。
+      0.0f;  // 配置时计算；直接索引 config_.cogging 避免额外 512 B 副本。
   // 暂停重配时构造完整的禁用态，启动临界区只复制，避免重新校验配置挤占采集窗口。
   Servo startup_servo_{ServoConfig{}};
   ImpedanceTarget impedance_target_{};

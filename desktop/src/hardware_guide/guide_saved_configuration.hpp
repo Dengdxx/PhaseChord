@@ -7,7 +7,7 @@
 #include <QStringList>
 
 namespace guide {
-/** 检查 v2 或 v3 解码快照的标量字段、两张各 256 点表和板卡 UID。 */
+/** 检查 v2–v8 解码快照的标量字段、两张各 256 点表和板卡 UID。 */
 bool completeConfigurationSnapshot(const QJsonObject& snapshot);
 /** 将已检查完整性的三个标量组展平，供本连接 get 读回交叉核对。 */
 QJsonObject configurationParameters(const QJsonObject& snapshot);

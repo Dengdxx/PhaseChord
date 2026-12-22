@@ -21,9 +21,10 @@ struct PositionEstimatorConfig {
     std::uint16_t pole_pairs = 0;  // 极对数；0 时机械位置仍有效，但 predict() 不产生电角度。
     float electrical_offset_rad = 0.0f;  // 电角度零偏 rad；装载时对 2π 取模。
 
-    // 校正表的 i / correction_size 节点位于应用 direction 后、校正前的单圈坐标。
-    // 表项乘以 correction_scale_turns / 127 后加到观测上；调用方须保证校正后节点跨零仍递增。
-    std::array<std::int8_t, correction_size> correction_table{};
+    // 校正表的 i / correction_size 节点位于应用 direction
+    // 后、校正前的单圈坐标。 表项乘以 correction_scale_turns / 32767
+    // 后加到观测上；调用方须保证校正后节点跨零仍递增。
+    std::array<std::int16_t, correction_size> correction_table{};
     float correction_scale_turns = 0.0f;  // 校正满幅，turn；有效范围 [0, 0.5]。
 };
 

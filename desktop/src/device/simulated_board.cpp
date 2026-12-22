@@ -115,6 +115,8 @@ void SimulatedBoard::applyAction(const QString& task,
     parameters_["torque_constant_nm_per_a"] = .0362;
     parameters_["friction_positive_nm"] = .00063;
     parameters_["friction_negative_nm"] = .00061;
+    parameters_["viscous_nm_s_per_turn"] = .000024;
+    parameters_["friction_blend_turns_s"] = .124;
     parameters_["inertia_kg_m2"] = .0000184;
     if (task == "cal.identify") {
       parameters_["velocity_kp"] = .005;
@@ -153,12 +155,17 @@ void SimulatedBoard::applyAction(const QString& task,
       QJsonArray nodes;
       for (int i = 0; i < 256; ++i) {
         const double angle = 2 * std::acos(-1.0) * i / 256;
-        const double value = encoder
-                                 ? 127 * (.82 * std::sin(2 * angle - .5) +
-                                          .12 * std::sin(angle + .8) +
-                                          .06 * std::sin(4 * angle + .2))
-                                 : 32767 * (.78 * std::sin(7 * angle) +
-                                            .22 * std::sin(14 * angle + .5));
+        const double base_encoder = .82 * std::sin(2 * angle - .5) +
+                                    .12 * std::sin(angle + .8) +
+                                    .06 * std::sin(4 * angle + .2);
+        const double refined_encoder =
+            refine ? (base_encoder + .08 * std::sin(8 * angle) +
+                      .04 * std::cos(6 * angle))
+                   : base_encoder;
+        const double value =
+            encoder ? std::clamp(32767.0 * refined_encoder, -32767.0, 32767.0)
+                    : 32767 * (.78 * std::sin(7 * angle) +
+                               .22 * std::sin(14 * angle + .5));
         nodes.append(int(std::round(value)));
       }
       tables_[encoder ? "encoder_correction" : "cogging"] = nodes;

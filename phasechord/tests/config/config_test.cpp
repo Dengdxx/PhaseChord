@@ -23,12 +23,18 @@ constexpr std::size_t kMarkerOffset = kPageSize - 8;
 constexpr std::size_t kHeaderBytes = 20;
 constexpr std::size_t kV1Scalars = 44, kV2Scalars = 64, kV3Scalars = 68,
                       kV4Scalars = 69, kV5Scalars = 70, kV6Scalars = 71,
-                      kV7Scalars = 72;
-// 两张校正表按每格 1 字节编码器和 2 字节齿槽共 3 * kTableSize 字节。
+                      kV7Scalars = 72, kV8Scalars = 73;
+// v8 起两张校正表均为每格 2 字节（int16）共 4 * kTableSize 字节。
 constexpr std::size_t kPayloadBytes =
-    kV7Scalars * 4 + 3 * AxisConfig::kTableSize;
-constexpr std::size_t kEncoderOffset = kHeaderBytes + kV7Scalars * 4;
-constexpr std::size_t kCoggingOffset = kEncoderOffset + AxisConfig::kTableSize;
+    kV8Scalars * 4 + 4 * AxisConfig::kTableSize;
+constexpr std::size_t kEncoderOffset = kHeaderBytes + kV8Scalars * 4;
+constexpr std::size_t kCoggingOffset =
+    kEncoderOffset + 2 * AxisConfig::kTableSize;
+constexpr std::int16_t ScaleLegacyEnc(int v) {
+  const int scaled =
+      v >= 0 ? (v * 32767 + 63) / 127 : -((-v * 32767 + 63) / 127);
+  return static_cast<std::int16_t>(std::clamp(scaled, -32767, 32767));
+}
 using Page = std::array<std::uint8_t, kPageSize>;
 
 // 模拟双页 Flash：擦除置 0xff、按双字编程、禁止重复编程，并可注入指定操作失败。
@@ -283,13 +289,14 @@ void TestLayoutAndRoundTrip() {
   config.can_fd = 0;
   config.position_filter_hz = 12.5f;
   config.trajectory_decel_turns_s2 = 24.0f;
-  config.encoder_correction[0] = -128;
-  config.encoder_correction[255] = 127;
+  config.viscous_nm_s_per_turn = 0.002f;
+  config.encoder_correction[0] = -32768;
+  config.encoder_correction[255] = 32767;
   config.cogging[0] = -32768;
   config.cogging[255] = 32767;
   assert(phasechord::ConfigSave(flash.io(), config));
   const Page& raw = flash.pages[0];
-  // v7 记录在标量区末尾追加位置输入滤波带宽与独立减速度，再接两张表。
+  // v8 记录在标量区末尾追加粘性阻尼前馈，并升级编码器表为 int16。
   assert(std::memcmp(raw.data(), "KCFG", 4) == 0);
   assert(ReadWord(raw, 4) == phasechord::kConfigVersion &&
          ReadWord(raw, 8) == kPayloadBytes && ReadWord(raw, 12) == 1);
@@ -302,8 +309,11 @@ void TestLayoutAndRoundTrip() {
   assert(ReadWord(raw, kHeaderBytes + 69 * 4) == 0);
   assert(ReadWord(raw, kHeaderBytes + 70 * 4) == 0x41480000u);
   assert(ReadWord(raw, kHeaderBytes + 71 * 4) == 0x41c00000u);
-  // int8/int16 表按小端有符号原样编码，-128 为 0x80、-32768 为 0x8000。
-  assert(raw[kEncoderOffset] == 0x80 && raw[kEncoderOffset + 255] == 0x7f);
+  assert(ReadWord(raw, kHeaderBytes + 72 * 4) == 0x3b03126fu);
+  // 两张 int16 表按小端有符号原样编码，-32768 为 0x8000、32767 为 0x7fff。
+  assert(raw[kEncoderOffset] == 0 && raw[kEncoderOffset + 1] == 0x80);
+  assert(raw[kEncoderOffset + 510] == 0xff &&
+         raw[kEncoderOffset + 511] == 0x7f);
   assert(raw[kCoggingOffset] == 0 && raw[kCoggingOffset + 1] == 0x80);
   assert(raw[kCoggingOffset + 510] == 0xff && raw[kCoggingOffset + 511] == 0x7f);
   assert(std::memcmp(raw.data() + kMarkerOffset, "KCOMMIT!", 8) == 0);
@@ -393,16 +403,22 @@ void TestLegacyUpgrade(std::uint32_t version, std::size_t fields) {
   config.can_fd = 0;
   config.position_filter_hz = 12.0f;
   config.trajectory_decel_turns_s2 = 18.0f;
+  config.viscous_nm_s_per_turn = 0.003f;
   config.encoder_correction[192] = -67;
   config.cogging[255] = 23456;
   assert(phasechord::ConfigSave(flash.io(), config));
   Page& legacy = flash.pages[0];
-  // 重建旧版布局，表始终紧跟当时的标量区。
+  // 重建旧版 v1–v7 布局（int8 编码器表 + int16 齿槽表）。
   constexpr auto tables = 3 * AxisConfig::kTableSize;
   const auto table_offset = kHeaderBytes + 4 * fields;
   const auto record_size = table_offset + tables;
-  std::memmove(legacy.data() + table_offset, legacy.data() + kEncoderOffset,
-               tables);
+  std::uint8_t legacy_enc[AxisConfig::kTableSize]{};
+  legacy_enc[192] = static_cast<std::uint8_t>(static_cast<std::int8_t>(-67));
+  std::uint8_t legacy_cog[2 * AxisConfig::kTableSize]{};
+  std::memcpy(legacy_cog, legacy.data() + kCoggingOffset, sizeof(legacy_cog));
+  std::memcpy(legacy.data() + table_offset, legacy_enc, sizeof(legacy_enc));
+  std::memcpy(legacy.data() + table_offset + AxisConfig::kTableSize, legacy_cog,
+              sizeof(legacy_cog));
   std::fill(legacy.begin() + record_size, legacy.begin() + kMarkerOffset, 0xff);
   WriteWord(legacy, 4, version);
   WriteWord(legacy, 8, record_size - kHeaderBytes);
@@ -415,6 +431,7 @@ void TestLegacyUpgrade(std::uint32_t version, std::size_t fields) {
   assert(loaded.outer_loop_mode == AxisConfig::kOuterLoopCombined &&
          loaded.velocity_integral_limit_nm == .4f && loaded.can_fd == 0);
   assert(phasechord::ConfigDecodeRecord(legacy.data(), record_size, loaded));
+  assert(loaded.viscous_nm_s_per_turn == 0.0f);
   if (version < 3) {
     assert(loaded.outer_loop_mode == AxisConfig::kOuterLoopCascade &&
            loaded.velocity_ki == 0 && loaded.velocity_integral_limit_nm == 0 &&
@@ -426,7 +443,7 @@ void TestLegacyUpgrade(std::uint32_t version, std::size_t fields) {
            loaded.velocity_ki == .08f &&
            loaded.velocity_integral_limit_nm == (version >= 4 ? .4f : 0) &&
            loaded.position_filter_hz == (version >= 6 ? 12.0f : 0) &&
-           loaded.trajectory_decel_turns_s2 == 0);
+           loaded.trajectory_decel_turns_s2 == (version >= 7 ? 18.0f : 0));
   }
   assert(loaded.can_fd == (version >= 5 ? 0u : 1u));
   loaded = config;
@@ -435,7 +452,8 @@ void TestLegacyUpgrade(std::uint32_t version, std::size_t fields) {
   assert(loaded.position_kp == config.position_kp &&
          loaded.position_ki == config.position_ki &&
          loaded.position_kd == config.position_kd);
-  assert(loaded.encoder_correction[192] == -67 && loaded.cogging[255] == 23456);
+  assert(loaded.encoder_correction[192] == ScaleLegacyEnc(-67) &&
+         loaded.cogging[255] == 23456);
   assert(loaded.adc_min_counts == (version == 1 ? 1 : 16) &&
          loaded.adc_max_counts == 4094);
   assert(loaded.resistance_feedforward_enabled == (version == 1 ? 0u : 1u));
@@ -451,7 +469,7 @@ void TestLegacyUpgrade(std::uint32_t version, std::size_t fields) {
            loaded.velocity_ki == .08f &&
            loaded.velocity_integral_limit_nm == (version >= 4 ? .4f : 0) &&
            loaded.position_filter_hz == (version >= 6 ? 12.0f : 0) &&
-           loaded.trajectory_decel_turns_s2 == 0);
+           loaded.trajectory_decel_turns_s2 == (version >= 7 ? 18.0f : 0));
   }
   assert(loaded.can_fd == (version >= 5 ? 0u : 1u));
   const auto original = legacy;
@@ -460,6 +478,7 @@ void TestLegacyUpgrade(std::uint32_t version, std::size_t fields) {
   loaded.can_fd = 0;
   loaded.position_filter_hz = 15.0f;
   loaded.trajectory_decel_turns_s2 = 22.0f;
+  loaded.viscous_nm_s_per_turn = 0.004f;
   flash.operation_count = 0;
   flash.fail_at = 3;
   assert(!phasechord::ConfigSave(flash.io(), loaded));
@@ -468,13 +487,15 @@ void TestLegacyUpgrade(std::uint32_t version, std::size_t fields) {
          loaded.velocity_integral_limit_nm == (version >= 4 ? .4f : 0) &&
          loaded.can_fd == (version >= 5 ? 0u : 1u) &&
          loaded.position_filter_hz == (version >= 6 ? 12.0f : 0) &&
-         loaded.trajectory_decel_turns_s2 == 0);
+         loaded.trajectory_decel_turns_s2 == (version >= 7 ? 18.0f : 0) &&
+         loaded.viscous_nm_s_per_turn == 0.0f);
   flash.fail_at = -1;
   loaded.velocity_kp = .03f;
   loaded.velocity_integral_limit_nm = .2f;
   loaded.can_fd = 0;
   loaded.position_filter_hz = 15.0f;
   loaded.trajectory_decel_turns_s2 = 22.0f;
+  loaded.viscous_nm_s_per_turn = 0.004f;
   assert(phasechord::ConfigSave(flash.io(), loaded));
   assert(flash.pages[0] == original &&
          ReadWord(flash.pages[1], 4) == phasechord::kConfigVersion);
@@ -482,8 +503,10 @@ void TestLegacyUpgrade(std::uint32_t version, std::size_t fields) {
          loaded.velocity_kp == .03f &&
          loaded.velocity_integral_limit_nm == .2f && loaded.can_fd == 0 &&
          loaded.position_filter_hz == 15.0f &&
-         loaded.trajectory_decel_turns_s2 == 22.0f);
-  assert(loaded.encoder_correction[192] == -67 && loaded.cogging[255] == 23456);
+         loaded.trajectory_decel_turns_s2 == 22.0f &&
+         loaded.viscous_nm_s_per_turn == 0.004f);
+  assert(loaded.encoder_correction[192] == ScaleLegacyEnc(-67) &&
+         loaded.cogging[255] == 23456);
 }
 
 void TestSequenceWrap() {
@@ -546,7 +569,7 @@ void TestInterruptedSave() {
 }
 
 void TestSchemaBaseline() {
-  static constexpr const char* kOriginalKeys[72] = {
+  static constexpr const char* kOriginalKeys[73] = {
       "pwm_hz",
       "deadtime_ns",
       "deadline_margin_ns",
@@ -619,8 +642,9 @@ void TestSchemaBaseline() {
       "can_fd",
       "position_filter_hz",
       "trajectory_decel_turns_s2",
+      "viscous_nm_s_per_turn",
   };
-  static_assert(phasechord::config_schema::kFieldCount == 72);
+  static_assert(phasechord::config_schema::kFieldCount == 73);
   assert(phasechord::config_schema::VersionFieldCount(0) == 0);
   assert(phasechord::config_schema::VersionFieldCount(1) == 44);
   assert(phasechord::config_schema::VersionFieldCount(2) == 64);
@@ -629,7 +653,8 @@ void TestSchemaBaseline() {
   assert(phasechord::config_schema::VersionFieldCount(5) == 70);
   assert(phasechord::config_schema::VersionFieldCount(6) == 71);
   assert(phasechord::config_schema::VersionFieldCount(7) == 72);
-  assert(phasechord::config_schema::VersionFieldCount(8) == 0);
+  assert(phasechord::config_schema::VersionFieldCount(8) == 73);
+  assert(phasechord::config_schema::VersionFieldCount(9) == 0);
 
   AxisConfig defaults_cfg;
   for (std::size_t i = 0; i < phasechord::config_schema::kFieldCount; ++i) {
@@ -655,7 +680,7 @@ void TestSchemaBaseline() {
       ptr[b] = static_cast<std::uint8_t>(val >> (8 * b));
     }
   };
-  assert(read_le32(rec_a.data() + 4) == 7u);
+  assert(read_le32(rec_a.data() + 4) == 8u);
   assert(read_le32(rec_a.data() + 8) == kPayloadBytes);
   assert(read_le32(rec_a.data() + 12) == 0u);
   {
@@ -663,8 +688,7 @@ void TestSchemaBaseline() {
     page_a_v4.fill(0xff);
     std::memcpy(page_a_v4.data(), rec_a.data(), kHeaderBytes + 4 * kV4Scalars);
     const std::size_t tables = 3 * AxisConfig::kTableSize;
-    std::memcpy(page_a_v4.data() + kHeaderBytes + 4 * kV4Scalars,
-                rec_a.data() + kEncoderOffset, tables);
+    std::memset(page_a_v4.data() + kHeaderBytes + 4 * kV4Scalars, 0, tables);
     write_le32(page_a_v4.data() + 4, 4u);
     write_le32(page_a_v4.data() + 8,
                static_cast<std::uint32_t>(4 * kV4Scalars + tables));
@@ -672,7 +696,7 @@ void TestSchemaBaseline() {
     assert(ReadWord(page_a_v4, 16) == 0x30da2823u);
   }
 
-  // 冻结基线 B：覆盖 v1/v2/v3/v4 边界字段与 v5/v6/v7 新字段，
+  // 冻结基线 B：覆盖 v1/v2/v3/v4 边界字段与 v5/v6/v7/v8 新字段，
   // 核对旧版线格式字节与冻结 CRC-32 不变。
   AxisConfig baseline_b;
   baseline_b.direction = -1;
@@ -688,8 +712,9 @@ void TestSchemaBaseline() {
   baseline_b.can_fd = 0;
   baseline_b.position_filter_hz = 12.5f;
   baseline_b.trajectory_decel_turns_s2 = 24.0f;
-  baseline_b.encoder_correction[0] = -128;
-  baseline_b.encoder_correction[255] = 127;
+  baseline_b.viscous_nm_s_per_turn = 0.005f;
+  baseline_b.encoder_correction[0] = -32768;
+  baseline_b.encoder_correction[255] = 32767;
   baseline_b.cogging[0] = -32768;
   baseline_b.cogging[255] = 32767;
 
@@ -707,10 +732,19 @@ void TestSchemaBaseline() {
   assert(read_le32(rec_b.data() + kHeaderBytes + 69 * 4) == 0x00000000u);
   assert(read_le32(rec_b.data() + kHeaderBytes + 70 * 4) == 0x41480000u);
   assert(read_le32(rec_b.data() + kHeaderBytes + 71 * 4) == 0x41c00000u);
+  assert(read_le32(rec_b.data() + kHeaderBytes + 72 * 4) == 0x3ba3d70au);
   AxisConfig decoded_b{};
   assert(phasechord::ConfigDecodeRecord(rec_b.data(), rec_b.size(), decoded_b));
   assert(decoded_b.can_fd == 0 && decoded_b.position_filter_hz == 12.5f &&
-         decoded_b.trajectory_decel_turns_s2 == 24.0f);
+         decoded_b.trajectory_decel_turns_s2 == 24.0f &&
+         decoded_b.viscous_nm_s_per_turn == 0.005f);
+
+  // 旧版 v1–v7 的表布局为 int8 编码器表 + int16 齿槽表。
+  std::array<std::uint8_t, 3 * AxisConfig::kTableSize> legacy_b_tables{};
+  legacy_b_tables[0] = 0x80;
+  legacy_b_tables[255] = 0x7f;
+  std::memcpy(legacy_b_tables.data() + AxisConfig::kTableSize,
+              rec_b.data() + kCoggingOffset, 2 * AxisConfig::kTableSize);
 
   struct LegacyCase {
     std::uint32_t version;
@@ -727,9 +761,9 @@ void TestSchemaBaseline() {
     Page page{};
     page.fill(0xff);
     std::memcpy(page.data(), rec_b.data(), kHeaderBytes + 4 * entry.scalars);
-    const std::size_t tables = 3 * AxisConfig::kTableSize;
+    constexpr std::size_t tables = 3 * AxisConfig::kTableSize;
     std::memcpy(page.data() + kHeaderBytes + 4 * entry.scalars,
-                rec_b.data() + kEncoderOffset, tables);
+                legacy_b_tables.data(), tables);
     const std::size_t payload = 4 * entry.scalars + tables;
     write_le32(page.data() + 4, entry.version);
     write_le32(page.data() + 8, static_cast<std::uint32_t>(payload));
@@ -739,8 +773,8 @@ void TestSchemaBaseline() {
     assert(phasechord::ConfigDecodeRecord(page.data(), kHeaderBytes + payload,
                                           decoded));
     assert(decoded.direction == -1 && decoded.can_node_id == 23);
-    assert(decoded.encoder_correction[0] == -128 &&
-           decoded.encoder_correction[255] == 127);
+    assert(decoded.encoder_correction[0] == -32767 &&
+           decoded.encoder_correction[255] == 32767);
     assert(decoded.cogging[0] == -32768 && decoded.cogging[255] == 32767);
     if (entry.version >= 2) {
       assert(decoded.adc_min_counts == 16 &&
@@ -759,15 +793,16 @@ void TestSchemaBaseline() {
              decoded.cascade_position_kp == 0.0f);
     }
     assert(decoded.can_fd == 1 && decoded.position_filter_hz == 0.0f &&
-           decoded.trajectory_decel_turns_s2 == 0.0f);
+           decoded.trajectory_decel_turns_s2 == 0.0f &&
+           decoded.viscous_nm_s_per_turn == 0.0f);
   }
   {
     Page page_v5{};
     page_v5.fill(0xff);
     std::memcpy(page_v5.data(), rec_b.data(), kHeaderBytes + 4 * kV5Scalars);
-    const std::size_t tables = 3 * AxisConfig::kTableSize;
+    constexpr std::size_t tables = 3 * AxisConfig::kTableSize;
     std::memcpy(page_v5.data() + kHeaderBytes + 4 * kV5Scalars,
-                rec_b.data() + kEncoderOffset, tables);
+                legacy_b_tables.data(), tables);
     const std::size_t payload = 4 * kV5Scalars + tables;
     write_le32(page_v5.data() + 4, 5u);
     write_le32(page_v5.data() + 8, static_cast<std::uint32_t>(payload));
@@ -776,15 +811,16 @@ void TestSchemaBaseline() {
     assert(phasechord::ConfigDecodeRecord(page_v5.data(),
                                           kHeaderBytes + payload, decoded));
     assert(decoded.can_fd == 0 && decoded.position_filter_hz == 0.0f &&
-           decoded.trajectory_decel_turns_s2 == 0.0f);
+           decoded.trajectory_decel_turns_s2 == 0.0f &&
+           decoded.viscous_nm_s_per_turn == 0.0f);
   }
   {
     Page page_v6{};
     page_v6.fill(0xff);
     std::memcpy(page_v6.data(), rec_b.data(), kHeaderBytes + 4 * kV6Scalars);
-    const std::size_t tables = 3 * AxisConfig::kTableSize;
+    constexpr std::size_t tables = 3 * AxisConfig::kTableSize;
     std::memcpy(page_v6.data() + kHeaderBytes + 4 * kV6Scalars,
-                rec_b.data() + kEncoderOffset, tables);
+                legacy_b_tables.data(), tables);
     const std::size_t payload = 4 * kV6Scalars + tables;
     write_le32(page_v6.data() + 4, 6u);
     write_le32(page_v6.data() + 8, static_cast<std::uint32_t>(payload));
@@ -793,7 +829,28 @@ void TestSchemaBaseline() {
     assert(phasechord::ConfigDecodeRecord(page_v6.data(),
                                           kHeaderBytes + payload, decoded));
     assert(decoded.can_fd == 0 && decoded.position_filter_hz == 12.5f &&
-           decoded.trajectory_decel_turns_s2 == 0.0f);
+           decoded.trajectory_decel_turns_s2 == 0.0f &&
+           decoded.viscous_nm_s_per_turn == 0.0f);
+  }
+  {
+    Page page_v7{};
+    page_v7.fill(0xff);
+    std::memcpy(page_v7.data(), rec_b.data(), kHeaderBytes + 4 * kV7Scalars);
+    constexpr std::size_t tables = 3 * AxisConfig::kTableSize;
+    std::memcpy(page_v7.data() + kHeaderBytes + 4 * kV7Scalars,
+                legacy_b_tables.data(), tables);
+    const std::size_t payload = 4 * kV7Scalars + tables;
+    write_le32(page_v7.data() + 4, 7u);
+    write_le32(page_v7.data() + 8, static_cast<std::uint32_t>(payload));
+    FixCrc(page_v7);
+    AxisConfig decoded{};
+    assert(phasechord::ConfigDecodeRecord(page_v7.data(),
+                                          kHeaderBytes + payload, decoded));
+    assert(decoded.can_fd == 0 && decoded.position_filter_hz == 12.5f &&
+           decoded.trajectory_decel_turns_s2 == 24.0f &&
+           decoded.viscous_nm_s_per_turn == 0.0f &&
+           decoded.encoder_correction[0] == -32767 &&
+           decoded.encoder_correction[255] == 32767);
   }
 }
 
@@ -810,6 +867,7 @@ int main() {
   TestLegacyUpgrade(4, kV4Scalars);
   TestLegacyUpgrade(5, kV5Scalars);
   TestLegacyUpgrade(6, kV6Scalars);
+  TestLegacyUpgrade(7, kV7Scalars);
   TestSequenceWrap();
   TestInterruptedSave();
 }

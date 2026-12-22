@@ -43,6 +43,9 @@ enum class CalibrationDrive { kOff, kVoltage, kPosition };
 // SettingsBlocker 只检查当前标定类型所需参数的数值和组合约束。
 struct CalibrationSettings {
   float voltage_v = 0.0f;  // αβ 电压幅值上限；L 和固定电压 R 用半幅与全幅，扫转用全幅。
+  // kEncoderCorrection 第二趟低刚度扫转电压，V；零表示单趟，非零须 <
+  // voltage_v。
+  float sweep_low_voltage_v = 0.0f;
   float max_current_a = 0.0f;  // αβ 电流矢量的幅值上限；超限时标定失败。逐相保护由调用方负责。
   float min_current_a = 0.0f;  // R 两档均值之差或 L 测量期间的最小电流摆幅。
   float phase_resistance_ohm = 0.0f;  // L 拟合须使用已知且有效的相电阻。
@@ -64,13 +67,14 @@ struct CalibrationSettings {
   float cogging_fine_s = 12.0f;   // 齿槽精调恒速扫转时长，s。
   float cogging_min_turns =
       1.0f;  // 单向粗精调合计要求的最少有效转动圈数，turns。
-  // 编码器高阶自由滑行精修参数（kEncoderRefine 使用）。
-  float pll_filter_hz = 0.0f;  // 位置估计器 PLL 带宽，用于反演速度传函，Hz。
+  // 编码器非参数 256 点自由滑行精修参数（kEncoderRefine 使用）。
+  float pll_filter_hz = 0.0f;         // 兼容既有就绪检查，Hz。
   float refine_speed_turns_s = 0.0f;  // 滑行起跳机械目标速度，turn/s。
   float refine_ramp_s = 0.35f;        // 单次起转斜坡时长，s。
   float refine_hold_s = 0.25f;        // 起跳前恒速保持时长，s。
   float refine_max_coast_s = 3.0f;    // 单次滑行最长采集时长，s。
-  std::uint8_t refine_repeats = 3;    // 正/反方向各自的滑行重复次数，至少 2。
+  std::int8_t refine_direction = 1;   // 编码器方向，只取 +1 或 -1。
+  std::uint8_t refine_repeats = 4;    // 正/反方向各自的滑行重复次数，至少 2。
   // R/L 滑动均值窗口，取约 1 ms 内的 PWM 采样数。
   unsigned electrical_motion_window_samples = 20;
 };
@@ -109,8 +113,9 @@ struct CalibrationResult {
   float phase_inductance_h = 0.0f;
   std::int8_t direction = 0;  // 原始计数增大方向相对机械正方向，±1。
   float electrical_offset_rad = 0.0f;  // 加到定向后电角度的换相偏置，范围 [-π, π)。
-  std::array<std::int8_t, PositionEstimatorConfig::correction_size> encoder_table{};
-  float encoder_scale_turns = 0.0f;  // 表项 127 对应的机械角修正量，turns。
+  std::array<std::int16_t, PositionEstimatorConfig::correction_size>
+      encoder_table{};
+  float encoder_scale_turns = 0.0f;  // 表项 32767 对应的机械角修正量，turns。
   CoggingTable cogging_table{};
   float cogging_scale_a = 0.0f;  // 表项 32767 对应的 Iq 补偿电流，A。
 };
@@ -150,7 +155,7 @@ static_assert(sizeof(CalibrationMotionDiagnostics) % 4 == 0);
 #if defined(PHASECHORD_RELEASE_FAST_LOOP) && defined(__clang__)
 [[gnu::always_inline]]
 #endif
-inline float CoggingCurrentFromCounts(const CoggingTable& table,
+inline float CoggingCurrentFromCounts(const std::int16_t* table,
                                       float amps_per_count,
                                       float normalized_turns) {
   // 节点位于 i/256，索引截断得到左节点，末节点与首节点跨零相邻。
@@ -160,6 +165,16 @@ inline float CoggingCurrentFromCounts(const CoggingTable& table,
   const float fraction = index - static_cast<float>(left);
   return amps_per_count *
          (table[left] * (1.0f - fraction) + table[right] * fraction);
+}
+
+#if defined(PHASECHORD_RELEASE_FAST_LOOP) && defined(__clang__)
+[[gnu::always_inline]]
+#endif
+inline float CoggingCurrentFromCounts(const CoggingTable& table,
+                                      float amps_per_count,
+                                      float normalized_turns) {
+  return CoggingCurrentFromCounts(table.data(), amps_per_count,
+                                  normalized_turns);
 }
 
 // 按校正后的单圈位置插值齿槽表，返回 Iq 补偿电流（A）。
@@ -177,10 +192,10 @@ class Calibration {
   // 允许轴低负载自由旋转，齿槽标定与编码器高阶精修须已验证换相和闭环且停用齿槽前馈。
   // 运行中拒绝重启并保留原状态，配置无效时进入 kFailed/kSettings。
   // kEncoderRefine 可传入当前启用的 256 项编码器表作基准，调用方须确保指针在
-  // kClear 阶段结束（或失败/取消）前保持有效。
+  // 整轮精修结束（含 kRefineApply）或失败/取消前保持有效。
   // 两种情况均返回 false。
   bool Start(CalibrationKind kind, const CalibrationSettings& settings,
-             const std::int8_t* initial_encoder_table = nullptr,
+             const std::int16_t* initial_encoder_table = nullptr,
              float initial_encoder_scale_turns = 0.0f,
              bool settings_validated = false);
   // 推进标定并返回本拍动作。运行中须每拍调用，包括上一拍要求关桥时；调用方须执行返回的动作。
@@ -229,6 +244,7 @@ class Calibration {
     kSweep,
     kReverseSettle,
     kReverseSweep,
+    kInterPassProject,
     kRefineRamp,
     kRefineHold,
     kRefineCoast,
@@ -247,12 +263,15 @@ class Calibration {
   CalibrationAction StepResistance(const CalibrationInput& input, float beta_a);
   CalibrationAction StepInductance(const CalibrationInput& input);
   CalibrationAction StepEncoder(const CalibrationInput& input,
-                                SinCosFunction sincos);
-  CalibrationAction StepEncoderRefine(const CalibrationInput& input,
-                                      SinCosFunction sincos);
-  void ResetRefineSegment();
-  void FinalizeRefineCoastSegment();
-  void SelectRefineHarmonics();
+                                float current_squared, SinCosFunction sincos);
+  float ActiveSweepVoltage() const;
+  CalibrationAction FallbackToHighPass();
+  CalibrationAction StepEncoderRefine(const CalibrationInput& input);
+  float InitEncoderTableAt(unsigned bin) const;
+  float InitEncoderWidthAt(unsigned bin) const;
+  bool StepFinalizeRefineCoast();
+  CalibrationAction StepRefineApply(SinCosFunction sincos);
+  void StartRefineRamp(const PositionEstimate& position);
   CalibrationAction StepCogging(const CalibrationInput& input);
   // 每拍处理一个表项；kCombine 合并正反向，kHarmonicProject/Reconstruct
   // 提取并重构低阶编码器谐波，kReduce 找满幅比例，kQuantize 归一化并量化。
@@ -272,7 +291,33 @@ class Calibration {
   ResistanceDiagnostics resistance_diagnostics_{};
   CalibrationMotionDiagnostics motion_diagnostics_{};
   static constexpr unsigned kMaxElectricalMotionWindowSamples = 40;
-  std::array<std::int32_t, kMaxElectricalMotionWindowSamples> motion_window_{};
+  // R/L 运动窗与精修滑行块 scratch 生命周期互斥，复用同一段 160 B RAM。
+  struct RefineChunkScratch {
+    float g_tt[6];
+    float cv[3];
+    float low_harm[10];  // [0]=DC，[1..8]=1×..4× cos/sin，[9]=e_high 积分累加器
+  };
+  static_assert(sizeof(RefineChunkScratch) <=
+                    sizeof(std::int32_t) * kMaxElectricalMotionWindowSamples,
+                "RefineChunkScratch must fit inside motion_window_");
+  struct EncoderDualSweepScratch {
+    float high_cos[4];
+    float high_sin[4];
+    float high_mean;
+    float high_current_a;
+    float low_current_a;
+    float current_sum_a_s;
+    float current_time_s;
+  };
+  static_assert(sizeof(EncoderDualSweepScratch) <=
+                    sizeof(std::int32_t) * kMaxElectricalMotionWindowSamples,
+                "EncoderDualSweepScratch must fit inside motion_window_");
+  union {
+    std::array<std::int32_t, kMaxElectricalMotionWindowSamples>
+        motion_window_{};
+    RefineChunkScratch refine_scratch_;
+    EncoderDualSweepScratch encoder_sweep_scratch_;
+  };
   unsigned motion_next_ = 0;
   std::int32_t motion_sum_ = 0;
   std::int32_t motion_min_sum_ = 0;
@@ -328,54 +373,27 @@ class Calibration {
   static constexpr unsigned kMaxEncoderHarmonics = 4;
   std::array<float, kMaxEncoderHarmonics> encoder_harmonic_cos_{};
   std::array<float, kMaxEncoderHarmonics> encoder_harmonic_sin_{};
-  static constexpr unsigned kRefineMinOrder = 5;
-  static constexpr unsigned kRefineMaxOrder = 16;
-  static constexpr unsigned kRefineHarmonicCount =
-      kRefineMaxOrder - kRefineMinOrder + 1U;
-  // 编码器高阶自由滑行精修：流式二次去趋势 + 精确 PLL 传函投影，零样点缓冲。
-  const std::int8_t* refine_initial_table_ = nullptr;
+  // 非参数 256 点编码器自由滑行精修：直接按原始码过 64 码格边测 dt_b，
+  // 保留低阶 1–4× 并积分 ≥ 5× 非参数残差，复用
+  // table_/cogging_table/encoder_table。
+  const std::int16_t* refine_initial_table_ = nullptr;
   float refine_initial_scale_turns_ = 0.0f;
-  float refine_omega_n_ = 0.0f;
+  float refine_dt_total_s_ = 0.0f;
+  float refine_t_acc_s_ = 0.0f;
+  float refine_t_roundoff_s_ = 0.0f;
+  float refine_prev_cross_t_ = -1.0f;
+  std::int32_t refine_unwrapped_raw_ = 0;
+  std::int32_t refine_next_edge_ = 0;
+  std::uint16_t refine_prev_dir_raw_ = 0;
+  std::uint16_t refine_dt_start_bin_ = 0;
+  std::uint16_t refine_dt_count_ = 0;
   std::uint8_t refine_rep_ = 0;
-  bool refine_reverse_ = false;
-  bool refine_v_lpf_init_ = false;
-  bool refine_last_frac_valid_ = false;
-  bool refine_coast_done_ = false;
-  std::uint8_t refine_pending_harmonic_ = kRefineHarmonicCount;
   std::uint8_t refine_valid_reps_[2]{};
-  std::uint16_t refine_active_mask_ = 0;
-  float refine_sample_acc_ = 0.0f;
-  float refine_first_t_ = 0.0f;
-  float refine_last_t_ = 0.0f;
-  float refine_v_lpf_ = 0.0f;
-  float refine_coast_turns_ = 0.0f;
-  float refine_last_frac_ = 0.0f;
-  float refine_sample_t_ = 0.0f;
-  float refine_sample_theta_ = 0.0f;
-  float refine_sample_v_ = 0.0f;
-  float refine_sample_vlpf_ = 0.0f;
-  float refine_s0_ = 0.0f;
-  float refine_st_ = 0.0f;
-  float refine_st2_ = 0.0f;
-  float refine_st3_ = 0.0f;
-  float refine_st4_ = 0.0f;
-  float refine_sv_ = 0.0f;
-  float refine_stv_ = 0.0f;
-  float refine_st2v_ = 0.0f;
-  std::array<float, kRefineHarmonicCount> refine_pv_c_{};
-  std::array<float, kRefineHarmonicCount> refine_pv_s_{};
-  std::array<float, kRefineHarmonicCount> refine_p1_c_{};
-  std::array<float, kRefineHarmonicCount> refine_p1_s_{};
-  std::array<float, kRefineHarmonicCount> refine_pt_c_{};
-  std::array<float, kRefineHarmonicCount> refine_pt_s_{};
-  std::array<float, kRefineHarmonicCount> refine_pt2_c_{};
-  std::array<float, kRefineHarmonicCount> refine_pt2_s_{};
-  std::array<float, kRefineHarmonicCount> refine_norm_{};
-  std::array<std::array<float, kRefineHarmonicCount>, 2> refine_dir_num_c_{};
-  std::array<std::array<float, kRefineHarmonicCount>, 2> refine_dir_num_s_{};
-  std::array<std::array<float, kRefineHarmonicCount>, 2> refine_dir_den_{};
-  std::array<float, kRefineHarmonicCount> refine_coeff_a_{};
-  std::array<float, kRefineHarmonicCount> refine_coeff_b_{};
+  std::uint8_t refine_substage_ = 0;
+  bool refine_reverse_ = false;
+  bool refine_raw_init_ = false;
+  bool refine_coast_done_ = false;
+  bool encoder_second_pass_ = false;
   std::array<float, PositionEstimatorConfig::correction_size> table_{};
 };
 

@@ -1,5 +1,5 @@
 {
-  "version": 7,
+  "version": 8,
   "table_size": 256,
   "header_bytes": 20,
   "versions": [
@@ -9,7 +9,8 @@
     { "version": 4, "scalar_count": 69 },
     { "version": 5, "scalar_count": 70 },
     { "version": 6, "scalar_count": 71 },
-    { "version": 7, "scalar_count": 72 }
+    { "version": 7, "scalar_count": 72 },
+    { "version": 8, "scalar_count": 73 }
   ],
   "fields": [
     {
@@ -750,6 +751,16 @@
       "max": 100000,
       "default": 0.0,
       "since_version": 7
+    },
+    {
+      "key": "viscous_nm_s_per_turn",
+      "group": "assembly",
+      "type": "float32",
+      "unit": "N·m·s/turn",
+      "min": 0,
+      "max": 10,
+      "default": 0.0,
+      "since_version": 8
     }
   ]
 }

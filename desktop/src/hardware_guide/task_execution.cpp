@@ -83,6 +83,7 @@ const QStringList guiWritableParamKeys{
     "friction_positive_nm",
     "friction_negative_nm",
     "friction_blend_turns_s",
+    "viscous_nm_s_per_turn",
     "pll_filter_hz",
 };
 

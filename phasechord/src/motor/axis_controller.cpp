@@ -46,6 +46,7 @@ ServoConfig ServoSettings(const AxisConfig& c) {
   result.friction_positive_nm = c.friction_positive_nm;
   result.friction_negative_nm = c.friction_negative_nm;
   result.friction_blend_turns_s = c.friction_blend_turns_s;
+  result.viscous_nm_s_per_turn = c.viscous_nm_s_per_turn;
   result.use_cascade = c.outer_loop_mode == AxisConfig::kOuterLoopCascade;
   result.cascade_position_kp = c.cascade_position_kp;
   result.velocity_kp = c.velocity_kp;
@@ -107,6 +108,7 @@ const char* AxisStateName(AxisState state) {
   return "unknown";
 }
 
+PHASECHORD_COLD_CTRL
 bool AxisController::Configure(const AxisConfig& config) {
   if (!idle() || !ConfigValid(config)) { return false; }
   config_ = config;
@@ -123,7 +125,6 @@ bool AxisController::Configure(const AxisConfig& config) {
     p.correction_scale_turns = config.encoder_correction_scale_turns;
   }
   configured_ = estimator_.configure(p);
-  std::copy(std::begin(config.cogging), std::end(config.cogging), cogging_.begin());
   cogging_amps_per_count_ = config.cogging_scale_a / 32767.0f;
   startup_servo_ = Servo(ServoSettings(config));
   servo_ = startup_servo_;
@@ -137,6 +138,7 @@ bool AxisController::Configure(const AxisConfig& config) {
   return configured_;
 }
 
+PHASECHORD_COLD_CTRL
 void AxisController::ResetDrive() {
   InvalidateOuterJob();
   servo_.SetMode(ServoMode::kDisabled);
@@ -260,7 +262,7 @@ bool AxisController::PositionFilterEnabled() const {
 // 保持独立栈帧，避免 4.5 KB 规划逻辑内联进 StepPositionOuter 或
 // ComputeScheduledOuter。
 #if defined(__arm__)
-__attribute__((noinline))
+__attribute__((noinline, minsize))
 #endif
 AxisController::ReferenceStepOutput AxisController::ComputeReferenceStep(
     const OuterLoopJob& job) const {
@@ -381,7 +383,7 @@ AxisController::ReferenceStepOutput AxisController::ComputeReferenceStep(
 #if defined(__arm__)
 __attribute__((noinline))
 #endif
-void AxisController::UpdateReference(float dt) {
+PHASECHORD_COLD_CTRL void AxisController::UpdateReference(float dt) {
   OuterLoopJob job{};
   job.outer_dt = dt;
   job.direct_velocity = direct_velocity_;
@@ -424,7 +426,7 @@ void AxisController::UpdateFollowingTelemetry() {
 #if defined(__arm__)
 __attribute__((noinline))
 #endif
-bool AxisController::FollowingError(float dt) {
+PHASECHORD_COLD_CTRL bool AxisController::FollowingError(float dt) {
   // 跟随误差取实测减规划；门限为零时跳过该项，following_timeout_ms
   // 为零时整体关闭。
   UpdateFollowingTelemetry();
@@ -486,7 +488,8 @@ void AxisController::UpdateCurrentLimits() {
 #if defined(__arm__)
 __attribute__((noinline))
 #endif
-void AxisController::Trip(AxisFault fault, const G431_Snapshot& s) {
+PHASECHORD_COLD_CTRL void AxisController::Trip(AxisFault fault,
+                                               const G431_Snapshot& s) {
   if (status_.state == AxisState::kFault) {
     return;
   }
@@ -844,7 +847,7 @@ AxisOutput AxisController::StepCalibration(const G431_Snapshot& s,
 #if PHASECHORD_AUDIO
               && status_.state != AxisState::kTone
 #endif
-          ? CoggingCurrentFromCounts(cogging_, cogging_amps_per_count_,
+          ? CoggingCurrentFromCounts(config_.cogging, cogging_amps_per_count_,
                                      status_.position.fractional_turns)
           : 0.0f;
 #if PHASECHORD_AUDIO
@@ -1032,7 +1035,7 @@ AxisController::OuterDispatch AxisController::ScheduleOuterAfterPwmCommit(
 }
 
 #if defined(__arm__)
-__attribute__((noinline))
+__attribute__((noinline, minsize))
 #endif
 bool AxisController::ComputeScheduledOuter(OuterLoopResult& out) const {
 #if PHASECHORD_DEFER_POSITION_OUTER
@@ -1137,7 +1140,8 @@ bool AxisController::ComputeScheduledOuter(OuterLoopResult& out) const {
 #if defined(__arm__)
 __attribute__((noinline))
 #endif
-bool AxisController::CommitScheduledOuter(const OuterLoopResult& result) {
+PHASECHORD_COLD_CTRL bool AxisController::CommitScheduledOuter(
+    const OuterLoopResult& result) {
 #if PHASECHORD_DEFER_POSITION_OUTER
   const bool pending = outer_job_pending_.load(std::memory_order_relaxed);
   const std::uint32_t job_epoch =
@@ -1225,7 +1229,7 @@ float AxisController::ComputeRefCurveFeedforward(bool enabled,
 #if defined(__arm__)
 __attribute__((noinline))
 #endif
-float AxisController::StepRefCurveFeedforward(float dt) {
+PHASECHORD_COLD_CTRL float AxisController::StepRefCurveFeedforward(float dt) {
   ref_curve_ff_scale_ =
       ComputeRefCurveFeedforward(ref_curve_feedforward_, ref_curve_ff_scale_, dt);
   return ref_curve_ff_scale_;
@@ -1233,7 +1237,7 @@ float AxisController::StepRefCurveFeedforward(float dt) {
 
 // 将外环保持在独立栈帧，避免纯电流模式为位置计算占用寄存器和栈。
 #if defined(__arm__)
-__attribute__((noinline))
+__attribute__((noinline, minsize))
 #endif
 bool AxisController::StepPositionOuter(const G431_Snapshot& s, float dt) {
   const bool position = status_.state == AxisState::kPosition;

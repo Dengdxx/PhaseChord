@@ -83,8 +83,8 @@ constexpr std::array<CalibrationItemSpec, 7> kCalibrationItems{{
     {"cal.encoder-refine", "encoder_refine", u"阶段 3 · 松轴空载旋转",
      u"拆夹具一次跑完", "spin", u"固件内置 · 推荐", false, false,
      u"编码器高阶滑行精修",
-     u"正反向闭环拉速后关桥进入零电流自由滑行，提取并抵消 5×–16× "
-     u"无源编码器高阶误差，叠加至既有 256 点表。",
+     u"正反向闭环拉速后关桥进入零电流自由滑行，直接测原始码过 64 码格边耗时，"
+     u"保留步骤 4 低阶 1–4×，经锁相 8 点滑行生成 256 点非参数高阶校正表。",
      u"保持松轴空载自由高速旋转，留足双向滑行减速空间。",
      u"滑行测量窗口完全关桥（PWM=0, Iq=0），零电流零前馈，免疫电磁力矩与死区。",
      u"保留原有 direction 与 electrical_offset_rad，强制失效步骤 "
@@ -215,7 +215,7 @@ QString SummaryForItem(int index, const QJsonObject& params,
     case 3:
       if (!params[u"commutation_calibrated"_s].toInt()) return u"待标定"_s;
       return params[u"encoder_correction_enabled"_s].toInt()
-                 ? (refined_in_session ? u"1–16× 表"_s : u"1–4× 表"_s)
+                 ? (refined_in_session ? u"256 点精修表"_s : u"1–4× 表"_s)
                  : u"无表"_s;
     case 4:
       return params[u"torque_constant_nm_per_a"_s].toDouble() > 0
@@ -223,7 +223,7 @@ QString SummaryForItem(int index, const QJsonObject& params,
                                   params, u"torque_constant_nm_per_a"_s, 1.0, 4)
                  : u"待辨识"_s;
     case 5:
-      return refined_in_session ? u"5–16× 已叠加"_s : u"待精修"_s;
+      return refined_in_session ? u"256 点已精修"_s : u"待精修"_s;
     default:
       return params[u"cogging_enabled"_s].toInt()
                  ? u"±"_s +
@@ -251,6 +251,44 @@ QString DotToneForItem(int index, bool available, const QJsonObject& params,
     return u"partial"_s;
   }
   return u"idle"_s;
+}
+
+constexpr double kTwoPi = 6.28318530717958647692;
+constexpr int kEncoderTableSize = 256;
+
+// 固件步骤 4 仅重构 1–4× 谐波，步骤 6 做 256
+// 点非参数精修。重连时无独立标量标志， 直接对已启用的 256 点表归一化后做 5–40×
+// DFT 检测，兼容 v7（±127）与 v8（±32767）。
+bool HasHighOrderEncoderHarmonics(const QJsonObject& snapshot,
+                                  const QJsonObject& params) {
+  if (params[u"encoder_correction_enabled"_s].toInt() == 0 ||
+      !(params[u"encoder_correction_scale_turns"_s].toDouble() > 0.0)) {
+    return false;
+  }
+  const QJsonArray arr =
+      snapshot[u"tables"_s].toObject()[u"encoder_correction"_s].toArray();
+  if (arr.size() != kEncoderTableSize) return false;
+  const int ver = snapshot[u"config_version"_s].toInt();
+  const double full_scale = (ver > 0 && ver < 8) ? 127.0 : 32767.0;
+  std::array<double, kEncoderTableSize> samples{};
+  for (int i = 0; i < kEncoderTableSize; ++i) {
+    samples[i] = arr[i].toDouble() / full_scale;
+  }
+  double max_high = 0.0;
+  double high_sq = 0.0;
+  for (int k = 5; k <= 40; ++k) {
+    double c = 0.0;
+    double s = 0.0;
+    for (int i = 0; i < kEncoderTableSize; ++i) {
+      const double angle = kTwoPi * k * i / kEncoderTableSize;
+      c += samples[i] * std::cos(angle);
+      s += samples[i] * std::sin(angle);
+    }
+    const double amp = (2.0 / kEncoderTableSize) * std::hypot(c, s);
+    max_high = std::max(max_high, amp);
+    high_sq += amp * amp;
+  }
+  return max_high >= (0.5 / 127.0) || std::sqrt(high_sq) >= (0.8 / 127.0);
 }
 
 }  // namespace
@@ -291,17 +329,20 @@ void GuideCalibrationViewModel::resetFlowTracking() {
   step_flow_states_.fill(QString{});
   step_flow_reasons_.fill(QString{});
   encoder_refined_in_session_ = false;
+  encoder_table_has_high_order_ = false;
   id_metrics_.clear();
 }
 
-void GuideCalibrationViewModel::applyCompletionPropagation(int completed_idx) {
+void GuideCalibrationViewModel::applyCompletionPropagation(
+    int completed_idx, bool prev_encoder_refined) {
   if (completed_idx < 0 || completed_idx >= kStepCount) return;
   step_flow_states_[completed_idx] = u"done"_s;
   step_flow_reasons_[completed_idx].clear();
 
+  const bool refined = isEncoderRefined();
   auto mark_stale = [&](int idx, const QString& reason) {
     if (step_flow_states_[idx] == u"done"_s ||
-        RamDoneForItem(idx, parameters_, encoder_refined_in_session_)) {
+        RamDoneForItem(idx, parameters_, refined)) {
       step_flow_states_[idx] = u"stale"_s;
       step_flow_reasons_[idx] = reason;
     }
@@ -309,7 +350,7 @@ void GuideCalibrationViewModel::applyCompletionPropagation(int completed_idx) {
   auto mark_invalid = [&](int idx, const QString& reason) {
     if (step_flow_states_[idx] == u"done"_s ||
         step_flow_states_[idx] == u"stale"_s ||
-        (idx == 5 && encoder_refined_in_session_) ||
+        (idx == 5 && prev_encoder_refined) ||
         (idx == 6 && parameters_[u"cogging_enabled"_s].toInt() != 0)) {
       step_flow_states_[idx] = u"invalidated"_s;
       step_flow_reasons_[idx] = reason;
@@ -589,6 +630,7 @@ void GuideCalibrationViewModel::setSnapshot(const QJsonObject& snapshot,
     target_velocity_bw_user_edited_ = false;
     apply_loop_init_user_edited_ = false;
   }
+  const bool prev_refined = same_device ? isEncoderRefined() : false;
   if (!snapshot.isEmpty()) {
     snapshot_uid_ = snapshot[u"board_uid"_s];
     snapshot_source_ = snapshot[u"source"_s];
@@ -597,6 +639,8 @@ void GuideCalibrationViewModel::setSnapshot(const QJsonObject& snapshot,
   parameters_ = snapshot[u"source"_s] == u"simulation"_s
                     ? snapshot[u"parameters"_s].toObject()
                     : guide::configurationParameters(snapshot);
+  encoder_table_has_high_order_ =
+      HasHighOrderEncoderHarmonics(snapshot_, parameters_);
 
   recommended_velocity_bw_hz_ = commissioning::recommendedVelocityBandwidthHz(
       parameters_[u"current_bandwidth_hz"_s].toDouble(),
@@ -611,15 +655,15 @@ void GuideCalibrationViewModel::setSnapshot(const QJsonObject& snapshot,
 
   const int completed_idx = TaskIndex(completed_task);
   if (completed_idx >= 0 && !snapshot.isEmpty()) {
-    applyCompletionPropagation(completed_idx);
-    QString change = SummaryForItem(completed_idx, parameters_,
-                                    step_flow_states_[completed_idx],
-                                    encoder_refined_in_session_);
+    applyCompletionPropagation(completed_idx, prev_refined);
+    const bool current_refined = isEncoderRefined();
+    QString change =
+        SummaryForItem(completed_idx, parameters_,
+                       step_flow_states_[completed_idx], current_refined);
     if (!previous.isEmpty() &&
-        SummaryForItem(completed_idx, previous, {},
-                       encoder_refined_in_session_) != change) {
-      change = SummaryForItem(completed_idx, previous, {}, false) + u" → "_s +
-               change;
+        SummaryForItem(completed_idx, previous, {}, prev_refined) != change) {
+      change = SummaryForItem(completed_idx, previous, {}, prev_refined) +
+               u" → "_s + change;
     }
     const QString key =
         QString::fromLatin1(kCalibrationItems[completed_idx].task);
@@ -862,6 +906,7 @@ void GuideCalibrationViewModel::refresh() {
                  : u"更新方向与换相偏置，停用编码器误差表、高阶精修与旧齿槽补偿。"_s)
           : QString{};
 
+  const bool refined = isEncoderRefined();
   items_model_.clear();
   for (int i = 0; i < kStepCount; ++i) {
     const bool show_group =
@@ -879,10 +924,9 @@ void GuideCalibrationViewModel::refresh() {
          QString::fromLatin1(kCalibrationItems[i].fixture_tone)},
         {u"showGroupHeader"_s, show_group},
         {u"title"_s, QString::fromUtf16(kCalibrationItems[i].title)},
-        {u"summary"_s, SummaryForItem(i, p, step_flow_states_[i],
-                                      encoder_refined_in_session_)},
-        {u"dotTone"_s, DotToneForItem(i, available_, p, step_flow_states_[i],
-                                      encoder_refined_in_session_)},
+        {u"summary"_s, SummaryForItem(i, p, step_flow_states_[i], refined)},
+        {u"dotTone"_s,
+         DotToneForItem(i, available_, p, step_flow_states_[i], refined)},
     });
   }
 
@@ -959,6 +1003,10 @@ void GuideCalibrationViewModel::refresh() {
                       : u"—"_s);
     append_param(u"转动惯量 J"_s, u"inertia_kg_m2"_s, u"µkg·m²"_s, 1e6,
                  p[u"inertia_kg_m2"_s].toDouble() > 0, 4);
+    const double visc = p[u"viscous_nm_s_per_turn"_s].toDouble();
+    append_metric(
+        u"粘性阻尼"_s,
+        visc > 0 ? u"%1 mN·m/(t/s)"_s.arg(visc * 1000.0, 0, 'f', 3) : u"—"_s);
     const double vkp = p[u"velocity_kp"_s].toDouble();
     const double vki = p[u"velocity_ki"_s].toDouble();
     append_metric(u"速度环 Kp / Ki"_s,
@@ -967,10 +1015,13 @@ void GuideCalibrationViewModel::refresh() {
     const auto m = id_metrics_.value(u"cal.identify"_s);
     if (!m.isEmpty()) {
       diag_note_text_ =
-          u"最近拟合：Kt R² = %1（%2 点）· 粘性阻尼诊断 = %3 mN·m/(t/s) · 惯量窗 = %4"_s
+          u"最近拟合：Kt R² = %1（%2 点）· 粘性阻尼 = %3 mN·m/(t/s) · 摩擦过渡 = %4 r/s · 惯量窗 = %5"_s
               .arg(m[u"kt_r2"_s].toDouble(), 0, 'f', 4)
               .arg(m[u"kt_samples"_s].toInt())
               .arg(m[u"viscous_nm_s_per_turn"_s].toDouble() * 1000.0, 0, 'f', 4)
+              .arg(m[u"suggested_friction_blend_turns_s"_s].toDouble(
+                       p[u"friction_blend_turns_s"_s].toDouble(0.1)),
+                   0, 'f', 3)
               .arg(m[u"mech_windows"_s].toInt());
       if (m.contains(u"target_velocity_bw_hz"_s) &&
           m[u"target_velocity_bw_hz"_s].toDouble() > 0.0) {
@@ -979,8 +1030,7 @@ void GuideCalibrationViewModel::refresh() {
       }
     }
   } else if (index_ == 5) {
-    append_metric(u"精修状态"_s, encoder_refined_in_session_ ? u"5–16× 已叠加"_s
-                                                             : u"待精修"_s);
+    append_metric(u"精修状态"_s, refined ? u"256 点已精修"_s : u"待精修"_s);
     append_param(u"保留方向"_s, u"direction"_s, {}, 1.0, comm);
     append_param(u"误差表满幅"_s, u"encoder_correction_scale_turns"_s, u"°"_s,
                  360.0, p[u"encoder_correction_enabled"_s].toInt() != 0);
@@ -989,10 +1039,9 @@ void GuideCalibrationViewModel::refresh() {
                  p[u"cogging_enabled"_s].toInt() != 0);
     append_metric(
         u"索引坐标系"_s,
-        encoder_refined_in_session_
-            ? u"1–16× 精修"_s
-            : (p[u"encoder_correction_enabled"_s].toInt() ? u"1–4× 校正"_s
-                                                          : u"原始角度"_s));
+        refined ? u"256 点精修"_s
+                : (p[u"encoder_correction_enabled"_s].toInt() ? u"1–4× 校正"_s
+                                                              : u"原始角度"_s));
     append_param(u"运行限流"_s, u"current_limit_a"_s, u"A"_s);
   }
 
@@ -1006,6 +1055,9 @@ void GuideCalibrationViewModel::refresh() {
   for (const auto& v : arr) {
     curve_nodes_.append(v.toInt());
   }
+  const int snap_ver = snapshot_[u"config_version"_s].toInt();
+  curve_full_scale_ =
+      (is_enc_step && snap_ver > 0 && snap_ver < 8) ? 127.0 : 32767.0;
   curve_scale_ = is_enc_step
                      ? p[u"encoder_correction_scale_turns"_s].toDouble() * 360.0
                      : p[u"cogging_scale_a"_s].toDouble() * 1000.0;
@@ -1104,9 +1156,10 @@ void GuideCalibrationViewModel::refreshState(bool emit_param_values) {
     jump_idx = JumpIndexForReason(block_reason);
   }
 
+  const bool refined = isEncoderRefined();
   const QString flow_st = step_flow_states_[index_];
-  const bool done_now = flow_st == u"done"_s ||
-                        RamDoneForItem(index_, p, encoder_refined_in_session_);
+  const bool done_now =
+      flow_st == u"done"_s || RamDoneForItem(index_, p, refined);
 
   ready_text_ = unknown_                                  ? u"输出未知"_s
                 : !available_                             ? u"未连接"_s
@@ -1143,7 +1196,7 @@ void GuideCalibrationViewModel::refreshState(bool emit_param_values) {
           u"前往：%1. %2 ›"_s.arg(jump_idx + 1)
               .arg(QString::fromUtf16(kCalibrationItems[jump_idx].title));
     }
-  } else if (index_ == 6 && device_ready && !encoder_refined_in_session_) {
+  } else if (index_ == 6 && device_ready && !refined) {
     status_banner_tone_ = u"info"_s;
     status_banner_text_ =
         u"提示：建议先执行步骤 6（高阶滑行精修）再标定齿槽，避免重跑精修后齿槽表被停用。"_s;

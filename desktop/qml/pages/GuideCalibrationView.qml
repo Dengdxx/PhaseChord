@@ -656,6 +656,7 @@ Item {
                                     Layout.preferredHeight: 140
                                     nodes: root.viewModel.curveNodes
                                     scale: root.viewModel.curveScale
+                                    fullScale: root.viewModel.curveFullScale
                                     encoder: root.viewModel.curveEncoder
                                     lineColor: root.viewModel.curveLineColor
                                     gridColor: root.theme.panelLine

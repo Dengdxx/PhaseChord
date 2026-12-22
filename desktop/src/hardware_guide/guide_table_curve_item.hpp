@@ -18,6 +18,8 @@ class GpuTableCurveItem : public QQuickItem {
 
   Q_PROPERTY(QVariantList nodes READ nodes WRITE setNodes NOTIFY curveChanged)
   Q_PROPERTY(double scale READ scale WRITE setScale NOTIFY curveChanged)
+  Q_PROPERTY(
+      double fullScale READ fullScale WRITE setFullScale NOTIFY curveChanged)
   Q_PROPERTY(bool encoder READ encoder WRITE setEncoder NOTIFY curveChanged)
   Q_PROPERTY(
       QColor lineColor READ lineColor WRITE setLineColor NOTIFY curveChanged)
@@ -39,6 +41,9 @@ class GpuTableCurveItem : public QQuickItem {
 
   double scale() const { return scale_; }
   void setScale(double scale);
+
+  double fullScale() const { return full_scale_; }
+  void setFullScale(double full_scale);
 
   bool encoder() const { return encoder_; }
   void setEncoder(bool encoder);
@@ -70,6 +75,7 @@ class GpuTableCurveItem : public QQuickItem {
  private:
   QVariantList nodes_;
   double scale_ = 0.0;
+  double full_scale_ = 32767.0;
   bool encoder_ = false;
   int hover_index_ = -1;
 

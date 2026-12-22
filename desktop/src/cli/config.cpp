@@ -30,9 +30,10 @@ int fieldCount(quint32 version) {
   return count;
 }
 int recordSize(quint32 version) {
-  return headerSize + 4 * fieldCount(version) + 3 * tableSize;
+  return headerSize + 4 * fieldCount(version) +
+         config_schema::VersionTableBytes(version);
 }
-// 先存 int8 编码器校正表，再存 int16 齿槽补偿表。
+// v8 起编码器校正表与齿槽补偿表均为 int16；v2–v7 编码器表为 int8。
 const QStringList tables{"encoder_correction", "cogging"};
 // UID 是 info 报告的 96 位板卡编号，编码为 24 位小写十六进制；整包恢复须匹配本板。
 void checkUid(const QString& uid) {
@@ -110,7 +111,7 @@ QByteArray encode(const Row& snap) {
       fail("Expected 256 entries in " + name);
     }
     for (const auto& v : values) {
-      if (name == tables.first()) {
+      if (name == tables.first() && version < 8u) {
         s << qint8(integer(v, name, -128, 127));
       } else {
         s << qint16(integer(v, name, -32768, 32767));
@@ -167,7 +168,7 @@ Row decodeRecord(const QByteArray& bytes) {
   for (const auto& name : tables) {
     QJsonArray a;
     for (int i = 0; i < tableSize; ++i) {
-      if (name == tables.first()) {
+      if (name == tables.first() && version < 8u) {
         qint8 v;
         s >> v;
         a.append(v);
@@ -219,6 +220,21 @@ Row restoreSnapshot(Row snapshot, int targetVersion) {
     parameters[field.group] = group;
   }
   snapshot["parameters"] = parameters;
+  if (sourceVersion < 8 && targetVersion >= 8) {
+    auto tbls = snapshot["tables"].toObject();
+    const auto oldEnc = tbls["encoder_correction"].toArray();
+    if (oldEnc.size() == tableSize) {
+      QJsonArray scaledEnc;
+      for (const auto& item : oldEnc) {
+        const long v = static_cast<long>(item.toInt());
+        const long scaled =
+            v >= 0 ? (v * 32767L + 63L) / 127L : -((-v * 32767L + 63L) / 127L);
+        scaledEnc.append(static_cast<int>(std::clamp(scaled, -32767L, 32767L)));
+      }
+      tbls["encoder_correction"] = scaledEnc;
+      snapshot["tables"] = tbls;
+    }
+  }
   snapshot["config_version"] = targetVersion;
   return snapshot;
 }
