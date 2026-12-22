@@ -1086,8 +1086,12 @@ void TestLiveVoltageDragKeepsControlLayoutStable() {
       sample.posTurns = sample.timeSec;
       vm.appendTelemetry(sample);
     };
+    const QString idleKpi = vm.kpiSub3();
     for (int i = 1; i <= 6000; ++i) appendSample(i);
-    SettleEvents();
+    // KPI 文字首次刷新会改变行高，须等它显示并排版后再取基准几何。
+    Require(WaitUntil([&] { return vm.kpiSub3() != idleKpi; }),
+            "KPI cards must show the initial samples");
+    Q_UNUSED(view.grabWindow());
 
     QList<double> targets;
     QObject::connect(&vm, &GuideSpinViewModel::targetUpdated,
