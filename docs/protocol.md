@@ -29,7 +29,7 @@ USART1 使用 921600 baud、8N1（启用 8 字节硬件 FIFO，配合 512 字节
 | `move <圈数>`、`velocity <圈每秒>` | `move` 相对实测位置移动。串联位移要求移动限速大于零且低于硬超速阈值。串联定速直接给速度环设定目标，给定绝对值须低于硬超速阈值。单外环按规划速度推进位置参考，定速绝对值超过硬超速阈值时拒绝。启用正值 `position_filter_hz` 时，`move` 保持相对实测位置语义并经临界阻尼二阶参考滤波按实际 `dt` 平滑推进，且当 `trajectory_velocity_turns_s > 0` 时受该移动限速约束；未启用二阶滤波时按 `trajectory_accel_turns_s2` 加速，并按 `trajectory_decel_turns_s2`（为零时沿用 `trajectory_accel_turns_s2`）减速与计算制动距离，单位以电机轴为准。[外环选择与增益](servo-source.md#位置外环) |
 | `ref <sine\|tri> <pos\|vel> <amp> <freq_hz> [bias] [ff=0\|1]`、`ref chirp <pos\|vel> <amp> <start_hz> <end_hz> <duration_s> [bias] [ff=0\|1]`、`ref ff <0\|1>`、`ref stop` | 在 `position` 运行态下启动或更新外环 1 kHz 参考曲线（正弦、梯形速度三角或末频连续保持的线性扫频；`bias` 仅在 `vel` 时接受，缺省 `ff` 默认 `1`；含 0.4 s C² 汉宁软起振并校验峰值速度与软行程）。`ref ff` 经 80 ms 线性斜坡在线开关速度、摩擦、粘滞与惯量前馈。`ref stop` 保持位置闭环减速退出：仅启用 `trajectory_accel_turns_s2` 时按 `trajectory_decel_turns_s2`（为 0 时沿用加速度）制动；仅启用正值 `position_filter_hz`（且非串联直控）时按 `delta = v0 / (2π · position_filter_hz)` 二阶滤波制动；两者同时配置时先按减速度算停距再走二阶滤波分支；都未配置时直接归零。详见[位置参考整形](servo-source.md#位置参考整形)。 |
 | `reference <圈数>`、`motion` | 在 IDLE、关桥且编码器有效时，把当前实测位置赋为给定机械坐标。用 `motion` 读取机械参考、规划速度和加速度、跟随误差。 |
-| `torque_ff <牛米>` | 写入位置模式的外部力矩前馈，受配置力矩上限和最终 Iq 限值约束。输入零取消。空闲时可预置，不会开桥；随后 `start position` 从首个外环拍起施加该力矩，用于带重力负载启动。执行 `stop`、发生故障、应用配置（如 `set`、`load`）或启动其他模式后清除，须重新预置；预置值没有超时。其余状态拒绝。 |
+| `torque_ff <牛米>` | 写入位置模式的外部力矩前馈，受配置力矩上限和最终 Iq 限值约束。输入零取消。空闲时可预置，不会开桥；随后 `start position` 从首个外环拍起施加该力矩，用于带重力负载启动。执行 `stop`、发生故障、重建控制器的配置操作（如 `load`、`set pole_pairs`）或启动其他模式后清除，须重新预置；预置值没有超时。其余状态拒绝。 |
 | `ping` | 刷新远程电流、位置或开环命令时限，默认 500 ms。 |
 | `stop` | 按 `stop_ramp_a_s` 降低闭环 Iq 目标后关桥。重复发送会继续当前斜坡。直接 PWM 测试、开环运行和校准会立即取消并关桥。 |
 | `estop`、`clear` | 立即关桥并锁存急停，或在故障源排除且采样有效后清故障回到 IDLE。 |
