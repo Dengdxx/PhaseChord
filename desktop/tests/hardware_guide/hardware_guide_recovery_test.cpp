@@ -49,6 +49,7 @@ namespace {
 using test_support::CollectVisualItems;
 using test_support::FindVisualItem;
 using test_support::SettleEvents;
+using test_support::WaitUntil;
 
 void RequireRecovery(bool value, const char* message) {
   test_support::Require(value, message);
@@ -82,6 +83,9 @@ QQuickItem* PopupContent(QQuickWindow& win, const QString& name) {
 void ClickItem(QQuickWindow& win, QQuickItem* item) {
   RequireRecovery(item != nullptr && item->isVisible() && item->isEnabled(),
                   "clickable recovery QML item must be visible and enabled");
+  // 刚显示或换字的控件到下一帧才排版，先出一帧再取坐标，避免点中旧位置上的
+  // 其他按钮。
+  Q_UNUSED(win.grabWindow());
   for (QQuickItem* p = item->parentItem(); p != nullptr; p = p->parentItem()) {
     if (p->inherits("QQuickFlickable")) {
       const double ch = p->property("contentHeight").toDouble();
@@ -195,15 +199,20 @@ void CheckDeviceRefresh(WorkbenchApp& workbench, QQuickWindow& window) {
                   "including tone and encoder_refine");
   {
     auto* header = Item(window, u"readinessStatusHeader"_s);
-    QList<QQuickItem*> cells;
-    CollectVisualItems(window.contentItem(), u"readinessStatusCell"_s, cells);
-    const qreal headerX = header->mapToScene(QPointF()).x();
-    bool aligned = cells.size() >= 2;
-    for (auto* cell : cells)
-      aligned =
-          aligned && std::abs(cell->mapToScene(QPointF()).x() - headerX) < 0.5;
+    const auto aligned = [&] {
+      QList<QQuickItem*> cells;
+      CollectVisualItems(window.contentItem(), u"readinessStatusCell"_s, cells);
+      const qreal headerX = header->mapToScene(QPointF()).x();
+      bool result = cells.size() >= 2;
+      for (auto* cell : cells)
+        result =
+            result && std::abs(cell->mapToScene(QPointF()).x() - headerX) < 0.5;
+      return result;
+    };
+    // 弹窗内的就绪表要到下一帧才完成布局。
     RequireRecovery(
-        aligned, "readiness status column aligns with its header in every row");
+        WaitUntil(aligned),
+        "readiness status column aligns with its header in every row");
   }
   {
     QList<QQuickItem*> cells;
@@ -429,7 +438,7 @@ void CheckProxyWorkerEmergencyStop(const QString& root, bool stall = false) {
   {
     QSettings settings(root + "/proxy-settings.ini", QSettings::IniFormat);
     WorkbenchApp workbench(SerialSession::Source::Serial, settings);
-    workbench.selectCustomPort(port);
+    workbench.selectCustomPort({}, port);
     RequireRecovery(workbench.session().open(port),
                     "open GUI serial connection");
     workbench.session().refresh();
@@ -526,10 +535,11 @@ void CheckProxyWorkerEmergencyStop(const QString& root, bool stall = false) {
 }
 #endif
 
-// 跨平台验证 WorkbenchApp + SerialSession(CAN) 下的 GUI 代理急停真实回执语义。
+// 跨平台验证 WorkbenchApp + SerialSession(CAN) 下，空闲时的代理急停和音频页急停
+// 均真实写出并如实回报。
 void CheckWorkbenchCanProxyEmergencyStop(const QString& root) {
-  auto runCase = [&](bool reject_estop) {
-    auto board = std::make_shared<test_device::LoopbackCanBoard>(1);
+  auto runCase = [&](bool reject_estop, bool fd) {
+    auto board = std::make_shared<test_device::LoopbackCanBoard>(1, fd);
     board->emit_async_signals = true;
     board->status_state_idle = true;
     board->reject_estop = reject_estop;
@@ -577,9 +587,15 @@ void CheckWorkbenchCanProxyEmergencyStop(const QString& root) {
       RequireRecovery(sent && board->estop_seen,
                       "CAN proxy emergency-stop must deliver CAN_ESTOP frame");
     }
+    board->estop_seen = false;
+    RequireRecovery(
+        workbench.toneController()->emergencyStop() == !reject_estop &&
+            board->estop_seen == !reject_estop,
+        "tone page emergency-stop must report whether CAN_ESTOP was written");
   };
-  runCase(false);
-  runCase(true);
+  runCase(false, true);
+  runCase(true, true);
+  runCase(false, false);
 
   // 验证真实 WorkbenchApp 通过 GUI 代理导出试转内存遥测 CSV。
   {

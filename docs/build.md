@@ -17,7 +17,7 @@ cmake --build --preset Release
 Pop-Location
 ```
 
-需要调试构建时，将上述预设改为 `Debug`。两个预设分别在 `phasechord/build/Debug/` 和 `phasechord/build/Release/` 生成 `phasechord.elf`、`phasechord.bin`、`phasechord.map` 和 `compile_commands.json`。Debug 默认使用 `-Oz -g3`（无 LTO）以在 124 KiB Flash 内保留调试符号与 `.su` 栈用量报告。Release 使用 Full LTO，默认优化级别为 `-Oz`。两种构建的板层采集、编码器解码、轴控制和位置估计使用 `-O2`，Release 的伺服数值模块与校准状态机也使用 `-O2`。[固件构建配置](../phasechord/CMakeLists.txt)、[自动选择入口](../phasechord/cmake/toolchains/auto.cmake)
+需要调试构建时，将上述预设改为 `Debug`。两个预设分别在 `phasechord/build/Debug/` 和 `phasechord/build/Release/` 生成 `phasechord.elf`、`phasechord.bin`、`phasechord.map` 和 `compile_commands.json`。两种构建都使用 Full LTO，默认优化级别为 `-Oz`，否则 Debug 会超出 124 KiB Flash。Debug 另外保留 `-g3` 调试符号，各函数的栈用量用 `llvm-readelf --stack-sizes phasechord.elf` 查看；函数跨文件内联后，单步和局部变量查看会受限。两种构建的板层采集、编码器解码、轴控制和位置估计使用 `-O2`，Release 的伺服数值模块与校准状态机也使用 `-O2`。[固件构建配置](../phasechord/CMakeLists.txt)、[自动选择入口](../phasechord/cmake/toolchains/auto.cmake)
 
 选择依据是整套工具和 ARM 运行库是否存在，以及编译器能否在本机执行 `--version`，不只看文件名或主机架构。找到但无法运行的 x86-64 STArmClang 会被跳过，普通系统 Clang 不会被当作 ATfE。配置日志记录选择结果和跳过原因。请提前安装工具链。
 
@@ -49,7 +49,7 @@ CI 或对照试验需固定工具链时，使用下列显式预设。两套工�
 | `STArmClang Debug`、`STArmClang Release` | 固定 STArmClang | `phasechord/build/starm/Debug/`、`Release/` |
 | `ATfE Debug`、`ATfE Release` | 固定 ATfE，需设置 `ATFE_ROOT` | `phasechord/build/atfe/Debug/`、`Release/` |
 
-迁移旧工具链入口或更换安装路径时，先清理对应构建缓存再配置。VS Code 可运行 **CMake: Delete Cache and Reconfigure**；之后仍使用默认 `Debug/Release`。
+迁移旧工具链入口、更换安装路径或工具链文件中的编译选项变化时，先清理对应构建缓存再配置，否则会沿用缓存中的旧选项。VS Code 可运行 **CMake: Delete Cache and Reconfigure**；之后仍使用默认 `Debug/Release`。
 
 两套工具链共用 Picolibc、启动代码、链接脚本和优化策略。编译器与归档、链接、导出工具均从同一发行包定位。固件的自维护入口在 `cmake/toolchains/`，工作台使用本机 C++ 工具链。[LLVM 裸机设置](../phasechord/cmake/toolchains/llvm-arm.cmake)
 
@@ -205,9 +205,19 @@ cmake --build --preset 'Desktop Release'
 
 取用 `desktop/build/release/phasechord-linux-x86_64.AppImage`，不要单独分发构建目录中的 ELF；`packaging/appimage.sh` 会自动收集并打包依赖的 Qt 共享库、QML 模块和平台/串口总线插件（含 PeakCAN 插件）。
 
-只需要上位机发布产物时，在私有仓库手动运行 GitHub Actions 的 `Release` 工作流，从运行记录下载 Windows EXE 和 Linux AppImage。手动运行不创建 GitHub Release。
+只需要上位机发布产物时，手动运行 GitHub Actions 的 `Release` 工作流，从运行记录下载 Windows EXE 和 Linux AppImage。手动运行不创建 GitHub Release。仓库公开后，运行记录中的产物同样可被他人下载，因此 Windows 构建须先满足下文的 Qt 静态分发条件，否则直接失败。
 
 确认目标提交的 CI 通过后，推送 `desktop/v*` 标签。发布工作流为该提交构建并检查 Windows EXE 和 Linux AppImage，再发布这两个文件。对外分发 Windows 静态版前，维护者必须确认 Qt 静态链接许可及相应义务，按所选许可提供必要材料，并在推送标签前将仓库 Actions 变量 `PHASECHORD_STATIC_QT_DISTRIBUTION_APPROVED` 设为 `true`。推送 `firmware/v*` 标签时，发布工作流不重新构建固件，而是复用目标提交已通过 CI 的 STArmClang 产物（`phasechord-stm32g431` 的 `.bin`/`.elf`/`.map`）；ATfE ARM64 产物仅作 CI 双工具链验证，不随 GitHub Release 分发。[发布工作流](../.github/workflows/release.yml)
+
+推送 `sdk/v*` 标签时，同样复用目标提交 CI 中已通过测试的两个预编译包。标签须与 [`sdk/CMakeLists.txt`](../sdk/CMakeLists.txt) 的版本一致，例如版本 `0.1.0` 对应 `sdk/v0.1.0`，发布新版本前先更新该版本号。仓库是公开的，Release 任何人都能下载。仓库尚无许可证，发布 SDK 前须先确定许可条款。预编译包静态链入的 libc++ 采用 Apache-2.0 附 LLVM 例外，以目标代码分发时不要求附带其声明。
+
+| 标签 | GitHub Release 的附件 |
+| --- | --- |
+| `desktop/v*` | `phasechord-windows-x64.exe`、`phasechord-linux-x86_64.AppImage` |
+| `firmware/v*` | `phasechord.bin`、`phasechord.elf`、`phasechord.map` |
+| `sdk/v*` | `phasechord-sdk-<版本>-linux-aarch64.tar.gz`、`phasechord-sdk-<版本>-linux-x86_64.tar.gz` |
+
+三者的版本号相互独立。需要一起发布时，在同一提交上打三个标签并一次推送，工作流会分别创建三个 Release，此时 SDK 与固件的协议版本一致。
 
 <a name="在同一窗口索引固件和上位机"></a>
 
@@ -276,3 +286,25 @@ python tools/run_logged.py --log build/logs/firmware-tests.log -- ctest --test-d
 ```
 
 入口保存完整 stdout/stderr，成功只显示状态、耗时、日志路径和 CTest 摘要；失败返回原命令退出状态并显示末尾 25 行。CI 对配置、构建和测试使用这一入口，并在成功或失败时归档日志。MSVC include 列表和完整源码诊断按需从日志读取，不默认回传到会话。[日志入口](../tools/run_logged.py)
+
+## CI 的运行范围和缓存
+
+推送 main 和手动运行 CI 时，全部任务都会执行，发布流程从这次运行中取用固件和 SDK 产物。PR 只执行受改动影响的构建任务，`format` 任务始终执行。
+
+| PR 改动的路径 | 执行的构建任务 |
+| --- | --- |
+| `docs/`、`hardware/`、`.vscode/`、根目录的 `README.md` 和 `AGENTS.md` | 无 |
+| `desktop/` | Windows 和 Linux 工作台 |
+| `sdk/` | 两个架构的 SDK |
+| 其他路径，包括 `phasechord/`、`tools/` 和工作流 | 全部 |
+
+新增的目录默认触发全部任务。任务开始依赖上表中不触发它的目录时，须同步 `changes` 任务的规则和[回归测试](../tools/tests/ci_job_selection_test.py)。[CI 工作流](../.github/workflows/ci.yml)
+
+CI 缓存以下内容，未命中时重新下载或编译：
+
+- 工作台的编译结果。ccache 按源码、头文件和编译器内容判断能否复用。Windows CI 为此把调试信息写入目标文件（`/Z7`），本机预设不变。
+- 工作台的 Qt SDK，`QtSdk.cmake` 变化后重新获取。
+
+固件和 SDK 构建不使用缓存。PR 只能读取自身、目标分支和 main 保存的缓存，GitHub 会清除 7 天未使用的缓存。
+
+发布工作流的 Windows 任务另外缓存编好的静态 Qt，MSVC 工具集或 `QtSdk.cmake` 变化后重新编译。标签只能读取自身和 main 保存的缓存，因此推送 `desktop/v*` 前 7 天内在 main 上手动运行过 `Release` 工作流时，标签触发的发布不必重新编译 Qt。

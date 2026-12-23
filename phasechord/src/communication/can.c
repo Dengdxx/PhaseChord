@@ -29,7 +29,7 @@ static bool
     pending_reinit; /* CAN 命令回调改节点号或模式时暂存，待排空后应用。 */
 static unsigned pending_node_id;
 static bool pending_fd_mode = true;
-static uint32_t errors;
+static CanErrorCounts errors;
 static bool running; /* FDCAN1 已配置并启动，Can_Poll 才收发。 */
 static bool periodic_feedback_enabled; /* 默认关闭，由 telemetry 命令开启。 */
 static bool in_can_command; /* 当前处于 CAN 管理命令回调，禁止当场重配。 */
@@ -46,6 +46,12 @@ static uint32_t cancel_requested; /* 每个物理槽本次入队是否已申请�
 static uint8_t isotp_rx_buf[CAN_CMD_CAPACITY];
 static IsoTp isotp;
 static char* cmd_reply; /* 当前 CAN 回复持有的共用前台缓冲，非空表示占用中。 */
+
+/* 计入一次已归类的错误；其余错误只累加 errors.total。 */
+static void CountError(uint32_t* kind) {
+  ++errors.total;
+  ++*kind;
+}
 
 static uint8_t DlcToLength(uint32_t dlc) {
   static const uint8_t table[16] = {0u, 1u,  2u,  3u,  4u,  5u,  6u,  7u,
@@ -135,7 +141,7 @@ bool Can_Init(unsigned node, bool fd_mode) {
   if (running) {
     running = false;
     if (HAL_FDCAN_Stop(&hfdcan1) != HAL_OK) {
-      ++errors;
+      ++errors.total;
       return false;
     }
   }
@@ -145,7 +151,7 @@ bool Can_Init(unsigned node, bool fd_mode) {
   InitIsoTp(fd_mode);
   hfdcan1.Init.FrameFormat = fd_mode ? FDCAN_FRAME_FD_BRS : FDCAN_FRAME_CLASSIC;
   if (HAL_FDCAN_Init(&hfdcan1) != HAL_OK) {
-    ++errors;
+    ++errors.total;
     return false;
   }
   /* HAL_FDCAN_Init 在 FD_BRS 下会重写 DBTP 清除 TDC，需紧接着重配或关闭 TDC。
@@ -153,11 +159,11 @@ bool Can_Init(unsigned node, bool fd_mode) {
   if (fd_mode) {
     if (HAL_FDCAN_ConfigTxDelayCompensation(&hfdcan1, 25U, 0U) != HAL_OK ||
         HAL_FDCAN_EnableTxDelayCompensation(&hfdcan1) != HAL_OK) {
-      ++errors;
+      ++errors.total;
       return false;
     }
   } else if (HAL_FDCAN_DisableTxDelayCompensation(&hfdcan1) != HAL_OK) {
-    ++errors;
+    ++errors.total;
     return false;
   }
 
@@ -168,12 +174,12 @@ bool Can_Init(unsigned node, bool fd_mode) {
   if (fd_mode) {
     /* FD 模式双 ID 精确匹配：实时命令和阻抗设定均进入 FIFO0。 */
     real_filter.FilterType = FDCAN_FILTER_DUAL;
-    real_filter.FilterID1 = 0x200U + node;
+    real_filter.FilterID1 = CAN_COMMAND_ID_BASE + node;
     real_filter.FilterID2 = CAN_IMPEDANCE_COMMAND_ID_BASE + node;
   } else {
     /* 经典 CAN 2.0 仅接收 0x200+node 实时命令，拒绝 0x100+node 阻抗帧。 */
     real_filter.FilterType = FDCAN_FILTER_MASK;
-    real_filter.FilterID1 = 0x200U + node;
+    real_filter.FilterID1 = CAN_COMMAND_ID_BASE + node;
     real_filter.FilterID2 = 0x7ffU;
   }
 
@@ -183,7 +189,7 @@ bool Can_Init(unsigned node, bool fd_mode) {
   mgmt_filter.FilterType = FDCAN_FILTER_MASK;
   mgmt_filter.FilterConfig = FDCAN_FILTER_TO_RXFIFO1;
   /* 掩码 0x7ff 要求 11 位全等：只让本节点的 ISO-TP 管理帧进入 FIFO1。 */
-  mgmt_filter.FilterID1 = 0x300U + node;
+  mgmt_filter.FilterID1 = CAN_MGMT_COMMAND_ID_BASE + node;
   mgmt_filter.FilterID2 = 0x7ff;
 
   /* 其余标准/扩展帧和远程帧一律拒绝；任一步失败都不进入 running。 */
@@ -193,7 +199,7 @@ bool Can_Init(unsigned node, bool fd_mode) {
                                    FDCAN_REJECT_REMOTE,
                                    FDCAN_REJECT_REMOTE) != HAL_OK ||
       HAL_FDCAN_Start(&hfdcan1) != HAL_OK) {
-    ++errors;
+    ++errors.total;
     return false;
   }
   node_id = node;
@@ -216,7 +222,9 @@ void Can_SetPeriodicFeedback(bool enabled) {
 
 bool Can_PeriodicFeedbackEnabled(void) { return periodic_feedback_enabled; }
 
-uint32_t Can_Errors(void) { return errors; }
+uint32_t Can_Errors(void) { return errors.total; }
+
+CanErrorCounts Can_ErrorCounts(void) { return errors; }
 
 /* FIFO 只取消队头，其他槽的取消不会回收空间（RM0440，Tx FIFO）。
  * 本前台是唯一入队者，读取队头到申请取消之间不会重用该槽。外设完成取消前
@@ -237,7 +245,7 @@ static void ExpireQueuedFrame(uint32_t now) {
   if (HAL_FDCAN_AbortTxRequest(&hfdcan1, mask) == HAL_OK) {
     cancel_requested |= mask;
   }
-  ++errors;
+  CountError(&errors.tx_expired);
 }
 
 /* 成功入队后登记实际物理槽；槽重用时须清除上一代的类型和取消标记。 */
@@ -259,9 +267,12 @@ static void RecordQueuedFrame(bool feedback) {
 /* 尝试把回执送进 Tx FIFO；队列满时放弃这一帧，避免阻塞前台。 */
 static void SendRealtimeFrame(uint32_t identifier, uint8_t* data, uint8_t len) {
   const uint32_t dlc = LengthToDlc(len);
-  if ((!fd_enabled && len > ISOTP_CLASSIC_FRAME_SIZE) || dlc == UINT32_MAX ||
-      HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) == 0U) {
-    ++errors;
+  if ((!fd_enabled && len > ISOTP_CLASSIC_FRAME_SIZE) || dlc == UINT32_MAX) {
+    ++errors.total;
+    return;
+  }
+  if (HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) == 0U) {
+    CountError(&errors.tx_fifo_full);
     return;
   }
   FDCAN_TxHeaderTypeDef header = {0};
@@ -274,7 +285,7 @@ static void SendRealtimeFrame(uint32_t identifier, uint8_t* data, uint8_t len) {
   header.FDFormat = fd_enabled ? FDCAN_FD_CAN : FDCAN_CLASSIC_CAN;
   header.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
   if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &header, data) != HAL_OK) {
-    ++errors;
+    ++errors.total;
     return;
   }
   RecordQueuedFrame(true);
@@ -285,7 +296,7 @@ static void Feedback(uint8_t opcode, bool accepted) {
   Axis_CanFeedback(data);
   data[2] = opcode;
   data[3] = accepted ? 1 : 0;
-  SendRealtimeFrame(0x280U + node_id, data, sizeof(data));
+  SendRealtimeFrame(CAN_REPLY_ID_BASE + node_id, data, sizeof(data));
 }
 
 static bool SendMgmtFrame(uint8_t* frame, uint8_t frame_len) {
@@ -295,7 +306,7 @@ static bool SendMgmtFrame(uint8_t* frame, uint8_t frame_len) {
     return false;
   }
   FDCAN_TxHeaderTypeDef header = {0};
-  header.Identifier = 0x380U + node_id;
+  header.Identifier = CAN_MGMT_REPLY_ID_BASE + node_id;
   header.IdType = FDCAN_STANDARD_ID;
   header.TxFrameType = FDCAN_DATA_FRAME;
   header.DataLength = dlc;
@@ -359,7 +370,7 @@ static void ProcessManagementCommand(void) {
     memcpy(cmd_reply, invalid, sizeof(invalid));
   }
   if (!IsoTp_Send(&isotp, (const uint8_t*)cmd_reply, strlen(cmd_reply))) {
-    ++errors;
+    ++errors.total;
     ReleaseReplyBuffer();
   }
 }
@@ -371,7 +382,7 @@ void Can_Poll(void) {
   const uint32_t now = HAL_GetTick();
   FDCAN_ProtocolStatusTypeDef protocol;
   if (HAL_FDCAN_GetProtocolStatus(&hfdcan1, &protocol) != HAL_OK) {
-    ++errors;
+    ++errors.total;
     return;
   }
   /* 读取 PSR 后 LEC 与 DLEC 均变为 NO_CHANGE；经典模式仅看 LEC，FD 模式兼看
@@ -383,11 +394,11 @@ void Can_Poll(void) {
       fd_enabled && protocol.DataLastErrorCode != FDCAN_PROTOCOL_ERROR_NONE &&
       protocol.DataLastErrorCode != FDCAN_PROTOCOL_ERROR_NO_CHANGE;
   if (lec_error || dlec_error) {
-    ++errors;
+    ++errors.total;
   }
   if (protocol.BusOff) {
     if (!bus_off) {
-      ++errors;
+      CountError(&errors.bus_off);
       recovery_ms = now;
       /* 进入 Bus-Off 时丢弃在途 ISO-TP 会话并释放共用回复缓冲。 */
       IsoTp_Reset(&isotp);
@@ -400,12 +411,12 @@ void Can_Poll(void) {
       /* 重新进入总线同步；期间若轴已因远程命令超时锁存，仍须显式 clear/start。
        */
       if (HAL_FDCAN_Stop(&hfdcan1) != HAL_OK) {
-        ++errors;
+        ++errors.total;
       } else {
         /* Stop 置 CCE，清除硬件收发 FIFO；同步丢弃旧槽的寿命与取消标记。 */
         feedback_slots = cancel_requested = 0;
         if (HAL_FDCAN_Start(&hfdcan1) != HAL_OK) {
-          ++errors;
+          ++errors.total;
         }
       }
     }
@@ -425,13 +436,13 @@ void Can_Poll(void) {
     uint8_t data[ISOTP_MAX_FRAME_SIZE];
     if (HAL_FDCAN_GetRxMessage(&hfdcan1, FDCAN_RX_FIFO0, &header, data) !=
         HAL_OK) {
-      ++errors;
+      ++errors.total;
       break;
     }
     if (header.IdType != FDCAN_STANDARD_ID ||
         header.RxFrameType != FDCAN_DATA_FRAME ||
         header.FDFormat != expected_format) {
-      ++errors;
+      CountError(&errors.rx_invalid);
       continue;
     }
     const uint8_t len = DlcToLength(header.DataLength);
@@ -440,7 +451,7 @@ void Can_Poll(void) {
       uint8_t reply[CAN_IMPEDANCE_FEEDBACK_SIZE];
       if (!fd_enabled || len != CAN_IMPEDANCE_COMMAND_SIZE ||
           !CanImpedance_DecodeCommand(data, &command)) {
-        ++errors;
+        CountError(&errors.rx_invalid);
         continue;
       }
       (void)Axis_CanImpedanceCommand(&command, reply);
@@ -449,9 +460,9 @@ void Can_Poll(void) {
     } else {
       uint8_t opcode;
       float value;
-      if (header.Identifier != 0x200U + node_id || len != 8U ||
-          !Can_Decode(data, &opcode, &value)) {
-        ++errors;
+      if (header.Identifier != CAN_COMMAND_ID_BASE + node_id ||
+          len != CAN_COMMAND_SIZE || !Can_Decode(data, &opcode, &value)) {
+        CountError(&errors.rx_invalid);
         continue;
       }
       Feedback(opcode, Axis_CanCommand(opcode, value, &data[1]));
@@ -461,10 +472,10 @@ void Can_Poll(void) {
   /* 2. 轮询 ISO-TP 超时，TX 超时释放共用回复缓冲。 */
   const uint32_t timeout_events = IsoTp_PollTimeouts(&isotp, now);
   if (timeout_events & ISOTP_EVENT_RX_ERROR) {
-    ++errors;
+    CountError(&errors.isotp_timeout);
   }
   if (timeout_events & ISOTP_EVENT_TX_ERROR) {
-    ++errors;
+    CountError(&errors.isotp_timeout);
     ReleaseReplyBuffer();
   }
 
@@ -477,7 +488,7 @@ void Can_Poll(void) {
       uint8_t data[ISOTP_MAX_FRAME_SIZE];
       if (HAL_FDCAN_GetRxMessage(&hfdcan1, FDCAN_RX_FIFO1, &header, data) !=
           HAL_OK) {
-        ++errors;
+        ++errors.total;
         break;
       }
       const uint8_t len = DlcToLength(header.DataLength);
@@ -486,15 +497,15 @@ void Can_Poll(void) {
       if (header.IdType != FDCAN_STANDARD_ID ||
           header.RxFrameType != FDCAN_DATA_FRAME ||
           header.FDFormat != expected_format || len == 0U || len > max_len) {
-        ++errors;
+        CountError(&errors.rx_invalid);
         continue;
       }
       const uint32_t events = IsoTp_OnFrame(&isotp, data, len, now);
       if (events & ISOTP_EVENT_RX_ERROR) {
-        ++errors;
+        CountError(&errors.rx_invalid);
       }
       if (events & ISOTP_EVENT_TX_ERROR) {
-        ++errors;
+        ++errors.total;
         ReleaseReplyBuffer();
       }
     }
@@ -510,7 +521,7 @@ void Can_Poll(void) {
       break;
     }
     if (!SendMgmtFrame(tx_frame, tx_len)) {
-      ++errors;
+      ++errors.total;
       if (IsoTp_TxBusy(&isotp)) {
         IsoTp_ResetTx(&isotp);
         ReleaseReplyBuffer();
@@ -554,7 +565,7 @@ void Can_Poll(void) {
   if (hfdcan1.ErrorCode != HAL_FDCAN_ERROR_NONE) {
     /* 把 HAL 留下的错误位合计为一次再清除。其中可能包含前面已计过的收发失败。
      */
-    ++errors;
+    ++errors.total;
     hfdcan1.ErrorCode = HAL_FDCAN_ERROR_NONE;
   }
 }

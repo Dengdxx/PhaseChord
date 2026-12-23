@@ -93,8 +93,9 @@ set_source_files_properties("${mcu_source_dir}/communication/isotp.c" PROPERTIES
 set_source_files_properties("${mcu_source_dir}/communication/audio_stream_wire.c" PROPERTIES LANGUAGE CXX)
 add_library(bench_cli STATIC
     src/cli/cli.cpp src/cli/cli_commands.hpp src/cli/cli_commands.cpp
-    src/cli/data.cpp src/cli/mechanics.cpp
+    src/cli/data.cpp src/cli/mechanics.cpp src/cli/calibration_quality.cpp
     src/cli/config.cpp src/cli/experiment.cpp src/cli/stages.cpp src/cli/can_link.cpp
+    src/cli/load_identification.cpp
     src/audio/audio_processor.hpp src/audio/audio_processor.cpp
     src/device/can_transport.hpp src/device/can_transport.cpp
     src/device/can_isotp.hpp src/device/can_isotp.cpp
@@ -397,12 +398,45 @@ if(BUILD_TESTING)
     add_executable(mechanics_test tests/cli/mechanics_test.cpp)
     target_link_libraries(mechanics_test PRIVATE bench_cli)
     add_test(NAME identify_mechanics COMMAND mechanics_test "$<TARGET_FILE:phasechord>")
+    add_executable(calibration_quality_test tests/cli/calibration_quality_test.cpp)
+    target_link_libraries(calibration_quality_test PRIVATE bench_cli)
+    add_test(NAME calibration_quality COMMAND calibration_quality_test)
     add_executable(config_workflow_test tests/cli/config_workflow_test.cpp)
     target_link_libraries(config_workflow_test PRIVATE bench_cli mcu_config)
     add_test(NAME config_workflow COMMAND config_workflow_test "$<TARGET_FILE:phasechord>" "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli/fixtures/config-v2.hex")
     add_executable(cli_regression_test tests/cli/cli_regression_test.cpp)
     target_link_libraries(cli_regression_test PRIVATE bench_cli)
     add_test(NAME cli_regressions COMMAND cli_regression_test)
+    # 固件轴控制器使用 GNU 属性，MSVC 无法编译。
+    if(NOT MSVC)
+        enable_language(C)
+        set(axis_sources
+            "${mcu_source_dir}/motor/axis_controller.cpp"
+            "${mcu_source_dir}/motor/axis_controller_audio.cpp"
+            "${mcu_source_dir}/motor/axis_controller_calibration.cpp"
+            "${mcu_source_dir}/motor/axis_controller_request.cpp"
+            "${mcu_source_dir}/motor/position_estimator.cpp"
+            "${mcu_source_dir}/motor/servo.cpp"
+            "${mcu_source_dir}/motor/calibration.cpp"
+            "${mcu_source_dir}/motor/calibration_cogging.cpp"
+            "${mcu_source_dir}/motor/calibration_refine.cpp"
+            "${mcu_source_dir}/board/control_profile.c"
+            "${mcu_source_dir}/communication/command.c")
+        add_executable(load_identification_test
+            tests/cli/load_identification_test.cpp ${axis_sources})
+        # 与固件构建的默认选项一致。
+        target_compile_definitions(load_identification_test PRIVATE
+            PHASECHORD_AUDIO=1
+            PHASECHORD_ENCODER_ASYNC=1
+            PHASECHORD_PWM_LATCH_NEXT_PEAK=1
+            PHASECHORD_CONTROL_PROFILE=0
+            PHASECHORD_CONTROL_HISTORY=0
+            PHASECHORD_DEFER_POSITION_OUTER=1
+            PHASECHORD_CACHE_MODULATION=1
+            PHASECHORD_CORDIC_PRECISION_CYCLES=6)
+        target_link_libraries(load_identification_test PRIVATE bench_cli mcu_config)
+        add_test(NAME load_identification COMMAND load_identification_test)
+    endif()
     add_executable(can_isotp_test tests/device/can_isotp_test.cpp)
     target_link_libraries(can_isotp_test PRIVATE bench_cli device_session mcu_config)
     add_test(NAME can_isotp COMMAND can_isotp_test)
@@ -504,12 +538,13 @@ if(BUILD_TESTING)
     target_link_libraries(native_file_dialog_test PRIVATE workbench_qml)
     add_test(NAME native_file_dialog COMMAND native_file_dialog_test)
 
+    # 界面测试按实际时间等待界面更新，与其他测试争用 CPU 时会偶发失败，因此单独运行。
     set_tests_properties(
         wave_plot wave_analysis wave_xy_plot wave_page appearance tone_page motor_profile_page
         hardware_guide guide_spin_panel guide_spin_protocol guide_spin_impedance guide_spin_ref_curve guide_spin_safety hardware_guide_recovery guide_calibration device_refresh workbench_proxy_estop
         workbench_layout workbench_layout_performance
         workbench_gui_wave workbench_gui_appearance workbench_gui_tone workbench_gui_guide
-        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+        PROPERTIES RUN_SERIAL TRUE ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     if(WIN32)
         if(NOT phasechord_static_qt)
             set(test_dll_paths "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")

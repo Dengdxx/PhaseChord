@@ -95,6 +95,13 @@ const QStringList positionKeys =
         "friction_blend_turns_s viscous_nm_s_per_turn following_position_turns "
         "following_velocity_turns_s following_timeout_ms")
         .split(' ');
+// 会改变标定结果或失败判据的参数；P5 与单动作标定试验会一并记录。
+const QStringList calibrationKeys{"calibration_voltage_v",
+                                  "calibration_current_a",
+                                  "calibration_speed_turns_s",
+                                  "calibration_settle_s",
+                                  "calibration_resistance_max_beta_ratio",
+                                  "calibration_resistance_target_a"};
 // 各类标定完成后从固件读回的结果键；顺序有意义：r/l 用首个键判断结果为正，
 // 全部键组成 result.json 的 metrics。
 const QMap<QString, QStringList> calibrations{
@@ -763,6 +770,7 @@ void p5(Experiment& b) {
     b.stop(1);
     b.check("cal_cancel_pwm_off", isIdle(b.status("cal_r_cancelled")));
   }
+  b.recordParameters(calibrationKeys);
   for (auto v : sequence) {
     calibrate(b, v.toString(), timeouts[v.toString()]);
   }
@@ -1201,11 +1209,7 @@ void runTrial(Experiment& b) {
   }
   if (cal) {
     // 标定参数会改变结果，与回读值一起写入 result.json，便于复现本轮条件。
-    b.recordParameters(servoKeys + positionKeys +
-                       QStringList{"calibration_voltage_v", "calibration_current_a",
-                                   "calibration_speed_turns_s", "calibration_settle_s",
-                                   "calibration_resistance_max_beta_ratio",
-                                   "calibration_resistance_target_a"});
+    b.recordParameters(servoKeys + positionKeys + calibrationKeys);
     calibrate(b, kind, b.setting("timeout_s"));
     return;
   }

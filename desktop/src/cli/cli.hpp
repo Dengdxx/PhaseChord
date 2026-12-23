@@ -248,6 +248,11 @@ Row exchangeLine(QIODevice& port, const QString& command, int timeoutMs,
 // args 提供录波 CSV 和实测 Kt（N·m/峰值 dq A），所有 CSV 须使用同一 tick 频率；labels 为空时选正反定位录波。
 // 各方向至少需要两个有效窗口，组内加速度变化须达到阈值。参数、记录或拟合无效时抛异常。
 Row identifyMechanics(const Arguments& args, QStringList labels);
+// 离线汇总 trial cal 或 P5 结果的质量指标、失败原因和多轮重复性。
+// results 为结果目录或其中的 result.json，同目录须有 status.csv；
+// 编码器和齿槽标定成功时还须有 tables.csv。
+// 标定失败属于正常输入；文件缺失或损坏、没有标定记录时抛异常。
+Row calibrationQuality(const QStringList& results);
 // 执行 config 子命令：backup 新建备份，diff 离线比较；restore/swap 默认只预览。
 // --apply 只写 RAM，要求固件允许在空闲时重配；restore 须匹配板卡 UID，swap 须先写新备份。
 // 失败时抛异常；应用或读回未确认时先重新备份核对，再决定是否 save。
@@ -261,7 +266,8 @@ Row readConfigurationSnapshot(Console& port, const QString& expected_uid,
 Row readConfigurationTables(Console& port);
 /** 从配置字段清单构造本地演练的初始 RAM 数值，无需连接设备。 */
 Row simulatedRamParameters(bool calibrated);
-// 执行 run/trial/capture；实机 P2–P6 和 trial 需要 --power，非 trial 须从关桥的 IDLE 开始。
+// 执行 run/trial/capture/identify-load；实机 P2–P6、trial 和 identify-load 需要
+// --power，非 trial 须从关桥的 IDLE 开始。
 // 实机运行须指定新输出目录。参数或创建目录失败时抛异常；运行阶段异常会记录为 fail，
 // 若本轮可能已使能输出则先尝试急停。保存失败可继续向外抛异常。
 int runExperiment(const Arguments& args, Console& port);

@@ -389,16 +389,20 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s,
       return true;
     case AxisRequestKind::kStartCurrent:
     case AxisRequestKind::kStartPosition:
-    case AxisRequestKind::kStartImpedance:
+    case AxisRequestKind::kStartImpedance: {
       if (const char* reason = ReadyBlocker(r, s)) {
         if (blocker) {
           *blocker = reason;
         }
         return false;
       }
+      const float preset_torque_nm = feedforward_torque_nm_;
       // 恢复配置时准备的伺服与全局限值，位置目标从实测位置起步，避免使能时突然移动。
       ResetDrive();
       RestoreStartupServo();
+      // 预置的力矩前馈须保留到首个外环拍，避免带重力负载启动时下坠。
+      // 电流和阻抗模式不读此值，退出时由 ResetDrive 清除。
+      feedforward_torque_nm_ = preset_torque_nm;
       status_.state =
           r.kind == AxisRequestKind::kStartCurrent    ? AxisState::kCurrent
           : r.kind == AxisRequestKind::kStartPosition ? AxisState::kPosition
@@ -419,6 +423,7 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s,
       remote_ = status_.state == AxisState::kImpedance || r.remote;
       last_command_tick_ = s.current_tick;
       return true;
+    }
     case AxisRequestKind::kImpedanceTarget: {
       const auto& target = r.impedance;
       if (status_.state != AxisState::kImpedance) {
@@ -576,7 +581,9 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s,
       break;
     }
     case AxisRequestKind::kFeedforwardTorque:
-      if (status_.state != AxisState::kPosition || !std::isfinite(r.value) ||
+      // 未消费的校准结果写回时会重新 Configure 并清掉预置值，因此期间也拒绝。
+      if ((status_.state != AxisState::kPosition && StartStateBlocker()) ||
+          !std::isfinite(r.value) ||
           std::abs(r.value) > config_.torque_limit_nm) {
         return false;
       }
@@ -611,6 +618,8 @@ bool AxisController::Request(const AxisRequest& r, const G431_Snapshot& s,
       std::copy(std::begin(r.duty), std::end(r.duty), test_duty_);
       test_duration_ticks_ = r.duration_ms * (G431_TIM2_HZ / 1000U);
       test_start_tick_ = s.current_tick;
+      // PWM 测试到期直接回空闲，不经 ResetDrive，预置力矩须在此清除。
+      feedforward_torque_nm_ = 0.0f;
       status_.state = AxisState::kPwmTest;
       return true;
     case AxisRequestKind::kCalibrate:

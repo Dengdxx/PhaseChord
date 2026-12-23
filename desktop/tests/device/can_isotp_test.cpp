@@ -569,6 +569,13 @@ void TestClassicCan2Integration() {
   Require(console.emergencyStop() && board->estop_seen,
           QStringLiteral("classic Console::emergencyStop failed"));
 
+  auto sessionBoard = MakeLoopbackBoard(1, false);
+  SerialSession session;
+  session.select(SerialSession::Source::Can);
+  Require(session.openCanTransport(sessionBoard, 1) &&
+              session.sendEmergencyStop() && sessionBoard->estop_seen,
+          QStringLiteral("classic SerialSession::sendEmergencyStop failed"));
+
   // 经典模式 CanMux 必须严格丢弃混入的 CAN FD 帧。
   auto classicMux = std::make_shared<device::CanMux>(board, 1, true);
   board->injectFrame(device::CanFrame::makeFd(0x381u, QByteArray(12, '\x01')));

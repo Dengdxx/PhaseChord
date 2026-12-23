@@ -15,8 +15,6 @@
 using namespace Qt::StringLiterals;
 
 namespace {
-// 限制单行应答长度，防止异常固件持续输出而使接收缓冲区无限增长。
-constexpr qsizetype kMaxReplyBytes = 4096;
 // 单条请求的等待上限，超时按断线处理并关闭会话。
 constexpr int kWireTimeoutMs = 750;
 // 921600 波特率下约 10 帧（11.1 ms 线速），吸收界面重绘抖动同时限制停播排空。
@@ -224,7 +222,7 @@ void SerialSession::closePort(const QString& message) {
   timeout_.stop();
   pending_.clear();
   awaiting_.clear();
-  buffer_.clear();
+  lines_.reset();
   IsoTp_Reset(&can_isotp_);
   can_tx_payload_.clear();
   uart_stream_cleared_ = false;
@@ -386,7 +384,7 @@ void SerialSession::finishCommand(bool ok, const QJsonObject& reply,
   timeout_.stop();
   awaiting_.clear();
   if (!audio_streaming_active_) {
-    buffer_.clear();
+    lines_.reset();
   }
   busy_ = false;
   emit busyChanged(false);
@@ -435,11 +433,15 @@ bool SerialSession::sendEmergencyStop() {
         can_endpoint_.node < 1 || can_endpoint_.node > 127) {
       return false;
     }
-    QByteArray payload(8, '\0');
-    payload[0] = static_cast<char>(CAN_ESTOP);
-    return can_transport_->writeFrame(device::CanFrame::makeFd(
-        static_cast<std::uint32_t>(0x200 + can_endpoint_.node),
-        std::move(payload)));
+    QByteArray payload(CAN_COMMAND_SIZE, '\0');
+    Can_Encode(CAN_ESTOP, 0.0f,
+               reinterpret_cast<std::uint8_t*>(payload.data()));
+    const auto id =
+        static_cast<std::uint32_t>(CAN_COMMAND_ID_BASE + can_endpoint_.node);
+    return can_transport_->writeFrame(
+        can_transport_->isFd()
+            ? device::CanFrame::makeFd(id, std::move(payload))
+            : device::CanFrame::makeClassic(id, std::move(payload)));
   }
   return false;
 }
@@ -490,7 +492,7 @@ void SerialSession::sendNext() {
                               ? awaiting_
                               : u"ready "_s + awaiting_;
   if (!audio_streaming_active_) {
-    buffer_.clear();
+    lines_.reset();
   }
   timeout_.start(command_ != Command::None ? command_timeout_ms_
                                            : kWireTimeoutMs);
@@ -525,17 +527,14 @@ void SerialSession::sendNext() {
   const auto frame =
       QJsonDocument(object).toJson(QJsonDocument::Compact) + "\r\n";
   const auto middle = frame.size() / 2;
-  // 模拟应答拆成两段精确短延迟送达，既覆盖按行重组路径，又避免模拟点击等待过长。
-  QTimer::singleShot(1, Qt::PreciseTimer, this,
-                     [this, generation, piece = frame.left(middle)] {
-                       if (generation == generation_) {
-                         receive(piece);
-                       }
-                     });
+  // 模拟应答短延迟后拆成两段送达，既覆盖按行重组路径，又避免模拟点击等待过长。
+  // 两段须共用一个定时器：Windows 的高精度定时器各自独立，分别计时可能乱序，
+  // 使应答无法解析、会话超时断开。
   QTimer::singleShot(2, Qt::PreciseTimer, this,
-                     [this, generation, piece = frame.mid(middle)] {
+                     [this, generation, frame, middle] {
                        if (generation == generation_) {
-                         receive(piece);
+                         receive(frame.left(middle));
+                         receive(frame.mid(middle));
                        }
                      });
 }
@@ -544,32 +543,37 @@ void SerialSession::receive(const QByteArray& bytes) {
   if (awaiting_.isEmpty() && !audio_streaming_active_) {
     return;
   }
-  buffer_ += bytes;
-  qsizetype end = buffer_.indexOf('\n');
-  while (end >= 0) {
-    if (end > kMaxReplyBytes) { fail(u"串口返回超过协议长度。"_s); return; }
-    const auto line = buffer_.left(end).trimmed();
-    buffer_.remove(0, end + 1);
-    if (line.startsWith(static_cast<char>(AUDIO_FEEDBACK_PREFIX))) {
+  using phasechord::SerialLineKind;
+  for (const char byte : bytes) {
+    const auto record = lines_.push(byte);
+    if (!record || record->kind == SerialLineKind::kStream) {
+      continue;
+    }
+    if (record->kind == SerialLineKind::kOverflow) {
+      fail(u"串口返回超过协议长度。"_s);
+      return;
+    }
+    // 下面的信号处理器可能重入本函数，先把行从解析器缓冲里拷出来。
+    const auto line = QByteArray(record->text.data(),
+                                 static_cast<qsizetype>(record->text.size()))
+                          .trimmed();
+    const auto generation = generation_;
+    if (record->kind == SerialLineKind::kAudioFeedback) {
       AudioFeedback fb{};
       if (AudioFeedback_Decode(line.constData(),
                                static_cast<size_t>(line.size()), &fb)) {
         emit audioFeedbackReceived(fb);
       }
-      end = buffer_.indexOf('\n');
-      continue;
-    }
-    if (line.startsWith('$')) {
-      end = buffer_.indexOf('\n');
+      if (generation != generation_) {
+        return;
+      }
       continue;
     }
     if (awaiting_.isEmpty()) {
-      end = buffer_.indexOf('\n');
       continue;
     }
     if (command_ != Command::None) {
       if (line.isEmpty()) {
-        end = buffer_.indexOf('\n');
         continue;
       }
       const auto document = QJsonDocument::fromJson(line);
@@ -579,14 +583,17 @@ void SerialSession::receive(const QByteArray& bytes) {
           (command_ == Command::Raw || object.value(u"ok"_s).isBool());
       finishCommand(valid, valid ? object : QJsonObject{},
                     valid ? QString{} : u"固件返回了无效 JSON 应答。"_s);
-      return;
+      // 推流期间本批剩下的字节里还有水位帧，继续解析；否则一并丢弃。
+      if (generation != generation_ || !audio_streaming_active_) {
+        return;
+      }
+      continue;
     }
     const auto document = QJsonDocument::fromJson(line);
     if (document.isObject() && Matches(awaiting_, document.object())) {
       timeout_.stop();
       const auto action = awaiting_;
       awaiting_.clear();
-      const auto generation = generation_;
       const auto object = document.object();
       if (action == u"info"_s && object.value(u"ok"_s).toBool()) {
         const bool v5 = object.value(u"fw"_s).toInt() >= 5;
@@ -627,9 +634,7 @@ void SerialSession::receive(const QByteArray& bytes) {
         if (generation == generation_ && busy_ && awaiting_.isEmpty()) { sendNext(); }
       });
     }
-    end = buffer_.indexOf('\n');
   }
-  if (buffer_.size() > kMaxReplyBytes) { fail(u"串口返回没有有效的行结束符。"_s); }
 }
 
 void SerialSession::pumpCanTx() {
@@ -641,7 +646,8 @@ void SerialSession::pumpCanTx() {
   std::uint8_t txLen = 0;
   const bool fdMode = can_transport_->isFd();
   while (IsoTp_NextTxFrame(&can_isotp_, now, txFrame, &txLen)) {
-    const auto id = static_cast<std::uint32_t>(0x300 + can_endpoint_.node);
+    const auto id = static_cast<std::uint32_t>(CAN_MGMT_COMMAND_ID_BASE +
+                                               can_endpoint_.node);
     const QByteArray body(reinterpret_cast<const char*>(txFrame), txLen);
     const device::CanFrame out = fdMode
                                      ? device::CanFrame::makeFd(id, body)
@@ -664,7 +670,8 @@ void SerialSession::receiveCanFrames() {
   if (source_ != Source::Can || !can_transport_) {
     return;
   }
-  const auto replyId = static_cast<std::uint32_t>(0x380 + can_endpoint_.node);
+  const auto replyId =
+      static_cast<std::uint32_t>(CAN_MGMT_REPLY_ID_BASE + can_endpoint_.node);
   const auto now = static_cast<std::uint32_t>(can_clock_.elapsed());
   const auto generation = generation_;
   const bool fdMode = can_transport_->isFd();

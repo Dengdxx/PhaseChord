@@ -14,9 +14,48 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Select jobs for changed files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      firmware: ${{ steps.select.outputs.firmware }}
+      desktop: ${{ steps.select.outputs.desktop }}
+      sdk: ${{ steps.select.outputs.sdk }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Select jobs
+        id: select
+        shell: bash
+        run: |
+          # 只有 PR 会跳过任务。发布流程取用 main 上的 CI 产物，推送和手动运行必须全部构建。
+          # PR 检出的是合并提交，第一父提交是目标分支。参数是不影响该任务的路径，
+          # 没有列出的路径一律视为有影响，git 出错时也照常运行。
+          select_job() {
+            local job="$1" affected=true
+            shift
+            if [[ "$GITHUB_EVENT_NAME" == pull_request ]] &&
+               git diff --quiet HEAD^1 HEAD -- . \
+                 ':!docs' ':!hardware' ':!.vscode' ':!README.md' ':!AGENTS.md' "$@"; then
+              affected=false
+            fi
+            echo "$job=$affected"
+          }
+          {
+            select_job firmware ':!desktop' ':!sdk'
+            # 工作台编译固件的 src/，并测试烧录脚本。
+            select_job desktop ':!sdk'
+            # SDK 的假板编译固件源码、测试替身和 CMSIS 头文件。
+            select_job sdk ':!desktop'
+          } | tee -a "$GITHUB_OUTPUT"
   format:
     name: Check changed source formatting
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -49,8 +88,10 @@ jobs:
           python3 -m unittest discover -s tools/tests -p '*_test.py'
   firmware:
     name: Build STM32G431 firmware (STArmClang)
-    needs: format
+    needs: changes
+    if: needs.changes.outputs.firmware == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     env:
       STARM_CLANG_BUNDLE_URL: https://developer.st.com/bundles/s/st-arm-clang-21.1.1%2Bst.7-x86_64-linux.bundle
       STARM_CLANG_BUNDLE_SHA256: ac6889ed517058199961709b63acad8c2e6b7875e665cca175732c5cb5d78181
@@ -132,8 +173,10 @@ jobs:
           if-no-files-found: warn
   firmware-atfe:
     name: Build STM32G431 firmware (ATfE on ARM64)
-    needs: format
+    needs: changes
+    if: needs.changes.outputs.firmware == 'true'
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
     env:
       ATFE_ARCHIVE_URL: https://github.com/arm/arm-toolchain/releases/download/release-23.1.0-ATfE/ATfE-23.1.0-Linux-AArch64.tar.xz
       ATFE_ARCHIVE_SHA256: df3b055d05659d8fda710d820e6c1ceff7bca3234c5067abe82a16e781d8de99
@@ -215,13 +258,48 @@ jobs:
           if-no-files-found: warn
   desktop:
     name: Build and test Windows workbench
-    needs: format
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
     runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      # 完整构建约占 85 MB。限制总量，避免缓存随提交不断变大。
+      CCACHE_MAXSIZE: 200M
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
+      # 在恢复 Qt 之前计算键，否则 desktop/build 中的 Qt 文件也会计入。
+      - name: Restore compiler cache
+        id: ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/AppData/Local/ccache
+          key: ccache-${{ runner.os }}-${{ hashFiles('desktop/**', 'phasechord/src/**') }}
+          restore-keys: ccache-${{ runner.os }}-
+
+      - name: Cache Qt SDK
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            desktop/build/desktop/_deps/qt-*/*/sdk
+            desktop/build/desktop/_deps/qt-*/*/extracted-qml
+          key: qt-${{ runner.os }}-${{ hashFiles('desktop/cmake/QtSdk.cmake') }}
+
+      - name: Install ccache
+        shell: pwsh
+        env:
+          CCACHE_URL: https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-windows-x86_64.zip
+          CCACHE_SHA256: e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e
+        run: |
+          $archive = "$env:RUNNER_TEMP\ccache.zip"
+          Invoke-WebRequest $env:CCACHE_URL -OutFile $archive -MaximumRetryCount 3 -RetryIntervalSec 5
+          if ((Get-FileHash $archive).Hash -ne $env:CCACHE_SHA256) { throw 'ccache SHA256 mismatch.' }
+          Expand-Archive $archive "$env:RUNNER_TEMP\ccache"
+          (Get-Item "$env:RUNNER_TEMP\ccache\*").FullName >> $env:GITHUB_PATH
+
+      # 增量检查须由 MSVC 实际重编译，运行前停用 ccache。
       - name: Build and test Windows workbench
         shell: cmd
         working-directory: desktop
@@ -229,16 +307,24 @@ jobs:
           for /f "usebackq delims=" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS_ROOT=%%I"
           if not defined VS_ROOT exit /b 1
           call "%VS_ROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
-          python ../tools/run_logged.py --log build/logs/debug-configure.log -- python tools/msvc-env.py cmake --preset "Desktop Debug" || exit /b 1
+          python ../tools/run_logged.py --log build/logs/debug-configure.log -- python tools/msvc-env.py cmake --preset "Desktop Debug" -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded || exit /b 1
           python ../tools/run_logged.py --log build/logs/debug-build.log -- cmake --build --preset "Desktop Debug" || exit /b 1
           python ../tools/run_logged.py --log build/logs/qmllint.log -- cmake --build --preset "Desktop Debug" --target workbench_qml_qmllint || exit /b 1
-          python ../tools/run_logged.py --log build/logs/tests.log -- ctest --test-dir build/desktop --output-on-failure --no-tests=error || exit /b 1
+          python ../tools/run_logged.py --log build/logs/tests.log -- ctest --test-dir build/desktop --parallel 4 --output-on-failure --no-tests=error || exit /b 1
           python ../tools/run_logged.py --log build/logs/openocd-tools.log -- pwsh -NoProfile -File ../phasechord/tests/tools/ocd_test.ps1 || exit /b 1
           for /f "tokens=1,* delims==" %%A in ('findstr /b "Qt6_DIR:PATH=" build\desktop\CMakeCache.txt') do set "QT_DEBUG_DIR=%%B"
           if not defined QT_DEBUG_DIR exit /b 1
-          python ../tools/run_logged.py --log build/logs/release-check-configure.log -- python tools/msvc-env.py cmake -S . -B build/release-check -G Ninja -DCMAKE_BUILD_TYPE=Release -DPHASECHORD_RELEASE=OFF -DBUILD_TESTING=OFF "-DQt6_DIR=%QT_DEBUG_DIR%" || exit /b 1
+          python ../tools/run_logged.py --log build/logs/release-check-configure.log -- python tools/msvc-env.py cmake -S . -B build/release-check -G Ninja -DCMAKE_BUILD_TYPE=Release -DPHASECHORD_RELEASE=OFF -DBUILD_TESTING=OFF -DCMAKE_CXX_COMPILER_LAUNCHER=ccache "-DQt6_DIR=%QT_DEBUG_DIR%" || exit /b 1
           python ../tools/run_logged.py --log build/logs/release-check-build.log -- cmake --build build/release-check --target bench_cli || exit /b 1
+          set "CCACHE_DISABLE=1"
           python ../tools/run_logged.py --log build/logs/release-incremental.log -- python tools/check-incremental-build.py --build-dir build/release-check || exit /b 1
+
+      - name: Save compiler cache
+        if: ${{ !cancelled() && steps.ccache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/AppData/Local/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
 
       - name: Upload Windows workbench logs
         if: always()
@@ -251,8 +337,12 @@ jobs:
           if-no-files-found: warn
   desktop-linux:
     name: Build and test Linux workbench
-    needs: format
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CCACHE_MAXSIZE: 200M
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -261,20 +351,45 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgl1-mesa-dev libxkbcommon-dev
+          sudo apt-get install -y --no-install-recommends ccache libgl1-mesa-dev libxkbcommon-dev
+
+      # 在恢复 Qt 之前计算键，否则 desktop/build 中的 Qt 文件也会计入。
+      - name: Restore compiler cache
+        id: ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ runner.os }}-${{ hashFiles('desktop/**', 'phasechord/src/**') }}
+          restore-keys: ccache-${{ runner.os }}-
+
+      - name: Cache Qt SDK
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            desktop/build/desktop/_deps/qt-*/*/sdk
+            desktop/build/desktop/_deps/qt-*/*/extracted-qml
+          key: qt-${{ runner.os }}-${{ hashFiles('desktop/cmake/QtSdk.cmake') }}
 
       - name: Build Linux workbench
         working-directory: desktop
         shell: bash
         run: |
-          python3 ../tools/run_logged.py --log build/logs/debug-configure.log -- cmake --preset "Desktop Debug"
+          python3 ../tools/run_logged.py --log build/logs/debug-configure.log -- \
+            cmake --preset "Desktop Debug" -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           MAKEFLAGS="-j$(nproc)" python3 ../tools/run_logged.py --log build/logs/debug-build.log -- \
             cmake --build --preset "Desktop Debug"
           python3 ../tools/run_logged.py --log build/logs/qmllint.log -- \
             cmake --build --preset "Desktop Debug" --target workbench_qml_qmllint
 
       - name: Run Linux workbench tests
-        run: python3 tools/run_logged.py --log desktop/build/logs/tests.log -- ctest --test-dir desktop/build/desktop --output-on-failure --no-tests=error
+        run: python3 tools/run_logged.py --log desktop/build/logs/tests.log -- ctest --test-dir desktop/build/desktop --parallel 4 --output-on-failure --no-tests=error
+
+      - name: Save compiler cache
+        if: ${{ !cancelled() && steps.ccache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
 
       - name: Upload Linux workbench logs
         if: always()
@@ -282,4 +397,75 @@ jobs:
         with:
           name: desktop-linux-logs
           path: desktop/build/logs/
+          if-no-files-found: warn
+  sdk:
+    name: Build and test Linux SDK (${{ matrix.arch }})
+    needs: changes
+    if: needs.changes.outputs.sdk == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Build and test with GCC
+        shell: bash
+        run: |
+          python3 tools/run_logged.py --log build/logs/sdk-configure.log -- \
+            cmake -S sdk -B build/sdk -G Ninja
+          python3 tools/run_logged.py --log build/logs/sdk-build.log -- \
+            cmake --build build/sdk --parallel
+          python3 tools/run_logged.py --log build/logs/sdk-tests.log -- \
+            ctest --test-dir build/sdk --output-on-failure --no-tests=error
+
+      - name: Build prebuilt packages
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          export PATH="$RUNNER_TEMP/zig/bin:$PATH"
+          pip install ziglang==0.17.1
+          python3 tools/run_logged.py --log build/logs/sdk-package.log -- \
+            sdk/tools/package.sh build/sdk-package ${{ matrix.arch }}
+
+      - name: Test the prebuilt library
+        shell: bash
+        run: |
+          mkdir build/sdk-unpacked
+          tar -xf build/sdk-package/phasechord-sdk-*-linux-${{ matrix.arch }}.tar.gz \
+            -C build/sdk-unpacked --strip-components=1
+          # LD_LIBRARY_PATH 先于测试程序的 RUNPATH，同一批测试改为加载成品。
+          export LD_LIBRARY_PATH="$PWD/build/sdk-unpacked/lib"
+          ldd build/sdk/tests/wire_test | grep "$LD_LIBRARY_PATH/libphasechord_sdk.so.0"
+          python3 tools/run_logged.py --log build/logs/sdk-package-tests.log -- \
+            ctest --test-dir build/sdk --output-on-failure --no-tests=error
+
+      - name: Build examples against the package
+        shell: bash
+        run: |
+          cmake -S build/sdk-unpacked/share/doc/phasechord_sdk/examples \
+            -B build/sdk-examples -G Ninja -DCMAKE_PREFIX_PATH="$PWD/build/sdk-unpacked"
+          cmake --build build/sdk-examples
+
+      - name: Upload SDK package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: phasechord-sdk-linux-${{ matrix.arch }}
+          path: build/sdk-package/phasechord-sdk-*-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+
+      - name: Upload SDK logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sdk-logs-${{ matrix.arch }}
+          path: build/logs/
           if-no-files-found: warn

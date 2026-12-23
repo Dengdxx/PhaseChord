@@ -309,6 +309,23 @@ bool ConfigGet(const AxisConfig& config, const char* key, float& value) {
   return true;
 }
 
+bool ConfigIsMechanics(const char* key) {
+  const Field* field = FindField(key);
+  if (field == nullptr) {
+    return false;
+  }
+  switch (field->offset) {
+    case offsetof(AxisConfig, inertia_kg_m2):
+    case offsetof(AxisConfig, friction_positive_nm):
+    case offsetof(AxisConfig, friction_negative_nm):
+    case offsetof(AxisConfig, friction_blend_turns_s):
+    case offsetof(AxisConfig, viscous_nm_s_per_turn):
+      return true;
+    default:
+      return false;
+  }
+}
+
 bool ConfigSet(AxisConfig& config, const char* key, float value) {
   const Field* field = FindField(key);
   // 零偏有效位由校零流程维护，不能经通用写入通道直接伪造。

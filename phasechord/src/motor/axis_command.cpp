@@ -93,7 +93,7 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
           "adc|spi|overrun|break "
           "timing status|reset history status|read|reset telemetry "
           "status|on|off stream status|on|off "
-          "crash status|clear "
+          "crash status|clear can_errors "
           "tone ch Hz V ms|stop|play startup|done|alert V "
           "audio start sample_hz V [q|d] [min_hz]|stop|status\"}\n");
 #else
@@ -110,7 +110,7 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
           "adc|spi|overrun|break "
           "timing status|reset history status|read|reset telemetry "
           "status|on|off stream status|on|off "
-          "crash status|clear\"}\n");
+          "crash status|clear can_errors\"}\n");
 #endif
       return;
     case COMMAND_INFO: {
@@ -241,6 +241,20 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
       blocker = "timing_disabled";
 #endif
       break;
+    case COMMAND_CAN_ERRORS: {
+      const CanErrorCounts n = Can_ErrorCounts();
+      std::snprintf(reply, capacity,
+                    "{\"ok\":true,\"total\":%lu,\"tx_expired\":%lu,"
+                    "\"tx_fifo_full\":%lu,\"bus_off\":%lu,"
+                    "\"rx_invalid\":%lu,\"isotp_timeout\":%lu}\n",
+                    static_cast<unsigned long>(n.total),
+                    static_cast<unsigned long>(n.tx_expired),
+                    static_cast<unsigned long>(n.tx_fifo_full),
+                    static_cast<unsigned long>(n.bus_off),
+                    static_cast<unsigned long>(n.rx_invalid),
+                    static_cast<unsigned long>(n.isotp_timeout));
+      return;
+    }
     case COMMAND_TELEMETRY:
       if (!std::strcmp(c.name, "on")) {
         Can_SetPeriodicFeedback(true);
@@ -257,6 +271,7 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
                                 ? static_cast<uint32_t>(c.values[0])
                                 : static_cast<uint32_t>(STREAM_DEFAULT_HZ);
         stream_enabled = true;
+        stream_torque_ff = c.stream_torque_ff != 0U;
         stream_hz = hz;
         stream_period_ticks = G431_TIM2_HZ / hz;
         stream_has_sent = false;
@@ -388,10 +403,16 @@ extern "C" PHASECHORD_FG_OPT void Axis_Command(const char* line, char* reply,
         break;
       }
       const auto previous = config;
-      ok = phasechord::ConfigSet(config, c.name, c.values[0]) && ApplyConfig();
+      // 上次应用失败后板层与控制器可能未同步，此时机械参数也走整份重配。
+      const bool mechanics =
+          !config_error && phasechord::ConfigIsMechanics(c.name);
+      ok = phasechord::ConfigSet(config, c.name, c.values[0]) &&
+           (mechanics ? ApplyMechanics() : ApplyConfig());
       if (!ok) {
         config = previous;
-        (void)ApplyConfig();
+        if (!mechanics) {
+          (void)ApplyConfig();
+        }
       } else if (!std::strcmp(c.name, "can_node_id") ||
                  !std::strcmp(c.name, "can_fd")) {
         ok = Can_Init(config.can_node_id, config.can_fd != 0);

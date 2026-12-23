@@ -65,15 +65,12 @@ CanLink::~CanLink() {
   }
 }
 
-// 命令为标准 ID 0x200+node，8 字节 [opcode,0,0,0,float32 小端]；板端要求保留字节为零。
 void CanLink::send(int opcode, float n) {
-  QByteArray data(8, '\0');
-  data[0] = char(opcode);
-  quint32 bits;
-  std::memcpy(&bits, &n, 4);
-  qToLittleEndian(bits, data.data() + 4);
+  QByteArray data(CAN_COMMAND_SIZE, '\0');
+  Can_Encode(static_cast<std::uint8_t>(opcode), n,
+             reinterpret_cast<std::uint8_t*>(data.data()));
   const bool fdMode = mux_->transport().isFd();
-  const auto id = static_cast<std::uint32_t>(0x200 + node_);
+  const auto id = static_cast<std::uint32_t>(CAN_COMMAND_ID_BASE + node_);
   const device::CanFrame frame =
       fdMode ? device::CanFrame::makeFd(id, std::move(data))
              : device::CanFrame::makeClassic(id, std::move(data));
@@ -82,7 +79,7 @@ void CanLink::send(int opcode, float n) {
   }
 }
 
-// 反馈使用标准 ID 0x280+node，并在偏移 2 回显 opcode。
+// 实时回执在偏移 2 回显 opcode。
 Row CanLink::exchange(int opcode, float n, double timeout) {
   QElapsedTimer timer;
   timer.start();
@@ -94,7 +91,7 @@ Row CanLink::exchange(int opcode, float n, double timeout) {
     if (!mux_->readRealtimeFrame(frame, remaining, checkInterrupted)) {
       break;
     }
-    if (frame.id != quint32(0x280 + node_) ||
+    if (frame.id != quint32(CAN_REPLY_ID_BASE + node_) ||
         !frame.isStandardData(mux_->transport().isFd())) {
       continue;
     }

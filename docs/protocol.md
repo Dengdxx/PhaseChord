@@ -16,9 +16,10 @@ USART1 使用 921600 baud、8N1（启用 8 字节硬件 FIFO，配合 512 字节
 | `timing status`、`timing reset` | 只读查询诊断分段 DWT 最大值，或在 IDLE、关桥且未 armed 时清零统计。关闭分段计时的构建查询返回 `enabled=false`，复位返回 `timing_disabled`。详见[计时口径](fast-loop-experiments.md#分段计时)。 |
 | `history status`、`history read <偏移> [条数]`、`history reset` | 诊断构建控制历史接口。`offset` 为 `[0, 65535]` 整数，`count` 可选且为 `[1, 6]` 整数（默认 `6`）。`status` 启用时返回 `capacity`(24)、`tick_hz`(170000000)、`count`、`total_written`、`dropped`、`frozen`、`freeze_axis_fault`、`freeze_board_fault`、`freeze_cycle`、`freeze_tick`、`generation`、`min_deadline_margin`（JSON 未暴露 `has_committed_margin`，无已提交样本时同为 `0`）、`crc32`（`"0x%08lx"`）与 16 项 `fields`；`read` 返回 `offset`/`count`/`total`/`total_written`/`frozen`/`generation` 与 16 元 `samples`（非有限浮点输出 `null`，`offset >= total` 返回 `ok:true`、`count:0`、`samples:[]`）；`flags` 位 0–7 依次为 `pwm_enabled`、`encoder_valid`、`current_valid`（仅 A/B 相）、`voltage_limited`、`current_limited`、`committed`、`tick_valid`、`prefetched`；`reset` 仅在 IDLE、关桥且未 armed 时清空并递增 `generation`（否则 `requires_idle_pwm_off`）。未启用时 `status` 返回 `enabled=false`，`read`/`reset` 返回 `history_disabled`；格式化溢出返回 `history_format`。`--via-gui` 允许 `status`/`read`，拦截 `reset`。详见[短时控制历史](fast-loop-experiments.md#短时控制历史)。 |
 | `crash status`、`crash clear` | 读取或清除 `.noinit` RAM 中的跨复位异常记录（`ram_only=true`，不承诺断电保留）。`crash status` 读取启动期 `HAL_Init()` 后缓存并清除 `RCC->CSR` 的快照，无论是否有效均返回 `ok`、`valid`、`reset_reason`、`reset_flags`（位 0–6 依次为 `obl`/`pin`/`bor`/`soft`/`iwdg`/`wwdg`/`lpwr`；主原因优先级 `bor > lpwr > iwdg > wwdg > soft > obl > pin > unknown`；`flags==0` 即 `unknown` 与 `bor`/`lpwr` 均置 `ram_preserved=false` 并作废记录）、`ram_preserved`、`ram_only:true`。有效时另返回 `kind`（`nmi`/`hard_fault`/`mem_manage`/`bus_fault`/`usage_fault`/`error_handler`）、`frame_valid`（`error_handler` 或 `sp` 越界/未对齐时为 `false`）、十六进制字符串 `pc`/`lr`/`xpsr`/`sp`/`exc_return` 与故障寄存器（`cfsr`/`hfsr`/`dfsr`/`mmfar`/`bfar`/`afsr`/`shcsr`）、`bdtr_before`/`bdtr_after`/`outputs_disabled`（仅判 `(bdtr_after & (MOE\|AOE))==0`，`TIM1` 时钟未开时为 `true`）、`crash_reset_flags` 及 `build_revision`/`build_type`。`crash clear` 无状态限制，任意状态均清零记录并返回 `{"ok":true}`；`--via-gui` 允许 `status`，拦截 `clear`。 |
+| `can_errors` | 只读查询上电以来的 CAN 错误计数及分类，任意状态可用。见[错误计数](#can-错误计数)。 |
 | `ready <动作>` | 查询 `open_loop`、`current`、`position`、`impedance`、`pwm`、`tone`、`audio`、`r`、`l`、`commutation`、`encoder` 或 `cogging` 的就绪状态，返回 `ready` 和首个阻塞原因 `reason`。`ready open_loop` 不要求编码器及 R/L/换相标定，仅要求停机空闲、电压模式采样与门极故障正常。 |
 | `zero` | 在 IDLE 且实际零电流时启动三相零偏采集。每相取 128 个连续有效点，C 相在无无效样本时约需 128 ms。 |
-| `get <键>`、`set <键> <值>` | 读取或更新标量（含相电流增益 `gain_a`、`gain_b`、`gain_c`，单位 A/count）。写入限 IDLE，成功后应用到 RAM。见[参数键和单位](config-format.md#标量顺序与单位)。 |
+| `get <键>`、`set <键> <值>` | 读取或更新标量（含相电流增益 `gain_a`、`gain_b`、`gain_c`，单位 A/count）。写入限 IDLE，成功后应用到 RAM。写入 `inertia_kg_m2`、`friction_positive_nm`、`friction_negative_nm`、`friction_blend_turns_s` 或 `viscous_nm_s_per_turn` 时不重建控制器，写入成功或被拒绝都保留机械参考；`status.config_error` 为 1 时仍会整份重配。写入其余键后须重新建立机械参考。见[参数键和单位](config-format.md#标量顺序与单位)。 |
 | `save`、`load`、`defaults` | 在 IDLE 保存 RAM 到 Flash、从 Flash 加载到 RAM 或把 RAM 恢复为默认参数。无有效页时 `load` 应用默认值并返回失败。 |
 | `cfg <操作>` | 分块传输当前或默认的完整配置。见[串口配置传输](config-format.md#串口配置传输)。 |
 | `start open_loop`、`open_loop <电压> <电频率Hz>` | 在满足 `ready open_loop` 前提后启动连续开环旋转电压矢量（`open_loop` 态，初始电压和电频率为 0，不强制编码器有效），再设置有符号 q 轴开环相电压（幅值受母线电压与 `min_duty` 约束）和带符号电频率 `elec_hz`。`elec_hz == 0` 静止开环下，`iq` 遥测发布 `2 ms` 全量快环样本的盒式均值，切换目标时清零重计。 |
@@ -29,7 +30,7 @@ USART1 使用 921600 baud、8N1（启用 8 字节硬件 FIFO，配合 512 字节
 | `move <圈数>`、`velocity <圈每秒>` | `move` 相对实测位置移动。串联位移要求移动限速大于零且低于硬超速阈值。串联定速直接给速度环设定目标，给定绝对值须低于硬超速阈值。单外环按规划速度推进位置参考，定速绝对值超过硬超速阈值时拒绝。启用正值 `position_filter_hz` 时，`move` 保持相对实测位置语义并经临界阻尼二阶参考滤波按实际 `dt` 平滑推进，且当 `trajectory_velocity_turns_s > 0` 时受该移动限速约束；未启用二阶滤波时按 `trajectory_accel_turns_s2` 加速，并按 `trajectory_decel_turns_s2`（为零时沿用 `trajectory_accel_turns_s2`）减速与计算制动距离，单位以电机轴为准。[外环选择与增益](servo-source.md#位置外环) |
 | `ref <sine\|tri> <pos\|vel> <amp> <freq_hz> [bias] [ff=0\|1]`、`ref chirp <pos\|vel> <amp> <start_hz> <end_hz> <duration_s> [bias] [ff=0\|1]`、`ref ff <0\|1>`、`ref stop` | 在 `position` 运行态下启动或更新外环 1 kHz 参考曲线（正弦、梯形速度三角或末频连续保持的线性扫频；`bias` 仅在 `vel` 时接受，缺省 `ff` 默认 `1`；含 0.4 s C² 汉宁软起振并校验峰值速度与软行程）。`ref ff` 经 80 ms 线性斜坡在线开关速度、摩擦、粘滞与惯量前馈。`ref stop` 保持位置闭环减速退出：仅启用 `trajectory_accel_turns_s2` 时按 `trajectory_decel_turns_s2`（为 0 时沿用加速度）制动；仅启用正值 `position_filter_hz`（且非串联直控）时按 `delta = v0 / (2π · position_filter_hz)` 二阶滤波制动；两者同时配置时先按减速度算停距再走二阶滤波分支；都未配置时直接归零。详见[位置参考整形](servo-source.md#位置参考整形)。 |
 | `reference <圈数>`、`motion` | 在 IDLE、关桥且编码器有效时，把当前实测位置赋为给定机械坐标。用 `motion` 读取机械参考、规划速度和加速度、跟随误差。 |
-| `torque_ff <牛米>` | 写入位置模式的外部力矩前馈，受配置力矩上限和最终 Iq 限值约束。输入零取消。 |
+| `torque_ff <牛米>` | 写入位置模式的外部力矩前馈，受配置力矩上限和最终 Iq 限值约束。输入零取消。空闲时可预置，不会开桥；随后 `start position` 从首个外环拍起施加该力矩，用于带重力负载启动。执行 `stop`、发生故障、重建控制器的配置操作（如 `load`、`set pole_pairs`）或启动其他模式后清除，须重新预置；预置值没有超时。其余状态拒绝。[主控侧重力补偿接入](gravity-compensation.md) |
 | `ping` | 刷新远程电流、位置或开环命令时限，默认 500 ms。 |
 | `stop` | 按 `stop_ramp_a_s` 降低闭环 Iq 目标后关桥。重复发送会继续当前斜坡。直接 PWM 测试、开环运行和校准会立即取消并关桥。 |
 | `estop`、`clear` | 立即关桥并锁存急停，或在故障源排除且采样有效后清故障回到 IDLE。 |
@@ -39,7 +40,7 @@ USART1 使用 921600 baud、8N1（启用 8 字节硬件 FIFO，配合 512 字节
 | `tone <通道> <赫兹> <伏特> <毫秒>`、`tone play <序列> <伏特>`、`tone stop` | 沿 q 轴叠加定时长正弦电压，让电机发声；空闲时会开桥。`tone play` 播放内置提示音，`tone stop` 让全部通道提前释放。见[音频注入](#音频注入)。 |
 | `audio start <采样率Hz> <伏特> [q\|d] [最低频Hz]`、`audio stop`、`audio status` | 仅限 USART1：沿 `q` 轴（默认）或 `d` 轴开启/停止实时音频流播放，并查询当前缓冲与限制状态。`min_hz` 默认 `150.0`（范围 `100` 至 `pwm_hz / 4`）。见[音频注入](#音频注入)。 |
 | `telemetry <status\|on\|off>` | 查询或开关 CAN `100 ms` 周期状态广播（`0x280 + node`，上电默认关闭；`status.can_telemetry` 同步报告当前状态）。 |
-| `stream <status\|on [Hz]\|off>` | 查询或开关 USART1 前台精简遥测推流（`on` 默认 200 Hz，范围 1 至 500 整数 Hz），开启后在前台空闲时推送 66 字节 `$` 帧，不占用快环中断；状态枚举同步识别 `"impedance"` 与 `"tone"`。 |
+| `stream <status\|on [Hz [torque_ff]]\|off>` | 查询或开关 USART1 前台精简遥测推流（`on` 默认 200 Hz，范围 1 至 500 整数 Hz），开启后在前台空闲时推送 66 字节 `$` 帧，不占用快环中断；带 `torque_ff` 时改推 74 字节扩展帧，附带外部力矩前馈，须同时给出频率；状态枚举同步识别 `"impedance"` 与 `"tone"`。 |
 
 UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、运动和力矩设定，以及心跳，会刷新时限。查询状态期间时限照常递减。`tone`、`tone stop` 与 `audio` 命令均不刷新闭环远程命令时限，播放期间仍须按时发送心跳。校准和直接 PWM 测试分别使用校准总时限和指定时长。校零或校准结果应用完成后，轴才接受下一次启动。[轴请求实现](../phasechord/src/motor/axis.cpp)、[轴状态机](../phasechord/src/motor/axis_controller.cpp)
 
@@ -165,6 +166,16 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 | 44 | `uint16` | `seq`，递增帧序号（每次开启归零）。 |
 | 46 | `uint16` | 前 46 字节的 CRC-16/CCITT-FALSE。 |
 
+`stream on <Hz> torque_ff` 改推扩展帧：`$`、72 个 Base64 字符和 LF，共 74 字节，解码为 54 字节。偏移 0–45 与上表相同，其后为：
+
+| 字节偏移 | 类型 | 字段与说明 |
+| --- | --- | --- |
+| 46 | `float32` | `torque_ff`，当前的外部力矩前馈设定（N·m），由串口 `torque_ff` 或 CAN 操作码 11 写入，在下一次外环计算时计入 Iq 目标。 |
+| 50 | `uint16` | 保留，填零。 |
+| 52 | `uint16` | 前 52 字节的 CRC-16/CCITT-FALSE。 |
+
+不支持该选项的固件会拒绝命令，推流状态不变。再次发送不带 `torque_ff` 的 `stream on` 即恢复基本帧。
+
 详见[帧定义](../phasechord/src/communication/stream_wire.h)。
 
 ### 实时录波与瞬态测量
@@ -193,7 +204,7 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 | 2 | 急停 | 8 | 心跳 |
 | 3 | Iq（A） | 9 | 速度（圈/s） |
 | 4 | 相对位置（圈） | 10 | 将当前位置设为已知参考（圈） |
-| 5 | 启动电流模式 | 11 | 外部前馈力矩（N·m） |
+| 5 | 启动电流模式 | 11 | 外部前馈力矩（N·m），受理条件同 `torque_ff` |
 | 12 | 音频注入（Hz） | 13 | 启动阻抗模式 |
 
 操作码 12 的字节 1 至 3 依次为通道、幅值和时长，float32 为频率。幅值每格 10 mV，时长每格 10 ms，最长 2.55 s；幅值为 0 表示停止全部通道，此时其余字段忽略。受理条件与串口 `tone` 相同，回执只有接受位，不带拒绝原因和纹波估计。它不刷新远程命令时限。轴状态字节的 `9` 表示 `tone` 状态、`8` 表示 `impedance` 状态、`7` 表示 `open_loop` 状态。
@@ -203,6 +214,21 @@ UART 和 CAN 启动闭环时都启用远程命令超时。已接受的电流、�
 反馈帧遇到瞬时发送错误或仲裁失败时由 FDCAN 自动重传。前台轮询发现实时回执队头自入队满 100 ms 后，申请取消该帧的后续重传，避免断线期间积压旧反馈；ISO-TP 管理分片按 250 ms 回收，避免软件会话超时后仍占住发送队列。已在总线上的帧仍可能完成。取消仅作用于 FIFO 队头，逐个等待外设释放槽位，不阻塞命令处理。发送错误和帧过期仍累计到诊断计数，重传不会重新执行轴命令。[传输实现](../phasechord/src/communication/can.c)、[回归测试](../phasechord/tests/communication/can_transport_test.c)
 
 发生 Bus-Off 后，固件每隔约 100 ms 尝试重新同步。若轴已因远程超时锁存，恢复通信后仍需显式清故障和启动。验证 CAN 负载、错误恢复和超时关桥的方法见[硬件验证](hardware-validation.md)。
+
+#### CAN 错误计数
+
+`status.can_errors` 是上电以来的错误总数。`can_errors` 命令另按原因返回：
+
+| 字段 | 含义 | 先检查 |
+| --- | --- | --- |
+| `total` | 错误总数，与 `status.can_errors` 相同 | — |
+| `tx_expired` | 发送帧超过 100 ms（管理帧 250 ms）仍未送出，已申请取消 | 总线上是否有其他节点应答、终端匹配和波特率 |
+| `tx_fifo_full` | 发送 FIFO 已满，丢弃了命令回执；命令可能已经执行 | 主机发送频率和总线占用 |
+| `bus_off` | 进入 Bus-Off 的次数 | 接线、终端匹配和波特率 |
+| `rx_invalid` | 帧格式与 `can_fd` 不符，或长度、内容、ISO-TP 分片序号无效 | 主机的 CAN 模式与帧编码 |
+| `isotp_timeout` | 等待 ISO-TP 连续帧或流控帧超过 250 ms | 主机的分片与流控处理 |
+
+各分类互不重叠。`total` 与各项之和的差额来自总线协议错误（如 CRC、位填充、无应答）、对端中止 ISO-TP 传输和外设调用失败。计数不能清零，排查时比较前后两次读数。
 
 ### CAN 管理通道（ISO-TP）
 
