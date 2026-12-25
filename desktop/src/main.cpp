@@ -41,31 +41,37 @@ using namespace Qt::StringLiterals;
 namespace {
 
 QIcon BrandMark() {
-  QPixmap pixmap(128, 128);
-  pixmap.fill(Qt::transparent);
-  QPainter painter(&pixmap);
-  painter.setRenderHint(QPainter::Antialiasing);
-  painter.scale(4, 4);
-  painter.setPen(Qt::NoPen);
-  painter.setBrush(QColor("#d97757"));
-  painter.drawRoundedRect(QRectF(0, 0, 32, 32), 7, 7);
-  painter.setBrush(QColor("#fffefb"));
-  QPainterPath mark;
-  mark.moveTo(8, 25);
-  mark.lineTo(12, 7);
-  mark.lineTo(20, 7);
-  mark.cubicTo(29, 7, 26, 20, 17, 20);
-  mark.lineTo(13, 20);
-  mark.lineTo(12, 25);
-  mark.closeSubpath();
-  mark.moveTo(14, 16);
-  mark.lineTo(18, 16);
-  mark.cubicTo(21, 16, 23, 11, 19, 11);
-  mark.lineTo(15, 11);
-  mark.closeSubpath();
-  painter.drawPath(mark);
-  painter.end();
-  return QIcon(pixmap);
+  // 三条弦互成 120°，外端落在半径 48 的圆上。形状与
+  // packaging/org.phasechord.Workbench.svg 一致，改动时同步更新。
+  QPainterPath chord;
+  chord.moveTo(-11.7, -23.4);
+  chord.lineTo(41.91, -23.4);
+  chord.arcTo(-48, -48, 96, 96, 29.18, -22.48);
+  chord.lineTo(-1.42, -5.6);
+  chord.closeSubpath();
+
+  QIcon icon;
+  // 逐个尺寸绘制：横条上缘在 96 格的第 24 格，这些尺寸下都落在整像素上。
+  for (const int size : {16, 20, 24, 32, 48, 128}) {
+    QPixmap pixmap(size, size);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.scale(size / 96.0, size / 96.0);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor("#ba5332"));
+    painter.drawRoundedRect(QRectF(0, 0, 96, 96), 21, 21);
+    painter.setBrush(QColor("#faf9f5"));
+    painter.translate(45, 43.66);
+    painter.scale(0.84, 0.84);
+    for (int i = 0; i < 3; ++i) {
+      painter.drawPath(chord);
+      painter.rotate(120);
+    }
+    painter.end();
+    icon.addPixmap(pixmap);
+  }
+  return icon;
 }
 
 }  // namespace
