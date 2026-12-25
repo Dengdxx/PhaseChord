@@ -11,7 +11,7 @@
 | [`sdk/`](../sdk/) | Linux 板卡经 SocketCAN 或串口控制驱动板的 C/C++ 库、示例和测试 |
 | [`hardware/`](../hardware/) | 板卡工程源文件 `brushless.epro` |
 | [`docs/`](./) | 跨子项目的操作、实现参考、构建与验证文档 |
-| [`docs/artifacts/`](artifacts/) | 文档配图；`schematics/` 保存原理图 PDF 和 PNG 阅读版 |
+| [`docs/artifacts/`](artifacts/) | 文档配图和项目标志；`schematics/` 保存原理图 PDF 和 PNG 阅读版 |
 | `context/` | 本地设计草稿和实验记录，已在 `.gitignore` 中排除 |
 | [`tools/`](../tools/) | 跨子项目的改动行格式检查、配置编码表生成与日志入口；`tests/` 保存对应工具回归 |
 | `build/`、各子项目的 `build/` | 本地构建产物、依赖下载和试验输出，不提交 Git |
