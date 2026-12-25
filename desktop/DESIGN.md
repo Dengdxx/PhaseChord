@@ -112,6 +112,7 @@ Qt Quick 界面采用系统 DPI 缩放与固定逻辑度量，宽窗（如 `1280
 
 ## Components
 
+- 标志是三条互成 120° 的弦，外端落在同一圆上。应用图标用 `#ba5332` 底和 `#faf9f5` 图形，不随 **外观** 配色变化。基准图形在 `packaging/org.phasechord.Workbench.svg`，窗口图标和顶栏标记各按小尺寸对齐像素，改形状时三处一起改。[应用图标](packaging/org.phasechord.Workbench.svg)、[窗口图标](src/main.cpp)、[顶栏标记](qml/Main.qml)
 - 默认配色的主按钮用深陶土底（`#ba5332`）和白字，悬停时加深至 `#a34627`。普通按钮和下拉框使用暖白底，悬停时改用 `#f0eee6`，聚焦时用 `#d97757` 描边。
 - 当前页签使用粗体与 `#d97757` 底部横线、#8a4128 深陶土文字。就绪摘要把计数放大，其他读数保持次一级字号。
 - Windows 上的顶栏将导航和窗口按钮放在同一行，系统处理拖动、缩放和最大化；无边框辅控在窗口显示/曝光时补齐原生 `WS_THICKFRAME` 样式、Windows 11 微圆角（`DWMWCP_ROUND`）与随主题同步的 `DWMWA_BORDER_COLOR` 外框细描边（`frameBorderColor`），非最大化时按 `frameInset` 内缩内容避免压边，并在表面销毁前重置就绪标记。其他平台使用系统标题栏。[主窗口顶栏](qml/Main.qml)、[无边框窗口辅助](src/shell/win_frameless_helper.cpp)

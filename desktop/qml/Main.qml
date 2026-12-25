@@ -72,15 +72,22 @@ Window {
                         implicitWidth: 20
                         implicitHeight: 20
                         radius: 5
-                        color: "#d97757"
+                        color: "#ba5332"
                         Layout.alignment: Qt.AlignVCenter
 
-                        Text {
-                            anchors.centerIn: parent
-                            text: "P"
-                            color: "#fffefb"
-                            font.pixelSize: 12
-                            font.weight: Font.Bold
+                        // 按 20 px 对齐像素的版本；基准图形见 packaging/org.phasechord.Workbench.svg。
+                        Shape {
+                            anchors.fill: parent
+                            preferredRendererType: Shape.CurveRenderer
+                            ShapePath {
+                                strokeWidth: -1
+                                fillColor: "#faf9f5"
+                                PathSvg {
+                                    path: "M6.95 5L17.18 5A8.8 8.8 0 0 1 18.11 8L8.68 8Z"
+                                          + "M14.11 9L9 17.86A8.8 8.8 0 0 1 5.93 17.16L10.65 9Z"
+                                          + "M7.06 13.2L1.95 4.34A8.8 8.8 0 0 1 4.08 2.04L8.8 10.2Z"
+                                }
+                            }
                         }
                     }
 
