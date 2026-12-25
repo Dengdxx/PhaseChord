@@ -44,7 +44,9 @@ bool WinFramelessHelper::usesIntegratedChrome() const {
 }
 
 bool WinFramelessHelper::maximized() const {
-  return window_ && window_->visibility() == QWindow::Maximized;
+  // 任务栏自动隐藏时 rcWork == rcMonitor，Qt 会给无边框最大化窗口同时置上
+  // WindowFullScreen，visibility() 会返回 FullScreen，故须检查状态位。
+  return window_ && window_->windowStates().testFlag(Qt::WindowMaximized);
 }
 
 void WinFramelessHelper::attach(QQuickWindow* window) {
@@ -86,6 +88,10 @@ void WinFramelessHelper::attach(QQuickWindow* window) {
     updateFrameInset();
     emit stateChanged();
   });
+  connect(window_, &QWindow::windowStateChanged, this, [this] {
+    updateFrameInset();
+    emit stateChanged();
+  });
 }
 
 void WinFramelessHelper::setFrameBorderColor(const QColor& color) {
@@ -117,7 +123,7 @@ void WinFramelessHelper::toggleMaximize() {
   if (!window_) {
     return;
   }
-  if (window_->visibility() == QWindow::Maximized) {
+  if (maximized()) {
     window_->showNormal();
   } else {
     window_->showMaximized();
@@ -176,8 +182,7 @@ void WinFramelessHelper::updateFrameInset() {
   int next_inset = 0;
 #ifdef Q_OS_WIN
   if (window_ && window_->handle() && native_frame_ready_ &&
-      frame_border_color_.isValid() &&
-      window_->visibility() != QWindow::Maximized &&
+      frame_border_color_.isValid() && !maximized() &&
       window_->visibility() != QWindow::FullScreen) {
     const auto hwnd = reinterpret_cast<HWND>(window_->winId());
     UINT thickness = 0;
@@ -243,9 +248,12 @@ bool WinFramelessHelper::nativeEventFilter(const QByteArray& event_type,
     return false;
   }
 
+  // QEventDispatcherWin32::processEvents 过滤排队消息（如 WM_NCLBUTTONDOWN、
+  // WM_NCLBUTTONUP、WM_NCLBUTTONDBLCLK）时 result 可能为空；仅 WndProc 传入
+  // 非空 LRESULT*。
   switch (event->message) {
     case WM_NCCALCSIZE:
-      if (event->wParam) {
+      if (event->wParam && result) {
         auto& client =
             reinterpret_cast<NCCALCSIZE_PARAMS*>(event->lParam)->rgrc[0];
         if (IsZoomed(hwnd)) {
@@ -264,6 +272,9 @@ bool WinFramelessHelper::nativeEventFilter(const QByteArray& event_type,
       updateFrameInset();
       break;
     case WM_NCHITTEST: {
+      if (!result) {
+        return false;
+      }
       POINT point{GET_X_LPARAM(event->lParam), GET_Y_LPARAM(event->lParam)};
       ScreenToClient(hwnd, &point);
       const bool zoomed = IsZoomed(hwnd) != FALSE;
@@ -338,20 +349,27 @@ bool WinFramelessHelper::nativeEventFilter(const QByteArray& event_type,
       break;
     }
     case WM_NCLBUTTONDOWN:
+    case WM_NCLBUTTONDBLCLK:
+      // 拦截 HTMAXBUTTON 双击，避免快速连点最大化/还原时落入 DefWindowProc。
       if (event->wParam == HTMAXBUTTON) {
         setMaximizeHoverPress(true, true);
-        *result = 0;
+        if (result) {
+          *result = 0;
+        }
         return true;
       }
       break;
     case WM_NCLBUTTONUP:
       if (maximize_pressed_) {
         const bool over_max = event->wParam == HTMAXBUTTON;
-        setMaximizeHoverPress(over_max, false);
+        // 尺寸变化后窗口可能离开光标位置，抬起时统一清除悬停态。
+        setMaximizeHoverPress(false, false);
         if (over_max) {
           toggleMaximize();
         }
-        *result = 0;
+        if (result) {
+          *result = 0;
+        }
         return true;
       }
       break;
