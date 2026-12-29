@@ -43,6 +43,7 @@ T.ComboBox {
         text: root.editable ? root.editText : root.displayText
         enabled: root.enabled && root.editable
         readOnly: !root.editable
+        autoScroll: root.editable
         font: root.font
         color: !root.enabled
                ? root.theme.disabledText

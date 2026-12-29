@@ -711,7 +711,7 @@ void WaveViewModel::rebuildXChoices() {
   const int prior = primaryXSignalIndex();
   x_axis_options_.clear();
   x_axis_signal_ids_.clear();
-  x_axis_options_.append(u"时间轴"_s);
+  x_axis_options_.append(u"时间"_s);
   x_axis_signal_ids_.append(-1);
   for (int i = 0; i < channel_entries_.size(); ++i) {
     if (channel_entries_[i].enabled) {
@@ -903,7 +903,7 @@ void WaveViewModel::refreshLivePlot(LiveRefresh reason) {
   if (live_samples_->empty()) {
     setStatus(view_ == View::Live ? u"等待首个样点"_s : u"未收到样点"_s);
   } else {
-    setStatus(u"%1 · 缓存 %2 点 · 缺失 %3"_s.arg(state)
+    setStatus(u"%1，缓存 %2 点，缺失 %3"_s.arg(state)
                   .arg(live_samples_->size())
                   .arg(missing_live_samples_));
   }
@@ -989,13 +989,13 @@ void WaveViewModel::refreshPlot(bool reset_view) {
         u"%1 · 第 %2 次采集"_s.arg(capture->label).arg(capture->occurrence);
     QString detail = u"首个样点为 0 s"_s;
     if (!capture->command.isEmpty()) {
-      detail += u" · 基线命令 %1"_s.arg(capture->command);
+      detail += u"，基线命令 %1"_s.arg(capture->command);
     }
     if (candidate_) {
       if (other) {
-        detail += u" · 同动作、同次采集"_s;
+        detail += u"，同动作、同次采集"_s;
         if (!other->command.isEmpty()) {
-          detail += u" · 候选命令 %1"_s.arg(other->command);
+          detail += u"，候选命令 %1"_s.arg(other->command);
         }
       } else {
         const bool unknown =
@@ -1003,21 +1003,21 @@ void WaveViewModel::refreshPlot(bool reset_view) {
             (!candidate_->captures.isEmpty() &&
              candidate_->captures.first().label == u"board_trace_unknown"_s);
         detail +=
-            unknown ? u" · 触发源未知，候选未叠加"_s : u" · 候选缺少匹配动作"_s;
+            unknown ? u"，触发源未知，候选未叠加"_s : u"，候选缺少匹配动作"_s;
       }
     }
     if (baseline_->csvPath.startsWith(u":/"_s)) {
-      detail += u" · 模型时基 170 MHz"_s;
+      detail += u"，模型时基 170 MHz"_s;
     }
     if (baseline_->defaultTickHz && !baseline_->csvPath.startsWith(u":/"_s)) {
-      detail += u" · 基线时钟缺省 %1 MHz"_s.arg(baseline_->tickHz / 1e6);
+      detail += u"，基线时钟缺省 %1 MHz"_s.arg(baseline_->tickHz / 1e6);
     }
     if (other && candidate_->defaultTickHz &&
         !candidate_->csvPath.startsWith(u":/"_s)) {
-      detail += u" · 候选时钟缺省 %1 MHz"_s.arg(candidate_->tickHz / 1e6);
+      detail += u"，候选时钟缺省 %1 MHz"_s.arg(candidate_->tickHz / 1e6);
     }
     if (sample_interval_ms_ > 0.0) {
-      detail += u" · 手动 Δt %1 ms"_s.arg(sample_interval_ms_);
+      detail += u"，手动 Δt %1 ms"_s.arg(sample_interval_ms_);
     }
     setStatus(detail);
   } else {
@@ -1118,7 +1118,7 @@ bool WaveViewModel::open(const QString& path, bool as_candidate) {
   QString problem;
   auto run = wave::load(path, problem);
   if (!run) {
-    setError(u"打开失败 · %1"_s.arg(problem));
+    setError(u"打开失败：%1"_s.arg(problem));
     return false;
   }
   applyRun(std::move(*run), as_candidate);
@@ -1202,7 +1202,7 @@ bool WaveViewModel::openDemo() {
   auto cand =
       base ? wave::load(u":/wave-demo-candidate.csv"_s, problem) : std::nullopt;
   if (!base || !cand) {
-    setError(u"演示加载失败 · %1"_s.arg(problem));
+    setError(u"演示加载失败：%1"_s.arg(problem));
     return false;
   }
   returnToPlayback();

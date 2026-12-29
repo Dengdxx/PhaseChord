@@ -16,6 +16,8 @@ T.Button {
     readonly property bool isDanger: variant === "danger"
     readonly property bool isGhost: variant === "ghost"
     readonly property bool isSelected: (checkable && checked) || activeState
+    // 分段控件里没选中的项不画底和边框，选中项才能一眼认出来。
+    readonly property bool isQuiet: variant === "preset" || variant === "segment" && !isSelected
 
     implicitWidth: Math.max(variant === "miniSeg" || variant === "preset" ? 36 : 60, labelRow.implicitWidth + leftPadding + rightPadding)
     implicitHeight: (variant === "miniSeg" || variant === "preset") ? 24 : (variant === "segment" ? 30 : 32)
@@ -36,7 +38,7 @@ T.Button {
         border.width: root.visualFocus ? 2 : 1
         color: {
             if (!root.enabled) {
-                if (root.isGhost) return "transparent"
+                if (root.isGhost || root.isQuiet) return "transparent"
                 return root.theme.disabledSurface
             }
             if (root.isPrimary) {
@@ -48,7 +50,7 @@ T.Button {
             if (root.isSelected) {
                 return (root.variant === "segment") ? root.theme.surface : root.theme.selectionBackground
             }
-            if (root.isGhost || root.variant === "preset") {
+            if (root.isGhost || root.isQuiet) {
                 if (root.down) return root.theme.controlPressed
                 if (root.hovered) return root.theme.controlHover
                 return "transparent"
@@ -60,7 +62,7 @@ T.Button {
         border.color: {
             if (root.visualFocus) return root.theme.focusColor
             if (!root.enabled) {
-                if (root.isGhost) return "transparent"
+                if (root.isGhost || root.isQuiet) return "transparent"
                 return root.theme.disabledLine
             }
             if (root.isPrimary) return root.theme.primary
@@ -68,7 +70,7 @@ T.Button {
             if (root.isSelected) {
                 return (root.variant === "segment") ? root.theme.panelLine : root.theme.controlHoverLine
             }
-            if (root.isGhost || root.variant === "preset") {
+            if (root.isGhost || root.isQuiet) {
                 return root.hovered ? root.theme.controlHoverLine : "transparent"
             }
             return root.hovered ? root.theme.controlHoverLine : root.theme.controlLine

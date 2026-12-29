@@ -10,6 +10,8 @@ ColumnLayout {
     required property WavePlotController controller
     property int editCursorIndex: -1
     property string editCursorText: ""
+    // 图表单独占满窗口时没有读数表，改在图下给一行摘要。
+    property bool showSummary: false
 
     spacing: 6
 
@@ -24,36 +26,6 @@ ColumnLayout {
         }
     }
 
-    // 合并图例行（仅在 showLegend 为 true 且有分轨时显示）
-    Flow {
-        visible: root.controller.showLegend && root.controller.trackCount > 0
-        Layout.fillWidth: true
-        spacing: 12
-
-        Repeater {
-            model: root.controller.legendItems
-            delegate: RowLayout {
-                id: legItem
-                required property var modelData
-                spacing: 5
-
-                Rectangle {
-                    implicitWidth: 14
-                    implicitHeight: 3
-                    radius: 1.5
-                    color: legItem.modelData.color
-                    opacity: legItem.modelData.dashed ? 0.65 : 1.0
-                }
-
-                Text {
-                    text: String(legItem.modelData.name)
-                    color: root.theme.panelText
-                    font.pixelSize: 13
-                }
-            }
-        }
-    }
-
     // 分轨波形区
     ColumnLayout {
         id: tracksCol
@@ -64,13 +36,53 @@ ColumnLayout {
 
         Repeater {
             model: root.controller.trackCount
-            delegate: RowLayout {
+            delegate: GridLayout {
                 id: trackRow
                 required property int index
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.minimumHeight: root.controller.compact ? (root.controller.trackCount >= 4 ? 72 : 96) : 168
-                spacing: 6
+                Layout.minimumHeight: root.controller.compact || root.controller.showLegend
+                                      ? (root.controller.trackCount >= 4 ? 72 : 96) : 168
+                columns: 2
+                columnSpacing: 6
+                rowSpacing: 4
+
+                // 分轨标题：左边写物理量和单位，右边是这张图里的通道。
+                RowLayout {
+                    visible: root.controller.showLegend
+                    Layout.columnSpan: 2
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 64
+                    spacing: 12
+
+                    Text {
+                        text: root.controller.layoutRevision >= 0 ? root.controller.trackHeading(trackRow.index) : ""
+                        color: root.theme.headingText
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                    }
+                    Item { Layout.fillWidth: true }
+                    Repeater {
+                        model: root.controller.layoutRevision >= 0 ? root.controller.trackLegend(trackRow.index) : []
+                        delegate: Row {
+                            id: legItem
+                            required property var modelData
+                            spacing: 5
+                            Rectangle {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 14
+                                height: 3
+                                radius: 1.5
+                                color: legItem.modelData.color
+                            }
+                            Text {
+                                text: String(legItem.modelData.name)
+                                color: root.theme.panelText
+                                font.pixelSize: 13
+                            }
+                        }
+                    }
+                }
 
                 // 左侧 Y 轴刻度与单轴缩放区
                 Item {
@@ -96,7 +108,7 @@ ColumnLayout {
                     }
 
                     Text {
-                        visible: !root.controller.compact || root.controller.showLegend
+                        visible: !root.controller.compact && !root.controller.showLegend
                         anchors.left: parent.left
                         anchors.top: parent.top
                         text: root.controller.layoutRevision >= 0 ? root.controller.trackUnit(trackRow.index) : ""
@@ -127,6 +139,32 @@ ColumnLayout {
                         anchors.fill: parent
                         controller: root.controller
                         trackIndex: trackRow.index
+                    }
+
+                    // 游标名牌，跟着竖线走。
+                    Repeater {
+                        model: root.controller.cursorMarks.length
+                        delegate: Rectangle {
+                            id: cursorTag
+                            required property int index
+                            readonly property var mark: root.controller.cursorMarks[index]
+                            readonly property real ratio: (Number(mark.time) - root.controller.timeMin)
+                                                          / (root.controller.timeMax - root.controller.timeMin)
+                            visible: root.controller.showLegend && ratio >= 0 && ratio <= 1
+                            x: Math.min(canvasWrap.width - width, ratio * canvasWrap.width)
+                            anchors.bottom: canvasWrap.bottom
+                            width: tagName.implicitWidth + 10
+                            height: 17
+                            color: cursorTag.mark.color
+                            Text {
+                                id: tagName
+                                anchors.centerIn: parent
+                                text: String(cursorTag.mark.name)
+                                color: root.theme.plotCanvas
+                                font.pixelSize: 12
+                                font.weight: Font.Bold
+                            }
+                        }
                     }
 
                     // 左上角轨道名称徽标（带 2.5 px 轨道色标条）
@@ -247,106 +285,15 @@ ColumnLayout {
         }
     }
 
-    // 游标与测量摘要栏
-    RowLayout {
-        visible: !root.controller.compact && root.controller.trackCount > 0
+    Text {
+        visible: root.showSummary && root.controller.hasCursors
         Layout.fillWidth: true
-        spacing: 8
-
-        Text {
-            Layout.fillWidth: true
-            text: root.controller.measurementSummary.length > 0
-                  ? root.controller.measurementSummary
-                  : root.controller.cursorSummary
-            color: root.controller.hasCursors ? root.theme.headingText : root.theme.mutedText
-            font.pixelSize: 13
-            elide: Text.ElideRight
-        }
-
-        PcButton {
-            text: "清除游标"
-            enabled: root.controller.hasCursors || root.controller.measurementSummary.length > 0
-            onClicked: root.controller.clearCursors()
-        }
-    }
-
-    // 游标读数紧凑表格
-    Rectangle {
-        visible: !root.controller.compact && root.controller.hasCursors && root.controller.readouts.length > 0
-        Layout.fillWidth: true
-        implicitHeight: Math.min(156, 28 + Math.min(4, root.controller.readouts.length) * 28)
-        radius: 6
-        color: root.theme.surface
-        border.width: 1
-        border.color: root.theme.panelLine
-        clip: true
-
-        ColumnLayout {
-            anchors.fill: parent
-            spacing: 0
-
-            Rectangle {
-                Layout.fillWidth: true
-                implicitHeight: 26
-                color: root.theme.headerSurface
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 10
-                    spacing: 8
-                    Text { text: "通道"; color: root.theme.panelMuted; font.pixelSize: 12; Layout.preferredWidth: 120; Layout.minimumWidth: 120; Layout.maximumWidth: 120 }
-                    Text { text: "记录"; color: root.theme.panelMuted; font.pixelSize: 12; Layout.preferredWidth: 56; Layout.minimumWidth: 56; Layout.maximumWidth: 56 }
-                    Text { text: "A"; color: root.theme.panelMuted; font.pixelSize: 12; Layout.fillWidth: true; Layout.preferredWidth: 1 }
-                    Text { text: "B"; color: root.theme.panelMuted; font.pixelSize: 12; Layout.fillWidth: true; Layout.preferredWidth: 1 }
-                    Text { text: "Δy (B−A)"; color: root.theme.panelMuted; font.pixelSize: 12; Layout.fillWidth: true; Layout.preferredWidth: 1 }
-                }
-            }
-
-            ListView {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                T.ScrollBar.vertical: T.ScrollBar { policy: T.ScrollBar.AsNeeded }
-                model: root.controller.readouts
-                delegate: Rectangle {
-                    id: rdRow
-                    required property int index
-                    required property var modelData
-                    width: ListView.view ? ListView.view.width : 400
-                    height: 28
-                    color: (index % 2 === 1) ? root.theme.alternateSurface : root.theme.surface
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 10
-                        anchors.rightMargin: 10
-                        spacing: 8
-                        RowLayout {
-                            Layout.preferredWidth: 120
-                            Layout.minimumWidth: 120
-                            Layout.maximumWidth: 120
-                            spacing: 5
-                            Rectangle { implicitWidth: 7; implicitHeight: 7; radius: 3.5; color: rdRow.modelData.color }
-                            Text {
-                                text: String(rdRow.modelData.channel)
-                                color: root.theme.panelText
-                                font.pixelSize: 12
-                                elide: Text.ElideRight
-                                Layout.fillWidth: true
-                            }
-                        }
-                        Text { text: String(rdRow.modelData.run); color: root.theme.mutedText; font.pixelSize: 12; Layout.preferredWidth: 56; Layout.minimumWidth: 56; Layout.maximumWidth: 56 }
-                        Text { text: String(rdRow.modelData.valA); color: root.theme.panelText; font.family: "Consolas"; font.pixelSize: 12; Layout.fillWidth: true; Layout.preferredWidth: 1; elide: Text.ElideRight }
-                        Text { text: String(rdRow.modelData.valB); color: root.theme.panelText; font.family: "Consolas"; font.pixelSize: 12; Layout.fillWidth: true; Layout.preferredWidth: 1; elide: Text.ElideRight }
-                        Text { text: String(rdRow.modelData.delta); color: root.theme.fieldText; font.family: "Consolas"; font.pixelSize: 12; Layout.fillWidth: true; Layout.preferredWidth: 1; elide: Text.ElideRight }
-                    }
-                    Rectangle {
-                        anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-                        height: 1; color: root.theme.rowLine
-                    }
-                }
-            }
-        }
+        text: root.controller.measurementSummary.length > 0
+              ? root.controller.measurementSummary
+              : root.controller.cursorSummary
+        color: root.theme.headingText
+        font.pixelSize: 13
+        elide: Text.ElideRight
     }
 
     // 游标右键精确编辑弹窗
