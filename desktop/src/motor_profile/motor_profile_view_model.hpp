@@ -93,6 +93,8 @@ class MotorProfileViewModel final : public QObject {
                  stateChanged)
   Q_PROPERTY(QString notes READ notes WRITE setNotes NOTIFY stateChanged)
 
+  Q_PROPERTY(bool editing READ editing NOTIFY stateChanged)
+  Q_PROPERTY(QVariantList keyFields READ keyFields NOTIFY stateChanged)
   Q_PROPERTY(bool dirty READ dirty NOTIFY stateChanged)
   Q_PROPERTY(bool canDelete READ canDelete NOTIFY stateChanged)
   Q_PROPERTY(bool canExport READ canExport NOTIFY stateChanged)
@@ -134,9 +136,13 @@ class MotorProfileViewModel final : public QObject {
   QString notes() const { return draft_.notes; }
   void setNotes(const QString& value);
 
+  /** 档案默认只读，新建或点编辑后才能修改。 */
+  bool editing() const { return editing_; }
+  /** 手册里常查的几项，按参数原名挑出原文，不换算；手册没给的不列。 */
+  QVariantList keyFields() const { return key_fields_; }
   bool dirty() const { return dirty_; }
   bool canDelete() const { return !draft_.id.isEmpty(); }
-  bool canExport() const { return !draft_.id.isEmpty() || dirty_; }
+  bool canExport() const { return !draft_.id.isEmpty(); }
   QString statusText() const { return status_text_; }
   bool statusError() const { return status_error_; }
 
@@ -152,6 +158,10 @@ class MotorProfileViewModel final : public QObject {
   Q_INVOKABLE void requestExport();
   Q_INVOKABLE bool exportToUrl(const QUrl& url);
   Q_INVOKABLE bool exportToPath(const QString& path);
+  Q_INVOKABLE void startEditing();
+  /** 退回只读；有未保存改动时先弹出确认。 */
+  Q_INVOKABLE void cancelEditing();
+  /** 保存成功后回到只读，失败时保留草稿和编辑状态。 */
   Q_INVOKABLE bool saveDraft();
   /** 清空筛选词并追加一行空白手册参数，返回新增行下标。 */
   Q_INVOKABLE int addRow();
@@ -180,6 +190,7 @@ class MotorProfileViewModel final : public QObject {
     ImportFile,
     ExportFile,
     DeleteProfile,
+    StopEditing,
     Leave
   };
 
@@ -187,7 +198,10 @@ class MotorProfileViewModel final : public QObject {
   void markDirty();
   void rebuildProfileList();
   void showProfile(const motor_profile::MotorProfile& profile);
+  /** 丢弃草稿，回到它对应的已存档案；没有对应档案时显示第一份。 */
+  void showSaved();
   void selectProfileById(const QString& id);
+  void rebuildKeyFields();
   bool beginUnsavedPrompt(PendingAction action);
   void continuePendingAction();
   void performImport(const QString& path);
@@ -199,7 +213,9 @@ class MotorProfileViewModel final : public QObject {
   motor_profile::MotorProfile draft_;
   MotorProfileFieldsModel fields_model_;
   QVariantList profile_list_;
+  QVariantList key_fields_;
 
+  bool editing_ = false;
   bool dirty_ = false;
   bool status_error_ = false;
   bool file_dialog_open_ = false;

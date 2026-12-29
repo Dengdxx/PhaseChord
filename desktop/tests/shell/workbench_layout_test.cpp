@@ -757,11 +757,11 @@ int main(int argc, char** argv) {
     window->resize(1280, 800);
     SettleLayout();
     auto* mp_page = Item(*window, u"motorProfilePage"_s);
-    auto* mp_save = Item(*window, u"motorProfileSave"_s);
+    auto* mp_edit = Item(*window, u"motorProfileEdit"_s);
     auto* mp_fields = Item(*window, u"motorProfileFields"_s);
     RequireLayout(
-        mp_page && mp_page->isVisible() && mp_save && mp_fields &&
-            mp_save->mapToScene(QPointF(mp_save->width(), mp_save->height()))
+        mp_page && mp_page->isVisible() && mp_edit && mp_fields &&
+            mp_edit->mapToScene(QPointF(mp_edit->width(), mp_edit->height()))
                     .y() <= window->height() + 1.0 &&
             mp_fields->mapToScene(QPointF{}).x() >= 0.0,
         "embedded motor profile page must fit inside the workbench");
