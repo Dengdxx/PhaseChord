@@ -5,9 +5,9 @@ import PhaseChord
 T.Slider {
     id: root
     property ThemeManager theme: PcTheme
-    // 明度条模式：槽底使用黑到 gradientPeak 的线性渐变
-    property bool valueGradient: false
-    property color gradientPeak: "#ffffff"
+    // 调色滑块的槽底：从左到右等距的七个颜色，留空则按普通滑块画。
+    property list<color> trackColors
+    readonly property bool colored: trackColors.length === 7
 
     implicitWidth: 160
     implicitHeight: 22
@@ -17,26 +17,31 @@ T.Slider {
         x: root.leftPadding
         y: root.topPadding + (root.availableHeight - groove.height) / 2
         width: root.availableWidth
-        height: 6
+        height: root.colored ? 8 : 6
 
         Rectangle {
             id: groove
             anchors.fill: parent
-            radius: 3
+            radius: height / 2
             border.width: 1
             border.color: root.enabled ? root.theme.controlLine : root.theme.disabledLine
-            color: root.valueGradient ? "transparent" : root.theme.insetSurface
-            gradient: root.valueGradient ? valueGrad : null
+            color: root.colored ? "transparent" : root.theme.insetSurface
+            gradient: root.colored ? trackGradient : null
 
             Gradient {
-                id: valueGrad
+                id: trackGradient
                 orientation: Gradient.Horizontal
-                GradientStop { position: 0.0; color: "#000000" }
-                GradientStop { position: 1.0; color: root.gradientPeak }
+                GradientStop { position: 0; color: root.trackColors[0] ?? "black" }
+                GradientStop { position: 1 / 6; color: root.trackColors[1] ?? "black" }
+                GradientStop { position: 2 / 6; color: root.trackColors[2] ?? "black" }
+                GradientStop { position: 3 / 6; color: root.trackColors[3] ?? "black" }
+                GradientStop { position: 4 / 6; color: root.trackColors[4] ?? "black" }
+                GradientStop { position: 5 / 6; color: root.trackColors[5] ?? "black" }
+                GradientStop { position: 1; color: root.trackColors[6] ?? "black" }
             }
 
             Rectangle {
-                visible: !root.valueGradient
+                visible: !root.colored
                 width: root.visualPosition * parent.width
                 height: parent.height
                 radius: 3
