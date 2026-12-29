@@ -177,11 +177,26 @@ QVariantList AppearanceEditorModel::toneColors() const {
   return out;
 }
 
-QColor AppearanceEditorModel::valuePeakColor() const {
-  const QColor c = activeColor();
-  const float h = c.hsvHueF() >= 0.0f ? c.hsvHueF() : 0.0f;
-  const float s = c.hsvSaturationF();
-  return QColor::fromRgb(QColor::fromHsvF(h, s, 1.0f).rgb());
+int AppearanceEditorModel::activeHue() const {
+  return qRound(role_hsv_[active_role_].hue * 360.0f) % 360;
+}
+
+int AppearanceEditorModel::activeSaturation() const {
+  return qRound(role_hsv_[active_role_].saturation * 255.0f);
+}
+
+int AppearanceEditorModel::activeValue() const {
+  return qRound(role_hsv_[active_role_].value * 255.0f);
+}
+
+QString AppearanceEditorModel::verdictText() const {
+  if (feedback_.isEmpty()) {
+    return can_apply_ ? u"文字看得清，可以应用"_s : u"文字看得清"_s;
+  }
+  // 有对比度数值时，问题出在颜色太接近；否则是色值格式或保存失败。
+  return can_apply_ || verdict_detail_.isEmpty()
+             ? feedback_
+             : u"文字和背景太接近，调开了才能应用"_s;
 }
 
 void AppearanceEditorModel::selectRole(int index) {
@@ -249,14 +264,27 @@ void AppearanceEditorModel::applyWheelColors(const QVariantList& colors,
   refreshState(false);
 }
 
+void AppearanceEditorModel::setActiveHue(int degrees) {
+  auto hsv = role_hsv_[active_role_];
+  hsv.hue = std::clamp(degrees, 0, 359) / 360.0f;
+  setActiveHsv(hsv);
+}
+
+void AppearanceEditorModel::setActiveSaturation(int saturation) {
+  auto hsv = role_hsv_[active_role_];
+  hsv.saturation = std::clamp(saturation, 0, 255) / 255.0f;
+  setActiveHsv(hsv);
+}
+
 void AppearanceEditorModel::setActiveValue(int value) {
-  const int clamped = std::clamp(value, 0, 255);
-  const AppearanceTheme current(draft_);
-  const QColor prev = (current.*kRoles[active_role_].getter)();
-  const float h = prev.hsvHueF() >= 0.0f ? prev.hsvHueF() : 0.0f;
-  const float s = prev.hsvSaturationF();
-  const QColor next =
-      QColor::fromRgb(QColor::fromHsvF(h, s, clamped / 255.0f).rgb());
+  auto hsv = role_hsv_[active_role_];
+  hsv.value = std::clamp(value, 0, 255) / 255.0f;
+  setActiveHsv(hsv);
+}
+
+void AppearanceEditorModel::setActiveHsv(const Hsv& hsv) {
+  role_hsv_[active_role_] = hsv;
+  const QColor next = hsv.color();
   harmony_mode_ = 0;
   const AppearanceTheme defaults;
   draft_.*(kRoles[active_role_].member) =
@@ -264,6 +292,14 @@ void AppearanceEditorModel::setActiveValue(int value) {
   role_hex_[active_role_] = Hex(next);
   tone_ramps_[active_role_] = {next, kOriginalTone};
   refreshState(false);
+}
+
+void AppearanceEditorModel::syncHsv(int index, const QColor& color) {
+  auto& hsv = role_hsv_[index];
+  if (hsv.color() == color) return;
+  if (color.hsvHueF() >= 0.0f) hsv.hue = color.hsvHueF();
+  hsv.saturation = color.hsvSaturationF();
+  hsv.value = color.valueF();
 }
 
 void AppearanceEditorModel::selectTone(int step_index) {
@@ -319,18 +355,13 @@ bool AppearanceEditorModel::apply() {
     return false;
   }
   if (apply_callback_ && !apply_callback_(draft_)) {
-    feedback_ = u"无法保存配色。请检查本机设置的写入权限后重试。"_s;
+    feedback_ = u"没能保存配色，检查本机设置的写入权限后重试。"_s;
     emit stateChanged();
     return false;
   }
   saved_ = AppearanceTheme(draft_).overrides();
   refreshState(true);
   return true;
-}
-
-QColor AppearanceEditorModel::activeColor() const {
-  const AppearanceTheme theme(draft_);
-  return (theme.*kRoles[active_role_].getter)();
 }
 
 QColor AppearanceEditorModel::toneStepColor(const QColor& base,
@@ -380,13 +411,15 @@ void AppearanceEditorModel::refreshState(bool sync_hexes) {
           tone_ramps_[i] = {parsed, kOriginalTone};
         }
       } else if (err.isEmpty()) {
-        err = u"%1的色值应为 #RRGGBB 格式。"_s.arg(
-            QString::fromUtf16(role.label));
+        err = u"%1的色值要写成 #RRGGBB。"_s.arg(QString::fromUtf16(role.label));
       }
     }
   }
 
   const AppearanceTheme theme(draft_);
+  for (int i = 0; i < kRoleCount; ++i) {
+    syncHsv(i, (theme.*kRoles[i].getter)());
+  }
   preview_theme_.setTheme(theme);
   preview_plot_.setAppearance(theme);
 
@@ -397,10 +430,11 @@ void AppearanceEditorModel::refreshState(bool sync_hexes) {
         AppearanceTheme::contrastRatio(theme.text(), theme.background());
     const double surf_ratio =
         AppearanceTheme::contrastRatio(theme.text(), theme.surface());
-    contrast_summary_ = u"窗口 %1:1 · 面板 %2:1"_s.arg(win_ratio, 0, 'f', 1)
-                            .arg(surf_ratio, 0, 'f', 1);
+    verdict_detail_ = u"文字对窗口 %1 : 1，对面板 %2 : 1，至少要 4.5 : 1。"_s
+                          .arg(win_ratio, 0, 'f', 1)
+                          .arg(surf_ratio, 0, 'f', 1);
   } else {
-    contrast_summary_ = u"色值格式待修正"_s;
+    verdict_detail_.clear();
   }
 
   feedback_ = err;

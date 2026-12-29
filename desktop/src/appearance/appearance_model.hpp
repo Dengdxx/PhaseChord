@@ -223,9 +223,12 @@ class AppearanceEditorModel final : public QObject {
   Q_PROPERTY(int hueAnchor READ hueAnchor NOTIFY stateChanged)
   Q_PROPERTY(QVariantList toneColors READ toneColors NOTIFY stateChanged)
   Q_PROPERTY(int selectedTone READ selectedTone NOTIFY stateChanged)
+  Q_PROPERTY(int activeHue READ activeHue NOTIFY stateChanged)
+  Q_PROPERTY(int activeSaturation READ activeSaturation NOTIFY stateChanged)
   Q_PROPERTY(int activeValue READ activeValue NOTIFY stateChanged)
-  Q_PROPERTY(QColor valuePeakColor READ valuePeakColor NOTIFY stateChanged)
-  Q_PROPERTY(QString contrastSummary READ contrastSummary NOTIFY stateChanged)
+  Q_PROPERTY(bool verdictOk READ verdictOk NOTIFY stateChanged)
+  Q_PROPERTY(QString verdictText READ verdictText NOTIFY stateChanged)
+  Q_PROPERTY(QString verdictDetail READ verdictDetail NOTIFY stateChanged)
   Q_PROPERTY(QString feedback READ feedback NOTIFY stateChanged)
   Q_PROPERTY(bool canApply READ canApply NOTIFY stateChanged)
   Q_PROPERTY(bool canUndo READ canUndo NOTIFY stateChanged)
@@ -276,9 +279,15 @@ class AppearanceEditorModel final : public QObject {
   int hueAnchor() const { return harmony_mode_ == 0 ? -1 : 3; }
   QVariantList toneColors() const;
   int selectedTone() const { return tone_ramps_[active_role_].selected; }
-  int activeValue() const { return activeColor().value(); }
-  QColor valuePeakColor() const;
-  QString contrastSummary() const { return contrast_summary_; }
+  /** 选中颜色的色相，0..359。灰色没有色相，沿用上一次的值。 */
+  int activeHue() const;
+  /** 选中颜色的饱和度和明度，0..255。 */
+  int activeSaturation() const;
+  int activeValue() const;
+  /** 这套颜色能不能用：结论、依据，以及是否通过。 */
+  bool verdictOk() const { return feedback_.isEmpty(); }
+  QString verdictText() const;
+  QString verdictDetail() const { return verdict_detail_; }
   QString feedback() const { return feedback_; }
   bool canApply() const { return can_apply_; }
   bool canUndo() const { return can_undo_; }
@@ -291,6 +300,8 @@ class AppearanceEditorModel final : public QObject {
   Q_INVOKABLE void normalizeRoleHex(int index);
   Q_INVOKABLE void applyWheelColors(const QVariantList& colors,
                                     bool harmony_rotation);
+  Q_INVOKABLE void setActiveHue(int degrees);
+  Q_INVOKABLE void setActiveSaturation(int saturation);
   Q_INVOKABLE void setActiveValue(int value);
   Q_INVOKABLE void selectTone(int step_index);
   Q_INVOKABLE void setHarmonyMode(int index);
@@ -309,7 +320,19 @@ class AppearanceEditorModel final : public QObject {
     int selected = kOriginalTone;
   };
 
-  QColor activeColor() const;
+  /** 滑块的位置。单靠 RGB 反推会在灰色和黑色处丢掉色相与饱和度。 */
+  struct Hsv {
+    float hue = 0.0f;
+    float saturation = 0.0f;
+    float value = 0.0f;
+
+    QColor color() const {
+      return QColor::fromRgb(QColor::fromHsvF(hue, saturation, value).rgb());
+    }
+  };
+
+  void setActiveHsv(const Hsv& hsv);
+  void syncHsv(int index, const QColor& color);
   static QColor toneStepColor(const QColor& base, int step_index);
   void resetToneRamp(int index);
   void loadOverridesToDraft(const AppearanceOverrides& overrides,
@@ -325,7 +348,8 @@ class AppearanceEditorModel final : public QObject {
   bool link_hues_ = false;
   std::array<ToneRamp, kRoleCount> tone_ramps_;
   std::array<QString, kRoleCount> role_hex_;
-  QString contrast_summary_;
+  std::array<Hsv, kRoleCount> role_hsv_;
+  QString verdict_detail_;
   QString feedback_;
   bool can_apply_ = false;
   bool can_undo_ = false;
