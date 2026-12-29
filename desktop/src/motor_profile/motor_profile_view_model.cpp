@@ -6,6 +6,8 @@
 
 #include <QFileInfo>
 #include <QVariantMap>
+#include <algorithm>
+#include <array>
 #include <utility>
 
 using namespace Qt::StringLiterals;
@@ -280,7 +282,7 @@ void MotorProfileViewModel::setStatus(const QString& text, bool error) {
 
 void MotorProfileViewModel::markDirty() {
   dirty_ = true;
-  const QString draft_status = u"尚未保存的本机草稿"_s;
+  const QString draft_status = u"改动还没保存"_s;
   if (status_error_ || status_text_ != draft_status) {
     status_text_ = draft_status;
     status_error_ = false;
@@ -291,18 +293,13 @@ void MotorProfileViewModel::markDirty() {
 void MotorProfileViewModel::rebuildProfileList() {
   QVariantList list;
   for (const auto& profile : library_.profiles()) {
-    QStringList identity;
-    for (const auto& value :
-         {profile.manufacturer, profile.model, profile.revision}) {
-      if (!value.isEmpty()) {
-        identity.append(value);
-      }
-    }
+    const QString count = u"%1 项"_s.arg(profile.fields.size());
     list.append(QVariantMap{
         {u"id"_s, profile.id},
         {u"name"_s, profile.name},
-        {u"subtitle"_s, identity.join(u" · "_s)},
-        {u"fieldCountText"_s, u"%1 项手册参数"_s.arg(profile.fields.size())},
+        {u"subtitle"_s, profile.manufacturer.isEmpty()
+                            ? count
+                            : profile.manufacturer + u" · "_s + count},
     });
   }
   profile_list_ = std::move(list);
@@ -313,11 +310,49 @@ void MotorProfileViewModel::showProfile(
   draft_ = profile;
   fields_model_.setFilter({});
   fields_model_.resetFields(profile.fields);
+  rebuildKeyFields();
+  editing_ = false;
   dirty_ = false;
   status_error_ = false;
-  status_text_ = profile.id.isEmpty() ? u"新档案：各厂家字段可以不同。"_s
-                                      : u"本机手册原始资料"_s;
+  status_text_.clear();
   emit stateChanged();
+}
+
+void MotorProfileViewModel::showSaved() {
+  const auto& saved = library_.profiles();
+  const auto match =
+      std::find_if(saved.cbegin(), saved.cend(),
+                   [this](const auto& p) { return p.id == draft_.id; });
+  showProfile(match != saved.cend() ? *match
+              : saved.isEmpty()     ? motor_profile::MotorProfile{}
+                                    : saved.first());
+}
+
+void MotorProfileViewModel::rebuildKeyFields() {
+  // 每组按顺序取第一个手册里有的叫法。
+  static const std::array<QStringList, 6> kGroups{{
+      {u"极对数"_s, u"槽极数"_s},
+      {u"相电阻"_s, u"线电阻"_s},
+      {u"相电感"_s},
+      {u"额定电流"_s, u"额定转矩"_s},
+      {u"最大电流"_s, u"峰值转矩"_s},
+      {u"KV"_s},
+  }};
+  key_fields_.clear();
+  const auto& fields = fields_model_.fields();
+  for (const auto& names : kGroups) {
+    for (const auto& name : names) {
+      const auto it = std::find_if(
+          fields.cbegin(), fields.cend(),
+          [&name](const auto& f) { return f.name.contains(name); });
+      if (it == fields.cend()) continue;
+      key_fields_.append(QVariantMap{
+          {u"name"_s, it->name},
+          {u"text"_s, (it->value + u' ' + it->unit).trimmed()},
+      });
+      break;
+    }
+  }
 }
 
 void MotorProfileViewModel::selectProfileById(const QString& id) {
@@ -337,7 +372,7 @@ bool MotorProfileViewModel::beginUnsavedPrompt(PendingAction action) {
   pending_action_ = action;
   pending_confirm_kind_ = u"unsaved"_s;
   pending_confirm_title_ = u"保存档案更改？"_s;
-  pending_confirm_message_ = u"当前本机草稿尚未保存。"_s;
+  pending_confirm_message_ = u"改动还没保存，不保存就会丢掉。"_s;
   emit stateChanged();
   return true;
 }
@@ -358,6 +393,19 @@ void MotorProfileViewModel::requestNewProfile() {
     return;
   }
   showProfile({});
+  startEditing();
+}
+
+void MotorProfileViewModel::startEditing() {
+  if (editing_) return;
+  editing_ = true;
+  status_error_ = false;
+  status_text_.clear();
+  emit stateChanged();
+}
+
+void MotorProfileViewModel::cancelEditing() {
+  if (!beginUnsavedPrompt(PendingAction::StopEditing)) showSaved();
 }
 
 void MotorProfileViewModel::requestDeleteProfile() {
@@ -374,7 +422,8 @@ void MotorProfileViewModel::performDeletePrompt() {
   pending_action_ = PendingAction::DeleteProfile;
   pending_confirm_kind_ = u"delete"_s;
   pending_confirm_title_ = u"删除档案？"_s;
-  pending_confirm_message_ = u"删除本机档案“%1”？"_s.arg(draft_.name);
+  pending_confirm_message_ =
+      u"“%1”只存在这台电脑上，删除后找不回来。"_s.arg(draft_.name);
   emit stateChanged();
 }
 
@@ -409,7 +458,7 @@ void MotorProfileViewModel::performImport(const QString& path) {
   }
   rebuildProfileList();
   selectProfileById(id);
-  setStatus(u"已作为新档案导入本机资料库。"_s, false);
+  setStatus(u"已导入为新档案"_s);
 }
 
 void MotorProfileViewModel::requestExport() {
@@ -421,7 +470,7 @@ void MotorProfileViewModel::requestExport() {
 
 void MotorProfileViewModel::performExportRequest() {
   if (draft_.id.isEmpty()) {
-    setStatus(u"请先保存档案再导出。"_s, true);
+    setStatus(u"先保存档案再导出。"_s, true);
     return;
   }
   emit exportFileDialogRequested();
@@ -434,7 +483,7 @@ bool MotorProfileViewModel::exportToUrl(const QUrl& url) {
 
 bool MotorProfileViewModel::exportToPath(const QString& path) {
   if (draft_.id.isEmpty()) {
-    setStatus(u"请先保存档案再导出。"_s, true);
+    setStatus(u"先保存档案再导出。"_s, true);
     return false;
   }
   QString error;
@@ -442,7 +491,7 @@ bool MotorProfileViewModel::exportToPath(const QString& path) {
     setStatus(error, true);
     return false;
   }
-  setStatus(u"已导出已保存的档案。"_s, false);
+  setStatus(u"已导出"_s);
   return true;
 }
 
@@ -458,9 +507,10 @@ bool MotorProfileViewModel::saveDraft() {
   profile.id = id;
   draft_ = std::move(profile);
   dirty_ = false;
+  editing_ = false;
   rebuildProfileList();
-  setStatus(u"已保存到本机档案库 · %1 项手册参数"_s.arg(draft_.fields.size()),
-            false);
+  rebuildKeyFields();
+  setStatus(u"已保存"_s);
   return true;
 }
 
@@ -494,6 +544,7 @@ void MotorProfileViewModel::continuePendingAction() {
       break;
     case PendingAction::NewProfile:
       showProfile({});
+      startEditing();
       break;
     case PendingAction::ImportFile:
       performImport(import_path);
@@ -503,6 +554,8 @@ void MotorProfileViewModel::continuePendingAction() {
       break;
     case PendingAction::DeleteProfile:
       performDeletePrompt();
+      break;
+    case PendingAction::StopEditing:
       break;
     case PendingAction::Leave:
       if (leave_cb) {
@@ -530,17 +583,7 @@ void MotorProfileViewModel::confirmPendingSave() {
 }
 
 void MotorProfileViewModel::confirmPendingDiscard() {
-  bool restored = false;
-  for (const auto& profile : library_.profiles()) {
-    if (profile.id == draft_.id) {
-      showProfile(profile);
-      restored = true;
-      break;
-    }
-  }
-  if (!restored) {
-    showProfile({});
-  }
+  showSaved();
   continuePendingAction();
 }
 
@@ -564,7 +607,7 @@ void MotorProfileViewModel::confirmPendingDelete() {
                         : library_.profiles().first();
   rebuildProfileList();
   showProfile(next);
-  setStatus(u"档案已从本机资料库删除。"_s, false);
+  setStatus(u"档案已删除"_s);
 }
 
 void MotorProfileViewModel::cancelPending() {
@@ -595,6 +638,7 @@ bool MotorProfileViewModel::requestLeave(std::function<void()> on_allowed) {
     return false;
   }
   if (!dirty_) {
+    if (editing_) showSaved();
     return true;
   }
   pending_leave_callback_ = std::move(on_allowed);

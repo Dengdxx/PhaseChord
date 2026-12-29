@@ -111,10 +111,14 @@ void TestCrudAndQmlLayout(const QString& path, const QString& screenshot) {
     Require(root->findChild<QQuickItem*>(u"motorProfileClose"_s) == nullptr,
             "embedded motor profile page must not show a Close button");
     auto* list = root->findChild<QQuickItem*>(u"motorProfileList"_s);
-    auto* footer = root->findChild<QQuickItem*>(u"motorProfileFooter"_s);
+    auto* edit = root->findChild<QQuickItem*>(u"motorProfileEdit"_s);
     auto* save = root->findChild<QQuickItem*>(u"motorProfileSave"_s);
-    Require(list && footer && save && list->isVisible() && footer->isVisible(),
+    auto* name = root->findChild<QQuickItem*>(u"motorProfileName"_s);
+    Require(list && edit && save && name && list->isVisible(),
             "QML profile page items missing");
+    Require(!vm.editing() && edit->isVisible() && !save->isVisible() &&
+                !name->isVisible() && vm.keyFields().size() == 6,
+            "a saved profile must open read-only with its key parameters");
 
     if (!screenshot.isEmpty()) {
       Require(QDir().mkpath(QFileInfo(screenshot).absolutePath()),
@@ -133,16 +137,21 @@ void TestCrudAndQmlLayout(const QString& path, const QString& screenshot) {
       QCoreApplication::processEvents();
     }
 
-    // 窄屏 600x500 下底部保存区仍完整处于窗口内
+    // 编辑时保存按钮固定在标题行，窄窗口 600x500 里也看得到
+    vm.startEditing();
     view.resize(600, 500);
     QCoreApplication::processEvents();
     const QPointF save_br = save->mapToScene({save->width(), save->height()});
-    Require(footer->isVisible() && save_br.x() <= 600.5 && save_br.y() <= 500.5,
-            "footer and Save action must remain visible at 600x500");
+    Require(save->isVisible() && name->isVisible() && save_br.x() <= 600.5 &&
+                save_br.y() <= 500.5,
+            "Save action must remain visible at 600x500");
+    vm.cancelEditing();
+    Require(!vm.editing() && vm.pendingConfirmKind().isEmpty(),
+            "cancelling without changes must return to read-only at once");
 
     // 增量 CRUD：新建、重复字段名、筛选清除与保存
     vm.requestNewProfile();
-    Require(vm.totalFieldCount() == 0 && vm.name().isEmpty(),
+    Require(vm.editing() && vm.totalFieldCount() == 0 && vm.name().isEmpty(),
             "new profile must clear example fields and name");
     vm.setName(original_name);
     vm.setManufacturer(u"测试制造方"_s);
@@ -170,7 +179,8 @@ void TestCrudAndQmlLayout(const QString& path, const QString& screenshot) {
     vm.removeRow(2);
     Require(vm.totalFieldCount() == 2, "removeRow must remove only target row");
 
-    Require(vm.saveDraft(), "saveDraft failed");
+    Require(vm.saveDraft() && !vm.editing(),
+            "saveDraft failed or left the profile in edit mode");
     const auto saved = ProfileNamed(path, original_name);
     saved_id = saved.id;
     Require(Profiles(path).size() == 2 && saved.fields.size() == 2 &&
@@ -274,6 +284,17 @@ void TestUnsavedChoices(const QString& path) {
   vm.confirmPendingDiscard();
   Require(left && Profiles(path).size() == 2,
           "Discard must leave without persisting draft");
+
+  // 取消编辑：有改动先确认，丢弃后回到这份档案的已存内容。
+  const QString saved_name = vm.name();
+  vm.startEditing();
+  vm.setName(u"取消编辑时丢弃的名字"_s);
+  vm.cancelEditing();
+  Require(vm.editing() && vm.pendingConfirmKind() == u"unsaved"_s,
+          "cancelling a dirty edit must prompt");
+  vm.confirmPendingDiscard();
+  Require(!vm.editing() && !vm.dirty() && vm.name() == saved_name,
+          "discarding an edit must restore the saved profile");
 }
 
 void TestCellEditSurvivesCancelledLeaveQml(const QString& path) {
