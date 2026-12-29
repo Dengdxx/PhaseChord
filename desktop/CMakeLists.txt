@@ -146,6 +146,7 @@ set(workbench_qml_files
     qml/components/PcDialog.qml
     qml/components/PcDivider.qml
     qml/components/PcKpiCard.qml
+    qml/components/PcLink.qml
     qml/components/PcProgressBar.qml
     qml/components/PcRangeDialog.qml
     qml/components/PcSlider.qml

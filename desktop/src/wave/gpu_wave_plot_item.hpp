@@ -83,7 +83,9 @@ class WavePlotController final : public QObject {
       QString measurementSummary READ measurementSummary NOTIFY cursorsChanged)
   Q_PROPERTY(QString xUnitTitle READ xUnitTitle NOTIFY viewChanged)
   Q_PROPERTY(QVariantList xTicks READ xTicks NOTIFY viewChanged)
-  Q_PROPERTY(QVariantList legendItems READ legendItems NOTIFY layoutChanged)
+  Q_PROPERTY(QVariantList cursorMarks READ cursorMarks NOTIFY cursorsChanged)
+  Q_PROPERTY(
+      int nextCursor READ nextCursor WRITE setNextCursor NOTIFY cursorsChanged)
   Q_PROPERTY(QVariantList readouts READ readouts NOTIFY cursorsChanged)
   Q_PROPERTY(bool useMilliseconds READ useMilliseconds NOTIFY viewChanged)
   Q_PROPERTY(double timeMin READ timeMin NOTIFY viewChanged)
@@ -135,7 +137,11 @@ class WavePlotController final : public QObject {
   bool useMilliseconds() const;
   QString xUnitTitle() const;
   QVariantList xTicks() const;
-  QVariantList legendItems() const;
+  /** 每个游标的名称、颜色、时刻（秒，未放置为 NaN）。 */
+  QVariantList cursorMarks() const;
+  /** 下次单击画布时放置的游标：0 为 A，1 为 B；放下后自动轮到另一个。 */
+  int nextCursor() const { return next_cursor_; }
+  void setNextCursor(int index);
   QVariantList readouts() const { return readout_rows_; }
   double timeMin() const { return time_min_; }
   double timeMax() const { return time_max_; }
@@ -146,7 +152,9 @@ class WavePlotController final : public QObject {
     return manual_time_range_ || !manual_y_ranges_.isEmpty();
   }
 
-  Q_INVOKABLE QString trackTitle(int track_index) const;
+  /** 分轨标题，写物理量和单位，如“电流 / A”。 */
+  Q_INVOKABLE QString trackHeading(int track_index) const;
+  Q_INVOKABLE QVariantList trackLegend(int track_index) const;
   Q_INVOKABLE QString trackUnit(int track_index) const;
   Q_INVOKABLE bool trackDiscrete(int track_index) const;
   Q_INVOKABLE QVariantList trackYTicks(int track_index) const;
@@ -219,6 +227,7 @@ class WavePlotController final : public QObject {
   void applyTrackYRange(Track& track);
   void updateMeasurementSummary();
   void refreshReadouts();
+  int yTickTarget() const;
   double snapToTrackTime(int track_index, double target_x) const;
   std::optional<QPointF> snapToTrackPoint(int track_index,
                                           double target_x) const;
@@ -234,6 +243,8 @@ class WavePlotController final : public QObject {
   QVector<WavePlotTrackOverlay> overlays_;
   QMap<QPair<QString, bool>, std::pair<double, double>> manual_y_ranges_;
   QVector<double> cursors_;  // [0]=A, [1]=B, [2+]=C1..
+  int next_cursor_ = 0;
+  int next_before_press_ = 0;  // 双击会先触发一次单击，撤销时恢复到这里
   QVector<MeasurementPoint> measurements_;
   QVariantList readout_rows_;
   QString measurement_summary_;

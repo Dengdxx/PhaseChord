@@ -691,8 +691,14 @@ int main(int argc, char** argv) {
     PlaceCursor(plot, 0, 2.01, false);
     Check(ReadoutRow(plot, 1).value(u"valA"_s).toString() == u"—"_s,
           "Missing candidate value became a number");
-    PlaceCursor(plot, 0, 3.01, false);
+    // 两个游标轮流放下；按在已有游标上是拖动它，不影响下一个轮到谁。
+    Check(plot.nextCursor() == 1, "Placing A must hand the next click to B");
+    PlaceCursor(plot, 0, 3.0, false);
+    Check(plot.nextCursor() == 1,
+          "Dragging an existing cursor must not change the next one");
     PlaceCursor(plot, 0, 1.01, true);
+    plot.setNextCursor(0);
+    PlaceCursor(plot, 0, 3.01, false);
     Check(
         ReadoutRow(plot, 0).value(u"delta"_s).toString() == u"-4"_s &&
             ReadoutRow(plot, 1).value(u"delta"_s).toString() == u"-4"_s &&
@@ -707,10 +713,9 @@ int main(int argc, char** argv) {
     Check(dl_cur.polylines.size() == 1 && dl_cur.dots.size() == 2,
           "Missing-data candidate must draw two isolated dots without "
           "connecting them");
-    for (const auto& lg : plot.legendItems()) {
-      Check(!lg.toMap().value(u"name"_s).toString().contains(u"基准"_s),
-            "Plot legend must use consistent baseline terminology");
-    }
+    Check(plot.trackHeading(0).startsWith(u"电流"_s) &&
+              plot.trackLegend(0).size() == 1 && plot.trackLegend(99).isEmpty(),
+          "Each track must name its quantity and list its own channels");
 
     Zoom(plot, 2.0, 1);
     const auto zoom_range = plot.visibleTimeRange();

@@ -273,6 +273,7 @@ void WavePlotController::setChannels(QVector<WavePlotChannel> channels,
   if (reset_view) {
     manual_time_range_ = false;
     cursors_ = {kNaN, kNaN};
+    next_cursor_ = 0;
     measurements_.clear();
     measurement_summary_.clear();
   }
@@ -516,6 +517,7 @@ void WavePlotController::setPlotFormat(double line_width, int x_decimals,
 
 void WavePlotController::restoreCursors(const QVector<double>& positions) {
   cursors_ = {kNaN, kNaN};
+  next_cursor_ = 0;
   for (int i = 0; i < positions.size(); ++i) {
     const double t = positions[i];
     if (i < 2) {
@@ -533,6 +535,7 @@ void WavePlotController::restoreCursors(const QVector<double>& positions) {
 
 void WavePlotController::clearCursors() {
   cursors_ = {kNaN, kNaN};
+  next_cursor_ = 0;
   measurements_.clear();
   measurement_summary_.clear();
   refreshReadouts();
@@ -603,7 +606,7 @@ bool WavePlotController::hasCursors() const {
 
 QString WavePlotController::cursorSummary() const {
   if (!hasCursors()) {
-    return u"单击放置游标 A、B · 双击样点或游标测量 · 滚轮缩放 · 中键平移"_s;
+    return {};
   }
   const bool ms = useMilliseconds();
   const double scale = ms ? 1000.0 : 1.0;
@@ -644,28 +647,42 @@ QVariantList WavePlotController::xTicks() const {
   return out;
 }
 
-QVariantList WavePlotController::legendItems() const {
+QVariantList WavePlotController::cursorMarks() const {
   QVariantList out;
-  for (int i = 0; i < channels_.size(); ++i) {
-    const auto& ch = channels_[i];
-    QVariantMap m;
-    m.insert(u"name"_s, ch.name);
-    m.insert(u"unit"_s, ch.unit);
-    m.insert(u"color"_s, channelColorFor(i));
-    m.insert(u"dashed"_s, ch.reference || !ch.candidate.isEmpty());
-    out.append(m);
+  for (int i = 0; i < cursors_.size(); ++i) {
+    out.append(QVariantMap{{u"name"_s, CursorName(i)},
+                           {u"color"_s, cursorColorFor(i)},
+                           {u"time"_s, cursors_[i]}});
   }
   return out;
 }
 
-QString WavePlotController::trackTitle(int track_index) const {
+void WavePlotController::setNextCursor(int index) {
+  next_cursor_ = index == 1 ? 1 : 0;
+  emit cursorsChanged();
+}
+
+QString WavePlotController::trackHeading(int track_index) const {
   if (track_index < 0 || track_index >= tracks_.size()) return {};
   const auto& tr = tracks_[track_index];
-  QStringList names;
-  for (int ci : tr.channelIndices) {
-    names.append(channels_[ci].name);
+  if (tr.discrete) return u"状态码"_s;
+  if (tr.unit.isEmpty()) return u"占空比"_s;
+  if (tr.unit == u"A") return u"电流 / A"_s;
+  if (tr.unit == u"turn") return u"位置 / turn"_s;
+  if (tr.unit == u"turn/s") return u"速度 / (turn/s)"_s;
+  if (tr.unit == u"turn/s²") return u"加速度 / (turn/s²)"_s;
+  if (tr.unit == u"码") return u"ADC 原始码"_s;
+  return tr.unit;
+}
+
+QVariantList WavePlotController::trackLegend(int track_index) const {
+  if (track_index < 0 || track_index >= tracks_.size()) return {};
+  QVariantList out;
+  for (int ci : tracks_[track_index].channelIndices) {
+    out.append(QVariantMap{{u"name"_s, channels_[ci].name},
+                           {u"color"_s, channelColorFor(ci)}});
   }
-  return names.join(u" / "_s);
+  return out;
 }
 
 QString WavePlotController::trackUnit(int track_index) const {
@@ -680,11 +697,16 @@ bool WavePlotController::trackDiscrete(int track_index) const {
   return tracks_[track_index].discrete;
 }
 
+int WavePlotController::yTickTarget() const {
+  // 分图多时每张都矮，刻度少一些才不会叠在一起。
+  return compact_ ? 3 : (tracks_.size() >= 3 ? 4 : 6);
+}
+
 QVariantList WavePlotController::trackYTicks(int track_index) const {
   if (track_index < 0 || track_index >= tracks_.size()) return {};
   const auto& tr = tracks_[track_index];
   const auto ticks = wave_math::computeNiceTicks(
-      tr.yMin, tr.yMax, compact_ ? 3 : 6, 1.0, y_decimals_);
+      tr.yMin, tr.yMax, yTickTarget(), 1.0, y_decimals_);
   QVariantList out;
   for (const auto& tk : ticks) {
     QVariantMap m;
@@ -763,18 +785,11 @@ double WavePlotController::pixelToTime(double x_px, double width_px) const {
 void WavePlotController::handleTrackPress(int track_index, double x_px,
                                           double width_px, bool shift,
                                           int& out_dragging_cursor) {
-  const int hit = hitTestCursor(x_px, width_px);
-  if (!shift && hit > 1) {
-    out_dragging_cursor = hit;
-    handleTrackMoveCursor(track_index, hit, x_px, width_px);
-    return;
-  }
-  int slot = 0;
-  if (shift) {
-    slot = 1;
-  } else if (std::isfinite(cursors_[0]) && !std::isfinite(cursors_[1])) {
-    slot = 1;
-  }
+  // 按在已有游标上是拖动它，按在空白处才放置下一个。
+  const int hit = shift ? -1 : hitTestCursor(x_px, width_px);
+  const int slot = shift ? 1 : (hit >= 0 ? hit : next_cursor_);
+  next_before_press_ = next_cursor_;
+  if (hit < 0) next_cursor_ = 1 - slot;
   out_dragging_cursor = slot;
   handleTrackMoveCursor(track_index, slot, x_px, width_px);
 }
@@ -797,6 +812,7 @@ void WavePlotController::handleTrackDoubleClick(
     bool restore_pre_press) {
   if (restore_pre_press && pre_press_cursors.size() >= 2) {
     cursors_ = pre_press_cursors;
+    next_cursor_ = next_before_press_;
   }
   const int hit = hitTestCursor(x_px, width_px, 9.0);
   int picked_cursor = -1;
@@ -935,7 +951,7 @@ wave_gpu::PlotDrawList WavePlotController::buildTrackDrawList(
         {{x, 0.0}, {x, size.height()}, grid_color, 1.0, false});
   }
   for (const auto& yt : wave_math::computeNiceTicks(
-           tr.yMin, tr.yMax, compact_ ? 3 : 6, 1.0, y_decimals_)) {
+           tr.yMin, tr.yMax, yTickTarget(), 1.0, y_decimals_)) {
     const qreal y = (1.0 - yt.ratio) * size.height();
     list.gridLines.append(
         {{0.0, y}, {size.width(), y}, grid_color, 1.0, false});

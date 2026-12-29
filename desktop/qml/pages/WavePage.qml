@@ -9,6 +9,44 @@ Item {
     objectName: "wavePage"
     property ThemeManager theme: PcTheme
     required property WaveViewModel viewModel
+    readonly property WavePlotController plot: viewModel.timePlot
+    readonly property bool stacked: width > 0 && width < 900
+    readonly property int channelColumn: 134
+
+    function timeText(seconds: real, signed: bool): string {
+        if (!Number.isFinite(seconds)) return "—"
+        const text = plot.useMilliseconds ? (seconds * 1000).toFixed(3) + " ms" : seconds.toFixed(3) + " s"
+        return signed && seconds > 0 ? "+" + text : text
+    }
+
+    function windowText(): string {
+        const scale = plot.useMilliseconds ? 1000 : 1
+        const digits = (plot.timeMax - plot.timeMin) * scale < 15 ? 2 : 1
+        return (plot.timeMin * scale).toFixed(digits) + "–" + (plot.timeMax * scale).toFixed(digits)
+                + (plot.useMilliseconds ? " ms" : " s")
+    }
+
+    function hintText(): string {
+        const rows = viewModel.isPlayback && viewModel.hasCandidate ? "每格上面是基线，下面是候选。" : ""
+        if (viewModel.showXyPlot) return rows + "横轴换回时间后才能移动游标。"
+        if (plot.liveRunning) return rows + "正在跟随最新样点，暂停跟随后才能放游标。"
+        return rows + "单击波形放游标，拖动可微调；滚轮缩放，按住中键平移；双击样点测量间隔。"
+    }
+
+    // 表格里只放能并排看的位数，完整读数在提示里。
+    function shortValue(value: string): string {
+        const number = Number(value)
+        if (!Number.isFinite(number)) return "—"
+        const size = Math.abs(number)
+        const text = Number.isInteger(number) ? String(number) : number.toFixed(size < 10 ? 4 : size < 1000 ? 2 : 0)
+        return value.startsWith("+") ? "+" + text : text
+    }
+
+    function pick(candidate: bool, directory: bool): void {
+        filePickCandidate = candidate
+        if (directory) cliDirDialog.open()
+        else csvDialog.open()
+    }
 
     Component.onCompleted: {
         if (viewModel) viewModel.setActive(visible)
@@ -61,666 +99,792 @@ Item {
         }
     }
 
-    ColumnLayout {
-        anchors.fill: parent
-        anchors.leftMargin: root.viewModel.chartFullScreen ? 6 : 20
-        anchors.rightMargin: root.viewModel.chartFullScreen ? 6 : 20
-        anchors.topMargin: root.viewModel.chartFullScreen ? 6 : 10
-        anchors.bottomMargin: root.viewModel.chartFullScreen ? 6 : 10
-        spacing: 8
+    component Label: Text {
+        color: root.theme.mutedText
+        font.pixelSize: 13
+        elide: Text.ElideRight
+    }
 
-        // 1. 顶栏：页面标题 + 实时示波/回放 + 打开基线/叠加候选/模型演示
-        RowLayout {
-            visible: !root.viewModel.chartFullScreen
-            Layout.fillWidth: true
-            spacing: 8
+    // 一行录波来源：线型、名称、说明和它的操作。
+    component Source: RowLayout {
+        id: source
+        property string name: ""
+        property string text: ""
+        property bool dashed: false
+        property bool loaded: true
+        property alias textName: sourceText.objectName
+        default property alias actions: actionSlot.data
 
-            Text {
-                text: "波形分析"
-                color: root.theme.titleText
-                font.pixelSize: 20
-                font.weight: Font.Bold
-            }
+        Layout.fillWidth: true
+        Layout.preferredWidth: 1
+        spacing: 10
 
-            Item { Layout.fillWidth: true }
-
-            PcButton {
-                objectName: "waveLive"
-                text: root.viewModel.isLive ? "停止示波" : "实时示波"
-                enabled: root.viewModel.liveAvailable
-                tooltipText: root.viewModel.liveAvailable ? "" : "连接板卡并等待当前查询结束后使用示波"
-                onClicked: root.viewModel.toggleLive()
-            }
-
-            PcButton {
-                objectName: "waveReplay"
-                visible: !root.viewModel.isPlayback
-                text: "录波回放"
-                enabled: !root.viewModel.isLive || root.viewModel.liveAvailable
-                onClicked: root.viewModel.returnToPlayback()
-            }
-
-            // 打开基线 + 下拉菜单
-            RowLayout {
-                visible: root.viewModel.isPlayback
-                spacing: 3
-                PcButton {
-                    objectName: "waveOpenBaseline"
-                    text: "打开基线"
-                    onClicked: {
-                        root.filePickCandidate = false
-                        csvDialog.open()
-                    }
+        Row {
+            spacing: source.dashed ? 4 : 0
+            Repeater {
+                model: source.dashed ? 3 : 1
+                delegate: Rectangle {
+                    width: source.dashed ? 6 : 26
+                    height: 2
+                    color: source.loaded ? root.theme.headingText : root.theme.mutedText
                 }
-                PcButton {
-                    implicitWidth: 26
-                    leftPadding: 4; rightPadding: 4
-                    text: "▾"
-                    onClicked: baselineMenu.open()
-                }
-            }
-
-            // 叠加候选 + 下拉菜单
-            RowLayout {
-                visible: root.viewModel.isPlayback
-                spacing: 3
-                PcButton {
-                    objectName: "waveOpenCandidate"
-                    text: "叠加候选"
-                    enabled: root.viewModel.hasBaseline
-                    onClicked: {
-                        root.filePickCandidate = true
-                        csvDialog.open()
-                    }
-                }
-                PcButton {
-                    implicitWidth: 26
-                    leftPadding: 4; rightPadding: 4
-                    text: "▾"
-                    enabled: root.viewModel.hasBaseline
-                    onClicked: candidateMenu.open()
-                }
-            }
-
-            PcButton {
-                objectName: "waveDemo"
-                visible: root.viewModel.isPlayback
-                text: "模型演示"
-                onClicked: root.viewModel.openDemo()
             }
         }
-
-        // 2. 来源标识条（基线/候选 Provenance）
-        Rectangle {
-            visible: root.viewModel.isPlayback && !root.viewModel.chartFullScreen
+        Text {
+            text: source.name
+            color: source.loaded ? root.theme.headingText : root.theme.mutedText
+            font.pixelSize: 14
+            font.weight: Font.DemiBold
+        }
+        Text {
+            id: sourceText
             Layout.fillWidth: true
-            implicitHeight: sourcesRow.implicitHeight + 14
-            radius: 6
+            text: source.text
+            Accessible.name: source.name
+            Accessible.description: text
+            color: source.loaded ? root.theme.panelText : root.theme.mutedText
+            font.pixelSize: 14
+            elide: Text.ElideMiddle
+            T.ToolTip.visible: sourceHover.hovered && truncated
+            T.ToolTip.text: text
+            HoverHandler { id: sourceHover }
+        }
+        RowLayout { id: actionSlot; spacing: 8 }
+    }
+
+    component SourceMenu: T.Menu {
+        id: sourceMenu
+        implicitWidth: 196
+        padding: 4
+        background: Rectangle {
+            radius: 7
             color: root.theme.surface
             border.width: 1
             border.color: root.theme.panelLine
+        }
+        delegate: T.MenuItem {
+            id: menuItem
+            implicitHeight: 32
+            contentItem: Text {
+                leftPadding: 6
+                text: menuItem.text
+                color: menuItem.enabled ? root.theme.controlText : root.theme.disabledText
+                font.pixelSize: 14
+                verticalAlignment: Text.AlignVCenter
+            }
+            background: Rectangle {
+                radius: 5
+                color: menuItem.highlighted ? root.theme.controlHover : "transparent"
+            }
+        }
+    }
 
+    // 游标在两个位置之间切换；选中的那个会在下次单击波形时放下。
+    component CursorChip: T.AbstractButton {
+        id: chip
+        required property int slot
+        readonly property bool next: root.plot.nextCursor === slot
+        Layout.fillWidth: true
+        Layout.preferredWidth: 1
+        implicitHeight: chipColumn.implicitHeight + 10
+        focusPolicy: Qt.StrongFocus
+        hoverEnabled: true
+        Accessible.name: "游标 " + (slot === 0 ? "A" : "B")
+        T.ToolTip.visible: hovered
+        T.ToolTip.delay: 450
+        T.ToolTip.text: "点一下，下次单击波形就放这个游标"
+        onClicked: root.plot.nextCursor = slot
+        background: Rectangle {
+            radius: 5
+            color: chip.next ? root.theme.surface : (chip.hovered ? root.theme.controlHover : "transparent")
+            border.width: chip.next || chip.visualFocus ? 1 : 0
+            border.color: chip.visualFocus ? root.theme.focusColor : root.theme.accent
+        }
+        contentItem: Column {
+            id: chipColumn
+            leftPadding: 10
+            Label { text: "游标 " + (chip.slot === 0 ? "A" : "B") }
+            CursorTime { text: root.timeText(Number(root.plot.cursorMarks[chip.slot].time), false) }
+        }
+    }
+
+    component CursorTime: Text {
+        color: root.theme.headingText
+        font.family: "Consolas"
+        font.pixelSize: 15
+        font.weight: Font.DemiBold
+    }
+
+    // 可换行的一组控件；needed 是全部排成一行要的宽度。
+    component ControlFlow: Flow {
+        id: controlFlow
+        readonly property real needed: {
+            let total = -spacing
+            for (const item of children) {
+                if (item.visible) total += item.width + spacing
+            }
+            return total
+        }
+        spacing: 12
+    }
+
+    component ChannelRow: T.AbstractButton {
+        id: row
+        required property int index
+        readonly property var channel: root.viewModel.channelItems[index]
+        readonly property bool shown: Boolean(channel.checked)
+        readonly property var readings: shown
+            ? root.plot.readouts.filter(reading => reading.channel === channel.name) : []
+
+        function column(key: string): string {
+            return readings.map(reading => root.shortValue(String(reading[key]))).join("\n")
+        }
+
+        objectName: "waveChannel-" + channel.rawName
+        width: ListView.view ? ListView.view.width : 300
+        implicitHeight: Math.max(30, 10 + 19 * readings.length)
+        rightPadding: 10
+        enabled: Boolean(channel.enabled)
+        hoverEnabled: true
+        focusPolicy: Qt.StrongFocus
+        checkable: false
+        Accessible.role: Accessible.CheckBox
+        Accessible.checked: shown
+        Accessible.name: (String(channel.name) + " " + String(channel.unit)).trim()
+        T.ToolTip.visible: hovered
+        T.ToolTip.delay: 450
+        T.ToolTip.text: [String(channel.rawName)].concat(readings.map(reading =>
+            reading.run + "：A " + reading.valA + "，B " + reading.valB + "，B − A " + reading.delta)).join("\n")
+        onClicked: root.viewModel.toggleChannel(channel.index)
+
+        background: Rectangle {
+            color: row.hovered ? root.theme.controlHover : "transparent"
+            border.width: row.visualFocus ? 2 : 0
+            border.color: root.theme.focusColor
+            Rectangle {
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: 1
+                color: root.theme.rowLine
+            }
+        }
+        contentItem: RowLayout {
+            spacing: 6
             RowLayout {
-                id: sourcesRow
-                anchors.fill: parent
-                anchors.leftMargin: 14; anchors.rightMargin: 14
-                anchors.topMargin: 7; anchors.bottomMargin: 7
-                spacing: 8
-
-                Rectangle { implicitWidth: 24; implicitHeight: 2; color: root.theme.primary }
-                Text { text: "基线"; color: root.theme.mutedText; font.pixelSize: 12 }
-                Text {
-                    id: baseSrcTxt
-                    objectName: "waveBaselineSource"
-                    Accessible.name: "基线"
-                    Accessible.description: text
-                    Layout.fillWidth: true
-                    text: root.viewModel.baselineSource
-                    color: root.theme.waveSourceText
-                    font.pixelSize: 13
-                    elide: Text.ElideMiddle
-                    T.ToolTip.visible: baseSrcHover.hovered && baseSrcTxt.text.length > 0
-                    T.ToolTip.text: baseSrcTxt.text
-                    HoverHandler { id: baseSrcHover }
-                }
-
-                Row {
-                    spacing: 3
-                    Repeater {
-                        model: 4
-                        delegate: Rectangle { width: 4; height: 2; color: root.theme.accent }
-                    }
-                }
-                Text { text: "候选"; color: root.theme.mutedText; font.pixelSize: 12 }
-                Text {
-                    id: candSrcTxt
-                    objectName: "waveCandidateSource"
-                    Accessible.name: "候选"
-                    Accessible.description: text
-                    Layout.fillWidth: true
-                    text: root.viewModel.candidateSource
-                    color: root.theme.waveSourceText
-                    font.pixelSize: 13
-                    elide: Text.ElideMiddle
-                    T.ToolTip.visible: candSrcHover.hovered && candSrcTxt.text.length > 0
-                    T.ToolTip.text: candSrcTxt.text
-                    HoverHandler { id: candSrcHover }
-                }
-            }
-        }
-
-        // 3. 对齐与状态提示条
-        Text {
-            id: alignStatusTxt
-            objectName: "waveAlignment"
-            Layout.fillWidth: true
-            text: root.viewModel.statusText
-            Accessible.description: text
-            color: root.viewModel.statusError ? root.theme.statusDangerInk : root.theme.mutedText
-            font.pixelSize: 13
-            elide: Text.ElideRight
-            T.ToolTip.visible: alignHover.hovered && alignStatusTxt.text.length > 0
-            T.ToolTip.text: alignStatusTxt.text
-            HoverHandler { id: alignHover }
-        }
-
-        // 4. 动作、采样间隔与绘图设置栏
-        RowLayout {
-            visible: !root.viewModel.chartFullScreen
-            Layout.fillWidth: true
-            spacing: 8
-
-            Text {
-                visible: root.viewModel.isPlayback
-                text: "动作"
-                color: root.theme.panelText
-                font.pixelSize: 13
-            }
-
-            PcComboBox {
-                id: actionCombo
-                objectName: "waveAction"
-                visible: root.viewModel.isPlayback
-                Layout.minimumWidth: 160
-                Layout.maximumWidth: 300
-                enabled: root.viewModel.actionOptions.length > 0
-                model: root.viewModel.actionOptions
-                onActivated: function(idx: int): void { root.viewModel.setActionIndex(idx) }
-                Binding {
-                    target: actionCombo
-                    property: "currentIndex"
-                    value: root.viewModel.actionIndex
-                    restoreMode: Binding.RestoreNone
-                }
-                T.ToolTip.visible: actionHover.hovered && root.viewModel.actionTooltip.length > 0
-                T.ToolTip.text: root.viewModel.actionTooltip
-                HoverHandler { id: actionHover }
-            }
-
-            Item { Layout.fillWidth: true }
-
-            Text { text: "采样间隔"; color: root.theme.panelText; font.pixelSize: 13 }
-            PcSpinField {
-                id: intervalSpin
-                objectName: "waveSampleInterval"
-                implicitWidth: 144
-                from: 0; to: 10000; stepSize: 0.1; decimals: 6
-                suffix: intervalSpin.value === 0 ? "自动" : "ms"
-                accessibleName: "采样间隔"
-                onValueEdited: function(v: real): void { root.viewModel.sampleIntervalMs = v }
-                Binding {
-                    target: intervalSpin
-                    property: "value"
-                    value: root.viewModel.sampleIntervalMs
-                    restoreMode: Binding.RestoreNone
-                }
-            }
-
-            PcButton {
-                id: formatBtn
-                text: "绘图设置"
-                onClicked: formatPopup.open()
-            }
-        }
-
-        // 5. 视图控制栏（横轴、多横轴、分析、主图叠显、手动/自动量程、全屏）
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 8
-
-            Text { text: "横轴"; color: root.theme.panelText; font.pixelSize: 13 }
-            PcComboBox {
-                id: xAxisCombo
-                objectName: "waveXAxis"
-                Accessible.name: "横轴"
-                Layout.preferredWidth: 140
-                model: root.viewModel.xAxisOptions
-                onActivated: function(idx: int): void { root.viewModel.xAxisIndex = idx }
-                Binding {
-                    target: xAxisCombo
-                    property: "currentIndex"
-                    value: root.viewModel.xAxisIndex
-                    restoreMode: Binding.RestoreNone
-                }
-            }
-
-            PcButton {
-                id: extraXBtn
-                objectName: "waveExtraX"
-                visible: root.viewModel.extraXVisible
-                text: "多横轴"
-                onClicked: extraXPopup.open()
-            }
-
-            Text { text: "分析"; color: root.theme.panelText; font.pixelSize: 13; Layout.leftMargin: 6 }
-            PcComboBox {
-                id: analysisCombo
-                objectName: "waveAnalysisMode"
-                Accessible.name: "分析"
-                Layout.preferredWidth: 112
-                model: root.viewModel.analysisModeOptions
-                onActivated: function(idx: int): void { root.viewModel.analysisModeIndex = idx }
-                Binding {
-                    target: analysisCombo
-                    property: "currentIndex"
-                    value: root.viewModel.analysisModeIndex
-                    restoreMode: Binding.RestoreNone
-                }
-            }
-
-            PcCheckBox {
-                id: showPrimaryChk
-                objectName: "waveShowPrimary"
-                visible: root.viewModel.showAnalysisPlot
-                text: "同时显示主图"
-                onToggled: root.viewModel.showPrimary = checked
-                Binding {
-                    target: showPrimaryChk
-                    property: "checked"
-                    value: root.viewModel.showPrimary
-                    restoreMode: Binding.RestoreNone
-                }
-            }
-
-            Item { Layout.fillWidth: true }
-
-            PcButton {
-                objectName: "waveManualRange"
-                text: "手动量程…"
-                enabled: root.viewModel.rangeAvailable
-                tooltipText: "选择坐标轴并输入上下限。实时跟随时可调整纵轴或设置时窗。"
-                onClicked: {
-                    var axes = root.viewModel.collectRangeAxes()
-                    if (axes.length > 0) rangeDialog.openWithAxes(axes)
-                }
-            }
-
-            PcButton {
-                objectName: "waveAutoRange"
-                text: "自动量程"
-                onClicked: root.viewModel.resetAllViews()
-            }
-
-            PcButton {
-                objectName: "waveFocus"
-                checkable: true
-                checked: root.viewModel.chartFullScreen
-                text: root.viewModel.chartFullScreen ? "退出全屏" : "全屏图表"
-                onClicked: root.viewModel.chartFullScreen = !root.viewModel.chartFullScreen
-            }
-        }
-
-        // 6. 实时采样缓存回看条
-        RowLayout {
-            visible: root.viewModel.historyVisible
-            Layout.fillWidth: true
-            spacing: 8
-
-            Text { text: "采样缓存"; color: root.theme.panelText; font.pixelSize: 13 }
-
-            Item {
-                Layout.fillWidth: true
-                implicitHeight: historySlider.implicitHeight
-                PcSlider {
-                    id: historySlider
-                    objectName: "waveHistory"
-                    anchors.fill: parent
-                    Accessible.name: "采样缓存"
-                    from: 0
-                    to: Math.max(0, root.viewModel.historyMax)
-                    stepSize: 10
-                    enabled: root.viewModel.historyMax > 0
-                    onMoved: root.viewModel.scrubHistory(Math.round(value))
-                    Binding {
-                        target: historySlider
-                        property: "value"
-                        value: root.viewModel.historyValue
-                        when: !historySlider.pressed
-                        restoreMode: Binding.RestoreNone
-                    }
-                }
-                MouseArea {
-                    anchors.fill: parent
-                    acceptedButtons: Qt.RightButton
-                    onClicked: historyMenu.popup()
-                }
-            }
-
-            Text {
-                objectName: "waveHistoryRange"
-                text: root.viewModel.historyRangeText
-                color: root.theme.mutedText
-                font.family: "Consolas"
-                font.pixelSize: 12
-            }
-
-            Text { text: "时窗"; color: root.theme.panelText; font.pixelSize: 13 }
-            PcSpinField {
-                id: historySpanSpin
-                objectName: "waveHistorySpan"
-                implicitWidth: 104
-                from: 0.05; to: 100000; stepSize: 1; decimals: 2
-                suffix: "s"
-                accessibleName: "时窗"
-                onValueEdited: function(v: real): void { root.viewModel.historySpanS = v }
-                Binding {
-                    target: historySpanSpin
-                    property: "value"
-                    value: root.viewModel.historySpanS
-                    restoreMode: Binding.RestoreNone
-                }
-            }
-
-            PcButton {
-                objectName: "waveFollowLive"
-                visible: root.viewModel.isLive
-                text: root.viewModel.followLive ? "暂停跟随" : "跟随最新"
-                onClicked: root.viewModel.toggleFollowLive()
-            }
-        }
-
-        // 7. 主分栏工作区：左通道清单 + 右上主波形/XY + 右下统计分析
-        T.SplitView {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            orientation: Qt.Horizontal
-
-            handle: Rectangle {
-                implicitWidth: 8
-                color: "transparent"
+                Layout.preferredWidth: root.channelColumn
+                Layout.maximumWidth: root.channelColumn
+                spacing: 6
                 Rectangle {
-                    anchors.centerIn: parent
-                    width: 2
-                    height: Math.min(48, parent.height * 0.4)
-                    radius: 1
-                    color: T.SplitHandle.hovered || T.SplitHandle.pressed
-                           ? root.theme.focusColor : root.theme.panelLine
+                    implicitWidth: 15
+                    implicitHeight: 15
+                    radius: 3
+                    color: !row.enabled ? root.theme.disabledSurface : (row.shown ? row.channel.color : root.theme.surface)
+                    border.width: 1
+                    border.color: !row.enabled ? root.theme.disabledLine : row.channel.color
+                    Text {
+                        visible: row.shown
+                        anchors.centerIn: parent
+                        text: "✓"
+                        color: root.theme.plotCanvas
+                        font.pixelSize: 11
+                        font.weight: Font.Bold
+                    }
+                }
+                Text {
+                    text: String(row.channel.name)
+                    color: row.enabled ? root.theme.panelText : root.theme.disabledText
+                    font.pixelSize: 13
+                    font.weight: row.shown ? Font.DemiBold : Font.Normal
+                    elide: Text.ElideRight
+                    Layout.maximumWidth: 84
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: String(row.channel.unit)
+                    color: row.enabled ? root.theme.mutedText : root.theme.disabledText
+                    font.pixelSize: 12
                 }
             }
+            Reading { text: row.column("valA") }
+            Reading { text: row.column("valB") }
+            Reading { text: row.column("delta") }
+        }
+    }
 
-            // 左侧可见通道侧栏
+    component Reading: Text {
+        Layout.preferredWidth: 1
+        Layout.fillWidth: true
+        horizontalAlignment: Text.AlignRight
+        color: root.theme.panelText
+        font.family: "Consolas"
+        font.pixelSize: 12
+        lineHeight: 1.25
+    }
+
+    Flickable {
+        id: scroll
+        anchors.fill: parent
+        contentWidth: width
+        // 窄窗口里图和读数表上下排，各留够高度，整页滚动。
+        contentHeight: root.stacked ? toolsCard.implicitHeight + 24 + 12 + 980 : height
+        interactive: false
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        T.ScrollBar.vertical: T.ScrollBar { visible: root.stacked }
+
+        ColumnLayout {
+            x: root.viewModel.chartFullScreen ? 6 : 12
+            y: x
+            width: scroll.width - 2 * x
+            height: scroll.contentHeight - 2 * y
+            spacing: root.viewModel.chartFullScreen ? 6 : 12
+
+            // ── 录波来源和看图方式 ────────────────────────────────────────
             PcCard {
-                objectName: "channelPanel"
-                visible: !root.viewModel.chartFullScreen
-                padding: 10
-                T.SplitView.preferredWidth: 216
-                T.SplitView.minimumWidth: 155
-                T.SplitView.fillHeight: true
+                id: toolsCard
+                padding: 12
+                contentSpacing: 10
+                Layout.fillWidth: true
 
                 cardContent: [
-                    RowLayout {
+                    GridLayout {
+                        visible: root.viewModel.isPlayback && !root.viewModel.chartFullScreen
                         Layout.fillWidth: true
-                        spacing: 4
-                        Text {
-                            objectName: "waveChannelsHeading"
-                            text: "可见通道"
-                            color: root.theme.headingText
-                            font.pixelSize: 14
-                            font.weight: Font.Bold
-                        }
-                        Item { Layout.fillWidth: true }
-                        Text {
-                            objectName: "waveChannelsCount"
-                            text: root.viewModel.channelsCountText
-                            color: root.theme.mutedText
-                            font.family: "Consolas"
-                            font.pixelSize: 12
-                        }
-                    },
+                        columns: root.stacked ? 1 : 2
+                        columnSpacing: 24
+                        rowSpacing: 8
 
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 4
-                        PcButton {
-                            objectName: "wavePresetCurrent"
-                            variant: "miniSeg"
-                            text: "电流环"
-                            enabled: root.viewModel.presetsEnabled
-                            onClicked: root.viewModel.applyChannelPreset(0)
-                        }
-                        PcButton {
-                            objectName: "wavePresetMotion"
-                            variant: "miniSeg"
-                            text: "运动"
-                            enabled: root.viewModel.presetsEnabled
-                            onClicked: root.viewModel.applyChannelPreset(1)
-                        }
-                        PcButton {
-                            objectName: "wavePresetAll"
-                            variant: "miniSeg"
-                            text: "全选"
-                            enabled: root.viewModel.presetsEnabled
-                            onClicked: root.viewModel.applyChannelPreset(2)
-                        }
-                        Item { Layout.fillWidth: true }
-                    },
-
-                    ListView {
-                        id: channelList
-                        objectName: "waveChannels"
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        clip: true
-                        bottomMargin: 6
-                        boundsBehavior: Flickable.StopAtBounds
-                        model: root.viewModel.channelItems
-                        T.ScrollBar.vertical: T.ScrollBar {}
-
-                        delegate: T.AbstractButton {
-                            id: chRow
-                            required property var modelData
-                            readonly property bool chEnabled: Boolean(chRow.modelData.enabled)
-                            readonly property bool chChecked: Boolean(chRow.modelData.checked)
-
-                            width: channelList.width
-                            implicitHeight: 28
-                            leftPadding: 6
-                            rightPadding: 6
-                            enabled: chEnabled
-                            hoverEnabled: true
-                            Accessible.name: (String(chRow.modelData.name) + " " + String(chRow.modelData.unit)).trim()
-                            T.ToolTip.visible: hovered && String(chRow.modelData.rawName).length > 0
-                            T.ToolTip.text: String(chRow.modelData.rawName)
-                            onClicked: root.viewModel.toggleChannel(chRow.modelData.index)
-
-                            background: Rectangle {
-                                radius: 4
-                                color: chRow.chChecked
-                                       ? root.theme.subtleBackground
-                                       : (chRow.hovered ? root.theme.controlHover : "transparent")
+                        Source {
+                            name: "基线"
+                            textName: "waveBaselineSource"
+                            text: root.viewModel.baselineSource
+                            loaded: root.viewModel.hasBaseline
+                            PcButton {
+                                objectName: "waveOpenBaseline"
+                                text: "打开…"
+                                onClicked: baselineMenu.popup(this, 0, height + 4)
                             }
+                        }
+                        Source {
+                            name: "候选"
+                            textName: "waveCandidateSource"
+                            text: root.viewModel.candidateSource
+                            dashed: true
+                            loaded: root.viewModel.hasCandidate
+                            PcButton {
+                                objectName: "waveOpenCandidate"
+                                visible: !root.viewModel.hasCandidate
+                                text: "叠加…"
+                                enabled: root.viewModel.hasBaseline
+                                onClicked: candidateMenu.popup(this, 0, height + 4)
+                            }
+                            PcButton {
+                                objectName: "waveClearCandidate"
+                                visible: root.viewModel.hasCandidate
+                                text: "移除"
+                                onClicked: root.viewModel.clearCandidate()
+                            }
+                        }
+                    },
 
-                            contentItem: RowLayout {
-                                spacing: 6
+                    PcDivider {
+                        visible: root.viewModel.isPlayback && !root.viewModel.chartFullScreen
+                        Layout.fillWidth: true
+                    },
 
-                                // 复选方框（只做视觉展示，点击由整行 AbstractButton 处理）
-                                Rectangle {
-                                    implicitWidth: 14; implicitHeight: 14; radius: 3
-                                    color: !chRow.chEnabled ? root.theme.disabledSurface
-                                           : (chRow.chChecked ? root.theme.primary : root.theme.surface)
-                                    border.width: 1
-                                    border.color: !chRow.chEnabled ? root.theme.disabledLine
-                                                  : (chRow.chChecked ? root.theme.primary : root.theme.controlLine)
-                                    Text {
-                                        visible: chRow.chChecked
-                                        anchors.centerIn: parent
-                                        text: "✓"
-                                        color: chRow.chEnabled ? root.theme.onPrimary : root.theme.disabledText
-                                        font.pixelSize: 10
-                                        font.weight: Font.Bold
+                    GridLayout {
+                        id: controls
+                        readonly property bool oneRow: viewControls.needed + rangeControls.needed + 12 <= width
+                        Layout.fillWidth: true
+                        columns: oneRow ? 2 : 1
+                        columnSpacing: 12
+                        rowSpacing: 8
+
+                        ControlFlow {
+                            id: viewControls
+                            Layout.fillWidth: true
+
+                            Rectangle {
+                                width: modeRow.implicitWidth + 6
+                                height: 32
+                                radius: 6
+                                color: root.theme.subtleBackground
+                                border.width: 1
+                                border.color: root.theme.panelLine
+                                Row {
+                                    id: modeRow
+                                    anchors.centerIn: parent
+                                    spacing: 2
+                                    PcButton {
+                                        objectName: "waveReplay"
+                                        variant: "segment"
+                                        fontSize: 14
+                                        implicitHeight: 26
+                                        text: "录波回放"
+                                        activeState: root.viewModel.isPlayback
+                                        enabled: !root.viewModel.isLive || root.viewModel.liveAvailable
+                                        onClicked: root.viewModel.returnToPlayback()
+                                    }
+                                    PcButton {
+                                        objectName: "waveLive"
+                                        variant: "segment"
+                                        fontSize: 14
+                                        implicitHeight: 26
+                                        text: "实时示波"
+                                        activeState: !root.viewModel.isPlayback
+                                        enabled: !root.viewModel.isPlayback || root.viewModel.liveAvailable
+                                        tooltipText: enabled ? "" : "只支持旧固件（fw < 5）的串口连接。当前固件的实时波形在试转页"
+                                        onClicked: if (root.viewModel.isPlayback) root.viewModel.toggleLive()
                                     }
                                 }
+                            }
 
-                                // 轨道色点
-                                Rectangle {
-                                    implicitWidth: 7; implicitHeight: 7; radius: 3.5
-                                    color: chRow.modelData.color
-                                    opacity: !chRow.chEnabled ? 0.37 : (chRow.chChecked ? 1.0 : 0.61)
-                                }
-
-                                Text {
-                                    Layout.fillWidth: true
-                                    text: String(chRow.modelData.name)
-                                    color: chRow.chEnabled ? root.theme.panelText : root.theme.disabledText
-                                    font.pixelSize: 13
-                                    font.weight: chRow.chChecked ? Font.DemiBold : Font.Normal
-                                    elide: Text.ElideRight
-                                }
-
-                                Text {
-                                    text: String(chRow.modelData.unit)
-                                    color: chRow.chEnabled ? root.theme.mutedText : root.theme.disabledText
-                                    font.pixelSize: 12
+                            Row {
+                                visible: root.viewModel.isPlayback
+                                spacing: 8
+                                Label { anchors.verticalCenter: parent.verticalCenter; text: "动作" }
+                                PcComboBox {
+                                    objectName: "waveAction"
+                                    width: 196
+                                    height: 32
+                                    enabled: root.viewModel.actionOptions.length > 0
+                                    model: root.viewModel.actionOptions
+                                    onActivated: function(index: int): void { root.viewModel.setActionIndex(index) }
+                                    Binding on currentIndex { value: root.viewModel.actionIndex }
+                                    T.ToolTip.visible: hovered && root.viewModel.actionTooltip.length > 0
+                                    T.ToolTip.delay: 450
+                                    T.ToolTip.text: root.viewModel.actionTooltip
                                 }
                             }
+
+                            Row {
+                                spacing: 8
+                                Label { anchors.verticalCenter: parent.verticalCenter; text: "横轴" }
+                                PcComboBox {
+                                    objectName: "waveXAxis"
+                                    Accessible.name: "横轴"
+                                    width: 116
+                                    height: 32
+                                    model: root.viewModel.xAxisOptions
+                                    onActivated: function(index: int): void { root.viewModel.xAxisIndex = index }
+                                    Binding on currentIndex { value: root.viewModel.xAxisIndex }
+                                }
+                                PcButton {
+                                    objectName: "waveExtraX"
+                                    visible: root.viewModel.extraXVisible
+                                    text: "多横轴…"
+                                    onClicked: extraXPopup.openUnder(this)
+                                }
+                            }
+
+                            Row {
+                                spacing: 8
+                                Label { anchors.verticalCenter: parent.verticalCenter; text: "分析" }
+                                PcComboBox {
+                                    objectName: "waveAnalysisMode"
+                                    Accessible.name: "分析"
+                                    width: 96
+                                    height: 32
+                                    model: root.viewModel.analysisModeOptions
+                                    onActivated: function(index: int): void { root.viewModel.analysisModeIndex = index }
+                                    Binding on currentIndex { value: root.viewModel.analysisModeIndex }
+                                }
+                                PcCheckBox {
+                                    objectName: "waveShowPrimary"
+                                    height: 32
+                                    visible: root.viewModel.showAnalysisPlot
+                                    text: "同时显示主图"
+                                    onToggled: root.viewModel.showPrimary = checked
+                                    Binding on checked { value: root.viewModel.showPrimary }
+                                }
+                            }
+                        }
+
+                        ControlFlow {
+                            id: rangeControls
+                            spacing: 8
+                            Layout.fillWidth: !controls.oneRow
+
+                            PcButton {
+                                objectName: "waveAutoRange"
+                                text: "自动量程"
+                                onClicked: root.viewModel.resetAllViews()
+                            }
+                            PcButton {
+                                objectName: "waveManualRange"
+                                text: "手动量程…"
+                                enabled: root.viewModel.rangeAvailable
+                                onClicked: {
+                                    const axes = root.viewModel.collectRangeAxes()
+                                    if (axes.length > 0) rangeDialog.openWithAxes(axes)
+                                }
+                            }
+                            PcButton {
+                                objectName: "waveFormat"
+                                text: "绘图设置…"
+                                onClicked: formatPopup.openUnder(this)
+                            }
+                            PcButton {
+                                objectName: "waveFocus"
+                                activeState: root.viewModel.chartFullScreen
+                                text: root.viewModel.chartFullScreen ? "退出全屏" : "全屏图表"
+                                onClicked: root.viewModel.chartFullScreen = !root.viewModel.chartFullScreen
+                            }
+                        }
+                    },
+
+                    // 实时采样缓存回看条
+                    RowLayout {
+                        visible: root.viewModel.historyVisible
+                        Layout.fillWidth: true
+                        spacing: 10
+
+                        PcButton {
+                            objectName: "waveLiveToggle"
+                            text: root.viewModel.isLive ? "停止示波" : "重新开始"
+                            enabled: root.viewModel.liveAvailable
+                            onClicked: root.viewModel.toggleLive()
+                        }
+                        PcButton {
+                            objectName: "waveFollowLive"
+                            visible: root.viewModel.isLive
+                            text: root.viewModel.followLive ? "暂停跟随" : "跟随最新"
+                            onClicked: root.viewModel.toggleFollowLive()
+                        }
+
+                        Label { text: "采样缓存" }
+                        PcSlider {
+                            id: historySlider
+                            objectName: "waveHistory"
+                            Layout.fillWidth: true
+                            Accessible.name: "采样缓存"
+                            from: 0
+                            to: Math.max(0, root.viewModel.historyMax)
+                            stepSize: 10
+                            enabled: root.viewModel.historyMax > 0
+                            onMoved: root.viewModel.scrubHistory(Math.round(value))
+                            Binding on value {
+                                value: root.viewModel.historyValue
+                                when: !historySlider.pressed
+                                restoreMode: Binding.RestoreNone
+                            }
+                        }
+                        Label {
+                            objectName: "waveHistoryRange"
+                            text: root.viewModel.historyRangeText
+                            font.family: "Consolas"
+                        }
+                        Label { text: "时窗" }
+                        PcSpinField {
+                            objectName: "waveHistorySpan"
+                            implicitWidth: 104
+                            from: 0.05; to: 100000; stepSize: 1; decimals: 2
+                            suffix: "s"
+                            accessibleName: "时窗"
+                            onValueEdited: function(v: real): void { root.viewModel.historySpanS = v }
+                            Binding on value { value: root.viewModel.historySpanS }
+                        }
+                        PcButton {
+                            objectName: "waveClearHistory"
+                            text: "清空"
+                            enabled: root.viewModel.hasLiveSamples
+                            onClicked: root.viewModel.clearLiveHistory()
                         }
                     }
                 ]
             }
 
-            // 右侧垂直分栏：主波形 / X-Y 图 / 统计分析图
+            // ── 左边波形，右边通道勾选和游标读数 ──────────────────────────
             T.SplitView {
-                id: plotSplit
-                orientation: Qt.Vertical
-                T.SplitView.fillWidth: true
-                T.SplitView.fillHeight: true
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                orientation: root.stacked ? Qt.Vertical : Qt.Horizontal
 
-                handle: Rectangle {
-                    implicitHeight: 6
-                    color: "transparent"
+                handle: Item {
+                    implicitWidth: 12
+                    implicitHeight: 12
                     Rectangle {
                         anchors.centerIn: parent
-                        width: Math.min(64, parent.width * 0.25)
-                        height: 2
+                        width: root.stacked ? 48 : 2
+                        height: root.stacked ? 2 : 48
                         radius: 1
-                        color: T.SplitHandle.hovered || T.SplitHandle.pressed
-                               ? root.theme.focusColor : root.theme.panelLine
+                        visible: T.SplitHandle.hovered || T.SplitHandle.pressed
+                        color: root.theme.focusColor
                     }
                 }
 
-                Item {
-                    id: timePlotHost
-                    objectName: "wavePlotPanel"
-                    visible: root.viewModel.showTimePlot
+                PcCard {
+                    padding: 12
+                    contentSpacing: 6
                     T.SplitView.fillWidth: true
-                    T.SplitView.fillHeight: !root.viewModel.showAnalysisPlot
-                    T.SplitView.preferredHeight: root.viewModel.showAnalysisPlot ? plotSplit.height * 0.68 : plotSplit.height
-                    T.SplitView.minimumHeight: 160
+                    T.SplitView.fillHeight: true
+                    T.SplitView.minimumWidth: 320
+                    T.SplitView.minimumHeight: 320
 
-                    MouseArea {
-                        anchors.fill: parent
-                        acceptedButtons: Qt.LeftButton
-                        onDoubleClicked: function(mouse: var): void {
-                            if (mouse.x < 10 || mouse.y < 10 || mouse.x > timePlotHost.width - 10 || mouse.y > timePlotHost.height - 10)
-                                root.viewModel.chartFullScreen = !root.viewModel.chartFullScreen
-                            else
-                                mouse.accepted = false
+                    cardContent: [
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 64
+                            spacing: 12
+                            Text {
+                                id: statusLine
+                                objectName: "waveAlignment"
+                                Layout.fillWidth: true
+                                text: root.viewModel.statusText
+                                Accessible.description: text
+                                color: root.viewModel.statusError ? root.theme.statusDangerInk : root.theme.mutedText
+                                font.pixelSize: 13
+                                elide: Text.ElideRight
+                                T.ToolTip.visible: statusHover.hovered && truncated
+                                T.ToolTip.text: text
+                                HoverHandler { id: statusHover }
+                            }
+                            Label {
+                                visible: root.viewModel.showTimePlot && root.plot.trackCount > 0
+                                text: "窗口 " + root.windowText()
+                            }
+                        },
+
+                        T.SplitView {
+                            id: plotSplit
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            orientation: Qt.Vertical
+
+                            handle: Item {
+                                implicitHeight: 8
+                                Rectangle {
+                                    anchors.centerIn: parent
+                                    width: 48
+                                    height: 2
+                                    radius: 1
+                                    color: T.SplitHandle.hovered || T.SplitHandle.pressed
+                                           ? root.theme.focusColor : root.theme.panelLine
+                                }
+                            }
+
+                            Item {
+                                id: timePlotHost
+                                objectName: "wavePlotPanel"
+                                visible: root.viewModel.showTimePlot
+                                T.SplitView.fillWidth: true
+                                T.SplitView.fillHeight: !root.viewModel.showAnalysisPlot
+                                T.SplitView.preferredHeight: root.viewModel.showAnalysisPlot ? plotSplit.height * 0.62 : plotSplit.height
+                                T.SplitView.minimumHeight: 120
+
+                                Text {
+                                    visible: root.plot.trackCount === 0
+                                    anchors.centerIn: parent
+                                    text: root.viewModel.channelItems.length > 0 ? "在通道表里勾选要看的通道。" : "打开录波后在这里看波形。"
+                                    color: root.theme.mutedText
+                                    font.pixelSize: 14
+                                }
+
+                                Flickable {
+                                    id: trackScroll
+                                    anchors.fill: parent
+                                    contentWidth: width
+                                    contentHeight: Math.max(height, timePlot.Layout.minimumHeight, timePlot.implicitHeight)
+                                    interactive: false
+                                    clip: true
+                                    T.ScrollBar.vertical: T.ScrollBar { visible: trackScroll.contentHeight > trackScroll.height + 1 }
+
+                                    PcWavePlot {
+                                        id: timePlot
+                                        width: trackScroll.width
+                                        height: trackScroll.contentHeight
+                                        controller: root.plot
+                                        showSummary: root.viewModel.chartFullScreen
+                                    }
+                                }
+                            }
+
+                            Item {
+                                objectName: "waveXyPlot"
+                                visible: root.viewModel.showXyPlot
+                                T.SplitView.fillWidth: true
+                                T.SplitView.fillHeight: !root.viewModel.showAnalysisPlot
+                                T.SplitView.preferredHeight: root.viewModel.showAnalysisPlot ? plotSplit.height * 0.62 : plotSplit.height
+                                T.SplitView.minimumHeight: 160
+
+                                PcXyPlot {
+                                    anchors.fill: parent
+                                    controller: root.viewModel.xyPlot
+                                }
+                            }
+
+                            PcAnalysisPlot {
+                                objectName: "waveAnalysis"
+                                visible: root.viewModel.showAnalysisPlot
+                                controller: root.viewModel.analysisPlot
+                                T.SplitView.fillWidth: true
+                                T.SplitView.fillHeight: !(root.viewModel.showTimePlot || root.viewModel.showXyPlot)
+                                T.SplitView.preferredHeight: (root.viewModel.showTimePlot || root.viewModel.showXyPlot) ? plotSplit.height * 0.38 : plotSplit.height
+                                T.SplitView.minimumHeight: 150
+                            }
                         }
-                    }
-
-                    PcWavePlot {
-                        anchors.fill: parent
-                        controller: root.viewModel.timePlot
-                    }
+                    ]
                 }
 
-                Item {
-                    id: xyPlotHost
-                    objectName: "waveXyPlot"
-                    visible: root.viewModel.showXyPlot
-                    T.SplitView.fillWidth: true
-                    T.SplitView.fillHeight: !root.viewModel.showAnalysisPlot
-                    T.SplitView.preferredHeight: root.viewModel.showAnalysisPlot ? plotSplit.height * 0.68 : plotSplit.height
-                    T.SplitView.minimumHeight: 160
+                PcCard {
+                    objectName: "channelPanel"
+                    visible: !root.viewModel.chartFullScreen
+                    padding: 14
+                    contentSpacing: 10
+                    T.SplitView.preferredWidth: 372
+                    T.SplitView.minimumWidth: 300
+                    T.SplitView.preferredHeight: 400
+                    T.SplitView.minimumHeight: 240
+                    T.SplitView.fillHeight: !root.stacked
 
-                    PcXyPlot {
-                        anchors.fill: parent
-                        controller: root.viewModel.xyPlot
-                    }
-                }
+                    cardContent: [
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Text {
+                                objectName: "waveChannelsHeading"
+                                text: "通道与读数"
+                                color: root.theme.headingText
+                                font.pixelSize: 15
+                                font.weight: Font.Bold
+                            }
+                            Label {
+                                objectName: "waveChannelsCount"
+                                Layout.fillWidth: true
+                                text: root.viewModel.channelsCountText
+                                font.family: "Consolas"
+                            }
+                            PcButton {
+                                objectName: "wavePresetCurrent"
+                                implicitHeight: 28
+                                fontSize: 13
+                                text: "电流环"
+                                enabled: root.viewModel.presetsEnabled
+                                onClicked: root.viewModel.applyChannelPreset(0)
+                            }
+                            PcButton {
+                                objectName: "wavePresetMotion"
+                                implicitHeight: 28
+                                fontSize: 13
+                                text: "运动"
+                                enabled: root.viewModel.presetsEnabled
+                                onClicked: root.viewModel.applyChannelPreset(1)
+                            }
+                            PcButton {
+                                objectName: "wavePresetAll"
+                                implicitHeight: 28
+                                fontSize: 13
+                                text: "全选"
+                                enabled: root.viewModel.presetsEnabled
+                                onClicked: root.viewModel.applyChannelPreset(2)
+                            }
+                        },
 
-                PcAnalysisPlot {
-                    id: analysisPlotHost
-                    objectName: "waveAnalysis"
-                    visible: root.viewModel.showAnalysisPlot
-                    controller: root.viewModel.analysisPlot
-                    T.SplitView.fillWidth: true
-                    T.SplitView.fillHeight: !(root.viewModel.showTimePlot || root.viewModel.showXyPlot)
-                    T.SplitView.preferredHeight: (root.viewModel.showTimePlot || root.viewModel.showXyPlot) ? plotSplit.height * 0.32 : plotSplit.height
-                    T.SplitView.minimumHeight: 150
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: chips.implicitHeight + 8
+                            radius: 6
+                            color: root.theme.subtleBackground
+                            RowLayout {
+                                id: chips
+                                anchors.fill: parent
+                                anchors.margins: 4
+                                spacing: 4
+                                CursorChip { objectName: "waveCursorA"; slot: 0 }
+                                CursorChip { objectName: "waveCursorB"; slot: 1 }
+                                Column {
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    leftPadding: 10
+                                    Label { text: "B − A" }
+                                    CursorTime {
+                                        objectName: "waveCursorDelta"
+                                        text: root.timeText(Number(root.plot.cursorMarks[1].time) - Number(root.plot.cursorMarks[0].time), true)
+                                    }
+                                }
+                            }
+                        },
+
+                        RowLayout {
+                            visible: root.plot.hasCursors || root.plot.measurementSummary.length > 0
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Label {
+                                objectName: "waveMeasurement"
+                                Layout.fillWidth: true
+                                text: root.plot.measurementSummary
+                                color: root.theme.panelText
+                                wrapMode: Text.WordWrap
+                                elide: Text.ElideNone
+                            }
+                            PcLink {
+                                objectName: "waveClearCursors"
+                                text: "清除游标"
+                                onClicked: root.plot.clearCursors()
+                            }
+                        },
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.rightMargin: 10
+                            spacing: 6
+                            Label { Layout.preferredWidth: root.channelColumn; text: "通道" }
+                            Reading { text: "A"; color: root.theme.mutedText }
+                            Reading { text: "B"; color: root.theme.mutedText }
+                            Reading { text: "B − A"; color: root.theme.mutedText }
+                        },
+
+                        ListView {
+                            id: channelList
+                            objectName: "waveChannels"
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Layout.minimumHeight: 100
+                            clip: true
+                            boundsBehavior: Flickable.StopAtBounds
+                            // 只给数量：勾选和读数变化时行不重建，滚动位置和焦点都保留。
+                            model: root.viewModel.channelItems.length
+                            T.ScrollBar.vertical: T.ScrollBar {}
+
+                            delegate: ChannelRow {}
+                        },
+
+                        PcDivider { Layout.fillWidth: true },
+                        Label {
+                            Layout.fillWidth: true
+                            text: root.hintText()
+                            wrapMode: Text.WordWrap
+                            elide: Text.ElideNone
+                            lineHeight: 1.3
+                        }
+                    ]
                 }
             }
         }
     }
 
-    // 弹出菜单：打开基线
-    T.Menu {
+    SourceMenu {
         id: baselineMenu
-        T.MenuItem {
-            text: "打开 CSV…"
-            onTriggered: { root.filePickCandidate = false; csvDialog.open() }
-        }
-        T.MenuItem {
-            text: "打开 CLI 试验目录…"
-            onTriggered: { root.filePickCandidate = false; cliDirDialog.open() }
-        }
+        T.Action { text: "打开 CSV…"; onTriggered: root.pick(false, false) }
+        T.Action { text: "打开 CLI 试验目录…"; onTriggered: root.pick(false, true) }
+        T.Action { text: "电机模型演示"; onTriggered: root.viewModel.openDemo() }
     }
 
-    // 弹出菜单：叠加候选
-    T.Menu {
+    SourceMenu {
         id: candidateMenu
-        T.MenuItem {
-            text: "打开 CSV…"
-            onTriggered: { root.filePickCandidate = true; csvDialog.open() }
-        }
-        T.MenuItem {
-            text: "打开 CLI 试验目录…"
-            onTriggered: { root.filePickCandidate = true; cliDirDialog.open() }
-        }
-        T.MenuSeparator {}
-        T.MenuItem {
-            objectName: "waveClearCandidate"
-            text: "清除候选"
-            enabled: root.viewModel.hasCandidate
-            onTriggered: root.viewModel.clearCandidate()
-        }
-    }
-
-    // 右键清除缓存菜单
-    T.Menu {
-        id: historyMenu
-        T.MenuItem {
-            text: "清除采样缓存"
-            enabled: root.viewModel.hasLiveSamples
-            onTriggered: root.viewModel.clearLiveHistory()
-        }
+        T.Action { text: "打开 CSV…"; onTriggered: root.pick(true, false) }
+        T.Action { text: "打开 CLI 试验目录…"; onTriggered: root.pick(true, true) }
     }
 
     // 绘图设置弹窗
     T.Popup {
         id: formatPopup
-        x: Math.max(8, root.width - width - 24)
-        y: 120
+        function openUnder(button: Item): void {
+            const at = button.mapToItem(root, 0, button.height + 4)
+            x = Math.max(8, Math.min(at.x, root.width - width - 8))
+            y = at.y
+            open()
+        }
         width: 270
         padding: 12
         background: Rectangle {
@@ -733,6 +897,18 @@ Item {
             columns: 2
             columnSpacing: 10
             rowSpacing: 8
+
+            Text { text: "采样间隔"; color: root.theme.panelText; font.pixelSize: 13 }
+            PcSpinField {
+                id: intervalSpin
+                objectName: "waveSampleInterval"
+                Layout.fillWidth: true
+                from: 0; to: 10000; stepSize: 0.1; decimals: 6
+                suffix: intervalSpin.value === 0 ? "自动" : "ms"
+                accessibleName: "采样间隔"
+                onValueEdited: function(v: real): void { root.viewModel.sampleIntervalMs = v }
+                Binding { target: intervalSpin; property: "value"; value: root.viewModel.sampleIntervalMs; restoreMode: Binding.RestoreNone }
+            }
 
             Text { text: "曲线线宽"; color: root.theme.panelText; font.pixelSize: 13 }
             PcSpinField {
@@ -776,8 +952,12 @@ Item {
     // 多横轴弹窗
     T.Popup {
         id: extraXPopup
-        x: Math.max(8, extraXBtn.x)
-        y: 160
+        function openUnder(button: Item): void {
+            const at = button.mapToItem(root, 0, button.height + 4)
+            x = Math.max(8, Math.min(at.x, root.width - width - 8))
+            y = at.y
+            open()
+        }
         width: 220
         padding: 10
         background: Rectangle {
