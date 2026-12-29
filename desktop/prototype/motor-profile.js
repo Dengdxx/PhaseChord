@@ -87,27 +87,31 @@
   let selected = example.id;
   let draft = copy(example);
   let dirty = false;
+  let editing = false;
   let filterText = '';
-  let message = '本页数据仅存当前原型内存，Qt 版保存到本机。';
+  let message = '';
 
   fetch('../assets/motor_profiles/2804-a0.json').then(r=>r.json()).then(data=> {
     const p = model.normalize(data.profile);
     example = copy(p);
-    if (!dirty) {
+    if (!editing) {
       library = [p, copy(extraExample)];
-      selected = library.some(item => item.id === selected) ? selected : p.id;
-      draft = copy(library.find(item => item.id === selected) || p);
-      rerender();
+      show(library.some(item => item.id === selected) ? selected : p.id);
     }
   }).catch(()=>{});
 
   function esc(value) { return String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]); }
+  /** 手册里常查的几项，按参数原名挑出来放大；手册没给的不显示，也不换算。 */
+  const KEY_FIELDS = [['极对数','槽极数'], ['相电阻','线电阻'], ['相电感'], ['额定电流','额定转矩'], ['最大电流','峰值转矩'], ['KV']];
+  const keyField = names => names.map(name => draft.fields.find(f => f.name.includes(name))).find(Boolean);
+  const COLUMNS = {name:'参数原名',value:'原始值',unit:'单位',notes:'条件与备注',page:'页码'};
+
   function status(error=false) {
     const el=document.getElementById('mp-status'); if (!el) return;
-    el.textContent=dirty?'尚未保存的本机草稿':message; el.title=el.textContent; el.toggleAttribute('data-error',error);
+    el.textContent=dirty?'改动还没保存':message; el.toggleAttribute('data-error',error);
   }
   function metadata(key,label,wide=false) {
-    return `<label class="${wide?'mp-wide':''}">${label}<input data-mp-meta="${key}" value="${esc(draft[key])}"></label>`;
+    return `<label class="${wide?'mp-wide':''}"><span>${label}</span><input data-mp-meta="${key}" value="${esc(draft[key])}"></label>`;
   }
   function visibleRows() {
     const q = filterText.trim().toLowerCase();
@@ -116,34 +120,46 @@
       .filter(({ f }) => !q || [f.name, f.value, f.unit, f.notes].some(s => (s || '').toLowerCase().includes(q)));
   }
   function tableRowsHtml(rows) {
-    return rows.map(({ f, origIdx }) => `<tr>${['name','value','unit','notes','page'].map(k=>`<td><textarea rows="1" aria-label="第${origIdx+1}行${({name:'参数名',value:'原始值',unit:'单位',notes:'条件备注',page:'页码'})[k]}" data-mp-row="${origIdx}" data-mp-field="${k}">${esc(f[k])}</textarea></td>`).join('')}<td><button type="button" aria-label="删除第${origIdx+1}行" data-mp-remove="${origIdx}">×</button></td></tr>`).join('');
+    const keys = Object.keys(COLUMNS);
+    if (!editing) return rows.map(({ f }) => `<tr><th scope="row">${esc(f.name)}</th>${keys.slice(1).map(k => `<td>${esc(f[k])}</td>`).join('')}</tr>`).join('');
+    return rows.map(({ f, origIdx }) => `<tr>${keys.map(k=>`<td><textarea rows="1" aria-label="第${origIdx+1}行${COLUMNS[k]}" data-mp-row="${origIdx}" data-mp-field="${k}">${esc(f[k])}</textarea></td>`).join('')}<td><button type="button" aria-label="删除第${origIdx+1}行" data-mp-remove="${origIdx}">×</button></td></tr>`).join('');
   }
+  const emptyText = () => draft.fields.length ? '没有符合筛选条件的参数。' : editing ? '手册给出什么就添加什么，没有的不用占空行。' : '这份档案还没有参数，点「编辑」添加。';
+  const countText = rows => filterText.trim() ? `显示 ${rows.length} / ${draft.fields.length} 项` : `共 ${draft.fields.length} 项`;
   function patchFilteredRows() {
-    const rows = visibleRows();
-    const tbody = document.getElementById('mp-tbody');
-    const emptyEl = document.getElementById('mp-empty-hint');
-    const countEl = document.getElementById('mp-filter-count');
-    if (tbody) tbody.innerHTML = tableRowsHtml(rows);
-    if (countEl) countEl.textContent = filterText.trim() ? `显示 ${rows.length} / ${draft.fields.length} 项` : `共 ${draft.fields.length} 项`;
-    if (emptyEl) {
-      emptyEl.hidden = rows.length > 0;
-      emptyEl.textContent = draft.fields.length ? '没有符合筛选条件的手册参数。' : '手册给出什么就添加什么，没有的参数不占空行。';
-    }
+    const rows = visibleRows(), empty = document.getElementById('mp-empty-hint');
+    document.getElementById('mp-tbody').innerHTML = tableRowsHtml(rows);
+    document.getElementById('mp-filter-count').textContent = countText(rows);
+    empty.hidden = rows.length > 0;
+    empty.textContent = emptyText();
+  }
+
+  function listCard() {
+    return `<section class="gh-card mp-list" aria-label="本机档案">
+      <div class="mp-list-head"><h2>本机档案</h2><span>${library.length} 份</span></div>
+      <div class="mp-items">${library.map(p=>`<button type="button" data-mp-select="${esc(p.id)}" ${selected===p.id?'aria-current="true"':''}><strong>${esc(p.name)}</strong><small>${esc([p.manufacturer,p.fields.length+' 项'].filter(Boolean).join(' · '))}</small></button>`).join('')||'<p class="mp-empty">还没有档案</p>'}</div>
+      <button type="button" data-mp-action="new">新建档案</button><button type="button" data-mp-action="import">导入 JSON…</button>
+    </section>`;
+  }
+  function headHtml() {
+    if (editing) return `<div class="mp-head"><h1>${selected ? '编辑档案' : '新建档案'}</h1><span id="mp-status" role="status"></span><button type="button" data-mp-action="cancel">取消</button><button type="button" class="primary" data-mp-action="save">保存档案</button></div>
+      <div class="mp-metadata">${metadata('name','档案名')}${metadata('manufacturer','厂家')}${metadata('model','型号')}${metadata('revision','手册版本')}${metadata('source_title','手册名称或来源')}${metadata('source_path','手册在本机的位置')}${metadata('notes','备注',true)}</div>`;
+    const highlights = KEY_FIELDS.map(keyField).filter(Boolean);
+    const source = [draft.manufacturer, draft.model, draft.revision, draft.source_title].filter(Boolean).join(' · ');
+    return `<div class="mp-head"><div><h1>${esc(draft.name)}</h1><p>${esc(source)}</p>${draft.notes ? `<p>${esc(draft.notes)}</p>` : ''}</div>
+        <span id="mp-status" role="status"></span><button type="button" data-mp-action="edit">编辑</button><button type="button" data-mp-action="export">导出 JSON…</button><button type="button" class="mp-delete" data-mp-action="delete">删除档案</button></div>
+      ${highlights.length ? `<dl class="mp-key">${highlights.map(f => `<div><dt>${esc(f.name)}</dt><dd class="mono">${esc([f.value, f.unit].filter(Boolean).join(' '))}</dd></div>`).join('')}</dl>` : ''}`;
   }
   function innerMarkup() {
+    if (!selected && !editing) return `${listCard()}<section class="gh-card mp-detail mp-none"><h1>还没有电机档案</h1><p>把手册里的参数存下来，调试时对照着看。</p><button type="button" class="primary gh-big" data-mp-action="new">新建档案</button></section>`;
     const rows = visibleRows();
-    return `<div class="mp-shell">
-      <header class="mp-head"><div><h1 id="mp-title">电机档案</h1><p>只录手册已有的固有参数，保留名称、原值、单位与条件；切换档案仅用于查看参考。</p></div></header>
-      <div class="mp-layout"><aside class="mp-list" aria-label="本机电机档案"><div class="mp-list-head"><span>本机档案</span><span>${library.length} 份</span></div>${library.map(p=>`<button type="button" data-mp-select="${esc(p.id)}" ${selected===p.id?'aria-current="true"':''}><strong>${esc(p.name)}</strong><small>${esc([p.manufacturer,p.model,p.revision].filter(Boolean).join(' · '))}</small><small>${p.fields.length} 项手册参数</small></button>`).join('')||'<p class="mp-empty">尚无档案</p>'}</aside>
-      <section class="mp-editor"><div class="mp-tools"><button type="button" data-mp-action="new">新建档案</button><button type="button" data-mp-action="import">导入 JSON</button><button type="button" data-mp-action="export">导出 JSON</button><span class="mp-tools-spacer"></span><input type="search" class="mp-filter-input" data-mp-filter placeholder="筛选参数名 / 值 / 备注…" aria-label="筛选手册参数" value="${esc(filterText)}"><span id="mp-filter-count" class="mp-count">${filterText.trim() ? `显示 ${rows.length} / ${draft.fields.length} 项` : `共 ${draft.fields.length} 项`}</span><button type="button" class="mp-delete-btn" data-mp-action="delete" ${selected?'':'disabled'}>删除档案</button></div>
-      <div class="mp-metadata">${metadata('name','档案名')}${metadata('manufacturer','厂家（可空）')}${metadata('model','型号（可空）')}${metadata('revision','手册版本（可空）')}${metadata('source_title','手册名称／来源（可空）')}${metadata('source_path','本机手册路径（可空）')}${metadata('notes','档案备注',true)}</div>
-      <div class="mp-table-wrap"><table class="mp-table"><thead><tr><th>参数原名</th><th>原始值／范围／文本</th><th>原始单位</th><th>条件／原文备注</th><th>页码</th><th></th></tr></thead><tbody id="mp-tbody">${tableRowsHtml(rows)}</tbody></table><p id="mp-empty-hint" class="mp-empty" ${rows.length ? 'hidden' : ''}>${draft.fields.length ? '没有符合筛选条件的手册参数。' : '手册给出什么就添加什么，没有的参数不占空行。'}</p></div>
-      <button type="button" class="mp-add" data-mp-action="add">＋ 添加手册参数</button></section></div>
-      <footer class="mp-foot"><span id="mp-status"></span><button type="button" class="primary" data-mp-action="save">保存档案</button></footer>
-    </div>`;
+    return `${listCard()}<section class="gh-card mp-detail" aria-label="档案内容">${headHtml()}
+      <div class="mp-tools"><input type="search" data-mp-filter placeholder="筛选参数名、值或备注" aria-label="筛选参数" value="${esc(filterText)}"><span id="mp-filter-count" class="mono">${countText(rows)}</span><span>按手册原文保存，不会写进板卡，也不参与控制。</span>${editing ? '<button type="button" data-mp-action="add">添加参数</button>' : ''}</div>
+      <div class="mp-table-wrap" tabindex="0" role="region" aria-label="手册参数表"><table class="mp-table" data-editing="${editing}"><thead><tr>${Object.values(COLUMNS).map(name => `<th scope="col">${name}</th>`).join('')}${editing ? '<th></th>' : ''}</tr></thead><tbody id="mp-tbody">${tableRowsHtml(rows)}</tbody></table><p id="mp-empty-hint" class="mp-empty" ${rows.length ? 'hidden' : ''}>${emptyText()}</p></div>
+    </section>`;
   }
   function render() {
-    return `<div class="page mp-page" aria-label="电机档案">${innerMarkup()}</div>`;
+    return `<main class="page mp-page">${innerMarkup()}</main>`;
   }
   function rerender() {
     const host = document.querySelector('.mp-page');
@@ -151,11 +167,15 @@
     host.innerHTML = innerMarkup();
     status();
   }
-  function abandon() { return !dirty || confirm('放弃尚未保存的档案草稿？'); }
-  function discard() { draft=copy(library.find(p=>p.id===selected)||blank());dirty=false; }
+  /** 切到另一份档案或回到查看状态；丢弃的草稿由调用方先确认。 */
+  function show(id, note='') {
+    selected=id; draft=copy(library.find(p=>p.id===id)||blank()); dirty=false; editing=false; filterText=''; message=note;
+    rerender();
+  }
+  function abandon() { return !dirty || confirm('放弃还没保存的改动？'); }
   function confirmLeave() {
     if (!abandon()) return false;
-    discard();
+    show(library.some(p=>p.id===selected) ? selected : library[0]?.id || '');
     return true;
   }
 
@@ -173,26 +193,27 @@
   });
   document.addEventListener('click',e=> {
     if (!e.target.closest?.('.mp-page')) return;
-    const selectedButton=e.target.closest('[data-mp-select]');
-    if(selectedButton) {if(!abandon())return;selected=selectedButton.dataset.mpSelect;draft=copy(library.find(p=>p.id===selected));dirty=false;filterText='';rerender();return;}
+    const picked=e.target.closest('[data-mp-select]');
+    if(picked) {if(abandon())show(picked.dataset.mpSelect);return;}
     const remove=e.target.closest('[data-mp-remove]');
     if(remove) {draft.fields.splice(Number(remove.dataset.mpRemove),1);dirty=true;rerender();return;}
     const action=e.target.closest('[data-mp-action]')?.dataset.mpAction;if(!action)return;
-    if(action==='add') {draft.fields.push({name:'',value:'',unit:'',notes:'',page:''});dirty=true;filterText='';rerender();return;}
-    if(action==='new') {if(!abandon())return;selected='';draft=blank();dirty=false;filterText='';message='新档案：各厂家字段可以不同。';rerender();return;}
+    if(action==='add') {draft.fields.unshift({name:'',value:'',unit:'',notes:'',page:''});dirty=true;filterText='';rerender();document.querySelector('[data-mp-row="0"]').focus();return;}
+    if(action==='edit') {editing=true;message='';rerender();return;}
+    if(action==='cancel') {confirmLeave();return;}
+    if(action==='new') {if(!abandon())return;show('');editing=true;rerender();document.querySelector('[data-mp-meta="name"]').focus();return;}
     if(action==='save') {
       const error=model.validate(draft);if(error){dirty=false;message=error;status(true);dirty=true;return;}
-      const saved=model.save(library,draft,crypto.randomUUID());library=saved.library;draft=saved.profile;selected=draft.id;dirty=false;message='已保存档案 · '+draft.fields.length+' 项，未生成缺失参数。';rerender();return;
+      const saved=model.save(library,draft,crypto.randomUUID());library=saved.library;show(saved.profile.id,'已保存');return;
     }
-    if(action==='delete') {if(!selected||!confirm('删除本页档案“'+draft.name+'”？'))return;library=library.filter(p=>p.id!==selected);selected=library[0]?.id||'';draft=selected?copy(library[0]):blank();dirty=false;message='档案已删除。';rerender();return;}
+    if(action==='delete') {if(!confirm('删除本机档案“'+draft.name+'”？'))return;library=library.filter(p=>p.id!==selected);show(library[0]?.id||'','档案已删除');return;}
     if(action==='export') {
-      const error=model.validate(draft);if(error){message=error;dirty=false;status(true);dirty=true;return;}
       const data=JSON.stringify({schema_version:1,profile:draft},null,2);
       const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:'application/json'}));a.download='motor-profile.json';a.click();URL.revokeObjectURL(a.href);return;
     }
     if(action==='import') {
-      if(!abandon())return;discard();const input=document.createElement('input');input.type='file';input.accept='.json,application/json';
-      input.onchange=async()=>{try {const raw=JSON.parse(await input.files[0].text());if(raw.schema_version!==1)throw new Error('不支持的档案版本。');const profile=model.normalize(raw.profile);profile.id='';const error=model.validate(profile);if(error)throw new Error(error);const saved=model.save(library,profile,crypto.randomUUID());library=saved.library;draft=saved.profile;selected=draft.id;dirty=false;message='已作为新档案导入资料库。';rerender();}catch(error){message=error.message;dirty=false;status(true);}};input.click();
+      if(!abandon())return;const input=document.createElement('input');input.type='file';input.accept='.json,application/json';
+      input.onchange=async()=>{try {const raw=JSON.parse(await input.files[0].text());if(raw.schema_version!==1)throw new Error('不支持的档案版本。');const profile=model.normalize(raw.profile);profile.id='';const error=model.validate(profile);if(error)throw new Error(error);const saved=model.save(library,profile,crypto.randomUUID());library=saved.library;show(saved.profile.id,'已导入为新档案');}catch(error){message=error.message;dirty=false;status(true);}};input.click();
     }
   });
   window.MotorProfiles={render,confirmLeave,refreshStatus:status};

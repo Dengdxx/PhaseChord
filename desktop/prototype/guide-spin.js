@@ -7,89 +7,27 @@
 (() => {
   'use strict';
 
-  const DEFAULT_BENCH = Object.freeze({
-    bus_voltage_v: 12.4,
-    current_limit_a: 2.0,
-    trip_current_a: 3.0,
-    pole_pairs: 7,
-    torque_constant_nm_per_a: 0.12,
-  });
-
-  const BENCH_META = Object.freeze({
-    bus_voltage_v: { min: 6.0, max: 60.0, label: '母线电压', unit: 'V' },
-    current_limit_a: { min: 0.2, max: 10.0, label: '运行限流', unit: 'A' },
-    trip_current_a: { min: 0.5, max: 15.0, label: '过流跳闸', unit: 'A' },
-    pole_pairs: { min: 1, max: 30, label: '极对数', unit: '', integer: true },
-    torque_constant_nm_per_a: { min: 0, max: 5.0, label: '力矩常数 Kt', unit: 'N·m/A' },
-  });
-
-  const DEFAULT_INNER = Object.freeze({
-    current_bandwidth_hz: 200,
-    iq_slew_a_s: 0,
-    deadtime_comp_v: 0.0,
-    deadtime_blend_a: 0.1,
-    ff_r: 0,
-    ff_l: 0,
-    ff_bemf: 0,
-  });
-
-  const INNER_NUM_META = Object.freeze({
-    current_bandwidth_hz: { label: '电流带宽', unit: 'Hz', min: 20, max: 2000 },
-    iq_slew_a_s: { label: 'Iq 变化率', unit: 'A/s', min: 0, max: 500 },
-    deadtime_comp_v: { label: '死区补偿', unit: 'V', min: 0, max: 2.0 },
-    deadtime_blend_a: { label: '补偿过渡', unit: 'A', min: 0.01, max: 2.0 },
-  });
-
-  // 串联与单环各自独有增益：只在本体系内写入 RAM 或重置，不触碰另一体系字段。
-  const CASCADE_KEYS = Object.freeze([
-    'velocity_kp',
-    'velocity_ki',
-    'velocity_integral_limit_nm',
-    'cascade_position_kp',
-  ]);
-  const SINGLE_KEYS = Object.freeze([
-    'position_kp',
-    'position_ki',
-    'position_kd',
-    'position_integral_limit_nm',
-  ]);
+  // 各模式在参数表里显示哪些键；名称、单位和范围见 GuideTask.PARAM_META。
+  const BENCH_KEYS = ['bus_voltage_v', 'current_limit_a', 'trip_current_a', 'pole_pairs', 'torque_constant_nm_per_a'];
   // 两种外环共用的轨迹与保护约束：对应固件中的同一组配置字段。
-  const SHARED_KEYS = Object.freeze([
-    'trajectory_velocity_turns_s',
-    'trajectory_accel_turns_s2',
-    'torque_limit_nm',
-    'velocity_limit_turns_s',
-  ]);
-  const IMP_KEYS = Object.freeze(['torque_limit_nm', 'velocity_limit_turns_s']);
+  const SHARED_KEYS = ['trajectory_velocity_turns_s', 'trajectory_accel_turns_s2', 'torque_limit_nm', 'velocity_limit_turns_s'];
+  const MODE_KEYS = {
+    open: BENCH_KEYS,
+    current: ['current_bandwidth_hz', 'iq_slew_a_s', 'deadtime_comp_v', 'deadtime_blend_a',
+      'resistance_feedforward_enabled', 'inductance_feedforward_enabled', 'back_emf_feedforward_enabled'],
+    cascade: ['velocity_kp', 'velocity_ki', 'velocity_integral_limit_nm', 'cascade_position_kp', ...SHARED_KEYS],
+    single: ['position_kp', 'position_ki', 'position_kd', 'position_integral_limit_nm', ...SHARED_KEYS],
+    impedance: ['torque_limit_nm', 'velocity_limit_turns_s']
+  };
+  const MODE_LABELS = { open: '开环', current: '电流', cascade: '串联', single: '单环', impedance: '阻抗' };
+  // 定速时不经过位置环，这两项不参与计算。
+  const POSITION_ONLY_KEYS = ['cascade_position_kp', 'trajectory_velocity_turns_s'];
 
-  const DEFAULT_OUTER = Object.freeze({
-    cascade_position_kp: 0,
-    velocity_kp: 0,
-    velocity_ki: 0,
-    velocity_integral_limit_nm: 0,
-    position_kp: 0.8,
-    position_ki: 0.0,
-    position_kd: 0.05,
-    position_integral_limit_nm: 0.2,
-    trajectory_velocity_turns_s: 20.0,
-    trajectory_accel_turns_s2: 40.0,
-    torque_limit_nm: 0.6,
-    velocity_limit_turns_s: 20.0,
-  });
-
-  const OUTER_META = Object.freeze({
-    velocity_kp: { label: '速度 Kp', unit: 'N·m/(rev/s)', min: 0, max: 50 },
-    velocity_ki: { label: '速度 Ki', unit: 'N·m/rev', min: 0, max: 50 },
-    velocity_integral_limit_nm: { label: '积分限幅', unit: 'N·m', min: 0, max: 10 },
-    cascade_position_kp: { label: '位置 Kp', unit: 's⁻¹', min: 0, max: 50 },
-    position_kp: { label: 'Kp', unit: 'N·m/rev', min: 0, max: 50 },
-    position_ki: { label: 'Ki', unit: 'N·m/(rev·s)', min: 0, max: 50 },
-    position_kd: { label: 'Kd', unit: 'N·m/(rev/s)', min: 0, max: 10 },
-    position_integral_limit_nm: { label: '积分上限', unit: 'N·m', min: 0, max: 10 },
-    trajectory_velocity_turns_s: { label: '移动限速', unit: 'rev/s', min: 0, max: 100 },
-    trajectory_accel_turns_s2: { label: '轨迹加速度', unit: 'rev/s²', min: 0, max: 500 },
-    torque_limit_nm: { label: '力矩上限', unit: 'N·m', min: 0, max: 10 },
-    velocity_limit_turns_s: { label: '超速保护阈值', unit: 'rev/s', min: 0, max: 100 },
+  // 曲线与阻抗演练用的一组参数，保证演练效果不受标定进度影响。
+  const DEMO_CONFIGURATION = Object.freeze({
+    torque_constant_nm_per_a: 0.12, current_bandwidth_hz: 200, iq_slew_a_s: 0, deadtime_comp_v: 0, deadtime_blend_a: 0.1,
+    outer_loop_mode: 1, velocity_kp: 0.08, velocity_ki: 0.35, velocity_integral_limit_nm: 0, cascade_position_kp: 6,
+    trajectory_velocity_turns_s: 12, trajectory_accel_turns_s2: 60, torque_limit_nm: 0.6, velocity_limit_turns_s: 20
   });
 
   const SAMPLE_PERIOD_MS = 200;
@@ -101,15 +39,6 @@
   const WATCHDOG_TIMEOUT_MS = 500;
   const STOP_RAMP_RATE_AS = 1.0;
   const STEP_PERIODS = [1.0, 2.0, 4.0];
-  const CASCADE_EXAMPLE_GAINS = Object.freeze({
-    velocity_kp: 0.08,
-    velocity_ki: 0.35,
-    velocity_integral_limit_nm: 0,
-    cascade_position_kp: 6.0,
-    trajectory_velocity_turns_s: 12.0,
-    trajectory_accel_turns_s2: 60.0,
-  });
-
   function getActiveKt() {
     return Math.max(0.01, uiState.benchApplied.torque_constant_nm_per_a || 0.12);
   }
@@ -222,10 +151,17 @@
       ? 'single'
       : 'cascade';
   const uiState = {
-    scenarioId: 'verified',
     mode: initialMode,
     outerView: initialOuterView, // 'cascade' | 'single' | 'impedance'
-    outerLoopMode: 1, // 设备 RAM 中生效的控制器：1 = 串联，0 = 单环
+    // 已生效的参数只认板卡 RAM，这里不另存一份；下面三个名字按用途区分，指向同一份数据。
+    get benchApplied() { return GuideTask.ram(); },
+    get innerApplied() { return GuideTask.ram(); },
+    get outerApplied() { return GuideTask.ram(); },
+    get outerLoopMode() { return GuideTask.ram().outer_loop_mode; }, // 1 串联，0 单环
+    paramTab: 'mode', // 参数表当前页：'mode' 本模式参数 | 'bench' 台架参数
+    keepDrafts: false, // 用户选择带着未写入的新值、按 RAM 旧值试转
+    lastRun: '', // 上次运行怎么结束的
+    rejected: '', // 运行中改的目标不合法、没有发送时的说明
     outerCmd: 'pos', // 'pos' | 'vel'
     excitation: 'const', // 'const' | 'step' | 'sine' | 'triangle' | 'chirp'
     stepPeriodSec: 2.0,
@@ -234,7 +170,6 @@
     runSamples: [],
     lastMetrics: null,
     refDemoKind: refDemoParam,
-    refDemoSeeded: false,
 
     iqTarget: 0.5,
     olVoltageV: 1.5,
@@ -249,17 +184,8 @@
     durationSec: 5.0,
     confirmed: false,
 
-    benchApplied: { ...DEFAULT_BENCH },
-    benchDraft: { ...DEFAULT_BENCH },
-    innerApplied: { ...DEFAULT_INNER },
-    innerDraft: { ...DEFAULT_INNER },
-    outerApplied: { ...DEFAULT_OUTER },
-    outerDraft: { ...DEFAULT_OUTER },
-
-    phase: 'idle', // 'idle' | 'running' | 'stopping' | 'fault' | 'uncertain'
+    phase: 'idle', // 'idle' | 'running' | 'stopping'
     activeMode: null,
-    faultReason: '',
-    uncertainReason: '',
     elapsedSec: 0,
     runStartMs: 0,
     heartbeatCount: 0,
@@ -275,17 +201,9 @@
     simRefPosTurns: 0,
     simPosGoalTurns: 0,
     simIntegralNm: 0,
-    busVoltageRead: DEFAULT_BENCH.bus_voltage_v,
+    busVoltageRead: 12,
     limitActive: false,
     hasRunTrace: false,
-
-    simFlags: {
-      remoteActive: false,
-      encoderInvalid: false,
-      cmdTimeout: false,
-      linkLost: false,
-      driveFault: false,
-    },
 
     history: createEmptyHistory(0.5, null, null, true),
     tickTimer: null,
@@ -295,73 +213,35 @@
 
   // ── 外部上下文与阻断判定 ───────────────────────────────────────────────────
 
+  const remoteActive = () => guideUI.demoEvent() === 'remote';
+  /** 当前模式的单一名称：open、current、cascade、single 或 impedance。 */
+  const flatMode = () => uiState.mode === 'outer' ? uiState.outerView : uiState.mode;
+
   function getHostContext() {
-    const deviceState =
-      window.GuideTask && typeof window.GuideTask.deviceState === 'function'
-        ? window.GuideTask.deviceState()
-        : { disconnected: false, initialChecks: [], linkFailed: false, unknown: false };
-    const linkMode =
-      window.guideUI && typeof window.guideUI.linkMode === 'function'
-        ? window.guideUI.linkMode()
-        : 'serial';
-    const dailyBusy = false;
-    const isUnknown =
-      (window.guideUI && typeof window.guideUI.isUnknown === 'function' && window.guideUI.isUnknown()) ||
-      Boolean(deviceState.unknown);
-    const swapBlockers =
-      window.GuideTask && typeof window.GuideTask.configurationBlockers === 'function'
-        ? window.GuideTask.configurationBlockers('current')
-        : [];
-    const hasSwapBlocker = Array.isArray(swapBlockers) && swapBlockers.length > 0;
-    const needsCalibration = deviceState.initialChecks.length > 0 || hasSwapBlocker;
-    const disconnected = Boolean(deviceState.disconnected);
-    const linkDown = Boolean(deviceState.linkFailed) || uiState.simFlags.linkLost;
-    const wireStatus = deviceState.readback?.status;
-
+    const deviceState = GuideTask.deviceState();
+    const { disconnected, linkFailed, unknown, readback } = deviceState;
     return {
-      linkMode,
+      linkMode: guideUI.linkMode(),
       disconnected,
-      linkDown,
-      offline: disconnected || linkDown,
-      unknown: isUnknown,
-      wireStatus,
-      protection: window.DeviceStatus?.wireProtection(wireStatus) ?? 'unknown',
-      dailyBusy,
-      needsCalibration,
-      hasSwapBlocker,
-      encoderValid: !uiState.simFlags.encoderInvalid,
+      linkDown: linkFailed,
+      offline: disconnected || linkFailed,
+      unknown,
+      protection: DeviceStatus.wireProtection(readback?.status),
+      encoderValid: guideUI.demoEvent() !== 'no-encoder',
     };
-  }
-
-  function isLocked() {
-    return (window.guideUI && !window.guideUI.isConnected()) || Boolean(uiState.simFlags.linkLost);
   }
 
   function isBusyPhase() {
     return uiState.phase === 'running' || uiState.phase === 'stopping';
   }
 
-  function canEditRam(ctx = getHostContext()) {
-    const off = value => value === 0 || value === false;
-    return uiState.phase === 'idle' && !ctx.offline && !ctx.unknown &&
-      !ctx.dailyBusy && !uiState.simFlags.remoteActive && ctx.protection === 'normal' &&
-      ctx.wireStatus.state === 'idle' && off(ctx.wireStatus.pwm) &&
-      off(ctx.wireStatus.armed) && off(ctx.wireStatus.zero_active);
+  function canEditRam() {
+    return uiState.phase === 'idle' && !guideUI.gate() && GuideTask.writeState() !== 'busy';
   }
 
-  function isBenchDirty() {
-    return Object.keys(BENCH_META).some(
-      (k) => Math.abs(uiState.benchDraft[k] - uiState.benchApplied[k]) > 1e-9,
-    );
-  }
-
-  function isInnerDirty() {
-    const innerChanged = Object.keys(DEFAULT_INNER).some(
-      (k) => Math.abs(uiState.innerDraft[k] - uiState.innerApplied[k]) > 1e-9,
-    );
-    const curLimChanged =
-      Math.abs(uiState.benchDraft.current_limit_a - uiState.benchApplied.current_limit_a) > 1e-9;
-    return innerChanged || curLimChanged;
+  /** 试转页能改的参数里还没写入 RAM 的键；标定限值在标定页处理。 */
+  function dirtyKeys() {
+    return GuideTask.dirtyKeys().filter((key) => !key.startsWith('calibration_'));
   }
 
   function isCurveExcitation(ex = uiState.excitation) {
@@ -376,23 +256,6 @@
     return uiState.mode === 'outer' && uiState.outerView === 'impedance';
   }
 
-  function ownOuterKeys(view = uiState.outerView) {
-    if (view === 'impedance') return IMP_KEYS;
-    return (view === 'cascade' ? CASCADE_KEYS : SINGLE_KEYS).concat(SHARED_KEYS);
-  }
-
-  function isOuterDirty(view = uiState.outerView) {
-    return ownOuterKeys(view).some(
-      (k) => Math.abs(uiState.outerDraft[k] - uiState.outerApplied[k]) > 1e-9,
-    );
-  }
-
-  function isCurrentModeDirty() {
-    if (uiState.mode === 'open') return isBenchDirty();
-    if (uiState.mode === 'current') return isInnerDirty();
-    return isOuterDirty();
-  }
-
   function validCascadeMoveLimit(moveLimit, hardLimit) {
     return Math.fround(moveLimit) > 0 && Math.fround(moveLimit) < Math.fround(hardLimit);
   }
@@ -401,225 +264,70 @@
     return Math.fround(Math.abs(target)) < Math.fround(hardLimit);
   }
 
-  function getOuterParameterBlocker(command = uiState.outerCmd) {
-    if (uiState.mode !== 'outer' || isImpSelected()) return null;
-    const viewMode = uiState.outerView === 'cascade' ? 1 : 0;
-    if (viewMode !== uiState.outerLoopMode) {
-      const currentLabel = uiState.outerLoopMode === 1 ? '串联' : '单环';
-      const targetLabel = viewMode === 1 ? '串联' : '单环';
+  /** 把标定目录里的缺项变成“说明 + 去处理”的阻断。 */
+  function calibrationBlocker(mode) {
+    const first = GuideTask.configurationBlockers(mode)[0];
+    if (!first) return null;
+    const step = CalibrationGuide.stepOf(first.id);
+    return {
+      text: `${first.reason}。${mode === 'current' ? '开环' : '开环和电流'}模式现在就能用。`,
+      label: step ? `去标定第 ${CalibrationGuide.info(step).num} 步` : '去改台架参数',
+      attr: step ? guideUI.act('go:calibration/' + step) : 'data-spin-action="show-bench"'
+    };
+  }
+
+  function outerBlocker(command = uiState.outerCmd) {
+    const ram = GuideTask.ram();
+    const cascade = uiState.outerView === 'cascade';
+    if (Number(cascade) !== uiState.outerLoopMode) {
+      const target = cascade ? '串联' : '单环';
       return {
-        tone: 'warn',
-        title: `设备当前使用${currentLabel}`,
-        detail: '切换会重配轴控制器，原有机械参考失效。',
-        action: { id: 'switch-controller', label: `切换到${targetLabel}` },
+        text: `板卡现在用${cascade ? '单环' : '串联'}。切换会重配外环，原来的机械参考失效。`,
+        label: `切换到${target}`, attr: 'data-spin-action="switch-controller"'
       };
     }
-
-    const missingLabels = [];
-    const missingKt = !(uiState.benchApplied.torque_constant_nm_per_a > 0);
-    if (missingKt) missingLabels.push('力矩常数 Kt');
-    if (!(uiState.outerApplied.torque_limit_nm > 0)) missingLabels.push('力矩上限');
-    if (!(uiState.outerApplied.velocity_limit_turns_s > 0)) missingLabels.push('超速保护阈值');
-
-    if (uiState.outerView === 'cascade') {
-      if (!(uiState.outerApplied.velocity_kp > 0)) missingLabels.push('速度 Kp');
-      if (command === 'pos' && !(uiState.outerApplied.cascade_position_kp > 0)) {
-        missingLabels.push('位置 Kp');
-      }
-    } else if (!(uiState.outerApplied.position_kp > 0)) {
-      missingLabels.push('Kp');
+    const lacking = cascade
+      ? !(ram.velocity_kp > 0) ? '速度 Kp' : command === 'pos' && !(ram.cascade_position_kp > 0) ? '位置 Kp' : ''
+      : !(ram.position_kp > 0) ? '单环 Kp' : '';
+    if (lacking) return { text: `${lacking} 是 0。在上面填新值并写入 RAM。` };
+    if (cascade && command === 'pos' && !validCascadeMoveLimit(ram.trajectory_velocity_turns_s, ram.velocity_limit_turns_s)) {
+      return { text: `移动限速要大于 0，并低于超速保护 ${formatNumber(ram.velocity_limit_turns_s)} rev/s。` };
     }
-
-    if (missingLabels.length > 0) {
-      const canSeedCascade = uiState.outerView === 'cascade' && !missingKt;
-      return {
-        tone: 'warn',
-        title: `未就绪：缺 ${missingLabels.length} 项`,
-        detail: `需配置 ${missingLabels.join('、')}，再写入 RAM。`,
-        action: missingKt
-          ? { id: 'open-bench', label: '台架参数…' }
-          : canSeedCascade
-            ? { id: 'seed-cascade-gains', label: '填入示例增益' }
-            : null,
-      };
+    if (isCurveExcitation() && window.RefCurveGuide) {
+      const check = window.RefCurveGuide.validate(uiState.excitation, command, ram, uiState.outerLoopMode, uiState.durationSec);
+      return check.ok ? null : { text: `参考曲线超出范围：${check.message}`, danger: true };
     }
-
-    const applied = uiState.outerApplied;
-    const isCurve = isCurveExcitation(uiState.excitation);
-    if (uiState.outerView === 'cascade') {
-      if (command === 'pos' &&
-          !validCascadeMoveLimit(applied.trajectory_velocity_turns_s, applied.velocity_limit_turns_s)) {
-        return {
-          tone: 'warn',
-          title: '未就绪：移动限速',
-          detail: '串联位移的移动限速须大于 0，且低于超速保护阈值。',
-          action: { id: 'seed-cascade-gains', label: '填入示例增益' },
-        };
-      }
-      if (!isCurve && command === 'vel' &&
-          !validCascadeVelocity(uiState.velSpeedRps, applied.velocity_limit_turns_s)) {
-        return {
-          tone: 'warn',
-          title: '定速目标超出范围',
-          detail: '串联定速的目标速度绝对值须低于超速保护阈值。',
-          action: null,
-        };
-      }
-    }
-    if (isCurve && window.RefCurveGuide) {
-      const check = window.RefCurveGuide.validate(
-        uiState.excitation,
-        command,
-        applied,
-        uiState.outerLoopMode,
-        uiState.durationSec,
-      );
-      if (!check.ok) {
-        return {
-          tone: 'danger',
-          title: '参考曲线超出边界',
-          detail: check.message,
-          action: null,
-        };
-      }
+    if (cascade && command === 'vel' && !validCascadeVelocity(uiState.velSpeedRps, ram.velocity_limit_turns_s)) {
+      return { text: `目标转速要低于超速保护 ${formatNumber(ram.velocity_limit_turns_s)} rev/s。` };
     }
     return null;
   }
 
+  /** 返回现在不能开始试转的原因 { text, danger, label, attr }；可以开始时返回 null。 */
   function getStartBlocker() {
+    const common = guideUI.gate();
+    if (common || uiState.mode === 'open') return common;
     const ctx = getHostContext();
-    if (ctx.linkDown) {
-      return {
-        tone: 'danger',
-        title: '连接已断开',
-        detail: '请重新连接设备',
-        action: { id: 'recover-host', label: '恢复连接' },
-      };
+    const ram = GuideTask.ram();
+    const unsupported = isImpSelected() && window.ImpedanceGuide.supportBlocker(ctx);
+    if (unsupported) return unsupported;
+    if (!ctx.encoderValid) return { text: '没有编码器信号，闭环开不了。开环模式现在就能用。', label: '切到开环', attr: 'data-spin-mode="open"' };
+    const calibration = calibrationBlocker(uiState.mode === 'current' ? 'current' : isImpSelected() ? 'impedance' : 'position');
+    if (calibration) return calibration;
+    if (uiState.mode === 'current') {
+      return Math.abs(uiState.iqTarget) > ram.current_limit_a ? { text: `目标电流不能超过运行限流 ${formatNumber(ram.current_limit_a)} A。` } : null;
     }
-    if (ctx.disconnected) {
-      return {
-        tone: 'info',
-        title: '尚未连接设备',
-        detail: '请在上方连接串口或 CAN，或切换到「模拟」',
-        action: null,
-      };
-    }
-    if (uiState.simFlags.remoteActive) {
-      return {
-        tone: 'info',
-        title: '其他客户端正在控制',
-        detail: '当前仅可查看状态或急停',
-        action: null,
-      };
-    }
-    if (ctx.unknown) {
-      return {
-        tone: 'warn',
-        title: '状态未确认',
-        detail: '请先重新读取设备状态',
-        action: { id: 'recover-host', label: '读取状态' },
-      };
-    }
-    if (ctx.dailyBusy) {
-      return {
-        tone: 'warn',
-        title: '其他任务运行中',
-        detail: '请待当前流程结束后操作',
-        action: null,
-      };
-    }
-    if (uiState.phase === 'uncertain') {
-      return {
-        tone: 'warn',
-        title: '指令超时',
-        detail: uiState.uncertainReason || '未收到应答，请读取状态或急停',
-        action: { id: 'reprobe-state', label: '读取状态' },
-      };
-    }
-    if (uiState.phase === 'fault' || ctx.protection === 'fault') {
-      return {
-        tone: 'danger',
-        title: '故障锁存',
-        detail: uiState.faultReason || '排查异常后清除故障',
-        action: uiState.phase === 'fault' ? { id: 'clear-fault', label: '清除故障' } : null,
-      };
-    }
-    if (isImpSelected()) {
-      const impPre = window.ImpedanceGuide?.getBlocker?.(ctx, uiState.benchApplied, uiState.outerApplied);
-      if (impPre && urlSearch.get('impCap') === '0') return impPre;
-      if (ctx.needsCalibration) {
-        return {
-          tone: 'warn',
-          title: ctx.hasSwapBlocker ? '需重做换相标定' : '未完成闭环标定',
-          detail: '闭环需先标定，开环可直接运行',
-          action: { id: 'switch-open', label: '切到开环' },
-        };
-      }
-      if (!ctx.encoderValid) {
-        return {
-          tone: 'warn',
-          title: '无编码器反馈',
-          detail: '闭环需要编码器，可切到开环',
-          action: { id: 'switch-open', label: '切到开环' },
-        };
-      }
-      if (impPre) return impPre;
-    }
-    if (uiState.mode !== 'open' && ctx.needsCalibration) {
-      return {
-        tone: 'warn',
-        title: ctx.hasSwapBlocker ? '需重做换相标定' : '未完成闭环标定',
-        detail: '闭环需先标定，开环可直接运行',
-        action: { id: 'switch-open', label: '切到开环' },
-      };
-    }
-    if (uiState.mode !== 'open' && !ctx.encoderValid) {
-      return {
-        tone: 'warn',
-        title: '无编码器反馈',
-        detail: '闭环需要编码器，可切到开环',
-        action: { id: 'switch-open', label: '切到开环' },
-      };
-    }
-    const outerBlocker = getOuterParameterBlocker();
-    if (outerBlocker) return outerBlocker;
-    if (uiState.phase === 'stopping') {
-      return {
-        tone: 'info',
-        title: '正在停机',
-        detail: '按 1.0 A/s 降流关桥',
-        action: null,
-      };
-    }
-    if (uiState.mode === 'open' && !ctx.encoderValid) {
-      return {
-        tone: 'info',
-        title: '无编码器反馈',
-        detail: '开环正常输出，无实测转速与位置',
-        action: null,
-      };
-    }
-    return null;
+    return isImpSelected() ? window.ImpedanceGuide.getBlocker(ctx, ram, ram) : outerBlocker();
   }
 
   function canStartSpin() {
-    const ctx = getHostContext();
-    if (isBusyPhase() || uiState.phase === 'fault' || uiState.phase === 'uncertain') return false;
-    if (!canEditRam(ctx)) return false;
-    if (!uiState.confirmed) return false;
-    if (isImpSelected()) {
-      if (ctx.needsCalibration || !ctx.encoderValid) return false;
-      return window.ImpedanceGuide?.canStart?.(ctx, uiState.benchApplied, uiState.outerApplied) !== false;
-    }
-    if (uiState.mode !== 'open' && (ctx.needsCalibration || !ctx.encoderValid)) return false;
-    if (getOuterParameterBlocker()) return false;
-    return true;
+    return uiState.confirmed && uiState.phase === 'idle' && GuideTask.writeState() !== 'busy' && !getStartBlocker();
   }
 
   // ── 单位换算 ───────────────────────────────────────────────────────────────
 
   function getActivePolePairs() {
-    return clamp(Math.round(uiState.benchDraft.pole_pairs || DEFAULT_BENCH.pole_pairs), 1, 30);
+    return uiState.benchApplied.pole_pairs;
   }
 
   function getSpeedBounds(unit, allowHz) {
@@ -644,12 +352,14 @@
     return val;
   }
 
+  /** 改定速目标；运行中不合法的值不发送，保持上一个目标并说明原因。 */
   function updateVelocityTarget(v) {
     const bounds = getSpeedBounds(uiState.velUnit, false);
     const value = displayUnitToRps(clamp(v, bounds.min, bounds.max), uiState.velUnit);
-    if (uiState.phase === 'running' && uiState.outerLoopMode === 1 &&
-        !validCascadeVelocity(value, uiState.outerApplied.velocity_limit_turns_s)) return;
-    uiState.velSpeedRps = value;
+    const limit = uiState.outerApplied.velocity_limit_turns_s;
+    uiState.rejected = uiState.phase === 'running' && uiState.outerLoopMode === 1 && !validCascadeVelocity(value, limit)
+      ? `要低于超速保护 ${formatNumber(limit)} rev/s。这次没有发送，仍按 ${formatNumber(uiState.velSpeedRps)} rev/s 运行。` : '';
+    if (!uiState.rejected) uiState.velSpeedRps = value;
   }
 
   function formatSpeedValue(rps, unit) {
@@ -741,7 +451,7 @@
   }
 
   function syncIdleRefPreview() {
-    if (uiState.phase !== 'idle' || uiState.simFlags.remoteActive) return;
+    if (uiState.phase !== 'idle' || remoteActive()) return;
     const ctx = getHostContext();
     if (isOuterCurveSelected() && window.RefCurveGuide) {
       if (!uiState.hasRunTrace) {
@@ -902,52 +612,27 @@
     const runningMode = uiState.activeMode || (isImpSelected() ? 'impedance' : uiState.mode);
     const targets = getIdleTargets();
 
-    if (uiState.phase === 'idle' || uiState.phase === 'fault') {
-      if (uiState.simFlags.remoteActive && uiState.phase !== 'fault') {
-        uiState.elapsedSec += SAMPLE_PERIOD_MS / 1000;
-        const ripple = Math.sin(uiState.elapsedSec * 2.1) * 0.03;
-        uiState.currentIq = 0.6 + ripple;
-        uiState.currentIqRef = 0.6;
-        uiState.currentVq = 1.65;
-        uiState.currentTorqueNm = Math.abs(uiState.currentIq) * getActiveKt();
-        uiState.currentSpeedRps = ctx.encoderValid ? 11.4 + ripple * 4 : 0;
-        if (ctx.encoderValid) uiState.simPosTurns += uiState.currentSpeedRps * (SAMPLE_PERIOD_MS / 1000);
-        pushSample(
-          uiState.currentIq,
-          0.6,
-          ctx.encoderValid ? uiState.currentSpeedRps : null,
-          ctx.encoderValid ? 11.4 : null,
-          ctx.encoderValid ? uiState.simPosTurns : null,
-          ctx.encoderValid ? targets.posRef : null,
-        );
-      } else {
-        uiState.currentIq = 0;
-        uiState.currentId = 0;
-        uiState.currentVq = 0;
-        uiState.currentTorqueNm = 0;
-        uiState.currentSpeedRps = 0;
-        uiState.limitActive = false;
-        uiState.currentIqRef = targets.iqRef;
-        pushSample(
-          0,
-          targets.iqRef,
-          ctx.encoderValid ? 0 : null,
-          ctx.encoderValid ? targets.speedRef : null,
-          ctx.encoderValid ? uiState.simPosTurns : null,
-          ctx.encoderValid ? targets.posRef : null,
-        );
+    if (uiState.phase === 'idle') {
+      if (!remoteActive()) {
+        resetTracePreview();
+        clearTimers();
+        return;
       }
-      return;
-    }
-
-    if (uiState.phase === 'uncertain') {
+      uiState.elapsedSec += SAMPLE_PERIOD_MS / 1000;
+      const ripple = Math.sin(uiState.elapsedSec * 2.1) * 0.03;
+      uiState.currentIq = 0.6 + ripple;
+      uiState.currentIqRef = 0.6;
+      uiState.currentVq = 1.65;
+      uiState.currentTorqueNm = Math.abs(uiState.currentIq) * getActiveKt();
+      uiState.currentSpeedRps = ctx.encoderValid ? 11.4 + ripple * 4 : 0;
+      if (ctx.encoderValid) uiState.simPosTurns += uiState.currentSpeedRps * (SAMPLE_PERIOD_MS / 1000);
       pushSample(
         uiState.currentIq,
-        uiState.currentIqRef,
+        0.6,
         ctx.encoderValid ? uiState.currentSpeedRps : null,
-        ctx.encoderValid ? uiState.currentSpeedRps : null,
+        ctx.encoderValid ? 11.4 : null,
         ctx.encoderValid ? uiState.simPosTurns : null,
-        ctx.encoderValid ? uiState.simPosGoalTurns : null,
+        ctx.encoderValid ? targets.posRef : null,
       );
       return;
     }
@@ -958,10 +643,6 @@
 
     if (uiState.phase === 'running') {
       if (curveActive) {
-        if (uiState.simFlags.driveFault && uiState.elapsedSec > 1.2) {
-          triggerFaultLatch('过流跳闸');
-          return;
-        }
         const stepsPerTick = Math.max(1, Math.round(CURVE_TICK_MS / (CURVE_SAMPLE_DT_SEC * 1000)));
         for (let s = 0; s < stepsPerTick; s += 1) {
           stepOuterCurveSample(CURVE_SAMPLE_DT_SEC, ctx);
@@ -970,7 +651,7 @@
         uiState.heartbeatCount = Math.max(1, Math.floor(uiState.elapsedSec / (HEARTBEAT_INTERVAL_MS / 1000)));
         uiState.lastHeartbeatAgoMs = Math.round((uiState.elapsedSec * 1000) % HEARTBEAT_INTERVAL_MS) + 6;
         if (uiState.durationMode === 'timed' && uiState.elapsedSec >= uiState.durationSec) {
-          beginRampStop('定时时间到');
+          beginRampStop(`定时 ${formatNumber(uiState.durationSec)} s 完成`);
         }
         return;
       }
@@ -978,11 +659,6 @@
       uiState.elapsedSec = (Date.now() - uiState.runStartMs) / 1000;
       uiState.heartbeatCount += Math.round(SAMPLE_PERIOD_MS / HEARTBEAT_INTERVAL_MS);
       uiState.lastHeartbeatAgoMs = ((Date.now() - uiState.runStartMs) % HEARTBEAT_INTERVAL_MS) + 12;
-
-      if (uiState.simFlags.driveFault && uiState.elapsedSec > 1.2) {
-        triggerFaultLatch('过流跳闸');
-        return;
-      }
 
       const stepSign =
         uiState.excitation === 'step' && Math.floor(uiState.elapsedSec / uiState.stepPeriodSec) % 2 === 1
@@ -1172,7 +848,7 @@
       }
 
       if (runningMode !== 'impedance' && uiState.durationMode === 'timed' && uiState.elapsedSec >= uiState.durationSec) {
-        beginRampStop('定时时间到');
+        beginRampStop(`定时 ${formatNumber(uiState.durationSec)} s 完成`);
       }
       return;
     }
@@ -1225,42 +901,15 @@
     }, intervalMs);
   }
 
-  function stopTickerIfIdle() {
-    if (uiState.phase === 'idle' || uiState.phase === 'fault') {
-      clearTimers();
-    }
-  }
-
   function logEvent(title, detail, outcome) {
     if (window.guideUI && typeof window.guideUI.log === 'function') {
       window.guideUI.log(title, detail, outcome || 'ok');
     }
   }
 
-  function triggerFaultLatch(reason) {
-    clearTimers();
-    uiState.phase = 'fault';
-    uiState.faultReason = reason;
-    uiState.currentIq = 0;
-    uiState.currentVq = 0;
-    uiState.currentTorqueNm = 0;
-    uiState.confirmed = false;
-    logEvent('故障锁存', reason, 'danger');
-    if (typeof window.render === 'function') window.render();
-  }
-
   function beginStartSpin() {
     if (!canStartSpin()) return;
-    if (uiState.simFlags.cmdTimeout) {
-      clearTimers();
-      uiState.phase = 'uncertain';
-      uiState.activeMode = uiState.mode;
-      uiState.uncertainReason = '启动指令未收到应答，请读取状态或急停';
-      uiState.confirmed = false;
-      logEvent('试转指令超时', uiState.uncertainReason, 'warn');
-      if (typeof window.render === 'function') window.render();
-      return;
-    }
+    if (guideUI.takeDemoEvent('timeout')) return guideUI.loseOutput('timeout');
 
     clearTimers();
     clearScopeInspect(true);
@@ -1269,8 +918,8 @@
     uiState.hasRunTrace = true;
     uiState.activeMode = impSelected ? 'impedance' : uiState.mode;
     uiState.phase = 'running';
-    uiState.faultReason = '';
-    uiState.uncertainReason = '';
+    uiState.keepDrafts = false;
+    uiState.rejected = '';
     uiState.elapsedSec = 0;
     uiState.runStartMs = Date.now();
     uiState.heartbeatCount = 1;
@@ -1377,45 +1026,23 @@
 
   function beginRampStop(triggerLabel) {
     if (uiState.phase !== 'running') return;
-    if (uiState.simFlags.cmdTimeout) {
-      clearTimers();
-      uiState.phase = 'uncertain';
-      uiState.uncertainReason = '停止指令未收到应答，请读取状态或急停';
-      uiState.confirmed = false;
-      logEvent('停机确认超时', uiState.uncertainReason, 'warn');
-      if (typeof window.render === 'function') window.render();
-      return;
-    }
-
     uiState.phase = 'stopping';
     if (typeof window.render === 'function') window.render();
     ensureTickerRunning();
 
     const rampMs = Math.max(450, Math.round((Math.abs(uiState.currentIq) / STOP_RAMP_RATE_AS) * 650));
     uiState.stopTimer = setTimeout(() => {
-      uiState.stopTimer = null;
-      uiState.phase = 'idle';
-      uiState.activeMode = null;
-      uiState.currentIq = 0;
-      uiState.currentVq = 0;
-      uiState.currentTorqueNm = 0;
-      uiState.currentSpeedRps = 0;
-      uiState.simRefVelRps = 0;
-      uiState.confirmed = false;
-      stopTickerIfIdle();
+      settle(triggerLabel);
       logEvent('已停止', `${triggerLabel}，已关桥`, 'ok');
       if (typeof window.render === 'function') window.render();
     }, rampMs);
   }
 
-  function triggerEmergencyStop() {
-    const ctx = getHostContext();
-    if (ctx.offline) return;
+  /** 回到空闲：保留波形，记下怎么结束的，下次开始前要重新确认台架。 */
+  function settle(reason) {
     clearTimers();
-    uiState.phase = 'fault';
+    uiState.phase = 'idle';
     uiState.activeMode = null;
-    uiState.faultReason = '已急停，PWM 已关断';
-    uiState.uncertainReason = '';
     uiState.currentIq = 0;
     uiState.currentId = 0;
     uiState.currentVq = 0;
@@ -1423,23 +1050,8 @@
     uiState.currentSpeedRps = 0;
     uiState.simRefVelRps = 0;
     uiState.confirmed = false;
-    pushSample(
-      0,
-      0,
-      ctx.encoderValid ? 0 : null,
-      ctx.encoderValid ? 0 : null,
-      ctx.encoderValid ? uiState.simPosTurns : null,
-      ctx.encoderValid && uiState.mode === 'outer' ? uiState.simRefPosTurns : null,
-    );
-    logEvent('急停', '已发送急停并关断 PWM', 'danger');
-    if (typeof window.render === 'function') window.render();
-  }
-
-  let writtenInlineMode = '';
-  let writtenBench = false;
-
-  function inlineParameterMode() {
-    return uiState.mode === 'outer' ? uiState.outerView : uiState.mode;
+    uiState.rejected = '';
+    uiState.lastRun = reason;
   }
 
   function voltageLimit() {
@@ -1454,98 +1066,6 @@
       const text = voltage ? `${v.toFixed(1)}V` : `${v > 0 ? '+' : ''}${v.toFixed(1)} A`;
       return `<button type="button" class="spin-chip-btn ${active}" data-spin-preset="${voltage ? 'olVoltage' : 'iq'}" data-spin-val="${v}"${locked ? ' disabled' : ''}>${text}</button>`;
     }).join('');
-  }
-
-  function patchAfterRamWrite() {
-    const voltage = uiState.mode === 'open';
-    if (voltage || uiState.mode === 'current') {
-      const key = voltage ? 'olVoltage' : 'iqTarget';
-      const limit = voltage ? voltageLimit() : Math.max(0.2, uiState.benchApplied.current_limit_a);
-      const min = voltage ? 0.2 : -limit;
-      const value = voltage ? uiState.olVoltageV : uiState.iqTarget;
-      for (const field of document.querySelectorAll(`[data-spin-input="${key}"], [data-spin-slider="${key}"]`)) {
-        field.min = min;
-        field.max = limit;
-        field.value = formatNumber(value);
-      }
-      const presets = document.querySelector('[data-spin-target-presets]');
-      const markup = targetPresets(voltage, limit, false);
-      if (presets && presets.innerHTML !== markup) presets.innerHTML = markup;
-      setLiveText('iqScaleMin', `-${formatNumber(limit)} A`);
-      setLiveText('iqScaleMax', `+${formatNumber(limit)} A`);
-    }
-    for (const field of document.querySelectorAll('[data-spin-ram], [data-spin-inner], [data-spin-outer]')) {
-      const {spinRam, spinInner, spinOuter} = field.dataset;
-      const draft = spinRam ? uiState.benchDraft : spinInner ? uiState.innerDraft : uiState.outerDraft;
-      field.value = formatNumber(draft[spinRam || spinInner || spinOuter]);
-    }
-    const alert = document.querySelector('[data-spin-alert]');
-    const markup = renderAlert().trim();
-    if (alert && alert.innerHTML.trim() !== markup) alert.innerHTML = markup;
-    setLiveText('velocityLimit', `超速保护阈值 ${formatNumber(uiState.outerApplied.velocity_limit_turns_s)} rev/s`);
-    syncIdleRefPreview();
-    patchLiveDom();
-  }
-
-  function applyBenchRam(fromDialog = false) {
-    if (!canEditRam() || !isBenchDirty()) return;
-    if (uiState.benchDraft.trip_current_a < uiState.benchDraft.current_limit_a) {
-      uiState.benchDraft.trip_current_a = uiState.benchDraft.current_limit_a;
-    }
-    uiState.benchApplied = { ...uiState.benchDraft };
-    uiState.iqTarget = clamp(uiState.iqTarget, -uiState.benchApplied.current_limit_a, uiState.benchApplied.current_limit_a);
-    uiState.olVoltageV = clamp(uiState.olVoltageV, 0.2, voltageLimit());
-    uiState.busVoltageRead = uiState.benchApplied.bus_voltage_v;
-    logEvent(
-      '写入台架参数',
-      `母线 ${formatNumber(uiState.benchApplied.bus_voltage_v)} V · 限流 ${formatNumber(uiState.benchApplied.current_limit_a)} A · 跳闸 ${formatNumber(uiState.benchApplied.trip_current_a)} A · ${formatNumber(uiState.benchApplied.pole_pairs, { integer: true })} pp · Kt ${formatNumber(uiState.benchApplied.torque_constant_nm_per_a)} N·m/A`,
-      'ok',
-    );
-    writtenInlineMode = fromDialog ? '' : 'open';
-    writtenBench = fromDialog;
-    patchAfterRamWrite();
-  }
-
-  function applyInnerRam() {
-    if (!canEditRam() || !isInnerDirty()) return;
-    if (uiState.benchDraft.trip_current_a < uiState.benchDraft.current_limit_a) {
-      uiState.benchDraft.trip_current_a = uiState.benchDraft.current_limit_a;
-    }
-    uiState.benchApplied.current_limit_a = uiState.benchDraft.current_limit_a;
-    uiState.benchApplied.trip_current_a = uiState.benchDraft.trip_current_a;
-    uiState.innerApplied = { ...uiState.innerDraft };
-    uiState.iqTarget = clamp(uiState.iqTarget, -uiState.benchApplied.current_limit_a, uiState.benchApplied.current_limit_a);
-    const ffTags = [
-      uiState.innerApplied.ff_r ? 'R' : '',
-      uiState.innerApplied.ff_l ? 'L' : '',
-      uiState.innerApplied.ff_bemf ? '反电势' : '',
-    ].filter(Boolean);
-    logEvent(
-      '写入电流环参数',
-      `带宽 ${formatNumber(uiState.innerApplied.current_bandwidth_hz)} Hz · 斜率 ${formatNumber(uiState.innerApplied.iq_slew_a_s)} A/s · 限流 ${formatNumber(uiState.benchApplied.current_limit_a)} A${ffTags.length ? ` · 前馈(${ffTags.join('/')})` : ''}`,
-      'ok',
-    );
-    writtenInlineMode = 'current';
-    patchAfterRamWrite();
-  }
-
-  function applyOuterRam() {
-    if (!canEditRam() || !isOuterDirty()) return;
-    const keys = ownOuterKeys();
-    for (let i = 0; i < keys.length; i += 1) {
-      const k = keys[i];
-      uiState.outerApplied[k] = uiState.outerDraft[k];
-    }
-    const o = uiState.outerApplied;
-    const title = isImpSelected() ? '写入阻抗边界' : uiState.outerView === 'cascade' ? '写入串联参数' : '写入单环参数';
-    const summary = isImpSelected()
-      ? `力矩上限 ${formatNumber(o.torque_limit_nm)} N·m · 超速保护 ${formatNumber(o.velocity_limit_turns_s)} rev/s`
-      : uiState.outerView === 'cascade'
-      ? `速度 Kp=${formatNumber(o.velocity_kp)}，速度 Ki=${formatNumber(o.velocity_ki)}，积分限幅=${formatNumber(o.velocity_integral_limit_nm)}，位置 Kp=${formatNumber(o.cascade_position_kp)}`
-      : `Kp=${formatNumber(o.position_kp)}，Ki=${formatNumber(o.position_ki)}，Kd=${formatNumber(o.position_kd)}，积分上限=${formatNumber(o.position_integral_limit_nm)}`;
-    logEvent(title, summary, 'ok');
-    writtenInlineMode = inlineParameterMode();
-    patchAfterRamWrite();
   }
 
   // ── SVG 三轨同步示波器计算（电流 + 转速 + 位置同时绘制） ──────────────────
@@ -1566,7 +1086,7 @@
     let scopeMode = 'preview';
     if (scopeUi.frozen && Array.isArray(scopeUi.frozenHistory)) {
       scopeMode = 'frozen';
-    } else if (isBusyPhase() || uiState.simFlags.remoteActive || uiState.hasRunTrace) {
+    } else if (isBusyPhase() || remoteActive() || uiState.hasRunTrace) {
       scopeMode = 'trace';
     } else if (ctx.offline) {
       scopeMode = 'offline';
@@ -1848,7 +1368,7 @@
     const errDec = errRounded < 0.1 ? 2 : errRounded < 1 ? 1 : 0;
     const showPosZero = posLo <= 1e-6 && posHi >= -1e-6;
     const posZeroY = clamp(toYPos(0), padY, h - padY);
-    const isLiveSweep = scopeMode === 'trace' && (isBusyPhase() || uiState.simFlags.remoteActive);
+    const isLiveSweep = scopeMode === 'trace' && (isBusyPhase() || remoteActive());
 
     return {
       scopeMode,
@@ -1910,7 +1430,7 @@
           }
         : { iq: null, speed: null, pos: null, err: null },
       emptyTitle: ctx.linkDown ? '通信已断开' : '未连接设备',
-      emptyDesc: ctx.linkDown ? '请恢复链路后继续观测波形' : '连接串口 / CAN，或将上方数据来源切换为「模拟」',
+      emptyDesc: ctx.linkDown ? '按页面顶部的提示断电重连' : '在设备页连接串口或 CAN，或选“模拟”走一遍流程',
     };
   }
 
@@ -1990,16 +1510,16 @@
       kpiBridgeTone = 'is-danger';
     } else if (ctx.disconnected) {
       kpiBridge = '未连接';
-    } else if (uiState.phase === 'fault') {
+    } else if (ctx.unknown) {
+      kpiBridge = '状态未知';
+      kpiBridgeTone = 'is-danger';
+    } else if (ctx.protection === 'fault') {
       kpiBridge = '故障锁存';
       kpiBridgeTone = 'is-danger';
-    } else if (uiState.phase === 'uncertain') {
-      kpiBridge = '状态未知';
-      kpiBridgeTone = 'is-warn';
     } else if (uiState.phase === 'stopping') {
       kpiBridge = '停机中';
       kpiBridgeTone = 'is-warn';
-    } else if (uiState.phase === 'running' || uiState.simFlags.remoteActive) {
+    } else if (uiState.phase === 'running' || remoteActive()) {
       kpiBridge = '输出中';
       kpiBridgeTone = 'is-accent';
     }
@@ -2015,7 +1535,7 @@
       kpiBridgeSub = `${window.ImpedanceGuide.state.txHz} Hz / ${window.ImpedanceGuide.WATCHDOG_MS} ms`;
     } else if (uiState.phase === 'stopping') {
       kpiBridgeSub = `降流 ${STOP_RAMP_RATE_AS.toFixed(1)} A/s`;
-    } else if (uiState.simFlags.remoteActive) {
+    } else if (remoteActive()) {
       kpiBridgeSub = '远程控制中';
     }
 
@@ -2093,43 +1613,11 @@
               ? '串联'
               : '单环';
 
-    const axisText =
-      ctx.linkDown
-        ? '连接断开'
-        : ctx.disconnected
-          ? '未连接'
-          : uiState.phase === 'fault'
-            ? '故障锁存'
-            : uiState.phase === 'uncertain'
-              ? '输出未知'
-              : uiState.phase === 'stopping'
-                ? '降流停机'
-                : uiState.phase === 'running'
-                  ? `${modeTag}运行 · 已开桥`
-                  : uiState.simFlags.remoteActive
-                    ? '其他客户端控制'
-                    : '待机 · 已关桥';
-
     const busIdText = ctx.offline
       ? '--'
       : `${uiState.busVoltageRead.toFixed(1)} V · Id ${formatSigned(uiState.currentId, 2)} A`;
 
-    const faultLimitText =
-      ctx.offline || ctx.unknown || uiState.phase === 'uncertain' ? '未知' :
-        uiState.phase === 'fault' || ctx.protection === 'fault' ? '故障锁存' :
-          ctx.protection === 'unknown' ? '未知' : uiState.limitActive ? '限流中' : '正常';
-
     const linkTextMap = { can: 'CAN', serial: '串口', demo: '模拟' };
-    const linkEncText = ctx.disconnected
-      ? `${linkTextMap[ctx.linkMode] || '串口'} · 未连接`
-      : `${linkTextMap[ctx.linkMode] || '串口'} · ${ctx.encoderValid ? '编码有效' : '无编码'}`;
-
-    const benchSuffix = isBenchDirty() ? '（待写入）' : '';
-    const benchSummary =
-      uiState.mode === 'current'
-        ? `台架 ${formatNumber(uiState.benchApplied.bus_voltage_v)} V · 跳闸 ${formatNumber(uiState.benchApplied.trip_current_a)} A · ${formatNumber(uiState.benchApplied.pole_pairs, { integer: true })} pp${benchSuffix}`
-        : `台架 ${formatNumber(uiState.benchApplied.bus_voltage_v)} V · 限流 ${formatNumber(uiState.benchApplied.current_limit_a)} A · 跳闸 ${formatNumber(uiState.benchApplied.trip_current_a)} A · ${formatNumber(uiState.benchApplied.pole_pairs, { integer: true })} pp · Kt ${formatNumber(uiState.benchApplied.torque_constant_nm_per_a)} N·m/A${benchSuffix}`;
-
     const activeCurve = runningMode === 'outer' && isCurveExcitation(uiState.excitation) && Boolean(window.RefCurveGuide);
     const impTxHz = window.ImpedanceGuide?.state?.txHz || 50;
     const scopeSample = ctx.linkDown
@@ -2148,19 +1636,19 @@
         ? '未连接'
         : scopeUi.frozen
           ? '已定格'
-          : ctx.unknown || uiState.phase === 'uncertain'
+          : ctx.unknown
             ? '状态未知 · 保留波形'
-            : isBusyPhase() || uiState.simFlags.remoteActive
+            : isBusyPhase() || remoteActive()
               ? '采集中'
               : uiState.hasRunTrace
-                ? '上次运行'
+                ? '上次运行' + (uiState.lastRun ? '：' + uiState.lastRun : '')
                 : '待机 · 目标预览';
 
-    const scopeDotState = ctx.linkDown || uiState.phase === 'fault'
+    const scopeDotState = ctx.linkDown || ctx.unknown || ctx.protection === 'fault'
       ? 'is-fault'
       : scopeUi.frozen
         ? 'is-frozen'
-        : isBusyPhase() || uiState.simFlags.remoteActive
+        : isBusyPhase() || remoteActive()
           ? 'is-running'
           : !ctx.disconnected && !ctx.unknown && uiState.phase === 'idle' && !uiState.hasRunTrace
             ? 'is-preview'
@@ -2190,11 +1678,7 @@
       progressPct,
       progressLeft,
       progressRight,
-      axisText,
       busIdText,
-      faultLimitText,
-      linkEncText,
-      benchSummary,
     };
   }
 
@@ -2375,17 +1859,10 @@
     }
   }
 
-  function getParamsBadgeInfo() {
-    const dirty = isCurrentModeDirty();
-    const mode = inlineParameterMode();
-    if (dirty && writtenInlineMode === mode) writtenInlineMode = '';
-    return { text: dirty ? '待写入 RAM' : writtenInlineMode === mode ? '已写入 RAM' : 'RAM 已读回', cls: dirty ? 'is-dirty' : '' };
-  }
-
   function patchLiveDom() {
     const snap = buildStatusSnapshot();
     const geom = computeChartGeometry();
-    const liveActive = isBusyPhase() || uiState.simFlags.remoteActive;
+    const liveActive = isBusyPhase() || remoteActive();
     const runningMode = uiState.activeMode || (isImpSelected() ? 'impedance' : uiState.mode);
     const showKpiProg = uiState.durationMode === 'timed' && runningMode !== 'impedance';
 
@@ -2404,12 +1881,9 @@
     setLiveText('auxMeterVal', snap.auxVal);
     setLiveText('progressLeft', snap.progressLeft);
     setLiveText('progressRight', snap.progressRight);
-    setLiveText('axisText', snap.axisText);
     setLiveText('busIdText', snap.busIdText);
-    setLiveText('faultLimitText', snap.faultLimitText);
-    setLiveText('linkEncText', snap.linkEncText);
-    setLiveText('benchSummary', snap.benchSummary);
     setLiveText('olEquiv', buildOlEquivText());
+    setLiveText('rejected', uiState.rejected);
     setLiveText(
       'velEquiv',
       `= ${formatSigned(uiState.velDir * uiState.velSpeedRps, 1)} rev/s · ${uiState.velDir * Math.round(uiState.velSpeedRps * 60)} RPM`,
@@ -2466,39 +1940,6 @@
     if (auxFill) {
       auxFill.style.width = `${snap.auxPct.toFixed(1)}%`;
       auxFill.className = `spin-meter-fill ${snap.auxCls}`.trim();
-    }
-
-    const pInfo = getParamsBadgeInfo();
-    const pBadge = document.querySelector('[data-spin-live="paramsStatus"]');
-    if (pBadge) {
-      pBadge.className = `spin-sync-tag ${pInfo.cls}`.trim();
-      pBadge.innerHTML = `<i></i><span>${esc(pInfo.text)}</span>`;
-    }
-
-    const applyParamsBtn = document.querySelector('[data-spin-action="apply-params"]');
-    const currentDirty = isCurrentModeDirty();
-    if (applyParamsBtn) {
-      applyParamsBtn.disabled = !canEditRam() || !currentDirty;
-    }
-
-    const saveFlashBtn = document.querySelector('[data-spin-action="save-flash"]');
-    const benchDirty = isBenchDirty();
-    if (benchDirty) writtenBench = false;
-    if (saveFlashBtn) {
-      const anyDirty = currentDirty || benchDirty;
-      saveFlashBtn.disabled = !canEditRam() || anyDirty;
-      saveFlashBtn.title = anyDirty
-        ? '存在待写入 RAM 的修改，请先写入 RAM 后再保存到 Flash'
-        : '将当前 RAM 全部参数与补偿表保存到模拟 Flash';
-    }
-    const dlgBadge = document.querySelector('[data-spin-live="ramStatus"]');
-    if (dlgBadge) {
-      dlgBadge.className = `spin-sync-tag ${benchDirty ? 'is-dirty' : ''}`.trim();
-      dlgBadge.innerHTML = `<i></i><span>${benchDirty ? '待写入 RAM' : writtenBench ? '已写入 RAM' : 'RAM 已读回'}</span>`;
-    }
-    const applyRamBtn = document.querySelector('[data-spin-action="apply-ram"]');
-    if (applyRamBtn) {
-      applyRamBtn.disabled = !canEditRam() || !benchDirty;
     }
 
     setLiveText('axisIqTop', geom.axisIqTop);
@@ -2558,7 +1999,7 @@
     if (isImpSelected() && window.ImpedanceGuide) {
       window.ImpedanceGuide.patchLiveDom({
         phase: uiState.phase,
-        remoteActive: uiState.simFlags.remoteActive,
+        remoteActive: remoteActive(),
         offline: ctx.offline,
         linkMode: ctx.linkMode,
         excitation: uiState.excitation,
@@ -2582,11 +2023,7 @@
       });
     }
 
-    const alertNode = document.querySelector('[data-spin-alert]');
-    if (alertNode) {
-      const nextAlert = renderAlert().trim();
-      if (alertNode.innerHTML.trim() !== nextAlert) alertNode.innerHTML = nextAlert;
-    }
+    patchDock();
 
     const iqLine = document.querySelector('[data-spin-svg="iq"]');
     const refLine = document.querySelector('[data-spin-svg="ref"]');
@@ -2612,60 +2049,17 @@
 
     updateScopeCursorDom(geom, snap);
 
-    const startBtn = document.querySelector('[data-spin-action="start"]');
-    if (startBtn) {
-      startBtn.disabled = !canStartSpin();
-    }
   }
 
   // ── HTML 渲染片段 ──────────────────────────────────────────────────────────
 
   function renderModeBar() {
-    const busy = isBusyPhase();
-    const outerLive = uiState.outerLoopMode;
-    const cascadeDot = outerLive === 1 ? '<i class="spin-impl-live" title="设备当前生效"></i>' : '';
-    const singleDot = outerLive === 0 ? '<i class="spin-impl-live" title="设备当前生效"></i>' : '';
-    const rightSlot =
-      uiState.mode === 'outer'
-        ? `<div class="segmented spin-compact-seg spin-outer-impl" role="group" aria-label="外环形态">
-             <button type="button" class="${uiState.outerView === 'cascade' ? 'active' : ''}" data-spin-outer-view="cascade" ${busy ? 'disabled' : ''}>串联${cascadeDot}</button>
-             <button type="button" class="${uiState.outerView === 'single' ? 'active' : ''}" data-spin-outer-view="single" ${busy ? 'disabled' : ''}>单环${singleDot}</button>
-             <button type="button" class="${uiState.outerView === 'impedance' ? 'active' : ''}" data-spin-outer-view="impedance" title="独立启动模式（start impedance），不改写板端 outer_loop_mode" ${busy ? 'disabled' : ''}>阻抗</button>
-           </div>`
-        : uiState.mode === 'open'
-          ? '<span class="spin-mode-tag is-open"><span>电压矢量</span></span>'
-          : '<span class="spin-mode-tag"><span>电流内环</span></span>';
-    return `
-      <div class="spin-mode-bar">
-        <div class="segmented" role="tablist" aria-label="试转层级">
-          <button type="button" class="${uiState.mode === 'open' ? 'active' : ''}" data-spin-mode="open" ${busy ? 'disabled' : ''}>开环</button>
-          <button type="button" class="${uiState.mode === 'current' ? 'active' : ''}" data-spin-mode="current" ${busy ? 'disabled' : ''}>电流</button>
-          <button type="button" class="${uiState.mode === 'outer' ? 'active' : ''}" data-spin-mode="outer" ${busy ? 'disabled' : ''}>外环</button>
-        </div>
-        ${rightSlot}
-      </div>
-    `;
-  }
-
-  function renderAlert() {
-    const blocker = getStartBlocker();
-    if (!blocker) return '';
-    const toneClass = `is-${blocker.tone}`;
-    const btn = blocker.action
-      ? `<button type="button" data-spin-action="${escAttr(blocker.action.id)}">${esc(blocker.action.label)}</button>`
-      : '';
-    return `
-      <div class="spin-alert ${toneClass}" role="status">
-        <div class="spin-alert-copy">
-          <strong>${esc(blocker.title)}</strong>${esc(blocker.detail)}
-        </div>
-        ${btn}
-      </div>
-    `;
+    return `<div class="segmented spin-modes" role="group" aria-label="控制模式">${Object.entries(MODE_LABELS).map(([mode, name]) =>
+      `<button type="button" class="${flatMode() === mode ? 'active' : ''}" aria-pressed="${flatMode() === mode}" data-spin-mode="${mode}" ${isBusyPhase() ? 'disabled' : ''}>${name}</button>`).join('')}</div>`;
   }
 
   function renderDurationBar(hideExcite = false) {
-    const busy = isBusyPhase() || uiState.simFlags.remoteActive;
+    const busy = isBusyPhase() || remoteActive();
     const stepOn = uiState.excitation === 'step';
     const isCurve = isCurveExcitation(uiState.excitation);
     const rightBlock = hideExcite
@@ -2706,10 +2100,10 @@
   }
 
   function renderOuterExciteRow(targetLocked) {
-    const busy = isBusyPhase() || uiState.simFlags.remoteActive;
+    const busy = isBusyPhase() || remoteActive();
     const isCurve = isCurveExcitation(uiState.excitation);
     const ffOn = Boolean(window.RefCurveGuide?.state?.feedforward);
-    const ffDisabled = uiState.phase === 'stopping' || uiState.simFlags.remoteActive || targetLocked;
+    const ffDisabled = uiState.phase === 'stopping' || remoteActive() || targetLocked;
     const stepOn = uiState.excitation === 'step';
     const items = [
       ['const', '恒定'],
@@ -2742,14 +2136,14 @@
 
   function renderHeroBand() {
     const ctx = getHostContext();
-    const targetLocked = uiState.phase === 'stopping' || uiState.simFlags.remoteActive || ctx.offline;
+    const targetLocked = uiState.phase === 'stopping' || remoteActive() || ctx.offline;
     let controlsHtml = '';
 
     if (isImpSelected() && window.ImpedanceGuide) {
       controlsHtml = window.ImpedanceGuide.renderHero({
         phase: uiState.phase,
         isBusy: isBusyPhase(),
-        remoteActive: uiState.simFlags.remoteActive,
+        remoteActive: remoteActive(),
         offline: ctx.offline,
         linkMode: ctx.linkMode,
         excitation: uiState.excitation,
@@ -2830,7 +2224,7 @@
                 : `<div class="spin-inline">
                      <input type="number" class="spin-hero-input" data-spin-input="posMove" min="-5.0" max="5.0" step="any" value="${formatNumber(uiState.posMoveTurns)}" aria-label="相对位移" ${targetLocked ? 'disabled' : ''} />
                      <span class="spin-unit">rev</span>
-                     ${uiState.phase === 'running' ? '<button type="button" class="spin-step-btn" data-spin-action="send-move">发送</button>' : ''}
+                     ${uiState.phase === 'running' ? '<button type="button" class="spin-step-btn" data-spin-action="send-move">再走一段</button>' : ''}
                    </div>`
           }
         </div>
@@ -2861,7 +2255,7 @@
             <input type="range" class="spin-slider" data-spin-slider="velSpeed" min="${uMeta.min}" max="${uMeta.max}" step="${uMeta.step}" value="${escAttr(dispSpd)}" aria-label="速度滑条" ${targetLocked ? 'disabled' : ''} />
             <div class="spin-sub-note">
               <span data-spin-live="velEquiv">= ${formatSigned(uiState.velDir * uiState.velSpeedRps, 1)} rev/s · ${uiState.velDir * Math.round(uiState.velSpeedRps * 60)} RPM</span>
-              <span data-spin-live="velocityLimit">超速保护阈值 ${formatNumber(uiState.outerApplied.velocity_limit_turns_s)} rev/s</span>
+              <span>超速保护 ${formatNumber(uiState.outerApplied.velocity_limit_turns_s)} rev/s</span>
             </div>
           </div>
           ${renderDurationBar(true)}
@@ -2908,12 +2302,12 @@
     return `
       <div class="spin-hero-band">
         ${controlsHtml}
+        <p class="spin-rejected" data-spin-live="rejected" role="status">${esc(uiState.rejected)}</p>
       </div>
     `;
   }
 
-  function renderMetersBand() {
-    const snap = buildStatusSnapshot();
+  function renderMetersBand(snap) {
     return `
       <div class="spin-meters-band">
         <div class="spin-meter">
@@ -2939,230 +2333,74 @@
     `;
   }
 
-  function renderLedgerCell(scope, key, cfg, valueNum, disabled, title = '') {
-    const val = formatNumber(valueNum, cfg);
-    const stepAttr = cfg.integer ? '1' : 'any';
-    const inputAttr =
-      scope === 'ram' ? `data-spin-ram="${key}"` : scope === 'inner' ? `data-spin-inner="${key}"` : `data-spin-outer="${key}"`;
-    const titleAttr = title ? ` title="${escAttr(title)}"` : '';
-
-    return `
-      <div class="spin-cell"${titleAttr}>
-        <div class="spin-cell-head">
-          <label for="spin-${scope}-${key}">${esc(cfg.label)}</label>
-        </div>
-        <div class="spin-cell-ctrl">
-          <input id="spin-${scope}-${key}" type="number" ${inputAttr} min="${cfg.min}" max="${cfg.max}" step="${stepAttr}" value="${val}" ${disabled ? 'disabled' : ''} />
-          ${cfg.unit ? `<small>${esc(cfg.unit)}</small>` : ''}
-        </div>
-      </div>
-    `;
+  function paramRow(key, dirty, locked) {
+    const meta = GuideTask.PARAM_META[key];
+    const ram = GuideTask.ram()[key], value = GuideTask.draftValue(key);
+    const unused = uiState.mode === 'outer' && uiState.outerCmd === 'vel' && POSITION_ONLY_KEYS.includes(key);
+    const off = locked || unused ? 'disabled' : '';
+    const field = meta.toggle
+      ? `<button type="button" data-spin-toggle="${key}" aria-pressed="${Boolean(value)}" ${off}>${value ? '开' : '关'}</button>`
+      : `<input type="number" data-spin-param="${key}" aria-label="${escAttr(meta.label)}" min="${meta.min}" max="${meta.max}" step="any" value="${formatNumber(value)}" ${off}>`;
+    return `<tr class="${dirty.includes(key) ? 'is-dirty' : ''}" ${unused ? 'title="定速时不经过位置环"' : ''}><th scope="row">${meta.label}</th>
+      <td class="mono">${meta.toggle ? (ram ? '开' : '关') : formatNumber(ram)}</td><td>${field}</td><td>${unused ? '定速不用' : meta.unit}</td></tr>`;
   }
 
-  function renderParamsZone() {
-    const pInfo = getParamsBadgeInfo();
-
-    if (isImpSelected() && window.ImpedanceGuide) {
-      return window.ImpedanceGuide.renderParams({
-        canEditRam: canEditRam(),
-        linkMode: getHostContext().linkMode,
-        isOuterDirty: isOuterDirty(),
-        isBenchDirty: isBenchDirty(),
-        pInfo,
-        outerDraft: uiState.outerDraft,
-        benchApplied: uiState.benchApplied,
-      });
-    }
-
-    if (uiState.mode === 'open') {
-      const busy = !canEditRam();
-      const dirty = isBenchDirty();
-      const anyDirty = dirty;
-      const saveTitle = anyDirty
-        ? '存在待写入 RAM 的修改，请先写入 RAM 后再保存到 Flash'
-        : '将当前 RAM 全部参数与补偿表保存到模拟 Flash';
-      const cells = Object.entries(BENCH_META)
-        .map(([key, cfg]) => renderLedgerCell('ram', key, cfg, uiState.benchDraft[key], busy))
-        .join('');
-
-      return `
-        <div class="spin-params-zone">
-          <div class="spin-zone-head">
-            <div class="spin-inline">
-              <span class="spin-zone-title">台架参数</span>
-              <span class="spin-sync-tag ${pInfo.cls}" data-spin-live="paramsStatus"><i></i><span>${esc(pInfo.text)}</span></span>
-            </div>
-            <div class="spin-zone-actions">
-              <button type="button" class="quiet" data-spin-action="reset-params" ${busy ? 'disabled' : ''}>重置</button>
-              <button type="button" data-spin-action="apply-params" ${busy || !dirty ? 'disabled' : ''}>写入 RAM</button>
-              <button type="button" data-spin-action="save-flash" ${busy || anyDirty ? 'disabled' : ''} title="${escAttr(saveTitle)}">保存到 Flash</button>
-            </div>
-          </div>
-          <div class="spin-ledger">
-            ${cells}
-            <div class="spin-cell is-readonly">
-              <div class="spin-cell-head"><span>停机斜坡</span></div>
-              <strong>${STOP_RAMP_RATE_AS.toFixed(1)} A/s</strong>
-            </div>
-            <div class="spin-cell is-readonly">
-              <div class="spin-cell-head"><span>看门狗</span></div>
-              <strong>${WATCHDOG_TIMEOUT_MS} ms</strong>
-            </div>
-          </div>
-        </div>
-      `;
-    }
-
-    if (uiState.mode === 'current') {
-      const busy = !canEditRam();
-      const dirty = isInnerDirty();
-      const anyDirty = dirty || isBenchDirty();
-      const saveTitle = anyDirty
-        ? '存在待写入 RAM 的修改，请先写入 RAM 后再保存到 Flash'
-        : '将当前 RAM 全部参数与补偿表保存到模拟 Flash';
-      const innerCells = Object.entries(INNER_NUM_META)
-        .map(([key, cfg]) => renderLedgerCell('inner', key, cfg, uiState.innerDraft[key], busy))
-        .join('');
-      const limCell = renderLedgerCell('ram', 'current_limit_a', BENCH_META.current_limit_a, uiState.benchDraft.current_limit_a, busy);
-      const benchSummary = `台架 ${formatNumber(uiState.benchApplied.bus_voltage_v)} V · 跳闸 ${formatNumber(uiState.benchApplied.trip_current_a)} A · ${formatNumber(uiState.benchApplied.pole_pairs, { integer: true })} pp${isBenchDirty() ? '（待写入）' : ''}`;
-
-      return `
-        <div class="spin-params-zone">
-          <div class="spin-zone-head">
-            <div class="spin-inline">
-              <span class="spin-zone-title">电流环参数</span>
-              <span class="spin-sync-tag ${pInfo.cls}" data-spin-live="paramsStatus"><i></i><span>${esc(pInfo.text)}</span></span>
-            </div>
-            <div class="spin-zone-actions">
-              <button type="button" class="quiet" data-spin-action="reset-params" ${busy ? 'disabled' : ''}>重置</button>
-              <button type="button" data-spin-action="apply-params" ${busy || !dirty ? 'disabled' : ''}>写入 RAM</button>
-              <button type="button" data-spin-action="save-flash" ${busy || anyDirty ? 'disabled' : ''} title="${escAttr(saveTitle)}">保存到 Flash</button>
-            </div>
-          </div>
-          <div class="spin-ledger">
-            ${innerCells}
-            ${limCell}
-            <div class="spin-cell">
-              <div class="spin-cell-head"><span>电压前馈</span></div>
-              <div class="spin-ff-group">
-                <button type="button" class="spin-ff-btn ${uiState.innerDraft.ff_r ? 'is-on' : ''}" data-spin-ff="ff_r" ${busy ? 'disabled' : ''}>R</button>
-                <button type="button" class="spin-ff-btn ${uiState.innerDraft.ff_l ? 'is-on' : ''}" data-spin-ff="ff_l" ${busy ? 'disabled' : ''}>L</button>
-                <button type="button" class="spin-ff-btn ${uiState.innerDraft.ff_bemf ? 'is-on' : ''}" data-spin-ff="ff_bemf" ${busy ? 'disabled' : ''}>反电势</button>
-              </div>
-            </div>
-          </div>
-          <div class="spin-bench-line">
-            <span class="spin-bench-summary" data-spin-live="benchSummary">${esc(benchSummary)}</span>
-            <button type="button" class="quiet" data-spin-action="open-bench">台架参数…</button>
-          </div>
-        </div>
-      `;
-    }
-
-    const busy = !canEditRam();
-    const cascade = uiState.outerView === 'cascade';
-    const dirty = isOuterDirty();
-    const pos = uiState.outerCmd === 'pos';
-    const zoneTitle = cascade ? '串联参数' : '单环参数';
-    const renderCell = (key, extraDisabled = false, title = '') =>
-      renderLedgerCell('outer', key, OUTER_META[key], uiState.outerDraft[key], busy || extraDisabled, title);
-
-    const sharedGroup = `
-      <section class="spin-param-group" aria-label="共用">
-        <h4 title="两种外环共用这组固件字段">共用</h4>
-        <div class="spin-ledger has-four">
-          ${renderCell('trajectory_velocity_turns_s', !pos)}
-          ${renderCell('trajectory_accel_turns_s2')}
-          ${renderCell('torque_limit_nm')}
-          ${renderCell('velocity_limit_turns_s')}
-        </div>
-      </section>
-    `;
-
-    const outerGroups = cascade
-      ? `
-        <section class="spin-param-group" aria-label="速度环">
-          <h4>速度环</h4>
-          <div class="spin-ledger">
-            ${renderCell('velocity_kp')}
-            ${renderCell('velocity_ki')}
-            ${renderCell('velocity_integral_limit_nm', false, '0 表示沿用力矩上限；大于 0 时取它与力矩上限中较小者')}
-          </div>
-        </section>
-        <section class="spin-param-group ${pos ? '' : 'is-inactive'}" aria-label="位置环">
-          <h4>位置环</h4>
-          <div class="spin-ledger">
-            ${renderCell('cascade_position_kp', !pos)}
-            ${pos ? '' : '<span class="spin-param-note">定速时不经过位置环</span>'}
-          </div>
-        </section>
-        ${sharedGroup}
-      `
-      : `
-        <section class="spin-param-group" aria-label="位置 PID">
-          <h4>位置 PID</h4>
-          <div class="spin-ledger has-four">
-            ${SINGLE_KEYS.map((key) => renderCell(key)).join('')}
-          </div>
-        </section>
-        ${sharedGroup}
-      `;
-
-    const benchSummary = `台架 ${formatNumber(uiState.benchApplied.bus_voltage_v)} V · 限流 ${formatNumber(uiState.benchApplied.current_limit_a)} A · 跳闸 ${formatNumber(uiState.benchApplied.trip_current_a)} A · ${formatNumber(uiState.benchApplied.pole_pairs, { integer: true })} pp · Kt ${formatNumber(uiState.benchApplied.torque_constant_nm_per_a)} N·m/A${isBenchDirty() ? '（待写入）' : ''}`;
-    const anyDirty = dirty || isBenchDirty();
-    const saveTitle = anyDirty
-      ? '存在待写入 RAM 的修改，请先写入 RAM 后再保存到 Flash'
-      : '将当前 RAM 全部参数与补偿表保存到模拟 Flash';
-
-    return `
-      <div class="spin-params-zone">
-        <div class="spin-zone-head">
-          <div class="spin-inline">
-            <span class="spin-zone-title">${zoneTitle}</span>
-            <span class="spin-sync-tag ${pInfo.cls}" data-spin-live="paramsStatus"><i></i><span>${esc(pInfo.text)}</span></span>
-          </div>
-          <div class="spin-zone-actions">
-            <button type="button" class="quiet" data-spin-action="reset-params" ${busy ? 'disabled' : ''}>重置</button>
-            <button type="button" data-spin-action="apply-params" ${busy || !dirty ? 'disabled' : ''}>写入 RAM</button>
-            <button type="button" data-spin-action="save-flash" ${busy || anyDirty ? 'disabled' : ''} title="${escAttr(saveTitle)}">保存到 Flash</button>
-          </div>
-        </div>
-        <div class="spin-param-groups">${outerGroups}</div>
-        <div class="spin-bench-line">
-          <span class="spin-bench-summary" data-spin-live="benchSummary">${esc(benchSummary)}</span>
-          <button type="button" class="quiet" data-spin-action="open-bench">台架参数…</button>
-        </div>
-      </div>
-    `;
+  /** 参数表标题行：分页标签带未写入项数，右侧是同步状态。 */
+  function renderParamHead() {
+    const mode = flatMode(), dirty = dirtyKeys(), write = GuideTask.writeState();
+    const tabs = mode === 'open' ? [['mode', '台架参数', BENCH_KEYS]]
+      : [['mode', mode === 'impedance' ? '阻抗边界' : `${MODE_LABELS[mode]}参数`, MODE_KEYS[mode]], ['bench', '台架参数', BENCH_KEYS]];
+    const [text, tone] = !guideUI.isConnected() ? ['未读回', ''] : isBusyPhase() ? ['停机后可改', ''] : write === 'busy' ? ['写入中…', '']
+      : write === 'unsure' ? ['读回未确认', 'danger'] : dirty.length ? [`${dirty.length} 项待写入`, 'warn'] : write === 'done' ? ['已写入 RAM', 'ok'] : ['RAM 已读回', ''];
+    return tabs.map(([tab, name, keys]) => {
+      const count = keys.filter((key) => dirty.includes(key)).length;
+      const on = mode === 'open' || uiState.paramTab === tab;
+      return `<button type="button" data-spin-tab="${tab}" aria-pressed="${on}">${name}${count ? ` · ${count}` : ''}</button>`;
+    }).join('') + `<span data-tone="${tone}" role="status">${text}</span>`;
   }
 
+  function renderParamsZone(head) {
+    const mode = flatMode(), bench = mode === 'open' || uiState.paramTab === 'bench';
+    const dirty = dirtyKeys(), locked = !canEditRam();
+    const note = bench ? `停机斜坡 ${STOP_RAMP_RATE_AS.toFixed(1)} A/s、看门狗 ${WATCHDOG_TIMEOUT_MS} ms 由固件固定。`
+      : mode === 'impedance' ? '阻抗不用串联和单环的增益，运行时关闭齿槽补偿和积分。' : mode === 'cascade' ? '积分限幅填 0 表示沿用力矩上限。' : '';
+    return `<div class="spin-params"><div class="spin-param-head" data-spin-param-head>${head}</div>
+      <table><thead><tr><th scope="col">参数</th><th scope="col">RAM</th><th scope="col">新值</th><th scope="col">单位</th></tr></thead>
+        <tbody>${(bench ? BENCH_KEYS : MODE_KEYS[mode]).map((key) => paramRow(key, dirty, locked)).join('')}</tbody></table>
+      ${note ? `<p>${note}</p>` : ''}</div>`;
+  }
+
+  /** 底部操作栏同一时间只给一件事：停止、先处理的阻断、写入新值，或确认后开始。 */
   function renderDock() {
-    const ctx = getHostContext();
-    const canStop = uiState.phase === 'running';
-    const estopDisabled = ctx.offline;
-    const chkDisabled = isBusyPhase() || uiState.simFlags.remoteActive || ctx.offline;
-    return `
-      <div class="spin-dock">
-        <label class="spin-confirm" for="spin-confirm-chk">
-          <input id="spin-confirm-chk" type="checkbox" data-spin-action="toggle-confirm" ${uiState.confirmed ? 'checked' : ''} ${chkDisabled ? 'disabled' : ''} />
-          <span>转轴无卡阻，可随时断电</span>
-        </label>
-        <div class="spin-actions">
-          <div class="spin-actions-main">
-            <button type="button" class="primary" data-spin-action="start" ${canStartSpin() ? '' : 'disabled'}>${isImpSelected() ? '开始阻抗' : '开始试转'}</button>
-            <button type="button" class="quiet" data-spin-action="stop" ${canStop ? '' : 'disabled'}>停止</button>
-          </div>
-          <button type="button" class="danger" data-spin-action="estop" ${estopDisabled ? 'disabled' : ''}>急停</button>
-        </div>
-      </div>
-    `;
+    const { button, act } = guideUI;
+    if (isBusyPhase()) {
+      const stopping = uiState.phase === 'stopping';
+      const text = stopping ? '正在停机并确认关桥…' : '输出中，' + (uiState.durationMode === 'timed' && uiState.activeMode !== 'impedance' ? '到时自动停' : '停止前一直转');
+      return `<span>${text}</span>${button(stopping ? '停机中' : '停止', act('stop'), 'gh-big', stopping)}`;
+    }
+    const blocker = getStartBlocker();
+    if (blocker) return `<span class="${blocker.danger ? 'is-danger' : 'is-warn'}" role="status">${esc(blocker.text)}</span>${blocker.label ? button(blocker.label, blocker.attr, 'gh-big') : ''}`;
+    const dirty = dirtyKeys(), writing = GuideTask.writeState() === 'busy';
+    if (dirty.length && !uiState.keepDrafts) return `<span class="is-warn">有 ${dirty.length} 项新值还没生效</span>
+      ${button('放弃新值', act('drop-drafts'), 'gh-big', writing)}${button('按旧值试转', 'data-spin-action="keep-drafts"', 'gh-big', writing)}${button(writing ? '写入中…' : `写入 RAM（${dirty.length}）`, act('write'), 'primary gh-big', writing)}`;
+    return `<label class="spin-confirm"><input type="checkbox" data-spin-action="toggle-confirm" ${uiState.confirmed ? 'checked' : ''}><span>转轴无卡阻，可随时断电</span></label>
+      ${button(dirty.length ? '按 RAM 旧值试转' : uiState.lastRun ? '再转一次' : '开始试转', 'data-spin-action="start"', 'primary gh-big', !canStartSpin())}`;
+  }
+
+  let dockHtml = '', paramHeadHtml = '';
+  /** 就地更新操作栏和参数表标题；内容没变时不动 DOM，避免点到一半的按钮被换掉。 */
+  function patchDock() {
+    const nextDock = renderDock(), nextHead = renderParamHead();
+    const dock = document.querySelector('[data-spin-dock]'), head = document.querySelector('[data-spin-param-head]');
+    if (dock && nextDock !== dockHtml) dock.innerHTML = dockHtml = nextDock;
+    if (head && nextHead !== paramHeadHtml) head.innerHTML = paramHeadHtml = nextHead;
   }
 
   function renderScopePane() {
     const snap = buildStatusSnapshot();
     const geom = computeChartGeometry();
     const runningMode = uiState.activeMode || (isImpSelected() ? 'impedance' : uiState.mode);
-    const liveActive = isBusyPhase() || uiState.simFlags.remoteActive;
+    const liveActive = isBusyPhase() || remoteActive();
     const showKpiProg = uiState.durationMode === 'timed' && runningMode !== 'impedance';
     const canFreeze = liveActive || scopeUi.frozen;
     const canClear = uiState.hasRunTrace || scopeUi.frozen || scopeUi.lockedRatio !== null;
@@ -3342,6 +2580,7 @@
           </div>
         </div>
 
+        ${renderMetersBand(snap)}
         <div class="spin-scope">
           <div class="spin-scope-head">
             <div class="spin-scope-title">
@@ -3411,139 +2650,17 @@
               <span data-spin-live="progressLeft">${esc(snap.progressLeft)}</span>
               <button type="button" class="spin-cursor-chip" data-scope-action="unlock-cursor" data-scope-cursor-status hidden></button>
             </div>
-            <span class="spin-scope-foot-right" data-spin-live="progressRight">${esc(snap.progressRight)}</span>
+            <span class="spin-scope-foot-right"><span data-spin-live="busIdText">${esc(snap.busIdText)}</span><span data-spin-live="progressRight">${esc(snap.progressRight)}</span></span>
           </div>
         </div>
 
-        <div class="spin-scope-meta">
-          <div class="spin-meta-items">
-            <span>状态<strong data-spin-live="axisText">${esc(snap.axisText)}</strong></span>
-            <span>母线/Id<strong data-spin-live="busIdText">${esc(snap.busIdText)}</strong></span>
-            <span>保护<strong data-spin-live="faultLimitText">${esc(snap.faultLimitText)}</strong></span>
-            <span>链路<strong data-spin-live="linkEncText">${esc(snap.linkEncText)}</strong></span>
-          </div>
-          <button type="button" class="quiet" data-spin-action="open-sim">模拟工况…</button>
-        </div>
       </div>
     `;
     queueMicrotask(() => updateScopeCursorDom(geom, snap));
     return scopeHtml;
   }
 
-  function renderBenchDialog() {
-    const busy = !canEditRam();
-    const dirty = isBenchDirty();
-    const cells = Object.entries(BENCH_META)
-      .map(([key, cfg]) => {
-        const val = formatNumber(uiState.benchDraft[key], cfg);
-        const stepAttr = cfg.integer ? '1' : 'any';
-        return `
-          <div class="spin-cell">
-            <div class="spin-cell-head"><label for="spin-ram-${key}">${esc(cfg.label)}</label></div>
-            <div class="spin-cell-ctrl">
-              <input id="spin-ram-${key}" type="number" data-spin-ram="${key}" min="${cfg.min}" max="${cfg.max}" step="${stepAttr}" value="${val}" ${busy ? 'disabled' : ''} />
-              ${cfg.unit ? `<small>${esc(cfg.unit)}</small>` : ''}
-            </div>
-          </div>
-        `;
-      })
-      .join('');
-
-    return `
-      <dialog id="spin-bench-dialog" aria-labelledby="spin-bench-title">
-        <div class="gh-dialog-head">
-          <h3 id="spin-bench-title">台架参数</h3>
-          <button type="button" class="quiet" data-spin-action="close-bench">关闭</button>
-        </div>
-        <div class="spin-dialog-body">
-          <p class="spin-dialog-note">关桥空闲时可写入演练 RAM；停机斜坡与看门狗仅供读回。</p>
-          <div class="spin-ledger">
-            ${cells}
-            <div class="spin-cell is-readonly">
-              <div class="spin-cell-head"><span>停机斜坡</span></div>
-              <strong>${STOP_RAMP_RATE_AS.toFixed(1)} A/s</strong>
-            </div>
-            <div class="spin-cell is-readonly">
-              <div class="spin-cell-head"><span>看门狗</span></div>
-              <strong>${WATCHDOG_TIMEOUT_MS} ms</strong>
-            </div>
-          </div>
-          <div class="spin-dialog-foot">
-            <span class="spin-sync-tag ${dirty ? 'is-dirty' : ''}" data-spin-live="ramStatus" role="status"><i></i><span>${dirty ? '待写入 RAM' : writtenBench ? '已写入 RAM' : 'RAM 已读回'}</span></span>
-            <div class="spin-zone-actions">
-              <button type="button" class="quiet" data-spin-action="reset-ram" ${busy ? 'disabled' : ''}>恢复默认</button>
-              <button type="button" class="primary" data-spin-action="apply-ram" ${busy || !dirty ? 'disabled' : ''}>写入 RAM</button>
-            </div>
-          </div>
-        </div>
-      </dialog>
-    `;
-  }
-
-  function renderSimDialog() {
-    const f = uiState.simFlags;
-    const isNormal = !f.remoteActive && !f.encoderInvalid && !f.cmdTimeout && !f.driveFault && !f.linkLost;
-    return `
-      <dialog id="spin-sim-dialog" aria-labelledby="spin-sim-title">
-        <div class="gh-dialog-head">
-          <h3 id="spin-sim-title">模拟工况</h3>
-          <button type="button" class="quiet" data-spin-action="close-sim">关闭</button>
-        </div>
-        <div class="spin-dialog-body">
-          <p class="spin-dialog-note">切换模拟设备状态，查看对应界面反馈。</p>
-          <div class="spin-sim-grid">
-            <button type="button" class="quiet ${isNormal ? 'is-active' : ''}" data-spin-sim="normal">正常待机</button>
-            <button type="button" class="quiet ${f.remoteActive ? 'is-active' : ''}" data-spin-sim="remote">远程端占用</button>
-            <button type="button" class="quiet ${f.encoderInvalid ? 'is-active' : ''}" data-spin-sim="no-encoder">无编码器信号</button>
-            <button type="button" class="quiet ${f.cmdTimeout ? 'is-active' : ''}" data-spin-sim="timeout">控制指令超时</button>
-            <button type="button" class="quiet ${f.driveFault ? 'is-active' : ''}" data-spin-sim="fault">过流跳闸</button>
-            <button type="button" class="quiet ${f.linkLost ? 'is-active' : ''}" data-spin-sim="link-lost">通信断开</button>
-          </div>
-        </div>
-      </dialog>
-    `;
-  }
-
   // ── 交互事件委派 ──────────────────────────────────────────────────────────
-
-  function applySimPreset(preset) {
-    clearTimers();
-    clearScopeInspect(true);
-    uiState.simFlags = {
-      remoteActive: preset === 'remote',
-      encoderInvalid: preset === 'no-encoder',
-      cmdTimeout: preset === 'timeout',
-      linkLost: preset === 'link-lost',
-      driveFault: preset === 'fault',
-    };
-    uiState.phase = 'idle';
-    uiState.activeMode = null;
-    uiState.hasRunTrace = false;
-    uiState.elapsedSec = 0;
-    uiState.history = [];
-    uiState.simPosTurns = 0;
-    uiState.simRefPosTurns = 0;
-    uiState.simPosGoalTurns = 0;
-    uiState.simRefVelRps = 0;
-    uiState.confirmed = false;
-    uiState.faultReason = '';
-    uiState.uncertainReason = '';
-
-    if (preset === 'fault') {
-      uiState.phase = 'fault';
-      uiState.faultReason = '过流跳闸';
-    } else if (preset === 'timeout') {
-      uiState.phase = 'uncertain';
-      uiState.uncertainReason = '上条指令未收到应答，当前状态待核对';
-    } else if (preset === 'remote') {
-      ensureTickerRunning();
-    }
-    syncIdleRefPreview();
-
-    const dlg = document.getElementById('spin-sim-dialog');
-    if (dlg && dlg.open) dlg.close();
-    if (typeof window.render === 'function') window.render();
-  }
 
   function resetTracePreview() {
     clearScopeInspect(true);
@@ -3567,18 +2684,8 @@
     clearScopeInspect(true);
     uiState.mode = 'outer';
     uiState.outerView = 'cascade';
-    uiState.outerLoopMode = 1;
-    Object.assign(uiState.outerDraft, CASCADE_EXAMPLE_GAINS);
-    Object.assign(uiState.outerApplied, CASCADE_EXAMPLE_GAINS);
-    uiState.simFlags = {
-      remoteActive: false,
-      encoderInvalid: false,
-      cmdTimeout: false,
-      linkLost: false,
-      driveFault: false,
-    };
-    uiState.faultReason = '';
-    uiState.uncertainReason = '';
+    GuideTask.seedConfiguration(DEMO_CONFIGURATION);
+    uiState.lastRun = '';
     uiState.simPosTurns = 0;
     uiState.simRefPosTurns = 0;
     uiState.simPosGoalTurns = 0;
@@ -3669,40 +2776,26 @@
   }
 
   document.addEventListener('click', (e) => {
-    if (e.target && (e.target.id === 'spin-sim-dialog' || e.target.id === 'spin-bench-dialog') && e.target.open) {
-      e.target.close();
-      return;
-    }
-
     const modeBtn = e.target.closest('[data-spin-mode]');
     if (modeBtn) {
-      if (isBusyPhase()) return;
-      const next = modeBtn.getAttribute('data-spin-mode');
-      if (next && next !== uiState.mode) {
-        uiState.mode = next;
-        if (next !== 'outer' && isCurveExcitation(uiState.excitation)) {
-          uiState.excitation = 'const';
-          uiState.scopeWindowSec = 30;
-        }
-        resetTracePreview();
-        if (typeof window.render === 'function') window.render();
-      }
+      if (modeBtn.disabled) return;
+      selectMode(modeBtn.dataset.spinMode);
+      window.render();
       return;
     }
 
-    const outerViewBtn = e.target.closest('[data-spin-outer-view]');
-    if (outerViewBtn) {
-      if (isBusyPhase()) return;
-      const next = outerViewBtn.getAttribute('data-spin-outer-view');
-      if ((next === 'cascade' || next === 'single' || next === 'impedance') && next !== uiState.outerView) {
-        uiState.outerView = next;
-        if (next === 'impedance' && isCurveExcitation(uiState.excitation)) {
-          uiState.excitation = 'const';
-          uiState.scopeWindowSec = 30;
-        }
-        resetTracePreview();
-        if (typeof window.render === 'function') window.render();
-      }
+    const tabBtn = e.target.closest('[data-spin-tab]');
+    if (tabBtn) {
+      uiState.paramTab = tabBtn.dataset.spinTab;
+      window.render();
+      return;
+    }
+
+    const toggleBtn = e.target.closest('[data-spin-toggle]');
+    if (toggleBtn && !toggleBtn.disabled) {
+      const key = toggleBtn.dataset.spinToggle;
+      GuideTask.setDraft(key, GuideTask.draftValue(key) ? 0 : 1);
+      window.render();
       return;
     }
 
@@ -3710,8 +2803,9 @@
     if (outerCmdBtn) {
       const next = outerCmdBtn.getAttribute('data-spin-outer-cmd');
       if (next && next !== uiState.outerCmd) {
-        if (uiState.phase === 'running' && uiState.outerLoopMode === 1 &&
-            getOuterParameterBlocker(next)) return;
+        const blocker = uiState.phase === 'running' && outerBlocker(next);
+        uiState.rejected = blocker ? `没有切换：${blocker.text}` : '';
+        if (blocker) return patchLiveDom();
         uiState.outerCmd = next;
         if (uiState.phase === 'running') {
           uiState.simIntegralNm = 0;
@@ -3729,7 +2823,7 @@
 
     const exciteBtn = e.target.closest('[data-spin-excite]');
     if (exciteBtn) {
-      if (isBusyPhase() || uiState.simFlags.remoteActive) return;
+      if (isBusyPhase() || remoteActive()) return;
       const next = exciteBtn.getAttribute('data-spin-excite');
       if (next && next !== uiState.excitation) {
         const wasCurve = isCurveExcitation(uiState.excitation);
@@ -3752,7 +2846,7 @@
     const refPresetBtn = e.target.closest('[data-ref-preset]');
     if (refPresetBtn && window.RefCurveGuide) {
       const ctx = getHostContext();
-      if (isBusyPhase() || uiState.simFlags.remoteActive || ctx.offline) return;
+      if (isBusyPhase() || remoteActive() || ctx.offline) return;
       window.RefCurveGuide.selectPreset(
         refPresetBtn.getAttribute('data-ref-preset'),
         uiState.excitation,
@@ -3798,7 +2892,7 @@
         scopeUi.showRef = !scopeUi.showRef;
         patchLiveDom();
       } else if (act === 'toggle-freeze') {
-        const liveActive = isBusyPhase() || uiState.simFlags.remoteActive;
+        const liveActive = isBusyPhase() || remoteActive();
         if (scopeUi.frozen) {
           scopeUi.frozen = false;
           scopeUi.frozenHistory = null;
@@ -3809,7 +2903,7 @@
           patchLiveDom();
         }
       } else if (act === 'clear-trace') {
-        const liveActive = isBusyPhase() || uiState.simFlags.remoteActive;
+        const liveActive = isBusyPhase() || remoteActive();
         if (liveActive) {
           uiState.history = [];
           uiState.runSamples = [];
@@ -3870,7 +2964,7 @@
       const act = refActBtn.getAttribute('data-ref-action');
       if (act === 'toggle-ff') {
         const ctx = getHostContext();
-        if (uiState.phase === 'stopping' || uiState.simFlags.remoteActive || ctx.offline) return;
+        if (uiState.phase === 'stopping' || remoteActive() || ctx.offline) return;
         window.RefCurveGuide.state.feedforward = !window.RefCurveGuide.state.feedforward;
         if (uiState.phase === 'running') {
           uiState.runSamples = [];
@@ -3887,20 +2981,9 @@
       return;
     }
 
-    const ffBtn = e.target.closest('[data-spin-ff]');
-    if (ffBtn) {
-      if (isBusyPhase() || uiState.simFlags.remoteActive) return;
-      const key = ffBtn.getAttribute('data-spin-ff');
-      if (key && Object.hasOwn(uiState.innerDraft, key)) {
-        uiState.innerDraft[key] = uiState.innerDraft[key] ? 0 : 1;
-        if (typeof window.render === 'function') window.render();
-      }
-      return;
-    }
-
     const durModeBtn = e.target.closest('[data-spin-dur-mode]');
     if (durModeBtn) {
-      if (isBusyPhase() || uiState.simFlags.remoteActive) return;
+      if (isBusyPhase() || remoteActive()) return;
       const next = durModeBtn.getAttribute('data-spin-dur-mode');
       if (next && next !== uiState.durationMode) {
         uiState.durationMode = next;
@@ -3925,7 +3008,7 @@
     const presetBtn = e.target.closest('[data-spin-preset]');
     if (presetBtn) {
       const ctx = getHostContext();
-      if (uiState.phase === 'stopping' || uiState.simFlags.remoteActive || ctx.offline) return;
+      if (uiState.phase === 'stopping' || remoteActive() || ctx.offline) return;
       const kind = presetBtn.getAttribute('data-spin-preset');
       const val = Number(presetBtn.getAttribute('data-spin-val'));
       if (kind === 'iq') {
@@ -3942,7 +3025,7 @@
     const impPreset = e.target.closest('[data-imp-preset]');
     if (impPreset && window.ImpedanceGuide) {
       const ctx = getHostContext();
-      if (uiState.phase === 'stopping' || uiState.simFlags.remoteActive || ctx.offline) return;
+      if (uiState.phase === 'stopping' || remoteActive() || ctx.offline) return;
       const p = window.ImpedanceGuide.selectPreset(impPreset.getAttribute('data-imp-preset'));
       if (p && !isBusyPhase()) uiState.excitation = p.excitation;
       syncIdleRefPreview();
@@ -3975,28 +3058,22 @@
       return;
     }
 
-    const simBtn = e.target.closest('[data-spin-sim]');
-    if (simBtn) {
-      applySimPreset(simBtn.getAttribute('data-spin-sim'));
-      return;
-    }
-
     const actBtn = e.target.closest('[data-spin-action]');
     if (!actBtn) return;
     const action = actBtn.getAttribute('data-spin-action');
 
     if (action === 'cycle-step-period') {
-      if (isBusyPhase() || uiState.simFlags.remoteActive) return;
+      if (isBusyPhase() || remoteActive()) return;
       const idx = STEP_PERIODS.indexOf(uiState.stepPeriodSec);
       uiState.stepPeriodSec = STEP_PERIODS[(idx + 1) % STEP_PERIODS.length];
       if (typeof window.render === 'function') window.render();
     } else if (action === 'toggle-ol-dir') {
-      if (uiState.phase === 'stopping' || uiState.simFlags.remoteActive) return;
+      if (uiState.phase === 'stopping' || remoteActive()) return;
       uiState.olDir = uiState.olDir > 0 ? -1 : 1;
       syncIdleRefPreview();
       if (typeof window.render === 'function') window.render();
     } else if (action === 'toggle-vel-dir') {
-      if (uiState.phase === 'stopping' || uiState.simFlags.remoteActive) return;
+      if (uiState.phase === 'stopping' || remoteActive()) return;
       uiState.velDir = uiState.velDir > 0 ? -1 : 1;
       syncIdleRefPreview();
       if (typeof window.render === 'function') window.render();
@@ -4004,152 +3081,25 @@
       if (uiState.phase === 'running' && uiState.activeMode === 'outer' && uiState.outerCmd === 'pos') {
         triggerRelativeMove(uiState.posMoveTurns);
       }
-    } else if (action === 'reset-params') {
-      const ctx = getHostContext();
-      if (ctx.offline || uiState.simFlags.remoteActive || uiState.phase === 'stopping') return;
-      if (uiState.mode === 'open') {
-        if (isBusyPhase()) return;
-        uiState.benchDraft = { ...DEFAULT_BENCH };
-      } else if (uiState.mode === 'current') {
-        if (isBusyPhase()) return;
-        uiState.innerDraft = { ...DEFAULT_INNER };
-        uiState.benchDraft.current_limit_a = DEFAULT_BENCH.current_limit_a;
-      } else {
-        if (!canEditRam()) return;
-        const keys = ownOuterKeys();
-        for (let i = 0; i < keys.length; i += 1) {
-          const k = keys[i];
-          uiState.outerDraft[k] = DEFAULT_OUTER[k];
-        }
-      }
-      if (typeof window.render === 'function') window.render();
-    } else if (action === 'seed-cascade-gains') {
-      if (!canEditRam()) return;
-      Object.assign(uiState.outerDraft, CASCADE_EXAMPLE_GAINS);
-      Object.assign(uiState.outerApplied, CASCADE_EXAMPLE_GAINS);
-      writtenInlineMode = 'cascade';
-      logEvent(
-        '填入示例增益',
-        `速度 Kp=${CASCADE_EXAMPLE_GAINS.velocity_kp} · Ki=${CASCADE_EXAMPLE_GAINS.velocity_ki} · 位置 Kp=${CASCADE_EXAMPLE_GAINS.cascade_position_kp} · 限速 ${CASCADE_EXAMPLE_GAINS.trajectory_velocity_turns_s} rev/s`,
-        'ok',
-      );
-      if (typeof window.render === 'function') window.render();
     } else if (action === 'switch-controller') {
       if (!canEditRam()) return;
-      const nextCtrl = uiState.outerView === 'cascade' ? 1 : 0;
-      if (uiState.outerLoopMode !== nextCtrl) {
-        uiState.outerLoopMode = nextCtrl;
-        uiState.confirmed = false;
-        logEvent(
-          '切换外环控制器',
-          nextCtrl === 1
-            ? '已切换到串联（位置 P → 速度 PI），原有机械参考失效'
-            : '已切换到单环（位置 PID），原有机械参考失效',
-          'ok',
-        );
-        if (typeof window.render === 'function') window.render();
-      }
-    } else if (action === 'apply-params') {
-      if (uiState.mode === 'open') applyBenchRam();
-      else if (uiState.mode === 'current') applyInnerRam();
-      else applyOuterRam();
-    } else if (action === 'save-flash') {
-      if (!canEditRam() || isCurrentModeDirty() || isBenchDirty()) return;
-      if (window.guideUI && typeof window.guideUI.dialog === 'function') {
-        window.guideUI.dialog(
-          '保存到 Flash',
-          '<p>将当前设备 RAM 的全部配置参数与补偿表写入模拟 Flash，掉电重启后继续生效。</p><div class="cal-dialog-actions"><button data-gh-close>取消</button><button class="primary" data-spin-action="confirm-save-flash">确认保存</button></div>',
-        );
-      }
-    } else if (action === 'confirm-save-flash') {
-      if (window.guideUI && typeof window.guideUI.closeDialog === 'function') {
-        window.guideUI.closeDialog();
-      }
-      if (!canEditRam() || isCurrentModeDirty() || isBenchDirty()) return;
-      if (window.GuideTask && typeof window.GuideTask.saveConfiguration === 'function') {
-        window.GuideTask.saveConfiguration();
-      }
-      logEvent('保存到 Flash', '已将当前演练 RAM 配置保存到模拟 Flash', 'ok');
-      if (typeof window.render === 'function') window.render();
-    } else if (action === 'reset-ram') {
-      if (isBusyPhase() || uiState.simFlags.remoteActive) return;
-      writtenBench = false;
-      uiState.benchDraft = { ...DEFAULT_BENCH };
-      if (typeof window.render === 'function') window.render();
-      const dlg = document.getElementById('spin-bench-dialog');
-      if (dlg && typeof dlg.showModal === 'function' && !dlg.open) dlg.showModal();
-    } else if (action === 'apply-ram') {
-      applyBenchRam(true);
+      GuideTask.setOuterLoop(uiState.outerView === 'cascade' ? 1 : 0);
+      window.ImpedanceGuide.state.referenceValid = false;
+      uiState.confirmed = false;
+      window.render();
+    } else if (action === 'show-bench') {
+      uiState.paramTab = 'bench';
+      window.render();
+    } else if (action === 'keep-drafts') {
+      uiState.keepDrafts = true;
+      window.render();
     } else if (action === 'start') {
       beginStartSpin();
-    } else if (action === 'stop') {
-      beginRampStop('手动停止');
-    } else if (action === 'estop') {
-      triggerEmergencyStop();
-    } else if (action === 'clear-fault') {
-      uiState.simFlags.driveFault = false;
-      uiState.phase = 'idle';
-      uiState.faultReason = '';
-      uiState.confirmed = false;
-      logEvent('清除故障', '已清除故障，恢复待机', 'ok');
-      if (typeof window.render === 'function') window.render();
-    } else if (action === 'reprobe-state') {
-      uiState.simFlags.cmdTimeout = false;
-      uiState.phase = 'idle';
-      uiState.activeMode = null;
-      uiState.uncertainReason = '';
-      uiState.currentIq = 0;
-      uiState.currentVq = 0;
-      uiState.currentTorqueNm = 0;
-      uiState.currentSpeedRps = 0;
-      uiState.simRefVelRps = 0;
-      uiState.simRefPosTurns = uiState.simPosTurns;
-      uiState.confirmed = false;
-      syncIdleRefPreview();
-      logEvent('读取设备状态', '设备处于待机，PWM 已关断', 'ok');
-      if (typeof window.render === 'function') window.render();
-    } else if (action === 'switch-can') {
-      if (!isBusyPhase() && window.guideUI?.setLinkMode) {
-        window.guideUI.setLinkMode('can', true);
-      }
     } else if (action === 'imp-set-ref') {
-      if (!isBusyPhase() && window.ImpedanceGuide) {
-        window.ImpedanceGuide.state.referenceValid = true;
-        uiState.simPosTurns = 0;
-        logEvent('建立机械参考', '已把当前电机位置设为 0 rad（reference 0）', 'ok');
-        if (typeof window.render === 'function') window.render();
-      }
-    } else if (action === 'switch-open') {
-      if (!isBusyPhase()) {
-        uiState.mode = 'open';
-        uiState.simPosTurns = 0;
-        uiState.simRefPosTurns = 0;
-        uiState.simPosGoalTurns = 0;
-        uiState.simRefVelRps = 0;
-        uiState.hasRunTrace = false;
-        uiState.confirmed = false;
-        syncIdleRefPreview();
-        if (typeof window.render === 'function') window.render();
-      }
-    } else if (action === 'recover-host') {
-      uiState.simFlags.linkLost = false;
-      if (window.guideUI && typeof window.guideUI.recover === 'function') {
-        window.guideUI.recover();
-      } else if (typeof window.render === 'function') {
-        window.render();
-      }
-    } else if (action === 'open-bench') {
-      const dlg = document.getElementById('spin-bench-dialog');
-      if (dlg && typeof dlg.showModal === 'function') dlg.showModal();
-    } else if (action === 'close-bench') {
-      const dlg = document.getElementById('spin-bench-dialog');
-      if (dlg && dlg.open) dlg.close();
-    } else if (action === 'open-sim') {
-      const dlg = document.getElementById('spin-sim-dialog');
-      if (dlg && typeof dlg.showModal === 'function') dlg.showModal();
-    } else if (action === 'close-sim') {
-      const dlg = document.getElementById('spin-sim-dialog');
-      if (dlg && dlg.open) dlg.close();
+      window.ImpedanceGuide.state.referenceValid = true;
+      uiState.simPosTurns = 0;
+      guideUI.say('机械参考已设为 0 rad。');
+      window.render();
     }
   });
 
@@ -4187,12 +3137,9 @@
       return;
     }
     if (e.key !== 'Enter' || !e.target || !e.target.closest) return;
-    if (e.target.closest('[data-spin-outer]') && canEditRam()) {
+    if (e.target.closest('[data-spin-param]') && canEditRam() && dirtyKeys().length) {
       e.preventDefault();
-      applyOuterRam();
-    } else if (e.target.closest('[data-spin-inner]') && canEditRam()) {
-      e.preventDefault();
-      applyInnerRam();
+      GuideTask.writeDrafts();
     }
   });
 
@@ -4208,7 +3155,7 @@
     const chk = e.target.closest('[data-spin-action="toggle-confirm"]');
     if (chk) {
       uiState.confirmed = Boolean(chk.checked);
-      patchLiveDom();
+      window.render();
       return;
     }
 
@@ -4267,55 +3214,8 @@
       return;
     }
 
-    const innerIn = e.target.closest('[data-spin-inner]');
-    if (innerIn) {
-      const key = innerIn.getAttribute('data-spin-inner');
-      const meta = INNER_NUM_META[key];
-      const raw = innerIn.value.trim();
-      const v = Number(raw);
-      if (meta) {
-        if (raw !== '' && Number.isFinite(v)) {
-          const clamped = clamp(v, meta.min, meta.max);
-          uiState.innerDraft[key] = meta.integer ? Math.round(clamped) : clamped;
-        }
-        innerIn.value = formatNumber(uiState.innerDraft[key], meta);
-        patchLiveDom();
-      }
-      return;
-    }
-
-    const outerIn = e.target.closest('[data-spin-outer]');
-    if (outerIn && canEditRam()) {
-      const key = outerIn.getAttribute('data-spin-outer');
-      const meta = OUTER_META[key];
-      const raw = outerIn.value.trim();
-      const v = Number(raw);
-      if (meta) {
-        if (raw !== '' && Number.isFinite(v)) {
-          const clamped = clamp(v, meta.min, meta.max);
-          uiState.outerDraft[key] = meta.integer ? Math.round(clamped) : clamped;
-        }
-        outerIn.value = formatNumber(uiState.outerDraft[key], meta);
-        patchLiveDom();
-      }
-      return;
-    }
-
-    const ramIn = e.target.closest('[data-spin-ram]');
-    if (ramIn) {
-      const key = ramIn.getAttribute('data-spin-ram');
-      const bounds = BENCH_META[key];
-      const raw = ramIn.value.trim();
-      const v = Number(raw);
-      if (bounds) {
-        if (raw !== '' && Number.isFinite(v)) {
-          const clamped = clamp(v, bounds.min, bounds.max);
-          uiState.benchDraft[key] = bounds.integer ? Math.round(clamped) : clamped;
-        }
-        ramIn.value = formatNumber(uiState.benchDraft[key], bounds);
-        patchLiveDom();
-      }
-    }
+    const paramIn = e.target.closest('[data-spin-param]');
+    if (paramIn) paramIn.value = formatNumber(GuideTask.draftValue(paramIn.dataset.spinParam));
   });
 
   document.addEventListener('input', (e) => {
@@ -4454,34 +3354,6 @@
       return;
     }
 
-    const innerIn = e.target.closest('[data-spin-inner]');
-    if (innerIn) {
-      const key = innerIn.getAttribute('data-spin-inner');
-      const meta = INNER_NUM_META[key];
-      const raw = innerIn.value.trim();
-      const v = Number(raw);
-      if (meta && raw !== '' && Number.isFinite(v)) {
-        const clamped = clamp(v, meta.min, meta.max);
-        uiState.innerDraft[key] = meta.integer ? Math.round(clamped) : clamped;
-        patchLiveDom();
-      }
-      return;
-    }
-
-    const outerIn = e.target.closest('[data-spin-outer]');
-    if (outerIn && canEditRam()) {
-      const key = outerIn.getAttribute('data-spin-outer');
-      const meta = OUTER_META[key];
-      const raw = outerIn.value.trim();
-      const v = Number(raw);
-      if (meta && raw !== '' && Number.isFinite(v)) {
-        const clamped = clamp(v, meta.min, meta.max);
-        uiState.outerDraft[key] = meta.integer ? Math.round(clamped) : clamped;
-        patchLiveDom();
-      }
-      return;
-    }
-
     const impIn = e.target.closest('[data-imp-input]');
     if (impIn && window.ImpedanceGuide) {
       const key = impIn.getAttribute('data-imp-input');
@@ -4496,202 +3368,86 @@
       return;
     }
 
-    const ramIn = e.target.closest('[data-spin-ram]');
-    if (ramIn) {
-      const key = ramIn.getAttribute('data-spin-ram');
-      const bounds = BENCH_META[key];
-      const raw = ramIn.value.trim();
-      const v = Number(raw);
-      if (bounds && raw !== '' && Number.isFinite(v)) {
-        const clamped = clamp(v, bounds.min, bounds.max);
-        uiState.benchDraft[key] = bounds.integer ? Math.round(clamped) : clamped;
-        patchLiveDom();
-      }
+    // 逐字输入时只就地更新，不整页重绘，免得输入框失去光标。
+    const paramIn = e.target.closest('[data-spin-param]');
+    if (paramIn && paramIn.value !== '') {
+      const key = paramIn.dataset.spinParam;
+      GuideTask.setDraft(key, paramIn.value);
+      uiState.keepDrafts = false;
+      paramIn.closest('tr').classList.toggle('is-dirty', dirtyKeys().includes(key));
+      patchLiveDom();
     }
   });
 
-  // ── 暴露给 guide-shell.js / guide-device-status.js 的契约接口 ───────────
+  /** 切换控制模式：open、current、cascade、single 或 impedance。 */
+  function selectMode(mode) {
+    if (mode === flatMode()) return;
+    uiState.mode = mode === 'open' || mode === 'current' ? mode : 'outer';
+    if (uiState.mode === 'outer') uiState.outerView = mode;
+    if ((uiState.mode !== 'outer' || mode === 'impedance') && isCurveExcitation()) {
+      uiState.excitation = 'const';
+      uiState.scopeWindowSec = 30;
+    }
+    uiState.paramTab = 'mode';
+    uiState.rejected = '';
+    resetTracePreview();
+  }
+
+  function render() {
+    if (remoteActive()) ensureTickerRunning();
+    dockHtml = renderDock();
+    paramHeadHtml = renderParamHead();
+    return `<section class="spin-workspace" aria-label="电机试转"><div class="spin-shell">
+      <div class="spin-pane-ctrl">${renderModeBar()}<div class="spin-ctrl-body">${renderHeroBand()}${renderParamsZone(paramHeadHtml)}</div>
+        <div class="spin-dock" data-spin-dock>${dockHtml}</div></div>
+      ${renderScopePane()}</div></section>`;
+  }
+
+  // ── 供外壳、设备页和原型底栏调用的接口 ───────────────────────────────────
 
   window.SpinGuide = {
-    render() {
-      return `
-        <section class="spin-workspace" aria-label="电机试转">
-          <div class="spin-shell">
-            <div class="spin-pane-ctrl">
-              ${renderModeBar()}
-              <div data-spin-alert style="display: contents">${renderAlert().trim()}</div>
-              ${renderHeroBand()}
-              ${renderMetersBand()}
-              ${renderParamsZone()}
-              ${renderDock()}
-            </div>
-            ${renderScopePane()}
-          </div>
-          ${renderBenchDialog()}
-          ${renderSimDialog()}
-        </section>
-      `;
-    },
-
-    selectMode(mode) {
-      if (isBusyPhase()) return;
-      if (mode === 'impedance') {
-        if (uiState.mode !== 'outer' || uiState.outerView !== 'impedance') {
-          uiState.mode = 'outer';
-          uiState.outerView = 'impedance';
-          if (isCurveExcitation(uiState.excitation)) {
-            uiState.excitation = 'const';
-            uiState.scopeWindowSec = 30;
-          }
-          resetTracePreview();
-        }
-        return;
-      }
-      if (['open', 'current', 'outer'].includes(mode) && mode !== uiState.mode) {
-        uiState.mode = mode;
-        if (mode !== 'outer' && isCurveExcitation(uiState.excitation)) {
-          uiState.excitation = 'const';
-          uiState.scopeWindowSec = 30;
-        }
-        resetTracePreview();
-      }
-    },
-
-    applyRefDemo(kind) {
-      return applyRefDemo(kind);
-    },
-
-    activeRefDemo() {
-      return isOuterCurveSelected() ? uiState.refDemoKind : '';
-    },
-
-    openBenchDialog() {
-      const dlg = document.getElementById('spin-bench-dialog');
-      if (dlg && typeof dlg.showModal === 'function' && !dlg.open) dlg.showModal();
-    },
-
-    scenario(id) {
-      writtenInlineMode = '';
-      writtenBench = false;
-      clearTimers();
-      clearScopeInspect(true);
-      uiState.scenarioId = id || 'verified';
-      uiState.phase = 'idle';
-      uiState.activeMode = null;
+    render,
+    selectMode,
+    applyRefDemo,
+    activeRefDemo: () => isOuterCurveSelected() ? uiState.refDemoKind : '',
+    showParams(tab) { uiState.paramTab = tab; },
+    stop: () => beginRampStop('手动停止'),
+    /** 立即停止并保留波形；没有在输出时只清掉“已确认台架”。 */
+    halt(reason) {
+      if (isBusyPhase()) settle(reason);
       uiState.confirmed = false;
-      uiState.faultReason = '';
-      uiState.uncertainReason = '';
-      uiState.elapsedSec = 0;
-      uiState.currentIq = 0;
-      uiState.currentId = 0;
-      uiState.currentVq = 0;
-      uiState.currentTorqueNm = 0;
-      uiState.currentSpeedRps = 0;
-      uiState.simRefVelRps = 0;
-      uiState.simPosTurns = 0;
-      uiState.simRefPosTurns = 0;
-      uiState.simPosGoalTurns = 0;
-      uiState.limitActive = false;
-      uiState.simFlags = {
-        remoteActive: false,
-        encoderInvalid: false,
-        cmdTimeout: false,
-        linkLost: false,
-        driveFault: false,
-      };
-      uiState.hasRunTrace = false;
-      uiState.history = [];
-      if (!uiState.refDemoSeeded && refDemoParam && window.RefCurveGuide) {
-        uiState.refDemoSeeded = true;
-        const needSwitch = urlSearch.get('section') !== 'spin' || urlSearch.get('link') !== 'demo';
-        if (needSwitch) {
-          if (['pos-sine', 'vel-sine', 'tri', 'chirp', 'overlimit'].includes(refDemoParam)) {
-            setTimeout(() => {
-              if (window.guideUI && !window.guideUI.legacy) {
-                window.guideUI.setLinkMode('demo', true);
-                window.guideUI.openSection('spin');
-              }
-              applyRefDemo(refDemoParam);
-              if (typeof window.render === 'function') window.render();
-            }, 0);
-            return;
-          }
-        } else if (applyRefDemo(refDemoParam)) {
-          return;
-        }
-      }
-      if (!uiState.impDemoSeeded && urlSearch.has('impDemo') && window.ImpedanceGuide) {
-        uiState.impDemoSeeded = true;
+    },
+    running: isBusyPhase,
+    stopping: () => uiState.phase === 'stopping',
+    lastRun: () => uiState.lastRun,
+
+    /** 按地址栏的 refDemo、impDemo 直接进入对应演练。 */
+    seedFromUrl() {
+      if (refDemoParam) {
+        guideUI.connectNow('demo');
+        guideUI.go('spin');
+        applyRefDemo(refDemoParam);
+      } else if (urlSearch.has('impDemo')) {
+        guideUI.connectNow(guideUI.linkMode());
+        GuideTask.seedConfiguration(DEMO_CONFIGURATION);
+        guideUI.go('spin');
+        if (!window.ImpedanceGuide.applyDemoFlag(uiState, guideUI.linkMode())) return;
         const ctx = getHostContext();
-        const seedRun = window.ImpedanceGuide.applyDemoFlag(uiState, ctx.linkMode);
-        if (seedRun) {
-          scopeUi.nonCurveWindowSec = 30;
-          uiState.simPosTurns = 0;
-          uiState.currentSpeedRps = 0;
-          uiState.currentIq = 0;
-          uiState.history = [];
-          for (let s = 0; s < MAX_HISTORY_SAMPLES; s += 1) {
-            uiState.elapsedSec = s * (SAMPLE_PERIOD_MS / 1000);
-            if (s === 95) window.ImpedanceGuide.triggerDisturbance(0.09);
-            const sign = uiState.excitation === 'step' && Math.floor(uiState.elapsedSec / uiState.stepPeriodSec) % 2 === 1 ? -1 : 1;
-            const pt = window.ImpedanceGuide.stepPhysics(uiState, SAMPLE_PERIOD_MS / 1000, uiState.benchApplied, uiState.outerApplied, sign, ctx);
-            pushSample(pt.iq, pt.ref, pt.speedRps, pt.speedRef, pt.posTurns, pt.posRef);
-          }
-          uiState.runStartMs = Date.now() - Math.round(uiState.elapsedSec * 1000);
-          ensureTickerRunning();
-          return;
+        scopeUi.nonCurveWindowSec = 30;
+        uiState.simPosTurns = 0;
+        uiState.currentSpeedRps = 0;
+        uiState.currentIq = 0;
+        uiState.history = [];
+        for (let i = 0; i < MAX_HISTORY_SAMPLES; i += 1) {
+          uiState.elapsedSec = i * (SAMPLE_PERIOD_MS / 1000);
+          if (i === 95) window.ImpedanceGuide.triggerDisturbance(0.09);
+          const sign = uiState.excitation === 'step' && Math.floor(uiState.elapsedSec / uiState.stepPeriodSec) % 2 === 1 ? -1 : 1;
+          const pt = window.ImpedanceGuide.stepPhysics(uiState, SAMPLE_PERIOD_MS / 1000, uiState.benchApplied, uiState.outerApplied, sign, ctx);
+          pushSample(pt.iq, pt.ref, pt.speedRps, pt.speedRef, pt.posTurns, pt.posRef);
         }
-      }
-      syncIdleRefPreview();
-      ['spin-sim-dialog', 'spin-bench-dialog'].forEach((dlgId) => {
-        const dlg = document.getElementById(dlgId);
-        if (dlg && dlg.open) dlg.close();
-      });
-    },
-
-    running() {
-      return (uiState.phase === 'running' || uiState.phase === 'stopping') && !isLocked();
-    },
-
-    active() {
-      return (
-        (uiState.phase === 'running' || uiState.phase === 'stopping' || uiState.phase === 'uncertain') &&
-        !isLocked()
-      );
-    },
-
-    statusSummary() {
-      if (isLocked() || uiState.phase === 'idle') return null;
-      const ctx = getHostContext();
-      const linkMap = { can: 'CAN 在线', serial: '串口在线', demo: '模拟' };
-      const linkText = linkMap[ctx.linkMode] || '设备在线';
-
-      if (uiState.phase === 'fault') {
-        return [linkText, '故障锁存', uiState.faultReason || '故障锁存', 'danger'];
-      }
-      if (uiState.phase === 'uncertain') {
-        return [linkText, '输出状态未知', '指令超时，请核对或急停', 'danger'];
-      }
-      if (uiState.phase === 'stopping') {
-        return [linkText, '正在停机', '降流关桥中', 'busy'];
-      }
-      const outerName = uiState.outerLoopMode === 1 ? '串联' : '单环';
-      const modeNames = {
-        open: '开环运行中',
-        current: '电流试转中',
-        impedance: ctx.linkMode === 'can' ? 'CAN 阻抗控制中' : '阻抗控制中',
-        outer: uiState.outerCmd === 'vel' ? `${outerName}定速中` : `${outerName}位移中`,
-      };
-      const modeName = modeNames[uiState.activeMode] || '试转中';
-      const detail =
-        uiState.activeMode === 'impedance' && window.ImpedanceGuide
-          ? (ctx.linkMode === 'can'
-              ? `${window.ImpedanceGuide.state.txHz} Hz 续期 · 余 ${window.ImpedanceGuide.state.watchdogRemainMs} ms`
-              : `${window.ImpedanceGuide.state.txHz} Hz 续期 · 200 Hz 推流`)
-          : uiState.durationMode === 'timed'
-            ? `${uiState.elapsedSec.toFixed(1)} / ${formatNumber(uiState.durationSec)} s`
-            : `连续 · ${HEARTBEAT_INTERVAL_MS} ms 心跳`;
-      return [linkText, modeName, detail, 'busy'];
-    },
+        uiState.runStartMs = Date.now() - Math.round(uiState.elapsedSec * 1000);
+        ensureTickerRunning();
+      } else syncIdleRefPreview();
+    }
   };
 })();

@@ -136,7 +136,7 @@
     presetId: 'spring',
     txHz: 50,
     canNodeId: 1,
-    referenceValid: demoFlag !== 'noref',
+    referenceValid: false,
     lastRejectedReason: '',
     watchdogRemainMs: WATCHDOG_MS,
     disturbNm: 0,
@@ -507,60 +507,19 @@
     return false;
   }
 
-  function getBlocker(ctx, benchApplied, outerApplied) {
-    const capDisabled = urlQuery && urlQuery.get('impCap') === '0';
+  /** 链路或固件不支持阻抗控制时返回原因；与参数是否就绪无关。 */
+  function supportBlocker(ctx) {
     const isCan = ctx.linkMode === 'can';
-    if (isCan && window.guideUI?.canMode?.() === 'classic') {
-      return {
-        tone: 'warn',
-        title: 'CAN 2.0 模式不支持阻抗控制',
-        detail: '20B/16B 原生 float32 阻抗帧仅支持 CAN FD（can_fd=1）；经典 CAN 2.0 仅支持 ISO-TP 管理通道与 8B 实时控制。',
-        action: null,
-      };
-    }
-    if (capDisabled) {
-      return {
-        tone: 'warn',
-        title: isCan ? '固件未报告 CAN 阻抗能力' : '固件未报告串口阻抗能力',
-        detail: isCan ? 'info.can_impedance ≠ 1，请升级固件' : 'info.serial_impedance ≠ 1，请升级固件',
-        action: null,
-      };
-    }
-    if (!state.referenceValid) {
-      return {
-        tone: 'warn',
-        title: '未建立机械参考',
-        detail: '阻抗启动前须在 IDLE 关桥态下设置已知机械参考（reference）',
-        action: { id: 'imp-set-ref', label: '当前位置设 0 rad' },
-      };
-    }
-    const missing = [];
-    const missingKt = !(benchApplied?.torque_constant_nm_per_a > 0);
-    if (missingKt) missing.push('力矩常数 Kt');
-    if (!(outerApplied?.torque_limit_nm > 0)) missing.push('力矩上限');
-    if (!(outerApplied?.velocity_limit_turns_s > 0)) missing.push('超速保护阈值');
-    if (missing.length > 0) {
-      return {
-        tone: 'warn',
-        title: `未就绪：缺 ${missing.length} 项`,
-        detail: `阻抗需配置 ${missing.join('、')}，与位置/速度增益无关。`,
-        action: missingKt ? { id: 'open-bench', label: '台架参数…' } : null,
-      };
-    }
-    const check = validate(state.draft, benchApplied, outerApplied, 0, 0, ctx.linkMode);
-    if (!check.ok) {
-      return {
-        tone: 'danger',
-        title: '设定预检未通过',
-        detail: `${check.message}（不发送本${isCan ? '帧' : '条指令'}，保持上一合法目标）`,
-        action: null,
-      };
-    }
+    if (isCan && window.guideUI?.canMode?.() === 'classic') return { text: 'CAN 2.0 不支持阻抗控制，要用 CAN FD（can_fd=1）。' };
+    if (urlQuery && urlQuery.get('impCap') === '0') return { text: `固件没有启用${isCan ? ' CAN ' : '串口'}阻抗控制，请先升级固件。` };
     return null;
   }
 
-  function canStart(ctx, benchApplied, outerApplied) {
-    return !getBlocker(ctx, benchApplied, outerApplied);
+  /** 参数就绪后还不能启动阻抗的原因：没有机械参考，或设定超限。 */
+  function getBlocker(ctx, benchApplied, outerApplied) {
+    if (!state.referenceValid) return { text: '阻抗按绝对位置出力，要先定机械零点。', label: '把当前位置设为 0 rad', attr: 'data-spin-action="imp-set-ref"' };
+    const check = validate(state.draft, benchApplied, outerApplied, 0, 0, ctx.linkMode);
+    return check.ok ? null : { text: `${check.message}。这组设定不会发送。`, danger: true };
   }
 
   function stepPhysics(spinUi, dtSec, bench, outer, stepSign, ctx) {
@@ -775,62 +734,6 @@
     `;
   }
 
-  function renderParams(spinCtx) {
-    const busy = !spinCtx.canEditRam;
-    const isCan = spinCtx.linkMode === 'can';
-    const dirty = spinCtx.isOuterDirty;
-    const benchDirty = spinCtx.isBenchDirty;
-    const anyDirty = dirty || benchDirty;
-    const pCls = spinCtx.pInfo ? spinCtx.pInfo.cls : dirty ? 'is-dirty' : '';
-    const pText = spinCtx.pInfo ? spinCtx.pInfo.text : dirty ? '待写入 RAM' : 'RAM 已读回';
-    const o = spinCtx.outerDraft;
-    const b = spinCtx.benchApplied;
-    const benchSummary = `台架 ${b.bus_voltage_v} V · 限流 ${b.current_limit_a} A · 跳闸 ${b.trip_current_a} A · Kt ${b.torque_constant_nm_per_a} N·m/A${benchDirty ? '（待写入）' : ''}`;
-    const saveTitle = anyDirty ? '存在待写入 RAM 的修改，请先写入 RAM 后再保存到 Flash' : '将当前 RAM 全部参数与补偿表保存到模拟 Flash';
-    const isoNote = isCan
-      ? (window.guideUI?.canMode?.() === 'classic'
-          ? 'CAN 2.0 模式未开放 0x100+node 阻抗帧（须切回 CAN FD 且设置 can_fd=1）'
-          : '独立于串联/单环参数 · 关闭齿槽补偿与积分 · 仅合法五字段帧续期（心跳不续期）')
-      : '独立于串联/单环 · 关齿槽与积分 · 浮点按板端限值校验 · 合法指令续期';
-
-    return `
-      <div class="spin-params-zone">
-        <div class="spin-zone-head">
-          <div class="spin-inline">
-            <span class="spin-zone-title">阻抗边界</span>
-            <span class="spin-sync-tag ${pCls}" data-spin-live="paramsStatus" role="status"><i></i><span>${esc(pText)}</span></span>
-          </div>
-          <div class="spin-zone-actions">
-            <button type="button" class="quiet" data-spin-action="reset-params" ${busy ? 'disabled' : ''}>重置</button>
-            <button type="button" data-spin-action="apply-params" ${busy || !dirty ? 'disabled' : ''}>写入 RAM</button>
-            <button type="button" data-spin-action="save-flash" ${busy || anyDirty ? 'disabled' : ''} title="${escAttr(saveTitle)}">保存到 Flash</button>
-          </div>
-        </div>
-        <div class="spin-ledger has-four">
-          <div class="spin-cell">
-            <div class="spin-cell-head"><label for="imp-ram-torque">力矩上限</label></div>
-            <div class="spin-cell-ctrl">
-              <input id="imp-ram-torque" type="number" data-spin-outer="torque_limit_nm" min="0.01" max="10" step="any" value="${o.torque_limit_nm}" ${busy ? 'disabled' : ''} />
-              <small>N·m</small>
-            </div>
-          </div>
-          <div class="spin-cell">
-            <div class="spin-cell-head"><label for="imp-ram-vel">超速保护阈值</label></div>
-            <div class="spin-cell-ctrl">
-              <input id="imp-ram-vel" type="number" data-spin-outer="velocity_limit_turns_s" min="0.5" max="100" step="any" value="${o.velocity_limit_turns_s}" ${busy ? 'disabled' : ''} />
-              <small>rev/s</small>
-            </div>
-          </div>
-        </div>
-        <div class="imp-iso-note">${isoNote}</div>
-        <div class="spin-bench-line">
-          <span class="spin-bench-summary" data-spin-live="benchSummary">${esc(benchSummary)}</span>
-          <button type="button" class="quiet" data-spin-action="open-bench">台架参数…</button>
-        </div>
-      </div>
-    `;
-  }
-
   function bitPill(label, valid, ovf, checkOvf) {
     if (!valid) return `<span class="imp-fb-pill is-warn">${esc(label)} 无效</span>`;
     if (checkOvf && ovf) return `<span class="imp-fb-pill is-danger">${esc(label)} 溢出</span>`;
@@ -943,11 +846,10 @@
     decodeCommand,
     validate,
     applyDemoFlag,
+    supportBlocker,
     getBlocker,
-    canStart,
     stepPhysics,
     renderHero,
-    renderParams,
     renderFeedbackBar,
     patchLiveDom,
     selectPreset,

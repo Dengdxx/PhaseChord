@@ -1,21 +1,52 @@
-.ds-strip {
-  display: flex; flex: 1 1 24rem; min-width: 0; align-items: center; gap: .4rem .8rem;
-  flex-wrap: wrap; font-size: 13.5px; color: var(--ink-secondary);
-}
-.ds-strip > span { white-space: nowrap; }
-.ds-board, .ds-output, .ds-fault {
-  padding-left: .75rem;
-  border-left: 1px solid var(--line);
-}
-.ds-link { display: inline-flex; align-items: center; gap: .38rem; color: var(--ink); font-weight: 650; }
-.ds-link i { width: .53rem; height: .53rem; border-radius: 100%; background: var(--muted); }
-.ds-link[data-tone="connected"] i { background: var(--green-ink); }
-.ds-link[data-tone="danger"] i { background: var(--danger); }
-.ds-link[data-tone="busy"] i { background: var(--amber); }
-.ds-board { font-variant-numeric: tabular-nums; color: var(--ink); }
-.ds-tools { display: flex; align-items: center; gap: .4rem; margin-left: .15rem; }
-.ds-tools button, .ds-refresh { min-height: 28px; padding: 2px 10px; font-size: 13.5px; }
-.ds-tools button:last-child { font-weight: 550; }
+/* 设备页 */
+.ds-page { min-height: 100%; display: flex; flex-wrap: wrap; align-items: stretch; gap: 12px; }
+.ds-link, .ds-overview { display: flex; flex-direction: column; }
+.ds-link { flex: 1 1 320px; gap: 14px; padding: 18px 20px 20px; }
+.ds-overview { flex: 999 1 560px; min-width: 0; gap: 18px; padding: 18px 24px 20px; }
+.ds-link h2 { font-size: 16px; }
+.ds-link-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.ds-link-head h2 { font-size: 20px; }
+.ds-link-head strong { color: var(--green-ink); font-weight: 600; }
+.ds-board { margin: 0; display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 8px 12px; }
+.ds-board dt, .ds-samples dt { color: var(--muted); }
+.ds-board dd { margin: 0; overflow-wrap: anywhere; }
+.ds-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.ds-sources { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.ds-sources button { min-height: 30px; font-size: 14px; }
+.ds-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.ds-field > span:first-child, .ds-hint { color: var(--muted); }
+.ds-field select, .ds-field input { width: 100%; }
+.ds-port { display: flex; gap: 8px; }
+.ds-can { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.ds-check { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; }
+.ds-hint { font-size: 13px; line-height: 1.6; }
+.ds-error { color: var(--danger); line-height: 1.6; }
+.ds-warn { color: var(--amber); }
+
+.ds-next { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 16px 18px; background: var(--subtle); border-radius: var(--radius-sm); }
+.ds-next > div:first-child { flex: 1 1 340px; }
+.ds-next small { color: var(--muted); font-size: 13.5px; }
+.ds-next h1 { font-size: 20px; line-height: 30px; }
+.ds-next p { color: var(--ink-secondary); }
+.ds-stages { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr)); gap: 8px; }
+.ds-stages button { padding: 8px 12px; flex-direction: column; align-items: flex-start; gap: 2px; white-space: normal; border-color: var(--line); font-size: 13.5px; }
+.ds-stages strong { font-size: 14px; font-weight: 600; }
+.ds-page [data-ok="true"] { color: var(--green-ink); }
+.ds-page [data-ok="false"] { color: var(--amber); }
+.ds-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.ds-table th, .ds-table td { height: 36px; padding: 4px 12px 4px 0; text-align: left; border-bottom: 1px solid var(--line-soft); }
+.ds-table thead th { color: var(--muted); font-weight: 400; }
+.ds-table tbody th, .ds-table td[data-ok] { font-weight: 600; white-space: nowrap; }
+.ds-table td:nth-child(3) { color: var(--ink-secondary); }
+.ds-samples { margin: 0; padding-top: 14px; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 12px 24px; border-top: 1px solid var(--line); }
+.ds-samples dt { font-size: 13.5px; }
+.ds-samples dd { margin: 0; font-size: 15px; }
+.ds-empty { flex: 1; min-height: 320px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; text-align: center; }
+.ds-empty h1 { font-size: 18px; }
+.ds-empty p { max-width: 30em; color: var(--ink-secondary); line-height: 1.7; }
+.ds-empty .ds-actions { gap: 18px; }
+
+/* 状态详情对话框 */
 #ds-dialog {
   width: min(54rem, calc(100vw - 1.4rem)); max-height: min(85vh, 48rem); padding: 0;
   color: var(--ink); background: var(--surface); border: 1px solid var(--line-strong);
@@ -23,12 +54,11 @@
 }
 #ds-dialog[open] { display: flex; flex-direction: column; }
 #ds-dialog::backdrop { background: #15140f55; }
-#ds-dialog > header, #ds-dialog > footer {
+#ds-dialog > header {
   display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .8rem 1.15rem;
 }
 #ds-dialog > header { border-bottom: 1px solid var(--line); }
-#ds-dialog > header p, #ds-dialog > footer small { font-size: .82rem; color: var(--muted); }
-#ds-dialog > footer { border-top: 1px solid var(--line); }
+#ds-dialog > header p { font-size: .82rem; color: var(--muted); }
 .ds-dialog-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: .8rem 1.15rem; }
 .ds-dialog-body > section + section, .ds-config, .ds-board-links { margin-top: .95rem; }
 .ds-dialog-body h3 { margin-bottom: .35rem; color: var(--ink); }
@@ -68,9 +98,7 @@
 .ds-dot.is-warn { background: var(--amber); }
 .ds-list dt, .ds-ready > div > span:first-child { color: var(--ink-secondary); }
 .ds-list dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-.ds-ready > div > span:last-child, .ds-needs li, .ds-config summary { overflow-wrap: anywhere; }
-.ds-needs { list-style: none; padding: 0; margin: 0; }
-.ds-needs li { display: flex; align-items: baseline; flex-wrap: wrap; gap: .15rem .55rem; padding: .25rem 0; }
+.ds-ready > div > span:last-child, .ds-config summary { overflow-wrap: anywhere; }
 button.ds-inline {
   color: var(--accent-ink); white-space: normal; text-align: left; border: 0; background: transparent;
   min-height: 1.6rem; border-radius: var(--radius-sm); padding: .08rem .3rem; font-size: .86rem;
@@ -85,6 +113,5 @@ button.ds-inline {
 .ds-config details { padding: .5rem 0; }
 .ds-config code { overflow-wrap: anywhere; }
 @container workbench (max-width: 650px) {
-  .ds-strip { flex-basis: 100%; gap: .25rem .55rem; }
   .ds-list > div, .ds-ready > div { grid-template-columns: minmax(6.8rem, .75fr) minmax(0, 1.25fr); }
 }
