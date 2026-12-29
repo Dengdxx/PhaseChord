@@ -410,43 +410,43 @@
   };
 
   const symptoms = [
-    { title: '无法连接或识别板卡', keywords: '串口 SWD 固件 端口 身份 无响应 board_not_running',
+    { title: '无法连接或识别板卡', point: 'power.first-dcbus/vcc', keywords: '串口 SWD 固件 端口 身份 无响应 board_not_running',
       checks: [
         ['查端口并只读识别', '选择实际串口，关闭占用它的程序。若端口列表为空，检查 USB 数据线和 CH343P 驱动。连接后用板上已知固件读取身份和静态状态。', ['link.identify']],
         ['仍无响应或仅由下载器供电', '核对固件来源与板卡的供电方式。只接 SWD 时须先确认供电能力和反灌条件，再查数字与模拟供电。', ['fw.flash', 'power.first-dcbus/vcc', 'power.first-dcbus/vcca']],
         ['供电稳定仍反复复位', '观察上电时序和 NRST，再核对 HSE 与系统时钟。', ['power.sequence', 'clock.hse']],
       ] },
-    { title: '上电异常或母线读数不对', keywords: '电压 过流 静态电流 电源 VCC VCCA DCBUS bus_voltage',
+    { title: '上电异常或母线读数不对', point: 'power.first-dcbus/vcc', keywords: '电压 过流 静态电流 电源 VCC VCCA DCBUS bus_voltage',
       checks: [
         ['先核对接线与供电范围', '断电检查极性、短路和地参考，对照当前电源的批准范围。', ['board.unpowered']],
         ['定位异常电源轨', '对照母线、数字与模拟供电的实测读数，随后核对静态电流。', ['power.first-dcbus/dcbus', 'power.first-dcbus/vcc', 'power.first-dcbus/vcca', 'power.first-dcbus/static-current']],
         ['检查瞬态与关断', '稳态读数正常而复位时异常，再查上电时序和驱动输入。', ['power.sequence', 'driver.inputs-idle']],
       ] },
-    { title: '电流漂移、方向或幅值异常', keywords: '零偏 增益 ADC 采样 符号 current_zero current_sample sample_stale',
+    { title: '电流漂移、方向或幅值异常', point: 'sense.static', keywords: '零偏 增益 ADC 采样 符号 current_zero current_sample sample_stale',
       checks: [
         ['确认静态采样', '先观察原始 ADC 是否更新、是否落在线性窗内，再核对零电流时的噪声。', ['sense.static', 'sense.zero']],
         ['对照独立电流基准', '在已知电流工况核对逻辑相、实际相、增益和极性。', ['sense.trust', 'sense.gain']],
         ['查看采样窗与触发余量', '异常只在开关动作中出现时，核对 ADC 窗口与触发时序。', ['sense.adc-window', 'pwm.sample-timing']],
       ] },
-    { title: '编码器跳变或校准失败', keywords: 'SPI 失锁 角度 换相 极对数 磁铁 encoder_sample commutation pole_pairs',
+    { title: '编码器跳变或校准失败', point: 'power.first-dcbus/vcc', keywords: 'SPI 失锁 角度 换相 极对数 磁铁 encoder_sample commutation pole_pairs',
       checks: [
         ['手转检查角度连续性', '观察手转角度、方向及错误计数，确认编码器与电机装配。', ['encoder.handturn']],
         ['追查采样与极对数', '核对 SPI 帧错误、极对数和台架参数。', ['encoder.spi-timing', 'config.bench-params']],
         ['复核换相或绝对角', '按症状选择换相、基础编码器校准或独立角度基准。', ['cal.commutation', 'cal.encoder-basic', 'cal.encoder']],
       ] },
-    { title: '过流、故障锁存或未关桥', keywords: 'break 短路 急停 保护 board_fault axis_fault overcurrent outputs_active',
+    { title: '过流、故障锁存或未关桥', point: 'power.first-dcbus/dcbus', keywords: 'break 短路 急停 保护 board_fault axis_fault overcurrent outputs_active',
       checks: [
         ['确认输出状态', '关桥状态未知时先独立断电，新连接只读核对后人工恢复。', ['link.identify']],
         ['核对保护与采样依据', '检查实际电流、零偏、增益和板卡保护条件。', ['protection.prepare', 'sense.zero', 'sense.trust']],
         ['按故障来源取证', '在专用验收工况对照独立关断波形、比较器或处理器异常。', ['fault.shutdown-delay', 'protect.comparator', 'protect.hardfault']],
       ] },
-    { title: '电机不动、抖动或定位超差', keywords: '速度 力矩 电阻 电感 位置 position_reference position_kp torque_constant phase_resistance phase_inductance',
+    { title: '电机不动、抖动或定位超差', point: 'sense.static', keywords: '速度 力矩 电阻 电感 位置 position_reference position_kp torque_constant phase_resistance phase_inductance',
       checks: [
         ['检查基础就绪条件', '先核对板卡状态、装配与台架参数，识别阻塞原因。', ['link.identify', 'config.bench-params']],
         ['复核电机常数与电流方向', '按当前装配核对 R/L 和换相关系，再看已记录的正负电流响应。', ['cal.r', 'cal.l', 'cal.commutation', 'current.step']],
         ['检查机械参考和位置响应', '核对位置参数、机械参考和行程，再选保持或小幅定位。', ['config.position-params', 'motion.limits', 'position.hold', 'position.small-move']],
       ] },
-    { title: '重启后配置丢失', keywords: 'Flash 保存 参数 掉电 RAM config_error',
+    { title: '重启后配置丢失', point: 'power.first-dcbus/vcc', keywords: 'Flash 保存 参数 掉电 RAM config_error',
       checks: [
         ['核对当前板卡与 RAM', '读取设备身份，确认写入的是当前装配的参数。', ['link.identify', 'config.bench-params']],
         ['复核保存和重启读回', '查本次保存前的快照与人工重启后的全量读回差异。', ['config.save']],
@@ -454,119 +454,102 @@
       ] },
   ];
 
-  const expandedChecks = symptoms.map(() => new Set([0]));
-  const view = { choice: 0, query: '' };
+  const view = { choice: 0, query: '', item: '' };
+  // 这些任务在别的页面完成，按钮写明要去哪里，其余任务在本页右侧显示板上位置。
   const routeLabels = {
-    'config.bench-params': '标定参数设置',
-    'config.position-params': '外环试转参数',
-    'config.save': '标定校准 · 保存与核对'
+    'link.identify': '看设备状态',
+    'config.bench-params': '核对台架参数',
+    'config.position-params': '核对位置参数',
+    'config.save': '标定的保存与核对',
+    'current.step': '试一次电流阶跃',
+    'position.hold': '去位置试转',
+    'position.small-move': '去位置试转',
   };
 
   function escape(text) {
     return String(text).replace(/[&<>"']/g, ch => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[ch]);
   }
 
-  function taskRow(id, measurement) {
+  /** 解析“任务/测项”引用；route 为别的页面的入口文字，在本页查看时为空。 */
+  function resolve(ref) {
+    const [id, measurement] = ref.split('/');
     const task = byId.get(id);
-    const measure = measurement && task.measurements.find(item => item.id === measurement);
-    const subtitle = measure ? task.title : benches[task.bench];
-    const title = measure ? measure.title : (routeLabels[id] || task.title);
-    return `<button type="button" class="gl-task" data-gl-task="${id}" ${measure ? 'data-gl-measure="' + measure.id + '"' : ''}>
-      <span class="gl-task-label"><strong>${escape(title)}</strong>
-      <small>${escape(subtitle)}${!measure && task.measurements.length > 1 ? ' · ' + task.measurements.length + ' 个测项' : ''}</small></span>
-      <span class="gl-arrow" aria-hidden="true">›</span></button>`;
+    const measure = task.measurements.find(item => item.id === measurement);
+    const step = CalibrationGuide.stepOf(id);
+    const route = routeLabels[id] || (step ? `标定第 ${CalibrationGuide.info(step).num} 步` : '');
+    return { id, task, measure, route, title: route || (measure || task).title };
   }
 
-  function diagnosisPane() {
-    const choice = view.choice;
-    const symptom = symptoms[choice];
-    return `<div class="gl-columns"><nav class="gl-index" aria-label="按症状选择">
-      ${symptoms.map((item, i) => `<button type="button" data-gl-choice="${i}" class="gl-choice" aria-pressed="${choice === i}"><span>${item.title}</span><span class="gl-arrow" aria-hidden="true">›</span></button>`).join('')}</nav>
-      <section class="gl-group"><header class="gl-group-head"><h3>${symptom.title}</h3><span>${symptom.checks.length} 步排查</span></header>
-        <ol class="gl-checks">${symptom.checks.map(([name, hint, ids], step) =>
-          `<li><details data-gl-symptom="${choice}" data-gl-step="${step}" ${expandedChecks[choice].has(step) ? 'open' : ''}>
-          <summary>${name}</summary><p>${hint}</p><div class="gl-check-tasks">
-          ${choice === 0 && step === 0 ? '<button type="button" data-gh-status>查看连接状态 <span aria-hidden="true">›</span></button>' : ''}${ids.map(ref => {
-            const [id, measurement] = ref.split('/');
-            const task = byId.get(id);
-            const measure = measurement && task.measurements.find(item => item.id === measurement);
-            const label = measure ? measure.title : (routeLabels[id] || task.title);
-            return `<button type="button" data-gl-task="${id}" ${measure ? 'data-gl-measure="' + measure.id + '"' : ''}>${escape(label)} <span aria-hidden="true">›</span></button>`;
-          }).join('')}</div></details></li>`).join('')}</ol>
-      </section></div>`;
-  }
-
-  function searchPane(query) {
-    const words = query.trim().toLocaleLowerCase().split(/\s+/);
+  function symptomList() {
+    const words = view.query.trim().toLocaleLowerCase().split(/\s+/);
     const matches = text => words.every(word => text.toLocaleLowerCase().includes(word));
-    const rows = [];
+    const list = symptoms.map((item, i) => [item, i]).filter(([item]) => matches(item.title + ' ' + item.keywords));
+    const choices = list.map(([item, i]) =>
+      `<button type="button" class="gl-choice" ${guideUI.act('go:diagnose/' + i)} aria-pressed="${view.choice === i}">${item.title}</button>`).join('');
+    if (!view.query.trim()) return choices;
+
+    const refs = [];
     for (const task of tasks) {
       const searchable = task.title + ' ' + task.id;
       if (matches(searchable)) {
-        rows.push(taskRow(task.id));
+        refs.push(task.id);
         continue;
       }
       for (const m of task.measurements) {
         const pins = task.id === 'power.first-dcbus' ? powerSignals[m.id][1] : '';
         if (matches([searchable, m.id, m.title, m.scene, pins, m.description].join(' ')))
-          rows.push(taskRow(task.id, task.measurements.length > 1 ? m.id : undefined));
+          refs.push(task.measurements.length > 1 ? `${task.id}/${m.id}` : task.id);
       }
     }
-    const suggestions = symptoms.flatMap((item, i) =>
-      matches(item.title + ' ' + item.keywords) ? [`<button type="button" data-gl-choice="${i}">${item.title} <span aria-hidden="true">›</span></button>`] : []);
-    return `<div class="gl-results" aria-label="搜索结果">
-      ${suggestions.length ? `<div class="gl-check-tasks">${suggestions.join('')}</div>` : ''}
-      ${rows.length ? `<header class="gl-group-head"><h3>匹配任务与测项</h3><span>${rows.length} 项</span></header>${rows.join('')}`
-        : !suggestions.length ? '<p class="gl-empty">没有匹配的任务或测项。可换用任务名、测项 ID 或元件位号查询。</p>' : ''}
-      </div>`;
+    if (!choices && !refs.length) return '<p>没有匹配的症状或测点，换任务名、测项或元件位号试试。</p>';
+    return choices + (refs.length ? `<h3>任务与测点</h3>${refs.map(ref => {
+      const { task, measure, title } = resolve(ref);
+      return `<button type="button" class="gl-choice" ${guideUI.act('task:' + ref)} aria-pressed="false"><span>${escape(title)}<small>${escape(measure ? task.title : benches[task.bench])}</small></span></button>`;
+    }).join('')}` : '');
   }
 
-  function pane() {
-    const query = view.query.trim();
-    return query ? searchPane(query) : diagnosisPane();
-  }
-
-  /** 返回故障排查工作区的离线 HTML。宿主页负责展示详情及保管本地记录。 */
-  function renderLibrary() {
-    const placeholder = '搜索症状或测点';
-    return `<section class="gl-library" data-gl-section="diagnose" aria-label="故障排查">
-      <div class="gl-header"><h2>故障排查</h2><label class="gl-search">
-        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8.2" cy="8.2" r="5.6"/><path d="m12.5 12.5 4 4"/></svg>
-        <input type="search" data-gl-search aria-label="${placeholder}" placeholder="${placeholder}" value="${escape(view.query)}"></label></div>
-      <div class="gl-pane">${pane()}</div></section>`;
-  }
-
-  document.addEventListener('click', event => {
-    const node = event.target.closest?.('[data-gl-task], [data-gl-choice]');
-    const root = node?.closest('[data-gl-section]');
-    if (!root) return;
-    const data = node.dataset;
-    if (data.glTask) {
-      window.guideUI.openTask(data.glTask, data.glMeasure);
-      return;
+  /** 排查页：左侧选症状或搜索，中间是排查步骤，右侧是当前任务的板上位置。 */
+  function renderLibrary(item, measurement) {
+    const uses = symptom => symptom.checks.some(([, , refs]) => refs.includes(item) || refs.includes(`${item}/${measurement}`));
+    if (item && item !== view.item && !uses(symptoms[view.choice])) {
+      const owner = symptoms.findIndex(uses);
+      if (owner >= 0) view.choice = owner;
     }
-    view.choice = Number(data.glChoice);
-    view.query = '';
-    root.querySelector('[data-gl-search]').value = '';
-    root.querySelector('.gl-pane').innerHTML = pane();
-    root.querySelector(`[data-gl-choice="${view.choice}"]`)?.focus({preventScroll: true});
-  });
+    view.item = item;
+    const symptom = symptoms[view.choice];
+    const shown = item ? resolve(`${item}/${measurement}`) : resolve(symptom.point);
+    const checks = symptom.checks.map(([name, hint, refs]) => {
+      const seen = new Set();
+      const buttons = refs.map(ref => {
+        const { id, measure, route, title } = resolve(ref);
+        if (seen.has(title)) return '';
+        seen.add(title);
+        const current = !route && id === shown.id && (!measure || measure === shown.measure);
+        return `<button type="button" class="${route ? 'gh-link' : ''}" ${guideUI.act('task:' + ref)} ${route ? '' : `aria-pressed="${current}"`}>${escape(title)}</button>`;
+      });
+      return `<li><h3>${name}</h3><p>${hint}</p><div class="gl-refs">${buttons.join('')}</div></li>`;
+    });
+    return `<div class="gl-page">
+      <section class="gh-card gl-symptoms" aria-label="症状">
+        <h2><label for="gl-search">看到什么现象</label></h2>
+        <input type="search" id="gl-search" placeholder="搜症状、元件或测点，如 VCC、Q7" value="${escape(view.query)}">
+        <div class="gl-list">${symptomList()}</div>
+      </section>
+      <section class="gh-card gl-steps" aria-label="排查步骤"><h2>${symptom.title}</h2><ol>${checks.join('')}</ol></section>
+      <section class="gh-card gl-point" aria-label="板上位置">${GuideTask.render(shown.id, shown.measure?.id)}</section>
+    </div>`;
+  }
 
   document.addEventListener('input', event => {
-    const search = event.target.closest?.('[data-gl-search]');
-    if (!search) return;
-    const root = search.closest('[data-gl-section]');
-    view.query = search.value;
-    root.querySelector('.gl-pane').innerHTML = pane();
+    if (event.target.id !== 'gl-search') return;
+    view.query = event.target.value;
+    document.querySelector('.gl-list').innerHTML = symptomList();
   });
 
-  document.addEventListener('toggle', event => {
-    const step = event.target;
-    if (!step.matches?.('details[data-gl-step]') || !step.isConnected) return;
-    const open = expandedChecks[Number(step.dataset.glSymptom)];
-    if (step.open) open.add(Number(step.dataset.glStep));
-    else open.delete(Number(step.dataset.glStep));
-  }, true);
-
-  window.GuideLibrary = { render: renderLibrary, task: id => byId.get(id), tasks };
+  window.GuideLibrary = {
+    render: renderLibrary,
+    /** 选中第 index 个症状（0 无法连接，4 过流或故障锁存），并清掉搜索词。 */
+    choose(index) { view.choice = Number(index); view.query = ''; },
+    task: id => byId.get(id),
+  };
 })();

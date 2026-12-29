@@ -1,148 +1,118 @@
-/** @file 标定校准原型（新版 3 工装阶段 × 7 步防耦合标定与参数辨识流程）。
- *  仅管视觉与简单点击交互，复用当前演练 RAM、设备读回、256 点表悬停曲线与标定参数弹窗。
- */
+/** @file 标定页：7 步标定加“保存到 Flash”和“重启读回核对”，每次只执行选中的一步，结果进 RAM，不自动开始下一步。 */
 (() => {
   'use strict';
 
   const PHASES = [
-    { id: 'A', label: '阶段 1 · 关桥静态', fixture: '无需工装', cls: '' },
-    { id: 'B', label: '阶段 2 · 锁轴电气', fixture: '只锁一次轴', cls: 'is-lock' },
-    { id: 'C', label: '阶段 3 · 松轴空载旋转', fixture: '拆夹具一次跑完', cls: 'is-spin' }
+    { id: 'A', label: '关桥静态', fixture: '不用工装' },
+    { id: 'B', label: '锁轴电气', fixture: '锁紧轴' },
+    { id: 'C', label: '松轴旋转', fixture: '松开锁轴，卸下外载' },
+    { id: 'D', label: '收尾', fixture: '' }
   ];
 
-  const STEPS = ['zero', 'rl', 'deadtime', 'sweep', 'identify', 'encoder_refine', 'cogging'];
-
-  const actions = {
+  // doing 是执行中的说明，error 是没有通过时的处理办法；limits 是本步用到、可就地修改的限值。
+  const STEPS = {
     zero: {
-      num: 1, phase: 'A', owner: 'fw', ownerLabel: '固件内置', optional: false, recommended: false,
-      title: '三相电流校零',
-      description: '关桥零电流状态下测量 A/B/C 三相 ADC 零偏码值（128 个线性窗样本），建立后续全部电流测量基准。',
-      setup: '保持关桥静止，确认三相绕组实际电流为零。',
-      isolate: 'PWM 全关，无激励、不启用任何补偿。',
-      invalidation: '重跑会标记步骤 2（R/L）、3（死区）、5（Kt/摩擦/J）为“建议复测”。'
+      num: 1, phase: 'A', owner: '固件内置', title: '三相电流校零', verb: '开始标定', limits: [],
+      description: '在关桥零电流下测 A、B、C 三相的 ADC 零偏，作为后面所有电流测量的基准。',
+      setup: '轴静止，三相实际电流为零',
+      doing: '正在关桥测量，轴不会动',
+      error: '零偏波动超过允许范围，结果没有写入 RAM。确认三相没有电流后重跑。',
+      isolate: 'PWM 全关，不启用任何补偿。'
     },
     rl: {
-      num: 2, phase: 'B', owner: 'fw', ownerLabel: '固件内置', optional: false, recommended: false,
-      title: '相电阻与相电感',
-      description: '锁轴依次执行相电阻（cal r，两档稳态差分 ΔV/ΔI）和相电感（cal l，0.5 ms 脉冲瞬态拟合）。',
-      setup: '固定电机轴（位置波动 < 4 码 / 0.088°），记录绕组温度与限压限流条件。',
-      isolate: '开环 αβ 脉冲，不走 dq 伺服与死区补偿；测阻差分自动消去恒定管压降。',
-      invalidation: '重跑会标记步骤 3（死区）与步骤 5（Kt/摩擦/J）为“建议复测”。'
+      num: 2, phase: 'B', owner: '固件内置', title: '相电阻与相电感', verb: '开始标定',
+      limits: ['calibration_voltage_v', 'calibration_current_a', 'calibration_settle_s', 'calibration_resistance_target_a', 'calibration_resistance_max_beta_ratio'],
+      description: '先用两档电压的稳态电流差算相电阻，再用电流瞬态算相电感。电阻失败时不再测电感。',
+      setup: '电机轴已锁紧，可随时断电',
+      doing: '正在锁轴通电，轴不应转动',
+      error: '测阻窗口内转轴移动过大，结果没有写入 RAM。锁紧轴后重跑。',
+      isolate: '开环 αβ 脉冲，不走电流环和死区补偿。'
     },
     deadtime: {
-      num: 3, phase: 'B', owner: 'host', ownerLabel: '上位机 · 可选', optional: true, recommended: false,
-      title: '死区电压辨识',
-      description: '与步骤 2 共用同一次锁轴装夹，正反双向扫小电流（自动消除电流零偏）提取 Vβ − R·Iβ 过零跳变台阶，并钳位在硬件理论上限 t_dt × f_pwm × Vbus 内。',
-      setup: '继续保持锁轴，建议在刚测完 R 的恒温状态下执行；也可跳过并沿用默认值。',
-      isolate: '执行前自动临时置 deadtime_comp_v = 0，避免旧补偿量叠入测量造成重复补偿。',
-      invalidation: '若步骤 5 已完成，重跑会提示复核 Kt 拟合；不影响编码器与齿槽表。'
+      num: 3, phase: 'B', owner: '上位机，可选', title: '死区电压辨识', verb: '开始辨识', optional: true,
+      limits: ['calibration_voltage_v', 'calibration_current_a'],
+      description: '和第 2 步共用一次锁轴。正反双向扫小电流，拟合过零处的电压台阶，得出死区补偿。',
+      setup: '轴仍然锁紧，刚测完相电阻',
+      doing: '正在锁轴扫小电流，轴不应转动',
+      error: '拟合质量不够，原来的补偿值已恢复。锁紧轴后重跑，或跳过此步。',
+      isolate: '临时把死区补偿清零，失败或取消时自动恢复。'
     },
     sweep: {
-      num: 4, phase: 'C', owner: 'fw', ownerLabel: '固件内置', optional: false, recommended: false,
-      title: '换相与低阶编码器',
-      description: '松轴后正反向开环扫转，确定编码器方向与换相偏置；勾选误差表时同步生成保留 1×–4× 谐波的 256 点表。',
-      setup: '此时松开锁轴、卸除外载，核对极对数，确认正反方向均有整圈以上自由旋转空间。',
-      isolate: '开环电压矢量拖动，旁路旧编码器表、齿槽表与全部前馈；正反均值消去方向摩擦。',
-      invalidation: '重跑会强制失效步骤 6（覆盖高阶精修）与步骤 7（停用旧齿槽表），并提示复测步骤 5。'
+      num: 4, phase: 'C', owner: '固件内置', title: '换相与低阶编码器', verb: '开始标定',
+      limits: ['calibration_voltage_v', 'calibration_current_a', 'calibration_speed_turns_s'],
+      description: '正反向慢速扫转，确定编码器方向和换相偏置，同时生成保留 1×–4× 谐波的角度校正表。',
+      setup: '已松开锁轴并卸除外载，正反方向都能转一圈以上',
+      doing: '正在开环扫转，轴会转动',
+      error: '正反方向的偏置对不上，结果没有写入 RAM。检查外载和极对数后重跑。',
+      isolate: '开环电压矢量拖动，旁路旧编码器表、齿槽表和前馈。'
     },
     identify: {
-      num: 5, phase: 'C', owner: 'host', ownerLabel: '上位机 · 500 Hz 推流', optional: false, recommended: false,
-      title: '电磁与机械参数辨识',
-      description: '走电流环（start current）执行 ±iq 脉冲拉速 + iq = 0 主动滑行，无需提前填写 Kt 或速度环增益，一次测出 Kt、正反向库仑摩擦与转动惯量 J。',
-      setup: '保持松轴空载自由旋转，确认无重力或恒定外载（外载会混入摩擦截距）。',
-      isolate: '自动旁路摩擦/惯量前馈并临时关闭 cogging_enabled = 0；iq = 0 滑行段免疫 R 温漂。',
-      invalidation: '不使角度表（步骤 4/6）或按电流（A）存储的齿槽表失效；写入后自动解锁步骤 6 与 7。'
+      num: 5, phase: 'C', owner: '上位机，500 Hz 推流', title: '电磁与机械参数辨识', verb: '开始辨识', limits: ['current_limit_a'],
+      description: '用正反 Iq 脉冲拉速，再零电流滑行，一次测出 Kt、正反向摩擦和转动惯量 J，并算出速度环初值。',
+      setup: '轴空载自由旋转，没有重力或恒定外载',
+      doing: '正在加速和滑行，轴会快速转动',
+      error: 'Kt 拟合质量不够，结果没有写入 RAM。去掉恒定外载后重跑。',
+      isolate: '临时关闭齿槽补偿，旁路摩擦和惯量前馈。'
     },
     encoder_refine: {
-      num: 6, phase: 'C', owner: 'fw', ownerLabel: '固件内置 · 推荐', optional: false, recommended: true,
-      title: '编码器高阶滑行精修',
-      description: '正反向闭环拉速后关桥进入零电流自由滑行，保留步骤 4 低阶 1–4× 并精修 ≥ 5× 无源高阶编码器误差，生成 256 点非参数校正表。',
-      setup: '保持松轴空载自由高速旋转，留足双向滑行减速空间。',
-      isolate: '滑行测量窗口完全关桥（PWM = 0, iq = 0），零电流零前馈，天然免疫电磁力矩与死区。',
-      invalidation: '保留原有 direction 与 electrical_offset_rad，强制失效步骤 7（须在本步后重标齿槽）。'
+      num: 6, phase: 'C', owner: '固件内置，推荐', title: '编码器高阶滑行精修', verb: '开始标定', recommended: true, limits: ['calibration_current_a'],
+      description: '正反向拉速后关桥滑行，按原始码过格的耗时，在第 4 步的基础上补上 5× 以上的高阶误差。',
+      setup: '轴空载，留足双向滑行减速空间',
+      doing: '正在拉速后关桥滑行，轴会快速转动',
+      error: '滑行段太短，结果没有写入 RAM。确认空载后重跑。',
+      isolate: '测量窗口完全关桥，零电流、零前馈。'
     },
     cogging: {
-      num: 7, phase: 'C', owner: 'fw', ownerLabel: '固件内置 · 推荐', optional: false, recommended: true,
-      title: '齿槽力矩标定',
-      description: '在最终校正后的机械坐标下，正反向三段变速闭环扫转，在 256 个位置学习抵消齿槽力矩所需的补偿电流表。',
-      setup: '确认电流环与闭环控制就绪，卸除周期性外负载，留出双向多圈转动行程。',
-      isolate: '固件标定模式内部关闭旧齿槽表与摩擦/惯量前馈；正反均值消摩擦、扣直流消恒载。',
-      invalidation: '流程终点，无下游失效。完成后建议保存到 Flash 并重启读回核对。'
+      num: 7, phase: 'C', owner: '固件内置，推荐', title: '齿槽力矩标定', verb: '开始标定', recommended: true,
+      limits: ['calibration_current_a', 'calibration_speed_turns_s'],
+      description: '正反向闭环扫转，在 256 个机械位置学习抵消齿槽力矩的补偿电流。',
+      setup: '已卸除周期性负载，双向都有多圈行程',
+      doing: '正在闭环扫转，轴会转动',
+      error: '扫转跟踪误差过大，结果没有写入 RAM。检查外载后重跑。',
+      isolate: '关闭旧齿槽表并清零前馈，正反均值抵消摩擦。'
+    },
+    save: {
+      num: '存', phase: 'D', owner: '断电前必做', title: '保存到 Flash', verb: '保存到 Flash', limits: [],
+      description: '把 RAM 的全部参数和两张 256 点补偿表写进 Flash。没保存的结果断电就丢。',
+      isolate: '要求关桥。保存后按板卡 UID 留一份快照，用来核对。', impact: '覆盖 Flash 里的旧配置。'
+    },
+    verify: {
+      num: '核', phase: 'D', owner: '人工重启后', title: '重启读回核对', verb: '开始核对', limits: [],
+      description: '人工断电重启并重新连接后，逐项比对全部标量和两张补偿表。',
+      setup: '已断电重启，并重新连接了这块板卡',
+      doing: '正在只读比对，轴不会动',
+      isolate: '只读，不改 RAM 和 Flash。', impact: '不影响任何步骤。'
     }
   };
-
-  const TASK_BY_ID = {
-    zero: 'sense.zero',
-    rl: 'cal.rl',
-    deadtime: 'cal.deadtime',
-    sweep: 'cal.encoder',
-    identify: 'cal.identify',
-    encoder_refine: 'cal.encoder-refine',
-    cogging: 'algorithm.cogging-calibration'
+  const IDS = Object.keys(STEPS);
+  const LIMIT_NAMES = {
+    calibration_voltage_v: '电压上限', calibration_current_a: '电流上限', calibration_settle_s: '稳定等待', calibration_speed_turns_s: '扫转转速',
+    current_limit_a: '运行限流', calibration_resistance_target_a: '测阻电流', calibration_resistance_max_beta_ratio: '正交比上限'
   };
 
-  const ID_BY_CODE = {
-    current_zero: 'zero',
-    phase_resistance: 'rl',
-    phase_inductance: 'rl',
-    commutation: 'sweep',
-    torque_constant: 'identify',
-    velocity_kp: 'identify'
+  const STEP_BY_TASK = {
+    'sense.zero': 'zero', 'cal.r': 'rl', 'cal.l': 'rl', 'cal.rl': 'rl', 'cal.deadtime': 'deadtime',
+    'cal.commutation': 'sweep', 'cal.encoder-basic': 'sweep', 'cal.encoder': 'sweep', 'cal.sweep': 'sweep',
+    'cal.identify': 'identify', 'cal.encoder-refine': 'encoder_refine',
+    'algorithm.cogging-calibration': 'cogging', 'config.save': 'save'
   };
 
-  const CAL_PARAM_SPECS = [
-    ['calibration_voltage_v', '校准电压上限', 'V', 0, 60, 0.05, 2, 0.6],
-    ['calibration_current_a', '校准电流上限', 'A', 0, 30, 0.05, 2, 0.5],
-    ['calibration_resistance_target_a', '测阻目标电流', 'A', 0, 30, 0.05, 2, 0],
-    ['calibration_resistance_max_beta_ratio', '测阻正交电流比上限', '', 0, 5, 0.05, 2, 0],
-    ['calibration_settle_s', '校准稳定等待', 's', 0.01, 10, 0.05, 2, 0.1],
-    ['calibration_speed_turns_s', '校准扫转转速', 'rev/s', 0.01, 10, 0.05, 2, 0.2]
-  ];
+  const RUN_TICK_MS = 100;
+  const RUN_STEP = 0.04;
+  const STOP_DELAY_MS = 500;
 
-  const STATUS_META = {
-    idle:        { label: '未就绪', tone: 'idle' },
-    ready:       { label: '已就绪', tone: 'ready' },
-    done:        { label: '已完成', tone: 'done' },
-    stale:       { label: '建议复测', tone: 'stale' },
-    invalidated: { label: '已失效', tone: 'invalidated' },
-    skipped:     { label: '已跳过', tone: 'skipped' }
-  };
-
-  let selected = urlParams.get('calFault') === 'motion' ? 'rl' : 'zero';
+  let selected = urlParams.get('calFault') === 'motion' ? 'rl'
+    : { fresh: 'zero', blocked: 'encoder_refine', done: 'cogging' }[urlParams.get('calDemo')] || 'identify';
+  let confirmed = false, redoing = false, failure = '';
+  let run = null; // 执行中：{ progress, stopping, timer }
   let encoderTable = true;
   let applyLoopInit = true;
   let targetVelBwHz = 28.5;
-  let verifyMessage = '';
-  let activeDemoMode = '';
-  let demoBooted = false;
-  const latest = new Map();
-  let paramDraft = {};
-  let paramBaseline = {};
-  let writtenSession = null;
 
   const fmt = (value, places = 3) => String(Number(Number(value).toFixed(places)));
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-
-  function ensureUrlDemo() {
-    if (demoBooted) return;
-    const mode = urlParams.get('calDemo');
-    if (!mode || !guideUI.isConnected()) return;
-    demoBooted = true;
-    activeDemoMode = mode;
-    if (mode === 'fresh') {
-      GuideTask.resetCalibrationDemo('fresh');
-      selected = 'zero';
-    } else if (mode === 'mid') {
-      GuideTask.resetCalibrationDemo('mid');
-      selected = 'identify';
-    } else if (mode === 'blocked') {
-      GuideTask.resetCalibrationDemo('blocked');
-      selected = 'encoder_refine';
-    } else if (mode === 'done') {
-      GuideTask.resetCalibrationDemo('done');
-      selected = 'encoder_refine';
-    }
-  }
+  const flowState = () => GuideTask.calibrationFlowState();
+  const label = id => `第 ${STEPS[id].num} 步`;
 
   function fwKinds(id) {
     if (id === 'rl') return ['r', 'l'];
@@ -150,67 +120,35 @@
     return [id];
   }
 
-  function actionEffect(id) {
-    if (id !== 'sweep') return '';
-    return encoderTable
-      ? '更新方向与换相偏置，启用 1×–4× 编码器误差表，强制失效高阶精修与旧齿槽补偿。'
-      : '更新方向与换相偏置，停用编码器误差表、高阶精修与旧齿槽补偿。';
-  }
-
-  function flowState() {
-    return GuideTask.calibrationFlowState();
-  }
-
-  function blockerFor(id, read) {
-    if (!read) return { reason: '请先连接设备并读取状态。', jump: '' };
-    if (!canUseStoppedDevice(read.status)) return { reason: '等待设备空闲并确认关桥。', jump: '' };
-    const p = read.configuration.scalars;
-    if (id !== 'zero' && p.soft_min_turns < p.soft_max_turns) return { reason: '软行程已启用，无法执行带电标定。', jump: '' };
-    if (id === 'zero') return { reason: '', jump: '' };
+  /** 前置条件缺项，返回 { reason, step }；step 是要先去做的标定步骤。 */
+  function blockerFor(id) {
+    if (id === 'save' || id === 'verify' || id === 'zero') return null;
+    const p = GuideTask.ram();
+    if (p.soft_min_turns < p.soft_max_turns) return { reason: '软行程已启用，不能执行带电标定。' };
     const first = GuideTask.configurationBlockers(fwKinds(id)[0])[0];
-    if (!first) return { reason: '', jump: '' };
-    return { reason: first.reason, jump: ID_BY_CODE[first.code] || '' };
+    return first ? { reason: first.reason, step: STEP_BY_TASK[first.id] } : null;
   }
 
-  function block(read) {
-    return blockerFor(selected, read).reason;
-  }
-
-  function stepStatus(id, p, read) {
-    const flow = flowState();
-    const raw = flow.states[id] || 'idle';
-    if (raw !== 'idle') return raw;
-    if (!read || !p) return 'idle';
-    return blockerFor(id, read).reason ? 'idle' : 'ready';
-  }
-
+  /** 已完成步骤在列表里的一句结果。 */
   function summary(id, p) {
-    if (!p) return '未读回';
     const flow = flowState();
-    const st = flow.states[id];
-    if (st === 'skipped') return '已跳过 · ' + fmt(p.deadtime_comp_v, 3) + ' V';
-    if (st === 'invalidated') return '已失效需重标';
+    if (flow.states[id] === 'skipped') return '已跳过';
     switch (id) {
       case 'zero':
-        return (p.current_zero_valid_mask & 7) === 7 ? '三相有效' : '待校零';
+        return '三相有效';
       case 'rl':
-        if (p.phase_resistance_ohm > 0 && p.phase_inductance_h > 0) {
-          return fmt(p.phase_resistance_ohm) + ' Ω · ' + fmt(p.phase_inductance_h * 1000) + ' mH';
-        }
-        return p.phase_resistance_ohm > 0 ? 'R 已测 · L 待测' : '待标定';
+        return fmt(p.phase_resistance_ohm) + ' Ω · ' + fmt(p.phase_inductance_h * 1000) + ' mH';
       case 'deadtime':
-        return st === 'done' || st === 'stale' ? fmt(p.deadtime_comp_v, 3) + ' V' : '可选';
+        return fmt(p.deadtime_comp_v, 3) + ' V';
       case 'sweep':
-        if (!p.commutation_calibrated) return '待标定';
         return p.encoder_correction_enabled ? (flow.encoder_refined ? '1–16× 表' : '1–4× 表') : '无表';
       case 'identify':
-        return p.torque_constant_nm_per_a > 0 ? 'Kt ' + fmt(p.torque_constant_nm_per_a, 4) : '待辨识';
+        return 'Kt ' + fmt(p.torque_constant_nm_per_a, 4);
       case 'encoder_refine':
-        return flow.encoder_refined ? '256 点已精修' : '待精修';
+        return '256 点已精修';
       case 'cogging':
-        return p.cogging_enabled ? '已启用 ±' + fmt(p.cogging_scale_a * 1000, 0) + ' mA' : '未启用';
+        return '±' + fmt(p.cogging_scale_a * 1000, 0) + ' mA';
     }
-    return '';
   }
 
   function metrics(id, p) {
@@ -221,19 +159,18 @@
     switch (id) {
       case 'zero':
         return ['a', 'b', 'c'].map((phase, i) => [phase.toUpperCase() + ' 相零偏',
-          p && (p.current_zero_valid_mask & (1 << i)) ? value('offset_' + phase, 1, 1) : '—', 'counts']);
+          p && (p.current_zero_valid_mask & (1 << i)) ? value('offset_' + phase, 1, 1) : '—', '码']);
       case 'rl':
         return [
           ['相电阻 R', p?.phase_resistance_ohm ? value('phase_resistance_ohm') : '—', 'Ω'],
-          ['相电感 L', p?.phase_inductance_h ? value('phase_inductance_h', 1000) : '—', 'mH'],
-          ['校准电流上限', value('calibration_current_a'), 'A']
+          ['相电感 L', p?.phase_inductance_h ? value('phase_inductance_h', 1000) : '—', 'mH']
         ];
       case 'deadtime': {
         const vmax = p ? p.deadtime_ns * 1e-9 * p.pwm_hz * p.bus_voltage_v : 0.0496;
         return [
-          ['deadtime_comp_v', p && (flow.states.deadtime === 'done' || flow.states.deadtime === 'stale') ? value('deadtime_comp_v', 1, 3) : (p ? value('deadtime_comp_v', 1, 3) + ' 默认' : '—'), 'V'],
+          ['死区补偿', value('deadtime_comp_v'), 'V'],
           ['硬件理论上限', fmt(vmax, 3), 'V'],
-          ['deadtime_blend_a', value('deadtime_blend_a', 1, 2), 'A']
+          ['补偿过渡', value('deadtime_blend_a', 1, 2), 'A']
         ];
       }
       case 'sweep':
@@ -244,7 +181,7 @@
         ];
       case 'identify':
         return [
-          ['转矩常数 Kt', p?.torque_constant_nm_per_a ? value('torque_constant_nm_per_a', 1, 4) : '—', 'N·m/A'],
+          ['力矩常数 Kt', p?.torque_constant_nm_per_a ? value('torque_constant_nm_per_a', 1, 4) : '—', 'N·m/A'],
           ['正 / 反库仑摩擦', p?.friction_positive_nm ? fmt(p.friction_positive_nm * 1000, 2) + ' / ' + fmt(p.friction_negative_nm * 1000, 2) : '—', 'mN·m'],
           ['转动惯量 J', p?.inertia_kg_m2 ? fmt(p.inertia_kg_m2 * 1e6, 1) : '—', 'µkg·m²'],
           ['速度环 Kp / Ki', p?.velocity_kp ? fmt(p.velocity_kp, 3) + ' / ' + fmt(p.velocity_ki, 2) : '—', p?.back_emf_feedforward_enabled ? '前馈开' : '']
@@ -261,8 +198,9 @@
           ['索引坐标系', flow.encoder_refined ? '1–16× 精修' : (p?.encoder_correction_enabled ? '1–4× 校正' : '原始角度'), ''],
           ['运行限流', value('current_limit_a'), 'A']
         ];
+      default:
+        return [['保存范围', '整份 RAM', ''], ['标量参数', p ? Object.keys(p).length : '—', '个'], ['补偿表', '2', '张']];
     }
-    return [];
   }
 
   function tablePlot(kind, config) {
@@ -272,13 +210,7 @@
     const unit = encoder ? '°' : 'mA';
     const flow = flowState();
     const readyToShow = kind === 'encoder_refine' ? flow.encoder_refined : Boolean(config?.scalars[key + '_enabled']);
-    if (!readyToShow) {
-      const emptyMsg = kind === 'encoder_refine'
-        ? '当前仅含基础 1×–4× 误差表 · 执行高阶滑行精修后叠加显示 256 点非参数精修曲线'
-        : '256 点表尚未启用或读回 · 执行标定或读取 RAM 后显示曲线';
-      return `<figure class="cal-plot is-empty"><figcaption><strong>${label} <small>/ ${unit}</small></strong><span>机械角度 · 256 点</span></figcaption>
-        <div class="cal-plot-empty">${emptyMsg}</div></figure>`;
-    }
+    if (!readyToShow) return '';
     const values = config.tables[key];
     const scale = encoder ? config.scalars.encoder_correction_scale_turns * 360 : config.scalars.cogging_scale_a * 1000;
     const maxCode = encoder ? 127 : 32767;
@@ -302,12 +234,8 @@
       </svg></figure>`;
   }
 
-  function deadtimePlot(config) {
-    const st = flowState().states.deadtime;
-    if (st !== 'done' && st !== 'stale') {
-      return `<figure class="cal-plot is-empty"><figcaption><strong>Vα − R·Iα 过零跳变拟合</strong><span>锁轴小电流 · 可选</span></figcaption>
-        <div class="cal-plot-empty">执行后展示过零电压跳变与理论上限虚线（±0.050 V）</div></figure>`;
-    }
+  function deadtimePlot() {
+    if (!['done', 'stale'].includes(flowState().states.deadtime)) return '';
     return `<figure class="cal-plot cal-mini-plot"><figcaption><strong>Vα − R·Iα 过零跳变拟合 <small>/ V</small></strong><span>死区 0.025 V · 上限 ±0.050 V（演示）</span></figcaption>
       <svg viewBox="0 0 710 108" role="img" aria-label="死区电压过零拟合预览">
         <line x1="62" x2="683" y1="20" y2="20" class="cal-limit-line"/><line x1="62" x2="683" y1="88" y2="88" class="cal-limit-line"/>
@@ -321,10 +249,7 @@
 
   function identifyPlot(p) {
     const flow = flowState();
-    if (!(p?.torque_constant_nm_per_a > 0)) {
-      return `<figure class="cal-plot is-empty"><figcaption><strong>辨识曲线预览（Kt / 摩擦 / J）</strong><span>500 Hz 电流环脉冲 + iq=0 主动滑行</span></figcaption>
-        <div class="cal-plot-empty">执行后显示三联拟合预览：① vq−R·iq 斜率（Kt） ② 双向 iq 截距（摩擦） ③ τ−α 斜率（惯量 J）</div></figure>`;
-    }
+    if (!(p.torque_constant_nm_per_a > 0)) return '';
     const diag = flow.viscous_diag > 0 ? `粘性阻尼诊断 ${fmt(flow.viscous_diag * 1000, 4)} mN·m/(t/s)（仅展示，不改固件配置版本）` : '';
     return `<div class="cal-mini-grid">
       <figure class="cal-plot cal-mini-plot"><figcaption><strong>① Kt 斜率</strong><span>iq=0 滑行 · R² 0.999</span></figcaption>
@@ -340,372 +265,252 @@
     </div>${diag ? `<p class="cal-diag-note">${diag}</p>` : ''}`;
   }
 
-  function syncParamDraftFromReadback() {
-    const p = GuideTask.deviceState().readback?.configuration.scalars || {};
-    paramBaseline = {};
-    paramDraft = {};
-    for (const [key, , , , , , , fallback] of CAL_PARAM_SPECS) {
-      const v = Number.isFinite(Number(p[key])) ? Number(p[key]) : fallback;
-      paramBaseline[key] = v;
-      paramDraft[key] = v;
+  // ── 步骤列表 ─────────────────────────────────────────────────────────────
+
+  /** 重跑当前步骤会影响、且已经有结果的下游步骤。 */
+  function affected(next) {
+    const { states } = flowState();
+    return (GuideTask.DOWNSTREAM[selected] || []).filter(([id, state]) => state === next && ['done', 'stale'].includes(states[id])).map(([id]) => id);
+  }
+
+  function listNote(id, p) {
+    if (!p) return ['', ''];
+    const changes = GuideTask.pendingChanges().length, stage = GuideTask.verifyStage();
+    if (run && id === selected) return ['执行中', 'warn'];
+    if (redoing && affected('invalidated').includes(id)) return ['重跑后失效', 'warn'];
+    if (redoing && affected('stale').includes(id)) return ['重跑后复测', 'warn'];
+    if (id === 'save') return changes ? [`${changes} 项待保存`, 'warn'] : ['没有改动', ''];
+    if (id === 'verify') return { wait: ['等重启', 'warn'], ready: ['可以核对', 'warn'] }[stage] || ['不用核对', ''];
+    const state = flowState().states[id];
+    if (state === 'stale') return ['建议复测', 'warn'];
+    if (state === 'invalidated') return ['已失效', 'warn'];
+    if (state === 'idle') return [STEPS[id].optional ? '可选' : STEPS[id].recommended ? '推荐' : '待标定', ''];
+    return [summary(id, p), ''];
+  }
+
+  function stepList(p) {
+    const { states } = flowState();
+    const isDone = id => id === 'save' ? !GuideTask.pendingChanges().length : id === 'verify' ? !GuideTask.verifyStage() : ['done', 'stale'].includes(states[id]);
+    return PHASES.map(phase => `<div class="cal-group">
+      <div class="cal-phase-head"><h3>${phase.label}</h3><span>${phase.fixture}</span></div>
+      ${IDS.filter(id => STEPS[id].phase === phase.id).map(id => {
+        const [text, tone] = listNote(id, p);
+        return `<button type="button" data-cal-select="${id}" aria-pressed="${selected === id}" ${run ? 'disabled' : ''}>
+          <span class="cal-step-num" data-done="${Boolean(p) && isDone(id)}">${STEPS[id].num}</span><strong>${STEPS[id].title}</strong><small data-tone="${tone}">${esc(text)}</small></button>`;
+      }).join('')}</div>`).join('');
+  }
+
+  // ── 当前步骤的操作框 ─────────────────────────────────────────────────────
+
+  function headline(p) {
+    if (run) return [run.stopping ? '停机中' : '执行中', 'hot'];
+    if (!p) return ['未连接', 'warn'];
+    if (guideUI.gate()) return ['暂时不能做', 'warn'];
+    if (selected === 'save') return GuideTask.pendingChanges().length ? ['待保存', 'warn'] : ['已同步', 'ok'];
+    if (selected === 'verify') return { wait: ['等重启', 'warn'], ready: ['可以核对', 'warn'] }[GuideTask.verifyStage()] || ['已同步', 'ok'];
+    const state = flowState().states[selected];
+    if (state === 'stale') return ['建议复测', 'warn'];
+    if (state === 'done') return ['已完成', 'ok'];
+    if (blockerFor(selected)) return ['还差前置步骤', 'warn'];
+    return { invalidated: ['已失效', 'warn'], skipped: ['已跳过', 'ok'] }[state] || ['可以开始', 'ok'];
+  }
+
+  /** 当前步骤此刻不需要填表时的说明与唯一的去处；可以执行时返回 null。 */
+  function advice() {
+    const { act } = guideUI;
+    const gate = guideUI.gate();
+    if (gate) return gate;
+    const changes = GuideTask.pendingChanges().length;
+    if (selected === 'save') return changes || GuideTask.dirtyKeys().length ? null : { text: 'RAM 与 Flash 一致，没有要保存的改动。' };
+    if (selected === 'verify') {
+      if (GuideTask.verifyStage() === 'ready') return null;
+      if (!GuideTask.verifyStage()) return { text: '没有等待核对的保存记录。' };
+      if (changes) return { text: `保存之后又有 ${changes} 项改动，断电就丢。先保存一次，再断电核对。`, label: '保存到 Flash', attr: act('ask:save') };
+      return { text: '先断开连接，给板卡断电再上电，然后重新连接。连上同一块板卡后就能核对。', label: '断开，准备重启', attr: act('disconnect') };
     }
-  }
-
-  function isParamDirty() {
-    return CAL_PARAM_SPECS.some(([key]) => Number(paramDraft[key]) !== Number(paramBaseline[key]));
-  }
-
-  function canEditParams() {
-    return canUseStoppedDevice(GuideTask.deviceState().readback?.status);
-  }
-
-  function canUseStoppedDevice(status, clearing = false) {
-    const off = value => value === 0 || value === false;
-    return !guideUI.isUnknown() && !guideUI.isBusy() &&
-      DeviceStatus.wireProtection(status) === (clearing ? 'fault' : 'normal') &&
-      (status.state === 'idle' || (clearing && status.state === 'fault')) &&
-      off(status.pwm) && off(status.armed) && off(status.zero_active);
-  }
-
-  function paramStatus(dirty) {
-    if (dirty) writtenSession = null;
-    return dirty ? '待写入 RAM' : writtenSession === guideUI.sessionKey() ? '已写入 RAM' : 'RAM 已读回';
-  }
-
-  function renderParamsDialogContent() {
-    const editable = canEditParams();
-    const dirty = isParamDirty();
-    const cells = CAL_PARAM_SPECS.map(([key, label, unit, min, max, step, decimals]) => {
-      const val = fmt(paramDraft[key], decimals);
-      return `<div class="spin-cell">
-        <div class="spin-cell-head"><label for="cal-param-${key}">${esc(label)}</label></div>
-        <div class="spin-cell-ctrl">
-          <input id="cal-param-${key}" type="number" data-cal-param="${key}" min="${min}" max="${max}" step="${step}" value="${val}" ${editable ? '' : 'disabled'} />
-          ${unit ? `<small>${esc(unit)}</small>` : ''}
-        </div>
-      </div>`;
-    }).join('');
-    return `<div class="gh-dialog-head">
-        <h3 id="cal-params-title">标定参数</h3>
-        <button type="button" class="quiet" data-cal-action="close-params">关闭</button>
-      </div>
-      <div class="spin-dialog-body">
-        <p class="spin-dialog-note">关桥空闲时可写入 RAM 标定限值与扫转速度；不自动写入 Flash。</p>
-        <div class="spin-ledger cal-params-grid">${cells}</div>
-        <div class="spin-dialog-foot">
-          <span class="spin-sync-tag ${dirty ? 'is-dirty' : ''}" data-cal-sync role="status"><i></i><span>${paramStatus(dirty)}</span></span>
-          <div class="spin-zone-actions">
-            <button type="button" class="quiet" data-cal-action="reset-params" ${editable ? '' : 'disabled'}>恢复默认</button>
-            <button type="button" class="primary" data-cal-action="apply-params" ${!editable || !dirty ? 'disabled' : ''}>写入 RAM</button>
-          </div>
-        </div>
-      </div>`;
-  }
-
-  function updateParamsFooterInPlace() {
-    const dlg = document.getElementById('cal-params-dialog');
-    if (!dlg) return;
-    const dirty = isParamDirty();
-    const editable = canEditParams();
-    const tag = dlg.querySelector('[data-cal-sync]');
-    if (tag) {
-      tag.classList.toggle('is-dirty', dirty);
-      const span = tag.querySelector('span');
-      if (span) span.textContent = paramStatus(dirty);
+    const { states, reasons } = flowState();
+    const done = ['done', 'stale'].includes(states[selected]);
+    if (done && !redoing) {
+      const next = IDS.find(id => STEPS[id].num > STEPS[selected].num && ['idle', 'invalidated'].includes(states[id])) || (changes ? 'save' : '');
+      const refit = next && next !== 'save' && STEPS[next].phase !== STEPS[selected].phase
+        ? `下一步要换工装：${PHASES.find(ph => ph.id === STEPS[next].phase).fixture}。` : '';
+      return {
+        text: (reasons[selected] || '结果已读回 RAM。') + refit, redo: true,
+        label: next === 'save' ? '去保存到 Flash' : next ? '下一步：' + STEPS[next].title : '', attr: `data-cal-select="${next}"`
+      };
     }
-    const applyBtn = dlg.querySelector('[data-cal-action="apply-params"]');
-    if (applyBtn) applyBtn.disabled = !editable || !dirty;
+    const blocker = blockerFor(selected);
+    if (!blocker) return null;
+    return { text: blocker.reason + '。', label: blocker.step ? '去' + label(blocker.step) : '', attr: `data-cal-select="${blocker.step}"` };
   }
 
-  function openParams() {
-    syncParamDraftFromReadback();
-    let dlg = document.getElementById('cal-params-dialog');
-    if (!dlg) {
-      dlg = document.createElement('dialog');
-      dlg.id = 'cal-params-dialog';
-      dlg.setAttribute('aria-labelledby', 'cal-params-title');
-      document.body.append(dlg);
+  function limitInputs(off) {
+    const { limits } = STEPS[selected];
+    if (!limits.length) return '';
+    const dirty = GuideTask.dirtyKeys();
+    return `<div class="cal-limits"><span>本步限值</span>${limits.map(key => {
+      const meta = GuideTask.PARAM_META[key];
+      return `<label>${LIMIT_NAMES[key]}<input type="number" data-cal-limit="${key}" min="${meta.min}" max="${meta.max}" step="any" value="${GuideTask.draftValue(key)}" class="${dirty.includes(key) ? 'is-dirty' : ''}" ${off ? 'disabled' : ''}>${meta.unit}</label>`;
+    }).join('')}</div>`;
+  }
+
+  function options() {
+    if (selected === 'sweep') return `<label class="cal-option"><input type="checkbox" data-cal-option="encoderTable" ${encoderTable ? 'checked' : ''}> 同时生成并启用 1×–4× 角度校正表</label>`;
+    if (selected === 'identify') return `<div class="cal-option"><label><input type="checkbox" data-cal-option="applyLoopInit" ${applyLoopInit ? 'checked' : ''}> 同时写入速度环初值，并启用反电势前馈</label>
+      <label>目标带宽 <input type="number" data-cal-option="targetVelBw" min="3" max="80" step="1" value="${targetVelBwHz}" ${applyLoopInit ? '' : 'disabled'}> Hz</label></div>`;
+    if (selected === 'cogging' && !flowState().encoder_refined) return '<p class="cal-hint">建议先做第 6 步。之后再精修编码器，这张齿槽表会被停用。</p>';
+    return '';
+  }
+
+  function redoImpact() {
+    const names = ids => ids.map(id => STEPS[id].num).join('、');
+    const dead = affected('invalidated'), stale = affected('stale');
+    if (!dead.length && !stale.length) return '重跑会覆盖这一步现在的结果，不影响其他步骤。';
+    return '重跑后' + [dead.length ? `第 ${names(dead)} 步的结果失效` : '', stale.length ? `第 ${names(stale)} 步建议复测` : ''].filter(Boolean).join('，') + '。';
+  }
+
+  function runForm() {
+    const { button, act } = guideUI;
+    const step = STEPS[selected];
+    const { states, reasons } = flowState();
+    if (selected === 'save') {
+      const changes = GuideTask.pendingChanges().length;
+      return `<div class="cal-row"><span>${changes ? `${changes} 项改动只在 RAM 里，断电就丢。` : '有新值还没写入 RAM。'}</span>${button(step.verb, act('ask:save'), 'primary gh-big')}</div>`;
     }
-    dlg.innerHTML = renderParamsDialogContent();
-    if (!dlg.open) dlg.showModal();
+    const writing = GuideTask.writeState() === 'busy';
+    const limitDirty = GuideTask.dirtyKeys().some(key => step.limits.includes(key));
+    const main = writing ? button('写入中…', '', 'primary gh-big', true)
+      : limitDirty ? button('先把限值写入 RAM', act('write'), 'primary gh-big')
+        : button(redoing ? '确认重跑' : step.verb, 'data-cal-action="run"', 'primary gh-big', !confirmed);
+    const warning = redoing ? redoImpact() : states[selected] === 'invalidated' ? reasons[selected] : '';
+    return `${warning ? `<p class="cal-warn">${warning}</p>` : ''}${options()}
+      <div class="cal-row"><label class="cal-confirm"><input type="checkbox" data-cal-confirm ${confirmed ? 'checked' : ''}>${step.setup}</label>
+        ${step.optional && states[selected] === 'idle' ? button('跳过此步', 'data-cal-action="skip"', 'gh-big') : ''}
+        ${redoing ? button('不重跑', 'data-cal-action="keep"', 'gh-big') : ''}${main}</div>`;
   }
 
-  function closeParams() {
-    const dlg = document.getElementById('cal-params-dialog');
-    if (dlg?.open) dlg.close();
+  function actionBox() {
+    const { button } = guideUI;
+    const info = run ? null : advice();
+    let content;
+    if (run) {
+      const text = Math.round(run.progress * 100) + '%';
+      content = `<div class="cal-row"><div class="cal-progress"><div><strong>${run.stopping ? '正在停机并确认关桥…' : STEPS[selected].doing}</strong><span class="mono" data-cal-progress>${text}</span></div>
+        <div class="cal-bar"><i style="width:${text}"></i></div></div>${button(run.stopping ? '停机中' : '取消动作', guideUI.act('stop'), 'gh-big', run.stopping)}</div>`;
+    } else if (info) {
+      content = `<div class="cal-row"><span>${esc(info.text)}</span>${info.redo ? button('重跑本步', 'data-cal-action="redo"', 'gh-big') : ''}${info.label ? button(info.label, info.attr, 'primary gh-big') : ''}</div>`;
+    } else content = runForm();
+    return `<div class="cal-box" data-danger="${Boolean(info?.danger)}">
+      ${failure && !run ? `<p class="cal-error" role="alert"><strong>上次没有通过。</strong>${failure}</p>` : ''}${content}${limitInputs(Boolean(run || guideUI.gate()))}</div>`;
   }
 
-  function selectTask(taskId) {
-    if (taskId === 'sense.zero') selected = 'zero';
-    else if (taskId === 'cal.r' || taskId === 'cal.l' || taskId === 'cal.rl') selected = 'rl';
-    else if (taskId === 'cal.deadtime') selected = 'deadtime';
-    else if (taskId === 'cal.commutation' || taskId === 'cal.encoder-basic' || taskId === 'cal.encoder' || taskId === 'cal.sweep') {
-      selected = 'sweep';
-      if (taskId === 'cal.commutation') encoderTable = false;
-      else if (taskId === 'cal.encoder-basic' || taskId === 'cal.encoder') encoderTable = true;
-    } else if (taskId === 'cal.identify') selected = 'identify';
-    else if (taskId === 'cal.encoder-refine') selected = 'encoder_refine';
-    else if (taskId === 'algorithm.cogging-calibration') selected = 'cogging';
+  function impactText() {
+    const rows = GuideTask.DOWNSTREAM[selected];
+    if (STEPS[selected].impact) return STEPS[selected].impact;
+    if (!rows) return selected === 'cogging' ? '这是最后一步标定，没有下游。' : '不影响角度表和齿槽表。';
+    const pick = state => rows.filter(row => row[1] === state).map(([id]) => STEPS[id].num).join('、');
+    return [['invalidated', '步失效'], ['stale', '步建议复测']].filter(([state]) => pick(state)).map(([state, text]) => `第 ${pick(state)} ${text}`).join('，') + '。';
   }
 
-  function renderPage() {
-    ensureUrlDemo();
-    const read = GuideTask.deviceState().readback;
-    const config = read?.configuration, p = config?.scalars;
-    const a = actions[selected];
-    const flow = flowState();
-    const blk = blockerFor(selected, read);
-    const reason = blk.reason;
-    const st = stepStatus(selected, p, read);
-    const meta = STATUS_META[st] || STATUS_META.idle;
-    const effect = actionEffect(selected);
-    const optionHtml = selected === 'sweep'
-      ? `<label class="cal-option"><input type="checkbox" data-cal-option="encoderTable" ${encoderTable ? 'checked' : ''}> 生成并启用 1×–4× 编码器误差表</label>`
-      : selected === 'identify'
-        ? `<label class="cal-option"><input type="checkbox" data-cal-option="applyLoopInit" ${applyLoopInit ? 'checked' : ''}> 同步写入速度环初值（velocity_kp / ki）并启用反电势前馈</label>
-           <div class="cal-option cal-bw-row"><span>目标速度环带宽</span><input type="number" data-cal-option="targetVelBw" min="3" max="80" step="1" value="${targetVelBwHz}" ${applyLoopInit ? '' : 'disabled'}><span>Hz</span><small>推荐 28.5 Hz（3–80 Hz）</small></div>`
-        : '';
-    const runs = latest.get(guideUI.sessionKey());
-    const last = runs?.get(selected);
-    const feedback = read?.status.state === 'fault' && read.status.cal_failure === 6
-      ? '标定期间轴位置变化 6 码，门限 4 码。'
-      : (last ? last.time + ' · ' + last.change : '');
-    const saved = GuideTask.configurationSummary();
-    const hasSaved = saved.savedCount !== null;
-    const idle = canUseStoppedDevice(read?.status);
-    const faulted = DeviceStatus.wireProtection(read?.status) === 'fault';
-    const nav = PHASES.map(ph => {
-      const ids = STEPS.filter(id => actions[id].phase === ph.id);
-      return `<div class="cal-group">
-        <div class="cal-phase-head"><h3>${ph.label}</h3><span class="cal-fixture ${ph.cls}">${ph.fixture}</span></div>
-        ${ids.map(id => {
-          const item = actions[id];
-          const itemSt = stepStatus(id, p, read);
-          return `<button type="button" data-cal-select="${id}" aria-pressed="${selected === id}">
-            <span class="cal-nav-title"><span class="cal-step-num" data-tone="${itemSt}">${item.num}</span><strong>${item.title}</strong></span>
-            <small>${summary(id, p)}</small>
-          </button>`;
-        }).join('')}
-      </div>`;
-    }).join('');
+  function render() {
+    const config = GuideTask.deviceState().readback?.configuration, p = config?.scalars;
+    const step = STEPS[selected];
+    const [state, tone] = headline(p);
+    const plot = !p ? '' : selected === 'deadtime' ? deadtimePlot() : selected === 'identify' ? identifyPlot(p)
+      : ['sweep', 'encoder_refine', 'cogging'].includes(selected) ? tablePlot(selected, config) : '';
+    return `<div class="cal-page"><nav class="gh-card cal-list" aria-label="标定步骤">${stepList(p)}</nav>
+      <article class="gh-card cal-detail" aria-label="当前步骤">
+        <header><div class="cal-title"><h1>${Number(step.num) ? step.num + '. ' : ''}${step.title}</h1><span>${step.owner}</span><strong data-tone="${tone}">${state}</strong></div>
+          <p>${step.description}</p></header>
+        ${actionBox()}
+        <dl class="cal-metrics">${metrics(selected, p).map(([name, value, unit]) => `<div><dt>${name}</dt><dd>${value} <small>${unit}</small></dd></div>`).join('')}</dl>
+        ${plot}
+        <footer><div><strong>执行期间</strong><p>${step.isolate}</p></div><div><strong>重跑的影响</strong><p>${impactText()}</p></div></footer>
+      </article></div>`;
+  }
 
-    let banner = '';
-    if (flow.states[selected] === 'invalidated') {
-      banner = `<div class="cal-state-banner is-invalid" role="alert"><strong>已失效需重标：</strong>${esc(flow.reasons[selected] || '上游参数已更新')}</div>`;
-    } else if (flow.states[selected] === 'stale') {
-      banner = `<div class="cal-state-banner is-stale" role="status"><strong>建议复测：</strong>${esc(flow.reasons[selected] || '上游参数已更新')}</div>`;
+  // ── 执行 ─────────────────────────────────────────────────────────────────
+
+  function settle() {
+    clearInterval(run?.timer);
+    run = null; confirmed = false;
+  }
+  function begin() {
+    failure = '';
+    run = { progress: 0, stopping: false, timer: setInterval(tick, RUN_TICK_MS) };
+    window.render();
+  }
+  function tick() {
+    run.progress += RUN_STEP;
+    if (run.progress > 0.6 && selected !== 'verify' && guideUI.takeDemoEvent('cal-fail')) {
+      settle();
+      failure = STEPS[selected].error;
+      return window.render();
     }
-    if (reason && !faulted) {
-      const jumpBtn = blk.jump
-        ? `<button type="button" data-cal-select="${blk.jump}">前往：${actions[blk.jump].num}. ${actions[blk.jump].title} ›</button>`
-        : '';
-      banner += `<div class="cal-state-banner is-blocked" role="status"><span><strong>前置未满足：</strong>${esc(reason)}</span>${jumpBtn}</div>`;
-    }
-    if (selected === 'cogging' && !reason && !flow.encoder_refined) {
-      banner += `<div class="cal-state-banner is-hint">提示：建议先执行步骤 6（高阶滑行精修）再标定齿槽，避免重跑精修后齿槽表被停用。</div>`;
-    }
-
-    let plotHtml = '';
-    if (selected === 'deadtime') plotHtml = deadtimePlot(config);
-    else if (selected === 'sweep' || selected === 'encoder_refine' || selected === 'cogging') plotHtml = tablePlot(selected, config);
-    else if (selected === 'identify') plotHtml = identifyPlot(p);
-
-    const isRerun = flow.states[selected] === 'done' || flow.states[selected] === 'stale';
-    const nextId = STEPS[a.num];
-    const nextBtn = nextId && (flow.states[selected] === 'done' || flow.states[selected] === 'skipped')
-      ? `<button type="button" data-cal-select="${nextId}">下一步：${actions[nextId].num}. ${actions[nextId].title} →</button>`
-      : '';
-    const skipBtn = a.optional
-      ? `<button type="button" data-cal-action="skip" ${!idle ? 'disabled' : ''}>跳过此步</button>`
-      : '';
-
-    const metricList = metrics(selected, p);
-    const saveText = verifyMessage || (!read
-      ? '等待读取 RAM'
-      : saved.saved
-        ? '当前 RAM 与已保存快照一致'
-        : runs?.size
-          ? '标定结果已写入 RAM，尚未保存到 Flash。'
-          : '保存整份 RAM 配置，包含两张补偿表。');
-    const runBtnLabel = isRerun ? '重跑本步' : (selected === 'identify' || selected === 'deadtime' ? '开始辨识' : '开始标定');
-
-    return `<section class="cal-page">
-      <header class="cal-top">
-        <h2>标定校准</h2>
-        <div class="cal-top-actions">
-          <span class="cal-demo-group" role="group" aria-label="原型流程演练">
-            <button type="button" data-cal-demo="fresh" aria-pressed="${activeDemoMode === 'fresh'}" ${!guideUI.isConnected() ? 'disabled' : ''}>从零演练</button>
-            <button type="button" data-cal-demo="done" aria-pressed="${activeDemoMode === 'done'}" ${!guideUI.isConnected() ? 'disabled' : ''}>已标完</button>
-          </span>
-          <button type="button" data-cal-action="open-params" ${!guideUI.isConnected() || guideUI.isBusy() ? 'disabled' : ''}>标定参数…</button>
-          <button type="button" data-cal-action="read" ${!guideUI.isConnected() || guideUI.isBusy() ? 'disabled' : ''}>读取 RAM</button>
-        </div>
-      </header>
-      ${faulted ? `<div class="cal-fault" role="alert"><span><strong>${read.status.cal_failure === 6 ? '标定失败 · 检测到轴移动' : '设备故障已锁存'}</strong><small>fault=${esc(read.status.fault ?? '未读')} · board_fault=${esc(read.status.board_fault ?? '未读')} · cal_failure=${esc(read.status.cal_failure ?? '未读')}</small></span><button data-cal-action="clear" ${canUseStoppedDevice(read.status, true) ? '' : 'disabled'}>清除故障</button></div>` : ''}
-      <div class="cal-layout"><nav class="cal-list" aria-label="标定步骤">${nav}</nav>
-      <article class="cal-detail">
-        <div class="cal-title">
-          <h3><span class="cal-title-num">${a.num}</span> ${a.title} <span class="cal-owner-tag ${a.owner === 'fw' ? 'is-fw' : 'is-host'}">${a.ownerLabel}</span></h3>
-          <span class="cal-ready" data-tone="${meta.tone}">${meta.label}</span>
-        </div>
-        ${banner}
-        <p class="cal-description">${a.description}</p>
-        <div class="cal-decouple">
-          <div><strong class="is-iso">执行期隔离（防重复补偿）</strong><p>${a.isolate}</p></div>
-          <div><strong class="is-inv">重跑下游影响</strong><p>${a.invalidation}</p></div>
-        </div>
-        <section class="cal-results">
-          <div class="cal-section-head"><h4>当前 RAM</h4><span>${p ? summary(selected, p) : ''}</span></div>
-          <dl class="cal-metrics" style="grid-template-columns:repeat(${metricList.length},minmax(0,1fr))">${metricList.map(([label, value, unit]) =>
-            `<div><dt>${label}</dt><dd>${value} <small>${unit}</small></dd></div>`).join('')}</dl>
-          ${plotHtml}
-        </section>
-        <section class="cal-prep">
-          <h4>执行条件</h4><p>${a.setup}</p>${optionHtml}${effect ? `<p class="cal-effect">${effect}</p>` : ''}
-        </section>
-        <div class="cal-run">
-          <button type="button" class="primary" data-cal-action="prepare" ${reason ? 'disabled' : ''}>${runBtnLabel}</button>
-          ${skipBtn}${nextBtn}
-          <span role="status">${esc(feedback)}</span>
-        </div>
-      </article></div>
-      <footer class="cal-footer">
-        <div><strong>配置保存</strong><span>${esc(saveText)}</span></div>
-        <div class="cal-footer-actions">
-          ${hasSaved ? `<button type="button" data-cal-action="verify" ${!idle ? 'disabled' : ''}>重启读回核对</button>` : ''}
-          <button type="button" data-cal-action="save" ${!idle || saved.saved ? 'disabled' : ''}>保存到 Flash</button>
-        </div>
-      </footer>
-    </section>`;
+    if (run.progress >= 1) return finish();
+    const text = Math.round(run.progress * 100) + '%';
+    const readout = document.querySelector('[data-cal-progress]');
+    if (!readout) return;
+    readout.textContent = text;
+    document.querySelector('.cal-bar i').style.width = text;
   }
-
-  document.addEventListener('input', e => {
-    const input = e.target.closest('[data-cal-param]');
-    if (!input) return;
-    const key = input.dataset.calParam;
-    const n = Number(input.value);
-    if (Number.isFinite(n)) paramDraft[key] = n;
-    updateParamsFooterInPlace();
-  });
+  function finish() {
+    settle();
+    redoing = false;
+    if (selected === 'verify') {
+      const differences = GuideTask.verifyConfiguration();
+      guideUI.say(differences.length ? `有 ${differences.length} 项和保存快照不一致：${differences.join('、')}。重新保存后再核对一次。` : '重启后的配置和保存快照完全一致。');
+    } else for (const kind of fwKinds(selected)) GuideTask.applyCalibration(kind, { applyLoopInit });
+    window.render();
+  }
+  /** 停机并放弃本步，不写入任何结果。 */
+  function cancel() {
+    clearInterval(run.timer);
+    run.stopping = true;
+    window.render();
+    setTimeout(() => {
+      if (!run) return;
+      settle();
+      guideUI.say('已取消并确认关桥。本步没有写入结果，RAM 没有改动。');
+      window.render();
+    }, STOP_DELAY_MS);
+  }
+  /** 立即中止（急停、保护或断线），结果作废。 */
+  function halt() {
+    settle();
+    redoing = false;
+  }
+  function select(id) {
+    selected = id;
+    confirmed = false; redoing = false; failure = '';
+  }
 
   document.addEventListener('click', e => {
-    const demoBtn = e.target.closest('[data-cal-demo]');
-    if (demoBtn && !demoBtn.disabled) {
-      activeDemoMode = demoBtn.dataset.calDemo;
-      GuideTask.resetCalibrationDemo(activeDemoMode);
-      selected = activeDemoMode === 'fresh' ? 'zero' : 'sweep';
-      verifyMessage = '';
-      latest.delete(guideUI.sessionKey());
-      window.render();
-      return;
-    }
     const b = e.target.closest('[data-cal-select], [data-cal-action]');
     if (!b || b.disabled) return;
-    if (b.dataset.calSelect) { selected = b.dataset.calSelect; window.render(); return; }
-    const read = GuideTask.deviceState().readback, a = actions[selected];
-    switch (b.dataset.calAction) {
-      case 'open-params':
-        openParams();
-        return;
-      case 'close-params':
-        closeParams();
-        return;
-      case 'reset-params':
-        writtenSession = null;
-        for (const [key, , , , , , decimals, fallback] of CAL_PARAM_SPECS) {
-          paramDraft[key] = fallback;
-          const el = document.getElementById('cal-param-' + key);
-          if (el) el.value = fmt(fallback, decimals);
-        }
-        updateParamsFooterInPlace();
-        return;
-      case 'apply-params':
-        if (!canEditParams()) return;
-        GuideTask.updateCalibrationParams(paramDraft);
-        writtenSession = guideUI.sessionKey();
-        syncParamDraftFromReadback();
-        updateParamsFooterInPlace();
-        return;
-      case 'clear':
-        if (!canUseStoppedDevice(read?.status, true)) return;
-        GuideTask.clearCalibrationFault();
-        GuideTask.refreshDevice();
-        break;
-      case 'read':
-        verifyMessage = '';
-        GuideTask.refreshDevice();
-        break;
+    if (b.dataset.calSelect) select(b.dataset.calSelect);
+    else switch (b.dataset.calAction) {
+      case 'run': return begin();
+      case 'redo': redoing = true; confirmed = false; break;
+      case 'keep': redoing = false; confirmed = false; break;
       case 'skip':
-        if (GuideTask.skipCalibrationStep(selected)) {
-          const next = STEPS[a.num];
-          if (next) selected = next;
-        }
+        GuideTask.skipCalibrationStep(selected);
+        select(IDS[IDS.indexOf(selected) + 1]);
         break;
-      case 'prepare': {
-        if (block(read)) return;
-        const effect = actionEffect(selected);
-        guideUI.dialog(`${a.num}. ${a.title}`, `<p>${a.setup}</p><p><strong>隔离：</strong>${a.isolate}</p>${effect ? '<p>' + effect + '</p>' : ''}
-          <div class="cal-dialog-actions"><button data-gh-close>取消</button><button class="primary" data-cal-action="run">确认并模拟执行</button></div>`);
-        return;
-      }
-      case 'run': {
-        guideUI.closeDialog();
-        if (block(read)) break;
-        const kinds = fwKinds(selected);
-        let invalidList = [], staleList = [];
-        for (const k of kinds) {
-          const res = GuideTask.applyCalibration(k, { applyLoopInit });
-          if (res?.invalidated) invalidList = invalidList.concat(res.invalidated);
-          if (res?.staled) staleList = staleList.concat(res.staled);
-        }
-        const after = summary(selected, GuideTask.refreshDevice().readback.configuration.scalars);
-        const notes = [after];
-        if (invalidList.length) notes.push('已失效：' + [...new Set(invalidList)].map(id => actions[id].num + '.' + actions[id].title).join('、'));
-        if (staleList.length) notes.push('建议复测：' + [...new Set(staleList)].map(id => actions[id].num + '.' + actions[id].title).join('、'));
-        const key = guideUI.sessionKey();
-        if (!latest.has(key)) latest.set(key, new Map());
-        latest.get(key).set(selected, { time: new Date().toLocaleTimeString('zh-CN', { hour12: false }), change: notes.join(' ｜ ') });
-        verifyMessage = '';
-        break;
-      }
-      case 'save':
-        guideUI.dialog('保存到 Flash', '<p>将当前 RAM 的完整配置写入模拟 Flash，包括标量参数、编码器误差表和齿槽补偿表。</p><div class="cal-dialog-actions"><button data-gh-close>取消</button><button class="primary" data-cal-action="confirm-save">确认保存</button></div>');
-        return;
-      case 'confirm-save':
-        guideUI.closeDialog();
-        if (GuideTask.saveConfiguration()) verifyMessage = '整份配置已保存到模拟 Flash。';
-        break;
-      case 'verify':
-        guideUI.dialog('重启读回核对', '<p>模拟断电重启后全量读回配置，逐键核对标量与两张 256 点表。</p><div class="cal-dialog-actions"><button data-gh-close>取消</button><button class="primary" data-cal-action="confirm-verify">确认核对</button></div>');
-        return;
-      case 'confirm-verify': {
-        guideUI.closeDialog();
-        const res = GuideTask.verifyConfiguration();
-        verifyMessage = res?.matches
-          ? `模拟重启后，全部 ${res.count} 个标量与 ${res.tableCount} 张 ${res.tableSize} 点表一致。`
-          : '未找到保存快照或存在配置差异。';
-        break;
-      }
     }
     window.render();
   });
 
   document.addEventListener('change', e => {
-    if (e.target.matches('[data-gh-link], [data-gh-scenario]')) {
-      writtenSession = null;
-      demoBooted = false;
-      return;
-    }
-    if (e.target.closest('[data-cal-option="encoderTable"]')) {
-      encoderTable = Boolean(e.target.checked);
-      window.render();
-    } else if (e.target.closest('[data-cal-option="applyLoopInit"]')) {
-      applyLoopInit = Boolean(e.target.checked);
-      window.render();
-    } else if (e.target.closest('[data-cal-option="targetVelBw"]')) {
-      const n = Number(e.target.value);
-      if (Number.isFinite(n)) targetVelBwHz = Math.min(80, Math.max(3, n));
-    }
+    const input = e.target;
+    if (input.matches('[data-cal-confirm]')) confirmed = input.checked;
+    else if (input.matches('[data-cal-limit]')) {
+      if (input.value !== '') GuideTask.setDraft(input.dataset.calLimit, input.value);
+    } else if (input.matches('[data-cal-option="encoderTable"]')) encoderTable = input.checked;
+    else if (input.matches('[data-cal-option="applyLoopInit"]')) applyLoopInit = input.checked;
+    else if (input.matches('[data-cal-option="targetVelBw"]')) targetVelBwHz = Math.min(80, Math.max(3, Number(input.value) || 28.5));
+    else return;
+    window.render();
   });
 
   // 256 点表悬停十字游标
@@ -749,5 +554,14 @@
     if (readout) readout.textContent = '机械角度 · 256 点（悬停读数）';
   });
 
-  window.CalibrationGuide = { render: renderPage, selectTask, openParams, taskId: id => TASK_BY_ID[id] || '' };
+  window.CalibrationGuide = {
+    render, select, cancel, halt,
+    info: id => STEPS[id],
+    /** 任务目录里的标定类任务对应哪一步；不是标定类任务时返回 undefined。 */
+    stepOf: taskId => STEP_BY_TASK[taskId],
+    running: () => Boolean(run),
+    stopping: () => Boolean(run?.stopping),
+    /** 当前动作是否真的给电机通电；校零和核对全程关桥。 */
+    energized: () => Boolean(run) && selected !== 'zero' && selected !== 'verify'
+  };
 })();

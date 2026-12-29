@@ -22,12 +22,12 @@
   flex: 1 1 0;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(440px, 43fr) minmax(0, 57fr);
-  gap: var(--panel-gap);
+  grid-template-columns: minmax(420px, 38fr) minmax(0, 62fr);
+  gap: 12px;
   align-items: stretch;
 }
 
-/* ── 左栏：控件自然排列，启停栏落在卡片底部 ───────────────────── */
+/* ── 左栏：中间滚动，模式和启停栏始终可见 ───────────────────────── */
 
 .spin-pane-ctrl {
   align-self: stretch;
@@ -38,104 +38,14 @@
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
-  box-shadow: var(--card-shadow);
-  overflow-y: auto;
+  overflow: hidden;
 }
 
-.spin-mode-bar {
-  flex: none;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-  padding: 6px 16px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--line-soft);
-}
-
-.spin-mode-bar .segmented {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.spin-mode-bar .segmented button {
-  flex: 1 1 0;
-  min-height: 28px;
-  padding: 4px 12px;
-  font-size: 13px;
-}
-
-.spin-mode-tag {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.spin-impl-live {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--green);
-  margin-left: 4px;
-  vertical-align: middle;
-}
-
-/* 条件状态通知条：扁平左色条贴边，仅异常/阻断时占用高度 */
-.spin-alert {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.6rem;
-  padding: 0.3rem 1rem;
-  border-bottom: 1px solid var(--line-soft);
-  border-left: 3px solid var(--line-strong);
-  background: var(--subtle);
-  font-size: 12px;
-  line-height: 1.32;
-}
-
-.spin-alert.is-warn {
-  background: var(--amber-soft);
-  border-left-color: var(--amber);
-}
-
-.spin-alert.is-danger {
-  background: var(--danger-soft);
-  border-left-color: var(--danger);
-}
-
-.spin-alert.is-info {
-  background: color-mix(in srgb, var(--selected) 70%, var(--surface));
-  border-left-color: #3B6284;
-}
-
-.spin-alert-copy {
-  min-width: 0;
-}
-
-.spin-alert-copy strong {
-  font-weight: 600;
-  margin-right: 0.35rem;
-}
-
-.spin-alert.is-danger .spin-alert-copy strong {
-  color: var(--danger);
-}
-
-.spin-alert button {
-  flex: none;
-  min-height: 1.65rem;
-  padding: 0.12rem 0.55rem;
-  font-size: 12px;
-  background: var(--surface);
-}
+.spin-modes { flex: none; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); margin: 12px 14px 4px; }
+.spin-modes button { min-height: 30px; padding: 0; font-size: 14px; }
+.spin-ctrl-body { flex: 1 1 0; min-height: 0; overflow-y: auto; }
+.spin-rejected { color: var(--danger); font-size: 13px; line-height: 1.5; }
+.spin-rejected:empty { display: none; }
 
 /* 目标给定区 */
 .spin-hero-band {
@@ -171,16 +81,13 @@
 .spin-hero-input::-webkit-outer-spin-button,
 .spin-hero-input::-webkit-inner-spin-button,
 .spin-mini-input::-webkit-outer-spin-button,
-.spin-mini-input::-webkit-inner-spin-button,
-.spin-workspace .spin-cell-ctrl input[type="number"]::-webkit-outer-spin-button,
-.spin-workspace .spin-cell-ctrl input[type="number"]::-webkit-inner-spin-button {
+.spin-mini-input::-webkit-inner-spin-button {
   -webkit-appearance: none;
   margin: 0;
 }
 
 .spin-hero-input,
-.spin-workspace input.spin-mini-input[type="number"],
-.spin-workspace .spin-cell-ctrl input[type="number"] {
+.spin-workspace input.spin-mini-input[type="number"] {
   -moz-appearance: textfield;
   appearance: textfield;
 }
@@ -374,9 +281,7 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.85rem;
-  padding: 4px 16px;
-  background: color-mix(in srgb, var(--page) 68%, var(--surface));
-  border-bottom: 1px solid var(--line-soft);
+  padding: 0 10px;
 }
 
 .spin-meter {
@@ -442,181 +347,27 @@
   pointer-events: none;
 }
 
-/* 参数按职责分组，数值框直接输入数值（不显示步进按钮），组内用对齐和留白区分字段。 */
-.spin-params-zone {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 5px 16px;
-}
-
-.spin-zone-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.45rem;
-  flex-wrap: wrap;
-}
-
-.spin-sync-tag {
-  white-space: nowrap;
-  min-width: 6.5em;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.spin-sync-tag i {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--quiet);
-}
-
-.spin-sync-tag.is-hot {
-  color: var(--green-ink);
-}
-
-.spin-sync-tag.is-hot i {
-  background: var(--green);
-}
-
-.spin-sync-tag.is-dirty {
-  color: var(--amber);
-}
-
-.spin-sync-tag.is-dirty i {
-  background: var(--amber);
-}
-
-.spin-zone-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-}
-
-.spin-zone-actions button {
-  min-height: 1.62rem;
-  padding: 0.1rem 0.52rem;
-  font-size: 12px;
-}
-
-.spin-ledger {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-  background: transparent;
-}
-
-.spin-cell {
-  position: relative;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.spin-cell:hover:not(.is-readonly) {
-  background: transparent;
-}
-
-.spin-cell:focus-within:not(.is-readonly) {
-  background: transparent;
-}
-
-.spin-cell.is-readonly {
-  background: color-mix(in srgb, var(--page) 86%, var(--surface));
-}
-
-.spin-cell-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.2rem;
-}
-
-.spin-cell-head label,
-.spin-cell-head > span {
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--ink-secondary);
-  white-space: nowrap;
-}
-
-.spin-cell-ctrl {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 28px;
-  padding: 0 6px;
-  background: var(--surface);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-sm);
-  transition: border-color 120ms ease, box-shadow 120ms ease;
-}
-
-.spin-cell-ctrl:hover:not(:has(input:disabled)) {
-  border-color: var(--muted);
-}
-
-.spin-cell-ctrl:has(input:disabled) {
-  background: var(--subtle);
-  border-color: var(--line);
-}
-
-.spin-workspace .spin-cell-ctrl input[type="number"] {
-  flex: 1 1 0;
-  width: 100%;
-  min-width: 0;
-  min-height: 24px;
-  border: 0;
-  padding: 0;
-  background: transparent;
-  font-family: Consolas, monospace;
-  font-size: 14px;
-  font-weight: 400;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-  color: var(--ink);
-}
-
-.spin-workspace .spin-cell-ctrl input[type="number"]:focus {
-  outline: none;
-  color: var(--ink);
-}
-
-.spin-workspace .spin-cell-ctrl input[type="number"]:disabled {
-  color: var(--muted);
-  cursor: default;
-}
-
-.spin-cell-ctrl small {
-  flex: none;
-  font-size: 11px;
-  line-height: 16px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.spin-cell.is-readonly strong {
-  font-family: "Segoe UI", Consolas, monospace;
-  font-size: 13px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-secondary);
-  line-height: 1.35rem;
-}
-
-.spin-ff-group {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0.2rem;
-  margin-top: 0.04rem;
-}
+/* 参数表：RAM 现值与新值并排，改过的行加粗 */
+.spin-params { padding: 2px 14px 10px; }
+.spin-param-head { display: flex; align-items: center; gap: 4px 16px; border-bottom: 1px solid var(--line); }
+.spin-param-head button { min-height: 34px; padding: 0; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--ink-secondary); }
+.spin-param-head button[aria-pressed="true"] { border-bottom-color: var(--accent); color: var(--accent-ink); font-weight: 700; }
+.spin-param-head span { margin-left: auto; color: var(--muted); font-size: 13px; }
+.spin-param-head [data-tone="warn"] { color: var(--amber); }
+.spin-param-head [data-tone="ok"] { color: var(--green-ink); }
+.spin-param-head [data-tone="danger"] { color: var(--danger); }
+.spin-params table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.spin-params th { font-weight: 400; text-align: left; }
+.spin-params thead th { height: 26px; color: var(--muted); font-size: 12.5px; }
+.spin-params td, .spin-params tbody th { height: 33px; padding: 0 8px 0 0; border-top: 1px solid var(--line-soft); white-space: nowrap; }
+.spin-params td:last-child { color: var(--muted); font-size: 12.5px; }
+.spin-params td.mono { color: var(--ink-secondary); }
+.spin-params input[type="number"], .spin-params td button { width: 84px; min-height: 28px; padding: 0 6px; }
+.spin-params input[type="number"] { text-align: right; font-family: Consolas, monospace; appearance: textfield; -moz-appearance: textfield; }
+.spin-params input::-webkit-outer-spin-button, .spin-params input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.spin-params .is-dirty :is(th, input, td button) { font-weight: 700; }
+.spin-params .is-dirty :is(input, td button) { border-color: var(--amber); }
+.spin-params p { margin-top: 6px; color: var(--muted); font-size: 12.5px; }
 
 .spin-ff-btn {
   min-height: 1.35rem;
@@ -636,42 +387,24 @@
   font-weight: 600;
 }
 
-.spin-bench-line {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  font-size: 12px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.spin-bench-summary {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.spin-bench-line button {
-  flex: none;
-  min-height: 1.55rem;
-  padding: 0.06rem 0.4rem;
-  font-size: 12px;
-  color: var(--accent-ink);
-}
-
 /* 底部动作栏 */
 .spin-dock {
   margin-top: auto;
   flex: none;
-  background: var(--surface);
+  min-height: 62px;
+  background: color-mix(in srgb, var(--subtle) 55%, var(--surface));
   border-top: 1px solid var(--line);
-  padding: 5px 16px;
+  padding: 10px 14px;
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
+.spin-dock > :first-child { flex: 1 1 150px; line-height: 1.5; }
+.spin-dock > span:has(~ :nth-child(4)) { flex-basis: 100%; }
+.spin-dock .is-warn { color: var(--amber); }
+.spin-dock .is-danger { color: var(--danger); }
+.spin-dock .gh-big { padding-inline: 14px; }
 
 .spin-confirm {
   display: flex;
@@ -682,25 +415,6 @@
   color: var(--ink-secondary);
   cursor: pointer;
   user-select: none;
-}
-
-.spin-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-}
-
-.spin-actions-main {
-  display: flex;
-  align-items: center;
-  gap: 0.48rem;
-}
-
-.spin-actions button {
-  min-height: 32px;
-  padding: 4px 16px;
-  font-size: 13px;
 }
 
 /* ── 右栏：暖纸画布 + 三轨实时示波台 ──────────────────────────────────────── */
@@ -1378,6 +1092,8 @@
 
 .spin-scope-foot-right {
   flex: none;
+  display: flex;
+  gap: 14px;
   white-space: nowrap;
 }
 
@@ -1415,156 +1131,6 @@
   display: none !important;
 }
 
-/* 底行轻量遥测条 + 工况入口 */
-.spin-scope-meta {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.spin-meta-items {
-  display: flex;
-  align-items: center;
-  gap: 0.7rem;
-  flex-wrap: wrap;
-  min-width: 0;
-  font-variant-numeric: tabular-nums;
-}
-
-.spin-meta-items span strong {
-  font-weight: 500;
-  color: var(--ink-secondary);
-  margin-left: 0.24rem;
-}
-
-.spin-scope-meta button {
-  flex: none;
-  min-height: 1.6rem;
-  padding: 0.1rem 0.5rem;
-  font-size: 12px;
-}
-
-/* ── 弹窗：台架参数 & 模拟工况 ────────────────────────────────────────────── */
-
-#spin-sim-dialog,
-#spin-bench-dialog {
-  width: min(30rem, calc(100vw - 2rem));
-  padding: 0;
-  border: 1px solid var(--line-strong);
-  border-radius: 10px;
-  background: var(--surface);
-  color: var(--ink);
-  box-shadow: 0 12px 36px rgba(20, 20, 19, 0.16);
-}
-
-#spin-sim-dialog .gh-dialog-head,
-#spin-bench-dialog .gh-dialog-head {
-  padding: 0.72rem 1rem;
-  border-bottom: 1px solid var(--line-soft);
-}
-
-#spin-sim-dialog .gh-dialog-head h3,
-#spin-bench-dialog .gh-dialog-head h3 {
-  font-size: 13px;
-}
-
-#spin-sim-dialog .gh-dialog-head button,
-#spin-bench-dialog .gh-dialog-head button {
-  width: auto;
-  padding: 0.16rem 0.52rem;
-  font-size: 13px;
-}
-
-#spin-sim-dialog::backdrop,
-#spin-bench-dialog::backdrop {
-  background: rgba(20, 18, 16, 0.35);
-}
-
-.spin-dialog-body {
-  padding: 0.85rem 1rem 1rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.65rem;
-}
-
-.spin-dialog-note {
-  margin: 0;
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.spin-sim-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.45rem;
-}
-
-.spin-sim-grid button {
-  justify-content: flex-start;
-  text-align: left;
-  padding: 0.46rem 0.58rem;
-  font-size: 12px;
-}
-
-.spin-sim-grid button.is-active {
-  background: color-mix(in srgb, var(--accent) 11%, var(--surface));
-  border-color: var(--accent);
-  color: var(--accent-ink);
-  font-weight: 600;
-}
-
-.spin-dialog-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  padding-top: 0.45rem;
-  border-top: 1px solid var(--line-soft);
-}
-
-
-.spin-param-groups {
-  display: grid;
-  gap: 4px;
-}
-.spin-param-group {
-  display: grid;
-  grid-template-columns: 48px minmax(0, 1fr);
-  gap: 8px;
-  align-items: start;
-}
-.spin-param-group h4 {
-  margin: 0;
-  padding-top: 4px;
-  font-size: 11px;
-  line-height: 16px;
-  font-weight: 400;
-  color: var(--muted);
-}
-.spin-param-group.is-inactive {
-  opacity: 0.5;
-}
-.spin-param-note {
-  grid-column: 2 / -1;
-  align-self: end;
-  padding-bottom: 5px;
-  font-size: 12px;
-  color: var(--muted);
-}
-.spin-ledger.has-four {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-.spin-cell-ctrl:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
-}
-.spin-cell input:focus-visible {
-  outline: none;
-}
 .spin-duration-bar .segmented {
   background: transparent;
   border-color: transparent;
@@ -1641,21 +1207,10 @@
   .spin-readout-bar .spin-metric:nth-child(4) {
     border-top: 1px solid var(--line-soft);
   }
-
-  .spin-ledger,
-  .spin-ledger.has-four {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .spin-sim-grid {
-    grid-template-columns: 1fr;
-  }
 }
 
 /* ── 阻抗控制模式（第 4 档，SI 五字段 + 0x100/0x180 位域监控） ─────────────── */
-.spin-mode-tag.is-imp {
-  color: var(--accent-ink);
-}
+
 
 .imp-hero {
   display: flex;
@@ -1676,21 +1231,6 @@
 
 .spin-pane-ctrl:has(.imp-hero) .spin-hero-band {
   padding-block: 5px;
-}
-
-.spin-pane-ctrl:has(.imp-hero) .spin-params-zone {
-  padding-block: 5px;
-  gap: 3px;
-}
-
-.spin-pane-ctrl:has(.imp-hero) .spin-bench-line {
-  margin-top: 2px;
-  padding-top: 4px;
-}
-
-.spin-pane-ctrl:has(.imp-hero) .spin-dock {
-  padding-block: 5px;
-  gap: 4px;
 }
 
 .imp-preset-row .spin-chip-btn {
@@ -1895,13 +1435,6 @@
   padding-top: 4px;
 }
 
-.imp-iso-note {
-  margin-top: 4px;
-  font-size: 12.5px;
-  color: var(--muted);
-  line-height: 1.35;
-}
-
 /* 右栏 0x180+node 反馈位域状态行 */
 .imp-fb-bar {
   flex: none;
@@ -1979,64 +1512,10 @@
   line-height: 1.35;
 }
 
-/* 外环全激励（恒定/往复/正弦/三角/扫频）统一密度与高度，确保 1280x800 首屏底栏完整不裁剪。 */
-.spin-pane-ctrl:has(.ref-excite-row) .spin-mode-bar {
-  padding: 4px 16px;
-}
-
+/* 外环全激励（恒定/往复/正弦/三角/扫频）统一密度与高度。 */
 .spin-pane-ctrl:has(.ref-excite-row) .spin-hero-band {
   padding: 4px 16px;
   gap: 2px;
-}
-
-.spin-pane-ctrl:has(.ref-excite-row) .spin-meters-band {
-  padding: 3px 16px;
-}
-
-.spin-pane-ctrl:has(.ref-excite-row) .spin-params-zone {
-  padding: 4px 16px;
-  gap: 2px;
-}
-
-.spin-pane-ctrl:has(.ref-excite-row) .spin-param-group {
-  grid-template-columns: 50px minmax(0, 1fr);
-  gap: 8px;
-}
-
-.spin-pane-ctrl:has(.ref-excite-row) [aria-label="共用"] .spin-ledger.has-four {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
-}
-
-.spin-pane-ctrl:has(.ref-excite-row) [aria-label="共用"] .spin-ledger.has-four .spin-cell-head label {
-  font-size: 12.5px;
-}
-
-.spin-pane-ctrl:has(.ref-excite-row) [aria-label="共用"] .spin-ledger.has-four .spin-cell-ctrl {
-  padding: 0 5px;
-  gap: 3px;
-}
-
-.spin-pane-ctrl:has(.ref-excite-row) [aria-label="共用"] .spin-ledger.has-four .spin-cell-ctrl small {
-  font-size: 11.5px;
-}
-
-.spin-pane-ctrl:has(.ref-excite-row) .spin-cell-ctrl {
-  min-height: 25px;
-}
-
-.spin-workspace .spin-pane-ctrl:has(.ref-excite-row) .spin-cell-ctrl input[type="number"] {
-  min-height: 22px;
-}
-
-.spin-pane-ctrl:has(.ref-excite-row) .spin-dock {
-  padding: 4px 16px;
-  gap: 3px;
-}
-
-.spin-pane-ctrl:has(.ref-excite-row) .spin-actions button {
-  min-height: 30px;
-  padding: 3px 14px;
 }
 
 .ref-hero {
@@ -2211,8 +1690,7 @@
 @container workbench (max-width: 740px) {
   .imp-grid,
   .ref-grid,
-  .ref-grid.has-four,
-  .spin-pane-ctrl:has(.ref-excite-row) [aria-label="共用"] .spin-ledger.has-four {
+  .ref-grid.has-four {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 

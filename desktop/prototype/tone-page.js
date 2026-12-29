@@ -1,8 +1,8 @@
 /**
  * @file 电机音频顶层页原型脚本（对应 PR #18 固件 4 通道音频注入与提示音序列）。
  *
- * 采用紧凑等高双列布局：顶部共享设备状态与三栏安全预算；左侧统一参数直发栏、
- * 快捷音阶/和弦与 2×2 四通道监视；右侧合并为内置提示音与协议状态页脚。
+ * 左侧是安全预算、单音参数、音阶和和弦；右侧是四个通道、内置提示音和长音频流。
+ * 页首一行说明只讲最要紧的一件事：不能发声的原因、参数超限，或上一次操作的结果。
  */
 (() => {
   'use strict';
@@ -34,6 +34,8 @@
   const STREAM_RATES = Object.freeze([0, 20000, 16000, 12000, 10000, 8000]);
   const STREAM_CODECS = Object.freeze([['adpcm', 'IMA-ADPCM'], ['pcm8', 'PCM-8'], ['pcm16', 'PCM-16']]);
   const STREAM_AXES = Object.freeze([['q', 'q 轴'], ['d', 'd 轴']]);
+
+  const IDLE_NOTE = '点音条就发声，条越长音越低。发声时试转和标定会锁住。';
 
   const emptyChannels = () =>
     Array.from({ length: CHANNEL_COUNT }, () => ({
@@ -73,8 +75,7 @@
     stream: defaultStreamState(),
     channels: emptyChannels(),
     melodyRun: null,
-    lastCommand: 'tone 0 1000 0.30 500',
-    lastNote: '空闲就绪；点击音阶、提示音或长音频流可零 Iq 自动开桥发声。',
+    lastNote: IDLE_NOTE,
     demoInited: false,
     activeDemo: '',
     tickTimer: null,
@@ -106,7 +107,7 @@
 
   /** 读取当前连接与固件 RAM，推导音频准入上限（与 AxisController 一致）。 */
   function readSnapshot() {
-    const ds = window.GuideTask?.deviceState?.() || { disconnected: true, unknown: false, readback: null };
+    const ds = GuideTask.deviceState();
     const readback = ds.readback;
     const scalars = readback?.configuration?.scalars || {};
     const pwmHz = Number(scalars.pwm_hz || 20000);
@@ -149,12 +150,12 @@
       activeRippleA += streamRippleA;
     }
 
-    const linkMode = window.guideUI?.linkMode?.() || 'serial';
+    const linkMode = guideUI.linkMode();
+    const lock = activeCount || streamActive ? null : guideUI.gate();
     const supported = !readback || readback.info?.tone !== 0;
     return {
-      ds, readback, scalars, pwmHz, bwHz, maxHz, idleBudget, maxVolts, rippleLimitA, quantFloorV, continuousLimitA,
+      ds, lock, readback, scalars, pwmHz, bwHz, maxHz, idleBudget, maxVolts, rippleLimitA, quantFloorV, continuousLimitA,
       activeCount, activeVolts, activeRippleA, streamActive, streamRippleA, linkMode,
-      spinRunning: Boolean(window.SpinGuide?.running?.()),
       supported,
       audioStreamSupported: supported && linkMode !== 'can',
       readyReply: readback?.ready?.tone || null,
@@ -170,26 +171,25 @@
 
   function blockerLabel(code, snap, blockerObj) {
     switch (code) {
-      case 'tone_channel': return '通道须为 0 至 3（tone_channel）';
-      case 'tone_frequency': return `频率须在 100–${Math.round(snap.maxHz)} Hz（tone_frequency）`;
-      case 'tone_duration': return '时长须为 1–10000 ms（tone_duration）';
-      case 'tone_voltage': return `总幅值超出相压预算（上限 ${snap.maxVolts.toFixed(2)} V · tone_voltage）`;
-      case 'tone_current': return `估算纹波超出电流预算（上限 ${(snap.rippleLimitA * 1000).toFixed(0)} mA · tone_current）`;
-      case 'tone_melody': return '未知内置序列（tone_melody）';
+      case 'tone_channel': return '通道须为 0 至 3';
+      case 'tone_frequency': return `频率须在 100–${Math.round(snap.maxHz)} Hz`;
+      case 'tone_duration': return '时长须为 1–10000 ms';
+      case 'tone_voltage': return `总幅值超出相压预算（上限 ${snap.maxVolts.toFixed(2)} V）`;
+      case 'tone_current': return `估算纹波超出电流预算（上限 ${(snap.rippleLimitA * 1000).toFixed(0)} mA）`;
+      case 'tone_melody': return '未知内置序列';
       case 'tone_unsupported': return '当前固件未启用音频能力（info.tone = 0）';
-      case 'tone_state': return '当前轴状态禁止音频注入（tone_state）';
-      case 'audio_can': return '实时音频流当前仅支持 USB 串口连接（CAN FD 暂未接入音频流，audio_can）';
-      case 'audio_file': return '请先选择要播放的 WAV / 音频文件（audio_file）';
-      case 'audio_sample_rate': return `流采样率须在 4000–${Math.round(snap.pwmHz)} Hz（audio_sample_rate）`;
-      case 'audio_frequency': return `高通与纹波估算下限须在 100–${Math.round(snap.maxHz)} Hz（audio_frequency）`;
-      default: return blockerObj?.description || `设备尚未就绪（${code}）`;
+      case 'tone_state': return '当前轴状态禁止音频注入';
+      case 'audio_can': return '实时音频流当前仅支持 USB 串口连接（CAN FD 暂未接入音频流）';
+      case 'audio_file': return '请先选择要播放的 WAV / 音频文件';
+      case 'audio_sample_rate': return `流采样率须在 4000–${Math.round(snap.pwmHz)} Hz`;
+      case 'audio_frequency': return `高通与纹波估算下限须在 100–${Math.round(snap.maxHz)} Hz`;
+      default: return blockerObj?.description || '设备还没就绪';
     }
   }
 
   /** 按固件 ToneStateBlocker + ToneParameterBlocker 计算单音准入与总预算。 */
   function evaluateTone(snap, channel, hz, volts, ms) {
-    if (snap.ds.unknown) return { ok: false, code: 'unknown', message: '输出状态未知，请先独立断电并只读核对。', totalV: snap.activeVolts, totalRippleA: snap.activeRippleA };
-    if (snap.ds.disconnected) return { ok: false, code: 'disconnected', message: '请先连接设备后再发送音频。', totalV: snap.activeVolts, totalRippleA: snap.activeRippleA };
+    if (snap.lock) return { ok: false, code: 'locked', message: snap.lock.text, totalV: snap.activeVolts, totalRippleA: snap.activeRippleA };
     if (!snap.supported) return { ok: false, code: 'tone_unsupported', message: blockerLabel('tone_unsupported', snap), totalV: snap.activeVolts, totalRippleA: snap.activeRippleA };
     if (snap.readyReply && !snap.readyReply.ready) {
       return { ok: false, code: snap.readyReply.reason, message: blockerLabel(snap.readyReply.reason, snap, snap.readyReply), totalV: snap.activeVolts, totalRippleA: snap.activeRippleA };
@@ -257,8 +257,7 @@
     const totalRippleA = snap.activeRippleA + ripple;
     const base = { totalV, totalRippleA, ripple };
 
-    if (snap.ds.unknown) return { ok: false, code: 'unknown', message: '输出状态未知，请先独立断电并只读核对。', ...base };
-    if (snap.ds.disconnected) return { ok: false, code: 'disconnected', message: '请先连接设备后再发送音频。', ...base };
+    if (snap.lock) return { ok: false, code: 'locked', message: snap.lock.text, ...base };
     if (!snap.supported) return { ok: false, code: 'tone_unsupported', message: blockerLabel('tone_unsupported', snap), ...base };
     if (!snap.audioStreamSupported) return { ok: false, code: 'audio_can', message: blockerLabel('audio_can', snap), ...base };
     if (snap.readyReply && !snap.readyReply.ready) {
@@ -271,7 +270,7 @@
     }
     const perFrame = ui.stream.codec === 'pcm16' ? 31 : (ui.stream.codec === 'pcm8' ? 62 : 125);
     if ((sampleHz / perFrame) * 980 > 921600 * 0.85) {
-      return { ok: false, code: 'audio_bandwidth', message: '当前采样率与编码超出 921600 baud 串口安全带宽（audio_bandwidth）', ...base };
+      return { ok: false, code: 'audio_bandwidth', message: '当前采样率与编码超出 921600 baud 串口安全带宽', ...base };
     }
     if (!(minHz >= 100 && minHz <= snap.maxHz)) {
       return { ok: false, code: 'audio_frequency', message: blockerLabel('audio_frequency', snap), ...base };
@@ -283,14 +282,6 @@
       return { ok: false, code: 'tone_current', message: blockerLabel('tone_current', snap), ...base };
     }
     return { ok: true, code: '', message: '', ...base };
-  }
-
-  function streamCommandText() {
-    const rate = ui.stream.playing ? ui.stream.activeSampleHz : resolveStreamHz(readSnapshot());
-    const vText = ui.stream.playing ? ui.stream.activeVolts.toFixed(2) : (ui.stream.voltsText || '?');
-    const axis = ui.stream.playing ? ui.stream.activeAxis : ui.stream.axis;
-    const minHz = ui.stream.playing ? Math.round(ui.stream.activeMinHz) : (ui.stream.minHzText || '?');
-    return `audio start ${rate} ${vText} ${axis} ${minHz}`;
   }
 
   function applyToneDemo(demo) {
@@ -308,8 +299,7 @@
           lastHz: hz, lastVolts: 0.25, lastMs: durationMs,
         };
       });
-      ui.lastCommand = 'tone 2 784 0.25 8000';
-      ui.lastNote = 'C 大三和弦 3 通道叠加中；播完自动释放并关桥。';
+      ui.lastNote = 'C 大三和弦在响，3 个通道叠加，播完自动关桥。';
       ensureTickLoop();
     } else if (demo === 'stream') {
       const snap = readSnapshot();
@@ -339,24 +329,21 @@
         elapsedS: 4.2,
         totalS: 18.0,
       };
-      ui.lastCommand = 'audio start 16000 0.28 d 180';
-      ui.lastNote = '正在沿 d 轴实时流式播放（零转矩），按 @ 水位帧稳态喂帧至 380/512。';
+      ui.lastNote = '正在沿 d 轴播放长音频，不产生转矩。';
       ensureTickLoop();
     } else if (demo === 'overlimit') {
-      ui.custom = { channel: '0', hzText: '200', voltsText: '0.80', msText: '500' };
+      ui.custom = { channel: '0', hzText: '200', voltsText: '4.00', msText: '500' };
       ui.stream = {
         ...defaultStreamState(),
         file: 'sub-bass-test.wav',
         fileDurationS: 10.0,
-        voltsText: '0.85',
+        voltsText: '3.80',
         minHzText: '120',
       };
-      ui.lastCommand = 'tone 0 200 0.80 500';
-      ui.lastNote = '200 Hz·0.80 V 预估纹波超限，单音/提示音与流参数均超过安全预算，已拦截。';
+      ui.lastNote = '4.00 V 超出相压预算，没有发送。';
     } else {
       ui.custom = { channel: 'auto', hzText: '1000', voltsText: '0.30', msText: '500' };
-      ui.lastCommand = 'tone 0 1000 0.30 500';
-      ui.lastNote = '空闲就绪；点击音阶、提示音或长音频流可零 Iq 自动开桥发声。';
+      ui.lastNote = IDLE_NOTE;
     }
   }
 
@@ -384,7 +371,7 @@
     const snap = readSnapshot();
     if (snap.ds.disconnected || snap.ds.unknown || !snap.audioStreamSupported) {
       stopStreamQuietly();
-      ui.lastNote = '连接中断或链路不支持，实时音频流已停止。';
+      ui.lastNote = '连接断了或不支持长音频，已停止播放。';
       return false;
     }
     const dtS = Math.max(0, Math.min(0.25, (now - st.lastTickAt) / 1000));
@@ -402,7 +389,7 @@
       st.buffered = Math.max(0, Math.round(st.buffered - st.activeSampleHz * dtS));
       if (now - st.releaseAt >= 180 || st.buffered === 0) {
         stopStreamQuietly();
-        ui.lastNote = '实时音频流已释放并安全关桥。';
+        ui.lastNote = '长音频放完了，已关桥。';
         return false;
       }
       return true;
@@ -504,7 +491,6 @@
   function triggerSingle(channel, hz, volts, ms) {
     const snap = readSnapshot();
     const check = evaluateTone(snap, channel, hz, volts, ms);
-    ui.lastCommand = `tone ${channel} ${Math.round(hz)} ${volts.toFixed(2)} ${ms}`;
     if (!check.ok) {
       ui.lastNote = check.message;
       window.render();
@@ -517,8 +503,8 @@
       startedAt: now, endsAt: now + ms,
       lastHz: hz, lastVolts: volts, lastMs: ms,
     };
-    ui.lastNote = `已接受 · 估算纹波 ${(check.noteRipple * 1000).toFixed(0)} mA` +
-      (hz < snap.bwHz ? `（低于带宽 ${snap.bwHz} Hz，音量将衰减）` : '。');
+    ui.lastNote = `已发送 ${noteNameForHz(hz)}${Math.round(hz)} Hz，估算纹波 ${(check.noteRipple * 1000).toFixed(0)} mA。` +
+      (hz < snap.bwHz ? `频率低于电流环带宽 ${snap.bwHz} Hz，声音会变小。` : '');
     ensureTickLoop();
     window.render();
     return true;
@@ -533,8 +519,7 @@
       const check = evaluateTone(snap, chIdx, hz, volts, ms);
       if (!check.ok) {
         stopChannelsQuietly();
-        ui.lastCommand = `tone ${chIdx} ${hz} ${Number.isFinite(volts) ? volts.toFixed(2) : '?'} ${ms}`;
-        ui.lastNote = `${chord.label}和弦被拦截：${check.message}`;
+        ui.lastNote = `${chord.label}和弦没有发送：${check.message}`;
         window.render();
         return;
       }
@@ -545,8 +530,7 @@
         lastHz: hz, lastVolts: volts, lastMs: ms,
       };
     }
-    ui.lastCommand = chord.notes.map(([c, h]) => `tone ${c} ${h} ${volts.toFixed(2)} ${ms}`).join(' ; ');
-    ui.lastNote = `正在播放 ${chord.label}和弦（CH 0–${chord.notes.length - 1}）。`;
+    ui.lastNote = `正在播放${chord.label}和弦，占用 CH 0 到 CH ${chord.notes.length - 1}。`;
     ensureTickLoop();
     window.render();
   }
@@ -560,7 +544,6 @@
       window.render();
       return;
     }
-    ui.lastCommand = `tone play ${melody.id} ${Number.isFinite(volts) ? volts.toFixed(2) : '?'}`;
     const check = evaluateMelody(snap, melody, volts);
     if (!check.ok) {
       ui.lastNote = check.message;
@@ -578,7 +561,7 @@
       startedAt: now, endsAt: now + dur0,
       lastHz: hz0, lastVolts: volts, lastMs: dur0,
     };
-    ui.lastNote = `正在播放「${melody.name}」，最坏单音纹波 ${(check.worstRipple * 1000).toFixed(0)} mA。`;
+    ui.lastNote = `正在播放${melody.name}，单音纹波最大 ${(check.worstRipple * 1000).toFixed(0)} mA。`;
     ensureTickLoop();
     window.render();
   }
@@ -589,15 +572,13 @@
       if (st.phase === 'releasing') return;
       st.phase = 'releasing';
       st.releaseAt = Date.now();
-      ui.lastCommand = 'audio stop';
-      ui.lastNote = '已发送 audio stop，平滑释放实时音频流。';
+      ui.lastNote = '正在停止长音频。';
       ensureTickLoop();
       window.render();
       return;
     }
     const snap = readSnapshot();
     const check = evaluateStream(snap);
-    ui.lastCommand = streamCommandText();
     if (!check.ok) {
       ui.lastNote = check.message;
       window.render();
@@ -623,27 +604,28 @@
     st.thermalPct = 100;
     st.elapsedS = 0;
     st.totalS = st.fileDurationS > 0 ? st.fileDurationS : 12.0;
-    const perFrame = st.activeCodec === 'pcm16' ? 31 : (st.activeCodec === 'pcm8' ? 62 : 125);
-    const totalFrames = Math.ceil((st.totalS * sampleHz) / perFrame);
-    ui.lastNote = `已受理实时音频流演练（${st.activeAxis} 轴 · ${sampleHz} Hz · ${totalFrames} 帧 · ${st.file}）。`;
+    ui.lastNote = `正在播放 ${st.file}。`;
     ensureTickLoop();
     window.render();
   }
 
-  function stopAll(immediate = false) {
-    const hadChannels = ui.channels.some(ch => ch.active) || Boolean(ui.melodyRun);
-    const hadStream = ui.stream.playing;
+  /** 立即静音，不渲染；由外壳在急停、断线等场合统一调用。 */
+  function halt() {
     stopChannelsQuietly();
-    if (immediate) {
-      stopStreamQuietly();
-    } else if (hadStream) {
+    stopStreamQuietly();
+    ui.lastNote = IDLE_NOTE;
+  }
+
+  /** 正常停声：单音立即结束，长音频先平滑释放。 */
+  function stopAll() {
+    stopChannelsQuietly();
+    if (ui.stream.playing) {
       ui.stream.phase = 'releasing';
       ui.stream.releaseAt = Date.now();
+      ui.lastNote = '正在停止长音频。';
+    } else {
+      ui.lastNote = '已停声，确认静音。';
     }
-    if (!ui.stream.playing && ui.tickTimer) { clearInterval(ui.tickTimer); ui.tickTimer = null; }
-    if (ui.stream.playing) ensureTickLoop();
-    ui.lastCommand = immediate ? 'stop' : (hadStream && !hadChannels ? 'audio stop' : 'tone stop');
-    ui.lastNote = immediate ? '已执行急停：立即静音并关桥。' : '已发送停止指令（包络平滑释放）。';
     window.render();
   }
 
@@ -659,100 +641,69 @@
   }
 
   function canAttemptTone(snap) {
-    return !snap.ds.disconnected && !snap.ds.unknown && snap.supported &&
-      (!snap.readyReply || snap.readyReply.ready);
+    return !snap.lock && snap.supported && (!snap.readyReply || snap.readyReply.ready);
   }
 
-  function customStatusView(snap, customCheck, hz, volts, ms) {
-    if (customCheck.ok) {
-      return { showError: false, text: `预检通过 · 估算纹波 ${(customCheck.noteRipple * 1000).toFixed(0)} mA` };
+  /** 页首说明：不能发声的原因优先，其次是自定单音的参数错误，最后是上一次操作的结果。 */
+  function noteView(snap, customCheck) {
+    if (snap.lock) return { ...snap.lock, tone: snap.lock.danger ? 'danger' : 'warn' };
+    if (!snap.supported) return { tone: 'danger', text: '当前固件不支持电机音频，需要先升级固件。' };
+    if (snap.readyReply && !snap.readyReply.ready) {
+      const { description, id } = snap.readyReply;
+      return { tone: 'warn', text: description, label: id && '去处理', attr: id && guideUI.act('task:' + id) };
     }
-    const localError = customCheck.code === 'tone_frequency' ||
-      customCheck.code === 'tone_duration' ||
-      customCheck.code === 'tone_voltage' ||
-      customCheck.code === 'tone_current';
-    if (localError) return { showError: true, text: customCheck.message };
-    if (!(hz >= 100 && hz <= snap.maxHz)) {
-      return { showError: true, text: blockerLabel('tone_frequency', snap) };
-    }
-    if (!Number.isInteger(ms) || ms < 1 || ms > 10000) {
-      return { showError: true, text: blockerLabel('tone_duration', snap) };
-    }
-    if (!(volts > 0)) {
-      return { showError: true, text: blockerLabel('tone_voltage', snap) };
-    }
-    if (!canAttemptTone(snap)) {
-      return { showError: false, text: '参数就绪 · 连接设备后可发送单音与和弦' };
-    }
-    return { showError: true, text: customCheck.message };
+    if (!customCheck.ok && !snap.activeCount && !snap.streamActive) return { tone: 'danger', text: `${customCheck.message}。` };
+    return { tone: '', text: ui.lastNote };
+  }
+
+  const noteHtml = view => `<span data-tone="${view.tone}">${esc(view.text)}</span>${view.label ? guideUI.button(view.label, view.attr) : ''}`;
+
+  /** 三项安全预算；空闲时按当前单音参数预估，发声时显示合计。 */
+  function budgetHtml(snap, customCheck) {
+    const playing = snap.activeCount > 0 || snap.streamActive;
+    const volts = playing ? snap.activeVolts : customCheck.totalV || 0;
+    const amps = playing ? snap.activeRippleA : customCheck.totalRippleA || 0;
+    const cell = (name, rule, value, ratio) => `<div>
+      <span>${name}</span><span>${rule}</span>
+      <strong>${value}</strong>
+      <div class="tone-meter" data-level="${levelTag(ratio)}" data-live="${playing}"><i style="width:${Math.min(100, ratio * 100).toFixed(0)}%"></i></div>
+    </div>`;
+    return cell('允许频段', 'PWM 频率的 1/4', `100–${Math.round(snap.maxHz)} Hz`, 0)
+      + cell(playing ? '合计电压' : '下一音电压', snap.idleBudget ? '空闲相压 75%' : '闭环相压 25%', snap.ds.disconnected ? '—' : `${volts.toFixed(2)} / ${snap.maxVolts.toFixed(2)} V`, snap.maxVolts > 0 ? volts / snap.maxVolts : 0)
+      + cell(playing ? '合计纹波' : '下一音纹波', snap.idleBudget ? '空闲限流 75%' : '过流余量 50%', snap.ds.disconnected ? '—' : `${(amps * 1000).toFixed(0)} / ${(snap.rippleLimitA * 1000).toFixed(0)} mA`, snap.rippleLimitA > 0 ? amps / snap.rippleLimitA : 0);
   }
 
   function streamStatusView(snap, check) {
     const st = ui.stream;
-    const paramError = check.code === 'audio_can' ||
-      check.code === 'audio_sample_rate' ||
-      check.code === 'audio_bandwidth' ||
-      check.code === 'audio_frequency' ||
-      check.code === 'tone_voltage' ||
-      check.code === 'tone_current';
-    if (st.playing) {
-      const codecLabel = st.activeCodec === 'pcm16' ? 'PCM16' : (st.activeCodec === 'pcm8' ? 'PCM8' : 'ADPCM');
-      return {
-        showError: false,
-        text: `实时流 · ${st.activeSampleHz} Hz · ${codecLabel} · 纹波 ${(snap.streamRippleA * 1000).toFixed(0)} mA`,
-      };
-    }
-    if (check.code === 'audio_can') {
-      return { showError: true, text: check.message };
-    }
-    if (!st.file.trim()) {
-      return { showError: false, text: '未选择音频文件 · 支持 WAV / M4A 自动重采样' };
-    }
-    if (!canAttemptTone(snap)) {
-      return { showError: false, text: `已选 ${st.file} · ${resolveStreamHz(snap)} Hz · 连接后可推流` };
-    }
-    if (!check.ok) {
-      return { showError: paramError, text: check.message };
-    }
-    return {
-      showError: false,
-      text: `流预检通过 · ${resolveStreamHz(snap)} Hz · 估算纹波 ${(check.ripple * 1000).toFixed(0)} mA`,
-    };
+    if (st.playing) return { showError: false, text: `正在播放，估算纹波 ${(snap.streamRippleA * 1000).toFixed(0)} mA。` };
+    if (!canAttemptTone(snap)) return { showError: false, text: '' };
+    if (!check.ok) return { showError: true, text: `${check.message}。` };
+    return { showError: false, text: `可以播放，估算纹波 ${(check.ripple * 1000).toFixed(0)} mA。` };
   }
+
+  const streamTime = st => st.playing
+    ? `${st.elapsedS.toFixed(1)} / ${st.totalS.toFixed(1)} s`
+    : `${st.fileDurationS.toFixed(1)} s`;
+  const streamStat = st => `缓冲 ${st.buffered}/${st.capacity}，欠载 ${st.underruns}，丢包 ${st.drops}，热限 ${st.thermalPct}%`;
 
   function patchProgressDom(now) {
     document.querySelectorAll('[data-tone-ch-card]').forEach(card => {
       const idx = Number(card.dataset.toneChCard);
       const ch = ui.channels[idx];
       const { remMs, pct } = activeChannelInfo(ch, now);
-      const bar = card.querySelector('.tone-ch-bar > i');
-      const time = card.querySelector('.tone-ch-time');
-      if (bar) bar.style.width = pct + '%';
-      if (time) time.textContent = ch.active ? `${(remMs / 1000).toFixed(2)}s` : '空闲';
+      card.querySelector('.tone-meter > i').style.width = pct + '%';
+      card.querySelector('.tone-ch-time').textContent = ch.active ? `${(remMs / 1000).toFixed(1)} s` : '';
     });
     const st = ui.stream;
     const progBar = document.getElementById('tone-stream-prog-bar');
     const timeEl = document.getElementById('tone-stream-time');
-    const bufMeter = document.getElementById('tone-stream-buf-meter');
-    const bufBar = document.getElementById('tone-stream-buf-bar');
     const telemetryEl = document.getElementById('tone-stream-telemetry');
     if (progBar) {
       const pct = st.playing && st.totalS > 0 ? Math.min(100, Math.round((st.elapsedS / st.totalS) * 100)) : 0;
       progBar.style.width = pct + '%';
     }
-    if (timeEl) {
-      timeEl.textContent = st.playing
-        ? `${st.elapsedS.toFixed(1)} / ${st.totalS.toFixed(1)} s`
-        : `0.0 / ${(st.fileDurationS > 0 ? st.fileDurationS : 0).toFixed(1)} s`;
-    }
-    if (bufMeter && bufBar) {
-      const ratio = st.playing && st.capacity > 0 ? st.buffered / st.capacity : 0;
-      bufMeter.dataset.level = levelTag(ratio);
-      bufBar.style.width = Math.min(100, Math.round(ratio * 100)) + '%';
-    }
-    if (telemetryEl) {
-      telemetryEl.textContent = `缓冲 ${st.playing ? st.buffered : 0}/${st.capacity} · 欠载 ${st.playing ? st.underruns : 0} · 丢包 ${st.playing ? st.drops : 0} · 热限 ${st.playing ? st.thermalPct : 100}%`;
-    }
+    if (timeEl) timeEl.textContent = streamTime(st);
+    if (telemetryEl) telemetryEl.textContent = streamStat(st);
   }
 
   function streamInvalidState(st, streamCheck) {
@@ -767,13 +718,8 @@
 
   function melodyStatusView(snap, melody, res) {
     const totalMs = melody.notes.reduce((sum, [, ms]) => sum + ms, 0);
-    if (!canAttemptTone(snap)) {
-      return { showError: false, text: `${melody.notes.length} 音阶 · 共 ${totalMs} ms` };
-    }
-    if (res.ok) {
-      return { showError: false, text: `纹波 ${(res.worstRipple * 1000).toFixed(0)} mA · 共 ${totalMs} ms` };
-    }
-    return { showError: true, text: res.message };
+    if (canAttemptTone(snap) && !snap.activeCount && !snap.streamActive && !res.ok) return { showError: true, text: `${res.message}。` };
+    return { showError: false, text: `${melody.notes.length} 个音，共 ${totalMs} ms` };
   }
 
   /** 输入参数时就地更新预检反馈与按钮状态，不重绘整页以免丢失焦点。 */
@@ -784,361 +730,147 @@
     const customVolts = parseFinite(ui.custom.voltsText);
     const customMs = parseFinite(ui.custom.msText);
     const customCheck = evaluateTone(snap, resolvedCh, customHz, customVolts, customMs);
-    const customView = customStatusView(snap, customCheck, customHz, customVolts, customMs);
-    const msgEl = document.getElementById('tone-custom-msg');
-    if (msgEl) {
-      msgEl.dataset.error = String(customView.showError);
-      const textSpan = msgEl.querySelector('span');
-      if (textSpan) textSpan.textContent = customView.text;
-      const cmdCode = msgEl.querySelector('code');
-      if (cmdCode) cmdCode.textContent = `tone ${resolvedCh} ${ui.custom.hzText || '?'} ${ui.custom.voltsText || '?'} ${ui.custom.msText || '?'}`;
-    }
+    document.querySelector('[data-tone-note-line]').innerHTML = noteHtml(noteView(snap, customCheck));
+    document.querySelector('[data-tone-budget]').innerHTML = budgetHtml(snap, customCheck);
     const playBtn = document.getElementById('tone-custom-play');
     if (playBtn) playBtn.disabled = !customCheck.ok;
-    const hzWrap = document.querySelector('[data-tone-box="hz"]');
-    if (hzWrap) hzWrap.dataset.invalid = String(customCheck.code === 'tone_frequency');
-    const vWrap = document.querySelector('[data-tone-box="volts"]');
-    if (vWrap) vWrap.dataset.invalid = String(customCheck.code === 'tone_voltage' || customCheck.code === 'tone_current');
-    const msWrap = document.querySelector('[data-tone-box="ms"]');
-    if (msWrap) msWrap.dataset.invalid = String(customCheck.code === 'tone_duration');
+    const invalidFields = {
+      hzText: customCheck.code === 'tone_frequency',
+      voltsText: ['tone_voltage', 'tone_current'].includes(customCheck.code),
+      msText: customCheck.code === 'tone_duration',
+    };
+    for (const [name, invalid] of Object.entries(invalidFields)) {
+      document.querySelector(`[data-tone-input="${name}"]`).dataset.invalid = String(invalid);
+    }
 
     MELODIES.forEach(m => {
-      const btn = document.querySelector(`[data-tone-melody="${m.id}"]`);
-      if (!btn) return;
-      const res = evaluateMelody(snap, m, customVolts);
-      const mView = melodyStatusView(snap, m, res);
-      btn.disabled = !canAttemptTone(snap);
-      const meta = btn.querySelector('.tone-melody-meta');
-      if (meta) {
-        meta.dataset.error = String(mView.showError);
-        meta.textContent = mView.text;
-      }
+      const meta = document.querySelector(`[data-tone-melody-meta="${m.id}"]`);
+      const mView = melodyStatusView(snap, m, evaluateMelody(snap, m, customVolts));
+      meta.dataset.error = String(mView.showError);
+      meta.textContent = mView.text;
     });
 
     const st = ui.stream;
     const streamCheck = evaluateStream(snap);
     const streamInvalid = streamInvalidState(st, streamCheck);
     const streamView = streamStatusView(snap, streamCheck);
-    const streamMsgEl = document.getElementById('tone-stream-msg');
-    if (streamMsgEl) {
-      streamMsgEl.dataset.error = String(streamView.showError);
-      const textSpan = streamMsgEl.querySelector('span');
-      if (textSpan) textSpan.textContent = streamView.text;
-    }
     const streamBtn = document.getElementById('tone-stream-play');
-    if (streamBtn) {
-      streamBtn.disabled = st.playing ? (snap.ds.disconnected || st.phase === 'releasing') : !streamCheck.ok;
+    if (!streamBtn) return;
+    const streamMsgEl = document.getElementById('tone-stream-msg');
+    streamMsgEl.dataset.error = String(streamView.showError);
+    streamMsgEl.textContent = streamView.text;
+    streamBtn.disabled = st.playing ? st.phase === 'releasing' : !streamCheck.ok;
+    for (const [name, key] of [['sampleHz', 'sampleHz'], ['codec', 'codec'], ['voltsText', 'volts'], ['minHzText', 'minHz']]) {
+      document.querySelector(`[data-tone-stream="${name}"]`).dataset.invalid = String(streamInvalid[key]);
     }
-    const rateBox = document.querySelector('[data-tone-stream="sampleHz"]');
-    if (rateBox) rateBox.dataset.invalid = String(streamInvalid.sampleHz);
-    const codecBox = document.querySelector('[data-tone-stream="codec"]');
-    if (codecBox) codecBox.dataset.invalid = String(streamInvalid.codec);
-    const svBox = document.querySelector('[data-tone-stream-box="volts"]');
-    if (svBox) svBox.dataset.invalid = String(streamInvalid.volts);
-    const sfBox = document.querySelector('[data-tone-stream-box="minHz"]');
-    if (sfBox) sfBox.dataset.invalid = String(streamInvalid.minHz);
   }
 
-  function renderBanner(snap) {
-    if (snap.ds.unknown) {
-      return `<div class="tone-alert" data-tone="danger" role="status">
-        <div class="tone-alert-copy"><strong>输出状态未知</strong><span>已禁止发送音频，请先在设备状态栏独立断电并只读核对。</span></div>
-        <button type="button" data-ds-command="recover">恢复核对</button>
-      </div>`;
-    }
-    if (!snap.supported) {
-      return `<div class="tone-alert" data-tone="danger" role="status">
-        <div class="tone-alert-copy"><strong>当前固件不支持音频注入</strong><span>info.tone 未上报能力位，请升级固件。</span></div>
-      </div>`;
-    }
-    if (!snap.ds.disconnected && snap.readyReply && !snap.readyReply.ready) {
-      return `<div class="tone-alert" role="status">
-        <div class="tone-alert-copy"><strong>未就绪（ready tone）</strong><span>${esc(snap.readyReply.description)}</span></div>
-        ${snap.readyReply.id ? `<button type="button" data-ds-command="task" data-ds-id="${esc(snap.readyReply.id)}" data-ds-measure="${esc(snap.readyReply.measureId || 'result')}">前往处理 ›</button>` : ''}
-      </div>`;
-    }
-    if (snap.spinRunning) {
-      return `<div class="tone-alert" data-tone="info" role="status">
-        <div class="tone-alert-copy"><strong>闭环试转运行中</strong><span>音频将直接叠加到所选轴（q/d）电压前馈。</span></div>
-      </div>`;
-    }
-    return '';
+  /** 提示音的音高走势：横向是时间，越高音越高。 */
+  function melodyShape(notes) {
+    let x = 2;
+    return notes.map(([hz, ms]) => {
+      const width = ms / 600 * 78;
+      const segment = `M${x.toFixed(1)} ${(28 - (hz - 600) / 1000 * 24).toFixed(1)}h${(width - 2).toFixed(1)}`;
+      x += width;
+      return segment;
+    }).join('');
+  }
+
+  function renderStream(snap) {
+    const st = ui.stream;
+    const head = '<h3>长音频流</h3>';
+    const picker = '<input type="file" hidden accept=".wav,.m4a,.mp3,.flac,.ogg,audio/*" data-tone-stream-picker>';
+    if (!snap.audioStreamSupported && snap.supported) return `${head}<p>播放 WAV 或 M4A 文件，只支持 USB 串口连接，CAN 连接用不了。</p>
+      <div class="tone-row">${guideUI.button('换成串口连接', guideUI.act('go:board'))}</div>`;
+    if (!st.file.trim()) return `${head}<p>播放 WAV 或 M4A 文件，只支持 USB 串口连接。</p>
+      <div class="tone-row">${picker}${guideUI.button('选择文件…', 'data-tone-action="browse-stream"')}${guideUI.button('用示例', 'data-tone-action="load-demo-wav"')}</div>`;
+
+    const check = evaluateStream(snap);
+    const invalid = streamInvalidState(st, check);
+    const status = streamStatusView(snap, check);
+    const off = st.playing ? 'disabled' : '';
+    const pct = st.totalS > 0 ? Math.min(100, Math.round((st.elapsedS / st.totalS) * 100)) : 0;
+    return `${head}
+      <div class="tone-row"><strong class="tone-file">${esc(st.file)}</strong><span class="mono" id="tone-stream-time">${streamTime(st)}</span>
+        ${picker}${guideUI.button('换文件', 'data-tone-action="browse-stream"', '', st.playing)}</div>
+      <div class="tone-stream-grid">
+        <label class="tone-field"><span>采样率</span><select title="跟随 PWM 时按 1:1 直出，没有插值衰减，但占用的串口带宽最高。" data-tone-stream="sampleHz" data-invalid="${invalid.sampleHz}" ${off}>${STREAM_RATES.map(hz => `<option value="${hz}" ${String(st.sampleHz) === String(hz) ? 'selected' : ''}>${hz === 0 ? '跟随 PWM' : `${hz / 1000} kHz`}</option>`).join('')}</select></label>
+        <label class="tone-field"><span>编码</span><select title="IMA-ADPCM 最省带宽；PCM-8 带噪声整形；PCM-16 无损，占用带宽最高。" data-tone-stream="codec" data-invalid="${invalid.codec}" ${off}>${STREAM_CODECS.map(([val, label]) => `<option value="${val}" ${st.codec === val ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+        <label class="tone-field"><span>注入轴</span><select title="q 轴沿力矩方向；d 轴沿磁链方向，静止时振动更小。" data-tone-stream="axis" ${off}>${STREAM_AXES.map(([val, label]) => `<option value="${val}" ${st.axis === val ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+        <label class="tone-field"><span>幅值 / V</span><input type="text" inputmode="decimal" data-tone-stream="voltsText" data-invalid="${invalid.volts}" value="${esc(st.voltsText)}" ${off}></label>
+        <label class="tone-field"><span>最低频率 / Hz</span><input type="text" inputmode="decimal" data-tone-stream="minHzText" data-invalid="${invalid.minHz}" value="${esc(st.minHzText)}" ${off}></label>
+        <button type="button" id="tone-stream-play" class="${st.playing ? '' : 'primary'}" data-tone-action="toggle-stream" ${(st.playing ? st.phase === 'releasing' : !check.ok) ? 'disabled' : ''}>${st.playing ? '停止播放' : '播放'}</button>
+      </div>
+      <p id="tone-stream-msg" data-error="${status.showError}">${esc(status.text)}</p>
+      ${st.playing ? `<div class="tone-meter" data-live="true"><i id="tone-stream-prog-bar" style="width:${pct}%"></i></div>
+      <span class="mono" id="tone-stream-telemetry">${streamStat(st)}</span>` : ''}`;
   }
 
   function render() {
     applyUrlDemoOnce();
     const snap = readSnapshot();
     const now = Date.now();
-    const st = ui.stream;
-    const isPlaying = snap.activeCount > 0 || st.playing;
-    const axisState = snap.ds.readback?.status?.state || 'offline';
-    const readyOk = canAttemptTone(snap);
-
-    const resolvedCh = resolveChannel(ui.custom.channel);
+    const playing = snap.activeCount > 0 || snap.streamActive;
+    const canPlay = canAttemptTone(snap);
     const customVolts = parseFinite(ui.custom.voltsText);
-    const customHz = parseFinite(ui.custom.hzText);
-    const customMs = parseFinite(ui.custom.msText);
-    const customCheck = evaluateTone(snap, resolvedCh, customHz, customVolts, customMs);
-    const customView = customStatusView(snap, customCheck, customHz, customVolts, customMs);
-    const streamCheck = evaluateStream(snap);
-    const streamInvalid = streamInvalidState(st, streamCheck);
-    const streamView = streamStatusView(snap, streamCheck);
-    const showStreamError = streamView.showError;
-    const streamValidationText = streamView.text;
+    const customCheck = evaluateTone(
+      snap, resolveChannel(ui.custom.channel), parseFinite(ui.custom.hzText), customVolts, parseFinite(ui.custom.msText));
+    const sounding = hz => ui.channels.some(ch => ch.active && ch.endsAt > now && Math.abs(ch.hz - hz) < 2);
+    const pressed = on => `aria-pressed="${on}" ${canPlay ? '' : 'disabled'}`;
+    const field = (label, name, invalid) => `<label class="tone-field"><span>${label}</span>
+      <input type="text" inputmode="decimal" data-tone-input="${name}" data-invalid="${invalid}" value="${esc(ui.custom[name])}"></label>`;
 
-    const meterVolts = isPlaying ? snap.activeVolts : (customCheck.totalV || 0);
-    const meterRipple = isPlaying ? snap.activeRippleA : (customCheck.totalRippleA || 0);
-    const vRatio = snap.maxVolts > 0 ? meterVolts / snap.maxVolts : 0;
-    const iRatio = snap.rippleLimitA > 0 ? meterRipple / snap.rippleLimitA : 0;
-
-    const readinessText = snap.ds.unknown ? '输出未知'
-      : snap.ds.disconnected ? '未连接'
-      : !snap.supported ? '固件不支持'
-      : st.playing ? (st.phase === 'releasing' ? '音频流释放中' : st.phase === 'priming' ? '音频流缓冲中' : '实时播放中')
-      : isPlaying ? `发声中 · ${snap.activeCount} 通道`
-      : readyOk ? '设备就绪（空闲自动零 Iq 开桥）' : '待处理准入前提';
-
-    const capTagText = st.playing
-      ? `实时流 · ${st.activeAxis} 轴注入`
-      : snap.supported ? '4 通道 · q/d 轴注入' : 'info.tone = 0';
-
-    return `<main class="page guide-page" aria-label="电机音频">
-      <h1 class="gh-sr-title">电机音频</h1>
-      ${guideUI.deviceHeaderHtml()}
-      <div class="guide-scroll" data-route="tone">
-        <div class="tone-page">
-          <header class="tone-header-band">
-            <div class="tone-top">
-              <div class="tone-top-left">
-                <h2>电机音频</h2>
-                <span class="tone-cap-tag" data-tone="${snap.supported ? 'ok' : 'danger'}">${esc(capTagText)}</span>
-                <span class="cal-ready" data-ready="${readyOk ? 'true' : 'false'}">${esc(readinessText)}</span>
-              </div>
-              <div class="tone-top-actions">
-                <button type="button" data-tone-action="stop-all" ${isPlaying ? '' : 'disabled'}>停止发声</button>
-                <button type="button" class="danger" data-tone-action="estop" ${snap.ds.disconnected ? 'disabled' : ''}>急停</button>
-              </div>
-            </div>
-
-            <section class="tone-budget" aria-label="实时安全预算">
-              <div class="tone-budget-cell">
-                <div class="tone-budget-main">
-                  <div class="tone-budget-left">
-                    <span class="tone-budget-label">允许频段</span>
-                    <strong class="tone-budget-val">100 – ${Math.round(snap.maxHz)} <small>Hz</small></strong>
-                  </div>
-                  <span class="tone-budget-badge">PWM/4 · 带宽 ${snap.bwHz} Hz</span>
-                </div>
-                <div class="tone-budget-hint">PWM 量化底限约 ${(snap.quantFloorV * 1000).toFixed(1)} mV</div>
-              </div>
-              <div class="tone-budget-cell">
-                <div class="tone-budget-main">
-                  <div class="tone-budget-left">
-                    <span class="tone-budget-label">总注入电压</span>
-                    <strong class="tone-budget-val">${meterVolts.toFixed(2)} / ${snap.maxVolts.toFixed(2)} <small>V</small></strong>
-                  </div>
-                  <span class="tone-budget-badge" data-level="${levelTag(vRatio)}">${snap.idleBudget ? '空闲相压 75%' : '闭环相压 25%'}${levelTag(vRatio) === 'over' ? ' · 超限' : levelTag(vRatio) === 'warn' ? ' · 接近上限' : ''}</span>
-                </div>
-                <div class="tone-meter" data-level="${levelTag(vRatio)}"><i style="width:${Math.min(100, vRatio * 100).toFixed(0)}%"></i></div>
-              </div>
-              <div class="tone-budget-cell">
-                <div class="tone-budget-main">
-                  <div class="tone-budget-left">
-                    <span class="tone-budget-label">估算电流纹波</span>
-                    <strong class="tone-budget-val">${(meterRipple * 1000).toFixed(0)} / ${(snap.rippleLimitA * 1000).toFixed(0)} <small>mA</small></strong>
-                  </div>
-                  <span class="tone-budget-badge" data-level="${levelTag(iRatio)}">${snap.idleBudget ? '空闲限流 75%' : '过流余量 50%'}${levelTag(iRatio) === 'over' ? ' · 超限' : levelTag(iRatio) === 'warn' ? ' · 接近上限' : ''}</span>
-                </div>
-                <div class="tone-meter" data-level="${levelTag(iRatio)}"><i style="width:${Math.min(100, iRatio * 100).toFixed(0)}%"></i></div>
-              </div>
-            </section>
-          </header>
-
-          ${renderBanner(snap)}
-
-          <div class="tone-layout">
-            <section class="tone-card tone-synth-card" aria-label="单音与 4 通道合成">
-              <div class="tone-zone">
-                <div class="tone-sec-head">
-                  <h3>即时发声与 4 通道合成</h3>
-                  <span>点击音阶或和弦直接按当前幅值与时长发声</span>
-                </div>
-
-                <div class="tone-custom-row">
-                  <label class="tone-field">
-                    <span>通道</span>
-                    <select aria-label="音频通道" data-tone-input="channel">
-                      <option value="auto" ${ui.custom.channel === 'auto' ? 'selected' : ''}>自动</option>
-                      ${[0, 1, 2, 3].map(idx => `<option value="${idx}" ${ui.custom.channel === String(idx) ? 'selected' : ''}>CH ${idx}</option>`).join('')}
-                    </select>
-                  </label>
-                  <label class="tone-field">
-                    <span>频率</span>
-                    <span class="tone-input-box" data-tone-box="hz" data-invalid="${customCheck.code === 'tone_frequency'}">
-                      <input type="text" inputmode="decimal" aria-label="音频频率" data-tone-input="hzText" value="${esc(ui.custom.hzText)}">
-                      <em>Hz</em>
-                    </span>
-                  </label>
-                  <label class="tone-field">
-                    <span>幅值</span>
-                    <span class="tone-input-box" data-tone-box="volts" data-invalid="${customCheck.code === 'tone_voltage' || customCheck.code === 'tone_current'}">
-                      <input type="text" inputmode="decimal" aria-label="音频幅值" data-tone-input="voltsText" value="${esc(ui.custom.voltsText)}">
-                      <em>V</em>
-                    </span>
-                  </label>
-                  <label class="tone-field">
-                    <span>时长</span>
-                    <span class="tone-input-box" data-tone-box="ms" data-invalid="${customCheck.code === 'tone_duration'}">
-                      <input type="text" inputmode="numeric" aria-label="音频时长" data-tone-input="msText" value="${esc(ui.custom.msText)}">
-                      <em>ms</em>
-                    </span>
-                  </label>
-                  <button type="button" id="tone-custom-play" class="primary tone-custom-play" data-tone-action="play-custom" ${customCheck.ok ? '' : 'disabled'}>播放单音</button>
-                </div>
-
-                <div class="tone-inline-msg" id="tone-custom-msg" data-error="${customView.showError}">
-                  <span>${esc(customView.text)}</span>
-                  <code>${esc(`tone ${resolvedCh} ${ui.custom.hzText || '?'} ${ui.custom.voltsText || '?'} ${ui.custom.msText || '?'}`)}</code>
-                </div>
-              </div>
-
-              <div class="tone-zone">
-                <div class="tone-keys" role="group" aria-label="C5 至 C6 音阶">
-                  ${NOTES.map(([name, hz]) => {
-                    const playing = ui.channels.some(ch => ch.active && ch.endsAt > now && Math.abs(ch.hz - hz) < 2);
-                    return `<button type="button" class="tone-key ${playing ? 'playing' : ''}" data-tone-note="${hz}" ${snap.ds.disconnected || snap.ds.unknown || !snap.supported ? 'disabled' : ''}>
-                      <strong>${name}</strong><small>${hz} Hz</small>
-                    </button>`;
-                  }).join('')}
-                </div>
-
-                <div class="tone-presets-row">
-                  <div class="tone-chip-cluster">
-                    <span class="tone-chip-label">工程频点</span>
-                    ${QUICK_FREQS.map(hz => {
-                      const playing = ui.channels.some(ch => ch.active && ch.endsAt > now && Math.abs(ch.hz - hz) < 2);
-                      return `<button type="button" class="tone-chip ${playing ? 'playing' : ''}" data-tone-note="${hz}" ${snap.ds.disconnected || snap.ds.unknown || !snap.supported ? 'disabled' : ''}>${hz} Hz</button>`;
-                    }).join('')}
-                  </div>
-                  <div class="tone-chip-cluster">
-                    <span class="tone-chip-label">多音和弦</span>
-                    ${CHORDS.map(c => {
-                      const chordPlaying = c.notes.every(([idx, hz]) => {
-                        const ch = ui.channels[idx];
-                        return ch?.active && ch.endsAt > now && Math.abs(ch.hz - hz) < 2;
-                      });
-                      return `<button type="button" class="tone-chip ${chordPlaying ? 'playing' : ''}" data-tone-chord="${c.id}" ${snap.ds.disconnected || snap.ds.unknown || !snap.supported ? 'disabled' : ''}>${c.label}</button>`;
-                    }).join('')}
-                  </div>
-                </div>
-              </div>
-
-              <div class="tone-zone tone-channels-block">
-                <div class="tone-sec-head">
-                  <h3>4 通道状态</h3>
-                  <span>${snap.activeCount} / 4 活动</span>
-                </div>
-                <div class="tone-channels">
-                  ${ui.channels.map((ch, idx) => {
-                    const { running, remMs, pct } = activeChannelInfo(ch, now);
-                    const chRipple = running ? estimateRipple(snap.scalars, ch.hz, ch.volts) : 0;
-                    return `<div class="tone-ch-card" data-tone-ch-card="${idx}" data-active="${running}">
-                      <div class="tone-ch-top">
-                        <div class="tone-ch-title">
-                          <span class="tone-ch-id"><i aria-hidden="true"></i>CH ${idx}</span>
-                          <span class="tone-ch-freq">${running ? `${esc(noteNameForHz(ch.hz))}${Math.round(ch.hz)} Hz` : '空闲'}</span>
-                        </div>
-                        <div class="tone-ch-ops">
-                          <button type="button" data-tone-replay="${idx}" ${snap.ds.disconnected || snap.ds.unknown || !snap.supported ? 'disabled' : ''}>重播</button>
-                          <button type="button" data-tone-stop-ch="${idx}" ${running ? '' : 'disabled'}>停</button>
-                        </div>
-                      </div>
-                      <div class="tone-ch-bottom">
-                        <span class="tone-ch-meta">${running ? `${ch.volts.toFixed(2)}V · ${(chRipple * 1000).toFixed(0)}mA` : `上次 ${Math.round(ch.lastHz)} Hz`}</span>
-                        <div class="tone-ch-bar"><i style="width:${pct}%"></i></div>
-                        <span class="tone-ch-time">${running ? `${(remMs / 1000).toFixed(2)}s` : '空闲'}</span>
-                      </div>
-                    </div>`;
-                  }).join('')}
-                </div>
-              </div>
-            </section>
-
-            <div class="tone-side-stack">
-              <section class="tone-card tone-stream-card" aria-label="实时长音频流">
-                <div class="tone-sec-head">
-                  <h3>实时长音频流</h3>
-                  <span>IMA-ADPCM · PCM8/16 · q/d 轴</span>
-                </div>
-                <div class="tone-stream-file-row">
-                  <span class="tone-input-box tone-stream-file-box" data-tone-stream-box="file">
-                    <input type="text" placeholder="选择 WAV / M4A 或点击示例..." aria-label="音频文件路径" data-tone-stream="file" value="${esc(st.file)}" ${st.playing ? 'disabled' : ''}>
-                  </span>
-                  <input type="file" hidden accept=".wav,.m4a,.mp3,.flac,.ogg,audio/*" data-tone-stream-picker>
-                  <button type="button" class="tone-chip" data-tone-action="load-demo-wav" title="载入内置演练示例 WAV" ${st.playing ? 'disabled' : ''}>示例</button>
-                  <button type="button" class="tone-chip" data-tone-action="browse-stream" ${st.playing ? 'disabled' : ''}>选择</button>
-                </div>
-                <div class="tone-stream-grid">
-                  <label class="tone-field"><span>采样率</span><select aria-label="音频流采样率" title="跟随 PWM 可按 1:1 采样率直出，免除固件线性插值衰减；串口带宽受限。" data-tone-stream="sampleHz" data-invalid="${streamInvalid.sampleHz}" ${st.playing ? 'disabled' : ''}>${STREAM_RATES.map(hz => `<option value="${hz}" ${String(st.sampleHz) === String(hz) ? 'selected' : ''}>${hz === 0 ? `跟随 PWM (${Math.round(snap.pwmHz || 20000)} Hz)` : `${hz / 1000} kHz`}</option>`).join('')}</select></label>
-                  <label class="tone-field"><span>编码</span><select aria-label="音频流编码" title="IMA-ADPCM 压缩率最高；PCM-8 带噪声整形；PCM-16 无损但占用更高串口带宽。" data-tone-stream="codec" data-invalid="${streamInvalid.codec}" ${st.playing ? 'disabled' : ''}>${STREAM_CODECS.map(([val, label]) => `<option value="${val}" ${st.codec === val ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
-                  <label class="tone-field"><span>轴</span><select aria-label="音频流注入轴" title="q 轴叠加至力矩方向（闭环兼容）；d 轴注入磁链方向可减少静止微振。" data-tone-stream="axis" ${st.playing ? 'disabled' : ''}>${STREAM_AXES.map(([val, label]) => `<option value="${val}" ${st.axis === val ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
-                  <label class="tone-field"><span>幅值</span><span class="tone-input-box" data-tone-stream-box="volts" data-invalid="${streamInvalid.volts}"><input type="text" inputmode="decimal" aria-label="音频流幅值" data-tone-stream="voltsText" value="${esc(st.voltsText)}" ${st.playing ? 'disabled' : ''}><em>V</em></span></label>
-                  <label class="tone-field"><span>最低频</span><span class="tone-input-box" data-tone-stream-box="minHz" data-invalid="${streamInvalid.minHz}"><input type="text" inputmode="decimal" aria-label="音频流最低估计频率" data-tone-stream="minHzText" value="${esc(st.minHzText)}" ${st.playing ? 'disabled' : ''}><em>Hz</em></span></label>
-                  <button type="button" id="tone-stream-play" class="primary tone-stream-play" data-tone-action="toggle-stream" ${(st.playing ? (snap.ds.disconnected || st.phase === 'releasing') : !streamCheck.ok) ? 'disabled' : ''}>${st.playing ? '停止音频' : '播放音频'}</button>
-                </div>
-                <div class="tone-stream-telemetry-box">
-                  <div class="tone-inline-msg tone-stream-msg" id="tone-stream-msg" data-error="${showStreamError}">
-                    <span>${esc(streamValidationText)}</span>
-                  </div>
-                  <div class="tone-stream-meters">
-                    <div class="tone-stream-meter-row">
-                      <div class="tone-meter"><i id="tone-stream-prog-bar" style="width:${st.playing && st.totalS > 0 ? Math.min(100, Math.round((st.elapsedS / st.totalS) * 100)) : 0}%"></i></div>
-                      <span class="tone-stream-time" id="tone-stream-time">${st.playing ? `${st.elapsedS.toFixed(1)} / ${st.totalS.toFixed(1)} s` : `0.0 / ${(st.fileDurationS > 0 ? st.fileDurationS : 0).toFixed(1)} s`}</span>
-                    </div>
-                    <div class="tone-stream-meter-row">
-                      <div class="tone-meter" id="tone-stream-buf-meter" data-level="${levelTag(st.playing ? st.buffered / st.capacity : 0)}"><i id="tone-stream-buf-bar" style="width:${st.playing ? Math.min(100, Math.round((st.buffered / st.capacity) * 100)) : 0}%"></i></div>
-                      <span class="tone-stream-stat" id="tone-stream-telemetry">缓冲 ${st.playing ? st.buffered : 0}/${st.capacity} · 欠载 ${st.playing ? st.underruns : 0} · 丢包 ${st.playing ? st.drops : 0} · 热限 ${st.playing ? st.thermalPct : 100}%</span>
-                    </div>
-                  </div>
-                </div>
-              </section>
-
-              <section class="tone-card tone-melody-card" aria-label="提示音序列与协议状态">
-                <div class="tone-sec-head">
-                  <h3>提示音序列</h3>
-                  <span>复用左侧幅值 · CH 0 顺序发声</span>
-                </div>
-
-                <div class="tone-melody-grid">
-                  ${MELODIES.map(m => {
-                    const playing = ui.melodyRun?.id === m.id;
-                    const res = evaluateMelody(snap, m, customVolts);
-                    const mView = melodyStatusView(snap, m, res);
-                    return `<button type="button" class="tone-melody-btn" data-tone-melody="${m.id}" data-playing="${playing}" ${readyOk ? '' : 'disabled'}>
-                      <div class="tone-melody-top">
-                        <strong>${esc(m.name)}</strong>
-                        <code title="tone play ${esc(m.id)}">${esc(m.id)}</code>
-                      </div>
-                      <div class="tone-melody-notes">
-                        ${m.notes.map(([hz, ms], idx) => `<span class="tone-note-pill ${playing && ui.melodyRun?.step === idx ? 'active' : ''}" title="${hz} Hz · ${ms} ms">${hz}Hz</span>`).join('')}
-                      </div>
-                      <span class="tone-melody-meta" data-error="${mView.showError}">${esc(mView.text)}</span>
-                    </button>`;
-                  }).join('')}
-                </div>
-
-                <footer class="tone-side-foot">
-                  <div class="tone-foot-strip">
-                    <div class="tone-foot-row"><span>轴映射</span><code>${esc(axisState)}${axisState === 'tone' ? ' (9)' : ''} · ${st.playing ? 'UART 二进制流' : 'opcode 12'}</code></div>
-                    <div class="tone-foot-row"><span>最近指令</span><code>${esc(ui.lastCommand)}</code></div>
-                  </div>
-                  <p class="tone-foot-note">${esc(ui.lastNote || '空闲待命 · 触发单音、和弦、提示音或长流后在此回显协议状态。')}</p>
-                </footer>
-              </section>
-            </div>
+    return `<main class="page guide-page">
+      <div class="guide-scroll" data-route="tone"><div class="tone-page">
+        <section class="gh-card tone-synth" aria-label="即时发声">
+          <div class="tone-head"><h2>电机音频</h2><div class="tone-note" data-tone-note-line role="status">${noteHtml(noteView(snap, customCheck))}</div>
+            ${guideUI.button('停止发声', 'data-tone-action="stop-all"', '', !playing || ui.stream.phase === 'releasing')}</div>
+          <div class="tone-budget" data-tone-budget>${budgetHtml(snap, customCheck)}</div>
+          <div class="tone-custom">
+            ${field('幅值 / V', 'voltsText', ['tone_voltage', 'tone_current'].includes(customCheck.code))}
+            ${field('时长 / ms', 'msText', customCheck.code === 'tone_duration')}
+            <label class="tone-field"><span>通道</span><select data-tone-input="channel">
+              <option value="auto" ${ui.custom.channel === 'auto' ? 'selected' : ''}>自动</option>
+              ${ui.channels.map((_, idx) => `<option value="${idx}" ${ui.custom.channel === String(idx) ? 'selected' : ''}>CH ${idx}</option>`).join('')}
+            </select></label>
+            ${field('自定频率 / Hz', 'hzText', customCheck.code === 'tone_frequency')}
+            <button type="button" id="tone-custom-play" class="primary" data-tone-action="play-custom" ${customCheck.ok ? '' : 'disabled'}>播放单音</button>
           </div>
+          <div class="tone-keys" role="group" aria-label="音阶，条越长音越低">
+            ${NOTES.map(([name, hz]) => `<button type="button" data-tone-note="${hz}" ${pressed(sounding(hz))} style="height:${Math.round(100 * NOTES[0][1] / hz)}%">
+              <strong>${name}</strong><small class="mono">${hz} Hz</small></button>`).join('')}
+          </div>
+          <div class="tone-row"><span>工程频点</span>${QUICK_FREQS.map(hz => `<button type="button" data-tone-note="${hz}" ${pressed(sounding(hz))}>${hz} Hz</button>`).join('')}
+            <span>和弦</span>${CHORDS.map(c => `<button type="button" data-tone-chord="${c.id}" ${pressed(c.notes.every(([, hz]) => sounding(hz)))}>${c.label}</button>`).join('')}</div>
+        </section>
+
+        <div class="tone-side">
+          <section class="gh-card" aria-label="通道">
+            <h3>4 个通道<span>${snap.activeCount ? `${snap.activeCount} 个在响` : '全部空闲'}</span></h3>
+            ${ui.channels.map((ch, idx) => {
+              const { running, remMs, pct } = activeChannelInfo(ch, now);
+              return `<div class="tone-ch" data-tone-ch-card="${idx}" data-active="${running}">
+                <span>CH ${idx}</span><b>${running ? `${noteNameForHz(ch.hz)}${Math.round(ch.hz)} Hz，${ch.volts.toFixed(2)} V` : `上次 ${Math.round(ch.lastHz)} Hz`}</b>
+                <span class="tone-ch-time mono">${running ? `${(remMs / 1000).toFixed(1)} s` : ''}</span>
+                ${running ? `<button type="button" data-tone-stop-ch="${idx}">停</button>` : `<button type="button" data-tone-replay="${idx}" ${canPlay ? '' : 'disabled'}>重播</button>`}
+                <div class="tone-meter" data-live="true"><i style="width:${pct}%"></i></div>
+              </div>`;
+            }).join('')}
+          </section>
+          <section class="gh-card" aria-label="内置提示音">
+            <h3>内置提示音</h3>
+            ${MELODIES.map(m => {
+              const view = melodyStatusView(snap, m, evaluateMelody(snap, m, customVolts));
+              return `<div class="tone-melody" data-playing="${ui.melodyRun?.id === m.id}">
+                <div><b>${esc(m.name)}</b><span data-tone-melody-meta="${m.id}" data-error="${view.showError}">${esc(view.text)}</span></div>
+                <svg width="84" height="32" viewBox="0 0 84 32" aria-hidden="true"><path d="${melodyShape(m.notes)}"/></svg>
+                <button type="button" data-tone-melody="${m.id}" ${canPlay ? '' : 'disabled'}>播放</button>
+              </div>`;
+            }).join('')}
+          </section>
+          <section class="gh-card tone-stream" aria-label="长音频流">${renderStream(snap)}</section>
         </div>
-      </div>
+      </div></div>
     </main>`;
   }
 
@@ -1153,9 +885,6 @@
     const streamField = e.target.getAttribute('data-tone-stream');
     if (streamField) {
       ui.stream[streamField] = e.target.value;
-      if (streamField === 'file') {
-        ui.stream.fileDurationS = e.target.value.trim() ? 18.0 : 0;
-      }
       patchLiveValidationDom();
     }
   });
@@ -1173,7 +902,7 @@
         ui.stream.file = file.name;
         ui.stream.fileDurationS = 18.0;
         ui.activeDemo = '';
-        ui.lastNote = `已选择示例文件 ${file.name}，可调整参数后点击播放查看流式状态预览。`;
+        ui.lastNote = `已选好 ${file.name}，可以调整参数后播放。`;
         window.render();
       }
       e.target.value = '';
@@ -1217,8 +946,7 @@
       if (ui.melodyRun && chIdx === 0) ui.melodyRun = null;
       ui.channels[chIdx].active = false;
       ui.channels[chIdx].endsAt = 0;
-      ui.lastCommand = 'tone stop';
-      ui.lastNote = `已停止 CH ${chIdx}。`;
+      ui.lastNote = `CH ${chIdx} 已停。`;
       window.render();
       return;
     }
@@ -1228,25 +956,18 @@
         resolveChannel(ui.custom.channel), parseFinite(ui.custom.hzText),
         parseFinite(ui.custom.voltsText), parseFinite(ui.custom.msText));
     } else if (action === 'load-demo-wav') {
-      const demos = [
-        ['demo-chime-20k.wav', 12.0],
-        ['demo-scale-16k.wav', 18.0],
-      ];
-      const nextIdx = demos.findIndex(([name]) => name === ui.stream.file) === 0 ? 1 : 0;
-      const [name, dur] = demos[nextIdx];
+      const [name, dur] = ['demo-chime-20k.wav', 12.0];
       ui.stream.file = name;
       ui.stream.fileDurationS = dur;
       ui.activeDemo = '';
-      ui.lastNote = `已载入示例 ${name}（${dur.toFixed(1)} s），可点击「播放音频」。`;
+      ui.lastNote = `已选好 ${name}，可以调整参数后播放。`;
       window.render();
     } else if (action === 'browse-stream') {
       document.querySelector('[data-tone-stream-picker]')?.click();
     } else if (action === 'toggle-stream') {
       toggleStream();
     } else if (action === 'stop-all') {
-      stopAll(false);
-    } else if (action === 'estop') {
-      stopAll(true);
+      stopAll();
     }
   });
 
@@ -1262,27 +983,7 @@
       const now = Date.now();
       return ui.channels.some(ch => ch.active && ch.endsAt > now) || ui.stream.playing;
     },
-    idlePlaying() {
-      return !window.SpinGuide?.running?.() && this.active();
-    },
-    statusSummary() {
-      const snap = readSnapshot();
-      if (!this.active()) return null;
-      const linkMap = { can: 'CAN 在线', serial: '串口在线', demo: '模拟' };
-      const linkText = linkMap[window.guideUI?.linkMode?.() || 'serial'] || '设备在线';
-      if (ui.stream.playing) {
-        const prefix = snap.spinRunning ? '闭环 + 实时音频流' : '实时音频流 (tone)';
-        const detail = snap.activeCount > 0
-          ? `${ui.stream.activeAxis} 轴流 + ${snap.activeCount} 通道 · ${snap.activeVolts.toFixed(2)} V`
-          : `${ui.stream.activeAxis} 轴 ${ui.stream.activeVolts.toFixed(2)} V`;
-        return [linkText, prefix, detail, 'busy'];
-      }
-      if (window.SpinGuide?.running?.()) {
-        return [linkText, `闭环 + 音频 ${snap.activeCount} 通道`, `q 轴 ${snap.activeVolts.toFixed(2)} V`, 'busy'];
-      }
-      return [linkText, '音频发声 (tone)', `${snap.activeCount} 通道 · ${snap.activeVolts.toFixed(2)} V`, 'busy'];
-    },
+    halt,
     stopAll,
-    emergencyStop() { stopAll(true); },
   };
 })();

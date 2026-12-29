@@ -1,4 +1,4 @@
-/* 设备页只消费本轮的只读回执；任务执行和记录仍由原任务页负责。 */
+/* 设备页：连接表单、下一步建议、动作就绪表，以及只读的状态详情对话框。不向设备发送动作。 */
 (() => {
   'use strict';
 
@@ -6,7 +6,8 @@
     current:'电流闭环', position:'位置闭环', impedance:'阻抗控制', tone:'电机音频', r:'相电阻标定', l:'相电感标定',
     commutation:'换相标定', encoder:'编码器修正', encoder_refine:'高阶滑行精修', cogging:'齿槽标定'
   };
-  const lastRefresh = new Map();
+  const REQUIRED_STEPS = ['zero', 'rl', 'sweep', 'identify'];
+  const EXTRA_STEPS = ['encoder_refine', 'cogging'];
   let opener = null;
 
   function esc(value) {
@@ -23,49 +24,148 @@
       ? 'normal' : 'unknown';
   }
 
-  function summary(state) {
-    if (state.unknown) return ['连接待核对','输出未知','故障未读','danger'];
-    if (state.linkFailed) return ['连接异常','输出未读','故障未读','danger'];
-    if (state.disconnected) return ['未连接','输出未读','故障未读','offline'];
-    const spin = window.SpinGuide?.statusSummary?.();
-    if (spin) return spin;
-    const tone = window.TonePage?.statusSummary?.();
-    if (tone) return tone;
-    if (state.running) return ['已连接','演练动作中','故障待读','busy'];
-    if (!state.readback) return ['待连接','输出未读','故障未读','offline'];
-    const {state:axis, pwm, armed, fault, board_fault:boardFault} = state.readback.status;
-    const stopped = axis === 'idle' && pwm === 0 && armed === 0;
-    const protection = wireProtection(state.readback.status);
-    return ['已连接', stopped ? '空闲 · 已关桥' : axis + ' · PWM ' + pwm,
-      protection === 'fault' ? '故障 ' + (fault ?? '未读') + ' / ' + (boardFault ?? '未读') :
-        protection === 'normal' ? '无固件故障' : '故障未读',
-      protection === 'fault' ? 'danger' : 'connected'];
+  // ── 连接卡片 ─────────────────────────────────────────────────────────────
+
+  function sourceFields(c, off) {
+    const disabled = off ? 'disabled' : '';
+    if (c.source === 'serial') return `<label class="ds-field"><span>端口</span><span class="ds-port"><select data-gh-port ${disabled}>
+        ${[['COM5', 'COM5 · USB-SERIAL CH343'], ['COM3', 'COM3 · 通信端口']].map(([id, name]) => `<option value="${id}" ${c.port === id ? 'selected' : ''}>${name}</option>`).join('')}
+      </select><button type="button" ${disabled}>重扫</button></span></label>`;
+    if (c.source === 'can') return `<div class="ds-can">
+        <label class="ds-field"><span>后端</span><select ${disabled}><option>peakcan</option></select></label>
+        <label class="ds-field"><span>通道</span><input type="text" value="PCAN_USBBUS1" ${disabled}></label>
+        <label class="ds-field"><span>节点（1–127）</span><input type="number" min="1" max="127" value="1" ${disabled}></label>
+        <label class="ds-field"><span>模式</span><select data-gh-can-mode ${disabled}>${Object.entries(c.canModes).map(([k, v]) => `<option value="${k}" ${c.canMode === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+        <label class="ds-check"><input type="checkbox" ${disabled}> 接收周期状态</label>
+      </div>`;
+    return '';
   }
 
-  function refreshButton(state) {
-    if (state.unknown) return '<button type="button" class="danger" data-ds-command="recover">恢复核对</button>';
-    const spinRunning = window.SpinGuide?.running?.() || false;
-    const toneActive = window.TonePage?.active?.() || false;
-    const disabled = state.disconnected || state.running || spinRunning || toneActive || state.initialChecks.length > 0;
-    const title = state.disconnected ? '请先连接设备' :
-      (state.running || spinRunning || toneActive) ? '当前动作结束后可刷新' :
-      state.initialChecks.length ? '请先核对首次供电条件，也可离线查看板图' : '仅刷新设备只读信息';
-    return `<button type="button" class="ds-refresh" data-ds-command="refresh" ${disabled ? 'disabled' : ''} title="${esc(title)}">${state.linkFailed ? '重连并读取' : '只读刷新'}</button>`;
+  function connectForm(c) {
+    const { act, button } = guideUI;
+    const opening = c.link === 'opening', off = opening || guideUI.isUnknown(), on = c.link === 'on', same = on && c.source === c.active;
+    const hint = guideUI.isUnknown() ? '先按上面的提示断电，再重新连接。'
+      : { serial: '连接只做只读查询，不会转动电机。', can: '模式要和板卡的 can_fd 参数一致。', demo: '不接硬件，走一遍完整流程。结果不能代替实板验证。' }[c.source];
+    const label = opening ? '正在连接，只读查询…' : same ? '正在用这个来源' : on ? '断开并连接' : '连接';
+    return `<h2>${on ? '换一个来源' : '连接板卡'}</h2>
+      <div class="segmented ds-sources" role="group" aria-label="数据来源">${Object.entries(c.sources).map(([k, name]) =>
+        `<button type="button" class="${c.source === k ? 'active' : ''}" aria-pressed="${c.source === k}" ${act('source:' + k)} ${off ? 'disabled' : ''}>${name}</button>`).join('')}</div>
+      ${sourceFields(c, off)}
+      ${button(label, act('connect'), 'gh-big' + (on ? '' : ' primary'), off || same)}
+      ${c.error ? `<p class="ds-error" role="alert">${esc(c.error)} ${button('看排查步骤', act('go:diagnose/0'), 'gh-link')}</p>` : ''}
+      <p class="ds-hint">${hint}</p>`;
   }
 
-  /** 渲染常驻摘要，展示本轮连接和输出状态，不发起读取。 */
+  function linkCard(c, info) {
+    if (c.link !== 'on') return connectForm(c);
+    const { act, button } = guideUI;
+    const busy = Boolean(TonePage.active());
+    const linkText = { serial: `串口 ${c.port} · 921600`, can: `${c.canModes[c.canMode]} · 节点 1`, demo: '模拟，不接硬件' }[c.active];
+    return `<div class="ds-link-head"><h2>${c.name}</h2><strong>已连接</strong></div>
+      <dl class="ds-board"><dt>链路</dt><dd>${linkText}</dd><dt>固件</dt><dd>模拟构建 · 协议 v${info.fw}</dd><dt>UID</dt><dd class="mono">${info.board_uid}</dd></dl>
+      <div class="ds-actions">${button('只读刷新', act('refresh'), '', busy)}${button('断开', act('disconnect'), '', busy)}${button(c.formOpen ? '收起' : '换来源', act('toggle-form'), '', busy)}</div>
+      ${busy ? '<p class="ds-warn">音频正在输出，停声后才能断开或换来源。</p>' : ''}
+      ${c.formOpen && !busy ? connectForm(c) : ''}`;
+  }
+
+  // ── 下一步与就绪表 ───────────────────────────────────────────────────────
+
+  function progress() {
+    const states = GuideTask.calibrationFlowState().states;
+    const has = id => ['done', 'stale'].includes(states[id]);
+    return {
+      missing: REQUIRED_STEPS.find(id => !has(id)),
+      doneCount: REQUIRED_STEPS.filter(has).length,
+      dead: EXTRA_STEPS.find(id => states[id] === 'invalidated'),
+      extra: EXTRA_STEPS.find(id => !has(id))
+    };
+  }
+
+  /** 按“故障 → 必做标定 → 失效重标 → 保存 → 核对 → 试转”的次序给出唯一的下一步。 */
+  function nextStep(changes, stage) {
+    const { missing, dead, extra } = progress();
+    const name = id => `标定第 ${CalibrationGuide.info(id).num} 步：${CalibrationGuide.info(id).title}`;
+    const recommend = extra ? [`做推荐的第 ${CalibrationGuide.info(extra).num} 步`, 'go:calibration/' + extra] : null;
+    if (GuideTask.fault()) return ['先处理故障', '排除诱因后，在页面顶部清除故障。', ['看排查步骤', 'go:diagnose/4']];
+    if (missing === 'identify') return ['做' + name(missing), '还缺力矩常数 Kt，串联、单环和阻抗都要用它。', ['去标定', 'go:calibration/identify'], ['先用电流模式试转', 'go:spin/current']];
+    if (missing) return ['做' + name(missing), '闭环控制要用这一步的结果。', ['去标定', 'go:calibration/' + missing], ['先用开环模式试转', 'go:spin/open']];
+    if (dead) return ['重跑' + name(dead), '上游重跑过，这一步的旧结果已经停用。', ['去重跑', 'go:calibration/' + dead]];
+    if (changes) return [`把 ${changes} 项改动存进 Flash`, '现在只在 RAM 里，板卡一断电就丢。', ['保存到 Flash', 'ask:save'], recommend];
+    if (stage) return ['断电重启，核对一次 Flash', '核对通过，才算真的存住了。', ['去核对', 'go:calibration/verify'], ['先试转', 'go:spin']];
+    if (!SpinGuide.lastRun()) return ['试转一次', '标定齐了，也存好了。先用小目标确认方向和跟踪。', ['去试转', 'go:spin/cascade'], recommend];
+    return ['可以继续调参了', '标定齐全，RAM 与 Flash 一致。', ['去试转', 'go:spin'], ['看波形', 'go:wave']];
+  }
+
+  function readyTable(read) {
+    const { act, button } = guideUI;
+    const lack = mode => GuideTask.configurationBlockers(mode)[0];
+    const noReference = !ImpedanceGuide.state.referenceValid && { reason: '还没定机械零点', act: 'go:spin/impedance', label: '去设零点' };
+    const rows = [
+      ['开环试转', null, 'go:spin/open'],
+      ['电流环试转', lack('current'), 'go:spin/current'],
+      ['串联、单环试转', lack('position'), 'go:spin/cascade'],
+      ['阻抗试转', read.info.serial_impedance ? lack('impedance') || noReference : { reason: '固件没有启用阻抗控制' }, 'go:spin/impedance'],
+      ['电机音频', read.info.tone ? lack('current') : { reason: '固件没有启用音频' }, 'go:tone'],
+      ['编码器高阶精修', lack('encoder_refine'), 'go:calibration/encoder_refine'],
+      ['齿槽力矩标定', lack('cogging'), 'go:calibration/cogging']
+    ];
+    const link = (blocker, target) => {
+      if (!blocker) return button(target.includes('calibration') ? '去标定' : target === 'go:tone' ? '去发声' : '去试转', act(target), 'gh-link');
+      if (blocker.act) return button(blocker.label, act(blocker.act), 'gh-link');
+      if (!blocker.id) return '';
+      const step = CalibrationGuide.stepOf(blocker.id);
+      return button(step ? `标定第 ${CalibrationGuide.info(step).num} 步` : '去改参数', act('task:' + blocker.id), 'gh-link');
+    };
+    return `<table class="ds-table"><thead><tr><th scope="col">现在能做什么</th><th scope="col">状态</th><th scope="col">还差什么</th><th scope="col">去处理</th></tr></thead>
+      <tbody>${rows.map(([name, blocker, target]) => `<tr><th scope="row">${name}</th><td data-ok="${!blocker}">${blocker ? '还不行' : '可以做'}</td>
+        <td>${blocker ? esc(blocker.reason) : '不缺'}</td><td>${link(blocker, target)}</td></tr>`).join('')}</tbody></table>`;
+  }
+
+  function overview(read) {
+    const { act, button } = guideUI;
+    const changes = GuideTask.pendingChanges().length, stage = GuideTask.verifyStage();
+    const { missing, doneCount } = progress();
+    const [title, text, primary, secondary] = nextStep(changes, stage);
+    const last = SpinGuide.lastRun();
+    const stages = [
+      ['连接', '已连接', true, 'go:board'],
+      ['标定', `${doneCount} / ${REQUIRED_STEPS.length} 个必做步骤`, !missing, 'go:calibration/' + (missing || 'encoder_refine')],
+      ['保存并核对', changes ? `${changes} 项待保存` : stage ? '等重启核对' : '已同步', !changes && !stage, 'go:calibration/' + (stage && !changes ? 'verify' : 'save')],
+      ['试转调参', last || '还没转过', Boolean(last), 'go:spin']
+    ];
+    const validity = v => v ? '有效' : '无效';
+    const { status } = read;
+    return `<div class="ds-next"><div><small>下一步</small><h1>${title}</h1><p>${text}</p></div>
+        <div class="ds-actions">${secondary ? button(secondary[0], act(secondary[1]), 'gh-big') : ''}${button(primary[0], act(primary[1]), 'gh-big primary')}</div></div>
+      <div class="ds-stages">${stages.map(([name, state, ok, target], i) =>
+        `<button type="button" ${act(target)}><strong>${i + 1}. ${name}</strong><span data-ok="${ok}">${state}</span></button>`).join('')}</div>
+      ${readyTable(read)}
+      <dl class="ds-samples">
+        <div><dt>快环采样</dt><dd>${status.pwm_hz / 1000} kHz，${validity(status.fresh)}</dd></div>
+        <div><dt>编码器与位置</dt><dd>${validity(status.encoder_valid)} / ${validity(status.position_valid)}</dd></div>
+        <div><dt>相电流 A / B / C</dt><dd>${status.current_valid.map(validity).join(' / ')}</dd></div>
+        <div><dt>机械参考</dt><dd>${ImpedanceGuide.state.referenceValid ? '已设零点' : '还没设'}</dd></div>
+      </dl>
+      <div class="ds-actions"><button type="button" data-ds-command="backup">导出 RAM 备份</button><button type="button" ${act('status')} aria-haspopup="dialog">状态详情</button></div>`;
+  }
+
+  function emptyOverview(link) {
+    const { act, button } = guideUI;
+    const [title, text] = guideUI.isUnknown() ? ['连接断了，先处理上面的提示', '输出状态确认之前，标定、试转和音频都不能开始。']
+      : link === 'opening' ? ['正在读取板卡', '依次读取身份、状态和就绪条件，全程不会转动电机。']
+        : ['还没有连接板卡', '左边选好来源再连接。没有板卡也能看波形、电机档案和排查步骤。'];
+    return `<div class="ds-empty"><h1>${title}</h1><p>${text}</p>
+      <div class="ds-actions">${button('连不上？看排查步骤', act('go:diagnose/0'), 'gh-link')}${button('打开历史录波', act('go:wave'), 'gh-link')}</div></div>`;
+  }
+
   function render() {
-    const state = GuideTask.deviceState();
-    const [link, output, fault, tone] = summary(state);
-    const uid = state.readback?.info.board_uid;
-    const fw = state.readback?.info.fw;
-    return `<div class="ds-strip" aria-label="设备状态">
-      <span class="ds-link" data-tone="${tone}"><i aria-hidden="true"></i>${link}</span>
-      <span class="ds-board" title="${uid ? 'UID: ' + esc(uid) + ' · 固件: v' + esc(fw) : '尚未读取板卡 UID 与固件版本'}">${uid ? 'G431 · ' + esc(uid.slice(-6)) : '板卡未识别'}</span>
-      <span class="ds-output">${esc(output)}</span><span class="ds-fault">${esc(fault)}</span>
-      <div class="ds-tools">${refreshButton(state)}<button type="button" data-ds-command="open" aria-haspopup="dialog">状态详情</button></div>
-    </div>`;
+    const c = guideUI.connection();
+    const read = GuideTask.deviceState().readback;
+    return `<div class="ds-page"><section class="gh-card ds-link" aria-label="连接">${linkCard(c, read?.info)}</section>
+      <section class="gh-card ds-overview" aria-label="板卡概览">${read ? overview(read) : emptyOverview(c.link)}</section></div>`;
   }
+
+  // ── 状态详情对话框 ───────────────────────────────────────────────────────
 
   function rows(items) {
     return `<dl class="ds-list">${items.map(([label,value]) =>
@@ -102,7 +202,6 @@
 
   function dialogContent(state) {
     const read = state.readback;
-    const [link,output,fault] = summary(state);
     let data;
     if (read) {
       const {info,status} = read;
@@ -127,13 +226,7 @@
         ['相电流 A / B / C', status.current_valid.map(validity).join(' / ')],
         ['故障码（轴 / 板）', status.fault + ' / ' + status.board_fault]
       ])}</section></div>${configuration(read)}`;
-    } else {
-      data = `<section><h3>当前设备</h3>${rows([['连接',link],['输出',output],['固件故障',fault]])}</section>
-        ${state.initialChecks.length ? `<section><h3>连接前的准备</h3><ul class="ds-needs">${state.initialChecks.map(item =>
-          `<li><span>${esc(item.reason)}</span>${taskLink(item.id,item.measureId,item.title)}</li>`).join('')}</ul></section>` : ''}
-        ${state.linkFailed ? '<p>本轮未收到板卡应答。检查模拟连接后可重新读取。</p>' : ''}`;
-    }
-    const at = lastRefresh.get(guideUI.sessionKey());
+    } else data = '<p>还没有读到板卡。先在设备页连接。</p>';
     const sourceLabel = ({ serial: '串口', can: 'CAN', demo: '模拟' })[guideUI.linkMode()] || '串口';
     return `<header><div><h2 id="ds-title">设备状态详情</h2><p>${sourceLabel} · 只读</p></div>
       <button type="button" data-ds-command="close" aria-label="关闭状态详情">关闭</button></header>
@@ -142,7 +235,7 @@
           ${taskLink('power.first-dcbus','vcc','VCC 数字供电')}${taskLink('power.first-dcbus','vcca','VCCA 模拟供电')}
           ${taskLink('sense.static','result','IA 采样')}${taskLink('fw.flash','result','下载口 U12')}
         </section>
-      </div><footer><small role="status">${at ? '最近只读刷新 ' + esc(at) : ''}</small>${refreshButton(state)}</footer>`;
+      </div>`;
   }
 
   /** 打开当前设备的只读详情；保留原导航上下文，不向设备发送动作。 */
@@ -158,28 +251,10 @@
         opener = null;
       });
     }
-    const wasOpen = dialog.open;
-    const scroll = dialog.querySelector('.ds-dialog-body')?.scrollTop || 0;
-    const unfolded = dialog.querySelector('[data-ds-cfg]')?.open;
-    if (!wasOpen) opener = document.activeElement;
+    if (dialog.open) return;
+    opener = document.activeElement;
     dialog.innerHTML = dialogContent(GuideTask.deviceState());
-    if (!wasOpen) dialog.showModal();
-    else {
-      const cfg = dialog.querySelector('[data-ds-cfg]');
-      if (cfg && unfolded) cfg.open = true;
-      dialog.querySelector('.ds-dialog-body').scrollTop = scroll;
-      dialog.querySelector('footer [data-ds-command="refresh"]')?.focus({preventScroll:true});
-    }
-  }
-
-  function refresh(button) {
-    const dialog = document.getElementById('ds-dialog');
-    const withinDialog = dialog?.open;
-    const state = GuideTask.refreshDevice();
-    if (state.readback) lastRefresh.set(guideUI.sessionKey(), new Date().toLocaleTimeString('zh-CN', {hour12:false}));
-    window.render();
-    if (withinDialog) open();
-    else if (!button.isConnected) document.querySelector('.ds-strip [data-ds-command="refresh"]')?.focus({preventScroll:true});
+    dialog.showModal();
   }
 
   function backup() {
@@ -197,17 +272,11 @@
     const b = e.target.closest?.('[data-ds-command]');
     if (!b || b.disabled) return;
     switch (b.dataset.dsCommand) {
-      case 'open': open(); break;
-      case 'recover':
-        document.getElementById('ds-dialog')?.close();
-        guideUI.recover();
-        break;
-      case 'refresh': refresh(b); break;
       case 'close': document.getElementById('ds-dialog')?.close(); break;
       case 'backup': backup(); break;
       case 'task':
         document.getElementById('ds-dialog')?.close();
-        guideUI.openStatusTask(b.dataset.dsId,b.dataset.dsMeasure);
+        guideUI.openTask(b.dataset.dsId, b.dataset.dsMeasure);
         break;
     }
   });

@@ -1,0 +1,70 @@
+/* 波形页：录波来源一张卡；波形按单位分图，通道勾选和游标读数合成一张表。 */
+.page.wave-page { padding: 12px; gap: 12px; font-size: 13.5px; }
+.wave-page button, .wave-page select { min-height: 30px; font-size: 13.5px; }
+.wave-tools { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 10px 14px; }
+.wave-source { flex: 1 1 340px; min-width: 0; display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+.wave-source > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ink-secondary); }
+.wave-source strong { font-weight: 600; }
+.wave-source[data-off="true"] > :not(button) { color: var(--muted); }
+.wave-controls { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding-top: 10px; border-top: 1px solid var(--line-soft); }
+.wave-controls label { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.wave-controls select { color: var(--ink); }
+.wave-controls .segmented button { min-height: 26px; }
+
+.wave-cols { flex: 1 1 0; min-height: 0; display: flex; flex-wrap: wrap; gap: 12px; }
+.wave-charts { flex: 999 1 480px; min-width: 0; max-height: 100%; padding: 12px 18px 12px 8px; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
+.wave-status { padding-left: 60px; display: flex; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 13px; }
+.wave-status [data-error="true"] { color: var(--danger); }
+.wave-chart { flex: 1 1 110px; min-height: 96px; display: grid; grid-template: auto minmax(0, 1fr) / 52px minmax(0, 1fr); gap: 4px 8px; }
+.wave-chart-head { grid-column: 2; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; }
+.wave-chart-head strong { font-weight: 600; }
+.wave-chart-head > span { display: flex; gap: 12px; color: var(--muted); }
+.wave-chart-y { position: relative; font-size: 12px; line-height: 14px; color: var(--muted); }
+.wave-chart-y span { position: absolute; right: 0; margin-top: -7px; }
+.wave-plot { position: relative; border: 1px solid var(--line); background: var(--plot-bg); touch-action: none; user-select: none; }
+.wave-plot[data-wave-plot] { cursor: crosshair; }
+.wave-page[data-panning] .wave-plot { cursor: grabbing; }
+.wave-plot svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.wave-plot svg * { fill: none; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.wave-grid { stroke: var(--plot-grid); }
+.wave-cursor, .wave-hover { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--ink); pointer-events: none; }
+.wave-hover { border-color: var(--quiet); }
+.wave-cursor b { position: absolute; bottom: 0; padding: 0 6px; background: var(--ink); color: var(--surface); font: 700 12px/18px "Segoe UI", sans-serif; }
+.wave-axis { flex: none; position: relative; height: 16px; margin-left: 60px; font-size: 12px; line-height: 16px; color: var(--muted); }
+.wave-axis span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.wave-axis span:first-child { transform: none; }
+.wave-axis span:last-child { transform: translateX(-100%); }
+.wave-none { margin: auto; color: var(--muted); }
+
+.wave-readings { flex: 1 1 390px; min-width: 0; max-height: 100%; padding: 14px 18px; display: flex; flex-direction: column; gap: 10px; }
+.wave-readings-head { display: flex; align-items: center; gap: 6px; }
+.wave-readings-head h1 { font-size: 15px; letter-spacing: 0; }
+.wave-readings-head > span { margin-right: auto; padding-left: 4px; color: var(--muted); }
+.wave-cursors { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 4px; background: var(--subtle); border-radius: var(--radius-sm); }
+.wave-cursors > * { display: flex; flex-direction: column; align-items: flex-start; gap: 0; padding: 5px 10px; border: 1px solid transparent; background: transparent; }
+.wave-cursors span { color: var(--muted); }
+.wave-cursors strong { font-size: 16px; font-weight: 600; white-space: nowrap; color: var(--ink); }
+.wave-cursors button[aria-pressed="true"] { background: var(--surface); border-color: var(--accent); }
+.wave-table { flex: 1 1 0; min-height: 120px; overflow-y: auto; }
+.wave-table table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
+.wave-table th, .wave-table td { padding: 3px 6px 3px 0; border-bottom: 1px solid var(--line-soft); text-align: right; font-weight: 400; line-height: 1.45; }
+.wave-table thead th { position: sticky; top: 0; z-index: 1; background: var(--surface); color: var(--muted); }
+.wave-table th:first-child { width: 42%; text-align: left; }
+.wave-table label { min-height: 26px; display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.wave-table label span { font-weight: 600; }
+.wave-table tr[data-on="false"] label span { font-weight: 400; }
+.wave-table small { color: var(--muted); font-size: 12px; }
+.wave-readings p { flex: none; padding-top: 8px; border-top: 1px solid var(--line-soft); color: var(--muted); line-height: 1.6; }
+
+.wave-page[data-full="true"] :is(.wave-source, .wave-readings) { display: none; }
+.wave-page[data-full="true"] .wave-controls { padding-top: 0; border-top: 0; }
+
+.workbench-frame[data-ratio="narrow"] :is(.wave-cols, .wave-charts, .wave-readings, .wave-table) { flex: 0 0 auto; max-height: none; }
+.workbench-frame[data-ratio="narrow"] :is(.wave-charts, .wave-readings) { width: 100%; }
+.workbench-frame[data-ratio="narrow"] .wave-chart { flex: none; height: 200px; }
+@container workbench (max-width: 960px) {
+  .page.wave-page { overflow-y: auto; }
+  .wave-cols { flex: none; }
+  .wave-charts, .wave-readings { flex: 1 1 100%; max-height: none; }
+  .wave-chart { flex: none; height: 200px; }
+}
