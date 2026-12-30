@@ -16,6 +16,7 @@
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QWheelEvent>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -634,6 +635,49 @@ int main(int argc, char** argv) {
   QCoreApplication::processEvents();
   Require(ch_panel->isVisible(),
           "exiting chartFullScreen did not restore channel panel");
+
+  // 已有候选时能直接换一份；全屏时读数和“清除游标”跟着图走。
+  vm.openDemo();
+  QCoreApplication::processEvents();
+  const auto item = [&](const QString& name) {
+    auto* found = view.rootObject()->findChild<QQuickItem*>(name);
+    Require(found != nullptr, qPrintable(u"missing "_s + name));
+    return found;
+  };
+  Require(vm.hasCandidate() && item(u"waveOpenCandidate"_s)->isVisible() &&
+              item(u"waveClearCandidate"_s)->isVisible(),
+          "a loaded candidate must be replaceable as well as removable");
+  auto* readouts = item(u"waveReadouts"_s);
+  vm.timePlot()->addCursorAt(0.001);
+  QCoreApplication::processEvents();
+  Require(vm.timePlot()->hasCursors() && !readouts->isVisible(),
+          "the channel panel already shows readouts beside the plot");
+  vm.setChartFullScreen(true);
+  QCoreApplication::processEvents();
+  Require(readouts->isVisible(), "full screen must keep cursor readouts");
+  QMetaObject::invokeMethod(item(u"waveReadoutsClear"_s), "clicked");
+  QCoreApplication::processEvents();
+  Require(!vm.timePlot()->hasCursors() && !readouts->isVisible(),
+          "full screen must be able to clear cursors");
+  vm.setChartFullScreen(false);
+
+  // 窄窗口里图和通道表上下排，滚轮要能滚到通道表。
+  view.resize(700, 560);
+  QCoreApplication::processEvents();
+  Q_UNUSED(view.grabWindow());
+  const QPointF over_tools(200, 30);
+  QWheelEvent wheel(over_tools, view.mapToGlobal(over_tools), {}, {0, -480},
+                    Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+  const qreal before = ch_panel->mapToScene(QPointF{}).y();
+  QCoreApplication::sendEvent(&view, &wheel);
+  QElapsedTimer scrolling;
+  scrolling.start();
+  while (ch_panel->mapToScene(QPointF{}).y() >= before &&
+         scrolling.elapsed() < 2000) {
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+  }
+  Require(ch_panel->mapToScene(QPointF{}).y() < before,
+          "the narrow page must scroll with the wheel");
   ThemeManager::setGlobalInstance(nullptr);
 
   std::puts("wave page checks passed");
