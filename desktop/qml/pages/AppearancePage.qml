@@ -189,12 +189,21 @@ Item {
                                             border.width: 1
                                             border.color: root.theme.controlLine
                                         }
-                                        Text {
+                                        Column {
                                             Layout.fillWidth: true
-                                            text: (roleButton.index + 1) + ". " + root.model.roleLabels[roleButton.index]
-                                            color: roleButton.active ? root.theme.selectionText : root.theme.panelText
-                                            font.pixelSize: 14
-                                            font.weight: roleButton.active ? Font.Bold : Font.Normal
+                                            Text {
+                                                text: (roleButton.index + 1) + ". " + root.model.roleLabels[roleButton.index]
+                                                color: roleButton.active ? root.theme.selectionText : root.theme.panelText
+                                                font.pixelSize: 14
+                                                font.weight: roleButton.active ? Font.Bold : Font.Normal
+                                            }
+                                            Text {
+                                                objectName: "appearanceRoleHex" + roleButton.index
+                                                text: String(root.model.roleHexes[roleButton.index])
+                                                color: roleButton.active ? root.theme.selectionText : root.theme.mutedText
+                                                font.family: "Consolas"
+                                                font.pixelSize: 12
+                                            }
                                         }
                                     }
                                 }
