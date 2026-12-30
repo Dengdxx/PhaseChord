@@ -204,6 +204,16 @@ void CheckRamFeedbackLayout(WorkbenchApp& workbench, QQuickWindow& window) {
       }
     }
   }
+
+  // 窗口宽而矮时示波保持最小高度，不能压住下面的状态行。
+  window.resize(1280, 500);
+  SettleLayout();
+  RequireLayout(SceneRect(Item(window, u"spinScopeLegend"_s)).bottom() <=
+                    SceneRect(Item(window, u"spinMetaBar"_s)).top(),
+                "a short window must not let the scope cover the status line");
+  auto* start = Item(window, u"spinStartButton"_s);
+  RequireLayout(SceneRect(start).bottom() <= window.height(),
+                "a short window must keep the start action in view");
 }
 
 void CheckPerformance(WorkbenchApp& workbench, QQuickWindow& window,
