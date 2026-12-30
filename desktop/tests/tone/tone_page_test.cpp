@@ -224,6 +224,17 @@ void CheckActions(ToneViewModel& vm, ToneController& controller,
   Require(controller.snapshot().stream.sampleRateHz == 20000,
           "default follow-PWM option resolves to reported 20000 Hz");
   Require(vm.audioLocked(), "audio stream inputs must lock while streaming");
+  auto* buffer = root->findChild<QQuickItem*>(u"toneAudioBuffer"_s);
+  Require(buffer != nullptr, "missing audio buffer gauge");
+  WaitFor(
+      [&] {
+        return buffer->isVisible() && vm.audioBufferRatio() > 0.0 &&
+               vm.audioTelemetryText().contains(u"缓冲"_s);
+      },
+      "streaming must show how full the audio buffer is");
+  Require(buffer->mapToItem(root, QPointF(0, buffer->height())).y() <=
+              root->height(),
+          "playback progress must be in view in the default window");
   vm.toggleAudioStream();
   WaitFor(
       [&] {

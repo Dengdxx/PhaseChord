@@ -375,6 +375,11 @@ void ToneViewModel::updateProgressFields(
   audio_time_text_ = st.active ? u"%1 / %2 s"_s.arg(st.elapsedS, 0, 'f', 1)
                                      .arg(st.totalDurationS, 0, 'f', 1)
                                : QString{};
+  audio_buffer_ratio_ =
+      st.active && st.capacitySamples > 0
+          ? std::clamp(double(st.bufferedSamples) / st.capacitySamples, 0.0,
+                       1.0)
+          : 0.0;
   audio_telemetry_text_ =
       st.active
           ? u"缓冲 %1/%2，欠载 %3，丢包 %4，热限 %5%"_s.arg(st.bufferedSamples)
@@ -616,8 +621,10 @@ void ToneViewModel::refresh() {
       st.active ? state.canStop : (st.preparing ? true : stream_check.ok);
   audio_validation_invalid_ = !audio_locked_ && can_attempt && !stream_check.ok;
   if (st.active) {
-    audio_validation_text_ =
-        u"正在播放，估算纹波 %1 mA。"_s.arg(st.rippleA * 1000.0, 0, 'f', 0);
+    audio_validation_text_ = (st.releasing ? u"正在收尾，估算纹波 %1 mA。"_s
+                              : st.priming ? u"正在预缓冲，估算纹波 %1 mA。"_s
+                                           : u"正在播放，估算纹波 %1 mA。"_s)
+                                 .arg(st.rippleA * 1000.0, 0, 'f', 0);
   } else if (st.preparing) {
     audio_validation_text_ = u"正在解码和重采样…"_s;
   } else if (audio_validation_invalid_) {

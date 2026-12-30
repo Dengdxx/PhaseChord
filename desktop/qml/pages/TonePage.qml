@@ -410,7 +410,7 @@ Item {
 
                 PcCard {
                     padding: 16
-                    contentSpacing: 10
+                    contentSpacing: 8
                     Layout.fillWidth: true
                     cardContent: [
                         RowLayout {
@@ -451,21 +451,19 @@ Item {
                                     enabled: Boolean(channelRow.channel.canReplay)
                                     onClicked: root.viewModel.replayChannel(channelRow.index)
                                 }
-                                Item { implicitWidth: 1; implicitHeight: 1 }
+                                // 这个通道占了多少纹波，合计值在左边的预算里。写在通道号下方的空位，不撑高这一行。
+                                Caption {
+                                    Layout.preferredWidth: 38
+                                    Layout.preferredHeight: 4
+                                    verticalAlignment: Text.AlignVCenter
+                                    font.pixelSize: 11
+                                    text: String(channelRow.channel.ripple)
+                                }
                                 PcProgressBar {
-                                    Layout.columnSpan: 2
+                                    Layout.columnSpan: 3
                                     Layout.fillWidth: true
                                     implicitHeight: 4
                                     value: Number(channelRow.progress.ratio)
-                                }
-                                // 这个通道占了多少纹波，合计值在左边的预算里。
-                                Caption {
-                                    Layout.preferredWidth: 52
-                                    Layout.preferredHeight: 12
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                    font.pixelSize: 12
-                                    text: String(channelRow.channel.ripple)
                                 }
                             }
                         }
@@ -490,7 +488,7 @@ Item {
                                 Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: root.theme.rowLine }
                                 RowLayout {
                                     Layout.fillWidth: true
-                                    Layout.minimumHeight: 52
+                                    Layout.minimumHeight: 46
                                     spacing: 14
                                     ColumnLayout {
                                         Layout.fillWidth: true
@@ -543,7 +541,7 @@ Item {
                 PcCard {
                     objectName: "toneStream"
                     padding: 16
-                    contentSpacing: 10
+                    contentSpacing: 8
                     Layout.fillWidth: true
                     Layout.fillHeight: !root.narrow
 
@@ -584,6 +582,7 @@ Item {
                             }
                             PcButton {
                                 objectName: "toneAudioBrowse"
+                                implicitHeight: 28
                                 visible: root.viewModel.audioSupported
                                 text: streamCard.chosen ? "换文件" : "选择文件…"
                                 enabled: !root.viewModel.audioLocked
@@ -597,14 +596,12 @@ Item {
                             }
                         },
 
-                        GridLayout {
+                        // 采样率和编码的选项文字长，单独占一行，免得被截断。
+                        RowLayout {
                             visible: streamCard.chosen && root.viewModel.audioSupported
-                            Layout.fillWidth: true
-                            columns: 3
-                            columnSpacing: 10
-                            rowSpacing: 10
                             enabled: !root.viewModel.audioLocked
-                            uniformCellWidths: true
+                            Layout.fillWidth: true
+                            spacing: 10
 
                             ChoiceField {
                                 fieldName: "toneAudioRate"
@@ -618,7 +615,8 @@ Item {
                             }
                             ChoiceField {
                                 fieldName: "toneAudioCodec"
-                                Layout.fillWidth: true
+                                Layout.fillWidth: false
+                                Layout.preferredWidth: 122
                                 label: "编码"
                                 hint: "IMA-ADPCM 最省带宽；PCM-8 带噪声整形；PCM-16 无损，占用带宽最高。"
                                 options: root.viewModel.audioCodecOptions
@@ -626,6 +624,14 @@ Item {
                                 invalid: root.viewModel.audioCodecInvalid
                                 onPicked: function(index: int): void { root.viewModel.audioCodecIndex = index }
                             }
+                        },
+                        RowLayout {
+                            visible: streamCard.chosen && root.viewModel.audioSupported
+                            enabled: !root.viewModel.audioLocked
+                            Layout.fillWidth: true
+                            uniformCellSizes: true
+                            spacing: 10
+
                             ChoiceField {
                                 fieldName: "toneAudioAxis"
                                 Layout.fillWidth: true
@@ -657,13 +663,24 @@ Item {
                             visible: streamCard.chosen && root.viewModel.audioSupported
                             Layout.fillWidth: true
                             spacing: 10
-                            Text {
-                                objectName: "toneAudioValidation"
+                            ColumnLayout {
                                 Layout.fillWidth: true
-                                text: root.viewModel.audioValidationText
-                                color: root.viewModel.audioValidationInvalid ? root.theme.statusDangerInk : root.theme.panelText
-                                font.pixelSize: 13
-                                wrapMode: Text.WordWrap
+                                spacing: 6
+                                Text {
+                                    objectName: "toneAudioValidation"
+                                    Layout.fillWidth: true
+                                    text: root.viewModel.audioValidationText
+                                    color: root.viewModel.audioValidationInvalid ? root.theme.statusDangerInk : root.theme.panelText
+                                    font.pixelSize: 13
+                                    wrapMode: Text.WordWrap
+                                }
+                                PcProgressBar {
+                                    objectName: "toneAudioProgress"
+                                    visible: root.viewModel.audioActive
+                                    Layout.fillWidth: true
+                                    implicitHeight: 4
+                                    value: root.viewModel.audioProgressRatio
+                                }
                             }
                             PcButton {
                                 objectName: "toneAudioPlay"
@@ -674,18 +691,21 @@ Item {
                             }
                         },
 
-                        PcProgressBar {
-                            objectName: "toneAudioProgress"
+                        RowLayout {
                             visible: root.viewModel.audioActive
                             Layout.fillWidth: true
-                            implicitHeight: 4
-                            value: root.viewModel.audioProgressRatio
-                        },
-                        Caption {
-                            objectName: "toneAudioTelemetry"
-                            visible: root.viewModel.audioActive
-                            Layout.fillWidth: true
-                            text: root.viewModel.audioTelemetryText
+                            spacing: 8
+                            Caption {
+                                objectName: "toneAudioTelemetry"
+                                text: root.viewModel.audioTelemetryText
+                            }
+                            PcProgressBar {
+                                objectName: "toneAudioBuffer"
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 24
+                                implicitHeight: 4
+                                value: root.viewModel.audioBufferRatio
+                            }
                         },
                         Item { Layout.fillHeight: true }
                     ]
