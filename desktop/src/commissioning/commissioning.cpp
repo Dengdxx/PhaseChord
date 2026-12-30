@@ -76,8 +76,7 @@ void ValidateRequest(const Request& request) {
   }
 }
 
-Row Call(Console& port, const QString& command,
-         int timeout_ms = 500) {
+Row Call(Console& port, const QString& command, int timeout_ms = 500) {
   auto reply = port.exchange(command, timeout_ms);
   if (!reply.value(u"ok"_s).toBool()) {
     bench::fail(u"命令 %1 被拒绝（%2）。"_s.arg(

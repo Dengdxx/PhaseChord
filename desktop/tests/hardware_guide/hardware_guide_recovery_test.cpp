@@ -541,9 +541,9 @@ void CheckProxyWorkerEmergencyStop(const QString& root, bool stall = false) {
                     }),
                     "unexplained tone output is reported as unknown");
     for (int attempt = 0; attempt < 2; ++attempt) {
-      RequireRecovery(!workbench.canCloseWindow() &&
-                          workbench.closeStage() == u"output"_s,
-                      "an unconfirmed tone stop asks on every close");
+      RequireRecovery(
+          !workbench.canCloseWindow() && workbench.closeStage() == u"output"_s,
+          "an unconfirmed tone stop asks on every close");
       workbench.confirmClose();
     }
     workbench.session().close();
