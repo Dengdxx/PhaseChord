@@ -337,6 +337,7 @@ void calibrationCancelPreservesRam() {
     QStringList calls;
     std::atomic_bool* cancelWhenActive = nullptr;
     bool failTransport = false;
+    bool rejectSave = false;
     bool calibrationActive = false;
 
     CalibrationBoard() {
@@ -379,6 +380,9 @@ void calibrationCancelPreservesRam() {
       }
       if (command == "ready cogging") {
         return {{"ok", true}, {"ready", true}, {"reason", "ready"}};
+      }
+      if (command == "save") {
+        return {{"ok", !rejectSave}, {"error", rejectSave ? "busy" : ""}};
       }
       if (command == "cal cogging") {
         if (failTransport) {
@@ -443,6 +447,39 @@ void calibrationCancelPreservesRam() {
     require(!res.success && res.message != QStringLiteral("未知标定动作。"),
             "new calibration actions must pass the action whitelist");
   }
+
+  // 用例 4：保存前核对身份、关桥和整份 RAM，任何一项不符都不发送 save。
+  const auto save = [&](CalibrationBoard& target, const Row& confirmed) {
+    target.calls.clear();
+    return commissioning::runCalibration(QStringLiteral("save"), confirmed,
+                                         target, notCancelled);
+  };
+  CalibrationBoard storage;
+  const auto stored = save(storage, expected);
+  require(stored.success && stored.save_sent && stored.saved == expected &&
+              storage.calls.count("save") == 1,
+          "confirmed configuration must be saved exactly once");
+
+  storage.rejectSave = true;
+  const auto rejected = save(storage, expected);
+  require(!rejected.success && rejected.saved.isEmpty() &&
+              storage.calls.count("save") == 1,
+          "rejected save must not be recorded or repeated");
+  storage.rejectSave = false;
+
+  storage.calibrationActive = true;
+  require(!save(storage, expected).success && !storage.calls.contains("save"),
+          "powered bridge must not receive save");
+  storage.calibrationActive = false;
+
+  auto other = expected;
+  other["board_uid"] = "aabbccdd0011223344556677";
+  require(!save(storage, other).success && !storage.calls.contains("save"),
+          "another board must not receive save");
+
+  storage.config.pole_pairs = 11;
+  require(!save(storage, expected).success && !storage.calls.contains("save"),
+          "RAM changed since confirmation must not be saved");
 }
 }  // namespace
 
