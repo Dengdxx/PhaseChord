@@ -10,8 +10,8 @@ ColumnLayout {
     required property WavePlotController controller
     property int editCursorIndex: -1
     property string editCursorText: ""
-    // 图表单独占满窗口时没有读数表，改在图下给一行摘要。
-    property bool showSummary: false
+    // 图表单独占满窗口时通道表收起，读数和“清除游标”改放图下。
+    property bool showReadouts: false
 
     spacing: 6
 
@@ -147,7 +147,9 @@ ColumnLayout {
                         delegate: Rectangle {
                             id: cursorTag
                             required property int index
+                            // 清掉多出来的游标时，名牌会比数据晚一拍才移除。
                             readonly property var mark: root.controller.cursorMarks[index]
+                                                        ?? ({ name: "", color: "transparent", time: NaN })
                             readonly property real ratio: (Number(mark.time) - root.controller.timeMin)
                                                           / (root.controller.timeMax - root.controller.timeMin)
                             visible: root.controller.showLegend && ratio >= 0 && ratio <= 1
@@ -285,15 +287,92 @@ ColumnLayout {
         }
     }
 
-    Text {
-        visible: root.showSummary && root.controller.hasCursors
+    component ReadoutText: Text {
         Layout.fillWidth: true
-        text: root.controller.measurementSummary.length > 0
-              ? root.controller.measurementSummary
-              : root.controller.cursorSummary
-        color: root.theme.headingText
+        Layout.preferredWidth: 1
+        color: root.theme.panelText
         font.pixelSize: 13
         elide: Text.ElideRight
+    }
+
+    component ReadoutNumber: ReadoutText { font.family: "Consolas" }
+
+    ColumnLayout {
+        objectName: "waveReadouts"
+        visible: root.showReadouts && (root.controller.hasCursors || root.controller.measurementSummary.length > 0)
+        Layout.fillWidth: true
+        Layout.fillHeight: false
+        spacing: 4
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 12
+            Text {
+                Layout.fillWidth: true
+                text: root.controller.measurementSummary.length > 0
+                      ? root.controller.measurementSummary
+                      : root.controller.cursorSummary
+                color: root.theme.headingText
+                font.pixelSize: 13
+                elide: Text.ElideRight
+            }
+            PcLink {
+                objectName: "waveReadoutsClear"
+                fontSize: 13
+                text: "清除游标"
+                onClicked: root.controller.clearCursors()
+            }
+        }
+
+        ListView {
+            id: readoutList
+            visible: root.controller.hasCursors && count > 0
+            Layout.fillWidth: true
+            Layout.preferredHeight: 24 * Math.min(5, count + 1)
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            headerPositioning: ListView.OverlayHeader
+            T.ScrollBar.vertical: T.ScrollBar {}
+            model: root.controller.readouts
+
+            header: Rectangle {
+                z: 2
+                width: readoutList.width
+                height: 24
+                color: root.theme.surface
+                RowLayout {
+                    anchors.fill: parent
+                    spacing: 8
+                    ReadoutText { text: "通道"; color: root.theme.mutedText }
+                    ReadoutText { text: "记录"; color: root.theme.mutedText }
+                    ReadoutNumber { text: "A"; color: root.theme.mutedText }
+                    ReadoutNumber { text: "B"; color: root.theme.mutedText }
+                    ReadoutNumber { text: "B − A"; color: root.theme.mutedText }
+                }
+            }
+            delegate: Item {
+                id: readoutRow
+                required property var modelData
+                width: readoutList.width
+                height: 24
+                RowLayout {
+                    anchors.fill: parent
+                    spacing: 8
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        spacing: 6
+                        Rectangle { implicitWidth: 7; implicitHeight: 7; radius: 3.5; color: readoutRow.modelData.color }
+                        ReadoutText { text: String(readoutRow.modelData.channel) }
+                    }
+                    ReadoutText { text: String(readoutRow.modelData.run); color: root.theme.mutedText }
+                    ReadoutNumber { text: String(readoutRow.modelData.valA) }
+                    ReadoutNumber { text: String(readoutRow.modelData.valB) }
+                    ReadoutNumber { text: String(readoutRow.modelData.delta) }
+                }
+                Rectangle { width: parent.width; height: 1; color: root.theme.rowLine }
+            }
+        }
     }
 
     // 游标右键精确编辑弹窗

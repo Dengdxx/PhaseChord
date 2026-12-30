@@ -38,7 +38,10 @@ Item {
         const number = Number(value)
         if (!Number.isFinite(number)) return "—"
         const size = Math.abs(number)
-        const text = Number.isInteger(number) ? String(number) : number.toFixed(size < 10 ? 4 : size < 1000 ? 2 : 0)
+        // 小信号至少留三位有效数字，不然毫安级电流和微小跟随误差会被四舍五入掉。
+        const digits = size < 0.1 ? Math.min(6, 2 - Math.floor(Math.log10(size))) : size < 10 ? 4 : size < 1000 ? 2 : 0
+        const text = Number.isInteger(number) ? String(number)
+                   : size < 1e-5 ? number.toExponential(1) : number.toFixed(digits)
         return value.startsWith("+") ? "+" + text : text
     }
 
@@ -187,6 +190,7 @@ Item {
         Layout.fillWidth: true
         Layout.preferredWidth: 1
         implicitHeight: chipColumn.implicitHeight + 10
+        topPadding: 5
         focusPolicy: Qt.StrongFocus
         hoverEnabled: true
         Accessible.name: "游标 " + (slot === 0 ? "A" : "B")
@@ -326,8 +330,9 @@ Item {
         anchors.fill: parent
         contentWidth: width
         // 窄窗口里图和读数表上下排，各留够高度，整页滚动。
-        contentHeight: root.stacked ? toolsCard.implicitHeight + 24 + 12 + 980 : height
-        interactive: false
+        contentHeight: root.stacked ? toolsCard.implicitHeight + 24 + 12 + Math.max(732, height - toolsCard.implicitHeight - 36) : height
+        // 按住拖动要留给游标和分栏，整页只跟滚轮走；滚轮停在波形上时缩放波形。
+        acceptedButtons: Qt.NoButton
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         T.ScrollBar.vertical: T.ScrollBar { visible: root.stacked }
@@ -373,8 +378,7 @@ Item {
                             loaded: root.viewModel.hasCandidate
                             PcButton {
                                 objectName: "waveOpenCandidate"
-                                visible: !root.viewModel.hasCandidate
-                                text: "叠加…"
+                                text: root.viewModel.hasCandidate ? "更换…" : "叠加…"
                                 enabled: root.viewModel.hasBaseline
                                 onClicked: candidateMenu.popup(this, 0, height + 4)
                             }
@@ -694,7 +698,7 @@ Item {
                                         width: trackScroll.width
                                         height: trackScroll.contentHeight
                                         controller: root.plot
-                                        showSummary: root.viewModel.chartFullScreen
+                                        showReadouts: root.viewModel.chartFullScreen
                                     }
                                 }
                             }
