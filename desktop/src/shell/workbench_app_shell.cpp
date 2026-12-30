@@ -74,7 +74,9 @@ WorkbenchApp::OutputOwner WorkbenchApp::outputOwner() const {
       worker_action_ != u"verify"_s) {
     return OutputOwner::Calibration;
   }
-  return tone_output_locked_ ? OutputOwner::Tone : OutputOwner::None;
+  // 板卡断开后既停不了声也核对不了状态，由“输出状态未知”接管，不再占着输出。
+  return tone_output_locked_ && session_.connected() ? OutputOwner::Tone
+                                                     : OutputOwner::None;
 }
 
 bool WorkbenchApp::navLocked() const {
@@ -525,8 +527,10 @@ QString WorkbenchApp::closeText() const {
 }
 
 bool WorkbenchApp::canCloseWindow() {
+  // “直接关闭”只对这一次有效；这次没关成，下次仍要提醒未保存的改动。
+  const bool discard = std::exchange(discard_unsaved_, false);
   if (outputOwner() != OutputOwner::None) {
-    if (!close_after_stop_) close_stage_ = u"output"_s;
+    close_stage_ = u"output"_s;
     emit stateChanged();
     return false;
   }
@@ -549,7 +553,7 @@ bool WorkbenchApp::canCloseWindow() {
       return false;
     }
   }
-  if (!discard_unsaved_ && session_.connected() &&
+  if (!discard && session_.connected() &&
       guide_.calibration()->flashState() == FlashState::Changed) {
     close_stage_ = u"unsaved"_s;
     emit stateChanged();
@@ -585,7 +589,8 @@ void WorkbenchApp::saveBeforeClose() {
 }
 
 void WorkbenchApp::finishPendingClose() {
-  if (!close_after_stop_ || worker_ || spin_active_ || tone_output_locked_) {
+  if (!close_after_stop_ || worker_ || spin_active_ ||
+      outputOwner() == OutputOwner::Tone) {
     return;
   }
   close_after_stop_ = false;

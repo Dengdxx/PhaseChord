@@ -131,9 +131,17 @@ void CheckSaveFlow(WorkbenchApp& workbench) {
           "the confirmation must list exactly what changed");
   workbench.dismissSave();
 
-  // 改动只在 RAM 里时关窗要问；选“先保存”就回到同一个保存确认。
+  // 改动只在 RAM 里时关窗要问；“直接关闭”只对这一次关窗有效。
   Require(!workbench.canCloseWindow() && workbench.closeStage() == u"unsaved"_s,
           "unsaved RAM changes must be mentioned before closing");
+  workbench.confirmClose();
+  workbench.requestReadRam();
+  Require(!workbench.canCloseWindow() && workbench.closeStage().isEmpty(),
+          "reading the board must hold the window open");
+  AwaitIdle(workbench);
+  Require(!workbench.canCloseWindow() && workbench.closeStage() == u"unsaved"_s,
+          "a blocked close must not silently discard later changes");
+  // 选“先保存”就回到同一个保存确认。
   workbench.saveBeforeClose();
   Require(
       workbench.closeStage().isEmpty() && workbench.saveStage() == u"confirm"_s,
