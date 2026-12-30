@@ -109,6 +109,8 @@ class ToneViewModel final : public QObject {
       double audioProgressRatio READ audioProgressRatio NOTIFY progressChanged)
   Q_PROPERTY(QString audioTimeText READ audioTimeText NOTIFY progressChanged)
   Q_PROPERTY(
+      double audioBufferRatio READ audioBufferRatio NOTIFY progressChanged)
+  Q_PROPERTY(
       QString audioTelemetryText READ audioTelemetryText NOTIFY progressChanged)
 
  public:
@@ -212,6 +214,7 @@ class ToneViewModel final : public QObject {
   QVariantList channelProgress() const { return channel_progress_; }
   double audioProgressRatio() const { return audio_progress_ratio_; }
   QString audioTimeText() const { return audio_time_text_; }
+  double audioBufferRatio() const { return audio_buffer_ratio_; }
   QString audioTelemetryText() const { return audio_telemetry_text_; }
 
   Q_INVOKABLE void playCustomTone();
@@ -298,6 +301,7 @@ class ToneViewModel final : public QObject {
 
   QVariantList channel_progress_;
   double audio_progress_ratio_ = 0.0;
+  double audio_buffer_ratio_ = 0.0;
   QString audio_time_text_{QStringLiteral("0.0 / 0.0 s")};
   QString audio_telemetry_text_;
 };
